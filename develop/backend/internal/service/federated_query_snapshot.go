@@ -139,9 +139,6 @@ func federatedAuthorizationEngineIDs(binding *models.FederatedQueryBinding) ([]u
 	if err := validateFederatedBinding(binding, binding.SelectedEngineID); err != nil {
 		return nil, err
 	}
-	if binding.Iceberg != nil && binding.Iceberg.ExplicitProjection {
-		return nil, errIcebergQueryUnsupported
-	}
 	ids := append([]uint(nil), binding.SourceEngineIDs...)
 	if binding.SelectedEngineID != binding.RuntimeEngineID || binding.Trino != nil {
 		ids = append(ids, binding.SelectedEngineID)

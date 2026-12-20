@@ -81,7 +81,7 @@ func (s *Service) AuthorizeIcebergRead(ctx context.Context, tenantID int64, owne
 
 // The authenticated owner holds its Security read barrier until delivery.
 // Resolve the exact grant and the ordered schema from a single Meta observation.
-// No narrower selection may be handed to today's wildcard-only runtimes.
+// Check selected identities against the complete source, never against output aliases.
 func (s *Service) icebergReadBindings(ctx context.Context, tenantID int64, paths []plugin.EngineCatalogPath, req client.IcebergReadIntent) ([]authorizationfacts.Binding, error) {
 	if len(paths) != 1 || !reflect.DeepEqual(paths[0], req.Target) || !authorizationfacts.IsIcebergTarget(req.Target) {
 		return nil, ErrAuthorizationBoundaryChanged
@@ -101,7 +101,7 @@ func (s *Service) icebergReadBindings(ctx context.Context, tenantID int64, paths
 		return nil, err
 	}
 	binding, err := facts.ProvePrimaryTarget(req.Target)
-	if err != nil || binding.TableUUID != req.TableUUID || facts.IcebergFieldDigest == "" || facts.IcebergFieldDigest != datatype.IcebergFieldDigest(req.TableUUID, req.FieldSelection) {
+	if err != nil || binding.TableUUID != req.TableUUID || facts.IcebergFieldDigest == "" || facts.IcebergFieldDigest != datatype.IcebergFieldDigest(req.TableUUID, req.SourceSchema()) {
 		return nil, ErrAuthorizationBoundaryChanged
 	}
 	if !validIcebergProtection(req, time.Now()) {

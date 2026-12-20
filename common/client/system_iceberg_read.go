@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/addp/common/datatype"
@@ -29,16 +30,39 @@ const IcebergUnmanaged = "unmanaged"
 // IcebergReadIntent is submitted by the owner after it has fixed its user operation.
 // Only the Manager preview carries UserCredential. Develop carries its execution proof.
 type IcebergReadIntent struct {
-	FieldSelection  []datatype.IcebergReadField `json:"field_selection"`
-	Protection      IcebergProtection           `json:"protection"`
-	ExecutionID     string                      `json:"execution_id"`
-	RuntimeEngineID uint                        `json:"runtime_engine_id"`
-	EngineVersion   int64                       `json:"engine_version"`
-	Target          plugin.EngineCatalogPath    `json:"target"`
-	TableUUID       string                      `json:"table_uuid"`
-	Version         *plugin.IcebergReadVersion  `json:"version,omitempty"`
-	UserCredential  string                      `json:"user_credential,omitempty"`
-	Develop         *DevelopQueryReadRequest    `json:"develop,omitempty"`
+	// SourceFields proves membership against Meta's full digest for a direct selection.
+	// It never goes to the runtime.
+	SourceFields       []datatype.IcebergReadField `json:"source_fields,omitempty"`
+	ExplicitProjection bool                        `json:"explicit_projection,omitempty"`
+	FieldSelection     []datatype.IcebergReadField `json:"field_selection"`
+	Protection         IcebergProtection           `json:"protection"`
+	ExecutionID        string                      `json:"execution_id"`
+	RuntimeEngineID    uint                        `json:"runtime_engine_id"`
+	EngineVersion      int64                       `json:"engine_version"`
+	Target             plugin.EngineCatalogPath    `json:"target"`
+	TableUUID          string                      `json:"table_uuid"`
+	Version            *plugin.IcebergReadVersion  `json:"version,omitempty"`
+	UserCredential     string                      `json:"user_credential,omitempty"`
+	Develop            *DevelopQueryReadRequest    `json:"develop,omitempty"`
+}
+
+// SourceSchema returns the full schema to compare with Meta and Polaris.
+// A direct selection must already be resolved to current source names.
+func (i IcebergReadIntent) SourceSchema() []datatype.IcebergReadField {
+	if !i.ExplicitProjection {
+		if i.SourceFields != nil {
+			return nil
+		}
+		return i.FieldSelection
+	}
+	if i.Develop == nil {
+		return nil
+	}
+	fields, ok := datatype.ResolveIcebergSelection(i.TableUUID, i.SourceFields, i.FieldSelection, true)
+	if !ok || !slices.Equal(fields, i.FieldSelection) {
+		return nil
+	}
+	return i.SourceFields
 }
 
 // IcebergReadReference is consumed once by the designated service in the same tenant.
@@ -48,6 +72,7 @@ type IcebergReadReference struct {
 }
 
 type IcebergReadRedemption struct {
+	SupportsFieldSelection bool `json:"supports_field_selection"`
 	IcebergReadReference
 	OwnerClientID string `json:"owner_client_id"`
 }
@@ -56,19 +81,21 @@ var ErrIcebergReadChanged = errors.New("Iceberg table or authorization changed")
 
 // IcebergRuntimeRead is used only on the service-authenticated redemption route.
 type IcebergRuntimeRead struct {
-	TargetVersion   string                    `json:"target_version,omitempty"`
-	TargetEngineID  string                    `json:"target_engine_id,omitempty"`
-	AuthorizationID string                    `json:"authorization_id,omitempty"`
-	TableUUID       string                    `json:"table_uuid"`
-	Version         plugin.IcebergReadVersion `json:"version"`
-	Location        string                    `json:"location"`
-	Endpoint        string                    `json:"endpoint"`
-	TLS             bool                      `json:"tls"`
-	Region          string                    `json:"region"`
-	ExpiresAt       time.Time                 `json:"expires_at"`
-	AccessKey       string                    `json:"access_key"`
-	SecretKey       string                    `json:"secret_key"`
-	SessionToken    string                    `json:"session_token"`
+	FieldSelection     []datatype.IcebergReadField `json:"field_selection"`
+	ExplicitProjection bool                        `json:"explicit_projection"`
+	TargetVersion      string                      `json:"target_version,omitempty"`
+	TargetEngineID     string                      `json:"target_engine_id,omitempty"`
+	AuthorizationID    string                      `json:"authorization_id,omitempty"`
+	TableUUID          string                      `json:"table_uuid"`
+	Version            plugin.IcebergReadVersion   `json:"version"`
+	Location           string                      `json:"location"`
+	Endpoint           string                      `json:"endpoint"`
+	TLS                bool                        `json:"tls"`
+	Region             string                      `json:"region"`
+	ExpiresAt          time.Time                   `json:"expires_at"`
+	AccessKey          string                      `json:"access_key"`
+	SecretKey          string                      `json:"secret_key"`
+	SessionToken       string                      `json:"session_token"`
 }
 
 func (c *SystemServiceClient) IssueIcebergRead(ctx context.Context, tenant uint, req IcebergReadIntent) (*IcebergReadReference, error) {
@@ -83,6 +110,7 @@ func (c *SystemServiceClient) IssueIcebergRead(ctx context.Context, tenant uint,
 }
 
 func (c *SystemServiceClient) RedeemIcebergRead(ctx context.Context, tenant uint, ref IcebergReadRedemption) (*IcebergRuntimeRead, error) {
+	ref.SupportsFieldSelection = true
 	var read IcebergRuntimeRead
 	if err := c.icebergReadPost(ctx, tenant, "redeem", ref, &read); err != nil {
 		return nil, err

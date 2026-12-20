@@ -35,6 +35,24 @@ func TestIcebergReadRequiresExactFieldsAndProtection(t *testing.T) {
 		}
 	}
 	check(req, nil, path)
+	direct := req
+	direct.Develop = &client.DevelopQueryReadRequest{}
+	direct.ExplicitProjection = true
+	direct.SourceFields = req.FieldSelection
+	direct.FieldSelection = slices.Clone(req.FieldSelection[1:])
+	direct.FieldSelection[0].Alias = "site"
+	check(direct, nil, path)
+	direct.Protection.State = dataprotection.ProjectionStateActive
+	check(direct, commonapi.ErrForbidden, path)
+	direct.Protection.State = client.IcebergUnmanaged
+	direct.Develop = nil
+	check(direct, ErrAuthorizationBoundaryChanged, path)
+	direct.Develop = &client.DevelopQueryReadRequest{}
+	direct.SourceFields = req.FieldSelection[1:]
+	check(direct, ErrAuthorizationBoundaryChanged, path)
+	direct.SourceFields = req.FieldSelection
+	direct.FieldSelection[0].FieldID++
+	check(direct, ErrAuthorizationBoundaryChanged, path)
 	check(req, ErrAuthorizationBoundaryChanged, path, path)
 	check(req, ErrAuthorizationBoundaryChanged)
 	for name, mutate := range map[string]func(*client.IcebergReadIntent){

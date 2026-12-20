@@ -477,6 +477,12 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 						}
 						query.Protection = client.IcebergProtection{State: client.IcebergUnmanaged, ItemFingerprint: current.ItemFingerprint}
 						query.FieldSelection = icebergGrantFields(current.TableUUID)
+						query.ExplicitProjection, query.SourceFields = true, frozen
+						query.FieldSelection = query.FieldSelection[:1]
+						query.FieldSelection[0].Alias = "contact"
+						if _, err := service.AuthorizeIcebergRead(ctx, tenantID, "addp-develop", runtime, query); err != nil {
+							t.Fatalf("direct field %s: %v", runtime, err)
+						}
 						query.FieldSelection[0].FieldID++
 						if _, err := service.AuthorizeIcebergRead(ctx, tenantID, "addp-develop", runtime, query); !errors.Is(err, ErrAuthorizationBoundaryChanged) {
 							t.Fatalf("changed ID %s: %v", runtime, err)

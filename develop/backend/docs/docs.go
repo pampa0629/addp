@@ -702,7 +702,7 @@ const docTemplatedevelop = `{
                         }
                     },
                     "422": {
-                        "description": "来源关系不支持、类型不匹配或 Iceberg 查询语法超出当前单表全列边界 | Unsupported source relation, type mismatch, or Iceberg syntax outside the current single-table all-column boundary",
+                        "description": "来源关系不支持、类型不匹配或 Iceberg 查询语法超出单表直接字段范围 | Unsupported source relation, type mismatch, or Iceberg syntax outside the single-table direct projection boundary",
                         "schema": {
                             "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
                         }
