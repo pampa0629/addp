@@ -14,6 +14,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+from scripts.test import online_browser
+
 
 SOURCES = (
     {'case': 'wgs84', 'object': 'raster/img-wgs84.img', 'source_srid': 4326,
@@ -650,7 +652,7 @@ def run_browser(repository, environment, evidence, owner):
     name = 'tiff-permission-' + phase if phase else 'tiff-' + composition if composition else evidence['source_format']
     path = Path(environment['ADDP_ONLINE_ARTIFACT_DIR']) / ('manager-' + name + '-browser.json')
     path.unlink(missing_ok=True)
-    env = {key: value for key, value in environment.items() if not key.endswith('_ACCESS_TOKEN')}
+    env = online_browser.browser_env(environment, *online_browser.USER_LOGIN)
     env['ADDP_ONLINE_MANAGER_RASTER_MEDIA_JSON'] = json.dumps(evidence)
     spec = 'e2e/online/manager-tiff-composition.spec.js' if composition else 'e2e/online/manager-img.spec.js'
     result = subprocess.run(['npm', 'exec', '--', 'playwright', 'test', spec,

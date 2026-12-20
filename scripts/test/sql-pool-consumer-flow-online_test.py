@@ -1,4 +1,5 @@
 import os
+import hashlib
 from copy import deepcopy
 from contextlib import redirect_stdout
 from importlib import import_module
@@ -150,17 +151,90 @@ run_daemon_launcher_logged() (
                 ("-system", 8082), ("-security", 8082), ("-meta", 8082),
                 ("--exact-process -manager", 49999), ("-manager", 8082), ("-develop", 8082))])
 
+    credentials = {name: str(i) * 48 for i, name in enumerate(("initial", "account", "rotated", "warm", "invalidated"))}
+
+    def fingerprints(self):
+        return {hashlib.sha256(value.encode()).hexdigest() for value in self.credentials.values()}
+
+    def test_diagnostics_detect_undisclosed_fault_password_even_inside_hex(self):
+        check = """
+            import {containsFixtureCredential} from './console/frontend/e2e/online/fixture-control.js'
+            const fingerprints = JSON.parse(process.argv[1])
+            const detect = value => containsFixtureCredential({nested: [value]}, fingerprints)
+            console.log(JSON.stringify([detect('a' + '4'.repeat(48) + 'b'), detect('b'.repeat(64))]))
+        """
+        result = subprocess.run(["node", "--input-type=module", "-e", check, json.dumps(sorted(self.fingerprints()))],
+                                cwd=POOL.ROOT, capture_output=True, check=True, timeout=10)
+        self.assertEqual(json.loads(result.stdout), [True, False])
+
+    def test_local_page_uses_only_owned_barriers_and_never_gets_database_passwords(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            private = Path(tmp)
+            sample = dict(engine_type="mysql", engine_id=9, namespace="fixture", table="orders")
+            (private / "pool-expectations.json").write_text(json.dumps({"cases": [sample]}))
+            (private / "mysql-credentials.json").write_text(json.dumps(self.credentials))
+            gate = private / "meta"
+            gate.mkdir()
+            environment = {POOL.LOCAL_RUN: "addp-sql-pool-local-" + "1" * 32, "ADDP_ONLINE_SECRET_DIR": tmp,
+                           "ADDP_POOL_META_GATE": str(gate), "DOCKER_HOST": "private", "PATH": os.environ["PATH"]}
+            with self.assertRaisesRegex(RuntimeError, "page failed"):
+                with POOL.browser_environment(environment, private, private / "report", POOL.ROOT) as env:
+                    inputs = Path(env["ADDP_ONLINE_POOL_INPUTS"])
+                    control = Path(env["ADDP_ONLINE_FIXTURE_CONTROL"])
+                    self.assertNotIn("DOCKER_HOST", env)
+                    self.assertNotIn("ADDP_ONLINE_SECRET_DIR", env)
+                    self.assertNotIn("ADDP_POOL_META_GATE", env)
+                    page = json.loads(inputs.read_text())
+                    self.assertEqual(page["forms"], {})
+                    self.assertEqual(set(page["fingerprints"]["mysql"]), self.fingerprints())
+
+                    def request(action):
+                        return subprocess.run(["node", "--input-type=module", "-e",
+                            "import {controlFixture} from './console/frontend/e2e/online/fixture-control.js';"
+                            "console.log(JSON.stringify(controlFixture(process.cwd(), process.argv[1], 3000)))", action],
+                            cwd=POOL.ROOT, capture_output=True, env=env, timeout=10)
+                    for action in ("rotate-password mysql", "meta mysql spatial", "barrier postgresql acquire queue",
+                                   "barrier mysql release capacity", "meta mysql ../identity.env", "stop mysql"):
+                        self.assertNotEqual(request(action).returncode, 0)
+                    self.assertEqual(json.loads(request("meta mysql queue").stdout), {"ok": True})
+                    (gate / "armed").rename(gate / "held")
+                    self.assertEqual(json.loads(request("meta mysql held").stdout)["target"], "9\nfixture.orders")
+                    with patch.object(POOL.online_browser, "fixture_result", return_value={"stage": "acquire"}) as run:
+                        self.assertEqual(json.loads(request("barrier mysql acquire queue").stdout), {"stage": "acquire"})
+                        self.assertEqual(run.call_args.args[0][-4:], ["--barrier-operation", "acquire", "--barrier-purpose", "queue"])
+                    raise RuntimeError("page failed")
+            self.assertFalse(inputs.parent.exists())
+            self.assertFalse(control.parent.exists())
+            self.assertTrue((private / "mysql-credentials.json").exists())
+
     def test_verified_browser_output_is_returned_to_online_dispatcher(self):
         evidence = {"schema_version": "addp.sql-pool-console/v16", "run_id": "run-pool", "cases": []}
         processes = {"system": [19, "9"], "develop": [23, "12"], "manager": [40, "89"]}
         with tempfile.TemporaryDirectory() as tmp:
             private = Path(tmp)
-            (private / "pool-expectations.json").write_text("{}")
+            expected = {"cases": [{"engine_type": engine} for engine in POOL.PROFILES]}
+            (private / "pool-expectations.json").write_text(json.dumps(expected))
+            for engine in POOL.PROFILES:
+                (private / f"{engine}-credentials.json").write_text(json.dumps(self.credentials))
             (private / "sql-pool-cold-config.json").write_text(json.dumps({
                 "run_id": "run-pool", "before_stop": {**processes, "manager": [24, "13"]}, "cases": {},
             }))
 
             def browser(*args, env, **kwargs):
+                self.assertNotIn("ADDP_ONLINE_SECRET_DIR", env)
+                self.assertNotIn("ADDP_ONLINE_POOL_PRIVATE", env)
+                self.assertNotIn("ADDP_POOL_META_GATE", env)
+                inputs = Path(env["ADDP_ONLINE_POOL_INPUTS"])
+                self.assertEqual(inputs.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(inputs.parent.stat().st_mode & 0o777, 0o700)
+                self.assertNotIn(private, inputs.parents)
+                self.assertEqual(list(inputs.parent.iterdir()), [inputs])
+                page = json.loads(inputs.read_text())
+                self.assertEqual(page["expected"], expected)
+                for engine in POOL.PROFILES:
+                    self.assertEqual(page["forms"][engine], {k: v for k, v in self.credentials.items() if k != "invalidated"})
+                    self.assertNotIn(self.credentials["invalidated"], inputs.read_text())
+                    self.assertEqual(set(page["fingerprints"][engine]), self.fingerprints())
                 Path(env["ADDP_ONLINE_POOL_REPORT"]).write_text(json.dumps(evidence))
                 return POOL.subprocess.CompletedProcess(args, 0)
 
@@ -169,7 +243,7 @@ run_daemon_launcher_logged() (
                  patch.object(POOL, "validate_browser") as validate, \
                  patch.object(POOL.subprocess, "run", side_effect=browser), redirect_stdout(stdout):
                 POOL.run(private, private)
-            validate.assert_called_once_with(evidence, {})
+            validate.assert_called_once_with(evidence, expected)
             self.assertEqual(DISPATCH._parse_stage_report("scenario", stdout.getvalue()), evidence)
 
     def test_native_postgres_evidence_requires_reader_and_sample_table_select(self):

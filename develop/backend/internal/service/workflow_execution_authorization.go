@@ -27,6 +27,7 @@ type IssuedWorkflowExecutionAuthorization struct {
 }
 
 type workflowExecutionAuthorizationPlan struct {
+	semantic      bool
 	engineEffects map[uint][]string
 	accesses      []commonClient.ExecutionEngineAccessScope
 	expiresIn     int64
@@ -145,12 +146,19 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 	var rasterSources []map[string]interface{}
 	var fileSaves []map[string]interface{}
 	resourceOperators := 0
+	semantic := false
 	fileEffectsAllowed := true
 	for index, task := range tasks {
 		operatorName := strings.TrimSpace(stringParam(task, "operator"))
 		operator, exists := operatorByName[operatorName]
 		if !exists {
 			return nil, fmt.Errorf("任务 %d 的算子不存在或不支持 workflow: %s", index, operatorName)
+		}
+		if operator.EngineType == "ai_workflow" && !semantic {
+			if _, err := segmentationFromDAG(workflowDefinition); err != nil {
+				return nil, &ExecutionParametersError{Cause: err}
+			}
+			semantic = true
 		}
 		for _, effect := range operator.Effects {
 			allEffects[effect] = struct{}{}
@@ -181,6 +189,11 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 		if adapter.AccessPlan != nil || len(adapter.ResourceInputs) != 0 || len(adapter.ResourceOutputs) != 0 {
 			resourceOperators++
 		}
+		for _, input := range adapter.ResourceInputs {
+			if err := addLocatorEngineEffect(engineEffects, params, input.PublicParam, "read"); err != nil {
+				return nil, fmt.Errorf("任务 %d 输入资源无效: %w", index, err)
+			}
+		}
 		if adapter.AccessPlan != nil {
 			if adapter.AccessPlan.SourceKind != "" {
 				if err := addLocatorEngineEffect(engineEffects, params, "locator", "read"); err != nil {
@@ -198,11 +211,6 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 				}
 			}
 			continue
-		}
-		for _, input := range adapter.ResourceInputs {
-			if err := addLocatorEngineEffect(engineEffects, params, input.PublicParam, "read"); err != nil {
-				return nil, fmt.Errorf("任务 %d 输入资源无效: %w", index, err)
-			}
 		}
 		for _, output := range adapter.ResourceOutputs {
 			if err := addLocatorEngineEffect(engineEffects, params, output.ParentParam, "write"); err != nil {
@@ -309,6 +317,7 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 		})
 	}
 	return &workflowExecutionAuthorizationPlan{
+		semantic:      semantic,
 		engineEffects: normalizedEngineEffects,
 		accesses:      accesses,
 		expiresIn:     int64(expiresIn),

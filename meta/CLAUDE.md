@@ -17,6 +17,8 @@ PG 用户元数据总数只计入当前可见的有效数据项；引擎选项�
 
 元数据可见性批次通过同一 Meta 授权事实批量契约回查，每次最多64个精确指纹；每批在同一只读 Repeatable Read 快照中读取数据项和最多64层持久父链，消除逐项事务与重复父链 SQL，技术事实共享不代替逐项身份校验或人员许可；先完整取得并逐项核对事实，再消费 System 当前授权裁决。不能因目录含有大量数据项退回逐项 HTTP、缓存许可、扩大超时或删除隐藏过滤。请求取消会中止后续目录数据库查询及事实批次，依赖故障不返回部分统计。
 
+普通用户定位文件并展开直接子项时，Meta 保持原有 System 核验批数和最多两批并发。候选指纹有效且唯一时，优先按 192 个目标分批，与每次 64 个指纹的读取上限对齐。需要时单批可补至 200 个。遇到重复或无法计算的指纹，保留原批次边界。事实查询的完成日志只增加指纹数量，不记录指纹值。
+
 血缘候选汇总及元数据列表／树中，已缺失或持久身份不完整的数据项仅使自身不可见，不能阻断其他可靠项；数据库故障、System 核验故障或不完整授权回执仍中止整次查询，不能返回部分放行结果。
 
 血缘图先核验起点，再按实际方向和层次批量核验相邻 DataItem，按查询复用当前裁决。未展开邻居计数仅核验已到达节点的直接邻居。`permission_filtered` 仅告知本次方向、深度及可见路径边界上存在因权限隐藏的数据项关系；不返回隐藏身份、数量或证据，不穿过隐藏节点，服务关系不触发此标记。item／field 复用各自精确查询条件和时态约束。Go T1 与已有 `TestUserLineageVisibilityAgainstPostgres` 子用例覆盖该行为，沿原 `make test-meta-postgres` 和 CI 自动执行；真实跨服务验收仍单独留证。
@@ -164,7 +166,7 @@ service.ScanService
   -> scanruntime.ScanPaths / ScanRefGroups / ScanLeaf
   -> metaitem.StorageFileRef
   -> metaitem.ResolveItems                   # multi / whole / table resolver
-  -> metaitem.InferSingleResourceItem        # 单文件兜底
+  -> metaitem.ResolveSingleResourceItem      # 单文件 GLB 结构识别，其余走基础推断
   -> scanprocessor.FileDetectedInput / FileSingleInput
   -> metaenrich / metaattr
   -> repository.UpsertItemWithDepth

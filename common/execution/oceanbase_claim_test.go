@@ -51,7 +51,7 @@ func TestOceanBaseClaimSkipsLockedHead(t *testing.T) {
 	kind := uuid.NewString()
 	options := ClaimOptions{Module: "quality", TaskType: kind, WorkerID: "second", LeaseDuration: time.Minute}
 	// A full page of locked rows must not hide a later pending execution.
-	rows := make([]TaskExecution, 33)
+	rows := make([]TaskExecution, 35)
 	created := time.Now().UTC().Truncate(time.Microsecond)
 	for i := range rows {
 		rows[i] = TaskExecution{
@@ -77,9 +77,43 @@ func TestOceanBaseClaimSkipsLockedHead(t *testing.T) {
 	if err := hold.Where("task_type=?", kind).Order("created_at,id").Limit(32).Clauses(clause.Locking{Strength: "UPDATE"}).Find(&locked).Error; err != nil || len(locked) != 32 {
 		t.Fatalf("locked %d: %v", len(locked), err)
 	}
+	if err := second.Transaction(func(tx *gorm.DB) error {
+		next, err := LockNextPending(t.Context(), tx.Where("source = ?", "manual"), options.Module, kind)
+		if err != nil {
+			return err
+		}
+		if next == nil || next.ExecutionID != rows[32].ExecutionID {
+			return errors.New("pending identity scan missed the execution behind the locked page")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// While node two holds its batch, node one must see only the spare row
+	// unlocked among the three candidates following the busy first page.
+	if err := second.Transaction(func(tx *gorm.DB) error {
+		batch, err := FindUnstartedForUpdate(tx.Where("source = ?", "manual"), options.Module, kind, created.Add(time.Second), 2)
+		if err != nil {
+			return err
+		}
+		if len(batch) != 2 || batch[0].ExecutionID != rows[32].ExecutionID || batch[1].ExecutionID != rows[33].ExecutionID {
+			return errors.New("recovery did not fill the batch in order")
+		}
+		var available []TaskExecution
+		tail := []string{rows[32].ExecutionID, rows[33].ExecutionID, rows[34].ExecutionID}
+		if err := hold.Where("execution_id IN ?", tail).Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Find(&available).Error; err != nil {
+			return err
+		}
+		if len(available) != 1 || available[0].ExecutionID != rows[34].ExecutionID {
+			return errors.New("recovery did not lock exactly the selected rows")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	item, lease, err := ClaimNext(t.Context(), second, options)
 	if err != nil || item == nil || lease == nil || item.ExecutionID != rows[32].ExecutionID || lease.Attempt != 1 {
-		t.Fatalf("expected last execution on attempt 1 after locked page, error=%v", err)
+		t.Fatalf("expected first available execution on attempt 1 after locked page, error=%v", err)
 	}
 	stale := *lease
 	stale.Token = uuid.NewString()

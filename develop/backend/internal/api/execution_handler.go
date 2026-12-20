@@ -314,7 +314,7 @@ func (h *ExecutionHandler) ExecuteDevTask(c *gin.Context) {
 // @Failure 403 {object} models.ToolApprovalErrorResponse "审批身份无效 | Invalid approval identity"
 // @Failure 409 {object} models.ToolApprovalErrorResponse "审批状态冲突 | Approval state conflict"
 // @Failure 410 {object} models.ToolApprovalErrorResponse "审批已过期 | Approval expired"
-// @Failure 422 {object} models.ErrorResponse "来源关系不支持或类型不匹配 | Unsupported source relation or type mismatch"
+// @Failure 422 {object} models.ErrorResponse "来源关系不支持、类型不匹配或 Iceberg 查询语法超出单表直接字段范围 | Unsupported source relation, type mismatch, or Iceberg syntax outside the single-table direct projection boundary"
 // @Failure 502 {object} models.ErrorResponse "来源连接或读取失败 | Source connection or read failed"
 // @Failure 503 {object} models.ErrorResponse "trino_no_available_worker：Trino 暂无可用 Worker | No Trino workers are currently available"
 // @x-addp-auth-mode "permission"
@@ -432,6 +432,10 @@ func (h *ExecutionHandler) ExecuteContent(c *gin.Context) {
 		if writeTrinoQueryError(c, err) {
 			return
 		}
+		if plugin.QueryErrorCodeOf(err) == plugin.QueryErrorCodeIcebergQueryUnsupported {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": commoni18n.T(c, developi18n.MsgIcebergQueryUnsupported), "error_code": plugin.QueryErrorCodeIcebergQueryUnsupported})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -478,6 +482,7 @@ func writeToolApprovalError(c *gin.Context, err error) {
 
 // GetExecution 获取执行详情
 // @Summary 获取执行详情 | Get execution details
+// @Description Iceberg 查询的历史预览按当前用户复核表身份、读取授权和保护状态。无法交付时保留执行记录并省略 metadata.result。| Iceberg history previews recheck table identity, current user access and protection. The execution record remains visible without metadata.result if delivery is denied.
 // @Description 专业读取仅本人执行，当前租户成员身份和授权版本须匹配；query/workflow 要求 data_read.execute，script 要求 notebook.read。| Professional reads require own execution, matching current membership and authorization version; query/workflow require data_read.execute and script require notebook.read.
 // @Description 查询失败的 error_details.diagnostic 使用 schema_version=addp.execution-failure/v3、stage 和 reason 闭合码；可选 sql.object(kind/name) 与 sql.position(line/column) 仅含 Provider 确认的对象名及原查询位置，不返回原始错误正文。| Query failure error_details.diagnostic uses schema_version=addp.execution-failure/v3 and closed stage/reason codes; optional sql.object(kind/name) and sql.position(line/column) contain only provider-confirmed identifiers and original-source positions, without raw error text.
 // @Description 工作流类型化参数错误使用同一受控诊断及operator上下文，仅含经冻结定义确认的节点序号、登记算子/参数和固定冲突字段；不回显原始Runtime错误。| Typed workflow input failures use the same controlled diagnostic with an operator context containing only a frozen-definition node index, registered operator/parameter and fixed conflicting field, without raw runtime errors.
@@ -500,6 +505,7 @@ func (h *ExecutionHandler) GetExecution(c *gin.Context) {
 
 // GetQueryResult 获取当次查询结果
 // @Summary 获取本人当次查询或工作流结果 | Get own current query or workflow result
+// @Description Iceberg 查询每次复核表身份、当前读取授权和保护状态。无法交付已完成结果时返回 403。| Iceberg queries recheck table identity, current read access and protection on each delivery. A blocked completed result returns 403.
 // @Description 仅本人查询；原值仅从有界进程内暂存按当前授权返回。历史详情始终脱敏；暂存失效后需重新查询。| Own queries only. Plaintext is reauthorized from bounded process memory; history stays protected and expired delivery requires a new query.
 // @Description 共享 SQL Runtime 的结果含真实输出 fields；bigint/decimal 单元格以精确字符串表示。| Shared SQL Runtime results include native output fields; bigint/decimal cells use exact strings.
 // @Description MySQL/PostGIS 几何单元格统一为 {wkt,srid}，保留原坐标、EMPTY 与 SQL NULL；脱敏文本不恢复几何。| MySQL/PostGIS geometry cells use {wkt,srid}, preserving coordinates, EMPTY and SQL NULL; masked text is never restored as geometry.
@@ -567,7 +573,8 @@ func (h *ExecutionHandler) ProviderGetExecution(c *gin.Context) {
 func (h *ExecutionHandler) getExecution(c *gin.Context, tenantID uint) {
 	executionID := c.Param("execution_id")
 
-	execution, err := h.devExecutor.GetExecution(c.Request.Context(), executionID, tenantID)
+	bearer, _ := requestUserAccessToken(c)
+	execution, err := h.devExecutor.GetExecution(c.Request.Context(), executionID, tenantID, bearer)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": commoni18n.T(c, developi18n.MsgExecutionNotFound), "error_code": "execution_not_found"})
 		return
@@ -578,6 +585,7 @@ func (h *ExecutionHandler) getExecution(c *gin.Context, tenantID uint) {
 
 // ListExecutions 查询执行列表
 // @Summary 查询执行列表 | List executions
+// @Description Iceberg 查询列表仅保留执行记录。请通过详情读取经复核的预览。| Iceberg query entries omit result data. Use the detail endpoint for an authorized preview.
 // @Description 专业读取仅本人执行，当前租户成员身份和授权版本须匹配；query/workflow 要求 data_read.execute，script 要求 notebook.read。| Professional reads require own execution, matching current membership and authorization version; query/workflow require data_read.execute and script require notebook.read.
 // @Tags Execution
 // @Produce json
@@ -597,6 +605,7 @@ func (h *ExecutionHandler) getExecution(c *gin.Context, tenantID uint) {
 // @Failure 404 {object} map[string]string
 // @x-addp-conditional-permissions ["develop.data_read.execute","develop.notebook.read"]
 func (h *ExecutionHandler) ListExecutions(c *gin.Context) {
+	commonAPI.NoStore(c)
 	req := models.ListExecutionsRequest{Page: 1, PageSize: 20}
 	if err := c.ShouldBindQuery(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, commoni18n.MsgInvalidParams), "error_code": "invalid_params"})
@@ -760,7 +769,7 @@ type ExecutionLogsResponse struct {
 func (h *ExecutionHandler) GetExecutionLogs(c *gin.Context) {
 	executionID := c.Param("execution_id")
 
-	execution, err := h.devExecutor.GetExecution(c.Request.Context(), executionID, tenantIDValue(c))
+	execution, err := h.devExecutor.GetExecution(c.Request.Context(), executionID, tenantIDValue(c), "")
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": commoni18n.T(c, developi18n.MsgExecutionNotFound), "error_code": "execution_not_found"})
 		return
@@ -848,6 +857,11 @@ func (h *ExecutionHandler) ProviderExecuteDevTask(c *gin.Context) {
 		taskType,
 	)
 	if err != nil {
+		var parameterError *service.ExecutionParametersError
+		if errors.As(err, &parameterError) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, developi18n.MsgExecutionParametersInvalid), "error_code": "invalid_execution_parameters"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

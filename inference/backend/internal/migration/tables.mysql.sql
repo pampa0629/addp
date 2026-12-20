@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS model_deployments (
     provider_connection_id CHAR(36) CHARACTER SET ascii NOT NULL,
     name VARCHAR(120) NOT NULL,
     upstream_model VARCHAR(255) NOT NULL,
+    verified_cpu JSON NULL,
     operations JSON NOT NULL,
     modalities JSON NOT NULL,
     dimension BIGINT NOT NULL DEFAULT 0,

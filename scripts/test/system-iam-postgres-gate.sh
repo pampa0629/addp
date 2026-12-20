@@ -227,10 +227,14 @@ run_without_skips() {
 }
 
 run_browser_login() {
-    bash "$SOURCE_ROOT/scripts/utils/node-runtime.sh"
-    for frontend in workbench portal; do
-        npm --prefix "$SOURCE_ROOT/$frontend/frontend" run build -- --outDir "$WORK_DIR/$frontend"
-    done
+    (
+        source "$SOURCE_ROOT/scripts/utils/node-runtime.sh"
+        addp_clear_node_service_credentials || exit 1
+        addp_require_node_runtime || exit 1
+        for frontend in workbench portal; do
+            npm --prefix "$SOURCE_ROOT/$frontend/frontend" run build -- --outDir "$WORK_DIR/$frontend"
+        done
+    )
     run_without_skips ./internal/testsupport '^TestResetDisposablePostgresForGate$'
     BROWSER_FIXTURE_ACTIVE=1
     ADDP_SYSTEM_LOGIN_BROWSER_BUILD_DIR="$WORK_DIR" \
@@ -588,7 +592,7 @@ case "$TEST_FILTER" in
             echo "catalog-integrity test requires --package migration" >&2
             exit 2
         fi
-        test_pattern='^Test(Runner|EngineAccessDelegationRoleForwardMigration|SourceDataAuthorizerRoleForwardMigration|MonitorCDCRiskForwardMigration|TransferCDCTargetConnectionForwardMigration)AgainstPostgres$'
+        test_pattern='^Test(Runner|DetectionWorkflowForwardMigration|EngineAccessDelegationRoleForwardMigration|SourceDataAuthorizerRoleForwardMigration|MonitorCDCRiskForwardMigration|TransferCDCTargetConnectionForwardMigration)AgainstPostgres$'
         ;;
     standard-collection-removal)
         if [ "$PACKAGE_FILTER" != "migration" ]; then

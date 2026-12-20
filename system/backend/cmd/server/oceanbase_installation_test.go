@@ -83,7 +83,36 @@ func TestOceanBaseSystemInstallation(t *testing.T) {
 			t.Fatalf("runtime startup accepted an interrupted installation: %v", err)
 		}
 		t.Logf("runtime rejected interrupted IAM at %d/pending %d with %d OAuth catalog rows", version, pending, catalogRows)
+		// Leave the exact column-only state after the first OceanBase ALTER.
+		if err := deploy.Exec("ALTER TABLE principals DROP CONSTRAINT security_lock_user_only").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := deploy.Exec("ALTER TABLE iam_security_policy DROP CONSTRAINT ck_iam_login_rate_limit").Error; err != nil {
+			t.Fatal(err)
+		}
 		if err := deploy.Exec("DROP TRIGGER addp_test_interrupt_iam_revision").Error; err != nil {
+			t.Fatal(err)
+		}
+		// Simulate an interruption between adding the new action check and
+		// dropping the old one. Both must be enforced until resumption.
+		if err := deploy.Exec(`CREATE TRIGGER addp_test_interrupt_grant_revision BEFORE UPDATE ON startup_schema_revision FOR EACH ROW
+			BEGIN
+				IF NEW.owner='system_source_grant_catalog' AND NEW.pending_version=0 THEN
+					SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test interrupted grant installation';
+				END IF;
+			END`).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := prepareDatabase("system", io.Discard, false); err == nil || !strings.Contains(err.Error(), "test interrupted grant installation") {
+			t.Fatalf("expected intentional failure before committing source grant revision: %v", err)
+		}
+		if !deploy.Migrator().HasConstraint("engine_access_grants", "ck_source_grant_action") {
+			t.Fatal("missing replacement action check")
+		}
+		if err := deploy.Exec(`ALTER TABLE engine_access_grants ADD CONSTRAINT test_old_action CHECK (action IN ('read','metadata_read') AND operator_authorization_version>0)`).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := deploy.Exec("DROP TRIGGER addp_test_interrupt_grant_revision").Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -99,7 +128,51 @@ func TestOceanBaseSystemInstallation(t *testing.T) {
 	if err := migration.CheckMySQLSystemStartup(runtime); err != nil {
 		t.Fatal(err)
 	}
+	if !deploy.Migrator().HasConstraint("principals", "security_lock_user_only") || !deploy.Migrator().HasConstraint("engines", "ck_engine_pool_version") {
+		t.Fatal("missing security lock or engine pool version check after installation")
+	}
+	if !deploy.Migrator().HasConstraint("engine_access_grants", "ck_source_grant_action") || deploy.Migrator().HasConstraint("engine_access_grants", "test_old_action") {
+		t.Fatal("expected only the replacement action check after installation")
+	}
+	// OceanBase reports 3819 without a check name. Vary only the guarded
+	// field on the same connection, and roll back the positive control.
+	tx := deploy.Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	const insertPrincipal = "INSERT INTO principals(principal_type,security_locked) VALUES ('service_principal',?)"
+	if err := tx.Exec(insertPrincipal, false).Error; err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	err = tx.Exec(insertPrincipal, true).Error
+	if rollback := tx.Rollback().Error; rollback != nil {
+		t.Fatal(rollback)
+	}
 	var denied *mysqldriver.MySQLError
+	if !errors.As(err, &denied) || denied.Number != 3819 {
+		t.Fatalf("expected security_lock_user_only rejection: %v", err)
+	}
+	t.Log("security_lock_user_only allowed unlocked service principal and rejected locked one with 3819")
+	var limit int
+	if err := deploy.Raw("SELECT login_rate_limit_per_minute FROM iam_security_policy WHERE id=1").Row().Scan(&limit); err != nil || limit != 60 {
+		t.Fatalf("unexpected login rate limit default: %d, %v", limit, err)
+	}
+	for _, value := range []int{1, 10000, 0, 10001} {
+		tx := deploy.Begin()
+		result := tx.Exec("UPDATE iam_security_policy SET login_rate_limit_per_minute=? WHERE id=1", value)
+		if err := tx.Rollback().Error; err != nil {
+			t.Fatal(err)
+		}
+		if value == 1 || value == 10000 {
+			if result.Error != nil || result.RowsAffected != 1 {
+				t.Fatalf("login rate limit %d should be allowed: %v", value, result.Error)
+			}
+		} else if !errors.As(result.Error, &denied) || denied.Number != 3819 {
+			t.Fatalf("login rate limit %d should violate check: %v", value, result.Error)
+		}
+	}
+	t.Log("login rate limit default 60, accepted 1/10000 and rejected 0/10001 with 3819")
 	if err := runtime.Exec("CREATE TABLE addp_test_runtime_installation_denied (id BIGINT PRIMARY KEY)").Error; !errors.As(err, &denied) || denied.Number != 1142 {
 		t.Fatalf("expected runtime DDL denial: %v", err)
 	}

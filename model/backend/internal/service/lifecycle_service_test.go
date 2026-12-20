@@ -2,8 +2,11 @@ package service
 
 import (
 	"context"
+	"github.com/addp/common/execution"
+	"github.com/addp/common/execution/executiontest"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/addp/model/internal/apperrors"
 	"github.com/addp/model/internal/models"
@@ -1005,5 +1008,52 @@ func TestLogicalTableDDLPreviewPreservesApprovedDefinition(t *testing.T) {
 	fields, err := svc.GetFields(table.ID, 1)
 	if err != nil || len(fields) != 1 || fields[0].ColumnName != "id" || fields[0].DataType != "bigint" {
 		t.Fatalf("fields = %#v, err = %v", fields, err)
+	}
+}
+
+func TestMaterializationRegistrationFencesNewClaims(t *testing.T) {
+	db := setupLifecycleServiceTestDB(t)
+	if err := executiontest.EnsureSQLiteStore(db); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewMaterializationService(nil, repository.NewLogicalTableRepository(db), nil)
+	ctx := t.Context()
+	auth := int64(42)
+	now := time.Now().UTC()
+	for _, id := range []string{"waiting-authorization", "authorized"} {
+		item := &execution.TaskExecution{ExecutionID: id, TenantID: 7, Module: execution.ModuleModel, TaskType: MaterializationTaskType, Source: execution.ModuleModel, TriggerType: execution.TriggerTypeManual,
+			Status: execution.ExecutionStatusPending, ExecutionBoundary: execution.ExecutionBoundaryBounded, CreatedAt: now}
+		if id == "authorized" {
+			item.ExecutionAuthorizationID = &auth
+		}
+		if err := execution.CreatePending(ctx, db, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	registered := false
+	gate := func() bool { return registered }
+	checkBlocked := func(canClaim func() bool) {
+		t.Helper()
+		if got, lease, err := svc.claimMaterialization(ctx, "instance", canClaim); err != nil || got != nil || lease != nil {
+			t.Fatalf("unexpected claim: %v %v", got, err)
+		}
+		var count int64
+		if err := db.Model(&execution.TaskExecution{}).Where("status='pending' AND attempt=0 AND started_at IS NULL AND lease_token IS NULL").Count(&count).Error; err != nil || count != 2 {
+			t.Fatalf("untouched pending count=%d err=%v", count, err)
+		}
+	}
+	checkBlocked(nil)
+	checkBlocked(gate)
+	registered = true
+	checkBlocked(func() bool { before := registered; registered = false; return before })
+	checkBlocked(gate)
+	registered = true
+	item, lease, err := svc.claimMaterialization(ctx, "instance", gate)
+	if err != nil || item == nil || item.ExecutionID != "authorized" || lease == nil || item.Attempt != 1 {
+		t.Fatalf("claim after registration: %+v %v", item, err)
+	}
+	registered = false
+	if err := execution.UpdateWithLease(ctx, db, *lease, map[string]interface{}{"progress": 1}); err != nil {
+		t.Fatalf("existing lease changed: %v", err)
 	}
 }

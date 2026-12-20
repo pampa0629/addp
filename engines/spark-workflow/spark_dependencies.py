@@ -8,11 +8,12 @@ import tempfile
 import threading
 from urllib.request import urlopen
 
+MAVEN_CENTRAL = "https://maven-central.storage-download.googleapis.com/maven2"
 ES_JAR_NAME = "elasticsearch-spark-30_2.12-9.5.4.jar"
-ES_JAR_URL = "https://repo.maven.apache.org/maven2/org/elasticsearch/elasticsearch-spark-30_2.12/9.5.4/" + ES_JAR_NAME
+ES_JAR_URL = f"{MAVEN_CENTRAL}/org/elasticsearch/elasticsearch-spark-30_2.12/9.5.4/{ES_JAR_NAME}"
 ES_JAR_SHA256 = "ba21a7a39cc5133b150087a9d283f2b18ae14a76ffb2fec7c31e26d04d8d8641"
 DORIS_JAR_NAME = "spark-doris-connector-spark-3.5-25.2.0.jar"
-DORIS_JAR_URL = "https://repo.maven.apache.org/maven2/org/apache/doris/spark-doris-connector-spark-3.5/25.2.0/" + DORIS_JAR_NAME
+DORIS_JAR_URL = f"{MAVEN_CENTRAL}/org/apache/doris/spark-doris-connector-spark-3.5/25.2.0/{DORIS_JAR_NAME}"
 DORIS_JAR_SHA256 = "beb3834e7d8ae224bdb447ba36b3213c2405fe92842aa7baea1bd76742591cf8"
 _lock = threading.Lock()
 
@@ -71,7 +72,9 @@ def configure_spark_dependencies(builder, directory=None):
         os.environ['PYSPARK_SUBMIT_ARGS'] = shlex.join([
             *remaining, '--jars', ','.join(jars), 'pyspark-shell',
         ])
+    # Ivy resolves the package graph separately from the pinned connector JARs.
     return (builder.config('spark.jars.packages', SPARK_MAVEN_PACKAGES)
+            .config('spark.jars.repositories', MAVEN_CENTRAL)
             .config('spark.jars.excludes', 'com.google.cloud.bigdataoss:gcs-connector,org.apache.hadoop:hadoop-azure,org.apache.hadoop:hadoop-cloud-storage')
             .config('spark.sql.sources.commitProtocolClass', 'org.apache.spark.internal.io.cloud.PathOutputCommitProtocol')
             .config('spark.sql.parquet.output.committer.class', 'org.apache.spark.internal.io.cloud.BindingParquetOutputCommitter')
@@ -97,7 +100,7 @@ def ensure_iceberg_jars(directory=None):
     jars = []
     for artifact, checksum in artifacts.items():
         name = f"{artifact}-1.10.2.jar"
-        url = f"https://maven-central.storage-download.googleapis.com/maven2/org/apache/iceberg/{artifact}/1.10.2/{name}"
+        url = f"{MAVEN_CENTRAL}/org/apache/iceberg/{artifact}/1.10.2/{name}"
         jars.append(_ensure_jar(name, url, checksum, directory))
     return jars
 

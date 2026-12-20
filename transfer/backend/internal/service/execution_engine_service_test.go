@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/authorization/authtest"
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/contentio"
 	"github.com/addp/common/dataitem/authorizationfacts"
@@ -72,7 +73,7 @@ func TestFileGDBWorkerChecksCurrentLeaseAndLockedSource(t *testing.T) {
 				},
 			}
 			var checks atomic.Int32
-			system := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			system := authtest.NewExecutionServiceServer(t, "7", "addp-transfer", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var got commonClient.FileGDBExportAccessRequest
 				if r.URL.Path != "/api/v1/system/execution-authorizations/17/filegdb-export-accesses" ||
 					json.NewDecoder(r.Body).Decode(&got) != nil || got.ExecutionID != lease.ExecutionID ||
@@ -90,7 +91,7 @@ func TestFileGDBWorkerChecksCurrentLeaseAndLockedSource(t *testing.T) {
 					ObservedAt: time.Now().UTC(), Engine: &commonModels.Engine{ID: 5, TenantID: &tenant, Version: 8,
 						LifecycleState: "active", EngineType: engine.name, ConnectionInfo: commonModels.ConnectionInfo{"host": "authorized"}},
 				})
-			}))
+			}), "addp_at_role_service")
 			defer system.Close()
 			svc := &ExecutionEngineService{systemRuntime: commonClient.NewSystemServiceClient(system.URL, roleTestTokens{}, system.Client())}
 			if _, _, err := svc.fileGDBExportSource(t.Context(), record); !errors.Is(err, executor.ErrProtectionPreparation) || checks.Load() != 0 {

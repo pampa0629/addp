@@ -1154,33 +1154,38 @@ func truncateGraphData(data *plugin.GraphData, limit int) (*plugin.GraphData, bo
 }
 
 // GetExecution 获取执行详情
-func (e *DevExecutor) GetExecution(ctx context.Context, executionID string, tenantID uint) (*models.ExecutionWithDevTask, error) {
+func (e *DevExecutor) GetExecution(ctx context.Context, executionID string, tenantID uint, bearer string) (*models.ExecutionWithDevTask, error) {
 	repo, readCtx := e.professionalExecutionRepository(ctx, tenantID)
 	execution, err := repo.GetByExecutionID(readCtx, executionID, int(tenantID))
 	if err != nil {
 		return nil, err
 	}
 
-	result := professionalExecutionResponse(execution)
-	result.WorkflowProcess = workflowProcess(execution, result.Observation)
+	var pending *models.FileApprovalPending
 	if e.fileExecutions != nil {
-		pending, err := e.fileExecutions.PendingApproval(readCtx, execution)
+		pending, err = e.fileExecutions.PendingApproval(readCtx, execution)
 		if err != nil {
 			return nil, err
 		}
-		result.FileApprovalPending = pending
 	}
 
 	// 加载关联的开发任务
+	var task *models.DevTask
 	if execution.SourceTaskID != nil && e.devTaskRepo != nil {
 		if taskID, parseErr := commonExecution.ParseSourceTaskIDUint(execution.SourceTaskID); parseErr == nil {
 			devTask, err := e.devTaskRepo.FindByID(taskID, tenantID)
 			if err == nil {
-				result.DevTask = devTask
+				task = devTask
 			}
 		}
 	}
 
+	result := executionResponse(execution, func(table *models.IcebergQueryTable) (func(), error) {
+		return e.beginIcebergResult(ctx, tenantID, bearer, table)
+	})
+	result.WorkflowProcess = workflowProcess(execution, result.Observation)
+	result.FileApprovalPending = pending
+	result.DevTask = task
 	return result, nil
 }
 
@@ -1489,7 +1494,7 @@ func (e *DevExecutor) prepareParameterizedDevTask(
 	params map[string]interface{},
 	tenantID uint,
 	expectedTaskType string,
-	materializeRelationResult bool,
+	forOrchestration bool,
 ) (*preparedParameterizedDevTask, error) {
 	if params == nil {
 		params = map[string]interface{}{}
@@ -1536,6 +1541,7 @@ func (e *DevExecutor) prepareDefinition(ctx context.Context, devTask *models.Dev
 			workflowDefinition,
 			params,
 			tenantID,
+			forOrchestration,
 		)
 		if resolveErr != nil {
 			return nil, &ExecutionParametersError{Cause: resolveErr}
@@ -1547,7 +1553,7 @@ func (e *DevExecutor) prepareDefinition(ctx context.Context, devTask *models.Dev
 	} else if devTask.DevType == commonExecution.TaskTypeQuery {
 		var contract *taskprovider.ExecutionContract
 		var resolveErr error
-		if materializeRelationResult {
+		if forOrchestration {
 			contract, effectiveParameters, effectiveInputs, resolveErr = resolveQueryOrchestrationParameters(resolvedContent, params)
 		} else {
 			contract, effectiveParameters, effectiveInputs, resolveErr = resolveQueryPreviewParameters(resolvedContent, params)
@@ -1579,7 +1585,7 @@ func (e *DevExecutor) prepareDefinition(ctx context.Context, devTask *models.Dev
 		ExecutionConfig:   devTask.ExecutionConfig,
 		RuntimeParameters: effectiveParameters,
 	}
-	if task.DevType == commonExecution.TaskTypeQuery && !materializeRelationResult {
+	if task.DevType == commonExecution.TaskTypeQuery && !forOrchestration {
 		task, err = e.compileRelationQueryPreview(ctx, task, effectiveInputs, tenantID)
 		if err != nil {
 			return nil, err
@@ -1676,6 +1682,11 @@ func (e *DevExecutor) ExecuteWithParamsFromParentExecution(
 		plan, err := e.buildWorkflowExecutionAuthorizationPlan(ctx, preparedTask.task, tenantID)
 		if err != nil {
 			return "", err
+		}
+		if plan.semantic {
+			if err := repository.BindSemanticParent(execution, parent); err != nil {
+				return "", &ExecutionParametersError{Cause: err}
+			}
 		}
 		privateSources = plan.fileSources
 	}

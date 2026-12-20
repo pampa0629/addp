@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -190,7 +191,8 @@ func (r *EngineRepository) UpdateCapabilities(engine *models.Engine) error {
 
 // UpdateConnectionObservation persists the latest runtime connectivity facts
 // without changing the Engine Instance aggregate version. Connectivity is an
-// observation cache, not an administrator edit baseline.
+// observation cache, not an administrator edit baseline. Only accepted online
+// observations return the fields needed to determine workflow eligibility.
 func (r *EngineRepository) UpdateConnectionObservation(
 	engineID uint,
 	status string,
@@ -198,8 +200,9 @@ func (r *EngineRepository) UpdateConnectionObservation(
 	message string,
 	expectedAddressKey *models.JSONString,
 	serverVersion string,
-) (bool, error) {
-	query := r.db.Model(&models.Engine{}).
+) (bool, *models.Engine, error) {
+	var current models.Engine
+	query := r.db.Model(&current).
 		Where("id = ? AND lifecycle_state <> ?", engineID, models.EngineLifecycleDeleted)
 	if expectedAddressKey != nil {
 		query = whereEngineIdentityKey(query, *expectedAddressKey)
@@ -211,14 +214,32 @@ func (r *EngineRepository) UpdateConnectionObservation(
 		observation["server_version"] = strings.TrimSpace(serverVersion)
 		observation["server_version_checked_at"] = checkedAt
 	}
+	online := strings.EqualFold(strings.TrimSpace(status), models.EngineConnectionOnline)
+	fields := []string{"id", "name", "engine_type", "capabilities", "connection_info"}
+	// Read the configuration at the write, not the one captured before the
+	// probe. Capability refresh or an administrative edit can precede this write.
+	returning := online && slices.Contains(r.db.Callback().Update().Clauses, "RETURNING")
+	if returning {
+		columns := make([]clause.Column, len(fields))
+		for i, name := range fields {
+			columns[i].Name = name
+		}
+		query = query.Clauses(clause.Returning{Columns: columns})
+	}
 	result := query.UpdateColumns(observation)
-	if result.Error != nil {
-		return false, result.Error
+	if result.Error != nil || result.RowsAffected != 1 {
+		return false, nil, result.Error
 	}
-	if result.RowsAffected != 1 {
-		return false, nil
+	if !online {
+		return true, nil, nil
 	}
-	return true, nil
+	if !returning {
+		// MySQL has no UPDATE ... RETURNING.
+		if err := r.db.Select(fields).First(&current, engineID).Error; err != nil {
+			return true, nil, commonrepo.WrapDBError(err)
+		}
+	}
+	return true, &current, nil
 }
 
 // MySQL compares a bound string to a JSON string unless the operand is typed as JSON.

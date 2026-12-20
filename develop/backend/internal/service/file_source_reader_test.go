@@ -9,7 +9,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/authorization/authtest"
 	"github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/nfs"
@@ -471,7 +471,7 @@ func TestFileSourceWindowUsesCurrentSDKCredentialForEachObservation(t *testing.T
 	renewed := make(chan struct{})
 	var lock sync.Mutex
 	var credentials []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := authtest.NewExecutionServiceServer(t, "3", "addp-develop", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var actual client.DevelopFileSourceAccessRequest
 		if r.URL.Path != "/api/v1/system/execution-authorizations/9/develop-file-source-accesses" || r.Method != "POST" || json.NewDecoder(r.Body).Decode(&actual) != nil || !reflect.DeepEqual(actual, req) {
 			t.Error("wire binding changed")
@@ -489,7 +489,7 @@ func TestFileSourceWindowUsesCurrentSDKCredentialForEachObservation(t *testing.T
 		if n == 2 {
 			close(renewed)
 		}
-	}))
+	}), "addp_at_first", "addp_at_current")
 	defer server.Close()
 	tokens := &sourceWindowTokens{}
 	sdk := client.NewSystemServiceClient(server.URL, tokens, server.Client()).WithTenantID(3)

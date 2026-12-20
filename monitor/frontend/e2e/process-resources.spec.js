@@ -1247,6 +1247,49 @@ test('module cards merge all visible frontend nodes and show each deployment in 
   await expect(page.getByTestId('process-module-card')).toHaveCount(0)
 })
 
+test('an inventory gap affects only modules known on that node until a fresh inventory replaces it', async ({ page }) => {
+  await backend(page, { identity: identity(hostPermissions), instances: [] })
+  const nodes = [
+    { node_id: '10000000-0000-4000-8000-000000000001', display_name: '开发节点 A', enabled: true },
+    { node_id: '10000000-0000-4000-8000-000000000002', display_name: '开发节点 B', enabled: true }
+  ]
+  let secondModules = ['console']
+  await page.route('**/api/v1/monitor/platform/frontend_nodes', route => route.fulfill({ json: { data: nodes } }))
+  await page.route('**/api/v1/monitor/platform/frontend_observations?*', route => {
+    const params = new URL(route.request().url()).searchParams
+    const node = nodes.find(item => item.node_id === params.get('node_id'))
+    const modules = node === nodes[0] ? ['console', 'monitor'] : secondModules
+    const data = (modules || []).map(module => params.get('view') === 'inventory'
+      ? { module, mode: 'vite', entry_up: true }
+      : { module, mode: 'vite', cpu_cores: 0.25, memory_bytes: 1024 ** 2 })
+    return route.fulfill({ json: { node, source_state: modules ? 'collecting' : 'no_sample', data } })
+  })
+  await page.goto('/service-resources?refresh=off')
+  const shared = page.getByRole('button', { name: 'console · 模块详情' })
+  const independent = page.getByRole('button', { name: 'monitor · 模块详情' })
+  const refresh = page.getByRole('button', { name: '刷新', exact: true })
+  await expect(shared).toContainText('2.00 MiB')
+  secondModules = null
+  await refresh.click()
+  await expect(page.getByTestId('frontend-status')).toContainText('开发节点 B')
+  await expect(shared).toContainText('1.00 MiB')
+  await expect(shared).toContainText('仅已知节点')
+  await expect(independent).toContainText('1.00 MiB')
+  await expect(independent).not.toContainText('仅已知节点')
+  secondModules = ['portal']
+  await refresh.click()
+  await expect(page.getByRole('button', { name: 'portal · 模块详情' })).toContainText('1.00 MiB')
+  await expect(shared).not.toContainText('仅已知节点')
+  await expect(shared).toContainText('1.00 MiB')
+  nodes[1].enabled = false
+  await refresh.click()
+  const portal = page.getByRole('button', { name: 'portal · 模块详情' })
+  await expect(portal).toContainText('已停用')
+  await expect(portal).not.toContainText('1.00 MiB')
+  await portal.click()
+  await expect(page.locator('.frontend-detail').filter({ hasText: '开发节点 B' })).toContainText('前端采集已停用')
+})
+
 test('module pagination keeps replicas together and scopes page refresh and detail reads', async ({ page }) => {
   const id = 'f83e9874-2164-4411-a5c0-650d143006cf'
   const modules = [...Array.from({ length: 19 }, (_, i) => 'module' + String(i).padStart(2, '0')), 'monitor']
@@ -1288,4 +1331,135 @@ test('module pagination keeps replicas together and scopes page refresh and deta
   await expect(cards).toHaveCount(1)
   await expect(cards.locator('.module-summary')).toBeFocused()
   await expect(page).toHaveURL(url => url.searchParams.get('page') === '2' && !url.searchParams.has('detail_module'))
+})
+
+test('frontend gap evidence stays per node and per metric through pause, timeout, recovery and denial', async ({ page }) => {
+  await backend(page, { identity: identity(hostPermissions), instances: [] })
+  const nodes = [
+    { node_id: boundHostID, display_name: '采集节点 A', enabled: true },
+    { node_id: '10000000-0000-4000-8000-000000000002', display_name: '采集节点 B', enabled: true }
+  ]
+  const first = '2026-10-10T00:00:05.125Z', next = '2026-10-10T00:00:18Z'
+  let phase = 'valid'
+  await page.route('**/api/v1/monitor/platform/frontend_nodes', route => route.fulfill({ json: { data: nodes } }))
+  await page.route('**/api/v1/monitor/platform/frontend_observations?*', route => {
+    const params = new URL(route.request().url()).searchParams
+    const node = nodes.find(item => item.node_id === params.get('node_id'))
+    const a = node === nodes[0]
+    if (a && phase === 'timeout') return route.fulfill({ status: 504, json: { error_code: 'observability_query_timeout' } })
+    if (a && phase === 'denied') return route.fulfill({ status: 403, json: {} })
+    const sampled_at = a && phase === 'valid' ? first : next
+    const row = { module: 'monitor', mode: 'kubernetes', entry_up: true, asset_up: true, sampled_at,
+      cpu_cores: a && phase === 'warming' ? null : 0, memory_bytes: (a ? 8 : 4) * 1024 ** 2 }
+    return route.fulfill({ json: { node, source_state: 'collecting', queried_at: '2026-10-10T00:00:20Z', data: [row] } })
+  })
+  await page.goto('/service-resources?detail_module=monitor&refresh=off')
+  const a = page.locator('.frontend-detail').filter({ hasText: '采集节点 A' })
+  const b = page.locator('.frontend-detail').filter({ hasText: '采集节点 B' })
+  const refresh = page.getByRole('button', { name: '刷新', exact: true })
+  await expect(a).toContainText('0.00 核')
+  await expect(a.locator('time').first()).toHaveAttribute('datetime', first)
+  await expect(b.locator('time').first()).toHaveAttribute('datetime', next)
+  phase = 'warming'
+  await refresh.click()
+  await expect(a).toContainText('等待完整 CPU 窗口')
+  await expect(a.locator('time').first()).toHaveAttribute('datetime', first)
+  await expect(a.locator('time').last()).toHaveAttribute('datetime', next)
+  nodes[0].enabled = false
+  await refresh.click()
+  await expect(a).toContainText('前端采集已停用')
+  await expect(a).not.toContainText('8.00 MiB')
+  await expect(a.locator('time').first()).toHaveAttribute('datetime', first)
+  await expect(b).toContainText('4.00 MiB')
+  nodes[0].enabled = true
+  phase = 'timeout'
+  await refresh.click()
+  await expect(a).toContainText('资源查询超时')
+  await expect(a.locator('time').first()).toHaveAttribute('datetime', first)
+  phase = 'recovered'
+  await refresh.click()
+  await expect(a).toContainText('8.00 MiB')
+  await expect(a.locator('time').first()).toHaveAttribute('datetime', next)
+  phase = 'denied'
+  await refresh.click()
+  await expect(page.locator('.frontend-detail')).toHaveCount(0)
+  await expect(page.locator('.sample-time')).toHaveCount(0)
+})
+
+test('failed worker scrape is distinct from its last valid CPU and memory samples', async ({ page }) => {
+  const state = await backend(page, { instances: [{ id: 2 }] })
+  await page.goto('/service-resources?detail_module=monitor&refresh=off')
+  const worker = page.getByTestId('process-instance')
+  await expect(worker).toContainText('0.00 核')
+  await expect(worker.locator('time')).toHaveCount(2)
+  const stamp = await worker.locator('time').first().getAttribute('datetime')
+  state.setEnd('2026-10-10T00:00:15Z')
+  state.setMode('failed')
+  await page.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(worker).toContainText('采集失败')
+  await expect(worker).not.toContainText('1.00 GiB')
+  await expect(worker.locator('time').first()).toHaveAttribute('datetime', stamp)
+  state.setMode('denied')
+  await page.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(worker).toHaveCount(0)
+})
+
+for (const authorized of [true, false]) test(`service pause evidence respects read scope and worker purpose (${authorized})`, async ({ page }) => {
+  const permissions = authorized ? [...hostPermissions, 'monitor.monitoring_target.read'] : hostPermissions
+  const state = await backend(page, { identity: identity(permissions), instances: [
+    { id: 2, module_name: 'transfer', metadata: { runtime_name: 'continuous_sync' } }
+  ] })
+  state.setMode('failed')
+  let reads = 0
+  await page.route('**/api/v1/monitor/platform/automatic_collection_scopes', route => {
+    reads++
+    return route.fulfill({ json: { data: [
+      { kind: 'service', module_name: 'transfer', role: 'worker', runtime_name: 'sync', enabled: false, observation: 'stopped' },
+      { kind: 'service', module_name: 'transfer', role: 'worker', runtime_name: 'continuous_sync', enabled: false, observation: 'stopping' }
+    ] } })
+  })
+  await page.goto('/service-resources?refresh=off')
+  await expect(page.locator('.module-summary')).toContainText('采集失败')
+  expect(reads).toBe(0)
+  await page.locator('.module-summary').click()
+  await expect(page.getByTestId('process-instance')).toContainText('采集失败')
+  const pause = page.getByTestId('collection-pause')
+  if (authorized) {
+    await expect(pause).toContainText('正等待停采')
+    await expect(pause).not.toContainText('已停采')
+  } else {
+    await expect(pause).toHaveCount(0)
+  }
+  state.setMode('valid')
+  await page.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(page.getByTestId('process-instance')).toContainText('1.00 GiB')
+  await expect(pause).toHaveCount(0)
+  expect(reads).toBe(authorized ? 1 : 0)
+})
+
+test('expired process evidence never becomes a current value or a successful sample', async ({ page }) => {
+  await backend(page, { instances: [{ id: 1, role: 'backend' }] })
+  await page.route('**/platform/process_resource_summaries?*', async route => {
+    const stamp = '2026-10-10T00:00:00Z'
+    const series = [['process.cpu.core_equivalents', 'cores', 60], ['process.memory.resident_bytes', 'bytes', 0], ['process.uptime_seconds', 'seconds', 0]]
+    if (new URL(route.request().url()).searchParams.get('view') === 'cards') series.pop()
+    await route.fulfill({ json: { data: [{
+      subject: { kind: 'module_instance', id: 1, module_name: 'monitor', role: 'backend', instance_id: 'native-1' },
+      node_id: '', policy_version: 1, queried_at: stamp, lookback_seconds: 300,
+      collection: { state: 'stale', sampled_at: '2026-10-09T23:58:40Z' },
+      series: series.map(([metric_key, unit, window_seconds]) => ({
+        metric_key, unit, window_seconds, dimensions: {},
+        points: [{ evaluated_at: stamp, sampled_at: '2026-10-09T23:58:40Z', data_state: 'stale', value: 7 }]
+      }))
+    }] } })
+  })
+  await page.goto('/service-resources?refresh=off')
+  const summary = page.locator('.module-summary')
+  await expect(summary).toContainText('已过期')
+  await expect(summary).not.toContainText('7.00 核')
+  await summary.click()
+  const instance = page.getByTestId('process-instance')
+  await expect(instance).toContainText('样本已过期')
+  await expect(instance.locator('.sample-time').first()).toContainText('暂无记录')
+  await expect(instance.locator('.sample-time time')).toHaveCount(0)
 })

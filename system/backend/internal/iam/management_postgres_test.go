@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -84,6 +85,46 @@ func TestIAMManagementServicesAgainstPostgres(t *testing.T) {
 	if _, err := identityService.AuthenticateLocalAccount(ctx, "managed-user", "managed-password-reset", loginAudit); err != nil {
 		t.Fatalf("new password did not authenticate after managed reset: %v", err)
 	}
+	t.Run("concurrent suspension leaves no usable login", func(t *testing.T) {
+		concurrentUser, err := userService.Create(ctx, CreateManagedLocalUserInput{
+			Username: "concurrent-disabled", Password: "concurrent-password", DisplayName: "Concurrent Disabled", Audit: platformAudit,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		results := make(chan error, 17)
+		var wait sync.WaitGroup
+		for i := 0; i < 16; i++ {
+			wait.Add(1)
+			go func() {
+				defer wait.Done()
+				<-start
+				_, loginErr := identityService.AuthenticateLocalAccount(ctx, "concurrent-disabled", "concurrent-password", loginAudit)
+				results <- loginErr
+			}()
+		}
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			<-start
+			_, suspendErr := userService.Suspend(ctx, ChangeManagedUserStatusInput{
+				UserID: concurrentUser.ID, Reason: "concurrent security disable", Audit: platformAudit,
+			})
+			results <- suspendErr
+		}()
+		close(start)
+		wait.Wait()
+		close(results)
+		for resultErr := range results {
+			if resultErr != nil && !errors.Is(resultErr, commonapi.ErrUnauthorized) {
+				t.Fatalf("concurrent operation returned %v", resultErr)
+			}
+		}
+		if _, err := identityService.AuthenticateLocalAccount(ctx, "concurrent-disabled", "concurrent-password", loginAudit); !errors.Is(err, commonapi.ErrUnauthorized) {
+			t.Fatalf("disabled account authenticated = %v", err)
+		}
+	})
 	assertIAMServiceAuditCount(t, db, "iam.local_account.password_reset", AuditResultSucceeded, 1)
 
 	createManagementMFACredential(t, ctx, repository, createdUser.ID)

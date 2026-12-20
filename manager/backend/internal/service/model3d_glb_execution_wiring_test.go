@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -108,7 +107,7 @@ func TestGLBOwnerWiringPublishesOnlyAfterBoundLeaseAndFinalConsumption(t *testin
 			}
 			var revoked atomic.Bool
 			var issueCalls, consumeCalls atomic.Int64
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := authtest.NewExecutionServiceServer(t, "7", "addp-manager", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "POST" || r.Header.Get("Cookie") != "" {
 					t.Error("noncanonical authorization request")
 				}
@@ -157,7 +156,7 @@ func TestGLBOwnerWiringPublishesOnlyAfterBoundLeaseAndFinalConsumption(t *testin
 					return
 				}
 				_ = json.NewEncoder(w).Encode(commonClient.ManagerFileAccessObservation{ObservedAt: time.Now().UTC(), Engine: engine})
-			}))
+			}), "addp_at_current_manager_service")
 			t.Cleanup(server.Close)
 			svc.SetSourceAuthorizationClients(glbMetaDetailFixture{item}, commonClient.NewSystemExecutionAuthorizationClient(server.URL, server.Client()), commonClient.NewSystemServiceClient(server.URL, &profileServiceTokenForTest{}, server.Client()))
 			executor := &glbOwnerConversionFixture{t: t, repo: repo, previous: previous, revoked: &revoked, revoke: outcome != "success"}

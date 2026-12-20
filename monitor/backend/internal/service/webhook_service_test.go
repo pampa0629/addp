@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/infra/database/databasetest"
 	commonModels "github.com/addp/common/models"
 	secretcipher "github.com/addp/common/secretcipher"
 	monitorModels "github.com/addp/monitor/internal/models"
@@ -452,4 +453,30 @@ func jsonContainsKey(encoded []byte, key string) bool {
 	}
 	_, exists := value[key]
 	return exists
+}
+
+func TestNotificationClaimPagesPastBusyNullDeadlines(t *testing.T) {
+	db := newWebhookServiceTestDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	past := now.Add(-time.Minute)
+	add := func(status string, next *time.Time) uint {
+		row := monitorModels.WebhookDelivery{DeliveryID: uuid.NewString(), Status: status, NextAttemptAt: next, LeaseExpiresAt: &past, Payload: commonModels.JSONMap{"event": "test"}}
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		return row.ID
+	}
+	due := add("pending", &past)
+	var busy []any
+	for range 32 {
+		busy = append(busy, add("delivering", nil))
+	}
+	expired := add("delivering", nil)
+	databasetest.SimulateOceanBaseLocks(t, db, busy...)
+	for _, want := range []uint{expired, due} {
+		got, err := claimNotificationDelivery[monitorModels.WebhookDelivery](t.Context(), db, now, now.Add(time.Minute), map[string]any{"claimed_by": "worker"}, nil)
+		if err != nil || got == nil || got.ID != want || got.AttemptCount != 1 || got.Status != "delivering" || got.DeliveryID == "" {
+			t.Fatalf("want delivery %d, got %+v, %v", want, got, err)
+		}
+	}
 }

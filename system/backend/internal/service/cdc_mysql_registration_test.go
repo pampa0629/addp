@@ -56,6 +56,10 @@ func TestMySQLCDCTargetRegistrar(t *testing.T) {
 			t.Fatalf("expected column privilege denial, got %v", err)
 		}
 	}
+	refresh := func(b client.ApprovedCDCTarget) error { return RefreshMySQLCDCTarget(ctx, dir, conn, &b) }
+	if err := refresh(base); err == nil {
+		t.Fatal("worker claim recreated a missing binding")
+	}
 	if err := register(base); err != nil {
 		t.Fatal(err)
 	}
@@ -76,9 +80,30 @@ func TestMySQLCDCTargetRegistrar(t *testing.T) {
 			t.Fatalf("accepted mismatched approval: %+v", input)
 		}
 	}
+	// Simulate expiry by the target's clock without a sleep or a shared database.
+	if _, err := registrar.ExecContext(ctx, "UPDATE _addp_transfer_cdc_approvals SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE apply_identity=?", base.ApplyIdentity); err != nil {
+		t.Fatal(err)
+	}
+	invalid := base
+	invalid.Revision++
+	invalid.Table = "Orders"
+	if err := refresh(invalid); err == nil || refresh(base) == nil {
+		t.Fatal("accepted a renamed table or changed expiry at the same revision")
+	}
 	current := base
 	current.Revision++
 	current.ExpiresAt = current.ExpiresAt.Add(time.Hour)
+	if err := refresh(current); err != nil {
+		t.Fatal(err)
+	}
+	var persisted bool
+	if err := registrar.QueryRowContext(ctx, "SELECT revision=? AND expires_at=? AND expires_at>UTC_TIMESTAMP(6) FROM _addp_transfer_cdc_approvals WHERE apply_identity=?", current.Revision, current.ExpiresAt, current.ApplyIdentity).Scan(&persisted); err != nil || !persisted {
+		t.Fatalf("renewal not stored: %v", err)
+	}
+	if err := refresh(current); err != nil || refresh(base) == nil {
+		t.Fatal("renewal is not idempotent or accepted a stale revision")
+	}
+	current.Revision++
 	if err := register(current); err != nil {
 		t.Fatal(err)
 	}

@@ -32,11 +32,19 @@ func (s *Service) ListAuthorizationNodes(ctx context.Context, actor Actor, engin
 		return nil, commonapi.ErrBadRequest
 	}
 	var owner authorizationfacts.NodeIdentityOwnerPageQuery
+	var leafOnly bool
 	qualify := func() error {
 		return s.withEngineManagementScope(ctx, actor, engineID, authorization.PermissionSystemEngineAccessGrantRead, false, func(tx *Repository, check func() error) error {
 			engine, err := tx.engine(ctx, actor.TenantID, engineID, false)
 			if err != nil {
 				return err
+			}
+			leafOnly = authorizationfacts.RootHasDirectItems(engine.EngineType)
+			if leafOnly {
+				if !authorizationfacts.NodeIdentityMatchesEngine(engine.EngineType, query.Target) {
+					return commonapi.ErrBadRequest
+				}
+				return check()
 			}
 			owner, err = query.ForEngine(engine.EngineType)
 			if err != nil {
@@ -48,6 +56,21 @@ func (s *Service) ListAuthorizationNodes(ctx context.Context, actor Actor, engin
 	if err := qualify(); err != nil {
 		return nil, err
 	}
+	// With no namespace level, Meta only needs to prove the root itself.
+	if leafOnly {
+		if s.nodeIdentities == nil {
+			return nil, ErrAuthorizationFactsUnavailable
+		}
+		q := authorizationfacts.NodeIdentityQuery{Target: query.Target}
+		parent, err := s.nodeIdentities.ResolveNodeIdentity(ctx, uint(actor.TenantID), q)
+		if qualifyErr := qualify(); qualifyErr != nil {
+			return nil, qualifyErr
+		}
+		if !leafOnly || err != nil || parent == nil || parent.Validate(uint(actor.TenantID), q) != nil {
+			return nil, ErrAuthorizationFactsUnavailable
+		}
+		return &authorizationfacts.NodeIdentityPage{Parent: *parent, Nodes: []authorizationfacts.NodeIdentity{}, Page: query.Page, PageSize: query.PageSize}, nil
+	}
 	if s.nodeIdentityPages == nil {
 		return nil, ErrAuthorizationFactsUnavailable
 	}
@@ -55,7 +78,7 @@ func (s *Service) ListAuthorizationNodes(ctx context.Context, actor Actor, engin
 	if qualifyErr := qualify(); qualifyErr != nil {
 		return nil, qualifyErr
 	}
-	if err != nil || result == nil || owner.ValidatePage(uint(actor.TenantID), result) != nil {
+	if leafOnly || err != nil || result == nil || owner.ValidatePage(uint(actor.TenantID), result) != nil {
 		return nil, ErrAuthorizationFactsUnavailable
 	}
 	return result, nil

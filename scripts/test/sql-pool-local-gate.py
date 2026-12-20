@@ -171,18 +171,11 @@ class LocalPool(CORE.Lifecycle):
 
     def browser(self):
         self.announce("browser_timeout_and_recovery")
-        allowed = ("ADDP_ONLINE_TEST_USER_USERNAME", "ADDP_ONLINE_TEST_USER_PASSWORD",
-                   "ADDP_ONLINE_TEST_USER_ACCESS_TOKEN", "ADDP_ONLINE_POOL_OPERATOR_USERNAME", "ADDP_ONLINE_POOL_OPERATOR_PASSWORD")
-        public_keys = ("PATH", "HOME", "TMPDIR", "DOCKER_HOST", "NO_PROXY", "no_proxy", POOL.LOCAL_RUN, "ADDP_ONLINE_TEST_RUN_ID",
-                       "ADDP_ONLINE_SECRET_DIR", "ADDP_ONLINE_ARTIFACT_DIR", "CONSOLE_URL", "GATEWAY_URL", "ADDP_POOL_META_GATE")
         report = self.private / "browser" / "sql-pool-console.json"
-        env = {key: self.env[key] for key in public_keys if key in self.env}
-        env.update({key: self.identities[key] for key in allowed})
-        env.update(ADDP_ONLINE_POOL_EXPECTATIONS=str(self.private / "pool-expectations.json"),
-                   ADDP_ONLINE_POOL_REPORT=str(report), ADDP_ONLINE_POOL_PRIVATE=str(self.private))
-        self.execute(["bash", "-c", 'cd console/frontend && exec npm exec -- playwright test '
-                      'e2e/online/sql-pool-consumer-flow.spec.js --config=playwright.online.config.js'],
-                     environment=env, timeout=900)
+        with POOL.browser_environment({**self.env, **self.identities}, self.private, report, self.checkout) as env:
+            self.execute(["bash", "-c", 'cd console/frontend && exec npm exec -- playwright test '
+                          'e2e/online/sql-pool-consumer-flow.spec.js --config=playwright.online.config.js'],
+                         environment=env, timeout=900)
         evidence = json.loads(report.read_text())
         expected = json.loads((self.private / "pool-expectations.json").read_text())
         validate_local_browser(evidence, expected)
@@ -235,7 +228,8 @@ class LocalPool(CORE.Lifecycle):
         proxy = self.private / "proxy"
         self.execute(["go", "build", "-o", str(proxy), "scripts/test/testdata/sql-pool-meta/main.go"],
                      environment={**self.env, "GOOS": "linux", "GOARCH": architecture, "CGO_ENABLED": "0"})
-        self.execute(["bash", "-c", "cd console/frontend && npm ci && npm exec -- playwright install chromium"], timeout=900)
+        self.execute(["bash", "-c", "cd console/frontend && npm ci && npm exec -- playwright install chromium"],
+                     environment=POOL.online_browser.select(self.env, POOL.online_browser.INSTALL), timeout=900)
         self.announce("start_owned_deployment")
         documents = {}
         for file, services in (("docker-compose.infra.yml", INFRA), ("docker-compose.yml", names)):

@@ -9,12 +9,27 @@ import (
 	"testing/fstest"
 )
 
+// JSON unquoting returns utf8mb4_bin. A numeric CAST inherits the session
+// collation. Both physical guards must keep the same exact ID comparison.
+func TestSourceGrantEngineIDCollation(t *testing.T) {
+	const comparison = "(catalog_path->>'$.engine_id') COLLATE utf8mb4_0900_bin = CAST(engine_id AS CHAR)"
+	for _, name := range []string{"001_fulfillment_outcomes.sql", "002_source_grants.sql"} {
+		ddl, err := mysqlIAMFoundationSQL.ReadFile("mysql_source_grant_catalog/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(ddl), comparison) {
+			t.Errorf("%s: expected explicit binary comparison of the catalog engine ID", name)
+		}
+	}
+}
+
 func TestEmbeddedMigrationCatalog(t *testing.T) {
 	catalog, err := ReadCatalog(EmbeddedSQL, DefaultMigrationsRoot)
 	if err != nil {
 		t.Fatalf("ReadCatalog() error = %v", err)
 	}
-	const latestVersion = 348
+	const latestVersion = 354
 	if catalog.LatestVersion != latestVersion {
 		t.Fatalf("LatestVersion = %d, want %d", catalog.LatestVersion, latestVersion)
 	}

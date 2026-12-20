@@ -254,11 +254,7 @@ func (c *SystemServiceClient) developFileTenantCredential(ctx context.Context, t
 		tenant != strconv.FormatUint(uint64(*c.tenantID), 10) || ctx.Err() != nil {
 		return "", errors.New("Develop file access requires current bound Tenant Service context")
 	}
-	credential, err := c.tenantTokens.Token(ctx, *c.tenantID)
-	if err != nil || !validExecutionBearer(credential) {
-		return "", errors.New("Develop file Service credential unavailable")
-	}
-	return credential, nil
+	return c.executionServiceCredential(ctx, "addp-develop")
 }
 
 func developFileObservationWindow(observed, expires, originalExpiry time.Time) bool {

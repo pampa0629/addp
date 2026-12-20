@@ -284,6 +284,121 @@ def render(release, workloads):
     return workloads
 
 
+def check_business_volume(storage, namespace, name, path, node):
+    claim = storage["PersistentVolumeClaim", namespace, name]
+    volume = storage["PersistentVolume", "", claim["spec"]["volumeName"]]
+    spec = volume["spec"]
+    ref = spec["claimRef"]
+    affinity = {"required": {"nodeSelectorTerms": [{"matchExpressions": [
+        {"key": "kubernetes.io/hostname", "operator": "In", "values": [node]}
+    ]}]}}
+    if (any(obj["status"]["phase"] != "Bound" or obj["metadata"].get("deletionTimestamp")
+            for obj in (claim, volume))
+            or (ref["namespace"], ref["name"], ref["uid"]) != (namespace, name, claim["metadata"]["uid"])
+            or spec["storageClassName"] != "local-path" or not path or spec["local"]["path"] != path
+            or spec["nodeAffinity"] != affinity):
+        raise ValueError(f"Unexpected business volume binding: {name}")
+
+
+def falkor_reader(pod, container):
+    # The ACL itself stays in the existing site Secret, never in the release.
+    option = '--requirepass "$REDISCLI_AUTH"'
+    acl = "--aclfile /addp-native-acl/users.acl"
+    command, = container["args"]
+    if (command.count(option) + command.count(acl) != 1
+            or command.count("--aclfile") != command.count(acl)
+            or command.count("--requirepass") != command.count(option)):
+        raise ValueError("Unexpected FalkorDB authentication arguments")
+    container["args"] = [command.replace(option, acl)]
+    for entries, expected in (
+        (pod["volumes"], {"name": "reader-acl", "secret": {"secretName": "falkordb-native-acl", "defaultMode": 292}}),
+        (container["volumeMounts"], {"name": "reader-acl", "mountPath": "/addp-native-acl", "readOnly": True}),
+    ):
+        matches = [v for v in entries if v["name"] == "reader-acl" or v.get("mountPath") == "/addp-native-acl"]
+        if not matches:
+            entries.append(expected)
+        elif matches != [expected]:
+            raise ValueError("Conflicting FalkorDB reader ACL")
+
+
+def render_business(workloads, directory, bindings, namespace):
+    """Replay the site's verified move without creating storage or changing live objects."""
+    state = read_json(directory / "business-state.json")
+    storage = {}
+    for item in bindings["items"]:
+        meta = item["metadata"]
+        key = item["kind"], meta.get("namespace", ""), meta["name"]
+        if key in storage:
+            raise ValueError("Duplicate storage identity")
+        storage[key] = item
+    seen = set()
+    if workloads["kind"] != "List" or workloads["apiVersion"] != "v1" or not workloads["items"]:
+        raise ValueError("Expected a nonempty v1 List of business Deployments")
+    for obj in workloads["items"]:
+        meta = obj["metadata"]
+        name = meta["name"]
+        if (obj["kind"] != "Deployment" or obj["apiVersion"] != "apps/v1" or not namespace
+                or meta["namespace"] != namespace or not SERVICE.fullmatch(name) or name in seen):
+            raise ValueError("Unexpected or duplicate business Deployment")
+        seen.add(name)
+        spec = obj["spec"]
+        pod = spec["template"]["spec"]
+        container, = pod["containers"]
+        if (spec.get("replicas", 1) != 1 or spec["strategy"]["type"] != "Recreate"
+                or "nodeName" in pod or container["name"] != name):
+            raise ValueError(f"Unexpected business template: {name}")
+        saved = state[name]
+        node = saved["node"]
+        selector = pod.get("nodeSelector", {})
+        if not node or selector.get("kubernetes.io/hostname", node) != node:
+            raise ValueError(f"Conflicting business placement: {name}")
+        stateless = name in {"spark-master", "spark-worker-1", "spark-worker-2", "tidb"}
+        record = read_json(directory / (name + ("-placement.json" if stateless else ".json")))
+        original = record["image"]
+        image = saved["image"]
+        digest = original.split("@sha256:")[-1] if "@sha256:" in original else original.rsplit(":", 1)[-1]
+        if (not DIGEST.fullmatch("sha256:" + digest)
+                or image != (original if stateless else record["newimage"])
+                or (not stateless and not (image.startswith(IMAGE_HOST + "/site/") and image.endswith(":" + digest)))
+                or container["image"] not in (original, image)):
+            raise ValueError(f"Unverified business image: {name}")
+        container["image"] = image
+        volumes = {i: v["persistentVolumeClaim"] for i, v in enumerate(pod.get("volumes", []))
+                   if "persistentVolumeClaim" in v}
+        if stateless:
+            if volumes or saved["claims"]:
+                raise ValueError(f"Unexpected stateful mount: {name}")
+            pod.setdefault("nodeSelector", {})["kubernetes.io/hostname"] = node
+            if name == "tidb" and pod.get("affinity"):
+                if pod["affinity"] != record["affinity"]:
+                    raise ValueError("Unexpected TiDB affinity")
+                del pod["affinity"]
+            if name == "spark-master":
+                if pod.get("hostname") != name:
+                    raise ValueError("Spark master hostname must resolve locally")
+                env = container.setdefault("env", [])
+                if any(v.get("value") not in ("0.0.0.0", name) for v in env if v["name"] == "SPARK_MASTER_HOST"):
+                    raise ValueError("Unexpected Spark master advertisement")
+                env[:] = [v for v in env if v["name"] != "SPARK_MASTER_HOST"]
+                env.append({"name": "SPARK_MASTER_HOST", "value": name})
+            continue
+        moves = record["volumes"]
+        if (not moves or len(set(saved["claims"])) != len(moves)
+                or sorted(volumes) != sorted(m["i"] for m in moves)
+                or [m["new"] for m in moves] != saved["claims"]):
+            raise ValueError(f"Business volume set changed: {name}")
+        for move in moves:
+            claim = volumes[move["i"]]
+            new = move["new"]
+            if move["orig"] == new or claim["claimName"] not in (move["orig"], new):
+                raise ValueError(f"Unexpected source claim: {name}")
+            check_business_volume(storage, namespace, new, move["dest"], node)
+            claim["claimName"] = new
+        if name == "falkordb":
+            falkor_reader(pod, container)
+    return workloads
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
@@ -298,9 +413,17 @@ def main():
     render_action = actions.add_parser("render")
     render_action.add_argument("--release", required=True, type=Path)
     render_action.add_argument("--workloads", required=True, type=Path)
+    business = actions.add_parser("render-business", help="Replay verified business volume and node placement")
+    business.add_argument("--workloads", required=True, type=Path)
+    business.add_argument("--verified", required=True, type=Path)
+    business.add_argument("--bindings", required=True, type=Path)
+    business.add_argument("--namespace", required=True)
     args = parser.parse_args()
     try:
-        if args.action == "pair":
+        if args.action == "render-business":
+            print(json_text(render_business(read_json(args.workloads), args.verified,
+                                            read_json(args.bindings), args.namespace)), end="")
+        elif args.action == "pair":
             print(json_text(pair(args.arm64, args.amd64)), end="")
         elif args.action == "export":
             export_bundle(read_release(args.release), args.output.resolve())

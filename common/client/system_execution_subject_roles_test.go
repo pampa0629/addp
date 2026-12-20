@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/addp/common/authorization/authtest"
 	"github.com/addp/common/execution"
 )
 
@@ -39,7 +39,7 @@ func TestExecutionSubjectRolesClient(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := authtest.NewExecutionServiceServer(t, "3", "addp-develop", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				if r.Method != "POST" || r.URL.Path != "/api/v1/system/execution-authorizations/9/subject-roles" || r.Header.Get("Authorization") != "Bearer addp_at_current_service" {
 					t.Error("wrong transport")
@@ -53,7 +53,7 @@ func TestExecutionSubjectRolesClient(t *testing.T) {
 					tc.mutate(&body)
 				}
 				json.NewEncoder(w).Encode(body)
-			}))
+			}), "addp_at_current_service")
 			defer server.Close()
 			client := NewSystemServiceClient(server.URL, staticSystemServiceTokenSource("addp_at_current_service"), server.Client()).WithTenantID(3)
 			for i := 0; i < 2; i++ {
@@ -71,7 +71,7 @@ func TestExecutionSubjectRolesClient(t *testing.T) {
 	for _, tc := range []string{"redirect", "unknown", "duplicate", "forbidden"} {
 		t.Run(tc, func(t *testing.T) {
 			calls := 0
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := authtest.NewExecutionServiceServer(t, "3", "addp-develop", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				switch tc {
 				case "redirect":
@@ -87,7 +87,7 @@ func TestExecutionSubjectRolesClient(t *testing.T) {
 					w.WriteHeader(403)
 					w.Write([]byte(`{"error":"private raw detail"}`))
 				}
-			}))
+			}), "addp_at_current_service")
 			defer server.Close()
 			client := NewSystemServiceClient(server.URL, staticSystemServiceTokenSource("addp_at_current_service"), server.Client()).WithTenantID(3)
 			got, err := client.ResolveExecutionSubjectRoles(context.Background(), auth, "develop", req)

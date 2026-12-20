@@ -7,18 +7,19 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
+	"github.com/addp/common/httptrace"
 	"github.com/addp/common/jsonmap"
 )
 
 // metaOwnerQuery is the sole bounded transport for read-only Meta owner queries.
 // It neither follows redirects nor replays a command after credential expiry.
 func (c *MetaClient) metaOwnerQuery(ctx context.Context, tenantID uint, method, path string, input any, maxBytes, maxDepth int) ([]byte, error) {
-	copy := *c.WithTenantID(tenantID)
-	transport := *copy.httpClient
+	bound := c.WithTenantID(tenantID)
+	transport := *bound.httpClient
 	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	copy.httpClient = &transport
 	var body []byte
 	var err error
 	if input != nil {
@@ -27,7 +28,7 @@ func (c *MetaClient) metaOwnerQuery(ctx context.Context, tenantID uint, method, 
 	if err != nil || len(body) > maxBytes {
 		return nil, errors.New("invalid Meta identity query size")
 	}
-	req, err := http.NewRequestWithContext(ctx, method, copy.baseURL+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, bound.baseURL+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +40,11 @@ func (c *MetaClient) metaOwnerQuery(ctx context.Context, tenantID uint, method, 
 		timing.Preparation = time.Since(timing.started)
 		started = time.Now()
 	}
-	response, err := copy.do(req)
+	// Owner reads must return the first response, even for a bodyless GET.
+	if err := bound.addAuth(req); err != nil {
+		return nil, &TenantTransportError{Method: method, Path: path, Cause: err}
+	}
+	response, err := httptrace.Do(&transport, req, bound.baseURL)
 	if timing != nil {
 		timing.HTTP = time.Since(started)
 	}
@@ -47,6 +52,12 @@ func (c *MetaClient) metaOwnerQuery(ctx context.Context, tenantID uint, method, 
 		return nil, &TenantTransportError{Method: method, Path: path, Cause: err}
 	}
 	defer response.Body.Close()
+	if method == http.MethodGet && response.StatusCode == http.StatusUnauthorized {
+		// Only the next explicit revision read may obtain a new credential.
+		if source, ok := bound.serviceTokenSource.(ServiceTokenInvalidator); ok {
+			source.InvalidateToken(tenantID, strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer "))
+		}
+	}
 	if response.StatusCode != http.StatusOK {
 		var failure struct {
 			ErrorCode string `json:"error_code"`

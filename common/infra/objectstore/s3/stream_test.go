@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	sdk "github.com/minio/minio-go/v7"
@@ -103,5 +104,66 @@ func TestPartBudget(t *testing.T) {
 	}
 	if capacity < 5<<40 {
 		t.Fatal("stream part budget below 5 TiB")
+	}
+}
+
+func TestCreateUsesConditionalPut(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		call := calls.Add(1)
+		if r.Method != "PUT" || r.Header.Get("If-None-Match") != "*" || r.URL.RawQuery != "" {
+			t.Errorf("expected a single conditional PUT, got %s %s", r.Method, r.URL)
+		}
+		io.Copy(io.Discard, r.Body)
+		if call > 1 {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			fmt.Fprint(w, "<Error><Code>PreconditionFailed</Code></Error>")
+			return
+		}
+		w.Header().Set("ETag", `"abcdef"`)
+	}))
+	defer server.Close()
+	client, err := sdk.New(strings.TrimPrefix(server.URL, "http://"), &sdk.Options{Region: "us-east-1", Creds: credentials.NewStaticV4("", "", "")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	area := New(client, "private-models").(*areaStore)
+	write := func() error {
+		return area.Create(context.Background(), "model.zip", strings.NewReader("abc"), 3, "application/zip")
+	}
+	if err := write(); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(); err == nil || calls.Load() != 2 {
+		t.Fatalf("conflict: %v calls=%d", err, calls.Load())
+	}
+}
+
+func TestRequireNoBucketPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		status  int
+		body    string
+		allowed bool
+	}{
+		{404, "<Error><Code>NoSuchBucketPolicy</Code></Error>", true},
+		{403, "<Error><Code>AccessDenied</Code></Error>", false},
+		{200, `{"Statement":[{"Effect":"Allow","Principal":"*"}]}`, false},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" || !r.URL.Query().Has("policy") {
+				t.Errorf("unexpected request %s", r.URL)
+			}
+			w.WriteHeader(tc.status)
+			fmt.Fprint(w, tc.body)
+		}))
+		client, err := sdk.New(strings.TrimPrefix(server.URL, "http://"), &sdk.Options{Region: "us-east-1", Creds: credentials.NewStaticV4("", "", "")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = New(client, "private-models").(*areaStore).RequireNoBucketPolicy(context.Background())
+		server.Close()
+		if (err == nil) != tc.allowed {
+			t.Errorf("policy response %d: %v", tc.status, err)
+		}
 	}
 }

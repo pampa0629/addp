@@ -25,7 +25,7 @@ func TestCatalogResourceRoutesRequireCatalogServiceAndResolveCurrentMetric(t *te
 	for _, statement := range []string{
 		`ATTACH DATABASE ':memory:' AS standard`,
 		`CREATE TABLE standard.catalog_resource_changes (
-			id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, source_type TEXT NOT NULL,
+			id INTEGER PRIMARY KEY AUTOINCREMENT, feed_seq INTEGER NOT NULL DEFAULT 1, tenant_id INTEGER NOT NULL, source_type TEXT NOT NULL,
 			source_identity INTEGER NOT NULL, operation TEXT NOT NULL, resource_version INTEGER NOT NULL,
 			snapshot JSON NOT NULL, observed_at DATETIME NOT NULL)`,
 		`CREATE TABLE standard.metric_definitions (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, category_id INTEGER, scope_type TEXT NOT NULL, owner_domain_id INTEGER, code TEXT NOT NULL, tags TEXT, draft_revision_id INTEGER, created_by INTEGER NOT NULL, updated_by INTEGER, created_at DATETIME, updated_at DATETIME, version INTEGER NOT NULL DEFAULT 1, lifecycle_state TEXT NOT NULL DEFAULT 'active')`,

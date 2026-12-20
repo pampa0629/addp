@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"io"
+	"log/slog"
 	"net/http"
 
 	commonapi "github.com/addp/common/api"
@@ -10,6 +11,7 @@ import (
 	"github.com/addp/common/jsonmap"
 	commonAuth "github.com/addp/common/middleware/auth"
 	commoni18n "github.com/addp/common/middleware/i18n"
+	"github.com/addp/common/middleware/logging"
 	metai18n "github.com/addp/meta/i18n"
 	"github.com/gin-gonic/gin"
 )
@@ -41,6 +43,7 @@ func (h *Handler) QueryDataItemAuthorizationFacts(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, metai18n.MsgAuthorizationFactsInvalid), "error_code": "meta_authorization_facts_invalid"})
 		return
 	}
+	logging.SetCompletionDiagnostics(c, slog.Int("fingerprint_count", len(input.Fingerprints)))
 	facts, err := h.metadataQueryService.QueryDataItemAuthorizationFacts(c.Request.Context(), commonAuth.GetTenantID(c), input)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": commoni18n.T(c, metai18n.MsgAuthorizationFactsUnavailable), "error_code": "meta_authorization_facts_unavailable"})

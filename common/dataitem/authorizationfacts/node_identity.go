@@ -217,7 +217,7 @@ func (p NodeIdentityPage) Validate(tenantID uint, q NodeIdentityPageQuery) error
 // The registered provider owns the path version, root and branch kinds.
 func nodeGrantModel(engineType string) (plugin.EngineCatalogModelSpec, bool) {
 	switch engineType {
-	case "postgresql", "nfs", "minio", "gaussdb", "highgo", "opengauss", "oracle", "dameng", "hdfs", "ftp", "rustfs", "mysql", "tidb", "oceanbase", "starrocks", "doris", "clickhouse", "mongodb", "iceberg_rest", "elasticsearch":
+	case "postgresql", "nfs", "minio", "gaussdb", "highgo", "opengauss", "oracle", "dameng", "hdfs", "ftp", "rustfs", "mysql", "tidb", "oceanbase", "starrocks", "doris", "clickhouse", "mongodb", "iceberg_rest", "elasticsearch", "redis", "kafka":
 	default:
 		return plugin.EngineCatalogModelSpec{}, false
 	}
@@ -228,6 +228,13 @@ func nodeGrantModel(engineType string) (plugin.EngineCatalogModelSpec, bool) {
 	}
 	model := provider.EngineCatalogModel()
 	return model, model.PathVersion == plugin.EngineCatalogPathVersion && len(model.Levels) != 0
+}
+
+// RootHasDirectItems recognizes a root whose only level consists of
+// DataItems. It has no namespace for Meta to enumerate below the root.
+func RootHasDirectItems(engineType string) bool {
+	model, ok := nodeGrantModel(engineType)
+	return ok && len(model.Levels) == 1 && model.Levels[0].Role == plugin.EngineCatalogRoleLeaf
 }
 
 // NavigationRoot describes a selectable root. Meta separately proves its existence.

@@ -5,6 +5,7 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 from importlib import import_module
 from pathlib import Path
 import subprocess
@@ -14,6 +15,8 @@ import time
 import uuid
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from xml.etree import ElementTree
+
+from scripts.test import online_browser
 
 REG = import_module("scripts.test.online-engine-registration")
 API = import_module("scripts.test.security-transfer-protection-online")
@@ -47,8 +50,57 @@ def check(condition, message):
         raise RuntimeError(message)
 
 
+# Only browser inputs and receipts live here. The identity file, grant cleanup
+# records, backing store keys and Polaris bootstrap credentials stay private.
+BROWSER_FILES = {
+    "cutover.json", "binding-transition.json", "edit-conflict-target.json", "case.json",
+    "append-versions.json", "table-revocation.json", "lease-count", "lifecycle-armed",
+    "lifecycle-case.json", "lifecycle-versions.json", "lifecycle-first-lease.json", "lifecycle-expired.json",
+    "replacement-observed.json", "replacement-granted.json", "parquet-dataset-case.json",
+    "parquet-dataset-append.json", "parquet-dataset-neighbor.json", "parquet-dataset-revocation.json",
+    "geoparquet-case.json", "geoparquet-revocation.json",
+    *(f"node-{phase}{suffix}.json" for phase in ("direct", "root", "recursive") for suffix in ("", "-scan", "-end")),
+}
+
+
+def browser_directory():
+    directory = Path(os.environ["ADDP_ONLINE_SECRET_DIR"]) / "iceberg-browser"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    return directory
+
+
 def private(name):
+    if name in BROWSER_FILES:
+        return browser_directory() / name
     return Path(os.environ["ADDP_ONLINE_SECRET_DIR"]) / name
+
+
+def fixture_tokens(keys):
+    tokens = {}
+    for line in private("identity.env").read_text().splitlines():
+        key, _, value = line.removeprefix("export ").partition("=")
+        if key in keys and re.fullmatch(r"'[^']+'", value):
+            tokens[key] = value[1:-1]
+    check(tokens.keys() == keys, "missing Iceberg fixture identity")
+    return tokens
+
+
+def browser_action(action):
+    if not (action in {
+        "resolve-conflict", "verify-edit-conflict", "stage-lifecycle", "replace-lifecycle", "grant-replacement",
+        "prepare-parquet-dataset", "append-parquet-dataset", "grant-dataset-neighbor", "revoke-parquet-dataset",
+        "prepare-geoparquet", "revoke-geoparquet", "append-iceberg", "revoke", "finish-metadata-only",
+    } or re.fullmatch(r"complete-binding [1-9][0-9]*|(?:issue|seed|finish)-node (?:direct|recursive|root)", action)):
+        return False
+    env = online_browser.select(os.environ, online_browser.RUNTIME | {
+        "ADDP_ONLINE_SECRET_DIR", "ADDP_ONLINE_ICEBERG_STORAGE", "ADDP_ONLINE_ICEBERG_COMPOSE_PROJECT",
+        "GATEWAY_URL", "ADDP_ONLINE_TEST_TENANT_ID",
+    })
+    env.update(fixture_tokens({"ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN", "ADDP_ONLINE_TEST_USER_ACCESS_TOKEN"}))
+    result = subprocess.run([sys.executable, "-m", "scripts.test.iceberg-table-read-online", *action.split()],
+                            env=env, cwd=Path(__file__).resolve().parents[2],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return result.returncode == 0
 
 
 def write(name, value):
@@ -63,7 +115,7 @@ def read(name):
 def polaris_lifecycle(operation, receipt):
     control = read("catalog-control.json")
     subprocess.run([sys.executable, "scripts/test/polaris-catalog.py", operation, str(private(receipt))],
-                   env={**os.environ, "POLARIS_TEST_URI": control["uri"], "POLARIS_BOOTSTRAP_SECRET": control["secret"]},
+                   env={**online_browser.select(os.environ, online_browser.RUNTIME), "POLARIS_TEST_URI": control["uri"], "POLARIS_BOOTSTRAP_SECRET": control["secret"]},
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=25)
 
 
@@ -553,11 +605,11 @@ def observe_preserved_grant(admin, user, recipient, grant, request_id, fingerpri
     query = urlencode({"recipient_type": "user", "recipient_id": recipient,
                        "catalog_path": json.dumps(grant["target"])})
     history = admin.request("GET", f"/api/v1/system/engines/{grant['engine']}/access_grants/history?{query}", (200,)).payload
-    check(history["total"] == len(history["data"]) == 1, "expected exactly one original physical Grant")
+    check(history["total"] == len(history["data"]) == 1, "expected exactly one original Grant")
     current, = history["data"]
     check(current["request_id"] == grant["request"] == request_id and current["action"] == "read" and
           current["item_fingerprint"] == fingerprint and current["revocation"] is None,
-          "physical Grant changed after the rejected warehouse operation")
+          "original read Grant changed")
     return user.request("POST", CHECK_PATH, (200,), {"targets": [grant["target"]]}).status
 
 
@@ -576,7 +628,7 @@ def verify_edit_conflict():
 def write_iceberg_fixture(operation):
     storage = read("storage.json")["connection"]
     control = read("catalog-control.json")
-    env = {**os.environ, "AWS_ACCESS_KEY_ID": storage["access_key"], "AWS_SECRET_ACCESS_KEY": storage["secret_key"],
+    env = {**online_browser.select(os.environ, online_browser.RUNTIME), "AWS_ACCESS_KEY_ID": storage["access_key"], "AWS_SECRET_ACCESS_KEY": storage["secret_key"],
            "POLARIS_TEST_URI": control["uri"], "POLARIS_BOOTSTRAP_SECRET": control["secret"],
            "POLARIS_TEST_STORAGE_ENDPOINT": "http://" + storage["endpoint"]}
     with private(f"{operation}-seed.log").open("x") as log:
@@ -776,6 +828,361 @@ def finish_node(phase, *, cleanup=False):
     private(NODE_GRANT).unlink()
 
 
+FIELD_GRANT = "iceberg-field-grant.json"
+FIELD_TABLE = "science/contacts"
+SECURITY = "/api/v1/security"
+FIELD_PERMISSIONS = {"manager.data_item.read", "meta.catalog.read", "security.protection_access_request.create",
+                     "develop.task.read", "develop.task.execute", "develop.data_read.execute", "system.execution_authorization.create"}
+FIELD_SCOPES = (("manager", "preview"), ("develop", "query"))
+FIELD_VALUES = {"phone": "13812345678", "telephone": "13987654321"}
+FIELD_EXECUTIONS = "/api/v1/develop/executions"
+REVIEW_PERMISSIONS = {"security.enrollment.create", "security.enrollment.read", "security.enrollment.update",
+                      "security.finding.read", "security.finding.update", "security.assessment.update",
+                      "security.protection_access_request.update", "security.protection_exemption.read"}
+
+
+def catalog_fields(phase, prior):
+    operation = "fields-" + phase
+    write_iceberg_fixture(operation)
+    polaris_lifecycle(operation, operation + ".json")
+    live = read(operation + ".json")
+    fields = live["fields"]
+    if phase == "initial":
+        check(set(fields) == {"phone", "telephone"} and len(set(fields.values())) == 2, "invalid contact schema")
+        return live
+    old = prior["fields"]
+    check(live["table_uuid"] == prior["table_uuid"] and live["schema_id"] != prior["schema_id"],
+          "expected a new schema on the same table")
+    if phase == "recreate":
+        check(set(fields) == set(old) and fields["telephone"] == old["telephone"] and
+              fields["mobile"] > max(old.values()) and live["snapshot_id"] != prior["snapshot_id"],
+              "replacement must allocate a new ID and contain fresh data")
+    else:
+        expected = ({"mobile": old["phone"], "telephone": old["telephone"]} if phase == "rename"
+                    else {"telephone": old["mobile"], "mobile": old["telephone"]})
+        check(fields == expected and live["snapshot_id"] == prior["snapshot_id"],
+              "rename or swap changed the row snapshot or lost field identity")
+    return live
+
+
+def verify_meta_fields(user, item, expected):
+    detail = user.request("GET", f"/api/v1/meta/items/{item['id']}", (200,)).payload
+    native = detail["attributes"]["type_info"]["table"]["native"]
+    check(detail["id"] == item["id"] and detail["fingerprint"] == item["fingerprint"] and
+          detail["full_name"] == FIELD_TABLE and
+          {key: native[key] for key in ("table_uuid", "schema_id", "snapshot_id")} ==
+          {key: expected[key] for key in ("table_uuid", "schema_id", "snapshot_id")} and
+          {f["name"]: f["id"] for f in native["schema"]["fields"]} == expected["fields"],
+          "Meta identity differs from expected scan")
+
+
+def protected_preview(user, locator, expected=None):
+    before = private("lease-count").stat().st_size
+    path = "/api/v1/manager/preview?" + urlencode(dict(locator=locator, page=1, page_size=20))
+    reply = user.request("GET", path, (403,) if expected is None else (200,))
+    leases = private("lease-count").stat().st_size - before
+    body = reply.payload
+    if expected is None:
+        check(set(body) == {"error", "error_code"} and body["error_code"] == "security_protection_required"
+              and isinstance(body["error"], str) and body["error"], "expected a content-free Security denial")
+        return dict(http=reply.status, error_code=body["error_code"], leases=leases, no_data=True)
+    data = body["data"]
+    check(body["preview_type"] == "table" and sorted(data["columns"]) == sorted(expected)
+          and data["rows"] == [expected] and data["has_more"] is False and leases > 0,
+          "unexpected protected Manager page")
+    return dict(http=reply.status, rows=1, leases=leases, columns=sorted(expected))
+
+
+def review_fields(security, reviewer, enrollment, names, previous):
+    findings = security.list_pages(reviewer, SECURITY + "/findings?" +
+                                   urlencode(dict(enrollment_id=enrollment["id"], snapshot_scope="current")))
+    check(sorted(f["component"]["key"] for f in findings) == sorted(names), "expected both detected fields")
+    current = {}
+    for finding in findings:
+        key = finding["component"]["key"]
+        check(finding["discovery_execution_id"] == enrollment["latest_discovery_execution_id"] and
+              finding["source_snapshot_hash"] == enrollment["latest_source_snapshot_hash"] and not finding.get("review"),
+              "finding is not from the latest discovery")
+        reviewed = reviewer.request("POST", SECURITY + f"/findings/{finding['id']}/reviews", (201,),
+                                    {"decision": "confirm", "rationale": "Confirm current Iceberg field identity"}).payload
+        assessment = reviewed["assessment"]
+        check(assessment["current"]["component"] == finding["component"] and
+              assessment["current"]["conclusion"] == "sensitive", "review did not bind the current component")
+        if key in previous:
+            prior = previous[key]
+            check(assessment["id"] == prior["id"] and assessment["current_revision"] == prior["current_revision"] + 1,
+                  "assessment revision did not advance")
+        current[key] = assessment
+    # Assessment keys are field paths. Protect the new name before retiring the absent path.
+    for key in previous.keys() - current.keys():
+        old = previous[key]
+        retired = reviewer.request("DELETE", SECURITY + "/assessments/" + old["id"], (200,), {
+            "version": old["version"], "rationale": "Retire the absent field path after confirming its new name",
+        }).payload
+        check(retired["current_revision"] == old["current_revision"] + 1, "old path still active")
+    return current
+
+
+def verify_exception(reviewer, subject, assessment, request_id, exemption_id, expires, state, scope):
+    grant = reviewer.request("GET", SECURITY + "/protection-exemptions/" + exemption_id, (200,)).payload
+    check(grant["effective_state"] == state and grant["assessment_id"] == assessment["id"] and
+          grant["current"]["assessment_revision"] == assessment["current_revision"] and
+          grant["current"]["source_request_id"] == request_id and grant["subject_id"] == subject and
+          (grant["consumer_owner"], grant["action"]) == scope and
+          min(expires, datetime.fromisoformat(grant["current"]["expires_at"].replace("Z", "+00:00"))) > datetime.now(timezone.utc),
+          f"expected the unexpired {scope[0]} exception for this user and assessment revision")
+
+
+def field_queries(sample):
+    for name, engine, delimiter in (("duckdb", sample["duck"], '"'), ("spark", sample["cluster"], "`")):
+        relation = ".".join(delimiter + part + delimiter for part in ("IcebergLake", *FIELD_TABLE.split("/")))
+        yield name, engine, relation
+
+
+def verify_protected_execution(payload, execution):
+    diagnostic = payload.get("error_details", {}).get("diagnostic", {})
+    check(payload.get("execution_id") == execution and payload.get("status") == "failed" and
+          diagnostic.get("stage") == "preparation" and diagnostic.get("reason") == "protection_operation_unsupported",
+          "expected a managed Iceberg refusal at Develop preparation")
+    encoded = json.dumps(payload)
+    check("result" not in (payload.get("metadata") or {}) and "protected_query_history" not in encoded and
+          all(value not in encoded for value in (*FIELD_VALUES.values(), "13711112222")),
+          "protected execution exposed result data")
+
+
+def verify_direct_result(result, execution, live, empty):
+    source = ["telephone", "phone"] if empty else ["phone"]
+    labels = ["other", "contact"] if empty else ["contact"]
+    expected = [] if empty else [{"contact": FIELD_VALUES["phone"]}]
+    data = result["metadata"]["result"]
+    identities = [{"table_uuid": live["table_uuid"], "field_id": live["fields"][name]} for name in source]
+    check(result["execution_id"] == execution and result["status"] == "success" and
+          data["columns"] == labels and [f["name"] for f in data["fields"]] == labels and
+          [f["iceberg"] for f in data["fields"]] == identities and
+          data["rows_count"] == len(expected) and data["summary"]["preview_rows"] == expected and
+          FIELD_VALUES["telephone"] not in json.dumps(result) and
+          (not empty or FIELD_VALUES["phone"] not in json.dumps(result)),
+          "unexpected direct Iceberg selection, native identity or result")
+    return dict(columns=labels, identities=identities, rows=len(expected))
+
+
+def probe_develop(security, applicant, sample, *, baseline=False, direct=None, empty=False):
+    # Iceberg supports a fixed single-table reader. A managed target must be
+    # refused before vending, even with an active Develop plaintext exemption.
+    evidence = {}
+    for name, engine, relation in field_queries(sample):
+        if baseline and name == "spark":
+            spark = import_module("scripts.test.spark-online-evidence")
+            master = "http://127.0.0.1:18080"
+            apps = spark.application_ids(spark.application_snapshot(master))
+        before = private("lease-count").stat().st_size
+        selection = "*"
+        if direct is not None:
+            quote = relation[0]
+            selection = ('"telephone" AS "other", ' if empty else '') + '"phone" AS "contact"'
+            selection = selection.replace('"', quote)
+        sql = f"SELECT {selection} FROM {relation} LIMIT {0 if empty else 1}"
+        history = security.DEVELOP.develop_execution(applicant, engine, "", time.monotonic() + 120, sql, "sql")
+        execution = history["execution_id"]
+        current = applicant.request("GET", f"{FIELD_EXECUTIONS}/{execution}/result", (200,)).payload
+        leases = private("lease-count").stat().st_size - before
+        record = evidence[name] = dict(execution=execution, engine=engine, leases=leases)
+        if baseline:
+            check(leases > 0, "no lease for an unmanaged Iceberg query")
+            for view, result in (("history", history), ("current", current)):
+                if direct is not None:
+                    record[view] = verify_direct_result(result, execution, direct, empty)
+                else:
+                    check(result["execution_id"] == execution and result["status"] == "success" and
+                          result["metadata"]["result"]["summary"]["preview_rows"] == [FIELD_VALUES],
+                          "expected one contact from the unmanaged Iceberg table")
+                    record[view + "_rows"] = 1
+            if name == "spark":
+                record["application_id"] = spark.completed_application(
+                    spark.application_snapshot(master), apps, "ADDP Iceberg table read")["id"]
+        else:
+            for result in (history, current):
+                verify_protected_execution(result, execution)
+            check(leases == 0, "protected execution requested a storage lease")
+            record.update(current_rows=0, history_rows=0, reason="protection_operation_unsupported")
+    return evidence
+
+
+def observe_prior_results(applicant, baseline):
+    # Preserve the original execution as audit evidence, never its old rows.
+    evidence = {}
+    for name, record in baseline.items():
+        execution = record["execution"]
+        views = evidence[name] = {}
+        for view, suffix, status in (("history", "", 200), ("current", "/result", 403)):
+            reply = applicant.request("GET", f"{FIELD_EXECUTIONS}/{execution}{suffix}", (status,))
+            body = reply.payload
+            if view == "history":
+                check(body.get("execution_id") == execution and body.get("status") == "success",
+                      "prior execution identity changed")
+            else:
+                check(body.get("error_code") == "data_protection_required",
+                      "expected a blocked prior Iceberg result")
+            encoded = json.dumps(body)
+            check("result" not in (body.get("metadata") or {}) and "preview_rows" not in encoded and
+                  all(value not in encoded for value in FIELD_VALUES.values()),
+                  "prior Iceberg execution still exposes result data")
+            views[view] = dict(http=reply.status, original_visible=False)
+    return evidence
+
+
+def observe_field_projections(applicant, sample):
+    # Record submission behavior separately from the protection decision.
+    evidence = {}
+    for name, engine, relation in field_queries(sample):
+        before = private("lease-count").stat().st_size
+        evidence[name] = {}
+        for kind, projection, suffix in (("alias", "phone AS contact", ""), ("expression", "length(phone) AS digits", ""),
+                                         ("filter", "*", " WHERE 1=1")):
+            reply = applicant.request("POST", FIELD_EXECUTIONS, (422,), {
+                "dev_type": "query", "trigger_type": "manual", "execution_config": {"engine_id": engine},
+                "content": {"query_type": "sql", "query": f"SELECT {projection} FROM {relation}{suffix}"},
+            })
+            check(set(reply.payload) == {"error", "error_code"} and
+                  reply.payload.get("error_code") == "iceberg_query_unsupported" and
+                  "Iceberg" in reply.payload.get("error", "") and
+                  private("lease-count").stat().st_size == before, "unexpected Iceberg projection response")
+            evidence[name][kind] = dict(http=reply.status, unresolved=True, leases=0)
+    return evidence
+
+
+def exercise_field_security(report):
+    API.require_hosted_initialization(os.environ)
+    security = import_module("scripts.test.security-plaintext-access-online")
+    sample = read("case.json")
+    tenant, engine = int(sample["tenant"]), sample["engine"]
+    keys = fixture_tokens({"ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN", "ADDP_ONLINE_ICEBERG_APPLICANT_TOKEN",
+                           "ADDP_ONLINE_ICEBERG_REVIEWER_TOKEN", "ADDP_ONLINE_FIXTURE_SECURITY_ACCESS_TOKEN"})
+
+    def actor(key):
+        return API.GatewayClient(os.environ["GATEWAY_URL"], keys[key], 30)
+
+    admin = actor("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    applicant = actor("ADDP_ONLINE_ICEBERG_APPLICANT_TOKEN")
+    reviewer = actor("ADDP_ONLINE_ICEBERG_REVIEWER_TOKEN")
+    reader = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+    subject = security.validate_user_identity(applicant, tenant, FIELD_PERMISSIONS, "applicant")["principal_id"]
+    reviewer_id = security.validate_user_identity(reviewer, tenant, REVIEW_PERMISSIONS, "reviewer")["principal_id"]
+    check(len({subject, reviewer_id, sample["principal"], context(admin, tenant)[0]}) == 4,
+          "independent applicant, reviewer, reader and warehouse administrator required")
+    API.initialize_fresh_governance(actor("ADDP_ONLINE_FIXTURE_SECURITY_ACCESS_TOKEN"), tenant, [{
+        "code": "phone", "detector": "addp.detector.phone_metadata/v2", "protection": {
+            "effect": "mask", "algorithm": "addp.mask.keep_prefix_suffix/v2",
+            "parameters": {"prefix_runes": 3, "suffix_runes": 4, "mask_rune": "*"},
+            "allowed_algorithms": ["addp.mask.keep_prefix_suffix/v2"], "invalid_value_effect": "suppress",
+        },
+    }])
+    live = catalog_fields("initial", None)
+    scan = API.wait_for_scan(admin, engine, time.monotonic() + 120)
+    facts = scanned_table(admin, engine, FIELD_TABLE, live["table_uuid"])
+    target = facts["boundary"]["native_target"]
+    grant = grant_read(admin, applicant, engine, subject, target, facts, file=FIELD_GRANT)
+    item = API.find_item(applicant, engine, FIELD_TABLE, "table")
+    check(item["fingerprint"] == facts["item_fingerprint"], "wrong field protection DataItem")
+    locator = API.build_item_locator(engine, item)
+    verify_meta_fields(applicant, item, live)
+    develop = report["develop"] = {}
+    develop["unmanaged"] = probe_develop(security, applicant, sample, baseline=True)
+    develop["direct"] = probe_develop(security, applicant, sample, baseline=True, direct=live)
+    develop["empty"] = probe_develop(security, applicant, sample, baseline=True, direct=live, empty=True)
+    base = SECURITY + "/protection-enrollments"
+    created = reviewer.request("POST", base, (201,), {"locator": locator}).payload
+    check(created["target"]["resource_identity"] == item["fingerprint"], "wrong enrollment target")
+    route = base + "/" + created["id"]
+
+    def acknowledged(execution=None):
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            status = reviewer.request("GET", route, (200,)).payload
+            if status["state"] == "active" and status.get("latest_discovery_execution_id") and (
+                    not execution or status["latest_discovery_execution_id"] == execution):
+                progress = status["owner_progress"]
+                check({p["consumer_owner"] for p in progress} == {"manager", "develop", "graph", "service", "transfer"},
+                      "missing protection owner")
+                if all(p["acknowledged"] for p in progress if p["consumer_owner"] in {"manager", "develop"}):
+                    return status
+            time.sleep(1)
+        raise RuntimeError("Security discovery or Manager/Develop acknowledgement did not converge")
+
+    enrollment = acknowledged()
+    assessments = review_fields(security, reviewer, enrollment, live["fields"], {})
+    acknowledged()
+    masked = {"phone": "138****5678", "telephone": "139****4321"}
+    report.update(applicant=subject, reviewer=reviewer_id, item_id=item["id"], fingerprint=item["fingerprint"],
+                  grant=grant, enrollment=created["id"], initial=dict(scan=scan, **live,
+                  masked=protected_preview(applicant, locator, masked)))
+    develop["managed"] = probe_develop(security, applicant, sample)
+    develop["prior_after_enrollment"] = observe_prior_results(applicant, develop["unmanaged"])
+    develop["direct_after_enrollment"] = observe_prior_results(applicant, develop["direct"])
+    develop["direct_managed"] = probe_develop(security, applicant, sample, direct=live)
+    develop["projections"] = observe_field_projections(applicant, sample)
+    for phase, column, raw, expected in (
+        ("rename", "phone", "13812345678", {"mobile": "138****5678", "telephone": "139****4321"}),
+        ("recreate", "mobile", "13812345678", {"mobile": "137****2222", "telephone": "139****4321"}),
+        ("swap", "mobile", "13711112222", {"telephone": "137****2222", "mobile": "139****4321"}),
+    ):
+        stage = report[phase] = dict(column=column)
+        assessment = assessments[column]
+        request_id, manager_id, expires = security.approve_access_request(
+            applicant, reviewer, assessment["id"], 600, FIELD_SCOPES)
+        acknowledged()
+        detail = reviewer.request("GET", SECURITY + "/protection-access-requests/" + request_id, (200,)).payload
+        grants = {(g["consumer_owner"], g["action"]): g["exemption_id"] for g in detail["authorizations"]}
+        check(grants.keys() == set(FIELD_SCOPES) and grants[FIELD_SCOPES[0]] == manager_id and
+              len(set(grants.values())) == 2, "expected separate Manager and Develop approvals")
+
+        def verify_both(state):
+            for scope, exemption in grants.items():
+                verify_exception(reviewer, subject, assessment, request_id, exemption, expires, state, scope)
+
+        verify_both("active")
+        stage.update(request=request_id, exception=manager_id, assessment_revision=assessment["current_revision"],
+                     plaintext=protected_preview(applicant, locator, {**masked, column: raw}))
+        query = stage["develop"] = dict(exception=grants[FIELD_SCOPES[1]])
+        query["active"] = probe_develop(security, applicant, sample)
+        if phase == "rename":
+            query["direct_active"] = probe_develop(security, applicant, sample, direct=live)
+        previous = live
+        live = catalog_fields(phase, previous)
+        stage.update(live)
+        verify_meta_fields(applicant, item, previous)
+        observe_preserved_grant(admin, applicant, subject, read(FIELD_GRANT), grant, item["fingerprint"])
+        stage["stale_meta"] = protected_preview(applicant, locator)
+        check(stage["stale_meta"]["leases"] > 0, "denial must cover the live page, not just Meta admission")
+        query["stale_meta"] = probe_develop(security, applicant, sample)
+        verify_meta_fields(applicant, item, previous)
+        verify_both("active")
+        stage["stale_meta"]["schema_id"] = previous["schema_id"]
+        stage["scan"] = API.wait_for_scan(admin, engine, time.monotonic() + 120)
+        verify_meta_fields(applicant, item, live)
+        stage["rescanned"] = protected_preview(applicant, locator)
+        execution = reviewer.request("POST", route + "/discovery-executions", (201,),
+                                     {"version": acknowledged()["version"]}).payload["execution_id"]
+        current = acknowledged(execution)
+        check(current["latest_source_snapshot_hash"] != enrollment["latest_source_snapshot_hash"],
+              "discovery retained the previous schema fingerprint")
+        stage["discovery"] = execution
+        stage["pending_review"] = protected_preview(applicant, locator)
+        assessments = review_fields(security, reviewer, current, live["fields"], assessments)
+        enrollment = acknowledged(execution)
+        verify_both("superseded")
+        query["reviewed"] = probe_develop(security, applicant, sample)
+        query.update(old_exception="superseded", unexpired=True)
+        stage.update(old_exception="superseded", unexpired=True, masked=protected_preview(applicant, locator, expected),
+                     revisions={k: v["current_revision"] for k, v in assessments.items()})
+        masked = expected
+    reader.request("POST", CHECK_PATH, (403,), {"targets": [target]})
+    report["system_after_revoke_http"] = revoke(file=FIELD_GRANT, admin=admin, consumer=applicant)
+    develop["direct_after_revoke"] = observe_prior_results(applicant, develop["direct"])
+    develop["prior_after_revoke"] = observe_prior_results(applicant, develop["unmanaged"])
+    report["result"] = "passed"
+
+
 def configure_lifecycle_policy():
     platform = client("ADDP_ONLINE_ICEBERG_POLICY_TOKEN")
     route = "/api/v1/develop/settings/execution-policy"
@@ -819,15 +1226,15 @@ def prepare_geoparquet():
                                   "metadata_grant": metadata_grant, "neighbor_locator": neighbor_locator})
 
 
-def revoke(*, cleanup=False, file="grant.json"):
+def revoke(*, cleanup=False, file="grant.json", admin=None, consumer=None):
     grant = read(file)
-    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    admin = admin or client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
     result = admin.request("POST", f"/api/v1/system/engines/{grant['engine']}/access_grants/{grant['request']}/revoke",
                            (200, 404) if cleanup else (200,), {"reason": "Iceberg table acceptance finished"})
     if not cleanup:
         check(result.payload["request_id"] == grant["request"] and result.payload.get("revoked_request_ids") == [grant["request"]],
               "missing revocation receipt")
-        observed = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN").request(
+        observed = (consumer or client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")).request(
             "POST", CHECK_PATH, (403,), {"targets": [grant["target"]]}).status
     private(file).unlink()
     if not cleanup:
@@ -884,7 +1291,7 @@ def main():
         verify_edit_conflict()
     elif mode == "cleanup":
         failures = []
-        for file in (NODE_GRANT, "grant.json", NEIGHBOR_GRANT, GEOPARQUET_GRANT, GEOPARQUET_METADATA_GRANT,
+        for file in (FIELD_GRANT, NODE_GRANT, "grant.json", NEIGHBOR_GRANT, GEOPARQUET_GRANT, GEOPARQUET_METADATA_GRANT,
                      DATASET_GRANT, DATASET_NEIGHBOR_GRANT, TABLE_METADATA_GRANT, LIFECYCLE_GRANT, REPLACEMENT_GRANT):
             if not private(file).is_file():
                 continue
@@ -939,8 +1346,13 @@ def main():
         spark = import_module("scripts.test.spark-online-evidence")
         master = "http://127.0.0.1:18080"
         write("spark-before.json", sorted(spark.application_ids(spark.application_snapshot(master))))
-        subprocess.run(["npm", "exec", "--", "playwright", "test", "e2e/online/iceberg-table-read.spec.js",
-                        "--config=playwright.online.config.js"], cwd="console/frontend", check=True)
+        env = online_browser.browser_env(os.environ, *online_browser.USER_LOGIN, "GITHUB_SHA",
+                                         "ADDP_ONLINE_ICEBERG_AUTHORIZER_USERNAME", "ADDP_ONLINE_ICEBERG_AUTHORIZER_PASSWORD")
+        env["ADDP_ONLINE_ICEBERG_BROWSER_DIR"] = str(browser_directory())
+        with online_browser.action_channel(browser_action) as control:
+            env["ADDP_ONLINE_FIXTURE_CONTROL"] = control
+            subprocess.run(["npm", "exec", "--", "playwright", "test", "e2e/online/iceberg-table-read.spec.js",
+                            "--config=playwright.online.config.js"], cwd="console/frontend", check=True, env=env)
         baseline = read("spark-baseline.json")
         provider = os.environ["ADDP_ONLINE_ICEBERG_STORAGE"]
         before = read("spark-before-node.json") if provider == "minio" else baseline
@@ -955,6 +1367,14 @@ def main():
             check(receipt.get("node_grants", {}).get("result") == "passed", "missing Iceberg node proof")
             receipt["node_grants"]["recursive"]["nested"]["spark"]["application_id"] = app["id"]
             receipt["parquet_scan"] = read("parquet-scan.json")
+            fields = receipt["field_security"] = {"result": "incomplete", "via": "gateway"}
+            try:
+                exercise_field_security(fields)
+                check(fields["result"] == "passed", "missing Iceberg field protection proof")
+            except Exception:
+                receipt["result"] = "failed"
+                evidence.write_text(json.dumps(receipt, indent=2))
+                raise
         evidence.write_text(json.dumps(receipt, indent=2))
         print(json.dumps(receipt))
         check(receipt["warehouse_binding"]["conflict_http"] == 409 and

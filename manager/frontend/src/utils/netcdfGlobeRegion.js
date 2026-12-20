@@ -82,19 +82,18 @@ export function regionCurtain(variable, globe, region, top, bottom) {
     const segments = Math.max(2, Math.min(segmentsPerEdge, Math.ceil(start.angleTo(end) * 28)))
     return Array.from({ length: segments }, (_, part) => alongArc(start, end, part / segments))
   })
-  const layerCount = Math.min(128, Math.floor(4096 / stations.length), Math.abs(bottom - top) + 1)
-  const depthIndices = Array.from({ length: layerCount }, (_, i) => Math.round(top + (bottom - top) * i / (layerCount - 1)))
-  const selection = {
-    variable: variable.name,
-    curtain: {
-      depth_indices: depthIndices,
-      columns: stations.map(station => {
-        const [lon, lat] = globeCoordinate(station)
-        return [nearestCoordinate(globe.latitude, lat), nearestCoordinate(globe.longitude, lon, true)]
-      })
-    }
-  }
-  return { selection, stations, depths: depthIndices.map(index => globe.depth[index]) }
+  const columns = stations.map(station => {
+    const [lon, lat] = globeCoordinate(station)
+    return [nearestCoordinate(globe.latitude, lat), nearestCoordinate(globe.longitude, lon, true)]
+  })
+  const selection = curtainSelection(variable, columns, top, bottom)
+  return { selection, stations, depths: selection.curtain.depth_indices.map(index => globe.depth[index]) }
+}
+
+export function curtainSelection(variable, columns, top, bottom) {
+  const layerCount = Math.min(128, Math.floor(4096 / columns.length), Math.abs(bottom - top) + 1)
+  const depth_indices = Array.from({ length: layerCount }, (_, i) => Math.round(top + (bottom - top) * i / (layerCount - 1)))
+  return { variable: variable.name, curtain: { depth_indices, columns } }
 }
 
 function materialFor(canvas, opacity) {

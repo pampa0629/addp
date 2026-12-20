@@ -101,7 +101,7 @@ import { ref, computed, onBeforeUnmount, onMounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
-import { engineSelectionState, isEngineSelectable, parseLocator } from '@addp/common-frontend'
+import { engineSelectionState, isEngineSelectable, parseLocator, parseLocatorSafe } from '@addp/common-frontend'
 import ExplorerTree from '@/components/explorer/ExplorerTree.vue'
 import ExplorerSearch from '@/components/explorer/ExplorerSearch.vue'
 import EnginePanel from '@/components/explorer/EnginePanel.vue'
@@ -111,6 +111,7 @@ import PreviewFailure from '@/components/explorer/PreviewFailure.vue'
 import { previewFailureFromError } from '@/utils/previewFailure'
 import Splitter from '@/components/explorer/Splitter.vue'
 import { openConsoleRoute, useResizable } from '@common-ui'
+import { prepareLocatedFile } from '@/utils/locatedFilePreview'
 import { useExplorerStore } from '@/stores/explorer'
 import {
   buildCatalogEntryConsoleRoute,
@@ -269,7 +270,7 @@ const handleNodeSelect = async ({ node, locator }, options = {}) => {
   try {
     const loc = parseLocator(locator)
     locatorFailure.value = null
-    store.clearPreview()
+    if (!options.prepared) store.clearPreview()
     store.selectNodeContext(node, locator)
     if (options.updateRoute !== false) {
       activeTab.value = 'preview'
@@ -315,10 +316,8 @@ const handleSearchResultSelect = async (result) => {
   try {
     const revealed = await store.revealLocator(locator)
     if (!revealed) return
-    const node = revealed.node || resultNode
-    await scrollToLocatedNode(revealed.path || [], revealed.locator || locator)
-    if (store.selectedLocator !== revealed.locator) return
-    await handleNodeSelect({ node, locator: revealed.locator || locator })
+    const selected = await selectLocatedNode(revealed.path, revealed.node || resultNode, revealed.locator || locator)
+    if (!selected) return
     ElMessage.success(t('manager.explorer.locateSuccess'))
   } catch (error) {
     console.error('定位资源失败:', error)
@@ -396,16 +395,28 @@ const handleOpenNode = async (locator) => {
 
 const scrollToLocatedNode = async (path, locator) => {
   await nextTick()
+  if (store.selectedLocator !== locator) return false
   if (await treeRef.value?.scrollToNode(locator, { block: 'center' })) {
     return true
   }
   for (let i = path.length - 1; i >= 0; i -= 1) {
+    if (store.selectedLocator !== locator) return false
     const fallbackLocator = path[i]?.locator || path[i]?.id
     if (fallbackLocator && await treeRef.value?.scrollToNode(fallbackLocator, { block: 'center' })) {
       return true
     }
   }
   return false
+}
+
+// 祖先链已确认目标。只有树的滚动需要等展开动画，预览可以同时开始。
+const selectLocatedNode = async (path, node, locator, options) => {
+  if (store.selectedLocator !== locator) return false
+  await Promise.all([
+    scrollToLocatedNode(path || [], locator),
+    handleNodeSelect({ node, locator }, options)
+  ])
+  return store.selectedLocator === locator
 }
 
 const ensureEnginesLoaded = () => {
@@ -455,16 +466,23 @@ const locateRouteLocator = async (targetLocator, options = {}) => {
   pendingRouteReveal = pending
   let revealed
   try {
-    revealed = await store.revealLocator(targetLocator)
+    revealed = await store.revealLocator(targetLocator, {
+      enginesReady: options.enginesReady, signal: options.signal,
+      prepare: options.signal && activeTab.value === 'preview'
+        ? current => prepareLocatedFile(store, targetLocator, loc, options.enginesReady,
+          () => current() && activeTab.value === 'preview' && route.query.locator === targetLocator)
+        : undefined
+    })
   } finally {
     if (pendingRouteReveal === pending) pendingRouteReveal = null
   }
   if (!revealed) return
   const revealedLocator = revealed.locator || targetLocator
   const targetNode = revealed.node || nodeContextFromLocator(revealedLocator, { type: loc.type })
-  await scrollToLocatedNode(revealed.path || [], revealedLocator)
-  if (store.selectedLocator !== revealedLocator) return
-  await handleNodeSelect({ node: targetNode, locator: revealedLocator }, { updateRoute: false })
+  const selected = await selectLocatedNode(revealed.path, targetNode, revealedLocator, {
+    updateRoute: false, prepared: revealed.prepared
+  })
+  if (!selected || route.name !== 'DataExplorer' || route.query.locator !== targetLocator) return
 
   if (revealedLocator !== targetLocator) {
     await replaceDataExplorerRoute(revealedLocator, activeTab.value)
@@ -513,6 +531,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  store.discardLocatedFile()
   if (engineStatusTimer) {
     window.clearInterval(engineStatusTimer)
     engineStatusTimer = 0
@@ -538,7 +557,7 @@ watch(() => route.query, async (query) => {
 }, { immediate: true })
 
 // 监听 locator 变化，根据标准资源身份定位和选中对象。
-watch(() => route.query.locator, async (locator) => {
+watch(() => route.query.locator, async (locator, _, onCleanup) => {
   if (route.name !== 'DataExplorer') return
   const targetLocator = String(locator || '').trim()
   if (!targetLocator) {
@@ -549,16 +568,24 @@ watch(() => route.query.locator, async (locator) => {
     return
   }
 
-  try {
-    await ensureEnginesLoaded()
-  } catch {
-    return
-  }
+  // 文件直达时，两项读取只依赖已登录的用户和 locator。
+  // 正式选择和展示始终等待引擎初始化及 Meta 定位。单文件可在独立核验后提前读取。
   if (route.query.locator !== targetLocator) return
-
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  const loc = parseLocatorSafe(targetLocator)
+  const parallel = !store.engines.length && activeTab.value === 'preview' &&
+    loc.engineId > 0 && loc.type === 'file' && loc.itemId
   try {
-    await locateRouteLocator(targetLocator)
+    const enginesReady = ensureEnginesLoaded()
+    if (!parallel) await enginesReady
+    if (controller.signal.aborted) return
+    await locateRouteLocator(targetLocator, {
+      enginesReady: parallel ? enginesReady : undefined,
+      signal: controller.signal
+    })
   } catch (error) {
+    if (controller.signal.aborted || engineInitializationErrorShown.value || route.query.locator !== targetLocator) return
     console.error('[DataExplorer] 定位失败:', error)
     recordPreviewFailure(error)
   }

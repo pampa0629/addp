@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/addp/common/cleanup"
+	"github.com/addp/common/schema"
 	"gorm.io/gorm"
 )
 
@@ -56,6 +57,9 @@ func Run(db *gorm.DB) error {
 			if err := tx.Exec("INSERT INTO model.schema_migrations(version) VALUES (?)", name).Error; err != nil {
 				return fmt.Errorf("record model migration %s: %w", name, err)
 			}
+		}
+		if tx.Dialector.Name() == "postgres" {
+			return schema.PreparePostgresCatalogFeed(tx, "model")
 		}
 		return nil
 	})

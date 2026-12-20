@@ -143,8 +143,8 @@ def projected_light(east_gradient, north_gradient, azimuth, altitude):
     east = math.sin(direction) * math.cos(height)
     north = math.cos(direction) * math.cos(height)
     up = math.sin(height)
-    cosine = (up - east_gradient*east - north_gradient*north) / np.sqrt(
-        1. + east_gradient**2 + north_gradient**2
+    cosine = (up - east_gradient*east - north_gradient*north) / np.hypot(
+        1., np.hypot(east_gradient, north_gradient)
     )
     return np.floor(1.5 + 254.*np.maximum(cosine, 0.))
 
@@ -167,9 +167,11 @@ def reference(name):
     crs.ImportFromEPSG(spec['epsg'])
     horizontal_metres = crs.GetLinearUnits()
     _, ux, vx, _, uy, vy = spec['grid']
-    dc = ((c + f + f + i) - (a + d + d + g)).astype(np.float64) / (8.*horizontal_metres*(ux*ux + uy*uy))
-    dr = ((g + h + h + i) - (a + b + b + c)).astype(np.float64) / (8.*horizontal_metres*(vx*vx + vy*vy))
-    east, north = dc*ux + dr*vx, dc*uy + dr*vy
+    dx, dy = math.hypot(ux, uy), math.hypot(vx, vy)
+    dc = ((c + f + f + i) - (a + d + d + g)).astype(np.float64) / (8.*horizontal_metres) / dx
+    dr = ((g + h + h + i) - (a + b + b + c)).astype(np.float64) / (8.*horizontal_metres) / dy
+    east = dc*(ux/dx) + dr*(vx/dy)
+    north = dc*(uy/dx) + dr*(vy/dy)
     complete = np.logical_and.reduce([np.isfinite(value) for value in (a,b,c,d,e,f,g,h,i)])
     answer = np.full(samples.shape, np.nan)
     inner = answer[1:-1, 1:-1]

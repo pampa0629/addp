@@ -28,7 +28,9 @@ import (
 	"github.com/addp/system/internal/testsupport"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/ory/fosite"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -83,6 +85,8 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 	}
 
 	secrets := testBuiltinServiceClientSecrets("initial")
+	const aiClient = "addp-ai-workflow"
+	secrets[aiClient] = "workflow-0123456789abcdef0123456789abcdef"
 	secrets["addp-prometheus"] = "prometheus-0123456789abcdef0123456789abcdef"
 	provisioner, err := iam.NewServiceCredentialProvisioner(iam.NewRepository(db), nil)
 	if err != nil {
@@ -389,6 +393,45 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 		t.Fatalf("ambiguous service context status = %d body=%s", response.Code, response.Body.String())
 	}
 
+	aiToken := decodeIAMAccessToken(t, performIAMOAuthPlatformClientCredentialsRequest(t, router, aiClient, secrets[aiClient]))
+	aiActor, err := runtime.AuthContextService.ResolveAccessToken(ctx, aiToken)
+	if err != nil || aiActor.Context.Type != "platform" || len(aiActor.Authorization.RoleAssignments) != 1 ||
+		!slices.Equal(aiActor.Authorization.RoleAssignments[0].Permissions, []string{"system.runtime_registry.update"}) {
+		t.Fatalf("unexpected AI Workflow authority: %v", err)
+	}
+	if response := performIAMOAuthClientCredentialsFormRequest(t, router, aiClient, secrets[aiClient], url.Values{"tenant_id": {strconv.FormatInt(tenantID, 10)}}); response.Code == http.StatusOK {
+		t.Fatal("AI Workflow obtained a tenant token")
+	}
+
+	for _, machine := range []struct {
+		clientID, role string
+		permissions    []string
+	}{
+		{aiClient, "tenant.ai_workflow_runtime", []string{"inference.oriented_detection.execute", "inference.semantic_segment.execute"}},
+		{"addp-inference", "tenant.inference_runtime", []string{"develop.detection_execution.read", "develop.semantic_execution.read"}},
+	} {
+		if err := db.Exec(`INSERT INTO system.tenant_memberships
+				(tenant_id,principal_id,status,source_type,joined_at,created_by_principal_id)
+				SELECT ?,id,'active','bootstrap',now(),id FROM system.service_principals WHERE name=?`, tenantID, machine.clientID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec(`INSERT INTO system.role_assignments
+				(principal_id,role_id,scope_type,tenant_id,status,valid_from,source_type,grant_reason)
+				SELECT s.id,r.id,'tenant',?,'active',now(),'bootstrap','test runtime'
+				FROM system.service_principals s JOIN system.roles r ON r.role_key=? AND r.tenant_id IS NULL
+				WHERE s.name=?`, tenantID, machine.role, machine.clientID).Error; err != nil {
+			t.Fatal(err)
+		}
+		token := decodeIAMAccessToken(t, performIAMOAuthClientCredentialsFormRequest(t, router, machine.clientID, secrets[machine.clientID], url.Values{"tenant_id": {strconv.FormatInt(tenantID, 10)}}))
+		actor, err := runtime.AuthContextService.ResolveAccessToken(ctx, token)
+		if err != nil || actor.Context.Type != "tenant" || len(actor.Authorization.RoleAssignments) != 1 || !slices.Equal(actor.Authorization.RoleAssignments[0].Permissions, machine.permissions) {
+			t.Fatalf("unexpected tenant authority for %s: %v", machine.clientID, err)
+		}
+		if r := performIAMOAuthClientCredentialsFormRequest(t, router, machine.clientID, secrets[machine.clientID], url.Values{"tenant_id": {strconv.FormatInt(otherTenantID, 10)}}); r.Code == http.StatusOK {
+			t.Fatalf("unbound tenant accepted %s", machine.clientID)
+		}
+	}
+
 	prometheusResponse := performIAMOAuthPlatformClientCredentialsRequest(t, router, "addp-prometheus", secrets["addp-prometheus"])
 	if prometheusResponse.Code != http.StatusOK {
 		t.Fatalf("Prometheus platform grant status=%d body=%s", prometheusResponse.Code, prometheusResponse.Body.String())
@@ -420,6 +463,9 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 	rotatedSecrets := testBuiltinServiceClientSecrets("rotated")
 	if err := provisioner.Apply(ctx, rotatedSecrets); err != nil {
 		t.Fatalf("rotate service credentials: %v", err)
+	}
+	if _, err := runtime.AuthContextService.ResolveAccessToken(ctx, aiToken); err == nil {
+		t.Fatal("AI Workflow token remained valid after credential removal")
 	}
 	if _, err := runtime.AuthContextService.ResolveAccessToken(ctx, prometheusToken.AccessToken); err == nil {
 		t.Fatal("Prometheus token remained valid after optional credential removal")
@@ -456,7 +502,48 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 	if observerStatus != "disabled" || revokedVersion <= observerVersion || metaStatus != "active" {
 		t.Fatalf("observer=%s version=%d/%d business=%s", observerStatus, revokedVersion, observerVersion, metaStatus)
 	}
+	assertServiceGrantSerialization(t, db, tenantID, metaPrincipalID)
 	assertServiceTokenDatabaseClockAgainstPostgres(t, db, router, rotatedSecrets["addp-meta"], tenantID)
+}
+
+// A concurrent tenant mutation must not change the principal version between
+// loading the grant and creating its token family. Probe from a second session.
+func assertServiceGrantSerialization(t *testing.T, db *gorm.DB, tenantID, principalID int64) {
+	t.Helper()
+	storage, err := iamoauth.NewStorage(db, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := storage.GetClient(t.Context(), "addp-meta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []string{"tenant", "platform"} {
+		t.Run("serialize_service_grant_"+scope, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			tx, err := storage.BeginTX(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer storage.Rollback(tx)
+			request := &fosite.AccessRequest{GrantTypes: fosite.Arguments{"client_credentials"}, Request: fosite.Request{
+				Client: client, Session: iamoauth.NewIAMSession(), RequestedScope: fosite.Arguments{"addp.api"}, RequestedAudience: fosite.Arguments{"addp.api"},
+			}}
+			kind, id := "platform", ""
+			if scope == "tenant" {
+				kind, id = "", strconv.FormatInt(tenantID, 10)
+			}
+			if err := storage.PopulateServiceCredentialSession(tx, request, kind, id); err != nil {
+				t.Fatal(err)
+			}
+			err = db.WithContext(ctx).Exec("SELECT id FROM system.principals WHERE id = ? FOR UPDATE NOWAIT", principalID).Error
+			var lockErr *pgconn.PgError
+			if !errors.As(err, &lockErr) || lockErr.Code != "55P03" {
+				t.Fatalf("expected competing principal writer to encounter lock_not_available, got %v", err)
+			}
+		})
+	}
 }
 
 // Shift only this test connection's explicit clock projections. The host and
@@ -736,6 +823,7 @@ func testBuiltinServiceClientSecrets(prefix string) map[string]string {
 		"addp-copilot":                    prefix + "-copilot-0123456789abcdef0123456789abcdef",
 		"addp-ontology":                   prefix + "-ontology-0123456789abcdef0123456789abcdef",
 		"addp-develop":                    prefix + "-develop-0123456789abcdef0123456789abcdef",
+		"addp-ai-workflow":                "",
 		"addp-document":                   prefix + "-document-0123456789abcdef0123456789abcdef",
 		"addp-duckdb":                     prefix + "-duckdb-0123456789abcdef0123456789abcdef",
 		"addp-gateway":                    prefix + "-gateway-0123456789abcdef0123456789abcdef",

@@ -1174,7 +1174,7 @@ def test_workflow_categories_have_one_explicit_two_level_owner():
         (("通用处理", "数据筛选"), "filter_by_attribute sort_by_field select_top_n sample random_split"),
         (("通用处理", "数值统计"), "normalize_field encode_categorical bin_field aggregate"),
         (("矢量处理", "几何构造"), "buffer centroid representative_point convex_hull envelope minimum_rotated_rectangle voronoi batch_buffer"),
-        (("矢量处理", "几何整理"), "simplify dissolve check_geometry repair_geometry snap_geometry snap_line_endpoints extend_line_endpoints trim_line_endpoints group_polygon_components split_multipart extract_vertices"),
+        (("矢量处理", "几何整理"), "building_regularize building_fusion building_supplement building_split building_roof_sections simplify dissolve check_geometry repair_geometry snap_geometry snap_line_endpoints extend_line_endpoints trim_line_endpoints group_polygon_components split_multipart extract_vertices"),
         (("矢量处理", "拓扑检查"), "check_polygon_overlap check_polygon_adjacency check_polygon_gap check_dangling_points check_line_proximity check_line_overlap check_line_self_overlap check_line_intersection check_line_self_intersection"),
         (("矢量处理", "线网处理"), "polygonize extract_polygon_rings split_line_intersections group_line_components merge_line_chains normalize_line_network extract_line_nodes"),
         (("矢量处理", "叠加分析"), "intersection union difference clip"),
@@ -1344,16 +1344,31 @@ def test_dem_tri_single_workflow_explicit_band_unit_metres_and_complete_window_m
 
 
 def test_vector_geometry_groups_have_expected_counts_and_clear_display_names():
-    expected = {'几何构造': 8, '几何整理': 11, '拓扑检查': 9, '线网处理': 7}
+    expected = {'几何构造': 8, '几何整理': 16, '拓扑检查': 9, '线网处理': 7}
     operators = list_operators()
     moved = [op for op in operators if op['category_path'][0] == '矢量处理' and op['category'] in expected]
-    assert len(moved) == len({op['id'] for op in moved}) == 35
+    assert len(moved) == len({op['id'] for op in moved}) == sum(expected.values())
     assert {group: sum(op['category'] == group for op in moved) for group in expected} == expected
     assert not any(op['category_path'] == ['矢量处理', '几何处理'] for op in operators)
     names = {op['id']: op['display_name'] for op in moved}
     assert {key: names[key] for key in ('batch_buffer', 'envelope', 'extract_polygon_rings')} == {
         'batch_buffer': '多距缓冲', 'envelope': '外包矩形', 'extract_polygon_rings': '面界提取',
     }
+
+
+def test_building_supplement_is_discoverable_with_optional_evidence_and_named_ports():
+    specs = {item['id']: item for item in list_operators()}
+    for name, required, optional in [
+        ('building_fusion', {'input_gdf', 'evidence_a', 'evidence_b'}, {'evidence_c'}),
+        ('building_split', {'input_gdf', 'candidates', 'evidence_a', 'evidence_b'}, {'evidence_c'}),
+        ('building_supplement', {'input_gdf', 'candidate_a'}, {'candidate_b', 'candidate_c', 'candidate_d'}),
+    ]:
+        op = specs[name]
+        assert op['execution_modes'] == ['workflow'] and op['effects'] == ['read']
+        assert {p['name'] for p in op['parameters'] if p['required']} == required
+        assert {p['name'] for p in op['parameters'] if not p['required']} == optional
+        assert all(p['param_type'] == 'input' for p in op['parameters'])
+        assert [port['name'] for port in op['output_ports']] == ['result', 'review']
 
 
 def test_distance_to_metadata_requires_shared_projected_crs_and_native_distance_units():

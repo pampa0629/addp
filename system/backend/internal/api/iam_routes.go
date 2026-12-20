@@ -75,7 +75,7 @@ func RegisterIAMRoutes(
 	)
 	api.Use(runtime.OAuthFailureAudit)
 
-	api.POST("/login", runtime.AuthHandler.Login)
+	api.POST("/login", middleware.OAuthPublicRateLimitMiddleware(redisClient, int64(runtime.SecurityPolicy.LoginRateLimitPerMinute)), runtime.AuthHandler.Login)
 	api.POST("/auth/mfa-verifications", publicRateLimit, runtime.AuthHandler.VerifyMFA)
 	recoveryHandler := &IAMAdministratorRecoveryHandler{service: runtime.AdministratorCredentialRecoveryService}
 	api.POST("/auth/administrator-recovery/enrollments", publicRateLimit, recoveryHandler.Begin)

@@ -29,6 +29,9 @@ var mysqlIAMTransferCDCWorkerV38 []byte
 //go:embed mysql_iam_v40.json
 var mysqlIAMAdministratorModeV40 []byte
 
+//go:embed mysql_iam_v44.json
+var mysqlIAMAIWorkflowV44 []byte
+
 type platformMachine struct {
 	ID          string `json:"id"`
 	DisplayName string `json:"display_name"`
@@ -45,7 +48,88 @@ type machineCatalog struct {
 
 var platformAdministratorRoles = []string{"platform.system_administrator", "platform.security_administrator", "platform.audit_administrator"}
 
+//go:embed mysql_iam_v45.json
+var mysqlIAMSemanticV45 []byte
+
+//go:embed mysql_iam_v46.json
+var mysqlIAMDetectionV46 []byte
+
 func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
+	if err := installMySQLIAMCatalogThrough45(tx, from); err != nil {
+		return err
+	}
+	if from < 46 {
+		if err := installMySQLCatalogRevision(tx, mysqlIAMDetectionV46); err != nil {
+			return err
+		}
+		for _, binding := range [][2]string{
+			{"tenant.inference_runtime", "develop.detection_execution.read"},
+			{"tenant.develop_runtime", "inference.detection_profile.read"},
+			{"tenant.ai_workflow_runtime", "inference.oriented_detection.execute"},
+		} {
+			result := tx.Exec(`INSERT INTO role_permissions (role_id,permission_id,source_type)
+            SELECT r.id,p.id,'product' FROM roles r JOIN permissions p ON p.permission_key=?
+            WHERE r.tenant_id IS NULL AND r.role_key=? AND r.status='active'`, binding[1], binding[0])
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return fmt.Errorf("missing detection runtime role %s", binding[0])
+			}
+		}
+		if err := tx.Exec(`UPDATE refresh_token_families f
+        SET revoked_at=CURRENT_TIMESTAMP(6),revoked_reason='authorization_catalog_changed',updated_at=CURRENT_TIMESTAMP(6)
+        WHERE f.revoked_at IS NULL AND EXISTS (
+            SELECT 1 FROM role_assignments a JOIN roles r ON r.id=a.role_id
+            WHERE a.principal_id=f.principal_id AND a.status='active' AND r.tenant_id IS NULL
+              AND r.role_key IN ('tenant.ai_workflow_runtime','tenant.inference_runtime','tenant.develop_runtime'))`).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func installMySQLIAMCatalogThrough45(tx *gorm.DB, from int64) error {
+	if err := installMySQLIAMCatalogThrough44(tx, from); err != nil {
+		return err
+	}
+	if from >= 45 {
+		return nil
+	}
+	if err := installMySQLCatalogRevision(tx, mysqlIAMSemanticV45); err != nil {
+		return err
+	}
+	for _, statement := range []string{`INSERT INTO role_permissions (role_id,permission_id,source_type)
+SELECT r.id,p.id,'product' FROM roles r JOIN permissions p ON p.permission_key='inference.semantic_profile.read'
+WHERE r.role_key='tenant.develop_runtime' AND r.tenant_id IS NULL`,
+		`INSERT INTO tenant_memberships (tenant_id,principal_id,status,source_type,joined_at,created_by_principal_id)
+SELECT t.id,s.id,'active','bootstrap',t.initialized_at,t.initialized_by_principal_id
+FROM tenants t JOIN service_principals s ON s.name IN ('addp-ai-workflow','addp-inference') AND s.owner_scope='platform'
+WHERE t.initialized_at IS NOT NULL ORDER BY t.id,s.id`,
+		`INSERT INTO role_assignments (principal_id,role_id,scope_type,tenant_id,status,valid_from,source_type,grant_reason)
+SELECT s.id,r.id,'tenant',t.id,'active',t.initialized_at,'bootstrap','built-in service runtime'
+FROM tenants t JOIN service_principals s ON s.name IN ('addp-ai-workflow','addp-inference') AND s.owner_scope='platform'
+JOIN roles r ON r.role_key=CASE s.name WHEN 'addp-ai-workflow' THEN 'tenant.ai_workflow_runtime' ELSE 'tenant.inference_runtime' END
+    AND r.tenant_id IS NULL
+WHERE t.initialized_at IS NOT NULL ORDER BY t.id,s.id`} {
+		if err := tx.Exec(statement).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func installMySQLIAMCatalogThrough44(tx *gorm.DB, from int64) error {
+	if err := installMySQLIAMCatalogThrough43(tx, from); err != nil {
+		return err
+	}
+	if from < 44 {
+		return installMySQLCatalogRevision(tx, mysqlIAMAIWorkflowV44)
+	}
+	return nil
+}
+
+func installMySQLIAMCatalogThrough43(tx *gorm.DB, from int64) error {
 	if err := installMySQLIAMCatalogThrough42(tx, from); err != nil {
 		return err
 	}

@@ -32,6 +32,7 @@ var urlCredentials = regexp.MustCompile(`(?i)(https?|postgres(?:ql)?|mysql|redis
 var urlQuery = regexp.MustCompile(`(https?://[^\s?]+)\?[^\s]+`)
 
 type Options struct {
+	receiverRules                          *receiverRules
 	Root, Module, Role, InstanceID, Node   string
 	SegmentBytes, InstanceBytes, NodeBytes int64
 	SourceAge                              time.Duration
@@ -103,7 +104,7 @@ func environmentSecrets() []string {
 	var secrets []string
 	for _, env := range os.Environ() {
 		key, secret, ok := strings.Cut(env, "=")
-		if ok && secretKey.MatchString(key) && len(secret) >= 6 {
+		if ok && secretKey.MatchString(key) && len(secret) >= minSecretBytes {
 			secrets = append(secrets, secret)
 		}
 	}
@@ -120,24 +121,24 @@ func redact(value string, secrets []string) string {
 	return value
 }
 
-func sanitize(v any, secrets []string) any {
+func sanitize(v any, secrets []string, rules *receiverRules) any {
 	switch x := v.(type) {
 	case map[string]any:
 		for k, v := range x {
 			if secretKey.MatchString(k) || k == "body" || k == "payload" || k == "response_body" || k == "request_body" {
 				x[k] = "[REDACTED]"
 			} else {
-				x[k] = sanitize(v, secrets)
+				x[k] = sanitize(v, secrets, rules)
 			}
 		}
 		return x
 	case []any:
 		for i, v := range x {
-			x[i] = sanitize(v, secrets)
+			x[i] = sanitize(v, secrets, rules)
 		}
 		return x
 	case string:
-		return redact(x, secrets)
+		return rules.mask(redact(x, secrets))
 	default:
 		return v
 	}
@@ -149,7 +150,7 @@ func Normalize(o Options, channel string, line []byte, seq uint64, truncated boo
 	if json.Unmarshal(line, &data) == nil && data != nil {
 		// Resolve environment secrets once per event, not once per nested string.
 		// Do not cache across events: later environment changes must still apply.
-		data = sanitize(data, environmentSecrets()).(map[string]any)
+		data = sanitize(data, environmentSecrets(), o.receiverRules).(map[string]any)
 		if v, ok := data["level"].(string); ok {
 			switch strings.ToLower(v) {
 			case "debug", "info", "warn", "error":
@@ -201,7 +202,7 @@ func Normalize(o Options, channel string, line []byte, seq uint64, truncated boo
 		body, _ := json.Marshal(data)
 		e.Message = string(body)
 	} else {
-		e.Message = Redact(string(line))
+		e.Message = o.receiverRules.mask(Redact(string(line)))
 	}
 	// JSON encoding can expand control characters, so enforce the event budget
 	// after encoding as well as while reading the input.

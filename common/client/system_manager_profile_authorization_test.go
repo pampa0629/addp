@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/authorization/authtest"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/execution"
 )
@@ -36,7 +37,7 @@ func profileClientRequest(t *testing.T) ManagerProfileAccessRequest {
 
 func TestManagerProfileClientFixedCredentialContracts(t *testing.T) {
 	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := authtest.NewExecutionServiceServer(t, "3", "addp-manager", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		if r.Method != "POST" || r.URL.RawQuery != "" || r.Header.Get("X-Tenant-ID") != "" || r.Header.Get("X-Internal-API-Key") != "" {
 			t.Error("expanded request")
@@ -65,7 +66,7 @@ func TestManagerProfileClientFixedCredentialContracts(t *testing.T) {
 			t.Errorf("unexpected path %s", r.URL.Path)
 			w.WriteHeader(404)
 		}
-	}))
+	}), "addp_at_current_service")
 	defer server.Close()
 	issued, err := NewSystemExecutionAuthorizationClient(server.URL, server.Client()).IssueManagerProfile(context.Background(), "addp_at_current_user", IssueManagerProfileAuthorizationRequest{ExecutionID: profileClientExecution})
 	if err != nil || !issued.Matches(3, profileClientScope(t)) || issued.Matches(4, profileClientScope(t)) {
@@ -108,7 +109,7 @@ func TestManagerProfileClientRejectsExpandedAndInvalidResponses(t *testing.T) {
 		}
 	}
 	for _, body := range []string{`{}`, `{"observed_at":"2026-10-06T00:00:00Z","connection":"secret"}`, `{"observed_at":"2026-10-06T00:00:00Z","access_lease":"secret"}`, `{"observed_at":"2026-10-06T00:00:00Z"}{}`, strings.Repeat("x", 513<<10)} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(body)) }))
+		server := authtest.NewExecutionServiceServer(t, "3", "addp-manager", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(body)) }), "addp_at_service")
 		observed, err := NewSystemServiceClient(server.URL, staticSystemServiceTokenSource("addp_at_service"), server.Client()).WithTenantID(3).CheckManagerProfileAccess(context.Background(), "9", profileClientRequest(t))
 		server.Close()
 		if err == nil || observed != nil || strings.Contains(err.Error(), "secret") {
@@ -120,11 +121,11 @@ func TestManagerProfileClientRejectsExpandedAndInvalidResponses(t *testing.T) {
 func TestManagerProfileClientNeverRetriesOrLeaksErrorBody(t *testing.T) {
 	for _, status := range []int{400, 401, 403, 409, 500} {
 		calls := 0
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := authtest.NewExecutionServiceServer(t, "3", "addp-manager", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls++
 			w.WriteHeader(status)
 			w.Write([]byte(`{"error":"private upstream password","error_code":"unsafe_private_code"}`))
-		}))
+		}), "addp_at_service")
 		observed, err := NewSystemServiceClient(server.URL, staticSystemServiceTokenSource("addp_at_service"), server.Client()).WithTenantID(3).CheckManagerProfileAccess(context.Background(), "9", profileClientRequest(t))
 		server.Close()
 		var apiError *SystemAPIError
@@ -135,7 +136,7 @@ func TestManagerProfileClientNeverRetriesOrLeaksErrorBody(t *testing.T) {
 	redirectCalls := 0
 	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { redirectCalls++; w.Write([]byte(`{}`)) }))
 	defer destination.Close()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, destination.URL, 307) }))
+	server := authtest.NewExecutionServiceServer(t, "3", "addp-manager", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, destination.URL, 307) }), "addp_at_service")
 	defer server.Close()
 	transport := server.Client()
 	_, err := NewSystemServiceClient(server.URL, staticSystemServiceTokenSource("addp_at_service"), transport).WithTenantID(3).CheckManagerProfileAccess(context.Background(), "9", profileClientRequest(t))

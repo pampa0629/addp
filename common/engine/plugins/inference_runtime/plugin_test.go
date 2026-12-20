@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/inference"
 )
 
 func TestInferenceRuntimeCapabilitiesMatchProvider(t *testing.T) {
@@ -46,5 +47,22 @@ func TestConnectionUsesReadyHealthEndpoint(t *testing.T) {
 	}
 	if err := (&Plugin{}).TestConnection(context.Background(), connInfo); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSemanticProfileUsesDedicatedRoute(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/inference/internal/semantic/profiles/resolve" || r.Header.Get("Authorization") != "Bearer develop" {
+			t.Error("unexpected resolution request")
+			return
+		}
+		http.Redirect(w, r, "/unexpected", 307)
+	}))
+	defer server.Close()
+	parsed, _ := url.Parse(server.URL)
+	port, _ := strconv.Atoi(parsed.Port())
+	_, err := (&Plugin{}).ResolveProfile(t.Context(), plugin.ConnectionInfo{"protocol": parsed.Scheme, "host": parsed.Hostname(), "port": port}, inference.ResolveProfileRequest{Operation: inference.OperationSemanticSegment, CallerToken: "develop"})
+	if err == nil {
+		t.Fatal("followed semantic redirect")
 	}
 }

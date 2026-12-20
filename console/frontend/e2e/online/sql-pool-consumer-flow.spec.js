@@ -1,10 +1,16 @@
+import { containsFixtureCredential, controlFixture } from './fixture-control.js'
 import { expect, request, test } from '@playwright/test'
-import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { browserAPIFromResponse, identity, json, login, selectSearchResult } from './transfer-browser-support.js'
 
 const root = resolve(process.cwd(), '../..')
+const fixture = action => controlFixture(root, action, 30_000)
+
+function checkDiagnostics(result, credentials, message) {
+  expect(containsFixtureCredential(result, credentials.fingerprints), message).toBe(false)
+}
+
 const setChineseLocale = () => localStorage.setItem('addp-lang', 'zh-cn')
 const frameOf = page => page.frameLocator('iframe[data-testid="module-iframe"]')
 const previewRoute = sample => `/manager/data-explorer?locator=${encodeURIComponent(sample.locator)}`
@@ -23,8 +29,7 @@ const prewarmReader = 'pool_reader_warm'
 const phases = ['address', 'account', 'password', 'pool']
 
 function observe(engine, reader) {
-  return JSON.parse(execFileSync('python3', ['-m', 'scripts.test.sql-pool-consumer-flow-online', 'observe', '--engine', engine, '--reader', reader],
-    { cwd: root, encoding: 'utf8', timeout: 30_000 }))
+  return fixture(`observe ${engine} ${reader}`)
 }
 
 function poolSnapshot(sample) {
@@ -424,9 +429,7 @@ async function connectionObservation(page, sample, available, credentials) {
   await frame.getByRole('row').filter({ hasText: sample.name }).getByRole('button', { name: '测试', exact: true }).click()
   const result = await json(await tested, 'System current connection observation')
   expect(result.success).toBe(available)
-  for (const secret of Object.values(credentials)) {
-    expect(JSON.stringify(result).includes(secret), 'connection observation must not expose credentials').toBe(false)
-  }
+  checkDiagnostics(result, credentials, 'connection observation must not expose credentials')
   const after = await readSystemEngine(page, sample, 'System observation readback')
   expect(after.connection_status).toBe(available ? 'online' : 'offline')
   expect(after.version).toBe(before.version)
@@ -434,9 +437,7 @@ async function connectionObservation(page, sample, available, credentials) {
 }
 
 function faultAction(engine, restore) {
-  return JSON.parse(execFileSync('python3', ['-m', 'scripts.test.sql-pool-consumer-flow-online',
-    restore ? 'restore-password' : 'invalidate-password', '--engine', engine],
-  { cwd: root, encoding: 'utf8', timeout: 30_000 }))
+  return fixture(`${restore ? 'restore-password' : 'invalidate-password'} ${engine}`)
 }
 
 async function credentialRecovery(page, operatorPage, sample, consumer, credentials, lastChange) {
@@ -525,9 +526,7 @@ async function credentialRecovery(page, operatorPage, sample, consumer, credenti
 }
 
 function barrierAction(engine, operation, purpose = 'concurrency') {
-  return JSON.parse(execFileSync('python3', ['-m', 'scripts.test.sql-pool-consumer-flow-online',
-    'barrier', '--engine', engine, '--barrier-operation', operation, '--barrier-purpose', purpose],
-  { cwd: root, encoding: 'utf8', timeout: 30_000 }))
+  return fixture(`barrier ${engine} ${operation} ${purpose}`)
 }
 
 async function concurrentUpdate(page, operatorPage, sample, consumer, credentials) {
@@ -652,7 +651,7 @@ async function saturationProbe(page, sample, consumer, credentials, configuratio
   const waitingContext = await page.context().browser().newContext({ baseURL: process.env.CONSOLE_URL })
   await waitingContext.addInitScript(setChineseLocale)
   const waitingPage = await waitingContext.newPage()
-  const gateFile = name => resolve(process.env.ADDP_POOL_META_GATE, name)
+  const meta = operation => fixture(`meta ${engine} ${operation}`)
   const target = `${sample.engine_id}\n${sample.namespace}.${sample.table}`
   const pending = []
   let api, queue, released
@@ -668,14 +667,12 @@ async function saturationProbe(page, sample, consumer, credentials, configuratio
     const fixtureIdentity = await checkIdentity(fixtureToken, consumer.tenantID, permissions)
     expect(fixtureIdentity.principalID).toBe(consumer.principalID)
     api = await request.newContext({ baseURL: process.env.GATEWAY_URL, extraHTTPHeaders: { Authorization: `Bearer ${fixtureToken}` } })
-    for (const name of ['forwarded', 'released']) rmSync(gateFile(name), { force: true })
-    writeFileSync(gateFile('target.tmp'), target)
-    renameSync(gateFile('target.tmp'), gateFile('armed'))
+    meta('queue')
     const waiting = managerTimeout(waitingPage, sample, 'queued', () => barrierAction(engine, 'observe', 'queue'))
     pending.push(waiting)
     waiting.catch(() => {})
-    await expect.poll(() => existsSync(gateFile('held')), { timeout: 15_000 }).toBe(true)
-    expect(readFileSync(gateFile('held'), 'utf8')).toBe(target)
+    await expect.poll(() => meta('held').target !== null, { timeout: 15_000 }).toBe(true)
+    expect(meta('held').target).toBe(target)
     queue = barrierAction(engine, 'acquire', 'queue')
     const queryHolder = await json(await api.post('/api/v1/develop/executions', { data: {
       dev_type: 'query', trigger_type: 'manual', timeout: 200,
@@ -689,13 +686,13 @@ async function saturationProbe(page, sample, consumer, credentials, configuratio
     pending.push(managerRead)
     managerRead.catch(() => {})
     const holders = await waitForNativeReaders(engine, 'queue', ['holder', 'manager'])
-    writeFileSync(gateFile('released'), '')
+    meta('release')
     const [managerQueued, managerNative, queued] = await Promise.all([
       waiting,
       managerRead,
       developTimeout(page, sample, 'saturation_queued', consumer, () => waitForNativeReaders(engine, 'queue', ['holder', 'manager'])),
     ])
-    expect(readFileSync(gateFile('forwarded'), 'utf8')).toBe(target)
+    expect(meta('forwarded').target).toBe(target)
     expect(managerQueued.during).toEqual(holders)
     expect(queued.execution_id).not.toBe(queryHolder.execution_id)
     const queueTerminal = barrierAction(engine, 'observe', 'queue')
@@ -726,13 +723,11 @@ async function saturationProbe(page, sample, consumer, credentials, configuratio
     const proof = { configuration, queue, holders, queue_terminal: queueTerminal, released, queued,
       native, manager_native: managerNative, manager_queued: managerQueued, engine_status: engineStatus,
       holder_execution_id: queryHolder.execution_id, recovered_execution_id: recoveredExecution, recovered_manager_rows: 1 }
-    for (const secret of Object.values(credentials)) {
-      expect(JSON.stringify(proof).includes(secret), 'pool diagnostic must not expose credentials').toBe(false)
-    }
+    checkDiagnostics(proof, credentials, 'pool diagnostic must not expose credentials')
     return proof
   } finally {
     try {
-      writeFileSync(gateFile('released'), '')
+      meta('release')
       if (queue && !released) barrierAction(engine, 'release', 'queue')
     } finally {
       if (api) await api.dispose()
@@ -844,24 +839,22 @@ async function inFlightLifetime(page, operatorPage, sample, consumer, owner, ver
   const read = phase => isManager
     ? managerPreview(page, sample, () => page.goto(previewRoute(sample)))
     : developQuery(page, sample, `in_flight_lifetime_${phase}`, consumer)
-  const gateFile = name => resolve(process.env.ADDP_POOL_META_GATE, name)
+  const meta = operation => fixture(`meta ${engine} ${operation}`)
   const metaTarget = isManager ? `/api/v1/meta/items/${sample.item_id}/spatial` : null
   let acquired, pending, released, firstBlocked, stillBlocked, waitMs, firstExecution
   try {
     if (isManager) {
-      for (const name of ['forwarded', 'released']) rmSync(gateFile(name), { force: true })
-      writeFileSync(gateFile('target.tmp'), metaTarget)
-      renameSync(gateFile('target.tmp'), gateFile('armed'))
+      meta('spatial')
       pending = read('blocked')
       pending.catch(() => {})
-      await expect.poll(() => existsSync(gateFile('held')), { timeout: 12_000 }).toBe(true)
-      expect(readFileSync(gateFile('held'), 'utf8')).toBe(metaTarget)
+      await expect.poll(() => meta('held').target !== null, { timeout: 12_000 }).toBe(true)
+      expect(meta('held').target).toBe(metaTarget)
     }
     acquired = barrierAction(engine, 'acquire', purpose)
     if (isManager) {
-      writeFileSync(gateFile('released'), '')
-      await expect.poll(() => existsSync(gateFile('forwarded')), { timeout: 3_000 }).toBe(true)
-      expect(readFileSync(gateFile('forwarded'), 'utf8')).toBe(metaTarget)
+      meta('release')
+      await expect.poll(() => meta('forwarded').target !== null, { timeout: 3_000 }).toBe(true)
+      expect(meta('forwarded').target).toBe(metaTarget)
     } else {
       pending = read('blocked')
       pending.catch(() => {})
@@ -876,7 +869,7 @@ async function inFlightLifetime(page, operatorPage, sample, consumer, owner, ver
     expect(released.held).toBe(false)
     firstExecution = await pending
   } finally {
-    if (isManager) writeFileSync(gateFile('released'), '')
+    if (isManager) meta('release')
     if (acquired && !released) barrierAction(engine, 'release', purpose)
     await Promise.allSettled([pending])
   }
@@ -911,7 +904,9 @@ async function inFlightLifetime(page, operatorPage, sample, consumer, owner, ver
 test(localRun ? 'Local MySQL pool timeout and recovery' :
   'System pool edit replaces physical sessions in Manager and Develop for both engines', async ({ browser, page }) => {
   test.setTimeout(localRun ? 1_200_000 : 1_440_000)
-  const expected = JSON.parse(readFileSync(process.env.ADDP_ONLINE_POOL_EXPECTATIONS, 'utf8'))
+  expect(process.env.ADDP_ONLINE_SECRET_DIR).toBeUndefined()
+  expect(process.env.ADDP_ONLINE_POOL_PRIVATE).toBeUndefined()
+  const { expected, forms, fingerprints } = JSON.parse(readFileSync(process.env.ADDP_ONLINE_POOL_INPUTS, 'utf8'))
   const operatorContext = await browser.newContext()
   const operatorPage = await operatorContext.newPage()
   await operatorContext.addInitScript(setChineseLocale)
@@ -948,7 +943,7 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
         login(page, process.env.ADDP_ONLINE_TEST_USER_USERNAME, process.env.ADDP_ONLINE_TEST_USER_PASSWORD, previewRoute(sample)))
       consumer = await checkIdentity(token, expected.tenant_id, expected.permissions)
       expect(consumer.principalID).toBe(expected.principal_id)
-      const credentials = JSON.parse(readFileSync(resolve(process.env.ADDP_ONLINE_POOL_PRIVATE, 'mysql-credentials.json'), 'utf8'))
+      const credentials = { fingerprints: fingerprints.mysql }
       const saturation = await saturationProbe(page, sample, consumer, credentials, null)
       writeFileSync(process.env.ADDP_ONLINE_POOL_REPORT, JSON.stringify({
         schema_version: 'addp.sql-pool-console-local/v1', run_id: localRun, consumer_principal_id: consumer.principalID,
@@ -963,7 +958,7 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
     const coldStarts = await test.step('First previews after Manager cold start', () => coldStartPreviews(page, operatorPage, expected.cases))
     for (const sample of expected.cases) {
       const engine = sample.engine_type
-      const credentials = JSON.parse(readFileSync(resolve(process.env.ADDP_ONLINE_POOL_PRIVATE, `${engine}-credentials.json`), 'utf8'))
+      const credentials = { ...forms[engine], fingerprints: fingerprints[engine] }
       let reader = readers[0]
       const source = sample.source_identity
       const coldStart = coldStarts[engine]
@@ -981,8 +976,7 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
         const nextReader = phase === 'address' ? readers[0] : readers[1]
         let passwordProof
         if (phase === 'password') {
-          passwordProof = JSON.parse(execFileSync('python3', ['-m', 'scripts.test.sql-pool-consumer-flow-online',
-            'rotate-password', '--engine', engine], { cwd: root, encoding: 'utf8', timeout: 30_000 }))
+          passwordProof = fixture(`rotate-password ${engine}`)
           expect(passwordProof.old_password_rejected).toBe(true)
           expect(passwordProof.new_password_accepted).toBe(true)
           expect(passwordProof.source_identity).toEqual(source)

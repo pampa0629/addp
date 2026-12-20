@@ -170,6 +170,22 @@ func TestApproveSchemaChangeRejectsUnknownAndEmptyFields(t *testing.T) {
 	}
 }
 
+func TestReplayAuthorizationErrors(t *testing.T) {
+	for err, want := range map[error]int{
+		commonAPI.ErrUnauthorized:               http.StatusUnauthorized,
+		commonAPI.ErrForbidden:                  http.StatusForbidden,
+		service.ErrTaskAuthorizationUnavailable: http.StatusServiceUnavailable,
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/replay", nil)
+		respondReplayTaskError(c, fmt.Errorf("internal detail: %w", err))
+		if w.Code != want || strings.Contains(w.Body.String(), "internal detail") {
+			t.Fatalf("got status %d, want %d", w.Code, want)
+		}
+	}
+}
+
 func TestRespondReplayTaskErrorDoesNotExposeInternalDetails(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()

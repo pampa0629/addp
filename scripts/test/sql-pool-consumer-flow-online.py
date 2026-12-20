@@ -3,6 +3,9 @@
 
 import argparse
 from collections import Counter
+from contextlib import contextmanager
+import hashlib
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from importlib import import_module
 import json
@@ -15,6 +18,8 @@ import time
 from threading import Barrier, Event
 from urllib.parse import urlencode
 import uuid
+
+from scripts.test import online_browser
 
 SUPPORT = import_module("scripts.test.security-transfer-protection-online")
 REGISTRATION = import_module("scripts.test.online-engine-registration")
@@ -1226,6 +1231,81 @@ def run_preview_load(expected, startup, artifacts, limit):
     print(json.dumps(summary))
 
 
+def meta_control(gate, sample, operation):
+    if operation in ("queue", "spatial"):
+        target = (f"{sample['engine_id']}\n{sample['namespace']}.{sample['table']}" if operation == "queue"
+                  else f"/api/v1/meta/items/{sample['item_id']}/spatial")
+        for name in ("forwarded", "released"):
+            (gate / name).unlink(missing_ok=True)
+        private_write(gate / "armed", target)
+    elif operation == "release":
+        (gate / "released").touch()
+    elif operation in ("held", "forwarded"):
+        try:
+            return {"target": (gate / operation).read_text()}
+        except FileNotFoundError:
+            return {"target": None}
+    else:
+        return False
+    return {"ok": True}
+
+
+def browser_fixture(action, environment, repository, samples):
+    # Only the runner can supply the work directory, run identity and database profile.
+    parts = action.split()
+    if len(parts) < 2 or parts[1] not in PROFILES or parts[1] not in samples:
+        return False
+    command, engine, *args = parts
+    local = environment.get(LOCAL_RUN)
+    if local and engine != "mysql":
+        return False
+    if command == "meta" and len(args) == 1:
+        if local and args[0] == "spatial":
+            return False
+        return meta_control(Path(environment["ADDP_POOL_META_GATE"]), samples[engine], args[0])
+    if local and command != "barrier":
+        return False
+    flags = ["--engine", engine]
+    if command == "barrier" and len(args) == 2:
+        operation, purpose = args
+        if operation not in ("acquire", "observe", "release") or purpose not in BARRIER_SUFFIXES:
+            return False
+        if local and purpose not in ("queue", "native"):
+            return False
+        flags.extend(["--barrier-operation", operation, "--barrier-purpose", purpose])
+    elif command == "observe" and len(args) == 1 and args[0] in (*READERS, PREWARM_READER):
+        flags.extend(["--reader", args[0]])
+    elif args or command not in ("rotate-password", "invalidate-password", "restore-password"):
+        return False
+    return online_browser.fixture_result(["-m", "scripts.test.sql-pool-consumer-flow-online", command, *flags],
+                                         environment, 30, cwd=repository)
+
+
+@contextmanager
+def browser_environment(environment, private, report, repository):
+    env = online_browser.browser_env(environment, *online_browser.USER_API, LOCAL_RUN,
+                                     "ADDP_ONLINE_POOL_OPERATOR_USERNAME", "ADDP_ONLINE_POOL_OPERATOR_PASSWORD")
+    with tempfile.TemporaryDirectory(prefix="addp-pool-page-") as directory:
+        inputs = Path(directory) / "inputs.json"
+        expected = json.loads((private / "pool-expectations.json").read_text())
+        samples = {sample["engine_type"]: sample for sample in expected["cases"]}
+        require(set(samples) == ({"mysql"} if environment.get(LOCAL_RUN) else set(PROFILES)),
+                "unexpected pool browser engines")
+        forms, fingerprints = {}, {}
+        for engine in samples:
+            credentials = json.loads((private / f"{engine}-credentials.json").read_text())
+            require(all(re.fullmatch(r"[0-9a-f]{48}", value) for value in credentials.values()),
+                    "invalid fixture credentials")
+            # Keep leak checks for fault passwords and local runs without giving them to the page.
+            fingerprints[engine] = [hashlib.sha256(value.encode()).hexdigest() for value in credentials.values()]
+            if not environment.get(LOCAL_RUN):
+                forms[engine] = {key: credentials[key] for key in ("initial", "account", "rotated", "warm")}
+        private_write(inputs, json.dumps(dict(expected=expected, forms=forms, fingerprints=fingerprints)))
+        with online_browser.action_channel(lambda action: browser_fixture(action, environment, repository, samples)) as control:
+            yield dict(env, ADDP_ONLINE_FIXTURE_CONTROL=control, ADDP_ONLINE_POOL_INPUTS=str(inputs),
+                       ADDP_ONLINE_POOL_REPORT=str(report))
+
+
 def run(private, artifacts):
     require(not any(os.environ.get(key) for key in ("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN",
                                                     "ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN")),
@@ -1244,13 +1324,11 @@ def run(private, artifacts):
         run_preview_load(json.loads(source.read_text()), startup, artifacts, LOAD_CASE_LIMITS[mode])
         require(process_identity() == before, "service restarted during the load benchmark")
         return
-    result = subprocess.run(
-        ["npm", "exec", "--", "playwright", "test", "e2e/online/sql-pool-consumer-flow.spec.js",
-         "--config=playwright.online.config.js"],
-        cwd=ROOT / "console/frontend",
-        env={**os.environ, "ADDP_ONLINE_POOL_EXPECTATIONS": str(source), "ADDP_ONLINE_POOL_REPORT": str(report),
-             "ADDP_ONLINE_POOL_PRIVATE": str(private)},
-    )
+    with browser_environment(os.environ, private, report, ROOT) as env:
+        result = subprocess.run(
+            ["npm", "exec", "--", "playwright", "test", "e2e/online/sql-pool-consumer-flow.spec.js",
+             "--config=playwright.online.config.js"], cwd=ROOT / "console/frontend", env=env,
+        )
     require(result.returncode == 0 and report.is_file(), "SQL pool Console flow failed or omitted evidence")
     evidence = json.loads(report.read_text())
     validate_browser(evidence, json.loads(source.read_text()))

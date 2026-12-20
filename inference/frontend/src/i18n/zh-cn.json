@@ -30,6 +30,36 @@
     },
     "scope": { "platform": "平台", "tenant": "租户" },
     "status": { "active": "启用", "disabled": "禁用" },
+    "catalog": {
+      "unverified": "待探测",
+      "verified": "已核验语义分割",
+      "instance": "实例分割",
+      "building": "建筑候选复核",
+      "title": "模型目录",
+      "search": "搜索模型、服务、档案名称或编码",
+      "all": "全部能力",
+      "model": "模型部署与上游标识",
+      "profiles": "模型档案与版本",
+      "status": "服务与部署",
+      "hint": "每行对应一个部署。启用仅表示配置已开启，实际调用还需核验模型、权限和运行环境。",
+      "noProfile": "暂无可见档案",
+      "notVisible": "服务不可见",
+      "enabled": "均已启用",
+      "deploymentDisabled": "部署已禁用",
+      "serviceDisabled": "服务已禁用",
+      "empty": "暂无可见的模型部署",
+      "noMatch": "没有符合条件的模型",
+      "failed": "模型目录加载失败，请刷新后重试。",
+      "operations": {
+        "chat": "对话",
+        "embedding": "向量化",
+        "rerank": "重排",
+        "segmentation": "交互分割（Manager）",
+        "semantic_segment": "批量分割（AI Workflow）",
+        "oriented_detection": "旋转目标检测（AI Workflow）"
+      },
+      "verifiedDetection": "已核验旋转目标检测"
+    },
     "services": {
       "title": "模型服务",
       "empty": "尚未接入模型服务",
@@ -51,6 +81,7 @@
         "openrouter": { "name": "OpenRouter", "description": "通过统一 OpenAI 兼容接口使用多个在线模型提供方。" },
         "ollama": { "name": "Ollama", "description": "连接 Ollama 的 OpenAI 兼容接口并发现本地模型。" },
         "vllm": { "name": "vLLM", "description": "连接 vLLM OpenAI Compatible Server。" },
+        "strata": { "name": "Strata", "description": "连接 Strata 服务并发现本地模型，推荐使用 Qwen4-35B-A3B Balanced 进行文本对话。" },
         "lm-studio": { "name": "LM Studio", "description": "连接 LM Studio 本地 OpenAI 兼容服务。" },
         "xinference": { "name": "Xinference", "description": "连接 Xinference OpenAI 兼容服务。" },
         "custom-openai-compatible": { "name": "自定义 OpenAI Compatible", "description": "填写自建或其他厂商的 OpenAI 兼容 Base URL。" }
@@ -85,6 +116,18 @@
         "multimodal_embedding_2560": "图文向量化（2560 维）",
         "rerank": "文本重排"
       }
+    },
+    "cpu": {
+      "name": "本机 ONNX 推理（CPU）",
+      "noCredential": "无需凭据",
+      "hint": "使用本机预置的 CPU 环境。默认不向租户开放。",
+      "digest": "模型包 SHA-256",
+      "binding": "填入 Infra 已预置的整包摘要。换版时新建部署，再切换模型档案。",
+      "invalidDigest": "请输入 64 位小写十六进制摘要。",
+      "passed": "合成样本验证通过",
+      "reused": "已复用进程",
+      "loaded": "已加载模型",
+      "details": "{state}。目标为 {label}，窗口为 {width} × {height}，步长为 {step}，阈值为 {threshold}。模型版本为 {revision}，整包 SHA-256 为 {digest}。"
     },
     "provider": {
       "title": "Provider Connection",

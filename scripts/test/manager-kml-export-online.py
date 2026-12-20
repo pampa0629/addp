@@ -11,6 +11,8 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from scripts.test import online_browser
+
 PERMISSIONS = {
     'manager.data_item.read', 'manager.derived_artifact.create', 'manager.derived_artifact.read',
     'meta.catalog.read', 'meta.scan_task.execute', 'meta.scan_task.read', 'monitor.execution.read',
@@ -177,7 +179,7 @@ def run(repository, environment, helpers):
         report['source_grants'] = [{'request_id': grant['request_id'], 'item_fingerprint': grant['item_fingerprint'],
                                     'boundary_hash': grant['boundary_hash']} for grant in grants]
         context = {'run_id': report['run_id'], 'identity': identity, 'cases': cases}
-        browser_env = dict(environment, ADDP_ONLINE_MANAGER_KML_JSON=json.dumps(context, ensure_ascii=False))
+        browser_env = dict(online_browser.browser_env(environment, *online_browser.USER_LOGIN), ADDP_ONLINE_MANAGER_KML_JSON=json.dumps(context, ensure_ascii=False))
         subprocess.run(['npm', 'exec', '--', 'playwright', 'test', 'e2e/online/manager-kml-export.spec.js',
                         '--config=playwright.online.config.js'], cwd=repository / 'console/frontend', env=browser_env, check=True)
         browser = json.loads((artifact_dir / 'manager-kml-export-browser.json').read_text())

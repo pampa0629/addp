@@ -7,9 +7,19 @@ import (
 
 	commonapi "github.com/addp/common/api"
 	shared "github.com/addp/common/authorization"
+	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
 	"github.com/google/uuid"
 )
+
+func TestServerRootGrantUsesCatalogLevels(t *testing.T) {
+	if !authorizationfacts.RootHasDirectItems("redis") || authorizationfacts.RootHasDirectItems("postgresql") {
+		t.Fatal("only the direct leaf model skips namespace enumeration")
+	}
+	if authorizationfacts.NodeIdentityMatchesEngine("redis", plugin.TabularNamespacePath(8, "database", "db")) {
+		t.Fatal("Redis does not expose a grantable database node")
+	}
+}
 
 func TestPersistentNodeGrantHasOneExplicitTargetVariant(t *testing.T) {
 	recursive := false

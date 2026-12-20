@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -126,7 +125,7 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 				approvalIDs = append(approvalIDs, uuid.NewString())
 			}
 			var eaCalls, genericCalls, notifications, admissionCalls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := authtest.NewExecutionServiceServer(t, "3", "addp-develop", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/v1/meta/items/by-catalog-path":
 					name := r.URL.Query().Get("catalog_path")
@@ -274,7 +273,7 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 					t.Error("unexpected request", r.URL.Path)
 					w.WriteHeader(500)
 				}
-			}))
+			}), "addp_at_current_machine")
 			defer server.Close()
 
 			e := NewDevExecutor(repository.NewDevTaskRepository(db), execution.NewTaskExecutionRepository(db), nil,

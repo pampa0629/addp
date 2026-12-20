@@ -34,6 +34,11 @@ func queryErrorCode(err error) string {
 	default:
 		return string(code)
 	}
+	// Direct index reads can return System's denial at either source check
+	// without a provider QueryError. Preserve any explicit provider code above.
+	if errors.Is(err, client.ErrDevelopQueryReadDenied) {
+		return "develop.query.source_read_denied"
+	}
 	var source trino.SourceError
 	if errors.As(err, &source) {
 		return string(source)
@@ -87,6 +92,8 @@ func queryFailureDiagnostic(code, message string, cause error) *commonExecution.
 		reason = "relation_binding_invalid"
 	case "develop.query.relation_compile_failed":
 		stage, reason = "preparation", "query_template_invalid"
+	case string(plugin.QueryErrorCodeIcebergQueryUnsupported):
+		stage, reason = "preparation", string(plugin.QueryErrorCodeIcebergQueryUnsupported)
 	case "develop.query.source_invalid", "develop.query.parent_invalid", "develop.query.execution_invalid", "develop.query.engine_invalid":
 	default:
 		stage, reason = "execution", "query_failed"

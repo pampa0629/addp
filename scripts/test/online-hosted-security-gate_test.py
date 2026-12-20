@@ -65,7 +65,7 @@ class HostedSecurityGateTest(unittest.TestCase):
             if [ "$*" = '--prefix console/frontend ci' ]; then echo 'npm-ci' >> "$ADDP_TEST_GATE_TRACE"; exit 0; fi
             [ "$*" = '--prefix console/frontend exec -- playwright install --with-deps chromium' ] || exit 2
             echo "chromium" >> "$ADDP_TEST_GATE_TRACE"
-            [ "${ADDP_TEST_BROWSER_PREPARE_FAIL:-0}" != 1 ]
+            [ ! -e "${0%/*}/fail-install" ]
         ''')
         self.host._write_repository_script('business/scripts/online-security-owner-fixture.sh', '''
             #!/usr/bin/env bash
@@ -207,6 +207,7 @@ class HostedSecurityGateTest(unittest.TestCase):
                    ONLINE_SUITE_INPUT='security-mysql-owner-protection', ADDP_ONLINE_ARTIFACT_DIR=str(self.host.artifacts),
                    ADDP_ONLINE_SECRET_DIR=str(self.host.secrets), ADDP_TEST_GATE_TRACE=str(self.host.trace),
                    ADDP_TEST_BACKGROUND_PIDS=str(self.host.background_pids))
+        self.host.fail_install(overrides.pop('ADDP_TEST_BROWSER_PREPARE_FAIL', '0') == '1')
         env.update(overrides)
         return subprocess.run(['bash', 'scripts/test/online-hosted-security-gate.sh'] + (['--check-only'] if check else []),
                               cwd=self.host.repository, env=env, capture_output=True, text=True, timeout=60)

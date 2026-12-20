@@ -3,6 +3,10 @@ package service
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
+	"sync"
+	"sync/atomic"
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/authorization"
@@ -10,19 +14,20 @@ import (
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/resourcetree"
 	"gorm.io/gorm"
-	"slices"
 )
 
 type MetadataVisibilityCheck func(context.Context, []plugin.EngineCatalogPath) (*authorization.SourceMetadataCheck, error)
 type metadataVisibilityKey struct{}
 type navigationVisibilityKey struct{}
+type expandedFileKey struct{}
 type NavigationVisibilityCheck func(context.Context, authorization.SourceNavigationCheckRequest) (*authorization.SourceMetadataCheck, error)
 
 func WithNavigationVisibility(ctx context.Context, check NavigationVisibilityCheck) context.Context {
 	return context.WithValue(ctx, navigationVisibilityKey{}, check)
 }
 
-// WithMetadataVisibility belongs only to the synchronous user query stack.
+// WithMetadataVisibility scopes the check to one user request. Expanded file
+// paths can invoke it for two independent batches at once.
 // Runtime facts and scan readers retain their separately guarded machine paths.
 func WithMetadataVisibility(ctx context.Context, check MetadataVisibilityCheck) context.Context {
 	return context.WithValue(ctx, metadataVisibilityKey{}, check)
@@ -109,7 +114,11 @@ func filterMetadataResourceTree(ctx context.Context, root *resourcetree.TreeNode
 	if err := collect(root, plugin.EngineCatalogPath{}); err != nil {
 		return nil, err
 	}
-	visible, err := observeMetadataVisibility(ctx, targets, check)
+	observe := observeMetadataVisibility
+	if ctx.Value(expandedFileKey{}) == true && len(targets) > metadataBatchSize {
+		observe = observeExpandedFileVisibility
+	}
+	visible, err := observe(ctx, targets, check)
 	if err != nil {
 		return nil, err
 	}
@@ -222,20 +231,102 @@ func findVisibleTreePath(root *resourcetree.TreeNode, locator string) []*resourc
 	return find(root)
 }
 
+const (
+	metadataBatchSize    = 200
+	alignedFileBatchSize = metadataBatchSize - metadataBatchSize%authorizationfacts.MaxAuthorizationFactsQueryItems
+)
+
+// Keep the minimum number of System checks. A 200-target check costs four
+// facts reads (64+64+64+8). Pack 192 where possible and use the spare slots
+// in the earliest checks only when needed to avoid adding a System call.
+func expandedFileBatchSizes(total int) []int {
+	count := (total + metadataBatchSize - 1) / metadataBatchSize
+	extra := max(0, total-count*alignedFileBatchSize)
+	sizes := make([]int, count)
+	remaining := total
+	for i := range sizes {
+		add := min(extra, metadataBatchSize-alignedFileBatchSize)
+		sizes[i] = min(remaining, alignedFileBatchSize+add)
+		extra -= add
+		remaining -= sizes[i]
+	}
+	return sizes
+}
+
+func expandedFileBatches(targets []plugin.EngineCatalogPath) [][]plugin.EngineCatalogPath {
+	batches := slices.Collect(slices.Chunk(targets, metadataBatchSize))
+	// With an already aligned or larger tail, no batch boundary moves.
+	// Fingerprints are needed only to decide whether regrouping is safe.
+	if len(batches) < 2 || len(batches[len(batches)-1]) >= alignedFileBatchSize {
+		return batches
+	}
+	// Invalid or shared fingerprints can change per-check validation or
+	// deduplication when moved across boundaries. Leave those batches intact.
+	seen := make(map[string]struct{}, len(targets))
+	for _, target := range targets {
+		fp, err := authorizationfacts.PrimaryCandidateFingerprint(target)
+		if _, duplicate := seen[fp]; err != nil || duplicate {
+			return batches
+		}
+		seen[fp] = struct{}{}
+	}
+	for i, size := range expandedFileBatchSizes(len(targets)) {
+		batches[i] = targets[:size:size]
+		targets = targets[size:]
+	}
+	return batches
+}
+
+// Only the System calls overlap. Identity resolution is already complete and
+// navigation waits for every validated batch. Merge in candidate order even
+// if the same identity occurs in different batches.
+func observeExpandedFileVisibility(ctx context.Context, targets []plugin.EngineCatalogPath, check MetadataVisibilityCheck) (map[string]bool, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	batches := expandedFileBatches(targets)
+	parts := make([]map[string]bool, len(batches))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ctx.Err() == nil {
+				i := int(next.Add(1)) - 1
+				if i >= len(parts) {
+					return
+				}
+				part, err := observeMetadataVisibility(ctx, batches[i], check)
+				if err != nil {
+					cancel(err)
+					return
+				}
+				parts[i] = part
+			}
+		}()
+	}
+	wg.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	visible := make(map[string]bool, len(targets))
+	for _, part := range parts {
+		maps.Copy(visible, part)
+	}
+	return visible, nil
+}
+
 // Shared by tree, list and detail consumers. No partial result or cached Allow.
 func observeMetadataVisibility(ctx context.Context, targets []plugin.EngineCatalogPath, check MetadataVisibilityCheck) (map[string]bool, error) {
 	if check == nil {
 		return nil, commonapi.ErrForbidden
 	}
 	visible := map[string]bool{}
-	for offset := 0; offset < len(targets); offset += 200 {
+	for offset := 0; offset < len(targets); offset += metadataBatchSize {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		end := offset + 200
-		if end > len(targets) {
-			end = len(targets)
-		}
+		end := min(offset+metadataBatchSize, len(targets))
 		batch := targets[offset:end]
 		result, err := check(ctx, batch)
 		if err != nil {

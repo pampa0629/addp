@@ -17,7 +17,7 @@ import time
 from urllib.parse import urlsplit
 
 from query_guard import MAX_QUERY_BYTES, QueryValidationError, validate_query
-from spark_dependencies import JDBC_MAVEN_PACKAGES
+from spark_dependencies import JDBC_MAVEN_PACKAGES, MAVEN_CENTRAL
 from query_jdbc import verified_artifact
 
 
@@ -153,6 +153,7 @@ def execute(request, approve):
              .config('spark.driver.maxResultSize', '4m')
              .config('spark.cores.max', '2')
              .config('spark.jars.packages', ','.join(JDBC_MAVEN_PACKAGES))
+             .config('spark.jars.repositories', MAVEN_CENTRAL)
              .getOrCreate())
     try:
         validated = validate_query(spark, request['query'], {source['alias'] for source in request['catalogs']})

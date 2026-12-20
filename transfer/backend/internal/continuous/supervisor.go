@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/addp/common/client"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/transfer/internal/models"
 	"github.com/addp/transfer/internal/planner"
@@ -138,6 +139,9 @@ func (s *Supervisor) claimAvailable(ctx context.Context) error {
 }
 
 var (
+	errTargetConnection  = errors.New("cdc_target_connection_unavailable")
+	ErrTargetChanged     = errors.New("cdc_target_changed")
+	ErrTargetUnverified  = errors.New("CDC target verification unavailable")
 	errWorkerDenied      = errors.New("cdc_worker_authorization_denied")
 	errWorkerExpired     = errors.New("cdc_worker_authorization_expired")
 	errWorkerUnavailable = errors.New("cdc_worker_authorization_unavailable")
@@ -269,6 +273,18 @@ func (s *Supervisor) finishSession(claim repository.RuntimeLeaseClaim, err error
 			errorMessage = err.Error()
 			if err == errWorkerDenied || err == errWorkerExpired || err == errWorkerUnavailable {
 				errorCode = err.Error()
+			}
+			switch {
+			case errors.Is(err, client.ErrTopicReadDenied):
+				stopReason, errorCode, errorMessage = client.ErrTopicReadDenied.Error(), client.ErrTopicReadDenied.Error(), client.ErrTopicReadDenied.Error()
+			case errors.Is(err, client.ErrTopicReadUnavailable):
+				errorCode, errorMessage = client.ErrTopicReadUnavailable.Error(), client.ErrTopicReadUnavailable.Error()
+			case errors.Is(err, errTargetConnection):
+				errorCode, errorMessage = errTargetConnection.Error(), errTargetConnection.Error()
+			case errors.Is(err, ErrTargetChanged):
+				errorCode, errorMessage = ErrTargetChanged.Error(), ErrTargetChanged.Error()
+			case errors.Is(err, ErrTargetUnverified):
+				errorCode = "cdc_target_unverified"
 			}
 			var schemaErr *SchemaChangeError
 			if errors.As(err, &schemaErr) {

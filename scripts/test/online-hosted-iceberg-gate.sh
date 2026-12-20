@@ -128,13 +128,21 @@ for attempt in {1..50}; do
 done
 test -s "$ADDP_ONLINE_SECRET_DIR/catalog-proxy.json"
 application_owned=1
-hosted_start_native_modules -system -security -meta -manager -develop -duckdb
+modules=(-system -security -meta -manager -develop -duckdb)
+owners=develop,manager
+if [[ "$storage" == minio ]]; then
+  # Enrollment activates only after every required owner acknowledges its gate.
+  modules+=(-service -transfer -graph)
+  owners=develop,graph,manager,service,transfer
+fi
+hosted_start_native_modules "${modules[@]}"
 start_online_spark_image_registry
 start_online_spark_runtime online-iceberg iceberg
 run_logged npm --prefix console/frontend exec -- playwright install --with-deps chromium
-run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite iceberg-table-read --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
+run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite iceberg-table-read --wait-protection-owners "$2" --output "$1"' _ "$IDENTITY_ENV" "$owners"
 (source "$IDENTITY_ENV"; python3 -m scripts.test.iceberg-table-read-online prepare)
 (source "$IDENTITY_ENV"; python3 -m scripts.test.iceberg-table-read-online configure-lifecycle-policy)
 source "$IDENTITY_ENV"
 unset ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN ADDP_ONLINE_ICEBERG_POLICY_TOKEN
+unset ADDP_ONLINE_FIXTURE_SECURITY_ACCESS_TOKEN ADDP_ONLINE_ICEBERG_APPLICANT_TOKEN ADDP_ONLINE_ICEBERG_REVIEWER_TOKEN
 run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"

@@ -20,6 +20,7 @@ import (
 	"github.com/addp/inference/internal/api"
 	"github.com/addp/inference/internal/config"
 	"github.com/addp/inference/internal/migration"
+	"github.com/addp/inference/internal/modelpackage"
 	"github.com/addp/inference/internal/repository"
 	"github.com/addp/inference/internal/service"
 	"gorm.io/gorm"
@@ -34,6 +35,12 @@ import (
 // @in header
 // @name Authorization
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "model-package" {
+		if err := modelpackage.Run(context.Background(), os.Args[2:], os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) != 1 {
 		if len(os.Args) != 2 || os.Args[1] != "prepare-database" {
 			log.Fatal("expected prepare-database with no arguments")
@@ -59,13 +66,16 @@ func main() {
 	store := repository.NewStore(db)
 	control := service.NewControlPlane(store, cfg.EncryptionKey)
 	runtime := service.NewRuntime(store, cfg.EncryptionKey)
+	if cfg.CPUPython != "" {
+		runtime.ConfigureCPU(runtimeContext, cfg.CPUPython)
+	}
 	lifecycleController := modulelifecycle.NewBusiness("inference", commonclient.ModuleRuntimeRoleBackend)
 	router := api.SetupRouter(cfg, api.NewHandler(control, runtime), lifecycleController)
 	listener, err := net.Listen("tcp", ":"+cfg.Port)
 	if err != nil {
 		log.Fatal(err)
 	}
-	registration := register(runtimeContext, cfg)
+	registration := register(runtimeContext, cfg, runtime)
 	lifecycleController.AttachRegistration(registration)
 	modulelifecycle.CancelRuntimeOnFatal(registration, stopRuntime)
 	go func() {
@@ -81,7 +91,7 @@ func main() {
 	_ = listener.Close()
 }
 
-func register(ctx context.Context, cfg *config.Config) *commonclient.ModuleRegistrationLifecycle {
+func register(ctx context.Context, cfg *config.Config, runtime *service.Runtime) *commonclient.ModuleRegistrationLifecycle {
 	if len(cfg.ServiceClientSecret) < 32 {
 		return nil
 	}
@@ -90,6 +100,7 @@ func register(ctx context.Context, cfg *config.Config) *commonclient.ModuleRegis
 		log.Printf("inference module registration disabled: %v", err)
 		return nil
 	}
+	runtime.ConfigureSemanticExecutions(commonclient.NewDevelopClient(cfg.DevelopURL, tokenSource, nil))
 	client := commonclient.NewSystemServiceClient(cfg.SystemURL, tokenSource, nil)
 	host := commonconfig.GetServiceHost()
 	url := commonconfig.BuildServiceURL(host, cfg.Port)

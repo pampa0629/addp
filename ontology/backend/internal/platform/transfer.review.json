@@ -21,11 +21,11 @@
       "kind": "implementation",
       "path": "transfer/backend/internal/api/task_handler.go",
       "anchor": "func validDelegatedTaskCreation(",
-      "commit": "1b23ff53f45fcb116b87fc03f1372992412ab4a6",
-      "sha256": "370a6e8d60ebb06f83946835e8df3a47fad0c77e3a6ab09af221f0d48d23e38d",
+      "commit": "5ba0611e84db35fb2349e2c1a78946b16c7df2cf",
+      "sha256": "60ed35eba97aa0653e09a68ea4abe8767b288aa57dde3d3950345ddecde8dfc5",
       "use": {
-        "zh-cn": "委托创建仅保存禁用、无调度、无自动扫描的原生表快照。启动审批、只读预检权限与三态响应不变。CDC 恢复时 PostgreSQL 原位点不可续读或 Kafka 位点丢失返回 409，原位点暂不可核验返回 503。",
-        "en": "Delegation saves disabled, unscheduled native table snapshots without scans. Start approval and read-only preflight permissions and outcomes stand. CDC resume returns 409 for unusable PostgreSQL offsets or Kafka loss, 503 for unavailable offset checks."
+        "zh-cn": "委托创建只保存禁用、无调度、无自动扫描的原生表快照。业务 Kafka 回放单独核验用户凭据和主题读取权。创建不触发回放。",
+        "en": "Delegated creation only saves disabled, unscheduled native table snapshots without automatic scans. Business Kafka replay checks user credentials and topic read access separately. Creation never starts replay."
       }
     },
     {
@@ -34,11 +34,11 @@
       "kind": "implementation",
       "path": "transfer/backend/internal/service/task_service.go",
       "anchor": "Status:       models.TaskStatusIdle,",
-      "commit": "1b23ff53f45fcb116b87fc03f1372992412ab4a6",
-      "sha256": "d5f1f5207c18b9cf50954a6ad770704dad52826b5a7638693adecb1404d35469",
+      "commit": "5ba0611e84db35fb2349e2c1a78946b16c7df2cf",
+      "sha256": "9ba0fcf97484fc6610c815c447dc91aff62620c9d19fb200400dbb4d7d4c944d",
       "use": {
-        "zh-cn": "普通任务拒绝专用 object_source，保存为 idle。原生表快照规则不变。CDC 保存核引擎描述，启动核逐表批准和源表 Grant，恢复复核原主体。Kafka 位点丢失时禁止复接。",
-        "en": "Normal creation rejects reserved object_source and saves idle. Snapshot rules stand. CDC checks engine descriptors on save, table approvals and source Grant on start, and the original subject on resume. Kafka loss blocks reconnect."
+        "zh-cn": "普通任务拒绝专用 object_source，保存为 idle。业务 Kafka 启动、恢复和回放另核当前主题读取权，创建不授予读取权。数据库 CDC 仍核逐表审批和源表 Grant。",
+        "en": "Regular creation rejects reserved object_source and saves idle. Business Kafka start, resume and replay check current topic access separately. Creation grants no read access. Database CDC retains per-table approvals and source grants."
       }
     },
     {

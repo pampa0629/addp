@@ -846,6 +846,10 @@ definitions:
         type: string
       restart_count:
         type: number
+      sampled_at:
+        description: 详情中同一次成功抓取的时间，不是查询求值时间。 | Successful scrape time in detail, not
+          query evaluation time.
+        type: string
     type: object
   github_com_addp_monitor_internal_resourcequery.HTTPObservation:
     properties:
@@ -3932,6 +3936,14 @@ paths:
       - description: 任务类型 | Task type
         in: query
         name: task_type
+        type: string
+      - description: 执行 UUID | Execution UUID
+        in: query
+        name: execution_id
+        type: string
+      - description: 任务名称（包含匹配） | Task name (contains)
+        in: query
+        name: task_name
         type: string
       - description: 任务定义 ID，字符串软引用 | Source task ID as string soft reference
         in: query

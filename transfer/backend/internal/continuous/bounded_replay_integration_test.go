@@ -103,6 +103,7 @@ func TestIntegrationBoundedReplayCreatesIsolatedPostgreSQLTarget(t *testing.T) {
 	if len(snapshot) != 1 || snapshot[0].EarliestOffset > 0 || snapshot[0].LatestOffset < 3 {
 		t.Fatalf("retention snapshot = %#v", snapshot)
 	}
+	plan.CheckTopicRead = func(context.Context) error { return nil }
 	result, err := runtime.Run(ctx, plan, ranges, applyIdentity, nil)
 	if err != nil {
 		t.Fatal(err)

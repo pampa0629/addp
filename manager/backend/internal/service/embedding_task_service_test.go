@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"os"
 	"testing"
@@ -433,4 +434,109 @@ func testEmbeddingConfigurationProvider(model string, dimension, maxFileSizeMB i
 		MaxFileSizeMB:    maxFileSizeMB,
 		BatchConcurrency: 1,
 	})
+}
+
+func TestScheduledEmbeddingRollbackKeepsDueOccurrence(t *testing.T) {
+	ctx := t.Context()
+	db := newEmbeddingTaskServiceTestDB(t)
+	repo := repository.NewEmbeddingRepository(db)
+	svc := NewEmbeddingTaskService(repo, nil, commonExecution.NewTaskExecutionRepository(db), nil)
+	scheduler := NewEmbeddingTaskScheduler(svc)
+	notified := 0
+	scheduler.SetExecutionEnqueueNotifier(func() { notified++ })
+	task := newEmbeddingTaskDefinition()
+	task.Schedule = "* * * * *"
+	now := time.Now()
+	due := now.Add(-time.Minute)
+	task.NextRunAt = &due
+	if err := repo.CreateEmbeddingTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate losing the transaction while writing the owner summary.
+	if err := db.Exec(`CREATE TRIGGER manager.reject_embedding_summary BEFORE UPDATE OF last_execution_id ON embedding_tasks BEGIN SELECT RAISE(ABORT, 'summary interrupted'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := scheduler.claimAndExecuteDueTask(ctx, task.ID, now); err == nil {
+		t.Fatal("expected interrupted commit")
+	}
+	row, err := repo.GetEmbeddingTask(ctx, task.ID, task.TenantID)
+	if err != nil || row.NextRunAt == nil || !row.NextRunAt.Equal(due) || row.LastExecutionID != nil || notified != 0 {
+		t.Fatalf("due occurrence lost: %+v %v, notified=%d", row, err, notified)
+	}
+	var count int64
+	if err := db.Model(&commonExecution.TaskExecution{}).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("partial execution persisted: %d %v", count, err)
+	}
+	if err := db.Exec("DROP TRIGGER manager.reject_embedding_summary").Error; err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := scheduler.claimAndExecuteDueTask(ctx, task.ID, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Model(&commonExecution.TaskExecution{}).Count(&count).Error; err != nil || count != 1 || notified != 1 {
+		t.Fatalf("executions=%d notifications=%d err=%v", count, notified, err)
+	}
+}
+
+func TestDueEmbeddingPendingCommitFencesStaleScheduler(t *testing.T) {
+	ctx := t.Context()
+	db := newEmbeddingTaskServiceTestDB(t)
+	repo := repository.NewEmbeddingRepository(db)
+	task := newEmbeddingTaskDefinition()
+	task.Schedule = "* * * * *"
+	now := time.Now()
+	due, next := now.Add(-time.Minute), now.Add(time.Minute)
+	task.NextRunAt = &due
+	if err := repo.CreateEmbeddingTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	observed, err := repo.GetEmbeddingTask(ctx, task.ID, task.TenantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := repo.ObserveCleanupTarget(ctx, task.TenantID, "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets, err := json.Marshal([]repository.EmbeddingCleanupTarget{{ItemID: 1, EngineID: 11, Fingerprint: "file", Token: token}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim := func(snapshot *models.EmbeddingTask, id string) (bool, error) {
+		return repo.ClaimDueEmbeddingTask(ctx, snapshot, now, next, &commonExecution.TaskExecution{
+			ExecutionID: id, TenantID: int(task.TenantID), Module: commonExecution.ModuleManager, TaskType: commonExecution.TaskTypeEmbedding,
+			Source: commonExecution.ModuleManager, SourceTaskID: commonExecution.NewSourceTaskIDFromUint(task.ID),
+			TriggerType: commonExecution.TriggerTypeScheduled, Status: commonExecution.ExecutionStatusPending,
+			ExecutionConfig: commonModels.JSONMap{repository.EmbeddingCleanupTargetsKey: string(targets)},
+		})
+	}
+	// No execution or summary can survive a failed schedule update.
+	if err := db.Exec(`CREATE TRIGGER manager.reject_next BEFORE UPDATE OF next_run_at ON embedding_tasks BEGIN SELECT RAISE(ABORT, 'schedule interrupted'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := claim(observed, "rolled-back"); ok || err == nil {
+		t.Fatalf("expected rollback: %v %v", ok, err)
+	}
+	if err := db.Exec("DROP TRIGGER manager.reject_next").Error; err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := claim(observed, "winner"); !ok || err != nil {
+		t.Fatalf("retry: %v %v", ok, err)
+	}
+	if ok, err := claim(observed, "late"); ok || err != nil {
+		t.Fatalf("stale: %v %v", ok, err)
+	}
+	if err := repo.InitializeEmbeddingTaskNextRun(ctx, *observed, &now); err != nil {
+		t.Fatal(err)
+	}
+	var rows []commonExecution.TaskExecution
+	if err := db.Find(&rows).Error; err != nil || len(rows) != 1 || rows[0].ExecutionID != "winner" || rows[0].Status != "pending" {
+		t.Fatalf("executions: %+v %v", rows, err)
+	}
+	stored, err := repo.GetEmbeddingTask(ctx, task.ID, task.TenantID)
+	if err != nil || stored.LastExecutionID == nil || *stored.LastExecutionID != "winner" || stored.NextRunAt == nil || !stored.NextRunAt.Equal(next) {
+		t.Fatalf("summary: %+v %v", stored, err)
+	}
 }

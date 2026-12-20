@@ -167,11 +167,13 @@ def validate_registration(repository: Path) -> list[str]:
         "      - name: Validate required gate selections", 1
     )[0]
     if (not all(fragment in audit for fragment in (
-        "id: audit\n", "ADDP_CI_FORCE: ${{ steps.system.outputs.run }}",
+        "id: audit\n",
         """run: bash scripts/ci/select-gate-by-paths.sh "Release audit" '.github/workflows/release-and-t2-gates.yml' 'scripts/test/workflow-security-gate.py'""",
         "      - name: Audit release workflow\n        if: steps.audit.outputs.run != 'false'\n        run: make test-workflow-security\n",
     )) or "continue-on-error:" in audit or audit.count("        if:") != 1):
         errors.append("Release selection must call the shared workflow security gate")
+    if "ADDP_CI_FORCE:" in audit:
+        errors.append("Release audit must be selected by its own registered inputs")
     iam_browser_steps = (
         r"uses: \./\.github/actions/prepare-frontend-gate\n\s+with:\n\s+frontend-directory: workbench/frontend",
         r"working-directory: portal/frontend\n\s+run: npm ci\s*$",

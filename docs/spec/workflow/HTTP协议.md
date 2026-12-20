@@ -45,6 +45,8 @@ ADDP 后端通过 Common Provider 必须发送 `Accept-Language: zh-cn` 或 `Acc
 
 `engine_id` 仅用于 `spark_workflow` 的执行期绑定，必须位于请求顶层，指向已注册且启用的 `engine_type=spark` 通用引擎资源。Develop 从 `execution_config.engine_specific.spark_cluster_id` 派生该值；其他 Workflow Runtime 的请求不得携带此字段。
 
+AI Workflow 只接受同租户的 Develop 服务派发。请求体上限 1 MiB，顶层为 `workflow_def`、空对象 `input_data` 与 `runtime`。除租户和执行授权摘要外，`runtime` 必须携带[语义执行绑定](<../addp AI推理接口规范.md#语义分割执行核验>)。状态查询按运行时执行 ID 查找，重新核验 Develop 身份和该次绑定，越权或已撤销时返回 404，依赖不可用时返回 503。
+
 Spark 工作流派发由 Develop 对选定的 Business Spark 集群负责。Develop 用平台执行 ID、执行授权 ID 和所需效果从 System 取得该集群的连接，核对租户、引擎类型及可用状态；Master 主机和端口仅从该结果提取。派发同时携带平台执行 ID 和授权到期时间，沿用顶层集群 ID、租户和执行授权摘要。任务参数、DAG 和外部输入均没有覆盖 Master 的权限。
 
 Develop 仅向经平台确认的内置 Spark Runtime 端点发送本租户的服务令牌，携带令牌的请求禁止跟随重定向。Spark 父 Runtime 通过 System AuthContext 校验有效的租户服务身份、固定客户端 `addp-develop` 及租户一致性；在启动 Driver 前核对派发信息完整、授权在有效期内，并沿用 DAG 效果校验。父 Runtime 使用本次派发的集群地址，Driver 不继承服务令牌。平台执行 ID 与 Spark 本地运行回执 ID 各自保留。联邦查询沿用其面向 Spark 的执行授权。
@@ -176,6 +178,8 @@ Develop 负责业务 I/O。按[精确读写契约](../addp授权上下文规范.
 每个保存节点按清单中的序号和格式交付完整私有文件。Develop 核对对应节点、字节数和摘要，经 System 逐件放行后由 Provider 无覆盖发布。运行时编码成功不代表业务文件已提交，后续扫描、初始读取授权与本次执行血缘按实际提交分别办理。
 
 Owner 声明、System 封存和私有事实投影分别使用 `develop.file-intent/v2`、`develop.file-bound-scope/v2` 与 `develop.file-execution/v2`，仅保留当前协议主路径；旧记录不转译、不重放。私有文件绑定同一 Tenant、原 owner execution、attempt、Execution Authorization、绝对截止、冻结 DAG 摘要以及明确的输入/输出节点。每个输入声明完整长度与 SHA-256；节点标识只用于绑定，不作为文件系统路径。输入结构在 HTTP 边界校验并转换为不可变内部类型；每次实际操作仍须核验当前机器身份、所属执行、状态和截止时间。机器调用沿 System 当前 Tenant Service AuthContext，限定原 Develop Service Principal；不得用用户 Token、服务凭据写进 JSON、租户请求头或自报授权摘要替代。文件、摘要、恢复私有状态不进入公共 `result/all_results`。
+
+Python Runtime 启动外部转换器、版本探测或 GeoPython 计算子进程前，从最终环境中移除所有以 `_SERVICE_CLIENT_SECRET` 结尾的机器客户端密钥（名称不区分大小写）。显式环境也遵守此规则。父进程保留自己的注册和认证能力，任务原有的访问计划与授权边界不变。GeoPython 私有文件工作进程通过标准输入接收已绑定的 DAG、私有目录及执行限制，不将这些参数写入命令行或环境变量。
 
 Runtime 只在全部输入完整核验后启动本次执行专用的可终止工作进程，内部复用原 DAG Runner 与算子，不复制计算实现。运行中输入与成果仅位于本次私有目录。退出、取消、超时及取回后的资源清理返回实际结果；失败不假报已清理。长度/摘要不符、未完成输入、错 execution/attempt 或迟到结果均不能进入正式发布。对上述受控文件输入与 GeoPackage／COG 输出，原业务挂载读写路径不作为兼容路线。
 

@@ -31,6 +31,8 @@ const truncated = computed(() => {
 
 <style scoped>
 .text-preview-container {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -49,7 +51,8 @@ const truncated = computed(() => {
   border: 1px solid var(--el-border-color-light);
   border-radius: 6px;
   overflow: auto;
-  max-height: 500px;
+  flex: 1 1 auto;
+  max-height: var(--addp-preview-text-max-height, 500px);
 }
 
 .truncate-tip {

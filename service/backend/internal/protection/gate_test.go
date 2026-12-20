@@ -193,6 +193,17 @@ func serviceProjectionStore(t *testing.T) *projectionstore.Store {
 	return store
 }
 
+func TestRoleOptionsUninitializedProjectionIsProtectionRefusal(t *testing.T) {
+	gate := NewGate(serviceProjectionStore(t))
+	options, err := gate.RoleOptions(t.Context(), 7, dataprotection.ResourceReference{}, []string{"custom.analytics"})
+	if options != nil || !errors.Is(err, projectionstore.ErrNotInitialized) || !errors.Is(err, ErrRequired) {
+		t.Fatalf("uninitialized role options = %v, %v; want typed protection refusal", options, err)
+	}
+	if gate.HasActiveExecutionsForTenant(7) {
+		t.Fatal("refused options request remained active")
+	}
+}
+
 func installServiceProjection(t *testing.T, store *projectionstore.Store, identity string) {
 	t.Helper()
 	now := time.Now().UTC()

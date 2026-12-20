@@ -18,12 +18,26 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+func runtimeCredentialsPresent() bool {
+	return os.Getenv("ADDP_DATABASE_RUNTIME_USER") != "" || os.Getenv("ADDP_DATABASE_RUNTIME_PASSWORD") != ""
+}
+
+func commonHosts(t *testing.T) []string {
+	t.Helper()
+	hosts := strings.Split(os.Getenv("ADDP_TEST_OCEANBASE_COMMON_HOSTS"), ",")
+	if len(hosts) != 3 || hosts[0] != os.Getenv("ADDP_MYSQL_HOST") || hosts[0] == "" || hosts[1] == "" || hosts[2] == "" ||
+		hosts[0] == hosts[1] || hosts[0] == hosts[2] || hosts[1] == hosts[2] {
+		t.Fatal("expected three distinct Common endpoints starting with the installation node")
+	}
+	return hosts
+}
+
 func TestOceanBaseCommonInstallation(t *testing.T) {
 	phase := oceanBaseCommonPhase(t)
 	if phase != "interrupt" && phase != "prepare" {
 		t.Fatalf("unexpected deployment phase %q", phase)
 	}
-	if os.Getenv("ADDP_DATABASE_RUNTIME_USER") != "" || os.Getenv("ADDP_DATABASE_RUNTIME_PASSWORD") != "" {
+	if runtimeCredentialsPresent() {
 		t.Fatal("Common deployment received runtime credentials")
 	}
 	db, err := bootstrap.OpenPlatformInstallation(database.Config{}, "common")
@@ -63,26 +77,25 @@ func TestOceanBaseCommonRuntime(t *testing.T) {
 	if os.Getenv("ADDP_DATABASE_DEPLOY_USER") != "" || os.Getenv("ADDP_DATABASE_DEPLOY_PASSWORD") != "" {
 		t.Fatal("Common runtime received deployment credentials")
 	}
-	db, err := bootstrap.OpenPlatformRuntime(database.Config{}, "common", &gorm.Config{Logger: logger.Discard})
-	db = checkOceanBaseCommonConnection(t, db, err)
-	var version, pending int64
-	if err := db.Raw("SELECT version,pending_version FROM common.startup_schema_revision WHERE owner='common'").
-		Row().Scan(&version, &pending); err != nil {
-		t.Fatal(err)
+	var db *gorm.DB
+	for _, host := range commonHosts(t) {
+		t.Setenv("ADDP_MYSQL_HOST", host)
+		t.Logf("runtime host=%s phase=%s", host, phase)
+		db = checkCommonRevision(t, phase)
 	}
-	t.Logf("common startup schema version=%d pending=%d", version, pending)
-	err = schema.Require(db, "common", schema.CommonVersion)
 	if phase == "pending" {
-		reason := fmt.Sprintf("schema common has unfinished MySQL migration to version %d", schema.CommonVersion)
-		if version != 0 || pending != schema.CommonVersion || err == nil || !strings.Contains(err.Error(), reason) {
-			t.Fatalf("Common runtime did not refuse the pending revision: %v", err)
-		}
 		return
 	}
-	if err != nil || version != schema.CommonVersion || pending != 0 {
-		t.Fatalf("Common runtime did not accept the completed revision: %v", err)
-	}
-
+	t.Run("worker_commit_recovery", func(t *testing.T) {
+		host := os.Getenv("ADDP_TEST_OB_SECOND")
+		if host == "" || host == os.Getenv("ADDP_MYSQL_HOST") {
+			t.Fatal("commit recovery requires a different OBServer")
+		}
+		t.Setenv("ADDP_MYSQL_HOST", host)
+		reader, err := bootstrap.OpenPlatformRuntime(database.Config{}, "common", &gorm.Config{Logger: logger.Discard})
+		reader = checkOceanBaseCommonConnection(t, reader, err)
+		schema.CheckWorkerCommitRecovery(t, db, reader)
+	})
 	var mysqlErr *mysql.MySQLError
 	if err := db.Exec("CREATE TABLE common.fixture_runtime_ddl (id INT PRIMARY KEY)").Error; !errors.As(err, &mysqlErr) || mysqlErr.Number != 1142 {
 		t.Fatalf("runtime CREATE TABLE must fail with MySQL error 1142: %v", err)
@@ -120,6 +133,35 @@ func TestOceanBaseCommonRuntime(t *testing.T) {
 		t.Fatalf("explicit SQL NULL counters must fail with MySQL error 1048: %v", err)
 	}
 	t.Log("runtime DDL denied (1142); omitted EventInput.Counters persisted an empty object; explicit SQL NULL refused (1048)")
+}
+
+func checkCommonRevision(t *testing.T, phase string) *gorm.DB {
+	t.Helper()
+	db, err := bootstrap.OpenPlatformRuntime(database.Config{}, "common", &gorm.Config{Logger: logger.Discard})
+	db = checkOceanBaseCommonConnection(t, db, err)
+	var version, pending int64
+	if err := db.Raw("SELECT version,pending_version FROM common.startup_schema_revision WHERE owner='common'").
+		Row().Scan(&version, &pending); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("common startup schema version=%d pending=%d", version, pending)
+	err = schema.Require(db, "common", schema.CommonVersion)
+	if phase == "pending" {
+		reason := fmt.Sprintf("schema common has unfinished MySQL migration to version %d", schema.CommonVersion)
+		if version != 0 || pending != schema.CommonVersion || err == nil || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("Common runtime did not refuse the pending revision: %v", err)
+		}
+		if !db.Migrator().HasTable("task_executions") || db.Migrator().HasTable("execution_events") {
+			t.Fatal("unexpected table visibility during interrupted installation")
+		}
+		return db
+	}
+	if err != nil || version != schema.CommonVersion || pending != 0 {
+		t.Fatalf("Common runtime did not accept the completed revision: %v", err)
+	}
+
+	commonCatalog(t, db)
+	return db
 }
 
 func oceanBaseCommonPhase(t *testing.T) string {

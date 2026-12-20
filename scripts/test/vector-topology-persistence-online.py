@@ -13,6 +13,8 @@ import tempfile
 import time
 import uuid
 
+from scripts.test import online_browser
+
 raster = importlib.import_module('scripts.test.raster-workflow-online')
 fixture = importlib.import_module('business.scripts.online-vector-topology-fixture')
 support, SuiteError = raster.support, raster.SuiteError
@@ -2545,13 +2547,16 @@ assert.deepEqual(keys(actual),keys(expected.map(row=>({properties:row.properties
 
 
 def run_topology_playwright(repository, env, evidence, pattern, timeout):
+    roles = (('ADDP_ONLINE_READ_USER_USERNAME', 'ADDP_ONLINE_READ_USER_PASSWORD', 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN')
+             if pattern == 'NFS GeoPackage 同一普通用户撤权血缘$' else online_browser.USER_LOGIN)
     with tempfile.TemporaryDirectory(prefix='addp-topology-browser-') as directory:
         evidence_path = Path(directory).resolve() / 'evidence.json'
         evidence_path.write_text(json.dumps(evidence, ensure_ascii=False), encoding='utf-8')
         return subprocess.run(['npm', 'exec', '--', 'playwright', 'test',
             'e2e/online/vector-topology-persistence.spec.js', '--config=playwright.online.config.js',
             '--grep', pattern], cwd=repository/'console/frontend',
-            env=dict(env, ADDP_ONLINE_TOPOLOGY_EVIDENCE_FILE=str(evidence_path)),
+            env=dict(online_browser.browser_env(env, *roles, 'ADDP_TOPOLOGY_COMPONENTS_BROWSER_SECONDS'),
+                     ADDP_ONLINE_TOPOLOGY_EVIDENCE_FILE=str(evidence_path)),
             stdout=sys.stderr, stderr=sys.stderr, timeout=timeout)
 
 

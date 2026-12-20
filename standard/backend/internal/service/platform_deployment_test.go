@@ -69,7 +69,7 @@ func TestInstalledElementPublication(t *testing.T) {
 		if err := repository.NewElementRepository(tx).DeleteTx(tx, el.ID, tenant); err != nil {
 			return err
 		}
-		deleted, err := repository.NewCatalogResourceRepository(tx).ListChanges(t.Context(), tenant, last.ID, 10)
+		deleted, err := repository.NewCatalogResourceRepository(tx).ListChanges(t.Context(), tenant, last.FeedSeq, 10)
 		if err != nil {
 			return err
 		}

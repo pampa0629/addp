@@ -12,6 +12,8 @@ import tempfile
 import time
 import zipfile
 
+from scripts.test import online_browser
+
 kml = importlib.import_module('scripts.test.manager-kml-export-online')
 require = kml.require
 PERMISSIONS = kml.PERMISSIONS - {'meta.scan_task.execute', 'meta.scan_task.read'}
@@ -255,7 +257,7 @@ def run(repository, environment, helpers):
                             'screenshot': f'manager-filegdb-{case}.png'})
         context = {'run_id': report['run_id'], 'identity': identity, 'cases': sources,
                    'acceptance_case': report['case'], 'source_engine_type': profile['engine_type']}
-        browser_env = dict(environment, ADDP_ONLINE_MANAGER_FILEGDB_EXPORT_JSON=json.dumps(context, ensure_ascii=False))
+        browser_env = dict(online_browser.browser_env(environment, *online_browser.USER_LOGIN), ADDP_ONLINE_MANAGER_FILEGDB_EXPORT_JSON=json.dumps(context, ensure_ascii=False))
         subprocess.run(['npm', 'exec', '--', 'playwright', 'test', 'e2e/online/manager-kml-export.spec.js',
                         '--config=playwright.online.config.js'], cwd=repository / 'console/frontend', env=browser_env, check=True)
         browser = json.loads((artifact_dir / 'manager-filegdb-export-browser.json').read_text())

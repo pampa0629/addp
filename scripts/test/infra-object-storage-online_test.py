@@ -16,6 +16,8 @@ from unittest.mock import patch
 import zipfile
 from io import BytesIO
 
+from scripts.test import pinned_identity
+
 scenario = import_module("scripts.test.infra-object-storage-online")
 ROOT = Path(__file__).resolve().parents[2]
 EXECUTION = "11111111-1111-4111-8111-111111111111"
@@ -219,10 +221,7 @@ class ObserverTest(unittest.TestCase):
 
     def test_iam_patch_applies_only_to_the_pinned_fixture_command(self):
         with tempfile.TemporaryDirectory(prefix="addp-object-identity-test-") as directory:
-            subprocess.run(["git", "clone", "--shared", "--no-checkout", str(ROOT), directory],
-                           capture_output=True, check=True)
-            subprocess.run(["git", "checkout", "--detach", "a5a2c7d90"], cwd=directory,
-                           capture_output=True, check=True)
+            pinned_identity.checkout(ROOT, directory, pinned_identity.OBJECT_IAM)
             target = Path(directory) / "system/backend/cmd/online-test-fixture/main.go"
             subprocess.run(["git", "apply", "--unidiff-zero", str(ROOT / "scripts/test/infra-object-identity.patch")],
                            cwd=directory, capture_output=True, check=True)
@@ -257,10 +256,7 @@ class ObserverTest(unittest.TestCase):
 
     def test_dual_provider_identity_patch_compiles_against_the_fixed_product(self):
         with tempfile.TemporaryDirectory(prefix="addp-csv-export-identity-test-") as directory:
-            subprocess.run(["git", "clone", "--shared", "--no-checkout", str(ROOT), directory],
-                           capture_output=True, check=True)
-            subprocess.run(["git", "checkout", "--detach", "5db515160aa9e027fc187eaac43465677f70366f"],
-                           cwd=directory, capture_output=True, check=True)
+            pinned_identity.checkout(ROOT, directory, pinned_identity.OBJECT_PROVIDERS)
             patch_file = ROOT / "scripts/test/infra-object-provider-identity.patch"
             subprocess.run(["git", "apply", "--ignore-space-change", str(patch_file)],
                            cwd=directory, capture_output=True, check=True)

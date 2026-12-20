@@ -30,6 +30,36 @@
     },
     "scope": { "platform": "Platform", "tenant": "Tenant" },
     "status": { "active": "Active", "disabled": "Disabled" },
+    "catalog": {
+      "unverified": "Probe required",
+      "verified": "Semantic segmentation verified",
+      "instance": "Instance segmentation",
+      "building": "Building candidate review",
+      "title": "Model catalog",
+      "search": "Search models, services, profile names or codes",
+      "all": "All capabilities",
+      "model": "Deployment and upstream ID",
+      "profiles": "Model profiles and versions",
+      "status": "Service and deployment",
+      "hint": "Each row represents one deployment. Enabled settings alone do not verify the model, access or runtime.",
+      "noProfile": "No visible profiles",
+      "notVisible": "Service not visible",
+      "enabled": "Both enabled",
+      "deploymentDisabled": "Deployment disabled",
+      "serviceDisabled": "Service disabled",
+      "empty": "No visible model deployments",
+      "noMatch": "No matching models",
+      "failed": "Could not load the model catalog. Refresh to try again.",
+      "operations": {
+        "chat": "Chat",
+        "embedding": "Embedding",
+        "rerank": "Rerank",
+        "segmentation": "Interactive segmentation (Manager)",
+        "semantic_segment": "Batch segmentation (AI Workflow)",
+        "oriented_detection": "Oriented detection (AI Workflow)"
+      },
+      "verifiedDetection": "Oriented detection verified"
+    },
     "services": {
       "title": "Model Services",
       "empty": "No model service has been connected",
@@ -51,6 +81,7 @@
         "openrouter": { "name": "OpenRouter", "description": "Access multiple online model providers through one OpenAI-compatible API." },
         "ollama": { "name": "Ollama", "description": "Connect the Ollama OpenAI-compatible endpoint and discover local models." },
         "vllm": { "name": "vLLM", "description": "Connect a vLLM OpenAI Compatible Server." },
+        "strata": { "name": "Strata", "description": "Connect to a Strata server and discover local models. Qwen4-35B-A3B Balanced is suggested for text chat." },
         "lm-studio": { "name": "LM Studio", "description": "Connect a local LM Studio OpenAI-compatible server." },
         "xinference": { "name": "Xinference", "description": "Connect a Xinference OpenAI-compatible server." },
         "custom-openai-compatible": { "name": "Custom OpenAI Compatible", "description": "Enter an OpenAI-compatible base URL for another provider or private runtime." }
@@ -85,6 +116,18 @@
         "multimodal_embedding_2560": "Multimodal embedding (2560 dimensions)",
         "rerank": "Text reranking"
       }
+    },
+    "cpu": {
+      "name": "Local ONNX inference (CPU)",
+      "noCredential": "Not required",
+      "hint": "Uses the preinstalled local CPU environment. Tenant access is off by default.",
+      "digest": "Package SHA-256",
+      "binding": "Enter the digest of the package staged in Infra. To change versions, create a deployment and switch the profile.",
+      "invalidDigest": "Enter a 64-character lowercase hexadecimal digest.",
+      "passed": "Synthetic sample passed",
+      "reused": "Process reused",
+      "loaded": "Model loaded",
+      "details": "{state}. Target {label}, window {width} × {height}, step {step}, threshold {threshold}. Model revision {revision}. Package SHA-256 {digest}."
     },
     "provider": {
       "title": "Provider Connection",

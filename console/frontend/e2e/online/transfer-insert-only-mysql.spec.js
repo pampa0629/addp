@@ -1,8 +1,8 @@
+import { controlFixture } from './fixture-control.js'
 import { expect, request, test } from '@playwright/test'
 import { writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
-  controlFixture as runFixture,
   identity,
   json,
   login,
@@ -32,10 +32,6 @@ function environment() {
   const missing = requiredNames.filter(name => !process.env[name])
   if (missing.length > 0) throw new Error(`missing Online environment: ${missing.join(', ')}`)
   return Object.fromEntries(requiredNames.map(name => [name, process.env[name]]))
-}
-
-function controlFixture(repository, action) {
-  runFixture(repository, 'business/scripts/online-transfer-insert-only-fixture.sh', action)
 }
 
 test('browser recommends MySQL decimal precision and preserves insert-only watermark semantics', async ({ page }) => {

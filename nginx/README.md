@@ -123,7 +123,9 @@ ssl_certificate_key /etc/letsencrypt/live/addp.example.com/privkey.pem;
 
 调整时修改既有 `http` 块，经[标准构建与部署入口](#标准容器部署)生效，再按[验证配置](#验证配置)核对实际加载配置。还须使用匹配 MIME 且满足压缩条件的真实响应，验证客户端 `Accept-Encoding` 协商及 `Content-Type`、`Content-Encoding` 等响应头；语法检查或 HTTP 200 不代替压缩效果、性能和业务验收。
 
-用 `make test-nginx-routes` 在隔离网络验证 CSV 的压缩协商。现场验收时用同一份已授权导出文件分别请求 `gzip` 和 `identity`，比较传输字节数，并确认解压后的 SHA-256 与原文件一致。
+Manager 的单次导出下载路径 `/api/v1/manager/exports/<id>/file` 仍经 Gateway 转发，保留内存缓冲和现有压缩协商。`proxy_max_temp_file_size 0` 禁止在入口把该响应写入代理临时文件。慢客户端会让上游传输持续更久，验收时同时检查下载时长、其他请求的延迟和上游连接占用。
+
+用 `make test-nginx-routes` 在隔离网络验证普通 CSV 和 Manager 导出下载的压缩协商。现场验收时用同一份已授权导出文件分别请求 `gzip` 和 `identity`，比较传输字节数，并确认解压后的 SHA-256 与原文件一致。
 
 ### 启用 HTTP/2
 

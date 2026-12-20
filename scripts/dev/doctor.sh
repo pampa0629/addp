@@ -8,6 +8,7 @@ fi
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$ROOT_DIR/scripts/utils/node-runtime.sh" || exit 1
+addp_clear_node_service_credentials || exit 1
 required=$(addp_node_required_major) || exit 1
 
 printf 'Node 要求: 稳定主版本 %s (%s/.node-version)\n' "$required" "$ROOT_DIR"

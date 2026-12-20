@@ -13,6 +13,10 @@ import time
 from pathlib import Path
 from typing import Mapping
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test.online_browser import USER_API, browser_env, TRANSFER, fixture_control
+
 
 SUPPORT_PATH = Path(__file__).with_name("security-transfer-protection-online.py")
 SUPPORT_SPEC = importlib.util.spec_from_file_location("transfer_insert_only_support", SUPPORT_PATH)
@@ -168,7 +172,10 @@ def run_browser(repository: Path, environment: Mapping[str, str], expected_task_
     artifact_dir = Path(required_environment("ADDP_ONLINE_ARTIFACT_DIR"))
     report_path = artifact_dir / "transfer-insert-only-mysql-browser.json"
     report_path.unlink(missing_ok=True)
-    browser_environment = dict(environment)
+    browser_environment = browser_env(
+        environment, *USER_API, "ADDP_ONLINE_TEST_ENGINE_NAME", "ADDP_ONLINE_TEST_ENGINE_DATABASE",
+        "ADDP_ONLINE_TRANSFER_MYSQL_ENGINE_NAME", "ADDP_ONLINE_TRANSFER_MYSQL_DATABASE",
+    )
     browser_environment.update(
         {
             "ADDP_ONLINE_REPOSITORY": str(repository),
@@ -177,17 +184,19 @@ def run_browser(repository: Path, environment: Mapping[str, str], expected_task_
             "ADDP_ONLINE_TRANSFER_TARGET_TABLE": TARGET_TABLE,
         }
     )
-    result = subprocess.run(
-        [
-            "npm", "exec", "--", "playwright", "test",
-            "--config=playwright.online.config.js",
-            "e2e/online/transfer-insert-only-mysql.spec.js",
-        ],
-        cwd=repository / "console/frontend",
-        env=browser_environment,
-        text=True,
-        capture_output=True,
-    )
+    with fixture_control(repository, environment, TRANSFER) as control:
+        browser_environment["ADDP_ONLINE_FIXTURE_CONTROL"] = control
+        result = subprocess.run(
+            [
+                "npm", "exec", "--", "playwright", "test",
+                "--config=playwright.online.config.js",
+                "e2e/online/transfer-insert-only-mysql.spec.js",
+            ],
+            cwd=repository / "console/frontend",
+            env=browser_environment,
+            text=True,
+            capture_output=True,
+        )
     if result.stdout:
         print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
     if result.stderr:

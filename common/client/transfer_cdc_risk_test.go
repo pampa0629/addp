@@ -20,7 +20,7 @@ func TestCDCRiskClientUsesOnlyPlatformCredentialAndClosedProjection(t *testing.T
 	now := time.Now().UTC()
 	expiry := now.Add(time.Minute)
 	risk := CDCRiskObservation{State: "active", Reason: "wal_lost", SampledAt: &now, ExpiresAt: &expiry}
-	row := TransferCDCRiskItem{TenantID: 2, TaskID: 7, Generation: 3, ExecutionID: "bb706a62-4256-453e-b471-0dbdbb305c53", State: "observing", ConsumptionState: "running", Capture: CDCCaptureObservation{State: "unknown"}, Source: risk, Buffer: CDCRiskObservation{State: "unknown"}}
+	row := TransferCDCRiskItem{TenantID: 2, TaskID: 7, Generation: 3, ExecutionID: "bb706a62-4256-453e-b471-0dbdbb305c53", State: "observing", DesiredState: "running", TargetWrite: CDCTargetWriteObservation{State: "unknown"}, ConsumptionState: "running", Capture: CDCCaptureObservation{State: "unknown"}, Source: risk, Buffer: CDCRiskObservation{State: "unknown"}}
 	reply := TransferCDCRisks{SchemaVersion: TransferCDCRiskSchema, ObservedAt: now, Items: []TransferCDCRiskItem{row}, NextAfterID: 7}
 	code := 200
 	calls := 0
@@ -55,7 +55,7 @@ func TestCDCCaptureClientRejectsInvalidFailureEvidenceAndOldVersion(t *testing.T
 	now := time.Now().UTC()
 	since := now.Add(-time.Minute)
 	expiry := now.Add(time.Minute)
-	row := TransferCDCRiskItem{TenantID: 2, TaskID: 7, Generation: 1, ExecutionID: "bb706a62-4256-453e-b471-0dbdbb305c53", State: "observing", ConsumptionState: "running", Source: CDCRiskObservation{State: "unknown"}, Buffer: CDCRiskObservation{State: "unknown"}, Capture: CDCCaptureObservation{State: "failed", Reason: "source_disconnected", FailedSince: &since, SampledAt: &now, ExpiresAt: &expiry}}
+	row := TransferCDCRiskItem{TenantID: 2, TaskID: 7, Generation: 1, ExecutionID: "bb706a62-4256-453e-b471-0dbdbb305c53", State: "observing", DesiredState: "running", TargetWrite: CDCTargetWriteObservation{State: "unknown"}, ConsumptionState: "running", Source: CDCRiskObservation{State: "unknown"}, Buffer: CDCRiskObservation{State: "unknown"}, Capture: CDCCaptureObservation{State: "failed", Reason: "source_disconnected", FailedSince: &since, SampledAt: &now, ExpiresAt: &expiry}}
 	reply := TransferCDCRisks{SchemaVersion: TransferCDCRiskSchema, ObservedAt: now, NextAfterID: 7, Items: []TransferCDCRiskItem{row}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(reply) }))
 	defer server.Close()
@@ -80,7 +80,7 @@ func TestCDCCaptureClientRejectsInvalidFailureEvidenceAndOldVersion(t *testing.T
 func TestCDCPerformanceClientRejectsMalformedPositionAndActivityFacts(t *testing.T) {
 	now := time.Now().UTC()
 	expiry := now.Add(time.Minute)
-	row := TransferCDCRiskItem{TenantID: 2, TaskID: 7, Generation: 1, ExecutionID: "bb706a62-4256-453e-b471-0dbdbb305c53", State: "observing", ConsumptionState: "running", Source: CDCRiskObservation{State: "unknown"}, Buffer: CDCRiskObservation{State: "unknown"}, Capture: CDCCaptureObservation{State: "unknown"}, BufferSample: &CDCBufferSample{CommittedOffset: "9007199254740993", LagOffsets: "3", SampledAt: now, ExpiresAt: expiry}, DelaySample: &CDCDelaySample{DelaySeconds: 80, EventCount: "9007199254740993", LastEventAgeSeconds: 1, SampledAt: now, ExpiresAt: expiry}}
+	row := TransferCDCRiskItem{TenantID: 2, TaskID: 7, Generation: 1, ExecutionID: "bb706a62-4256-453e-b471-0dbdbb305c53", State: "observing", DesiredState: "running", TargetWrite: CDCTargetWriteObservation{State: "unknown"}, ConsumptionState: "running", Source: CDCRiskObservation{State: "unknown"}, Buffer: CDCRiskObservation{State: "unknown"}, Capture: CDCCaptureObservation{State: "unknown"}, BufferSample: &CDCBufferSample{CommittedOffset: "9007199254740993", LagOffsets: "3", SampledAt: now, ExpiresAt: expiry}, DelaySample: &CDCDelaySample{DelaySeconds: 80, EventCount: "9007199254740993", LastEventAgeSeconds: 1, SampledAt: now, ExpiresAt: expiry}}
 	reply := TransferCDCRisks{SchemaVersion: TransferCDCRiskSchema, ObservedAt: now, Items: []TransferCDCRiskItem{row}, NextAfterID: 7}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(reply) }))
 	defer server.Close()
@@ -102,5 +102,32 @@ func TestCDCPerformanceClientRejectsMalformedPositionAndActivityFacts(t *testing
 		if _, err := client.ReadCDCRisks(context.Background(), 0); err == nil {
 			t.Fatal("invalid performance evidence accepted")
 		}
+	}
+}
+
+func TestCDCTargetWriteObservation(t *testing.T) {
+	now := time.Now().UTC()
+	expiry, future := now.Add(45*time.Second), now.Add(time.Second)
+	sample := CDCTargetWriteObservation{State: "blocked", Reason: "approval_expired", SampledAt: &now, ExpiresAt: &expiry, Since: &now}
+	if !sample.valid(now) {
+		t.Fatal("valid approved deadline rejected")
+	}
+	for _, change := range []func(*CDCTargetWriteObservation){
+		func(w *CDCTargetWriteObservation) { w.State = "ready"; w.Reason = ""; w.Since = nil },
+		func(w *CDCTargetWriteObservation) { w.Reason = "private error" },
+		func(w *CDCTargetWriteObservation) { w.SampledAt = &future },
+		func(w *CDCTargetWriteObservation) { w.ExpiresAt = &now },
+		func(w *CDCTargetWriteObservation) { w.Since = &future },
+		func(w *CDCTargetWriteObservation) { w.LastCommittedAt = &future },
+	} {
+		bad := sample
+		change(&bad)
+		if bad.valid(now) {
+			t.Fatalf("invalid target write evidence accepted: %+v", bad)
+		}
+	}
+	sample.State, sample.Reason, sample.Since, sample.LastCommittedAt = "ready", "", nil, &now
+	if !sample.valid(now) {
+		t.Fatal("valid recovery evidence rejected")
 	}
 }

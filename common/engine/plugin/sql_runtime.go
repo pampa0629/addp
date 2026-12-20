@@ -318,13 +318,14 @@ func ScanSQLRows(rows *sql.Rows, mapField func(*sql.ColumnType) datatype.FieldIn
 		field.Name = column.Name()
 		fields[i] = field
 	}
+	// Scan overwrites each destination. Each result row retains its own values.
+	values := make([]interface{}, len(columns))
+	valuePtrs := make([]interface{}, len(columns))
+	for i := range values {
+		valuePtrs[i] = &values[i]
+	}
 	var resultRows []map[string]interface{}
 	for rows.Next() {
-		values := make([]interface{}, len(columns))
-		valuePtrs := make([]interface{}, len(columns))
-		for i := range values {
-			valuePtrs[i] = &values[i]
-		}
 		if err := rows.Scan(valuePtrs...); err != nil {
 			return nil, fmt.Errorf("扫描行失败：%w", err)
 		}

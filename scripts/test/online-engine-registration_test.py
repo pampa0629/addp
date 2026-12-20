@@ -23,6 +23,15 @@ SPEC.loader.exec_module(REGISTRATION)
 
 
 class OnlineEngineRegistrationTest(unittest.TestCase):
+    def test_kafka_exact_source_is_a_single_service_leaf(self):
+        target = REGISTRATION.ExactRecordGrants.target
+        path = target(14, None, 'Orders.v1', 'topic', 'service')
+        self.assertEqual(path['segments'], [{'term': 'service', 'kind': 'service', 'name': ''},
+                                            {'term': 'topic', 'kind': 'topic', 'name': 'Orders.v1'}])
+        for name in ('.', '..', 'foo/bar', 'foo*', 'foo ', 'a' * 250):
+            with self.assertRaises(REGISTRATION.MetadataGrantError):
+                target(14, None, name, 'topic', 'service')
+
     def test_exact_tiff_content_grant_needs_one_primary_image_and_revokes(self):
         for source_layout, sidecar in (('single', False), ('multi', True), (None, False), ('multi', False)):
             with self.subTest(source_layout=source_layout, sidecar=sidecar):
@@ -438,6 +447,49 @@ class OnlineEngineRegistrationTest(unittest.TestCase):
                 file_composition=proof['file_composition']))
         issuer.request.side_effect = issue
         grant()
+        grants.cleanup()
+        self.assertFalse(state['visible'])
+
+    def test_minio_parquet_read_requires_the_published_whole_item_and_matching_receipt(self):
+        name = 'result/results/hdfs_totals/one-result'
+        issuer, consumer, facts, state = self.metadata_clients(20, name, 'minio', 'table', 'parquet', 'whole')
+        grants = REGISTRATION.ExactFileMetadataGrants(issuer, consumer, 2)
+        target = grants.target(20, name, 'minio', layout='whole')
+        scope = dict(format='parquet', rule_version=1, root=target)
+        proof = dict(item_fingerprint=facts['item_fingerprint'], boundary_hash='d'*64, scope=scope)
+        def grant():
+            return grants.grant(20, name, 'minio', action='read', data_type='table', format_name='parquet', layout='whole')
+        sibling = grants.target(20, name + '-other', 'minio', layout='whole')
+        for invalid in (None, dict(proof, item_fingerprint='b'*64), dict(proof, boundary_hash=facts['boundary_hash']),
+                        dict(proof, scope=dict(scope, root=sibling)), dict(proof, scope=dict(scope, rule_version=2)),
+                        dict(proof, scope=dict(scope, rule_version=True)), dict(proof, native_target=target)):
+            facts['whole_table_read'] = invalid
+            with self.assertRaises(REGISTRATION.MetadataGrantError) as error:
+                grant()
+            self.assertEqual(error.exception.stage, 'facts_validate')
+            self.assertFalse(grants.pending)
+        self.assertFalse(any(event[0] == 'POST' for event in state['events']))
+        facts['whole_table_read'] = proof
+        original = issuer.request.side_effect
+        def issue(method, path, expected, body=None):
+            if not path.endswith('/access_grants'):
+                return original(method, path, expected, body)
+            self.assertEqual((body['action'], body['catalog_path'], body['expected_boundary_hash']), ('read', target, 'd'*64))
+            self.assertFalse({'scope', 'node_recursive', 'metadata_target'} & body.keys())
+            state['visible'] = True
+            return SimpleNamespace(payload=dict(body, engine_id='20', approval_mode='independent',
+                operator_principal_id='8', revocation=None, expires_at=None, boundary_hash='d'*64, scope=returned_scope))
+        issuer.request.side_effect = issue
+        returned_scope = dict(scope, root=sibling)
+        with self.assertRaises(REGISTRATION.MetadataGrantError) as error:
+            grant()
+        self.assertEqual(error.exception.stage, 'receipt_validate')
+        self.assertFalse(grants.pending[0]['confirmed'])
+        grants.cleanup()
+        self.assertFalse(state['visible'])
+        returned_scope = scope
+        self.assertEqual(grant()['scope'], scope)
+        self.assertTrue(grants.pending[0]['confirmed'])
         grants.cleanup()
         self.assertFalse(state['visible'])
 

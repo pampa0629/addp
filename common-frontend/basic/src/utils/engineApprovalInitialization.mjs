@@ -174,11 +174,15 @@ export async function readNativeApprovalFacts(target, readFacts) {
       String(facts.engine_id)!==target.engine_id || facts.item_type!==(whole ? target.segments.at(-1).term==='directory' ? 'file' : 'object' : target.segments.at(-1).term) || facts.full_name!==name) throw new Error('invalidDataItemBoundary')
     const binding={item_fingerprint:facts.item_fingerprint,boundary_hash:facts.boundary_hash,metadata_target:structuredClone(metadata)}
     approvedBoundaryFields(target,binding)
-    if (facts.index_read !== undefined) {
-      const readBinding = facts.index_read
-      if (facts.single_file_read !== undefined || facts.whole_table_read !== undefined ||
-          metadata.layout !== 'single' || metadata.data_type !== 'table' || target.segments.length !== 2 ||
-          target.segments[0].term !== 'service' || target.segments[1].term !== 'index' ||
+    const nativeReads = [facts.index_read, facts.keyspace_read, facts.topic_read].filter(value => value !== undefined)
+    if (nativeReads.length) {
+      const [readBinding] = nativeReads
+      const [root, term, dataType] = facts.topic_read !== undefined ? ['service', 'topic', 'unknown'] :
+        facts.keyspace_read !== undefined ? ['server', 'keyspace', 'key_value'] : ['service', 'index', 'table']
+      if (nativeReads.length !== 1 || facts.single_file_read !== undefined || facts.whole_table_read !== undefined ||
+          metadata.layout !== 'single' || target.segments.length !== 2 || metadata.data_type !== dataType ||
+          target.segments[0].term !== root || target.segments[1].term !== term ||
+          (term === 'keyspace' && target.segments[1].name !== 'keyspace') ||
           !readBinding?.native_target || readBinding.item_fingerprint !== binding.item_fingerprint) return boundaryError()
       approvedBoundaryFields(target, readBinding)
       return Object.freeze({ state: 'complete', binding: Object.freeze(binding), readBinding: structuredClone(readBinding) })

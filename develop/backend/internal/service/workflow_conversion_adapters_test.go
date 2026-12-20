@@ -2,11 +2,13 @@ package service
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/addp/common/engine/plugin"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/develop/backend/internal/models"
 )
@@ -14,6 +16,10 @@ import (
 var additionalConversionCases = []struct {
 	engineType, operator, sourceFormat, targetName string
 }{
+	{"model3d_workflow", "vehicle_model", "geojson", "vehicles.glb"},
+	{"model3d_workflow", "building_extrude", "geojson", "scene.glb"},
+	{"model3d_workflow", "building_facade", "glb", "facade.glb"},
+	{"model3d_workflow", "glb_to_html", "glb", "scene.html"},
 	{"model3d_workflow", "dae_to_glb", "dae", "scene.glb"},
 	{"model3d_workflow", "3ds_to_glb", "3ds", "scene.glb"},
 	{"model3d_workflow", "max_to_glb", "max", "scene.glb"},
@@ -32,7 +38,11 @@ func additionalConversionDiscovery(t *testing.T, engineType, operator string) *O
 	}
 	discovery.listWorkflowOperators = func(context.Context, *commonModels.Engine) ([]commonModels.OperatorDescriptor, error) {
 		parameters := []commonModels.ParameterDescriptor{{Name: "access_plan", Type: "object", Required: true}}
-		if operator != "sgm_to_osgb" {
+		if operator == "scene_compose" {
+			parameters = append(parameters, commonModels.ParameterDescriptor{Name: "layer_access_plan", Type: "object", Required: true})
+		} else if operator == "building_texture" {
+			parameters = append(parameters, commonModels.ParameterDescriptor{Name: "image_access_plan", Type: "object", Required: true})
+		} else if operator != "sgm_to_osgb" {
 			parameters = append(parameters, commonModels.ParameterDescriptor{Name: "options", Type: "object"})
 		}
 		return []commonModels.OperatorDescriptor{{
@@ -71,7 +81,8 @@ func TestAdditionalConversionsPublishResourceControlsAndStableOutputs(t *testing
 			for _, name := range []string{"source_resource", "target_resource"} {
 				picker := parameterByName(t, parameters, name)
 				types, _ := picker.UIConfig["engine_types"].([]string)
-				if picker.UIType != "resource_tree_picker" || !slices.Contains(types, "nfs") || !slices.Contains(types, "minio") || slices.Contains(types, "postgresql") {
+				allowObjects := (tc.operator != "building_extrude" && tc.operator != "building_facade" && tc.operator != "vehicle_model" && tc.operator != "glb_to_html") || name != "target_resource"
+				if picker.UIType != "resource_tree_picker" || !slices.Contains(types, "nfs") || slices.Contains(types, "minio") != allowObjects || slices.Contains(types, "postgresql") {
 					t.Fatalf("picker = %#v", picker)
 				}
 			}
@@ -80,7 +91,7 @@ func TestAdditionalConversionsPublishResourceControlsAndStableOutputs(t *testing
 			if err != nil || !validation.Valid {
 				t.Fatalf("public workflow validation = %#v, err = %v", validation, err)
 			}
-			contract, err := discovery.WorkflowExecutionContractForTenant(context.Background(), 12, workflow, 7)
+			contract, err := discovery.WorkflowExecutionContractForTenant(context.Background(), 12, workflow, 7, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -109,6 +120,10 @@ func TestAdditionalConversionOptionsWithObjectSourceAndMountedTarget(t *testing.
 		engineType, operator, format, target, kind, entrypoint string
 		options                                                commonModels.JSONMap
 	}{
+		{"model3d_workflow", "glb_to_html", "glb", "scene.html", "file", "", commonModels.JSONMap{"viewer_title": "场景 A"}},
+		{"model3d_workflow", "vehicle_model", "geojson", "cars.glb", "file", "", commonModels.JSONMap{"vehicle_style": "saloon"}},
+		{"model3d_workflow", "building_facade", "glb", "facade.glb", "file", "", commonModels.JSONMap{"facade_style": "office", "bay_width_m": 3.5, "floor_height_m": 3.8}},
+		{"model3d_workflow", "building_extrude", "geojson", "houses.glb", "file", "", commonModels.JSONMap{"height_field": "height", "min_area_m2": 10.5, "facade_style_field": "template"}},
 		{"model3d_workflow", "max_to_glb", "max", "scene.glb", "directory", "scene.max", commonModels.JSONMap{"source_unit": "cm", "texture_files": map[string]interface{}{"wall.png": "textures/wall.png"}}},
 		{"document_workflow", "document_to_pdf", "pptx", "slides.pdf", "file", "", commonModels.JSONMap{"strip_embedded_media": false}},
 	} {
@@ -198,6 +213,14 @@ func TestAdditionalConversionsRejectRuntimeOverridesAndInvalidTargetNames(t *tes
 
 func TestConversionOptionLocalizationDoesNotMutateRegistry(t *testing.T) {
 	for _, tc := range []struct{ engineType, operator, parameter, chinese, english string }{
+		{"model3d_workflow", "glb_to_html", "viewer_title", "网页标题", "Page title"},
+		{"model3d_workflow", "vehicle_model", "vehicle_style", "示意车型", "Illustrative vehicle style"},
+		{"model3d_workflow", "building_facade", "facade_style", "示意立面样式", "Illustrative facade style"},
+		{"model3d_workflow", "building_facade", "bay_width_m", "参考开间宽度（米）", "Reference bay width (m)"},
+		{"model3d_workflow", "scene_compose", "layer_resource", "待合成图层", "Layer to add"},
+		{"model3d_workflow", "building_texture", "image_resource", "屋顶影像", "Roof imagery"},
+		{"model3d_workflow", "building_extrude", "height_field", "高度字段", "Height field"},
+		{"model3d_workflow", "building_extrude", "facade_style_field", "立面样式字段", "Facade style field"},
 		{"model3d_workflow", "max_to_glb", "source_unit", "源模型单位", "Source model unit"},
 		{"model3d_workflow", "max_to_glb", "texture_files", "贴图映射", "Texture mapping"},
 		{"document_workflow", "document_to_pdf", "strip_embedded_media", "移除嵌入媒体", "Remove embedded media"},
@@ -232,6 +255,10 @@ func TestAdditionalConversionOptionsCanBeOverriddenForOneExecution(t *testing.T)
 		engineType, operator, format, target string
 		saved, override                      map[string]interface{}
 	}{
+		{"model3d_workflow", "vehicle_model", "geojson", "cars.glb",
+			map[string]interface{}{"vehicle_style": "auto"}, map[string]interface{}{"vehicle_style": "utility"}},
+		{"model3d_workflow", "building_facade", "glb", "facade.glb",
+			map[string]interface{}{"facade_style": "residential"}, map[string]interface{}{"facade_style": "auto"}},
 		{"model3d_workflow", "max_to_glb", "max", "scene.glb",
 			map[string]interface{}{"source_unit": "m", "texture_files": map[string]interface{}{}},
 			map[string]interface{}{"source_unit": "cm", "texture_files": map[string]interface{}{"wall.png": "textures/wall.png"}}},
@@ -245,7 +272,7 @@ func TestAdditionalConversionOptionsCanBeOverriddenForOneExecution(t *testing.T)
 				firstTaskParams(t, workflow)[name] = value
 			}
 			resolved, err := discovery.resolveWorkflowExecutionParameters(context.Background(), 12, workflow,
-				map[string]interface{}{"convert": tc.override}, 7)
+				map[string]interface{}{"convert": tc.override}, 7, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -256,13 +283,183 @@ func TestAdditionalConversionOptionsCanBeOverriddenForOneExecution(t *testing.T)
 				}
 			}
 			invalid := map[string]interface{}{"strip_embedded_media": "false"}
-			if tc.operator == "max_to_glb" {
+			if tc.operator == "vehicle_model" {
+				invalid = map[string]interface{}{"vehicle_style": "unknown"}
+			} else if tc.operator == "building_facade" {
+				invalid = map[string]interface{}{"facade_style": "photo"}
+			} else if tc.operator == "max_to_glb" {
 				invalid = map[string]interface{}{"source_unit": "invalid-unit"}
 			}
 			if _, err := discovery.resolveWorkflowExecutionParameters(context.Background(), 12, workflow,
-				map[string]interface{}{"convert": invalid}, 7); err == nil {
+				map[string]interface{}{"convert": invalid}, 7, false); err == nil {
 				t.Fatal("invalid conversion option accepted")
 			}
 		})
+	}
+}
+
+func TestModelSourceBindingAndTargetBoundaries(t *testing.T) {
+	for operator, format := range map[string]string{"building_extrude": "geojson", "building_facade": "glb", "vehicle_model": "geojson", "glb_to_html": "glb"} {
+		t.Run(operator, func(t *testing.T) {
+			testModelSourceBindingAndTargetBoundaries(t, operator, format)
+		})
+	}
+}
+
+func testModelSourceBindingAndTargetBoundaries(t *testing.T, operator, format string) {
+	t.Helper()
+	ctx := context.Background()
+	discovery := additionalConversionDiscovery(t, "model3d_workflow", operator)
+	svc := newWorkflowEngineServiceWithEnginesForTest(t, map[uint]commonModels.Engine{
+		1: {ID: 1, EngineType: "nfs", LifecycleState: "active", ConnectionInfo: commonModels.ConnectionInfo{"mount_path": "/data"}},
+		2: {ID: 2, EngineType: "minio", LifecycleState: "active", ConnectionInfo: commonModels.ConnectionInfo{"endpoint": "minio:9000", "access_key": "key", "secret_key": "secret"}},
+	})
+	name := "scene.glb"
+	if operator == "glb_to_html" {
+		name = "scene.html"
+	}
+	workflow := additionalConversionWorkflow(operator, format, name)
+	saved := firstTaskParams(t, workflow)
+	defaultLocator := saved["locator"]
+	saved["target_parent_locator"] = "addp://engine/1/path/results?type=directory"
+	upstream := "addp://engine/1/path/results/roof." + format + "?type=file"
+	resolved, err := discovery.resolveWorkflowExecutionParameters(ctx, 12, workflow, map[string]interface{}{
+		"convert": map[string]interface{}{"source_resource": map[string]interface{}{"locator": upstream}},
+	}, 7, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstTaskParams(t, resolved.Workflow)["locator"] != upstream || saved["locator"] != defaultLocator {
+		t.Fatal("expected a per-execution source binding with the saved source unchanged")
+	}
+	got, targets, err := svc.preprocessWorkflowParamsWithTargets(ctx, 7, "model3d_workflow", resolved.Workflow)
+	if err != nil || len(targets) != 1 || targets[0].WriteMode != "create" {
+		t.Fatalf("produced targets = %#v, err = %v", targets, err)
+	}
+	if operator == "glb_to_html" {
+		runtime := firstTaskParams(t, got)
+		target := runtime["access_plan"].(commonModels.JSONMap)["target"].(commonModels.JSONMap)
+		if len(runtime) != 1 || target["format"] != "html" || target["content_type"] != "text/html" || target["name"] != name {
+			t.Fatalf("invalid offline viewer plan: %#v", runtime)
+		}
+	}
+	for param, value := range map[string]string{
+		"target_name":           "wrong.txt",
+		"locator":               "addp://engine/1/path/results/roof.tif?type=file",
+		"target_parent_locator": "addp://engine/2/path/bucket/results?type=prefix",
+		"write_mode":            "replace",
+	} {
+		original := saved[param]
+		saved[param] = value
+		if _, _, err := svc.preprocessWorkflowParamsWithTargets(ctx, 7, "model3d_workflow", workflow); err == nil {
+			t.Fatalf("unexpectedly accepted %s = %s", param, value)
+		}
+		saved[param] = original
+	}
+}
+
+type textureReadGate struct {
+	allowDevelopProtectionGate
+	deny uint
+	seen []uint
+}
+
+func (g *textureReadGate) BeginCatalogPath(_ context.Context, _ uint, _ plugin.EnginePlugin, path plugin.EngineCatalogPath) (func(), error) {
+	g.seen = append(g.seen, path.EngineID)
+	if path.EngineID == g.deny {
+		return nil, errors.New("protected input")
+	}
+	return func() {}, nil
+}
+
+func TestModelBindsAndAuthorizesBothActualInputs(t *testing.T) {
+	t.Run("building_texture", func(t *testing.T) { testModelInputs(t, "building_texture", "image", "tif", "glb") })
+	t.Run("scene_compose", func(t *testing.T) { testModelInputs(t, "scene_compose", "layer", "glb", "tif") })
+}
+
+func testModelInputs(t *testing.T, operator, port, extension, invalid string) {
+	t.Helper()
+	locator, private := port+"_locator", port+"_access_plan"
+	ctx := context.Background()
+	discovery := additionalConversionDiscovery(t, "model3d_workflow", operator)
+	workflow := additionalConversionWorkflow(operator, "glb", "roof.glb")
+	saved := firstTaskParams(t, workflow)
+	saved["target_parent_locator"] = "addp://engine/2/path/out?type=directory"
+	saved[locator] = "addp://engine/1/path/default." + extension + "?type=file"
+	model := "addp://engine/1/path/new.glb?type=file"
+	image := "addp://engine/3/path/image." + extension + "?type=file"
+	resolved, err := discovery.resolveWorkflowExecutionParameters(ctx, 12, workflow, map[string]interface{}{
+		"convert": map[string]interface{}{
+			"source_resource":  map[string]interface{}{"locator": model},
+			port + "_resource": map[string]interface{}{"locator": image},
+		},
+	}, 7, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved[locator] == image || saved["locator"] == model {
+		t.Fatal("saved defaults changed")
+	}
+	params := firstTaskParams(t, resolved.Workflow)
+	if params[locator] != image || params["locator"] != model {
+		t.Fatalf("bindings: %#v", params)
+	}
+	executor := &DevExecutor{operatorDiscovery: discovery}
+	plan, err := executor.buildWorkflowExecutionAuthorizationPlan(ctx, &models.DevTask{
+		DevType: "workflow", ExecutionConfig: models.DevTaskContent{"engine_id": float64(12)},
+		Content: models.DevTaskContent{"workflow_definition": resolved.Workflow},
+	}, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[uint][]string{1: {"read"}, 2: {"write"}, 3: {"read"}, 12: {"read", "write"}}
+	if !reflect.DeepEqual(plan.engineEffects, want) {
+		t.Fatalf("effects = %#v", plan.engineEffects)
+	}
+	other := uint(8)
+	svc := newWorkflowEngineServiceWithEnginesForTest(t, map[uint]commonModels.Engine{
+		1: {ID: 1, EngineType: "nfs", LifecycleState: "active", ConnectionInfo: commonModels.ConnectionInfo{"mount_path": "/models"}},
+		2: {ID: 2, EngineType: "nfs", LifecycleState: "active", ConnectionInfo: commonModels.ConnectionInfo{"mount_path": "/target"}},
+		3: {ID: 3, EngineType: "nfs", LifecycleState: "active", ConnectionInfo: commonModels.ConnectionInfo{"mount_path": "/images"}},
+		4: {ID: 4, TenantID: &other, EngineType: "nfs", LifecycleState: "active", ConnectionInfo: commonModels.ConnectionInfo{"mount_path": "/other"}},
+	})
+	gate := &textureReadGate{}
+	svc.service.SetProtectionGate(gate)
+	run := func() (map[string]interface{}, []WorkflowProducedTarget, error) {
+		return svc.preprocessWorkflowParamsWithTargets(ctx, 7, "model3d_workflow", resolved.Workflow)
+	}
+	prepared, targets, err := run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(gate.seen)
+	if !slices.Equal(gate.seen, []uint{1, 3}) {
+		t.Fatalf("protected = %v", gate.seen)
+	}
+	runtime := firstTaskParams(t, prepared)
+	photo := runtime[private].(commonModels.JSONMap)
+	if len(runtime) != 2 || photo["target"] != nil || photo["source"].(commonModels.JSONMap)["access"].(commonModels.JSONMap)["path"] != "/images/image."+extension {
+		t.Fatal("expected private source-only image plan")
+	}
+	facts := workflowLineageFacts(resolved.Workflow, workflowExecutionOutputs(targets))
+	out := " -> addp://engine/2/path/out/roof.glb?type=file"
+	assertWorkflowLineageEdges(t, facts, model+out, image+out)
+	for _, id := range []uint{1, 3} {
+		gate.deny = id
+		if _, _, err := run(); err == nil || !strings.Contains(err.Error(), "protected input") {
+			t.Fatalf("protection %d: %v", id, err)
+		}
+	}
+	gate.deny = 0
+	for _, bad := range []string{"", "addp://engine/1/path/new." + invalid + "?type=file", "addp://engine/4/path/other." + extension + "?type=file"} {
+		params[locator] = bad
+		if _, _, err := run(); err == nil {
+			t.Fatalf("unexpected image %q", bad)
+		}
+	}
+	params[locator] = image
+	params[private] = map[string]interface{}{}
+	if _, _, err := run(); err == nil {
+		t.Fatal("accepted injected image access plan")
 	}
 }

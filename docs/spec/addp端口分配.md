@@ -218,6 +218,7 @@ System 连接测试只验证发起方在当时配置下的连接结果；其他 
 | SuperMap Workflow Engine   | 8103     | 8103        | 超图 iObjects C++ 空间计算工作流引擎 |
 | DuckDB Query Runtime       | 8104     | 8104        | 联邦只读查询计算引擎       |
 | Document Workflow Engine   | 8105     | 8105        | 文档转换工作流引擎         |
+| AI Workflow Engine         | 8106     | —           | 可选原生宿主，开发启停使用 AI_WORKFLOW_PORT，独立部署使用 PORT |
 | Raster Mosaic Runtime     | 8291     | 8291        | Manager 栅格镶嵌渲染；容器值为镜像声明 |
 | PostgreSQL (System)   | 15432    | 5432 | ADDP 系统元数据            |
 | Redis                 | 16379    | 6379 | 缓存、事件和分布式锁       |

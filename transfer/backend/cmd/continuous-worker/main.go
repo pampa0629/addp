@@ -130,13 +130,16 @@ func main() {
 			return taskRepository.WithCDCTargetWrite(ctx, task, engineID, func(writeCtx context.Context, approvedVersion int64) error {
 				engine, err := lookupTarget(writeCtx, task.TenantID, engineID)
 				if err != nil {
-					return err
+					return fmt.Errorf("%w: %w", continuous.ErrTargetUnverified, err)
 				}
 				if engine == nil || engine.ID != engineID || engine.Version != approvedVersion {
-					return fmt.Errorf("CDC target engine revision has changed")
+					return continuous.ErrTargetChanged
 				}
 				return operation(writeCtx, approvedVersion)
 			})
+		},
+		CheckTopicRead: func(ctx context.Context, claim repository.RuntimeLeaseClaim, source planner.ContinuousSourcePlan) error {
+			return systemRuntimeClient.WithTenantID(claim.Task.TenantID).CheckTransferTopicExecution(ctx, commonClient.TransferTopicReadRequest{Target: source.Path, EngineVersion: source.EngineVersion, ExecutionID: claim.Execution.ExecutionID, OwnerInstanceID: claim.Lease.OwnerInstanceID, FencingToken: claim.Lease.FencingToken})
 		},
 		CheckCDCSource: func(ctx context.Context, tenant, engine uint, expected commonClient.CDCSourceCheck) error {
 			return systemRuntimeClient.WithTenantID(tenant).CheckCDCSource(ctx, engine, expected)
@@ -181,7 +184,7 @@ func main() {
 		},
 	})
 	modulelifecycle.CancelRuntimeOnFatal(registrationDone, stop)
-	supervisor.SetClaimGate(registrationDone.IsRegistered)
+	supervisor.SetClaimGate(modulelifecycle.WorkerClaimGate(registrationDone.IsRegistered))
 	reporter, err := commonRuntimeHealth.NewReporter(commonRuntimeHealth.NewRepository(db), commonRuntimeHealth.ReporterConfig{
 		InstanceID: owner, Module: commonExecution.ModuleTransfer, Role: commonRuntimeHealth.RoleContinuousWorker,
 		RuntimeName: "continuous_sync", Capacity: cfg.ContinuousWorkerCapacity,

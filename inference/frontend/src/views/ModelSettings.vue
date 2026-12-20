@@ -46,7 +46,7 @@
                 <dt>{{ t('inference.provider.credential') }}</dt>
                 <dd>
                   <el-tag :type="provider.credential?.configured ? 'success' : 'info'" effect="plain">
-                    {{ provider.credential?.configured ? t('inference.provider.configured', { version: provider.credential.version }) : t('inference.provider.notConfigured') }}
+                    {{ credentialLabel(provider) }}
                   </el-tag>
                 </dd>
               </div>
@@ -62,14 +62,14 @@
 
             <footer class="service-actions">
               <el-button
-                v-if="canManageProvider(provider) && can('inference.deployment.create') && can('inference.profile.create')"
+                v-if="canManageProvider(provider) && can('inference.deployment.create') && (isCPU(provider) || can('inference.profile.create'))"
                 :icon="Plus"
                 @click="openAddModels(provider)"
               >
                 {{ t('inference.services.addModel') }}
               </el-button>
               <el-button
-                v-if="canManageProvider(provider) && can('inference.provider_credential.update')"
+                v-if="canManageProvider(provider) && !isCPU(provider) && can('inference.provider_credential.update')"
                 :icon="Key"
                 @click="openCredential(provider)"
               >
@@ -81,6 +81,10 @@
             </footer>
           </article>
         </div>
+      </el-tab-pane>
+
+      <el-tab-pane :label="t('inference.catalog.title')" name="catalog" lazy>
+        <ModelCatalog :providers="providers" :deployments="deployments" :profiles="profiles" :loading="loading" :failed="loadFailed" />
       </el-tab-pane>
 
       <el-tab-pane :label="t('inference.services.advanced')" name="advanced">
@@ -103,7 +107,7 @@
               <el-table-column :label="t('inference.provider.credential')" width="150">
                 <template #default="{ row }">
                   <el-tag :type="row.credential?.configured ? 'success' : 'info'" effect="plain">
-                    {{ row.credential?.configured ? t('inference.provider.configured', { version: row.credential.version }) : t('inference.provider.notConfigured') }}
+                    {{ credentialLabel(row) }}
                   </el-tag>
                 </template>
               </el-table-column>
@@ -113,8 +117,8 @@
               <el-table-column :label="t('inference.common.actions')" width="260" fixed="right">
                 <template #default="{ row }">
                   <el-button v-if="canManageProvider(row) && can('inference.provider.update')" link type="primary" @click="openEditProvider(row)">{{ t('inference.common.edit') }}</el-button>
-                  <el-button v-if="canManageProvider(row) && can('inference.provider_credential.update')" link type="primary" @click="openCredential(row)">{{ t('inference.provider.setCredential') }}</el-button>
-                  <el-button v-if="canManageProvider(row) && can('inference.provider_credential.update') && row.credential?.configured" link type="warning" @click="removeCredential(row)">{{ t('inference.provider.deleteCredential') }}</el-button>
+                  <el-button v-if="canManageProvider(row) && !isCPU(row) && can('inference.provider_credential.update')" link type="primary" @click="openCredential(row)">{{ t('inference.provider.setCredential') }}</el-button>
+                  <el-button v-if="canManageProvider(row) && !isCPU(row) && can('inference.provider_credential.update') && row.credential?.configured" link type="warning" @click="removeCredential(row)">{{ t('inference.provider.deleteCredential') }}</el-button>
                   <el-button v-if="canManageProvider(row) && can('inference.provider.delete')" link type="danger" @click="removeProvider(row)">{{ t('inference.common.delete') }}</el-button>
                 </template>
               </el-table-column>
@@ -344,10 +348,16 @@
           <div class="form-grid">
             <el-form-item :label="t('inference.common.scope')"><el-input :model-value="scopeLabel" disabled /></el-form-item>
             <el-form-item :label="t('inference.provider.adapter')" required>
-              <el-select v-model="form.adapter_type"><el-option label="OpenAI Compatible" value="openai_compatible" /><el-option label="Local SAM" value="local_image_segmentation" /><el-option label="DashScope Multimodal" value="dashscope_multimodal" /></el-select>
+              <el-select v-model="form.adapter_type" :disabled="dialog.editing && isCPU(form)" @change="changeAdapter">
+                <el-option label="OpenAI Compatible" value="openai_compatible" />
+                <el-option label="Local SAM" value="local_image_segmentation" />
+                <el-option label="DashScope Multimodal" value="dashscope_multimodal" />
+                <el-option v-if="contextType === 'platform' && (!dialog.editing || isCPU(form))" :label="t('inference.cpu.name')" :value="CPU_ADAPTER" />
+              </el-select>
             </el-form-item>
           </div>
-          <el-form-item :label="t('inference.provider.endpoint')" required><el-input v-model="form.endpoint" placeholder="https://example.com/v1" /></el-form-item>
+          <el-alert v-if="isCPU(form)" type="info" :closable="false" :title="t('inference.cpu.hint')" />
+          <el-form-item v-else :label="t('inference.provider.endpoint')" required><el-input v-model="form.endpoint" placeholder="https://example.com/v1" /></el-form-item>
           <template v-if="contextType === 'platform'">
             <el-form-item :label="t('inference.provider.allowAllTenants')"><el-switch v-model="form.allow_all_tenants" /></el-form-item>
             <el-form-item v-if="!form.allow_all_tenants" :label="t('inference.provider.allowedTenantIds')"><el-input v-model="form.allowed_tenant_ids_text" /></el-form-item>
@@ -356,13 +366,23 @@
         </template>
 
         <template v-else-if="dialog.kind === 'deployment'">
-          <el-form-item :label="t('inference.deployment.provider')" required><el-select v-model="form.provider_connection_id" :disabled="dialog.editing"><el-option v-for="provider in manageableProviders" :key="provider.id" :label="provider.name" :value="provider.id" /></el-select></el-form-item>
+          <el-form-item :label="t('inference.deployment.provider')" required><el-select v-model="form.provider_connection_id" :disabled="dialog.editing" @change="changeDeploymentProvider"><el-option v-for="provider in manageableProviders" :key="provider.id" :label="provider.name" :value="provider.id" /></el-select></el-form-item>
           <div class="form-grid">
             <el-form-item :label="t('inference.common.name')" required><el-input v-model="form.name" /></el-form-item>
-            <el-form-item :label="t('inference.deployment.upstreamModel')" required><el-input v-model="form.upstream_model" /></el-form-item>
+            <el-form-item :label="cpuDeployment ? t('inference.cpu.digest') : t('inference.deployment.upstreamModel')" required>
+              <el-input v-model.trim="form.upstream_model" :disabled="cpuDeployment && dialog.editing" />
+            </el-form-item>
           </div>
-          <el-form-item :label="t('inference.deployment.operations')" required><el-checkbox-group v-model="form.operations"><el-checkbox value="chat">chat</el-checkbox><el-checkbox value="embedding">embedding</el-checkbox><el-checkbox value="segmentation">segmentation</el-checkbox><el-checkbox value="rerank">rerank</el-checkbox></el-checkbox-group></el-form-item>
-          <el-form-item :label="t('inference.deployment.modalities')" required><el-checkbox-group v-model="form.modalities"><el-checkbox value="text">text</el-checkbox><el-checkbox value="image">image</el-checkbox></el-checkbox-group></el-form-item>
+          <template v-if="cpuDeployment">
+            <el-form-item :label="t('inference.deployment.operations')" required>
+              <el-radio-group v-model="form.operations[0]" :disabled="dialog.editing">
+                <el-radio v-for="op in cpuOperations" :key="op" :value="op">{{ t('inference.catalog.operations.' + op) }}</el-radio>
+              </el-radio-group>
+            </el-form-item>
+            <el-alert type="info" :closable="false" :title="t('inference.cpu.binding')" />
+          </template>
+          <el-form-item v-else :label="t('inference.deployment.operations')" required><el-checkbox-group v-model="form.operations"><el-checkbox value="chat">chat</el-checkbox><el-checkbox value="embedding">embedding</el-checkbox><el-checkbox value="segmentation">segmentation</el-checkbox><el-checkbox value="rerank">rerank</el-checkbox></el-checkbox-group></el-form-item>
+          <el-form-item v-if="!cpuDeployment" :label="t('inference.deployment.modalities')" required><el-checkbox-group v-model="form.modalities"><el-checkbox value="text">text</el-checkbox><el-checkbox value="image">image</el-checkbox></el-checkbox-group></el-form-item>
           <el-form-item v-if="form.operations.includes('chat')" :label="t('inference.deployment.chatMaxOutputTokensParameter')" required>
             <el-select v-model="form.chat_max_output_tokens_parameter">
               <el-option v-for="parameter in CHAT_MAX_OUTPUT_TOKENS_PARAMETERS" :key="parameter" :label="parameter" :value="parameter" />
@@ -388,7 +408,7 @@
             <el-form-item :label="t('inference.common.name')" required><el-input v-model="form.name" /></el-form-item>
             <el-form-item :label="t('inference.profile.code')" required><el-input v-model="form.code" :disabled="dialog.editing" /></el-form-item>
           </div>
-          <el-form-item :label="t('inference.profile.deployment')" required><el-select v-model="form.model_deployment_id"><el-option v-for="deployment in deployments" :key="deployment.id" :label="deployment.name" :value="deployment.id" /></el-select></el-form-item>
+          <el-form-item :label="t('inference.profile.deployment')" required><el-select v-model="form.model_deployment_id"><el-option v-for="deployment in deployments" :key="deployment.id" :label="deploymentLabel(deployment)" :value="deployment.id" /></el-select></el-form-item>
           <el-form-item :label="t('inference.common.status')"><el-select v-model="form.status"><el-option :label="t('inference.status.active')" value="active" /><el-option :label="t('inference.status.disabled')" value="disabled" /></el-select></el-form-item>
         </template>
 
@@ -411,6 +431,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft, Cloudy, Connection, Cpu, Delete, Key, Link, Plus, Refresh, Setting } from '@element-plus/icons-vue'
 import { openConsoleRoute } from '@common-ui'
 import { deploymentAPI, profileAPI, providerAPI, providerTemplateAPI } from '../api/inference'
+import ModelCatalog from './ModelCatalog.vue'
 import { useAuthStore } from '../store/auth'
 import {
   CAPABILITY_PRESETS,
@@ -421,6 +442,9 @@ import {
   capabilityPreset,
   createModelDraft,
   deploymentPayload,
+  CPU_ADAPTER,
+  isCPU,
+  deploymentDefaults,
   discoverModelIdentifiers,
   hasMatchingChatSettings,
   isValidProfileCode,
@@ -434,6 +458,7 @@ const pageMode = ref('services')
 const activeTab = ref('providers')
 const templateCategory = ref('cloud')
 const loading = ref(false)
+const loadFailed = ref(false)
 const submitting = ref(false)
 const templates = ref([])
 const providers = ref([])
@@ -463,6 +488,8 @@ const onboarding = reactive({
 const contextType = computed(() => authStore.contextType || 'tenant')
 const scopeLabel = computed(() => t(`inference.scope.${contextType.value}`))
 const manageableProviders = computed(() => providers.value.filter(item => item.scope_type === contextType.value))
+const deploymentProvider = computed(() => providers.value.find(item => item.id === form.provider_connection_id))
+const cpuDeployment = computed(() => isCPU(deploymentProvider.value))
 const selectedTemplate = computed(() => templates.value.find(item => item.code === onboarding.templateCode))
 const draftCapability = computed(() => capabilityPreset(onboarding.modelDraft.preset))
 const presetCodes = Object.keys(CAPABILITY_PRESETS)
@@ -500,27 +527,55 @@ function templateForProvider(provider) {
   return templates.value.find(item => item.adapter_type === provider.adapter_type && item.default_endpoint === provider.endpoint)
     || templates.value.find(item => item.code === 'custom-openai-compatible')
 }
+function credentialLabel(provider) {
+  if (isCPU(provider)) return t('inference.cpu.noCredential')
+  return provider.credential?.configured
+    ? t('inference.provider.configured', { version: provider.credential.version })
+    : t('inference.provider.notConfigured')
+}
+
+const cpuOperations = ['semantic_segment', 'oriented_detection']
+
+function deploymentLabel(deployment) {
+  return cpuOperations.includes(deployment.operations?.[0])
+    ? `${deployment.name} · ${deployment.upstream_model.slice(0, 12)}`
+    : deployment.name
+}
+
 function templateName(provider) {
+  if (isCPU(provider)) return t('inference.cpu.name')
   const template = templateForProvider(provider)
   return template ? t(`inference.templates.items.${template.code}.name`) : provider.adapter_type
 }
 function templateIcon(template) { return template.category === 'cloud' ? Cloudy : template.category === 'local' ? Cpu : Connection }
-function providerIcon(provider) { return templateIcon(templateForProvider(provider) || { category: 'custom' }) }
+function providerIcon(provider) { return isCPU(provider) ? Cpu : templateIcon(templateForProvider(provider) || { category: 'custom' }) }
+
+async function listResources(api) {
+  const first = await api.list({ page: 1, page_size: 100 })
+  const items = first.data || []
+  for (let page = 2; page <= first.total_pages; page++) {
+    const next = await api.list({ page, page_size: 100 })
+    items.push(...(next.data || []))
+  }
+  return items
+}
 
 async function loadAll() {
   loading.value = true
   try {
-    const [templateValues, providerPage, deploymentPage, profilePage] = await Promise.all([
+    const [templateValues, services, models, bindings] = await Promise.all([
       providerTemplateAPI.list(),
-      providerAPI.list({ page: 1, page_size: 100 }),
-      deploymentAPI.list({ page: 1, page_size: 100 }),
-      profileAPI.list({ page: 1, page_size: 100 })
+      listResources(providerAPI),
+      listResources(deploymentAPI),
+      listResources(profileAPI)
     ])
     templates.value = Array.isArray(templateValues) ? templateValues : []
-    providers.value = providerPage.data || []
-    deployments.value = deploymentPage.data || []
-    profiles.value = profilePage.data || []
+    providers.value = services
+    deployments.value = models
+    profiles.value = bindings
+    loadFailed.value = false
   } catch (error) {
+    loadFailed.value = true
     ElMessage.error(errorMessage(error))
   } finally {
     loading.value = false
@@ -559,6 +614,13 @@ function selectTemplate(template) {
 function openDocumentation(url) { window.open(url, '_blank', 'noopener,noreferrer') }
 
 async function openAddModels(provider) {
+  if (isCPU(provider)) {
+    pageMode.value = 'advanced'
+    activeTab.value = 'deployments'
+    openCreate()
+    Object.assign(form, deploymentDefaults(provider))
+    return
+  }
   resetOnboarding()
   const template = templateForProvider(provider)
   onboarding.templateCode = template?.code || ''
@@ -634,8 +696,13 @@ async function discoverProviderModels(providerId, template) {
     ElMessage.warning(t('inference.onboarding.discoveryFailed', { error: errorMessage(error) }))
   }
   const suggested = template?.suggested_models || []
-  onboarding.availableModels = modelOptions(discovered, suggested)
-  onboarding.selectedModels = suggested.map(item => ({
+  const available = modelOptions(discovered)
+  onboarding.availableModels = onboarding.discoverySucceeded ? available : modelOptions([], suggested)
+  // An optional preset cannot establish that a discoverable service actually has this model.
+  const selected = template?.model_discovery === 'openai_models'
+    ? suggested.filter(item => available.includes(item.upstream_model))
+    : suggested
+  onboarding.selectedModels = selected.map(item => ({
     upstreamModel: item.upstream_model,
     preset: item.capability_preset,
     profileCode: item.profile_code,
@@ -752,11 +819,27 @@ function assignForm(value) {
   Object.assign(form, value)
 }
 
+function changeAdapter() {
+  if (isCPU(form)) {
+    form.endpoint = 'local://cpu'
+    form.allow_all_tenants = false
+    form.allowed_tenant_ids_text = ''
+  } else if (form.endpoint === 'local://cpu') {
+    form.endpoint = ''
+  }
+}
+
+function changeDeploymentProvider() {
+  if (cpuDeployment.value || cpuOperations.includes(form.operations[0])) {
+    Object.assign(form, deploymentDefaults(deploymentProvider.value))
+  }
+}
+
 function openCreate() {
   const kind = activeTab.value === 'providers' ? 'provider' : activeTab.value === 'deployments' ? 'deployment' : 'profile'
   Object.assign(dialog, { kind, editing: false, id: null, visible: true })
   if (kind === 'provider') assignForm({ name: '', scope_type: contextType.value, adapter_type: 'openai_compatible', endpoint: '', allow_all_tenants: contextType.value === 'platform', allowed_tenant_ids_text: '', status: 'active' })
-  if (kind === 'deployment') assignForm({ provider_connection_id: manageableProviders.value[0]?.id || '', name: '', upstream_model: '', operations: ['chat'], modalities: ['text'], dimension: 0, chat_max_output_tokens_parameter: CHAT_MAX_OUTPUT_TOKENS_PARAMETERS[0], chat_temperature_mode: CHAT_TEMPERATURE_MODES[0], chat_thinking_mode: CHAT_THINKING_MODES[0], status: 'active' })
+  if (kind === 'deployment') assignForm({ ...deploymentDefaults(manageableProviders.value[0]), name: '', status: 'active' })
   if (kind === 'profile') assignForm({ name: '', code: '', scope_type: contextType.value, model_deployment_id: deployments.value[0]?.id || '', status: 'active' })
 }
 
@@ -802,6 +885,9 @@ async function save() {
       if (dialog.editing) await providerAPI.update(dialog.id, providerPayload())
       else await providerAPI.create(providerPayload())
     } else if (dialog.kind === 'deployment') {
+      if (cpuDeployment.value && !/^[0-9a-f]{64}$/.test(form.upstream_model)) {
+        throw new Error(t('inference.cpu.invalidDigest'))
+      }
       const payload = deploymentPayload(form)
       if (dialog.editing) await deploymentAPI.update(dialog.id, payload)
       else await deploymentAPI.create(payload)
@@ -838,6 +924,16 @@ function removeCredential(row) { return confirmDelete('inference.provider.delete
 async function probe(row) {
   try {
     const result = await deploymentAPI.probe(row.id)
+    const info = result.detection ?? result.cpu
+    if (info) {
+      await loadAll()
+      const state = t(info.reused ? 'inference.cpu.reused' : 'inference.cpu.loaded')
+      await ElMessageBox.alert(t('inference.cpu.details', { ...info, label: info.targets?.join(', ') ?? info.label, state }), t('inference.cpu.passed'), {
+        type: 'success',
+        callback: () => {}
+      })
+      return
+    }
     ElMessage.success(t('inference.deployment.probeSuccess', { status: result.status_code }))
   } catch (error) {
     ElMessage.error(errorMessage(error))

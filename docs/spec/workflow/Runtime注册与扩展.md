@@ -10,6 +10,8 @@
 
 GeoPython Workflow / Spark Workflow 等生产内置运行时的注册由所属模块使用独立 Service Principal 和 Confidential OAuth Client 完成：先以 `context_type=platform` 通过 Client Credentials Grant 获取短期 Platform Service Access Token，再调用 System 唯一的公开注册 API，并且只发送 `Authorization: Bearer <service_access_token>`。不得调用 `/api/v1/internal/**`，不得发送 `X-Internal-API-Key` 或 `X-Tenant-ID`。需要外部 SDK 或许可绑定的运行时（例如 SuperMap Workflow）也可以启动后由 System 扩展引擎表单手动注册。
 
+平台自注册入口只允许 `addp-ai-workflow` 登记内置 `ai_workflow`，该客户端不能登记其他类型或操作模块实例。System 从平台令牌取得登记者，续登记时核对原端点。该运行时只声明支持动态算子目录的 `addp.workflow/v1` 工作流能力，混入推理、查询、脚本、存储或发布能力时拒绝登记。角色 `platform.ai_workflow_runtime` 仅含 `system.runtime_registry.update`。独立凭据 `AI_WORKFLOW_SERVICE_CLIENT_SECRET` 留空时禁用，移除后由 System 在重新装载配置时撤销旧令牌。平台登记不授予租户数据或模型权限。执行阶段使用独立签发的租户服务令牌，只能发现语义推理端点并按[语义分割执行核验](<../addp AI推理接口规范.md#语义分割执行核验>)调用模型。
+
 内置 `spark_workflow` 作为 Develop 租户服务令牌的接收端时，System 只接受固定平台服务客户端 `addp-spark` 对该内置实例的登记。System 从已认证的服务身份记录登记者，并在既有实例重新登记时核对同一运行端点；历史记录必须由该客户端重新登记后才取得此证明。Develop 从本次授权所指的运行时实例取得登记事实，发送令牌前核对内置属性、平台归属、Spark 工作流类型和登记者。租户手动登记扩展实例不会取得该证明。
 
 Math Workflow 是 `addp.workflow/v1` 参考实现，可以随 ADDP 开发环境启动服务，但不随启动自动注册。需要使用时，在 System 引擎管理中选择“注册扩展引擎”，填入 `engine_type=math_workflow`、默认端口 `8089`，可先通过表单“检查服务”确认 `/health` 与 `/api/operators` 可达，再测试连接并保存。
@@ -46,7 +48,7 @@ Develop 画布加载、导入和再次保存时必须保留这一区别：没有
 
 若某类工作流引擎需要绑定外部运行时资源，例如 `spark_workflow` 需要实际 Spark 资源 ID，应作为执行期运行时参数传入标准请求顶层字段（当前为 `engine_id`），而不是写入 `capabilities`，也不是由 Develop 等业务模块直接拼接引擎私有 HTTP 契约。对 `spark_workflow`，Develop 执行配置必须提供 `engine_specific.spark_cluster_id`；后端在调用 Provider 前必须校验该 ID 指向已启用的 `engine_type=spark` 通用引擎资源，并将其映射为标准请求顶层 `engine_id`。GeoPython Workflow、Math Workflow、Model3D Workflow、PointCloud Workflow、SuperMap Workflow 不需要也不得携带该 Spark 绑定。
 
-Model3D Workflow 是三维模型转换专用运行时，`engine_type=model3d_workflow`，默认端口 `8101`。当前转换算子均同时支持 workflow 与 direct，完整清单与逐格式范围见 [Model3D README](../../../engines/model3d-workflow/README.md)。算子只表达持久化格式转换，不把 Manager 快显归属写入 Runtime Operator Spec；Manager direct 调用选择 infra 目标并登记私有 artifact，Develop workflow 调用要求用户选择业务存储并触发 Meta scan。`_3dtile`、Assimp、IfcConvert、OpenSKP、Blender/MAX 导入器和 KSplat 脚本均是运行时内部依赖。PLY / SPLAT 高斯泼溅可以转 KSplat；源已经是 KSplat 时直接作为业务数据项或 Manager 基础预览读取，不进入转换算子。
+Model3D Workflow 是三维建模与格式转换运行时，`engine_type=model3d_workflow`，默认端口 `8101`。建筑轮廓建模仅支持 workflow，格式转换算子同时支持 workflow 与 direct，完整清单与逐格式范围见 [Model3D README](../../../engines/model3d-workflow/README.md)。Runtime Operator Spec 只描述计算和持久化结果，快显归属由 Manager 管理；Manager direct 调用选择 infra 目标并登记私有 artifact，Develop workflow 调用要求用户选择业务存储并触发 Meta scan。`_3dtile`、Assimp、IfcConvert、OpenSKP、Blender/MAX 导入器和 KSplat 脚本均是运行时内部依赖。PLY / SPLAT 高斯泼溅可以转 KSplat；源已经是 KSplat 时直接作为业务数据项或 Manager 基础预览读取，不进入转换算子。
 
 Develop 对 `dae_to_glb`、`3ds_to_glb`、`max_to_glb` 使用显式资源适配：公开定义选择源主文件，执行期从其父目录派生 `directory` 源并保留主文件 `entrypoint`，供运行时读取相邻贴图。三者均输出业务存储中的 `.glb` 单文件。MAX 额外公开长度单位 `source_unit`（`mm/cm/m/km/in/ft/mi`，默认 `m`）及 `texture_files` JSON 映射，后者将模型内位图引用映射到主文件所在目录内的相对图片路径，执行时归入 `options`。原始 `access_plan/options` 不允许作为用户执行输入。转换选项的名称和说明使用 Develop 国际化消息，算子发现根据 `Accept-Language` 返回。
 
@@ -184,6 +186,6 @@ Spark 只提供领域算子执行器和已声明输出端口适配；DAG 校验�
 - **Math Workflow**: `engines/math-workflow/` - 简单示例，适合学习
 - **GeoPython Workflow**: `engines/geopython-workflow/` - 生产级 Python 实现，包含 Pandas / GeoPandas 等运行库
 - **Spark Workflow**: `engines/spark-workflow/` - 分布式计算示例
-- **Model3D Workflow**: `engines/model3d-workflow/` - 三维模型和 BIM 快显转换运行时
+- **Model3D Workflow**: `engines/model3d-workflow/` - 三维建模与格式转换运行时
 - **PointCloud Workflow**: `engines/pointcloud-workflow/` - 点云 COPC 快显转换运行时
 - **SuperMap Workflow**: `engines/supermap-workflow/` - 超图 iObjects C++ 工作流运行时

@@ -1939,6 +1939,35 @@ for (const locale of ['zh-cn', 'en']) for (const [boundary, leave] of [['create'
 }
 
 
+test('late default engine initializes the query language after an overlapping refresh', async ({ page }) => {
+  const executionRequests = []
+  await installMockBackend(page, { resultKind: 'table', executionRequests })
+  const pending = []
+  await page.route('**/api/v1/develop/engines', route => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    pending.push(route)
+  })
+  await page.goto('/sql?action=create')
+  await expect.poll(() => pending.length).toBe(1)
+  await page.locator('.engine-select').click()
+  await expect.poll(() => pending.length).toBe(2)
+  await fulfillJSON(pending[0], [MONGO_ENGINE])
+  await expect.poll(() => page.locator('.query-workbench').evaluate(el =>
+    el.__vueParentComponent.setupState.queryTaskRouteReady)).toBe(true)
+  await fulfillJSON(pending[1], [ENGINE])
+  await expect(page.locator('.engine-select')).toContainText(ENGINE.name)
+  await expect(page.locator('.toolbar-primary .el-tag')).toHaveText('SQL')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.dirty-indicator')).toHaveCount(0)
+  const editor = page.locator('.monaco-editor-container')
+  await expect(editor.locator('.monaco-editor')).toBeVisible()
+  await editor.evaluate(el => el.__vueParentComponent.setupState.editor.setValue('SELECT 1'))
+  await page.getByRole('button', { name: '执行', exact: true }).click()
+  await expect.poll(() => executionRequests[0]).toMatchObject({
+    content: { query_type: 'sql', query: 'SELECT 1' }, execution_config: { engine_id: ENGINE.id }
+  })
+})
+
 test('hidden query sources do not trigger an unauthorized resource tree',async({page})=>{
  const reads=[];await installMockBackend(page,{resultKind:'table',engines:[],resourceTreeRequests:reads})
  await page.goto('/sql?action=create')
