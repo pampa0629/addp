@@ -109,7 +109,7 @@
           <template #overview="{ moduleName: name, rows }">
             <div class="role-metrics">
               <span></span><span>{{ t('monitor.frontend.cpu') }}</span><span>{{ t('monitor.frontend.memory') }}</span>
-              <template v-for="group in roleMetrics(rows, frontendRows.get(name))" :key="group.label">
+              <template v-for="group in roleMetrics(rows, frontendRows.get(name), name)" :key="group.label">
                 <strong>{{ t(group.label) }}<small v-if="group.incomplete || group.unknown">{{ t(group.incomplete ? 'monitor.frontend.partial' : 'monitor.frontend.knownOnly') }}</small></strong>
                 <span>{{ group.waiting ? t('monitor.frontend.pending') : comparisonValue(group.cpu, headlineMetrics[0]) }}</span>
                 <span>{{ group.mixed ? t('monitor.frontend.byType') : comparisonValue(group.memory, headlineMetrics[1]) }}</span>
@@ -178,7 +178,7 @@
 </template>
 
 <script setup>
-import { frontendMetrics, readFrontendNodes } from '../utils/frontendResources'
+import { frontendIssuesByModule, frontendMetrics, readFrontendNodes } from '../utils/frontendResources'
 import FrontendResources from '../components/FrontendResources.vue'
 import ModuleInstanceCards from '../components/ModuleInstanceCards.vue'
 import ModuleNameSelect from '../components/ModuleNameSelect.vue'
@@ -260,6 +260,7 @@ const uptimeMetric = processMetrics[2]
 const moduleView = computed(() => state.value.moduleOverview || Boolean(state.value.detailModule))
 const frontend = ref(null)
 const frontendIssues = computed(() => frontend.value?.sources.filter(source => source.status) || [])
+const frontendModuleIssues = computed(() => frontendIssuesByModule(frontend.value?.sources, state.value.detailModule))
 const frontendStatus = computed(() => {
   if (frontend.value?.error) return t(frontend.value.error)
   if (!frontendIssues.value.length) return ''
@@ -280,7 +281,7 @@ const frontendRows = computed(() => {
   return grouped
 })
 const frontendModules = computed(() => [...frontendRows.value.keys()])
-function roleMetrics(rows, samples) {
+function roleMetrics(rows, samples, moduleName) {
   const sum = (instances, metric) => {
     const values = instances.map(row => currentResourceValue(point(row, metric)))
     return values.length && values.every(n => n !== null) ? values.reduce((total, n) => total + n, 0) : null
@@ -288,7 +289,7 @@ function roleMetrics(rows, samples) {
   const processGroup = (label, instances) => ({ label, cpu: sum(instances, headlineMetrics[0]), memory: sum(instances, headlineMetrics[1]) })
   return [
     processGroup('monitor.process.roles.backend', rows.filter(row => row.role !== 'worker')),
-    { label: 'monitor.frontend.title', ...frontendMetrics(samples), unknown: samples?.length && frontendIssues.value.length },
+    { label: 'monitor.frontend.title', ...frontendMetrics(samples), unknown: frontendModuleIssues.value.has(moduleName) },
     processGroup('monitor.process.roles.worker', rows.filter(row => row.role === 'worker'))
   ]
 }
@@ -476,7 +477,7 @@ async function reload({ automatic = false, refreshModules = false } = {}) {
   loading.value = true
   const cards = state.value.moduleOverview && !state.value.detailModule
   const readFrontend = canReadHost.value && moduleView.value && !(automatic && frontend.value?.blocked)
-  const frontendLoad = readFrontend ? readFrontendNodes(api, requests, ticket, cards ? 'inventory' : 'detail', cards ? undefined : [state.value.detailModule]) : null
+  const frontendLoad = readFrontend ? readFrontendNodes(api, requests, ticket, cards ? 'inventory' : 'detail', cards ? undefined : [state.value.detailModule], undefined, frontend.value?.sources) : null
   if (refreshModules) moduleRevision.value++
   try {
     const listParams = processInstanceParameters(state.value)

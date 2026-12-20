@@ -313,7 +313,7 @@ func (h *ExecutionHandler) ExecuteDevTask(c *gin.Context) {
 // @Failure 403 {object} models.ToolApprovalErrorResponse "审批身份无效 | Invalid approval identity"
 // @Failure 409 {object} models.ToolApprovalErrorResponse "审批状态冲突 | Approval state conflict"
 // @Failure 410 {object} models.ToolApprovalErrorResponse "审批已过期 | Approval expired"
-// @Failure 422 {object} models.ErrorResponse "来源关系不支持或类型不匹配 | Unsupported source relation or type mismatch"
+// @Failure 422 {object} models.ErrorResponse "来源关系不支持、类型不匹配或 Iceberg 查询语法超出当前单表全列边界 | Unsupported source relation, type mismatch, or Iceberg syntax outside the current single-table all-column boundary"
 // @Failure 502 {object} models.ErrorResponse "来源连接或读取失败 | Source connection or read failed"
 // @Failure 503 {object} models.ErrorResponse "trino_no_available_worker：Trino 暂无可用 Worker | No Trino workers are currently available"
 // @x-addp-auth-mode "permission"
@@ -429,6 +429,10 @@ func (h *ExecutionHandler) ExecuteContent(c *gin.Context) {
 			return
 		}
 		if writeTrinoQueryError(c, err) {
+			return
+		}
+		if plugin.QueryErrorCodeOf(err) == plugin.QueryErrorCodeIcebergQueryUnsupported {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": commoni18n.T(c, developi18n.MsgIcebergQueryUnsupported), "error_code": plugin.QueryErrorCodeIcebergQueryUnsupported})
 			return
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})

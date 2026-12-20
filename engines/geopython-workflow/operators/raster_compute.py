@@ -3452,8 +3452,24 @@ def _focal_weight_kernel(weights, window_size, *, method='weighted_mean', circle
 
 def _focal_weighted_values(values, valid, cx, cy, shape, window_size, units, center_valid, *, method, weight_scale):
     radius = window_size // 2
-    terms = ((i // window_size - radius, i % window_size - radius, weight)
-             for i, weight in enumerate(units) if weight)
+    nonzero = tuple((i // window_size - radius, i % window_size - radius, weight)
+                    for i, weight in enumerate(units) if weight)
+    # A one-support kernel is common for point-like circular windows.  Its
+    # exact result is a direct sample, with zero population deviation.  Avoid
+    # constructing dyadic object planes while preserving the same mask and
+    # absolute-weight semantics as the general moment path.
+    if len(nonzero) == 1 and method.removeprefix('weighted_') in ('mean', 'stddev'):
+        dy, dx, weight = nonzero[0]
+        base_method = method.removeprefix('weighted_')
+        sample = values[cy+dy:cy+dy+shape[0], cx+dx:cx+dx+shape[1]]
+        selected = center_valid & valid[cy+dy:cy+dy+shape[0], cx+dx:cx+dx+shape[1]]
+        result = np.full(shape, np.nan)
+        if base_method == 'stddev':
+            result[selected] = 0.
+        elif base_method == 'mean':
+            result[selected] = sample[selected]
+        return result
+    terms = iter(nonzero)
     return _focal_moments(values, valid, cx, cy, shape, terms, center_valid,
                           method=method.removeprefix('weighted_'), weight_scale=weight_scale)
 
@@ -3468,6 +3484,22 @@ def _focal_box_sum(block, size):
     for offset in range(1, size):
         result += rows[offset:offset+height]
     return result
+
+
+def _focal_square_extrema(values, valid, cx, cy, shape, window_size, method):
+    """Reduce a square window through a strided view without copying planes."""
+    fill = np.inf if method == 'min' else -np.inf
+    bounded = np.where(valid, values, fill)
+    required_y = cy + shape[0] + window_size - 1
+    required_x = cx + shape[1] + window_size - 1
+    extra_y = max(0, required_y - bounded.shape[0])
+    extra_x = max(0, required_x - bounded.shape[1])
+    if extra_y or extra_x:
+        bounded = np.pad(bounded, ((0, extra_y), (0, extra_x)), constant_values=fill)
+    windows = np.lib.stride_tricks.sliding_window_view(bounded, (window_size, window_size))
+    window = windows[cy:cy+shape[0], cx:cx+shape[1]]
+    reduce = np.min if method == 'min' else np.max
+    return reduce(window, axis=(-2, -1))
 
 
 def _focal_kernel_sum(block, cx, cy, shape, terms):
@@ -3694,7 +3726,14 @@ def raster_focal_statistics(input_raster, band, window_size=_FOCAL_WINDOW_UNSET,
                     write_result(_focal_class_statistics(arrays[0], masks[0], cx, cy, center_valid,
                                                          window_size, offsets, reduce_method))
                     continue
-                arrays[0] = arrays[0].astype(np.float64)
+                # Keep integral source blocks integral for exact ordinary and
+                # weighted reductions.  The moment kernel has a bounded native
+                # integer path, while the previous unconditional conversion
+                # forced every integer raster through dyadic object arithmetic.
+                # Floating inputs still use Float64 so Float32 source values
+                # retain the established calculation precision.
+                if arrays[0].dtype.kind not in 'iu' or reduce_method in ('median', 'percentile'):
+                    arrays[0] = arrays[0].astype(np.float64)
                 if reduce_method in ('median', 'percentile'):
                     requests = percentiles if reduce_method == 'percentile' else (50.,)
                     for row, index, strip in _focal_percentile_strips(
@@ -3715,6 +3754,8 @@ def raster_focal_statistics(input_raster, band, window_size=_FOCAL_WINDOW_UNSET,
                 if reduce_method in ('weighted_mean', 'weighted_stddev', 'weighted_sum'):
                     result = _focal_weighted_values(values, valid, cx, cy, center.shape, window_size, kernel_units, center_valid,
                                                     method=reduce_method, weight_scale=weight_scale)
+                elif reduce_method in ('min', 'max') and window_type == 'square_pixels':
+                    result = _focal_square_extrema(values, valid, cx - radius, cy - radius, center.shape, window_size, reduce_method)
                 elif reduce_method in ('min', 'max'):
                     result = np.full(center.shape, np.inf if reduce_method == 'min' else -np.inf)
                     reduce = np.minimum if reduce_method == 'min' else np.maximum

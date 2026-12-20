@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/infra/database/dbtypes"
 	commonModels "github.com/addp/common/models"
@@ -58,10 +59,12 @@ type DevTask struct {
 // FederatedQueryBinding belongs to an execution snapshot, never a task definition.
 // It contains identities only; connections and credentials remain in System.
 type IcebergQueryTable struct {
-	Target        plugin.EngineCatalogPath `json:"target"`
-	TableUUID     string                   `json:"table_uuid"`
-	EngineVersion int64                    `json:"engine_version"`
-	Alias         string                   `json:"alias"`
+	Target        plugin.EngineCatalogPath    `json:"target"`
+	TableUUID     string                      `json:"table_uuid"`
+	EngineVersion int64                       `json:"engine_version"`
+	Alias         string                      `json:"alias"`
+	IcebergFields []datatype.FieldInfo        `json:"-"`
+	Fields        []datatype.IcebergReadField `json:"fields,omitempty"`
 }
 
 type TrinoQueryBinding struct {
