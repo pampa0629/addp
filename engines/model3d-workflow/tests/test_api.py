@@ -43,7 +43,7 @@ def test_health_requires_complete_catalog(client, monkeypatch, ifc_available, ex
     assert data["status"] == status
     assert data["service"] == "model3d-workflow-engine"
     assert data["version"] == "1.0.0"
-    assert data["operators_count"] == 17
+    assert data["operators_count"] == 18
     assert "conversion_ready" not in data
     assert data["dependencies"]["ifcconvert"]["available"] == ifc_available
 
@@ -53,7 +53,7 @@ def test_get_operators(client):
     assert response.status_code == 200
     data = response.get_json()
     assert data["status"] == "success"
-    assert data["count"] == 17
+    assert data["count"] == 18
     assert_operator_metadata_contract(data["operators"], expected_engine_type="model3d_workflow")
 
 
@@ -257,7 +257,7 @@ def test_script_entry_defers_registration_until_listener(monkeypatch):
     run.assert_called_once()
 
 
-@pytest.mark.parametrize("name", ["building_extrude", "building_texture", "building_facade", "vehicle_model", "scene_compose"])
+@pytest.mark.parametrize("name", ["building_extrude", "building_texture", "building_facade", "vehicle_model", "scene_compose", "glb_to_html"])
 def test_scene_requires_workflow_and_write_effect(client, name):
     denied = client.post(f"/api/operators/{name}/invoke", json={"params": {}})
     assert denied.status_code == 403

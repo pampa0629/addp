@@ -111,6 +111,7 @@ import PreviewFailure from '@/components/explorer/PreviewFailure.vue'
 import { previewFailureFromError } from '@/utils/previewFailure'
 import Splitter from '@/components/explorer/Splitter.vue'
 import { openConsoleRoute, useResizable } from '@common-ui'
+import { prepareLocatedFile } from '@/utils/locatedFilePreview'
 import { useExplorerStore } from '@/stores/explorer'
 import {
   buildCatalogEntryConsoleRoute,
@@ -269,7 +270,7 @@ const handleNodeSelect = async ({ node, locator }, options = {}) => {
   try {
     const loc = parseLocator(locator)
     locatorFailure.value = null
-    store.clearPreview()
+    if (!options.prepared) store.clearPreview()
     store.selectNodeContext(node, locator)
     if (options.updateRoute !== false) {
       activeTab.value = 'preview'
@@ -465,14 +466,22 @@ const locateRouteLocator = async (targetLocator, options = {}) => {
   pendingRouteReveal = pending
   let revealed
   try {
-    revealed = await store.revealLocator(targetLocator, { enginesReady: options.enginesReady, signal: options.signal })
+    revealed = await store.revealLocator(targetLocator, {
+      enginesReady: options.enginesReady, signal: options.signal,
+      prepare: options.signal && activeTab.value === 'preview'
+        ? current => prepareLocatedFile(store, targetLocator, loc, options.enginesReady,
+          () => current() && activeTab.value === 'preview' && route.query.locator === targetLocator)
+        : undefined
+    })
   } finally {
     if (pendingRouteReveal === pending) pendingRouteReveal = null
   }
   if (!revealed) return
   const revealedLocator = revealed.locator || targetLocator
   const targetNode = revealed.node || nodeContextFromLocator(revealedLocator, { type: loc.type })
-  const selected = await selectLocatedNode(revealed.path, targetNode, revealedLocator, { updateRoute: false })
+  const selected = await selectLocatedNode(revealed.path, targetNode, revealedLocator, {
+    updateRoute: false, prepared: revealed.prepared
+  })
   if (!selected || route.name !== 'DataExplorer' || route.query.locator !== targetLocator) return
 
   if (revealedLocator !== targetLocator) {
@@ -522,6 +531,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  store.discardLocatedFile()
   if (engineStatusTimer) {
     window.clearInterval(engineStatusTimer)
     engineStatusTimer = 0
@@ -559,7 +569,7 @@ watch(() => route.query.locator, async (locator, _, onCleanup) => {
   }
 
   // 文件直达时，两项读取只依赖已登录的用户和 locator。
-  // 树合并、选择和内容读取仍须等待引擎初始化及 Meta 定位均成功。
+  // 正式选择和展示始终等待引擎初始化及 Meta 定位。单文件可在独立核验后提前读取。
   if (route.query.locator !== targetLocator) return
   const controller = new AbortController()
   onCleanup(() => controller.abort())

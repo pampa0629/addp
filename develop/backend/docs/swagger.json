@@ -695,7 +695,7 @@
                         }
                     },
                     "422": {
-                        "description": "来源关系不支持或类型不匹配 | Unsupported source relation or type mismatch",
+                        "description": "来源关系不支持、类型不匹配或 Iceberg 查询语法超出单表直接字段范围 | Unsupported source relation, type mismatch, or Iceberg syntax outside the single-table direct projection boundary",
                         "schema": {
                             "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
                         }

@@ -85,6 +85,10 @@
         <el-button :disabled="!validTimeDraft" @click="setScope('all')">{{ t('monitor.process.allInstances') }}</el-button>
         <el-button :disabled="!validTimeDraft" v-if="state.status !== 'up' || state.declared !== 'true'" @click="setScope('current')">{{ t('monitor.process.currentInstances') }}</el-button>
       </form>
+      <p v-if="state.detailModule && !errorKey" class="process-hint">
+        {{ t('monitor.sample.window') }}
+        <span v-if="absentRoles.length">{{ t('monitor.sample.absent', { roles: absentRoles.join(' / ') }) }}</span>
+      </p>
       <p v-if="canReadHost && moduleView && frontendStatus" class="process-hint" role="status" data-testid="frontend-status">{{ frontendStatus }}</p>
       <el-alert v-if="errorKey || summaryErrorKey" :title="t(errorKey || summaryErrorKey)" type="warning" :closable="false" data-testid="process-error" />
       <section v-if="!state.detailModule && showCoverage && instances.length" class="process-coverage" :aria-label="t('monitor.process.coverage.title')">
@@ -109,15 +113,15 @@
           <template #overview="{ moduleName: name, rows }">
             <div class="role-metrics">
               <span></span><span>{{ t('monitor.frontend.cpu') }}</span><span>{{ t('monitor.frontend.memory') }}</span>
-              <template v-for="group in roleMetrics(rows, frontendRows.get(name))" :key="group.label">
-                <strong>{{ t(group.label) }}<small v-if="group.incomplete || group.unknown">{{ t(group.incomplete ? 'monitor.frontend.partial' : 'monitor.frontend.knownOnly') }}</small></strong>
-                <span>{{ group.waiting ? t('monitor.frontend.pending') : comparisonValue(group.cpu, headlineMetrics[0]) }}</span>
-                <span>{{ group.mixed ? t('monitor.frontend.byType') : comparisonValue(group.memory, headlineMetrics[1]) }}</span>
+              <template v-for="group in roleMetrics(rows, frontendRows.get(name), name)" :key="group.label">
+                <strong :title="group.reason">{{ t(group.label) }}<small v-if="group.badge">{{ group.badge }}</small></strong>
+                <span :title="group.cpu == null ? group.reason : undefined">{{ group.waiting ? t('monitor.frontend.pending') : comparisonValue(group.cpu, headlineMetrics[0]) }}</span>
+                <span :title="group.memory == null && !group.mixed ? group.reason : undefined">{{ group.mixed ? t('monitor.frontend.byType') : comparisonValue(group.memory, headlineMetrics[1]) }}</span>
               </template>
             </div>
           </template>
           <template #frontend="{ moduleName: name }">
-            <FrontendResources v-for="row in frontendRows.get(name)" :key="row.node.node_id" :row="row" :node-name="row.node.display_name" />
+            <FrontendResources v-for="row in frontendRows.get(name)" :key="row.node.node_id" :row="row" />
           </template>
           <template #default="{ row }">
             <p class="process-hint">
@@ -126,6 +130,9 @@
             </p>
             <p class="process-hint">
               <strong>{{ collectionState(row) }}</strong>
+              <span v-if="pausedScopes.has(row.id)" data-testid="collection-pause">
+                · {{ t('monitor.sample.pauseConfigured') }} · {{ t(`monitor.targets.automatic.states.${pausedScopes.get(row.id)}`) }}
+              </span>
               <span v-if="sampledAt(row)"> · {{ sampledAt(row) }}</span>
             </p>
             <p v-if="row.status === 'down'" class="process-hint" data-testid="process-stop-reason">{{ stopReasonLabel(row) }}</p>
@@ -133,7 +140,12 @@
             <dl class="instance-metrics">
               <div v-for="metric in headlineMetrics" :key="metric.key">
                 <dt>{{ t(`monitor.process.metrics.${metric.name}`) }} <FieldHelp :content="t(`monitor.process.hints.${metric.name}`)" /></dt>
-                <dd><strong>{{ value(row, metric) }}</strong><p v-if="point(row, metric)?.data_state !== 'valid'" class="process-hint">{{ pointState(row, metric) }}</p></dd>
+                <dd>
+                  <strong>{{ value(row, metric) }}</strong>
+                  <p v-if="point(row, metric)?.data_state !== 'valid'" class="process-hint">{{ pointState(row, metric) }}</p>
+                  <MetricSampleTime v-if="state.detailModule" :key="[row.instance_id, row.process_started_at, row.node_id, collectionStatus(row) === 'identity_mismatch'].join('/')"
+                    :sampled-at="point(row, metric)?.data_state === 'valid' ? point(row, metric).sampled_at : null" />
+                </dd>
               </div>
             </dl>
             <dl class="instance-metrics">
@@ -178,7 +190,9 @@
 </template>
 
 <script setup>
-import { frontendMetrics, readFrontendNodes } from '../utils/frontendResources'
+import { frontendIssuesByModule, frontendMetrics, readFrontendNodes } from '../utils/frontendResources'
+import MetricSampleTime from '../components/MetricSampleTime.vue'
+import { automaticCollectionAPI } from '../api/monitoringTargets'
 import FrontendResources from '../components/FrontendResources.vue'
 import ModuleInstanceCards from '../components/ModuleInstanceCards.vue'
 import ModuleNameSelect from '../components/ModuleNameSelect.vue'
@@ -254,23 +268,38 @@ const showCoverage = computed(() => state.value.status === 'up' && state.value.d
 const visibleInstances = computed(() => !state.value.detailModule && showCoverage.value && collectionFilter.value !== 'all'
   ? instances.value.filter(row => collectionStatus(row) === collectionFilter.value)
   : instances.value)
+const absentRoles = computed(() => {
+  if (loading.value || state.value.historyDetail || errorKey.value) return []
+  const labels = []
+  if (!instances.value.some(row => row.role !== 'worker')) labels.push(t('monitor.process.roles.backend'))
+  if (!instances.value.some(row => row.role === 'worker')) labels.push(t('monitor.process.roles.worker'))
+  return labels
+})
 const headlineMetrics = processMetrics.slice(0, 2)
 const uptimeMetric = processMetrics[2]
 // Registration history and endpoint filters apply to System instances only.
 const moduleView = computed(() => state.value.moduleOverview || Boolean(state.value.detailModule))
 const frontend = ref(null)
 const frontendIssues = computed(() => frontend.value?.sources.filter(source => source.status) || [])
+const frontendModuleIssues = computed(() => frontendIssuesByModule(frontend.value?.sources, state.value.detailModule))
 const frontendStatus = computed(() => {
   if (frontend.value?.error) return t(frontend.value.error)
-  if (!frontendIssues.value.length) return ''
+  if (state.value.detailModule || !frontendIssues.value.length) return ''
   const issues = frontendIssues.value.map(({ node, status }) => node.display_name + ' · ' + t(status))
-  if (state.value.detailModule) return issues.join(' / ')
   return [t('monitor.frontend.coverage'), ...issues].join(' / ')
 })
 const frontendRows = computed(() => {
   const grouped = new Map()
   if (canReadHost.value && moduleView.value) {
-    for (const { node, data } of frontend.value?.sources || []) {
+    for (const name of frontend.value?.unobserved || []) grouped.set(name, [])
+    for (const { node, data, status } of frontend.value?.sources || []) {
+      const detail = state.value.detailModule
+      if (detail && !data.length) {
+        // A node may be paused or have no evidence for this module. Do not
+        // count it as a deployment or manufacture a zero resource value.
+        if (!grouped.has(detail)) grouped.set(detail, [])
+        grouped.get(detail).push({ node, status: status || 'monitor.sample.notObserved' })
+      }
       for (const row of data) {
         if (!grouped.has(row.module)) grouped.set(row.module, [])
         grouped.get(row.module).push({ ...row, node })
@@ -280,15 +309,36 @@ const frontendRows = computed(() => {
   return grouped
 })
 const frontendModules = computed(() => [...frontendRows.value.keys()])
-function roleMetrics(rows, samples) {
+function roleMetrics(rows, samples, moduleName) {
   const sum = (instances, metric) => {
     const values = instances.map(row => currentResourceValue(point(row, metric)))
     return values.length && values.every(n => n !== null) ? values.reduce((total, n) => total + n, 0) : null
   }
-  const processGroup = (label, instances) => ({ label, cpu: sum(instances, headlineMetrics[0]), memory: sum(instances, headlineMetrics[1]) })
+  const processGroup = (label, instances) => {
+    const cpu = sum(instances, headlineMetrics[0]), memory = sum(instances, headlineMetrics[1])
+    if (cpu !== null && memory !== null) return { label, cpu, memory }
+    if (!instances.length) return { label, cpu, memory, reason: t('monitor.sample.noInstance') }
+    const reasons = new Set(instances.flatMap(row => headlineMetrics
+      .filter(metric => currentResourceValue(point(row, metric)) === null)
+      .map(metric => pointStateKey(row, metric))))
+    const key = reasons.size === 1 ? [...reasons][0] : 'monitor.sample.multiple'
+    return { label, cpu, memory, reason: t(key), badge: compactReason(key) }
+  }
+  const front = frontendMetrics(samples)
+  const unknown = frontendModuleIssues.value.has(moduleName)
+  const issue = frontendIssues.value.find(item => item.modules.includes(moduleName))
+  const reason = front.cpu != null && (front.memory != null || front.mixed) && !unknown ? ''
+    : !canReadHost.value ? t('monitor.sample.restricted')
+    : !moduleView.value ? t('monitor.sample.filtered')
+    : frontend.value?.error ? t(frontend.value.error)
+    : issue ? t(issue.status)
+    : !samples?.length ? t('monitor.sample.notObserved')
+    : front.waiting ? t('monitor.frontend.cpuPending') : t('monitor.process.states.no_data')
   return [
     processGroup('monitor.process.roles.backend', rows.filter(row => row.role !== 'worker')),
-    { label: 'monitor.frontend.title', ...frontendMetrics(samples), unknown: samples?.length && frontendIssues.value.length },
+    { label: 'monitor.frontend.title', ...front, reason,
+      badge: front.incomplete ? t('monitor.frontend.partial') : unknown && samples?.length ? t('monitor.frontend.knownOnly')
+        : issue ? compactReason(issue.status) : '' },
     processGroup('monitor.process.roles.worker', rows.filter(row => row.role === 'worker'))
   ]
 }
@@ -310,6 +360,25 @@ const coverage = computed(() => {
   return [...groups.values()]
 })
 const hostReferences = ref({}), startupFailures = ref([])
+const pausedScopes = ref(new Map())
+async function loadPausedScopes(rows, observed, ticket) {
+  if (!state.value.detailModule || !canReadHost.value || !auth.hasPermission('monitor.monitoring_target.read')) return
+  const gaps = rows.filter(row => row.status === 'up' && row.process_metrics_declared &&
+    observed.has(row.id) && observed.get(row.id).collection.state !== 'collecting')
+  if (!gaps.length) return
+  const result = await requests.request(automaticCollectionAPI.list).catch(() => null)
+  if (!requests.current(ticket) || !Array.isArray(result?.data)) return
+  const paused = result.data.filter(scope => scope?.kind === 'service' && scope.enabled === false)
+  const matched = new Map()
+  for (const row of gaps) {
+    const runtime = row.role === 'worker' ? row.metadata?.runtime_name : ''
+    if (row.role === 'worker' && !runtime) continue
+    const scope = paused.find(item => item.module_name === row.module_name && item.role === row.role &&
+      (item.runtime_name || '') === runtime)
+    if (scope) matched.set(row.id, ['stopping', 'stopped'].includes(scope.observation) ? scope.observation : 'unknown')
+  }
+  pausedScopes.value = matched
+}
 const displayedFailures = computed(() => startupFailures.value.filter(item => !state.value.detailModule || item.module_name === state.value.detailModule))
 const stopReason = ref('')
 const timeBasis = ref('registered'), period = ref('all'), customRange = ref(null)
@@ -356,21 +425,42 @@ function comparisonChange(comparison, metric) {
   if (Math.round(Math.abs(delta) * 100) === 0) return t(`monitor.process.comparison.${metric.unit === 'cores' ? 'smallCPUChange' : 'smallMemoryChange'}`)
   return t(`monitor.process.comparison.${delta > 0 ? 'increased' : 'decreased'}`, { value: comparisonValue(Math.abs(delta), metric) })
 }
-function pointState(row, metric) {
-  const data = point(row, metric)
-  if (!data) return ''
-  return t(data.data_state === 'no_data' && metric.name === 'cpu' && summaries.value.get(row.id)?.collection.state === 'collecting' ? 'monitor.process.waiting' : `monitor.process.states.${data.data_state}`)
+const gapLabels = {
+  'monitor.resources.errors.timeout': 'monitor.sample.timeout',
+  'monitor.frontend.states.disabled': 'monitor.sample.paused',
+  'monitor.process.waiting': 'monitor.frontend.pending',
+  'monitor.process.collectionStates.stale': 'monitor.sample.stale',
+  'monitor.process.states.stale': 'monitor.sample.stale',
+  'monitor.process.collectionStates.failed': 'monitor.sample.failed',
+  'monitor.process.collectionStates.not_active': 'monitor.sample.offline',
+  'monitor.process.collectionStates.not_connected': 'monitor.sample.notConnected'
 }
+function compactReason(key) {
+  return t(gapLabels[key] || 'monitor.frontend.partial')
+}
+function pointStateKey(row, metric) {
+  const data = point(row, metric)
+  if (!data && summaryErrorKey.value) return summaryErrorKey.value
+  const state = collectionStatus(row)
+  if (state === 'unavailable') return 'monitor.process.unavailable'
+  if (state !== 'collecting') return `monitor.process.collectionStates.${state}`
+  if (data?.data_state === 'no_data' && metric.name === 'cpu') return 'monitor.process.waiting'
+  return `monitor.process.states.${data?.data_state || 'no_data'}`
+}
+function pointState(row, metric) { return t(pointStateKey(row, metric)) }
 function collectionStatus(row) {
-  return summaries.value.get(row.id)?.collection.state ?? (row.process_metrics_declared ? 'unavailable' : 'not_connected')
+  return summaries.value.get(row.id)?.collection.state ?? (row.status === 'down' ? 'not_active' : row.process_metrics_declared ? 'unavailable' : 'not_connected')
 }
 function collectionLabel(value) {
   return t(value === 'unavailable' ? 'monitor.process.unavailable' : `monitor.process.collectionStates.${value}`)
 }
-function collectionState(row) { return collectionLabel(collectionStatus(row)) }
+function collectionState(row) {
+  if (!summaries.value.has(row.id) && summaryErrorKey.value) return t(summaryErrorKey.value)
+  return collectionLabel(collectionStatus(row))
+}
 function sampledAt(row) {
   const stamp = summaries.value.get(row.id)?.collection.sampled_at
-  return stamp ? `${t('monitor.resources.sampledAt')}: ${formatFieldPresentationValue(stamp, { temporal_format: 'datetime' }, locale.value)}` : ''
+  return stamp ? `${t('monitor.sample.attempt')} ${date(stamp)}` : ''
 }
 const pageTitle = ref(null)
 let returnCard = null
@@ -457,6 +547,7 @@ async function reload({ automatic = false, refreshModules = false } = {}) {
   if (automatic && (loading.value || !canRead.value || !pageVisible.value || refreshBlocked.value)) return
   refreshCycle.stop()
   const ticket = requests.invalidate()
+  pausedScopes.value = new Map()
   containerErrorKey.value = ''
   if (!automatic) cancelFilter()
   const context = JSON.stringify([{ ...state.value.query, refresh: undefined }, identity.value])
@@ -476,7 +567,7 @@ async function reload({ automatic = false, refreshModules = false } = {}) {
   loading.value = true
   const cards = state.value.moduleOverview && !state.value.detailModule
   const readFrontend = canReadHost.value && moduleView.value && !(automatic && frontend.value?.blocked)
-  const frontendLoad = readFrontend ? readFrontendNodes(api, requests, ticket, cards ? 'inventory' : 'detail', cards ? undefined : [state.value.detailModule]) : null
+  const frontendLoad = readFrontend ? readFrontendNodes(api, requests, ticket, cards ? 'inventory' : 'detail', cards ? undefined : [state.value.detailModule], undefined, frontend.value?.sources) : null
   if (refreshModules) moduleRevision.value++
   try {
     const listParams = processInstanceParameters(state.value)
@@ -496,7 +587,9 @@ async function reload({ automatic = false, refreshModules = false } = {}) {
     let snapshot = await frontendLoad
     if (!requests.current(ticket)) return
     if (cards) {
-      const names = snapshot?.sources.flatMap(source => source.data.map(row => row.module)) || []
+      // Keep previously discovered frontend-only modules reachable during
+      // a gap, without inserting a stale deployment into the resource totals.
+      const names = snapshot?.sources.flatMap(source => source.modules) || []
       const available = names.filter(name => !state.value.module || name === state.value.module)
       const modules = [...new Set([...list.data.map(row => row.module_name), ...available])].sort((a, b) => a.localeCompare(b))
       const lastPage = Math.max(1, Math.ceil(modules.length / 20))
@@ -511,6 +604,8 @@ async function reload({ automatic = false, refreshModules = false } = {}) {
       if (snapshot?.sources.length) {
         snapshot = await readFrontendNodes(api, requests, ticket, 'cards', [...pageModules], snapshot.sources)
         if (!requests.current(ticket)) return
+        const missing = frontendIssuesByModule(snapshot.sources)
+        snapshot.unobserved = [...pageModules].filter(name => missing.has(name))
       }
     }
     if (readFrontend) frontend.value = snapshot
@@ -561,6 +656,7 @@ async function reload({ automatic = false, refreshModules = false } = {}) {
       }
     }
     instances.value = list.data; total.value = list.total; summaries.value = currentSummaries; trend.value = currentTrend; comparisons.value = currentComparisons
+    void loadPausedScopes(list.data, currentSummaries, ticket)
     hostReferences.value = Object.fromEntries(Object.entries(hostReferences.value).filter(([id]) => list.data.some(row => row.node_id === id))); void loadHosts(list.data, ticket)
   } catch (error) {
     if (!requests.current(ticket)) return
@@ -613,9 +709,10 @@ onBeforeUnmount(() => { disposed = true; filterInput.dispose(); refreshCycle.dis
 </script>
 
 <style scoped>
-.role-metrics { display: grid; grid-template-columns: minmax(62px, 1fr) repeat(2, minmax(0, 1fr)); align-items: center; font-size: 13px; line-height: 26px; font-variant-numeric: tabular-nums; }
+.role-metrics { display: grid; grid-template-rows: 23px repeat(3, 36px); grid-template-columns: minmax(62px, 1fr) repeat(2, minmax(0, 1fr)); align-items: center; font-size: 13px; line-height: 19px; font-variant-numeric: tabular-nums; }
 .role-metrics > span { text-align: end; }
-.role-metrics small { display: block; line-height: 14px; color: var(--addp-text-secondary); }
+.role-metrics strong { min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.role-metrics small { display: block; overflow: hidden; text-overflow: ellipsis; font-size: 11px; line-height: 14px; color: var(--addp-text-secondary); }
 .role-metrics > span:nth-child(-n+3) { color: var(--addp-text-secondary); font-size: 12px; }
 .process-totals { padding: 16px 20px; border: 1px solid var(--addp-border-color); border-radius: 8px; background: var(--addp-bg-secondary); margin-bottom: 16px; }
 .process-totals h3 { margin: 0 0 12px; font-size: 16px; }

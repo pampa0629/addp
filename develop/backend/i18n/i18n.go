@@ -34,6 +34,8 @@ const (
 
 	MsgFacadeFieldLabel                    = "develop.workflow.parameters.facade_style_field.label"
 	MsgFacadeFieldDescription              = "develop.workflow.parameters.facade_style_field.description"
+	MsgViewerTitleLabel                    = "develop.workflow.parameters.viewer_title.label"
+	MsgViewerTitleDescription              = "develop.workflow.parameters.viewer_title.description"
 	MsgVehicleStyleLabel                   = "develop.workflow.parameters.vehicle_style.label"
 	MsgVehicleStyleDescription             = "develop.workflow.parameters.vehicle_style.description"
 	MsgFacadeStyleLabel                    = "develop.workflow.parameters.facade_style.label"
@@ -152,6 +154,7 @@ const (
 	MsgTrinoTypeMismatch                      = "develop.query.type_mismatch"
 	MsgTrinoSourceBindingStale                = "develop.query.trino_source_binding_stale"
 	MsgQuerySourceReadDenied                  = "develop.query.source_read_denied"
+	MsgIcebergQueryUnsupported                = "develop.query.iceberg_query_unsupported"
 	MsgNotebookExecutionForbidden             = "develop.notebook.execution_permission_denied"
 	MsgNotebookEngineListFailed               = "develop.notebook.engine_list_failed"
 	MsgNotebookEngineRequired                 = "develop.notebook.engine_required"
