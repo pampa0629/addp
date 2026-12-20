@@ -450,19 +450,35 @@ def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
         "docs/ppt/一体化平台建设思路（七章完整思维导图）.xmind",
     }:
         return True
-    # These design notes have no build or test consumer. Keep them out of
-    # mixed code shortcuts, which have their own reviewed documentation.
-    if standalone and files and set(files) <= {
+    # Reviewed specifications can accompany narrative evidence, but never
+    # expand mixed code shortcuts or exempt a whole specification directory.
+    specifications = {
         "docs/README.md",
         "docs/concepts/addp引擎体系图.md",
         "docs/concepts/addp术语表.md",
         "docs/concepts/glossary/工作流与空间计算.md",
         "docs/concepts/glossary/智能体与语义.md",
         "docs/spec/addp AI推理接口规范.md",
+        "docs/spec/addp-cleanup体系规范.md",
+        "docs/spec/addp企业资源目录实现规范.md",
+        "docs/spec/addp元数据attributes规范.md",
+        "docs/spec/addp元数据扫描机制规范.md",
         "docs/spec/addp工作流计算引擎接口规范.md",
+        "docs/spec/addp平台运行观测规范.md",
+        "docs/spec/addp数据安全与隐私保护实现规范.md",
+        "docs/spec/addp数据引擎扩展指南.md",
+        "docs/spec/addp数据服务消费与数据应用规范.md",
+        "docs/spec/addp数据类型与格式能力规范.md",
+        "docs/spec/addp本体定义与发布规范.md",
+        "docs/spec/configuration/部署环境与密钥.md",
+        "docs/spec/observability/主机与采集发现.md",
+        "docs/spec/observability/追踪与日志关联.md",
+        "docs/spec/tasks/Transfer数据库CDC.md",
+        "docs/spec/tasks/执行监控.md",
         "docs/spec/workflow/智能计算工作流.md",
-    }:
-        return True
+        "docs/spec/workflow/栅格算子契约.md",
+        "docs/spec/workflow/矢量算子契约.md",
+    }
     if len(files) == 1 and files[0] in DOCUMENTATION_GATES:
         return True
     # Only reviewed module guides, never arbitrary Markdown or nested fixtures.
@@ -476,6 +492,7 @@ def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
         path in {"AGENTS.md", "CLAUDE.md", "docs/projects/hunan-bigdata/AGENTS.md",
                  "docs/projects/guoneng/AGENTS.md"} or path in MODULE_DOCUMENTATION
         or path == ORCHESTRATOR_TEMPLATE_GUIDE
+        or (standalone and path in specifications)
         or (path.endswith("/CLAUDE.md") and path.rpartition("/")[0] in guides)
         or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md"))
         for path in files
