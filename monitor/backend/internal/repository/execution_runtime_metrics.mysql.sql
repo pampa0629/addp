@@ -3,8 +3,8 @@ WITH windowed AS (
         GREATEST(TIMESTAMPDIFF(MICROSECOND, created_at, COALESCE(started_at, completed_at, ?)), 0) / 1000.0 AS queue_ms,
         CASE WHEN started_at IS NOT NULL THEN GREATEST(COALESCE(execution_time_ms,
             TIMESTAMPDIFF(MICROSECOND, started_at, COALESCE(completed_at, ?)) / 1000.0), 0) END AS run_ms,
-        (TRIM(COALESCE(JSON_UNQUOTE(NULLIF(JSON_EXTRACT(metadata, '$.recovery_reason'), CAST('null' AS JSON))), '')) <> ''
-         OR LOWER(COALESCE(JSON_UNQUOTE(NULLIF(JSON_EXTRACT(error_details, '$.code'), CAST('null' AS JSON))), '')) LIKE '%lease_expired%'
+        (TRIM(COALESCE(JSON_UNQUOTE(NULLIF(JSON_EXTRACT(metadata, '$.recovery_reason'), CAST('null' AS JSON))) COLLATE utf8mb4_0900_bin, '')) <> ''
+         OR LOWER(COALESCE(JSON_UNQUOTE(NULLIF(JSON_EXTRACT(error_details, '$.code'), CAST('null' AS JSON))) COLLATE utf8mb4_0900_bin, '')) LIKE '%lease_expired%'
          OR LOWER(COALESCE(current_step, '')) LIKE '%lease expired%') AS recovered
     FROM common.task_executions
     WHERE tenant_id = ? AND created_at >= ? AND created_at <= ?
