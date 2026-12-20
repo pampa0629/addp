@@ -420,76 +420,58 @@ NFS KML／KMZ 的基础扫描身份按 `container + single`、规范物理路径
 
 #### 元数据身份与授权事实接口
 
-元数据查看可复用已成立的 native／file composition／whole 内容边界。其余项使用互斥的 `boundary.metadata_target`，含 `target`、`layout`、`data_type`、`format`、`composition_digest`，内外 layout 须一致。whole 元数据目标绑定 DataItem 持久归属的 directory／bucket／prefix 根，仅支持该项的 `metadata_read`。同一快照的 item 和完整父链须证明身份，拒绝缺根、断链、身份不符、路径歧义；不拆显示 full_name。组成摘要只取持久身份和组成声明。这里的 complete 表示元数据身份完整，共享内容绑定拒绝 metadata_target。
+元数据查看可复用已成立的 native、file composition 或 whole 边界。其他项目使用互斥的 `boundary.metadata_target`，包含 `target`、`layout`、`data_type`、`format` 和 `composition_digest`，内外 layout 必须一致。whole 绑定 DataItem 持久归属的 directory／bucket／prefix 根，只支持该项 `metadata_read`。item 与完整父链必须来自同一快照，缺根、断链、路径歧义、身份不符或跨 Engine 均拒绝。`complete` 只表示元数据身份完整，不等于内容绑定完整。
 
-Meta 只投影数据项及组成事实。System 独立裁决操作者、接收方、批准、Grant、撤销与期限。Meta 完整详情、Catalog 变化摘要及 `common/dataitem.ItemDescriptor` 各有其用途，均不替代本契约。
+Meta 只投影数据项和组成事实。System 独立裁决操作者、接收方、批准、Grant、撤销和期限。详情、Catalog 摘要与 `common/dataitem.ItemDescriptor` 都不能替代本契约。
 
-- **请求与结果。** `POST /api/v1/meta/runtime/data-items/authorization-facts/query` 接收 1–64 个互异的精确 `fingerprints`，请求体最多 8 KiB。按请求次序返回 `data[{item_fingerprint,facts}]`。租户内无此项、已删除或仅在其他租户存在时为 `facts:null`；数据库、协议或取消错误中止整批。每项预算 128 KiB，整批最多 `64 × (128 KiB + 256) + 256` 字节。单项提交一个指纹。
-- **调用身份。** 当前 Tenant 由 AuthContext 派生。`addp-system`、`addp-catalog`、`addp-manager` 用各自服务凭据及 `common/client.MetaClient.ReadAuthorizationFacts`；相应内置 Runtime Role 持有 `meta.authorization_facts.read`，不开放委托或租户定制。Catalog 核验业务批准目标，Manager 核对消费计划，人员权限仍由 System 裁决。授权事实 revision 仍仅限 addp-system。[授权事实调用与权限](addp授权上下文规范.md#文件组成的消费与交付)。
-- **观察边界。** 一次只读 Repeatable Read 快照逐项核对已提交 item、组成及最多 64 层的完整父链，拒绝循环、缺失和跨引擎。查询不读源、不扫描、不写回、不持调用方事务锁，响应为 `Cache-Control: no-store`。调用方不得直查 Meta 表、从详情重建边界或跨请求缓存许可。
+**请求与身份。** `POST /api/v1/meta/runtime/data-items/authorization-facts/query` 接收 1–64 个互异 fingerprint，请求体 ≤8 KiB，按请求顺序返回 `data[{item_fingerprint,facts}]`。租户内不存在、已删除或仅存在于其他租户时为 `facts:null`，数据库、协议或取消错误中止整批。单项预算 128 KiB，整批预算 `64 × (128 KiB + 256) + 256` 字节。Tenant 由 AuthContext 派生，`addp-system`、`addp-catalog`、`addp-manager` 分别使用自身服务凭据和 `MetaClient.ReadAuthorizationFacts`，由内置 Runtime Role 持有 `meta.authorization_facts.read`，不接受委派或租户自定义凭据。[授权事实调用与权限](addp授权上下文规范.md#文件组成的消费与交付)
 
-| 响应部分 | 最小内容与事实来源 |
+**读取边界。** 查询在一次 Repeatable Read 快照内逐项核对 item、组成和最多 64 层父链，不读源、不扫描、不写回、不持调用方事务锁，响应 `Cache-Control: no-store`。调用方不得直查 Meta 表、从详情重建边界或跨请求缓存许可。按 EngineCatalogPath／content ref 的原生语义保留名称，未知 Schema、缺项、重复、矛盾及不完整路径均拒绝。
+
+| 响应部分 | 约束 |
 | --- | --- |
-| 协议 | `schema_version=meta.data_item_authorization_facts/v1`；共享 wire 类型与严格校验归轻量纯值包 `common/dataitem/authorizationfacts`，不得使 HTTP Client 传递依赖格式解析器或引擎实现；HTTP Client 归 `common/client` |
-| 身份 | `item_fingerprint`、`engine_id`、`item_type`、`full_name`，取自当前未删除的 `meta_item`；指纹按现有 `engine_id + full_name` 算法复核，不输出 Meta 行号作为授权身份 |
-| 边界 | `boundary`，包含 `layout`、规范读取入口与下述布局对应的组成约束；定位所需的 `data_type`／`format` 复用标准 item 事实，不要求 deep 字段结构或样本 |
-| 识别依据 | `basis_state`，由已有持久事实、探测规则的明确支持范围及已知失效依据派生；不把查询状态写入 attributes，不以 `scanned_depth=basic/deep` 单独判定完整 |
-| 比对 | `boundary_hash`，仅完整边界可生成；System 保存它及被批准的最小边界绑定，用于复核而非同步 Meta 目录 |
-| 观察时间 | `observed_at`，表示本次 Meta 快照观察时刻；不承诺源端在此刻已全量复查，也不是许可期限 |
+| 协议 | `schema_version=meta.data_item_authorization_facts/v1`，共享 wire 类型归 `common/dataitem/authorizationfacts`，HTTP Client 归 `common/client`，不传递格式解析器或引擎实现依赖。 |
+| 身份 | `item_fingerprint`、`engine_id`、`item_type`、`full_name` 取当前未删除 `meta_item`，按既有 `engine_id + full_name` 复核指纹，不输出 Meta 行号。 |
+| 边界 | `boundary` 含 `layout`、规范入口及布局组成约束，`data_type`／`format` 复用标准 item 事实，不要求 deep 字段或样本。 |
+| 依据 | `basis_state` 由持久事实、探测规则支持范围和失效依据派生，不以 `scanned_depth` 单独判定完整。 |
+| 比对 | 只有完整边界才生成 `boundary_hash`，System 保存它及最小边界绑定用于复核。 |
+| 时间 | `observed_at` 是 Meta 快照观察时刻，不承诺源端同时全量复查，也不是许可期限。 |
 
-按 EngineCatalogPath／content ref 原生语义保留名称；所有身份与 refs 须同 Engine。接收端拒绝未知 Schema、缺项、重复和矛盾。响应排除连接、挂载、正文、字段值、全量 attributes、whole 成员清单及 Catalog 责任信息。
-
-| 布局 | `boundary` 的组成表达 | 当次读取约束 |
+| layout | `boundary` 组成 | 当次读取 |
 | --- | --- | --- |
-| `single` | 一个规范原生目标或 content ref；单体模型可使用下述精确文件组成，不附加目录递归范围 | 只打开确认的精确目标；内容更新本身不扩大目标 |
-| `multi` | 唯一 primary 和明确 refs，保留路径、role、required／primary 语义；完整性由对应格式规则检查 | 使用被确认的完整组合，不自行枚举 sibling 补全；缺少必需 ref 时拒绝完整内容读取 |
-| `whole` | 根 scope、manifest／关键入口，以及格式明确声明的成员约束与引用范围 | 逐次打开均限制在该边界内；合法动态成员按同一规则进入，不列举或逐个签发 Grant |
+| `single` | 一个规范原生目标或 content ref | 只打开确认目标，内容更新不扩大范围。 |
+| `multi` | 唯一 primary 和明确 refs，保留路径、role、required／primary | 不枚举 sibling 补全，缺必需 ref 拒绝完整读取。 |
+| `whole` | 根 scope、manifest／关键入口及格式声明的成员约束 | 只在冻结边界内打开，合法动态成员按同一规则进入，不逐项签发 Grant。 |
 
-whole 成员须能由内容 I/O／Provider 约束路径、角色和引用。格式名、`scope_exclusive` 或 `claim_policy=whole_scope` 单独不足；不能执行则报告不支持。System 复用组成契约，禁止复制 detector 或引入 glob／SQL 等规则。
+whole 成员须由内容 I/O／Provider 证明路径、角色和引用。格式名、`scope_exclusive` 或 `claim_policy=whole_scope` 单独不足，能力不足时返回不支持。System 复用组成契约，不复制 detector，也不引入 glob／SQL 规则。
 
-NFS、FTP 与 MinIO 的单文件扫描和目录扫描共用模型组成识别规则。单文件只核对本次选中的主项，不枚举同级文件。模型声明外部依赖且本次无法核实时，不能沿用上次的完整证明。Deep 几何摘要不回填或提升组成完整性。快显消费已提交组成，执行发现变化时拒绝并要求重扫。
+**单文件与目录扫描。** NFS、FTP 和 MinIO 共用同一套模型组成识别规则。单文件扫描只核对所选主项，不枚举同级文件。外部依赖无法核实时，旧的完整性证明失效。快显按已提交的组成读取，发现变化时拒绝读取并要求重扫。
 
-已登记多个成员的 `multi` 项不能用单个物理文件覆盖。例如 TIFF 已登记外置掩膜，重扫主图无法确认掩膜已删除。此时拒绝单文件替换，保留原记录。刷新已有项按登记组成执行，重新识别成员需扫描所在目录或提交完整 refs。
+已登记多个成员的 `multi` 项拒绝单文件覆盖，保留原记录。例如，仅重扫 TIFF 主图无法确认外置掩膜已删除。按[已入库 item 的刷新输入](#已入库-item-的刷新输入)刷新原组成，重新识别成员须扫描所在目录或提交完整 refs。
 
-- **DAE。** 静态 Collada 1.4.0／1.4.1，原生 Range 仅读主 XML，最多 64 MiB。只匹配声明的父范围内 PNG／JPEG。URI 合法解码一次，保留原声明并核对大小写；拒绝 DTD、实体、外部模型、越界、缺失及超限。禁止枚举材质库或读取依赖字节。转换只核对冻结清单并使用同一主文件字节；MinIO 保留原生 object typed path，桶根、前缀与完整 refs 同规则。
+**格式组成。** NFS、FTP、MinIO 的组成由 Meta basic 按格式有界证明，deep 几何摘要不提升组成完整性。DAE 只读主 XML Range（≤64 MiB），精确匹配父范围内 PNG／JPEG，拒绝 DTD、外部模型、越界、缺失和超限。STL 和自包含 GLB 只保存必需主 `model` ref，并独立保存 `composition_complete`。静态 glTF 主 manifest ≤16 MiB，只比对本次观察的 buffer／image 路径和大小，缺 Range、解析失败或成员缺失时返回主 manifest 候选与 `composition_complete=false`。FBX 仅支持 Binary 7400 静态无贴图，Provider 必须证明无外部／内嵌媒体、动画、骨架和形变；SKP 先过容器、版本和完整性准入，Meta 不调用 Model3D Runtime。
 
-- **STL。** `Model3DCompositionProvider` 有界证明无外部依赖，仅保存必需主 `model` ref 及独立 `format_info.stl.composition_complete`。读取、语法或预算失败原子保存不完整；deep `scan_complete` 与它独立。
+单体模型保留主文件 DataItem，可含刚性匹配的本地贴图 refs，父目录和未引用文件不纳入。IFC 仅主文件，FTP IFC 使用固定 profile；OBJ 按已确认组成读取；3DS 的 `texture_refs` 须与持久 refs 的路径、大小写、角色和 required 精确一致。`boundary.file_composition={format,refs}` 与 `native_target` 互斥，每个 ref 具有类型化 target、role、required、primary，所有 refs 必须同 Engine、同目录模型并位于主文件父范围。FTP／NFS 绑定 file，MinIO 绑定 object。组成变化须重新批准，事实投影、执行授权、原件读取和转换分开认定。具体格式证据见[模型与三维历史证据](testing/evidence/模型与三维历史证据.md)及[验收证据索引](testing/验收证据索引.md)。
 
-- **自包含 GLB。** 同一严格 Provider 路线保存唯一主 `model` ref 和 `format_info.glb.composition_complete`。失败记不完整，缺原生 Range 不以摘要兜底；原始读取资格不授予转换任务准入。
+`basis_state` 固定为 `complete|incomplete|needs_refresh|unsupported`。除 `complete` 外 `boundary` 和 `boundary_hash` 为 null，分别表示组成缺失、边界失效或能力不支持。现有事实不足时返回 `incomplete`，不补造成功扫描、版本或历史依据；`data_type=unknown` 不单独否定已确定的原生 single。批量成功为 200，输入超限为 400／413，认证权限为 401／403，依赖故障使用实际 5xx 和稳定错误码，不回写缺失事实。System 按边界状态阻断对应办理或读取，需识别时先显式扫描。
 
-- **静态 glTF。** 主 manifest 用原生 Range，最大 16 MiB；basic／deep 共用入口。仅精确比对本次观察的 buffer／image 路径及大小，不打开依赖。缺 Range、读取／解析失败或缺成员时仅保留主 manifest 候选及 `composition_complete=false`，不顺序读或用摘要补齐。
+**FileGDB whole。** NFS `file + container + whole + filegdb` 必须有 `scope_exclusive=true`、`claim_policy=whole_scope`、精确 `.gdb` 根、完整父链和一致的 `storage.physical_path`，且无范围外 refs。仅投影 `boundary={layout:"whole",scope:{format:"filegdb",rule_version:1,root:EngineCatalogPath}}`，与 `native_target`／`file_composition` 互斥。成员按同一规则纳入，数量、deep 索引和统计不改变摘要，根或规则变化不得继承旧 Grant。当前接入限 NFS 上 System 直接授权与 Manager 子表读取，Catalog whole 签发和真实源 T4 分开认定。
 
-- **FBX 与 SKP。** FBX 限 Binary 7400 静态无贴图。有界 Provider 须证明无外部／内嵌媒体、动画、骨架、形变等未支持结构，后缀、文件头或转换成功均不能代替证明。成功仅保存必需主 `model`，失败记不完整；转换重核并暂存同一精确主文件，旧无冻结组成产物须重建。SKP 需通过容器、版本和完整性准入后才开放组成授权，Meta 不调用 Model3D Runtime 识别。
-
-**单体模型的精确文件组成。** `single` 保留主文件 DataItem 身份，可含刚性匹配的本地贴图 refs，父目录及未引用文件不纳入。IFC 仅主文件；FTP IFC 固定快显 profile 覆盖几何与基础颜色。OBJ 沿已确认的精确组成读取。3DS 有界读取结构，`texture_refs` 须与持久 refs 的相对路径、大小写、角色和必需性精确一致；缺失、矛盾或越界时不完整。System 独立检查 Grant、Deny 及执行许可，组成变化须重新批准。同路径更新内容不改变组成摘要。
-
-`boundary.file_composition={format,refs}` 与 `native_target` 互斥，每个 ref 有类型化 `target`、`role`、`required`、`primary`。唯一 primary 必需，所有 refs 同 Engine、同目录模型，且位于主文件父范围。FTP／NFS 绑定 file，MinIO 绑定 object；格式以各自已声明规则为准。只用已提交事实，不通过源端补齐或用 descriptor 去重结果证明完整性。
-
-FTP／NFS／MinIO 的 IFC／3DS／DAE／OBJ 已接入精确组成执行授权，后续格式须逐项确认。事实投影、执行授权、原件读取及转换按消费者接入分别认定。FTP 使用完整授权和精确组成；凭据或配置缺失、损坏时拒绝旧路径。DAE 通过精确暂存和 Assimp→GLB，缺少冻结组成的历史产物不沿用。各格式与来源的真实覆盖见[模型与三维历史证据](testing/evidence/模型与三维历史证据.md)及[验收证据索引](testing/验收证据索引.md)。
-
-`basis_state` 固定为 `complete | incomplete | needs_refresh | unsupported`。`complete` 只表示已有依据足以描述边界；其余状态的 `boundary` 与 `boundary_hash` 为 null，分别表示基础组成缺失、已有边界失效证据、或当前格式／引擎无法提供契约。现有持久事实无法证明完整时返回 incomplete，不补造成功扫描、版本或历史依据。`data_type=unknown` 本身不使一个已确定的原生 single 目标失效；是否完整取决于该布局实际需要的事实。
-
-批量查询成功为 200；输入错误／请求体超限为 400／413，认证和权限为 401／403，依赖故障用实际 5xx 与稳定错误码，不回写缺失事实。System 按边界状态阻断相应办理或读取。需要识别时显式扫描，待持久化成功后再查询。
-
-**FileGDB whole 事实。** NFS 的 `file + container + whole + filegdb` 须有 `scope_exclusive=true`、`claim_policy=whole_scope`，精确 .gdb 根、父链、`storage.physical_path` 与身份一致，且无范围外 refs。只投影 `boundary={layout:"whole",scope:{format:"filegdb",rule_version:1,root:EngineCatalogPath}}`，与 native_target／file_composition 互斥。合法内部成员按同一规则纳入；数量、内容、deep 索引与统计不改变摘要，根或规则变化不能继承旧 Grant。无 deep 索引时不得宣称空容器。现有接入限 NFS 上 System 直接授权与 Manager 子表读取；Catalog whole 业务签发与真实源 T4 分别认定。
-
-**边界比对。** 共享实现对规范身份与布局、入口、refs、whole 规则进行一致性检查、排序与 SHA-256。按引擎比较路径，禁止统一小写、修剪或只看字符串前缀。排除规模、数量、内容 hash、mtime／ETag、扫描时间、行号和游标。manifest 以解析后的语义判断。
+**边界比对。** 共享实现按规范身份、layout、入口、refs 和 whole 规则排序并计算 SHA-256，路径按引擎比较，不统一小写、修剪或只看前缀。规模、数量、内容 hash、mtime／ETag、扫描时间、行号和游标不参与。
 
 | 变化 | 授权处理 |
 | --- | --- |
-| 同目标内容更新、whole 原 scope 和规则内新增合法 OSGB／TIFF | 边界摘要保持不变；继续核验当前 Grant／Deny、真实成员和 Security |
-| layout、根范围、规范入口、明确 refs 或成员约束变化 | 标出边界差异并阻止旧 Grant 绑定自动覆盖新范围；先完成识别核验，扩大许可须显式重新批准；同一 DataItem 上有效的 Deny 不因摘要改变而失效 |
-| 缺少必需组成、已知边界失效或能力不支持 | 保留原规则与历史，阻断对应新办理／内容读取；刷新或支持补齐不自动恢复已撤销 Grant |
+| 同目标内容更新，或规则内新增合法成员 | 边界摘要不变，继续核当前 Grant／Deny、真实成员和 Security。 |
+| layout、根范围、入口、明确 refs 或成员约束变化 | 标出差异并阻止旧 Grant 自动覆盖新范围，先识别再显式重新批准；有效 Deny 不因摘要变化失效。 |
+| 必需组成缺失、边界失效或能力不支持 | 保留原规则和历史，阻断新办理／内容读取，刷新或补齐不自动恢复已撤销 Grant。 |
 
-镶嵌 manifest 允许的 scope 外 DataItem 仍须独立判权，缺权拒绝完整预览。manifest、链接解析与实际打开共用同一受约束计划。
+System 在权威写事务外向 Meta 取事实，事务内核验管理资格、规则和批准边界。显式批准绑定预期摘要，可信重取发现变化返回 409 并要求重新确认。Owner 使用共享边界核对执行计划，SQL／文件 URL 必须经 Meta 身份和组成证明，不能凭名称或前缀推断。
 
-System 在权威写事务外向 Meta 取事实，事务内核验当前管理资格、规则和批准边界。显式批准绑定展示的预期摘要；可信重取发现变化返回 409，重展示差异并重新确认。Owner 用共享边界核对实际计划与当次授权，变化时重核或拒绝。SQL／文件 URL 的归属须经 Meta 身份和组成证明，不能凭名称或前缀推断。
+**实施与验收。** 原生 single 覆盖 schema 下 table 和 MySQL database table、MongoDB collection，使用独立项名和类型化父节点。Manager 预览、手工剖析和历史结果读取复核同一原生绑定，文件与 whole 按格式规则认定。FTP IFC／3DS 的 profile、组成变化、撤权和清理须独立取证，其他来源、格式、真实 I/O 与 Security 分别核验。[证据索引](testing/验收证据索引.md)
 
-**实施与验收。** 原生 single 覆盖 schema 下普通 table、MySQL database 下 table、MongoDB database 下 collection。使用独立项名及类型化父节点，关系表的 `storage.schema_name` 须与父节点一致；集合不要求 deep 采样。摘要区分 namespace 和叶类型，相同坐标文本不能跨类型继承批准。Manager 预览、手工剖析与历史结果读取复核同一原生绑定。文件与 whole 按格式规则认定。FTP IFC／3DS 固定 profile 有独立授权、实际读取、组成变化、撤权及清理证据；其他来源、格式、真实 I/O 与 Security 分别核验。[证据索引](testing/验收证据索引.md)。
+System User 入口 `GET /api/v1/system/engines/{id}/data-items/{fingerprint}/authorization-facts` 要求当前 `system.engine_access_grant.read` 和引擎管理资格。缺目标或 Engine 不符为 `404/authorization_target_not_found`，配置或依赖故障为 503，不影响 Ready。页面结果只读，不作凭据，也不回退到实时目录或浏览器自报。
 
-System User 入口 `GET /api/v1/system/engines/{id}/data-items/{fingerprint}/authorization-facts` 要求当前 `system.engine_access_grant.read` 与引擎管理资格。用独立 Tenant Service 取事实后重新核对 User 和 Engine，缺目标或 Engine 不符返回 `404/authorization_target_not_found`；缺配置或依赖故障返回 503，不影响 Ready。页面只读结果不可作凭据，不回退至实时目录或浏览器自报。
-
-T1 核 DTO、摘要、凭据和错误；Meta PostgreSQL 核持久身份、删除、租户隔离及 basic／deep 一致；System IAM PostgreSQL 核旧 Grant 拒绝、版本聚合、撤销和前向迁移（IAM、委托、审计）。按 Owner 分别运行 `make test-module MODULE=meta|system|common`。重启后真实 PostgreSQL 调用、跨模块 T4 及未明确支持的 multi／whole 仍须独立取证。
+T1 核 DTO、摘要、凭据和错误；Meta PostgreSQL 核持久身份、删除、租户隔离及 basic／deep 一致；System IAM PostgreSQL 核旧 Grant、版本聚合、撤销和前向迁移。按 Owner 分别运行 `make test-module MODULE=meta|system|common`。重启后的真实 PostgreSQL 调用、跨模块 T4 和未明确支持的 multi／whole 仍须独立取证。
 
 ### Deep 扫描
 
