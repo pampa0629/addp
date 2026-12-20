@@ -195,6 +195,19 @@ Common、System、Meta、Manager、Develop 的 Go 模块门禁与 25 项 Online 
 | `make test-system-iam-postgres` 的 `engineaccess / iceberg-read` | 复用同一源表 Grant，DuckDB、Spark 两种执行证明都能选择一个合法字段，替换原生 ID 后拒绝。Meta 事实由夹具提供。 |
 | Develop 服务和 HTTP | 恢复已标记的显式选列，拒绝替换为星号。空结果仍检查列身份、类型、可空性与行键。纳管、撤权和同名换 ID 时旧执行仅留审计，结果接口拒绝。缺少显式标志的历史选列仍不可交付。 |
 
+**MinIO Hosted 已通过。** [Run 50576613122 / Job 156060322089](https://github.com/pampa0629/addp/actions/runs/50576613122/job/156060322089) 第一次执行，源码与编排固定 `d17a2c5b59357663ab7f0e9f9f26e996931a6cfb`。[官方工件 17347402047](https://github.com/pampa0629/addp/actions/runs/50576613122/artifacts/17347402047) 的 ZIP SHA-256 为 `b718bab0415e5fda71398ae3b594079a4a62f766df540fbff1be3c93dd755d1c`。独立下载复核摘要、3 个文件 CRC 和回执版本。场景通过，`cleanup=passed`、`infra_cleanup=zero_residuals`。
+
+Console 浏览器在 DataItem 4 验证原有全列链路，追加后原游标仍读 20＋20＋1 行，新预览读 20＋20＋20＋1 行，撤销 read 后原游标返回 403。下列新增选列通过 Gateway 调用 Develop，在另一张已扫描并获精确 read Grant 的 DataItem 11 上执行，表 UUID 为 `721a4207-c4a5-4a65-b219-8b009daa74b6`。
+
+| Gateway 查询 | DuckDB 执行 | Spark 执行 | 当次结果与历史详情 |
+| --- | --- | --- | --- |
+| 只选 phone 并命名为 contact | `549b54b6-7c8d-45eb-acb3-b8c2853de340` | `f45fe6cb-f460-4b67-86a7-8de54b06a33b`，`app-20261220042114-0004` | 均为一行一列，原生 ID 1。无 telephone 的值。每次执行请求一次租约。 |
+| 反序选择 telephone、phone 并指定别名，LIMIT 0 | `cdf2b217-0f0a-424b-bcde-aa968bd67514` | `5cebed14-3a01-48aa-8725-e21590fe9743`，`app-20261220042124-0005` | 均为零行，输出列依次为 other、contact，原生 ID 依次为 2、1。每次执行请求一次租约。 |
+
+- Security 纳管后、已有有效 Develop 原值例外时，两端重新提交带引号的单列别名查询均在准备阶段拒绝，原因是 `protection_operation_unsupported`，租约请求为 0。未加引号的别名、计算表达式、过滤各返回 422 `iceberg_query_unsupported`，租约请求为 0。
+- 对纳管前的单列执行，在纳管后及最终撤权后分别回读。两端共 8 次，历史详情 4 次返回 200 且省略结果，当次结果 4 次返回 403，无原值。撤权时表仍受保护，System 单独核验 read 返回 403。
+- 改名、删除后同名重建、交换列名三阶段，Meta 未重扫时 Manager 均返回 403，复核后均恢复一行脱敏预览。三份旧原值例外均在未到期时变为 `superseded`。
+
 ### Meta 命名空间快捷扫描复验
 
 2026-12-11 使用独立工作树运行 Console 与 Meta 前端，经本机 Gateway、Meta Worker 和既有 `Iceberg Local Polaris`（引擎 `45`）扫描 Business MinIO warehouse。此前命名空间行只提交名称，`science` 的扫描执行 `a9874993-923f-4553-bc53-fbbbfa98fc86` 因缺少带类型定位失败。修复后，行操作与「选择资源扫描」使用同一个 Engine Catalog 适配器和手动扫描提交入口，确认对话框仍显示实际范围。
