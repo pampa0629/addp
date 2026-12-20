@@ -5101,6 +5101,66 @@ def test_zonal_statistics_rotated_grid_validity_groups_and_empty_zones(tmp_path)
 
 
 
+@pytest.mark.parametrize('size', [32767, 32768, 32769, 65537])
+def test_zonal_statistics_exact_batch_boundaries_and_weighted_cancellation(tmp_path, size):
+    import operators.raster_compute as compute
+    from fractions import Fraction
+
+    # One GDAL block, with unequal binary scales and a partial final batch.
+    shape = ((size + 511) // 512, 512)
+    zones = np.full(shape, -9999, dtype=np.int64)
+    zones.flat[:size] = 2**53 + 1
+    values = np.full(shape, .125)
+    values.flat[0] = 1.e100
+    values.flat[size - 1] = -1.e100
+    weights = np.full(shape, .5)
+    weights.flat[0] = weights.flat[size - 1] = .25
+    paths = [proximity_source(tmp_path/(name+'.tif'), data, dtype=dtype) for name, data, dtype in (
+        ('v', values, gdal.GDT_Float64), ('z', zones, gdal.GDT_Int64), ('w', weights, gdal.GDT_Float64))]
+    with raster_workspace():
+        v, z, w = [raster_load(source_plan(path)) for path in paths]
+        result = compute.raster_zonal_statistics(v, z, 1, 1, weights_raster=w, weights_band=1,
+                                                 include_weighted_stddev=True)
+    assert result.zone_value.tolist() == [2**53 + 1]
+    row, = result.itertuples(index=False)
+    assert (row.total_count, row.valid_count, row.invalid_count) == (size, size, 0)
+    assert (row.sum, row.min, row.max, row.mean) == ((size-2)/8, -1.e100, 1.e100, float(Fraction(size-2, 8*size)))
+    assert row.stddev == statistics.pstdev(values.ravel()[:size])
+    assert (row.weight_sum, row.weighted_sum, row.weighted_mean) == (
+        (size-1)/2, (size-2)/16, float(Fraction(size-2, 8*(size-1))))
+    # Integer multiplicities 1:2:1 provide an independent population oracle.
+    assert row.weighted_stddev == statistics.pstdev([1.e100, -1.e100] + [.125] * (2*(size-2)))
+
+
+def test_zonal_statistics_sparse_int64_singletons_and_null_zones(tmp_path):
+    import pandas as pd
+    import operators.raster_compute as compute
+
+    codes = np.array([-2**63, -2**53-1, 0, 2**53, 2**53+1, 2**63-1], dtype=np.int64)
+    zones = np.tile(codes[::-1], (130, 1))
+    values = np.full(zones.shape, -9999.)
+    values[1, :5] = [0., .5, 1., -.125, 2.]
+    weights = np.full(zones.shape, -9999.)
+    weights[1, :5] = [.5, .25, 0., 2., 1.]
+    paths = [proximity_source(tmp_path/(name+'.tif'), data, dtype=dtype) for name, data, dtype in (
+        ('v', values, gdal.GDT_Float64), ('z', zones, gdal.GDT_Int64), ('w', weights, gdal.GDT_Float64))]
+    with raster_workspace():
+        v, z, w = [raster_load(source_plan(path)) for path in paths]
+        ranked = compute.raster_zonal_statistics(v, z, 1, 1, percentiles=[0, 50, 100])
+        result = compute.raster_zonal_statistics(v, z, 1, 1, weights_raster=w, weights_band=1,
+                                                 include_weighted_stddev=True)
+    pd.testing.assert_frame_equal(ranked.iloc[:, :9], result.iloc[:, :9], check_exact=True)
+    assert result.zone_value.tolist() == codes.tolist()
+    assert result.total_count.tolist() == [130]*6
+    assert result.valid_count.tolist() == [0, 1, 1, 1, 1, 1]
+    assert result.iloc[0, 4:].isna().all()
+    assert result.weighted_sum.tolist()[1:] == [2., -.25, 0., .125, 0.]
+    assert result.weighted_stddev.isna().tolist() == [True, False, False, True, False, False]
+    assert result.weighted_stddev.dropna().tolist() == [0.]*4
+    for i in range(1, 4):
+        pd.testing.assert_series_equal(ranked[f'percentile_value_{i}'], result['mean'], check_names=False, check_exact=True)
+
+
 @pytest.mark.parametrize('kind', ['float_safe','int64','uint64','empty'])
 def test_zonal_statistics_classification_precision_and_empty_schema(tmp_path, kind):
     from operators.raster_compute import raster_zonal_statistics
