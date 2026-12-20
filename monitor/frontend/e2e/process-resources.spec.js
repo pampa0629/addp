@@ -1247,6 +1247,42 @@ test('module cards merge all visible frontend nodes and show each deployment in 
   await expect(page.getByTestId('process-module-card')).toHaveCount(0)
 })
 
+test('an inventory gap affects only modules known on that node until a fresh inventory replaces it', async ({ page }) => {
+  await backend(page, { identity: identity(hostPermissions), instances: [] })
+  const nodes = [
+    { node_id: '10000000-0000-4000-8000-000000000001', display_name: '开发节点 A', enabled: true },
+    { node_id: '10000000-0000-4000-8000-000000000002', display_name: '开发节点 B', enabled: true }
+  ]
+  let secondModules = ['console']
+  await page.route('**/api/v1/monitor/platform/frontend_nodes', route => route.fulfill({ json: { data: nodes } }))
+  await page.route('**/api/v1/monitor/platform/frontend_observations?*', route => {
+    const params = new URL(route.request().url()).searchParams
+    const node = nodes.find(item => item.node_id === params.get('node_id'))
+    const modules = node === nodes[0] ? ['console', 'monitor'] : secondModules
+    const data = (modules || []).map(module => params.get('view') === 'inventory'
+      ? { module, mode: 'vite', entry_up: true }
+      : { module, mode: 'vite', cpu_cores: 0.25, memory_bytes: 1024 ** 2 })
+    return route.fulfill({ json: { node, source_state: modules ? 'collecting' : 'no_sample', data } })
+  })
+  await page.goto('/service-resources?refresh=off')
+  const shared = page.getByRole('button', { name: 'console · 模块详情' })
+  const independent = page.getByRole('button', { name: 'monitor · 模块详情' })
+  const refresh = page.getByRole('button', { name: '刷新', exact: true })
+  await expect(shared).toContainText('2.00 MiB')
+  secondModules = null
+  await refresh.click()
+  await expect(page.getByTestId('frontend-status')).toContainText('开发节点 B')
+  await expect(shared).toContainText('1.00 MiB')
+  await expect(shared).toContainText('仅已知节点')
+  await expect(independent).toContainText('1.00 MiB')
+  await expect(independent).not.toContainText('仅已知节点')
+  secondModules = ['portal']
+  await refresh.click()
+  await expect(page.getByRole('button', { name: 'portal · 模块详情' })).toContainText('1.00 MiB')
+  await expect(shared).not.toContainText('仅已知节点')
+  await expect(shared).toContainText('1.00 MiB')
+})
+
 test('module pagination keeps replicas together and scopes page refresh and detail reads', async ({ page }) => {
   const id = 'f83e9874-2164-4411-a5c0-650d143006cf'
   const modules = [...Array.from({ length: 19 }, (_, i) => 'module' + String(i).padStart(2, '0')), 'monitor']
