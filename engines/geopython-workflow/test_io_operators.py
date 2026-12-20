@@ -1072,4 +1072,4 @@ def test_table_fail_mode_is_not_append(monkeypatch, engine):
 def test_existing_writer_rejects_unapproved_actions_before_opening_a_transaction(mode):
     from operators._postgres_existing import ExistingTable, write_existing
     with pytest.raises(ValueError, match="existing_table_mode"):
-        write_existing(None, ExistingTable("public", "dst", 1, 2, 3, mode), pd.DataFrame(), lambda _: True)
+        write_existing(None, ExistingTable("public", "dst", 100, 1, 2, 3, mode), pd.DataFrame(), lambda _: True)

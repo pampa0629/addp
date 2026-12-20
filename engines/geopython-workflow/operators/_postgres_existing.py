@@ -21,6 +21,7 @@ from psycopg2.extras import execute_values
 class ExistingTable:
     schema: str
     name: str
+    system_identifier: int
     database_oid: int
     schema_oid: int
     table_oid: int
@@ -39,6 +40,8 @@ def _check(plan, current):
 def _validate_plan(plan):
     if not isinstance(plan, ExistingTable) or plan.mode not in ("append", "overwrite"):
         raise ValueError("existing_table_mode")
+    if type(plan.system_identifier) is not int or not plan.system_identifier:
+        raise ValueError("existing_table_identity")
     if any(type(oid) is not int or oid <= 0 for oid in (plan.database_oid, plan.schema_oid, plan.table_oid)):
         raise ValueError("existing_table_identity")
     for name in (plan.schema, plan.name):
@@ -53,7 +56,7 @@ def _locked_columns(cursor, plan, table):
     cursor.execute("SET LOCAL search_path TO pg_catalog")
     cursor.execute(sql.SQL("LOCK TABLE ONLY {} IN EXCLUSIVE MODE NOWAIT").format(table))
     cursor.execute("""
-        SELECT d.oid, n.oid, c.oid
+        SELECT (pg_catalog.pg_control_system()).system_identifier, d.oid, n.oid, c.oid
           FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
           JOIN pg_database d ON d.datname=current_database()
          WHERE n.nspname=%s AND c.relname=%s AND c.relkind='r' AND c.relpersistence='p'
@@ -67,7 +70,7 @@ def _locked_columns(cursor, plan, table):
                             WHERE k.conrelid=c.oid AND k.contype='c' AND dep.classid='pg_constraint'::regclass
                               AND dep.refclassid='pg_proc'::regclass)
     """, (plan.schema, plan.name))
-    if cursor.fetchone() != (plan.database_oid, plan.schema_oid, plan.table_oid):
+    if cursor.fetchone() != (plan.system_identifier, plan.database_oid, plan.schema_oid, plan.table_oid):
         raise ValueError("existing_table_changed_or_unsafe")
     cursor.execute("""
         SELECT a.attname, t.typname, ns.nspname, a.attidentity, a.attgenerated,

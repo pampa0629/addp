@@ -34,7 +34,7 @@ def target():
             cur.execute("CREATE VIEW result_names AS SELECT label FROM results")
 
             def plan(name="results", mode="overwrite"):
-                cur.execute("""SELECT d.oid, n.oid, c.oid FROM pg_catalog.pg_class c
+                cur.execute("""SELECT (pg_catalog.pg_control_system()).system_identifier, d.oid, n.oid, c.oid FROM pg_catalog.pg_class c
                             JOIN pg_catalog.pg_namespace n ON c.relnamespace=n.oid
                             JOIN pg_catalog.pg_database d ON d.datname=current_database()
                             WHERE c.relname=%s AND n.nspname=%s""", (name, schema))
@@ -180,8 +180,8 @@ def test_reject_foreign_key_side_effects(target):
     assert cur.fetchall() == [(1,)]
 
 
-@pytest.mark.parametrize("field", ["database_oid", "schema_oid"])
-def test_other_database_or_namespace_is_not_the_frozen_target(target, field):
+@pytest.mark.parametrize("field", ["system_identifier", "database_oid", "schema_oid"])
+def test_other_cluster_database_or_namespace_is_not_the_frozen_target(target, field):
     db, cur, plan = target
     dst = plan()
     changed = replace(dst, **{field: getattr(dst, field) + 1})
