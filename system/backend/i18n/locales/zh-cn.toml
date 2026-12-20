@@ -674,6 +674,11 @@ other = "管理服务的应用调用权"
 [permissions.service.application_access.update.description]
 other = "为本人负责或获指定管理的查询和地图服务配置 API 消费方。"
 
+[permissions.service.query_access.update.name]
+other = "管理查询服务成员调用权"
+[permissions.service.query_access.update.description]
+other = "授予或撤销本人创建的查询服务成员调用权。"
+
 [permissions.system.service_application_access.execute.name]
 other = "维护服务应用授权"
 [permissions.system.service_application_access.execute.description]

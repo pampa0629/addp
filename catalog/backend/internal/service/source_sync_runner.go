@@ -23,6 +23,8 @@ type SourceSyncRunner struct {
 	tenants map[int64]struct{}
 }
 
+const sourceSyncWorkerCount = 4
+
 type TenantSourceSynchronizer interface {
 	SourceName() string
 	SyncTenant(context.Context, int64) error
@@ -121,11 +123,39 @@ func (r *SourceSyncRunner) syncObservedTenants(ctx context.Context) {
 			}
 		}
 	}
-	for _, tenantID := range r.TenantIDs() {
-		for _, synchronizer := range r.syncers {
-			if err := synchronizer.SyncTenant(ctx, tenantID); err != nil && ctx.Err() == nil {
-				log.Printf("Catalog %s sync delayed for tenant %d: %v", synchronizer.SourceName(), tenantID, err)
+	tenantIDs := r.TenantIDs()
+	if len(tenantIDs) == 0 {
+		return
+	}
+	workerCount := min(sourceSyncWorkerCount, len(tenantIDs))
+	jobs := make(chan int64)
+	var workers sync.WaitGroup
+	workers.Add(workerCount)
+	for range workerCount {
+		go func() {
+			defer workers.Done()
+			for tenantID := range jobs {
+				r.syncTenant(ctx, tenantID)
 			}
+		}()
+	}
+	for _, tenantID := range tenantIDs {
+		select {
+		case jobs <- tenantID:
+		case <-ctx.Done():
+			close(jobs)
+			workers.Wait()
+			return
+		}
+	}
+	close(jobs)
+	workers.Wait()
+}
+
+func (r *SourceSyncRunner) syncTenant(ctx context.Context, tenantID int64) {
+	for _, synchronizer := range r.syncers {
+		if err := synchronizer.SyncTenant(ctx, tenantID); err != nil && ctx.Err() == nil {
+			log.Printf("Catalog %s sync delayed for tenant %d: %v", synchronizer.SourceName(), tenantID, err)
 		}
 	}
 }

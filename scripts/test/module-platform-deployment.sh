@@ -255,9 +255,9 @@ if [[ $owner == service && $provider == mysql ]]; then
 DROP TABLE map_services;
 ALTER TABLE tile_services DROP COLUMN serving_engine_id, ADD COLUMN public_access BOOLEAN NOT NULL DEFAULT TRUE;
 INSERT INTO tile_services (tenant_id,service_name,title,protocols,created_by) VALUES (7,'legacy-tiles','Legacy tiles',JSON_OBJECT('tms',JSON_OBJECT(),'xyz',JSON_OBJECT('enabled',true)),42);
-UPDATE startup_schema_revision SET version=2 WHERE owner='service' AND version=10;
+UPDATE startup_schema_revision SET version=2 WHERE owner='service' AND version=11;
 SQL
-  runtime outdated service 2 10
+  runtime outdated service 2 11
   "${prepare[@]}"
   [[ $(service_mysql <<<"SELECT created_by FROM tile_services WHERE tenant_id=7 AND service_name='legacy-tiles'") == 42 ]]
   [[ $(service_mysql <<<"SELECT COUNT(*) FROM tile_services WHERE service_name='legacy-tiles' AND serving_engine_id IS NULL AND NOT JSON_CONTAINS_PATH(protocols,'one','$.tms') AND JSON_EXTRACT(protocols,'$.xyz.enabled')=true") == 1 ]]
@@ -269,26 +269,37 @@ INSERT INTO map_services (tenant_id,name,title,serving_engine_id,source_item_id,
 VALUES (7,'existing-map','Existing map',14,21,'Example',42,'addp-existing','shared/example.smwu',TRUE);
 DROP TABLE map_access_rules;
 ALTER TABLE map_services DROP COLUMN offline, DROP COLUMN upstream_store, RENAME COLUMN source_item_id TO workspace_item_id;
-UPDATE startup_schema_revision SET version=5 WHERE owner='service' AND version=10;
+UPDATE startup_schema_revision SET version=5 WHERE owner='service' AND version=11;
 SQL
-  runtime outdated service 5 10
+  runtime outdated service 5 11
   "${prepare[@]}"
-  [[ $(service_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='service'") == 10 ]]
+  [[ $(service_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='service'") == 11 ]]
   [[ $(service_mysql <<<"SELECT COUNT(*) FROM map_services WHERE tenant_id=7 AND name='existing-map' AND publisher_id=42 AND remote_name='addp-existing' AND source_item_id=21 AND upstream_store='' AND published AND NOT offline") == 1 ]]
   snapshot >service-v5-upgraded.sql
   cmp service-fresh.sql service-v5-upgraded.sql
-  echo 'MySQL Service upgrade 5→10 retains existing published maps and matches the fresh schema'
+  echo 'MySQL Service upgrade 5→11 retains existing published maps and matches the fresh schema'
   service_mysql <<'SQL'
 DROP TABLE application_managers;
 INSERT INTO map_access_rules VALUES (7,11,42,23,'service.data_read.execute','allow',NOW(),NOW());
-UPDATE startup_schema_revision SET version=8 WHERE owner='service' AND version=10;
+UPDATE startup_schema_revision SET version=8 WHERE owner='service' AND version=11;
 SQL
-  runtime outdated service 8 10
+  runtime outdated service 8 11
   "${prepare[@]}"
   [[ $(service_mysql <<<"SELECT COUNT(*) FROM map_access_rules WHERE tenant_id=7 AND map_service_id=11 AND membership_id=42 AND revoked_at IS NOT NULL") == 1 ]]
   snapshot >service-v8-upgraded.sql
   cmp service-fresh.sql service-v8-upgraded.sql
-  echo 'MySQL Service upgrade 8→10 retains revoked user grants without granting applications'
+  echo 'MySQL Service upgrade 8→11 retains revoked user grants without granting applications'
+  service_mysql <<'SQL'
+DROP TABLE query_access_rules;
+UPDATE startup_schema_revision SET version=10 WHERE owner='service' AND version=11;
+SQL
+  runtime outdated service 10 11
+  "${prepare[@]}"
+  [[ $(service_mysql <<<"SELECT COUNT(*) FROM query_access_rules") == 0 ]]
+  [[ $(service_mysql <<<"SELECT COUNT(*) FROM map_access_rules WHERE tenant_id=7 AND map_service_id=11 AND membership_id=42 AND revoked_at IS NOT NULL") == 1 ]]
+  snapshot >service-v10-upgraded.sql
+  cmp service-fresh.sql service-v10-upgraded.sql
+  echo 'MySQL Service upgrade 10→11 starts without query grants and retains revoked WMS grants'
 fi
 snapshot >installed.sql
 case "$owner" in

@@ -881,29 +881,42 @@ async function openMapAccess(page, access, overrides = {}) {
   await expect(page.getByRole('heading', { name: service.title })).toBeVisible()
 }
 
-test('WMS member grants are lazy and independent of application grants for the same ID', async ({ page }) => {
+for (const kind of ['WMS', 'query']) test(`${kind} member grants are lazy and independent of application grants for the same ID`, async ({ page }) => {
   const calls = []
+  const path = kind === 'WMS' ? '**/api/v1/service/maps/1/access-grants' : '**/api/v1/service/query/41/access-grants'
   let granted = false
   const user = { membership_id: '2', display_name: '户外开发者', username: 'outdoor' }
-  await page.route('**/api/v1/service/maps/1/access-grants/member-search', route => {
+  await page.route(path + '/member-search', route => {
     expect(route.request().method()).toBe('POST')
     const { search } = route.request().postDataJSON()
     expect(['户外', 'outdoor']).toContain(search)
     return route.fulfill({ json: [user, ...['0', '02', '2/3', '4294967296'].map(membership_id => ({ ...user, membership_id }))] })
   })
-  await page.route('**/api/v1/service/maps/1/access-grants', route => {
+  await page.route(path, route => {
     expect(route.request().method()).toBe('GET')
     calls.push('GET')
     return route.fulfill({ json: { data: granted ? [{ ...user, granted_at: '2026-10-20T12:30:00Z' }] : [] } })
   })
-  await page.route('**/api/v1/service/maps/1/access-grants/2', route => {
+  await page.route(path + '/2', route => {
     const method = route.request().method()
     expect(method).toBe(granted ? 'DELETE' : 'PUT')
     granted = method === 'PUT'
     calls.push(method)
     return route.fulfill({ status: 204 })
   })
-  await openMapAccess(page, 'both')
+  if (kind === 'WMS') {
+    await openMapAccess(page, 'both')
+  } else {
+    await page.route('**/api/v1/system/engine-catalog/engines', route => route.fulfill({ json: [] }))
+    await page.route('**/api/v1/service/query/41', route => route.fulfill({ json: {
+      id: 41, created_by: 3, title: 'My query', service_name: 'my_query', status: 'active', config_type: 'sql',
+      sql_query: 'SELECT 1', named_parameters: [], protocols: {}, endpoints: {}
+    } }))
+    await page.route('**/api/v1/service/application-access/query/41', route => route.fulfill({ json: {
+      owner: true, can_manage: true, applications: []
+    } }))
+    await page.goto(standaloneURL + '?access=both#/query-services/41')
+  }
   const apps = page.getByRole('tab', { name: '应用调用权' })
   const members = page.getByRole('tab', { name: '成员调用权' })
   await apps.click()

@@ -15,6 +15,7 @@ import (
 	platformsearch "github.com/addp/common/infra/search"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const projectionLeaseTimeout = 5 * time.Minute
@@ -113,6 +114,10 @@ type ProjectionWorker struct {
 	interval time.Duration
 }
 
+func isCatalogSearchProjection(projection string) bool {
+	return projection == "search" || projection == "catalog_entries"
+}
+
 func NewProjectionWorker(db *gorm.DB, index CatalogSearchProjection, interval time.Duration) *ProjectionWorker {
 	if interval <= 0 {
 		interval = 2 * time.Second
@@ -128,7 +133,7 @@ func (w *ProjectionWorker) Start(ctx context.Context) {
 		ticker := time.NewTicker(w.interval)
 		defer ticker.Stop()
 		for {
-			if err := w.ProcessNext(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			if err := w.drain(ctx); err != nil && !errors.Is(err, context.Canceled) {
 				log.Printf("Catalog search projection failed: %v", err)
 			}
 			select {
@@ -140,15 +145,32 @@ func (w *ProjectionWorker) Start(ctx context.Context) {
 	}()
 }
 
+// Drain successful claims without a polling delay. Pause on an empty queue
+// or an error so a failing index cannot cause a tight retry loop.
+func (w *ProjectionWorker) drain(ctx context.Context) error {
+	for ctx.Err() == nil {
+		processed, err := w.processNext(ctx)
+		if err != nil || !processed {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
 func (w *ProjectionWorker) ProcessNext(ctx context.Context) error {
+	_, err := w.processNext(ctx)
+	return err
+}
+
+func (w *ProjectionWorker) processNext(ctx context.Context) (bool, error) {
 	if w == nil || w.db == nil || w.index == nil {
-		return errors.New("Catalog projection worker is unavailable")
+		return false, errors.New("Catalog projection worker is unavailable")
 	}
 	task, err := w.claimNext(ctx)
 	if err != nil || task == nil {
-		return err
+		return false, err
 	}
-	document, deleteDocument, err := buildCatalogSearchDocument(w.db.WithContext(ctx), task.TenantID, task.CatalogEntryID)
+	document, deleteDocument, builtVersion, err := buildCatalogSearchDocument(w.db.WithContext(ctx), task.TenantID, task.CatalogEntryID)
 	if err == nil {
 		if deleteDocument {
 			err = w.index.Delete(ctx, task.CatalogEntryID.String())
@@ -157,19 +179,53 @@ func (w *ProjectionWorker) ProcessNext(ctx context.Context) error {
 		}
 	}
 	if err != nil {
-		if releaseErr := w.releaseFailed(ctx, *task); releaseErr != nil {
-			return fmt.Errorf("project Catalog entry: %v; release task: %w", err, releaseErr)
+		if releaseErr := w.releaseFailed(ctx, task.ProjectionTask); releaseErr != nil {
+			return true, fmt.Errorf("project Catalog entry: %v; release task: %w", err, releaseErr)
 		}
-		return fmt.Errorf("project Catalog entry %s: %w", task.CatalogEntryID, err)
+		return true, fmt.Errorf("project Catalog entry %s: %w", task.CatalogEntryID, err)
 	}
-	if err := w.db.WithContext(ctx).Where("id = ? AND status = ?", task.ID, "processing").Delete(&models.ProjectionTask{}).Error; err != nil {
-		return fmt.Errorf("complete Catalog projection task: %w", err)
-	}
-	return nil
+	return true, w.completeTask(ctx, *task, builtVersion, deleteDocument)
 }
 
-func (w *ProjectionWorker) claimNext(ctx context.Context) (*models.ProjectionTask, error) {
-	var claimed *models.ProjectionTask
+type projectionClaim struct {
+	models.ProjectionTask
+	pendingIDs []int64
+}
+
+func claimedProjection(db *gorm.DB, task models.ProjectionTask) *gorm.DB {
+	// A reclaimed task retains its ID but has a different lease timestamp.
+	return db.Model(&models.ProjectionTask{}).Where("id = ? AND status = ? AND updated_at = ?", task.ID, "processing", task.UpdatedAt)
+}
+
+func (w *ProjectionWorker) completeTask(ctx context.Context, task projectionClaim, builtVersion int64, deleteDocument bool) error {
+	return w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var entry models.Entry
+		err := tx.Select("id", "version", "entry_status").Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("tenant_id = ? AND id = ?", task.TenantID, task.CatalogEntryID).First(&entry).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("lock Catalog entry after projection: %w", err)
+		}
+		completed := claimedProjection(tx, task.ProjectionTask).Delete(&models.ProjectionTask{})
+		if completed.Error != nil {
+			return fmt.Errorf("complete Catalog projection task: %w", completed.Error)
+		}
+		merged := entry.EntryStatus == models.EntryStatusMerged
+		if err == nil && (completed.RowsAffected == 0 || entry.Version != builtVersion || deleteDocument != merged) {
+			// The external write may have landed after a newer worker's write.
+			// Leave any replacement claim intact and schedule a fresh projection.
+			return enqueueProjection(tx, task.TenantID, task.CatalogEntryID)
+		}
+		if completed.RowsAffected != 0 && len(task.pendingIDs) != 0 {
+			if err := tx.Where("id IN ? AND status = ?", task.pendingIDs, "pending").Delete(&models.ProjectionTask{}).Error; err != nil {
+				return fmt.Errorf("coalesce Catalog projection tasks: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+func (w *ProjectionWorker) claimNext(ctx context.Context) (*projectionClaim, error) {
+	var claimed *projectionClaim
 	err := w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		now := time.Now().UTC()
 		if err := tx.Model(&models.ProjectionTask{}).Where(
@@ -186,11 +242,24 @@ func (w *ProjectionWorker) claimNext(ctx context.Context) (*models.ProjectionTas
 		if !found {
 			return nil
 		}
-		if err := tx.Model(&task).Updates(map[string]interface{}{"status": "processing", "updated_at": now}).Error; err != nil {
+		// Keep the lease comparable after database timestamp rounding.
+		lease := now.Truncate(time.Millisecond)
+		if err := tx.Model(&task).Updates(map[string]interface{}{"status": "processing", "updated_at": lease}).Error; err != nil {
 			return fmt.Errorf("mark Catalog projection task processing: %w", err)
 		}
 		task.Status = "processing"
-		claimed = &task
+		task.UpdatedAt = lease
+		claimed = &projectionClaim{ProjectionTask: task}
+		// Only fold work already visible before the document is built. Related
+		// facts can queue another refresh without changing the entry version.
+		if isCatalogSearchProjection(task.Projection) {
+			if err := tx.Model(&models.ProjectionTask{}).Where(
+				"tenant_id = ? AND catalog_entry_id = ? AND status = ? AND projection IN ? AND available_at <= ?",
+				task.TenantID, task.CatalogEntryID, "pending", []string{"search", "catalog_entries"}, now,
+			).Order("id").Limit(256).Pluck("id", &claimed.pendingIDs).Error; err != nil {
+				return fmt.Errorf("list pending Catalog projections: %w", err)
+			}
+		}
 		return nil
 	})
 	return claimed, err
@@ -199,25 +268,25 @@ func (w *ProjectionWorker) claimNext(ctx context.Context) (*models.ProjectionTas
 func (w *ProjectionWorker) releaseFailed(ctx context.Context, task models.ProjectionTask) error {
 	attempt := task.AttemptCount + 1
 	delay := time.Duration(1<<min(attempt, 8)) * time.Second
-	return w.db.WithContext(ctx).Model(&models.ProjectionTask{}).Where("id = ? AND status = ?", task.ID, "processing").Updates(map[string]interface{}{
+	return claimedProjection(w.db.WithContext(ctx), task).Updates(map[string]interface{}{
 		"status": "pending", "attempt_count": attempt, "available_at": time.Now().UTC().Add(delay),
 	}).Error
 }
 
-func buildCatalogSearchDocument(db *gorm.DB, tenantID int64, entryID uuid.UUID) (*CatalogSearchDocument, bool, error) {
+func buildCatalogSearchDocument(db *gorm.DB, tenantID int64, entryID uuid.UUID) (*CatalogSearchDocument, bool, int64, error) {
 	var entry models.Entry
 	if err := db.Where("tenant_id = ? AND id = ?", tenantID, entryID).First(&entry).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, true, nil
+			return nil, true, 0, nil
 		}
-		return nil, false, fmt.Errorf("read Catalog entry for projection: %w", err)
+		return nil, false, 0, fmt.Errorf("read Catalog entry for projection: %w", err)
 	}
 	if entry.EntryStatus == models.EntryStatusMerged {
-		return nil, true, nil
+		return nil, true, entry.Version, nil
 	}
 	var source models.SourceBinding
 	if err := db.Where("tenant_id = ? AND catalog_entry_id = ? AND is_current = ?", tenantID, entryID, true).First(&source).Error; err != nil {
-		return nil, false, fmt.Errorf("read Catalog source for projection: %w", err)
+		return nil, false, entry.Version, fmt.Errorf("read Catalog source for projection: %w", err)
 	}
 	document := &CatalogSearchDocument{
 		ID: entry.ID.String(), TenantID: tenantID, EntryStatus: entry.EntryStatus, EntryType: entry.EntryType,
@@ -232,7 +301,7 @@ func buildCatalogSearchDocument(db *gorm.DB, tenantID int64, entryID uuid.UUID) 
 
 	var semanticLinks []models.SemanticAssociation
 	if err := db.Where("tenant_id = ? AND catalog_entry_id = ?", tenantID, entryID).Find(&semanticLinks).Error; err != nil {
-		return nil, false, fmt.Errorf("read Catalog semantics for projection: %w", err)
+		return nil, false, entry.Version, fmt.Errorf("read Catalog semantics for projection: %w", err)
 	}
 	for _, link := range semanticLinks {
 		name, _ := link.ObservedSnapshot["name"].(string)
@@ -252,7 +321,7 @@ func buildCatalogSearchDocument(db *gorm.DB, tenantID int64, entryID uuid.UUID) 
 	}
 	var responsibilities []models.Responsibility
 	if err := db.Where("tenant_id = ? AND catalog_entry_id = ?", tenantID, entryID).Find(&responsibilities).Error; err != nil {
-		return nil, false, fmt.Errorf("read Catalog responsibilities for projection: %w", err)
+		return nil, false, entry.Version, fmt.Errorf("read Catalog responsibilities for projection: %w", err)
 	}
 	for _, responsibility := range responsibilities {
 		name, _ := responsibility.ObservedSnapshot["name"].(string)
@@ -263,7 +332,7 @@ func buildCatalogSearchDocument(db *gorm.DB, tenantID int64, entryID uuid.UUID) 
 	}
 	var components []models.Component
 	if err := db.Where("tenant_id = ? AND catalog_entry_id = ? AND component_status = ?", tenantID, entryID, models.SourceStatusActive).Find(&components).Error; err != nil {
-		return nil, false, fmt.Errorf("read Catalog components for projection: %w", err)
+		return nil, false, entry.Version, fmt.Errorf("read Catalog components for projection: %w", err)
 	}
 	for _, component := range components {
 		document.ComponentNames = appendNonEmpty(document.ComponentNames, component.DisplayName)
@@ -272,7 +341,7 @@ func buildCatalogSearchDocument(db *gorm.DB, tenantID int64, entryID uuid.UUID) 
 	sort.Strings(document.GlossaryNames)
 	sort.Strings(document.ResponsibilityNames)
 	sort.Strings(document.ComponentNames)
-	return document, false, nil
+	return document, false, entry.Version, nil
 }
 
 func textValue(value *string) string {
