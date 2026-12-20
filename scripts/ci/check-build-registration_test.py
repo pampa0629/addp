@@ -2016,6 +2016,8 @@ class BuildRegistrationTest(unittest.TestCase):
             original.replace(step, ""),
             original.replace(step + self.HISTORY + go_setup, go_setup + step + self.HISTORY),
             original.replace("preflight|selector)", "preflight)"),
+            original.replace("test-files) python3 scripts/test/platform_test_scope.py", "test-files) true"),
+            original.replace("BASE_REF: ${{ steps.changed-whitespace.outputs.base }}", "BASE_REF: HEAD"),
             original.replace("                    python3 scripts/ci/select-module-gate_test.py", "                    true"),
             original.replace("module-test) python3 scripts/ci/select-module-gate_test.py", "module-test) true"),
             original.replace("SELECTOR_SUITE: ${{ steps.changed-whitespace.outputs.selector_suite }}", "SELECTOR_SUITE: online"),
@@ -2050,6 +2052,13 @@ make() { echo "$1"; }
                     "scripts/ci/check-python-ci-registration.py", "scripts/build/build-images.sh",
                     "scripts/ci/check-build-registration.py", "scripts/ci/select-image-services_test.py", "-m",
                 ])
+        files_env = image_env | {"PLATFORM_CHECKS": "test-files", "IMAGE_ONLY": "false"}
+        scoped = subprocess.run(["bash", "-e", "-c", stub + command], env=files_env, check=True,
+                                text=True, capture_output=True)
+        self.assertEqual(scoped.stdout.splitlines(), ["scripts/test/platform_test_scope.py"])
+        failed = subprocess.run(["bash", "-e", "-c", stub + "python3() { return 17; }\n" + command],
+                                env=files_env, capture_output=True)
+        self.assertEqual(failed.returncode, 17)
         reject = 'python3() { if [[ "$1" == scripts/ci/select-image-services_test.py ]]; then return 31; fi; }\n'
         failed = subprocess.run(["bash", "-e", "-c", stub + reject + command], env=image_env, capture_output=True)
         self.assertEqual(failed.returncode, 31)

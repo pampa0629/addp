@@ -154,6 +154,8 @@ PR 和主线推送仅修改 DEM 平均、剖面、平面或切向曲率的 Onlin
 - 修改模块或变更范围选择器实现，可同时修改两者的测试。预检保留镜像、模块和变更范围测试。随后核对 Online、T2 真实登记，验证 Execution 选路、Release/T2 选路接线及平台作业启动条件。改到变更范围实现时，追加 Common 容量、System 清理和 Manager 实库归属测试，其中 System 清理测试已含完整 T2 登记校验，无需再次执行。
 - 混入 Online 登记改动、缺少或无法识别专项标记时，保留完整选择器预检、Online 和 T2 登记测试及模块门禁测试。
 
+PR、主线推送与本地 `make test-changed` 对仅修改已有模块选路单测、Manager PostgreSQL 模拟测试及已核对的 Online 独立测试文件按消费者取并集。文件与命令由 `scripts/test/platform_test_scope.py` 登记。保留空白、Python 登记、镜像脚本语法与构建登记。模块选路单测保留前端登记，Manager 保留模拟测试、T2 登记和独立实库选路。Online 共用一次登记与分发器测试，按改动执行 Elasticsearch、Meta 扫描、Orchestrator、OceanBase 或 TiDB 的原有确定性目标。Execution 作业命中这些 Online 测试时沿 Make 依赖保留所有消费者，无法覆盖全部输入时执行完整入口。文件增删、共享夹具、未知路径、混合业务改动、定时、手工及缺少基线时沿用原规则。专项失败直接阻断当前检查，不作为完整平台或 Hosted 验收证据。
+
 PR 和主线推送已进入完整平台检查时，若差异仅涉及 Platform 工作流、变更选择脚本、构建登记、Online 登记及对应单测，可同时修改本规范，平台内部只执行相关 Online 检查。保留全量登记、分发器、Redis HTTP、Notebook 存储与 Runtime 健康检查。修改 Online 登记实现时，追加直接读取它的执行事件、Catalog、连接池、瀚高、栅格导出、Manager 和 Quality 用例。HTTP 和 Trace 由同一次 Make 调用的开发生命周期检查覆盖。混入其他文件、缺少比较基线、定时和手动完整检查均执行 `test-online-runner`。独立 Execution 作业按原规则选择。
 
 Platform 工作流只调整 `platform-consistency` 中 `selector-gate` 的执行命令时，PR 和主线推送执行选择器专项的完整组合。可同时调整 `select_platform_scope` 内选择测试组的分支和配套单测。保留进入专项的条件、结果输出、前置检查、工作流公共配置与其他步骤的比较。单改前端登记的证据复用逻辑及其测试也由专项承接前端登记。专项中的前端登记失败会使平台检查失败。混入业务改动或无法确认范围时，按原规则验证。

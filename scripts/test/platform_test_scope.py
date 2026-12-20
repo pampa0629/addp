@@ -1,0 +1,70 @@
+"""Deterministic Platform checks for edits to reviewed, non-shared tests."""
+
+import os
+from pathlib import Path
+import subprocess
+
+
+MODULE_TEST = "scripts/ci/select-module-gate_test.py"
+MANAGER_TEST = "scripts/test/manager-postgres-gate_test.py"
+# Only isolated Python/shell owners. Shared test helpers, e.g. the HDFS
+# container fixture imported by several other suites, stay on the full path.
+ONLINE_TESTS = {
+    "test-elasticsearch-online-runner": (
+        "elasticsearch-consumer-flow-online", "online-hosted-elasticsearch-gate",
+        "online-elasticsearch-consumer-fixture",
+    ),
+    "test-meta-scan-claim-online-runner": ("meta-scan-claim-online", "standard-document-storage-online"),
+    "test-orchestrator-online-runner": (
+        "orchestrator-execution-online", "orchestrator-execution-faults",
+        "online-hosted-orchestrator-gate", "orchestrator-scheduled-file-online",
+    ),
+    "test-oceanbase-online-runner": ("online-oceanbase-consumer-fixture",),
+    "test-tidb-online-runner": ("online-tidb-consumer-fixture", "tidb-node-read-online"),
+}
+ONLINE_OWNERS = {f"scripts/test/{name}_test.py": target
+                 for target, names in ONLINE_TESTS.items() for name in names}
+
+
+def plan(repository: Path, files: list[str], base: str, head: str | None = None) -> list[tuple[str, ...]]:
+    """Return only fixed commands. An empty plan leaves the original gates intact."""
+    paths = set(files)
+    if not paths or not paths <= ONLINE_OWNERS.keys() | {MODULE_TEST, MANAGER_TEST}:
+        return []
+    if not base or subprocess.check_output(
+        ["git", "diff", "--summary", "--no-renames", base, *([head] if head else []), "--"], cwd=repository,
+    ):
+        return []
+    if not head and set(subprocess.check_output(
+        ["git", "ls-files", "-z", "--", *files], cwd=repository, text=True,
+    ).split("\0")) - {""} != paths:
+        return []
+    commands = [
+        ("python3", "scripts/ci/check-python-ci-registration.py", "--repository", "."),
+        ("bash", "-n", "scripts/build/build-images.sh"),
+        ("python3", "scripts/ci/check-build-registration.py", "--repository", "."),
+    ]
+    if MODULE_TEST in paths:
+        commands.extend([("python3", MODULE_TEST), ("make", "test-frontend-ci-registration")])
+    if MANAGER_TEST in paths:
+        commands.extend([("python3", MANAGER_TEST),
+                         ("python3", "scripts/ci/check-t2-ci-registration.py", "--repository", ".")])
+    targets = sorted({ONLINE_OWNERS[path] for path in paths & ONLINE_OWNERS.keys()})
+    if targets:
+        commands.append(("make", "-j1", "test-online-registration-unit", "test-online-dispatcher-unit", *targets))
+    return commands
+
+
+if __name__ == "__main__":
+    # Recompute from the immutable checkout, never execute commands from a job output.
+    root = Path.cwd()
+    base = os.environ["BASE_REF"]
+    paths = subprocess.check_output(
+        ["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--"], text=True,
+    ).split("\0")
+    checks = plan(root, [path for path in paths if path], base, "HEAD")
+    if not checks:
+        raise SystemExit("Expected a nonempty, reviewed platform test plan")
+    for command in checks:
+        print("==>", *command, flush=True)
+        subprocess.run(command, check=True)
