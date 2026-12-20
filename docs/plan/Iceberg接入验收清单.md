@@ -208,6 +208,33 @@ Console 浏览器在 DataItem 4 验证原有全列链路，追加后原游标仍
 - 对纳管前的单列执行，在纳管后及最终撤权后分别回读。两端共 8 次，历史详情 4 次返回 200 且省略结果，当次结果 4 次返回 403，无原值。撤权时表仍受保护，System 单独核验 read 返回 403。
 - 改名、删除后同名重建、交换列名三阶段，Meta 未重扫时 Manager 均返回 403，复核后均恢复一行脱敏预览。三份旧原值例外均在未到期时变为 `superseded`。
 
+### 本机 Console 双引擎直接投影复验
+
+2026-12-20，运行基线 `5d1f192254`。Console 查询工作台可选 DuckDB 联邦查询 Runtime 和 Business Spark。Gateway、System、Meta、Manager、Develop 的就绪响应与 DuckDB 健康响应均回显该提交。Spark 健康接口返回 healthy，不回显 Git 提交。
+
+本轮准备时，System 对 `Iceberg Local Polaris` 显示当前授权 0 条，唯一历史记录为之前撤销的 `science / observations` 精确 read。当前用户的 DuckDB 联邦来源树中没有该引擎。核对 Polaris 当前结构，原表 UUID 仍为 `c49115b7-9523-410a-b92a-405b4910d4c9`，快照 `8540610258537798545`，只有 `station`（原生 ID 1、string）。同列重复选择不满足多列验收。上述事实仅证明现场起点，不能用 Hosted 的 DataItem 11 代替本机结果。
+
+**样表与权限。** 在同一专用 warehouse 新建 Iceberg v2 表 `science.projection_sample`，表 UUID `4dba380d-9013-42c9-b3ff-3efa16589c96`，快照 `5367955351501751980`。写入 3 行合成数据。Polaris 原读取角色只新增该表的 `TABLE_READ_PROPERTIES` 和 `TABLE_READ_DATA`，保留样表供后续复验。复用仓库锁定并经 SHA-256 校验的两份 Iceberg 1.10.2 JAR，填充本机 Spark 运行时依赖缓存。样表写入期间 Spark 报告 REST 指标上报失败，随后 Catalog 快照及两端内容均读回成功。
+
+1. **Meta** 在 Console 选择唯一目标 `addp://engine/45/path/science/projection_sample?type=table`，深扫提交 HTTP 201，执行 `ea2d3e8d-0dce-4e70-a5b7-be09c77d2e70` 成功，回执为 1 个数据项、3 个字段。Develop 资源定位符返回 DataItem `49765`。System 候选的 UUID 与 Polaris 新表一致，含有序结构摘要。
+2. **System** 以当前租户开发管理员的个人账号为接收方，21:47:20 签发唯一精确 read，HTTP 201，授权请求 `ed54fb52-702a-4eb1-9c7e-62b344082f49`。返回指纹和边界哈希与上述候选一致。没有目录或引擎级授权。本轮覆盖该账号的实际执行，普通用户隔离沿用独立 Hosted 证据。
+3. **Develop** 在同一 Console 查询工作台，分别使用 Business Spark 和 DuckDB 联邦查询 Runtime 对 `Iceberg_Local_Polaris` 下的同一张表提交查询。下表用字段原名简写，实测 Spark 用反引号，DuckDB 用双引号，各路径段、字段和别名均独立引用。前三组 `LIMIT 3`，末组 `LIMIT 0`。按执行 ID 核对页面和 Gateway 实际返回的 `/result`，8 次均为 success。逐次校验表 UUID、列名及顺序、原生 ID、行数和每行键集合，未返回未选列。
+
+| 选择字段及结果 | 原生 ID | DuckDB 执行 | Spark 执行 |
+| --- | --- | --- | --- |
+| station，3 行 A、B、C | 1 | `bf58db49-dbff-40f6-8b57-eda1a0d4dea6` | `9497acaa-a98d-4361-873e-6bb7685f0264` |
+| reading、station，3 行，按列序对应 (10, A)、(20, B)、(NULL, C) | 2、1 | `607894b0-06d6-49de-b372-1b1d532543ca` | `d8141b7f-dd39-429b-990b-8b7685e5591c` |
+| quality AS rating，仅返回 rating，3 行 fair、good、unknown | 3 | `50a353d9-4a7b-4489-8232-19cd91bd516d` | `1f10375d-7d04-40fe-9c3c-ae3b31ffd759` |
+| quality AS rating、station AS site，零行 | 3、1 | `94ddc469-0f92-431e-8069-667cb38b91cd` | `75d61689-ae2a-4381-ada9-22d7d73bc87a` |
+
+**展示与排序。** 空结果的响应保留 rating、site 两列及原生身份，预览行为 `[]`。Console 显示“执行成功，但无数据”和 0 行，未展示空表表头。多列结果按行集合比对一致，Spark 将 NULL 行排在最前，DuckDB 排在最后。本轮无用户排序语句，不能据此承诺两引擎截取相同的前 N 行。
+
+**过滤与分页的验收约束（待实施）。** 建议两端在过滤后、分页前明确按相同的输出列序升序并统一 `NULLS LAST`，过滤专用列不得用来排序。用本表验证 `reading IS NULL` 只得 C，非空行区间 `"reading" >= 10 AND "reading" < 20` 只得 A。另用 `"station" IS NOT NULL` 让 reading 为空的行也通过，分别核对每页 1 行、LIMIT 1 和整组结果，验证两端页边界一致。当前 WHERE 仍拒绝，本轮没有执行这些条件。
+
+**撤权。** 21:51:19 在 System 提前收回该关系，HTTP 200，撤销清单仅含本轮请求号。当前该用户的授权为 0，历史状态已撤销。重新提交首组查询，DuckDB 执行 `3bf497c2-17ce-4ea1-bd2f-a4defafece96` 和 Spark 执行 `e0a279cc-7b33-491e-9a05-232dc8f6edc5` 的结果接口均为 HTTP 200，执行状态均为 failed，诊断为 `authorization / permission_denied`，未包含 `metadata.result`。未修改原 observations 表或原有授权，结束时两张表 UUID 和快照均与各自读前一致。
+
+**首次观察。** 新表准备前，在无有效 Grant 的状态下对旧表 observations 提交带双引号的 station 单列查询，DuckDB 工作台显示 Iceberg 语法范围提示。System 授权事实复查显示原表基础识别 complete、UUID 正确，但缺少有序字段摘要。当前 [freezeIcebergFields](../../develop/backend/internal/service/iceberg_query.go) 在无法冻结完整字段身份时与语法错误共用 `iceberg_query_unsupported`。这一提示不足以区分两种情况。未重扫原表，也未单独签发原表 Grant。此项不计入新表的授权拒绝证据。Meta 扫描列表初次显示为空，重载页面并等待引擎列表接口返回 200 后可见引擎，未提交重复扫描。
+
 ### Meta 命名空间快捷扫描复验
 
 2026-12-11 使用独立工作树运行 Console 与 Meta 前端，经本机 Gateway、Meta Worker 和既有 `Iceberg Local Polaris`（引擎 `45`）扫描 Business MinIO warehouse。此前命名空间行只提交名称，`science` 的扫描执行 `a9874993-923f-4553-bc53-fbbbfa98fc86` 因缺少带类型定位失败。修复后，行操作与「选择资源扫描」使用同一个 Engine Catalog 适配器和手动扫描提交入口，确认对话框仍显示实际范围。
