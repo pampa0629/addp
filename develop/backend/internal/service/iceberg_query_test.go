@@ -153,7 +153,7 @@ func TestIcebergDirectProjectionFreezesNativeFieldIdentity(t *testing.T) {
 		bad := *table
 		bad.IcebergFields = datatype.CloneFieldInfos(table.IcebergFields)
 		change(&bad.IcebergFields[1])
-		if _, err := freezeIcebergFields(&bad, nil); !errors.Is(err, errIcebergQueryUnsupported) {
+		if _, err := freezeIcebergFields(&bad, nil); plugin.QueryErrorCodeOf(err) != plugin.QueryErrorCodeIcebergMetadataIncomplete {
 			t.Fatalf("invalid schema admitted: %+v", bad.IcebergFields)
 		}
 	}
@@ -237,6 +237,15 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 	service := NewFederatedQueryService(client.NewSystemServiceClient(server.URL, tokens, server.Client()), client.NewMetaClient(server.URL, tokens))
 	service.SetProtectionGate(preparedServiceGateFixture{})
 	projectedSQL := `SELECT "id" AS "key" FROM "lake"."a.b"."events" LIMIT 10`
+	schema := item.Attributes["type_info"].(map[string]any)["table"].(map[string]any)
+	saved := schema["fields"]
+	delete(schema, "fields")
+	for _, sql := range []string{projectedSQL, strings.Replace(projectedSQL, "\"id\" AS \"key\"", "*", 1)} {
+		if binding, err := service.FreezeBinding(t.Context(), 7, 9, sql); binding != nil || plugin.QueryErrorCodeOf(err) != plugin.QueryErrorCodeIcebergMetadataIncomplete || checks+issues+pages != 0 {
+			t.Fatalf("missing scan: binding=%v err=%v checks=%d leases=%d pages=%d", binding, err, checks, issues, pages)
+		}
+	}
+	schema["fields"] = saved
 	projected, err := service.FreezeBinding(t.Context(), 7, 9, projectedSQL)
 	if err != nil {
 		t.Fatal(err)

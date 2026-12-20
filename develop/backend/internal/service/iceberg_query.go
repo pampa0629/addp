@@ -134,7 +134,7 @@ func prepareIcebergQuery(sql string, limit int, frozen *models.FederatedQueryBin
 func freezeIcebergFields(table *federatedquery.TableRef, projections []icebergProjection) ([]datatype.IcebergReadField, error) {
 	fields, ok := datatype.FreezeIcebergFields(table.TableUUID, table.IcebergFields)
 	if !ok {
-		return nil, errIcebergQueryUnsupported
+		return nil, plugin.NewQueryError(plugin.QueryErrorCodeIcebergMetadataIncomplete, errors.New("Iceberg field metadata is incomplete"))
 	}
 	if len(projections) == 0 {
 		return fields, nil

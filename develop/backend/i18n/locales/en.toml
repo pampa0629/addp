@@ -52,6 +52,9 @@ other = "The query analysis service is temporarily unavailable. Please retry lat
 [develop.query.execution_failed]
 other = "SQL execution failed"
 
+[develop.query.iceberg_metadata_incomplete]
+other = "Iceberg field metadata is incomplete. Ask an administrator to run a deep scan of this table in Meta and verify the fields before retrying."
+
 [develop.query.iceberg_query_unsupported]
 other = "Use SELECT * or quoted top-level fields from one Iceberg table, optionally with quoted AS aliases and LIMIT. Use double quotes in DuckDB and backticks in Spark. Expressions, WHERE, JOIN and OFFSET are unsupported."
 
