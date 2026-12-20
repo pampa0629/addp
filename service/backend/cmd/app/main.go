@@ -103,6 +103,7 @@ func Run(parent context.Context) error {
 
 	// 各类发布端点统一使用服务调用入口。
 	queryServiceService := serviceInternal.NewQueryServiceService(queryServiceRepo, systemClient, metaClient, publishedOrigin)
+	queryAccess := serviceInternal.NewQueryAccess(db, systemServiceClient)
 	queryExecutorService := serviceInternal.NewQueryExecutorService(systemClient, systemServiceClient, cfg.EncryptionKey)
 	queryExecutorService.SetProtectionGate(protectionGate)
 	queryServiceService.SetRoleProtection(queryExecutorService)
@@ -161,8 +162,10 @@ func Run(parent context.Context) error {
 
 	// 初始化 handlers
 	queryServiceHandler := api.NewQueryServiceHandler(queryServiceService, queryExecutorService)
+	queryServiceHandler.SetQueryAccess(queryAccess)
 	queryServiceHandler.SetExecutionAuditWriter(api.NewQueryExecutionAuditWriter(systemServiceClient))
 	ogcFeaturesHandler := api.NewOGCFeaturesHandler(queryServiceService, queryExecutorService, publishedOrigin)
+	ogcFeaturesHandler.SetQueryAccess(queryAccess)
 	registeredServiceHandler := api.NewRegisteredServiceHandler(registeredServiceService)
 	tileServiceHandler := api.NewTileServiceHandler(tileServiceService)
 	tileEndpointHandler := api.NewTileEndpointHandler(tileServiceService, staticTileService, dynamicTileService, tileCacheService)

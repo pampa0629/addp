@@ -33,7 +33,7 @@ authStore.authContext = {
       'service.definition.read', 'service.definition.create', 'service.definition.update',
       'service.definition.publish', 'service.definition.offline', 'service.data_read.execute',
       ...(access === 'members' ? [] : ['service.application_access.update']),
-      ...(access === 'members' || access === 'both' ? ['service.map_access.update'] : []),
+      ...(access === 'members' || access === 'both' ? ['service.map_access.update', 'service.query_access.update'] : []),
       'meta.catalog.read', 'system.engine_catalog.read',
       'service.external_registration.read', 'service.external_registration.create',
       'service.external_registration.update', 'service.external_registration.delete'
