@@ -295,8 +295,12 @@ func vehicleModelAdapter() workflowOperatorAdapterSpec {
 }
 
 func geoJSONModelAdapter(id string, options []commonModels.ParameterDescriptor) workflowOperatorAdapterSpec {
-	spec := conversionAdapterSpec(id, "GeoJSON", "geojson", "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", options)
-	spec.AccessPlan.SourceFormats = []string{"geojson"}
+	return singleFileModelAdapter(id, "GeoJSON", "geojson", options)
+}
+
+func singleFileModelAdapter(id, label, format string, options []commonModels.ParameterDescriptor) workflowOperatorAdapterSpec {
+	spec := conversionAdapterSpec(id, label, format, "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", options)
+	spec.AccessPlan.SourceFormats = []string{format}
 	spec.AccessPlan.SingleFile = true
 	for i := range spec.PublicParameters {
 		if spec.PublicParameters[i].Name == "source_resource" {
@@ -356,6 +360,7 @@ func twoFileModelAdapter(operator string) workflowOperatorAdapterSpec {
 func model3DWorkflowAdapterSpecs() map[string]workflowOperatorAdapterSpec {
 	return map[string]workflowOperatorAdapterSpec{
 		"building_extrude": buildingExtrudeAdapter(),
+		"aerial_model":     singleFileModelAdapter("aerial_model", "GeoTIFF", "tiff", nil),
 		"tree_model":       treeModelAdapter(),
 		"road_model":       roadModelAdapter(),
 		"vehicle_model":    vehicleModelAdapter(),

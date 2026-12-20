@@ -1,3 +1,4 @@
+from pathlib import Path
 import json
 from collections import Counter
 
@@ -392,3 +393,32 @@ def test_geometry_templates_do_not_depend_on_map_rotation(buildings):
     doc, _ = read_glb(target)
     assert [n["extras"]["facade_template"] for n in doc["nodes"]] == expected
     assert len(doc["images"]) == 4
+
+
+def test_aerial_plane_uv_and_rooftop_projection_agree_at_every_vertex(buildings):
+    from PIL import Image
+    from building_texture import _projection
+    target, params = texture_inputs(buildings)
+    src = Path(params["image_access_plan"]["source"]["access"]["path"])
+    result = invoke_operator("aerial_model", {"access_plan": file_plan(src, target, "tiff", "glb")})
+    assert result["conversion"]["layer"] == "Aerial"
+    doc, chunks = read_glb(target)
+    binary = chunks[1][1]
+    frame = doc["scenes"][0]["extras"]
+    assert frame["layers"] == ["Aerial"]
+    points = np.frombuffer(binary, "<f4", 18).reshape(-1, 3)
+    uv = np.frombuffer(binary, "<f4", 12, 72).reshape(-1, 2)
+    with Image.open(src) as image:
+        np.testing.assert_allclose(uv, _projection(image, frame)[0](points), atol=1e-6)
+    np.testing.assert_equal(uv, [[0, 0], [0, 1], [1, 0], [1, 0], [0, 1], [1, 1]])
+
+
+def test_aerial_rejects_unreferenced_or_non_rgb_rasters(buildings):
+    from PIL import Image
+    _, model, _ = buildings
+    src = model.with_suffix(".tif")
+    for mode in ("RGB", "L"):
+        Image.new(mode, (32, 32)).save(src)
+        with pytest.raises(ValueError):
+            invoke_operator("aerial_model", {"access_plan": file_plan(src, model, "tiff", "glb")})
+        assert not model.exists()
