@@ -3577,16 +3577,28 @@ def _focal_moments(values, valid, cx, cy, shape, terms, center_valid, *, method,
         return result
 
     @lru_cache(maxsize=512)
-    def deviation(variance_numerator, mass):
+    def deviation(variance_numerator, mass=mass_bound):
         if variance_numerator < 0:
             raise _focal_error('weighted_stddev_numeric')
         # Midpoint comparison is invariant under a common factor. Avoid a GCD per cell.
-        return _sqrt_ratio(variance_numerator, mass * mass << (2 * shift),
+        divisor = full_divisor if mass == mass_bound else mass * mass << (2 * shift)
+        return _sqrt_ratio(variance_numerator, divisor,
                            error=lambda: _focal_error('weighted_stddev_numeric'), allow_rounded_zero=True)
 
     if stddev:
+        full_divisor = mass_bound * mass_bound << (2 * shift)
         squares *= denominator
         squares -= numerator * numerator
+        if not native and mass_bound > len(terms) and squares.shape == shape:
+            # Full support shares one exact divisor. Partial windows retain
+            # their own mass, including along the raster edges and NoData gaps.
+            full = selected & (denominator == mass_bound)
+            count = np.count_nonzero(full)
+            if count * 2 >= full.size:
+                if count == full.size:
+                    return np.fromiter(map(deviation, squares.flat), dtype=float, count=count).reshape(shape)
+                result[full] = np.fromiter(map(deviation, squares[full]), dtype=float, count=count)
+                selected &= ~full
     # Reuse contiguous views instead of building flat iterators for every cell.
     totals = (squares if stddev else numerator).ravel()
     masses = denominator.ravel()

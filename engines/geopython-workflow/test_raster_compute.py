@@ -16034,6 +16034,38 @@ def _weighted_focal_stddev_result(path,weights,band=1):
 
 
 @pytest.mark.parametrize('size', [3, 5, 7])
+@pytest.mark.parametrize('circle', [False, True])
+def test_focal_weighted_stddev_dense_and_partial_support_exact_bits(tmp_path, size, circle):
+    import operators.raster_compute as compute
+    radius = size // 2
+    weights = [[(1 + (y + radius)*size + x + radius) / 8
+                if not circle or x*x + y*y <= radius*radius else 0.
+                for x in range(-radius, radius+1)] for y in range(-radius, radius+1)]
+    # Large offset and small variation expose cancellation and rounding errors.
+    rows, cols = np.indices((31, 33))
+    values = 2.**40 + ((rows + 2*cols) % 5 - 2) / 1024
+    valid = np.ones(values.shape, bool)
+    expected = _weighted_stddev_reference(values, valid, weights)
+    _, units, scale = compute._focal_weight_kernel(weights, size, method='weighted_stddev')
+    core = np.s_[radius:-radius, radius:-radius]
+    actual = compute._focal_weighted_values(values, valid, radius, radius, valid[core].shape,
+                                            size, units, valid[core], method='weighted_stddev', weight_scale=scale)
+    np.testing.assert_array_equal(actual.view(np.uint64), expected[core].view(np.uint64))
+
+    valid[15, 16] = False
+    expected = _weighted_stddev_reference(values, valid, weights)
+    path = create_raster(tmp_path/'dense.tif', np.where(valid, values, -9999), crs='EPSG:3857')
+    options = dict(window_type='circle_metres', radius_metres=radius) if circle else dict(window_size=size)
+    with raster_workspace():
+        result = raster_focal_statistics(raster_load(source_plan(path)), 1, method='weighted_stddev',
+                                         weights=weights, **options)
+        ds = gdal.Open(str(result.path))
+        np.testing.assert_array_equal(ds.ReadAsArray()[valid].view(np.uint64), expected[valid].view(np.uint64))
+        np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(), valid*255)
+        ds = None
+
+
+@pytest.mark.parametrize('size', [3, 5, 7])
 @pytest.mark.parametrize('seed',[7,19,31])
 def test_focal_weighted_stddev_exact_decimal_random_asymmetric_zeros_masks_edges(tmp_path,size,seed):
     rng=np.random.default_rng(seed);values=rng.normal(size=(11,13))*31.25;valid=rng.random(values.shape)>.23
