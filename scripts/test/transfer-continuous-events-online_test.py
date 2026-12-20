@@ -1245,6 +1245,108 @@ class ContinuousRunnerTest(unittest.TestCase):
                     self.assertRaises(M.SuiteError):
                 M.read_scan_catalog(10, 2)
 
+    def test_kafka_manager_requires_real_offsets_and_no_denied_content(self):
+        row = dict(partition='0', offset=0, value={'id': 1, 'label': 'business-value-sentinel-1'})
+        client = Mock()
+        for sample in [row, dict(row, partition='1'), dict(row, offset=1), dict(row, value={})]:
+            payload = dict(data=dict(rows=[sample], preview_kind='event_stream_topic'))
+            client.request.return_value = SimpleNamespace(status=200, payload=payload)
+            if sample == row:
+                self.assertEqual(M.kafka_preview(client, 'locator', 1), 200)
+            else:
+                with self.assertRaises(M.SuiteError):
+                    M.kafka_preview(client, 'locator', 1)
+        client.request.return_value = SimpleNamespace(status=403, payload={'data': [row]})
+        with self.assertRaises(M.SuiteError):
+            M.kafka_preview(client, 'locator', 0)
+        self.assertEqual(client.request.call_args.args[2], (403,))
+
+    def test_kafka_owner_checkpoint_must_match_target_ledger_and_rows(self):
+        base = dict(partition='0', type='kafka_offset', version='v1')
+        point = dict(base, updated_execution=UUID, position=dict(base, values={'next_offset': '2'}))
+        with patch.object(M, 'kafka_dlq_state', return_value={'checkpoint': point}), \
+                patch.object(M, 'kafka_target_offset', return_value=2) as ledger, \
+                patch.object(M, 'physical', return_value=True) as physical:
+            self.assertIs(M.kafka_grant_position(2, 8, UUID, 2), point)
+            self.assertIsNone(M.kafka_grant_position(2, 8, 'other', 2))
+            self.assertIsNone(M.kafka_grant_position(2, 8, UUID, 1))
+            ledger.return_value = 3
+            self.assertIsNone(M.kafka_grant_position(2, 8, UUID, 2))
+            ledger.return_value = 2
+            physical.return_value = False
+            self.assertIsNone(M.kafka_grant_position(2, 8, UUID, 2))
+
+    def test_kafka_engine_cleanup_checks_original_command_and_empty_current_rules(self):
+        grants = Mock()
+        for revoked, total in [([UUID], 0), (['other'], 0), ([UUID], 1)]:
+            state = {'rounds': [dict(node_recursive=True, request_id=UUID, confirmed=True)]}
+            grants.authorizer.request.side_effect = [
+                SimpleNamespace(status=200, payload={'revoked_request_ids': revoked}),
+                SimpleNamespace(payload={'total': total, 'data': []})]
+            if total or revoked != [UUID]:
+                with self.assertRaises(M.SuiteError):
+                    M.cleanup_kafka_engine(grants, 11, state)
+                self.assertNotIn('active_grants', state)
+            else:
+                M.cleanup_kafka_engine(grants, 11, state)
+                self.assertEqual(state['active_grants'], 0)
+                self.assertEqual(grants.authorizer.request.call_args_list[0].args[1],
+                                 f'/api/v1/system/engines/11/access_grants/{UUID}/revoke')
+
+    def test_kafka_two_distinct_grants_replay_and_expiry_order(self):
+        grants = Mock(operator='34', recipient='35')
+        grants.target = M.TransferTopicGrants.target
+        grants.pending = [dict(request_id=UUID, target=grants.target(11, None, 'continuous_events', 'topic', 'service'))]
+        grants.cleanup.side_effect = lambda on_revocation: on_revocation(grants.pending[0], SimpleNamespace(
+            status=200, payload=dict(request_id=UUID, revoked_request_ids=[UUID])), None)
+        primary = dict(item_type='topic', full_name='continuous_events', id=7)
+        future = dict(item_type='topic', full_name='future.events', id=8)
+        grants.consumer.request.side_effect = [SimpleNamespace(payload=x) for x in [
+            [primary], {'desired_state': 'paused'}, [], [primary, future], {'desired_state': 'paused'}, []]]
+        log = []
+        def mutate(actor, path, body, statuses):
+            log.append((path.split('/')[-1], statuses))
+            if path.endswith('/access_grants'):
+                self.assertEqual(body['catalog_path']['segments'], [{'term': 'service', 'kind': 'service', 'name': ''}])
+                self.assertIs(body['node_recursive'], True)
+                self.assertEqual(body['expiry_mode'], 'at_time')
+                return dict(body, engine_id='11', operator_principal_id='34', approval_mode='independent')
+            if path.endswith('/revoke'):
+                return {'error_code': 'engine_access_grant_expired'}
+            if statuses == (202,):
+                return {'execution_id': str(M.uuid.uuid4())}
+            self.assertEqual(statuses, (403,))
+            return {}
+        class Clock(datetime):
+            seconds = 0
+            @classmethod
+            def now(cls, tz):
+                cls.seconds += 35
+                return datetime(2026, 1, 1, tzinfo=tz) + timedelta(seconds=cls.seconds)
+        def position(tenant, task, execution, count):
+            return dict(apply=UUID, source='continuous_events', updated_execution=execution, count=count)
+        def outcome(client, execution, expected):
+            if expected == 'failed':
+                return {'error_details': {'code': 'transfer_topic_read_denied'}}
+            count = sum(status == (202,) for _, status in log)
+            return dict(records_written=count, records_read=count)
+        launch = Mock(side_effect=['first', 'second'])
+        report = dict(executions=[], checks=[])
+        with patch.object(M, 'datetime', Clock), patch.object(M, 'scan_topics', return_value=UUID), \
+                patch.object(M, 'check_kafka_rule'), patch.object(M, 'physical', return_value=True), \
+                patch.object(M, 'kafka_preview', side_effect=lambda c, l, n, **kw: 200 if n else 403), \
+                patch.object(M, 'kafka_grant_position', side_effect=position), patch.object(M, 'history', return_value=[]), \
+                patch.object(M, 'wait_status', side_effect=outcome), patch.object(M, 'time') as timer, \
+                patch.object(M, 'detail', return_value={'status': 'running', 'records_written': 1}):
+            timer.monotonic.return_value = 0
+            M.verify_kafka_grants(grants, 11, 10, 2, lambda kind: 8, launch, mutate, report, Mock())
+        self.assertEqual([call.args for call in launch.call_args_list], [(8, 'start'), (8, 'resume')])
+        self.assertEqual([action for action, expected in log if expected == (403,)], ['start', 'resume', 'replay'] * 2)
+        self.assertEqual([x['close_http'] for x in report['kafka_grants']['rounds']], [200, 409])
+        self.assertEqual([x['frozen_next_offset'] for x in report['kafka_grants']['rounds']], [1, 2])
+        self.assertEqual(report['kafka_grants']['rounds'][1]['new_topic_http'], 200)
+        M.assert_safe(report)
+
     def test_topic_preparation_uses_physical_scan_then_exact_topic(self):
         grants = Mock(operator="34")
         grants.authorizer.request.return_value = SimpleNamespace(payload={'status':'success','triggered_by':34})
