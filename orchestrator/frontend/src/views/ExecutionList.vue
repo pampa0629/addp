@@ -77,6 +77,14 @@
             {{ t('orchestrator.executionList.viewMonitorTreeBtn') }}
           </el-button>
         </div>
+        <ProductionRunActions
+          v-if="detailVisible && currentExecution.environment === 'production' && currentExecution.source_task_id === route.params.id && auth.hasPermission('orchestrator.workflow.read')"
+          :key="currentExecution.execution_id" :execution="currentExecution"
+          :number="currentExecution.release_number" :revision="currentExecution.revision"
+          :can-run="auth.hasPermission('orchestrator.workflow.execute')" :can-edit="auth.hasPermission('orchestrator.workflow.update')"
+          :read-live="readLiveRelease" :start="orchestrationAPI.runProduction"
+          @edit="id => navigateOrchestratorRoute(router, '/orchestrations/' + id + '/edit')"
+        />
         <p v-if="currentExecution.parent_execution_id">{{ t('orchestrator.versions.parent') }} · {{ currentExecution.parent_execution_id }}</p>
         <details v-if="currentExecution.environment === 'production'">
           <summary>{{ t('orchestrator.versions.trace') }} · #{{ currentExecution.release_number }} / V{{ currentExecution.revision }}</summary>
@@ -102,11 +110,21 @@ import orchestrationAPI from '../api/orchestration'
 import OrchestrationExecutionResult from '../components/OrchestrationExecutionResult.vue'
 import { executionFailureMessage, executionStatusType, formatTime, getStatusText } from '../utils/executionPresentation'
 import { navigateOrchestratorRoute, orchestrationListLocation } from '@/utils/moduleNavigation'
-import { MonitorExecutionsButton, openMonitorExecution, useConsolePageDescriptor, focusElement } from '@common-ui'
+import { useAuthStore } from '../store/auth'
+import { ProductionRunActions, MonitorExecutionsButton, openMonitorExecution, useConsolePageDescriptor, focusElement } from '@common-ui'
 
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
+
+async function readLiveRelease(id) {
+  const { task, releases } = await orchestrationAPI.versions(id)
+  if (!task.online) return null
+  const head = releases[0]
+  if (String(task.id) !== id || head?.number !== task.release_number || head.action === 'offline') throw new Error()
+  return head
+}
 
 const executions = ref([])
 const orchestration = ref(null)

@@ -100,7 +100,7 @@
       "draft": "Saved draft",
       "compare": "Compare with",
       "restore": "Restore draft",
-      "warning": "Replace the saved definition, resources, layout and timeout with V{number}? Unsubmitted edits will be lost and dependent orchestrations may be affected.",
+      "warning": "Replace the saved definition, resources, layout and timeout with V{number}? Unsubmitted edits will be lost. The live release and pinned references remain unchanged.",
       "restored": "Draft restored",
       "submitted": "Revision submitted",
       "changed": "Task changed",

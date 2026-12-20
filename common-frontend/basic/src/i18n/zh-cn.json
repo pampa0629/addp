@@ -137,6 +137,18 @@
   },
   "common": {
     "versionReview": {
+      "editDraft": "打开开发草稿",
+      "fromParent": "此步骤由父编排派发，请从父编排查看执行记录。",
+      "checkRun": "按原发布运行",
+      "checking": "正在核对线上发布…",
+      "confirmRun": "将按发布 #{number} · V{revision} 新建手工执行，使用你的当前权限。原执行可能已写入数据，请先核实，避免重复写入。",
+      "cancelRun": "取消",
+      "startRun": "确认新建执行",
+      "submitted": "已提交新执行 {id}",
+      "replaced": "原发布已下线或被替换，无法按原发布运行。",
+      "unavailable": "无法核对线上发布，未提交执行。",
+      "rejected": "提交被拒绝，请核对发布状态和当前权限。",
+      "unconfirmed": "无法确认是否已提交，请先查看执行记录，避免重复提交。",
       "entry": "版本对照",
       "saved": "已保存草稿",
       "latest": "最近提交",

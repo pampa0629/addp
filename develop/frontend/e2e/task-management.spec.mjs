@@ -595,10 +595,11 @@ test('release review requires the actual live baseline and compares it to the ch
   const base = '**/api/v1/develop/task-definitions/41'
   await page.route(base + '/releases', route => fulfillJSON(route, { data: [{ number: 5, revision_number: 1, action: 'publish' }] }))
   await page.route(base + '/revisions?*', route => fulfillJSON(route, { data: [{ revision_number: 3, message: 'new' }], total: 1 }))
+  let checkedVersion = 1
   await page.route(base + '/release-checks', route => fulfillJSON(route, {
-    release: { revision_number: 3, test_execution_id: 'test-run', plan_hash: 'a'.repeat(64) }, effects: ['read'], slots: []
+    release: { revision_number: checkedVersion, test_execution_id: 'test-run', plan_hash: 'a'.repeat(64) }, effects: ['read'], slots: []
   }))
-  let unavailable = true
+  let unavailable = false
   await page.route(base + '/revisions/1', route => unavailable
     ? route.fulfill({ status: 409, json: { error: 'baseline unavailable' } })
     : fulfillJSON(route, { revision_number: 1, draft: { content: { query: 'SELECT 1' } } }))
@@ -611,6 +612,11 @@ test('release review requires the actual live baseline and compares it to the ch
   const check = drawer.getByRole('button', { name: '检查发布' })
   await check.click()
   await expect(drawer.locator('.el-alert--error')).toBeVisible()
+  await expect(drawer.getByRole('button', { name: '确认 · 上线' })).toHaveCount(0)
+  checkedVersion = 3
+  unavailable = true
+  await check.click()
+  await expect(drawer.locator('.el-alert--error')).toContainText('baseline unavailable')
   await expect(drawer.getByRole('button', { name: '确认 · 上线' })).toHaveCount(0)
   unavailable = false
   await check.click()

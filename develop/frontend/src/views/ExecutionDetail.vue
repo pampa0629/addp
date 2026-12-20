@@ -52,6 +52,15 @@
       <span>{{ executionId }}</span>
     </p>
 
+    <ProductionRunActions
+      v-if="taskOrigin?.environment === 'production' && ['query', 'workflow'].includes(execution.task_type) && authStore.hasPermission('develop.task.read')"
+      :key="execution.execution_id" :execution="execution"
+      :number="taskOrigin.release_number" :revision="taskOrigin.revision_number"
+      :can-run="authStore.hasPermission('develop.task.execute')" :can-edit="authStore.hasPermission('develop.task.update')"
+      :read-live="readLiveRelease" :start="runTaskRelease"
+      @edit="id => navigateDevelopTaskEditor(router, execution.task_type, id)"
+    />
+
     <details v-if="taskOrigin?.environment === 'production'" class="production-origin">
       <summary>{{ t('develop.releases.bound') }} · #{{ taskOrigin.release_number }} / V{{ taskOrigin.revision_number }}</summary>
       <p>{{ t('develop.releases.digest') }} · {{ taskOrigin.content_hash }}</p>
@@ -254,13 +263,14 @@ import {
 import QueryResult from '@/components/QueryResult.vue'
 import WorkflowProcessView from '@/components/workflow/WorkflowProcessView.vue'
 import client from '@/api/client'
-import { navigateDevelopRoute } from '@/utils/developNavigation'
+import { listTaskReleases, runTaskRelease } from '@/api/devTask'
+import { navigateDevelopTaskEditor, navigateDevelopRoute } from '@/utils/developNavigation'
 import { resolveExecutionDetailRouteState } from '@/utils/executionDetailRouteState'
 import { queryResultFromExecution } from '@/utils/queryWorkbench.mjs'
 import { createQueryPlaintextRefresh } from '@/utils/queryPlaintextRefresh.mjs'
 import { workflowProfessionalResult, workflowNumericColumns, workflowColumnSum } from '@/utils/workflowProfessionalResult.mjs'
 import { useAuthStore } from '@/store/auth'
-import { createLatestRequestScope, ExportDialog, downloadAuthenticatedExport, waitForExportSession, ExecutionFailure, formatLocatorDisplayPath, listResourceTreeEngines, MonitorExecutionsButton, parseLocatorSafe, useConsolePageDescriptor } from '@addp/common-frontend'
+import { ProductionRunActions, createLatestRequestScope, ExportDialog, downloadAuthenticatedExport, waitForExportSession, ExecutionFailure, formatLocatorDisplayPath, listResourceTreeEngines, MonitorExecutionsButton, parseLocatorSafe, useConsolePageDescriptor } from '@addp/common-frontend'
 
 const route = useRoute()
 const router = useRouter()
@@ -550,6 +560,14 @@ const formatBytes = (bytes) => {
 const formatWorkflowResultValue = (value) => {
   if (typeof value === 'number' || typeof value === 'boolean') return String(value)
   return String(value)
+}
+
+async function readLiveRelease(id) {
+  const { data } = await listTaskReleases(id)
+  const latest = data[0]
+  if (!latest || latest.action === 'offline') return null
+  if (!['publish', 'rollback'].includes(latest.action)) throw new Error()
+  return { number: latest.number, revision: latest.revision_number }
 }
 
 // 操作函数

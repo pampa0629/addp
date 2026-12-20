@@ -2008,3 +2008,28 @@ test('orchestration canvas themes retain selection and editable data', async ({ 
   await saveOrchestration(page)
   expect(backend.getPersistedPayload().steps).toEqual(before.steps)
 })
+
+test('original production release uses the orchestration owner and never launches the editable draft', async ({ page }) => {
+  const task = { ...createLayoutFixture(), id: 41, online: true, release_number: 5 }
+  const execution = { ...createExecutionFixture(), environment: 'production', source_task_id: '41', release_number: 5, revision: 2 }
+  const writes = []
+  await installMockBackend(page, task, { executions: [execution] })
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (request.method() === 'POST' && path.startsWith('/api/v1/orchestrator/')) writes.push(path)
+  })
+  const base = '/api/v1/orchestrator/orchestrations/41'
+  await page.route('**' + base + '/versions/2', route => fulfillJSON(route, { definition: { steps: [] }, pins: {} }))
+  await page.route('**' + base + '/versions', route => fulfillJSON(route, {
+    task, releases: [{ task_id: 41, action: 'publish', number: 5, revision: 2 }]
+  }))
+  await page.route('**' + base + '/production/5', route => route.fulfill({ status: 202, json: { execution_id: 'new-production-id' } }))
+  await page.goto('/orchestrations/41/executions')
+  await page.getByRole('button', { name: '详情', exact: true }).click()
+  await page.getByRole('button', { name: /按原发布运行/ }).click()
+  await expect(page.locator('.run-actions')).toContainText('#5 · V2')
+  expect(writes).toEqual([])
+  await page.getByRole('button', { name: '确认新建执行' }).click()
+  await expect(page.locator('.run-actions')).toContainText('new-production-id')
+  expect(writes).toEqual([base + '/production/5'])
+})

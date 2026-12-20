@@ -190,8 +190,10 @@ function check() {
   return perform(async () => {
     invalidate()
     const data = request()
+    const expectedRevision = from.value?.revision_number ?? data.revision_number
     const plan = await checkTaskRelease(id, data)
     const number = plan.release.revision_number
+    if (number !== expectedRevision || !plan.release.plan_hash) throw new Error()
     const current = online.value ? latest.value.revision_number : null
     const candidateRequest = getTaskRevision(id, number)
     const [candidate, base] = await Promise.all([

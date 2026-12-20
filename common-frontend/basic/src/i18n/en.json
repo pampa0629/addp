@@ -137,6 +137,18 @@
   },
   "common": {
     "versionReview": {
+      "editDraft": "Open development draft",
+      "fromParent": "This step was dispatched by a parent. Review the parent orchestration before starting a new run.",
+      "checkRun": "Run original release",
+      "checking": "Checking the live release…",
+      "confirmRun": "Start a new manual run of release #{number} · V{revision} with your current permissions. Check for previous writes to avoid duplicates.",
+      "cancelRun": "Cancel",
+      "startRun": "Confirm new run",
+      "submitted": "New execution submitted · {id}",
+      "replaced": "The original release is offline or has been replaced. It cannot be run directly.",
+      "unavailable": "Could not verify the live release. No run was submitted.",
+      "rejected": "Submission rejected. Check the release and your permissions.",
+      "unconfirmed": "Submission could not be confirmed. Check execution history before submitting again.",
       "entry": "Compare versions",
       "saved": "Saved draft",
       "latest": "Latest commit",
