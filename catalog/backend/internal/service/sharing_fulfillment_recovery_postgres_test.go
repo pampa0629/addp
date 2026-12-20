@@ -17,6 +17,21 @@ import (
 )
 
 func TestPostgresSharingFulfillmentRecovery(t *testing.T) {
+	// The production runner scans all overdue requests for a tenant. History
+	// fixtures can cross the one-minute grace period on slower test hosts.
+	t.Run("history and preparation", func(t *testing.T) {
+		db := openFulfillmentRecoveryDB(t)
+		exerciseSharingFulfillmentPreparation(t, db)
+		t.Run("concurrent_recovery_after_lost_receipt", func(t *testing.T) { exerciseConcurrentReceiptRecovery(t, db) })
+		exerciseSharingFulfillmentHistory(t, db)
+		exerciseSharingBusinessReview(t, db)
+	})
+	db := openFulfillmentRecoveryDB(t)
+	exercisePostgresRecovery(t, db)
+}
+
+func openFulfillmentRecoveryDB(t *testing.T) *gorm.DB {
+	t.Helper()
 	dsn := os.Getenv("CATALOG_POSTGRES_TEST_DSN")
 	if dsn == "" {
 		t.Skip("requires disposable Catalog PostgreSQL gate")
@@ -45,10 +60,10 @@ func TestPostgresSharingFulfillmentRecovery(t *testing.T) {
 	if err := repository.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	exerciseSharingFulfillmentPreparation(t, db)
-	t.Run("concurrent_recovery_after_lost_receipt", func(t *testing.T) { exerciseConcurrentReceiptRecovery(t, db) })
-	exerciseSharingFulfillmentHistory(t, db)
-	exerciseSharingBusinessReview(t, db)
+	return db
+}
+
+func exercisePostgresRecovery(t *testing.T, db *gorm.DB) {
 	exerciseCatalogAutomaticIssuance(t, db)
 	entry, input := seedSharingEntry(t, db)
 	input.ExpiryMode, input.ExpiresAt = authorization.SharingExpiryUntilRevoked, nil
