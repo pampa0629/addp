@@ -295,7 +295,7 @@ func (s *DevTaskService) environmentForDefinition(ctx context.Context, task *mod
 		if s.operatorDiscovery == nil || task.GetEngineID() == nil || workflow == nil {
 			return nil, nil, nil, ErrEnvironmentContract
 		}
-		contract, err = s.operatorDiscovery.WorkflowExecutionContractForTenant(ctx, *task.GetEngineID(), workflow, tenant)
+		contract, err = s.operatorDiscovery.WorkflowExecutionContractForTenant(ctx, *task.GetEngineID(), workflow, tenant, false)
 	} else {
 		contract, err = BuildQueryExecutionContract(task.Content)
 	}
