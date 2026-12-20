@@ -4932,6 +4932,24 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             makefile.write_text(changed)
             self.assertEqual(full, CHECK.execution_targets(self.repository, files))
 
+    def test_execution_keeps_all_readers_of_private_online_tests(self):
+        ocean = "scripts/test/online-oceanbase-consumer-fixture_test.py"
+        tidb = "scripts/test/tidb-node-read-online_test.py"
+        files = [ocean, tidb]
+        self.assertEqual(CHECK.execution_targets(self.source, files), [
+            "test-oceanbase-online-runner", "test-tidb-online-runner", "test-monitor-traces-local-runner",
+        ])
+        full = ["test-execution-online-ci-runner"]
+        makefile = self.repository / "Makefile"
+        root = "test-execution-online-ci-runner: test-a test-b\n"
+        readers = f"test-a:\n\t@cat {ocean}\ntest-b:\n\t@cat {ocean}\n"
+        makefile.write_text(root + readers)
+        self.assertEqual(CHECK.execution_targets(self.repository, [ocean]), ["test-a", "test-b"])
+        for mixed in (files, [ocean, "system/backend/main.go"], ["scripts/test/online-hosted-hdfs-gate_test.py"]):
+            self.assertEqual(CHECK.execution_targets(self.repository, mixed), full)
+        makefile.write_text(root + f"\t@cat {ocean}\n" + readers)
+        self.assertEqual(CHECK.execution_targets(self.repository, [ocean]), full)
+
     def test_curvature_checks_follow_make_consumers_and_fall_back_to_full(self):
         files = [
             "business/scripts/online-raster-curvature-fixture.py",
@@ -5169,6 +5187,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             "\t@cat transfer/backend/internal/continuous/consumed.go\n"
             "\t@cat scripts/prod/k3s-release.md\n"
             "\t@cat system/CLAUDE.md\n"
+            "\t@cat docs/spec/workflow/矢量算子契约.md\n"
             "\t@cat manager/docs/验收夹具.md\n")
         git("add", "."); git("commit", "-qm", "baseline")
         cases = []
@@ -5179,7 +5198,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                          "scripts/prod/k3s-release.md", "scripts/prod/deploy.sh",
                          "console/frontend/e2e/consumed.spec.js", "console/frontend/e2e/shared.fixture.js",
                          "manager/docs/验收夹具.md", "manager/docs/docs.go", "system/CLAUDE.md",
-                         "orchestrator/docs/数据库架构.md",
+                         "orchestrator/docs/数据库架构.md", "docs/spec/workflow/矢量算子契约.md",
                          "graph/frontend/Dockerfile", "manager/frontend/e2e/geometry-preview-support.js",
                          "common-frontend/basic/src/components/MonitorExecutionsButton.vue",
                          "system/backend/internal/api/cdc_source_replication_test.go",

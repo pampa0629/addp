@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -529,11 +530,30 @@ class ChangedGateTest(unittest.TestCase):
         table = "common/format/external/table.go"
         self.assertTrue(MODULE.external_table_format_only([table, "docs/concepts/addp术语表.md"]))
         self.assertFalse(MODULE.external_table_format_only([table, *docs]))
-        for other in ("docs/spec/workflow/栅格算子契约.md", "docs/concepts/addp数据类型和格式体系图.md",
+        for other in ("docs/spec/workflow/未登记算子契约.md", "docs/concepts/addp数据类型和格式体系图.md",
                       "engines/docs/workflow_operator_contract.py", ".github/workflows/platform-ci.yml",
                       "docs/spec/builtin-formats/GeoPackage.md", "common/format/external/table.go"):
             with self.subTest(path=other):
                 self.assertFalse(MODULE.documentation_only([*docs, other]))
+
+    def test_reviewed_specs_use_documentation_gate_only_without_implementation_changes(self):
+        specs = [
+            "docs/spec/addp企业资源目录实现规范.md", "docs/spec/addp元数据扫描机制规范.md",
+            "docs/spec/addp数据安全与隐私保护实现规范.md", "docs/spec/workflow/栅格算子契约.md",
+            "docs/spec/workflow/矢量算子契约.md",
+        ]
+        self.assertTrue(MODULE.documentation_only(specs))
+        self.assertTrue(MODULE.documentation_only([*specs, "docs/spec/testing/evidence/验收.md"]))
+        for path in specs:
+            self.assertTrue(MODULE.documentation_only([path]))
+            self.assertFalse(MODULE.documentation_only([path], standalone=False))
+        for other in ("docs/spec/workflow/新算子契约.md", "docs/spec/builtin-formats/列式文件与数据容器.md",
+                      "docs/spec/addp技术栈规约.md", "docs/spec/testing/CI与交付规范.md",
+                      "engines/geopython-workflow/operators/raster_compute.py", "common/format/external/table.go",
+                      ".github/workflows/platform-ci.yml", "scripts/test/changed-gate.py"):
+            with self.subTest(other=other):
+                self.assertFalse(MODULE.documentation_only([*specs, other]))
+        self.assertFalse(MODULE.external_table_format_only(["common/format/external/table.go", *specs]))
 
     def test_template_guide_does_not_select_orchestration_or_quality_by_directory(self):
         guide = "orchestrator/docs/参数化模板说明.md"
@@ -921,6 +941,84 @@ class ChangedGateTest(unittest.TestCase):
             fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(fields.get("format_docs"), expected)
 
+    def test_private_test_edits_share_local_and_platform_checks(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        module = "scripts/ci/select-module-gate_test.py"
+        manager = "scripts/test/manager-postgres-gate_test.py"
+        online = "scripts/test/online-elasticsearch-consumer-fixture_test.py"
+        shared = "scripts/test/online-hosted-hdfs-gate_test.py"
+        with (self.repository / "Makefile").open("a") as stream:
+            stream.write("test-alias-frontend:\n\t@true\ntest-manager-postgres:\n\t@true\n")
+        for path in (module, manager, online, shared):
+            (self.repository / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repository / path).write_text("# baseline\n")
+        (self.repository / "scripts/test/manager-postgres-gate.sh").write_text(
+            f"# ADDP_T2_SERVICES=postgres\n# ADDP_T2_INPUT_FILES={manager}\n"
+            "# ADDP_T2_REQUIRED_ENV=MANAGER_POSTGRES_TEST_DSN\n")
+        git("add", ".")
+        git("commit", "-qm", "baseline")
+        base = git("rev-parse", "HEAD")
+        output = self.repository / ".git" / "selection"
+        local = [sys.executable, str(SCRIPT), "--repository", str(self.repository), "--base-ref", base, "--dry-run"]
+
+        def check(event="pull_request", before=base):
+            output.write_text("")
+            MODULE.select_platform_scope(self.repository, dict(
+                ADDP_CI_EVENT=event, ADDP_CI_BEFORE=before, ADDP_CI_HEAD="HEAD",
+                ADDP_CI_PR_BASE=base, GITHUB_OUTPUT=str(output)))
+            fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(fields["scope"], "full")
+            return fields["platform_checks"]
+
+        for path in (module, manager):
+            (self.repository / path).write_text("# test only\n")
+        git("commit", "-qam", "module selector and Manager gate tests")
+        for event in ("pull_request", "push"):
+            self.assertEqual(check(event), "test-files")
+        for event in ("schedule", "workflow_dispatch"):
+            self.assertEqual(check(event), "full")
+        self.assertEqual(check("push", "0" * 40), "full")
+        plan = subprocess.check_output(local, text=True)
+        for command in ("python3 " + module, "python3 " + manager, "make test-frontend-ci-registration",
+                        "make test-manager-postgres", "python3 scripts/ci/check-t2-ci-registration.py"):
+            self.assertEqual(plan.count(command), 1, plan)
+        self.assertNotIn("make test-platform", plan)
+        self.assertNotIn("test-online-runner", plan)
+        self.assertNotIn("test-agent-eval", plan)
+        (self.repository / online).write_text("# independent online tests\n")
+        git("commit", "-qam", "online")
+        self.assertEqual(check(), "test-files")
+        self.assertIn("test-elasticsearch-online-runner", subprocess.check_output(local, text=True))
+        (self.repository / shared).write_text("# imported by several suites\n")
+        git("commit", "-qam", "shared fixture")
+        self.assertEqual(check(), "full")
+        git("restore", "--source", base, shared)
+        git("rm", "-q", online)
+        git("commit", "-qam", "delete")
+        self.assertEqual(check(), "full")
+        self.assertIn("make test-platform", subprocess.check_output(local, text=True))
+
+    def test_online_test_owners_cover_make_commands_once_and_exclude_shared_inputs(self):
+        scope = runpy.run_path(str(SCRIPT.with_name("platform_test_scope.py")))
+        root = SCRIPT.parents[2]
+        makefile = (root / "Makefile").read_text()
+        paths = list(scope["ONLINE_OWNERS"])
+        for path, target in scope["ONLINE_OWNERS"].items():
+            self.assertTrue((root / path).is_file(), path)
+            recipe = makefile.split("\n" + target + ":", 1)[1].split("\n\n", 1)[0]
+            self.assertIn(path, recipe.split())
+            self.assertEqual(makefile.count(path), 1)
+        commands = scope["plan"](root, paths, "HEAD", "HEAD")
+        self.assertEqual(commands[-1], ("make", "-j1", "test-online-registration-unit",
+                                        "test-online-dispatcher-unit", *sorted(scope["ONLINE_TESTS"])))
+        for extra in ("scripts/test/online-hosted-hdfs-gate_test.py", "scripts/test/unknown_test.py",
+                      "scripts/test/relational-consumer-flow-online_test.py", "Makefile",
+                      ".github/workflows/platform-ci.yml", "manager/backend/main.go"):
+            self.assertEqual(scope["plan"](root, paths + [extra], "HEAD", "HEAD"), [])
+
     def test_full_platform_scopes_only_online_for_reviewed_ci_inputs(self):
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
         output = self.repository / ".git" / "scope"
@@ -940,6 +1038,8 @@ class ChangedGateTest(unittest.TestCase):
                      "test-quality-online-runner"}
         for paths, expected in (
             (build, owners), (build + ["scripts/test/redis-core-http-online_test.py"], owners),
+            (build + ["scripts/ci/select-module-gate.py", "scripts/ci/select-module-gate_test.py",
+                      "scripts/test/platform_test_scope.py"], owners),
             (build + ["scripts/test/pinned_identity.py"], owners | {"test-infra-object-online-runner"}),
             (build + ["scripts/test/infra-object-storage-online_test.py"], owners | {"test-infra-object-online-runner"}),
             (build + ["scripts/test/pinned_identity.py", "system/backend/main.go"], set()),
@@ -1128,7 +1228,8 @@ class ChangedGateTest(unittest.TestCase):
             (revised, unit + "def source_plan(): pass\n", False, "full"),
             (revised, unit, True, "full"),
             ("def broken(", unit, False, "full"),
-            (original, unit, False, "full"),
+            # Source and tests are identical to base. Only the reviewed contract changed.
+            (original, unit, False, "documentation"),
         ):
             head = commit(code, cases, "# Results\n", extra)
             for event in ("pull_request", "push", "schedule", "workflow_dispatch"):

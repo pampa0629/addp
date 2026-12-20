@@ -188,6 +188,10 @@ def execution_scope(files: list[str]) -> str:
     )
     if catalog or common:
         return "go"
+    if files and all(path.startswith("scripts/test/") and path.endswith("_test.py") for path in files):
+        owners = runpy.run_path(str(Path(__file__).parents[1] / "test/platform_test_scope.py"))["ONLINE_OWNERS"]
+        if set(files) <= owners.keys():
+            return "online-tests"
     return "curvature" if curvature_targets(files) else "full"
 
 
@@ -344,7 +348,10 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
         guides.add(selection["ORCHESTRATOR_TEMPLATE_GUIDE"])
     # Manager guides still participate in the canonical input scan below.
     matches = [path for path in matches if path not in guides and not (path.startswith("manager/docs/") and path.endswith(".md"))]
-    if files and not matches and (guides or not selection["documentation_only"](files)):
+    # A specification may also be a fixture of the Execution Make graph.
+    specs = any(path.startswith("docs/spec/") and not path.startswith(selection["NARRATIVE_DOCUMENTATION"])
+                for path in files)
+    if files and not matches and (guides or specs or not selection["documentation_only"](files)):
         inputs = execution_runner_ci_inputs(repository, tuple(files))
         matches = sorted(inputs.intersection(files))
     selected = not base or bool(matches)
