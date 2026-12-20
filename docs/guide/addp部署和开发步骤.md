@@ -1,63 +1,33 @@
 # ADDP 部署和开发步骤
 
-本文介绍基础设施、开发、构建和部署的标准入口。新增模块的目录、配置、生命周期和前端接入统一见[新模块指南的阅读导航](../spec/addp新模块开发指南.md#阅读导航)，交付前按其[检查清单](../spec/addp新模块开发指南.md#检查清单)核对。
-
-源码开发、本地产品容器与生产脚本的选择及停止范围见[开发与容器部署专题](../../scripts/docs/开发与容器部署.md)。
+本文是基础设施、源码开发、本地产品容器和生产部署的操作总入口。新增模块沿[新模块指南](../spec/addp新模块开发指南.md#阅读导航)和[开发与容器部署专题](../../scripts/docs/开发与容器部署.md)执行，本文只保留入口、顺序和边界。
 
 ## 快速开始
 
 ### 前提条件
 
-**需要 Docker 环境**: ADDP 平台需要安装 Docker 和 Docker Compose v2。
-
-- 安装 Docker Desktop: https://www.docker.com/products/docker-desktop
-- 验证安装: `docker --version` 和 `docker compose version`
+源码开发需要 Docker/Compose v2、Git、Make、Python 3、根 `common/go.mod` 声明的 Go，以及按所选模块准备的 Python/GDAL/JDK 等依赖。容器部署的宿主工具与资源要求见对应模式。Docker Desktop 安装见[官方页面](https://www.docker.com/products/docker-desktop)。
 
 ### Node 工具链准备与诊断
 
-新机器在启动 Infra 或应用服务前，先准备源码开发工具：Git、Make、Python 3、沿[common/go.mod](../../common/go.mod) `go` 指令的 Go 工具链，以及上文的 Docker / Docker Compose。具体 Python、GDAL、JDK 等 Runtime 依赖按所选模块指南准备，Node 检查不会验证这些依赖。
-
-Node 的稳定主版本只读取根 [`.node-version`](../../.node-version)。先在仓库根执行 `cat .node-version`，再从 [Node.js 官方下载页](https://nodejs.org/en/download)或操作系统包管理器安装该主版本的稳定发行版及随附 npm；不要直接采用下载页默认的其他主版本。安装方式由机器管理者选择，项目不要求安装或初始化特定版本管理器。
-
-安装后，在**将要运行 ADDP 命令的同一环境**执行：
+根 `.node-version` 是唯一 Node 主版本来源。安装对应稳定版后，在将要运行 ADDP 命令的同一环境执行：
 
 ```bash
 make dev-doctor
 ```
 
-该入口调用 `scripts/dev/doctor.sh`，复用唯一的 Node 校验，并报告版本要求、当前实际解析的 Node/npm 路径及版本。版本不符、解释器或 npm 缺失、版本命令失败都会返回非零；不会读取 `.env`、安装依赖、修改锁文件或 Shell 配置，也不会连接、启动或停止服务。Node 校验失败时不运行 npm。预检通过仅表示 Node/npm 可用，不能视为完整开发环境验收。
-
-多版本机器须明确选择当前命令使用的安装。仅安装正确版本，并不保证 PATH 会优先找到它；安装目录名称也不能证明实际版本。如果不改全局 Shell 配置，可对单条命令指定已验证的 Node `bin` 目录。将下面占位目录替换为本机实际目录：
-
-```bash
-env PATH="/实际的Node安装目录/bin:$PATH" make dev-doctor
-env PATH="/实际的Node安装目录/bin:$PATH" bash scripts/dev/start.sh -system
-```
-
-前缀只作用于该命令及其子进程。后续测试、构建和重启也须在同一正确的运行环境中执行；预检不会替下一条命令保存或切换版本。只保留一个版本的机器，可让默认 `node` 和 `npm` 直接解析到声明版本，无需配置版本管理器。
-
-环境准备完成后再配置根 `.env` 并启动 Infra；首次建议用 `-system` 验证最小开发入口，再按模块指南补齐其他 Runtime。应用启动/重启仍在启停副作用前执行同一 Node 校验，失败不会静默安装或切换 Node。容器部署只运行预构建镜像时不要求宿主 Node；从源码构建镜像的入口仍需通过 Node 校验。
+该检查只报告实际 Node/npm 路径和版本，不安装依赖、不改锁文件、不启动服务。多版本机器可对单条命令指定已核验的 `PATH`，后续测试、构建和重启仍须在同一环境执行。预检通过不代表完整开发环境已验收。
 
 ### 第一步: 启动基础设施 (必须首先执行)
 
-**重要**: 必须先启动基础设施服务 (PostgreSQL、Redis、FalkorDB、MinIO、Meilisearch 等)。FalkorDB 是 Ontology 的私有 Infra，已有环境须在根 `.env` 配置独立的 `INFRA_FALKORDB_PASSWORD`。
-
-如需通过平台配置管理查看或修改 Infra PostgreSQL 和 Redis 的运行参数，请按[基础设施运行配置接入](../spec/configuration/部署环境与密钥.md#基础设施运行配置接入)准备专用凭据、完成 PostgreSQL 授权，并在首次接入时应用 Infra 和 System 的启动配置。
-
-**旧搜索卷升级例外**：源码现固定 Meilisearch `1.54.3`；已有 `1.7.6` 数据卷不能通过下面的普通启动命令直接升级。应先完成 dump、独立新卷导入与回滚验证；Infra 备份默认不包含 Meilisearch，仅显式提供已成功导出的 dump 与任务 UID 时校验收录，不自动导出。标准入口与隔离演练见 [Infra 备份说明](../../scripts/infra/docs/备份恢复与搜索迁移.md#本地-infra-备份与隔离恢复演练)。操作边界见[旧 Meilisearch 卷迁移与回滚](../../scripts/infra/docs/备份恢复与搜索迁移.md#旧-meilisearch-卷迁移与回滚)，未经确认不得启停旧实例或切换卷。新建无历史数据的环境不受此例外影响。
+先启动 PostgreSQL、Redis、FalkorDB、MinIO、Meilisearch 等 Infra。FalkorDB 为 Ontology 私有 Infra，已有环境需配置独立 `INFRA_FALKORDB_PASSWORD`。平台数据库和 Redis 的配置管理按[部署环境与密钥](../spec/configuration/部署环境与密钥.md#基础设施运行配置接入)执行。
 
 ```bash
-# 从项目根目录
 bash scripts/infra/up.sh
-```
-
-核心容器、端口选择、Schema 与桶初始化、Redpanda 一次性初始化及探针范围见 [Infra up.sh](../../scripts/infra/docs/生命周期脚本.md#upsh)。Meta 的表和约束在部署准备阶段建立，各 Owner 自行初始化业务索引。Redis 初始化脚本是独立检查入口，标准启动检查 Redis 健康。应用权限、业务结果和可选观测分别按各自入口验收。
-
-检查基础设施状态：
-
-```bash
 bash scripts/infra/status.sh
 ```
+
+核心容器、端口、Schema、桶、Redpanda 初始化和探针边界见[生命周期脚本](../../scripts/infra/docs/生命周期脚本.md#upsh)。旧 Meilisearch 1.7.6 卷不能用普通启动直接升级，必须先按[搜索迁移与回滚](../../scripts/infra/docs/备份恢复与搜索迁移.md#旧-meilisearch-卷迁移与回滚)完成 dump、新卷和回滚验证。新环境不受此例外影响。
 
 ### 第二步: 开发模式 (推荐用于开发)
 
@@ -65,24 +35,12 @@ bash scripts/infra/status.sh
 
 普通启动和重启从根 `.env` 或进程环境读取 `ADDP_DATABASE_RUNTIME_USER`、`ADDP_DATABASE_RUNTIME_PASSWORD`。使用预先创建的平台运行账号。已有开发 PG 升级前，先盘点本次部署所含模块 schema 的所有者、运行角色和已安装的版本。System 记录在 `system.schema_migrations`，Common 和已接入统一安装的其他模块分别记录在各自的 `startup_schema_revision`。首次安装时，部署账号向运行账号交付所需的表、序列及后续对象权限。日常执行 `bash scripts/dev/start.sh` 或 `bash scripts/dev/restart.sh -system` 即可。入口核对本工作区的容器归属、实际端口和库名，在启动各服务之前调用模块准备命令。已启动的服务沿用原进程。System 遇到历史摘要缺失时报告迁移版本并停止；核验历史后，由部署人员用 `prepare-database system` 恢复缺失记录。部署账号与运行账号的权限以[部署环境与密钥规范](../spec/configuration/部署环境与密钥.md)为准。
 
-**按正确顺序启动所有服务**,使用自动化开发脚本:
-
 ```bash
-# 从项目根目录
 bash scripts/dev/start.sh
+bash scripts/dev/restart.sh -system
 ```
 
-开发启停由工作区级生命周期锁保护。锁冲突、`keepalive.sh` 持锁与退出清理范围、停止归属统一见[停止与进程归属](../../scripts/docs/启动脚本使用指南.md#停止与进程归属)，完整契约见[生命周期规范](../spec/addp开发服务生命周期与构建身份规范.md#一生命周期互斥)。
-
-开发生命周期安装 Node 依赖时以 `package-lock.json` 为不可变构建输入，并统一执行 `npm ci`；缺少锁文件时直接失败，锁文件生成只属于显式的依赖维护流程。因此本地启动和 Hosted Online 门禁不会在安装依赖时改写已跟踪的锁文件或污染构建身份。
-
-需要启动的前端先完成依赖安装，再创建开发服务进程；安装失败直接结束启动。前端 HTTP 就绪检查的 60 秒等待从依赖准备完成后开始，避免冷启动的 `npm ci` 消耗服务就绪时间。已运行的前端沿用现有进程，不重新安装依赖。
-
-启动脚本按 Compose 项目、服务名和容器健康状态检查 Infra；其他服务即使占用 ADDP 的首选端口，也不能被当作 ADDP Infra。实际宿主机映射由 Compose 查询并注入开发进程。Backend 仍须通过 `/health/ready`：Ontology 验证 PostgreSQL 和 FalkorDB 图能力，另行报告 System 注册状态。
-
-开发启动还会检查 Gateway、模块 Backend/Frontend 和工作流 Runtime 的首选端口。发生冲突时，启动输出会显示替代端口，实际地址以输出和 `.dev-state/ports.env` 为准；Console 的代理、iframe、API 文档和各前端 Gateway 代理同步使用该结果。
-
-全量、单模块和多模块的启动、重启、停止命令统一见[启停操作速查](../../scripts/docs/启动脚本使用指南.md#选择操作)；复用运行中依赖、Swagger 预检与停止失败后的处理见[启动与重启边界](../../scripts/docs/启动脚本使用指南.md#启动与重启边界)。
+启停受工作区生命周期锁保护。全量/局部选择、Swagger 预检、停止失败、进程归属和实际端口见[启动脚本使用指南](../../scripts/docs/启动脚本使用指南.md#选择操作)及[生命周期规范](../spec/addp开发服务生命周期与构建身份规范.md#一生命周期互斥)。实际端口以启动输出和 `.dev-state/ports.env` 为准，不从 `.env` 猜测。
 
 核心 Infra 健康时，应用启动和重启直接复用现有容器，不构建 Infra 镜像、不执行 Compose 更新。日志或指标关闭不会触发 Infra 启动；所选观测能力异常会单独提示并返回非零，业务启动继续，需要修复设施时显式运行 `bash scripts/infra/up.sh`。
 
@@ -100,12 +58,17 @@ bash scripts/dev/start.sh
 
 模块依赖清单和 Asset 等例外统一见[模块选择启动指南](../../scripts/docs/模块选择启动指南.md#如何合并依赖)。普通模块选择保留 System Backend、Gateway 和 Console；Meta 和其他业务依赖按选择结果合并，不统一拉起全部模块前端。Engine Runtime 需[显式选择](../../scripts/docs/模块选择启动指南.md#显式选择-runtime-联调)，无参数全量启动和 Manager 自有 Raster Mosaic 的规则也见该节。
 
-SuperMap Workflow Engine 开发与产品部署均使用与 SDK 平台匹配的 Docker 环境；SDK 母版、两层镜像、构建指纹和运行参数统一见[SuperMap README](../../engines/supermap-workflow/README.md#本地依赖与两层镜像)。首次安装或更新许可时须准备或重建基础镜像，许可限制见[许可边界](../../engines/supermap-workflow/README.md#许可边界)；日常启动和重启使用：
+开发模式优先使用原生依赖，SuperMap 受 SDK 平台限制。产品部署保留容器方式。
 
-```bash
-bash scripts/dev/start.sh -supermap-workflow
-bash scripts/dev/restart.sh -supermap-workflow
-```
+- GeoPython 使用原生 Python/GDAL/MDBTools/unixODBC，容器部署按[GeoPython 指南](../../engines/geopython-workflow/docs/geopython-workflow容器管理指南.md)执行。
+- Spark 使用原生 JDK 和 Driver/Worker 可达配置，产品镜像见[Spark README](../../engines/spark-workflow/README.md#配置与启动)。
+- Model3D 保持原生 macOS 开发和 Linux 产品容器，NFS/localfs 根必须在 Runtime 内可达，私有工具包和 MinIO 约束见[Model3D README](../../engines/model3d-workflow/README.md)。
+- PointCloud 使用隔离 Conda 前缀、PDAL/GDAL/PROJ/E57 原生库和 `POINTCLOUD_WORK_HOST_PATH` COPC 工作目录。产品部署见[PointCloud README](../../engines/pointcloud-workflow/README.md)。
+- Document 使用独立 venv、LibreOffice profile 和可信文件的原生开发环境；产品 Compose 保留非 root、只读根文件系统和能力限制，见[Document Workflow README](../../engines/document-workflow/README.md#启动)。
+- Raster Mosaic Runtime 归 Manager 所有，随 Manager 受控启停，不用 Docker 镜像替代原生开发依赖。
+- SuperMap 开发和产品均使用与 SDK 平台匹配的容器、许可和 NFS 权限，见[SuperMap README](../../engines/supermap-workflow/README.md#本地依赖与两层镜像)。
+
+依赖变更先停止受影响 Runtime，再更新锁文件/环境并重启。不得接管外部同名监听者、运行中改写环境或用产品容器代替开发调试边界。
 
 ### 第三步: 构建模式 (用于 Docker 镜像构建)
 
@@ -144,29 +107,7 @@ make test-changed BASE_REF=<ref>
 make test-module MODULE=<模块>
 ```
 
-共享 Go、前端和 Python 代码会根据仓库内真实依赖扩散到消费者。`make test-platform` 校验构建与测试登记完整性；新增模块的脚本、构建、测试及 CI 接入按[新模块指南](../spec/addp新模块开发指南.md#后端接入步骤)在同一次变更中完成。Platform CI 在面向 `main` 的 PR、主线推送和每日定时任务中使用独立 Runner 复验；本地 `start.sh`、`restart.sh`、`git commit` 均不会触发 CI。
-
-GeoPython、Spark、Model3D、PointCloud 和 Document Workflow 在开发模式下使用原生进程，便于调试和快速迭代；产品部署保留正式容器镜像。各引擎的平台支持和依赖要求见下文及模块 README。
-
-GeoPython Workflow 开发需要原生 Python 3.12、GDAL、MDBTools 和 unixODBC。依赖准备与产品镜像入口见 [GeoPython 运行说明](../../engines/geopython-workflow/docs/geopython-workflow容器管理指南.md)。需要重启时，由用户执行 `./scripts/dev/restart.sh -geopython-workflow`；开发入口仅管理原生进程，拒绝接管外部监听者。
-
-Raster Mosaic Runtime 归 Manager 管理，随普通 Manager 启停入口运行；开发使用原生进程，不以 Docker 镜像兜底。环境隔离、GDAL 准备和依赖同步规则统一见[生命周期规范](../spec/addp开发服务生命周期与构建身份规范.md#三运行时依赖构建输入)。需要更新依赖时，由用户执行 `./scripts/dev/restart.sh -manager`，先停止所属 Runtime 再准备；运行中或端口被占用时不得改写环境。
-
-Spark Workflow 的依赖准备、原生启动与产品镜像入口统一见 [Spark README](../../engines/spark-workflow/README.md#配置与启动)。macOS 需在 `/etc/hosts` 配置 `127.0.0.1 host.docker.internal`，Docker Worker 保留内置解析，确保 Driver 与 Worker 都能访问相同的数据端点和 Driver 动态端口。该方式无需启用 Docker Desktop host networking。修改源码后，由用户执行 `./scripts/dev/restart.sh -spark-workflow`；完整重启时序与失败处理见[生命周期规范](../spec/addp开发服务生命周期与构建身份规范.md#一生命周期互斥)。
-
-Model3D Workflow 的原生开发、产品镜像构建与挂载配置统一见 [Model3D README](../../engines/model3d-workflow/README.md)。容器部署时，NFS/localfs 数据根必须挂载到 Runtime，且 Manager 传给 operator 的本地路径在容器内仍可访问。
-
-Manager 的 GLB 快显 artifact 统一使用 ADDP infra MinIO 配置，不另设 `model3d_workflow` 专用 endpoint。Compose 部署时，Manager 与 Runtime 同在 Compose 网络内，统一访问 `minio:9000`；macOS 原生开发时，两者统一访问实际 Infra MinIO 宿主机端口。
-
-PointCloud Workflow 的依赖准备、原生启动与产品镜像入口统一见 [PointCloud README](../../engines/pointcloud-workflow/README.md)。开发服务使用独立 Conda 前缀，PDAL、GDAL、PROJ、E57 原生库与资源目录属于该环境，不继承 Homebrew 或 Conda base 的资源、插件路径；运行中只校验环境，不修改依赖。
-
-原生开发直接读取宿主机 NFS 路径；COPC 先写入 `POINTCLOUD_WORK_HOST_PATH` 指定的受控工作目录（默认 `data/pointcloud-work`），再按 access plan 发布到目标存储，目录须有足够磁盘空间。需要更新依赖时，由用户执行 `./scripts/dev/restart.sh -pointcloud-workflow`，先停止所选 Runtime 再准备；准备失败不启动。
-
-Document Workflow 的依赖准备、原生启动与产品容器说明统一见 [Document Workflow README](../../engines/document-workflow/README.md#启动)。开发态只处理可信文件，以非 root 开发用户运行；独立 venv、LibreOffice profile 和临时目录不提供文件系统沙箱。产品 Compose 保留正式容器镜像及非 root、只读根文件系统和能力限制。需重启时，由用户执行 `./scripts/dev/restart.sh -document-workflow`；检测到同名 `document-workflow-engine` 容器或外部监听者时，开发入口拒绝启动。
-
-点云 COPC artifact 统一使用 ADDP infra MinIO 配置。原生开发直接访问 access plan 中的宿主机实际端点；产品 Compose 使用其 Docker 网络端点。
-
-Develop 向 NFS 输出 UDBX 时，仍在执行期向 Runtime 传入所选 NFS 引擎连接事实和相对输出路径，不预设 SuperMap 专用挂载目录；NFS 依赖及 Linux mount、`SYS_ADMIN` 等容器挂载权限统一按[SuperMap README](../../engines/supermap-workflow/README.md#本地依赖与两层镜像)配置。
+构建、推送、发布包和镜像来源见[构建打包与推送](../../scripts/docs/构建打包与推送.md#完整构建流程)。生成包不代表镜像已送达、服务已启动或业务已验收。
 
 ### 第四步: 本地 Docker Compose 模式
 
@@ -481,37 +422,23 @@ docker compose -f docker-compose.runtimes.yml -f scripts/dev/docker-compose.maps
 
 ### 第五步: 生产模式
 
-独立的 System、Meta、Gateway 部署初次发布时指定平台数据库产品。后续启动和发布可从同一 Compose 项目、同一网络的已有 System 容器读回选型，已停止的容器也可识别。配置与现有实例冲突时，入口会在准备数据库前报错；清空应用容器后，使用站点配置中的选型。仅制作镜像包时仍由发布配置决定目标。
-
-在构建机从固定源码准备发布并打包。项目配置和密钥单独交付：
+构建机从固定源码打包，目标机接收发布包、镜像和独立站点配置：
 
 ```bash
 bash scripts/prod/deploy.sh v1.0.0 --skip-deploy
 bash scripts/build/package.sh --mode images
 ```
 
-目标机接收发布包和独立站点配置，按包内 README 校验文件、导入镜像并配置站点。五项选型和新装、升级、普通启动所用命令见[Infra 交付核对](../../scripts/prod/README.md#全量-compose-的-infra-交付核对)。首次登录前用包内 IAM CLI 按[站点管理员模式](addp%20IAM三员初始化操作指南.md)初始化。可访问内网 Registry 的部署也可使用 [Registry 模式](../../scripts/build/README.md#两种部署模式)。服务启动顺序见 Prod README 的[启动流程](../../scripts/prod/README.md#启动流程)。
-
-需要监控生产主机时，按[主机采集](../../scripts/prod/README.md#主机采集)在每台纳管主机独立安装、接入并核对实际样本。
-
-容器状态、Nginx 回环 HTTP 探测及失败/覆盖边界统一见[健康检查正文](../../scripts/prod/README.md#health-checksh)，排查见[健康检查失败](../../scripts/prod/README.md#问题-3-健康检查失败)。公开 HTTPS、认证与业务数据结果须从实际消费入口独立验收；标准门禁见[测试与验收规范](../spec/addp测试与验收规范.md)。
-
-**访问地址**：公开 origin 和根 `.env` 配置见[配置规范的环境变量参考](../spec/configuration/环境变量参考.md#根目录-env)；默认访问地址、Nginx 端口及监听范围见[端口规范](../spec/addp端口分配.md)。Console、模块前端和管理 API 经 Nginx 平台入口访问。已发布服务使用独立的 `ADDP_PUBLISHED_SERVICE_ORIGIN`，由 `NGINX_PUBLISHED_BIND_HOST` 与 `NGINX_PUBLISHED_PORT` 控制映射，容器内仍使用稳定服务名和端口，不额外发布应用模块宿主机端口。域名、HTTPS 或上级反向代理部署须将 `ADDP_PUBLIC_ORIGIN` 设为用户实际访问的 origin；`NGINX_BIND_HOST` 单独控制宿主机监听范围，隔离验收限制为 `127.0.0.1`。
+生产安装、五项数据库选型、Infra Compose、IAM 初始化、主机采集和健康检查见[Prod README](../../scripts/prod/README.md#启动流程)。容器状态、回环 HTTP、公开 HTTPS 和业务就绪分别判断，公开 origin、Nginx 监听范围和 HTTPS 反向代理见[配置规范](../spec/configuration/环境变量参考.md#根目录-env)与[端口规范](../spec/addp端口分配.md)。生产业务验收必须从真实公开入口执行，容器健康不能代替业务通过。
 
 ### 构建和部署
 
-各模式的主要执行命令见上文；目录职责、脚本参数与专题入口统一从[脚本总入口](../../scripts/README.md#目录入口)查阅，平台编排命令见[根 Makefile](../../Makefile)。
-
-现存 Swarm 脚本的部署缺口与操作范围见[生产指南](../../scripts/prod/README.md#swarm)。
+脚本目录和参数从[脚本总入口](../../scripts/README.md#目录入口)进入，发布包、镜像推送、Swarm 缺口和恢复边界分别见[构建打包与推送](../../scripts/docs/构建打包与推送.md#完整构建流程)和[生产指南](../../scripts/prod/README.md#swarm)。
 
 ### Backend 与 Worker 启动顺序
 
-Backend 与 Worker 的迁移职责、就绪依赖和并行启动规则统一见[生命周期规范](../spec/addp开发服务生命周期与构建身份规范.md#模块迁移与-worker-启动顺序)。结构升级前，必须先停止相关 Worker 领取任务并结束在途任务，再执行迁移和恢复；禁止旧 Worker 与新 schema 混跑。
+Backend/Worker 迁移职责、停止领取、Swagger 预检、schema 版本和并行启动见[生命周期规范](../spec/addp开发服务生命周期与构建身份规范.md#模块迁移与-worker-启动顺序)。迁移前先停止受影响 Worker 和在途任务，禁止旧 Worker 与新 schema 混跑。
 
 ## 模块实例运行日志部署
 
-应用通过标准生命周期入口接入运行日志；设施组件、初始化、启停、状态检查、备份范围和验证入口统一见 [Infra 运行日志专题](../../scripts/infra/docs/运行日志.md#模块实例运行日志)。
-
-System 平台系统管理员可在“模块管理 → 服务实例 → 查看日志”按实例查看。权限迁移会失效受影响管理员的旧授权会话，需要重新登录。应用重启不删除日志 Infra；Docker 和本机开发都写受控节点源目录，不通过 Docker Socket 或远端任意路径读取日志。普通 `docker logs` 主要用于容器入口和日志设施自身错误，模块正文以本入口为准。
-
-集中日志默认保留 7 天；节点源默认最长保留 48 小时，并受磁盘额度限制。日志可能丢失，不承诺零丢失归档或自动备份；限额、清理与已知缺口见[运行日志规范](../spec/addp模块服务运行日志规范.md#三设施容量与可靠性)。
+模块正文日志、设施初始化、启停、状态、备份和验证入口统一见[Infra 运行日志专题](../../scripts/infra/docs/运行日志.md#模块实例运行日志)。System 管理员按实例查看日志，权限迁移可能使旧会话失效，需重新登录。Docker 和原生开发都写受控节点目录，不通过 Docker Socket 或远端任意路径读取正文。默认集中日志保留 7 天，节点源最长 48 小时并受磁盘额度限制。日志可能丢失，不承诺零丢失归档或自动备份。
