@@ -1,7 +1,9 @@
 import json
 import unittest
+from unittest.mock import AsyncMock, patch
 
 from services.runs import (
+    AgentRunStateError,
     ERROR_MESSAGE_MAX_LENGTH,
     STEP_FACTS_MAX_BYTES,
     attach_step_facts,
@@ -88,7 +90,62 @@ class _EntityDB:
         self.flush_count += 1
 
 
+class _RunCollectionDB:
+    def __init__(self, runs):
+        self.runs = runs
+        self.flush_count = 0
+
+    async def execute(self, _statement):
+        class Result:
+            def __init__(self, runs):
+                self.runs = runs
+
+            def scalars(self):
+                return self
+
+            def all(self):
+                return self.runs
+
+        return Result(self.runs)
+
+    async def flush(self):
+        self.flush_count += 1
+
+
 class AgentRunLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reconcile_marks_only_runs_owned_by_an_old_runtime_instance(self):
+        import uuid
+        from agents.checkpoint import new_checkpoint
+        from models.run import AgentRun
+        from services.runs import reconcile_orphaned_agent_runs
+
+        old_checkpoint = new_checkpoint()
+        old_checkpoint["runtime_instance_id"] = "runtime-old"
+        running = AgentRun(id=uuid.uuid4(), session_id=12, user_id=3, tenant_id=5,
+                           initial_protocol_run_id="running", status="running",
+                           checkpoint=old_checkpoint)
+        waiting = AgentRun(id=uuid.uuid4(), session_id=12, user_id=3, tenant_id=5,
+                           initial_protocol_run_id="waiting", status="waiting",
+                           checkpoint=old_checkpoint)
+        legacy = AgentRun(id=uuid.uuid4(), session_id=12, user_id=3, tenant_id=5,
+                          initial_protocol_run_id="legacy", status="running",
+                          checkpoint=new_checkpoint())
+        db = _RunCollectionDB([running, waiting, legacy])
+
+        with patch("services.run_events.append_run_event", new=AsyncMock()) as append_event:
+            count = await reconcile_orphaned_agent_runs(db, runtime_instance_id="runtime-new")
+
+        self.assertEqual(count, 1)
+        self.assertEqual(running.status, "failed")
+        self.assertEqual(running.error_code, "runtime_process_lost")
+        self.assertEqual(waiting.status, "waiting")
+        self.assertEqual(legacy.status, "running")
+        self.assertEqual(append_event.await_count, 2)
+        self.assertEqual(
+            append_event.await_args_list[-1].kwargs["event_payload"]["code"],
+            "runtime_process_lost",
+        )
+
     async def test_text_resume_keeps_run_and_skill_but_invalidates_operation_reviews(self):
         import uuid
         from agents.checkpoint import new_checkpoint
@@ -158,6 +215,7 @@ class AgentRunLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resumed.status, "running")
 
     async def test_retry_reuses_failed_agent_run(self):
+        from services.runtime import current_runtime_instance_id
         from models.run import AgentRun
 
         run = AgentRun(
@@ -166,7 +224,8 @@ class AgentRunLifecycleTests(unittest.IsolatedAsyncioTestCase):
             tenant_id=5,
             initial_protocol_run_id="initial-1",
             status="failed",
-            checkpoint={},
+            checkpoint={"schema": "addp.agent-checkpoint/v1", "submitted_message_id": "user-message-1",
+                        "runtime_instance_id": "old-process"},
             error_source="client",
             error_code="client_disconnected",
             error_message="断线",
@@ -183,10 +242,34 @@ class AgentRunLifecycleTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertIs(retried, run)
+        self.assertEqual(run.checkpoint["submitted_message_id"], "user-message-1")
+        self.assertEqual(run.checkpoint["runtime_instance_id"], current_runtime_instance_id())
         self.assertEqual(run.status, "running")
         self.assertIsNone(run.error_source)
         self.assertIsNone(run.error_code)
         self.assertEqual(db.flush_count, 1)
+
+    async def test_retry_rejects_legacy_run_without_original_message_binding(self):
+        from models.run import AgentRun
+
+        run = AgentRun(
+            session_id=12,
+            user_id=3,
+            tenant_id=5,
+            initial_protocol_run_id="initial-legacy",
+            status="failed",
+            checkpoint={},
+        )
+        run.id = __import__("uuid").uuid4()
+
+        with self.assertRaisesRegex(AgentRunStateError, "缺少原始用户消息"):
+            await retry_agent_run(
+                _DB(run),
+                agent_run_id=run.id,
+                session_id=12,
+                user_id=3,
+                tenant_id=5,
+            )
 
     async def test_run_error_message_is_limited_at_persistence_boundary(self):
         from models.run import AgentRun

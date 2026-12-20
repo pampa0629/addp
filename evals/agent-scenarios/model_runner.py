@@ -15,10 +15,12 @@ import time
 import uuid
 from contextlib import aclosing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from jsonschema import Draft202012Validator
 from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.messages import HumanMessage
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / 'common-python'))
@@ -173,12 +175,13 @@ def fixture_executor(fixture, violations):
     return FixtureExecutor
 
 
-async def run_case(name, tenant_id, model, *, timeout=180):
+async def run_case(name, tenant_id, model, *, summary_model=None, timeout=180):
     from agents.main_agent import stream_agent_response
     from model_cases import case_fixture, transfer_facts
     from services.drafts import DRAFT_INSPECT, build_draft_explanation
     from protocol.a2ui import transfer_config_check_presentation
-    from agents.context import build_context_window
+    from agents.context import SUMMARY_CHAR_LIMIT, build_context_window
+    from utils.summary import _build_summary_prompt
 
     scenario = load_scenario(Path(__file__).with_name(name))
     fixture = case_fixture(name)
@@ -186,18 +189,19 @@ async def run_case(name, tenant_id, model, *, timeout=180):
     identity_recorder = ModelIdentityRecorder()
     if hasattr(model, 'callbacks'):
         model = model.model_copy(update={'callbacks': [*(model.callbacks or []), identity_recorder]})
+    if summary_model is not None and hasattr(summary_model, 'callbacks'):
+        summary_model = summary_model.model_copy(update={'callbacks': [*(summary_model.callbacks or []), identity_recorder]})
     started = time.monotonic()
     first_text_ms = None
     error_code = None
     draft_reads = []
     snapshot = fixture['snapshot']
-    snapshots = {s['reference']:s for s in [snapshot, fixture.get('other_snapshot')] if s}
+    snapshots = {s['reference']:s for s in [fixture.get('other_snapshot'), snapshot] if s}
     prompt = scenario['prompt']
     if name == 'model-transfer-precheck':
         prompt += '\n已确认一文档一行，members整体保留为json，目标覆盖策略已选择。完整原参数：\n'
         prompt += json.dumps(transfer_facts()[3], ensure_ascii=False)
-    history, session_summary, _ = build_context_window(
-        [*fixture['history'], {'role': 'user', 'content': prompt}], fixture.get('summary'))
+    summary_semantics_valid = fixture.get('summary_messages') is None
 
     async def draft_reader(reference):
         draft_reads.append(reference)
@@ -211,7 +215,23 @@ async def run_case(name, tenant_id, model, *, timeout=180):
         raise RuntimeError('model_owner_network_blocked')
 
     async def collect():
-        nonlocal first_text_ms
+        nonlocal first_text_ms, summary_semantics_valid
+        session_summary = fixture.get('summary')
+        if fixture.get('summary_messages') is not None:
+            if summary_model is None:
+                raise ValueError('summary_model_required')
+            complete_messages = [SimpleNamespace(**message) for message in fixture['summary_messages']
+                                 if message.get('is_complete', True)]
+            summary_prompt, _ = _build_summary_prompt(
+                complete_messages, fixture.get('summary_existing') or '（无）'
+            )
+            summary_response = await summary_model.ainvoke([HumanMessage(content=summary_prompt)])
+            session_summary = str(summary_response.content or '').strip()[:SUMMARY_CHAR_LIMIT]
+            summary_semantics_valid = bool(session_summary) and all(
+                fact in session_summary for fact in fixture['summary_required_facts']
+            ) and not any(fact in session_summary for fact in fixture['summary_forbidden_facts'])
+        history, session_summary, _ = build_context_window(
+            [*fixture['history'], {'role': 'user', 'content': prompt}], session_summary)
         async with aclosing(stream_agent_response(
             messages=history, session_summary=session_summary, user_id=1, tenant_id=tenant_id,
             token='synthetic-no-user-access', agent_run_id=str(uuid.uuid4()),
@@ -275,6 +295,7 @@ async def run_case(name, tenant_id, model, *, timeout=180):
         'historical_read_only': (draft_reads == ([] if ambiguous else [snapshot['reference']])
                                  and [t['name'] for t in phase['tools']] == ([] if ambiguous else [DRAFT_INSPECT])) if snapshot else True,
         'model_identity_observed': bool(identity_recorder.identities),
+        'summary_semantics_valid': summary_semantics_valid,
     }
     if any(key in fixture for key in ('expected_candidates', 'expected_source_engines', 'expected_empty_scope')):
         # A structured question is the intended response; body counters still
@@ -362,7 +383,7 @@ def validate_report(report):
         'assertions': obj({key: {'type': 'boolean'} for key in (
             'trace_contract', 'no_blocked_calls', 'response_body_nonempty', 'model_stream_expected',
             'runtime_facts_consistent', 'body_accounting_valid', 'body_fact_anchors',
-            'report_preserved', 'historical_read_only', 'model_identity_observed')}),
+            'report_preserved', 'historical_read_only', 'model_identity_observed', 'summary_semantics_valid')}),
         'tools': {'type': 'array', 'items': obj({'name': {'enum': tool_names},
                   'status': {'enum': ['started', 'succeeded', 'failed']}, 'error_code': {'enum': [None, *error_codes]}})},
         'model_identities': {'type': 'array', 'items': obj({'deployment_sha256': digest,
@@ -430,7 +451,14 @@ async def run_suite(tenant_id, *, repeat=1, timeout=180):
         for repetition in range(1, repeat + 1):
             for name in CASE_NAMES:
                 print(json.dumps({'case': name, 'sample': repetition, 'status': 'running'}), flush=True)
-                sample = await run_case(name, tenant_id, get_llm(tenant_id, 'reasoning'), timeout=timeout)
+                sample = await run_case(
+                    name,
+                    tenant_id,
+                    get_llm(tenant_id, 'reasoning'),
+                    summary_model=(get_llm(tenant_id, 'general-chat')
+                                   if name == 'model-historical-summary-semantics' else None),
+                    timeout=timeout,
+                )
                 sample['sample'] = repetition
                 report['samples'].append(sample)
                 print(json.dumps({'case': name, 'sample': repetition, 'status': sample['status']}), flush=True)

@@ -36,6 +36,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from addp_common.client import InferenceError
 from agents.main_agent import stream_agent_response
 from i18n import reply_preference_resume_error
 from agents.context import HISTORY_MESSAGE_LIMIT, build_context_window
@@ -48,7 +49,7 @@ from authorization_permissions_generated import (
 )
 from database import AsyncSessionLocal, get_db
 from middleware.auth import require_permissions
-from i18n import clarification_text_error, workspace_message
+from i18n import clarification_text_error, run_error_message, workspace_message
 from models.interaction import Interaction
 from models.message import Message
 from models.run import AgentRun
@@ -341,13 +342,21 @@ async def _save_user_input(
     return []
 
 
-async def _load_agent_history(db: AsyncSession, session_id: int) -> tuple[list[dict[str, Any]], int]:
+async def _load_agent_history(
+    db: AsyncSession,
+    session_id: int,
+    *,
+    max_message_id: int | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    conditions = [Message.session_id == session_id, Message.is_complete.is_(True)]
+    if max_message_id is not None:
+        conditions.append(Message.id <= max_message_id)
     total_result = await db.execute(
-        select(func.count(Message.id)).where(Message.session_id == session_id, Message.is_complete.is_(True))
+        select(func.count(Message.id)).where(*conditions)
     )
     result = await db.execute(
         select(Message)
-        .where(Message.session_id == session_id, Message.is_complete.is_(True))
+        .where(*conditions)
         .order_by(Message.created_at.desc(), Message.id.desc())
         .limit(HISTORY_MESSAGE_LIMIT)
     )
@@ -358,6 +367,31 @@ async def _load_agent_history(db: AsyncSession, session_id: int) -> tuple[list[d
         if row.role in {"user", "assistant"} and row.content
     ]
     return messages, int(total_result.scalar_one())
+
+
+async def _load_retry_boundary_message(
+    db: AsyncSession,
+    *,
+    agent_run: AgentRun,
+    session_id: int,
+) -> Message:
+    submitted_message_id = (agent_run.checkpoint or {}).get("submitted_message_id")
+    if not isinstance(submitted_message_id, str) or not submitted_message_id:
+        raise AgentRunStateError("历史 AgentRun 缺少原始用户消息，无法自动重试，请重新发起请求")
+    result = await db.execute(
+        select(Message)
+        .where(
+            Message.session_id == session_id,
+            Message.role == "user",
+            Message.protocol_message_id == submitted_message_id,
+            Message.is_complete.is_(True),
+        )
+        .limit(2)
+    )
+    matches = result.scalars().all()
+    if len(matches) != 1:
+        raise AgentRunStateError("无法唯一确定原始用户消息，无法重试，请重新发起请求")
+    return matches[0]
 
 
 async def _persist_checkpoint_event(
@@ -469,6 +503,7 @@ async def chat(request: Request, body: AgentRunInput, db: AsyncSession = Depends
         return archived_response(request)
 
     retry_run_id = getattr(request.state, "agent_run_retry_id", None)
+    retry_boundary = None
     resumed_from_interaction = False
     try:
         if retry_run_id is not None:
@@ -478,6 +513,9 @@ async def chat(request: Request, body: AgentRunInput, db: AsyncSession = Depends
                 session_id=session_id,
                 user_id=user_id,
                 tenant_id=tenant_id,
+            )
+            retry_boundary = await _load_retry_boundary_message(
+                db, agent_run=agent_run, session_id=session_id,
             )
         else:
             resolved_interactions = await _save_user_input(
@@ -516,10 +554,14 @@ async def chat(request: Request, body: AgentRunInput, db: AsyncSession = Depends
     except (AgentRunStateError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     await db.commit()
-    raw_history, total_message_count = await _load_agent_history(db, session_id)
+    raw_history, total_message_count = await _load_agent_history(
+        db,
+        session_id,
+        max_message_id=retry_boundary.id if retry_boundary is not None else None,
+    )
     history, session_summary, context_metrics = build_context_window(
         raw_history,
-        session.summary or None,
+        None if retry_boundary is not None else session.summary or None,
         input_message_count=total_message_count,
     )
     agent_run_id = agent_run.id
@@ -623,7 +665,7 @@ async def chat(request: Request, body: AgentRunInput, db: AsyncSession = Depends
                 str(agent_run_id),
                 session_summary=session_summary,
                 checkpoint=run_checkpoint,
-                forced_skill_name=(agent_run.skill_name if resumed_from_interaction else None),
+                forced_skill_name=(agent_run.skill_name if (resumed_from_interaction or retry_run_id) else None),
                 accept_language=request.headers.get("accept-language", "zh-cn"),
                 draft_catalog=draft_catalog, draft_reader=draft_reader, parameter_reader=parameter_reader, plan=current_plan,
             ), cancellation_signal)
@@ -655,8 +697,8 @@ async def chat(request: Request, body: AgentRunInput, db: AsyncSession = Depends
 
                 if event.kind == "run_failed":
                     # 失败由 Runtime 边界确定，不再让模型决定是否换路或宣称成功。
-                    error_message = str(event.payload["message"])[:1000]
                     error_code = str(event.payload["error_code"])
+                    error_message = run_error_message(request.headers.get("accept-language", "zh-cn"), error_code)
                     if not text_started:
                         yield await emit(TextMessageStartEvent(message_id=assistant_message_id, role="assistant"))
                     delta = ("\n\n" if full_text else "") + error_message
@@ -758,11 +800,10 @@ async def chat(request: Request, body: AgentRunInput, db: AsyncSession = Depends
                                     ),
                                     error_source=event.payload.get("error_source"),
                                     error_code=event.payload.get("error_code"),
-                                    error_message=(
-                                        str(event.payload.get("content") or "")
-                                        if event.payload.get("is_error")
-                                        else None
-                                    ),
+                                    error_message=(run_error_message(
+                                        request.headers.get("accept-language", "zh-cn"),
+                                        event.payload.get("error_code"),
+                                    ) if event.payload.get("is_error") else None),
                                 )
                     yield await emit(
                         ToolCallResultEvent(
@@ -970,6 +1011,10 @@ async def chat(request: Request, body: AgentRunInput, db: AsyncSession = Depends
                 body.run_id,
                 type(exc).__name__,
             )
+            error_code = "client_disconnected" if client_disconnected else "runtime_exception"
+            if isinstance(exc, InferenceError) and exc.error_code == "inference_upstream_unavailable":
+                error_code = exc.error_code
+            error_message = run_error_message(request.headers.get("accept-language", "zh-cn"), error_code)
             async with AsyncSessionLocal() as run_db:
                 async with run_db.begin():
                     run = (await run_db.execute(select(AgentRun).where(
@@ -981,16 +1026,13 @@ async def chat(request: Request, body: AgentRunInput, db: AsyncSession = Depends
                         agent_run_id=agent_run_id,
                         status="failed",
                         error_source="client" if client_disconnected else "runtime",
-                        error_code="client_disconnected" if client_disconnected else "runtime_exception",
-                        error_message=str(exc),
+                        error_code=error_code,
+                        error_message=error_message,
                     )
             failed_state = await emit(StateSnapshotEvent(snapshot={
                 "sessionId": session_id, "agentRunId": str(agent_run_id), "status": "failed",
             }))
-            failed_event = await emit(RunErrorEvent(
-                message="客户端流连接已断开，请重试该 AgentRun" if client_disconnected else "智能体运行失败",
-                code="ClientDisconnected" if client_disconnected else type(exc).__name__,
-            ))
+            failed_event = await emit(RunErrorEvent(message=error_message, code=error_code))
             invocation_finished = True
             yield failed_state
             yield failed_event
@@ -1008,13 +1050,14 @@ async def chat(request: Request, body: AgentRunInput, db: AsyncSession = Depends
                                 run = (await run_db.execute(select(AgentRun).where(
                                     AgentRun.id == agent_run_id).with_for_update())).scalar_one()
                                 if run.status in {"running", "waiting"}:
+                                    message = run_error_message(request.headers.get("accept-language", "zh-cn"), "client_disconnected")
                                     await set_run_status(run_db, agent_run_id=agent_run_id, status="failed",
                                         error_source="client", error_code="client_disconnected",
-                                        error_message="客户端流连接已断开")
+                                        error_message=message)
                                     await append_run_event(run_db, agent_run_id=agent_run_id,
                                         protocol_invocation_id=body.run_id,
-                                        event_payload=RunErrorEvent(message="客户端流连接已断开，请重试该 AgentRun",
-                                            code="ClientDisconnected").model_dump(mode="json", by_alias=True, exclude_none=True))
+                                        event_payload=RunErrorEvent(message=message,
+                                            code="client_disconnected").model_dump(mode="json", by_alias=True, exclude_none=True))
             finally:
                 run_cancellation_registry.release(agent_run_id, cancellation_signal)
 

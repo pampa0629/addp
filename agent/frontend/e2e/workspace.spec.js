@@ -273,17 +273,17 @@ test('pending interaction stays readable but disabled while archived and reopens
 })
 
 test('run failure summary survives refresh and keeps exact errors in expandable details', async ({ page }) => {
-  const runDetail = { status: 'failed', error_source: 'runtime', error_code: 'runtime_exception',
-    error_message: 'inference_upstream_unavailable: 上游推理服务暂时不可用', steps: [] }
+  const runDetail = { status: 'failed', error_source: 'runtime', error_code: 'inference_upstream_unavailable',
+    error_message: '推理服务暂时不可用，本轮已停止。请稍后显式重试。', steps: [] }
   const backend = await installWorkspace(page, { runDetail })
   await page.goto('/module-ui/agent/sessions/61')
   const openPanel = () => page.getByRole('button', { name: '过程与成果', exact: true }).click()
   await openPanel()
   const panel = page.getByRole('complementary', { name: '过程与成果' })
-  const unavailable = panel.getByText('上游推理服务暂时不可用，本轮运行已停止。', { exact: true })
+  const unavailable = panel.getByText('本轮运行因连接或推理服务中断而停止，可以显式重试。', { exact: true })
   await expect(unavailable).toBeVisible()
   await expect(panel.getByText('本轮没有工具步骤')).toBeVisible()
-  const technicalError = panel.getByText(/runtime_exception · inference_upstream_unavailable:/)
+  const technicalError = panel.getByText('runtime · inference_upstream_unavailable · 推理服务暂时不可用，本轮已停止。请稍后显式重试。', { exact: true })
   await expect(technicalError).not.toBeVisible()
   await panel.getByText('技术详情', { exact: true }).click()
   await expect(technicalError).toBeVisible()
@@ -293,12 +293,20 @@ test('run failure summary survives refresh and keeps exact errors in expandable 
   await expect(unavailable).toBeVisible()
   await expect(technicalError).not.toBeVisible()
 
-  runDetail.error_message = 'unexpected_model_error'
+  // A message prefix alone must never enable retry.
+  runDetail.error_code = 'runtime_exception'
+  runDetail.error_message = 'inference_upstream_unavailable: 旧提示'
   runDetail.steps = [{ id: 'observed-tool', tool_name: 'resource.facts.get', status: 'completed' }]
   await panel.getByRole('button', { name: '刷新列表', exact: true }).click()
-  await expect(panel.getByText('本轮运行已停止，可查看执行记录了解详情。')).toBeVisible()
+  await expect(panel.getByText('本轮运行已停止，请查看处理过程和正式记录后决定下一步。')).toBeVisible()
   await expect(unavailable).not.toBeVisible()
   await expect(panel.getByText('本轮没有工具步骤')).not.toBeVisible()
+  runDetail.error_source = 'owner'
+  runDetail.error_code = 'owner_api_error'
+  runDetail.error_message = '业务服务未完成本次调用，本轮已停止。请查看处理过程和正式记录。'
+  await panel.getByRole('button', { name: '刷新列表', exact: true }).click()
+  await expect(panel.getByText('本轮运行已停止，请修改要求后重新发起请求。', { exact: true })).toBeVisible()
+  await expect(unavailable).not.toBeVisible()
   expect(backend.unexpected).toEqual([])
   expect(backend.writes).toEqual([])
 })
