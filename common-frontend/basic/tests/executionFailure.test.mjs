@@ -920,6 +920,18 @@ test('execution results retain only the exact Monitor execution context', () => 
   }
 })
 
+test('task name is one opaque Monitor filter and cannot inject return parameters', () => {
+  const execution = { module: 'transfer', task_type: 'sync', execution_id: 'same-run' }
+  const name = '同步 A&B + #1&execution_id=other'
+  const back = '/monitor/executions?' + new URLSearchParams({ task_name: name, page: '3', page_size: '50', execution_id: 'same-run' })
+  const result = new URL(buildExecutionResultRoute(execution, back), 'http://console')
+  assert.equal(result.pathname, '/transfer/executions/same-run')
+  assert.equal(result.searchParams.get('return_to'), back)
+  for (const suffix of ['&task_name=other', '&execution_id=other', '&token=private', '#outside']) {
+    assert.equal(buildExecutionResultRoute(execution, back + suffix), '')
+  }
+})
+
 test('cleanup uses the System parent for lookup and the selected execution for return', () => {
   const parent = { module: 'system', task_type: 'cleanup', source: 'system', execution_id: 'parent' }
   assert.equal(buildExecutionResultRoute(parent), '/system/executions/parent')
