@@ -28,7 +28,7 @@ func environmentTestEngines() []common.EngineRuntimeDescriptor {
 
 func TestTaskEnvironmentWorkflowIdentity(t *testing.T) {
 	def := workflowExecutionContractFixture()
-	contract, err := buildWorkflowExecutionContract(def, workflowExecutionOperatorsFixture())
+	contract, err := buildWorkflowExecutionContract(def, workflowExecutionOperatorsFixture(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestTaskEnvironmentWorkflowIdentity(t *testing.T) {
 	req.Bindings = []models.TaskBinding{target}
 	tasks, _ := workflowTasksFromInterface(def["tasks"])
 	tasks[2]["params"].(map[string]any)["target_name"] = "different"
-	next, err := buildWorkflowExecutionContract(def, workflowExecutionOperatorsFixture())
+	next, err := buildWorkflowExecutionContract(def, workflowExecutionOperatorsFixture(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestTaskEnvironmentRasterFiles(t *testing.T) {
 		map[string]any{"id": "load", "operator": "raster_load", "depends_on": []any{}, "params": map[string]any{"locator": "addp://engine/1/path/test/dem.tif?type=file&item_id=8"}},
 		map[string]any{"id": "save", "operator": "raster_save", "depends_on": []any{"load"}, "params": map[string]any{"input_raster": map[string]any{"$ref": "load"}, "target_parent_locator": "addp://engine/1/path/test?type=directory", "target_name": "result.tif", "write_mode": "create"}},
 	}}
-	contract, err := buildWorkflowExecutionContract(def, operators)
+	contract, err := buildWorkflowExecutionContract(def, operators, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestTaskEnvironmentRasterFiles(t *testing.T) {
 func TestTaskReleaseWorkflowBinding(t *testing.T) {
 	def := workflowExecutionContractFixture()
 	operators := workflowExecutionOperatorsFixture()
-	contract, err := buildWorkflowExecutionContract(def, operators)
+	contract, err := buildWorkflowExecutionContract(def, operators, false)
 	if err != nil {
 		t.Fatal(err)
 	}
