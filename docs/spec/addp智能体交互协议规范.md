@@ -56,6 +56,8 @@ running|waiting -> cancelled
 
 `completed` 和 `cancelled` 是终态；`failed` 只能通过显式 retry 恢复；waiting 只能由对应 Interaction 的合法 resume 恢复。owner execution 生命周期不随 AgentRun 取消而自动取消。
 
+AgentRun 的 `running` 状态表示当前 Agent 进程正在处理。每个新接纳的运行记录当前 Agent 进程的运行实例标识。进程启动时，带有其他实例标识的遗留 `running` 运行收敛为 `failed`，错误码为 `runtime_process_lost`，并保留已保存的部分正文和安全事件。缺少实例标识的历史运行不自动判定为失效，需由用户重新发起或由后续专门恢复流程处理。`waiting` 运行是持久交互，进程重启后保持等待并允许原 Interaction 恢复。异常退出收敛不取消 owner execution，不自动重试业务 Tool，也不把未完成正文标记为完成。单个 Agent 部署入口只允许一个当前运行实例负责本模块的 AgentRun。
+
 Transfer 运行审批的合法状态检查收到 Owner 正式 `expired` 时，沿原 resume 完成 Interaction（answer.status 为 `expired`），由 Runtime 固定提示“审批已过期，未启动”并完成本次 AgentRun，不调用模型、启动或重新申请审批。该完成态不是批准或业务执行成功；原审批卡片随 Interaction 完成移除，持久消息、刷新及回放保持一致。客户端不能自报 expired 或仅按显示期限完成交互；Owner 不可达、身份／指纹不符和未知状态继续拒绝恢复。新审批只来自用户新的运行请求。
 
 Transfer 决定请求失败时，Agent 只按公开契约中的 HTTP 状态与稳定错误码展示安全的本地化原因：`409 + approval_request_mismatch` 表示审批请求／任务配置不匹配，`410 + approval_expired` 表示本次审批已过期。两者均不得被通用失败提示遮蔽；未知码、状态与码不符、网络错误或非法响应仍使用通用失败，不直接显示任意 Owner 正文，也不解析本地化文案。错误展示不改变 Owner 或 Agent Interaction 状态，不隐藏卡片、不额外发起检查、resume、业务重试、重新申请或启动；共享客户端既有 401 认证刷新流程保持。用户单独检查审批状态是另一操作；随后读到 pending 或 expired，不能倒推前一次决定的拒绝原因。原始拒绝码缺失的现场必须保留证据缺口，受控浏览器反例不能替代该现场验收。

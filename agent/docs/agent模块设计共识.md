@@ -117,6 +117,8 @@ AgentRun 使用唯一语义恢复路线：
 6. 所有模型调用经 Inference Runtime；Agent 只拥有 `reasoning`、`general-chat` Scenario Binding，同一 AgentRun 固定 reasoning Profile 快照，不拥有 Provider、Deployment 或 credential。
 6. 最终进入 `completed`、`failed` 或 `cancelled`。
 
+`running` 绑定接纳它的 Agent 进程运行实例。新进程启动时，只有带有其他实例标识的遗留 `running` 才收敛为 `failed/runtime_process_lost`。缺少实例标识的旧运行保留，避免在无法核实归属时误判活动运行。`waiting` 是持久 Interaction 状态，重启后保持等待。异常退出只收敛 Agent Runtime，不取消 owner execution，不自动重试业务 Tool，未完成正文继续保留为未完成消息。Agent 模块按单一当前运行实例处理 AgentRun，部署入口不得同时承载多个当前实例。
+
 AG-UI 请求中的 `runId` 是协议调用标识；AgentRun 是服务端逻辑运行身份。一次 AgentRun 可以经历初始调用和若干次 resume 调用，恢复身份以 Interaction 的 `agent_run_id` 为准。
 
 Interaction resume 沿用 AgentRun 已记录的 Skill 和 Tool 白名单，不重新执行主路由选择；协议调用 ID 可以变化，但业务运行身份和能力边界不变。

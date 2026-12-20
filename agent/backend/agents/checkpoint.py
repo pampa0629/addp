@@ -32,6 +32,7 @@ def new_checkpoint() -> dict[str, Any]:
         "transfer_source_scope": None,
         "reply_detail": "standard",
         "submitted_message_id": None,
+        "runtime_instance_id": None,
         "observed": {"workflow_engines": {}, "resources": {}, "platform_capabilities": {}, "operation_reviews": {}, "config_checks": {}, "run_approval": None, "transfer_source_candidates": []},
         "confirmed": {"workflow_engine": None, "transfer_source_engine": None, "resources": {}, "operation_reviews": {}, "run_approval": None},
     }
@@ -53,6 +54,12 @@ def normalize_checkpoint(value: Any) -> dict[str, Any]:
     ):
         raise ValueError("invalid_submitted_message_id")
     checkpoint["submitted_message_id"] = submitted_message_id
+    runtime_instance_id = value.get("runtime_instance_id")
+    if runtime_instance_id is not None and (
+        not isinstance(runtime_instance_id, str) or not 1 <= len(runtime_instance_id) <= 100
+    ):
+        raise ValueError("invalid_runtime_instance_id")
+    checkpoint["runtime_instance_id"] = runtime_instance_id
 
     reference = value.get("draft_ref")
     if reference is not None and not isinstance(reference, str):
