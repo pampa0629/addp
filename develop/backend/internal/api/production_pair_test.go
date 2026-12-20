@@ -393,13 +393,13 @@ func runProductionPair(t *testing.T, peer, kind string) {
 			post("/42/release-withdrawals", gin.H{"action": "offline", "message": "stop", "expected_head": 3}, code)
 		default:
 			var parent, receipt string
-			var version int
+			var version, target int
 			var denial string
-			_, err := fmt.Sscanf(action, "run %s %s %d %s", &parent, &receipt, &version, &denial)
+			_, err := fmt.Sscanf(action, "run %s %s %d %d %s", &parent, &receipt, &version, &target, &denial)
 			must(err)
-			child := run(receipt, parent, version, version, denial)
+			child := run(receipt, parent, version, target, denial)
 			if denial == "allow" {
-				history[child] = savedRun{version, version}
+				history[child] = savedRun{version, target}
 			}
 		}
 		_, err = fmt.Fprintln(in, "ok")
@@ -410,7 +410,7 @@ func runProductionPair(t *testing.T, peer, kind string) {
 	done = true
 	must(err)
 	manualOnly := kind == "workflow-write"
-	wantRuns := 7
+	wantRuns := 8
 	if manualOnly {
 		wantRuns = 3
 	}
@@ -444,7 +444,7 @@ func runProductionPair(t *testing.T, peer, kind string) {
 	}
 	var count int64
 	must(db.Model(&execution.TaskExecution{}).Where("module=? AND parent_execution_id IS NOT NULL", "develop").Count(&count).Error)
-	want := int64(8)
+	want := int64(9)
 	if manualOnly {
 		want = 0
 	}

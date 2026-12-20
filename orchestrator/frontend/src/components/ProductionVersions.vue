@@ -26,7 +26,8 @@
             <el-button type="danger" plain @click="act('offline', head)">{{ tr('offline') }}</el-button>
           </template>
         </div>
-        <ProductionImpact v-if="task.online" :key="task.release_number" :api="api" module="orchestrator" :task-id="task.id"
+        <ProductionImpact v-if="task.online" :release-number="task.release_number" :revision="head.revision"
+          :candidate="comparison === 'production' && selected ? selected.revision || selected.number : undefined" :api="api" module="orchestrator" :task-id="task.id"
           :can-read="auth.hasPermission('orchestrator.workflow.read')" />
         <el-tabs v-model="tab">
           <el-tab-pane name="draft" :label="tr('draft')">

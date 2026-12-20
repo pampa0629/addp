@@ -140,7 +140,7 @@ func TestProductionPairPeer(t *testing.T) {
 		publish(o, 1)
 	}
 	var history []func()
-	run := func(o *orch.Orchestration, want int64, denial string) {
+	run := func(o *orch.Orchestration, target, revision int64, denial string) {
 		t.Helper()
 		parent, err := svc.RunProduction(ctx, o.ID, 7, o.ReleaseNumber, service.ExecutionActor{PrincipalID: 9, TenantMembershipID: 1, AuthorizationVersion: 1})
 		must(err)
@@ -163,7 +163,7 @@ func TestProductionPairPeer(t *testing.T) {
 		if !ok || child == "" {
 			t.Fatal("missing child receipt")
 		}
-		checkpoint(fmt.Sprintf("run %s %s %d %s", parent.ExecutionID, child, want, denial))
+		checkpoint(fmt.Sprintf("run %s %s %d %d %s", parent.ExecutionID, child, revision, target, denial))
 		must(runner.Advance(ctx, *lease))
 		status := "failed"
 		if denial == "allow" {
@@ -183,7 +183,7 @@ func TestProductionPairPeer(t *testing.T) {
 			var frozen execution.ProductionPlan
 			must(json.Unmarshal(data, &frozen))
 			pin := frozen.Steps["read"]
-			if frozen.Release.TaskID != o.ID || frozen.Release.Number != release || frozen.Release.Revision != want || pin.TaskType != kind || pin.TaskID != 42 || pin.Number != want || pin.Revision != want {
+			if frozen.Release.TaskID != o.ID || frozen.Release.Number != release || frozen.Release.Revision != target || pin.TaskType != kind || pin.TaskID != 42 || pin.Number != target || pin.Revision != revision {
 				t.Fatal("historical production plan changed")
 			}
 		})
@@ -192,35 +192,68 @@ func TestProductionPairPeer(t *testing.T) {
 		if finished.Status != status {
 			t.Fatalf("flow %d status=%s want %s", o.ID, finished.Status, status)
 		}
-		t.Logf("flow %d release #%d pinned %s V%d: %s (%s)", o.ID, release, kind, want, status, denial)
+		t.Logf("flow %d release #%d pinned %s #%d / V%d: %s (%s)", o.ID, release, kind, target, revision, status, denial)
+	}
+	// Read the same tenant-scoped projection that the release panel consumes.
+	impactsFor := func(tenant uint) []repository.Impact {
+		t.Helper()
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest("GET", "/production-dependencies/develop/42", nil)
+		c.Params = gin.Params{{Key: "module", Value: "develop"}, {Key: "id", Value: "42"}}
+		setTestAuthorizationContext(c, tenant, 9)
+		h.Impacts(c)
+		var rows []repository.Impact
+		must(json.Unmarshal(w.Body.Bytes(), &rows))
+		if w.Code != http.StatusOK || rows == nil {
+			t.Fatal("missing impact response", w.Code)
+		}
+		return rows
 	}
 	checkpoint("save-v2")
-	run(a, 1, "allow")
-	run(b, 1, "allow")
+	run(a, 1, 1, "allow")
+	run(b, 1, 1, "allow")
 	checkpoint("publish-v2")
-	run(b, 1, "allow")
+	run(b, 1, 1, "allow")
 	publish(b, 2)
-	impacts, err := repo.Impacts(ctx, 7, "develop", 42)
-	must(err)
+	impacts := impactsFor(7)
 	if len(impacts) != 2 || impacts[0].ID != a.ID || impacts[0].TargetNumber != 1 || impacts[1].ID != b.ID || impacts[1].TargetNumber != 2 {
 		t.Fatal("selective upgrade drifted", impacts)
 	}
-	run(a, 1, "allow")
-	run(b, 2, "allow")
-	run(b, 2, "read")
+	run(a, 1, 1, "allow")
+	run(b, 2, 2, "allow")
+	run(b, 2, 2, "read")
 
 	checkpoint("rollback")
-	run(a, 1, "allow")
-	run(b, 2, "allow")
+	run(a, 1, 1, "allow")
+	run(b, 2, 2, "allow")
+	// A rollback is a new release even when it restores the original revision.
+	for _, owner := range []*orch.Orchestration{a, b} {
+		history, err := repo.History(ctx, owner, 0)
+		must(err)
+		if history.Latest["read"].Number != 3 || history.Latest["read"].Revision != 1 || history.Draft.Pins["read"].Number != owner.ReleaseNumber {
+			t.Fatal("rollback replaced an existing pin or lost the upgrade candidate")
+		}
+	}
+	publish(b, 3)
+	run(b, 3, 1, "allow")
+	impacts = impactsFor(7)
+	if len(impactsFor(8)) != 0 || len(impacts) != 2 ||
+		impacts[0].ID != a.ID || impacts[0].TargetNumber != 1 || impacts[0].TargetRevision != 1 ||
+		impacts[1].ID != b.ID || impacts[1].TargetNumber != 3 || impacts[1].TargetRevision != 1 {
+		t.Fatal("incorrect release identity after rollback", impacts)
+	}
 	activate(a, "pause")
 	activate(b, "offline")
-	impacts, err = repo.Impacts(ctx, 7, "develop", 42)
-	must(err)
+	impacts = impactsFor(7)
 	if len(impacts) != 1 || impacts[0].Enabled || impacts[0].ID != a.ID || !a.Online || a.NextRunAt != nil || a.AuthorizationRef != nil {
 		t.Fatal("pause dropped dependency or retained schedule")
 	}
 	checkpoint("blocked")
 	activate(a, "offline")
+	if len(impactsFor(7)) != 0 {
+		t.Fatal("offline owners still visible")
+	}
 	checkpoint("withdraw")
 	for _, verify := range history {
 		verify()

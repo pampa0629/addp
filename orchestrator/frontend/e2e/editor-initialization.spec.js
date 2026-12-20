@@ -272,6 +272,15 @@ test('production versions keep existing pins until explicitly upgraded', async (
   await expect(drawer.getByText('已上线 #2')).toBeVisible()
   const option = drawer.getByRole('checkbox')
   await expect(drawer).toContainText('Monthly')
+  await page.route('**/orchestrator/orchestrations/9/versions', route => route.fulfill({ json: {
+    task: { id: 9, online: true, release_number: 4 }, releases: [{ number: 4, revision: 3 }]
+  } }))
+  await page.route('**/orchestrator/orchestrations/9/versions/3', route => route.fulfill({ json: {
+    definition: { steps: [{ id: 'nested' }] },
+    pins: { nested: { module: 'orchestrator', task_type: 'orchestration', task_id: '21', number: '1', revision: '1' } }
+  } }))
+  await drawer.getByRole('button', { name: '核对升级 #2' }).click()
+  await expect(drawer.locator('.production-impact')).toContainText('间接引用')
   await expect(option).not.toBeChecked()
   await drawer.getByText('#3 · v2').click()
   await expect(option).toBeChecked()
@@ -285,6 +294,8 @@ test('production versions keep existing pins until explicitly upgraded', async (
   baselineUnavailable = false
   await drawer.getByRole('button', { name: '查看与比较' }).click()
   await expect(drawer.locator('.comparison')).toContainText('线上版本 V1 → V2')
+  await expect(drawer.locator('.production-impact')).toContainText('候选 V2 上线后')
+  await expect(drawer.locator('.production-impact')).toContainText('与候选版次不同')
   await expect(drawer.locator('.comparison')).toContainText('固定发布引用')
   await expect(drawer.getByRole('button', { name: '发布上线' })).toBeEnabled()
   await drawer.locator('.actions .el-select').click()

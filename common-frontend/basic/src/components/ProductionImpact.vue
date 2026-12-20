@@ -1,6 +1,9 @@
 <template>
   <section class="production-impact" :aria-busy="loading">
-    <strong>{{ label('title') }}</strong>
+    <div class="heading">
+      <strong>{{ label('title') }}</strong>
+      <el-button v-if="canRead && !loading && !failed" link type="primary" @click="load">{{ label('refresh') }}</el-button>
+    </div>
     <p v-if="!canRead">{{ label('denied') }}</p>
     <p v-else-if="loading">{{ label('loading') }}</p>
     <div v-else-if="failed" role="alert">
@@ -9,12 +12,28 @@
     </div>
     <p v-else-if="!rows.length">{{ label('empty') }}</p>
     <template v-else>
+      <p>{{ label('count', summary) }}</p>
       <p>{{ label('guard') }}</p>
+      <el-alert v-if="candidate" :closable="false" :type="manualOnly ? 'warning' : 'info'"
+        :title="label(manualOnly ? 'manual' : 'candidate', { revision: candidate })" />
       <ul>
         <li v-for="row in rows" :key="row.id + '/' + row.target_number">
-          {{ row.name }} (ID {{ row.id }}) · #{{ row.release_number }}
-          · {{ label('uses') }} #{{ row.target_number }} / V{{ row.target_revision }}
-          · {{ row.enabled ? row.schedule : label('inactive') }}
+          <div class="heading">
+            <strong>{{ row.name }} (ID {{ row.id }}) · #{{ row.release_number }}</strong>
+            <span>{{ row.enabled ? row.schedule : label('inactive') }}</span>
+          </div>
+          <span>{{ label('uses') }} #{{ row.target_number }} / V{{ row.target_revision }}</span>
+          <el-tag size="small" :type="row.target_number === releaseNumber ? 'success' : 'info'">
+            {{ label(row.target_number === releaseNumber ? 'current' : 'earlier') }}
+          </el-tag>
+          <span v-if="candidate">{{ label(row.target_revision === candidate ? 'same' : 'different') }}</span>
+          <el-button v-if="row.target_number < releaseNumber" link type="primary"
+            :loading="row.checking" @click="inspect(row)">{{ label('inspect') }} #{{ releaseNumber }}</el-button>
+          <p v-if="row.problem" role="alert">{{ label('unverified') }}</p>
+          <p v-else-if="row.steps?.length === 0">{{ label('nested') }}</p>
+          <p v-for="step in row.steps" :key="step.id">
+            {{ step.name }} · {{ label(step.status, { number: releaseNumber, revision }) }}
+          </p>
         </li>
       </ul>
     </template>
@@ -22,17 +41,26 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { inspectImpact } from '../utils/productionImpact.mjs'
+
 const props = defineProps({
   api: { type: Object, required: true }, canRead: Boolean,
-  module: { type: String, required: true }, taskId: { type: [Number, String], required: true }
+  module: { type: String, required: true }, taskId: { type: [Number, String], required: true },
+  releaseNumber: { type: Number, required: true }, revision: { type: Number, required: true },
+  candidate: Number, manualOnly: Boolean
 })
 const { t } = useI18n()
-const label = key => t('common.orchestration.impact.' + key)
+const label = (key, params) => t('common.orchestration.impact.' + key, params)
 const loading = ref(false)
 const failed = ref(false)
 const rows = ref([])
+const summary = computed(() => ({
+  owners: new Set(rows.value.map(r => r.id)).size,
+  pins: rows.value.length,
+  older: rows.value.filter(r => r.target_number < props.releaseNumber).length
+}))
 let generation = 0
 
 async function load() {
@@ -43,19 +71,42 @@ async function load() {
   if (!props.canRead) return
   try {
     const data = await props.api.impacts(props.module, props.taskId)
-    if (!Array.isArray(data)) throw new Error()
-    if (generation === current) rows.value = data
+    if (!Array.isArray(data) || data.some(row =>
+      ![row.id, row.release_number, row.target_number, row.target_revision].every(n => Number.isSafeInteger(n) && n > 0) ||
+      row.target_number > props.releaseNumber ||
+      (row.target_number === props.releaseNumber && row.target_revision !== props.revision)
+    )) throw new Error('invalid production dependency')
+    if (generation === current) rows.value = data.map(row => ({ ...row, steps: null, checking: false, problem: false }))
   } catch {
     if (generation === current) failed.value = true
   } finally {
     if (generation === current) loading.value = false
   }
 }
-watch(() => [props.module, props.taskId, props.canRead], load, { immediate: true })
+
+async function inspect(row) {
+  if (row.checking || !props.canRead) return
+  const current = generation
+  row.steps = null
+  row.problem = false
+  row.checking = true
+  try {
+    row.steps = await inspectImpact(props.api, row, props, () => current === generation && props.canRead)
+  } catch {
+    row.problem = true
+  } finally {
+    row.checking = false
+  }
+}
+
+watch(() => [props.module, props.taskId, props.canRead, props.releaseNumber, props.revision], load, { immediate: true })
 </script>
 
 <style scoped>
 .production-impact { background: var(--el-fill-color-light); padding: 12px; border-radius: var(--el-border-radius-base); overflow-wrap: anywhere; }
+.heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
 .production-impact p, .production-impact ul { margin: 6px 0 0; }
-.production-impact ul { padding-inline-start: 18px; }
+.production-impact ul { padding: 0; list-style: none; }
+.production-impact li { padding: 8px 0; border-top: 1px solid var(--el-border-color); }
+.production-impact li > span { margin-inline-end: 8px; }
 </style>

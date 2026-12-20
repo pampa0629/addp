@@ -624,3 +624,54 @@ test('release review requires the actual live baseline and compares it to the ch
   await expect(drawer.locator('.sql .added')).toHaveText('SELECT 3')
   await expect(drawer.getByRole('button', { name: '确认 · 上线' })).toBeEnabled()
 })
+
+test('production impact checks only the requested owner and distinguishes rollback releases', async ({ page }) => {
+  const task = { id: 41, name: 'roads', dev_type: 'query', status: 'active', production: { state: 'online', number: 3, revision: 1 } }
+  await installMockBackend(page, { taskItems: [task] })
+  const context = structuredClone(developAuthContext)
+  context.authorization.role_assignments[0].permissions.push('orchestrator.workflow.read')
+  await page.route('**/system/auth/context', route => fulfillJSON(route, context))
+  const base = '**/task-definitions/41'
+  await page.route(base + '/releases', route => fulfillJSON(route, { data: [{ action: 'rollback', number: 3, revision_number: 1 }] }))
+  await page.route(base + '/revisions?*', route => fulfillJSON(route, { data: [], total: 0 }))
+  let unavailable = false
+  await page.route('**/production-dependencies/develop/41', route => unavailable
+    ? route.fulfill({ status: 503, json: {} })
+    : fulfillJSON(route, [
+      { id: 11, name: 'Daily', release_number: 4, target_number: 1, target_revision: 1, enabled: false },
+      { id: 12, name: 'Weekly', release_number: 5, target_number: 3, target_revision: 1, enabled: true, schedule: '0 3 * * 1' },
+      { id: 12, name: 'Weekly', release_number: 5, target_number: 2, target_revision: 2, enabled: true, schedule: '0 3 * * 1' }
+    ]))
+  const requests = []
+  const pin = { module: 'develop', task_type: 'query', task_id: '41', number: '1', revision: '1' }
+  await page.route('**/orchestrator/orchestrations/**', route => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname.split('/orchestrations/')[1]
+    requests.push(req.method() + ' ' + path)
+    if (path === '11/versions') return fulfillJSON(route, {
+      task: { id: 11, online: true, release_number: 4 }, releases: [{ number: 4, revision: 2 }],
+      draft: { pins: { read: pin } }, latest: { read: { ...pin, number: '3' } }
+    })
+    if (path === '11/versions/2') return fulfillJSON(route, {
+      definition: { steps: [{ id: 'read', name: 'Read roads' }] }, pins: { read: pin }, checks: { read: 'newer' }
+    })
+    return route.fulfill({ status: 404, json: {} })
+  })
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: /已上线.*#3/ }).click()
+  const panel = page.locator('.production-impact')
+  await expect(panel).toContainText('共 2 个线上编排，3 条引用，其中 2 条固定在历史发布')
+  await expect(panel.locator('li').nth(1)).toContainText('当前发布')
+  await expect(panel.locator('li').nth(1).getByRole('button')).toHaveCount(0)
+  const daily = panel.locator('li').first()
+  await expect(daily).toContainText('定时未启用')
+  expect(requests).toEqual([])
+  await daily.getByRole('button', { name: '核对升级 #3' }).click()
+  await expect(daily).toContainText('Read roads · 可在编排草稿中选择 #3 / V1')
+  expect(requests).toEqual(['GET 11/versions', 'GET 11/versions/2'])
+  unavailable = true
+  await panel.getByRole('button', { name: '刷新引用' }).click()
+  await expect(panel).toContainText('无法确认线上依赖')
+  await expect(panel).not.toContainText('Daily')
+  await expect(panel).not.toContainText('没有线上编排引用此任务')
+})
