@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"time"
 
-	platformmysql "github.com/addp/common/infra/database/mysql"
 	"github.com/addp/system/internal/iam"
 	"github.com/ory/fosite"
 	"gorm.io/gorm"
@@ -26,7 +25,7 @@ func (s *Storage) ServiceCredentialResponseLifespan(ctx context.Context, request
 	db := s.dbFromContext(ctx)
 	clock := "clock_timestamp()"
 	if db.Dialector.Name() == "mysql" {
-		clock = platformmysql.WallClockSQL(db)
+		clock = "CURRENT_TIMESTAMP(6)"
 	}
 	if err := db.Raw("SELECT " + clock).Scan(&now).Error; err != nil {
 		return 0, fosite.ErrTemporarilyUnavailable
@@ -73,13 +72,12 @@ func (s *Storage) PopulateServiceCredentialSession(
 	if _, err := iam.NewRepository(db).LockPrincipal(ctx, *client.servicePrincipalID); err != nil {
 		return repositoryErrorToFosite(err)
 	}
-	issuedAt := "transaction_timestamp()"
+	issuedAt := issuanceTimeExpression(db)
 	// Grant validity uses the transaction clock independently of the issuance projection.
 	eligibilityTime := "now()"
 	serviceGrant := "oauth_client.grant_types = ARRAY['client_credentials']::text[]"
 	serviceRole := "'service_principal' = ANY(role.allowed_principal_types)"
 	if db.Dialector.Name() == "mysql" {
-		issuedAt = "CURRENT_TIMESTAMP(6)"
 		eligibilityTime = issuedAt
 		serviceGrant = "oauth_client.grant_types = JSON_ARRAY('client_credentials')"
 		serviceRole = `JSON_CONTAINS(role.allowed_principal_types, '"service_principal"')`

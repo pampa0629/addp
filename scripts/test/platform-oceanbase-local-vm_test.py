@@ -2,6 +2,7 @@
 import hashlib
 import json
 from importlib import import_module
+from unittest.mock import patch
 import os
 from pathlib import Path
 import tarfile
@@ -86,6 +87,21 @@ echo 'build -ldflags=-X github.com/addp/common/buildinfo.GitCommit=0000000000000
             self.assertIn("system: expected", run.stderr)
             self.assertFalse((work / "used").exists())
 
+    def test_guest_clock_rejects_backwards_step_before_image_load(self):
+        source = VM.read_text()
+        self.assertLess(source.index("<<'VM_CLOCK'"), source.index("vm_docker load"))
+        check = source.split("<<'VM_CLOCK'", 1)[1].split("\n", 1)[1].split("\nVM_CLOCK", 1)[0]
+        for after in (720_000_000, 1_000_000_000, 1_010_000_000):
+            with self.subTest(after=after), patch("time.monotonic", side_effect=[0, 10, 12]), \
+                    patch("time.time_ns", side_effect=[1_000_000_000, after]), \
+                    patch("time.sleep"), patch("builtins.print") as output:
+                if after < 1_000_000_000:
+                    with self.assertRaises(SystemExit):
+                        exec(check, {})
+                    output.assert_called_once_with("guest realtime moved backwards by 280000000 ns")
+                else:
+                    exec(check, {})
+
     def test_lima_collects_failure_and_checks_owned_cleanup(self):
         for status, code, residual, expected in (("Running", 42, "", 42), ("Stopped", 0, "leftover", 1),
                                                   ("Stopped", 0, "", 0)):
@@ -110,6 +126,7 @@ echo "$*" >> calls
 case "$*" in
   list*) echo "addp-oceanbase-ob $STATUS" ;;
   start*|stop*) ;;
+  *" python3 -") cat >/dev/null ;;
   *"sudo mktemp"*) echo /opt/addp-oceanbase-run.X1234567 ;;
   *"sudo rm -rf -- /opt/addp-oceanbase-run.X1234567"|*"sudo test ! -e /opt/addp-oceanbase-run.X1234567") ;;
   *"docker image inspect oceanbase/"*) echo 'sha256:eaa2c3b3513fa21e4a658f197c1deb93c9d6b6eb742cfa5ef0f085f82b9cec54 arm64 linux' ;;

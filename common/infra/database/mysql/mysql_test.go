@@ -174,13 +174,6 @@ func TestDeploymentProductAndConnectionDefaults(t *testing.T) {
 		}
 		for product, version := range map[string]string{"mysql": "8.0.46", "oceanbase": "5.7.25-OceanBase_CE-v4.4.2.1"} {
 			d.ServerVersion = version
-			expectedClock := "CURRENT_TIMESTAMP(6)"
-			if product == "oceanbase" {
-				expectedClock = "SYSDATE(6)"
-			}
-			if got := WallClockSQL(&gorm.DB{Config: &gorm.Config{Dialector: d}}); got != expectedClock {
-				t.Fatalf("clock on %s: %s", product, got)
-			}
 			if d.matches(provider) != (provider == product) {
 				t.Fatalf("server %s, deployment %s", version, provider)
 			}

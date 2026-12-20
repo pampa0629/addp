@@ -315,6 +315,8 @@ make test-changed
 
 ARM64 macOS 主机可用独立 Lima Linux VM 执行三节点验收。创建时分配 8 vCPU、48 GiB 内存和 80 GiB 磁盘，关闭主机目录挂载。准备端将 `ADDP_OCEANBASE_VM_PRODUCT_DIR` 指向同一干净提交的 Linux ARM64 发布目录，运行 `bash scripts/test/platform-oceanbase-local-vm-package.sh <新包目录>`。打包前核对 System、Gateway、Manager、Meta、Meta Worker、Security 的目标平台和提交，离线引导工具从该提交单独构建。包内包含源码快照、清单、镜像、产品及八个集群测试程序，覆盖 Common、System、Manager 和 Meta。
 
+运行前确保独占 VM 只有一个校时来源。曾在 guest 的 chrony 与 Lima 同时校时期间，观测到约每 10 秒回拨 280 毫秒，触发 OAuth 令牌家族的认证时间晚于创建时间约束。入口在镜像加载前连续观察 12 秒，发生回拨即停止并保留 `clock.txt`。入口不会更改系统时间或校时服务。此检查只证明采样窗口内的情况。若出现 3819 或跨节点读写异常，核对运行期间的时钟记录及数据库行版本，保留首个失败，禁止重放写入。
+
 运行端指定 `ADDP_OCEANBASE_VM_PACKAGE` 和尚不存在的 `ADDP_OCEANBASE_VM_EVIDENCE`，执行 `bash scripts/test/platform-oceanbase-local-vm.sh`。入口校验 SHA256SUMS、ARM64 镜像和测试程序，使用包内源码根目录和清单的提交默认执行 `manager-search`。可用 `ADDP_TEST_OCEANBASE_SYSTEM_HTTP` 选择 `0`、`1`、`failover`、`odp-failover`、`meta-scan` 或 `meta-worker-failover`，仅 `1` 可配合 `ADDP_TEST_OCEANBASE_RESTORE=1` 做恢复演练。全量 owner 验收另需正式发布清单和镜像。只归档本轮集群证据并检查容器、网络和卷残留，仅停止本轮启动的 VM。每轮解包到 VM 新目录，退出时删除本轮输入。
 
 Model3D 使用配套的 ARM64 zlib 转换器与工作流镜像。固定源码 `3a88c967b` 的 ARM64 发布候选为 `linux-arm64-zlib-20261219`，按打包脚本中的两个镜像摘要核对，保留旧标签和归档供回退。后续源码新增的算子需要在对应版本重新构建和验证。无网络转换器先独立转换固定 OSGB，校验预期 SHA-256。业务对象和平台成果使用不同的临时 RustFS 实例。普通租户用户经 Gateway 触发 GLB 生成，核对 Meta 和 Manager 领取及完成事件、OceanBase 结果行、运行时执行记录、血缘及 Gateway 分段与完整下载。独立读取 Manager 桶中对应的对象，要求字节与下载内容一致且摘要等于独立转换结果。删除任务和成果后核对内容不可访问、对象缺失和资源零残留。报告为集群归档内的 `manager-model3d.json`，单独导入镜像不计通过。

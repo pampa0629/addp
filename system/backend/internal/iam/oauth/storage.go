@@ -169,11 +169,7 @@ func (s *Storage) GetClient(ctx context.Context, id string) (fosite.Client, erro
 func (s *Storage) databaseNow(ctx context.Context) (time.Time, error) {
 	var now time.Time
 	db := s.dbFromContext(ctx)
-	clock := "transaction_timestamp()"
-	if db.Dialector.Name() == "mysql" {
-		clock = platformmysql.WallClockSQL(db)
-	}
-	if err := db.Raw("SELECT " + clock).Scan(&now).Error; err != nil {
+	if err := db.Raw("SELECT " + issuanceTimeExpression(db)).Scan(&now).Error; err != nil {
 		return time.Time{}, toFositeStorageError(err)
 	}
 	return now.UTC(), nil
@@ -184,6 +180,13 @@ func (s *Storage) tokenEvaluationTime(ctx context.Context) (time.Time, error) {
 		return s.databaseNow(ctx)
 	}
 	return s.now(), nil
+}
+
+func issuanceTimeExpression(db *gorm.DB) string {
+	if db.Dialector.Name() == "mysql" {
+		return "CURRENT_TIMESTAMP(6)"
+	}
+	return "transaction_timestamp()"
 }
 
 // Client assertion authentication is fail-closed until its replay table and key policy are enabled.

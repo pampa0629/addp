@@ -74,6 +74,22 @@ elif [[ "$status" != Running ]]; then
   fail "unexpected VM state: $status"
 fi
 vm_available=1
+# Check the guest directly. Host time and an NTP enabled flag cannot rule out
+# competing clock corrections inside the VM. Cover one Lima sync interval.
+limactl shell "$name" python3 - >"$evidence/clock.txt" <<'VM_CLOCK' || fail 'guest clock check failed, see clock.txt'
+import time
+
+deadline = time.monotonic() + 12
+previous = time.time_ns()
+while time.monotonic() < deadline:
+    time.sleep(0.01)
+    current = time.time_ns()
+    if current < previous:
+        print(f"guest realtime moved backwards by {previous - current} ns")
+        raise SystemExit(1)
+    previous = current
+print("no guest clock regression observed in 12 seconds")
+VM_CLOCK
 vm_docker load <"$image_tar" >"$evidence/image-load.log"
 vm_docker load <"$model3d_image_tar" >"$evidence/model3d-image-load.log"
 vm_docker tag sha256:79390b5e5af9ee6e7b1173ee3eac7fadf6751a545297672916b59bfa0ecf6f71 addp-oceanbase/build:fixed
