@@ -1,118 +1,64 @@
 # ADDP 本体定义与发布规范
 
-本文维护 Ontology 的 Tenant 原生定义、修订发布、假设性试算、单记录业务求值与平台能力发布消费契约。未实施的专业来源引用、跨来源绑定和 Graph 职责迁移见[后续设计](../plan/ADDP%20Ontology最小设计契约.md)。关系声明和手工试算不提供业务实例事实。
+本文维护 Ontology 的 Tenant 原生定义、修订发布、投影激活、语义读取、假设性试算和平台能力消费。专业来源与跨来源绑定见[后续设计](../plan/ADDP%20Ontology最小设计契约.md)。关系声明不等于业务实例事实，手工试算不等于生产指标。
 
 ## 一、语义层次与依赖
 
-| 层次 | 回答的问题 | 权威来源与当前边界 |
-| --- | --- | --- |
-| 平台能力语义 | 用户意图对应 ADDP 的哪些功能、Skill 和 Tool？ | 平台概念文档、模块接口契约、Skill 与 Tool Manifest；结合 System 当前模块登记、实际可用性和用户权限判断。Transfer 创建切片由 PG 选择权威 active，再经同版 FalkorDB 查询依赖并补全（见平台能力消费）；平台用户只读核实入口已实现，真实部署消费仍待验收。不把 Tenant 定义当作平台定义，不以平台本体建设为领域建模前置。 |
-| 租户领域语义 | 业务对象、关系、口径和规则是什么？ | Ontology 自有定义与明确引用的专业 owner。Standard、Model 可提供业务定义；Meta 提供结构事实，Quality 提供规则与检查结果，Catalog 提供企业身份、责任及治理关联。各类来源按专业含义消费，不自动转换为可编辑本体定义。 |
-| 运行时业务事实 | 本次授权读取中，具体对象处于什么状态？ | 数据读取 owner 的实际结果，绑定对象身份、时点、范围和完整性。业务数据留在原库；事实随读取变化，不写入本体定义包，也不要求复制到 FalkorDB。 |
+| 层次 | 权威与边界 |
+|---|---|
+| 平台能力语义 | PG active 定义、Skill/Tool Manifest、System 模块和用户权限；不把 Tenant 本体当平台能力，也不把静态定义当模块已部署。 |
+| 租户领域语义 | Ontology 自有定义及明确引用的 Standard/Model/Meta/Quality/Catalog owner；来源只按专业契约消费，不自动转为本体定义。 |
+| 运行时业务事实 | 数据 owner 在当前对象、时点、范围和完整性下的实际读取结果；事实不写入本体定义包或强制复制到 FalkorDB。 |
 
-Agent 将三层组合：平台能力语义辅助选择合法操作，领域语义说明业务含义与规则，运行时事实支撑具体判断。静态能力定义不证明对应模块已部署、Tool 可执行或用户有权限；本体关系声明也不证明实例关系已经存在。
-
-Ontology 不假设除 System 之外的任何业务模块已经部署或被用户使用，Agent 本身也不是 Ontology 的运行前置。自身 PG、FalkorDB 是必需 Infra；统一生命周期下 Alive 不要求 System 当时可达，HTTP Ready 要求自身必需 Infra 正常。其他业务模块不可达不影响 Ontology 启动、Ready、自有定义编辑发布或手工试算。
-
-跨模块协作按明确操作通过正式 Client SDK/API 发起，不跨 Schema、不保存业务连接凭据，不因 SDK 可导入就认为远端能力存在。依赖只约束使用它的请求：引用某个 Standard 修订或读取某个来源时，该 owner 缺席、不可达或拒绝访问应明确阻断本次操作，不能阻断无关本体功能。稳定 owner 引用和已发布内容不得静默改绑其他来源。
-
-客户端必须区分模块未提供、暂不可达、身份或权限拒绝、来源不存在、内容尚未建设、版本变化和观察不完整；可使用的公开分类以对应 owner 契约为准，404 等隐藏资源响应不得用于探测跨 Tenant 事实。上述情况不能统一解释为无数据、false 或空集合，不自动切换 owner，也不由 LLM 补齐未观察事实。Catalog 治理信息缺失不影响合法的独立本体操作，但显式选择的 Catalog 关联不可用时不能伪造其当前责任或审核状态。
+Agent 组合三层语义，但必须区分模块未提供、不可达、拒权、来源不存在、版本变化和观察不完整。不能统一解释为空、false 或无数据，也不能由模型补齐事实。Ontology 自身 PG/FalkorDB 是必需 Infra，其他业务模块不可达不影响本体编辑、发布或手工试算；被显式引用的 owner 不可用时只阻断当前操作。
 
 ## 二、原生定义与语义内核
 
-一个 Tenant 内的 Ontology 是定义聚合；成员以同一修订发布，草稿并发 version、业务 revision 和投影 generation 不可混用。支持原生类、属性、继承、关系声明、受限分类条件和规则的单记录 QueryService 绑定。
+Tenant 内 Ontology 是定义聚合。类、属性、继承、关系、分类条件和受限规则使用稳定身份，编译拒绝继承环、悬空引用、逆关系冲突和类型错误。传递性/逆关系声明不代表已推理实例。
 
-- 类、属性、关系和规则具有聚合内稳定身份。编译拒绝继承环、悬空引用、继承属性歧义、不一致逆关系及类型错误；声明传递性或逆关系不表示已执行实例推理。
-- 确定修订形成不可变快照；规范化 JSON 和 SHA-256 包含 Tenant、本体、修订、内核契约与编译器版本，快照本身不是发布成功或激活证明。
-- CEL 只支持布尔/字符串、等值、逻辑运算和字符串字面量有限集合成员判断。禁止宏、算术、动态类型、时间、正则、任意函数、网络/文件/数据库与隐式随机输入；有限枚举同时检查输入值与表达式字面量。
-- 分类条件只有一份规范表达式；扩展数值、日期、单位或集合运算前必须先明确精度、时区、溢出、来源与成本边界。指标聚合、连接、去重和空间计算仍归相应执行 owner。
+修订使用规范化 JSON、SHA-256、Tenant、本体、修订、内核和编译器版本冻结。CEL 仅允许布尔/字符串、等值、逻辑和有限集合成员判断，禁止宏、算术、动态类型、时间、正则、任意函数、网络/文件/数据库和随机输入。指标、连接、去重、空间计算归各执行 owner。
 
-区分输入事实状态与规则输出状态：
-
-| 层级 | 状态 | 含义 |
-| --- | --- | --- |
-| 输入事实 | 已知值 | owner 提供了可信且类型正确的值 |
-| 输入事实 | 已确认缺失 | owner 已完整观察该字段/关系，确认没有值；按具体业务规则处理 |
-| 输入事实 | 未知 | 未读取、无权限、映射缺失、抽样不完整或尚未确认；不能擅自补零/false |
-| 输入事实 | 无效 | 类型错误、来源矛盾或证据无法校验；不能作为正常值继续求值 |
-| 分类输出 | matched / not_matched | 证据足以确定条件成立/不成立 |
-| 分类输出 | unknown | 当前证据不足以判定 |
-| 分类输出 | error | 类型、执行、授权或依赖等错误导致未完成求值；不是业务不符合 |
-
-如果其他已知事实已足以决定布尔结果，可以在保留缺失证据的同时返回确定结果。例如活动已取消，即使日期尚未读取，也足以排除统计有效性。
-
-“内部使用”不是把所有关系都当成完整闭世界的理由。完整性必须限定到本次查询范围、权限范围、字段覆盖和分页状态；完整地读到一个空集合与只读到第一页是不同事实。
+输入事实与分类输出分开：`known`、`absent`、`unknown`、`invalid` 对应已知、完整确认缺失、未读取/无权限/不完整和不可用。分类输出为 `matched`、`not_matched`、`unknown` 或 `error`。不能把未知补零/false，完整读到空集合和只读第一页不是同一事实。
 
 ## 三、修订、投影与激活
 
-PG 保存 Ontology 身份、工作修订、不可变发布内容、发布审计、投影构建状态及当前激活指针。FalkorDB 保存由确定修订构建的关系投影与最小查询属性；图中不保存业务连接凭据。
+PG 保存本体、修订、冻结包、审计、投影状态和 active 指针。FalkorDB 只保存确定修订的关系投影，不存业务凭据。每个 Tenant/本体/发布修订/构建批次有独立 graph key，调用方不能传 graph key 或任意 Cypher。
 
-首版每个 Tenant、Ontology、发布修订及构建批次使用服务端生成的独立 graph key。调用方只提供业务身份，不能直接选择 graph key 或执行任意 Cypher。物理分图有助于隔离，但不能替代服务端 Tenant 和资源授权。
+生命周期为 `draft → in_review → published → withdrawn`。只有 draft 可改，published 冻结且不等于 projection ready 或 active。`version`、业务 revision、generation、activation_version 不可混用。
 
-规则求值从 PG 的确定修订加载权威定义；图查询返回成员身份和关系，必须能核对修订和摘要。禁止在 PG 与图中分别编辑规则，也不维护两个“当前版本”指针。
+- 创建/保存/提交/退回/发布/撤回都带精确 version，冲突不自动重试。
+- 发布在同事务冻结内容并创建 bounded execution、generation 和 activation_version 基线。User 身份来自 AuthContext，internal task 授权绑定 task_type/resource/revision/digest/generation，并与 Engine Access Scope 隔离。
+- 构建前恢复冻结快照并在新 graph key 中全量校验。激活前复核授权、lease、撤回和 activation_version，ready、active、审计和 execution success 原子提交。PG 行锁内不访问 System/FalkorDB。
+- 失败、取消、失权、过期租约或部分图不激活，不自动回放，原 active 保持。撤回当前修订清空 active，不自动回退历史。
+- 只允许对已 published 且旧 execution 已终结的 failed generation 做显式重建。重建请求必须携带 revision、失败 generation 和 activation_version，后继 generation 唯一；不改写旧定义、旧授权、旧图或首次构建记录。
+- 重建以当前请求人签发新 execution，不借用原发布者身份。恢复同一冻结快照并复核摘要，只有完整新图和激活基线通过才切换。
 
-定义生命周期为 `draft → in_review → published → withdrawn`，只有草稿可改；已发布内容冻结，published 不等于投影 ready 或当前 active。
-
-- `ontology.ontologies` 协调修订序号和唯一激活指针。创建使用 last_revision+1，不能同时存在其他 draft/in_review；保存、提交、退回、发布和撤回都携带精确 version，冲突不自动重试。
-- `ontology.revisions` 保存规范化包、摘要、状态和 version；`revision_events` 与业务变更同事务，已发布内容及审计不可改写。owner 迁移由 `common/schema.Migrate` 管理，不由 Ontology 初始化共享表。
-- 发布同事务冻结内容并创建 `ontology / semantic_projection` bounded execution、generation 及 activation_version 基线。用户主体取自 System AuthContext；internal_task 授权绑定 task_type/resource_id/revision/digest/generation，与 Engine Access Scope 互斥，不授予业务 Engine 访问权。
-- 意图提交后在同一请求栈签发并附加 System Execution Authorization；未准入不得领取。Supervisor 仅 Ready 时使用 Common claim/lease/fencing；锁顺序为本体头、修订、投影、execution，claim 单独提交后才进入 owner 事务。
-- 构建前恢复冻结快照并消费内部授权，在新 graph key 中构建并全量核验。激活前再次消费授权，并复核授权期限、lease、撤回和 activation_version；ready、active 指针、owner 激活审计与 execution success 原子提交。PG 行锁内不访问 System 或 FalkorDB。
-- 每次切换或撤回当前版本递增 activation_version。失败、取消、失权和过期租约不激活部分图，不自动重放写入，保留原 active；撤回当前修订清空 active，不自动回退历史修订。
-
-- 只重建仍为 published 修订的 failed 投影，且旧 execution 已终结并释放租约。请求必须携带修订 version、失败 generation 和明确确认的 activation_version；过期基线或重复重建冲突，不隐式重试。
-- 同一失败 generation 只能产生一个后继；同一修订至多有一个 pending/building 投影。后继再失败时须明确选择该后继重建，不允许从历史祖先分叉。ready 投影的主动替换不属于当前机制。
-- 新投影、新 execution 和重建请求审计同事务保存，保留 predecessor generation；不改写冻结定义、原 execution、旧授权或旧图。修订记录上的 generation/build_execution_id 只证明首次发布时的构建身份，不是“当前投影”指针；后续准入和执行一律以 owner 投影记录为准。
-- 首次构建和重建共用唯一准入与执行路径。准入显式指定 generation，以本次请求的 User Token 为新的 execution 签发授权；主体是本次已获发布权限的请求人，不借用原发布者身份。当前 Actor 必须与新 execution 中冻结的请求主体一致。
-- 重建再次恢复同一冻结快照并校验摘要，不读取最新来源定义。只有新图完整校验、授权复核及激活基线检查均通过才切换；失败继续保留原激活版本。
-- 撤回检查该修订的全部投影，原子取消尚未领取的重建，并阻断已领取投影激活；旧 generation 的迟到授权、终态回写不能影响新 generation。
-- 重建 HTTP 入口见下节管理契约；不提供 Agent 重建入口或历史图清理。
-
-
-图适配唯一使用 go-redis；每请求独占连接，取消关闭连接并拒绝迟到结果。已提交查询带非零服务端 timeout，最多 2 秒、每适配器最多 4 个在途请求，容量满立即拒绝；断连不表示写入未发生，不自动重放。FalkorDB 是私有 Infra，独立凭据和资源边界，不注册业务 Engine，不复用业务 Redis。历史图自动清理、ready 投影主动替换及未准入 pending 的自动超时收敛尚未交付。
+FalkorDB 适配通过唯一 go-redis 路径，每请求独占连接、可取消、非零 timeout，容量满拒绝，断连不重放。图自动历史清理、ready 投影主动替换和未准入 pending 自动收敛尚未交付。
 
 ## 四、管理入口与建模页面
 
-Backend 使用 Go/Gin，端口 8195，唯一 API 前缀 `/api/v1/ontology`，不改 Graph。管理路由仅接受当前 Tenant 的 User Access Token；主体、成员、租户和授权版本从 System AuthContext 取得，禁止请求体自报。只有下节的两个只读定义入口允许精确 Tool 的 Delegated Token；不开放 Service Token 或任意 Cypher。
+Backend 唯一前缀 `/api/v1/ontology`。管理路由只接受当前 Tenant User Access Token，主体、Tenant、成员和权限来自 AuthContext。`ontology.revision.read/update/publish` 和 `system.execution_authorization.create` 分别控制读取、编辑、发布/撤回和执行授权。管理路由拒绝 Delegated/Service Token，发布不借用 `platform.ontology_runtime`。
 
-`ontology.revision.read` 读取本体头、确定修订与确定 generation；`ontology.revision.update` 创建/保存草稿、提交审核、退回；`ontology.revision.publish` 发布/撤回，发布和失败重建同时要求 `system.execution_authorization.create`。Permission 均为 Tenant scope，自定义角色显式分配，不扩张既有用户角色。`platform.ontology_runtime` 用于模块注册及下文平台机器发布；不借用其权限执行 Tenant 发布。
+主要入口：
 
-- `GET /ontologies/{ontology_id}`：返回 last_revision、activation_version、active_revision/generation，不把 published 当作 active。
-- `GET /ontologies`：当前 Tenant 的本体头分页列表，固定按 ontology_id 升序；不按名称猜测或跨租户发现本体。
-- `GET /ontologies/{ontology_id}/revisions`：当前 Tenant 下确定本体的修订摘要分页列表，固定按 revision 降序。返回身份、version、status、digest、首次发布 generation/execution 与时间，不加载或返回定义 payload；完整内容仍由确定修订详情接口读取。不存在或属于其他 Tenant 的本体统一返回 404。
-- 两个管理列表仅接受 `page`、`page_size`，默认 1/20，每页最多 100；非规范正整数、重复/未知参数及超过有符号 32 位 OFFSET 范围的请求返回 400，不静默改写参数。响应复用 `data/total/page/page_size/total_pages`，越界页为 `data: []`；每次请求在同一只读 PG 快照内读取 total 和当前页，不承诺多个请求之间冻结列表。沿用 `ontology.revision.read`，不开放 Delegated Token 或增加新的权限。
-- `POST /ontologies/{ontology_id}/revisions`、`GET/PUT /ontologies/{ontology_id}/revisions/{revision}`：请求只提交原生定义成员，Scope 由路径、修订号和认证事实组成；保存携带精确 version。
-- 修订下 `POST /submit`、`/return`、`/publish`、`/withdraw`：精确 version，不接受内容；`POST /rebuild` 另带 failed_generation 和 activation_version。
-- `GET /ontologies/{ontology_id}/projections/{generation}`：仅返回当前 Tenant/本体的投影身份、状态、前驱和激活基线，不暴露授权、lease token 或图物理 key。
-- `GET /ontologies/{ontology_id}/revisions/{revision}/projection`：按重建前驱链读取该修订最新一次投影（不是 active 指针），便于发布/重建响应丢失后找回任务身份；没有投影返回 404。按无后继节点确定，不按客户端时间猜测或回退首次 generation。
+- `GET /ontologies` 和 `GET /ontologies/{id}` 只读当前 Tenant 的本体头，分页固定 `page/page_size`，默认 1/20，最多 100，越界返回空页。
+- `GET /ontologies/{id}/revisions` 返回 revision/version/status/digest/首次 generation，不返回定义 payload。
+- `POST /ontologies/{id}/revisions`、`GET/PUT .../revisions/{revision}` 创建/读写草稿，严格 version CAS。
+- `POST .../submit|return|publish|withdraw` 做状态转换，`POST .../rebuild` 需要 failed_generation 和 activation_version。
+- `GET .../projections/{generation}` 返回投影身份、状态、前驱和激活基线，不暴露凭据、lease token 或 graph key。
+- `GET .../revisions/{revision}/projection` 返回该修订最新投影，不能按时间猜测或回退首次 generation。
 
-发布/重建先提交 PG 意图，再在同一请求栈内签发并附加授权，成功返回 202（仅表示已准入，不表示 active）。准入失败返回 502 和稳定 `projection_admission_failed`，同时返回已提交的 revision/version/generation/execution_id；调用方必须按身份重新查询，不得盲重试发布。原修订不会因准入失败解冻，后续遵循显式失败重建。请求/进程中断产生的未准入 pending 不被领取，当前不自动补签或重放，可撤回修订；无授权 pending 的自动超时收敛不在当前机制范围。
+发布/重建成功只返回 202（已准入），不表示 active。准入失败返回稳定 `projection_admission_failed` 和 revision/version/generation/execution_id，调用方必须重新查询，不能盲重试。未准入 pending 当前不自动补签/重放。
 
-Backend 使用统一 Lifecycle，绑定监听后异步注册；Ready 同时要求 PG、带非零查询上限的 FalkorDB 就绪。Supervisor 只在自身就绪且 System 注册有效时领取；退出停止领取、取消并等待在途执行，限时关闭 HTTP，再等待注销。部署仅使用独立 `ONTOLOGY_SERVICE_CLIENT_SECRET`、`INFRA_FALKORDB_PASSWORD` 与部署地址，不注册 Business Engine。
-
-最小门禁为 T0 权限/Swagger/构建与生命周期登记、T1 正式路由鉴权与严格 DTO、T2 PG/FalkorDB 原有状态机及读取隔离。真实 System/Gateway 跨进程体验另需 T4，不以进程内认证夹具冒充已上线。
-
-Console 数据治理组提供独立 Ontology 入口，不改动 Graph。原生类型、属性、关系、规则使用同一份表单草稿，保存仍由现有 Backend 校验、编译和生成摘要；浏览器不执行 CEL。页面只消费当前 Tenant 的正式管理 API，不访问 PG 或 FalkorDB。
-
-模块内公开路由为 `/ontologies`、`/ontologies/new`、`/ontologies/:ontology_id`、`/ontologies/:ontology_id/revisions/:revision`。列表分页使用 `page`（默认 1 省略）；编辑器页签使用 `tab=properties|relations|rules`（默认 classes 省略）。新本体创建 revision 1；新修订从已保存定义复制并使用 head.last_revision+1。保存和状态流转携带精确 version；409 不自动重试、不覆盖本地编辑。发布/重建的 202 或含 intent 的 502 不表示激活，必须重新读取修订、最新投影与 active 指针；传输结果不确定时锁定写操作，要求显式重新加载后再决定下一步。投影 ready 也仅在 head.active_generation 匹配时显示为当前生效。
-
-首轮页面提供创建、保存、提交审核、退回草稿、发布、撤回和失败投影显式重建。操作同时受状态与 Permission 限制，发布/重建额外要求执行授权权限。离页保护、认证、语言、主题和 Console 导航复用 common-frontend。T0 检查生命周期和 CI 登记，T1 验证状态/请求契约，T3 使用独立端口与受控 API 夹具验证交互；不借此声称真实 T4 或 Agent 已通过。
+Console 只消费管理 API，页面路由为 `/ontologies`、`/ontologies/new`、`/ontologies/:id`、`/ontologies/:id/revisions/:revision`，页签 `classes/properties/relations/rules` 复用 common-frontend。保存和状态转换冲突返回 409，不自动覆盖本地编辑。投影 ready 只有在 generation 与 active 指针一致时才显示当前生效。
 
 ## 五、原生定义消费与假设性试算
 
-当前提供两个 Tool：`ontology.classes.list` 枚举用户明确指定本体在读取时已激活的类；`ontology.class.context` 使用前者返回的 revision、generation、activation_version 和明确 class_id 读取该类上下文。不跨本体猜测身份，不从名称推断业务实例。正式路径为 `GET /ontologies/{ontology_id}/semantic/classes` 与 `GET /ontologies/{ontology_id}/semantic/classes/{class_id}`，后者三个版本 query 必填；未知或重复 query 拒绝。
+正式 Tool 为 `ontology.classes.list` 和 `ontology.class.context`，API 为 `/semantic/classes` 与 `/semantic/classes/{class_id}`。只接受 Tenant User 或精确 `ontology.semantic.read` Delegated Token，不接受管理/Service Token。调用先在 PG 只读快照核对 published、ready、revision、generation、activation_version、digest，再从冻结原生定义构造有限结果；不能把 PG 读取伪装成图实例查询。
 
-两个入口只接受 Tenant User 或精确对应 Tool 的 Delegated Token，使用独立且可委托的 `ontology.semantic.read`，不沿用管理修订权限。管理路由仍拒绝委托令牌；不自动给已有角色增加权限。查询在同一 PG 只读快照中核对 head、published 修订与 ready 投影的身份/摘要，再从权威原生定义构造有界结果；不把 PG 定义读取描述成 FalkorDB 实例查询。输出固定本体、修订、generation、activation_version、digest 与 `knowledge_kind=native_definition`。未激活返回 409，固定版本已变化返回 409，跨 Tenant/不存在统一 404；读取时的绑定不保证后续调用仍激活。
+类上下文只返回类、完整祖先、属性、显式端点关系和直接绑定规则。关系声明不代表实例边，规则不执行 CEL。目录最多 64 项、响应 128 KiB，超限失败不截断。未激活/版本变化返回 409，跨 Tenant/不存在 404。
 
-类上下文包含该类、完整祖先、可用属性、以该类为显式端点的关系和直接绑定该类的规则；规则不隐式继承，关系不是实例边，不执行 CEL。无来源映射与业务事实时不宣称已验证真实数据。类目录最多 64 项，目录和上下文紧凑 JSON 最大 128 KiB，超限明确失败而非截断。SDK、Manifest、精确委托、Skill 与离线评测同次接入；真实身份 Online 验收仍单独报告。
-
-Console 在本体详情提供 `/ontologies/:ontology_id/trial` 页面，使用现有类目录与类上下文选择规则，不读取草稿、历史修订或业务数据。`POST /ontologies/{ontology_id}/semantic/rules/{rule_id}/trial` 仅接受 Tenant User 和 `ontology.semantic.read`；这是无持久化、无业务效果的定义消费，不扩展已有 Delegated Tool 的 scope，也不新增后台任务。
-
-请求体固定为类目录返回的 `revision`、`generation`、`activation_version` 与按规则变量名索引的 `inputs`。每项包含 `state=known|absent|unknown|invalid`；非 known 的 `value` 必须省略或为 null。输入最多 16 项，请求最多 96 KiB；不接受表达式、租户、来源凭证或任意 query。未提交变量按 unknown 处理；未知变量返回 400，未知规则返回 404。已知值类型或枚举错误、显式 invalid 输入属于试算结果 error，不当作“不匹配”。
-
-服务端复用唯一 CEL 内核，执行前后核对同一 published/ready 激活绑定；未激活或版本变化返回 409，不回退历史版本。HTTP 200 只表示试算得到结果，响应包含激活绑定、摘要及 `decision.mode=hypothetical`、规则依据、四态结果、输入状态和未决变量，不回显原始值，不持久化输入或输出。页面修改输入、规则、本体或重新加载时清除旧结果；冲突后保留输入但禁止继续试算，显式重新加载建立新基线。试算不是可信业务事实，也不是人数统计或质量检测。
-
-令牌轮换后的 AuthContext 重取不是本体或规则切换。重取期间隐藏定义和输入、取消在途试算并清除结果；只有同一 User、Tenant 和 Tenant Membership 经权威上下文重新确认且仍有语义读取权限时，才恢复同一路由下的内存输入，不自动重新提交试算。换主体、换租户/成员身份、退出、权限撤销或重取失败均清空旧数据；仍由试算接口验证原激活绑定，409 锁定不会被普通令牌刷新解除。输入不写入浏览器持久存储。
+`/semantic/rules/{rule_id}/trial` 是无持久化、无业务效果的四态试算。输入必须绑定 revision/generation/activation_version 和 typed `inputs`，最多 16 项/96 KiB，未知变量/规则、类型错误和失活状态分别拒绝。结果包含激活绑定、`mode=hypothetical`、规则依据和四态结果，不回显敏感原值，不写浏览器持久存储。认证刷新、租户/成员变化、退出、权限撤销或重取失败清空输入和结果。
 
 ### 单记录业务求值
 
@@ -243,3 +189,7 @@ Runtime 只主动读取本次由正式目录核验并写入检查点的所选 ca
 此定义的日期存在性分类范围与[已实现的 Outdoor 指标链路](Outdoor数据治理与指标实现规范.md)分开：它未实现日期不晚于观察日、事实绑定、取数、去重或指标计算，不能宣称与整条指标链路等价。合成北京演示夹具用于继承/未知输入测试，不作为真实成员关系模型或地域依据，也不自动供应到 Tenant。
 
 标准入口为 `make test-module MODULE=ontology`、`make test-ontology-postgres`、`make test-ontology-falkor`、`make test-agent-eval` 及实际影响的授权、Swagger、平台来源门禁。具体目标以根 Makefile 和[测试与验收规范](addp测试与验收规范.md)为准；本地原生定义联调与 T1/T2/T3 不替代正式隔离 T4，当前未取得 ontology-revision-lifecycle 正式通过证据。新能力同次登记标准门禁与 CI，不把准入/编译成功视为真实业务求值成功。
+
+## 验证要求
+
+至少验证：定义编译/并发、投影 generation fencing、发布/撤回/失败重建、管理 API 鉴权、语义 Tool、假设性试算、平台能力依赖、Transfer 预检、权限变化、凭据不泄漏、清理和响应版本。T0/T1、Ontology PG/FalkorDB T2、Agent eval、Swagger、Browser/Hosted T4 分层记录，未执行/跳过/取消不算通过。当前未取得完整 ontology-revision-lifecycle 正式通过证据。
