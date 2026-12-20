@@ -133,8 +133,14 @@ func (w *ProjectionWorker) Start(ctx context.Context) {
 		ticker := time.NewTicker(w.interval)
 		defer ticker.Stop()
 		for {
-			if err := w.ProcessNext(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			processed, err := w.processNext(ctx)
+			if err != nil && !errors.Is(err, context.Canceled) {
 				log.Printf("Catalog search projection failed: %v", err)
+			}
+			if processed {
+				// Drain available work without waiting for the next polling tick.
+				// The queue remains bounded by the database claim transaction.
+				continue
 			}
 			select {
 			case <-ctx.Done():
@@ -146,12 +152,17 @@ func (w *ProjectionWorker) Start(ctx context.Context) {
 }
 
 func (w *ProjectionWorker) ProcessNext(ctx context.Context) error {
+	_, err := w.processNext(ctx)
+	return err
+}
+
+func (w *ProjectionWorker) processNext(ctx context.Context) (bool, error) {
 	if w == nil || w.db == nil || w.index == nil {
-		return errors.New("Catalog projection worker is unavailable")
+		return false, errors.New("Catalog projection worker is unavailable")
 	}
 	task, err := w.claimNext(ctx)
 	if err != nil || task == nil {
-		return err
+		return task != nil, err
 	}
 	document, deleteDocument, builtVersion, err := buildCatalogSearchDocument(w.db.WithContext(ctx), task.TenantID, task.CatalogEntryID)
 	if err == nil {
@@ -163,14 +174,11 @@ func (w *ProjectionWorker) ProcessNext(ctx context.Context) error {
 	}
 	if err != nil {
 		if releaseErr := w.releaseFailed(ctx, *task); releaseErr != nil {
-			return fmt.Errorf("project Catalog entry: %v; release task: %w", err, releaseErr)
+			return true, fmt.Errorf("project Catalog entry: %v; release task: %w", err, releaseErr)
 		}
-		return fmt.Errorf("project Catalog entry %s: %w", task.CatalogEntryID, err)
+		return true, fmt.Errorf("project Catalog entry %s: %w", task.CatalogEntryID, err)
 	}
-	if err := w.completeTask(ctx, *task, builtVersion, deleteDocument); err != nil {
-		return err
-	}
-	return nil
+	return true, w.completeTask(ctx, *task, builtVersion, deleteDocument)
 }
 
 func (w *ProjectionWorker) completeTask(ctx context.Context, task models.ProjectionTask, builtVersion int64, deleteDocument bool) error {
