@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { globeSliceSelection, readGlobePoint, readSliceBatch } from '../../src/utils/netcdfGlobe.js'
-import { regionWindows, sectionPlan, startRestore } from '../../src/utils/netcdfGlobeRestore.js'
+import { prepareGlobe, regionWindows, sectionPlan, startRestore } from '../../src/utils/netcdfGlobeRestore.js'
 import { globeRegion, regionCurtain } from '../../src/utils/netcdfGlobeRegion.js'
 
 const variable = {
@@ -68,4 +68,70 @@ it('matches the complete five-vertex curtain and both faces, without fetching th
   expect(load).toHaveBeenCalledTimes(1)
   restore.clear()
   expect(load.mock.calls[0][1].aborted).toBe(false)
+})
+
+const mantle = { ...variable, preview: { ...variable.preview, view: 'mantle_sections' } }
+
+function restored({ batch }) {
+  return { format: 'netcdf', schema_version: 'gdal.netcdf.batch/v1', source_version: 'v1',
+    slices: batch.map(selection => ({
+      selection, source_version: 'v1', globe: selection.strides ? globe : undefined,
+      values: Array.from({ length: selection.height }, () => Array(selection.width).fill('1')),
+      valid: Array.from({ length: selection.height }, () => Array(selection.width).fill(true))
+    })) }
+}
+
+it('only joins complete restore groups for a mantle variable within byte and cell budgets', () => {
+  const large = { ...mantle, dimensions: mantle.dimensions.map(d => ({ ...d, size: '64' })) }
+  const long = { ...mantle, name: '深'.repeat(150) }
+  for (const [v, state, sizes] of [
+    [mantle, saved, [9]], [mantle, { ...saved, sections: false }, [5]],
+    [variable, saved, [1, 4, 4]], [mantle, { ...saved, pins: [{}] }, [1, 1, 4]],
+    [large, { ...saved, cell: [12, 22] }, [1, 2, 2]],
+    [long, { ...saved, variable: long.name }, [1, 4, 4]]
+  ]) {
+    const load = vi.fn(async () => ({}))
+    prepareGlobe(v, state, load).clear()
+    expect(load.mock.calls.map(([request]) => request.batch?.length ?? 1)).toEqual(sizes)
+    expect(load.mock.calls.every(([, signal]) => signal.aborted)).toBe(true)
+  }
+})
+
+it('shares a single restore read, discards unclaimed windows and binds the recomputed cell', async () => {
+  const load = vi.fn(async request => restored(request))
+  const early = prepareGlobe(mantle, saved, load)
+  const signal = new AbortController().signal
+  const overview = early.load(plane, signal)
+  const restore = startRestore(mantle, saved, plane, early.load)
+  early.clear()
+  expect((await overview).selection).toEqual(plane)
+  expect((await readGlobePoint(target, plane, restore.load, signal, true)).samples).toHaveLength(303)
+  const { windows } = sectionPlan(variable, saved.cell, 302)
+  expect(await readSliceBatch(windows, restore.load, signal, target)).toHaveLength(4)
+  expect(load).toHaveBeenCalledTimes(1)
+  restore.clear()
+  await readGlobePoint({ ...target, x: 0 }, plane, restore.load, signal, true)
+  expect(load.mock.calls[1][0].batch[0].x).toBe(0)
+})
+
+it('rejects a malformed or cancelled restore before returning even the overview', async () => {
+  for (const change of [
+    slices => slices.pop(),
+    slices => slices.reverse(),
+    slices => { slices[4].source_version = 'other' },
+    slices => { slices[1].values[0][0] = '2' },
+    slices => { slices[8].valid[0].pop() },
+    (_, controller) => controller.abort()
+  ]) {
+    const request = new AbortController()
+    const load = vi.fn(async selection => {
+      const response = restored(selection)
+      change(response.slices, request)
+      return response
+    })
+    const early = prepareGlobe(mantle, saved, load)
+    await expect(early.load(plane, request.signal)).rejects.toThrow()
+    early.clear()
+    expect(load).toHaveBeenCalledTimes(1)
+  }
 })
