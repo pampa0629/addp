@@ -1147,7 +1147,8 @@ class ChangedGateTest(unittest.TestCase):
             (revised, unit + "def source_plan(): pass\n", False, "full"),
             (revised, unit, True, "full"),
             ("def broken(", unit, False, "full"),
-            (original, unit, False, "full"),
+            # Source and tests are identical to base. Only the reviewed contract changed.
+            (original, unit, False, "documentation"),
         ):
             head = commit(code, cases, "# Results\n", extra)
             for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
