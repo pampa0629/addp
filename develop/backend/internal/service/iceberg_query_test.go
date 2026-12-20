@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/addp/common/client"
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/dbbridge"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/federatedquery"
@@ -22,7 +23,8 @@ import (
 
 func TestIcebergTableQueryExecutesOnlyItsFrozenReadSet(t *testing.T) {
 	target := plugin.EngineCatalogPath{Version: plugin.EngineCatalogPathVersion, EngineID: 11, Segments: []plugin.EngineCatalogSegment{{Term: "server", Kind: "server"}, {Term: "namespace", Kind: "namespace", Name: "a.b"}, {Term: "namespace", Kind: "namespace", Name: "华/北"}, {Term: "table", Kind: "table", Name: "测\"站"}}}
-	frozen := &models.FederatedQueryBinding{SourceEngineIDs: []uint{11}, Iceberg: &models.IcebergQueryTable{Target: target, Alias: "lake", TableUUID: "398c7d20-a189-4af0-b8d7-bc715c5b6b07", EngineVersion: 6}}
+	tableUUID := "398c7d20-a189-4af0-b8d7-bc715c5b6b07"
+	frozen := &models.FederatedQueryBinding{SourceEngineIDs: []uint{11}, Iceberg: &models.IcebergQueryTable{Target: target, Alias: "lake", TableUUID: tableUUID, EngineVersion: 6, Fields: []datatype.IcebergReadField{{TableUUID: tableUUID, FieldID: 1, Name: "id", Type: datatype.FieldTypeBigInt}}}}
 	binding := &federatedquery.ExecutionBinding{Audience: "duckdb"}
 	query := `SELECT *
         FROM "lake"."a.b"."华/北"."测""站" LIMIT 2001`
@@ -59,15 +61,43 @@ func TestIcebergTableQueryExecutesOnlyItsFrozenReadSet(t *testing.T) {
 
 func TestIcebergQueryRejectsUnsupportedProjectionWithStableCode(t *testing.T) {
 	for _, query := range []string{
-		`SELECT phone FROM "lake"."a.b"."events"`,
-		`SELECT phone AS contact FROM "lake"."a.b"."events"`,
 		`SELECT length(phone) AS digits FROM "lake"."a.b"."events"`,
 		`SELECT * FROM "lake"."a.b"."events" WHERE phone IS NOT NULL`,
 		`SELECT * FROM "lake"."a.b"."events" OFFSET 1`,
+		`SELECT phone + 1 FROM "lake"."a.b"."events"`,
 	} {
 		_, _, err := icebergQueryParts(query, "duckdb")
 		if plugin.QueryErrorCodeOf(err) != plugin.QueryErrorCodeIcebergQueryUnsupported {
 			t.Fatalf("query %q returned %v", query, err)
+		}
+	}
+}
+
+func TestIcebergDirectProjectionParserAcceptsFieldsAndAliases(t *testing.T) {
+	names, projections, limit, err := icebergQuerySelection(`SELECT "phone" AS "contact", "id" FROM "lake"."a.b"."events" LIMIT 8`, "duckdb")
+	if err != nil || limit != 8 || len(names) != 3 || len(projections) != 2 || projections[0] != (icebergProjection{Name: "phone", Alias: "contact"}) || projections[1].Name != "id" {
+		t.Fatalf("direct projection parse = names=%#v projections=%#v limit=%d err=%v", names, projections, limit, err)
+	}
+}
+
+func TestIcebergDirectProjectionFreezesNativeFieldIdentity(t *testing.T) {
+	table := &models.IcebergQueryTable{
+		TableUUID: "398c7d20-a189-4af0-b8d7-bc715c5b6b07",
+		IcebergFields: []datatype.FieldInfo{
+			{Name: "id", Type: datatype.FieldTypeBigInt, Nullable: false, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: "398c7d20-a189-4af0-b8d7-bc715c5b6b07", FieldID: 1}},
+			{Name: "phone", Type: datatype.FieldTypeString, Nullable: true, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: "398c7d20-a189-4af0-b8d7-bc715c5b6b07", FieldID: 7}},
+		},
+	}
+	fields, err := freezeIcebergFields(table, []icebergProjection{{Name: "phone", Alias: "contact"}})
+	if err != nil || len(fields) != 1 {
+		t.Fatalf("projection was not frozen: %#v %v", fields, err)
+	}
+	if fields[0].TableUUID != table.TableUUID || fields[0].FieldID != 7 || fields[0].Name != "phone" || fields[0].Alias != "contact" || fields[0].Type != datatype.FieldTypeString || !fields[0].Nullable {
+		t.Fatalf("native field identity changed: %#v", fields[0])
+	}
+	for _, projection := range []icebergProjection{{Name: "missing"}, {Name: "phone", Alias: "phone"}} {
+		if _, err := freezeIcebergFields(table, []icebergProjection{projection}); plugin.QueryErrorCodeOf(err) != plugin.QueryErrorCodeIcebergQueryUnsupported {
+			t.Fatalf("invalid projection admitted: %#v %v", projection, err)
 		}
 	}
 }
@@ -85,7 +115,10 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 	lake := commonmodels.EngineRuntimeDescriptor{ID: 11, EngineType: "iceberg_rest", Name: "lake", LifecycleState: "active", ConnectionStatus: "online", Version: 6, Capabilities: &sc}
 	execution := uuid.New()
 	tableUUID := uuid.NewString()
-	item := commonmodels.MetaItem{ID: 17, EngineID: 11, TenantID: 7, NodeID: 15, ItemType: "table", Name: "events", FullName: "a.b/events", Attributes: map[string]any{"type_info": map[string]any{"table": map[string]any{"native": map[string]any{"table_uuid": tableUUID}}}}}
+	item := commonmodels.MetaItem{ID: 17, EngineID: 11, TenantID: 7, NodeID: 15, ItemType: "table", Name: "events", FullName: "a.b/events", Attributes: map[string]any{"type_info": map[string]any{"table": map[string]any{
+		"native": map[string]any{"table_uuid": tableUUID},
+		"fields": datatype.FieldInfoPayload([]datatype.FieldInfo{{Name: "id", Type: datatype.FieldTypeBigInt, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: tableUUID, FieldID: 1}}}),
+	}}}}
 	facts := commonmodels.MetaItemAncestors{Item: item, Ancestors: []commonmodels.MetaNode{{ID: 15, EngineID: 11, TenantID: 7, Name: "a.b", FullName: "a.b", NodeType: "namespace"}}}
 	checks, issues, pages := 0, 0, 0
 	stopAt := 0
