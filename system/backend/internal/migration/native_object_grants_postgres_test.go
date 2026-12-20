@@ -10,6 +10,7 @@ import (
 )
 
 func TestExactNativeObjectGrantsForwardMigrationAgainstPostgres(t *testing.T) {
+	t.Run("JPEG single file and object", testJPEGCompositionUpgrade)
 	testAuthorizationFactsMigration(t, "000297_exact_native_object_grants.up.sql", 297, 0, func(db *sql.DB) func() {
 		check := func(target plugin.EngineCatalogPath, mode string, want bool) {
 			t.Helper()
@@ -69,5 +70,40 @@ func TestExactNativeObjectGrantsCompositionModesForwardMigrationAgainstPostgres(
 		}
 		check(false)
 		return func() { check(true) }
+	})
+}
+
+func testJPEGCompositionUpgrade(t *testing.T) {
+	testAuthorizationFactsMigration(t, "000355_jpeg_file_composition.up.sql", 355, 0, func(db *sql.DB) func() {
+		check := func(target plugin.EngineCatalogPath, role string, extra, want bool) {
+			t.Helper()
+			refs := []authorizationfacts.FileCompositionRef{{Target: target, Role: role, Primary: true, Required: true}}
+			if extra {
+				refs = append(refs, authorizationfacts.FileCompositionRef{Target: plugin.FileItemPath(39, "images/a.jgw"), Role: "world_file"})
+			}
+			raw, err := json.Marshal(authorizationfacts.FileCompositionBoundary{Format: "jpeg", Refs: refs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			path, err := json.Marshal(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got bool
+			if err := db.QueryRow("SELECT system.valid_source_file_composition($1::jsonb,$2::jsonb,39) IS TRUE", string(raw), string(path)).Scan(&got); err != nil || got != want {
+				t.Fatalf("JPEG %s role=%s extra=%v valid=%t want=%t: %v", target.StringPath(), role, extra, got, want, err)
+			}
+		}
+		file := plugin.FileItemPath(39, "images/a.JPG")
+		object := plugin.ObjectItemPath(39, "images", "a.jpeg")
+		check(file, "image", false, false)
+		check(object, "image", false, false)
+		return func() {
+			check(file, "image", false, true)
+			check(object, "image", false, true)
+			check(file, "image", true, false)
+			check(object, "model", false, false)
+			check(plugin.FileItemPath(39, "images/a.jpg.txt"), "image", false, false)
+		}
 	})
 }
