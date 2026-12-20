@@ -61,7 +61,10 @@ def test_mysql_protocol_deployment_binding(monkeypatch, selected, asynchronous):
     target = platform_target("copilot")
     assert target == DatabaseConfig("odp.invalid", 2883, "runtime", "fixture", "copilot")
     init = infra._mysql_args(selected)["init_command"]
-    assert "SESSION collation_connection='utf8mb4_0900_bin'" in init
+    if selected == "oceanbase":
+        assert "SESSION collation_connection='utf8mb4_0900_bin'" in init
+    else:
+        assert "collation_connection" not in init
     assert "READ-COMMITTED" in init and "Asia/Shanghai" in init
     assert ("ob_read_consistency=3" in init) == (selected == "oceanbase")
     listen = Mock()
