@@ -89,6 +89,8 @@
             <el-icon><Operation /></el-icon>
           </el-button>
         </el-tooltip>
+        <EditorVersions v-if="currentTask?.id && currentTask.id === currentTaskId && queryTaskRouteReady && authStore.hasPermission('develop.task.read')"
+          :key="currentTask.id" :task="currentTask" :dirty="isDirty" />
         <el-button
           v-if="canSaveTask"
           :disabled="!selectedTarget || !queryContent.trim() || !relationTaskValid || executing || switchingQueryTarget || savingForEngineSwitch"
@@ -784,6 +786,7 @@
 </template>
 
 <script setup>
+import EditorVersions from '@/components/EditorVersions.vue'
 import { confirmDraftReload } from '@/utils/taskDraftConflict'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'

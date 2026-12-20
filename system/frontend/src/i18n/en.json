@@ -863,6 +863,7 @@
           "application_access": "Service application access",
           "service_application_access": "Application grant administration",
           "map_access": "WMS Access",
+          "query_access": "Query service member access",
           "service_map_access": "WMS Access Verification",
           "finding": "Security Finding",
           "glossary": "Business Glossary",

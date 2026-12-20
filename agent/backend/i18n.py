@@ -237,6 +237,56 @@ _WORKSPACE_MESSAGES = {
 }
 
 
+_RUN_ERROR_MESSAGES = {
+    'client_disconnected': {
+        'zh-cn': '客户端连接已断开，本轮未完成。可以重新加载会话后显式重试。',
+        'en': 'The client connection closed before this run finished. Reload the conversation and retry explicitly.',
+    },
+    'runtime_process_lost': {
+        'zh-cn': 'Agent 进程异常退出，本轮未完成。请查看处理过程后重新发起请求。',
+        'en': 'The Agent process exited unexpectedly before this run finished. Review the process and start a new request.',
+    },
+    'inference_upstream_unavailable': {
+        'zh-cn': '推理服务暂时不可用，本轮已停止。请稍后显式重试。',
+        'en': 'The inference service is temporarily unavailable. This run stopped. Retry explicitly later.',
+    },
+    'runtime_exception': {
+        'zh-cn': 'Agent 运行时发生错误，本轮已停止。请查看处理过程后重新发起请求。',
+        'en': 'The Agent runtime failed and this run stopped. Review the process and start a new request.',
+    },
+    'owner_api_unavailable': {
+        'zh-cn': '业务服务暂时不可用，本轮已停止。请查看处理过程后重新发起请求。',
+        'en': 'The business service is temporarily unavailable. This run stopped. Review the process and start a new request.',
+    },
+    'owner_api_error': {
+        'zh-cn': '业务服务未完成本次调用，本轮已停止。请查看处理过程和正式记录。',
+        'en': 'The business service did not complete this call. This run stopped. Review the process and official records.',
+    },
+    'invalid_owner_response': {
+        'zh-cn': '业务服务返回了无法核验的结果，本轮已停止。请查看处理过程和正式记录。',
+        'en': 'The business service returned a result that could not be verified. This run stopped. Review the process and official records.',
+    },
+    'manager_search_isolated': {
+        'zh-cn': '数据检索当前处于保护隔离状态，本轮已停止。请调整查询条件或重新发起请求。',
+        'en': 'Data search is currently isolated for protection. This run stopped. Adjust the query or start a new request.',
+    },
+    'platform_condition_unsatisfied': {
+        'zh-cn': '当前平台条件不满足，本轮未继续后续操作。请修改配置后重新预检。',
+        'en': 'The current platform conditions are not satisfied. No later operation continued. Update the configuration and precheck again.',
+    },
+}
+
+
+def run_error_message(accept_language: str, error_code: str | None) -> str:
+    language = _language(accept_language or 'zh-cn')
+    return _RUN_ERROR_MESSAGES.get(error_code or '', {}).get(
+        language,
+        '本轮运行已停止，请查看处理过程或重新发起请求。'
+        if language == 'zh-cn' else
+        'This run stopped. Review the process or start a new request.',
+    )
+
+
 def workspace_message(accept_language, key):
     return _WORKSPACE_MESSAGES[key][_language(accept_language or 'zh-cn')]
 

@@ -56,9 +56,13 @@ running|waiting -> cancelled
 
 `completed` 和 `cancelled` 是终态；`failed` 只能通过显式 retry 恢复；waiting 只能由对应 Interaction 的合法 resume 恢复。owner execution 生命周期不随 AgentRun 取消而自动取消。
 
+AgentRun 的 `running` 状态表示当前 Agent 进程正在处理。每个新接纳的运行记录当前 Agent 进程的运行实例标识。进程启动时，带有其他实例标识的遗留 `running` 运行收敛为 `failed`，错误码为 `runtime_process_lost`，并保留已保存的部分正文和安全事件。缺少实例标识的历史运行不自动判定为失效，需由用户重新发起或由后续专门恢复流程处理。`waiting` 运行是持久交互，进程重启后保持等待并允许原 Interaction 恢复。异常退出收敛不取消 owner execution，不自动重试业务 Tool，也不把未完成正文标记为完成。单个 Agent 部署入口只允许一个当前运行实例负责本模块的 AgentRun。
+
 Transfer 运行审批的合法状态检查收到 Owner 正式 `expired` 时，沿原 resume 完成 Interaction（answer.status 为 `expired`），由 Runtime 固定提示“审批已过期，未启动”并完成本次 AgentRun，不调用模型、启动或重新申请审批。该完成态不是批准或业务执行成功；原审批卡片随 Interaction 完成移除，持久消息、刷新及回放保持一致。客户端不能自报 expired 或仅按显示期限完成交互；Owner 不可达、身份／指纹不符和未知状态继续拒绝恢复。新审批只来自用户新的运行请求。
 
 Transfer 决定请求失败时，Agent 只按公开契约中的 HTTP 状态与稳定错误码展示安全的本地化原因：`409 + approval_request_mismatch` 表示审批请求／任务配置不匹配，`410 + approval_expired` 表示本次审批已过期。两者均不得被通用失败提示遮蔽；未知码、状态与码不符、网络错误或非法响应仍使用通用失败，不直接显示任意 Owner 正文，也不解析本地化文案。错误展示不改变 Owner 或 Agent Interaction 状态，不隐藏卡片、不额外发起检查、resume、业务重试、重新申请或启动；共享客户端既有 401 认证刷新流程保持。用户单独检查审批状态是另一操作；随后读到 pending 或 expired，不能倒推前一次决定的拒绝原因。原始拒绝码缺失的现场必须保留证据缺口，受控浏览器反例不能替代该现场验收。
+
+运行错误统一使用 `error_source + error_code` 归因。Agent 只把自身维护的双语安全提示写入公开 `RUN_ERROR`、AgentRun 和 AgentRunStep 的 `error_message`，不保存或展示 owner 原始正文、异常堆栈或网络响应正文。`client_disconnected`、`inference_upstream_unavailable` 和可确认未产生业务副作用的运行错误可提供显式“重试”入口；业务条件不满足、owner 调用失败、结果不明和运行进程丢失只提供“查看过程”或“重新发起”提示。所有恢复动作均由用户显式触发，不自动调用 Tool、resume、业务重试或启动。
 
 ### 3.3 检查点与步骤
 
@@ -92,7 +96,7 @@ Runtime 从已校验的历史快照和原报告生成关键说明：`supported` 
 
 原参数创建仍重新读取当前平台能力及必要资源事实、自动预检、取得新的完整参数复核与知情确认，创建前再次预检并消费确认、等待持久提交屏障后调用同一正式 Adapter。unsupported、事实变化、权限失败、取消或未确认均不得写入；旧引用从不代表创建或运行授权。绑定流程中不接受模型同时提交一套替代参数；需要修改时明确结束原参数创建，再沿原修改/预检/复核流程生成新候选。没有新平台 Tool、HTTP API、可编辑草稿表或第二条 Owner 创建路线。
 
-Transfer 参数来源只接受三种受信任输入。新草稿引用当前 Run 中已完成的 `transfer.task.draft.build` 步骤原始结果，历史原稿沿既有 `draft_ref`，用户当前明确附带的唯一完整 JSON 创建配置引用原始 User 消息。Runtime 独占来源选择与参数摘要绑定，模型不能用另一套参数调用预检或复核。字段数组顺序、查询全文、名称、描述及可选参数原始有无均参与校验。多个配置、损坏外层 JSON 或不完整配置不自动选取内层对象，应先澄清。普通自然语言选择仍经正式构建入口，不由模型手拼配置绕过。 新草稿的源搜索返回多个可见 locator 时，Runtime 保存该次候选集合并立即生成正式资源选择 Interaction，阻断同批后续 Tool；仅已观察不等于已确认。构建时源 locator 必须与该候选集合中唯一的用户确认一致，否则重新请求选择。确认沿既有持久选项与精确文字匹配规则，不从模糊正文猜选；完整用户配置和历史原稿仍保持原参数绑定路线。
+Transfer 参数来源只接受三种受信任输入。新草稿引用当前 Run 中已完成的 `transfer.task.draft.build` 步骤原始结果，历史原稿沿既有 `draft_ref`，用户当前明确附带的唯一完整 JSON 创建配置引用原始 User 消息。Runtime 独占来源选择与参数摘要绑定，模型不能用另一套参数调用预检或复核。字段数组顺序、查询全文、名称、描述及可选参数原始有无均参与校验。记录构建调用前，Runtime 仅对字段选择及数组展开路径中的单段点号名称，使用同一源 `resource.facts.get` 的唯一同名、分段拼接一致的正式路径。已分段路径原样保留，未知、歧义或不完整的路径不猜测，交由正式 Owner Tool 校验。调用记录与构建请求使用同一组路径。多个配置、损坏外层 JSON 或不完整配置不自动选取内层对象，应先澄清。普通自然语言选择仍经正式构建入口，不由模型手拼配置绕过。新草稿的源搜索返回多个可见 locator 时，Runtime 保存该次候选集合并立即生成正式资源选择 Interaction，阻断同批后续 Tool；仅已观察不等于已确认。构建时源 locator 必须与该候选集合中唯一的用户确认一致，否则重新请求选择。确认沿既有持久选项与精确文字匹配规则，不从模糊正文猜选；完整用户配置和历史原稿仍保持原参数绑定路线。
 
 新 Transfer 草稿的源引擎限定由当前请求明确提及的源引擎名称或类型给出。路由只提取原文线索，Runtime 保存经原文核对的限定并从本次调用的正式 `engine.list(capability="all")` 结果按名称、类型精确匹配，大小写不影响匹配。单个匹配将其数字 ID 绑定到源集合搜索。多个匹配时 Runtime 在集合搜索前生成 `transfer_source_engine` 澄清，选项只包含正式匹配的引擎。用户选择后，Runtime 在同一 Run 恢复时重新读取正式列表并核验所选 ID 仍符合原限定。所选 ID 失效时撤销原源集合候选及其确认，再按当前清单澄清。限定范围内的新草稿构建只接受属于本次已绑定引擎的源 locator，其他引擎的 locator 在调用构建器前拒绝。明确限定无匹配时说明缺口并结束本轮，请用户补充后再发起请求。用户未限定引擎时保存空限定，可在正式引擎清单之后搜索。恢复后需要搜索但缺少限定记录时，请用户发起新请求。源集合确认、原参数预检、审批和权限各自遵循正式契约。
 
@@ -149,7 +153,7 @@ GET /api/v1/agent/runs/{agent_run_id}/events?after={sequence}
 
 取消入口只允许 `running|waiting`，将 Agent Runtime 和 Agent 模块内的 pending Interaction 投影置为 cancelled，并发出最终状态；不改变 owner approval，不取消已经创建的 owner execution。
 
-重试入口只允许 `failed` AgentRun。重试创建新的协议调用身份并恢复同一语义检查点，不复制 AgentRun，不重放已成功 owner 写操作。失败重试和 Interaction 恢复都必须重新经过当前身份、状态和 owner 校验。
+重试入口只允许 `failed` AgentRun。每个 AgentRun 在接纳用户消息时记录其唯一的用户消息协议身份。重试创建新的协议调用身份，并且只读取该用户消息及其之前的会话上下文，不能使用同一会话中较晚提交的消息或包含较晚消息的摘要改变原始目标。重试恢复同一语义检查点，不复制 AgentRun，不重放已成功 owner 写操作。原始用户消息绑定缺失或在本会话内无法唯一匹配完整用户消息时，接纳事务拒绝重试，用户须重新发起请求。失败重试和 Interaction 恢复都必须重新经过当前身份、状态和 owner 校验。
 
 ## 五、消息 parts
 

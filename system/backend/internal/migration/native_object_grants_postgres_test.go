@@ -74,7 +74,7 @@ func TestExactNativeObjectGrantsCompositionModesForwardMigrationAgainstPostgres(
 }
 
 func testJPEGCompositionUpgrade(t *testing.T) {
-	testAuthorizationFactsMigration(t, "000355_jpeg_file_composition.up.sql", 355, 0, func(db *sql.DB) func() {
+	testAuthorizationFactsMigration(t, "000356_jpeg_file_composition.up.sql", 356, 0, func(db *sql.DB) func() {
 		check := func(target plugin.EngineCatalogPath, role string, extra, want bool) {
 			t.Helper()
 			refs := []authorizationfacts.FileCompositionRef{{Target: target, Role: role, Primary: true, Required: true}}

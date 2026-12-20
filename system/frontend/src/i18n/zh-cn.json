@@ -863,6 +863,7 @@
           "application_access": "服务应用调用权",
           "service_application_access": "服务应用授权维护",
           "map_access": "WMS 调用权",
+          "query_access": "查询服务成员调用权",
           "service_map_access": "WMS 调用授权核验",
           "finding": "安全发现",
           "glossary": "业务术语",

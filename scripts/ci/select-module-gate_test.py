@@ -2074,6 +2074,26 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertEqual(RUNTIME_JOBS, selected(self.commit(path, source.replace("if args.runtime_jobs:", "if not args.runtime_jobs:"))))
         self.assertEqual(RUNTIME_JOBS, selected(self.commit(path, source + "\nshared = True\n")))
 
+    def test_local_test_dispatch_is_independent_of_product_selection(self):
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        start = source.index('        if files and all(path.endswith("_test.py")', source.index("def main()"))
+        end = source.index("        if book_only(files):", start)
+        self.base = self.commit(path, source[:start] + source[end:])["ADDP_CI_HEAD"]
+        head = self.commit(path, source)["ADDP_CI_HEAD"]
+        self.assertEqual(MODULE.runtime_selector_changes(self.repository, self.base, head), set())
+        self.assertTrue(MODULE.frontend_change_selector_unchanged(self.repository, self.base, head, matrix=True))
+        for consumer in ("release", "go-workspace", "platform-python"):
+            self.assertTrue(MODULE.scoped_selector_unchanged(self.repository, self.base, head, path,
+                                                              consumer=consumer))
+        for edit in (source.replace("if run_local(", "if unknown_call("),
+                     source.replace("def main() -> int:", "def main() -> int:\n    run_local()"),
+                     source.replace("def main() -> int:", "def main() -> int:\n    print('new dispatch')")):
+            changed = self.commit(path, edit)["ADDP_CI_HEAD"]
+            self.assertIsNone(MODULE.runtime_selector_changes(self.repository, self.base, changed))
+            self.assertFalse(MODULE.frontend_change_selector_unchanged(self.repository, self.base, changed))
+            self.assertFalse(MODULE.scoped_selector_unchanged(self.repository, self.base, changed, path))
+
     def test_release_ignores_only_platform_entrypoints(self) -> None:
         source = SCRIPT.read_text()
         before = source.replace('RELEASE_OTHER_CI_FILES = frozenset({\n    "scripts/ci/check-build-registration.py",',
