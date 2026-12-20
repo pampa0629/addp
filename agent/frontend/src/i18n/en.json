@@ -159,8 +159,9 @@
         "sourceSelection": "Waiting for you to select a data source.",
         "waiting": "This run is waiting for input or confirmation.",
         "viewPending": "View pending interactions in this conversation",
-        "inferenceUnavailable": "The upstream inference service is temporarily unavailable. This run has stopped.",
-        "failed": "This run has stopped. See the execution record for details."
+        "retry": "This run stopped because the connection or inference service was interrupted. You can retry explicitly.",
+        "new_request": "This run stopped. Change the request and start a new one.",
+        "inspect": "This run stopped. Review the process and official records before deciding what to do next."
       },
       "navigationFailed": "Could not open configuration",
       "preferences": "Usage preferences",

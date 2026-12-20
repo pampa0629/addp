@@ -1266,6 +1266,11 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 platform_checks = "preflight"
             elif selector_checks_only(repository, base, head, files):
                 platform_checks = "selector"
+            elif (files and all(path.endswith("_test.py") for path in files)
+                  and Path(__file__).with_name("platform_test_scope.py").is_file()
+                  and runpy.run_path(str(Path(__file__).with_name("platform_test_scope.py")))["plan"](
+                      repository, files, base, head)):
+                platform_checks = "test-files"
             elif frontend_platform_only(files):
                 platform_checks = "frontend"
     else:
@@ -1306,7 +1311,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             ".github/workflows/platform-ci.yml",
             # Review and topology run unconditionally in the full gate.
             *identity,
-            "scripts/test/prepare-platform-sources.py",
+            "scripts/test/prepare-platform-sources.py", "scripts/test/platform_test_scope.py",
+            "scripts/ci/select-module-gate.py", "scripts/ci/select-module-gate_test.py",
             "scripts/test/redis-core-http-online_test.py",
             "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
             "scripts/ci/check-build-registration.py", "scripts/ci/check-build-registration_test.py",
@@ -1722,6 +1728,10 @@ def main() -> int:
             return 0
         files = changed_files(repository, args.base_ref)
         print("Changed files: " + (str(len(files)) if files else "none"), flush=True)
+        if files and all(path.endswith("_test.py") for path in files):
+            from platform_test_scope import run_local
+            if run_local(repository, files, args, MODULE_GATE, validate_whitespace, declared_gate_inputs):
+                return 0
         if book_only(files):
             print("==> book T0: Git whitespace checks", flush=True)
             if not args.dry_run:
