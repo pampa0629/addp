@@ -211,6 +211,10 @@ class QueryHTTPTest(unittest.TestCase):
         lease = {'target_engine_id': '4', 'target_version': '1', 'authorization_id': self.body['execution_authorization_id'],
                  'expires_at': (datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat(),
                  'endpoint': '127.0.0.1:9002', 'session_token': 'private-sts', 'table_uuid': 'selected-table', 'version': {'snapshot_id': '1'}}
+        identity = {'table_uuid': lease['table_uuid'], 'field_id': 8}
+        self.result['fields'][0]['iceberg'] = identity
+        lease.update(explicit_projection=True, field_selection=[
+            dict(identity, name='source_id', alias='id', type='bigint', nullable=False)])
         expected = {'query': self.result, 'table_uuid': lease['table_uuid'], 'version': lease['version'], 'has_more': False}
         def post(data):
             return self.client.post('/api/v1/iceberg/pages', json=data, headers={'Authorization': 'Bearer caller'})
@@ -229,6 +233,27 @@ class QueryHTTPTest(unittest.TestCase):
             self.auth.return_value = AuthorizationContext(**(dict(self.context.__dict__) | {'client_id': 'addp-manager'}))
             self.assertEqual(post(payload).status_code, 403)
             self.assertEqual(driver.call_count, 1)
+
+    def test_iceberg_checks_driver_output_against_the_lease_even_on_empty_pages(self):
+        identity = {'table_uuid': 'bound', 'field_id': 8}
+        field = dict(self.result['fields'][0], iceberg=identity)
+        lease = {'field_selection': [dict(identity, name='key', alias='id', type='bigint', nullable=False)],
+                 'table_uuid': 'bound', 'version': {'snapshot_id': '15'}, 'explicit_projection': True}
+        page = {'query': {'fields': [field], 'columns': ['id'], 'rows': []},
+                'has_more': False, 'table_uuid': 'bound', 'version': lease['version']}
+        self.assertEqual(query_http._iceberg_result(page, lease, 1), page)
+        for bad in (dict(page, table_uuid='another'), dict(page, version={'snapshot_id': '14'}),
+                    dict(page, query=dict(page['query'], rows=[{'id': '1', 'private': 'secret'}])),
+                    dict(page, query=dict(page['query'], fields=[field, dict(field, name='private')],
+                                          columns=['id', 'private']))):
+            with self.assertRaises(query_http.QueryRequestError):
+                query_http._iceberg_result(bad, lease, 1)
+        for change in ({'iceberg': None}, {'iceberg': dict(identity, field_id=9)},
+                       {'iceberg': dict(identity, table_uuid='another')}, {'type': 'string'},
+                       {'name': 'key'}, {'nullable': True}):
+            bad = dict(field, **change)
+            with self.subTest(change=change), self.assertRaises(query_http.QueryRequestError):
+                query_http._iceberg_result(dict(page, query={'fields': [bad], 'columns': [bad['name']], 'rows': []}), lease, 1)
 
     def test_query_openapi_describes_the_actual_service_route_and_bounds(self):
         schema = json.loads(Path(__file__).with_name('query_openapi.json').read_text())

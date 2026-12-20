@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import unittest
 from unittest.mock import patch
 
-from system_client import get_execution_engine_access
+from system_client import get_execution_engine_access, redeem_iceberg_page
 
 
 class FakeResponse:
@@ -48,6 +48,14 @@ class RuntimeRegistrationTest(unittest.TestCase):
 class SystemClientTest(unittest.TestCase):
     def tearDown(self):
         os.environ.pop("SYSTEM_URL", None)
+
+    def test_iceberg_redeem_advertises_selection_without_submitting_columns(self):
+        with patch('system_client._service_token_source', return_value=FakeTokenSource(['token'])), \
+             patch('system_client.requests.post', return_value=FakeResponse(200, {'lease': 'ok'})) as post:
+            self.assertEqual(redeem_iceberg_page(7, 'execution', 'once'), {'lease': 'ok'})
+            self.assertEqual(post.call_args.kwargs['json'], {
+                'execution_id': 'execution', 'reference': 'once', 'owner_client_id': 'addp-develop',
+                'supports_field_selection': True})
 
     def test_execution_access_is_bound_to_exact_execution_source_and_consumer(self):
         execution = '9a21ab1a-2900-42a5-ae91-821339b3fcdd'

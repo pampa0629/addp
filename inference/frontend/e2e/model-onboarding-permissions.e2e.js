@@ -20,7 +20,7 @@ function collectThinkingModeWarnings(page) {
   return warnings
 }
 
-async function openSettings(page, canDiscover, language = 'en', platform = false) {
+async function openSettings(page, canDiscover, language = 'en', platform = false, providerTemplate = template) {
   const calls = []
   const unexpected = []
   const deployments = []
@@ -44,7 +44,7 @@ async function openSettings(page, canDiscover, language = 'en', platform = false
     if (path === '/api/v1/system/auth/context' && method === 'GET') {
       return reply({ context, authorization: { role_assignments: [{ scope: context, permissions }] } })
     }
-    if (path === '/api/v1/inference/provider-templates' && method === 'GET') return reply([template])
+    if (path === '/api/v1/inference/provider-templates' && method === 'GET') return reply([providerTemplate])
     if (path === '/api/v1/inference/provider-connections' && method === 'GET') return reply({ data: providers })
     if (path === '/api/v1/inference/model-deployments' && method === 'GET') return reply({ data: deployments })
     if (path === '/api/v1/inference/model-profiles' && method === 'GET') return reply({ data: profiles })
@@ -155,6 +155,31 @@ test('the same discoverable provider requests its model list with execution perm
   expect(calls.map(call => call.path)).toEqual(['/api/v1/inference/provider-connections/fixture-provider/discover-models'])
   expect(unexpected).toEqual([])
 })
+
+for (const matches of [false, true]) {
+  test(`Strata only preselects a model returned by discovery (match=${matches})`, async ({ page }) => {
+    const id = matches ? 'discovered-chat-model' : 'qwen4-35b-a3b-balanced'
+    const { calls, unexpected } = await openSettings(page, true, 'en', false, {
+      ...template, code: 'strata', category: 'local', default_endpoint: provider.endpoint,
+      suggested_models: [{ upstream_model: id, profile_code: 'local-chat', capability_preset: 'chat_default' }]
+    })
+    await page.getByRole('button', { name: 'Add model', exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByText('Connected and discovered 1 models', { exact: true })).toBeVisible()
+    await expect(dialog.getByRole('row').filter({ hasText: 'local-chat' })).toHaveCount(matches ? 1 : 0)
+    const submit = dialog.getByRole('button', { name: 'Create models and profiles' })
+    if (matches) {
+      await submit.click()
+      await expect(dialog.getByText('Model service connected', { exact: true })).toBeVisible()
+      expect(calls[1].data).toMatchObject({ upstream_model: id, operations: ['chat'], modalities: ['text'] })
+      expect(calls[2].data).toMatchObject({ code: 'local-chat', model_deployment_id: 'fixture-deployment' })
+    } else {
+      await expect(submit).toBeDisabled()
+      expect(calls).toHaveLength(1)
+    }
+    expect(unexpected).toEqual([])
+  })
+}
 
 for (const operation of ['semantic_segment', 'oriented_detection']) {
   test(`platform CPU provider pins a ${operation} package without credentials or remote discovery`, async ({ page }) => {

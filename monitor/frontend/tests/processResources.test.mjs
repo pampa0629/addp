@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { frontendMetrics } from '../src/utils/frontendResources.js'
+import { frontendIssuesByModule, frontendMetrics, readFrontendNodes } from '../src/utils/frontendResources.js'
 import { resolveProcessRoute, processInstanceParameters, validateProcessInstances, validateProcessSummaries, processMetrics, processRoleLabelKey, processTrendParameters, validateProcessTrend } from '../src/utils/processResources.js'
 
 const owner = { id: 7, module_name: 'monitor', instance_id: 'native-a', role: 'worker', status: 'up', node_id: '', process_metrics_declared: true }
@@ -189,4 +189,30 @@ test('frontend CPU and memory coverage are independent across container deployme
   assert.equal(missing.cpu, 0.25)
   assert.equal(missing.memory, null)
   assert.equal(missing.incomplete, true)
+})
+
+test('frontend collection gaps stay attached to affected modules', () => {
+  const sources = [
+    { status: '', data: [{ module: 'console' }] },
+    { status: 'monitor.frontend.states.no_sample', data: [{ module: 'monitor' }] }
+  ]
+  const issues = frontendIssuesByModule(sources)
+  assert.equal(issues.has('console'), false)
+  assert.equal(issues.has('monitor'), true)
+  assert.equal(frontendIssuesByModule([{ status: 'monitor.frontend.states.disabled', data: [] }], 'console').has('console'), true)
+})
+
+test('frontend detail rejects invalid scrape times without substituting the query clock', async () => {
+  const node = { node_id: '10000000-0000-4000-8000-000000000001', display_name: 'A', enabled: true }
+  const requests = { request: work => work({}), current: () => true }
+  for (const [sampled_at, valid] of [[stamp, true], ['2026-10-10T00:00:01Z', false], ['2026-10-09T23:59:29Z', false], ['bad', false]]) {
+    const api = {
+      frontendNodes: async () => ({ data: [node] }),
+      frontend: async () => ({ node, source_state: 'collecting', queried_at: stamp,
+        data: [{ module: 'monitor', mode: 'vite', cpu_cores: 0, sampled_at }] })
+    }
+    const { sources: [source] } = await readFrontendNodes(api, requests, 1, 'detail', ['monitor'])
+    assert.equal(source.status, valid ? '' : 'monitor.resources.errors.invalidResponse')
+    assert.equal(source.data.length, valid ? 1 : 0)
+  }
 })

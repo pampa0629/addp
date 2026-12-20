@@ -4803,6 +4803,10 @@ const docTemplatemeta = `{
                 "full_name": {
                     "type": "string"
                 },
+                "iceberg_field_digest": {
+                    "description": "IcebergFieldDigest is a deep scan observation, never part of the approved boundary.",
+                    "type": "string"
+                },
                 "index_read": {
                     "$ref": "#/definitions/authorizationfacts.Binding"
                 },

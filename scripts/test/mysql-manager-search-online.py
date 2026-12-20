@@ -780,7 +780,7 @@ def run_gateway_search(work, artifacts, reader, operator, facts, source, search_
         print("Manager keyword search: two documents, real next page, stale cursor 409, one visible document after revocation")
 
 
-def run_oceanbase(private, artifacts, gateway, source_address, sha):
+def run_oceanbase(private, artifacts, gateway, source_address, sha, observer=None, runtime=None, endpoint=None):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     iam = import_module("scripts.test.platform-oceanbase-system-http")
     preflight = import_module("scripts.test.online-preflight")
@@ -794,7 +794,17 @@ def run_oceanbase(private, artifacts, gateway, source_address, sha):
         def __init__(self, username, password_file):
             self.token = iam.SystemAPI(gateway).login(username, (private / password_file).read_text().strip())
 
-        def request(self, method, path, expected, data=None):
+        def request(self, method, path, expected, data=None, headers=None):
+            if headers:
+                assert method == "GET" and path.startswith("/api/v1/manager/")
+                options = {"Authorization": "Bearer " + self.token, **headers}
+                args = "".join(f"header = {json.dumps(k + ': ' + v)}\n" for k, v in options.items())
+                reply = subprocess.run(["docker", "exec", "-i", gateway, "curl", "-sS", "-K", "-",
+                                        "-w", "\n%{http_code}", "http://127.0.0.1:8000" + path],
+                                       input=args.encode(), capture_output=True, check=True, timeout=30)
+                raw, status = reply.stdout.rsplit(b"\n", 1)
+                assert int(status) in expected, f"GLB download HTTP {status!r}"
+                return SimpleNamespace(status=int(status), raw=raw)
             prefix, module, endpoint = path.split("/", 4)[2:]
             assert prefix == "v1"
             api = iam.SystemAPI(gateway, module)
@@ -837,6 +847,9 @@ def run_oceanbase(private, artifacts, gateway, source_address, sha):
     run_gateway_search(private, artifacts, reader, operator, facts, source, "meilisearch", index,
                        observations={"platform_database": "oceanbase", "via": "odp", "version": sha},
                        inspect_index=inspect_index)
+    if runtime:
+        import_module("scripts.test.platform-oceanbase-model3d").verify(
+            private, artifacts, reader, operator, facts, observer, runtime, endpoint, sha)
 
 
 if __name__ == "__main__":

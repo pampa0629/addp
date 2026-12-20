@@ -26,6 +26,16 @@
 
 合成保留节点、纹理、原图层定位及来源署名，结果场景 `extras.layers` 按顺序记录添加的层。输出 `conversion` 记录投影、原点、新增图层、根节点数、平移量和是否执行车辆贴地。图层根节点数不代表道路段数。合成不会重跑识别、自动纠正误检或生成缺失的树木和地形。
 
+## 导出离线三维网页
+
+在 Develop 的 Model3D 画布选择「三维建模 → 场景 → 导出离线三维网页」（`glb_to_html`），选择单个 GLB、挂载目录和新的 `.html` 文件名。可用 `viewer_title` 设置网页标题，最多 120 个字符。算子只在工作流中运行，沿用源文件读取、目标目录写入授权与 Meta 补扫，同名时保留已有文件并报错。
+
+在 Orchestrator 中把网页导出任务放到场景合成任务之后。例如合成步骤 ID 为 `build`，其 Develop 节点 ID 为 `compose`，导出节点 ID 为 `viewer`，将上游契约声明的 `{{build.outputs.compose.resource.locator}}` 绑定到 `viewer.source_resource.locator`。运行时按实际来源重新授权，不绑定时使用保存的 GLB。后续步骤可通过导出任务的 `outputs.viewer.resource.locator` 引用 HTML。重跑要指定新的目标名。GLB 和 HTML 分别保留。
+
+- 输入限 64 MiB，采用引擎的静态 GLB 校验，允许内嵌 PNG、JPEG 基础色贴图和清漆、无光照、纹理变换扩展。外链、动画、蒙皮、变形目标及需要额外解码器的模型不支持。
+- HTML 包含原始 GLB 的全部数据和元信息、引擎锁定版本的 Three.js 和许可。分享前按源模型的敏感级别核查接收范围。导出不会自动上架 Asset。
+- 下载后在支持 WebGL 2 和导入映射的现代浏览器中打开，无需服务器。默认场景按根节点切换，根节点超过 32 个时合并为一个开关。数字统计引用网格的 GLB 节点，同一节点的多个材质只计一次，合并网格无法还原要素数。运行结果 `conversion` 单独记录原文件字节数、网格定义数和图像数。
+
 ## 建筑轮廓建模
 
 `building_extrude` 只支持 workflow。Develop 根据已登记的运行时目录展示资源选择器和参数。可保存默认 GeoJSON，也可由 Orchestrator 将上游已登记的面数据定位绑定到该节点的 `source_resource.locator`。输入按单文件读取授权，输出按目标目录写入授权，二者通过 `addp.workflow.access-plan/v1` 派发。只在支持硬链接的挂载目录中新建 `.glb`，同名冲突失败。校验通过后发布，沿用 Develop 的 Meta 补扫和资源输出。

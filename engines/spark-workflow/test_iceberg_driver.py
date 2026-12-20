@@ -1,0 +1,91 @@
+"""Spark selection gates without JVM. The real static table reader is exercised in Iceberg T2."""
+import unittest
+from unittest.mock import Mock, call, patch
+
+from pyspark.sql import types
+
+from iceberg_driver import _projection, snapshot_page
+
+
+def native(field_id, name, kind='STRING'):
+    column = Mock()
+    column.fieldId.return_value = field_id
+    column.name.return_value = name
+    column.isOptional.return_value = True
+    column.type.return_value.typeId.return_value.name.return_value = kind
+    return column
+
+
+class IcebergDriverTest(unittest.TestCase):
+    def setUp(self):
+        self.station = dict(table_uuid='table', field_id=1, name='station', type='string', nullable=True)
+        self.quality = dict(self.station, field_id=2, name='quality')
+        self.lease = dict(table_uuid='table', tls=True, endpoint='storage', region='test',
+                          access_key='', secret_key='', session_token='',
+                          version={'snapshot_id': '9007199254740993', 'metadata_location': 'fixed'},
+                          explicit_projection=True,
+                          field_selection=[dict(self.quality, alias='metric.x'), self.station])
+        self.metadata = Mock()
+        self.metadata.formatVersion.return_value = 2
+        self.metadata.uuid.return_value = 'table'
+        self.metadata.metadataFileLocation.return_value = 'fixed'
+        self.metadata.currentSnapshot.return_value.snapshotId.return_value = 9007199254740993
+        self.columns = self.metadata.schema.return_value.columns
+        self.columns.return_value = [native(1, 'old.site'), native(2, 'quality'), native(3, 'private')]
+
+    def test_selection_before_sort_and_collect_including_empty_page(self):
+        spark = Mock()
+        ops = spark._jvm.org.apache.iceberg.StaticTableOperations.return_value
+        ops.current.return_value = self.metadata
+        with patch('iceberg_driver._pinned_frame') as load, patch('pyspark.sql.functions.col') as col:
+            projected = load.return_value.select.return_value
+            projected.schema = types.StructType([types.StructField(n, types.StringType())
+                                                 for n in ('metric.x', 'station')])
+            collect = projected.orderBy.return_value.offset.return_value.limit.return_value.collect
+            collect.side_effect = [[('Q', 'A'), ('R', 'B')], []]
+            page = snapshot_page(spark, self.lease, 0, 1)
+            self.assertTrue(page['has_more'])
+            self.assertEqual(page['query']['rows'], [{'metric.x': 'Q', 'station': 'A'}])
+            self.assertEqual(col.call_args_list, [call('`quality`'), call('`old.site`'),
+                                                  call('`metric.x`'), call('`station`')])
+            self.assertEqual(col.return_value.alias.call_args_list, [call('metric.x'), call('station')])
+            self.assertEqual([f['iceberg'] for f in page['query']['fields']],
+                             [{'table_uuid': 'table', 'field_id': i} for i in (2, 1)])
+            empty = snapshot_page(spark, self.lease, 2, 1)
+            self.assertEqual(empty['query'], dict(page['query'], rows=[]))
+            self.assertFalse(empty['has_more'])
+
+    def test_empty_table_and_wildcard_use_pinned_schema(self):
+        self.columns.return_value = [native(1, 'old.site'), native(2, 'quality')]
+        self.metadata.currentSnapshot.return_value = None
+        lease = dict(self.lease, explicit_projection=False, field_selection=[self.station, self.quality],
+                     version=dict(self.lease['version'], snapshot_id='-1'))
+        projection = _projection(self.metadata, lease)
+        self.assertEqual([label for _, label, _ in projection], ['old.site', 'quality'])
+        for selection in ([self.station], [self.quality, self.station], [self.station, dict(self.quality, alias='q')]):
+            with self.assertRaises(ValueError):
+                _projection(self.metadata, dict(lease, field_selection=selection))
+        with self.assertRaises(ValueError):
+            _projection(self.metadata, self.lease)
+
+    def test_reject_stale_snapshot_or_identity_and_ambiguous_selections(self):
+        for key, value in (('snapshot_id', '9007199254740992'), ('snapshot_id', '-1'), ('metadata_location', 'other')):
+            with self.assertRaises(ValueError):
+                _projection(self.metadata, dict(self.lease, version=dict(self.lease['version'], **{key: value})))
+        with self.assertRaises(ValueError):
+            _projection(self.metadata, dict(self.lease, table_uuid='other'))
+        for change in (dict(table_uuid='other'), dict(field_id=99), dict(field_id=True),
+                       dict(type='bigint'), dict(nullable=False), dict(name='PRIVATE'), dict(alias='   ')):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                bad = dict(self.station, **change)
+                _projection(self.metadata, dict(self.lease, field_selection=[bad]))
+        for selection in ([], [self.station] * 2, [self.station, dict(self.quality, alias='STATION')],
+                          [self.station, dict(self.quality, name='STATION', alias='other')]):
+            with self.assertRaises(ValueError):
+                _projection(self.metadata, dict(self.lease, field_selection=selection))
+        for schema in ([native(4, 'station'), native(2, 'quality')],
+                       [native(1, 'quality'), native(2, 'station')],
+                       [native(1, 'station'), native(2, 'quality'), native(3, 'STATION')]):
+            self.columns.return_value = schema
+            with self.assertRaises(ValueError):
+                _projection(self.metadata, self.lease)
