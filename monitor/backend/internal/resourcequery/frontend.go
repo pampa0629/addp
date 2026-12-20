@@ -20,6 +20,8 @@ type FrontendSample struct {
 	CPUCores     *float64 `json:"cpu_cores"`
 	MemoryBytes  *float64 `json:"memory_bytes"`
 	RestartCount *float64 `json:"restart_count"`
+	// 详情中同一次成功抓取的时间，不是查询求值时间。 | Successful scrape time in detail, not query evaluation time.
+	SampledAt *time.Time `json:"sampled_at,omitempty"`
 }
 
 var frontendModes = []string{"vite", "compose", "kubernetes"}
@@ -32,6 +34,10 @@ type FrontendProjection struct {
 }
 
 var moduleKey = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,49}$`)
+
+func (p FrontendProjection) detail() bool {
+	return slices.Equal(p.metrics, frontendMetrics)
+}
 
 func FrontendTotalsProjection() FrontendProjection {
 	return FrontendProjection{frontendprobe.Modules[:], []string{"entry_up", "cpu_cores", "memory_bytes"}}
@@ -92,6 +98,11 @@ func (c *Client) FrontendSamples(ctx context.Context, nodeID, address, revision 
 	allowed := make(map[string]bool)
 	for _, module := range projection.modules {
 		for _, mode := range frontendModes {
+			// The scrape timestamp is metadata for the same five metrics. Its
+			// extra vector element is charged to the series and point limits above.
+			if projection.detail() {
+				allowed[module+":"+mode+":sampled_at"] = true
+			}
 			for _, metric := range projection.metrics {
 				allowed[module+":"+mode+":"+metric] = true
 			}
@@ -122,6 +133,14 @@ func (c *Client) FrontendSamples(ctx context.Context, nodeID, address, revision 
 			entry := lookup("entry_up")
 			asset := lookup("asset_up")
 			cpu, memory, restarts := lookup("cpu_cores"), lookup("memory_bytes"), lookup("restart_count")
+			stamp := lookup("sampled_at")
+			if projection.detail() && (entry != nil || stamp != nil) {
+				if entry == nil || stamp == nil || *stamp > float64(at.Unix()) || *stamp < float64(at.Unix()-30) {
+					return nil, ErrUnavailable
+				}
+				sampled := time.UnixMilli(int64(math.Round(*stamp * 1000))).UTC()
+				row.SampledAt = &sampled
+			}
 			if entry == nil && asset == nil && cpu == nil && memory == nil && restarts == nil {
 				continue
 			}
@@ -170,8 +189,14 @@ func frontendExpression(nodeID, address, revision string, projection FrontendPro
 			parts = append(parts, `label_replace((`+value+`),"__name__","addp_frontend_cpu_cores","","")`)
 			continue
 		}
-		parts = append(parts, "("+field+" and "+join+"("+up+"==1) and "+join+"(timestamp("+up+")>=time()-30) and on(instance,addp_node_id,frontend_module,frontend_mode) "+
-			"(timestamp("+field+") == "+join+"group_left timestamp("+up+")))")
+		fresh := " and " + join + "(" + up + "==1) and " + join + "(timestamp(" + up + ")>=time()-30) and on(instance,addp_node_id,frontend_module,frontend_mode) " +
+			"(timestamp(" + field + ") == " + join + "group_left timestamp(" + up + "))"
+		parts = append(parts, "("+field+fresh+")")
+		if key == "entry_up" && projection.detail() {
+			// All detail values are bound to the same up sample. Prometheus
+			// returns evaluation time on the wire, so project the actual timestamp.
+			parts = append(parts, `label_replace((timestamp(`+field+")"+fresh+`),"__name__","addp_frontend_sampled_at","","")`)
+		}
 	}
 	return strings.Join(parts, " or on(__name__,instance,addp_node_id,frontend_module,frontend_mode) ")
 }

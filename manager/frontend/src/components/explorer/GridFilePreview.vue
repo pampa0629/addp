@@ -19,6 +19,7 @@
     <template #alternate-preview="{ child }">
       <NetCDFGlobePreview :key="child.name" :variable="child.native" :load-slice="readSlice"
         :initial-view="savedGlobe?.variable === child.name ? savedGlobe : undefined"
+        :take-prepared="() => store.locatedFile?.takeGlobe(locator, netcdfVersion, child.name)"
         @change-view="saveGlobe(child.name, $event, true)" />
     </template>
     <template #spatial="{ spatial }">
@@ -32,7 +33,9 @@ import { GridContainerPreview } from '@common-ui/previews'
 import { GeoJsonPreview } from '@common-ui-map'
 import GRIBFieldMap from './GRIBFieldMap.vue'
 import { isGRIBMapProfile } from '@/utils/gribMapProfile'
+import { useExplorerStore } from '@/stores/explorer'
 import dataExplorerAPI from '../../api/dataExplorer'
+const store = useExplorerStore()
 const emit = defineEmits(['view-state-change'])
 const NetCDFGlobePreview = defineAsyncComponent(() => import('./NetCDFGlobePreview.vue'))
 const props = defineProps({ data: { type: Object, required: true }, locator: { type: String, required: true }, viewState: Object, stateReady: { type: Boolean, default: true }, canSaveState: { type: Boolean, default: true } })
@@ -70,10 +73,8 @@ function saveGrid(grid) {
   emit('view-state-change', globe ? { ...grid, globe } : grid)
 }
 const gribSourceVersion = computed(() => props.data.object?.attributes?.format_info?.grib?.source_version || '')
-async function readSlice(selection, signal) {
-  const response = await dataExplorerAPI.getGridSlice(props.locator, selection, signal)
-  const preview = response?.preview_type && response?.data ? response.data : (response?.data || response)
-  return preview.object.content.json
+function readSlice(selection, signal) {
+  return dataExplorerAPI.readGridSlice(props.locator, selection, signal)
 }
 function footprintPreview(spatial) {
   return { mode: 'object', source_srid: 4326, object: { content: { kind: 'geojson', geojson: spatial.footprint } } }

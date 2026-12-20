@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { browserTestOrigin } from '../../../common-frontend/basic/src/utils/browserTestIsolation.mjs'
 import { checkLabeledCheckbox } from './online/transfer-browser-support.js'
-import { prepareEngineRescan } from './online/meta-engine-scan.js'
+import { prepareEngineRescan, prepareRedisRescan } from './online/meta-engine-scan.js'
 
 async function openFixture(page, locale, checked, scope) {
   const apiCalls = []
@@ -15,21 +15,25 @@ async function openFixture(page, locale, checked, scope) {
 
 for (const locale of ['en', 'zh-cn']) {
   for (const checked of [false, true]) {
-    test(`Elasticsearch rescan submits only the selected engine (${locale}, engine scanned: ${checked})`, async ({ page }) => {
-      const apiCalls = await openFixture(page, locale, checked, 'engine')
-      await expect(page.locator('.right-panel .el-table__body-wrapper tr')).toHaveCount(2)
-      const label = checked ? /^(重新扫描引擎|Rescan Engine)$/i : /^(扫描引擎|Scan Engine)$/i
-      await expect(page.locator('.right-panel').getByRole('button', { name: label })).toBeVisible()
-      const confirm = await prepareEngineRescan(page, 'Hosted Elasticsearch')
-      const submissions = page.getByTestId('manual-scan-submissions')
-      await expect(submissions).toHaveText('[]')
-      await confirm.click()
-      await expect(page.locator('.scan-status')).toContainText(/所选范围扫描已完成|The selected scope has been scanned/i)
-      expect(JSON.parse(await submissions.textContent())).toEqual([{
-        engine_id: 33, scan_depth: 'basic', force: true, trigger_type: 'manual', source: 'meta'
-      }])
-      expect(apiCalls).toEqual([])
-    })
+    for (const engine of ['Elasticsearch', 'Redis']) {
+      const redis = engine === 'Redis'
+      test(`${engine} rescan submits only the selected engine (${locale}, engine scanned: ${checked})`, async ({ page }) => {
+        const apiCalls = await openFixture(page, locale, checked, redis ? 'redis' : 'engine')
+        await expect(page.locator('.right-panel .el-table__body-wrapper tr')).toHaveCount(redis ? 1 : 2)
+        await expect(page.getByTestId('scan-catalog-entry')).toHaveCount(0)
+        const label = checked ? /^(重新扫描引擎|Rescan Engine)$/i : /^(扫描引擎|Scan Engine)$/i
+        await expect(page.locator('.right-panel').getByRole('button', { name: label })).toBeVisible()
+        const confirm = redis ? await prepareRedisRescan(page) : await prepareEngineRescan(page, 'Hosted Elasticsearch')
+        const submissions = page.getByTestId('manual-scan-submissions')
+        await expect(submissions).toHaveText('[]')
+        await confirm.click()
+        await expect(page.locator('.scan-status')).toContainText(/所选范围扫描已完成|The selected scope has been scanned/i)
+        expect(JSON.parse(await submissions.textContent())).toEqual([{
+          engine_id: 33, scan_depth: 'basic', force: true, trigger_type: 'manual', source: 'meta'
+        }])
+        expect(apiCalls).toEqual([])
+      })
+    }
 
     test(`real Meta dialog checks the visible label and submits once (${locale}, initially ${checked})`, async ({ page }) => {
       const apiCalls = await openFixture(page, locale, checked, 'catalog')

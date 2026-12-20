@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 import building_facade
 import building_model
 import building_texture
+import glb_viewer
 import scene_compose
 import scene_polygons
 import vehicle_model
@@ -88,6 +89,7 @@ def converter_dependencies(env: dict[str, str] | None = None) -> dict[str, Any]:
     blender = _text(values.get(BLENDER_ENV))
     max_addon = _text(values.get(MAX_ADDON_ENV))
     checks = {
+        "glb_viewer": glb_viewer.available(),
         "osgb_converter": _executable_available(_converter_bin(env)),
         "assimp": _executable_available(_mesh_converter_bin(env)),
         "ifcconvert": _executable_available(_ifc_converter_bin(env)),
@@ -468,6 +470,22 @@ def list_operators(language: str = "zh-cn") -> list[dict[str, Any]]:
         "output_ports": [{"name": "result", "type": "object", "is_default": True,
                           "description": tr("合成场景与定位信息。", "Composed scene and alignment details.")}],
     })
+    operators.append({
+        "id": "glb_to_html", "name": "glb_to_html", "engine_type": ENGINE_TYPE,
+        "display_name": tr("导出离线三维网页", "Export offline 3D viewer"),
+        "category": group, "category_path": [group, tr("场景", "Scenes")],
+        "description": tr("将自包含的静态 GLB 和查看器打包到一个 HTML 文件，可离线打开。",
+                          "Package a self-contained static GLB and viewer as one offline HTML file."),
+        "execution_modes": ["workflow"], "effects": ["read", "write"],
+        "parameters": [
+            {"name": "access_plan", "type": "object", "required": True,
+             "description": tr("源 GLB 与新建 HTML 的访问计划。", "Source GLB and new HTML access plan.")},
+            {"name": "options", "type": "object", "required": False,
+             "description": tr("可选网页标题 viewer_title。", "Optional page title (viewer_title).")},
+        ],
+        "output_ports": [{"name": "result", "type": "object", "is_default": True,
+                          "description": tr("离线网页发布结果。", "Published offline viewer.")}],
+    })
     return operators
 
 
@@ -487,6 +505,8 @@ def invoke_operator(
         raise ConverterError("OPERATOR_NOT_FOUND", f"Operator not found: {name}", http_status=404)
     if name in {"building_extrude", "building_texture", "building_facade", "vehicle_model", "scene_compose"}:
         return _scene_glb(params, name)
+    if name == "glb_to_html":
+        return _glb_to_html(params)
     if name == "osgb_to_glb":
         return osgb_to_glb(params, runner=runner, env=env, timeout_seconds=timeout_seconds)
     if name == "gltf_to_glb":
@@ -512,16 +532,36 @@ def invoke_operator(
     raise ConverterError("OPERATOR_NOT_FOUND", f"Operator not found: {name}", http_status=404)
 
 
-def _scene_glb(params: dict[str, Any], operator: str) -> dict[str, Any]:
+def _scene_plan(params: dict[str, Any], expected: str, output_format: str) -> dict[str, Any]:
     plan = require_access_plan(params)
     source, target = plan["source"], plan["target"]
     name = target_name(plan)
-    expected = "geojson" if operator in {"building_extrude", "vehicle_model"} else "glb"
     if (source["kind"] != "file" or plan_source_format(plan) != expected or source.get("related_files")
-            or target["kind"] != "file" or target.get("format") != "glb"
+            or target["kind"] != "file" or target.get("format") != output_format
             or target["write_mode"] != "create" or target["access"]["method"] != "mounted_path"
-            or not name.lower().endswith(".glb") or Path(target["access"]["path"]).name != name):
-        raise ConverterError("INVALID_PARAMS", f"Expected a {expected} file and a new mounted GLB file")
+            or not name.lower().endswith("." + output_format) or Path(target["access"]["path"]).name != name):
+        raise ConverterError("INVALID_PARAMS", f"Expected a {expected} file and a new mounted {output_format.upper()} file")
+    return plan
+
+
+def _glb_to_html(params: dict[str, Any]) -> dict[str, Any]:
+    plan = _scene_plan(params, "glb", "html")
+    with tempfile.TemporaryDirectory(prefix="addp-model3d-") as folder:
+        work = Path(folder)
+        model = stage_source_file(plan, work, max_bytes=building_texture.MAX_BYTES)
+        output = work / "viewer.html"
+        facts = glb_viewer.write_viewer(model, output, params.get("options", {}))
+        publication = publish_target_file(output, plan)
+        return {
+            "html_uri": _published_uri(publication), "html_ref": _published_ref(publication),
+            "size_bytes": publication["uploaded_bytes"], "publish": publication,
+            "source_format": "glb", "conversion": facts,
+        }
+
+
+def _scene_glb(params: dict[str, Any], operator: str) -> dict[str, Any]:
+    expected = "geojson" if operator in {"building_extrude", "vehicle_model"} else "glb"
+    plan = _scene_plan(params, expected, "glb")
     with tempfile.TemporaryDirectory(prefix="addp-model3d-") as folder:
         work = Path(folder)
         if operator == "building_facade":

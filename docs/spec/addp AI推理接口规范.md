@@ -155,6 +155,8 @@ OpenAI-compatible 模型发现统一由 Inference 服务端使用 Provider Conne
 
 发现结果只表示上游当前列出的模型标识，不能仅根据模型名称推断 Chat、Embedding、Rerank、Tool Calling、输入模态或向量维度；这些能力必须来自模板声明、管理员确认或实际能力探测。
 
+快速接入只统计服务端实际发现的标识。支持发现的模板仅预选本次列表中匹配的建议模型。无发现权限或发现失败时可手动选择建议或输入标识，未启用发现的模板沿用原有预选规则。
+
 #### Runtime 网络可达性
 
 本地运行时模板中的主机地址必须从 Inference Runtime 所在网络环境可达。浏览器所在机器的 `localhost` 不自动等于 Inference Runtime 的 `localhost`，快速接入必须允许管理员修正 Endpoint 并由服务端执行检测。

@@ -25,6 +25,7 @@ const (
 	QueryErrorCodeConnectionAcquisitionTimeout QueryErrorCode = "connection_acquisition_timeout"
 	QueryErrorCodeSQLExecutionTimeout          QueryErrorCode = "sql_execution_timeout"
 	QueryErrorCodeExecutionBudgetInvalid       QueryErrorCode = "query_execution_budget_invalid"
+	QueryErrorCodeIcebergQueryUnsupported      QueryErrorCode = "iceberg_query_unsupported"
 )
 
 // AcquireSQLConnection identifies deadlines before a native connection is lent.

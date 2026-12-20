@@ -5382,6 +5382,27 @@ def test_focal_statistics_selected_band_rotated_validity_edges_and_scalar_oracle
 
 
 @pytest.mark.parametrize('window_size', [3, 5, 7])
+@pytest.mark.parametrize('method', ['min', 'max'])
+def test_focal_square_extrema_matches_scalar_oracle_with_sparse_and_signed_values(tmp_path, window_size, method):
+    values = np.array([[0., -0., -7., 4., 4., np.nan, 8.],
+                       [9., -9999., 2., 4., -3., 6., 8.],
+                       [1., -5., 2., np.inf, -3., 6., 8.],
+                       [1., -5., 2., 4., -3., 6., 8.],
+                       [np.nan, -5., 2., 4., -3., 6., 8.]])
+    path = create_raster(tmp_path/'extrema.tif', values)
+    valid = np.isfinite(values) & (values != -9999.)
+    expected = _focal_oracle(values, valid, window_size, method)
+    before = path.read_bytes()
+    with raster_workspace():
+        result = raster_focal_statistics(raster_load(source_plan(path)), 1, window_size, method)
+        ds = gdal.Open(str(result.path)); actual = ds.ReadAsArray()
+        np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray() != 0, valid)
+        ds = None
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize('window_size', [3, 5, 7])
 @pytest.mark.parametrize('method', ['sum','mean','min','max','stddev','median'])
 def test_focal_statistics_full_image_analytic_plane_across_both_block_axes(tmp_path,monkeypatch,window_size,method):
     height,width = 515,519
@@ -16013,6 +16034,38 @@ def _weighted_focal_stddev_result(path,weights,band=1):
 
 
 @pytest.mark.parametrize('size', [3, 5, 7])
+@pytest.mark.parametrize('circle', [False, True])
+def test_focal_weighted_stddev_dense_and_partial_support_exact_bits(tmp_path, size, circle):
+    import operators.raster_compute as compute
+    radius = size // 2
+    weights = [[(1 + (y + radius)*size + x + radius) / 8
+                if not circle or x*x + y*y <= radius*radius else 0.
+                for x in range(-radius, radius+1)] for y in range(-radius, radius+1)]
+    # Large offset and small variation expose cancellation and rounding errors.
+    rows, cols = np.indices((31, 33))
+    values = 2.**40 + ((rows + 2*cols) % 5 - 2) / 1024
+    valid = np.ones(values.shape, bool)
+    expected = _weighted_stddev_reference(values, valid, weights)
+    _, units, scale = compute._focal_weight_kernel(weights, size, method='weighted_stddev')
+    core = np.s_[radius:-radius, radius:-radius]
+    actual = compute._focal_weighted_values(values, valid, radius, radius, valid[core].shape,
+                                            size, units, valid[core], method='weighted_stddev', weight_scale=scale)
+    np.testing.assert_array_equal(actual.view(np.uint64), expected[core].view(np.uint64))
+
+    valid[15, 16] = False
+    expected = _weighted_stddev_reference(values, valid, weights)
+    path = create_raster(tmp_path/'dense.tif', np.where(valid, values, -9999), crs='EPSG:3857')
+    options = dict(window_type='circle_metres', radius_metres=radius) if circle else dict(window_size=size)
+    with raster_workspace():
+        result = raster_focal_statistics(raster_load(source_plan(path)), 1, method='weighted_stddev',
+                                         weights=weights, **options)
+        ds = gdal.Open(str(result.path))
+        np.testing.assert_array_equal(ds.ReadAsArray()[valid].view(np.uint64), expected[valid].view(np.uint64))
+        np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(), valid*255)
+        ds = None
+
+
+@pytest.mark.parametrize('size', [3, 5, 7])
 @pytest.mark.parametrize('seed',[7,19,31])
 def test_focal_weighted_stddev_exact_decimal_random_asymmetric_zeros_masks_edges(tmp_path,size,seed):
     rng=np.random.default_rng(seed);values=rng.normal(size=(11,13))*31.25;valid=rng.random(values.shape)>.23
@@ -18931,6 +18984,36 @@ def test_focal_grouped_weight_positions_and_exact_mass(tmp_path, method, weights
             np.testing.assert_array_equal(ds.ReadAsArray(), expected)
             np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(), np.isfinite(expected)*255)
             ds = None
+
+
+@pytest.mark.parametrize('method', _CIRCLE_WEIGHTED_REFERENCES)
+@pytest.mark.parametrize('size', [3, 5, 7])
+@pytest.mark.parametrize('kind', ['integer', 'fractional', 'wide_mass'])
+def test_focal_circle_weighted_sparse_centers_exact_values_and_mask(tmp_path, method, size, kind):
+    radius = size // 2
+    # The center carries no weight. The isolated corner must have no support.
+    weights = [[(1 + (2*y + x) % 3) if 0 < y*y + x*x <= radius**2 else 0
+                for x in range(-radius, radius+1)] for y in range(-radius, radius+1)]
+    if kind == 'wide_mass':
+        weights[0][radius] = math.nextafter(0., 1.)
+    values = np.full((20, 21), -9999, dtype=np.int32 if kind == 'integer' else np.float64)
+    values[0, 0] = 8
+    values[-1, -2:] = [-4, 0]
+    values[7:10, 8:11] = [[-5, 0, 6], [2, 4, -7], [1, -3, 8]]
+    if kind != 'integer':
+        values[8, 8:11] = [1.e16, .125, -1.e16]
+    valid = values != -9999
+    expected = _CIRCLE_WEIGHTED_REFERENCES[method](values, valid, weights)
+    assert np.isnan(expected[0, 0]) and np.isfinite(expected[-1, -1])
+    dtype = gdal.GDT_Int32 if kind == 'integer' else gdal.GDT_Float64
+    source = proximity_source(tmp_path/'sparse.tif', values, dtype=dtype, transform=(0, 3, 4, 0, 4, -3))
+    with raster_workspace():
+        result = raster_focal_statistics(raster_load(source_plan(source)), 1, method=method,
+                                         window_type='circle_metres', radius_metres=5.*radius, weights=weights)
+        ds = gdal.Open(str(result.path))
+        np.testing.assert_array_equal(ds.ReadAsArray(), expected)
+        np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(), np.isfinite(expected)*255)
+        ds = None
 
 
 @pytest.mark.parametrize('method', _CIRCLE_WEIGHTED_REFERENCES)
