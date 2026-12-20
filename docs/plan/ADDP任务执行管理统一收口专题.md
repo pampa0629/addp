@@ -69,59 +69,44 @@ System 原事务冻结请求、主体、范围、确认、截止及参与 Owner�
 
 ## 六、剩余工作与共享环境
 
+本节只保留当前结论、验收缺口和下一步。逐轮命令、完整日志及已关闭的中间问题归档在对应[验收证据索引](../spec/testing/验收证据索引.md)和 Owner 专题中，不在本专题重复维护。
+
 ### 对账口径与已落地项
 
-2026-11-14 自 `4741647a9` 对账固定证据，`31a653f76`／`839a4d6c0` 为 11-08 基线。G1—G9、C1—C6、V1、C2a—C2j、C5a—C5m 按[Owner 矩阵](../spec/testing/Owner补充门禁.md#graphcleanup-执行管理最小验证矩阵)分层。归档时五个官方 Job 的源码与终态已核，覆盖限原版本。
+公共执行、Graph 基础事务、System 协调、安全投影、Manager／Transfer 原生清理和 Transfer CDC 已有固定版本证据。通过只代表对应源码、环境和场景，不能外推到 Hosted 业务验收。核心限制如下。
 
-| 已落地项 | 证据与限制 |
-| --- | --- |
-| Common／Graph 执行、锁序与回执 | `839a4d6c0` [Common PG](https://github.com/pampa0629/addp/actions/runs/42446889335/job/128628596647)，七个新增子项、Graph 运行与结果原子提交通过。跨类锁和真实丢回包待验，正向 reopen 尚未实施。 |
-| System 协调和只读结果 | `839a4d6c0` [System Cleanup PG](https://github.com/pampa0629/addp/actions/runs/42446889335/job/128628596160) 通过 8 项、零跳过，含恢复准入、关闭回滚与安全序列化。 |
-| 安全展示与专业结果 | System／Monitor 与共享组件接线。 `66d0321de` [Monitor PG](https://github.com/pampa0629/addp/actions/runs/40880761833/job/123475011425) 含 `CleanupObservationSnapshot`，零跳过。消费者 T3／服务 T4 矩阵仍有缺口。 |
-| System 永久登记 | 创建／恢复已定位，恢复沿原 ID，新登记取新 ID。迁移、跨 Owner 重绑与实际物理代际另验。 |
-| Manager 原生清理及迟到写入 | [三项 Hosted](#843-manager-原生成功基线准备) 通过。迟到写入的 `9cd0b267d` [Linux runner](https://github.com/pampa0629/addp/actions/runs/42397885129/job/128479082973) 通过 408 项，[真实专项](#844-manager-迟到写入验收准备)待验。 |
-| Transfer 原生清理 | [三轮 Hosted](#82-已取得的真实运行证据)；源撤权及全 Owner 物理清理未覆盖。 |
-| Graph／Cleanup 受控故障 | 已登记提取、十 Owner 逻辑结果、故障、截止、撤权／分页／迟到响应 runner，尚无完整 Hosted 结果。 |
-| Neo4j [独占原生 T2](#841-固定neo4j原生身份反例t2) | `9cc552de2` [Linux T2](https://github.com/pampa0629/addp/actions/runs/42216557525/job/127891879034) 九阶段通过、零跳过及零残留。高级恢复未实现。 |
+| 范围 | 当前结论 | 仍未覆盖 |
+| --- | --- | --- |
+| Common／Graph／System | 公共队列、锁序、父子回执、恢复准入、关闭回滚和安全读取已通过固定 PG／Go 门禁。 | 跨类锁、真实丢回包、新图提交围栏及正向 reopen。 |
+| Manager | GLB、对象和索引清理已有 Hosted 结果，迟到写入只有 runner 证据。 | 真实 Hosted late-writer。 |
+| Transfer | Engine、Capture、DLQ 和 CDC 审批已有 Hosted 结果，业务行与 DLQ 保留边界已确认。 | 硬终止后的生产核清、源撤权和完整 Owner 物理矩阵。 |
+| Graph／Cleanup 业务故障 | 已有确定性 runner 与原生 T2。 | 完整 Hosted 故障矩阵和跨 Owner 离线恢复。 |
+| 阶段追踪与执行日志 | 安全 DTO、前端状态和受控浏览器门禁已通过。 | 正式 Tenant User → Gateway → Owner → Tempo 的完整链路。 |
+
+固定源码和 Job 仍以[Owner 矩阵](../spec/testing/Owner补充门禁.md#graphcleanup-执行管理最小验证矩阵)、[CI 与交付规范](../spec/testing/CI与交付规范.md)及各历史证据专题为准。queued、skipped、cancelled、未运行和证据不完整均不计为通过。
 
 ### 本次新增关闭的记录缺口
 
-| 已关闭项 | 固定源码、实际 Job 与关闭判据 |
-| --- | --- |
-| Common／Graph 原 scan 基线 | `c05f2292c` 的 [Common PG](https://github.com/pampa0629/addp/actions/runs/43351341944/job/131643546461) 与 Go workspace 通过，关闭原 scan 的固定源码 Linux 核验。新图创建提交窗口及其他锁排列仍待验。[PG 断言与 Go 作业](#固定版本门禁与未验范围) |
-| 最近执行直达、Monitor／Develop 分工及同次回跳 | `9cb8b4e8c` 的三模块前端、Develop PG 与 Execution runner 分项通过。标签位置由 `307de5e6b` 的 [Develop 前端 Job](https://github.com/pampa0629/addp/actions/runs/43590178112/job/132433054640)补证，实际选中并通过 320 项浏览器测试及构建。关闭实现与受控 T1–T3 缺口，正式用户排队中／运行中的完整导航待验。[导航分层证据](../spec/testing/evidence/Monitor执行监控与留存历史证据.md#统计与同次执行导航) |
-| 共享前端与前端 CI 登记 | `2d5e63d43` 的两个独立 Job 均实际选中，通过[共享前端 379 项](https://github.com/pampa0629/addp/actions/runs/43586730624/job/132422749269)及[登记 34 项／21 前端](https://github.com/pampa0629/addp/actions/runs/43586730624/job/132422749381)。关闭两项 Linux 证据缺口，原平台聚合仍为失败。 |
-| Transfer CDC 审批精度与两条 Kafka 路径 | `b3d1b86c1` 的真实 PG／Go T1 通过，`d12e8279b` 的 [Hosted 19 项](https://github.com/pampa0629/addp/actions/runs/43253234380/job/131304474365)通过且外层零残留，关闭审批与两条 Kafka 路径的真实验收缺口。硬终止缺退出证明时仍拒删。[固定版本与分轮边界](../spec/testing/evidence/Monitor执行监控与留存历史证据.md#2026-11-13-basic-与-deep-串接及-cdc-hosted-闭环) |
-
-**归档时的文档验证。** 9 个本地链接／锚点及 `git diff --check` 通过。三份文档的隔离副本执行 `make test-changed`，识别 0 个业务模块并进入 `make test-platform`。首轮因缺历史 Git 对象卡在来源校验，补齐只读历史后该前置通过。后继聚合因 `metrics-http-budget_test.py::test_native_timeout_reaps_owned_group_without_completing_the_stage` 缺临时 PID 文件失败（169 项中 1 个 error），**整项未通过**。未安装／未选择的 PostgreSQL 指标恢复无通过证据。范围外 Security 依赖、SQL pool 和指标夹具失败分别沿原门禁结果记录。
+原 scan 基线、Graph 输入冻结、最近执行导航的确定性门禁、共享前端登记以及 Transfer CDC 审批精度已经关闭。每项的固定源码、实际 Job、首败和范围见对应历史证据专题，本文只保留“已关闭但不能外推”的结论。
 
 ### 准确剩余清单与推进顺序
 
-缺专用用例先列为覆盖缺口。Common／System P1a 已按[固定 PG 证据](#本轮-pg-增补验证)关闭。下表沿用原清单编号，编号相同的跨表事项须先满足评审条件。
-
 #### 待补验收
 
-| 事项 | 已有范围与关闭条件 |
+| 事项 | 关闭条件 |
 | --- | --- |
-| 1 真实三状态导航 | Runner、受控页面及相关 Linux 已有证据，隔离实跑尚未到达导航。另行确认窗口，沿原请求、候选、权限及 4 秒采样预算，实测最近执行到 Monitor、Develop 和同次回跳。[分层证据](#97-本轮实施与证据边界) · [实跑首败](#98912-本机隔离实跑与后续诊断) · [采样修订](#913-采样链路只读对账与最小方案开发本机及相关linux已通过) |
-| 2 正式用户阶段追踪 | causal-link 首败的具体失败点与根因仍未明，后续未到达。另行确认复验窗口，保留原两组样本、四身份、11 项权限、预算及正式清理断言，按本轮首败取证。[阶段追踪验收](#正式用户阶段追踪真实链路验收方案凭据fixture已修复本机真实链路待复验) |
-| 3 Graph PG | 补 C2j／C3 跨类与外键锁的真实双连接两序与回滚。C4 新建图从探测到插入的窗口及终态竞争，先完成下表的同目标关闭准入评审，再取真实 PG 证据。 |
-| 4 Cleanup 消费者与读取 PG | [C5g／h／k／l](../spec/testing/Owner补充门禁.md#graphcleanup-执行管理最小验证矩阵) 补父撤权 404 且零补查子、closed pending 后合法拒绝／running 矛盾的整体替换、空／省略／非法／隐藏计数与双语展示。C5e 未提交 claim 跨截止、C5j HTTP 裁决后新增未裁决 Owner，须专用真实 PG。 |
-| 5 Manager 迟到写入 | 本地与 Linux runner 各通过 408 项。单独确认[真实 Hosted](#844-manager-迟到写入验收准备)，沿原 11 项、权限和预算核准确目标、控制恢复及零残留。 |
-| 6 Graph／Cleanup 真实故障 | 在已登记 profile 按固定源码补 Hosted，分别核平台上下文、审计、父子树及跨 Owner 离线恢复。G6 仍缺原生丢回包、两引擎外部效果和停止的实际证明。涉及新的 Provider 信任边界时先评审。 |
-| 7 Quality 后继证据 | `1471f8fc8` [bounded-recovery Hosted](https://github.com/pampa0629/addp/actions/runs/40653912002) 已通过。Worker／启动及 Common 输入后来有变，按固定输入核后继 T0／T2 的恢复资格、租约和旧写拒绝。真实重跑单独确认。 |
-| 几何差集执行日志 | 已有 runner、夹具与受控页面证据。另行确认 Hosted 后沿原五次执行验真实 GeoPython 回执、本人读取、刷新回跳、预算与撤权清理。[执行日志专项](#915-执行日志真实验收补充方案与实现) |
+| 真实三状态导航 | 同一真实 Tenant User 实测 pending、running、success／failed、Monitor 回跳、权限撤回和清理。 |
+| 正式用户阶段追踪 | 复验 A1–A7，取得正式 API、Tempo、Console 和清理回执。 |
+| Graph PG 与 Cleanup 消费者 | 补跨类锁、外键锁、父撤权、非法计数、双语展示和真实双连接顺序。 |
+| Manager 迟到写入 | Hosted 核准确 attempt、迟到失败、父 timeout、hold、409 和零残留。 |
+| Graph／Cleanup Hosted 故障 | 逐 profile 证明平台上下文、审计、父子树、外部效果和恢复。 |
+| 几何差集执行日志 | Hosted 核本人读取、五次终态、刷新回跳、预算、撤权和清理。 |
 
 #### 待评审与暂缓事项
 
-| 事项 | 决策或复核边界 |
-| --- | --- |
-| 3 Graph 写入与关闭的准入 | 先确认 C4 新建图与同目标关闭交错时的准入。目标重绑、`deleting` 显式重评估／确认和可能的跨模块提交权威单独讨论。 |
-| 6 Provider 信任边界 | 若需引入新的原生效果、运行体停止或恢复证据来源，先确认其权威与验证范围。[正向恢复边界](#842-正向恢复的新边界待讨论) |
-| 8 旧协议切换 | 标准入口尚未定位。先刷新只读清单、引用与未决事实，再确认绑定清单摘要的单一入口、窗口及操作范围。 |
-| 已暂缓 | Graph 可信原生绑定、恢复证据 Provider 与正向 reopen，Transfer 硬终止生产核清，以及历史／closed Tenant 治理。实施另行授权，物理代际、效果及停止分别取证。[Graph](#842-正向恢复的新边界待讨论) · [Transfer](#845-transfer-cdc-审批精度与-kafka-旧会话后继-19-项已通过额外核清待讨论) |
+Graph 可信原生绑定、恢复证据 Provider、正向 reopen、Transfer 硬终止后的生产删除、历史／closed Tenant 治理和旧协议切换继续暂缓。任何新增原生效果、运行体停止、恢复证据或权限范围都必须先确认正式契约和可信来源。
 
-**共享环境顺序。** 只读清单 → 确认入口／范围／窗口 → 用户停止旧受理和运行体 → 活动与 unknown 均清零后按清单清理 → 用户标准启动 → 核新协议及旧路径退出。历史“9 父＋63 子／11 个 Redis 键”仅作历史对照，测试库限标准两库。
+共享环境顺序固定为只读清单、确认窗口与范围、停止旧受理和运行体、清零活动与 unknown、按归属清理、标准启动、核新旧路径退出。测试库只使用 `addp_test` 和 `addp_iam_test`。
 
 ### 本轮 PG 增补验证
 
@@ -193,8 +178,6 @@ G8、审核与关闭、入队批次的登记 85＋9 项通过。任务／材料�
 ### 租户任务执行到阶段追踪（已确认最小切片）
 
 2026-11-13 确认首期从 Monitor 已授权执行详情显式打开“阶段追踪”，先接 Orchestrator orchestration 与 Develop bounded query。Manager 同步 preview 无 execution，沿原同步路径。Tenant User 读取须同时满足 `monitor.execution.read` 和当前 Owner 裁决，平台 Trace／运行日志权限独立。接口、撤权与迟到响应处理、两槽六字段匹配、安全 DTO 和单次 5 秒总预算统一见[租户执行阶段追踪](../spec/tasks/执行监控.md#租户执行阶段追踪)。首期只投影已授权的 enqueue／latest 精确阶段，其他 Owner 尚未接入，子执行须独立核权。
-
-**实现边界。** Monitor 管租户 API、Owner 授权与详情失效；tracequery 负责精确匹配、安全投影和 TraceService 共享预算。沿现有 SDK、采集和标准门禁。
 
 **分层断言。** T1 核当前授权、错绑／旧 attempt、两槽缺样及共享预算；PG T2 核权威记录、父子过滤和只读投影；Monitor／Console T3 核可恢复地址、按需加载、四主题／窄屏及失效时清旧响应。
 
@@ -285,55 +268,23 @@ G8、审核与关闭、入队批次的登记 85＋9 项通过。任务／材料�
 
 各版的完整源码、独立 Job 与受控浏览器计数见[分项原记录](https://github.com/pampa0629/addp/blob/a552b2136ddd0781f113e6d4126770b717327d7c/docs/next/ADDP任务执行管理统一收口专题.md#正式用户阶段追踪真实链路验收方案凭据fixture已修复本机真实链路待复验)。
 
-正式 Tenant User → Gateway → Owner → Tempo → Console、causal-link 首败、正式 API 清理与资源守卫仍待单独确认的本机隔离复验。
-
 ## 七、确认范围与协作分工
 
-已确认按正式契约 → Common → Graph → Cleanup 推进。主责负责契约、Owner 整合和专项证据，CI 负责人负责 Make／workflow／选择与登记，功能清单维护方依据实际分层结果核进度。各会话只提交归属改动。
-
-新 Hosted、共享环境切换及权限、概念或模块边界变化须单独确认。其余按[剩余清单](#准确剩余清单与推进顺序)推进，专题关闭条件以正式契约和实际验收为准。
+按正式契约 → Common → Graph → Cleanup 推进。主责维护契约、Owner 实现与专项证据，CI 维护门禁、选路和登记。新 Hosted、共享环境切换及权限、概念或模块边界变化须单独确认，其他事项沿本页剩余清单推进。
 
 ## 八、关键证据与未决方案
 
 ### 8.1 已完成的实现与确定性门禁
 
-Manager 初始化、代理、两阶段读取各通过 31 项 PG 门禁。真实运行见 §8.2。
-
-| 范围 | 代表性实跑 | 结果与限制 |
-| --- | --- | --- |
-| 恢复时间 | `cc293ab895` [Run 40645503241](https://github.com/pampa0629/addp/actions/runs/40645503241) | 7 项 CI 通过，恢复 pending 清空 started_at |
-| 首期接线 | `138ef83ba6` [Run 40877071516](https://github.com/pampa0629/addp/actions/runs/40877071516) | 提交十 Owner、持久隔离、迟到写入阻断与专业结果。IAM／Monitor 当轮失败，后续分别修正 |
-| IAM／Monitor 修正 | `af28a3fc75` [Job 123487644831](https://github.com/pampa0629/addp/actions/runs/40885300963/job/123487644831) | 通过权限目录、迁移及 Cleanup 只读快照核验。真实故障未覆盖 |
-| Manager GLB | `0fc6299d81` [Job 123503994261](https://github.com/pampa0629/addp/actions/runs/40889932763/job/123503994261) | 新增审计／竞争／锁序 9 项通过，外部删除用受控回调 |
-| Engine 删除用途分离 | `1abab579ce` [Job 124593738613](https://github.com/pampa0629/addp/actions/runs/41217708095/job/124593738613) | 六权限身份、两用途隔离、当前权限到期和真实评估受理实际通过 |
-| Manager 初始化 | `9c64c57154` [Job 124881638812](https://github.com/pampa0629/addp/actions/runs/41317682955/job/124881638812) | 生产全量初始化 PostgreSQL 15.19／PostGIS 3.7.0／pgvector 0.8.0，零残留。Linux 夹具复验通过 |
-| Manager 代理 | `9591622eaf` [Job 124921686220](https://github.com/pampa0629/addp/actions/runs/41331263958/job/124921686220) | 真实 SDK chunked 请求体修复前失败、修复后通过。runner 102＋168 通过 |
-| Manager 两阶段读取／摘要 | `2f83f41b85` [Job 125119851418](https://github.com/pampa0629/addp/actions/runs/41396663330/job/125119851418) | runner 114＋169 通过。System 输入未变，复用 `3f281d49c` 独立门禁 |
-| Transfer 窄连接用途 | `8ceefc5b03` [Run 41427877937](https://github.com/pampa0629/addp/actions/runs/41427877937) | System／Transfer Go、Execution115＋171、Common67／Transfer19／Manager31／Cleanup6／IAM177 顶层 PG 全过，无失败或跳过。聚合失败 |
-| Kafka group 精确缺失 | `c63ce20610` [Job 125344420897](https://github.com/pampa0629/addp/actions/runs/41465288530/job/125344420897) | Go、runner 115＋173、PG 19 项通过。精确无矛盾的 Dead 缺失描述可判 absent，错身份拒绝 |
-
-[各版本完整门禁与跳过项](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/docs/plan/ADDP%E4%BB%BB%E5%8A%A1%E6%89%A7%E8%A1%8C%E7%AE%A1%E7%90%86%E7%BB%9F%E4%B8%80%E6%94%B6%E5%8F%A3%E4%B8%93%E9%A2%98.md#L304-L316)。真实运行见下节。
+恢复 pending 清空 `started_at`、十 Owner 接线、Manager 代理与两阶段读取、Transfer 窄连接、Kafka 精确缺失、权限目录和安全快照均已有固定版本门禁。完整源码、Job 和跳过项见[验收证据索引](../spec/testing/验收证据索引.md)及[CI 与交付规范](../spec/testing/CI与交付规范.md)。
 
 ### 8.2 已取得的真实运行证据
 
-| 场景 | 固定源码与实际 Job | 已验结果 |
-| --- | --- | --- |
-| Quality bounded recovery | `1471f8fc80208f7b6d4c1e841cf030fc5d0bfd80`；[Hosted 40653912002](https://github.com/pampa0629/addp/actions/runs/40653912002) | 崩溃补回、暂停后租约实际过期、attempt 2 写入新时间、拒绝旧 heartbeat。投影与清理通过 |
-| Transfer DLQ unknown | `046b7e973ad2b77f5ad7debd958c45dc2f95bae0`；[Job124524382801](https://github.com/pampa0629/addp/actions/runs/41196761622/job/124524382801) | 2026-10-31 **7/7**：真实 DLQ 显式删除已发送，回包丢失后未重发。原生 topic 消失，任务与索引保留，新 producer 返回 409 |
-| Transfer Engine 清理基线 | `01b8d23f5e3d565385247c2713709fb237acb3d2`；[Job125357128912](https://github.com/pampa0629/addp/actions/runs/41468942958/job/125357128912) | 2026-11-02 **7/7**：真实 invocation 停止、原生 Capture 消失。Engine 清理保留任务与 DLQ，专业结果与回执一致；显式 task DELETE 移除 DLQ |
-| Transfer Capture unknown | `5878c3ae2d799d2899dd4c6b21276fb37de64501`；[Job125440763556](https://github.com/pampa0629/addp/actions/runs/41493050232/job/125440763556) | 2026-11-03 **8/8**：真实 Capture 停止、connector 消失。删除回包丢失后保留 unknown hold，Engine 仍为 deleting，新 producer 被拒绝 |
-
-**Transfer 三轮共同结果。** 各轮独立核对十四服务同 SHA、干净检出、原普通身份与权限、逐项断言及控制恢复。业务行保留，退出清理后 Infra 零残留，成功报告无失败诊断。
-
-**范围。** 各条结果限表中源码与场景。Transfer 三轮未覆盖 Graph 原生写图、positive reopen、Manager native late writer 和完整 Cleanup 矩阵。首轮失败见[历史失败与修正](#83-过程记录合并已修正问题与仍未知的历史原因)。
+Quality bounded recovery、Transfer DLQ unknown、Engine 清理基线、Capture unknown 和 CDC 两条 Kafka 路径已有 Hosted 证据。共同结论是恢复使用新 attempt，业务行与必要 DLQ 保留，unknown 阻断重发或删除，清理按准确对象和归属执行。证据范围不包含 Graph 正向 reopen、Manager late-writer 或完整 Cleanup 矩阵。
 
 ### 8.3 过程记录合并：已修正问题与仍未知的历史原因
 
-身份、权限、ready、探针与失败安全诊断统一见[授权与安全读取](#42-已确认的授权与安全读取)和[T4 原生 Cleanup](../spec/testing/T4-Online验收规范.md#原生-cleanup-的独立有限验收)。Manager 代理、索引摘要及 Transfer 清理连接和 Kafka 缺失判定见[确定性门禁](#81-已完成的实现与确定性门禁)。
-
-**Capture 0/8。** 首轮误用 PG seed 的 `enabled=true`，修正为 `prepare_task` 的 `enabled=false`／无调度，产品语义保持。`5878c3ae2` runner 115＋173 与 Hosted 8/8 分别通过。[首轮](https://github.com/pampa0629/addp/actions/runs/41482506517/job/125404236001) · [后继](#82-已取得的真实运行证据)
-
-DLQ 前五轮未完成七项，第五轮未观察到 running。Engine 前十二轮 0/7，第八轮初始目标行不匹配。后继未复现，现场根因仍未知。[库存作业](https://github.com/pampa0629/addp/actions/runs/41326379080/job/124907076861) · [validation 作业](https://github.com/pampa0629/addp/actions/runs/41379980834/job/125068442244) · [Transfer group 作业](https://github.com/pampa0629/addp/actions/runs/41458076890/job/125319788652)
+已归并的首败只保留影响结论的内容。Capture 首轮错误使用可调度 seed，已改为 `prepare_task` 的禁用调度；DLQ／Engine 早期未完成轮次后来未复现，根因仍未知。后续验证不得把历史 workaround 或聚合结果当作业务通过。
 
 ### 8.41 固定Neo4j原生身份反例T2
 
@@ -350,18 +301,7 @@ Neo4j Community **5.26.24**，独占 Compose 以 `make test-common-neo4j` 跑九
 
 ### 8.42 正向恢复的新边界（待讨论）
 
-**已确认（2026-11-03）。** 近期沿用 System 的永久登记身份，高级恢复暂缓。恢复证据 Provider、可信原生绑定及正向 reopen 尚未实施，现有执行管理、未决效果与失败关闭规则保持。
-
-同一引擎搬迁或恢复原登记对象沿原 `engine_id`，改接不同实际引擎由 Owner 在新登记上显式重绑，历史 execution 快照保持。ID 分配、墓碑与地址校验统一见 [Engine Instance 身份与生命周期](../concepts/addp引擎体系图.md#engine-instance-身份与生命周期)及 [System engines 表](../../system/docs/tables/engines表.md)。
-
-Graph 仍校验准确 Tenant／Graph、`engine_id`、完整 `catalog_path` 及原 version／attempt／lease。地址或名称相同无法证明原物理代际，原地重建、旧副本恢复、写入结果与旧运行体停止须各自取证。效果未知继续隔离，登记 ID、超时、删记录或人工确认均不足以放行。[Graph 原生身份与恢复证据](../spec/tasks/模块任务契约.md#graph-原生身份与恢复证据) · [Neo4j T2 反例](#841-固定neo4j原生身份反例t2)
-
-| 尚未获准实施的方向 | 待决条件 |
-| --- | --- |
-| 严格原物理代际 | 可信来源须独立于数据副本，可控制或观察存储替换与恢复，并在写入边界核验。登记 ID、配置 version 和已测 Neo4j ID 均不足以证明原代际。操作结果与旧调用终结另行取证。 |
-| 受管逻辑世代 | 先界定受管图、写入与恢复范围。世代事实置于业务图备份之外，原生围栏、准确回执与业务效果原子提交，核清后显式开放。须处理控制面回退、外部旁路、内部元数据可见性、回执保留和 Cleanup。单加 UUID 或控制节点不足。 |
-
-两案均保留旧公共终态，禁止自动重放。索引／约束、空间操作和 Copilot 的效果与停止事实分别核验。先确认概念、职责与正式契约，再实施并验收。当前范围维持原权限、业务图元数据、存储生命周期权威和生产接口边界。
+同一引擎搬迁或恢复原登记对象沿原 `engine_id`，接入不同实际引擎必须显式重绑，历史 execution 快照不变。地址、名称、配置 version、登记 ID 和已测原生 ID 都不足以证明物理代际。可信 Provider 必须独立于数据副本，能证明存储替换、运行体停止和业务效果，且回执与公共终态原子提交。当前禁止自动重放，先确认概念、职责和正式契约。
 
 ### 8.43 Manager 原生成功基线准备
 
@@ -554,35 +494,8 @@ HTTP 503、APT 失败和采样超时三轮分别取得 313、111、40 个完整�
 
 ### 9.14 工作流结构化执行日志
 
-普通 Runtime、GeoPython 私有子进程和离线入口共用记录函数，沿同次最终回执与有效租约终态事务保存，硬终止缺回执按缺失。[Runtime 日志契约](../spec/workflow/HTTP协议.md#结构化执行日志)
-
-Develop Owner 按当前 Tenant、成员与授权版本读终态快照，页面区分未读、加载、有记录、空和失败，身份切换清旧值。script traceback 独立。实时流、未产生日志的 Runtime、Query／Notebook 未覆盖。[执行监控规范](../spec/tasks/执行监控.md#develop-执行日志读取)
-
-历史执行 `14a6cf42-2ee6-4fbb-a592-4a92f18a1be0` 的 PG 只读证据为 Engine 6、`geopython_workflow`、私有台账存在、`metadata.result.logs` 缺失。未回填或重跑。本人 HTTP 及真实空状态页面仍待验。
-
-| 固定源码与范围 | 实际覆盖 |
-| --- | --- |
-| 首批 `7a1432c5a` | Linux Go、Common Python、Develop PG／前端和七类 Runtime 分项成功，GeoPython 21,730 项。 |
-| 页面 `8ea0c05f8` | 未读取状态修正，327 项前端及构建通过，两语种日志逐项有记录。[前端](https://github.com/pampa0629/addp/actions/runs/44054624602/job/133940678777) |
-| 私有路径 `39e4aecb490e62803e0287cf4266d01e770296ee` | 327 项前端及构建；PG 15 的 `TestWorkflowDisplayLanguageAgainstPostgres` 7 场景与 `TestWorkflowCommittedEffectsAgainstPostgres` 4 场景通过，含有效租约终态保存与无效租约排除。[前端](https://github.com/pampa0629/addp/actions/runs/44057762922/job/133951402851) · [PG 15](https://github.com/pampa0629/addp/actions/runs/44057762932/job/133952365019) |
-| 同版 Python／Runtime | Common Python 641 通过、1 跳过、64 subtests。Spark／Math／Document（含原生）／PointCloud／Model3D／SuperMap 成功终态，Model3D 8 跳过。GeoPython 21,730 与 NetCDF 109 通过、零跳过；全量未逐名登记新断言，本机私有回执、HTTP、离线定向 29 项通过。[Python](https://github.com/pampa0629/addp/actions/runs/44057762922/job/133951402928) · [GeoPython](https://github.com/pampa0629/addp/actions/runs/44057762922/job/133951402918) |
-| 同版聚合 | Ontology 校验两份 Transfer 文档来源漂移，Go 与 Platform 聚合失败。Common 协议及 Develop API／仓储／服务包通过，Platform 后续未验。[Go](https://github.com/pampa0629/addp/actions/runs/44057762922/job/133951403056) · [Platform](https://github.com/pampa0629/addp/actions/runs/44057762922/job/133951403072) |
-| 差集验收 `e36dfcd1eb6196baabb29dec1d07e7f2179d68f7` | 本机分发、登记、280 项与 System 夹具、Console 289 单元／7 定向浏览器、GeoPython 私有回执 12 项通过。Linux 280 项按组汇总，Console 289 单元／382 浏览器及构建通过，五次受控导航和 503 停止逐项记录，另核截止、首败及报告拒绝。[Platform](https://github.com/pampa0629/addp/actions/runs/44227721682/job/134544899325) · [Console](https://github.com/pampa0629/addp/actions/runs/44227721682/job/134544899222) |
-
-本机 Common／Develop Go T1、Swagger 64 路由、workflow 118 项及定向前端另核协议、安全读取和失败清空。首批红测、夹具错误及三次 MinIO 初始化 10 秒超时按原记录区分。真实业务验收见下节。
+Runtime、GeoPython 和离线入口共用结构化日志契约。页面区分未读、加载、有记录、空和失败，身份切换清空旧值。有效租约终态可写入，硬终止缺回执按缺失。实时流、未产生日志 Runtime、Query／Notebook 仍未覆盖。固定 Go、PG、前端和 Python 门禁已有结果，但 Platform 聚合曾因无关来源漂移失败，不能计为完整业务验收。
 
 ### 9.15 执行日志真实验收补充方案与实现
 
-`vector-topology-persistence` 仅给 `geometry-difference` 原五次执行补只读日志。独占非默认 Tenant 的原普通 User／AuthContext 和精确 11 项权限，独立准备者按原 14 项批准。沿临时入口、五份 NFS 夹具和准确 A／B，零新增定义；仅成功一次保存九行混合几何 `outputs/difference.gpkg`，四次失败只读。[原权限、物理成果、扫描与血缘](../spec/testing/scenarios/矢量拓扑持久化.md#几何差集独立普通用户验收)
-
-| 断言 | 核验 |
-| --- | --- |
-| L1 成功 | 本人经 Gateway 对账同 UUID、闭合字段和 UTC。真实私有回执 10 条，开始、`load_a`／`load_b`／`PRIVATE_DIFFERENCE_NODE`／`save_result` 各两条进度、唯一 INFO 成功。 |
-| L2 失败 | A 缺标识列、A 无效、B 非面、CRS 不同，各同 UUID 读 7 条，开始、两次 load 各两条、差集一条、唯一 ERROR 终态。零 save、成功事件及发布。 |
-| L3 页面 | 原 User 从五个 Monitor 终态进结果日志，核中文、级别、节点与百分比。刷新保 UUID、logs、`return_to`，回同次 Monitor。其他语言、身份切换和迟到响应沿 §9.14。 |
-| L4／L5 边界 | 历史无日志、503／`execution_logs_unavailable`、失败清空与迟到响应沿 Owner／受控证据。真实差集无注入 503。 |
-| L6 清理 | 保源及成果，失败零文件、扫描和血缘。分别记录 Grant／批准、NFS／Runtime、凭据／会话及部署清理；业务 DELETE 另验。 |
-
-宿主 5 GET／25 秒，页面挂载和刷新共 10 GET／60 秒，单次 5 秒，计入原 180 秒用例／240 秒宿主／600 秒业务／180 分钟 Job。日志只在私有内存对账，检查点与报告剔除 `metadata.result.logs`，只留安全断言与计数。
-
-已验范围限 §9.14 的 runner、夹具和受控页面。真实 GeoPython 回执、本人读取、刷新回跳、预算与撤权清理待单独确认 Hosted。`line-network-normalize` 缺同一准备链，本机 Trace 与最近执行另行取证。
+`vector-topology-persistence` 仅对 `geometry-difference` 五次既有执行补日志只读验收。成功须有同 UUID 的九行混合几何日志，四类失败须各有固定阶段和唯一 ERROR，页面刷新保持 UUID 与回跳，清理分别核源、成果、扫描、血缘、会话和部署。runner、夹具和受控页面已验，真实 GeoPython 回执、本人读取、撤权和 Hosted 清理仍待确认。

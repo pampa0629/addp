@@ -109,42 +109,29 @@ Kafka topic 第一版 basic scan 只保存 item identity，`attributes.item.data
 
 ## 分区职责
 
-| 分区 | 写入来源 | 内容 |
+各分区只由 Meta normalizer 写入，来源职责如下。空分区不落库，历史平铺字段不保留兼容读写。
+
+| 分区 | 主要来源 | 持久事实 |
 |---|---|---|
-| `storage` | 引擎抽象层、catalog、对象枚举 | physical_path、bucket、path、content_type、etag、last_modified_at、total_size |
-| `item` | Meta 扫描、Meta item normalizer | layout、data_type、format、refs、file_count、scope_exclusive、claim_policy |
-| `type_info` | 数据库 metadata、format info provider、采样器、Meta item normalizer | table fields、primary_key、精确 row_count、estimated_row_count；media kind/width/height/duration_ms；document title/page_count；container children；graph shapes；cad 图纸结构摘要；model_3d 结构摘要；point_cloud 点云摘要；gaussian_splat 高斯基元摘要 |
-| `format_info` | format plugin / provider、Meta item normalizer | CSV 分隔符、Shapefile related refs、JSON 结构类型、SQLite 版本等具体格式信息 |
-| `access_index` | format plugin / reader、Meta item normalizer | 用于按内容窗口读取的访问索引，例如 table 稀疏行号到字节偏移索引 |
-| `capabilities` | engine / format provider、扫描采样事实提供方、Meta item normalizer | spatial、temporal、statistics、extraction、semantic、constraints、partitioning、indexing 等横切能力 |
+| `storage` | 引擎抽象层、catalog、对象枚举 | `physical_path`、bucket、path、MIME、ETag、修改时间、大小。 |
+| `item` | Meta 扫描与 item normalizer | layout、data_type、format、refs、file_count、scope_exclusive、claim_policy。 |
+| `type_info` | 数据库 metadata、format provider、采样器 | table、document、media、container、graph、CAD、3D、点云和 Gaussian Splat 的通用结构事实。 |
+| `format_info` | format plugin/provider | CSV、Shapefile、JSON、SQLite、TIFF 等格式私有事实。 |
+| `access_index` | format plugin／reader | 面向内容窗口的读取索引，不承载字段或行数。 |
+| `capabilities` | engine／format provider、扫描事实 | spatial、temporal、statistics、extraction、semantic、constraints、partitioning、indexing 等横切能力。 |
 
-仅根据扩展名推断 `storage.content_type` 时，只能声明基础 MIME 类型，不得把扩展名注册表默认附加的 `charset` 当作实际字符编码。该推断由 `common/mimetype.ByExtension` 统一执行；引擎或上传请求显式提供的 Content-Type 保留其原始声明。CSV/TSV 的实测编码由格式 parser 写入 `format_info.<format>.encoding`，两者不得混为一项事实。
+扩展名只能提供基础 MIME，不能代替实测编码。CSV／TSV 编码写入 `format_info.<format>.encoding`。`common/datatype` 是 type info、字段类型、空间事实和访问索引的代码事实源，attributes 是其落库模型；datatype 包不解释 attributes 路径语义，Meta normalizer 负责分区映射。
 
-`common/datatype` 是 type info、field type、空间横切事实和访问索引结构的代码事实源；attributes 是这些事实的落库模型。Meta normalizer 负责将 provider 返回的 `datatype.*` 结构写入对应 attributes 分区。
-
-`common/datatype` 只处理自身结构和 JSON payload 的相互转换，不承载 `attributes` 分区路径语义，也不提供从完整 `meta_item.attributes` 读取标准分区的入口。读取或写入 `type_info.*`、`capabilities.*`、`access_index.*` 等路径是 Meta normalizer、MetaClient 消费方或上层模块的职责；它们取出对应分区后，才可调用 `datatype.*FromPayload` 等通用转换函数。
-
-原生复合表由实例 Provider 在 `TableInfo.Native["scope_format"]` 标明 `native_dataset`。Meta 将其保存为 `type_info.table.native.scope_format`，同时写入 `item.layout=whole`、`item.data_type=table`。两者须一致，且主项为真实 schema 下的表。该标记只说明授权单位，不能代替当前专属关系核验。物理成员、内部登记表及 SDK 类型不进入公共授权事实。
-
-增量扫描先比较当前目录声明与上次保存的授权单位。单表和整项之间发生变化时，即使数据时间和行数未变，也要同步更新布局和标记。恢复为独立表时清除旧整项标记。仅替换已证明归属的专属成员时，授权单位保持不变。
+原生复合表由 Provider 在 `TableInfo.Native["scope_format"]` 声明，Meta 同时写入 `type_info.table.native.scope_format`、`item.layout=whole` 和 `item.data_type=table`，三者必须一致。单表与整项变化须更新布局和标记，恢复独立表时清除旧整项标记。对应的 payload 落点如下：
 
 | 输入结构 | attributes 落点 |
 |---|---|
-| `datatype.TableInfo` | `attributes.type_info.table` |
-| `datatype.DocumentInfo` | `attributes.type_info.document` |
-| `datatype.MediaInfo` | `attributes.type_info.media` |
-| `datatype.ContainerInfo` | `attributes.type_info.container` |
-| `datatype.GraphInfo` | `attributes.type_info.graph` |
-| `datatype.CADInfo` | `attributes.type_info.cad` |
-| `datatype.Model3DInfo` | `attributes.type_info.model_3d` |
-| `datatype.PointCloudInfo` | `attributes.type_info.point_cloud` |
-| `datatype.GaussianSplatInfo` | `attributes.type_info.gaussian_splat` |
-| `datatype.SpatialInfo` | `attributes.capabilities.spatial` |
-| `datatype.AccessIndex` | `attributes.access_index.<data_type>` |
+| `datatype.TableInfo`、`DocumentInfo`、`MediaInfo`、`ContainerInfo`、`GraphInfo` | `type_info.table`、`document`、`media`、`container`、`graph` |
+| `datatype.CADInfo`、`Model3DInfo`、`PointCloudInfo`、`GaussianSplatInfo` | 对应 `type_info.cad`、`model_3d`、`point_cloud`、`gaussian_splat` |
+| `datatype.SpatialInfo` | `capabilities.spatial` |
+| `datatype.AccessIndex` | `access_index.<data_type>` |
 
-`datatype.AccessIndex` 只是当前代码中的共享结构归属，不表示访问索引属于 data type 或 type info。`access_index` 是独立 attributes 分区，服务内容窗口读取、range 读取和索引失效判断；不得写入 `type_info.table`、`format_info` 或 `capabilities.indexing`。
-
-`attributes.type_info.file` 不存在，也不得新增。文件、对象和目录是 Engine Catalog / storage 形态，不是 data type 主事实；对应路径、名称、大小、MIME、etag、hash、last_modified 等事实只能写入 `attributes.storage`，或进入 `EngineCatalogEntry` / Meta item 的标准字段。无法识别内容语义时，`attributes.item.data_type` 必须为 `unknown`。
+`SpatialInfo`、`AccessIndex` 和 `format_info` 不是 `TableInfo` 的组成部分，Provider 同时返回时仍交给 Meta normalizer 分别写入。`type_info.file` 不存在，无法识别内容语义时 `item.data_type=unknown`。
 
 ### TIFF 组件内容版本
 
