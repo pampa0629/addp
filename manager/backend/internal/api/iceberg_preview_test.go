@@ -9,12 +9,16 @@ import (
 	"net/url"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/addp/common/client"
+	"github.com/addp/common/dataprotection"
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/opaquetoken"
 	"github.com/addp/manager/internal/models"
 	"github.com/addp/manager/internal/preview"
+	managerprotection "github.com/addp/manager/internal/protection"
 	"github.com/google/uuid"
 )
 
@@ -48,6 +52,9 @@ func TestIcebergPreviewPinsVersionAndRechecksEachPage(t *testing.T) {
 			if json.NewDecoder(r.Body).Decode(&intent) != nil || intent.TableUUID != table || intent.RuntimeEngineID != 9 || intent.UserCredential != "original" || intent.EngineVersion != 3 {
 				t.Error("wrong original operation")
 			}
+			if len(intent.FieldSelection) != 1 || intent.FieldSelection[0].FieldID != 9 || intent.FieldSelection[0].TableUUID != table || intent.Protection.ItemFingerprint != "table-fingerprint" {
+				t.Error("lost field/owner binding")
+			}
 			if denied {
 				w.WriteHeader(403)
 				return
@@ -69,20 +76,40 @@ func TestIcebergPreviewPinsVersionAndRechecksEachPage(t *testing.T) {
 	port, _ = strconv.Atoi(endpoint.Port())
 	handler := ExplorerHandler{tableReadSystem: client.NewSystemServiceClient(server.URL, icebergPreviewTokens{}, server.Client()), tableCursors: opaquetoken.New([]byte("test-only-key"), "manager.preview")}
 	req := &preview.PreviewRequest{Engine: &models.Engine{ID: 11, Version: 3}, Page: 1, PageSize: 1, ItemFingerprint: "table-fingerprint", Attributes: map[string]any{"type_info": map[string]any{"table": map[string]any{"native": map[string]any{"table_uuid": table}}}}}
+	fields := []datatype.FieldInfo{{Name: "phone", Type: datatype.FieldTypeString, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: table, FieldID: 9}}}
+	payload := req.Attributes["type_info"].(map[string]any)["table"].(map[string]any)
+	payload["fields"] = datatype.FieldInfoPayload(fields)
+	var projections []dataprotection.Projection
 	call := func(who, cursor string) (*models.TablePreview, error) {
-		return handler.icebergPreview(7, who, "original", cursor)(t.Context(), req)
+		return handler.icebergPreview(7, who, "original", cursor, projections)(t.Context(), req)
 	}
 	first, err := call("alice", "")
-	if err != nil || first.NextPageCursor == "" || intent.Version != nil {
+	if err != nil || first.NextPageCursor == "" || intent.Version != nil || intent.Protection.State != client.IcebergUnmanaged {
 		t.Fatalf("first page %v", err)
 	}
 	req.Page = 2
 	if _, err = call("bob", first.NextPageCursor); !errors.Is(err, preview.ErrTablePageCursor) || issues != 1 {
 		t.Fatal("subject accepted", err)
 	}
+	fields[0].Iceberg.FieldID++
+	payload["fields"] = datatype.FieldInfoPayload(fields)
+	if _, err = call("alice", first.NextPageCursor); !errors.Is(err, preview.ErrTablePageCursor) || issues != 1 {
+		t.Fatalf("cursor survived column replacement: %v", err)
+	}
+	fields[0].Iceberg.FieldID--
+	payload["fields"] = datatype.FieldInfoPayload(fields)
+	hash, err := dataprotection.TableSchemaSnapshotHash(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiry := time.Now().UTC().Add(time.Minute)
+	projections = []dataprotection.Projection{{TargetEngineID: 11, State: dataprotection.ProjectionStateActive, Target: managerprotection.DataItemTarget(req.ItemFingerprint), SourceSnapshotHash: hash, ExpiresAt: &expiry}}
 	second, err := call("alice", first.NextPageCursor)
-	if err != nil || intent.Version == nil || *intent.Version != version {
+	if err != nil || intent.Version == nil || *intent.Version != version || intent.Protection.State != dataprotection.ProjectionStateActive || intent.Protection.SourceSnapshotHash != hash || intent.Protection.ExpiresAt == nil || !intent.Protection.ExpiresAt.Equal(expiry) {
 		t.Fatalf("lost pinned snapshot: %v", err)
+	}
+	if !errors.Is(icebergPreviewError(client.ErrIcebergReadChanged, intent.Protection), managerprotection.ErrRequired) {
+		t.Fatal("managed identity conflict lost Security refusal")
 	}
 	req.Page = 3
 	denied = true

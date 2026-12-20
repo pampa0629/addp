@@ -113,7 +113,7 @@ func (s *FilesystemCatalogRuntime) ScanLeaf(ctx context.Context, resource *commo
 	}
 	scanDepth = scanflow.ScanDepthOrDefault(scanDepth, "deep")
 	_, persisted, extraction, err := s.scanSingleFileItem(fileSingleItemScanInput{
-		ctx: ctx, contentReader: contentReader, connInfo: plugin.ConnectionInfo(resource.ConnectionInfo), resource: resource, tenantID: tenantID,
+		ctx: ctx, contentReader: scanresource.BoundRefreshReader(ctx, resource, contentReader), connInfo: plugin.ConnectionInfo(resource.ConnectionInfo), resource: resource, tenantID: tenantID,
 		parentNode: parent, file: file, itemTerm: scanflow.EngineCatalogLeafTermForPlugin(enginePlugin, plugin.EngineCatalogTermFile), scanDepth: scanDepth, force: force, isDeepScan: strings.EqualFold(scanDepth, "deep"),
 	})
 	result := scanflow.DispatchResult{Extraction: extraction}

@@ -2,6 +2,8 @@ package engineaccess
 
 import (
 	"context"
+	"errors"
+	"reflect"
 	"strconv"
 	"time"
 
@@ -9,6 +11,8 @@ import (
 	"github.com/addp/common/authorization"
 	"github.com/addp/common/client"
 	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/dataprotection"
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/system/internal/iam"
 	"github.com/addp/system/internal/models"
@@ -26,7 +30,7 @@ func (s *Service) AuthorizeIcebergRead(ctx context.Context, tenantID int64, owne
 		if proof.SourceVersions[source] != strconv.FormatInt(req.EngineVersion, 10) || (runtime == "addp-duckdb") != (proof.EngineID == "") {
 			return time.Time{}, commonapi.ErrForbidden
 		}
-		observation, err := s.checkDevelopQueryRead(ctx, tenantID, proof, req.Target, req.TableUUID)
+		observation, err := s.checkDevelopQueryRead(ctx, tenantID, proof, &req)
 		if err != nil {
 			return time.Time{}, err
 		}
@@ -54,12 +58,9 @@ func (s *Service) AuthorizeIcebergRead(ctx context.Context, tenantID int64, owne
 		return time.Time{}, commonapi.ErrForbidden
 	}
 	targets := []plugin.EngineCatalogPath{req.Target}
-	bindings, err := s.resolveReadBindings(ctx, tenantID, targets)
+	bindings, err := s.icebergReadBindings(ctx, tenantID, targets, req)
 	if err != nil {
 		return time.Time{}, err
-	}
-	if len(bindings) != 1 || bindings[0].TableUUID != req.TableUUID || !authorizationfacts.IsIcebergTarget(bindings[0].NativeTarget) {
-		return time.Time{}, ErrAuthorizationBoundaryChanged
 	}
 	var table *models.Engine
 	observation, err := s.repository.observePreparedSourceRules(ctx, authorization.SourceAccessRead, targets, bindings, []sourceRuleTarget{{Binding: bindings[0], Action: authorization.SourceAccessRead}}, tenantID, resolve, qualify, &sourceReadEngineVersion{ID: req.Target.EngineID, Version: req.EngineVersion, captureTable: func(row *models.Engine) { table = row }})
@@ -72,5 +73,61 @@ func (s *Service) AuthorizeIcebergRead(ctx context.Context, tenantID int64, owne
 	if observation.ExpiresAt != nil && observation.ExpiresAt.Before(deadline) {
 		deadline = *observation.ExpiresAt
 	}
+	if expiry := req.Protection.ExpiresAt; expiry != nil && expiry.Before(deadline) {
+		deadline = *expiry
+	}
 	return deadline, nil
+}
+
+// The authenticated owner holds its Security read barrier until delivery.
+// Resolve the exact grant and the ordered schema from a single Meta observation.
+// Check selected identities against the complete source, never against output aliases.
+func (s *Service) icebergReadBindings(ctx context.Context, tenantID int64, paths []plugin.EngineCatalogPath, req client.IcebergReadIntent) ([]authorizationfacts.Binding, error) {
+	if len(paths) != 1 || !reflect.DeepEqual(paths[0], req.Target) || !authorizationfacts.IsIcebergTarget(req.Target) {
+		return nil, ErrAuthorizationBoundaryChanged
+	}
+	fp, err := authorizationfacts.PrimaryCandidateFingerprint(req.Target)
+	if err != nil || req.Protection.ItemFingerprint != fp {
+		return nil, ErrAuthorizationBoundaryChanged
+	}
+	if s == nil || s.authorizationFacts == nil || tenantID <= 0 {
+		return nil, ErrAuthorizationFactsUnavailable
+	}
+	facts, err := s.readAuthorizationFact(ctx, uint(tenantID), fp)
+	if errors.Is(err, commonapi.ErrNotFound) {
+		return nil, ErrAuthorizationBoundaryChanged
+	}
+	if err != nil {
+		return nil, err
+	}
+	binding, err := facts.ProvePrimaryTarget(req.Target)
+	if err != nil || binding.TableUUID != req.TableUUID || facts.IcebergFieldDigest == "" || facts.IcebergFieldDigest != datatype.IcebergFieldDigest(req.TableUUID, req.SourceSchema()) {
+		return nil, ErrAuthorizationBoundaryChanged
+	}
+	if !validIcebergProtection(req, time.Now()) {
+		return nil, commonapi.ErrForbidden
+	}
+	return []authorizationfacts.Binding{binding}, nil
+}
+
+// Recompute Security's snapshot from the Meta-verified source identities.
+// An active projection is admissible only for Manager's protected preview.
+// Plaintext exceptions and masking remain local to that owner.
+func validIcebergProtection(req client.IcebergReadIntent, now time.Time) bool {
+	p := req.Protection
+	switch p.State {
+	case client.IcebergUnmanaged:
+		return p.SourceSnapshotHash == "" && p.ExpiresAt == nil
+	case dataprotection.ProjectionStateActive:
+		if req.Develop != nil || p.SourceSnapshotHash == "" || (p.ExpiresAt != nil && !now.Before(*p.ExpiresAt)) {
+			return false
+		}
+		fields := make([]datatype.FieldInfo, len(req.FieldSelection))
+		for i, f := range req.FieldSelection {
+			fields[i] = datatype.FieldInfo{Name: f.Name, Type: f.Type, Nullable: f.Nullable, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: f.TableUUID, FieldID: f.FieldID}}
+		}
+		hash, err := dataprotection.TableSchemaSnapshotHash(fields)
+		return err == nil && hash == p.SourceSnapshotHash
+	}
+	return false
 }

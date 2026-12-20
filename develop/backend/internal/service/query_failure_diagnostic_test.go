@@ -46,6 +46,15 @@ func TestFederatedPreparationDiagnostics(t *testing.T) {
 	}
 }
 
+func TestIcebergUnsupportedSyntaxHasPreparationDiagnostic(t *testing.T) {
+	err := plugin.NewQueryError(plugin.QueryErrorCodeIcebergQueryUnsupported, errors.New("private query"))
+	code := queryErrorCode(err)
+	diagnostic := queryFailureDiagnostic(code, err.Error(), err)
+	if code != string(plugin.QueryErrorCodeIcebergQueryUnsupported) || diagnostic.Stage != "preparation" || diagnostic.Reason != string(plugin.QueryErrorCodeIcebergQueryUnsupported) {
+		t.Fatalf("unexpected Iceberg syntax diagnostic: code=%s diagnostic=%+v", code, diagnostic)
+	}
+}
+
 func TestQueryLocationRequiresTheFrozenSourceIdentity(t *testing.T) {
 	source := "SELECT missing_field FROM public.a"
 	cause := plugin.WithQueryErrorContext(&pq.Error{Code: "42703", Message: "private"}, commonquery.NewErrorContext(source, "column", "missing_field", 7))

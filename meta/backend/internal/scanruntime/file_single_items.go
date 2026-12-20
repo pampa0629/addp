@@ -29,7 +29,6 @@ type fileSingleItemScanInput struct {
 }
 
 func (s *FilesystemCatalogRuntime) scanSingleFileItem(input fileSingleItemScanInput) (string, bool, scanflow.ExtractionCounts, error) {
-	detected := metaitem.InferSingleResourceItem(input.file)
 	itemName := input.file.Name
 	fullName := metapath.JoinFSPath(input.parentNode.FullName, itemName)
 
@@ -44,6 +43,11 @@ func (s *FilesystemCatalogRuntime) scanSingleFileItem(input fileSingleItemScanIn
 		return fullName, true, scanflow.ExtractionCounts{}, findErr
 	}
 
+	detected := metaitem.ResolveSingleResourceItem(input.ctx, metaitem.DirectoryResolveInput{
+		EngineID:        input.resource.ID,
+		ConnInfo:        input.connInfo,
+		StructureReader: modelStructureReader(input.resource, input.contentReader, input.scanDepth),
+	}, input.file)
 	result, err := scanprocessor.New(s.repo, s.indexer, s.log).WithContainerInspector(s.containerInspector).Process(input.ctx, scanprocessor.FileSingleInput(
 		input.resource,
 		input.tenantID,
