@@ -58,7 +58,7 @@ stop_online_fixture() {
 }
 source "$ROOT_DIR/scripts/utils/hosted-online.sh"
 case "$continuous_case" in
-  full) ;;
+  full|kafka-topic-grants) ;;
   mysql-target|pg-source-grant-expiry|pg-source-system-outage|pg-source-grant-revocation|infra-broker-providers|infra-broker-graceful-stop|infra-broker-dlq)
     case "${ADDP_ONLINE_SELECTED_MESSAGE_PROVIDER:?}" in
       redpanda|kafka) export ADDP_INFRA_MESSAGE_PROVIDER="$ADDP_ONLINE_SELECTED_MESSAGE_PROVIDER" ;;
@@ -92,7 +92,7 @@ if [[ "$continuous_case" == mysql-target ]]; then
   POSTGRES_PORT=$(addp_infra_mapped_port "$ADDP_ONLINE_SCAN_POSTGRES_ID" 5432)
   export POSTGRES_HOST=127.0.0.1 POSTGRES_PORT
 fi
-if [[ "$continuous_case" != full ]]; then
+if [[ "$continuous_case" != full && "$continuous_case" != kafka-topic-grants ]]; then
   selected=$ADDP_INFRA_MESSAGE_PROVIDER
   other=redpanda
   if [[ "$selected" == redpanda ]]; then other=kafka; fi
@@ -112,7 +112,7 @@ fi
 ADDP_ONLINE_CDC_CONNECT_ID=$(docker inspect --format '{{.Id}}' addp-kafka-connect)
 [[ "$ADDP_ONLINE_CDC_CONNECT_ID" =~ ^[0-9a-f]{64}$ ]] || fail 'CDC metrics require the exact Hosted Connect container ID'
 export ADDP_ONLINE_CDC_CONNECT_ID
-if [[ "$continuous_case" != full ]]; then
+if [[ "$continuous_case" != full && "$continuous_case" != kafka-topic-grants ]]; then
   [[ $(git rev-parse HEAD) == "${GITHUB_SHA:?}" ]] || fail 'CDC provider source identity mismatch'
   [[ $(docker inspect --format '{{.State.Health.Status}}' "$ADDP_ONLINE_SELECTED_BROKER_ID") == healthy ]] ||
     fail 'selected broker is unhealthy'
@@ -130,7 +130,7 @@ if [[ "$continuous_case" == mysql-target ]]; then
   run_logged bash business/scripts/online-continuous-fixture.sh start-mysql
   engines+=(mysql)
 fi
-if [[ "$continuous_case" == full || "$continuous_case" == infra-broker-dlq ]]; then engines+=(kafka); fi
+if [[ "$continuous_case" == full || "$continuous_case" == kafka-topic-grants || "$continuous_case" == infra-broker-dlq ]]; then engines+=(kafka); fi
 run_logged python3 -c 'import importlib,sys; from pathlib import Path; module=importlib.import_module("scripts.test.online-engine-registration"); [module.load_descriptor(Path(sys.argv[1])/f"continuous-{kind}.json") for kind in sys.argv[2:]]' "$ADDP_ONLINE_SECRET_DIR" "${engines[@]}"
 if [[ "$continuous_case" == mysql-target ]]; then
   # This link is private to the disposable Worker. Log no headers, paths or bodies.
@@ -252,12 +252,20 @@ if [[ "$compose_case" == 1 ]]; then
   done
 else
   application_owned=1
-  hosted_start_native_modules -security -transfer -monitor
+  if [[ "$continuous_case" == kafka-topic-grants ]]; then
+    hosted_start_native_modules -security -manager -monitor
+  else
+    hosted_start_native_modules -security -transfer -monitor
+  fi
 fi
 if [[ "$continuous_case" == full ]]; then
   run_logged npm --prefix console/frontend exec -- playwright install --with-deps chromium
 fi
-run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite transfer-continuous-events --output "$1"' _ "$IDENTITY_ENV"
+if [[ "$continuous_case" == kafka-topic-grants ]]; then
+  run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite transfer-continuous-events --wait-protection-owners manager --output "$1"' _ "$IDENTITY_ENV"
+else
+  run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite transfer-continuous-events --output "$1"' _ "$IDENTITY_ENV"
+fi
 source "$IDENTITY_ENV"
 : "${ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN:?independent preparing User required}"
 [ "$ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN" != "$ADDP_ONLINE_TEST_USER_ACCESS_TOKEN" ] || fail 'preparing User must differ from the log consumer'

@@ -105,6 +105,22 @@ elif args[0]=='exec' and 'produce' in args:
         return subprocess.run(['bash', str(SCRIPT), action, *arguments], env={**self.environment, **env},
                               capture_output=True, text=True, timeout=45)
 
+    def test_kafka_grant_records_are_scoped_to_owned_partition_zero(self):
+        env = dict(ONLINE_SUITE='transfer-continuous-events', ADDP_ONLINE_CONTINUOUS_CASE='kafka-topic-grants')
+        for action in ('produce-grant-1', 'produce-grant-future'):
+            self.assertNotEqual(self.run_fixture(action).returncode, 0)
+            self.assertNotEqual(self.run_fixture(action, BAD_OWNER='1', **env).returncode, 0)
+            result = self.run_fixture(action, **env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [json.loads(line) for line in self.trace.read_text().splitlines()]
+        self.assertEqual([call[call.index('produce')+1:call.index('produce')+4] for call in calls if 'produce' in call],
+                         [['continuous_events', '--partition', '0'], ['future.events', '--partition', '0']])
+        self.assertNotEqual(self.run_fixture('produce-grant-4', **env).returncode, 0)
+        rows = '1|business-value-sentinel-1\n2|business-value-sentinel-2'
+        for check in ('verify-grant-2', 'verify-grant-replay-2'):
+            self.assertEqual(self.run_fixture(check, PHYSICAL_ROWS=rows, **env).returncode, 0)
+            self.assertNotEqual(self.run_fixture(check, PHYSICAL_ROWS=rows + '\n3|leak', **env).returncode, 0)
+
     def test_transaction_fixture_requires_dedicated_case_and_owned_targets(self):
         env = dict(ONLINE_SUITE='transfer-continuous-events', ADDP_ONLINE_CONTINUOUS_CASE='mysql-target')
         self.assertNotEqual(self.run_fixture('install-mysql-inflight', **env).returncode, 0)

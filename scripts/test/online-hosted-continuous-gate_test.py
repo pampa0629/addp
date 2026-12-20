@@ -140,9 +140,20 @@ class HostedContinuousGateTest(unittest.TestCase):
         self.assertIn('export ADDP_ONLINE_CDC_CONNECT_ID', SCRIPT.read_text())
         self.assertIn('playwright install --with-deps chromium', trace)
 
+    def test_kafka_topic_case_starts_manager_without_browser_or_broker_matrix(self):
+        result = self.gate(ADDP_ONLINE_CONTINUOUS_CASE='kafka-topic-grants')
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        trace = self.host.trace.read_text()
+        for step in ('start:-manager', 'start:-monitor', 'engine-register:continuous-kafka.json',
+                     'make:test-online ONLINE_SUITE=transfer-continuous-events', 'continuous-fixture:verify-clean',
+                     'application-stop', 'continuous-fixture:stop', 'infra-down'):
+            self.assertIn(step, trace)
+        self.assertNotIn('playwright install', trace)
+        self.assertFalse(self.host.secrets.exists())
+
     def test_mysql_worker_fixture_uses_owned_postgres_mapping(self):
         setup = SCRIPT.read_text().split('export ADDP_ONLINE_SCAN_POSTGRES_ID\n', 1)[1].split(
-            'if [[ "$continuous_case" != full ]]', 1)[0]
+            '\nfi\n', 1)[0] + '\nfi\n'
         for mapping in ('127.0.0.1:24017', ''):
             with self.subTest(mapping=mapping):
                 result = subprocess.run(['bash', '-euc', """
