@@ -2,11 +2,9 @@ package engineaccess
 
 import (
 	"context"
-	"reflect"
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/client"
-	"github.com/addp/common/engine/plugin"
 	"github.com/addp/system/internal/iam"
 	"gorm.io/gorm"
 )
@@ -14,10 +12,10 @@ import (
 // CheckDevelopQueryRead accepts facts only from the fixed Develop machine
 // route. System resolves Meta itself, outside the final IAM/rule transaction.
 func (s *Service) CheckDevelopQueryRead(ctx context.Context, tenantID int64, request client.DevelopQueryReadRequest) (*client.DevelopQueryReadObservation, error) {
-	return s.checkDevelopQueryRead(ctx, tenantID, request, plugin.EngineCatalogPath{}, "")
+	return s.checkDevelopQueryRead(ctx, tenantID, request, nil)
 }
 
-func (s *Service) checkDevelopQueryRead(ctx context.Context, tenantID int64, request client.DevelopQueryReadRequest, target plugin.EngineCatalogPath, tableUUID string) (*client.DevelopQueryReadObservation, error) {
+func (s *Service) checkDevelopQueryRead(ctx context.Context, tenantID int64, request client.DevelopQueryReadRequest, iceberg *client.IcebergReadIntent) (*client.DevelopQueryReadObservation, error) {
 	service, err := iam.NewExecutionAuthorizationService(iam.NewRepository(s.repository.db))
 	if err != nil {
 		return nil, err
@@ -26,24 +24,16 @@ func (s *Service) checkDevelopQueryRead(ctx context.Context, tenantID int64, req
 		read := sourceReadRequest{Action: "read", TenantID: tenantID,
 			Source:  userProvenance{PrincipalID: original.ActorPrincipalID, MembershipID: original.TenantMembershipID, AuthorizationVersion: original.IssuedAuthorizationVersion},
 			Targets: request.ReadSet.Clone().Paths}
-		if len(read.Targets) > 0 {
+		if len(read.Targets) > 0 || iceberg != nil {
 			var err error
 			read.NativeObjectFormats = make(map[string]string)
-			read.Bindings, err = s.resolveReadBindingFacts(ctx, tenantID, read.Targets, read.NativeObjectFormats, false)
+			if iceberg != nil {
+				read.Bindings, err = s.icebergReadBindings(ctx, tenantID, read.Targets, *iceberg)
+			} else {
+				read.Bindings, err = s.resolveReadBindingFacts(ctx, tenantID, read.Targets, read.NativeObjectFormats, false)
+			}
 			if err != nil {
 				return nil, err
-			}
-		}
-		if tableUUID != "" {
-			found := false
-			for _, binding := range read.Bindings {
-				if binding.TableUUID == tableUUID && reflect.DeepEqual(binding.NativeTarget, target) {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return nil, ErrAuthorizationBoundaryChanged
 			}
 		}
 		return func(ctx context.Context, db *gorm.DB, current *iam.ExecutionAuthorization) (*client.DevelopQueryReadObservation, error) {
