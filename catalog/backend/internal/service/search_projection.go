@@ -133,14 +133,8 @@ func (w *ProjectionWorker) Start(ctx context.Context) {
 		ticker := time.NewTicker(w.interval)
 		defer ticker.Stop()
 		for {
-			processed, err := w.processNext(ctx)
-			if err != nil && !errors.Is(err, context.Canceled) {
+			if err := w.drain(ctx); err != nil && !errors.Is(err, context.Canceled) {
 				log.Printf("Catalog search projection failed: %v", err)
-			}
-			if processed {
-				// Drain available work without waiting for the next polling tick.
-				// The queue remains bounded by the database claim transaction.
-				continue
 			}
 			select {
 			case <-ctx.Done():
@@ -149,6 +143,18 @@ func (w *ProjectionWorker) Start(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// Drain successful claims without a polling delay. Pause on an empty queue
+// or an error so a failing index cannot cause a tight retry loop.
+func (w *ProjectionWorker) drain(ctx context.Context) error {
+	for ctx.Err() == nil {
+		processed, err := w.processNext(ctx)
+		if err != nil || !processed {
+			return err
+		}
+	}
+	return ctx.Err()
 }
 
 func (w *ProjectionWorker) ProcessNext(ctx context.Context) error {
@@ -162,7 +168,7 @@ func (w *ProjectionWorker) processNext(ctx context.Context) (bool, error) {
 	}
 	task, err := w.claimNext(ctx)
 	if err != nil || task == nil {
-		return task != nil, err
+		return false, err
 	}
 	document, deleteDocument, builtVersion, err := buildCatalogSearchDocument(w.db.WithContext(ctx), task.TenantID, task.CatalogEntryID)
 	if err == nil {
@@ -173,7 +179,7 @@ func (w *ProjectionWorker) processNext(ctx context.Context) (bool, error) {
 		}
 	}
 	if err != nil {
-		if releaseErr := w.releaseFailed(ctx, *task); releaseErr != nil {
+		if releaseErr := w.releaseFailed(ctx, task.ProjectionTask); releaseErr != nil {
 			return true, fmt.Errorf("project Catalog entry: %v; release task: %w", err, releaseErr)
 		}
 		return true, fmt.Errorf("project Catalog entry %s: %w", task.CatalogEntryID, err)
@@ -181,35 +187,36 @@ func (w *ProjectionWorker) processNext(ctx context.Context) (bool, error) {
 	return true, w.completeTask(ctx, *task, builtVersion, deleteDocument)
 }
 
-func (w *ProjectionWorker) completeTask(ctx context.Context, task models.ProjectionTask, builtVersion int64, deleteDocument bool) error {
-	return w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if !deleteDocument {
-			var entry models.Entry
-			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(
-				"tenant_id = ? AND id = ?", task.TenantID, task.CatalogEntryID,
-			).First(&entry).Error
-			if err == nil {
-				if entry.Version != builtVersion {
-					now := time.Now().UTC()
-					if err := tx.Model(&models.ProjectionTask{}).Where("id = ? AND status = ?", task.ID, "processing").Updates(map[string]interface{}{
-						"status": "pending", "available_at": now, "updated_at": now,
-					}).Error; err != nil {
-						return fmt.Errorf("requeue stale Catalog projection: %w", err)
-					}
-					return nil
-				}
-			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-				return fmt.Errorf("lock Catalog entry after projection: %w", err)
-			}
-		}
+type projectionClaim struct {
+	models.ProjectionTask
+	pendingIDs []int64
+}
 
-		if err := tx.Where("id = ? AND status = ?", task.ID, "processing").Delete(&models.ProjectionTask{}).Error; err != nil {
-			return fmt.Errorf("complete Catalog projection task: %w", err)
+func claimedProjection(db *gorm.DB, task models.ProjectionTask) *gorm.DB {
+	// A reclaimed task retains its ID but has a different lease timestamp.
+	return db.Model(&models.ProjectionTask{}).Where("id = ? AND status = ? AND updated_at = ?", task.ID, "processing", task.UpdatedAt)
+}
+
+func (w *ProjectionWorker) completeTask(ctx context.Context, task projectionClaim, builtVersion int64, deleteDocument bool) error {
+	return w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var entry models.Entry
+		err := tx.Select("id", "version", "entry_status").Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("tenant_id = ? AND id = ?", task.TenantID, task.CatalogEntryID).First(&entry).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("lock Catalog entry after projection: %w", err)
 		}
-		if isCatalogSearchProjection(task.Projection) {
-			if err := tx.Where("tenant_id = ? AND catalog_entry_id = ? AND status = ? AND projection IN ?",
-				task.TenantID, task.CatalogEntryID, "pending", []string{"search", "catalog_entries"},
-			).Delete(&models.ProjectionTask{}).Error; err != nil {
+		completed := claimedProjection(tx, task.ProjectionTask).Delete(&models.ProjectionTask{})
+		if completed.Error != nil {
+			return fmt.Errorf("complete Catalog projection task: %w", completed.Error)
+		}
+		merged := entry.EntryStatus == models.EntryStatusMerged
+		if err == nil && (completed.RowsAffected == 0 || entry.Version != builtVersion || deleteDocument != merged) {
+			// The external write may have landed after a newer worker's write.
+			// Leave any replacement claim intact and schedule a fresh projection.
+			return enqueueProjection(tx, task.TenantID, task.CatalogEntryID)
+		}
+		if completed.RowsAffected != 0 && len(task.pendingIDs) != 0 {
+			if err := tx.Where("id IN ? AND status = ?", task.pendingIDs, "pending").Delete(&models.ProjectionTask{}).Error; err != nil {
 				return fmt.Errorf("coalesce Catalog projection tasks: %w", err)
 			}
 		}
@@ -217,8 +224,8 @@ func (w *ProjectionWorker) completeTask(ctx context.Context, task models.Project
 	})
 }
 
-func (w *ProjectionWorker) claimNext(ctx context.Context) (*models.ProjectionTask, error) {
-	var claimed *models.ProjectionTask
+func (w *ProjectionWorker) claimNext(ctx context.Context) (*projectionClaim, error) {
+	var claimed *projectionClaim
 	err := w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		now := time.Now().UTC()
 		if err := tx.Model(&models.ProjectionTask{}).Where(
@@ -235,11 +242,24 @@ func (w *ProjectionWorker) claimNext(ctx context.Context) (*models.ProjectionTas
 		if !found {
 			return nil
 		}
-		if err := tx.Model(&task).Updates(map[string]interface{}{"status": "processing", "updated_at": now}).Error; err != nil {
+		// Keep the lease comparable after database timestamp rounding.
+		lease := now.Truncate(time.Millisecond)
+		if err := tx.Model(&task).Updates(map[string]interface{}{"status": "processing", "updated_at": lease}).Error; err != nil {
 			return fmt.Errorf("mark Catalog projection task processing: %w", err)
 		}
 		task.Status = "processing"
-		claimed = &task
+		task.UpdatedAt = lease
+		claimed = &projectionClaim{ProjectionTask: task}
+		// Only fold work already visible before the document is built. Related
+		// facts can queue another refresh without changing the entry version.
+		if isCatalogSearchProjection(task.Projection) {
+			if err := tx.Model(&models.ProjectionTask{}).Where(
+				"tenant_id = ? AND catalog_entry_id = ? AND status = ? AND projection IN ? AND available_at <= ?",
+				task.TenantID, task.CatalogEntryID, "pending", []string{"search", "catalog_entries"}, now,
+			).Order("id").Limit(256).Pluck("id", &claimed.pendingIDs).Error; err != nil {
+				return fmt.Errorf("list pending Catalog projections: %w", err)
+			}
+		}
 		return nil
 	})
 	return claimed, err
@@ -248,7 +268,7 @@ func (w *ProjectionWorker) claimNext(ctx context.Context) (*models.ProjectionTas
 func (w *ProjectionWorker) releaseFailed(ctx context.Context, task models.ProjectionTask) error {
 	attempt := task.AttemptCount + 1
 	delay := time.Duration(1<<min(attempt, 8)) * time.Second
-	return w.db.WithContext(ctx).Model(&models.ProjectionTask{}).Where("id = ? AND status = ?", task.ID, "processing").Updates(map[string]interface{}{
+	return claimedProjection(w.db.WithContext(ctx), task).Updates(map[string]interface{}{
 		"status": "pending", "attempt_count": attempt, "available_at": time.Now().UTC().Add(delay),
 	}).Error
 }
