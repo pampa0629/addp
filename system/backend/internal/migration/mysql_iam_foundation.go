@@ -16,7 +16,7 @@ import (
 )
 
 const mysqlIAMFoundationOwner = "system_iam_foundation"
-const mysqlIAMFoundationVersion int64 = 46
+const mysqlIAMFoundationVersion int64 = 47
 
 //go:embed mysql_iam/*.sql mysql_module_registry/*.sql mysql_engine_catalog/*.sql mysql_target_locks/*.sql mysql_source_grant_catalog/*.sql mysql_engine_delegations/*.sql mysql_cleanup/*.sql mysql_execution_authorization/*.sql mysql_search_authorization/*.sql oceanbase_iam/*.sql
 var mysqlIAMFoundationSQL embed.FS
@@ -240,6 +240,12 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			if version >= 43 {
 				if err := schema.EnsureMySQLCheckedColumn(conn, "principals", "security_locked", "BOOLEAN NOT NULL DEFAULT false",
 					"security_lock_user_only", "NOT security_locked OR principal_type = 'user'"); err != nil {
+					return err
+				}
+			}
+			if version >= 47 {
+				if err := schema.EnsureMySQLCheckedColumn(conn, "iam_security_policy", "login_rate_limit_per_minute", "INT NOT NULL DEFAULT 60",
+					"ck_iam_login_rate_limit", "login_rate_limit_per_minute BETWEEN 1 AND 10000"); err != nil {
 					return err
 				}
 			}

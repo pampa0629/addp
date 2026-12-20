@@ -1,7 +1,7 @@
 import { expect, request, test } from '@playwright/test'
 import { writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { prepareEngineRescan } from './meta-engine-scan.js'
+import { prepareRedisRescan } from './meta-engine-scan.js'
 import { identity, json, login } from './transfer-browser-support.js'
 
 function required(name) {
@@ -41,8 +41,7 @@ test('Redis live catalog and scan converge to keyspace contents and native previ
     await expect(engineRow).toHaveCount(1)
     const catalog = await json(await catalogResponse, 'Meta UI live System catalog')
     expect(catalog.nodes.map(node => node.name).sort()).toEqual(['keyspace'])
-    await expect(meta.locator('.right-panel .el-table__body-wrapper tr')).toHaveCount(1)
-    const confirm = await prepareEngineRescan(meta, 'Hosted Redis')
+    const confirm = await prepareRedisRescan(meta)
     const [submitted] = await Promise.all([
       page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/meta/scan/run/manual' && response.request().method() === 'POST'),
       confirm.click()

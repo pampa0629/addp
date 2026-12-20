@@ -131,6 +131,7 @@ docker run --rm -i --network "${project}_business-network" \
     -v "$work/spark-jars:/opt/iceberg:ro" -v "$ROOT_DIR/scripts/test/iceberg-spark-reader.py:/opt/probe.py:ro" \
     "$spark_image" /bin/sh -ec 'umask 077; cat > /tmp/reader.json; exec /opt/spark/bin/spark-submit --jars "$1" /opt/probe.py verify-reader' \
     sh "$jars" < "$ADDP_ICEBERG_READER"
+python3 scripts/test/polaris-catalog.py projection-reader
 export ADDP_ICEBERG_LEASE_FILE="$work/system-lease.json"
 (cd system/backend && go test -count=1 -run '^TestIcebergReadHandoff$' -v ./internal/service)
 (cd engines/duckdb && go test -count=1 -run '^TestIcebergSnapshotReads$' -v ./internal/duckdb)

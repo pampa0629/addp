@@ -78,6 +78,53 @@ class ChangedGateTest(unittest.TestCase):
                         "commit", "-qm", "make inputs", "--", "Makefile"], cwd=self.repository, check=True)
         return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
 
+    def test_oceanbase_runner_keeps_direct_tests_and_isolates_only_its_make_addition(self):
+        cluster = "test-platform-oceanbase-cluster-runner"
+        vm = "test-platform-oceanbase-local-vm-runner"
+        before = (f"test-common-oceanbase:\n\t@true\n\n.PHONY: test-platform-oceanbase-cluster {cluster}\n"
+                  f"{cluster}:\n\t@python3 -m unittest scripts/test/platform-oceanbase-cluster_test.py\n\n"
+                  f"test-platform-checks:\n\t@$(MAKE) {cluster}\n")
+        block = (f"{vm}: ## offline checks\n"
+                 "\t@bash -n scripts/test/platform-oceanbase-local-vm.sh\n"
+                 "\t@bash -n scripts/test/platform-oceanbase-local-vm-package.sh\n"
+                 "\t@python3 -m unittest scripts/test/platform-oceanbase-local-vm_test.py\n\n")
+        after = before.replace(cluster + "\n", cluster + " " + vm + "\n").replace(
+            "test-platform-checks:", block + "test-platform-checks:")
+        base = self.commit_makefile(before)
+        script = "scripts/test/platform-oceanbase-local-vm.sh"
+        (self.repository / script).parent.mkdir(parents=True)
+        (self.repository / script).write_text("exit 0\n")
+        subprocess.run(["git", "add", script], cwd=self.repository, check=True)
+        self.commit_makefile(after)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "VM script"], cwd=self.repository, check=True)
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        self.assertEqual([script], MODULE.runtime_paths_between(self.repository, base, head))
+        self.assertIn("Makefile", MODULE.module_paths_between(self.repository, base, head, ("Makefile",)))
+        output = self.repository / ".git/selection"
+        for event in ("pull_request", "push"):
+            output.write_text("")
+            env = dict(ADDP_CI_EVENT=event, ADDP_CI_HEAD=head, ADDP_CI_PR_BASE=base,
+                       ADDP_CI_BEFORE=base, GITHUB_OUTPUT=str(output))
+            MODULE.select_platform_scope(self.repository, env)
+            MODULE.select_go_workspace(self.repository, env)
+            MODULE.select_runtime_jobs(self.repository, env)
+            selected = output.read_text().splitlines()
+            self.assertIn("platform_checks=build-registration", selected)
+            self.assertIn("go=false", selected)
+            self.assertIn("geopython_workflow=false", selected)
+            self.assertNotIn("=true", output.read_text())
+        command = [sys.executable, str(SCRIPT), "--repository", str(self.repository), "--base-ref", base]
+        plan = subprocess.check_output(command + ["--dry-run"], text=True)
+        self.assertIn(f"test-build-registration {cluster} {vm}", plan)
+        self.assertFalse(MODULE.oceanbase_runner_only(self.repository, [script, "sample/backend/api.go"], base, head))
+        for unsafe in (after + "SHELL := /bin/false\n", after + "test-go: " + vm + "\n",
+                       after.replace("@bash -n", "@true"), after.replace("@python3", "@-python3")):
+            self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(unsafe)))
+        output.write_text("")
+        MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_BEFORE": "0" * 40})
+        self.assertIn("platform_checks=full", output.read_text())
+
     def test_platform_recipes_follow_consuming_targets(self):
         before = (self.repository / "Makefile").read_text() + (
             "test-platform-checks:\n\t@$(MAKE) test-dev-lifecycle test-online-runner -j1\n"
@@ -482,11 +529,53 @@ class ChangedGateTest(unittest.TestCase):
         table = "common/format/external/table.go"
         self.assertTrue(MODULE.external_table_format_only([table, "docs/concepts/addp术语表.md"]))
         self.assertFalse(MODULE.external_table_format_only([table, *docs]))
-        for other in ("docs/spec/workflow/栅格算子契约.md", "docs/concepts/addp数据类型和格式体系图.md",
+        for other in ("docs/spec/workflow/未登记算子契约.md", "docs/concepts/addp数据类型和格式体系图.md",
                       "engines/docs/workflow_operator_contract.py", ".github/workflows/platform-ci.yml",
                       "docs/spec/builtin-formats/GeoPackage.md", "common/format/external/table.go"):
             with self.subTest(path=other):
                 self.assertFalse(MODULE.documentation_only([*docs, other]))
+
+    def test_reviewed_specs_use_documentation_gate_only_without_implementation_changes(self):
+        specs = [
+            "docs/spec/addp企业资源目录实现规范.md", "docs/spec/addp元数据扫描机制规范.md",
+            "docs/spec/addp数据安全与隐私保护实现规范.md", "docs/spec/workflow/栅格算子契约.md",
+            "docs/spec/workflow/矢量算子契约.md",
+        ]
+        self.assertTrue(MODULE.documentation_only(specs))
+        self.assertTrue(MODULE.documentation_only([*specs, "docs/spec/testing/evidence/验收.md"]))
+        for path in specs:
+            self.assertTrue(MODULE.documentation_only([path]))
+            self.assertFalse(MODULE.documentation_only([path], standalone=False))
+        for other in ("docs/spec/workflow/新算子契约.md", "docs/spec/builtin-formats/列式文件与数据容器.md",
+                      "docs/spec/addp技术栈规约.md", "docs/spec/testing/CI与交付规范.md",
+                      "engines/geopython-workflow/operators/raster_compute.py", "common/format/external/table.go",
+                      ".github/workflows/platform-ci.yml", "scripts/test/changed-gate.py"):
+            with self.subTest(other=other):
+                self.assertFalse(MODULE.documentation_only([*specs, other]))
+        self.assertFalse(MODULE.external_table_format_only(["common/format/external/table.go", *specs]))
+
+    def test_template_guide_does_not_select_orchestration_or_quality_by_directory(self):
+        guide = "orchestrator/docs/参数化模板说明.md"
+        docs = [guide, "docs/plan/停车场院离线模型验证.md", "docs/plan/地膜拆除整治离线变化验证.md"]
+        self.assertTrue(MODULE.documentation_only(docs))
+        snapshot = {"modules": ["orchestrator", "quality", "sample"], "declarations": {}}
+
+        def owners(paths, frontend=False):
+            return MODULE.affected_modules(self.repository, paths, frontend=frontend,
+                                           release_selection=not frontend, release_inputs=snapshot)
+
+        for frontend in (True, False):
+            self.assertEqual([], owners(docs, frontend))
+            self.assertEqual(["sample"], owners(docs + ["sample/backend/service.go"], frontend))
+        for path in ("orchestrator/docs/数据库架构.md", "orchestrator/docs/docs.go",
+                     "orchestrator/backend/internal/migration/reference.sql"):
+            self.assertFalse(MODULE.documentation_only(docs + [path]))
+            self.assertEqual(["orchestrator", "quality"], owners(docs + [path]))
+        self.assertFalse(MODULE.documentation_only(docs + [".github/workflows/platform-ci.yml"]))
+        self.assertEqual(["orchestrator", "quality"], owners(docs + ["orchestrator/frontend/src/App.vue"], True))
+        snapshot["declarations"]["scripts/test/sample-postgres-gate.sh"] = (None, [guide])
+        self.assertEqual(["sample"], owners(docs))
+        self.assertNotIn(guide, MODULE.backend_gate_exclusions(("orchestrator/docs/",)))
 
     def test_registered_business_readme_runs_only_the_documentation_gate(self):
         def git(*args):
@@ -1058,7 +1147,8 @@ class ChangedGateTest(unittest.TestCase):
             (revised, unit + "def source_plan(): pass\n", False, "full"),
             (revised, unit, True, "full"),
             ("def broken(", unit, False, "full"),
-            (original, unit, False, "full"),
+            # Source and tests are identical to base. Only the reviewed contract changed.
+            (original, unit, False, "documentation"),
         ):
             head = commit(code, cases, "# Results\n", extra)
             for event in ("pull_request", "push", "schedule", "workflow_dispatch"):

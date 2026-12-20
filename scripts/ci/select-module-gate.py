@@ -569,6 +569,9 @@ def selection_inputs(selection: dict, consumer_outputs: set[str], *, execution_i
             r"(?: --t2-gate [a-z0-9-]+(?: --(?:isolated-plugin-inputs|t2-execution-inputs|t2-inputs-only|t2-case [a-z0-9-]+(?: --t2-execution-inputs)?))?"
             r"(?: --runtime-engine-messages(?: [a-z0-9_-]+)*)?)?)", command,
         )
+        ordinary_selector = ordinary_selector or command.startswith(
+            'bash scripts/ci/select-gate-by-paths.sh "Release audit" '
+        )
         if execution_inputs and command.startswith("[4,") and step.get("env", {}).get("ADDP_CI_OUTPUT_KEY", "run") == "run":
             # Psych stores a literal block as [4, content]. A plain invocation
             # of the shared path selector writes only its own run output.
@@ -863,6 +866,28 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
             return None
         return tree
     if path == CHANGE_SELECTOR:
+        # Ignore only reviewed Markdown exclusions in directory ownership.
+        # Declared T2 reads, mixed inputs and the actual matrix still use the new rules.
+        guide = "ORCHESTRATOR_TEMPLATE_GUIDE"
+        declaration = f"{guide} = 'orchestrator/docs/参数化模板说明.md'"
+        for node in list(tree.body):
+            if isinstance(node, ast.Assign) and ast.unparse(node) == declaration:
+                tree.body.remove(node)
+                for fn in tree.body:
+                    if not isinstance(fn, ast.FunctionDef) or fn.name != "affected_modules":
+                        continue
+                    for stmt in fn.body:
+                        if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                                and ast.unparse(stmt.targets[0]) in {"affected", "roots"}
+                                and isinstance(stmt.value, ast.SetComp) and len(stmt.value.generators) == 1):
+                            filters = stmt.value.generators[0].ifs
+                            if (len(filters) == 1 and isinstance(filters[0], ast.BoolOp)
+                                    and isinstance(filters[0].op, ast.And)
+                                    and ast.unparse(filters[0].values[0]) == f"path != {guide}"):
+                                filters[0].values.pop(0)
+                                if len(filters[0].values) == 1:
+                                    filters[0] = filters[0].values[0]
+                break
         # Only normalize this literal. Keep every other input and the
         # global fallback visible to all consumers of the path classifier.
         for node in tree.body:
@@ -1963,7 +1988,8 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
         )
         skip_registration = internal or changed_gate.documentation_only(files) or changed_gate.book_only(files)
         if not skip_registration and environment.get("ADDP_CI_FORCE", "false").lower() != "true":
-            skip_registration = changed_gate.redis_browser_only(repository, base, head, original)
+            skip_registration = (changed_gate.redis_browser_only(repository, base, head, original)
+                                 or bool(base) and changed_gate.oceanbase_runner_only(repository, original, base, head))
         if not skip_registration:
             skip_registration = changed_gate.selector_checks_only(repository, base, head, files)
         print(f"frontend_scope={'backend-only' if skip_registration else 'standard'}", file=output)

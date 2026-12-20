@@ -503,6 +503,11 @@ func suitePermissions(suite string) ([]string, error) {
 	case "transfer-relational-sql-etl":
 		return transferLineagePermissions, nil
 	case "transfer-continuous-events":
+		if os.Getenv("ADDP_ONLINE_CONTINUOUS_CASE") == "kafka-topic-grants" {
+			return []string{"transfer.task.create", "transfer.task.delete", "transfer.task.execute", "transfer.task.read",
+				"transfer.task.update", "meta.catalog.read", "system.execution_authorization.create",
+				"manager.data_item.read", "manager.content.read"}, nil
+		}
 		return append(append([]string{}, transferContinuousPermissions...),
 			"monitor.alert_rule.read", "monitor.alert_rule.create", "monitor.alert_rule.delete",
 			"monitor.alert_incident.read", "monitor.alert_incident.update",

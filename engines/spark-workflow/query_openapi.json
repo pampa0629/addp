@@ -357,7 +357,7 @@
         },
         "responses": {
           "200": {
-            "description": "Pinned result page | 固定快照的数据页",
+            "description": "Only authorized fields in lease order, including native field identities on empty pages | 仅返回租约顺序内的获准字段，空页也保留原生字段身份",
             "content": {
               "application/json": {
                 "schema": {
@@ -560,12 +560,22 @@
               "decimal",
               "date",
               "timestamp",
+              "uuid",
               "json",
               "array"
             ]
           },
           "nullable": {
             "type": "boolean"
+          },
+          "iceberg": {
+            "description": "Required on each top-level Iceberg result field, independent of alias / Iceberg 结果顶层字段必填，不随别名变化",
+            "type": "object",
+            "required": ["table_uuid", "field_id"],
+            "properties": {
+              "table_uuid": {"type": "string", "format": "uuid"},
+              "field_id": {"type": "integer", "minimum": 1}
+            }
           },
           "native_type": {
             "type": "string"

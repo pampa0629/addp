@@ -4818,19 +4818,21 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             return subprocess.check_output(["git", "-c", "user.name=CI", "-c", "user.email=test@example.com",
                                             *args], cwd=self.repository, text=True).strip()
 
+        guide = "orchestrator/docs/参数化模板说明.md"
+        (self.repository / "Makefile").write_text(f"test-execution-online-ci-runner:\n\t@cat {guide}\n")
         git("add", ".")
         git("commit", "-qm", "base")
         base = git("rev-parse", "HEAD")
         output, summary = (self.repository / ".git" / name for name in ("output", "summary"))
         env = {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": base, "GITHUB_OUTPUT": str(output),
                "GITHUB_STEP_SUMMARY": str(summary)}
-        for path, match in (("AGENTS.md", False), ("system/backend/service.go", True)):
+        for path, match in (("AGENTS.md", False), (guide, True), ("system/backend/service.go", True)):
             file = self.repository / path
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text("sample\n")
             git("add", path)
             git("commit", "-qm", path)
-            env["ADDP_CI_HEAD"] = git("rev-parse", "HEAD")
+            env["ADDP_CI_BEFORE"], env["ADDP_CI_HEAD"] = env.get("ADDP_CI_HEAD", base), git("rev-parse", "HEAD")
             for url in ("", "https://github.com/example/project/actions/runs/1/job/2"):
                 output.write_text("")
                 summary.write_text("")
@@ -5167,6 +5169,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             "\t@cat transfer/backend/internal/continuous/consumed.go\n"
             "\t@cat scripts/prod/k3s-release.md\n"
             "\t@cat system/CLAUDE.md\n"
+            "\t@cat docs/spec/workflow/矢量算子契约.md\n"
             "\t@cat manager/docs/验收夹具.md\n")
         git("add", "."); git("commit", "-qm", "baseline")
         cases = []
@@ -5177,6 +5180,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                          "scripts/prod/k3s-release.md", "scripts/prod/deploy.sh",
                          "console/frontend/e2e/consumed.spec.js", "console/frontend/e2e/shared.fixture.js",
                          "manager/docs/验收夹具.md", "manager/docs/docs.go", "system/CLAUDE.md",
+                         "orchestrator/docs/数据库架构.md", "docs/spec/workflow/矢量算子契约.md",
                          "graph/frontend/Dockerfile", "manager/frontend/e2e/geometry-preview-support.js",
                          "common-frontend/basic/src/components/MonitorExecutionsButton.vue",
                          "system/backend/internal/api/cdc_source_replication_test.go",
@@ -5205,7 +5209,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                          "system/frontend/e2e/engine-data-authorization.e2e.js",
                          "manager/frontend/e2e/netcdf-preview.spec.js",
                          "manager/frontend/src/components/explorer/NetCDFGlobePreview.vue",
-                         "manager/docs/数据预览与资源树实现规范.md",
+                         "manager/docs/数据预览与资源树实现规范.md", "orchestrator/docs/参数化模板说明.md",
                          "console/frontend/e2e/online/compose-public-origin.spec.js",
                          "console/frontend/e2e/service-navigation.spec.js",
                          "common/format/plugins/csv/plugin.go", "common/format/plugins/csv/plugin_test.go",

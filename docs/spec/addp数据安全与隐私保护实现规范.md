@@ -194,39 +194,34 @@ Policy 以 `tenant + assessment_id + consumer_owner + action` 唯一，只可收
 
 ### 7.1.1 默认方式与角色可选方式
 
-默认按[基线与策略](#71-protectionpolicy-首期语义)保护。角色选项与默认共用修订和编译器，候选按有效 Tenant Role Assignment 的 Role Key 取并集。只允许满足字段类型、Assessment、基线及异常值限制的内置 mask，不能绕过 suppress／deny 或消费原值豁免。无选择不查角色，不从角色名、顺序、客户端列表、管理员或创建者身份推导。
+默认按[基线与策略](#71-protectionpolicy-首期语义)保护。角色选项与默认共用修订和编译器，候选取有效 Tenant Role Assignment 的 Role Key 并集。只允许满足字段类型、Assessment、基线和异常值限制的内置 mask，不绕过 suppress／deny，也不替代原值豁免。没有选择时不查询角色，不从角色名、顺序、客户端列表、管理员或创建者身份推导。
 
-`role_options` 提交完整集合，每字段最多 32 项。每项 id/name/role_keys/decision，名称 1–100 字符，每项最多 32 个去重排序的 Role Key。仅复用当前修订存在的 ID，新项空 ID 分配 UUID，移除后不复活，撤销仅留历史。v5 只在四个字段出口发布符合条件的项，含 policy_id/policy_revision/assessment_revision/options。
+`role_options` 必须提交完整集合，每字段最多 32 项。每项含 `id/name/role_keys/decision`，名称 1–100 字符，Role Key 去重排序且最多 32 个。只能复用当前修订的 ID，新项空 ID 由服务端分配，移除后不复活。v5 仅向四个字段出口发布合格项，并带 `policy_id`、`policy_revision`、`assessment_revision` 和 option ID。
 
-保存和执行须核精确源字段、Tenant、动作及 `{policy_id, policy_revision, assessment_revision, option_id}`，核当前可信角色及期限。别名、副本必证血缘。选项、角色或结构失效分别拒绝，不静默回落。Security 编译，Owner 核使用者及 execution／attempt／lease，Common 解析和执行。定时、委托、匿名及应用 AK/SK 暂未接入。[发起人的当前角色核验](addp授权上下文规范.md#执行发起人的当前角色核验)。
+保存与执行同时核对精确源字段、Tenant、动作及 `{policy_id, policy_revision, assessment_revision, option_id}`，并重核当前可信角色与期限。别名、副本须有血缘证明。选项、角色或结构失效分别拒绝，不静默回落。Security 负责编译，Owner 负责使用者及 execution／attempt／lease，Common 负责解析和执行。定时、委托、匿名及应用 AK/SK 尚未接入。[发起人的当前角色核验](addp授权上下文规范.md#执行发起人的当前角色核验)
 
-共享选择器展示默认、候选、已选及失效原因，不另加查询步骤、复制 IAM 或逐次远查 Security。
+共享选择器只展示默认、候选、已选和失效原因，不增加查询步骤、复制 IAM 或逐次远查 Security。
 
-**Develop。** `content.protection_choices` 和 `content.export_protection_choices` 分属 query／export。每个明确 target＋component_key 至多一项，不收算法、参数、角色或原值效果。仅选中来源可候选，所有保存（含改名）均复核。同一 PreparedQuery 的 ReadSet／OutputLineage 必须消费全部选择。Notebook 等范围仍排除。
+| Owner | 可选方式的独有边界 |
+| --- | --- |
+| Develop | `content.protection_choices` 与 `content.export_protection_choices` 分属 query／export。每个 target＋component_key 至多一项，不收算法、参数、角色或原值效果。保存须复核来源，PreparedQuery 的 ReadSet／OutputLineage 必须消费全部选择，Notebook 排除。 |
+| Transfer | `config.source.protection_choices` 仅用于第一方 User 的 bounded／snapshot／native table，含同计划查询源。候选和保存核精确 DataItem、本人角色及 export，改源、范围或模式不得丢旧选择，其他形态拒绝。 |
+| Service | `data_config.protection_choices` 只收 FieldRoleChoice，按管理／消费版本更新。支持精确 Meta 快照的单表、直接列／别名单表 SQL 和同库两个 PG 普通表的显式 JOIN ON。双表须证完整读集、血缘和唯一输出，视图、CTE、集合、通配符、计算及其他多源拒绝。仅版本与 `status=inactive` 的纯停用可保留旧选择。启用、编辑和 REST／CSV／GeoJSON／Features 仍核本人。 |
+| Graph | 只提供资源级 `graph_read`，不提供字段 Policy 或原值豁免。 |
 
-**Transfer。** `config.source.protection_choices` 只用于第一方 User 手动 bounded/snapshot/native table，含同计划查询源。候选和保存核精确 DataItem、本人角色及 export。改源、范围或模式不得丢旧选择，其他形态拒绝。
+手动角色 Transfer 和 Develop 的 bounded/snapshot 导出由当前 User 为精确 UUID 签 `audience=transfer` EA，要求 `system.execution_authorization.create`、`transfer.task.execute` 及效果资格。导出先核选择，EA 写入请求摘要，Worker 按原 execution／attempt／lease 逐批核角色和投影。未纳管、字段缺失、动作错配、资格到期或换版均拒绝。`PrepareTableProtection` 复用查询选项解析。
 
-**Service。** `data_config.protection_choices` 只收 FieldRoleChoice，按管理／消费版本更新。支持精确 Meta 快照的原生单表、直接列／别名单表 SQL、同库两个 PG 普通表显式 JOIN ON。双表须证完整读集、血缘和唯一输出，同名按 DataItem 区分。视图、CTE、集合、通配符、计算及其他多源不接受。仅版本与 `status=inactive` 的纯停用可保留旧选择。启用、编辑及 REST／CSV／GeoJSON／Features 仍核本人。[service_execute](#103-service-service_execute-动作)。
+Develop BFF 转发 User Bearer，Get/Open 复核本人，只保存 locator 与选项。角色 Blob 下载须可信 User Bearer 和完整角色事实，拒绝 Resource Ticket、URL 令牌。查询、导出和历史分别裁决。
 
-**执行与下载。** 手动角色 Transfer 和 Develop 全量导出由当前 User 为精确 UUID 签 `audience=transfer` EA，绑定实际读写效果，要求 `system.execution_authorization.create`、`transfer.task.execute` 及各自效果资格。导出先核选择，EA 入请求摘要，共享会话来源保存原 Actor，Worker 按原 execution／attempt／lease 逐批核角色与投影。`PrepareTableProtection` 复用查询选项解析，未纳管、字段缺失、动作错配、资格到期或换版即拒绝。
+默认及角色出口在 Transfer 私有 execution metadata 中保存完整 DataItem／同计划 ReadSet、export 投影、修订和期限，并持 checkpoint 锁。源未知、未就绪或缺记录拒绝。安装事务中的 upsert／release 使旧记录失效，自然到期仍拒绝且不影响其他 Tenant、目标或 Owner。记录不授源权限、角色或原值权限。
 
-Develop 同步 BFF 转发 User Bearer。Get/Open 复核本人，只另存 locator 与选项。角色 Blob 下载须可信 User Bearer 与完整角色事实，拒绝 Resource Ticket、URL 令牌。查询、导出、历史独立裁决。
+Manager／Develop 通过受限 Transfer result 复核状态和下载。缺记录或失效返回 `409 export_protection_changed`，其他原因保持原错误分类。成功审计保留，旧文件按暂存规则清理，重新导出另建 execution，已发送字节不可收回。Develop 完整工作流表格导出必须使用已绑定来源身份，任一来源受保护即整表拒绝，不按结果列名猜血缘或借用 Develop query 投影。
 
-**暂存交付。** 默认及角色出口均在 Transfer 私有 execution metadata 持 checkpoint 锁绑定完整 DataItem／同计划 ReadSet（含未纳管项）、export 投影、修订及期限。源未知、未就绪或缺记录拒绝。相关 upsert／release 在安装事务永久失效该记录，自然到期离线仍拒，无关 Tenant、目标、Owner 不受影响。记录不授源权限、角色或原值权限。
+Manager 预览 JSON、Service 结构化 JSON／CSV／GeoJSON、Manager／Develop 导出会话和文件下载在写响应前统一设置 `Cache-Control: no-store`，保留原状态码和身份检查。Gateway、认证中间件提前返回、专用瓦片／派生缓存及已下载副本不在本规则范围。
 
-Manager／Develop 经限定来源的 Transfer result 复核状态与下载，包含已缓存 success。缺记录或记录失效返回 `409 export_protection_changed`，其他原因按原分类，包括 Blob 的 JSON 错误。保留原成功审计，按暂存规则清旧文件；重新导出另建执行，已送字节不可收回。
+同一 SQL 的选中字段由同一中间值生成所选掩码和默认历史，不重跑、二次脱敏或借用原值授权。仅有界缓存保存已选脱敏值及引用，其他字段按[当次原值规则](#102-develop-当次原值结果与脱敏历史)复核。表单通过 System `GET /tenant/roles` 和共享角色名称解析，缺权或失败保留原配置并禁止新增。
 
-Develop 完整当次工作流表格的正式 CSV 导出沿[专业表格受控导出](workflow/Develop资源与执行.md#工作流专业表格受控导出)执行：Transfer 使用已绑定的完整来源身份记录自己的 export 保护事实，任一来源已受保护时整表拒绝，不按计算结果列名猜测字段血缘或借用 Develop query 投影。创建和交付均需原用户的当前来源读取权；文件交付不超过原专业明细截止，暂存成功不延长可访问期限。
-
-`common/api` 在 Manager 预览 JSON、Service 结构化 JSON／CSV／GeoJSON（含续页）、Manager／Develop 导出会话创建、状态及文件下载 Handler 写响应前统一设 `Cache-Control: no-store`。含成功、参数错误、不存在、资格或选项失效；保留原状态码与身份检查。Gateway／认证中间件提前返回、专用瓦片／派生缓存及已下载副本不在此范围。
-
-同一次 SQL 对选中字段推迟变换，由同一中间值生成所选掩码和默认历史。其他字段走原 SQL／Go。不重跑、二次脱敏或借原值授权。仅有界缓存保存已选脱敏值及引用，其他字段按[当次原值规则](#102-develop-当次原值结果与脱敏历史)复核。
-
-表单用 System `GET /tenant/roles`、`iam.tenant_role.read` 和共享角色名称解析。缺权或失败保留原配置且禁新增，提示原因，不收自由角色键。
-
-历史 Policy 空选项列表示无选项，中央保留发布序号。[消费迁移](#九投影变化流与-owner-确认)。`make test-common-postgres COMMON_POSTGRES_TEST_ARGS="--test projection-store"` 核同构、迁移、租户边界及拒绝，完整 PG 门禁仍须跑。各出口分别核角色并集、默认独立、无隐式资格、租户、期限、保存、撤权、换版、别名／副本、交付和历史。协议、Swagger、Go、前端及正式 HTTP／浏览器 T4 分层取证。
-
-用途约束和双人复核仍属于后续范围，不得借 ProtectionPolicy 或 ProtectionExemption API 伪装实现。
+历史 Policy 空选项列表示无选项，中央保留发布序号。[消费迁移](#九投影变化流与-owner-确认)。`make test-common-postgres COMMON_POSTGRES_TEST_ARGS="--test projection-store"` 核同构、迁移、租户边界及拒绝，完整 PG 门禁仍须运行。各出口分别核角色并集、默认独立、期限、保存、撤权、换版、别名／副本、交付和历史；协议、Swagger、Go、前端及正式 HTTP／浏览器 T4 分层取证。用途约束和双人复核仍属后续范围，不得借 ProtectionPolicy 或 ProtectionExemption API 伪装实现。
 
 ### 7.2 ProtectionAccessRequest 与 ProtectionExemption
 
@@ -263,36 +258,23 @@ Security 按下表定位受影响 Enrollment 并调用唯一投影编译器。�
 
 ## 八、Protection Projection v5
 
-稳定 Schema 名称为 `addp.protection_projection/v5`。示例：
+稳定 Schema 名称为 `addp.protection_projection/v5`。最小结构如下，完整规则按表和下文解释。
 
 ```json
 {
   "schema_version": "addp.protection_projection/v5",
-  "projection_id": "34bd62a9-b8a1-476e-80aa-80350d13cf87",
+  "projection_id": "<uuid>",
   "revision": "00000000000000000017",
   "consumer_owner": "manager",
   "state": "active",
-  "target": {"owner_module": "meta", "resource_type": "data_item", "resource_identity": "<item-fingerprint>"},
+  "target": {"owner_module": "meta", "resource_type": "data_item", "resource_identity": "<fingerprint>"},
   "target_engine_id": 13,
   "source_snapshot_hash": "sha256:<hex>",
-  "rules": [
-    {
-      "action": "preview",
-      "component": {"key": "userInfo.phone", "path": [{"name": "userInfo", "container": "object"}, {"name": "phone", "container": "scalar"}], "value_type": "string", "schema_fingerprint": "sha256:<hex>"},
-      "decision": {"effect": "mask", "algorithm": "addp.mask.keep_prefix_suffix/v2", "parameters": {"prefix_runes": 3, "suffix_runes": 4, "mask_rune": "*"}, "invalid_value_effect": "suppress"},
-      "authorizations": [{"subject": {"type": "user", "id": "41"}, "effect": "allow", "valid_from": "2026-08-31T12:00:00Z", "valid_until": "2026-08-31T14:00:00Z"}]
-    },
-    {
-      "action": "profile",
-      "component": {"key": "userInfo.phone", "path": [{"name": "userInfo", "container": "object"}, {"name": "phone", "container": "scalar"}], "value_type": "string", "schema_fingerprint": "sha256:<hex>"},
-      "decision": {"effect": "suppress", "invalid_value_effect": "suppress"}
-    }
-  ],
+  "rules": [{"action": "preview", "component": {"key": "<component>", "path": [{"name": "<field>", "container": "scalar"}], "value_type": "string", "schema_fingerprint": "sha256:<hex>"}, "decision": {"effect": "mask", "algorithm": "<registered-algorithm>", "parameters": {}, "invalid_value_effect": "suppress"}, "authorizations": []}],
   "valid_from": "2026-08-31T12:00:00Z",
   "expires_at": "2026-09-01T12:00:00Z",
   "checksum": "sha256:<canonical-json-hash>"
 }
-
 ```
 
 | 字段 | 契约 |
@@ -467,6 +449,16 @@ profile 从同组件 preview 派生：deny→deny，mask／suppress→suppress�
 `GET /executions/{execution_id}/result` 只从同 Backend 内存向原真实 User 交付。核成员、授权版本和功能，拒绝 Service／Agent TaskProvider。逐次以当前投影、主体、冻结血缘与默认语义重判。授权到期或撤销删原值及捕获标记、回落默认；结构或默认语义变化拒绝旧结果。缓存按序列化计限 128 份、64 MiB、单份 8 MiB，最多五分钟且受投影和授权较早截止约束。响应 no-store。超限不暂存，重启、跨实例未命中或淘汰仅返默认，重新授权或再查原值须重查。列表、历史、Monitor、TaskProvider、导出各走默认。
 
 Iceberg 联邦查询在纳管前保存的默认预览可能包含原值。执行列表省略该预览。本人读取历史详情或当次结果时，Develop 按执行时冻结的来源引擎版本、完整目录路径和表 UUID 核对 System 与 Meta 的当前事实，复用 System 的 Develop 结果来源读取检查，按当前普通用户核验 read Grant，并要求 Security 当前投影允许读取未纳管表。表已纳管、权限不足、身份不符或无法核验时，历史详情保留执行状态并省略 `metadata.result`，当次成功执行的 `/result` 返回 403 `data_protection_required`。不改写执行记录，不重新查询或申请存储凭据。
+
+Iceberg 联邦查询允许单表 `SELECT *` 或直接选择带引号的顶层字段，可用 `AS` 指定带引号的别名，可附带 `LIMIT`。DuckDB 用双引号，Spark 用反引号。字段必须唯一，输出名不能冲突。表达式、过滤、排序、连接、偏移、多表及未按要求引用的字段或别名在准备阶段返回 422 `iceberg_query_unsupported`，不申请存储租约。纳管表仍整表拒绝 Develop 查询，包括使用别名或已有个人原值例外的查询。
+
+显式选择按原生 ID、表 UUID、类型和可空性冻结。执行和结果回读必须匹配原语句的字段顺序、别名和显式选择标志。旧记录若缺少标志却使用选列语句，拒绝交付。字段同 ID 改名且旧名未被复用时，重新按 Meta 当前名称定位，保持原查询输出名。删除、同名重建、交换名称或结构不匹配均拒绝。
+
+**Iceberg 读取委托。** Meta 在授权事实中附带 `iceberg_field_digest`，按列序对表 UUID、原生字段 ID、名称、标准类型和可空性计算摘要，独立于 Grant 的边界哈希。仅基础扫描、缺少字段身份或无法证明完整结构时，仍能核对表级授权边界，内容读取须先补齐深扫事实。
+
+Manager 和 Develop 在各自的 Security 读取屏障内提交冻结的 `field_selection`、DataItem 指纹和保护状态。Develop 联邦读取仅允许已核实未纳管的来源。Manager 纳管预览在本地核验全部预览规则后提交共同的保护结构摘要和最早到期时间。System 信任经过服务身份认证的 Owner 对当前纳管状态的判断，在签发和一次性兑换时按同一租户、完整路径、当前 Grant 和 Meta 有序摘要核对源结构。仅 Develop 显式选列时附带完整的 `source_fields` 供 System 验证选择是源结构的子集，运行时只收到获准的有序字段。未声明支持选列的运行时无法兑换显式选列引用。纳管时还用原生字段身份重算 Security 结构摘要，并限制委托期限。保护规则、个人原值例外和脱敏执行均留在 Owner。System 不订阅 Security 规则流，读取请求不回调 Security。
+
+Manager 的翻页游标固定有序字段摘要和首次快照。System 交付存储凭据前核对同一次 Polaris 响应中的当前结构。若 Meta 仍是旧结构，此时可能已向 Catalog 请求租约，运行时不会收到失配的凭据。读取中的改名、列重排、同名换 ID、类型或可空性变化均需重新冻结。保护结构摘要仍不区分列序，受保护字段身份或路径变化仍须按既有流程复核。
 
 工作台按截止清原值并周期复核撤权，迟到响应不能恢复。历史不自动重查，重查不保证原快照，已发数据不可追回。清空、切换或退出时作废旧预检、确认、创建、结果、授权及导出观察，清对话框和等待。接收及保存 Blob 前检查取消，迟到响应不得更新页面、通知或轮询。后台沿历史读取及执行中的换引擎限制。
 

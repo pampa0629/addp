@@ -101,6 +101,27 @@ class IcebergHostedTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "storage lease"):
                 runner.probe_develop(security, user, sample)
 
+    def test_direct_projection_requires_exact_columns_and_native_identities(self):
+        live = {"table_uuid": "table", "fields": {"phone": 1, "telephone": 2}}
+        for empty in (True, False):
+            names = ["other", "contact"] if empty else ["contact"]
+            rows = [] if empty else [{"contact": runner.FIELD_VALUES["phone"]}]
+            fields = [dict(name=name, iceberg=dict(table_uuid="table", field_id=2 if name == "other" else 1))
+                      for name in names]
+            data = dict(columns=names, fields=fields, rows_count=len(rows), summary=dict(preview_rows=rows))
+            def verify(value):
+                return runner.verify_direct_result(dict(execution_id="id", status="success", metadata={"result": value}),
+                                                   "id", live, empty)
+            self.assertEqual(verify(data)["rows"], len(rows))
+            for wrong in (dict(data, fields=fields[:-1]), dict(data, columns=["phone"]),
+                          dict(data, extra=runner.FIELD_VALUES["telephone"]),
+                          dict(data, summary={"preview_rows": [runner.FIELD_VALUES]})):
+                with self.assertRaises(RuntimeError):
+                    verify(wrong)
+            fields[0]["iceberg"]["field_id"] += 1
+            with self.assertRaises(RuntimeError):
+                verify(data)
+
     def test_prior_execution_must_keep_audit_and_deny_delivery(self):
         def get(method, path, expected):
             result = path.endswith("/result")
@@ -125,12 +146,15 @@ class IcebergHostedTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory):
             runner.private("lease-count").touch()
             def post(method, path, expected, body):
-                return SimpleNamespace(status=500, payload=payload)
+                return SimpleNamespace(status=422, payload=payload)
             sample = {"duck": 8, "cluster": 17}
             user = SimpleNamespace(request=post)
-            payload = {"error": "query read set unresolved"}
+            payload = {"error": "Iceberg queries currently support only a single table", "error_code": "iceberg_query_unsupported"}
             self.assertEqual(len(runner.observe_field_projections(user, sample)), 2)
-            for payload in ({"error": "service unavailable"}, dict(payload, execution_id="unexpected")):
+            for bad in ({"error": "service unavailable", "error_code": "service_unavailable"}, dict(payload, execution_id="unexpected")):
+                def bad_post(method, path, expected, body, bad=bad):
+                    return SimpleNamespace(status=422, payload=bad)
+                user = SimpleNamespace(request=bad_post)
                 with self.assertRaises(RuntimeError):
                     runner.observe_field_projections(user, sample)
 
