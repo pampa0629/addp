@@ -231,29 +231,22 @@ func findVisibleTreePath(root *resourcetree.TreeNode, locator string) []*resourc
 	return find(root)
 }
 
-const metadataBatchSize = 200
+const (
+	metadataBatchSize    = 200
+	alignedFileBatchSize = metadataBatchSize - metadataBatchSize%authorizationfacts.MaxAuthorizationFactsQueryItems
+)
 
 // Keep the minimum number of System checks. A 200-target check costs four
 // facts reads (64+64+64+8). Pack 192 where possible and use the spare slots
 // in the earliest checks only when needed to avoid adding a System call.
 func expandedFileBatchSizes(total int) []int {
-	const aligned = metadataBatchSize - metadataBatchSize%authorizationfacts.MaxAuthorizationFactsQueryItems
 	count := (total + metadataBatchSize - 1) / metadataBatchSize
-	if count < 2 || total >= (count-1)*metadataBatchSize+aligned {
-		sizes := make([]int, count)
-		remaining := total
-		for i := range sizes {
-			sizes[i] = min(remaining, metadataBatchSize)
-			remaining -= sizes[i]
-		}
-		return sizes
-	}
-	extra := max(0, total-count*aligned)
+	extra := max(0, total-count*alignedFileBatchSize)
 	sizes := make([]int, count)
 	remaining := total
 	for i := range sizes {
-		add := min(extra, metadataBatchSize-aligned)
-		sizes[i] = min(remaining, aligned+add)
+		add := min(extra, metadataBatchSize-alignedFileBatchSize)
+		sizes[i] = min(remaining, alignedFileBatchSize+add)
 		extra -= add
 		remaining -= sizes[i]
 	}
@@ -262,8 +255,9 @@ func expandedFileBatchSizes(total int) []int {
 
 func expandedFileBatches(targets []plugin.EngineCatalogPath) [][]plugin.EngineCatalogPath {
 	batches := slices.Collect(slices.Chunk(targets, metadataBatchSize))
-	count := len(batches)
-	if count < 2 {
+	// With an already aligned or larger tail, no batch boundary moves.
+	// Fingerprints are needed only to decide whether regrouping is safe.
+	if len(batches) < 2 || len(batches[len(batches)-1]) >= alignedFileBatchSize {
 		return batches
 	}
 	// Invalid or shared fingerprints can change per-check validation or
@@ -276,8 +270,7 @@ func expandedFileBatches(targets []plugin.EngineCatalogPath) [][]plugin.EngineCa
 		}
 		seen[fp] = struct{}{}
 	}
-	offsets := expandedFileBatchSizes(len(targets))
-	for i, size := range offsets {
+	for i, size := range expandedFileBatchSizes(len(targets)) {
 		batches[i] = targets[:size:size]
 		targets = targets[size:]
 	}
