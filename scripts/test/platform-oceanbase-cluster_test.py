@@ -156,9 +156,15 @@ runtime_sql() {
                     self.assertEqual(run.stdout, f"system-backend\t{image}\n")
 
     def test_all_owners_use_the_production_order_and_reject_partial_installation(self):
+        cases = ENTRY.read_text().split("installed_cases=(", 1)[1].split(")", 1)[0]
+        planned = [line.strip().strip("'").split() for line in cases.splitlines() if line.strip()]
+        self.assertEqual(len(planned), 14)
+        for module, pkg, probe in planned:
+            files = (ROOT / module / "backend/internal" / pkg).glob("*deployment_test.go")
+            self.assertTrue(any(f"func {probe}(" in source.read_text() for source in files), probe)
         stage = ENTRY.read_text().split("    stage=all-owners\n", 1)[1].split("\n  fi\n\n  stage=system-http", 1)[0]
         stubs = r"""
-root=$1 work=$2 fault=$3
+root=$1 work=$2 fault=$3 iam_build_image=builder
 addresses=(192.0.2.10) nodes=(owned)
 installer_user=install installer_password=obDeployFixture79 runtime_user=runtime system_runtime_password=obRuntimeFixture83
 label=owned http_user_suffix=@addp_platform#addp_disposable http_sql_port=2883
@@ -175,6 +181,20 @@ docker() {
     if [[ $1 == run ]]; then
         [[ "$*" == *'--pull never'* && "$*" == *'ADDP_INFRA_DATABASE_PROVIDER=oceanbase'* ]] || return 10
         [[ "$*" == *'ADDP_MYSQL_PORT=2883'* && "$*" != *"$installer_password"* && "$*" != *"$system_runtime_password"* ]] || return 11
+        if [[ "$*" == *domain-test* ]]; then
+            [[ "$ADDP_DATABASE_RUNTIME_PASSWORD" == "$system_runtime_password" && "$*" != *ADDP_DATABASE_DEPLOY* ]] || return 15
+            [[ "$*" == *"ADDP_TEST_$(echo "$module" | tr 'a-z' 'A-Z')_DEPLOYMENT=1"* &&
+               "$*" == *"$probe.test:/run/domain-test:ro"* && "$*" == *"-test.run ^$probe$"* ]] || return 15
+            if [[ "$probe" == TestInstalledTransferApproval ]]; then
+                case "$fault" in
+                    skipped) echo "    --- SKIP: $probe/subcase (0.01s)" ;;
+                    absent) return 0 ;;
+                    nonzero) echo "--- PASS: $probe (0.51s)"; return 1 ;;
+                esac
+            fi
+            echo "--- PASS: $probe (0.51s)"
+            return 0
+        fi
         if [[ "$*" == *acceptance.py* ]]; then
             [[ "$*" == *ADDP_DATABASE_RUNTIME_USER* ]] || return 12
             if [[ $action == history && $owner == agent ]]; then
@@ -204,11 +224,12 @@ docker() {
     elif [[ $fault != empty || $owner != standard ]]; then printf 'revision\t1\t0\n'; fi
 }
 """
+        stubs += f"installed_cases=({cases})\n"
         services = ["gateway", "system-backend", "meta-worker"] + [name + "-backend" for name in (
             "meta inference workbench manager security orchestrator monitor standard model service asset "
             "catalog graph ontology develop quality transfer agent copilot").split()]
         for fault in ("pass", "missing", "occupied", "pending", "empty", "drift", "command", "read",
-                      "unprepared", "history", "overgrant", "wrong-error"):
+                      "unprepared", "history", "overgrant", "wrong-error", "absent", "skipped", "nonzero"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as work:
                 selected = services[:-1] if fault == "missing" else services
                 (Path(work) / "owner-images.tsv").write_text("".join(f"{s}\tsha256:{i:064x}\n" for i, s in enumerate(selected)))
@@ -216,6 +237,8 @@ docker() {
                                         capture_output=True, text=True, timeout=40)
                 self.assertEqual(result.returncode == 0, fault == "pass", result.stderr)
                 if fault == "pass":
+                    actual = (Path(work) / "domain-results.txt").read_text().splitlines()
+                    self.assertEqual(actual, [f"{probe} PASS" for _, _, probe in planned])
                     calls = (Path(work) / "installers").read_text().splitlines()
                     self.assertEqual((Path(work) / "python").read_text().splitlines(), [
                         "agent unprepared", "copilot unprepared", "agent write", "copilot write",

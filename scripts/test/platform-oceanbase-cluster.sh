@@ -175,6 +175,23 @@ iam_build_image=golang:1.24.2-bookworm@sha256:79390b5e5af9ee6e7b1173ee3eac7fadf6
 binaries=(oceanbase-common.test oceanbase-claim.test iam.test migration.test server.test engineaccess.test)
 if [[ "$http_mode" == manager-search ]]; then binaries+=(repository.test); fi
 if [[ "$http_mode" == meta-scan ]]; then binaries+=(service.test); fi
+# Run the existing installed-module contracts only against the full disposable tenant.
+installed_cases=(
+  'asset service TestInstalledAssetCategories'
+  'catalog repository TestInstalledCatalogFulfillment'
+  'catalog service TestInstalledCatalogSharingDecision'
+  'develop repository TestInstalledDevelopTask'
+  'graph repository TestInstalledGraphOntology'
+  'model service TestInstalledModelEntity'
+  'monitor service TestInstalledActiveAlertUniqueness'
+  'ontology service TestInstalledOntologyRevision'
+  'quality repository TestInstalledQualityStorage'
+  'service repository TestInstalledServiceCatalog'
+  'standard repository TestInstalledMetricDependencyTransactions'
+  'standard service TestInstalledElementPublication'
+  'transfer repository TestInstalledTransferStorage'
+  'transfer service TestInstalledTransferApproval'
+)
 precompiled=${ADDP_TEST_OCEANBASE_PRECOMPILED_DIR:-}
 if [[ -n "$precompiled" ]]; then
   stage=precompiled-binaries
@@ -212,6 +229,17 @@ else
     stage=compile-meta
     compile_gate meta meta-build.log ./internal/service
   fi
+fi
+if [[ "$http_mode" == all-owners ]]; then
+  stage=owner-test-inputs
+  for entry in "${installed_cases[@]}"; do
+    read -r module pkg probe <<<"$entry"
+    if [[ -z "$precompiled" ]]; then
+      compile_gate "$module" "$probe-build.log" "./internal/$pkg"
+      mv "$work/$pkg.test" "$work/$probe.test"
+    fi
+    binaries+=("$probe.test")
+  done
 fi
 for binary in "${binaries[@]}"; do
   input="${precompiled:-$work}/$binary"
@@ -850,6 +878,25 @@ SQL
     ADDP_DATABASE_DEPLOY_PASSWORD="$installer_password" check_python_owner agent history \
       -e "ADDP_DATABASE_DEPLOY_USER=$installer_user$http_user_suffix" -e ADDP_DATABASE_DEPLOY_PASSWORD
     echo "OceanBase: ${#owners[@]} databases prepared twice via ODP; revisions and three node schemas agree"
+
+    stage=domain-writes
+    failed=0
+    for entry in "${installed_cases[@]}"; do
+      read -r module pkg probe <<<"$entry"
+      flag="ADDP_TEST_$(echo "$module" | tr 'a-z' 'A-Z')_DEPLOYMENT=1"
+      log="$work/$probe.log"
+      if ADDP_DATABASE_RUNTIME_PASSWORD="$system_runtime_password" docker run --rm --pull never \
+          --label "$label" --network "container:${nodes[0]}" "${owner_env[@]}" -e "$flag" \
+          -v "$work/$probe.test:/run/domain-test:ro" --entrypoint /run/domain-test "$iam_build_image" \
+          -test.run "^$probe$" -test.v -test.timeout 120s >"$log" 2>&1 &&
+          grep -q "^--- PASS: $probe " "$log" && ! grep -q -- '--- SKIP:' "$log"; then
+        echo "$probe PASS" >>"$work/domain-results.txt"
+      else
+        echo "$probe FAIL" >>"$work/domain-results.txt"
+        failed=1
+      fi
+    done
+    [[ $failed == 0 ]]
   fi
 
   stage=system-http
