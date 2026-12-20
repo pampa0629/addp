@@ -4,6 +4,15 @@
 
 ## transfer-continuous-events
 
+### Kafka 业务主题授权
+
+单次选择 `native_case=kafka-topic-grants`，使用独占 Business Redpanda（Kafka 协议）和 PostgreSQL。独立准备人通过 Meta 深扫、System 签发和撤销。普通用户用同一会话访问 Manager 预览 API、Transfer 持续任务和有界回放。该场景不涉及 Infra Broker 矩阵或浏览器渲染。
+
+1. 精确授予 `continuous_events` 读取权，核对消息值、分区与偏移、目标行、目标账本和平台断点。回放到独立新表，主任务仍运行且断点不变。
+2. 撤权后写入第二条消息。原执行须以 `transfer_topic_read_denied` 失败，任务暂停，预览、启动、恢复及回放均拒绝，无新增执行，断点和目标行不变。
+3. 只授一笔限时整引擎读取权，再建 `future.events` 并深扫。两个主题均可预览。原任务从原断点恢复，只消费第二条，并另表回放两条。等待自然到期，第三条到达后重复拒读与冻结核验，撤销请求须返回已过期。
+4. 核对当前授权归零、任务删除、断点和死信索引清理，销毁独占部署。场景报告只记结果、身份、执行和授权标识，不记录消息正文。
+
 ### 部署、身份与事件闭环
 
 手工 Hosted Linux x86_64 独占部署，Kafka 与 logical WAL PostgreSQL 源／目标归 Business，禁用 Infra Kafka。System IAM helper 建 User／Role／Session，普通 User 经 Gateway 控制、正式 Worker 执行，独立物理回读核 snapshot／upsert／delete。仅强退当轮 Worker PID，按标准入口恢复，禁故障参数、额外 Supervisor 及授权替身。

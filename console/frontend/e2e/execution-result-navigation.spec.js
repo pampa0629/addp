@@ -15,9 +15,17 @@ const owners = [
 ]
 
 for (const owner of owners) for (const canRead of [true, false]) test(`${owner.module} result navigation uses the existing read permission (${canRead})`, async ({ page }) => {
+  await checkOwnerResult(page, owner, canRead)
+})
+
+test('a task name with reserved characters survives the result round trip', async ({ page }) => {
+  await checkOwnerResult(page, owners.find(owner => owner.module === 'transfer'), true, '同步 A&B + #1')
+})
+
+async function checkOwnerResult(page, owner, canRead, taskName = '') {
   const execution = {
     id: 1256, execution_id: id, module: owner.module, task_type: owner.type, source: 'orchestrator',
-    source_task_id: '63', source_task_name: '同步任务', status: 'success', progress: 100,
+    source_task_id: '63', source_task_name: taskName || '同步任务', status: 'success', progress: 100,
     attempt: 1, created_at: '2026-11-18T02:32:48Z', metadata: {}, steps: []
   }
   const unexpected = await mockGraph(page, { permissions: ['monitor.execution.read', ...(canRead ? [owner.permission] : [])], responses: {
@@ -29,11 +37,12 @@ for (const owner of owners) for (const canRead of [true, false]) test(`${owner.m
     [`/api/v1/transfer/executions/${id}/events`]: { items: [], has_more: false, next_cursor: 0 }
   } })
   await page.route('**/module-health/**', route => route.fulfill({ json: { status: 'ready' } }))
-  const monitorURL = `/monitor/executions?module=${owner.module}&task_type=${owner.type}&source_task_id=63&page=3&page_size=50&execution_id=${id}`
+  const nameFilter = taskName ? '&' + new URLSearchParams({ task_name: taskName }) : ''
+  const monitorURL = `/monitor/executions?module=${owner.module}&task_type=${owner.type}&source_task_id=63${nameFilter}&page=3&page_size=50&execution_id=${id}`
   await page.goto(monitorURL)
   const frame = page.frameLocator('iframe[data-testid="module-iframe"]')
   const dialog = frame.getByRole('dialog')
-  await expect(dialog.getByRole('heading', { name: '同步任务', exact: true })).toBeVisible()
+  await expect(dialog.getByRole('heading', { name: execution.source_task_name, exact: true })).toBeVisible()
   if (owner.module === 'transfer') await expect(dialog.getByRole('button', { name: '打开任务定义', exact: true })).toBeVisible()
   const result = dialog.getByRole('button', { name: '查看执行结果', exact: true })
   if (canRead) {
@@ -43,12 +52,12 @@ for (const owner of owners) for (const canRead of [true, false]) test(`${owner.m
     await page.reload()
     await frame.getByRole('button', { name: '返回本次执行', exact: true }).click()
     await expect(page).toHaveURL(monitorURL)
-    await expect(dialog.getByRole('heading', { name: '同步任务', exact: true })).toBeVisible()
+    await expect(dialog.getByRole('heading', { name: execution.source_task_name, exact: true })).toBeVisible()
   } else {
     await expect(result).toHaveCount(0)
   }
   expect(unexpected).toEqual([])
-})
+}
 
 test('an empty Owner result and a failed refresh keep distinct states and the same return target', async ({ page }) => {
   const path = '/api/v1/manager/executions/' + id
