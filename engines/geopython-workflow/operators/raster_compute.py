@@ -3560,15 +3560,45 @@ def _focal_kernel_sum(block, cx, cy, shape, terms, *, centers=None):
 
     total = np.zeros(shape, dtype=block.dtype)
     regions = {}
+
+    def accumulate(dest, by_weight):
+        for weight, samples in by_weight.items():
+            part = samples[0]
+            if len(samples) > 1:
+                part = part.copy()
+                for sample in samples[1:]:
+                    part += sample
+            dest += part if weight == 1 else part * weight
+
+    # Only identical (column, coefficient) patterns can share vertical sums.
+    # Single-column repeats save no additions. Keep small edge blocks direct.
+    if block.dtype == object and height * width > 256 and len({w for _, _, w in terms}) < len(terms):
+        rows = {}
+        for dy, dx, weight in terms:
+            rows.setdefault(cy + dy, []).append((cx + dx, weight))
+        groups = {}
+        for y, row in rows.items():
+            groups.setdefault(tuple(row), []).append(y)
+        if any(len(row) > 1 and len(offsets) > 1 for row, offsets in groups.items()):
+            # Limit the intermediate Python integer arrays to one strip.
+            for start in range(0, height, 32):
+                dest = total[start:start+32]
+                regions.clear()
+                for row, offsets in groups.items():
+                    first = start + offsets[0]
+                    strip = block[first:first+len(dest)]
+                    if len(offsets) > 1:
+                        strip = strip.copy()
+                        for y in offsets[1:]:
+                            strip += block[start+y:start+y+len(dest)]
+                    for x, weight in row:
+                        regions.setdefault(weight, []).append(strip[:, x:x+width])
+                accumulate(dest, regions)
+            return total
+
     for dy, dx, weight in terms:
-        regions.setdefault(weight, []).append(np.s_[cy+dy:cy+dy+height, cx+dx:cx+dx+width])
-    for weight, positions in regions.items():
-        part = block[positions[0]]
-        if len(positions) > 1:
-            part = part.copy()
-            for region in positions[1:]:
-                part += block[region]
-        total += part if weight == 1 else part * weight
+        regions.setdefault(weight, []).append(block[cy+dy:cy+dy+height, cx+dx:cx+dx+width])
+    accumulate(total, regions)
     return total
 
 
