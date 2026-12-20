@@ -619,7 +619,7 @@ let executionListRefreshTimer = null
 let executionDetailRefreshTimer = null
 let executionListRefreshInFlight = false
 let executionDetailRefreshInFlight = false
-let pendingListRouteKey = ''
+let pendingListRoutePath = ''
 let executionListRequestToken = 0
 let detailRequestToken = 0
 const executionTreeProps = {
@@ -960,7 +960,9 @@ async function loadExecutions(options = {}) {
   }
 }
 
-function applyQueryFilters(query) {
+// 恢复已有地址时保留原查询顺序和显式默认分页，供专业结果页精确返回。
+function restoreListRoute(query) {
+  filterInput.cancel()
   const nextModule = firstQueryValue(query.module)
   const nextTaskType = firstQueryValue(query.task_type)
   const nextSourceTaskID = firstQueryValue(query.source_task_id)
@@ -979,9 +981,10 @@ function applyQueryFilters(query) {
   filters.value.source = nextSource
   filters.value.trigger_type = nextTriggerType
   filters.value.status = nextStatus
-  if (nextPage >= 1) pagination.value.page = nextPage
-  if ([10, 20, 50, 100].includes(nextPageSize)) pagination.value.page_size = nextPageSize
-  return Boolean(nextModule || nextTaskType || nextSourceTaskID || nextTaskName || nextExecutionID || nextSource || nextTriggerType || nextStatus || nextPage || nextPageSize)
+  pagination.value.page = Number.isSafeInteger(nextPage) && nextPage >= 1 ? nextPage : 1
+  pagination.value.page_size = [10, 20, 50, 100].includes(nextPageSize) ? nextPageSize : 20
+  commitFilters()
+  return loadExecutions()
 }
 
 function handleModuleChange() {
@@ -1021,31 +1024,32 @@ async function ensureTaskProviders() {
 
 function syncListRoute() {
   const query = {}
-  for (const [key, value] of Object.entries(appliedFilters)) {
+  const { execution_id, ...scope } = appliedFilters
+  for (const [key, value] of Object.entries(scope)) {
     if (hasValue(value)) query[key] = String(value).trim()
   }
   if (pagination.value.page !== 1) query.page = String(pagination.value.page)
   if (pagination.value.page_size !== 20) query.page_size = String(pagination.value.page_size)
-  pendingListRouteKey = new URLSearchParams(query).toString()
-  void router.replace({ path: route.path, query })
+  if (execution_id) query.execution_id = execution_id
+  const location = { path: route.path, query }
+  const nextPath = router.resolve(location).fullPath
+  if (nextPath === route.fullPath) return
+  pendingListRoutePath = nextPath
+  void router.replace(location)
 }
 
-function listRouteKey(query) {
-  return new URLSearchParams(
-    Object.entries(query || {})
-      .filter(([, value]) => hasValue(firstQueryValue(value)))
-      .map(([key, value]) => [key, String(firstQueryValue(value))])
-  ).toString()
-}
-
-function applyFilters(options = {}) {
+function commitFilters() {
   appliedFilters = {
     ...filters.value,
     source_task_id: filters.value.source_task_id.trim(),
     task_name: filters.value.task_name.trim(),
     execution_id: filters.value.execution_id.trim()
   }
-  if (!options.preservePage) pagination.value.page = 1
+}
+
+function applyFilters() {
+  commitFilters()
+  pagination.value.page = 1
   syncListRoute()
   return loadExecutions()
 }
@@ -1413,9 +1417,8 @@ function continuousHealthText(health) {
 onMounted(async () => {
   document.addEventListener('visibilitychange', handleVisibilityChange)
   pageVisible.value = !document.hidden
-  applyQueryFilters(route.query)
   const taskProvidersPromise = loadTaskProviders()
-  const executionsPromise = applyFilters({ preservePage: true })
+  const executionsPromise = restoreListRoute(route.query)
   const detailPromise = openExecutionByExecutionID(route.query.execution_id)
   await Promise.all([taskProvidersPromise, executionsPromise, detailPromise])
 })
@@ -1447,15 +1450,9 @@ watch(
 watch(
   () => route.query,
   query => {
-    const routeKey = listRouteKey(query)
-    if (pendingListRouteKey && routeKey === pendingListRouteKey) {
-      pendingListRouteKey = ''
-      return
-    }
-    pendingListRouteKey = ''
-    if (applyQueryFilters(query)) {
-      filterInput.submit()
-    }
+    const fromList = pendingListRoutePath === route.fullPath
+    pendingListRoutePath = ''
+    if (!fromList) restoreListRoute(query)
   }
 )
 
