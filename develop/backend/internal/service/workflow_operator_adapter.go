@@ -261,11 +261,29 @@ func requireMountedCreate(spec *workflowOperatorAdapterSpec) {
 
 func buildingExtrudeAdapter() workflowOperatorAdapterSpec {
 	return geoJSONModelAdapter("building_extrude", []commonModels.ParameterDescriptor{
+		{Name: "height_strategy", Type: "string", Enum: []string{"fixed", "attribute", "floors", "footprint_heuristic"}, DisplayName: developi18n.MsgHeightStrategyLabel, Description: developi18n.MsgHeightStrategyDescription},
 		{Name: "height_m", Type: "number", Default: 10, DisplayName: developi18n.MsgBuildingHeightMLabel, Description: developi18n.MsgBuildingHeightMDescription},
 		{Name: "facade_style_field", Type: "string", DisplayName: developi18n.MsgFacadeFieldLabel, Description: developi18n.MsgFacadeFieldDescription},
 		{Name: "height_field", Type: "string", DisplayName: developi18n.MsgBuildingHeightFieldLabel, Description: developi18n.MsgBuildingHeightFieldDescription},
 		{Name: "floors_field", Type: "string", DisplayName: developi18n.MsgBuildingFloorsFieldLabel, Description: developi18n.MsgBuildingFloorsFieldDescription},
 		{Name: "floor_height_m", Type: "number", Default: 3, DisplayName: developi18n.MsgBuildingFloorHeightMLabel, Description: developi18n.MsgBuildingFloorHeightMDescription},
+		{Name: "min_area_m2", Type: "number", Default: 0, DisplayName: developi18n.MsgBuildingMinAreaM2Label, Description: developi18n.MsgBuildingMinAreaM2Description},
+	})
+}
+
+func treeModelAdapter() workflowOperatorAdapterSpec {
+	return geoJSONModelAdapter("tree_model", []commonModels.ParameterDescriptor{
+		{Name: "height_m", Type: "number", Default: 6, DisplayName: developi18n.MsgTreeHeightLabel, Description: developi18n.MsgTreeHeightDescription},
+		{Name: "height_field", Type: "string", DisplayName: developi18n.MsgTreeHeightFieldLabel, Description: developi18n.MsgTreeHeightFieldDescription},
+		{Name: "trunk_radius_m", Type: "number", Default: 0.12, DisplayName: developi18n.MsgTrunkRadiusLabel, Description: developi18n.MsgTrunkRadiusDescription},
+		{Name: "segments", Type: "integer", Default: 8, DisplayName: developi18n.MsgTreeSegmentsLabel, Description: developi18n.MsgTreeSegmentsDescription},
+		{Name: "min_area_m2", Type: "number", Default: 0, DisplayName: developi18n.MsgBuildingMinAreaM2Label, Description: developi18n.MsgBuildingMinAreaM2Description},
+	})
+}
+
+func roadModelAdapter() workflowOperatorAdapterSpec {
+	return geoJSONModelAdapter("road_model", []commonModels.ParameterDescriptor{
+		{Name: "thickness_m", Type: "number", Default: 0.08, DisplayName: developi18n.MsgRoadThicknessLabel, Description: developi18n.MsgRoadThicknessDescription},
 		{Name: "min_area_m2", Type: "number", Default: 0, DisplayName: developi18n.MsgBuildingMinAreaM2Label, Description: developi18n.MsgBuildingMinAreaM2Description},
 	})
 }
@@ -277,8 +295,12 @@ func vehicleModelAdapter() workflowOperatorAdapterSpec {
 }
 
 func geoJSONModelAdapter(id string, options []commonModels.ParameterDescriptor) workflowOperatorAdapterSpec {
-	spec := conversionAdapterSpec(id, "GeoJSON", "geojson", "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", options)
-	spec.AccessPlan.SourceFormats = []string{"geojson"}
+	return singleFileModelAdapter(id, "GeoJSON", "geojson", options)
+}
+
+func singleFileModelAdapter(id, label, format string, options []commonModels.ParameterDescriptor) workflowOperatorAdapterSpec {
+	spec := conversionAdapterSpec(id, label, format, "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", options)
+	spec.AccessPlan.SourceFormats = []string{format}
 	spec.AccessPlan.SingleFile = true
 	for i := range spec.PublicParameters {
 		if spec.PublicParameters[i].Name == "source_resource" {
@@ -338,6 +360,9 @@ func twoFileModelAdapter(operator string) workflowOperatorAdapterSpec {
 func model3DWorkflowAdapterSpecs() map[string]workflowOperatorAdapterSpec {
 	return map[string]workflowOperatorAdapterSpec{
 		"building_extrude": buildingExtrudeAdapter(),
+		"aerial_model":     singleFileModelAdapter("aerial_model", "GeoTIFF", "tiff", nil),
+		"tree_model":       treeModelAdapter(),
+		"road_model":       roadModelAdapter(),
 		"vehicle_model":    vehicleModelAdapter(),
 		"building_texture": twoFileModelAdapter("building_texture"),
 		"scene_compose":    twoFileModelAdapter("scene_compose"),
