@@ -68,6 +68,7 @@ DOCUMENTATION_GATES = {
     **MODULE_README_GATES,
     DEPLOYMENT_GUIDE: "test-dev-environment",
 }
+ORCHESTRATOR_TEMPLATE_GUIDE = "orchestrator/docs/参数化模板说明.md"
 MODULE_DOCUMENTATION = frozenset({
     *COMMON_GUIDES,
     *MODULE_README_GATES,
@@ -474,6 +475,7 @@ def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
     return bool(files) and all(
         path in {"AGENTS.md", "CLAUDE.md", "docs/projects/hunan-bigdata/AGENTS.md",
                  "docs/projects/guoneng/AGENTS.md"} or path in MODULE_DOCUMENTATION
+        or path == ORCHESTRATOR_TEMPLATE_GUIDE
         or (path.endswith("/CLAUDE.md") and path.rpartition("/")[0] in guides)
         or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md"))
         for path in files
@@ -1451,9 +1453,9 @@ def affected_modules(
     affected = {
         path.split("/", 1)[0]
         for path in owner_files
-        if "/" in path and path.split("/", 1)[0] in registered
+        if path != ORCHESTRATOR_TEMPLATE_GUIDE and "/" in path and path.split("/", 1)[0] in registered
     }
-    roots = {path.split("/", 1)[0] for path in files if "/" in path}
+    roots = {path.split("/", 1)[0] for path in files if path != ORCHESTRATOR_TEMPLATE_GUIDE and "/" in path}
     # The Develop workbench browser oracle reads the backend rejection catalog.
     if frontend_reads_backend_catalog:
         affected.add("develop")

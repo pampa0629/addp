@@ -535,6 +535,29 @@ class ChangedGateTest(unittest.TestCase):
             with self.subTest(path=other):
                 self.assertFalse(MODULE.documentation_only([*docs, other]))
 
+    def test_template_guide_does_not_select_orchestration_or_quality_by_directory(self):
+        guide = "orchestrator/docs/参数化模板说明.md"
+        docs = [guide, "docs/plan/停车场院离线模型验证.md", "docs/plan/地膜拆除整治离线变化验证.md"]
+        self.assertTrue(MODULE.documentation_only(docs))
+        snapshot = {"modules": ["orchestrator", "quality", "sample"], "declarations": {}}
+
+        def owners(paths, frontend=False):
+            return MODULE.affected_modules(self.repository, paths, frontend=frontend,
+                                           release_selection=not frontend, release_inputs=snapshot)
+
+        for frontend in (True, False):
+            self.assertEqual([], owners(docs, frontend))
+            self.assertEqual(["sample"], owners(docs + ["sample/backend/service.go"], frontend))
+        for path in ("orchestrator/docs/数据库架构.md", "orchestrator/docs/docs.go",
+                     "orchestrator/backend/internal/migration/reference.sql"):
+            self.assertFalse(MODULE.documentation_only(docs + [path]))
+            self.assertEqual(["orchestrator", "quality"], owners(docs + [path]))
+        self.assertFalse(MODULE.documentation_only(docs + [".github/workflows/platform-ci.yml"]))
+        self.assertEqual(["orchestrator", "quality"], owners(docs + ["orchestrator/frontend/src/App.vue"], True))
+        snapshot["declarations"]["scripts/test/sample-postgres-gate.sh"] = (None, [guide])
+        self.assertEqual(["sample"], owners(docs))
+        self.assertNotIn(guide, MODULE.backend_gate_exclusions(("orchestrator/docs/",)))
+
     def test_registered_business_readme_runs_only_the_documentation_gate(self):
         def git(*args):
             return subprocess.check_output(
