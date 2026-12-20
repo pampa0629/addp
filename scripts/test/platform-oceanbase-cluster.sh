@@ -664,14 +664,29 @@ SQL
       "$objectstore_image" >"$work/manager-objectstore-id.txt"
     manager_objectstore=$(cat "$work/manager-objectstore-id.txt")
     objectstore_address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$manager_objectstore")
+    # /health can succeed before S3 accepts an authenticated bucket operation.
+    # Poll a read only. Never replay bucket creation or the Manager action.
+    wait_objectstore() {
+      local host=$1 env_file=$2 evidence=$3 code deadline=$((SECONDS + 60))
+      while true; do
+        code=$(awk -F= '/^RUSTFS_ACCESS_KEY=/{u=$2} /^RUSTFS_SECRET_KEY=/{p=$2}
+          END {printf "user = \"%s:%s\"\n", u, p}' "$env_file" |
+          docker exec -i "$system_http" curl -sS -K - --max-time 5 --aws-sigv4 'aws:amz:us-east-1:s3' \
+            -H 'x-amz-content-sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' \
+            -o /dev/null -w '%{http_code}' "http://$host:9000/")
+        printf '%s\n' "$code" >>"$evidence"
+        if [[ "$code" == 200 ]]; then return 0; fi
+        if [[ "$code" != 503 ]] || (( SECONDS >= deadline )); then return 1; fi
+        sleep 1
+      done
+    }
     deadline=$((SECONDS + 60))
     until docker exec "$system_http" curl -fsS "http://$objectstore_address:9000/health" >"$work/manager-objectstore-ready.json" 2>/dev/null; do
-      if (( SECONDS >= deadline )); then
-        docker logs "$manager_objectstore" >"$work/manager-objectstore.log" 2>&1
-        exit 1
-      fi
+      if (( SECONDS >= deadline )); then exit 1; fi
       sleep 1
     done
+    printf 'RUSTFS_ACCESS_KEY=%s\nRUSTFS_SECRET_KEY=%s\n' "$objectstore_key" "$objectstore_secret" >"$credentials/manager-store.env"
+    wait_objectstore "$objectstore_address" "$credentials/manager-store.env" "$work/manager-s3-readiness.log"
     printf 'user = "%s:%s"\n' "$objectstore_key" "$objectstore_secret" | docker exec -i "$system_http" \
       curl -fsS -K - --aws-sigv4 'aws:amz:us-east-1:s3' -X PUT --data-binary '' \
       -H 'Content-Type: application/xml' -H 'x-amz-content-sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' \
@@ -881,6 +896,7 @@ WRAPPER
           if (( SECONDS >= deadline )); then exit 1; fi
           sleep 1
         done
+        wait_objectstore "$model_address" "$credentials/model-source.env" "$work/model-s3-readiness.log"
         driver+=("${nodes[0]}" "$model_runtime" "$model_address:9000")
         stage=manager-search-model3d
       fi

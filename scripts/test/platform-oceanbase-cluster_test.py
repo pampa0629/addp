@@ -20,6 +20,31 @@ ENTRY = ROOT / "scripts/test/platform-oceanbase-cluster.sh"
 
 
 class PlatformOceanBaseClusterTest(unittest.TestCase):
+    def test_s3_readiness_waits_only_for_unavailable_before_one_bucket_create(self):
+        source = ENTRY.read_text()
+        start = source.index("    wait_objectstore()")
+        end = source.index("\n    }", start) + 6
+        self.assertLess(source.index('wait_objectstore "$objectstore_address"'), source.index("-X PUT --data-binary"))
+        self.assertEqual(source.count("-X PUT --data-binary"), 1)
+        for first, expected in (("503", "503\n200\n"), ("403", "403\n")):
+            with tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                (work / "fixture").write_text("RUSTFS_ACCESS_KEY=u\nRUSTFS_SECRET_KEY=private\n")
+                script = source[start:end] + """
+system_http=system
+sleep() { :; }
+docker() {
+  [[ "$*" == *'--aws-sigv4'* && "$*" != *'PUT'* && "$*" != *'private'* ]] || return 8
+  grep -qx 'user = "u:private"' || return 9
+  if [[ -s history ]]; then printf 200; else printf %s "$first"; fi
+}
+wait_objectstore 127.0.0.1 fixture history
+"""
+                result = subprocess.run(["bash", "-euc", script], cwd=work, env=dict(os.environ, first=first),
+                                        capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0 if first == "503" else 1, result.stderr)
+                self.assertEqual((work / "history").read_text(), expected)
+
     def test_odp_fixture_enables_session_configuration_required_by_migration_locks(self):
         stage = ENTRY.read_text().split("  http_sql_port=2881\n", 1)[1].split("\n  stage=system-http\n", 1)[0]
         script = """

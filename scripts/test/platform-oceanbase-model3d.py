@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import time
-from uuid import UUID
+from uuid import UUID, uuid4
 
 manager = import_module("scripts.test.manager-internal-artifact-lineage-online")
 BUCKET = "ob-model-source"
@@ -98,7 +98,7 @@ def verify(private, artifacts, reader, operator, facts, observer, runtime, endpo
     sample = (Path(__file__).resolve().parents[2] / "business/fixtures/manager/addp_online_model_fixture.osgb").read_bytes()
     assert hashlib.sha256(sample).hexdigest() == SOURCE_SHA
     assert storage(source, "seed", BUCKET, KEY, source=base64.b64encode(sample).decode()) == sample
-    model = None
+    model = grant = None
     try:
         record("register", source_sha256=SOURCE_SHA)
         engine = operator.request("POST", "/api/v1/system/engines", (201,), {
@@ -106,13 +106,35 @@ def verify(private, artifacts, reader, operator, facts, observer, runtime, endpo
             "connection_info": source}).payload
         engine_id = int(engine["id"])
         record("scan", engine_id=engine_id)
+        deadline = time.monotonic() + 120
+        while True:
+            status = operator.request("GET", f"/api/v1/system/engines/{engine_id}", (200,)).payload
+            assert status["lifecycle_state"] == "active"
+            if status["connection_status"] == "online":
+                break
+            if status["connection_status"] != "unknown" or time.monotonic() >= deadline:
+                raise RuntimeError("OSGB source failed System connectivity admission")
+            time.sleep(2)
         scan = manager.wait_for_meta_scan(operator, engine_id, time.monotonic() + 120)
         record("source-identity", scan=scan, scan_events=events(scan, "meta", "scan"))
         full_name = f"{BUCKET}/{KEY}"
         fingerprint = hashlib.sha256(f"{engine_id}:{full_name}".encode()).hexdigest()
-        # OSGB is a single native object. Use the ordinary tenant user's
-        # actual visibility and the Manager source resolver, as in the eight-model gate.
-        record("generation", fingerprint=fingerprint)
+        base = f"/api/v1/system/engines/{engine_id}"
+        proof = operator.request("GET", f"{base}/data-items/{fingerprint}/authorization-facts", (200,)).payload
+        assert proof["basis_state"] == "complete" and proof["full_name"] == full_name
+        boundary = proof["boundary"]["metadata_target"]
+        assert boundary["format"] == "osgb" and boundary["data_type"] == "model_3d" and boundary["layout"] == "single"
+        items = f"/api/v1/meta/engines/{engine_id}/items"
+        assert reader.request("GET", items, (200,)).payload == []
+        grant_id = str(uuid4())
+        grant = f"{base}/access_grants/{grant_id}/revoke"
+        receipt = operator.request("POST", base + "/access_grants", (201,), {
+            "request_id": grant_id, "catalog_path": boundary["target"], "item_fingerprint": fingerprint,
+            "expected_boundary_hash": proof["boundary_hash"], "recipient_type": "user",
+            "recipient_id": str(facts["principal_id"]), "action": "metadata_read", "expiry_mode": "until_revoked",
+            "reason": "Isolated OSGB metadata visibility"}).payload
+        assert receipt["request_id"] == grant_id and receipt["metadata_target"] == boundary
+        record("generation", fingerprint=fingerprint, metadata_grant=grant_id)
         model = manager.prepare_model_fixture(reader, engine_id, BUCKET, "osgb")
         assert model.item["fingerprint"] == fingerprint
         lineage, raw = manager.generate_manager_glb(reader, model, tenant, 120)
@@ -128,7 +150,7 @@ def verify(private, artifacts, reader, operator, facts, observer, runtime, endpo
         assert row["operator"] == "osgb_to_glb" and row["runtime"]
         assert str(UUID(row["runtime"])) == row["runtime"]
         status = subprocess.run(["docker", "exec", runtime, "python", "-c",
-                                 "import sys, urllib.request; sys.stdout.buffer.write(urllib.request.urlopen(sys.argv[1]).read())", "-fsS",
+                                 "import sys, urllib.request; sys.stdout.buffer.write(urllib.request.urlopen(sys.argv[1]).read())",
                                  "http://127.0.0.1:8101/api/executions/" + row["runtime"]],
                                 capture_output=True, check=True, timeout=10)
         snapshot = json.loads(status.stdout)
@@ -146,6 +168,12 @@ def verify(private, artifacts, reader, operator, facts, observer, runtime, endpo
             if model:
                 manager.cleanup_managed_artifact(reader, model, 60)
         finally:
-            storage(source, "clean", BUCKET, KEY)
+            try:
+                if grant:
+                    revoked = operator.request("POST", grant, (200, 404), {"reason": "Model3D cleanup"})
+                    assert revoked.status == 200 and revoked.payload["revoked_request_ids"] == [grant_id]
+                    assert reader.request("GET", items, (200,)).payload == []
+            finally:
+                storage(source, "clean", BUCKET, KEY)
     storage(infra, "absent", "manager", key)
-    record("complete", result="passed", cleanup=model.cleanup, object_absent=True)
+    record("complete", result="passed", cleanup=model.cleanup, object_absent=True, metadata_grant_revoked=True)
