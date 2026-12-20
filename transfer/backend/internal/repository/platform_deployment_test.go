@@ -55,6 +55,36 @@ func TestInstalledTransferStorage(t *testing.T) {
 			Where("execution_id = ?", firstExecution.ExecutionID).First(&commonExecution.TaskExecution{}).Error; err != nil {
 			t.Fatal(err)
 		}
+		if database.IsOceanBase(db) {
+			// Keep the claimant transaction open while another connection
+			// checks that only the selected task is still locked.
+			candidate := db.Begin()
+			if candidate.Error != nil {
+				t.Fatal(candidate.Error)
+			}
+			defer candidate.Rollback()
+			var selected commonExecution.TaskExecution
+			if err := selectPendingContinuousExecution(candidate, &selected); err != nil || selected.ID != secondExecution.ID {
+				t.Fatalf("selected execution=%d want=%d err=%v", selected.ID, secondExecution.ID, err)
+			}
+			peer := db.Begin()
+			if peer.Error != nil {
+				t.Fatal(peer.Error)
+			}
+			defer peer.Rollback()
+			var available []models.TransferTask
+			if err := peer.Select("id").Where("id IN ?", []uint{first.ID, second.ID}).
+				Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Find(&available).Error; err != nil ||
+				len(available) != 1 || available[0].ID != first.ID {
+				t.Fatalf("skipped task lock not released or selected task not held: rows=%d err=%v", len(available), err)
+			}
+			if err := peer.Rollback().Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := candidate.Rollback().Error; err != nil {
+				t.Fatal(err)
+			}
+		}
 		claimer := NewRuntimeLeaseRepository(db, testContinuousRecoveryPolicy())
 		claim, err := claimer.ClaimNext(t.Context(), "second-worker", time.Minute)
 		if err != nil || claim == nil || claim.Task.ID != second.ID || claim.Execution.ExecutionID != secondExecution.ExecutionID {

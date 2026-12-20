@@ -174,6 +174,10 @@ func checkCDCTargetApprovalAndClaim(t *testing.T, db *gorm.DB) {
 	if err := db.Create(&item).Error; err != nil {
 		t.Fatal(err)
 	}
+	// Match StartContinuousExecution before exercising the live lease.
+	if err := db.Model(&task).Update("last_execution_id", item.ExecutionID).Error; err != nil {
+		t.Fatal(err)
+	}
 	hash := repository.RuntimeClaimProofHash(claim.ClaimProof)
 	lease := models.RuntimeLease{TaskID: task.ID, ExecutionID: claim.ExecutionID, OwnerInstanceID: "worker",
 		LeaseUntil: until, HeartbeatAt: started, ClaimedAt: started, FencingToken: 1, ClaimProofHash: &hash}

@@ -264,13 +264,13 @@ func lockContinuousCandidate(query *gorm.DB, target, orderBy string, nativeLockT
 	}
 
 	type queueKey struct {
-		TargetID    int64
+		TaskID      uint
 		Position    time.Time
 		ExecutionID int64
 	}
 	var after queueKey
 	for {
-		page := query.Session(&gorm.Session{}).Select(target + ".id AS target_id, " + orderBy + ".created_at AS position, " + orderBy + ".id AS execution_id")
+		page := query.Session(&gorm.Session{}).Select("t.id AS task_id, " + orderBy + ".created_at AS position, " + orderBy + ".id AS execution_id")
 		if after.ExecutionID != 0 {
 			page = page.Where("("+orderBy+".created_at, "+orderBy+".id) > (?, ?)", after.Position, after.ExecutionID)
 		}
@@ -279,11 +279,34 @@ func lockContinuousCandidate(query *gorm.DB, target, orderBy string, nativeLockT
 			return err
 		}
 		for _, candidate := range keys {
-			selected := query.Session(&gorm.Session{}).Select(target+".*").
-				Where(target+".id = ? AND "+orderBy+".id = ?", candidate.TargetID, candidate.ExecutionID).
-				Clauses(lock).Scan(result)
-			if selected.Error != nil || selected.RowsAffected != 0 {
-				return selected.Error
+			// A joined SKIP LOCKED can wait for the execution on OceanBase.
+			// Follow the same task -> execution order as pause and stop. Undo
+			// partial locks before moving on, even when eligibility changed.
+			tx := query.Session(&gorm.Session{NewDB: true})
+			if err := tx.SavePoint("transfer_candidate").Error; err != nil {
+				return err
+			}
+			var task models.TransferTask
+			locked := tx.Select("id").Where("id = ?", candidate.TaskID).Clauses(lock).Find(&task)
+			if locked.Error != nil {
+				return locked.Error
+			}
+			if locked.RowsAffected == 1 {
+				var item commonExecution.TaskExecution
+				locked = tx.Select("id").Where("id = ?", candidate.ExecutionID).Clauses(lock).Find(&item)
+				if locked.Error != nil {
+					return locked.Error
+				}
+				if locked.RowsAffected == 1 {
+					selected := query.Session(&gorm.Session{}).Select(target+".*").
+						Where("t.id = ? AND "+orderBy+".id = ?", candidate.TaskID, candidate.ExecutionID).Scan(result)
+					if selected.Error != nil || selected.RowsAffected == 1 {
+						return selected.Error
+					}
+				}
+			}
+			if err := tx.RollbackTo("transfer_candidate").Error; err != nil {
+				return err
 			}
 		}
 		after = keys[len(keys)-1]
