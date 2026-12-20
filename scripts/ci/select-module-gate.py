@@ -1966,7 +1966,8 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
         )
         skip_registration = internal or changed_gate.documentation_only(files) or changed_gate.book_only(files)
         if not skip_registration and environment.get("ADDP_CI_FORCE", "false").lower() != "true":
-            skip_registration = changed_gate.redis_browser_only(repository, base, head, original)
+            skip_registration = (changed_gate.redis_browser_only(repository, base, head, original)
+                                 or bool(base) and changed_gate.oceanbase_runner_only(repository, original, base, head))
         if not skip_registration:
             skip_registration = changed_gate.selector_checks_only(repository, base, head, files)
         print(f"frontend_scope={'backend-only' if skip_registration else 'standard'}", file=output)

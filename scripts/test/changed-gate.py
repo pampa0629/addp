@@ -156,6 +156,50 @@ def standalone_package_only(repository: Path, files: list[str], base: str, head:
     return standalone_release_added(before, after)
 
 
+OCEANBASE_CLUSTER = "test-platform-oceanbase-cluster-runner"
+OCEANBASE_VM = "test-platform-oceanbase-local-vm-runner"
+OCEANBASE_SCRIPTS = frozenset("scripts/test/platform-oceanbase-" + suffix for suffix in (
+    "cluster.sh", "cluster_test.py", "local-vm.sh", "local-vm-package.sh", "local-vm_test.py",
+))
+
+
+def oceanbase_runner_added(before: str, after: str) -> bool:
+    """Undo only a new isolated runner and its optional Platform invocation."""
+    phony = f".PHONY: test-platform-oceanbase-cluster {OCEANBASE_CLUSTER}"
+    caller = f"\t@$(MAKE) {OCEANBASE_CLUSTER}"
+    block = re.search(
+        rf"(?m)(?<=^\t@python3 -m unittest scripts/test/platform-oceanbase-cluster_test\.py\n\n)"
+        rf"^{OCEANBASE_VM}:(?: ## [^\n$\\]*)?\n"
+        r"\t@bash -n scripts/test/platform-oceanbase-local-vm\.sh(?:\n\t@bash -n)? "
+        r"scripts/test/platform-oceanbase-local-vm-package\.sh\n"
+        r"\t@python3 -m unittest scripts/test/platform-oceanbase-local-vm_test\.py\n\n", after,
+    )
+    if (not block or OCEANBASE_VM in before or before.count(OCEANBASE_CLUSTER) != 3
+            or after.count(phony + " " + OCEANBASE_VM + "\n") != 1):
+        return False
+    platform = re.search(r"(?m)^test-platform-checks:\n(?:\t[^\n]*\n)+", before)
+    if not platform or caller not in platform[0].splitlines():
+        return False
+    restored = after[:block.start()] + after[block.end():]
+    for line in (phony, caller):
+        restored = restored.replace(f"\n{line} {OCEANBASE_VM}\n", f"\n{line}\n", 1)
+    return restored == before
+
+
+def oceanbase_runner_only(repository: Path, files: list[str], base: str, head: str | None = None) -> bool:
+    if not (OCEANBASE_SCRIPTS.intersection(files)
+            and set(files) <= OCEANBASE_SCRIPTS | {"Makefile", "docs/spec/testing/CI与交付规范.md"}):
+        return False
+    if "Makefile" not in files:
+        return True
+    if head:
+        return scoped_make_changes(repository, base, head) == {OCEANBASE_VM, "test-platform-checks"}
+    if subprocess.check_output(["git", "diff", "--summary", base, "--", "Makefile"], cwd=repository):
+        return False
+    before = subprocess.check_output(["git", "show", f"{base}:Makefile"], cwd=repository).decode()
+    return oceanbase_runner_added(before, (repository / "Makefile").read_text())
+
+
 def module_paths_between(repository: Path, base: str, head: str, inputs: tuple[str, ...] = (),
                          *, original: list[str] | None = None) -> list[str]:
     files = original.copy() if original is not None else changed_files_between(repository, base, head)
@@ -168,7 +212,8 @@ def module_paths_between(repository: Path, base: str, head: str, inputs: tuple[s
         # Only Platform calls these leaf targets. Keep its original diff and
         # every other path, including business inputs in a mixed change.
         changes = scoped_make_changes(repository, base, head)
-        if changes and changes <= {"test-k3s-release", "test-k3s-pilot", "test-compose-release"}:
+        if (changes == {OCEANBASE_VM, "test-platform-checks"}
+                or changes and changes <= {"test-k3s-release", "test-k3s-pilot", "test-compose-release"}):
             files.remove("Makefile")
     return files
 
@@ -234,6 +279,8 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
         subprocess.check_output(["git", "show", f"{rev}:Makefile"], cwd=repository).decode()
         for rev in (ancestor, head)
     )
+    if oceanbase_runner_added(before, after):
+        return frozenset({OCEANBASE_VM, "test-platform-checks"})
     readme_targets = set()
     for path, target in MODULE_README_GATES.items():
         # Moving the same literal README assertion to its own prerequisite
@@ -436,43 +483,6 @@ def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
 def build_registration_only(files: list[str]) -> bool:
     inputs = BUILD_REGISTRATION_TESTS | {"monolith/deployment.py"}
     return bool(inputs.intersection(files)) and set(files) <= inputs | {DEPLOYMENT_GUIDE}
-
-
-LOCAL_OCEANBASE_VM_FILES = frozenset({
-    "Makefile",
-    "docs/spec/testing/CI与交付规范.md",
-    "scripts/test/platform-oceanbase-cluster.sh",
-    "scripts/test/platform-oceanbase-local-vm-package.sh",
-    "scripts/test/platform-oceanbase-local-vm.sh",
-    "scripts/test/platform-oceanbase-local-vm_test.py",
-})
-
-
-def local_oceanbase_vm_only(repository: Path, files: list[str], base: str, head: str) -> bool:
-    """Recognize the offline OceanBase fallback without widening product CI."""
-    if not set(files) <= LOCAL_OCEANBASE_VM_FILES or not any(
-        path.startswith("scripts/test/platform-oceanbase-local-vm") for path in files
-    ):
-        return False
-    if "Makefile" not in files:
-        return True
-    diff = subprocess.check_output(
-        ["git", "diff", "--unified=0", base, head, "--", "Makefile"],
-        cwd=repository, text=True,
-    )
-    changed = {
-        line for line in diff.splitlines()
-        if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
-    }
-    allowed = {
-        "+.PHONY: test-platform-oceanbase-cluster test-platform-oceanbase-cluster-runner test-platform-oceanbase-local-vm-runner",
-        "-.PHONY: test-platform-oceanbase-cluster test-platform-oceanbase-cluster-runner",
-        "+test-platform-oceanbase-local-vm-runner: ## 验证本机 Linux VM OceanBase 备用入口的参数和清理契约",
-        "+\t@bash -n scripts/test/platform-oceanbase-local-vm.sh scripts/test/platform-oceanbase-local-vm-package.sh",
-        "+\t@python3 -m unittest scripts/test/platform-oceanbase-local-vm_test.py",
-        "+",
-    }
-    return changed <= allowed
 
 
 def book_only(files: list[str]) -> bool:
@@ -1141,12 +1151,9 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         if documentation_only(files):
             scope = "documentation"
             platform_checks = "documentation"
-        elif build_registration_only(files) or standalone_package_only(repository, files, base, head):
+        elif (build_registration_only(files) or standalone_package_only(repository, files, base, head)
+              or oceanbase_runner_only(repository, files, base, head)):
             platform_checks = "build-registration"
-        elif local_oceanbase_vm_only(repository, files, base, head):
-            # The fallback is a local-only helper. Validate its shell, unit tests,
-            # and registration without allocating the full hosted platform matrix.
-            platform_checks = "preflight"
         elif book_only(files):
             scope = "documentation"
             platform_checks = "book"
@@ -1702,6 +1709,16 @@ def main() -> int:
                 validate_whitespace(repository, args.base_ref or "HEAD", files)
             if any(path.startswith(DATA_GOVERNANCE_BOOK_ROOT) for path in files):
                 MODULE_GATE.run_steps([MODULE_GATE.Step("book T0", ("make", "test-book"), repository)], args.dry_run)
+            return 0
+        if oceanbase_runner_only(repository, files, args.base_ref or "HEAD"):
+            if not args.dry_run:
+                validate_documentation(repository, args.base_ref or "HEAD", files)
+            targets = ["test-python-ci-registration", "test-build-registration", OCEANBASE_CLUSTER]
+            if any(path.startswith("scripts/test/platform-oceanbase-local-vm") for path in files) or (
+                "Makefile" in files or OCEANBASE_VM in (repository / "Makefile").read_text()
+            ):
+                targets.append(OCEANBASE_VM)
+            MODULE_GATE.run_steps([MODULE_GATE.Step("OceanBase T0", ("make", *targets), repository)], args.dry_run)
             return 0
         build = build_registration_only(files) or standalone_package_only(repository, files, args.base_ref or "HEAD")
         if build or documentation_only(files):

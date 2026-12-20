@@ -21,7 +21,7 @@ jobs:
   system-go-ci-runner:
     name: System Go CI runner
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.system == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.system == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -57,7 +57,7 @@ jobs:
   develop-go-ci-runner:
     name: Develop Go CI runner
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.develop == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.develop == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -93,7 +93,7 @@ jobs:
   transfer-go-ci-runner:
     name: Transfer Go CI runner
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.transfer == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.transfer == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -129,7 +129,7 @@ jobs:
   execution-online-ci-runner:
     name: Execution online CI runner
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.execution_online == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.execution_online == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -174,7 +174,7 @@ jobs:
   production-owner-registration:
     name: Production owner registration
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.production_owner == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.production_owner == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -205,7 +205,7 @@ jobs:
   frontend-ci-registration:
     name: Frontend CI registration
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.frontend_scope != 'backend-only' && needs.platform-build-scope.outputs.image_control != 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.frontend_scope != 'backend-only' && needs.platform-build-scope.outputs.image_control != 'true'
     concurrency:
       group: platform-frontend-registration-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
@@ -650,7 +650,6 @@ jobs:
       actions: read
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
-      platform_checks: ${{ steps.scope.outputs.platform_checks }}
       images: ${{ steps.images.outputs.services }}
       image_plan: ${{ steps.images.outputs.plan }}
       image_control: ${{ steps.image_control.outputs.only }}
@@ -863,7 +862,7 @@ jobs:
   go-tests:
     name: Go workspace tests
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.scope == 'full' && (needs.platform-build-scope.outputs.go_workspace == 'true' || needs.platform-build-scope.outputs.cdc_jvm == 'true') && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.scope == 'full' && (needs.platform-build-scope.outputs.go_workspace == 'true' || needs.platform-build-scope.outputs.cdc_jvm == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -881,13 +880,13 @@ jobs:
             **/go.sum
 
       - name: Run all tracked Go module tests
-        if: needs.platform-build-scope.outputs.go_workspace == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+        if: needs.platform-build-scope.outputs.go_workspace == 'true'
         env:
           ADDP_CI_SUMMARY_FILE: ${{ runner.temp }}/go-workspace-summary.md
         run: make test-go
 
       - name: Verify the CDC source lease with the JVM receiver
-        if: needs.platform-build-scope.outputs.cdc_jvm == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+        if: needs.platform-build-scope.outputs.cdc_jvm == 'true'
         run: make test-transfer-cdc-source-guard
 
       - name: Summarize Go workspace gate
@@ -901,7 +900,7 @@ jobs:
   connect-cdc-authorization:
     name: Connect CDC authorization
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.connect == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.connect == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -940,7 +939,7 @@ jobs:
   product-build:
     name: Product binary build
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.images != '' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.images != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -1015,7 +1014,7 @@ jobs:
   common-python-tests:
     name: Common Python tests
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.common_python == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.common_python == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1046,7 +1045,7 @@ jobs:
   document-workflow-tests:
     name: Document Workflow tests
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.document_workflow == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.document_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1097,7 +1096,7 @@ jobs:
   jupyter-runtime-tests:
     name: Jupyter Runtime deterministic tests
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.jupyter == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.jupyter == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -1122,7 +1121,7 @@ jobs:
   supermap-workflow-core-tests:
     name: SuperMap Workflow protocol tests (without vendor SDK)
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.supermap_workflow == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.supermap_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1151,7 +1150,7 @@ jobs:
   math-workflow-tests:
     name: Math Workflow deterministic tests
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.math_workflow == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.math_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -1186,7 +1185,7 @@ jobs:
   model3d-workflow-tests:
     name: Model3D Workflow tests
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.model3d_workflow == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.model3d_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1223,7 +1222,7 @@ jobs:
   spark-workflow-tests:
     name: Spark Workflow tests
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.spark_workflow == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.spark_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1257,7 +1256,7 @@ jobs:
   ai-workflow-tests:
     name: AI Workflow GDAL tests
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.ai_workflow == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.ai_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1307,7 +1306,7 @@ jobs:
   raster-mosaic-runtime-tests:
     name: Raster Mosaic GDAL tests
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.raster_mosaic_runtime == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.raster_mosaic_runtime == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -1353,7 +1352,7 @@ jobs:
   pointcloud-workflow-tests:
     name: PointCloud native PDAL tests
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.pointcloud_workflow == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.pointcloud_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1407,7 +1406,7 @@ jobs:
   geopython-workflow-tests:
     name: GeoPython GDAL tests
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.geopython_workflow == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.geopython_workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -1479,7 +1478,7 @@ jobs:
   agent-offline-evaluation:
     name: Agent offline evaluation
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.agent == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.agent == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -1513,7 +1512,7 @@ jobs:
   copilot-tests:
     name: Copilot backend tests
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.copilot == 'true' && needs.platform-build-scope.outputs.platform_checks != 'preflight'
+    if: needs.platform-build-scope.outputs.copilot == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     services:
