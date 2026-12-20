@@ -7,6 +7,7 @@ import (
 
 	"github.com/addp/asset/internal/models"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type ApplicationService struct {
@@ -72,54 +73,57 @@ type ConsumerAccessStatus struct {
 
 // Create 提交资产申请，含重复申请校验
 func (s *ApplicationService) Create(tenantID uint, applicantID int64, req *CreateApplicationReq) (*models.Application, error) {
-	// 校验资产存在且已上架
-	var asset models.Asset
-	if err := s.db.Where("id = ? AND tenant_id = ? AND status = 'published'", req.AssetID, tenantID).
-		First(&asset).Error; err != nil {
-		return nil, fmt.Errorf("资产不存在或未上架")
-	}
-
-	// 重复申请校验：是否已有 pending 申请
-	var pendingCount int64
-	s.db.Model(&models.Application{}).
-		Where("tenant_id = ? AND asset_id = ? AND applicant_id = ? AND status = 'pending'",
-			tenantID, req.AssetID, applicantID).
-		Count(&pendingCount)
-	if pendingCount > 0 {
-		return nil, errors.New("已有待审核申请，请勿重复提交")
-	}
-
-	// 重复申请校验：是否已有有效授权
-	var authCount int64
-	s.db.Model(&models.Authorization{}).
-		Where("tenant_id = ? AND asset_id = ? AND user_id = ? AND status IN ?",
-			tenantID, req.AssetID, applicantID, []string{
-				models.AuthorizationStatusPending,
-				models.AuthorizationStatusEffective,
-				models.AuthorizationStatusRevocationPending,
-			}).
-		Count(&authCount)
-	if authCount > 0 {
-		return nil, errors.New("已有有效授权，无需重复申请")
-	}
-
 	durationDay := req.DurationDay
 	if durationDay <= 0 {
 		durationDay = 30
 	}
 
-	app := &models.Application{
-		TenantID:    int64(tenantID),
-		AssetID:     req.AssetID,
-		ApplicantID: applicantID,
-		Reason:      req.Reason,
-		DurationDay: durationDay,
-		Status:      "pending",
-	}
-	if err := s.db.Create(app).Error; err != nil {
+	var app models.Application
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		// Creation and approval both lock the published Asset row first, so
+		// duplicate checks are serialized with authorization creation.
+		var asset models.Asset
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND tenant_id = ? AND status = 'published'", req.AssetID, tenantID).
+			First(&asset).Error; err != nil {
+			return fmt.Errorf("资产不存在或未上架")
+		}
+
+		var pendingCount int64
+		if err := tx.Model(&models.Application{}).
+			Where("tenant_id = ? AND asset_id = ? AND applicant_id = ? AND status = 'pending'",
+				tenantID, req.AssetID, applicantID).
+			Count(&pendingCount).Error; err != nil {
+			return err
+		}
+		if pendingCount > 0 {
+			return errors.New("已有待审核申请，请勿重复提交")
+		}
+
+		var authCount int64
+		if err := tx.Model(&models.Authorization{}).
+			Where("tenant_id = ? AND asset_id = ? AND user_id = ? AND status IN ?",
+				tenantID, req.AssetID, applicantID, []string{
+					models.AuthorizationStatusPending,
+					models.AuthorizationStatusEffective,
+					models.AuthorizationStatusRevocationPending,
+				}).Count(&authCount).Error; err != nil {
+			return err
+		}
+		if authCount > 0 {
+			return errors.New("已有有效授权，无需重复申请")
+		}
+
+		app = models.Application{
+			TenantID: int64(tenantID), AssetID: req.AssetID, ApplicantID: applicantID,
+			Reason: req.Reason, DurationDay: durationDay, Status: "pending",
+		}
+		return tx.Create(&app).Error
+	})
+	if err != nil {
 		return nil, err
 	}
-	return app, nil
+	return &app, nil
 }
 
 // ConsumerStatus 返回当前用户对已上架资产的消费授权状态。
@@ -237,7 +241,9 @@ func (s *ApplicationService) list(tenantID uint, applicantID *int64, params Appl
 	}
 
 	var total int64
-	query.Count(&total)
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
 
 	var results []ApplicationWithAuth
 	err := query.
@@ -267,8 +273,17 @@ func (s *ApplicationService) Get(tenantID uint, id int64) (*ApplicationWithAuth,
 // Approve 审批通过：更新申请状态并创建授权记录（事务）
 func (s *ApplicationService) Approve(tenantID uint, reviewerID uint, id int64, req *ApproveApplicationReq) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		var appAsset models.Asset
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = (SELECT asset_id FROM asset.applications WHERE id = ? AND tenant_id = ?)", id, tenantID).
+			Where("tenant_id = ? AND status = 'published'", tenantID).
+			First(&appAsset).Error; err != nil {
+			return fmt.Errorf("申请记录不存在或资产未上架")
+		}
+
 		var app models.Application
-		if err := tx.Where("id = ? AND tenant_id = ? AND status = 'pending'", id, tenantID).
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND tenant_id = ? AND status = 'pending'", id, tenantID).
 			First(&app).Error; err != nil {
 			return fmt.Errorf("申请记录不存在或状态不是待审批")
 		}
