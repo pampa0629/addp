@@ -37,12 +37,19 @@ func (s *ObjectStorageCatalogRuntime) persistObjectResources(
 		failures.Add(fullPath, err)
 		scanState.fail(fullPath, err)
 	}
+	// Exact catalog leaves and explicit object keys have no parent inventory.
+	if scanState == nil && len(resources) == 1 {
+		if err := checkLeafComposition(s.repo, tenantID, engineID, resources[0].FullPath); err != nil {
+			return 0, extractionStats, err
+		}
+	}
 	connInfo := plugin.ConnectionInfo(resource.ConnectionInfo)
 	enginePlugin, err := plugin.Get(resource.EngineType)
 	if err != nil {
 		return 0, extractionStats, fmt.Errorf("unsupported engine type: %s", resource.EngineType)
 	}
 	readableProvider, _ := enginePlugin.(plugin.ContentReadableProvider)
+	readableProvider = scanresource.BoundRefreshReader(ctx, resource, readableProvider)
 	if scanflow.ContentReaderForDepth(readableProvider, scanDepth) != nil {
 		s.detectObjectCatalogResourceFormats(ctx, readableProvider, connInfo, resources)
 	}
