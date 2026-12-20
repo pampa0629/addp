@@ -254,7 +254,7 @@ func TestOceanBaseODPSession(t *testing.T) {
 	}
 	db := openCommonRuntime(t)
 	switchLeader := func(t *testing.T, probe trySuccessor) {
-		samples := 0
+		samples, gaps := 0, 0
 		taken := false
 		fmt.Println("ODP_SESSION_READY")
 		deadline := time.NewTimer(4 * time.Minute)
@@ -270,7 +270,7 @@ func TestOceanBaseODPSession(t *testing.T) {
 					if samples == 0 {
 						t.Fatal("no in-window lock observations")
 					}
-					t.Logf("ODP lock observations=%d takeover before recovery marker=%t", samples, taken)
+					t.Logf("ODP lock observations=%d gaps=%d takeover before recovery marker=%t", samples, gaps, taken)
 					return
 				} else if !errors.Is(err, os.ErrNotExist) {
 					t.Fatal(err)
@@ -278,6 +278,11 @@ func TestOceanBaseODPSession(t *testing.T) {
 				if !taken {
 					var err error
 					taken, err = probe()
+					if errors.Is(err, errLockObservationDisconnected) {
+						gaps++
+						t.Logf("ODP lock gap %d after %d observations: %v", gaps, samples, err)
+						continue
+					}
 					if err != nil {
 						t.Fatalf("ODP lock observation %d: %v", samples+1, err)
 					}

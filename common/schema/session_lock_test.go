@@ -14,6 +14,7 @@ import (
 
 	"github.com/addp/common/repository"
 	"github.com/addp/common/schema"
+	driverMySQL "github.com/go-sql-driver/mysql"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -95,6 +96,8 @@ func (c *lockConn) ExecContext(_ context.Context, q string, _ []driver.NamedValu
 	switch c.peer.fault {
 	case "double":
 		c.peer.state.label += "!"
+	case "write_disconnect":
+		return nil, driverMySQL.ErrInvalidConn
 	case "write_lost":
 		return nil, lostReply
 	}
@@ -164,6 +167,8 @@ func (c *lockConn) QueryContext(ctx context.Context, q string, args []driver.Nam
 			}
 		}
 		switch p.fault {
+		case phase + "_disconnect":
+			return nil, driverMySQL.ErrInvalidConn
 		case phase + "_lost":
 			return nil, lostReply
 		case phase + "_null":
@@ -307,6 +312,44 @@ func TestLockHandoffOffline(t *testing.T) {
 			if (err == nil) != (tc.wantErr == "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) ||
 				winner != tc.winner || state.label != tc.marker || state.held != nil {
 				t.Fatalf("winner=%q marker=%q locked=%t error=%v", winner, state.label, state.held != nil, err)
+			}
+		})
+	}
+}
+
+func TestLockObservationDisconnect(t *testing.T) {
+	for _, fault := range []string{"get_disconnect", "write_disconnect"} {
+		t.Run(fault, func(t *testing.T) {
+			state := &lockState{}
+			peer := &lockPeer{state: state}
+			a, b := (&lockPeer{state: state}).open(t), peer.open(t)
+			winner, err := checkLockHandoff(t.Context(), a, b, func(held *sql.Conn, probe trySuccessor) error {
+				if err := held.Raw(func(any) error { return driver.ErrBadConn }); !errors.Is(err, driver.ErrBadConn) {
+					t.Fatal(err)
+				}
+				peer.fault = fault
+				taken, err := probe()
+				if !errors.Is(err, driverMySQL.ErrInvalidConn) {
+					t.Fatal(err)
+				}
+				if fault == "write_disconnect" {
+					return err
+				}
+				if taken || !errors.Is(err, errLockObservationDisconnected) || state.held != nil || peer.closed != 1 || state.label != "" {
+					t.Fatalf("unexpected gap: taken=%v err=%v closed=%d state=%+v", taken, err, peer.closed, state)
+				}
+				peer.fault = ""
+				return nil
+			})
+			if fault == "write_disconnect" {
+				if !errors.Is(err, driverMySQL.ErrInvalidConn) || errors.Is(err, errLockObservationDisconnected) || winner != "" {
+					t.Fatalf("ambiguous write: %q %v", winner, err)
+				}
+			} else if err != nil || winner != "successor" || peer.opened != 2 {
+				t.Fatalf("winner=%q opened=%d error=%v", winner, peer.opened, err)
+			}
+			if state.label != "!" || state.held != nil {
+				t.Fatalf("final state=%+v", state)
 			}
 		})
 	}

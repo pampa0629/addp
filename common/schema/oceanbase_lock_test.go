@@ -12,6 +12,7 @@ import (
 	"github.com/addp/common/infra/database"
 	"github.com/addp/common/repository"
 	"github.com/addp/common/schema"
+	"github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
 )
 
@@ -81,7 +82,11 @@ func disconnectHolder(ctx context.Context, holder *sql.Conn, peer *gorm.DB) erro
 	})
 }
 
-// A false result means the peer saw a busy lock. Never retry an error.
+// A lost peer connection before entering the callback is a gap in the
+// observation series. No claim about lock ownership follows from it.
+var errLockObservationDisconnected = errors.New("peer disconnected before writer callback")
+
+// A false result with no error means the peer saw a busy lock.
 type trySuccessor func() (bool, error)
 
 // Observe an actual non-idempotent write, not just the number of successful
@@ -104,7 +109,9 @@ func checkLockHandoff(ctx context.Context, owner, peer *gorm.DB, transition func
 			if winner != "" {
 				return true, nil
 			}
+			entered := false
 			err := repository.WithSessionLock(ctx, peer, key, func(next *sql.Conn) error {
+				entered = true
 				if _, err := held.ExecContext(ctx, write); !errors.Is(err, driver.ErrBadConn) && !errors.Is(err, sql.ErrConnDone) {
 					return fmt.Errorf("old writer not fenced after takeover: %v", err)
 				}
@@ -112,6 +119,9 @@ func checkLockHandoff(ctx context.Context, owner, peer *gorm.DB, transition func
 				_, err := next.ExecContext(ctx, write)
 				return err
 			})
+			if !entered && (errors.Is(err, mysql.ErrInvalidConn) || errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone)) {
+				return false, errors.Join(errLockObservationDisconnected, err)
+			}
 			return winner != "", err
 		}
 		if err := transition(held, probe); err != nil {
