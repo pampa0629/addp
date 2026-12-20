@@ -144,6 +144,13 @@ func frozenResultTable(item *commonExecution.TaskExecution) (*models.IcebergQuer
 	if err != nil {
 		return nil, err
 	}
+	if table := binding.Iceberg; table != nil {
+		content, _ := mapValue(item.ExecutionConfig["content"])
+		query, _ := content["query"].(string)
+		if _, err := validateIcebergRead(query, binding.Audience, table); err != nil {
+			return nil, err
+		}
+	}
 	return binding.Iceberg, nil
 }
 
