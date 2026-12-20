@@ -5,8 +5,10 @@ umask 077
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 package=${1:?package directory}
 product_source=${ADDP_OCEANBASE_VM_PRODUCT_DIR:-}
-model3d_image_ref=${ADDP_OCEANBASE_VM_MODEL3D_IMAGE_REF:-addp/model3d-workflow:linux-arm64-zlib-20261219}
-model3d_image_digest=${ADDP_OCEANBASE_VM_MODEL3D_IMAGE_DIGEST:-sha256:0f37d1a4a53b8ebb7d7b2e8749fbf73c1ed0f2ab65c331c01304993dae0fc9f8}
+model3d_image_ref=addp/model3d-workflow:linux-arm64-zlib-20261219
+model3d_image_digest=sha256:0f37d1a4a53b8ebb7d7b2e8749fbf73c1ed0f2ab65c331c01304993dae0fc9f8
+converter_ref=addp/model3d-converter:linux-arm64-zlib-20261219
+converter_id=sha256:0bd637514da1d8589fe8b7880c18531a9f06645a95bd641a57e08c39871b9806
 redis_image=${ADDP_OCEANBASE_VM_REDIS_IMAGE:-redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe}
 meili_image=${ADDP_OCEANBASE_VM_MEILI_IMAGE:-getmeili/meilisearch:v1.54.3@sha256:e68913ab7d6f5b159529e472cfd362ce3c741fafd3c127961b2142abbe41b3c9}
 rustfs_image=${ADDP_OCEANBASE_VM_RUSTFS_IMAGE:-rustfs/rustfs:1.0.5@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74}
@@ -46,9 +48,10 @@ actual=$(docker image inspect "$image_ref" --format '{{.Id}} {{.Architecture}} {
 [[ "$actual" == *"$image_digest"* && "$actual" == *'arm64 linux'* ]] || { echo 'OceanBase image identity mismatch' >&2; exit 2; }
 model3d_actual=$(docker image inspect "$model3d_image_ref" --format '{{.Id}} {{.Architecture}} {{.Os}} {{.RepoDigests}}')
 [[ "$model3d_actual" == *"$model3d_image_digest"* && "$model3d_actual" == *'arm64 linux'* ]] || { echo 'Model3D image identity mismatch' >&2; exit 2; }
+[[ $(docker image inspect "$converter_ref" --format '{{.Id}} {{.Architecture}} {{.Os}}') == "$converter_id arm64 linux" ]] || { echo 'converter image identity mismatch' >&2; exit 2; }
 git -C "$root" archive --format=tar --prefix=addp/ "$source_commit" >"$package/harness.tar"
 docker save "$image_ref" -o "$package/oceanbase-image.tar"
-docker save "$model3d_image_ref" "$builder" "$redis_image" "$meili_image" "$rustfs_image" "$source_postgres_image" "$odp_image" -o "$package/model3d-workflow-image.tar"
+docker save "$model3d_image_ref" "$converter_ref" "$builder" "$redis_image" "$meili_image" "$rustfs_image" "$source_postgres_image" "$odp_image" -o "$package/model3d-workflow-image.tar"
 work=$(mktemp -d "${TMPDIR:-/tmp}/addp-oceanbase-local-vm-package.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 # The standalone CLI has no service buildinfo. Build it from the same pinned tree.
@@ -68,7 +71,7 @@ cd "$root/common"
 GOWORK=off GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -o "$work/oceanbase-common.test" ./schema
 GOWORK=off GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -o "$work/oceanbase-claim.test" ./execution
 cp "$work"/*.test "$package/binaries/"
-COPYFILE_DISABLE=1 tar -czf "$package/binaries.tar.gz" -C "$package/binaries" .
+COPYFILE_DISABLE=1 tar --no-xattrs -czf "$package/binaries.tar.gz" -C "$package/binaries" .
 for binary in "$package"/binaries/*.test; do file "$binary" | grep -F 'ARM aarch64' >/dev/null || { echo "wrong binary: $binary" >&2; exit 2; }; done
 printf 'source_commit=%s\nimage=%s\nimage_digest=%s\narchitecture=linux/arm64\nbinaries=%s\n' \
   "$source_commit" "$image_ref" "$image_digest" \

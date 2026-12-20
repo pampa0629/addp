@@ -1497,6 +1497,14 @@ def validate_model_glb(raw: bytes, format_name: str) -> dict[str, object]:
 
 
 def generate_model_glb(client: GatewayClient, model: ArtifactFixture, tenant_id: int, timeout: float) -> None:
+    owner_facts, _ = generate_manager_glb(client, model, tenant_id, timeout)
+    execution_id = model.execution_id
+    monitor = _object(client.request("GET", f"/api/v1/monitor/executions/by-execution-id/{urllib.parse.quote(execution_id)}", (200,)).payload, "Monitor model execution")
+    validate_monitor_lineage(monitor, owner_facts)
+
+
+def generate_manager_glb(client: GatewayClient, model: ArtifactFixture, tenant_id: int, timeout: float):
+    """Verify the Manager producer and its bytes independently of Monitor ingestion."""
     query = urllib.parse.urlencode({"locator": model.locator})
     capability = _object(client.request("GET", f"/api/v1/manager/quick-view/capability?{query}", (200,)).payload, "initial model capability")
     if "generate_model_3d_glb" not in _array(capability.get("available_actions"), "initial model actions"):
@@ -1520,8 +1528,6 @@ def generate_model_glb(client: GatewayClient, model: ArtifactFixture, tenant_id:
         tenant_id=tenant_id, task_type=MODEL_TASK_TYPE,
         output_prefix="model3d-quick-view", output_suffix=".glb", output_label="GLB",
     )
-    monitor = _object(client.request("GET", f"/api/v1/monitor/executions/by-execution-id/{urllib.parse.quote(execution_id)}", (200,)).payload, "Monitor model execution")
-    validate_monitor_lineage(monitor, owner_facts)
     ready = _object(client.request("GET", f"/api/v1/manager/quick-view/capability?{query}", (200,)).payload, "ready model capability")
     result = _object(ready.get("model_3d"), "ready model GLB")
     model.result_id = positive_int(result.get("result_id"), "model result id")
@@ -1538,6 +1544,7 @@ def generate_model_glb(client: GatewayClient, model: ArtifactFixture, tenant_id:
     model.artifact = {**audit, **validate_model_glb(content.raw, model.format), "range_bytes": len(ranged.raw), "storage_domain": "addp-infra", "preview_url": expected_url}
     model.mode_changed = True
     client.request("PATCH", "/api/v1/manager/preview-state/preferred-mode", (200,), {"locator": model.locator, "preferred_mode": "map_quick_view"})
+    return owner_facts, content.raw
 
 
 def cleanup_managed_artifact(client: GatewayClient, model: ArtifactFixture, timeout: float, resource="model_3d_glb", task_type=MODEL_TASK_TYPE) -> list[dict[str, Any]]:

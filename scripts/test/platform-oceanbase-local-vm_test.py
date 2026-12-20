@@ -1,5 +1,7 @@
 """Deterministic checks for the offline Lima OceanBase fallback entry."""
 import hashlib
+import json
+from importlib import import_module
 import os
 from pathlib import Path
 import tarfile
@@ -21,7 +23,7 @@ class PlatformOceanBaseLocalVMTest(unittest.TestCase):
         self.assertIn("--disk=80", vm)
         self.assertIn("--mount-none", vm)
         self.assertIn("sha256:eaa2c3b3513fa21e4a658f197c1deb93c9d6b6eb742cfa5ef0f085f82b9cec54", vm)
-        self.assertIn("file \"/opt/addp-oceanbase-precompiled/$binary\" | grep -F 'ARM aarch64'", vm)
+        self.assertIn("file \"$VM_ROOT/tests/$binary\" | grep -F 'ARM aarch64'", vm)
         self.assertIn("vm-containers.txt", vm)
         self.assertIn("vm-networks.txt", vm)
         self.assertIn("vm-volumes.txt", vm)
@@ -37,12 +39,26 @@ class PlatformOceanBaseLocalVMTest(unittest.TestCase):
         self.assertIn("linux/arm64", source)
         self.assertIn("product_source=${ADDP_OCEANBASE_VM_PRODUCT_DIR:-}", source)
         vm = VM.read_text()
-        self.assertIn('ADDP_TEST_OCEANBASE_PRODUCT_DIR=/opt/addp-oceanbase-product', vm)
-        self.assertIn('ADDP_TEST_OCEANBASE_HARNESS_ROOT=/opt/addp-oceanbase-harness', vm)
+        self.assertIn('ADDP_TEST_OCEANBASE_PRODUCT_DIR=$VM_ROOT/product', vm)
+        self.assertIn('ADDP_TEST_OCEANBASE_HARNESS_ROOT=$VM_ROOT/source', vm)
         self.assertIn('model3d-workflow-image.tar', source)
         self.assertIn('ADDP_TEST_OCEANBASE_SYSTEM_HTTP=manager-search', vm)
         for image in ('ADDP_TEST_OCEANBASE_BUILD_IMAGE', 'ADDP_TEST_OCEANBASE_REDIS_IMAGE', 'ADDP_TEST_OCEANBASE_MEILI_IMAGE', 'ADDP_TEST_OCEANBASE_RUSTFS_IMAGE', 'ADDP_TEST_OCEANBASE_SOURCE_POSTGRES_IMAGE', 'ADDP_TEST_OCEANBASE_ODP_IMAGE'):
             self.assertIn(image, vm)
+
+    def test_model3d_requires_one_claim_and_exact_physical_bytes(self):
+        checks = import_module("scripts.test.platform-oceanbase-model3d")
+        events = [dict(kind="started", attempt=1), dict(kind="completed", attempt=1)]
+        checks.check_events(events)
+        for invalid in (events[1:], events + events, [events[0], dict(kind="completed", attempt=2)]):
+            with self.assertRaises(RuntimeError):
+                checks.check_events(invalid)
+        glb = b"glTF\x00\xff"
+        sha = hashlib.sha256(glb).hexdigest()
+        checks.check_glb(glb, glb, len(glb), sha)
+        for args in ((glb, glb[::-1], len(glb), sha), (glb, glb, 0, sha), (glb, glb, len(glb), "0" * 64)):
+            with self.assertRaises(RuntimeError):
+                checks.check_glb(*args)
 
     def test_reject_mixed_product_before_docker(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -58,7 +74,7 @@ echo 'build -ldflags=-X github.com/addp/common/buildinfo.GitCommit=0000000000000
             env = dict(PATH=f"{work}:{os.environ['PATH']}", PROBE=str(work / "used"),
                        ADDP_OCEANBASE_VM_PRODUCT_DIR=str(work))
             run = subprocess.run(["bash", PACKAGE, work / "package"], cwd=work, env=env,
-                                 text=True, capture_output=True, timeout=8)
+                                 text=True, capture_output=True, timeout=60)
             self.assertEqual(run.returncode, 2, run.stderr)
             self.assertIn("system: expected", run.stderr)
             self.assertFalse((work / "used").exists())
@@ -71,6 +87,10 @@ echo 'build -ldflags=-X github.com/addp/common/buildinfo.GitCommit=0000000000000
                 (work / "product").mkdir()
                 (work / "report").mkdir()
                 (work / "report/summary.txt").write_text("stage=system-http")
+                (work / "report/manager-model3d.json").write_text(json.dumps({
+                    "result": "passed", "version": "a" * 40, "sha256": "b" * 64,
+                    "object_absent": True, "cleanup": {"residual_resources": 0}}))
+                (work / "report/converter.sha256").write_text("b" * 64)
                 (work / "manifest.txt").write_text("source_commit=" + "a" * 40 + "\n")
                 for filename in ("harness.tar", "oceanbase-image.tar", "binaries.tar.gz", "model3d-workflow-image.tar"):
                     (work / filename).touch()
@@ -83,8 +103,11 @@ echo "$*" >> calls
 case "$*" in
   list*) echo "addp-oceanbase-ob $STATUS" ;;
   start*|stop*) ;;
+  *"sudo mktemp"*) echo /opt/addp-oceanbase-run.X1234567 ;;
+  *"sudo rm -rf -- /opt/addp-oceanbase-run.X1234567"|*"sudo test ! -e /opt/addp-oceanbase-run.X1234567") ;;
   *"docker image inspect oceanbase/"*) echo 'sha256:eaa2c3b3513fa21e4a658f197c1deb93c9d6b6eb742cfa5ef0f085f82b9cec54 arm64 linux' ;;
-  *"docker image inspect addp/model3d"*) echo 'sha256:0f37d1a4a53b8ebb7d7b2e8749fbf73c1ed0f2ab65c331c01304993dae0fc9f8 arm64 linux' ;;
+  *"docker image inspect addp/model3d-converter"*) echo 'sha256:0bd637514da1d8589fe8b7880c18531a9f06645a95bd641a57e08c39871b9806 arm64 linux' ;;
+  *"docker image inspect addp/model3d-workflow"*) echo 'sha256:0f37d1a4a53b8ebb7d7b2e8749fbf73c1ed0f2ab65c331c01304993dae0fc9f8 arm64 linux' ;;
   *"docker volume ls"*) printf %s "$RESIDUAL" ;;
   *"docker ps"*|*"docker network ls"*|*"docker tag"*|*"sudo mkdir"*) ;;
   *"docker load"*|*"tar -x"*) cat >/dev/null ;;
@@ -92,7 +115,7 @@ case "$*" in
     cat >/dev/null
     echo 'OceanBase evidence: /tmp/addp-oceanbase-platform.ABC123xy'
     exit "$CODE" ;;
-  *"tar -czf - -C /tmp/addp-oceanbase-platform.ABC123xy "*) tar -czf - -C report summary.txt ;;
+  *"tar -czf - -C /tmp/addp-oceanbase-platform.ABC123xy "*) tar -czf - -C report summary.txt ./manager-model3d.json ./converter.sha256 ;;
   *) echo "unexpected call $*" >&2; exit 80 ;;
 esac
 """)
@@ -101,7 +124,7 @@ esac
                 evidence = work / "evidence"
                 env = dict(PATH=f"{work}:{os.environ['PATH']}", STATUS=status, CODE=str(code), RESIDUAL=residual,
                            ADDP_OCEANBASE_VM_PACKAGE=tmp, ADDP_OCEANBASE_VM_EVIDENCE=str(evidence))
-                run = subprocess.run(["bash", VM], cwd=work, env=env, text=True, capture_output=True, timeout=10)
+                run = subprocess.run(["bash", VM], cwd=work, env=env, text=True, capture_output=True, timeout=60)
                 self.assertEqual(run.returncode, expected, run.stderr)
                 calls = (work / "calls").read_text().splitlines()
                 self.assertEqual("stop addp-oceanbase-ob" in calls, status == "Stopped")

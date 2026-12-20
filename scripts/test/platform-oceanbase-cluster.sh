@@ -26,6 +26,8 @@ meta_http=
 meta_worker=
 meta_source=
 manager_http=
+model_runtime=
+model_source=
 security_http=
 meili_http=
 manager_objectstore=
@@ -68,7 +70,7 @@ for entry in directory.iterdir():
 directory.rmdir()
 PY_CLEAN
   fi
-  for container in "$manager_http" "$security_http" "$meili_http" "$manager_objectstore"; do
+  for container in "$model_runtime" "$model_source" "$manager_http" "$security_http" "$meili_http" "$manager_objectstore"; do
     if [[ -n "$container" ]]; then docker rm -fv "$container" >/dev/null || cleanup_status=failed; fi
   done
   if [[ -n "$gateway_http" ]]; then docker rm -fv "$gateway_http" >/dev/null || cleanup_status=failed; fi
@@ -856,6 +858,32 @@ WRAPPER
     if [[ "$http_mode" == manager-search ]]; then
       stage=manager-gateway-search
       driver=(python3 "$root/scripts/test/mysql-manager-search-online.py" --oceanbase "$credentials" "$work" "$gateway_http" "$source_address" "$product_sha")
+      if [[ -n "${ADDP_TEST_OCEANBASE_MODEL3D_IMAGE:-}" ]]; then
+        stage=model3d-startup
+        sample="$root/business/fixtures/manager/addp_online_model_fixture.osgb"
+        docker run --rm --pull never --label "$label" --network none \
+          -v "$sample:/tmp/model.osgb:ro" --entrypoint /bin/sh "${ADDP_TEST_OCEANBASE_CONVERTER_IMAGE:?}" \
+          -ec '/opt/addp/model3d-workflow/bin/_3dtile -f gltf -i /tmp/model.osgb -o /tmp/model.glb >&2
+               sha256sum /tmp/model.glb' >"$work/converter.sha256" 2>"$work/converter.log"
+        grep -qx '4fcb80967cbca8ad1fed3020ced84f9cc93fb0b284faef0ffe084ee64fa7be09  /tmp/model.glb' "$work/converter.sha256"
+        grep '^MODEL3D_WORKFLOW_SERVICE_CLIENT_SECRET=' "$credentials/runtime.env" >"$credentials/model3d.env"
+        model_runtime=$(docker run -d --pull never --label "$label" --network "container:${nodes[0]}" \
+          --env-file "$credentials/model3d.env" -e SYSTEM_URL=http://127.0.0.1:8180 -e RUNTIME_HOST=127.0.0.1 \
+          -e PORT=8101 "$ADDP_TEST_OCEANBASE_MODEL3D_IMAGE")
+        # A separate, disposable business store. Never register the platform bucket as a source.
+        printf 'RUSTFS_ACCESS_KEY=%s\nRUSTFS_SECRET_KEY=%s\n' "$(openssl rand -hex 12)" "$(openssl rand -hex 24)" >"$credentials/model-source.env"
+        model_source=$(docker run -d --pull never --label "$label" --network "$network" \
+          --env-file "$credentials/model-source.env" -e RUSTFS_VOLUMES=/data --tmpfs /data:mode=1777 "$objectstore_image")
+        model_address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$model_source")
+        deadline=$((SECONDS + 60))
+        until docker exec "$gateway_http" curl -fsS "http://$model_address:9000/health" >/dev/null 2>&1 &&
+              docker exec "$gateway_http" curl -fsS http://127.0.0.1:8101/health >"$work/model3d-health.json" 2>/dev/null; do
+          if (( SECONDS >= deadline )); then exit 1; fi
+          sleep 1
+        done
+        driver+=("${nodes[0]}" "$model_runtime" "$model_address:9000")
+        stage=manager-search-model3d
+      fi
     else
       driver=(python3 "$root/scripts/test/platform-oceanbase-meta-scan.py" "$credentials" "$work" \
       "$gateway_http" "${nodes[0]}" "$meta_source" "$source_address" "$product_sha")
