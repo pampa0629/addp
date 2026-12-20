@@ -7,6 +7,8 @@ import (
 	"strconv"
 
 	"github.com/addp/common/authorization"
+	"github.com/addp/common/client"
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/federatedquery"
@@ -144,6 +146,13 @@ func frozenResultTable(item *commonExecution.TaskExecution) (*models.IcebergQuer
 	if err != nil {
 		return nil, err
 	}
+	if table := binding.Iceberg; table != nil {
+		content, _ := mapValue(item.ExecutionConfig["content"])
+		query, _ := content["query"].(string)
+		if _, err := validateIcebergRead(query, binding.Audience, table); err != nil {
+			return nil, err
+		}
+	}
 	return binding.Iceberg, nil
 }
 
@@ -153,19 +162,10 @@ func (e *DevExecutor) beginIcebergResult(ctx context.Context, tenant uint, beare
 	}
 	system := e.sqlEngine.systemService
 	target := table.Target
-	source, err := system.WithTenantID(tenant).GetEngineRuntimeDescriptor(ctx, target.EngineID)
-	if err != nil || source.ID != target.EngineID || source.EngineType != "iceberg_rest" || source.Version != table.EngineVersion {
+	if _, _, err := currentIcebergSelection(ctx, tenant, system, federatedquery.NewCatalog(system, e.metaClient), table); err != nil {
 		return nil, protection.ErrResultRequired
 	}
-	names := make([]string, 0, len(target.Segments)-1)
-	for _, segment := range target.Segments[1:] {
-		names = append(names, segment.Name)
-	}
-	current, err := federatedquery.NewCatalog(system, e.metaClient).IcebergTable(ctx, tenant, source, names)
-	if err != nil || current.TableUUID != table.TableUUID || !slices.Equal(current.NativeTarget.Segments, target.Segments) {
-		return nil, protection.ErrResultRequired
-	}
-	provider, err := plugin.Get(source.EngineType)
+	provider, err := plugin.Get("iceberg_rest")
 	if err != nil {
 		return nil, protection.ErrResultRequired
 	}
@@ -180,4 +180,46 @@ func (e *DevExecutor) beginIcebergResult(ctx context.Context, tenant uint, beare
 		return nil, protection.ErrResultRequired
 	}
 	return end, nil
+}
+
+// Resolve against the same Meta identity for execution and subsequent delivery.
+// Unselected fields are sent to System only as proof of the complete schema.
+func currentIcebergSelection(ctx context.Context, tenant uint, system *client.SystemServiceClient, catalog *federatedquery.Catalog, table *models.IcebergQueryTable) ([]datatype.IcebergReadField, []datatype.IcebergReadField, error) {
+	target := table.Target
+	source, err := system.WithTenantID(tenant).GetEngineRuntimeDescriptor(ctx, target.EngineID)
+	if err != nil || source.ID != target.EngineID || source.EngineType != "iceberg_rest" || source.Version != table.EngineVersion {
+		return nil, nil, client.ErrIcebergReadChanged
+	}
+	names := make([]string, 0, len(target.Segments)-1)
+	for _, segment := range target.Segments[1:] {
+		names = append(names, segment.Name)
+	}
+	current, err := catalog.IcebergTable(ctx, tenant, source, names)
+	if err != nil || current.TableUUID != table.TableUUID || !slices.Equal(current.NativeTarget.Segments, target.Segments) {
+		return nil, nil, client.ErrIcebergReadChanged
+	}
+
+	if len(table.Fields) == 0 && !table.ExplicitProjection {
+		return nil, nil, nil
+	} // Historical wildcard without field facts.
+	fields, ok := datatype.FreezeIcebergFields(table.TableUUID, current.IcebergFields)
+	if !ok {
+		return nil, nil, client.ErrIcebergReadChanged
+	}
+	if !table.ExplicitProjection {
+		if !slices.Equal(fields, table.Fields) {
+			return nil, nil, client.ErrIcebergReadChanged
+		}
+		return nil, table.Fields, nil
+	}
+	selected, ok := datatype.ResolveIcebergSelection(table.TableUUID, fields, table.Fields, true)
+	if !ok {
+		return nil, nil, client.ErrIcebergReadChanged
+	}
+	for i, f := range table.Fields {
+		if f.Alias == "" && f.Name != selected[i].Name {
+			selected[i].Alias = f.Name
+		}
+	}
+	return fields, selected, nil
 }

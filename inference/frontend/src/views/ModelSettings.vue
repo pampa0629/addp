@@ -696,8 +696,13 @@ async function discoverProviderModels(providerId, template) {
     ElMessage.warning(t('inference.onboarding.discoveryFailed', { error: errorMessage(error) }))
   }
   const suggested = template?.suggested_models || []
-  onboarding.availableModels = modelOptions(discovered, suggested)
-  onboarding.selectedModels = suggested.map(item => ({
+  const available = modelOptions(discovered)
+  onboarding.availableModels = onboarding.discoverySucceeded ? available : modelOptions([], suggested)
+  // An optional preset cannot establish that a discoverable service actually has this model.
+  const selected = template?.model_discovery === 'openai_models'
+    ? suggested.filter(item => available.includes(item.upstream_model))
+    : suggested
+  onboarding.selectedModels = selected.map(item => ({
     upstreamModel: item.upstream_model,
     preset: item.capability_preset,
     profileCode: item.profile_code,

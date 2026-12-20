@@ -82,8 +82,7 @@ func BeginArtifactWrite(ctx context.Context, db *gorm.DB) error {
 			if err != nil || token.Key.TenantID != uint(item.TenantID) {
 				return commonapi.ErrConflict
 			}
-			var target models.CleanupTarget
-			if err := tx.Where("key = ? AND operation_id = ? AND generation = ?", id, item.ExecutionID, token.Generation).First(&target).Error; err != nil {
+			if err := requireGenerationTarget(tx, id, item.ExecutionID, token.Generation); err != nil {
 				return err
 			}
 		}

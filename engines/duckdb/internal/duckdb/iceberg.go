@@ -12,6 +12,7 @@ import (
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/icebergrest"
+	"github.com/addp/common/query"
 )
 
 // The caller owns a fresh in-memory database for this execution. Credentials
@@ -37,6 +38,9 @@ func mountIcebergReadLease(ctx context.Context, conn *sql.Conn, lease *client.Ic
 func ReadIcebergPage(ctx context.Context, lease *client.IcebergRuntimeRead, offset, limit int, options FederatedSessionOptions) (*client.IcebergPage, error) {
 	if lease == nil || limit < 1 || limit > 2000 || offset < 0 {
 		return nil, errors.New("invalid Iceberg page")
+	}
+	if !datatype.ValidIcebergFields(lease.TableUUID, lease.FieldSelection, lease.ExplicitProjection) {
+		return nil, client.ErrIcebergReadChanged
 	}
 	// DuckDB 1.4.5 with one scan thread drops surviving rows when the same
 	// snapshot contains position and equality deletes. Respect the instance budget.
@@ -69,13 +73,17 @@ func ReadIcebergPage(ctx context.Context, lease *client.IcebergRuntimeRead, offs
 	if err != nil {
 		return nil, client.ErrIcebergReadChanged
 	}
+	projection, expected, err := icebergProjection(lease, fields)
+	if err != nil {
+		return nil, err
+	}
 	// PinnedFields verified this file's current snapshot. snapshot_from_id
 	// would use its original schema, ignoring subsequent schema-only commits.
-	result, err := ExecuteQuery(ctx, conn, "SELECT * FROM iceberg_scan(?) ORDER BY ALL LIMIT ? OFFSET ?", location, limit+1, offset)
+	result, err := ExecuteQuery(ctx, conn, "SELECT "+projection+" FROM iceberg_scan(?) AS src ORDER BY ALL LIMIT ? OFFSET ?", location, limit+1, offset)
 	if err != nil {
 		return nil, errors.New("could not read the authorized Iceberg snapshot")
 	}
-	if err := bindIcebergFields(result.Fields, fields); err != nil {
+	if err := bindIcebergFields(result, expected); err != nil {
 		return nil, err
 	}
 	page := &client.IcebergPage{TableUUID: lease.TableUUID, Version: lease.Version, HasMore: len(result.Rows) > limit, Query: plugin.QueryResult{Columns: result.Columns, Fields: result.Fields, Rows: result.Rows}}
@@ -85,24 +93,50 @@ func ReadIcebergPage(ctx context.Context, lease *client.IcebergRuntimeRead, offs
 	return page, nil
 }
 
-// Bind by exact output name, never position. Keep DuckDB's result descriptors
-// for serializing nested values, but use the source's required/optional flag.
-func bindIcebergFields(output, pinned []datatype.FieldInfo) error {
-	if len(output) != len(pinned) {
+// Bind the identifiers in SQL to the pinned file's native IDs. For historical
+// reads a field may have an older name there. Only explicit selections label
+// the output with the current name (or alias) from System.
+func icebergProjection(lease *client.IcebergRuntimeRead, pinned []datatype.FieldInfo) (string, []datatype.FieldInfo, error) {
+	source, ok := datatype.FreezeIcebergFields(lease.TableUUID, pinned)
+	if !ok {
+		return "", nil, client.ErrIcebergReadChanged
+	}
+	fields, ok := datatype.ResolveIcebergSelection(lease.TableUUID, source, lease.FieldSelection, lease.ExplicitProjection)
+	if !ok {
+		return "", nil, client.ErrIcebergReadChanged
+	}
+	quote := query.ForDialect("duckdb").QuoteIdentifier
+	columns := make([]string, len(fields))
+	expected := make([]datatype.FieldInfo, len(fields))
+	for i, field := range fields {
+		label := field.Name
+		if lease.ExplicitProjection {
+			selected := lease.FieldSelection[i]
+			label = selected.Name
+			if selected.Alias != "" {
+				label = selected.Alias
+			}
+		}
+		columns[i] = "src." + quote(field.Name) + " AS " + quote(label)
+		expected[i] = datatype.FieldInfo{Name: label, Type: field.Type, Nullable: field.Nullable,
+			Iceberg: &datatype.IcebergFieldIdentity{TableUUID: field.TableUUID, FieldID: field.FieldID}}
+	}
+	return strings.Join(columns, ", "), expected, nil
+}
+
+// Require exact output names in the authorized order. Keep DuckDB's native
+// descriptors for serializing nested values and Iceberg's required/optional flag.
+func bindIcebergFields(result *QueryResult, expected []datatype.FieldInfo) error {
+	if len(result.Fields) != len(expected) || len(result.Columns) != len(expected) {
 		return client.ErrIcebergReadChanged
 	}
-	byName := make(map[string]datatype.FieldInfo, len(pinned))
-	for _, field := range pinned {
-		byName[field.Name] = field
-	}
-	for i, column := range output {
-		field, ok := byName[column.Name]
-		if !ok || field.Type != column.Type {
+	for i, field := range expected {
+		column := &result.Fields[i]
+		if result.Columns[i] != field.Name || column.Name != field.Name || column.Type != field.Type {
 			return client.ErrIcebergReadChanged
 		}
-		output[i].Iceberg = field.Iceberg
-		output[i].Nullable = field.Nullable
-		delete(byName, column.Name)
+		column.Iceberg = field.Iceberg
+		column.Nullable = field.Nullable
 	}
 	return nil
 }
