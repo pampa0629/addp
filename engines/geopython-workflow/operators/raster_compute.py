@@ -271,9 +271,14 @@ def _warped(datasets, **kwargs):
     return _warp(datasets, **kwargs)
 
 
-def _warp_dataset(datasets, initialize_zero=False, **kwargs):
+# Clip writes Float64 data and alpha independently. Keep their compressed
+# tiles separate in the workspace, including per-band cutline warps.
+_CLIP_TILE_OPTIONS = ('INTERLEAVE=BAND', 'ZLEVEL=5')
+
+
+def _warp_dataset(datasets, initialize_zero=False, *, tile_options=(), **kwargs):
     result = gdal.Warp(str(_path()),datasets,options=gdal.WarpOptions(
-        format='GTiff',creationOptions=['TILED=YES','COMPRESS=DEFLATE'],
+        format='GTiff',creationOptions=['TILED=YES','COMPRESS=DEFLATE', *tile_options],
         warpOptions=['INIT_DEST=0'] if initialize_zero else [],**kwargs))
     if result is None:
         raise ValueError('GDAL raster warp failed')
@@ -596,12 +601,16 @@ def _corners(dataset):
                          (dataset.RasterXSize,dataset.RasterYSize), (0,dataset.RasterYSize)]]
 
 
+def _raster_extent(dataset):
+    corners = _corners(dataset)
+    return [min(x for x, _ in corners), min(y for _, y in corners),
+            max(x for x, _ in corners), max(y for _, y in corners)] if corners else []
+
+
 def raster_info(input_raster):
     dataset = _open(input_raster)
     transform = dataset.GetGeoTransform(can_return_null=True)
-    corners = _corners(dataset)
-    extent = [min(x for x, _ in corners), min(y for _, y in corners),
-              max(x for x, _ in corners), max(y for _, y in corners)] if corners else []
+    extent = _raster_extent(dataset)
     crs = dataset.GetSpatialRef()
     authority = crs.GetAuthorityCode(None) if crs else None
     authority_name = crs.GetAuthorityName(None) if crs else None
@@ -889,7 +898,7 @@ def _clip_outside(dataset, shape):
     if gdal.RasterizeLayer(mask, [1], layer, burn_values=[1]) != 0:
         raise ValueError('Clip boundary rasterization failed')
     feature = layer = boundary = None
-    output = _numeric_output(dataset, len(indices) + 1)
+    output = _numeric_output(dataset, len(indices) + 1, tile_options=_CLIP_TILE_OPTIONS)
     alpha = output.GetRasterBand(len(indices) + 1)
     alpha.SetColorInterpretation(gdal.GCI_AlphaBand)
     for output_index, source_index in enumerate(indices, 1):
@@ -927,7 +936,7 @@ def raster_clip(input_raster, boundary_crs, bbox=None, geometry=None, mode='insi
                 (transformed[0], transformed[1]), (transformed[2], transformed[1]),
                 (transformed[2], transformed[3]), (transformed[0], transformed[3]),
             ]))
-        extent = raster_info(input_raster)['extent']
+        extent = _raster_extent(dataset)
         bounds = [max(transformed[0], extent[0]), max(transformed[1], extent[1]), min(transformed[2], extent[2]), min(transformed[3], extent[3])]
         if bounds[0] >= bounds[2] or bounds[1] >= bounds[3]:
             raise ValueError('Clip boundary does not intersect raster')
@@ -951,7 +960,7 @@ def raster_clip(input_raster, boundary_crs, bbox=None, geometry=None, mode='insi
     for index in range(1, dataset.RasterCount + 1):
         _band(dataset, index)
     return _warped([dataset], cutlineDSName=str(cutline_path), cropToCutline=True, dstAlpha=True,
-                   outputType=gdal.GDT_Float64, dstNodata=float('nan'))
+                   outputType=gdal.GDT_Float64, dstNodata=float('nan'), tile_options=_CLIP_TILE_OPTIONS)
 
 
 def raster_mosaic(input_rasters, target_crs, resolution, overlap='last', resampling='nearest'):
@@ -3297,11 +3306,11 @@ def _data_indices(dataset):
     return indices
 
 
-def _numeric_output(grid, count, *, size=None):
+def _numeric_output(grid, count, *, size=None, tile_options=()):
     width, height = size or (grid.RasterXSize, grid.RasterYSize)
     output = gdal.GetDriverByName('GTiff').Create(
         str(_path()), width, height, count, gdal.GDT_Float64,
-        ['TILED=YES', 'COMPRESS=DEFLATE', 'PHOTOMETRIC=MINISBLACK'])
+        ['TILED=YES', 'COMPRESS=DEFLATE', 'PHOTOMETRIC=MINISBLACK', *tile_options])
     transform = grid.GetGeoTransform(can_return_null=True)
     if transform is not None:
         output.SetGeoTransform(transform)
