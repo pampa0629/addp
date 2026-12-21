@@ -48,6 +48,12 @@ final class OrdinaryRelations {
                 throw new SQLException("uncertified ordinary table");
             }
         }
+        else if (product.equals("MySQL") && StarRocksRead.prefix(connection) != null) {
+            try (var statement = connection.createStatement()) {
+                checking(statement);
+                StarRocksRead.check(statement, remote);
+            }
+        }
         else {
             if (!postgres && !product.equals("MySQL")) {
                 throw new SQLException("unsupported JDBC source");

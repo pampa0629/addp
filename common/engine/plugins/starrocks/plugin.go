@@ -2,9 +2,12 @@ package starrocks
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"fmt"
 	"net"
+	"os"
 	"reflect"
 	"regexp"
 	"strings"
@@ -23,7 +26,20 @@ import (
 )
 
 // Plugin exposes only the admitted internal ordinary-table read surface.
-type Plugin struct{}
+type Plugin struct{ probeRoots *x509.CertPool }
+
+// NewWithProbeCA restricts System probes to TLS verified against deployment trust.
+func NewWithProbeCA(path string) (*Plugin, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(data) {
+		return nil, fmt.Errorf("invalid StarRocks probe CA")
+	}
+	return &Plugin{probeRoots: roots}, nil
+}
 
 var certifiedVersion = regexp.MustCompile(`^3\.5\.21-[0-9a-f]+$`)
 
@@ -91,15 +107,31 @@ func (*Plugin) probeSQL(ctx context.Context, db *sql.DB) (plugin.ConnectionProbe
 	}
 	return plugin.ConnectionProbeResult{ServerVersion: version}, nil
 }
-func (p *Plugin) ProbeConnection(ctx context.Context, info plugin.ConnectionInfo) (plugin.ConnectionProbeResult, error) {
+func (p *Plugin) probeConfig(info plugin.ConnectionInfo) (*mysql.Config, error) {
 	dsn, err := p.BuildDSN(info)
 	if err != nil {
-		return plugin.ConnectionProbeResult{}, err
+		return nil, err
 	}
-	db, err := sql.Open("mysql", dsn)
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		return nil, err
+	}
+	if p.probeRoots != nil {
+		cfg.TLS = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: p.probeRoots}
+	}
+	return cfg, nil
+}
+
+func (p *Plugin) ProbeConnection(ctx context.Context, info plugin.ConnectionInfo) (plugin.ConnectionProbeResult, error) {
+	cfg, err := p.probeConfig(info)
 	if err != nil {
 		return plugin.ConnectionProbeResult{}, err
 	}
+	connector, err := mysql.NewConnector(cfg)
+	if err != nil {
+		return plugin.ConnectionProbeResult{}, err
+	}
+	db := sql.OpenDB(connector)
 	defer db.Close()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

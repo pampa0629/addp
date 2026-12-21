@@ -40,6 +40,7 @@ ROWS = [[-9007199254740993, "-200.987654321098765432", None],
 CH_SQL = ["clickhouse", "clickhouse-client", "--multiquery"]
 CH_QUERY = 'SELECT marker FROM ch_source."default".original ORDER BY id'
 ALLOWED = {
+    ("sr", "addp_acceptance", "source"): {"id"},
     ("ch_source", "default", "original"): {"id", "marker"},
     ("ch_source", "default", "indirect"): {"marker"},
     ("pg_source", "public", "orders"): {"id", "amount", "customer_id"},
