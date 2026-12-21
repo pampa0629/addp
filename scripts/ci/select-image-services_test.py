@@ -795,6 +795,9 @@ class SelectImageServicesTest(unittest.TestCase):
         self._write("common/go.mod", "go 1.24.2\n")
         registration_test = "scripts/ci/check-frontend-ci-registration_test.py"
         self._write(registration_test, "# initial")
+        image = "scripts/ci/select-image-services.py"
+        source = SCRIPT.read_text()
+        self._write(image, source)
         base = self.commit(MODULE.PLATFORM_WORKFLOW, (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text())
 
         def git(*args):
@@ -879,6 +882,34 @@ class SelectImageServicesTest(unittest.TestCase):
         mixed = merge(head, "registration-mixed", [registration_test, "Makefile"])
         self.assertFalse(check(carrier=mixed))
         self.assertFalse(check(carrier=merge(docs_after, "second-doc", ["docs/plan/another.md"])))
+
+        # An edit inside the evidence lookup can carry the last complete
+        # product plan. Never hide a change in its caller or in validation.
+        def maintain(parent, branch, code):
+            git("switch", "-qc", branch, parent)
+            topic = self.commit(image, code)
+            git("switch", "-q", "--detach", parent)
+            git("merge", "-q", "--no-ff", "-m", branch, topic)
+            return git("rev-parse", "HEAD")
+
+        start = source.index("    head =", source.index("def platform_pr_coverage("))
+        evidence = source[:start] + "    coverage_hint = None\n" + source[start:]
+        changed = maintain(previous, "evidence", evidence)
+        proof = dict(revision=changed, missing=changed, selected=previous_plan)
+        self.assertEqual({"images": previous}, check(**proof))
+        self.assertFalse(check(**proof, partial=previous))
+        self.assertFalse(check(**proof, forced=True))
+        self.assertFalse(check(**proof, anchor=None))
+        for index, mutation in enumerate((
+            evidence.replace("if FULL_BUILD_INPUTS.intersection", "if not FULL_BUILD_INPUTS.intersection"),
+            evidence.replace("remaining = services", "remaining = []"),
+            evidence.replace("def verified_platform_outputs(", "def changed_validation("),
+            evidence.replace("def platform_pr_coverage(", "def changed_signature("),
+            evidence + "\ninvalid syntax\n",
+        )):
+            self.assertNotEqual(evidence, mutation)
+            other = maintain(previous, f"unsafe-evidence-{index}", mutation)
+            self.assertFalse(check(revision=other, missing=other, selected=previous_plan))
 
         # A narrative merge has no image job of its own. The preceding
         # verified plan must cover the entire unchanged list, including Jupyter.
