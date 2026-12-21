@@ -430,7 +430,7 @@ class SourceLifecycle:
             error.observation_stage = stage
             raise
 
-    def recover(self, env):
+    def recover(self, env, *, rotation=None):
         """Recover a previously installed source, without installer capabilities."""
         with auth.locked(self.state):
             database = self.database_factory()
@@ -465,9 +465,10 @@ class SourceLifecycle:
             ipaddress.ip_address(old_host)
             if installed != source.configuration(self.scope, old_host, 5432, password, database=database.maintenance):
                 raise LifecycleError('PostgreSQL recovery source configuration drift')
-            for name in ('ca.crt', 'server.crt', 'server.key'):
-                if auth._read(runtime/'web'/name, 0o644)[0] != (tls/name).read_text():
-                    raise LifecycleError('PostgreSQL recovery TLS changed; use the standard deployment entry')
+            names = ('ca.crt', 'server.crt', 'server.key')
+            installed_tls = {n: auth._read(runtime/'web'/n, 0o644)[0].encode() for n in names}
+            material = {n: (tls/n).read_bytes() for n in names}
+            changed = sources.certificate_change(installed_tls, material, rotation, LifecycleError)
             database.authenticate(password)
             selected = self.source_containers()
             facts = {service: self.docker.fact(identity) for service, identity in selected}
@@ -484,7 +485,9 @@ class SourceLifecycle:
                        and not facts[self.web]['ports'])
             if self.docker.fact(database.identity) != database.facts:
                 raise LifecycleError('PostgreSQL recovery database facts changed')
-            if healthy:
+            if rotation is not None and not healthy:
+                raise LifecycleError('Certificate activation requires a running, unchanged installation')
+            if healthy and not changed:
                 return 'healthy; source unchanged'
             # All prior files, observer checks and immutable container identities
             # were validated before removing any source. Never start a database.
@@ -566,7 +569,7 @@ class SourceLifecycle:
                     raise
 
 
-def run(action, scope, env):
+def run(action, scope, env, *, rotation=None):
     flag = env.get('ADDP_POSTGRES_METRICS_ENABLED', 'false')
     state = state_directory(env, scope)
     if action == 'recover':
@@ -589,7 +592,7 @@ def run(action, scope, env):
 
     if action == 'recover':
         manager = SourceLifecycle(docker, scope, state, lambda: ObservationDatabase(docker, project, working, scope))
-        print('PostgreSQL metrics '+scope+': '+manager.recover(env))
+        print('PostgreSQL metrics '+scope+': '+manager.recover(env,rotation=rotation))
         return
     manager = SourceLifecycle(docker, scope, state, database)
     if action == 'down' or flag == 'false':

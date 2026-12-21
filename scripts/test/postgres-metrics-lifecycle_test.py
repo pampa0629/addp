@@ -138,6 +138,20 @@ class LifecycleTest(unittest.TestCase):
             with mock.patch.object(module,'transport',return_value=(tls,'127.0.0.1',9443)), mock.patch.object(module.time,'sleep'):
                 yield manager,database,docker,objects,commands
 
+    def test_rotation_replaces_only_proven_public_pair_without_admin(self):
+        with self.recovery_fixture() as (manager,db,docker,objects,commands):
+            tls = module.transport.return_value[0]
+            old = {name: (tls/name).read_bytes() for name in ('ca.crt','server.crt')}
+            new = dict(old, **{'server.crt': b'new cert'})
+            (tls/'server.crt').write_bytes(new['server.crt'])
+            with self.assertRaises(module.LifecycleError):
+                manager.recover({})
+            self.assertFalse(any(c[0] in ('rm','compose') for c in commands))
+            manager.recover({},rotation=(old,new))
+            self.assertEqual((manager.state/'runtime/web/server.crt').read_bytes(), b'new cert')
+            self.assertEqual((manager.state/'password').read_text(),'b'*64)
+            self.assertFalse(hasattr(db,'sql'))
+
     def test_healthy_recovery_does_not_recreate_or_rewrite_sources(self):
         with self.recovery_fixture() as (manager,db,docker,objects,commands):
             paths=[p for p in manager.state.rglob('*') if p.is_file()]

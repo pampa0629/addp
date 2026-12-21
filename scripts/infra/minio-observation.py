@@ -334,7 +334,7 @@ class Lifecycle:
         self.account = AccountLifecycle(scope, directory, factory)
 
     @sources.observed('source-check')
-    def recover(self, env):
+    def recover(self, env, *, rotation=None):
         with private.locked(self.directory/'source'), private.locked(self.directory):
             state = self.account.read()
             if state is None or state['phase'] != 'enabled':
@@ -350,7 +350,7 @@ class Lifecycle:
                 database.same()
             check()
             ip,port,material = sources.transport(env,ROOT,'ADDP_MINIO_METRICS',Error)
-            return self.source.recover(database,source_config(database,state),ip,port,material,check)
+            return self.source.recover(database,source_config(database,state),ip,port,material,check,rotation=rotation)
 
     def run(self, enabled, env):
         with private.locked(self.directory/'source'):
@@ -377,7 +377,7 @@ class Lifecycle:
                 raise
 
 
-def run(action, scope, env):
+def run(action, scope, env, *, rotation=None):
     selected = env.get('ADDP_MINIO_METRICS_ENABLED', 'false')
     if action != 'down' and selected not in {'true', 'false'}:
         raise Error('MinIO observation selection must be true or false')
@@ -399,7 +399,7 @@ def run(action, scope, env):
     source_project = deployment.inventory.minio_metrics_project(scope)
     lifecycle = Lifecycle(docker, scope, directory, factory, source_project)
     if action == 'recover':
-        print('MinIO observation '+scope+': '+lifecycle.recover(env)); return
+        print('MinIO observation '+scope+': '+lifecycle.recover(env,rotation=rotation)); return
     lifecycle.run(enabled, env)
     print('MinIO observation '+scope+(': source deployed; successful scraping requires Monitor verification' if enabled else ': source and account disabled'))
 
