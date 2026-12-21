@@ -18038,6 +18038,50 @@ def test_vector_zonal_weighted_stddev_async_full_geopackage_all_properties_submi
 _VECTOR_AREA_FIELDS = ['covered_area_m2','valid_area_m2','area_weighted_mean']
 
 
+def test_vector_area_fractions_match_full_overlay_at_holes_slivers_and_batch_seams():
+    import operators.raster_compute as c
+    from shapely.geometry import MultiPolygon, Polygon, box
+
+    # The hole lies wholly inside a single cell. Neither a centre test nor a
+    # four-corner test can establish the covered fraction.
+    left = Polygon(box(10, 20, 54, 88).exterior, [box(11.125, 21.125, 11.25, 21.25).exterior])
+    right = Polygon([(56, 20), (76, 78.75), (56, 88)])
+    sliver = box(77, 20, np.nextafter(77., 78.), 88)
+    geometry = MultiPolygon([left, right, sliver])
+    y, x = np.mgrid[20:88, 10:79]
+    cells = shapely.box(x, y, x+1, y+1)
+    expected = shapely.area(shapely.intersection(cells, geometry))
+    actual = c._vector_area_fractions(geometry, 10, 20, x.shape)
+    assert actual.tobytes() == expected.tobytes()
+    assert actual[1, 1] == 1 - 1/64
+    assert actual[0, 44] == 0 and actual[0, 67] == np.spacing(77.)
+
+
+def test_vector_area_batches_preserve_exact_moments_and_invalid_coverage(monkeypatch):
+    import operators.raster_compute as c
+    from fractions import Fraction
+
+    values = np.zeros((131, 503))
+    weights = np.full(values.shape, .5)
+    valid = np.ones(values.shape, dtype=bool)
+    values[0, 0], values[65, 0], values[-1, -1] = 1e200, 3., -1e200
+    valid[64, -1] = False
+    weights[65, 0] = .25
+    encode = c._dyadic_units
+
+    def bounded(array):
+        assert array.size <= 32768
+        return encode(array)
+
+    monkeypatch.setattr(c, '_dyadic_units', bounded)
+    stats = c._VectorAreaStatistics(weighted=c._ZoneWeights(include_stddev=True))
+    stats.add(values, valid, weights)
+    assert stats.covered == Fraction(values.size, 2) - Fraction(1, 4)
+    assert stats.weighted.mass == stats.covered - Fraction(1, 2)
+    assert stats.weighted.total == Fraction(3, 4)
+    assert stats.weighted.squares == Fraction(1e200)**2 + Fraction(9, 4)
+
+
 def _area_faces(rectangles, grid, *, crs='EPSG:3857'):
     import geopandas as gpd
     from shapely.geometry import box, Polygon, MultiPolygon
