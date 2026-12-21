@@ -441,7 +441,7 @@ class FrontendCIRegistrationTest(unittest.TestCase):
     def test_browser_reuse_requires_install_exact_command_complete_suite_and_build(self):
         (self.repository / ".node-version").write_text("24\n")
         env = {"ADDP_CI_EVENT": "push"}
-        for module, args in (("agent", ""), ("console", ""), ("quality", ""), ("inference", ""), ("system", ""),
+        for module, args in (("agent", ""), ("console", ""), ("quality", ""), ("inference", ""), ("manager", ""), ("system", ""),
                              ("develop", " --config=playwright.config.mjs"),
                              ("orchestrator", " --grep-invert 'responsive orchestration dialog snapshots'")):
             lock = self.repository / module / "frontend/package-lock.json"
@@ -753,6 +753,61 @@ class FrontendJobBudgetTest(unittest.TestCase):
         for replacement in ("30", "${{ matrix.timeout_minutes || 30 }}"):
             self.assertTrue(MODULE.validate_frontend_job_budgets([job.replace("${{ matrix.timeout_minutes || 20 }}", replacement)]))
         self.assertEqual([], MODULE.validate_frontend_job_budgets(["  unrelated:\n    timeout-minutes: 60\n"]))
+
+
+class PlaywrightUbuntuTest(unittest.TestCase):
+    def test_scoped_sources_for_both_installers(self) -> None:
+        root = SCRIPT.parents[2]
+        wrapper = Path(".github/actions/prepare-frontend-gate/playwright-ubuntu.sh")
+        for workflow, module, install in (
+            ("platform-ci", "develop", "npx playwright install --with-deps chromium"),
+            ("release-and-t2-gates", "workbench", "npm exec --offline -- playwright install --with-deps chromium"),
+        ):
+            yaml = (root / f".github/workflows/{workflow}.yml").read_text()
+            step, = (s for s in yaml.split("      - name: ") if f"        run: {install}\n" in s)
+            directory = re.search(r"working-directory: (.+)", step)[1].replace("${{ matrix.module }}", module)
+            self.assertEqual(directory, f"{module}/frontend")
+            shell = re.search(r"shell: (.+)", step)[1]
+            self.assertEqual(shell, f"bash --noprofile --norc ../../{wrapper} {{0}}")
+            with tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp) / directory
+                work.mkdir(parents=True)
+                apt = Path(tmp) / "apt"
+                config = apt / "apt.conf.d"
+                config.mkdir(parents=True)
+                source = apt / "sources.list.d/ubuntu.sources"
+                source.parent.mkdir()
+                other = source.with_name("microsoft-prod.list")
+                other.write_text("deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n")
+                script = Path(tmp) / wrapper
+                script.parent.mkdir(parents=True)
+                script.write_text((root / wrapper).read_text().replace("/etc/apt/", f"{apt}/"))
+                sudo = Path(tmp) / "sudo"
+                sudo.write_text('#!/bin/sh\ncase "$1" in mktemp|tee|rm) exec "$@";; *) exit 99;; esac\n')
+                sudo.chmod(0o755)
+                step_file = work / "step.sh"
+                step_file.write_text(install + "\n")
+                command = Path(tmp) / install.split()[0]
+                command.write_text('#!/bin/sh\ncat "$APT"/apt.conf.d/* > observed\nexit "$RESULT"\n')
+                command.chmod(0o755)
+                env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], APT=str(apt),
+                           GITHUB_ACTIONS="true", RUNNER_OS="Linux")
+                args = shell.format("step.sh").split()
+                self.assertNotEqual(0, subprocess.run(args, cwd=work, env=env).returncode)
+                self.assertFalse((work / "observed").exists())
+                source.write_text("Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n")
+                for status in (0, 42):
+                    result = subprocess.run(args, cwd=work, env=dict(env, RESULT=str(status)))
+                    self.assertEqual(status, result.returncode)
+                    observed = work / "observed"
+                    self.assertEqual(observed.read_text().splitlines(), [
+                        f'Dir::Etc::sourcelist "{source}";', 'Dir::Etc::sourceparts "-";',
+                        'APT::Get::List-Cleanup "false";', 'APT::Update::Error-Mode "any";',
+                    ])
+                    observed.unlink()
+                    self.assertEqual([], list(config.iterdir()))
+                    self.assertEqual("Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n", source.read_text())
+                    self.assertIn("packages.microsoft.com", other.read_text())
 
 
 class ConsoleBrowserPreparationTest(unittest.TestCase):

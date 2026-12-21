@@ -3,7 +3,7 @@
 import logging
 
 from langchain_core.messages import HumanMessage
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 
 from agents.context import (
     HISTORY_CHAR_LIMIT,
@@ -22,6 +22,11 @@ logger = logging.getLogger("agent.summary")
 _COMPRESS_PROMPT = """\
 请把已有摘要与新增的早期对话合并为一段简洁中文摘要（不超过 400 字）。
 只保留用户目标、已确认的数据或参数、owner Tool 结论和待解决事项；不要补充推测。
+必须遵守以下语义规则：
+1. 以最新的明确用户目标为当前目标。若用户后来切换目标，保留当前目标并标明早期目标已被替换。
+2. 保留用户明确的否定约束和原文中的“不创建”“不运行”“不要”等词，不得把“只预检”改写成已创建或已运行。
+3. 用户明确提到的草稿名称、版本名、locator 和字段名原样保留，便于后续按名称区分历史草稿；摘要不能代替草稿参数、报告、确认或授权。
+4. 只总结已完整结束的消息。取消、失败、断连或流式部分正文即使出现在输入中也必须忽略。
 
 已有摘要：
 {existing_summary}
@@ -53,19 +58,26 @@ async def maybe_update_summary(session_id: int) -> None:
             if session is None:
                 return
             watermark = int(session.summary_message_id or 0)
-            uncompressed = (
-                Message.session_id == session_id,
-                Message.id > watermark,
-                Message.is_complete.is_(True),
-            )
-            last_eligible_id = (
-                select(Message.id).where(*uncompressed).order_by(Message.id.desc())
+            # Resolve the saved identity on the server. Ordering raw IDs can
+            # summarize the live context instead of the older messages.
+            position = tuple_(Message.created_at, Message.id)
+            uncompressed = [Message.session_id == session_id, Message.is_complete.is_(True)]
+            if watermark:
+                previous = (
+                    select(Message.created_at, Message.id)
+                    .where(Message.session_id == session_id, Message.id == watermark)
+                    .correlate(None).scalar_subquery()
+                )
+                uncompressed.append(position > previous)
+            last_eligible = (
+                select(Message.created_at, Message.id).where(*uncompressed)
+                .order_by(Message.created_at.desc(), Message.id.desc())
                 .offset(HISTORY_MESSAGE_LIMIT).limit(1).correlate(None).scalar_subquery()
             )
             result = await db.execute(
                 select(Message.id, Message.role, func.substr(Message.content, 1, MESSAGE_CHAR_LIMIT + 1).label("content"))
-                .where(*uncompressed, Message.id <= last_eligible_id)
-                .order_by(Message.id.asc()).limit(HISTORY_MESSAGE_LIMIT)
+                .where(*uncompressed, position <= last_eligible)
+                .order_by(Message.created_at, Message.id).limit(HISTORY_MESSAGE_LIMIT)
             )
             messages = result.all()
             if not messages:

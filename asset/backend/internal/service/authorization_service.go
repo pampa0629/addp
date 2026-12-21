@@ -86,7 +86,9 @@ func (s *AuthorizationService) List(tenantID uint, params AuthorizationListParam
 	}
 
 	var total int64
-	query.Count(&total)
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
 
 	var results []AuthorizationWithAsset
 	err := query.

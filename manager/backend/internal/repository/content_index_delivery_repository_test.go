@@ -3,10 +3,11 @@ package repository
 import (
 	"context"
 	"errors"
-	commonClient "github.com/addp/common/client"
 	"testing"
 	"time"
 
+	commonClient "github.com/addp/common/client"
+	"github.com/addp/common/infra/database/databasetest"
 	"github.com/addp/manager/internal/config"
 	"github.com/addp/manager/internal/models"
 	"github.com/addp/manager/internal/testfixture"
@@ -404,5 +405,23 @@ func TestDeploySearchBindingAdoptionAndAtomicSwitch(t *testing.T) {
 	}
 	if _, err := repo.State(ctx, first); !errors.Is(err, ErrContentIndexIsolated) {
 		t.Fatal("old epoch survived switch", err)
+	}
+}
+
+func TestConcurrentSearchBindingReusesWinner(t *testing.T) {
+	db := newContentDeliveryTestDB(t)
+	if err := db.Exec("CREATE TABLE manager.content_search_binding (singleton INTEGER PRIMARY KEY, index_name TEXT NOT NULL)").Error; err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	confirm := func(index string) error {
+		return confirmDeployedSearchTarget(t.Context(), db, index, "http://first", func(context.Context, *gorm.DB, *ContentIndexDeliveryRepository) error { calls++; return nil })
+	}
+	if err := confirm("content"); err != nil {
+		t.Fatal(err)
+	}
+	databasetest.ConcurrentInsert(t, db, "content_search_binding", "PRIMARY")
+	if err := confirm("content"); err != nil || calls != 1 {
+		t.Fatalf("reconciled %d times: %v", calls, err)
 	}
 }

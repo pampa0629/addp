@@ -15,19 +15,23 @@ func NewTypeService(db *gorm.DB) *TypeService {
 	return &TypeService{db: db}
 }
 
+func visibleTypes(db *gorm.DB, tenantID uint) *gorm.DB {
+	return db.Model(&models.TypeDefinition{}).Where("(tenant_id = ? OR tenant_id = 0)", tenantID)
+}
+
 // ListTypes 返回指定租户可见的资产类型（全局类型 + 租户自定义类型，含禁用）
 func (s *TypeService) ListTypes(tenantID uint) ([]models.TypeDefinition, error) {
 	var types []models.TypeDefinition
-	err := s.db.Where("tenant_id = ? OR tenant_id = 0", tenantID).
+	err := visibleTypes(s.db, tenantID).
 		Order("sort_order ASC, id ASC").
 		Find(&types).Error
 	return types, err
 }
 
-// GetType 根据 ID 获取类型定义
-func (s *TypeService) GetType(id int64) (*models.TypeDefinition, error) {
+// GetType 根据租户和 ID 获取类型定义。全局内置类型对所有租户可见，租户自定义类型只对所属租户可见。
+func (s *TypeService) GetType(tenantID uint, id int64) (*models.TypeDefinition, error) {
 	var t models.TypeDefinition
-	if err := s.db.First(&t, id).Error; err != nil {
+	if err := visibleTypes(s.db, tenantID).Where("id = ?", id).First(&t).Error; err != nil {
 		return nil, err
 	}
 	return &t, nil

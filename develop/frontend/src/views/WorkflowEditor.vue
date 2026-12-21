@@ -199,6 +199,8 @@
       </div>
 
       <div class="primary-actions">
+        <EditorVersions v-if="currentTask?.id && currentTask.id === currentTaskId && !editorBusy && authStore.hasPermission('develop.task.read')"
+          :key="currentTask.id" :task="currentTask" :dirty="isDirty" />
         <el-button v-if="canSaveTask" type="primary" :disabled="!canSave || editorBusy" :loading="saving" @click="handleSave">
           <el-icon><DocumentAdd /></el-icon>
           {{ t('develop.workflow.save') }}
@@ -667,6 +669,7 @@
 </template>
 
 <script setup>
+import EditorVersions from '@/components/EditorVersions.vue'
 import { confirmDraftReload } from '@/utils/taskDraftConflict'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'

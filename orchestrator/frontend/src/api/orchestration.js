@@ -4,6 +4,13 @@ import client from './client'
 export default {
   ...createOrchestrationAPI(client),
 
+  changeVersion(id, command) {
+    return client.post(`/orchestrator/orchestrations/${id}/versions`, command)
+  },
+  runProduction(id, number) {
+    return client.post(`/orchestrator/orchestrations/${id}/production/${number}`)
+  },
+
   // 创建编排
   create(data) {
     return client.post('/orchestrator/orchestrations', data)

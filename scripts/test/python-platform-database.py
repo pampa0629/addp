@@ -3,6 +3,7 @@ import asyncio
 import sys
 from uuid import UUID
 
+from addp_common.infra.database import provider
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
@@ -38,6 +39,14 @@ async def check_history():
         await engine.dispose()
 
 
+def check_session(db):
+    actual = db.execute(text(
+        "SELECT @@session.character_set_connection, @@session.collation_connection, "
+        "@@session.transaction_isolation, @@session.ob_read_consistency"
+    )).one()
+    assert tuple(actual) == ("utf8mb4", "utf8mb4_0900_bin", "READ-COMMITTED", "STRONG"), actual
+
+
 async def main():
     if action == "history":
         await check_history()
@@ -55,11 +64,10 @@ async def main():
     if action == "prior":
         from pathlib import Path
         from tempfile import TemporaryDirectory
-        from addp_common.infra.database import provider
         from addp_common.infra.schema import install
         from services.schema import MIGRATION_ROOT, MYSQL_ROOT, migrate
 
-        root = MYSQL_ROOT if provider() == "mysql" else MIGRATION_ROOT
+        root = MYSQL_ROOT if provider() != "postgres" else MIGRATION_ROOT
         with TemporaryDirectory() as previous:
             for path in sorted(root.glob("*.sql"))[:-1]:
                 (Path(previous) / path.name).write_bytes(path.read_bytes())
@@ -79,6 +87,8 @@ async def main():
         from models.run import AgentRun
         from models.session import Session
         async with database.AsyncSessionLocal() as db:
+            if provider() == "oceanbase":
+                await db.run_sync(check_session)
             repo = InferenceScenarioBindingRepository(db)
             if action == "write":
                 await repo.save(scope_type="platform", tenant_id=None, model_profile_id=platform_profile, **params)
@@ -100,6 +110,8 @@ async def main():
             assert isinstance(run.id, UUID) and run.created_at.tzinfo is not None
     else:
         with database.SessionLocal() as db:
+            if provider() == "oceanbase":
+                check_session(db)
             repo = InferenceScenarioBindingRepository(db)
             if action == "write":
                 repo.save(scope_type="platform", tenant_id=None, model_profile_id=platform_profile, **params)

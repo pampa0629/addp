@@ -165,128 +165,105 @@ Catalog 按 Tenant 对账 active／needs_transfer 责任，按[System 精确批�
 
 #### 3.2.1 责任与实际数据授权
 
-- 职责与边界：[授权职责与直接授权](#授权职责与直接授权)、[责任历史与来源身份](#责任历史与来源身份)。
+本节只规定 Catalog 的批准、办理和历史投影。实际 Grant、管理范围与访问裁决归 System，Owner 事实按[其他 owner 读取契约](#53-其他-owner-读取契约)动态读取。
+
+篇内入口：
+
+- 职责与来源：[授权职责与直接授权](#授权职责与直接授权)、[责任历史与来源身份](#责任历史与来源身份)。
 - 批准与办理：[业务确认与不可变决定](#业务确认与不可变决定)、[接收方选择与办理候选](#接收方选择与办理候选)、[准备绑定与可信依据](#准备绑定与可信依据)、[受理分界与办理窗口](#受理分界与办理窗口)。
 - 恢复与记录：[受理核清与自动续办](#受理核清与自动续办)、[本人办理历史](#本人办理历史)、[共享历史与签发结果](#共享历史与签发结果)。
 - 页面与名称：[业务授权工作区](#业务授权工作区)、[接收方名称解析](#接收方名称解析)。
 
 ##### 授权职责与直接授权
 
-负责人确认用途，数据管理员协助界定范围与编目，技术维护者核可执行性。实际访问独立核功能及资源授权。
-
-- 共享确认与办理分别查 Permission。编目、责任、管理员或委派身份不自动取得资格，`catalog.entry.update` 与 `system.engine_access_delegation.create/read/revoke` 不替代。自用、同人办理、临时接入及移交见[授权上下文 5.5](addp授权上下文规范.md#55-目录责任业务授权决定与源数据授权)。
-- Catalog 保存责任与确认，System 独占 Grant、管理范围及访问裁决。直接授权无需 Catalog 在线或旧许可配置。故障保留已有 Grant 且不转换当前办理。[直接授权与业务批准](addp授权上下文规范.md#555-直接授权业务批准与明确交接)。
-- 首次办理查当前依据。受理后沿[原绑定和原窗口](#受理分界与办理窗口)同参续办，通信未知只按[核清协议](#受理核清与自动续办)处理。
+负责人确认用途，数据管理员界定范围与编目，技术维护者核可执行性。实际访问仍须独立核功能权限和资源授权。共享确认、办理和撤销分别检查 Permission，编目、责任、管理员或委派身份不自动取得资格。Catalog 只保存责任与业务决定，System 独占 Grant、管理范围及访问裁决。故障保留已有 Grant，不把当前办理转换为新授权。首次办理查当前依据，受理后仅沿原绑定、原窗口同参续办。完整分工见[授权上下文 5.5](addp授权上下文规范.md#55-目录责任业务授权决定与源数据授权)与[直接授权和业务批准](addp授权上下文规范.md#555-直接授权业务批准与明确交接)。
 
 ##### 责任历史与来源身份
 
-首次明确保存经 System 核验的有效 business_owner 即建立责任，无需 curated。内部 `business_responsibility_established` 为 false（已知从未建立）、true（曾建立）或 NULL（旧证据不足），不入用户请求、API、索引或专业投影。单独部门、域或其他责任不足。
+首次由 System 核验的有效 `business_owner` 即建立责任，不要求 `curated`。内部事实 `business_responsibility_established` 只允许 `false|true|NULL`，不得出现在用户请求、API、索引或专业投影。新条目写 `false`，保存有效负责人时同事务置 `true` 并审计完整输入，禁止 `true` 回退及 `NULL/false` 互转。迁移只能依据当前负责人、编目事实、审计或明确责任角色回填 `true`，不得补造人、时间、Grant、业务版本或索引。
 
-新条目写 false，替换责任保存有效负责人时同事务置 true 并审计完整输入。移交、重绑、来源变更、撤销编目、认证及弃用均保留。禁 true 回退及 NULL／false 互转。可重入迁移仅凭当前业务负责人、已编目事实／审计或明确责任角色回填 true，无审计或计数不补 false。迁移不补造人、时间、Grant，也不推进业务版本或索引。
-
-条目历史不能证明某个 EngineCatalogPath 从未建立责任。旧绑定与重绑、当前主体及精确目标、责任变化与规则写入的并发顺序仍须分别核验。
-
-观察的 Engine／Item ID 须无损解析，浮点仅收有限、安全范围的整数。非法保持未解析，不改来源、调 Owner 或推断责任历史。合法 ID 仍须核完整路径与权限。
+条目历史不证明某 EngineCatalogPath 从未建立责任。旧绑定、重绑、当前主体、精确目标及并发顺序分别核验。Engine／Item ID 必须无损解析，非法或越界保持未解析，不改来源、Owner 或责任历史，合法 ID 仍核完整路径与权限。
 
 ##### 业务确认与不可变决定
 
-负责人可确认普通查看或读取，含本人及本人当前项目组。期限显式选 `at_time`（未来绝对时间，无统一天数上限）或 `until_revoked`（日期省略／null，响应 null），按 UTC 微秒截断。长期仍核身份、成员、功能、撤销和 Security。委派、临时接入、原值、写入及 DDL 不沿此入口。
+负责人可确认普通查看或读取，包含本人及当前项目组。期限用 `at_time` 或 `until_revoked` 明确表达，按 UTC 微秒截断。委派、临时接入、原值、写入及 DDL 不走此入口，访问仍核身份、成员、功能、撤销和 Security。
 
-**来源。** 仅 Meta 已扫描原生 table，按指纹用 addp-catalog Tenant Service 和 `common/client.MetaClient.ReadAuthorizationFacts` 取 complete 边界与原名完整路径。按 System 描述核 active Engine 和目录模型，不读源库或用显示字段推断。metadata_read 限 PG。[授权资源描述](addp元数据扫描机制规范.md#授权资源描述契约)。
+来源仅限 Meta 已扫描的原生 table，由 addp-catalog Tenant Service 调 `common/client.MetaClient.ReadAuthorizationFacts` 获取完整边界和原名路径，并按 System 描述核 active Engine 与目录模型，不读源库或用显示字段推断。`metadata_read` 仅限 PG，事实格式沿[授权资源描述契约](addp元数据扫描机制规范.md#授权资源描述契约)。
 
-**确认。** `POST /entries/:id/sharing_decisions` 要当前 Tenant 负责人、`catalog.entry.read` 和 `catalog.sharing_decision.create`，条目及来源 active、未弃用，无需 curated。提交 decision_id UUID、version、`action=metadata_read|read`、user／project_group 与字符串 ID、期限、用途及 expected_boundary_hash。服务端确认主体、时间、精确路径及权限。动作缺失或非法即拒绝。
+`POST /entries/:id/sharing_decisions` 要当前 Tenant 负责人、`catalog.entry.read` 与 `catalog.sharing_decision.create`，条目和来源须 active 且未弃用。请求显式提交 decision_id、version、动作、接收方、期限、用途和 `expected_boundary_hash`，服务端核主体、时间、精确路径与权限，非法动作拒绝。
 
-**提交与恢复。** `GET /entries/:id/sharing_boundary` 只读。POST 锁外取事实，按条目→来源→责任加锁重核版本与摘要。决定、审计及版本原子写入，冻结指纹、边界、路径、绑定及版本、责任 ID、原 Principal／Membership／授权版本、动作、接收方、用途及期限，不存 Token 或 Role。同编号、原人及同参只回原记录，异参冲突。
-
-按[共享历史](#共享历史与签发结果)读取，跨 Tenant、不可见或缺失为 404。决定本身不冻结责任、不记待核清、受理或 Grant。执行侧另验。
-
-决定与受理共用 common/authorization 的期限规范化和比对，存量限时仅补 at_time。迁移在排他表锁和同一事务内调整并恢复不可变触发器，保留原日期、身份和审计。
+POST 锁外取事实，按条目→来源→责任加锁重核版本与摘要。决定、审计及版本原子写入，冻结指纹、边界、路径、绑定、责任和原 Principal／Membership／授权版本，不存 Token 或 Role。同编号、原人、同参只回原记录，异参冲突。决定不冻结责任、不登记待核清或 Grant，执行侧另验。
 
 ##### 接收方选择与办理候选
 
 | 入口 | 当前资格及可见内容 |
 | --- | --- |
-| `GET /entries/:id/sharing_recipient_candidates` | 沿[确认资格](#业务确认与不可变决定)。只取同 Tenant 有效 user\|project_group，含本人未加入的组，按 search、page、page_size 分页（最多 50）。System 返回类型、字符串 ID、名称、编码和状态，无成员或角色。 |
-| `GET /entries/:id/sharing_decision_candidates` | 当前 Tenant User 须有可见条目、`catalog.entry.read`、`system.engine_access_fulfillment.create` 和引擎管理范围。用原 User Token 调 System `GET /engines/:id/access_handling_scope` 核资格和版本。仅分页列现来源、原责任仍有效的批准，返回冻结 target、item_fingerprint、boundary_hash，排除完整用途及编辑能力。 |
+| `GET /entries/:id/sharing_recipient_candidates` | 沿确认资格读取同 Tenant 有效 user／project_group，分页最多 50，返回类型、字符串 ID、名称、编码和状态，不返回成员或角色。 |
+| `GET /entries/:id/sharing_decision_candidates` | 需条目读取、System 办理权限和引擎管理范围。沿原 User Token 调 System `GET /engines/:id/access_handling_scope` 核管理范围和版本，只列当前来源、责任有效的批准，返回冻结 target、fingerprint、boundary_hash，不返回用途或编辑能力。 |
 
-两种候选均锁外读取，响应前核可见性、权限期限、来源与原责任。办理候选另核绑定版本及决定期限，换源、弃用、失效或同账号重新接任均排除旧决定。失败关闭。候选不冻结或登记待核清，通用候选及本人组列表不可替代，也不开放手填。
+两类候选锁外读取，响应前重核可见性、权限期限、来源和责任。办理候选另核绑定版本与决定期限，换源、弃用、失效或同账号重新接任均排除旧决定。候选不冻结或登记待核清，也不开放手填。
 
-**已有 Grant。** 另有 `system.engine_access_grant.read` 才能从 `GET /engines/:id/access_grants/history` 观察同原目标、指纹、决定动作和直接接收方的 active Grant。命中显示期限并阻止新办，完整未命中显示待办理，无权／失败／分页不全显示待核查。组织展开、边界匹配与当前访问不由此证明。切换依据清结果，同参恢复不受预查阻挡，最终防重归 System。
+已有 Grant 只有具备 `system.engine_access_grant.read` 才可观察同目标的 active Grant。命中显示期限并阻止新办，完整未命中显示待办理，无权、失败或分页不全显示待核查。边界匹配和当前访问仍由 System 证明，防重归 System。
 
-**已有批准。** 按当前资格及原责任筛选，再按精确项、边界、接收方、动作、期限模式和截止分组，每组取最新后计数分页。接收方候选仅投影本页及当前 Meta 边界的批准编号。等价决定复用原编号，异号冲突在条目锁内核来源版本、责任 ID 与原 Membership，保留原用途。退租重入不恢复旧资格。
+已有批准按当前资格、原责任、精确项、边界、接收方、动作和期限模式分组，每组取最新后计数分页。等价决定复用原编号，异号冲突在条目锁内核来源版本、责任 ID 与 Membership。退租重入不恢复旧资格。
 
 ##### 准备绑定与可信依据
 
-**依据。** 接收方、动作与期限取持久决定。按条目→来源→原责任加锁核 Tenant、绑定版本、active 关系 ID、原确认账号及数据库时钟。聚合版本不得倒退，名称和说明不改变依据。
+接收方、动作和期限取持久决定。按条目→来源→原责任加锁核 Tenant、绑定版本、active 关系、原确认账号和数据库时钟，聚合版本不得倒退。
 
-**精确目标。** Catalog 准备／绑定与 System 受理、关闭、直接签发共用 `common/authorization.EncodeSharingTarget`。有显式根的 leaf，正 Engine ID 无损 int64，最多 64 段（含根）、JSON ≤16 KiB。保留原名、大小写、空白及分隔符，拒绝非法 UTF-8 与越界。编码只证值形态，身份和授权独立。
+Catalog 准备、System 受理、关闭和直接签发共用 `common/authorization.EncodeSharingTarget`。目标必须有显式根，Engine ID 为无损正 int64，最多 64 段且 JSON ≤16 KiB，保留原名、大小写、空白和分隔符，拒绝非法 UTF-8 与越界。编码只证明值形态，身份与授权另核。
 
-**登记。** `POST /entries/:id/sharing_fulfillments` 仅收请求与决定编号，办理权限沿[办理候选](#接收方选择与办理候选)。锁外取用户、机器与远端事实，锁内按数据库时钟核权限、可见性及原决定。提交不可变绑定后才调 System `/runtime/engine-access-fulfillments/:request_id/accept`，结果未知保持 pending 并保护依据。
+`POST /entries/:id/sharing_fulfillments` 只收请求和决定编号。锁外取用户、机器和远端事实，锁内按数据库时钟核权限、可见性及原决定，先提交不可变绑定再调 System `/runtime/engine-access-fulfillments/:request_id/accept`。结果未知保持 `pending` 并保护依据。
 
-**待核清。** 同 Tenant／条目的登记、核清与依据变动串行，保护实际角色／主体与原来源，含后台对账。可改名称和说明。Catalog 只存原绑定及两个进度标记，写入见[核清与续办](#受理核清与自动续办)。同参恢复核 Tenant、条目、决定、路径、服务及原人，保留创建时刻。受理状态、时刻和截止归 System。
-
-**反查。** `POST /runtime/sharing-fulfillments/:request_id/basis` 仅持 `catalog.sharing_fulfillment.read` 的 addp-system Tenant Service 锁外调用。Catalog 锁内核已提交且待核清的原绑定与确认身份，不返用途。System 另核 IAM、管理范围、权限与接收方。缺机器凭据只阻断新受理。[核清与续办](#受理核清与自动续办)。
+同 Tenant／条目的登记、核清和依据变动串行，保护实际角色、主体与原来源。Catalog 只存原绑定和两个进度标记，受理状态、时刻和截止归 System。`POST /runtime/sharing-fulfillments/:request_id/basis` 仅允许具 `catalog.sharing_fulfillment.read` 的 addp-system Tenant Service 锁外调用，Catalog 锁内核已提交绑定和确认身份，System 另核 IAM、管理范围、权限和接收方。缺机器凭据只阻断新受理。
 
 ##### 本人办理历史
 
-本人列表及 `GET /entries/:id/sharing_fulfillments/:request_id` 核 Tenant User、条目可见及办理权限，按原引擎的当前管理范围过滤后计数分页。当前授权版本可变，换源、弃用或过窗仍按现资格查原请求。
-
-返回原编号、决定、目标、接收方、动作、期限和创建时间。System 结果与只读复核见[共享历史](#共享历史与签发结果)，名称失败按[标签解析](#接收方名称解析)降级，不披露机器身份、原授权版本或用途。
-
-恢复只能显式提交原请求和决定编号，GET 沿[共享历史](#共享历史与签发结果)只读。
+列表和详情核 Tenant User、条目可见、办理权限及原引擎当前管理范围。返回原编号、决定、目标、接收方、动作、期限和创建时间，不披露机器身份、授权版本或用途。名称失败按[接收方名称解析](#接收方名称解析)降级，跨源、弃用或过窗仍按当前资格读取原请求。恢复只允许显式提交原请求和决定编号，GET 只读。
 
 ##### 受理分界与办理窗口
 
-责任移交或失效后旧负责人不得新确认。新负责人复核既有共享，需收回时由有资格者撤销。治理任务、条目可见性和 needs_transfer 均不授源访问；禁止在同一请求中自设责任取得批准资格。
+责任移交或失效后旧负责人不得新确认。治理任务、可见性和 `needs_transfer` 均不授源访问，也不能在同一请求中自设责任取得批准资格。以 System 持久受理事务提交为分界，受理前移交、弃用或重绑须重新取得依据，受理后仅原编号原参续办。未知只核原回执，已受理只证明进入签发。
 
-以 **System 持久受理事务提交** 为分界。移交、弃用或重绑在先须重新取得有效依据，受理在先仅原编号原参续办。Catalog 查原责任与决定，System 查 IAM 及目标。未知核原回执，已受理只证明进入签发。
-
-自动签发限原受理数据库时间起 **5 分钟**，与绝对到期取早，长期批准同样适用。重试不刷新、不限制人员操作。过窗未签须重新取得依据及受理。已签丢响应只取原结果。弃用阻断新确认／受理而不撤已有 Grant，撤销弃用不复活旧依据。[规则生命周期](addp授权上下文规范.md#553-责任变化与访问规则生命周期)。
+自动签发限受理事务时间起 5 分钟，并与绝对到期取早。重试不刷新窗口。过窗未签必须重新取得依据及受理，已签丢响应只取原结果。弃用阻断新确认与受理，不撤已有 Grant，撤销弃用不复活旧依据。[规则生命周期](addp授权上下文规范.md#553-责任变化与访问规则生命周期)。
 
 ##### 受理核清与自动续办
 
-1. **核清受理。** 锁外查原请求，仅 System 明确未找到才同参关闭。关闭也可返回先提交的受理。超时、拒绝、冲突及数据库错误继续保护。核请求号、Tenant 和完整绑定后凭 accepted／closed 按条目→记录加锁，一次写数据库时间 resolved_at，解除依据保护。无需原责任、账号或期限仍有效，不复制 System 时刻。
-2. **续签。** accepted 先查原签发史，明确未签才同参签发。closed、已有签发或明确过窗时一次记录 `fulfillment_checks.grant_reconciled_at`，不得早于 resolved_at。其他失败与旧 NULL 仍待办。标记只用于调度。
-3. **调度。** `common/client.SystemFulfillmentClient` 用固定 addp-catalog Tenant Service。按来源同步间隔遍历已发现 Tenant，满一分钟的未结束请求按时间与编号 keyset 每批 100，单项限 30 秒。失败后延且不中断后批。不按年龄关闭、删除、重建受理、续期或门控 Ready。
+1. 锁外查原请求，仅 System 明确未找到才同参关闭。超时、拒绝、冲突和数据库错误继续保护。核完整绑定后按条目→记录加锁，一次写 `resolved_at`。
+2. `accepted` 先查原签发史，明确未签才同参签发。`closed`、已有签发或明确过窗时一次写 `fulfillment_checks.grant_reconciled_at`，不得早于 `resolved_at`，其他失败与旧 NULL 仍待办。
+3. `SystemFulfillmentClient` 使用固定 addp-catalog Tenant Service。每分钟处理满一分钟的未结束请求，按时间和编号 keyset 每批 100，单项 30 秒，失败后延且不中断后批。不按年龄关闭、删除、重建受理、续期或门控 Ready。
 
-HTTP／数据库用例只验证本层；真实 OAuth 双服务 Online T4 和执行侧读取须分别验收。
+HTTP／数据库用例只证明 Catalog 层，真实 OAuth 双服务 Online T4 和执行侧读取另行验收。
 
 ##### 共享历史与签发结果
 
-`GET /entries/:id/sharing_decisions` 与详情限当前 Tenant User、条目可见、`catalog.entry.read` 和 `catalog.sharing_decision.create`。原确认人可读本人历史；当前有效负责人可复核该条目全部历史，无须原办理人的功能权限或引擎委派。编目或组织成员关系不替代。先过滤资格再稳定分页，换源或原确认到期不剔除历史。
+`GET /entries/:id/sharing_decisions` 及详情限当前 Tenant User、条目可见、`catalog.entry.read` 和 `catalog.sharing_decision.create`。原确认人可读本人历史，当前有效负责人可复核条目全部历史。分页先过滤资格，换源或原确认到期不剔除历史。
 
-`GET /entries/:id/sharing_decisions/:decision_id/fulfillments` 沿原决定读取资格分页。它与[本人历史](#本人办理历史)都按不可变绑定锁外取 System 的 state／recorded_at／deadline／granted_at／unissued_reason，返回前复核条目权限及绑定。前者另核责任，后者核原引擎管理范围及权限期限。依赖或绑定错误为 503。
+`GET /entries/:id/sharing_decisions/:decision_id/fulfillments` 和本人办理历史均按不可变绑定锁外取 System 的 state、时间、期限、签发和 `unissued_reason`，返回前复核条目权限及绑定。依赖或绑定错误为 503。
 
 | 回执或字段 | 解释 |
 | --- | --- |
-| `pending` | 仅当 System 明确未找到受理结果。依赖或绑定失败须报错。 |
-| `accepted/closed` | 记录原请求已受理／关闭。`granted_at` 可空，非空只记录历史签发；当前访问须独立核源权限、资格、撤销与安全条件。 |
-| `unissued_reason` | 动态透传 `relation_exists/window_expired/closed`，与已签发历史互斥。已有有效关系时后台暂缓重复签发；窗口结束后按核清标记终结，刷新不能续期。 |
+| `pending` | 仅 System 明确未找到受理结果，依赖或绑定失败须报错。 |
+| `accepted/closed` | 记录原请求状态，`granted_at` 只证明历史签发，当前访问仍独立核源权限、资格、撤销和安全条件。 |
+| `unissued_reason` | 动态透传 `relation_exists/window_expired/closed`，与已签发历史互斥，刷新不能续期。 |
 
-历史 GET 只组合事实，不关闭、核清、续期或续签，不写审计、Grant、状态或名称副本。Catalog 时间标记不作签发判断。[工作区](#业务授权工作区)。
+历史 GET 只组合事实，不关闭、核清、续期、续签或写审计、Grant、状态和名称副本。Catalog 时间标记不作签发判断。
 
 ##### 业务授权工作区
 
-“业务授权”Tab 分三块。“前往引擎授权”进入 System 管理 Grant 及撤销。负责人、办理人和接收方独立核资格，可同人或不同人。
+“业务授权”Tab 分为批准、办理、记录三块。“前往引擎授权”进入 System Grant 管理。负责人、办理人和接收方独立核资格，可同人或不同人。
 
 | 区域 | 操作与结果 |
 | --- | --- |
-| 批准数据使用 | 当前负责人凭批准权限选择接收方、期限、用途。提交前固定编号和参数并同步公开 URL，成功后进入只读详情，并提供“下一步：办理访问授权”。 |
-| 办理访问授权 | 分页选择仍在候选中的批准，核接收方、边界及期限后按原 request_id／decision_id 提交并同步 URL。失败显式反馈，不依赖旧许可初始化或手填技术值。 |
-| 批准与办理记录 | 默认区域，在“业务批准记录／我的办理记录”间切换单一列表；详情按各自读取资格，只读刷新。 |
+| 批准数据使用 | 当前负责人选择接收方、期限和用途，提交后固定编号并进入只读详情。 |
+| 办理访问授权 | 分页选择仍有效的批准，核接收方、边界和期限后按原 request_id／decision_id 提交。 |
+| 批准与办理记录 | 在“业务批准记录／我的办理记录”间切换，各按读取资格只读刷新。 |
 
-进度分别显示批准、受理、签发。仅有批准先看条件及已有 Grant。默认显示该批准首页的最新办理，翻页只浏览。请求与批准不匹配须提示，无匹配或依赖失败保持未知。无办理权限者只读获准历史。
-
-换批准清旧办理及 URL 请求号。未知时锁定原号和参数，显式同参恢复。重复点击用原号，重载只 GET。
+进度区分批准、受理和签发。无匹配或依赖失败保持未知，换批准清旧办理及 URL 请求号，未知时锁定原号和参数并显式同参恢复；重载只 GET。
 
 ##### 接收方名称解析
 
-按精确 recipient_type＋recipient_id 动态取名、编码和状态，返回前重核权限及可见性。
-
-- **创建响应与历史。** `recipient_name`、`recipient_code`、`recipient_label_status=resolved|not_found|unavailable` 分别表达当前名称事实；解析失败保留记录。
-- **办理候选。** 仅解析本页，状态为 resolved／not_found；System 不可达则请求失败。新只读快照复核分页、权限期限及决定依据，分页变化返回冲突。
-
-名称和编码只作显示，不落库或改变授权参数，不披露成员／Role。缺名不用裸 ID 或旧快照填充。“当前账号”按 User Principal 精确匹配，项目组同号不匹配。
+按精确 `recipient_type＋recipient_id` 动态取名、编码和状态，返回前重核权限与可见性。创建响应和历史用 `resolved|not_found|unavailable` 表达名称事实，解析失败仍保留记录；办理候选只解析当前页，System 不可达则请求失败。名称和编码只作显示，不落库、不改变授权参数，也不以裸 ID 或旧快照补名。“当前账号”按 User Principal 精确匹配，项目组同号不匹配。
 
 ### 3.3 个人目录视图、收藏与关注
 
@@ -480,50 +457,50 @@ PostgreSQL／MySQL 的 `meta_item` 行级 trigger 是唯一捕获点。Repositor
 
 ### 5.4 Model 专业资源变化与动态引用
 
-已持久化的 Entity／LogicalTable 分别建立 business_entity／logical_model 条目，含 draft。初始目录为 discovered＋inventory，专业审批独立。
+已持久化的 Entity／LogicalTable 分别建 `business_entity`／`logical_model` 条目，初始状态为 `discovered＋inventory`，专业审批独立。Model 在聚合根创建、版本推进或删除的同一事务由 PostgreSQL trigger 追加 `model.catalog_resource_changes`。属性写入推进 Entity 版本，逻辑字段、关系、层级和指标实现推进 LogicalTable 版本。
 
-Model 在聚合根创建、版本推进或删除的同一事务由 PostgreSQL trigger 追加 `model.catalog_resource_changes`。属性写入推进 Entity 版本；逻辑字段、关系、层级和指标实现推进 LogicalTable 版本，变更由根事件捕获。
+以下接口均使用 addp-catalog Tenant Service Access Token 与 `model.catalog.read`，每批最多 200 项。变化接口返回 `model.catalog_resource_changes/v1`、十进制 `source_identity`、20 位 `source_version`、`observed_at`、快照和 `upsert|missing`。解析接口按精确 `source_type＋source_identity` 返回 `found`、状态、版本、摘要及详情路径，不收 Tenant ID、User Token、Internal API Key 或 Tenant Header。两者沿[幂等消费与检查点](#52-幂等消费与检查点)执行，完整 Model 详情和关系仍由当前 User 实时读取。
 
-| `addp-catalog` Tenant Service Access Token + `model.catalog.read` | 契约 |
-| --- | --- |
-| `GET /api/v1/model/catalog-resources/changes?after_cursor={opaque}&limit=200` | `model.catalog_resource_changes/v1`，entity\|logical_table、十进制 source_identity、20 位 source_version、observed_at、snapshot 与 upsert\|missing。首迁全量回填，暂无保留窗口，沿[检查点事务](#52-幂等消费与检查点)。 |
-| `POST /api/v1/model/runtime/catalog-references/resolve` | 1–200 个精确 source_type＋source_identity，按序返回 found、status、version、摘要及详情路径。按[机器摘要规则](#53-其他-owner-读取契约)隔离，不收 Tenant ID、User Token、Internal API Key 或 Tenant Header。 |
+```http
+GET  /api/v1/model/catalog-resources/changes?after_cursor={opaque}&limit=200
+POST /api/v1/model/runtime/catalog-references/resolve
+```
 
-最后快照只作列表与失效解释，完整 Model 详情和关系实时读。Model 失联时动态部分不可用、同步延后，目录编辑和 Ready 独立。
+最后快照只用于列表和失效解释。Model 失联只使动态部分不可用并延后同步，不影响目录编辑和 Ready。
 
 ### 5.5 Standard 五类专业资源变化与动态引用
 
-持久化 Glossary／Element／CodeSet／Document／MetricDefinition 分别建 glossary／element／code_set／standard_document／metric，含草稿。文档来源类型 document，Meta 文件身份独立。修订、码项、文件与提炼候选不另建档。
+Glossary、Element、CodeSet、Document、MetricDefinition 分别建 `glossary`、`element`、`code_set`、`standard_document`、`metric` 条目，均可有草稿。修订、码项、文件与提炼候选不另建档，Meta 文件身份保持独立。
 
-`GET /api/v1/standard/catalog-resources/changes` 拉 `standard.catalog_resource_changes/v1`。身份及影响摘要的修订／子项由 Owner 同事务捕获。补发存量、保留原指标绑定及 checkpoint，租户内变化序号单调。[幂等消费](#52-幂等消费与检查点)。
+`GET /api/v1/standard/catalog-resources/changes` 拉取 `standard.catalog_resource_changes/v1`。身份及影响摘要的修订／子项由 Owner 同事务捕获，补发存量并沿[幂等消费与检查点](#52-幂等消费与检查点)处理。`POST /api/v1/standard/runtime/catalog-references/resolve` 使用 addp-catalog 与 `standard.catalog.read`，按[其他 owner 读取契约](#53-其他-owner-读取契约)解析 1–200 个类型与身份，返回最小摘要和路径。语义关联仍走 `/references/resolve`，完整定义、修订、下载和关系由当前 User 读取。
 
-`POST /api/v1/standard/runtime/catalog-references/resolve` 使用 addp-catalog／standard.catalog.read，按[共用约束](#53-其他-owner-读取契约)解析 1–200 个类型与身份，返回最小摘要和路径。语义关联仍用 /references/resolve，完整定义、修订、下载或关系用当前 User。
-
-发布与生效独立。摘要取当前生效修订，无则取最高并标未生效。冻结引用仍取原修订。实时读按请求时点解释，索引保留观察时点。definition_complete 按各类型规则，撤回不自动弃用，删除只使来源 missing。
+发布与生效独立。摘要取当前生效修订，无则取最高并标未生效，冻结引用仍取原修订。实时读取按请求时点解释，索引保留观察时点；`definition_complete` 按类型规则判断，撤回不自动弃用，删除只产生来源 `missing`。
 
 ### 5.6 Service QueryService 专业资源变化与动态引用
 
-QueryService 创建即凭正式快照、稳定 ID 和 Consumer Descriptor 建 data_service。active／inactive／error 沿同一身份，仅物理删除发 missing。GraphQueryService、TileService、RegisteredService 待稳定消费契约，不从管理 DTO 推断。
+QueryService 创建即凭正式快照、稳定 ID 和 Consumer Descriptor 建 `data_service`。`active|inactive|error` 沿同一身份，只有物理删除产生 `missing`。GraphQueryService、TileService、RegisteredService 在消费契约稳定前不建档，也不从管理 DTO 推断。
 
-PG trigger 捕获 service.query_services，首次回填 `service.catalog_resource_changes`。以变化序号作版本，独立 `service/catalog_resource_changes` checkpoint。下列接口限 addp-catalog 与不可委派、不可定制的 service.catalog.read。
+PG trigger 捕获 `service.query_services`，首次回填 `service.catalog_resource_changes`，以变化序号作版本并使用独立 checkpoint。以下接口限 addp-catalog 与不可委派、不可定制的 `service.catalog.read`：
 
-- `GET /api/v1/service/catalog-resources/changes?after_cursor={opaque}&limit=200` 拉取变化。
-- `POST /api/v1/service/runtime/catalog-references/resolve` 按[共享规则](#53-其他-owner-读取契约)解析 query_service，返状态、版本、摘要及 `/service/published-services/{id}`。
+```http
+GET  /api/v1/service/catalog-resources/changes?after_cursor={opaque}&limit=200
+POST /api/v1/service/runtime/catalog-references/resolve
+```
 
-Service 拥有发布及消费契约，不建 CatalogComponent。QueryService 无 Owner Domain，主辅域、Glossary 及目录治理归 Catalog。
+解析接口按[其他 owner 读取契约](#53-其他-owner-读取契约)返回状态、版本、摘要和 `/service/published-services/{id}`。Service 独占发布与消费契约，不建 CatalogComponent；QueryService 无 Owner Domain，主辅域、Glossary 与目录治理归 Catalog。
 
 ### 5.7 Develop 可复用开发成果变化与动态引用
 
-Develop 已持久化且可复用的 `dev_tasks.dev_type=query|workflow` 自动建立 development_artifact。active／inactive／archived 属专业状态；软删或物理删除产生 missing。
+仅持久化且可复用的 `dev_tasks.dev_type=query|workflow` 建 `development_artifact`。`active|inactive|archived` 属专业状态，软删或物理删除产生 `missing`。script、Notebook、即时查询、`common.task_executions`、历史、结果、Notebook Session 和 ToolApproval 均不建档。
 
-script／Notebook（交互会话、私有文件及当前空的闭合执行契约）不建档。即时查询、`common.task_executions`、历史、结果、Notebook Session、ToolApproval 亦不建档。
+PG trigger 捕获 query／workflow 的新增、修改及软／硬删除，首次回填 `develop.catalog_resource_changes`，变化序号作版本并使用独立 checkpoint。下列接口限 addp-catalog 与不可委派、不可定制的 `develop.catalog.read`：
 
-PG trigger 捕获 query／workflow 变化（含软、硬删除），首次回填 `develop.catalog_resource_changes`。变化序号作版本，独立 `develop/catalog_resource_changes` checkpoint。两入口限 addp-catalog 与不可委派、不可定制的 develop.catalog.read。
+```http
+GET  /api/v1/develop/catalog-resources/changes?after_cursor={opaque}&limit=200
+POST /api/v1/develop/runtime/catalog-references/resolve
+```
 
-- `GET /api/v1/develop/catalog-resources/changes?after_cursor={opaque}&limit=200` 拉取变化。
-- `POST /api/v1/develop/runtime/catalog-references/resolve` 只解有效 dev_task，返状态、版本、摘要及 `/develop/sql?action=edit&id={id}` 或 `/develop/workflow?action=edit&id={id}`。删除或 script 同 found=false，租户边界沿[共享规则](#53-其他-owner-读取契约)。
-
-内容、参数、物化输入、Engine 绑定及执行归 Develop，不建 CatalogComponent。DevTask 无 Owner Domain，主辅域、Glossary 及目录治理归 Catalog。失联只影响动态详情和同步。
+解析只接受有效 `dev_task`，返回状态、版本、摘要及 `/develop/sql?action=edit&id={id}` 或 `/develop/workflow?action=edit&id={id}`。删除或 script 返回 `found=false`，租户隔离沿[其他 owner 读取契约](#53-其他-owner-读取契约)。内容、参数、物化输入、Engine 绑定及执行归 Develop，不建 CatalogComponent；DevTask 无 Owner Domain，主辅域、Glossary 与目录治理归 Catalog。失联只影响动态详情和同步。
 
 ### 5.8 Quality 当前摘要动态关联
 
@@ -612,27 +589,16 @@ limit 默认 100、最大 200。 `addp.professional_relations/v1` 返回 subject
 
 ### 5.13 Workbench Data Application 专业资源变化与动态引用
 
-仅首次发布不可变 Application Revision 时为稳定 Data Application 聚合建档。私有未发布草稿不进入盘点；重新发布推进同一观察版本，下线只改专业状态为 offline，均保留来源 active 及 Catalog 治理状态。
-
-PG trigger 在首发、重发、下线事务写 `workbench.catalog_resource_changes`，草稿不改 current_revision_number／publication_status 时无变化。仅回填已发布过的应用，变化序号作版本，独立 `workbench/catalog_resource_changes` checkpoint。
+仅首次发布不可变 Application Revision 时建立稳定 `data_application` 条目。私有未发布草稿不进入盘点，重新发布推进同一观察版本，下线只改专业状态为 `offline`，来源和 Catalog 治理状态保留。PG trigger 在首发、重发、下线事务写 `workbench.catalog_resource_changes`，草稿不改 `current_revision_number/publication_status` 时不产生变化；仅回填已发布过的应用并使用独立 checkpoint。
 
 ```http
-GET /api/v1/workbench/catalog-resources/changes?after_cursor={opaque}&limit=200
-```
-
-Schema 为 `workbench.catalog_resource_changes/v1`，source_type=data_application，身份为规范小写 UUID。已产生 Revision 的应用禁止物理删除，当前仅 upsert。彻底删除须先定义 Catalog、Asset、Grant 和审计的回收。
-
-当前摘要走以下精确批量入口。
-
-```http
+GET  /api/v1/workbench/catalog-resources/changes?after_cursor={opaque}&limit=200
 POST /api/v1/workbench/runtime/catalog-references/resolve
 ```
 
-收 1–200 个 `{source_type=data_application, source_identity=<uuid>}`，按序返回 found、published／offline、最新摘要版本、当前 Revision Number、摘要及 `/data-apps/{application_id}`。未首发同 found=false。两接口限 addp-catalog 与不可委派、不可定制的 workbench.catalog.read。租户隔离沿[共用规则](#53-其他-owner-读取契约)。
+变化 schema 为 `workbench.catalog_resource_changes/v1`，`source_type=data_application`，身份为规范小写 UUID。已产生 Revision 的应用当前只允许 `upsert`，彻底删除须先定义 Catalog、Asset、Grant 和审计回收方案。解析接口收 1–200 个精确身份，返回 `found`、`published|offline`、摘要版本、当前 Revision Number、摘要及 `/data-apps/{application_id}`；未首发为 `found=false`。两接口限 addp-catalog 与不可委派、不可定制的 `workbench.catalog.read`，租户隔离沿[其他 owner 读取契约](#53-其他-owner-读取契约)。
 
-草稿、组件、布局、参数及 Revision 快照与哈希归 Workbench。运行另核 workbench.data_application.execute 与 Owner Grant／Policy，组件取数由 Service 裁决。
-
-按[Asset 解析](#61-asset-精确引用解析)取唯一当前来源，不存绑定副本。application 资产只收一个 primary，须 data_application 条目及 workbench/data_application 规范小写 UUID 来源，不按名称、运行路径或自报 URL 定目标。
+草稿、组件、布局、参数及 Revision 快照与哈希归 Workbench，执行另核 `workbench.data_application.execute` 与 Owner Grant／Policy，组件取数由 Service 裁决。Asset 只收一个 primary，并按唯一当前来源解析，不按名称、运行路径或自报 URL 定目标。
 
 ### 5.14 数据字典联邦读模型
 
@@ -876,6 +842,8 @@ PostgreSQL `catalog` Schema 是权威事实源。Meilisearch 索引固定使用 
 - Catalog 自己拥有的可见性过滤 token。
 
 Catalog 事务登记索引任务，外部失败保留权威写入并后台重试，管理员可从 PG 全量重建。命中后仍核数据库可见性。
+
+`GET /entries` 带 `search` 时，搜索引擎按相关性分批返回可检索范围内的候选 ID。Catalog 在同一数据库只读快照中复核当前租户、可见性、视图、当前来源及结构化筛选，按首次命中顺序去重后计算 `total`、`total_pages` 并分页。候选批次读取失败时返回搜索不可用。索引尚未收录的条目需等待投影更新，Meilisearch 的可检索范围受索引 `maxTotalHits` 限制。
 
 Elasticsearch 与 Meilisearch 共用文档、过滤与数据库复核，前者由 Common 提供连接，Catalog 拥有映射。真实双引擎入口 `make test-common-elasticsearch COMMON_ELASTICSEARCH_TEST_ARGS="--test platform-catalog"` 覆盖 Tenant／部门、状态、更新、删除与分页，分词和排序可不同。生产仍用 Meilisearch。
 

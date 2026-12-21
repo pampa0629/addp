@@ -170,9 +170,9 @@ import {
   Raycaster, RepeatWrapping, Scene, Sphere, SphereGeometry, SRGBColorSpace, Vector2, Vector3, WebGLRenderer
 } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { globeCoordinate, globeGradient, globePosition as position, globeSliceSelection, nearestCoordinate, profilePins, profileSlots, readGlobePoint, readSliceBatch, renderGlobeSlice } from '@/utils/netcdfGlobe'
+import { globeCoordinate, globeGradient, globePosition as position, globeSliceSelection, nearestCoordinate, profilePins, profileSlots, readGlobeLayer, readGlobePoint, readSliceBatch, renderGlobeSlice } from '@/utils/netcdfGlobe'
 import { curtainWall, globeRegion, globeRegionLine, globeRegionMesh, maxRegionVertices, regionCurtain } from '@/utils/netcdfGlobeRegion'
-import { sections, sectionPlan, regionWindows, startRestore } from '@/utils/netcdfGlobeRestore'
+import { sections, sectionPlan, regionWindows, prepareGlobe, startRestore } from '@/utils/netcdfGlobeRestore'
 import coastlines from './netcdf-coastlines.json'
 import { earthRadius, pathDirections } from '@/utils/netcdfGlobePath'
 import { useNetCDFPath } from './useNetCDFPath'
@@ -182,6 +182,7 @@ import NetCDFDepthProfile from './NetCDFDepthProfile.vue'
 const props = defineProps({
   variable: { type: Object, required: true },
   loadSlice: { type: Function, required: true },
+  takePrepared: Function,
   initialView: { type: Object, default: () => ({}) }
 })
 const emit = defineEmits(['change-view'])
@@ -334,10 +335,11 @@ function scrub(event) {
 async function seek(index) {
   stopPlayback()
   layer.value = index
-  if (await load(index) && trackPoint) await readPoint()
+  const tracked = normal.value && trackPoint ? profile.value : null
+  if (await load(index, tracked) && trackPoint && !point.value) await readPoint()
 }
 
-async function load(index) {
+async function load(index, tracked) {
   pointRequest?.abort()
   reading.value = false
   point.value = null
@@ -348,9 +350,15 @@ async function load(index) {
   globeRequest = request
   try {
     const plane = globeSliceSelection(props.variable, index)
-    const loadingPlane = props.loadSlice(plane, request.signal)
-    if (!overview.value) restore = startRestore(props.variable, initial, plane, props.loadSlice)
-    const result = await loadingPlane
+    const early = !overview.value && (props.takePrepared?.() ||
+      prepareGlobe(props.variable, initial, props.loadSlice))
+    const read = early?.load || props.loadSlice
+    const loadingPlane = readGlobeLayer(plane, read, request.signal, tracked)
+    if (!overview.value) {
+      restore = startRestore(props.variable, initial, plane, read)
+      early?.clear()
+    }
+    const { layer: result, point: sample } = await loadingPlane
     if (request.signal.aborted) return
     const firstLayer = !overview.value
     const expectedVersion = overview.value?.source_version || initial.source_version
@@ -360,6 +368,8 @@ async function load(index) {
     if (result.globe.batch_supported !== true) restore?.clear()
     layer.value = index
     overview.value = result
+    // Editing coordinates invalidates the tracked column while the layer is in flight.
+    if (sample && profile.value === tracked) point.value = sample
     if (firstLayer && initial.pins?.length) pins.value = profilePins(initial.pins, result.globe)
     const shallowest = regionLayers.value[0], deepest = regionLayers.value.at(-1)
     if (!(regionDepth(cut.top) < regionDepth(cut.bottom))) {

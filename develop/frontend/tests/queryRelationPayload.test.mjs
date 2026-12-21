@@ -53,3 +53,37 @@ test('revision comparison aligns workflow nodes by id and preserves parameter ch
   assert.deepEqual(compareTaskDrafts(old, next).filter(row => row.key.startsWith('node/')).map(row => row.status),
     ['modified', 'removed', 'same', 'added'])
 })
+
+test('production mappings are compared separately from the development query', async () => {
+  const { compareTaskDrafts } = await import('../src/utils/taskRevisionDiff.mjs')
+  const before = { content: { query: 'SELECT 1' } }
+  const after = { ...before, production_bindings: [{ role: 'engine', field: 'engine_id', development: { engine_id: 7 }, production: { engine_id: 8 } }] }
+  const changes = compareTaskDrafts(before, after).filter(row => row.status !== 'same')
+  assert.deepEqual(changes.map(row => [row.key, row.status]), [['bindings', 'added']])
+})
+
+test('aligned SQL preserves blank and repeated lines and bounds large replacements', async () => {
+  const { sqlLines } = await import('../../../common-frontend/basic/src/utils/definitionComparison.mjs')
+  for (const [before, after, grouped] of [
+    ['a\na\nb\n', 'a\n\na\nb\n', false], ['a\nb\nc', 'a\nc', false],
+    ['a\n'.repeat(1200), 'b\n'.repeat(1200), true], [undefined, 'SELECT 1', false]
+  ]) {
+    const diff = sqlLines(before, after)
+    assert.equal(diff.grouped, grouped)
+    for (const [side, text] of [before, after].entries()) {
+      assert.equal(diff.rows.map(pair => pair[side]).filter(line => line !== undefined).join('\n'), text ?? '')
+    }
+  }
+  assert.deepEqual(sqlLines('A\nB', 'A\nnew\nB').rows, [['A','A'], [undefined,'new'], ['B','B']])
+})
+
+test('reconnected dependencies and typed parameters remain visible independently', async () => {
+  const { compareTaskDrafts } = await import('../src/utils/taskRevisionDiff.mjs')
+  const draft = (id, value) => ({ content: { workflow_definition: { tasks: [
+    { id: 'end', depends_on: [id], params: { size: value, stable: 7 } }
+  ] } } })
+  const rows = compareTaskDrafts(draft('a', 1), draft('b', '1'))
+  assert.deepEqual(rows.filter(r => r.key.startsWith('edge/')).map(r => [r.status, r.before ?? r.after]),
+    [['removed', 'a → end'], ['added', 'b → end']])
+  assert.deepEqual(rows[0].params, [{ key: 'size', status: 'modified', before: '1', after: '"1"' }])
+})

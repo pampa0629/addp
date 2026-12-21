@@ -3,6 +3,9 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"gorm.io/gorm/logger"
 	"strings"
 	"testing"
 	"time"
@@ -284,4 +287,148 @@ func newDataProfileRepositoryTestDB(t *testing.T) *gorm.DB {
 		}
 	})
 	return db
+}
+
+func TestProfileKeysOnlyMatchJSONStrings(t *testing.T) {
+	db := newDataProfileRepositoryTestDB(t)
+	repo := NewDataProfileExecutionRepository(db)
+	// Containers and text can serialize identically. Only the literal string
+	// is eligible for reuse and for condition suppression.
+	for i, key := range []any{"[1]", []int{1}, "[1] ", "other"} {
+		row := newDataProfileRepositoryTestExecution([]string{"exact", "array", "space", "other"}[i], time.Date(2026, 1, 1, 0, 0, i, 0, time.UTC))
+		row.ExecutionConfig = commonModels.JSONMap{"target_key": key, "item_fingerprint": key, "data_scope": map[string]any{"kind": "condition", "value": 17}}
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, read := range []func(context.Context, int, string) (*commonExecution.TaskExecution, error){repo.GetActive, repo.GetLatest} {
+		row, err := read(t.Context(), 7, "[1]")
+		if err != nil || row == nil || row.ExecutionID != "exact" {
+			t.Fatalf("profile lookup: row=%v error=%v", row, err)
+		}
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		return repo.SuppressConditionalScopesByItemFingerprints(t.Context(), tx, 7, []string{"[1]", "other"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"exact", "array", "space", "other"} {
+		row, err := repo.GetByExecutionID(t.Context(), 7, id)
+		if err != nil || row == nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		scope := row.ExecutionConfig["data_scope"].(map[string]any)
+		_, hasValue := scope["value"]
+		want := id == "exact" || id == "other"
+		if (scope["values_suppressed"] == true) != want || hasValue == want {
+			t.Fatalf("%s: unexpected scope %v", id, scope)
+		}
+	}
+}
+
+func TestProfileWideReplacementAndRollback(t *testing.T) {
+	verifyWideProfile(t, newDataProfileRepositoryTestDB(t), &models.DataProfile{TenantID: 7, ItemFingerprint: "wide", EngineID: 11,
+		ProfileConfigHash: "config", DependencySnapshot: []byte("{}")})
+}
+
+func verifyWideProfile(t *testing.T, db *gorm.DB, state *models.DataProfile) {
+	t.Helper()
+	db = db.Session(&gorm.Session{Logger: logger.Discard})
+	repo := NewDataProfileRepository(db)
+	const count = 8193 // Eight bound values per field exceed 65535 in one statement.
+	state.SourceVersion = "original"
+	profile := dataprofile.Profile{Mode: dataprofile.ModeSample, ProfiledAt: time.Now(),
+		FieldCount: count, Fields: make([]dataprofile.FieldProfile, count)}
+	for i := range profile.Fields {
+		profile.Fields[i].Name = fmt.Sprintf("column_%05d", i)
+	}
+	replace := func(tx *gorm.DB) error { return repo.ReplaceCurrent(t.Context(), tx, state, profile) }
+	if err := db.Transaction(replace); err != nil {
+		t.Fatal(err)
+	}
+	originalID := state.ID
+	state.SourceVersion = "replacement"
+	// The final insert must collide with the first batch. Commit the outer
+	// transaction to check that ReplaceCurrent rolls back to its own savepoint.
+	profile.Fields[0].Name = "replacement"
+	profile.Fields[count-1].Name = "replacement"
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		err := replace(tx)
+		translator, ok := tx.Dialector.(gorm.ErrorTranslator)
+		if err == nil || !ok || !errors.Is(translator.Translate(err), gorm.ErrDuplicatedKey) {
+			t.Fatalf("expected final field conflict, got %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, decoded, err := repo.GetCurrent(t.Context(), state.TenantID, state.ItemFingerprint, dataprofile.ModeSample, state.ProfileConfigHash)
+	if err != nil || got == nil || got.ID != originalID || got.SourceVersion != "original" || decoded == nil || len(decoded.Fields) != count {
+		t.Fatalf("original profile lost: %v", err)
+	}
+	for i, f := range decoded.Fields {
+		if f.Name != fmt.Sprintf("column_%05d", i) {
+			t.Fatalf("field %d changed after rollback: %s", i, f.Name)
+		}
+	}
+}
+
+func TestProfileCleanupSharesProjectionTransaction(t *testing.T) {
+	db := newDataProfileRepositoryTestDB(t).Session(&gorm.Session{Logger: logger.Discard})
+	repo := NewDataProfileRepository(db)
+	keys := make([]string, 32769)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("fingerprint-%d", i)
+	}
+	// Many configurations of one item fan out even when the change list is small.
+	var states []models.DataProfile
+	for i := 0; i < 515; i++ {
+		row := models.DataProfile{TenantID: 7, ItemFingerprint: keys[0], DependencySnapshot: []byte("{}"), Observations: []byte("[]"), ProfileConfigHash: fmt.Sprint(i)}
+		if i == 513 {
+			row.ItemFingerprint = keys[len(keys)-1]
+		}
+		if i == 514 {
+			row.TenantID = 8
+		}
+		states = append(states, row)
+	}
+	if err := db.CreateInBatches(states, 100).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range states {
+		if err := db.Create(&models.DataProfileField{ProfileID: state.ID, Name: "amount", Profile: []byte("{}")}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	remove := func(tx *gorm.DB) error { return repo.DeleteByItemFingerprints(t.Context(), tx, 7, keys) }
+	if err := remove(db); err == nil {
+		t.Fatal("accepted cleanup outside protection transaction")
+	}
+	rejected := errors.New("checkpoint rejected")
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := remove(tx); err != nil {
+			return err
+		}
+		return rejected
+	}); !errors.Is(err, rejected) {
+		t.Fatal(err)
+	}
+	check := func(want int64) {
+		t.Helper()
+		for _, model := range []any{&models.DataProfile{}, &models.DataProfileField{}} {
+			var count int64
+			if err := db.Model(model).Count(&count).Error; err != nil || count != want {
+				t.Fatalf("%T count=%d want %d: %v", model, count, want, err)
+			}
+		}
+	}
+	check(515)
+	if err := db.Transaction(remove); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	var remaining models.DataProfileField
+	if err := db.First(&remaining).Error; err != nil || remaining.ProfileID != states[514].ID {
+		t.Fatalf("other tenant's field lost: %v", err)
+	}
 }

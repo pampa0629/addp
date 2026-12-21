@@ -9,6 +9,7 @@ from glb_validation import read_glb, validate_glb_chunks
 
 TABLES = ("nodes", "meshes", "materials", "textures", "images", "samplers", "accessors", "bufferViews")
 LAYER_NAMES = {"Buildings", "TreeCandidates", "Roads", "Vehicles"}
+GROUND_CLEARANCE_M = 0.04
 
 
 def _read(path):
@@ -92,17 +93,47 @@ def _positions(doc, binary, part):
     return points
 
 
+def _road_tops(doc, binary, root):
+    """Read only the horizontal top faces of road_model solids, including both translations."""
+    if root.keys() - {'name', 'extras', 'children', 'translation'}:
+        raise ValueError("Expected a translated road layer")
+    tops = []
+    for i in root['children']:
+        node = doc['nodes'][i]
+        if 'mesh' not in node or node.keys() - {'mesh', 'name', 'extras', 'translation'}:
+            raise ValueError("Expected a translated road mesh")
+        parts = doc['meshes'][node['mesh']]['primitives']
+        if len(parts) != 1 or 'indices' not in parts[0]:
+            raise ValueError("Expected an indexed road solid")
+        part = parts[0]
+        attr = doc['accessors'][part['indices']]
+        view = doc['bufferViews'][attr['bufferView']]
+        if attr['componentType'] != 5125 or view.get('byteStride', 4) != 4:
+            raise ValueError("Expected packed uint32 road indices")
+        offset = view.get('byteOffset', 0) + attr.get('byteOffset', 0)
+        indices = np.frombuffer(binary, '<u4', attr['count'], offset).reshape(-1, 3)
+        points = _positions(doc, binary, part)
+        top = np.all(points[:, 1][indices] == points[:, 1].max(), axis=1)
+        if not top.any():
+            raise ValueError("Missing horizontal road surface")
+        tops.append(points[indices[top]] + np.array(node.get('translation', [0, 0, 0]), dtype=float))
+    return np.concatenate(tops) + np.array(root.get('translation', [0, 0, 0]), dtype=float)
+
+
 def _surface(doc, binary, ground):
     """Index visible triangles in the same coordinates as the base scene."""
-    if 'children' in ground and len(ground['children']) == 1 and ground.keys() <= {'children', 'name', 'extras'}:
-        ground = doc['nodes'][ground['children'][0]]
-    if 'mesh' not in ground or ground.keys() - {'mesh', 'name', 'extras', 'translation'}:
-        raise ValueError("Expected a translated ground mesh")
-    parts = doc['meshes'][ground['mesh']]['primitives']
-    if len(parts) != 1 or 'indices' in parts[0]:
-        raise ValueError("Expected one non-indexed ground surface")
-    triangles = _positions(doc, binary, parts[0]).reshape(-1, 3, 3) + np.array(
-        ground.get('translation', [0, 0, 0]), dtype=float)
+    if ground.get('name') == 'Roads' and 'thickness_m' in ground.get('extras', {}) and ground.get('children'):
+        triangles = _road_tops(doc, binary, ground)
+    else:
+        if 'children' in ground and len(ground['children']) == 1 and ground.keys() <= {'children', 'name', 'extras'}:
+            ground = doc['nodes'][ground['children'][0]]
+        if 'mesh' not in ground or ground.keys() - {'mesh', 'name', 'extras', 'translation'}:
+            raise ValueError("Expected a translated ground mesh")
+        parts = doc['meshes'][ground['mesh']]['primitives']
+        if len(parts) != 1 or 'indices' in parts[0]:
+            raise ValueError("Expected one non-indexed ground surface")
+        triangles = _positions(doc, binary, parts[0]).reshape(-1, 3, 3) + np.array(
+            ground.get('translation', [0, 0, 0]), dtype=float)
     a, b, c = triangles.transpose(1, 0, 2)
     normals = np.cross(b - a, c - a)
     if np.any(normals[:, 1] == 0):
@@ -191,7 +222,7 @@ def compose(base_path, layer_path):
     names = {n.get('name') for n in roots}
     if 'vehicle_style' in source:
         kind = 'Vehicles'
-    elif 'height_mode' in source and 'layers' not in source:
+    elif 'height_mode' in source and 'layer' not in source and 'layers' not in source:
         kind = 'Buildings'
     else:
         kind = source.get('layer')
@@ -238,8 +269,16 @@ def compose(base_path, layer_path):
     notice = layer['asset'].get('copyright')
     if notice and notice != base['asset'].get('copyright'):
         base['asset']['copyright'] = (base['asset'].get('copyright', '') + ' ' + notice).strip()
+    has_aerial = any(base['nodes'][i].get('name') == 'Aerial' for i in scene['nodes'])
     scene['nodes'].append(len(base['nodes']))
-    base['nodes'].append(dict(name=kind, children=children, extras=source))
+    root = dict(name=kind, children=children, extras=source)
+    # Keep every draped/relative layer a small, explicit distance above the
+    # orthophoto. This removes depth-buffer competition between coplanar faces
+    # while remaining visually imperceptible at city scale.
+    if has_aerial and not drape and 'datum_offset_m' not in source:
+        root['translation'] = [0.0, GROUND_CLEARANCE_M, 0.0]
+        root['extras'] = dict(source, vertical_clearance_m=GROUND_CLEARANCE_M)
+    base['nodes'].append(root)
     frame.setdefault('layers', []).append(kind)
     base['buffers'][0]['byteLength'] = len(binary) + len(extra)
     facts = dict(crs=frame['crs'], origin_m=frame['origin_m'], layer=kind, root_count=len(children),

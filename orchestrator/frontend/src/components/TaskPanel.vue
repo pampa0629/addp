@@ -161,6 +161,7 @@ import { CirclePlus, Edit, FolderOpened, Loading, Plus, Rank, Refresh, WarningFi
 import { buildTaskOwnerUrl, ResourceTree } from '@addp/common-frontend'
 import taskProvidersAPI from '../api/taskProviders'
 import modulesApi from '../api/modules'
+import { collectTaskPages } from '../utils/taskPages'
 import { createConcurrencyLimiter } from '../utils/concurrency'
 import { ElMessage } from 'element-plus'
 
@@ -260,10 +261,9 @@ async function loadProviderTasks(providerState, scheduleTaskRequest) {
   // 按 capabilities 中声明的 task_type 拉取任务，单个类型失败不丢弃其他已加载类型。
   const results = await Promise.all(taskCapabilities.map(async taskType => {
     try {
-      const data = await scheduleTaskRequest(() => (
-        modulesApi.listTasksByModule(identifier, { task_type: taskType.type })
-      ))
-      const tasks = Array.isArray(data.items) ? data.items : []
+      const tasks = await collectTaskPages(page => scheduleTaskRequest(() => (
+        modulesApi.listTasksByModule(identifier, { task_type: taskType.type, page, page_size: 100 })
+      )))
       updateTaskTypeNode(identifier, taskType, tasks, false)
       return true
     } catch (error) {

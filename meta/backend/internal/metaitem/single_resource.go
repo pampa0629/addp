@@ -1,7 +1,10 @@
 package metaitem
 
 import (
+	"context"
+
 	"github.com/addp/common/dataitem"
+	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/format"
 )
 
@@ -12,6 +15,29 @@ type SingleResourceInput struct {
 	Size        int64
 	ContentType string
 	Format      string
+}
+
+// ResolveSingleResourceItem applies the directory model parsers with a
+// candidate set restricted to the observed leaf. External refs remain unproven.
+func ResolveSingleResourceItem(ctx context.Context, input DirectoryResolveInput, file StorageFileRef) *DetectedItem {
+	if input.StructureReader != nil {
+		input.EngineCatalogPathFor = func(string) plugin.EngineCatalogPath { return file.EngineCatalogPath }
+		input.ModelReferenceFiles = nil
+		f := format.DetectFormat(file.Path, nil)
+		switch {
+		case isExchangeModelFormat(f):
+			return resolveStructuredExchangeModelItem(ctx, input, file, nil, f)
+		case f == format.FormatOBJ:
+			if items := resolveOBJResourceItems(ctx, input, []StorageFileRef{file}); len(items) == 1 {
+				return items[0]
+			}
+		case f == format.FormatGLTF:
+			if items := resolveGLTFManifestItems(ctx, input, []StorageFileRef{file}); len(items) == 1 {
+				return items[0]
+			}
+		}
+	}
+	return InferSingleResourceItem(file)
 }
 
 // InferSingleResourceItem 基于一个资源推断基础 Meta item 语义。

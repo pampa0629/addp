@@ -50,15 +50,28 @@ func (r *SyncStateRepository) ClaimContinuousPartition(
 ) (*models.SyncState, error) {
 	var state models.SyncState
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var leaseCount int64
-		if err := tx.Model(&models.RuntimeLease{}).
-			Where("task_id = ? AND owner_instance_id = ? AND fencing_token = ? AND lease_until > "+continuousExpressions(tx).now, taskID, owner, fencingToken).
-			Where("EXISTS (SELECT 1 FROM transfer.transfer_tasks t WHERE t.id = ? AND t.desired_state = ?)", taskID, models.TaskDesiredStateRunning).
-			Count(&leaseCount).Error; err != nil {
+		// Match the task -> lease order used by takeover. Only a first
+		// partition assignment takes these locks, never a target write.
+		if owner == "" || fencingToken == 0 {
+			return ErrSyncStateFenced
+		}
+		var task models.TransferTask
+		err := tx.Select("id").Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND desired_state = ?", taskID, models.TaskDesiredStateRunning).Take(&task).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrSyncStateFenced
+		}
+		if err != nil {
 			return err
 		}
-		if leaseCount != 1 {
+		var lease models.RuntimeLease
+		err = tx.Select("id").Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("task_id = ? AND owner_instance_id = ? AND fencing_token = ?", taskID, owner, fencingToken).Take(&lease).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrSyncStateFenced
+		}
+		if err != nil {
+			return err
 		}
 		initial := models.SyncState{
 			TaskID: taskID, SourceIdentity: sourceIdentity, Partition: partition,
@@ -75,7 +88,20 @@ func (r *SyncStateRepository) ClaimContinuousPartition(
 		if state.PositionType != positionType || state.PositionVersion != positionVersion {
 			return fmt.Errorf("continuous sync state position identity drift for partition %q: %s/%s", partition, state.PositionType, state.PositionVersion)
 		}
-		if state.FencingToken != fencingToken {
+		// Check expiry in a new statement after waiting for the partition lock.
+		if state.FencingToken > fencingToken {
+			return ErrSyncStateFenced
+		}
+		var live int64
+		if err := tx.Model(&models.RuntimeLease{}).
+			Where("id = ? AND owner_instance_id = ? AND fencing_token = ? AND lease_until > "+continuousExpressions(tx).now, lease.ID, owner, fencingToken).
+			Count(&live).Error; err != nil {
+			return err
+		}
+		if live != 1 {
+			return ErrSyncStateFenced
+		}
+		if state.FencingToken < fencingToken {
 			if err := tx.Model(&state).Update("fencing_token", fencingToken).Error; err != nil {
 				return err
 			}
@@ -127,7 +153,7 @@ func (r *SyncStateRepository) CommitContinuousPosition(
 	clock := continuousExpressions(r.db).now
 	result := r.db.WithContext(ctx).Model(&models.SyncState{}).
 		Where("id = ? AND task_id = ? AND state_version = ? AND fencing_token = ?", id, taskID, expectedVersion, fencingToken).
-		Where("EXISTS (SELECT 1 FROM transfer.runtime_leases l WHERE l.task_id = ? AND l.owner_instance_id = ? AND l.fencing_token = ? AND l.lease_until > "+clock+")", taskID, owner, fencingToken).
+		Where("EXISTS (SELECT 1 FROM transfer.runtime_leases l WHERE l.task_id = ? AND l.execution_id = ? AND l.owner_instance_id = ? AND l.fencing_token = ? AND l.lease_until > "+clock+")", taskID, executionID, owner, fencingToken).
 		Where("EXISTS (SELECT 1 FROM transfer.transfer_tasks t WHERE t.id = ? AND t.desired_state = ?)", taskID, models.TaskDesiredStateRunning).
 		Updates(map[string]interface{}{
 			"position":              position,

@@ -99,7 +99,7 @@ def reused_frontends(repository: Path, environment: dict[str, str], selected: li
     if not selected or environment.get("ADDP_CI_EVENT") != "push":
         return {}
     browser_args = {
-        "agent": "", "console": "", "inference": "", "quality": "", "system": "",
+        "agent": "", "console": "", "inference": "", "manager": "", "quality": "", "system": "",
         "develop": " --config=playwright.config.mjs",
         "orchestrator": " --grep-invert 'responsive orchestration dialog snapshots'",
     }
@@ -152,7 +152,10 @@ def select_frontend_matrix(repository: Path, environment: dict[str, str]) -> Non
     for entry in frontend_matrix_entries(repository):
         module = entry["module"]
         try:
-            run, reason = selector["select_module"](repository, module, environment, frontend=True, matrix=matrix_inputs)
+            run, reason = selector["select_module"](
+                repository, module, environment, frontend=True, matrix=matrix_inputs,
+                playwright=entry.get("playwright", False),
+            )
         except selector["SelectionError"] as error:
             raise RegistrationError(str(error)) from error
         print(f"{module} frontend {'selected' if run else 'skipped'}: {reason}.", flush=True)

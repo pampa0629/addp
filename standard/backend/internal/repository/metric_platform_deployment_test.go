@@ -29,6 +29,13 @@ func TestInstalledMetricDependencyTransactions(t *testing.T) {
 	}
 	defer pool.Close()
 	db = db.WithContext(t.Context())
+	if database.IsOceanBase(db) {
+		t.Run("five_catalog_revision_indexes", func(t *testing.T) {
+			tx := db.Begin()
+			defer tx.Rollback()
+			checkCatalogRevisions(t, tx, time.Now().UnixNano())
+		})
+	}
 	const tenant, otherTenant, actor int64 = 51, 52, 9
 	repo := NewMetricRepository(db)
 	from := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

@@ -2304,3 +2304,22 @@ test('workflow canvas themes refresh all shapes and cached interaction states wi
   await expect.poll(() => backend.updates.length).toBe(1)
   expect(backend.updates[0].payload.content.workflow_definition).toEqual(before.workflow)
 })
+
+test('workflow editor version review shows dependency and parameter changes', async ({ page }) => {
+  await installMockBackend(page)
+  await openSavedWorkflow(page)
+  const base = '**/api/v1/develop/task-definitions/' + SAVED_TASK_ID
+  const draft = n => ({ id: SAVED_TASK_ID, content: { workflow_definition: { tasks: [
+    { id: 'source', params: {} }, { id: 'output', params: { radius: n }, depends_on: n === 10 ? ['source'] : [] }
+  ] } } })
+  await page.route(base, route => route.fulfill({ json: draft(20) }))
+  await page.route(base + '/releases', route => route.fulfill({ json: { data: [{ action: 'offline', number: 3 }] } }))
+  await page.route(base + '/revisions?*', route => route.fulfill({ json: { data: [{ revision_number: 2 }], total: 1 } }))
+  await page.route(base + '/revisions/2', route => route.fulfill({ json: { revision_number: 2, draft: draft(10) } }))
+  await page.getByRole('button', { name: '版本对照' }).click()
+  const drawer = page.locator('.el-drawer')
+  await expect(drawer).toContainText('暂无线上版本')
+  await drawer.getByRole('button', { name: '最近提交 · V2' }).click()
+  await expect(drawer.locator('.comparison')).toContainText('source → output')
+  await expect(drawer.locator('.params')).toContainText('radius · 10 → 20')
+})

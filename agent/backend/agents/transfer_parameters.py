@@ -73,3 +73,39 @@ def build_parameter_evidence(arguments: dict, call_id: str) -> tuple[dict, dict]
     reference = parameter_reference("build", call_id, arguments)
     validate_parameter_arguments(reference, arguments)
     return reference, {"reference": reference, "arguments": copy.deepcopy(arguments)}
+
+
+def canonicalize_build_field_paths(arguments: dict, source_fact: dict | None) -> dict:
+    """Resolve only unambiguous single-name paths from this source's formal facts."""
+    if not isinstance(source_fact, dict) or source_fact.get("fact_tool") != "resource.facts.get":
+        return arguments
+    fields = source_fact.get("fields")
+    if not isinstance(fields, list) or not isinstance(arguments.get("fields"), list):
+        return arguments
+    observed = {}
+    for field in fields:
+        name = field.get("name") if isinstance(field, dict) else None
+        if not isinstance(name, str) or "." not in name:
+            continue
+        path = field.get("path")
+        if (name in observed or not isinstance(path, list) or len(path) < 2
+                or not all(isinstance(part, str) and part and "." not in part for part in path)
+                or ".".join(path) != name):
+            observed[name] = None
+        else:
+            observed[name] = path
+    if not observed:
+        return arguments
+
+    normalized = copy.deepcopy(arguments)
+    choices = list(normalized["fields"])
+    grain = normalized.get("row_grain")
+    if isinstance(grain, dict) and grain.get("mode") == "array_element":
+        choices.append(grain)
+    for choice in choices:
+        path = choice.get("path") if isinstance(choice, dict) else None
+        if isinstance(path, list) and len(path) == 1 and isinstance(path[0], str):
+            canonical = observed.get(path[0])
+            if canonical:
+                choice["path"] = list(canonical)
+    return normalized

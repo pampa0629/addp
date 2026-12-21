@@ -1,5 +1,6 @@
 import unittest
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -8,11 +9,12 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session as DatabaseSession
 
 from agents.context import HISTORY_CHAR_LIMIT, HISTORY_MESSAGE_LIMIT, MESSAGE_CHAR_LIMIT
-from api.chat import _load_agent_history
+from api.chat import _load_agent_history, _load_retry_boundary_message
+from services.runs import AgentRunStateError
 from models.message import Message
 from models.session import Session
 from tests.test_session_tenant_isolation import AsyncDatabaseAdapter
-from utils.summary import maybe_update_summary
+from utils.summary import _build_summary_prompt, maybe_update_summary
 
 
 class SummaryPersistenceTests(unittest.IsolatedAsyncioTestCase):
@@ -63,6 +65,35 @@ class SummaryPersistenceTests(unittest.IsolatedAsyncioTestCase):
             session = database.get(Session, 1)
             return session.summary, session.summary_message_id
 
+    def test_summary_prompt_preserves_switches_negation_and_cancel_boundary(self):
+        messages = [
+            SimpleNamespace(role='user', content='目标A：创建旧稿 old_draft。'),
+            SimpleNamespace(role='user', content='目标切换：只解释新稿 new_draft，不创建、不运行。'),
+        ]
+        prompt, count = _build_summary_prompt(messages, '（无）')
+        self.assertEqual(count, 2)
+        self.assertIn('最新的明确用户目标', prompt)
+        self.assertIn('不创建', prompt)
+        self.assertIn('草稿名称、版本名、locator 和字段名原样保留', prompt)
+        self.assertIn('取消、失败、断连或流式部分正文', prompt)
+
+    async def test_cancelled_partial_message_never_reaches_summary_model(self):
+        model = SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(content='safe summary')))
+        with DatabaseSession(self.engine) as database:
+            database.query(Message).filter_by(session_id=1).delete()
+            database.add_all([
+                Message(id=index, session_id=1, role='user', content=(
+                    '切换到 old_draft，不创建、不运行。' if index == 1 else f'完整历史消息-{index}'
+                ), is_complete=True)
+                for index in range(1, 23)
+            ] + [Message(id=23, session_id=1, role='assistant', content='CANCELLED_SECRET', is_complete=False)])
+            database.commit()
+        with patch('utils.summary.AsyncSessionLocal', new=self.database), \
+             patch('utils.summary.get_llm', return_value=model):
+            await maybe_update_summary(1)
+        prompt = model.ainvoke.await_args.args[0][0].content
+        self.assertNotIn('CANCELLED_SECRET', prompt)
+
     async def test_complete_messages_only_and_incremental_watermark_commit_together(self):
         model = SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(content='merged goal')))
         with patch('utils.summary.AsyncSessionLocal', new=self.database), \
@@ -88,6 +119,31 @@ class SummaryPersistenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('complete-message-8\n', prompt)
             self.assertNotIn('complete-message-1\n', prompt)
             self.assertNotIn('cancelled-private-prefix', prompt)
+
+    async def test_summary_boundary_follows_the_same_order_as_recent_history(self):
+        stamp = datetime(2026, 12, 1)
+        with DatabaseSession(self.engine) as database:
+            for index in range(1, 27):
+                database.get(Message, index).created_at = stamp + timedelta(seconds=27-index)
+            database.commit()
+        model = SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(content='merged goal')))
+        with patch('utils.summary.AsyncSessionLocal', new=self.database), \
+             patch('utils.summary.get_llm', return_value=model):
+            await maybe_update_summary(1)
+            self.assertEqual(self.persisted(), ('merged goal', 22))
+            prompt = model.ainvoke.await_args.args[0][0].content
+            self.assertLess(prompt.index('complete-message-26'), prompt.index('complete-message-22'))
+            self.assertNotIn('complete-message-21', prompt)
+            with DatabaseSession(self.engine) as database:
+                database.add(Message(id=27, session_id=1, role='user', content='newest',
+                                     created_at=stamp + timedelta(minutes=1)))
+                database.commit()
+            await maybe_update_summary(1)
+            self.assertEqual(self.persisted(), ('merged goal', 21))
+            prompt = model.ainvoke.await_args.args[0][0].content
+            self.assertIn('complete-message-21', prompt)
+            self.assertNotIn('complete-message-22', prompt)
+            self.assertNotIn('newest', prompt)
 
     async def test_empty_or_failed_model_preserves_summary_and_watermark_without_private_logs(self):
         for result in (SimpleNamespace(content='  '), RuntimeError('private-provider-error')):
@@ -158,6 +214,33 @@ class SummaryPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(messages[-1]['content'], 'complete-message-26')
         self.assertNotIn('cancelled-private-prefix', str(messages))
         self.assertNotIn('foreign-session-secret', str(messages))
+
+    async def test_retry_requires_unique_complete_user_message_in_same_session(self):
+        run = SimpleNamespace(checkpoint={'submitted_message_id': 'original'})
+        with DatabaseSession(self.engine) as db:
+            for index in (2, 100):
+                db.get(Message, index).protocol_message_id = 'original'
+            db.commit()
+        for index, complete, valid in [(3, False, False), (5, True, True), (7, True, False)]:
+            with DatabaseSession(self.engine) as db:
+                message = db.get(Message, index)
+                message.protocol_message_id = 'original'
+                message.is_complete = complete
+                db.commit()
+            async with self.database() as database:
+                if valid:
+                    original = await _load_retry_boundary_message(database, agent_run=run, session_id=1)
+                    self.assertEqual(original.id, 5)
+                else:
+                    with self.assertRaises(AgentRunStateError):
+                        await _load_retry_boundary_message(database, agent_run=run, session_id=1)
+
+    async def test_history_loader_can_bound_retry_context_before_later_messages(self):
+        async with self.database() as database:
+            messages, total = await _load_agent_history(database, 1, max_message_id=12)
+        self.assertEqual(total, 11)
+        self.assertEqual(messages[-1]['content'], 'complete-message-12')
+        self.assertNotIn('complete-message-13', str(messages))
 
 
 if __name__ == "__main__":

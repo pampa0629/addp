@@ -92,7 +92,7 @@ func (s *AlertRuleService) ListTargets(ctx context.Context, tenantID int) ([]Ale
 	if err != nil {
 		return nil, err
 	}
-	latestIDs := s.db.WithContext(ctx).Table("common.task_executions").Select("MAX(id)").Where("tenant_id = ? AND source_task_id IS NOT NULL AND source_task_id <> ''", tenantID).Where("parent_execution_id IS NULL").Group("module, task_type, source_task_id")
+	latestIDs := commonExecution.LatestRootIDs(s.db.WithContext(ctx).Where("tenant_id = ?", tenantID))
 	var executions []commonExecution.TaskExecution
 	if err := s.db.WithContext(ctx).Where("id IN (?)", latestIDs).Order("module,task_type,source_task_id").Find(&executions).Error; err != nil {
 		return nil, err
@@ -442,17 +442,12 @@ func (s *AlertRuleService) validateAlertRuleTarget(db *gorm.DB, tenantID int, mo
 	if !activeTaskTypes.Contains(module, taskType) {
 		return ErrAlertRuleInvalid
 	}
-	var count int64
-	latestID := db.Table("common.task_executions").Select("MAX(id)").
-		Where("tenant_id = ? AND module = ? AND task_type = ? AND source_task_id = ?", tenantID, module, taskType, sourceTaskID).
-		Where("parent_execution_id IS NULL")
-	err = db.Table("common.task_executions").
-		Where("id = (?)", latestID).Where(nonContinuousExecutionCondition(db)).
-		Count(&count).Error
+	var matches []int64
+	err = ruleRoots(db, tenantID, module, taskType, sourceTaskID).Limit(1).Pluck("id", &matches).Error
 	if err != nil {
 		return err
 	}
-	if count == 0 {
+	if len(matches) == 0 {
 		return ErrAlertRuleInvalid
 	}
 	return nil
@@ -506,15 +501,14 @@ func (activeTaskTypeSet) Key(module, taskType string) string {
 	return strings.TrimSpace(module) + "\x00" + strings.TrimSpace(taskType)
 }
 
-func nonContinuousExecutionCondition(db *gorm.DB) string {
-	switch db.Dialector.Name() {
-	case "postgres":
-		return "NOT (COALESCE(metadata, '{}'::jsonb) ? 'continuous')"
-	case "mysql":
-		return "JSON_TYPE(JSON_EXTRACT(metadata, '$.continuous')) IS NULL"
-	default:
-		return "json_type(metadata, '$.continuous') IS NULL"
-	}
+// Use a scalar subquery for a single task. The mode and its terminal
+// history must be evaluated in the same statement.
+func ruleRoots(db *gorm.DB, tenantID int, module, taskType, sourceTaskID string) *gorm.DB {
+	roots := db.Model(&commonExecution.TaskExecution{}).
+		Where("tenant_id = ? AND module = ? AND task_type = ? AND source_task_id = ?", tenantID, module, taskType, sourceTaskID).
+		Where("parent_execution_id IS NULL").Session(&gorm.Session{})
+	latest := roots.Select(commonExecution.WithoutContinuousMetadataSQL(db)).Order(commonExecution.NewestFirst).Limit(1)
+	return roots.Where("(?)", latest).Where(commonExecution.WithoutContinuousMetadataSQL(db))
 }
 
 func isContinuousExecution(execution commonExecution.TaskExecution) bool {

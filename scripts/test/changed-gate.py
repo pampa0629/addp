@@ -68,6 +68,7 @@ DOCUMENTATION_GATES = {
     **MODULE_README_GATES,
     DEPLOYMENT_GUIDE: "test-dev-environment",
 }
+ORCHESTRATOR_TEMPLATE_GUIDE = "orchestrator/docs/参数化模板说明.md"
 MODULE_DOCUMENTATION = frozenset({
     *COMMON_GUIDES,
     *MODULE_README_GATES,
@@ -156,6 +157,50 @@ def standalone_package_only(repository: Path, files: list[str], base: str, head:
     return standalone_release_added(before, after)
 
 
+OCEANBASE_CLUSTER = "test-platform-oceanbase-cluster-runner"
+OCEANBASE_VM = "test-platform-oceanbase-local-vm-runner"
+OCEANBASE_SCRIPTS = frozenset("scripts/test/platform-oceanbase-" + suffix for suffix in (
+    "cluster.sh", "cluster_test.py", "local-vm.sh", "local-vm-package.sh", "local-vm_test.py",
+))
+
+
+def oceanbase_runner_added(before: str, after: str) -> bool:
+    """Undo only a new isolated runner and its optional Platform invocation."""
+    phony = f".PHONY: test-platform-oceanbase-cluster {OCEANBASE_CLUSTER}"
+    caller = f"\t@$(MAKE) {OCEANBASE_CLUSTER}"
+    block = re.search(
+        rf"(?m)(?<=^\t@python3 -m unittest scripts/test/platform-oceanbase-cluster_test\.py\n\n)"
+        rf"^{OCEANBASE_VM}:(?: ## [^\n$\\]*)?\n"
+        r"\t@bash -n scripts/test/platform-oceanbase-local-vm\.sh(?:\n\t@bash -n)? "
+        r"scripts/test/platform-oceanbase-local-vm-package\.sh\n"
+        r"\t@python3 -m unittest scripts/test/platform-oceanbase-local-vm_test\.py\n\n", after,
+    )
+    if (not block or OCEANBASE_VM in before or before.count(OCEANBASE_CLUSTER) != 3
+            or after.count(phony + " " + OCEANBASE_VM + "\n") != 1):
+        return False
+    platform = re.search(r"(?m)^test-platform-checks:\n(?:\t[^\n]*\n)+", before)
+    if not platform or caller not in platform[0].splitlines():
+        return False
+    restored = after[:block.start()] + after[block.end():]
+    for line in (phony, caller):
+        restored = restored.replace(f"\n{line} {OCEANBASE_VM}\n", f"\n{line}\n", 1)
+    return restored == before
+
+
+def oceanbase_runner_only(repository: Path, files: list[str], base: str, head: str | None = None) -> bool:
+    if not (OCEANBASE_SCRIPTS.intersection(files)
+            and set(files) <= OCEANBASE_SCRIPTS | {"Makefile", "docs/spec/testing/CI与交付规范.md"}):
+        return False
+    if "Makefile" not in files:
+        return True
+    if head:
+        return scoped_make_changes(repository, base, head) == {OCEANBASE_VM, "test-platform-checks"}
+    if subprocess.check_output(["git", "diff", "--summary", base, "--", "Makefile"], cwd=repository):
+        return False
+    before = subprocess.check_output(["git", "show", f"{base}:Makefile"], cwd=repository).decode()
+    return oceanbase_runner_added(before, (repository / "Makefile").read_text())
+
+
 def module_paths_between(repository: Path, base: str, head: str, inputs: tuple[str, ...] = (),
                          *, original: list[str] | None = None) -> list[str]:
     files = original.copy() if original is not None else changed_files_between(repository, base, head)
@@ -168,7 +213,8 @@ def module_paths_between(repository: Path, base: str, head: str, inputs: tuple[s
         # Only Platform calls these leaf targets. Keep its original diff and
         # every other path, including business inputs in a mixed change.
         changes = scoped_make_changes(repository, base, head)
-        if changes and changes <= {"test-k3s-release", "test-k3s-pilot", "test-compose-release"}:
+        if (changes == {OCEANBASE_VM, "test-platform-checks"}
+                or changes and changes <= {"test-k3s-release", "test-k3s-pilot", "test-compose-release"}):
             files.remove("Makefile")
     return files
 
@@ -234,6 +280,8 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
         subprocess.check_output(["git", "show", f"{rev}:Makefile"], cwd=repository).decode()
         for rev in (ancestor, head)
     )
+    if oceanbase_runner_added(before, after):
+        return frozenset({OCEANBASE_VM, "test-platform-checks"})
     readme_targets = set()
     for path, target in MODULE_README_GATES.items():
         # Moving the same literal README assertion to its own prerequisite
@@ -402,19 +450,35 @@ def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
         "docs/ppt/一体化平台建设思路（七章完整思维导图）.xmind",
     }:
         return True
-    # These design notes have no build or test consumer. Keep them out of
-    # mixed code shortcuts, which have their own reviewed documentation.
-    if standalone and files and set(files) <= {
+    # Reviewed specifications can accompany narrative evidence, but never
+    # expand mixed code shortcuts or exempt a whole specification directory.
+    specifications = {
         "docs/README.md",
         "docs/concepts/addp引擎体系图.md",
         "docs/concepts/addp术语表.md",
         "docs/concepts/glossary/工作流与空间计算.md",
         "docs/concepts/glossary/智能体与语义.md",
         "docs/spec/addp AI推理接口规范.md",
+        "docs/spec/addp-cleanup体系规范.md",
+        "docs/spec/addp企业资源目录实现规范.md",
+        "docs/spec/addp元数据attributes规范.md",
+        "docs/spec/addp元数据扫描机制规范.md",
         "docs/spec/addp工作流计算引擎接口规范.md",
+        "docs/spec/addp平台运行观测规范.md",
+        "docs/spec/addp数据安全与隐私保护实现规范.md",
+        "docs/spec/addp数据引擎扩展指南.md",
+        "docs/spec/addp数据服务消费与数据应用规范.md",
+        "docs/spec/addp数据类型与格式能力规范.md",
+        "docs/spec/addp本体定义与发布规范.md",
+        "docs/spec/configuration/部署环境与密钥.md",
+        "docs/spec/observability/主机与采集发现.md",
+        "docs/spec/observability/追踪与日志关联.md",
+        "docs/spec/tasks/Transfer数据库CDC.md",
+        "docs/spec/tasks/执行监控.md",
         "docs/spec/workflow/智能计算工作流.md",
-    }:
-        return True
+        "docs/spec/workflow/栅格算子契约.md",
+        "docs/spec/workflow/矢量算子契约.md",
+    }
     if len(files) == 1 and files[0] in DOCUMENTATION_GATES:
         return True
     # Only reviewed module guides, never arbitrary Markdown or nested fixtures.
@@ -427,6 +491,8 @@ def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
     return bool(files) and all(
         path in {"AGENTS.md", "CLAUDE.md", "docs/projects/hunan-bigdata/AGENTS.md",
                  "docs/projects/guoneng/AGENTS.md"} or path in MODULE_DOCUMENTATION
+        or path == ORCHESTRATOR_TEMPLATE_GUIDE
+        or (standalone and path in specifications)
         or (path.endswith("/CLAUDE.md") and path.rpartition("/")[0] in guides)
         or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md"))
         for path in files
@@ -859,6 +925,15 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
             print(f"{key}={str(selected).lower()}", file=output)
 
 
+def raster_fixture_only(repository: Path, base: str, head: str, files: list[str]) -> bool:
+    """Only edit the reviewed GDAL test in place. Its imports are tested separately."""
+    fixture = "engines/geopython-workflow/test_online_raster_fixture.py"
+    return bool(base) and files == [fixture] and all(
+        subprocess.check_output(["git", "ls-tree", revision, "--", fixture], cwd=repository)
+        .startswith(b"100644 blob ") for revision in (base, head)
+    )
+
+
 def redis_browser_only(repository: Path, base: str, head: str, files: list[str]) -> bool:
     """The Hosted Redis spec is excluded from the ordinary Console browser gate."""
     spec = "console/frontend/e2e/online/redis-consumer-flow.spec.js"
@@ -1063,6 +1138,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             ["git", "diff", "--summary", "--no-renames", base, head], cwd=repository)
 
     def online_contracts(changed: set[str]) -> str:
+        if raster_fixture_only(repository, base, head, files):
+            return "raster-fixture"
         if redis_browser_only(repository, base, head, files):
             return "redis"
         fixture = "system/backend/cmd/online-test-fixture/main.go"
@@ -1104,7 +1181,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         if documentation_only(files):
             scope = "documentation"
             platform_checks = "documentation"
-        elif build_registration_only(files) or standalone_package_only(repository, files, base, head):
+        elif (build_registration_only(files) or standalone_package_only(repository, files, base, head)
+              or oceanbase_runner_only(repository, files, base, head)):
             platform_checks = "build-registration"
         elif book_only(files):
             scope = "documentation"
@@ -1157,8 +1235,9 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 "gateway/internal/proxy/proxy.go",
             }
             curvature = []
-            if files and all(path.startswith(("business/scripts/online-raster-", "engines/geopython-workflow/test_online_"))
-                             for path in files):
+            if files and all("curvature" in path and path.startswith((
+                "business/scripts/online-raster-", "engines/geopython-workflow/test_online_",
+            )) for path in files):
                 online = runpy.run_path(str(Path(__file__).parents[1] / "ci/check-online-ci-registration.py"))
                 curvature = online["curvature_targets"](files)
             changed = set(files)
@@ -1199,6 +1278,11 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 platform_checks = "preflight"
             elif selector_checks_only(repository, base, head, files):
                 platform_checks = "selector"
+            elif (files and all(path.endswith("_test.py") for path in files)
+                  and Path(__file__).with_name("platform_test_scope.py").is_file()
+                  and runpy.run_path(str(Path(__file__).with_name("platform_test_scope.py")))["plan"](
+                      repository, files, base, head)):
+                platform_checks = "test-files"
             elif frontend_platform_only(files):
                 platform_checks = "frontend"
     else:
@@ -1239,7 +1323,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             ".github/workflows/platform-ci.yml",
             # Review and topology run unconditionally in the full gate.
             *identity,
-            "scripts/test/prepare-platform-sources.py",
+            "scripts/test/prepare-platform-sources.py", "scripts/test/platform_test_scope.py",
+            "scripts/ci/select-module-gate.py", "scripts/ci/select-module-gate_test.py",
             "scripts/test/redis-core-http-online_test.py",
             "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
             "scripts/ci/check-build-registration.py", "scripts/ci/check-build-registration_test.py",
@@ -1403,9 +1488,9 @@ def affected_modules(
     affected = {
         path.split("/", 1)[0]
         for path in owner_files
-        if "/" in path and path.split("/", 1)[0] in registered
+        if path != ORCHESTRATOR_TEMPLATE_GUIDE and "/" in path and path.split("/", 1)[0] in registered
     }
-    roots = {path.split("/", 1)[0] for path in files if "/" in path}
+    roots = {path.split("/", 1)[0] for path in files if path != ORCHESTRATOR_TEMPLATE_GUIDE and "/" in path}
     # The Develop workbench browser oracle reads the backend rejection catalog.
     if frontend_reads_backend_catalog:
         affected.add("develop")
@@ -1655,12 +1740,26 @@ def main() -> int:
             return 0
         files = changed_files(repository, args.base_ref)
         print("Changed files: " + (str(len(files)) if files else "none"), flush=True)
+        if files and all(path.endswith("_test.py") for path in files):
+            from platform_test_scope import run_local
+            if run_local(repository, files, args, MODULE_GATE, validate_whitespace, declared_gate_inputs):
+                return 0
         if book_only(files):
             print("==> book T0: Git whitespace checks", flush=True)
             if not args.dry_run:
                 validate_whitespace(repository, args.base_ref or "HEAD", files)
             if any(path.startswith(DATA_GOVERNANCE_BOOK_ROOT) for path in files):
                 MODULE_GATE.run_steps([MODULE_GATE.Step("book T0", ("make", "test-book"), repository)], args.dry_run)
+            return 0
+        if oceanbase_runner_only(repository, files, args.base_ref or "HEAD"):
+            if not args.dry_run:
+                validate_documentation(repository, args.base_ref or "HEAD", files)
+            targets = ["test-python-ci-registration", "test-build-registration", OCEANBASE_CLUSTER]
+            if any(path.startswith("scripts/test/platform-oceanbase-local-vm") for path in files) or (
+                "Makefile" in files or OCEANBASE_VM in (repository / "Makefile").read_text()
+            ):
+                targets.append(OCEANBASE_VM)
+            MODULE_GATE.run_steps([MODULE_GATE.Step("OceanBase T0", ("make", *targets), repository)], args.dry_run)
             return 0
         build = build_registration_only(files) or standalone_package_only(repository, files, args.base_ref or "HEAD")
         if build or documentation_only(files):

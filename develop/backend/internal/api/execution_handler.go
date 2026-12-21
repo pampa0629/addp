@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"github.com/addp/develop/backend/internal/repository"
 	"io"
 	"mime"
 	"net/http"
@@ -313,7 +314,7 @@ func (h *ExecutionHandler) ExecuteDevTask(c *gin.Context) {
 // @Failure 403 {object} models.ToolApprovalErrorResponse "审批身份无效 | Invalid approval identity"
 // @Failure 409 {object} models.ToolApprovalErrorResponse "审批状态冲突 | Approval state conflict"
 // @Failure 410 {object} models.ToolApprovalErrorResponse "审批已过期 | Approval expired"
-// @Failure 422 {object} models.ErrorResponse "来源关系不支持、类型不匹配或 Iceberg 查询语法超出当前单表全列边界 | Unsupported source relation, type mismatch, or Iceberg syntax outside the current single-table all-column boundary"
+// @Failure 422 {object} models.ErrorResponse "来源关系不支持、类型不匹配或 Iceberg 查询语法超出单表直接字段范围 | Unsupported source relation, type mismatch, or Iceberg syntax outside the single-table direct projection boundary"
 // @Failure 502 {object} models.ErrorResponse "来源连接或读取失败 | Source connection or read failed"
 // @Failure 503 {object} models.ErrorResponse "trino_no_available_worker：Trino 暂无可用 Worker | No Trino workers are currently available"
 // @x-addp-auth-mode "permission"
@@ -662,6 +663,7 @@ func writeExecutionAuthorizationError(c *gin.Context, err error) bool {
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["develop.task.execute"]
 // @x-addp-conditional-permissions ["develop.data_read.execute","develop.data_write.execute","develop.data_ddl.execute","develop.data_external_effect.execute","develop.notebook.execute"]
+// @Failure 409 {object} models.ErrorResponse "生产执行需从当前发布重新发起 | Use the current release for production runs"
 // @Router /executions/{execution_id}/retry [post]
 func (h *ExecutionHandler) RetryExecution(c *gin.Context) {
 	executionID := c.Param("execution_id")
@@ -683,6 +685,10 @@ func (h *ExecutionHandler) RetryExecution(c *gin.Context) {
 
 	newExecutionID, err := h.devExecutor.RetryExecution(c.Request.Context(), executionID, tenantID, userID, userAccessToken)
 	if err != nil {
+		if errors.Is(err, repository.ErrReleaseConflict) {
+			releaseError(c, err)
+			return
+		}
 		if writeExecutionAuthorizationError(c, err) {
 			return
 		}

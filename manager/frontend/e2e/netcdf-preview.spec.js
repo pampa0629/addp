@@ -146,6 +146,9 @@ async function openGlobeFixture(page, depth = [400, 400.010009765625], compare =
     if (path.endsWith('/system/users/me')) return send({ id: '1', display_name: 'test', local_account: { username: 'test' } })
     if (path.endsWith('/system/auth/context')) return send(managerAuthContext)
     if (path.endsWith('/manager/engines')) return send({ data: [{ id: 14, name: root.label, engine_type: 'nfs', lifecycle_state: 'active', connection_status: 'online' }] })
+    if (path.endsWith('/meta/items/by-catalog-path')) return send({
+      engine_id: 14, id: 31, full_name: item.label, item_type: 'file', attributes: { item: { format: 'netcdf', layout: 'single' } }
+    })
     if (path.includes('/meta/resource-tree/14')) treeReads.push([path.split('/').at(-1), url.searchParams.get('include_children')])
     if (path.endsWith('/ancestors')) return send({ target_locator: locator, ancestors: [root, item] })
     if (path.endsWith('/meta/resource-tree/14') || path.endsWith('/meta/resource-tree/14/node')) return send(root)
@@ -178,7 +181,7 @@ async function openGlobeFixture(page, depth = [400, 400.010009765625], compare =
           source_version, slices: request.batch.map(build) } : build(request)
         return send({ preview_type: 'object', data: { mode: 'object', object: { content: { kind: 'grid_slice', json } } } })
       }
-      return send({ preview_type: 'object', data: { mode: 'object', object: {
+      return send({ preview_type: 'object', metadata: { locator }, data: { mode: 'object', object: {
         attributes: { item: { format: 'netcdf', data_type: 'container', layout: 'single' }, format_info: { netcdf: { source_version: 'sha256:' + '1'.repeat(64) } }, type_info: { container: { children } } },
         content: { kind: 'container', json: { format: 'netcdf', children } }
       } } })
@@ -187,6 +190,76 @@ async function openGlobeFixture(page, depth = [400, 400.010009765625], compare =
   })
   await page.goto('/data-explorer?locator=' + encodeURIComponent(locator))
   return { selections, batches, shaderErrors, treeReads, get state() { return state }, get lastPoint() { return lastPoint } }
+}
+
+for (const outcome of ['visible', 'hidden', 'revoked', 'switch', 'denied', 'stale']) {
+  test(`direct NetCDF preview waits for the visible tree, one read per selection (${outcome})`, async ({ page }) => {
+    await openGlobeFixture(page)
+    await expect(page.getByRole('button', { name: '3D globe' })).toBeVisible()
+    const tree = Promise.withResolvers()
+    const reads = []
+    const locator = 'addp://engine/14/path/mantle.nc?type=file&item_id=31'
+    const other = 'addp://engine/14/path/other.nc?type=file&item_id=32'
+    const routeFor = target => '/data-explorer?locator=' + encodeURIComponent(target)
+    await page.route('**/api/v1/**', async route => {
+      const url = new URL(route.request().url())
+      const target = url.searchParams.get('locator')
+      if (url.pathname.endsWith('/meta/items/by-catalog-path')) {
+        if (outcome === 'denied') return route.fulfill({ status: 404, json: {} })
+        if (outcome === 'stale') return route.fulfill({ json: {
+          engine_id: 14, id: 33, full_name: 'mantle.nc', item_type: 'file',
+          attributes: { item: { format: 'netcdf', layout: 'single' } }
+        } })
+      }
+      if (url.pathname.endsWith('/ancestors')) {
+        if (target === other) return route.fulfill({ status: 403, json: {} })
+        await tree.promise
+        if (outcome === 'hidden' || outcome === 'denied') return route.fulfill({ status: 404, json: {} })
+      }
+      if (url.pathname.endsWith('/manager/preview-state')) {
+        reads.push('state')
+        return route.fulfill({ json: { view_state: { basic_preview: { grid: { globe: {
+          source_version: 'sha256:' + '1'.repeat(64), variable: '/vs', open: true, layer: 1,
+          latitude: 30, longitude: 0, cell: [2, 0], sections: true
+        } } } } } })
+      }
+      if (url.pathname.endsWith('/manager/preview')) {
+        expect(target).toBe(locator)
+        const request = JSON.parse(url.searchParams.get('grid_slice'))
+        reads.push(request ? 'slice-' + (request.batch?.length ?? 1) : 'parent')
+        if (outcome === 'revoked') return route.fulfill({ status: 404, json: {} })
+      }
+      return route.fallback()
+    })
+    const expected = outcome === 'denied' ? [] : ['parent', 'state']
+    if (!['revoked', 'denied'].includes(outcome)) expected.push('slice-5')
+    try {
+      const checked = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/meta/items/by-catalog-path'))
+      await page.reload()
+      await (await checked).finished()
+      if (outcome === 'stale') expect(reads).toEqual([])
+      else await expect.poll(() => [...reads].sort()).toEqual(expected.sort())
+      await expect(page.locator('.netcdf-globe')).toHaveCount(0)
+      if (outcome === 'switch') {
+        await page.evaluate(url => {
+          history.pushState({ ...history.state, current: url }, '', url)
+          window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }))
+        }, routeFor(other))
+        await expect(page.getByTestId('preview-failure')).toContainText('No permission')
+      }
+    } finally {
+      tree.resolve()
+    }
+    if (outcome === 'visible' || outcome === 'stale') {
+      await expect(page.getByTestId('netcdf-globe-point')).toHaveText('0.042215000838041306 %')
+      await expect(page.locator('.netcdf-globe .section-marker')).toHaveCount(2)
+    } else {
+      await expect(page.getByTestId('preview-failure')).toContainText(
+        outcome === 'switch' ? 'No permission' : 'Resource unavailable')
+      await expect(page.locator('.netcdf-globe')).toHaveCount(0)
+    }
+    expect([...reads].sort()).toEqual(expected.sort())
+  })
 }
 
 for (const outcome of ['online', 'offline', 'error']) {
@@ -242,11 +315,18 @@ test('depth profile uses the exact grid column, updates the globe on click and f
   await expect(readout).toContainText('400.01 km')
   await expect(readout).toContainText('0.042215000838041306 %')
   await expect(point).toHaveText('0.04221000149846077 %')
+  const beforeSeek = fixture.selections.length
   await chart.click(nearBottom)
   await expect(point).toHaveText('0.042215000838041306 %')
   await expect(host.locator('.depth-slider')).toHaveValue('1')
   await chart.press('ArrowUp')
   await expect(point).toHaveText('0.04221000149846077 %')
+  const expected = [1, 0].map(index => [
+    { variable: '/vs', axes: ['/lat', '/lon'], indices: [index], strides: [1, 1], x: 0, y: 0, width: 4, height: 4 },
+    { variable: '/vs', axes: ['/lat', '/lon'], indices: [index], x: 0, y: 2, width: 1, height: 1 }
+  ])
+  expect(fixture.batches.slice(1)).toEqual(expected)
+  expect(fixture.selections.slice(beforeSeek)).toEqual(expected.flat())
   await host.getByRole('button', { name: 'Play' }).click()
   await expect(chart).toHaveAttribute('aria-valuenow', '400.010009765625')
   await expect(point).toHaveText('0.042215000838041306 %')
@@ -261,9 +341,83 @@ test('depth profile uses the exact grid column, updates the globe on click and f
   await page.reload()
   await expect(chart).toHaveAttribute('aria-valuenow', '400.010009765625')
   expect(columns()).toHaveLength(3)
-  expect(fixture.batches).toHaveLength(3)
+  expect(fixture.batches).toHaveLength(5)
   expect(fixture.batches.at(-1)).toEqual([fixture.lastPoint, columns().at(-1)])
   expect(fixture.treeReads).toEqual([['ancestors', 'true'], ['ancestors', 'true']])
+})
+
+test('a later seek supersedes both windows of an in-flight layer', async ({ page }) => {
+  await openGlobeFixture(page)
+  await page.getByRole('button', { name: '3D globe' }).click()
+  const host = page.locator('.netcdf-globe')
+  const slider = host.locator('.depth-slider')
+  const point = page.getByTestId('netcdf-globe-point')
+  await host.getByRole('button', { name: 'Read point' }).click()
+  await expect(point).toHaveText('0.04221000149846077 %')
+  const pending = Promise.withResolvers()
+  const requests = []
+  await page.route('**/manager/preview?**', async route => {
+    const selection = JSON.parse(new URL(route.request().url()).searchParams.get('grid_slice'))
+    if (selection) {
+      requests.push(selection)
+      if (requests.length === 1) await pending.promise
+    }
+    return route.fallback()
+  })
+  try {
+    await slider.fill('1')
+    await expect.poll(() => requests.length).toBe(1)
+    await expect(point).toHaveCount(0)
+    await slider.fill('0')
+    await expect(point).toHaveText('0.04221000149846077 %')
+  } finally {
+    pending.resolve()
+  }
+  expect(requests.map(r => r.batch.map(w => w.indices[0]))).toEqual([[1, 1], [0, 0]])
+  await expect(slider).toHaveValue('0')
+  await expect(point).toHaveText('0.04221000149846077 %')
+})
+
+test('a pending layer cannot publish an obsolete position or retry a denied batch', async ({ page }) => {
+  await openGlobeFixture(page, undefined, true)
+  await page.getByRole('button', { name: '3D globe' }).click()
+  const host = page.locator('.netcdf-globe')
+  const slider = host.locator('.depth-slider')
+  const point = page.getByTestId('netcdf-globe-point')
+  await host.getByRole('button', { name: 'Read point' }).click()
+  await expect(point).toHaveText('0 %')
+  const pending = Promise.withResolvers()
+  const requests = []
+  let denied = false
+  await page.route('**/manager/preview?**', async route => {
+    const selection = JSON.parse(new URL(route.request().url()).searchParams.get('grid_slice'))
+    if (selection) {
+      requests.push(selection)
+      if (denied) return route.fulfill({ status: 403, json: { error: 'Access denied' } })
+      if (requests.length === 1) await pending.promise
+    }
+    return route.fallback()
+  })
+  try {
+    await slider.fill('1')
+    await expect.poll(() => requests.length).toBe(1)
+    expect(requests[0].batch[1]).toMatchObject({ x: 0, indices: [1] })
+    const lon = host.getByRole('spinbutton', { name: 'Longitude', exact: true })
+    await lon.fill('180')
+    await lon.press('Tab')
+    await expect(host.locator('.profile-readout')).toHaveCount(0)
+  } finally {
+    pending.resolve()
+  }
+  await expect(point).toHaveText('2.1 %')
+  expect(requests[1].batch[0]).toMatchObject({ x: 2, indices: [1] })
+  denied = true
+  await slider.fill('0')
+  await expect(host).toContainText('Access denied')
+  await expect(slider).toHaveValue('1')
+  await expect(point).toHaveCount(0)
+  await expect(host.locator('.profile-readout')).toHaveCount(0)
+  expect(requests).toHaveLength(3)
 })
 
 test('pinned grid cells share a depth axis, deduplicate, hide, restore and relocate without reloading columns', async ({ page }) => {
@@ -586,7 +740,7 @@ test('draws an open path, samples all source layers and reopens at the locked di
   expect(fixture.shaderErrors).toEqual([])
 })
 
-test('reopens the exact cell, full column and both sections while the layer is still loading', async ({ page }) => {
+for (const denied of [false, true]) test(`restores all nine globe windows atomically (denied=${denied})`, async ({ page }) => {
   const depth = Array.from({ length: 303 }, (_, i) => i < 44 ? 13 + i * 9 : 400.010009765625 + (i - 44) * 9)
   const fixture = await openGlobeFixture(page, depth, false, true)
   await page.getByRole('button', { name: '3D globe' }).click()
@@ -604,24 +758,34 @@ test('reopens the exact cell, full column and both sections while the layer is s
     const selection = JSON.parse(new URL(route.request().url()).searchParams.get('grid_slice'))
     if (selection) {
       requests.push(selection)
-      if (!selection.batch) await pending.promise
+      await pending.promise
+      if (denied) return route.fulfill({ status: 403, json: { error: 'Access denied' } })
     }
     await route.fallback()
   })
   const point = page.getByTestId('netcdf-globe-point')
   try {
     await page.reload()
-    await expect.poll(() => requests.length).toBe(3)
-    expect(requests.map(request => request.batch?.length ?? 1).sort()).toEqual([1, 4, 4])
+    await expect.poll(() => requests.length).toBe(1)
+    expect(requests[0].batch).toHaveLength(9)
+    expect(requests[0].batch.reduce((cells, w) => cells + w.width * w.height, 0)).toBe(11466)
     await expect(point).toHaveCount(0)
     await expect(host.locator('.section-marker')).toHaveCount(0)
   } finally {
     pending.resolve()
   }
+  if (denied) {
+    await expect(host).toContainText('Access denied')
+    await expect(point).toHaveCount(0)
+    await expect(host.locator('.profile-readout')).toHaveCount(0)
+    await expect(host.locator('.section-marker')).toHaveCount(0)
+    expect(requests).toHaveLength(1)
+    return
+  }
   await expect(point).toHaveText('0.042215000838041306 %')
   await expect(host.locator('.profile-readout')).toBeVisible()
   await expect(host.locator('.section-marker')).toHaveCount(2)
-  expect(requests).toHaveLength(3)
+  expect(requests).toHaveLength(1)
   expect(fixture.lastPoint).toMatchObject({ x: 225, y: 120, indices: [44] })
 })
 

@@ -11,6 +11,16 @@ var localeFS embed.FS
 
 // Develop 模块消息 key 常量
 const (
+	MsgReleaseInvalid    = "develop.release.invalid"
+	MsgReleaseConflict   = "develop.release.conflict"
+	MsgReleaseEvidence   = "develop.release.evidence"
+	MsgReleasePlan       = "develop.release.plan"
+	MsgReleasePermission = "develop.release.permission"
+	MsgReleaseFailed     = "develop.release.failed"
+
+	MsgEnvironmentInvalid              = "develop.environment.invalid"
+	MsgEnvironmentUnavailable          = "develop.environment.unavailable"
+	MsgEnvironmentFailed               = "develop.environment.failed"
 	MsgRevisionInvalid                 = "develop.revision.invalid"
 	MsgRevisionUnchanged               = "develop.revision.unchanged"
 	MsgRevisionFailed                  = "develop.revision.failed"
@@ -34,6 +44,20 @@ const (
 
 	MsgFacadeFieldLabel                    = "develop.workflow.parameters.facade_style_field.label"
 	MsgFacadeFieldDescription              = "develop.workflow.parameters.facade_style_field.description"
+	MsgViewerTitleLabel                    = "develop.workflow.parameters.viewer_title.label"
+	MsgViewerTitleDescription              = "develop.workflow.parameters.viewer_title.description"
+	MsgHeightStrategyLabel                 = "develop.workflow.parameters.height_strategy.label"
+	MsgHeightStrategyDescription           = "develop.workflow.parameters.height_strategy.description"
+	MsgTreeHeightLabel                     = "develop.workflow.parameters.tree_height_m.label"
+	MsgTreeHeightDescription               = "develop.workflow.parameters.tree_height_m.description"
+	MsgTreeHeightFieldLabel                = "develop.workflow.parameters.tree_height_field.label"
+	MsgTreeHeightFieldDescription          = "develop.workflow.parameters.tree_height_field.description"
+	MsgTrunkRadiusLabel                    = "develop.workflow.parameters.trunk_radius_m.label"
+	MsgTrunkRadiusDescription              = "develop.workflow.parameters.trunk_radius_m.description"
+	MsgTreeSegmentsLabel                   = "develop.workflow.parameters.segments.label"
+	MsgTreeSegmentsDescription             = "develop.workflow.parameters.segments.description"
+	MsgRoadThicknessLabel                  = "develop.workflow.parameters.thickness_m.label"
+	MsgRoadThicknessDescription            = "develop.workflow.parameters.thickness_m.description"
 	MsgVehicleStyleLabel                   = "develop.workflow.parameters.vehicle_style.label"
 	MsgVehicleStyleDescription             = "develop.workflow.parameters.vehicle_style.description"
 	MsgFacadeStyleLabel                    = "develop.workflow.parameters.facade_style.label"

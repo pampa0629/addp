@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline'; connect-src blob:; img-src blob: data:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<style>
+:root{color-scheme:dark;--ink:#edf5fa;--soft:#adc1ce;--accent:#77e5cb;--line:#ffffff21}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 54% 36%,#253f52,#0b1824 80%);color:var(--ink);font:14px/1.5 system-ui,sans-serif;overflow:hidden}
+canvas{display:block;touch-action:none}
+header,aside,footer,#status{position:fixed;z-index:1}
+header{top:24px;left:26px;max-width:calc(100% - 320px);pointer-events:none;text-shadow:0 1px 5px #07121e}
+small{display:flex;align-items:center;gap:9px;letter-spacing:2px;font-weight:700;color:var(--accent)}
+h1{font-size:clamp(18px,2vw,27px);margin:7px 0;line-height:1.25;overflow-wrap:anywhere}
+aside,nav,#status{background:#0d1e2cea;border:1px solid var(--line);box-shadow:0 12px 36px #06111d40;border-radius:16px}
+aside{top:24px;right:24px;width:238px;padding:14px 16px}
+summary{font-size:15px;font-weight:600;cursor:pointer}
+#layers{max-height:45vh;overflow:auto;margin:12px 0;border-block:1px solid var(--line);padding:6px 0}
+label{display:flex;gap:10px;align-items:center;cursor:pointer;padding:9px 0}
+label span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+label:has(input:not(:checked)){opacity:.55}
+input{width:16px;height:16px;accent-color:var(--accent);margin:0;flex:none;cursor:pointer}
+b{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:500;color:var(--soft)}
+.row,nav{display:flex;align-items:center;justify-content:space-between;gap:6px}
+button{font:inherit;cursor:pointer;color:inherit;border:none;background:transparent;border-radius:9px;padding:8px 15px}
+button:hover,button:focus-visible{background:#ffffff18}
+.row{font-size:12px;color:var(--soft)}
+.row button{color:var(--accent);padding:4px 6px}
+footer{bottom:22px;left:50%;transform:translateX(-50%);white-space:nowrap;text-align:center}
+nav{padding:5px;justify-content:center;width:max-content;margin:auto}
+nav button:first-child{background:var(--accent);color:#102d33;font-weight:600}
+nav button:first-child:hover{background:#a1f8e3}
+footer p{margin:10px 0 0;color:#daebf6;text-shadow:0 1px 4px #000;font-size:12px}
+#status{top:50%;left:50%;transform:translate(-50%,-50%);padding:18px 26px;text-align:center}
+#status.error{color:#ffc3b0}
+[hidden]{display:none}
+@media(min-width:900px){
+  footer{left:26px;transform:none;text-align:left}
+  nav{margin:0}
+}
+@media(max-width:680px){
+  header{top:14px;left:14px;max-width:calc(100% - 142px)}
+  aside{top:14px;right:14px;width:auto;padding:11px 14px}
+  details[open]{width:min(210px,68vw)}
+  footer{bottom:14px}
+  button{padding:7px 11px}
+}
+</style>
+<!-- {{LICENSE}} -->
+<script type="importmap">{{IMPORTS}}</script>
+<body>
+<header>
+  <small><svg viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" fill="none" stroke-width="1.6"><path d="M2 7 12 2 22 7 12 12Z M2 12 12 17 22 12 M2 17 12 22 22 17"/></svg>ADDP &nbsp; / &nbsp; MODEL3D</small>
+  <h1></h1>
+</header>
+<aside hidden>
+  <details open>
+    <summary data-key="layers"></summary>
+    <div id="layers"></div>
+    <div class="row"><span data-key="count"></span><button id="all" data-key="all"></button></div>
+  </details>
+</aside>
+<footer hidden>
+  <nav>
+    <button id="reset" data-key="reset"></button>
+    <button id="top" data-key="top"></button>
+    <button id="language">EN</button>
+  </nav>
+  <p data-key="help"></p>
+</footer>
+<div id="status" role="status">正在载入三维场景…</div>
+<noscript>请启用 JavaScript / Please enable JavaScript.</noscript>
+<script type="application/octet-stream" id="model">{{MODEL}}</script>
+<script type="module">
+const el = id => document.getElementById(id);
+const messages = {
+  layers: ['场景图层','Layers'], count: ['网格节点数','Mesh nodes'], all: ['全部显示','Show all'],
+  reset: ['复位视角','Reset view'], top: ['俯视','Top view'],
+  help: ['拖动旋转 · 滚轮缩放 · 右键平移','Drag to orbit · Scroll to zoom · Right-drag to pan'],
+  Aerial: ['影像底图','Imagery'], Buildings: ['建筑','Buildings'], Roads: ['道路','Roads'],
+  TreeCandidates: ['树木候选','Tree candidates'], Vehicles: ['车辆','Vehicles'],
+  loading: ['正在解析模型与贴图…','Loading model and textures…'],
+  graphics: ['无法绘制场景，请检查 WebGL 2 和图形加速设置。','Unable to render. Check WebGL 2 and graphics acceleration.'],
+  invalid: ['无法读取模型或查看器，请检查文件完整性和浏览器版本。','Check file integrity and browser compatibility.']
+};
+let lang = 0;
+function translate() {
+  document.documentElement.lang = lang ? 'en' : 'zh-CN';
+  el('language').textContent = lang ? '中文' : 'EN';
+  document.querySelectorAll('[data-key]').forEach(item => item.textContent = messages[item.dataset.key][lang]);
+}
+function show(key) {
+  el('status').hidden = false;
+  el('status').textContent = messages[key][lang];
+  el('status').classList.toggle('error', key !== 'loading');
+}
+function setupLayers(root, doc) {
+  // Flattening thousands of individual features into controls obscures the scene.
+  const source = doc.scenes[doc.scene ?? 0];
+  const groups = root.children.length > 32 ? [root] : root.children;
+  const known = new Set(['Aerial','Roads','Buildings','TreeCandidates','Vehicles']);
+  const toggles = [];
+  for (const [index, group] of groups.entries()) {
+    // One glTF node may become many Three.js meshes, one for each material primitive.
+    const pending = group === root ? [...source.nodes] : [source.nodes[index]];
+    let count = 0;
+    while (pending.length) {
+      const node = doc.nodes[pending.pop()];
+      if (node.mesh !== undefined) count++;
+      for (const child of node.children || []) pending.push(child);
+    }
+    if (!count) continue;
+    const label = document.createElement('label');
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = true;
+    box.onchange = () => { group.visible = box.checked; draw(); };
+    toggles.push(box);
+    const name = document.createElement('span');
+    const title = (group === root ? source.name : doc.nodes[source.nodes[index]].name) || group.name || 'GLB';
+    if (known.has(title)) name.dataset.key = title;
+    name.textContent = title;
+    name.title = title;
+    const value = document.createElement('b');
+    value.textContent = count.toLocaleString('zh-CN');
+    label.append(box, name, value);
+    el('layers').append(label);
+  }
+  el('all').onclick = () => toggles.forEach(box => { if (!box.checked) box.click(); });
+  el('language').onclick = () => { lang = 1 - lang; translate(); };
+  translate();
+  document.querySelector('details').open = innerWidth > 680;
+  document.querySelectorAll('aside,footer').forEach(item => item.hidden = false);
+}
+function readModel() {
+  const data = el('model').textContent;
+  el('model').remove();
+  const bytes = new Uint8Array(data.length / 4 * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0));
+  let offset = 0;
+  for (let i = 0; i < data.length; i += 262144) {
+    const chunk = atob(data.slice(i, i + 262144));
+    for (let j = 0; j < chunk.length; j++) bytes[offset++] = chunk.charCodeAt(j);
+  }
+  if (new DataView(bytes.buffer).getUint32(8, true) !== offset) throw Error('GLB length mismatch');
+  return bytes.buffer;
+}
+let frame, renderer, scene, camera;
+function draw() {
+  if (frame) return;
+  frame = requestAnimationFrame(() => { frame = 0; renderer.render(scene, camera); });
+}
+async function start() {
+  document.querySelector('h1').textContent = document.title;
+  show('loading');
+  const [T, {GLTFLoader}, {OrbitControls}] = await Promise.all([
+    import('three'), import('GLTFLoader'), import('OrbitControls')
+  ]);
+  const manager = new T.LoadingManager();
+  let failed = false;
+  manager.onError = () => { failed = true; };
+  const {scene: root, parser} = await new GLTFLoader(manager).parseAsync(readModel(), '');
+  if (failed) throw Error('GLB texture error');
+  const bounds = new T.Box3().setFromObject(root);
+  const center = bounds.getCenter(new T.Vector3());
+  const size = bounds.getSize(new T.Vector3());
+  const span = Math.max(size.x, size.y, size.z);
+  if (!(span > 0 && Number.isFinite(span))) throw Error('Invalid scene bounds');
+  try {
+    renderer = new T.WebGLRenderer({alpha:true, antialias:true, logarithmicDepthBuffer:true});
+  } catch { show('graphics'); return; }
+  renderer.domElement.addEventListener('webglcontextlost', () => show('graphics'));
+  document.body.prepend(renderer.domElement);
+  scene = new T.Scene();
+  const sun = new T.DirectionalLight(0xfff1d1, 3.2);
+  sun.position.set(2.5, 6, 1.8);
+  scene.add(root, new T.HemisphereLight(0xddeaff, 0x34435a, 2.1), sun);
+  camera = new T.PerspectiveCamera(42, innerWidth/innerHeight, span/10000, span*16);
+  const orbit = new OrbitControls(camera, renderer.domElement);
+  orbit.minDistance = span/1000;
+  orbit.maxDistance = span*12;
+  orbit.addEventListener('change', draw);
+  let overhead = false;
+  function projection() {
+    // Leave room for the near corner of the tilted model and the bottom controls.
+    const inset = overhead || camera.aspect < 1 ? 0 : .095 * innerHeight;
+    camera.setViewOffset(innerWidth, innerHeight, 0, inset, innerWidth, innerHeight);
+  }
+  function view(top) {
+    overhead = top;
+    projection();
+    const direction = top ? new T.Vector3(0,1,0.00001) : new T.Vector3(.62,.5,.72).normalize();
+    orbit.target.copy(center);
+    camera.position.copy(center).addScaledVector(direction, span);
+    camera.lookAt(center);
+    // Fit all eight corners, including portrait windows and elongated sites.
+    const inverse = camera.quaternion.clone().invert();
+    const slope = Math.tan(T.MathUtils.degToRad(camera.fov / 2));
+    const topSpace = 1 - 2 * camera.view.offsetY / innerHeight;
+    let distance = 0;
+    for (const x of [-1,1]) for (const y of [-1,1]) for (const z of [-1,1]) {
+      const p = new T.Vector3(x,y,z).multiply(size).multiplyScalar(.5).applyQuaternion(inverse);
+      const height = p.y > 0 ? p.y / topSpace : -p.y;
+      distance = Math.max(distance, p.z + Math.max(Math.abs(p.x)/camera.aspect, height) / slope);
+    }
+    camera.position.copy(center).addScaledVector(direction, distance * 1.12);
+    orbit.update();
+    draw();
+  }
+  function resize() {
+    camera.aspect = innerWidth / innerHeight;
+    projection();
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setSize(innerWidth, innerHeight);
+    draw();
+  }
+  setupLayers(root, parser.json);
+  el('reset').onclick = () => view(false);
+  el('top').onclick = () => view(true);
+  addEventListener('resize', resize);
+  resize();
+  view(false);
+  renderer.render(scene, camera);
+  el('status').hidden = true;
+}
+start().catch(() => show('invalid'));
+</script>
+</body>
+</html>

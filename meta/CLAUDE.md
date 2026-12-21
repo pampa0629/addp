@@ -166,7 +166,7 @@ service.ScanService
   -> scanruntime.ScanPaths / ScanRefGroups / ScanLeaf
   -> metaitem.StorageFileRef
   -> metaitem.ResolveItems                   # multi / whole / table resolver
-  -> metaitem.InferSingleResourceItem        # 单文件兜底
+  -> metaitem.ResolveSingleResourceItem      # 单文件模型按目录规则核对主项，其余走基础推断
   -> scanprocessor.FileDetectedInput / FileSingleInput
   -> metaenrich / metaattr
   -> repository.UpsertItemWithDepth

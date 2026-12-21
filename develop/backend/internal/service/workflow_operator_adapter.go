@@ -261,11 +261,29 @@ func requireMountedCreate(spec *workflowOperatorAdapterSpec) {
 
 func buildingExtrudeAdapter() workflowOperatorAdapterSpec {
 	return geoJSONModelAdapter("building_extrude", []commonModels.ParameterDescriptor{
+		{Name: "height_strategy", Type: "string", Enum: []string{"fixed", "attribute", "floors", "footprint_heuristic"}, DisplayName: developi18n.MsgHeightStrategyLabel, Description: developi18n.MsgHeightStrategyDescription},
 		{Name: "height_m", Type: "number", Default: 10, DisplayName: developi18n.MsgBuildingHeightMLabel, Description: developi18n.MsgBuildingHeightMDescription},
 		{Name: "facade_style_field", Type: "string", DisplayName: developi18n.MsgFacadeFieldLabel, Description: developi18n.MsgFacadeFieldDescription},
 		{Name: "height_field", Type: "string", DisplayName: developi18n.MsgBuildingHeightFieldLabel, Description: developi18n.MsgBuildingHeightFieldDescription},
 		{Name: "floors_field", Type: "string", DisplayName: developi18n.MsgBuildingFloorsFieldLabel, Description: developi18n.MsgBuildingFloorsFieldDescription},
 		{Name: "floor_height_m", Type: "number", Default: 3, DisplayName: developi18n.MsgBuildingFloorHeightMLabel, Description: developi18n.MsgBuildingFloorHeightMDescription},
+		{Name: "min_area_m2", Type: "number", Default: 0, DisplayName: developi18n.MsgBuildingMinAreaM2Label, Description: developi18n.MsgBuildingMinAreaM2Description},
+	})
+}
+
+func treeModelAdapter() workflowOperatorAdapterSpec {
+	return geoJSONModelAdapter("tree_model", []commonModels.ParameterDescriptor{
+		{Name: "height_m", Type: "number", Default: 6, DisplayName: developi18n.MsgTreeHeightLabel, Description: developi18n.MsgTreeHeightDescription},
+		{Name: "height_field", Type: "string", DisplayName: developi18n.MsgTreeHeightFieldLabel, Description: developi18n.MsgTreeHeightFieldDescription},
+		{Name: "trunk_radius_m", Type: "number", Default: 0.12, DisplayName: developi18n.MsgTrunkRadiusLabel, Description: developi18n.MsgTrunkRadiusDescription},
+		{Name: "segments", Type: "integer", Default: 8, DisplayName: developi18n.MsgTreeSegmentsLabel, Description: developi18n.MsgTreeSegmentsDescription},
+		{Name: "min_area_m2", Type: "number", Default: 0, DisplayName: developi18n.MsgBuildingMinAreaM2Label, Description: developi18n.MsgBuildingMinAreaM2Description},
+	})
+}
+
+func roadModelAdapter() workflowOperatorAdapterSpec {
+	return geoJSONModelAdapter("road_model", []commonModels.ParameterDescriptor{
+		{Name: "thickness_m", Type: "number", Default: 0.08, DisplayName: developi18n.MsgRoadThicknessLabel, Description: developi18n.MsgRoadThicknessDescription},
 		{Name: "min_area_m2", Type: "number", Default: 0, DisplayName: developi18n.MsgBuildingMinAreaM2Label, Description: developi18n.MsgBuildingMinAreaM2Description},
 	})
 }
@@ -277,8 +295,12 @@ func vehicleModelAdapter() workflowOperatorAdapterSpec {
 }
 
 func geoJSONModelAdapter(id string, options []commonModels.ParameterDescriptor) workflowOperatorAdapterSpec {
-	spec := conversionAdapterSpec(id, "GeoJSON", "geojson", "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", options)
-	spec.AccessPlan.SourceFormats = []string{"geojson"}
+	return singleFileModelAdapter(id, "GeoJSON", "geojson", options)
+}
+
+func singleFileModelAdapter(id, label, format string, options []commonModels.ParameterDescriptor) workflowOperatorAdapterSpec {
+	spec := conversionAdapterSpec(id, label, format, "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", options)
+	spec.AccessPlan.SourceFormats = []string{format}
 	spec.AccessPlan.SingleFile = true
 	for i := range spec.PublicParameters {
 		if spec.PublicParameters[i].Name == "source_resource" {
@@ -290,8 +312,11 @@ func geoJSONModelAdapter(id string, options []commonModels.ParameterDescriptor) 
 }
 
 func modelGLBAdapter(id string, options []commonModels.ParameterDescriptor) workflowOperatorAdapterSpec {
-	spec := conversionAdapterSpec(id, "GLB", "glb", "file", "file", nil,
-		"glb", "file", ".glb", "model/gltf-binary", options)
+	target, mime := "glb", "model/gltf-binary"
+	if id == "glb_to_html" {
+		target, mime = "html", "text/html"
+	}
+	spec := conversionAdapterSpec(id, "GLB", "glb", "file", "file", nil, target, "file", "."+target, mime, options)
 	spec.AccessPlan.SourceFormats = []string{"glb"}
 	spec.AccessPlan.SingleFile = true
 	spec.PublicParameters[0].UIConfig["selectable_node_types"] = []string{"file", "object"}
@@ -335,17 +360,23 @@ func twoFileModelAdapter(operator string) workflowOperatorAdapterSpec {
 func model3DWorkflowAdapterSpecs() map[string]workflowOperatorAdapterSpec {
 	return map[string]workflowOperatorAdapterSpec{
 		"building_extrude": buildingExtrudeAdapter(),
+		"aerial_model":     singleFileModelAdapter("aerial_model", "GeoTIFF", "tiff", nil),
+		"tree_model":       treeModelAdapter(),
+		"road_model":       roadModelAdapter(),
 		"vehicle_model":    vehicleModelAdapter(),
 		"building_texture": twoFileModelAdapter("building_texture"),
 		"scene_compose":    twoFileModelAdapter("scene_compose"),
-		"building_facade":  buildingFacadeAdapter(),
-		"osgb_to_glb":      conversionAdapterSpec("osgb_to_glb", "OSGB 模型", "osgb", "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
-		"gltf_to_glb":      conversionAdapterSpec("gltf_to_glb", "glTF 模型", "gltf", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
-		"fbx_to_glb":       conversionAdapterSpec("fbx_to_glb", "FBX 模型", "fbx", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
-		"obj_to_glb":       conversionAdapterSpec("obj_to_glb", "OBJ 模型", "obj", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
-		"stl_to_glb":       conversionAdapterSpec("stl_to_glb", "STL 模型", "stl", "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
-		"dae_to_glb":       conversionAdapterSpec("dae_to_glb", "DAE", "dae", "directory", "parent", []string{"model_3d"}, "glb", "file", ".glb", "model/gltf-binary", nil),
-		"3ds_to_glb":       conversionAdapterSpec("3ds_to_glb", "3DS", "3ds", "directory", "parent", []string{"model_3d"}, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"glb_to_html": modelGLBAdapter("glb_to_html", []commonModels.ParameterDescriptor{
+			{Name: "viewer_title", Type: "string", DisplayName: developi18n.MsgViewerTitleLabel, Description: developi18n.MsgViewerTitleDescription},
+		}),
+		"building_facade": buildingFacadeAdapter(),
+		"osgb_to_glb":     conversionAdapterSpec("osgb_to_glb", "OSGB 模型", "osgb", "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"gltf_to_glb":     conversionAdapterSpec("gltf_to_glb", "glTF 模型", "gltf", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"fbx_to_glb":      conversionAdapterSpec("fbx_to_glb", "FBX 模型", "fbx", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"obj_to_glb":      conversionAdapterSpec("obj_to_glb", "OBJ 模型", "obj", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"stl_to_glb":      conversionAdapterSpec("stl_to_glb", "STL 模型", "stl", "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"dae_to_glb":      conversionAdapterSpec("dae_to_glb", "DAE", "dae", "directory", "parent", []string{"model_3d"}, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"3ds_to_glb":      conversionAdapterSpec("3ds_to_glb", "3DS", "3ds", "directory", "parent", []string{"model_3d"}, "glb", "file", ".glb", "model/gltf-binary", nil),
 		"max_to_glb": conversionAdapterSpec("max_to_glb", "MAX", "max", "directory", "parent", []string{"model_3d"}, "glb", "file", ".glb", "model/gltf-binary", []commonModels.ParameterDescriptor{
 			{Name: "source_unit", Type: "string", Default: "m", Enum: []string{"mm", "cm", "m", "km", "in", "ft", "mi"}, DisplayName: developi18n.MsgWorkflowSourceUnitLabel, Description: developi18n.MsgWorkflowSourceUnitDescription},
 			{Name: "texture_files", Type: "object", DisplayName: developi18n.MsgWorkflowTextureFilesLabel, Description: developi18n.MsgWorkflowTextureFilesDescription},

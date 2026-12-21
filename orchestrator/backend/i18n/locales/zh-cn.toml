@@ -246,3 +246,24 @@ other = "服务身份不可用，本步骤未提交下游执行请求。"
 
 [orchestrator.execution.dispatch_denied]
 other = "下游身份或执行授权校验未通过，本步骤未被接受。"
+
+[orchestrator.error.release_conflict]
+other = "请刷新版本，并检查发布状态、步骤引用及仍在线的依赖编排。"
+
+[orchestrator.error.upgrade_draft]
+other = "草稿与线上版本不同，请在编排中单独处理。"
+
+[orchestrator.error.upgrade_indirect]
+other = "没有可升级的直接引用。间接引用请先升级内层编排。"
+
+[orchestrator.error.upgrade_target]
+other = "目标发布已变化、不可用或仅支持手工运行。"
+
+[orchestrator.error.upgrade_schedule]
+other = "启用中的计划需要创建执行授权主体的权限。"
+
+[orchestrator.error.release_unavailable]
+other = "暂时无法确认发布状态，请核对发布历史。"
+
+[orchestrator.error.rollback_unavailable]
+other = "当前发布无法核实为该目标的直接升级，请在编排中对照版本。"

@@ -47,8 +47,8 @@
       "kind": "implementation",
       "path": "transfer/backend/internal/repository/task_repository.go",
       "anchor": "func (r *TaskRepository) ClaimExecutionWithReview(",
-      "commit": "1b23ff53f45fcb116b87fc03f1372992412ab4a6",
-      "sha256": "ed6099db75d7db7df2b7d1a81f5bdfa6e6a76341040989e33eab05a788ab9328",
+      "commit": "63c7b6e830afe6c6e301a43cafb8766a96621929",
+      "sha256": "03343241823e4d16e7836800adc37cb24e109b4378459be4cda87b0dc42d9658",
       "use": {
         "zh-cn": "手动有界启动仍在同一事务中锁定任务、消费运行审批并登记执行。持续 CDC 登记首次执行时另行核验逐表批准和启动人身份。已确认 Kafka 位点丢失的任务在锁内拒绝登记新的持续执行。",
         "en": "Bounded manual start locks the task, consumes the run approval and records execution in one transaction. Continuous CDC checks the separate target-table approval and starter identity when recording the first execution. The locked task rejects new continuous executions after confirmed Kafka position loss."
@@ -138,11 +138,11 @@
       "kind": "implementation",
       "path": "agent/frontend/src/views/ChatView.vue",
       "anchor": "if (action.name === 'owner.decide')",
-      "commit": "4eef6be488c1d929bc8939001bf0e230da663869",
-      "sha256": "21d11dbf2e75c79ac343e8f83475f6f2aece33952f73c8196ea649f9c1cba3c2",
+      "commit": "21fe66cb9ff53b972d42bb9af00b0b4a8f36832f",
+      "sha256": "823c45334faeb55cc1861a79a67e15082aa93288f7d97871f4de9beab52cc160",
       "use": {
-        "zh-cn": "用户本人决定，成功核验才恢复；409/approval_request_mismatch和410/approval_expired只显示安全提示，其他失败通用，不检查、重试或启动。",
-        "en": "User decides; only verified success resumes. Exact 409/mismatch and 410/expired pairs show safe feedback; other failures are generic, with no check, retry or start."
+        "zh-cn": "错误恢复仅按稳定错误码提供手动入口。本人审批、决定核验和拒绝后不恢复的边界不变。",
+        "en": "Offer manual error recovery by stable code. Personal approval, decision verification and no resume after rejection remain unchanged."
       }
     },
     {
@@ -151,11 +151,11 @@
       "kind": "implementation",
       "path": "agent/backend/graph/factory.py",
       "anchor": "async def _resume_confirmed_start(",
-      "commit": "a4005807a565ce1d685698310256ba68b606c79a",
-      "sha256": "64c6fcb00dd44aefb26869bdaaf282212a52bb52518bb9ffe1be5448b7120e68",
+      "commit": "21fe66cb9ff53b972d42bb9af00b0b4a8f36832f",
+      "sha256": "1c0a3b20ab3f9a0d6a0a1a105f065d8396ce8960ed6ce3710c06ad522cc69aae",
       "use": {
-        "zh-cn": "复核搜索零召回由exhausted证明；原同Run源选择、参数确认、Owner审批及执行读取边界保持。",
-        "en": "Reviewed exhausted-based zero-recall proof; same-run source selection, exact argument review, owner approval and execution-read boundaries remain unchanged."
+        "zh-cn": "字段路径规范化只作用于草稿构建。启动仍需正式审批复核，执行查询保持只读。",
+        "en": "Field path resolution applies only to draft construction. Start still requires formal approval checks and execution lookup remains read-only."
       }
     },
     {
@@ -242,11 +242,11 @@
       "kind": "implementation",
       "path": "agent/backend/i18n.py",
       "anchor": "'transfer_run_expired'",
-      "commit": "4eef6be488c1d929bc8939001bf0e230da663869",
-      "sha256": "d10b932fe89fa661ab50818af5cc313edc3644b23a0b30cce9ac2a3601f9ebd9",
+      "commit": "21fe66cb9ff53b972d42bb9af00b0b4a8f36832f",
+      "sha256": "9eb13143df41f5946d83017da565f66e7feb5de3214b9fa1c8c7c5641a2ad2fe",
       "use": {
-        "zh-cn": "共享双语文案的历史界面变化不改变运行审批和过期提示。",
-        "en": "Shared history feedback changes leave run-approval and expiry messages unchanged."
+        "zh-cn": "通用运行失败使用安全双语提示，启动审批、过期和拒绝提示保持。",
+        "en": "Use safe bilingual run failure messages while preserving start approval, expiration and rejection messages."
       }
     },
     {

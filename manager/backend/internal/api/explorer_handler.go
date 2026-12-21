@@ -138,7 +138,7 @@ func bearerToken(c *gin.Context) string {
 // @Description MinIO 单文件 Parquet 按 Meta DataItem 核验当前读取授权；无可见授权返回 404，仅允许看元数据时返回 metadata_only，不返回数据行 | MinIO single-file Parquet checks current read access for the scanned DataItem; invisible items return 404 and metadata-only grants return metadata_only without rows
 // @Description MinIO 整表 Parquet 每页读取和交付前均核验同一 Meta DataItem 的精确 read Grant；撤权返回 403，不交付数据行 | A whole MinIO Parquet dataset checks the scanned DataItem's exact read Grant before each page is read and delivered; revoked reads return 403 without rows
 // @Description MinIO 整表 Parquet 的 total 为 null，has_more 按当前分片内容判断。 | For whole MinIO Parquet datasets, total is null and has_more reflects the current shards.
-// @Param grid_slice query string false "数值容器网格切片JSON：variable/indices/x/y/width/height，NetCDF 可选 axes=[行维名,列维名]，地幔球面与经纬剖面可选 strides=[行步长,列步长]，或以 variable 和 curtain={depth_indices,columns} 读取地幔侧壁，columns 为纬度和经度索引对，单窗最多4096格，NetCDF 可用 batch 提交同变量2至4窗共至多12288格，按序返回 slices，JSON 最多4096字节，另需manager.content.read | Numeric container grid selection JSON with optional NetCDF axes and sampling strides. NetCDF mantle curtain accepts variable and curtain={depth_indices,columns}, with latitude/longitude index pairs. Up to 4096 cells per window. NetCDF batch accepts 2 to 4 windows of one variable with up to 12288 cells total and returns ordered slices. JSON up to 4096 bytes. Requires manager.content.read"
+// @Param grid_slice query string false "数值容器网格切片JSON：variable/indices/x/y/width/height，NetCDF 可选 axes=[行维名,列维名]，地幔球面与经纬剖面可选 strides=[行步长,列步长]，或以 variable 和 curtain={depth_indices,columns} 读取地幔侧壁，columns 为纬度和经度索引对，单窗最多4096格，NetCDF 可用 batch 提交同变量2至4窗，仅地球恢复（概览、交点、完整深度曲线和可选双剖面）最多9窗，共至多12288格，按序返回 slices，JSON 最多4096字节，另需manager.content.read | Numeric container grid selection JSON with optional NetCDF axes and sampling strides. NetCDF mantle curtain accepts variable and curtain={depth_indices,columns}, with latitude/longitude index pairs. Up to 4096 cells per window. NetCDF batch accepts 2 to 4 windows of one variable (up to 9 only for globe restore with overview, cell, full column and optional paired sections) with up to 12288 cells total and returns ordered slices. JSON up to 4096 bytes. Requires manager.content.read"
 // @Param child_name query string false "容器内部 child 名称，例如 Excel 工作表 | Container child name, e.g. Excel sheet"
 // @Param ref_path query string false "multi child 内的 ref 路径 | Ref path inside a multi child"
 // @Param nested_child_path query string false "嵌套容器内部 child 相对路径 | Relative child path inside a nested container"
@@ -303,7 +303,11 @@ func (h *ExplorerHandler) Preview(c *gin.Context) {
 		if req.Engine.EngineType == "postgresql" && req.ItemType == "table" && protectionSubject.ID != "" && tenant != 0 {
 			req.TablePage = &preview.TablePageRequest{Codec: h.tableCursors, Cursor: cursor, Subject: protectionSubject, Rules: protectionRules}
 		} else if req.Engine.EngineType == "iceberg_rest" && req.ItemType == "table" && tenant != 0 && protectionSubject.ID != "" {
-			req.IcebergPage = h.icebergPreview(tenant, protectionSubject.ID, bearerToken(c), cursor)
+			if h.protectionStore == nil {
+				protectionRequired(c)
+				return
+			}
+			req.IcebergPage = h.icebergPreview(tenant, protectionSubject.ID, bearerToken(c), cursor, protectionProjections)
 		} else if cursor != "" {
 			writeCatalogPreviewError(c, preview.ErrTablePageCursor)
 			return

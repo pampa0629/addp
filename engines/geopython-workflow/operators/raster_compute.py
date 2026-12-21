@@ -1994,21 +1994,24 @@ def vector_rasterize(input_gdf, reference_raster, field=None, burn_value=None, a
 
 
 def _classification_values(values, valid):
-    selected = values[valid]
-    if np.issubdtype(values.dtype, np.floating):
+    return _classification_codes(values[valid])
+
+
+def _classification_codes(selected):
+    if np.issubdtype(selected.dtype, np.floating):
         if np.any(np.abs(selected.astype(np.float64, copy=False)) > 2**53 - 1) or np.any(selected != np.trunc(selected)):
             raise ValueError('floating classification values must be exact safe integers')
-    elif np.issubdtype(values.dtype, np.unsignedinteger):
+    elif np.issubdtype(selected.dtype, np.unsignedinteger):
         if np.any(selected > np.iinfo(np.int64).max):
             raise ValueError('classification values must fit signed Int64')
-    return selected.astype(np.int64)
+    return selected.astype(np.int64, copy=False)
 
 
 def _safe_classification_values(values, valid):
     selected = values[valid]
     if np.any(selected < -(2**53 - 1)) or np.any(selected > 2**53 - 1):
         raise ValueError('classification values must be exact safe integers')
-    return _classification_values(values, valid)
+    return _classification_codes(selected)
 
 
 def raster_polygonize(input_raster, band, connectivity=4):
@@ -2073,6 +2076,9 @@ def raster_polygonize(input_raster, band, connectivity=4):
         feature = layer = vector = classes = mask = dataset = None
 
 
+_STATISTICS_BATCH_VALUES = 32768
+
+
 @dataclass
 class _RasterStatistics:
     total: int = 0
@@ -2082,25 +2088,48 @@ class _RasterStatistics:
     value_sum: Fraction = Fraction(0)
     squares: Fraction = Fraction(0)
 
-    def add(self, values, total):
+    def add(self, values, total, *, weighted=None, weights=None):
         self.total += total
         n = int(values.size)
         if not n:
             return
         self.count += n
-        low, high = float(values.min()), float(values.max())
+        # Keep extrema in the original reduction order, including signed zero.
+        low = high = float(values[0])
+        if n > 1:
+            low, high = float(values.min()), float(values.max())
         self.minimum = min(self.minimum, low)
         self.maximum = max(self.maximum, high)
+        if n == 1:
+            value = Fraction.from_float(low)
+            self.value_sum += value
+            self.squares += value * value
+            if weighted is not None:
+                weighted.add(values, weights)
+            return
+
         # Bound every partial sum of squares before using the native integer path.
-        if (max(abs(low), abs(high)) <= math.isqrt((2**63 - 1) // n)
-                and np.equal(values, np.trunc(values)).all()):
+        native = (max(abs(low), abs(high)) <= math.isqrt((2**63 - 1) // n)
+                  and np.equal(values, np.trunc(values)).all())
+        if native:
             integers = values.astype(np.int64)
             self.value_sum += int(integers.sum())
             self.squares += int(integers @ integers)
-        else:
-            units, shift = _dyadic_units(values)
-            self.value_sum += Fraction(sum(units.flat), 1 << shift)
-            self.squares += Fraction(sum(x * x for x in units.flat), 1 << (2 * shift))
+            if weighted is None:
+                return
+
+        # Limit Python integer buffers, sharing one exact encoding per batch.
+        batch = _STATISTICS_BATCH_VALUES
+        for start in range(0, n, batch):
+            part = slice(start, start + batch)
+            if native:
+                units, shift = integers[part].astype(object), 0
+            else:
+                units, shift = _dyadic_units(values[part])
+                self.value_sum += Fraction(sum(units.flat), 1 << shift)
+                self.squares += Fraction(units @ units, 1 << (2 * shift))
+            if weighted is not None:
+                weighted.add(values[part], weights[part], encoded=(units, shift))
 
     def moments(self, error):
         if not self.count:
@@ -2239,16 +2268,27 @@ class _ZoneWeights:
     include_stddev: bool = False
     squares: Fraction = Fraction(0)
 
-    def add(self, values, weights):
+    def add(self, values, weights, *, encoded=None):
         if not values.size:
             return
+        if values.size == 1:
+            value = Fraction.from_float(float(values[0]))
+            mass = Fraction.from_float(float(weights[0]))
+            self.all_one = self.all_one and mass == 1
+            self.mass += mass
+            product = value * mass
+            self.total += product
+            if self.include_stddev:
+                self.squares += value * product
+            return
         self.all_one = self.all_one and bool(np.all(weights == 1.))
-        values_units, value_shift = _dyadic_units(values)
+        values_units, value_shift = encoded or _dyadic_units(values)
         weight_units, weight_shift = _dyadic_units(weights)
         self.mass += Fraction(sum(weight_units.flat), 1 << weight_shift)
-        self.total += Fraction(sum((values_units * weight_units).flat), 1 << (value_shift + weight_shift))
+        products = values_units * weight_units
+        self.total += Fraction(sum(products.flat), 1 << (value_shift + weight_shift))
         if self.include_stddev:
-            self.squares += Fraction(sum((values_units ** 2 * weight_units).flat),
+            self.squares += Fraction(values_units @ products,
                                      1 << (2 * value_shift + weight_shift))
 
     def summary(self, original, *, error=_zonal_weight_error):
@@ -2314,20 +2354,56 @@ def _zonal_frequency_indices(dataset, band, role, error=_zonal_frequency_error):
     return [band, *alphas]
 
 
+def _add_class_counts(counts, codes):
+    # Small masks cost less to count directly than to allocate sort buffers.
+    if codes.size <= 64:
+        for code in codes.tolist():
+            counts[code] = counts.get(code, 0) + 1
+        return
+    # Boolean selection gave us a private array. Sort only this block.
+    codes.sort()
+    for starts, lengths in _frequency_runs(codes[1:] != codes[:-1]):
+        for code, count in zip(codes[starts].tolist(), lengths):
+            counts[code] = counts.get(code, 0) + count
+
+
+def _frequency_runs(changed):
+    """Group consecutive equal keys. Bound conversions to Python integers."""
+    starts = np.r_[0, np.flatnonzero(changed) + 1]
+    lengths = np.diff(starts, append=changed.size + 1)
+    batch = 8192
+    for start in range(0, starts.size, batch):
+        part = slice(start, start + batch)
+        yield starts[part], lengths[part].tolist()
+
+
+def _add_zone_class_counts(frequencies, zones, classes):
+    # Keep the two signed integer keys separate, even at opposite Int64 limits.
+    order = np.lexsort((classes, zones))
+    zones, classes = zones[order], classes[order]
+    changed = (zones[1:] != zones[:-1]) | (classes[1:] != classes[:-1])
+    for starts, lengths in _frequency_runs(changed):
+        for zone, code, count in zip(zones[starts].tolist(), classes[starts].tolist(), lengths):
+            bucket = frequencies.setdefault(zone, {})
+            bucket[code] = bucket.get(code, 0) + count
+
+
 def _class_frequency_rows(total, classes, *, allow_empty=False, error=_zonal_frequency_error):
+    limit = np.iinfo(np.int64).max
     valid = sum(classes.values())
-    if (not (0 if allow_empty else 1) <= total <= np.iinfo(np.int64).max or valid > total
-            or any(not 0 < count <= np.iinfo(np.int64).max for count in classes.values())):
+    if (not (0 if allow_empty else 1) <= total <= limit or valid > total
+            or any(not 0 < count <= limit for count in classes.values())):
         raise error('numeric')
     if classes:
-        return [[code, count, float(Fraction(count, valid)), total, valid, total-valid]
+        # Both operands are Python integers. Divide before rounding to Float64.
+        return [(code, count, count / valid, total, valid, total-valid)
                 for code, count in sorted(classes.items())]
-    return [[None, 0, None, total, 0, total]]
+    return [(None, 0, None, total, 0, total)]
 
 
 def _zonal_frequency_frame(totals, frequencies):
     columns = ['zone_value', 'class_value', 'count', 'proportion', 'total_count', 'valid_count', 'invalid_count']
-    rows = [[zone, *row] for zone in sorted(totals)
+    rows = [(zone, *row) for zone in sorted(totals)
             for row in _class_frequency_rows(totals[zone], frequencies.get(zone, {}))]
     result = pd.DataFrame(rows, columns=columns)
     return result.astype({name: 'Int64' if name == 'class_value' else 'Float64' if name == 'proportion' else 'int64'
@@ -2366,14 +2442,13 @@ def _zonal_class_frequency(input_raster, zones_raster, band, zones_band):
             for code, count in zip(codes, counts):
                 zone = int(code)
                 totals[zone] = totals.get(zone, 0) + int(count)
-            # Preserve integer identities in both roles; never combine them through Float64.
-            pairs = np.empty(len(class_codes), dtype=[('zone', 'int64'), ('class', 'int64')])
-            pairs['zone'], pairs['class'] = zone_codes[required[zone_valid]], class_codes
-            members, counts = np.unique(pairs, return_counts=True)
-            for member, count in zip(members, counts):
-                bucket = frequencies.setdefault(int(member['zone']), {})
-                code = int(member['class'])
-                bucket[code] = bucket.get(code, 0) + int(count)
+            if not class_codes.size:
+                continue
+            if codes.size == 1:
+                _add_class_counts(frequencies.setdefault(int(codes[0]), {}), class_codes)
+                continue
+            members = zone_codes if class_codes.size == zone_codes.size else zone_codes[required[zone_valid]]
+            _add_zone_class_counts(frequencies, members, class_codes)
         return _zonal_frequency_frame(totals, frequencies)
     finally:
         dataset = zones = None
@@ -2413,21 +2488,30 @@ def raster_zonal_statistics(input_raster, zones_raster, band, zones_band, percen
             height, width = arrays[0].shape
             _, _, values, valid = next(_blocks(dataset, [band], window=(x, y, width, height), native=True))
             selected_valid = valid[0][masks[0]]
-            selected_values = values[0][masks[0]].astype(np.float64)
+            selected_values = values[0][masks[0]].astype(np.float64, copy=False)
             if weighted:
                 mass_values = _zonal_weight_block(weights_source, weights_band, (x, y, width, height),
                                                   masks[0] & valid[0], _zonal_weight_error)
-                selected_weights = mass_values[masks[0]].astype(np.float64)
+                selected_weights = mass_values[masks[0]].astype(np.float64, copy=False)
             # Sort once per block; never scan the full block once per classification.
+            complete = selected_valid.all()
             order = np.argsort(classes, kind='stable')
-            codes, starts, counts = np.unique(classes[order], return_index=True, return_counts=True)
-            for code, start, count in zip(codes, starts, counts):
-                group = order[start:start + count]
-                statistics.setdefault(int(code), _RasterStatistics()).add(
-                    selected_values[group][selected_valid[group]], int(count))
+            ordered = classes[order]
+            # Compare adjacent Int64 codes directly, including both signed limits.
+            boundaries = np.flatnonzero(ordered[1:] != ordered[:-1]) + 1
+            for start, stop in pairwise(np.concatenate(([0], boundaries, [order.size]))):
+                if start == stop:
+                    continue
+                code = int(ordered[start])
+                group = order[start:stop]
+                members = group if complete else group[selected_valid[group]]
+                stats = statistics.setdefault(code, _RasterStatistics())
                 if weighted:
-                    weighted_statistics.setdefault(int(code), _ZoneWeights(include_stddev=include_weighted_stddev)).add(
-                        selected_values[group][selected_valid[group]], selected_weights[group][selected_valid[group]])
+                    accumulator = weighted_statistics.setdefault(code, _ZoneWeights(include_stddev=include_weighted_stddev))
+                    stats.add(selected_values[members], len(group), weighted=accumulator, weights=selected_weights[members])
+                else:
+                    stats.add(selected_values[members], len(group))
+            del ordered  # Release the sorted codes before the next block or percentile buffer.
             if runs is not None:
                 records = np.empty(int(selected_valid.sum()), dtype=_ZONAL_PERCENTILE_DTYPE)
                 records['zone'] = classes[selected_valid]
@@ -2529,21 +2613,31 @@ def _vector_area_geometry(geometry, transform):
 
 
 def _vector_area_fractions(geometry, x, y, shape):
-    from shapely import box, intersection, area, is_valid
+    from shapely import area, box, covers, intersection, intersects, is_valid, prepare
     from shapely.errors import GEOSException
     height, width = shape
     result = np.empty(height*width, dtype=np.float64)
     try:
+        # The transformed geometry is private to this zone, reused across blocks.
+        prepare(geometry)
         for start in range(0, result.size, 4096):
             indices = np.arange(start, min(start+4096, result.size))
             rows, columns = np.divmod(indices, width)
             cells = box(x+columns, y+rows, x+columns+1, y+rows+1)
-            overlaps = intersection(cells, geometry)
+            # Only partial cells need an overlay. Test whole cells against the
+            # polygon (including holes), independently of GDAL centre coverage.
+            full = covers(geometry, cells)
+            partial = ~full & intersects(geometry, cells)
+            block = result[start:start+len(indices)]
+            block[:] = full
+            if not partial.any():
+                continue
+            overlaps = intersection(cells[partial], geometry)
             values = area(overlaps)
             if (not is_valid(overlaps).all() or not np.isfinite(values).all()
                     or np.any(values < 0) or np.any(values > 1)):
                 raise _vector_area_error('geometry')
-            result[start:start+len(indices)] = values
+            block[partial] = values
     except GEOSException as cause:
         raise _vector_area_error('geometry') from cause
     return result.reshape(shape)
@@ -2555,10 +2649,16 @@ class _VectorAreaStatistics:
     weighted: _ZoneWeights = field(default_factory=_ZoneWeights)
 
     def add(self, values, valid, fractions):
-        units, shift = _dyadic_units(fractions)
-        self.covered += Fraction(sum(units.flat), 1 << shift)
-        selected = valid & (fractions > 0)
-        self.weighted.add(values[selected].astype(np.float64), fractions[selected])
+        # Bound exact integer buffers even for a densely covered 512x512 block.
+        rows = max(1, _STATISTICS_BATCH_VALUES // fractions.shape[1])
+        for start in range(0, len(fractions), rows):
+            part = slice(start, start + rows)
+            weights = fractions[part]
+            units, shift = _dyadic_units(weights)
+            self.covered += Fraction(sum(units.flat), 1 << shift)
+            del units
+            selected = valid[part] & (weights > 0)
+            self.weighted.add(values[part][selected].astype(np.float64), weights[selected])
 
     def summary(self, scale):
         try:
@@ -2607,7 +2707,7 @@ def _vector_frequency_error(code):
 
 
 @contextmanager
-def _vector_zone_blocks(dataset, geometry, indices, all_touched, window):
+def _vector_zone_blocks(dataset, reference, geometry, indices, all_touched, window):
     """One coverage path shared by numeric and categorical polygon statistics."""
     vector = layer = feature = coverage = iterator = None
     try:
@@ -2615,7 +2715,7 @@ def _vector_zone_blocks(dataset, geometry, indices, all_touched, window):
             yield iter(())
             return
         vector = ogr.GetDriverByName('Memory').CreateDataSource('')
-        layer = vector.CreateLayer('zone', _crs(dataset.GetProjection()), ogr.wkbUnknown)
+        layer = vector.CreateLayer('zone', reference, ogr.wkbUnknown)
         feature = ogr.Feature(layer.GetLayerDefn())
         feature.SetGeometry(ogr.CreateGeometryFromWkb(geometry.wkb))
         if layer.CreateFeature(feature) != 0:
@@ -2629,7 +2729,7 @@ def _vector_zone_blocks(dataset, geometry, indices, all_touched, window):
                 coverage = gdal.GetDriverByName('MEM').Create('', width, height, 1, gdal.GDT_Byte)
                 origin = gdal.ApplyGeoTransform(transform, x, y)
                 coverage.SetGeoTransform((origin[0], transform[1], transform[2], origin[1], transform[4], transform[5]))
-                coverage.SetProjection(dataset.GetProjection())
+                coverage.SetSpatialRef(reference)
                 coverage.GetRasterBand(1).Fill(0)
                 layer.ResetReading()
                 options = ['ALL_TOUCHED='+('TRUE' if all_touched else 'FALSE')]
@@ -2667,7 +2767,8 @@ def _vector_zonal_class_frequency(input_raster, input_gdf, band, all_touched, fi
     try:
         dataset = _open(input_raster)
         try:
-            if input_gdf.crs is None or not _crs(input_gdf.crs.to_wkt()).IsSame(_crs(dataset.GetProjection())):
+            reference = _crs(dataset.GetProjection())
+            if input_gdf.crs is None or not _crs(input_gdf.crs.to_wkt()).IsSame(reference):
                 raise ValueError('CRS mismatch')
         except (ValueError, RuntimeError) as cause:
             raise _vector_frequency_error('crs') from cause
@@ -2680,7 +2781,7 @@ def _vector_zonal_class_frequency(input_raster, input_gdf, band, all_touched, fi
         for position, geometry in enumerate(geometries):
             total, classes = 0, {}
             window = _zone_window(dataset, geometry.bounds)
-            with _vector_zone_blocks(dataset, geometry, indices, all_touched, window) as blocks:
+            with _vector_zone_blocks(dataset, reference, geometry, indices, all_touched, window) as blocks:
                 for _, _, arrays, masks, covered in blocks:
                     required = covered & masks[0]
                     for alpha, valid in zip(arrays[1:], masks[1:]):
@@ -2689,10 +2790,7 @@ def _vector_zonal_class_frequency(input_raster, input_gdf, band, all_touched, fi
                         values = _safe_classification_values(arrays[0], required)
                     except ValueError as cause:
                         raise _vector_frequency_error('classes') from cause
-                    codes, counts = np.unique(values, return_counts=True)
-                    for code, count in zip(codes, counts):
-                        code = int(code)
-                        classes[code] = classes.get(code, 0)+int(count)
+                    _add_class_counts(classes, values)
                     total += int(covered.sum())
             members = _class_frequency_rows(total, classes, allow_empty=True, error=_vector_frequency_error)
             rows.extend(members)
@@ -2763,7 +2861,8 @@ def raster_vector_zonal_statistics(input_raster, input_gdf, band, all_touched=Fa
         raise _vector_zonal_summary_error('columns', 'Statistics columns must not overwrite input columns')
     dataset = _open(input_raster)
     _, _, transform = _grid(dataset, error=_vector_zonal_summary_error)
-    if input_gdf.crs is None or not _crs(input_gdf.crs.to_wkt(), error=_vector_zonal_summary_error).IsSame(_crs(dataset.GetProjection())):
+    reference = _crs(dataset.GetProjection())
+    if input_gdf.crs is None or not _crs(input_gdf.crs.to_wkt(), error=_vector_zonal_summary_error).IsSame(reference):
         raise _vector_zonal_summary_error('crs', 'Vector zones and raster must have the same explicit CRS')
     if _band(dataset, band, error=_vector_zonal_summary_error).GetColorInterpretation() == gdal.GCI_AlphaBand:
         raise _vector_zonal_summary_error('alpha', 'Vector zonal statistics require a data band, not alpha')
@@ -2782,7 +2881,7 @@ def raster_vector_zonal_statistics(input_raster, input_gdf, band, all_touched=Fa
             weighted_statistics = _ZoneWeights(include_stddev=include_weighted_stddev) if weighted else None
             window = _zone_window(dataset, geometry.bounds)
             with _percentile_runs(dataset, window=window) if requested and window is not None else nullcontext() as runs:
-                with _vector_zone_blocks(dataset, geometry, [band], all_touched, window) as blocks:
+                with _vector_zone_blocks(dataset, reference, geometry, [band], all_touched, window) as blocks:
                     for x, y, arrays, masks, covered in blocks:
                         height, width = arrays[0].shape
                         required = covered & masks[0]
@@ -3452,8 +3551,24 @@ def _focal_weight_kernel(weights, window_size, *, method='weighted_mean', circle
 
 def _focal_weighted_values(values, valid, cx, cy, shape, window_size, units, center_valid, *, method, weight_scale):
     radius = window_size // 2
-    terms = ((i // window_size - radius, i % window_size - radius, weight)
-             for i, weight in enumerate(units) if weight)
+    nonzero = tuple((i // window_size - radius, i % window_size - radius, weight)
+                    for i, weight in enumerate(units) if weight)
+    # A one-support kernel is common for point-like circular windows.  Its
+    # exact result is a direct sample, with zero population deviation.  Avoid
+    # constructing dyadic object planes while preserving the same mask and
+    # absolute-weight semantics as the general moment path.
+    if len(nonzero) == 1 and method.removeprefix('weighted_') in ('mean', 'stddev'):
+        dy, dx, weight = nonzero[0]
+        base_method = method.removeprefix('weighted_')
+        sample = values[cy+dy:cy+dy+shape[0], cx+dx:cx+dx+shape[1]]
+        selected = center_valid & valid[cy+dy:cy+dy+shape[0], cx+dx:cx+dx+shape[1]]
+        result = np.full(shape, np.nan)
+        if base_method == 'stddev':
+            result[selected] = 0.
+        elif base_method == 'mean':
+            result[selected] = sample[selected]
+        return result
+    terms = iter(nonzero)
     return _focal_moments(values, valid, cx, cy, shape, terms, center_valid,
                           method=method.removeprefix('weighted_'), weight_scale=weight_scale)
 
@@ -3486,11 +3601,20 @@ def _focal_square_extrema(values, valid, cx, cy, shape, window_size, method):
     return reduce(window, axis=(-2, -1))
 
 
-def _focal_kernel_sum(block, cx, cy, shape, terms):
+def _focal_kernel_sum(block, cx, cy, shape, terms, *, centers=None):
     """Group equal integer coefficients without changing the selected offsets."""
+    if centers is not None:
+        # Flat indices include the halo. Gather only one offset at a time.
+        flat = block.ravel()
+        total = np.zeros(centers.size, dtype=block.dtype)
+        for dy, dx, weight in terms:
+            sample = flat[centers + (dy * block.shape[1] + dx)]
+            total += sample if weight == 1 else sample * weight
+        return total
+
     height, width = shape
-    total = np.zeros(shape, dtype=block.dtype)
     if all(weight == 1 for _, _, weight in terms):
+        total = np.zeros(shape, dtype=block.dtype)
         # Circular windows often have several rows with identical column offsets.
         # Compare actual membership, including gaps in a sparse unit-weight kernel.
         rows = {}
@@ -3510,16 +3634,70 @@ def _focal_kernel_sum(block, cx, cy, shape, terms):
                 total += strip[:, cx+dx:cx+dx+width]
         return total
 
+    # With distinct coefficients there is no repeated weight to factor out.
+    # Dot products over row views keep Python integer arithmetic exact and
+    # avoid materializing a full plane of products for every offset.
+    # For small edge blocks the view setup costs more than it saves.
+    if block.dtype == object and height * width > 256 and len({weight for _, _, weight in terms}) == len(terms):
+        rows = {}
+        for dy, dx, weight in terms:
+            rows.setdefault(dy, []).append((dx, weight))
+        # Do not bridge gaps left by zero weights.
+        if all(x2 == x1 + 1 for row in rows.values() for (x1, _), (x2, _) in pairwise(row)):
+            total = None
+            for dy, row in rows.items():
+                left = cx + row[0][0]
+                strip = block[cy+dy:cy+dy+height, left:left+width+len(row)-1]
+                windows = np.lib.stride_tricks.sliding_window_view(strip, len(row), axis=1)
+                part = windows @ np.array([weight for _, weight in row], dtype=object)
+                if total is None:
+                    total = part
+                else:
+                    total += part
+                del part
+            return total
+
+    total = np.zeros(shape, dtype=block.dtype)
     regions = {}
+
+    def accumulate(dest, by_weight):
+        for weight, samples in by_weight.items():
+            part = samples[0]
+            if len(samples) > 1:
+                part = part.copy()
+                for sample in samples[1:]:
+                    part += sample
+            dest += part if weight == 1 else part * weight
+
+    # Only identical (column, coefficient) patterns can share vertical sums.
+    # Single-column repeats save no additions. Keep small edge blocks direct.
+    if block.dtype == object and height * width > 256 and len({w for _, _, w in terms}) < len(terms):
+        rows = {}
+        for dy, dx, weight in terms:
+            rows.setdefault(cy + dy, []).append((cx + dx, weight))
+        groups = {}
+        for y, row in rows.items():
+            groups.setdefault(tuple(row), []).append(y)
+        if any(len(row) > 1 and len(offsets) > 1 for row, offsets in groups.items()):
+            # Limit the intermediate Python integer arrays to one strip.
+            for start in range(0, height, 32):
+                dest = total[start:start+32]
+                regions.clear()
+                for row, offsets in groups.items():
+                    first = start + offsets[0]
+                    strip = block[first:first+len(dest)]
+                    if len(offsets) > 1:
+                        strip = strip.copy()
+                        for y in offsets[1:]:
+                            strip += block[start+y:start+y+len(dest)]
+                    for x, weight in row:
+                        regions.setdefault(weight, []).append(strip[:, x:x+width])
+                accumulate(dest, regions)
+            return total
+
     for dy, dx, weight in terms:
-        regions.setdefault(weight, []).append(np.s_[cy+dy:cy+dy+height, cx+dx:cx+dx+width])
-    for weight, positions in regions.items():
-        part = block[positions[0]]
-        if len(positions) > 1:
-            part = part.copy()
-            for region in positions[1:]:
-                part += block[region]
-        total += part if weight == 1 else part * weight
+        regions.setdefault(weight, []).append(block[cy+dy:cy+dy+height, cx+dx:cx+dx+width])
+    accumulate(total, regions)
     return total
 
 
@@ -3529,6 +3707,15 @@ def _focal_moments(values, valid, cx, cy, shape, terms, center_valid, *, method,
     stddev = method == 'stddev'
     terms = tuple(terms)
     mass_bound = sum(weight for _, _, weight in terms)
+    indices = centers = None
+    # Nonuniform kernels have at least one integer coefficient above one
+    # after common-factor reduction. Gather only for sparse output blocks.
+    if square_size is None and mass_bound > len(terms) and np.count_nonzero(center_valid) * 8 <= center_valid.size:
+        indices = np.flatnonzero(center_valid)
+        if not indices.size:
+            return np.full(shape, np.nan)
+        rows, cols = divmod(indices, shape[1])
+        centers = (rows + cy) * values.shape[1] + (cols + cx)
     # Use Int64 only when every partial sum, and both terms of the variance
     # numerator, fit. For direct division both operands must be exact Float64.
     bound = math.isqrt(2**63 - 1) if stddev else 2**53
@@ -3550,27 +3737,49 @@ def _focal_moments(values, valid, cx, cy, shape, terms, center_valid, *, method,
             mass_type = np.int32
         else:
             mass_type = np.int64 if mass_bound <= 2**63 - 1 else object
-        denominator = _focal_kernel_sum(valid.astype(mass_type), cx, cy, shape, terms)
-        numerator = _focal_kernel_sum(encoded, cx, cy, shape, terms)
+        denominator = _focal_kernel_sum(valid.astype(mass_type), cx, cy, shape, terms, centers=centers)
+        numerator = _focal_kernel_sum(encoded, cx, cy, shape, terms, centers=centers)
         if stddev:
-            squares = _focal_kernel_sum(encoded * encoded, cx, cy, shape, terms)
-    result = np.full(shape, np.nan)
-    selected = center_valid & (denominator != 0)
+            squares = _focal_kernel_sum(encoded * encoded, cx, cy, shape, terms, centers=centers)
+    result = np.full(denominator.shape, np.nan)
+    selected = denominator != 0
+    if indices is None:
+        selected &= center_valid
+
+    def expand_result():
+        if indices is None:
+            return result
+        expanded = np.full(shape, np.nan)
+        expanded.ravel()[indices] = result
+        return expanded
+
     if native and not stddev and weight_scale == 1:
         np.divide(numerator, denominator if method == 'mean' else 1, out=result, where=selected)
-        return result
+        return expand_result()
 
     @lru_cache(maxsize=512)
-    def deviation(variance_numerator, mass):
+    def deviation(variance_numerator, mass=mass_bound):
         if variance_numerator < 0:
             raise _focal_error('weighted_stddev_numeric')
         # Midpoint comparison is invariant under a common factor. Avoid a GCD per cell.
-        return _sqrt_ratio(variance_numerator, mass * mass << (2 * shift),
+        divisor = full_divisor if mass == mass_bound else mass * mass << (2 * shift)
+        return _sqrt_ratio(variance_numerator, divisor,
                            error=lambda: _focal_error('weighted_stddev_numeric'), allow_rounded_zero=True)
 
     if stddev:
+        full_divisor = mass_bound * mass_bound << (2 * shift)
         squares *= denominator
         squares -= numerator * numerator
+        if not native and mass_bound > len(terms) and squares.shape == shape:
+            # Full support shares one exact divisor. Partial windows retain
+            # their own mass, including along the raster edges and NoData gaps.
+            full = selected & (denominator == mass_bound)
+            count = np.count_nonzero(full)
+            if count * 2 >= full.size:
+                if count == full.size:
+                    return np.fromiter(map(deviation, squares.flat), dtype=float, count=count).reshape(shape)
+                result[full] = np.fromiter(map(deviation, squares[full]), dtype=float, count=count)
+                selected &= ~full
     # Reuse contiguous views instead of building flat iterators for every cell.
     totals = (squares if stddev else numerator).ravel()
     masses = denominator.ravel()
@@ -3591,7 +3800,7 @@ def _focal_moments(values, valid, cx, cy, shape, terms, center_valid, *, method,
         if not math.isfinite(value):
             raise _focal_error('weighted_stddev_numeric' if stddev else 'weighted_numeric')
         output[index] = value
-    return result
+    return expand_result()
 
 
 def _focal_circle_window(dataset, radius_metres):
@@ -4128,15 +4337,16 @@ def raster_boundary_clean(input_raster, band, rounds=1):
             checked = _safe_classification_values(arrays[0], masks[0])
         except ValueError as error:
             raise _boundary_error('classes') from error
-        classes, frequencies = np.unique(checked, return_counts=True)
-        for value, frequency in zip(classes, frequencies):
-            value = int(value)
-            counts[value] = counts.get(value, 0) + int(frequency)
-    # Ranks are integers; even adjacent safe-integer class codes remain distinct.
-    order = sorted(counts, key=lambda value: (counts[value], -value))
-    rank = {value: index for index, value in enumerate(order)}
-    classes = np.asarray(sorted(counts), dtype=np.float64)
-    priorities = np.asarray([rank[int(value)] for value in classes], dtype=np.int64)
+        _add_class_counts(counts, checked)
+    # Larger ranks win. On equal counts the smaller code must have the larger rank.
+    classes = np.fromiter(counts, dtype=np.int64, count=len(counts))
+    frequencies = np.fromiter(counts.values(), dtype=np.int64, count=len(counts))
+    order = np.lexsort((-classes, frequencies))
+    priorities = np.empty_like(classes)
+    priorities[order] = np.arange(len(classes))
+    by_code = np.argsort(classes)
+    classes, priorities = classes[by_code].astype(np.float64), priorities[by_code]
+    del counts, frequencies, order, by_code
     first_path = output_path = None
     try:
         output_path = _boundary_clean_round(dataset, band, classes, priorities)

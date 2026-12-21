@@ -219,3 +219,15 @@ CREATE TABLE IF NOT EXISTS application_managers (
     membership_id bigint unsigned NOT NULL,
     PRIMARY KEY (tenant_id, service_type, service_id, membership_id)
 );
+
+CREATE TABLE IF NOT EXISTS query_access_rules (
+    tenant_id bigint unsigned NOT NULL,
+    query_service_id bigint unsigned NOT NULL,
+    membership_id bigint unsigned NOT NULL,
+    owner_id bigint unsigned NOT NULL,
+    permission varchar(64) NOT NULL,
+    effect varchar(16) NOT NULL,
+    granted_at datetime(6) NOT NULL,
+    revoked_at datetime(6) NULL,
+    PRIMARY KEY (tenant_id, query_service_id, membership_id)
+);

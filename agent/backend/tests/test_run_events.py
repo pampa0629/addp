@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 from ag_ui.core import StateSnapshotEvent
 
 from protocol.a2ui import table_preview_surface, transfer_config_check_presentation, transfer_config_check_surface
+from i18n import run_error_message
 from services.messages import bounded_message_parts
 from services.run_events import RUN_EVENT_MAX_BYTES, append_run_event, encode_replayed_event, replay_payload
 
@@ -228,7 +229,8 @@ class AgentRunEventTests(unittest.IsolatedAsyncioTestCase):
         events = [json.loads(line[6:]) for chunk in chunks for line in chunk.splitlines() if line.startswith("data: ")]
         self.assertEqual(events[-1]["type"], "RUN_ERROR")
         self.assertEqual(events[-1]["code"], "manager_search_isolated")
-        self.assertEqual(events[-1]["message"], message)
+        safe_message = run_error_message("en-US", "manager_search_isolated")
+        self.assertEqual(events[-1]["message"], safe_message)
         self.assertNotIn("RUN_FINISHED", [event["type"] for event in events])
         self.assertEqual(events[-2]["snapshot"]["status"], "failed")
         self.assertEqual(complete_step.await_args.kwargs["status"], "failed")
@@ -237,14 +239,14 @@ class AgentRunEventTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set_status.await_args.kwargs["error_source"], "owner")
         self.assertEqual(set_status.await_args.kwargs["error_code"], "manager_search_isolated")
         if interleaved:
-            self.assertEqual(db.added[0].content, "已经获取的结果\n\n" + message)
+            self.assertEqual(db.added[0].content, "已经获取的结果\n\n" + safe_message)
             self.assertEqual([part["type"] for part in db.added[0].parts], ["text", "presentation_ref", "text"])
-            self.assertEqual(db.added[0].parts[-1], {"type": "text", "text": "\n\n" + message})
+            self.assertEqual(db.added[0].parts[-1], {"type": "text", "text": "\n\n" + safe_message})
             visible_events = [event["type"] for event in events if event["type"] in {"TEXT_MESSAGE_CONTENT", "ACTIVITY_SNAPSHOT"}]
             self.assertEqual(visible_events, ["TEXT_MESSAGE_CONTENT", "ACTIVITY_SNAPSHOT", "TEXT_MESSAGE_CONTENT"])
         else:
-            self.assertEqual(db.added[0].content, message)
-            self.assertEqual(db.added[0].parts, [{"type": "text", "text": message}])
+            self.assertEqual(db.added[0].content, safe_message)
+            self.assertEqual(db.added[0].parts, [{"type": "text", "text": safe_message}])
 
     def test_tool_arguments_are_not_replayable(self):
         self.assertIsNone(

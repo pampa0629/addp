@@ -163,3 +163,34 @@ func TestStrategyRequiresPepperAndPersistentLimiter(t *testing.T) {
 		t.Fatal("NewStrategy() accepted a short User Code pepper")
 	}
 }
+
+func TestOAuthExpiryIsExclusive(t *testing.T) {
+	strategy := newTestStrategy(t, &recordingPollLimiter{})
+	end := time.Date(2027, 1, 1, 0, 0, 0, 0, time.FixedZone("UTC+8", 8*3600))
+	for _, tc := range []struct {
+		kind     fosite.TokenType
+		issue    func(context.Context, fosite.Requester) (string, string, error)
+		validate func(context.Context, fosite.Requester, string) error
+	}{
+		{fosite.AccessToken, strategy.GenerateAccessToken, strategy.ValidateAccessToken},
+		{fosite.RefreshToken, strategy.GenerateRefreshToken, strategy.ValidateRefreshToken},
+		{fosite.AuthorizeCode, strategy.GenerateAuthorizeCode, strategy.ValidateAuthorizeCode},
+	} {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			r := fosite.NewRequest()
+			r.Session = NewIAMSession()
+			r.Session.SetExpiresAt(tc.kind, end)
+			token, _, err := tc.issue(t.Context(), r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, delta := range []time.Duration{-time.Microsecond, 0, time.Microsecond} {
+				strategy.now = func() time.Time { return end.UTC().Add(delta) }
+				err := tc.validate(t.Context(), r, token)
+				if (delta < 0 && err != nil) || (delta >= 0 && !errors.Is(err, fosite.ErrTokenExpired)) {
+					t.Fatalf("offset %s: %v", delta, err)
+				}
+			}
+		})
+	}
+}

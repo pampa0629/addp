@@ -14,7 +14,7 @@ import (
 
 func TestTaskRevisionLifecycle(t *testing.T) {
 	db := newNotebookHandlerTestDB(t)
-	if err := db.AutoMigrate(&models.DevTaskRevision{}); err != nil {
+	if err := db.AutoMigrate(&models.DevTaskRevision{}, &models.TaskRelease{}); err != nil {
 		t.Fatal(err)
 	}
 	repo := repository.NewDevTaskRepository(db)

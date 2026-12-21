@@ -2585,7 +2585,15 @@ def test_manager_tiff_rejects_semantic_tampering_even_with_rewritten_receipt(man
     edited=tmp_path/'small-edited.tif'
     options=['COMPRESS=DEFLATE','BLOCKSIZE='+('128' if fault=='tiles' else '512'),
              'OVERVIEWS='+('FORCE_USE_EXISTING' if fault=='overview' else 'NONE')]
-    if fault=='plain_tiff':out=gdal.Translate(str(edited),ds,format='GTiff',creationOptions=['TILED=YES','BLOCKXSIZE=512','BLOCKYSIZE=512'])
+    if fault=='plain_tiff':
+        # A single tiled GTiff can itself be a valid COG. Add the NoData tag
+        # after flushing the tile so the enlarged IFD follows the pixel data.
+        out=gdal.GetDriverByName('GTiff').Create(str(edited),ds.RasterXSize,ds.RasterYSize,1,band.DataType,
+            options=['TILED=YES','BLOCKXSIZE=512','BLOCKYSIZE=512','COMPRESS=DEFLATE'])
+        assert out is not None
+        assert out.GetRasterBand(1).WriteArray(band.ReadAsArray())==gdal.CE_None
+        out.FlushCache()
+        assert out.GetRasterBand(1).SetNoDataValue(band.GetNoDataValue())==gdal.CE_None
     else:
         # A redundant -ot hides MEM overviews behind Translate's VRT in GDAL
         # 3.8. Only the dtype fault should request a sample type conversion.
@@ -2593,15 +2601,12 @@ def test_manager_tiff_rejects_semantic_tampering_even_with_rewritten_receipt(man
         out=gdal.Translate(str(edited),ds,format='COG',creationOptions=options,**type_options)
     assert out is not None
     out=band=ds=None
-    if fault=='overview':
+    if fault in ('overview','plain_tiff'):
         # Prove the intended semantic fault survived serialization before
         # rewriting the receipt or asking the independent oracle to reject it.
         changed=gdal.Open(str(edited))
         assert changed is not None
         changed_band=changed.GetRasterBand(1)
-        assert changed_band.GetOverviewCount()==1
-        overview=changed_band.GetOverview(0)
-        assert (overview.XSize,overview.YSize)==(120,60)
         source=gdal.Open(str(original))
         source_band=source.GetRasterBand(1)
         assert source_band.GetOverviewCount()==0
@@ -2612,15 +2617,26 @@ def test_manager_tiff_rejects_semantic_tampering_even_with_rewritten_receipt(man
         values=source_band.ReadAsArray()
         assert np.array_equal(changed_band.ReadAsArray(),values,equal_nan=True)
         assert np.array_equal(changed_band.GetMaskBand().ReadAsArray(),source_band.GetMaskBand().ReadAsArray())
-        assert np.array_equal(overview.ReadAsArray(),values[::2,::2],equal_nan=True)
         assert changed.GetFileList()==[str(edited)]
-        assert changed.GetMetadataItem('LAYOUT','IMAGE_STRUCTURE')=='COG'
-        overview=changed_band=changed=source_band=source=None
+        if fault=='overview':
+            assert changed_band.GetOverviewCount()==1
+            overview=changed_band.GetOverview(0)
+            assert (overview.XSize,overview.YSize)==(120,60)
+            assert np.array_equal(overview.ReadAsArray(),values[::2,::2],equal_nan=True)
+            assert changed.GetMetadataItem('LAYOUT','IMAGE_STRUCTURE')=='COG'
+            overview=None
+        else:
+            assert changed_band.GetOverviewCount()==0
+            tile=int(changed_band.GetMetadataItem('BLOCK_OFFSET_0_0','TIFF'))
+            assert 0<tile<int(changed_band.GetMetadataItem('IFD_OFFSET','TIFF'))
+            assert changed.GetMetadataItem('LAYOUT','IMAGE_STRUCTURE')!='COG'
+        changed_band=changed=source_band=source=None
     raw=edited.read_bytes();LocalMinio.objects[key]=raw
     receipt_path=manager_physical.parent/'manager-raster-source.json'
     receipt=json.loads(receipt_path.read_text());receipt['tiff_sources'][0].update(sha256=hashlib.sha256(raw).hexdigest(),size_bytes=len(raw))
     receipt_path.write_text(json.dumps(receipt))
-    with pytest.raises(fixture.FixtureError):fixture.manager_worker('tiff-source',manager_physical)
+    reason='small TIFF full COG validation' if fault=='plain_tiff' else None
+    with pytest.raises(fixture.FixtureError,match=reason):fixture.manager_worker('tiff-source',manager_physical)
 
 
 @pytest.mark.parametrize('fault', [None, 'pixels', 'mask', 'grid', 'nodata'])

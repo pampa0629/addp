@@ -20,9 +20,9 @@ type MeilisearchCatalogIndex struct {
 	ready     bool
 }
 
-func (i *MeilisearchCatalogIndex) SearchCatalogEntries(ctx context.Context, tenantID int64, access EntryAccess, filter EntryListFilter) ([]uuid.UUID, int64, error) {
+func (i *MeilisearchCatalogIndex) SearchCatalogEntries(ctx context.Context, tenantID int64, access EntryAccess, filter EntryListFilter) ([]uuid.UUID, error) {
 	if err := i.ensureIndex(ctx); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	filters := []string{fmt.Sprintf("tenant_id = %d", tenantID), `entry_status = "active"`}
 	if filter.View == EntryViewGovernance {
@@ -50,26 +50,33 @@ func (i *MeilisearchCatalogIndex) SearchCatalogEntries(ctx context.Context, tena
 		}
 		filters = append(filters, facet.field+" = "+value)
 	}
-	response, err := i.client.Index(i.indexName).SearchWithContext(ctx, filter.Search, &meilisearch.SearchRequest{
-		Filter: strings.Join(filters, " AND "), Limit: int64(filter.PageSize), Offset: int64((filter.Page - 1) * filter.PageSize),
-	})
-	if err != nil {
-		return nil, 0, err
+	request := &meilisearch.SearchRequest{
+		Filter: strings.Join(filters, " AND "), Limit: catalogSearchBatchSize, AttributesToRetrieve: []string{"id"},
 	}
-	ids := make([]uuid.UUID, 0, len(response.Hits))
-	var hits []struct {
-		ID string `json:"id"`
-	}
-	if err := response.Hits.DecodeInto(&hits); err != nil {
-		return nil, 0, err
-	}
-	for _, hit := range hits {
-		id, err := uuid.Parse(hit.ID)
-		if err == nil && id != uuid.Nil {
-			ids = append(ids, id)
+	var ids []uuid.UUID
+	for {
+		response, err := i.client.Index(i.indexName).SearchWithContext(ctx, filter.Search, request)
+		if err != nil {
+			return nil, err
 		}
+		var hits []struct {
+			ID string `json:"id"`
+		}
+		if err := response.Hits.DecodeInto(&hits); err != nil {
+			return nil, err
+		}
+		for _, hit := range hits {
+			if id, err := uuid.Parse(hit.ID); err == nil && id != uuid.Nil {
+				ids = append(ids, id)
+			}
+		}
+		// EstimatedTotalHits is neither an exact count nor a cursor. Advance
+		// by raw hits, including any unusable identities.
+		if len(hits) < catalogSearchBatchSize {
+			return ids, nil
+		}
+		request.Offset += int64(len(hits))
 	}
-	return ids, response.EstimatedTotalHits, nil
 }
 
 func NewMeilisearchCatalogIndex(url, apiKey, indexName string) (*MeilisearchCatalogIndex, error) {

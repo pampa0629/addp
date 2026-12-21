@@ -11,6 +11,8 @@ import (
 
 	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/datatype"
+	"github.com/addp/common/infra/bootstrap"
+	"github.com/addp/common/infra/database"
 	"github.com/addp/manager/internal/dataprofile"
 	"github.com/addp/manager/internal/models"
 	managerprotection "github.com/addp/manager/internal/protection"
@@ -49,6 +51,34 @@ func verifyProfileProtectedResult(t *testing.T, db *gorm.DB) {
 	if err := ensureDataProfileSchema(db); err != nil {
 		t.Fatal(err)
 	}
+	verifyInstalledProfile(t, db)
+}
+
+func TestOceanBaseManagerProfile(t *testing.T) {
+	if os.Getenv("ADDP_TEST_OCEANBASE_PROFILE") != "1" {
+		t.Skip("requires the disposable OceanBase Manager installation")
+	}
+	if os.Getenv("ADDP_DATABASE_DEPLOY_USER") != "" || os.Getenv("ADDP_DATABASE_DEPLOY_PASSWORD") != "" {
+		t.Fatal("profile runtime received installation credentials")
+	}
+	db, err := bootstrap.OpenPlatformRuntime(database.Config{}, "manager", &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	var version string
+	if err := db.Raw("SELECT VERSION()").Row().Scan(&version); err != nil || !strings.Contains(version, "-OceanBase_CE-v4.4.2.") {
+		t.Fatalf("expected OceanBase CE 4.4.2, got %q: %v", version, err)
+	}
+	verifyInstalledProfile(t, db)
+}
+
+func verifyInstalledProfile(t *testing.T, db *gorm.DB) {
+	t.Helper()
 	key := uuid.NewString()
 	state := &models.DataProfile{TenantID: 987654321, ItemFingerprint: key, EngineID: 2,
 		Locator: "addp://engine/2/path/public/profile_fixture?type=table", SourceVersion: key,
@@ -102,4 +132,7 @@ func verifyProfileProtectedResult(t *testing.T, db *gorm.DB) {
 	if _, err := managerprotection.ProtectProfile(stored, rules, fields[:1]); !errors.Is(err, managerprotection.ErrRequired) {
 		t.Fatal("schema mismatch accepted")
 	}
+	t.Run("wide_replacement", func(t *testing.T) {
+		verifyWideProfile(t, db, state)
+	})
 }

@@ -1,5 +1,12 @@
 import asyncio
-from uuid import UUID
+from uuid import UUID, uuid4
+
+
+RUNTIME_INSTANCE_ID = str(uuid4())
+
+
+def current_runtime_instance_id() -> str:
+    return RUNTIME_INSTANCE_ID
 
 
 class AgentRunCancellationRegistry:

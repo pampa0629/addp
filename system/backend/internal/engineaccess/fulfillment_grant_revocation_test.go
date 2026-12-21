@@ -9,6 +9,7 @@ import (
 
 	commonapi "github.com/addp/common/api"
 	shared "github.com/addp/common/authorization"
+	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -68,5 +69,22 @@ func TestGrantRevocationExpiryConstraintMapping(t *testing.T) {
 	unknown := &pgconn.PgError{Code: "23514", ConstraintName: "other_constraint"}
 	if err := mapError(unknown); err != unknown {
 		t.Fatal("unrelated storage error disguised as expiry")
+	}
+}
+
+func TestSourceGrantDuplicateRelationSignal(t *testing.T) {
+	const message = "engine_access_grant_relation_exists"
+	for _, v := range []struct {
+		code    uint16
+		message string
+		want    bool
+	}{
+		{1644, message, true}, {1644, message + "\n[10.0.0.1:2882] [timestamp] [query]", true},
+		{1644, message + "\n[other]", false}, {1644, message + "_other", false}, {1062, message, false}, {1644, message + "\nunknown", false},
+	} {
+		err := &mysql.MySQLError{Number: v.code, Message: v.message}
+		if got := mapError(err); errors.Is(got, ErrGrantRelationExists) != v.want || (!v.want && got != err) {
+			t.Errorf("signal %d %q: %v", v.code, v.message, got)
+		}
 	}
 }

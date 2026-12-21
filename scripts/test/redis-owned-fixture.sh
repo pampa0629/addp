@@ -63,9 +63,15 @@ elif [[ "${ADDP_REDIS_CORE_T2:-0}" == 1 ]]; then
   export ADDP_REDIS_CORE_ENDPOINT="$(compose port redis-infra 6379)"
   export ADDP_REDIS_CORE_PASSWORD="$BUSINESS_REDIS_ADMIN_PASSWORD"
 else
-  services=(redis)
-  if [[ "${ADDP_REDIS_OBSERVATION_T2:-0}" == 1 ]]; then services+=(redis-infra valkey); fi
-  compose up -d --wait --wait-timeout 120 "${services[@]}"
+  if [[ "${ADDP_REDIS_OBSERVATION_T2:-0}" == 1 ]]; then
+    # redis-infra uses the same pinned image as redis. Prepare each digest once.
+    compose pull --policy missing redis valkey
+    compose up --pull never -d --wait --wait-timeout 120 redis redis-infra valkey
+  else
+    source "$ROOT_DIR/scripts/test/t2-pull-image.sh"
+    t2_pull_image redis
+    compose up --pull never -d --wait --wait-timeout 120 redis
+  fi
   compose exec -T redis sh /addp/redis/init.sh
   compose exec -T redis sh /addp/redis/init.sh
   export ADDP_REDIS_T2_ENDPOINT="$(compose port redis 6379)"

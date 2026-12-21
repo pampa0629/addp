@@ -8,6 +8,8 @@
       "engineId": "Serving engine ID"
     },
     "memberAccess": {
+      "queryScope": "This grant applies only to this query service and gives no source data access. Public access and existing tenant execution permissions still apply after revocation.",
+      "queryConfirm": "Revoke access to this query service for member {id}?",
       "title": "Member access",
       "scope": "Members of this tenant can call this WMS service only. This does not grant permission to browse, query or download the source data.",
       "grantedAt": "Granted at",
