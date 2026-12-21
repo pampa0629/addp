@@ -3828,6 +3828,58 @@ def test_align_cross_crs_independent_nodata_alpha_and_zero(tmp_path, algorithm):
         output = None
 
 
+@pytest.mark.parametrize('fallback', [False, True])
+def test_align_rotated_multiband_tiles_and_saved_coverage(tmp_path, monkeypatch, fallback):
+    rows, cols = np.indices((35, 517))
+    first = np.where(cols % 17 == 0, -9999., (cols - rows) / 8.)
+    second = np.where(rows % 11 == 0, -9999., 1. + cols * 2.**-40)
+    alpha = np.where(cols % 13 == 0, 0., np.where(rows % 2 == 0, 128., 255.))
+    mask = np.where((rows + cols) % 19 == 0, 0, 255).astype(np.uint8)
+    source = create_raster(tmp_path / 'source.tif', np.stack([first, second, alpha]),
+                           (1000., 6., 2., 2000., 2., -6.), 'EPSG:3857')
+    dataset = gdal.Open(str(source), gdal.GA_Update)
+    dataset.GetRasterBand(3).SetColorInterpretation(gdal.GCI_AlphaBand)
+    with gdal.config_option('GDAL_TIFF_INTERNAL_MASK', 'YES'):
+        dataset.CreateMaskBand(gdal.GMF_PER_DATASET)
+    dataset.GetRasterBand(1).GetMaskBand().WriteRaster(0, 0, 517, 35, mask.tobytes())
+    dataset = None
+    # Each input pixel covers exactly 2x2 reference pixels, with a one-pixel exterior border.
+    transform = (996., 3., 1., 2002., 1., -3.)
+    reference = create_raster(tmp_path / 'ref.tif', np.full((72, 1036), -9999.), transform, 'EPSG:3857')
+    before = {p: hashlib.sha256(p.read_bytes()).digest() for p in (source, reference)}
+    target = tmp_path / 'aligned.cog.tif'
+    with raster_workspace():
+        src, ref = [raster_load(source_plan(p)) for p in (source, reference)]
+        existing = set(src.workspace.iterdir())
+        with monkeypatch.context() as patch:
+            if fallback:
+                original = gdal.Driver.GetMetadataItem
+                patch.setattr(gdal.Driver, 'GetMetadataItem', lambda driver, key, *args:
+                              None if key == gdal.DMD_CREATIONOPTIONLIST else original(driver, key, *args))
+            aligned = raster_align(src, ref)
+        assert set(src.workspace.iterdir()) == existing | {aligned.path}
+        raster_save(aligned, target_plan(target), profile='cog', blocksize=128)
+        assert validate_cog(raster_load(source_plan(target)))['valid']
+        for path in (aligned.path, target):
+            output = gdal.Open(str(path))
+            assert output.RasterCount == 2
+            assert output.GetGeoTransform() == transform
+            assert output.GetSpatialRef().IsSame(gdal.Open(str(reference)).GetSpatialRef())
+            if fallback or path == target:
+                assert output.GetMetadataItem('COMPRESSION', 'IMAGE_STRUCTURE') == 'DEFLATE'
+            for index, values in enumerate((first, second), 1):
+                band = output.GetRasterBand(index)
+                valid = (values != -9999.) & (mask != 0) & (alpha > 0)
+                expected = np.where(valid, values, np.nan).repeat(2, axis=0).repeat(2, axis=1)
+                expected = np.pad(expected, 1, constant_values=np.nan)
+                assert band.DataType == gdal.GDT_Float64 and np.isnan(band.GetNoDataValue())
+                np.testing.assert_equal(read_band_values(band), expected)
+                np.testing.assert_equal(read_band_values(band.GetMaskBand()), np.isfinite(expected) * 255)
+            band = output = None
+    assert not aligned.workspace.exists()
+    assert before == {p: hashlib.sha256(p.read_bytes()).digest() for p in before}
+
+
 def test_stack_select_rgb_cog_and_cross_file_weighted_expression(tmp_path):
     first = np.arange(513 * 515, dtype=float).reshape(513, 515)
     first[0, 1] = -9999
