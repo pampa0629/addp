@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/infra/database/dbtypes"
@@ -236,7 +238,7 @@ func (s *RegisteredServiceService) HealthCheck(id, tenantID uint) (*models.Healt
 	}
 
 	// 执行健康检查
-	result := s.performHealthCheck(service)
+	result := s.performHealthCheck(context.Background(), service)
 
 	// 更新最后检查时间
 	_ = s.repo.UpdateHealthCheck(id, tenantID)
@@ -252,7 +254,7 @@ func (s *RegisteredServiceService) HealthCheck(id, tenantID uint) (*models.Healt
 }
 
 // performHealthCheck 执行健康检查
-func (s *RegisteredServiceService) performHealthCheck(service *models.RegisteredService) *models.HealthCheckResult {
+func (s *RegisteredServiceService) performHealthCheck(ctx context.Context, service *models.RegisteredService) *models.HealthCheckResult {
 	result := &models.HealthCheckResult{
 		ServiceID:   service.ID,
 		ServiceName: service.ServiceName,
@@ -262,6 +264,11 @@ func (s *RegisteredServiceService) performHealthCheck(service *models.Registered
 	// 确定检查URL
 	checkURL := service.HealthCheckURL
 	if checkURL == "" {
+		if service.EndpointURL == "" {
+			result.Status = "error"
+			result.Message = "Empty endpoint"
+			return result
+		}
 		// 对于 OGC 服务，使用 GetCapabilities 作为健康检查
 		switch service.ServiceType {
 		case "wms":
@@ -290,7 +297,7 @@ func (s *RegisteredServiceService) performHealthCheck(service *models.Registered
 
 	// 发送HTTP请求
 	startTime := time.Now()
-	req, err := http.NewRequest("GET", checkURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", checkURL, nil)
 	if err != nil {
 		result.Status = "error"
 		result.Message = fmt.Sprintf("Failed to create request: %v", err)
@@ -411,378 +418,273 @@ func (s *RegisteredServiceService) addAuthToRequest(req *http.Request, service *
 	}
 }
 
-// refreshOGCMetadata 刷新OGC服务元数据
+type upstreamMetadata struct {
+	document models.JSONB
+	wms      []WMSLayer
+	wfs      []WFSFeatureType
+	wmts     []WMTSLayer
+}
+
+// Bad upstream data must not permanently block the remaining services.
+// WMS replaces all layers, while WFS and WMTS update by name.
+func (m *upstreamMetadata) validateLayers() error {
+	// Match registered_service_layers column limits on both databases.
+	fits := func(name, title, crs string) bool {
+		return utf8.RuneCountInString(name) <= 255 && utf8.RuneCountInString(title) <= 255 && utf8.RuneCountInString(crs) <= 50
+	}
+	for _, ft := range m.wfs {
+		if !fits(ft.Name, ft.Title, ft.DefaultCRS) {
+			return errors.New("WFS layer exceeds column limits")
+		}
+	}
+	for _, layer := range m.wmts {
+		if !fits(layer.Identifier, layer.Title, "") {
+			return errors.New("WMTS layer exceeds column limits")
+		}
+	}
+	seen := make(map[string]bool)
+	for _, layer := range m.wms {
+		if !fits(layer.Name, layer.Title, layer.CRS) {
+			return errors.New("WMS layer exceeds column limits")
+		}
+		if seen[layer.Name] {
+			return errors.New("duplicate WMS layer name")
+		}
+		seen[layer.Name] = true
+	}
+	return nil
+}
+
+// Fetch the upstream document before opening any scheduled write transaction.
+func (s *RegisteredServiceService) fetchMetadata(ctx context.Context, service *models.RegisteredService) (*upstreamMetadata, error) {
+	endpoint := service.EndpointURL
+	if !service.IsOGCService() || endpoint == "" {
+		return nil, errors.New("invalid OGC service endpoint")
+	}
+	if service.ServiceType == "ogc_api" {
+		if !strings.HasSuffix(endpoint, "/") {
+			endpoint += "/"
+		}
+		endpoint += "collections"
+	} else {
+		if !strings.HasSuffix(endpoint, "?") && !strings.HasSuffix(endpoint, "&") {
+			endpoint += "?"
+		}
+		endpoint += "service=" + strings.ToUpper(service.ServiceType) + "&request=GetCapabilities"
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	s.addAuthToRequest(req, service)
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch metadata: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+	}
+	if service.ServiceType == "ogc_api" {
+		var collections map[string]interface{}
+		if err := json.NewDecoder(resp.Body).Decode(&collections); err != nil {
+			return nil, fmt.Errorf("failed to parse collections response: %w", err)
+		}
+		return &upstreamMetadata{document: models.JSONB{"collections": collections, "refreshed_at": time.Now()}}, nil
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+	text := string(body)
+	metadata := models.JSONB{"capabilities_xml": text, "refreshed_at": time.Now()}
+	if title := extractXMLValue(text, "Title"); title != "" {
+		metadata["service_title"] = title
+	}
+	if summary := extractXMLValue(text, "Abstract"); summary != "" {
+		metadata["service_abstract"] = summary
+	}
+	result := &upstreamMetadata{document: metadata}
+	switch service.ServiceType {
+	case "wms":
+		result.wms = extractWMSLayers(text)
+	case "wfs":
+		result.wfs = extractWFSFeatureTypes(text)
+	case "wmts":
+		result.wmts = extractWMTSLayers(text)
+	}
+	return result, nil
+}
+
 func (s *RegisteredServiceService) refreshOGCMetadata(service *models.RegisteredService) error {
-	log.Printf("[RegisteredService] Refreshing metadata for service %s (type: %s)", service.ServiceName, service.ServiceType)
+	metadata, err := s.fetchMetadata(context.Background(), service)
+	if err != nil {
+		return err
+	}
+	return saveMetadata(s.repo, service, metadata, false)
+}
+
+// Manual and creation-time refreshes retain their best-effort layer behavior.
+// A periodic writer must instead roll back the whole item on any layer failure.
+func saveMetadata(repo *repository.RegisteredServiceRepository, service *models.RegisteredService, metadata *upstreamMetadata, atomic bool) error {
+	if err := repo.UpdateMetadata(service.ID, service.TenantID, metadata.document); err != nil {
+		return fmt.Errorf("failed to update metadata: %w", err)
+	}
 
 	switch service.ServiceType {
 	case "wms":
-		return s.refreshWMSMetadata(service)
-	case "wfs":
-		return s.refreshWFSMetadata(service)
-	case "wmts":
-		return s.refreshWMTSMetadata(service)
-	case "ogc_api":
-		return s.refreshOGCAPIMetadata(service)
-	default:
-		return errors.New("unsupported service type for metadata refresh")
-	}
-}
+		// 提取并存储图层信息
+		layers := metadata.wms
+		log.Printf("[RegisteredService] WMS: extracted %d layers from service %s", len(layers), service.ServiceName)
 
-// refreshWMSMetadata 刷新WMS服务元数据
-func (s *RegisteredServiceService) refreshWMSMetadata(service *models.RegisteredService) error {
-	// 构建 GetCapabilities URL
-	capabilitiesURL := service.EndpointURL
-	if capabilitiesURL[len(capabilitiesURL)-1] != '?' && capabilitiesURL[len(capabilitiesURL)-1] != '&' {
-		capabilitiesURL += "?"
-	}
-	capabilitiesURL += "service=WMS&request=GetCapabilities"
-
-	// 发送请求
-	req, err := http.NewRequest("GET", capabilitiesURL, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-
-	s.addAuthToRequest(req, service)
-
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to fetch capabilities: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status code: %d", resp.StatusCode)
-	}
-
-	// 读取响应
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("failed to read response: %w", err)
-	}
-
-	// 解析 WMS Capabilities XML 并提取图层信息
-	bodyStr := string(body)
-
-	// 存储元数据
-	metadata := map[string]interface{}{
-		"capabilities_xml": bodyStr,
-		"refreshed_at":     time.Now(),
-	}
-
-	// 提取服务标题和摘要
-	if title := extractXMLValue(bodyStr, "Title"); title != "" {
-		metadata["service_title"] = title
-	}
-	if abstract := extractXMLValue(bodyStr, "Abstract"); abstract != "" {
-		metadata["service_abstract"] = abstract
-	}
-
-	// 更新元数据
-	if err := s.repo.UpdateMetadata(service.ID, service.TenantID, metadata); err != nil {
-		return fmt.Errorf("failed to update metadata: %w", err)
-	}
-
-	// 提取并存储图层信息
-	layers := extractWMSLayers(bodyStr)
-	log.Printf("[RegisteredService] WMS: extracted %d layers from service %s", len(layers), service.ServiceName)
-
-	// 删除旧图层
-	if err := s.repo.DeleteLayersByServiceID(service.ID); err != nil {
-		return fmt.Errorf("failed to delete old layers: %w", err)
-	}
-
-	// 创建新图层
-	for _, layer := range layers {
-		layerModel := &models.RegisteredServiceLayer{
-			ServiceID:    service.ID,
-			LayerName:    layer.Name,
-			DisplayName:  layer.Title,
-			Description:  layer.Abstract,
-			GeometryType: "Unknown", // WMS 不直接提供几何类型信息
-			CRS:          layer.CRS,
-			BBox:         layer.BBox,
-			Metadata: map[string]interface{}{
-				"queryable": layer.Queryable,
-				"styles":    layer.Styles,
-			},
-			Enabled: true,
+		// 删除旧图层
+		if err := repo.DeleteLayersByServiceID(service.ID); err != nil {
+			return fmt.Errorf("failed to delete old layers: %w", err)
 		}
 
-		if err := s.repo.CreateLayer(layerModel); err != nil {
-			log.Printf("Failed to create layer %s: %v", layer.Name, err)
-			continue
-		}
-	}
-
-	log.Printf("[RegisteredService] WMS metadata refreshed for service %s, found %d layers", service.ServiceName, len(layers))
-	return nil
-}
-
-// refreshWFSMetadata 刷新WFS服务元数据
-func (s *RegisteredServiceService) refreshWFSMetadata(service *models.RegisteredService) error {
-	// 构建 GetCapabilities URL
-	capabilitiesURL := service.EndpointURL
-	if capabilitiesURL[len(capabilitiesURL)-1] != '?' && capabilitiesURL[len(capabilitiesURL)-1] != '&' {
-		capabilitiesURL += "?"
-	}
-	capabilitiesURL += "service=WFS&request=GetCapabilities"
-
-	// 发送请求
-	req, err := http.NewRequest("GET", capabilitiesURL, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-
-	s.addAuthToRequest(req, service)
-
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to fetch WFS capabilities: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status code: %d", resp.StatusCode)
-	}
-
-	// 读取响应
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("failed to read response: %w", err)
-	}
-
-	// 解析 WFS Capabilities XML
-	// 简化实现：使用简单的正则表达式提取基本信息
-	// 生产环境应使用完整的 XML 解析器
-	bodyStr := string(body)
-
-	// 提取服务元数据
-	metadata := map[string]interface{}{
-		"capabilities_xml": bodyStr,
-		"refreshed_at":     time.Now(),
-	}
-
-	// 尝试从 XML 中提取服务信息
-	if title := extractXMLValue(bodyStr, "Title"); title != "" {
-		metadata["service_title"] = title
-	}
-	if abstract := extractXMLValue(bodyStr, "Abstract"); abstract != "" {
-		metadata["service_abstract"] = abstract
-	}
-
-	// 更新服务元数据
-	if err := s.repo.UpdateMetadata(service.ID, service.TenantID, metadata); err != nil {
-		return fmt.Errorf("failed to update metadata: %w", err)
-	}
-
-	// 提取 FeatureType 列表并创建/更新图层
-	featureTypes := extractWFSFeatureTypes(bodyStr)
-	for _, ft := range featureTypes {
-		// 检查图层是否已存在
-		existingLayers, _ := s.repo.GetLayersByServiceID(service.ID)
-		exists := false
-		var existingLayerID uint
-		for _, l := range existingLayers {
-			if l.LayerName == ft.Name {
-				exists = true
-				existingLayerID = l.ID
-				break
-			}
-		}
-
-		if exists {
-			// 更新现有图层
-			updates := map[string]interface{}{
-				"display_name": ft.Title,
-				"description":  ft.Abstract,
-				"crs":          ft.DefaultCRS,
-				"bbox":         ft.BBox,
-				"enabled":      true,
-			}
-			if err := s.repo.UpdateLayer(existingLayerID, updates); err != nil {
-				log.Printf("[RegisteredService] Failed to update WFS layer %s: %v", ft.Name, err)
-			}
-		} else {
-			// 创建新图层
-			layerData := &models.RegisteredServiceLayer{
+		// 创建新图层
+		for _, layer := range layers {
+			layerModel := &models.RegisteredServiceLayer{
 				ServiceID:    service.ID,
-				LayerName:    ft.Name,
-				DisplayName:  ft.Title,
-				Description:  ft.Abstract,
-				CRS:          ft.DefaultCRS,
-				GeometryType: "",
-				BBox:         ft.BBox,
-				Metadata:     map[string]interface{}{},
-				Enabled:      true,
-			}
-			if err := s.repo.CreateLayer(layerData); err != nil {
-				log.Printf("[RegisteredService] Failed to create WFS layer %s: %v", ft.Name, err)
-			}
-		}
-	}
-
-	log.Printf("[RegisteredService] WFS metadata refreshed for service %s, found %d feature types", service.ServiceName, len(featureTypes))
-	return nil
-}
-
-// refreshWMTSMetadata 刷新WMTS服务元数据
-func (s *RegisteredServiceService) refreshWMTSMetadata(service *models.RegisteredService) error {
-	// 构建 GetCapabilities URL
-	capabilitiesURL := service.EndpointURL
-	if capabilitiesURL[len(capabilitiesURL)-1] != '?' && capabilitiesURL[len(capabilitiesURL)-1] != '&' {
-		capabilitiesURL += "?"
-	}
-	capabilitiesURL += "service=WMTS&request=GetCapabilities"
-
-	// 发送请求
-	req, err := http.NewRequest("GET", capabilitiesURL, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-
-	s.addAuthToRequest(req, service)
-
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to fetch WMTS capabilities: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status code: %d", resp.StatusCode)
-	}
-
-	// 读取响应
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("failed to read response: %w", err)
-	}
-
-	// 解析 WMTS Capabilities XML
-	bodyStr := string(body)
-
-	// 提取服务元数据
-	metadata := map[string]interface{}{
-		"capabilities_xml": bodyStr,
-		"refreshed_at":     time.Now(),
-	}
-
-	// 尝试从 XML 中提取服务信息
-	if title := extractXMLValue(bodyStr, "Title"); title != "" {
-		metadata["service_title"] = title
-	}
-	if abstract := extractXMLValue(bodyStr, "Abstract"); abstract != "" {
-		metadata["service_abstract"] = abstract
-	}
-
-	// 更新服务元数据
-	if err := s.repo.UpdateMetadata(service.ID, service.TenantID, metadata); err != nil {
-		return fmt.Errorf("failed to update metadata: %w", err)
-	}
-
-	// 提取 Layer 列表并创建/更新图层
-	layers := extractWMTSLayers(bodyStr)
-	for _, layer := range layers {
-		// 检查图层是否已存在
-		existingLayers, _ := s.repo.GetLayersByServiceID(service.ID)
-		exists := false
-		var existingLayerID uint
-		for _, l := range existingLayers {
-			if l.LayerName == layer.Identifier {
-				exists = true
-				existingLayerID = l.ID
-				break
-			}
-		}
-
-		if exists {
-			// 更新现有图层
-			updates := map[string]interface{}{
-				"display_name": layer.Title,
-				"description":  layer.Abstract,
-				"bbox":         layer.BBox,
-				"enabled":      true,
-				"metadata": map[string]interface{}{
-					"tile_matrix_set": layer.TileMatrixSet,
-				},
-			}
-			if err := s.repo.UpdateLayer(existingLayerID, updates); err != nil {
-				log.Printf("[RegisteredService] Failed to update WMTS layer %s: %v", layer.Identifier, err)
-			}
-		} else {
-			// 创建新图层
-			layerData := &models.RegisteredServiceLayer{
-				ServiceID:    service.ID,
-				LayerName:    layer.Identifier,
+				LayerName:    layer.Name,
 				DisplayName:  layer.Title,
 				Description:  layer.Abstract,
-				CRS:          "", // WMTS 使用 TileMatrixSet 而不是 CRS
-				GeometryType: "",
+				GeometryType: "Unknown", // WMS 不直接提供几何类型信息
+				CRS:          layer.CRS,
 				BBox:         layer.BBox,
 				Metadata: map[string]interface{}{
-					"tile_matrix_set": layer.TileMatrixSet,
+					"queryable": layer.Queryable,
+					"styles":    layer.Styles,
 				},
 				Enabled: true,
 			}
-			if err := s.repo.CreateLayer(layerData); err != nil {
-				log.Printf("[RegisteredService] Failed to create WMTS layer %s: %v", layer.Identifier, err)
+
+			if err := repo.CreateLayer(layerModel); err != nil {
+				if atomic {
+					return err
+				}
+				log.Printf("Failed to create layer %s: %v", layer.Name, err)
+				continue
 			}
 		}
+
+	case "wfs":
+		// 提取 FeatureType 列表并创建/更新图层
+		featureTypes := metadata.wfs
+		for _, ft := range featureTypes {
+			// 检查图层是否已存在
+			existingLayers, err := repo.GetLayersByServiceID(service.ID)
+			if err != nil && atomic {
+				return err
+			}
+			exists := false
+			var existingLayerID uint
+			for _, l := range existingLayers {
+				if l.LayerName == ft.Name {
+					exists = true
+					existingLayerID = l.ID
+					break
+				}
+			}
+
+			if exists {
+				// 更新现有图层
+				updates := map[string]interface{}{
+					"display_name": ft.Title,
+					"description":  ft.Abstract,
+					"crs":          ft.DefaultCRS,
+					"b_box":        models.JSONB(ft.BBox),
+					"enabled":      true,
+				}
+				if err := repo.UpdateLayer(existingLayerID, updates); err != nil {
+					if atomic {
+						return err
+					}
+					log.Printf("[RegisteredService] Failed to update WFS layer %s: %v", ft.Name, err)
+				}
+			} else {
+				// 创建新图层
+				layerData := &models.RegisteredServiceLayer{
+					ServiceID:    service.ID,
+					LayerName:    ft.Name,
+					DisplayName:  ft.Title,
+					Description:  ft.Abstract,
+					CRS:          ft.DefaultCRS,
+					GeometryType: "",
+					BBox:         ft.BBox,
+					Metadata:     map[string]interface{}{},
+					Enabled:      true,
+				}
+				if err := repo.CreateLayer(layerData); err != nil {
+					if atomic {
+						return err
+					}
+					log.Printf("[RegisteredService] Failed to create WFS layer %s: %v", ft.Name, err)
+				}
+			}
+		}
+
+	case "wmts":
+		// 提取 Layer 列表并创建/更新图层
+		layers := metadata.wmts
+		for _, layer := range layers {
+			// 检查图层是否已存在
+			existingLayers, err := repo.GetLayersByServiceID(service.ID)
+			if err != nil && atomic {
+				return err
+			}
+			exists := false
+			var existingLayerID uint
+			for _, l := range existingLayers {
+				if l.LayerName == layer.Identifier {
+					exists = true
+					existingLayerID = l.ID
+					break
+				}
+			}
+
+			if exists {
+				// 更新现有图层
+				updates := map[string]interface{}{
+					"display_name": layer.Title,
+					"description":  layer.Abstract,
+					"b_box":        models.JSONB(layer.BBox),
+					"enabled":      true,
+					"metadata": models.JSONB{
+						"tile_matrix_set": layer.TileMatrixSet,
+					},
+				}
+				if err := repo.UpdateLayer(existingLayerID, updates); err != nil {
+					if atomic {
+						return err
+					}
+					log.Printf("[RegisteredService] Failed to update WMTS layer %s: %v", layer.Identifier, err)
+				}
+			} else {
+				// 创建新图层
+				layerData := &models.RegisteredServiceLayer{
+					ServiceID:    service.ID,
+					LayerName:    layer.Identifier,
+					DisplayName:  layer.Title,
+					Description:  layer.Abstract,
+					CRS:          "", // WMTS 使用 TileMatrixSet 而不是 CRS
+					GeometryType: "",
+					BBox:         layer.BBox,
+					Metadata: map[string]interface{}{
+						"tile_matrix_set": layer.TileMatrixSet,
+					},
+					Enabled: true,
+				}
+				if err := repo.CreateLayer(layerData); err != nil {
+					if atomic {
+						return err
+					}
+					log.Printf("[RegisteredService] Failed to create WMTS layer %s: %v", layer.Identifier, err)
+				}
+			}
+		}
+
 	}
-
-	log.Printf("[RegisteredService] WMTS metadata refreshed for service %s, found %d layers", service.ServiceName, len(layers))
-	return nil
-}
-
-// refreshOGCAPIMetadata 刷新OGC API服务元数据
-func (s *RegisteredServiceService) refreshOGCAPIMetadata(service *models.RegisteredService) error {
-	// OGC API Features: 访问 /collections 端点
-	collectionsURL := service.EndpointURL
-	if collectionsURL[len(collectionsURL)-1] != '/' {
-		collectionsURL += "/"
-	}
-	collectionsURL += "collections"
-
-	req, err := http.NewRequest("GET", collectionsURL, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-
-	s.addAuthToRequest(req, service)
-
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to fetch collections: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status code: %d", resp.StatusCode)
-	}
-
-	// 解析JSON响应
-	var collectionsResp map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&collectionsResp); err != nil {
-		return fmt.Errorf("failed to parse collections response: %w", err)
-	}
-
-	// 更新元数据
-	metadata := map[string]interface{}{
-		"collections":  collectionsResp,
-		"refreshed_at": time.Now(),
-	}
-
-	if err := s.repo.UpdateMetadata(service.ID, service.TenantID, metadata); err != nil {
-		return fmt.Errorf("failed to update metadata: %w", err)
-	}
-
-	log.Printf("[RegisteredService] OGC API metadata refreshed for service %s", service.ServiceName)
 	return nil
 }
 

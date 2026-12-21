@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const SchemaVersion = 11
+const SchemaVersion = 12
 
 //go:embed tables.mysql.sql
 var mysqlTables string

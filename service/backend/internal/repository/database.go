@@ -27,6 +27,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&models.TileService{},
 		&models.TileServiceLayer{},
 		&models.RuntimePolicy{},
+		&models.MaintenanceProgress{},
 		&models.CatalogResourceChangeRow{},
 	}
 

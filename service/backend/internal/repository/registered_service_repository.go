@@ -122,24 +122,6 @@ func (r *RegisteredServiceRepository) Delete(id, tenantID uint) error {
 	return nil
 }
 
-// GetByTenant 获取租户下满足条件的所有服务（不分页）
-func (r *RegisteredServiceRepository) GetByTenant(tenantID uint, filters map[string]interface{}) ([]models.RegisteredService, error) {
-	var services []models.RegisteredService
-
-	query := r.db.Where("tenant_id = ?", tenantID)
-
-	// 应用过滤条件
-	for key, value := range filters {
-		query = query.Where(key+" = ?", value)
-	}
-
-	if err := query.Preload("Layers").Order("created_at DESC").Find(&services).Error; err != nil {
-		return nil, err
-	}
-
-	return services, nil
-}
-
 // CheckServiceNameUnique 检查服务名称是否唯一
 func (r *RegisteredServiceRepository) CheckServiceNameUnique(serviceName string, tenantID uint, excludeID *uint) (bool, error) {
 	var count int64
@@ -184,7 +166,7 @@ func (r *RegisteredServiceRepository) UpdateStatus(id, tenantID uint, status str
 
 // UpdateMetadata 更新服务元数据
 func (r *RegisteredServiceRepository) UpdateMetadata(id, tenantID uint, metadata map[string]interface{}) error {
-	return r.Update(id, tenantID, map[string]interface{}{"metadata": metadata})
+	return r.Update(id, tenantID, map[string]interface{}{"metadata": models.JSONB(metadata)})
 }
 
 // UpdateHealthCheck 更新健康检查时间
