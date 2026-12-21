@@ -773,10 +773,13 @@ class MonolithSiteTest(unittest.TestCase):
         previous = "5a03d775df3d389d6cc5f442d93b25206c543d9d709413f9b0ed071836a4cef4"
         current = "0213b5fb7ef6e5916435193b88e91c85a647701cfd0c68c2872e5305bec5f504"
         inference = "b6241dcf5615d8472bf9a203f6685d4e2972f15054abc9337d390ce11bc37370"
-        for pair, expected in [((previous, current), "optional_defaults"), ((inference, previous), "inference")]:
-            with patch.object(site, "template_fingerprint", side_effect=pair):
+        clarified = "c41d7afc6cff78190e4258bef2dd77cc6719ca8dd2f7efb77451ada8783317ac"
+        for pair, expected in [((previous, current), "optional_defaults"), ((inference, previous), "inference"),
+                               ((previous, clarified), "optional_defaults"), ((current, clarified), "optional_defaults")]:
+            with self.subTest(pair=pair), patch.object(site, "template_fingerprint", side_effect=pair):
                 self.assertEqual(site.runtime_transition(Path("old"), {}), expected)
-        for pair in [(current, previous), (inference, current), (previous, "unknown")]:
+        for pair in [(current, previous), (inference, current), (previous, "unknown"), (clarified, previous),
+                     (clarified, current), (inference, clarified), ("unknown", clarified), (current, "unknown")]:
             with patch.object(site, "template_fingerprint", side_effect=pair), self.assertRaisesRegex(SystemExit, "未核准"):
                 site.runtime_transition(Path("old"), {})
 
@@ -791,6 +794,10 @@ class MonolithSiteTest(unittest.TestCase):
                 (old / name).write_text("unchanged")
             sums = {k: site.digest(old / k) for k in site.RUNTIME_TEMPLATES}
             self.assertFalse(site.runtime_transition(old, sums))
+            Path(".env.example").write_text("unchanged\n# unexpected comment\n")
+            with self.assertRaisesRegex(SystemExit, "未核准"):
+                site.runtime_transition(old, sums)
+            Path(".env.example").write_text("unchanged")
             Path("docker-compose.yml").write_text("unexpected")
             with self.assertRaisesRegex(SystemExit, "未核准"):
                 site.runtime_transition(old, sums)
