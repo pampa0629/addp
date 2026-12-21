@@ -224,7 +224,7 @@ Console 浏览器在 DataItem 4 验证原有全列链路，追加后原游标仍
 
 - Grant 仍有效时，Security 纳管后两端均拒绝相同的隐藏列过滤。列名交换前，申请人对 `mobile`（ID 3）有有效 Develop 原值例外，仅用该列过滤并输出 `telephone` 也被两端拒绝。四次拒绝均发生在准备阶段，原因 `protection_operation_unsupported`，各自新增租约 0。两端常量谓词仍返回 422，租约 0。
 - 对纳管前的非空过滤执行，在纳管后和最终撤权后分别回读。共 8 次，历史 4 次均为 200 且省略结果，当次 4 次均为 403，无原值。最终撤权时表仍受保护，独立撤权证据见 DataItem 4。
-- **本地独占实库。** 开放 Develop 前，`make test-common-iceberg-rest` 在固定快照上用未输出的 BIGINT 做超出双精度安全整数范围的精确区间比较。两端按输出列升序、NULLS LAST，每页一行依次返回 B、C、空页，均拒绝错误的过滤字段 ID。执行恢复时丢失或替换条件、历史回读时隐藏字段身份漂移由 Develop 单元测试覆盖。本机 Business 样表的 WHERE 查询尚未复验。
+- **本地独占实库。** 开放 Develop 前，`make test-common-iceberg-rest` 在固定快照上用未输出的 BIGINT 做超出双精度安全整数范围的精确区间比较。两端按输出列升序、NULLS LAST，每页一行依次返回 B、C、空页，均拒绝错误的过滤字段 ID。执行恢复时丢失或替换条件、历史回读时隐藏字段身份漂移由 Develop 单元测试覆盖。本机结果见[Console 条件过滤复验](#本机-console-条件过滤复验)。
 
 ### 本机 Console 双引擎直接投影复验
 
@@ -247,11 +247,31 @@ Console 浏览器在 DataItem 4 验证原有全列链路，追加后原游标仍
 
 **展示与排序。** 空结果的响应保留 rating、site 两列及原生身份，预览行为 `[]`。Console 显示“执行成功，但无数据”和 0 行，未展示空表表头。多列结果按行集合比对一致，Spark 将 NULL 行排在最前，DuckDB 排在最后。本轮无用户排序语句，不能据此承诺两引擎截取相同的前 N 行。
 
-**本机样表待复验。** [过滤专项](#develop-双引擎条件过滤)已在隔离环境验证。复验时检查两端在过滤后、分页前明确按相同的输出列序升序并统一 `NULLS LAST`，过滤专用列不得用来排序。用本表验证 `reading IS NULL` 只得 C，非空行区间 `"reading" >= 10 AND "reading" < 20` 只得 A。另用 `"station" IS NOT NULL` 让 reading 为空的行也通过，分别核对每页 1 行、LIMIT 1 和整组结果，验证两端页边界一致。本轮投影复验时 WHERE 尚未开放，没有执行这些条件。
-
 **撤权。** 21:51:19 在 System 提前收回该关系，HTTP 200，撤销清单仅含本轮请求号。当前该用户的授权为 0，历史状态已撤销。重新提交首组查询，DuckDB 执行 `3bf497c2-17ce-4ea1-bd2f-a4defafece96` 和 Spark 执行 `e0a279cc-7b33-491e-9a05-232dc8f6edc5` 的结果接口均为 HTTP 200，执行状态均为 failed，诊断为 `authorization / permission_denied`，未包含 `metadata.result`。未修改原 observations 表或原有授权，结束时两张表 UUID 和快照均与各自读前一致。
 
-**首次观察。** 新表准备前，在无有效 Grant 的状态下对旧表 observations 提交带双引号的 station 单列查询，DuckDB 工作台显示 Iceberg 语法范围提示。System 授权事实复查显示原表基础识别 complete、UUID 正确，但缺少有序字段摘要。当前 [freezeIcebergFields](../../develop/backend/internal/service/iceberg_query.go) 在无法冻结完整字段身份时与语法错误共用 `iceberg_query_unsupported`。这一提示不足以区分两种情况。未重扫原表，也未单独签发原表 Grant。此项不计入新表的授权拒绝证据。Meta 扫描列表初次显示为空，重载页面并等待引擎列表接口返回 200 后可见引擎，未提交重复扫描。
+**首次观察。** 新表准备前，在无有效 Grant 的状态下对旧表 observations 提交带双引号的 station 单列查询，DuckDB 工作台显示 Iceberg 语法范围提示。System 授权事实复查显示原表基础识别 complete、UUID 正确，但缺少有序字段摘要。当时 [freezeIcebergFields](../../develop/backend/internal/service/iceberg_query.go) 在无法冻结完整字段身份时与语法错误共用 `iceberg_query_unsupported`。这一提示不足以区分两种情况。未重扫原表，也未单独签发原表 Grant。此项不计入新表的授权拒绝证据。Meta 扫描列表初次显示为空，重载页面并等待引擎列表接口返回 200 后可见引擎，未提交重复扫描。
+
+### 本机 Console 条件过滤复验
+
+2026-12-21，北京时间。共享环境完成换载后，Gateway、System、Meta、Manager、Develop 的就绪响应和 DuckDB 的健康响应均为 `8e91e0c92f3c8d9e46e4aeb11ce8fea39a1be5da`。Spark 返回 healthy，未回显 Git 提交。使用 Console 当前租户开发管理员账号和[已有三列合成样表](#本机-console-双引擎直接投影复验)，未重扫、改表或保存查询任务。
+
+1. **Meta** 已登记 `science/projection_sample`。System 精确候选显示基础识别完整，表 UUID `4dba380d-9013-42c9-b3ff-3efa16589c96`，具备有序字段摘要。授权后 Develop 资源树的 Meta 回执为 `addp://engine/45/path/science/projection_sample?type=table&item_id=49765`。
+2. **System** 初始当前授权 0 条。21:35:00 仅向当前账号签发该精确数据项的 read，HTTP 201，请求号 `d3e2cb3c-f1cf-47a6-bccd-01df8736a72e`，到期时间 22:05。指纹及边界哈希与授权前候选相同。
+3. **Develop** 在 Console 查询工作台分别选择 DuckDB 联邦查询 Runtime（18）和 Business Spark（4）。按引擎引用规则输入同一组 SQL。下表省略相同的表路径和标识符引号。核对工作台、执行编号、原查询及 Gateway 返回的字段身份、行数、顺序和每行键集合，10 次均成功。
+
+| 输出 | 条件与截取 | 两端实际结果 | DuckDB 执行 | Spark 执行 |
+| --- | --- | --- | --- | --- |
+| station AS site | reading IS NULL，LIMIT 3 | 仅 C | `ab63f05b-83bc-4ac5-9ee5-f7151518d61e` | `18c72f81-247d-4748-8bc2-61a9480651a0` |
+| station AS site | reading >= 10 AND reading < 20，LIMIT 3 | 仅 A | `6c9b6513-9c31-4e32-a985-f4c7122d7d55` | `99c9ca46-0fd9-430d-8b2e-f1209b71ce25` |
+| reading、station | station IS NOT NULL，LIMIT 3 | (10, A)、(20, B)、(NULL, C) | `1a23f52d-e3a5-4b4d-9d05-ed8f5d767263` | `9fdf8ef8-f8a9-49b0-af1b-f3a6cb8eba25` |
+| reading、station | station IS NOT NULL，LIMIT 1 | 仅 (10, A) | `5ab9906e-0c8b-4f5b-95bb-a23c36a6a3c3` | `422bd50e-d539-4d43-965a-7ca3dd90e8b1` |
+| station AS site | reading > 20，LIMIT 3 | 0 行，保留 site | `e4b3ac86-1cbf-4245-a6c0-7b80bd70a2cf` | `799a1ab8-d5f9-4489-b3f0-fd252f78c3b4` |
+
+隐藏过滤列 reading 的原生 ID 为 2，输出 site 只保留 station 的 ID 1。空结果页显示“执行成功，但无数据”，响应包含列身份和空数组。双列输出的 ID 顺序为 2、1，NULL 均排末尾，前次 Spark 将 NULL 排首位的差异已消除。LIMIT 1 只验证首行截取。工作台没有逐页设置运行时页长，本轮未在三行表上跨页，逐页证据见[独占实库](#develop-双引擎条件过滤)。
+
+**撤权后交付。** 21:38:14，System 撤销返回 200，撤销清单只有本轮请求号，当前授权恢复为 0 条。原样重提首组查询，DuckDB `c44868ea-a5df-4a76-97f1-1faa5cc58c40` 和 Spark `65d08b06-defc-43d6-8810-f57adf266128` 的结果轮询均返回 HTTP 200，执行状态 `failed`，原因 `permission_denied`，没有 `metadata.result`。工作台提示权限不足。逐一打开上述 10 条旧执行的 Console 详情，Gateway 均返回 200，保留执行号及 `success`，省略 `metadata.result`，页面均显示“暂无执行结果”。详情页读取历史接口，本机未独立取得旧执行 `/result` 的响应。该接口的撤权后 403 见[独立 Hosted 记录](#develop-双引擎条件过滤)。
+
+本轮区间只引用一个源字段。[多字段 AND](Iceberg条件过滤安全设计.md#多字段-and-安全设计) 仍处于设计阶段。
 
 ### Meta 命名空间快捷扫描复验
 
