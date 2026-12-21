@@ -370,9 +370,10 @@ test('ENVI approval requires a complete same-directory raster/header pair', asyn
  }
 })
 
-test('KML, KMZ and NetCDF approval requires one exact container file', async () => {
-  for (const extension of ['kml', 'kmz', 'nc', 'nc4', 'cdf']) {
-    const format = ['kml', 'kmz'].includes(extension) ? extension : 'netcdf'
+test('KML, KMZ, NetCDF and HTML approval requires one exact file with the expected role', async () => {
+  for (const extension of ['kml', 'kmz', 'nc', 'nc4', 'cdf', 'html']) {
+    const format = ['nc', 'nc4', 'cdf'].includes(extension) ? 'netcdf' : extension
+    const role = format === 'html' ? 'main' : 'container'
     const target = filePath(`field-sites.${extension.toUpperCase()}`)
     const facts = (path, fingerprint) => ({
       schema_version: 'meta.data_item_authorization_facts/v1',
@@ -386,14 +387,17 @@ test('KML, KMZ and NetCDF approval requires one exact container file', async () 
         layout: 'single',
         file_composition: {
           format,
-          refs: [{ target: structuredClone(path), role: 'container', primary: true, required: true }]
+          refs: [{ target: structuredClone(path), role, primary: true, required: true }]
         }
       }
     })
     const binding = await observeNativeApprovalBinding(target, async (_, fingerprint) => facts(target, fingerprint))
     assert.deepEqual(binding.file_composition.refs[0].target, target)
     for (const change of [
+      value => { value.boundary.file_composition.refs[0].role = role === 'main' ? 'container' : 'main' },
       value => { value.boundary.file_composition.refs[0].role = 'model' },
+      value => { value.boundary.layout = 'multi' },
+      value => { value.boundary.file_composition.refs[0].target = filePath(`another.${extension}`) },
       value => { value.boundary.file_composition.refs[0].required = false },
       value => { value.boundary.file_composition.refs.push({ target: filePath('extra.png'), role: 'texture', primary: false, required: true }) }
     ]) {
@@ -403,7 +407,7 @@ test('KML, KMZ and NetCDF approval requires one exact container file', async () 
         return value
       }), /invalidDataItemBoundary/)
     }
-    for (const invalid of [filePath('field-sites.gml'), filePath('field-sites.netcdf'), objectPath(`field-sites.${extension}`)]) {
+    for (const invalid of [filePath('field-sites.htm'), filePath('field-sites.gml'), filePath('field-sites.netcdf'), objectPath(`field-sites.${extension}`)]) {
       await assert.rejects(observeNativeApprovalBinding(invalid, async (_, fingerprint) => (
         facts(invalid, fingerprint)
       )), /invalidDataItemBoundary/)
