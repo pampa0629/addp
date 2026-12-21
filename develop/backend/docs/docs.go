@@ -464,7 +464,7 @@ const docTemplatedevelop = `{
                         }
                     },
                     "422": {
-                        "description": "所选数据项为空或无法生成可执行模板 | The selected data item is empty or has no executable template",
+                        "description": "所选数据项为空或无法生成模板，或 Iceberg 语法不支持 (iceberg_query_unsupported)、字段元数据不完整 (iceberg_metadata_incomplete) | Empty item or no query template, unsupported Iceberg syntax (iceberg_query_unsupported) or incomplete field metadata (iceberg_metadata_incomplete)",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
@@ -702,7 +702,7 @@ const docTemplatedevelop = `{
                         }
                     },
                     "422": {
-                        "description": "来源关系不支持、类型不匹配或 Iceberg 查询语法超出单表直接字段范围 | Unsupported source relation, type mismatch, or Iceberg syntax outside the single-table direct projection boundary",
+                        "description": "来源关系不支持或类型不匹配，或 Iceberg 语法不支持 (iceberg_query_unsupported)、字段元数据不完整 (iceberg_metadata_incomplete) | Unsupported source relation or type mismatch, unsupported Iceberg syntax (iceberg_query_unsupported) or incomplete field metadata (iceberg_metadata_incomplete)",
                         "schema": {
                             "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
                         }

@@ -476,3 +476,16 @@ func (scanProcessorContentReader) StoreSemantics() plugin.StoreSemantics {
 func (scanProcessorContentReader) OpenContent(context.Context, plugin.ConnectionInfo, plugin.EngineCatalogPath, plugin.ReadOptions) (io.ReadCloser, error) {
 	return io.NopCloser(strings.NewReader("")), nil
 }
+
+func TestNFSHTMLBasicScanIdentifiesSingleSource(t *testing.T) {
+	resource := &commonModels.Engine{ID: 9, EngineType: "nfs"}
+	file := metaitem.StorageFileRef{Name: "city.html", Path: "exports/city.html", ContentType: "text/html", EngineCatalogPath: plugin.FileItemPath(9, "exports/city.html")}
+	detected := metaitem.InferSingleResourceItem(file)
+	in := FileSingleInput(resource, 1, &models.MetaNode{ID: 3, FullName: "exports"}, file, detected, "file", file.Name, file.Path, nil, nil, models.ScannedDepthBasic)
+	attrs := prepareAttributes(&in)
+	if commonJSON.String(attrs, "storage", "engine_type") != "nfs" || commonJSON.String(attrs, "item", "format") != "html" ||
+		commonJSON.String(attrs, "item", "layout") != "single" || commonJSON.String(attrs, "item", "data_type") != "document" ||
+		commonJSON.String(attrs, "storage", "physical_path") != file.Path {
+		t.Fatalf("missing HTML source facts: %#v", attrs)
+	}
+}

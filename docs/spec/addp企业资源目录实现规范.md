@@ -246,6 +246,8 @@ PostgreSQL `catalog` Schema 是权威事实源。Meilisearch 索引固定使用 
 
 Catalog 事务登记索引任务，外部失败保留权威写入并后台重试，管理员可从 PG 全量重建。命中后仍核数据库可见性。
 
+`GET /entries` 带 `search` 时，搜索引擎按相关性分批返回可检索范围内的候选 ID。Catalog 在同一数据库只读快照中复核当前租户、可见性、视图、当前来源及结构化筛选，按首次命中顺序去重后计算 `total`、`total_pages` 并分页。候选批次读取失败时返回搜索不可用。索引尚未收录的条目需等待投影更新，Meilisearch 的可检索范围受索引 `maxTotalHits` 限制。
+
 Elasticsearch 与 Meilisearch 共用文档、过滤与数据库复核，前者由 Common 提供连接，Catalog 拥有映射。真实双引擎入口 `make test-common-elasticsearch COMMON_ELASTICSEARCH_TEST_ARGS="--test platform-catalog"` 覆盖 Tenant／部门、状态、更新、删除与分页，分词和排序可不同。生产仍用 Meilisearch。
 
 Meta 技术树索引、Manager 内容索引、Catalog 企业元数据索引和 Asset 已发布资产索引必须物理或逻辑隔离，不能继续复用 `asset` 文档模型。

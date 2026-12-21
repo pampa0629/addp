@@ -411,6 +411,7 @@ PLATFORM_PYTHON_JOBS = {
 }
 CHANGE_SELECTOR = "scripts/test/changed-gate.py"
 FRONTEND_REGISTRATION = "scripts/ci/check-frontend-ci-registration.py"
+PLAYWRIGHT_INSTALLER = ".github/actions/prepare-frontend-gate/playwright-ubuntu.sh"
 FRONTEND_OTHER_CI_FILES = frozenset({
     "scripts/ci/check-build-registration.py",
     "scripts/ci/select-image-services.py",
@@ -429,6 +430,38 @@ RELEASE_OTHER_CI_FILES = frozenset({
     "scripts/test/changed-gate_test.py", "scripts/test/module-gate_test.py",
 })
 RELEASE_PATH_JOBS = {"cli-product-macos-verification", "duckdb-postgres-scanner", "service-postgres"}
+
+
+def browser_shell_only(snapshots: list[dict | None], *, platform: bool) -> bool:
+    """Allow only the Chromium launcher switch. Compare all other steps, guards and output wiring."""
+    job = "frontend-deterministic" if platform else "system-iam-postgres-verification"
+    install = ({
+        "name": "Install Chromium for ${{ matrix.name }} Playwright tests",
+        "if": "matrix.playwright == true",
+        "working-directory": "${{ matrix.module }}/frontend",
+        "run": "npx playwright install --with-deps chromium",
+    } if platform else {
+        "name": "Install Workbench Playwright Chromium",
+        "working-directory": "workbench/frontend",
+        "run": "npm exec --offline -- playwright install --with-deps chromium",
+    })
+    wrapped = {**install, "shell": f"bash --noprofile --norc ../../{PLAYWRIGHT_INSTALLER} {{0}}"}
+    for before, after in (snapshots, snapshots[::-1]):
+        if not before or not after:
+            return False
+        jobs = before.get("jobs", {})
+        target = jobs.get(job, {})
+        steps = target.get("steps", [])
+        if steps.count(install) != 1 or wrapped in steps:
+            continue
+        updated = {**target, "steps": [wrapped if step == install else step for step in steps]}
+        return {**before, "jobs": {**jobs, job: updated}} == after
+    return False
+
+
+@lru_cache(maxsize=16)
+def platform_browser_shell_only(repository: Path, base: str, head: str) -> bool:
+    return browser_shell_only(workflow_snapshots(repository, base, head, PLATFORM_WORKFLOW), platform=True)
 
 
 def release_consumers_unchanged(snapshots: list[dict | None], module: str, gate: str | None) -> bool:
@@ -1942,7 +1975,8 @@ def system_iam_vocabulary_changed(repository: Path, base: str, head: str, path: 
 
 
 def frontend_and_evidence_paths(repository: Path, base: str, head: str, files: list[str]) -> set[str]:
-    paths = {"scripts/ci/check-frontend-ci-registration.py", "scripts/ci/check-frontend-ci-registration_test.py",
+    paths = {PLAYWRIGHT_INSTALLER, "scripts/ci/check-frontend-ci-registration.py",
+             "scripts/ci/check-frontend-ci-registration_test.py",
              "scripts/ci/select-module-gate_test.py"}.intersection(files)
     if MODULE_SELECTOR in files and scoped_selector_unchanged(
         repository, base, head, MODULE_SELECTOR, consumer="without-pr-evidence",
@@ -2009,8 +2043,14 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
         )
         skip_registration = internal or changed_gate.documentation_only(files) or changed_gate.book_only(files)
         if not skip_registration and environment.get("ADDP_CI_FORCE", "false").lower() != "true":
-            skip_registration = (changed_gate.redis_browser_only(repository, base, head, original)
-                                 or bool(base) and changed_gate.oceanbase_runner_only(repository, original, base, head))
+            if changed_gate.raster_fixture_only(repository, base, head, original):
+                skip_registration = all(
+                    frontend_literal_consumers(repository, revision, [Path(original[0]).stem]) == set()
+                    for revision in (base, head)
+                )
+            else:
+                skip_registration = (changed_gate.redis_browser_only(repository, base, head, original)
+                                     or bool(base) and changed_gate.oceanbase_runner_only(repository, original, base, head))
         if not skip_registration:
             skip_registration = changed_gate.selector_checks_only(repository, base, head, files)
         print(f"frontend_scope={'backend-only' if skip_registration else 'standard'}", file=output)
@@ -2385,6 +2425,7 @@ def select_module(
     t2_gate: str | None = None,
     frontend: bool = False,
     matrix: FrontendMatrixInputs | None = None,
+    playwright: bool = True,
     isolated_plugin_inputs: bool = False,
     t2_inputs_only: bool = False,
     t2_execution_inputs: bool = False,
@@ -2425,6 +2466,15 @@ def select_module(
     else:
         original = changed_gate.changed_files_between(repository, base, head)
         files = changed_gate.module_paths_between(repository, base, head, inputs, original=original)
+    # A parent fallback cannot establish the full range of an initial push.
+    if (environment.get("ADDP_CI_EVENT") == "push" and not environment.get("ADDP_CI_BEFORE", "").strip("0")
+            and {PLAYWRIGHT_INSTALLER, PLATFORM_WORKFLOW, RELEASE_WORKFLOW}.intersection(files)):
+        return True, "workflow inputs without a reliable push base"
+    # Shell selectors keep the original path. Explicit T2 inputs take precedence.
+    if release_selection and PLAYWRIGHT_INSTALLER in files and not changed_gate.MODULE_GATE.gate_input_covers(
+        inputs, PLAYWRIGHT_INSTALLER,
+    ):
+        files.remove(PLAYWRIGHT_INSTALLER)
     if frontend and not release_selection:
         if files != original and (CHANGE_SELECTOR in original or MODULE_SELECTOR in original):
             return True, "selector maintenance changed the input paths"
@@ -2452,15 +2502,21 @@ def select_module(
             repository, base, head, FRONTEND_REGISTRATION, consumer="frontend",
         ):
             files.remove(FRONTEND_REGISTRATION)
-        if PLATFORM_WORKFLOW in files and frontend_workflow_unchanged(repository, base, head):
+        if not playwright and PLAYWRIGHT_INSTALLER in files:
+            files.remove(PLAYWRIGHT_INSTALLER)
+        if PLATFORM_WORKFLOW in files and (
+            frontend_workflow_unchanged(repository, base, head)
+            or not playwright and platform_browser_shell_only(repository, base, head)
+        ):
             files.remove(PLATFORM_WORKFLOW)
         if CHANGE_SELECTOR in files and frontend_change_selector_unchanged(repository, base, head, matrix=True):
             files.remove(CHANGE_SELECTOR)
     if not (frontend or release_selection or t2_gate) and module_name in PLATFORM_PYTHON_JOBS:
-        # Registration tests run separately from these three Python suites.
+        # Release jobs have their own selection. These three Python suites
+        # consume Platform steps, never the Release job definitions.
         files = [path for path in files if path not in {
             "scripts/ci/check-build-registration.py",
-            "scripts/ci/check-online-ci-registration_test.py",
+            "scripts/ci/check-online-ci-registration_test.py", PLAYWRIGHT_INSTALLER, RELEASE_WORKFLOW,
             FRONTEND_REGISTRATION, "scripts/ci/check-frontend-ci-registration_test.py",
             "scripts/test/changed-gate_test.py", "scripts/test/module-gate_test.py",
         }]
@@ -2554,8 +2610,12 @@ def select_module(
         files = [path for path in files if path != "scripts/ci/check-t2-ci-registration_test.py"]
     if RELEASE_WORKFLOW in files and (release_selection or t2_gate):
         snapshots = snapshot["workflow"] if snapshot else workflow_snapshots(repository, base, head, RELEASE_WORKFLOW)
-        if (release_selection and release_consumers_unchanged(snapshots, module_name, t2_gate)
-                or t2_gate and release_job_unchanged(snapshots, t2_gate, execution_inputs=t2_execution_inputs)):
+        if browser_shell_only(snapshots, platform=False):
+            if t2_gate == "system-iam-postgres":
+                return True, "Workbench Chromium installer changed"
+            files.remove(RELEASE_WORKFLOW)
+        elif (release_selection and release_consumers_unchanged(snapshots, module_name, t2_gate)
+              or t2_gate and release_job_unchanged(snapshots, t2_gate, execution_inputs=t2_execution_inputs)):
             files.remove(RELEASE_WORKFLOW)
     if t2_execution_inputs:
         selected = ("Makefile" in files or RELEASE_WORKFLOW in files

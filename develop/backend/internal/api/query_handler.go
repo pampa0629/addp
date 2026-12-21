@@ -162,7 +162,7 @@ type TestConnectionRequest struct {
 // @Failure 401 {object} map[string]interface{} "需要登录 | Authentication required"
 // @Failure 403 {object} map[string]interface{} "无执行或数据读取权限，或数据保护校验未通过 | Execution/data-read permission denied or data protection required"
 // @Failure 409 {object} map[string]interface{} "授权状态冲突或 trino_source_binding_stale | Authorization conflict or trino_source_binding_stale"
-// @Failure 422 {object} map[string]interface{} "所选数据项为空或无法生成可执行模板 | The selected data item is empty or has no executable template"
+// @Failure 422 {object} map[string]interface{} "所选数据项为空或无法生成模板，或 Iceberg 语法不支持 (iceberg_query_unsupported)、字段元数据不完整 (iceberg_metadata_incomplete) | Empty item or no query template, unsupported Iceberg syntax (iceberg_query_unsupported) or incomplete field metadata (iceberg_metadata_incomplete)"
 // @Failure 500 {object} map[string]interface{}
 // @Failure 502 {object} models.ErrorResponse "来源连接或读取失败 | Source connection or read failed"
 // @Failure 503 {object} map[string]interface{} "授权服务或 Trino Worker 不可用 | Authorization service or Trino workers unavailable"
@@ -385,6 +385,21 @@ func (h *QueryHandler) writeConnectionTestError(c *gin.Context, err error) {
 	})
 }
 
+func writeIcebergQueryError(c *gin.Context, err error) bool {
+	code := plugin.QueryErrorCodeOf(err)
+	var key string
+	switch code {
+	case plugin.QueryErrorCodeIcebergQueryUnsupported:
+		key = developi18n.MsgIcebergQueryUnsupported
+	case plugin.QueryErrorCodeIcebergMetadataIncomplete:
+		key = developi18n.MsgIcebergMetadataIncomplete
+	default:
+		return false
+	}
+	c.JSON(http.StatusUnprocessableEntity, gin.H{"error": commoni18n.T(c, key), "error_code": code})
+	return true
+}
+
 func writeTrinoQueryError(c *gin.Context, err error) bool {
 	var status int
 	var code, key string
@@ -413,13 +428,10 @@ func (h *QueryHandler) writeSQLExecutionError(c *gin.Context, err error) {
 		c.JSON(http.StatusConflict, gin.H{"error": commoni18n.T(c, developi18n.MsgTrinoSourceBindingStale), "error_code": commonClient.TrinoSourceBindingStaleCode})
 		return
 	}
-	if writeTrinoQueryError(c, err) {
+	if writeTrinoQueryError(c, err) || writeIcebergQueryError(c, err) {
 		return
 	}
 	switch plugin.QueryErrorCodeOf(err) {
-	case plugin.QueryErrorCodeIcebergQueryUnsupported:
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": commoni18n.T(c, developi18n.MsgIcebergQueryUnsupported), "error_code": plugin.QueryErrorCodeIcebergQueryUnsupported})
-		return
 	case plugin.QueryErrorCodeSourceReferenceUnavailable:
 		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, developi18n.MsgQuerySourceReferenceUnavailable), "error_code": plugin.QueryErrorCodeSourceReferenceUnavailable})
 		return

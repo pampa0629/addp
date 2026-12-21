@@ -74,7 +74,7 @@ func (s *FederatedQueryService) executePreparedFederation(
 		if err != nil {
 			return nil, err
 		}
-		source, selection, err := currentIcebergSelection(ctx, tenantID, s.systemClient, s.catalog, native.table)
+		source, selection, filter, err := currentIcebergSelection(ctx, tenantID, s.systemClient, s.catalog, native.table)
 		if err != nil {
 			return nil, err
 		}
@@ -83,7 +83,7 @@ func (s *FederatedQueryService) executePreparedFederation(
 			ref, err := system.IssueIcebergRead(ctx, tenantID, client.IcebergReadIntent{
 				ExecutionID: req.ExecutionID, RuntimeEngineID: actor.ID, EngineVersion: native.table.EngineVersion,
 				Target: native.table.Target, TableUUID: native.table.TableUUID, Version: version, Develop: &proof,
-				SourceFields: source, FieldSelection: selection, ExplicitProjection: native.table.ExplicitProjection, Protection: client.IcebergProtection{ItemFingerprint: target.ResourceIdentity, State: client.IcebergUnmanaged},
+				Filter: filter, SourceFields: source, FieldSelection: selection, ExplicitProjection: native.table.ExplicitProjection, Protection: client.IcebergProtection{ItemFingerprint: target.ResourceIdentity, State: client.IcebergUnmanaged},
 			})
 			if err != nil {
 				return nil, err
@@ -99,6 +99,11 @@ func (s *FederatedQueryService) executePreparedFederation(
 	}
 	if err != nil {
 		return nil, err
+	}
+	if native, ok := prepared.(*icebergQuery); ok && native.table.Filter != nil {
+		if _, _, _, err := currentIcebergSelection(ctx, tenantID, s.systemClient, s.catalog, native.table); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := observe(); err != nil {
 		return nil, err

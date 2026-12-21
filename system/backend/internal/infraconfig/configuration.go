@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	platformdb "github.com/addp/common/infra/database"
 	"github.com/addp/system/internal/config"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
@@ -69,7 +70,7 @@ func New(cfg *config.Config, runtimeDB *gorm.DB) *Configuration {
 		management.PostgresPassword = cfg.InfraPGConfigPassword
 		database.endpoint = net.JoinHostPort(cfg.PostgresHost, cfg.PostgresPort)
 		database.backend = postgresConfiguration{dsn: management.PostgreSQLDSN()}
-	} else if database.provider == "mysql" {
+	} else if platformdb.UsesMySQLDialect(database.provider) {
 		database.backend = mysqlConfiguration{db: runtimeDB}
 	}
 

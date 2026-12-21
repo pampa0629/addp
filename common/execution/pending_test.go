@@ -77,3 +77,48 @@ func TestUnleasedRecoveryCannotTerminateCurrentLease(t *testing.T) {
 		t.Fatalf("terminal rewritten=%v", err)
 	}
 }
+
+func TestAuthorizationAttachmentUsesStoredDeadline(t *testing.T) {
+	for _, state := range []string{"pending", "leased"} {
+		t.Run(state, func(t *testing.T) {
+			ctx := t.Context()
+			db := newLeaseTestDB(t)
+			now := time.Date(2026, 12, 31, 23, 59, 59, 999999000, time.FixedZone("UTC+8", 8*3600))
+			db.NowFunc = func() time.Time { return now }
+			actor := int64(31)
+			item := execution.TaskExecution{
+				ExecutionID: "expiry", TenantID: 7, Module: execution.ModuleQuality, TaskType: execution.TaskTypeQualityPlan,
+				Source: execution.ModuleQuality, Status: execution.ExecutionStatusPending, ExecutionBoundary: execution.ExecutionBoundaryBounded,
+				TriggerType: execution.TriggerTypeManual, ActorPrincipalID: &actor, ActorTenantMembershipID: &actor, IssuedAuthorizationVersion: &actor,
+			}
+			if err := execution.CreatePending(ctx, db, &item); err != nil {
+				t.Fatal(err)
+			}
+			id := execution.PendingIdentity{ExecutionID: item.ExecutionID, TenantID: item.TenantID, Module: item.Module, TaskType: item.TaskType, Source: item.Source}
+			attach := func(at time.Time) error {
+				return execution.AttachPendingAuthorization(ctx, db, id, execution.PendingAuthorization{
+					ID: 51, ExpiresAt: at, ActorPrincipalID: actor, ActorTenantMembershipID: actor, IssuedAuthorizationVersion: actor,
+				})
+			}
+			if state == "leased" {
+				_, lease, err := execution.ClaimPending(ctx, db, id, execution.ClaimOptions{Module: item.Module, TaskType: item.TaskType, WorkerID: "worker", LeaseDuration: time.Minute}, nil)
+				if err != nil || lease == nil {
+					t.Fatalf("claim: %v", err)
+				}
+				attach = func(at time.Time) error { return execution.AttachAuthorizationWithLease(ctx, db, *lease, 51, at) }
+			}
+			for _, delta := range []time.Duration{-time.Microsecond, 0, time.Microsecond - time.Nanosecond} {
+				if err := attach(now.Add(delta)); !errors.Is(err, commonapi.ErrConflict) {
+					t.Fatalf("expiry +%s: %v", delta, err)
+				}
+			}
+			if err := attach(now.Add(time.Microsecond + 999*time.Nanosecond)); err != nil {
+				t.Fatal(err)
+			}
+			var got execution.TaskExecution
+			if err := db.Where("execution_id = ?", id.ExecutionID).First(&got).Error; err != nil || got.AuthorizationExpiresAt == nil || !got.AuthorizationExpiresAt.Equal(now.Add(time.Microsecond)) {
+				t.Fatalf("deadline=%v err=%v", got.AuthorizationExpiresAt, err)
+			}
+		})
+	}
+}

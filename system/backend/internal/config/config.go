@@ -28,6 +28,7 @@ type Config struct {
 	CDCSourceSigningKeyFile      string
 	MySQLCDCRegistrarDirectory   string
 	TrinoProbeCAFile             string
+	StarRocksProbeCAFile         string
 	DeploymentDiscoveryDirectory string
 	InfraCacheProvider           string
 	InfraDatabaseProvider        string
@@ -139,6 +140,7 @@ func Load() *Config {
 		CDCSourceSigningKeyFile:     os.Getenv("SYSTEM_CDC_SOURCE_SIGNING_KEY_FILE"),
 		MySQLCDCRegistrarDirectory:  os.Getenv("SYSTEM_MYSQL_CDC_REGISTRAR_DIR"),
 		TrinoProbeCAFile:            os.Getenv("SYSTEM_TRINO_PROBE_CA_FILE"),
+		StarRocksProbeCAFile:        os.Getenv("SYSTEM_STARROCKS_PROBE_CA_FILE"),
 		ProjectName:                 getEnv("PROJECT_NAME", "全域数据平台"),
 		ServiceClientSecrets: map[string]string{
 			"addp-system":                     getEnv("SYSTEM_SERVICE_CLIENT_SECRET", ""),

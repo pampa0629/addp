@@ -8,6 +8,12 @@ if [[ -n "${ADDP_TEST_OCEANBASE_HARNESS_ROOT:-}" ]]; then
   root=$(cd "$ADDP_TEST_OCEANBASE_HARNESS_ROOT" && pwd)
 fi
 cd "$root"
+if [[ -n "${ADDP_TEST_OCEANBASE_RELEASE_PHASE:-}" || -n "${ADDP_TEST_OCEANBASE_EVIDENCE:-}" ]]; then
+  case "${ADDP_TEST_OCEANBASE_RELEASE_PHASE:-}" in installed|restarted) ;; *) exit 2 ;; esac
+  [[ -z "${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-}" && -z "${ADDP_TEST_OCEANBASE_RESTORE:-}" ]] || exit 2
+  exec python3 scripts/test/platform-oceanbase-system-http.py "$ADDP_TEST_OCEANBASE_RELEASE_PHASE" \
+    "${ADDP_TEST_OCEANBASE_EVIDENCE:?expected private evidence path}"
+fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/addp-oceanbase-platform.XXXXXXXX")
 echo "OceanBase evidence: $work"
 name="addp-ob-platform-${work##*.}"
@@ -17,6 +23,8 @@ observer_home=/root/platform-ob
 nodes=()
 addresses=()
 network=
+backup_volume=
+restore=${ADDP_TEST_OCEANBASE_RESTORE:-0}
 credentials=
 bootstrap_container=
 iam_builder=
@@ -24,6 +32,7 @@ system_http=
 gateway_http=
 meta_http=
 meta_worker=
+peer_worker=
 meta_source=
 manager_http=
 model_runtime=
@@ -35,11 +44,20 @@ redis_http=
 odp_http=
 tx_pid=
 http_probe_pid=
+session_probe_pid=
 iam_fault_node=
 http_mode=${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-0}
 product_override=${ADDP_TEST_OCEANBASE_PRODUCT_DIR:-}
+case "$http_mode" in
+  0|1|failover|odp-failover|meta-scan|meta-worker-failover|manager-search|all-owners) ;;
+  *) echo "Unknown OceanBase acceptance mode" >&2; exit 2 ;;
+esac
 meta_mode=false
-if [[ "$http_mode" == meta-scan || "$http_mode" == manager-search ]]; then meta_mode=true; fi
+if [[ "$http_mode" == meta-scan || "$http_mode" == meta-worker-failover || "$http_mode" == manager-search ]]; then meta_mode=true; fi
+case "$restore:$http_mode" in
+  0:*|1:1|1:all-owners) ;;
+  *) echo "Restore requires a successful IAM HTTP run without a stopped node" >&2; exit 2 ;;
+esac
 stage=image
 root_password=$(openssl rand -hex 20)
 runtime_password=$(openssl rand -hex 20)
@@ -47,6 +65,10 @@ runtime_password=$(openssl rand -hex 20)
 cleanup() {
   local result=$? node index container cleanup_status=passed
   trap - EXIT
+  if [[ -n "$session_probe_pid" ]]; then
+    kill "$session_probe_pid" 2>/dev/null || true
+    wait "$session_probe_pid" 2>/dev/null || true
+  fi
   if [[ -n "$tx_pid" ]]; then
     exec 9>&-
     kill "$tx_pid" 2>/dev/null || true
@@ -74,6 +96,7 @@ PY_CLEAN
     if [[ -n "$container" ]]; then docker rm -fv "$container" >/dev/null || cleanup_status=failed; fi
   done
   if [[ -n "$gateway_http" ]]; then docker rm -fv "$gateway_http" >/dev/null || cleanup_status=failed; fi
+  if [[ -n "$peer_worker" ]]; then docker rm -fv "$peer_worker" >/dev/null || cleanup_status=failed; fi
   if [[ -n "$meta_worker" ]]; then docker rm -fv "$meta_worker" >/dev/null || cleanup_status=failed; fi
   if [[ -n "$meta_http" ]]; then docker rm -fv "$meta_http" >/dev/null || cleanup_status=failed; fi
   if [[ -n "$meta_source" ]]; then docker rm -fv "$meta_source" >/dev/null || cleanup_status=failed; fi
@@ -90,6 +113,13 @@ PY_CLEAN
     fi
     docker rm -fv "$node" >/dev/null || cleanup_status=failed
   done
+  if [[ -n "$backup_volume" ]]; then
+    if [[ $(docker volume inspect --format '{{index .Labels "org.addp.oceanbase-platform"}}' "$backup_volume") == "$name" ]]; then
+      docker volume rm "$backup_volume" >/dev/null || cleanup_status=failed
+    else
+      cleanup_status=failed
+    fi
+  fi
   if [[ -n "$network" ]]; then docker network rm "$network" >/dev/null || cleanup_status=failed; fi
   docker ps -aq --filter "label=$label" >"$work/remaining-containers.txt" || cleanup_status=failed
   docker volume ls -q --filter "label=$label" >"$work/remaining-volumes.txt" || cleanup_status=failed
@@ -97,6 +127,7 @@ PY_CLEAN
   if [[ -s "$work/remaining-containers.txt" || -s "$work/remaining-volumes.txt" || -s "$work/remaining-networks.txt" ]]; then
     cleanup_status=failed
   fi
+  if [[ -n "${precompiled:-}" ]]; then rm -f "$work"/*.test || cleanup_status=failed; fi
   printf 'image=%s\nstage=%s\nexit=%s\ncleanup=%s\n' "$image" "$stage" "$result" "$cleanup_status" | tee "$work/summary.txt"
   [[ "$cleanup_status" == passed ]] || exit 1
   exit "$result"
@@ -115,9 +146,52 @@ ensure_image() {
 }
 ensure_image "$image"
 arch=$(docker image inspect --format '{{.Architecture}}' "$image")
+if [[ "$http_mode" == all-owners ]]; then
+  stage=release-inputs
+  git -C "$root" diff --quiet HEAD
+  python3 - "$root/dist/compose-release/manifest.json" "$(git -C "$root" rev-parse HEAD)" "linux/$arch" >"$work/owner-images.tsv" <<'PY_RELEASE'
+import json, re, sys
+from pathlib import Path
+manifest = json.loads(Path(sys.argv[1]).read_text())
+selection = manifest["selection"]
+if (manifest["schema"], manifest["source_commit"], manifest["platform"], selection["ADDP_DEPLOYMENT_SCOPE"],
+        selection["ADDP_INFRA_DATABASE_PROVIDER"]) != ("addp.compose-release/v1", sys.argv[2], sys.argv[3], "full", "oceanbase"):
+    raise SystemExit("expected the full OceanBase release prepared from this commit")
+for name, ref in sorted(manifest["projects"]["platform"].items()):
+    image = manifest["image_ids"][ref]
+    if not re.fullmatch(r".+@sha256:[a-f0-9]{64}", ref) or not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
+        raise SystemExit("missing immutable image for " + name)
+    print(name, image, sep="\t")
+PY_RELEASE
+  while IFS=$'\t' read -r service id; do
+    case "$service" in
+      gateway|*-backend)
+        actual=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$id")
+        [[ "$actual" == "$id linux/$arch" ]] || exit 1 ;;
+    esac
+  done <"$work/owner-images.tsv"
+fi
 iam_build_image=golang:1.24.2-bookworm@sha256:79390b5e5af9ee6e7b1173ee3eac7fadf6751a545297672916b59bfa0ecf6f71
-binaries=(oceanbase-common.test oceanbase-claim.test iam.test migration.test server.test)
+binaries=(oceanbase-common.test oceanbase-claim.test iam.test migration.test server.test engineaccess.test)
+if [[ "$http_mode" == manager-search ]]; then binaries+=(repository.test); fi
 if [[ "$http_mode" == meta-scan ]]; then binaries+=(service.test); fi
+# Run the existing installed-module contracts only against the full disposable tenant.
+installed_cases=(
+  'asset service TestInstalledAssetCategories'
+  'catalog repository TestInstalledCatalogFulfillment'
+  'catalog service TestInstalledCatalogSharingDecision'
+  'develop repository TestInstalledDevelopTask'
+  'graph repository TestInstalledGraphOntology'
+  'model service TestInstalledModelEntity'
+  'monitor service TestInstalledActiveAlertUniqueness'
+  'ontology service TestInstalledOntologyRevision'
+  'quality repository TestInstalledQualityStorage'
+  'service repository TestInstalledServiceCatalog'
+  'standard repository TestInstalledMetricDependencyTransactions'
+  'standard service TestInstalledElementPublication'
+  'transfer repository TestInstalledTransferStorage'
+  'transfer service TestInstalledTransferApproval'
+)
 precompiled=${ADDP_TEST_OCEANBASE_PRECOMPILED_DIR:-}
 if [[ -n "$precompiled" ]]; then
   stage=precompiled-binaries
@@ -146,11 +220,26 @@ else
     docker rm -v "$iam_builder" >/dev/null
     iam_builder=
   }
-  compile_gate system system-iam-build.log ./internal/iam ./internal/migration ./cmd/server
+  compile_gate system system-iam-build.log ./internal/iam ./internal/migration ./cmd/server ./internal/engineaccess
+  if [[ "$http_mode" == manager-search ]]; then
+    stage=compile-manager
+    compile_gate manager manager-build.log ./internal/repository
+  fi
   if [[ "$http_mode" == meta-scan ]]; then
     stage=compile-meta
     compile_gate meta meta-build.log ./internal/service
   fi
+fi
+if [[ "$http_mode" == all-owners ]]; then
+  stage=owner-test-inputs
+  for entry in "${installed_cases[@]}"; do
+    read -r module pkg probe <<<"$entry"
+    if [[ -z "$precompiled" ]]; then
+      compile_gate "$module" "$probe-build.log" "./internal/$pkg"
+      mv "$work/$pkg.test" "$work/$probe.test"
+    fi
+    binaries+=("$probe.test")
+  done
 fi
 for binary in "${binaries[@]}"; do
   input="${precompiled:-$work}/$binary"
@@ -162,19 +251,35 @@ for binary in "${binaries[@]}"; do
 done
 
 stage=bootstrap
+observer_options=()
+resources='memory_limit=12G,system_memory=2G,log_disk_size=10G,datafile_size=8G,cpu_count=4'
+if [[ "$restore" == 1 ]]; then
+  if [[ $http_mode == all-owners && ! -s "$work/owner-images.tsv" ]]; then
+    echo "Restore needs the full owner installation gate for all-owners" >&2
+    exit 2
+  fi
+  # Two live tenants, each with its own 5 GiB unit per zone. No host bind mount.
+  resources='memory_limit=18G,system_memory=2G,log_disk_size=16G,datafile_size=16G,cpu_count=8'
+  backup_volume=$(docker volume create --label "$label")
+  [[ $backup_volume =~ ^[a-f0-9]{64}$ ]] || exit 1
+  observer_options=(-v "$backup_volume:/addp-drill")
+fi
 network=$(docker network create --internal --label "$label" "$name")
 for zone in 1 2 3; do
   node=$(docker run --pull never --detach --label "$label" --name "$name-$zone" --network "$network" \
-    --entrypoint /bin/bash "$image" -c 'exec sleep infinity')
+    ${observer_options[@]+"${observer_options[@]}"} --entrypoint /bin/bash "$image" -c 'exec sleep infinity')
   nodes+=("$node")
   address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$node")
   addresses+=("$address")
   docker exec "$node" bash -ec 'mkdir "$1"; cp -al /root/demo/{bin,admin,lib} "$1/"; cd "$1";
     ./bin/obshell agent start --ip "$2" -P 2886' _ "$observer_home" "$address" >"$work/agent-$zone.log" 2>&1
 done
+if [[ $restore == 1 ]]; then
+  docker exec "${nodes[0]}" mkdir -m 700 /addp-drill/log /addp-drill/data
+fi
 for zone in 1 2 3; do
   docker exec "${nodes[zone-1]}" "$observer_home/bin/obshell" cluster join -s "${addresses[0]}:2886" -z "addpz$zone" \
-    -p 2881 -P 2882 -o 'memory_limit=12G,system_memory=2G,log_disk_size=10G,datafile_size=8G,cpu_count=4,production_mode=false,syslog_level=WARN,enable_syslog_recycle=true,max_syslog_file_count=4' \
+    -p 2881 -P 2882 -o "$resources,production_mode=false,syslog_level=WARN,enable_syslog_recycle=true,max_syslog_file_count=4" \
     >"$work/join-$zone.log" 2>&1
 done
 docker exec "${nodes[0]}" "$observer_home/bin/obshell" cluster init -n addp_disposable --rp "$root_password" >"$work/init.log" 2>&1
@@ -228,8 +333,6 @@ locations="SELECT TABLE_ID, TABLET_ID, PARTITION_NAME, LS_ID, ZONE, SVR_IP, ROLE
   FROM oceanbase.CDB_OB_TABLE_LOCATIONS WHERE TENANT_ID=$tenant AND DATABASE_NAME='addp_platform'
   AND (TABLE_NAME='index_probe' OR INDEX_NAME='uk_probe_ref') ORDER BY TABLE_ID,TABLET_ID,ZONE"
 sys_sql 0 -e "$locations" >"$work/table-and-index-replicas.tsv"
-sys_sql 0 -e "SELECT LS_ID,ZONE,SVR_IP,ROLE,PAXOS_REPLICA_NUMBER,REPLICA_TYPE FROM oceanbase.CDB_OB_LS_LOCATIONS
-  WHERE TENANT_ID=$tenant ORDER BY LS_ID,ZONE" >"$work/log-stream-replicas.tsv"
 awk -F '\t' '
   NR == FNR { address[$2]=$1; next }
   $8 != "FULL" || address[$5] != $6 { exit 1 }
@@ -244,20 +347,25 @@ awk -F '\t' '
     if (table_tablets != 4 || index_tablets < 1) exit 1
   }
 ' "$work/servers.tsv" "$work/table-and-index-replicas.tsv"
-awk -F '\t' '
-  NR == FNR { address[$2]=$1; next }
-  address[$2] != $3 || $6 != "FULL" { exit 1 }
-  { by_zone[$1,$2]++; rows[$1]++ }
-  $4=="LEADER" { if ($5 != 3) exit 1; leaders[$1]++ }
-  END {
-    for (id in rows) {
-      if (rows[id] != 3 || leaders[id] != 1 || by_zone[id,"addpz1"] != 1 ||
-          by_zone[id,"addpz2"] != 1 || by_zone[id,"addpz3"] != 1) exit 1
-      checked++
+check_log_streams() {
+  sys_sql 0 -e "SELECT LS_ID,ZONE,SVR_IP,ROLE,PAXOS_REPLICA_NUMBER,REPLICA_TYPE FROM oceanbase.CDB_OB_LS_LOCATIONS
+    WHERE TENANT_ID=$1 ORDER BY LS_ID,ZONE" >"$2"
+  awk -F '\t' '
+    NR == FNR { address[$2]=$1; next }
+    address[$2] != $3 || $6 != "FULL" { exit 1 }
+    { by_zone[$1,$2]++; rows[$1]++ }
+    $4=="LEADER" { if ($5 != 3) exit 1; leaders[$1]++ }
+    END {
+      for (id in rows) {
+        if (rows[id] != 3 || leaders[id] != 1 || by_zone[id,"addpz1"] != 1 ||
+            by_zone[id,"addpz2"] != 1 || by_zone[id,"addpz3"] != 1) exit 1
+        checked++
+      }
+      if (!checked) exit 1
     }
-    if (!checked) exit 1
-  }
-' "$work/servers.tsv" "$work/log-stream-replicas.tsv"
+  ' "$work/servers.tsv" "$2"
+}
+check_log_streams "$tenant" "$work/log-stream-replicas.tsv"
 
 stage=index
 runtime_sql 0 -e "INSERT INTO index_probe VALUES (0,1,'before',101)"
@@ -267,6 +375,120 @@ runtime_sql 1 -e "SELECT payload FROM index_probe FORCE INDEX (uk_probe_ref) WHE
 grep -qx '101' "$work/before.txt"
 if runtime_sql 2 -e "INSERT INTO index_probe VALUES (1,2,'before',102)" >"$work/duplicate-before.txt" 2>&1; then exit 1; fi
 grep -Eq 'ERROR 1062 .*uk_probe_ref' "$work/duplicate-before.txt"
+
+stage=partition-plans
+# Compare the same row via a complete hash key and without the partition
+# column. Only the isolated observer reads SQL audit data. Never export SQL.
+for shape in point fanout; do
+  predicate='id=1'
+  if [[ "$shape" == point ]]; then predicate='shard=0 AND id=1'; fi
+  statement="SELECT payload AS addp_ob_$shape FROM index_probe FORCE INDEX (PRIMARY) WHERE $predicate"
+  runtime_sql 1 -e "EXPLAIN EXTENDED $statement" >"$work/plan-$shape.txt"
+  runtime_sql 1 -e "$statement" >"$work/plan-$shape-result.txt"
+  grep -qx '101' "$work/plan-$shape-result.txt"
+done
+grep -Eiq 'partitions\(p[0-3]\)' "$work/plan-point.txt"
+grep -Eiq 'partitions\(p(\[0-3\]|0, *p1, *p2, *p3)\)' "$work/plan-fanout.txt"
+audit_sql="SELECT CASE WHEN LOCATE('SELECT payload AS addp_ob_point ',QUERY_SQL)=1 THEN 'point' ELSE 'fanout' END,
+ TRACE_ID,PLAN_TYPE,PARTITION_CNT,RETURN_ROWS,MEMSTORE_READ_ROW_COUNT,SSSTORE_READ_ROW_COUNT,ELAPSED_TIME
+ FROM oceanbase.GV\$OB_SQL_AUDIT WHERE TENANT_ID=$tenant AND RET_CODE=0
+ AND (LOCATE('SELECT payload AS addp_ob_point ',QUERY_SQL)=1 OR LOCATE('SELECT payload AS addp_ob_fanout ',QUERY_SQL)=1)"
+deadline=$((SECONDS+15))
+while true; do
+  sys_sql 0 -e "$audit_sql" >"$work/partition-audit.tsv"
+  if awk -F '\t' '
+    NF==8 && $2!="" && $3~/^[0-9]+$/ && $4~/^[0-9]+$/ && $5~/^1$/ && $6~/^[0-9]+$/ && $7~/^[0-9]+$/ && $8~/^[0-9]+$/ { seen[$1]=1 }
+    END { exit !(seen["point"] && seen["fanout"]) }
+  ' "$work/partition-audit.tsv"; then break; fi
+  if (( SECONDS >= deadline )); then echo "Incomplete partition audit" >&2; exit 1; fi
+  sleep 1
+done
+
+stage=storage-layouts
+# Compare new writes, rollbacks and point reads independent of optimizer plan selection.
+for layout in row column hybrid; do
+  case "$layout" in
+    row) groups='all columns' ;;
+    column) groups='each column' ;;
+    hybrid) groups='all columns, each column' ;;
+  esac
+  table="layout_$layout"
+  sql 0 root@addp_platform '' -D addp_platform <<SQL
+CREATE TABLE $table (shard INT NOT NULL, id BIGINT NOT NULL, amount DECIMAL(18,2) NOT NULL,
+  PRIMARY KEY(shard,id)) PARTITION BY HASH(shard) PARTITIONS 4 WITH COLUMN GROUP($groups);
+GRANT SELECT, INSERT, UPDATE ON addp_platform.$table TO 'addp_runtime'@'127.0.0.1';
+SQL
+  partitions=$(runtime_sql 0 -e "SELECT COUNT(*) FROM information_schema.partitions
+    WHERE table_schema=DATABASE() AND table_name='$table' AND partition_name IS NOT NULL")
+  [[ "$partitions" == 4 ]] || exit 1
+  runtime_sql 0 -e "SHOW CREATE TABLE $table" >"$work/$layout-ddl.txt"
+  grep -qi "CREATE TABLE" "$work/$layout-ddl.txt"
+  definition=$(tr -d '[:space:]' <"$work/$layout-ddl.txt" | tr '[:upper:]' '[:lower:]')
+  case "$layout" in
+    row) [[ "$definition" != *eachcolumn* ]] || exit 1 ;;
+    column) [[ "$definition" == *'withcolumngroup(eachcolumn)'* ]] || exit 1 ;;
+    hybrid) [[ "$definition" == *'withcolumngroup(allcolumns,eachcolumn)'* ]] || exit 1 ;;
+  esac
+  runtime_sql 0 --skip-reconnect -e "SET SESSION ob_read_consistency=3;
+    INSERT INTO $table VALUES (0,11,1.01),(1,12,2.02),(2,13,3.03),(3,14,4.04);
+    SELECT ROW_COUNT();
+    SELECT COUNT(*),MIN(ORA_ROWSCN),MAX(ORA_ROWSCN) FROM $table" >"$work/$layout-insert.tsv"
+  awk -F '\t' 'NR==1 && $0=="4" { inserted=1 }
+    NR==2 && NF==3 && $1==4 && $2~/^[1-9][0-9]*$/ && $3~/^[1-9][0-9]*$/ { visible=1 }
+    END { exit !(inserted && visible && NR==2) }' "$work/$layout-insert.tsv"
+  # Keep the transaction on one connection and retain the writer's evidence even
+  # when a later cross-node read disagrees. Never retry either UPDATE.
+  runtime_sql 1 --skip-reconnect -e "SET SESSION ob_read_consistency=3;
+    SELECT CONNECTION_ID(),@@ob_read_consistency,CURRENT_SCN();
+    START TRANSACTION; UPDATE $table SET amount=0; SELECT ROW_COUNT(); ROLLBACK;
+    SELECT COUNT(*),SUM(amount) FROM $table;
+    START TRANSACTION; UPDATE $table SET amount=amount+1 WHERE shard IN (0,3);
+    SELECT ROW_COUNT(); COMMIT;
+    SELECT CONNECTION_ID();
+    SELECT shard,id,amount FROM $table ORDER BY shard" >"$work/$layout-writer.tsv"
+  IFS=$'\t' read -r session consistency scn <"$work/$layout-writer.tsv"
+  [[ $session =~ ^[0-9]+$ && $consistency == STRONG && $scn =~ ^[1-9][0-9]*$ ]] || exit 1
+  committed=$(tail -1 "$work/$layout-insert.tsv" | cut -f3)
+  # Compare the full decimal strings without floating point rounding.
+  if (( ${#scn} < ${#committed} )) || [[ ${#scn} == ${#committed} && $scn < $committed ]]; then
+    echo "$layout: reader SCN $scn precedes committed row version $committed" >&2
+    exit 1
+  fi
+  printf '%s\tSTRONG\t%s\n4\n4\t10.10\n2\n%s\n0\t11\t2.01\n1\t12\t2.02\n2\t13\t3.03\n3\t14\t5.04\n' \
+    "$session" "$scn" "$session" | cmp - "$work/$layout-writer.tsv"
+done
+
+check_layouts() {
+  local node=$1 phase=$2 layout
+  for layout in row column hybrid; do
+    runtime_sql "$node" -e "SET SESSION ob_read_consistency=3;
+      SELECT COUNT(*),SUM(amount) FROM layout_$layout;
+      SELECT id,amount FROM layout_$layout ORDER BY amount DESC,id LIMIT 2 OFFSET 1;
+      SELECT amount FROM layout_$layout WHERE shard=0 AND id=11" >"$work/$layout-$phase.tsv"
+    printf '4\t12.10\n13\t3.03\n12\t2.02\n2.01\n' | cmp - "$work/$layout-$phase.tsv"
+  done
+}
+check_layouts 2 committed
+
+# Incremental writes also use row MemTables on columnar tables. Wait for a
+# newer, completed major compaction in this disposable tenant only.
+stage=layout-compaction
+view="oceanbase.CDB_OB_MAJOR_COMPACTION WHERE TENANT_ID=$tenant"
+before=$(sys_sql 0 -e "SELECT FROZEN_SCN FROM $view")
+[[ "$before" =~ ^[0-9]+$ ]] || exit 1
+printf 'before=%s\n' "$before" >"$work/layout-compaction.tsv"
+sql 0 root@addp_platform '' -e 'ALTER SYSTEM MAJOR FREEZE'
+deadline=$((SECONDS + 600))
+while true; do
+  progress=$(sys_sql 0 -e "SELECT FROZEN_SCN,LAST_SCN,STATUS,IS_ERROR FROM $view")
+  printf '%s\n' "$progress" >>"$work/layout-compaction.tsv"
+  IFS=$'\t' read -r frozen last state failed <<<"$progress"
+  [[ "$frozen" =~ ^[0-9]+$ && "$last" =~ ^[0-9]+$ && "$failed" == NO ]] || exit 1
+  if [[ "$state" == IDLE ]] && (( frozen > before && last >= frozen )); then break; fi
+  if (( SECONDS >= deadline )); then echo "New tenant compaction did not finish" >&2; exit 1; fi
+  sleep 3
+done
+check_layouts 1 compacted
 
 stage=claim
 for node in "${nodes[@]}"; do
@@ -325,7 +547,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON common.* TO 'addp_common_runtime'@'${add
 SQL
 docker cp "$work/oceanbase-common.test" "${nodes[0]}:$observer_home/oceanbase-common.test"
 common_env=(-e "ADDP_TEST_OCEANBASE_COMMON_HOSTS=${addresses[0]},${addresses[1]},${addresses[2]}"
-  -e ADDP_TEST_OCEANBASE_COMMON=1 -e ADDP_INFRA_DATABASE_PROVIDER=mysql -e TZ=Asia/Shanghai
+  -e ADDP_TEST_OCEANBASE_COMMON=1 -e ADDP_INFRA_DATABASE_PROVIDER=oceanbase -e TZ=Asia/Shanghai
   -e "ADDP_MYSQL_HOST=${addresses[0]}" -e ADDP_MYSQL_PORT=2881 -e ADDP_MYSQL_SSLMODE=disable)
 prepare_common() {
   local phase=$1
@@ -335,14 +557,30 @@ prepare_common() {
     -test.run '^TestOceanBaseCommonInstallation$' -test.v -test.timeout 120s >"$work/common-$phase.log" 2>&1
   grep -F -- '--- PASS: TestOceanBaseCommonInstallation ' "$work/common-$phase.log"
 }
+verify_transaction_recovery() {
+  stage=common-transaction-recovery
+  ADDP_DATABASE_RUNTIME_PASSWORD="$common_runtime_password" docker exec -e ADDP_TEST_OCEANBASE_TX=1 -e TZ=Asia/Shanghai \
+    -e "ADDP_TEST_OB_FIRST=${addresses[0]}" -e "ADDP_TEST_OB_SECOND=${addresses[1]}" \
+    -e ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform -e ADDP_DATABASE_RUNTIME_PASSWORD \
+    "${nodes[0]}" "$observer_home/oceanbase-claim.test" \
+    -test.run '^TestOceanBaseTransactionRecovery$' -test.v -test.timeout 150s >"$work/transaction-recovery.log" 2>&1
+  for scenario in rollback_after_event rollback_after_update lost_before_commit lost_after_commit lock_wait deadlock; do
+    grep -F -- "--- PASS: TestOceanBaseTransactionRecovery/$scenario " "$work/transaction-recovery.log"
+  done
+  grep -F -- '--- PASS: TestOceanBaseTransactionRecovery ' "$work/transaction-recovery.log"
+}
 verify_common_runtime() {
-  local phase=$1 outcome
+  local phase=$1 outcome scenario
   ADDP_DATABASE_RUNTIME_PASSWORD="$common_runtime_password" docker exec "${common_env[@]}" \
     -e "ADDP_TEST_OB_SECOND=${addresses[1]}" -e "ADDP_TEST_OCEANBASE_COMMON_PHASE=$phase" -e ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform \
     -e ADDP_DATABASE_RUNTIME_PASSWORD "${nodes[0]}" "$observer_home/oceanbase-common.test" \
-    -test.run '^TestOceanBaseCommonRuntime$' -test.v -test.timeout 60s >"$work/common-$phase.log" 2>&1
+    -test.run '^TestOceanBaseCommonRuntime$' -test.v -test.timeout 240s >"$work/common-$phase.log" 2>&1
   grep -F -- '--- PASS: TestOceanBaseCommonRuntime ' "$work/common-$phase.log"
   if [[ "$phase" == ready ]]; then
+    for scenario in read_consistency storage_semantics string_order session_lifecycle named_locks sql_limits execution_resources \
+      execution_references execution_references/delete_first_{true,false}_commit_{true,false}; do
+      grep -F -- "--- PASS: TestOceanBaseCommonRuntime/$scenario " "$work/common-ready.log"
+    done
     for outcome in {claim,renew,complete}_{rolled_back,committed}; do
       grep -F -- "--- PASS: TestOceanBaseCommonRuntime/worker_commit_recovery/$outcome " "$work/common-ready.log"
     done
@@ -361,15 +599,16 @@ stage=common-install
 verify_common_runtime ready
 unset deployment_password
 
-stage=common-id-backfill
 docker cp "$work/oceanbase-claim.test" "${nodes[0]}:$observer_home/oceanbase-claim.test"
+verify_transaction_recovery
+stage=common-id-backfill
 ADDP_DATABASE_RUNTIME_PASSWORD="$common_runtime_password" docker exec "${common_env[@]}" \
   -e "ADDP_TEST_OB_ID_HOSTS=${addresses[0]},${addresses[1]},${addresses[2]}" \
   -e ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform -e ADDP_DATABASE_RUNTIME_PASSWORD \
   "${nodes[0]}" "$observer_home/oceanbase-claim.test" \
   -test.run '^TestOceanBaseExecutionIDBackfill$' -test.v -test.timeout 60s >"$work/common-id-backfill.log" 2>&1
-unset common_runtime_password
 grep -F -- '--- PASS: TestOceanBaseExecutionIDBackfill ' "$work/common-id-backfill.log"
+if [[ "$http_mode" != odp-failover ]]; then unset common_runtime_password; fi
 
 stage=claim
 claim_password=$(openssl rand -hex 20)
@@ -382,9 +621,13 @@ docker exec -e ADDP_TEST_OCEANBASE_CLAIM=1 -e TZ=Asia/Shanghai \
   -e "ADDP_TEST_OB_FIRST=${addresses[0]}" -e "ADDP_TEST_OB_SECOND=${addresses[1]}" \
   -e ADDP_DATABASE_RUNTIME_USER=addp_claim@addp_platform -e ADDP_DATABASE_RUNTIME_PASSWORD \
   "${nodes[0]}" "$observer_home/oceanbase-claim.test" \
-  -test.run '^TestOceanBaseClaimSkipsLockedHead$' -test.v -test.timeout 60s >"$work/claim.log" 2>&1
+  -test.run '^TestOceanBaseClaimSkipsLockedHead$' -test.v -test.timeout 120s >"$work/claim.log" 2>&1
 unset ADDP_DATABASE_RUNTIME_PASSWORD claim_password
 grep -F -- '--- PASS: TestOceanBaseClaimSkipsLockedHead ' "$work/claim.log"
+grep -F -- '--- PASS: TestOceanBaseClaimSkipsLockedHead/query_results ' "$work/claim.log"
+for plan_name in claim claim-next recovery authorized-count authorized-page; do
+  grep -E "plan=$plan_name$" "$work/claim.log"
+done
 
 stage=system-iam-principal-locks
 iam_password=$(openssl rand -hex 20)
@@ -427,7 +670,7 @@ GRANT SELECT ON system.* TO 'addp_tenant_runtime'@'${addresses[0]}';
 SQL
 docker cp "$work/migration.test" "${nodes[0]}:$observer_home/oceanbase-iam-migration.test"
 ADDP_DATABASE_DEPLOY_PASSWORD="$tenant_deploy_password" docker exec \
-  -e ADDP_TEST_OCEANBASE_TENANT_REVOKE_FIXTURE=1 -e TZ=Asia/Shanghai -e ADDP_INFRA_DATABASE_PROVIDER=mysql \
+  -e ADDP_TEST_OCEANBASE_TENANT_REVOKE_FIXTURE=1 -e TZ=Asia/Shanghai -e ADDP_INFRA_DATABASE_PROVIDER=oceanbase \
   -e "ADDP_MYSQL_HOST=${addresses[0]}" -e ADDP_MYSQL_PORT=2881 -e ADDP_MYSQL_SSLMODE=disable \
   -e ADDP_DATABASE_DEPLOY_USER=addp_tenant_deploy@addp_platform -e ADDP_DATABASE_DEPLOY_PASSWORD \
   "${nodes[0]}" "$observer_home/oceanbase-iam-migration.test" \
@@ -466,14 +709,18 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON common.* TO '$runtime_user'@'${addresses
 GRANT SELECT ON system.* TO '$runtime_user'@'${addresses[0]}';
 SQL
   ADDP_DATABASE_DEPLOY_PASSWORD="$installer_password" ADDP_DATABASE_RUNTIME_PASSWORD="$system_runtime_password" docker exec \
-    -e "ADDP_TEST_OCEANBASE_SYSTEM_INSTALL=$mode" -e TZ=Asia/Shanghai -e ADDP_INFRA_DATABASE_PROVIDER=mysql \
+    -e "ADDP_TEST_OCEANBASE_IAM_HOSTS=${iam_hosts%,}" -e "ADDP_TEST_OCEANBASE_SYSTEM_INSTALL=$mode" -e TZ=Asia/Shanghai -e ADDP_INFRA_DATABASE_PROVIDER=oceanbase \
     -e "ADDP_MYSQL_HOST=${addresses[0]}" -e ADDP_MYSQL_PORT=2881 -e ADDP_MYSQL_SSLMODE=disable \
     -e "ADDP_DATABASE_DEPLOY_USER=$installer_user@addp_platform" -e ADDP_DATABASE_DEPLOY_PASSWORD \
     -e "ADDP_DATABASE_RUNTIME_USER=$runtime_user@addp_platform" -e ADDP_DATABASE_RUNTIME_PASSWORD \
     "${nodes[0]}" "$observer_home/oceanbase-system-server.test" \
     -test.run '^TestOceanBaseSystemInstallation$' -test.v -test.timeout 240s >"$work/system-installation-$mode.log" 2>&1
   grep -F -- '--- PASS: TestOceanBaseSystemInstallation ' "$work/system-installation-$mode.log"
+  grep -F -- '--- PASS: TestOceanBaseSystemInstallation/registry_restrict ' "$work/system-installation-$mode.log"
+  grep -F -- '--- PASS: TestOceanBaseSystemInstallation/registry_queries ' "$work/system-installation-$mode.log"
   if [[ "$mode" == clean ]]; then
+    grep -F -- '--- PASS: TestOceanBaseSystemInstallation/simple_platform_administrator ' "$work/system-installation-clean.log"
+    grep -F -- '--- PASS: TestOceanBaseSystemInstallation/simple_platform_administrator/identity_integrity ' "$work/system-installation-clean.log"
     sql 0 root@addp_platform '' >>"$work/system-installation-reset.log" 2>&1 <<SQL
 DROP DATABASE system;
 DROP USER '$installer_user'@'${addresses[0]}';
@@ -482,8 +729,21 @@ SQL
   fi
 done
 
+stage=source-plans
+docker cp "$work/engineaccess.test" "${nodes[0]}:$observer_home/engineaccess.test"
+ADDP_DATABASE_RUNTIME_PASSWORD="$system_runtime_password" docker exec \
+  -e ADDP_TEST_OCEANBASE_SOURCE_PLANS=1 -e TZ=Asia/Shanghai -e ADDP_INFRA_DATABASE_PROVIDER=oceanbase \
+  -e "ADDP_MYSQL_HOST=${addresses[1]}" -e ADDP_MYSQL_PORT=2881 -e ADDP_MYSQL_SSLMODE=disable \
+  -e "ADDP_DATABASE_RUNTIME_USER=$runtime_user@addp_platform" -e ADDP_DATABASE_RUNTIME_PASSWORD \
+  "${nodes[0]}" "$observer_home/engineaccess.test" \
+  -test.run '^TestOceanBaseSourcePlans$' -test.v -test.timeout 120s >"$work/source-plans.log" 2>&1
+grep -F -- '--- PASS: TestOceanBaseSourcePlans ' "$work/source-plans.log"
+for size in 1 128; do
+  grep -E "plan=source-rules-$size$" "$work/source-plans.log"
+done
+
 stage=system-http
-if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failover || "$meta_mode" == true ]]; then
+if [[ "$http_mode" == 1 || "$http_mode" == all-owners || "$http_mode" == failover || "$http_mode" == odp-failover || "$meta_mode" == true ]]; then
   if [[ -n "$precompiled" ]]; then
     iam_build_image=${ADDP_TEST_OCEANBASE_BUILD_IMAGE:-$iam_build_image}
     docker image inspect "$iam_build_image" >/dev/null
@@ -491,7 +751,7 @@ if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failo
   build_args='--services system-backend,gateway'
   if [[ "$meta_mode" == true ]]; then build_args+=',meta-backend,meta-worker'; fi
   if [[ "$http_mode" == manager-search ]]; then build_args+=',manager-backend,security-backend'; fi
-  if [[ "$meta_mode" == true ]]; then build_args+=' --force'; fi
+  if [[ "$meta_mode" == true || "$http_mode" == all-owners ]]; then build_args+=' --force'; fi
   if [[ -n "$product_override" ]]; then
     product=$(cd "$product_override" && pwd)
     [[ -x "$product/system" && -x "$product/gateway" && -x "$product/manager" &&
@@ -509,7 +769,7 @@ if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failo
 
   http_sql_port=2881
   http_user_suffix=@addp_platform
-  if [[ "$http_mode" == odp-failover || "$meta_mode" == true ]]; then
+  if [[ "$http_mode" == odp-failover || "$http_mode" == all-owners || "$meta_mode" == true ]]; then
     stage=system-http-odp
     odp_image=${ADDP_TEST_OCEANBASE_ODP_IMAGE:-ghcr.io/oceanbase/obproxy-ce:4.4.1.0-1@sha256:e54b71bebc837fcda3f3d15cfb601e72d906a344cbb75d9af59ae77d1a51ed3c}
     ensure_image "$odp_image"
@@ -540,6 +800,115 @@ if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failo
     done
     cmp "$work/version.txt" "$work/http-odp-version.txt"
     printf 'image=%s\nport=%s\n' "$odp_image" "$http_sql_port" >"$work/http-odp-release.txt"
+  fi
+
+  if [[ "$http_mode" == all-owners ]]; then
+    stage=all-owners
+    source "$root/scripts/infra/platform-database.sh"
+    # Exact release images only. Keep the actual installer order from the production launcher.
+    services=$(cut -f1 "$work/owner-images.tsv")
+    owners=(system common)
+    collect_owner() { owners+=("$1"); }
+    addp_prepare_selected_databases collect_owner "$services"
+    [[ ${#owners[@]} == 22 ]] || { echo "Incomplete database owner selection" >&2; exit 1; }
+    for owner in "${owners[@]:2}"; do
+      sql 0 root@addp_platform '' >>"$work/owner-accounts.log" 2>&1 <<SQL
+CREATE DATABASE \`$owner\`;
+GRANT ALL ON \`$owner\`.* TO '$installer_user'@'${addresses[0]}';
+GRANT SELECT, INSERT, UPDATE, DELETE ON \`$owner\`.* TO '$runtime_user'@'${addresses[0]}';
+SQL
+      [[ $(sql 0 root@addp_platform '' -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$owner'") == 0 ]] || exit 1
+    done
+    owner_env=(-e ENV=production -e TZ=Asia/Shanghai -e ADDP_INFRA_DATABASE_PROVIDER=oceanbase
+      -e "ADDP_MYSQL_HOST=${addresses[0]}" -e "ADDP_MYSQL_PORT=$http_sql_port" -e ADDP_MYSQL_SSLMODE=disable
+      -e "ADDP_DATABASE_RUNTIME_USER=$runtime_user$http_user_suffix" -e ADDP_DATABASE_RUNTIME_PASSWORD)
+    release_installer() {
+      local module=$1 kind=$2 service="$1-backend" entry=/app/server id
+      shift 2
+      if [[ "$module" == gateway ]]; then service=gateway; fi
+      if [[ "$kind" == python ]]; then entry=python; fi
+      id=$(awk -v name="$service" '$1==name { print $2 }' "$work/owner-images.tsv")
+      [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+      ADDP_DATABASE_DEPLOY_PASSWORD="$installer_password" ADDP_DATABASE_RUNTIME_PASSWORD="$system_runtime_password" \
+        ENCRYPTION_KEY="$owner_key" docker run --rm --pull never --label "$label" --network "container:${nodes[0]}" \
+        "${owner_env[@]}" -e ENCRYPTION_KEY -e "ADDP_DATABASE_DEPLOY_USER=$installer_user$http_user_suffix" -e ADDP_DATABASE_DEPLOY_PASSWORD \
+        --entrypoint "$entry" "$id" "$@" >>"$work/$module-$pass.log" 2>&1
+    }
+    check_python_owner() {
+      local owner=$1 action=$2 id
+      shift 2
+      id=$(awk -v name="$owner-backend" '$1==name {print $2}' "$work/owner-images.tsv")
+      [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+      ADDP_DATABASE_RUNTIME_PASSWORD="$system_runtime_password" docker run --rm --pull never \
+        --label "$label" --network "container:${nodes[0]}" "${owner_env[@]}" "$@" \
+        -v "$root/scripts/test/python-platform-database.py:/acceptance.py:ro" --entrypoint python \
+        "$id" -c 'import runpy; runpy.run_path("/acceptance.py", run_name="__main__")' "$owner" "$action" \
+        >"$work/$owner-$action.log" 2>&1
+      grep -Fxq "PASS $owner $action" "$work/$owner-$action.log"
+    }
+    owner_runtime_sql() {
+      MYSQL_PWD="$system_runtime_password" docker exec -e MYSQL_PWD "${nodes[0]}" obclient -NB \
+        -h "${addresses[0]}" -P "$http_sql_port" -u "$runtime_user$http_user_suffix" -D "$1" -e "$2"
+    }
+    for owner in agent copilot; do check_python_owner "$owner" unprepared; done
+    owner_key=$(openssl rand -base64 32)
+    for pass in initial repeat; do
+      addp_prepare_module_database system release_installer
+      addp_prepare_selected_databases release_installer "$services"
+      action=write
+      if [[ "$pass" == repeat ]]; then action=read; fi
+      for owner in agent copilot; do check_python_owner "$owner" "$action"; done
+      for owner in "${owners[@]}"; do
+        owner_runtime_sql "$owner" 'SELECT owner,version,pending_version FROM startup_schema_revision ORDER BY owner' >"$work/$owner-$pass.tsv"
+        if owner_runtime_sql "$owner" 'CREATE TABLE addp_runtime_ddl_probe (id INT PRIMARY KEY)' 2>"$work/$owner-$pass.ddl"; then
+          echo "Runtime unexpectedly created a table in $owner" >&2
+          exit 1
+        fi
+        grep -Eq '^ERROR 1142 [(]42000[)]' "$work/$owner-$pass.ddl"
+        awk -F '\t' 'NF!=3 || !$1 || $2!~/^[1-9][0-9]*$/ || $3!="0" { bad=1 } END { exit bad || !NR }' "$work/$owner-$pass.tsv"
+        if [[ "$pass" == repeat ]]; then cmp "$work/$owner-initial.tsv" "$work/$owner-repeat.tsv"; fi
+        revisions=$(awk 'END {print NR}' "$work/$owner-$pass.tsv")
+        for node in 0 1 2; do
+          sql "$node" root@addp_platform '' -D "$owner" -e "
+            SELECT owner,version,pending_version FROM startup_schema_revision ORDER BY owner;
+            SELECT table_name,ordinal_position,column_name,column_type,is_nullable,column_default,extra,generation_expression,collation_name
+              FROM information_schema.columns WHERE table_schema=DATABASE() ORDER BY table_name,ordinal_position;
+            SELECT table_name,index_name,non_unique,seq_in_index,column_name,sub_part FROM information_schema.statistics
+              WHERE table_schema=DATABASE() ORDER BY table_name,index_name,seq_in_index;
+            SELECT trigger_name,event_manipulation,action_timing,action_statement FROM information_schema.triggers
+              WHERE trigger_schema=DATABASE() ORDER BY trigger_name;
+            SELECT routine_name,routine_type,security_type,sql_data_access,definer,routine_definition
+              FROM information_schema.routines WHERE routine_schema=DATABASE() ORDER BY routine_type,routine_name" >"$work/$owner-$pass-$node.schema"
+          head -n "$revisions" "$work/$owner-$pass-$node.schema" | cmp - "$work/$owner-$pass.tsv"
+          (( $(wc -l <"$work/$owner-$pass-$node.schema") > revisions )) || exit 1
+          cmp "$work/$owner-initial-0.schema" "$work/$owner-$pass-$node.schema"
+        done
+      done
+    done
+    unset owner_key
+    # Only this isolated history test needs both identities to reject a modified migration digest.
+    ADDP_DATABASE_DEPLOY_PASSWORD="$installer_password" check_python_owner agent history \
+      -e "ADDP_DATABASE_DEPLOY_USER=$installer_user$http_user_suffix" -e ADDP_DATABASE_DEPLOY_PASSWORD
+    echo "OceanBase: ${#owners[@]} databases prepared twice via ODP; revisions and three node schemas agree"
+
+    stage=domain-writes
+    failed=0
+    for entry in "${installed_cases[@]}"; do
+      read -r module pkg probe <<<"$entry"
+      flag="ADDP_TEST_$(echo "$module" | tr 'a-z' 'A-Z')_DEPLOYMENT=1"
+      log="$work/$probe.log"
+      if ADDP_DATABASE_RUNTIME_PASSWORD="$system_runtime_password" docker run --rm --pull never \
+          --label "$label" --network "container:${nodes[0]}" "${owner_env[@]}" -e "$flag" \
+          -v "$work/$probe.test:/run/domain-test:ro" --entrypoint /run/domain-test "$iam_build_image" \
+          -test.run "^$probe$" -test.v -test.timeout 120s >"$log" 2>&1 &&
+          grep -q "^--- PASS: $probe " "$log" && ! grep -q -- '--- SKIP:' "$log"; then
+        echo "$probe PASS" >>"$work/domain-results.txt"
+      else
+        echo "$probe FAIL" >>"$work/domain-results.txt"
+        failed=1
+      fi
+    done
+    [[ $failed == 0 ]]
   fi
 
   stage=system-http
@@ -575,7 +944,7 @@ SQL
   bootstrap_container="$name-iam-bootstrap"
   {
     printf 'ENV=production\nTZ=Asia/Shanghai\nSYSTEM_BACKEND_PORT=8180\nPUBLIC_API_URL=http://127.0.0.1:8000\nCONSOLE_URL=http://127.0.0.1:8180\n'
-    printf 'ADDP_INFRA_DATABASE_PROVIDER=mysql\nADDP_MYSQL_HOST=%s\nADDP_MYSQL_PORT=%s\nADDP_MYSQL_SSLMODE=disable\n' "${addresses[0]}" "$http_sql_port"
+    printf 'ADDP_INFRA_DATABASE_PROVIDER=oceanbase\nADDP_MYSQL_HOST=%s\nADDP_MYSQL_PORT=%s\nADDP_MYSQL_SSLMODE=disable\n' "${addresses[0]}" "$http_sql_port"
     printf 'ADDP_DATABASE_RUNTIME_USER=%s%s\nADDP_DATABASE_RUNTIME_PASSWORD=%s\n' "$runtime_user" "$http_user_suffix" "$system_runtime_password"
     printf 'REDIS_HOST=%s\nREDIS_PASSWORD=%s\n' "$redis_address" "$redis_password"
     for key in ENCRYPTION_KEY IAM_MFA_ENCRYPTION_KEY OAUTH_USER_CODE_PEPPER; do
@@ -604,9 +973,13 @@ SQL
   stage=system-http-gateway-install
   gateway_user=addp_gateway_runtime
   gateway_password=$(openssl rand -hex 24)
-  sql 0 root@addp_platform '' >"$work/http-gateway-accounts.log" 2>&1 <<SQL
+  if [[ "$http_mode" != all-owners ]]; then
+    sql 0 root@addp_platform '' >>"$work/http-gateway-accounts.log" 2>&1 <<SQL
 CREATE DATABASE gateway;
 GRANT ALL ON gateway.* TO '$installer_user'@'${addresses[0]}';
+SQL
+  fi
+  sql 0 root@addp_platform '' >>"$work/http-gateway-accounts.log" 2>&1 <<SQL
 CREATE USER '$gateway_user'@'${addresses[0]}' IDENTIFIED BY '$gateway_password';
 GRANT SELECT ON gateway.* TO '$gateway_user'@'${addresses[0]}';
 SQL
@@ -726,6 +1099,16 @@ SQL
         -v "$product:/release:ro" "$iam_build_image" "/release/$module" prepare-database >"$work/$module-installation.log" 2>&1
       sql 0 root@addp_platform '' -e "SELECT owner,version,pending_version FROM $module.startup_schema_revision ORDER BY owner" >"$work/$module-revisions.tsv"
       awk 'NF!=3 || $2<=0 || $3!=0 { invalid=1 } END { exit !NR || invalid }' "$work/$module-revisions.tsv"
+      if [[ "$module" == manager ]]; then
+        stage=manager-profile
+        docker cp "$work/repository.test" "${nodes[0]}:$observer_home/oceanbase-manager.test"
+        ADDP_DATABASE_RUNTIME_PASSWORD="$module_password" docker exec "${common_env[@]}" \
+          -e ADDP_TEST_OCEANBASE_PROFILE=1 -e "ADDP_DATABASE_RUNTIME_USER=$module_user@addp_platform" \
+          -e ADDP_DATABASE_RUNTIME_PASSWORD "${nodes[0]}" "$observer_home/oceanbase-manager.test" \
+          -test.run '^TestOceanBaseManagerProfile$' -test.v -test.timeout 90s >"$work/manager-profile.log" 2>&1
+        grep -F -- '--- PASS: TestOceanBaseManagerProfile/wide_replacement ' "$work/manager-profile.log"
+        grep -F -- '--- PASS: TestOceanBaseManagerProfile ' "$work/manager-profile.log"
+      fi
     done
     unset module_password
   fi
@@ -837,15 +1220,23 @@ WRAPPER
       fi
       sleep 1
     done
-    meta_worker=$(docker run -d --pull never --label "$label" --network "container:${nodes[0]}" \
-      --env-file "$credentials/meta.env" -v "$product:/release:ro" "$iam_build_image" /release/meta-worker)
+    start_scan_worker() {
+      docker run -d --pull never --label "$label" --network "container:${nodes[0]}" \
+        --env-file "$credentials/meta.env" -v "$product:/release:ro" "$iam_build_image" /release/meta-worker
+    }
+    meta_worker=$(start_scan_worker)
+    source_args=()
+    if [[ "$http_mode" == meta-worker-failover ]]; then
+      peer_worker=$(start_scan_worker)
+      source_args=(-c shared_preload_libraries=pg_stat_statements)
+    fi
 
     stage=meta-source
     source_image=${ADDP_TEST_OCEANBASE_SOURCE_POSTGRES_IMAGE:-public.ecr.aws/docker/library/postgres:15@sha256:74e110c41804365e3915fcc09d5e7a1eff50161aaa94d5da0e58e0cd75ae509c}
     ensure_image "$source_image"
     source_password=$(openssl rand -hex 24)
     POSTGRES_PASSWORD="$(openssl rand -hex 24)" docker run -d --pull never --label "$label" --network "$network" \
-      -e POSTGRES_PASSWORD -e POSTGRES_DB=metric_fixture "$source_image" >"$work/meta-source-id.txt"
+      -e POSTGRES_PASSWORD -e POSTGRES_DB=metric_fixture "$source_image" "${source_args[@]}" >"$work/meta-source-id.txt"
     meta_source=$(cat "$work/meta-source-id.txt")
     source_address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$meta_source")
     deadline=$((SECONDS + 60))
@@ -859,6 +1250,9 @@ WRAPPER
     source_tables=(metric_people)
     if [[ "$http_mode" == manager-search ]]; then source_tables=(hostedcursor_orders hostedcursor_shipments); fi
     {
+      if [[ "$http_mode" == meta-worker-failover ]]; then
+        echo 'CREATE SCHEMA observation; CREATE EXTENSION pg_stat_statements WITH SCHEMA observation;'
+      fi
       printf "CREATE ROLE meta_scan_reader LOGIN PASSWORD '%s';\n" "$source_password"
       for table in "${source_tables[@]}"; do
         printf "CREATE TABLE public.%s (id bigint PRIMARY KEY, label text NOT NULL);\n" "$table"
@@ -904,7 +1298,90 @@ WRAPPER
       driver=(python3 "$root/scripts/test/platform-oceanbase-meta-scan.py" "$credentials" "$work" \
       "$gateway_http" "${nodes[0]}" "$meta_source" "$source_address" "$product_sha")
     fi
-    if ! "${driver[@]}" | tee "$work/$stage.log"; then
+    if [[ "$http_mode" == meta-worker-failover ]]; then
+      stage=meta-worker-placement
+      processes=("$system_http" "$gateway_http" "$meta_http" "$meta_worker" "$peer_worker" "$odp_http")
+      process_format='{{.Id}} {{.State.Running}} {{.State.Pid}} {{.State.StartedAt}} {{.RestartCount}}'
+      docker inspect --format "$process_format" "${processes[@]}" >"$work/worker-before.txt"
+      [[ $(grep -c ' true [1-9][0-9]* ' "$work/worker-before.txt") == 6 ]]
+      task_location="SELECT DISTINCT LS_ID, SVR_IP FROM oceanbase.CDB_OB_TABLE_LOCATIONS
+        WHERE TENANT_ID=$tenant AND DATABASE_NAME='common' AND TABLE_NAME='task_executions' AND ROLE='LEADER'"
+      task_leader() {
+        sys_sql 0 -e "SET SESSION ob_query_timeout=3000000; $task_location"
+      }
+      task_leader >"$work/worker-initial.tsv"
+      [[ $(wc -l <"$work/worker-initial.tsv") -eq 1 ]]
+      read -r task_ls task_old <"$work/worker-initial.tsv"
+      [[ "$task_ls" =~ ^[0-9]+$ ]]
+      # The first observer owns the application network namespace. Only a
+      # replica on one of the other two nodes may be the fault target.
+      if [[ "$task_old" == "${addresses[0]}" ]]; then
+        task_old=${addresses[1]}
+        sys_sql 0 -e "ALTER SYSTEM SWITCH REPLICA LEADER LS = $task_ls SERVER = '$task_old:2882' TENANT = addp_platform;"
+      fi
+      for index in 1 2; do
+        if [[ "${addresses[index]}" == "$task_old" ]]; then iam_fault_node=$index; fi
+      done
+      [[ -n "$iam_fault_node" ]]
+      printf '%s\t%s\n' "$task_ls" "$task_old" >"$work/worker-expected.tsv"
+      deadline=$((SECONDS + 60))
+      until task_leader >"$work/worker-before.tsv" && cmp -s "$work/worker-expected.tsv" "$work/worker-before.tsv"; do
+        if (( SECONDS >= deadline )); then exit 1; fi
+        sleep 1
+      done
+      worker_sessions() {
+        sql 0 root@addp_platform '' -e "SELECT SVR_IP, PROXY_SESSID FROM oceanbase.GV\$OB_PROCESSLIST
+          WHERE USER='$meta_user' AND PROXY_SESSID > 0 ORDER BY SVR_IP, PROXY_SESSID"
+      }
+      worker_logs() {
+        docker logs "$meta_worker" >"$work/meta-worker.log" 2>&1
+        docker logs "$peer_worker" >"$work/peer-worker.log" 2>&1
+      }
+      stage=meta-worker-renewal
+      "${driver[@]}" --worker-failover >"$work/$stage.log" 2>&1 &
+      http_probe_pid=$!
+      deadline=$((SECONDS + 180))
+      until [[ -f "$work/worker-inject" ]]; do
+        if (( SECONDS >= deadline )) || ! kill -0 "$http_probe_pid" 2>/dev/null; then
+          worker_logs
+          exit 1
+        fi
+        sleep 0.1
+      done
+      worker_sessions >"$work/worker-sessions-before.tsv"
+      [[ -s "$work/worker-sessions-before.tsv" ]]
+      task_leader >"$work/worker-at-stop.tsv"
+      cmp "$work/worker-expected.tsv" "$work/worker-at-stop.tsv"
+      kill -0 "$http_probe_pid"
+      python3 -c 'import time; print(time.monotonic_ns())' >"$work/worker-stop-ns"
+      docker stop --time 0 "${nodes[iam_fault_node]}" >"$work/worker-stopped.txt"
+      [[ $(docker inspect --format '{{.State.Running}}' "${nodes[iam_fault_node]}") == false ]]
+      deadline=$((SECONDS + 90))
+      while true; do
+        if task_leader >"$work/worker-after.tsv" 2>>"$work/worker-election.log" &&
+            [[ $(wc -l <"$work/worker-after.tsv") -eq 1 ]] &&
+            read -r observed_ls task_new <"$work/worker-after.tsv" &&
+            [[ "$observed_ls" == "$task_ls" && "$task_new" != "$task_old" ]]; then
+          for index in 0 1 2; do
+            if [[ "${addresses[index]}" == "$task_new" ]]; then iam_new_node=$index; fi
+          done
+          [[ -z "${iam_new_node:-}" ]] || break
+        fi
+        if (( SECONDS >= deadline )); then exit 1; fi
+        sleep 0.3
+      done
+      python3 -c 'import time; print(time.monotonic_ns())' >"$work/worker-elected-ns"
+      probe_status=0
+      wait "$http_probe_pid" || probe_status=$?
+      http_probe_pid=
+      worker_logs
+      worker_sessions >"$work/worker-sessions-after.tsv"
+      awk -v stopped="$task_old" '$1!=stopped && $2>0 { found=1 } END { exit !found }' "$work/worker-sessions-after.tsv"
+      docker inspect --format "$process_format" "${processes[@]}" >"$work/worker-after.txt"
+      cmp "$work/worker-before.txt" "$work/worker-after.txt"
+      [[ "$probe_status" == 0 ]] || exit "$probe_status"
+      docker stop --time 10 "$peer_worker" >/dev/null
+    elif ! "${driver[@]}" | tee "$work/$stage.log"; then
       if [[ "$http_mode" == manager-search ]]; then
         docker logs "$manager_http" >"$work/manager-backend.log" 2>&1
         docker logs "$security_http" >"$work/security-backend.log" 2>&1
@@ -1002,6 +1479,27 @@ WRAPPER
     done
     [[ -n "$iam_fault_node" ]]
 
+    if [[ "$http_mode" == odp-failover ]]; then
+      # Keep this pool separate from the System identity used to select the victim.
+      session_log="$work/http-odp-pool.log"
+      ADDP_DATABASE_RUNTIME_PASSWORD="$common_runtime_password" docker exec \
+        -e ADDP_TEST_OB_ODP_SESSION=1 -e TZ=Asia/Shanghai -e ADDP_INFRA_DATABASE_PROVIDER=oceanbase \
+        -e "ADDP_MYSQL_HOST=${addresses[0]}" -e "ADDP_MYSQL_PORT=$http_sql_port" -e ADDP_MYSQL_SSLMODE=disable \
+        -e "ADDP_DATABASE_RUNTIME_USER=addp_common_runtime$http_user_suffix" -e ADDP_DATABASE_RUNTIME_PASSWORD \
+        "${nodes[0]}" "$observer_home/oceanbase-common.test" \
+        -test.run '^TestOceanBaseODPSession$' -test.v -test.timeout 300s >"$session_log" 2>&1 &
+      session_probe_pid=$!
+      unset common_runtime_password
+      deadline=$((SECONDS + 45))
+      until grep -qx ODP_SESSION_READY "$session_log" 2>/dev/null; do
+        if (( SECONDS >= deadline )) || ! kill -0 "$session_probe_pid" 2>/dev/null; then
+          echo "ODP pool failed to establish a reusable connection before failover" >&2
+          exit 1
+        fi
+        sleep 0.2
+      done
+    fi
+
     python3 "$root/scripts/test/platform-oceanbase-system-http.py" observe-failover "$credentials" "$gateway_http" "$work" \
       >"$work/http-fault-sampler.log" 2>&1 &
     http_probe_pid=$!
@@ -1070,6 +1568,17 @@ WRAPPER
   cmp "$work/http-process-before.txt" "$work/http-process-after.txt"
   sys_sql 0 -e "$iam_locations" >"$work/http-iam-leader-after-oauth.tsv"
   cmp "$work/http-iam-leader-expected.tsv" "$work/http-iam-leader-after-oauth.tsv"
+  if [[ "$http_mode" == odp-failover ]]; then
+    docker exec "${nodes[0]}" touch "$observer_home/odp-recovered"
+    if ! wait "$session_probe_pid"; then
+      session_probe_pid=
+      echo "ODP pool verification failed, see http-odp-pool.log" >&2
+      exit 1
+    fi
+    session_probe_pid=
+    grep -Fq -- '--- PASS: TestOceanBaseODPSession/named_locks ' "$session_log"
+    grep -q '^--- PASS: TestOceanBaseODPSession ' "$session_log"
+  fi
   fi
   docker stop --time 10 "$gateway_http" >/dev/null
   docker rm -fv "$gateway_http" >/dev/null
@@ -1078,6 +1587,152 @@ WRAPPER
   system_http=
   docker rm -fv "$redis_http" >/dev/null
   redis_http=
+fi
+
+if [[ $restore == 1 ]]; then
+  # Only the disposable cluster owns these names, the fresh shared volume and root@sys.
+  stage=restore-baseline
+  [[ $(sys_sql 0 -e "SELECT COUNT(*) FROM oceanbase.DBA_OB_TENANTS WHERE TENANT_NAME='addp_drill'") == 0 ]] || exit 1
+  [[ $(sys_sql 0 -e "SELECT COUNT(*) FROM oceanbase.CDB_OB_BACKUP_JOB_HISTORY WHERE TENANT_ID=$tenant") == 0 ]] || exit 1
+  sys_sql 0 -e "CREATE RESOURCE POOL drill_pool UNIT='addp_unit', UNIT_NUM=1,
+    ZONE_LIST=('addpz1','addpz2','addpz3')"
+  # Use the exact principal, membership, role and committed version observed through Gateway.
+  identity=$(python3 - "$work/http-oauth.jsonl" <<'PY_ID'
+import json, sys
+from pathlib import Path
+events = map(json.loads, Path(sys.argv[1]).read_text().splitlines())
+row, = [event for event in events if event.get("result") == "passed"]
+keys = ("tenant_id", "principal_id", "membership_id", "revoked_assignment_id", "authorization_version_after", "administrator_assignment_id")
+# Gateway serializes identity IDs as decimal strings. The evidence writer
+# records the authorization version as a JSON number. Only emit signed BIGINTs.
+values = []
+for key in keys:
+    value = row[key]
+    if key != "authorization_version_after":
+        if not (isinstance(value, str) and value.isascii() and value.isdecimal() and not value.startswith("0") and len(value) <= 19):
+            raise SystemExit("Invalid Gateway identity " + key)
+        value = int(value)
+    if type(value) is not int or not 0 < value < 2**63:
+        raise SystemExit("Invalid Gateway value " + key)
+    values.append(value)
+print(*values)
+PY_ID
+)
+  read -r business principal membership revoked version admin <<<"$identity"
+  iam="SET SESSION time_zone='Asia/Shanghai';
+    SELECT p.id,p.authorization_version,m.id,a.id FROM principals p
+    JOIN tenant_memberships m ON m.principal_id=p.id AND m.tenant_id=$business
+    JOIN role_assignments a ON a.principal_id=p.id AND a.tenant_id=m.tenant_id
+    JOIN roles r ON r.id=a.role_id AND r.role_key='tenant.engine_management_reader'
+    WHERE p.id=$principal AND p.status='active' AND m.status='active' AND m.id=$membership
+      AND a.id=$revoked AND a.status='revoked'
+      AND EXISTS (SELECT 1 FROM role_assignments b JOIN roles t ON t.id=b.role_id
+        WHERE b.id=$admin AND b.principal_id=p.id AND b.tenant_id=m.tenant_id AND b.status='active'
+        AND b.valid_until IS NULL AND b.valid_from<=CURRENT_TIMESTAMP(6) AND m.expires_at IS NULL
+        AND t.status='active' AND t.role_key='tenant.administrator')"
+  sql 0 root@addp_platform '' -D system -e "$iam" >"$work/source-iam.tsv"
+  printf '%s\t%s\t%s\t%s\n' "$principal" "$version" "$membership" "$revoked" | cmp - "$work/source-iam.tsv"
+  revisions="SELECT table_schema FROM information_schema.tables WHERE table_name='startup_schema_revision' ORDER BY table_schema"
+  sql 0 root@addp_platform '' -e "$revisions" >"$work/source-databases.tsv"
+  if [[ $http_mode == all-owners ]]; then
+    printf '%s\n' "${owners[@]}" | LC_ALL=C sort | cmp - "$work/source-databases.tsv"
+    for layout in row column hybrid; do
+      runtime_sql 0 -e "SELECT shard,id,amount FROM layout_$layout ORDER BY shard,id" >"$work/source-$layout-rows.tsv"
+      printf '0\t11\t2.01\n1\t12\t2.02\n2\t13\t3.03\n3\t14\t5.04\n' | cmp - "$work/source-$layout-rows.tsv"
+    done
+  else
+    printf 'common\ngateway\nsystem\n' | cmp - "$work/source-databases.tsv"
+  fi
+  revision_sql=
+  while read -r db; do
+    revision_sql+="SELECT '$db',owner,version,pending_version FROM \`$db\`.startup_schema_revision ORDER BY owner;"
+  done <"$work/source-databases.tsv"
+  sql 0 root@addp_platform '' -e "$revision_sql" >"$work/source-revisions.tsv"
+  awk -F '\t' 'NR==FNR {need[$1]=1; next}
+    NF!=4 || !($1 in need) || !$2 || $3!~/^[1-9][0-9]*$/ || $4!="0" {bad=1}
+    {need[$1]=0} END {for (db in need) if (need[db]) bad=1; exit bad}' \
+    "$work/source-databases.tsv" "$work/source-revisions.tsv"
+
+  sql 0 root@addp_platform '' -D addp_platform -e "CREATE TABLE drill_marker (shard INT NOT NULL, id BIGINT NOT NULL, ref VARCHAR(32), payload INT, PRIMARY KEY(shard,id));
+    GRANT INSERT, SELECT ON addp_platform.drill_marker TO 'addp_runtime'@'127.0.0.1'"
+  runtime_sql 0 -e "INSERT INTO drill_marker SELECT * FROM index_probe"
+  stage=archive
+  # Native SQL returns after enqueue. Only an empty history is pending; never retry SQL errors.
+  await_record() {
+    local query=$1 output=$2 until_time=$((SECONDS + 1200))
+    while true; do
+      sys_sql 0 -e "$query" >"$work/$output.tsv"
+      if [[ -s "$work/$output.tsv" ]]; then
+        [[ $(wc -l <"$work/$output.tsv") -eq 1 ]] || return 1
+        return 0
+      fi
+      if (( SECONDS >= until_time )); then echo "Timed out: $output" >&2; return 1; fi
+      sleep 5
+    done
+  }
+  sql 0 root@addp_platform '' -e "ALTER SYSTEM SET LOG_ARCHIVE_DEST='LOCATION=file:///addp-drill/log';
+    ALTER SYSTEM ARCHIVELOG"
+  await_record "SELECT STATUS FROM oceanbase.CDB_OB_ARCHIVELOG WHERE TENANT_ID=$tenant AND STATUS<>'BEGINNING'" archive
+  grep -Fxq DOING "$work/archive.tsv"
+  stage=backup
+  sql 0 root@addp_platform '' -e "ALTER SYSTEM SET DATA_BACKUP_DEST='file:///addp-drill/data';
+    ALTER SYSTEM BACKUP DATABASE PLUS ARCHIVELOG"
+  await_record "SELECT BACKUP_SET_ID,RESULT,PLUS_ARCHIVELOG FROM oceanbase.CDB_OB_BACKUP_JOB_HISTORY
+    WHERE TENANT_ID=$tenant" backup-job
+  IFS=$'\t' read -r set_id result plus <"$work/backup-job.tsv"
+  [[ $set_id =~ ^[1-9][0-9]*$ && $result == 0 && $plus == ON ]] || exit 1
+  await_record "SELECT MIN_RESTORE_SCN FROM oceanbase.CDB_OB_BACKUP_SET_FILES
+    WHERE TENANT_ID=$tenant AND BACKUP_SET_ID=$set_id AND STATUS='SUCCESS' AND FILE_STATUS='AVAILABLE'" backup-scn
+  scn=$(cat "$work/backup-scn.tsv")
+  [[ $scn =~ ^[1-9][0-9]*$ ]] || exit 1
+  runtime_sql 1 -e "INSERT INTO drill_marker VALUES (2,3,'source_only',303)"
+  sql 0 root@addp_platform '' -e "ALTER SYSTEM NOARCHIVELOG"
+  stage=restore
+  sys_sql 0 -e "ALTER SYSTEM RESTORE addp_drill FROM 'file:///addp-drill/data' UNTIL SCN=$scn WITH 'pool_list=drill_pool'"
+  await_record "SELECT RESTORE_TENANT_ID,BACKUP_TENANT_ID,RESTORE_SCN,STATUS FROM oceanbase.CDB_OB_RESTORE_HISTORY
+    WHERE TENANT_ID=1 AND RESTORE_TENANT_NAME='addp_drill' AND BACKUP_TENANT_NAME='addp_platform'
+    AND BACKUP_CLUSTER_NAME='addp_disposable'" restore-history
+  IFS=$'\t' read -r target source_id point status <"$work/restore-history.tsv"
+  [[ $target =~ ^[1-9][0-9]*$ && $target != "$tenant" && $source_id == "$tenant" && $point == "$scn" && $status == SUCCESS ]] || exit 1
+  target_view="FROM oceanbase.DBA_OB_TENANTS WHERE TENANT_ID=$target AND TENANT_NAME='addp_drill' AND STATUS='NORMAL'"
+  [[ $(sys_sql 0 -e "SELECT TENANT_ROLE $target_view") == STANDBY ]] || exit 1
+  stage=activate-drill
+  sys_sql 0 -e "ALTER SYSTEM ACTIVATE STANDBY TENANT addp_drill"
+  await_record "SELECT TENANT_ID $target_view AND TENANT_ROLE='PRIMARY'" restored-primary
+  [[ $(cat "$work/restored-primary.tsv") == "$target" ]] || exit 1
+  stage=readback
+  check_log_streams "$target" "$work/restored-log-streams.tsv"
+  for node in 0 1 2; do
+    sql "$node" root@addp_drill '' -D system -e "$iam" >"$work/restored-iam-$node.tsv"
+    cmp "$work/source-iam.tsv" "$work/restored-iam-$node.tsv"
+    sql "$node" root@addp_drill '' -e "$revision_sql" >"$work/restored-revisions-$node.tsv"
+    cmp "$work/source-revisions.tsv" "$work/restored-revisions-$node.tsv"
+  done
+  # Read and write through the non-admin account restored from the source backup.
+  sql 1 addp_runtime@addp_drill "$runtime_password" -D addp_platform -e \
+    "SELECT payload FROM index_probe FORCE INDEX (uk_probe_ref) WHERE ref='before'" >"$work/restored-index.tsv"
+  printf '101\n' | cmp - "$work/restored-index.tsv"
+  if [[ $http_mode == all-owners ]]; then
+    for layout in row column hybrid; do
+      sql 1 addp_runtime@addp_drill "$runtime_password" -D addp_platform -e \
+        "SHOW CREATE TABLE layout_$layout" >"$work/restored-$layout-ddl.txt"
+      cmp "$work/$layout-ddl.txt" "$work/restored-$layout-ddl.txt"
+      sql 2 addp_runtime@addp_drill "$runtime_password" -D addp_platform -e \
+        "SELECT COUNT(*),SUM(amount) FROM layout_$layout" >"$work/restored-$layout.tsv"
+      printf '4\t12.10\n' | cmp - "$work/restored-$layout.tsv"
+      sql 2 addp_runtime@addp_drill "$runtime_password" -D addp_platform -e \
+        "SELECT shard,id,amount FROM layout_$layout ORDER BY shard,id" >"$work/restored-$layout-rows.tsv"
+      cmp "$work/source-$layout-rows.tsv" "$work/restored-$layout-rows.tsv"
+    done
+  fi
+  probe='SELECT ref,payload FROM drill_marker ORDER BY ref'
+  sql 1 addp_runtime@addp_drill "$runtime_password" -D addp_platform -e "$probe" >"$work/restored.tsv"
+  printf 'before\t101\n' | cmp - "$work/restored.tsv"
+  sql 1 addp_runtime@addp_drill "$runtime_password" -D addp_platform -e "INSERT INTO drill_marker VALUES (3,4,'target_only',404)"
+  sql 2 addp_runtime@addp_drill "$runtime_password" -D addp_platform -e "$probe" >"$work/restored-write.tsv"
+  printf 'before\t101\ntarget_only\t404\n' | cmp - "$work/restored-write.tsv"
+  runtime_sql 2 -e "$probe" >"$work/source-after.tsv"
+  printf 'before\t101\nsource_only\t303\n' | cmp - "$work/source-after.tsv"
 fi
 
 stage=failover
@@ -1195,4 +1850,5 @@ if [[ -z "$iam_fault_node" ]]; then printf 'control\t505\n' >>"$work/expected-af
 cmp "$work/expected-after.tsv" "$work/after.tsv"
 if runtime_sql "$reader" -e "INSERT INTO index_probe VALUES (2,3,'after',303)" >"$work/duplicate-after.txt" 2>&1; then exit 1; fi
 grep -Eq 'ERROR 1062 .*uk_probe_ref' "$work/duplicate-after.txt"
+check_layouts "$reader" elected
 stage=complete

@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { installModelDownloadAttributeObserver, modelDownloadAttributes } from './model-preview-support.js'
+import { modelPixels, installModelDownloadAttributeObserver, modelDownloadAttributes } from './model-preview-support.js'
 import { managerAuthContext } from './managerAuthContext.js'
 
 const locator = 'addp://engine/2/path/models/model.stl?type=file&item_id=8'
@@ -170,3 +170,41 @@ test('unsupported whole-container download capability does not offer a download 
 function json(route, body, status = 200) {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
 }
+
+const offline = {
+  locator: locator.replace('model.stl', 'city.html'), label: 'city.html', engineType: 'nfs',
+  attributes: { data_type: 'document', format: 'html', layout: 'single' }
+}
+
+test('offline viewer reads only the authorized attachment on demand and never executes the page', async ({ page }) => {
+  const source = readFileSync(new URL('../../../business/fixtures/manager/addp_online_model_fixture.glb', import.meta.url))
+  const body = '<script>window.parent.offlineExecuted = true</script>ADDP &nbsp; / &nbsp; MODEL3D' +
+    '<script type="application/octet-stream" id="model">' + source.toString('base64') + '</script>'
+  let calls = 0
+  await install(page, route => {
+    calls++
+    expect(route.request().headers().authorization).toBe('Bearer addp_at_model-download-test')
+    expect(new URL(route.request().url()).searchParams.get('locator')).toBe(offline.locator)
+    return route.fulfill({ headers: { 'Content-Disposition': 'attachment; filename=city.html' }, body })
+  }, 'en', offline)
+  expect(calls).toBe(0)
+  await page.getByRole('button', { name: 'Preview embedded 3D model' }).click()
+  // The checked-in GLB contains one gray triangle and no color attribute or material.
+  const canvas = page.locator('.model-preview canvas')
+  await expect.poll(async () => {
+    const pixels = await modelPixels(page, canvas)
+    return pixels.neutralSolid / pixels.total
+  }).toBeGreaterThan(0.05)
+  const pixels = await modelPixels(page, canvas)
+  expect(pixels.neutralSolid / pixels.total).toBeLessThan(0.25)
+  expect(pixels.colored).toBe(0)
+  expect(await page.evaluate(() => window.offlineExecuted)).toBeUndefined()
+  expect(calls).toBe(1)
+  await page.getByRole('button', { name: 'View source' }).click()
+  await expect(page.locator('.model-preview')).toHaveCount(0)
+})
+
+test('without download capability there is no embedded model action', async ({ page }) => {
+  await install(page, () => { throw new Error('unexpected download') }, 'zh-cn', { ...offline, supported: false })
+  await expect(page.getByRole('button', { name: '预览内嵌三维模型' })).toHaveCount(0)
+})

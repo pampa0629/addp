@@ -8,6 +8,7 @@ import (
 
 	"github.com/addp/common/client"
 	"github.com/addp/common/datatype"
+	"github.com/addp/common/query/plan"
 	"github.com/google/uuid"
 )
 
@@ -117,5 +118,24 @@ func TestIcebergProjectionRejectsDrift(t *testing.T) {
 	pinned[1].Name = "A"
 	if _, _, err := icebergProjection(lease, pinned); !errors.Is(err, client.ErrIcebergReadChanged) {
 		t.Error("case-ambiguous source in DuckDB")
+	}
+}
+
+func TestIcebergFilterUsesPinnedIDAndParameters(t *testing.T) {
+	id := uuid.NewString()
+	pinned := []datatype.FieldInfo{{Name: `a."b`, Type: datatype.FieldTypeString, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: id, FieldID: 5}}}
+	const text = "x' OR TRUE --"
+	lease := &client.IcebergRuntimeRead{TableUUID: id, Filter: &client.IcebergFilter{Field: datatype.IcebergReadField{TableUUID: id, FieldID: 5, Name: "renamed", Type: datatype.FieldTypeString}, Terms: []client.IcebergTerm{{Op: "eq", Value: &plan.Literal{Type: datatype.FieldTypeString, Text: text}}}}}
+	where, params, err := icebergWhere(lease, pinned)
+	if err != nil || where != ` WHERE src."a.""b" = ?` || len(params) != 1 || params[0] != text {
+		t.Fatal("literal escaped its parameter or wrong pinned column", err)
+	}
+	lease.Filter.Terms = []client.IcebergTerm{{Op: "is_null"}}
+	if where, params, err = icebergWhere(lease, pinned); err != nil || len(params) != 0 || where != ` WHERE src."a.""b" IS NULL` {
+		t.Fatal("invalid null comparison")
+	}
+	lease.Filter.Field.FieldID++
+	if _, _, err = icebergWhere(lease, pinned); !errors.Is(err, client.ErrIcebergReadChanged) {
+		t.Fatal("unverified field")
 	}
 }

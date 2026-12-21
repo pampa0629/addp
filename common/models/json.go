@@ -1,9 +1,15 @@
 package models
 
 import (
+	"bytes"
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"io"
+	"math"
+	"math/big"
+	"strconv"
+	"strings"
 )
 
 // JSONMap is a custom JSON type for GORM that stores map[string]interface{} as JSONB in PostgreSQL
@@ -18,30 +24,71 @@ func (m JSONMap) Value() (driver.Value, error) {
 	return json.Marshal(m)
 }
 
-// Scan implements sql.Scanner interface for database deserialization
-func (m *JSONMap) Scan(value interface{}) error {
+// Scan replaces the entire value, including when a destination is reused.
+func (m *JSONMap) Scan(value any) error {
 	if value == nil {
 		*m = JSONMap{}
 		return nil
 	}
+	data, err := scanJSONObject(value)
+	if err == nil {
+		*m = data
+	}
+	return err
+}
 
-	var bytes []byte
+func scanJSONObject(value any) (map[string]any, error) {
+	var r io.Reader
 	switch v := value.(type) {
 	case []byte:
-		bytes = v
+		r = bytes.NewReader(v)
 	case string:
-		bytes = []byte(v)
+		r = strings.NewReader(v)
 	default:
-		return fmt.Errorf("failed to scan JSONMap: expected []byte or string, got %T", value)
+		return nil, fmt.Errorf("cannot scan JSON object from %T", value)
 	}
-
-	var data map[string]interface{}
-	if err := json.Unmarshal(bytes, &data); err != nil {
-		return fmt.Errorf("failed to unmarshal JSONMap: %w", err)
+	decoder := json.NewDecoder(r)
+	decoder.UseNumber()
+	var data map[string]any
+	if err := decoder.Decode(&data); err != nil {
+		return nil, fmt.Errorf("cannot decode stored JSON object: %w", err)
 	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, fmt.Errorf("trailing content after stored JSON object")
+	}
+	storedJSONValue(data)
+	return data, nil
+}
 
-	*m = JSONMap(data)
-	return nil
+// Untyped consumers expect float64. Keep a JSON number when conversion would
+// change the value on a read/write cycle, including inside arrays and objects.
+func storedJSONValue(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, item := range v {
+			v[key] = storedJSONValue(item)
+		}
+	case []any:
+		for i, item := range v {
+			v[i] = storedJSONValue(item)
+		}
+	case json.Number:
+		n, err := v.Float64()
+		if err != nil || math.Abs(n) >= 1<<53 {
+			return v
+		}
+		text := strconv.FormatFloat(n, 'g', -1, 64)
+		if text == v.String() {
+			return n
+		}
+		// Exponent notation and insignificant trailing zeros may differ.
+		original, ok := new(big.Rat).SetString(v.String())
+		canonical, valid := new(big.Rat).SetString(text)
+		if ok && valid && original.Cmp(canonical) == 0 {
+			return n
+		}
+	}
+	return value
 }
 
 // Get retrieves a value by key with optional default
@@ -68,7 +115,16 @@ func (m JSONMap) GetInt(key string) (int, bool) {
 		switch v := val.(type) {
 		case int:
 			return v, true
+		case json.Number:
+			n, err := strconv.ParseInt(v.String(), 10, strconv.IntSize)
+			if err != nil {
+				return 0, false
+			}
+			return int(n), true
 		case float64:
+			if math.Trunc(v) != v || math.Abs(v) >= 1<<53 || float64(int(v)) != v {
+				return 0, false
+			}
 			return int(v), true
 		case int64:
 			return int(v), true

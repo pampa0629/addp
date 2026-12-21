@@ -615,7 +615,7 @@ func (h *Handler) getAssetTypeFields(c *gin.Context) {
 		commonAPI.BadRequestError(c, commoni18n.T(c, i18nkeys.MsgInvalidTypeID))
 		return
 	}
-	fields, err := h.assetSvc.GetTypeFieldSchemas(typeID)
+	fields, err := h.assetSvc.GetTypeFieldSchemas(commonAuth.GetTenantID(c), typeID)
 	if err != nil {
 		commonAPI.InternalServerError(c, err.Error())
 		return

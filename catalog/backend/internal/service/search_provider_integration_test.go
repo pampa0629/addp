@@ -39,9 +39,20 @@ func testCatalogSearchProvider(t *testing.T, name string) {
 	fixtures[3].EntryStatus = models.EntryStatusMerged
 	fixtures[4].GovernanceStatus = models.GovernanceStatusDiscovered
 	fixtures[5].Visibility = models.VisibilityInventory
+	db := openCatalogServiceTestDB(t)
 	ids := make([]uuid.UUID, len(fixtures))
 	for position, fixture := range fixtures {
-		ids[position] = uuid.NewSHA1(uuid.NameSpaceOID, []byte{byte(position)})
+		if position < 2 {
+			entry, _ := createEditableCatalogEntry(t, db, 7)
+			ids[position] = entry.ID
+			if err := db.Model(&models.Entry{}).Where("id = ?", entry.ID).Updates(map[string]any{
+				"governance_status": models.GovernanceStatusCertified, "visibility": models.VisibilityTenant,
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			ids[position] = uuid.New()
+		}
 		fixture.ID = ids[position].String()
 		if err := index.Upsert(t.Context(), fixture); err != nil {
 			t.Fatal(err)
@@ -59,11 +70,11 @@ func testCatalogSearchProvider(t *testing.T, name string) {
 		View: EntryViewGovernance, Search: "订单", EntryType: models.EntryTypeDataItem, SourceEngineID: 9,
 		PrimaryDomainID: 12, Page: 1, PageSize: 20,
 	}
-	search := func(access EntryAccess, criteria EntryListFilter, total int64, want ...uuid.UUID) {
+	search := func(access EntryAccess, criteria EntryListFilter, want ...uuid.UUID) {
 		t.Helper()
-		got, count, err := index.SearchCatalogEntries(t.Context(), 7, access, criteria)
-		if err != nil || count != total || len(got) != len(want) {
-			t.Fatalf("hits %v, total %d, error %v, expected %v and %d", got, count, err, want, total)
+		got, err := index.SearchCatalogEntries(t.Context(), 7, access, criteria)
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("hits %v, error %v, expected %v", got, err, want)
 		}
 		for _, id := range want {
 			if !slices.Contains(got, id) {
@@ -71,24 +82,37 @@ func testCatalogSearchProvider(t *testing.T, name string) {
 			}
 		}
 	}
-	search(EntryAccess{DepartmentIDs: []int64{0, 21}}, filter, 1, ids[0])
-	search(EntryAccess{DepartmentIDs: []int64{15}}, filter, 2, ids[0], ids[1])
-	search(EntryAccess{Inventory: true}, filter, 3, ids[0], ids[1], ids[5])
-	filter.Page, filter.PageSize = 2, 1
-	search(EntryAccess{}, filter, 1)
-	filter.Page, filter.PageSize = 1, 20
+	search(EntryAccess{DepartmentIDs: []int64{0, 21}}, filter, ids[0])
+	search(EntryAccess{DepartmentIDs: []int64{15}}, filter, ids[0], ids[1])
+	search(EntryAccess{Inventory: true}, filter, ids[0], ids[1], ids[5])
+
+	// Page the ranked hits against current Catalog facts, then restrict one entry without reindexing.
+	svc := NewEntryService(db, nil, nil).WithSearch(index)
+	page := EntryListFilter{View: EntryViewGovernance, Search: filter.Search, Page: 2, PageSize: 1}
+	got, err := svc.List(t.Context(), 7, EntryAccess{}, page)
+	if err != nil || got.Total != 1 || len(got.Data) != 0 {
+		t.Fatalf("past last page: %+v, err=%v", got, err)
+	}
+	if err := db.Model(&models.Entry{}).Where("id = ?", ids[0]).Update("visibility", models.VisibilityInventory).Error; err != nil {
+		t.Fatal(err)
+	}
+	page.Page = 1
+	got, err = svc.List(t.Context(), 7, EntryAccess{DepartmentIDs: []int64{15}}, page)
+	if err != nil || got.Total != 1 || len(got.Data) != 1 || got.Data[0].ID != ids[1] {
+		t.Fatalf("stale visibility: %+v, err=%v", got, err)
+	}
 	updated := base
 	updated.ID = ids[0].String()
 	updated.BusinessName = "Inventory"
 	if err := index.Upsert(t.Context(), updated); err != nil {
 		t.Fatal(err)
 	}
-	search(EntryAccess{DepartmentIDs: []int64{15}}, filter, 1, ids[1])
+	search(EntryAccess{DepartmentIDs: []int64{15}}, filter, ids[1])
 	if err := index.Delete(t.Context(), ids[1].String()); err != nil {
 		t.Fatal(err)
 	}
 	if err := index.Delete(t.Context(), ids[1].String()); err != nil {
 		t.Fatal(err)
 	}
-	search(EntryAccess{DepartmentIDs: []int64{15}}, filter, 0)
+	search(EntryAccess{DepartmentIDs: []int64{15}}, filter)
 }

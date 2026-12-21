@@ -47,8 +47,12 @@ type CatalogSearchProjection interface {
 	Delete(context.Context, string) error
 }
 
+const catalogSearchBatchSize = 500
+
 type CatalogSearchResolver interface {
-	SearchCatalogEntries(context.Context, int64, EntryAccess, EntryListFilter) ([]uuid.UUID, int64, error)
+	// Return ranked candidate identities. Only the database can determine
+	// visible totals and the requested page.
+	SearchCatalogEntries(context.Context, int64, EntryAccess, EntryListFilter) ([]uuid.UUID, error)
 }
 
 type CatalogSearchIndex interface {

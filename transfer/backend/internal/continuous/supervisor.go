@@ -160,7 +160,18 @@ func (s *Supervisor) runClaim(ctx context.Context, claim repository.RuntimeLease
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	var deadline time.Time
+	expired := repository.ErrRuntimeLeaseLost
+	if cdc {
+		expired = errWorkerExpired
+	}
+	deadline := claim.Lease.LeaseUntil
+	if !claim.LocalDeadline.IsZero() && claim.LocalDeadline.Before(deadline) {
+		deadline = claim.LocalDeadline
+	}
+	if !time.Now().Before(deadline) {
+		return expired
+	}
+	// Keep the last confirmed deadline armed throughout authorization and renewal.
 	var cutoff *time.Timer
 	defer func() {
 		if cutoff != nil {
@@ -168,63 +179,62 @@ func (s *Supervisor) runClaim(ctx context.Context, claim repository.RuntimeLease
 		}
 	}()
 	heartbeat := func(initial bool) error {
-		duration := s.cfg.LeaseDuration
-		if !cdc {
-			return s.repo.Renew(runnerCtx, claim.Task.ID, claim.Lease.OwnerInstanceID, claim.Lease.FencingToken, duration)
-		}
-		if s.cfg.CheckCDCWorker == nil {
-			return errWorkerUnavailable
-		}
 		started := time.Now()
-		checkCtx, stop := context.WithTimeout(runnerCtx, interval)
-		expires, err := s.cfg.CheckCDCWorker(checkCtx, claim.Task.TenantID)
-		timedOut := checkCtx.Err() != nil
-		stop()
-		if err == nil && expires.IsZero() {
-			return errWorkerDenied
-		}
-		if err != nil || timedOut {
-			if initial {
+		next := started.Add(s.cfg.LeaseDuration)
+		if cdc {
+			if s.cfg.CheckCDCWorker == nil {
 				return errWorkerUnavailable
 			}
-			// No positive decision: neither the current deadline nor the DB lease moves.
-			return nil
-		}
-		next := started.Add(min(duration, 30*time.Second, expires.Sub(started)))
-		if initial {
-			next = started.Add(min(next.Sub(started), claim.Lease.LeaseUntil.Sub(started)))
-		} else {
-			if !time.Now().Before(deadline) || !time.Now().Before(next) {
-				return errWorkerExpired
+			checkCtx, stop := context.WithTimeout(runnerCtx, interval)
+			expires, err := s.cfg.CheckCDCWorker(checkCtx, claim.Task.TenantID)
+			timedOut := checkCtx.Err() != nil
+			stop()
+			if err == nil && expires.IsZero() {
+				return errWorkerDenied
 			}
+			if err != nil || timedOut {
+				if initial {
+					return errWorkerUnavailable
+				}
+				// No positive decision: neither deadline nor DB lease moves.
+				return nil
+			}
+			next = started.Add(min(s.cfg.LeaseDuration, 30*time.Second, expires.Sub(started)))
+		}
+		if !time.Now().Before(deadline) || !time.Now().Before(next) {
+			return expired
+		}
+		if initial {
+			next = started.Add(min(next.Sub(started), deadline.Sub(started)))
+		} else {
 			renewCtx, release := context.WithDeadline(runnerCtx, next)
-			err = s.repo.Renew(renewCtx, claim.Task.ID, claim.Lease.OwnerInstanceID, claim.Lease.FencingToken, time.Until(next))
+			err := s.repo.Renew(renewCtx, claim.Task.ID, claim.Lease.OwnerInstanceID, claim.Lease.FencingToken, time.Until(next))
 			release()
 			if err != nil {
 				return err
 			}
-			if !cutoff.Stop() || !time.Now().Before(deadline) {
-				return errWorkerExpired
+			if !cutoff.Stop() || !time.Now().Before(deadline) || !time.Now().Before(next) {
+				return expired
 			}
 		}
 		deadline = next
-		if !time.Now().Before(deadline) {
-			return errWorkerExpired
-		}
-		cutoff = time.AfterFunc(time.Until(deadline), func() { cancel(errWorkerExpired) })
+		cutoff = time.AfterFunc(time.Until(deadline), func() { cancel(expired) })
 		return nil
 	}
-
-	if cdc {
-		if err := heartbeat(true); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return err
+	if err := heartbeat(true); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
+		return err
 	}
 	done := make(chan error, 1)
-	go func() { done <- s.runner.Run(runnerCtx, claim) }()
+	go func(first time.Time) {
+		if !time.Now().Before(first) {
+			done <- expired
+			return
+		}
+		done <- s.runner.Run(runnerCtx, claim)
+	}(deadline)
 	for {
 		select {
 		case err := <-done:

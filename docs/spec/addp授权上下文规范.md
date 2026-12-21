@@ -210,6 +210,10 @@ System 统一签发直接批准和 Catalog 业务批准的源数据 Grant，并�
 
 **上传与任务产出初始授权**　[上传新数据初始使用权](authorization/上传与任务产出初始授权.md#上传新数据初始使用权) · [5.5.8 任务产出数据与初始使用权](authorization/上传与任务产出初始授权.md#558-任务产出数据与初始使用权) · [生产者与办理单元](authorization/上传与任务产出初始授权.md#生产者与办理单元) · [接收人与初始期限](authorization/上传与任务产出初始授权.md#接收人与初始期限) · [首次新建与真实提交](authorization/上传与任务产出初始授权.md#首次新建与真实提交) · [续办、终态与限定补扫](authorization/上传与任务产出初始授权.md#续办终态与限定补扫)
 
+### 5.6 关系表写入授权
+
+System 负责裁决同租户的表写入授权。资源范围、建表人维护权、自批条件和各执行入口的复核要求见[关系表写入授权](authorization/关系表写入授权.md)。该节为已确认的目标契约，实际支持以各入口接线和验收为准。
+
 ## 六、共享中间件
 
 Go `common/middleware/auth` 与 Python `common-python/addp_common/auth.py` 实现[唯一调用链](#二唯一调用链)，注入不可变上下文及权限 helper。当前不跨请求缓存 Token／Ticket AuthContext；缓存须先证明版本和失效契约。

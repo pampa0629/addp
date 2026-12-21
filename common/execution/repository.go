@@ -9,8 +9,21 @@ import (
 	"time"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/infra/database"
 	"gorm.io/gorm"
 )
+
+// NewestFirst resolves creation time ties without assuming ID allocation order across nodes.
+const NewestFirst = "created_at DESC, id DESC"
+
+// LatestRootIDs ranks roots within the caller's scope, before any mode or status
+// filter. Otherwise a task that changed mode could expose an obsolete execution.
+func LatestRootIDs(scope *gorm.DB) *gorm.DB {
+	ranked := scope.Session(&gorm.Session{}).Model(&TaskExecution{}).
+		Select("id, ROW_NUMBER() OVER (PARTITION BY tenant_id, module, task_type, source_task_id ORDER BY " + NewestFirst + ") AS rn").
+		Where("parent_execution_id IS NULL AND source_task_id IS NOT NULL AND source_task_id <> ''")
+	return scope.Session(&gorm.Session{NewDB: true}).Table("(?) AS ranked_roots", ranked).Select("id").Where("rn = 1")
+}
 
 // TaskExecutionRepository 统一执行记录仓库
 type TaskExecutionRepository struct {
@@ -162,65 +175,41 @@ func (r *TaskExecutionRepository) ListChildrenByParentExecutionID(ctx context.Co
 
 // List 分页查询（支持多种过滤条件）
 func (r *TaskExecutionRepository) List(ctx context.Context, filter TaskExecutionFilter) ([]*TaskExecution, int64, error) {
-	query := r.buildFilterQuery(ctx, filter)
-
-	// 计算总数
 	var total int64
-	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, err
+	var executions []*TaskExecution
+	read := func(tx *gorm.DB) error {
+		query := NewTaskExecutionRepository(tx).buildFilterQuery(ctx, filter)
+		if err := query.Count(&total).Error; err != nil {
+			return err
+		}
+		return query.Order(NewestFirst).
+			Offset((filter.Page - 1) * filter.PageSize).
+			Limit(filter.PageSize).
+			Find(&executions).Error
 	}
 
-	// 分页查询
-	var executions []*TaskExecution
-	err := query.
-		Order("created_at DESC, id DESC").
-		Offset((filter.Page - 1) * filter.PageSize).
-		Limit(filter.PageSize).
-		Find(&executions).Error
-
-	return executions, total, err
+	if err := database.ReadSnapshot(ctx, r.db, read); err != nil {
+		return nil, 0, err
+	}
+	return executions, total, nil
 }
 
 // GetStatistics 获取执行统计信息
 func (r *TaskExecutionRepository) GetStatistics(ctx context.Context, filter TaskExecutionFilter) (*ExecutionStatistics, error) {
 	stats := &ExecutionStatistics{}
 
-	// 总数和状态分布
-	var statusCounts []struct {
-		Status string
-		Count  int64
-	}
-	err := r.buildFilterQuery(ctx, filter).Select("status, COUNT(*) as count").
-		Group("status").
-		Scan(&statusCounts).Error
+	// 同一次读取中状态计数与耗时必须来自同一批可见记录。
+	err := r.buildFilterQuery(ctx, filter).Select(`
+		COUNT(*) AS total,
+		COUNT(CASE WHEN status = ? THEN 1 END) AS success_count,
+		COUNT(CASE WHEN status = ? THEN 1 END) AS failed_count,
+		COUNT(CASE WHEN status = ? THEN 1 END) AS running_count,
+		COUNT(CASE WHEN status = ? THEN 1 END) AS pending_count,
+		COALESCE(AVG(execution_time_ms), 0) AS avg_execution_time_ms`,
+		ExecutionStatusSuccess, ExecutionStatusFailed, ExecutionStatusRunning, ExecutionStatusPending).
+		Scan(stats).Error
 	if err != nil {
 		return nil, err
-	}
-
-	for _, sc := range statusCounts {
-		stats.Total += sc.Count
-		switch sc.Status {
-		case ExecutionStatusSuccess:
-			stats.SuccessCount = sc.Count
-		case ExecutionStatusFailed:
-			stats.FailedCount = sc.Count
-		case ExecutionStatusRunning:
-			stats.RunningCount = sc.Count
-		case ExecutionStatusPending:
-			stats.PendingCount = sc.Count
-		}
-	}
-
-	// 平均执行时间
-	var avgTime sql.NullFloat64
-	err = r.buildFilterQuery(ctx, filter).Where("execution_time_ms IS NOT NULL").
-		Select("AVG(execution_time_ms)").
-		Scan(&avgTime).Error
-	if err != nil {
-		return nil, err
-	}
-	if avgTime.Valid {
-		stats.AvgExecutionTimeMs = avgTime.Float64
 	}
 
 	// 成功率
@@ -315,7 +304,7 @@ func (r *TaskExecutionRepository) GetRunningExecutions(ctx context.Context, tena
 		query = query.Where("tenant_id = ?", tenantID)
 	}
 	err := query.
-		Order("created_at DESC").
+		Order(NewestFirst).
 		Find(&executions).Error
 	return executions, err
 }

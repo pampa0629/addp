@@ -164,6 +164,9 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 			if err := plan.RequireTopicRead(ctx); err != nil {
 				return err
 			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			return operation(ctx)
 		}
 		return r.WithCDCTargetWrite(ctx, &claim.Task, plan.Target.EngineID, func(writeCtx context.Context, approvedVersion int64) error {
@@ -375,6 +378,9 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 			if err != nil {
 				return fmt.Errorf("apply continuous partition %q: %w", group.partition, err)
 			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if result == nil {
 				return fmt.Errorf("apply continuous partition %q returned nil result", group.partition)
 			}
@@ -518,6 +524,9 @@ func (r *DataSessionRunner) mapPartitionRecords(
 			return nil, err
 		}
 		if err := plan.RequireTopicRead(ctx); err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		if _, recordErr := r.DeadLetters.Record(ctx, deadletter.RecordRequest{

@@ -20,6 +20,7 @@ import (
 	geo "github.com/addp/common/engine/plugins/geoserver"
 	mapRuntime "github.com/addp/common/engine/plugins/mapserver"
 	"github.com/addp/common/engine/plugins/supermap_iserver"
+	platformmysql "github.com/addp/common/infra/database/mysql"
 	commonjson "github.com/addp/common/jsonmap"
 	commonmodels "github.com/addp/common/models"
 	"github.com/addp/service/internal/geoserver"
@@ -29,7 +30,6 @@ import (
 	"github.com/addp/service/internal/postgis"
 	"github.com/addp/service/internal/protection"
 	"github.com/addp/service/internal/wms"
-	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
@@ -97,10 +97,7 @@ func mapNameConflict(err error) bool {
 	if errors.As(err, &pgErr) {
 		return pgErr.Code == "23505" && pgErr.ConstraintName == "idx_service_map_services_name"
 	}
-	var myErr *mysql.MySQLError
-	return errors.As(err, &myErr) && myErr.Number == 1062 &&
-		(strings.HasSuffix(myErr.Message, ".idx_map_services_name'") ||
-			strings.HasSuffix(myErr.Message, "'idx_map_services_name'"))
+	return platformmysql.IsDuplicateKey(err, "map_services", "idx_map_services_name")
 }
 
 type mapSourceFacts struct {

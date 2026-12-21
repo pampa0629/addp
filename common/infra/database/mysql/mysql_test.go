@@ -2,12 +2,17 @@ package mysql
 
 import (
 	"errors"
+	"fmt"
+	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/addp/common/infra/database"
+	driver "github.com/go-sql-driver/mysql"
+	dialect "gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -19,8 +24,33 @@ func TestConnectionConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parsed := value.(*platformDialector).DSNConfig
-	if parsed.Addr != "[::1]:3306" || parsed.Passwd != cfg.Password || parsed.DBName != cfg.DBName ||
+	// Native MySQL keeps its SET NAMES default for comparisons with JSON.
+	_, raw, ok := strings.Cut(value.(*platformDialector).DSN, "?")
+	params, err := url.ParseQuery(raw)
+	if !ok || err != nil || !slices.Equal(params["charset"], []string{"utf8mb4"}) ||
+		params.Has("collation") || params.Has("collation_connection") {
+		t.Fatalf("session charset=%q handshake=%q connection=%q", params["charset"], params["collation"], params["collation_connection"])
+	}
+	parsed, err := driver.ParseDSN(value.(*platformDialector).DSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if params.Get("timeTruncate") != time.Microsecond.String() {
+		t.Errorf("bound time precision = %q, want microseconds", params.Get("timeTruncate"))
+	}
+	d := value.(*platformDialector)
+	options := &gorm.Config{}
+	if err := d.Apply(options); err != nil {
+		t.Fatal(err)
+	}
+	if d.DefaultDatetimePrecision == nil || *d.DefaultDatetimePrecision != 6 {
+		t.Error("automatic timestamps must match DATETIME(6)")
+	}
+	if err != nil || !parsed.ParseTime || !parsed.ClientFoundRows || parsed.Params["time_zone"] != "'Asia/Tokyo'" || params.Get("charset") != "utf8mb4" || parsed.Params["transaction_isolation"] != "'READ-COMMITTED'" {
+		t.Fatal("driver DSN lost time, charset, matched row or isolation settings")
+	}
+	if !parsed.ClientFoundRows || parsed.Addr != "[::1]:3306" || parsed.Passwd != cfg.Password || parsed.DBName != cfg.DBName ||
 		parsed.TLSConfig != "true" || parsed.Timeout != cfg.ConnectTimeout || parsed.Loc.String() != "Asia/Tokyo" {
 		t.Fatal("platform MySQL connection settings changed")
 	}
@@ -57,15 +87,16 @@ func TestPlatformConnectionAgainstMySQL(t *testing.T) {
 	check := func(conn *gorm.DB) (int64, error) {
 		var id int64
 		var physicalDB, zone, charset string
+		var compatible bool
 		var value time.Time
-		err := conn.Raw("SELECT CONNECTION_ID(), DATABASE(), @@SESSION.time_zone, @@SESSION.character_set_connection, CAST('2026-01-01 12:00:00' AS DATETIME)").
-			Row().Scan(&id, &physicalDB, &zone, &charset, &value)
+		err := conn.Raw("SELECT CONNECTION_ID(), DATABASE(), @@SESSION.time_zone, @@SESSION.character_set_connection, JSON_TYPE(JSON_EXTRACT('{\"n\":1}', '$.n')) <> 'NULL', CAST('2026-01-01 12:00:00' AS DATETIME)").
+			Row().Scan(&id, &physicalDB, &zone, &charset, &compatible, &value)
 		if err != nil {
 			return 0, err
 		}
-		if physicalDB != name || zone != "Asia/Tokyo" || charset != "utf8mb4" ||
+		if physicalDB != name || zone != "Asia/Tokyo" || charset != "utf8mb4" || !compatible ||
 			value.Format(time.RFC3339) != "2026-01-01T12:00:00+09:00" {
-			t.Fatalf("session %d database=%q zone=%q charset=%q datetime=%v", id, physicalDB, zone, charset, value)
+			t.Fatalf("session %d database=%q zone=%q charset=%q json_comparison=%t datetime=%v", id, physicalDB, zone, charset, compatible, value)
 		}
 		return id, nil
 	}
@@ -121,6 +152,48 @@ func TestPlatformConnectionAgainstMySQL(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDeploymentProductAndConnectionDefaults(t *testing.T) {
+	t.Setenv("TZ", "Asia/Shanghai")
+	for _, provider := range []string{"mysql", "oceanbase"} {
+		d, err := dialector(database.Config{DBName: "system", Host: "db", Port: "2883"}, provider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.matches(provider) {
+			t.Fatal("accepted an empty server version")
+		}
+		params := d.DSNConfig.Params
+		if params["transaction_isolation"] != "'READ-COMMITTED'" || params["time_zone"] != "'Asia/Shanghai'" {
+			t.Fatal(params)
+		}
+		if (params["ob_read_consistency"] == "3") != (provider == "oceanbase") {
+			t.Fatal(params)
+		}
+		for product, version := range map[string]string{"mysql": "8.0.46", "oceanbase": "5.7.25-OceanBase_CE-v4.4.2.1"} {
+			d.ServerVersion = version
+			if d.matches(provider) != (provider == product) {
+				t.Fatalf("server %s, deployment %s", version, provider)
+			}
+		}
+	}
+}
+
+func TestNowaitConflict(t *testing.T) {
+	for _, version := range []string{"8.0.46", "5.7.25-OceanBase_CE-v4.4.2.1"} {
+		db := &gorm.DB{Config: &gorm.Config{Dialector: &platformDialector{&dialect.Dialector{Config: &dialect.Config{ServerVersion: version}}}}}
+		for _, code := range []uint16{3572, 1205, 1213, 1062, 2013} {
+			err := fmt.Errorf("lock: %w", &driver.MySQLError{Number: code})
+			want := code == 3572 || (code == 1205 && version != "8.0.46")
+			if IsNowaitConflict(db, err) != want {
+				t.Errorf("version %s code %d want busy=%v", version, code, want)
+			}
+		}
+		if IsNowaitConflict(db, nil) || IsNowaitConflict(db, errors.New("Error 1205")) {
+			t.Error("unexpected NOWAIT conflict")
+		}
 	}
 }
 
@@ -191,6 +264,35 @@ func TestPrimaryBatchSQL(t *testing.T) {
 				(q == write && !strings.HasPrefix(sql, "UPDATE "+table+" SET ")) {
 				t.Fatalf("%s: %s %v", version, sql, q.Error)
 			}
+		}
+	}
+}
+
+func TestOceanBaseRollbackRequired(t *testing.T) {
+	dial, err := Dialector(database.Config{DBName: "common"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := dial.(*platformDialector)
+	state := [5]byte{'2', '5', '0', '0', '0'}
+	rollback := &driver.MySQLError{Number: 6002, SQLState: state, Message: "transaction needs rollback"}
+	d.ServerVersion = "8.0.46"
+	if d.RequiresTransactionRollback(rollback) {
+		t.Fatal("native MySQL matched OceanBase rollback")
+	}
+	d.ServerVersion = "5.7.25-OceanBase_CE-v4.4.2.1"
+	if !d.RequiresTransactionRollback(fmt.Errorf("lock: %w", rollback)) {
+		t.Fatal("missed wrapped OceanBase rollback")
+	}
+	for _, other := range []error{
+		errors.New(rollback.Error()),
+		errors.Join(rollback, errors.New("unknown transport outcome")),
+		&driver.MySQLError{Number: 6002},
+		&driver.MySQLError{Number: 1205, SQLState: state},
+		&driver.MySQLError{Number: 1213, SQLState: state},
+	} {
+		if d.RequiresTransactionRollback(other) {
+			t.Fatalf("matched %v", other)
 		}
 	}
 }

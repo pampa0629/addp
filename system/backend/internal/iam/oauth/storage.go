@@ -6,12 +6,11 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/addp/common/infra/database/dbtypes"
+	platformmysql "github.com/addp/common/infra/database/mysql"
 	"github.com/addp/system/internal/iam"
-	mysqlDriver "github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/ory/fosite"
@@ -329,8 +328,7 @@ func isUserCodeCollision(err error) bool {
 	if errors.As(err, &pg) {
 		return pg.Code == "23505" && pg.ConstraintName == key
 	}
-	var my *mysqlDriver.MySQLError
-	return errors.As(err, &my) && my.Number == 1062 && strings.HasSuffix(my.Message, "'oauth_device_authorizations."+key+"'")
+	return platformmysql.IsDuplicateKey(err, "oauth_device_authorizations", key)
 }
 
 var _ fosite.Storage = (*Storage)(nil)

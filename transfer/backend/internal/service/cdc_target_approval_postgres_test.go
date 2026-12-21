@@ -35,7 +35,7 @@ func TestIntegrationPostgresCDCClaimedTargetApproval(t *testing.T) {
 	if err := execution.EnsureStore(db); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&models.TransferTask{}, &models.RuntimeLease{}, &models.CDCTargetApproval{}, &models.CaptureResource{}); err != nil {
+	if err := db.AutoMigrate(&models.TransferTask{}, &models.RuntimeLease{}, &models.CDCTargetApproval{}, &models.CaptureResource{}, &models.RuntimeSession{}, &models.CleanupOperation{}); err != nil {
 		t.Fatal(err)
 	}
 	checkCDCTargetApprovalAndClaim(t, db)

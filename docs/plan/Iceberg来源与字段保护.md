@@ -131,9 +131,27 @@ Console 浏览器在 DataItem 4 验证原有全列链路，追加后原游标仍
 | 只选 phone 并命名为 contact | `549b54b6-7c8d-45eb-acb3-b8c2853de340` | `f45fe6cb-f460-4b67-86a7-8de54b06a33b`，`app-20261220042114-0004` | 均为一行一列，原生 ID 1。无 telephone 的值。每次执行请求一次租约。 |
 | 反序选择 telephone、phone 并指定别名，LIMIT 0 | `cdf2b217-0f0a-424b-bcde-aa968bd67514` | `5cebed14-3a01-48aa-8725-e21590fe9743`，`app-20261220042124-0005` | 均为零行，输出列依次为 other、contact，原生 ID 依次为 2、1。每次执行请求一次租约。 |
 
-- Security 纳管后、已有有效 Develop 原值例外时，两端重新提交带引号的单列别名查询均在准备阶段拒绝，原因是 `protection_operation_unsupported`，租约请求为 0。未加引号的别名、计算表达式、过滤各返回 422 `iceberg_query_unsupported`，租约请求为 0。
+- Security 纳管后、已有有效 Develop 原值例外时，两端重新提交带引号的单列别名查询均在准备阶段拒绝，原因是 `protection_operation_unsupported`，租约请求为 0。当时未加引号的别名、计算表达式、常量谓词各返回 422 `iceberg_query_unsupported`，租约请求为 0。
 - 对纳管前的单列执行，在纳管后及最终撤权后分别回读。两端共 8 次，历史详情 4 次返回 200 且省略结果，当次结果 4 次返回 403，无原值。撤权时表仍受保护，System 单独核验 read 返回 403。
 - 改名、删除后同名重建、交换列名三阶段，Meta 未重扫时 Manager 均返回 403，复核后均恢复一行脱敏预览。三份旧原值例外均在未到期时变为 `superseded`。
+
+### Develop 双引擎条件过滤
+
+2026-12-21，[#709](https://github.com/pampa0629/addp/pull/709) 的 [MinIO Hosted 联验](https://github.com/pampa0629/addp/actions/runs/50703236041/job/156456739249) 第一次执行通过。源码和编排均固定为 `12f6f408318bb36383e2f280d90dd5141c4198d7`。[官方工件 17400011833](https://github.com/pampa0629/addp/actions/runs/50703236041/artifacts/17400011833) 的 SHA-256 为 `aa39e9c94004f7c85b47bcac091c8947c6e0dea4c243012aaefd120dc0707450`，三项 CRC 通过。浏览器和 Gateway 结果在 `iceberg-browser.json`，`summary.txt` 记录 `cleanup=passed`、`infra_cleanup=zero_residuals`。
+
+**Console 独立撤权。** 普通用户使用 Meta 扫描、System 授权的 DataItem 4。追加后的全表查询两端均返回 61 行。以站名做等值筛选，配合 LIMIT 1，两端均在工作台显示唯一符合条件的末行。撤销 read 后，System 核验和 Manager 原游标翻页均返回 403。两次过滤执行的历史详情均返回 200 且省略结果，当次结果均返回 403 `data_protection_required`。重新提交的两次查询在轮询时返回 HTTP 200，执行状态为 `failed`，原因为 `permission_denied`，无预览行。
+
+**Gateway 独立纳管。** DataItem 11 的表 UUID 为 `5f2fce20-537f-401e-b68b-dec76844dcab`。仅输出 `phone AS contact`，用原生 ID 2 的 `telephone` 过滤。两端当次和历史结果都仅有 `contact`，保留原生 ID 1，未返回过滤列或其值。两组均使用 LIMIT 1，空结果由条件产生。
+
+| 入口与条件 | DuckDB 执行 | Spark 执行及应用 | 每端行数 |
+| --- | --- | --- | --- |
+| Console 站名等值 | `7ee9ba49-00dc-4f3d-b03e-5dab753720d2` | `a8ef4bae-944a-41bc-baa8-bbd2734514a5`，`app-20261221013507-0002` | 1 |
+| Gateway 隐藏列 IS NOT NULL | `4cefcaae-d63a-4cc7-b068-49c14756fc93` | `89a247ac-4f94-4344-9b1b-59a0d1d1ce43`，`app-20261221013945-0007` | 1 |
+| Gateway 隐藏列 IS NULL | `66a42aea-d60d-477d-9b37-f8464d1193f4` | `c982f055-d778-4ece-8084-7de7332d4f04`，`app-20261221013957-0008` | 0 |
+
+- Grant 仍有效时，Security 纳管后两端均拒绝相同的隐藏列过滤。列名交换前，申请人对 `mobile`（ID 3）有有效 Develop 原值例外，仅用该列过滤并输出 `telephone` 也被两端拒绝。四次拒绝均发生在准备阶段，原因 `protection_operation_unsupported`，各自新增租约 0。两端常量谓词仍返回 422，租约 0。
+- 对纳管前的非空过滤执行，在纳管后和最终撤权后分别回读。共 8 次，历史 4 次均为 200 且省略结果，当次 4 次均为 403，无原值。最终撤权时表仍受保护，独立撤权证据见 DataItem 4。
+- **本地独占实库。** 开放 Develop 前，`make test-common-iceberg-rest` 在固定快照上用未输出的 BIGINT 做超出双精度安全整数范围的精确区间比较。两端按输出列升序、NULLS LAST，每页一行依次返回 B、C、空页，均拒绝错误的过滤字段 ID。执行恢复时丢失或替换条件、历史回读时隐藏字段身份漂移由 Develop 单元测试覆盖。本机 Business 样表的 WHERE 查询尚未复验。
 
 ### 本机 Console 双引擎直接投影复验
 
@@ -153,7 +171,7 @@ Console 浏览器在 DataItem 4 验证原有全列链路，追加后原游标仍
 
 **展示与排序。** 空结果的响应保留 rating、site 两列及原生身份，预览行为 `[]`。Console 显示“执行成功，但无数据”和 0 行，未展示空表表头。多列结果按行集合比对一致，Spark 将 NULL 行排在最前，DuckDB 排在最后。本轮无用户排序语句，不能据此承诺两引擎截取相同的前 N 行。
 
-**过滤与分页的验收约束（待实施）。** 建议两端在过滤后、分页前明确按相同的输出列序升序并统一 `NULLS LAST`，过滤专用列不得用来排序。用本表验证 `reading IS NULL` 只得 C，非空行区间 `"reading" >= 10 AND "reading" < 20` 只得 A。另用 `"station" IS NOT NULL` 让 reading 为空的行也通过，分别核对每页 1 行、LIMIT 1 和整组结果，验证两端页边界一致。当前 WHERE 仍拒绝，本轮没有执行这些条件。
+**本机样表待复验。** [过滤专项](#develop-双引擎条件过滤)已在隔离环境验证。复验时检查两端在过滤后、分页前明确按相同的输出列序升序并统一 `NULLS LAST`，过滤专用列不得用来排序。用本表验证 `reading IS NULL` 只得 C，非空行区间 `"reading" >= 10 AND "reading" < 20` 只得 A。另用 `"station" IS NOT NULL` 让 reading 为空的行也通过，分别核对每页 1 行、LIMIT 1 和整组结果，验证两端页边界一致。本轮投影复验时 WHERE 尚未开放，没有执行这些条件。
 
 **撤权。** System 仅收回本次关系，当前授权归零、历史已撤销。双引擎重提首组，结果接口 HTTP 200，执行均为 `failed`、`authorization / permission_denied`，无 `metadata.result`。两表 UUID 和快照未变，未动原表及原授权。
 

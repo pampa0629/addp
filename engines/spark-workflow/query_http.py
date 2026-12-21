@@ -257,7 +257,11 @@ def _iceberg_result(result, lease, limit):
     def invalid():
         raise QueryRequestError('query_result_invalid', 502)
 
-    if (not isinstance(result, dict) or set(result) != {'query', 'has_more', 'table_uuid', 'version'}
+    expected_keys = {'query', 'has_more', 'table_uuid', 'version'}
+    if 'filter' in lease:
+        expected_keys.add('filtered')
+    if (not isinstance(result, dict) or set(result) != expected_keys
+            or result.get('filtered', False) is not ('filter' in lease)
             or result['table_uuid'] != lease['table_uuid'] or result['version'] != lease['version']
             or type(result['has_more']) is not bool):
         invalid()
