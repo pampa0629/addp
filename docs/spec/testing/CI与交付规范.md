@@ -45,13 +45,13 @@ Push 按 `before...sha`。GitHub PR 验证合成树时，以本次合成提交�
 
 - 协作说明包括根 `AGENTS.md`、湖南和国能项目的 `AGENTS.md`、根及已登记的一级目录 `CLAUDE.md`（含 `scripts/CLAUDE.md`）。这些说明不因所在目录触发 Execution Online。
 - 叙述性文档限 `docs/plan/`、`docs/spec/testing/scenarios/`、`docs/spec/testing/evidence/` 下的 Markdown。新增消费者须同步选路。
-- [数据类型与格式能力规范](../addp数据类型与格式能力规范.md)已单独登记。`docs/spec/builtin-formats/` 下的内置格式、技术栈及本篇 CI 规范均不享受该项快检。手工及无比较基线的定时运行保留原门禁。
+- [数据类型与格式能力规范](../addp数据类型与格式能力规范.md)已单独登记。`docs/spec/builtin-formats/` 下的内置格式与技术栈不享受该项快检。本篇 CI 规范仅与同目录的《CI作业选择与专项预算》一起改动时可纳入文档快检，须通过相对链接和锚点检查。手工及无比较基线的定时运行保留原门禁。
 
 `orchestrator/docs/参数化模板说明.md` 与 `docs/plan/` 下的 Markdown 方案可单独或一起执行文档 T0。该说明不因目录归属启动 Orchestrator、Quality、前端登记或 Execution。T2 显式登记、Execution 直接读取、编排实现与迁移仍按实际输入验证。其他模块文档不由此豁免。
 
 已核实只由文本检查消费的模块说明文件在 `changed-gate.py` 按具体路径登记。当前 `business/README.md` 在纯说明变更时执行空白、链接、锚点和 `make test-business-readme`，该 Make 目标也是 `test-business-config` 的前置条件。PR 与 main push 共用文档范围及运行时路径排除规则。混合改动继续按其他输入选择相应作业。未登记的 Markdown 沿原属主路径选路，累计镜像验证仍按自己的基线补齐。
 
-单独修改 `docs/guide/addp部署和开发步骤.md` 时，PR、main 推送和本地 `make test-changed` 共用文档 T0，检查空白、链接、锚点和 Actions 证据引用，并执行 `make test-dev-environment` 验证指南先运行 `make dev-doctor` 再启动 Infra。指南与部署脚本一同改动时保留完整平台检查。其他指南沿原规则选路。
+`docs/guide/addp部署和开发步骤.md` 单独修改或与已登记的 `docs/` 纯 Markdown 同改时，PR、主线推送和本地 `make test-changed` 共用文档 T0。另执行 `make test-dev-environment` 验证指南先运行 `make dev-doctor` 再启动 Infra，并通过单体发行包解包测试核对内嵌手册的命令和链接。混入部署脚本、其他未登记指南或构建输入时沿原门禁。
 
 `docs/books/` 另按书稿入口验收。未登记 Markdown 沿实际消费者选路，不能仅按目录跳过。
 
