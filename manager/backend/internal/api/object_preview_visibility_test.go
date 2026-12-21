@@ -13,6 +13,7 @@ import (
 	"github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/elasticsearch"
+	"github.com/addp/common/engine/plugins/ftp"
 	"github.com/addp/common/engine/plugins/hdfs"
 	"github.com/addp/common/engine/plugins/minio"
 	"github.com/addp/common/engine/plugins/nfs"
@@ -59,7 +60,7 @@ func (p *objectVisibilityProvider) Name() string {
 		return "builtin:object-catalog"
 	case "elasticsearch":
 		return "builtin:document-record-set"
-	case "minio", "hdfs":
+	case "minio", "hdfs", "ftp":
 		return "builtin:file-table"
 	default:
 		return "builtin:file-catalog"
@@ -75,7 +76,7 @@ func (p *objectVisibilityProvider) Preview(context.Context, *preview.PreviewRequ
 
 func TestObjectPreviewVisibilityAndFinalRecheck(t *testing.T) {
 	for _, fixture := range []struct{ kind, format string }{
-		{"elasticsearch", "index"}, {"hdfs", "csv"}, {"hdfs", "json"}, {"hdfs", "parquet"}, {"nfs", "tiff"}, {"nfs", "kml"}, {"nfs", "kmz"}, {"nfs", "netcdf"}, {"rustfs", "tiff"}, {"minio", "parquet"}, {"minio", "geojson"},
+		{"elasticsearch", "index"}, {"ftp", "csv"}, {"ftp", "json"}, {"ftp", "parquet"}, {"ftp", "geojson"}, {"ftp", "jpeg"}, {"ftp", "tiff"}, {"hdfs", "csv"}, {"hdfs", "json"}, {"hdfs", "parquet"}, {"nfs", "tiff"}, {"nfs", "kml"}, {"nfs", "kmz"}, {"nfs", "netcdf"}, {"rustfs", "tiff"}, {"minio", "parquet"}, {"minio", "geojson"},
 		{"rustfs", "tsv"}, {"rustfs", "feather"}, {"rustfs", "orc"}, {"rustfs", "excel"}, {"rustfs", "geopackage"},
 		{"rustfs", "netcdf"}, {"rustfs", "pdf"}, {"rustfs", "docx"}, {"rustfs", "pptx"}, {"rustfs", "glb"},
 	} {
@@ -91,6 +92,8 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind, format s
 	switch kind {
 	case "elasticsearch":
 		plugin.Register(&elasticsearch.ElasticsearchPlugin{})
+	case "ftp":
+		plugin.Register(&ftp.FTPPlugin{})
 	case "hdfs":
 		plugin.Register(&hdfs.HDFSPlugin{})
 	case "rustfs":
@@ -158,11 +161,15 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind, format s
 				itemType, fullName, name = "index", "orders.v1", "orders.v1"
 				attributes["item"] = map[string]interface{}{"data_type": "table", "layout": "single"}
 			}
-			if kind == "hdfs" {
+			if kind == "hdfs" || kind == "ftp" && format != "tiff" {
 				name = "private." + format
 				fullName = "samples/" + name
-				attributes["item"] = map[string]interface{}{"data_type": "table", "format": format, "layout": "single"}
-				attributes["storage"] = map[string]interface{}{"engine_type": "hdfs", "physical_path": fullName, "content_versions": map[string]interface{}{"sha256": "private-version-digest"}}
+				dataType := "table"
+				if format == "jpeg" {
+					dataType = "media"
+				}
+				attributes["item"] = map[string]interface{}{"data_type": dataType, "format": format, "layout": "single"}
+				attributes["storage"] = map[string]interface{}{"engine_type": kind, "physical_path": fullName, "content_versions": map[string]interface{}{"sha256": "private-version-digest"}}
 			}
 			if kind == "minio" {
 				itemType, fullName, name = "object", "samples/data/private."+format, "private."+format
@@ -172,6 +179,9 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind, format s
 			item, _ := json.Marshal(map[string]interface{}{"id": 1, "tenant_id": 1, "engine_id": 9, "item_type": itemType, "name": name, "full_name": fullName,
 				"fingerprint": commonmodels.GenerateItemFingerprint(9, fullName), "scanned_depth": "deep", "size_bytes": 987654, "row_count": 12345, "attributes": attributes})
 			provider := &objectVisibilityProvider{kind: kind}
+			if kind == "ftp" && (format == "jpeg" || format == "tiff") {
+				provider.kind = "file"
+			}
 			registry := preview.NewPreviewRegistry()
 			registry.Register(provider)
 			resolver := preview.NewPreviewResolver(registry, apiDownloadTestSystemClient(t, 9, kind), apiDownloadTestMetaItemClient(t, string(item)))

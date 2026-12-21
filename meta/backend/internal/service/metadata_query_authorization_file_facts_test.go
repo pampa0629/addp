@@ -534,6 +534,12 @@ func TestHDFSSingleFileReadProof(t *testing.T) {
 	exerciseHDFSSingleFileReadProof(t, metatest.OpenMetadataDB(t))
 }
 func exerciseHDFSSingleFileReadProof(t *testing.T, db *gorm.DB) {
+	exerciseTableFileReadProof(t, db, "hdfs")
+}
+func TestFTPSingleFileReadProof(t *testing.T) {
+	exerciseTableFileReadProof(t, metatest.OpenMetadataDB(t), "ftp")
+}
+func exerciseTableFileReadProof(t *testing.T, db *gorm.DB, kind string) {
 	for i, format := range []string{"csv", "json", "parquet"} {
 		item := seedFileAuthorizationFacts(t, db, uint(330+i), format)
 		item.Attributes["item"] = map[string]any{"layout": "single", "data_type": "table", "format": format}
@@ -561,11 +567,11 @@ func exerciseHDFSSingleFileReadProof(t *testing.T, db *gorm.DB) {
 		scan := func(depth, payload string) {
 			t.Helper()
 			file := metaitem.StorageFileRef{Name: item.Name, Path: item.FullName, EngineCatalogPath: plugin.FileItemPath(item.EngineID, item.FullName), Size: int64(len(payload))}
-			reader := refreshContentReader{engineType: "hdfs", content: map[string][]byte{file.Path: []byte(payload)}}
+			reader := refreshContentReader{engineType: kind, content: map[string][]byte{file.Path: []byte(payload)}}
 			result, err := scanprocessor.New(metaRepo.NewScanRepository(db), nil, nil).Process(t.Context(), scanprocessor.FileSingleInput(
-				&commonModels.Engine{ID: item.EngineID, EngineType: "hdfs"}, 7, &parent, file, metaitem.InferSingleResourceItem(file), "file", file.Name, file.Path, reader, nil, depth))
+				&commonModels.Engine{ID: item.EngineID, EngineType: kind}, 7, &parent, file, metaitem.InferSingleResourceItem(file), "file", file.Name, file.Path, reader, nil, depth))
 			if err != nil || result.Item == nil || result.Item.ID != item.ID {
-				t.Fatal("HDFS rescan", depth, err)
+				t.Fatal(kind, "rescan", depth, err)
 			}
 			item = *result.Item
 		}

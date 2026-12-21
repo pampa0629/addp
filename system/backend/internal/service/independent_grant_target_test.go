@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/datatype"
 	plugin "github.com/addp/common/engine/plugin"
 	"github.com/addp/system/internal/engineaccess"
@@ -252,7 +253,7 @@ func TestHDFSIndependentFileGrant(t *testing.T) {
 	verifier := &IndependentGrantTargetVerifier{engines: independentEngineLookup{engine: engine}, resolve: func(context.Context, *models.Engine, plugin.EngineCatalogPath) (*plugin.EngineCatalogEntry, error) {
 		return entry, nil
 	}}
-	proof := engineaccess.IndependentReadIdentity{SingleTableFile: true}
+	proof := engineaccess.IndependentReadIdentity{FileComposition: &authorizationfacts.FileCompositionBoundary{Format: "csv", Refs: []authorizationfacts.FileCompositionRef{{Target: target, Role: "main", Required: true, Primary: true}}}}
 	if v, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, proof); err != nil || v != 23 {
 		t.Fatalf("HDFS file: %d %v", v, err)
 	}
@@ -265,7 +266,13 @@ func TestHDFSIndependentFileGrant(t *testing.T) {
 	}
 	entry.Path = target
 	engine.EngineType = "ftp"
-	if _, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, proof); err == nil {
-		t.Fatal("HDFS proof extended to FTP")
+	if _, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, proof); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, engineaccess.IndependentReadIdentity{}); err == nil {
+		t.Fatal("FTP accepted extension without proof")
+	}
+	if _, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, plugin.FileItemPath(39, "other/orders.csv"), proof); err == nil {
+		t.Fatal("FTP accepted sibling")
 	}
 }

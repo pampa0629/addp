@@ -71,7 +71,12 @@ func IsNetCDFFileExtension(extension string) bool {
 	}
 }
 
-// SingleTableFile identifies the self-contained table formats admitted for HDFS.
+// FTPReadable applies to validated file compositions, never a filename alone.
+func (b *FileCompositionBoundary) FTPReadable() bool {
+	return b != nil && (b.SingleTableFile() || b.ImageFormat() || b.Format == "geojson" || b.DataType() == "model_3d")
+}
+
+// SingleTableFile identifies the self-contained table formats admitted for HDFS and FTP.
 func (b *FileCompositionBoundary) SingleTableFile() bool {
 	return b != nil && (b.Format == "csv" || b.Format == "json" || b.Format == "parquet")
 }

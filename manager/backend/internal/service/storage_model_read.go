@@ -42,11 +42,15 @@ func (s *MetadataService) SetParquetContentChecker(checker engineaccess.ParquetC
 // This credential requirement is also exposed by resource-actions so the page
 // sends the current User through the same authenticated source read path.
 func storageFileSourceRequiresUser(target *StorageDataItem) bool {
-	return target.EngineType == "hdfs" || target.EngineType == "rustfs" || target.Descriptor.DataType == datatype.Model3D || target.Descriptor.Format == "envi"
+	return target.EngineType == "ftp" || target.EngineType == "hdfs" || target.EngineType == "rustfs" || target.Descriptor.DataType == datatype.Model3D || target.Descriptor.Format == "envi"
 }
 
-// NFS raw access is limited to formats with a source authorization path.
+// FTP and NFS raw access is limited to formats with a source authorization path.
 func storageRawReadSupported(target *StorageDataItem) bool {
+	if target.EngineType == "ftp" {
+		b := authorizationfacts.FileCompositionBoundary{Format: target.Descriptor.Format}
+		return b.FTPReadable() && b.DataType() == string(target.Descriptor.DataType)
+	}
 	return target.EngineType != "nfs" ||
 		target.Descriptor.Format == "filegdb" || target.Descriptor.Format == "envi" ||
 		(target.Descriptor.DataType == datatype.Model3D &&
@@ -101,7 +105,9 @@ func (s *MetadataService) prepareStorageRead(ctx context.Context, target *Storag
 		read.objectTarget, read.credential, read.parquetContent = &primary, credential, true
 		return read, nil
 	}
-	if target.EngineType == "rustfs" || target.EngineType == "hdfs" {
+	ftpTIFF := target.EngineType == "ftp" && target.Descriptor.Format == "tiff"
+	ftpSingle := target.EngineType == "ftp" && !ftpTIFF && target.Descriptor.DataType != datatype.Model3D
+	if target.EngineType == "rustfs" || target.EngineType == "hdfs" || ftpSingle {
 		// Synchronous preview reads exactly the scanned primary object. This
 		// admission does not enable composition assets or background tasks.
 		if !human || !strings.HasPrefix(credential, "addp_at_") || strings.ContainsAny(credential, " \t\r\n") {
@@ -141,7 +147,7 @@ func (s *MetadataService) prepareStorageRead(ctx context.Context, target *Storag
 	engine, item := target.engine, target.item
 	if engine == nil || item == nil || engine.ID != target.EngineID || engine.EngineType != target.EngineType ||
 		engine.TenantID == nil || *engine.TenantID != *tenantID || engine.Version <= 0 ||
-		(!tiffPreview && !commonExecution.ManagerModel3DSourceFormat(engine.EngineType, target.Descriptor.Format) && target.Descriptor.Format != "envi") {
+		(!tiffPreview && !ftpTIFF && !commonExecution.ManagerModel3DSourceFormat(engine.EngineType, target.Descriptor.Format) && target.Descriptor.Format != "envi") {
 		return nil, commonClient.ErrManagerPreviewReadDenied
 	}
 	if err := engineaccess.EnsureAvailable(engine); err != nil {
@@ -150,7 +156,7 @@ func (s *MetadataService) prepareStorageRead(ctx context.Context, target *Storag
 	var composition *authorizationfacts.FileCompositionBoundary
 	var err error
 	switch {
-	case tiffPreview:
+	case tiffPreview || ftpTIFF:
 		composition, err = readFileCompositionFromMeta(ctx, s.metaClient, *tenantID, target.ItemFingerprint, item, "tiff")
 		if errors.Is(err, engineaccess.ErrUnavailable) {
 			return nil, commonClient.ErrManagerPreviewReadUnavailable
@@ -165,7 +171,7 @@ func (s *MetadataService) prepareStorageRead(ctx context.Context, target *Storag
 			composition = candidate.composition
 		}
 	}
-	if err != nil || !commonExecution.ManagerFileSourceComposition(engine.EngineType, composition) {
+	if err != nil || !commonExecution.ManagerCurrentFileSourceComposition(engine.EngineType, composition) {
 		return nil, commonClient.ErrManagerPreviewReadDenied
 	}
 	expected := commonClient.ManagerFileExpectedSource{EngineVersion: strconv.FormatInt(engine.Version, 10), FileComposition: *composition.Clone()}
@@ -179,8 +185,12 @@ func (s *MetadataService) prepareStorageRead(ctx context.Context, target *Storag
 		seen := map[string]bool{}
 		for _, ref := range plan.Refs {
 			var match bool
+			role := ref.Role
+			if ftpTIFF && ref.Primary && role == "main" {
+				role = expected.FileComposition.PrimaryRole()
+			}
 			for _, allowed := range expected.FileComposition.Refs {
-				if ref.StorageRef == allowed.Target.StringPath() && ref.Primary == allowed.Primary && ref.Required == allowed.Required && ref.Role == allowed.Role {
+				if ref.StorageRef == allowed.Target.StringPath() && ref.Primary == allowed.Primary && ref.Required == allowed.Required && role == allowed.Role {
 					match = true
 					break
 				}

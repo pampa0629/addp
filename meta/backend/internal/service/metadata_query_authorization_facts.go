@@ -46,7 +46,9 @@ func projectDataItemAuthorizationFacts(item models.MetaItem, observedAt time.Tim
 				}
 				return nil
 			}
-			if commonjson.String(item.Attributes, "storage", "engine_type") == "hdfs" && item.ItemType == plugin.EngineCatalogTermFile {
+			engineType := commonjson.String(item.Attributes, "storage", "engine_type")
+			tableFile := (&authorizationfacts.FileCompositionBoundary{Format: commonjson.String(item.Attributes, "item", "format")}).SingleTableFile()
+			if (engineType == "hdfs" || engineType == "ftp" && tableFile) && item.ItemType == plugin.EngineCatalogTermFile {
 				content := *facts
 				if err := projectMetadataAuthorizationFacts(lookup, item, facts); err != nil || facts.BasisState != authorizationfacts.AuthorizationBasisComplete {
 					return err

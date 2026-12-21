@@ -112,20 +112,21 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
       if (ftp) {
         const format = { nc: 'netcdf', gpkg: 'geopackage', grb2: 'grib', tif: 'tiff' }[ftp] || ftp
         const tiff = format === 'tiff'
+        const tableFile = ['ftp', 'hdfs'].includes(sourceType) && ['csv', 'json', 'parquet'].includes(format)
         const model = ['glb', 'obj', 'gltf', '3ds', 'dae', 'ifc', 'stl', 'fbx'].includes(format)
         const primary = modelPath(`model.${ftp}`), candidate = createHash('sha256').update(`2:Models/model.${ftp}`).digest('hex')
         if (fingerprint !== candidate) return reply({ error: 'Not a model DataItem', error_code: 'authorization_target_not_found' }, 404)
         return reply({ schema_version: 'meta.data_item_authorization_facts/v1', engine_id: 2, item_fingerprint: fingerprint, item_type: modelKind,
           full_name: `Models/model.${ftp}`, basis_state: factsState, boundary_hash: factsState === 'complete' ? 'c'.repeat(64) : null,
-          ...(sourceType === 'hdfs' && factsState === 'complete' ? { single_file_read: {
+          ...(tableFile && factsState === 'complete' ? { single_file_read: {
             item_fingerprint: fingerprint, boundary_hash: 'd'.repeat(64), file_composition: {
               format, refs: [{ target: primary, role: 'main', required: true, primary: true }]
             }
           } } : {}),
-          boundary: factsState === 'complete' ? metadataOnly ? { layout: wholeMetadata ? 'whole' : 'single', metadata_target: {target:primary,layout:wholeMetadata ? 'whole' : 'single',data_type:sourceType === 'hdfs' ? 'table' : model ? 'model_3d' : 'container',format,composition_digest:'a'.repeat(64)} } : sourceType === 'rustfs' && ftp === 'csv' ? {layout:'single',native_target:primary} : ftp === 'gdb' ? { layout: 'whole', scope: { format: 'filegdb', rule_version: 1, root: primary } } : { layout: tiff ? 'multi' : 'single', file_composition: { format, ...(tiff ? {source_layout:'multi'} : {}), refs: [
+          boundary: factsState === 'complete' ? metadataOnly ? { layout: wholeMetadata ? 'whole' : 'single', metadata_target: {target:primary,layout:wholeMetadata ? 'whole' : 'single',data_type:tableFile ? 'table' : model ? 'model_3d' : 'container',format,composition_digest:'a'.repeat(64)} } : sourceType === 'rustfs' && ftp === 'csv' ? {layout:'single',native_target:primary} : ftp === 'gdb' ? { layout: 'whole', scope: { format: 'filegdb', rule_version: 1, root: primary } } : { layout: tiff ? 'multi' : 'single', file_composition: { format, ...(tiff ? {source_layout:'multi'} : {}), refs: [
             ...(ftp === 'obj' ? [{ target: modelPath('model.mtl'), role: 'material_library', required: true, primary: false }] : []),
             ...(['3ds', 'dae', 'obj'].includes(ftp) ? [{ target: modelPath('TEST.PNG'), role: 'texture', required: true, primary: false }] : []),
-            { target: primary, role: { geojson: 'data', kml: 'container', kmz: 'container', netcdf: 'container', geopackage: 'container', grib: 'container', tiff: 'image' }[format] || 'model', required: true, primary: true },
+            { target: primary, role: { jpeg: 'image', geojson: 'data', kml: 'container', kmz: 'container', netcdf: 'container', geopackage: 'container', grib: 'container', tiff: 'image' }[format] || 'model', required: true, primary: true },
             ...(tiff ? [{ target: modelPath('model.tif.msk'), role: 'mask', required: false, primary: false }] : [])
           ] } } : null })
       }
@@ -861,7 +862,7 @@ async function selectFTPModel(page, format) {
   await tree.getByRole('textbox').fill(`model.${format}`)
   await resourceOption(tree, `model.${format}`).click()
 }
-for (const [sourceType, format] of [['ftp','ifc'], ['ftp','3ds'], ['ftp','dae'], ['minio','ifc'], ['minio','3ds'], ['minio','dae'], ['ftp','obj'], ['minio','obj'], ['ftp','stl'], ['nfs','stl'], ['minio','stl'], ['ftp','glb'], ['nfs','glb'], ['minio','glb'], ['ftp','fbx'], ['nfs','fbx'], ['minio','fbx'], ['nfs','gdb'], ['nfs','kml'], ['nfs','kmz'], ['nfs','nc'], ['nfs','gpkg'], ['nfs','grb2'], ['minio','grb2'], ['nfs','tif'], ['minio','tif']]) test(`${sourceType} ${format} uses one full DataItem Grant, confirms constituents and supports exact filtering and revocation`, async ({ page }, testInfo) => {
+for (const [sourceType, format] of [['ftp','tif'], ['ftp','jpeg'], ['ftp','geojson'], ['ftp','ifc'], ['ftp','3ds'], ['ftp','dae'], ['minio','ifc'], ['minio','3ds'], ['minio','dae'], ['ftp','obj'], ['minio','obj'], ['ftp','stl'], ['nfs','stl'], ['minio','stl'], ['ftp','glb'], ['nfs','glb'], ['minio','glb'], ['ftp','fbx'], ['nfs','fbx'], ['minio','fbx'], ['nfs','gdb'], ['nfs','kml'], ['nfs','kmz'], ['nfs','nc'], ['nfs','gpkg'], ['nfs','grb2'], ['minio','grb2'], ['nfs','tif'], ['minio','tif']]) test(`${sourceType} ${format} uses one full DataItem Grant, confirms constituents and supports exact filtering and revocation`, async ({ page }, testInfo) => {
   const { reads, writes } = await fixture(page, { allowed: [...grantPermissions, 'catalog.entry.read'], ftp: format, sourceType })
   const expectedPath = format === 'gdb' ? gdbPath : sourceType === 'minio' ? minioObjectPath : ftpFilePath
   await selectFTPModel(page, format)
@@ -1634,7 +1635,8 @@ for (const [sourceType, extension, format, reason, metadataOnly = true] of [
   ['nfs', 'nc', 'NetCDF', '深度扫描'],
   ['minio', 'glb', 'GLB', '深度扫描'],
   ['ftp', 'obj', 'OBJ', '配套文件'],
-  ['ftp', 'tif', 'TIFF', '仅支持三维模型', false]
+  ['ftp', 'glb', 'GLB', '不支持的扩展'],
+  ['ftp', 'nc', 'NetCDF', '暂不支持此格式', false]
 ]) test(`${sourceType} ${format} metadata authorization cannot select content read`, async ({page}) => {
  const {writes}=await fixture(page,{allowed:grantPermissions,sourceType,ftp:extension,metadataOnly})
  await selectFTPModel(page,extension)
@@ -1942,15 +1944,15 @@ for (const [action, label, digest] of [['read', '读取数据（含元数据）'
       expect(writes[0].body.node_recursive).toBeUndefined()
     })
   }
-  test(`HDFS exact file uses the confirmed ${action} boundary`, async ({ page }) => {
-    const { writes } = await fixture(page, { allowed: grantPermissions, ftp: 'csv', sourceType: 'hdfs', metadataOnly: true })
-    await selectFTPModel(page, 'csv')
+  for (const [sourceType, format] of [['hdfs','csv'], ['ftp','csv'], ['ftp','json'], ['ftp','parquet']]) test(`${sourceType} ${format} exact file uses the confirmed ${action} boundary`, async ({ page }) => {
+    const { writes } = await fixture(page, { allowed: grantPermissions, ftp: format, sourceType, metadataOnly: true })
+    await selectFTPModel(page, format)
     await expect(page.getByTestId('approval-basis-status')).toContainText('基础识别完整')
     await grantDraft(page, label)
     await confirmGrant(page)
     await expect(page.getByTestId('engine-source-grants')).toContainText('访问授权已签发')
     expect(writes).toHaveLength(1)
-    expect(writes[0].body).toMatchObject({ catalog_path: ftpFilePath('model.csv'), action, expected_boundary_hash: digest.repeat(64) })
+    expect(writes[0].body).toMatchObject({ catalog_path: ftpFilePath(`model.${format}`), action, expected_boundary_hash: digest.repeat(64) })
     expect(writes[0].body.node_recursive).toBeUndefined()
   })
 }

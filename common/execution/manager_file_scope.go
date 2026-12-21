@@ -9,8 +9,17 @@ func ManagerFileSourceEngineType(engineType string) bool {
 	return engineType == "nfs" || engineType == "minio" || engineType == "ftp"
 }
 
-// ManagerFileSourceComposition is the current exact-file read admission. The
-// model conversion purpose keeps its narrower, independent task contract.
+// ManagerCurrentFileSourceComposition admits synchronous user reads only.
+// Background work must still use ManagerFileSourceComposition.
+func ManagerCurrentFileSourceComposition(engineType string, composition *authorizationfacts.FileCompositionBoundary) bool {
+	if engineType == "ftp" && composition.FTPReadable() && composition.DataType() != "model_3d" {
+		primary, err := composition.PrimaryTarget()
+		return err == nil && primary.Segments[len(primary.Segments)-1].Term == plugin.EngineCatalogTermFile
+	}
+	return ManagerFileSourceComposition(engineType, composition)
+}
+
+// ManagerFileSourceComposition admits exact file sources for background tasks.
 func ManagerFileSourceComposition(engineType string, composition *authorizationfacts.FileCompositionBoundary) bool {
 	if composition == nil || composition.DataType() == "" {
 		return false
