@@ -2,6 +2,7 @@ package postgresql
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -221,6 +222,16 @@ func (s *postgresTableWriteSession) Close(ctx context.Context) (err error) {
 
 func (s *postgresTableWriteSession) CreatedTableCommitted() bool {
 	return s != nil && s.createdCommitted && s.writeErr == nil
+}
+
+func (s *postgresTableWriteSession) CommittedTableDigest() string {
+	if !s.CreatedTableCommitted() || s.creationWitness == nil {
+		return ""
+	}
+	w := s.creationWitness
+	// Only the stable, one-way identity crosses the producer boundary.
+	native := fmt.Sprintf("%s/%d/%d/%d", w.Cluster, w.Database, w.Namespace, w.Relation)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(native)))
 }
 
 func (s *postgresTableWriteSession) CommitMarker() *resume.Marker {
