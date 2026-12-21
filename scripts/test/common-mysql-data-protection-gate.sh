@@ -340,12 +340,18 @@ if [ "$test_group" = platform-execution ]; then
     mysql_compose exec -T mysql sh -ec 'exec mysql --user=root --password="$MYSQL_ROOT_PASSWORD" --execute="CREATE DATABASE manager"'
     (cd "$ROOT_DIR/common" && ADDP_TEST_MYSQL_COMMON_EXECUTION=1 GOWORK=off go test -p 1 ./schema ./execution \
         -run '^(TestPlatformMySQLExecutionLifecycle|TestExecutionRetentionAssessmentAgainstMySQL|TestCleanupScanReceiptAgainstMySQL)$' -count=1 -timeout=90s -v) | tee "$WORK_DIR/platform-execution.log"
+    for scenario in execution_resources storage_semantics string_order session_lifecycle sql_limits \
+        execution_references execution_references/delete_first_{true,false}_commit_{true,false}; do
+        grep -Fq -- "--- PASS: TestPlatformMySQLExecutionLifecycle/$scenario " "$WORK_DIR/platform-execution.log"
+    done
     grep -q '^--- PASS: TestPlatformMySQLExecutionLifecycle ' "$WORK_DIR/platform-execution.log"
     for outcome in {claim,renew,complete}_{rolled_back,committed}; do
         grep -Fq -- "--- PASS: TestPlatformMySQLExecutionLifecycle/worker_commit_recovery/$outcome " "$WORK_DIR/platform-execution.log"
     done
     grep -q '^--- PASS: TestCleanupScanReceiptAgainstMySQL ' "$WORK_DIR/platform-execution.log"
+    grep -Fq -- '--- PASS: TestPlatformMySQLExecutionLifecycle/read_consistency ' "$WORK_DIR/platform-execution.log"
     grep -q '^--- PASS: TestExecutionRetentionAssessmentAgainstMySQL ' "$WORK_DIR/platform-execution.log"
+    grep -Fq -- '--- PASS: TestExecutionRetentionAssessmentAgainstMySQL/query_results ' "$WORK_DIR/platform-execution.log"
     (cd "$ROOT_DIR/system/backend" && GOWORK=off go build -o "$WORK_DIR/system-server" ./cmd/server)
     (cd "$ROOT_DIR/manager/backend" && GOWORK=off go build -o "$WORK_DIR/manager-backend" ./cmd/server)
     bash "$ROOT_DIR/scripts/test/mysql-manager-install-contract.sh" "$WORK_DIR" "$MYSQL_PROJECT" "$mysql_port"

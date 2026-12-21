@@ -3,12 +3,13 @@ package repository
 import (
 	"context"
 	"fmt"
+	"time"
+
 	commonExecution "github.com/addp/common/execution"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/quality/internal/models"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"time"
 )
 
 func (r *PlanRepository) AttachPendingAuthorization(ctx context.Context, tenantID int64, executionID string, fields map[string]interface{}) error {
@@ -34,10 +35,8 @@ func (r *PlanRepository) AttachPendingAuthorization(ctx context.Context, tenantI
 // Only the submitting request can bind the user's authorization. A crashed
 // request has no lease for the normal expired-attempt recovery loop to find.
 func unadmittedManualPlans(tx *gorm.DB) *gorm.DB {
-	return tx.Where("module = ? AND task_type = ? AND source = ? AND trigger_type = ? AND execution_boundary = ? AND status = ?",
-		commonExecution.ModuleQuality, commonExecution.TaskTypeQualityPlan, commonExecution.ModuleQuality,
-		commonExecution.TriggerTypeManual, commonExecution.ExecutionBoundaryBounded, commonExecution.ExecutionStatusPending).
-		Where("parent_execution_id IS NULL AND source_task_id IS NOT NULL AND attempt = 0 AND progress = 0").
+	return tx.Where("source = ? AND trigger_type = ?", commonExecution.ModuleQuality, commonExecution.TriggerTypeManual).
+		Where("parent_execution_id IS NULL AND source_task_id IS NOT NULL AND progress = 0").
 		Where("execution_authorization_id IS NULL AND authorization_expires_at IS NULL").
 		Where("started_at IS NULL AND completed_at IS NULL AND execution_time_ms IS NULL").
 		Where("lease_owner IS NULL AND lease_token IS NULL AND lease_expires_at IS NULL")
@@ -51,10 +50,9 @@ func (r *PlanRepository) RecoverInterruptedAuthorizations(ctx context.Context) e
 		if err != nil {
 			return err
 		}
-		var items []commonExecution.TaskExecution
-		if err := unadmittedManualPlans(tx).Where("created_at < ?", now.Add(-grace)).
-			Order("created_at, id").Limit(100).Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-			Find(&items).Error; err != nil {
+		items, err := commonExecution.FindUnstartedForUpdate(unadmittedManualPlans(tx), commonExecution.ModuleQuality,
+			commonExecution.TaskTypeQualityPlan, now.Add(-grace), 100)
+		if err != nil {
 			return err
 		}
 		for _, item := range items {

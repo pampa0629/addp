@@ -10,8 +10,8 @@ import (
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/infra/database"
+	platformmysql "github.com/addp/common/infra/database/mysql"
 	commonrepo "github.com/addp/common/repository"
-	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
@@ -517,12 +517,12 @@ func (r *Repository) CreateExecutionAuthorization(
 	err := r.db.WithContext(ctx).Transaction(func(db *gorm.DB) error {
 		if createErr := db.Create(authorization).Error; createErr != nil {
 			if db.Dialector.Name() == "mysql" {
-				var mysqlError *mysqldriver.MySQLError
+				mysqlError := platformmysql.Diagnostic(createErr)
 				if errors.Is(createErr, gorm.ErrDuplicatedKey) ||
-					(errors.As(createErr, &mysqlError) && mysqlError.Number == 1062) {
+					(mysqlError != nil && mysqlError.Number == 1062) {
 					return ErrExecutionAuthorizationConflict
 				}
-				if errors.As(createErr, &mysqlError) && mysqlError.Number == 3819 {
+				if mysqlError != nil && mysqlError.Number == 3819 {
 					return fmt.Errorf("%w: invalid execution authorization boundary", commonapi.ErrBadRequest)
 				}
 			}
@@ -1558,12 +1558,11 @@ func wrapRepositoryError(err error) error {
 	if errors.Is(mapped, commonapi.ErrNotFound) || errors.Is(mapped, commonapi.ErrConflict) {
 		return mapped
 	}
-	var mysqlError *mysqldriver.MySQLError
-	if errors.As(err, &mysqlError) {
+	if mysqlError := platformmysql.Diagnostic(err); mysqlError != nil {
 		switch mysqlError.Number {
 		case 30001:
 			return fmt.Errorf("%w: %s", commonapi.ErrBadRequest, mysqlError.Message)
-		case 30002:
+		case 1062, 30002:
 			return commonapi.ErrConflict
 		case 30004:
 			return commonapi.ErrNotFound

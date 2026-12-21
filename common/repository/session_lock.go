@@ -3,9 +3,9 @@ package repository
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"time"
 
+	"github.com/addp/common/infra/database"
 	"gorm.io/gorm"
 )
 
@@ -28,22 +28,12 @@ func WithSessionLock(ctx context.Context, db *gorm.DB, key string, fn func(*sql.
 		const lockName = "SHA2(CONCAT(DATABASE(), '/', ?), 256)"
 		acquire, release = "SELECT GET_LOCK("+lockName+", 0)", "SELECT RELEASE_LOCK("+lockName+")"
 	}
-	var locked bool
-	if err := conn.QueryRowContext(ctx, acquire, key).Scan(&locked); err != nil {
-		// The server may have acquired the lock before the reply was lost.
-		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	locked, err := database.AcquireSessionLock(ctx, conn, acquire, key)
+	if err != nil || !locked {
 		return err
 	}
-	if !locked {
-		return nil
-	}
-	defer func() {
-		releaseCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		var released bool
-		if err := conn.QueryRowContext(releaseCtx, release, key).Scan(&released); err != nil || !released {
-			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-		}
-	}()
+	// The callback owns its result. A lost unlock reply retires the session,
+	// but is not a request to repeat already published work.
+	defer database.ReleaseSessionLock(conn, release, key, 2*time.Second)
 	return fn(conn)
 }

@@ -254,6 +254,18 @@ func (s *TenantRoleService) GetAssignment(ctx context.Context, tenantID, assignm
 	return s.repository.GetManagedTenantRoleAssignment(ctx, tenantID, assignmentID)
 }
 
+// Validate the instant that will be stored, before creating any assignment in the batch.
+func assignmentExpiry(until *time.Time, now time.Time) (*time.Time, error) {
+	if until == nil {
+		return nil, nil
+	}
+	expiry := until.UTC().Truncate(time.Microsecond)
+	if !expiry.After(now) {
+		return nil, fmt.Errorf("%w: assignment expiry must be in the future", commonapi.ErrBadRequest)
+	}
+	return &expiry, nil
+}
+
 func (s *TenantRoleService) CreateAssignments(ctx context.Context, input CreateTenantRoleAssignmentsInput) ([]ManagedTenantRoleAssignment, error) {
 	roleIDs, err := normalizeTenantRoleAssignmentIDs(input.RoleIDs)
 	if err != nil {
@@ -276,8 +288,9 @@ func (s *TenantRoleService) CreateAssignments(ctx context.Context, input CreateT
 		if err != nil {
 			return err
 		}
-		if input.ValidUntil != nil && !input.ValidUntil.After(now) {
-			return fmt.Errorf("%w: assignment expiry must be in the future", commonapi.ErrBadRequest)
+		input.ValidUntil, err = assignmentExpiry(input.ValidUntil, now)
+		if err != nil {
+			return err
 		}
 		if membership.TenantID != input.TenantID || membership.Status != TenantMembershipStatusActive || (membership.ExpiresAt != nil && !membership.ExpiresAt.After(now)) {
 			return commonapi.ErrForbidden

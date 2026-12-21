@@ -127,10 +127,11 @@ Monitor Trace、MinIO 观测和 Monitor 数据库入口不消费 CSV 插件实�
 主线单次合并推送时，Go、Connect CDC、Python、Runtime 和镜像选路共用一次 PR 作业查询。只复用同仓最新轮次中实际检出树、有序双亲与本次合并一致，且 Ubuntu 环境、门禁摘要、执行步骤及 Make 命令均核实成功的作业。强推、证据缺失或不一致时保留原验证。选路摘要记录实际复用来源。
 
 - Go 全仓与 CDC JVM 分别核对成功步骤及 Go 版本。Runtime 复用 AI、Math、Model3D、Spark、SuperMap、Raster Mosaic、Document 和 PointCloud 的完整验证，后两项同时要求原生测试。Jupyter 独立作业保留原选路。
-- GeoPython 仅在同树 PR 的同一作业明确选择完整范围、依次通过 NetCDF 原生组合和无筛选参数的完整 GDAL 回归时复用。核对 Python 版本、GDAL 与 Arrow 两种加载顺序及版本、两条 Make 命令各自的 pytest 通过结果。曲率、直方图专项和证据不完整的作业不抵扣主线验证。
+- GeoPython 仅在同树 PR 的同一作业明确选择完整范围、依次通过 NetCDF 原生组合和无筛选参数的完整 GDAL 回归时复用。核对 Python 版本、GDAL 与 Arrow 两种加载顺序及版本、两条 Make 命令各自的 pytest 通过结果。曲率、直方图、栅格夹具专项和证据不完整的作业不抵扣主线验证。
 - Common Python、Agent 离线评估和 Copilot 后端按作业分别复用，核对实际 CPython 主次版本和完整测试命令。Common Python 要求 pytest 成功汇总，允许现有可选依赖的一项跳过。Agent 要求干净检出、报告版本与实际检出提交一致，场景契约、评估与持久化、Common Python 均通过。Copilot 要求 PostgreSQL 15 容器启动、健康和清理成功，连接指向独占测试库且 pytest 无跳过。缺证时只保留对应的已选作业，不影响前端、实库选路和定时验证。
 - System、Develop、Transfer 的 Go T1 按模块独立复用，核对各自 go.mod 指定的工具链、Node 主版本、完整模块命令及实际通过的包。Connect CDC 单独核对 Go、Temurin 17、完整管理门禁及成功摘要，要求实测停采、越权恢复拒绝、原位点恢复和丢失位点拒绝。任一项缺证时保留该项原选路。
 - 镜像复用要求已有主线基线，累计清单未扣除在途服务。优先核对当前 PR 完整计划与累计清单。若仅覆盖本次变更，可再核对紧邻的上一次主线合并。前一份完整计划须覆盖当时的累计清单，后一份须覆盖两次合并之间的全部受影响服务，重叠服务以后者为准。两份并集须恰好等于本次累计清单。涉及构建公共输入、工具链或镜像验证定义变化，或任一证据不全时，不合并复用。每份分别核对检出树、有序双亲、完整计划摘要、实际有序清单、Node 主版本、Go 版本、编译、临时仓库、镜像验证及适用的 Jupyter 隔离。复用仅免去本次构建，不推进主线镜像基线。定时和手工验证规则不变。
+- 紧邻上次合并的主线推送如果只新增或修改 `NARRATIVE_DOCUMENTATION` 目录下的普通 Markdown 文件，且未选中新的镜像，可单独复用上一条 PR 的镜像验证。必须核对本次合并的第一父提交与推送起点、未过滤的 Git 差异、上次合并的同树双亲和上述全部验证证据。上次完整有序清单须与本次累计清单完全相同。混合输入、缺失证据或范围不明时保留原构建，复用不推进主线基线。
 
 Execution online 在主线单次合并推送命中后，申请 Runner 前核对同仓最新 Platform PR 的实际检出、代码树、双亲、比较基线、Ubuntu 环境、Node 主版本、Go 工具链和所有准备、执行及摘要步骤。主线按原始差异重新计算本次完整的 Make 命令。仅当 PR 实跑成功且唯一记录的命令与本次命令逐项同序一致时复用整项作业，并记录来源链接。专项不得替代全量或其他专项，不能拼接多次结果。证据不全、命令不同及定时任务仍按原规则执行。该规则不缓存 Make 子目标或 Hosted 结果。
 
@@ -139,6 +140,8 @@ Execution online 在主线单次合并推送命中后，申请 Runner 前核对�
 Online聚合只沿Make依赖图串行复用分发／选择／栅格血缘观察／等高线夹具与 Hosted 模拟测试／登记，同进程共享目标执行一次、独立Owner仍完整可达；禁跨运行结果缓存、环境分支跳过或重复实现。登记负例先验有效基线再移除普通依赖边，`.PHONY`／`.NOTPARALLEL` 不是执行依赖；原JavaScript语法预检仍为首个串行依赖，保持失败阶段。独立Job／聚合各按原期限与重试语义。Online 登记在同一进程内按完整源码内容复用 Make 依赖和 Python 引用候选解析。每次校验重新读取文件内容和工作树清单，并按所属文件位置解析候选，保留变更后重新校验的能力。
 
 GeoPython使用现有公开 `ubuntu-24.04` 四CPU Runner（[规格](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)），不升规格或预算。完整pytest收集集合与串行相同、每例执行一次，NetCDF前置子集仍独立；pytest-xdist只为测试依赖，Worker独立临时目录／动态端口，无共享可变文件或产品服务。`--max-worker-restart=0` 禁崩溃重启，失败／不完整均阻断，不放宽资源／像元／耗时／清理；产品Gunicorn仍单Worker，本地优化与Linux完整Job证据分开。
+
+PR 或主线推送仅修改已有的 `engines/geopython-workflow/test_online_raster_fixture.py` 时，Platform 保留预检与 Online 登记，GDAL 运行该文件及导入其夹具的 `test_raster_image_export.py`。Execution 按 Make 依赖运行实际读取者，无法确认时执行完整入口。前端无直接引用时免登记。GeoPython 根目录测试仅在确认 Dockerfile 未复制时排除镜像构建，累计范围内的运行时代码仍须构建。混合改动、增删、无有效基线、定时及手工触发保留原有平台与 GDAL 验证范围。
 
 ### 按作业输入选路
 
@@ -230,6 +233,21 @@ Workflow 负责触发、选路、Runner、工具链、独占 Service、标准入
 
 ### OceanBase 平台库候选三节点实库门禁
 
+独立选型使用 `ADDP_INFRA_DATABASE_PROVIDER=oceanbase`。System、Gateway 和离线引导共用 MySQL 协议参数，服务端必须是 OceanBase。
+
+离线先执行 `make test-platform-oceanbase-cluster-runner`。它检查编排、阶段顺序、凭据边界和缺失结果时的失败行为。Go 的 SQLite 双连接用例核对计数与分页的一致性，驱动测试用进程内连接核对取消、断连和会话初始化。上述结果不能证明分布式事务、实际执行计划或选主成功。
+
+三节点组合验收按结果文件逐项核对，缺少要求的子例或只输出 SKIP 均不算通过。
+
+- `common-ready.log` 中检查实际字符串比较和中文排序、JSON 类型和微秒精度、外键引用与并发删除的四种提交组合。四分区表按每批 256 行写入 8193 行，验证末批、回滚后空表、提交读回和排序分页。建表使用部署身份，运行身份只操作数据。
+- `transaction-recovery.log` 分别核对事件和状态写入后回滚、提交前后丢失响应、死锁与锁等待超时。命名锁的持有者断连后必须确认接任者取得互斥权并且仅一条提交生效。ODP 故障窗口内另核对原连接池、锁交接及执行资源，保留切主后的首次读结果。
+- `claim.log` 要求 `query_results` 通过，核对授权过滤后的聚合、关联、窗口排名、JSON 字符串、continuous 键缺失与 JSON null 的区别、按创建时间选取最新根及同时间戳翻页。保留队首、续页、过期恢复、授权计数和授权分页五条查询的实际执行计划。另在 `source-plans.log` 记录 1 项与 128 项资源的计划。检查索引列顺序，保留优化器选择，不固定小数据集的扫描方式。
+- System 的 clean 和 resume 均核对注册目录查询及外键拒绝。clean 另核对身份生成列与摘要、并发创建、重复授权及事务回滚。Manager 大字段和整体替换由 `manager-search` 模式单独验证。
+
+同一租户分开创建行存、列存和行列混存的四分区表，读回建表定义，在节点间执行相同写入、回滚和提交，校验精确小数聚合、排序分页及点查，随后只在本次独占租户执行一次 `ALTER SYSTEM MAJOR FREEZE`。要求新冻结版本高于写入后的基准、已完成版本追平且无错误。合并完成及故障选主后分别读回复核。该用例验证表定义和可见结果，不据此推断实际扫描路径或性能。
+
+全库验收使用同提交、同架构的 `full` 正式发布制品，固定 `ADDP_INFRA_DATABASE_PROVIDER=oceanbase`，在独占环境执行 `ADDP_TEST_OCEANBASE_SYSTEM_HTTP=all-owners make test-platform-oceanbase-cluster`。从 `dist/compose-release/manifest.json` 核对产品提交、选型与不可变镜像 ID。Common 和 System 先执行空库及中断续办，复用这两库，其他 20 库必须为空。按正式入口顺序经 ODP 调用 Go 和 Python 安装命令两次，Agent 和 Copilot 分别用仅有运行凭据的进程验证空库拒启、首次安装后写入、重复安装后读回。两轮均通过 ODP 用运行账号逐库确认版本非零、无 pending，建表须被拒绝（1142）。从三节点比对版本、列、索引、触发器和存储过程，前后无漂移。仅在独占 Agent 库复用原迁移摘要篡改与恢复测试，分别验证启动和安装拒绝错误历史。随后对 11 个模块逐项执行已有的 14 个 TestInstalled 业务用例，使用 ODP 运行身份，拒绝缺失、跳过及失败。结果记入 domain-results.txt，预编译模式按用例名提供对应的 .test 文件。再沿 System/Gateway 实际 HTTP 验收。此模式不代表其余服务已启动，不替代模块业务或全量重启。固定制品需在验收前按正式发布流程准备；容器只使用隔离网络及本地已加载镜像。
+
 `make test-platform-oceanbase-cluster` 使用现有固定 OceanBase CE 4.4.2 LTS 镜像，以 obshell 在同一 Docker 内部网络初始化三区三节点。每个 OBServer 配置 12 GiB 内存上限，每区分配一个 5 GiB 租户单元。各节点均一次性创建，客户端在对应节点内连接回环地址，不发布宿主端口。独占 MySQL 兼容租户验证表分区和全局唯一索引的实际副本、不同节点之间的读写、停止索引日志流主节点后的重新选主及跨节点读回。证据写入输出指定的私有临时目录，清理按本轮资源 ID 和标签核验。本门禁覆盖平台数据库候选能力，产品安装、模块迁移与真实业务流程沿各自入口验收。
 
 默认切主场景在原索引 Leader 保持一笔 60 秒的未提交事务，包含更新和插入。对端先核实只见已提交值。停止 Leader 后，写客户端应异常退出，主表与全局索引都只能读到原值。先用默认会话预算在同一分区、同一全局索引写入未占用的新键，由另一节点确认。随后新主只提交一次复用原主键和唯一键的插入。为区分可读与可写，在独立测试连接给这笔写入 90 秒观察时间，覆盖原事务期限和清理时间。任何报错均失败，不重放。`inflight-timing.tsv` 记录停止、选主、读回、新键写入及跨节点确认、原键写入应答的单调时间，`inflight-write.tsv` 记录实际会话预算。默认会话参数保存在 `inflight-defaults.tsv`。该观察时间不影响应用配置。
@@ -248,11 +266,19 @@ Common 连接恢复在原生 MySQL `platform-execution` 与 OceanBase `common-re
 
 同一集群在停止节点前先调用正式 Common 空库安装逻辑。在事件表 DDL 前触发可控中断，验证运行账号拒绝待安装版本，续办后核对完成版本、运行账号不能建表、事件接口省略计数时持久化空对象及显式 SQL NULL 拒绝。随后用 Common 运行账号直连三个不同的 OBServer，并发写入父执行、批量子执行和分批事件。各节点按执行 UUID 独立回读，逐条核对 GORM 回填的主键和父子关系，确认主动回滚的记录均不存在。主键只要求在各自表内唯一且与实存值一致，允许跳号。结果保存在 `common-id-backfill.log`。再使用仅限任务表的独立账号执行 `TestOceanBaseClaimSkipsLockedHead`。测试客户端从首节点网络命名空间直连两台 OBServer，分别持有队首锁和领取下一条待执行任务。`common-*.log` 和 `claim.log` 保存各阶段结果。
 
+Common 运行账号从两台 OBServer 分别读写。与原生 MySQL 的 `platform-execution` 共用 `read_consistency` 子例，要求实际通过。写事务内领取、事件及新增记录一起可见，回滚后均不生效。短只读快照内的分页、总数、统计和事件维持原视图。快照结束后重新读取已提交状态，默认读已提交事务内再次查询也要看到对端提交的进度。System 的租户角色撤销同时核对角色状态及主体授权版本，区分进行中的观察快照与提交后的新读取。离线 SQLite 双连接只验证仓储调用、事务传播及快照断言，实际隔离级别和跨节点可见性由独占实库确认。
+
 `ADDP_TEST_OCEANBASE_SYSTEM_HTTP=odp-failover make test-platform-oceanbase-cluster` 在隔离网络内启动固定镜像的 OceanBase Database Proxy。System、Gateway 和离线引导沿现有 MySQL 配置连接 ODP。独占代理分配 `proxy_id=1`，启用 `client_session_id_version=2` 并关闭 `enable_single_leader_node_routing`，以支持正式 Gateway 安装使用的会话命名锁。注入前从 OceanBase 会话视图核实待停止的 IAM Leader 确实承载 System 通过 ODP 建立的会话。停机后复核存活节点的代理会话、OAuth 授权结果、重新发证和三个进程的启动时间。此场景验证 ODP 所用的后端节点故障，ODP 进程停机和宿主故障另有验收范围。确定性编排测试沿平台一致性门禁执行，三节点故障注入由独占环境手工运行。
+
+Common 在三节点直连和原生 MySQL 的 `platform-execution` 中复用 `execution_resources` 子例。测试专用连接池限一个连接，未读完的结果集占用连接时，领取必须在池内等待至超时。释放后连续两组各八轮领取、续租、完成回滚、正式完成和旧租约拒绝。每轮只保留一对开始与完成事件，连接归还且组内会话编号稳定。离线 Go 测试用 SQLite 驱动计数核对语句、结果集和事务收支，并在两组之间模拟断连及短暂不可用。
+
+`odp-failover` 另用 Common 运行账号在同一进程、同一池内跨越上述 IAM 切主。第一组完成后才允许注入故障，Gateway 恢复且新 Leader 复核通过后先读回第一组的最后一笔终态，再验证旧租约拒绝和第二组执行。两组之间允许换连接，阶段记录在 `http-odp-pool.log`。停机节点承载的是 System 会话，不能据此断定 Common 连接也曾中断。该测试不测服务端内存走势或长时间负载容量。
 
 `ADDP_TEST_OCEANBASE_SYSTEM_HTTP=meta-scan make test-platform-oceanbase-cluster` 复用同一三节点集群和 ODP，执行正式 `meta prepare-database`，核对空库及四条 Meta 就绪修订。独立运行账号启动 Meta Backend 与单槽 Worker。租户用户通过正式 TOTP 登记和角色指派取得扫描及源管理权限，经 Gateway 登记隔离 PostgreSQL 源并提交一次 basic 扫描。源表短暂持锁期间核实 Common 中的 Worker 租约和 `started` 事件。放锁后核对唯一执行、终态、`completed` 事件、OceanBase 中的 Schema、表身份及 basic 深度，以及 System 经 Gateway 返回的同一 DataItem 授权事实。该入口要求相同产品提交构建三个 HTTP 服务及 Worker。原生 MySQL 对照沿现有 `platform-meta-scan` 门禁。
 
 该扫描验收完成并停止本轮 Meta 进程后，`TestCatalogFeedConcurrentAppend/inventory` 用原运行身份直连三台 OBServer。同租户两个目录各有 1,601 项，每次清理共用一个事务，SQL 每批最多 800 项，Manager 每个删除操作仍最多 100 项。分别持有授权版本行、Catalog 序号行或整次未提交的清理，另一目录必须在对应租户行等待并超时。OceanBase 在暂存全部删除操作后，按授权版本、Catalog 序号的顺序显式锁行，要求在相应锁定读处返回 1205，此时尚未更新数据项。对盘点的批量锁定读及更新使用单条语句 30 秒预算，保留调用方截止时间及更短的测试锁等待。PostgreSQL 和原生 MySQL 通过首次数据项更新进入触发器，仍要求在该更新处超时。第三端核对回滚后版本、序号、缺失事件和索引删除记录均无残留。刻意反序取锁时只允许一笔事务因死锁回滚。两个并发调用重做失败范围时都须成功，每项仅产生一条缺失记录。另取两个目录，在首次获取租户锁前会合后并发提交，核对每个目录独占连续序号区间，两项计数均按实际变更数推进。`meta-inventory-locks.log` 记录显式锁定读耗时（仅 OceanBase）、首次更新耗时和首次更新返回至提交响应的耗时。这些客户端计时包含数据库执行和通信，不能据此直接得出引擎内部持锁时长或多 Worker 吞吐。PostgreSQL 与 MySQL 安装门禁在各自独占库对照同一用例。
+
+`ADDP_TEST_OCEANBASE_SYSTEM_HTTP=meta-worker-failover make test-platform-oceanbase-cluster` 复用 Meta 扫描、ODP 和本轮独占业务源。两个单槽 Worker 使用正式 120 秒租约和 30 秒续租周期。先确认一个 Worker 领取、源查询等待，再在续租前停止 common.task_executions 的 Leader。单独记录选主、ODP 查询间断和数据库时钟下的租约变化。跨过初始到期点后必须仍由原实例、原尝试和原租约持有，放行后只允许一次完成。再由 Gateway 提交一次独立扫描验证恢复后的领取。比对两个执行的事件、终态、源查询次数及业务读回，禁止把观测中断当成租约到期。ODP、应用和两个 Worker 均须保持原进程。若原任务按期失效，只在确认单次领取、实际截止时间和明确的过期错误码后，继续独立核对新任务能否执行。新任务成功也必须保留原任务失败和整轮非零退出。
 
 `ADDP_TEST_OCEANBASE_SYSTEM_HTTP=manager-search make test-platform-oceanbase-cluster` 在同一隔离场景正式准备 Manager 与 Security 空库并以各自运行账号启动。Meta 经 Gateway 提交一次 PostgreSQL 源扫描并将两张表投影到独占 Meilisearch 索引。另一名普通租户用户起初无法看到两张表，取得两笔精确读授权后实际翻页。撤销其中一笔授权后复用旧游标须返回 409，新查询只显示仍有授权的表，直接读取索引确认两条物理文档和原序号均保留。证据包含各模块数据库版本、固定制品、源扫描、索引内容、授权结果及隔离资源清理。System 在 OceanBase 的源授权迁移中使用字节相等校验路径节点类型，避免 JSON 字符串与存储过程局部变量的隐式排序规则冲突，并按 JSON 数组序号读取各段，确保授权指纹使用完整路径。旧触发器在新触发器装妥并核验后退役。
 
@@ -261,6 +287,17 @@ System 主体授权锁阶段只安装 `principals` 和主体锁相关 DDL。固�
 主体锁通过后，门禁撤销该阶段的账号并重建本轮空 `system` 库。部署账号渲染并安装租户角色撤权所需的前置 DDL，录入独占夹具。`system-iam-tenant-revocation.log` 记录正式撤权 owner 的超权拒绝、降回只读后续办、跨节点撤权与回滚。门禁还要求 OAuth 读取与撤权、OAuth 陈旧授权快照拒绝、租户初始化与管理员保护、成员与主体生命周期四个子例分别通过。
 
 正式数据库安装阶段使用同一 System 安装与版本核验实现，每种模式重新创建本轮空 `system` 库并使用独立的部署与运行账号。`system-installation-clean.log` 保存首装与重复准备。`system-installation-resume.log` 保存 IAM 修订提交因受控错误中断、运行账号拒绝待安装修订、OAuth 种子事务回滚以及续办与重复准备。两种模式核对完成修订及运行账号不能建表。System HTTP 启动和整站业务沿各自验收入口验证。
+
+原生物理恢复是显式可选的独占三节点演练，见[备份恢复与搜索迁移](../../../scripts/infra/docs/备份恢复与搜索迁移.md#oceanbase-独占三节点原生恢复演练)。普通 PR 只验证编排、错误拒绝和归属清理。实库必须单列实际产品提交、制品、三节点证据和清理结果。
+
+**全量部署停启对照。** 在已具备 OceanBase 独立选型的版本，使用同一干净 Git 检出、正式 `full` 发布清单、外置 ODP 和已授权的独占部署。首装后运行正式健康检查并等待 Worker 注册，再执行第一条取证命令。由部署操作者在获准的窗口执行 `scripts/prod/stop.sh`、不带部署和引导凭据的 `scripts/prod/start.sh` 及 `scripts/prod/health-check.sh`，就绪后执行第二条。两次使用同一绝对目录，首次必须不存在。
+
+```bash
+ADDP_TEST_OCEANBASE_RELEASE_PHASE=installed ADDP_TEST_OCEANBASE_EVIDENCE=/绝对路径/新证据目录 make test-platform-oceanbase-cluster
+ADDP_TEST_OCEANBASE_RELEASE_PHASE=restarted ADDP_TEST_OCEANBASE_EVIDENCE=/绝对路径/新证据目录 make test-platform-oceanbase-cluster
+```
+
+这两个阶段只读取既有发布和容器，跳过集群创建与清理。核对镜像 ID、数据库进程的统一连接配置和运行身份，经 Agent 容器内正式 Common 客户端抽查 MySQL 模式、强读、READ COMMITTED、部署时区和 utf8mb4，核对 22 个逻辑库的已提交修订及列、索引摘要。按写入租约的会话时区判断到期，恰好到期即失效。要求独占部署的 5 个 Worker 与有效注册逐一对应，不允许其他主机的旧注册仍然有效。两份 JSON 只记录脱敏结果，重启后要求平台和 Runtime 容器、Worker 注册换代，发布清单、连接目标摘要和库结构保持不变。此处不验证外置集群物理身份或每个应用会话，不能替代正式健康检查。
 
 `make test-platform-oceanbase-cluster-runner` 随平台一致性核对编排和失败时的归属清理。原 OceanBase Business 源端及 Hosted 消费门禁沿已有入口运行。
 
@@ -280,10 +317,12 @@ make test-changed
 
 ### 本机 OceanBase 三节点备用验收
 
-ARM64 macOS 主机可用独立 Lima Linux VM 执行三节点验收。创建时分配 8 vCPU、48 GiB 内存和 80 GiB 磁盘，关闭主机目录挂载。准备端将 `ADDP_OCEANBASE_VM_PRODUCT_DIR` 指向同一干净提交的 Linux ARM64 发布目录，运行 `bash scripts/test/platform-oceanbase-local-vm-package.sh <新包目录>`。打包前核对 System、Gateway、Manager、Meta、Meta Worker、Security 的目标平台和提交，离线引导工具从该提交单独构建。包内包含源码快照、清单、镜像、产品及五个集群测试程序。仅 `meta-scan` 专项另需 Meta 的 `service.test`。
+ARM64 macOS 主机可用独立 Lima Linux VM 执行三节点验收。创建时分配 8 vCPU、48 GiB 内存和 80 GiB 磁盘，关闭主机目录挂载。准备端将 `ADDP_OCEANBASE_VM_PRODUCT_DIR` 指向同一干净提交的 Linux ARM64 发布目录，运行 `bash scripts/test/platform-oceanbase-local-vm-package.sh <新包目录>`。打包前核对 System、Gateway、Manager、Meta、Meta Worker、Security 的目标平台和提交，离线引导工具从该提交单独构建。包内包含源码快照、清单、镜像、产品及八个集群测试程序，覆盖 Common、System、Manager 和 Meta。
 
-运行端指定 `ADDP_OCEANBASE_VM_PACKAGE` 和尚不存在的 `ADDP_OCEANBASE_VM_EVIDENCE`，执行 `bash scripts/test/platform-oceanbase-local-vm.sh`。入口校验 SHA256SUMS、ARM64 镜像和测试程序，使用包内源码根目录和清单的提交执行 `manager-search`。只归档本轮集群证据并检查容器、网络和卷残留，仅停止本轮启动的 VM。每轮解包到 VM 新目录，退出时删除本轮输入。
+运行前确保独占 VM 只有一个校时来源。曾在 guest 的 chrony 与 Lima 同时校时期间，观测到约每 10 秒回拨 280 毫秒，触发 OAuth 令牌家族的认证时间晚于创建时间约束。入口在镜像加载前连续观察 12 秒，发生回拨即停止并保留 `clock.txt`。入口不会更改系统时间或校时服务。此检查只证明采样窗口内的情况。若出现 3819 或跨节点读写异常，核对运行期间的时钟记录及数据库行版本，保留首个失败，禁止重放写入。
 
-Model3D 使用配套的 ARM64 zlib 转换器与工作流镜像。无网络转换器先独立转换固定 OSGB，校验预期 SHA-256。业务对象和平台成果使用不同的临时 RustFS 实例。普通租户用户经 Gateway 触发 GLB 生成，核对 Meta 和 Manager 领取及完成事件、OceanBase 结果行、运行时执行记录、血缘及 Gateway 分段与完整下载。独立读取 Manager 桶中对应的对象，要求字节与下载内容一致且摘要等于独立转换结果。删除任务和成果后核对内容不可访问、对象缺失和资源零残留。报告为集群归档内的 `manager-model3d.json`，单独导入镜像不计通过。
+运行端指定 `ADDP_OCEANBASE_VM_PACKAGE` 和尚不存在的 `ADDP_OCEANBASE_VM_EVIDENCE`，执行 `bash scripts/test/platform-oceanbase-local-vm.sh`。入口校验 SHA256SUMS、ARM64 镜像和测试程序，使用包内源码根目录和清单的提交默认执行 `manager-search`。可用 `ADDP_TEST_OCEANBASE_SYSTEM_HTTP` 选择 `0`、`1`、`failover`、`odp-failover`、`meta-scan` 或 `meta-worker-failover`，仅 `1` 可配合 `ADDP_TEST_OCEANBASE_RESTORE=1` 做恢复演练。全量 owner 验收另需正式发布清单和镜像。只归档本轮集群证据并检查容器、网络和卷残留，仅停止本轮启动的 VM。每轮解包到 VM 新目录，退出时删除本轮输入。
+
+Model3D 使用配套的 ARM64 zlib 转换器与工作流镜像。固定源码 `3a88c967b` 的 ARM64 发布候选为 `linux-arm64-zlib-20261219`，按打包脚本中的两个镜像摘要核对，保留旧标签和归档供回退。后续源码新增的算子需要在对应版本重新构建和验证。无网络转换器先独立转换固定 OSGB，校验预期 SHA-256。业务对象和平台成果使用不同的临时 RustFS 实例。普通租户用户经 Gateway 触发 GLB 生成，核对 Meta 和 Manager 领取及完成事件、OceanBase 结果行、运行时执行记录、血缘及 Gateway 分段与完整下载。独立读取 Manager 桶中对应的对象，要求字节与下载内容一致且摘要等于独立转换结果。删除任务和成果后核对内容不可访问、对象缺失和资源零残留。报告为集群归档内的 `manager-model3d.json`，单独导入镜像不计通过。
 
 平台一致性执行 `make test-platform-oceanbase-cluster-runner test-platform-oceanbase-local-vm-runner`，用替身验证编译与预编译两条入口的程序清单、退出码、取证和清理。三节点业务仍需独立实跑。

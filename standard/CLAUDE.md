@@ -792,6 +792,8 @@ Model 可引用的 Domain、Element 和 Metric 使用独立 `lifecycle_state=act
 
 ### 数据库约束与启动收敛
 
+OceanBase 的 Standard 结构版本 4 使用模块内的 `catalog_revision_index`。OceanBase 行触发器回读正在修改的表会报 1442。主资源变更从 NEW 取值，修订变更在同一事务内维护区间与快照所需的索引字段。发布先锁定所属资源行，再检查区间重叠。删除、回滚与 Catalog 变更一起生效。升级时在停写窗口内从原修订表回填索引，与结构版本一同提交。业务读取、授权和修订归属沿用原表，运行账号无需新增权限。
+
 根部署入口在发布 Standard 前使用平台部署账号执行 `standard-backend prepare-database`。PG 沿用模块现有迁移顺序。MySQL 先准备表、外键、修订区间和 Catalog 变更触发器，再在同一事务中导入单位目录并发布版本。实例要求 DBA 代建触发器时，按[部署规范](../docs/spec/configuration/部署环境与密钥.md)核验。服务启动只用运行账号读取 Common、Standard 版本，缺版本时退出。
 
 租户资源的编码唯一性以 `(tenant_id, code)` 为准；聚合子资源和映射表使用完整业务键去重。Standard Schema 内部引用可以使用数据库约束，跨 Schema 引用仍只允许通过事实 owner 的 API 校验。

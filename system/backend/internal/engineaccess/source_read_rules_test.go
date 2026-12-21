@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -13,6 +14,9 @@ import (
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	engineplugin "github.com/addp/common/engine/plugin"
+	"github.com/addp/common/infra/bootstrap"
+	"github.com/addp/common/infra/database"
+	"github.com/addp/common/infra/database/databasetest"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -286,5 +290,83 @@ func TestSourceReadObservationRejectsInvalidDeadlines(t *testing.T) {
 		if result, err := sourceReadObservation(path, []sourceReadRuleRow{row}); result != nil || !errors.Is(err, errSourceReadRules) {
 			t.Fatalf("invalid source deadline accepted: %+v %v", result, err)
 		}
+	}
+}
+
+func sourcePlanRequest(size int) sourceReadRequest {
+	base := testFulfillmentRequest()
+	paths := make([]engineplugin.EngineCatalogPath, size)
+	for i := range paths {
+		paths[i] = engineplugin.TabularItemPath(base.Path.EngineID, "schema", "业务.域", fmt.Sprintf("table_%03d", i))
+	}
+	return sourceReadRequest{Action: "read", TenantID: base.TenantID, Source: base.Operator, Targets: paths, Bindings: testReadBindings(paths...)}
+}
+
+func TestSourcePlanBatch(t *testing.T) {
+	req := sourcePlanRequest(128)
+	paths, targets, err := req.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := mysqlSourceReadTargets(paths, targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []struct {
+		Fingerprint string            `json:"fingerprint"`
+		Hash        string            `json:"hash"`
+		Nodes       []json.RawMessage `json:"nodes"`
+	}
+	if err := json.Unmarshal(data, &got); err != nil || len(got) != len(req.Targets) {
+		t.Fatalf("targets=%d: %v", len(got), err)
+	}
+	for i, row := range got {
+		if row.Fingerprint != req.Bindings[i].ItemFingerprint || row.Hash != req.Bindings[i].BoundaryHash || len(row.Nodes) == 0 {
+			t.Fatalf("lost item or ancestor scope for target %d", i)
+		}
+	}
+}
+
+// Run against the just-installed System schema, before tenant bootstrap.
+// An absent source must be denied for every distinct position.
+func TestOceanBaseSourcePlans(t *testing.T) {
+	if os.Getenv("ADDP_TEST_OCEANBASE_SOURCE_PLANS") != "1" {
+		t.Skip("requires isolated System installation")
+	}
+	db, err := bootstrap.OpenPlatformRuntime(database.Config{}, "system", &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if !database.IsOceanBase(db) {
+		t.Fatal("expected OceanBase")
+	}
+	databasetest.RequireIndex(t, db, "engine_access_grants", "idx_source_grant_item", "tenant_id,engine_id,item_fingerprint,boundary_hash")
+	databasetest.RequireIndex(t, db, "engine_access_grant_revocations", "PRIMARY", "request_id")
+	var query databasetest.Select
+	if err := db.Callback().Row().After("gorm:row").Register("test:source_rules", func(tx *gorm.DB) {
+		query.Capture(tx, "JOIN system.engine_access_grants g")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int{1, 128} {
+		query = databasetest.Select{}
+		result, err := NewRepository(db).readCurrentSourceRules(t.Context(), sourcePlanRequest(size))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Covered || len(result.Targets) != size {
+			t.Fatalf("invalid coverage for %d targets", size)
+		}
+		for i, target := range result.Targets {
+			if target.Covered || target.Reason != "source_unavailable" {
+				t.Fatalf("target %d: unexpected reason %s", i, target.Reason)
+			}
+		}
+		query.Explain(t, db, fmt.Sprintf("source-rules-%d", size))
 	}
 }

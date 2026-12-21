@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -78,13 +80,45 @@ func TestTopicLossDoesNotDeliverOrAdvance(t *testing.T) {
 	}
 }
 
-func TestDataSessionRunnerAppliesThenCommitsPartitionPosition(t *testing.T) {
-	sourceCaps := (&kafka.KafkaPlugin{}).Capabilities()
-	targetCaps := (&postgresql.PostgreSQLPlugin{}).Capabilities()
-	resolver := planner.StaticEngineResolver{
-		30: {Type: "kafka", ConnInfo: plugin.ConnectionInfo{"bootstrap_servers": "unused"}, Capabilities: &sourceCaps},
-		8:  {Type: "postgresql", ConnInfo: plugin.ConnectionInfo{"host": "unused"}, Capabilities: &targetCaps},
+type cancelOnAssignment struct {
+	*fakeContinuousStateStore
+	cancel context.CancelFunc
+}
+
+func (s cancelOnAssignment) ClaimContinuousPartition(ctx context.Context, task uint, source, partition, kind, version, owner string, token uint64) (*models.SyncState, error) {
+	state, err := s.fakeContinuousStateStore.ClaimContinuousPartition(ctx, task, source, partition, kind, version, owner, token)
+	s.cancel()
+	return state, err
+}
+
+func TestDataSessionRunnerRejectsWriteAfterCancelledPartitionWait(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	runner, target, states, _ := partitionRunnerFixture()
+	runner.States = cancelOnAssignment{states, cancel}
+	err := runner.Run(ctx, continuousRunnerClaim())
+	if !errors.Is(err, context.Canceled) || target.applied || states.commitCalls != 0 {
+		t.Fatalf("err=%v applied=%v position attempts=%d", err, target.applied, states.commitCalls)
 	}
+}
+
+func TestDataSessionRunnerDoesNotReplayTargetReturningAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	runner, target, states, progress := partitionRunnerFixture()
+	calls := 0
+	target.apply = func(batch *plugin.PartitionedTableChangeBatch, _ plugin.PartitionedTableChangeApplyOptions) (*plugin.PartitionedTableChangeApplyResult, error) {
+		calls++
+		cancel()
+		return &plugin.PartitionedTableChangeApplyResult{AppliedRecords: 1, Position: batch.EndPosition}, nil
+	}
+	err := runner.Run(ctx, continuousRunnerClaim())
+	if !errors.Is(err, context.Canceled) || calls != 1 || states.commitCalls != 0 || len(progress.committed) != 0 {
+		t.Fatalf("error=%v target calls=%d position attempts=%d progress=%d", err, calls, states.commitCalls, len(progress.committed))
+	}
+}
+
+func partitionRunnerFixture() (*DataSessionRunner, *fakeChangeApplyProvider, *fakeContinuousStateStore, *fakeContinuousProgressStore) {
 	reader := &fakeChangeStreamReader{batch: &plugin.ChangeRecordBatch{Records: []plugin.ChangeRecord{
 		{Topic: "orders.events", Partition: "0", Offset: 4, Value: []byte(`{"id":7,"name":"first"}`), Position: kafkaOffsetPosition("0", 5)},
 		{Topic: "orders.events", Partition: "0", Offset: 5, Value: []byte(`{"id":7,"name":"latest"}`), Position: kafkaOffsetPosition("0", 6)},
@@ -92,17 +126,11 @@ func TestDataSessionRunnerAppliesThenCommitsPartitionPosition(t *testing.T) {
 	target := &fakeChangeApplyProvider{}
 	states := &fakeContinuousStateStore{target: target}
 	progress := &fakeContinuousProgressStore{committed: make(chan repository.ContinuousProgress, 1)}
-	runner := &DataSessionRunner{
-		CheckTopicRead: allowTestTopic,
-		ProtectionGate: allowSourceProtectionGate{},
-		Resolver:       resolver, States: states, Progress: progress, PollTimeout: time.Millisecond,
-		GetPlugin: func(engineType string) (plugin.EnginePlugin, error) {
-			if engineType == "kafka" {
-				return &fakeChangeStreamProvider{reader: reader}, nil
-			}
-			return target, nil
-		},
-	}
+	return continuousTestRunner(reader, target, states, progress), target, states, progress
+}
+
+func TestDataSessionRunnerAppliesThenCommitsPartitionPosition(t *testing.T) {
+	runner, target, states, progress := partitionRunnerFixture()
 	claim := continuousRunnerClaim()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -1431,5 +1459,34 @@ func TestCDCStartupFailureDoesNotProbeUnverifiedGeneration(t *testing.T) {
 				t.Fatal("unverified generation classified as lost")
 			}
 		})
+	}
+}
+
+func TestSyncStatePositionDatabasePrecision(t *testing.T) {
+	for _, next := range []int64{0, 1<<53 + 1, math.MaxInt64} {
+		position := positionJSON(kafkaOffsetPosition("0", next))
+		value, err := position.Value()
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := models.SyncState{Partition: "0"}
+		if err := state.Position.Scan(value); err != nil {
+			t.Fatal(err)
+		}
+		got, present, err := syncStatePosition(&state)
+		if err != nil || !present || got.Values["next_offset"] != strconv.FormatInt(next, 10) {
+			t.Fatalf("next_offset %d after storage = %v, present=%v: %v", next, got.Values, present, err)
+		}
+	}
+	for _, raw := range []string{`"9223372036854775808"`, `"-1"`, `"1.5"`, `9007199254740993`, `null`} {
+		state := models.SyncState{Partition: "0"}
+		position := kafkaOffsetPosition("0", 1)
+		payload := fmt.Sprintf(`{"type":%q,"version":%q,"partition":"0","values":{"next_offset":%s}}`, position.Type, position.Version, raw)
+		if err := state.Position.Scan([]byte(payload)); err != nil {
+			t.Fatal(err)
+		}
+		if _, present, err := syncStatePosition(&state); err == nil || present {
+			t.Fatalf("accepted invalid next_offset %s", raw)
+		}
 	}
 }

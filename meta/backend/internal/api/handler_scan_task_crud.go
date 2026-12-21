@@ -258,7 +258,13 @@ func (h *Handler) ListProviderScanTasks(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "100"))
 
-	tasks, err := h.taskService.ListTasks(tenantID)
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 || pageSize > 100 {
+		pageSize = 100
+	}
+	tasks, total, err := h.taskService.ListProviderTasks(c.Request.Context(), tenantID, page, pageSize)
 	if err != nil {
 		respondScanManagementError(c, err)
 		return
@@ -266,7 +272,7 @@ func (h *Handler) ListProviderScanTasks(c *gin.Context) {
 
 	c.JSON(http.StatusOK, models.ListProviderScanTasksResponse{
 		Items:    models.NewProviderScanTasks(tasks),
-		Total:    int64(len(tasks)),
+		Total:    total,
 		Page:     page,
 		PageSize: pageSize,
 	})

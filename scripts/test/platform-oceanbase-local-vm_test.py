@@ -2,6 +2,7 @@
 import hashlib
 import json
 from importlib import import_module
+from unittest.mock import patch
 import os
 from pathlib import Path
 import tarfile
@@ -42,9 +43,16 @@ class PlatformOceanBaseLocalVMTest(unittest.TestCase):
         self.assertIn('ADDP_TEST_OCEANBASE_PRODUCT_DIR=$VM_ROOT/product', vm)
         self.assertIn('ADDP_TEST_OCEANBASE_HARNESS_ROOT=$VM_ROOT/source', vm)
         self.assertIn('model3d-workflow-image.tar', source)
-        self.assertIn('ADDP_TEST_OCEANBASE_SYSTEM_HTTP=manager-search', vm)
+        self.assertIn('ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-manager-search', vm)
         for image in ('ADDP_TEST_OCEANBASE_BUILD_IMAGE', 'ADDP_TEST_OCEANBASE_REDIS_IMAGE', 'ADDP_TEST_OCEANBASE_MEILI_IMAGE', 'ADDP_TEST_OCEANBASE_RUSTFS_IMAGE', 'ADDP_TEST_OCEANBASE_SOURCE_POSTGRES_IMAGE', 'ADDP_TEST_OCEANBASE_ODP_IMAGE'):
             self.assertIn(image, vm)
+
+    def test_invalid_restore_and_release_without_manifest_stop_before_vm(self):
+        for mode, restore in (("odp-failover", "1"), ("all-owners", "0"), ("typo", "0")):
+            env = dict(os.environ, ADDP_TEST_OCEANBASE_SYSTEM_HTTP=mode, ADDP_TEST_OCEANBASE_RESTORE=restore)
+            run = subprocess.run(["bash", VM], env=env, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2)
+            self.assertIn("unsupported offline OceanBase scenario", run.stderr)
 
     def test_model3d_requires_one_claim_and_exact_physical_bytes(self):
         checks = import_module("scripts.test.platform-oceanbase-model3d")
@@ -79,6 +87,21 @@ echo 'build -ldflags=-X github.com/addp/common/buildinfo.GitCommit=0000000000000
             self.assertIn("system: expected", run.stderr)
             self.assertFalse((work / "used").exists())
 
+    def test_guest_clock_rejects_backwards_step_before_image_load(self):
+        source = VM.read_text()
+        self.assertLess(source.index("<<'VM_CLOCK'"), source.index("vm_docker load"))
+        check = source.split("<<'VM_CLOCK'", 1)[1].split("\n", 1)[1].split("\nVM_CLOCK", 1)[0]
+        for after in (720_000_000, 1_000_000_000, 1_010_000_000):
+            with self.subTest(after=after), patch("time.monotonic", side_effect=[0, 10, 12]), \
+                    patch("time.time_ns", side_effect=[1_000_000_000, after]), \
+                    patch("time.sleep"), patch("builtins.print") as output:
+                if after < 1_000_000_000:
+                    with self.assertRaises(SystemExit):
+                        exec(check, {})
+                    output.assert_called_once_with("guest realtime moved backwards by 280000000 ns")
+                else:
+                    exec(check, {})
+
     def test_lima_collects_failure_and_checks_owned_cleanup(self):
         for status, code, residual, expected in (("Running", 42, "", 42), ("Stopped", 0, "leftover", 1),
                                                   ("Stopped", 0, "", 0)):
@@ -86,7 +109,7 @@ echo 'build -ldflags=-X github.com/addp/common/buildinfo.GitCommit=0000000000000
                 work = Path(tmp)
                 (work / "product").mkdir()
                 (work / "report").mkdir()
-                (work / "report/summary.txt").write_text("stage=system-http")
+                (work / "report/summary.txt").write_text("stage=complete\nexit=0\ncleanup=passed\n")
                 (work / "report/manager-model3d.json").write_text(json.dumps({
                     "result": "passed", "version": "a" * 40, "sha256": "b" * 64,
                     "object_absent": True, "cleanup": {"residual_resources": 0}}))
@@ -103,6 +126,7 @@ echo "$*" >> calls
 case "$*" in
   list*) echo "addp-oceanbase-ob $STATUS" ;;
   start*|stop*) ;;
+  *" python3 -") cat >/dev/null ;;
   *"sudo mktemp"*) echo /opt/addp-oceanbase-run.X1234567 ;;
   *"sudo rm -rf -- /opt/addp-oceanbase-run.X1234567"|*"sudo test ! -e /opt/addp-oceanbase-run.X1234567") ;;
   *"docker image inspect oceanbase/"*) echo 'sha256:eaa2c3b3513fa21e4a658f197c1deb93c9d6b6eb742cfa5ef0f085f82b9cec54 arm64 linux' ;;
@@ -115,7 +139,7 @@ case "$*" in
     cat >/dev/null
     echo 'OceanBase evidence: /tmp/addp-oceanbase-platform.ABC123xy'
     exit "$CODE" ;;
-  *"tar -czf - -C /tmp/addp-oceanbase-platform.ABC123xy "*) tar -czf - -C report summary.txt ./manager-model3d.json ./converter.sha256 ;;
+  *"tar -czf - -C /tmp/addp-oceanbase-platform.ABC123xy "*) tar -czf - -C report ./summary.txt ./manager-model3d.json ./converter.sha256 ;;
   *) echo "unexpected call $*" >&2; exit 80 ;;
 esac
 """)
@@ -130,7 +154,7 @@ esac
                 self.assertEqual("stop addp-oceanbase-ob" in calls, status == "Stopped")
                 self.assertIn("cleanup=" + ("failed" if residual else "passed"), (evidence / "summary.txt").read_text())
                 with tarfile.open(evidence / "cluster.tar.gz") as archive:
-                    self.assertEqual(archive.extractfile("summary.txt").read(), b"stage=system-http")
+                    self.assertEqual(archive.extractfile("./summary.txt").read(), b"stage=complete\nexit=0\ncleanup=passed\n")
 
 
 if __name__ == "__main__":

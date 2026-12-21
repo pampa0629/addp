@@ -4497,6 +4497,77 @@ const docTemplatedevelop = `{
                 ]
             }
         },
+        "/task-definitions/{id}/releases/{number}/health": {
+            "get": {
+                "description": "当前发布及前一发布可见的最早记录和最近二十次执行 | First retained and latest twenty visible executions per release",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "DevTask"
+                ],
+                "summary": "查看生产发布的运行健康对比 | Compare production release runs",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "发布号 | Release number",
+                        "name": "number",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/execution.ReleaseHealth"
+                        }
+                    },
+                    "400": {
+                        "description": "无法读取发布运行记录 | Cannot read release history",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "无法读取发布运行记录 | Cannot read release history",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "无法读取发布运行记录 | Cannot read release history",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "无法读取发布运行记录 | Cannot read release history",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "无法读取发布运行记录 | Cannot read release history",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "develop.task.read",
+                    "develop.data_read.execute"
+                ]
+            }
+        },
         "/task-definitions/{id}/revisions": {
             "get": {
                 "produces": [
@@ -6122,6 +6193,60 @@ const docTemplatedevelop = `{
                 }
             }
         },
+        "execution.ReleaseHealth": {
+            "type": "object",
+            "properties": {
+                "current": {
+                    "$ref": "#/definitions/execution.ReleaseSample"
+                },
+                "previous": {
+                    "$ref": "#/definitions/execution.ReleaseSample"
+                }
+            }
+        },
+        "execution.ReleaseRun": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "duration_ms": {
+                    "type": "integer"
+                },
+                "error_code": {
+                    "type": "string"
+                },
+                "execution_id": {
+                    "type": "string"
+                },
+                "failure_category": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
+        "execution.ReleaseSample": {
+            "type": "object",
+            "properties": {
+                "first": {
+                    "$ref": "#/definitions/execution.ReleaseRun"
+                },
+                "number": {
+                    "type": "integer"
+                },
+                "recent": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/execution.ReleaseRun"
+                    }
+                },
+                "revision": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_addp_develop_backend_internal_models.ApprovalRequiredResponse": {
             "type": "object",
             "properties": {
@@ -7546,6 +7671,39 @@ const docTemplatedevelop = `{
                 }
             }
         },
+        "github_com_addp_develop_backend_internal_models.TableWriteReview": {
+            "type": "object",
+            "properties": {
+                "blocker": {
+                    "type": "string",
+                    "enum": [
+                        "multiple",
+                        "effects",
+                        "provider",
+                        "source",
+                        "overlap",
+                        "mode",
+                        "terminal",
+                        "authorization"
+                    ]
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": [
+                        "append",
+                        "overwrite",
+                        "replace",
+                        "fail"
+                    ]
+                },
+                "node": {
+                    "type": "string"
+                },
+                "target": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_addp_develop_backend_internal_models.TaskBinding": {
             "type": "object",
             "properties": {
@@ -7727,6 +7885,9 @@ const docTemplatedevelop = `{
                     "items": {
                         "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.EnvironmentSlot"
                     }
+                },
+                "table_write": {
+                    "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TableWriteReview"
                 }
             }
         },

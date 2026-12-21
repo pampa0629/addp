@@ -235,7 +235,7 @@ func TestTaskReleaseChecksCurrentItemsWithoutListingDestination(t *testing.T) {
 		t.Fatal("cross-tenant target accepted", err)
 	}
 	task := &models.DevTask{DevType: "query", Content: models.DevTaskContent{"query_type": "sql", "query": "DROP TABLE reports.data"}}
-	if _, err := e.productionEffects(t.Context(), task, nil); !errors.Is(err, ErrReleasePlan) {
+	if _, _, err := e.productionEffects(t.Context(), task, nil); !errors.Is(err, ErrReleasePlan) {
 		t.Fatal("destructive SQL accepted", err)
 	}
 }

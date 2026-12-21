@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strconv"
 
+	commonAPI "github.com/addp/common/api"
+	"github.com/addp/common/execution"
 	"github.com/addp/common/middleware/i18n"
 	msg "github.com/addp/develop/backend/i18n"
 	"github.com/addp/develop/backend/internal/models"
@@ -179,4 +181,32 @@ func (h *releaseHandler) RunRelease(c *gin.Context) {
 		return
 	}
 	c.JSON(202, result)
+}
+
+// @Summary 查看生产发布的运行健康对比 | Compare production release runs
+// @Description 当前发布及前一发布可见的最早记录和最近二十次执行 | First retained and latest twenty visible executions per release
+// @Tags DevTask
+// @Produce json
+// @Param id path int true "任务 ID | Task ID"
+// @Param number path int true "发布号 | Release number"
+// @Success 200 {object} execution.ReleaseHealth
+// @Failure 400,403,404,409,500 {object} models.ErrorResponse "无法读取发布运行记录 | Cannot read release history"
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["develop.task.read","develop.data_read.execute"]
+// @Router /task-definitions/{id}/releases/{number}/health [get]
+func (h *releaseHandler) ReleaseHealth(c *gin.Context) {
+	commonAPI.NoStore(c)
+	id, n, ok := revisionParams(c, nil)
+	if !ok {
+		return
+	}
+	result, err := h.executor.ReleaseHealth(c.Request.Context(), tenantIDValue(c), id, n)
+	if errors.Is(err, execution.ErrReleaseUnavailable) {
+		err = service.ErrReleaseInvalid
+	}
+	if err != nil {
+		releaseError(c, err)
+		return
+	}
+	c.JSON(200, result)
 }

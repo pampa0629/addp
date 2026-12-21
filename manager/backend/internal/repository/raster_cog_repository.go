@@ -66,7 +66,7 @@ func (r *RasterCOGRepository) ListTasks(ctx context.Context, tenantID uint, page
 	page, pageSize = normalizePage(page, pageSize)
 	var tasks []*models.RasterCOGTask
 	err := query.
-		Order("created_at DESC").
+		Order("created_at DESC, id DESC").
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
 		Find(&tasks).Error
@@ -196,7 +196,7 @@ func (r *RasterCOGRepository) List(ctx context.Context, filter RasterCOGFilter) 
 	page, pageSize := normalizePage(filter.Page, filter.PageSize)
 	var results []*models.RasterCOG
 	err := query.
-		Order("updated_at DESC").
+		Order("updated_at DESC, id DESC").
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
 		Find(&results).Error

@@ -55,7 +55,7 @@ func TestGLBProducerBindsOnlySystemScopeForExactPendingConfig(t *testing.T) {
 				t.Fatal(err)
 			}
 			var calls atomic.Int64
-			originalExpiry := time.Now().Add(30 * time.Minute).UTC()
+			originalExpiry := time.Now().UTC().Add(30 * time.Minute).Truncate(time.Microsecond).Add(999 * time.Nanosecond)
 			var firstUUID string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				call := calls.Add(1)
@@ -138,7 +138,7 @@ func TestGLBProducerBindsOnlySystemScopeForExactPendingConfig(t *testing.T) {
 				t.Fatalf("issue calls=%d", calls.Load())
 			}
 			if outcome == "bound" || outcome == "unknown then original" {
-				if err != nil || id != row.ExecutionID || row.ExecutionAuthorizationID == nil || *row.ExecutionAuthorizationID != 51 || row.AuthorizationExpiresAt == nil || !row.AuthorizationExpiresAt.Equal(originalExpiry) || row.Status != "pending" {
+				if err != nil || id != row.ExecutionID || row.ExecutionAuthorizationID == nil || *row.ExecutionAuthorizationID != 51 || row.AuthorizationExpiresAt == nil || !row.AuthorizationExpiresAt.Equal(originalExpiry.Truncate(time.Microsecond)) || row.Status != "pending" {
 					t.Fatalf("bound=%#v err=%v", row, err)
 				}
 				return

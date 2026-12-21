@@ -8,8 +8,8 @@ import (
 	"time"
 
 	commonapi "github.com/addp/common/api"
+	platformmysql "github.com/addp/common/infra/database/mysql"
 	"github.com/addp/system/internal/models"
-	mysqlDriver "github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -60,8 +60,7 @@ func deploymentDBError(err error) error {
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return commonapi.ErrNotFound
 	}
-	var duplicate *mysqlDriver.MySQLError
-	if errors.As(err, &duplicate) && duplicate.Number == 1062 && strings.HasSuffix(duplicate.Message, ".engine_deployment_source_unique'") {
+	if platformmysql.IsDuplicateKey(err, "engine_deployments", "engine_deployment_source_unique") {
 		return ErrDeploymentSourceOccupied
 	}
 	var state *pgconn.PgError

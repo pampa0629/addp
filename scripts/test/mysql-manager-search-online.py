@@ -597,11 +597,11 @@ def run(work, artifacts):
     run_gateway_search(work, artifacts, reader, operator, facts, {
         "host": "search-source", "port": 5432, "database": "search_fixture", "user": "search_reader",
         "password": os.environ["SEARCH_SOURCE_READER_PASSWORD"], "sslmode": "disable",
-    }, search_provider, search_index, maintenance, cutover)
+    }, search_provider, search_index, "mysql", maintenance, cutover)
 
 
 def run_gateway_search(work, artifacts, reader, operator, facts, source, search_provider, search_index,
-                       maintenance=False, cutover=False, observations=None, inspect_index=None):
+                       platform_provider, maintenance=False, cutover=False, observations=None, inspect_index=None):
     directory = Path(__file__).resolve().parent
     registration = runpy.run_path(str(directory / "online-engine-registration.py"))
     exact_target = registration["ExactRecordGrants"].target
@@ -618,7 +618,7 @@ def run_gateway_search(work, artifacts, reader, operator, facts, source, search_
         if actor is operator:
             operator_id = principal
 
-    evidence = {"platform_provider": "mysql", "source_provider": "postgresql",
+    evidence = {"platform_provider": platform_provider, "source_provider": "postgresql",
                 "search_provider": search_provider, "search_index": search_index,
                 "tenant_id": facts["tenant_id"], "reader_principal_id": facts["principal_id"],
                 "operator_principal_id": operator_id,
@@ -844,8 +844,8 @@ def run_oceanbase(private, artifacts, gateway, source_address, sha, observer=Non
 
     source = {"host": source_address, "port": 5432, "database": "metric_fixture", "user": "meta_scan_reader",
               "password": (private / "meta-source-password").read_text().strip(), "sslmode": "disable"}
-    run_gateway_search(private, artifacts, reader, operator, facts, source, "meilisearch", index,
-                       observations={"platform_database": "oceanbase", "via": "odp", "version": sha},
+    run_gateway_search(private, artifacts, reader, operator, facts, source, "meilisearch", index, "oceanbase",
+                       observations={"via": "odp", "version": sha},
                        inspect_index=inspect_index)
     if runtime:
         import_module("scripts.test.platform-oceanbase-model3d").verify(

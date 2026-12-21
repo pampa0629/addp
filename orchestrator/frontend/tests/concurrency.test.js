@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
+import { collectTaskPages } from '../src/utils/taskPages.js'
 import { createConcurrencyLimiter } from '../src/utils/concurrency.js'
 
 const flushTasks = () => new Promise(resolve => setImmediate(resolve))
@@ -77,4 +78,28 @@ test('task panel loads providers concurrently through one request limiter', asyn
   assert.match(source, /provider\.available === true/)
   assert.match(source, /:disabled="!data\.metadata\?\.available"/)
   assert.doesNotMatch(source, /for \(const provider of providers\)/)
+})
+
+test('task discovery loads every page through the shared limiter', async () => {
+  const limit = createConcurrencyLimiter(1)
+  const pages = []
+  const tasks = await collectTaskPages(page => limit(() => {
+    pages.push(page)
+    const ids = page === 1 ? [1, 5] : [4, 2]
+    return { page, page_size: 2, total: 4, items: ids.map(id => ({ id, task_type: 'scan' })) }
+  }))
+  assert.deepEqual(pages, [1, 2])
+  assert.deepEqual(tasks.map(task => task.id), [1, 5, 4, 2])
+  assert.deepEqual(await collectTaskPages(() => ({ total: 0, items: [] })), [])
+})
+
+test('incomplete task types never publish a partial tree', async () => {
+  const first = { total: 2, items: [{ id: 9, task_type: 'scan' }] }
+  for (const next of [first, { total: 2, items: [] }, { total: 1, items: [] }, new Error('interrupted')]) {
+    await assert.rejects(collectTaskPages(page => {
+      if (page === 1) return first
+      if (next instanceof Error) throw next
+      return next
+    }))
+  }
 })

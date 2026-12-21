@@ -139,6 +139,35 @@ class SelectModuleGateTest(unittest.TestCase):
             "GITHUB_REF": "refs/pull/1/head",
         }
 
+    def test_raster_fixture_only_checks_online_and_native_consumers(self):
+        path = "engines/geopython-workflow/test_online_raster_fixture.py"
+        self.write(MODULE.MODULE_SELECTOR, SCRIPT.read_text())
+        self.base = self.commit(path, "pass\n")["ADDP_CI_HEAD"]
+        event = self.commit(path, "assert True\n")
+        out = self.repository / ".git" / "selection"
+        gate = MODULE.load_changed_gate(self.repository)
+
+        def check(env, focused=False, skip=False):
+            out.write_text("")
+            env = env | {"GITHUB_OUTPUT": str(out)}
+            gate.select_platform_scope(self.repository, env)
+            MODULE.select_owner_go_runners(self.repository, env)
+            values = dict(line.split("=", 1) for line in out.read_text().splitlines())
+            self.assertEqual(values["platform_checks"], "online-contracts" if focused else "full")
+            self.assertEqual(values.get("online_suite"), "raster-fixture" if focused else None)
+            self.assertEqual(values["frontend_scope"], "backend-only" if skip else "standard")
+
+        check(event, True, True)
+        check(event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}, True, True)
+        check(event | {"ADDP_CI_EVENT": "schedule"})
+        check(event | {"ADDP_CI_EVENT": "workflow_dispatch"})
+        check(event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": "0" * 40})
+        check(self.commit("other/frontend/tests/export.js", "read('test_online_raster_fixture.py')\n"))
+        self.base = self.head
+        check(self.commit(path, "pass\n"), True)
+        (self.repository / path).unlink()
+        check(event | {"ADDP_CI_HEAD": self.commit_files(self.repository)})
+
     def test_redis_online_browser_needs_no_deterministic_frontend(self):
         spec = "console/frontend/e2e/online/redis-consumer-flow.spec.js"
         config = "console/frontend/playwright.config.js"

@@ -3,7 +3,7 @@
 import logging
 
 from langchain_core.messages import HumanMessage
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 
 from agents.context import (
     HISTORY_CHAR_LIMIT,
@@ -58,19 +58,26 @@ async def maybe_update_summary(session_id: int) -> None:
             if session is None:
                 return
             watermark = int(session.summary_message_id or 0)
-            uncompressed = (
-                Message.session_id == session_id,
-                Message.id > watermark,
-                Message.is_complete.is_(True),
-            )
-            last_eligible_id = (
-                select(Message.id).where(*uncompressed).order_by(Message.id.desc())
+            # Resolve the saved identity on the server. Ordering raw IDs can
+            # summarize the live context instead of the older messages.
+            position = tuple_(Message.created_at, Message.id)
+            uncompressed = [Message.session_id == session_id, Message.is_complete.is_(True)]
+            if watermark:
+                previous = (
+                    select(Message.created_at, Message.id)
+                    .where(Message.session_id == session_id, Message.id == watermark)
+                    .correlate(None).scalar_subquery()
+                )
+                uncompressed.append(position > previous)
+            last_eligible = (
+                select(Message.created_at, Message.id).where(*uncompressed)
+                .order_by(Message.created_at.desc(), Message.id.desc())
                 .offset(HISTORY_MESSAGE_LIMIT).limit(1).correlate(None).scalar_subquery()
             )
             result = await db.execute(
                 select(Message.id, Message.role, func.substr(Message.content, 1, MESSAGE_CHAR_LIMIT + 1).label("content"))
-                .where(*uncompressed, Message.id <= last_eligible_id)
-                .order_by(Message.id.asc()).limit(HISTORY_MESSAGE_LIMIT)
+                .where(*uncompressed, position <= last_eligible)
+                .order_by(Message.created_at, Message.id).limit(HISTORY_MESSAGE_LIMIT)
             )
             messages = result.all()
             if not messages:
