@@ -14,3 +14,14 @@ type RuntimePolicy struct {
 }
 
 func (RuntimePolicy) TableName() string { return "service.runtime_policy" }
+
+// MaintenanceProgress is bounded to one row per internal periodic job.
+// Slot is the scheduled Unix minute. LastID == UpperID marks completion.
+type MaintenanceProgress struct {
+	Job     string `gorm:"primaryKey;size:32"`
+	Slot    int64  `gorm:"not null"`
+	LastID  int64  `gorm:"not null"`
+	UpperID int64  `gorm:"not null"`
+}
+
+func (MaintenanceProgress) TableName() string { return "service.maintenance_progress" }
