@@ -50,6 +50,9 @@ func TestTIFFPAMScopeBindsCompleteMetaComposition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !ManagerCurrentFileSourceComposition("ftp", composition) || ManagerFileSourceComposition("ftp", composition) {
+		t.Fatal("FTP TIFF must be admitted for synchronous reads only")
+	}
 	config := map[string]any{"config_version": ManagerRasterCOGConfigVersion,
 		"owner_task": map[string]string{"id": "10", "version": "7"}, "source_engine_version": "5",
 		"source_composition": composition, "target": map[string]any{}, "raster": map[string]any{"source_format": "tiff"},

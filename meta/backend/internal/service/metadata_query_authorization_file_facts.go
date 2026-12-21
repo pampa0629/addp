@@ -48,11 +48,12 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 	// This first projection describes one file DataItem, never its internal
 	// tables. Object storage is not admitted by the GeoPackage file contract.
 	identity := authorizationfacts.FileCompositionBoundary{Format: format}
-	if format == "html" && (commonjson.String(item.Attributes, "storage", "engine_type") != "nfs" || commonjson.Section(item.Attributes, "item.format_plugin") != nil) {
+	engineType := commonjson.String(item.Attributes, "storage", "engine_type")
+	if format == "html" && (engineType != "nfs" || commonjson.Section(item.Attributes, "item.format_plugin") != nil) {
 		return finish(authorizationfacts.AuthorizationBasisUnsupported)
 	}
 	if identity.SingleTableFile() && (item.ItemType != plugin.EngineCatalogTermFile ||
-		commonjson.String(item.Attributes, "storage", "engine_type") != "hdfs" || commonjson.Section(item.Attributes, "item.format_plugin") != nil) {
+		(engineType != "hdfs" && engineType != "ftp") || commonjson.Section(item.Attributes, "item.format_plugin") != nil) {
 		return finish(authorizationfacts.AuthorizationBasisUnsupported)
 	}
 	if (format == "geopackage" || identity.RequiresExactNFSRead()) && item.ItemType != plugin.EngineCatalogTermFile {

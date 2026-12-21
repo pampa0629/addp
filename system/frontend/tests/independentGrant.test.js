@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { captureIndependentGrant, tableGrantActions } from '../src/utils/independentGrant'
+import { captureIndependentGrant, grantReadLimit, tableGrantActions } from '../src/utils/independentGrant'
 import zh from '../src/i18n/zh-cn.json'
 import en from '../src/i18n/en.json'
 
@@ -159,6 +159,11 @@ it('metadata-only targets can issue metadata grants without content elevation', 
  expect(()=>captureIndependentGrant('2',{...requirement,binding:{...requirement.binding,native_target:target}},{...form,action:'metadata_read'},candidates)).toThrow()
 })
 
+it('requires a separate table proof for FTP JSON', () => {
+  const binding = { metadata_target: { target: {segments: [{term:'file'}]}, layout: 'single', format: 'json', data_type: 'document' } }
+  expect(grantReadLimit(binding, 'ftp')).toBe('checkTable')
+})
+
 it('rechecks FTP composition eligibility before capturing a draft and preserves metadata access', () => {
   const target = { engine_id: '2', version: 'catalog.path/v1', segments: [
     { term: 'root', kind: 'root', name: '' }, { term: 'file', kind: 'file', name: 'map.tif' }
@@ -167,7 +172,7 @@ it('rechecks FTP composition eligibility before capturing a draft and preserves 
     item_fingerprint: binding.item_fingerprint, boundary_hash: binding.boundary_hash,
     file_composition: { format: 'tiff', source_layout: 'single', refs: [{ target, role: 'image', required: true, primary: true }] }
   } }
-  expect(() => captureIndependentGrant('2', item, form, candidates)).toThrow('invalidGrant')
+  expect(captureIndependentGrant('2', item, form, candidates).action).toBe('read')
   const metadata = captureIndependentGrant('2', item, { ...form, action: 'metadata_read' }, candidates)
   expect(JSON.parse(metadata.payload)).toMatchObject({ action: 'metadata_read', expected_boundary_hash: binding.boundary_hash })
   expect(captureIndependentGrant('2', { ...item, engine_type: 'nfs' }, form, candidates).action).toBe('read')

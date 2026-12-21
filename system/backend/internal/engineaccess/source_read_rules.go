@@ -102,6 +102,7 @@ func (request sourceReadRequest) encode() ([]engineplugin.EngineCatalogPath, []s
 }
 
 type sourceRuleTarget struct {
+	FTPReadable        bool                       `json:"ftp_readable,omitempty"`
 	Binding            authorizationfacts.Binding `json:"binding"`
 	Action             string                     `json:"requested_action"`
 	NativeObjectFormat string                     `json:"native_object_format,omitempty"`
@@ -224,6 +225,9 @@ func (r *Repository) queryCurrentSourceRules(ctx context.Context, request source
 	if !authorization.ValidSourceAccessAction(request.Action) {
 		return nil, errSourceReadRules
 	}
+	for i := range targets {
+		targets[i].FTPReadable = targets[i].Binding.FileComposition.FTPReadable()
+	}
 	var rows []sourceReadRuleRow
 	query := currentSourceReadRulesSQL
 	var batch []byte
@@ -278,7 +282,7 @@ WITH input AS MATERIALIZED (
 // Both actual reads and management inspection consume these exact predicates.
 // The caller supplies input from trusted credential resolution or IAM lookup.
 const sourceReadRuleCTEs = `, targets AS (
- SELECT primary_path.path, target.value->'binding' AS proven_boundary, target.value->>'native_object_format' AS native_object_format, target.ordinality AS position, target.value->>'requested_action' AS requested_action,
+ SELECT primary_path.path, target.value->'binding' AS proven_boundary, target.value->>'native_object_format' AS native_object_format, (target.value->>'ftp_readable')::boolean AS ftp_readable, target.ordinality AS position, target.value->>'requested_action' AS requested_action,
        (primary_path.path->>'engine_id')::bigint AS engine_id,
        target.value->'binding'->>'item_fingerprint' AS item_fingerprint, target.value->'binding'->>'boundary_hash' AS boundary_hash,
        target.value->>'whole_read_hash' AS whole_read_hash,
@@ -332,8 +336,9 @@ CASE WHEN NOT EXISTS (SELECT 1 FROM current_source) THEN 'source_unavailable'
                        AND (target.path->'segments'->-1->>'term'='topic') = (e.engine_type='kafka')
                        AND (target.path->'segments'->-1->>'term'='keyspace') = (e.engine_type='redis') AND (NOT target.exact_nfs_read OR e.engine_type='nfs')
                        AND (target.path->'segments'->-1->>'term' <> 'file' OR
-                            CASE WHEN target.proven_boundary->'file_composition'->>'format' IN ('csv','json','parquet')
-                            THEN e.engine_type='hdfs' ELSE e.engine_type IN ('ftp','nfs') END)
+                            CASE WHEN e.engine_type='ftp' THEN (target.ftp_readable IS TRUE)
+                            WHEN target.proven_boundary->'file_composition'->>'format' IN ('csv','json','parquet')
+                            THEN e.engine_type='hdfs' ELSE e.engine_type='nfs' END)
                        AND (target.path->'segments'->-1->>'term' <> 'object' OR e.engine_type IN ('minio','rustfs') OR (e.engine_type='s3' AND target.native_object_format='parquet' AND target.proven_boundary->'native_target' IS NOT NULL))))) THEN 'target_unavailable'
      WHEN EXISTS (SELECT 1 FROM matched_grants g WHERE g.position = target.position) THEN 'grant'
      ELSE 'no_grant' END AS reason

@@ -152,7 +152,7 @@ func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, p
 			if engineErr != nil {
 				return nil, engineErr
 			}
-			if engine.EngineType != engineType {
+			if engine.EngineType != engineType && !(engine.EngineType == "ftp" && binding.FileComposition.SingleTableFile()) {
 				return nil, commonapi.ErrForbidden
 			}
 		}

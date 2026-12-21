@@ -114,7 +114,7 @@ class HostedFTPTest(HIGHGO.HostedHighGoTest):
         self.assertIn('infra_cleanup=zero_residuals',(self.host.artifacts/'summary.txt').read_text())
 
     def test_node_cases_use_only_the_owned_ftp_source(self):
-        for case in ('node-glb', 'node-models'):
+        for case in ('node-glb', 'node-models', 'table-grants'):
             self.host.trace.write_text('')
             result = self.run_gate(ADDP_ONLINE_FTP_CASE=case)
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
