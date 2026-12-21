@@ -1259,6 +1259,19 @@ if selector_path in files:
         return None
     function = functions[0]
     if not change:
+        # Other commands never consume the MySQL case list. Keep dispatch,
+        # parameters and shared helpers visible, and reject any additional caller.
+        mysql = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "select_mysql_cases"]
+        if mysql:
+            calls = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "select_mysql_cases"]
+            guards = [stmt for main in tree.body if isinstance(main, ast.FunctionDef) and main.name == "main"
+                      for block in main.body if isinstance(block, ast.Try) for stmt in block.body
+                      if isinstance(stmt, ast.If) and ast.unparse(stmt.test) == "args.mysql_cases"]
+            if (len(mysql) != 1 or len(calls) != 1 or len(guards) != 1 or not guards[0].body
+                    or calls[0] not in ast.walk(guards[0].body[0])
+                    or ast.unparse(guards[0].body[0]) != "cases = select_mysql_cases(repository, dict(os.environ))"):
+                return None
+            mysql[0].body = [ast.Pass()]
         # Only the exact owner guard may differ in the workflow comparator call.
         for node in tree.body:
             if (isinstance(node, ast.FunctionDef) and node.name == "frontend_workflow_unchanged"
@@ -2514,6 +2527,36 @@ def select_mysql_cases(repository: Path, environment: dict[str, str]) -> list[st
     ):
         return list(inputs)
     selected = set()
+    # Only these cases build projectionstore, directly or via Manager and
+    # the protection owners. Do not discard any other path in a mixed change.
+    projection = {path for path in files if not path.endswith("_test.go") and
+                  re.fullmatch(r"common/dataprotection/projectionstore/[^/]+\.go", path)}
+    if projection and not (environment.get("ADDP_CI_EVENT") == "push"
+                           and not environment.get("ADDP_CI_BEFORE", "").strip("0")):
+        # Check both trees in one scan. Include indirect imports through
+        # conformance and owner modules. A new caller restores all common/ inputs.
+        refs = subprocess.run([
+            "git", "grep", "-l", "-z", "-E",
+            r"github\.com/addp/(common/dataprotection/(projectionstore|conformance)|manager|develop|service|transfer|graph|monolith)",
+            merge_base(repository, base, head), head, "--", "*.go",
+            ":(exclude)manager/backend/", ":(exclude)develop/backend/", ":(exclude)service/backend/",
+            ":(exclude)transfer/backend/", ":(exclude)graph/backend/", ":(exclude)monolith/cmd/server/",
+        ], cwd=repository, capture_output=True, text=True)
+        known = {
+            "common/dataprotection/conformance/query_output.go",
+            "common/engine/plugins/mysql/query_output_rewrite_integration_test.go",
+            "common/engine/plugins/postgresql/query_output_rewrite_integration_test.go",
+            "common/engine/plugins/falkordb/integration_test.go",
+            "common/engine/plugins/neo4j/query_scope_integration_test.go",
+            "system/backend/cmd/online-test-fixture/protection_readiness.go",
+        }
+        consumers = {hit.partition(":")[2] for hit in refs.stdout.split("\0") if hit}
+        if refs.returncode == 0 and consumers and consumers <= known:
+            selected.update({"platform-execution", "platform-manager-storage",
+                             "platform-projection-store", "data-protection"})
+            files = [path for path in files if path not in projection]
+        elif refs.returncode not in (0, 1):
+            raise SelectionError("cannot determine MySQL projectionstore consumers")
     if "Makefile" in files:
         changes = changed_gate.scoped_make_changes(repository, base, head)
         if not changes:
