@@ -33,14 +33,15 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 		t.Run("STL single-primary SQL contract", func(t *testing.T) { exerciseSTLCompositionSQL(t, db) })
 		t.Run("glTF multi SQL contract", func(t *testing.T) { exerciseGLTFCompositionSQL(t, db) })
 		t.Run("TIFF PAM SQL contract", func(t *testing.T) { exerciseTIFFCompositionSQL(t, db) })
-		for _, fixture := range []struct{ kind, format string }{{"ftp", "3ds"}, {"nfs", "3ds"}, {"ftp", "dae"}, {"nfs", "dae"}, {"minio", "3ds"}, {"minio", "dae"}, {"ftp", "obj"}, {"nfs", "obj"}, {"minio", "obj"}, {"ftp", "stl"}, {"nfs", "stl"}, {"minio", "stl"}, {"ftp", "glb"}, {"nfs", "glb"}, {"minio", "glb"}, {"ftp", "gltf"}, {"nfs", "gltf"}, {"minio", "gltf"}, {"ftp", "fbx"}, {"nfs", "fbx"}, {"minio", "fbx"}, {"nfs", "filegdb"}, {"nfs", "smwu"}, {"nfs", "udb"}, {"nfs", "envi"}, {"minio", "envi"}, {"nfs", "geopackage"}, {"nfs", "kml"}, {"nfs", "kmz"}, {"nfs", "netcdf"}, {"nfs", "html"}, {"ftp", "html"}, {"ftp", "kml"}, {"ftp", "netcdf"}, {"ftp", "geopackage"}, {"nfs", "tiff"}, {"minio", "tiff"}, {"nfs", "jpeg"}, {"minio", "jpeg"}, {"minio", "geojson"}, {"rustfs", "csv"}, {"rustfs", "json"}, {"rustfs", "parquet"}, {"rustfs", "text"}, {"rustfs", "png"}, {"rustfs", "geojson"}, {"rustfs", "tiff"}, {"s3", "parquet"}, {"iceberg_rest", "iceberg"}} {
+		for _, fixture := range []struct{ kind, format string }{{"ftp", "csv"}, {"ftp", "json"}, {"ftp", "parquet"}, {"ftp", "geojson"}, {"ftp", "jpeg"}, {"ftp", "tiff"}, {"ftp", "3ds"}, {"nfs", "3ds"}, {"ftp", "dae"}, {"nfs", "dae"}, {"minio", "3ds"}, {"minio", "dae"}, {"ftp", "obj"}, {"nfs", "obj"}, {"minio", "obj"}, {"ftp", "stl"}, {"nfs", "stl"}, {"minio", "stl"}, {"ftp", "glb"}, {"nfs", "glb"}, {"minio", "glb"}, {"ftp", "gltf"}, {"nfs", "gltf"}, {"minio", "gltf"}, {"ftp", "fbx"}, {"nfs", "fbx"}, {"minio", "fbx"}, {"nfs", "filegdb"}, {"nfs", "smwu"}, {"nfs", "udb"}, {"nfs", "envi"}, {"minio", "envi"}, {"nfs", "geopackage"}, {"nfs", "kml"}, {"nfs", "kmz"}, {"nfs", "netcdf"}, {"nfs", "html"}, {"ftp", "html"}, {"ftp", "kml"}, {"ftp", "netcdf"}, {"ftp", "geopackage"}, {"nfs", "tiff"}, {"minio", "tiff"}, {"nfs", "jpeg"}, {"minio", "jpeg"}, {"minio", "geojson"}, {"rustfs", "csv"}, {"rustfs", "json"}, {"rustfs", "parquet"}, {"rustfs", "text"}, {"rustfs", "png"}, {"rustfs", "geojson"}, {"rustfs", "tiff"}, {"s3", "parquet"}, {"iceberg_rest", "iceberg"}} {
 			kind, format := fixture.kind, fixture.format
 			t.Run(kind+"/"+format, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 				defer cancel()
 				tenant := uint(tenantID)
+				host := kind + "-" + format + ".file-composition.invalid"
 				engine := models.Engine{Name: "File composition fixture " + format, EngineType: kind, TenantID: &tenant, Version: 1,
-					LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{"host": format + ".file-composition.invalid"}, IdentityKey: models.JSONString(`{"host":"` + format + `.file-composition.invalid"}`)}
+					LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{"host": host}, IdentityKey: models.JSONString(`{"host":"` + host + `"}`)}
 				if kind == "iceberg_rest" {
 					storage := models.Engine{Name: "Iceberg warehouse storage", EngineType: "minio", TenantID: &tenant, Version: 1, LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{"endpoint": "warehouse.invalid"}, IdentityKey: models.JSONString(`{"endpoint":"warehouse.invalid"}`)}
 					if err := db.Table("system.engines").Create(&storage).Error; err != nil {
@@ -87,6 +88,9 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 				factsFor := func(texture string) authorizationfacts.AuthorizationFacts {
 					if kind == "iceberg_rest" {
 						return icebergGrantFacts(t, primary)
+					}
+					if kind == "ftp" && (&authorizationfacts.FileCompositionBoundary{Format: format}).SingleTableFile() {
+						return *hdfsSingleFileFacts(t, primary, format)
 					}
 					if kind == "s3" {
 						facts := exactNativeObjectFacts(t, primary)
@@ -596,6 +600,10 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 					t.Log("Iceberg metadata, direct/recursive namespaces, engine, future tables, UUID change, sibling, revocation and expiry checked for Manager, DuckDB and Spark")
 					return
 				}
+				if kind == "ftp" && (current.SingleFileRead != nil || format == "tiff" || format == "jpeg" || format == "geojson") {
+					exerciseObjectPreviewVisibility(t, db, service, ctx, actor, reader, session.AccessToken, primary, current)
+					return
+				}
 				if kind == "s3" {
 					exerciseExactObjectSourceRead(t, service, ctx, actor, reader, session.AccessToken, primary, &current)
 					return
@@ -757,7 +765,7 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 					exerciseImageSegmentationAccess(t, db, service, tenantID, reader, current)
 				}
 				if format != "glb" && format != "filegdb" && format != "tiff" && format != "jpeg" {
-					exerciseManagerFileAuthorization(t, db, service, tenantID, reader, session.AccessToken, actor, engine.ID, format+".file-composition.invalid", current)
+					exerciseManagerFileAuthorization(t, db, service, tenantID, reader, session.AccessToken, actor, engine.ID, host, current)
 				}
 				// A primary-only row cannot become a full composition Grant.
 				bare, err := prepareIndependentGrant(input)
@@ -826,7 +834,7 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 				}
 				read(currentRequest, true)
 				if format == "tiff" {
-					exerciseManagerFileAuthorization(t, db, service, tenantID, reader, session.AccessToken, actor, engine.ID, format+".file-composition.invalid", current)
+					exerciseManagerFileAuthorization(t, db, service, tenantID, reader, session.AccessToken, actor, engine.ID, host, current)
 					// A registered optional mask remains part of B's immutable Grant.
 					// A later committed Meta refresh without it is a new composition.
 					withMask := current

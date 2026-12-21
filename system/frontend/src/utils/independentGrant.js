@@ -15,13 +15,12 @@ export function independentGrantBinding(observed, engineType, action) {
   if (engineType === 'kafka' && readBinding.native_target?.segments?.at(-1)?.term === 'topic') return readBinding
   if (engineType === 'redis' && readBinding.native_target?.segments?.at(-1)?.term === 'keyspace') return readBinding
   if (engineType === 'elasticsearch' && readBinding.native_target?.segments?.at(-1)?.term === 'index') return readBinding
-  if (engineType === 'hdfs' && readBinding.file_composition) return readBinding
+  if (['hdfs', 'ftp'].includes(engineType) && readBinding.file_composition) return readBinding
   if (engineType === 'minio' && readBinding.scope) return readBinding
   return binding
 }
 
-// Use only the validated binding. A complete composition alone cannot
-// authorize non-model FTP files. The server repeats admission on issue.
+// Only a validated content binding can enable read. System repeats admission on issue.
 export function grantReadLimit(binding, engineType) {
   const metadata = binding?.metadata_target
   const composition = binding?.file_composition
@@ -29,13 +28,15 @@ export function grantReadLimit(binding, engineType) {
     const model = composition
       ? composition.refs.some(ref => ref.primary && ['model', 'manifest'].includes(ref.role))
       : metadata.data_type === 'model_3d'
-    if (!model) return 'ftpModelsOnly'
+    if (!model && !['csv', 'json', 'parquet', 'jpeg', 'geojson', 'tiff'].includes((composition || metadata).format)) return 'ftpUnsupported'
   }
   if (!metadata) return ''
   if (!['file', 'object'].includes(metadata.target.segments.at(-1).term)) return 'noContent'
   if (engineType === 'minio' && ['geopackage', 'netcdf', 'kml', 'kmz'].includes(metadata.format)) return 'nfsOnly'
   if (metadata.layout === 'multi' || ['obj', 'gltf', '3ds', 'dae', 'tiff', 'envi', 'udb'].includes(metadata.format)) return 'checkCompanions'
-  if (['glb', 'fbx', 'stl', 'ifc', 'netcdf', 'grib', 'geopackage'].includes(metadata.format)) return 'checkFile'
+  if (engineType === 'ftp' && ['csv', 'json', 'parquet'].includes(metadata.format)) return 'checkTable'
+  if (metadata.format === 'glb') return 'checkGLB'
+  if (['fbx', 'stl', 'ifc', 'netcdf', 'grib', 'geopackage'].includes(metadata.format)) return 'checkFile'
   return 'noContent'
 }
 

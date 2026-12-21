@@ -77,12 +77,22 @@ func (p *apiTIFFStreamIO) OpenContent(ctx context.Context, info plugin.Connectio
 }
 
 func TestNFSTIFFRangeUsesFormalWholeDataItemComposition(t *testing.T) {
+	exerciseTIFFRange(t, "nfs")
+}
+func TestFTPTIFFRangeUsesFormalWholeDataItemComposition(t *testing.T) {
+	exerciseTIFFRange(t, "ftp")
+}
+func exerciseTIFFRange(t *testing.T, kind string) {
 	const primary = "images/source.tif"
 	refs := []authorizationfacts.FileCompositionRef{{Target: plugin.FileItemPath(9, primary), Role: "image", Primary: true, Required: true}}
 	for _, extra := range []struct{ name, role string }{{"source.hdr", "header"}, {"source.tfw", "world_file"}, {"source.prj", "crs"}, {"source.tif.aux.xml", "auxiliary_metadata"}, {"source.tif.ovr", "overview"}, {"source.tif.msk", "mask"}} {
 		refs = append(refs, authorizationfacts.FileCompositionRef{Target: plugin.FileItemPath(9, "images/"+extra.name), Role: extra.role})
 	}
-	for _, scenario := range []string{"allow", "denied", "revoked before open", "missing boundary", "changed composition", "meta unavailable", "ticket", "no range", "unregistered sibling", "asset still denied", "download still denied"} {
+	scenarios := []string{"allow", "denied", "revoked before open", "missing boundary", "changed composition", "meta unavailable", "ticket", "unregistered sibling"}
+	if kind == "nfs" {
+		scenarios = append(scenarios, "no range", "asset still denied", "download still denied")
+	}
+	for _, scenario := range scenarios {
 		t.Run(scenario, func(t *testing.T) {
 			files := map[string]string{}
 			itemRefs := []map[string]interface{}{}
@@ -91,14 +101,14 @@ func TestNFSTIFFRangeUsesFormalWholeDataItemComposition(t *testing.T) {
 				files[name] = "exact bytes: " + name
 				itemRefs = append(itemRefs, map[string]interface{}{"path": name, "role": ref.Role, "primary": ref.Primary, "required": ref.Required})
 			}
-			previous, previousErr := plugin.Get("nfs")
-			provider := &apiTIFFStreamIO{apiDownloadTestFilePlugin: newAPIDownloadTestFilePlugin("nfs", files)}
+			previous, previousErr := plugin.Get(kind)
+			provider := &apiTIFFStreamIO{apiDownloadTestFilePlugin: newAPIDownloadTestFilePlugin(kind, files)}
 			plugin.Register(provider)
 			t.Cleanup(func() {
 				if previousErr == nil {
 					plugin.Register(previous)
 				} else {
-					plugin.Unregister("nfs")
+					plugin.Unregister(kind)
 				}
 			})
 			item, _ := json.Marshal(map[string]interface{}{"id": 1, "tenant_id": 1, "engine_id": 9, "item_type": "file", "name": "source.tif", "full_name": primary, "attributes": map[string]interface{}{"item": map[string]interface{}{"format": "tiff", "data_type": "media", "layout": "multi", "refs": itemRefs}, "storage": map[string]interface{}{"physical_path": primary}}})
@@ -115,7 +125,7 @@ func TestNFSTIFFRangeUsesFormalWholeDataItemComposition(t *testing.T) {
 			if scenario == "meta unavailable" {
 				metaFacts = nil
 			}
-			metadata := service.NewMetadataService(nil, apiDownloadTestSystemClient(t, 9, "nfs"), apiTIFFRangeMetaClient(t, string(item), metaFacts), nil, nil)
+			metadata := service.NewMetadataService(nil, apiDownloadTestSystemClient(t, 9, kind), apiTIFFRangeMetaClient(t, string(item), metaFacts), nil, nil)
 			checks := 0
 			metadata.SetFileSourceReadChecker(apiModelReadChecker(func(_ context.Context, credential string, scope client.ManagerFileExpectedSource) error {
 				checks++

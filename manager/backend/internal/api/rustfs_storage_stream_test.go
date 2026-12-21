@@ -25,12 +25,21 @@ func TestRustFSStreamChecksExactCurrentObjectBeforeStorageIO(t *testing.T) {
 func TestHDFSStreamChecksExactCurrentFileBeforeStorageIO(t *testing.T) {
 	exerciseSingleFileStream(t, "hdfs", []string{"csv", "json", "parquet"})
 }
+func TestFTPStreamChecksExactCurrentFileBeforeStorageIO(t *testing.T) {
+	exerciseSingleFileStream(t, "ftp", []string{"csv", "json", "parquet", "jpeg", "geojson"})
+}
 func exerciseSingleFileStream(t *testing.T, kind string, formats []string) {
 	root, term, dataType, factory := "service", "object", "media", newAPIDownloadTestObjectPlugin
-	if kind == "hdfs" {
+	if kind == "hdfs" || kind == "ftp" {
 		root, term, dataType, factory = "root", "file", "table", newAPIDownloadTestFilePlugin
 	}
 	for _, format := range formats {
+		if kind == "ftp" {
+			dataType = "table"
+			if format == "jpeg" {
+				dataType = "media"
+			}
+		}
 		for _, scenario := range []string{"allow", "no grant", "revoked before open", "ticket", "no checker", "sibling", "multi"} {
 			t.Run(format+"/"+scenario, func(t *testing.T) {
 				primary := "addp-demo/samples/source." + format

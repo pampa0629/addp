@@ -394,6 +394,52 @@ class FakeSourceIssuer:
 
 
 class FTPConsumerTest(unittest.TestCase):
+    def test_ftp_tables_recheck_original_locators_after_withdrawal_and_expiry(self):
+        for fault in ('none', 'expired transfer', 'wrong bytes', 'never expired', 'leaked preview'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as root:
+                client = FakeClient()
+                (Path(root)/'ftp-samples.json').write_text(json.dumps(client.samples))
+                exact, nodes = unittest.mock.Mock(), unittest.mock.Mock()
+                exact.grant.return_value = dict(request_id='exact', boundary_hash='a'*64)
+                exact.cleanup.return_value = dict(grants_revoked=True)
+                nodes.node_grant.side_effect = lambda *a, **kw: dict(request_id='directory',
+                    expires_at=(M.datetime.now(M.timezone.utc)+M.timedelta(seconds=30)).isoformat())
+                nodes.grants = ['directory'] if fault == 'never expired' else []
+                original = client.request
+                urls = []
+                def request(method, url, statuses, *a, **kw):
+                    if '/api/v1/manager/' in url:
+                        urls.append((url, statuses))
+                    if statuses == (404,) or statuses == (403,):
+                        return SimpleNamespace(payload={'data': {}} if fault == 'leaked preview' else {'error':'hidden'})
+                    return original(method, url, statuses, *a, **kw)
+                client.request = request
+                client.bad_download = fault == 'wrong bytes'
+                counts = [b'0', b'1']*3 + [b'1', b'1']*3 + [b'1', b'2']*3 + [b'2', b'2']*3
+                if fault == 'expired transfer':
+                    counts[-1] = b'3'
+                with patch.object(M.SUPPORT, 'required_environment', return_value=root), \
+                     patch.object(M.SUPPORT, 'GatewayClient'), patch.object(M, 'scan_scope', return_value='scan'), \
+                     patch.object(M.API, 'wait_manager_read_boundary'), patch.object(M, 'source_read_control'), \
+                     patch.object(M.REGISTRATION, 'ExactFileMetadataGrants', return_value=exact), \
+                     patch.object(M, 'ModelSourceAuthorization', return_value=nodes), patch.object(M.time, 'sleep'), \
+                     patch.object(M.subprocess, 'check_output', side_effect=counts):
+                    if fault == 'none':
+                        result = M.verify_ftp_table_grants(client, 2, 17, 60)
+                        self.assertTrue(result['cleanup']['directory_expired_without_revocation'])
+                        self.assertEqual(exact.grant.call_count, 3)
+                        self.assertEqual(len(urls), 24)
+                        for i in range(6):
+                            self.assertEqual(len({u for u, _ in urls[i::6]}), 1)
+                            self.assertEqual([s for _, s in urls[i::6]], [(200,), (403 if i%2 else 404,)]*2)
+                        nodes._retire_expired_node_grants.assert_called_once()
+                    else:
+                        with self.assertRaises(M.SuiteError):
+                            M.verify_ftp_table_grants(client, 2, 17, 60)
+                    exact.cleanup.assert_called_once()
+                    if nodes.node_grant.called:
+                        nodes.cleanup.assert_called_once()
+
     def test_future_glb_requires_new_bytes_source_events_and_failure_cleanup(self):
         good = (Path(__file__).resolve().parents[2] / 'business/fixtures/manager/addp_online_model_fixture.glb').read_bytes()
         original = 'models/glb/ 原名 %.GLB'
