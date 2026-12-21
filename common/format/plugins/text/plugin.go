@@ -32,6 +32,9 @@ func (p Plugin) Descriptor() format.FormatDescriptor {
 		Layouts:  []string{format.LayoutSingle},
 	}
 	switch p.formatType {
+	case format.FormatHTML:
+		descriptor.I18nKey = "format.html"
+		descriptor.Identification = format.FormatIdentification{Extensions: []string{".html"}, MimeTypes: []string{"text/html"}}
 	case format.FormatMarkdown:
 		descriptor.I18nKey = "format.markdown"
 		descriptor.Identification = format.FormatIdentification{
@@ -83,6 +86,9 @@ func (p Plugin) ReadDocumentText(ctx context.Context, input io.Reader, limit int
 }
 
 func init() {
+	if err := format.RegisterFormatPlugin(NewPlugin(format.FormatHTML)); err != nil {
+		panic(err)
+	}
 	if err := format.RegisterFormatPlugin(NewPlugin(format.FormatText)); err != nil {
 		panic(err)
 	}

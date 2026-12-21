@@ -8,12 +8,14 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/httptrace"
 	"github.com/addp/common/models"
+	"github.com/addp/common/query/plan"
 )
 
 // IcebergProtection is attested by the authenticated owner under its local
@@ -30,6 +32,7 @@ const IcebergUnmanaged = "unmanaged"
 // IcebergReadIntent is submitted by the owner after it has fixed its user operation.
 // Only the Manager preview carries UserCredential. Develop carries its execution proof.
 type IcebergReadIntent struct {
+	Filter *IcebergFilter `json:"filter,omitempty"`
 	// SourceFields proves membership against Meta's full digest for a direct selection.
 	// It never goes to the runtime.
 	SourceFields       []datatype.IcebergReadField `json:"source_fields,omitempty"`
@@ -49,6 +52,21 @@ type IcebergReadIntent struct {
 // SourceSchema returns the full schema to compare with Meta and Polaris.
 // A direct selection must already be resolved to current source names.
 func (i IcebergReadIntent) SourceSchema() []datatype.IcebergReadField {
+	source := i.sourceFields()
+	if i.Filter != nil {
+		if i.Develop == nil || i.Protection.State != IcebergUnmanaged || !i.Filter.Valid(i.TableUUID) || !slices.Contains(source, i.Filter.Field) {
+			return nil
+		}
+		for _, output := range i.FieldSelection {
+			if strings.EqualFold(output.Alias, i.Filter.Field.Name) {
+				return nil
+			}
+		}
+	}
+	return source
+}
+
+func (i IcebergReadIntent) sourceFields() []datatype.IcebergReadField {
 	if !i.ExplicitProjection {
 		if i.SourceFields != nil {
 			return nil
@@ -72,6 +90,7 @@ type IcebergReadReference struct {
 }
 
 type IcebergReadRedemption struct {
+	SupportsFilter         bool `json:"supports_filter"`
 	SupportsFieldSelection bool `json:"supports_field_selection"`
 	IcebergReadReference
 	OwnerClientID string `json:"owner_client_id"`
@@ -81,6 +100,7 @@ var ErrIcebergReadChanged = errors.New("Iceberg table or authorization changed")
 
 // IcebergRuntimeRead is used only on the service-authenticated redemption route.
 type IcebergRuntimeRead struct {
+	Filter             *IcebergFilter              `json:"filter,omitempty"`
 	FieldSelection     []datatype.IcebergReadField `json:"field_selection"`
 	ExplicitProjection bool                        `json:"explicit_projection"`
 	TargetVersion      string                      `json:"target_version,omitempty"`
@@ -151,6 +171,7 @@ type IcebergPageRequest struct {
 }
 
 type IcebergPage struct {
+	Filtered  bool                      `json:"filtered,omitempty"`
 	TableUUID string                    `json:"table_uuid"`
 	Version   plugin.IcebergReadVersion `json:"version"`
 	Query     plugin.QueryResult        `json:"query"`
@@ -211,4 +232,72 @@ func (c *SystemServiceClient) FetchIcebergPage(ctx context.Context, tenant uint,
 		return nil, ErrManagerPreviewReadUnavailable
 	}
 	return &page, nil
+}
+
+// IcebergFilter is one unaliased row dependency. Two terms are the lower
+// and upper bounds of one interval, combined by AND.
+type IcebergFilter struct {
+	Field datatype.IcebergReadField `json:"field"`
+	Terms []IcebergTerm             `json:"terms"`
+}
+
+type IcebergTerm struct {
+	Op    string        `json:"op" enums:"eq,ne,lt,le,gt,ge,is_null,not_null"`
+	Value *plan.Literal `json:"value,omitempty"`
+}
+
+func (f IcebergFilter) Valid(tableUUID string) bool {
+	if !datatype.ValidIcebergFields(tableUUID, []datatype.IcebergReadField{f.Field}, false) || len(f.Terms) < 1 || len(f.Terms) > 2 {
+		return false
+	}
+	kind := f.Field.Type
+	numeric := kind == datatype.FieldTypeInt || kind == datatype.FieldTypeBigInt
+	if !numeric && kind != datatype.FieldTypeBool && kind != datatype.FieldTypeString {
+		return false
+	}
+	var lower, upper bool
+	for _, term := range f.Terms {
+		switch term.Op {
+		case "is_null", "not_null":
+			return len(f.Terms) == 1 && term.Value == nil
+		case "eq", "ne":
+			if len(f.Terms) != 1 {
+				return false
+			}
+		case "lt", "le":
+			if !numeric || upper {
+				return false
+			}
+			upper = true
+		case "gt", "ge":
+			if !numeric || lower {
+				return false
+			}
+			lower = true
+		default:
+			return false
+		}
+		v := term.Value
+		if v == nil || v.Type != kind || v.Null || strings.ContainsAny(v.Text, "\\\x00") {
+			return false
+		}
+		if canonical, err := v.Canonical(); err != nil || canonical != *v {
+			return false
+		}
+	}
+	return true
+}
+
+// Resolve follows an unambiguous rename by native ID. The caller must use
+// the returned name with the same immutable source schema.
+func (f IcebergFilter) Resolve(tableUUID string, source []datatype.IcebergReadField) (*IcebergFilter, bool) {
+	if !f.Valid(tableUUID) {
+		return nil, false
+	}
+	fields, ok := datatype.ResolveIcebergSelection(tableUUID, source, []datatype.IcebergReadField{f.Field}, true)
+	if !ok {
+		return nil, false
+	}
+	f.Field = fields[0]
+	return &f, true
 }

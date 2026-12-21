@@ -11,7 +11,7 @@ function harness(api = {}, overrides = {}) {
   const state = {
     props: { selectedNode: { locator: 'first' } }, store: { selectedChildName: '', selectedChildKey: '', selectedRefPath: '', selectedNestedChildPath: '' },
     exporting: ref(false), exportDialogVisible: ref(true), defaultExportFileName: ref('protected.csv'), resourceActions: ref(null),
-    exportAbortController: null, sourceDownloadController: null, downloading: ref(false),
+    exportAbortController: null, sourceDownloadController: null, downloading: ref(false), previewEmbedded: ref(true),
     exportRequests: createLatestRequestScope(), resourceActionRequests: createLatestRequestScope(),
     dataExplorerAPI: { createExport: async () => ({ id: 1 }), getExport: async () => ({}), getResourceActions: async () => ({ actions: {} }), ...api },
     waitForExportSession: async () => { calls.push('poll'); return { id: 1 } },
@@ -38,6 +38,7 @@ describe('Manager export observation ownership', () => {
     if (kind === 'resource') h.state.props.selectedNode = { locator: 'second' }
     else h.state.store[kind] = 'other-child'
     await h.flush()
+    if (kind === 'resource') expect(h.state.previewEmbedded.value).toBe(false)
     expect(h.state.exporting.value).toBe(false)
     expect(h.state.exportDialogVisible.value).toBe(false)
     old.resolve({ id: 1 }); await work

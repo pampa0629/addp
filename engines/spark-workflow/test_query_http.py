@@ -242,6 +242,10 @@ class QueryHTTPTest(unittest.TestCase):
         page = {'query': {'fields': [field], 'columns': ['id'], 'rows': []},
                 'has_more': False, 'table_uuid': 'bound', 'version': lease['version']}
         self.assertEqual(query_http._iceberg_result(page, lease, 1), page)
+        with self.assertRaises(query_http.QueryRequestError):
+            query_http._iceberg_result(page, dict(lease, filter={}), 1)
+        with self.assertRaises(query_http.QueryRequestError):
+            query_http._iceberg_result(dict(page, filtered=True), lease, 1)
         for bad in (dict(page, table_uuid='another'), dict(page, version={'snapshot_id': '14'}),
                     dict(page, query=dict(page['query'], rows=[{'id': '1', 'private': 'secret'}])),
                     dict(page, query=dict(page['query'], fields=[field, dict(field, name='private')],

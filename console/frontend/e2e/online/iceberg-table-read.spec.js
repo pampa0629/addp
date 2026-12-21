@@ -868,6 +868,22 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
     append.result = 'passed'
     console.log('Iceberg original cursor delivered 41 stations, fresh Manager, DuckDB and Spark delivered all 61')
     writeFileSync(evidence, JSON.stringify({ commit: process.env.GITHUB_SHA, warehouse_binding: warehouseBinding, append }, null, 2))
+    let filter
+    const probes = []
+    if (warehouseBinding.storage_provider === 'minio') {
+      fixtureCommand('before-filter')
+      filter = { result: 'incomplete', item_id: sample.item_id }
+      for (const [key, engine, name, base, quote] of [
+        ['duckdb', sample.duck, sample.duck_name, duckSQL, '"'],
+        ['spark', sample.cluster, 'IcebergSpark', sparkSQL, '`']
+      ]) {
+        const tab = await context.newPage()
+        const sql = base + ' WHERE ' + quote + 'station' + quote + " = 'station-061' LIMIT 1"
+        await openQuery(tab, name, sql)
+        filter[key] = await query(tab, engine, sql, true, [latest.at(-1)])
+        probes.push({ tab, sql, key, engine })
+      }
+    }
     fixtureCommand('revoke')
     const revocation = JSON.parse(readFileSync(resolve(dir, 'table-revocation.json')))
     expect(revocation).toEqual({ metadata_grant: sample.metadata_grant, revoked_grant: sample.grant, system_after_revoke_http: 403 })
@@ -879,13 +895,27 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
     expect((await denied.json()).data?.rows).toBeUndefined()
     const duckDenied = await query(duck, sample.duck, duckSQL, false)
     const sparkDenied = await query(spark, sample.cluster, sparkSQL, false)
+    for (const { tab, sql, key, engine } of probes) {
+      const route = '/api/v1/develop/executions/' + filter[key].execution
+      const history = await json(await api.get(route), 'filtered audit after revoke')
+      expect(history.execution_id).toBe(filter[key].execution)
+      expect(history.status).toBe('success')
+      expect(history.metadata?.result).toBeUndefined()
+      const current = await api.get(route + '/result')
+      expect(current.status()).toBe(403)
+      expect((await current.json()).error_code).toBe('data_protection_required')
+      filter[key].after_revoke = { history_rows: 0, current_http: current.status(),
+        fresh: await query(tab, engine, sql, false) }
+      await tab.close()
+    }
+    if (filter) filter.result = 'passed'
     const structural = await verifyMetadataOnly(api, sample)
     fixtureCommand('finish-metadata-only')
     const current = await json(await api.get('/api/v1/system/auth/context'), 'ordinary user still signed in')
     expect(current.principal.id).toBe(sample.principal)
     expect(current.context.tenant_id).toBe(sample.tenant)
     const receipt = {
-      result: 'passed', warehouse_binding: warehouseBinding, append,
+      result: 'passed', warehouse_binding: warehouseBinding, append, filter,
       metadata_only: { result: 'passed', ...structural, ...revocation, catalog_vending_requests: 0 },
       commit: process.env.GITHUB_SHA, table_uuid: sample.uuid, scan: sample.scan, first_page_http: first.status(),
       first_page_rows: rows.rows.length, item_id: sample.item_id, item_fingerprint: sample.item_fingerprint,

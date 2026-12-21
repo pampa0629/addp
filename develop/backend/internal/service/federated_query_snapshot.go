@@ -50,6 +50,27 @@ func validateFederatedBinding(binding *models.FederatedQueryBinding, selectedID 
 		if (table.Fields != nil || table.ExplicitProjection) && !datatype.ValidIcebergFields(table.TableUUID, table.Fields, table.ExplicitProjection) {
 			return errFederatedBindingInvalid
 		}
+		if f := table.Filter; f != nil {
+			if len(table.Fields) == 0 || !f.Valid(table.TableUUID) {
+				return errFederatedBindingInvalid
+			}
+			found := false
+			for _, out := range table.Fields {
+				if strings.EqualFold(out.Alias, f.Field.Name) {
+					return errFederatedBindingInvalid
+				}
+				if out.FieldID == f.Field.FieldID || strings.EqualFold(out.Name, f.Field.Name) {
+					out.Alias = ""
+					if out != f.Field {
+						return errFederatedBindingInvalid
+					}
+					found = true
+				}
+			}
+			if !found && !table.ExplicitProjection {
+				return errFederatedBindingInvalid
+			}
+		}
 		if _, _, err := authorizationfacts.MetadataTargetIdentity(table.Target); err != nil {
 			return errFederatedBindingInvalid
 		}
@@ -78,6 +99,17 @@ func cloneFederatedBinding(binding *models.FederatedQueryBinding) *models.Federa
 		native := *table
 		native.Target.Segments = slices.Clone(table.Target.Segments)
 		native.Fields = slices.Clone(table.Fields)
+		if table.Filter != nil {
+			f := *table.Filter
+			f.Terms = slices.Clone(f.Terms)
+			for i, t := range f.Terms {
+				if t.Value != nil {
+					v := *t.Value
+					f.Terms[i].Value = &v
+				}
+			}
+			native.Filter = &f
+		}
 		copy.Iceberg = &native
 	}
 	return &copy

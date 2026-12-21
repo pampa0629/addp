@@ -92,6 +92,7 @@
 | 矢量瓦片集 | `single` | `media` | `pmtiles` | PMTiles v3 单文件；当前内部瓦片编码固定为 MVT |
 | 视频 | `single` | `media` | `mp4` / `mov` / `mkv` / `avi` / `webm` / `video` | 当前 plugin 仅注册静态身份；内容通道与浏览器播放不等于已实现 Go 媒体元信息解析 |
 | 音频 | `single` | `media` | `mp3` / `wav` / `flac` / `aac` / `ogg` / `audio` | 当前 plugin 仅注册静态身份；`.m4a` 归 aac，`.opus` 归 ogg；内容播放不等于已实现 Go 媒体元信息解析 |
+| HTML | `single` | `document` | `html` | 识别 .html 与 text/html，按 UTF-8 有界读取源码。NFS 单文件的原件按[精确授权](../../manager/docs/存储流与原始下载语义.md#html-单文件)下载，不执行网页脚本。 |
 | 纯文本 / Markdown | `single` | `document` | `text` / `markdown` | 提供 UTF-8 文档信息与有界文本读取；Markdown 保留独立格式身份 |
 | XML | `single` | `document` | `xml` | 提供 UTF-8 文档信息与有界文本读取，不代表 XML Schema 或领域语义解析；已确认的 KML / GML 使用其独立身份 |
 | SuperMap 工作空间文档 | `single` | `document` | `smwu` | 地图定义及数据源引用由 SuperMap 解释 |

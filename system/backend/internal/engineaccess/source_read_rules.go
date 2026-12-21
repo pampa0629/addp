@@ -282,7 +282,7 @@ const sourceReadRuleCTEs = `, targets AS (
        (primary_path.path->>'engine_id')::bigint AS engine_id,
        target.value->'binding'->>'item_fingerprint' AS item_fingerprint, target.value->'binding'->>'boundary_hash' AS boundary_hash,
        target.value->>'whole_read_hash' AS whole_read_hash,
-       COALESCE(target.value->'binding'->'file_composition'->>'format' IN ('kml','kmz','netcdf'), false) AS exact_nfs_read
+       COALESCE(target.value->'binding'->'file_composition'->>'format' IN ('kml','kmz','netcdf','html'), false) AS exact_nfs_read
 	FROM input, jsonb_array_elements(input.targets) WITH ORDINALITY AS target(value, ordinality)
  CROSS JOIN LATERAL (SELECT CASE WHEN jsonb_exists(target.value->'binding', 'file_composition') THEN
    (SELECT ref->'target' FROM jsonb_array_elements(target.value->'binding'->'file_composition'->'refs') AS ref
