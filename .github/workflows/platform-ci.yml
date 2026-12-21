@@ -1075,8 +1075,9 @@ jobs:
 
       - name: Install Document native system libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          ubuntu=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get update "${ubuntu[@]}" --error-on=any -o APT::Get::List-Cleanup=false
+          sudo apt-get install "${ubuntu[@]}" -y --no-install-recommends \
             libfontconfig1 libcairo2 libcups2t64 libdbus-1-3 libnspr4 libnss3 \
             libsm6 libx11-6 libxext6 libxinerama1 libxrender1 libxcb1 libxslt1.1 \
             libgpgme11t64 libgpgmepp6t64
@@ -1136,8 +1137,9 @@ jobs:
 
       - name: Prepare C++ protocol dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake nlohmann-json3-dev
+          ubuntu=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get update "${ubuntu[@]}" --error-on=any -o APT::Get::List-Cleanup=false
+          sudo apt-get install "${ubuntu[@]}" -y cmake nlohmann-json3-dev
 
       - name: Run SuperMap Workflow protocol tests
         run: make test-supermap-workflow
@@ -1321,8 +1323,9 @@ jobs:
 
       - name: Install GDAL system libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gdal-bin libgdal-dev pkg-config
+          ubuntu=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get update "${ubuntu[@]}" --error-on=any -o APT::Get::List-Cleanup=false
+          sudo apt-get install "${ubuntu[@]}" -y gdal-bin libgdal-dev pkg-config
 
       - name: Prepare Raster Mosaic test environment
         uses: ./.github/actions/prepare-python-gate
@@ -1431,8 +1434,9 @@ jobs:
 
       - name: Install GDAL system libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gdal-bin libgdal-dev libhdf5-dev libnetcdf-dev libaec-dev build-essential pkg-config unixodbc odbc-mdbtools
+          ubuntu=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get update "${ubuntu[@]}" --error-on=any -o APT::Get::List-Cleanup=false
+          sudo apt-get install "${ubuntu[@]}" -y gdal-bin libgdal-dev libhdf5-dev libnetcdf-dev libaec-dev build-essential pkg-config unixodbc odbc-mdbtools
 
       - name: Prepare GeoPython test environment
         uses: ./.github/actions/prepare-python-gate
