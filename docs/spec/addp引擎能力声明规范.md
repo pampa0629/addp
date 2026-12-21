@@ -28,7 +28,7 @@
 
 ### 实例探测与版本
 
-`Capabilities()` 给离线模板，System 保存或刷新时执行可选的实例只读解析，并将结果写 `system.engines.capabilities`。探测不进模块启动／readiness，System 就绪后逐实例刷新。失败留最后一次成功声明并记失败，不清空、不影响其他实例。新建、改连接／凭据和显式测试可以同步返回失败。仅改名称、描述或生命周期不探测、不要求在线。
+`Capabilities()` 给离线模板，System 保存或刷新时执行可选的实例只读解析，并将结果以 JSONB 写入 `system.engines.capabilities`。探测不进模块启动／readiness，System 就绪后逐实例刷新。失败留最后一次成功声明并记失败，不清空、不影响其他实例。新建、改连接／凭据和显式测试可以同步返回失败。仅改名称、描述或生命周期不探测、不要求在线。
 
 在线通用引擎的周期检查和已保存连接的手动测试成功后，System 同步核对插件静态能力。需要实例解析的插件仍在启动、恢复在线等完整刷新时探测，避免每轮重复访问来源。测试临时连接参数不更新登记。
 
@@ -271,24 +271,17 @@ System 生成 `capabilities_view` 的 `summary`、`sections` 和 `json_view`，�
 
 ## 八、校验规则
 
-- `schema_version` 必须存在且等于 `engine.capabilities/v1`。
-- 声明 `storage.catalog.supported=true` 的插件必须实现 `EngineCatalogProvider`。
-- 声明 `storage.facts.supported=true` 的插件必须实现 `EngineCatalogFactsProvider` 或明确的采样 provider。
-- 对外目录模型及 Provider 返回值的一致性见 [EngineCatalogModelSpec](#31-enginecatalogmodelspec)。
-- Store 声明须对应[字段与 Provider 表](#34-storecapability)的接口及子能力条件。Range 读取也允许 `ContentReadableProvider.OpenContent()` 明确支持 offset／length。
-
-- 变更流要求 `partitioned`、`seek`、`pause_resume` 均为 true，且 `position_types` 非空。表 upsert 要求 `idempotent=true`。分区原子应用要求 `atomic_position_commit`、`monotonic` 为 true 且 `position_types`、`operations` 非空。编码记录 `formats` 非空、去重并使用已登记标识。
+- 必填 `schema_version=engine.capabilities/v1`。目录声明 `storage.catalog.supported=true` 要求 `EngineCatalogProvider`，返回值须符合 [EngineCatalogModelSpec](#31-enginecatalogmodelspec)。`storage.facts.supported=true` 要求 `EngineCatalogFactsProvider` 或明确采样 Provider。
+- 按[Store 能力表及子项](#34-storecapability)核接口、变更流 `partitioned`／`seek`／`pause_resume` 全真及非空 `position_types`。分区应用须 `atomic_position_commit`、`monotonic` 为真，`position_types` 和 `operations` 非空。Range 也可由 `ContentReadableProvider.OpenContent()` 明确支持 offset／length。upsert 须 `idempotent=true`。编码记录 `formats` 非空、去重且已登记。
 
 - 普通查询以 `QueryRuntimeProvider.PrepareQuery()` 为唯一入口，QueryAnalysis 受 `schema_coverage` 约束。联邦须 `FederatedQueryRuntimeProvider` 及非空 `runtime_api`。`TableResultProvider` 和 `QueryReadSessionProvider` 分别与 `compute.query.table_result`、`compute.query.read_session` 双向匹配。禁在查询未支持时声明写表结果，会话须从同一 PreparedQuery 打开。
 - `QueryDefinitionChecker`／`TableWriteDefinitionChecker` 为可选离线接口，无 capability 开关。缺接口为 unknown。只用已存结构，不调用 PreparedQuery、实时 Catalog 或采样，也不证明实例可执行。
 - `compute.query.parameters.supported=true` 要求每种声明语言实际绑定类型化值，并拒绝缺失、未知或未使用参数。
 - 编译期 workflow 须 `WorkflowRuntimeProvider`。外部 `addp.workflow/v1` Runtime 由唯一 `HTTPWorkflowRuntimeProvider` 消费，按[注册探测][doc6]核验。Script 须 `ScriptRuntimeProvider`。Inference 须 `InferenceRuntimeProvider`、`runtime_api="addp.inference/v1"` 及非空 `operations`。
 
-- 反向校验覆盖目录模型／浏览／Facts／动态采样、具体 Store、变更流、普通／联邦／图查询及各 Runtime Provider。实现即须声明相应能力，`StoreProvider` marker 本身无开关。各原生接口见[引擎插件接口规范][doc1]。
-- System 将结构能力序列化为 JSONB。插件模板及实例刷新遵循[实例探测与版本](#实例探测与版本)。
-- 编译期引擎的普通 API、内部自注册及 Registry 均忽略提交的 `capabilities`，按插件及实例解析生成。无独立编译插件的 `addp.workflow/v1` Runtime 必须提交完整 `engine.capabilities/v1`，System 校验并保存，不按类型生成模板。脚本不提交平行的 `workflow_runtime`／`script_runtime`。
-- 旧 capabilities 结构不再兼容，发现旧结构可直接刷新或清空。
-- Runtime 服务就绪后异步注册。System 启动不预置或等待，注册失败不影响 readiness。实际调用时返回 Runtime 不可用。
+- [Provider](addp引擎插件接口规范.md) 反向校验覆盖目录模型／浏览／Facts／动态采样、具体 Store、变更流、普通／联邦／图查询及各 Runtime。实现须声明能力，`StoreProvider` marker 自身无开关。
+- 编译期引擎的普通 API、内部自注册与 Registry 忽略提交的 `capabilities`，按[实例探测与版本](#实例探测与版本)生成。无独立编译插件的 `addp.workflow/v1` 须提交完整声明，System 校验保存，不按类型推断。脚本不提交平行的 `workflow_runtime`／`script_runtime`。旧结构不兼容，可刷新或清空。
+- Runtime 就绪后异步注册。System 不预置或等待，注册失败不影响 readiness，实际调用时报告不可用。
 
 ---
 

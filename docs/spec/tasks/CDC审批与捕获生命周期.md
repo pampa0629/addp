@@ -10,12 +10,11 @@
 
 ### Schema 漂移阻塞与可恢复条件
 
-- schema drift 默认严格阻塞。
-- 字段缺失、主键变化、类型不兼容、geometry 空间事实变化或 envelope/source 结构变化必须在 execution metadata 保存 missing/unexpected/incompatible schema diff，并以 `schema_change_blocked` 结束 execution；任务原子进入 `status=blocked`，当前消息和 committed offset 均不得推进。
-- PostgreSQL/MySQL 中唯一可在原 capture generation 内恢复的 schema change 是人工确认的 additive migration：当前阻塞消息只能包含新增字段，`missing_fields` 与 `incompatible_fields` 必须为空；新增字段必须仍存在于源表、允许 NULL、不是主键且不是 geometry。
-- 服务端为该 task/generation/阻塞 execution 创建唯一 pending schema change request，并记录当前 Kafka partition/offset、schema diff 和 mapping revision。
-- `GET /task-definitions/:id/schema-change` 是查询当前 request 与服务端复查建议的唯一入口；任务 JSON 不增加 `manual|additive` 策略开关。
-- Oracle 第一期不开放 additive inspection/approval，任何 schema drift 均只能 Stop 后创建新任务和新目标表。
+schema drift 默认阻塞。字段缺失、主键变化、类型不兼容、geometry 空间事实或 envelope/source 结构变化时，在 execution metadata 保存 missing/unexpected/incompatible diff。以 `schema_change_blocked` 结束 execution，原子置任务 `status=blocked`，不推进当前消息和 committed offset。
+
+仅 PostgreSQL／MySQL 纯新增字段可人工审批后沿原代次恢复。`missing_fields` 和 `incompatible_fields` 必须为空，新增列仍存在、可空、非主键且非 geometry。其余含 Oracle 见[不可恢复变化](#不可恢复变化与未支持项)。
+
+服务端为 task／generation／阻塞 execution 建唯一 pending request，记 Kafka partition／offset、diff 与 mapping revision。仅 `GET /task-definitions/:id/schema-change` 只读查询请求和复查建议，任务 JSON 不增 `manual|additive` 开关。
 
 ### 审批提交与实时源复核
 
@@ -25,7 +24,7 @@
 ### DDL 与 Infra 事务边界
 
 - PostgreSQL 加列审批复用目标 provider 的 schema evolution。MySQL 加列审批使用 Transfer API 专属数据库身份，在逐表写批准有效期内锁定具体业务表、复核登记物理身份并一次性执行 INSTANT 加列，复用 provider 的列定义与兼容性检查。数据库不能原地完成时审批失败，Worker 只能核验现有结构。
-- Oracle target 虽实现同一 Provider 的 prepare/evolution 能力，但 Oracle source schema drift 第一期仍不开放 additive inspection/approval，不得因此新增审批分支。
+- Oracle target 的 prepare/evolution 能力不改变 Oracle source 的阻断规则。
 - 外部 DDL 与 Infra 状态无法组成分布式事务，因此审批使用 Infra request/task 行锁串行执行；若目标 DDL 已提交但 Infra 事务回滚，重试必须先验证已存在目标列完全兼容，再完成同一 request，不能创建补偿列或第二条恢复路径。
 
 ### 审批落库与显式恢复
@@ -36,18 +35,13 @@
 
 ### 审批补扫 claim 接管与失败
 
-- Meta scan 触发固定使用 request 内的持久化 claim 状态机：`pending -> running(claim_token, lease_until, attempt+1) -> success|failed`。
-- 只有 `pending` 或 claim 已过期的 `running` 可通过 CAS 取得新 UUID token；完成更新必须同时匹配 request、`running` 和 token，过期 claimant 的迟到结果不得覆盖新 claimant。
-- 并发审批只能有一个 claimant 调用 Meta；进程在 claim 后崩溃时，由相同重复审批 POST 在 `TRANSFER_META_SCAN_CLAIM_TTL` 到期后接管，schema change GET 始终只读。
-- 真实 Meta API 返回失败后状态固定为 `failed`，不得由重复审批自动循环重试；用户可在 Meta 使用既有手动扫描能力。
-- claim TTL 是部署配置，不进入任务 JSON，并且必须大于 Meta client 的 HTTP 超时。
+request 持久保存 `pending -> running(claim_token, lease_until, attempt+1) -> success|failed`。仅 pending 或租约过期的 running 可 CAS 领取新 UUID，只有一个领取者调用 Meta。回写须匹配 request、running 与 token，旧结果不得覆盖。
+
+崩溃后用相同审批 POST 等租约到期再接管。`TRANSFER_META_SCAN_CLAIM_TTL` 属部署配置，须大于 Meta client HTTP 超时，禁入任务 JSON。真实 API 失败固定为 failed，重复审批不自动重试，用户可在 Meta 手动扫描。
 
 ### 审批 request 幂等与历史
 
-- request 只允许 `pending -> applied`，历史 request 是 generation 内 mapping revision 审计事实。
-- 重复审批已 applied request 必须幂等返回同一结果；同一 generation 同时只能有一个 pending request。
-- 下一次新增字段再次阻塞时创建下一 revision request。
-- task physical cleanup 随 capture generation 级联删除这些私有 request；统一 execution 和 System audit 继续保存长期审计。
+同代次最多一个 pending，仅允许 `pending -> applied`。重复审批返回同一结果，再次阻塞新建下一 revision。request 是代次内 mapping 审计，物理清理任务时随 generation 级联删除，长期记录留在统一 execution 和 System audit。
 
 ### 不可恢复变化与未支持项
 
@@ -159,19 +153,18 @@ Monitor 在任务链路复用共享 ChartRenderer 显示积压、捕获延迟及
 #### 恢复资格与终态判定
 
 - `resume` 只允许从 paused 或可恢复失败状态创建新 execution，继续使用同一 capture generation、connector offset、topic 和 Transfer committed position。
-- 持续 Worker 首次打开、显式恢复和自动接管时，在目标建表和快照补扫前核验本代次数据分区的实时保留范围。无提交记录时要求从 0 读取，有提交记录时要求从 Transfer 的 `next_offset` 读取。范围不可读、起点早于最早保留位置或超出末尾时，本次执行失败。分区分配与运行中拉取沿用同一规则，越界立即停止本次消费，禁止自动按时间、最早或最新位置跳转。保留原代次、目标账本及平台位点。监控快照只用于提示风险。
-- 已领取的 Worker 遇到捕获失败或目标连接核验失败，未能打开读流时，仍核对本代次的恢复位置。仅对已创建 Topic 和 Connector、状态为运行中或失败的当前代次，在校验领取、任务与源身份后，使用消费侧连接只读查询分区 0 的实时范围，不加入消费组、不读取消息正文、不写目标。无法确认缺口时保留原启动错误。源端 WAL 状态和监控快照均不能代替这次核验。
-- Worker 打开时读取实时保留范围，运行中收到越界错误时重新读取。只有当前分区所需位置严格早于最早保留位置时，才确认恢复位点丢失。短暂不可用、范围异常、位点超前或单独的越界错误均停止本次消费，沿用退避复核。普通业务 Kafka 不使用此阻断规则。
+- **实时范围**　Worker 在首次打开、显式恢复、自动接管时先核本代数据分区再建表或补扫。无提交从 0 起，否则从 Transfer `next_offset` 起。分区分配、拉取同规，越界立即停本次消费并重读范围。禁止跳时间、最早或最新位置。保留代次、目标账本及平台位点。
+- **未打开读流**　已领取但捕获或目标连接核验失败，只对 Topic、Connector 已建且 running 或失败的当前代次，在核领取、任务与源身份后，用消费连接只读查分区 0。不入组、不读正文、不写目标。无法确认缺口保留原启动错误，WAL 和监控快照不能代验。
+- **判定**　仅所需位置严格早于最早保留位置才确认丢失。范围不可读、异常、位点超前或仅报越界均失败停读，退避复核。普通业务 Kafka 不套用此阻断规则。
 - 有效领取者在执行收尾事务中核对任务、当前代次和平台位点，将执行记为失败，释放租约，任务置为 `blocked`，持久保存 `cdc_buffer_loss`（代次、分区、所需位点、最早保留位点）。执行原因 `buffer_position_lost`，不排队自动恢复。Start、Resume、Pause 和失败执行 Retry 返回 409，错误码 `transfer_cdc_buffer_position_lost`。重新授权和结构审批均不能解除。永久停止请求保留阻断至捕获清理成功，清理失败时仍可重试停止。源端沿用既有捕获策略，不自动清理。管理员核对现场后显式永久 Stop，再以新任务、新目标表和逐表批准重建初始快照。
 - PostgreSQL CDC 已有目标提交进度或已应用初始快照的代次，由 Transfer 捕获控制端读取本代次的提交事实，并通过现有 Connect `GET /connectors/{name}/offsets` 核验原 source partition 和可续读的 PostgreSQL LSN。已有进度的代次缺少可核验偏移、偏移属于其他 partition 或仍处于未完成快照时，恢复返回 `409 Conflict`，保留原代次、复制槽、topic 及位点。Connect 或提交事实暂时读不出时返回 `503 Service Unavailable`，可重新发起同一恢复请求。两类失败都须发生在 Connect 激活、配置变更、恢复或创建目标应用 execution 前。目标提交位点证明目标已应用的范围，不能替代 Connect 的源偏移。
 - 尚无捕获代次的合法首次 Start 可以从空源偏移启动初始快照。已有捕获代次且尚无目标提交进度的中断初始化另按现有启动和恢复契约处理。目标已提交的代次不得因偏移缺失而按首次启动重新做快照。
-- CDC 任务处于 `status=blocked` 时，Start 和 Resume 必须返回 `409 Conflict`。对该任务的失败 execution 调用 `POST /executions/:execution_id/retry` 同样返回 `409 Conflict`。结构变更阻断时，只有可审批的 pending additive schema change request 经专用 API 标记为 `applied` 后，任务才收敛为 `status=idle, desired_state=paused`，由用户显式 Resume。 [审批落库与显式恢复](#审批落库与显式恢复)
-- `stop` 是数据库 CDC task 的不可逆终态：停止目标 runtime，停止并删除 connector，删除 ADDP-owned provider 专属资源、data/schema-history topic、consumer group 和 ACL，使原 capture generation 失效。已停止任务不得再次 start/resume；重新同步必须创建新任务和新目标表并重新 initial snapshot。
-   `desired_state=stopped` 同时也是 continuous task definition 的初始值，因此不能单独作为数据库 CDC 已进入不可逆终态的判据。永久停止必须以 `transfer.capture_resources` 中当前 generation 的 `status=stopped` 为事实；尚无 capture generation 的新任务允许首次 start。`status=cleanup_failed` 表示不可逆 Stop 已开始但资源清理未完成，此时只允许重试 Stop 清理，不允许 start/resume。
+- **阻塞**　`status=blocked` 时 Start、Resume 和失败执行 `POST /executions/:execution_id/retry` 均返回 `409 Conflict`。结构阻塞只沿[审批落库与显式恢复](#审批落库与显式恢复)解除。
+- **永久停止**　`desired_state=stopped` 也用于新任务，不能据此判定。以 `transfer.capture_resources` 当前代次 `status=stopped` 为准。无代次可首次 start。`status=cleanup_failed` 只准重试 Stop 清理。两种终态均禁 start/resume，重新同步须新任务、新目标表及新 initial snapshot。
 
 #### 停止确认与清理顺序
 
-- Stop API 必须由服务端要求显式不可逆确认，不能只依赖前端弹窗；沿用唯一 `POST /task-definitions/:id/stop` 路由，CDC task 请求体必须提交 `confirmed=true` 且 `confirmation_text` 与当前任务名称完全一致。Console 同时使用 danger 样式二次确认并要求输入任务名称，明确说明不能恢复、内部捕获资源会被删除且重新同步必须新建任务。普通业务 Kafka continuous stop 不要求该请求体，仍按其既有可恢复 committed-position 语义处理，不能混用 CDC 的终态提示。
+- 服务端 `POST /task-definitions/:id/stop` 强制 CDC 提交 `confirmed=true` 且 `confirmation_text` 与当前任务名完全一致。Console 另以 danger 二次确认并要求输入名称，明确永久停止、删除内部捕获资源及重建要求。普通业务 Kafka continuous stop 不要求此请求体，按 committed position 可恢复，不用 CDC 终态提示。
 - Stop 先等待 continuous runtime owner 释放或 lease 过期，再删除 connector，按 provider 清理 generation-owned 源端资源，最后删除 consumer group、数据 topic、MySQL/Oracle schema-history topic 及其 ACL。
 - Oracle Spatial 镜像表、行级触发器和 DDL guard 则属于 generation-owned Provider 资源：创建时必须拒绝同名非 ADDP 对象，Stop 必须先删除 connector，再核对源连接、schema、源表和对象身份，随后删除 DDL guard、行级触发器和镜像表；任一步失败进入 `cleanup_failed`，不得遗留第二条清理路径。
 
