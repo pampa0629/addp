@@ -9,6 +9,7 @@ import (
 	"github.com/addp/common/client"
 	serviceauthorization "github.com/addp/service/internal/authorization"
 	"github.com/addp/service/internal/models"
+	"github.com/addp/service/internal/repository"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -29,19 +30,23 @@ type QueryAccessGrant struct {
 	GrantedAt time.Time `json:"granted_at"`
 }
 
-func (s *QueryAccess) requireCreator(ctx context.Context, tenant, actor, id uint) error {
-	var row models.QueryService
-	if err := s.db.WithContext(ctx).Select("created_by").Where("tenant_id = ? AND id = ?", tenant, id).Take(&row).Error; err != nil {
+func (s *QueryAccess) requireManager(ctx context.Context, tenant, actor, id uint) error {
+	a := repository.Actor(ctx)
+	if !a.Valid(tenant) || a.Principal != actor {
+		return commonapi.ErrForbidden
+	}
+	r, err := repository.ResponsibilityFor(s.db.WithContext(ctx), a, "query", id, false)
+	if err != nil {
 		return err
 	}
-	if actor == 0 || row.CreatedBy != actor {
+	if !r.Owner && !r.Manager {
 		return commonapi.ErrForbidden
 	}
 	return nil
 }
 
 func (s *QueryAccess) List(ctx context.Context, tenant, actor, id uint) ([]QueryAccessGrant, error) {
-	if err := s.requireCreator(ctx, tenant, actor, id); err != nil {
+	if err := s.requireManager(ctx, tenant, actor, id); err != nil {
 		return nil, err
 	}
 	var rows []models.QueryAccessRule
@@ -61,20 +66,22 @@ func (s *QueryAccess) List(ctx context.Context, tenant, actor, id uint) ([]Query
 }
 
 func (s *QueryAccess) Search(ctx context.Context, tenant, actor, id uint, term string) ([]client.ServiceMember, error) {
-	if err := s.requireCreator(ctx, tenant, actor, id); err != nil {
+	if err := s.requireManager(ctx, tenant, actor, id); err != nil {
 		return nil, err
 	}
 	return searchMembers(ctx, s.system.WithTenantID(tenant), term)
 }
 
 func (s *QueryAccess) Change(ctx context.Context, tenant, actor, id, recipient uint, allow bool) error {
-	if err := s.requireCreator(ctx, tenant, actor, id); err != nil {
+	if err := s.requireManager(ctx, tenant, actor, id); err != nil {
 		return err
 	}
 	if !allow {
-		return s.db.WithContext(ctx).Model(&models.QueryAccessRule{}).
-			Where("tenant_id = ? AND query_service_id = ? AND membership_id = ? AND revoked_at IS NULL", tenant, id, recipient).
-			Update("revoked_at", time.Now().UTC()).Error
+		return changeServiceAccess(ctx, s.db, "query", id, false, func(tx *gorm.DB) error {
+			return tx.Model(&models.QueryAccessRule{}).
+				Where("tenant_id = ? AND query_service_id = ? AND membership_id = ? AND revoked_at IS NULL", tenant, id, recipient).
+				Update("revoked_at", time.Now().UTC()).Error
+		})
 	}
 	if err := s.system.WithTenantID(tenant).CheckServiceMapRecipient(ctx, recipient); err != nil {
 		if status, _ := client.SystemAPIStatusCode(err); status == http.StatusForbidden {
@@ -86,17 +93,16 @@ func (s *QueryAccess) Change(ctx context.Context, tenant, actor, id, recipient u
 		TenantID: tenant, QueryServiceID: id, MembershipID: recipient, OwnerID: actor,
 		Permission: invokeQuery, Effect: "allow", GrantedAt: time.Now().UTC(),
 	}
-	return s.db.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "query_service_id"}, {Name: "membership_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"owner_id", "permission", "effect", "granted_at", "revoked_at"}),
-	}).Create(&row).Error
+	return changeServiceAccess(ctx, s.db, "query", id, false, func(tx *gorm.DB) error {
+		return tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "query_service_id"}, {Name: "membership_id"}},
+			DoUpdates: clause.AssignmentColumns([]string{"owner_id", "permission", "effect", "granted_at", "revoked_at"}),
+		}).Create(&row).Error
+	})
 }
 
-func (s *QueryAccess) Allows(ctx context.Context, tenant, membership, id uint) bool {
-	if tenant == 0 || membership == 0 {
-		return false
-	}
-	var row models.QueryAccessRule
-	err := s.db.WithContext(ctx).Where("tenant_id = ? AND query_service_id = ? AND membership_id = ? AND permission = ? AND effect = ? AND revoked_at IS NULL", tenant, id, membership, invokeQuery, "allow").Take(&row).Error
-	return err == nil
+func (s *QueryAccess) Allows(ctx context.Context, a models.ServiceActor, id uint) bool {
+	var count int64
+	err := repository.ServiceScope(s.db.WithContext(ctx).Model(&models.QueryService{}), a, a.Tenant, "query", true).Where("id=?", id).Count(&count).Error
+	return err == nil && count == 1
 }

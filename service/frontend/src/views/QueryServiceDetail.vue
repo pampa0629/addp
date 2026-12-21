@@ -2,14 +2,14 @@
   <ServiceDetail kind="query" :service="service" :loading="loading" @back="goBack">
     <template #actions>
       <el-button
-        v-if="service && auth.hasPermission('service.definition.update')"
+        v-if="service?.can_manage && auth.hasPermission('service.definition.update') && auth.hasPermission(service.status === 'active' ? 'service.definition.offline' : 'service.definition.publish')"
         :type="service.status === 'active' ? 'warning' : 'primary'"
         :loading="statusUpdating"
         :disabled="loading || previewLoading || versionConflict || (service.status !== 'active' && metricBindingRequired)"
         @click="toggleServiceStatus"
       >{{ t(service.status === 'active' ? 'service.query.deactivate' : 'service.query.activate') }}</el-button>
-      <el-button v-if="auth.hasPermission('service.definition.update')" @click="goToEdit">{{ t('service.common.edit') }}</el-button>
-      <el-button v-if="auth.hasPermission('service.definition.delete')" type="danger" :disabled="versionConflict || statusUpdating" @click="handleDelete">{{ t('service.common.delete') }}</el-button>
+      <el-button v-if="service?.can_manage && auth.hasPermission('service.definition.update')" @click="goToEdit">{{ t('service.common.edit') }}</el-button>
+      <el-button v-if="service?.service_owner && auth.hasPermission('service.definition.delete')" type="danger" :disabled="versionConflict || statusUpdating" @click="handleDelete">{{ t('service.common.delete') }}</el-button>
     </template>
     <template #feedback>
       <el-alert v-if="versionConflict" type="warning" :closable="false" style="margin-bottom: 16px">
@@ -253,7 +253,7 @@
         </div>
       </el-card>
     </template>
-    <template #invoke>
+    <template v-if="service?.can_manage" #invoke>
       <el-card :header="t('service.query.cardEndpoints')">
         <!-- REST API 端点 -->
         <div v-if="isProtocolEnabled('rest_api')" class="endpoint-item">

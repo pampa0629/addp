@@ -100,8 +100,11 @@ func TestConsumerCatalogAgainstMySQL(t *testing.T) {
 	if err := db.Exec(`CREATE TABLE service.query_services (
 		id BIGINT PRIMARY KEY AUTO_INCREMENT, tenant_id BIGINT, service_name VARCHAR(255), title VARCHAR(255),
 		description TEXT, config_type VARCHAR(50), engine_id BIGINT, sql_query TEXT, status VARCHAR(50),
-		data_config JSON, protocols JSON, named_parameters JSON, created_by BIGINT, created_at DATETIME, updated_at DATETIME
+		data_config JSON, protocols JSON, named_parameters JSON, owner_membership_id BIGINT DEFAULT 0, public_access BOOLEAN DEFAULT false, created_by BIGINT DEFAULT 1, created_at DATETIME, updated_at DATETIME
 	)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&models.ServiceManager{}, &models.QueryAccessRule{}); err != nil {
 		t.Fatal(err)
 	}
 	checkConsumerCatalog(t, db)
@@ -112,7 +115,7 @@ func TestConsumerCatalogAgainstMySQL(t *testing.T) {
 		(8,'foreign','Sales','analytical','{"source_snapshot":{"metric_source":{"implementation_id":9007199254740993,"revision_id":2}}}')`).Error; err != nil {
 		t.Fatal(err)
 	}
-	rows, total, err := NewQueryServiceRepository(db).List(7, 0, 10, models.QueryServiceListFilter{
+	rows, total, err := NewQueryServiceRepository(db).List(7, 0, 10, models.QueryServiceListFilter{Actor: models.ServiceActor{Tenant: 7, Principal: 1, Membership: 2},
 		Search: "sAlEs", MetricSource: &models.MetricSourceRequest{ImplementationID: 9007199254740993, RevisionID: 2},
 	})
 	if err != nil || total != 1 || len(rows) != 1 || rows[0].ServiceName != "sales" {
@@ -141,7 +144,40 @@ func checkConsumerCatalog(t *testing.T, tx *gorm.DB) {
 	}
 	repo := NewQueryServiceRepository(tx)
 
-	firstPage, total, err := repo.ListConsumerServices(models.ConsumerServiceListFilter{
+	// Workbench must see only the authorized service, including the total
+	// and direct descriptor. A grant on a map with this ID cannot qualify.
+	viewer := models.ServiceActor{Tenant: 7, Principal: 33, Membership: 26}
+	check := func(want int64) {
+		t.Helper()
+		rows, total, err := repo.ListConsumerServices(models.ConsumerServiceListFilter{TenantID: 7, Actor: viewer, Limit: 1})
+		if err != nil || total != want || int64(len(rows)) != want || (want == 1 && rows[0].ID != fixtures[1].ID) {
+			t.Fatalf("scoped page total=%d rows=%v err=%v", total, rows, err)
+		}
+		_, err = repo.GetConsumerServiceByID(7, fixtures[1].ID, viewer)
+		if (want == 0 && !errors.Is(err, commonapi.ErrNotFound)) || (want == 1 && err != nil) {
+			t.Fatalf("descriptor count=%d err=%v", want, err)
+		}
+	}
+	manager := models.ServiceManager{TenantID: 7, ServiceType: "map", ServiceID: fixtures[1].ID, MembershipID: 26}
+	if err := tx.Create(&manager).Error; err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	grant := models.QueryAccessRule{TenantID: 7, QueryServiceID: fixtures[1].ID, MembershipID: 26, OwnerID: 1, Permission: "service.data_read.execute", Effect: "allow", GrantedAt: time.Now().UTC()}
+	if err := tx.Create(&grant).Error; err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	if err := tx.Model(&grant).Update("revoked_at", time.Now().UTC()).Error; err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	manager.ServiceType = "query"
+	if err := tx.Create(&manager).Error; err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	firstPage, total, err := repo.ListConsumerServices(models.ConsumerServiceListFilter{Actor: models.ServiceActor{Tenant: 7, Principal: 1, Membership: 2},
 		TenantID: 7, Offset: 0, Limit: 1,
 	})
 	if err != nil {
@@ -150,7 +186,7 @@ func checkConsumerCatalog(t *testing.T, tx *gorm.DB) {
 	if total != 2 || len(firstPage) != 1 || firstPage[0].ServiceName != "alpha" {
 		t.Fatalf("first page = %#v total=%d", firstPage, total)
 	}
-	spatial, total, err := repo.ListConsumerServices(models.ConsumerServiceListFilter{
+	spatial, total, err := repo.ListConsumerServices(models.ConsumerServiceListFilter{Actor: models.ServiceActor{Tenant: 7, Principal: 1, Membership: 2},
 		TenantID: 7, OutputKind: models.ConsumerOutputKindSpatialTabular, Offset: 0, Limit: 20,
 	})
 	if err != nil {
@@ -159,11 +195,11 @@ func checkConsumerCatalog(t *testing.T, tx *gorm.DB) {
 	if total != 1 || len(spatial) != 1 || spatial[0].ServiceName != "beta" {
 		t.Fatalf("spatial list = %#v total=%d", spatial, total)
 	}
-	tabular, total, err := repo.ListConsumerServices(models.ConsumerServiceListFilter{TenantID: 7, OutputKind: models.ConsumerOutputKindTabular, Limit: 20})
+	tabular, total, err := repo.ListConsumerServices(models.ConsumerServiceListFilter{Actor: models.ServiceActor{Tenant: 7, Principal: 1, Membership: 2}, TenantID: 7, OutputKind: models.ConsumerOutputKindTabular, Limit: 20})
 	if err != nil || total != 1 || len(tabular) != 1 || tabular[0].ServiceName != "alpha" {
 		t.Fatalf("tabular list=%v total=%d error=%v", tabular, total, err)
 	}
-	searched, total, err := repo.ListConsumerServices(models.ConsumerServiceListFilter{
+	searched, total, err := repo.ListConsumerServices(models.ConsumerServiceListFilter{Actor: models.ServiceActor{Tenant: 7, Principal: 1, Membership: 2},
 		TenantID: 7, Search: "sPaTiAl", Offset: 0, Limit: 20,
 	})
 	if err != nil {
@@ -172,10 +208,10 @@ func checkConsumerCatalog(t *testing.T, tx *gorm.DB) {
 	if total != 1 || len(searched) != 1 || searched[0].ServiceName != "beta" {
 		t.Fatalf("searched list = %#v total=%d", searched, total)
 	}
-	if _, err := repo.GetConsumerServiceByID(7, fixtures[2].ID); !errors.Is(err, commonapi.ErrNotFound) {
+	if _, err := repo.GetConsumerServiceByID(7, fixtures[2].ID, models.ServiceActor{Tenant: 7, Principal: 1, Membership: 2}); !errors.Is(err, commonapi.ErrNotFound) {
 		t.Fatalf("inactive detail error = %v, want not found", err)
 	}
-	if detail, err := repo.GetConsumerServiceByID(7, fixtures[1].ID); err != nil || detail.ServiceName != "beta" {
+	if detail, err := repo.GetConsumerServiceByID(7, fixtures[1].ID, models.ServiceActor{Tenant: 7, Principal: 1, Membership: 2}); err != nil || detail.ServiceName != "beta" {
 		t.Fatalf("consumer detail = %#v error=%v", detail, err)
 	}
 }

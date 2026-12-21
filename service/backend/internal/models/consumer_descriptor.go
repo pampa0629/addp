@@ -153,6 +153,7 @@ type ConsumerGeometryField struct {
 }
 
 type ConsumerServiceListFilter struct {
+	Actor      ServiceActor
 	TenantID   uint
 	Search     string
 	OutputKind string

@@ -23,7 +23,7 @@ func (r *QueryServiceRepository) ListConsumerServices(filter models.ConsumerServ
 	var services []models.QueryService
 	var total int64
 
-	query := r.consumerServicesQuery(filter.TenantID)
+	query := r.consumerServicesQuery(filter.TenantID, filter.Actor)
 	if search := strings.TrimSpace(filter.Search); search != "" {
 		pattern := "%" + search + "%"
 		query = query.Where("LOWER(title) LIKE LOWER(?) OR LOWER(description) LIKE LOWER(?)", pattern, pattern)
@@ -56,16 +56,16 @@ func (r *QueryServiceRepository) ListConsumerServices(filter models.ConsumerServ
 // GetConsumerServiceByID applies the same owner resource policy used by the
 // catalog list. Unavailable services are therefore indistinguishable from
 // missing services at the consumer boundary.
-func (r *QueryServiceRepository) GetConsumerServiceByID(tenantID, serviceID uint) (*models.QueryService, error) {
+func (r *QueryServiceRepository) GetConsumerServiceByID(tenantID, serviceID uint, actor models.ServiceActor) (*models.QueryService, error) {
 	var service models.QueryService
-	if err := r.consumerServicesQuery(tenantID).Where("id = ?", serviceID).First(&service).Error; err != nil {
+	if err := r.consumerServicesQuery(tenantID, actor).Where("id = ?", serviceID).First(&service).Error; err != nil {
 		return nil, commonrepo.WrapDBError(err)
 	}
 	return &service, nil
 }
 
-func (r *QueryServiceRepository) consumerServicesQuery(tenantID uint) *gorm.DB {
-	query := r.db.Model(&models.QueryService{}).Where("tenant_id = ? AND status = ?", tenantID, "active")
+func (r *QueryServiceRepository) consumerServicesQuery(tenantID uint, actor models.ServiceActor) *gorm.DB {
+	query := ServiceScope(r.db.Model(&models.QueryService{}), actor, tenantID, "query", true).Where("status = ?", "active")
 	if r.db.Dialector.Name() == "mysql" {
 		return query.Where(`JSON_EXTRACT(protocols, '$.rest_api.enabled') = CAST('true' AS JSON)`)
 	}
@@ -126,7 +126,12 @@ func (r *QueryServiceRepository) List(tenantID uint, offset int, limit int, filt
 	var services []models.QueryService
 	var total int64
 
-	query := r.db.Where("tenant_id = ?", tenantID)
+	query := ServiceScope(r.db, filter.Actor, tenantID, "query", false)
+	if filter.Actor.Valid(tenantID) && filter.Actor.ManageApplications && filter.MetricSource == nil {
+		managed := query.Model(&models.QueryService{}).Select("id")
+		delegated := ApplicationServices(r.db, filter.Actor, "query")
+		query = r.db.Where("tenant_id=? AND (id IN (?) OR id IN (?))", tenantID, managed, delegated).Select("*, id NOT IN (?) AS access_only", managed)
+	}
 	if filter.Search != "" {
 		query = query.Where("(LOWER(title) LIKE LOWER(?) OR LOWER(service_name) LIKE LOWER(?))", "%"+filter.Search+"%", "%"+filter.Search+"%")
 	}
@@ -171,6 +176,9 @@ func (r *QueryServiceRepository) Delete(ctx context.Context, id, tenantID uint, 
 		var item models.QueryService
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND tenant_id = ?", id, tenantID).First(&item).Error; err != nil {
 			return commonrepo.WrapDBError(err)
+		}
+		if a, scoped := ctx.Value(actorKey{}).(models.ServiceActor); scoped && !a.Owns(tenantID, item.OwnerMembershipID, item.CreatedBy) {
+			return commonapi.ErrForbidden
 		}
 		if version <= 0 || item.Version != version {
 			return commonapi.ErrConflict
@@ -240,6 +248,15 @@ func (r *QueryServiceRepository) UpdateVersioned(ctx context.Context, id, tenant
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND tenant_id = ?", id, tenantID).First(&item).Error; err != nil {
 			return commonrepo.WrapDBError(err)
+		}
+		if a, scoped := ctx.Value(actorKey{}).(models.ServiceActor); scoped && !a.Owns(tenantID, item.OwnerMembershipID, item.CreatedBy) {
+			ok, err := IsManager(tx, a, "query", id)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return commonapi.ErrForbidden
+			}
 		}
 		if version <= 0 || item.Version != version {
 			return commonapi.ErrConflict

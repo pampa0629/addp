@@ -109,4 +109,71 @@ func TestTileServiceGlobalNameAgainstPostgres(t *testing.T) {
 	if err != nil || winner.TenantID != 7 || winner.Title != "Original" || len(winner.Layers) != 0 {
 		t.Fatalf("original service changed: %+v, err=%v", winner, err)
 	}
+
+	t.Run("maintenance-ownership-and-reads", func(t *testing.T) {
+		// Reconstruct the two previous installations inside the disposable
+		// schema transaction. Each upgrade must preserve the prior owner's data.
+		exec := func(stmt string) {
+			t.Helper()
+			if err := tx.Exec(stmt).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		exec("DROP SCHEMA service CASCADE")
+		check := func() {
+			t.Helper()
+			if err := prepare(); err != nil {
+				t.Fatal(err)
+			}
+			if err := schema.Require(tx, "service", 14); err != nil {
+				t.Fatal(err)
+			}
+			var n int64
+			if err := tx.Model(&models.ProtectionRead{}).Count(&n).Error; err != nil || n != 0 {
+				t.Fatalf("read registry %d: %v", n, err)
+			}
+			if !tx.Migrator().HasColumn(&models.QueryService{}, "owner_membership_id") {
+				t.Fatal("missing query ownership")
+			}
+		}
+		check()
+		exec("INSERT INTO service.maintenance_progress (job,slot,last_id,upper_id) VALUES ('health-check',100,3,9)")
+		exec("INSERT INTO service.map_services (id,tenant_id,name,title,serving_engine_id,source_item_id,map_name,publisher_id) VALUES (11,7,'legacy','Legacy',14,21,'Example',42)")
+		exec("INSERT INTO service.map_access_rules (tenant_id,map_service_id,membership_id,publisher_id,permission,effect,granted_at,revoked_at) VALUES (7,11,42,42,'wms','allow',now(),now())")
+		exec("DROP TABLE service.service_managers")
+		exec("ALTER TABLE service.query_services DROP COLUMN owner_membership_id")
+		exec("ALTER TABLE service.map_services DROP COLUMN created_by,DROP COLUMN owner_membership_id")
+		for _, previous := range []int64{12, 13} {
+			if previous == 13 {
+				exec("UPDATE service.map_services SET owner_membership_id=55, created_by=43 WHERE id=11")
+				exec("INSERT INTO service.service_managers (tenant_id,service_type,service_id,membership_id) VALUES (7,'map',11,56)")
+			}
+			exec("DROP TABLE service.protection_reads")
+			if err := tx.Exec("UPDATE service.startup_schema_revision SET version=?", previous).Error; err != nil {
+				t.Fatal(err)
+			}
+			if schema.Require(tx, "service", 14) == nil {
+				t.Fatal("runtime accepted old schema")
+			}
+			check()
+			var n int64
+			for _, q := range []string{
+				"SELECT COUNT(*) FROM service.maintenance_progress WHERE job='health-check' AND slot=100 AND last_id=3 AND upper_id=9",
+				"SELECT COUNT(*) FROM service.map_access_rules WHERE tenant_id=7 AND map_service_id=11 AND membership_id=42 AND revoked_at IS NOT NULL",
+				"SELECT COUNT(*) FROM service.map_services WHERE id=11 AND tenant_id=7 AND publisher_id=42",
+			} {
+				if err := tx.Raw(q).Scan(&n).Error; err != nil || n != 1 {
+					t.Fatalf("upgrade %d, lost data: %s %v", previous, q, err)
+				}
+			}
+			if previous == 12 {
+				if err := tx.Model(&models.ServiceManager{}).Count(&n).Error; err != nil || n != 0 {
+					t.Fatalf("invented manager: %d %v", n, err)
+				}
+			} else if err := tx.Raw("SELECT COUNT(*) FROM service.service_managers m JOIN service.map_services s ON m.tenant_id=s.tenant_id AND m.service_id=s.id WHERE m.tenant_id=7 AND m.service_type='map' AND m.membership_id=56 AND s.id=11 AND s.created_by=43 AND s.owner_membership_id=55").Scan(&n).Error; err != nil || n != 1 {
+				t.Fatalf("lost manager: %d %v", n, err)
+			}
+			t.Logf("PostgreSQL Service upgrade %d→14 retained progress and authorization", previous)
+		}
+	})
 }
