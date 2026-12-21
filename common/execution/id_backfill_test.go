@@ -34,7 +34,7 @@ func TestOceanBaseExecutionIDBackfill(t *testing.T) {
 		t.Skip("requires disposable OceanBase Common installation")
 	}
 	hosts := strings.Split(os.Getenv("ADDP_TEST_OB_ID_HOSTS"), ",")
-	if len(hosts) != 3 || os.Getenv("ADDP_INFRA_DATABASE_PROVIDER") != "mysql" || os.Getenv("ADDP_DATABASE_DEPLOY_USER") != "" || os.Getenv("ADDP_DATABASE_DEPLOY_PASSWORD") != "" {
+	if len(hosts) != 3 || os.Getenv("ADDP_INFRA_DATABASE_PROVIDER") != "oceanbase" || os.Getenv("ADDP_DATABASE_DEPLOY_USER") != "" || os.Getenv("ADDP_DATABASE_DEPLOY_PASSWORD") != "" {
 		t.Fatal("expected three OBServers and only the Common runtime identity")
 	}
 	seen := map[netip.Addr]bool{}

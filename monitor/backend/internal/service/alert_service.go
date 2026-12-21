@@ -97,15 +97,12 @@ func (s *AlertService) evaluate(ctx context.Context, clock func() time.Time) err
 }
 
 func (s *AlertService) evaluateContinuousSignals(ctx context.Context, now time.Time) ([]activeAlertSignal, error) {
-	latestIDs := s.db.WithContext(ctx).Table("common.task_executions").Select("MAX(id)").
-		Where("module = ? AND task_type = ?", commonExecution.ModuleTransfer, commonExecution.TaskTypeSync).
-		Where("source_task_id IS NOT NULL AND source_task_id <> ''").
-		Where("parent_execution_id IS NULL").
-		Group("tenant_id, module, task_type, source_task_id")
+	latestIDs := commonExecution.LatestRootIDs(s.db.WithContext(ctx).
+		Where("module = ? AND task_type = ?", commonExecution.ModuleTransfer, commonExecution.TaskTypeSync))
 	var executions []commonExecution.TaskExecution
 	err := s.db.WithContext(ctx).
 		Where("id IN (?)", latestIDs).
-		Order("id DESC").Find(&executions).Error
+		Order(commonExecution.NewestFirst).Find(&executions).Error
 	if err != nil {
 		return nil, err
 	}
@@ -145,30 +142,14 @@ func (s *AlertService) evaluateRuleSignals(ctx context.Context) ([]activeAlertSi
 		if monitorModels.IsCDCPerformanceRule(rule.RuleType) {
 			continue
 		}
-		var latestExecution commonExecution.TaskExecution
-		err := s.db.WithContext(ctx).
-			Where("tenant_id = ? AND module = ? AND task_type = ? AND source_task_id = ?", rule.TenantID, rule.Module, rule.TaskType, rule.SourceTaskID).
-			Where("parent_execution_id IS NULL").Order("id DESC").First(&latestExecution).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if isContinuousExecution(latestExecution) {
-			continue
-		}
 		limit := 1
 		if rule.RuleType == monitorModels.AlertRuleConsecutiveFailures {
 			limit = rule.FailureThreshold
 		}
 		var executions []commonExecution.TaskExecution
-		query := s.db.WithContext(ctx).
-			Where("tenant_id = ? AND module = ? AND task_type = ? AND source_task_id = ?", rule.TenantID, rule.Module, rule.TaskType, rule.SourceTaskID).
-			Where("parent_execution_id IS NULL").
+		query := ruleRoots(s.db.WithContext(ctx), rule.TenantID, rule.Module, rule.TaskType, rule.SourceTaskID).
 			Where("status IN ?", []string{commonExecution.ExecutionStatusSuccess, commonExecution.ExecutionStatusFailed, commonExecution.ExecutionStatusTimeout}).
-			Order("id DESC").Limit(limit)
-		query = query.Where(nonContinuousExecutionCondition(s.db))
+			Order(commonExecution.NewestFirst).Limit(limit)
 		if err := query.Find(&executions).Error; err != nil {
 			return nil, err
 		}

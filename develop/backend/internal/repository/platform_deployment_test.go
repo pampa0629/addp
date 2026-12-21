@@ -36,6 +36,10 @@ func TestInstalledDevelopTask(t *testing.T) {
 	if err := repo.Create(&task); err != nil {
 		t.Fatal(err)
 	}
+	var stored models.DevTask
+	if err := db.Select("editor_layout").First(&stored, task.ID).Error; err != nil || stored.EditorLayout == nil || len(stored.EditorLayout) != 0 {
+		t.Fatalf("expected empty editor layout: %v", err)
+	}
 	filter := &models.ListDevTasksRequest{Keyword: "orderreport", Tag: "季度,报告", Page: 1, PageSize: 10}
 	rows, total, err := repo.List(filter, 7)
 	if err != nil || total != 1 || len(rows) != 1 || rows[0].ID != task.ID || len(rows[0].Tags) != 2 {

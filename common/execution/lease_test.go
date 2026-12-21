@@ -2,8 +2,10 @@ package execution_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"testing"
 	"time"
 
@@ -283,4 +285,267 @@ func newLeaseTestDB(t *testing.T) *gorm.DB {
 		t.Fatalf("ensure execution store: %v", err)
 	}
 	return db
+}
+
+func TestLeaseMicrosecondBoundary(t *testing.T) {
+	ctx := t.Context()
+	start := time.Date(2026, 12, 31, 23, 59, 59, 999999000, time.FixedZone("UTC+8", 8*3600))
+	for _, delta := range []time.Duration{-time.Microsecond, 0, time.Microsecond} {
+		t.Run(delta.String(), func(t *testing.T) {
+			db := newLeaseTestDB(t)
+			now := start
+			db.NowFunc = func() time.Time { return now }
+			item := execution.TaskExecution{
+				TenantID: 7, ExecutionID: "clock", Module: execution.ModuleMeta, TaskType: execution.TaskTypeScan,
+				Source: execution.ModuleMeta, Status: execution.ExecutionStatusPending, ExecutionBoundary: execution.ExecutionBoundaryBounded,
+				TriggerType: execution.TriggerTypeManual, CreatedAt: start.UTC(), UpdatedAt: start.UTC(),
+			}
+			if err := db.Create(&item).Error; err != nil {
+				t.Fatal(err)
+			}
+			id := execution.PendingIdentity{TenantID: item.TenantID, ExecutionID: item.ExecutionID, Module: item.Module, TaskType: item.TaskType, Source: item.Source}
+			opts := execution.ClaimOptions{Module: item.Module, TaskType: item.TaskType, WorkerID: "clock-worker", LeaseDuration: time.Minute + 999*time.Nanosecond}
+			short := opts
+			short.LeaseDuration = time.Microsecond - time.Nanosecond
+			if _, _, err := execution.ClaimNext(ctx, db, short); err == nil {
+				t.Fatal("accepted a zero-length stored lease")
+			}
+			deadline := start.UTC().Add(-delta + 999*time.Nanosecond)
+			claimed, lease, err := execution.ClaimPending(ctx, db, id, opts, &deadline)
+			if delta >= 0 {
+				if !errors.Is(err, commonapi.ErrConflict) || lease != nil {
+					t.Fatalf("admitted after deadline: %v", err)
+				}
+				claimed, lease, err = execution.ClaimPending(ctx, db, id, opts, nil)
+			}
+			expiry := start.Add(time.Minute).UTC()
+			if err != nil || lease == nil || claimed == nil || claimed.LeaseExpiresAt == nil || !claimed.LeaseExpiresAt.Equal(expiry) {
+				t.Fatalf("claim deadline must match microsecond storage: %+v, %v", claimed, err)
+			}
+			if err := execution.RenewLease(ctx, db, *lease, short.LeaseDuration); err == nil {
+				t.Fatal("accepted zero-length renewal")
+			}
+			now = expiry.Add(delta)
+			var count int64
+			if err := execution.WithActiveLease(db, *lease).Count(&count).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Transaction(func(tx *gorm.DB) error {
+				rows, err := execution.FindExpiredForUpdate(ctx, tx, execution.ExpiredOptions{Module: item.Module, TaskType: item.TaskType})
+				if err == nil && (count+int64(len(rows)) != 1 || (count == 1) != (delta < 0)) {
+					t.Fatalf("active=%d expired=%d", count, len(rows))
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			err = execution.RenewLease(ctx, db, *lease, opts.LeaseDuration)
+			if delta < 0 {
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got execution.TaskExecution
+				if err := db.First(&got).Error; err != nil || got.LeaseExpiresAt == nil || !got.LeaseExpiresAt.Equal(now.Add(time.Minute)) {
+					t.Fatalf("renewed deadline=%v err=%v", got.LeaseExpiresAt, err)
+				}
+				return
+			}
+			if !errors.Is(err, commonapi.ErrConflict) {
+				t.Fatalf("expired renew: %v", err)
+			}
+			if err := execution.CompleteWithLease(ctx, db, *lease, execution.ExecutionStatusSuccess, nil); !errors.Is(err, commonapi.ErrConflict) {
+				t.Fatalf("expired completion: %v", err)
+			}
+			if err := execution.RetryExpired(ctx, db, *lease, "reclaim"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// Keep the SQLite transactions real and inject failures at their boundaries.
+var errRollbackRequired = errors.New("rollback required")
+
+type renewalDialect struct{ *sqlite.Dialector }
+
+func (renewalDialect) IsOceanBase() bool { return true }
+func (renewalDialect) RequiresTransactionRollback(err error) bool {
+	return errors.Is(err, errRollbackRequired)
+}
+
+type renewalPool struct {
+	*sql.DB
+	begins, commits, rollbacks int
+	afterRollback              func() error
+	commitError                error
+}
+
+func (p *renewalPool) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.ConnPool, error) {
+	p.begins++
+	tx, err := p.DB.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &renewalTx{tx, p}, nil
+}
+
+type renewalTx struct {
+	*sql.Tx
+	pool *renewalPool
+}
+
+func (tx *renewalTx) Commit() error {
+	tx.pool.commits++
+	if err := tx.Tx.Commit(); err != nil {
+		return err
+	}
+	return tx.pool.commitError
+}
+
+func (tx *renewalTx) Rollback() error {
+	if err := tx.Tx.Rollback(); err != nil {
+		return err
+	}
+	tx.pool.rollbacks++
+	if tx.pool.afterRollback != nil {
+		return tx.pool.afterRollback()
+	}
+	return nil
+}
+
+func TestIndependentLeaseRenewalRollback(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		want                       error
+		begins, commits, rollbacks int
+	}{
+		{"lock", nil, 2, 1, 1},
+		{"write", nil, 2, 1, 1},
+		{"twice", errRollbackRequired, 2, 0, 2},
+		{"expired", commonapi.ErrConflict, 2, 0, 2},
+		{"lost_before_update", commonapi.ErrConflict, 2, 0, 2},
+		{"reclaimed", commonapi.ErrConflict, 2, 0, 2},
+		{"cancelled", context.Canceled, 1, 0, 1},
+		{"rollback_lost", io.ErrUnexpectedEOF, 1, 0, 1},
+		{"commit_lost", io.ErrUnexpectedEOF, 1, 1, 0},
+		{"commit_6002", errRollbackRequired, 1, 1, 0},
+		{"lock_eof", io.ErrUnexpectedEOF, 1, 0, 1},
+		{"native", errRollbackRequired, 1, 0, 1},
+		{"nested", errRollbackRequired, 1, 0, 1},
+		{"business", errRollbackRequired, 1, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			db := newLeaseTestDB(t)
+			conn, err := db.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			row := execution.TaskExecution{
+				TenantID: 7, ExecutionID: "renew", Module: execution.ModuleMeta, TaskType: execution.TaskTypeScan,
+				Source: execution.ModuleMeta, Status: execution.ExecutionStatusPending,
+				ExecutionBoundary: execution.ExecutionBoundaryBounded, TriggerType: execution.TriggerTypeManual,
+			}
+			if err := db.Create(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+			claimed, lease, err := execution.ClaimNext(ctx, db, execution.ClaimOptions{Module: row.Module, TaskType: row.TaskType, WorkerID: "worker", LeaseDuration: time.Minute})
+			if err != nil || lease == nil {
+				t.Fatalf("claim: %v", err)
+			}
+			if tc.name != "native" {
+				db.Dialector = renewalDialect{db.Dialector.(*sqlite.Dialector)}
+			}
+			pool := &renewalPool{DB: conn}
+			switch tc.name {
+			case "commit_lost", "commit_6002":
+				pool.commitError = tc.want
+			default:
+				pool.afterRollback = func() error {
+					if pool.rollbacks != 1 {
+						return nil
+					}
+					switch tc.name {
+					case "rollback_lost":
+						return io.ErrUnexpectedEOF
+					case "cancelled":
+						cancel()
+					case "expired":
+						return db.Model(&row).Update("lease_expires_at", time.Now().Add(-time.Minute)).Error
+					case "reclaimed":
+						return db.Model(&row).Update("lease_token", "replacement").Error
+					}
+					return nil
+				}
+			}
+			locks := 0
+			if err := db.Callback().Query().Before("gorm:query").Register("test:renew_lock", func(q *gorm.DB) {
+				if _, ok := q.Statement.Clauses["FOR"]; !ok {
+					return
+				}
+				locks++
+				switch tc.name {
+				case "commit_lost", "commit_6002", "write":
+					return
+				case "lock_eof":
+					q.AddError(io.ErrUnexpectedEOF)
+				default:
+					if locks == 1 || tc.name == "twice" {
+						q.AddError(errRollbackRequired)
+					}
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "write" {
+				if err := db.Callback().Update().After("gorm:update").Register("test:renew_write", func(q *gorm.DB) {
+					if locks == 1 {
+						q.AddError(errRollbackRequired)
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.name == "lost_before_update" {
+				// Simulate expiry between the second lock check and the fenced UPDATE.
+				if err := db.Callback().Update().Before("gorm:update").Register("test:expire_renewal", func(q *gorm.DB) {
+					if locks == 2 {
+						if err := q.Session(&gorm.Session{NewDB: true}).Exec("UPDATE common.task_executions SET lease_expires_at=? WHERE execution_id=?", time.Now().UTC().Add(-time.Minute), row.ExecutionID).Error; err != nil {
+							q.AddError(err)
+						}
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			session := db.WithContext(ctx)
+			session.Statement.ConnPool = pool
+			switch tc.name {
+			case "nested":
+				err = session.Transaction(func(tx *gorm.DB) error { return execution.RenewLease(ctx, tx, *lease, time.Hour) })
+			case "business":
+				err = execution.UpdateWithLease(ctx, session, *lease, map[string]any{"progress": 45})
+			default:
+				err = execution.RenewLease(ctx, session, *lease, time.Hour)
+			}
+			if !errors.Is(err, tc.want) || pool.begins != tc.begins || pool.commits != tc.commits || pool.rollbacks != tc.rollbacks || locks != tc.begins {
+				t.Fatalf("err=%v begin/commit/rollback=%d/%d/%d locks=%d", err, pool.begins, pool.commits, pool.rollbacks, locks)
+			}
+			var got execution.TaskExecution
+			if err := db.First(&got, row.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			wantToken := lease.Token
+			if tc.name == "reclaimed" {
+				wantToken = "replacement"
+			}
+			if got.LeaseExpiresAt == nil || got.LeaseExpiresAt.After(*claimed.LeaseExpiresAt) != (tc.commits == 1) ||
+				got.Attempt != lease.Attempt || got.Status != execution.ExecutionStatusRunning ||
+				got.LeaseOwner == nil || *got.LeaseOwner != lease.Owner || got.LeaseToken == nil || *got.LeaseToken != wantToken {
+				t.Fatal("unexpected lease state after renewal")
+			}
+		})
+	}
 }

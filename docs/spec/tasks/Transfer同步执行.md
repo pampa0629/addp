@@ -244,6 +244,7 @@ Topic 选择、尾部有界样本与用户确认映射的操作规则见[配置�
 #### 规则目标与最新根执行模式
 
 - 第一版租户告警规则精确绑定 `tenant + module + task_type + source_task_id`，只允许有稳定任务定义身份且 `parent_execution_id IS NULL` 的根 execution。
+- 最新根执行和最近 N 个终态根执行都按 `created_at DESC, id DESC` 排序。ID 只用于同一时刻的稳定排序。先取最新根判断模式，再按规则筛选终态。
 - 可配置目标以该任务最新根 execution 的模式为准；最新根 execution 属于 continuous session 时，不得因历史 bounded execution 将该任务继续暴露为通用规则目标。
 - 无 `source_task_id` 的 ad-hoc execution、Orchestrator 子 execution 和 System cleanup 子 execution不进入通用规则；父编排失败由 Orchestrator 根 execution 表达。
 - Monitor 的通用告警目标发现和规则创建校验必须与 System 当前已启用 TaskProvider 的非废弃 `task_capabilities[]` 取交集。

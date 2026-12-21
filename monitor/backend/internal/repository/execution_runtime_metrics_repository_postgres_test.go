@@ -146,6 +146,12 @@ func checkRuntimeMetrics(t *testing.T, db *gorm.DB) {
 			CreatedAt: now.Add(-time.Duration(queueMS) * time.Millisecond), UpdatedAt: now}
 		switch i {
 		case 0, 1:
+			if i == 0 {
+				item.Metadata = models.JSONMap{"recovery_reason": "   "}
+			} else {
+				item.Metadata = models.JSONMap{"recovery_reason": nil}
+				item.ErrorDetails = models.JSONMap{"code": "worker_LEASE_EXPIRED"}
+			}
 			started := now.Add(-time.Second)
 			length := int64(10 + 40*i)
 			completed := started.Add(time.Duration(length) * time.Millisecond)
@@ -164,7 +170,7 @@ func checkRuntimeMetrics(t *testing.T, db *gorm.DB) {
 	}
 	backlog, sample := rows[0], rows[1]
 	if backlog.TaskType != "outside_window" || backlog.PendingCount != 1 || backlog.CreatedCount != 0 ||
-		sample.TaskType != "scan" || sample.CreatedCount != 3 || sample.PendingCount != 1 ||
+		sample.TaskType != "scan" || sample.CreatedCount != 3 || sample.PendingCount != 1 || sample.RecoveryCount != 1 ||
 		math.Abs(sample.P95QueueDurationMs-190) > 0.001 || math.Abs(sample.P95ExecutionDurationMs-48) > 0.001 {
 		t.Fatalf("backlog or interpolated P95 differs: %+v", rows)
 	}

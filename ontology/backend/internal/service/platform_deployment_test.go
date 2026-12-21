@@ -29,7 +29,8 @@ func TestInstalledOntologyRevision(t *testing.T) {
 	defer pool.Close()
 	repo := repository.NewPlatformRevisionRepository(db)
 	actor := platformTestActor()
-	snapshot := platformTestSnapshot(t, "transfer.task.create", 2)
+	// Full deployments have already registered the real transfer.task.create revision.
+	snapshot := platformTestSnapshot(t, "transfer.task.fixture", 2)
 	row, err := repo.Store(t.Context(), actor, snapshot, 0)
 	if err != nil {
 		t.Fatal(err)

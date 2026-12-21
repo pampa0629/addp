@@ -54,9 +54,9 @@ async def prepare_schema(connection, owner, version, apply):
     lock = "SHA2(CONCAT('addp.schema/',DATABASE(),'/',:owner),256)"
     if await connection.scalar(text("SELECT DATABASE()")) != owner:
         raise ValueError(f"{owner} installation requires its own database")
-    if await connection.scalar(text(f"SELECT GET_LOCK({lock},30)"), params) != 1:
-        raise RuntimeError(f"{owner} database migration lock unavailable")
     try:
+        if await connection.scalar(text(f"SELECT GET_LOCK({lock},30)"), params) != 1:
+            raise RuntimeError(f"{owner} database migration lock unavailable")
         exists = await connection.scalar(text("""SELECT COUNT(*) FROM information_schema.tables
             WHERE table_schema=DATABASE() AND table_name='startup_schema_revision'"""))
         if not exists:
@@ -76,10 +76,13 @@ async def prepare_schema(connection, owner, version, apply):
         if current != version or pending:
             await connection.execute(text(f"UPDATE {table} SET version=:version,pending_version=0 WHERE owner=:owner"), params)
         await connection.commit()
-    finally:
-        await connection.rollback()
         if await connection.scalar(text(f"SELECT RELEASE_LOCK({lock})"), params) != 1:
             raise RuntimeError(f"{owner} database migration lock lost")
+    except BaseException:
+        # The lock belongs to the physical session. Closing it also rolls back
+        # pending DML. Do not reconnect to unlock or mask a lost commit reply.
+        await connection.invalidate()
+        raise
 
 
 async def install(owner, migrate):

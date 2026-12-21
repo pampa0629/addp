@@ -24,7 +24,7 @@ func leaseClockValue(db *gorm.DB, sampled time.Time) any {
 	if clock := executionClockSQL(db); clock != "" {
 		return gorm.Expr(clock)
 	}
-	return sampled.UTC()
+	return sampled.UTC().Truncate(time.Microsecond)
 }
 
 // DatabaseNow samples the database clock after ownership locks are acquired.
@@ -34,7 +34,7 @@ func DatabaseNow(db *gorm.DB) (time.Time, error) {
 	}
 	clock := executionClockSQL(db)
 	if clock == "" {
-		return time.Now().UTC(), nil
+		return db.NowFunc().UTC().Truncate(time.Microsecond), nil
 	}
 	var now time.Time
 	err := db.Session(&gorm.Session{NewDB: true}).Raw("SELECT " + clock).Scan(&now).Error
@@ -43,7 +43,7 @@ func DatabaseNow(db *gorm.DB) (time.Time, error) {
 
 // WithActiveLease scopes a read to the running bounded attempt whose lease is still valid at the database.
 func WithActiveLease(db *gorm.DB, lease Lease) *gorm.DB {
-	return ownedActiveExecution(db, lease, time.Now())
+	return ownedActiveExecution(db, lease, db.NowFunc())
 }
 
 func ownedActiveExecution(db *gorm.DB, lease Lease, now time.Time) *gorm.DB {

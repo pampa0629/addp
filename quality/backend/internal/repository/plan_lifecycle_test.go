@@ -4,15 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/addp/quality/internal/testsupport"
 	"testing"
 	"time"
 
 	commonAPI "github.com/addp/common/api"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/execution/executiontest"
+	"github.com/addp/common/infra/database/databasetest"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/quality/internal/models"
+	"github.com/addp/quality/internal/testsupport"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
@@ -393,5 +394,43 @@ func TestInterruptedAuthorizationExcludesOtherPendingWork(t *testing.T) {
 	var count int64
 	if err := db.Model(&commonExecution.TaskExecution{}).Where("status = ?", commonExecution.ExecutionStatusPending).Count(&count).Error; err != nil || count != 6 {
 		t.Fatalf("pending count %d: %v", count, err)
+	}
+}
+
+func TestInterruptedAuthorizationSkipsBusyHead(t *testing.T) {
+	db := newPlanRepositoryTestDB(t)
+	task := createPlanRepositoryTestTask(t, db, 7)
+	stamp := time.Now().UTC().Add(-3 * time.Minute)
+	var busy []any
+	for i := 0; i < 133; i++ {
+		item := newQualityRepositoryTestExecution(fmt.Sprintf("pending-%03d", i), 7, stamp)
+		item.SourceTaskID = commonExecution.NewSourceTaskIDFromInt(int(task.ID))
+		if err := db.Create(item).Error; err != nil {
+			t.Fatal(err)
+		}
+		if i < 32 {
+			busy = append(busy, item.ID)
+		}
+	}
+	locks := databasetest.SimulateOceanBaseLocks(t, db, busy...)
+	repo := NewPlanRepository(db)
+	for pass := 0; pass < 2; pass++ {
+		if err := repo.RecoverInterruptedAuthorizations(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var rows []commonExecution.TaskExecution
+		if err := db.Order("id").Find(&rows).Error; err != nil || len(rows) != 133 {
+			t.Fatalf("rows=%d: %v", len(rows), err)
+		}
+		for i, row := range rows {
+			want := commonExecution.ExecutionStatusFailed
+			if pass == 0 && (i < 32 || i == 132) {
+				want = commonExecution.ExecutionStatusPending
+			}
+			if row.Status != want {
+				t.Fatalf("pass=%d row=%d got=%s want=%s", pass, i, row.Status, want)
+			}
+		}
+		locks.Busy = nil
 	}
 }

@@ -1,9 +1,12 @@
 package schema_test
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -46,6 +49,8 @@ func TestOceanBaseCommonInstallation(t *testing.T) {
 		if err := schema.InitializeCommon(db); err != nil {
 			t.Fatal(err)
 		}
+		schema.PrepareStringOrder(t, db)
+		schema.PrepareSQLLimits(t, db)
 		return
 	}
 
@@ -86,16 +91,6 @@ func TestOceanBaseCommonRuntime(t *testing.T) {
 	if phase == "pending" {
 		return
 	}
-	t.Run("worker_commit_recovery", func(t *testing.T) {
-		host := os.Getenv("ADDP_TEST_OB_SECOND")
-		if host == "" || host == os.Getenv("ADDP_MYSQL_HOST") {
-			t.Fatal("commit recovery requires a different OBServer")
-		}
-		t.Setenv("ADDP_MYSQL_HOST", host)
-		reader, err := bootstrap.OpenPlatformRuntime(database.Config{}, "common", &gorm.Config{Logger: logger.Discard})
-		reader = checkOceanBaseCommonConnection(t, reader, err)
-		schema.CheckWorkerCommitRecovery(t, db, reader)
-	})
 	var mysqlErr *mysql.MySQLError
 	if err := db.Exec("CREATE TABLE common.fixture_runtime_ddl (id INT PRIMARY KEY)").Error; !errors.As(err, &mysqlErr) || mysqlErr.Number != 1142 {
 		t.Fatalf("runtime CREATE TABLE must fail with MySQL error 1142: %v", err)
@@ -109,6 +104,7 @@ func TestOceanBaseCommonRuntime(t *testing.T) {
 	if err := execution.CreatePending(ctx, db, &item); err != nil {
 		t.Fatal(err)
 	}
+	schema.CheckMySQLExecutionErrors(t, db, item.ExecutionID)
 	_, lease, err := execution.ClaimNext(ctx, db, execution.ClaimOptions{
 		Module: item.Module, TaskType: item.TaskType, Source: item.Source,
 		WorkerID: "oceanbase-common-install", LeaseDuration: time.Minute,
@@ -133,19 +129,57 @@ func TestOceanBaseCommonRuntime(t *testing.T) {
 		t.Fatalf("explicit SQL NULL counters must fail with MySQL error 1048: %v", err)
 	}
 	t.Log("runtime DDL denied (1142); omitted EventInput.Counters persisted an empty object; explicit SQL NULL refused (1048)")
+	first, host := os.Getenv("ADDP_MYSQL_HOST"), os.Getenv("ADDP_TEST_OB_SECOND")
+	if host == "" || host == first {
+		t.Fatal("Common checks require a second OBServer")
+	}
+	t.Setenv("ADDP_MYSQL_HOST", host)
+	reader := openCommonRuntime(t)
+	t.Run("string_order", func(t *testing.T) { schema.CheckStringOrder(t, db, reader) })
+	t.Run("session_lifecycle", func(t *testing.T) { schema.CheckPoolSession(t, db, "Asia/Shanghai", nil) })
+	t.Run("named_locks", func(t *testing.T) {
+		checkMigrationLock(t, db, reader)
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		winner, err := checkLockHandoff(ctx, db, reader, func(held *sql.Conn, probe trySuccessor) error {
+			if err := disconnectHolder(ctx, held, reader); err != nil {
+				return err
+			}
+			// Allow the server to notice the canceled socket.
+			for {
+				if taken, err := probe(); err != nil || taken {
+					return err
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
+		})
+		if err != nil || winner != "successor" {
+			t.Fatalf("disconnect winner=%q: %v", winner, err)
+		}
+		t.Logf("holder=%s successor=%s stale write refused, one committed marker", first, host)
+	})
+	t.Run("worker_commit_recovery", func(t *testing.T) { schema.CheckWorkerCommitRecovery(t, db, reader) })
+	t.Run("read_consistency", func(t *testing.T) { schema.CheckExecutionReadConsistency(t, db, reader) })
+	t.Run("storage_semantics", func(t *testing.T) { schema.CheckExecutionStorage(t, db, reader, "Asia/Shanghai") })
+	t.Run("execution_references", func(t *testing.T) { schema.CheckExecutionReferences(t, db, reader) })
+	t.Run("sql_limits", func(t *testing.T) { schema.CheckSQLLimits(t, db, reader) })
+	t.Run("execution_resources", func(t *testing.T) { schema.CheckExecutionResources(t, db, nil) })
 }
 
 func checkCommonRevision(t *testing.T, phase string) *gorm.DB {
 	t.Helper()
-	db, err := bootstrap.OpenPlatformRuntime(database.Config{}, "common", &gorm.Config{Logger: logger.Discard})
-	db = checkOceanBaseCommonConnection(t, db, err)
+	db := openCommonRuntime(t)
 	var version, pending int64
 	if err := db.Raw("SELECT version,pending_version FROM common.startup_schema_revision WHERE owner='common'").
 		Row().Scan(&version, &pending); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("common startup schema version=%d pending=%d", version, pending)
-	err = schema.Require(db, "common", schema.CommonVersion)
+	err := schema.Require(db, "common", schema.CommonVersion)
 	if phase == "pending" {
 		reason := fmt.Sprintf("schema common has unfinished MySQL migration to version %d", schema.CommonVersion)
 		if version != 0 || pending != schema.CommonVersion || err == nil || !strings.Contains(err.Error(), reason) {
@@ -162,6 +196,12 @@ func checkCommonRevision(t *testing.T, phase string) *gorm.DB {
 
 	commonCatalog(t, db)
 	return db
+}
+
+func openCommonRuntime(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := bootstrap.OpenPlatformRuntime(database.Config{}, "common", &gorm.Config{Logger: logger.Discard})
+	return checkOceanBaseCommonConnection(t, db, err)
 }
 
 func oceanBaseCommonPhase(t *testing.T) string {
@@ -186,5 +226,83 @@ func checkOceanBaseCommonConnection(t *testing.T, db *gorm.DB, err error) *gorm.
 	if err := db.Raw("SELECT VERSION()").Row().Scan(&version); err != nil || !strings.Contains(version, "-OceanBase_CE-v4.4.2.") {
 		t.Fatalf("expected OceanBase CE 4.4.2 LTS, got %q: %v", version, err)
 	}
+	var mode, consistency, isolation, zone string
+	if err := db.Raw("SELECT @@ob_compatibility_mode, @@ob_read_consistency, @@transaction_isolation, @@time_zone").Row().Scan(&mode, &consistency, &isolation, &zone); err != nil ||
+		mode != "MYSQL" || consistency != "STRONG" || isolation != "READ-COMMITTED" || zone != "Asia/Shanghai" {
+		t.Fatalf("unexpected OceanBase session: %s %s %s %s: %v", mode, consistency, isolation, zone, err)
+	}
 	return db.WithContext(t.Context())
+}
+
+// TestOceanBaseODPSession keeps the same pool alive while the Gateway
+// sampler and the shell gate stop the IAM leader and verify its successor.
+func TestOceanBaseODPSession(t *testing.T) {
+	if os.Getenv("ADDP_TEST_OB_ODP_SESSION") != "1" {
+		t.Skip("requires the disposable ODP failover gate")
+	}
+	if os.Getenv("ADDP_MYSQL_PORT") != "2883" || os.Getenv("ADDP_DATABASE_RUNTIME_USER") != "addp_common_runtime@addp_platform#addp_disposable" ||
+		os.Getenv("ADDP_DATABASE_DEPLOY_USER") != "" || os.Getenv("ADDP_DATABASE_DEPLOY_PASSWORD") != "" {
+		t.Fatal("expected only the Common runtime identity through ODP")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(filepath.Dir(exe), "odp-recovered")
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("expected a new failover marker")
+	}
+	db := openCommonRuntime(t)
+	switchLeader := func(t *testing.T, probe trySuccessor) {
+		samples, gaps := 0, 0
+		taken := false
+		fmt.Println("ODP_SESSION_READY")
+		deadline := time.NewTimer(4 * time.Minute)
+		defer deadline.Stop()
+		ticker := time.NewTicker(200 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-deadline.C:
+				t.Fatal("missing ODP recovery marker")
+			case <-ticker.C:
+				if _, err := os.Stat(marker); err == nil {
+					if samples == 0 {
+						t.Fatal("no in-window lock observations")
+					}
+					t.Logf("ODP lock observations=%d gaps=%d takeover before recovery marker=%t", samples, gaps, taken)
+					return
+				} else if !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+				if !taken {
+					var err error
+					taken, err = probe()
+					if errors.Is(err, errLockObservationDisconnected) {
+						gaps++
+						t.Logf("ODP lock gap %d after %d observations: %v", gaps, samples, err)
+						continue
+					}
+					if err != nil {
+						t.Fatalf("ODP lock observation %d: %v", samples+1, err)
+					}
+					samples++
+				}
+			}
+		}
+	}
+	t.Run("named_locks", func(t *testing.T) {
+		// Separate pools keep both writers out of the session reuse probe.
+		holder, peer := openCommonRuntime(t), openCommonRuntime(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 270*time.Second)
+		defer cancel()
+		winner, err := checkLockHandoff(ctx, holder, peer, func(_ *sql.Conn, probe trySuccessor) error {
+			schema.CheckExecutionResources(t, openCommonRuntime(t), func() { schema.CheckPoolSession(t, db, "Asia/Shanghai", func() { switchLeader(t, probe) }) })
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("ODP IAM election winner=%s one committed marker", winner)
+	})
 }

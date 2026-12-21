@@ -413,7 +413,7 @@ func (r *TaskRepository) List(tenantID uint, filters map[string]interface{}, pag
 	// 分页查询
 	offset := (page - 1) * pageSize
 	err := query.Offset(offset).Limit(pageSize).
-		Order("created_at DESC").
+		Order("created_at DESC, id DESC").
 		Find(&tasks).Error
 
 	return tasks, total, err

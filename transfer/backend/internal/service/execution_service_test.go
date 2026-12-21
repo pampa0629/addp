@@ -985,3 +985,16 @@ func TestBatchProgressReadsExecutionOnceAndHonorsScope(t *testing.T) {
 		t.Fatalf("progress events = %d, err = %v", count, err)
 	}
 }
+
+func TestExecutionCheckpointOffsetAfterSQLScan(t *testing.T) {
+	for _, want := range []int64{42, 9007199254740993, 9223372036854775807} {
+		var item commonExecution.TaskExecution
+		if err := item.Metadata.Scan(fmt.Sprintf(`{"checkpoint_offset":%d}`, want)); err != nil {
+			t.Fatal(err)
+		}
+		got := (&ExecutionService{}).convertToTransferExecution(&item)
+		if got.CheckpointOffset != want {
+			t.Errorf("checkpoint_offset=%d, want %d", got.CheckpointOffset, want)
+		}
+	}
+}

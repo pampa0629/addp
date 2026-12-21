@@ -7,9 +7,9 @@ import (
 	"time"
 
 	commonapi "github.com/addp/common/api"
+	platformmysql "github.com/addp/common/infra/database/mysql"
 	"github.com/addp/system/internal/iam"
 	"github.com/addp/system/internal/models"
-	drivermysql "github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -162,20 +162,17 @@ func mapError(err error) error {
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return commonapi.ErrNotFound
 	}
-	var mysqlErr *drivermysql.MySQLError
-	if errors.As(err, &mysqlErr) && mysqlErr.Number == 1644 {
-		switch mysqlErr.Message {
-		case "engine_access_grant_revocation_expiry":
-			return ErrGrantRevocationExpired
-		case "engine_access_grant_relation_exists":
-			return ErrGrantRelationExists
-		case "engine_access_delegations_overlap":
-			return ErrOverlap
-		case "engine_access_delegations_expiry":
-			return ErrExpiry
-		case "engine_access_delegations_expired_history":
-			return ErrExpired
-		}
+	switch platformmysql.Signal(err) {
+	case "engine_access_grant_revocation_expiry":
+		return ErrGrantRevocationExpired
+	case "engine_access_grant_relation_exists":
+		return ErrGrantRelationExists
+	case "engine_access_delegations_overlap":
+		return ErrOverlap
+	case "engine_access_delegations_expiry":
+		return ErrExpiry
+	case "engine_access_delegations_expired_history":
+		return ErrExpired
 	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {

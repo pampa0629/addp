@@ -49,7 +49,7 @@ func (r *VectorMaterializedViewRepository) ListTasks(ctx context.Context, tenant
 	page, pageSize = normalizePage(page, pageSize)
 	var tasks []*models.VectorMaterializedViewTask
 	err := query.
-		Order("created_at DESC").
+		Order("created_at DESC, id DESC").
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
 		Find(&tasks).Error
@@ -195,7 +195,7 @@ func (r *VectorMaterializedViewRepository) ListResults(ctx context.Context, filt
 	page, pageSize := normalizePage(filter.Page, filter.PageSize)
 	var results []*models.VectorMaterializedView
 	err := query.
-		Order("updated_at DESC").
+		Order("updated_at DESC, id DESC").
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
 		Find(&results).Error

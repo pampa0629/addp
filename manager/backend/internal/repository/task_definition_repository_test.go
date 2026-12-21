@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	commonExecution "github.com/addp/common/execution"
 	commonModels "github.com/addp/common/models"
@@ -178,4 +179,57 @@ func newTaskDefinitionRepositoryTestDB(t *testing.T) *gorm.DB {
 		t.Fatalf("create task_resource_bindings: %v", err)
 	}
 	return db
+}
+
+func TestTaskPagesBreakTimeTiesByID(t *testing.T) {
+	db := newTaskDefinitionRepositoryTestDB(t)
+	type listTasks func(context.Context, uint, int, int) ([]*models.TaskDefinition, int64, error)
+	for _, tc := range []struct {
+		kind    string
+		list    listTasks
+		updated bool
+	}{
+		{commonExecution.TaskTypeGaussianSplatKSplatGeneration, NewGaussianSplatKSplatRepository(db).ListTasks, false},
+		{commonExecution.TaskTypeModel3DGLBGeneration, NewModel3DGLBRepository(db).ListTasks, false},
+		{commonExecution.TaskTypeModel3DTilesGeneration, NewModel3DTilesRepository(db).ListTasks, false},
+		{commonExecution.TaskTypePointCloudCOPCGeneration, NewPointCloudCOPCRepository(db).ListTasks, false},
+		{commonExecution.TaskTypePPTXPDFGeneration, NewPPTXPDFRepository(db).ListTasks, true},
+		{commonExecution.TaskTypeRasterCOGGeneration, NewRasterCOGRepository(db).ListTasks, false},
+		{commonExecution.TaskTypeRasterMosaicGeneration, NewRasterMosaicRepository(db).ListTasks, false},
+		{commonExecution.TaskTypeVectorTileCacheGeneration, NewTileCacheRepository(db).ListTasks, false},
+		{commonExecution.TaskTypeVectorMaterializedViewGeneration, NewVectorMaterializedViewRepository(db).ListTasks, false},
+		{commonExecution.TaskTypeVectorTileSetGeneration, NewVectorTileSetRepository(db).ListTasks, false},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			var ids []uint
+			for i, tenant := range []uint{7, 7, 8, 7, 7} {
+				task := models.TaskDefinition{TenantID: tenant, TaskType: tc.kind, Name: tc.kind, Config: commonModels.JSONMap{}, CreatedAt: now, UpdatedAt: now}
+				// Older ID wins only when its primary sort key is newer.
+				if i == 0 {
+					if tc.updated {
+						task.UpdatedAt = now.Add(time.Second)
+					} else {
+						task.CreatedAt = now.Add(time.Second)
+					}
+				}
+				if err := db.Create(&task).Error; err != nil {
+					t.Fatal(err)
+				}
+				ids = append(ids, task.ID)
+			}
+			want := []uint{ids[0], ids[4], ids[3], ids[1]}
+			for page := 1; page <= 3; page++ {
+				rows, total, err := tc.list(t.Context(), 7, page, 2)
+				if err != nil || total != int64(len(want)) || len(rows) != min(2, len(want)-(page-1)*2) {
+					t.Fatalf("page=%d total=%d count=%d err=%v", page, total, len(rows), err)
+				}
+				for i, row := range rows {
+					if row.ID != want[(page-1)*2+i] || row.TenantID != 7 || row.TaskType != tc.kind {
+						t.Fatalf("page=%d index=%d id=%d want=%v", page, i, row.ID, want)
+					}
+				}
+			}
+		})
+	}
 }

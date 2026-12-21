@@ -22,6 +22,28 @@ assert SPEC.loader is not None
 SPEC.loader.exec_module(MODULE)
 
 
+class PlatformStartupTest(unittest.TestCase):
+    def test_platform_driver_must_be_selected_by_common(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "scripts/ci/check-platform-database-startup.py"
+            script.parent.mkdir(parents=True)
+            script.write_bytes(SCRIPT.with_name(script.name).read_bytes())
+            (root / "docker-compose.yml").write_bytes((SCRIPT.parents[2] / "docker-compose.yml").read_bytes())
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            main = root / "owner/cmd/server/main.go"
+            main.parent.mkdir(parents=True)
+            main.touch()
+            subprocess.run(["git", "add", str(main)], cwd=root, check=True)
+            for driver in ("mysql", "postgres"):
+                main.write_text(f'import dialect "gorm.io/driver/{driver}"\n')
+                result = subprocess.run([sys.executable, script], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1, result)
+                self.assertIn("owner/cmd/server/main.go", result.stdout)
+            main.write_text('import "github.com/addp/common/infra/bootstrap"\n')
+            subprocess.run([sys.executable, script], capture_output=True, check=True)
+
+
 class T2CIRegistrationTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory()
