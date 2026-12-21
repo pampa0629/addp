@@ -968,7 +968,9 @@ if DEPLOYMENT_GUIDE in files and not build:
                     and ast.unparse(node.targets[0]) == "SCOPED_CI_CONTROL_FILES"
                     and isinstance(node.value, ast.Set)):
                 node.value.elts = [item for item in node.value.elts if not (
-                    isinstance(item, ast.Constant) and item.value == "scripts/ci/select-gate-by-paths.sh")]
+                    isinstance(item, ast.Constant) and item.value in {
+                        "scripts/ci/select-gate-by-paths.sh", "scripts/ci/check-quality-online-ci-registration_test.py",
+                    })]
         if consumer in {"runtime", "frontend-matrix", "frontend-paths", "platform-python",
                         "platform-checks", "go-workspace"}:
             # Platform does not set Release selection. Compare the shared
@@ -1223,6 +1225,21 @@ if selector_path in files:
         for helper in tree.body:
             if not isinstance(helper, ast.FunctionDef) or helper.name != "release_reads_make_changes":
                 continue
+            # Only the complete set of extracted Online fixture targets can
+            # join the existing check. Keep the Make graph traversal visible.
+            online = ast.parse(
+                "{'test-online-core-runner', 'test-online-go-fixture-unit', "
+                "'test-online-engine-registration-unit', 'test-raster-source-permissions-unit'} <= changes",
+                mode="eval",
+            ).body
+            for guard in helper.body:
+                if (isinstance(guard, ast.If) and isinstance(guard.test, ast.BoolOp)
+                        and isinstance(guard.test.op, ast.Or) and len(guard.test.values) == 2):
+                    last = guard.test.values[-1]
+                    if (isinstance(last, ast.UnaryOp) and isinstance(last.op, ast.Not)
+                            and isinstance(last.operand, ast.BoolOp) and isinstance(last.operand.op, ast.Or)
+                            and len(last.operand.values) == 2 and ast.dump(last.operand.values[0]) == ast.dump(online)):
+                        last.operand = last.operand.values[1]
             for check in ast.walk(helper):
                 if not (isinstance(check, ast.Compare) and isinstance(check.left, ast.Name)
                         and check.left.id == "target" and len(check.ops) == 1
@@ -1693,11 +1710,12 @@ def release_reads_make_changes(gate, repository: Path, base: str, head: str, fil
     if "Makefile" not in files or RELEASE_WORKFLOW in files:
         return True
     changes = gate.scoped_make_changes(repository, base, head)
-    if not changes or not all(
+    if not changes or not ({"test-online-core-runner", "test-online-go-fixture-unit",
+                            "test-online-engine-registration-unit", "test-raster-source-permissions-unit"} <= changes or all(
         target in {"test-platform-checks", "test-platform-preflight", "test-python-ci-registration",
                    "test-raster-contour-fixture-unit", "test-raster-online-runner", "test-vector-topology-online-runner"}
         or re.fullmatch(r"test-raster-[a-z0-9-]+-preparation", target) for target in changes
-    ):
+    )):
         return True
     workflow = repository / RELEASE_WORKFLOW
     if not workflow.is_file():

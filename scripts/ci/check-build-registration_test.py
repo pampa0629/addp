@@ -1557,7 +1557,8 @@ class BuildRegistrationTest(unittest.TestCase):
             '\t@[ "$${PLATFORM_FORMAT_DOCS:-}" = unaffected ] || $(MAKE) test-format-documentation\n'
             "\t@$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1\n"
             "\t@$(MAKE) test-execution-fixtures\n\t@$(MAKE) test-projection-store-ownership\n\n"
-            "test-online-runner: test-redis-core-online-runner test-notebook-storage-online-runner test-online-registration-unit\n\n"
+            "test-online-runner: test-online-core-runner test-raster-online-runner\n"
+            "test-online-core-runner: test-redis-core-online-runner test-notebook-storage-online-runner test-online-registration-unit\n\n"
             "test-execution-fixtures:\n"
             "\t@python3 scripts/test/schema-ownership-gates_test.py ExecutionFixtureGateTest\n"
             "\t@bash scripts/test/check-execution-test-fixtures.sh\n\n"
@@ -2160,7 +2161,7 @@ python3() {
     def test_platform_must_select_each_shared_online_owner(self) -> None:
         makefile = self.repository / "Makefile"
         original = makefile.read_text()
-        for owner in ("test-redis-core-online-runner", "test-notebook-storage-online-runner",
+        for owner in ("test-online-core-runner", "test-raster-online-runner", "test-redis-core-online-runner", "test-notebook-storage-online-runner",
                       "test-online-registration-unit"):
             with self.subTest(owner=owner):
                 makefile.write_text(original.replace(f" {owner}", ""))

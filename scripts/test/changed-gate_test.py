@@ -254,6 +254,22 @@ class ChangedGateTest(unittest.TestCase):
                       after.replace("go test", "go build"), after.replace("bash -n", "bash")):
             self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(mixed)))
 
+    def test_shared_online_units_cannot_mask_a_build_edit(self):
+        go = "\t@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture\n"
+        engine = "\t@python3 -m unittest scripts/test/online-engine-registration_test.py\n"
+        before = "build:\n\t@true\ntest-online-runner:\n" + go + engine
+        base = self.commit_makefile(before)
+        after = ("build:\n\t@true\ntest-online-runner: test-online-core-runner test-raster-source-permissions-unit\n"
+                 "test-online-core-runner: test-online-go-fixture-unit test-online-engine-registration-unit\n"
+                 "test-online-go-fixture-unit:\n" + go + "test-online-engine-registration-unit:\n" + engine
+                 + "test-raster-source-permissions-unit:\n" + go)
+        changes = MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(after))
+        self.assertIn("test-online-runner", changes)
+        for variant in (after.replace("@true", "@false"), after + "SHELL := /bin/bash\n",
+                        after.replace("build:", "build: test-online-runner"), after.replace(engine, ""),
+                        after.replace(go, "\t@go build ./cmd/online-test-fixture\n", 1)):
+            self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(variant)))
+
     def test_extracting_identical_raster_tests_preserves_both_consumers_only(self):
         shared = "test-raster-contour-fixture-unit"
         tests = "scripts/test/contour_test.py scripts/test/fixture_test.py"
@@ -1094,6 +1110,50 @@ class ChangedGateTest(unittest.TestCase):
                       "scripts/test/relational-consumer-flow-online_test.py", "Makefile",
                       ".github/workflows/platform-ci.yml", "manager/backend/main.go"):
             self.assertEqual(scope["plan"](root, paths + [extra], "HEAD", "HEAD"), [])
+
+    def test_online_core_keeps_full_platform_for_service_and_grants(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        output = self.repository / ".git" / "scope"
+        service = "service/backend/internal/service/periodic.go"
+        grants = "system/backend/internal/engineaccess/source_grant.go"
+        def selection(base, event):
+            output.write_text("")
+            MODULE.select_platform_scope(self.repository, {
+                "ADDP_CI_EVENT": event, "ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base,
+                "ADDP_CI_HEAD": git("rev-parse", "HEAD"), "GITHUB_OUTPUT": str(output)})
+            fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(fields["platform_checks"], "full")
+            return fields.get("online_targets", "")
+
+        for paths, expected in (
+            ([service, "service/backend/internal/repository/tables.mysql.sql", "scripts/test/module-platform-deployment.sh"], True),
+            ([grants, "system/backend/internal/migration/sql/000359_table_creator_grants.up.sql",
+              "system/backend/docs/swagger.yaml", "system/frontend/src/i18n/en.json"], True),
+            ([grants, service], False),
+            ([service, "scripts/test/online-raster-lineage_test.py"], False),
+            ([grants, "system/backend/cmd/online-test-fixture/main.go"], False),
+            ([service, "common/format/plugins/geo.go"], False),
+            ([service, "service/backend/internal/service/unknown.go"], False),
+        ):
+            base = git("rev-parse", "HEAD")
+            for path in paths:
+                target = self.repository / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(base + "\n")
+            git("add", *paths)
+            git("commit", "-qm", "sample")
+            for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+                with self.subTest(paths=paths, event=event):
+                    narrow = expected and event in ("pull_request", "push")
+                    self.assertEqual(selection(base, event), "test-online-core-runner" if narrow else "")
+        base = git("rev-parse", "HEAD")
+        git("rm", "-q", service)
+        git("commit", "-qm", "delete")
+        self.assertEqual(selection(base, "push"), "")
+        self.assertEqual(selection("0" * 40, "push"), "")
 
     def test_full_platform_scopes_only_online_for_reviewed_ci_inputs(self):
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()

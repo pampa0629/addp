@@ -307,6 +307,26 @@ class SelectModuleGateTest(unittest.TestCase):
         event = self.commit(MODULE.MODULE_SELECTOR, prefix + sep + product)
         self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(event))[0])
 
+    def test_online_fixture_extraction_still_follows_release_consumers(self):
+        self.write(MODULE.RELEASE_WORKFLOW, "    run: make test-sample-postgres\n")
+        go = "\t@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture\n"
+        for edge in ("", " test-online-runner"):
+            release = f"test-sample-postgres:{edge}\n"
+            self.base = self.commit("Makefile", release + "test-online-runner:\n" + go)["ADDP_CI_HEAD"]
+            after = (release + "test-online-runner: test-online-core-runner test-raster-source-permissions-unit\n"
+                     "test-online-core-runner: test-online-go-fixture-unit test-online-engine-registration-unit\n"
+                     "test-online-go-fixture-unit:\n" + go + "test-online-engine-registration-unit:\n"
+                     "test-raster-source-permissions-unit:\n" + go)
+            event = self.prepare_release(self.commit("Makefile", after))
+            self.assertEqual(MODULE.select_module(self.repository, "sample", event)[0], bool(edge))
+
+    def test_quality_online_registration_test_is_not_a_shared_business_input(self):
+        event = self.commit("scripts/ci/check-quality-online-ci-registration_test.py")
+        self.assertFalse(MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "sample", self.prepare_release(event))[0])
+        mixed = self.commit("sample/backend/query.go")
+        self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(mixed))[0])
+
     def test_release_uses_make_consumers_and_keeps_explicit_inputs(self):
         workflow = "    run: make test-sample-postgres\n"
         self.write(MODULE.RELEASE_WORKFLOW, workflow)

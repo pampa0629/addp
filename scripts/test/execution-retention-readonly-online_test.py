@@ -181,7 +181,7 @@ class ExecutionRetentionReadonlyTest(unittest.TestCase):
                                  ('scripts/test/online-hosted-execution-retention-gate.sh', 'scripts/dev/stop-exact-process.sh -system')]:
                 path = root/name; original = path.read_text()
                 if name == 'Makefile':
-                    changed = re.sub(rf'(?m)^(test-online-runner:[^\n]*?)\b{re.escape(marker)}\b',
+                    changed = re.sub(rf'(?m)^(test-online-core-runner:[^\n]*?)\b{re.escape(marker)}\b',
                                      r'\1removed', original, count=1)
                 else:
                     changed = original.replace(marker, 'removed')
