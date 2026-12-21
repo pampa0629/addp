@@ -4,19 +4,15 @@
 
 ## 算子契约分层
 
-工作流算子契约必须拆分为以下三层，三层职责不得混入同一个 `parameters[]`：
+三层参数分别声明，禁止混放在同一个 `parameters[]`。
 
-1. **Public Operator Spec**：面向用户、前端、AI 和 Develop 任务定义，声明公开参数、资源选择方式和校验规则。读取已有资源使用 `locator`，创建目标使用 `target_parent_locator + target_name`。
-2. **Develop Adapter Spec**：由 Develop Backend 按当前 workflow engine type 和 operator id 显式选择，声明公开资源参数如何转换为运行时参数，并负责权限校验、System Engine Instance 查询和连接信息派生。
-3. **Runtime Operator Spec**：由 Workflow Runtime 暴露和消费，只声明运行时真实需要的参数、输入输出端口和执行行为。
+| 契约 | 职责 |
+| --- | --- |
+| Public Operator Spec | 面向用户、前端、AI 和任务定义。读已有资源用 `locator`，创建用 `target_parent_locator + target_name`。声明选择及校验规则。 |
+| Develop Adapter Spec | Backend 按工作流引擎类型与算子 ID 选适配器、核权、查询 System Engine Instance 并派生连接。缺适配声明却携带资源参数时拒绝，不按参数名猜测。 |
+| Runtime Operator Spec | 只定义执行参数、端口和行为。Runtime 不解析 `addp://`。持久化转换以 `addp.workflow.access-plan/v1` 分别接收源和目标，禁止共用一组 `engine_id/connection_info`。 |
 
-`ResourceLocator` 只属于 Public Operator Spec。GeoPython Workflow、Spark Workflow、SuperMap Workflow 等运行时不得解析 `addp://` locator。
-
-`connection_info`、`engine_id` 以及由资源身份派生的 `schema/table/path` 属于 Develop Adapter Spec 到 Runtime Operator Spec 的内部参数。用户、前端和 AI 不得直接提交这些内部参数；只有在对应 Public Operator Spec 明确将同名字段定义为公开业务参数时才可例外。
-
-需要同时读取源存储并写入目标存储的持久化转换算子，Runtime Operator Spec 使用 `addp.workflow.access-plan/v1` 工作流访问计划，不使用单个共享 `engine_id/connection_info` 表达两端资源。源与目标必须分别由调用方解析为执行期访问参数；运行时仍不得解析 ADDP `ResourceLocator`。
-
-Develop Backend 不得仅因任意算子的参数中出现 `locator`、`target_parent_locator` 等固定名称就触发派生。每个需要资源适配的算子都必须存在显式 Develop Adapter Spec；未声明的算子携带公开资源参数时必须拒绝执行，不得回退到隐式派生路径。
+`connection_info`、`engine_id` 及派生的 `schema/table/path` 只从适配器交给 Runtime。外部仅能提交 Public 明确定义的同名业务字段。
 
 资源选择器按存储实例能力、计算引擎接入能力和算子操作要求取交集。直接连接路径的读写范围唯一来自当前 Runtime Engine 的 `compute.workflow.storage_access`；Develop Adapter 只声明资源输入输出及节点形态，不维护引擎类型名单。Develop 按输入读取范围或输出写入范围生成 `ui_config.engine_types`，该字段只是引擎声明的 UI 投影，不是算子定义中的事实源。执行前必须重新读取当前 Runtime 实例声明并校验源、目标；已有任务和直接提交的资源不能绕过。目标还必须通过真实存储引擎原生目录模型校验，不得通过伪造 locator 类型切换访问方式。单个直接连接适配只能绑定一处资源；同时提交源和目标必须拒绝，不能让后一个资源覆盖共享连接。分别读写两端资源的操作必须使用已声明的 access-plan 契约。
 
@@ -27,7 +23,6 @@ Develop 的算子发现 API 必须为前端提供独立的 `public_parameters`�
 Public Operator Spec 由 Develop Adapter Spec registry 统一维护。Workflow Runtime 的 `parameters[]` 禁止出现 `ui_type=resource_tree_picker`，禁止出现 `locator`、`target_parent_locator`、`target_name` 等 ADDP 公开资源身份参数；runtime 必须直接声明自身真实消费的 `connection_info/schema/table/path` 等执行参数。
 
 Develop 聚合算子时必须校验 Runtime Operator Spec：发现 UI 参数或公开资源身份参数时拒绝该运行时算子目录；存在 Develop Adapter Spec 时，runtime `parameters[]` 必须完整声明 adapter spec 所需的运行时参数。不得在参数缺失时继续展示算子并等待执行阶段失败。
-
 
 ## 执行语言接线
 
@@ -188,93 +183,9 @@ Python 实现的 Workflow Runtime 应共享 `common-python` 中的协议执行�
 
 ## 工作流任务执行输入与输出
 
-### 工作流加工过程视图
+按任务输入、执行私有文件和授权边界核对消费路径。
 
-本人工作流执行详情 `GET /api/v1/develop/executions/{execution_id}` 可返回 `workflow_process`。与原详情共用当前 Tenant、Principal、Membership、授权版本及 `develop.task.read + develop.data_read.execute` 校验。投影随详情按次读取且禁止 HTTP 缓存，仅 Develop 人员详情和执行页“加工过程”使用。非工作流或缺少有效冻结节点及引用时省略字段，页面提示无快照。
-
-| 字段 | 规则 |
-| --- | --- |
-| `nodes` | 按该次 `execution_config.content.workflow_definition.tasks` 原序投影节点 `id`、`operator` 和 `status`。当前任务定义与算子目录不参与历史重建。 |
-| `definition_links` | 从冻结参数里的 `$ref` 递归取数据引用，每个源节点、显式输出端口、目标节点、顶层参数名组合保留一次。字段为 `from_node`、`output_port`、`to_node`、`input_parameter`。省略 `output_port` 表示由 Runtime 按其默认选择规则解析。仅 `depends_on` 的顺序约束不形成数据连线。 |
-| `nodes[].status` | `unknown` 表示缺少可归属的证据。当前首个 attempt 的已验证结构化 Runtime 日志中，命中冻结节点的 `task_progress` 给出 `observed`。同批日志以 `workflow_succeeded` 结束时，已观测节点可标 `succeeded`。以 `workflow_failed` 结束时，首因的受控算子诊断同时匹配最后观测节点的冻结序号与算子 ID，才标该节点 `failed`。其他节点保留自身证据等级。无法绑定 attempt 或日志无效时保留未知。节点执行成功与 Owner 发布成果是不同事实。 |
-
-页面分别展示实际节点状态和冻结端口连线，切换执行或当前授权变化时清空旧视图并丢弃迟到响应。无证据不推定未执行或成功，定义引用不证明真实消费；参数值、数据行、字段值、临时对象、内部连接、授权引用和原始 Runtime 正文均不进入此投影。加工过程由 Develop Owner 表达，本期不扩展 Meta DataItem 血缘、Monitor 通用投影或 TaskProvider，也不采集端口实际贡献及行级、字段级血缘。
-
-### 受控文件输入与执行私有意图
-
-涉及受保护 GeoPackage 的栅矢混合 DAG 将自包含 NFS TIFF 一并冻结进原私有意图。纯 TIFF 手工根 DAG 的全部外部来源限一份或两份不同、经 Meta 证明自包含的 NFS TIFF，输出限一个新建 NFS GeoPackage，或一至多个全为 COG 的新建 NFS 文件。纯 TIFF 无输出不进入私有保存，多 GeoPackage 或 GeoPackage 与 COG 混合不准入。原栅矢混合组合继续按原契约。冻结每个读取节点、实际 DataItem 和每个保存节点的有序精确叶子，每次打开源前均核验完整来源集合。已识别为受控保存的 DAG 缺证、效果或目标不合规时拒绝，不能改用通用连接。
-
-`raster_load` 只从当次私有目录读取绑定的 TIFF，`raster_save` 的 `profile=cog` 与 `write_mode=create` 投影为当前保存节点的私有输出。公开保存参数可含 JPEG 专用的 `jpeg_quality`（1–100 的整数，默认 90）。COG 节点保留原执行配置中的该值，Develop 校验后在私有 DAG 投影中省略该字段，仅传递 COG 适用的编码参数。Develop 分别核验 Runtime 回执和已封存的新建目标，逐件沿同一授权、无覆盖提交、Basic 扫描、成果初始授权和实际来源端口血缘办理。D8 的中间数据沿 DAG 引用传递，每件持久成果须对应显式保存节点。已提交前件的事实独立保留，原操作未知时只核清原件。
-
-[授权上下文](../addp授权上下文规范.md#524-develop-geopackage-工作流的精确读写)统一定义当前 User 与固定 Develop Service 的签发入口、各自 Guard 和共享 Intent／Scope。
-
-GeoPython 的 NFS 单文件 GeoPackage 与 MinIO 单文件 GeoJSON 共用执行私有文件链：公开 `load` 只保存 locator，Develop 根据 Meta 可信格式与完整单文件边界冻结来源，System 独立核验当前 read Grant 并封存格式、边界与实际来源引擎版本。数据授权不依赖 deep scan 或文件内容完整性。Develop 在源保护内取得完整字节并保存实际读取会话证据，随后经同一私有传输交给 Runtime；Runtime 仅按序号及受支持格式生成本次执行目录中的私有文件路径。删除 `load.geojson`、专用 GeoJSON 访问 API 和内存内容注入，不保留旁路或兼容入口。
-
-只读私有工作流的最终非几何表格通过既有 `GET /api/v1/develop/executions/{execution_id}/result` 交付本人专业结果。Develop 在原有效 lease、来源保护及读取观察内取回 Runtime 有界完整表格，最多暂存 5 分钟且不超过原 EA 截止；每进程最多 128 份、每份 64 KiB。不持久化行值，不写入执行历史、日志、Monitor、TaskProvider 或 Orchestrator；这些入口继续只保留计算类型和行数摘要。读取先按原 execution 核验当前 Tenant、User、Membership、授权版本及 `develop.task.read + develop.data_read.execute`，再用当前普通 User 凭据经 System `/engine-access/read-checks/develop-workflow-result` 核验实际来源完整 ReadSet 的当前 read Grant，并在 Develop 当前数据保护内交付。受保护来源、权限撤销、暂存过期或进程重启均拒绝明细，不回退到历史原值、不自动重算；不新增用户 Permission 或 Grant。Runtime 与 Develop 临时数据分别按原清理及有界暂存期限释放，读取不延长暂存。
-
-执行详情页显式读取本人当次明细，复用共享表格和分页；仅允许用户选择实际完整表格中的有限数值列求和，不推断业务字段或单位，不将实例面积之和解释为去重面积。浏览器独立保存当次结果，最多每 5 秒通过同一专业入口复核，按服务端截止独立清空；复核失败、身份或权限变化、切换 execution／离开结果页／卸载时立即清空并丢弃在途旧响应，不把明细写回历史或浏览器持久存储。过期只提示当次明细不可用，不自动重算。下载复用正式 `POST /executions/{execution_id}/exports`、Common 导出会话及 Transfer bounded ad-hoc sync；仅接受完整、有界、只读的当次专业表格，首期格式为 CSV，不用客户端 CSV 绕过导出保护。
-
-GeoJSON 保留原 8 MiB 上限、WGS84 FeatureCollection 内容约束及读取前后 ETag／长度／修改时间一致性检查；GeoPackage 保留独立文件、事务关联文件与原生结构检查。两者都按实际读取时的当前授权、租约和来源版本校验，不将读取一致性结论作为 Grant 条件。MinIO GeoJSON 参与的 DAG 保持只读。只使用已绑定 NFS 来源的根执行可在独立批准下新建精确 GeoPackage 或 COG。
-
-沿[授权上下文 5.2.4](../addp授权上下文规范.md#524-develop-geopackage-工作流的精确读写)及[Runtime 私有文件协议](HTTP协议.md#工作流执行私有文件)，Develop 在同一 Owner 事务保存原 `common.task_executions` pending 及 `develop.file_executions` 私有记录。根手动执行使用当前 User 凭据签发；手动或定时 Orchestrator 子执行使用同 Tenant 固定 Develop Service 调用同一签发机制的父执行入口。定时父执行复用既有 Task Authorization Subject 与 due claim，System 依据 common 权威父子行解析本次冻结的真实 User，核验相同 Actor／成员关系／授权版本、相同 manual／scheduled 触发方式及当前权限。子执行冻结父执行 UUID、attempt 与 lease 摘要；签发、准入与每次实际读取都核验同一父执行仍运行、租约有效且未换代，并复核当前源授权与原冻结 Engine 版本，不以 Service 身份替代用户数据权限。子执行继续只读，不新增业务输出；Develop 根执行仍只允许手动，不新增本模块调度器或任务主体类型。
-
-本链路的标准验证复用 Develop／System Go T1、Develop Owner PostgreSQL 和 System `develop-file-inputs`／`develop-file-authorization` 分组；新增情形放入已登记的原测试函数。Platform CI 的独立 Develop／System Go Job 调用同一 `make test-module MODULE=<owner> GO_ONLY=1`，既有模块 PostgreSQL CI 继续调用原入口，保留全仓聚合检查。确定性与模块集成通过不代替部署或真实跨模块验收。
-
-私有记录保存发起人、原始配置、Intent、System 原封存范围及准入状态，不进入公共 Metadata、任务定义、结果或日志，不存令牌与明文连接。未知签发不补签、不回退通用授权。已应用迁移 284 和原业务资产／失败记录保留；旧私有协议不作为新执行的兼容路线，部署前须核对并处理在途私有执行，历史事实不改写、不自动重放。
-
-`config_json` 是数据库实际存下的完整 `common.task_executions.execution_config` JSON 原值，不从 JSONMap 浮点往返还原、不只截取 DAG、不添加 Runtime 私有路径。Intent 与配置由同一共享工厂冻结；签发回包必须与原 Actor、Tenant、execution、预期 attempt 精确一致。目标缺失仍是同一只读路径，不生成虚拟批准或发布操作。
-
-Owner 唯一事实接口为 `GET /api/v1/develop/runtime/file-executions/{execution_id}`，只供持 `develop.file_execution.read` 的同 Tenant `addp-system` Service；该权限由前向迁移仅发布给既有 `tenant.system_runtime`，新租户复用原角色初始化，普通用户和其他服务不补权。旧机器凭据按授权版本及 Token Family 失效，System 重新取得当前服务凭据后消费同一接口。返回 Common `DevelopFileExecutionFacts`，含原配置和 Intent 及可缺的原 EA／Scope；不复制公共 execution 生命周期或 lease secret。System 自行读取 common 权威行核状态、真实 claim 和期限。未签发即明确拒绝允许 `admission_state=rejected` 且无 Scope，未知签发不能伪造明确拒绝。私有记录只对本 purpose 关联原 pending 做领取过滤。领取和待观察查询使用所选平台数据库的时钟，按期限字段的存储精度比较有效期。普通非受控工作流及查询不走此协议；上述手动或定时 Orchestrator 受控文件子执行使用同一协议。 pending 准入观察到期后只能用新的 System 观察刷新资格，不能据旧回包领取，刷新也不改变原 EA、预期 attempt 或开始运行后的固定业务预算。已知签发拒绝可原子关闭未开始的原执行；丢失回包、超时或依赖不可用不能被写成明确拒绝。
-
-对已绑定执行授权、含保存目标的手动根文件工作流，Develop 在启动及周期恢复时，按平台数据库时钟检查原执行授权的整体期限。授权已到期且原执行仍为从未领取、无操作事实的 pending 时，在同一事务内将原执行记为 failed、私有准入记为 rejected，记录完成时间、错误码 `develop.workflow.file_authorization_expired` 和既有安全诊断 `authorization / authorization_invalid`。保留原授权、目标、已有准入观察和零次尝试，不补造观察、开始时间或耗时，不重新签发、审批或执行。是否保存过待批观察不影响此判断。仅短期观察过期或依赖暂不可用时，原授权仍有效的执行继续走原准入核验。已领取或终态执行沿原生命周期处理。
-
-NFS 保存目标参数沿现有 `mode=target` 资源绑定。Develop 在保存节点同一选择流程展示 System `my-create-directories` 返回的本人有效目录，凭类型化路径选择直属新文件的父目录。普通 Meta 资源浏览继续按原读取授权，创建候选本身只展示目录身份、名称及期限，不展开目录或返回子项。已有可见目标仍可按原入口选择并申请独立单次批准。前端提交原父 locator 和文件名，候选和界面不参与实际授权裁决。
-
-本人执行详情在原身份、租户成员关系与授权版本核验后，可以投影最近仍有效的 `awaiting_approval` 观察。`file_approval_pending` 含 `approved_count`、按冻结顺序标识的 `pending_targets`（`target_index` 与 `node_id`）及 `approval_deadline`。观察失效、执行已领取或不是原发起人时省略，不返回原凭据、处理人、连接或授权记录。页面继续使用原执行详情刷新。
-
-System 提交每笔文件新建批准及审计后，经现有 Redis Pub/Sub 向 Develop 发送只含 Tenant ID 和原执行 UUID 的准入刷新提示。回滚不发送；发送失败仍返回已提交的批准回执。已注册的 Develop 实例仅对提示指向的原租户、已绑定且未启动的文件写入执行调用原 admission-check。System 逐目标选择已有 `create` 或单次人工批准，允许混用。批准未齐继续等待，成功应用 System 的有效 ready 观察后才唤醒正常领取。多个实例收到或重复收到提示仍由原执行领取事务分配唯一 lease。首次提交沿用本地唤醒，重启或丢失提示由现有周期恢复发现。
-
-保存成功的 Develop 工作流必须包含完整、可直接执行的公开参数；执行输入只允许对本次 execution 覆盖保存值，不能用于补齐不完整任务。工作流任务的执行输入契约由 Develop 根据当前 `workflow_definition`、目标 Workflow Runtime 的 Public Operator Spec 和 Develop Adapter Spec 动态生成，不在任务内容中复制保存第二份 Schema 或默认值。
-
-普通用户向 `POST /api/v1/develop/executions` 提交即时工作流时，公开算子参数在生成 execution UUID、签发授权和持久化执行之前校验。发现服务给出的无效公开参数复用工作流保存的 HTTP 400 响应。返回本地化的 `error`、稳定的 `error_code=invalid_workflow_parameters` 和 `errors[]`；参数类型条目使用 `code=parameter_type_invalid`、`path=workflow_definition.tasks[<零基序号>].params.<公开参数>` 和随 `Accept-Language` 返回的 `message`。该响应没有 execution_id。发现服务或内部异常继续使用服务端错误，已进入执行的算子参数诊断继续使用其原执行契约。
-
-执行输入自动包含每个节点中未被内部数据连线占用、可序列化且可完整校验的 Public Operator 参数：
-
-- 标量、枚举和普通对象参数按 `task_id -> public_parameter` 分组暴露。
-- 已由 `{ "$ref": "<task_id>" }` 提供的输入参数不允许外部覆盖。
-- `operator`、`id`、`depends_on`、工作流运行引擎绑定等结构事实不属于执行输入。
-- `connection_info`、`engine_id`、`schema/table/path`、Workflow Access Plan 和 Adapter 派生参数不允许进入执行输入。
-- 没有提交覆盖值时始终使用 `workflow_definition` 中保存的值；覆盖值只写入本次 execution 快照，不回写任务定义。
-
-资源选择参数必须作为一个逻辑参数组进入执行契约。读取资源至少包含 `locator`，可按 `resource_binding` 同时包含 `geometry_column` 等用户需要确认的关联事实；目标资源使用 `parent_locator + name`，并可包含公开 `write_mode`。执行时更换资源后必须重新读取资源事实、刷新关联字段并重新校验，不得沿用旧资源的几何列、类型或格式事实。
-
-跨任务输出只允许声明可持久定位、可序列化且能在任务边界外重新解析的稳定结果，例如保存算子生成的 ResourceLocator。DataFrame、GeoDataFrame、Spark DataFrame、SuperMap 内存句柄和其他 Runtime 私有对象只能通过当前工作流内部连线传递，不得进入 TaskProvider 输出契约。每个可编排输出必须使用稳定输出名而不是数组下标；Develop execution 结果应按产生节点返回命名输出，并继续保留 `produced_targets` 作为产物摘要。资源输出的 `resource` 包含 `locator`、`type` 和可选 `write_mode`，输出 Schema 必须声明该已有写入事实以供血缘消费；模式为 `create/replace/append/upsert`，栅格访问计划仅允许 `create/replace`。
-
-GeoPython 通用文件保存的公开 `mode=fail` 表示目标已存在时失败，成功保存后的文件稳定输出和血缘事实必须记录标准 `write_mode=create`。该映射以已确认的 `file` 目标为边界，不改变运行时原有拒绝覆盖行为，不将未知写入模式或表目标推断为 `create`。多个保存节点分别保留各自已确认提交的写入事实，后续节点失败不丢弃前面的产物血缘；批量失败只包含逐项发布清单已确认的子产物。整个工作流保持真实失败终态，只有确认原子事务整体回滚的写入才不记录。血缘 inputs 只包含这些产物实际引用的来源。Meta 继续对缺少已知模式的 derive 只保存观察、不投影当前关系。
-
-Orchestrator 为每个执行输入只允许三种互斥来源：使用任务保存值、设置 Step 固定覆盖值、引用显式 `depends_on` 上游 Step 的已声明稳定输出。不得继续让用户手写未校验的结果路径或把整个上游原始响应作为下游输入。
-
-同一算子能够读取多类资源时，应使用一个资源选择参数并由 locator 对应的资源事实决定运行时访问方式，不得要求用户预先选择 `source_type`。文件格式应优先由所选资源的格式事实或路径扩展名确定；支持格式列表属于资源选择器过滤条件，不应作为必选算子参数。内存对象输入应通过算子输入端口传递，不得在资源加载算子中另设 `geojson` 等旁路参数。
-
-Spark 文件加载的 `format` 是 Develop 资源 Adapter 派生的运行时参数。文件和对象 locator 使用共享格式识别器根据原始文件名确定格式，任务不保存独立的格式参数；Spark 必须显式消费该结果，不得在缺失时默认按 Parquet 读取。无法识别或运行时不支持的格式必须拒绝读取。
-
-资源 Adapter 只派生其声明的运行时参数。GeoPython 通用 `load` 从派生后的文件路径扩展名识别格式，其运行时签名与 Adapter 均不声明 `format`，Develop 不得向该算子注入 Spark 的 `format` 参数；文件和对象来源遵守同一规则。
-
-Spark 的 `load` 同时支持 Elasticsearch 的具体 `index` locator。目录仍为 `service → index`，索引的结构化消费仍使用既有 `table` 数据类型；`source_type=index` 只是运行时访问分支，不是新增数据类型。Develop 按当前用户授权，在执行期从 locator 派生单段索引名 `index` 和 System 连接事实；任务不保存这些派生字段，Spark 集群仍通过独立的 `spark_cluster_id` 选择。GeoPython 的加载和所有保存算子不因此获得 ES 能力。
-
-ES 首版 Spark 加载固定使用官方 `elasticsearch-spark-30_2.12:9.5.4` 完整 JAR，校验 SHA256 并由 Spark 分发给 Executor，不通过该制品的 Maven POM 引入另一版 Spark/Scala。仅支持 HTTP Basic 认证的普通具体索引批量读取；HTTPS 明确拒绝，不自动降级，不开放别名、data stream、隐藏索引、通配符、任意连接器选项、DSL、流式或写回。关闭节点发现，只访问登记端点；Driver 和 Executor 必须同时可达该端点。本地回环地址按既有 `SPARK_WORKFLOW_SHARED_HOST` 部署事实派生，不能修改 System 中的原始连接。
-
-字段结构由实时 Mapping 决定。公开可选参数 `array_fields` 只声明 Mapping 无法区分的单值/多值字段，例如 `["tags"]`；字段必须存在于 Mapping 的 `_source` 结构中，不能是 multi-field 或通配表达式。`nested` 已固定为对象数组，不重复声明；不得抽样猜测数组或把不一致的结构强制转成字符串。Spark 内部保留 `long/bigint`，JSON 结果摘要中超出 JavaScript 安全整数范围的值使用十进制字符串，Schema 仍保留原类型。连接器的分片 scroll 读取不承诺全工作流或多次 Spark action 共享同一个 PIT 快照。
-
-Business ES reader 仅增加 `cluster:monitor/main` 和 `cluster:monitor/health` 两项集群读取动作，索引权限保持 `addp_*` 的 `read + view_index_metadata`；不增加节点发现、集群配置或写入权限。HTTP 首版属于开发实验接入；已有 Go ES 插件的 HTTPS 与 PIT 读取契约保持独立。该限制来自官方连接器 9.5.4 的主机名校验实测差异，不能以一次 Driver 证书预检代替 Executor 每次连接的服务端身份校验。
-
-同一算子能够写入表格或文件目标时，也应使用一个目标父资源选择参数，由父 locator 类型决定 Adapter 派生 `schema/table` 或 `path`，不得要求用户预先选择 `target_type`。文件输出格式由目标名称扩展名确定，不应再公开独立 `format` 参数。
-
-`connection_info`、`schema`、`table`、`index`、`path` 和用于派生连接的存储引擎 `engine_id` 都是 Develop 到运行时之间的内部参数，不应作为算子公开填写项；Develop 不接受工作流任务参数直接提交存储引擎 `engine_id` 作为旧式资源身份。Spark Workflow 顶层 `engine_id` 只绑定实际 `spark` 通用引擎资源，与数据源 locator 中的存储引擎 ID 不是同一概念。
-
-Copilot 在生成工作流前做数据源理解时也必须遵守同一资源契约：低置信度或未验证的数据源只能返回 `DataSourceCandidate[]` 给调用方澄清，候选项中的位置字段使用 `namespace`、`table`、`bucket`、`path` 作为解释性事实，并提供标准 `locator` 或 `target_parent_locator`；不得把元数据搜索结果中的 `schema` 字段透传为 Copilot 对外模型字段，也不得把存储引擎 `engine_id` 写入工作流任务 params。
-
----
+<a id="工作流加工过程视图"></a><a id="受控文件输入与执行私有意图"></a>[工作流执行输入与受控文件](工作流执行输入与受控文件.md)
 
 ## Spark 对象存储 Parquet 成果
 
