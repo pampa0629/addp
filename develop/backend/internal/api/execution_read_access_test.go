@@ -58,35 +58,49 @@ func TestIcebergExecutionHistoryRechecksDelivery(t *testing.T) {
 		{Term: "namespace", Kind: "namespace", Name: "north"}, {Term: "table", Kind: "table", Name: "contacts"},
 	}}
 	const tableUUID = "398c7d20-a189-4af0-b8d7-bc715c5b6b07"
-	for _, audience := range []string{"duckdb", "spark", "malformed", "projected", "selected", "filtered"} {
+	for _, audience := range []string{"duckdb", "spark", "malformed", "projected", "selected", "filtered", "legacy"} {
+		filtered := audience == "filtered" || audience == "legacy"
 		query := `SELECT * FROM "lake"."a.b"."north"."contacts"`
 		if audience == "spark" {
 			query = strings.ReplaceAll(query, `"`, "`")
 		}
 		binding := models.FederatedQueryBinding{SchemaVersion: "addp.federated_query_binding/v1", SelectedEngineID: 9, RuntimeEngineID: 9, Audience: audience, SourceEngineIDs: []uint{11},
 			Iceberg: &models.IcebergQueryTable{Target: target, TableUUID: tableUUID, EngineVersion: 6, Alias: "lake"}}
-		if audience == "projected" || audience == "selected" || audience == "filtered" {
+		if audience == "projected" || audience == "selected" || filtered {
 			binding.Iceberg.ExplicitProjection = audience != "projected"
 			// #633 persisted the chosen fields but no explicit projection flag.
 			binding.Audience = "duckdb"
 			query = strings.Replace(query, "*", `"id"`, 1)
 			binding.Iceberg.Fields = []datatype.IcebergReadField{{TableUUID: tableUUID, FieldID: 1, Name: "id", Type: datatype.FieldTypeBigInt}}
 		}
-		if audience == "filtered" {
+		if filtered {
 			query += ` WHERE "hidden" IS NOT NULL`
-			binding.Iceberg.Filter = &client.IcebergFilter{Field: datatype.IcebergReadField{TableUUID: tableUUID, FieldID: 7, Name: "hidden", Type: datatype.FieldTypeString}, Terms: []client.IcebergTerm{{Op: "not_null"}}}
+			binding.Iceberg.Filter = &client.IcebergFilter{Groups: []client.IcebergFilterGroup{{Field: datatype.IcebergReadField{TableUUID: tableUUID, FieldID: 7, Name: "hidden", Type: datatype.FieldTypeString}, Terms: []client.IcebergTerm{{Op: "not_null"}}}}}
 		}
 		if audience == "malformed" {
 			binding.Iceberg.TableUUID = ""
 		}
 		label := "phone"
-		if audience == "selected" || audience == "filtered" {
+		if audience == "selected" || filtered {
 			label = "id"
 		}
 		item := &commonExecution.TaskExecution{ExecutionID: audience, TenantID: 7, Module: "develop", TaskType: "query", Source: "develop", Status: "success", Attempt: 1, TriggerType: "manual", TriggeredBy: &by,
 			ActorPrincipalID: &actor, ActorTenantMembershipID: &member, IssuedAuthorizationVersion: &version,
 			ExecutionConfig: commonModels.JSONMap{"engine_id": 9, "federated_query_binding": binding, "content": commonModels.JSONMap{"query": query}},
 			Metadata:        commonModels.JSONMap{"result": map[string]any{"summary": map[string]any{"preview_rows": []map[string]any{{label: "private-row"}}}}}}
+		if audience == "legacy" {
+			data, err := json.Marshal(binding)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored map[string]any
+			if err := json.Unmarshal(data, &stored); err != nil {
+				t.Fatal(err)
+			}
+			ice := stored["iceberg"].(map[string]any)
+			ice["filter"] = ice["filter"].(map[string]any)["groups"].([]any)[0]
+			item.ExecutionConfig["federated_query_binding"] = stored
+		}
 		if err := repo.Create(t.Context(), item); err != nil {
 			t.Fatal(err)
 		}
@@ -169,9 +183,11 @@ func TestIcebergExecutionHistoryRechecksDelivery(t *testing.T) {
 	hiddenID = 8
 	read("/filtered", 200, false)
 	read("/filtered/result", 403, false)
+	read("/legacy", 200, false)
+	read("/legacy/result", 403, false)
 	read("/selected/result", 200, true)
 	hiddenID = 7
-	for _, id := range []string{"/duckdb", "/spark", "/selected", "/filtered"} {
+	for _, id := range []string{"/duckdb", "/spark", "/selected", "/filtered", "/legacy"} {
 		before := readChecks
 		read(id, 200, true)
 		read(id+"/result", 200, true)

@@ -269,7 +269,7 @@ func testIcebergProjectedPages(t *testing.T, ctx context.Context, path string) {
 			t.Fatalf("filter before paging %d: %v", offset, err)
 		}
 	}
-	filtered.Filter.Field.FieldID = 3
+	filtered.Filter.Groups[0].Field.FieldID = 3
 	if page, err := ReadIcebergPage(ctx, &filtered, 0, 1, options); page != nil || !errors.Is(err, client.ErrIcebergReadChanged) {
 		t.Fatal("changed filter identity accepted")
 	}

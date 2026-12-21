@@ -220,7 +220,7 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 			if req.ExplicitProjection != (alias != "") || len(req.SourceSchema()) != 1 || len(req.FieldSelection) != 1 || req.FieldSelection[0] != (datatype.IcebergReadField{TableUUID: tableUUID, FieldID: 1, Name: "id", Type: datatype.FieldTypeBigInt, Alias: alias}) || req.Protection != (client.IcebergProtection{ItemFingerprint: commonmodels.GenerateItemFingerprint(11, item.FullName), State: client.IcebergUnmanaged}) {
 				t.Error("missing frozen fields or owner proof")
 			}
-			if (req.Filter != nil) != filtered || filtered && (req.Filter.Field.FieldID != 1 || req.Filter.Terms[0].Value.Text != "0") {
+			if (req.Filter != nil) != filtered || filtered && (len(req.Filter.Groups) != 1 || req.Filter.Groups[0].Field.FieldID != 1 || req.Filter.Groups[0].Terms[0].Value.Text != "0") {
 				t.Error("missing or altered predicate")
 			}
 			issues++
@@ -247,7 +247,13 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 	runtime.RuntimeEndpoint = &commonmodels.EngineRuntimeEndpoint{Protocol: "http", Host: endpoint.Hostname(), Port: port}
 	tokens := staticServiceTokenSource("service")
 	service := NewFederatedQueryService(client.NewSystemServiceClient(server.URL, tokens, server.Client()), client.NewMetaClient(server.URL, tokens))
-	for _, condition := range []string{`"id" > 0 OR true`, `"unknown" = 'secret'`} {
+	schema := item.Attributes["type_info"].(map[string]any)["table"].(map[string]any)
+	saved := schema["fields"]
+	schema["fields"] = datatype.FieldInfoPayload([]datatype.FieldInfo{
+		{Name: "id", Type: datatype.FieldTypeBigInt, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: tableUUID, FieldID: 1}},
+		{Name: "hidden", Type: datatype.FieldTypeString, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: tableUUID, FieldID: 2}},
+	})
+	for _, condition := range []string{`"id" > 0 AND "hidden" IS NULL`, `"id" > 0 OR true`, `"unknown" = 'secret'`} {
 		sql := `SELECT * FROM "lake"."a.b"."events" WHERE ` + condition
 		if f, err := service.FreezeBinding(t.Context(), 7, 9, sql); f != nil || !errors.Is(err, errIcebergQueryUnsupported) || checks+issues+pages != 0 {
 			t.Fatalf("filter escaped admission: binding=%v err=%v", f, err)
@@ -255,8 +261,6 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 	}
 	service.SetProtectionGate(preparedServiceGateFixture{})
 	projectedSQL := `SELECT "id" AS "key" FROM "lake"."a.b"."events" LIMIT 10`
-	schema := item.Attributes["type_info"].(map[string]any)["table"].(map[string]any)
-	saved := schema["fields"]
 	delete(schema, "fields")
 	for _, sql := range []string{projectedSQL, strings.Replace(projectedSQL, "\"id\" AS \"key\"", "*", 1)} {
 		if binding, err := service.FreezeBinding(t.Context(), 7, 9, sql); binding != nil || plugin.QueryErrorCodeOf(err) != plugin.QueryErrorCodeIcebergMetadataIncomplete || checks+issues+pages != 0 {

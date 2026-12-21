@@ -165,7 +165,7 @@ ES DSL 查询沿用普通 query 执行及 TaskProvider 契约主路径；`POST /
 
 #### 读取计划与保护范围
 
-Iceberg 单表 `WHERE` 以表 UUID 和原生字段 ID 冻结行选择依赖。按[读取委托与保护](../docs/spec/addp数据安全与隐私保护实现规范.md#102-develop-当次原值结果与脱敏历史)核对过滤字段、操作符和类型化条件。恢复、运行时分页或结果回读缺少证明时拒绝，禁止忽略条件执行。
+Iceberg 单表 `WHERE` 按源字段首次出现顺序分组，以表 UUID 和原生字段 ID 冻结每个行选择依赖。双引擎完成多组执行和逐组页回执验证前，入口与回放只允许单组。按[读取委托与保护](../docs/spec/addp数据安全与隐私保护实现规范.md#102-develop-当次原值结果与脱敏历史)核对过滤字段、操作符和类型化条件。恢复、运行时分页或结果回读缺少证明时拒绝，禁止忽略条件执行。
 
 需要读取／输出来源判断时，Develop 只消费同一 `PreparedQuery` 的 `ReadSet()` 与 `OutputLineage()`，使用独立 `query` 动作，在结果写 execution metadata 或返回 Workbench／Notebook Kernel 前完成保护。不自行解析查询或按同名结果列猜来源；纳管匹配、实时结构校验、direct／derived／opaque 边界及 Provider 支持范围统一见[Owner 本地执行契约](../docs/spec/addp数据安全与隐私保护实现规范.md#十owner-本地执行契约)。
 

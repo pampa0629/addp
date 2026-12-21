@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -188,8 +189,11 @@ func TestIcebergReadHandoff(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			redeem := client.IcebergReadRedemption{IcebergReadReference: *ref, OwnerClientID: "addp-develop", SupportsFieldSelection: supported || projected.Filter != nil, SupportsFilter: supported}
-			if !supported {
+			redeem := client.IcebergReadRedemption{IcebergReadReference: *ref, OwnerClientID: "addp-develop", SupportsFieldSelection: supported || projected.Filter != nil}
+			if supported {
+				redeem.MaxFilterGroups = 1
+			}
+			if !supported || projected.Filter != nil && len(projected.Filter.Groups) > 1 {
 				deny(tenant, "addp-duckdb", redeem)
 				return nil
 			}
@@ -232,7 +236,7 @@ func TestIcebergReadHandoff(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			redeem := client.IcebergReadRedemption{IcebergReadReference: *reference, OwnerClientID: "addp-develop", SupportsFieldSelection: true, SupportsFilter: true}
+			redeem := client.IcebergReadRedemption{IcebergReadReference: *reference, OwnerClientID: "addp-develop", SupportsFieldSelection: true, MaxFilterGroups: 1}
 			deny(tenant, "addp-duckdb", redeem)
 			read, err := broker.Redeem(t.Context(), tenant, "addp-spark", redeem)
 			if err != nil || read.TargetEngineID != "13" || read.TargetVersion != "5" || read.TableUUID != intent.TableUUID || (version != nil && read.Version != *version) {
@@ -280,14 +284,40 @@ func TestIcebergReadHandoff(t *testing.T) {
 			intent.SourceFields = append(intent.SourceFields, datatype.IcebergReadField{TableUUID: intent.TableUUID, FieldID: 4, Name: "reading", Type: datatype.FieldTypeBigInt, Nullable: true})
 			leases["projection"] = sparkLease(nil)
 			writeRead(filepath.Join(filepath.Dir(file), "projection-lease.json"), duckLease(intent, true))
-			intent.Filter = &client.IcebergFilter{Field: intent.SourceFields[3], Terms: []client.IcebergTerm{
+			intent.Filter = &client.IcebergFilter{Groups: []client.IcebergFilterGroup{{Field: intent.SourceFields[3], Terms: []client.IcebergTerm{
 				{Op: "ge", Value: &plan.Literal{Type: datatype.FieldTypeBigInt, Text: "9007199254740993"}},
 				{Op: "lt", Value: &plan.Literal{Type: datatype.FieldTypeBigInt, Text: "9007199254740995"}},
-			}}
+			}}}}
 			duckLease(intent, false)
 			leases["filtered"] = sparkLease(nil)
 			writeRead(filepath.Join(filepath.Dir(file), "filtered-lease.json"), duckLease(intent, true))
 			writeRead(filepath.Join(filepath.Dir(file), "spark-lease.json"), leases)
+
+			// Exercise the broker contract with a test-only two-group recipient.
+			// Neither production runtime advertises this capacity.
+			intent.Filter.Groups = append(intent.Filter.Groups, client.IcebergFilterGroup{
+				Field: intent.SourceFields[2], Terms: []client.IcebergTerm{{Op: "not_null"}},
+			})
+			duckLease(intent, true) // single-group consumer must be rejected
+			expected, err := json.Marshal(intent.Filter)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reference, err := broker.Issue(t.Context(), tenant, "addp-develop", intent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			redeem := client.IcebergReadRedemption{IcebergReadReference: *reference, OwnerClientID: "addp-develop", SupportsFieldSelection: true, MaxFilterGroups: 2}
+			intent.Filter.Groups[1].Terms[0].Op = "is_null"
+			result, err := broker.Redeem(t.Context(), tenant, "addp-spark", redeem)
+			if err != nil {
+				t.Fatal(err)
+			}
+			actual, err := json.Marshal(result.Filter)
+			if err != nil || !bytes.Equal(actual, expected) {
+				t.Fatal("lost or changed a sealed filter group")
+			}
+			deny(tenant, "addp-spark", redeem)
 		}
 	}
 }

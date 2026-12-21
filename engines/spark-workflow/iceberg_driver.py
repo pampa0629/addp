@@ -78,9 +78,15 @@ def _projection(metadata, lease):
 def _filtered_frame(frame, metadata, lease, column):
     from pyspark.sql.functions import lit
 
-    condition = lease['filter']
+    predicate = lease['filter']
+    if (not isinstance(predicate, dict) or set(predicate) != {'groups'}
+            or not isinstance(predicate['groups'], list) or len(predicate['groups']) != 1):
+        raise ValueError('expected one Iceberg filter group')
+    condition = predicate['groups'][0]
+    if not isinstance(condition, dict) or set(condition) != {'field', 'terms'}:
+        raise ValueError('invalid Iceberg filter group')
     field, terms = condition['field'], condition['terms']
-    if (set(condition) != {'field', 'terms'} or 'alias' in field or not isinstance(terms, list)
+    if (not isinstance(field, dict) or 'alias' in field or not isinstance(terms, list)
             or len(terms) not in (1, 2)):
         raise ValueError('invalid Iceberg filter')
     # Resolve the hidden field against the same pinned native schema.

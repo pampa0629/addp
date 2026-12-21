@@ -155,10 +155,11 @@ func icebergWhere(lease *client.IcebergRuntimeRead, pinned []datatype.FieldInfo)
 	if !ok {
 		return "", nil, client.ErrIcebergReadChanged
 	}
-	filter, ok := lease.Filter.Resolve(lease.TableUUID, source)
-	if !ok {
+	resolved, ok := lease.Filter.Resolve(lease.TableUUID, source)
+	if !ok || len(resolved.Groups) != 1 {
 		return "", nil, client.ErrIcebergReadChanged
 	}
+	filter := resolved.Groups[0]
 	column := "src." + query.ForDialect("duckdb").QuoteIdentifier(filter.Field.Name)
 	var predicates []string
 	var args []any

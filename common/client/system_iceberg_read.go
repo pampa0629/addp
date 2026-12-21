@@ -54,11 +54,19 @@ type IcebergReadIntent struct {
 func (i IcebergReadIntent) SourceSchema() []datatype.IcebergReadField {
 	source := i.sourceFields()
 	if i.Filter != nil {
-		if i.Develop == nil || i.Protection.State != IcebergUnmanaged || !i.Filter.Valid(i.TableUUID) || !slices.Contains(source, i.Filter.Field) {
+		if i.Develop == nil || i.Protection.State != IcebergUnmanaged || !i.Filter.Valid(i.TableUUID) {
 			return nil
 		}
+		byID := make(map[int]datatype.IcebergReadField, len(source))
+		for _, field := range source {
+			byID[field.FieldID] = field
+		}
+		aliases := make(map[string]bool)
 		for _, output := range i.FieldSelection {
-			if strings.EqualFold(output.Alias, i.Filter.Field.Name) {
+			aliases[strings.ToLower(output.Alias)] = true
+		}
+		for _, group := range i.Filter.Groups {
+			if byID[group.Field.FieldID] != group.Field || aliases[strings.ToLower(group.Field.Name)] {
 				return nil
 			}
 		}
@@ -90,7 +98,7 @@ type IcebergReadReference struct {
 }
 
 type IcebergReadRedemption struct {
-	SupportsFilter         bool `json:"supports_filter"`
+	MaxFilterGroups        uint `json:"max_filter_groups"`
 	SupportsFieldSelection bool `json:"supports_field_selection"`
 	IcebergReadReference
 	OwnerClientID string `json:"owner_client_id"`
@@ -234,9 +242,14 @@ func (c *SystemServiceClient) FetchIcebergPage(ctx context.Context, tenant uint,
 	return &page, nil
 }
 
-// IcebergFilter is one unaliased row dependency. Two terms are the lower
-// and upper bounds of one interval, combined by AND.
+// IcebergFilter is a conjunction in first-reference order. No group may
+// be dropped, even if its field is absent from the output.
 type IcebergFilter struct {
+	Groups []IcebergFilterGroup `json:"groups"`
+}
+
+// One source field with one comparison or both bounds of an interval.
+type IcebergFilterGroup struct {
 	Field datatype.IcebergReadField `json:"field"`
 	Terms []IcebergTerm             `json:"terms"`
 }
@@ -247,7 +260,18 @@ type IcebergTerm struct {
 }
 
 func (f IcebergFilter) Valid(tableUUID string) bool {
-	if !datatype.ValidIcebergFields(tableUUID, []datatype.IcebergReadField{f.Field}, false) || len(f.Terms) < 1 || len(f.Terms) > 2 {
+	fields := make([]datatype.IcebergReadField, len(f.Groups))
+	for i, g := range f.Groups {
+		if !g.validTerms() {
+			return false
+		}
+		fields[i] = g.Field
+	}
+	return datatype.ValidIcebergFields(tableUUID, fields, false)
+}
+
+func (f IcebergFilterGroup) validTerms() bool {
+	if len(f.Terms) < 1 || len(f.Terms) > 2 {
 		return false
 	}
 	kind := f.Field.Type
@@ -294,10 +318,17 @@ func (f IcebergFilter) Resolve(tableUUID string, source []datatype.IcebergReadFi
 	if !f.Valid(tableUUID) {
 		return nil, false
 	}
-	fields, ok := datatype.ResolveIcebergSelection(tableUUID, source, []datatype.IcebergReadField{f.Field}, true)
+	selection := make([]datatype.IcebergReadField, len(f.Groups))
+	for i, group := range f.Groups {
+		selection[i] = group.Field
+	}
+	fields, ok := datatype.ResolveIcebergSelection(tableUUID, source, selection, true)
 	if !ok {
 		return nil, false
 	}
-	f.Field = fields[0]
+	f.Groups = slices.Clone(f.Groups)
+	for i, field := range fields {
+		f.Groups[i].Field = field
+	}
 	return &f, true
 }

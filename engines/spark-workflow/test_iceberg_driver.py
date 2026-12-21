@@ -38,7 +38,11 @@ class IcebergDriverTest(unittest.TestCase):
         value = "x' OR TRUE --"
         field = dict(self.station, name='renamed')
         condition = dict(field=field, terms=[dict(op='eq', value=dict(type='string', text=value))])
-        lease = dict(self.lease, filter=condition)
+        lease = dict(self.lease, filter={'groups': [condition]})
+        for invalid in (condition, {}, {'groups': []}, {'groups': [condition, condition]}):
+            with self.assertRaises(ValueError):
+                _filtered_frame(frame, self.metadata, dict(lease, filter=invalid), column)
+        frame.filter.assert_not_called()
         with patch('pyspark.sql.functions.lit') as lit:
             _filtered_frame(frame, self.metadata, lease, column)
             column.assert_called_once_with('old.site')
@@ -49,7 +53,7 @@ class IcebergDriverTest(unittest.TestCase):
                     dict(condition, terms=[dict(op='eq', value=dict(type='int', text='1'))]),
                     dict(condition, terms=[dict(op='not_null'), dict(op='is_null')])):
             with self.assertRaises(ValueError):
-                _filtered_frame(frame, self.metadata, dict(lease, filter=bad), column)
+                _filtered_frame(frame, self.metadata, dict(lease, filter={'groups': [bad]}), column)
         frame.filter.assert_called_once()
 
     def test_selection_before_sort_and_collect_including_empty_page(self):

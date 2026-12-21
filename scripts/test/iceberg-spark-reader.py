@@ -45,8 +45,9 @@ if sys.argv[1:] == ["verify-runtime"]:
             assert result["query"]["columns"] == ["metric", "site"]
             assert result["has_more"] == (offset == 0)
             assert result["query"]["rows"] == expected[offset + 2:offset + 3]
-        wrong_field = dict(filtered["filter"]["field"], field_id=3)
-        for invalid in (dict(filtered, filter=dict(filtered["filter"], field=wrong_field)),
+        group, = filtered["filter"]["groups"]
+        wrong_field = dict(group["field"], field_id=3)
+        for invalid in (dict(filtered, filter=dict(groups=[dict(group, field=wrong_field)])),
                         dict(lease, field_selection=[dict(lease["field_selection"][0], field_id=3)]),
                         dict(lease, version=dict(lease["version"], snapshot_id="-1"))):
             try:

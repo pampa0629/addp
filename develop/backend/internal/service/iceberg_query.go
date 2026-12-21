@@ -38,7 +38,7 @@ func unquoteIceberg(token, quote string) string {
 type icebergStatement struct {
 	names       []string
 	projections []icebergProjection
-	filter      []icebergComparison
+	filter      []icebergConditionGroup
 	limit       int
 }
 
@@ -98,6 +98,9 @@ func parseIcebergStatement(query, audience string) (*icebergStatement, error) {
 func validateIcebergRead(sql, audience string, table *models.IcebergQueryTable) (int, error) {
 	stmt, err := parseIcebergStatement(sql, audience)
 	if err != nil {
+		return 0, err
+	}
+	if err := stmt.checkFilterSupport(); err != nil {
 		return 0, err
 	}
 	names, projections := stmt.names, stmt.projections

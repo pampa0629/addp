@@ -18,17 +18,23 @@ import (
 var icebergCondition = regexp.MustCompile(`(?i)^(` + icebergQuotedIdentifier + `)(?:\s+is\s+(not\s+)?null|\s*(<>|<=|>=|=|<|>)\s*('(?:[^'\\\x00]|'')*'|-?[0-9]+|true|false))(\s+and\s+|$)`)
 
 type icebergComparison struct {
-	name, op, token string
+	op, token string
 }
 
-func parseIcebergFilter(text, quote string) ([]icebergComparison, error) {
+type icebergConditionGroup struct {
+	name        string
+	comparisons []icebergComparison
+}
+
+func parseIcebergFilter(text, quote string) ([]icebergConditionGroup, error) {
 	if text == "" {
 		return nil, nil
 	}
-	var terms []icebergComparison
+	var groups []icebergConditionGroup
+	index := make(map[string]int)
 	for {
 		m := icebergCondition.FindStringSubmatch(text)
-		if m == nil || m[1][:1] != quote || len(terms) == 2 {
+		if m == nil || m[1][:1] != quote {
 			return nil, errIcebergQueryUnsupported
 		}
 		op := map[string]string{"=": "eq", "<>": "ne", "<": "lt", "<=": "le", ">": "gt", ">=": "ge"}[m[3]]
@@ -38,18 +44,20 @@ func parseIcebergFilter(text, quote string) ([]icebergComparison, error) {
 				op = "not_null"
 			}
 		}
-		term := icebergComparison{unquoteIceberg(m[1], quote), op, m[4]}
-		if len(terms) == 1 {
-			lower := func(op string) bool { return op == "gt" || op == "ge" }
-			upper := func(op string) bool { return op == "lt" || op == "le" }
-			first := terms[0]
-			if first.name != term.name || !(lower(first.op) && upper(op) || upper(first.op) && lower(op)) {
-				return nil, errIcebergQueryUnsupported
-			}
+		name := unquoteIceberg(m[1], quote)
+		i, exists := index[name]
+		if !exists {
+			i = len(groups)
+			index[name] = i
+			groups = append(groups, icebergConditionGroup{name: name})
 		}
-		terms = append(terms, term)
+		group := &groups[i]
+		if len(group.comparisons) == 2 {
+			return nil, errIcebergQueryUnsupported
+		}
+		group.comparisons = append(group.comparisons, icebergComparison{op, m[4]})
 		if m[5] == "" {
-			return terms, nil
+			return groups, nil
 		}
 		text = text[len(m[0]):]
 	}
@@ -69,37 +77,47 @@ func (s *icebergStatement) freeze(table *federatedquery.TableRef, version int64)
 	if len(s.filter) == 0 {
 		return read, nil
 	}
-	name := s.filter[0].name
-	// Resolve the unaliased source, including when it is absent from output.
-	source, err := freezeIcebergFields(table, []icebergProjection{{Name: name}})
+	refs := make([]icebergProjection, len(s.filter))
+	for i, g := range s.filter {
+		refs[i].Name = g.name
+	}
+	source, err := freezeIcebergFields(table, refs)
 	if err != nil {
 		return nil, err
 	}
-	read.Filter, err = s.bindFilter(table.TableUUID, source[0])
+	read.Filter, err = s.bindFilter(table.TableUUID, source)
 	if err != nil {
 		return nil, err
 	}
 	return read, nil
 }
 
-// Rebuild comparison values from the original SQL on every replay. The
-// source identity is checked separately against current Meta and pinned data.
-func (s *icebergStatement) bindFilter(id string, field datatype.IcebergReadField) (*client.IcebergFilter, error) {
-	if len(s.filter) == 0 || field.Name != s.filter[0].name {
+// Rebuild every typed condition from the original SQL on replay. Resolve
+// the frozen source identities separately against Meta and the pinned table.
+func (s *icebergStatement) bindFilter(id string, fields []datatype.IcebergReadField) (*client.IcebergFilter, error) {
+	if len(s.filter) != len(fields) {
 		return nil, errIcebergQueryUnsupported
 	}
-	for _, p := range s.projections {
-		if strings.EqualFold(p.Alias, field.Name) {
+	filter := &client.IcebergFilter{Groups: make([]client.IcebergFilterGroup, len(fields))}
+	for i, group := range s.filter {
+		field := fields[i]
+		if field.Name != group.name {
 			return nil, errIcebergQueryUnsupported
 		}
-	}
-	filter := &client.IcebergFilter{Field: field}
-	for _, c := range s.filter {
-		term, err := c.bind(field.Type)
-		if err != nil {
-			return nil, err
+		for _, p := range s.projections {
+			if strings.EqualFold(p.Alias, field.Name) {
+				return nil, errIcebergQueryUnsupported
+			}
 		}
-		filter.Terms = append(filter.Terms, term)
+		bound := &filter.Groups[i]
+		bound.Field = field
+		for _, c := range group.comparisons {
+			term, err := c.bind(field.Type)
+			if err != nil {
+				return nil, err
+			}
+			bound.Terms = append(bound.Terms, term)
+		}
 	}
 	if !filter.Valid(id) {
 		return nil, errIcebergQueryUnsupported
@@ -112,8 +130,21 @@ func (s *icebergStatement) matchesFilter(table *models.IcebergQueryTable) bool {
 	if f == nil {
 		return len(s.filter) == 0
 	}
-	rebound, err := s.bindFilter(table.TableUUID, f.Field)
+	fields := make([]datatype.IcebergReadField, len(f.Groups))
+	for i, g := range f.Groups {
+		fields[i] = g.Field
+	}
+	rebound, err := s.bindFilter(table.TableUUID, fields)
 	return err == nil && reflect.DeepEqual(f, rebound)
+}
+
+// Both runtime consumers currently support exactly one group. Keep admission
+// closed for new and restored multi-field statements until both prove execution.
+func (s *icebergStatement) checkFilterSupport() error {
+	if len(s.filter) > 1 {
+		return errIcebergQueryUnsupported
+	}
+	return nil
 }
 
 func (c icebergComparison) bind(kind datatype.FieldType) (client.IcebergTerm, error) {
