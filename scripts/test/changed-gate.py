@@ -458,27 +458,83 @@ def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
         "docs/concepts/addp术语表.md",
         "docs/concepts/glossary/工作流与空间计算.md",
         "docs/concepts/glossary/智能体与语义.md",
+        "docs/concepts/引擎模块消费关系.md",
+        "docs/guide/微服务部署与地图服务.md",
+        "docs/ppt/一体化平台建设思路.md",
+        "docs/spec/Catalog业务语义与责任.md",
+        "docs/spec/Catalog来源同步与影响分析.md",
+        "docs/spec/Catalog管理与查询接口.md",
+        "docs/spec/Cleanup请求与授权.md",
+        "docs/spec/Security发现与策略治理.md",
+        "docs/spec/Security投影同步与出口执行.md",
+        "docs/spec/Workbench渲染与交互.md",
+        "docs/spec/Workbench组件与应用模型.md",
         "docs/spec/addp AI推理接口规范.md",
         "docs/spec/addp-cleanup体系规范.md",
         "docs/spec/addp企业资源目录实现规范.md",
         "docs/spec/addp元数据attributes规范.md",
         "docs/spec/addp元数据扫描机制规范.md",
+        "docs/spec/addp存储引擎路径体系规范.md",
         "docs/spec/addp工作流计算引擎接口规范.md",
         "docs/spec/addp平台运行观测规范.md",
+        "docs/spec/addp引擎能力声明规范.md",
         "docs/spec/addp数据安全与隐私保护实现规范.md",
         "docs/spec/addp数据引擎扩展指南.md",
         "docs/spec/addp数据服务消费与数据应用规范.md",
         "docs/spec/addp数据类型与格式能力规范.md",
+        "docs/spec/addp数据血缘能力规范.md",
         "docs/spec/addp本体定义与发布规范.md",
+        "docs/spec/addp权限与角色发布规范.md",
+        "docs/spec/addp栅格计算与成果契约规范.md",
+        "docs/spec/addp登录认证的统一要求.md",
         "docs/spec/configuration/部署环境与密钥.md",
         "docs/spec/observability/主机与采集发现.md",
+        "docs/spec/observability/引擎专业采集来源.md",
         "docs/spec/observability/追踪与日志关联.md",
+        "docs/spec/observability/部署侧来源发现.md",
+        "docs/spec/tasks/CDC事件与源类型.md",
+        "docs/spec/tasks/CDC审批与捕获生命周期.md",
+        "docs/spec/tasks/Graph构建与执行契约.md",
+        "docs/spec/tasks/Kafka连续消费与位点.md",
+        "docs/spec/tasks/Transfer同步执行.md",
         "docs/spec/tasks/Transfer数据库CDC.md",
         "docs/spec/tasks/执行监控.md",
+        "docs/spec/tasks/模块任务契约.md",
+        "docs/spec/tasks/租户执行诊断与阶段追踪.md",
+        "docs/spec/tasks/连续同步告警与投递.md",
+        "docs/spec/testing/CI作业选择与专项预算.md",
+        "docs/spec/testing/Graph与Cleanup门禁.md",
+        "docs/spec/testing/Owner补充门禁.md",
+        "docs/spec/testing/Standard空目标恢复验收.md",
+        "docs/spec/testing/T4-Online验收规范.md",
+        "docs/spec/workflow/DEM与水文算子.md",
+        "docs/spec/workflow/Develop资源与执行.md",
+        "docs/spec/workflow/工作流执行输入与受控文件.md",
+        "docs/spec/workflow/建筑处理与矢量叠加.md",
         "docs/spec/workflow/智能计算工作流.md",
         "docs/spec/workflow/栅格算子契约.md",
+        "docs/spec/workflow/栅格采样统计与分类.md",
+        "docs/spec/workflow/矢量拓扑与几何检查.md",
         "docs/spec/workflow/矢量算子契约.md",
+        "docs/spec/元数据类型事实.md",
+        "docs/spec/平台告警与通知.md",
+        "docs/spec/引擎计算能力声明.md",
+        "docs/spec/扫描深度与授权事实.md",
+        "docs/spec/扫描选择与冻结计划.md",
+        "docs/spec/栅格成果验收范围.md",
+        "docs/spec/格式私有事实与横切能力.md",
+        "docs/spec/登录会话与前端接入.md",
+        "docs/spec/血缘图查询契约.md",
+        "docs/spec/角色与作用域分配.md",
+        "docs/spec/资源定位与扫描路径.md",
+        "docs/spec/运行指标与资源查询.md",
     }
+    # The CI guide and its extracted job budget must be checked together.
+    # A change to the guide alone still takes the normal platform path.
+    if "docs/spec/testing/CI作业选择与专项预算.md" in files:
+        specifications.add("docs/spec/testing/CI与交付规范.md")
+    if DEPLOYMENT_GUIDE in files and all(path.startswith("docs/") for path in files):
+        specifications.add(DEPLOYMENT_GUIDE)
     if len(files) == 1 and files[0] in DOCUMENTATION_GATES:
         return True
     # Only reviewed module guides, never arbitrary Markdown or nested fixtures.
@@ -1771,6 +1827,12 @@ def main() -> int:
                 validate_documentation(repository, args.base_ref or "HEAD", files)
             steps = [MODULE_GATE.Step(f"{path} T0", ("make", DOCUMENTATION_GATES[path]), repository)
                      for path in files if path in DOCUMENTATION_GATES]
+            if DEPLOYMENT_GUIDE in files and not build:
+                # The offline release embeds the standalone manual from this guide.
+                steps.append(MODULE_GATE.Step("release manual", (
+                    sys.executable, "-m", "unittest",
+                    "scripts.ci.check-build-registration_test.MonolithSiteTest.test_release_unpacked_commands_and_optional_extensions",
+                ), repository))
             if build:
                 steps.append(MODULE_GATE.Step("build registration", ("make", "test-build-registration"), repository))
             MODULE_GATE.run_steps(steps, args.dry_run)
