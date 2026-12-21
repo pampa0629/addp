@@ -295,7 +295,8 @@ func prepareAttributes(input *input) models.JSONMap {
 		attrs = metaattr.JSONMap(metaattr.BuildAttributes(metaitem.AttributeInput(input.Detected)))
 	}
 	metaattr.SetStorage(attrs, "physical_path", input.PhysicalPath)
-	if input.Resource != nil && (input.ItemType == "object" || input.ItemType == "file" && (input.Resource.EngineType == "hdfs" || input.Resource.EngineType == "ftp")) {
+	nfsHTML := input.Resource != nil && input.Resource.EngineType == "nfs" && commonJSON.String(attrs, "item", "format") == "html"
+	if input.Resource != nil && (input.ItemType == "object" || input.ItemType == "file" && (input.Resource.EngineType == "hdfs" || input.Resource.EngineType == "ftp" || nfsHTML)) {
 		metaattr.SetStorage(attrs, "engine_type", input.Resource.EngineType)
 	}
 	if input.IndexRootName != "" {

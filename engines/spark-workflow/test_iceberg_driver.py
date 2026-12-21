@@ -4,7 +4,7 @@ from unittest.mock import Mock, call, patch
 
 from pyspark.sql import types
 
-from iceberg_driver import _projection, snapshot_page
+from iceberg_driver import _filtered_frame, _projection, snapshot_page
 
 
 def native(field_id, name, kind='STRING'):
@@ -33,6 +33,25 @@ class IcebergDriverTest(unittest.TestCase):
         self.columns = self.metadata.schema.return_value.columns
         self.columns.return_value = [native(1, 'old.site'), native(2, 'quality'), native(3, 'private')]
 
+    def test_filter_resolves_hidden_source_and_keeps_literal_separate(self):
+        frame, column = Mock(), Mock()
+        value = "x' OR TRUE --"
+        field = dict(self.station, name='renamed')
+        condition = dict(field=field, terms=[dict(op='eq', value=dict(type='string', text=value))])
+        lease = dict(self.lease, filter=condition)
+        with patch('pyspark.sql.functions.lit') as lit:
+            _filtered_frame(frame, self.metadata, lease, column)
+            column.assert_called_once_with('old.site')
+            lit.assert_called_once_with(value)
+            frame.filter.assert_called_once()
+        for bad in (dict(condition, field=dict(field, field_id=9)), dict(condition, field=dict(field, nullable=False)),
+                    dict(condition, terms=[dict(op='lt', value=dict(type='string', text='x'))]),
+                    dict(condition, terms=[dict(op='eq', value=dict(type='int', text='1'))]),
+                    dict(condition, terms=[dict(op='not_null'), dict(op='is_null')])):
+            with self.assertRaises(ValueError):
+                _filtered_frame(frame, self.metadata, dict(lease, filter=bad), column)
+        frame.filter.assert_called_once()
+
     def test_selection_before_sort_and_collect_including_empty_page(self):
         spark = Mock()
         ops = spark._jvm.org.apache.iceberg.StaticTableOperations.return_value
@@ -48,6 +67,8 @@ class IcebergDriverTest(unittest.TestCase):
             self.assertEqual(page['query']['rows'], [{'metric.x': 'Q', 'station': 'A'}])
             self.assertEqual(col.call_args_list, [call('`quality`'), call('`old.site`'),
                                                   call('`metric.x`'), call('`station`')])
+            self.assertEqual(col.return_value.asc_nulls_last.call_count, 2)
+            projected.orderBy.assert_called_once_with(*[col.return_value.asc_nulls_last.return_value] * 2)
             self.assertEqual(col.return_value.alias.call_args_list, [call('metric.x'), call('station')])
             self.assertEqual([f['iceberg'] for f in page['query']['fields']],
                              [{'table_uuid': 'table', 'field_id': i} for i in (2, 1)])

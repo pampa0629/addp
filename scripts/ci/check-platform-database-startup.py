@@ -35,7 +35,7 @@ def main() -> int:
         startup = "cmd" in parts or path.name in {"database.go", "router.go"}
         if not startup or parts[0] in {"common", "scripts"} or "online-test-fixture" in parts:
             continue
-        if '"gorm.io/driver/postgres"' in (root / path).read_text():
+        if re.search(r'["`]gorm[.]io/driver/(?:postgres|mysql)["`]', (root / path).read_text()):
             errors.append(f"{filename}: use Common Infra to open the platform database")
 
     if errors:

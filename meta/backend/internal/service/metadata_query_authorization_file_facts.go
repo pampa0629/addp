@@ -49,6 +49,9 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 	// tables. Object storage is not admitted by the GeoPackage file contract.
 	identity := authorizationfacts.FileCompositionBoundary{Format: format}
 	engineType := commonjson.String(item.Attributes, "storage", "engine_type")
+	if format == "html" && (engineType != "nfs" || commonjson.Section(item.Attributes, "item.format_plugin") != nil) {
+		return finish(authorizationfacts.AuthorizationBasisUnsupported)
+	}
 	if identity.SingleTableFile() && (item.ItemType != plugin.EngineCatalogTermFile ||
 		(engineType != "hdfs" && engineType != "ftp") || commonjson.Section(item.Attributes, "item.format_plugin") != nil) {
 		return finish(authorizationfacts.AuthorizationBasisUnsupported)

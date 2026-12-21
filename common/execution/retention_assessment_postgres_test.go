@@ -58,6 +58,7 @@ func testExecutionRetentionAssessment(t *testing.T, driver gorm.Dialector) {
 	if err := EnsureStore(db); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("query_results", func(t *testing.T) { checkQueryResults(t, db, db) })
 	old := time.Now().UTC().Add(-OverviewRetention - 24*time.Hour)
 	fixture := func(t *testing.T, tenant int, parent *string) *TaskExecution {
 		t.Helper()

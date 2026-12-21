@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -70,9 +71,9 @@ func (i *ElasticsearchCatalogIndex) Delete(ctx context.Context, documentID strin
 	return err
 }
 
-func (i *ElasticsearchCatalogIndex) SearchCatalogEntries(ctx context.Context, tenantID int64, access EntryAccess, filter EntryListFilter) ([]uuid.UUID, int64, error) {
+func (i *ElasticsearchCatalogIndex) SearchCatalogEntries(ctx context.Context, tenantID int64, access EntryAccess, filter EntryListFilter) ([]uuid.UUID, error) {
 	if err := i.ensureIndex(ctx); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	type query = map[string]any
 	term := func(field string, value any) query { return query{"term": query{field: value}} }
@@ -100,30 +101,45 @@ func (i *ElasticsearchCatalogIndex) SearchCatalogEntries(ctx context.Context, te
 		filters = append(filters, term(facet.field, facet.value))
 	}
 	search := query{
-		"from": (filter.Page - 1) * filter.PageSize, "size": filter.PageSize,
-		"track_total_hits": true, "_source": false,
+		"size":             catalogSearchBatchSize,
+		"track_total_hits": false, "_source": false,
 		"sort": []any{"_score", query{"updated_at": "desc"}, "id"},
 		"query": query{"bool": query{
 			"filter": filters,
 			"must":   query{"multi_match": query{"query": filter.Search, "fields": catalogSearchTextFields}},
 		}},
 	}
-	var result struct {
-		Hits struct {
-			Total struct{ Value int64 }
-			Hits  []struct {
-				ID uuid.UUID `json:"_id"`
+	var ids []uuid.UUID
+	for {
+		var result struct {
+			TimedOut bool `json:"timed_out"`
+			Hits     struct {
+				Hits []struct {
+					ID   uuid.UUID         `json:"_id"`
+					Sort []json.RawMessage `json:"sort"`
+				}
 			}
 		}
+		if err := i.client.Request(ctx, http.MethodPost, i.path+"/_search?allow_partial_search_results=false", search, &result); err != nil {
+			return nil, err
+		}
+		if result.TimedOut {
+			return nil, fmt.Errorf("Catalog Elasticsearch search timed out")
+		}
+		hits := result.Hits.Hits
+		for _, hit := range hits {
+			ids = append(ids, hit.ID)
+		}
+		if len(hits) < catalogSearchBatchSize {
+			return ids, nil
+		}
+		// A deterministic ID tie-breaker lets search_after cross max_result_window.
+		cursor := hits[len(hits)-1].Sort
+		if len(cursor) != 3 {
+			return nil, fmt.Errorf("missing Catalog Elasticsearch search cursor")
+		}
+		search["search_after"] = cursor
 	}
-	if err := i.client.Request(ctx, http.MethodPost, i.path+"/_search?allow_partial_search_results=false", search, &result); err != nil {
-		return nil, 0, err
-	}
-	ids := make([]uuid.UUID, 0, len(result.Hits.Hits))
-	for _, hit := range result.Hits.Hits {
-		ids = append(ids, hit.ID)
-	}
-	return ids, result.Hits.Total.Value, nil
 }
 
 func (i *ElasticsearchCatalogIndex) ensureIndex(ctx context.Context) error {

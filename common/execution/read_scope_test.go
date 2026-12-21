@@ -201,3 +201,8 @@ func TestStepProjectionShowsClosedPhaseAndFailureCause(t *testing.T) {
 		}
 	}
 }
+
+func TestExecutionPagesWithEqualTimestamps(t *testing.T) {
+	db := newLeaseTestDB(t)
+	execution.CheckExecutionPages(t, db, db)
+}

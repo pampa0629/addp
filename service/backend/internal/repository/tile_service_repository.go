@@ -3,12 +3,11 @@ package repository
 import (
 	"context"
 	"errors"
-	"strings"
 
 	commonapi "github.com/addp/common/api"
+	platformmysql "github.com/addp/common/infra/database/mysql"
 	commonrepo "github.com/addp/common/repository"
 	"github.com/addp/service/internal/models"
-	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
@@ -36,12 +35,8 @@ func (r *TileServiceRepository) CreateService(service *models.TileService) error
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "unique_tile_service_name" {
 		return commonapi.ErrConflict
 	}
-	var myErr *mysql.MySQLError
-	if errors.As(err, &myErr) && myErr.Number == 1062 {
-		message, _, _ := strings.Cut(myErr.Message, "\n")
-		if strings.HasSuffix(message, ".unique_tile_service_name'") || strings.HasSuffix(message, "'unique_tile_service_name'") {
-			return commonapi.ErrConflict
-		}
+	if platformmysql.IsDuplicateKey(err, "tile_services", "unique_tile_service_name") {
+		return commonapi.ErrConflict
 	}
 	return err
 }

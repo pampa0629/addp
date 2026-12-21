@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/manager/internal/dataprofile"
@@ -12,6 +13,9 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// Bound each statement (eight values per field), never the profile or transaction.
+const profileBatchSize = 256
 
 type DataProfileRepository struct {
 	db *gorm.DB
@@ -123,7 +127,7 @@ func (r *DataProfileRepository) ReplaceCurrent(
 		if err := tx.Where("profile_id = ?", state.ID).Delete(&models.DataProfileField{}).Error; err != nil {
 			return err
 		}
-		fields := make([]models.DataProfileField, 0, len(profile.Fields))
+		fields := make([]models.DataProfileField, 0, min(profileBatchSize, len(profile.Fields)))
 		for position, field := range profile.Fields {
 			payload, err := json.Marshal(field)
 			if err != nil {
@@ -137,11 +141,14 @@ func (r *DataProfileRepository) ReplaceCurrent(
 				Status:    field.Status,
 				Profile:   payload,
 			})
+			if len(fields) == profileBatchSize || position+1 == len(profile.Fields) {
+				if err := tx.Create(&fields).Error; err != nil {
+					return err
+				}
+				fields = fields[:0]
+			}
 		}
-		if len(fields) == 0 {
-			return nil
-		}
-		return tx.Create(&fields).Error
+		return nil
 	})
 }
 
@@ -157,19 +164,28 @@ func (r *DataProfileRepository) DeleteByItemFingerprints(
 	if r == nil || tx == nil || tenantID <= 0 || len(itemFingerprints) == 0 {
 		return errors.New("data profile cleanup requires transaction, tenant and item fingerprints")
 	}
-	var profileIDs []uint
-	if err := tx.WithContext(ctx).Model(&models.DataProfile{}).
-		Where("tenant_id = ? AND item_fingerprint IN ?", tenantID, itemFingerprints).
-		Pluck("id", &profileIDs).Error; err != nil {
-		return err
+	if _, ok := tx.Statement.ConnPool.(gorm.TxCommitter); !ok {
+		return errors.New("data profile cleanup requires an active protection transaction")
 	}
-	if len(profileIDs) == 0 {
-		return nil
+	tx = tx.WithContext(ctx)
+	for keys := range slices.Chunk(itemFingerprints, profileBatchSize) {
+		var profileIDs []uint
+		if err := tx.Model(&models.DataProfile{}).
+			Where("tenant_id = ? AND item_fingerprint IN ?", tenantID, keys).
+			Pluck("id", &profileIDs).Error; err != nil {
+			return err
+		}
+		// One fingerprint can match multiple profile configurations.
+		for ids := range slices.Chunk(profileIDs, profileBatchSize) {
+			if err := tx.Where("profile_id IN ?", ids).Delete(&models.DataProfileField{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("id IN ?", ids).Delete(&models.DataProfile{}).Error; err != nil {
+				return err
+			}
+		}
 	}
-	if err := tx.WithContext(ctx).Where("profile_id IN ?", profileIDs).Delete(&models.DataProfileField{}).Error; err != nil {
-		return err
-	}
-	return tx.WithContext(ctx).Where("id IN ?", profileIDs).Delete(&models.DataProfile{}).Error
+	return nil
 }
 
 func decodeStoredProfile(state *models.DataProfile) (*dataprofile.Profile, error) {

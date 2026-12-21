@@ -11,6 +11,7 @@ import (
 
 	commonClient "github.com/addp/common/client"
 	commonConfig "github.com/addp/common/config"
+	"github.com/addp/common/infra/database"
 	platformmysql "github.com/addp/common/infra/database/mysql"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/common/schema"
@@ -94,7 +95,7 @@ func prepareDatabase() error {
 			})
 		})
 	}
-	if provider != "mysql" {
+	if !database.UsesMySQLDialect(provider) {
 		return fmt.Errorf("unsupported platform database provider %q", provider)
 	}
 	db, err := platformmysql.OpenInstallation("meta")

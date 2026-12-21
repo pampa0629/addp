@@ -65,7 +65,7 @@ func (r *GaussianSplatKSplatRepository) ListTasks(ctx context.Context, tenantID 
 	page, pageSize = normalizePage(page, pageSize)
 	var tasks []*models.GaussianSplatKSplatTask
 	err := query.
-		Order("created_at DESC").
+		Order("created_at DESC, id DESC").
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
 		Find(&tasks).Error
@@ -189,7 +189,7 @@ func (r *GaussianSplatKSplatRepository) List(ctx context.Context, filter Gaussia
 	page, pageSize := normalizePage(filter.Page, filter.PageSize)
 	var results []*models.GaussianSplatKSplat
 	err := query.
-		Order("updated_at DESC").
+		Order("updated_at DESC, id DESC").
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
 		Find(&results).Error

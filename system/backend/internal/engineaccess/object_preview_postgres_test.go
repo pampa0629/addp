@@ -87,15 +87,21 @@ func exerciseObjectPreviewVisibility(t *testing.T, db *gorm.DB, service *Service
 		if action == shared.SourceAccessRead {
 			command = read
 		}
+		// Issuance and the first authenticated read must both fit before
+		// expiry. Identity resolution alone can take more than two seconds.
 		var expiry time.Time
-		if err := db.Raw("SELECT clock_timestamp()+interval '2 seconds'").Scan(&expiry).Error; err != nil {
+		if err := db.Raw("SELECT clock_timestamp()+interval '4 seconds'").Scan(&expiry).Error; err != nil {
 			t.Fatal(err)
 		}
 		command.RequestID = uuid.New()
 		command.ExpiryMode = shared.SharingExpiryAtTime
 		command.ExpiresAt = &expiry
-		if _, err := service.CreateIndependentGrant(ctx, command); err != nil {
-			t.Fatal(err)
+		issued, err := service.CreateIndependentGrant(ctx, command)
+		if err != nil {
+			t.Fatalf("issue timed %s Grant expiring at %s: %v", action, expiry, err)
+		}
+		if issued == nil || issued.ExpiresAt == nil || !issued.ExpiresAt.Equal(expiry) || !issued.GrantedAt.Before(expiry) {
+			t.Fatalf("%s Grant did not preserve the requested future expiry %s", action, expiry)
 		}
 		check(true, action == shared.SourceAccessRead)
 		if err := db.Exec("SELECT pg_sleep(GREATEST(0,EXTRACT(EPOCH FROM (?::timestamptz-clock_timestamp())))+0.03)", expiry).Error; err != nil {

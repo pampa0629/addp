@@ -19,6 +19,7 @@ import (
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/query/plan"
 	"github.com/addp/system/internal/models"
 	"github.com/addp/system/internal/repository"
 	"github.com/alicebob/miniredis/v2"
@@ -187,7 +188,7 @@ func TestIcebergReadHandoff(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			redeem := client.IcebergReadRedemption{IcebergReadReference: *ref, OwnerClientID: "addp-develop", SupportsFieldSelection: supported}
+			redeem := client.IcebergReadRedemption{IcebergReadReference: *ref, OwnerClientID: "addp-develop", SupportsFieldSelection: supported || projected.Filter != nil, SupportsFilter: supported}
 			if !supported {
 				deny(tenant, "addp-duckdb", redeem)
 				return nil
@@ -231,7 +232,7 @@ func TestIcebergReadHandoff(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			redeem := client.IcebergReadRedemption{IcebergReadReference: *reference, OwnerClientID: "addp-develop", SupportsFieldSelection: true}
+			redeem := client.IcebergReadRedemption{IcebergReadReference: *reference, OwnerClientID: "addp-develop", SupportsFieldSelection: true, SupportsFilter: true}
 			deny(tenant, "addp-duckdb", redeem)
 			read, err := broker.Redeem(t.Context(), tenant, "addp-spark", redeem)
 			if err != nil || read.TargetEngineID != "13" || read.TargetVersion != "5" || read.TableUUID != intent.TableUUID || (version != nil && read.Version != *version) {
@@ -276,8 +277,16 @@ func TestIcebergReadHandoff(t *testing.T) {
 			}
 			intent.FieldSelection = []datatype.IcebergReadField{intent.SourceFields[1], intent.SourceFields[0]}
 			intent.FieldSelection[0].Alias, intent.FieldSelection[1].Alias = "metric", "site"
+			intent.SourceFields = append(intent.SourceFields, datatype.IcebergReadField{TableUUID: intent.TableUUID, FieldID: 4, Name: "reading", Type: datatype.FieldTypeBigInt, Nullable: true})
 			leases["projection"] = sparkLease(nil)
 			writeRead(filepath.Join(filepath.Dir(file), "projection-lease.json"), duckLease(intent, true))
+			intent.Filter = &client.IcebergFilter{Field: intent.SourceFields[3], Terms: []client.IcebergTerm{
+				{Op: "ge", Value: &plan.Literal{Type: datatype.FieldTypeBigInt, Text: "9007199254740993"}},
+				{Op: "lt", Value: &plan.Literal{Type: datatype.FieldTypeBigInt, Text: "9007199254740995"}},
+			}}
+			duckLease(intent, false)
+			leases["filtered"] = sparkLease(nil)
+			writeRead(filepath.Join(filepath.Dir(file), "filtered-lease.json"), duckLease(intent, true))
 			writeRead(filepath.Join(filepath.Dir(file), "spark-lease.json"), leases)
 		}
 	}

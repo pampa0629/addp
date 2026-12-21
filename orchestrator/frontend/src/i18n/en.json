@@ -46,6 +46,7 @@
       "restore": "Restore draft",
       "older": "Older records",
       "review": "Compare",
+      "upgrade": "Upgrade references",
       "publish": "Publish",
       "rollback": "Roll back",
       "blocked": "Some steps lack pinned releases. Edit the draft and submit again.",

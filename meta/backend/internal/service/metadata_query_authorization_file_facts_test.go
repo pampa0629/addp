@@ -81,10 +81,16 @@ func seedFileAuthorizationFacts(t *testing.T, db *gorm.DB, engineID uint, format
 
 func exerciseFileAuthorizationFacts(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	t.Run("KML and KMZ scanned single-file boundaries", func(t *testing.T) {
-		for i, format := range []string{"kml", "kmz"} {
+	t.Run("KML, KMZ and HTML scanned single-file boundaries", func(t *testing.T) {
+		for i, format := range []string{"kml", "kmz", "html"} {
 			item := seedFileAuthorizationFacts(t, db, uint(8130+i), format)
 			identity := map[string]any{"format": format, "data_type": "container", "layout": "single"}
+			role := "container"
+			if format == "html" {
+				identity["data_type"] = "document"
+				item.Attributes["storage"] = map[string]any{"physical_path": item.FullName, "engine_type": "nfs"}
+				role = "main"
+			}
 			item.Attributes["item"] = identity
 			meta := NewMetadataQueryService(db)
 			factsFor := func() *authorizationfacts.AuthorizationFacts {
@@ -100,7 +106,7 @@ func exerciseFileAuthorizationFacts(t *testing.T, db *gorm.DB) {
 			}
 			first := factsFor()
 			binding, err := first.ProvePrimaryTarget(plugin.FileItemPath(item.EngineID, item.FullName))
-			if err != nil || len(binding.FileComposition.Refs) != 1 || binding.FileComposition.Refs[0].Role != "container" {
+			if err != nil || len(binding.FileComposition.Refs) != 1 || binding.FileComposition.Refs[0].Role != role {
 				t.Fatalf("%s primary binding = %+v, err=%v", format, binding, err)
 			}
 			refs := []map[string]any{{"path": item.FullName, "role": "main", "required": true, "primary": true}}

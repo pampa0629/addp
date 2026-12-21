@@ -46,12 +46,14 @@ func TestFederatedPreparationDiagnostics(t *testing.T) {
 	}
 }
 
-func TestIcebergUnsupportedSyntaxHasPreparationDiagnostic(t *testing.T) {
-	err := plugin.NewQueryError(plugin.QueryErrorCodeIcebergQueryUnsupported, errors.New("private query"))
-	code := queryErrorCode(err)
-	diagnostic := queryFailureDiagnostic(code, err.Error(), err)
-	if code != string(plugin.QueryErrorCodeIcebergQueryUnsupported) || diagnostic.Stage != "preparation" || diagnostic.Reason != string(plugin.QueryErrorCodeIcebergQueryUnsupported) {
-		t.Fatalf("unexpected Iceberg syntax diagnostic: code=%s diagnostic=%+v", code, diagnostic)
+func TestIcebergPreparationDiagnostics(t *testing.T) {
+	for _, reason := range []plugin.QueryErrorCode{plugin.QueryErrorCodeIcebergQueryUnsupported, plugin.QueryErrorCodeIcebergMetadataIncomplete} {
+		err := plugin.NewQueryError(reason, errors.New("private query"))
+		code := queryErrorCode(err)
+		diagnostic := queryFailureDiagnostic(code, err.Error(), err)
+		if code != string(reason) || diagnostic.Stage != "preparation" || diagnostic.Reason != string(reason) {
+			t.Fatalf("unexpected Iceberg diagnostic: code=%s diagnostic=%+v", code, diagnostic)
+		}
 	}
 }
 

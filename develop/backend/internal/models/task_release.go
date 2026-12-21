@@ -30,10 +30,18 @@ type TaskReleaseRequest struct {
 	PlanHash        string `json:"plan_hash,omitempty"`
 }
 
+// TableWriteReview describes a compiled plan. It carries no authorization.
+type TableWriteReview struct {
+	Node    string `json:"node,omitempty"`
+	Target  string `json:"target,omitempty"`
+	Mode    string `json:"mode,omitempty" enums:"append,overwrite,replace,fail"`
+	Blocker string `json:"blocker" enums:"multiple,effects,provider,source,overlap,mode,terminal,authorization"`
+}
 type TaskReleasePreview struct {
-	Release TaskRelease       `json:"release"`
-	Slots   []EnvironmentSlot `json:"slots"`
-	Effects []string          `json:"effects"`
+	TableWrite *TableWriteReview `json:"table_write,omitempty"`
+	Release    TaskRelease       `json:"release"`
+	Slots      []EnvironmentSlot `json:"slots"`
+	Effects    []string          `json:"effects"`
 }
 
 type TaskReleaseList struct {

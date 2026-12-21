@@ -24,10 +24,12 @@ import (
 var ErrRuntimeLeaseLost = errors.New("continuous runtime lease lost")
 
 type RuntimeLeaseClaim struct {
-	Task          models.TransferTask
-	Execution     commonExecution.TaskExecution
-	Lease         models.RuntimeLease
-	CDCClaimProof string `json:"-"`
+	Task      models.TransferTask
+	Execution commonExecution.TaskExecution
+	Lease     models.RuntimeLease
+	// LocalDeadline bounds a delayed claim response using the local monotonic clock.
+	LocalDeadline time.Time `json:"-"`
+	CDCClaimProof string    `json:"-"`
 }
 
 func RuntimeClaimProofHash(proof string) string {
@@ -143,6 +145,8 @@ func (r *RuntimeLeaseRepository) ClaimNext(ctx context.Context, owner string, du
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
+		// Measure only the confirmed lease window, excluding queue and lock waits.
+		clockStart := time.Now()
 		now, clockErr := commonExecution.DatabaseNow(tx)
 		if clockErr != nil {
 			return clockErr
@@ -159,12 +163,15 @@ func (r *RuntimeLeaseRepository) ClaimNext(ctx context.Context, owner string, du
 			TaskID: taskID, ExecutionID: execution.ExecutionID, OwnerInstanceID: owner,
 			LeaseUntil: now.Add(duration), HeartbeatAt: now, FencingToken: token, ClaimedAt: claimedAt,
 		}
+		// A rollback can leave the same execution, owner and token available
+		// for another claim. Bind reconciliation to this invocation alone.
+		nonce := uuid.NewString()
+		hash := RuntimeClaimProofHash(nonce)
+		lease.ClaimProofHash = &hash
 		var proof string
 		if planner.IsDatabaseCDCTaskConfig(task.Config) {
 			lease.LeaseUntil = now.Add(min(duration, 30*time.Second))
-			proof = uuid.NewString()
-			hash := RuntimeClaimProofHash(proof)
-			lease.ClaimProofHash = &hash
+			proof = nonce
 		}
 		if err == nil {
 			lease.ID = existing.ID
@@ -198,11 +205,23 @@ func (r *RuntimeLeaseRepository) ClaimNext(ctx context.Context, owner string, du
 		if err := appendContinuousRuntimeEvent(tx, task, execution, lease, commonExecution.EventInput{Kind: "started"}, true); err != nil {
 			return err
 		}
-		claim = &RuntimeLeaseClaim{Task: task, Execution: execution, Lease: lease, CDCClaimProof: proof}
+		claim = &RuntimeLeaseClaim{Task: task, Execution: execution, Lease: lease, CDCClaimProof: proof,
+			LocalDeadline: clockStart.Add(lease.LeaseUntil.Sub(now)),
+		}
 		claim.Execution.Status = commonExecution.ExecutionStatusRunning
 		claim.Execution.Metadata = metadata
 		return nil
 	})
+	if err != nil && claim != nil {
+		// All statements completed but COMMIT was not acknowledged. No
+		// runner received this claim. Preserve the error and never replay.
+		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if checkErr := r.closeUndeliveredClaim(check, *claim); checkErr != nil {
+			return nil, errors.Join(err, fmt.Errorf("confirm undelivered continuous claim: %w", checkErr))
+		}
+		return nil, err
+	}
 	return claim, err
 }
 
@@ -245,13 +264,13 @@ func lockContinuousCandidate(query *gorm.DB, target, orderBy string, nativeLockT
 	}
 
 	type queueKey struct {
-		TargetID    int64
+		TaskID      uint
 		Position    time.Time
 		ExecutionID int64
 	}
 	var after queueKey
 	for {
-		page := query.Session(&gorm.Session{}).Select(target + ".id AS target_id, " + orderBy + ".created_at AS position, " + orderBy + ".id AS execution_id")
+		page := query.Session(&gorm.Session{}).Select("t.id AS task_id, " + orderBy + ".created_at AS position, " + orderBy + ".id AS execution_id")
 		if after.ExecutionID != 0 {
 			page = page.Where("("+orderBy+".created_at, "+orderBy+".id) > (?, ?)", after.Position, after.ExecutionID)
 		}
@@ -260,11 +279,34 @@ func lockContinuousCandidate(query *gorm.DB, target, orderBy string, nativeLockT
 			return err
 		}
 		for _, candidate := range keys {
-			selected := query.Session(&gorm.Session{}).Select(target+".*").
-				Where(target+".id = ? AND "+orderBy+".id = ?", candidate.TargetID, candidate.ExecutionID).
-				Clauses(lock).Scan(result)
-			if selected.Error != nil || selected.RowsAffected != 0 {
-				return selected.Error
+			// A joined SKIP LOCKED can wait for the execution on OceanBase.
+			// Follow the same task -> execution order as pause and stop. Undo
+			// partial locks before moving on, even when eligibility changed.
+			tx := query.Session(&gorm.Session{NewDB: true})
+			if err := tx.SavePoint("transfer_candidate").Error; err != nil {
+				return err
+			}
+			var task models.TransferTask
+			locked := tx.Select("id").Where("id = ?", candidate.TaskID).Clauses(lock).Find(&task)
+			if locked.Error != nil {
+				return locked.Error
+			}
+			if locked.RowsAffected == 1 {
+				var item commonExecution.TaskExecution
+				locked = tx.Select("id").Where("id = ?", candidate.ExecutionID).Clauses(lock).Find(&item)
+				if locked.Error != nil {
+					return locked.Error
+				}
+				if locked.RowsAffected == 1 {
+					selected := query.Session(&gorm.Session{}).Select(target+".*").
+						Where("t.id = ? AND "+orderBy+".id = ?", candidate.TaskID, candidate.ExecutionID).Scan(result)
+					if selected.Error != nil || selected.RowsAffected == 1 {
+						return selected.Error
+					}
+				}
+			}
+			if err := tx.RollbackTo("transfer_candidate").Error; err != nil {
+				return err
 			}
 		}
 		after = keys[len(keys)-1]
@@ -480,11 +522,15 @@ func (r *RuntimeLeaseRepository) Renew(ctx context.Context, taskID uint, owner s
 	if taskID == 0 || owner == "" || token == 0 || duration <= 0 {
 		return ErrRuntimeLeaseLost
 	}
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return commonExecution.RunLeaseRenewal(ctx, r.db, func(tx *gorm.DB) error {
 		var task models.TransferTask
-		// Renewal only reads the task. SHARE still serializes pause, stop,
-		// approval changes and cleanup without blocking an in-flight batch.
-		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&task, taskID).Error; err != nil {
+		// OceanBase serializes shared reads. An approved batch owns the task
+		// until its external write returns, so renewal fences on the execution.
+		taskQuery := tx
+		if !database.IsOceanBase(tx) {
+			taskQuery = tx.Clauses(clause.Locking{Strength: "SHARE"})
+		}
+		if err := taskQuery.First(&task, taskID).Error; err != nil {
 			return err
 		}
 		if task.TenantID == 0 || task.DesiredState != models.TaskDesiredStateRunning {
@@ -501,17 +547,33 @@ func (r *RuntimeLeaseRepository) Renew(ctx context.Context, taskID uint, owner s
 		if err != nil {
 			return err
 		}
+		if database.IsOceanBase(tx) {
+			// SetContinuousDesiredState takes this same execution lock before
+			// publishing pause/stop. Read the latest committed state after waiting.
+			var matches int64
+			err := tx.Model(&models.TransferTask{}).
+				Where("id = ? AND tenant_id = ? AND last_execution_id = ? AND desired_state = ?",
+					task.ID, task.TenantID, execution.ExecutionID, models.TaskDesiredStateRunning).
+				Count(&matches).Error
+			if err != nil {
+				return err
+			}
+			if matches != 1 {
+				return ErrRuntimeLeaseLost
+			}
+		}
 		now, err := commonExecution.DatabaseNow(tx)
 		if err != nil {
 			return err
 		}
-		if limit, ok := ctx.Deadline(); ok && lease.ClaimProofHash != nil {
-			duration = min(duration, time.Until(limit))
-			if duration <= 0 {
+		remaining := duration
+		if limit, ok := ctx.Deadline(); ok {
+			remaining = min(duration, time.Until(limit))
+			if remaining <= 0 {
 				return ErrRuntimeLeaseLost
 			}
 		}
-		leaseUntil := now.Add(duration)
+		leaseUntil := now.Add(remaining)
 		query := tx.Model(&lease)
 		if tx.Dialector.Name() == "sqlite" {
 			query = query.Where("lease_until > ?", now)

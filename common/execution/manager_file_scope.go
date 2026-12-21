@@ -24,6 +24,9 @@ func ManagerFileSourceComposition(engineType string, composition *authorizationf
 	if composition == nil || composition.DataType() == "" {
 		return false
 	}
+	if composition.Format == "html" && engineType != "nfs" {
+		return false
+	}
 	if engineType != "nfs" && engineType != "minio" && (engineType != "ftp" || composition.DataType() != "model_3d") {
 		return false
 	}

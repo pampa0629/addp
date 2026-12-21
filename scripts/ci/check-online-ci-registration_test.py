@@ -4950,6 +4950,15 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         makefile.write_text(root + f"\t@cat {ocean}\n" + readers)
         self.assertEqual(CHECK.execution_targets(self.repository, [ocean]), full)
 
+    def test_raster_fixture_keeps_trace_reader_and_falls_back_on_mixed_changes(self):
+        path = "engines/geopython-workflow/test_online_raster_fixture.py"
+        self.assertEqual(CHECK.execution_targets(self.source, [path], raster_fixture=True),
+                         ["test-monitor-traces-local-runner"])
+        full = ["test-execution-online-ci-runner"]
+        self.assertEqual(CHECK.execution_targets(self.source, [path, "Makefile"]), full)
+        (self.repository / "Makefile").write_text("test-execution-online-ci-runner: test-other\ntest-other:\n\t@true\n")
+        self.assertEqual(CHECK.execution_targets(self.repository, [path], raster_fixture=True), full)
+
     def test_curvature_checks_follow_make_consumers_and_fall_back_to_full(self):
         files = [
             "business/scripts/online-raster-curvature-fixture.py",
@@ -4976,8 +4985,49 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         makefile.write_text(root + f"\t@cat {files[0]}\n" + children)
         self.assertEqual(full, CHECK.execution_targets(self.repository, files[:1]))
 
+    def test_execution_parallel_plan_preserves_commands_and_failure_status(self):
+        from unittest.mock import patch
+
+        syntax = "test-execution-online-ci-syntax"
+        trace = "test-monitor-traces-local-runner"
+        full = "test-execution-online-ci-runner"
+        env = {"ADDP_CI_EVENT": "push", "ADDP_CI_HEAD": "HEAD"}
+        calls = []
+
+        def dry_run(command, *, cwd, check):
+            self.assertEqual(self.repository, cwd)
+            self.assertTrue(check)
+            calls.append(command)
+
+        with patch.object(CHECK.subprocess, "run", side_effect=dry_run):
+            CHECK.run_execution_checks(self.repository, env)
+        self.assertEqual(calls[0], ["make", syntax])
+        self.assertEqual(len(calls), 3)
+        self.assertIn(["make", trace], calls)
+
+        def recipes(command):
+            return subprocess.check_output(
+                [*command, "-n", "--no-print-directory"], cwd=self.source, text=True,
+            ).splitlines()
+
+        self.assertCountEqual([line for args in calls for line in recipes(args)], recipes(["make", full]))
+        for failed in (syntax, trace, full):
+            def invoke(command, *, cwd, check):
+                if command[-1] == failed:
+                    raise subprocess.CalledProcessError(2, command)
+
+            with self.subTest(failed=failed), patch.object(CHECK.subprocess, "run", side_effect=invoke) as run:
+                with self.assertRaises(subprocess.CalledProcessError) as error:
+                    CHECK.run_execution_checks(self.repository, env)
+                self.assertEqual(error.exception.cmd[-1], failed)
+                self.assertEqual(run.call_count, 1 if failed == syntax else 3)
+
     def test_execution_checks_propagate_make_failure_without_base(self):
         from unittest.mock import patch
+        # A shared dependency must keep the original single Make invocation.
+        make = self.repository / "Makefile"
+        make.write_text(make.read_text().replace("test-monitor-traces-local-runner:",
+                                                 "test-monitor-traces-local-runner: test-shared"))
         failure = subprocess.CalledProcessError(2, ["make"])
         with patch.object(CHECK.subprocess, "run", side_effect=failure) as run:
             with self.assertRaises(subprocess.CalledProcessError):
@@ -5453,15 +5503,18 @@ test-comment:
         self.assertIn("run: python3 scripts/test/changed-gate.py --platform-ci", scope)
         self.assertNotIn("continue-on-error", block)
         commands = [step for step in steps if "run: make test-geopython-workflow" in step]
-        self.assertEqual(len(commands), 4)
-        full = "!= 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram'"
+        self.assertEqual(len(commands), 5)
+        full = ("!= 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram'"
+                " && steps.geo-scope.outputs.online_suite != 'raster-fixture'")
         for step, (condition, arguments) in zip(commands, (
             ("== 'raster-curvature'", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k curvature --tb=short'"),
             ("== 'raster-histogram'", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k \"test_raster_compute or test_operator_metadata\" --tb=short'"),
+            ("== 'raster-fixture'", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k \"test_online_raster_fixture or test_raster_image_export\" --tb=short'"),
             (full, " GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'"),
             (full, ""),
         )):
-            self.assertIn(f"        if: steps.geo-scope.outputs.platform_checks {condition}", step.splitlines())
+            field = "online_suite" if condition == "== 'raster-fixture'" else "platform_checks"
+            self.assertIn(f"        if: steps.geo-scope.outputs.{field} {condition}", step.splitlines())
             self.assertIn("        run: make test-geopython-workflow" + arguments, step.splitlines())
             self.assertLess(steps.index(scope), steps.index(step))
 

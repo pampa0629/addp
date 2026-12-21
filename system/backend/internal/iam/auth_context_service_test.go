@@ -1,13 +1,19 @@
 package iam
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	commonapi "github.com/addp/common/api"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 func TestCredentialValidationCapturesOriginalTimeEvidence(t *testing.T) {
@@ -163,5 +169,102 @@ func TestBuildRoleAssignmentsUsesAuthContextCanonicalOrder(t *testing.T) {
 	permissions := assignments[0].Permissions
 	if len(permissions) != 2 || permissions[0] != "iam.tenant_role.create" || permissions[1] != "iam.tenant_role.update" {
 		t.Fatalf("permission order = %#v", permissions)
+	}
+}
+
+func TestSnapshotClockSQL(t *testing.T) {
+	for _, tc := range []struct {
+		dialect gorm.Dialector
+		clock   string
+	}{
+		{mysql.New(mysql.Config{SkipInitializeWithVersion: true}), "CURRENT_TIMESTAMP(6)"},
+		{postgres.New(postgres.Config{}), "statement_timestamp()"},
+	} {
+		t.Run(tc.dialect.Name(), func(t *testing.T) {
+			db, err := gorm.Open(tc.dialect, &gorm.Config{DisableAutomaticPing: true, DryRun: true, Logger: logger.Discard})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pool, err := db.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { pool.Close() })
+			var query string
+			var args []any
+			if err := db.Callback().Row().Before("gorm:row").Register("capture-clock", func(tx *gorm.DB) {
+				query = tx.Statement.SQL.String()
+				args = tx.Statement.Vars
+			}); err != nil {
+				t.Fatal(err)
+			}
+			repo := NewRepository(db)
+			for name, read := range map[string]func(context.Context, string) (*SessionCredentialAuthSnapshot, error){
+				"access":    repo.GetAccessTokenAuthSnapshot,
+				"ticket":    repo.GetResourceAccessTicketAuthSnapshot,
+				"delegated": repo.GetDelegatedAccessTokenAuthSnapshot,
+			} {
+				query = ""
+				_, _ = read(t.Context(), "fixture")
+				if !strings.Contains(query, tc.clock+" AS database_time") {
+					t.Errorf("%s snapshot missing %s", name, tc.clock)
+				}
+			}
+			at := time.Date(2026, 12, 31, 15, 59, 59, 999999000, time.UTC)
+			_, _ = repo.ListEffectiveRoleAssignmentPermissions(t.Context(), 1, PrincipalTypeUser, ContextTypePlatform, nil, nil, at)
+			if !strings.Contains(query, "assignment.valid_from <= ") || !strings.Contains(query, "assignment.valid_until IS NULL OR assignment.valid_until > ") ||
+				len(args) < 3 || args[1] != at || args[2] != at {
+				t.Fatal("role bounds must use the same snapshot time and a half-open interval")
+			}
+		})
+	}
+}
+
+func TestSessionCredentialTimeBoundaries(t *testing.T) {
+	end := time.Date(2027, 1, 1, 0, 0, 0, 0, time.FixedZone("UTC+8", 8*3600))
+	before, after := end.Add(-time.Minute), end.Add(time.Minute)
+	id := int64(1)
+	member, tenant := TenantMembershipStatusActive, TenantStatusActive
+	// An expired family rejects even a token with a later recorded expiry.
+	err := validateSessionCredentialSnapshot(&SessionCredentialAuthSnapshot{DatabaseTime: end.UTC(), CredentialExpiresAt: after, FamilyExpiresAt: end})
+	var familyErr *CredentialValidationError
+	if !errors.As(err, &familyErr) || familyErr.Reason != CredentialInvalidFamilyExpired {
+		t.Fatalf("family at expiry: %#v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*SessionCredentialAuthSnapshot)
+		reason CredentialInvalidReason
+	}{
+		{"token", func(s *SessionCredentialAuthSnapshot) { s.CredentialExpiresAt = end }, CredentialInvalidTokenExpired},
+		{"membership", func(s *SessionCredentialAuthSnapshot) { s.TenantMembershipExpiresAt = &end }, CredentialInvalidMembershipInactive},
+		{"join", func(s *SessionCredentialAuthSnapshot) { s.TenantMembershipJoinedAt = &end }, CredentialInvalidMembershipInactive},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, delta := range []time.Duration{-time.Microsecond, 0, time.Microsecond} {
+				s := &SessionCredentialAuthSnapshot{
+					DatabaseTime: end.UTC().Add(delta), CredentialCreatedAt: before, CredentialExpiresAt: after,
+					FamilyAuthenticatedAt: before, FamilyExpiresAt: after.Add(time.Minute), FamilyContextType: ContextTypeTenant,
+					PrincipalStatus: PrincipalStatusActive, FamilyTenantMembershipID: &id, TenantMembershipID: &id,
+					TenantID: &id, TenantMembershipStatus: &member, TenantStatus: &tenant, TenantMembershipJoinedAt: &before,
+				}
+				tc.change(s)
+				err := validateSessionCredentialSnapshot(s)
+				valid := delta < 0
+				if tc.name == "join" {
+					valid = delta >= 0
+				}
+				if valid {
+					if err != nil {
+						t.Fatalf("%s: expected valid, got %v", delta, err)
+					}
+					continue
+				}
+				var invalid *CredentialValidationError
+				if !errors.As(err, &invalid) || invalid.Reason != tc.reason {
+					t.Fatalf("%s: want %s, got %#v", delta, tc.reason, err)
+				}
+			}
+		})
 	}
 }

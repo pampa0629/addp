@@ -101,9 +101,8 @@ func (s *ExecutionService) convertToTransferExecution(exec *commonExecution.Task
 	// checkpoint 数据存在 metadata JSONB 中
 	if exec.Metadata != nil {
 		transferExec.Metadata = exec.Metadata
-		if offset, ok := exec.Metadata["checkpoint_offset"].(float64); ok {
-			v := int64(offset)
-			transferExec.CheckpointOffset = v
+		if offset, ok := exec.Metadata.GetInt("checkpoint_offset"); ok {
+			transferExec.CheckpointOffset = int64(offset)
 		}
 		if state, ok := exec.Metadata["checkpoint_state"].(map[string]interface{}); ok {
 			transferExec.CheckpointState = state

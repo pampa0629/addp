@@ -2,8 +2,9 @@ package models
 
 import "time"
 
-// RuntimeSession records one admitted runtime invocation. StoppedAt is written
-// only by its supervisor after Run and all synchronous in-flight work return.
+// RuntimeSession records one admitted runtime invocation. StoppedAt requires
+// either proof that ClaimNext never handed it off, or supervisor confirmation
+// that Run and all synchronous in-flight work returned.
 // Lease expiry and recovery never synthesize this evidence.
 type RuntimeSession struct {
 	ExecutionID     string    `gorm:"primaryKey;size:36"`

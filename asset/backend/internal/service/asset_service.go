@@ -14,6 +14,7 @@ import (
 	commonClient "github.com/addp/common/client"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type AssetService struct {
@@ -106,20 +107,20 @@ type BatchCategoryRequest struct {
 func (s *AssetService) List(tenantID uint, params *AssetListParams) ([]AssetWithType, int64, error) {
 	query := s.db.Table("asset.assets a").
 		Select("a.*, t.name as type_name, t.code as type_code, c.name as category_name").
-		Joins("LEFT JOIN asset.type_definitions t ON t.id = a.type_id").
-		Joins("LEFT JOIN asset.categories c ON c.id = a.category_id").
+		Joins("LEFT JOIN asset.type_definitions t ON t.id = a.type_id AND (t.tenant_id = 0 OR t.tenant_id = a.tenant_id)").
+		Joins("LEFT JOIN asset.categories c ON c.id = a.category_id AND c.tenant_id = a.tenant_id").
 		Where("a.tenant_id = ?", tenantID)
 	if params.Status != "" {
 		query = query.Where("a.status = ?", params.Status)
 	}
 	if params.TypeID > 0 {
-		query = query.Where("a.type_id = ?", params.TypeID)
+		query = query.Where("t.id = ?", params.TypeID)
 	}
 	if params.CategoryIDs != nil {
 		if len(params.CategoryIDs) == 1 && params.CategoryIDs[0] == -1 {
 			query = query.Where("a.category_id IS NULL")
 		} else {
-			query = query.Where("a.category_id IN ?", params.CategoryIDs)
+			query = query.Where("c.id IN ?", params.CategoryIDs)
 		}
 	}
 
@@ -129,10 +130,14 @@ func (s *AssetService) List(tenantID uint, params *AssetListParams) ([]AssetWith
 		}
 		var typeCode string
 		if params.TypeID > 0 {
-			var td models.TypeDefinition
-			if err := s.db.First(&td, params.TypeID).Error; err == nil {
-				typeCode = td.Code
+			td, err := NewTypeService(s.db).GetType(tenantID, params.TypeID)
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return []AssetWithType{}, 0, nil
 			}
+			if err != nil {
+				return nil, 0, err
+			}
+			typeCode = td.Code
 		}
 		offset := int64((params.Page - 1) * params.PageSize)
 		msResult, err := s.indexer.Search(int64(tenantID), params.Keyword, typeCode, params.CategoryIDs, int64(params.PageSize), offset)
@@ -185,32 +190,7 @@ func (s *AssetService) Get(tenantID uint, id int64) (*AssetDetail, error) {
 		return nil, err
 	}
 
-	detail := &AssetDetail{Asset: asset}
-
-	var extFields []models.AssetExtField
-	s.db.Where("asset_id = ?", id).Find(&extFields)
-	detail.ExtFields = extFields
-	if err := s.db.Where("tenant_id = ? AND asset_id = ?", tenantID, id).
-		Order("sort_order ASC, id ASC").Find(&detail.Components).Error; err != nil {
-		return nil, err
-	}
-
-	var typeDef models.TypeDefinition
-	if err := s.db.First(&typeDef, asset.TypeID).Error; err == nil {
-		detail.TypeDef = &typeDef
-		detail.TypeName = typeDef.Name
-		detail.TypeCode = typeDef.Code
-	}
-
-	if asset.CategoryID != nil {
-		var category models.AssetCategory
-		if err := s.db.First(&category, *asset.CategoryID).Error; err == nil {
-			detail.Category = &category
-			detail.CategoryName = category.Name
-		}
-	}
-
-	return detail, nil
+	return s.assetDetail(&asset)
 }
 
 // GetPublished 获取消费面可见的已上架资产详情。
@@ -220,31 +200,37 @@ func (s *AssetService) GetPublished(tenantID uint, id int64) (*AssetDetail, erro
 		return nil, err
 	}
 
-	detail := &AssetDetail{Asset: asset}
-	var extFields []models.AssetExtField
-	if err := s.db.Where("asset_id = ?", id).Find(&extFields).Error; err != nil {
+	return s.assetDetail(&asset)
+}
+
+func (s *AssetService) assetDetail(asset *models.Asset) (*AssetDetail, error) {
+	detail := &AssetDetail{Asset: *asset}
+	if err := s.db.Where("asset_id = ?", asset.ID).Find(&detail.ExtFields).Error; err != nil {
 		return nil, err
 	}
-	detail.ExtFields = extFields
-	if err := s.db.Where("tenant_id = ? AND asset_id = ?", tenantID, id).
+	if err := s.db.Where("tenant_id = ? AND asset_id = ?", asset.TenantID, asset.ID).
 		Order("sort_order ASC, id ASC").Find(&detail.Components).Error; err != nil {
 		return nil, err
 	}
-
-	var typeDef models.TypeDefinition
-	if err := s.db.First(&typeDef, asset.TypeID).Error; err == nil {
-		detail.TypeDef = &typeDef
-		detail.TypeName = typeDef.Name
-		detail.TypeCode = typeDef.Code
+	detail.TypeDef, detail.Category = s.displayReferences(asset)
+	if detail.TypeDef != nil {
+		detail.TypeName = detail.TypeDef.Name
+		detail.TypeCode = detail.TypeDef.Code
 	}
-	if asset.CategoryID != nil {
-		var category models.AssetCategory
-		if err := s.db.First(&category, *asset.CategoryID).Error; err == nil {
-			detail.Category = &category
-			detail.CategoryName = category.Name
-		}
+	if detail.Category != nil {
+		detail.CategoryName = detail.Category.Name
 	}
 	return detail, nil
+}
+
+func (s *AssetService) displayReferences(asset *models.Asset) (*models.TypeDefinition, *models.AssetCategory) {
+	tenantID := uint(asset.TenantID)
+	td, _ := NewTypeService(s.db).GetType(tenantID, asset.TypeID)
+	var category *models.AssetCategory
+	if asset.CategoryID != nil {
+		category, _ = NewCategoryService(s.db).Get(tenantID, *asset.CategoryID)
+	}
+	return td, category
 }
 
 func (s *AssetService) Create(ctx context.Context, tenantID uint, userID uint, req *CreateAssetReq) (*AssetDetail, error) {
@@ -477,15 +463,32 @@ func validUniqueAssetIDs(ids []int64) bool {
 
 // BatchOffline 批量下架
 func (s *AssetService) BatchOffline(tenantID uint, ids []int64) (int, error) {
-	result := s.db.Model(&models.Asset{}).
-		Where("id IN ? AND tenant_id = ? AND status = 'published'", ids, tenantID).
-		Update("status", "offline")
-	if result.Error != nil {
-		return 0, result.Error
+	// 只同步本次实际下架的 ID。锁定候选直到更新提交，避免把请求中的其他租户或未上架资产写入索引。
+	var changed []int64
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&models.Asset{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("tenant_id = ? AND status = 'published' AND id IN ?", tenantID, ids).
+			Order("id").Pluck("id", &changed).Error; err != nil || len(changed) == 0 {
+			return err
+		}
+		result := tx.Model(&models.Asset{}).
+			Where("tenant_id = ? AND status = 'published' AND id IN ?", tenantID, changed).
+			Update("status", "offline")
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != int64(len(changed)) {
+			return ErrAssetVersionConflict
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
-	// 异步批量更新索引状态
-	go s.indexer.UpdateStatusBatch(ids, "offline")
-	return int(result.RowsAffected), nil
+	if len(changed) > 0 && s.indexer.Enabled() {
+		go s.indexer.UpdateStatusBatch(changed, "offline")
+	}
+	return len(changed), nil
 }
 
 // toIndexDoc 将 Asset 模型转换为已上架资产的检索文档
@@ -501,20 +504,15 @@ func (s *AssetService) toIndexDoc(asset *models.Asset) *search.AssetIndexDoc {
 		PublishedAt: search.IndexPublishedAt(asset.PublishedAt),
 	}
 
-	var td models.TypeDefinition
-	if err := s.db.First(&td, asset.TypeID).Error; err == nil {
+	td, category := s.displayReferences(asset)
+	if td != nil {
 		doc.TypeCode = td.Code
 		doc.TypeName = td.Name
 	}
-
-	if asset.CategoryID != nil {
-		var category models.AssetCategory
-		if err := s.db.First(&category, *asset.CategoryID).Error; err == nil {
-			doc.CategoryID = asset.CategoryID
-			doc.CategoryName = category.Name
-		}
+	if category != nil {
+		doc.CategoryID = asset.CategoryID
+		doc.CategoryName = category.Name
 	}
-
 	return doc
 }
 
@@ -716,9 +714,10 @@ func parseUniqueCatalogEntryIDs(inputs []AssetComponentInput) ([]uuid.UUID, erro
 }
 
 // GetTypeFieldSchemas 获取指定类型的扩展字段定义
-func (s *AssetService) GetTypeFieldSchemas(typeID int64) ([]models.TypeFieldSchema, error) {
+func (s *AssetService) GetTypeFieldSchemas(tenantID uint, typeID int64) ([]models.TypeFieldSchema, error) {
 	var schemas []models.TypeFieldSchema
-	err := s.db.Where("type_id = ?", typeID).Order("sort_order ASC").Find(&schemas).Error
+	visible := visibleTypes(s.db, tenantID).Select("id").Where("id = ?", typeID)
+	err := s.db.Where("type_id IN (?)", visible).Order("sort_order ASC").Find(&schemas).Error
 	return schemas, err
 }
 
@@ -747,7 +746,7 @@ func (s *AssetService) GetStats(tenantID uint) (*StatsResult, error) {
 	var rows []row
 	if err := s.db.Table("asset.assets a").
 		Select("t.id as type_id, t.code as type_code, t.name as type_name, COUNT(*) as count").
-		Joins("JOIN asset.type_definitions t ON t.id = a.type_id").
+		Joins("JOIN asset.type_definitions t ON t.id = a.type_id AND (t.tenant_id = 0 OR t.tenant_id = a.tenant_id)").
 		Where("a.tenant_id = ? AND a.status = 'published'", tenantID).
 		Group("t.id, t.code, t.name").
 		Order("count DESC").
@@ -917,7 +916,7 @@ func (s *AssetService) GetDashboardStats(tenantID uint, filter DashboardStatsFil
 
 func (s *AssetService) dashboardAssetScope(tenantID uint, filter DashboardStatsFilter) *gorm.DB {
 	query := s.db.Table("asset.assets AS scoped_asset").
-		Joins("JOIN asset.type_definitions AS scoped_type ON scoped_type.id = scoped_asset.type_id").
+		Joins("JOIN asset.type_definitions AS scoped_type ON scoped_type.id = scoped_asset.type_id AND (scoped_type.tenant_id = 0 OR scoped_type.tenant_id = scoped_asset.tenant_id)").
 		Where("scoped_asset.tenant_id = ?", tenantID)
 	if filter.TypeCode != "" {
 		query = query.Where("scoped_type.code = ?", filter.TypeCode)
