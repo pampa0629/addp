@@ -3,8 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
-	pathpkg "path"
-	"strings"
+	"reflect"
 
 	commonapi "github.com/addp/common/api"
 	shared "github.com/addp/common/authorization"
@@ -12,7 +11,6 @@ import (
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/instanceprovider"
 	engineplugin "github.com/addp/common/engine/plugin"
-	commonexecution "github.com/addp/common/execution"
 	"github.com/addp/system/internal/engineaccess"
 	"github.com/addp/system/internal/models"
 )
@@ -67,10 +65,15 @@ func (v *IndependentGrantTargetVerifier) VerifyIndependentReadTarget(ctx context
 	if (engine.EngineType == "kafka") != engineplugin.IsExactTopicPath(path) || (engine.EngineType == "redis") != engineplugin.IsExactKeyspacePath(path) || (engine.EngineType == "elasticsearch") != engineplugin.IsExactIndexPath(path) {
 		return 0, commonapi.ErrForbidden
 	}
-	if identity.SingleTableFile != (engine.EngineType == "hdfs") {
+	if engine.EngineType == "ftp" {
+		primary, err := identity.FileComposition.PrimaryTarget()
+		if err != nil || !identity.FileComposition.FTPReadable() || !reflect.DeepEqual(primary, path) {
+			return 0, commonapi.ErrForbidden
+		}
+	} else if identity.FileComposition.SingleTableFile() != (engine.EngineType == "hdfs") {
 		return 0, commonapi.ErrForbidden
 	}
-	fileCandidate := identity.SingleTableFile || engine.EngineType == "nfs" || objectEngine || commonexecution.ManagerModel3DSourceFormat(engine.EngineType, strings.TrimPrefix(strings.ToLower(pathpkg.Ext(path.StringPath())), "."))
+	fileCandidate := engine.EngineType == "hdfs" || engine.EngineType == "ftp" || engine.EngineType == "nfs" || objectEngine
 	if file && (!fileCandidate ||
 		objectEngine != (path.Segments[len(path.Segments)-1].Term == engineplugin.EngineCatalogTermObject)) {
 		return 0, commonapi.ErrForbidden

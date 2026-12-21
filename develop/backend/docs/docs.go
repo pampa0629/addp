@@ -9451,6 +9451,9 @@ const docTemplatedevelop = `{
                 "created": {
                     "type": "boolean"
                 },
+                "created_table_digest": {
+                    "type": "string"
+                },
                 "target": {
                     "$ref": "#/definitions/plugin.EngineCatalogPath"
                 }

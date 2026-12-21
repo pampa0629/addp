@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
@@ -208,6 +209,33 @@ func TestIntegrationProviderGuardedReadSession(t *testing.T) {
 		if err != nil || len(batch.Rows) != 1 || batch.Rows[0]["name"] != "保留尾空格  " ||
 			batch.Fields[1].Precision != 38 || batch.Fields[1].Scale != 18 {
 			t.Fatalf("native result: %+v error=%v", batch, err)
+		}
+	}
+}
+
+// Run in the existing forced-TLS fixture, independently of the non-TLS gate.
+func TestIntegrationTLSGrantTarget(t *testing.T) {
+	info := integrationInfo(t)
+	p, err := NewWithProbeCA(filepath.Join(os.Getenv("ADDP_STARROCKS_ADMISSION_DIR"), "cert"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := plugin.Get(p.Type())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plugin.Register(p)
+	t.Cleanup(func() { plugin.Register(original) })
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := p.ProbeConnection(ctx, info); err != nil {
+		t.Fatal(err)
+	}
+	path := plugin.TabularItemPath(71, "database", "addp_acceptance", "source")
+	for range 2 {
+		entry, err := p.ResolvePath(ctx, info, path)
+		if err != nil || entry == nil || entry.Role != plugin.EngineCatalogRoleLeaf || !reflect.DeepEqual(entry.Path, path) {
+			t.Fatalf("TLS grant target lookup: %v, %v", entry, err)
 		}
 	}
 }

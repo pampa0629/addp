@@ -419,16 +419,21 @@ class OnlineEngineRegistrationTest(unittest.TestCase):
                 self.assertEqual(snapshots[-1], [])
                 self.assertEqual([e[1] for e in state['events'] if e[0] == 'observe'], [False, True, False])
 
-    def test_hdfs_read_requires_same_file_proof_and_uses_its_hash(self):
+    def test_single_table_read_requires_same_file_proof_and_uses_its_hash(self):
+        for storage in ('hdfs', 'ftp'):
+            with self.subTest(storage=storage):
+                self.check_single_file_proof(storage)
+
+    def check_single_file_proof(self, storage):
         name = 'samples/orders.csv'
-        issuer, consumer, facts, state = self.metadata_clients(17, name, 'hdfs', 'table', 'csv')
+        issuer, consumer, facts, state = self.metadata_clients(17, name, storage, 'table', 'csv')
         grants = REGISTRATION.ExactFileMetadataGrants(issuer, consumer, 2)
         def grant():
-            return grants.grant(17, name, 'hdfs', action='read', data_type='table', format_name='csv', layout='single')
+            return grants.grant(17, name, storage, action='read', data_type='table', format_name='csv', layout='single')
         with self.assertRaises(REGISTRATION.MetadataGrantError):
             grant()
-        target = grants.target(17, name, 'hdfs')
-        ref = dict(target=grants.target(17, 'other.csv', 'hdfs'), role='main', required=True, primary=True)
+        target = grants.target(17, name, storage)
+        ref = dict(target=grants.target(17, 'other.csv', storage), role='main', required=True, primary=True)
         proof = dict(item_fingerprint=facts['item_fingerprint'], boundary_hash='d'*64,
                      file_composition=dict(format='csv', refs=[ref]))
         facts['single_file_read'] = proof
@@ -436,6 +441,10 @@ class OnlineEngineRegistrationTest(unittest.TestCase):
             grant()
         self.assertEqual(grants.pending, [])
         ref['target'] = target
+        proof['boundary_hash'] = facts['boundary_hash']
+        with self.assertRaises(REGISTRATION.MetadataGrantError):
+            grant()
+        proof['boundary_hash'] = 'd'*64
         original = issuer.request.side_effect
         def issue(method, path, expected, body=None):
             if not path.endswith('/access_grants'):
