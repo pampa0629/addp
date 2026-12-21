@@ -85,8 +85,8 @@ func TestCatalogSDKSearchDecodesIdentityAndPreservesVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	index.ready = true
-	ids, total, err := index.SearchCatalogEntries(t.Context(), 7, EntryAccess{}, EntryListFilter{Page: 1, PageSize: 10})
-	if err != nil || total != 1 || len(ids) != 1 || ids[0] != id {
-		t.Fatalf("SDK search identity: %#v %d %v", ids, total, err)
+	ids, err := index.SearchCatalogEntries(t.Context(), 7, EntryAccess{}, EntryListFilter{Page: 1, PageSize: 10})
+	if err != nil || len(ids) != 1 || ids[0] != id {
+		t.Fatalf("SDK search identity: %#v %v", ids, err)
 	}
 }

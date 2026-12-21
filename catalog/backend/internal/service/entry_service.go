@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/addp/catalog/internal/models"
 	commonClient "github.com/addp/common/client"
+	"github.com/addp/common/infra/database"
 	commonModels "github.com/addp/common/models"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -355,26 +357,6 @@ func (s *EntryService) List(ctx context.Context, tenantID int64, access EntryAcc
 	}
 	query = query.
 		Joins("JOIN catalog.source_bindings AS source ON source.catalog_entry_id = entries.id AND source.tenant_id = entries.tenant_id AND source.is_current = ?", true)
-	var searchOrder map[uuid.UUID]int
-	var searchTotal *int64
-	if filter.Search != "" {
-		if s.search == nil {
-			return nil, ErrSearchUnavailable
-		}
-		ids, total, err := s.search.SearchCatalogEntries(ctx, tenantID, access, filter)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrSearchUnavailable, err)
-		}
-		searchTotal = &total
-		if len(ids) == 0 {
-			return &EntryListResult{Data: []EntrySummary{}, Total: total, Page: filter.Page, PageSize: filter.PageSize, TotalPages: totalPages(total, filter.PageSize)}, nil
-		}
-		searchOrder = make(map[uuid.UUID]int, len(ids))
-		for index, id := range ids {
-			searchOrder[id] = index
-		}
-		query = query.Where("entries.id IN ?", ids)
-	}
 	if filter.EntryType != "" {
 		query = query.Where("entries.entry_type = ?", filter.EntryType)
 	}
@@ -402,12 +384,78 @@ func (s *EntryService) List(ctx context.Context, tenantID int64, access EntryAcc
 	if filter.CoverageDimension != "" {
 		query = applyMissingCoverageFilter(query, filter.CoverageDimension)
 	}
-	var total int64
-	if searchTotal != nil {
-		total = *searchTotal
-	} else if err := query.Count(&total).Error; err != nil {
-		return nil, fmt.Errorf("count Catalog entries: %w", err)
+	result := &EntryListResult{Data: []EntrySummary{}, Page: filter.Page, PageSize: filter.PageSize}
+	if filter.Search != "" {
+		if s.search == nil {
+			return nil, ErrSearchUnavailable
+		}
+		ids, err := s.search.SearchCatalogEntries(ctx, tenantID, access, filter)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrSearchUnavailable, err)
+		}
+		if len(ids) > 0 {
+			// Finish external I/O before opening the snapshot. The page and its
+			// count must use the same visibility, current binding and filters.
+			if err := database.ReadSnapshot(ctx, query, func(tx *gorm.DB) error {
+				return readSearchPage(tx, ids, result)
+			}); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		if err := query.Count(&result.Total).Error; err != nil {
+			return nil, fmt.Errorf("count Catalog entries: %w", err)
+		}
+		query = query.Order("entries.updated_at DESC, entries.id ASC").Offset((filter.Page - 1) * filter.PageSize).Limit(filter.PageSize)
+		result.Data, err = readEntrySummaries(query, nil)
+		if err != nil {
+			return nil, err
+		}
 	}
+	result.TotalPages = totalPages(result.Total, filter.PageSize)
+	return result, nil
+}
+
+func readSearchPage(query *gorm.DB, candidates []uuid.UUID, result *EntryListResult) error {
+	// Query only identities across the ranked set. Load full entries for the
+	// requested page, keeping the first occurrence of each visible hit.
+	visible := make(map[uuid.UUID]bool)
+	for batch := range slices.Chunk(candidates, catalogSearchBatchSize) {
+		var ids []uuid.UUID
+		if err := query.Session(&gorm.Session{}).Where("entries.id IN ?", batch).Pluck("entries.id", &ids).Error; err != nil {
+			return fmt.Errorf("check Catalog search candidates: %w", err)
+		}
+		for _, id := range ids {
+			visible[id] = true
+		}
+	}
+	result.Total = int64(len(visible))
+	page := make([]uuid.UUID, 0, result.PageSize)
+	order := make(map[uuid.UUID]int, result.PageSize)
+	position := 0
+	for _, id := range candidates {
+		if !visible[id] {
+			continue
+		}
+		delete(visible, id)
+		if position/result.PageSize == result.Page-1 {
+			order[id] = len(page)
+			page = append(page, id)
+			if len(page) == result.PageSize {
+				break
+			}
+		}
+		position++
+	}
+	if len(page) == 0 {
+		return nil
+	}
+	var err error
+	result.Data, err = readEntrySummaries(query.Where("entries.id IN ?", page), order)
+	return err
+}
+
+func readEntrySummaries(query *gorm.DB, searchOrder map[uuid.UUID]int) ([]EntrySummary, error) {
 	type entryRow struct {
 		models.Entry
 		SourceStatus     string
@@ -416,9 +464,6 @@ func (s *EntryService) List(ctx context.Context, tenantID int64, access EntryAcc
 	}
 	var rows []entryRow
 	rowsQuery := query.Select("entries.*, source.source_status, source.source_identity, source.observed_snapshot")
-	if searchOrder == nil {
-		rowsQuery = rowsQuery.Order("entries.updated_at DESC, entries.id ASC").Offset((filter.Page - 1) * filter.PageSize).Limit(filter.PageSize)
-	}
 	if err := rowsQuery.Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list Catalog entries: %w", err)
 	}
@@ -437,7 +482,7 @@ func (s *EntryService) List(ctx context.Context, tenantID int64, access EntryAcc
 			SourceIdentity: row.SourceIdentity, SourceEngineID: engineID,
 		})
 	}
-	return &EntryListResult{Data: data, Total: total, Page: filter.Page, PageSize: filter.PageSize, TotalPages: totalPages(total, filter.PageSize)}, nil
+	return data, nil
 }
 
 func (s *EntryService) validEntryListFilter(filter EntryListFilter) bool {
