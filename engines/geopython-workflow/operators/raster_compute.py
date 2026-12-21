@@ -1055,6 +1055,51 @@ def _footprint_parts(geometry):
     return parts
 
 
+def _footprint_polygons(layer):
+    from shapely import is_empty, is_valid
+
+    parts = []
+    # Bound temporary WKB by count and bytes, keeping a single large face intact.
+    batch, size = [], 0
+
+    def append_batch():
+        # GDAL writes Polygons. Only self-touching or collapsed rings need repair.
+        polygons = from_wkb(batch)
+        repair = np.flatnonzero(~is_valid(polygons) | is_empty(polygons))
+        start = 0
+        for index in repair:
+            parts.extend(polygons[start:index])
+            parts.extend(_footprint_parts(polygons[index]))
+            start = index + 1
+        parts.extend(polygons[start:])
+
+    for feature in layer:
+        batch.append(bytes(feature.GetGeometryRef().ExportToWkb()))
+        size += len(batch[-1])
+        if len(batch) == 512 or size >= 1024 * 1024:
+            append_batch()
+            batch.clear()
+            size = 0
+    if batch:
+        append_batch()
+    return parts
+
+
+def _footprint_geometry(polygons):
+    from shapely import multipolygons
+
+    if not polygons:
+        return []
+    # The original part stack visits the last polygon first. Repair invalid
+    # collections in source order before applying that same traversal.
+    geometry = multipolygons(polygons[::-1])
+    if geometry.is_valid:
+        return [geometry]
+    del geometry
+    parts = _footprint_parts(multipolygons(polygons))
+    return [MultiPolygon(parts)] if parts else []
+
+
 def raster_footprint(input_raster, bands=None, validity='any'):
     if validity not in ('any', 'all'):
         raise ValueError('validity must be any or all')
@@ -1090,17 +1135,18 @@ def raster_footprint(input_raster, bands=None, validity='any'):
             mask_band.WriteRaster(x, y, span_x, span_y, coverage.astype(np.uint8).tobytes(), buf_type=gdal.GDT_Byte)
     mask.FlushCache()
     vector = ogr.GetDriverByName('GPKG').CreateDataSource(str(_path('.gpkg')))
-    layer = vector.CreateLayer('footprint', _crs(dataset.GetProjection()), ogr.wkbPolygon)
+    # This private layer is read sequentially once.
+    layer = vector.CreateLayer('footprint', _crs(dataset.GetProjection()), ogr.wkbPolygon,
+                               options=['SPATIAL_INDEX=NO'])
     if gdal.Polygonize(mask_band, mask_band, layer, -1, []) != 0:
         raise ValueError('Footprint polygonization failed')
-    polygons = []
-    for feature in layer:
-        polygons.extend(_footprint_parts(from_wkb(bytes(feature.GetGeometryRef().ExportToWkb()))))
-    feature = layer = vector = mask_band = mask = None
-    polygons = _footprint_parts(MultiPolygon(polygons)) if polygons else []
-    if valid_count and not polygons:
+    polygons = _footprint_polygons(layer)
+    layer = vector = mask_band = mask = None
+    footprint = _footprint_geometry(polygons)
+    del polygons
+    if valid_count and not footprint:
         raise ValueError('Raster grid cannot represent a polygonal footprint')
-    result = gpd.GeoDataFrame(geometry=[MultiPolygon(polygons)] if polygons else [], crs=dataset.GetProjection())
+    result = gpd.GeoDataFrame(geometry=footprint, crs=dataset.GetProjection())
     dataset = None
     return result
 

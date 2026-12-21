@@ -4117,6 +4117,48 @@ def test_footprint_bounded_reads_preserve_cross_block_and_corner_cells(tmp_path,
     assert (1, 5) in reads
 
 
+@pytest.mark.parametrize('validity', ['any', 'all'])
+def test_footprint_rotated_islands_and_holes_across_batches(tmp_path, validity):
+    from shapely.affinity import affine_transform
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    # More than two full batches of islands, followed by a ring across column 512.
+    first = np.zeros((26, 521), dtype=bool)
+    first[:20:2, :440:2] = True
+    first[20:26, 507:521] = True
+    first[21:25, 509:518] = False
+    second = first.copy()
+    second[0, :440:4] = False
+    second[1, 1:440:4] = True
+    second[22, 510] = True
+    valid = first | second if validity == 'any' else first & second
+    values = np.stack([np.where(first, 0., -9999.), np.ones(first.shape), np.where(second, 2., np.nan)])
+    source = create_raster(tmp_path / 'islands.tif', values, (10, 2, .5, 420, .25, -3), 'EPSG:3857')
+    before = source.read_bytes()
+    expected = unary_union([box(x, y, x + 1, y + 1) for y, x in zip(*np.nonzero(valid))])
+    expected = affine_transform(expected, [2, .5, .25, -3, 10, 420])
+    with raster_workspace():
+        loaded = raster_load(source_plan(source))
+        result = raster_footprint(loaded, bands=[3, 1], validity=validity)
+        assert result.crs.to_epsg() == 3857 and len(result) == 1
+        geometry = result.geometry.iloc[0]
+        assert geometry.geom_type == 'MultiPolygon' and geometry.is_valid
+        assert geometry.equals(expected) and geometry.area == valid.sum() * 6.125
+        assert len(geometry.geoms) == len(expected.geoms)
+        assert sum(len(part.interiors) for part in geometry.geoms) == 1
+    assert not loaded.workspace.exists() and source.read_bytes() == before
+
+
+def test_footprint_rejects_valid_pixel_collapsed_by_affine_precision(tmp_path):
+    source = create_raster(tmp_path / 'collapsed.tif', np.ones((1, 1)), (2**54, 1, 0, 20, 0, -1), 'EPSG:3857')
+    with raster_workspace():
+        loaded = raster_load(source_plan(source))
+        with pytest.raises(ValueError, match='Raster grid cannot represent a polygonal footprint'):
+            raster_footprint(loaded)
+    assert not loaded.workspace.exists()
+
+
 @pytest.mark.parametrize('invalid', [False, True], ids=['success', 'failed'])
 def test_footprint_metadata_vector_port_and_async_vector_composition(tmp_path, monkeypatch, invalid):
     import api_server
