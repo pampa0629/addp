@@ -768,7 +768,7 @@ class SelectImageServicesTest(unittest.TestCase):
             with self.subTest(token=token):
                 self.assertFalse(verified(text=logs.replace(token, "other")))
 
-    def test_adjacent_merges_require_two_complete_plans_and_recheck_changed_images(self):
+    def test_adjacent_merges_require_complete_plans_for_all_changed_images(self):
         self.init_history()
         self._write(".node-version", "24\n")
         self._write("common/go.mod", "go 1.24.2\n")
@@ -778,10 +778,10 @@ class SelectImageServicesTest(unittest.TestCase):
             return subprocess.check_output(["git", *args], cwd=self.repository, text=True).strip()
 
         def merge(parent, branch, files):
-            git("switch", "-qc", branch)
+            git("switch", "-qc", branch, parent)
             for path in files:
                 self._write(path, branch)
-            topic = self.commit("docs/readme", branch)
+            topic = self.commit("docs/plan/readme.md", branch)
             git("switch", "-q", "--detach", parent)
             git("merge", "-q", "--no-ff", "-m", branch, topic)
             return git("rev-parse", "HEAD")
@@ -797,8 +797,8 @@ class SelectImageServicesTest(unittest.TestCase):
         selector = runpy.run_path(str(SCRIPT.with_name("select-module-gate.py")))
 
         def check(earlier=previous_plan, latest=current_plan, missing=None, selected=cumulative, anchor=base,
-                  revision=head, partial=None):
-            event.write_text(json.dumps(dict(ref=env["GITHUB_REF"], before=previous, after=revision, forced=False)))
+                  revision=head, partial=None, forced=False):
+            event.write_text(json.dumps(dict(ref=env["GITHUB_REF"], before=previous, after=revision, forced=forced)))
 
             def jobs(repository, inputs, workflow, gates):
                 sha = inputs["ADDP_CI_HEAD"]
@@ -839,6 +839,28 @@ class SelectImageServicesTest(unittest.TestCase):
         self.assertFalse(check(anchor=previous))
         other = merge(previous, "toolchain", ["console/frontend/input", ".node-version"])
         self.assertFalse(check(revision=other))
+
+        # A narrative merge has no image job of its own. The preceding
+        # verified plan must cover the entire unchanged list, including Jupyter.
+        docs = merge(previous, "docs", ["docs/plan/Iceberg设计.md", "docs/plan/checklist.md"])
+        narrative = dict(revision=docs, missing=docs, selected=previous_plan)
+        self.assertEqual({"images": previous}, check(**narrative))
+        for change in (dict(partial=previous), dict(missing=previous), dict(missing=None), dict(forced=True),
+                       dict(earlier=previous_plan[:-1]), dict(selected=previous_plan[::-1]),
+                       dict(anchor=None), dict(anchor=previous)):
+            with self.subTest(change=change):
+                self.assertFalse(check(**(narrative | change)))
+        for index, path in enumerate(("docs/plan/input.py", "docs/unknown.md", "meta/backend/input",
+                                      "Makefile", ".github/actions/tool/action.yml")):
+            revision = merge(previous, f"mixed-{index}", [path])
+            self.assertFalse(check(revision=revision, missing=revision, selected=previous_plan), path)
+        git("switch", "-q", "--detach", previous)
+        single = self.commit("docs/plan/single.md", "not a merge")
+        self.assertFalse(check(revision=single, missing=single, selected=previous_plan))
+        git("switch", "-q", "--detach", previous)
+        (self.repository / "docs/plan/link.md").symlink_to("readme.md")
+        link = merge(previous, "link", [])
+        self.assertFalse(check(revision=link, missing=link, selected=previous_plan))
 
     def test_workflow_records_partial_plan_without_claiming_complete_coverage(self) -> None:
         base = self.init_history()

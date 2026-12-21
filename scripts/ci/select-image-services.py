@@ -560,7 +560,28 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
         if not workflow:
             return {}
         before = event["before"]
+
+        def narrative_merge(paths):
+            # Check the unfiltered delta: changed_image_paths can hide Makefile or workflow edits.
+            if not paths or not all(p.startswith("docs/") and p.endswith(".md") for p in paths):
+                return False
+            roots = selector["load_changed_gate"](Path(__file__).resolve().parents[2]).NARRATIVE_DOCUMENTATION
+            if not all(p.startswith(roots) for p in paths):
+                return False
+            parents = subprocess.check_output(
+                ["git", "show", "-s", "--format=%P", head], cwd=repository, text=True,
+            ).split()
+            if len(parents) != 2 or parents[0] != before:
+                return False
+            delta = subprocess.check_output(
+                ["git", "diff", "--raw", "--no-renames", "-z", before, head, "--"],
+                cwd=repository, text=True,
+            ).split("\0")[:-1]
+            return (len(delta) == 2 * len(paths) and set(delta[1::2]) == paths
+                    and all(row.startswith((":100644 100644 ", ":000000 100644 ")) for row in delta[::2]))
+
         current = []
+        narrative = False
         if services and image_base and image_base != before:
             paths = changed_image_paths(repository, before, head)
             shared = FULL_BUILD_INPUTS | {
@@ -569,6 +590,7 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
             if paths.isdisjoint(shared) and not any(path.startswith(".github/actions/") for path in paths):
                 registrations = registered_services(repository)
                 current = select_services(repository, registrations, paths)
+                narrative = not current and narrative_merge(paths)
         # The conditional Jupyter step belongs to the actual plan. Check it
         # against that plan below, including when it ran only on the prior PR.
         gates = platform_pr_gates(workflow, current or services)
@@ -588,7 +610,7 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
                 product = steps, logs, url
             for key in verified_platform_outputs(repository, name, steps, logs, services):
                 coverage[key] = url
-        if not product or not current or "images" in coverage:
+        if "images" in coverage or (product is None and not narrative) or (product and not current):
             return coverage
 
         # The latest PR may have verified just the delta since a preceding
@@ -600,12 +622,16 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
             ["git", "merge-base", "--is-ancestor", image_base, parents[0]], cwd=repository,
         ).returncode:
             return coverage
-        steps, logs, url = product
-        if not verified_platform_outputs(repository, "product-build", steps, logs, current):
-            return coverage
         previous = select_services(repository, registrations, changed_image_paths(repository, image_base, before))
-        if not previous or set(services) != (set(previous) | set(current)):
-            return coverage
+        if narrative:
+            # No build for this merge. Require the prior PR to prove the full ordered plan alone.
+            if previous != services:
+                return coverage
+        else:
+            steps, logs, url = product
+            if (not previous or set(services) != (set(previous) | set(current))
+                    or not verified_platform_outputs(repository, "product-build", steps, logs, current)):
+                return coverage
         previous_workflow = selector["workflow_snapshots"](repository, before, before, PLATFORM_WORKFLOW)[0]
         if image_workflow_inputs(previous_workflow) != image_workflow_inputs(workflow):
             return coverage
@@ -614,7 +640,7 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
         prior = dict(evidence, ADDP_CI_HEAD=before, ADDP_CI_BEFORE=parents[0])
         for name, steps, logs, previous_url in verified(prior, targets):
             if verified_platform_outputs(repository, name, steps, logs, previous) == ["images"]:
-                coverage["images"] = f"{previous_url} + {url}"
+                coverage["images"] = previous_url if narrative else f"{previous_url} + {url}"
         return coverage
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
         print(f"Platform PR evidence unavailable ({type(error).__name__}), running selected jobs.", file=sys.stderr)
