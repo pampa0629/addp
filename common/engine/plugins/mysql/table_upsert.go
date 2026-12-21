@@ -19,7 +19,7 @@ func (p *MySQLPlugin) prepareTableUpsert(ctx context.Context, connInfo plugin.Co
 	if err := p.CheckTableWriteDefinition(plugin.TableWriteDefinitionFromOptions(plugin.TableWriteOptions{Fields: opts.Fields, SpatialInfo: opts.SpatialInfo})).UnsupportedError(); err != nil {
 		return err
 	}
-	if !shared.HasSpatialTableWrite(opts.Fields, opts.SpatialInfo) {
+	if plugin.CurrentBoundedWrite(ctx) == nil && !shared.HasSpatialTableWrite(opts.Fields, opts.SpatialInfo) {
 		return p.nonSpatialTableWriter().PrepareTableUpsertWithTargetPolicy(ctx, connInfo, path, opts, policy)
 	}
 	keys, err := validateMySQLUpsertOptions(opts)
@@ -60,7 +60,16 @@ func (p *MySQLPlugin) prepareTableUpsert(ctx context.Context, connInfo plugin.Co
 			}
 		}
 	}
-	if err := prepareMySQLTable(ctx, db, database, table, fields, opts.SpatialInfo, policy, exists); err != nil {
+	if w := plugin.CurrentBoundedWrite(ctx); w != nil {
+		if !w.Match(path, w.Version) || w.Mode != "upsert" || exists != (w.OriginalDigest != "") {
+			return plugin.ErrBoundedTargetChanged
+		}
+		if !exists {
+			if _, err := p.PrepareTableTarget(ctx, connInfo, path, plugin.TableTargetPrepareOptions{Definition: plugin.TableWriteOptions{Fields: fields, SpatialInfo: opts.SpatialInfo}}); err != nil {
+				return err
+			}
+		}
+	} else if err := prepareMySQLTable(ctx, db, database, table, fields, opts.SpatialInfo, policy, exists); err != nil {
 		return err
 	}
 	if err := validateMySQLUpsertTarget(ctx, db, database, table, keys); err != nil {
@@ -76,7 +85,7 @@ func (p *MySQLPlugin) UpsertBatch(ctx context.Context, connInfo plugin.Connectio
 	if batch == nil || len(batch.Rows) == 0 {
 		return nil
 	}
-	if !shared.HasSpatialTableWrite(opts.Fields, opts.SpatialInfo) && !shared.HasSpatialTableWrite(batch.Fields, batch.Spatial) {
+	if plugin.CurrentBoundedWrite(ctx) == nil && !shared.HasSpatialTableWrite(opts.Fields, opts.SpatialInfo) && !shared.HasSpatialTableWrite(batch.Fields, batch.Spatial) {
 		return p.nonSpatialTableWriter().UpsertBatch(ctx, connInfo, path, batch, opts)
 	}
 	keys, err := validateMySQLUpsertOptions(opts)
@@ -101,7 +110,13 @@ func (p *MySQLPlugin) UpsertBatch(ctx context.Context, connInfo plugin.Connectio
 		return fmt.Errorf("begin mysql upsert: %w", err)
 	}
 	defer tx.Rollback()
+	if err := lockBoundedMySQL(ctx, tx, path, database, table); err != nil {
+		return err
+	}
 	if err := upsertMySQLRowsTx(ctx, tx, database, table, batch, opts, keys); err != nil {
+		return err
+	}
+	if err := plugin.CheckBoundedWrite(ctx); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

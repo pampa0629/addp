@@ -76,6 +76,9 @@ func (e *WatermarkIncrementalExecutor) Execute(ctx context.Context, plan Waterma
 		return metrics, err
 	}
 	for {
+		if err := engineplugin.CheckBoundedWrite(ctx); err != nil {
+			return metrics, err
+		}
 		batch, err := session.ReadBatch(ctx, plan.BatchSize)
 		if err != nil {
 			return metrics, err
@@ -96,6 +99,9 @@ func (e *WatermarkIncrementalExecutor) Execute(ctx context.Context, plan Waterma
 			if err := plan.BeforeApply(ctx); err != nil {
 				return metrics, err
 			}
+		}
+		if err := engineplugin.CheckBoundedWrite(ctx); err != nil {
+			return metrics, err
 		}
 		if err := e.Target.UpsertBatch(ctx, plan.Target.ConnInfo, plan.Target.Path, batch, engineplugin.TableUpsertOptions{Fields: batch.Fields, SpatialInfo: batch.Spatial, Keys: plan.TargetKeys}); err != nil {
 			return metrics, err

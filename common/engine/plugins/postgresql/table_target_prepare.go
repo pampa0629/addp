@@ -2,6 +2,7 @@ package postgresql
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"fmt"
 
@@ -37,11 +38,25 @@ func (p *PostgreSQLPlugin) PrepareTableTarget(ctx context.Context, connInfo plug
 	if err != nil {
 		return plugin.TableTargetPreparation{}, fmt.Errorf("observe postgresql target: %w", err)
 	}
+	if w := plugin.CurrentBoundedWrite(ctx); w != nil {
+		if !w.Match(path, w.Version) || existed != (w.OriginalDigest != "") || opts.RecreateExisting != (w.Mode == "replace") || w.CreatedDigest != "" {
+			return plugin.TableTargetPreparation{}, plugin.ErrBoundedTargetChanged
+		}
+		if !w.Creates() {
+			return plugin.TableTargetPreparation{Disposition: plugin.TableTargetReused}, nil
+		}
+	}
 	result, err := prepareObservedPostgresTableTarget(ctx, db, schema, table, opts, existed)
 	if witness := decodePostgresCreationWitness(result.CreationWitness); err == nil && p.Type() == "postgresql" && path.EngineID != 0 && witness != nil {
+		if w := plugin.CurrentBoundedWrite(ctx); w != nil {
+			w.CreatedDigest = postgresWriteDigest(witness)
+		}
 		witness.EngineID = uint64(path.EngineID)
 		result.CreationWitness = postgresCreationWitnessJSON(witness)
 	} else {
+		if plugin.CurrentBoundedWrite(ctx) != nil && err == nil {
+			return plugin.TableTargetPreparation{}, plugin.ErrBoundedTargetChanged
+		}
 		result.CreationWitness = ""
 	}
 	return result, err
@@ -52,17 +67,36 @@ func prepareObservedPostgresTableTarget(ctx context.Context, db *sql.DB, schema,
 	if existed {
 		disposition = plugin.TableTargetReused
 		if opts.RecreateExisting {
-			if err := dropPostgresTable(ctx, db, schema, table); err != nil {
-				return plugin.TableTargetPreparation{}, err
+			if plugin.CurrentBoundedWrite(ctx) == nil {
+				if err := dropPostgresTable(ctx, db, schema, table); err != nil {
+					return plugin.TableTargetPreparation{}, err
+				}
 			}
 			disposition = plugin.TableTargetRecreated
 		}
 	}
 	// Never delete after an absent observation. IF NOT EXISTS would silently
 	// adopt a concurrent creator's table and falsely report our own creation.
-	witness, err := createPostgresTableWithPolicy(ctx, db, schema, table, opts.Definition.Fields, opts.Definition.SpatialInfo, true, existed)
+	witness, err := createPostgresTableWithPolicy(ctx, db, schema, table, opts.Definition.Fields, opts.Definition.SpatialInfo, plugin.CurrentBoundedWrite(ctx) == nil, existed && plugin.CurrentBoundedWrite(ctx) == nil)
 	if err != nil {
 		return plugin.TableTargetPreparation{}, err
 	}
 	return plugin.TableTargetPreparation{Disposition: disposition, CreationWitness: witness}, nil
+}
+
+func postgresWriteDigest(w *postgresCreationWitness) string {
+	if w == nil {
+		return ""
+	}
+	native := fmt.Sprintf("%s/%d/%d/%d", w.Cluster, w.Database, w.Namespace, w.Relation)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(native)))
+}
+
+func lockBoundedPostgres(ctx context.Context, tx *sql.Tx, path plugin.EngineCatalogPath, schema, table string) error {
+	if w := plugin.CurrentBoundedWrite(ctx); w != nil {
+		if !w.MatchDigest(path, postgresWriteDigest(observePostgresCreationWitness(ctx, tx, schema, table, true))) {
+			return plugin.ErrBoundedTargetChanged
+		}
+	}
+	return nil
 }

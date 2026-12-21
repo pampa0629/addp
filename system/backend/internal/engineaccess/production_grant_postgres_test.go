@@ -396,6 +396,10 @@ func exerciseCreatorRights(t *testing.T, ctx context.Context, db *gorm.DB, s *Se
 			t.Fatal("creator history lost original command")
 		}
 	}
+	var checkRevoked func()
+	if db.Dialector.Name() == "postgres" {
+		checkRevoked = exerciseTransferWriteLease(t, db, s, actor.Actor, receipt, proof)
+	}
 	original := grants[3]
 	manual := original
 	reason := "independent consent"
@@ -431,6 +435,9 @@ func exerciseCreatorRights(t *testing.T, ctx context.Context, db *gorm.DB, s *Se
 		t.Fatal(err)
 	}
 	revoke(original.RequestID)
+	if checkRevoked != nil {
+		checkRevoked()
+	}
 	if left := observe(proof.hash, 6)[3]; left.ApprovalMode != approvalModeIndependent || len(left.Inspection.Sources) != 1 {
 		t.Fatal("creator withdrawal also removed manual source")
 	}

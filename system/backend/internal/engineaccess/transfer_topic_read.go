@@ -18,15 +18,16 @@ import (
 
 // Only the shared execution record can identify the original user. The worker
 // proves its current lease, never a permission of its own on the topic.
-type topicExecution struct {
+type transferExecution struct {
 	ActorPrincipalID, ActorTenantMembershipID, IssuedAuthorizationVersion int64
 	ExecutionConfig, Metadata, ExecutionBoundary                          string
 	Attempt                                                               int
 	LeaseToken                                                            string
 	LeaseExpiresAt                                                        *time.Time
+	AuthorizationExpiresAt                                                *time.Time
 }
 
-func (r topicExecution) deadline(req client.TransferTopicReadRequest) (time.Time, error) {
+func (r transferExecution) deadline(req client.TransferTopicReadRequest) (time.Time, error) {
 	type config struct {
 		Source struct{ Locator string }
 		Load   struct {
@@ -81,7 +82,7 @@ func (s *Service) CheckTransferTopicExecution(ctx context.Context, actor Actor, 
 	const where = "tenant_id=? AND execution_id=? AND module='transfer' AND task_type=? AND source_task_id IS NOT NULL AND status='running'"
 	args := []any{actor.TenantID, req.ExecutionID, execution.TaskTypeSync}
 	table := (execution.TaskExecution{}).TableName()
-	var pre topicExecution
+	var pre transferExecution
 	const fields = "actor_principal_id,actor_tenant_membership_id,issued_authorization_version,execution_boundary,execution_config,metadata,attempt,lease_token,lease_expires_at"
 	if err := s.repository.db.WithContext(ctx).Table(table).Select(fields).Where(where, args...).Take(&pre).Error; err != nil {
 		return nil, mapError(err)
@@ -108,7 +109,7 @@ func (s *Service) CheckTransferTopicExecution(ctx context.Context, actor Actor, 
 		if engine.EngineType != "kafka" || engine.Version != req.EngineVersion || engine.LifecycleState != "active" || engine.DeletedAt != nil {
 			return commonapi.ErrForbidden
 		}
-		var run topicExecution
+		var run transferExecution
 		if err := tx.db.WithContext(ctx).Table(table).Select(fields).Where(where, args...).Clauses(clause.Locking{Strength: "SHARE"}).Take(&run).Error; err != nil {
 			return mapError(err)
 		}

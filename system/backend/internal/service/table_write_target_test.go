@@ -12,7 +12,7 @@ import (
 	"github.com/addp/common/dbbridge"
 	"github.com/addp/common/engine/plugin"
 	mysqlprovider "github.com/addp/common/engine/plugins/mysql"
-	_ "github.com/addp/common/engine/plugins/postgresql"
+	"github.com/addp/common/engine/plugins/postgresql"
 	"github.com/addp/system/internal/engineaccess"
 	"github.com/addp/system/internal/models"
 	"github.com/addp/system/internal/testsupport"
@@ -154,5 +154,116 @@ func exerciseWriteIdentity(t *testing.T, kind, term, namespace string, info mode
 	}
 	if read() == first {
 		t.Fatal("replacement table inherited original identity")
+	}
+
+	var provider interface {
+		plugin.TableTargetPreparer
+		plugin.TableWriteSessionProvider
+		plugin.TableUpsertProvider
+	} = p
+	if kind == "postgresql" {
+		provider = &postgresql.PostgreSQLPlugin{}
+	}
+	conn := plugin.ConnectionInfo(info)
+	observe := func() string {
+		_, _, native, err := v.ObserveTransferTable(t.Context(), int64(tenant), path, "binding")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return native
+	}
+	var denied = errors.New("revoked before commit")
+	allow := func(context.Context) error { return nil }
+	w := &plugin.BoundedWrite{Target: path, OriginalDigest: digest, Mode: "replace", Recheck: allow}
+	ctx := plugin.WithBoundedWrite(t.Context(), w)
+	def := plugin.TableTargetPrepareOptions{Definition: plugin.TableWriteOptions{Fields: opts.Fields}, RecreateExisting: true}
+	if _, err := provider.PrepareTableTarget(ctx, conn, path, def); err == nil {
+		t.Fatal("stale drop accepted")
+	}
+	if observe() == "" {
+		t.Fatal("replacement disappeared")
+	}
+	exec(drop)
+	w.OriginalDigest = ""
+	w.Mode = "append"
+	def.RecreateExisting = false
+	assertRows := func(want int) {
+		t.Helper()
+		var n int
+		if err := pool.Raw("SELECT COUNT(*) FROM iam_write_identity_probe").Row().Scan(&n); err != nil || n != want {
+			t.Fatalf("rows=%d want %d: %v", n, want, err)
+		}
+	}
+	for _, mode := range []string{"create", "append", "replace"} {
+		if mode != "create" {
+			w.OriginalDigest = observe()
+			w.CreatedDigest = ""
+			w.Mode = mode
+		}
+		def.RecreateExisting = mode == "replace"
+		prep, err := provider.PrepareTableTarget(ctx, conn, path, def)
+		if err != nil {
+			t.Fatal(mode, err)
+		}
+		if !w.MatchDigest(path, observe()) || (mode == "replace" && w.CreatedDigest == w.OriginalDigest) {
+			t.Fatal("identity mismatch", mode)
+		}
+		base := 0
+		if mode == "append" {
+			base = 1
+		}
+		for _, revoke := range []bool{true, false} {
+			writer, err := provider.OpenTableWriteSession(ctx, conn, path, plugin.TableWriteSessionOptions{Fields: opts.Fields, TargetPreparation: prep, Replace: def.RecreateExisting})
+			if err != nil {
+				t.Fatal(mode, err)
+			}
+			if err := writer.WriteBatch(ctx, &plugin.BatchData{Rows: []map[string]any{{"id": int64(base + 1)}}}); err != nil {
+				writer.Abort(ctx)
+				t.Fatal(err)
+			}
+			if revoke {
+				w.Recheck = func(context.Context) error { return denied }
+			}
+			err = writer.Close(ctx)
+			w.Recheck = allow
+			if revoke {
+				if !errors.Is(err, denied) {
+					t.Fatal("missing denial", mode, err)
+				}
+				assertRows(base)
+			} else {
+				if err != nil {
+					t.Fatal(mode, err)
+				}
+				assertRows(base + 1)
+			}
+		}
+	}
+	for _, missing := range []bool{false, true} {
+		if missing {
+			exec(drop)
+		}
+		w.Mode = "upsert"
+		w.OriginalDigest = observe()
+		w.CreatedDigest = ""
+		up := plugin.TableUpsertOptions{Fields: opts.Fields, Keys: []string{"id"}}
+		if err := provider.PrepareTableUpsert(ctx, conn, path, up); err != nil {
+			t.Fatal(err)
+		}
+		w.Recheck = func(context.Context) error { return denied }
+		batch := &plugin.BatchData{Fields: opts.Fields, Rows: []map[string]any{{"id": int64(22)}}}
+		if err := provider.UpsertBatch(ctx, conn, path, batch, up); !errors.Is(err, denied) {
+			t.Fatal("upsert denial", err)
+		}
+		base := 1
+		if missing {
+			base = 0
+		}
+		assertRows(base)
+		w.Recheck = allow
+		if err := provider.UpsertBatch(ctx, conn, path, batch, up); err != nil {
+			t.Fatal(err)
+		}
+		assertRows(base + 1)
 	}
 }

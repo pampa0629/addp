@@ -2,7 +2,6 @@ package postgresql
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -25,7 +24,8 @@ func (p *PostgreSQLPlugin) OpenTableWriteSession(ctx context.Context, connInfo p
 	if err := resume.RejectUnsupported(opts.ResumeMarker, "postgresql.table_write_session"); err != nil {
 		return nil, err
 	}
-	if !shouldUseCopyWriteMethod(opts.Method) {
+	insert := plugin.CurrentBoundedWrite(ctx) != nil && strings.EqualFold(strings.TrimSpace(opts.Method), "insert")
+	if !insert && !shouldUseCopyWriteMethod(opts.Method) {
 		return nil, fmt.Errorf("postgresql table write session only supports copy method")
 	}
 
@@ -51,6 +51,11 @@ func (p *PostgreSQLPlugin) OpenTableWriteSession(ctx context.Context, connInfo p
 		db.Close()
 		return nil, fmt.Errorf("begin postgresql table write session: %w", err)
 	}
+	if err := lockBoundedPostgres(ctx, tx, path, schema, table); err != nil {
+		tx.Rollback()
+		db.Close()
+		return nil, err
+	}
 	creationMatched := false
 	var creationWitness *postgresCreationWitness
 	if p.Type() == "postgresql" && opts.TargetPreparation.Disposition == plugin.TableTargetCreated {
@@ -65,7 +70,7 @@ func (p *PostgreSQLPlugin) OpenTableWriteSession(ctx context.Context, connInfo p
 			}
 		}
 	}
-	if opts.Replace {
+	if opts.Replace && plugin.CurrentBoundedWrite(ctx) == nil {
 		// Keep deletion in the COPY transaction: abort, preparation and encoding
 		// failures must restore every previous row without replacing the table.
 		target := commonquery.ForDialect(p.SQLDialect()).QualifiedTable(schema, table)
@@ -75,17 +80,20 @@ func (p *PostgreSQLPlugin) OpenTableWriteSession(ctx context.Context, connInfo p
 			return nil, fmt.Errorf("replace postgresql table rows: %w", err)
 		}
 	}
-	stmt, err := tx.PrepareContext(ctx, pq.CopyInSchema(schema, table, columns...))
-	if err != nil {
-		tx.Rollback()
-		db.Close()
-		return nil, fmt.Errorf("prepare postgresql copy session: %w", err)
+	var stmt *sql.Stmt
+	if !insert {
+		stmt, err = tx.PrepareContext(ctx, pq.CopyInSchema(schema, table, columns...))
+		if err != nil {
+			tx.Rollback()
+			db.Close()
+			return nil, fmt.Errorf("prepare postgresql copy session: %w", err)
+		}
 	}
-
 	return &postgresTableWriteSession{
 		db:              db,
 		tx:              tx,
 		stmt:            stmt,
+		insert:          insert,
 		schema:          schema,
 		table:           table,
 		columns:         columns,
@@ -125,6 +133,7 @@ type postgresTableWriteSession struct {
 	db               *sql.DB
 	tx               *sql.Tx
 	stmt             *sql.Stmt
+	insert           bool
 	schema           string
 	table            string
 	columns          []string
@@ -157,16 +166,23 @@ func (s *postgresTableWriteSession) WriteBatch(ctx context.Context, batch *plugi
 	if batch == nil || len(batch.Rows) == 0 {
 		return nil
 	}
-	for rowIndex, row := range batch.Rows {
-		if err := ctx.Err(); err != nil {
+	if s.insert {
+		size := effectivePostgresInsertChunkSize(len(s.columns), postgresDefaultInsertChunkSize)
+		if err := insertPostgresChunks(ctx, s.tx, s.schema, s.table, s.columns, batch.Rows, size, s.fieldTypes); err != nil {
 			return err
 		}
-		values, err := postgresWriteRow(row, s.columns, s.fieldTypes)
-		if err != nil {
-			return fmt.Errorf("copy postgresql row %d: %w", rowIndex, err)
-		}
-		if _, err := s.stmt.ExecContext(ctx, values...); err != nil {
-			return fmt.Errorf("copy postgresql row: %w", err)
+	} else {
+		for rowIndex, row := range batch.Rows {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			values, err := postgresWriteRow(row, s.columns, s.fieldTypes)
+			if err != nil {
+				return fmt.Errorf("copy postgresql row %d: %w", rowIndex, err)
+			}
+			if _, err := s.stmt.ExecContext(ctx, values...); err != nil {
+				return fmt.Errorf("copy postgresql row: %w", err)
+			}
 		}
 	}
 	s.batchesWritten++
@@ -190,13 +206,15 @@ func (s *postgresTableWriteSession) Close(ctx context.Context) (err error) {
 		return s.writeErr
 	}
 
-	if _, err := s.stmt.ExecContext(ctx); err != nil {
-		_ = s.abort()
-		return fmt.Errorf("finalize postgresql copy session: %w", err)
-	}
-	if err := s.stmt.Close(); err != nil {
-		_ = s.abort()
-		return fmt.Errorf("close postgresql copy session statement: %w", err)
+	if !s.insert {
+		if _, err := s.stmt.ExecContext(ctx); err != nil {
+			_ = s.abort()
+			return fmt.Errorf("finalize postgresql copy session: %w", err)
+		}
+		if err := s.stmt.Close(); err != nil {
+			_ = s.abort()
+			return fmt.Errorf("close postgresql copy session statement: %w", err)
+		}
 	}
 	// Detect observed path changes without changing the write strategy. Schema
 	// maintenance must not overlap tasks; this is not a namespace DDL lock or
@@ -207,6 +225,10 @@ func (s *postgresTableWriteSession) Close(ctx context.Context) (err error) {
 			current.EngineID = s.creationWitness.EngineID
 		}
 		s.creationMatched = samePostgresCreatedTable(s.creationWitness, current)
+	}
+	if err := plugin.CheckBoundedWrite(ctx); err != nil {
+		_ = s.abort()
+		return err
 	}
 	if err := s.tx.Commit(); err != nil {
 		_ = s.db.Close()
@@ -228,10 +250,7 @@ func (s *postgresTableWriteSession) CommittedTableDigest() string {
 	if !s.CreatedTableCommitted() || s.creationWitness == nil {
 		return ""
 	}
-	w := s.creationWitness
-	// Only the stable, one-way identity crosses the producer boundary.
-	native := fmt.Sprintf("%s/%d/%d/%d", w.Cluster, w.Database, w.Namespace, w.Relation)
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(native)))
+	return postgresWriteDigest(s.creationWitness)
 }
 
 func (s *postgresTableWriteSession) CommitMarker() *resume.Marker {
@@ -270,6 +289,10 @@ func (s *postgresTableWriteSession) abort() error {
 }
 
 func (s *postgresTableWriteSession) buildCommitMarker() *resume.Marker {
+	method := "postgres_copy"
+	if s.insert {
+		method = "insert"
+	}
 	return &resume.Marker{
 		Version:      resume.MarkerVersionV1,
 		Provider:     postgresTableWriteSessionMarkerProvider,
@@ -283,7 +306,7 @@ func (s *postgresTableWriteSession) buildCommitMarker() *resume.Marker {
 			"schema":  s.schema,
 			"table":   s.table,
 			"columns": append([]string(nil), s.columns...),
-			"method":  "postgres_copy",
+			"method":  method,
 		},
 	}
 }
