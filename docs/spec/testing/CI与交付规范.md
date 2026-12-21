@@ -100,7 +100,7 @@ PR 自动触发并选中前端登记时，登记按 PR 分组，前端矩阵按 
 
 `Frontend CI registration` 在同一 Runner 上按已有共享影响选择生成前端矩阵，并记录本轮选中及跳过的模块。矩阵仅为选中的模块申请 Runner。仅改 Chromium 安装脚本或在原安装步骤切换该脚本时，前端按 `test:e2e` 声明选中浏览器模块，Release 保留 System IAM 的 Workbench 登录验证和适用的工作流审计。其他作业仍按直接依赖及混合改动选择，安装条件、命令或共享编排变化沿用原检查。模块来自 Git 跟踪的前端包，浏览器需求来自已有 `test:e2e` 声明。空选择跳过矩阵，登记或选路失败、取消时保留上游终态，矩阵随依赖阻断。选中作业沿原 Make 入口、浏览器证据和时限执行。
 
-`main` 单次合并推送时，在路径选中后、展开矩阵前，Asset、Catalog、Graph、Meta、Service 的无浏览器前端测试与构建，以及 Agent、Console、Develop、Inference、Manager、Orchestrator、Quality、System 的独立浏览器门禁可沿用同仓 PR 的成功结果。浏览器门禁还须核实 Chromium 安装步骤与命令、模块对应的浏览器入口和参数、唯一一组 Playwright 的实际执行数与全部通过数一致，以及构建命令。Develop 使用指定配置，Orchestrator 沿用路由门禁的排除条件，其余模块的完整门禁不带筛选参数。核对最新一轮实际 Runner、准备与测试步骤、锁定安装、Node 主版本、Make 目标和成功摘要，并验证实际检出提交与主线合并提交的双亲及源码树一致，覆盖工作流、构建入口和依赖锁文件。摘要逐项列出来源作业。前端与 Release 实库共用的 PR 作业日志下载只跟随 HTTPS 跳转，跨主机不转发令牌。下载失败只报告作业编号、阶段、状态码或错误类别，不输出令牌、签名地址和响应内容。缺证据的模块照常执行，其他浏览器、PR、定时和手工验证沿用原规则。
+`main` 单次合并推送时，在路径选中后、展开矩阵前，Asset、Catalog、Graph、Meta、Service 的无浏览器前端测试与构建，以及 Agent、Console、Develop、Inference、Manager、Monitor、Orchestrator、Quality、System 的独立浏览器门禁可沿用同仓 PR 的成功结果。浏览器门禁还须核实 Chromium 安装步骤与命令、模块对应的浏览器入口和参数、唯一一组 Playwright 的实际执行数与全部通过数一致，以及构建命令。Develop 使用指定配置，Orchestrator 沿用路由门禁的排除条件，其余模块的完整门禁不带筛选参数。核对最新一轮实际 Runner、准备与测试步骤、锁定安装、Node 主版本、Make 目标和成功摘要，并验证实际检出提交与主线合并提交的双亲及源码树一致，覆盖工作流、构建入口和依赖锁文件。摘要逐项列出来源作业。前端与 Release 实库共用的 PR 作业日志下载只跟随 HTTPS 跳转，跨主机不转发令牌。下载失败只报告作业编号、阶段、状态码或错误类别，不输出令牌、签名地址和响应内容。缺证据的模块照常执行，其他浏览器、PR、定时和手工验证沿用原规则。
 
 主线复用前端和 Release 实库验证时，若同一次 PR 运行只重试部分作业，最新一轮中完成时间早于本轮作业创建时间的副本可追溯到紧邻的上一轮。两轮作业清单必须完整，同名作业各自唯一且成功，分支提交、Runner、执行起止时间、步骤和日志必须一致。核实原作业的轮次、摘要、检出树和有序双亲，记录原作业链接。多轮继承或取证不完整时执行对应门禁。
 
@@ -160,6 +160,10 @@ Job 输出一行 `ADDP_CI_GATE_RESULT ` JSON，记录 workflow、事件、workfl
 | 产品镜像 | Dockerfile、ignore、上下文、基础镜像和输出 | 镜像成功不证明业务或发布认证 |
 | 格式与栅格 | 实际读取的格式规范、算子、GDAL 夹具和原生来源 | 独立格式、GDAL、Hosted 和页面验收分别记录 |
 | Monitor／搜索／存储 | 各自登记的脚本、来源、Compose 和模块依赖 | 采集、页面、真实来源和权限验收不合并 |
+
+仅修改已有的 K3s Lima 观察脚本、对应单测或 `scripts/prod/k3s-release.md` 时，PR、主线推送和本地 `make test-changed` 保留空白、文档链接、Python 与构建登记，执行 `make test-k3s-release`。增删、改名、模式变化、混入其他文件或无有效基线时保留完整检查。
+
+Workbench 顶层 `CLAUDE.md` 不因目录归属启动实库，显式登记和混合代码仍按实际输入验证。Catalog 两个搜索引擎的内部命中解码和候选批量常量不触发前端登记或前端矩阵。前端直接读取、响应契约和访问控制变化保留验证，Go、搜索实库、数据库和镜像独立选择。
 
 PR、主线推送与本地 `make test-changed` 对仅修改已有模块选路单测、Manager PostgreSQL 模拟测试及已核对的 Online 独立测试文件按消费者取并集。文件与命令由 `scripts/test/platform_test_scope.py` 登记。保留空白、Python 登记、镜像脚本语法与构建登记。模块选路单测保留前端登记，Manager 保留模拟测试、T2 登记和独立实库选路。Online 共用一次登记与分发器测试，按改动执行 Elasticsearch、Meta 扫描、Orchestrator、OceanBase 或 TiDB 的原有确定性目标。Execution 作业命中这些 Online 测试时沿 Make 依赖保留所有消费者，无法覆盖全部输入时执行完整入口。文件增删、共享夹具、未知路径、混合业务改动、定时、手工及缺少基线时沿用原规则。专项失败直接阻断当前检查，不作为完整平台或 Hosted 验收证据。
 

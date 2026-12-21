@@ -1,9 +1,11 @@
-"""Recover a live Lima host agent stranded in VZ error on the K3s host."""
+"""Recover the K3s Lima guest from VZ errors or a lost WireGuard forward."""
 import argparse
 import fcntl
+import ipaddress
 import json
 import os
 import plistlib
+import socket
 import subprocess
 import time
 from datetime import datetime
@@ -76,6 +78,80 @@ def sample():
     return ("vz-error" if failed else "guest-unreachable"), pid
 
 
+def wireguard():
+    # Do not bring peer keys across the guest boundary. This site has one peer.
+    reply = lima("shell", VM, "--", "sh", "-ec", """
+sudo -n wg show addp0 listen-port
+sudo -n wg show addp0 latest-handshakes | cut -f2
+date +%s
+""")
+    port, handshake, now = map(int, (reply or "").splitlines())
+    if not 0 < port <= 65535 or not 0 <= handshake <= now:
+        raise ValueError
+    rules = json.loads(lima("list", "--format", "{{json .Config.PortForwards}}", VM) or "[]")
+    host, = [str(ipaddress.IPv4Address(rule["hostIP"])) for rule in rules
+             if rule.get("proto") == "udp" and rule.get("guestPort") == port
+             and rule.get("hostPort") == port and not rule.get("ignore")]
+    if host == "0.0.0.0":
+        raise ValueError
+    return host, port, now - handshake if handshake else None
+
+
+def network_sample(pid):
+    try:
+        host, port, age = wireguard()
+        result = subprocess.run(
+            ["/usr/sbin/lsof", "-nP", "-a", "-p", pid, f"-iUDP:{port}", "-Fn"],
+            capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired, ValueError, TypeError, AttributeError, KeyError):
+        return {"phase": "network-unknown"}
+    target = f"{host}:{port}"
+    state = {"forward": target, "handshake_age": age}
+    recent = age is not None and age <= 240
+    if result.returncode == 0 and "n" + target in result.stdout.splitlines():
+        phase = "healthy" if recent else "peer-stale"
+    elif result.returncode != 1 or result.stdout or result.stderr or recent:
+        phase = "network-unknown"
+    else:
+        # Only repair after the address returns. Never replace another listener.
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.bind((host, port))
+            phase = "forward-missing"
+        except OSError:
+            phase = "forward-unavailable"
+    return dict(state, phase=phase)
+
+
+def check_forward(state, old, paused, enabled):
+    pid, now = state["pid"], state["checked"]
+    state.update(network_sample(pid))
+    if state["phase"] != "forward-missing":
+        return
+    if now - old.get("network_attempt", 0) < COOLDOWN:
+        state["phase"] = "network-cooldown"
+        return
+    if (old.get("phase") != "forward-missing" or old.get("pid") != pid
+            or old.get("forward") != state["forward"] or not 40 <= now - old["checked"] <= 150):
+        return
+    if sample() != ("healthy", pid):
+        state["phase"] = "network-cancelled"
+        return
+    confirm = network_sample(pid)
+    if confirm["phase"] != "forward-missing" or confirm["forward"] != state["forward"]:
+        state["phase"] = "network-cancelled"
+        return
+    state.update(network_attempt=now, phase="reconnecting")
+    save(state)
+    if paused.exists() or not enabled.is_file() or (INSTANCE / "ha.pid").read_text().strip() != pid:
+        state["phase"] = "network-cancelled"
+        return
+    restarted = lima("shell", VM, "--", "sudo", "-n", "systemctl", "restart",
+                     "lima-guestagent.service", timeout=30)
+    state["phase"] = "agent-restarted" if restarted is not None else "agent-unconfirmed"
+    state["last_network_action"] = state["phase"]
+
+
 def save(state):
     path = OPS / "status.json"
     tmp = path.with_suffix(".new")
@@ -90,7 +166,12 @@ def check():
     phase, pid = ("maintenance", "") if paused.exists() else sample()
     now = int(time.time())
     state = dict(old, checked=now, phase=phase, pid=pid, failures=0)
-    if phase == "vz-error":
+    for key in ("forward", "handshake_age"):
+        state.pop(key, None)
+    enabled = OPS / "watch-wireguard"
+    if phase == "healthy" and enabled.is_file():
+        check_forward(state, old, paused, enabled)
+    elif phase == "vz-error":
         consecutive = (old.get("pid") == pid and old.get("phase") == phase
                        and 40 <= now - old["checked"] <= 150)
         state["failures"] = 1 + (old["failures"] if consecutive else 0)
@@ -166,7 +247,11 @@ def main():
     elif action == "verify-guest":
         verify_guest(args.min_cpus)
     elif action == "probe":
-        print(sample()[0])
+        phase, pid = sample()
+        if phase == "healthy" and (OPS / "watch-wireguard").is_file():
+            print(json.dumps(network_sample(pid)))
+        else:
+            print(phase)
     else:
         with (OPS / "watch.lock").open("a") as lock:
             try:

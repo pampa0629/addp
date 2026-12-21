@@ -252,7 +252,7 @@ class Lifecycle:
         self.container_source().start(database,image,{'address':database.address,'scope':self.scope,'password':state['password']},ip,port,material,database.unchanged)
 
     @sources.observed('source-check')
-    def recover(self, env):
+    def recover(self, env, *, rotation=None):
         with private.locked(self.state):
             database = self.database()
             state = self.load_state(database, False)
@@ -270,7 +270,7 @@ class Lifecycle:
             check()
             ip,port,material = transport(env)
             return source.recover(database,{'address':database.address,'scope':self.scope,'password':state['password']},
-                                  ip,port,material,check,expected_image=state['image'])
+                                  ip,port,material,check,expected_image=state['image'],rotation=rotation)
 
     def disable(self, database):
         # Reload the durable ownership record, including after a failed write.
@@ -281,9 +281,9 @@ class Lifecycle:
             return
         self.transition(database, state, self.plan(state['image'], state), False)
 
-    def run(self, action, env):
+    def run(self, action, env, *, rotation=None):
         if action == 'recover':
-            return self.recover(env)
+            return self.recover(env,rotation=rotation)
         with private.locked(self.state):
             selected = env.get('ADDP_REDIS_METRICS_ENABLED', 'false')
             if action == 'down' or selected == 'false':
@@ -319,7 +319,7 @@ class Lifecycle:
                     raise
 
 
-def run(action, scope, env):
+def run(action, scope, env, *, rotation=None):
     state=state_directory(env,scope)
     if action == 'recover':
         flag = env.get('ADDP_REDIS_METRICS_ENABLED','false')
@@ -340,7 +340,7 @@ def run(action, scope, env):
     password=env.get('REDIS_PASSWORD','') if scope=='infra' else env.get('BUSINESS_REDIS_ADMIN_PASSWORD','')
     provider = env.get('ADDP_INFRA_CACHE_PROVIDER', 'redis') if scope == 'infra' else 'redis'
     manager=Lifecycle(docker,scope,state,lambda:Database(docker,scope,project,working,password,provider=provider))
-    result = manager.run(action,env)
+    result = manager.run(action,env,rotation=rotation)
     if action == 'recover':
         print('Redis metrics '+scope+': '+result); return
     print('Redis metrics '+scope+(': disabled; owned source removed and account cleared' if action=='down' or env.get('ADDP_REDIS_METRICS_ENABLED','false')=='false' else ': source deployed; successful scraping requires Monitor verification'))

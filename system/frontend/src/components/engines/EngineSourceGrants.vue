@@ -11,7 +11,17 @@
       <el-form label-position="top" @submit.prevent="create">
         <div :inert="saving || !!attempt || undefined">
           <el-form-item :label="t('system.engine.sourceGrants.action')" required>
-            <el-select v-model="form.action" data-testid="source-grant-action" :placeholder="t('system.engine.sourceGrants.selectAction')">
+            <template v-if="tableForm">
+              <div class="table-choices" data-testid="table-grant-actions">
+                <el-checkbox v-for="key in ['metadata_read','read','structure','write']" :key="key"
+                  :model-value="choices.includes(key)" @change="toggleChoice(key, $event)">{{ t('system.engine.sourceGrants.table.' + key) }}</el-checkbox>
+              </div>
+              <p class="filter-hint">{{ t('system.engine.sourceGrants.table.writeHint') }}</p>
+              <p v-if="hasParent && (choices.includes('structure') || choices.includes('write'))" class="filter-hint">{{ t('system.engine.sourceGrants.table.rangeHint') }}</p>
+              <el-alert v-if="choices.includes('structure')" type="warning" :closable="false"
+                :title="t('system.engine.sourceGrants.table.' + (hasParent ? 'scopeHint' : 'exactHint'))" />
+            </template>
+            <el-select v-else v-model="form.action" data-testid="source-grant-action" :placeholder="t('system.engine.sourceGrants.selectAction')">
               <el-option v-for="action in availableActions" :key="action" :value="action" :label="actionLabel(action)" :disabled="action === 'read' && metadataOnlyCount > 0" />
             </el-select>
             <p v-if="authorizationReady && metadataOnlyCount" class="filter-hint" role="status" data-testid="source-grant-read-limit">
@@ -25,7 +35,7 @@
           </el-form-item>
           <el-form-item :label="t('system.engine.sourceGrants.recipient')" required>
             <TenantMemberSelect v-if="form.recipientType === 'user'" v-model="form.recipientID" :members="members" principal-type="user" active-only value-field="principal_id" stringify-value :loading="candidateLoading" :disabled="!canReadCandidates" :current-membership-id="auth.authContext?.context?.tenant_membership_id" />
-            <el-select v-else v-model="form.recipientID" filterable clearable :loading="candidateLoading" :disabled="!canReadCandidates"><el-option v-for="item in candidates" :key="item.id" :value="item.id" :label="`${item.name} · ${item.id}`" /></el-select>
+            <el-select v-else data-testid="source-grant-recipient" v-model="form.recipientID" filterable clearable :loading="candidateLoading" :disabled="!canReadCandidates"><el-option v-for="item in candidates" :key="item.id" :value="item.id" :label="`${item.name} · ${item.id}`" /></el-select>
           </el-form-item>
           <el-form-item :label="t('system.engine.sourceGrants.expiry')" required><el-select v-model="form.expiryMode" data-testid="source-grant-expiry"><el-option v-for="mode in form.action === 'create' ? ['at_time'] : ['at_time','until_revoked']" :key="mode" :value="mode" :label="t(`system.engine.sourceGrants.${mode}`)" /></el-select></el-form-item>
           <el-form-item v-if="form.expiryMode === 'at_time'" :label="t('system.engine.sourceGrants.at_time')" required><el-date-picker v-model="form.expiresAt" type="datetime" /></el-form-item>
@@ -38,7 +48,7 @@
         <el-table-column :label="t('system.engine.sourceGrants.state')"><template #default="{ row }">{{ row.done ? t(row.recovered ? 'system.engine.sourceGrants.historyRecovered' : 'system.engine.sourceGrants.created') : row.error }}</template></el-table-column>
         <el-table-column :label="t('system.engine.sourceGrants.command')" prop="requestID" show-overflow-tooltip />
       </el-table>
-      <div><el-button :disabled="saving" @click="closeGrant">{{ t('common.cancel') }}</el-button><el-button type="primary" data-testid="source-grant-confirm" :loading="saving" :disabled="!canCreate || !canReadCandidates || (!attempt && !targetReady)" @click="create">{{ t(attempt ? 'system.engine.sourceGrants.retry' : 'system.engine.sourceGrants.create') }}</el-button></div>
+      <div><el-button :disabled="saving" @click="closeGrant">{{ t('common.cancel') }}</el-button><el-button type="primary" data-testid="source-grant-confirm" :loading="saving" :disabled="!canCreate || !canReadCandidates || (!attempt && (!targetReady || (tableForm && !choices.length)))" @click="create">{{ t(attempt ? 'system.engine.sourceGrants.retry' : 'system.engine.sourceGrants.create') }}</el-button></div>
     </div>
     <template v-if="canRead">
       <template v-if="view === 'list'">
@@ -51,8 +61,8 @@
           </el-form-item>
           <el-form-item :label="t('system.engine.dataAuthorization.target')">
             <ResourceTreeSelect ref="tableFilterInput" v-model="filterDraft.tableSearch" data-testid="source-grant-table-filter"
-              :adapter="catalogAdapter" :engine-id="engine.id" :selectable-filter="isApprovalTarget" :tree-disabled="revoking"
-              :disabled="!authorizationReady" :scope-key="`${authorizationKey}:${view}:${listMode}`" :maxlength="filterPath ? undefined : 200"
+              :adapter="filterAdapter" :engine-id="engine.id" :selectable-filter="selectableFilter" :tree-disabled="revoking"
+              :disabled="!authorizationReady" :scope-key="`${authorizationKey}:${view}:${listMode}:${canSelectScope}`" :maxlength="filterPath ? undefined : 200"
               :placeholder="t('system.engine.sourceGrants.tableSearch')" :tree-label="t('system.engine.sourceGrants.selectFromTree')"
               :title="t('system.engine.dataAuthorization.target')" :error-text="t('system.engine.sourceGrants.treeFilterFailed')"
               @input="scheduleFilters" @select="selectFilterTarget" />
@@ -72,8 +82,11 @@
         </el-form>
         <p class="filter-hint">{{ t(accountScope ? 'system.engine.sourceGrants.accountSourcesHint' : 'system.engine.sourceGrants.recipientFilterBoundary') }}</p>
         <el-alert v-if="filterDraft.recipientType && (!canReadFilterRecipients || filterRecipientStatus === 'failed')" type="warning" :closable="false" :title="t(`system.engine.sourceGrants.recipientNames.${canReadFilterRecipients ? 'failed' : 'forbidden'}`)" />
+        <el-button v-if="canInspectWrites" data-testid="inspect-writes" :type="effective ? 'primary' : 'default'" @click="toggleInspection">{{ t('system.engine.sourceGrants.table.' + (effective ? 'back' : 'inspect')) }}</el-button>
+        <el-alert v-if="effective" :closable="false" :type="error ? 'warning' : 'info'" data-testid="effective-result"
+          :title="t('system.engine.sourceGrants.table.' + (error ? 'unknown' : loading ? 'checking' : rows.length ? 'verified' : 'empty'))" />
         <el-button :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
-        <el-table :key="listProjection" ref="grantTable" :data="rows" v-loading="loading" data-testid="source-grant-list" :empty-text="t('system.engine.sourceGrants.noMatchingSources')">
+        <el-table :key="listProjection" ref="grantTable" :data="rows" v-loading="loading" data-testid="source-grant-list" :empty-text="t(effective && error ? 'system.engine.sourceGrants.table.unknown' : 'system.engine.sourceGrants.noMatchingSources')">
           <el-table-column v-if="accountScope" type="expand">
             <template #default="{ row: target }">
               <div class="source-details" data-testid="account-grant-sources">
@@ -115,6 +128,7 @@
       <el-alert type="warning" :closable="false" :title="t('system.engine.sourceGrants.revokeBoundary')" />
       <el-alert v-if="revokeRow && revokeRow.recipient_type !== 'user'" type="warning" :closable="false" :title="t('system.engine.sourceGrants.revokeOrganizationBoundary')" />
       <p>{{ actionLabel(revokeRow?.action) }}</p>
+      <p v-if="remainingSources" data-testid="remaining-write-sources">{{ t('system.engine.sourceGrants.table.remaining', { count: remainingSources }) }}</p>
       <p>{{ t('system.engine.sourceGrants.revokeCount', { count: revokeRow?.grant_count }) }}</p>
       <el-alert v-if="revokeError" type="error" :closable="false" :title="revokeError" />
       <el-form label-position="top"><el-form-item :label="t('system.engine.sourceGrants.reason')" required><el-input v-model="revokeReason" data-testid="source-grant-revoke-reason" type="textarea" maxlength="2000" :disabled="revoking" /></el-form-item></el-form>
@@ -132,13 +146,13 @@ import { ResourceTreeSelect, StatusAnnouncer, serializeEngineCatalogTarget } fro
 import { enginesAPI } from '../../api/engines'
 import { iamAPI } from '../../api/iam'
 import { useAuthStore } from '../../store/auth'
-import { approvalPathLabel, approvalTargetsEqual, approvalTargetFromSelection, isApprovalTarget } from '../../utils/engineApprovalCatalog'
-import { captureIndependentGrant, independentGrantBinding, supportsDirectoryCreate } from '../../utils/independentGrant'
+import { approvalPathLabel, approvalTargetsEqual, approvalTargetFromSelection, isApprovalTarget, isApprovalNode } from '../../utils/engineApprovalCatalog'
+import { captureIndependentGrant, independentGrantBinding, supportsDirectoryCreate, tableGrantActions } from '../../utils/independentGrant'
 import { readNativeApprovalFacts } from '@common-ui'
 import TenantMemberSelect from '../iam/TenantMemberSelect.vue'
 import EngineGrantRecipient from './EngineGrantRecipient.vue'
 
-const props = defineProps({ engine: { type: Object, required: true }, authorizationKey: { type: String, required: true }, authorizationReady: Boolean, targetReady: Boolean, view: { type: String, required: true, validator: value => ['list', 'create'].includes(value) }, listMode: { type: String, required: true, validator: value => ['current', 'history'].includes(value) }, requirements: { type: Array, default: () => [] }, catalogAdapter: { type: Object, default: null } })
+const props = defineProps({ engine: { type: Object, required: true }, authorizationKey: { type: String, required: true }, authorizationReady: Boolean, targetReady: Boolean, view: { type: String, required: true, validator: value => ['list', 'create'].includes(value) }, listMode: { type: String, required: true, validator: value => ['current', 'history'].includes(value) }, requirements: { type: Array, default: () => [] }, catalogAdapter: { type: Object, default: null }, scopeAdapter: { type: Object, default: null } })
 const recipientTypeSelect = ref(null), revokeCancel = ref(null), grantTable = ref(null)
 const emit = defineEmits(['close', 'busy', 'issued']), auth = useAuthStore(), { t, locale } = useI18n()
 const canCreate = computed(() => auth.hasPermission('system.engine_access_grant.create'))
@@ -176,6 +190,28 @@ let filterTimer = null
 const message = e => e?.response?.data?.error || t('system.engine.sourceGrants.failed')
 const formatTime = value => new Date(value).toLocaleString(locale.value)
 const metadataOnlyCount = computed(() => props.requirements.filter(row => row.metadata_only).length)
+const sqlEngine = computed(() => ['postgresql', 'mysql'].includes(props.engine.engine_type))
+const canSelectScope = computed(() => sqlEngine.value && accountScope.value)
+const filterAdapter = computed(() => canSelectScope.value ? props.scopeAdapter : props.catalogAdapter)
+const selectableFilter = node => isApprovalTarget(node) || (canSelectScope.value && isApprovalNode(node))
+const canApprove = computed(() => auth.hasPermission('system.engine_access_grant.approve'))
+const tableForm = computed(() => canApprove.value && props.requirements.length > 0 &&
+  props.requirements.every(row => tableGrantActions(props.engine.engine_type, row, ['write']).length))
+const choices = ref([])
+const hasParent = computed(() => props.requirements.some(row => typeof row.node_recursive === 'boolean'))
+function toggleChoice(key, checked) {
+  choices.value = choices.value.filter(k => k !== key && !(checked && ['read','metadata_read'].includes(key) && ['read','metadata_read'].includes(k)))
+  if (checked) choices.value.push(key)
+}
+const effective = computed(() => !!appliedFilters.value.effective_write)
+const canInspectWrites = computed(() => sqlEngine.value && accountScope.value && !!filterPath.value && !!appliedFilters.value.catalog_path)
+function toggleInspection() {
+  if (!canInspectWrites.value) return
+  const next = !effective.value
+  captureFilters()
+  if (next) appliedFilters.value.effective_write = true
+  load()
+}
 const availableActions = computed(() => props.requirements.length && props.requirements.every(row => supportsDirectoryCreate(props.engine.engine_type, row))
   ? ['metadata_read', 'read', 'create'] : ['metadata_read', 'read'])
 watch(() => form.action, action => {
@@ -186,7 +222,11 @@ watch(() => form.action, action => {
   }
   form.expiryMode = 'at_time'
 })
-const actionLabel = action => ['metadata_read', 'read', 'create'].includes(action) ? t(`system.engine.sourceGrants.actions.${action}`) : '—'
+const actionLabel = action => {
+  const key = action === 'create' && ['postgresql', 'mysql'].includes(props.engine.engine_type) ? 'createTable' : action
+  return ['metadata_read', 'read', 'create', 'createTable', 'insert', 'update', 'delete', 'overwrite', 'alter_schema', 'drop'].includes(key)
+    ? t(`system.engine.sourceGrants.actions.${key}`) : '—'
+}
 const expiryLabel = row => row.expiry_mode === 'until_revoked' ? t('system.engine.sourceGrants.until_revoked') : row.expires_at ? formatTime(row.expires_at) : '—'
 const state = row => row.revocation ? 'revoked' : row.expires_at && new Date(row.expires_at).getTime() <= Date.now() ? 'expired' : 'issued'
 function recipientPresentation(row, cache = recipientNames.value) {
@@ -219,7 +259,7 @@ async function loadRecipientNames(epoch, seq) {
 function validAccountObservation(row) {
   const observation = row.inspection
   return observation?.account_id === appliedFilters.value.recipient_id && approvalTargetsEqual(observation.catalog_path, row.catalog_path) && Array.isArray(observation.sources) &&
-    ['grant', 'no_grant', 'source_unavailable', 'target_unavailable'].includes(observation.reason) &&
+    ['grant', 'no_grant', 'source_unavailable', 'target_unavailable', 'write_unverified'].includes(observation.reason) &&
     observation.rule_covered === (observation.reason === 'grant') && Number.isFinite(new Date(observation.observed_at).getTime())
 }
 async function load() {
@@ -236,6 +276,9 @@ async function load() {
     const result = await list(props.engine.id, { page: page.value, page_size: 20, ...appliedFilters.value })
     if (epoch !== generation || seq !== readSequence) return
     if (!Array.isArray(result?.data) || !Number.isSafeInteger(result.total) || result.total < 0) throw new Error('invalidHistory')
+    if (effective.value && result.data.some(row => !tableGrantActions(props.engine.engine_type, row, ['structure', 'write']).includes(row.action) ||
+      !approvalTargetsEqual(row.catalog_path, filterPath.value) ||
+      row.inspection?.reason !== 'grant' || !row.inspection.sources?.length || row.inspection.sources.some(source => source.action !== row.action))) throw new Error('invalidInspection')
     if (accountScope.value && result.data.some(row => !validAccountObservation(row))) throw new Error('invalidInspection')
     rows.value = result.data; total.value = result.total
     await loadRecipientNames(epoch, seq)
@@ -268,10 +311,14 @@ async function selectFilterTarget(selection) {
   if (!selection) return
   const epoch = generation, seq = ++filterSelectionSequence
   try {
-    const path = await approvalTargetFromSelection(selection, props.engine.id, props.catalogAdapter)
+    const node = selection.raw?.node
+    const resolved = canSelectScope.value && isApprovalNode(node) ? await filterAdapter.value.resolveTarget(node)
+      : await approvalTargetFromSelection(selection, props.engine.id, filterAdapter.value)
+    const path = { ...resolved, engine_id: String(resolved.engine_id) }
+    if (path.engine_id !== String(props.engine.id)) throw new Error('invalidCatalogTarget')
     if (epoch !== generation || seq !== filterSelectionSequence) return
     if (new TextEncoder().encode(serializeEngineCatalogTarget(path)).length > 4096) throw new Error('invalidCatalogTarget')
-    filterPath.value = path; filterDraft.tableSearch = approvalPathLabel(path)
+    filterPath.value = path; filterDraft.tableSearch = approvalPathLabel(path) || props.engine.name
     applyFilters()
     nextTick(() => tableFilterInput.value?.focus())
   } catch { if (epoch === generation && seq === filterSelectionSequence) error.value = t('system.engine.sourceGrants.treeFilterFailed') }
@@ -304,24 +351,41 @@ async function create() {
   saving.value = true; formError.value = ''; success.value = ''
   try {
     const recovering = !!attempt.value
-    const captured = attempt.value || await Promise.all(props.requirements.map(async requirement => {
-      let binding = null
-      if (typeof requirement.node_recursive !== 'boolean') {
-        const observed = await readNativeApprovalFacts(requirement.catalog_path, enginesAPI.getAuthorizationFacts)
-        if (observed.state !== 'complete') throw new Error('invalidDataItemBoundary')
-        binding = independentGrantBinding(observed, props.engine.engine_type, form.action)
-      }
-      return captureIndependentGrant(props.engine.id, { ...requirement, binding, engine_type: props.engine.engine_type }, form, candidates.value)
-    }))
+    const captured = attempt.value || (await Promise.all(props.requirements.map(async requirement => {
+      const node = typeof requirement.node_recursive === 'boolean'
+      const observed = node ? null : await readNativeApprovalFacts(requirement.catalog_path, enginesAPI.getAuthorizationFacts)
+      if (!node && observed.state !== 'complete') throw new Error('invalidDataItemBoundary')
+      const type = props.engine.engine_type
+      const writes = tableForm.value ? tableGrantActions(type, requirement, choices.value) : []
+      const reads = tableForm.value ? choices.value.filter(k => k === 'read' || k === 'metadata_read') : [form.action]
+      if (!writes.length && !reads.length) throw new Error('invalidGrant')
+      return [...reads, ...writes].map(action => {
+        const binding = node ? null : independentGrantBinding(observed, type, action)
+        const target = { ...requirement, binding, engine_type: type }
+        if (node && writes.includes(action)) target.node_recursive = true
+        return captureIndependentGrant(props.engine.id, target, { ...form, action }, candidates.value)
+      })
+    }))).flat()
     if (epoch !== generation || !props.authorizationReady || !canCreate.value) return
     const first = captured[0]
     const composition = captured.filter(command => command.compositionPaths.length).map(command =>
       t('system.engine.sourceGrants.confirmComposition', { target: command.targetLabel, files: command.compositionPaths.join('；') })).join('\n')
-    const nodeScopes = captured.filter(command => typeof command.nodeRecursive === 'boolean').map(command => t('system.engine.sourceGrants.confirmNode', { target: command.targetLabel, recursion: t(`system.engine.sourceGrants.scopeKinds.${command.nodeRecursive ? 'recursive' : 'direct'}`) })).join('\n')
+    const nodeScopes = [...new Set(captured.filter(command => typeof command.nodeRecursive === 'boolean').map(command =>
+      t('system.engine.sourceGrants.confirmNode', { target: command.targetLabel, recursion: t(`system.engine.sourceGrants.scopeKinds.${command.nodeRecursive ? 'recursive' : 'direct'}`) })))].join('\n')
     const whole = captured.filter(command => command.wholeScope).map(command => t('system.engine.sourceGrants.confirmWhole', { target: command.targetLabel })).join('\n')
-    await ElMessageBox.confirm(t('system.engine.sourceGrants.confirmBody', { target: captured.map(command => command.targetLabel).join('；'), recipient: first.recipientLabel, action: actionLabel(first.action), expiry: first.expiryMode === 'until_revoked' ? t('system.engine.sourceGrants.until_revoked') : formatTime(first.expiresAt) }) + (composition ? `\n${composition}` : '') + (whole ? `\n${whole}` : '') + (nodeScopes ? `\n${nodeScopes}` : ''), t('system.engine.sourceGrants.create'), { customClass: 'addp-message-box', confirmButtonText: t('common.confirm'), cancelButtonText: t('common.cancel') })
+    const drop = captured.some(command => command.action === 'drop')
+    const tableBatch = captured.some(command => ['drop','insert'].includes(command.action))
+    const summary = t(tableBatch ? 'system.engine.sourceGrants.table.confirm' : 'system.engine.sourceGrants.confirmBody', {
+      target: [...new Set(captured.map(command => command.targetLabel))].join(' / '), recipient: first.recipientLabel,
+      action: [...new Set(captured.map(command => actionLabel(command.action)))].join(' / '),
+      expiry: first.expiryMode === 'until_revoked' ? t('system.engine.sourceGrants.until_revoked') : formatTime(first.expiresAt)
+    })
+    await ElMessageBox.confirm([summary, composition, whole, nodeScopes, drop && t('system.engine.sourceGrants.table.dropWarning')].filter(Boolean).join('\n'),
+      t('system.engine.sourceGrants.create'), { customClass: 'addp-message-box', confirmButtonText: t(drop ? 'system.engine.sourceGrants.table.confirmDrop' : 'common.confirm'),
+        cancelButtonText: t('common.cancel'), ...(drop ? { type: 'warning', closeOnClickModal: false } : {}) })
     if (epoch !== generation || !props.authorizationReady || !canCreate.value) return
     if (!recovering) outcomes.value = []
+    if (tableBatch && !canApprove.value) return
     attempt.value = captured
     for (const command of captured) {
       if (outcomes.value.some(row => row.requestID === command.requestID && (row.done || row.terminal))) continue
@@ -336,7 +400,7 @@ async function create() {
         outcome = { ...command, done: false, terminal: e?.response?.data?.error_code === 'engine_access_grant_relation_exists', error: message(e) }
       }
       outcomes.value = [...outcomes.value.filter(row => row.requestID !== command.requestID), outcome]
-      if (!canCreate.value) return
+      if (!canCreate.value || (tableBatch && !canApprove.value)) return
     }
     if (outcomes.value.every(row => row.done)) {
       success.value = t(recovering ? 'system.engine.sourceGrants.historyRecovered' : 'system.engine.sourceGrants.created')
@@ -357,6 +421,12 @@ async function create() {
   } catch (e) { if (epoch === generation && e !== 'cancel' && e !== 'close') formError.value = e?.message === 'invalidGrant' || e?.message === 'invalidEngineCatalogTarget' ? t('system.engine.sourceGrants.invalid') : message(e) }
   finally { if (epoch === generation) saving.value = false }
 }
+const remainingSources = computed(() => {
+  if (!effective.value || !revokeRow.value) return 0
+  const sources = rows.value.find(item => item.action === revokeRow.value.action)?.inspection?.sources || []
+  return sources.filter(source => source.recipient_type !== revokeRow.value.recipient_type ||
+    source.recipient_id !== revokeRow.value.recipient_id || !approvalTargetsEqual(source.catalog_path, revokeRow.value.catalog_path)).length
+})
 function openRevoke(row) { if (!props.authorizationReady || !canRevoke.value || listMode.value !== 'current') return; revokeRow.value = row; revokeReason.value = ''; revokeError.value = ''; revokeVisible.value = true }
 async function revoke() {
   if (!props.authorizationReady || revoking.value || !canRevoke.value || !revokeRow.value) return
@@ -381,15 +451,17 @@ watch(() => JSON.stringify(props.requirements), (value, previous) => {
     approvalTargetsEqual(row.catalog_path, current[index].catalog_path) && (!row.source || JSON.stringify(row) === JSON.stringify(current[index])))
   generation++; attempt.value = null; outcomes.value = []; saving.value = false; formError.value = ''
   ElMessageBox.close()
+  if (!tableForm.value) choices.value = []
   if (form.action === 'create' && !availableActions.value.includes('create')) form.action = ''
   if (form.action === 'read' && metadataOnlyCount.value) form.action = ''
-  if (!completedObservation) { form.action = ''; form.recipientType = 'user'; form.recipientID = ''; form.expiryMode = ''; form.expiresAt = null; form.reason = '' }
+  if (!completedObservation) { choices.value = []; form.action = ''; form.recipientType = 'user'; form.recipientID = ''; form.expiryMode = ''; form.expiresAt = null; form.reason = '' }
   loadCandidates({ preserveSelection: completedObservation }); load()
 })
 watch(() => props.authorizationKey, () => {
   ElMessageBox.close()
   cancelFilterTimer(); generation++; attempt.value = null; outcomes.value = []; candidates.value = []; members.value = []; rows.value = []; recipientNames.value = {}; total.value = 0; page.value = 1
 
+  choices.value = []
   filterDraft.tableSearch = ''; filterDraft.recipientType = ''; filterDraft.recipientID = ''; filterDraft.state = ''; appliedFilters.value = {}; filterMembers.value = []
   filterPath.value = null
   saving.value = revoking.value = loading.value = false; revokeVisible.value = false; error.value = formError.value = success.value = ''; load()
@@ -414,6 +486,7 @@ onBeforeUnmount(() => { cancelFilterTimer(); generation++; ElMessageBox.close() 
 </script>
 
 <style scoped>
+.table-choices { display: flex; flex-wrap: wrap; width: 100%; }
 .source-grants { display: grid; gap: 16px; min-width: 0; }
 h3 { margin: 0; }
 .el-select { width: 100%; }

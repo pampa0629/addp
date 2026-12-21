@@ -902,6 +902,12 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         # Only test-changed reaches the local worktree scan. Keep any change to
         # the dispatch, the scan itself or shared consumer functions.
         local = ast.parse("""
+if files and all(path.startswith("scripts/") for path in files):
+    from platform_test_scope import run_local
+    if run_local(repository, files, args, MODULE_GATE, validate_documentation, declared_gate_inputs):
+        return 0
+""").body[0]
+        previous_local = ast.parse("""
 if files and all(path.endswith("_test.py") for path in files):
     from platform_test_scope import run_local
     if run_local(repository, files, args, MODULE_GATE, validate_whitespace, declared_gate_inputs):
@@ -914,7 +920,7 @@ if files and all(path.endswith("_test.py") for path in files):
                 if not isinstance(block, ast.Try):
                     continue
                 for i, stmt in enumerate(block.body):
-                    if (i >= 2 and isinstance(stmt, ast.If) and ast.dump(stmt) == ast.dump(local)
+                    if (i >= 2 and isinstance(stmt, ast.If) and ast.dump(stmt) in {ast.dump(local), ast.dump(previous_local)}
                             and ast.unparse(block.body[i - 2]) == "files = changed_files(repository, args.base_ref)"
                             and not any(isinstance(ref, ast.Name) and ref.id == "run_local" and ref not in ast.walk(stmt)
                                         for ref in ast.walk(main))):
@@ -1899,6 +1905,25 @@ def private_backend_go(repository: Path, base: str, head: str, path: str) -> boo
         return False
     lines = "\n".join(line[1:] for line in patch.splitlines()
                       if line.startswith(("+", "-")) and not line.startswith(("+++", "---")))
+    # Catalog's search adapters return UUIDs. Only their local provider hit
+    # records consume these JSON tags; response types and policy stay visible.
+    if path.startswith("catalog/backend/internal/service/search_"):
+        name = Path(path).name
+        if name == "search_projection.go":
+            internal = all(re.fullmatch(r"//.*|const catalogSearchBatchSize = [1-9][0-9]*", line)
+                           for line in lines.splitlines())
+        elif name in {"search_elasticsearch.go", "search_meilisearch.go"}:
+            internal = (all(section == " import (" or re.match(
+                r" func \(\w+ \*(?:Elasticsearch|Meilisearch)CatalogIndex\) SearchCatalogEntries\(", section,
+            ) for section in sections)
+                and not re.search(r"(?m)^\S|binding:|gin\.|\.JSON\(|@|[Aa]ccess|[Tt]enant|[Vv]isibility|"
+                                  r"[Pp]ermission|[Aa]uthoriz|[Rr]oute|[Dd]epartment|[Ff]ilter(?!\.Search,)", lines)
+                and all(tag in {"hits", "sort", "id", "_id"} for tag in re.findall(r'json:"([^"]*)"', lines)))
+        else:
+            internal = False
+        if internal:
+            markers = [name, "SearchCatalogEntries", "catalogSearchBatchSize"]
+            return all(frontend_literal_consumers(repository, ref, markers) == set() for ref in (base, head))
     if re.search(r"json:|binding:|gin\.|\.JSON\(|[Pp]ermission|[Aa]uthorize|[Cc]heckAccess|[Rr]oute|"
                  r"\.(?:GET|POST|PUT|DELETE|PATCH|Handle|Use|Group)\(|@(?:Param|Success|Failure)", lines):
         return False

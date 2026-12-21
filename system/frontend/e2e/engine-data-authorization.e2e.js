@@ -475,6 +475,23 @@ function historicalGrant(kind = 'user') {
     item_fingerprint: createHash('sha256').update('2:outdoor.activities').digest('hex'),
     approval_mode: 'independent', expiry_mode: 'until_revoked', granted_at: '2026-10-07T00:00:00Z', revocation: null }
 }
+test('table writes display distinctly without enabling issuance or changing data', async ({ page }) => {
+  const history = ['create', 'insert', 'update', 'delete', 'overwrite', 'alter_schema', 'drop'].map(action => ({
+    ...historicalGrant(), action, request_id: action,
+    ...(action === 'create' ? { catalog_path: rootPath, node_recursive: true, item_fingerprint: '' } : {})
+  }))
+  const { writes } = await fixture(page, { allowed: grantPermissions, history })
+  await page.goto('/engines/2?tab=data-authorization')
+  const list = page.getByTestId('source-grant-list')
+  for (const label of ['新建表', '插入记录', '更新记录', '删除记录', '覆盖内容', '修改表结构', '删除整张表']) {
+    await expect(list).toContainText(label)
+  }
+  await selectData(page)
+  await expect(page.getByTestId('source-grant-action')).toBeVisible()
+  await expect(page.getByTestId('table-grant-actions')).toHaveCount(0)
+  expect(writes).toEqual([])
+})
+
 test('grant history resolves inactive account names without opening a grant form', async ({ page }) => {
   const { reads, writes } = await fixture(page, { allowed: grantPermissions, history: [historicalGrant()], memberStatus: 'suspended' })
   await page.goto('/engines/2?tab=data-authorization')
@@ -1956,3 +1973,119 @@ for (const [action, label, digest] of [['read', '读取数据（含元数据）'
     expect(writes[0].body.node_recursive).toBeUndefined()
   })
 }
+
+
+const writePermissions = [...grantPermissions, 'system.engine_access_grant.approve', 'iam.department.read']
+async function tableDraft(page, choices, department = false) {
+  const form = page.getByTestId('source-grant-form')
+  const options = form.getByTestId('table-grant-actions')
+  await expect(options.getByRole('checkbox')).toHaveCount(4)
+  for (const choice of choices) {
+    await options.getByText(choice, { exact: true }).click()
+    await expect(options.getByRole('checkbox', { name: choice, exact: true })).toBeChecked()
+  }
+  if (department) {
+    await selectGrantOption(page, form.getByTestId('source-grant-recipient-type'), '部门')
+    await selectGrantOption(page, form.getByTestId('source-grant-recipient'), 'Outdoor department · 33')
+  } else {
+    await selectGrantOption(page, form.locator('.iam-member-select__member'), 'Outdoor reader 用户账号 outdoor', 'Outdoor reader (outdoor)')
+  }
+  await selectGrantOption(page, form.getByTestId('source-grant-expiry'), '长期有效，直到撤销')
+  await page.getByTestId('source-grant-reason').fill('Table maintenance')
+}
+
+test('table grants confirm drop of others’ tables before issuing any selected action', async ({page}) => {
+  const {writes}=await fixture(page,{allowed:writePermissions})
+  await page.goto('/engines/2?tab=data-authorization')
+  await selectData(page)
+  await tableDraft(page,['查看元数据','读取','创建','写入'])
+  const dialog=page.getByRole('dialog', { name: '授予访问权限' }).filter({ hasText: '他人创建的表' })
+  await page.getByTestId('source-grant-confirm').click()
+  await expect(dialog).toContainText('删除整张表')
+  await expect(dialog).not.toContainText('新建表')
+  await dialog.getByRole('button',{name:'取消'}).click()
+  expect(writes).toEqual([])
+  await page.getByTestId('source-grant-confirm').click()
+  await dialog.getByRole('button',{name:'确认授予删表权限'}).click()
+  await expect.poll(()=>writes.length).toBe(7)
+  expect(writes.map(w=>w.body.action)).toEqual(['read','insert','update','delete','overwrite','alter_schema','drop'])
+  expect(new Set(writes.map(w=>w.body.request_id)).size).toBe(7)
+  for (const {body} of writes) {
+    expect(body.catalog_path).toEqual(tablePath)
+    expect(body.confirm_drop_grant).toBe(body.action==='drop'?true:undefined)
+  }
+})
+
+test('table grants on MySQL database permit department structure changes and retry only unresolved actions', async ({page})=>{
+  const {writes}=await fixture(page,{allowed:writePermissions,sourceType:'mysql',grantFailure:true})
+  await page.goto('/engines/2?tab=data-authorization')
+  await openNewAuthorization(page)
+  await resourceOption(page.getByTestId('approval-resource-tree'),'outdoor').click()
+  await tableDraft(page,['创建'],true)
+  for (const n of [3,4]) {
+    await page.getByTestId('source-grant-confirm').click()
+    const dialog=page.getByRole('dialog', { name: '授予访问权限' }).filter({ hasText: '他人创建的表' })
+    await expect(dialog).toContainText('新建表')
+    await dialog.getByRole('button',{name:'确认授予删表权限'}).click()
+    await expect.poll(()=>writes.length).toBe(n)
+    if(n===3) await expect(page.getByTestId('source-grant-confirm')).toContainText('重试')
+  }
+  expect(writes.map(w=>w.body.action)).toEqual(['create','alter_schema','drop','create'])
+  expect(writes[0].body).toEqual(writes[3].body)
+  for (const {body} of writes) expect(body).toMatchObject({recipient_type:'department',node_recursive:true,expiry_mode:'until_revoked'})
+})
+
+test('table grants write alone does not allow dropping tables', async ({page})=>{
+  const {writes}=await fixture(page,{allowed:writePermissions})
+  await page.goto('/engines/2?tab=data-authorization')
+  await openNewAuthorization(page)
+  await resourceOption(page.getByTestId('approval-resource-tree'),'授权验证 PostgreSQL').click()
+  await tableDraft(page,['写入'])
+  await confirmGrant(page)
+  await expect.poll(()=>writes.length).toBe(4)
+  expect(writes.map(w=>w.body.action)).toEqual(['insert','update','delete','overwrite'])
+  for(const {body} of writes) expect(body).toMatchObject({catalog_path:rootPath,node_recursive:true})
+})
+
+test('table grants check a precise user target and retain other sources after withdrawal',async ({page})=>{
+  const history=['user','department'].map(type=>({...historicalGrant(type),action:'drop'}))
+  const {reads,writes}=await fixture(page,{allowed:writePermissions,history,organizationMember:true})
+  await page.goto('/engines/2?tab=data-authorization')
+  await selectAccountFilter(page)
+  await page.locator('.resource-tree-select__toggle').click()
+  const panel=page.locator('.resource-tree-select__panel')
+  await panel.getByRole('treeitem',{name:'outdoor',exact:true}).locator('.el-tree-node__expand-icon').first().click()
+  await panel.getByRole('treeitem',{name:'activities',exact:true}).click()
+  await page.getByTestId('inspect-writes').click()
+  await expect(page.getByTestId('effective-result')).toContainText('有效创建和写入')
+  const last=()=>reads.filter(url=>url.includes('effective_write=true')).at(-1)
+  expect(JSON.parse(new URL(last()).searchParams.get('catalog_path'))).toEqual(tablePath)
+  await page.getByTestId('account-grant-expand').click()
+  await page.getByTestId('source-grant-revoke').first().click()
+  await expect(page.getByTestId('remaining-write-sources')).toContainText('1 个其他来源')
+  await page.getByTestId('source-grant-revoke-reason').fill('Revoke personal permission')
+  await page.getByTestId('source-grant-revoke-confirm').click()
+  await expect.poll(()=>reads.filter(url=>url.includes('effective_write=true')).length).toBe(2)
+  await expect(page.getByTestId('source-grant-list')).toContainText('删除整张表')
+  expect(writes).toHaveLength(1)
+})
+
+test('table grants distinguish failed scope inspection from an empty result without issuing commands', async ({ page }) => {
+  const { reads, writes } = await fixture(page, { allowed: grantPermissions })
+  await page.goto('/engines/2?tab=data-authorization')
+  await selectAccountFilter(page)
+  await page.locator('.resource-tree-select__toggle').click()
+  await page.locator('.resource-tree-select__panel').getByRole('treeitem', { name: 'outdoor', exact: true }).click()
+  await page.route('**/access_grants?*effective_write=true*', route => route.fulfill({
+    status: 503, json: { error: '目标暂不可用' }
+  }), { times: 1 })
+  await page.getByTestId('inspect-writes').click()
+  const result = page.getByTestId('effective-result')
+  await expect(result).toContainText('暂时无法核验')
+  await expect(page.getByTestId('source-grant-list')).not.toContainText('未匹配有效')
+  await page.getByTestId('engine-source-grants').getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(result).toContainText('未匹配有效')
+  const query = new URL(reads.find(url => url.includes('effective_write=true'))).searchParams
+  expect(JSON.parse(query.get('catalog_path'))).toEqual(schemaPath)
+  expect(writes).toEqual([])
+})

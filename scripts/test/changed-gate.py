@@ -1278,10 +1278,12 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 platform_checks = "preflight"
             elif selector_checks_only(repository, base, head, files):
                 platform_checks = "selector"
-            elif (files and all(path.endswith("_test.py") for path in files)
+            elif (files and all(path.startswith("scripts/") for path in files)
                   and Path(__file__).with_name("platform_test_scope.py").is_file()
                   and runpy.run_path(str(Path(__file__).with_name("platform_test_scope.py")))["plan"](
                       repository, files, base, head)):
+                if any(path.endswith(".md") for path in files):
+                    validate_documentation(repository, base, files)
                 platform_checks = "test-files"
             elif frontend_platform_only(files):
                 platform_checks = "frontend"
@@ -1483,7 +1485,7 @@ def affected_modules(
     owner_files = files
     if release_selection:
         owner_files = [path for path in files if not path.startswith("business/trino/")
-                       and path not in {"security/CLAUDE.md", "transfer/CLAUDE.md"}
+                       and path not in {"security/CLAUDE.md", "transfer/CLAUDE.md", "workbench/CLAUDE.md"}
                        and not (path.startswith("manager/docs/") and path.endswith(".md"))]
     affected = {
         path.split("/", 1)[0]
@@ -1740,9 +1742,9 @@ def main() -> int:
             return 0
         files = changed_files(repository, args.base_ref)
         print("Changed files: " + (str(len(files)) if files else "none"), flush=True)
-        if files and all(path.endswith("_test.py") for path in files):
+        if files and all(path.startswith("scripts/") for path in files):
             from platform_test_scope import run_local
-            if run_local(repository, files, args, MODULE_GATE, validate_whitespace, declared_gate_inputs):
+            if run_local(repository, files, args, MODULE_GATE, validate_documentation, declared_gate_inputs):
                 return 0
         if book_only(files):
             print("==> book T0: Git whitespace checks", flush=True)

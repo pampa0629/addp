@@ -22,6 +22,9 @@ func TestTransferProductionReceiptBoundedServiceClient(t *testing.T) {
 		status     int
 		ok         bool
 	}{
+		{"original table", strings.Replace(string(encoded), `"created_and_committed":false`, `"created_and_committed":true,"created_table_digest":"`+strings.Repeat("a", 64)+`"`, 1), 200, true},
+		{"digest without proven creation", strings.Replace(string(encoded), `"created_and_committed":false`, `"created_and_committed":false,"created_table_digest":"`+strings.Repeat("a", 64)+`"`, 1), 200, false},
+		{"invalid table digest", strings.Replace(string(encoded), `"created_and_committed":false`, `"created_and_committed":true,"created_table_digest":"bad"`, 1), 200, false},
 		{"valid machine origin", string(encoded), 200, true},
 		{"proven creation commit", strings.Replace(string(encoded), `"created_and_committed":false`, `"created_and_committed":true`, 1), 200, true},
 		{"recreated overclaim", strings.Replace(strings.Replace(string(encoded), `"preparation":"created"`, `"preparation":"recreated"`, 1), `"created_and_committed":false`, `"created_and_committed":true`, 1), 200, false},

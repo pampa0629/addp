@@ -242,9 +242,13 @@ class MinIOObservationTest(unittest.TestCase):
         self.manager.run(True)
         manager=self.source_manager(); before=(self.directory/'owner.json').read_bytes()
         self.db.enable.reset_mock();self.db.create.reset_mock()
-        manager.source.recover.side_effect=lambda *args:(args[5](),'healthy; source unchanged')[1]
+        manager.source.recover.side_effect=lambda *args,rotation=None:(args[5](),'healthy; source unchanged')[1]
         with patch.object(M,'bind_source'),patch.object(M.sources,'transport',return_value=('127.0.0.1',9443,{})):
             self.assertIn('unchanged',manager.recover({}))
+            self.assertIsNone(manager.source.recover.call_args.kwargs['rotation'])
+            pair = ({'server.crt':b'old'}, {'server.crt':b'new'})
+            manager.recover({},rotation=pair)
+            self.assertEqual(manager.source.recover.call_args.kwargs['rotation'],pair)
             manager.source.recover.side_effect=M.Error('source start failed')
             with self.assertRaises(M.Error): manager.recover({})
         self.assertEqual((self.directory/'owner.json').read_bytes(),before)

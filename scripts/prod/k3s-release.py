@@ -169,6 +169,28 @@ def archive_config_digests(path, arch, expected_images):
     return identities
 
 
+def disruption_budget(name):
+    return {"apiVersion": "policy/v1", "kind": "PodDisruptionBudget", "metadata": {"name": name},
+            "spec": {"minAvailable": 1, "selector": {"matchLabels": {"app.kubernetes.io/name": name}}}}
+
+
+def write_backend_profiles(release, directory):
+    """Opt-in only. Keep site-specific images, placement and HTTP probe endpoints."""
+    for name in ("quality-backend", "security-backend", "model-backend", "standard-backend", "graph-backend"):
+        if "platform/" + name not in release["images"]:
+            continue
+        patch = {"spec": {
+            "replicas": 2, "minReadySeconds": 15,
+            "strategy": {"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1}},
+            "template": {"spec": {"containers": [{
+                "name": name, "readinessProbe": {"timeoutSeconds": 3},
+                "lifecycle": {"preStop": {"sleep": {"seconds": 10}}},
+            }]}},
+        }}
+        (directory / f"k3s-{name}-deployment-patch.json").write_text(json_text(patch))
+        (directory / f"k3s-{name}-pdb.json").write_text(json_text(disruption_budget(name)))
+
+
 def write_worker_profiles(release, directory):
     """Ship opt-in HPA, PDB and rollout settings only for delivered bounded Workers."""
     for worker in ("meta-worker", "transfer-bounded-worker", "quality-worker", "security-worker"):
@@ -181,6 +203,8 @@ def write_worker_profiles(release, directory):
                   "whenUnsatisfiable": "ScheduleAnyway", "matchLabelKeys": ["pod-template-hash"],
                   "labelSelector": {"matchLabels": labels}}
         patch = {"spec": {
+            # Allow registration and heartbeats to overlap the old process before handoff.
+            "minReadySeconds": 50,
             "strategy": {"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1}},
             "template": {"spec": {"topologySpreadConstraints": [spread], "containers": [container]}},
         }}
@@ -194,8 +218,7 @@ def write_worker_profiles(release, directory):
                    "minReplicas": 1, "maxReplicas": 6, "metrics": metrics,
                    "behavior": {"scaleDown": {"stabilizationWindowSeconds": 300}},
                }}
-        pdb = {"apiVersion": "policy/v1", "kind": "PodDisruptionBudget", "metadata": {"name": worker},
-               "spec": {"minAvailable": 1, "selector": {"matchLabels": labels}}}
+        pdb = disruption_budget(worker)
         (directory / f"k3s-{worker}-deployment-patch.json").write_text(json_text(patch))
         (directory / f"k3s-{worker}-autoscaling.json").write_text(
             json_text({"apiVersion": "v1", "kind": "List", "items": [hpa, pdb]}))
@@ -224,6 +247,7 @@ def export_bundle(release, output):
         shutil.copy2(script, bundle / script.name)
         shutil.copy2(script.with_suffix(".md"), bundle / "README.md")
         write_worker_profiles(release, bundle)
+        write_backend_profiles(release, bundle)
         with (bundle / "SHA256SUMS").open("x") as sums:
             for path in sorted(p for p in bundle.iterdir() if p.name != "SHA256SUMS"):
                 sums.write(f"{sha256_file(path)}  {path.name}\n")

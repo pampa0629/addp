@@ -19,7 +19,7 @@ type SourceGrantInspection struct {
 	ItemFingerprint string                         `json:"item_fingerprint,omitempty"`
 	ObservedAt      time.Time                      `json:"observed_at"`
 	RuleCovered     bool                           `json:"rule_covered"`
-	Reason          string                         `json:"reason" enums:"grant,no_grant,source_unavailable,target_unavailable"`
+	Reason          string                         `json:"reason" enums:"grant,no_grant,source_unavailable,target_unavailable,write_unverified"`
 	Sources         []SourceGrantInspectionSource  `json:"sources"`
 }
 

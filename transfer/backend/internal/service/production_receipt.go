@@ -49,6 +49,7 @@ func (s *ExecutionService) ReadProductionReceipt(ctx context.Context, tenantID u
 	result.SourceEngineVersions = append([]production.EngineVersion(nil), record.SourceEngineVersions...)
 	result.ManagerImport = record.ManagerImport
 	result.CreatedAndCommitted = record.CreatedAndCommitted
+	result.CreatedTableDigest = record.CreatedTableDigest
 	if item.ActorPrincipalID != nil || item.ActorTenantMembershipID != nil || item.IssuedAuthorizationVersion != nil {
 		copy := execution.TaskExecution{TenantID: item.TenantID}
 		if execution.CopyActorOrigin(&copy, item) != nil {

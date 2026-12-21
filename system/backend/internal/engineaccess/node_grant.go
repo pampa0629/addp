@@ -165,6 +165,14 @@ func (s *Service) verifyNewIndependentGrantTarget(ctx context.Context, input Cre
 		}
 		return engine.Version, nil
 	}
+	if isTableWrite(input.Action, input.CatalogPath) {
+		version, digest, err := s.tableWriteBoundary(ctx, row.TenantID, input.CatalogPath, input.ItemFingerprint, input.ExpectedBoundaryHash)
+		if err != nil {
+			return 0, err
+		}
+		row.BoundaryHash = digest
+		return version, nil
+	}
 	var binding *authorizationfacts.Binding
 	formats := make(map[string]string)
 	if input.Action == shared.SourceAccessMetadataRead {
