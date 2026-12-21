@@ -798,13 +798,28 @@ def release_job_unchanged(snapshots: list[dict | None], gate: str, *, execution_
 
 
 @lru_cache(maxsize=16)
-def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:
+def frontend_workflow_unchanged(repository: Path, base: str, head: str, *, skip_archive: bool = False) -> bool:
     # Registration still validates routing before it expands the matrix.
     if "frontend-ci-registration" in unchanged_platform_jobs(repository, base, head):
         return True
     before, after = workflow_snapshots(repository, base, head, PLATFORM_WORKFLOW)
     if not before or not after:
         return False
+    # Compare the complete matrix after removing only the archive preparation
+    # that cannot run for this module. Keep both owners and all shared changes.
+    if skip_archive:
+        guards = {
+            "Configure Console Ubuntu archive": "matrix.module == 'console'",
+            "Configure Console and Manager Ubuntu archive": "matrix.module == 'console' || matrix.module == 'manager'",
+        }
+        for snapshot in (before, after):
+            steps = snapshot.get("jobs", {}).get("frontend-deterministic", {}).get("steps", [])
+            steps[:] = [step for step in steps if not (
+                set(step) == {"name", "if", "run"} and step["name"] in guards
+                and step["if"] == guards[step["name"]]
+            )]
+        if before == after:
+            return True
     old, new = before.pop("jobs", {}), after.pop("jobs", {})
     scope = "platform-build-scope"
     # A cumulative diff may also contain unrelated selector edits. Only the
@@ -1198,7 +1213,13 @@ if selector_path in files:
         # Preserve dispatch, imports, module discovery and every matrix helper.
         checks = {"validate_frontend_matrix_routing", "validate_registration",
                   "validate_independent_frontend_jobs", "workflow_jobs"}
-        for node in tree.body:
+        archive_checks = {"validate_console_browser_preparation", "validate_browser_archive"}
+        for node in list(tree.body):
+            if (isinstance(node, ast.FunctionDef) and node.name in archive_checks and not node.decorator_list
+                    and ast.unparse(node.args) in {"jobs: list[str]", "jobs: list[str], *, has_console: bool=True"}
+                    and node.returns and ast.unparse(node.returns) == "list[str]"):
+                tree.body.remove(node)
+                continue
             if isinstance(node, ast.FunctionDef) and node.name in checks and not node.decorator_list:
                 node.body = [ast.Pass()]
                 if node.name == "validate_registration" and ast.unparse(node.args).endswith(
@@ -1211,7 +1232,7 @@ if selector_path in files:
                     if (isinstance(block, ast.Try) and block.body and ast.unparse(block.body[0]) ==
                             "if args.select_matrix:\n    select_frontend_matrix(repository, dict(os.environ))\n    return 0"):
                         block.body = block.body[:1]
-            if any(isinstance(ref, ast.Name) and ref.id in checks for ref in ast.walk(node)):
+            if any(isinstance(ref, ast.Name) and ref.id in checks | archive_checks for ref in ast.walk(node)):
                 return None
             if not isinstance(node, ast.FunctionDef):
                 continue
@@ -1238,6 +1259,16 @@ if selector_path in files:
         return None
     function = functions[0]
     if not change:
+        # Only the exact owner guard may differ in the workflow comparator call.
+        for node in tree.body:
+            if (isinstance(node, ast.FunctionDef) and node.name == "frontend_workflow_unchanged"
+                    and ast.unparse(node.args) == "repository: Path, base: str, head: str, *, skip_archive: bool=False"):
+                node.args.kwonlyargs.clear()
+                node.args.kw_defaults.clear()
+        for call in ast.walk(function):
+            if (isinstance(call, ast.Call) and ast.unparse(call) ==
+                    "frontend_workflow_unchanged(repository, base, head, skip_archive=module_name not in {'console', 'manager'})"):
+                call.keywords.clear()
         # Checkout comparison is covered by preflight. Keep YAML parsing,
         # the single-revision evidence path and any other callers visible.
         for node in list(tree.body):
@@ -2595,7 +2626,7 @@ def select_module(
         if not playwright and PLAYWRIGHT_INSTALLER in files:
             files.remove(PLAYWRIGHT_INSTALLER)
         if PLATFORM_WORKFLOW in files and (
-            frontend_workflow_unchanged(repository, base, head)
+            frontend_workflow_unchanged(repository, base, head, skip_archive=module_name not in {"console", "manager"})
             or not playwright and platform_browser_shell_only(repository, base, head)
         ):
             files.remove(PLATFORM_WORKFLOW)
