@@ -15,6 +15,7 @@ test('failure diagnostics use only closed shared vocabulary in both languages', 
   for (const locale of ['zh-cn', 'en']) {
     const messages = JSON.parse(read(`../src/i18n/${locale}.json`)).common.executionFailure
     assert.match(messages.actions.iceberg_metadata_incomplete, /深度扫描|deep scan/)
+    assert.match(messages.actions.iceberg_query_unsupported, /WHERE.*AND.*OR/)
     assert.doesNotMatch(messages.actions.iceberg_query_unsupported, /深度扫描|deep scan/)
     for (const stage of failureStages) assert.ok(messages.stages[stage])
     for (const reason of failureReasons) {

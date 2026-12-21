@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/client"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/infra/database"
@@ -286,5 +287,77 @@ func TestFulfillmentReceiptAgainstMySQL(t *testing.T) {
 	request.DecisionID = uuid.New()
 	if _, err := repo.readFulfillment(ctx, request); !errors.Is(err, errFulfillmentBinding) {
 		t.Fatalf("same request with changed decision: %v", err)
+	}
+}
+
+// PostgreSQL is the business target. Both the origin and its independently
+// revocable maintenance actions must use the restricted MySQL IAM writer.
+func TestCreatorMaintenanceAgainstMySQL(t *testing.T) {
+	repo := mysqlSourceGrantRepository(t)
+	ctx := t.Context()
+	actor := ProductionRuntimeActor{Actor: Actor{TenantID: 7, MembershipID: 31001, TokenExpiresAt: time.Now().Add(time.Minute)}, ClientID: "addp-transfer"}
+	if err := repo.db.Raw(`SELECT p.id,p.authorization_version FROM system.tenant_memberships m JOIN system.principals p ON m.principal_id=p.id WHERE m.id=31001`).Row().Scan(&actor.PrincipalID, &actor.AuthorizationVersion); err != nil {
+		t.Fatal(err)
+	}
+	receipt := productionBindingReceipt(7, 184)
+	receipt.Target = plugin.TabularItemPath(184, "database", "creator", "new_table")
+	receipt.UserOrigin.PrincipalID, receipt.UserOrigin.TenantMembershipID = 40001, 50001
+	if err := repo.db.Raw("SELECT authorization_version FROM principals WHERE id=40001").Row().Scan(&receipt.UserOrigin.AuthorizationVersion); err != nil {
+		t.Fatal(err)
+	}
+	receipt.ManagerImport = &production.PrivateUploadProof{UploadID: uuid.NewString(), UploaderID: 40001, TaskID: 23, ManifestSHA256: strings.Repeat("a", 64)}
+	proof := &writeProof{independentVerifierFunc: func(context.Context, int64, plugin.EngineCatalogPath) (int64, error) {
+		return receipt.TargetEngineVersion, nil
+	}, hash: strings.Repeat("b", 64)}
+	service := NewService(repo, nil).withTestProductionReader(productionReceiptReaderFunc(func(context.Context, uint, string) (*client.TransferProductionReceipt, error) { return &receipt, nil })).
+		WithAuthorizationFactsReader(testMetaFacts{paths: []plugin.EngineCatalogPath{receipt.Target}}).WithIndependentTargetVerifier(proof)
+	receipt.CreatedTableDigest = strings.Repeat("c", 64)
+	denied, err := service.IssueInitialProductionGrant(ctx, actor, transferProductionRef(receipt.ExecutionID))
+	if err != nil || denied == nil || denied.Outcome != "denied" || denied.DenialCode != "production_ineligible" || denied.Grant != nil {
+		t.Fatalf("replaced table received a grant: %+v %v", denied, err)
+	}
+	receipt.ExecutionID = uuid.NewString()
+	receipt.CreatedTableDigest = strings.Repeat("a", 64)
+	result, err := service.IssueInitialProductionGrant(ctx, actor, transferProductionRef(receipt.ExecutionID))
+	if err != nil || result == nil || result.Grant == nil {
+		t.Fatalf("creator issuance: %+v %v", result, err)
+	}
+	origin, err := repo.findSourceGrant(ctx, result.Grant.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoke := func(id uuid.UUID) {
+		t.Helper()
+		row, err := repo.findSourceGrant(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		grants, err := repo.activeRelationGrants(ctx, *row)
+		if err != nil || len(grants) != 1 || grants[0].RequestID != id {
+			t.Fatalf("wrong revocation set for %s: %+v %v", row.ApprovalMode, grants, err)
+		}
+		rev := GrantRevocation{RequestID: id, RevokedByPrincipalID: 40001, RevokedByMembershipID: 50001, Reason: "creator fixture", RevokedRequestIDs: []uuid.UUID{id}}
+		if err := repo.insertGrantRevocation(ctx, &rev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exerciseCreatorRights(t, ctx, repo.db, service, actor, *origin, receipt, proof, revoke)
+	revoke(origin.RequestID)
+	rows, err := repo.currentTableWrites(ctx, 7, 40001, receipt.Target, origin.ItemFingerprint, proof.hash)
+	if err != nil || len(rows) != 5 {
+		t.Fatalf("read withdrawal changed maintenance: %d %v", len(rows), err)
+	}
+	original, err := repo.findSourceGrant(ctx, uuid.NewSHA1(origin.RequestID, []byte("insert")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original.RequestID = uuid.New()
+	if err := repo.transaction(ctx, func(tx *Repository) error { return tx.insertSourceGrant(ctx, original) }); err == nil {
+		t.Fatal("reissued revoked action")
+	}
+	wrong := uuid.New()
+	original.CreatorOriginID = &wrong
+	if err := repo.transaction(ctx, func(tx *Repository) error { return tx.insertSourceGrant(ctx, original) }); err == nil || !strings.Contains(err.Error(), "original production") {
+		t.Fatalf("forged origin: %v", err)
 	}
 }

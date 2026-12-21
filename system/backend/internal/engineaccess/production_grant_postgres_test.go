@@ -111,6 +111,11 @@ func exerciseInitialProductionGrants(t *testing.T, db *gorm.DB, acceptor *Servic
 		}
 		fresh()
 		executionID := receipt.ExecutionID
+		receipt.CreatedTableDigest = strings.Repeat("a", 64)
+		proof := &writeProof{independentVerifierFunc: func(context.Context, int64, plugin.EngineCatalogPath) (int64, error) {
+			return receipt.TargetEngineVersion, nil
+		}, hash: strings.Repeat("b", 64)}
+		service.WithIndependentTargetVerifier(proof)
 		remoteErr = errors.New("temporary dependency failure")
 		if _, err := service.IssueInitialProductionGrant(ctx, actor, transferProductionRef(executionID)); err == nil {
 			t.Fatal("dependency failure issued a result")
@@ -143,10 +148,11 @@ func exerciseInitialProductionGrants(t *testing.T, db *gorm.DB, acceptor *Servic
 			t.Fatal("rolled-back audit left a terminal outcome", lookup, err)
 		}
 		var rolledBack int64
-		if err := db.Model(&sourceGrant{}).Where("request_id=?", productionGrantCommand(actor.TenantID, transferProductionRef(executionID))).Count(&rolledBack).Error; err != nil || rolledBack != 0 {
+		command := productionGrantCommand(actor.TenantID, transferProductionRef(executionID))
+		if err := db.Model(&sourceGrant{}).Where("request_id=? OR creator_origin_id=?", command, command).Count(&rolledBack).Error; err != nil || rolledBack != 0 {
 			t.Fatalf("rolled-back audit left grants=%d error=%v", rolledBack, err)
 		}
-		// Concurrent continuations must produce one Grant and one terminal row.
+		// Concurrent continuations must produce one read, one set of maintenance grants and one terminal row.
 		var wg sync.WaitGroup
 		results := make(chan *shared.InitialProductionResult, 2)
 		failures := make(chan error, 2)
@@ -182,6 +188,7 @@ func exerciseInitialProductionGrants(t *testing.T, db *gorm.DB, acceptor *Servic
 			t.Fatalf("grants=%d err=%v", count, err)
 		}
 
+		receipt.CreatedTableDigest = ""
 		// Two results of one execution have independent commands and terminal
 		// histories. The fixture uses a registered neutral reader, so result IDs
 		// are supplied by persisted owner facts rather than allocated by System.
@@ -191,7 +198,8 @@ func exerciseInitialProductionGrants(t *testing.T, db *gorm.DB, acceptor *Servic
 		secondReceipt := receipt.ProductionEvidence()
 		secondReceipt.Reference = secondRef
 		secondReceipt.Primary = plugin.TabularItemPath(base.Path.EngineID, "schema", "production", "second_"+uuid.NewString())
-		secondReceipt.Objects = []production.CommittedObject{{Target: secondReceipt.Primary, Created: true}}
+		// A same-name replacement before issuance preserves only the independent logical read decision.
+		secondReceipt.Objects = []production.CommittedObject{{Target: secondReceipt.Primary, Created: true, CreatedTableDigest: strings.Repeat("f", 64)}}
 		registry, e := production.NewRegistry(production.Owner{Module: "transfer", ClientID: "addp-transfer", ReceiptPermission: "transfer.production_receipt.read", ExecutionPermission: "transfer.task.execute", ReadReceipt: func(_ context.Context, _ uint, ref production.Reference) (*production.Receipt, error) {
 			if ref != secondReceipt.Reference {
 				return nil, production.ErrEvidence
@@ -289,11 +297,16 @@ func exerciseInitialProductionGrants(t *testing.T, db *gorm.DB, acceptor *Servic
 				t.Fatal(err)
 			}
 		}
+		exerciseCreatorRights(t, ctx, db, service, actor, grant, receipt, proof, revoke)
 		revoke(sourceID)
 		checkCoverage(base.Path, false)
 		checkCoverage(receipt.Target, true)
 		revoke(issued.Grant.RequestID)
 		checkCoverage(receipt.Target, false)
+		var left int64
+		if err := db.Model(&sourceGrant{}).Where("creator_origin_id=? AND NOT EXISTS (SELECT 1 FROM system.engine_access_grant_revocations v WHERE v.request_id=engine_access_grants.request_id)", issued.Grant.RequestID).Count(&left).Error; err != nil || left != 5 {
+			t.Fatal("read withdrawal changed remaining maintenance", left, err)
+		}
 		receipt.ExecutionID = uuid.NewString()
 		historyDenied, err := service.IssueInitialProductionGrant(ctx, actor, transferProductionRef(receipt.ExecutionID))
 		if err != nil || historyDenied.Outcome != "denied" || historyDenied.DenialCode != "target_history_exists" {
@@ -343,4 +356,101 @@ func exerciseInitialProductionGrants(t *testing.T, db *gorm.DB, acceptor *Servic
 			t.Fatal("cross-tenant history returned")
 		}
 	})
+}
+
+func (p *writeProof) VerifyCreatedTable(c context.Context, tenant int64, path plugin.EngineCatalogPath, boundary, committed string) (int64, string, error) {
+	if committed != strings.Repeat("a", 64) {
+		return 0, "", ErrAuthorizationBoundaryChanged
+	}
+	return p.VerifyTableWriteTarget(c, tenant, path, boundary)
+}
+
+func exerciseCreatorRights(t *testing.T, ctx context.Context, db *gorm.DB, s *Service, actor ProductionRuntimeActor, read sourceGrant, receipt client.TransferProductionReceipt, proof *writeProof, revoke func(uuid.UUID)) {
+	t.Helper()
+	var grants []sourceGrant
+	if err := db.Where("creator_origin_id=?", read.RequestID).Order("action").Find(&grants).Error; err != nil || len(grants) != 6 {
+		t.Fatal("missing creator grants", len(grants), err)
+	}
+	for i, action := range []string{"alter_schema", "delete", "drop", "insert", "overwrite", "update"} {
+		g := grants[i]
+		if g.ApprovalMode != creatorMode || g.RecipientID != read.RecipientID || g.RecipientType != "user" || g.BoundaryHash != proof.hash || g.Action != action || g.ExpiresAt != nil || g.NodeRecursive != nil {
+			t.Fatalf("unexpected maintenance grant for %s", action)
+		}
+	}
+	observe := func(hash string, want int) []SourceGrantRelation {
+		t.Helper()
+		rows, err := s.repository.currentTableWrites(ctx, actor.TenantID, read.RecipientID, receipt.Target, read.ItemFingerprint, hash)
+		if err != nil || len(rows) != want {
+			t.Fatalf("effective grants got %d want %d: %v", len(rows), want, err)
+		}
+		return rows
+	}
+	observe(proof.hash, 6)
+	observe(strings.Repeat("c", 64), 0)
+	history, _, err := s.repository.listSourceGrants(ctx, actor.TenantID, read.EngineID, 1, 20, SourceGrantFilter{CatalogPath: &receipt.Target})
+	if err != nil || len(history) != 7 {
+		t.Fatal("missing original read or creator history", len(history), err)
+	}
+	for _, row := range history {
+		if row.ApprovalMode == creatorMode && (row.CreatorOriginID == nil || *row.CreatorOriginID != read.RequestID) {
+			t.Fatal("creator history lost original command")
+		}
+	}
+	var checkRevoked func()
+	if db.Dialector.Name() == "postgres" {
+		checkRevoked = exerciseTransferWriteLease(t, db, s, actor.Actor, receipt, proof)
+		exerciseTransferDestinations(t, db, s, actor.Actor, receipt, grants[3], revoke)
+	}
+	original := grants[3]
+	manual := original
+	reason := "independent consent"
+	manual.RequestID, manual.ApprovalMode, manual.CreatorOriginID, manual.Reason = uuid.New(), approvalModeIndependent, nil, &reason
+	if err := s.repository.transaction(ctx, func(tx *Repository) error { return tx.insertSourceGrant(ctx, &manual) }); err != nil {
+		t.Fatal("manual source cannot coexist", err)
+	}
+	filter := SourceGrantFilter{CatalogPath: &receipt.Target}
+	direct, total, err := s.repository.directGrantRelations(ctx, actor.TenantID, read.EngineID, 1, 20, filter)
+	if err != nil || total != 8 || len(direct) != 8 {
+		t.Fatal("direct revocation anchors collapsed", total, err)
+	}
+	filter.RecipientType, filter.RecipientID = "user", read.RecipientID
+	account, total, err := s.repository.listAccountGrantRelations(ctx, actor.TenantID, read.EngineID, read.RecipientID, 1, 20, filter)
+	if err != nil || total != 7 || len(account) != 7 {
+		t.Fatal("account actions", total, err)
+	}
+	for _, row := range account {
+		if row.Action == "insert" && (row.Inspection == nil || len(row.Inspection.Sources) != 2) {
+			t.Fatal("account view hid independent anchor")
+		}
+	}
+	if both := observe(proof.hash, 6)[3]; both.ApprovalMode != "mixed" || len(both.Inspection.Sources) != 2 {
+		t.Fatal("independent sources collapsed")
+	}
+	// Withdrawal in either direction must leave the other source effective.
+	revoke(manual.RequestID)
+	if left := observe(proof.hash, 6)[3]; left.ApprovalMode != creatorMode || len(left.Inspection.Sources) != 1 {
+		t.Fatal("manual withdrawal removed creator")
+	}
+	manual.RequestID = uuid.New()
+	if err := s.repository.transaction(ctx, func(tx *Repository) error { return tx.insertSourceGrant(ctx, &manual) }); err != nil {
+		t.Fatal(err)
+	}
+	revoke(original.RequestID)
+	if checkRevoked != nil {
+		checkRevoked()
+	}
+	if left := observe(proof.hash, 6)[3]; left.ApprovalMode != approvalModeIndependent || len(left.Inspection.Sources) != 1 {
+		t.Fatal("creator withdrawal also removed manual source")
+	}
+	revoke(manual.RequestID)
+	observe(proof.hash, 5)
+	replay, err := s.IssueInitialProductionGrant(ctx, actor, transferProductionRef(receipt.ExecutionID))
+	if err != nil || replay.Grant.RequestID != read.RequestID {
+		t.Fatal("replay failed", err)
+	}
+	observe(proof.hash, 5)
+	var count int64
+	if err := db.Model(&sourceGrant{}).Where("approval_mode=? AND recipient_id=? AND creator_origin_id<>?", creatorMode, read.RecipientID, read.RequestID).Count(&count).Error; err != nil || count != 0 {
+		t.Fatal("logical creation without physical evidence granted maintenance", count, err)
+	}
 }

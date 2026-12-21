@@ -68,8 +68,11 @@ func (r TransferProductionReceipt) Validate() error {
 	if r.RetryOfExecutionID != nil && (!nonzeroExecutionUUID(*r.RetryOfExecutionID) || *r.RetryOfExecutionID == r.ExecutionID) {
 		return errors.New("invalid Transfer production retry origin")
 	}
-	if _, err := authorization.EncodeSharingTarget(r.Target); err != nil || len(r.Target.Segments) != 3 || r.Target.Segments[1].Term != plugin.EngineCatalogTermSchema || r.Target.Segments[2].Kind != plugin.EngineCatalogKindTable {
-		return errors.New("invalid PG production target")
+	if _, err := authorization.EncodeSharingTarget(r.Target); err != nil || len(r.Target.Segments) != 3 || (r.Target.Segments[1].Term != plugin.EngineCatalogTermSchema && r.Target.Segments[1].Term != plugin.EngineCatalogTermDatabase) || r.Target.Segments[2].Kind != plugin.EngineCatalogKindTable {
+		return errors.New("invalid Transfer table production target")
+	}
+	if r.Target.Segments[1].Term == plugin.EngineCatalogTermDatabase && r.CreatedAndCommitted && r.CreatedTableDigest == "" {
+		return errors.New("missing MySQL creation identity")
 	}
 	if r.Preparation != plugin.TableTargetCreated && r.Preparation != plugin.TableTargetRecreated && r.Preparation != plugin.TableTargetReused {
 		return errors.New("invalid Transfer production preparation")

@@ -66,7 +66,7 @@ func (r *Repository) mysqlDirectGrantRelations(ctx context.Context, tenantID, en
  AND (expires_at IS NULL OR expires_at>CURRENT_TIMESTAMP(6))
  AND NOT EXISTS (SELECT 1 FROM system.engine_access_grant_revocations v WHERE v.request_id=g.request_id)
  AND ` + predicate + `
- WINDOW rel AS (PARTITION BY item_fingerprint,SHA2(CAST(catalog_path AS CHAR),256),catalog_path,node_recursive,recipient_type,recipient_id,action)
+ WINDOW rel AS (PARTITION BY creator_origin_id,item_fingerprint,SHA2(CAST(catalog_path AS CHAR),256),catalog_path,node_recursive,recipient_type,recipient_id,action)
  ), heads AS (SELECT * FROM active WHERE anchor_rank=1),
  page_rows AS (SELECT * FROM heads ORDER BY granted_at DESC,request_id DESC LIMIT ? OFFSET ?)
  SELECT totals.n,p.request_id,p.catalog_path,COALESCE(p.item_fingerprint,''),p.node_recursive,

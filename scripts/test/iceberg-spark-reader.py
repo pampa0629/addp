@@ -30,6 +30,7 @@ if sys.argv[1:] == ["verify-runtime"]:
         lease = leases["projection"]
         expected = [{"metric": "high", "site": "A"}, {"metric": "high", "site": None},
                     {"metric": "low", "site": "B"}, {"metric": None, "site": "C"}]
+        expected.extend({"metric": None, "site": name} for name in "EFG")
         for offset in range(len(expected) + 1):
             rows = expected[offset:offset + 1]
             result = snapshot_page(spark, lease, offset, 1)
@@ -38,15 +39,22 @@ if sys.argv[1:] == ["verify-runtime"]:
             fields = result["query"]["fields"]
             assert [f["iceberg"] for f in fields] == [{"table_uuid": lease["table_uuid"], "field_id": n} for n in (2, 1)]
             assert all(f["nullable"] and f["type"] == "string" for f in fields)
+        interval = {"field_id": 4, "ops": ["ge", "lt"]}
+        other = {"field_id": 3, "ops": ["ne"]}
+        for key, applied in (("filtered", [interval]), ("and", [interval, other]), ("reversed", [other, interval])):
+            for offset in range(3):
+                result = snapshot_page(spark, leases[key], offset, 1)
+                assert result["applied_groups"] == applied and result["version"] == lease["version"]
+                assert result["query"]["columns"] == ["metric", "site"]
+                assert result["has_more"] == (offset == 0)
+                assert result["query"]["rows"] == expected[2:4][offset:offset + 1]
         filtered = leases["filtered"]
-        for offset in range(3):
-            result = snapshot_page(spark, filtered, offset, 1)
-            assert result["filtered"] and result["version"] == lease["version"]
-            assert result["query"]["columns"] == ["metric", "site"]
-            assert result["has_more"] == (offset == 0)
-            assert result["query"]["rows"] == expected[offset + 2:offset + 3]
-        wrong_field = dict(filtered["filter"]["field"], field_id=3)
-        for invalid in (dict(filtered, filter=dict(filtered["filter"], field=wrong_field)),
+        group, = filtered["filter"]["groups"]
+        wrong_field = dict(group["field"], field_id=3)
+        first_group, hidden = leases["and"]["filter"]["groups"]
+        stale = dict(hidden, field=dict(hidden["field"], field_id=5))
+        for invalid in (dict(filtered, filter=dict(groups=[dict(group, field=wrong_field)])),
+                        dict(leases["and"], filter=dict(groups=[first_group, stale])),
                         dict(lease, field_selection=[dict(lease["field_selection"][0], field_id=3)]),
                         dict(lease, version=dict(lease["version"], snapshot_id="-1"))):
             try:
@@ -95,7 +103,8 @@ if verify_reader:
 spark.sql("CREATE TABLE lake.science.projections (station STRING, quality STRING, private STRING, reading BIGINT) USING iceberg TBLPROPERTIES ('format-version'='2')")
 spark.sql("""INSERT INTO lake.science.projections SELECT /*+ COALESCE(1) */ * FROM VALUES
              ('C',NULL,'hidden-C',9007199254740994L), (NULL,'high','hidden-D',NULL), ('B','low','hidden-B',9007199254740993L),
-             ('A','high','hidden-A',9007199254740992L) AS t(station,quality,private,reading)""")
+             ('E',NULL,NULL,9007199254740995L), ('F',NULL,'hidden-F',9007199254740996L),
+             ('G',NULL,'hidden-G',9007199254740991L), ('A','high','hidden-A',9007199254740992L) AS t(station,quality,private,reading)""")
 projection_uuid = spark._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(
     spark._jsparkSession, "lake.science.projections").operations().current().uuid()
 assert values("station")==[]

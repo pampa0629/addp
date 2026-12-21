@@ -18,15 +18,15 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-func (r *TaskRepository) BeginTargetProduction(ctx context.Context, lease execution.Lease, locator string, engineVersion int64) error {
-	if engineVersion <= 0 {
+func (r *TaskRepository) BeginTargetProduction(ctx context.Context, lease execution.Lease, locator string, engineVersion int64, namespaceTerm string) error {
+	if engineVersion <= 0 || (namespaceTerm != plugin.EngineCatalogTermSchema && namespaceTerm != plugin.EngineCatalogTermDatabase) {
 		return commonapi.ErrBadRequest
 	}
 	return r.changeTargetProduction(ctx, lease, locator, func(item execution.TaskExecution, now time.Time) (models.TargetProduction, error) {
 		if _, exists := item.Metadata[models.TargetProductionMetadataKey]; exists {
 			return models.TargetProduction{}, fmt.Errorf("%w: target production already started; do not replay target operations", commonapi.ErrConflict)
 		}
-		return models.TargetProduction{SchemaVersion: models.TargetProductionSchema, TenantID: item.TenantID, ExecutionID: item.ExecutionID, Attempt: item.Attempt, RetryOfExecutionID: item.RetryOfExecutionID, TargetLocator: locator, TargetEngineVersion: engineVersion, Phase: models.TargetProductionPending, StartedAt: now}, nil
+		return models.TargetProduction{SchemaVersion: models.TargetProductionSchema, TenantID: item.TenantID, ExecutionID: item.ExecutionID, Attempt: item.Attempt, RetryOfExecutionID: item.RetryOfExecutionID, TargetLocator: locator, NamespaceTerm: namespaceTerm, TargetEngineVersion: engineVersion, Phase: models.TargetProductionPending, StartedAt: now}, nil
 	})
 }
 

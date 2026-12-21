@@ -125,17 +125,33 @@ func TestIcebergFilterUsesPinnedIDAndParameters(t *testing.T) {
 	id := uuid.NewString()
 	pinned := []datatype.FieldInfo{{Name: `a."b`, Type: datatype.FieldTypeString, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: id, FieldID: 5}}}
 	const text = "x' OR TRUE --"
-	lease := &client.IcebergRuntimeRead{TableUUID: id, Filter: &client.IcebergFilter{Field: datatype.IcebergReadField{TableUUID: id, FieldID: 5, Name: "renamed", Type: datatype.FieldTypeString}, Terms: []client.IcebergTerm{{Op: "eq", Value: &plan.Literal{Type: datatype.FieldTypeString, Text: text}}}}}
-	where, params, err := icebergWhere(lease, pinned)
-	if err != nil || where != ` WHERE src."a.""b" = ?` || len(params) != 1 || params[0] != text {
+	lease := &client.IcebergRuntimeRead{TableUUID: id, Filter: &client.IcebergFilter{Groups: []client.IcebergFilterGroup{{Field: datatype.IcebergReadField{TableUUID: id, FieldID: 5, Name: "renamed", Type: datatype.FieldTypeString}, Terms: []client.IcebergTerm{{Op: "eq", Value: &plan.Literal{Type: datatype.FieldTypeString, Text: text}}}}}}}
+	where, params, applied, err := icebergWhere(lease, pinned)
+	if err != nil || !lease.Filter.MatchesApplied(applied) || where != ` WHERE src."a.""b" = ?` || len(params) != 1 || params[0] != text {
 		t.Fatal("literal escaped its parameter or wrong pinned column", err)
 	}
-	lease.Filter.Terms = []client.IcebergTerm{{Op: "is_null"}}
-	if where, params, err = icebergWhere(lease, pinned); err != nil || len(params) != 0 || where != ` WHERE src."a.""b" IS NULL` {
+	pinned = append(pinned, datatype.FieldInfo{Name: "other", Type: datatype.FieldTypeString, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: id, FieldID: 9}})
+	lease.Filter.Groups = append(lease.Filter.Groups, client.IcebergFilterGroup{
+		Field: datatype.IcebergReadField{TableUUID: id, FieldID: 9, Name: "other", Type: datatype.FieldTypeString},
+		Terms: []client.IcebergTerm{{Op: "not_null"}},
+	})
+	where, params, applied, err = icebergWhere(lease, pinned)
+	if err != nil || !lease.Filter.MatchesApplied(applied) || where != ` WHERE src."a.""b" = ? AND src."other" IS NOT NULL` || len(params) != 1 || params[0] != text {
+		t.Fatal("wrong conjunction", err)
+	}
+	slices.Reverse(lease.Filter.Groups)
+	where, params, applied, err = icebergWhere(lease, pinned)
+	if err != nil || !lease.Filter.MatchesApplied(applied) || where != ` WHERE src."other" IS NOT NULL AND src."a.""b" = ?` || len(params) != 1 || params[0] != text {
+		t.Fatal("null predicate lost a later comparison")
+	}
+	slices.Reverse(lease.Filter.Groups)
+	lease.Filter.Groups = lease.Filter.Groups[:1]
+	lease.Filter.Groups[0].Terms = []client.IcebergTerm{{Op: "is_null"}}
+	if where, params, _, err = icebergWhere(lease, pinned); err != nil || len(params) != 0 || where != ` WHERE src."a.""b" IS NULL` {
 		t.Fatal("invalid null comparison")
 	}
-	lease.Filter.Field.FieldID++
-	if _, _, err = icebergWhere(lease, pinned); !errors.Is(err, client.ErrIcebergReadChanged) {
+	lease.Filter.Groups[0].Field.FieldID++
+	if _, _, _, err = icebergWhere(lease, pinned); !errors.Is(err, client.ErrIcebergReadChanged) {
 		t.Fatal("unverified field")
 	}
 }

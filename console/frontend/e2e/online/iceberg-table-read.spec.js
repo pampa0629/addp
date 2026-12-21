@@ -205,6 +205,18 @@ async function query(page, engine, sql, allowed, stations = expectedRows) {
   return { rows: stations.length, execution: path(reply).split('/').at(-2) }
 }
 
+async function revokedQuery(api, execution, tab, engine, sql) {
+  const route = '/api/v1/develop/executions/' + execution
+  const history = await json(await api.get(route), 'filtered audit after revoke')
+  expect(history.execution_id).toBe(execution)
+  expect(history.status).toBe('success')
+  expect(history.metadata?.result).toBeUndefined()
+  const current = await api.get(route + '/result')
+  expect(current.status()).toBe(403)
+  expect((await current.json()).error_code).toBe('data_protection_required')
+  return { history_rows: 0, current_http: current.status(), fresh: await query(tab, engine, sql, false) }
+}
+
 async function verifySnapshotPages(api, locator, expected, first) {
   const stations = []
   const sizes = []
@@ -448,6 +460,44 @@ async function observeNodeGrants(page, api, duck, spark, sample, dir, checkpoint
     checkpoint(evidence)
   }
 
+  // Preserve the unfiltered control and its Spark application independently.
+  async function checkConjunction(record, probes) {
+    fixtureCommand('before-conjunction')
+    record.conjunction = { item_id: record.directory.item_id, table_uuid: record.table_uuid }
+    for (const [key, tab, label, engine, quote] of [
+      ['duckdb', duck, sample.duck_name, sample.duck, '"'],
+      ['spark', spark, 'IcebergSpark', sample.cluster, '`']
+    ]) {
+      const col = name => quote + name + quote
+      const source = ['IcebergLake', ...nested.split('/')].map(col).join('.')
+      const sql = 'SELECT ' + col('station') + ' AS ' + col('site') + ' FROM ' + source +
+        ' WHERE ' + col('reading') + ' >= 10 AND ' + col('quality') + " = 'good AND checked' AND " +
+        col('reading') + ' < 15 LIMIT 3'
+      const before = count()
+      await openQuery(tab, label, sql)
+      const { reply, result } = await runWorkbenchQuery(tab, engine, sql)
+      expect(reply.status()).toBe(200)
+      expect(result.status).toBe('success')
+      const data = result.metadata.result
+      expect(data.columns).toEqual(['site'])
+      expect(data.fields.map(f => f.iceberg)).toEqual([{ table_uuid: record.table_uuid, field_id: 1 }])
+      expect(data.rows_count).toBe(2)
+      expect(data.summary.preview_rows).toEqual([{ site: 'nested-11' }, { site: 'nested-14' }])
+      for (const row of data.summary.preview_rows) {
+        await expect(frame(tab).locator('.query-result').getByRole('cell', { name: row.site, exact: true })).toBeVisible()
+      }
+      const execution = path(reply).split('/').at(-2)
+      expect(execution).toBe(result.execution_id)
+      expect(executions.has(execution)).toBe(false)
+      executions.add(execution)
+      const entry = record.conjunction[key] = { execution, leases: count() - before, columns: data.columns,
+        output_id: data.fields[0].iceberg.field_id, rows: data.summary.preview_rows }
+      expect(entry.leases).toBeGreaterThan(0)
+      probes.push({ entry, tab, engine, sql })
+      checkpoint(evidence)
+    }
+  }
+
   const directTables = ['science/observations', 'science/later']
   const nested = 'science/nested/observations'
   const nestedStations = Array.from({ length: 21 }, (_, i) => 'nested-' + String(i + 1).padStart(2, '0'))
@@ -472,6 +522,8 @@ async function observeNodeGrants(page, api, duck, spark, sample, dir, checkpoint
   expect(typeof cursor === 'string' && cursor.length > 0).toBe(true)
   await probe(recursive, 'nested', nested, nestedStations, true)
   await probe(recursive, 'outside', 'outside/observations', null)
+  const probes = []
+  await checkConjunction(recursive, probes)
   transition('recursive', 'finish')
   const before = count()
   const [denied] = await Promise.all([
@@ -484,6 +536,14 @@ async function observeNodeGrants(page, api, duck, spark, sample, dir, checkpoint
   expect((await denied.json()).data).toBeUndefined()
   expect(count()).toBe(before)
   recursive.next_page = { http: denied.status(), same_cursor: true, leases: 0 }
+  for (const { entry, tab, engine, sql } of probes) {
+    const startCount = count()
+    entry.after_revoke = await revokedQuery(api, entry.execution, tab, engine, sql)
+    expect(count()).toBe(startCount)
+    entry.after_revoke.leases = 0
+    checkpoint(evidence)
+  }
+  recursive.conjunction.result = 'passed'
   await checkHidden(recursive, branch.locator)
   await probe(recursive, 'revoked', nested, null, true)
 
@@ -896,16 +956,7 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
     const duckDenied = await query(duck, sample.duck, duckSQL, false)
     const sparkDenied = await query(spark, sample.cluster, sparkSQL, false)
     for (const { tab, sql, key, engine } of probes) {
-      const route = '/api/v1/develop/executions/' + filter[key].execution
-      const history = await json(await api.get(route), 'filtered audit after revoke')
-      expect(history.execution_id).toBe(filter[key].execution)
-      expect(history.status).toBe('success')
-      expect(history.metadata?.result).toBeUndefined()
-      const current = await api.get(route + '/result')
-      expect(current.status()).toBe(403)
-      expect((await current.json()).error_code).toBe('data_protection_required')
-      filter[key].after_revoke = { history_rows: 0, current_http: current.status(),
-        fresh: await query(tab, engine, sql, false) }
+      filter[key].after_revoke = await revokedQuery(api, filter[key].execution, tab, engine, sql)
       await tab.close()
     }
     if (filter) filter.result = 'passed'

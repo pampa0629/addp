@@ -3,6 +3,7 @@ package engineaccess
 import (
 	"context"
 	"errors"
+	"time"
 
 	commonapi "github.com/addp/common/api"
 	shared "github.com/addp/common/authorization"
@@ -46,6 +47,10 @@ func (s *Service) withFulfillmentRuntime(ctx context.Context, actor FulfillmentR
 // Fixed source adapters share current machine qualification and IAM lock order.
 // This private helper is not an endpoint selecting arbitrary Client/Permission.
 func (s *Service) withSourceRuntime(ctx context.Context, actor Actor, clientID, permission string, operation func(*Repository, func() error) error, humanPrincipals ...int64) error {
+	return s.withSourceRuntimeDeadline(ctx, actor, clientID, permission, nil, operation, humanPrincipals...)
+}
+
+func (s *Service) withSourceRuntimeDeadline(ctx context.Context, actor Actor, clientID, permission string, deadline *time.Time, operation func(*Repository, func() error) error, humanPrincipals ...int64) error {
 	if !validActor(actor) || s == nil || s.repository == nil {
 		return commonapi.ErrForbidden
 	}
@@ -106,6 +111,17 @@ func (s *Service) withSourceRuntime(ctx context.Context, actor Actor, clientID, 
 		}
 		if err := check(); err != nil {
 			return err
+		}
+		if deadline != nil {
+			*deadline = actor.TokenExpiresAt
+			if member.ExpiresAt != nil && member.ExpiresAt.Before(*deadline) {
+				*deadline = *member.ExpiresAt
+			}
+			for _, row := range rows {
+				if row.ValidUntil != nil && row.ValidUntil.Before(*deadline) && hasCurrentTenantPermission([]iam.RoleAssignmentPermissionProjection{row}, actor.TenantID, permission, now) {
+					*deadline = *row.ValidUntil
+				}
+			}
 		}
 		return operation(tx, check)
 	})

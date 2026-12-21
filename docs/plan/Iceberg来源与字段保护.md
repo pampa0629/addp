@@ -153,6 +153,27 @@ Console 浏览器在 DataItem 4 验证原有全列链路，追加后原游标仍
 - 对纳管前的非空过滤执行，在纳管后和最终撤权后分别回读。共 8 次，历史 4 次均为 200 且省略结果，当次 4 次均为 403，无原值。最终撤权时表仍受保护，独立撤权证据见 DataItem 4。
 - **本地独占实库。** 开放 Develop 前，`make test-common-iceberg-rest` 在固定快照上用未输出的 BIGINT 做超出双精度安全整数范围的精确区间比较。两端按输出列升序、NULLS LAST，每页一行依次返回 B、C、空页，均拒绝错误的过滤字段 ID。执行恢复时丢失或替换条件、历史回读时隐藏字段身份漂移由 Develop 单元测试覆盖。本机结果见[Console 条件过滤复验](#本机-console-条件过滤复验)。
 
+### Develop 多字段 AND 联验
+
+2026-12-22（北京时间），[#775](https://github.com/pampa0629/addp/pull/775) 的 [MinIO Hosted 联验](https://github.com/pampa0629/addp/actions/runs/50837741829/job/156901454581) 首次执行成功。源码、编排和浏览器回执均固定为 `379a856209702953926cc9716246eb71fb194d07`。[官方工件 17460316361](https://github.com/pampa0629/addp/actions/runs/50837741829/artifacts/17460316361) 共 8802 字节，SHA-256 为 `3047f60dbef9e4304fa610d69e5d016c2020677bba720762a8dcadc444d98b1d`，三项 CRC 通过。`iceberg-browser.json` 的 `node_grants.recursive.conjunction` 和 `field_security` 均通过，`summary.txt` 记录 `cleanup=passed`、`infra_cleanup=zero_residuals`。
+
+**Console 隐藏列与独立撤权。** Meta 登记的 `science/nested/observations` 为 DataItem 8，表 UUID 为 `ced9d1c5-549e-4b3c-9ed4-cf7c0a7b8b2d`。普通用户经 System 递归节点 read 授权，Manager 读出 20＋1 行。Develop 仅选 `station AS site`，要求 `reading` 大于等于 10 且小于 15，中间插入 `quality` 等于含 AND 的字符串条件。第 10 行质量不符，第 12、13 行各有一个过滤字段为 NULL。LIMIT 3 下两端均按序只返回 `nested-11`、`nested-14`，唯一输出为原生 ID 1 的 `site`。
+
+| 入口和条件 | DuckDB 执行 | Spark 执行及应用 | 每端行数 |
+| --- | --- | --- | --- |
+| Console 隐藏整数区间和字符串等值 | `69f5cdbb-9f6b-4fe9-b88a-c317174a2c2b` | `0c0c19bd-37b6-4001-aa4e-d07e7f09ea3e`，`app-20261221164502-0004` | 2 |
+| Gateway 两列均非空 | `a2728725-82a6-49c3-a029-f9f9dfbd298b` | `e0c455c0-fa40-4692-9865-c17d41024410`，`app-20261221164907-0009` | 1 |
+| Gateway 第二列为空 | `d629853a-fa20-4739-9ce0-d9001a971b2f` | `ef3fb28b-e066-4d4d-ab23-4d567f8c2b4f`，`app-20261221164925-0010` | 0 |
+
+撤销递归 Grant 返回 200，System 核验与 Manager 原游标翻页均为 403。两端原执行历史保留成功状态且省略结果，当前结果均为 403 `data_protection_required`。重新提交后轮询 HTTP 200，执行均失败，原因为 `permission_denied`。原游标和两端撤权后检查均未新增租约。
+
+**Gateway 纳管与例外。** DataItem 11 的表 UUID 为 `1808ed23-d226-4e58-8064-b8f7cf4c6d83`。两组查询都要求 `phone` 非空，分别要求 `telephone` 非空或为空，均用 LIMIT 1。两端当次和历史都只返回 `contact`，空结果仍保留原生 ID 1。上表六次执行各申请一份租约。
+
+- Grant 有效时纳管后重提，以及字段交换前申请人持有 `mobile`（ID 3）的有效 Develop 原值例外、仅将其作为第二个过滤字段时，两端共四次均在准备阶段以 `protection_operation_unsupported` 拒绝，租约和结果行均为 0。
+- 对纳管前的非空 AND 执行，在纳管后和最终撤权后分别回读。八次回读中，四次历史详情返回 200 且省略结果，四次当次结果返回 403，均无原值。最终撤权时表仍受保护，独立撤权见 DataItem 8。
+
+**逐组页回执。** 开放入口前，独占 `make test-common-iceberg-rest` 在固定快照用超出双精度安全整数范围的区间和隐藏字符串条件验证双引擎。正反两种组序均按每页一行返回 B、C、空页，末组 ID 错误均被拒绝。Develop 单元测试验证第二页漏组、错序、重复组、错 ID、缺上界或操作符变化时丢弃整次结果。Hosted 的多字段查询未跨页。
+
 ### 本机 Console 双引擎直接投影复验
 
 2026-12-20，运行基线 `5d1f192254`。Console 查询工作台可选 DuckDB 联邦查询 Runtime 和 Business Spark。Gateway、System、Meta、Manager、Develop 的就绪响应与 DuckDB 健康响应均回显该提交。Spark 健康接口返回 healthy，不回显 Git 提交。
@@ -195,7 +216,7 @@ Console 浏览器在 DataItem 4 验证原有全列链路，追加后原游标仍
 
 **撤权后交付。** 21:38:14，System 撤销返回 200，撤销清单只有本轮请求号，当前授权恢复为 0 条。原样重提首组查询，DuckDB `c44868ea-a5df-4a76-97f1-1faa5cc58c40` 和 Spark `65d08b06-defc-43d6-8810-f57adf266128` 的结果轮询均返回 HTTP 200，执行状态 `failed`，原因 `permission_denied`，没有 `metadata.result`。工作台提示权限不足。逐一打开上述 10 条旧执行的 Console 详情，Gateway 均返回 200，保留执行号及 `success`，省略 `metadata.result`，页面均显示“暂无执行结果”。详情页读取历史接口，本机未独立取得旧执行 `/result` 的响应。该接口的撤权后 403 见[独立 Hosted 记录](#develop-双引擎条件过滤)。
 
-本轮区间只引用一个源字段。[多字段 AND](Iceberg条件过滤安全设计.md#多字段-and-安全设计) 仍处于设计阶段。
+本轮区间只引用一个源字段，未验证[多字段 AND](Iceberg条件过滤安全设计.md#多字段-and-安全设计)。
 
 ### Meta 命名空间快捷扫描复验
 

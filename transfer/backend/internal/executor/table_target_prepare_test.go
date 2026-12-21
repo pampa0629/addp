@@ -86,7 +86,7 @@ func TestPreparationPersistenceFailureAbortsBeforeRows(t *testing.T) {
 }
 
 func TestCreatedCommitEvidenceComesOnlyFromSuccessfulProviderSession(t *testing.T) {
-	for _, scenario := range []string{"created_proven", "created_unknown", "recreated_overclaim", "reused_overclaim", "close_error", "before_commit_error", "after_commit_error"} {
+	for _, scenario := range []string{"created_proven", "mysql_insert", "insert", "created_unknown", "recreated_overclaim", "reused_overclaim", "close_error", "before_commit_error", "after_commit_error"} {
 		t.Run(scenario, func(t *testing.T) {
 			preparation := plugin.TableTargetPreparation{Disposition: plugin.TableTargetCreated, CreationWitness: "provider-private-creation"}
 			if scenario == "recreated_overclaim" {
@@ -99,6 +99,11 @@ func TestCreatedCommitEvidenceComesOnlyFromSuccessfulProviderSession(t *testing.
 			provider := &observedTargetPreparer{fakeNativeTableWriter: writer, result: preparation}
 			exec := &TableTransferExecutor{SourceNativeReader: &fakeBatchReader{batches: []*plugin.BatchData{{Fields: []datatype.FieldInfo{{Name: "id", Type: datatype.FieldTypeBigInt}}, Rows: []map[string]interface{}{{"id": int64(1)}}}}}, TargetNativePreparer: provider, TargetNativeWriter: provider, TargetTableSessionProvider: provider}
 			plan := TableTransferPlan{Source: TableSourcePlan{Kind: TableEndpointNative}, Target: TableTargetPlan{Kind: TableEndpointNative, TableWrite: plugin.BatchWriteOptions{Method: "copy"}}}
+			mysqlInsert := scenario == "mysql_insert" || scenario == "insert"
+			if mysqlInsert {
+				plan.Target.Path = plugin.TabularItemPath(27, "database", "outdoor", "persons")
+				plan.Target.TableWrite.Method = scenario
+			}
 			failure := errors.New("failed before successful commit")
 			if scenario == "close_error" {
 				writer.sessionCloseError = failure
@@ -116,7 +121,7 @@ func TestCreatedCommitEvidenceComesOnlyFromSuccessfulProviderSession(t *testing.
 			}
 			metrics, err := exec.Execute(t.Context(), plan)
 			wantFailure := scenario == "close_error" || scenario == "before_commit_error" || scenario == "after_commit_error"
-			wantFact := scenario == "created_proven" || scenario == "after_commit_error"
+			wantFact := mysqlInsert || scenario == "created_proven" || scenario == "after_commit_error"
 			if (err != nil) != wantFailure || metrics == nil || metrics.TargetCreatedAndCommitted != wantFact || (metrics.TargetTableDigest != "") != wantFact {
 				t.Fatalf("Provider fact lost/fabricated: scenario=%s metrics=%+v error=%v", scenario, metrics, err)
 			}

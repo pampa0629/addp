@@ -418,6 +418,7 @@ jobs:
         env:
           PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}
           PLATFORM_FORMAT_DOCS: ${{ steps.changed-whitespace.outputs.format_docs }}
+          ADDP_PLATFORM_REVIEW_BASE: ${{ steps.changed-whitespace.outputs.base }}
           GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ steps.platform-sources.outputs.objects }}
           # These checks run immediately before the platform gate. The Make target
           # uses this marker to avoid running the same checks a second time.
@@ -1665,8 +1666,8 @@ jobs:
         working-directory: security/frontend
         run: npm ci
 
-      - name: Configure Console Ubuntu archive
-        if: matrix.module == 'console'
+      - name: Configure Console and Manager Ubuntu archive
+        if: matrix.module == 'console' || matrix.module == 'manager'
         run: |
           set -euo pipefail
           test -f /etc/apt/apt-mirrors.txt

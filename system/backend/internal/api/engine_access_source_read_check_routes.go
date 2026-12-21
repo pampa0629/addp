@@ -20,6 +20,7 @@ import (
 type sourceReadCheckService interface {
 	AuthorizeTransferFieldConnection(context.Context, int64, client.TransferFieldConnectionRequest) (*models.Engine, error)
 	CheckTransferTopicRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
+	CheckTransferTableWrite(context.Context, engineaccess.Actor, client.TransferTableWriteRequest) (*client.TransferWriteDecision, error)
 	CheckTransferTopicExecution(context.Context, engineaccess.Actor, client.TransferTopicReadRequest) (*engineaccess.SourceReadCheck, error)
 	CheckTransferFieldRecommendationRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 	ObserveCurrentSourceRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
@@ -106,6 +107,7 @@ func RegisterEngineAccessSourceReadCheckRoutes(api *gin.RouterGroup, runtime *IA
 		return err
 	}
 	routes.POST("/transfer-topic", runtime.Authentication, runtime.UserAccessCredential, tenant, execute, handler.CheckTransferTopic)
+	api.POST("/engine-access/write-checks/transfer-table", runtime.Authentication, runtime.ServiceCredential, service, transfer, runtimeExecute, handler.CheckTransferTableWrite)
 	routes.POST("/transfer-topic-execution", runtime.Authentication, runtime.ServiceCredential, service, transfer, runtimeExecute, handler.CheckTransferTopicExecution)
 	routes.POST("/transfer-field-recommendation", runtime.Authentication, runtime.UserAccessCredential, tenant, transferPermission, handler.CheckTransferFieldRecommendation)
 	api.POST("/engine-access/read-checks/develop-workflow-result", runtime.Authentication, runtime.UserAccessCredential, tenant, developPermission, handler.CheckDevelopWorkflowResult)
@@ -480,4 +482,37 @@ func (h *EngineAccessSourceReadCheckHandler) ServiceMembers(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, rows)
+}
+
+// CheckTransferTableWrite godoc
+// @Summary 核验普通任务目标表写入权 | Check bounded table write access
+// @Description 仅 Transfer 根据当前执行租约重核原用户的目标表写入权限。 | Only Transfer may check the original user's table write access for the current execution lease.
+// @Tags 目标表写入检查 | Table Write Checks
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param request body client.TransferTableWriteRequest true "当前执行和目标表 | Current execution and target table"
+// @Success 200 {object} client.TransferWriteDecision
+// @Failure 400,401,403,404,409,500,503 {object} IAMErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.execution_authorization.execute"]
+// @Router /engine-access/write-checks/transfer-table [post]
+func (h *EngineAccessSourceReadCheckHandler) CheckTransferTableWrite(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	actor, ok := sourceServiceActor(c, "addp-transfer")
+	if !ok {
+		return
+	}
+	var request client.TransferTableWriteRequest
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+	if c.Request.URL.RawQuery != "" || commonapi.BindOptionalJSONStrict(c, &request) != nil {
+		respondIAMError(c, commonapi.ErrBadRequest)
+		return
+	}
+	result, err := h.service.CheckTransferTableWrite(c.Request.Context(), actor.Actor, request)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, result)
 }

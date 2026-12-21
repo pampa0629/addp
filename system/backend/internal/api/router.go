@@ -146,6 +146,7 @@ func SetupRouter(db *gorm.DB, cfg *config.Config, redisClient *redis.Client, mod
 		panic(err)
 	}
 	authorizationFactsService := engineaccess.NewService(engineaccess.NewRepository(db), nil)
+	executionAuthorizationHandler.transfer = fulfillmentService
 	engineHandler.cdcSourceAuth = fulfillmentService
 	var metaFacts engineaccess.AuthorizationFactsReader
 	var metaBasis engineaccess.AuthorizationBasisRevisionReader
@@ -206,8 +207,12 @@ func SetupRouter(db *gorm.DB, cfg *config.Config, redisClient *redis.Client, mod
 		if err != nil {
 			panic(err)
 		}
-		fulfillmentService.WithProductionRegistry(producers).WithProductionIdentificationReader(metaClient)
+		fulfillmentService.WithProductionRegistry(producers).WithProductionIdentificationReader(metaClient).
+			WithIndependentTargetVerifier(service.NewIndependentGrantTargetVerifier(engineService))
 		fulfillmentService.WithUploadReaders(commonClient.NewManagerUploadClient(cfg.ManagerServiceURL, tokens, nil), metaClient)
+	}
+	if err := fulfillmentService.ConfigureTransferWrite(cfg.EncryptionKey); err != nil {
+		panic(err)
 	}
 	if err := fulfillmentService.ConfigureSearchObservation(cfg.EncryptionKey, metaBasis); err != nil {
 		panic(err)

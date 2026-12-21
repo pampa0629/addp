@@ -15,6 +15,12 @@ import (
 func TestTransferProductionReceiptBoundedServiceClient(t *testing.T) {
 	receipt := TransferProductionReceipt{TargetEngineVersion: 1, SchemaVersion: TransferProductionReceiptSchema, TenantID: 7, ExecutionID: uuid.NewString(), Attempt: 1, Target: plugin.TabularItemPath(2, "schema", "outdoor", "persons"), Preparation: plugin.TableTargetCreated, CommittedAt: time.Now().UTC()}
 	encoded, _ := json.Marshal(receipt)
+	database := receipt
+	database.Target = plugin.TabularItemPath(2, "database", "outdoor", "persons")
+	database.CreatedAndCommitted = true
+	unproven, _ := json.Marshal(database)
+	database.CreatedTableDigest = strings.Repeat("a", 64)
+	proven, _ := json.Marshal(database)
 	sources, _ := plugin.NewQueryReadSet(plugin.TabularItemPath(3, "schema", "outdoor", "source"))
 	sourceJSON, _ := json.Marshal(sources)
 	for _, tc := range []struct {
@@ -22,6 +28,8 @@ func TestTransferProductionReceiptBoundedServiceClient(t *testing.T) {
 		status     int
 		ok         bool
 	}{
+		{"MySQL database", string(proven), 200, true},
+		{"unproven MySQL creation", string(unproven), 200, false},
 		{"original table", strings.Replace(string(encoded), `"created_and_committed":false`, `"created_and_committed":true,"created_table_digest":"`+strings.Repeat("a", 64)+`"`, 1), 200, true},
 		{"digest without proven creation", strings.Replace(string(encoded), `"created_and_committed":false`, `"created_and_committed":false,"created_table_digest":"`+strings.Repeat("a", 64)+`"`, 1), 200, false},
 		{"invalid table digest", strings.Replace(string(encoded), `"created_and_committed":false`, `"created_and_committed":true,"created_table_digest":"bad"`, 1), 200, false},
