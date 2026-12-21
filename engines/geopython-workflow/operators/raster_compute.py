@@ -271,9 +271,9 @@ def _warped(datasets, **kwargs):
     return _warp(datasets, **kwargs)
 
 
-# Clip writes Float64 data and alpha independently. Keep their compressed
-# tiles separate in the workspace, including per-band cutline warps.
-_CLIP_TILE_OPTIONS = ('INTERLEAVE=BAND', 'ZLEVEL=5')
+# Clip and mosaic restore coverage one Float64 band at a time. Separate
+# compressed tiles avoid recompressing other bands in the workspace.
+_BAND_TILE_OPTIONS = ('INTERLEAVE=BAND', 'ZLEVEL=5')
 
 
 def _warp_dataset(datasets, initialize_zero=False, *, tile_options=(), **kwargs):
@@ -323,7 +323,10 @@ def _warp(datasets, **kwargs):
                 for dataset in datasets:
                     bands = [index] + [i for i in range(1,dataset.RasterCount+1)
                                        if dataset.GetRasterBand(i).GetColorInterpretation() == gdal.GCI_AlphaBand]
-                    sources.append(gdal.Translate(str(_path('.vrt')),dataset,format='VRT',bandList=bands))
+                    # A mosaic needs one short-lived view per source and band.
+                    # The source datasets stay open until the band warp completes.
+                    view_path = '' if len(datasets) > 1 else str(_path('.vrt'))
+                    sources.append(gdal.Translate(view_path, dataset, format='VRT', bandList=bands))
                 transform = result.GetGeoTransform()
                 options = dict(kwargs)
                 for key in ('xRes','yRes','targetAlignedPixels','cropToCutline'):
@@ -898,7 +901,7 @@ def _clip_outside(dataset, shape):
     if gdal.RasterizeLayer(mask, [1], layer, burn_values=[1]) != 0:
         raise ValueError('Clip boundary rasterization failed')
     feature = layer = boundary = None
-    output = _numeric_output(dataset, len(indices) + 1, tile_options=_CLIP_TILE_OPTIONS)
+    output = _numeric_output(dataset, len(indices) + 1, tile_options=_BAND_TILE_OPTIONS)
     alpha = output.GetRasterBand(len(indices) + 1)
     alpha.SetColorInterpretation(gdal.GCI_AlphaBand)
     for output_index, source_index in enumerate(indices, 1):
@@ -960,7 +963,7 @@ def raster_clip(input_raster, boundary_crs, bbox=None, geometry=None, mode='insi
     for index in range(1, dataset.RasterCount + 1):
         _band(dataset, index)
     return _warped([dataset], cutlineDSName=str(cutline_path), cropToCutline=True, dstAlpha=True,
-                   outputType=gdal.GDT_Float64, dstNodata=float('nan'), tile_options=_CLIP_TILE_OPTIONS)
+                   outputType=gdal.GDT_Float64, dstNodata=float('nan'), tile_options=_BAND_TILE_OPTIONS)
 
 
 def raster_mosaic(input_rasters, target_crs, resolution, overlap='last', resampling='nearest'):
@@ -977,20 +980,22 @@ def raster_mosaic(input_rasters, target_crs, resolution, overlap='last', resampl
     # GDAL ignores an explicit source mask when source NoData is also present.
     # Encode that coverage per band before warping, using the same bounded
     # validity calculation as other numeric raster composition operators.
-    datasets = [_mosaic_masked_source(dataset) for dataset in datasets]
+    tile_options = _BAND_TILE_OPTIONS if datasets[0].RasterCount > 1 else ()
+    datasets = [_mosaic_masked_source(dataset, tile_options) for dataset in datasets]
     if overlap == 'first':
         datasets.reverse()
     xres, yres = _pair(resolution, 'resolution')
     return _warped(datasets, dstSRS=_crs(target_crs).ExportToWkt(), xRes=xres, yRes=yres,
-                   targetAlignedPixels=True, resampleAlg=_algorithm(resampling), outputType=gdal.GDT_Float64, dstNodata=float('nan'))
+                   targetAlignedPixels=True, resampleAlg=_algorithm(resampling), outputType=gdal.GDT_Float64,
+                   dstNodata=float('nan'), tile_options=tile_options)
 
 
-def _mosaic_masked_source(dataset):
+def _mosaic_masked_source(dataset, tile_options):
     indices = list(range(1, dataset.RasterCount + 1))
     if not any(dataset.GetRasterBand(index).GetMaskFlags() & (gdal.GMF_ALL_VALID | gdal.GMF_NODATA | gdal.GMF_ALPHA) == 0
                for index in indices):
         return dataset
-    output = _copy_data_bands([(dataset, indices)])
+    output = _copy_data_bands([(dataset, indices)], tile_options=tile_options)
     for index in indices:
         band = output.GetRasterBand(index)
         interpretation = dataset.GetRasterBand(index).GetColorInterpretation()
@@ -4727,9 +4732,9 @@ def raster_reclassify(input_raster, rules, band=1, unmatched='nodata'):
     return _raster(path)
 
 
-def _copy_data_bands(sources):
+def _copy_data_bands(sources, *, tile_options=()):
     """Convert coverage to per-band NaN, keeping at most one 512-square band in memory."""
-    output = _numeric_output(sources[0][0], sum(len(indices) for _, indices in sources))
+    output = _numeric_output(sources[0][0], sum(len(indices) for _, indices in sources), tile_options=tile_options)
     destination_index = 0
     for dataset, indices in sources:
         for index in indices:
