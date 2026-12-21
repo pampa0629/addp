@@ -2512,10 +2512,11 @@ def select_module(
         if CHANGE_SELECTOR in files and frontend_change_selector_unchanged(repository, base, head, matrix=True):
             files.remove(CHANGE_SELECTOR)
     if not (frontend or release_selection or t2_gate) and module_name in PLATFORM_PYTHON_JOBS:
-        # Registration tests run separately from these three Python suites.
+        # Release jobs have their own selection. These three Python suites
+        # consume Platform steps, never the Release job definitions.
         files = [path for path in files if path not in {
             "scripts/ci/check-build-registration.py",
-            "scripts/ci/check-online-ci-registration_test.py", PLAYWRIGHT_INSTALLER,
+            "scripts/ci/check-online-ci-registration_test.py", PLAYWRIGHT_INSTALLER, RELEASE_WORKFLOW,
             FRONTEND_REGISTRATION, "scripts/ci/check-frontend-ci-registration_test.py",
             "scripts/test/changed-gate_test.py", "scripts/test/module-gate_test.py",
         }]
@@ -2524,10 +2525,6 @@ def select_module(
             target = "test-agent-eval" if module_name == "agent" else f"test-{module_name}"
             if changes and not changed_gate.make_targets_read_changes(repository, (target,), changes):
                 files.remove("Makefile")
-        if RELEASE_WORKFLOW in files and browser_shell_only(
-            workflow_snapshots(repository, base, head, RELEASE_WORKFLOW), platform=False,
-        ):
-            files.remove(RELEASE_WORKFLOW)
         # The three jobs see --image-control-scope, never the PR evidence lookup.
         image = "scripts/ci/select-image-services.py"
         if image in files and scoped_selector_unchanged(repository, base, head, image, consumer="platform-python"):
