@@ -79,7 +79,8 @@ CREATE TABLE IF NOT EXISTS query_services (
     KEY idx_query_services_runtime_engine (runtime_engine_id),
     KEY idx_query_services_status (status),
     KEY idx_query_services_tenant (tenant_id),
-    UNIQUE KEY unique_query_service_name (service_name)
+    UNIQUE KEY unique_query_service_name (service_name),
+    owner_membership_id BIGINT UNSIGNED NOT NULL DEFAULT 0
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 CREATE TABLE IF NOT EXISTS registered_services (
@@ -109,6 +110,14 @@ CREATE TABLE IF NOT EXISTS registered_services (
     KEY idx_registered_services_tenant (tenant_id),
     KEY idx_registered_services_type (service_type),
     UNIQUE KEY unique_registered_service_name (service_name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE IF NOT EXISTS maintenance_progress (
+    job varchar(32) NOT NULL,
+    slot bigint NOT NULL,
+    last_id bigint NOT NULL,
+    upper_id bigint NOT NULL,
+    PRIMARY KEY (job)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 CREATE TABLE IF NOT EXISTS runtime_policy (
@@ -197,7 +206,9 @@ CREATE TABLE IF NOT EXISTS map_services (
     offline BOOLEAN NOT NULL DEFAULT FALSE,
     upstream_store TEXT NOT NULL{{if .NativeMySQL}} DEFAULT (''){{end}},
     UNIQUE KEY idx_map_services_name (name),
-    INDEX idx_map_services_tenant_id (tenant_id)
+    INDEX idx_map_services_tenant_id (tenant_id),
+    created_by BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    owner_membership_id BIGINT UNSIGNED NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS map_access_rules (
@@ -213,6 +224,14 @@ CREATE TABLE IF NOT EXISTS map_access_rules (
 );
 
 CREATE TABLE IF NOT EXISTS application_managers (
+    tenant_id bigint unsigned NOT NULL,
+    service_type varchar(16) NOT NULL,
+    service_id bigint unsigned NOT NULL,
+    membership_id bigint unsigned NOT NULL,
+    PRIMARY KEY (tenant_id, service_type, service_id, membership_id)
+);
+
+CREATE TABLE IF NOT EXISTS service_managers (
     tenant_id bigint unsigned NOT NULL,
     service_type varchar(16) NOT NULL,
     service_id bigint unsigned NOT NULL,

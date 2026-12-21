@@ -393,6 +393,29 @@ def footprint_workflow(source_locator, case_name):
     ]}
 
 
+def _footprint_rows(polygons, size):
+    """One bit per cell centre, after all rings have passed the integer grid checks."""
+    def ring_rows(ring):
+        rows = [0] * size
+        for (x, y), (_, end_y) in zip(ring, ring[1:]):
+            # Only vertical edges cross a horizontal ray. For the half-open
+            # span of rows, toggle parity at every cell centre left of x.
+            left = (1 << x) - 1
+            for row in range(min(y, end_y), max(y, end_y)):
+                rows[row] ^= left
+        return rows
+
+    covered = [0] * size
+    for exterior, *holes in polygons:
+        polygon = ring_rows(exterior)
+        for hole in holes:
+            for row, mask in enumerate(ring_rows(hole)):
+                polygon[row] &= ~mask
+        for row, mask in enumerate(polygon):
+            covered[row] |= mask
+    return covered
+
+
 def validate_footprint(execution, case_name):
     actual = transient_result(execution)
     if actual.get('type') != 'FeatureCollection' or actual.get('crs') is not None or len(array(actual.get('features'), 'footprint features')) != 1:
@@ -447,19 +470,13 @@ def validate_footprint(execution, case_name):
         wanted = (4, 0) if case_name == 'footprint-diagonal' else (1, 2)
         if (len(polygons), sum(len(rings)-1 for rings in polygons)) != wanted:
             raise SuiteError('footprint four-connected/pinch topology differs from the source pattern')
-    def inside(x, y, ring):
-        covered = False
-        for a, b in zip(ring, ring[1:]):
-            if (a[1] > y) != (b[1] > y) and x < (b[0]-a[0]) * (y-a[1]) / (b[1]-a[1]) + a[0]:
-                covered = not covered
-        return covered
     expected = list(fixture.footprint_pixels(case_name))
     if area != sum(expected):
         raise SuiteError('footprint area differs from independent valid pixel count')
+    rows = _footprint_rows(polygons, fixture.SIZE)
     for position, wanted in enumerate(expected):
-        x, y = position % fixture.SIZE + .5, position // fixture.SIZE + .5
-        covered = any(inside(x, y, rings[0]) and not any(inside(x, y, ring) for ring in rings[1:]) for rings in polygons)
-        if covered != wanted:
+        row, column = divmod(position, fixture.SIZE)
+        if bool(rows[row] & (1 << column)) != wanted:
             raise SuiteError('footprint coverage differs from independent source validity')
     return actual
 

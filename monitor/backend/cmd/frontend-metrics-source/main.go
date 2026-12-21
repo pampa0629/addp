@@ -187,13 +187,31 @@ func nativeResources(ctx context.Context, run command, workspace string, fronten
 		return result
 	}
 	idList := strings.Join(ids, ",")
-	raw, err := run(ctx, "lsof", "-a", "-p", idList, "-d", "cwd", "-Fn")
-	if err != nil {
+	// These three views share one listener bracket. Never admit a PID unless
+	// all reads succeeded and the second listener check confirms ownership.
+	var dirs, tree, usage string
+	var dirErr, treeErr, usageErr error
+	var reads sync.WaitGroup
+	reads.Add(3)
+	go func() {
+		defer reads.Done()
+		dirs, dirErr = run(ctx, "lsof", "-a", "-p", idList, "-d", "cwd", "-Fn")
+	}()
+	go func() {
+		defer reads.Done()
+		tree, treeErr = run(ctx, "ps", "-A", "-o", "pid=,ppid=")
+	}()
+	go func() {
+		defer reads.Done()
+		usage, usageErr = run(ctx, "ps", "-p", idList, "-o", "pid=,ucomm=,time=,rss=,lstart=")
+	}()
+	reads.Wait()
+	if dirErr != nil || treeErr != nil || usageErr != nil {
 		return result
 	}
 	cwd := map[string]string{}
 	var pid string
-	for _, line := range strings.Split(raw, "\n") {
+	for _, line := range strings.Split(dirs, "\n") {
 		if strings.HasPrefix(line, "p") {
 			pid = line[1:]
 		}
@@ -201,22 +219,14 @@ func nativeResources(ctx context.Context, run command, workspace string, fronten
 			cwd[pid] = line[1:]
 		}
 	}
-	raw, err = run(ctx, "ps", "-A", "-o", "pid=,ppid=")
-	if err != nil {
-		return result
-	}
 	parents := map[string]string{}
-	for _, line := range strings.Split(raw, "\n") {
+	for _, line := range strings.Split(tree, "\n") {
 		if fields := strings.Fields(line); len(fields) == 2 {
 			parents[fields[0]] = fields[1]
 		}
 	}
-	raw, err = run(ctx, "ps", "-p", idList, "-o", "pid=,ucomm=,time=,rss=,lstart=")
-	if err != nil {
-		return result
-	}
 	stats := map[string]*resource{}
-	for _, line := range strings.Split(raw, "\n") {
+	for _, line := range strings.Split(usage, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) != 9 || fields[1] != "node" {
 			continue
@@ -420,15 +430,30 @@ func collect(ctx context.Context, cfg configuration, probe *frontendprobe.Prober
 		frontends, native, err = cfg.Kubernetes.snapshot(ctx)
 	} else {
 		frontends, err = deployedFrontends(cfg)
-		if err == nil && cfg.Mode == "vite" {
-			native = nativeResources(ctx, run, cfg.Workspace, frontends)
-		}
 	}
 	if err != nil {
 		return nil, err
 	}
 	metrics := make([][]byte, len(frontends))
 	var work sync.WaitGroup
+	// Start public health checks immediately. Process inspection and the
+	// optional NFS probe must not consume the health checks' time budget.
+	var resources sync.WaitGroup
+	if cfg.Mode == "vite" {
+		resources.Add(1)
+		go func() {
+			defer resources.Done()
+			native = nativeResources(ctx, run, cfg.Workspace, frontends)
+		}()
+	}
+	var nfs []byte
+	if cfg.BusinessNFS && runtime.GOOS == "darwin" {
+		work.Add(1)
+		go func() {
+			defer work.Done()
+			nfs = businessNFS(ctx, cfg.Workspace, run)
+		}()
+	}
 	for i, f := range frontends {
 		work.Add(1)
 		go func() {
@@ -448,6 +473,7 @@ func collect(ctx context.Context, cfg configuration, probe *frontendprobe.Prober
 			if health.Asset != nil {
 				metric("asset_up", binary(*health.Asset))
 			}
+			resources.Wait()
 			data := native[f.module]
 			if cfg.Mode == "compose" {
 				data = composeResource(ctx, run, cfg, f)
@@ -461,11 +487,9 @@ func collect(ctx context.Context, cfg configuration, probe *frontendprobe.Prober
 			}
 		}()
 	}
+	resources.Wait()
 	work.Wait()
-	if cfg.BusinessNFS && runtime.GOOS == "darwin" {
-		metrics = append(metrics, businessNFS(ctx, cfg.Workspace, run))
-	}
-	return bytes.Join(metrics, nil), nil
+	return bytes.Join(append(metrics, nfs), nil), nil
 }
 
 func run() error {

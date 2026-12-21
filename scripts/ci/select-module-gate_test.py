@@ -1212,12 +1212,13 @@ class SelectModuleGateTest(unittest.TestCase):
         )
         self.base = self.commit("Makefile", makefile)["ADDP_CI_HEAD"]
         registration = self.commit("scripts/ci/check-build-registration.py", "# platform preflight\n")
+        quality = self.commit("scripts/ci/check-quality-online-ci-registration_test.py", "# Quality Online\n")
         image = self.commit("scripts/ci/select-image-services.py", "# image plan\n")
         revised = makefile.replace("sample-db-gate.sh", "sample-db-review-gate.sh")
         isolated = self.commit("Makefile", revised)
         mixed = self.commit("develop/backend/internal/service/runner.go", "package service\n")
         shared = self.commit("Makefile", revised + "SHELL := /bin/bash\n")
-        for change, expected in ((registration, set()), (image, set()), (isolated, set()),
+        for change, expected in ((registration, set()), (quality, set()), (image, set()), (isolated, set()),
                                  (mixed, {"develop"}), (shared, set(owners))):
             for kind in ("pull_request", "push", "schedule"):
                 with self.subTest(kind=kind, expected=expected):

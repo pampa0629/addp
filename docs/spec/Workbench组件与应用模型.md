@@ -264,7 +264,7 @@ Asset 按资产身份统计，同一应用可对应发布说明、期限与评�
 
 API Consumer Credential 仅用于获准的数据面操作，不能生成用户 AuthContext、访问消费控制面或替代用户委托。凭据范围见[API 设计规范](addp-API设计规范.md)及[授权上下文规范](addp授权上下文规范.md)。
 
-按[消费目录与执行入口](addp数据服务消费与数据应用规范.md#64-service-consumer-catalog-与唯一-api)用同一 Bearer 发现服务并调用声明的 operation。按输入契约编译结构化查询，按输出契约建类型。刷新用 query intent，导出见[单次响应与完整性规则](Workbench渲染与交互.md#88-有限导出)。401 触发标准刷新或重新授权，403 表示当前数据权限不足，指纹变化停止自动刷新。
+按[消费目录与执行入口](addp数据服务消费与数据应用规范.md#64-service-consumer-catalog-与唯一-api)用同一 Bearer 发现服务并调用声明的 operation。按输入契约编译结构化查询，按输出契约建类型。刷新用 query intent，导出见[单次响应与完整性规则](Workbench渲染与交互.md#88-有限导出)。401 触发标准刷新或重新授权，403 表示当前请求被拒绝，须区分调用资格、来源授权和数据保护，指纹变化停止自动刷新。
 
 System 已提供面向租户管理员的外部 OAuth Client 注册治理：客户端固定为无 Client Secret 的 Public Client，只接受 Authorization Code + PKCE、`addp.api` scope / audience 和受约束的 redirect URI；支持查询、创建、更新、停用、恢复、并发版本与审计。停用会在同一事务中取消待处理授权请求并撤销该客户端的有效 Refresh Token Family，恢复只允许建立新的用户授权，不恢复历史会话。租户 Client 的授权请求和授权决定还必须由该 Client 所属 Tenant 的 User AuthContext 完成，不能跨 Tenant 借用。
 

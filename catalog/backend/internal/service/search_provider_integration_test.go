@@ -4,6 +4,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/addp/catalog/internal/models"
 	"github.com/google/uuid"
@@ -115,4 +116,41 @@ func testCatalogSearchProvider(t *testing.T, name string) {
 		t.Fatal(err)
 	}
 	search(EntryAccess{DepartmentIDs: []int64{15}}, filter)
+
+	// Exercise the real worker and index, including removal of the department
+	// filter token while the authoritative entry remains department-scoped.
+	if err := db.Model(&models.Entry{}).Where("id = ?", ids[1]).Update("visibility", models.VisibilityDepartment).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&models.Responsibility{
+		ID: uuid.New(), TenantID: 7, CatalogEntryID: ids[1],
+		Role: models.ResponsibilityRoleAccountableDepartment, SubjectType: models.ResponsibilitySubjectDepartment,
+		SubjectID: 15, Status: models.ResponsibilityStatusActive, ObservedSnapshot: map[string]any{"name": "Sales"}, VerifiedAt: time.Now().UTC(),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	resolver := &governanceSystemResolver{found: true, referenceable: true, name: "Operations"}
+	governance := NewGovernanceTaskService(db, svc, resolver)
+	worker := NewProjectionWorker(db, index, time.Second)
+	refresh := func() {
+		t.Helper()
+		if err := governance.ReconcileTenant(t.Context(), 7); err != nil {
+			t.Fatal(err)
+		}
+		if err := worker.drain(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	member := EntryAccess{DepartmentIDs: []int64{15}}
+	criteria := EntryListFilter{View: EntryViewGovernance, Search: "Operations"}
+	refresh()
+	search(member, criteria, ids[1])
+	search(EntryAccess{DepartmentIDs: []int64{21}}, criteria)
+	resolver.referenceable = false
+	refresh()
+	search(member, criteria)
+	search(EntryAccess{Inventory: true}, criteria, ids[1])
+	resolver.referenceable = true
+	refresh()
+	search(member, criteria, ids[1])
 }

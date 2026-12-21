@@ -349,11 +349,18 @@ def discover(scope, *, env=None, reader=None, system=None, root=None):
     container_ids = ids()
     def read():
         result = {}
-        for cid in container_ids:
-            value = json.loads(docker('inspect', '--type', 'container', '--format', CONTAINER, cid))
-            if value.get('id') != cid:
-                raise InventoryError('部署发现运行身份不一致')
-            result[cid] = discovery_container(value, project, workspace)
+        # Keep both observation passes. Bound each CLI invocation and match every
+        # response to the exact requested ID, including across batch boundaries.
+        for offset in range(0, len(container_ids), 8):
+            batch = container_ids[offset:offset + 8]
+            lines = docker('inspect', '--type', 'container', '--format', CONTAINER, *batch).split('\n')
+            if len(lines) != len(batch):
+                raise InventoryError('部署发现容器批次不完整')
+            for cid, line in zip(batch, lines):
+                value = json.loads(line)
+                if not isinstance(value, dict) or value.get('id') != cid:
+                    raise InventoryError('部署发现运行身份不一致')
+                result[cid] = discovery_container(value, project, workspace)
         return result
 
     def product_metrics(containers):

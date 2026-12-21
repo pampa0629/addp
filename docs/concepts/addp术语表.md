@@ -96,6 +96,7 @@
 - 读取集合与会话　查询读取集合 QueryReadSet、实际读取会话来源证据 ReadSessionEvidence、查询读取会话 query read session、行粒度 row grain、原始记录导出 raw record export
 - 分析计划与编译　分析计算逻辑计划 analytical logical plan、分析计算来源绑定 analytical source binding、分析计算编译器 analytical compiler、分析计算计划包 analytical plan package
 - 服务身份与版本　服务调用入口 published service ingress、服务引擎 serving engine、已发布服务版本 published service、查询服务定义并发版本 query service definition version、查询服务计算契约版本 query service contract version、服务依赖 service dependency、可复用开发成果 reusable development artifact、任务草稿 task draft、任务版本 task revision、任务运行环境 task environment、任务发布记录 task release
+- 服务授权　服务负责人 service owner、服务管理者 service manager、服务管理权 service management permission、服务调用权 service invocation permission、服务来源读取授权 service source read grant
 - 输出与分页　字段引用 field ref、可查询字段路径 queryable field path、输出契约快照 output contract snapshot、查询服务 query service、查询服务发布版本 query service revision、结构化查询请求 structured query request、稳定排序键 stable order key、查询游标 query cursor
 - <a id="服务消费与数据应用"></a>服务消费与数据应用　Workbench 模块 Workbench module、服务消费描述 Service Consumer Descriptor、文本包含 text contains、查询服务命名参数 query service named parameter、服务引用 ServiceReference、数据应用组件 Data Application Component、字段呈现规则 Field Presentation、数据应用 Data Application
 - 发布、联动与展示　应用发布修订 Application Revision、应用参数预设 Application Parameter Preset、应用参数名称来源 Application Parameter Display Source、选择绑定 Selection Binding、应用展示模式 Application Display Mode、应用刷新策略 Application Refresh Policy、应用呈现区块 Application Presentation Sections

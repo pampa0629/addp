@@ -56,6 +56,7 @@ func testMetricSourcePublicationAgainstPostgres(t *testing.T, migrated bool, eng
 	}
 	item := consumerDescriptorTestService()
 	item.ID = 0
+	item.CreatedBy = 1
 	item.Protocols = models.JSONB{"rest_api": map[string]interface{}{"enabled": true, "formats": []string{"json"}}}
 	if migrated {
 		item.DataConfig[models.QueryServiceSourceSnapshotKey].(map[string]interface{})["metric_source"] = map[string]interface{}{"implementation_id": 3, "revision_id": 3, "sql": "SELECT 1"}
@@ -102,7 +103,7 @@ func testMetricSourcePublicationAgainstPostgres(t *testing.T, migrated bool, eng
 	svc := NewQueryServiceService(repo, commonclient.NewSystemClient(owner.URL, tokens), nil, "")
 	modelOwner := commonclient.NewModelClient(owner.URL, tokens, owner.Client())
 	svc.SetModelClient(modelOwner)
-	list, _, err := svc.ListServices(7, 0, 100, models.QueryServiceListFilter{})
+	list, _, err := svc.ListServices(7, 0, 100, models.QueryServiceListFilter{Actor: models.ServiceActor{Tenant: 7, Principal: 1, Membership: 2}})
 	if err != nil || len(list) != 1 || list[0].Version != originalVersion {
 		t.Fatalf("management list lost concurrency version: %v", err)
 	}
@@ -118,7 +119,7 @@ func testMetricSourcePublicationAgainstPostgres(t *testing.T, migrated bool, eng
 	if _, err := svc.RebindMetricSource(context.Background(), item.ID, 7, req); !errors.Is(err, commonapi.ErrConflict) {
 		t.Fatalf("concurrent definition edit accepted: %v", err)
 	}
-	list, _, err = svc.ListServices(7, 0, 100, models.QueryServiceListFilter{})
+	list, _, err = svc.ListServices(7, 0, 100, models.QueryServiceListFilter{Actor: models.ServiceActor{Tenant: 7, Principal: 1, Membership: 2}})
 	if err != nil || len(list) != 1 {
 		t.Fatalf("reload management definition: %v", err)
 	}

@@ -149,3 +149,39 @@ func TestProcessProjectionAtConfiguredCeiling(t *testing.T) {
 		t.Fatal("did not reject capacity beyond the configured limit", err)
 	}
 }
+
+func TestAdmissionOverlapsDistinctTargetsAndKeepsIdentityOrder(t *testing.T) {
+	pki := testSourcePKI(t, true)
+	snapshot := testSnapshot()
+	var ports []uint16
+	second := make(chan struct{})
+	for i := 0; i < 3; i++ {
+		server, port := testSourceServer(t, pki, tls.RequireAndVerifyClientCert, tls.VersionTLS13, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch i {
+			case 0:
+				select {
+				case <-second:
+				case <-r.Context().Done():
+					return
+				}
+			case 1:
+				close(second)
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain")
+			fmt.Fprintln(w, "process_resident_memory_bytes 4096")
+		}))
+		ports = append(ports, port)
+		instance := testProcessIdentity(server.URL + "/metrics")
+		instance.InstanceID = "worker-" + strconv.Itoa(i)
+		snapshot.ModuleInstances = append(snapshot.ModuleInstances, instance)
+	}
+	projector := NewNodeProjector(true, testPolicy(t, pki, ports...), identityReaderFunc(func(context.Context) (*models.ObservabilityIdentitySnapshot, error) { return snapshot, nil }))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	groups, err := projector.Project(ctx, nil)
+	if err != nil || len(groups) != 2 || groups[0].Labels["addp_instance_id"] != "worker-0" || groups[1].Labels["addp_instance_id"] != "worker-2" {
+		t.Fatalf("concurrent projection: %+v %v", groups, err)
+	}
+}

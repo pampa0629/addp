@@ -10,8 +10,9 @@ import (
 
 // QueryService 查询服务模型
 type QueryService struct {
-	ID      uint  `gorm:"primarykey" json:"id"`
-	Version int64 `gorm:"type:bigint;not null;default:1;check:chk_query_service_version,version > 0" json:"version"`
+	AccessOnly bool  `gorm:"->;-:migration" json:"-"`
+	ID         uint  `gorm:"primarykey" json:"id"`
+	Version    int64 `gorm:"type:bigint;not null;default:1;check:chk_query_service_version,version > 0" json:"version"`
 
 	// 基本信息
 	TenantID    uint                `gorm:"not null;index:idx_query_services_tenant" json:"tenant_id"`
@@ -67,9 +68,10 @@ type QueryService struct {
 	ErrorMessage string `gorm:"type:text" json:"error_message"`
 
 	// 审计字段
-	CreatedBy uint      `gorm:"not null" json:"created_by"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	OwnerMembershipID uint      `gorm:"not null;default:0" json:"-"`
+	CreatedBy         uint      `gorm:"not null" json:"created_by"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 // TableName 指定表名
@@ -358,6 +360,7 @@ type UpdateQueryServiceRequest struct {
 
 // QueryServiceDTO 查询服务 DTO
 type QueryServiceDTO struct {
+	CanManage      bool   `json:"can_manage"`
 	Version        int64  `json:"version"`
 	ServiceVersion string `json:"service_version"`
 	ID             uint   `json:"id"`
@@ -398,9 +401,11 @@ type QueryServiceDTO struct {
 	Endpoints map[string]string `json:"endpoints"`
 
 	// 审计
-	CreatedBy uint      `json:"created_by"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	OwnerMembershipID uint      `json:"-"`
+	ServiceOwner      bool      `json:"service_owner"`
+	CreatedBy         uint      `json:"created_by"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 func (q *QueryService) MetricPlan() *MetricSourceSnapshot {
