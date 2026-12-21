@@ -46,6 +46,7 @@
       "restore": "恢复草稿",
       "older": "更早记录",
       "review": "版本对比",
+      "upgrade": "升级引用",
       "publish": "发布上线",
       "rollback": "回滚",
       "blocked": "部分步骤缺少固定发布，请调整草稿并重新提交。",

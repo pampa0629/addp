@@ -52,6 +52,7 @@ export const getTaskEnvironment = id => client.get(`/develop/task-definitions/${
 export const checkTaskEnvironment = (id, request) => client.post(`/develop/task-definitions/${id}/environment-binding-checks`, request)
 export const saveTaskEnvironment = (id, request) => client.put(`/develop/task-definitions/${id}/environment-bindings`, request)
 
+export const getReleaseHealth = (id, number) => client.get(`/develop/task-definitions/${id}/releases/${number}/health`)
 export const listTaskReleases = (id, params) => client.get(`/develop/task-definitions/${id}/releases`, { params })
 export const checkTaskRelease = (id, request) => client.post(`/develop/task-definitions/${id}/release-checks`, request)
 export const changeTaskRelease = (id, request) => client.post(
