@@ -46,7 +46,7 @@ func (p *MySQLPlugin) OpenTableWriteSession(ctx context.Context, connInfo plugin
 	if err := p.CheckTableWriteDefinition(plugin.TableWriteDefinitionFromOptions(plugin.TableWriteOptions{Fields: opts.Fields, SpatialInfo: opts.SpatialInfo})).UnsupportedError(); err != nil {
 		return nil, err
 	}
-	if opts.TargetPreparation.CreationWitness == "" && !shared.HasSpatialTableWrite(opts.Fields, opts.SpatialInfo) {
+	if plugin.CurrentBoundedWrite(ctx) == nil && opts.TargetPreparation.CreationWitness == "" && !shared.HasSpatialTableWrite(opts.Fields, opts.SpatialInfo) {
 		return p.nonSpatialTableWriter().OpenTableWriteSession(ctx, connInfo, path, opts)
 	}
 	if err := resume.RejectUnsupported(opts.ResumeMarker, "mysql.table_write_session"); err != nil {
@@ -82,6 +82,11 @@ func (p *MySQLPlugin) OpenTableWriteSession(ctx context.Context, connInfo plugin
 		return nil, fmt.Errorf("begin mysql table write session: %w", err)
 	}
 
+	if err := lockBoundedMySQL(ctx, tx, path, database, table); err != nil {
+		tx.Rollback()
+		db.Close()
+		return nil, err
+	}
 	digest, err := checkCreation(ctx, tx, path, opts.TargetPreparation, database, table)
 	if err != nil {
 		_ = tx.Rollback()
@@ -355,6 +360,9 @@ func (s *mysqlTableWriteSession) Close(ctx context.Context) (err error) {
 		return errors.Join(s.writeErr, s.abort())
 	}
 	if err := ctx.Err(); err != nil {
+		return errors.Join(err, s.abort())
+	}
+	if err := plugin.CheckBoundedWrite(ctx); err != nil {
 		return errors.Join(err, s.abort())
 	}
 	if err := s.tx.Commit(); err != nil {

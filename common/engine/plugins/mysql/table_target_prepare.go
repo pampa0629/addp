@@ -62,12 +62,26 @@ func (p *MySQLPlugin) PrepareTableTarget(ctx context.Context, info plugin.Connec
 	if err != nil {
 		return result, err
 	}
+	w := plugin.CurrentBoundedWrite(ctx)
+	if w != nil {
+		if !w.Match(path, w.Version) || existed != (w.OriginalDigest != "") || opts.RecreateExisting != (w.Mode == "replace") || w.CreatedDigest != "" {
+			return result, plugin.ErrBoundedTargetChanged
+		}
+		if !w.Creates() {
+			result.Disposition = plugin.TableTargetReused
+			return result, nil
+		}
+	}
 	if existed {
 		if !opts.RecreateExisting {
 			result.Disposition = plugin.TableTargetReused
 			return result, p.PrepareTableWrite(ctx, info, path, def)
 		}
-		if err := p.DeleteResource(ctx, info, path); err != nil {
+		if w != nil {
+			if err := dropBoundedMySQL(ctx, db, database, table, w); err != nil {
+				return result, err
+			}
+		} else if err := p.DeleteResource(ctx, info, path); err != nil {
 			return result, err
 		}
 		result.Disposition = plugin.TableTargetRecreated
@@ -76,11 +90,22 @@ func (p *MySQLPlugin) PrepareTableTarget(ctx context.Context, info plugin.Connec
 	}
 	// Strict CREATE cannot adopt a concurrent creator's table. MySQL commits
 	// DDL before the first observation, so that short interval is not locked.
-	if err := createMySQLTable(ctx, db, database, table, def.Fields, def.SpatialInfo, shared.MySQLUpsertTargetPolicy{RequireTargetAbsent: true}, false); err != nil {
+	if err := plugin.CheckBoundedWrite(ctx); err != nil {
+		return result, err
+	}
+	if err := createMySQLTable(ctx, db, database, table, def.Fields, def.SpatialInfo, shared.MySQLUpsertTargetPolicy{RequireTargetAbsent: true, ExistingDatabase: w != nil}, false); err != nil {
 		return plugin.TableTargetPreparation{}, err
 	}
+	digest := creationDigest(ctx, db, database, table)
 	if !existed {
-		result.CreationWitness = creationWitness(path, creationDigest(ctx, db, database, table))
+		result.CreationWitness = creationWitness(path, digest)
+	}
+	if w != nil {
+		if digest == "" {
+			return result, plugin.ErrBoundedTargetChanged
+		}
+		w.CreatedDigest = digest
+		return result, nil
 	}
 	if err := finishMySQLTable(ctx, db, database, table, mysqlWriteFields(def.Fields), def.SpatialInfo); err != nil {
 		return plugin.TableTargetPreparation{}, err
@@ -105,4 +130,39 @@ func checkCreation(ctx context.Context, tx *sql.Tx, path plugin.EngineCatalogPat
 		return "", fmt.Errorf("created mysql table identity unavailable or changed")
 	}
 	return digest, nil
+}
+
+// MySQL DDL implicitly commits. Keep the explicit lock on the same dedicated
+// connection through DROP. Losing the connection also releases the lock.
+func dropBoundedMySQL(ctx context.Context, db *sql.DB, database, table string, w *plugin.BoundedWrite) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	name := mysqlDialect().QualifiedTable(database, table)
+	if _, err = conn.ExecContext(ctx, "LOCK TABLES "+name+" WRITE"); err != nil {
+		return err
+	}
+	defer conn.ExecContext(ctx, "UNLOCK TABLES")
+	if creationDigest(ctx, conn, database, table) != w.OriginalDigest {
+		return plugin.ErrBoundedTargetChanged
+	}
+	if err := plugin.CheckBoundedWrite(ctx); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, "DROP TABLE "+name)
+	return err
+}
+
+func lockBoundedMySQL(ctx context.Context, tx *sql.Tx, path plugin.EngineCatalogPath, database, table string) error {
+	if w := plugin.CurrentBoundedWrite(ctx); w != nil {
+		if _, err := tx.ExecContext(ctx, "SELECT 1 FROM "+mysqlDialect().QualifiedTable(database, table)+" LIMIT 0"); err != nil {
+			return err
+		}
+		if !w.MatchDigest(path, creationDigest(ctx, tx, database, table)) {
+			return plugin.ErrBoundedTargetChanged
+		}
+	}
+	return nil
 }

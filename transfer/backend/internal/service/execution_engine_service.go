@@ -219,6 +219,11 @@ func (s *ExecutionEngineService) executeCommonTransferTask(ctx context.Context, 
 		s.updateExecutionError(ctx, task, executionID, wrapped)
 		return wrapped
 	}
+	ctx, stopWrite, err := s.authorizeBoundedTarget(ctx, execution, spec)
+	if err != nil {
+		return err
+	}
+	defer stopWrite()
 	if _, err := s.verifyInfraImportSource(ctx, execution, spec.Source.Locator); err != nil {
 		s.updateExecutionError(ctx, task, executionID, err)
 		return err
@@ -293,6 +298,9 @@ func (s *ExecutionEngineService) executeWatermarkIncrementalTask(ctx context.Con
 		wrapped := fmt.Errorf("build watermark incremental plan: %w", err)
 		s.updateExecutionError(ctx, task, executionID, wrapped)
 		return wrapped
+	}
+	if err := matchWritePlan(ctx, build.TargetEngineType, build.Plan.Target, true); err != nil {
+		return err
 	}
 	if build.SourceEngineType == "rustfs" {
 		return fmt.Errorf("%w: RustFS does not admit incremental reads", executor.ErrProtectionPreparation)
@@ -547,6 +555,9 @@ func (s *ExecutionEngineService) runCommonTableTransferData(
 	buildResult, err := planner.BuildTableTransferPlan(spec, resolver)
 	if err != nil {
 		return nil, nil, fmt.Errorf("build common table transfer plan: %w", err)
+	}
+	if err := matchWritePlan(ctx, buildResult.TargetEngineType, buildResult.Plan.Target, false); err != nil {
+		return nil, nil, err
 	}
 	if buildResult.SourceEngine.Type == "rustfs" && authorizeObject == nil {
 		return nil, nil, fmt.Errorf("%w: RustFS requires exact object authorization", executor.ErrProtectionPreparation)

@@ -1,0 +1,141 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/addp/common/authorization/authtest"
+	"github.com/addp/common/client"
+	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/execution"
+	"github.com/addp/common/models"
+	"github.com/addp/transfer/internal/executor"
+	"github.com/addp/transfer/internal/planner"
+	"github.com/google/uuid"
+)
+
+func testDecision(ttl time.Duration) client.TransferWriteDecision {
+	now := time.Now().UTC()
+	return client.TransferWriteDecision{ObservationTag: "test-observation", ObservedAt: now, ExpiresAt: now.Add(ttl), Plan: client.TransferWritePlan{Mode: "append", OriginalDigest: strings.Repeat("a", 64), Boundary: strings.Repeat("b", 64), Grants: map[string]string{"insert": "grant-id"}}}
+}
+
+func TestTransferWriteCancellation(t *testing.T) {
+	for _, reason := range []string{"heartbeat", "expiry", "changed", "precommit"} {
+		t.Run(reason, func(t *testing.T) {
+			owner, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var calls atomic.Int32
+			denied := errors.New("revoked")
+			interval := time.Second
+			if reason == "heartbeat" {
+				interval = 20 * time.Millisecond
+			}
+			ctx, stop, err := watchTransferWrites(WithBoundedStop(owner, cancel), client.TransferTableWriteRequest{}, func(ctx context.Context, req client.TransferTableWriteRequest) (client.TransferWriteDecision, error) {
+				d := testDecision(time.Minute)
+				if reason == "expiry" {
+					d.ExpiresAt = d.ObservedAt.Add(80 * time.Millisecond)
+				}
+				if calls.Add(1) == 1 {
+					return d, nil
+				}
+				if req.Original == nil {
+					t.Error("renewal without original plan")
+				}
+				if reason == "changed" {
+					d.Plan.Grants["insert"] = "other"
+					return d, nil
+				}
+				return client.TransferWriteDecision{}, denied
+			}, interval)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stop()
+			if reason == "changed" || reason == "precommit" {
+				if err := plugin.CheckBoundedWrite(ctx); err == nil {
+					t.Fatal("continued on revoked or changed grant")
+				}
+			}
+			select {
+			case <-owner.Done():
+			case <-time.After(2 * time.Second):
+				t.Fatal("lease renewal owner still running")
+			}
+			if ctx.Err() == nil {
+				t.Fatal("in-flight request still live")
+			}
+			before := calls.Load()
+			if plugin.CheckBoundedWrite(ctx) == nil || calls.Load() != before {
+				t.Fatal("reopened cancelled attempt")
+			}
+			if reason == "expiry" && before != 1 {
+				t.Fatal("renewed past expiry")
+			}
+		})
+	}
+}
+
+func TestTransferTableWriteBinding(t *testing.T) {
+	for _, test := range []struct{ kind, term string }{{"postgresql", "schema"}, {"mysql", "database"}} {
+		t.Run(test.kind, func(t *testing.T) {
+			lease := execution.Lease{ExecutionID: uuid.NewString(), TenantID: 7, Attempt: 1, Token: uuid.NewString()}
+			record := &execution.TaskExecution{TenantID: 7, ExecutionID: lease.ExecutionID, Attempt: 1}
+			path := plugin.TabularItemPath(5, test.term, "sales", "orders")
+			spec := planner.TableExportTaskSpec{Target: planner.EndpointSpec{Representation: "native", Name: "orders", ParentLocator: "addp://engine/5/path/sales?type=" + test.term}}
+			var n atomic.Int32
+			server := authtest.NewExecutionServiceServer(t, "7", "addp-transfer", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/system/runtime/engine-descriptors/5":
+					json.NewEncoder(w).Encode(models.EngineRuntimeDescriptor{ID: 5, Version: 8, EngineType: test.kind})
+				case "/api/v1/system/engine-access/write-checks/transfer-table":
+					var got client.TransferTableWriteRequest
+					if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&got) != nil || got.ExecutionID != lease.ExecutionID || got.LeaseToken != lease.Token || got.Attempt != 1 || !reflect.DeepEqual(got.Target, path) || got.EngineVersion != 8 {
+						t.Error("wrong binding")
+					}
+					k := n.Add(1)
+					if (k > 1) != (got.Original != nil) {
+						t.Error("original decision not pinned")
+					}
+					if k > 2 {
+						w.WriteHeader(http.StatusForbidden)
+						return
+					}
+					json.NewEncoder(w).Encode(testDecision(time.Minute))
+				default:
+					t.Error("unapproved credential fetch", r.URL.Path)
+					w.WriteHeader(403)
+				}
+			}), "addp_at_role_service")
+			defer server.Close()
+			s := ExecutionEngineService{systemRuntime: client.NewSystemServiceClient(server.URL, roleTestTokens{}, server.Client())}
+			ctx, stop, err := s.authorizeBoundedTarget(execution.ContextWithLease(t.Context(), lease), record, spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stop()
+			target := executor.TableTargetPlan{Kind: executor.TableEndpointNative, Path: path, EngineVersion: 8}
+			if err := matchWritePlan(ctx, test.kind, target, false); err != nil {
+				t.Fatal(err)
+			}
+			target.TableWrite.Method = "unexpected"
+			if matchWritePlan(ctx, test.kind, target, false) == nil {
+				t.Fatal("unsupported method passed preflight")
+			}
+			target.TableWrite.Method = ""
+			target.DeleteBeforeWrite = true
+			if matchWritePlan(ctx, test.kind, target, false) == nil {
+				t.Fatal("append allowed drop")
+			}
+			if err := plugin.CheckBoundedWrite(ctx); err == nil || ctx.Err() == nil || n.Load() != 3 {
+				t.Fatal("denial ignored or repeated", err)
+			}
+		})
+	}
+}
