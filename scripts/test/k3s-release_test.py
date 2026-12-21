@@ -152,6 +152,33 @@ class K3sReleaseTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No compatible architecture"):
             RELEASE.render(release, data)
 
+    def test_opt_in_backend_rollout_only_for_shipped_reviewed_services(self):
+        for name in ("quality-backend", "security-backend", "model-backend", "standard-backend", "graph-backend"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                directory = Path(temp)
+                release = self.pair()
+                for key in ("platform/" + name, "platform/manager-backend", "infra/quality-backend"):
+                    release["images"][key] = release["images"]["platform/gateway"]
+                RELEASE.write_backend_profiles(release, directory)
+                rollout = directory / f"k3s-{name}-deployment-patch.json"
+                budget = directory / f"k3s-{name}-pdb.json"
+                self.assertEqual(set(directory.iterdir()), {rollout, budget})
+                spec = json.loads(rollout.read_text())["spec"]
+                self.assertEqual((spec["replicas"], spec["minReadySeconds"]), (2, 15))
+                self.assertEqual(spec["strategy"], {"type": "RollingUpdate",
+                                                   "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1}})
+                pod = spec["template"]["spec"]
+                self.assertEqual(set(pod), {"containers"})
+                container, = pod["containers"]
+                self.assertEqual(container["name"], name)
+                self.assertNotIn("image", container)
+                self.assertEqual(container["readinessProbe"], {"timeoutSeconds": 3})
+                self.assertEqual(container["lifecycle"]["preStop"], {"sleep": {"seconds": 10}})
+                pdb = json.loads(budget.read_text())
+                self.assertEqual(pdb["metadata"]["name"], name)
+                self.assertEqual(pdb["spec"], {"minAvailable": 1,
+                                               "selector": {"matchLabels": {"app.kubernetes.io/name": name}}})
+
     def test_worker_profiles_match_only_shipped_bounded_deployments(self):
         workers = ("meta-worker", "quality-worker", "security-worker", "transfer-bounded-worker")
         for worker in workers:
@@ -166,6 +193,8 @@ class K3sReleaseTest(unittest.TestCase):
                 self.assertEqual(set(directory.iterdir()), {scaling, rollout})
                 hpa, budget = json.loads(scaling.read_text())["items"]
                 spec = json.loads(rollout.read_text())["spec"]
+                self.assertEqual(spec["minReadySeconds"], 50)
+                self.assertNotIn("replicas", spec)
                 self.assertEqual(spec["strategy"]["rollingUpdate"], {"maxUnavailable": 0, "maxSurge": 1})
                 pod = spec["template"]["spec"]
                 container, = pod["containers"]

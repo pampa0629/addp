@@ -90,7 +90,8 @@ func exerciseIndependentGrantCommands(t *testing.T, db *gorm.DB, tenantID int64,
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := organizations.CreateProjectGroupMembership(ctx, iam.CreateProjectGroupMembershipInput{TenantID: tenantID, ProjectGroupID: group.ID, TenantMembershipID: user.MembershipID, ActorPrincipalID: adminID, RelationRole: "member"}); err != nil {
+			groupMember, err := organizations.CreateProjectGroupMembership(ctx, iam.CreateProjectGroupMembershipInput{TenantID: tenantID, ProjectGroupID: group.ID, TenantMembershipID: user.MembershipID, ActorPrincipalID: adminID, RelationRole: "member"})
+			if err != nil {
 				t.Fatal(err)
 			}
 			principal, err := iam.NewRepository(db).GetPrincipal(ctx, user.PrincipalID)
@@ -125,6 +126,10 @@ func exerciseIndependentGrantCommands(t *testing.T, db *gorm.DB, tenantID int64,
 					}
 				}
 			}
+			t.Run("table writes preserve independent sources and native identity", func(t *testing.T) {
+				operator := qualify(t, false)
+				exerciseTableWrites(t, db, roles, adminID, operator, user, department.ID, groupMember)
+			})
 		})
 		t.Run("administrator handles without granting itself access", func(t *testing.T) {
 			administrator := qualify(t, false)

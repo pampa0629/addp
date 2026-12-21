@@ -31,9 +31,10 @@ func (f nodeIdentityPageReaderFunc) QueryNodeIdentities(c context.Context, t uin
 	return f(c, t, q)
 }
 
-func exercisePersistentNodeGrants(t *testing.T, db *gorm.DB, service *Service, actor Actor, base plugin.EngineCatalogPath, newUser func(*testing.T, time.Duration) (userProvenance, time.Time)) {
-	useEngine := func(t *testing.T, kind string) {
+func exercisePersistentNodeGrants(t *testing.T, db *gorm.DB, service *Service, operator Actor, base plugin.EngineCatalogPath, newUser func(*testing.T, time.Duration) (userProvenance, time.Time)) {
+	useEngine := func(t *testing.T, kind string) Actor {
 		t.Helper()
+		actor := operator
 		if err := db.Exec("UPDATE system.engines SET engine_type=? WHERE tenant_id=? AND id=?", kind, actor.TenantID, base.EngineID).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -42,9 +43,13 @@ func exercisePersistentNodeGrants(t *testing.T, db *gorm.DB, service *Service, a
 				t.Error(err)
 			}
 		})
+		// Each engine scenario has its own one-minute login. Keep the original
+		// operator and authorization version, and never refresh within a case.
+		actor.TokenExpiresAt = time.Now().Add(time.Minute)
+		return actor
 	}
 	namespaceScope := func(t *testing.T, kind, namespace string) {
-		useEngine(t, kind)
+		actor := useEngine(t, kind)
 		ctx := context.Background()
 		repo := NewRepository(db)
 		user, _ := newUser(t, time.Hour)
@@ -285,7 +290,7 @@ func exercisePersistentNodeGrants(t *testing.T, db *gorm.DB, service *Service, a
 		t.Run(kind+" database node grant", func(t *testing.T) { namespaceScope(t, kind, "database") })
 	}
 	directoryScope := func(t *testing.T, kind string) {
-		useEngine(t, kind)
+		actor := useEngine(t, kind)
 		ctx := t.Context()
 		service.WithNodeIdentityReader(nodeIdentityReaderFunc(func(_ context.Context, tenant uint, q authorizationfacts.NodeIdentityQuery) (*authorizationfacts.NodeIdentity, error) {
 			return &authorizationfacts.NodeIdentity{TenantID: tenant, Target: q.Target, Exists: true}, nil
@@ -405,7 +410,7 @@ func exercisePersistentNodeGrants(t *testing.T, db *gorm.DB, service *Service, a
 	t.Run("NFS node scope uses current complete boundaries", func(t *testing.T) { directoryScope(t, "nfs") })
 	t.Run("ftp catalog node grant", func(t *testing.T) { directoryScope(t, "ftp") })
 	objectScope := func(t *testing.T, kind string) {
-		useEngine(t, kind)
+		actor := useEngine(t, kind)
 		ctx := t.Context()
 		service.WithNodeIdentityReader(nodeIdentityReaderFunc(func(_ context.Context, tenant uint, q authorizationfacts.NodeIdentityQuery) (*authorizationfacts.NodeIdentity, error) {
 			return &authorizationfacts.NodeIdentity{TenantID: tenant, Target: q.Target, Exists: true}, nil

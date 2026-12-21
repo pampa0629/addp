@@ -47,7 +47,9 @@ type CatalogSearchProjection interface {
 	Delete(context.Context, string) error
 }
 
-const catalogSearchBatchSize = 500
+// Fetch only identities. A single request covers the default Meilisearch
+// result window, and larger indexes still use the provider cursor.
+const catalogSearchBatchSize = 2000
 
 type CatalogSearchResolver interface {
 	// Return ranked candidate identities. Only the database can determine

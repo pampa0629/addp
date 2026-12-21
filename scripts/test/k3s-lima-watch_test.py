@@ -1,6 +1,7 @@
 """Exercise the macOS recovery policy without launching or stopping a VM."""
 import importlib.util
 import json
+import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -31,8 +32,15 @@ class WatchTest(unittest.TestCase):
 
     def fake(self, cmd, *args, **kw):
         if cmd == "list":
+            if "PortForwards" in args[1]:
+                return json.dumps(self.rules)
             return f"{self.status} vz {w.INSTANCE}"
         if cmd == "shell":
+            if "wg show" in args[-1]:
+                return self.wg
+            if "restart" in args:
+                self.actions.append((cmd, *args))
+                return ""
             return self.response
         self.actions.append((cmd, *args))
         if cmd == "stop":
@@ -114,6 +122,62 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(self.tick(), "stop-unconfirmed")
         self.assertEqual(self.tick(), "cooldown")
         self.assertEqual(self.actions, [("stop", "addp-k3s")])
+
+    def enable_forward(self):
+        (w.OPS / "watch-wireguard").touch()
+        self.response = "guest-up\nok"
+        self.rules = [dict(proto="udp", guestPort=51871, hostPort=51871, hostIP="192.0.2.2")]
+        self.wg = "51871\n0\n1760000000"
+        self.lookup = subprocess.CompletedProcess([], 1, "", "")
+        w.subprocess.run.return_value = self.lookup
+        mock = patch.object(w.socket, "socket")
+        self.bind = mock.start().return_value.__enter__.return_value.bind
+        self.addCleanup(mock.stop)
+
+    def test_forward_recovery_has_separate_budget(self):
+        self.enable_forward()
+        self.assertEqual(self.tick(), "forward-missing")
+        self.assertEqual(self.tick(), "agent-restarted")
+        self.bind.assert_called_with(("192.0.2.2", 51871))
+        self.assertEqual(self.tick(), "network-cooldown")
+        self.assertEqual(self.actions, [("shell", w.VM, "--", "sudo", "-n", "systemctl",
+                                        "restart", "lima-guestagent.service")])
+        self.lookup.returncode, self.lookup.stdout = 0, "p100\nf36\nn192.0.2.2:51871\n"
+        self.assertEqual(self.tick(), "peer-stale")
+        self.wg = "51871\n1759999980\n1760000000"
+        self.assertEqual(self.tick(), "healthy")
+        self.assertNotIn("attempt", json.loads((w.OPS / "status.json").read_text()))
+
+    def test_no_reconnect_on_peer_outage_or_ambiguous_forward(self):
+        self.enable_forward()
+        self.lookup.returncode, self.lookup.stdout = 0, "p100\nf36\nn192.0.2.2:51871\n"
+        self.assertEqual([self.tick(), self.tick()], ["peer-stale"] * 2)
+        self.lookup.returncode, self.lookup.stdout = 1, ""
+        self.wg = "51871\n1759999980\n1760000000"
+        self.assertEqual(self.tick(), "network-unknown")
+        self.wg = "51871\n0\n0\n1760000000"
+        self.assertEqual(self.tick(), "network-unknown")
+        self.wg = "51871\n0\n1760000000"
+        self.lookup.stderr = "permission denied"
+        self.assertEqual(self.tick(), "network-unknown")
+        self.lookup.stderr = ""
+        self.rules *= 2
+        self.assertEqual(self.tick(), "network-unknown")
+        self.bind.assert_not_called()
+        self.assertFalse(self.actions)
+
+    def test_busy_port_missing_address_and_final_recheck(self):
+        self.enable_forward()
+        self.bind.side_effect = [OSError("busy"), OSError("no address"), None, None, OSError("busy")]
+        self.assertEqual([self.tick(), self.tick()], ["forward-unavailable"] * 2)
+        self.assertEqual([self.tick(), self.tick()], ["forward-missing", "network-cancelled"])
+        self.bind.side_effect = None
+        self.assertEqual(self.tick(), "forward-missing")
+        (w.INSTANCE / "ha.pid").write_text("101")
+        self.assertEqual(self.tick(), "forward-missing")
+        (w.OPS / "maintenance").touch()
+        self.assertEqual(self.tick(), "maintenance")
+        self.assertFalse(self.actions)
 
 
 if __name__ == "__main__":
