@@ -8,6 +8,7 @@ import (
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/client"
 	"github.com/addp/service/internal/models"
+	"github.com/addp/service/internal/repository"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -34,33 +35,33 @@ type ApplicationAccessView struct {
 	Applications []client.ApplicationOption `json:"applications,omitempty"`
 }
 
-func (s *ApplicationAccess) isOwner(ctx context.Context, a ApplicationScope) (bool, error) {
+func (s *ApplicationAccess) responsibility(ctx context.Context, a ApplicationScope) (repository.Responsibility, error) {
 	if !a.Ref.Valid() {
-		return false, commonapi.ErrBadRequest
+		return repository.Responsibility{}, commonapi.ErrBadRequest
 	}
-	db := s.db.WithContext(ctx).Where("tenant_id=? AND id=?", a.Tenant, a.Ref.ServiceID)
-	var owner uint
-	var err error
-	if a.Ref.ServiceType == "map" {
-		err = db.Model(&models.MapService{}).Select("publisher_id").Where("published=?", true).Take(&owner).Error
-	} else {
-		err = db.Model(&models.QueryService{}).Select("created_by").Take(&owner).Error
+	actor := repository.Actor(ctx)
+	if !actor.Valid(a.Tenant) || actor.Principal != a.Principal || actor.Membership != a.Membership {
+		return repository.Responsibility{}, commonapi.ErrForbidden
 	}
-	return owner != 0 && owner == a.Principal, err
+	r, err := repository.ResponsibilityFor(s.db.WithContext(ctx), actor, a.Ref.ServiceType, a.Ref.ServiceID, false)
+	if err == nil && a.Ref.ServiceType == "map" && !r.Published {
+		return r, gorm.ErrRecordNotFound
+	}
+	return r, err
 }
 
 func (s *ApplicationAccess) scope(ctx context.Context, a ApplicationScope) (*ApplicationAccessView, error) {
-	owner, err := s.isOwner(ctx, a)
+	r, err := s.responsibility(ctx, a)
 	if err != nil {
 		return nil, err
 	}
-	view := &ApplicationAccessView{Owner: owner}
+	view := &ApplicationAccessView{Owner: r.Owner}
 	var managers []uint
 	err = s.db.WithContext(ctx).Model(&models.ApplicationManager{}).Where("tenant_id=? AND service_type=? AND service_id=?", a.Tenant, a.Ref.ServiceType, a.Ref.ServiceID).Order("membership_id").Pluck("membership_id", &managers).Error
 	if err != nil {
 		return nil, err
 	}
-	view.CanManage = view.Owner || slices.Contains(managers, a.Membership)
+	view.CanManage = view.Owner || r.Manager || slices.Contains(managers, a.Membership)
 	if view.Owner {
 		view.managerIDs = managers
 	}
@@ -98,13 +99,13 @@ func (s *ApplicationAccess) Change(ctx context.Context, a ApplicationScope, targ
 		}
 		row := models.ApplicationManager{TenantID: a.Tenant, ServiceType: a.Ref.ServiceType, ServiceID: a.Ref.ServiceID, MembershipID: id}
 		if !allow {
-			return s.db.WithContext(ctx).Delete(&row).Error
+			return changeServiceAccess(ctx, s.db, a.Ref.ServiceType, a.Ref.ServiceID, true, func(tx *gorm.DB) error { return tx.Delete(&row).Error })
 		}
 		if id == a.Membership {
 			return commonapi.ErrBadRequest
 		}
 		if err = system.CheckServiceMapRecipient(ctx, id); err == nil {
-			return s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error
+			return changeServiceAccess(ctx, s.db, a.Ref.ServiceType, a.Ref.ServiceID, true, func(tx *gorm.DB) error { return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error })
 		}
 	default:
 		return commonapi.ErrBadRequest

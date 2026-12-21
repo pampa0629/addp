@@ -37,6 +37,7 @@ func openProjectionPostgresDB(t testing.TB) *gorm.DB {
 
 func TestPostgresProjectionRefreshAndLease(t *testing.T) {
 	tx := openProjectionPostgresDB(t)
+	t.Run("department_projection", func(t *testing.T) { exerciseDepartmentProjection(t, tx) })
 	exerciseProjectionRefresh(t, tx)
 	exerciseProjectionReclaim(t, tx)
 	t.Run("visible_search_page", func(t *testing.T) { exerciseVisibleSearchPage(t, tx) })

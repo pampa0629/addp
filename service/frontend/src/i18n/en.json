@@ -7,11 +7,25 @@
       "more": "More",
       "engineId": "Serving engine ID"
     },
+    "stewards": {
+      "title": "Service management",
+      "owner": "Owner",
+      "me": "You",
+      "principal": "Account ID {id}",
+      "admin": "Tenant administrator (unattributed legacy service)",
+      "managers": "Service managers",
+      "hint": "Managers maintain this service, grant access and run tests within their IAM permissions. Only the owner can change managers, transfer ownership or delete the service.",
+      "assign": "Add manager",
+      "transfer": "Transfer ownership",
+      "confirm": "Transfer ownership to membership {id}? You will lose owner privileges.",
+      "remove": "Remove management access for membership {id}? Separate invocation grants remain in effect.",
+      "empty": "No service managers assigned"
+    },
     "memberAccess": {
-      "queryScope": "This grant applies only to this query service and gives no source data access. Public access and existing tenant execution permissions still apply after revocation.",
+      "queryScope": "Members also need execution permission. This grant covers this query service only and gives no source access. Revocation leaves public access and management roles intact.",
       "queryConfirm": "Revoke access to this query service for member {id}?",
       "title": "Member access",
-      "scope": "Members of this tenant can call this WMS service only. This does not grant permission to browse, query or download the source data.",
+      "scope": "Members also need execution permission. This grant covers this WMS only and gives no source access. Revocation leaves management roles intact.",
       "grantedAt": "Granted at",
       "empty": "No authorized members",
       "confirm": "Revoke access to this WMS service for membership {id}?",

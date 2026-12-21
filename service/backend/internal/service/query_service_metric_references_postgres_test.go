@@ -33,6 +33,7 @@ func TestQueryServiceMetricReferencesAgainstPostgres(t *testing.T) {
 	if err := repository.AutoMigrate(tx); err != nil {
 		t.Fatal(err)
 	}
+	owner := models.ServiceActor{Tenant: 1, Principal: 31, Membership: 1}
 	for i, c := range []struct {
 		tenant                   uint
 		implementation, revision int
@@ -42,7 +43,7 @@ func TestQueryServiceMetricReferencesAgainstPostgres(t *testing.T) {
 		{1, 1, 5, "analytical", "active"}, {1, 2, 6, "analytical", "active"},
 		{2, 1, 6, "analytical", "active"}, {1, 1, 6, "sql", "active"},
 	} {
-		item := &models.QueryService{TenantID: c.tenant, ServiceName: fmt.Sprintf("reference_%d", i), Title: fmt.Sprintf("Reference %d", i), ConfigType: c.kind, Status: c.status,
+		item := &models.QueryService{TenantID: c.tenant, CreatedBy: owner.Principal, ServiceName: fmt.Sprintf("reference_%d", i), Title: fmt.Sprintf("Reference %d", i), ConfigType: c.kind, Status: c.status,
 			DataConfig: models.JSONB{"source_snapshot": map[string]interface{}{"metric_source": map[string]interface{}{"implementation_id": c.implementation, "revision_id": c.revision}}}}
 		if c.kind == "sql" {
 			engineID := uint(2)
@@ -54,7 +55,12 @@ func TestQueryServiceMetricReferencesAgainstPostgres(t *testing.T) {
 		}
 	}
 	repo := repository.NewQueryServiceRepository(tx)
-	filter := models.QueryServiceListFilter{MetricSource: &models.MetricSourceRequest{ImplementationID: 1, RevisionID: 6}}
+	filter := models.QueryServiceListFilter{Actor: owner, MetricSource: &models.MetricSourceRequest{ImplementationID: 1, RevisionID: 6}}
+	other := filter
+	other.Actor = models.ServiceActor{Tenant: 1, Principal: 33, Membership: 26}
+	if rows, total, err := repo.List(1, 0, 1, other); err != nil || total != 0 || len(rows) != 0 {
+		t.Fatalf("metric reference disclosed to non-manager: %#v %d %v", rows, total, err)
+	}
 	first, total, err := repo.List(1, 0, 1, filter)
 	if err != nil || total != 2 || len(first) != 1 || first[0].ServiceName != "reference_1" {
 		t.Fatalf("first page: %#v %d %v", first, total, err)
@@ -74,7 +80,7 @@ func TestQueryServiceMetricReferencesAgainstPostgres(t *testing.T) {
 	if err != nil || total != 0 {
 		t.Fatalf("empty: %d %v", total, err)
 	}
-	_, total, err = repo.List(1, 0, 20, models.QueryServiceListFilter{Search: "Reference"})
+	_, total, err = repo.List(1, 0, 20, models.QueryServiceListFilter{Actor: owner, Search: "Reference"})
 	if err != nil || total != 5 {
 		t.Fatalf("ordinary search: %d %v", total, err)
 	}
