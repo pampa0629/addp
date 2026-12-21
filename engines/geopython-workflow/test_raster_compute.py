@@ -341,6 +341,60 @@ def test_multi_raster_mosaic_independent_bands_masks_alpha_and_union(tmp_path, o
     assert [path.read_bytes() for path in sources] == originals
 
 
+@pytest.mark.parametrize('overlap', ['first', 'last'])
+def test_mosaic_multiblock_mixed_resolution_per_band_coverage(tmp_path, overlap):
+    # All eight inputs span the 512-column restoration boundary at different resolutions.
+    sources, pixels = [], []
+    for index in range(8):
+        step = 1 + index % 2
+        y, x = np.indices((32 // step, 528 // step))
+        data = np.stack([index * 10000 + 100 * y + x, x - y + index]).astype(float)
+        data[0, (x + 3 * y + index) % 7 == 1] = -9999
+        data[1, (2 * x + y + index) % 5 == 2] = -9999
+        alpha = np.where((x + y) % 11 == 3, 0., 255.)
+        path = create_raster(tmp_path / f'strip-{index}.tif', np.vstack([data, alpha[None]]),
+                             (0, step, 0, 32, 0, -step), 'EPSG:3857')
+        dataset = gdal.Open(str(path), gdal.GA_Update)
+        dataset.GetRasterBand(3).SetColorInterpretation(gdal.GCI_AlphaBand)
+        if step == 2:
+            mask = (3 * x + y) % 13 != 4
+            with gdal.config_option('GDAL_TIFF_INTERNAL_MASK', 'YES'):
+                dataset.CreateMaskBand(gdal.GMF_PER_DATASET)
+            dataset.GetRasterBand(1).GetMaskBand().WriteRaster(0, 0, x.shape[1], x.shape[0],
+                                                              (mask.astype('uint8') * 255).tobytes())
+            alpha[~mask] = 0
+        dataset = None
+        sources.append(path)
+        data[(data == -9999) | (alpha == 0)] = np.nan
+        pixels.append(data.repeat(step, axis=1).repeat(step, axis=2))
+
+    expected = np.full((2, 32, 528), np.nan)
+    for values in (pixels if overlap == 'last' else reversed(pixels)):
+        np.copyto(expected, values, where=np.isfinite(values))
+    with raster_workspace():
+        inputs = [raster_load(source_plan(path)) for path in sources]
+        result = raster_mosaic(inputs, 'EPSG:3857', [1, 1], overlap)
+        assert not list(result.workspace.glob('*.vrt'))
+        target = tmp_path / 'strips.cog.tif'
+        artifact = raster_save(result, target_plan(target), profile='cog', blocksize=128)
+        assert artifact['size_bytes'] == target.stat().st_size > 0
+        assert validate_cog(raster_load(source_plan(target)))['valid']
+        for path in (result.path, target):
+            output = gdal.Open(str(path))
+            assert output.GetGeoTransform() == (0, 1, 0, 32, 0, -1)
+            assert output.GetSpatialRef().GetAuthorityCode(None) == '3857'
+            assert output.RasterCount == 3
+            for index, values in enumerate(expected, 1):
+                band = output.GetRasterBand(index)
+                np.testing.assert_equal(read_band_values(band), values)
+                np.testing.assert_equal(read_band_values(band.GetMaskBand()), np.isfinite(values) * 255)
+            alpha_band = output.GetRasterBand(3)
+            assert alpha_band.GetColorInterpretation() == gdal.GCI_AlphaBand
+            np.testing.assert_equal(read_band_values(alpha_band), np.isfinite(expected).any(axis=0) * 255)
+            output = None
+    assert not result.workspace.exists()
+
+
 def test_multi_raster_mosaic_workflow_ref_order(tmp_path):
     paths = [create_raster(tmp_path/f'source-{index}.tif',np.full((2,2),index*10.)) for index in (1,2,3)]
     tasks = [{'id': f'load{index}', 'operator': 'raster_load', 'depends_on': [],
