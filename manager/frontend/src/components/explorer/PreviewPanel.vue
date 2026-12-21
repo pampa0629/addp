@@ -286,6 +286,10 @@
 
           <ImageSegmentation v-if="canSegmentSelectedImage" :key="selectedNode.locator" :locator="selectedNode.locator" />
 
+          <el-button v-if="offlineModelUrl" size="small" @click="previewEmbedded = !previewEmbedded">
+            {{ t(previewEmbedded ? 'manager.explorer.showSource' : 'manager.explorer.previewEmbedded') }}
+          </el-button>
+
           <!-- 下载按钮 -->
           <el-tooltip
             v-if="showDownloadControl && downloadDisabled && downloadTip"
@@ -346,6 +350,10 @@
       <el-empty :description="t('manager.explorer.metadataOnlyTitle')">
         <p>{{ t('manager.explorer.metadataOnlyDescription') }}</p>
       </el-empty>
+    </div>
+
+    <div v-else-if="previewEmbedded && offlineModelUrl" class="preview-content">
+      <Model3DPreview :data="{}" :offline-url="offlineModelUrl" />
     </div>
 
     <!-- 无可用预览组件 -->
@@ -1309,6 +1317,11 @@ const showDownloadControl = computed(() => {
   return selectedActionSupported('download') && previewMode.value !== 'node'
 })
 
+const previewEmbedded = ref(false)
+const offlineModelUrl = computed(() =>
+  showDownloadControl.value && !isMetadataOnly.value && fileExtension.value === 'HTML'
+    ? storageDownloadUrl.value : '')
+
 const downloadDisabled = computed(() => !downloadInfo.value.available)
 const downloadTip = computed(() => downloadInfo.value.reason || '')
 
@@ -1421,6 +1434,7 @@ watch(
 watch(
   () => props.selectedNode?.locator || '',
   async (locator) => {
+    previewEmbedded.value = false
     sourceDownloadController?.abort()
     sourceDownloadController = null
     downloading.value = false
