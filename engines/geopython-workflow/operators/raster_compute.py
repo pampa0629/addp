@@ -2073,6 +2073,9 @@ def raster_polygonize(input_raster, band, connectivity=4):
         feature = layer = vector = classes = mask = dataset = None
 
 
+_STATISTICS_BATCH_VALUES = 32768
+
+
 @dataclass
 class _RasterStatistics:
     total: int = 0
@@ -2113,7 +2116,7 @@ class _RasterStatistics:
                 return
 
         # Limit Python integer buffers, sharing one exact encoding per batch.
-        batch = 32768
+        batch = _STATISTICS_BATCH_VALUES
         for start in range(0, n, batch):
             part = slice(start, start + batch)
             if native:
@@ -2572,21 +2575,31 @@ def _vector_area_geometry(geometry, transform):
 
 
 def _vector_area_fractions(geometry, x, y, shape):
-    from shapely import box, intersection, area, is_valid
+    from shapely import area, box, covers, intersection, intersects, is_valid, prepare
     from shapely.errors import GEOSException
     height, width = shape
     result = np.empty(height*width, dtype=np.float64)
     try:
+        # The transformed geometry is private to this zone, reused across blocks.
+        prepare(geometry)
         for start in range(0, result.size, 4096):
             indices = np.arange(start, min(start+4096, result.size))
             rows, columns = np.divmod(indices, width)
             cells = box(x+columns, y+rows, x+columns+1, y+rows+1)
-            overlaps = intersection(cells, geometry)
+            # Only partial cells need an overlay. Test whole cells against the
+            # polygon (including holes), independently of GDAL centre coverage.
+            full = covers(geometry, cells)
+            partial = ~full & intersects(geometry, cells)
+            block = result[start:start+len(indices)]
+            block[:] = full
+            if not partial.any():
+                continue
+            overlaps = intersection(cells[partial], geometry)
             values = area(overlaps)
             if (not is_valid(overlaps).all() or not np.isfinite(values).all()
                     or np.any(values < 0) or np.any(values > 1)):
                 raise _vector_area_error('geometry')
-            result[start:start+len(indices)] = values
+            block[partial] = values
     except GEOSException as cause:
         raise _vector_area_error('geometry') from cause
     return result.reshape(shape)
@@ -2598,10 +2611,16 @@ class _VectorAreaStatistics:
     weighted: _ZoneWeights = field(default_factory=_ZoneWeights)
 
     def add(self, values, valid, fractions):
-        units, shift = _dyadic_units(fractions)
-        self.covered += Fraction(sum(units.flat), 1 << shift)
-        selected = valid & (fractions > 0)
-        self.weighted.add(values[selected].astype(np.float64), fractions[selected])
+        # Bound exact integer buffers even for a densely covered 512x512 block.
+        rows = max(1, _STATISTICS_BATCH_VALUES // fractions.shape[1])
+        for start in range(0, len(fractions), rows):
+            part = slice(start, start + rows)
+            weights = fractions[part]
+            units, shift = _dyadic_units(weights)
+            self.covered += Fraction(sum(units.flat), 1 << shift)
+            del units
+            selected = valid[part] & (weights > 0)
+            self.weighted.add(values[part][selected].astype(np.float64), weights[selected])
 
     def summary(self, scale):
         try:
@@ -2650,7 +2669,7 @@ def _vector_frequency_error(code):
 
 
 @contextmanager
-def _vector_zone_blocks(dataset, geometry, indices, all_touched, window):
+def _vector_zone_blocks(dataset, reference, geometry, indices, all_touched, window):
     """One coverage path shared by numeric and categorical polygon statistics."""
     vector = layer = feature = coverage = iterator = None
     try:
@@ -2658,7 +2677,7 @@ def _vector_zone_blocks(dataset, geometry, indices, all_touched, window):
             yield iter(())
             return
         vector = ogr.GetDriverByName('Memory').CreateDataSource('')
-        layer = vector.CreateLayer('zone', _crs(dataset.GetProjection()), ogr.wkbUnknown)
+        layer = vector.CreateLayer('zone', reference, ogr.wkbUnknown)
         feature = ogr.Feature(layer.GetLayerDefn())
         feature.SetGeometry(ogr.CreateGeometryFromWkb(geometry.wkb))
         if layer.CreateFeature(feature) != 0:
@@ -2672,7 +2691,7 @@ def _vector_zone_blocks(dataset, geometry, indices, all_touched, window):
                 coverage = gdal.GetDriverByName('MEM').Create('', width, height, 1, gdal.GDT_Byte)
                 origin = gdal.ApplyGeoTransform(transform, x, y)
                 coverage.SetGeoTransform((origin[0], transform[1], transform[2], origin[1], transform[4], transform[5]))
-                coverage.SetProjection(dataset.GetProjection())
+                coverage.SetSpatialRef(reference)
                 coverage.GetRasterBand(1).Fill(0)
                 layer.ResetReading()
                 options = ['ALL_TOUCHED='+('TRUE' if all_touched else 'FALSE')]
@@ -2710,7 +2729,8 @@ def _vector_zonal_class_frequency(input_raster, input_gdf, band, all_touched, fi
     try:
         dataset = _open(input_raster)
         try:
-            if input_gdf.crs is None or not _crs(input_gdf.crs.to_wkt()).IsSame(_crs(dataset.GetProjection())):
+            reference = _crs(dataset.GetProjection())
+            if input_gdf.crs is None or not _crs(input_gdf.crs.to_wkt()).IsSame(reference):
                 raise ValueError('CRS mismatch')
         except (ValueError, RuntimeError) as cause:
             raise _vector_frequency_error('crs') from cause
@@ -2723,7 +2743,7 @@ def _vector_zonal_class_frequency(input_raster, input_gdf, band, all_touched, fi
         for position, geometry in enumerate(geometries):
             total, classes = 0, {}
             window = _zone_window(dataset, geometry.bounds)
-            with _vector_zone_blocks(dataset, geometry, indices, all_touched, window) as blocks:
+            with _vector_zone_blocks(dataset, reference, geometry, indices, all_touched, window) as blocks:
                 for _, _, arrays, masks, covered in blocks:
                     required = covered & masks[0]
                     for alpha, valid in zip(arrays[1:], masks[1:]):
@@ -2806,7 +2826,8 @@ def raster_vector_zonal_statistics(input_raster, input_gdf, band, all_touched=Fa
         raise _vector_zonal_summary_error('columns', 'Statistics columns must not overwrite input columns')
     dataset = _open(input_raster)
     _, _, transform = _grid(dataset, error=_vector_zonal_summary_error)
-    if input_gdf.crs is None or not _crs(input_gdf.crs.to_wkt(), error=_vector_zonal_summary_error).IsSame(_crs(dataset.GetProjection())):
+    reference = _crs(dataset.GetProjection())
+    if input_gdf.crs is None or not _crs(input_gdf.crs.to_wkt(), error=_vector_zonal_summary_error).IsSame(reference):
         raise _vector_zonal_summary_error('crs', 'Vector zones and raster must have the same explicit CRS')
     if _band(dataset, band, error=_vector_zonal_summary_error).GetColorInterpretation() == gdal.GCI_AlphaBand:
         raise _vector_zonal_summary_error('alpha', 'Vector zonal statistics require a data band, not alpha')
@@ -2825,7 +2846,7 @@ def raster_vector_zonal_statistics(input_raster, input_gdf, band, all_touched=Fa
             weighted_statistics = _ZoneWeights(include_stddev=include_weighted_stddev) if weighted else None
             window = _zone_window(dataset, geometry.bounds)
             with _percentile_runs(dataset, window=window) if requested and window is not None else nullcontext() as runs:
-                with _vector_zone_blocks(dataset, geometry, [band], all_touched, window) as blocks:
+                with _vector_zone_blocks(dataset, reference, geometry, [band], all_touched, window) as blocks:
                     for x, y, arrays, masks, covered in blocks:
                         height, width = arrays[0].shape
                         required = covered & masks[0]
