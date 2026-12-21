@@ -10,7 +10,7 @@ import (
 
 func (s *Service) withEngineManagementScope(ctx context.Context, actor Actor, engineID int64, permission string,
 	requireLiveCatalog bool, operation func(*Repository, func() error) error) error {
-	return s.withEngineManagementRecipientScope(ctx, actor, engineID, permission, requireLiveCatalog, nil,
+	return s.withEngineManagementRecipientScope(ctx, actor, engineID, []string{permission}, requireLiveCatalog, nil,
 		func(tx *Repository, check func() error, _ *lockedFulfillmentRecipient) error {
 			return operation(tx, check)
 		})
@@ -18,7 +18,7 @@ func (s *Service) withEngineManagementScope(ctx context.Context, actor Actor, en
 
 // The complete Principal set precedes every Membership/Tenant/engine lock.
 // Recipient eligibility is checked only for a new write, not historical replay.
-func (s *Service) withEngineManagementRecipientScope(ctx context.Context, actor Actor, engineID int64, permission string,
+func (s *Service) withEngineManagementRecipientScope(ctx context.Context, actor Actor, engineID int64, permissions []string,
 	requireLiveCatalog bool, recipient *fulfillmentRequest, operation func(*Repository, func() error, *lockedFulfillmentRecipient) error) error {
 	if !validActor(actor) || engineID <= 0 {
 		return commonapi.ErrBadRequest
@@ -52,7 +52,15 @@ func (s *Service) withEngineManagementRecipientScope(ctx context.Context, actor 
 		if err != nil {
 			return err
 		}
-		if !hasCurrentTenantPermission(rows, actor.TenantID, permission, now) {
+		qualified := func(at time.Time) bool {
+			for _, permission := range permissions {
+				if !hasCurrentTenantPermission(rows, actor.TenantID, permission, at) {
+					return false
+				}
+			}
+			return len(permissions) > 0
+		}
+		if !qualified(now) {
 			return commonapi.ErrForbidden
 		}
 		var lockedRecipient *lockedFulfillmentRecipient
@@ -84,7 +92,7 @@ func (s *Service) withEngineManagementRecipientScope(ctx context.Context, actor 
 			if !actor.TokenExpiresAt.After(now) {
 				return commonapi.ErrUnauthorized
 			}
-			if !hasCurrentTenantPermission(rows, actor.TenantID, permission, now) {
+			if !qualified(now) {
 				return commonapi.ErrForbidden
 			}
 			if requireLiveCatalog {

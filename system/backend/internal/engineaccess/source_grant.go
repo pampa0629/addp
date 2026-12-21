@@ -110,6 +110,18 @@ func validateSourceGrantTarget(grant *sourceGrant) error {
 	if json.Unmarshal(grant.CatalogPath, &primary) != nil {
 		return commonapi.ErrBadRequest
 	}
+	if isTableWrite(grant.Action, primary) {
+		if grant.ApprovalMode != approvalModeIndependent || !validTableWriteGrant(primary, grant.NodeRecursive, grant.Action, grant.RecipientType) ||
+			len(grant.MetadataTarget)+len(grant.FileComposition)+len(grant.ScopeBoundary) != 0 {
+			return commonapi.ErrBadRequest
+		}
+		if grant.NodeRecursive == nil {
+			fp, err := authorizationfacts.NativeCandidateFingerprint(primary)
+			if err != nil || fp != grant.ItemFingerprint || !authorizationfacts.ValidItemFingerprint(grant.BoundaryHash) {
+				return commonapi.ErrBadRequest
+			}
+		}
+	}
 	if grant.NodeRecursive != nil {
 		if grant.ApprovalMode != approvalModeIndependent || grant.CatalogRequestID != nil || grant.ItemFingerprint != "" || grant.BoundaryHash != "" || len(grant.FileComposition) != 0 || len(grant.ScopeBoundary) != 0 || (shared.SourceNodeScope{Target: primary, Recursive: *grant.NodeRecursive}).Validate() != nil {
 			return commonapi.ErrBadRequest

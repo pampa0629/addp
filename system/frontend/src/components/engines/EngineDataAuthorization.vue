@@ -47,7 +47,7 @@
         </template>
       </template>
     </template>
-    <EngineSourceGrants :engine="engine" :authorization-key="authorizationKey" :authorization-ready="authorizationReady" :target-ready="directRequirements.length > 0 && directRequirements.every(row => ['complete', 'node'].includes(basisState(row.catalog_path)))" :view="workspaceView" :list-mode="workspaceTab === 'history' ? 'history' : 'current'" :requirements="directRequirements" :catalog-adapter="itemAdapter" @busy="grantBusy = $event" @close="closeGrant" @issued="reloadAfterGrant" />
+    <EngineSourceGrants :engine="engine" :authorization-key="authorizationKey" :authorization-ready="authorizationReady" :target-ready="directRequirements.length > 0 && directRequirements.every(row => ['complete', 'node'].includes(basisState(row.catalog_path)))" :view="workspaceView" :list-mode="workspaceTab === 'history' ? 'history' : 'current'" :requirements="directRequirements" :catalog-adapter="itemAdapter" :scope-adapter="adapter" @busy="grantBusy = $event" @close="closeGrant" @issued="reloadAfterGrant" />
   </section>
 </template>
 

@@ -3702,6 +3702,33 @@ func TestRunnerAgainstPostgres(t *testing.T) {
                 '{"host":"localhost","port":5432,"database":"test"}', 811, now(), now()) RETURNING id`).Scan(&sourceID); err != nil {
 		t.Fatal(err)
 	}
+	checkStage := func(version int) {
+		t.Helper()
+		var actual, publisher, approval, assigned int
+		var dirty, jpeg, html, writeAction bool
+		err := db.QueryRow(`SELECT version,dirty,
+ (SELECT count(*) FROM system.role_permissions rp JOIN system.permissions p ON rp.permission_id=p.id JOIN system.roles r ON rp.role_id=r.id WHERE p.permission_key='service.query_access.update' AND r.role_key='tenant.service_publisher'),
+ (SELECT count(*) FROM system.permissions WHERE permission_key='system.engine_access_grant.approve' AND status='active' AND tenant_customizable AND NOT delegable),
+ (SELECT count(*) FROM system.role_permissions rp JOIN system.permissions p ON rp.permission_id=p.id WHERE p.permission_key='system.engine_access_grant.approve'),
+ position('''jpeg''' in pg_get_functiondef('system.valid_source_file_composition(jsonb,jsonb,bigint)'::regprocedure))>0,
+ position('''html''' in pg_get_functiondef('system.valid_source_file_composition(jsonb,jsonb,bigint)'::regprocedure))>0,
+ (SELECT position('overwrite' in pg_get_constraintdef(oid))>0 FROM pg_constraint WHERE conrelid='system.engine_access_grants'::regclass AND conname='engine_access_grant_action')
+ FROM system.schema_migrations`).Scan(&actual, &dirty, &publisher, &approval, &assigned, &jpeg, &html, &writeAction)
+		if err != nil || actual != version || dirty || publisher != 1 || jpeg != (version >= 356) || html != (version >= 357) || approval > 1 || (approval == 1) != (version >= 358) || assigned != 0 || writeAction != (version >= 358) {
+			t.Fatalf("stage=%d actual=%d dirty=%v publisher=%d html=%v approval=%d assigned=%d write=%v err=%v", version, actual, dirty, publisher, html, approval, assigned, writeAction, err)
+		}
+		t.Logf("version=%d publisher=%d html=%t approval=%d assigned=%d write=%t", version, publisher, html, approval, assigned, writeAction)
+	}
+	for i, name := range []string{"000355_service_query_access.up.sql", "000356_jpeg_file_composition.up.sql", "000357_html_file_grants.up.sql"} {
+		_, through := migrationFilesBeforeAndThrough(t, name)
+		if err := (&Runner{DSN: dsn, FS: through, Root: DefaultMigrationsRoot, RequireCompleteHistory: true}).Run(ctx); err != nil {
+			t.Fatal(err)
+		}
+		checkStage(355 + i)
+	}
+	if err := CheckPostgresSystemStartup(ctx, db); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("database=357 required=%d dirty=false", catalog.LatestVersion)) {
+		t.Fatalf("startup must reject the clean pre-write catalog: %v", err)
+	}
 	previous, _ := migrationFilesBeforeAndThrough(t, catalog.Names[len(catalog.Names)-1])
 	if err := (&Runner{DSN: dsn, FS: previous, Root: DefaultMigrationsRoot}).Run(ctx); err != nil {
 		t.Fatalf("install previous release: %v", err)
@@ -3710,6 +3737,10 @@ func TestRunnerAgainstPostgres(t *testing.T) {
 	runner.RequireCompleteHistory = true
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("upgrade previous release: %v", err)
+	}
+	checkStage(358)
+	if err := CheckPostgresSystemStartup(ctx, db); err != nil {
+		t.Fatalf("startup after table grant migration: %v", err)
 	}
 	t.Run("existing source needs exactly the active revision", func(t *testing.T) {
 		var registration, connection int64
@@ -4457,11 +4488,13 @@ func assertServicePrincipalRuntimeConstraints(t *testing.T, db *sql.DB) {
 		platformRoleCount != 8 || platformRoleAssignmentCount != 8 {
 		t.Fatalf("service runtime catalog principals=%d clients=%d roles=%d permissions=%d platform_roles=%d platform_assignments=%d", principalCount, clientCount, roleCount, permissionCount, platformRoleCount, platformRoleAssignmentCount)
 	}
+	// Compare the exact lists in byte order. Locale-specific punctuation order
+	// otherwise changes the position of engine.read relative to engine_catalog.
 	var catalogTenantPermissions, managerTenantPermissions, metaTenantPermissions, serviceTenantPermissions, transferTenantPermissions string
 	var developTenantPermissions, copilotTenantPermissions, qualityTenantPermissions string
 	var catalogPlatformPermissions, managerPlatformPermissions, metaPlatformPermissions, developPlatformPermissions string
 	if err := db.QueryRow(`
-		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key)
+		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key COLLATE "C")
 		FROM system.roles role
 		JOIN system.role_permissions role_permission ON role_permission.role_id = role.id
 		JOIN system.permissions permission ON permission.id = role_permission.permission_id
@@ -4470,7 +4503,7 @@ func assertServicePrincipalRuntimeConstraints(t *testing.T, db *sql.DB) {
 		t.Fatalf("read tenant.catalog_runtime permissions: %v", err)
 	}
 	if err := db.QueryRow(`
-		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key)
+		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key COLLATE "C")
 		FROM system.roles role
 		JOIN system.role_permissions role_permission ON role_permission.role_id = role.id
 		JOIN system.permissions permission ON permission.id = role_permission.permission_id
@@ -4479,7 +4512,7 @@ func assertServicePrincipalRuntimeConstraints(t *testing.T, db *sql.DB) {
 		t.Fatalf("read platform.catalog_runtime permissions: %v", err)
 	}
 	if err := db.QueryRow(`
-		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key)
+		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key COLLATE "C")
 		FROM system.roles role
 		JOIN system.role_permissions role_permission ON role_permission.role_id = role.id
 		JOIN system.permissions permission ON permission.id = role_permission.permission_id
@@ -4488,7 +4521,7 @@ func assertServicePrincipalRuntimeConstraints(t *testing.T, db *sql.DB) {
 		t.Fatalf("read tenant.manager_runtime permissions: %v", err)
 	}
 	if err := db.QueryRow(`
-		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key)
+		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key COLLATE "C")
 		FROM system.roles role
 		JOIN system.role_permissions role_permission ON role_permission.role_id = role.id
 		JOIN system.permissions permission ON permission.id = role_permission.permission_id
@@ -4497,7 +4530,7 @@ func assertServicePrincipalRuntimeConstraints(t *testing.T, db *sql.DB) {
 		t.Fatalf("read tenant.meta_runtime permissions: %v", err)
 	}
 	if err := db.QueryRow(`
-		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key)
+		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key COLLATE "C")
 		FROM system.roles role
 		JOIN system.role_permissions role_permission ON role_permission.role_id = role.id
 		JOIN system.permissions permission ON permission.id = role_permission.permission_id
@@ -4506,7 +4539,7 @@ func assertServicePrincipalRuntimeConstraints(t *testing.T, db *sql.DB) {
 		t.Fatalf("read tenant.service_runtime permissions: %v", err)
 	}
 	if err := db.QueryRow(`
-		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key)
+		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key COLLATE "C")
 		FROM system.roles role
 		JOIN system.role_permissions role_permission ON role_permission.role_id = role.id
 		JOIN system.permissions permission ON permission.id = role_permission.permission_id
@@ -4515,7 +4548,7 @@ func assertServicePrincipalRuntimeConstraints(t *testing.T, db *sql.DB) {
 		t.Fatalf("read tenant.transfer_runtime permissions: %v", err)
 	}
 	if err := db.QueryRow(`
-		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key)
+		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key COLLATE "C")
 		FROM system.roles role
 		JOIN system.role_permissions role_permission ON role_permission.role_id = role.id
 		JOIN system.permissions permission ON permission.id = role_permission.permission_id
@@ -4524,7 +4557,7 @@ func assertServicePrincipalRuntimeConstraints(t *testing.T, db *sql.DB) {
 		t.Fatalf("read tenant.develop_runtime permissions: %v", err)
 	}
 	if err := db.QueryRow(`
-		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key)
+		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key COLLATE "C")
 		FROM system.roles role
 		JOIN system.role_permissions role_permission ON role_permission.role_id = role.id
 		JOIN system.permissions permission ON permission.id = role_permission.permission_id
@@ -4533,7 +4566,7 @@ func assertServicePrincipalRuntimeConstraints(t *testing.T, db *sql.DB) {
 		t.Fatalf("read tenant.copilot_runtime permissions: %v", err)
 	}
 	if err := db.QueryRow(`
-		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key)
+		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key COLLATE "C")
 		FROM system.roles role
 		JOIN system.role_permissions role_permission ON role_permission.role_id = role.id
 		JOIN system.permissions permission ON permission.id = role_permission.permission_id
@@ -4542,7 +4575,7 @@ func assertServicePrincipalRuntimeConstraints(t *testing.T, db *sql.DB) {
 		t.Fatalf("read tenant.quality_runtime permissions: %v", err)
 	}
 	if err := db.QueryRow(`
-		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key)
+		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key COLLATE "C")
 		FROM system.roles role
 		JOIN system.role_permissions role_permission ON role_permission.role_id = role.id
 		JOIN system.permissions permission ON permission.id = role_permission.permission_id
@@ -4551,7 +4584,7 @@ func assertServicePrincipalRuntimeConstraints(t *testing.T, db *sql.DB) {
 		t.Fatalf("read platform.meta_runtime permissions: %v", err)
 	}
 	if err := db.QueryRow(`
-		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key)
+		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key COLLATE "C")
 		FROM system.roles role
 		JOIN system.role_permissions role_permission ON role_permission.role_id = role.id
 		JOIN system.permissions permission ON permission.id = role_permission.permission_id
@@ -4560,7 +4593,7 @@ func assertServicePrincipalRuntimeConstraints(t *testing.T, db *sql.DB) {
 		t.Fatalf("read platform.develop_runtime permissions: %v", err)
 	}
 	if err := db.QueryRow(`
-		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key)
+		SELECT string_agg(permission.permission_key, ',' ORDER BY permission.permission_key COLLATE "C")
 		FROM system.roles role
 		JOIN system.role_permissions role_permission ON role_permission.role_id = role.id
 		JOIN system.permissions permission ON permission.id = role_permission.permission_id
@@ -4569,10 +4602,10 @@ func assertServicePrincipalRuntimeConstraints(t *testing.T, db *sql.DB) {
 		t.Fatalf("read platform.manager_runtime permissions: %v", err)
 	}
 	if catalogTenantPermissions != "develop.catalog.read,iam.department.read,iam.project_group.read,iam.tenant_membership.read,meta.authorization_facts.read,meta.catalog.read,model.catalog.read,quality.catalog.read,service.catalog.read,standard.catalog.read,standard.domain.read,standard.element.read,standard.glossary.read,system.engine_access_fulfillment.execute,system.engine_descriptor.read,workbench.catalog.read" ||
-		managerTenantPermissions != "audit.tenant_event.create,inference.runtime.execute,meta.authorization_facts.read,meta.catalog.read,meta.scan_task.execute,security.protection_projection.read,security.protection_projection.update,system.cleanup_authorization.execute,system.engine_access_initial_grant.execute,system.engine_catalog.read,system.engine_descriptor.read,system.engine.read,system.execution_authorization.execute,system.iceberg_read.create,system.manager_parquet_content.execute,system.manager_pg_read_check.execute,transfer.execution.create,transfer.execution.read,transfer.task.create,transfer.task.execute,transfer.task.read" ||
-		metaTenantPermissions != "audit.tenant_event.create,develop.production_receipt.read,manager.content_index.update,manager.upload_receipt.read,system.cleanup_authorization.execute,system.engine_catalog.read,system.engine_descriptor.read,system.engine.read,system.meta_collection.execute,transfer.production_receipt.read" ||
-		serviceTenantPermissions != "audit.tenant_event.create,meta.catalog.read,meta.lineage.create,model.metric_implementation.read,security.protection_projection.read,security.protection_projection.update,system.cleanup_authorization.execute,system.engine_catalog.read,system.engine_descriptor.read,system.engine.read,system.execution_authorization.execute,system.ontology_fact.execute,system.service_application_access.execute,system.service_map_access.execute" ||
-		transferTenantPermissions != "audit.tenant_event.create,develop.export_provenance.read,manager.export_provenance.read,manager.import_provenance.read,meta.catalog.read,meta.inspect.execute,meta.scan_task.execute,security.protection_projection.read,security.protection_projection.update,system.cleanup_authorization.execute,system.engine_access_initial_grant.execute,system.engine_catalog.read,system.engine_descriptor.read,system.engine.read,system.execution_authorization.execute,system.task_authorization.execute,system.transfer_cdc_target.execute,system.transfer_field_connection.read" ||
+		managerTenantPermissions != "audit.tenant_event.create,inference.runtime.execute,meta.authorization_facts.read,meta.catalog.read,meta.scan_task.execute,security.protection_projection.read,security.protection_projection.update,system.cleanup_authorization.execute,system.engine.read,system.engine_access_initial_grant.execute,system.engine_catalog.read,system.engine_descriptor.read,system.execution_authorization.execute,system.iceberg_read.create,system.manager_parquet_content.execute,system.manager_pg_read_check.execute,transfer.execution.create,transfer.execution.read,transfer.task.create,transfer.task.execute,transfer.task.read" ||
+		metaTenantPermissions != "audit.tenant_event.create,develop.production_receipt.read,manager.content_index.update,manager.upload_receipt.read,system.cleanup_authorization.execute,system.engine.read,system.engine_catalog.read,system.engine_descriptor.read,system.meta_collection.execute,transfer.production_receipt.read" ||
+		serviceTenantPermissions != "audit.tenant_event.create,meta.catalog.read,meta.lineage.create,model.metric_implementation.read,security.protection_projection.read,security.protection_projection.update,system.cleanup_authorization.execute,system.engine.read,system.engine_catalog.read,system.engine_descriptor.read,system.execution_authorization.execute,system.ontology_fact.execute,system.service_application_access.execute,system.service_map_access.execute" ||
+		transferTenantPermissions != "audit.tenant_event.create,develop.export_provenance.read,manager.export_provenance.read,manager.import_provenance.read,meta.catalog.read,meta.inspect.execute,meta.scan_task.execute,security.protection_projection.read,security.protection_projection.update,system.cleanup_authorization.execute,system.engine.read,system.engine_access_initial_grant.execute,system.engine_catalog.read,system.engine_descriptor.read,system.execution_authorization.execute,system.task_authorization.execute,system.transfer_cdc_target.execute,system.transfer_field_connection.read" ||
 		developTenantPermissions != "audit.tenant_event.create,inference.detection_profile.read,inference.semantic_profile.read,meta.catalog.read,meta.lineage.create,meta.scan_task.execute,security.protection_projection.read,security.protection_projection.update,system.cleanup_authorization.execute,system.develop_query_read_check.execute,system.engine_access_initial_grant.execute,system.engine_descriptor.read,system.execution_authorization.execute,system.iceberg_read.create,system.notebook_session_authorization.execute,system.workflow_private_files.execute,transfer.execution.create,transfer.execution.read" ||
 		copilotTenantPermissions != "develop.task.read,inference.runtime.execute,system.engine_descriptor.read" ||
 		qualityTenantPermissions != "meta.catalog.read,standard.domain.read,standard.element.read,system.cleanup_authorization.execute,system.engine_catalog.read,system.engine_descriptor.read,system.execution_authorization.execute" ||
