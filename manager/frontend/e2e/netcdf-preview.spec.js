@@ -787,6 +787,34 @@ for (const denied of [false, true]) test(`restores all nine globe windows atomic
   await expect(host.locator('.section-marker')).toHaveCount(2)
   expect(requests).toHaveLength(1)
   expect(fixture.lastPoint).toMatchObject({ x: 225, y: 120, indices: [44] })
+
+  // Separate Vue updates in one browser frame should only redraw this globe once.
+  const draws = await host.evaluate(async element => {
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+    await frame()
+    const gl = element.querySelector('.viewport canvas').getContext('webgl2')
+    const opacity = element.querySelector('.display-controls input[type="range"]')
+    const clear = gl.clear
+    let count = 0
+    gl.clear = function (...args) {
+      count++
+      return clear.apply(this, args)
+    }
+    try {
+      for (const value of ['75', '65']) {
+        opacity.value = value
+        opacity.dispatchEvent(new Event('input', { bubbles: true }))
+        await Promise.resolve()
+      }
+      await frame()
+      return count
+    } finally {
+      gl.clear = clear
+    }
+  })
+  expect(draws).toBe(1)
+  await expect(host.locator('.display-controls')).toContainText('65%')
+  expect(requests).toHaveLength(1)
 })
 
 test('discards early profile data when the current overview is denied or changes version', async ({ page }) => {
