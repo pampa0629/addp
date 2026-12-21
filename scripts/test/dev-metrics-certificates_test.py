@@ -115,3 +115,151 @@ class MetricsCertificatesTest(unittest.TestCase):
         (self.folder / "ca.crt").write_bytes(leaf)
         self.assertIn("failed process-meta/server.crt", certs.inspect(self.root, True)[0])
         self.assertEqual(self.leaf.read_bytes(), leaf)
+
+    def chain(self):
+        for kind in ('center', 'control'):
+            certs.openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                          "-nodes", "-keyout", self.authorities / (kind + '.key'), "-out", self.authorities / (kind + '.crt'),
+                          "-days", 15, "-subj", "/CN=test-" + kind, "-addext", "basicConstraints=critical,CA:TRUE",
+                          "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-addext", "subjectKeyIdentifier=hash")
+        for name, (kind, profile) in certs.ROLES.items():
+            path = self.root / name
+            path.parent.mkdir(mode=0o700, exist_ok=True)
+            csr = certs.openssl("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                                "-nodes", "-keyout", path.with_suffix(".key"), "-subj", "/CN=" + path.stem)
+            ext = self.root / "profile"
+            ext.write_text(profile + certs.IDENTIFIERS)
+            certs.openssl("x509", "-req", "-CA", self.authorities / (kind + ".crt"), "-CAkey", self.authorities / (kind + ".key"),
+                          "-set_serial", 3, "-days", 10, "-extfile", ext, "-out", path, data=csr)
+        for name, kind in [('center/ca', 'center'), ('query/ca', 'center'), ('deployment/control-ca', 'control'),
+                          ('deployment/source-ca', 'source'), ('admission/ca', 'source')]:
+            (self.root / (name + ".crt")).write_bytes((self.authorities / (kind + ".crt")).read_bytes())
+        external = self.root / "active"
+        external.mkdir(mode=0o700)
+        for name in ('collector.crt', 'source-ca.crt'):
+            (external / name).write_bytes((self.root / 'deployment' / name).read_bytes())
+        (external / 'control-ca.crt').write_text('independent gateway trust')
+        return external
+
+    def test_chain_rollover_preserves_trust_and_updates_actual_collector(self):
+        target = self.chain()
+        old = self.ca.read_bytes()
+        keys = {p: p.read_bytes() for p in self.root.rglob('*.key')}
+        issues = []
+        changes = certs.plan(self.root, target, ['process-meta'], time.time(), issues)
+        self.assertEqual(issues, [])
+        self.assertIn(self.leaf, changes)
+        self.assertEqual(old, self.ca.read_bytes())
+        certs.publish(changes)
+        self.assertNotEqual(old, self.ca.read_bytes())
+        self.assertEqual(keys, {p: p.read_bytes() for p in keys})
+        for p in (self.ca, self.authorities / 'control.crt', self.authorities / 'center.crt'):
+            self.assertGreater(certs.dates(p.read_text())[1], time.time() + 80 * certs.DAY)
+        self.assertEqual(self.ca.read_bytes(), (target / 'source-ca.crt').read_bytes())
+        self.assertEqual((target / 'collector.crt').read_bytes(), (self.root / 'deployment/collector.crt').read_bytes())
+        self.assertEqual((target / 'control-ca.crt').read_text(), 'independent gateway trust')
+        certs.verify_chain(changes[self.leaf][0], self.ca, 'sslserver')
+        certs.verify_chain((target / 'collector.crt').read_text(), self.ca, 'sslclient')
+        self.assertEqual({}, certs.plan(self.root, target, ['process-meta'], time.time(), []))
+
+    def test_wrong_active_copy_aborts_and_concurrent_publication_rolls_back(self):
+        target = self.chain()
+        old = self.ca.read_text()
+        (target / 'collector.crt').write_text('unexpected')
+        with self.assertRaises(ValueError):
+            certs.plan(self.root, target, ['process-meta'], time.time(), [])
+        self.assertEqual(self.ca.read_text(), old)
+        with self.assertRaises(ValueError):
+            certs.publish({self.ca: (old, 'updated'), self.leaf: ('unexpected', 'new')})
+        self.assertEqual(self.ca.read_text(), old)
+
+    def test_invalid_optional_source_is_quarantined_without_skipping_valid_sources(self):
+        target = self.chain()
+        self.issue(certs.PROFILE.replace("serverAuth", "clientAuth"))
+        issues = []
+        changes = certs.plan(self.root, target, ['process-meta'], time.time(), issues)
+        self.assertEqual(issues, ['invalid-source process-meta/server.crt'])
+        self.assertNotIn(self.leaf, changes)
+        self.assertNotIn(self.folder / 'ca.crt', changes)
+        self.assertIn(self.ca, changes)
+        self.assertIn(target / 'collector.crt', changes)
+        certs.publish(changes)
+        next_issues = []
+        self.assertEqual({}, certs.plan(self.root, target, ['process-meta'], time.time(), next_issues))
+        self.assertEqual(next_issues, issues)
+
+    def test_activation_requires_positive_live_proof_across_daily_runs(self):
+        old = self.leaf.read_text()
+        target = {self.folder: ('127.0.0.1:12345', 'infra', 'meilisearch')}
+        change = {self.leaf: (old, 'successor')}
+        with patch.object(certs, 'activate', side_effect=ValueError), patch.object(certs, 'live_certificate') as live:
+            issues = certs.apply_pending(self.root, None, target, {}, change)
+            self.assertIn('activation-failed process-meta 127.0.0.1:12345', issues)
+            live.assert_not_called()
+        with patch.object(certs, 'activate') as activate, patch.object(certs, 'live_certificate', return_value=True) as live:
+            self.assertEqual(certs.apply_pending(self.root, None, target, {}, {}), [])
+            prior, new = activate.call_args.args[-1]
+            self.assertEqual(prior['server.crt'], old.encode())
+            self.assertEqual(new['server.crt'], b'successor')
+            self.assertNotIn('server.key', new)
+            live.assert_called_once_with(self.root, '127.0.0.1:12345', 'successor')
+            self.assertEqual(certs.apply_pending(self.root, None, target, {}, {}), [])
+            activate.assert_called_once()
+
+    def test_shared_process_is_never_restarted_and_stale_endpoint_remains_visible(self):
+        target = {self.folder: ('127.0.0.1:12345', None, None)}
+        with patch.object(certs, 'activate') as activate, patch.object(certs, 'live_certificate', return_value=False):
+            issues = certs.apply_pending(self.root, None, target, {}, {})
+            self.assertIn('reload-required process-meta 127.0.0.1:12345', issues)
+            activate.assert_not_called()
+
+    def test_real_tls_endpoint_must_serve_the_exact_successor(self):
+        import http.server
+        import ssl
+        import threading
+        self.chain()
+        def probe(successor):
+            class Metrics(http.server.BaseHTTPRequestHandler):
+                def handle(self):
+                    try:
+                        super().handle()
+                    except ConnectionResetError:
+                        # A wrong leaf is rejected before sending the HTTP request.
+                        if successor == self.server.leaf:
+                            raise
+                def do_GET(self):
+                    self.send_response_only(200 if self.path == '/metrics' else 404)
+                    self.end_headers()
+                def log_message(self, *args):
+                    pass
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(self.leaf, self.key)
+            context.load_verify_locations(cafile=str(self.ca))
+            context.verify_mode = ssl.CERT_REQUIRED
+            with http.server.HTTPServer(('127.0.0.1', 0), Metrics) as server:
+                server.socket = context.wrap_socket(server.socket, server_side=True)
+                server.leaf = self.leaf.read_text()
+                server.timeout = 3
+                worker = threading.Thread(target=server.handle_request, daemon=True)
+                worker.start()
+                try:
+                    return certs.live_certificate(self.root, '127.0.0.1:' + str(server.server_port), successor)
+                finally:
+                    worker.join(4)
+        old = self.leaf.read_text()
+        new = certs.issue(self.leaf, old, self.ca, certs.PROFILE, 5)
+        self.assertFalse(probe(new))
+        self.leaf.write_text(new)
+        self.assertTrue(probe(new))
+
+    def test_owner_agent_activation_is_explicit_and_hosted_settings_fail_closed(self):
+        with patch.object(certs.shutil, 'which', return_value='/usr/bin/test'):
+            job = plistlib.loads(certs.launch_agent(self.root, activate=True))
+        self.assertEqual(job['ProgramArguments'][-4:], ['maintain', '--root', str(self.root), '--notify'])
+        from unittest.mock import Mock
+        manager = Mock()
+        for setting in ({'ENV': 'production'}, {'ADDP_ONLINE_HOST': '1'}, {'ADDP_ONLINE_HOSTED': '1'}):
+            manager.environment.return_value = dict({'ENV': 'development', 'ADDP_METRICS_TLS_DIR': str(self.root / 'center')}, **setting)
+            with self.assertRaises(ValueError):
+                certs.local_targets(self.root, manager)
+        manager.selection.assert_not_called()

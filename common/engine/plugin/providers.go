@@ -203,9 +203,11 @@ type CommitMarkerProvider interface {
 // CreatedTableCommitEvidenceProvider exposes an execution fact only after a
 // successful write commit to the very table created by the supplied preparation,
 // under the documented namespace-maintenance operating precondition.
-// False means unproven, not a failed transfer. This is never a Grant or identity.
+// False means unproven, not a failed transfer. This evidence cannot grant access by itself.
 type CreatedTableCommitEvidenceProvider interface {
 	CreatedTableCommitted() bool
+	// Empty unless this session proved the new physical table through commit.
+	CommittedTableDigest() string
 }
 
 type TableWritePreparer interface {

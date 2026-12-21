@@ -516,7 +516,8 @@ GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON cdc_business.orders TO 'cdc_work
 REVOKE CREATE ON cdc_business.orders FROM 'cdc_worker'@'%';
 SQL
     (cd "$ROOT_DIR/system/backend" && ADDP_TEST_MYSQL_CDC_REGISTRATION=1 GOWORK=off go test ./internal/service \
-        -run '^TestMySQLCDCTargetRegistrar$' -count=1 -timeout=60s -v) | tee "$WORK_DIR/cdc-registration.log"
+        -run '^Test(MySQLCDCTargetRegistrar|TableWriteNativeIdentityAgainstMySQL)$' -count=1 -timeout=60s -v) | tee "$WORK_DIR/cdc-registration.log"
+    grep -q '^--- PASS: TestTableWriteNativeIdentityAgainstMySQL ' "$WORK_DIR/cdc-registration.log"
     grep -q '^--- PASS: TestMySQLCDCTargetRegistrar ' "$WORK_DIR/cdc-registration.log"
     exit 0
 fi

@@ -121,6 +121,7 @@ func testProductionReceiptRead(t *testing.T, db *gorm.DB) {
 		record.SourceReadSet, _ = plugin.NewQueryReadSet(plugin.TabularItemPath(uint(9007199254740993), "schema", "outdoor", "source"))
 		record.SourceEngineVersions = testSourceVersions(record.SourceReadSet)
 		record.CreatedAndCommitted = true
+		record.CreatedTableDigest = strings.Repeat("a", 64)
 		encoded, err := models.EncodeTargetProduction(record)
 		if err != nil {
 			t.Fatal(err)
@@ -147,7 +148,7 @@ func testProductionReceiptRead(t *testing.T, db *gorm.DB) {
 	defer server.Close()
 	consumer := client.NewTransferClient(server.URL, productionReceiptToken("system"))
 	receipt, err := consumer.ReadProductionReceipt(t.Context(), 7, ids[0])
-	if err != nil || receipt.ExecutionID != ids[0] || !receipt.CommittedAt.Equal(committedAt) || receipt.UserOrigin != nil || receipt.Preparation != plugin.TableTargetCreated || !receipt.CreatedAndCommitted {
+	if err != nil || receipt.ExecutionID != ids[0] || !receipt.CommittedAt.Equal(committedAt) || receipt.UserOrigin != nil || receipt.Preparation != plugin.TableTargetCreated || !receipt.CreatedAndCommitted || receipt.ProductionEvidence().Objects[0].CreatedTableDigest != strings.Repeat("a", 64) {
 		t.Fatalf("shared client receipt=%+v error=%v", receipt, err)
 	}
 	if receipt.SourceReadSet == nil || receipt.SourceReadSet.Paths[0].EngineID != uint(9007199254740993) {
@@ -161,7 +162,7 @@ func testProductionReceiptRead(t *testing.T, db *gorm.DB) {
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, req)
 	var wire map[string]interface{}
-	if response.Code != 200 || response.Header().Get("Cache-Control") != "no-store" || strings.Contains(response.Body.String(), "private-sentinel") || json.Unmarshal(response.Body.Bytes(), &wire) != nil || wire["metadata"] != nil || wire["outputs"] != nil || wire["user_origin"] != nil || wire["created_and_committed"] != true {
+	if response.Code != 200 || response.Header().Get("Cache-Control") != "no-store" || strings.Contains(response.Body.String(), "private-sentinel") || json.Unmarshal(response.Body.Bytes(), &wire) != nil || wire["metadata"] != nil || wire["outputs"] != nil || wire["user_origin"] != nil || wire["created_and_committed"] != true || wire["created_table_digest"] != strings.Repeat("a", 64) {
 		t.Fatalf("unsafe receipt response: %d %s", response.Code, response.Body.String())
 	}
 }

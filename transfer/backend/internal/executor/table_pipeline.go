@@ -28,7 +28,8 @@ type TablePipelineMetrics struct {
 	PrivateImport        *production.PrivateUploadProof
 	TargetPreparation    engineplugin.TableTargetPreparation
 	// Internal Provider fact, not a public result or persisted Grant receipt.
-	TargetCreatedAndCommitted bool `json:"-"`
+	TargetTableDigest         string `json:"-"`
+	TargetCreatedAndCommitted bool   `json:"-"`
 	FieldLineage              *TableFieldLineage
 	RecordsRead               int64
 	RecordsWritten            int64
@@ -285,6 +286,7 @@ func (p *TablePipeline) Execute(ctx context.Context) (result *TablePipelineMetri
 	}
 	if evidence, ok := writer.(engineplugin.CreatedTableCommitEvidenceProvider); ok && metrics.TargetPreparation.Disposition == engineplugin.TableTargetCreated {
 		metrics.TargetCreatedAndCommitted = evidence.CreatedTableCommitted()
+		metrics.TargetTableDigest = evidence.CommittedTableDigest()
 	}
 	metrics.TargetRefs = writer.TargetRefs()
 	writerClosed = true
@@ -1344,6 +1346,12 @@ func (w *nativeTableSessionBatchWriter) CommitMarker() *resume.Marker {
 	return nil
 }
 
+func (w *nativeTableSessionBatchWriter) CommittedTableDigest() string {
+	if evidence, ok := w.session.(engineplugin.CreatedTableCommitEvidenceProvider); ok {
+		return evidence.CommittedTableDigest()
+	}
+	return ""
+}
 func (w *nativeTableSessionBatchWriter) CreatedTableCommitted() bool {
 	if evidence, ok := w.session.(engineplugin.CreatedTableCommitEvidenceProvider); ok {
 		return evidence.CreatedTableCommitted()

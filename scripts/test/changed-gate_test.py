@@ -468,10 +468,18 @@ class ChangedGateTest(unittest.TestCase):
             self.assertFalse(MODULE.documentation_only(projects + [extra]))
         guides = ["security/CLAUDE.md", "system/CLAUDE.md", "transfer/CLAUDE.md",
                   "docs/spec/testing/evidence/security.md", "docs/spec/testing/evidence/transfer.md"]
-        snapshot = {"modules": ["transfer", "security", "system"], "declarations": {}}
+        snapshot = {"modules": ["transfer", "security", "system", "workbench"], "declarations": {}}
         def owners(paths):
             return MODULE.affected_modules(self.repository, paths, release_selection=True, release_inputs=snapshot)
         self.assertEqual([], owners(guides))
+        docs = ["docs/README.md", "docs/concepts/addp术语表.md", "docs/plan/Service统一授权迁移与验收.md",
+                "docs/spec/addp数据服务消费与数据应用规范.md", "service/CLAUDE.md", "workbench/CLAUDE.md"]
+        self.assertTrue(MODULE.documentation_only(docs))
+        self.assertEqual([], owners(docs))
+        self.assertEqual(["workbench"], owners(docs + ["workbench/backend/handler.go"]))
+        self.assertEqual(["workbench"], owners(["workbench/fixtures/CLAUDE.md"]))
+        snapshot["declarations"]["scripts/test/workbench-postgres-gate.sh"] = (None, ["workbench/CLAUDE.md"])
+        self.assertEqual(["workbench"], owners(docs))
         self.assertEqual(["security"], owners(guides + ["security/backend/policy.go"]))
         self.assertEqual(["transfer"], owners(["transfer/fixtures/CLAUDE.md"]))
         snapshot["declarations"]["scripts/test/transfer-export-gate.sh"] = (None, ["transfer/CLAUDE.md"])
@@ -655,6 +663,28 @@ class ChangedGateTest(unittest.TestCase):
         self.assertFalse(MODULE.documentation_only([guide, "AGENTS.md"]))
         self.assertFalse(MODULE.documentation_only(["docs/guide/addp IAM三员初始化操作指南.md"]))
         self.assertFalse(MODULE.external_table_format_only(["common/format/external/table.go", guide]))
+
+    def test_reviewed_documentation_batch_keeps_the_deployment_consumers(self):
+        docs = [
+            MODULE.DEPLOYMENT_GUIDE, "docs/guide/微服务部署与地图服务.md",
+            "docs/spec/testing/CI与交付规范.md", "docs/spec/testing/CI作业选择与专项预算.md",
+            "docs/spec/tasks/Transfer同步执行.md", "docs/spec/workflow/DEM与水文算子.md",
+            "docs/spec/testing/scenarios/Manager与空间成果.md", "docs/ppt/一体化平台建设思路.md",
+        ]
+        self.assertTrue(MODULE.documentation_only(docs))
+        self.assertFalse(MODULE.documentation_only(docs, standalone=False))
+        for other in ("Makefile", "docs/spec/未登记.md", "monolith/deployment.py", "common/format/type.go",
+                      "docs/spec/builtin-formats/GeoPackage.md", ".github/workflows/platform-ci.yml"):
+            self.assertFalse(MODULE.documentation_only([*docs, other]), other)
+        for path in docs:
+            target = self.repository / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("# 文档\n", encoding="utf-8")
+        plan = subprocess.check_output([sys.executable, str(SCRIPT), "--repository", str(self.repository),
+                                        "--dry-run"], text=True)
+        self.assertEqual(plan.count("make test-dev-environment"), 1)
+        self.assertEqual(plan.count("test_release_unpacked_commands_and_optional_extensions"), 1)
+        self.assertNotIn("make test-platform", plan)
 
     def test_build_registration_selects_only_consumed_inputs_and_propagates_failure(self):
         site = "monolith/deployment.py"
@@ -940,6 +970,52 @@ class ChangedGateTest(unittest.TestCase):
                 GITHUB_OUTPUT=str(output)))
             fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(fields.get("format_docs"), expected)
+
+    def test_k3s_watch_keeps_release_and_documentation_checks(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        paths = ["scripts/prod/k3s-lima-watch.py", "scripts/test/k3s-lima-watch_test.py", "scripts/prod/k3s-release.md"]
+        for path in paths:
+            (self.repository / path).parent.mkdir(exist_ok=True, parents=True)
+            (self.repository / path).write_text("# baseline\n")
+        git("add", ".")
+        git("commit", "-qm", "baseline")
+        base = git("rev-parse", "HEAD")
+        output = self.repository / ".git" / "scope"
+
+        def checks(event, before=base):
+            output.write_text("")
+            MODULE.select_platform_scope(self.repository, dict(
+                ADDP_CI_EVENT=event, ADDP_CI_BEFORE=before, ADDP_CI_HEAD="HEAD",
+                ADDP_CI_PR_BASE=base, GITHUB_OUTPUT=str(output)))
+            return dict(line.split("=", 1) for line in output.read_text().splitlines())["platform_checks"]
+
+        for path in paths:
+            (self.repository / path).write_text("# changed\n")
+        git("commit", "-qam", "K3s watch")
+        for event in ("pull_request", "push"):
+            self.assertEqual("test-files", checks(event))
+        for event in ("schedule", "workflow_dispatch"):
+            self.assertEqual("full", checks(event))
+        self.assertEqual("full", checks("push", "0" * 40))
+        local = [sys.executable, str(SCRIPT), "--repository", str(self.repository), "--base-ref", base, "--dry-run"]
+        plan = subprocess.check_output(local, text=True)
+        self.assertEqual(1, plan.count("make test-k3s-release"))
+        self.assertNotIn("make test-platform", plan)
+        (self.repository / paths[-1]).write_text("[broken](missing.md)\n")
+        git("commit", "-qam", "broken link")
+        with self.assertRaisesRegex(MODULE.MODULE_GATE.ModuleGateError, "missing repository link"):
+            checks("pull_request")
+        git("rm", "-q", paths[0])
+        git("commit", "-qm", "delete watcher")
+        self.assertEqual("full", checks("pull_request"))
+        git("restore", "--source", base, paths[0])
+        git("add", paths[0])
+        git("commit", "-qm", "restore")
+        self.commit_makefile("test-platform:\n\t@true\n")
+        self.assertEqual("full", checks("pull_request"))
 
     def test_private_test_edits_share_local_and_platform_checks(self):
         def git(*args):

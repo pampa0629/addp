@@ -407,6 +407,29 @@ class RecoveryTest(unittest.TestCase):
             def recover(): return source.recover(db,config,'127.0.0.1',9443,material,check)
             yield source,db,config,fact,commands,check,recover
 
+    def test_owner_rotation_binds_both_public_pairs_and_preserves_key_and_image(self):
+        for case in ('ok', 'normal', 'key', 'prior', 'next', 'stopped'):
+            with self.subTest(case=case), self.fixture() as (source,db,config,fact,_,check,_):
+                before = {'ca.crt':b'ca.crt', 'server.crt':b'server.crt'}
+                after = {'ca.crt':b'new CA', 'server.crt':b'new leaf'}
+                material = dict(after, **{'server.key': b'server.key'})
+                rotation = (before, after) if case != 'normal' else None
+                if case == 'key': material['server.key'] = b'changed'
+                if case == 'prior': before['server.crt'] = b'changed'
+                if case == 'next': after['ca.crt'] = b'changed'
+                if case == 'stopped': fact['running'] = False
+                def apply():
+                    return source.recover(db,config,'127.0.0.1',9443,material,check,rotation=rotation)
+                if case == 'ok':
+                    self.assertIn('source recovered', apply())
+                    source.stop.assert_called_once()
+                    source.start.assert_called_once_with(db,'sha256:'+'c'*64,config,'127.0.0.1',9443,material,check)
+                else:
+                    with self.assertRaises(ValueError):
+                        apply()
+                    source.stop.assert_not_called()
+                source.build.assert_not_called()
+
     def test_cdc_recovery_is_bound_to_component_and_reuses_exact_material(self):
         for kind in ('redpanda','kafka-connect'):
             with self.subTest(kind=kind),self.fixture(kind) as (source,db,config,fact,commands,check,recover):

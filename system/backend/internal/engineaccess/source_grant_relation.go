@@ -54,6 +54,9 @@ func (s *Service) ListSourceGrantRelations(ctx context.Context, actor Actor, eng
 	if err := filter.ValidateForEngine(engineID); err != nil {
 		return nil, 0, err
 	}
+	if filter.EffectiveWrite {
+		return s.effectiveTableWrites(ctx, actor, engineID, page, size, filter)
+	}
 	rows := make([]SourceGrantRelation, 0)
 	var total int64
 	err := s.withEngineManagementScope(ctx, actor, engineID, authorization.PermissionSystemEngineAccessGrantRead, false,
@@ -63,6 +66,15 @@ func (s *Service) ListSourceGrantRelations(ctx context.Context, actor Actor, eng
 				rows, total, err = tx.listAccountGrantRelations(ctx, actor.TenantID, engineID, filter.RecipientID, page, size, filter)
 				if err != nil {
 					return err
+				}
+				// This list does not consult Meta or the Provider. Never mark an
+				// unverified write as effective on a potentially replaced table.
+				for i := range rows {
+					view := rows[i].Inspection
+					if view != nil && view.RuleCovered && isTableWrite(rows[i].Action, view.CatalogPath) {
+						view.RuleCovered = false
+						view.Reason = "write_unverified"
+					}
 				}
 				return check()
 			}

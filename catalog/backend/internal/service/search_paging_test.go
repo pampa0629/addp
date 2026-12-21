@@ -26,7 +26,12 @@ func TestSearchPagesAcrossFilteredCandidates(t *testing.T) {
 				}
 				hits[i] = map[string]any{"id": id, "_id": id, "sort": []any{1.25, 1740000000000, id}}
 			}
-			var failSecondBatch atomic.Bool
+			if provider == "meilisearch" {
+				// Invalid IDs count toward the provider offset, never toward the visible total.
+				hits[1]["id"] = "invalid-uuid"
+				hits[2]["id"] = uuid.Nil
+			}
+			var failSecondBatch, malformed atomic.Bool
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var req struct {
 					Limit  int      `json:"limit"`
@@ -47,6 +52,10 @@ func TestSearchPagesAcrossFilteredCandidates(t *testing.T) {
 					if req.Limit != len(hits) || !slices.Equal(req.Fields, []string{"id"}) {
 						t.Errorf("unexpected Meilisearch request %+v", req)
 					}
+					if malformed.Load() {
+						_ = json.NewEncoder(w).Encode(map[string]any{"hits": []any{hits[0], map[string]any{"id": 42}}})
+						return
+					}
 					if req.Offset != 0 {
 						if req.Offset != len(hits) {
 							t.Errorf("offset = %d", req.Offset)
@@ -63,6 +72,10 @@ func TestSearchPagesAcrossFilteredCandidates(t *testing.T) {
 				}
 				if req.Size != len(hits) {
 					t.Errorf("size = %d", req.Size)
+				}
+				if malformed.Load() {
+					page = slices.Clone(hits)
+					page[len(page)-1] = map[string]any{"_id": last.ID, "sort": []any{1.25, 1740000000000}}
 				}
 				if req.After != nil {
 					if len(req.After) != 3 || req.After[0] != 1.25 || req.After[1] != float64(1740000000000) || req.After[2] != hits[len(hits)-1]["id"].(uuid.UUID).String() {
@@ -102,6 +115,12 @@ func TestSearchPagesAcrossFilteredCandidates(t *testing.T) {
 			got, err = svc.List(t.Context(), 7, EntryAccess{Inventory: true}, filter)
 			if got != nil || !errors.Is(err, ErrSearchUnavailable) {
 				t.Fatalf("partial page=%+v err=%v", got, err)
+			}
+			failSecondBatch.Store(false)
+			malformed.Store(true)
+			got, err = svc.List(t.Context(), 7, EntryAccess{Inventory: true}, filter)
+			if got != nil || !errors.Is(err, ErrSearchUnavailable) {
+				t.Fatalf("malformed search response returned page=%+v err=%v", got, err)
 			}
 		})
 	}

@@ -2014,6 +2014,25 @@ def _safe_classification_values(values, valid):
     return _classification_codes(selected)
 
 
+def _classification_regions(wkb):
+    from shapely import is_empty, is_valid, multipolygons
+
+    polygons = from_wkb(wkb)
+    # One polygon per GDAL feature, never combine disconnected regions.
+    regions = multipolygons(polygons[:, None])
+    for index in np.flatnonzero(~is_valid(regions) | is_empty(regions)):
+        # Corner-connected regions can self-touch. Keep the original repair
+        # and part order, including polygonal parts of geometry collections.
+        parts = _footprint_parts(polygons[index])
+        if not parts:
+            raise ValueError('Raster grid cannot represent classification region geometry')
+        region = MultiPolygon(parts)
+        if not region.is_valid or region.is_empty:
+            raise ValueError('Classification region geometry must be valid')
+        regions[index] = region
+    return regions
+
+
 def raster_polygonize(input_raster, band, connectivity=4):
     if type(connectivity) is not int or connectivity not in (4, 8):
         raise ValueError('connectivity must be integer 4 or 8')
@@ -2052,26 +2071,36 @@ def raster_polygonize(input_raster, band, connectivity=4):
             span_y, span_x = values.shape
             classes.GetRasterBand(1).WriteRaster(x, y, span_x, span_y, encoded.tobytes(), buf_type=gdal.GDT_Int64)
             mask.GetRasterBand(1).WriteRaster(x, y, span_x, span_y, valid.astype(np.uint8).tobytes(), buf_type=gdal.GDT_Byte)
+        del category_ids
         classes.FlushCache(); mask.FlushCache()
         vector = ogr.GetDriverByName('GPKG').CreateDataSource(str(_path('.gpkg')))
-        layer = vector.CreateLayer('classes', _crs(dataset.GetProjection()), ogr.wkbPolygon)
+        # This private layer is read once in full, without spatial queries.
+        layer = vector.CreateLayer('classes', _crs(dataset.GetProjection()), ogr.wkbPolygon,
+                                   options=['SPATIAL_INDEX=NO'])
         layer.CreateField(ogr.FieldDefn('class_value', ogr.OFTInteger64))
         options = ['8CONNECTED=8'] if connectivity == 8 else []
         if gdal.Polygonize(classes.GetRasterBand(1), mask.GetRasterBand(1), layer, 0, options) != 0:
             raise ValueError('Classification polygonization failed')
         codes, geometries = [], []
+        # Flush by both feature count and WKB size. A single large region stays intact.
+        batch, batch_bytes = [], 0
         for feature in layer:
             geometry = feature.GetGeometryRef()
-            parts = _footprint_parts(from_wkb(bytes(geometry.ExportToWkb()))) if geometry else []
-            if not parts:
+            if not geometry:
                 raise ValueError('Raster grid cannot represent classification region geometry')
-            region = MultiPolygon(parts)
-            if not region.is_valid or region.is_empty:
-                raise ValueError('Classification region geometry must be valid')
+            batch.append(bytes(geometry.ExportToWkb()))
+            batch_bytes += len(batch[-1])
             codes.append(category_values[feature.GetField('class_value') - 1])
-            geometries.append(region)
+            if len(batch) == 512 or batch_bytes >= 1024 * 1024:
+                geometries.append(_classification_regions(batch))
+                batch.clear()
+                batch_bytes = 0
+        if batch:
+            geometries.append(_classification_regions(batch))
+        regions = np.concatenate(geometries) if geometries else []
+        del geometries, batch
         return gpd.GeoDataFrame({'class_value': np.asarray(codes, dtype=np.int64)},
-                                geometry=geometries, crs=dataset.GetProjection())
+                                geometry=regions, crs=dataset.GetProjection())
     finally:
         feature = layer = vector = classes = mask = dataset = None
 

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/infra/database"
 	platformmysql "github.com/addp/common/infra/database/mysql"
 	"github.com/addp/common/production"
@@ -54,6 +56,86 @@ func TestSourceGrantWriterAgainstMySQL(t *testing.T) {
 	if err != nil || prior.IssuerPrincipalID == nil || prior.IssuerMembershipID == nil {
 		t.Fatalf("production source fixture: %v", err)
 	}
+	t.Run("table write grants on MySQL", func(t *testing.T) {
+		path := plugin.TabularItemPath(84, "database", "sales", "orders")
+		b, err := authorizationfacts.NativeCandidateBinding(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var version int64
+		if err := repo.db.Raw("SELECT authorization_version FROM principals WHERE id=40001").Row().Scan(&version); err != nil {
+			t.Fatal(err)
+		}
+		reason := "write fixture"
+		cmd := sourceGrant{RequestID: uuid.New(), ApprovalMode: "independent", TenantID: 7, EngineID: 84, RecipientType: "user", RecipientID: 40001, Action: "insert", ExpiryMode: "until_revoked", OperatorPrincipalID: 40001, OperatorMembershipID: 50001, OperatorAuthorizationVersion: version, Reason: &reason}
+		recursive := true
+		hash := strings.Repeat("a", 64)
+		var ids []uuid.UUID
+		for depth := 1; depth <= 3; depth++ {
+			target := path
+			target.Segments = target.Segments[:depth]
+			cmd.RequestID = uuid.New()
+			cmd.CatalogPath, _ = json.Marshal(target)
+			cmd.NodeRecursive = &recursive
+			if depth == 3 {
+				cmd.NodeRecursive = nil
+				cmd.ItemFingerprint = b.ItemFingerprint
+				cmd.BoundaryHash = hash
+			}
+			if err := repo.transaction(ctx, func(tx *Repository) error { return tx.insertSourceGrant(ctx, &cmd) }); err != nil {
+				t.Fatalf("depth %d: %v", depth, err)
+			}
+			ids = append(ids, cmd.RequestID)
+		}
+		observe := func(hash string, want int) {
+			rows, err := repo.currentTableWrites(ctx, 7, 40001, path, b.ItemFingerprint, hash)
+			if err != nil || (want == 0 && len(rows) > 0) || (want > 0 && (len(rows) != 1 || len(rows[0].Inspection.Sources) != want)) {
+				t.Fatalf("want %d sources: %+v %v", want, rows, err)
+			}
+		}
+		observe(hash, 3)
+		observe(strings.Repeat("b", 64), 2)
+		for i, id := range ids {
+			rev := GrantRevocation{RequestID: id, RevokedByPrincipalID: 40001, RevokedByMembershipID: 50001, Reason: "withdraw one", RevokedRequestIDs: []uuid.UUID{id}}
+			if err := repo.insertGrantRevocation(ctx, &rev); err != nil {
+				t.Fatal(err)
+			}
+			observe(hash, 2-i)
+		}
+		// Only the department includes the test user. The project group
+		// must not contribute a second source, even for the same scope.
+		for _, kind := range []string{"department", "project_group"} {
+			for _, action := range []string{"delete", "overwrite", "create", "alter_schema", "drop"} {
+				grant := cmd
+				grant.RequestID = uuid.New()
+				grant.RecipientType, grant.Action = kind, action
+				grant.RecipientID = 41001
+				if kind == "project_group" {
+					grant.RecipientID = 42001
+				}
+				grant.ItemFingerprint, grant.BoundaryHash = "", ""
+				grant.NodeRecursive = &recursive
+				grant.CatalogPath, _ = json.Marshal(plugin.TabularNamespacePath(84, "database", "sales"))
+				if err := repo.transaction(ctx, func(tx *Repository) error { return tx.insertSourceGrant(ctx, &grant) }); err != nil {
+					t.Fatalf("%s %s: %v", kind, action, err)
+				}
+			}
+		}
+		rows, err := repo.currentTableWrites(ctx, 7, 40001, path, b.ItemFingerprint, hash)
+		if err != nil || len(rows) != 4 {
+			t.Fatalf("effective organization table grants: %+v %v", rows, err)
+		}
+		for i, want := range []string{"alter_schema", "delete", "drop", "overwrite"} {
+			row := rows[i]
+			if row.Action != want || len(row.Inspection.Sources) != 1 || row.Inspection.Sources[0].RecipientType != "department" {
+				t.Fatalf("wrong source for %s: %+v", want, row)
+			}
+		}
+		adjacent := plugin.TabularItemPath(84, "database", "sales2", "orders")
+		if rows, err := repo.currentTableWrites(ctx, 7, 40001, adjacent, b.ItemFingerprint, hash); err != nil || len(rows) != 0 {
+			t.Fatalf("adjacent database: %+v %v", rows, err)
+		}
+	})
 	actor := Actor{TenantID: prior.TenantID, PrincipalID: *prior.IssuerPrincipalID, MembershipID: *prior.IssuerMembershipID}
 	executionID, resultID := uuid.New(), uuid.New()
 	ref := production.Reference{Owner: "transfer", ExecutionID: executionID.String(), ResultID: resultID.String()}

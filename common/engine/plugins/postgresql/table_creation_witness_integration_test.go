@@ -2,6 +2,7 @@ package postgresql
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"testing"
@@ -88,7 +89,7 @@ func TestIntegrationPostgresPrepareTableWriteCreationWitness(t *testing.T) {
 			}
 			defer session.Abort(context.Background())
 			evidence := session.(plugin.CreatedTableCommitEvidenceProvider)
-			if evidence.CreatedTableCommitted() {
+			if evidence.CreatedTableCommitted() || evidence.CommittedTableDigest() != "" {
 				t.Fatal("open session became commit evidence")
 			}
 			if scenario == "namespace_rename" {
@@ -170,6 +171,19 @@ func TestIntegrationPostgresPrepareTableWriteCreationWitness(t *testing.T) {
 				t.Fatalf("close error=%v failure=%v", closeErr, failure)
 			}
 			wantEvidence := scenario == "commit" || scenario == "empty"
+			wantDigest := ""
+			if wantEvidence {
+				var native string
+				if err := db.QueryRowContext(ctx, `SELECT concat_ws('/',(pg_control_system()).system_identifier,d.oid,n.oid,c.oid)
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_database d ON d.datname=current_database()
+ WHERE n.nspname=$1 AND c.relname=$2`, schema, scenario).Scan(&native); err != nil {
+					t.Fatal(err)
+				}
+				wantDigest = fmt.Sprintf("%x", sha256.Sum256([]byte(native)))
+			}
+			if evidence.CommittedTableDigest() != wantDigest {
+				t.Fatal("unexpected committed table identity")
+			}
 			if got := evidence.CreatedTableCommitted(); got != wantEvidence {
 				t.Fatalf("created+committed=%v want=%v", got, wantEvidence)
 			}

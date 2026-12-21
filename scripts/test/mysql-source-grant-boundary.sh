@@ -26,6 +26,23 @@ test "$result" = 3
 admin < "$work/source-triggers.sql"
 "$work/system-server" prepare-database system > "$work/source-replay.sql"
 test ! -s "$work/source-replay.sql"
+# v18 already has HTML. Only the action constraint changes on upgrade.
+admin <<'SQL'
+ALTER TABLE engine_access_grants DROP CHECK ck_table_write_grant_action,
+ ADD CONSTRAINT ck_source_grant_action CHECK ((operator_authorization_version>0 AND
+ (action IN ('read','metadata_read') OR
+ (action='create' AND approval_mode='independent' AND recipient_type='user'
+ AND expiry_mode='at_time' AND node_recursive=0
+ AND JSON_UNQUOTE(JSON_EXTRACT(catalog_path,'$.segments[last].kind'))='directory'))) IS TRUE);
+UPDATE startup_schema_revision SET version=18,pending_version=0 WHERE owner='system_source_grant_catalog';
+SQL
+for attempt in 1 2; do
+    "$work/system-server" prepare-database system > "$work/v19-replay.sql"
+    test ! -s "$work/v19-replay.sql"
+    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 19
+    test "$(admin <<<"SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema='system' AND trigger_name='source_grant_html_item_target'")" = 1
+    test "$(admin <<<"SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_schema='system' AND table_name='engine_access_grants' AND constraint_name='ck_table_write_grant_action'")" = 1
+done
 # Reconstruct the exact v17 definition without HTML.
 awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_html_item_target$/{emit=1}
     emit {sub("source_grant_html_item_target","source_grant_topic_item_target"); gsub(",\047html\047",""); sub("WHEN \047html\047 THEN \047main\047 ",""); print}
@@ -165,7 +182,7 @@ for revision in 4 5 6 7 8 9 10 12 13 14 15 16 17; do
     done
     test "$result" = 0
     test "$(admin <<<"$guard_count")" = 0
-    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 18
+    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 19
     "$work/system-server" prepare-database system > "$work/node-replay.sql"
     test ! -s "$work/node-replay.sql"
 done
@@ -175,6 +192,10 @@ INSERT INTO principals(id,principal_type) VALUES(40001,'user');
 INSERT INTO users(id,display_name) VALUES(40001,'Source writer fixture');
 INSERT INTO tenant_memberships(id,tenant_id,principal_id,source_type,joined_at)
 VALUES(50001,7,40001,'manual',NOW(6));
+INSERT INTO departments(id,tenant_id,code,name) VALUES(41001,7,'writers','Writers');
+INSERT INTO project_groups(id,tenant_id,code,name) VALUES(42001,7,'reviewers','Reviewers');
+INSERT INTO department_memberships(tenant_id,department_id,tenant_membership_id,membership_type)
+VALUES(7,41001,50001,'primary');
 UPDATE oauth_clients SET status='active',client_secret_hash='isolated-unusable-test-hash'
 WHERE client_id IN ('addp-transfer','addp-manager');
 INSERT INTO tenant_memberships(id,tenant_id,principal_id,source_type,joined_at)
