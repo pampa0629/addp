@@ -52,14 +52,14 @@ func (r *Repository) persistMySQLSourceGrant(ctx context.Context, grant *sourceG
 		id = &grant.RequestID
 	}
 	err := r.db.WithContext(ctx).Exec(`CALL system.persist_source_grant(
-		?,?,?,?,?, ?,?,?,?, ?,?,?, ?,?,?, ?,?, ?,?,?,?, ?,?,?, ?,?,?, ?,?)`,
+		?,?,?,?,?, ?,?,?,?, ?,?,?, ?,?,?, ?,?, ?,?,?,?, ?,?,?, ?,?,?, ?,?,?)`,
 		fields.ApprovalMode, id, fields.TenantID, fields.EngineID, mysqlGrantJSON(fields.CatalogPath),
 		fields.CatalogRequestID, fields.NodeRecursive, fields.ItemFingerprint, fields.BoundaryHash,
 		mysqlGrantJSON(fields.FileComposition), mysqlGrantJSON(fields.ScopeBoundary), mysqlGrantJSON(fields.MetadataTarget),
 		fields.RecipientType, fields.RecipientID, fields.Action, fields.ExpiryMode, fields.ExpiresAt,
 		fields.OperatorPrincipalID, fields.OperatorMembershipID, fields.OperatorAuthorizationVersion, fields.Reason,
 		fields.ProducerOwner, fields.ProductionExecutionID, fields.ProductionResultID,
-		fields.UploadID, fields.IssuerPrincipalID, fields.IssuerMembershipID, recordedAt, denial,
+		fields.UploadID, fields.IssuerPrincipalID, fields.IssuerMembershipID, recordedAt, denial, fields.CreatorOriginID,
 	).Error
 	if err != nil || grant == nil {
 		return err

@@ -27,12 +27,15 @@ func (s *ExecutionEngineService) beginTableTargetProduction(ctx context.Context,
 		return "", empty, fmt.Errorf("target production requires the active execution lease")
 	}
 	businessPath := plugin.EngineCatalogPathWithoutRoot(target.Path)
+	if len(businessPath.Segments) != 2 {
+		return "", empty, fmt.Errorf("invalid production target path")
+	}
 	parts := make([]string, len(businessPath.Segments))
 	for i, segment := range businessPath.Segments {
 		parts[i] = segment.Name
 	}
 	locator := (&resourcetree.ResourceLocator{EngineID: target.Path.EngineID, Path: parts, Type: resourcetree.TypeTable}).ToURI()
-	if err := s.executionService.taskRepo.BeginTargetProduction(ctx, lease, locator, target.EngineVersion); err != nil {
+	if err := s.executionService.taskRepo.BeginTargetProduction(ctx, lease, locator, target.EngineVersion, businessPath.Segments[0].Term); err != nil {
 		return "", empty, fmt.Errorf("persist target production intent: %w", err)
 	}
 	return locator, lease, nil

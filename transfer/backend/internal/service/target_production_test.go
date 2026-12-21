@@ -1,6 +1,9 @@
 package service
 
 import (
+	"github.com/addp/common/engine/plugins/mysql"
+	"github.com/google/uuid"
+	"strings"
 	"testing"
 
 	plugin "github.com/addp/common/engine/plugin"
@@ -43,6 +46,41 @@ func TestBeginTargetProductionUsesActualCatalogBusinessPath(t *testing.T) {
 	}
 }
 
+func TestMySQLProductionReceiptsKeepDatabaseAndCreationIdentity(t *testing.T) {
+	db := newExecutionServiceTestDB(t)
+	task := createExecutionServiceTestTask(t, db)
+	item := createExecutionServiceTestExecution(t, db, task, execution.ExecutionStatusRunning)
+	item.ExecutionID = uuid.NewString()
+	svc := NewExecutionService(db, execution.NewTaskExecutionRepository(db))
+	bindExecutionServiceTestLease(t, db, svc, &item)
+	engine := &ExecutionEngineService{executionService: svc}
+	pipeline := &executor.TableTransferExecutor{TargetNativePreparer: &mysql.MySQLPlugin{}}
+	target := executor.TableTargetPlan{EngineVersion: 1, Kind: executor.TableEndpointNative, Path: plugin.TabularItemPath(27, "database", "outdoor", "persons")}
+	ctx := t.Context()
+	locator, lease, err := engine.beginTableTargetProduction(ctx, &task, &item, uint(item.ID), target, pipeline)
+	if err != nil || locator == "" {
+		t.Fatal("missing MySQL production intent", err)
+	}
+	if err := svc.taskRepo.RecordTargetPreparation(ctx, lease, locator, plugin.TableTargetPreparation{Disposition: plugin.TableTargetCreated}); err != nil {
+		t.Fatal(err)
+	}
+	sources, _ := plugin.NewQueryReadSet(plugin.TabularItemPath(3, "schema", "outdoor", "source"))
+	commit := func(digest string) error {
+		return svc.taskRepo.RecordTargetCommit(ctx, lease, locator, sources, true, digest, nil, testSourceVersions(sources))
+	}
+	if commit("") == nil {
+		t.Fatal("unproven MySQL creation accepted")
+	}
+	digest := strings.Repeat("d", 64)
+	if err := commit(digest); err != nil {
+		t.Fatal(err)
+	}
+	result, err := svc.ReadProductionReceipt(ctx, task.TenantID, item.ExecutionID)
+	if err != nil || result.Target.Segments[1].Term != "database" || result.CreatedTableDigest != digest || !result.CreatedAndCommitted {
+		t.Fatal("MySQL commit evidence not preserved", err)
+	}
+}
+
 func TestProductionEvidenceSurvivesUpdatesAndRetry(t *testing.T) {
 	db := newExecutionServiceTestDB(t)
 	task := createExecutionServiceTestTask(t, db)
@@ -64,7 +102,7 @@ func TestProductionEvidenceSurvivesUpdatesAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	locator := "addp://engine/2/path/outdoor/persons?type=table"
-	if err := svc.taskRepo.BeginTargetProduction(t.Context(), lease, locator, 1); err != nil {
+	if err := svc.taskRepo.BeginTargetProduction(t.Context(), lease, locator, 1, plugin.EngineCatalogTermSchema); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.taskRepo.RecordTargetPreparation(t.Context(), lease, locator, plugin.TableTargetPreparation{Disposition: plugin.TableTargetRecreated}); err != nil {
@@ -107,7 +145,7 @@ func TestProductionEvidenceSurvivesUpdatesAndRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.taskRepo.BeginTargetProduction(t.Context(), retryLease, locator, 1); err != nil {
+	if err := svc.taskRepo.BeginTargetProduction(t.Context(), retryLease, locator, 1, plugin.EngineCatalogTermSchema); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.First(&retried, retry.ID).Error; err != nil {

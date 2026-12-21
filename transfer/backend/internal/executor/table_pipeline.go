@@ -1192,7 +1192,11 @@ func (t *nativeTableBatchTarget) Open(ctx context.Context, tableInfo *datatype.T
 		}
 	}
 	fields := tableInfoFields(tableInfo)
-	if t.tableSessionProvider != nil && isCopyWriteMethod(t.writeOptions.Method) {
+	// A newly observed MySQL table needs one transaction through the final
+	// commit even when the plan spells out its insert method.
+	method := strings.ToLower(strings.TrimSpace(t.writeOptions.Method))
+	createdInsert := t.preparation.CreationWitness != "" && len(t.path.Segments) == 3 && t.path.Segments[1].Term == engineplugin.EngineCatalogTermDatabase && (method == "insert" || method == "mysql_insert")
+	if t.tableSessionProvider != nil && (isCopyWriteMethod(method) || createdInsert) {
 		if t.replace && !t.managedExisting {
 			t.effectsPossible = true
 		}

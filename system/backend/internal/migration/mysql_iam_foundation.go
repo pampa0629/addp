@@ -100,7 +100,13 @@ func MigrateMySQLEngineDelegations(db *gorm.DB) error {
 }
 
 const mysqlSourceGrantCatalogOwner = "system_source_grant_catalog"
-const mysqlSourceGrantCatalogVersion = 19
+const mysqlSourceGrantCatalogVersion = 20
+
+//go:embed mysql_source_grant_relation_v19.sql
+var mysqlGrantRelationV19 string
+
+//go:embed mysql_source_grant_creator_relation.sql
+var mysqlGrantCreatorRelation string
 
 //go:embed mysql_source_grant_node.sql
 var mysqlSourceGrantNode string
@@ -298,6 +304,9 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
                 (audience IN ('model','quality','develop','transfer','service','duckdb','spark','ontology','trino'))`).Error
 		}
 		if owner == mysqlSourceGrantCatalogOwner {
+			if err := installCreatorGrantOrigin(conn); err != nil {
+				return err
+			}
 			if err := installCreateGrantAction(conn); err != nil {
 				return err
 			}
@@ -407,6 +416,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 
 			// Install the replacement guards before retiring the old guards.
 			withOld := append([]string{}, triggers...)
+			retired = append(retired, retiredGuard{"source_grant_active_relation", mysqlGrantRelationV19})
 			var retireNames []string
 			for _, old := range retired {
 				var present bool
@@ -416,7 +426,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 				if present {
 					position := len(withOld) - 2
 					switch old.name {
-					case "source_grant_node_target", "source_receipt_item_target":
+					case "source_grant_active_relation", "source_grant_node_target", "source_receipt_item_target":
 						position = oldPosition
 					case "source_grant_namespace_node":
 						// v6 had the original item guard before the node guard.
@@ -429,6 +439,10 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 					retireNames = append(retireNames, old.name)
 				}
 			}
+			// Append after the existing item guards so their action order is
+			// unchanged until the v19 relation has been verified and retired.
+			triggers = append(triggers, mysqlGrantCreatorRelation)
+			withOld = append(withOld, mysqlGrantCreatorRelation)
 			if len(retireNames) > 0 {
 				if err := checkSystemMySQLTriggers(conn, withOld); err != nil {
 					return err
@@ -629,13 +643,17 @@ func retireExecutionTrigger(conn *gorm.DB, statement string) error {
 // Replace the unnamed action check on the original Grant table. Retain the
 // operator version check and the existing node shape and identity guards.
 func installCreateGrantAction(conn *gorm.DB) error {
-	const name = "ck_table_write_grant_action"
+	const name = "ck_creator_write_action"
+	return replaceSourceGrantCheck(conn, name, "c.check_clause LIKE '%operator_authorization_version%' AND c.check_clause LIKE '%metadata_read%'", creatorWriteCheck)
+}
+
+func replaceSourceGrantCheck(conn *gorm.DB, name, predicate, add string) error {
 	var names []string
 	if err := conn.Raw(`SELECT t.constraint_name FROM information_schema.table_constraints t
  JOIN information_schema.check_constraints c ON c.constraint_schema=t.constraint_schema AND c.constraint_name=t.constraint_name
  WHERE t.constraint_schema=DATABASE() AND t.table_name='engine_access_grants'
  AND t.constraint_type='CHECK' AND (t.constraint_name=? OR
- (c.check_clause LIKE '%operator_authorization_version%' AND c.check_clause LIKE '%metadata_read%'))`, name).Scan(&names).Error; err != nil {
+ (`+predicate+`))`, name).Scan(&names).Error; err != nil {
 		return err
 	}
 	var previous string
@@ -644,21 +662,44 @@ func installCreateGrantAction(conn *gorm.DB) error {
 			continue
 		}
 		if previous != "" || candidate == "" || strings.Contains(candidate, "`") {
-			return errors.New("ambiguous or invalid source grant action constraint")
+			return errors.New("ambiguous or invalid source grant constraint")
 		}
 		previous = candidate
 	}
-	const add = `ADD CONSTRAINT ck_table_write_grant_action CHECK ((operator_authorization_version>0 AND
+	return schema.ReplaceMySQLCheck(conn, "engine_access_grants", previous, add, slices.Contains(names, name))
+}
+
+func installCreatorGrantOrigin(conn *gorm.DB) error {
+	if !conn.Migrator().HasColumn("engine_access_grants", "creator_origin_id") {
+		if err := conn.Exec(`ALTER TABLE engine_access_grants
+ ADD COLUMN creator_origin_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin,
+ ADD UNIQUE KEY uq_creator_grant_action(creator_origin_id,action)`).Error; err != nil {
+			return err
+		}
+	}
+	const add = `ADD CONSTRAINT ck_creator_grant_origin CHECK ((
+ (approval_mode='table_creator' AND creator_origin_id IS NOT NULL AND recipient_type='user'
+  AND recipient_id=operator_principal_id AND node_recursive IS NULL AND expiry_mode='until_revoked'
+  AND action IN ('insert','update','delete','overwrite','alter_schema','drop')
+  AND catalog_request_id IS NULL AND reason IS NULL)
+ OR (creator_origin_id IS NULL AND (
+ (approval_mode='catalog' AND catalog_request_id IS NOT NULL AND catalog_request_id=request_id AND reason IS NULL)
+ OR (approval_mode='independent' AND catalog_request_id IS NULL AND reason IS NOT NULL
+     AND reason=TRIM(reason) AND CHAR_LENGTH(reason) BETWEEN 1 AND 2000)
+ OR (approval_mode IN ('task_production','upload_creation') AND catalog_request_id IS NULL AND reason IS NULL)))
+ ) IS TRUE)`
+	return replaceSourceGrantCheck(conn, "ck_creator_grant_origin", "c.check_clause LIKE '%catalog_request_id%' AND c.check_clause LIKE '%reason%'", add)
+}
+
+const creatorWriteCheck = `ADD CONSTRAINT ck_creator_write_action CHECK ((operator_authorization_version>0 AND
  (action IN ('read','metadata_read') OR
  (action='create' AND approval_mode='independent' AND recipient_type='user'
  AND expiry_mode='at_time' AND node_recursive=0
  AND JSON_UNQUOTE(JSON_EXTRACT(catalog_path,'$.segments[last].kind'))='directory') OR
- (approval_mode='independent' AND metadata_target IS NULL AND file_composition IS NULL AND scope_boundary IS NULL
+ (approval_mode IN ('independent','table_creator') AND metadata_target IS NULL AND file_composition IS NULL AND scope_boundary IS NULL
  AND catalog_path->>'$.segments[0].term'='server'
  AND recipient_type IN ('user','department','project_group') AND action IN ('insert','update','delete','overwrite','create','alter_schema','drop')
  AND (JSON_LENGTH(catalog_path,'$.segments')=1 OR catalog_path->>'$.segments[1].term' IN ('database','schema'))
  AND ((node_recursive=1 AND JSON_LENGTH(catalog_path,'$.segments') IN (1,2)) OR
  (node_recursive IS NULL AND action<>'create' AND JSON_LENGTH(catalog_path,'$.segments')=3
  AND catalog_path->>'$.segments[2].term'='table'))))) IS TRUE)`
-	return schema.ReplaceMySQLCheck(conn, "engine_access_grants", previous, add, slices.Contains(names, name))
-}

@@ -27,6 +27,9 @@ const (
 // a public execution output. A created preparation alone does not prove an
 // initial business DataItem or a successful execution.
 type TargetProduction struct {
+	// An omitted term is the original v5 PostgreSQL schema. A locator alone
+	// cannot distinguish the two namespaces.
+	NamespaceTerm        string                         `json:"namespace_term,omitempty"`
 	CreatedTableDigest   string                         `json:"created_table_digest,omitempty"`
 	TargetEngineVersion  int64                          `json:"target_engine_version,string"`
 	SchemaVersion        string                         `json:"schema_version"`
@@ -63,6 +66,12 @@ func DecodeTargetProduction(value interface{}) (TargetProduction, error) {
 	if result.SchemaVersion != TargetProductionSchema || result.TargetEngineVersion <= 0 || result.TenantID <= 0 || result.ExecutionID == "" || result.Attempt <= 0 || result.TargetLocator == "" || result.StartedAt.IsZero() ||
 		(result.RetryOfExecutionID != nil && (*result.RetryOfExecutionID == "" || *result.RetryOfExecutionID == result.ExecutionID)) {
 		return result, fmt.Errorf("incomplete target production identity")
+	}
+	if result.NamespaceTerm != "" && result.NamespaceTerm != plugin.EngineCatalogTermSchema && result.NamespaceTerm != plugin.EngineCatalogTermDatabase {
+		return result, fmt.Errorf("invalid production namespace")
+	}
+	if result.NamespaceTerm == plugin.EngineCatalogTermDatabase && result.CreatedAndCommitted && result.CreatedTableDigest == "" {
+		return result, fmt.Errorf("missing mysql production identity")
 	}
 	switch result.Phase {
 	case TargetProductionPending:

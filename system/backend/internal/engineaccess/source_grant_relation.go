@@ -124,6 +124,11 @@ func (r *Repository) activeRelationGrants(ctx context.Context, grant sourceGrant
 	target := "catalog_path = ?::jsonb AND node_recursive IS NOT DISTINCT FROM ?"
 	query := r.db.WithContext(ctx)
 	if r.db.Dialector.Name() == "mysql" {
+		if grant.CreatorOriginID == nil {
+			query = query.Where("creator_origin_id IS NULL")
+		} else {
+			query = query.Where("creator_origin_id = ?", *grant.CreatorOriginID)
+		}
 		target = "catalog_path = CAST(? AS JSON) AND node_recursive <=> ?"
 	} else {
 		query = query.Where("creator_origin_id IS NOT DISTINCT FROM ?::uuid", grant.CreatorOriginID)

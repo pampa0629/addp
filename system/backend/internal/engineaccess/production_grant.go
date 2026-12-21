@@ -108,6 +108,9 @@ func (s *Service) IssueInitialProductionGrant(ctx context.Context, actor Product
 	if err != nil {
 		return nil, err
 	}
+	if prepared.production.engineType == "mysql" && creatorBoundary == "" {
+		return s.recordInitialProductionDenial(ctx, actor, ref, "production_ineligible")
+	}
 	var result *shared.InitialProductionResult
 	err = s.withProductionRuntime(ctx, actor, ref, func(tx *Repository, runtimeCheck func() error) error {
 		// The wrapper locked the union of runtime/human principals first, so

@@ -400,7 +400,7 @@ func exerciseCreatorRights(t *testing.T, ctx context.Context, db *gorm.DB, s *Se
 	manual := original
 	reason := "independent consent"
 	manual.RequestID, manual.ApprovalMode, manual.CreatorOriginID, manual.Reason = uuid.New(), approvalModeIndependent, nil, &reason
-	if err := s.repository.insertSourceGrant(ctx, &manual); err != nil {
+	if err := s.repository.transaction(ctx, func(tx *Repository) error { return tx.insertSourceGrant(ctx, &manual) }); err != nil {
 		t.Fatal("manual source cannot coexist", err)
 	}
 	filter := SourceGrantFilter{CatalogPath: &receipt.Target}
@@ -427,7 +427,7 @@ func exerciseCreatorRights(t *testing.T, ctx context.Context, db *gorm.DB, s *Se
 		t.Fatal("manual withdrawal removed creator")
 	}
 	manual.RequestID = uuid.New()
-	if err := s.repository.insertSourceGrant(ctx, &manual); err != nil {
+	if err := s.repository.transaction(ctx, func(tx *Repository) error { return tx.insertSourceGrant(ctx, &manual) }); err != nil {
 		t.Fatal(err)
 	}
 	revoke(original.RequestID)
