@@ -4870,6 +4870,54 @@ def test_vector_rasterize_overlap_follows_current_position_not_index(tmp_path):
             ds=gdal.Open(str(result.path));np.testing.assert_array_equal(read_band_values(ds.GetRasterBand(1)),np.full((3,3),value));ds=None
 
 
+@pytest.mark.parametrize('all_touched', [False, True])
+def test_vector_rasterize_batches_preserve_order_holes_and_oversized_multipart(tmp_path, all_touched):
+    # One row with more coordinates than a normal batch. The outer ring
+    # overlaps earlier features, while the hole leaves their values intact.
+    outer = shapely.box(.1, .1, 5.9, 4.9)
+    hole = shapely.box(2.1, 1.1, 3.9, 3.9)
+    ring = shapely.segmentize(shapely.Polygon(outer.exterior, [hole.exterior]), .01)
+    multi = shapely.MultiPolygon([ring, shapely.box(6.1, .1, 6.9, .9)])
+    assert shapely.get_num_coordinates(multi) > 2048
+    geometries = [shapely.box(20, 20, 21, 21)] * 255 + [outer, multi, shapely.box(.1, .1, .3, .3)]
+    values = [1.] * 255 + [2**53-1, -(2**53-1), -3.25]
+    faces = gpd.GeoDataFrame({'code': values}, geometry=geometries, crs=3857,
+                             index=[5]*len(values)).rename_geometry('shape')
+    transform = (0, 1, 0, 5, 0, -1)
+    path = create_raster(tmp_path/'grid.tif', np.zeros((5, 7)), transform, 'EPSG:3857')
+    with raster_workspace():
+        reference = raster_load(source_plan(path))
+        for frame in (faces, faces.iloc[::-1]):
+            result = vector_rasterize(frame, reference, field='code', all_touched=all_touched)
+            visible = frame[frame.code != 1.]
+            expected = _rasterization_oracle(visible, visible.code, transform, 7, 5, all_touched)
+            ds = gdal.Open(str(result.path))
+            np.testing.assert_array_equal(ds.ReadAsArray(), expected)
+            np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(),
+                                          np.isfinite(expected)*255)
+            ds = None
+
+
+@pytest.mark.parametrize('connectivity', [4, 8])
+def test_vector_rasterize_many_regions_rotated_roundtrip_exact(tmp_path, connectivity):
+    from operators.raster_compute import raster_polygonize
+    y, x = np.indices((7, 519))
+    classes = np.array([0., -1., 2**53-1, -(2**53-1)])
+    values = classes[(2*(y % 2) + x % 2)]
+    values[(x+3*y) % 17 == 0] = -9999
+    transform = (100, 2, .5, 200, .25, -3)
+    path = create_raster(tmp_path/'classes.tif', values, transform, 'EPSG:3857')
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        regions = raster_polygonize(source, 1, connectivity)
+        result = vector_rasterize(regions, source, field='class_value')
+        ds = gdal.Open(str(result.path))
+        assert ds.GetGeoTransform() == transform and ds.GetSpatialRef().GetAuthorityCode(None) == '3857'
+        np.testing.assert_array_equal(ds.ReadAsArray(), np.where(values == -9999, np.nan, values))
+        np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(), (values != -9999)*255)
+        ds = None
+
+
 @pytest.mark.parametrize('value', [0,-1.25,2**53-1,-(2**53-1),np.int64(2**53-1),np.float32(3.25)])
 def test_vector_rasterize_accepts_finite_values_and_safe_integer_endpoints(tmp_path,value):
     import geopandas as gpd
