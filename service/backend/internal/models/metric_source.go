@@ -17,6 +17,7 @@ type RebindMetricSourceRequest struct {
 
 // QueryServiceListFilter contains management-list filters; MetricSource is an exact owner reference.
 type QueryServiceListFilter struct {
+	Actor        ServiceActor
 	Search       string
 	MetricSource *MetricSourceRequest
 }

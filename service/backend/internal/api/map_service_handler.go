@@ -12,16 +12,15 @@ import (
 	"strings"
 
 	commonapi "github.com/addp/common/api"
-	commonauth "github.com/addp/common/authorization"
 	"github.com/addp/common/client"
 	auth "github.com/addp/common/middleware/auth"
 	i18n "github.com/addp/common/middleware/i18n"
-	serviceauthorization "github.com/addp/service/internal/authorization"
 	"github.com/addp/service/internal/geoserver"
 	"github.com/addp/service/internal/iserver"
 	"github.com/addp/service/internal/mapserver"
 	"github.com/addp/service/internal/models"
 	"github.com/addp/service/internal/postgis"
+	"github.com/addp/service/internal/repository"
 	"github.com/addp/service/internal/service"
 	"github.com/addp/service/internal/wms"
 	"github.com/gin-gonic/gin"
@@ -32,8 +31,8 @@ type mapServiceHandler struct{ maps *service.MapService }
 
 type mapServiceDTO struct {
 	models.MapService
-	URL           string `json:"wms_url,omitempty"`
-	PublisherSelf bool   `json:"publisher_self"`
+	URL          string `json:"wms_url,omitempty"`
+	ServiceOwner bool   `json:"service_owner"`
 }
 
 // @Summary 列出地图定义 | List map definitions
@@ -43,13 +42,18 @@ type mapServiceDTO struct {
 // @x-addp-required-permissions ["service.definition.read"]
 // @Router /maps [get]
 func (h mapServiceHandler) List(c *gin.Context) {
-	items, err := h.maps.List(c.Request.Context(), tenantIDValue(c))
+	commonapi.NoStore(c)
+	items, err := h.maps.List(c.Request.Context(), tenantIDValue(c), hasTenantQueryExecutionPermission(c, tenantIDValue(c)))
 	if err != nil {
 		mapError(c, err)
 		return
 	}
 	data := make([]mapServiceDTO, 0, len(items))
 	for _, item := range items {
+		if !item.CanManage {
+			item.SourceItemID = 0
+			item.ServingEngineID = 0
+		}
 		data = append(data, h.dto(c, item))
 	}
 	c.JSON(http.StatusOK, gin.H{"data": data})
@@ -75,6 +79,7 @@ func (h mapServiceHandler) Create(c *gin.Context) {
 		mapError(c, err)
 		return
 	}
+	row.CanManage = true
 	c.JSON(http.StatusCreated, h.dto(c, *row))
 }
 
@@ -102,6 +107,7 @@ func (h mapServiceHandler) Publish(c *gin.Context) {
 		mapError(c, err)
 		return
 	}
+	row.CanManage = true
 	c.JSON(http.StatusOK, h.dto(c, *row))
 }
 
@@ -128,15 +134,14 @@ func (h mapServiceHandler) Offline(c *gin.Context) {
 		mapError(c, err)
 		return
 	}
+	row.CanManage = true
 	c.JSON(http.StatusOK, h.dto(c, *row))
 }
 
 func (h mapServiceHandler) dto(c *gin.Context, item models.MapService) mapServiceDTO {
-	dto := mapServiceDTO{MapService: item}
+	dto := mapServiceDTO{MapService: item, ServiceOwner: serviceActor(c).Owns(item.TenantID, item.OwnerMembershipID, item.InitialOwner())}
 	if item.Published {
 		dto.URL = h.maps.URL(item.Name)
-		_, user, ok := firstPartyUser(c)
-		dto.PublisherSelf = ok && user == item.PublisherID
 	}
 	return dto
 }
@@ -179,14 +184,14 @@ func (h mapServiceHandler) WMS(c *gin.Context) {
 			return
 		}
 		memberID = uint(membership)
-		canSelfCheck = commonauth.HasContextPermissions(current, serviceauthorization.PermissionServiceDataReadExecute)
+		canSelfCheck = hasTenantQueryExecutionPermission(c, tenant)
 	}
 	query, err := parseMapQuery(c.Request.URL.RawQuery)
 	if err != nil {
 		mapError(c, err)
 		return
 	}
-	ctx := c.Request.Context()
+	ctx := repository.WithActor(c.Request.Context(), serviceActor(c))
 	row, publication, conn, release, err := h.maps.Access(ctx, tenant, user, memberID, consumer, c.Param("serviceName"), canSelfCheck)
 	if err != nil {
 		mapError(c, err)
@@ -324,7 +329,7 @@ func mapError(c *gin.Context, err error) {
 		status, key = http.StatusServiceUnavailable, "service.map.offline"
 	case errors.Is(err, service.ErrMapDraft):
 		status, key = http.StatusConflict, "service.map.draft"
-	case errors.Is(err, service.ErrMapDenied):
+	case errors.Is(err, service.ErrMapDenied), errors.Is(err, commonapi.ErrForbidden):
 		status, key = http.StatusForbidden, i18n.MsgForbidden
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		status, key = http.StatusNotFound, "service.map.not_found"

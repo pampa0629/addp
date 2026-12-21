@@ -13,8 +13,11 @@
     <template v-if="service">
       <el-tabs v-model="tab">
         <el-tab-pane name="overview" :label="t('service.management.overview')"><slot name="overview" /></el-tab-pane>
-        <el-tab-pane name="configuration" :label="t('service.management.configuration')"><slot name="configuration" /></el-tab-pane>
+        <el-tab-pane v-if="!scoped || service.can_manage" name="configuration" :label="t('service.management.configuration')"><slot name="configuration" /></el-tab-pane>
         <el-tab-pane v-if="$slots.invoke" name="invoke" :label="t('service.management.invoke')" lazy><slot name="invoke" /></el-tab-pane>
+        <el-tab-pane v-if="scoped && service.can_manage" name="stewards" :label="t('service.stewards.title')" lazy>
+          <ServiceManagement :key="kind + service.id" :kind="kind" :service-id="service.id" @transferred="emit('back')" />
+        </el-tab-pane>
         <el-tab-pane v-if="mayManageMembers"
           name="members" :label="t('service.memberAccess.title')" lazy>
           <ServiceMemberAccess :key="kind + service.id" :kind="kind" :service-id="service.id" />
@@ -31,6 +34,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import ServiceManagement from './ServiceManagement.vue'
 import ServiceMemberAccess from './ServiceMemberAccess.vue'
 import ServiceApplicationAccess from './ServiceApplicationAccess.vue'
 import ServiceStatus from './ServiceStatus.vue'
@@ -42,12 +46,12 @@ const { t } = useI18n()
 const auth = useAuthStore()
 const tab = ref('overview')
 const showAccess = ref(false)
+const scoped = computed(() => ['map', 'query'].includes(props.kind))
 const mayManageMembers = computed(() => {
   const { kind, service } = props
-  if (kind === 'map') return service?.published && service.publisher_self && auth.hasPermission('service.map_access.update')
-  const identity = auth.authContext
-  return kind === 'query' && identity?.principal?.type === 'user' && identity.token?.type === 'first_party_access_token' &&
-    service?.created_by > 0 && String(service.created_by) === identity.principal.id && auth.hasPermission('service.query_access.update')
+  if (!service?.can_manage) return false
+  if (kind === 'map') return service.published && auth.hasPermission('service.map_access.update')
+  return kind === 'query' && auth.hasPermission('service.query_access.update')
 })
 const mayCheckAccess = computed(() => (props.kind === 'query' || (props.kind === 'map' && props.service?.published)) &&
   auth.hasPermission('service.application_access.update'))

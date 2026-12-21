@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,11 +12,13 @@ import (
 	"strings"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/authorization"
 	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/engine/plugin"
 	commonauth "github.com/addp/common/middleware/auth"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	servicei18n "github.com/addp/service/i18n"
+	serviceauthorization "github.com/addp/service/internal/authorization"
 	"github.com/addp/service/internal/models"
 	"github.com/addp/service/internal/protection"
 	svc "github.com/addp/service/internal/service"
@@ -23,10 +26,18 @@ import (
 	"github.com/gin-gonic/gin/binding"
 )
 
+type restQueryExecutor interface {
+	ExecuteQuery(context.Context, *models.QueryService, *models.QueryExecutionRequest) (*models.QueryExecutionResult, error)
+	FormatAsCSV(*models.QueryExecutionResult) ([]byte, error)
+	FormatAsGeoJSON(*models.QueryExecutionResult, *models.QueryService) ([]byte, error)
+	PreviewExecutionQuery(context.Context, *models.QueryService, *models.QueryExecutionRequest) (*models.ExecutionQueryPreview, error)
+	QueryProtectionOptions(context.Context, uint, *models.QueryProtectionOptionsRequest) (*models.QueryProtectionOptionsResponse, error)
+}
+
 // QueryServiceHandler 处理查询服务相关的 HTTP 请求
 type QueryServiceHandler struct {
 	svc                  *svc.QueryServiceService
-	executorSvc          *svc.QueryExecutorService
+	executorSvc          restQueryExecutor
 	executionAuditWriter QueryExecutionAuditWriter
 	queryAccess          *svc.QueryAccess
 }
@@ -73,7 +84,7 @@ func (h *QueryServiceHandler) CreateService(c *gin.Context) {
 	tenantID := tenantIDValue(c)
 	userID := userIDValue(c)
 
-	if tenantID == 0 || userID == 0 {
+	if !serviceActor(c).Valid(tenantID) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Missing tenant_id or user_id in token"})
 		return
 	}
@@ -95,6 +106,7 @@ func (h *QueryServiceHandler) CreateService(c *gin.Context) {
 		return
 	}
 
+	result.ServiceOwner = serviceActor(c).Owns(tenantIDValue(c), result.OwnerMembershipID, result.CreatedBy)
 	c.JSON(http.StatusCreated, result)
 }
 
@@ -115,6 +127,7 @@ func (h *QueryServiceHandler) CreateService(c *gin.Context) {
 // @Router /query [get]
 // @Security BearerAuth
 func (h *QueryServiceHandler) ListServices(c *gin.Context) {
+	commonapi.NoStore(c)
 	tenantID := tenantIDValue(c)
 	if tenantID == 0 {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Missing tenant_id in token"})
@@ -143,13 +156,18 @@ func (h *QueryServiceHandler) ListServices(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, servicei18n.MsgInvalidQueryRequest), "error_code": "invalid_query_request"})
 		return
 	}
-	results, total, err := h.svc.ListServices(tenantID, offset, limit, models.QueryServiceListFilter{Search: c.Query("search"), MetricSource: metricSource})
+	results, total, err := h.svc.ListServices(tenantID, offset, limit, models.QueryServiceListFilter{Actor: serviceActor(c), Search: c.Query("search"), MetricSource: metricSource})
 
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to list services: " + err.Error()})
 		return
 	}
 
+	actor := serviceActor(c)
+	for i := range results {
+		r := &results[i]
+		r.ServiceOwner = r.CanManage && actor.Owns(tenantID, r.OwnerMembershipID, r.CreatedBy)
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"data":  results,
 		"total": total,
@@ -221,11 +239,17 @@ func (h *QueryServiceHandler) GetService(c *gin.Context) {
 		return
 	}
 
+	if c.GetBool("queryApplicationOnly") {
+		c.JSON(http.StatusOK, models.QueryServiceDTO{ID: result.ID, Title: result.Title, ServiceName: result.ServiceName, Status: result.Status})
+		return
+	}
+	result.ServiceOwner = serviceActor(c).Owns(tenantIDValue(c), result.OwnerMembershipID, result.CreatedBy)
 	c.JSON(http.StatusOK, result)
 }
 
 // UpdateService 更新服务
 // @Summary 更新查询服务 | Update query service
+// @Description 提交状态还需启用或停用权限。 | Status updates also require publish or offline permission.
 // @Description 仅提交版本和停用状态时保留失效脱敏选择并允许停用，重新启用或任何其他配置更新仍核验当前角色方式 | A version and inactive-status-only update preserves invalid masking choices and permits deactivation; reactivation and all other configuration updates verify current role methods
 // @Tags QueryService
 // @Accept json
@@ -256,6 +280,17 @@ func (h *QueryServiceHandler) UpdateService(c *gin.Context) {
 		return
 	}
 
+	if req.Status != nil {
+		required := serviceauthorization.PermissionServiceDefinitionOffline
+		if *req.Status == "active" {
+			required = serviceauthorization.PermissionServiceDefinitionPublish
+		}
+		facts, _ := commonauth.AuthContextFromGin(c)
+		if !authorization.HasContextPermissions(facts, required) {
+			c.Status(http.StatusForbidden)
+			return
+		}
+	}
 	result, err := h.svc.UpdateService(queryProtectionContext(c), uint(id), tenantIDValue(c), &req)
 	if err != nil {
 		if writeQueryParameterDefaultsError(c, err) {
@@ -275,6 +310,7 @@ func (h *QueryServiceHandler) UpdateService(c *gin.Context) {
 		return
 	}
 
+	result.ServiceOwner = serviceActor(c).Owns(tenantIDValue(c), result.OwnerMembershipID, result.CreatedBy)
 	c.JSON(http.StatusOK, result)
 }
 
@@ -405,6 +441,7 @@ func (h *QueryServiceHandler) RefreshSourceSnapshot(c *gin.Context) {
 		c.JSON(status, gin.H{"error": commoni18n.TWithDetail(c, servicei18n.MsgSnapshotRefreshFailed, err.Error())})
 		return
 	}
+	result.ServiceOwner = serviceActor(c).Owns(tenantIDValue(c), result.OwnerMembershipID, result.CreatedBy)
 	c.JSON(http.StatusOK, result)
 }
 
@@ -691,6 +728,7 @@ func (h *QueryServiceHandler) RebindMetricSource(c *gin.Context) {
 		c.JSON(status, gin.H{"error": commoni18n.T(c, key), "error_code": code})
 		return
 	}
+	result.ServiceOwner = serviceActor(c).Owns(tenantIDValue(c), result.OwnerMembershipID, result.CreatedBy)
 	c.JSON(http.StatusOK, result)
 }
 

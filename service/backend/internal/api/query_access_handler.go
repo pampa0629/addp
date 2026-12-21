@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"strconv"
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/client"
@@ -12,21 +11,20 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// A member grant covers one private service, never the tenant consumer catalog.
+// IAM execution permission and access to this exact service are both required.
 func hasQueryExecutionAccess(c *gin.Context, row *models.QueryService, access *service.QueryAccess) bool {
 	tenant := auth.GetTenantID(c)
 	if tenant == 0 || tenant != row.TenantID {
 		return false
 	}
-	if hasTenantQueryExecutionPermission(c, tenant) {
-		return true
-	}
-	facts, ok := auth.AuthContextFromGin(c)
-	if access == nil || !ok || facts.Token.Type != "first_party_access_token" || facts.Principal.Type != "user" || facts.Delegation != nil || facts.Context.TenantMembershipID == nil {
+	a := serviceActor(c)
+	if !a.Valid(tenant) || !hasTenantQueryExecutionPermission(c, tenant) {
 		return false
 	}
-	mid, err := strconv.ParseUint(*facts.Context.TenantMembershipID, 10, 64)
-	return err == nil && access.Allows(c.Request.Context(), tenant, uint(mid), row.ID)
+	if a.Owns(tenant, row.OwnerMembershipID, row.CreatedBy) {
+		return true
+	}
+	return access != nil && access.Allows(c.Request.Context(), a, row.ID)
 }
 
 type queryAccessGrantList struct {

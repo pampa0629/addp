@@ -111,7 +111,7 @@ func SetupRouter(
 	}
 	api.Use(
 		authMiddleware.MustNewMiddleware(authMiddleware.MiddlewareConfig{SystemURL: cfg.SystemServiceURL}),
-		authMiddleware.MustNewContextGuard("tenant"),
+		authMiddleware.MustNewContextGuard("tenant"), bindServiceActor,
 	)
 	api.GET("/execution-read-scope", GetExecutionReadScope)
 	api.GET("/cleanup-executions/:execution_id/result", authMiddleware.MustNewPermissionGuard("service.cleanup_result.read", "system.cleanup.read"), NewCleanupResultHandler(db).Get)
@@ -159,6 +159,12 @@ func SetupRouter(
 		}
 
 		if systemServiceClient != nil && db != nil {
+			management := managementHandler{service.Management{DB: db, System: systemServiceClient}}
+			managers := api.Group("/management/:kind/:id")
+			managers.GET("", permission(serviceauthorization.PermissionServiceDefinitionRead), management.List)
+			managers.POST("/member-search", permission(serviceauthorization.PermissionServiceDefinitionUpdate), management.Search)
+			managers.PUT("/:target/:membership_id", permission(serviceauthorization.PermissionServiceDefinitionUpdate), management.Assign)
+			managers.DELETE("/managers/:membership_id", permission(serviceauthorization.PermissionServiceDefinitionUpdate), management.Remove)
 			handler := applicationAccessHandler{access: service.NewApplicationAccess(db, systemServiceClient)}
 			access := api.Group("/application-access/:kind/:id")
 			access.Use(permission(serviceauthorization.PermissionServiceApplicationAccessUpdate))
@@ -174,13 +180,13 @@ func SetupRouter(
 		{
 			queryAPI.POST("", permission(serviceauthorization.PermissionServiceDefinitionCreate), queryServiceHandler.CreateService)
 			queryAPI.GET("", permission(serviceauthorization.PermissionServiceDefinitionRead), queryServiceHandler.ListServices)
-			queryAPI.GET("/:id", permission(serviceauthorization.PermissionServiceDefinitionRead), queryServiceHandler.GetService)
-			queryAPI.POST("/:id/execution-query", permission(serviceauthorization.PermissionServiceDefinitionRead), queryServiceHandler.PreviewExecutionQuery)
-			queryAPI.PUT("/:id", permission(serviceauthorization.PermissionServiceDefinitionUpdate), queryServiceHandler.UpdateService)
-			queryAPI.PUT("/:id/metric-source", permission(serviceauthorization.PermissionServiceDefinitionUpdate), queryServiceHandler.RebindMetricSource)
-			queryAPI.DELETE("/:id", permission(serviceauthorization.PermissionServiceDefinitionDelete), queryServiceHandler.DeleteService)
-			queryAPI.GET("/:id/source-snapshot-diff", permission(serviceauthorization.PermissionServiceDefinitionRead), queryServiceHandler.CheckSourceSnapshot)
-			queryAPI.POST("/:id/refresh-source-snapshot", permission(serviceauthorization.PermissionServiceDefinitionUpdate), queryServiceHandler.RefreshSourceSnapshot)
+			queryAPI.GET("/:id", permission(serviceauthorization.PermissionServiceDefinitionRead), queryManagement(db, true), queryServiceHandler.GetService)
+			queryAPI.POST("/:id/execution-query", permission(serviceauthorization.PermissionServiceDefinitionRead), queryManagement(db, false), queryServiceHandler.PreviewExecutionQuery)
+			queryAPI.PUT("/:id", permission(serviceauthorization.PermissionServiceDefinitionUpdate), queryManagement(db, false), queryServiceHandler.UpdateService)
+			queryAPI.PUT("/:id/metric-source", permission(serviceauthorization.PermissionServiceDefinitionUpdate), queryManagement(db, false), queryServiceHandler.RebindMetricSource)
+			queryAPI.DELETE("/:id", permission(serviceauthorization.PermissionServiceDefinitionDelete), queryManagement(db, false), queryServiceHandler.DeleteService)
+			queryAPI.GET("/:id/source-snapshot-diff", permission(serviceauthorization.PermissionServiceDefinitionRead), queryManagement(db, false), queryServiceHandler.CheckSourceSnapshot)
+			queryAPI.POST("/:id/refresh-source-snapshot", permission(serviceauthorization.PermissionServiceDefinitionUpdate), queryManagement(db, false), queryServiceHandler.RefreshSourceSnapshot)
 			queryAPI.POST("/:id/access-grants/member-search", permission(serviceauthorization.PermissionServiceQueryAccessUpdate), queryServiceHandler.SearchAccessMembers)
 			queryAPI.GET("/:id/access-grants", permission(serviceauthorization.PermissionServiceQueryAccessUpdate), queryServiceHandler.ListAccessGrants)
 			queryAPI.PUT("/:id/access-grants/:membership_id", permission(serviceauthorization.PermissionServiceQueryAccessUpdate), queryServiceHandler.GrantAccess)
