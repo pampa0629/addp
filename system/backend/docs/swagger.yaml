@@ -1144,6 +1144,13 @@ definitions:
     type: object
   client.IcebergFilter:
     properties:
+      groups:
+        items:
+          $ref: '#/definitions/client.IcebergFilterGroup'
+        type: array
+    type: object
+  client.IcebergFilterGroup:
+    properties:
       field:
         $ref: '#/definitions/datatype.IcebergReadField'
       terms:
@@ -1205,13 +1212,13 @@ definitions:
     properties:
       execution_id:
         type: string
+      max_filter_groups:
+        type: integer
       owner_client_id:
         type: string
       reference:
         type: string
       supports_field_selection:
-        type: boolean
-      supports_filter:
         type: boolean
     type: object
   client.IcebergReadReference:
@@ -8943,10 +8950,10 @@ paths:
     post:
       consumes:
       - application/json
-      description: Manager 或 Develop 提交原操作证明、冻结的字段选择、Develop 的类型化过滤条件及源结构和本地保护事实。System
+      description: Manager 或 Develop 提交原操作证明、冻结的字段选择、Develop 的有序 AND 过滤组及源结构和本地保护事实。System
         核对当前 Grant、Meta 表 UUID 和有序字段身份。 | System verifies the original operation,
         current Grant, Meta table UUID and ordered source schema against the owner’s
-        frozen selection, typed Develop filter and protection facts.
+        frozen selection, ordered Develop filter groups and protection facts.
       parameters:
       - description: 源表与操作证明 | Source table and operation proof
         in: body
@@ -8994,9 +9001,10 @@ paths:
       consumes:
       - application/json
       description: 仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时复核原权限、字段及保护事实，服务端核对 Catalog
-        当前结构。显式选列与过滤分别要求运行时声明支持。 | Only the nominated runtime may redeem after a fresh
-        authorization, protection and field check against Meta and the live Catalog.
-        Runtime support is required separately for projections and filtering.
+        当前结构。显式选列需要运行时支持，过滤组总数不得超过运行时声明的上限。 | Only the nominated runtime may redeem
+        after a fresh authorization, protection and field check against Meta and the
+        live Catalog. Require projection support and sufficient capacity for every
+        filter group.
       parameters:
       - description: 本次执行的引用 | Execution-bound reference
         in: body

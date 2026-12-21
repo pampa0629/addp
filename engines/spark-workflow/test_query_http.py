@@ -246,6 +246,17 @@ class QueryHTTPTest(unittest.TestCase):
             query_http._iceberg_result(page, dict(lease, filter={}), 1)
         with self.assertRaises(query_http.QueryRequestError):
             query_http._iceberg_result(dict(page, filtered=True), lease, 1)
+        groups = [{'field': {'field_id': 4}, 'terms': [{'op': 'ge'}, {'op': 'lt'}]},
+                  {'field': {'field_id': 3}, 'terms': [{'op': 'not_null'}]}]
+        filtered = dict(lease, filter={'groups': groups})
+        first, second = {'field_id': 4, 'ops': ['ge', 'lt']}, {'field_id': 3, 'ops': ['not_null']}
+        matched = dict(page, applied_groups=[first, second])
+        self.assertEqual(query_http._iceberg_result(matched, filtered, 1), matched)
+        for receipt in ([], [first], [second, first], [first, first], [first, dict(second, field_id=3.0)],
+                        [dict(first, ops=['ge']), second], [first, dict(second, ops=['is_null'])],
+                        [first, dict(second, value='private')]):
+            with self.assertRaises(query_http.QueryRequestError):
+                query_http._iceberg_result(dict(page, applied_groups=receipt), filtered, 1)
         for bad in (dict(page, table_uuid='another'), dict(page, version={'snapshot_id': '14'}),
                     dict(page, query=dict(page['query'], rows=[{'id': '1', 'private': 'secret'}])),
                     dict(page, query=dict(page['query'], fields=[field, dict(field, name='private')],

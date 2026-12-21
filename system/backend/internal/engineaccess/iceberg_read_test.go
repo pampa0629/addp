@@ -43,10 +43,22 @@ func TestIcebergReadRequiresExactFieldsAndProtection(t *testing.T) {
 	direct.FieldSelection = slices.Clone(req.FieldSelection[1:])
 	direct.FieldSelection[0].Alias = "site"
 	check(direct, nil, path)
-	filter := client.IcebergFilter{Field: req.FieldSelection[0], Terms: []client.IcebergTerm{{Op: "eq", Value: &plan.Literal{Type: datatype.FieldTypeString, Text: "fixture"}}}}
+	filter := client.IcebergFilterGroup{Field: req.FieldSelection[0], Terms: []client.IcebergTerm{{Op: "eq", Value: &plan.Literal{Type: datatype.FieldTypeString, Text: "fixture"}}}}
 	filtered := direct
-	filtered.Filter = &filter
+	filtered.Filter = &client.IcebergFilter{Groups: []client.IcebergFilterGroup{filter}}
 	check(filtered, nil, path)
+	second := client.IcebergFilterGroup{Field: req.FieldSelection[1], Terms: []client.IcebergTerm{{Op: "not_null"}}}
+	filtered.Filter.Groups = append(filtered.Filter.Groups, second)
+	check(filtered, nil, path)
+	// Put the hidden field last. Every invalid variant must fail even though
+	// the first group, the projected field and the full Meta digest match.
+	filtered.Filter.Groups = []client.IcebergFilterGroup{second, filter}
+	check(filtered, nil, path)
+	for _, groups := range [][]client.IcebergFilterGroup{nil, {}, {second, second}, {second, {}}} {
+		bad := filtered
+		bad.Filter = &client.IcebergFilter{Groups: groups}
+		check(bad, ErrAuthorizationBoundaryChanged, path)
+	}
 	filtered.ExplicitProjection = false
 	filtered.SourceFields = nil
 	filtered.FieldSelection = req.FieldSelection
@@ -54,24 +66,23 @@ func TestIcebergReadRequiresExactFieldsAndProtection(t *testing.T) {
 	filtered.Develop = nil
 	check(filtered, ErrAuthorizationBoundaryChanged, path)
 	filtered = direct
-	filtered.Filter = &filter
-	for _, change := range []func(*client.IcebergFilter){
-		func(f *client.IcebergFilter) { f.Field.FieldID++ },
-		func(f *client.IcebergFilter) { f.Field.TableUUID = uuid.NewString() },
-		func(f *client.IcebergFilter) { f.Field.Name = "old" },
-		func(f *client.IcebergFilter) { f.Field.Alias = "alias" },
-		func(f *client.IcebergFilter) { f.Field.Nullable = false },
-		func(f *client.IcebergFilter) { f.Terms = nil },
-		func(f *client.IcebergFilter) {
+	for _, change := range []func(*client.IcebergFilterGroup){
+		func(f *client.IcebergFilterGroup) { f.Field.FieldID++ },
+		func(f *client.IcebergFilterGroup) { f.Field.TableUUID = uuid.NewString() },
+		func(f *client.IcebergFilterGroup) { f.Field.Name = "old" },
+		func(f *client.IcebergFilterGroup) { f.Field.Alias = "alias" },
+		func(f *client.IcebergFilterGroup) { f.Field.Nullable = false },
+		func(f *client.IcebergFilterGroup) { f.Terms = nil },
+		func(f *client.IcebergFilterGroup) {
 			f.Terms = []client.IcebergTerm{{Op: "lt", Value: filter.Terms[0].Value}}
 		},
 	} {
 		bad := filter
 		change(&bad)
-		filtered.Filter = &bad
+		filtered.Filter = &client.IcebergFilter{Groups: []client.IcebergFilterGroup{second, bad}}
 		check(filtered, ErrAuthorizationBoundaryChanged, path)
 	}
-	filtered.Filter = &filter
+	filtered.Filter = &client.IcebergFilter{Groups: []client.IcebergFilterGroup{second, filter}}
 	filtered.Protection.State = dataprotection.ProjectionStateActive
 	check(filtered, ErrAuthorizationBoundaryChanged, path)
 	direct.Protection.State = dataprotection.ProjectionStateActive

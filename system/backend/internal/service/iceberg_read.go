@@ -45,7 +45,7 @@ type icebergReadProof struct {
 
 var ErrIcebergReadUnavailable = errors.New("Iceberg read delegation is unavailable")
 
-const icebergReadPurpose = "system.iceberg-read/v1"
+const icebergReadPurpose = "system.iceberg-read/v2"
 
 func icebergReadKey(tenant uint, runtime, execution string, ref string) string {
 	return fmt.Sprintf("system:iceberg-read:%d:%s:%s:%x", tenant, runtime, execution, sha256.Sum256([]byte(ref)))
@@ -133,7 +133,7 @@ func (s *IcebergReadService) Redeem(ctx context.Context, tenant uint, runtime st
 	}
 	req := proof.Intent
 	// A runtime that does not enforce selected columns must not receive this lease.
-	if (req.ExplicitProjection && !ref.SupportsFieldSelection) || (req.Filter != nil && !ref.SupportsFilter) ||
+	if (req.ExplicitProjection && !ref.SupportsFieldSelection) || (req.Filter != nil && (len(req.Filter.Groups) == 0 || uint(len(req.Filter.Groups)) > ref.MaxFilterGroups)) ||
 		((req.ExplicitProjection || req.Filter != nil) && (proof.Owner != "addp-develop" || req.Develop == nil)) {
 		return nil, commonapi.ErrForbidden
 	}
