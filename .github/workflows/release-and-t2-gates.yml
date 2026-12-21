@@ -1073,6 +1073,7 @@ jobs:
         run: npm ci
 
       - name: Install Workbench Playwright Chromium
+        shell: bash --noprofile --norc ../../.github/actions/prepare-frontend-gate/playwright-ubuntu.sh {0}
         working-directory: workbench/frontend
         run: npm exec --offline -- playwright install --with-deps chromium
 
