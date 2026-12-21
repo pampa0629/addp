@@ -17,19 +17,24 @@ import (
 )
 
 type fakeGrantCatalog struct {
-	resolution commonClient.CatalogReferenceResolution
+	resolution   commonClient.CatalogReferenceResolution
+	beforeReturn func()
 }
 
 func (catalog fakeGrantCatalog) ResolveReferences(_ context.Context, _ uint, ids []uuid.UUID) ([]commonClient.CatalogReferenceResolution, error) {
 	resolution := catalog.resolution
 	resolution.ID = ids[0]
+	if catalog.beforeReturn != nil {
+		catalog.beforeReturn()
+	}
 	return []commonClient.CatalogReferenceResolution{resolution}, nil
 }
 
 type fakeGrantOwner struct {
-	fulfilled int
-	revoked   int
-	failure   error
+	fulfilled    int
+	revoked      int
+	failure      error
+	beforeReturn func()
 }
 
 type recordNotFoundCaptureLogger struct {
@@ -48,11 +53,17 @@ func (capture *recordNotFoundCaptureLogger) Trace(_ context.Context, _ time.Time
 
 func (owner *fakeGrantOwner) FulfillAssetGrant(_ context.Context, _ uint, _ int64, _ commonClient.WorkbenchAssetResourceGrantRequest) (*commonClient.WorkbenchAssetResourceGrantResponse, error) {
 	owner.fulfilled++
+	if owner.beforeReturn != nil {
+		owner.beforeReturn()
+	}
 	return &commonClient.WorkbenchAssetResourceGrantResponse{}, owner.failure
 }
 
 func (owner *fakeGrantOwner) RevokeAssetGrant(_ context.Context, _ uint, _ int64, _ commonClient.WorkbenchAssetResourceGrantRequest) (*commonClient.WorkbenchAssetResourceGrantResponse, error) {
 	owner.revoked++
+	if owner.beforeReturn != nil {
+		owner.beforeReturn()
+	}
 	return &commonClient.WorkbenchAssetResourceGrantResponse{}, owner.failure
 }
 
@@ -127,6 +138,86 @@ func TestGrantFulfillmentRetainsPendingStateForRetry(t *testing.T) {
 	}
 }
 
+func TestGrantFulfillmentLateResponses(t *testing.T) {
+	checkLateGrantResponses(t, openGrantFulfillmentTestDB)
+}
+
+func checkLateGrantResponses(t *testing.T, open func(*testing.T) *gorm.DB) {
+	for _, phase := range []string{"catalog", "revocation_during_resolution", "fulfill", "revoke", "failure"} {
+		t.Run(phase, func(t *testing.T) {
+			db := open(t)
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			row, _ := seedPendingApplicationAuthorization(t, db, now)
+			if phase == "revoke" {
+				if err := db.Model(&row).Update("status", models.AuthorizationStatusRevocationPending).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			clock := func() time.Time { return now }
+			catalog := fakeGrantCatalog{resolution: commonClient.CatalogReferenceResolution{
+				Found: true, Publishable: true, EntryType: "data_application", SourceModule: "workbench",
+				SourceType: "data_application", SourceIdentity: uuid.NewString(),
+			}}
+			newOwner := &fakeGrantOwner{}
+			newer := &GrantFulfillmentService{db: db, now: clock, catalog: catalog, owner: newOwner}
+			// Resume the first replica only after the second has claimed the retry.
+			retry := func() {
+				now = now.Add(grantRetryDelay(1))
+				processed, err := newer.ReconcileOnce(t.Context())
+				if !processed || (err != nil) != (newOwner.failure != nil) {
+					t.Fatalf("retry processed=%v err=%v", processed, err)
+				}
+			}
+			oldOwner := &fakeGrantOwner{}
+			oldCatalog := catalog
+			switch phase {
+			case "catalog":
+				oldCatalog.resolution.SourceIdentity = uuid.NewString()
+				oldCatalog.beforeReturn = retry
+			case "revocation_during_resolution":
+				oldCatalog.beforeReturn = func() {
+					if err := NewAuthorizationService(db).Revoke(uint(row.TenantID), 22, row.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "failure":
+				oldOwner.failure = errors.New("late failure")
+				oldOwner.beforeReturn = retry
+			default:
+				newOwner.failure = errors.New("retry unavailable")
+				oldOwner.beforeReturn = retry
+			}
+			older := &GrantFulfillmentService{db: db, now: clock, catalog: oldCatalog, owner: oldOwner}
+			processed, err := older.ReconcileOnce(t.Context())
+			if !processed || !errors.Is(err, oldOwner.failure) {
+				t.Fatalf("first processed=%v err=%v", processed, err)
+			}
+			var got models.Authorization
+			if err := db.First(&got, row.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if phase == "revocation_during_resolution" {
+				if got.Status != models.AuthorizationStatusRevocationPending || got.FulfillmentAttempt != 1 ||
+					got.TargetResourceID != "" || oldOwner.fulfilled != 0 {
+					t.Fatalf("stale resolution after revocation: %s target=%s calls=%d", got.Status, got.TargetResourceID, oldOwner.fulfilled)
+				}
+				return
+			}
+			if got.FulfillmentAttempt != 2 || got.TargetResourceID != catalog.resolution.SourceIdentity ||
+				(phase == "catalog" && oldOwner.fulfilled != 0) {
+				t.Fatalf("stale target or owner call: attempt=%d target=%s calls=%d", got.FulfillmentAttempt, got.TargetResourceID, oldOwner.fulfilled)
+			}
+			if newOwner.failure == nil {
+				if got.Status != models.AuthorizationStatusEffective || got.FulfillmentLastError != "" {
+					t.Fatalf("retry success overwritten: %s %q", got.Status, got.FulfillmentLastError)
+				}
+			} else if got.Status != row.Status || got.NextAttemptAt == nil || got.FulfillmentLastError != newOwner.failure.Error() {
+				t.Fatalf("retry state overwritten: %s %q", got.Status, got.FulfillmentLastError)
+			}
+		})
+	}
+}
+
 func TestGrantFulfillmentEmptyQueueDoesNotEmitRecordNotFound(t *testing.T) {
 	db := openGrantFulfillmentTestDB(t)
 	capture := &recordNotFoundCaptureLogger{}
@@ -145,6 +236,7 @@ func TestGrantFulfillmentEmptyQueueDoesNotEmitRecordNotFound(t *testing.T) {
 }
 
 func TestGrantFulfillmentClaimAgainstPostgres(t *testing.T) {
+	checkLateGrantResponses(t, openAssetServicePostgresTestDB)
 	db := openAssetServicePostgresTestDB(t)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	want, _ := seedPendingApplicationAuthorization(t, db, now)
