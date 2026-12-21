@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/addp/catalog/internal/models"
@@ -164,13 +165,24 @@ func (s *GovernanceTaskService) applyResponsibilityResolutionBatch(
 			currentByID[current.ID] = current
 		}
 		changedEntries := make(map[uuid.UUID][]commonModels.JSONMap)
+		renamed := make(map[uuid.UUID]bool)
 		for index, observed := range batch {
 			current, exists := currentByID[observed.ID]
 			if !exists || current.SubjectType != observed.SubjectType || current.SubjectID != observed.SubjectID || current.Role != observed.Role {
 				continue
 			}
+			// System was queried before locking. A later verification or an edit
+			// may already have made this observation obsolete.
+			if current.Status != observed.Status || !current.VerifiedAt.Equal(observed.VerifiedAt) {
+				continue
+			}
 			result := resolved[index]
 			snapshot := mergeResponsibilitySnapshot(current.ObservedSnapshot, result)
+			oldName, _ := current.ObservedSnapshot["name"].(string)
+			newName, _ := snapshot["name"].(string)
+			if strings.TrimSpace(oldName) != strings.TrimSpace(newName) {
+				renamed[current.CatalogEntryID] = true
+			}
 			targetStatus := models.ResponsibilityStatusActive
 			if !result.Found || !result.Referenceable {
 				targetStatus = models.ResponsibilityStatusNeedsTransfer
@@ -203,19 +215,20 @@ func (s *GovernanceTaskService) applyResponsibilityResolutionBatch(
 		}
 		for _, entryID := range entryIDs {
 			changes := changedEntries[entryID]
-			if len(changes) == 0 {
+			if len(changes) != 0 {
+				if err := tx.Model(&models.Entry{}).Where("tenant_id = ? AND id = ?", tenantID, entryID).
+					Updates(map[string]interface{}{"version": gorm.Expr("version + 1"), "updated_at": now}).Error; err != nil {
+					return fmt.Errorf("advance Catalog entry after responsibility reconciliation: %w", err)
+				}
+				if err := tx.Create(&models.AuditEvent{
+					ID: uuid.New(), TenantID: tenantID, CatalogEntryID: entryID,
+					EventType: "catalog.responsibility.reference_state_changed", ActorType: "service", ActorID: "addp-catalog",
+					Details: commonModels.JSONMap{"changes": changes}, CreatedAt: now,
+				}).Error; err != nil {
+					return fmt.Errorf("audit Catalog responsibility reconciliation: %w", err)
+				}
+			} else if !renamed[entryID] {
 				continue
-			}
-			if err := tx.Model(&models.Entry{}).Where("tenant_id = ? AND id = ?", tenantID, entryID).
-				Updates(map[string]interface{}{"version": gorm.Expr("version + 1"), "updated_at": now}).Error; err != nil {
-				return fmt.Errorf("advance Catalog entry after responsibility reconciliation: %w", err)
-			}
-			if err := tx.Create(&models.AuditEvent{
-				ID: uuid.New(), TenantID: tenantID, CatalogEntryID: entryID,
-				EventType: "catalog.responsibility.reference_state_changed", ActorType: "service", ActorID: "addp-catalog",
-				Details: commonModels.JSONMap{"changes": changes}, CreatedAt: now,
-			}).Error; err != nil {
-				return fmt.Errorf("audit Catalog responsibility reconciliation: %w", err)
 			}
 			if err := tx.Create(&models.ProjectionTask{
 				TenantID: tenantID, CatalogEntryID: entryID, Projection: "search", Status: "pending",

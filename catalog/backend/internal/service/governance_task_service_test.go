@@ -391,3 +391,107 @@ func (r *governanceSystemResolver) ResolveSystemReferences(_ context.Context, _ 
 	}
 	return results, nil
 }
+
+func TestReconcileDepartmentProjection(t *testing.T) {
+	exerciseDepartmentProjection(t, openCatalogServiceTestDB(t))
+}
+
+func exerciseDepartmentProjection(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	entry, _ := createEditableCatalogEntry(t, db, 71)
+	if err := db.Model(&entry).Updates(map[string]any{
+		"governance_status": models.GovernanceStatusCurated, "visibility": models.VisibilityDepartment,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	department := models.Responsibility{
+		ID: uuid.New(), TenantID: entry.TenantID, CatalogEntryID: entry.ID,
+		Role: models.ResponsibilityRoleAccountableDepartment, SubjectType: models.ResponsibilitySubjectDepartment, SubjectID: 15,
+		Status: models.ResponsibilityStatusActive, ObservedSnapshot: map[string]any{"name": "Sales"},
+		VerifiedAt: time.Now().UTC().Add(-time.Hour),
+	}
+	if err := db.Create(&department).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	resolver := &governanceSystemResolver{found: true, referenceable: true, name: "Sales"}
+	entries := NewEntryService(db, nil, nil)
+	service := NewGovernanceTaskService(db, entries, resolver)
+	index := &fakeCatalogSearchProjection{}
+	worker := NewProjectionWorker(db, index, time.Second)
+	reconcile := func() {
+		t.Helper()
+		if err := service.ReconcileTenant(ctx, entry.TenantID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var before models.Responsibility
+	if err := db.First(&before, department.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	resolver.referenceable = false
+	reconcile()
+	applyLate := func() {
+		t.Helper()
+		if err := service.applyResponsibilityResolutionBatch(ctx, entry.TenantID, []models.Responsibility{before},
+			[]commonClient.SystemCatalogReferenceResolution{{SubjectType: before.SubjectType, ID: before.SubjectID, Found: true, Referenceable: true, Name: "Sales"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	applyLate()
+	access := EntryAccess{DepartmentIDs: []int64{department.SubjectID}}
+	if _, err := entries.Get(ctx, entry.TenantID, access, entry.ID); !errors.Is(err, ErrEntryNotFound) {
+		t.Fatalf("late response restored department access: %v", err)
+	}
+	if err := worker.drain(ctx); err != nil || index.document == nil || index.document.AccountableDepartmentID != "" {
+		t.Fatalf("inactive department still indexed: %+v, %v", index.document, err)
+	}
+	resolver.referenceable = true
+	reconcile()
+	if err := worker.drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if index.document == nil || index.document.AccountableDepartmentID != "15" {
+		t.Fatalf("restored department not indexed: %+v", index.document)
+	}
+	if _, err := entries.Get(ctx, entry.TenantID, access, entry.ID); err != nil {
+		t.Fatalf("restored department access: %v", err)
+	}
+	index.documents = nil
+	resolver.name = "Operations"
+	reconcile()
+	// The original active response is stale even though the role is active again.
+	applyLate()
+	if err := worker.drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reconcile()
+	if err := worker.drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(index.documents) != 1 || index.document.AccountableDepartmentID != "15" ||
+		!reflect.DeepEqual(index.document.ResponsibilityNames, []string{"Operations"}) {
+		t.Fatalf("rename projections = %+v", index.documents)
+	}
+	assertResponsibilityGovernanceState(t, db, department.ID, entry.ID, models.ResponsibilityStatusActive, models.GovernanceTaskStatusResolved, 3, 2)
+
+	// The worker holding the old name finishes after a second worker has
+	// already committed the new name. Draining must still converge.
+	index.upsertHook = func(CatalogSearchDocument) error {
+		index.upsertHook = nil
+		resolver.name = "Finance"
+		if err := service.ReconcileTenant(ctx, entry.TenantID); err != nil {
+			return err
+		}
+		return worker.ProcessNext(ctx)
+	}
+	if err := enqueueProjection(db, entry.TenantID, entry.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(index.document.ResponsibilityNames, []string{"Finance"}) {
+		t.Fatalf("late projection overwrote rename: %v", index.document.ResponsibilityNames)
+	}
+}
