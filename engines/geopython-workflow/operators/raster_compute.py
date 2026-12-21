@@ -1994,21 +1994,24 @@ def vector_rasterize(input_gdf, reference_raster, field=None, burn_value=None, a
 
 
 def _classification_values(values, valid):
-    selected = values[valid]
-    if np.issubdtype(values.dtype, np.floating):
+    return _classification_codes(values[valid])
+
+
+def _classification_codes(selected):
+    if np.issubdtype(selected.dtype, np.floating):
         if np.any(np.abs(selected.astype(np.float64, copy=False)) > 2**53 - 1) or np.any(selected != np.trunc(selected)):
             raise ValueError('floating classification values must be exact safe integers')
-    elif np.issubdtype(values.dtype, np.unsignedinteger):
+    elif np.issubdtype(selected.dtype, np.unsignedinteger):
         if np.any(selected > np.iinfo(np.int64).max):
             raise ValueError('classification values must fit signed Int64')
-    return selected.astype(np.int64)
+    return selected.astype(np.int64, copy=False)
 
 
 def _safe_classification_values(values, valid):
     selected = values[valid]
     if np.any(selected < -(2**53 - 1)) or np.any(selected > 2**53 - 1):
         raise ValueError('classification values must be exact safe integers')
-    return _classification_values(values, valid)
+    return _classification_codes(selected)
 
 
 def raster_polygonize(input_raster, band, connectivity=4):
@@ -2348,20 +2351,56 @@ def _zonal_frequency_indices(dataset, band, role, error=_zonal_frequency_error):
     return [band, *alphas]
 
 
+def _add_class_counts(counts, codes):
+    # Small masks cost less to count directly than to allocate sort buffers.
+    if codes.size <= 64:
+        for code in codes.tolist():
+            counts[code] = counts.get(code, 0) + 1
+        return
+    # Boolean selection gave us a private array. Sort only this block.
+    codes.sort()
+    for starts, lengths in _frequency_runs(codes[1:] != codes[:-1]):
+        for code, count in zip(codes[starts].tolist(), lengths):
+            counts[code] = counts.get(code, 0) + count
+
+
+def _frequency_runs(changed):
+    """Group consecutive equal keys. Bound conversions to Python integers."""
+    starts = np.r_[0, np.flatnonzero(changed) + 1]
+    lengths = np.diff(starts, append=changed.size + 1)
+    batch = 8192
+    for start in range(0, starts.size, batch):
+        part = slice(start, start + batch)
+        yield starts[part], lengths[part].tolist()
+
+
+def _add_zone_class_counts(frequencies, zones, classes):
+    # Keep the two signed integer keys separate, even at opposite Int64 limits.
+    order = np.lexsort((classes, zones))
+    zones, classes = zones[order], classes[order]
+    changed = (zones[1:] != zones[:-1]) | (classes[1:] != classes[:-1])
+    for starts, lengths in _frequency_runs(changed):
+        for zone, code, count in zip(zones[starts].tolist(), classes[starts].tolist(), lengths):
+            bucket = frequencies.setdefault(zone, {})
+            bucket[code] = bucket.get(code, 0) + count
+
+
 def _class_frequency_rows(total, classes, *, allow_empty=False, error=_zonal_frequency_error):
+    limit = np.iinfo(np.int64).max
     valid = sum(classes.values())
-    if (not (0 if allow_empty else 1) <= total <= np.iinfo(np.int64).max or valid > total
-            or any(not 0 < count <= np.iinfo(np.int64).max for count in classes.values())):
+    if (not (0 if allow_empty else 1) <= total <= limit or valid > total
+            or any(not 0 < count <= limit for count in classes.values())):
         raise error('numeric')
     if classes:
-        return [[code, count, float(Fraction(count, valid)), total, valid, total-valid]
+        # Both operands are Python integers. Divide before rounding to Float64.
+        return [(code, count, count / valid, total, valid, total-valid)
                 for code, count in sorted(classes.items())]
-    return [[None, 0, None, total, 0, total]]
+    return [(None, 0, None, total, 0, total)]
 
 
 def _zonal_frequency_frame(totals, frequencies):
     columns = ['zone_value', 'class_value', 'count', 'proportion', 'total_count', 'valid_count', 'invalid_count']
-    rows = [[zone, *row] for zone in sorted(totals)
+    rows = [(zone, *row) for zone in sorted(totals)
             for row in _class_frequency_rows(totals[zone], frequencies.get(zone, {}))]
     result = pd.DataFrame(rows, columns=columns)
     return result.astype({name: 'Int64' if name == 'class_value' else 'Float64' if name == 'proportion' else 'int64'
@@ -2400,14 +2439,13 @@ def _zonal_class_frequency(input_raster, zones_raster, band, zones_band):
             for code, count in zip(codes, counts):
                 zone = int(code)
                 totals[zone] = totals.get(zone, 0) + int(count)
-            # Preserve integer identities in both roles; never combine them through Float64.
-            pairs = np.empty(len(class_codes), dtype=[('zone', 'int64'), ('class', 'int64')])
-            pairs['zone'], pairs['class'] = zone_codes[required[zone_valid]], class_codes
-            members, counts = np.unique(pairs, return_counts=True)
-            for member, count in zip(members, counts):
-                bucket = frequencies.setdefault(int(member['zone']), {})
-                code = int(member['class'])
-                bucket[code] = bucket.get(code, 0) + int(count)
+            if not class_codes.size:
+                continue
+            if codes.size == 1:
+                _add_class_counts(frequencies.setdefault(int(codes[0]), {}), class_codes)
+                continue
+            members = zone_codes if class_codes.size == zone_codes.size else zone_codes[required[zone_valid]]
+            _add_zone_class_counts(frequencies, members, class_codes)
         return _zonal_frequency_frame(totals, frequencies)
     finally:
         dataset = zones = None
@@ -2732,10 +2770,7 @@ def _vector_zonal_class_frequency(input_raster, input_gdf, band, all_touched, fi
                         values = _safe_classification_values(arrays[0], required)
                     except ValueError as cause:
                         raise _vector_frequency_error('classes') from cause
-                    codes, counts = np.unique(values, return_counts=True)
-                    for code, count in zip(codes, counts):
-                        code = int(code)
-                        classes[code] = classes.get(code, 0)+int(count)
+                    _add_class_counts(classes, values)
                     total += int(covered.sum())
             members = _class_frequency_rows(total, classes, allow_empty=True, error=_vector_frequency_error)
             rows.extend(members)
@@ -4281,15 +4316,16 @@ def raster_boundary_clean(input_raster, band, rounds=1):
             checked = _safe_classification_values(arrays[0], masks[0])
         except ValueError as error:
             raise _boundary_error('classes') from error
-        classes, frequencies = np.unique(checked, return_counts=True)
-        for value, frequency in zip(classes, frequencies):
-            value = int(value)
-            counts[value] = counts.get(value, 0) + int(frequency)
-    # Ranks are integers; even adjacent safe-integer class codes remain distinct.
-    order = sorted(counts, key=lambda value: (counts[value], -value))
-    rank = {value: index for index, value in enumerate(order)}
-    classes = np.asarray(sorted(counts), dtype=np.float64)
-    priorities = np.asarray([rank[int(value)] for value in classes], dtype=np.int64)
+        _add_class_counts(counts, checked)
+    # Larger ranks win. On equal counts the smaller code must have the larger rank.
+    classes = np.fromiter(counts, dtype=np.int64, count=len(counts))
+    frequencies = np.fromiter(counts.values(), dtype=np.int64, count=len(counts))
+    order = np.lexsort((-classes, frequencies))
+    priorities = np.empty_like(classes)
+    priorities[order] = np.arange(len(classes))
+    by_code = np.argsort(classes)
+    classes, priorities = classes[by_code].astype(np.float64), priorities[by_code]
+    del counts, frequencies, order, by_code
     first_path = output_path = None
     try:
         output_path = _boundary_clean_round(dataset, band, classes, priorities)
