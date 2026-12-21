@@ -3245,6 +3245,56 @@ class SelectModuleGateTest(unittest.TestCase):
         for env in ({"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_EVENT": "workflow_dispatch"}, {"ADDP_CI_FORCE": "true"}):
             self.assertEqual({mysql, rustfs}, selected(env))
 
+    def test_mysql_projection_store_keeps_direct_cases_and_combines_other_inputs(self):
+        script = "scripts/test/common-mysql-data-protection-gate.sh"
+        self.write(script, (SCRIPT.parents[2] / script).read_text())
+        store = "common/dataprotection/projectionstore/read_registry.go"
+        reference = 'import "github.com/addp/common/dataprotection/projectionstore"\n'
+        self.write("common/dataprotection/conformance/query_output.go", reference)
+        self.write("manager/backend/internal/repository/database.go", reference)
+        self.write("system/backend/cmd/online-test-fixture/protection_readiness.go", reference)
+        self.base = self.commit("common/engine/plugins/mysql/query_output_rewrite_integration_test.go",
+                                'import "github.com/addp/common/dataprotection/conformance"\n')["ADDP_CI_HEAD"]
+        cases = {"platform-execution", "platform-manager-storage", "platform-projection-store", "data-protection"}
+        all_cases = set(MODULE.MYSQL_TEST_PACKAGES)
+        event = self.commit(store, "package projectionstore\n")
+        for env in (event, event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base},
+                    event | {"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base}):
+            self.assertEqual(cases, set(MODULE.select_mysql_cases(self.repository, env)))
+        self.assertEqual(all_cases, set(MODULE.select_mysql_cases(
+            self.repository, event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": "0" * 40})))
+        self.write("manager/backend/internal/protection/read_boundary.go")
+        self.write("service/backend/internal/protection/gate.go")
+        event = self.commit("develop/frontend/src/WorkflowEditor.vue")
+        self.assertEqual(cases, set(MODULE.select_mysql_cases(self.repository, event)))
+        event = self.commit("scripts/test/mysql-source-grant-boundary.sh")
+        self.assertEqual(cases | {"platform-source-grant-boundary"}, set(MODULE.select_mysql_cases(self.repository, event)))
+        for path in ("common/schema/shared.go", "common/dataprotection/projectionstore/schema.sql"):
+            self.assertEqual(all_cases, set(MODULE.select_mysql_cases(self.repository, self.push(path))))
+        consumer = "system/backend/internal/service/reader.go"
+        for imported in ("common/dataprotection/projectionstore", "common/dataprotection/conformance", "manager/pkg"):
+            self.write(consumer, f'import "github.com/addp/{imported}"\n')
+            event = self.push(store, f"package projectionstore // {imported}\n")
+            self.assertEqual(all_cases, set(MODULE.select_mysql_cases(self.repository, event)))
+            (self.repository / consumer).unlink()
+            self.assertEqual(all_cases, set(MODULE.select_mysql_cases(self.repository, self.push(store))))
+
+    def test_mysql_selector_body_is_private_to_its_command(self):
+        source = SCRIPT.read_text()
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
+        updated = source.replace('gate = "common-mysql-data-protection"', 'gate = "common-other"', 1)
+        self.assertNotEqual(source, updated)
+        event = self.commit(MODULE.MODULE_SELECTOR, updated)
+        self.assertFalse(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+        gate = MODULE.load_changed_gate(self.repository)
+        self.assertTrue(gate.selector_checks_only(self.repository, self.base, self.head, [MODULE.MODULE_SELECTOR]))
+        for mutation in (updated + "\ndef other(): return select_mysql_cases\n",
+                         updated.replace("if args.mysql_cases:", "if not args.mysql_cases:"),
+                         updated.replace("def suite_input(", "def changed_suite_input(")):
+            self.commit(MODULE.MODULE_SELECTOR, mutation)
+            self.assertFalse(MODULE.scoped_selector_unchanged(
+                self.repository, self.base, self.head, MODULE.MODULE_SELECTOR, consumer="frontend"))
+
     def test_mysql_step_selection_and_full_events(self) -> None:
         script = "scripts/test/common-mysql-data-protection-gate.sh"
         self.base = self.commit(script, (SCRIPT.parents[2] / script).read_text())["ADDP_CI_HEAD"]
