@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import json
 import importlib.util
@@ -13,6 +14,7 @@ import re
 import runpy
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 
@@ -248,7 +250,38 @@ def execution_plan(repository: Path, environment: dict[str, str]) -> list[str]:
 def run_execution_checks(repository: Path, environment: dict[str, str]) -> None:
     plan = execution_plan(repository, environment)
     print("Execution checks:", *plan, flush=True)
-    subprocess.run(plan, cwd=repository, check=True)
+    full = "test-execution-online-ci-runner"
+    syntax = "test-execution-online-ci-syntax"
+    trace = "test-monitor-traces-local-runner"
+    if plan != ["make", full]:
+        subprocess.run(plan, cwd=repository, check=True)
+        return
+
+    # Only split independent Make leaves. Changes to their prerequisites or
+    # to the initial syntax check fall back to the original ordered graph.
+    definitions = make_target_definitions((repository / "Makefile").read_text())
+
+    def dependencies(target: str) -> list[list[str]]:
+        return [deps.partition("#")[0].split() for name, deps, _, _ in definitions if name == target]
+
+    roots = dependencies(full)
+    if (len(roots) != 1 or roots[0][:1] != [syntax] or roots[0].count(syntax) != 1
+            or roots[0].count(trace) != 1 or dependencies(syntax) != [[]] or dependencies(trace) != [[]]):
+        subprocess.run(plan, cwd=repository, check=True)
+        return
+
+    def run(*args: str) -> None:
+        start = time.monotonic()
+        subprocess.run(["make", *args], cwd=repository, check=True)
+        print(f"Execution completed: {args[-1]} in {time.monotonic() - start:.1f}s", flush=True)
+
+    run(syntax)
+    # -o names only leaves executed here. Retaining the aggregate goal keeps
+    # the raster permission parent and the final security checks intact.
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        navigation = worker.submit(run, trace)
+        run("-o", syntax, "-o", trace, full)
+        navigation.result()
 
 
 def execution_pr_source(repository: Path, environment: dict[str, str], registration: dict) -> str:
