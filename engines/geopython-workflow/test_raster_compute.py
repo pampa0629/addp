@@ -3197,6 +3197,54 @@ def test_outside_clip_independent_nodata_mask_alpha_and_zero(tmp_path,nodata):
     assert all(p.read_bytes() == content for p,content in originals.items())
 
 
+@pytest.mark.parametrize('mode,rotation', [('inside', 0.), ('outside', .25)])
+def test_clip_multiband_islands_hole_and_sparse_coverage_across_tiles(tmp_path, mode, rotation):
+    transform = (1000, 2, rotation, 5000, rotation, -2)
+    y, x = np.indices((521, 535))
+    first = np.where((x + y) % 53 == 0, (x - y) * .125, -9999.)
+    second = np.where((3*x + y) % 31 == 0, (x + y) * .25, -9999.)
+    first[512, 512] = 0.
+    opaque = (x + y) % 37 != 0
+    source = create_raster(tmp_path / 'input.tif', np.stack([first, second, opaque * 255.]),
+                           transform=transform, crs='EPSG:3857')
+    ds = gdal.Open(str(source), gdal.GA_Update)
+    ds.GetRasterBand(3).SetColorInterpretation(gdal.GCI_AlphaBand)
+    ds = None
+    before = source.read_bytes()
+
+    def ring(left, top, right, bottom):
+        return [[1000 + 2*i + rotation*j, 5000 + rotation*i - 2*j] for i, j in
+                [(left, top), (right, top), (right, bottom), (left, bottom), (left, top)]]
+
+    geometry = {'type': 'MultiPolygon', 'coordinates': [
+        [ring(3, 2, 518, 519), ring(211, 200, 301, 333)[::-1]], [ring(522, 4, 533, 515)]]}
+    covered = ((x >= 3) & (x < 518) & (y >= 2) & (y < 519))
+    covered[200:333, 211:301] = False
+    covered[4:515, 522:533] = True
+    retained = opaque & (covered if mode == 'inside' else ~covered)
+    window = np.s_[2:519, 3:533] if mode == 'inside' else np.s_[:, :]
+    expected = [np.where(retained & (v != -9999.), v, np.nan)[window] for v in (first, second)]
+    target = tmp_path / 'clip.cog.tif'
+    with raster_workspace():
+        clipped = raster_clip(raster_load(source_plan(source)), 'EPSG:3857', geometry=geometry, mode=mode)
+        saved = raster_save(clipped, target_plan(target), profile='cog', blocksize=128)
+        assert saved['size_bytes'] == target.stat().st_size > 0
+        assert validate_cog(raster_load(source_plan(target)))['valid']
+        for path in (clipped.path, target):
+            ds = gdal.Open(str(path))
+            assert ds.GetGeoTransform() == ((1006, 2, 0, 4996, 0, -2) if mode == 'inside' else transform)
+            assert ds.GetSpatialRef().GetAuthorityCode(None) == '3857' and ds.RasterCount == 3
+            for index, values in enumerate(expected, 1):
+                band = ds.GetRasterBand(index)
+                assert band.DataType == gdal.GDT_Float64 and np.isnan(band.GetNoDataValue())
+                np.testing.assert_equal(read_band_values(band), values)
+                np.testing.assert_array_equal(read_band_values(band.GetMaskBand()), np.isfinite(values)*255)
+            assert ds.GetRasterBand(3).GetColorInterpretation() == gdal.GCI_AlphaBand
+            np.testing.assert_equal(read_band_values(ds.GetRasterBand(3)), np.logical_or(*np.isfinite(expected))*255)
+            band = ds = None
+    assert not clipped.workspace.exists() and source.read_bytes() == before
+
+
 def test_outside_clip_center_rule_and_bounded_reads(tmp_path,monkeypatch):
     import operators.raster_compute as compute
     source = create_raster(tmp_path/'large.tif',np.ones((517,513)),transform=(0,1,0,517,0,-1))
