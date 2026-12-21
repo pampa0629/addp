@@ -3,11 +3,13 @@ package starrocks
 import (
 	"crypto/x509"
 	"encoding/pem"
-	"github.com/addp/common/engine/plugin"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/addp/common/engine/plugin"
+	mysql "github.com/go-sql-driver/mysql"
 )
 
 func TestReadOnlyProbeTLS(t *testing.T) {
@@ -31,8 +33,13 @@ func TestReadOnlyProbeTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	info := plugin.ConnectionInfo{"host": "127.0.0.1", "user": "reader", "password": "fixture", "database": "business"}
-	cfg, err := p.probeConfig(info)
-	if err != nil || cfg.TLS == nil || cfg.TLS.InsecureSkipVerify || cfg.AllowFallbackToPlaintext {
+	// Parse the actual DSN used by the grant verifier's GORM pool.
+	dsn, err := p.BuildDSN(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil || cfg.TLS == nil || cfg.TLS.ServerName != "127.0.0.1" || cfg.TLS.InsecureSkipVerify || cfg.AllowFallbackToPlaintext {
 		t.Fatal("probe did not require verified TLS")
 	}
 	if _, err := server.Certificate().Verify(x509.VerifyOptions{Roots: cfg.TLS.RootCAs, DNSName: "127.0.0.1"}); err != nil {
@@ -41,7 +48,11 @@ func TestReadOnlyProbeTLS(t *testing.T) {
 	if _, err := server.Certificate().Verify(x509.VerifyOptions{Roots: cfg.TLS.RootCAs, DNSName: "wrong.example"}); err == nil {
 		t.Fatal("wrong name accepted")
 	}
-	other, err := (&Plugin{}).probeConfig(info)
+	plain, err := (&Plugin{}).BuildDSN(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := mysql.ParseDSN(plain)
 	if err != nil || other.TLS != nil {
 		t.Fatal("probe roots leaked")
 	}

@@ -1841,6 +1841,78 @@ def verify_ftp_future_glb(client, tenant, engine, timeout):
                 sha256=hashlib.sha256(expected).hexdigest(), fixture_removed=not physical.exists())
 
 
+def verify_ftp_table_grants(client, tenant, engine, timeout):
+    issuer = SUPPORT.GatewayClient(SUPPORT.required_environment('GATEWAY_URL'),
+                                   SUPPORT.required_environment('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'), 30)
+    recipient = exact_user_principal(client, tenant, PERMISSIONS)
+    exact = REGISTRATION.ExactFileMetadataGrants(issuer, client, tenant)
+    report = dict(engine_id=engine, tenant_id=tenant, principal_id=recipient, samples=[])
+    nodes = ModelSourceAuthorization(issuer, client, report, source_type='ftp',
+                                     issuer_permissions=REGISTRATION.SOURCE_INITIALIZER_PERMISSIONS)
+    fixture = Path(SUPPORT.required_environment('ADDP_FTP_ADMISSION_DIR'))
+    samples = json.loads((fixture / 'ftp-samples.json').read_text())
+    require(sorted(s['format'] for s in samples) == ['csv', 'json', 'parquet'] and
+            all(Path(s['full_name']).parent == Path('examples') for s in samples),
+            'expected the three direct FTP table seeds')
+    API.wait_manager_read_boundary(client, engine, time.monotonic() + min(timeout, 120), target_visible=False)
+    report['scan'] = scan_scope(client, engine, ['examples'], 'deep', timeout)
+    script = Path(__file__).resolve().parents[2] / 'business/ftp/admission.py'
+
+    def transfers(name):
+        return int(subprocess.check_output([sys.executable, str(script), 'count-downloads', name], timeout=35))
+
+    def check(phase, allowed):
+        for sample in report['samples']:
+            name = sample['full_name']
+            before = transfers(name)
+            source_read_control(client, engine, sample, 200 if allowed else 403)
+            query = urlencode({'locator': sample['locator']})
+            preview = client.request('GET', '/api/v1/manager/preview?' + query, (200,) if allowed else (404,)).payload
+            download = client.request('GET', '/api/v1/manager/downloads/file?' + query,
+                                      (200,) if allowed else (403,), raw_response=allowed).payload
+            count = transfers(name) - before
+            if allowed:
+                validate_preview(preview)
+                require(count > 0 and len(download) == sample['size'] and
+                        hashlib.sha256(download).hexdigest() == sample['sha256'], 'FTP granted bytes changed')
+            else:
+                require(count == 0 and all(isinstance(body, dict) and body.get('error') and
+                        set(body) <= {'error', 'error_code'} and body.get('error_code') != 'security_protection_required'
+                        for body in (preview, download)), 'FTP denied content or transfer evidence invalid')
+            sample[phase] = dict(preview=200 if allowed else 404, download=200 if allowed else 403, transfers=count)
+
+    try:
+        for sample in samples:
+            receipt = exact.grant(engine, sample['full_name'], 'ftp', action='read', data_type='table',
+                                  format_name=sample['format'], layout='single')
+            report['samples'].append(dict(sample, request_id=receipt['request_id'], boundary_hash=receipt['boundary_hash']))
+        items = client.request('GET', f'/api/v1/meta/engines/{engine}/items', (200,)).payload
+        for sample in report['samples']:
+            item, = [row for row in items if row['full_name'] == sample['full_name']]
+            sample['locator'] = file_locator(engine, item)
+        check('exact', True)
+    finally:
+        report['cleanup'] = exact.cleanup()
+    check('revoked', False)
+    scope = file_target(engine, samples[0]['full_name'], 'ftp')
+    scope['segments'].pop()
+    try:
+        grant = nodes.node_grant(scope, action='read', recursive=False, seconds=30)
+        report['directory'] = dict(request_id=grant['request_id'], expires_at=grant['expires_at'], scope=scope)
+        check('directory', True)
+        remaining = (datetime.fromisoformat(grant['expires_at'].replace('Z', '+00:00')) - datetime.now(timezone.utc)).total_seconds()
+        require(0 < remaining <= 30, 'FTP directory expiry window missed')
+        time.sleep(remaining + 0.2)
+        nodes._retire_expired_node_grants()
+        require(not nodes.grants, 'FTP directory grant did not naturally expire')
+        check('expired', False)
+    finally:
+        nodes.cleanup()
+    API.wait_manager_read_boundary(client, engine, time.monotonic() + min(timeout, 120), target_visible=False)
+    report['cleanup']['directory_expired_without_revocation'] = True
+    return report
+
+
 def verify_ftp_node_models(client, tenant, engine, timeout):
     issuer = SUPPORT.GatewayClient(SUPPORT.required_environment('GATEWAY_URL'),
                                    SUPPORT.required_environment('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'), 30)
@@ -1915,6 +1987,10 @@ def main():
     client = SUPPORT.GatewayClient(SUPPORT.required_environment('GATEWAY_URL'), SUPPORT.required_environment('ADDP_ONLINE_TEST_USER_ACCESS_TOKEN'), min(timeout, 30))
     root_artifacts = Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR'))
     case = os.environ.get('ADDP_ONLINE_FTP_CASE', 'full')
+    if case == 'table-grants':
+        report = verify_ftp_table_grants(client, tenant, engine, timeout)
+        (root_artifacts/'ftp-table-grants.json').write_text(json.dumps(report, ensure_ascii=False))
+        return 0
     if case in {'node-glb', 'node-models'}:
         verify = verify_ftp_future_glb if case == 'node-glb' else verify_ftp_node_models
         node = verify(client, tenant, engine, timeout)

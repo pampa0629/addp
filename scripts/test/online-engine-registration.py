@@ -237,7 +237,7 @@ class ExactFileMetadataGrants(_ExactGrantLifecycle):
     @staticmethod
     def target(engine, full_name, storage, *, layout='single'):
         parts = full_name.split('/') if isinstance(full_name, str) else []
-        if (type(engine) is not int or engine <= 0 or storage not in {'nfs', 'minio', 'hdfs'} or not parts
+        if (type(engine) is not int or engine <= 0 or storage not in {'nfs', 'minio', 'hdfs', 'ftp'} or not parts
             or len(parts) > 63 or any(not p or p in {'.', '..'} or any(c in p for c in '\\:\x00') for p in parts)
             or (storage == 'minio' and len(parts) < 2) or layout not in {'single', 'multi', 'whole'}
             or (layout == 'whole' and storage != 'minio')):
@@ -367,10 +367,11 @@ class ExactFileMetadataGrants(_ExactGrantLifecycle):
         elif action == 'read':
             proof = facts.get('single_file_read')
             expected = dict(format=format_name, refs=[dict(target=target, role='main', required=True, primary=True)])
-            if (storage != 'hdfs' or layout != 'single' or data_type != 'table' or format_name not in ('csv','json','parquet')
+            if (storage not in {'hdfs', 'ftp'} or layout != 'single' or data_type != 'table' or format_name not in ('csv','json','parquet')
                 or 'metadata_target' not in boundary or not isinstance(proof, dict)
                 or set(proof) != {'file_composition','boundary_hash','item_fingerprint'}
                 or proof['item_fingerprint'] != fingerprint or proof['file_composition'] != expected
+                or proof['boundary_hash'] == boundary_hash
                 or not re.fullmatch('[0-9a-f]{64}', str(proof['boundary_hash']))):
                 raise MetadataGrantError('facts_validate','single_file_read_required')
             boundary, boundary_hash = proof, proof['boundary_hash']
