@@ -126,6 +126,30 @@ def test_only_path(repository: Path, path: str) -> bool:
     )
 
 
+def geopython_tests_outside_image(repository: Path, paths: set[str]) -> set[str]:
+    """Only literal, repository-relative COPY sources prove a test is excluded."""
+    tests = {path for path in paths if re.fullmatch(r"engines/geopython-workflow/test_[a-z0-9_]+\.py", path)}
+    dockerfile = repository / "engines/geopython-workflow/Dockerfile"
+    if not tests or not dockerfile.is_file():
+        return set()
+    parse = runpy.run_path(str(Path(__file__).with_name("check-build-registration.py")))["dockerfile_instructions"]
+    sources = set()
+    for op, body in parse(dockerfile.read_text()):
+        if op in {"ADD", "ONBUILD"} or (op == "RUN" and "--mount" in body):
+            return set()
+        if op == "COPY":
+            fields = body.split()
+            if len(fields) < 2 or not all(re.fullmatch(r"[\w./-]+", part) for part in fields):
+                return set()
+            for src in map(Path, fields[:-1]):
+                if src.is_absolute() or ".." in src.parts:
+                    return set()
+                sources.add(src)
+    if not sources:
+        return set()
+    return {test for test in tests if sources.isdisjoint((Path(test), *Path(test).parents))}
+
+
 def select_services(
     repository: Path,
     registrations: list[tuple[str, str]],
@@ -138,6 +162,7 @@ def select_services(
         return [name for name, _ in registrations if name in hosted]
 
     changed_paths = {path for path in changed_paths if not test_only_path(repository, path)}
+    changed_paths -= geopython_tests_outside_image(repository, changed_paths)
     if changed_paths & {"docker-compose.runtimes.yml", "scripts/test/jupyter-isolation.py",
                         "scripts/test/jupyter-isolation.sh", "scripts/test/docker-compose.jupyter-isolation.yml",
                         "scripts/dev/docker-compose.jupyter.yml"}:
@@ -659,11 +684,12 @@ def platform_pr_gates(workflow: dict, services: list[str]) -> dict[str, tuple[st
         if name == "geopython-workflow-tests":
             # Only the scope selector may read the event. The PR and push
             # receive different base fields but must compare the same parents.
-            if len(steps) != 10:
+            if len(steps) != 11:
                 continue
-            checkout, scope, install, prepare, bindings, curvature, histogram, native, full, summary = steps
+            checkout, scope, install, prepare, bindings, curvature, histogram, fixture, native, full, summary = steps
             guard = ("steps.geo-scope.outputs.platform_checks != 'raster-curvature' && "
-                     "steps.geo-scope.outputs.platform_checks != 'raster-histogram'")
+                     "steps.geo-scope.outputs.platform_checks != 'raster-histogram' && "
+                     "steps.geo-scope.outputs.online_suite != 'raster-fixture'")
             expected_scope = {
                 "id": "geo-scope", "name": "Select GeoPython regression scope",
                 "if": "github.event_name == 'pull_request' || github.event_name == 'push'",
@@ -676,12 +702,13 @@ def platform_pr_gates(workflow: dict, services: list[str]) -> dict[str, tuple[st
                     or prepare.get("uses") != "./.github/actions/prepare-python-gate"
                     or curvature.get("if") != "steps.geo-scope.outputs.platform_checks == 'raster-curvature'"
                     or histogram.get("if") != "steps.geo-scope.outputs.platform_checks == 'raster-histogram'"
+                    or fixture.get("if") != "steps.geo-scope.outputs.online_suite == 'raster-fixture'"
                     or native.get("if") != guard or full.get("if") != guard
                     or native.get("run") != "make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'"
                     or full.get("run") != "make test-geopython-workflow"
                     or summary.get("uses") != "./.github/actions/ci-gate-summary"):
                 continue
-            required.difference_update({curvature["name"], histogram["name"]})
+            required.difference_update({curvature["name"], histogram["name"], fixture["name"]})
         elif "github.event" in json.dumps(job):
             continue
         if name in PYTHON_GATES:

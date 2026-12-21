@@ -4950,6 +4950,15 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         makefile.write_text(root + f"\t@cat {ocean}\n" + readers)
         self.assertEqual(CHECK.execution_targets(self.repository, [ocean]), full)
 
+    def test_raster_fixture_keeps_trace_reader_and_falls_back_on_mixed_changes(self):
+        path = "engines/geopython-workflow/test_online_raster_fixture.py"
+        self.assertEqual(CHECK.execution_targets(self.source, [path], raster_fixture=True),
+                         ["test-monitor-traces-local-runner"])
+        full = ["test-execution-online-ci-runner"]
+        self.assertEqual(CHECK.execution_targets(self.source, [path, "Makefile"]), full)
+        (self.repository / "Makefile").write_text("test-execution-online-ci-runner: test-other\ntest-other:\n\t@true\n")
+        self.assertEqual(CHECK.execution_targets(self.repository, [path], raster_fixture=True), full)
+
     def test_curvature_checks_follow_make_consumers_and_fall_back_to_full(self):
         files = [
             "business/scripts/online-raster-curvature-fixture.py",
@@ -5453,15 +5462,18 @@ test-comment:
         self.assertIn("run: python3 scripts/test/changed-gate.py --platform-ci", scope)
         self.assertNotIn("continue-on-error", block)
         commands = [step for step in steps if "run: make test-geopython-workflow" in step]
-        self.assertEqual(len(commands), 4)
-        full = "!= 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram'"
+        self.assertEqual(len(commands), 5)
+        full = ("!= 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram'"
+                " && steps.geo-scope.outputs.online_suite != 'raster-fixture'")
         for step, (condition, arguments) in zip(commands, (
             ("== 'raster-curvature'", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k curvature --tb=short'"),
             ("== 'raster-histogram'", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k \"test_raster_compute or test_operator_metadata\" --tb=short'"),
+            ("== 'raster-fixture'", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k \"test_online_raster_fixture or test_raster_image_export\" --tb=short'"),
             (full, " GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'"),
             (full, ""),
         )):
-            self.assertIn(f"        if: steps.geo-scope.outputs.platform_checks {condition}", step.splitlines())
+            field = "online_suite" if condition == "== 'raster-fixture'" else "platform_checks"
+            self.assertIn(f"        if: steps.geo-scope.outputs.{field} {condition}", step.splitlines())
             self.assertIn("        run: make test-geopython-workflow" + arguments, step.splitlines())
             self.assertLess(steps.index(scope), steps.index(step))
 

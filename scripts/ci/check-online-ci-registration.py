@@ -195,10 +195,10 @@ def execution_scope(files: list[str]) -> str:
     return "curvature" if curvature_targets(files) else "full"
 
 
-def execution_targets(repository: Path, files: list[str]) -> list[str]:
+def execution_targets(repository: Path, files: list[str], *, raster_fixture: bool = False) -> list[str]:
     """Keep every consumer of the reviewed fixtures, including indirect imports."""
     full = ["test-execution-online-ci-runner"]
-    scope = execution_scope(files)
+    scope = "raster-fixture" if raster_fixture else execution_scope(files)
     if scope == "full":
         return full
     source = (repository / "Makefile").read_text()
@@ -241,7 +241,8 @@ def execution_plan(repository: Path, environment: dict[str, str]) -> list[str]:
     selection = runpy.run_path(str(Path(__file__).parents[1] / "test/changed-gate.py"))
     base = selection["ci_change_base"](repository, environment)
     files = selection["changed_files_between"](repository, base, environment["ADDP_CI_HEAD"]) if base else []
-    return ["make", *execution_targets(repository, files)]
+    raster = selection["raster_fixture_only"](repository, base, environment["ADDP_CI_HEAD"], files)
+    return ["make", *execution_targets(repository, files, raster_fixture=raster)]
 
 
 def run_execution_checks(repository: Path, environment: dict[str, str]) -> None:
