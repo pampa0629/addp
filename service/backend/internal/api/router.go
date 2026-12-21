@@ -181,6 +181,10 @@ func SetupRouter(
 			queryAPI.DELETE("/:id", permission(serviceauthorization.PermissionServiceDefinitionDelete), queryServiceHandler.DeleteService)
 			queryAPI.GET("/:id/source-snapshot-diff", permission(serviceauthorization.PermissionServiceDefinitionRead), queryServiceHandler.CheckSourceSnapshot)
 			queryAPI.POST("/:id/refresh-source-snapshot", permission(serviceauthorization.PermissionServiceDefinitionUpdate), queryServiceHandler.RefreshSourceSnapshot)
+			queryAPI.POST("/:id/access-grants/member-search", permission(serviceauthorization.PermissionServiceQueryAccessUpdate), queryServiceHandler.SearchAccessMembers)
+			queryAPI.GET("/:id/access-grants", permission(serviceauthorization.PermissionServiceQueryAccessUpdate), queryServiceHandler.ListAccessGrants)
+			queryAPI.PUT("/:id/access-grants/:membership_id", permission(serviceauthorization.PermissionServiceQueryAccessUpdate), queryServiceHandler.GrantAccess)
+			queryAPI.DELETE("/:id/access-grants/:membership_id", permission(serviceauthorization.PermissionServiceQueryAccessUpdate), queryServiceHandler.RevokeAccess)
 		}
 
 		// 图查询服务管理 API

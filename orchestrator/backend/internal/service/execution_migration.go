@@ -24,14 +24,17 @@ func PrepareSchema(db *gorm.DB) error {
 		if err := ReconcileLegacyExecutions(tx); err != nil {
 			return err
 		}
-		return repository.ApplySQLMigrations(tx)
+		if err := repository.ApplySQLMigrations(tx); err != nil {
+			return err
+		}
+		return repository.PrepareVersions(tx)
 	})
 }
 
 // ReconcileLegacyExecutions is a one-way PostgreSQL installation migration, never a runtime fallback.
 func ReconcileLegacyExecutions(db *gorm.DB) error {
 	base := db.Model(&execution.TaskExecution{}).Where("module = ? AND task_type = ?", execution.ModuleOrchestrator, execution.TaskTypeOrchestration)
-	if err := base.Session(&gorm.Session{}).Where("status = ? AND COALESCE(execution_config->>'schema_version','') <> ?", execution.ExecutionStatusPending, executionPlanVersion).Updates(map[string]interface{}{
+	if err := base.Session(&gorm.Session{}).Where("status = ? AND COALESCE(execution_config->>'schema_version','') NOT IN ?", execution.ExecutionStatusPending, []string{executionPlanVersion, execution.ProductionSchema}).Updates(map[string]interface{}{
 		"status": execution.ExecutionStatusFailed, "completed_at": time.Now().UTC(), "error_details": executionFailureDetails("orchestrator.execution.plan_missing"),
 	}).Error; err != nil {
 		return err

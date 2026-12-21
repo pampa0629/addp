@@ -11,7 +11,7 @@ import (
 )
 
 // CommonVersion must increase when the shared execution/runtime-health schema changes.
-const CommonVersion int64 = 3
+const CommonVersion int64 = 4
 
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
@@ -45,6 +45,9 @@ func Require(db *gorm.DB, name string, version int64) error {
 func InitializeCommon(db *gorm.DB) error {
 	apply := func(session *gorm.DB) error {
 		if err := execution.EnsureStore(session); err != nil {
+			return err
+		}
+		if err := execution.EnsureReleaseStore(session); err != nil {
 			return err
 		}
 		return runtimehealth.EnsureStore(session)

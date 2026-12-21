@@ -8,13 +8,15 @@ import (
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/models"
 	orchmodels "github.com/addp/orchestrator/internal/models"
+	"github.com/addp/orchestrator/internal/repository"
 )
 
 const executionPlanVersion = "orchestrator.execution/v1"
 
 type executionPlan struct {
-	Version string           `json:"schema_version"`
-	Steps   orchmodels.Steps `json:"steps"`
+	Production *commonExecution.ProductionPlan `json:"production,omitempty"`
+	Version    string                          `json:"schema_version"`
+	Steps      orchmodels.Steps                `json:"steps"`
 }
 
 // Task identity uses decimal text in the private snapshot because JSONMap and
@@ -25,15 +27,26 @@ type frozenExecutionStep struct {
 	TaskID uint `json:"task_id,string"`
 }
 type frozenExecutionPlan struct {
-	Version string                `json:"schema_version"`
-	Steps   []frozenExecutionStep `json:"steps"`
+	Production *commonExecution.ProductionPlan `json:"production,omitempty"`
+	Version    string                          `json:"schema_version"`
+	Steps      []frozenExecutionStep           `json:"steps"`
 }
 
 func freezeExecutionPlan(steps orchmodels.Steps) (models.JSONMap, error) {
+	return freezePlan(steps, nil)
+}
+func freezePlan(steps orchmodels.Steps, production *commonExecution.ProductionPlan) (models.JSONMap, error) {
 	if err := orchmodels.ValidateSteps(steps); err != nil {
 		return nil, err
 	}
 	frozen := frozenExecutionPlan{Version: executionPlanVersion, Steps: make([]frozenExecutionStep, len(steps))}
+	if production != nil {
+		if !repository.ValidPins(steps, production.Steps) {
+			return nil, commonExecution.ErrReleaseUnavailable
+		}
+		frozen.Version = commonExecution.ProductionSchema
+		frozen.Production = production
+	}
 	for i, step := range steps {
 		frozen.Steps[i] = frozenExecutionStep{frozenStepFields: frozenStepFields(step), TaskID: step.TaskID}
 	}
@@ -73,7 +86,12 @@ func readExecutionPlan(value models.JSONMap) (*executionPlan, error) {
 		plan.Steps[i] = orchmodels.Step(step.frozenStepFields)
 		plan.Steps[i].TaskID = step.TaskID
 	}
-	if plan.Version != executionPlanVersion {
+	if plan.Version == commonExecution.ProductionSchema {
+		plan.Production = frozen.Production
+		if frozen.Production == nil || !repository.ValidPins(plan.Steps, frozen.Production.Steps) {
+			return nil, commonExecution.ErrReleaseUnavailable
+		}
+	} else if _, ok := value["production"]; ok || plan.Version != executionPlanVersion {
 		return nil, fmt.Errorf("execution plan version is invalid")
 	}
 	if err = orchmodels.ValidateSteps(plan.Steps); err != nil {

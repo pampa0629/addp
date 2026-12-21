@@ -323,6 +323,42 @@ other = "Page title"
 [develop.workflow.parameters.viewer_title.description]
 other = "Optional, up to 120 characters. The title is saved in the offline viewer with the model."
 
+[develop.workflow.parameters.height_strategy.label]
+other = "Building height strategy"
+
+[develop.workflow.parameters.height_strategy.description]
+other = "Leave blank to use height, floors or a fixed height. footprint_heuristic estimates display heights from footprints and excludes both fields."
+
+[develop.workflow.parameters.tree_height_m.label]
+other = "Default tree height (m)"
+
+[develop.workflow.parameters.tree_height_m.description]
+other = "Used when no height field is selected."
+
+[develop.workflow.parameters.tree_height_field.label]
+other = "Tree height field"
+
+[develop.workflow.parameters.tree_height_field.description]
+other = "When selected, each crown needs a valid height in metres."
+
+[develop.workflow.parameters.trunk_radius_m.label]
+other = "Trunk radius (m)"
+
+[develop.workflow.parameters.trunk_radius_m.description]
+other = "Radius of the generated trunk. Must be positive."
+
+[develop.workflow.parameters.segments.label]
+other = "Crown segments"
+
+[develop.workflow.parameters.segments.description]
+other = "Number of radial segments, an integer from 6 to 16."
+
+[develop.workflow.parameters.thickness_m.label]
+other = "Road thickness (m)"
+
+[develop.workflow.parameters.thickness_m.description]
+other = "Extrusion above ground in metres. Must be positive."
+
 [develop.workflow.parameters.vehicle_style.label]
 other = "Illustrative vehicle style"
 
@@ -855,3 +891,30 @@ other = "Revision operation failed. Check the definition and current resource se
 
 [develop.revision.conflict]
 other = "The task has changed. Keep your local edits and reload."
+
+[develop.environment.invalid]
+other = "Invalid binding. Check the source, engine availability, resource type and path. Query tables and output must use the same engine."
+
+[develop.environment.unavailable]
+other = "Engine or task information is temporarily unavailable."
+
+[develop.environment.failed]
+other = "Unable to process the environment settings. Reload and try again."
+
+[develop.release.invalid]
+other = "Invalid release request. Check the revision and message."
+
+[develop.release.conflict]
+other = "Release state or plan changed. Refresh and check again. Take the task offline before deleting it."
+
+[develop.release.evidence]
+other = "Provide a successful manual development run ID for this task and definition."
+
+[develop.release.plan]
+other = "Cannot verify production resources, parameters, or effects. Review bindings, defaults and operators. Orchestration-only table writes cannot be released for manual runs."
+
+[develop.release.permission]
+other = "The current user lacks permissions for this production operation."
+
+[develop.release.failed]
+other = "Production operation could not be confirmed. Refresh and check history."

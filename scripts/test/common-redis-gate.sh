@@ -2,7 +2,7 @@
 # ADDP_T2_OWNED_SERVICES=redis
 # ADDP_T2_LIFECYCLE_SCRIPT=scripts/test/redis-owned-fixture.sh
 # ADDP_T2_COMPOSE_FILE=scripts/test/docker-compose.redis-t2.yml
-# ADDP_T2_INPUT_FILES=business/redis/ business/docker-compose.yml scripts/test/redis-owned-fixture.sh scripts/test/common-redis-contract.sh common/ system/backend/internal/ system/backend/docs/ system/backend/i18n/ system/backend/pkg/ system/backend/go.mod system/backend/go.sum manager/backend/internal/ manager/backend/docs/ manager/backend/i18n/ manager/backend/go.mod manager/backend/go.sum manager/backend/migrations/ manager/backend/plugins/ scripts/utils/register-business.sh scripts/infra/redis-authentication.sh scripts/test/docker-compose.redis-t2.yml
+# ADDP_T2_INPUT_FILES=scripts/test/t2-pull-image.sh business/redis/ business/docker-compose.yml scripts/test/redis-owned-fixture.sh scripts/test/common-redis-contract.sh common/ system/backend/internal/ system/backend/docs/ system/backend/i18n/ system/backend/pkg/ system/backend/go.mod system/backend/go.sum manager/backend/internal/ manager/backend/docs/ manager/backend/i18n/ manager/backend/go.mod manager/backend/go.sum manager/backend/migrations/ manager/backend/plugins/ scripts/utils/register-business.sh scripts/infra/redis-authentication.sh scripts/test/docker-compose.redis-t2.yml
 # Meta runs only internal/scanruntime, with GOWORK=off. Dependency packages do not compile their own tests.
 # ADDP_T2_EXECUTION_INPUT_FILES=meta/backend/go.mod meta/backend/go.sum meta/backend/migrations/ meta/backend/i18n/ meta/backend/docs/
 # ADDP_T2_EXECUTION_INPUT_FILES=meta/backend/internal/config/ meta/backend/internal/errors/ meta/backend/internal/models/ meta/backend/internal/repository/

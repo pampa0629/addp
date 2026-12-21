@@ -951,6 +951,16 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 			t.Fatal(err)
 		}
 		verify := detectionUpgrade(t, pool)
+		if err := migrateSystemMySQL(db, mysqlIAMFoundationOwner, 47, "mysql_iam", installMySQLIAMCatalogThrough47); err != nil {
+			t.Fatal(err)
+		}
+		verify()
+	})
+	t.Run("revision 47 to 48 adds only the publisher query access binding", func(t *testing.T) {
+		var n int
+		if err := db.Raw("SELECT COUNT(*) FROM permissions WHERE permission_key='service.query_access.update'").Row().Scan(&n); err != nil || n != 0 {
+			t.Fatalf("unexpected query access before upgrade: %d %v", n, err)
+		}
 		for range 2 {
 			if err := MigrateMySQLIAMFoundation(db); err != nil {
 				t.Fatal(err)
@@ -959,7 +969,11 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 		if err := RequireMySQLIAMFoundation(db); err != nil {
 			t.Fatal(err)
 		}
-		verify()
+		var role string
+		if err := db.Raw(`SELECT COUNT(*),MIN(r.role_key) FROM role_permissions rp JOIN roles r ON r.id=rp.role_id
+        JOIN permissions p ON p.id=rp.permission_id WHERE p.permission_key='service.query_access.update'`).Row().Scan(&n, &role); err != nil || n != 1 || role != "tenant.service_publisher" {
+			t.Fatalf("query access binding: %d %q %v", n, role, err)
+		}
 		assertMySQLTenantRuntimes(t, db, tenantID, mysqlIAMTransferCDCWorkerV38, mysqlIAMSemanticV45)
 	})
 	if got, changedAt := wmsPermission(); got != id || !changedAt.Equal(updatedAt) {

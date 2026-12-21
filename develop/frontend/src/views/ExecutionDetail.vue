@@ -23,7 +23,7 @@
       </div>
       <div class="toolbar-right">
         <el-button
-          v-if="authStore.hasPermission('develop.task.execute') && ['failed', 'timeout', 'cancelled'].includes(execution?.status)"
+          v-if="taskOrigin?.environment !== 'production' && authStore.hasPermission('develop.task.execute') && ['failed', 'timeout', 'cancelled'].includes(execution?.status)"
           type="success"
           @click="handleRetry"
         >
@@ -45,8 +45,31 @@
 
     <p class="execution-result-identity">
       <strong>{{ execution?.source_task_name || execution?.dev_task?.name || '—' }}</strong>
+      <el-tag v-if="taskOrigin?.environment === 'production'" type="warning">
+        {{ t('develop.releases.title') }} #{{ taskOrigin.release_number }} · V{{ taskOrigin.revision_number }}
+      </el-tag>
+      <el-tag v-else-if="taskOrigin?.environment === 'development'" type="info">{{ t('develop.releases.development') }}</el-tag>
       <span>{{ executionId }}</span>
     </p>
+
+    <ProductionRunActions
+      v-if="taskOrigin?.environment === 'production' && ['query', 'workflow'].includes(execution.task_type) && authStore.hasPermission('develop.task.read')"
+      :key="execution.execution_id" :execution="execution"
+      :number="taskOrigin.release_number" :revision="taskOrigin.revision_number"
+      :can-run="authStore.hasPermission('develop.task.execute')" :can-edit="authStore.hasPermission('develop.task.update')"
+      :read-live="readLiveRelease" :start="runTaskRelease"
+      @edit="id => navigateDevelopTaskEditor(router, execution.task_type, id)"
+    />
+
+    <details v-if="taskOrigin?.environment === 'production'" class="production-origin">
+      <summary>{{ t('develop.releases.bound') }} · #{{ taskOrigin.release_number }} / V{{ taskOrigin.revision_number }}</summary>
+      <p>{{ t('develop.releases.digest') }} · {{ taskOrigin.content_hash }}</p>
+      <p>{{ t('develop.releases.plan') }} · {{ taskOrigin.plan_hash }}</p>
+      <p v-if="execution.parent_execution_id">{{ t('develop.releases.parent') }} · {{ execution.parent_execution_id }}</p>
+      <ul v-if="executionInputs.production_resources?.length">
+        <li v-for="(resource, i) in executionInputs.production_resources" :key="i">{{ resource.engine_id ? t('develop.releases.engine') + ' #' + resource.engine_id : [resource.locator, resource.name].filter(Boolean).join(' / ') }}</li>
+      </ul>
+    </details>
 
     <div v-if="execution?.file_approval_pending" class="file-approval-pending">
       <el-alert :title="t('develop.executionDetail.awaitingFileApproval')" type="info" :closable="false">
@@ -240,13 +263,14 @@ import {
 import QueryResult from '@/components/QueryResult.vue'
 import WorkflowProcessView from '@/components/workflow/WorkflowProcessView.vue'
 import client from '@/api/client'
-import { navigateDevelopRoute } from '@/utils/developNavigation'
+import { listTaskReleases, runTaskRelease } from '@/api/devTask'
+import { navigateDevelopTaskEditor, navigateDevelopRoute } from '@/utils/developNavigation'
 import { resolveExecutionDetailRouteState } from '@/utils/executionDetailRouteState'
 import { queryResultFromExecution } from '@/utils/queryWorkbench.mjs'
 import { createQueryPlaintextRefresh } from '@/utils/queryPlaintextRefresh.mjs'
 import { workflowProfessionalResult, workflowNumericColumns, workflowColumnSum } from '@/utils/workflowProfessionalResult.mjs'
 import { useAuthStore } from '@/store/auth'
-import { createLatestRequestScope, ExportDialog, downloadAuthenticatedExport, waitForExportSession, ExecutionFailure, formatLocatorDisplayPath, listResourceTreeEngines, MonitorExecutionsButton, parseLocatorSafe, useConsolePageDescriptor } from '@addp/common-frontend'
+import { ProductionRunActions, createLatestRequestScope, ExportDialog, downloadAuthenticatedExport, waitForExportSession, ExecutionFailure, formatLocatorDisplayPath, listResourceTreeEngines, MonitorExecutionsButton, parseLocatorSafe, useConsolePageDescriptor } from '@addp/common-frontend'
 
 const route = useRoute()
 const router = useRouter()
@@ -269,6 +293,7 @@ let routeDataReady = false
 
 const executionResult = computed(() => execution.value?.metadata?.result || null)
 const executionInputs = computed(() => execution.value?.execution_config?.inputs || {})
+const taskOrigin = computed(() => executionInputs.value.task_origin)
 const resourceEnginesById = computed(() => Object.fromEntries(
   resourceEngines.value.map(engine => [String(engine.id), engine])
 ))
@@ -537,6 +562,14 @@ const formatWorkflowResultValue = (value) => {
   return String(value)
 }
 
+async function readLiveRelease(id) {
+  const { data } = await listTaskReleases(id)
+  const latest = data[0]
+  if (!latest || latest.action === 'offline') return null
+  if (!['publish', 'rollback'].includes(latest.action)) throw new Error()
+  return { number: latest.number, revision: latest.revision_number }
+}
+
 // 操作函数
 const handleRetry = async () => {
   try {
@@ -656,6 +689,8 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.production-origin { overflow-wrap: anywhere; padding: 12px; background: var(--el-fill-color-light); }
+.production-origin summary { cursor: pointer; }
 .execution-result-identity { display: flex; flex-wrap: wrap; gap: 16px; color: var(--addp-text-secondary); }
 
 .execution-detail-page {

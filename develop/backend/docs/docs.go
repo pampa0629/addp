@@ -1144,6 +1144,12 @@ const docTemplatedevelop = `{
                                 "type": "string"
                             }
                         }
+                    },
+                    "409": {
+                        "description": "生产执行需从当前发布重新发起 | Use the current release for production runs",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
                     }
                 },
                 "x-addp-auth-mode": "permission",
@@ -3500,6 +3506,18 @@ const docTemplatedevelop = `{
                         "in": "query"
                     },
                     {
+                        "enum": [
+                            "all",
+                            "online",
+                            "offline",
+                            "unpublished"
+                        ],
+                        "type": "string",
+                        "description": "附生产状态，可筛选在线、下线或未发布 | Include production state, optionally filtered",
+                        "name": "production",
+                        "in": "query"
+                    },
+                    {
                         "type": "integer",
                         "description": "资源ID过滤 | Filter by engine ID",
                         "name": "engine_id",
@@ -3757,11 +3775,244 @@ const docTemplatedevelop = `{
                                 "type": "string"
                             }
                         }
+                    },
+                    "409": {
+                        "description": "请先下线 | Take the task offline before deleting",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
                     }
                 },
                 "x-addp-auth-mode": "permission",
                 "x-addp-required-permissions": [
                     "develop.task.delete"
+                ]
+            }
+        },
+        "/task-definitions/{id}/environment-binding-checks": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "DevTask"
+                ],
+                "summary": "检查任务环境配置 | Check task environment bindings",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "当前版本和全部差异 | Current version and all overrides",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskEnvironmentRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "任务环境配置 | Task environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskEnvironment"
+                        }
+                    },
+                    "400": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "develop.task.read"
+                ]
+            }
+        },
+        "/task-definitions/{id}/environment-bindings": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "DevTask"
+                ],
+                "summary": "查看任务环境配置 | Read task environment bindings",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "任务环境配置 | Task environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskEnvironment"
+                        }
+                    },
+                    "400": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "develop.task.read"
+                ]
+            },
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "DevTask"
+                ],
+                "summary": "保存任务环境配置 | Replace task environment bindings",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "当前版本和全部差异 | Current version and all overrides",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskEnvironmentRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "任务环境配置 | Task environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskEnvironment"
+                        }
+                    },
+                    "400": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "develop.task.read",
+                    "develop.task.update"
                 ]
             }
         },
@@ -3828,6 +4079,420 @@ const docTemplatedevelop = `{
                     "develop.notebook.execute"
                 ],
                 "x-addp-required-permissions": [
+                    "develop.task.execute"
+                ]
+            }
+        },
+        "/task-definitions/{id}/release-checks": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "DevTask"
+                ],
+                "summary": "检查生产发布 | Check a task release",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "发布操作和当前序号 | Release action and expected head",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskReleaseRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "检查生产发布 | Check a task release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskReleasePreview"
+                        }
+                    },
+                    "400": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-conditional-permissions": [
+                    "develop.data_read.execute",
+                    "develop.data_write.execute",
+                    "develop.data_ddl.execute",
+                    "develop.data_external_effect.execute",
+                    "transfer.task.execute"
+                ],
+                "x-addp-required-permissions": [
+                    "develop.task.read",
+                    "develop.task.update",
+                    "develop.task.execute"
+                ]
+            }
+        },
+        "/task-definitions/{id}/release-withdrawals": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "DevTask"
+                ],
+                "summary": "下线生产任务 | Take a task offline",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "发布操作和当前序号 | Release action and expected head",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskReleaseRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "下线生产任务 | Take a task offline",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskReleasePreview"
+                        }
+                    },
+                    "400": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "develop.task.read",
+                    "develop.task.update"
+                ]
+            }
+        },
+        "/task-definitions/{id}/releases": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "DevTask"
+                ],
+                "summary": "查看生产发布历史 | List task releases",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "此序号之前的记录 | Before this release number",
+                        "name": "before",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "查看生产发布历史 | List task releases",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskReleaseList"
+                        }
+                    },
+                    "400": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "develop.task.read"
+                ]
+            },
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "DevTask"
+                ],
+                "summary": "上线或回滚任务版本 | Publish or roll back a task revision",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "发布操作和当前序号 | Release action and expected head",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskReleaseRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "上线或回滚任务版本 | Publish or roll back a task revision",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskReleasePreview"
+                        }
+                    },
+                    "400": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-conditional-permissions": [
+                    "develop.data_read.execute",
+                    "develop.data_write.execute",
+                    "develop.data_ddl.execute",
+                    "develop.data_external_effect.execute",
+                    "transfer.task.execute"
+                ],
+                "x-addp-required-permissions": [
+                    "develop.task.read",
+                    "develop.task.update",
+                    "develop.task.execute"
+                ]
+            }
+        },
+        "/task-definitions/{id}/releases/{number}/executions": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "DevTask"
+                ],
+                "summary": "按指定发布手工执行生产任务 | Run the current production release",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "当前发布序号 | Current release number",
+                        "name": "number",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "按指定发布手工执行生产任务 | Run the current production release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskReleaseRun"
+                        }
+                    },
+                    "400": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-conditional-permissions": [
+                    "develop.data_read.execute",
+                    "develop.data_write.execute",
+                    "develop.data_ddl.execute",
+                    "develop.data_external_effect.execute",
+                    "transfer.task.execute"
+                ],
+                "x-addp-required-permissions": [
+                    "develop.task.read",
                     "develop.task.execute"
                 ]
             }
@@ -5892,6 +6557,12 @@ const docTemplatedevelop = `{
                 "parameters": {
                     "type": "object"
                 },
+                "production_bindings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskBinding"
+                    }
+                },
                 "status": {
                     "type": "string",
                     "enum": [
@@ -6005,6 +6676,12 @@ const docTemplatedevelop = `{
                 "parameters": {
                     "type": "object"
                 },
+                "production_bindings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskBinding"
+                    }
+                },
                 "status": {
                     "type": "string",
                     "enum": [
@@ -6039,6 +6716,56 @@ const docTemplatedevelop = `{
                 "version": {
                     "type": "integer",
                     "example": 1
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.EnvironmentResource": {
+            "type": "object",
+            "properties": {
+                "engine_id": {
+                    "type": "integer"
+                },
+                "locator": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.EnvironmentSlot": {
+            "type": "object",
+            "properties": {
+                "development": {
+                    "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.EnvironmentResource"
+                },
+                "field": {
+                    "type": "string"
+                },
+                "node": {
+                    "type": "string"
+                },
+                "operator": {
+                    "type": "string"
+                },
+                "production": {
+                    "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.EnvironmentResource"
+                },
+                "resource_type": {
+                    "type": "string"
+                },
+                "role": {
+                    "type": "string",
+                    "enum": [
+                        "engine",
+                        "input",
+                        "target",
+                        "result",
+                        "context"
+                    ]
+                },
+                "shared_write": {
+                    "type": "boolean"
                 }
             }
         },
@@ -6819,6 +7546,36 @@ const docTemplatedevelop = `{
                 }
             }
         },
+        "github_com_addp_develop_backend_internal_models.TaskBinding": {
+            "type": "object",
+            "properties": {
+                "development": {
+                    "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.EnvironmentResource"
+                },
+                "field": {
+                    "type": "string"
+                },
+                "node": {
+                    "type": "string"
+                },
+                "operator": {
+                    "type": "string"
+                },
+                "production": {
+                    "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.EnvironmentResource"
+                },
+                "role": {
+                    "type": "string",
+                    "enum": [
+                        "engine",
+                        "input",
+                        "target",
+                        "result",
+                        "context"
+                    ]
+                }
+            }
+        },
         "github_com_addp_develop_backend_internal_models.TaskDraft": {
             "type": "object",
             "properties": {
@@ -6834,8 +7591,188 @@ const docTemplatedevelop = `{
                 "execution_config": {
                     "type": "object"
                 },
+                "production_bindings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskBinding"
+                    }
+                },
                 "timeout": {
                     "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.TaskEnvironment": {
+            "type": "object",
+            "properties": {
+                "engines": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.WorkflowStorageEngineCandidate"
+                    }
+                },
+                "incomplete": {
+                    "type": "boolean"
+                },
+                "query_engine_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "runtime_id": {
+                    "type": "integer"
+                },
+                "slots": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.EnvironmentSlot"
+                    }
+                },
+                "stale": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskBinding"
+                    }
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.TaskEnvironmentRequest": {
+            "type": "object",
+            "required": [
+                "bindings",
+                "version"
+            ],
+            "properties": {
+                "bindings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskBinding"
+                    }
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.TaskRelease": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "actor_id": {
+                    "type": "integer"
+                },
+                "content_hash": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "manual_only": {
+                    "type": "boolean"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "number": {
+                    "type": "integer"
+                },
+                "plan_hash": {
+                    "type": "string"
+                },
+                "revision_number": {
+                    "type": "integer"
+                },
+                "rollback_from": {
+                    "type": "integer"
+                },
+                "test_execution_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.TaskReleaseList": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskRelease"
+                    }
+                },
+                "head": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.TaskReleasePreview": {
+            "type": "object",
+            "properties": {
+                "effects": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "release": {
+                    "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskRelease"
+                },
+                "slots": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.EnvironmentSlot"
+                    }
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.TaskReleaseRequest": {
+            "type": "object",
+            "required": [
+                "action",
+                "expected_head",
+                "message"
+            ],
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "publish",
+                        "rollback",
+                        "offline"
+                    ]
+                },
+                "expected_head": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "message": {
+                    "type": "string",
+                    "maxLength": 500
+                },
+                "plan_hash": {
+                    "type": "string"
+                },
+                "revision_number": {
+                    "type": "integer"
+                },
+                "rollback_from": {
+                    "type": "integer"
+                },
+                "test_execution_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.TaskReleaseRun": {
+            "type": "object",
+            "properties": {
+                "execution_id": {
+                    "type": "string"
                 }
             }
         },
@@ -7191,6 +8128,26 @@ const docTemplatedevelop = `{
                     "items": {
                         "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.WorkflowStorageEngineBindingSwagger"
                     }
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.WorkflowStorageEngineCandidate": {
+            "type": "object",
+            "properties": {
+                "connection_status": {
+                    "type": "string"
+                },
+                "engine_type": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "lifecycle_state": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
                 }
             }
         },

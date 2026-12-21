@@ -37,7 +37,14 @@ from i18n import ontology_evaluation_result, transfer_run_result
 from graph.state import TaskContext
 from i18n import bound_draft_review_error, invocation_stopped, transfer_config_check_completed, transfer_config_check_details, transfer_config_check_error, transfer_config_check_unsupported, transfer_create_review_messages, transfer_creation_completed, transfer_creation_stopped
 from services.drafts import validate_draft_arguments
-from agents.transfer_parameters import BUILD_TOOL, explicit_user_arguments, build_parameter_evidence, validate_parameter_arguments, parameter_reference
+from agents.transfer_parameters import (
+    BUILD_TOOL,
+    build_parameter_evidence,
+    canonicalize_build_field_paths,
+    explicit_user_arguments,
+    parameter_reference,
+    validate_parameter_arguments,
+)
 from services.plans import PLAN_TOOL, PlanInput, plan_todos
 from i18n import (
     workspace_message, transfer_parameter_error, transfer_parameter_clarification,
@@ -267,11 +274,15 @@ class _PlatformBoundary(AgentMiddleware):
         if name == CREATE_TOOL and self.draft_arguments is not None:
             # Bind before Schema validation and audit, using the same adapter.
             call = {**call, "args": copy.deepcopy(self.draft_arguments)}
+        if name == BUILD_TOOL:
+            locator = call["args"].get("source_locator")
+            if isinstance(locator, str):
+                source_fact = self.checkpoint["observed"]["resources"].get(locator)
+                call = {**call, "args": canonicalize_build_field_paths(call["args"], source_fact)}
         _emit("tool_start", tool_call_id=call["id"], tool_name=name, args={} if name == PLAN_TOOL else call["args"])
         if name in {BUILD_TOOL, CHECK_TOOL, CREATE_TOOL} and self.checkpoint["parameter_source_issue"]:
             return await self._ask_parameter_source(call, name)
         if name == BUILD_TOOL:
-            locator = call["args"].get("source_locator")
             if self.transfer_source_engine_id is not None and (
                 not isinstance(locator, str) or not locator.startswith(f"addp://engine/{self.transfer_source_engine_id}/")
             ):

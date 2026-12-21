@@ -246,3 +246,6 @@ other = "服务身份不可用，本步骤未提交下游执行请求。"
 
 [orchestrator.execution.dispatch_denied]
 other = "下游身份或执行授权校验未通过，本步骤未被接受。"
+
+[orchestrator.error.release_conflict]
+other = "请刷新版本，并检查发布状态、步骤引用及仍在线的依赖编排。"

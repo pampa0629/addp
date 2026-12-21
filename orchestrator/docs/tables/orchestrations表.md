@@ -18,8 +18,12 @@ Orchestrator 不直接调用计算引擎；工作流算子应先在 Develop 中�
 | `description` | VARCHAR(512) | 编排描述 |
 | `steps` | JSONB | DAG 步骤定义 |
 | `editor_layout` | JSONB | 编辑器共享节点坐标，不参与执行 |
-| `enabled` | BOOLEAN | 是否启用定时调度 |
-| `schedule` | VARCHAR(128) | Cron 表达式 |
+| `version` | BIGINT | 保存、提交、恢复与生产变更的并发版本，更新必须携带读到的值 |
+| `base_revision` | BIGINT | 草稿继承的版本，0 表示未提交 |
+| `draft_enabled` / `draft_schedule` | BOOLEAN / VARCHAR(128) | 草稿调度意图，API 字段为 `enabled` / `schedule` |
+| `release_number` / `online` | BIGINT / BOOLEAN | 最近生产操作序号和是否在线，首次发布前为 0 和 false |
+| `enabled` | BOOLEAN | 线上计划实际开关，API 字段为 `production_enabled` |
+| `schedule` | VARCHAR(128) | 线上计划 Cron 表达式，API 字段为 `production_schedule` |
 | `last_execution_id` | VARCHAR(36) | 最近一次父 execution UUID |
 | `last_execution_status` | VARCHAR(20) | 最近一次父 execution 状态 |
 | `last_run_at` | TIMESTAMP | 最近执行时间 |
@@ -66,9 +70,9 @@ Step 的字段集合与绑定约束沿[编排定义规范](../../../docs/spec/ta
 
 ## 五、API 示例
 
-以下为“扫描成功后执行工作流”的纯控制依赖示例，没有把扫描响应作为工作流输入。先创建并核对当前租户可用的 Meta `scan` 和 Develop `workflow` 任务，将示例 ID 替换为实际值；两者须已保存满足其具体 `execution_contract` 的配置。若需要上游传值，按[参数绑定专题](../参数化模板说明.md)选择来源任务已声明的稳定输出，不假定扫描提供 `item_id` 输出。
+以下为开发草稿“扫描成功后执行工作流”的纯控制依赖示例，没有把扫描响应作为工作流输入。先创建并核对当前租户可用的 Meta `scan` 和 Develop `workflow` 任务，将示例 ID 替换为实际值；两者须已保存满足其具体 `execution_contract` 的配置。若需要上游传值，按[参数绑定专题](../参数化模板说明.md)选择来源任务已声明的稳定输出，不假定扫描提供 `item_id` 输出。
 
-`ORCHESTRATOR_BASE_URL` 表示本次实际 Backend 地址（不含 API 前缀），从标准启动输出核对；`TOKEN` 须为当前 Tenant User 凭据。创建还需 `orchestrator.workflow.create`、`orchestrator.workflow.execute` 与 `system.execution_authorization.create`，主体绑定及服务间授权边界见[模块契约](../../CLAUDE.md#执行参数与授权契约)。示例未执行不算实际创建或链路验收通过。
+`ORCHESTRATOR_BASE_URL` 表示本次实际 Backend 地址（不含 API 前缀），从标准启动输出核对；`TOKEN` 须为当前 Tenant User 凭据。创建还需 `orchestrator.workflow.create` 与 `orchestrator.workflow.execute`，主体绑定及服务间授权边界见[模块契约](../../CLAUDE.md#执行参数与授权契约)。示例未执行不算实际创建或链路验收通过。
 
 ```bash
 curl -X POST "$ORCHESTRATOR_BASE_URL/api/v1/orchestrator/orchestrations" \

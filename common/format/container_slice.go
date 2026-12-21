@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 var ErrGridSliceSelection = errors.New("invalid grid slice selection")
@@ -131,7 +132,7 @@ type GridSliceBatch struct {
 }
 
 func (b GridSliceBatch) Validate() error {
-	if len(b.Batch) < 2 || len(b.Batch) > 4 {
+	if len(b.Batch) < 2 || len(b.Batch) > 9 {
 		return ErrGridSliceSelection
 	}
 	cells := 0
@@ -142,10 +143,73 @@ func (b GridSliceBatch) Validate() error {
 		width, height := s.Shape()
 		cells += width * height
 	}
-	if cells > 12288 {
+	if cells > 12288 || (len(b.Batch) > 4 && !isGlobeRestore(b.Batch)) {
 		return ErrGridSliceSelection
 	}
 	return nil
+}
+
+// Only the ordered globe restore plan can exceed four windows. GeoPython
+// binds these names, strides and lengths to verified axes in the source file.
+func isGlobeRestore(windows []GridSliceSelection) bool {
+	for _, w := range windows {
+		if w.Curtain != nil || len(w.Axes) != 2 || len(w.Indices) != 1 {
+			return false
+		}
+	}
+	plane, point := windows[0], windows[1]
+	if plane.Strides == nil || plane.X != 0 || plane.Y != 0 || plane.Width > 64 || plane.Height > 64 ||
+		point.Strides != nil || point.Width != 1 || point.Height != 1 ||
+		!slices.Equal(plane.Axes, point.Axes) || !slices.Equal(plane.Indices, point.Indices) {
+		return false
+	}
+	lat, lon, depth := plane.Axes[0], plane.Axes[1], windows[2].Axes[0]
+	if depth == lat || depth == lon {
+		return false
+	}
+	i, layers := 2, 0
+	for i < len(windows) && windows[i].Strides == nil {
+		w := windows[i]
+		if i >= 5 || w.Axes[0] != depth || w.Axes[1] != lon || w.Indices[0] != point.Y ||
+			w.X != point.X || w.Width != 1 || w.Y != int64(layers) || layers != (i-2)*128 {
+			return false
+		}
+		layers += w.Height
+		i++
+	}
+	if layers < 2 || plane.Indices[0] >= int64(layers) {
+		return false
+	}
+	if i == len(windows) {
+		return true
+	}
+	step := (layers + 63) / 64
+	for _, axis := range []struct {
+		name          string
+		fixed         int64
+		width, stride int
+	}{
+		{lon, point.Y, plane.Width, plane.Strides[1]}, {lat, point.X, plane.Height, plane.Strides[0]},
+	} {
+		for row := 0; row < layers; {
+			if i >= len(windows) {
+				return false
+			}
+			w := windows[i]
+			height := (layers - row + step - 1) / step
+			if w.Axes[0] != depth || w.Axes[1] != axis.name || w.Indices[0] != axis.fixed || w.X != 0 ||
+				w.Y != int64(row) || w.Width != axis.width || w.Height != height ||
+				!slices.Equal(w.Strides, []int{step, axis.stride}) {
+				return false
+			}
+			i++
+			if row+(height-1)*step == layers-1 {
+				break
+			}
+			row = layers - 1
+		}
+	}
+	return i == len(windows)
 }
 
 type GridSliceBatchResult struct {

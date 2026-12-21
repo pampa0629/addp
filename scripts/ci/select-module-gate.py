@@ -866,6 +866,27 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
             return None
         return tree
     if path == CHANGE_SELECTOR:
+        # Only test-changed reaches the local worktree scan. Keep any change to
+        # the dispatch, the scan itself or shared consumer functions.
+        local = ast.parse("""
+if files and all(path.endswith("_test.py") for path in files):
+    from platform_test_scope import run_local
+    if run_local(repository, files, args, MODULE_GATE, validate_whitespace, declared_gate_inputs):
+        return 0
+""").body[0]
+        for main in tree.body:
+            if not isinstance(main, ast.FunctionDef) or main.name != "main":
+                continue
+            for block in main.body:
+                if not isinstance(block, ast.Try):
+                    continue
+                for i, stmt in enumerate(block.body):
+                    if (i >= 2 and isinstance(stmt, ast.If) and ast.dump(stmt) == ast.dump(local)
+                            and ast.unparse(block.body[i - 2]) == "files = changed_files(repository, args.base_ref)"
+                            and not any(isinstance(ref, ast.Name) and ref.id == "run_local" and ref not in ast.walk(stmt)
+                                        for ref in ast.walk(main))):
+                        block.body.pop(i)
+                        break
         # Ignore only reviewed Markdown exclusions in directory ownership.
         # Declared T2 reads, mixed inputs and the actual matrix still use the new rules.
         guide = "ORCHESTRATOR_TEMPLATE_GUIDE"

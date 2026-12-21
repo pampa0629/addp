@@ -8,11 +8,12 @@ import (
 
 // TaskDraft contains only fields that restore may replace.
 type TaskDraft struct {
-	DevType         string               `json:"dev_type"`
-	Content         DevTaskContent       `json:"content" swaggertype:"object"`
-	ExecutionConfig DevTaskContent       `json:"execution_config" swaggertype:"object"`
-	EditorLayout    commonModels.JSONMap `json:"editor_layout" swaggertype:"object"`
-	Timeout         int                  `json:"timeout"`
+	ProductionBindings []TaskBinding        `json:"production_bindings,omitempty"`
+	DevType            string               `json:"dev_type"`
+	Content            DevTaskContent       `json:"content" swaggertype:"object"`
+	ExecutionConfig    DevTaskContent       `json:"execution_config" swaggertype:"object"`
+	EditorLayout       commonModels.JSONMap `json:"editor_layout" swaggertype:"object"`
+	Timeout            int                  `json:"timeout"`
 }
 
 type TaskRevisionInfo struct {

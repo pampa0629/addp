@@ -110,7 +110,9 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
       reads.push(request.url())
       const fingerprint = path.split('/').at(-2)
       if (ftp) {
-        const format = ftp === 'nc' ? 'netcdf' : ftp
+        const format = { nc: 'netcdf', gpkg: 'geopackage', grb2: 'grib', tif: 'tiff' }[ftp] || ftp
+        const tiff = format === 'tiff'
+        const model = ['glb', 'obj', 'gltf', '3ds', 'dae', 'ifc', 'stl', 'fbx'].includes(format)
         const primary = modelPath(`model.${ftp}`), candidate = createHash('sha256').update(`2:Models/model.${ftp}`).digest('hex')
         if (fingerprint !== candidate) return reply({ error: 'Not a model DataItem', error_code: 'authorization_target_not_found' }, 404)
         return reply({ schema_version: 'meta.data_item_authorization_facts/v1', engine_id: 2, item_fingerprint: fingerprint, item_type: modelKind,
@@ -120,10 +122,11 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
               format, refs: [{ target: primary, role: 'main', required: true, primary: true }]
             }
           } } : {}),
-          boundary: factsState === 'complete' ? metadataOnly ? { layout: wholeMetadata ? 'whole' : 'single', metadata_target: {target:primary,layout:wholeMetadata ? 'whole' : 'single',data_type:sourceType === 'hdfs' ? 'table' : 'container',format,composition_digest:'a'.repeat(64)} } : sourceType === 'rustfs' && ftp === 'csv' ? {layout:'single',native_target:primary} : ftp === 'gdb' ? { layout: 'whole', scope: { format: 'filegdb', rule_version: 1, root: primary } } : { layout: 'single', file_composition: { format, refs: [
+          boundary: factsState === 'complete' ? metadataOnly ? { layout: wholeMetadata ? 'whole' : 'single', metadata_target: {target:primary,layout:wholeMetadata ? 'whole' : 'single',data_type:sourceType === 'hdfs' ? 'table' : model ? 'model_3d' : 'container',format,composition_digest:'a'.repeat(64)} } : sourceType === 'rustfs' && ftp === 'csv' ? {layout:'single',native_target:primary} : ftp === 'gdb' ? { layout: 'whole', scope: { format: 'filegdb', rule_version: 1, root: primary } } : { layout: tiff ? 'multi' : 'single', file_composition: { format, ...(tiff ? {source_layout:'multi'} : {}), refs: [
             ...(ftp === 'obj' ? [{ target: modelPath('model.mtl'), role: 'material_library', required: true, primary: false }] : []),
             ...(['3ds', 'dae', 'obj'].includes(ftp) ? [{ target: modelPath('TEST.PNG'), role: 'texture', required: true, primary: false }] : []),
-            { target: primary, role: { geojson: 'data', kml: 'container', kmz: 'container', netcdf: 'container' }[format] || 'model', required: true, primary: true }
+            { target: primary, role: { geojson: 'data', kml: 'container', kmz: 'container', netcdf: 'container', geopackage: 'container', grib: 'container', tiff: 'image' }[format] || 'model', required: true, primary: true },
+            ...(tiff ? [{ target: modelPath('model.tif.msk'), role: 'mask', required: false, primary: false }] : [])
           ] } } : null })
       }
       const candidates = collection ? nativeItems : [tablePath, { ...tablePath, segments: [...schemaPath.segments, { term: 'table', kind: 'table', name: 'persons' }] }]
@@ -768,11 +771,20 @@ test('Iceberg table grant binds the current UUID and preserves native namespace 
   expect(writes[0].body).toMatchObject({catalog_path:target,item_fingerprint:fingerprint,expected_boundary_hash:'b'.repeat(64),action:'read'})
   expect(writes[0].body).not.toHaveProperty('node_recursive')
 })
+const collectionFingerprint = createHash('sha256').update('2:Outdoor.Persons').digest('hex')
 async function selectCollection(page) {
   await page.goto('/engines/2?tab=data-authorization'); await openNewAuthorization(page)
   const tree = page.getByTestId('approval-resource-tree')
+  // A mounted child can still be clipped by either expanding ancestor.
+  const expanding = tree.locator('.el-collapse-transition-enter-active')
+  const database = tree.getByRole('checkbox', { name: 'Outdoor', exact: true })
+  await expect(database).toBeEnabled()
+  await expect(expanding).toHaveCount(0)
   await expandSchema(tree, 'Outdoor')
+  await expect(tree.getByRole('checkbox', { name: 'Persons', exact: true })).toBeEnabled()
+  await expect(expanding).toHaveCount(0)
   await resourceOption(tree, 'Persons').click()
+  await expect(database).not.toBeChecked()
 }
 for (const [action, label] of [['read', '读取数据（含元数据）'], ['metadata_read', '仅查看元数据']]) {
   test(`MongoDB exact collection ${action} uses the actual grant form and one bound command`, async ({ page }, testInfo) => {
@@ -784,7 +796,7 @@ for (const [action, label] of [['read', '读取数据（含元数据）'], ['met
     await expect(page.getByTestId('engine-source-grants')).toContainText('访问授权已签发')
     expect(writes).toHaveLength(1)
     expect(writes[0].body).toMatchObject({ catalog_path: collectionPath,
-      item_fingerprint: createHash('sha256').update('2:Outdoor.Persons').digest('hex'), expected_boundary_hash: 'b'.repeat(64),
+      item_fingerprint: collectionFingerprint, expected_boundary_hash: 'b'.repeat(64),
       recipient_type: 'user', recipient_id: '33', action, expiry_mode: 'until_revoked', expires_at: null })
     expect(writes[0].body).not.toHaveProperty('node_recursive')
     expect(writes[0].body).not.toHaveProperty('native_target')
@@ -800,9 +812,11 @@ for (const [name, options] of [
   ['malformed hash', { factsHash: 'not-a-hash' }],
   ['missing binding', { factsState: 'incomplete' }]
 ]) test(`MongoDB exact collection rejects ${name} before Grant POST`, async ({ page }) => {
-  const { writes } = await fixture(page, { allowed: grantPermissions, collection: true, ...options })
+  const { reads, writes } = await fixture(page, { allowed: grantPermissions, collection: true, ...options })
   await selectCollection(page)
   await expect(page.getByTestId('engine-data-authorization').locator('.el-alert--error')).toBeVisible()
+  expect(reads.filter(url => url.includes('/authorization-facts')).map(url => new URL(url).pathname))
+    .toEqual([`/api/v1/system/engines/2/data-items/${collectionFingerprint}/authorization-facts`])
   await expect(page.getByTestId('approval-targets')).toHaveCount(0)
   await expect(page.getByTestId('source-grant-confirm')).toHaveCount(0)
   expect(writes).toEqual([])
@@ -847,7 +861,7 @@ async function selectFTPModel(page, format) {
   await tree.getByRole('textbox').fill(`model.${format}`)
   await resourceOption(tree, `model.${format}`).click()
 }
-for (const [sourceType, format] of [['ftp','ifc'], ['ftp','3ds'], ['ftp','dae'], ['minio','ifc'], ['minio','3ds'], ['minio','dae'], ['ftp','obj'], ['minio','obj'], ['ftp','stl'], ['nfs','stl'], ['minio','stl'], ['ftp','glb'], ['nfs','glb'], ['minio','glb'], ['ftp','fbx'], ['nfs','fbx'], ['minio','fbx'], ['nfs','gdb'], ['nfs','kml'], ['nfs','kmz'], ['nfs','nc']]) test(`${sourceType} ${format} uses one full DataItem Grant, confirms constituents and supports exact filtering and revocation`, async ({ page }, testInfo) => {
+for (const [sourceType, format] of [['ftp','ifc'], ['ftp','3ds'], ['ftp','dae'], ['minio','ifc'], ['minio','3ds'], ['minio','dae'], ['ftp','obj'], ['minio','obj'], ['ftp','stl'], ['nfs','stl'], ['minio','stl'], ['ftp','glb'], ['nfs','glb'], ['minio','glb'], ['ftp','fbx'], ['nfs','fbx'], ['minio','fbx'], ['nfs','gdb'], ['nfs','kml'], ['nfs','kmz'], ['nfs','nc'], ['nfs','gpkg'], ['nfs','grb2'], ['minio','grb2'], ['nfs','tif'], ['minio','tif']]) test(`${sourceType} ${format} uses one full DataItem Grant, confirms constituents and supports exact filtering and revocation`, async ({ page }, testInfo) => {
   const { reads, writes } = await fixture(page, { allowed: [...grantPermissions, 'catalog.entry.read'], ftp: format, sourceType })
   const expectedPath = format === 'gdb' ? gdbPath : sourceType === 'minio' ? minioObjectPath : ftpFilePath
   await selectFTPModel(page, format)
@@ -861,6 +875,8 @@ for (const [sourceType, format] of [['ftp','ifc'], ['ftp','3ds'], ['ftp','dae'],
     await expect(confirmation).not.toContainText('TEST.PNG')
     await expect(confirmation).not.toContainText('model.mtl')
   }
+  if (format === 'tif') await expect(confirmation).toContainText('Models / model.tif.msk')
+  await expect(page.getByTestId('approval-read-reason')).toHaveCount(0)
   if (format === 'obj') await expect(confirmation).toContainText('Models / model.mtl')
   if (['3ds', 'dae', 'obj'].includes(format)) await expect(confirmation).toContainText('Models / TEST.PNG')
   await confirmation.getByRole('button', { name: '取消', exact: true }).click()
@@ -1612,9 +1628,17 @@ for(const [sourceType,term] of [['postgresql','schema'],['highgo','schema'],['my
 })
 
 
-for (const [sourceType, extension, format] of [['nfs', 'gpkg', 'GeoPackage'], ['minio', 'gpkg', 'GeoPackage'], ['nfs', 'nc', 'NetCDF']]) test(`${sourceType} ${format} metadata authorization cannot select content read`, async ({page}) => {
- const {writes}=await fixture(page,{allowed:grantPermissions,sourceType,ftp:extension,metadataOnly:true})
+for (const [sourceType, extension, format, reason, metadataOnly = true] of [
+  ['nfs', 'gpkg', 'GeoPackage', '深度扫描'],
+  ['minio', 'gpkg', 'GeoPackage', '仅支持 NFS 文件'],
+  ['nfs', 'nc', 'NetCDF', '深度扫描'],
+  ['minio', 'glb', 'GLB', '深度扫描'],
+  ['ftp', 'obj', 'OBJ', '配套文件'],
+  ['ftp', 'tif', 'TIFF', '仅支持三维模型', false]
+]) test(`${sourceType} ${format} metadata authorization cannot select content read`, async ({page}) => {
+ const {writes}=await fixture(page,{allowed:grantPermissions,sourceType,ftp:extension,metadataOnly})
  await selectFTPModel(page,extension)
+ await expect(page.getByTestId('approval-read-reason')).toContainText(reason)
  await expect(page.getByTestId('approval-basis-status')).toContainText('基础识别完整')
  await expect(page.getByTestId('approval-basis-status')).toContainText('仅可授权查看元数据')
  await expect(page.getByTestId('source-grant-read-limit')).toContainText('所选数据项尚未确认可读取的内容范围')
@@ -1808,6 +1832,7 @@ test('English metadata-only notice explains why read is disabled on a narrow scr
   await page.setViewportSize({width:390,height:844})
   await selectFTPModel(page,'nc')
   await expect(page.getByTestId('approval-basis-status')).toContainText('Metadata grants only')
+  await expect(page.getByTestId('approval-read-reason')).toContainText('Run a deep scan')
   const notice = page.getByTestId('source-grant-read-limit')
   await expect(notice).toContainText('The scope of readable content has not been confirmed')
   const bounds = await notice.boundingBox()

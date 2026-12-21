@@ -105,7 +105,7 @@ func newDevelopCleanupTestDB(t *testing.T) *gorm.DB {
 	}
 	statements := []string{
 		`CREATE TABLE develop.dev_tasks (
-            version INTEGER NOT NULL DEFAULT 1,
+            version INTEGER NOT NULL DEFAULT 1, production_bindings TEXT,
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			tenant_id INTEGER NOT NULL,
 			name TEXT NOT NULL,

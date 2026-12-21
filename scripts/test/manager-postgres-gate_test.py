@@ -21,64 +21,77 @@ IMAGE_ID = "sha256:" + "a" * 64
 SOURCE = "b" * 40
 DSN = "postgres://addp_ci:addp_ci_password@127.0.0.1:5432/addp_manager_disposable?sslmode=disable"
 
-# Stateful fake CLI: record commands and make successful teardown observable.
-DOCKER = r'''#!/usr/bin/env python3
-import json, os, sys
-from pathlib import Path
-a=sys.argv[1:]; p=Path(os.environ['FAKE_STATE'])
-s=json.loads(p.read_text()) if p.exists() else {'image':False,'container':False,'network':False,'calls':[]}
-full=s
-objects=bool(os.environ.get('MANAGER_OBJECT_TEST_IMAGE'))
-if objects: s=full.setdefault('objects',{'image':False,'container':False,'network':False,'calls':[]})
-s['calls'].append(a); mode=os.environ.get('FAKE_MODE','')
-if mode.startswith('objects-'): mode=mode[8:] if objects else ''
-def finish(out='', code=0):
-    p.write_text(json.dumps(full)); print(out) if out else None; sys.exit(code)
-if a[0]=='compose':
-    assert a[1:3]==['--env-file','/dev/null'] and a[3]=='-p' and a[5]=='-f'
-    op=a[7]; s['owner']=os.environ['MANAGER_PG_TEST_OWNER']
-    s['tag']=os.environ.get('MANAGER_OBJECT_TEST_IMAGE') or os.environ['MANAGER_PG_TEST_IMAGE']; s['project']=a[4]
-    if op=='build':
-        s['image']=True; finish(code=1 if mode=='build-fail' else 0)
-    if op=='up':
-        s.update(container=True,network=True); finish(code=1 if mode=='up-fail' else 0)
-    if op=='ps': finish('c'*64)
-    if op=='port': finish('127.0.0.1:19000')
-    if op=='exec':
-        s['probe_sql']=sys.stdin.read()
-        if mode=='probe-fail': finish(code=1)
-        row=dict(postgres_version='PostgreSQL 15 fixture',server_version_num='150010',postgis_version='3.5.2',vector_version='0.8.0',vector_probe='[1,2]')
-        if mode=='wrong-vector': row['vector_version']='0.7.0'
-        if mode=='wrong-postgres': row['server_version_num']='160000'
-        finish(json.dumps(row)+'\n'+('1' if mode=='probe-residue' else '0'))
-    if op=='down':
-        if mode=='cleanup-fail': finish(code=1)
-        s.update(container=False,network=False); finish()
-if a[:2]==['image','inspect']:
-    if not s['image']: finish(code=1)
-    if '-f' not in a: finish('{}')
-    f=a[a.index('-f')+1]
-    if 'source_revision' in f: finish('2627c5ff775ae6d7aef0c430121ccf857842d2f2')
-    finish('sha256:'+('d' if mode=='image-replaced' and s.get('go') else 'a')*64)
-if a[:2]==['image','rm']:
-    s['image']=False; finish()
-if a[0]=='ps': finish('c'*64 if s['container'] else '')
-if a[:2]==['network','ls']: finish('owned-network' if s['network'] else '')
-if a[:2]==['volume','ls']: finish()
-if 'inspect' in a:
-    f=a[a.index('-f')+1]
-    if '.Image' in f: finish('sha256:'+'a'*64)
-    if 'addp.test-owner' in f:
-        foreign=mode=='foreign-container' and a[0]=='container' or mode=='foreign-network' and a[0]=='network'
-        finish('foreign' if foreign else 'manager-postgres')
-    if 'addp.test-run' in f: finish(s['owner'])
-finish('unexpected Docker call '+repr(a),2)
+# Keep the Docker CLI boundary, including command failures and cleanup probes.
+# A shell builtin writes each argument, with a blank record between calls.
+DOCKER = r'''#!/bin/sh
+set -eu
+state=$FAKE_DOCKER
+mode=$FAKE_MODE
+if [ -n "${MANAGER_OBJECT_TEST_IMAGE:-}" ]; then
+    state=$state/objects
+    mode=${mode#objects-}
+elif [ "${mode#objects-}" != "$mode" ]; then
+    mode=
+fi
+printf '%s\0' "$@" '' >> "$state/calls"
+case "$1 $2" in
+    'compose '*)
+        [ "$2" = --env-file ] && [ "$3" = /dev/null ] && [ "$4" = -p ] && [ "$6" = -f ] || exit 2
+        printf '%s\n' "$MANAGER_PG_TEST_OWNER" > "$state/owner"
+        case "$8" in
+            build) echo yes > "$state/image"; [ "$mode" != build-fail ]; exit ;;
+            up) echo yes > "$state/up"; [ "$mode" != up-fail ]; exit ;;
+            ps) printf '%064d\n' 1; exit ;;
+            port) echo 127.0.0.1:19000; exit ;;
+            exec)
+                cat > "$state/probe_sql"
+                [ "$mode" != probe-fail ] || exit 1
+                pg=150010; vector=0.8.0
+                case "$mode" in
+                    wrong-vector) vector=0.7.0 ;;
+                    wrong-postgres) pg=160000 ;;
+                esac
+                printf '{"postgres_version":"PostgreSQL 15 fixture","server_version_num":"%s","postgis_version":"3.5.2","vector_version":"%s","vector_probe":"[1,2]"}\n' "$pg" "$vector"
+                if [ "$mode" = probe-residue ]; then echo 1; else echo 0; fi
+                exit ;;
+            down) [ "$mode" != cleanup-fail ] || exit 1; : > "$state/up"; exit ;;
+        esac ;;
+    'image inspect')
+        [ -s "$state/image" ] || exit 1
+        case "$*" in
+            *source_revision*) echo "$FAKE_REVISION" ;;
+            *' -f '*)
+                if [ "$mode" = image-replaced ] && [ -s "$FAKE_GO_TRACE" ]; then
+                    echo "$FAKE_REPLACEMENT"
+                else
+                    echo "$FAKE_IMAGE_ID"
+                fi ;;
+            *) echo '{}' ;;
+        esac
+        exit ;;
+    'image rm') : > "$state/image"; exit ;;
+    'ps '*) if [ -s "$state/up" ]; then printf '%064d\n' 1; fi; exit ;;
+    'network ls') if [ -s "$state/up" ]; then echo owned-network; fi; exit ;;
+    'volume ls') exit 0 ;;
+    'inspect '*|*' inspect')
+        case "$*" in
+            *'.Image'*) echo "$FAKE_IMAGE_ID"; exit ;;
+            *addp.test-owner*)
+                if [ "$mode" = "foreign-$1" ]; then echo foreign; else echo manager-postgres; fi
+                exit ;;
+            *addp.test-run*) cat "$state/owner"; exit ;;
+        esac ;;
+esac
+echo "unexpected Docker call $*" >&2
+exit 2
 '''
+
 
 GO = r'''#!/usr/bin/env python3
 import json, os, signal, sys
 from pathlib import Path
-p=Path(os.environ['FAKE_STATE']); s=json.loads(p.read_text()); s.setdefault('go',[]).append(sys.argv[1:]);p.write_text(json.dumps(s))
+p=Path(os.environ['FAKE_GO_TRACE'])
+with p.open('a') as trace: print(json.dumps(sys.argv[1:]),file=trace)
 mode=os.environ.get('FAKE_MODE','')
 if mode.startswith('objects-'): mode=mode[8:] if './infra/objectstore/...' in sys.argv else ''
 if mode in ('term','int'): os.kill(os.getppid(),signal.SIGTERM if mode=='term' else signal.SIGINT);sys.exit(0)
@@ -99,6 +112,21 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
 
 
 class ManagerPostgresGateTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Only the read-only health endpoint is shared, never daemon state or evidence.
+        health = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(health.cleanup)
+        (Path(health.name) / "health").write_text("ok")
+        handler = functools.partial(QuietHandler, directory=health.name)
+        server = http.server.HTTPServer(("127.0.0.1", 0), handler)
+        cls.addClassCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        cls.addClassCleanup(thread.join)
+        cls.addClassCleanup(server.shutdown)
+        cls.health_url = f"http://127.0.0.1:{server.server_port}"
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="addp-manager-gate-policy-")
         self.addCleanup(self.temp.cleanup)
@@ -119,28 +147,43 @@ class ManagerPostgresGateTest(unittest.TestCase):
             path = binary / name
             path.write_text(source)
             path.chmod(0o755)
-        (self.base / "health").write_text("ok")
-        handler = functools.partial(QuietHandler, directory=str(self.base))
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
         self.env = dict(os.environ, PATH=f"{binary}:{os.environ['PATH']}",
                         CI="true", GITHUB_ACTIONS="true", GITHUB_JOB="manager-postgres",
                         RUNNER_OS="Linux", RUNNER_ARCH="X64", GITHUB_WORKSPACE=str(self.repo),
-                        GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1", RUNNER_TEMP=str(self.base / "runner"),
+                        GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1",
                         MANAGER_POSTGRES_CI_OWNED="1", MANAGER_POSTGRES_TEST_DSN=DSN,
-                        MANAGER_MEILISEARCH_TEST_URL=f"http://127.0.0.1:{server.server_port}",
-                        MANAGER_MEILISEARCH_TEST_KEY="fixture", FAKE_STATE=str(self.base / "state.json"))
+                        MANAGER_MEILISEARCH_TEST_URL=self.health_url,
+                        MANAGER_MEILISEARCH_TEST_KEY="fixture", FAKE_IMAGE_ID=IMAGE_ID,
+                        FAKE_REVISION=REVISION, FAKE_REPLACEMENT="sha256:" + "d" * 64)
 
     def run_gate(self, mode="", **environment):
+        work = Path(tempfile.mkdtemp(dir=self.base))
+        (work / "objects").mkdir()
+        trace = work / "go"
+        env = dict(self.env, FAKE_MODE=mode, FAKE_DOCKER=str(work), FAKE_GO_TRACE=str(trace),
+                   RUNNER_TEMP=str(work / "runner"), **environment)
         result = subprocess.run(["bash", str(self.repo / "scripts/test/manager-postgres-gate.sh")],
-                                env=dict(self.env, FAKE_MODE=mode, **environment),
-                                capture_output=True, text=True, timeout=20)
-        state = self.base / "state.json"
-        self.state = json.loads(state.read_text()) if state.exists() else {"calls": []}
-        evidence = self.base / "runner/addp-manager-pg-123-1/postgres-evidence.json"
+                                env=env, capture_output=True, text=True, timeout=20)
+
+        def daemon(root):
+            def active(name):
+                path = root / name
+                return path.is_file() and path.stat().st_size > 0
+
+            calls = (root / "calls").read_bytes().split(b"\0\0") if active("calls") else []
+            up = active("up")
+            return {"image": active("image"),
+                    "container": up, "network": up,
+                    "calls": [call.decode().split("\0") for call in calls if call]}
+
+        self.state = daemon(work)
+        if (work / "objects/calls").exists():
+            self.state["objects"] = daemon(work / "objects")
+        if (work / "probe_sql").exists():
+            self.state["probe_sql"] = (work / "probe_sql").read_text()
+        if trace.exists():
+            self.state["go"] = [json.loads(line) for line in trace.read_text().splitlines()]
+        evidence = work / "runner/addp-manager-pg-123-1/postgres-evidence.json"
         self.proof = json.loads(evidence.read_text()) if evidence.exists() else None
         return result
 
@@ -160,6 +203,10 @@ class ManagerPostgresGateTest(unittest.TestCase):
         self.assertEqual("0.8.0", self.proof["vector_version"])
         self.assertNotIn("password", json.dumps(self.proof))
         self.assertIn("ROLLBACK;", self.state["probe_sql"])
+        for daemon in (self.state, self.state["objects"]):
+            self.assertEqual(["build", "up", "down"],
+                             [args[7] for args in daemon["calls"] if args[0] == "compose"
+                              and args[7] in {"build", "up", "down"}])
         self.assertEqual(4, len(self.state["go"]))
         self.assertEqual(["build", "-o"], self.state["go"][0][:2])
         self.assertEqual("./cmd/server", self.state["go"][0][-1])
@@ -171,9 +218,10 @@ class ManagerPostgresGateTest(unittest.TestCase):
     def test_object_failure_skip_and_empty_run_fail_and_clean(self):
         for mode in ("objects-build-fail", "objects-up-fail", "objects-go-fail", "objects-skip", "objects-no-tests", "objects-term", "objects-int"):
             with self.subTest(mode=mode):
-                (self.base / "state.json").unlink(missing_ok=True)
-                result=self.run_gate(mode)
+                result = self.run_gate(mode)
                 self.assert_cleaned(result)
+                self.assertEqual(3 if mode in ("objects-build-fail", "objects-up-fail") else 4,
+                                 len(self.state["go"]))
                 for kind in ("image", "container", "network"):
                     self.assertFalse(self.state["objects"][kind])
 
@@ -206,8 +254,6 @@ class ManagerPostgresGateTest(unittest.TestCase):
     def test_foreign_resource_prevents_compose_deletion(self):
         for mode in ("foreign-container", "foreign-network"):
             with self.subTest(mode=mode):
-                # Each scenario gets an isolated fake daemon state.
-                (self.base / "state.json").unlink(missing_ok=True)
                 result = self.run_gate(mode)
                 self.assertNotEqual(0, result.returncode)
                 self.assertFalse(any(a[0] == "compose" and a[7] == "down" for a in self.state["calls"]))

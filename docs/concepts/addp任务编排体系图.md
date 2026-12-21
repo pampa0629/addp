@@ -225,6 +225,22 @@ Orchestrator 可以调用 Develop 模块已经创建好的工作流任务作为�
 }
 ```
 
+### 三维建模链路
+
+下图展示[城市遥感三维建模模板](../../orchestrator/docs/参数化模板说明.md#城市遥感三维建模统一模板)中的车辆与底图合成。每个节点对应一个已保存的 Develop 工作流任务，实线传递已登记的资源定位。
+
+```mermaid
+flowchart LR
+    Detect[旋转目标检测] -->|车辆候选 GeoJSON| Cars[车辆实例建模]
+    Base[影像平面底图] -->|底图 GLB| Street[合成路面]
+    Roads[道路实体建模] -->|道路 GLB| Street
+    Street -->|底图输入| City[合成车辆]
+    Cars -->|图层输入| City
+    City -->|场景 GLB| Viewer[导出离线三维网页]
+```
+
+中间图层和最终文件由 Develop 写入业务存储，等待 Meta 登记后供下游使用。Model3D 使用运行时内置的车辆部件，无需在编排中传递或在 Asset 中登记。
+
 ---
 
 ## 编排 DAG 示例
