@@ -11,11 +11,11 @@ from glb_validation import read_glb, validate_glb_chunks
 MAX_BYTES = 64 * 1024 * 1024
 
 
-def _projection(image, frame):
+def image_reference(image, *, max_pixels=16_777_216):
     tags = image.tag_v2
     if (image.mode != 'RGB' or tags.get(258) != (8, 8, 8) or tags.get(262) != 2
             or tags.get(274, 1) != 1 or 34264 in tags or 42113 in tags
-            or max(image.size) > 8192 or image.width * image.height > 16_777_216):
+            or max(image.size) > 8192 or image.width * image.height > max_pixels):
         raise ValueError("Expected a north-up 8-bit RGB GeoTIFF without NoData")
     directory = tags.get(34735, ())
     if (len(directory) < 4 or directory[:2] != (1, 1) or len(directory) != 4 + 4 * directory[3]):
@@ -37,6 +37,11 @@ def _projection(image, frame):
     if (len(scale) != 3 or len(tie) != 6 or not np.isfinite((*scale, *tie)).all()
             or scale[0] <= 0 or scale[1] <= 0):
         raise ValueError("Expected positive pixel scales and one tie point")
+    return epsg, scale, tie
+
+
+def _projection(image, frame):
+    epsg, scale, tie = image_reference(image)
     transformer = Transformer.from_crs(frame['crs'], epsg, always_xy=True)
     east, north = frame['origin_m']
 

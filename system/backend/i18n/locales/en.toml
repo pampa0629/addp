@@ -678,6 +678,11 @@ other = "Manage application access"
 [permissions.service.application_access.update.description]
 other = "Manage API consumers for owned or assigned query and map services."
 
+[permissions.service.query_access.update.name]
+other = "Manage query service member access"
+[permissions.service.query_access.update.description]
+other = "Grant or revoke member access to query services you created."
+
 [permissions.system.service_application_access.execute.name]
 other = "Maintain application grants"
 [permissions.system.service_application_access.execute.description]

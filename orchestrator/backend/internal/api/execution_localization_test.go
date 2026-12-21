@@ -67,7 +67,8 @@ func TestExecutionReadProjectionExcludesInternalAndChildResults(t *testing.T) {
 	childID := "841843cf-4576-41e9-9316-9a253abf3694"
 	item := &execution.TaskExecution{Status: "failed", Attempt: 2, ExecutionAuthorizationID: &authorizationID,
 		ActorPrincipalID: &authorizationID, IssuedAuthorizationVersion: &authorizationID,
-		ExecutionConfig: commonModels.JSONMap{"parameters": "private-config"},
+		SourceTaskID:    execution.NewSourceTaskIDFromUint(7),
+		ExecutionConfig: commonModels.JSONMap{"parameters": "private-config", "schema_version": execution.ProductionSchema, "production": execution.ProductionPlan{Release: execution.ReleaseRef{Module: "orchestrator", TaskType: "orchestration", TaskID: 7, Number: 3, Revision: 2, Digest: "private-digest"}}},
 		ErrorDetails:    commonModels.JSONMap{"code": "orchestrator.execution.child_failed", "message": "private-error", "runtime": "private-runtime"},
 		Metadata: commonModels.JSONMap{"private": "private-metadata", "step_results": map[string]interface{}{
 			"scan":    map[string]interface{}{"status": "failed", "phase": "terminal", "duration": int64(12), "error_code": "orchestrator.execution.child_failed", "error": "private-step", "result": map[string]interface{}{"execution_id": childID, "rows": "private-rows", "outputs": "private-outputs"}},
@@ -83,6 +84,9 @@ func TestExecutionReadProjectionExcludesInternalAndChildResults(t *testing.T) {
 			if strings.Contains(string(data), forbidden) {
 				t.Fatalf("internal fact leaked (%s): %s", forbidden, data)
 			}
+		}
+		if !strings.Contains(string(data), `"environment":"production"`) || !strings.Contains(string(data), `"release_number":3`) || !strings.Contains(string(data), `"revision":2`) {
+			t.Fatal("missing production provenance")
 		}
 		if !strings.Contains(string(data), childID) || !strings.Contains(string(data), "orchestrator.execution.child_failed") {
 			t.Fatalf("step reference or closed error lost: %s", data)

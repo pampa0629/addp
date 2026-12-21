@@ -3,10 +3,12 @@ package repository
 import (
 	"context"
 	"errors"
+	"io"
 	"testing"
 	"time"
 
 	commonExecution "github.com/addp/common/execution"
+	"github.com/addp/common/infra/database/databasetest"
 	"github.com/addp/transfer/internal/models"
 	"gorm.io/gorm"
 )
@@ -117,5 +119,66 @@ func TestRuntimeStopRequiresAllInvocationsNotLeaseExpiry(t *testing.T) {
 	}
 	if lease.ExecutionID != "current" || lease.FencingToken != 2 {
 		t.Fatal("late acknowledgement rewrote current lease")
+	}
+}
+
+func TestCleanupLostCommitReply(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		commit  int
+		durable bool
+		status  string
+		calls   int
+	}{
+		{"intent rolled back", 1, false, "", 0},
+		{"intent committed", 1, true, "issued", 0},
+		{"receipt rolled back", 2, false, "issued", 1},
+		{"receipt committed", 2, true, "succeeded", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newTaskResourceRepositoryTestDB(t)
+			pool, err := db.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { pool.Close() })
+			if err := db.Exec("INSERT INTO transfer.transfer_tasks (id, tenant_id, config, status, desired_state) VALUES (1, 7, '{}', ?, ?)", models.TaskStatusIdle, models.TaskDesiredStateStopped).Error; err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			run := func(session *gorm.DB) error {
+				return ExecuteCleanupOperation(t.Context(), session, 7, 1, "dead_letter_topic", nil, "owned-topic", func(context.Context) error { calls++; return nil })
+			}
+			read := func(status string) string {
+				t.Helper()
+				var rows []models.CleanupOperation
+				if err := db.Find(&rows).Error; err != nil {
+					t.Fatal(err)
+				}
+				if status == "" && len(rows) == 0 {
+					return ""
+				}
+				if len(rows) != 1 || rows[0].Status != status || rows[0].OperationID == "" || (rows[0].CompletedAt != nil) != (status == "succeeded") {
+					t.Fatalf("expected %q, got %+v", status, rows)
+				}
+				return rows[0].OperationID
+			}
+			if err := run(databasetest.LoseCommitReply(t, db, tc.commit, tc.durable)); !errors.Is(err, io.ErrUnexpectedEOF) || calls != tc.calls {
+				t.Fatalf("expected lost response, err=%v calls=%d", err, calls)
+			}
+			id := read(tc.status)
+			// Only a confirmed rollback of intent permits a first dispatch.
+			replay := run(db)
+			if tc.status == "issued" {
+				if !errors.Is(replay, ErrCleanupOperationUnresolved) || calls != tc.calls || read("issued") != id {
+					t.Fatalf("unresolved cleanup was retried: %v calls=%d", replay, calls)
+				}
+			} else {
+				got := read("succeeded")
+				if replay != nil || calls != 1 || (id != "" && got != id) {
+					t.Fatalf("unexpected replay: %v calls=%d", replay, calls)
+				}
+			}
+		})
 	}
 }

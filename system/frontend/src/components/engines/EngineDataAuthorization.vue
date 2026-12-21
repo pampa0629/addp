@@ -39,6 +39,7 @@
                 <el-tag v-if="isMetadataOnly(row)" type="warning">{{ t('system.engine.dataAuthorization.basis.metadataOnly') }}</el-tag>
                 <el-button data-testid="approval-basis-refresh" link type="primary" :loading="basisState(row) === 'checking'" :disabled="busy || !canReadGrants" @click="inspectTargets([row])">{{ t('system.engine.dataAuthorization.basis.refresh') }}</el-button>
               </div>
+              <p v-if="isMetadataOnly(row)" class="hint" data-testid="approval-read-reason">{{ t(`system.engine.dataAuthorization.basis.${readLimit(row)}`) }}</p>
             </template></el-table-column>
             <el-table-column width="90"><template #default="{ $index }"><el-button link type="danger" :disabled="busy" @click="remove($index)">{{ t('system.engine.dataAuthorization.remove') }}</el-button></template></el-table-column>
           </el-table>
@@ -56,7 +57,7 @@ import { useI18n } from 'vue-i18n'
 import { ResourceTreePicker, parseEngineCapabilities, serializeEngineCatalogTarget, readNativeApprovalFacts } from '@common-ui'
 import { enginesAPI } from '../../api/engines'
 import { useAuthStore } from '../../store/auth'
-import { independentGrantBinding } from '../../utils/independentGrant'
+import { grantReadLimit, independentGrantBinding } from '../../utils/independentGrant'
 import { approvalPathLabel, approvalTargetsEqual, approvalTargetFromSelection, isApprovalTarget, isApprovalNode, approvalScopeContains, createApprovalCatalogAdapter, createMixedApprovalCatalogAdapter } from '../../utils/engineApprovalCatalog'
 import EngineSourceGrants from './EngineSourceGrants.vue'
 
@@ -104,7 +105,8 @@ const isOverlapping = path => targets.value.some(other => !approvalTargetsEqual(
   (isNodePath(other) && approvalScopeContains(other, path, !!nodeRecursions.value[basisKey(other)], isNodePath(path))) ||
   (isNodePath(path) && approvalScopeContains(path, other, !!nodeRecursions.value[basisKey(path)], isNodePath(other)))
 ))
-const isMetadataOnly = path => !!basisBindings.value[basisKey(path)]?.metadata_target
+const readLimit = path => grantReadLimit(basisBindings.value[basisKey(path)], props.engine.engine_type)
+const isMetadataOnly = path => !!readLimit(path)
 const directRequirementCandidates = computed(() => targets.value.map(path => ({ engine_id: String(props.engine.id), engine_name: props.engine.name, catalog_path: path, metadata_only: isMetadataOnly(path), ...(isNodePath(path) ? { node_recursive: !!nodeRecursions.value[basisKey(path)] } : {}) })))
 const directRequirements = ref([])
 watch([() => props.authorizationReady, directRequirementCandidates], ([isReady, requirements]) => {

@@ -3,21 +3,23 @@ package service
 import (
 	"context"
 	"encoding/json"
-	commonAPI "github.com/addp/common/api"
-	"github.com/addp/manager/internal/testfixture"
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	commonAPI "github.com/addp/common/api"
 	"github.com/addp/common/engine/plugin"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/execution/executiontest"
+	"github.com/addp/common/infra/database/databasetest"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/manager/internal/models"
 	managerprotection "github.com/addp/manager/internal/protection"
 	"github.com/addp/manager/internal/repository"
+	"github.com/addp/manager/internal/testfixture"
 	"github.com/minio/minio-go/v7"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -26,6 +28,14 @@ import (
 const testRasterWorkflowEngineType = "tenant_raster_workflow"
 
 func TestRasterCOGTaskCreateReusesSemanticIdentity(t *testing.T) {
+	for _, race := range []bool{false, true} {
+		t.Run(fmt.Sprintf("concurrent=%t", race), func(t *testing.T) {
+			checkRasterDuplicate(t, race)
+		})
+	}
+}
+
+func checkRasterDuplicate(t *testing.T, race bool) {
 	db := newRasterCOGTaskServiceTestDB(t)
 	repo := repository.NewRasterCOGRepository(db)
 	svc := NewRasterCOGTaskService(repo)
@@ -34,6 +44,9 @@ func TestRasterCOGTaskCreateReusesSemanticIdentity(t *testing.T) {
 		t.Fatalf("create first raster COG task: %v", err)
 	}
 
+	if race {
+		databasetest.InsertRace(t, db, "task_definitions", "uq_manager_task_definition_semantic")
+	}
 	duplicate := newRasterCOGTaskDefinition()
 	duplicate.Name = "更新后的 COG 任务"
 	duplicate.Description = "复用语义身份"

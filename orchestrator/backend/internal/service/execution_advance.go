@@ -112,7 +112,7 @@ func (e *Executor) Advance(ctx context.Context, lease execution.Lease) error {
 			timeout = 5 * time.Minute
 		}
 		submissionContext, cancel := context.WithDeadline(dispatchCtx, result.StartedAt.Add(timeout))
-		submitted, err := e.submitTaskProviderStep(submissionContext, step, params, result.StartedAt, item.ExecutionID, item.TriggerType, item.TenantID)
+		submitted, err := e.dispatchStep(plan.Production != nil, submissionContext, step, params, result.StartedAt, item.ExecutionID, item.TriggerType, item.TenantID)
 		cancel()
 		if err != nil {
 			stage.EndExecution(item.ExecutionID, httptrace.OutcomeFailed)

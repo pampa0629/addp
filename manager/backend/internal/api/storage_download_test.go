@@ -702,3 +702,79 @@ func apiDownloadModelNative(format string) map[string]interface{} {
 	}
 	return map[string]interface{}{}
 }
+
+func TestNFSHTMLRequiresExactAttachmentAuthorization(t *testing.T) {
+	const source = "exports/city.html"
+	const original = "<script>window.untrusted=true</script>"
+	previous, previousErr := plugin.Get("nfs")
+	plugin.Register(newAPIDownloadTestFilePlugin("nfs", map[string]string{source: original}))
+	t.Cleanup(func() {
+		if previousErr == nil {
+			plugin.Register(previous)
+		} else {
+			plugin.Unregister("nfs")
+		}
+	})
+	composition, err := authorizationfacts.NewFileCompositionBoundary("html", []authorizationfacts.FileCompositionRef{{Target: plugin.FileItemPath(9, source), Role: "main", Primary: true, Required: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := &authorizationfacts.AuthorizationFacts{SchemaVersion: authorizationfacts.AuthorizationFactsSchemaV1, EngineID: 9, ItemType: "file", FullName: source, ItemFingerprint: commonModels.GenerateItemFingerprint(9, source), BasisState: authorizationfacts.AuthorizationBasisComplete, ObservedAt: time.Now().UTC(), Boundary: &authorizationfacts.AuthorizationBoundary{Layout: "single", FileComposition: composition}}
+	hash, err := facts.ComputeBoundaryHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts.BoundaryHash = &hash
+	metadata := service.NewMetadataService(nil, apiDownloadTestSystemClient(t, 9, "nfs"), apiTIFFRangeMetaClient(t, `{
+ "id":1,"tenant_id":1,"engine_id":9,"item_type":"file","name":"city.html","full_name":"exports/city.html",
+ "attributes":{"item":{"layout":"single","format":"html","data_type":"document"},"storage":{"physical_path":"exports/city.html","engine_type":"nfs"}}
+ }`, facts), nil, nil)
+	router := gin.New()
+	router.Use(func(c *gin.Context) { setTenantAuthContextForTest(c, 1, 1); c.Next() })
+	router.GET("/downloads/file", NewDownloadHandler(metadata, apiDownloadProtectionGate{}).DownloadFile)
+	explorer := NewExplorerHandler(nil, nil, metadata, apiDownloadProtectionGate{}, nil)
+	router.GET("/storage-stream", explorer.StorageStream)
+	router.GET("/storage-assets/:engine_id/items/:item_id/*storage_ref", explorer.StorageAsset)
+	locator := urlQueryEscape("addp://engine/9/path/" + source + "?type=file&item_id=1")
+	download := "/downloads/file?locator=" + locator
+	for _, c := range []struct {
+		name, url, token      string
+		denyAt, status, calls int
+	}{
+		{"granted", download, "addp_at_user", 0, 200, 2},
+		{"denied", download, "addp_at_user", 1, 403, 1},
+		{"revoked before open", download, "addp_at_user", 2, 403, 2},
+		{"resource ticket", download, "addp_rat_ticket", 0, 401, 0},
+		{"no inline stream", "/storage-stream?locator=" + locator + "&storage_ref=" + urlQueryEscape(source), "addp_at_user", 0, 403, 0},
+		{"no inline asset", "/storage-assets/9/items/1/" + source, "addp_at_user", 0, 403, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			checks := 0
+			metadata.SetFileSourceReadChecker(apiModelReadChecker(func(_ context.Context, token string, expected client.ManagerFileExpectedSource) error {
+				checks++
+				refs := expected.FileComposition.Refs
+				if expected.EngineVersion != "1" || token != "addp_at_user" || expected.FileComposition.Format != "html" || len(refs) != 1 || refs[0].Target.StringPath() != source || refs[0].Role != "main" || !refs[0].Required || !refs[0].Primary {
+					t.Fatal("lost exact source")
+				}
+				if checks == c.denyAt {
+					return client.ErrManagerPreviewReadDenied
+				}
+				return nil
+			}))
+			req := httptest.NewRequest(http.MethodGet, c.url, nil)
+			req.Header.Set("Authorization", "Bearer "+c.token)
+			resp := httptest.NewRecorder()
+			router.ServeHTTP(resp, req)
+			if resp.Code != c.status || checks != c.calls {
+				t.Fatalf("status=%d checks=%d body=%q", resp.Code, checks, resp.Body.String())
+			}
+			if c.status == 200 {
+				if resp.Header().Get("Content-Type") != "application/octet-stream" || resp.Header().Get("Content-Disposition") != "attachment; filename=city.html" || resp.Header().Get("X-Content-Type-Options") != "nosniff" || resp.Body.String() != original {
+					t.Fatalf("invalid attachment %v", resp.Header())
+				}
+			} else if resp.Header().Get("Content-Disposition") != "" || strings.Contains(resp.Body.String(), original) {
+				t.Fatal("unauthorized bytes delivered")
+			}
+		})
+	}
+}

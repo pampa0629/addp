@@ -233,7 +233,7 @@ const docTemplateorchestrator = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "严格解析编排定义并拒绝未知字段，统一校验 Step、DAG、模板依赖、任务引用、递归引用和调度表达式 | Strictly parse the orchestration definition, reject unknown fields, and validate steps, DAG, template dependencies, task references, recursive references, and schedule expressions\n保存时从当前 User 为定义绑定任务授权主体，另需编排执行与执行授权创建权限；凭据仅在同步请求内转发 | Bind the definition to the current User task authorization subject when saving, requiring workflow execute and execution authorization create; forward credentials only within the synchronous request",
+                "description": "严格解析编排定义并拒绝未知字段，统一校验 Step、DAG、模板依赖、任务引用、递归引用和调度表达式 | Strictly parse the orchestration definition, reject unknown fields, and validate steps, DAG, template dependencies, task references, recursive references, and schedule expressions\n保存草稿不改变生产计划和授权 | Saving a draft preserves the production schedule and authority",
                 "consumes": [
                     "application/json"
                 ],
@@ -279,8 +279,7 @@ const docTemplateorchestrator = `{
                 "x-addp-auth-mode": "permission",
                 "x-addp-required-permissions": [
                     "orchestrator.workflow.create",
-                    "orchestrator.workflow.execute",
-                    "system.execution_authorization.create"
+                    "orchestrator.workflow.execute"
                 ]
             }
         },
@@ -330,7 +329,7 @@ const docTemplateorchestrator = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "严格解析编排定义并拒绝未知字段，统一校验 Step、DAG、模板依赖、任务引用、递归引用和调度表达式 | Strictly parse the orchestration definition, reject unknown fields, and validate steps, DAG, template dependencies, task references, recursive references, and schedule expressions\n保存时从当前 User 为定义绑定任务授权主体，另需编排执行与执行授权创建权限；凭据仅在同步请求内转发 | Bind the definition to the current User task authorization subject when saving, requiring workflow execute and execution authorization create; forward credentials only within the synchronous request",
+                "description": "严格解析编排定义并拒绝未知字段，统一校验 Step、DAG、模板依赖、任务引用、递归引用和调度表达式 | Strictly parse the orchestration definition, reject unknown fields, and validate steps, DAG, template dependencies, task references, recursive references, and schedule expressions\n保存草稿不改变生产计划和授权 | Saving a draft preserves the production schedule and authority",
                 "consumes": [
                     "application/json"
                 ],
@@ -389,8 +388,7 @@ const docTemplateorchestrator = `{
                 "x-addp-auth-mode": "permission",
                 "x-addp-required-permissions": [
                     "orchestrator.workflow.update",
-                    "orchestrator.workflow.execute",
-                    "system.execution_authorization.create"
+                    "orchestrator.workflow.execute"
                 ]
             },
             "delete": {
@@ -510,6 +508,435 @@ const docTemplateorchestrator = `{
                     },
                     "404": {
                         "description": "编排不存在 | Orchestration not found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "orchestrator.workflow.read"
+                ]
+            }
+        },
+        "/orchestrations/{id}/production/{number}": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Orchestrator"
+                ],
+                "summary": "运行当前线上发布 | Run current production release",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "编排 ID | Orchestration ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "发布号 | Release number",
+                        "name": "number",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "409": {
+                        "description": "版本或依赖不可用 | Version or dependency unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "orchestrator.workflow.execute"
+                ]
+            }
+        },
+        "/orchestrations/{id}/release-upgrades": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "check 和 check_rollback 只读，apply 和 apply_rollback 须带预检摘要和说明。已启用计划另须创建执行授权主体。 | Both checks are read-only. Each apply requires the preview digest and a message. Active schedules require authorization subject creation.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Orchestrator"
+                ],
+                "summary": "预检、升级或回退一个编排的直接引用 | Review, upgrade or roll back direct references for one orchestration",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "编排 ID | Orchestration ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "引用升级 | Dependency upgrade",
+                        "name": "command",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.UpgradeCommand"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.UpgradeResult"
+                        }
+                    },
+                    "400": {
+                        "description": "请求无效 | Invalid request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "权限不足 | Permission denied",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "未找到编排 | Orchestration not found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "版本或依赖冲突 | Version or dependency conflict",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "无法确认发布状态 | Release status unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "orchestrator.workflow.read",
+                    "orchestrator.workflow.update",
+                    "orchestrator.workflow.execute"
+                ]
+            }
+        },
+        "/orchestrations/{id}/releases/{number}/health": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "当前发布及前一发布可见的最早记录和最近二十次执行 | First retained and latest twenty visible executions per release",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Orchestrator"
+                ],
+                "summary": "查看生产发布的运行健康对比 | Compare production release runs",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "发布号 | Release number",
+                        "name": "number",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/execution.ReleaseHealth"
+                        }
+                    },
+                    "400": {
+                        "description": "无法读取发布运行记录 | Cannot read release history",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "无法读取发布运行记录 | Cannot read release history",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "无法读取发布运行记录 | Cannot read release history",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "无法读取发布运行记录 | Cannot read release history",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "无法读取发布运行记录 | Cannot read release history",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "orchestrator.workflow.read"
+                ]
+            }
+        },
+        "/orchestrations/{id}/versions": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Orchestrator"
+                ],
+                "summary": "版本与发布历史 | Version and release history",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "编排 ID | Orchestration ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "早于记录号 | Before number",
+                        "name": "before",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "409": {
+                        "description": "版本或依赖不可用 | Version or dependency unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "orchestrator.workflow.read"
+                ]
+            },
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "启用定时计划另须创建执行授权主体 | Enabling a schedule also requires authorization subject creation",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Orchestrator"
+                ],
+                "summary": "提交或恢复草稿，发布、回滚、暂停、恢复或下线生产计划 | Submit or restore a draft, publish, roll back, pause, resume or withdraw production",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "编排 ID | Orchestration ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "版本操作 | Version action",
+                        "name": "command",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.VersionCommand"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "409": {
+                        "description": "版本或依赖不可用 | Version or dependency unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "orchestrator.workflow.update",
+                    "orchestrator.workflow.execute"
+                ]
+            }
+        },
+        "/orchestrations/{id}/versions/{number}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Orchestrator"
+                ],
+                "summary": "查看固定版本 | Inspect a revision",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "编排 ID | Orchestration ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "版本号 | Revision number",
+                        "name": "number",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "409": {
+                        "description": "版本或依赖不可用 | Version or dependency unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "orchestrator.workflow.read"
+                ]
+            }
+        },
+        "/production-dependencies/{module}/{id}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "包含间接引用和暂停调度的线上编排 | Includes transitive references and paused online schedules",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Orchestrator"
+                ],
+                "summary": "查询在线编排对任务的固定引用 | Inspect online production dependencies",
+                "parameters": [
+                    {
+                        "enum": [
+                            "develop",
+                            "orchestrator"
+                        ],
+                        "type": "string",
+                        "description": "任务模块 | Task module",
+                        "name": "module",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "任务编号 | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/github_com_addp_orchestrator_internal_repository.Impact"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "任务引用无效 | Invalid reference",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "依赖读取失败 | Dependency lookup failed",
                         "schema": {
                             "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
                         }
@@ -1053,6 +1480,60 @@ const docTemplateorchestrator = `{
                 }
             }
         },
+        "execution.ReleaseHealth": {
+            "type": "object",
+            "properties": {
+                "current": {
+                    "$ref": "#/definitions/execution.ReleaseSample"
+                },
+                "previous": {
+                    "$ref": "#/definitions/execution.ReleaseSample"
+                }
+            }
+        },
+        "execution.ReleaseRun": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "duration_ms": {
+                    "type": "integer"
+                },
+                "error_code": {
+                    "type": "string"
+                },
+                "execution_id": {
+                    "type": "string"
+                },
+                "failure_category": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
+        "execution.ReleaseSample": {
+            "type": "object",
+            "properties": {
+                "first": {
+                    "$ref": "#/definitions/execution.ReleaseRun"
+                },
+                "number": {
+                    "type": "integer"
+                },
+                "recent": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/execution.ReleaseRun"
+                    }
+                },
+                "revision": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_addp_orchestrator_internal_models.ErrorResponse": {
             "type": "object",
             "properties": {
@@ -1110,6 +1591,9 @@ const docTemplateorchestrator = `{
                     "items": {
                         "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.Step"
                     }
+                },
+                "version": {
+                    "type": "integer"
                 }
             }
         },
@@ -1172,6 +1656,38 @@ const docTemplateorchestrator = `{
                 }
             }
         },
+        "github_com_addp_orchestrator_internal_models.Release": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "actor_id": {
+                    "type": "integer"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "digest": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "number": {
+                    "type": "integer"
+                },
+                "revision": {
+                    "type": "integer"
+                },
+                "rollback_from": {
+                    "type": "integer"
+                },
+                "task_id": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_addp_orchestrator_internal_models.Step": {
             "type": "object",
             "properties": {
@@ -1209,6 +1725,164 @@ const docTemplateorchestrator = `{
                 },
                 "timeout": {
                     "description": "超时秒数",
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_orchestrator_internal_models.UpgradeCommand": {
+            "type": "object",
+            "required": [
+                "action",
+                "module",
+                "number",
+                "release_number",
+                "revision",
+                "task_id",
+                "version"
+            ],
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "check",
+                        "apply",
+                        "check_rollback",
+                        "apply_rollback"
+                    ]
+                },
+                "digest": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "module": {
+                    "type": "string",
+                    "enum": [
+                        "develop",
+                        "orchestrator"
+                    ]
+                },
+                "number": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "release_number": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "revision": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "task_id": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
+                }
+            }
+        },
+        "github_com_addp_orchestrator_internal_models.VersionCommand": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "digest": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "number": {
+                    "type": "integer"
+                },
+                "upgrade": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "integer",
+                        "format": "int64"
+                    }
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_orchestrator_internal_repository.Impact": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "release_number": {
+                    "type": "integer"
+                },
+                "schedule": {
+                    "type": "string"
+                },
+                "target_number": {
+                    "type": "integer"
+                },
+                "target_revision": {
+                    "type": "integer"
+                },
+                "upgraded": {
+                    "type": "boolean"
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_orchestrator_internal_repository.UpgradeStep": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "number": {
+                    "type": "integer"
+                },
+                "revision": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_api.UpgradeResult": {
+            "type": "object",
+            "properties": {
+                "changes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_orchestrator_internal_repository.UpgradeStep"
+                    }
+                },
+                "digest": {
+                    "type": "string"
+                },
+                "release": {
+                    "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.Release"
+                },
+                "restore_number": {
+                    "type": "integer"
+                },
+                "restore_revision": {
+                    "type": "integer"
+                },
+                "version": {
                     "type": "integer"
                 }
             }
@@ -1279,6 +1953,9 @@ const docTemplateorchestrator = `{
                 "diagnostics_truncated": {
                     "type": "boolean"
                 },
+                "environment": {
+                    "type": "string"
+                },
                 "error_details": {
                     "$ref": "#/definitions/models.JSONMap"
                 },
@@ -1315,8 +1992,14 @@ const docTemplateorchestrator = `{
                 "records_written": {
                     "type": "integer"
                 },
+                "release_number": {
+                    "type": "integer"
+                },
                 "retry_of_execution_id": {
                     "type": "string"
+                },
+                "revision": {
+                    "type": "integer"
                 },
                 "rows_affected": {
                     "type": "integer"

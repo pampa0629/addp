@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/addp/common/client"
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/infra/database/dbtypes"
@@ -15,20 +16,28 @@ import (
 )
 
 // DevTask 是 Develop 私有开发任务定义（SQL 查询、工作流、脚本等）。
+type TaskProductionStatus struct {
+	State    string `json:"state"`
+	Number   int64  `json:"number,omitempty"`
+	Revision int64  `json:"revision,omitempty"`
+	Changed  bool   `json:"changed"`
+}
 type DevTask struct {
-	Version     int64  `json:"version" gorm:"not null;default:1"`
-	ID          uint   `gorm:"primaryKey" json:"id"`
-	TenantID    uint   `gorm:"not null;index:idx_dev_tasks_tenant_type" json:"tenant_id"`
-	Name        string `gorm:"size:255;not null" json:"name"`
-	DisplayName string `gorm:"size:255" json:"display_name,omitempty"`
-	DevType     string `gorm:"size:50;not null;index:idx_dev_tasks_tenant_type" json:"dev_type"` // Develop 内部类型：'query' | 'workflow' | 'script'
+	Production         *TaskProductionStatus `gorm:"-" json:"production,omitempty"`
+	ProductionBindings []TaskBinding         `json:"production_bindings,omitempty" gorm:"type:jsonb;serializer:json"`
+	Version            int64                 `json:"version" gorm:"not null;default:1"`
+	ID                 uint                  `gorm:"primaryKey" json:"id"`
+	TenantID           uint                  `gorm:"not null;index:idx_dev_tasks_tenant_type" json:"tenant_id"`
+	Name               string                `gorm:"size:255;not null" json:"name"`
+	DisplayName        string                `gorm:"size:255" json:"display_name,omitempty"`
+	DevType            string                `gorm:"size:50;not null;index:idx_dev_tasks_tenant_type" json:"dev_type"` // Develop 内部类型：'query' | 'workflow' | 'script'
 
 	// 内容存储（根据类型解析）
 	Content DevTaskContent `gorm:"type:jsonb;not null" json:"content"`
 
 	// 执行配置（JSONB 字段，统一的执行配置）
 	ExecutionConfig DevTaskContent       `gorm:"type:jsonb;column:execution_config" json:"execution_config,omitempty"`
-	EditorLayout    commonModels.JSONMap `gorm:"type:jsonb;not null;default:'{}'" json:"editor_layout"`
+	EditorLayout    commonModels.JSONMap `gorm:"type:jsonb;not null" json:"editor_layout"`
 
 	Timeout int `gorm:"default:300" json:"timeout"` // 超时时间（秒）
 
@@ -57,8 +66,9 @@ type DevTask struct {
 }
 
 // FederatedQueryBinding belongs to an execution snapshot, never a task definition.
-// It contains identities only; connections and credentials remain in System.
+// It holds field identities and typed conditions. Credentials stay in System.
 type IcebergQueryTable struct {
+	Filter             *client.IcebergFilter       `json:"filter,omitempty"`
 	Target             plugin.EngineCatalogPath    `json:"target"`
 	TableUUID          string                      `json:"table_uuid"`
 	EngineVersion      int64                       `json:"engine_version"`
@@ -335,12 +345,13 @@ type RebindWorkflowStorageEngineResponse struct {
 
 // ListDevTasksRequest 查询开发任务列表请求
 type ListDevTasksRequest struct {
-	Page     int    `form:"page" binding:"min=1"`
-	PageSize int    `form:"page_size" binding:"min=1,max=100"`
-	DevType  string `form:"dev_type" binding:"omitempty,oneof=query workflow script"`
-	Status   string `form:"status" binding:"omitempty,oneof=active inactive archived"`
-	Tag      string `form:"tag"`
-	Keyword  string `form:"keyword"` // 搜索名称或描述
+	Production string `form:"production" binding:"omitempty,oneof=all online offline unpublished"`
+	Page       int    `form:"page" binding:"min=1"`
+	PageSize   int    `form:"page_size" binding:"min=1,max=100"`
+	DevType    string `form:"dev_type" binding:"omitempty,oneof=query workflow script"`
+	Status     string `form:"status" binding:"omitempty,oneof=active inactive archived"`
+	Tag        string `form:"tag"`
+	Keyword    string `form:"keyword"` // 搜索名称或描述
 }
 
 // ListDevTasksResponse 开发任务列表响应

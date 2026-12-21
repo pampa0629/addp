@@ -52,8 +52,11 @@ other = "查询分析服务暂时不可用，请稍后重试"
 [develop.query.execution_failed]
 other = "SQL 执行失败"
 
+[develop.query.iceberg_metadata_incomplete]
+other = "Iceberg 表的字段元数据不完整。请联系管理员在 Meta 中对该表执行深度扫描，核对字段结构后重试。"
+
 [develop.query.iceberg_query_unsupported]
-other = "Iceberg 单表查询支持 SELECT * 或带引号的顶层字段，可用 AS 指定带引号的别名，可附带 LIMIT。DuckDB 使用双引号，Spark 使用反引号。暂不支持表达式、WHERE、JOIN 和 OFFSET。"
+other = "Iceberg 单表查询支持 SELECT * 或带引号的顶层字段，可用 AS 指定带引号的别名，可附带 LIMIT。DuckDB 使用双引号，Spark 使用反引号。WHERE 仅支持对一个带引号的源字段判断相等、不等、整数范围或空值。暂不支持表达式、JOIN 和 OFFSET。"
 
 [develop.query.connection_test_success]
 other = "连接测试成功"
@@ -322,6 +325,42 @@ other = "网页标题"
 
 [develop.workflow.parameters.viewer_title.description]
 other = "可选，最多 120 个字符。标题会随模型一起保存在离线网页中。"
+
+[develop.workflow.parameters.height_strategy.label]
+other = "楼高策略"
+
+[develop.workflow.parameters.height_strategy.description]
+other = "留空按高度字段、楼层字段或固定高度取值。footprint_heuristic 仅按轮廓估算示意高度，不能与字段同时使用。"
+
+[develop.workflow.parameters.tree_height_m.label]
+other = "默认树高（米）"
+
+[develop.workflow.parameters.tree_height_m.description]
+other = "未指定高度字段时使用。"
+
+[develop.workflow.parameters.tree_height_field.label]
+other = "树高字段"
+
+[develop.workflow.parameters.tree_height_field.description]
+other = "指定后每个树冠须有有效的树高（米）。"
+
+[develop.workflow.parameters.trunk_radius_m.label]
+other = "树干半径（米）"
+
+[develop.workflow.parameters.trunk_radius_m.description]
+other = "程序化树干的半径，必须大于零。"
+
+[develop.workflow.parameters.segments.label]
+other = "树冠分段数"
+
+[develop.workflow.parameters.segments.description]
+other = "环向分段数，取 6 至 16 的整数。"
+
+[develop.workflow.parameters.thickness_m.label]
+other = "路面厚度（米）"
+
+[develop.workflow.parameters.thickness_m.description]
+other = "从地面向上拉伸的厚度，必须大于零。"
 
 [develop.workflow.parameters.vehicle_style.label]
 other = "示意车型"
@@ -855,3 +894,30 @@ other = "版本操作失败，请检查任务定义和当前资源配置。"
 
 [develop.revision.conflict]
 other = "任务已变化，请保留本地修改后重新加载。"
+
+[develop.environment.invalid]
+other = "资源映射无效。请核对开发资源、引擎状态、类型和路径，查询表与结果表须位于同一引擎。"
+
+[develop.environment.unavailable]
+other = "暂时无法获取引擎或任务参数，请稍后重试。"
+
+[develop.environment.failed]
+other = "环境配置操作失败，请重新加载。"
+
+[develop.release.invalid]
+other = "发布请求无效，请检查版本和说明。"
+
+[develop.release.conflict]
+other = "发布状态或执行计划已变化，请刷新后重新检查。删除任务前须先下线。"
+
+[develop.release.evidence]
+other = "请提供同一任务、相同开发定义的成功手工开发执行 ID。"
+
+[develop.release.plan]
+other = "无法确认生产资源、参数或执行效果。请检查环境配置、默认值及算子，编排写表查询不支持手工生产发布。"
+
+[develop.release.permission]
+other = "当前用户缺少本次生产操作所需的资格。"
+
+[develop.release.failed]
+other = "生产操作未完成，请刷新并核对记录。"

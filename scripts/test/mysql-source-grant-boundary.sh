@@ -26,12 +26,34 @@ test "$result" = 3
 admin < "$work/source-triggers.sql"
 "$work/system-server" prepare-database system > "$work/source-replay.sql"
 test ! -s "$work/source-replay.sql"
+# v18 already has HTML. Only the action constraint changes on upgrade.
+admin <<'SQL'
+ALTER TABLE engine_access_grants DROP CHECK ck_table_write_grant_action,
+ ADD CONSTRAINT ck_source_grant_action CHECK ((operator_authorization_version>0 AND
+ (action IN ('read','metadata_read') OR
+ (action='create' AND approval_mode='independent' AND recipient_type='user'
+ AND expiry_mode='at_time' AND node_recursive=0
+ AND JSON_UNQUOTE(JSON_EXTRACT(catalog_path,'$.segments[last].kind'))='directory'))) IS TRUE);
+UPDATE startup_schema_revision SET version=18,pending_version=0 WHERE owner='system_source_grant_catalog';
+SQL
+for attempt in 1 2; do
+    "$work/system-server" prepare-database system > "$work/v19-replay.sql"
+    test ! -s "$work/v19-replay.sql"
+    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 19
+    test "$(admin <<<"SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema='system' AND trigger_name='source_grant_html_item_target'")" = 1
+    test "$(admin <<<"SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_schema='system' AND table_name='engine_access_grants' AND constraint_name='ck_table_write_grant_action'")" = 1
+done
+# Reconstruct the exact v17 definition without HTML.
+awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_html_item_target$/{emit=1}
+    emit {sub("source_grant_html_item_target","source_grant_topic_item_target"); gsub(",\047html\047",""); sub("WHEN \047html\047 THEN \047main\047 ",""); print}
+    emit && /^END\$\$/{exit}' "$work/source-triggers.sql" > "$work/topic-v17.sql"
+test -s "$work/topic-v17.sql"
 # Preserve the exact v16 keyspace definition during the upgrade.
 awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_topic_item_target$/{emit=1}
     emit && /OR \(v_root=.service. AND v_count=2 AND v_leaf_term=.topic./{skip=1}
     skip && /AND NOT REGEXP_LIKE/{skip=0;next}
     emit && !skip {sub("source_grant_topic_item_target","source_grant_keyspace_item_target"); print}
-    emit && /^END\$\$/{exit}' "$work/source-triggers.sql" > "$work/keyspace-v16.sql"
+    emit && /^END\$\$/{exit}' "$work/topic-v17.sql" > "$work/keyspace-v16.sql"
 test -s "$work/keyspace-v16.sql"
 # Reconstruct v15 without the keyspace guard.
 awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_keyspace_item_target$/{emit=1}
@@ -92,13 +114,16 @@ awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_native_item_target$/
     emit && !skip {sub("source_grant_native_item_target","source_grant_item_target"); print}
     emit && /^END\$\$/{exit}' "$work/native-item-v7.sql" > "$work/old-item.sql"
 test -s "$work/old-item.sql"
-for revision in 4 5 6 7 8 9 10 12 13 14 15 16; do
-    admin <<<"DROP TRIGGER source_grant_multipart_node; DROP TRIGGER source_grant_topic_item_target"
+for revision in 4 5 6 7 8 9 10 12 13 14 15 16 17; do
+    admin <<<"DROP TRIGGER source_grant_multipart_node; DROP TRIGGER source_grant_html_item_target"
     if [ "$revision" -ge 7 ] && [ "$revision" -lt 13 ]; then
         { echo 'DELIMITER $$'; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node_v12.sql"; echo '$$'; } | admin
     fi
     old_guard=source_grant_item_target
-    if [ "$revision" = 16 ]; then
+    if [ "$revision" = 17 ]; then
+        old_guard=source_grant_topic_item_target
+        { echo 'DELIMITER $$'; cat "$work/topic-v17.sql"; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node.sql"; echo '$$'; } | admin
+    elif [ "$revision" = 16 ]; then
         old_guard=source_grant_keyspace_item_target
         { echo 'DELIMITER $$'; cat "$work/keyspace-v16.sql"; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node.sql"; echo '$$'; } | admin
     elif [ "$revision" = 15 ]; then
@@ -157,7 +182,7 @@ for revision in 4 5 6 7 8 9 10 12 13 14 15 16; do
     done
     test "$result" = 0
     test "$(admin <<<"$guard_count")" = 0
-    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 18
+    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 19
     "$work/system-server" prepare-database system > "$work/node-replay.sql"
     test ! -s "$work/node-replay.sql"
 done
@@ -338,6 +363,8 @@ raster="JSON_SET($file_path,'$.segments[1].name','scene.tif')"
 sidecar="JSON_SET($file_path,'$.segments[1].name','scene.tif.msk')"
 refs="JSON_ARRAY(JSON_OBJECT('target',$raster,'primary',true,'required',true,'role','image'),JSON_OBJECT('target',$sidecar,'primary',false,'required',false,'role','mask'))"
 tiff="JSON_OBJECT('format','tiff','source_layout','multi','refs',$refs)"
+page="JSON_SET($file_path,'$.segments[1].name','viewer.HTML')"
+html="JSON_OBJECT('format','html','refs',JSON_ARRAY(JSON_OBJECT('target',$page,'primary',true,'required',true,'role','main')))"
 grid="JSON_SET($file_path,'$.segments[1].name','grid.NC4')"
 orders="JSON_SET($grid,'$.engine_id',87,'$.segments[1].name','orders.CSV')"
 csv_file="JSON_OBJECT('format','csv','refs',JSON_ARRAY(JSON_OBJECT('target',$orders,'primary',true,'required',true,'role','main')))"
@@ -352,6 +379,7 @@ for target_call in \
     "$(precise_call 12 "$table_path" "SHA2('12:public.orders',256)" NULL NULL "$metadata" metadata_read)" \
     "$(precise_call 99 "$raster" "SHA2('99:scene.tif',256)" "$tiff" NULL NULL read)" \
     "$(precise_call 87 "$orders" "SHA2('87:orders.CSV',256)" "$csv_file" NULL NULL read)" \
+    "$(precise_call 99 "$page" "SHA2('99:viewer.HTML',256)" "$html" NULL NULL read)" \
     "$(precise_call 99 "$grid" "SHA2('99:grid.NC4',256)" "$netcdf" NULL NULL read)"; do
     test "$(caller system_gate <<<"START TRANSACTION; $target_call; SELECT COUNT(*) FROM system.engine_access_grants WHERE request_id=$(uuid 125); ROLLBACK;")" = 1
 done
@@ -366,6 +394,9 @@ for target_call in \
     "$(precise_call 12 "$table_path" "SHA2('12:public.orders',256)" NULL NULL "$metadata" read)" \
     "$(precise_call 99 "$raster" "SHA2('99:scene.tif',256)" "JSON_SET($tiff,'$.refs[1].target',$raster)" NULL NULL read)" \
     "$(precise_call 99 "$raster" "SHA2('99:scene.tif',256)" "JSON_SET($tiff,'$.refs[1].target',$object)" NULL NULL read)" \
+    "$(precise_call 99 "$page" "SHA2('99:viewer.HTML',256)" "JSON_SET($html,'$.refs[0].role','data')" NULL NULL read)" \
+    "$(precise_call 99 "$page" "SHA2('99:viewer.HTML',256)" "JSON_ARRAY_APPEND($html,'$.refs',JSON_OBJECT('target',$sidecar,'primary',false,'required',true,'role','texture'))" NULL NULL read)" \
+    "$(precise_call 99 "$grid" "SHA2('99:grid.NC4',256)" "JSON_SET($html,'$.refs[0].target',$grid)" NULL NULL read)" \
     "$(precise_call 99 "$grid" "SHA2('99:grid.NC4',256)" "JSON_SET($netcdf,'$.refs[0].role','data')" NULL NULL read)" \
     "$(precise_call 99 "$grid" "SHA2('99:grid.NC4',256)" "JSON_ARRAY_APPEND($netcdf,'$.refs',JSON_OBJECT('target',$sidecar,'primary',false,'required',true,'role','mask'))" NULL NULL read)" \
     "$(precise_call 87 "$orders" "SHA2('87:orders.CSV',256)" "JSON_SET($csv_file,'$.format','json')" NULL NULL read)" \

@@ -54,10 +54,37 @@ var mysqlIAMSemanticV45 []byte
 //go:embed mysql_iam_v46.json
 var mysqlIAMDetectionV46 []byte
 
-//go:embed mysql_iam_v48.json
-var mysqlIAMTableWriteV48 []byte
+//go:embed mysql_iam_v49.json
+var mysqlIAMTableWriteV49 []byte
 
 func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
+	if err := installMySQLIAMCatalogThrough48(tx, from); err != nil || from >= 49 {
+		return err
+	}
+	return installMySQLCatalogRevision(tx, mysqlIAMTableWriteV49)
+}
+
+func installMySQLIAMCatalogThrough48(tx *gorm.DB, from int64) error {
+	if err := installMySQLIAMCatalogThrough47(tx, from); err != nil || from >= 48 {
+		return err
+	}
+	if err := tx.Exec(`INSERT INTO permissions(permission_key,owner_module,action,risk_level,allowed_scope_types,tenant_customizable,delegable,status,name_i18n_key,description_i18n_key)
+ VALUES ('service.query_access.update','service','update','high',JSON_ARRAY('tenant'),true,false,'active','permissions.service.query_access.update.name','permissions.service.query_access.update.description')`).Error; err != nil {
+		return err
+	}
+	result := tx.Exec(`INSERT INTO role_permissions(role_id,permission_id,source_type)
+ SELECT r.id,p.id,'product' FROM roles r JOIN permissions p ON p.permission_key='service.query_access.update'
+ WHERE r.tenant_id IS NULL AND r.role_key='tenant.service_publisher' AND r.status='active'`)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return fmt.Errorf("missing service publisher role")
+	}
+	return nil
+}
+
+func installMySQLIAMCatalogThrough47(tx *gorm.DB, from int64) error {
 	if err := installMySQLIAMCatalogThrough45(tx, from); err != nil {
 		return err
 	}
@@ -88,9 +115,6 @@ func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
               AND r.role_key IN ('tenant.ai_workflow_runtime','tenant.inference_runtime','tenant.develop_runtime'))`).Error; err != nil {
 			return err
 		}
-	}
-	if from < 48 {
-		return installMySQLCatalogRevision(tx, mysqlIAMTableWriteV48)
 	}
 	return nil
 }

@@ -14,6 +14,10 @@ compose() {
     override=$(addp_business_network_override)
     local args=(--project-name business --env-file /dev/null --file "$PROJECT_ROOT/docker-compose.yml")
     [ ! -f "$override" ] || args+=(--file "$override")
+    if [ -n "${STARROCKS_FE_TLS_DIR:-}" ]; then
+        export STARROCKS_FE_TLS_DIR
+        args+=(--file "$PROJECT_ROOT/starrocks/tls.yml")
+    fi
     docker compose "${args[@]}" --profile starrocks "$@"
 }
 if docker container inspect business-starrocks >/dev/null 2>&1; then
@@ -26,6 +30,11 @@ case "$action" in
     start)
         source "$PROJECT_ROOT/starrocks/entrypoint.sh"
         validate_config
+        if [ -n "${STARROCKS_FE_TLS_DIR:-}" ]; then
+            [[ "$STARROCKS_FE_TLS_DIR" = /* ]] && [ -s "$STARROCKS_FE_TLS_DIR/ssl_keystore.p12" ] && [ -s "$STARROCKS_FE_TLS_DIR/password" ] || {
+                echo 'Invalid StarRocks FE TLS directory.' >&2; exit 1;
+            }
+        fi
         for port in "$STARROCKS_PORT" "$STARROCKS_HTTP_PORT" "$STARROCKS_BE_HTTP_PORT"; do
             [[ "$port" =~ ^[1-9][0-9]{3,4}$ ]] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || { echo 'Invalid StarRocks port.' >&2; exit 1; }
             if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then

@@ -2,10 +2,9 @@ package repository
 
 import (
 	"errors"
-	"strings"
 
 	commonExecution "github.com/addp/common/execution"
-	"github.com/go-sql-driver/mysql"
+	platformmysql "github.com/addp/common/infra/database/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -31,12 +30,5 @@ func IsTaskSemanticConflict(err error, taskType string) bool {
 		return pgErr.Code == "23505" && pgErr.SchemaName == "manager" && pgErr.TableName == "task_definitions" &&
 			(pgErr.ConstraintName == semanticIndex || pgErr.ConstraintName == index)
 	}
-	var mysqlErr *mysql.MySQLError
-	if !errors.As(err, &mysqlErr) || mysqlErr.Number != 1062 {
-		return false
-	}
-	// OceanBase reports an unqualified key before its observer diagnostics.
-	message, _, observerDiagnostics := strings.Cut(mysqlErr.Message, "\n[")
-	return strings.HasSuffix(message, " for key 'task_definitions."+semanticIndex+"'") ||
-		observerDiagnostics && strings.HasSuffix(message, " for key '"+semanticIndex+"'")
+	return platformmysql.IsDuplicateKey(err, "task_definitions", semanticIndex)
 }

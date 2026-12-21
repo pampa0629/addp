@@ -49,17 +49,17 @@ public final class StaticCatalogDeployment {
         var sources = readSources(manifest);
         Path snapshot = Files.createTempDirectory(Path.of("/dev/shm"), "addp-trino-");
         Path catalogs = Files.createDirectory(snapshot.resolve("catalog"));
-        var clickHouseServers = new Properties();
+        var bindings = new Properties();
         for (Source source : sources) {
             String file = source.catalog() + ".properties";
             Path copy = Files.copy(etc.resolve("catalog").resolve(file), catalogs.resolve(file));
             var settings = loadPropertiesFrom(copy.toString());
             String url = validateCatalog(source, settings);
             verifyServerCertificate(source, url);
-            verifyLogin(source, url, settings.get("connection-password"));
+            verifyLogin(source, url, settings.get("connection-password"), bindings);
             if ("clickhouse".equals(source.engine_type())) {
                 String key = "jdbc:clickhouse:http://" + source.jdbc_host() + ":" + source.jdbc_port() + "/" + source.database();
-                require(clickHouseServers.put(key, source.server_uuid()) == null, "duplicate ClickHouse endpoint");
+                require(bindings.put(key, source.server_uuid()) == null, "duplicate ClickHouse endpoint");
             }
             var connector = new Properties();
             connector.putAll(settings);
@@ -78,11 +78,11 @@ public final class StaticCatalogDeployment {
                 }
             }
         }
-        if (!clickHouseServers.isEmpty()) {
+        if (!bindings.isEmpty()) {
             Path jvm = snapshot.resolve("jvm.config");
             StringBuilder options = new StringBuilder(Files.readString(jvm));
             Files.delete(jvm); // replace only the private snapshot symlink
-            clickHouseServers.forEach((key, value) -> options.append("\n-Daddp.").append(key).append("=").append(value).append("\n"));
+            bindings.forEach((key, value) -> options.append("\n-Daddp.").append(key).append("=").append(value).append("\n"));
             Files.writeString(jvm, options);
         }
         var config = new Properties();
@@ -157,13 +157,15 @@ public final class StaticCatalogDeployment {
         String url = settings.get("connection-url");
         require(url != null && url.startsWith("jdbc:" + (mysql ? "mysql" : kind) + "://"), label + "catalog endpoint differs from registered source");
         URI uri = new URI(url.substring("jdbc:".length()));
-        String expectedPath = kind.equals("mysql") ? "" : "/" + source.database();
+        // Both MySQL protocol sources select the database via setCatalog after login.
+        String expectedPath = mysql ? "" : "/" + source.database();
+        String query = uri.getRawQuery();
+        boolean validQuery = starRocks ? starRocksQuery(source.catalog()).equals(query)
+                : query == null || !clickHouse && (mysql ? "sslMode=VERIFY_IDENTITY" : "sslmode=verify-full").equals(query);
         require(uri.getHost() != null && uri.getHost().equalsIgnoreCase(source.jdbc_host()) &&
                 validJdbcHost(source.host(), source.jdbc_host()) && uri.getPort() == (clickHouse ? source.jdbc_port() : source.port()) &&
                 uri.getUserInfo() == null && uri.getFragment() == null && expectedPath.equals(uri.getRawPath()) &&
-                !source.database().matches(".*[/;%?#].*") &&
-                (uri.getRawQuery() == null || !clickHouse && (kind.equals("postgresql") ? "sslmode=verify-full" :
-                        starRocks ? starRocksQuery(source.catalog()) : "sslMode=VERIFY_IDENTITY").equals(uri.getRawQuery())),
+                !source.database().matches(".*[/;%?#].*") && validQuery,
                 label + "catalog endpoint differs from registered source");
         return url;
     }
@@ -179,7 +181,7 @@ public final class StaticCatalogDeployment {
 
     // Run the identity check on the same JDBC URL and with the same source
     // account as the connector. It reads no business table.
-    private static void verifyLogin(Source source, String url, String password) throws Exception {
+    private static void verifyLogin(Source source, String url, String password, Properties bindings) throws Exception {
         boolean postgres = source.engine_type().equals("postgresql");
         boolean clickHouse = source.engine_type().equals("clickhouse");
         var driverClass = Class.forName(clickHouse ? "com.clickhouse.jdbc.DriverV1" : postgres ? "org.postgresql.Driver" : "com.mysql.cj.jdbc.Driver");
@@ -219,6 +221,38 @@ public final class StaticCatalogDeployment {
                     account = normalizeMysqlAccount(account);
                 }
                 require(source.jdbc_user().equals(account), "source account identity differs");
+            }
+            if ("starrocks".equals(source.engine_type())) {
+                var tables = new java.util.ArrayList<String>();
+                try (var statement = connection.prepareStatement(
+                        "SELECT TABLE_NAME FROM information_schema.tables WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE' AND ENGINE='StarRocks'")) {
+                    statement.setString(1, source.database());
+                    try (var rows = statement.executeQuery()) {
+                        while (rows.next()) {
+                            String table = rows.getString(1);
+                            if (table.matches("[a-zA-Z_][a-zA-Z_0-9]*")) {
+                                tables.add(table);
+                            }
+                        }
+                    }
+                }
+                String prefix = "starrocks." + source.catalog() + ".";
+                require(source.database().matches("[a-zA-Z_][a-zA-Z_0-9]*"), "unsupported StarRocks database");
+                bindings.setProperty(prefix + "database", source.database());
+                for (String table : tables) {
+                    var ids = new java.util.TreeSet<Long>();
+                    try (var statement = connection.createStatement();
+                         var rows = statement.executeQuery("SHOW TABLET FROM `" + source.database() + "`.`" + table + "`")) {
+                        while (rows.next()) {
+                            long id = rows.getLong("TabletId");
+                            require(id > 0 && "NORMAL".equals(rows.getString("State")), "invalid StarRocks tablet");
+                            ids.add(id);
+                        }
+                    }
+                    require(!ids.isEmpty(), "missing StarRocks tablets");
+                    bindings.setProperty(prefix + "table." + table,
+                            ids.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(",")));
+                }
             }
         }
         catch (SQLException failure) {

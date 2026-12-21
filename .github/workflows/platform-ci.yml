@@ -294,6 +294,7 @@ jobs:
         id: platform-preflight
         if: steps.changed-whitespace.outputs.scope == 'full' && steps.changed-whitespace.outputs.platform_checks != 'build-registration'
         env:
+          BASE_REF: ${{ steps.changed-whitespace.outputs.base }}
           PLATFORM_CHECKS: ${{ steps.changed-whitespace.outputs.platform_checks }}
           SELECTOR_SUITE: ${{ steps.changed-whitespace.outputs.selector_suite }}
           IMAGE_ONLY: ${{ steps.image_control.outputs.only }}
@@ -310,6 +311,7 @@ jobs:
             exit 0
           fi
           case "$PLATFORM_CHECKS" in
+            test-files) python3 scripts/test/platform_test_scope.py ;;
             system|transfer|orchestrator|gateway|common-pool|frontend|raster-curvature|raster-histogram|online-contracts|external-format|preflight|selector)
               python3 scripts/ci/check-python-ci-registration.py --repository .
               bash -n scripts/build/build-images.sh
@@ -516,7 +518,7 @@ jobs:
           fi
 
       - name: Set up Go for Online contracts
-        if: steps.changed-whitespace.outputs.platform_checks == 'raster-histogram' || (steps.changed-whitespace.outputs.platform_checks == 'online-contracts' && steps.changed-whitespace.outputs.online_suite != 'redis')
+        if: steps.changed-whitespace.outputs.platform_checks == 'raster-histogram' || (steps.changed-whitespace.outputs.platform_checks == 'online-contracts' && steps.changed-whitespace.outputs.online_suite != 'redis' && steps.changed-whitespace.outputs.online_suite != 'raster-fixture')
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: common/go.mod
@@ -528,7 +530,7 @@ jobs:
         run: make test-raster-workflow-online-runner test-vector-topology-capacity-runner
 
       - name: Set up Node.js for Online browser syntax
-        if: steps.changed-whitespace.outputs.platform_checks == 'online-contracts' && steps.changed-whitespace.outputs.online_suite != 'focal'
+        if: steps.changed-whitespace.outputs.platform_checks == 'online-contracts' && steps.changed-whitespace.outputs.online_suite != 'focal' && steps.changed-whitespace.outputs.online_suite != 'raster-fixture'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
@@ -540,6 +542,7 @@ jobs:
           SUITE: ${{ steps.changed-whitespace.outputs.online_suite }}
         run: |
           case "$SUITE" in
+            raster-fixture) make test-online-registration-unit; exit $? ;;
             iceberg|focal|both|redis) ;;
             *) exit 1 ;;
           esac
@@ -615,7 +618,7 @@ jobs:
             raster-histogram) result=$RASTER_HISTOGRAM ;;
             raster-curvature) result=$RASTER_CURVATURE ;;
             selector) result=$SELECTOR ;;
-            preflight) result=$PREFLIGHT ;;
+            test-files|preflight) result=$PREFLIGHT ;;
             full) result=$FULL ;;
             *) echo "::error::Invalid platform checks selection '$CHECKS'"; exit 1 ;;
           esac
@@ -630,7 +633,7 @@ jobs:
         with:
           gate: Platform consistency
           status: ${{ job.status }}
-          gate-outcome: ${{ steps.image_control.outputs.only == 'true' && steps.image-registration.outcome || steps.changed-whitespace.outputs.platform_checks == 'build-registration' && steps.build-registration-gate.outcome || steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'frontend' && steps.frontend-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'system' || steps.changed-whitespace.outputs.platform_checks == 'orchestrator' || steps.changed-whitespace.outputs.platform_checks == 'gateway' || steps.changed-whitespace.outputs.platform_checks == 'common-pool' || steps.changed-whitespace.outputs.platform_checks == 'transfer') && steps.backend-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'online-contracts' && steps.online-contracts-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-histogram' && steps.raster-histogram-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-curvature' && steps.raster-curvature-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'selector' && steps.selector-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'preflight' && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
+          gate-outcome: ${{ steps.image_control.outputs.only == 'true' && steps.image-registration.outcome || steps.changed-whitespace.outputs.platform_checks == 'build-registration' && steps.build-registration-gate.outcome || steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'frontend' && steps.frontend-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'system' || steps.changed-whitespace.outputs.platform_checks == 'orchestrator' || steps.changed-whitespace.outputs.platform_checks == 'gateway' || steps.changed-whitespace.outputs.platform_checks == 'common-pool' || steps.changed-whitespace.outputs.platform_checks == 'transfer') && steps.backend-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'online-contracts' && steps.online-contracts-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-histogram' && steps.raster-histogram-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-curvature' && steps.raster-curvature-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'selector' && steps.selector-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'preflight' || steps.changed-whitespace.outputs.platform_checks == 'test-files') && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
           failure-stage: >-
             ${{ steps.changed-whitespace.outcome == 'failure' && 'whitespace'
                 || steps.build-registration-gate.outcome == 'failure' && 'build-registration'
@@ -1072,8 +1075,9 @@ jobs:
 
       - name: Install Document native system libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          ubuntu=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get update "${ubuntu[@]}" --error-on=any -o APT::Get::List-Cleanup=false
+          sudo apt-get install "${ubuntu[@]}" -y --no-install-recommends \
             libfontconfig1 libcairo2 libcups2t64 libdbus-1-3 libnspr4 libnss3 \
             libsm6 libx11-6 libxext6 libxinerama1 libxrender1 libxcb1 libxslt1.1 \
             libgpgme11t64 libgpgmepp6t64
@@ -1133,8 +1137,9 @@ jobs:
 
       - name: Prepare C++ protocol dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake nlohmann-json3-dev
+          ubuntu=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get update "${ubuntu[@]}" --error-on=any -o APT::Get::List-Cleanup=false
+          sudo apt-get install "${ubuntu[@]}" -y cmake nlohmann-json3-dev
 
       - name: Run SuperMap Workflow protocol tests
         run: make test-supermap-workflow
@@ -1318,8 +1323,9 @@ jobs:
 
       - name: Install GDAL system libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gdal-bin libgdal-dev pkg-config
+          ubuntu=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get update "${ubuntu[@]}" --error-on=any -o APT::Get::List-Cleanup=false
+          sudo apt-get install "${ubuntu[@]}" -y gdal-bin libgdal-dev pkg-config
 
       - name: Prepare Raster Mosaic test environment
         uses: ./.github/actions/prepare-python-gate
@@ -1428,8 +1434,9 @@ jobs:
 
       - name: Install GDAL system libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gdal-bin libgdal-dev libhdf5-dev libnetcdf-dev libaec-dev build-essential pkg-config unixodbc odbc-mdbtools
+          ubuntu=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get update "${ubuntu[@]}" --error-on=any -o APT::Get::List-Cleanup=false
+          sudo apt-get install "${ubuntu[@]}" -y gdal-bin libgdal-dev libhdf5-dev libnetcdf-dev libaec-dev build-essential pkg-config unixodbc odbc-mdbtools
 
       - name: Prepare GeoPython test environment
         uses: ./.github/actions/prepare-python-gate
@@ -1459,12 +1466,16 @@ jobs:
         if: steps.geo-scope.outputs.platform_checks == 'raster-histogram'
         run: make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k "test_raster_compute or test_operator_metadata" --tb=short'
 
+      - name: Run raster fixture and image export regressions
+        if: steps.geo-scope.outputs.online_suite == 'raster-fixture'
+        run: make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k "test_online_raster_fixture or test_raster_image_export" --tb=short'
+
       - name: Run NetCDF native composition regression
-        if: steps.geo-scope.outputs.platform_checks != 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram'
+        if: steps.geo-scope.outputs.platform_checks != 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram' && steps.geo-scope.outputs.online_suite != 'raster-fixture'
         run: make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'
 
       - name: Run GeoPython GDAL tests
-        if: steps.geo-scope.outputs.platform_checks != 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram'
+        if: steps.geo-scope.outputs.platform_checks != 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram' && steps.geo-scope.outputs.online_suite != 'raster-fixture'
         run: make test-geopython-workflow
 
       - name: Summarize GeoPython GDAL gate
@@ -1664,6 +1675,7 @@ jobs:
 
       - name: Install Chromium for ${{ matrix.name }} Playwright tests
         if: matrix.playwright == true
+        shell: bash --noprofile --norc ../../.github/actions/prepare-frontend-gate/playwright-ubuntu.sh {0}
         working-directory: ${{ matrix.module }}/frontend
         run: npx playwright install --with-deps chromium
 

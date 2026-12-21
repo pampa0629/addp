@@ -5101,6 +5101,66 @@ def test_zonal_statistics_rotated_grid_validity_groups_and_empty_zones(tmp_path)
 
 
 
+@pytest.mark.parametrize('size', [32767, 32768, 32769, 65537])
+def test_zonal_statistics_exact_batch_boundaries_and_weighted_cancellation(tmp_path, size):
+    import operators.raster_compute as compute
+    from fractions import Fraction
+
+    # One GDAL block, with unequal binary scales and a partial final batch.
+    shape = ((size + 511) // 512, 512)
+    zones = np.full(shape, -9999, dtype=np.int64)
+    zones.flat[:size] = 2**53 + 1
+    values = np.full(shape, .125)
+    values.flat[0] = 1.e100
+    values.flat[size - 1] = -1.e100
+    weights = np.full(shape, .5)
+    weights.flat[0] = weights.flat[size - 1] = .25
+    paths = [proximity_source(tmp_path/(name+'.tif'), data, dtype=dtype) for name, data, dtype in (
+        ('v', values, gdal.GDT_Float64), ('z', zones, gdal.GDT_Int64), ('w', weights, gdal.GDT_Float64))]
+    with raster_workspace():
+        v, z, w = [raster_load(source_plan(path)) for path in paths]
+        result = compute.raster_zonal_statistics(v, z, 1, 1, weights_raster=w, weights_band=1,
+                                                 include_weighted_stddev=True)
+    assert result.zone_value.tolist() == [2**53 + 1]
+    row, = result.itertuples(index=False)
+    assert (row.total_count, row.valid_count, row.invalid_count) == (size, size, 0)
+    assert (row.sum, row.min, row.max, row.mean) == ((size-2)/8, -1.e100, 1.e100, float(Fraction(size-2, 8*size)))
+    assert row.stddev == statistics.pstdev(values.ravel()[:size])
+    assert (row.weight_sum, row.weighted_sum, row.weighted_mean) == (
+        (size-1)/2, (size-2)/16, float(Fraction(size-2, 8*(size-1))))
+    # Integer multiplicities 1:2:1 provide an independent population oracle.
+    assert row.weighted_stddev == statistics.pstdev([1.e100, -1.e100] + [.125] * (2*(size-2)))
+
+
+def test_zonal_statistics_sparse_int64_singletons_and_null_zones(tmp_path):
+    import pandas as pd
+    import operators.raster_compute as compute
+
+    codes = np.array([-2**63, -2**53-1, 0, 2**53, 2**53+1, 2**63-1], dtype=np.int64)
+    zones = np.tile(codes[::-1], (130, 1))
+    values = np.full(zones.shape, -9999.)
+    values[1, :5] = [0., .5, 1., -.125, 2.]
+    weights = np.full(zones.shape, -9999.)
+    weights[1, :5] = [.5, .25, 0., 2., 1.]
+    paths = [proximity_source(tmp_path/(name+'.tif'), data, dtype=dtype) for name, data, dtype in (
+        ('v', values, gdal.GDT_Float64), ('z', zones, gdal.GDT_Int64), ('w', weights, gdal.GDT_Float64))]
+    with raster_workspace():
+        v, z, w = [raster_load(source_plan(path)) for path in paths]
+        ranked = compute.raster_zonal_statistics(v, z, 1, 1, percentiles=[0, 50, 100])
+        result = compute.raster_zonal_statistics(v, z, 1, 1, weights_raster=w, weights_band=1,
+                                                 include_weighted_stddev=True)
+    pd.testing.assert_frame_equal(ranked.iloc[:, :9], result.iloc[:, :9], check_exact=True)
+    assert result.zone_value.tolist() == codes.tolist()
+    assert result.total_count.tolist() == [130]*6
+    assert result.valid_count.tolist() == [0, 1, 1, 1, 1, 1]
+    assert result.iloc[0, 4:].isna().all()
+    assert result.weighted_sum.tolist()[1:] == [2., -.25, 0., .125, 0.]
+    assert result.weighted_stddev.isna().tolist() == [True, False, False, True, False, False]
+    assert result.weighted_stddev.dropna().tolist() == [0.]*4
+    for i in range(1, 4):
+        pd.testing.assert_series_equal(ranked[f'percentile_value_{i}'], result['mean'], check_names=False, check_exact=True)
+
+
 @pytest.mark.parametrize('kind', ['float_safe','int64','uint64','empty'])
 def test_zonal_statistics_classification_precision_and_empty_schema(tmp_path, kind):
     from operators.raster_compute import raster_zonal_statistics
@@ -17978,6 +18038,50 @@ def test_vector_zonal_weighted_stddev_async_full_geopackage_all_properties_submi
 _VECTOR_AREA_FIELDS = ['covered_area_m2','valid_area_m2','area_weighted_mean']
 
 
+def test_vector_area_fractions_match_full_overlay_at_holes_slivers_and_batch_seams():
+    import operators.raster_compute as c
+    from shapely.geometry import MultiPolygon, Polygon, box
+
+    # The hole lies wholly inside a single cell. Neither a centre test nor a
+    # four-corner test can establish the covered fraction.
+    left = Polygon(box(10, 20, 54, 88).exterior, [box(11.125, 21.125, 11.25, 21.25).exterior])
+    right = Polygon([(56, 20), (76, 78.75), (56, 88)])
+    sliver = box(77, 20, np.nextafter(77., 78.), 88)
+    geometry = MultiPolygon([left, right, sliver])
+    y, x = np.mgrid[20:88, 10:79]
+    cells = shapely.box(x, y, x+1, y+1)
+    expected = shapely.area(shapely.intersection(cells, geometry))
+    actual = c._vector_area_fractions(geometry, 10, 20, x.shape)
+    assert actual.tobytes() == expected.tobytes()
+    assert actual[1, 1] == 1 - 1/64
+    assert actual[0, 44] == 0 and actual[0, 67] == np.spacing(77.)
+
+
+def test_vector_area_batches_preserve_exact_moments_and_invalid_coverage(monkeypatch):
+    import operators.raster_compute as c
+    from fractions import Fraction
+
+    values = np.zeros((131, 503))
+    weights = np.full(values.shape, .5)
+    valid = np.ones(values.shape, dtype=bool)
+    values[0, 0], values[65, 0], values[-1, -1] = 1e200, 3., -1e200
+    valid[64, -1] = False
+    weights[65, 0] = .25
+    encode = c._dyadic_units
+
+    def bounded(array):
+        assert array.size <= 32768
+        return encode(array)
+
+    monkeypatch.setattr(c, '_dyadic_units', bounded)
+    stats = c._VectorAreaStatistics(weighted=c._ZoneWeights(include_stddev=True))
+    stats.add(values, valid, weights)
+    assert stats.covered == Fraction(values.size, 2) - Fraction(1, 4)
+    assert stats.weighted.mass == stats.covered - Fraction(1, 2)
+    assert stats.weighted.total == Fraction(3, 4)
+    assert stats.weighted.squares == Fraction(1e200)**2 + Fraction(9, 4)
+
+
 def _area_faces(rectangles, grid, *, crs='EPSG:3857'):
     import geopandas as gpd
     from shapely.geometry import box, Polygon, MultiPolygon
@@ -18957,6 +19061,37 @@ _CIRCLE_WEIGHTED_REFERENCES = {
 
 
 @pytest.mark.parametrize('method', _CIRCLE_WEIGHTED_REFERENCES)
+@pytest.mark.parametrize('size', [3, 5, 7])
+@pytest.mark.parametrize('layout', ['square', 'circle', 'gap'])
+def test_focal_distinct_weight_rows_exact_bits_and_mask(tmp_path, method, size, layout):
+    radius = size // 2
+    rows, cols = np.indices((size, size)) - radius
+    weights = np.random.default_rng(33405).uniform(.1, 3., (size, size))
+    if layout == 'circle':
+        weights[rows**2 + cols**2 > radius**2] = 0.
+    elif layout == 'gap':
+        weights[radius, radius] = 0.
+    # Unequal row widths, cancellation, partial coverage and an invalid center.
+    values = np.resize(np.array([1.e16, -.25, -1.e16, .125, 3., -4., .5, 0., -7., 1.e-40]), (16, 17))
+    values[7, 8] = -9999.
+    valid = values != -9999.
+    expected = _CIRCLE_WEIGHTED_REFERENCES[method](values, valid, weights.tolist())
+    path = create_raster(tmp_path/'distinct.tif', values, crs='EPSG:3857')
+    options = (dict(window_type='circle_metres', radius_metres=radius)
+               if layout == 'circle' else dict(window_size=size))
+    with raster_workspace():
+        result = raster_focal_statistics(raster_load(source_plan(path)), 1, method=method,
+                                         weights=weights.tolist(), **options)
+        ds = gdal.Open(str(result.path))
+        actual = ds.ReadAsArray()
+        mask = np.isfinite(expected)
+        np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(), mask*255)
+        np.testing.assert_array_equal(actual[mask].view(np.uint64), expected[mask].view(np.uint64))
+        assert np.isnan(actual[~mask]).all()
+        ds = None
+
+
+@pytest.mark.parametrize('method', _CIRCLE_WEIGHTED_REFERENCES)
 @pytest.mark.parametrize('weights', [
     # Same column offsets in separated rows, and a different row with the same count.
     [[0, 1, 0, 1, 0], [1, 0, 1, 0, 0], [0, 0, 0, 0, 0],
@@ -18983,6 +19118,44 @@ def test_focal_grouped_weight_positions_and_exact_mass(tmp_path, method, weights
             ds = gdal.Open(str(result.path))
             np.testing.assert_array_equal(ds.ReadAsArray(), expected)
             np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(), np.isfinite(expected)*255)
+            ds = None
+
+
+@pytest.mark.parametrize('method', _CIRCLE_WEIGHTED_REFERENCES)
+@pytest.mark.parametrize('size', [3, 5, 7])
+@pytest.mark.parametrize('pattern', ['gaussian', 'rings', 'levels', 'gap'])
+def test_focal_repeated_weight_rows_exact_bits_across_strips(tmp_path, method, size, pattern):
+    radius = size // 2
+    y, x = np.indices((size, size)) - radius
+    if pattern == 'gaussian':
+        weights = np.exp(-(x*x + y*y) / (2*1.25**2))
+    elif pattern == 'rings':
+        weights = radius + 1 - np.maximum(abs(y), abs(x))
+    elif pattern == 'levels':
+        weights = 1 + (x + 2*y) % 3
+    else:
+        # Equal rows with an internal gap and a near-match in the middle.
+        weights = np.where(x == 0, 0., 1. + (x % 3))
+        weights[radius, 0] = math.nextafter(weights[radius, 0], math.inf)
+
+    values = np.resize(np.array([1.e16, .125, -1.e16, -.25, 0., 7., -3.]), (35, 9))
+    values[31:33, 4] = -9999.
+    valid = values != -9999.
+    path = create_raster(tmp_path/'repeated.tif', values, crs='EPSG:3857')
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        for circle in (False, True):
+            kernel = np.where(x*x+y*y <= radius**2, weights, 0.) if circle else weights
+            options = (dict(window_type='circle_metres', radius_metres=radius)
+                       if circle else dict(window_size=size))
+            expected = _CIRCLE_WEIGHTED_REFERENCES[method](values, valid, kernel.tolist())
+            result = raster_focal_statistics(source, 1, method=method, weights=kernel.tolist(), **options)
+            ds = gdal.Open(str(result.path))
+            actual = ds.ReadAsArray()
+            mask = np.isfinite(expected)
+            np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(), mask*255)
+            np.testing.assert_array_equal(actual[mask].view(np.uint64), expected[mask].view(np.uint64))
+            assert np.isnan(actual[~mask]).all()
             ds = None
 
 
@@ -20158,6 +20331,67 @@ def test_zonal_frequency_multiple_native_uint64_alpha_nodata_does_not_drop_adjac
     assert result['count'].tolist()==[2]and result.proportion.tolist()==[1.]
     assert result.total_count.tolist()==[2 if role=='zones'else 3]
 
+
+
+@pytest.mark.parametrize('size', [0, 1, 64, 65, 32769])
+def test_zonal_frequency_block_counts_keep_large_codes_and_prior_totals(size):
+    from collections import Counter
+    import operators.raster_compute as c
+    codes = 2**53 - 1 - np.arange(size, dtype=np.int64)
+    counts = {2**53 - 1: 5}
+    expected = Counter(counts)
+    expected.update(codes.tolist())
+    c._add_class_counts(counts, codes)
+    assert counts == expected and sum(counts.values()) == size + 5
+
+
+def test_zonal_frequency_exact_ratio_above_float_integer_precision():
+    from fractions import Fraction
+    import operators.raster_compute as c
+    count, valid = 2**53 + 5, 2**54 + 7
+    frame = c._zonal_frequency_frame({0: valid + 2}, {0: {-1: count, 1: valid - count}})
+    assert frame.proportion.iloc[0] == float(Fraction(count, valid)) != float(count)/float(valid)
+    assert frame.invalid_count.tolist() == [2, 2]
+
+
+def test_zonal_frequency_many_pairs_cross_blocks_and_preserve_int64_and_nulls(tmp_path):
+    from collections import Counter
+    import operators.raster_compute as c
+    y, x = np.indices((129, 515))
+    ids = np.array([-2**63, 2**53, 2**53 + 1, 2**63 - 1], dtype=np.int64)
+    zones = ids[x % 4]
+    values = 2**53 - 1 - (y*512 + x % 512)
+    values[(zones == ids[0]) | ((x+y) % 31 == 0)] = -9999
+    zones[x == 11] = -9999
+    paths = []
+    for name, array in [('classes', values), ('zones', zones)]:
+        path = tmp_path/(name+'.tif')
+        ds = gdal.GetDriverByName('GTiff').Create(str(path), 515, 129, 1, gdal.GDT_Int64)
+        ds.SetGeoTransform((0, 1, 0, 129, 0, -1))
+        crs = osr.SpatialReference()
+        crs.ImportFromEPSG(3857)
+        ds.SetSpatialRef(crs)
+        ds.GetRasterBand(1).SetNoDataValueAsInt64(-9999)
+        ds.GetRasterBand(1).WriteArray(array)
+        ds = None
+        paths.append(path)
+    with raster_workspace():
+        result = c.raster_zonal_statistics(*(raster_load(source_plan(p)) for p in paths),
+                                          1, 1, method='class_frequency')
+    assert result.zone_value.drop_duplicates().tolist() == ids.tolist()
+    for zone in ids:
+        group = result[result.zone_value == zone]
+        selected = values[zones == zone]
+        counts = Counter(int(v) for v in selected if v != -9999)
+        valid = sum(counts.values())
+        assert group['count'].sum() == valid
+        assert (group.valid_count == valid).all() and (group.total_count == selected.size).all()
+        assert (group.invalid_count == selected.size - valid).all()
+        if valid:
+            assert list(zip(group.class_value, group['count'])) == sorted(counts.items())
+            assert group.proportion.tolist() == [counts[k]/valid for k in sorted(counts)]
+        else:
+            assert len(group) == 1 and group.class_value.isna().all() and group.proportion.isna().all()
 
 
 def test_zonal_frequency_signed_zone_and_safe_class_extremes_keep_exact_identifiers(tmp_path):

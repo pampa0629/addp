@@ -16,7 +16,7 @@ import (
 )
 
 const mysqlIAMFoundationOwner = "system_iam_foundation"
-const mysqlIAMFoundationVersion int64 = 48
+const mysqlIAMFoundationVersion int64 = 49
 
 //go:embed mysql_iam/*.sql mysql_module_registry/*.sql mysql_engine_catalog/*.sql mysql_target_locks/*.sql mysql_source_grant_catalog/*.sql mysql_engine_delegations/*.sql mysql_cleanup/*.sql mysql_execution_authorization/*.sql mysql_search_authorization/*.sql oceanbase_iam/*.sql
 var mysqlIAMFoundationSQL embed.FS
@@ -100,7 +100,7 @@ func MigrateMySQLEngineDelegations(db *gorm.DB) error {
 }
 
 const mysqlSourceGrantCatalogOwner = "system_source_grant_catalog"
-const mysqlSourceGrantCatalogVersion = 18
+const mysqlSourceGrantCatalogVersion = 19
 
 //go:embed mysql_source_grant_node.sql
 var mysqlSourceGrantNode string
@@ -306,7 +306,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			if err != nil {
 				return err
 			}
-			type sourceIdentityMode struct{ Grant, Iceberg, Parquet, NativeDataset, OceanBase, NetCDF, TableFile, Index, Keyspace, Topic bool }
+			type sourceIdentityMode struct{ Grant, Iceberg, Parquet, NativeDataset, OceanBase, NetCDF, TableFile, Index, Keyspace, Topic, HTML bool }
 			receiptMode := sourceIdentityMode{}
 			wholeItemMode := sourceIdentityMode{Grant: true, Iceberg: true, Parquet: true, NativeDataset: true}
 			render := func(mode sourceIdentityMode) (string, error) {
@@ -391,6 +391,12 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			}
 			retired = append(retired, retiredGuard{"source_grant_keyspace_item_target", oldKeyspace})
 			wholeItemMode.Topic = true
+			oldTopic, err := render(wholeItemMode)
+			if err != nil {
+				return err
+			}
+			retired = append(retired, retiredGuard{"source_grant_topic_item_target", oldTopic})
+			wholeItemMode.HTML = true
 			wholeItem, err := render(wholeItemMode)
 			if err != nil {
 				return err

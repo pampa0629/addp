@@ -34,7 +34,7 @@ export function storageDownloadFileName(header) {
   return name
 }
 
-export async function downloadStorageSource(url, authenticatedFetch, options = {}) {
+export async function fetchStorageAttachment(url, authenticatedFetch, options = {}) {
   const parsed = new URL(url, options.origin)
   if (parsed.origin !== new URL(options.origin).origin || parsed.username || parsed.password || parsed.hash ||
       parsed.pathname !== '/api/v1/manager/downloads/file' ||
@@ -42,6 +42,11 @@ export async function downloadStorageSource(url, authenticatedFetch, options = {
   const response = await fetchManagerSourceResponse(url, authenticatedFetch, options)
   if (response.status !== 200) throw new Error('')
   const fileName = storageDownloadFileName(response.headers.get('Content-Disposition'))
+  return { response, fileName }
+}
+
+export async function downloadStorageSource(url, authenticatedFetch, options = {}) {
+  const { response, fileName } = await fetchStorageAttachment(url, authenticatedFetch, options)
   const blob = await response.blob()
   if (!blob.size) throw new Error('')
   if (options.signal?.aborted) throw new DOMException('', 'AbortError')

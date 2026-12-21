@@ -18,7 +18,7 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 	if err := json.Unmarshal(mysqlIAMMachineCatalogV14, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	for _, data := range [][]byte{mysqlIAMTenantCatalogV15, mysqlIAMAdministratorCatalogV16, mysqlIAMFunctionalRolesV17, mysqlIAMTransferCDCWorkerV38, mysqlIAMAIWorkflowV44, mysqlIAMSemanticV45, mysqlIAMDetectionV46, mysqlIAMTableWriteV48} {
+	for _, data := range [][]byte{mysqlIAMTenantCatalogV15, mysqlIAMAdministratorCatalogV16, mysqlIAMFunctionalRolesV17, mysqlIAMTransferCDCWorkerV38, mysqlIAMAIWorkflowV44, mysqlIAMSemanticV45, mysqlIAMDetectionV46, mysqlIAMTableWriteV49} {
 		var tenantCatalog machineCatalog
 		if err := json.Unmarshal(data, &tenantCatalog); err != nil {
 			t.Fatal(err)
@@ -133,7 +133,7 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 		case "tenant.manager_runtime":
 			r.Permissions = append(r.Permissions, "system.iceberg_read.create", "system.manager_parquet_content.execute")
 		case "tenant.service_publisher":
-			r.Permissions = append(r.Permissions, "service.definition.publish", "service.definition.offline", "service.map_access.update", "service.application_access.update")
+			r.Permissions = append(r.Permissions, "service.definition.publish", "service.definition.offline", "service.map_access.update", "service.application_access.update", "service.query_access.update")
 		case "tenant.service_runtime":
 			r.Permissions = append(r.Permissions, "system.service_map_access.execute", "system.service_application_access.execute")
 		}

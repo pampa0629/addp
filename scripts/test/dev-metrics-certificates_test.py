@@ -1,0 +1,117 @@
+import importlib
+import plistlib
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+certs = importlib.import_module("scripts.dev.metrics-certificates")
+
+
+class MetricsCertificatesTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.authorities = self.root / "authorities"
+        self.authorities.mkdir(mode=0o700)
+        self.ca = self.authorities / "source.crt"
+        self.ca_key = self.ca.with_suffix(".key")
+        self.folder = self.root / "process-meta"
+        self.folder.mkdir(mode=0o700)
+        self.leaf = self.folder / "server.crt"
+        self.key = self.leaf.with_suffix(".key")
+        certs.openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                      "-nodes", "-keyout", self.ca_key, "-out", self.ca, "-days", 15,
+                      "-subj", "/CN=test-source", "-addext", "basicConstraints=critical,CA:TRUE",
+                      "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+                      "-addext", "subjectKeyIdentifier=hash")
+        (self.folder / "ca.crt").write_bytes(self.ca.read_bytes())
+        self.issue()
+
+    def issue(self, profile=certs.PROFILE, days=1):
+        csr = certs.openssl("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                            "-nodes", "-keyout", self.key, "-subj", "/CN=test-meta")
+        ext = self.root / "profile"
+        ext.write_text(profile)
+        certs.openssl("x509", "-req", "-CA", self.ca, "-CAkey", self.ca_key, "-set_serial", 2,
+                      "-days", days, "-extfile", ext, "-out", self.leaf, data=csr)
+
+    def test_check_and_renew_preserve_identity_permissions_and_issuer_limit(self):
+        self.leaf.chmod(0o600)
+        old = self.leaf.read_bytes()
+        key = self.key.read_bytes()
+        warnings, updates = certs.inspect(self.root, False)
+        self.assertTrue(any(w.startswith("expiring process-meta/server.crt ") for w in warnings))
+        self.assertEqual(updates, [])
+        self.assertEqual(old, self.leaf.read_bytes())
+        warnings, updates = certs.inspect(self.root, True)
+        self.assertEqual(updates, ["process-meta/server.crt"], warnings)
+        self.assertNotEqual(old, self.leaf.read_bytes())
+        self.assertEqual(key, self.key.read_bytes())
+        self.assertEqual(self.leaf.stat().st_mode & 0o777, 0o600)
+        end = certs.dates(self.leaf.read_text())[1]
+        self.assertLessEqual(end, certs.dates(self.ca.read_text())[1])
+        self.assertGreater(end, time.time() + certs.RENEW)
+        certs.openssl("verify", "-CAfile", self.ca, "-purpose", "sslserver",
+                      "-verify_hostname", "host.docker.internal", self.leaf)
+        self.assertEqual(certs.inspect(self.root, True)[1], [])
+
+    def test_wrong_profile_key_or_link_cannot_be_renewed(self):
+        for bad in ("purpose", "name", "key", "symlink", "permissions"):
+            with self.subTest(bad=bad):
+                profile = certs.PROFILE
+                if bad == "purpose":
+                    profile = profile.replace("serverAuth", "clientAuth")
+                if bad == "name":
+                    profile = profile.replace("host.docker.internal", "other")
+                self.issue(profile)
+                if bad == "key":
+                    self.key.write_bytes(self.ca_key.read_bytes())
+                if bad == "symlink":
+                    self.key.rename(self.root / "outside")
+                    self.key.symlink_to(self.root / "outside")
+                if bad == "permissions":
+                    self.key.chmod(0o644)
+                old = self.leaf.read_bytes()
+                issues, updates = certs.inspect(self.root, True)
+                self.assertIn("failed process-meta/server.crt", issues)
+                self.assertFalse(updates)
+                self.assertEqual(old, self.leaf.read_bytes())
+                self.key.unlink()
+
+    def test_unmanaged_source_warns_only_and_stale_certificate_is_renewed(self):
+        after_expiry = certs.dates(self.leaf.read_text())[1] + 1
+        other = self.root / "cdc-redpanda"
+        other.mkdir(mode=0o700)
+        unmanaged = other / "server.crt"
+        old = self.leaf.read_bytes()
+        unmanaged.write_bytes(old)
+        with patch.object(certs.time, 'time', return_value=after_expiry):
+            issues, updates = certs.inspect(self.root, True)
+        self.assertEqual(updates, ["process-meta/server.crt"], issues)
+        self.assertEqual(unmanaged.read_bytes(), old)
+        self.assertTrue(any(w.startswith("expired cdc-redpanda/") for w in issues))
+
+    def test_agent_is_daily_private_and_notifications_are_deduplicated(self):
+        job = plistlib.loads(certs.launch_agent(self.root))
+        self.assertEqual(job["StartInterval"], certs.DAY)
+        self.assertEqual(job["ProgramArguments"][-4:], ["renew", "--root", str(self.root), "--notify"])
+        self.assertNotIn("source.key", str(job))
+        with patch.object(certs.sys, "platform", "darwin"), patch.object(certs.subprocess, "run") as notify:
+            for _ in range(2):
+                certs.report(self.root, ["expiring authorities/source.crt"], [])
+            notify.assert_called_once()
+            path = self.root / "metrics-certificates.status"
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            certs.report(self.root, [], [])
+            self.assertEqual(path.read_text(), "ok\n")
+
+    def test_untrusted_ca_and_short_issuer_are_rejected(self):
+        leaf = self.leaf.read_bytes()
+        with patch.object(certs.time, "time", return_value=certs.dates(self.ca.read_text())[1] - 3600):
+            self.assertIn("failed process-meta/server.crt", certs.inspect(self.root, True)[0])
+        (self.folder / "ca.crt").write_bytes(leaf)
+        self.assertIn("failed process-meta/server.crt", certs.inspect(self.root, True)[0])
+        self.assertEqual(self.leaf.read_bytes(), leaf)

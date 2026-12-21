@@ -86,11 +86,11 @@
       "kind": "implementation",
       "path": "agent/backend/graph/factory.py",
       "anchor": "async def _resume_confirmed_start(",
-      "commit": "a4005807a565ce1d685698310256ba68b606c79a",
-      "sha256": "64c6fcb00dd44aefb26869bdaaf282212a52bb52518bb9ffe1be5448b7120e68",
+      "commit": "21fe66cb9ff53b972d42bb9af00b0b4a8f36832f",
+      "sha256": "1c0a3b20ab3f9a0d6a0a1a105f065d8396ce8960ed6ce3710c06ad522cc69aae",
       "use": {
-        "zh-cn": "复核搜索零召回由exhausted证明；原同Run源选择、参数确认、Owner审批及执行读取边界保持。",
-        "en": "Reviewed exhausted-based zero-recall proof; same-run source selection, exact argument review, owner approval and execution-read boundaries remain unchanged."
+        "zh-cn": "字段路径规范化只作用于草稿构建。启动仍需正式审批复核，执行查询保持只读。",
+        "en": "Field path resolution applies only to draft construction. Start still requires formal approval checks and execution lookup remains read-only."
       }
     },
     {

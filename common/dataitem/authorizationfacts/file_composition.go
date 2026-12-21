@@ -56,9 +56,9 @@ func (b *FileCompositionBoundary) KMLContainer() bool {
 	return b != nil && (b.Format == "kml" || b.Format == "kmz")
 }
 
-// RequiresExactNFSRead limits these container formats to an exact NFS file grant.
+// RequiresExactNFSRead limits these formats to an exact NFS file grant.
 func (b *FileCompositionBoundary) RequiresExactNFSRead() bool {
-	return b.KMLContainer() || (b != nil && b.Format == "netcdf")
+	return b.KMLContainer() || (b != nil && (b.Format == "netcdf" || b.Format == "html"))
 }
 
 // IsNetCDFFileExtension matches a canonical NetCDF filename suffix.
@@ -78,7 +78,7 @@ func (b *FileCompositionBoundary) SingleTableFile() bool {
 
 // PrimaryRole accompanies the same fixed model identity in owner projections.
 func (b *FileCompositionBoundary) PrimaryRole() string {
-	if b.SingleTableFile() || b != nil && (b.Format == "smwu" || b.Format == "udb") {
+	if b.SingleTableFile() || b != nil && (b.Format == "smwu" || b.Format == "udb" || b.Format == "html") {
 		return "main"
 	}
 	if b != nil && b.Format == "geojson" {
@@ -108,7 +108,7 @@ func (b *FileCompositionBoundary) DataType() string {
 	switch b.Format {
 	case "geojson", "csv", "json", "parquet":
 		return "table"
-	case "smwu":
+	case "smwu", "html":
 		return "document"
 	case "geopackage", "grib", "udb", "kml", "kmz", "netcdf":
 		return "container"
@@ -208,7 +208,7 @@ func (b *FileCompositionBoundary) Validate(engineID uint) error {
 	primary := b.Refs[primaryIndex].Target
 	parent := primary.Segments[:len(primary.Segments)-1]
 	leaf := primary.Segments[len(primary.Segments)-1]
-	if (b.SingleTableFile() || b.KMLContainer()) && (leaf.Term != plugin.EngineCatalogTermFile || !strings.EqualFold(path.Ext(leaf.Name), "."+b.Format)) {
+	if (b.SingleTableFile() || b.KMLContainer() || b.Format == "html") && (leaf.Term != plugin.EngineCatalogTermFile || !strings.EqualFold(path.Ext(leaf.Name), "."+b.Format)) {
 		return errFileComposition
 	}
 	if b.Format == "netcdf" && (leaf.Term != plugin.EngineCatalogTermFile || !IsNetCDFFileExtension(path.Ext(leaf.Name))) {

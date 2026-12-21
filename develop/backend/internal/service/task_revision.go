@@ -40,5 +40,5 @@ func (s *DevTaskService) RestoreRevision(ctx context.Context, bearer string, ten
 	return s.updateDevTask(ctx, bearer, id, &models.UpdateDevTaskRequest{
 		Version: version, Content: draft.Content, ExecutionConfig: draft.ExecutionConfig,
 		EditorLayout: draft.EditorLayout, Timeout: draft.Timeout,
-	}, tenant, user, true)
+	}, tenant, user, &draft)
 }

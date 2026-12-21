@@ -34,19 +34,12 @@ func TestOceanBaseTenantRoleRevocation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		dialector, err := platformmysql.Dialector(database.Config{
+		db, err := platformmysql.Open("oceanbase", database.Config{
 			Host: host, Port: port, DBName: "system",
 			User: os.Getenv(identity + "_USER"), Password: os.Getenv(identity + "_PASSWORD"),
-		})
+		}, &gorm.Config{Logger: logger.Discard})
 		if err != nil {
 			t.Fatal(err)
-		}
-		db, err := gorm.Open(dialector, &gorm.Config{Logger: logger.Discard})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !database.IsOceanBase(db) {
-			t.Fatal("expected OceanBase")
 		}
 		pool, err := db.DB()
 		if err != nil {
@@ -193,9 +186,8 @@ func TestOceanBaseTenantRoleRevocation(t *testing.T) {
 		t.Fatalf("revoke finished before the first transaction committed: %v", err)
 	case <-time.After(300 * time.Millisecond):
 	}
-	if err := runtime[2].Transaction(func(tx *gorm.DB) error { return revoke(tx, 3, 20) }); err != nil {
-		t.Fatalf("unrelated tenant revocation: %v", err)
-	}
+	// Tenant 2 must remain writable while the two administrators of tenant 1 contend.
+	checkAuthorizationVisibility(t, runtime[0], runtime[2])
 	if err := first.Commit().Error; err != nil {
 		t.Fatal(err)
 	}

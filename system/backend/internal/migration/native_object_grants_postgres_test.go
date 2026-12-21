@@ -10,6 +10,8 @@ import (
 )
 
 func TestExactNativeObjectGrantsForwardMigrationAgainstPostgres(t *testing.T) {
+	t.Run("JPEG single file and object", testJPEGCompositionUpgrade)
+	t.Run("HTML main file preserves JPEG", testHTMLCompositionUpgrade)
 	testAuthorizationFactsMigration(t, "000297_exact_native_object_grants.up.sql", 297, 0, func(db *sql.DB) func() {
 		check := func(target plugin.EngineCatalogPath, mode string, want bool) {
 			t.Helper()
@@ -70,4 +72,63 @@ func TestExactNativeObjectGrantsCompositionModesForwardMigrationAgainstPostgres(
 		check(false)
 		return func() { check(true) }
 	})
+}
+
+func testJPEGCompositionUpgrade(t *testing.T) {
+	testAuthorizationFactsMigration(t, "000356_jpeg_file_composition.up.sql", 356, 0, func(db *sql.DB) func() {
+		check := func(target plugin.EngineCatalogPath, role string, extra, want bool) {
+			t.Helper()
+			checkSingleFileComposition(t, db, "jpeg", target, role, extra, want)
+		}
+		file := plugin.FileItemPath(39, "images/a.JPG")
+		object := plugin.ObjectItemPath(39, "images", "a.jpeg")
+		check(file, "image", false, false)
+		check(object, "image", false, false)
+		return func() {
+			check(file, "image", false, true)
+			check(object, "image", false, true)
+			check(file, "image", true, false)
+			check(object, "model", false, false)
+			check(plugin.FileItemPath(39, "images/a.jpg.txt"), "image", false, false)
+		}
+	})
+}
+
+func testHTMLCompositionUpgrade(t *testing.T) {
+	testAuthorizationFactsMigration(t, "000357_html_file_grants.up.sql", 357, 0, func(db *sql.DB) func() {
+		page := plugin.FileItemPath(39, "images/viewer.HTML")
+		checkSingleFileComposition(t, db, "html", page, "main", false, false)
+		return func() {
+			checkSingleFileComposition(t, db, "html", page, "main", false, true)
+			checkSingleFileComposition(t, db, "html", page, "image", false, false)
+			checkSingleFileComposition(t, db, "html", page, "main", true, false)
+			checkSingleFileComposition(t, db, "html", plugin.FileItemPath(39, "images/a.html.txt"), "main", false, false)
+			checkSingleFileComposition(t, db, "html", plugin.ObjectItemPath(39, "images", "a.html"), "main", false, false)
+			checkSingleFileComposition(t, db, "jpeg", plugin.FileItemPath(39, "images/a.JPG"), "image", false, true)
+			checkSingleFileComposition(t, db, "jpeg", plugin.ObjectItemPath(39, "images", "a.jpeg"), "image", false, true)
+			checkSingleFileComposition(t, db, "jpeg", page, "image", false, false)
+			checkSingleFileComposition(t, db, "jpeg", plugin.FileItemPath(39, "images/a.jpg"), "main", false, false)
+			checkSingleFileComposition(t, db, "jpeg", plugin.FileItemPath(39, "images/a.jpg"), "image", true, false)
+		}
+	})
+}
+
+func checkSingleFileComposition(t *testing.T, db *sql.DB, format string, target plugin.EngineCatalogPath, role string, extra, want bool) {
+	t.Helper()
+	refs := []authorizationfacts.FileCompositionRef{{Target: target, Role: role, Primary: true, Required: true}}
+	if extra {
+		refs = append(refs, authorizationfacts.FileCompositionRef{Target: plugin.FileItemPath(39, "images/a.jgw"), Role: "world_file"})
+	}
+	raw, err := json.Marshal(authorizationfacts.FileCompositionBoundary{Format: format, Refs: refs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := json.Marshal(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got bool
+	if err := db.QueryRow("SELECT system.valid_source_file_composition($1::jsonb,$2::jsonb,39) IS TRUE", string(raw), string(path)).Scan(&got); err != nil || got != want {
+		t.Fatalf("%s %s role=%s extra=%v valid=%t want=%t: %v", format, target.StringPath(), role, extra, got, want, err)
+	}
 }

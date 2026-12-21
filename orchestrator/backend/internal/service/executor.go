@@ -40,6 +40,9 @@ func NewExecutor(
 
 // submitTaskProviderStep 通过 TaskProvider API 执行步骤（模式二：任务引用）
 func (e *Executor) submitTaskProviderStep(ctx context.Context, step *models.Step, resolvedParams map[string]interface{}, start time.Time, parentExecutionID string, triggerType string, tenantID int) (models.StepResult, error) {
+	return e.dispatchStep(false, ctx, step, resolvedParams, start, parentExecutionID, triggerType, tenantID)
+}
+func (e *Executor) dispatchStep(pinned bool, ctx context.Context, step *models.Step, resolvedParams map[string]interface{}, start time.Time, parentExecutionID string, triggerType string, tenantID int) (models.StepResult, error) {
 	result := models.StepResult{StartedAt: start, Status: "running", Phase: "dispatching", ErrorCode: "orchestrator.execution.contract_invalid"}
 
 	// 1. 从 System 模块控制面动态解析 TaskProvider 声明和当前 Backend
@@ -59,23 +62,29 @@ func (e *Executor) submitTaskProviderStep(ctx context.Context, step *models.Step
 		result.Duration = time.Since(start).Milliseconds()
 		return result, fmt.Errorf("%s", result.Error)
 	}
-	contract, err := e.taskProviderResolver.GetTaskExecutionContract(ctx, provider, step.TaskType, step.TaskID, uint(tenantID))
-	if err != nil {
-		result.Status = "failed"
-		result.ErrorCode = "orchestrator.execution.contract_unavailable"
-		result.Error = fmt.Sprintf("获取任务执行契约失败: %v", err)
-		result.EndedAt = time.Now()
-		result.Duration = time.Since(start).Milliseconds()
-		return result, fmt.Errorf("%s", result.Error)
-	}
-	if err := validateProviderStepExecutable(provider, step, contract, resolvedParams); err != nil {
-		result.Status = "failed"
-		result.Error = err.Error()
-		result.EndedAt = time.Now()
-		result.Duration = time.Since(start).Milliseconds()
-		return result, fmt.Errorf("%s", result.Error)
-	}
+	if pinned {
+		if len(resolvedParams) > 0 {
+			return result, commonExecution.ErrReleaseUnavailable
+		}
+	} else {
+		contract, err := e.taskProviderResolver.GetTaskExecutionContract(ctx, provider, step.TaskType, step.TaskID, uint(tenantID))
+		if err != nil {
+			result.Status = "failed"
+			result.ErrorCode = "orchestrator.execution.contract_unavailable"
+			result.Error = fmt.Sprintf("获取任务执行契约失败: %v", err)
+			result.EndedAt = time.Now()
+			result.Duration = time.Since(start).Milliseconds()
+			return result, fmt.Errorf("%s", result.Error)
+		}
+		if err := validateProviderStepExecutable(provider, step, contract, resolvedParams); err != nil {
+			result.Status = "failed"
+			result.Error = err.Error()
+			result.EndedAt = time.Now()
+			result.Duration = time.Since(start).Milliseconds()
+			return result, fmt.Errorf("%s", result.Error)
+		}
 
+	}
 	// 2. 构建执行 URL（替换 {task_type} 和 {id} 占位符）
 	taskIDStr := fmt.Sprintf("%d", step.TaskID)
 	executeEndpoint := replaceTaskProviderEndpoint(provider.TaskExecuteEndpoint, step.TaskType, taskIDStr, "")

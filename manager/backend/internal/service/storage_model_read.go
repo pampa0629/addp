@@ -41,13 +41,17 @@ func (s *MetadataService) SetParquetContentChecker(checker engineaccess.ParquetC
 
 // This credential requirement is also exposed by resource-actions so the page
 // sends the current User through the same authenticated source read path.
+func nfsHTMLAttachment(target *StorageDataItem) bool {
+	return target.EngineType == "nfs" && target.Descriptor.Format == "html" && target.Descriptor.DataType == datatype.Document && target.Descriptor.Layout == format.LayoutSingle
+}
+
 func storageFileSourceRequiresUser(target *StorageDataItem) bool {
-	return target.EngineType == "hdfs" || target.EngineType == "rustfs" || target.Descriptor.DataType == datatype.Model3D || target.Descriptor.Format == "envi"
+	return nfsHTMLAttachment(target) || target.EngineType == "hdfs" || target.EngineType == "rustfs" || target.Descriptor.DataType == datatype.Model3D || target.Descriptor.Format == "envi"
 }
 
 // NFS raw access is limited to formats with a source authorization path.
 func storageRawReadSupported(target *StorageDataItem) bool {
-	return target.EngineType != "nfs" ||
+	return target.EngineType != "nfs" || nfsHTMLAttachment(target) ||
 		target.Descriptor.Format == "filegdb" || target.Descriptor.Format == "envi" ||
 		(target.Descriptor.DataType == datatype.Model3D &&
 			commonExecution.ManagerModel3DSourceFormat(target.EngineType, target.Descriptor.Format))
@@ -76,6 +80,11 @@ func (s *MetadataService) prepareStorageRead(ctx context.Context, target *Storag
 		return nil, ErrEngineAccessDenied
 	}
 	tiffPreview := plan == nil && target.tiffRangePreview
+	html := nfsHTMLAttachment(target)
+	if html && (plan == nil || plan.Kind != models.DownloadKindStream || plan.DirectoryRoot != nil || len(plan.Refs) != 1 ||
+		target.item == nil || target.item.ItemType != "file" || target.item.FullName != target.StorageRef || plan.Refs[0].StorageRef != target.StorageRef) {
+		return nil, commonClient.ErrManagerPreviewReadDenied
+	}
 	if !tiffPreview && !storageRawReadSupported(target) {
 		return nil, commonClient.ErrManagerPreviewReadDenied
 	}
@@ -141,7 +150,7 @@ func (s *MetadataService) prepareStorageRead(ctx context.Context, target *Storag
 	engine, item := target.engine, target.item
 	if engine == nil || item == nil || engine.ID != target.EngineID || engine.EngineType != target.EngineType ||
 		engine.TenantID == nil || *engine.TenantID != *tenantID || engine.Version <= 0 ||
-		(!tiffPreview && !commonExecution.ManagerModel3DSourceFormat(engine.EngineType, target.Descriptor.Format) && target.Descriptor.Format != "envi") {
+		(!tiffPreview && !html && !commonExecution.ManagerModel3DSourceFormat(engine.EngineType, target.Descriptor.Format) && target.Descriptor.Format != "envi") {
 		return nil, commonClient.ErrManagerPreviewReadDenied
 	}
 	if err := engineaccess.EnsureAvailable(engine); err != nil {
@@ -150,8 +159,8 @@ func (s *MetadataService) prepareStorageRead(ctx context.Context, target *Storag
 	var composition *authorizationfacts.FileCompositionBoundary
 	var err error
 	switch {
-	case tiffPreview:
-		composition, err = readFileCompositionFromMeta(ctx, s.metaClient, *tenantID, target.ItemFingerprint, item, "tiff")
+	case tiffPreview || html:
+		composition, err = readFileCompositionFromMeta(ctx, s.metaClient, *tenantID, target.ItemFingerprint, item, target.Descriptor.Format)
 		if errors.Is(err, engineaccess.ErrUnavailable) {
 			return nil, commonClient.ErrManagerPreviewReadUnavailable
 		}

@@ -2,11 +2,17 @@ package repository
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/infra/database/databasetest"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/models"
+	"github.com/go-sql-driver/mysql"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
@@ -174,3 +180,106 @@ func (catalogRootTestPlugin) EngineCatalogModel() plugin.EngineCatalogModelSpec 
 
 var _ plugin.EnginePlugin = catalogRootTestPlugin{}
 var _ plugin.EngineCatalogModelProvider = catalogRootTestPlugin{}
+
+func TestUpsertNodeConcurrentIdentity(t *testing.T) {
+	parent := &models.MetaNode{ID: 45, Path: "45", Depth: 1, FullName: "lake"}
+	for _, tc := range []struct {
+		name, key string
+		parent    *models.MetaNode
+		fullName  *string
+		tenant    uint
+		reuse     bool
+	}{
+		{"root", "uq_meta_node_root", nil, nil, 1, true},
+		{"child", "meta_node.uq_meta_node_child", parent, nil, 1, true},
+		{"semantic rename", "uq_meta_node_full_name", parent, strPtr("lake.data"), 1, true},
+		{"different full name", "uq_meta_node_child", parent, strPtr("lake.other"), 1, false},
+		{"other tenant", "uq_meta_node_child", parent, nil, 2, false},
+		{"soft deleted", "uq_meta_node_child", parent, nil, 1, false},
+		{"unrelated key", "PRIMARY", parent, nil, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openScanRepositoryTestDB(t)
+			repo := NewScanRepository(db)
+			winner, err := repo.UpsertNode(1, 26, tc.parent, "directory", "data", nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "soft deleted" {
+				if err := db.Delete(winner).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			databasetest.InsertRace(t, db, "meta_node", tc.key)
+			name := "data"
+			if tc.key == "uq_meta_node_full_name" {
+				name = "renamed"
+			}
+			got, err := repo.UpsertNode(tc.tenant, 26, tc.parent, "directory", name, tc.fullName, models.JSONMap{"tag": "second"})
+			if tc.reuse {
+				if err != nil || got == nil || got.ID != winner.ID || got.Path != winner.Path || got.FullName != winner.FullName || got.Name != name {
+					t.Fatalf("winner %+v, result %+v: %v", winner, got, err)
+				}
+			} else {
+				var duplicate *mysql.MySQLError
+				if got != nil || !errors.As(err, &duplicate) || duplicate.Number != 1062 {
+					t.Fatalf("unrelated row reused: %+v, %v", got, err)
+				}
+			}
+			var rows []models.MetaNode
+			if err := db.Unscoped().Find(&rows).Error; err != nil || len(rows) != 1 || rows[0].ID != winner.ID || rows[0].TenantID != 1 || rows[0].FullName != winner.FullName || (rows[0].Attributes["tag"] == "second") != tc.reuse {
+				t.Fatalf("unexpected persisted nodes: %+v, %v", rows, err)
+			}
+		})
+	}
+}
+
+func TestObjectPathAndFingerprintAreExact(t *testing.T) {
+	db := openScanRepositoryTestDB(t)
+	repo := NewScanRepository(db)
+	const dir = "资料🧭/%_原样/"
+	const root = "bucket/资料🧭/%_原样"
+	node, err := repo.UpsertNode(1, 26, nil, "dir", "%_原样", strPtr(root), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]uint{}
+	for _, name := range []string{"A", "a", "Ａ", " a", "a ", " ", "e", "é", "e\u0301", "中文", "中文🧭", "中文🌐", "%_", "\\目录"} {
+		path := root + "/" + name
+		attrs := models.JSONMap{"storage": map[string]any{"bucket": "bucket", "path": dir, "name": name}}
+		item, err := repo.UpsertItem(1, 26, node, "file", name, path, attrs, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Compute from the original bytes, independently of Meta path assembly.
+		want := fmt.Sprintf("%x", sha256.Sum256([]byte("26:"+path)))
+		if item.Fingerprint != want || item.ID == 0 {
+			t.Fatalf("unexpected identity for %q: %d %s", path, item.ID, item.Fingerprint)
+		}
+		ids[path] = item.ID
+	}
+	for path, id := range ids {
+		item, found, err := repo.FindItemByFullName(1, 26, path)
+		if err != nil || !found || item.ID != id || item.FullName != path {
+			t.Fatalf("path %q, expected id %d: %v", path, id, err)
+		}
+		got, err := repo.GetItemByFingerprint(1, item.Fingerprint)
+		if err != nil || got.ID != id || got.FullName != path {
+			t.Fatalf("fingerprint for %q: %v", path, err)
+		}
+		for _, wrong := range []string{strings.ToUpper(item.Fingerprint), item.Fingerprint + " "} {
+			if _, err := repo.GetItemByFingerprint(1, wrong); !errors.Is(err, gorm.ErrRecordNotFound) {
+				t.Fatalf("inexact fingerprint matched %q: %v", path, err)
+			}
+		}
+		if _, err := repo.GetItemByFingerprint(2, item.Fingerprint); !errors.Is(err, gorm.ErrRecordNotFound) {
+			t.Fatalf("cross-tenant fingerprint %q: %v", path, err)
+		}
+	}
+	for _, prefix := range []string{root, "bucket/资料🧭/%", "bucket/资料🧭/__原样", root + " ", "bucket/资料🧭/%_原"} {
+		found, err := repo.HasItemsWithin(t.Context(), 1, 26, prefix, false)
+		if err != nil || found != (prefix == root) {
+			t.Fatalf("literal prefix %q found=%t err=%v", prefix, found, err)
+		}
+	}
+}

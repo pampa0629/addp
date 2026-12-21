@@ -47,3 +47,14 @@ export const listTaskRevisions = (id, params) => client.get(`/develop/task-defin
 export const getTaskRevision = (id, number) => client.get(`/develop/task-definitions/${id}/revisions/${number}`)
 export const submitTaskRevision = (id, version, message) => client.post(`/develop/task-definitions/${id}/revisions`, { version, message })
 export const restoreTaskRevision = (id, number, version) => client.post(`/develop/task-definitions/${id}/revisions/${number}/restore`, { version })
+
+export const getTaskEnvironment = id => client.get(`/develop/task-definitions/${id}/environment-bindings`)
+export const checkTaskEnvironment = (id, request) => client.post(`/develop/task-definitions/${id}/environment-binding-checks`, request)
+export const saveTaskEnvironment = (id, request) => client.put(`/develop/task-definitions/${id}/environment-bindings`, request)
+
+export const getReleaseHealth = (id, number) => client.get(`/develop/task-definitions/${id}/releases/${number}/health`)
+export const listTaskReleases = (id, params) => client.get(`/develop/task-definitions/${id}/releases`, { params })
+export const checkTaskRelease = (id, request) => client.post(`/develop/task-definitions/${id}/release-checks`, request)
+export const changeTaskRelease = (id, request) => client.post(
+  `/develop/task-definitions/${id}/${request.action === 'offline' ? 'release-withdrawals' : 'releases'}`, request)
+export const runTaskRelease = (id, number) => client.post(`/develop/task-definitions/${id}/releases/${number}/executions`, {})

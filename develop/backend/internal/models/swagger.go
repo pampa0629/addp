@@ -153,6 +153,7 @@ type RebindWorkflowStorageEngineSwaggerResponse struct {
 
 // DevTaskSwagger 开发任务 Swagger 响应摘要。
 type DevTaskSwagger struct {
+	ProductionBindings []TaskBinding `json:"production_bindings,omitempty"`
 	DevTaskFieldsSwagger
 	Version int64  `json:"version" example:"1"`
 	DevType string `json:"dev_type" enums:"query,workflow,script" example:"workflow"`

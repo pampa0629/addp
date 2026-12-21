@@ -27,19 +27,12 @@ func TestOceanBasePrincipalAuthorizationLocks(t *testing.T) {
 		if !found {
 			t.Fatal("expected an OceanBase host and port")
 		}
-		dialector, err := platformmysql.Dialector(database.Config{
+		db, err := platformmysql.Open("oceanbase", database.Config{
 			Host: host, Port: port, DBName: "system",
 			User: os.Getenv("ADDP_DATABASE_RUNTIME_USER"), Password: os.Getenv("ADDP_DATABASE_RUNTIME_PASSWORD"),
-		})
+		}, &gorm.Config{Logger: logger.Discard})
 		if err != nil {
 			t.Fatal(err)
-		}
-		db, err := gorm.Open(dialector, &gorm.Config{Logger: logger.Discard})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !database.IsOceanBase(db) {
-			t.Fatal("expected OceanBase")
 		}
 		pool, err := db.DB()
 		if err != nil {

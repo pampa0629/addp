@@ -102,6 +102,18 @@ func SetupRouter(
 		), handler.Update)
 		api.DELETE("/orchestrations/:id", permission(orchestratorauthorization.PermissionOrchestratorWorkflowDelete), handler.Delete)
 
+		api.GET("/production-dependencies/:module/:id", permission(orchestratorauthorization.PermissionOrchestratorWorkflowRead), handler.Impacts)
+		api.GET("/orchestrations/:id/releases/:number/health", permission(orchestratorauthorization.PermissionOrchestratorWorkflowRead), handler.ReleaseHealth)
+		api.GET("/orchestrations/:id/versions", permission(orchestratorauthorization.PermissionOrchestratorWorkflowRead), handler.Versions)
+		api.GET("/orchestrations/:id/versions/:number", permission(orchestratorauthorization.PermissionOrchestratorWorkflowRead), handler.Version)
+		api.POST("/orchestrations/:id/release-upgrades", permission(
+			orchestratorauthorization.PermissionOrchestratorWorkflowRead,
+			orchestratorauthorization.PermissionOrchestratorWorkflowUpdate,
+			orchestratorauthorization.PermissionOrchestratorWorkflowExecute,
+		), handler.UpgradeRelease)
+		api.POST("/orchestrations/:id/versions", permission(orchestratorauthorization.PermissionOrchestratorWorkflowUpdate, orchestratorauthorization.PermissionOrchestratorWorkflowExecute), handler.ChangeVersion)
+		api.POST("/orchestrations/:id/production/:number", permission(orchestratorauthorization.PermissionOrchestratorWorkflowExecute), handler.RunProduction)
+
 		// 执行管理
 		api.POST("/orchestrations/:id/execute", permission(orchestratorauthorization.PermissionOrchestratorWorkflowExecute), handler.Execute)
 		api.GET("/orchestrations/:id/executions", permission(orchestratorauthorization.PermissionOrchestratorWorkflowRead), handler.ListExecutions)

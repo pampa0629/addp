@@ -8,11 +8,11 @@
       "kind": "normative",
       "path": "transfer/docs/transfer-基本概念及配置说明.md",
       "anchor": "## 一、核心对象",
-      "commit": "92b0f9c7e7f4b43b76c1583b1031335682b267ff",
-      "sha256": "bb9960af698e8132a39d8611fd2aa34b10ba5dc0c362d4c3cc35f0022568832b",
+      "commit": "e9b760dccd28c463f89423eda6a79fe23c9fce6f",
+      "sha256": "bab465686f5ec9645e21bc2329b9520d49c16b92108f4fb110c04be20d8e726a",
       "use": {
-        "zh-cn": "正式只读预检纳入无调度的 RustFS 单 Parquet DataItem 到 PostgreSQL 表，核对精确对象身份和深扫结构。平台创建仍限定停止态原生表任务。草稿通过当前租户的单项描述确认源、目标可用且归属本租户。预检按当前生命周期和登记修订号接受正式恢复的租户引擎。批次进度和检查点仅在执行阶段更新，创建不启动执行。",
-        "en": "Formal read-only preflight covers an unscheduled single RustFS Parquet DataItem to PostgreSQL using exact identity and a deep schema snapshot. Platform creation remains limited to stopped native table tasks. Drafts use tenant-scoped single descriptors to verify both engines are available and tenant-owned. Preflight admits formally restored tenant engines using current lifecycle and record revision. Only execution updates batch progress and checkpoints. Creation does not start a run."
+        "zh-cn": "明确按 MongoDB 的完整字段路径核对对象与单个已选数组下的字段。保留当前主体、资源身份、预检及创建条件。",
+        "en": "Verify complete MongoDB field paths for objects and one selected array. Preserve caller, resource identity, preflight and creation requirements."
       }
     },
     {
@@ -86,11 +86,11 @@
       "kind": "procedure",
       "path": "skills/transfer-generation/SKILL.md",
       "anchor": "## 核心流程",
-      "commit": "6e1c33401213fab33bce9bc54416e0d7082bed55",
-      "sha256": "ab586aa2e0d4223440f9a63d6b3e303fe6a6618e9e1651b9067a9252edaacffe",
+      "commit": "21fe66cb9ff53b972d42bb9af00b0b4a8f36832f",
+      "sha256": "38730f414b8fa4d53fe65ae4779bfc7501c2fd27ab2351db02e806620c3e1344",
       "use": {
-        "zh-cn": "新草稿的集合搜索和草稿构建均绑定正式选定的源引擎。选择失效时重新确认引擎及源集合。限定搜索正式返回零命中时，Runtime 显示已查引擎和搜索词并等待补充，恢复后在重新核验的引擎内搜索。",
-        "en": "For new drafts, bind collection search and draft construction to the selected source engine. Reconfirm the engine and collection if the selection becomes invalid. On a formal scoped zero-hit result, Runtime displays the engine and search term, waits for more information, and revalidates the engine before searching on resume."
+        "zh-cn": "限定源搜索和候选确认后，按正式分段路径提交有序字段与数组展开选择。查询和配置由 Transfer 构建。",
+        "en": "After scoped search and source confirmation, submit ordered field and array selections using formal path segments. Transfer builds the query and configuration."
       }
     },
     {
@@ -138,11 +138,11 @@
       "kind": "implementation",
       "path": "agent/backend/graph/factory.py",
       "anchor": "async def _run_config_check(",
-      "commit": "a4005807a565ce1d685698310256ba68b606c79a",
-      "sha256": "64c6fcb00dd44aefb26869bdaaf282212a52bb52518bb9ffe1be5448b7120e68",
+      "commit": "21fe66cb9ff53b972d42bb9af00b0b4a8f36832f",
+      "sha256": "1c0a3b20ab3f9a0d6a0a1a105f065d8396ce8960ed6ce3710c06ad522cc69aae",
       "use": {
-        "zh-cn": "复核搜索零召回由exhausted证明；原同Run源选择、参数确认、Owner审批及执行读取边界保持。",
-        "en": "Reviewed exhausted-based zero-recall proof; same-run source selection, exact argument review, owner approval and execution-read boundaries remain unchanged."
+        "zh-cn": "构建前按同源正式事实规范化唯一点号路径，记录实际参数。候选确认、同参预检和写入复核规则保持。",
+        "en": "Resolve unique dotted names from formal same-source facts before auditing and building. Source confirmation, exact preflight and write review still apply."
       }
     },
     {
@@ -164,11 +164,11 @@
       "kind": "implementation",
       "path": "agent/backend/i18n.py",
       "anchor": "def transfer_config_check_completed(",
-      "commit": "4eef6be488c1d929bc8939001bf0e230da663869",
-      "sha256": "d10b932fe89fa661ab50818af5cc313edc3644b23a0b30cce9ac2a3601f9ebd9",
+      "commit": "21fe66cb9ff53b972d42bb9af00b0b4a8f36832f",
+      "sha256": "9eb13143df41f5946d83017da565f66e7feb5de3214b9fa1c8c7c5641a2ad2fe",
       "use": {
-        "zh-cn": "预检、源候选澄清和历史界面的双语提示。",
-        "en": "Bilingual preflight, source clarification and history feedback."
+        "zh-cn": "预检、候选澄清与历史提示保留，运行失败按稳定错误码给出安全双语提示。",
+        "en": "Keep preflight, selection and history messages. Stable error codes select safe bilingual run failure messages."
       }
     },
     {
@@ -216,11 +216,11 @@
       "kind": "implementation",
       "path": "agent/backend/api/chat.py",
       "anchor": "async def draft_reader(",
-      "commit": "4eef6be488c1d929bc8939001bf0e230da663869",
-      "sha256": "1f81341f726e06e6616823cd06848013426e4516cd1126173f8be30b221ffb40",
+      "commit": "21fe66cb9ff53b972d42bb9af00b0b4a8f36832f",
+      "sha256": "be57a5b5e90617f4ca06b1c3f8bea4813dcce8f7a9b2c4613537d656f35bfb4e",
       "use": {
-        "zh-cn": "绑定正式构建、历史或用户配置；历史定位不回放创建、运行。",
-        "en": "Bind construction, history or user configuration; navigation never replays creation or execution."
+        "zh-cn": "草稿绑定正式参数来源。重试只读取原用户消息及更早上下文，运行失败仅公开安全提示。",
+        "en": "Bind drafts to formal parameters. Retry history stops at the original user message. Run failures expose safe messages only."
       }
     },
     {
@@ -242,11 +242,11 @@
       "kind": "test",
       "path": "agent/backend/tests/test_run_events.py",
       "anchor": "async def test_completed_precheck_mints_exact_scoped_snapshot_into_stream_and_history(",
-      "commit": "2d6036a32a582f777225f5c165a9012bf405a5c9",
-      "sha256": "4c09a52ad63b5dee528cf7d90f41f540cf8ec89e1d4b7446f278c806362ee405",
+      "commit": "21fe66cb9ff53b972d42bb9af00b0b4a8f36832f",
+      "sha256": "341f1c7d7b21b1df50ce3ba02e3fbc414e3df5a9489101a50a33214e84fbfcaa",
       "use": {
-        "zh-cn": "受控持久层核对草稿引用、原参数、文字顺序和完整 content；同消息逐批更新，计划按稳定身份替换，安全事件保留各次更新。正式卡片与固定提示断言保持；非真实数据库或部署验收。",
-        "en": "Controlled persistence checks exact draft references, arguments, text order and full content. One message updates incrementally; plans replace under stable identity while safe events retain updates. Formal cards and fixed-message assertions stay intact; not live database or deployment acceptance."
+        "zh-cn": "验证预检引用及原参数持久化、失败码与安全正文顺序，失败不报告完成。",
+        "en": "Check persisted preflight references and original parameters, safe failure text ordering and failure codes without a completion event."
       }
     },
     {
@@ -307,11 +307,11 @@
       "kind": "implementation",
       "path": "agent/frontend/src/views/ChatView.vue",
       "anchor": "function ensureLiveTextPart(",
-      "commit": "4eef6be488c1d929bc8939001bf0e230da663869",
-      "sha256": "21d11dbf2e75c79ac343e8f83475f6f2aece33952f73c8196ea649f9c1cba3c2",
+      "commit": "21fe66cb9ff53b972d42bb9af00b0b4a8f36832f",
+      "sha256": "823c45334faeb55cc1861a79a67e15082aa93288f7d97871f4de9beab52cc160",
       "use": {
-        "zh-cn": "用户复核并手动决定；失败仅安全提示，不恢复、重试、启动或历史回放。",
-        "en": "User reviews and decides; failures show safe feedback without resume, retry, start or replay."
+        "zh-cn": "仅按明确可重试错误码展示手动入口，审批和历史回看不触发自动操作。",
+        "en": "Offer manual retry only for explicit retryable codes. Approval and history views perform no automatic operation."
       }
     },
     {
@@ -333,11 +333,11 @@
       "kind": "implementation",
       "path": "agent/backend/agents/checkpoint.py",
       "anchor": "def normalize_checkpoint(",
-      "commit": "6e1c33401213fab33bce9bc54416e0d7082bed55",
-      "sha256": "1d86629ec5db9d737908ee7df2f96acaf23bdfa94a3206d6caf1c0bd7162d6fd",
+      "commit": "21fe66cb9ff53b972d42bb9af00b0b4a8f36832f",
+      "sha256": "d6ab13534561db1e2120283c51beecfb7fd13ad2d65061573b8cc3a5ba339cad",
       "use": {
-        "zh-cn": "检查点保存本轮源范围和正式源引擎选择，包括唯一匹配的引擎。检查点只接受正式候选中的源引擎选择，为恢复核验提供依据。",
-        "en": "The checkpoint stores the current scope and formal source-engine selection, including a unique match. It accepts only selections from formal engine choices for validation on resume."
+        "zh-cn": "检查点分别保留源候选确认、参数引用、原用户消息和当前进程实例标识。",
+        "en": "Keep the source selection, parameter reference, original user message and current process identity separate in the checkpoint."
       }
     },
     {
@@ -385,11 +385,11 @@
       "kind": "implementation",
       "path": "agent/backend/services/runs.py",
       "anchor": "async def resume_agent_run(",
-      "commit": "4ee257c5efca48f2c009e2dfe8f4aef6ec643ef4",
-      "sha256": "58260bdf62bfe94acb992a2a1fd15a293a2a91ad09f4b7f62d4dfcb1baeb4587",
+      "commit": "21fe66cb9ff53b972d42bb9af00b0b4a8f36832f",
+      "sha256": "68845aff14bca55f49828d538b85f984b58adc038ef46975aba536d6f9e80dc4",
       "use": {
-        "zh-cn": "复核 Runtime 参数来源绑定后的同文件变化。完整候选只来自正式构建、历史引用或用户原配置，已有预检、确认及运行审批边界保持。",
-        "en": "Reviewed this file after Runtime parameter source binding. Exact candidates come from formal construction, historical references or original user input, retaining preflight, review and run approval boundaries."
+        "zh-cn": "恢复保留正式参数与确认。重试绑定原消息，旧进程遗留运行只标记失败，不重放业务写入。",
+        "en": "Resume retains formal parameters and confirmations. Retries bind the original message. Orphaned runs fail without replaying writes."
       }
     },
     {
@@ -476,11 +476,11 @@
       "kind": "implementation",
       "path": "transfer/backend/internal/service/task_config_draft.go",
       "anchor": "func buildTaskConfigDraft(",
-      "commit": "5416461d7d721c87c9ed2b27eefb8c35d7b8c713",
-      "sha256": "ab41dd4318f8cef2751e104e415be8fdf22c35a254fb26c348dca681dafd1bc4",
+      "commit": "e9b760dccd28c463f89423eda6a79fe23c9fce6f",
+      "sha256": "848f1d9925b1a01525e27448eb8d94dd70ed984a78247439bb387b934c10acdf",
       "use": {
-        "zh-cn": "从已确认选择只读编译配置，核验正式结构、四项权限和独立预检组合。草稿不保存任务、不授权运行。",
-        "en": "Read-only compilation of confirmed choices with formal facts, four permissions and independent preflight composition. Draft construction neither persists a task nor approves a run."
+        "zh-cn": "按同一列表中的正式路径逐级核对，匹配唯一字段和类型，仅允许跨越明确展开的数组。查询和映射仍由 Transfer 构建。",
+        "en": "Resolve each prefix uniquely against the observed path list and its types. Only traverse the selected array. Transfer still builds the query and mappings."
       }
     },
     {
@@ -515,11 +515,11 @@
       "kind": "test",
       "path": "transfer/backend/internal/service/task_config_draft_test.go",
       "anchor": "func TestTaskConfigDraftComposesWithOwnerPrecheck(",
-      "commit": "d9778c21a4f659559ed5696f51125787e2021f02",
-      "sha256": "25d47803b315e8b10cb55057325c50c837a185c8e68270fe8116d1befd0f4c01",
+      "commit": "e9b760dccd28c463f89423eda6a79fe23c9fce6f",
+      "sha256": "7fc12d12b019ef040e5c721875165061e0dee3e36a42db92678ddcd928e7fe4b",
       "use": {
-        "zh-cn": "复核默认类型由 Transfer 推导及新草稿多源必须确认的改动。模型不复制源类型为覆盖参数；Runtime 基于正式搜索候选暂停并核对恢复选择。完整原参数绑定、预检三态、创建和运行审批边界保持。草稿契约覆盖双方描述、Meta 请求、完整参数以及两端拒绝条件。",
-        "en": "Reviewed owner-derived default types and mandatory multi-source selection for new drafts. Source types are not copied as overrides; Runtime pauses on formal candidates and checks the resumed choice. Exact parameter binding, tri-state preflight, creation and run approval boundaries remain. Draft tests assert both descriptor lookups, Meta requests, complete arguments and denial cases for either engine."
+        "zh-cn": "用 MongoDB 的分段路径覆盖数组展开与正式预检组合、投影和映射次序。拒绝路径冲突、缺失父级与未展开数组。",
+        "en": "Exercise MongoDB array expansion through preflight, projection and ordered mappings. Reject conflicting paths, absent parents and traversal of other arrays."
       }
     },
     {
@@ -567,11 +567,11 @@
       "kind": "implementation",
       "path": "agent/backend/agents/transfer_parameters.py",
       "anchor": "def explicit_user_arguments(",
-      "commit": "4ee257c5efca48f2c009e2dfe8f4aef6ec643ef4",
-      "sha256": "100bf63493dec0a47365b5495a0033903db4a981ffabca053e56c99179188c59",
+      "commit": "21fe66cb9ff53b972d42bb9af00b0b4a8f36832f",
+      "sha256": "a380237c811e03537d34eb66d5017ea52f0f012cfdf4fe98a846985585f243c8",
       "use": {
-        "zh-cn": "核验三种原参数来源、同身份恢复、拒绝改写及短输入构建预检链。受控测试不代替真实业务环境。",
-        "en": "Verifies three exact parameter sources, identity-bound recovery, mutation rejection and short-request construction/preflight. Controlled tests do not replace real business acceptance."
+        "zh-cn": "只采纳唯一同名且拼接一致的正式嵌套路径，保留既有三种参数来源和摘要绑定。",
+        "en": "Use only unique formal nested paths matching the dotted name. Keep the three parameter sources and digest binding."
       }
     },
     {
@@ -580,11 +580,11 @@
       "kind": "test",
       "path": "agent/backend/tests/test_transfer_parameters.py",
       "anchor": "class TransferParameterRuntimeTests(",
-      "commit": "a4005807a565ce1d685698310256ba68b606c79a",
-      "sha256": "0c0f4676a60bf27641f64610eb5acd3cdd3dddf6b6193f5d8c8d070e8dbad3d9",
+      "commit": "21fe66cb9ff53b972d42bb9af00b0b4a8f36832f",
+      "sha256": "84849e2f52f477ecc793e6580d5dcc5be628105d9ca34ba51f620f01f709ec3b",
       "use": {
-        "zh-cn": "复核实际SDK的搜索响应夹具改为exhausted；源范围、候选确认及原参数拒绝断言保持。",
-        "en": "Reviewed exhausted-based real-SDK search fixtures; source scope, candidate confirmation and exact-argument rejection assertions remain unchanged."
+        "zh-cn": "覆盖嵌套字段、数组展开、歧义拒猜、调用记录与构建参数一致和同参预检，断言没有业务写入。",
+        "en": "Cover nested fields, array expansion, ambiguous names, matching audit and build arguments, and exact preflight without business writes."
       }
     },
     {
@@ -593,11 +593,11 @@
       "kind": "normative",
       "path": "docs/spec/addp智能体交互协议规范.md",
       "anchor": "Transfer 参数来源只接受三种受信任输入",
-      "commit": "4eef6be488c1d929bc8939001bf0e230da663869",
-      "sha256": "fd4219acc03a5ed01b1c6d2ae2eb1a93a36792b70fa94755d7e23112df4b26cf",
+      "commit": "21fe66cb9ff53b972d42bb9af00b0b4a8f36832f",
+      "sha256": "084138d8d5b1c0a4bc87f0562bd0481a42dd3d4ca161f56d709c67d9a5d3a5af",
       "use": {
-        "zh-cn": "源引擎约束搜索与构建；零命中恢复同Run，历史只读不授权写入。",
-        "en": "Source engine bounds search and construction; zero-hit clarification resumes the Run. History grants no writes."
+        "zh-cn": "源候选确认和参数绑定后仅按正式同源路径构建。历史解释、重试和进程恢复均不增加写权限。",
+        "en": "Build with formal same-source paths after selection and binding. History, retry and process recovery grant no additional write access."
       }
     },
     {
@@ -619,11 +619,11 @@
       "kind": "test",
       "path": "agent/backend/tests/test_agent_model_runner.py",
       "anchor": "async def test_short_request_discovers_builds_and_checks_owner_result(",
-      "commit": "6e1c33401213fab33bce9bc54416e0d7082bed55",
-      "sha256": "5cde210c7a14f70b688c5d71d0708e5d7ea6e8d02de679269ae149a082862a98",
+      "commit": "21fe66cb9ff53b972d42bb9af00b0b4a8f36832f",
+      "sha256": "d4556d1a67bf2703c6600f65a1deff247fde012987633f788d2f0a882a710d23",
       "use": {
-        "zh-cn": "受控评测核对多引擎在搜索前暂停。限定搜索零命中后，Runtime 发出文字澄清，并拦截同批重搜、目标目录、草稿构建和预检。",
-        "en": "Controlled evaluation checks pause before search on multiple engines. After a scoped zero-hit search, Runtime asks for a text reply and blocks repeated search, target discovery, draft construction, and preflight from the same batch."
+        "zh-cn": "检验模型在选源及零命中时暂停，旧稿解释保留切换目标与否定条件，排除取消正文。",
+        "en": "Check pauses for source selection and empty results, switched goals and negation for older drafts, and exclusion of cancelled content."
       }
     },
     {
@@ -632,11 +632,11 @@
       "kind": "test",
       "path": "evals/agent-scenarios/model_runner.py",
       "anchor": "def fixture_executor(",
-      "commit": "1b81cf858f9140f69644aaaf37a8ab0b454ec0ee",
-      "sha256": "1014a3af536fa08cc4d91535376f150a30ca473ac5a3b5eb7cdb801b2e48bf25",
+      "commit": "21fe66cb9ff53b972d42bb9af00b0b4a8f36832f",
+      "sha256": "7b644bf46c3415dd7d0762b94a73c7a7a410d9aa17c3efb3d7abeac54a87fc4d",
       "use": {
-        "zh-cn": "核验多引擎选项的正式身份。零命中场景要求仅执行一次搜索，并返回写明引擎、搜索词及未找到结果的无选项澄清。 评测入口按部署选型核验 Agent 平台库版本并关闭连接池。",
-        "en": "Check formal identity for multiple engine options. The zero-hit scenario requires exactly one search and a clarification with no choices that identifies the engine, search term, and absence of results. The evaluation runner verifies the selected Agent database revision and closes its pool."
+        "zh-cn": "在同一超时预算内调用摘要和推理模型，验证指定草稿只读访问、摘要约束和受控工具轨迹。",
+        "en": "Bound summary and reasoning calls by one timeout. Check read-only access to the selected draft, summary constraints and controlled tool traces."
       }
     },
     {
@@ -645,11 +645,11 @@
       "kind": "test",
       "path": "evals/agent-scenarios/model_cases.py",
       "anchor": "result['responses']['data.search']",
-      "commit": "a4005807a565ce1d685698310256ba68b606c79a",
-      "sha256": "ab8548dac63a30e331863f7f6be1ec63c006d0cc8e688a4551e193e1f1c05c5a",
+      "commit": "21fe66cb9ff53b972d42bb9af00b0b4a8f36832f",
+      "sha256": "76f1551a1fed56c8b8a0d292525c06db7f64ca9718cfa58cab55680d2b6e9fa4",
       "use": {
-        "zh-cn": "复核搜索模型事实使用exhausted及顺序批次契约；场景条件与期望效果保持，不代表重跑真实模型。",
-        "en": "Reviewed exhausted-based search model facts; scenario conditions and expected effects remain unchanged, without claiming a new real-model run."
+        "zh-cn": "受控事实覆盖源候选、零命中、长历史和两个不同版本的草稿，保留不创建、不运行约束。",
+        "en": "Controlled facts cover source choices, empty results, long history and distinct draft versions under explicit no-create and no-run constraints."
       }
     },
     {

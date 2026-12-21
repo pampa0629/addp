@@ -24,7 +24,9 @@ import (
 	"github.com/addp/system/internal/testsupport"
 	"github.com/google/uuid"
 	"github.com/ory/fosite"
+	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -841,4 +843,138 @@ func approvedTestSession(
 	session.AuthenticatedAt = now.Add(-time.Minute)
 	session.RequestedAt = now.Add(-time.Minute)
 	return session
+}
+
+// Exercise the MySQL storage path without a server. Only the clock query is
+// supplied by the fixture. Reads, conditional writes and time scans use SQLite.
+func TestOAuthStorageClockBoundaries(t *testing.T) {
+	ctx := t.Context()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pool.Close() })
+	pool.SetMaxOpenConns(1)
+	for _, ddl := range []string{
+		"ATTACH DATABASE ':memory:' AS system",
+		"CREATE TABLE observed (at_time DATETIME)",
+		"CREATE TABLE system.oauth_authorization_requests (id TEXT PRIMARY KEY,expires_at DATETIME)",
+		"CREATE TABLE system.oauth_authorization_codes (id INTEGER PRIMARY KEY,code_hash TEXT,authorization_request_id TEXT,expires_at DATETIME,invalidated_at DATETIME,created_at DATETIME)",
+		"CREATE TABLE system.oauth_pkce_sessions (authorization_code_hash TEXT,expires_at DATETIME,verified_at DATETIME,consumed_at DATETIME)",
+	} {
+		if err := db.Exec(ddl).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	end := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := db.Exec("INSERT INTO observed VALUES (?)", end).Error; err != nil {
+		t.Fatal(err)
+	}
+	db.Dialector = mysql.New(mysql.Config{SkipInitializeWithVersion: true})
+	if err := db.Callback().Row().Before("gorm:row").Register("fixture:clock", func(tx *gorm.DB) {
+		if tx.Statement.SQL.String() == "SELECT CURRENT_TIMESTAMP(6)" {
+			tx.Statement.SQL.Reset()
+			tx.Statement.SQL.WriteString("SELECT at_time FROM observed")
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewStorage(db, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.now = func() time.Time { return end.Add(-time.Minute) }
+	for i, delta := range []time.Duration{-time.Microsecond, 0, time.Microsecond} {
+		t.Run(delta.String(), func(t *testing.T) {
+			sig := strings.Repeat(string(rune('a'+i)), 64)
+			if err := db.Exec("UPDATE observed SET at_time=?", end.Add(delta)).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Exec("INSERT INTO system.oauth_authorization_codes(code_hash,expires_at) VALUES (?,?)", sig, end).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Exec("INSERT INTO system.oauth_pkce_sessions(authorization_code_hash,expires_at) VALUES (?,?)", sig, end).Error; err != nil {
+				t.Fatal(err)
+			}
+			pkceErr := s.DeletePKCERequestSession(ctx, sig)
+			codeErr := s.InvalidateAuthorizeCodeSession(ctx, sig)
+			if delta < 0 {
+				if pkceErr != nil || codeErr != nil {
+					t.Fatalf("valid: %v %v", pkceErr, codeErr)
+				}
+			} else if !errors.Is(pkceErr, fosite.ErrNotFound) || !errors.Is(codeErr, fosite.ErrInvalidatedAuthorizeCode) {
+				t.Fatalf("expired: %v %v", pkceErr, codeErr)
+			}
+			var verified, consumed, invalidated *time.Time
+			err := db.Raw("SELECT verified_at,consumed_at,invalidated_at FROM system.oauth_pkce_sessions JOIN system.oauth_authorization_codes ON code_hash=authorization_code_hash WHERE code_hash=?", sig).Row().Scan(&verified, &consumed, &invalidated)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, at := range []*time.Time{verified, consumed, invalidated} {
+				if delta < 0 && (at == nil || !at.Equal(end.Add(delta))) || delta >= 0 && at != nil {
+					t.Fatalf("unexpected stored transition time %v", at)
+				}
+			}
+		})
+	}
+	if err := db.Exec("UPDATE observed SET at_time=?", end).Error; err != nil {
+		t.Fatal(err)
+	}
+	r := &fosite.AccessRequest{GrantTypes: fosite.Arguments{"client_credentials"}, Request: fosite.Request{Session: NewIAMSession()}}
+	for _, remaining := range []time.Duration{0, time.Second - time.Microsecond, time.Second, 2*time.Second - time.Microsecond, 5 * time.Minute, 5*time.Minute + time.Microsecond} {
+		r.Session.SetExpiresAt(fosite.AccessToken, end.Add(remaining))
+		got, err := s.ServiceCredentialResponseLifespan(ctx, r)
+		if remaining < time.Second || remaining > 5*time.Minute {
+			if !errors.Is(err, fosite.ErrTemporarilyUnavailable) {
+				t.Fatalf("accepted remaining=%s: %v", remaining, err)
+			}
+			continue
+		}
+		response := fosite.NewAccessResponse()
+		response.SetExpiresIn(got)
+		if err != nil || got != remaining || response.GetExtra("expires_in") != int64(remaining/time.Second) {
+			t.Fatalf("remaining=%s: %s %v", remaining, got, err)
+		}
+	}
+
+	t.Run("code creation and expiry during locking read", func(t *testing.T) {
+		req := fosite.NewRequest()
+		req.ID = uuid.NewString()
+		req.Session = NewIAMSession()
+		sig := strings.Repeat("f", 64)
+		expiry := end.Add(time.Microsecond)
+		if err := db.Exec("INSERT INTO system.oauth_authorization_requests VALUES (?,?)", req.ID, expiry).Error; err != nil {
+			t.Fatal(err)
+		}
+		req.Session.SetExpiresAt(fosite.AuthorizeCode, end.Add(999*time.Nanosecond))
+		if err := s.CreateAuthorizeCodeSession(ctx, sig, req); !errors.Is(err, fosite.ErrTokenExpired) {
+			t.Fatalf("accepted empty stored validity: %v", err)
+		}
+		req.Session.SetExpiresAt(fosite.AuthorizeCode, end.Add(time.Minute))
+		if err := s.CreateAuthorizeCodeSession(ctx, sig, req); err != nil {
+			t.Fatal(err)
+		}
+		var created, expires time.Time
+		if err := db.Raw("SELECT created_at,expires_at FROM system.oauth_authorization_codes WHERE code_hash=?", sig).Row().Scan(&created, &expires); err != nil || !created.Equal(end) || !expires.Equal(expiry) {
+			t.Fatalf("created=%s expiry=%s err=%v", created, expires, err)
+		}
+		// Advance the clock only after reading the code row. Sampling before
+		// the locking read would allow this expired exchange.
+		if err := db.Callback().Query().After("gorm:query").Register("fixture:advance", func(tx *gorm.DB) {
+			if _, ok := tx.Statement.Dest.(*authorizationCodeRow); ok {
+				if err := db.Exec("UPDATE observed SET at_time=?", expiry).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.InvalidateAuthorizeCodeSession(ctx, sig); !errors.Is(err, fosite.ErrInvalidatedAuthorizeCode) {
+			t.Fatalf("expired while waiting: %v", err)
+		}
+	})
 }

@@ -39,6 +39,41 @@ definitions:
       tenant_id:
         type: integer
     type: object
+  execution.ReleaseHealth:
+    properties:
+      current:
+        $ref: '#/definitions/execution.ReleaseSample'
+      previous:
+        $ref: '#/definitions/execution.ReleaseSample'
+    type: object
+  execution.ReleaseRun:
+    properties:
+      created_at:
+        type: string
+      duration_ms:
+        type: integer
+      error_code:
+        type: string
+      execution_id:
+        type: string
+      failure_category:
+        type: string
+      status:
+        type: string
+    type: object
+  execution.ReleaseSample:
+    properties:
+      first:
+        $ref: '#/definitions/execution.ReleaseRun'
+      number:
+        type: integer
+      recent:
+        items:
+          $ref: '#/definitions/execution.ReleaseRun'
+        type: array
+      revision:
+        type: integer
+    type: object
   github_com_addp_orchestrator_internal_models.ErrorResponse:
     properties:
       error:
@@ -76,6 +111,8 @@ definitions:
         items:
           $ref: '#/definitions/github_com_addp_orchestrator_internal_models.Step'
         type: array
+      version:
+        type: integer
     type: object
   github_com_addp_orchestrator_internal_models.ProviderOrchestrationTask:
     properties:
@@ -116,6 +153,27 @@ definitions:
       updated_at:
         type: string
     type: object
+  github_com_addp_orchestrator_internal_models.Release:
+    properties:
+      action:
+        type: string
+      actor_id:
+        type: integer
+      created_at:
+        type: string
+      digest:
+        type: string
+      message:
+        type: string
+      number:
+        type: integer
+      revision:
+        type: integer
+      rollback_from:
+        type: integer
+      task_id:
+        type: integer
+    type: object
   github_com_addp_orchestrator_internal_models.Step:
     properties:
       depends_on:
@@ -144,6 +202,115 @@ definitions:
         type: string
       timeout:
         description: 超时秒数
+        type: integer
+    type: object
+  github_com_addp_orchestrator_internal_models.UpgradeCommand:
+    properties:
+      action:
+        enum:
+        - check
+        - apply
+        - check_rollback
+        - apply_rollback
+        type: string
+      digest:
+        type: string
+      message:
+        type: string
+      module:
+        enum:
+        - develop
+        - orchestrator
+        type: string
+      number:
+        minimum: 1
+        type: integer
+      release_number:
+        minimum: 1
+        type: integer
+      revision:
+        minimum: 1
+        type: integer
+      task_id:
+        minimum: 1
+        type: integer
+      version:
+        minimum: 1
+        type: integer
+    required:
+    - action
+    - module
+    - number
+    - release_number
+    - revision
+    - task_id
+    - version
+    type: object
+  github_com_addp_orchestrator_internal_models.VersionCommand:
+    properties:
+      action:
+        type: string
+      digest:
+        type: string
+      message:
+        type: string
+      number:
+        type: integer
+      upgrade:
+        additionalProperties:
+          format: int64
+          type: integer
+        type: object
+      version:
+        type: integer
+    type: object
+  github_com_addp_orchestrator_internal_repository.Impact:
+    properties:
+      enabled:
+        type: boolean
+      id:
+        type: integer
+      name:
+        type: string
+      release_number:
+        type: integer
+      schedule:
+        type: string
+      target_number:
+        type: integer
+      target_revision:
+        type: integer
+      upgraded:
+        type: boolean
+      version:
+        type: integer
+    type: object
+  github_com_addp_orchestrator_internal_repository.UpgradeStep:
+    properties:
+      id:
+        type: string
+      name:
+        type: string
+      number:
+        type: integer
+      revision:
+        type: integer
+    type: object
+  internal_api.UpgradeResult:
+    properties:
+      changes:
+        items:
+          $ref: '#/definitions/github_com_addp_orchestrator_internal_repository.UpgradeStep'
+        type: array
+      digest:
+        type: string
+      release:
+        $ref: '#/definitions/github_com_addp_orchestrator_internal_models.Release'
+      restore_number:
+        type: integer
+      restore_revision:
+        type: integer
+      version:
         type: integer
     type: object
   internal_api.orchestrationChildReference:
@@ -189,6 +356,8 @@ definitions:
         type: string
       diagnostics_truncated:
         type: boolean
+      environment:
+        type: string
       error_details:
         $ref: '#/definitions/models.JSONMap'
       execution_boundary:
@@ -213,8 +382,12 @@ definitions:
         type: integer
       records_written:
         type: integer
+      release_number:
+        type: integer
       retry_of_execution_id:
         type: string
+      revision:
+        type: integer
       rows_affected:
         type: integer
       source:
@@ -534,7 +707,7 @@ paths:
       - application/json
       description: |-
         严格解析编排定义并拒绝未知字段，统一校验 Step、DAG、模板依赖、任务引用、递归引用和调度表达式 | Strictly parse the orchestration definition, reject unknown fields, and validate steps, DAG, template dependencies, task references, recursive references, and schedule expressions
-        保存时从当前 User 为定义绑定任务授权主体，另需编排执行与执行授权创建权限；凭据仅在同步请求内转发 | Bind the definition to the current User task authorization subject when saving, requiring workflow execute and execution authorization create; forward credentials only within the synchronous request
+        保存草稿不改变生产计划和授权 | Saving a draft preserves the production schedule and authority
       parameters:
       - description: 编排定义，steps 必须使用 provider/task_type/task_id 任务引用 | Orchestration
           definition, steps must use provider/task_type/task_id task references
@@ -569,7 +742,6 @@ paths:
       x-addp-required-permissions:
       - orchestrator.workflow.create
       - orchestrator.workflow.execute
-      - system.execution_authorization.create
   /orchestrations/{id}:
     delete:
       produces:
@@ -626,7 +798,7 @@ paths:
       - application/json
       description: |-
         严格解析编排定义并拒绝未知字段，统一校验 Step、DAG、模板依赖、任务引用、递归引用和调度表达式 | Strictly parse the orchestration definition, reject unknown fields, and validate steps, DAG, template dependencies, task references, recursive references, and schedule expressions
-        保存时从当前 User 为定义绑定任务授权主体，另需编排执行与执行授权创建权限；凭据仅在同步请求内转发 | Bind the definition to the current User task authorization subject when saving, requiring workflow execute and execution authorization create; forward credentials only within the synchronous request
+        保存草稿不改变生产计划和授权 | Saving a draft preserves the production schedule and authority
       parameters:
       - description: 编排 ID | Orchestration ID
         in: path
@@ -670,7 +842,6 @@ paths:
       x-addp-required-permissions:
       - orchestrator.workflow.update
       - orchestrator.workflow.execute
-      - system.execution_authorization.create
   /orchestrations/{id}/execute:
     post:
       produces:
@@ -726,6 +897,293 @@ paths:
       security:
       - BearerAuth: []
       summary: 获取执行列表 | List executions
+      tags:
+      - Orchestrator
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - orchestrator.workflow.read
+  /orchestrations/{id}/production/{number}:
+    post:
+      parameters:
+      - description: 编排 ID | Orchestration ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 发布号 | Release number
+        in: path
+        name: number
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            additionalProperties: true
+            type: object
+        "409":
+          description: 版本或依赖不可用 | Version or dependency unavailable
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 运行当前线上发布 | Run current production release
+      tags:
+      - Orchestrator
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - orchestrator.workflow.execute
+  /orchestrations/{id}/release-upgrades:
+    post:
+      consumes:
+      - application/json
+      description: check 和 check_rollback 只读，apply 和 apply_rollback 须带预检摘要和说明。已启用计划另须创建执行授权主体。
+        | Both checks are read-only. Each apply requires the preview digest and a
+        message. Active schedules require authorization subject creation.
+      parameters:
+      - description: 编排 ID | Orchestration ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 引用升级 | Dependency upgrade
+        in: body
+        name: command
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_addp_orchestrator_internal_models.UpgradeCommand'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api.UpgradeResult'
+        "400":
+          description: 请求无效 | Invalid request
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+        "403":
+          description: 权限不足 | Permission denied
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+        "404":
+          description: 未找到编排 | Orchestration not found
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+        "409":
+          description: 版本或依赖冲突 | Version or dependency conflict
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+        "500":
+          description: 无法确认发布状态 | Release status unavailable
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 预检、升级或回退一个编排的直接引用 | Review, upgrade or roll back direct references
+        for one orchestration
+      tags:
+      - Orchestrator
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - orchestrator.workflow.read
+      - orchestrator.workflow.update
+      - orchestrator.workflow.execute
+  /orchestrations/{id}/releases/{number}/health:
+    get:
+      description: 当前发布及前一发布可见的最早记录和最近二十次执行 | First retained and latest twenty visible
+        executions per release
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 发布号 | Release number
+        in: path
+        name: number
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/execution.ReleaseHealth'
+        "400":
+          description: 无法读取发布运行记录 | Cannot read release history
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+        "403":
+          description: 无法读取发布运行记录 | Cannot read release history
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+        "404":
+          description: 无法读取发布运行记录 | Cannot read release history
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+        "409":
+          description: 无法读取发布运行记录 | Cannot read release history
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+        "500":
+          description: 无法读取发布运行记录 | Cannot read release history
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查看生产发布的运行健康对比 | Compare production release runs
+      tags:
+      - Orchestrator
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - orchestrator.workflow.read
+  /orchestrations/{id}/versions:
+    get:
+      parameters:
+      - description: 编排 ID | Orchestration ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 早于记录号 | Before number
+        in: query
+        name: before
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "409":
+          description: 版本或依赖不可用 | Version or dependency unavailable
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 版本与发布历史 | Version and release history
+      tags:
+      - Orchestrator
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - orchestrator.workflow.read
+    post:
+      consumes:
+      - application/json
+      description: 启用定时计划另须创建执行授权主体 | Enabling a schedule also requires authorization
+        subject creation
+      parameters:
+      - description: 编排 ID | Orchestration ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 版本操作 | Version action
+        in: body
+        name: command
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_addp_orchestrator_internal_models.VersionCommand'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "409":
+          description: 版本或依赖不可用 | Version or dependency unavailable
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 提交或恢复草稿，发布、回滚、暂停、恢复或下线生产计划 | Submit or restore a draft, publish, roll
+        back, pause, resume or withdraw production
+      tags:
+      - Orchestrator
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - orchestrator.workflow.update
+      - orchestrator.workflow.execute
+  /orchestrations/{id}/versions/{number}:
+    get:
+      parameters:
+      - description: 编排 ID | Orchestration ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 版本号 | Revision number
+        in: path
+        name: number
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "409":
+          description: 版本或依赖不可用 | Version or dependency unavailable
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查看固定版本 | Inspect a revision
+      tags:
+      - Orchestrator
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - orchestrator.workflow.read
+  /production-dependencies/{module}/{id}:
+    get:
+      description: 包含间接引用和暂停调度的线上编排 | Includes transitive references and paused online
+        schedules
+      parameters:
+      - description: 任务模块 | Task module
+        enum:
+        - develop
+        - orchestrator
+        in: path
+        name: module
+        required: true
+        type: string
+      - description: 任务编号 | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/github_com_addp_orchestrator_internal_repository.Impact'
+            type: array
+        "400":
+          description: 任务引用无效 | Invalid reference
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+        "500":
+          description: 依赖读取失败 | Dependency lookup failed
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询在线编排对任务的固定引用 | Inspect online production dependencies
       tags:
       - Orchestrator
       x-addp-auth-mode: permission

@@ -6,7 +6,7 @@
 
 [文件读取与收尾](Manager文件与预览.md#文件读取-case-的公共准备与收尾) · [持久化前提](#独立持久化专项公共前提) · [Runner／Native](#独立持久化专项验证入口) · [水文与分区](#水文与分区统计专项共同要求) · [水文固定结果](D8水文分析.md#水文专项的固定结果与待验边界) · [邻域与 IDW](邻域统计与IDW.md#邻域与-idw-专项共同要求)
 
-旧锚点随场景导航保留。各专题列明权限、证据及未覆盖项。
+[混合检索](#manager-hybrid-search) · [PMTiles](#vector-pmtiles-workflow) · [等值线](#raster-contour-persistence) · [分类转面](#raster-polygonize-persistence) · [矢量栅格化](#vector-rasterize-persistence) · [容量](#分类蚕食容量raster-nibble-capacity) · [低盘](#raster-disk-pressure) · [DEM](#dem-专项共同验收边界)
 
 | 内容 | 场景入口 |
 | --- | --- |
@@ -61,6 +61,37 @@ Gateway 触发真实 Meta 扫描及临时 embedding，核 Inference／pgvector�
 
 同一普通用户将替换后的业务 PMTiles 发布到 Service。在 Console 编辑页停用再恢复，经 Gateway 固定 XYZ 坐标核对 200 → 503 → 200，并与业务归档独立提取的瓦片摘要对照。[瓦片验收](../../../../service/docs/testing/瓦片协议.md)记录证据字段。
 
+## 独立持久化专项公共前提
+
+**部署基线。** 手工 Hosted Linux x86_64、独占生命周期、同源 GeoPython 产品 Runtime 默认入口、当轮 NFS。分别证 Runtime 同路径 bind 写入与 Meta 原生 NFS 读。普通栅格 User 原 12 权限，准备者与拓扑按各节。禁接管个人服务、改产品／套件／权限／投影、重试、扩预算及新增夜间调度。
+
+**五项准入。** [矢量栅格化](#vector-rasterize-persistence)、[整数栅格分区统计](分区统计.md#raster-zonal-statistics-persistence)、[邻域统计](邻域统计与IDW.md#raster-focal-statistics-persistence)、[矢量分区统计](分区统计.md#vector-zonal-statistics-persistence)及[邻近距离](邻近距离.md#raster-proximity-persistence)另核同源七个 Backend，预检＋业务各计 600 秒。引用部署基线的其他专项按各节准入和计时。
+
+**首次源扫描。** NFS 固定源尚无 DataItem 时，按 Meta／System 引擎管理范围走集中扫描。派发前核隔离准备者，分记首扫、普通 User 执行与限时授权逐笔撤销。旧夹具仍由执行者首扫时记当前版准备待核，历史仅按固定源码认定。
+
+### 成果与退出的共用核验
+
+适用上述五项及明确引用的专项，权限、预算、算法、归档与额外清理按各节。
+
+- **成果。** 独立期望与回读分存，核精确输出、扫描清单、源和先前成果。缓存限本轮，绑定输入及源 hash。[格式、大小与血缘](#实际成果与血缘核对)
+- **失败。** 命中指定节点／原因／冻结语言，反向语言查询保诊断。权限、加载、保护投影等前置失败另记。核零发布／新增扫描，水文／分区与本组十四项另核零派生血缘。
+- **清理。** 成败与部分启动均核工作目录／缓存、NFS export／目录、部署及 Infra，Runtime／镜像／registry、Grant 按各节。首败和清理错误分存，清理失败判整套失败。设施退出与业务 DELETE 各自取证。
+- **层级。** Runner、Native、登记、Linux 全量、Hosted API 与实页分别认定。部分执行、跳过或共享计数不足以通过，缺原件不能记离线回读。UI、容量、其他影像、生产及后续 HEAD 另验。
+
+### 独立持久化专项验证入口
+
+五项 Runner 核夹具、场景、生命周期与登记，由 `make test-raster-online-runner` 聚合。Native 物理核验及篡改反例用 `make test-geopython-workflow`。
+
+| 专项 | 脚本 Runner | Native 物理验证范围 |
+| --- | --- | --- |
+| [矢量栅格化](#vector-rasterize-persistence) | `make test-vector-rasterize-online-runner` | 几何覆盖、完整 COG、篡改拒绝 |
+| [整数栅格分区统计](分区统计.md#raster-zonal-statistics-persistence) | `make test-raster-zonal-statistics-online-runner` | 真实 GDAL／CSV、篡改拒绝 |
+| [邻域统计](邻域统计与IDW.md#raster-focal-statistics-persistence) | `make test-raster-focal-statistics-online-runner` | 真实 GDAL／COG、篡改拒绝 |
+| [矢量分区统计](分区统计.md#vector-zonal-statistics-persistence) | `make test-vector-zonal-statistics-online-runner` | 真实 GDAL／GeoPackage、篡改拒绝 |
+| [邻近距离](邻近距离.md#raster-proximity-persistence) | `make test-raster-proximity-online-runner` | 真实 GDAL／COG，像元／mask／单位／网格篡改拒绝 |
+
+Hosted workflow 调各节 `make test-online ONLINE_SUITE=...`。[固定结果与缺口](../../../plan/栅格算子体系后续专题.md#二当前验收基线)
+
 ## raster-contour-persistence
 
 `raster_load → raster_contour → save` 保存 NFS 单文件 GeoPackage。
@@ -108,37 +139,6 @@ EPSG:3857、8×6 旋转仿射整数 TIFF，含负数、合法零、孔洞、对�
 仅手扫源，Develop 自动扫三个单文件 GPKG，核内部图层、公开归属、Monitor 及当前 active derive。物理大小、逐次回读先前成果 SHA／大小和源字节／Meta，Runtime／registry／镜像退出沿[共用核验](#成果与退出的共用核验)。
 
 固定 `6cd2bb7b0` 的 [Hosted 39145104800／Job117727243351](https://github.com/pampa0629/addp/actions/runs/39145104800/job/117727243351)通过三链，NFS 客户端写、Manager 绘制／业务 DELETE、HTTP Range、覆盖冲突、容量及后续源码另验。[栅格当前验收基线](../../../plan/栅格算子体系后续专题.md#二当前验收基线)
-
-## 独立持久化专项公共前提
-
-**部署基线。** 手工 Hosted Linux x86_64、独占生命周期、同源 GeoPython 产品 Runtime 默认入口、当轮 NFS。分别证 Runtime 同路径 bind 写入与 Meta 原生 NFS 读。普通栅格 User 原 12 权限，准备者与拓扑按各节。禁接管个人服务、改产品／套件／权限／投影、重试、扩预算及新增夜间调度。
-
-**五项准入。** [矢量栅格化](#vector-rasterize-persistence)、[整数栅格分区统计](分区统计.md#raster-zonal-statistics-persistence)、[邻域统计](邻域统计与IDW.md#raster-focal-statistics-persistence)、[矢量分区统计](分区统计.md#vector-zonal-statistics-persistence)及[邻近距离](邻近距离.md#raster-proximity-persistence)另核同源七个 Backend，预检＋业务各计 600 秒。引用部署基线的其他专项按各节准入和计时。
-
-**首次源扫描。** NFS 固定源尚无 DataItem 时，按 Meta／System 引擎管理范围走集中扫描。派发前核隔离准备者，分记首扫、普通 User 执行与限时授权逐笔撤销。旧夹具仍由执行者首扫时记当前版准备待核，历史仅按固定源码认定。
-
-### 成果与退出的共用核验
-
-适用上述五项及明确引用的专项，权限、预算、算法、归档与额外清理按各节。
-
-- **成果。** 独立期望与回读分存，核精确输出、扫描清单、源和先前成果。缓存限本轮，绑定输入及源 hash。[格式、大小与血缘](#实际成果与血缘核对)
-- **失败。** 命中指定节点／原因／冻结语言，反向语言查询保诊断。权限、加载、保护投影等前置失败另记。核零发布／新增扫描，水文／分区与本组十四项另核零派生血缘。
-- **清理。** 成败与部分启动均核工作目录／缓存、NFS export／目录、部署及 Infra，Runtime／镜像／registry、Grant 按各节。首败和清理错误分存，清理失败判整套失败。设施退出与业务 DELETE 各自取证。
-- **层级。** Runner、Native、登记、Linux 全量、Hosted API 与实页分别认定。部分执行、跳过或共享计数不足以通过，缺原件不能记离线回读。UI、容量、其他影像、生产及后续 HEAD 另验。
-
-### 独立持久化专项验证入口
-
-五项 Runner 核夹具、场景、生命周期与登记，由 `make test-raster-online-runner` 聚合。Native 物理核验及篡改反例用 `make test-geopython-workflow`。
-
-| 专项 | 脚本 Runner | Native 物理验证范围 |
-| --- | --- | --- |
-| [矢量栅格化](#vector-rasterize-persistence) | `make test-vector-rasterize-online-runner` | 几何覆盖、完整 COG、篡改拒绝 |
-| [整数栅格分区统计](分区统计.md#raster-zonal-statistics-persistence) | `make test-raster-zonal-statistics-online-runner` | 真实 GDAL／CSV、篡改拒绝 |
-| [邻域统计](邻域统计与IDW.md#raster-focal-statistics-persistence) | `make test-raster-focal-statistics-online-runner` | 真实 GDAL／COG、篡改拒绝 |
-| [矢量分区统计](分区统计.md#vector-zonal-statistics-persistence) | `make test-vector-zonal-statistics-online-runner` | 真实 GDAL／GeoPackage、篡改拒绝 |
-| [邻近距离](邻近距离.md#raster-proximity-persistence) | `make test-raster-proximity-online-runner` | 真实 GDAL／COG，像元／mask／单位／网格篡改拒绝 |
-
-Hosted workflow 调各节 `make test-online ONLINE_SUITE=...`。[固定结果与缺口](../../../plan/栅格算子体系后续专题.md#二当前验收基线)
 
 ## vector-rasterize-persistence
 
@@ -201,7 +201,7 @@ Hosted workflow 调各节 `make test-online ONLINE_SUITE=...`。[固定结果与
 
 **Hosted 首败。** `3ab9e7802` 首扫、身份分离与 ext4 启动过。首提交前逻辑长度＝4 GiB、分配≥4 GiB 的联合断言失败，缺原始两值，失配项未知。2.214 秒，0 执行／保存链／低盘拒绝。源授权到期前已撤且隐藏，待撤／失败为 0，场景及外层清理通过。[原始 Job](https://github.com/pampa0629/addp/actions/runs/45939590670/job/140310595714) · [官方 ZIP](https://github.com/pampa0629/addp/actions/runs/45939590670/artifacts/15173245506)，SHA-256 `7ed61f1d8df64e8f55420d670ddbb2aa790b8c5c044102645a0517e0786b5ebf`。
 
-**取证修正。** 预分配、挂载后及各压力阶段均记长度／实际分配，失配留阶段、预期、实值。隔离 Linux 分验长度失配与分配不足。
+**低盘取证。** 预分配、挂载后和压力阶段均分记长度、实际分配与失配期望。
 
 **固定 Hosted 复验失败。** `61424fe1f` 首提交前停止（2.144 秒，0 执行）。预分配及挂载后逻辑／分配为 4,294,967,296／4,294,971,392 字节，Runtime 身份复查时逻辑不变、分配降至 4,227,870,720。源授权已撤且隐藏。场景内释放辅助步骤失败，外层挂载／loop／镜像、NFS／部署／Infra 清理通过。[复验 Job](https://github.com/pampa0629/addp/actions/runs/45987728080/job/140467529025) · [官方 ZIP](https://github.com/pampa0629/addp/actions/runs/45987728080/artifacts/15194300157)，SHA-256 `d78a7328ae28d13699b8bb3756484935b5bfc924a422fbf2b5c07f24c05d6d64`。
 
@@ -253,15 +253,9 @@ Hosted workflow 调各节 `make test-online ONLINE_SUITE=...`。[固定结果与
 
 **首跑失败。** `a866cbce57fca4cdc784f66a1753bcf32a325f9b` 在第 10 条 Int64 链的序列化预览行比对停止，缺该行实值和第 10 份 CSV。用固定夹具重建参考，独立复算前 9 份原 CSV 全 8 列、原字节／大小／SHA，核前 10 条内外血缘及 34 笔到期前撤权／不可见，清理零残留。参考值复现科学计数与整数形式解码同一 Float64、Python 直接比较失败。修正按声明类型比 Float64，仍拒一 ULP 和非有限值，计数保精确整数、原件与 600 秒规则保持。[首跑 Job](https://github.com/pampa0629/addp/actions/runs/46250548191/job/141307569091) · [官方 ZIP](https://github.com/pampa0629/addp/actions/runs/46250548191/artifacts/15305769721)，SHA-256 `9fe22be8e687536b8d483bc9b98de17b71f4179ab38b8614735e993a3035c4c6`。
 
-按固定脚本的执行顺序，第 10 条 `int64.csv`（执行 `d489c515-b62b-4c92-9aad-b845da618345`）在预览失败前已完成精确 Meta 扫描、同执行 Monitor 核验和当次实物全检。原件归档、目标 Meta 快照及物理与 Meta 大小比对位于预览断言之后，该条缺这些证据。同归档另见 25 个源和 10 件成果的 Manager 内容投影返回 HTTP 503，归档未证明该批内容投影成功。
+第 10 条 `int64.csv`（`d489c515-b62b-4c92-9aad-b845da618345`）已过扫描、Monitor 与现场全检，缺归档、目标 Meta 快照和大小比对。25 源和 10 成果的 Manager 内容投影均返回 503。
 
-`1aecd3e3d051c6c13611cd31a658c90dbff01eaf` 执行 `make test-execution-online-ci-runner`，表面积准备、Online 登记及隔离身份通过。[自然 Execution Runner](https://github.com/pampa0629/addp/actions/runs/46254645087/job/141320398252)
-
-同一固定版本在本地实际生成 12 份 CSV，独立复核八列及 25 源 TIFF 摘要。预览经 Node 24.11.1 解析重编码后 12 条全部通过，Int64 和 UInt64 样例均覆盖三列 Float64 面积以无指数数字表示的情形。12 条均拒绝相邻一个 ULP 的变更。本地取证 SHA-256 `aec5245f38974efe7cfcee7eec39392a827d4f1023482ab7b30b6538757330de`。
-
-同提交 Ubuntu 24.04 x86_64／GDAL 3.8.4 全量过 22,141 项、141 警告、1,530.34 秒，NetCDF 另过 109 项。日志 SHA-256 `9f351968660da877769fe6844b8b8fa6ef2d4040cb01ccea4343d1459fcb4c1b`。[GeoPython GDAL](https://github.com/pampa0629/addp/actions/runs/46254645087/job/141320398613)
-
-同一固定提交的[平台一致性](https://github.com/pampa0629/addp/actions/runs/46254645087/job/141320398616)实际运行 `make test-platform-preflight` 和 `make test-platform-checks` 并通过。原始 Job 日志 SHA-256 为 `50f2ac4103e0d6ea3a4550194bf4d405f7f9f16fee04e8bae4174ed1183ada67`。
+`1aecd3e3d051c6c13611cd31a658c90dbff01eaf` 本机 12 份 CSV 八列与 25 源摘要复核通过。Node 24.11.1 重编码覆盖 Int64／UInt64 无指数表示，均拒相邻 ULP。[自然 Execution Runner](https://github.com/pampa0629/addp/actions/runs/46254645087/job/141320398252) · [GeoPython GDAL](https://github.com/pampa0629/addp/actions/runs/46254645087/job/141320398613) · [平台一致性](https://github.com/pampa0629/addp/actions/runs/46254645087/job/141320398616) 分别通过准备、登记及隔离身份，Ubuntu GDAL 22,141 项及独立 NetCDF 109 项，平台预检和完整检查。
 
 固定 `4b73cb7f1` 的[自然 Execution Runner](https://github.com/pampa0629/addp/actions/runs/46919316169/job/143596027893) 通过 160 项登记、表面积专项 31 项及隔离身份 Go（原日志第 1038–1041 行），共享作业达到 10 分钟上限后取消。原日志 SHA-256 为 `55534ecfcdf99b114ab6c9a841638a8a584425955ad4e18f21aaaf71b048d143`。
 

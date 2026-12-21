@@ -23,7 +23,7 @@ func draftFixture(t *testing.T) (TaskConfigDraftRequest, taskConfigDraftFacts) {
 	t.Helper()
 	r := TaskConfigDraftRequest{Name: "persons", SourceLocator: "addp://engine/1/path/synthetic/source?type=collection", Target: TaskConfigDraftTarget{ParentLocator: "addp://engine/2/path/synthetic?type=schema", Name: "target", ApplyMode: "replace"}, RowGrain: TaskConfigDraftRowGrain{Mode: "document"}, Fields: []TaskConfigDraftField{{Path: []string{"members"}, Target: "members"}}}
 	f := taskConfigDraftFacts{sourceLocator: r.SourceLocator, targetParentLocator: r.Target.ParentLocator, sourceEngineType: "mongodb", targetEngineType: "postgresql", mql: query.ResourceQueryReference{Parts: []string{"source"}}, source: &datatype.TableInfo{Fields: []datatype.FieldInfo{
-		{Name: "members", Type: datatype.FieldTypeArray, ElementType: datatype.FieldTypeJSON, Nullable: true, Element: &datatype.FieldInfo{Type: datatype.FieldTypeJSON, Fields: []datatype.FieldInfo{{Name: "name", Type: datatype.FieldTypeString, Nullable: true}}}},
+		{Name: "members", Path: []string{"members"}, Type: datatype.FieldTypeArray, ElementType: datatype.FieldTypeJSON, Nullable: true},
 		{Name: "_id", Type: datatype.FieldTypeString},
 	}}}
 	return r, f
@@ -45,6 +45,7 @@ func TestTaskConfigDraftComposesWithOwnerPrecheck(t *testing.T) {
 				facts.source.Fields[0].ElementType = datatype.FieldTypeArray
 			}
 			if mode == "array_element" {
+				facts.source.Fields = append(facts.source.Fields, datatype.FieldInfo{Name: "members.name", Path: []string{"members", "name"}, Type: datatype.FieldTypeString, Nullable: true})
 				r.RowGrain = TaskConfigDraftRowGrain{Mode: mode, Path: []string{"members"}}
 				r.Fields = []TaskConfigDraftField{{Path: []string{"members", "name"}, Target: "member_name"}}
 			}
@@ -114,6 +115,88 @@ func TestTaskConfigDraftComposesWithOwnerPrecheck(t *testing.T) {
 	}
 }
 
+func TestTaskConfigDraftMongoPaths(t *testing.T) {
+	r, facts := draftFixture(t)
+	facts.source.Fields = append(facts.source.Fields,
+		datatype.FieldInfo{Name: "members.id", Path: []string{"members", "id"}, Type: datatype.FieldTypeString},
+		datatype.FieldInfo{Name: "members.title", Path: []string{"members", "title"}, Type: datatype.FieldTypeString, Nullable: true},
+		datatype.FieldInfo{Name: "career", Path: []string{"career"}, Type: datatype.FieldTypeJSON},
+		datatype.FieldInfo{Name: "career.topn", Path: []string{"career", "topn"}, Type: datatype.FieldTypeArray, ElementType: datatype.FieldTypeJSON},
+	)
+	r.RowGrain = TaskConfigDraftRowGrain{Mode: "array_element", Path: []string{"members"}}
+	r.Fields = []TaskConfigDraftField{
+		{Path: []string{"members", "id"}, Target: "member_id"},
+		{Path: []string{"members", "title"}, Target: "title"},
+		{Path: []string{"career", "topn"}, Target: "rankings"},
+		{Path: []string{"_id"}, Target: "person_id"},
+	}
+	args, err := buildTaskConfigDraft(r, facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := args["config"].(map[string]any)
+	mappings := config["transforms"].([]any)[0].(map[string]any)["fields"].([]any)
+	var query struct{ Pipeline []map[string]any }
+	statement := config["source"].(map[string]any)["query"].(map[string]any)["statement"].(string)
+	if json.Unmarshal([]byte(statement), &query) != nil || len(query.Pipeline) != 2 || query.Pipeline[0]["$unwind"] != "$members" {
+		t.Fatal(statement)
+	}
+	projection := query.Pipeline[1]["$project"].(map[string]any)
+	wantProject := map[string]any{"_id": float64(0), "field_0": "$members.id", "field_1": "$members.title", "field_2": "$career.topn", "field_3": "$_id"}
+	if !reflect.DeepEqual(projection, wantProject) {
+		t.Fatal(projection)
+	}
+	wantMappings := []any{
+		map[string]any{"source": "field_0", "target": "member_id", "target_type": "string", "nullable": false},
+		map[string]any{"source": "field_1", "target": "title", "target_type": "string", "nullable": true},
+		map[string]any{"source": "field_2", "target": "rankings", "target_type": "json", "nullable": false},
+		map[string]any{"source": "field_3", "target": "person_id", "target_type": "string", "nullable": false},
+	}
+	if !reflect.DeepEqual(mappings, wantMappings) {
+		t.Fatal(mappings)
+	}
+}
+
+func TestTaskConfigDraftRejectsAmbiguousMongoPaths(t *testing.T) {
+	for _, name := range []string{"duplicate", "literal_dot", "missing_parent", "scalar_parent", "other_array", "missing_path", "conflicting_name", "declaration_only"} {
+		t.Run(name, func(t *testing.T) {
+			r, facts := draftFixture(t)
+			parent := datatype.FieldInfo{Name: "profile", Path: []string{"profile"}, Type: datatype.FieldTypeJSON}
+			child := datatype.FieldInfo{Name: "profile.city", Path: []string{"profile", "city"}, Type: datatype.FieldTypeString}
+			r.RowGrain = TaskConfigDraftRowGrain{Mode: "array_element", Path: []string{"members"}}
+			r.Fields = []TaskConfigDraftField{{Path: []string{"profile", "city"}, Target: "city"}}
+			switch name {
+			case "duplicate":
+				facts.source.Fields = append(facts.source.Fields, child)
+			case "literal_dot":
+				child.Path = []string{"profile.city"}
+			case "missing_parent":
+				parent.Name = "other"
+				parent.Path = []string{"other"}
+			case "scalar_parent":
+				parent.Type = datatype.FieldTypeString
+			case "other_array":
+				parent.Type = datatype.FieldTypeArray
+				parent.ElementType = datatype.FieldTypeJSON
+			case "missing_path":
+				child.Path = nil
+			case "conflicting_name":
+				child.Name = "profile.town"
+			case "declaration_only":
+				parent.Fields = []datatype.FieldInfo{{Name: "city", Type: datatype.FieldTypeString}}
+			}
+			facts.source.Fields = append(facts.source.Fields, parent)
+			if name != "declaration_only" {
+				facts.source.Fields = append(facts.source.Fields, child)
+			}
+			args, err := buildTaskConfigDraft(r, facts)
+			if args != nil || err == nil || err.Error() != "draft_field_unresolved:/fields/0/path" {
+				t.Fatalf("args=%v err=%v", args, err)
+			}
+		})
+	}
+}
+
 func TestTaskConfigDraftRejectsUnresolvedChoices(t *testing.T) {
 	for _, name := range []string{"scope", "identity", "missing_facts", "query_reference", "unknown_field", "dot_field", "array_traversal", "duplicate_column", "missing_type", "invalid_grain", "invalid_precision", "empty_array_path"} {
 		t.Run(name, func(t *testing.T) {
@@ -132,6 +215,7 @@ func TestTaskConfigDraftRejectsUnresolvedChoices(t *testing.T) {
 			case "dot_field":
 				r.Fields[0].Path = []string{"literal.dot"}
 			case "array_traversal":
+				f.source.Fields = append(f.source.Fields, datatype.FieldInfo{Name: "members.name", Path: []string{"members", "name"}, Type: datatype.FieldTypeString})
 				r.Fields[0].Path = []string{"members", "name"}
 			case "duplicate_column":
 				r.Fields = append(r.Fields, r.Fields[0])

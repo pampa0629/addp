@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	commonClient "github.com/addp/common/client"
 	commonExecution "github.com/addp/common/execution"
@@ -129,5 +130,60 @@ func TestCDCRuleTargetsComeFromCurrentOwnerAndFilterTenantAndCapabilities(t *tes
 	reset()
 	if err = service.validateTypedAlertRuleTarget(db.WithContext(context.Background()), 7, "transfer", "sync", "72", monitorModels.AlertRuleCDCStalled); err != nil {
 		t.Fatal("consumer rule refused", err)
+	}
+}
+
+func TestLatestRootUsesCreationOrderAcrossNodes(t *testing.T) {
+	db := alertEvaluationDB(t)
+	ctx := t.Context()
+	now := time.Date(2026, 7, 15, 12, 0, 0, 0, time.UTC)
+	caps := commonModels.JSONString(monitorTaskCapabilitiesForTest(monitorTaskCapabilityForTest(commonExecution.TaskTypeSync, false)))
+	rules := NewAlertRuleService(db, nil, fakeTaskProviderLister{providers: []*commonModels.TaskProvider{{
+		ModuleName: commonExecution.ModuleTransfer, Enabled: true,
+		TaskProviderDeclaration: commonModels.TaskProviderDeclaration{Capabilities: &caps},
+	}}})
+	alerts := alertEvaluationService(t, db)
+	critical := commonModels.JSONMap{"continuous": map[string]interface{}{"diagnostics": map[string]interface{}{"health": "critical", "checkpoint_health": "healthy"}}}
+	// Insert the newest root first so that the older execution has a greater ID.
+	insertAlertExecution(t, db, 7, "continuous", "43", "running", critical, nil, now)
+	insertAlertExecution(t, db, 7, "obsolete", "43", "failed", nil, nil, now.Add(-time.Minute))
+	insertAlertExecution(t, db, 7, "child", "43", "failed", nil, stringPointer("continuous"), now.Add(time.Minute))
+	insertAlertExecution(t, db, 8, "other", "43", "success", nil, nil, now.Add(time.Minute))
+	insertAlertExecution(t, db, 7, "recovered", "44", "success", nil, nil, now)
+	insertAlertExecution(t, db, 7, "old-failure", "44", "failed", nil, nil, now.Add(-time.Minute))
+	for _, id := range []string{"43", "44"} {
+		if err := db.Create(&monitorModels.AlertRule{
+			RuleID: "rule-" + id, TenantID: 7, Name: "failure-" + id, Module: commonExecution.ModuleTransfer, TaskType: commonExecution.TaskTypeSync,
+			SourceTaskID: id, RuleType: monitorModels.AlertRuleLastTerminalFailed, FailureThreshold: 1, Severity: monitorModels.AlertSeverityWarning, Enabled: true,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	targets, err := rules.ListTargets(ctx, 7)
+	if err != nil || len(targets) != 1 || targets[0].SourceTaskID != "44" {
+		t.Errorf("targets=%+v err=%v", targets, err)
+	}
+	if err := rules.validateAlertRuleTarget(db, 7, commonExecution.ModuleTransfer, commonExecution.TaskTypeSync, "43"); !errors.Is(err, ErrAlertRuleInvalid) {
+		t.Errorf("accepted obsolete bounded mode: %v", err)
+	}
+	signals, err := alerts.evaluateContinuousSignals(ctx, now)
+	if err != nil || len(signals) != 1 || signals[0].ExecutionID != "continuous" {
+		t.Errorf("continuous=%+v err=%v", signals, err)
+	}
+	if got, err := alerts.evaluateRuleSignals(ctx); err != nil || len(got) != 0 {
+		t.Errorf("obsolete failures=%+v err=%v", got, err)
+	}
+	// A present JSON null is a marker too. Never fall back to the older failure.
+	insertAlertExecution(t, db, 7, "marker", "44", "failed", commonModels.JSONMap{"continuous": nil}, nil, now.Add(time.Minute))
+	if err := rules.validateAlertRuleTarget(db, 7, commonExecution.ModuleTransfer, commonExecution.TaskTypeSync, "44"); !errors.Is(err, ErrAlertRuleInvalid) {
+		t.Errorf("accepted continuous marker: %v", err)
+	}
+	// Same timestamp: the larger ID must win the tie.
+	insertAlertExecution(t, db, 7, "tie", "43", "failed", nil, nil, now)
+	if err := rules.validateAlertRuleTarget(db, 7, commonExecution.ModuleTransfer, commonExecution.TaskTypeSync, "43"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := alerts.evaluateRuleSignals(ctx); err != nil || len(got) != 1 || got[0].ExecutionID != "tie" {
+		t.Errorf("tie=%+v err=%v", got, err)
 	}
 }

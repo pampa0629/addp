@@ -3,12 +3,14 @@ package repository
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"testing"
 	"time"
 
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/infra/database"
+	"github.com/addp/common/infra/database/databasetest"
 	"github.com/addp/transfer/internal/models"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -53,6 +55,36 @@ func TestInstalledTransferStorage(t *testing.T) {
 			Where("execution_id = ?", firstExecution.ExecutionID).First(&commonExecution.TaskExecution{}).Error; err != nil {
 			t.Fatal(err)
 		}
+		if database.IsOceanBase(db) {
+			// Keep the claimant transaction open while another connection
+			// checks that only the selected task is still locked.
+			candidate := db.Begin()
+			if candidate.Error != nil {
+				t.Fatal(candidate.Error)
+			}
+			defer candidate.Rollback()
+			var selected commonExecution.TaskExecution
+			if err := selectPendingContinuousExecution(candidate, &selected); err != nil || selected.ID != secondExecution.ID {
+				t.Fatalf("selected execution=%d want=%d err=%v", selected.ID, secondExecution.ID, err)
+			}
+			peer := db.Begin()
+			if peer.Error != nil {
+				t.Fatal(peer.Error)
+			}
+			defer peer.Rollback()
+			var available []models.TransferTask
+			if err := peer.Select("id").Where("id IN ?", []uint{first.ID, second.ID}).
+				Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Find(&available).Error; err != nil ||
+				len(available) != 1 || available[0].ID != first.ID {
+				t.Fatalf("skipped task lock not released or selected task not held: rows=%d err=%v", len(available), err)
+			}
+			if err := peer.Rollback().Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := candidate.Rollback().Error; err != nil {
+				t.Fatal(err)
+			}
+		}
 		claimer := NewRuntimeLeaseRepository(db, testContinuousRecoveryPolicy())
 		claim, err := claimer.ClaimNext(t.Context(), "second-worker", time.Minute)
 		if err != nil || claim == nil || claim.Task.ID != second.ID || claim.Execution.ExecutionID != secondExecution.ExecutionID {
@@ -64,6 +96,100 @@ func TestInstalledTransferStorage(t *testing.T) {
 		claim, err = claimer.ClaimNext(t.Context(), "first-worker", time.Minute)
 		if err != nil || claim == nil || claim.Task.ID != first.ID || claim.Execution.ExecutionID != firstExecution.ExecutionID {
 			t.Fatalf("worker must claim the original execution after release: %+v, err=%v", claim, err)
+		}
+	})
+	t.Run("undelivered continuous claim never starts a runner", func(t *testing.T) {
+		task, item := seedInstalledPendingContinuous(t, db)
+		for _, durable := range []bool{false, true} {
+			fault := databasetest.LoseCommitReply(t, db, 1, durable)
+			claim, err := NewRuntimeLeaseRepository(fault, testContinuousRecoveryPolicy()).ClaimNext(ctx, "same-worker", time.Minute)
+			if claim != nil || !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("durable=%v claim returned=%v error=%v", durable, claim != nil, err)
+			}
+			var got commonExecution.TaskExecution
+			if err := db.Where("execution_id = ?", item.ExecutionID).First(&got).Error; err != nil {
+				t.Fatal(err)
+			}
+			var sessions []models.RuntimeSession
+			if err := db.Where("task_id = ?", task.ID).Find(&sessions).Error; err != nil {
+				t.Fatal(err)
+			}
+			if !durable {
+				if got.Status != commonExecution.ExecutionStatusPending || len(sessions) != 0 {
+					t.Fatal("rolled back claim changed the task")
+				}
+				continue
+			}
+			if got.Status != commonExecution.ExecutionStatusRunning || len(sessions) != 1 || sessions[0].StoppedAt == nil || sessions[0].ExecutionID != item.ExecutionID {
+				t.Fatal("committed claim not acknowledged exactly once")
+			}
+			if err := RequireRuntimeStopped(ctx, db, task.TenantID, task.ID); err != nil {
+				t.Fatal(err)
+			}
+			var lease models.RuntimeLease
+			if err := db.Where("task_id = ?", task.ID).First(&lease).Error; err != nil || lease.OwnerInstanceID != "same-worker" || lease.FencingToken != 1 {
+				t.Fatalf("lease released or repeated: %v", err)
+			}
+		}
+	})
+	t.Run("partition waits for takeover", func(t *testing.T) {
+		task, _ := seedInstalledPendingContinuous(t, db)
+		claim, err := NewRuntimeLeaseRepository(db, testContinuousRecoveryPolicy()).ClaimNext(t.Context(), "old-worker", time.Minute)
+		if err != nil || claim == nil || claim.Task.ID != task.ID {
+			t.Fatalf("claim: %v", err)
+		}
+		l := claim.Lease
+		states := NewSyncStateRepository(db)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		take := func() (*models.SyncState, error) {
+			return states.ClaimContinuousPartition(ctx, task.ID, "events", "0", "kafka_offset", "v1", l.OwnerInstanceID, l.FencingToken)
+		}
+		state, err := take()
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := db.WithContext(ctx).Begin()
+		if held.Error != nil {
+			t.Fatal(held.Error)
+		}
+		defer held.Rollback()
+		if err := held.Model(&models.SyncState{}).Where("id = ?", state.ID).UpdateColumn("fencing_token", l.FencingToken+1).Error; err != nil {
+			t.Fatal(err)
+		}
+		// The other connection has validated the lease and is about to lock the partition.
+		reached := make(chan struct{}, 1)
+		const hook = "test:waiting_for_partition"
+		if err := db.Callback().Create().Before("gorm:create").Register(hook, func(q *gorm.DB) {
+			if q.Statement.Table == "sync_states" && q.Statement.Context == ctx {
+				select {
+				case reached <- struct{}{}:
+				default:
+				}
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		defer db.Callback().Create().Remove(hook)
+		done := make(chan error, 1)
+		go func() { _, err := take(); done <- err; close(done) }()
+		defer func() { cancel(); <-done }()
+		select {
+		case <-reached:
+		case err := <-done:
+			t.Fatalf("expected assignment before takeover: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		if err := held.Commit().Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; !errors.Is(err, ErrSyncStateFenced) {
+			t.Fatalf("old worker after takeover: %v", err)
+		}
+		got, err := states.GetByID(ctx, state.ID)
+		if err != nil || got.FencingToken != l.FencingToken+1 {
+			t.Fatalf("new fence overwritten: %v", err)
 		}
 	})
 	t.Run("CDC approval and scan origin share stored time", func(t *testing.T) {

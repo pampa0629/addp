@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/ory/fosite"
@@ -29,12 +30,20 @@ func (s *Storage) CreateAuthorizeCodeSession(ctx context.Context, signature stri
 	if expiresAt.After(authorizationRequest.ExpiresAt) {
 		expiresAt = authorizationRequest.ExpiresAt
 	}
-	request.GetSession().SetExpiresAt(fosite.AuthorizeCode, expiresAt.UTC())
+	now, err := s.tokenEvaluationTime(ctx)
+	if err != nil {
+		return err
+	}
+	expiresAt = expiresAt.UTC().Truncate(time.Microsecond)
+	if !expiresAt.After(now) {
+		return fosite.ErrTokenExpired
+	}
+	request.GetSession().SetExpiresAt(fosite.AuthorizeCode, expiresAt)
 	return toFositeStorageError(s.dbFromContext(ctx).Create(&authorizationCodeRow{
 		CodeHash:               signature,
 		AuthorizationRequestID: requestID,
-		ExpiresAt:              expiresAt.UTC(),
-		CreatedAt:              s.now(),
+		ExpiresAt:              expiresAt,
+		CreatedAt:              now,
 	}).Error)
 }
 
@@ -68,11 +77,15 @@ func (s *Storage) InvalidateAuthorizeCodeSession(ctx context.Context, signature 
 	if err := validateStorageSignature(signature); err != nil {
 		return err
 	}
-	now := s.now()
 	var code authorizationCodeRow
 	db := s.dbFromContext(ctx)
 	if err := db.Clauses(clause.Locking{Strength: "UPDATE"}).Where("code_hash = ?", signature).Take(&code).Error; err != nil {
 		return toFositeStorageError(err)
+	}
+	// A competing exchange may have held the row until the code expired.
+	now, err := s.tokenEvaluationTime(ctx)
+	if err != nil {
+		return err
 	}
 	if code.InvalidatedAt != nil || !code.ExpiresAt.After(now) {
 		return fosite.ErrInvalidatedAuthorizeCode
@@ -139,9 +152,13 @@ func (s *Storage) DeletePKCERequestSession(ctx context.Context, signature string
 	if err := validateStorageSignature(signature); err != nil {
 		return err
 	}
+	now, err := s.tokenEvaluationTime(ctx)
+	if err != nil {
+		return err
+	}
 	result := s.dbFromContext(ctx).Model(&pkceSessionRow{}).
-		Where("authorization_code_hash = ? AND verified_at IS NULL AND expires_at > ?", signature, s.now()).
-		Update("verified_at", s.now())
+		Where("authorization_code_hash = ? AND verified_at IS NULL AND expires_at > ?", signature, now).
+		Update("verified_at", now)
 	if result.Error != nil {
 		return toFositeStorageError(result.Error)
 	}

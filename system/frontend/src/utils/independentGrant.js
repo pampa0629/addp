@@ -20,6 +20,25 @@ export function independentGrantBinding(observed, engineType, action) {
   return binding
 }
 
+// Use only the validated binding. A complete composition alone cannot
+// authorize non-model FTP files. The server repeats admission on issue.
+export function grantReadLimit(binding, engineType) {
+  const metadata = binding?.metadata_target
+  const composition = binding?.file_composition
+  if (engineType === 'ftp' && (composition || metadata)) {
+    const model = composition
+      ? composition.refs.some(ref => ref.primary && ['model', 'manifest'].includes(ref.role))
+      : metadata.data_type === 'model_3d'
+    if (!model) return 'ftpModelsOnly'
+  }
+  if (!metadata) return ''
+  if (!['file', 'object'].includes(metadata.target.segments.at(-1).term)) return 'noContent'
+  if (engineType === 'minio' && ['geopackage', 'netcdf', 'kml', 'kmz'].includes(metadata.format)) return 'nfsOnly'
+  if (metadata.layout === 'multi' || ['obj', 'gltf', '3ds', 'dae', 'tiff', 'envi', 'udb'].includes(metadata.format)) return 'checkCompanions'
+  if (['glb', 'fbx', 'stl', 'ifc', 'netcdf', 'grib', 'geopackage'].includes(metadata.format)) return 'checkFile'
+  return 'noContent'
+}
+
 export function supportsDirectoryCreate(engineType, requirement) {
   return engineType === 'nfs' && requirement.node_recursive === false && requirement.catalog_path?.segments?.at(-1)?.kind === 'directory'
 }
@@ -49,7 +68,7 @@ export function captureIndependentGrant(engineID, requirement, form, candidates,
   if (String(requirement.engine_id) !== id || String(path?.engine_id) !== id ||
     !(node ? !requirement.binding && isGrantNodePath(path, id) : (requirement.binding?.metadata_target || requirement.binding?.scope ||
       (['table', 'collection', 'index', 'topic', 'keyspace', 'file', 'object'].includes(leaf?.term) && leaf.kind === leaf.term)))) throw new Error('invalidGrant')
-  if (requirement.binding?.metadata_target && form.action !== 'metadata_read') throw new Error('invalidGrant')
+  if (form.action !== 'metadata_read' && grantReadLimit(requirement.binding, requirement.engine_type)) throw new Error('invalidGrant')
   const candidate = candidates.find(row => row.id === form.recipientID)
   const reason = form.reason?.trim()
   const tableAction = tableGrantActions(requirement.engine_type, requirement, ['structure', 'write']).includes(form.action)

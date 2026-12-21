@@ -58,25 +58,29 @@ func TestIcebergExecutionHistoryRechecksDelivery(t *testing.T) {
 		{Term: "namespace", Kind: "namespace", Name: "north"}, {Term: "table", Kind: "table", Name: "contacts"},
 	}}
 	const tableUUID = "398c7d20-a189-4af0-b8d7-bc715c5b6b07"
-	for _, audience := range []string{"duckdb", "spark", "malformed", "projected", "selected"} {
+	for _, audience := range []string{"duckdb", "spark", "malformed", "projected", "selected", "filtered"} {
 		query := `SELECT * FROM "lake"."a.b"."north"."contacts"`
 		if audience == "spark" {
 			query = strings.ReplaceAll(query, `"`, "`")
 		}
 		binding := models.FederatedQueryBinding{SchemaVersion: "addp.federated_query_binding/v1", SelectedEngineID: 9, RuntimeEngineID: 9, Audience: audience, SourceEngineIDs: []uint{11},
 			Iceberg: &models.IcebergQueryTable{Target: target, TableUUID: tableUUID, EngineVersion: 6, Alias: "lake"}}
-		if audience == "projected" || audience == "selected" {
-			binding.Iceberg.ExplicitProjection = audience == "selected"
+		if audience == "projected" || audience == "selected" || audience == "filtered" {
+			binding.Iceberg.ExplicitProjection = audience != "projected"
 			// #633 persisted the chosen fields but no explicit projection flag.
 			binding.Audience = "duckdb"
 			query = strings.Replace(query, "*", `"id"`, 1)
 			binding.Iceberg.Fields = []datatype.IcebergReadField{{TableUUID: tableUUID, FieldID: 1, Name: "id", Type: datatype.FieldTypeBigInt}}
 		}
+		if audience == "filtered" {
+			query += ` WHERE "hidden" IS NOT NULL`
+			binding.Iceberg.Filter = &client.IcebergFilter{Field: datatype.IcebergReadField{TableUUID: tableUUID, FieldID: 7, Name: "hidden", Type: datatype.FieldTypeString}, Terms: []client.IcebergTerm{{Op: "not_null"}}}
+		}
 		if audience == "malformed" {
 			binding.Iceberg.TableUUID = ""
 		}
 		label := "phone"
-		if audience == "selected" {
+		if audience == "selected" || audience == "filtered" {
 			label = "id"
 		}
 		item := &commonExecution.TaskExecution{ExecutionID: audience, TenantID: 7, Module: "develop", TaskType: "query", Source: "develop", Status: "success", Attempt: 1, TriggerType: "manual", TriggeredBy: &by,
@@ -88,7 +92,7 @@ func TestIcebergExecutionHistoryRechecksDelivery(t *testing.T) {
 		}
 	}
 	gate := &icebergHistoryGate{expected: target}
-	fieldID := 1
+	fieldID, hiddenID := 1, 7
 	currentUUID, engineVersion, grantStatus := tableUUID, 6, 200
 	readChecks := 0
 	user := authtest.NewTenantUserAuthContext("7", "9", []string{"develop.task.read", "develop.data_read.execute"})
@@ -108,7 +112,7 @@ func TestIcebergExecutionHistoryRechecksDelivery(t *testing.T) {
 			write(item)
 		case "/api/v1/meta/items/17/ancestors":
 			current := item
-			current.Attributes = map[string]any{"type_info": map[string]any{"table": map[string]any{"native": map[string]any{"table_uuid": currentUUID}, "fields": datatype.FieldInfoPayload([]datatype.FieldInfo{{Name: "id", Type: datatype.FieldTypeBigInt, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: currentUUID, FieldID: fieldID}}})}}}
+			current.Attributes = map[string]any{"type_info": map[string]any{"table": map[string]any{"native": map[string]any{"table_uuid": currentUUID}, "fields": datatype.FieldInfoPayload([]datatype.FieldInfo{{Name: "id", Type: datatype.FieldTypeBigInt, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: currentUUID, FieldID: fieldID}}, {Name: "hidden", Type: datatype.FieldTypeString, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: currentUUID, FieldID: hiddenID}}})}}}
 			write(commonModels.MetaItemAncestors{Item: current, Ancestors: []commonModels.MetaNode{
 				{ID: 14, TenantID: 7, EngineID: 11, Name: "a.b", FullName: "a.b", NodeType: "namespace"},
 				{ID: 15, TenantID: 7, EngineID: 11, Name: "north", FullName: "a.b/north", ParentNodeID: &parent, NodeType: "namespace"},
@@ -162,7 +166,12 @@ func TestIcebergExecutionHistoryRechecksDelivery(t *testing.T) {
 	read("/selected", 200, false)
 	read("/selected/result", 403, false)
 	fieldID = 1
-	for _, id := range []string{"/duckdb", "/spark", "/selected"} {
+	hiddenID = 8
+	read("/filtered", 200, false)
+	read("/filtered/result", 403, false)
+	read("/selected/result", 200, true)
+	hiddenID = 7
+	for _, id := range []string{"/duckdb", "/spark", "/selected", "/filtered"} {
 		before := readChecks
 		read(id, 200, true)
 		read(id+"/result", 200, true)

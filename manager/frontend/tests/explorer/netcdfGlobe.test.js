@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { effectScope, nextTick, shallowReactive } from 'vue'
 import { useNetCDFDepthColumns } from '../../src/components/explorer/useNetCDFDepthColumns.js'
-import { profileDifference, profilePins, readDepthProfile, readGlobePoint, readSliceBatch, renderGlobeSlice } from '../../src/utils/netcdfGlobe.js'
+import { profileDifference, profilePins, readDepthProfile, readGlobeLayer, readGlobePoint, readSliceBatch, renderGlobeSlice } from '../../src/utils/netcdfGlobe.js'
 
 const target = {
   variable: {
@@ -47,6 +47,59 @@ function exactColumn(selection) {
   if (selection.axes[0] === '/z') return column(selection)
   return { ...column(selection), values: [[String(selection.indices[0])]], valid: [[selection.indices[0] !== 128]] }
 }
+
+const layer = { ...plane, x: 0, y: 0, width: 60, height: 61 }
+const tracked = { ...target, globe: { ...target.globe, latitude: { 120: 30 }, longitude: { 225: 45 } } }
+
+function layerResponse(request) {
+  return respond(request, selection => selection.strides ? {
+    source_version: target.version, globe: tracked.globe,
+    values: Array.from({ length: 61 }, () => Array(60).fill('0')),
+    valid: Array.from({ length: 61 }, () => Array(60).fill(true))
+  } : exactColumn(selection))
+}
+
+it('reads a tracked layer and unstrided cell together, including a missing sample', async () => {
+  for (const index of [43, 44, 128]) {
+    const load = vi.fn(layerResponse)
+    const selection = { ...layer, indices: [index] }
+    const signal = new AbortController().signal
+    const result = await readGlobeLayer(selection, load, signal, tracked)
+    expect(load).toHaveBeenCalledExactlyOnceWith({ batch: [selection, {
+      variable: '/vs', axes: plane.axes, indices: [index], x: 225, y: 120, width: 1, height: 1
+    }] }, signal)
+    expect(result.layer.selection).toEqual(selection)
+    expect(result.point).toEqual({ latitude: 30, longitude: 45, depth: 302 - index, value: index === 128 ? null : String(index) })
+  }
+})
+
+it('leaves the layer independent without a tracked point, batch support or UTF-8 budget', async () => {
+  const longNames = { ...layer, variable: '深'.repeat(330), axes: ['纬'.repeat(250), '经'.repeat(250)] }
+  for (const [input, selection] of [[null, layer], [{ ...target, globe: {} }, layer], [tracked, longNames]]) {
+    const load = vi.fn(() => ({ selection }))
+    const signal = new AbortController().signal
+    expect(await readGlobeLayer(selection, load, signal, input)).toEqual({ layer: { selection } })
+    expect(load).toHaveBeenCalledExactlyOnceWith(selection, signal)
+  }
+})
+
+it('discards both windows after a stale, malformed, inconsistent or cancelled layer read', async () => {
+  for (const change of [
+    slices => slices.reverse(),
+    slices => { slices[1].source_version = 'other' },
+    slices => { slices[0].valid[0].pop() },
+    slices => { slices[1].values[0][0] = '43' },
+    slices => { slices[0].globe = { ...tracked.globe, latitude: { 120: -30 } } },
+    (_, controller) => controller.abort()
+  ]) {
+    const controller = new AbortController()
+    await expect(readGlobeLayer(layer, request => {
+      const result = layerResponse(request)
+      change(result.slices, controller)
+      return result
+    }, controller.signal, { ...tracked, samples: { 44: { value: '44' } } })).rejects.toThrow()
+  }
+})
 
 it('combines an exact cell and a complete raw column, preserving missing values by layer index', async () => {
   for (const index of [44, 128, 302]) {

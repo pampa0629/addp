@@ -134,6 +134,24 @@ class SelectImageServicesTest(unittest.TestCase):
                 self.assertTrue(expected)
                 self.assertEqual(expected, self._select(*tests, path))
 
+    def test_geopython_root_tests_are_not_runtime_files(self):
+        root = "engines/geopython-workflow/"
+        test = root + "test_online_raster_fixture.py"
+        dockerfile = root + "Dockerfile"
+        source = (SCRIPT.parents[2] / dockerfile).read_text()
+        self._write(dockerfile, source)
+        image = ["geopython-workflow-engine"]
+        self.assertEqual([], self._select(test, root + "test_raster_image_export.py"))
+        for other in (dockerfile, root + "operators/test_reader.py", root + "requirements.txt"):
+            self.assertEqual(image, self._select(test, other))
+        for copy in (test, root, ".", root + "*.py", "/" + test):
+            self._write(dockerfile, source + f"\nCOPY {copy} /app/\n")
+            self.assertEqual(image, self._select(test), copy)
+
+        for instruction in (f'COPY ["{test}","/app"]', f"ADD {test} /app", "RUN --mount=type=bind,target=/repo ls"):
+            self._write(dockerfile, source + "\n" + instruction + "\n")
+            self.assertEqual(image, self._select(test), instruction)
+
     def test_image_history_retains_production_changes_across_test_only_commits(self):
         before = self.init_history()
         product = self.commit("meta/frontend/src/main.js", "export default 1\n")
@@ -585,14 +603,16 @@ class SelectImageServicesTest(unittest.TestCase):
         self.assertEqual({step["name"] for step in steps} - {
             "Run curvature fixtures and algorithm regressions",
             "Run raster computation and operator metadata regressions",
+            "Run raster fixture and image export regressions",
         }, required)
         for step, change in (
             (steps[1], {"if": "github.event_name == 'pull_request'"}),
             (steps[2], {"if": "github.ref == 'refs/heads/main'"}),
             (steps[7], {"if": "always()"}),
-            (steps[8], {"env": {"PYTEST_ADDOPTS": "-k netcdf"}}),
-            (steps[8], {"run": steps[7]["run"]}),
-            (steps[8], {"continue-on-error": "true"}),
+            (steps[8], {"if": "always()"}),
+            (steps[9], {"env": {"PYTEST_ADDOPTS": "-k netcdf"}}),
+            (steps[9], {"run": steps[8]["run"]}),
+            (steps[9], {"continue-on-error": "true"}),
         ):
             with self.subTest(step=step["name"], change=change), patch.dict(step, change):
                 self.assertNotIn(job["name"], MODULE.platform_pr_gates(workflow, []))
@@ -674,6 +694,7 @@ class SelectImageServicesTest(unittest.TestCase):
             (registration, "0.024s", "(cached)"),
             (geo, "scope: full", "scope: raster-curvature"),
             (geo, "scope: full", "scope: raster-histogram"),
+            (geo, "scope: full", "scope: online-contracts"),
             (geo, "3.12.16", "3.11.18"),
             (geo, "GDAL: 3.8.4", "GDAL: 3.8.5"),
             (geo, "arrow-first", "gdal-first"),
@@ -768,7 +789,7 @@ class SelectImageServicesTest(unittest.TestCase):
             with self.subTest(token=token):
                 self.assertFalse(verified(text=logs.replace(token, "other")))
 
-    def test_adjacent_merges_require_two_complete_plans_and_recheck_changed_images(self):
+    def test_adjacent_merges_require_complete_plans_for_all_changed_images(self):
         self.init_history()
         self._write(".node-version", "24\n")
         self._write("common/go.mod", "go 1.24.2\n")
@@ -778,10 +799,10 @@ class SelectImageServicesTest(unittest.TestCase):
             return subprocess.check_output(["git", *args], cwd=self.repository, text=True).strip()
 
         def merge(parent, branch, files):
-            git("switch", "-qc", branch)
+            git("switch", "-qc", branch, parent)
             for path in files:
                 self._write(path, branch)
-            topic = self.commit("docs/readme", branch)
+            topic = self.commit("docs/plan/readme.md", branch)
             git("switch", "-q", "--detach", parent)
             git("merge", "-q", "--no-ff", "-m", branch, topic)
             return git("rev-parse", "HEAD")
@@ -797,8 +818,8 @@ class SelectImageServicesTest(unittest.TestCase):
         selector = runpy.run_path(str(SCRIPT.with_name("select-module-gate.py")))
 
         def check(earlier=previous_plan, latest=current_plan, missing=None, selected=cumulative, anchor=base,
-                  revision=head, partial=None):
-            event.write_text(json.dumps(dict(ref=env["GITHUB_REF"], before=previous, after=revision, forced=False)))
+                  revision=head, partial=None, forced=False):
+            event.write_text(json.dumps(dict(ref=env["GITHUB_REF"], before=previous, after=revision, forced=forced)))
 
             def jobs(repository, inputs, workflow, gates):
                 sha = inputs["ADDP_CI_HEAD"]
@@ -839,6 +860,28 @@ class SelectImageServicesTest(unittest.TestCase):
         self.assertFalse(check(anchor=previous))
         other = merge(previous, "toolchain", ["console/frontend/input", ".node-version"])
         self.assertFalse(check(revision=other))
+
+        # A narrative merge has no image job of its own. The preceding
+        # verified plan must cover the entire unchanged list, including Jupyter.
+        docs = merge(previous, "docs", ["docs/plan/Iceberg设计.md", "docs/plan/checklist.md"])
+        narrative = dict(revision=docs, missing=docs, selected=previous_plan)
+        self.assertEqual({"images": previous}, check(**narrative))
+        for change in (dict(partial=previous), dict(missing=previous), dict(missing=None), dict(forced=True),
+                       dict(earlier=previous_plan[:-1]), dict(selected=previous_plan[::-1]),
+                       dict(anchor=None), dict(anchor=previous)):
+            with self.subTest(change=change):
+                self.assertFalse(check(**(narrative | change)))
+        for index, path in enumerate(("docs/plan/input.py", "docs/unknown.md", "meta/backend/input",
+                                      "Makefile", ".github/actions/tool/action.yml")):
+            revision = merge(previous, f"mixed-{index}", [path])
+            self.assertFalse(check(revision=revision, missing=revision, selected=previous_plan), path)
+        git("switch", "-q", "--detach", previous)
+        single = self.commit("docs/plan/single.md", "not a merge")
+        self.assertFalse(check(revision=single, missing=single, selected=previous_plan))
+        git("switch", "-q", "--detach", previous)
+        (self.repository / "docs/plan/link.md").symlink_to("readme.md")
+        link = merge(previous, "link", [])
+        self.assertFalse(check(revision=link, missing=link, selected=previous_plan))
 
     def test_workflow_records_partial_plan_without_claiming_complete_coverage(self) -> None:
         base = self.init_history()

@@ -24,7 +24,7 @@ addp_infra_port_specs() {
     echo 'trace-query TRACE_QUERY_PORT 8443 14320 addp-trace-query'
   fi
   case "$scope" in logs|metrics|traces) return 0 ;; esac
-  if [[ "${ADDP_INFRA_DATABASE_PROVIDER:-postgres}" != mysql ]]; then
+  if [[ "${ADDP_INFRA_DATABASE_PROVIDER:-postgres}" == postgres ]]; then
     echo 'postgres POSTGRES_PORT 5432 15432 addp-postgres'
   fi
   if [[ "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == meilisearch ]]; then
