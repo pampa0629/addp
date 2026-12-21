@@ -410,8 +410,14 @@ function handleConnectionRejected({ reason }) {
 
 function handleNodeClick(event) {
   if (isDAGPortEvent(event)) return
-  inspectedNodeId.value = event.item.getModel().id
-  emit('node-click', nodeViewModel(event.item.getModel()))
+  openNodeParams(event.item.getModel().id)
+}
+
+function openNodeParams(nodeId) {
+  const model = graph.value?.findById(nodeId)?.getModel?.()
+  if (!model) return
+  inspectedNodeId.value = model.id
+  emit('node-click', nodeViewModel(model))
 }
 
 function clearNodeSelection() {
@@ -1077,8 +1083,7 @@ function inputConnectionOptionsForNode(targetModel) {
 
 function refreshInspectedNode(changedNodeId) {
   if (!inspectedNodeId.value || inspectedNodeId.value !== changedNodeId) return
-  const model = graph.value?.findById(inspectedNodeId.value)?.getModel?.()
-  if (model) emit('node-click', nodeViewModel(model))
+  openNodeParams(changedNodeId)
 }
 
 function hasStoredLayout(layout) {
@@ -1091,9 +1096,7 @@ function selectNode(nodeId) {
   graph.value.getNodes().forEach(item => graph.value.setItemState(item, 'selected', false))
   graph.value.setItemState(node, 'selected', true)
   graph.value.focusItem(node, true, { duration: 200, easing: 'easeCubic' })
-  const model = node.getModel()
-  inspectedNodeId.value = model.id
-  emit('node-click', nodeViewModel(model))
+  openNodeParams(nodeId)
 }
 
 function applyValidationStates() {
@@ -1181,6 +1184,7 @@ defineExpose({
   clearGraph,
   getWorkflow: buildWorkflowFromGraph,
   getClientValidationIssues,
+  openNodeParams,
   selectNode,
   fitView,
   autoLayout

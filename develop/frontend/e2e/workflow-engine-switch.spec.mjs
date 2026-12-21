@@ -72,6 +72,43 @@ test('restores omitted named default output ports when editing and saving a mult
   }
 })
 
+test('keyboard selection and the open panel button keep named inputs in sync with the canvas', async ({ page }) => {
+  const backend = await installMockBackend(page, {
+    includeInputConnections: true, includeConnectedEdge: true, includeNamedOutputPorts: true, portType: 'geodataframe'
+  })
+  await openSavedWorkflow(page)
+  const canvas = page.getByRole('region', { name: '工作流 DAG 画布' })
+  await canvas.press('ArrowRight')
+  await canvas.press('ArrowRight')
+  const open = page.getByRole('button', { name: '打开节点参数', exact: true })
+  await open.click()
+  const input = name => page.locator('.right-panel .input-connection-field').filter({ hasText: name })
+  const left = input('left_value')
+  const right = input('right_value')
+  const result = 'Operator A (operator_a_1) / result'
+  const diagnostics = 'Operator A (operator_a_1) / diagnostics'
+  await expect(left).toContainText(result)
+  await expect(right).toContainText(diagnostics)
+  for (const [field, label] of [[left, diagnostics], [right, result]]) {
+    await field.locator('.el-select__wrapper').click()
+    await page.getByRole('option', { name: label, exact: true }).click()
+    await expect(page.locator('.el-select-dropdown:visible')).toHaveCount(0)
+    await expect(field).toContainText(label)
+  }
+  await page.getByRole('button', { name: '收起节点参数', exact: true }).click()
+  await open.click()
+  await expect(left).toContainText(diagnostics)
+  await expect(right).toContainText(result)
+  await primarySaveButton(page).click()
+  await expect.poll(() => backend.updates.length).toBe(1)
+  const target = backend.updates[0].payload.content.workflow_definition.tasks.find(task => task.id === 'operator_input_1')
+  expect(target.params).toEqual({
+    left_value: { $ref: 'operator_a_1', port: 'diagnostics' },
+    right_value: { $ref: 'operator_a_1', port: 'result' }, note: 'initial'
+  })
+  expect(target.depends_on).toEqual(['operator_a_1'])
+})
+
 for (const portType of ['number', 'string']) {
   test(`preserves pure execution dependencies without inventing ${portType} data references`, async ({ page }) => {
     const backend = await installMockBackend(page, { includeExecutionDependency: true, portType })
