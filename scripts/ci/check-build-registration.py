@@ -767,6 +767,11 @@ def validate_registration(repository: Path) -> list[str]:
         errors.append("Makefile test-platform must run dev lifecycle and Online checks together")
     online_target = re.search(r"(?m)^test-online-runner:([^#\n]*)", makefile)
     online_dependencies = online_target[1].split() if online_target else []
+    for owner in ("test-online-core-runner", "test-raster-online-runner"):
+        if owner not in online_dependencies:
+            errors.append(f"Makefile test-online-runner must include {owner}")
+    core_target = re.search(r"(?m)^test-online-core-runner:([^#\n]*)", makefile)
+    online_dependencies = core_target[1].split() if core_target else []
     for owner in ("test-redis-core-online-runner", "test-notebook-storage-online-runner",
                   "test-online-registration-unit"):
         if owner not in online_dependencies:
