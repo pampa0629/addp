@@ -1426,17 +1426,38 @@ def _raster_feature_ids(input_gdf, id_field, error):
         raise error('id') from cause
 
 
+def _polygon_batches(geometries):
+    """Bound temporary coordinate and WKB arrays without splitting a polygon."""
+    from shapely import get_num_coordinates
+
+    rows = geometries.to_numpy(copy=False)
+    batch_size = 256
+    for start in range(0, len(rows), batch_size):
+        block = rows[start:start + batch_size]
+        # Keep coordinate buffers small for detailed rings and multipart rows.
+        ends = get_num_coordinates(block).cumsum()
+        first = 0
+        while first < len(block):
+            limit = (ends[first - 1] if first else 0) + 2048
+            stop = max(first + 1, ends.searchsorted(limit, side='right'))
+            yield block[first:stop]
+            first = stop
+
+
 def _polygon_geometries(input_gdf, *, error=_plain_input_error):
+    from shapely import GeometryType, get_type_id, is_empty, is_valid
+
     if not isinstance(input_gdf, gpd.GeoDataFrame):
         raise error('gdf', 'input_gdf must be a GeoDataFrame')
     try:
         geometries = input_gdf.geometry
     except AttributeError as cause:
         raise error('active_geometry', 'input_gdf must have an active geometry column') from cause
-    for geometry in geometries:
-        if (geometry is None or geometry.is_empty or geometry.geom_type not in ('Polygon', 'MultiPolygon') or
-                has_z(geometry) or has_m(geometry) or not geometry.is_valid or
-                not np.isfinite(get_coordinates(geometry)).all()):
+    for batch in _polygon_batches(geometries):
+        types = get_type_id(batch)
+        if (not ((types == GeometryType.POLYGON) | (types == GeometryType.MULTIPOLYGON)).all()
+                or is_empty(batch).any() or has_z(batch).any() or has_m(batch).any()
+                or not is_valid(batch).all() or not np.isfinite(get_coordinates(batch)).all()):
             raise error('geometry', 'Raster polygon analysis requires valid non-empty finite two-dimensional Polygon or MultiPolygon geometry')
     return geometries
 
@@ -1953,6 +1974,11 @@ def raster_line_density(input_gdf, reference_raster, radius_metres, weight_field
 
 
 def vector_rasterize(input_gdf, reference_raster, field=None, burn_value=None, all_touched=False):
+    from array import array
+    from itertools import repeat
+
+    from shapely import to_wkb
+
     geometries = _polygon_geometries(input_gdf)
     if type(all_touched) is not bool:
         raise ValueError('all_touched must be a boolean')
@@ -1962,30 +1988,37 @@ def vector_rasterize(input_gdf, reference_raster, field=None, burn_value=None, a
         if (not isinstance(field, str) or not field.strip() or
                 input_gdf.columns.to_list().count(field) != 1 or field == geometries.name):
             raise ValueError('field must name one numeric attribute column')
-        values = [_rasterize_value(value) for value in input_gdf[field]]
+        values = array('d', (_rasterize_value(value) for value in input_gdf[field]))
     else:
-        values = [_rasterize_value(burn_value)] * len(input_gdf)
+        values = repeat(_rasterize_value(burn_value), len(geometries))
     grid = _open(reference_raster)
     _grid(grid)
-    if input_gdf.crs is None or not _crs(input_gdf.crs.to_wkt()).IsSame(_crs(grid.GetProjection())):
+    reference = _crs(grid.GetProjection())
+    if input_gdf.crs is None or not _crs(input_gdf.crs.to_wkt()).IsSame(reference):
         raise ValueError('Vector and reference raster must have the same explicit CRS')
     vector = layer = feature = output = None
     try:
         vector = ogr.GetDriverByName('Memory').CreateDataSource('')
-        layer = vector.CreateLayer('features', _crs(grid.GetProjection()), ogr.wkbUnknown)
+        layer = vector.CreateLayer('features', reference, ogr.wkbUnknown)
         if layer.CreateField(ogr.FieldDefn('burn_value', ogr.OFTReal)) != 0:
             raise ValueError('Cannot create rasterization value field')
-        for geometry, value in zip(geometries, values):
-            feature = ogr.Feature(layer.GetLayerDefn())
-            feature.SetGeometry(ogr.CreateGeometryFromWkb(geometry.wkb))
-            feature.SetField('burn_value', value)
-            if layer.CreateFeature(feature) != 0:
-                raise ValueError('Cannot create rasterization feature')
-            feature = None
+        definition = layer.GetLayerDefn()
+        # Keep one OGR layer in positional order across all batches.
+        attributes = iter(values)
+        for batch in _polygon_batches(geometries):
+            for wkb in to_wkb(batch):
+                feature = ogr.Feature(definition)
+                geometry = ogr.CreateGeometryFromWkb(wkb)
+                if geometry is None or feature.SetGeometryDirectly(geometry) != 0:
+                    raise ValueError('Cannot create rasterization feature')
+                feature.SetField('burn_value', next(attributes))
+                if layer.CreateFeature(feature) != 0:
+                    raise ValueError('Cannot create rasterization feature')
+                feature = None
         output = _numeric_output(grid, 1)
         output.GetRasterBand(1).Fill(float('nan'))
         options = ['ATTRIBUTE=burn_value', 'ALL_TOUCHED=' + ('TRUE' if all_touched else 'FALSE')]
-        if values and gdal.RasterizeLayer(output, [1], layer, options=options) != 0:
+        if len(geometries) and gdal.RasterizeLayer(output, [1], layer, options=options) != 0:
             raise ValueError('GDAL vector rasterization failed')
         output.FlushCache()
         return _raster(output.GetDescription())
