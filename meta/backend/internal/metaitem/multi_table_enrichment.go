@@ -549,6 +549,14 @@ func EnrichKnownMultiTableItem(
 }
 
 // The provider owns format parsing; Meta owns resource lookup and claims.
+func isExchangeModelFormat(f format.FormatType) bool {
+	switch f {
+	case format.FormatDAE, format.Format3DS, format.FormatSTL, format.FormatGLB, format.FormatFBX:
+		return true
+	}
+	return false
+}
+
 func resolveExchangeModelResourceItems(ctx context.Context, input DirectoryResolveInput, files []StorageFileRef) []*DetectedItem {
 	if input.ContentReader == nil && input.StructureReader == nil {
 		return nil
@@ -560,7 +568,7 @@ func resolveExchangeModelResourceItems(ctx context.Context, input DirectoryResol
 	var items []*DetectedItem
 	for _, file := range files {
 		formatType := format.DetectFormat(file.Path, nil)
-		if formatType != format.FormatDAE && formatType != format.Format3DS && formatType != format.FormatSTL && formatType != format.FormatGLB && formatType != format.FormatFBX {
+		if !isExchangeModelFormat(formatType) {
 			continue
 		}
 		if input.StructureReader != nil {
