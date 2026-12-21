@@ -100,11 +100,37 @@ System 与 Monitor 的所有副本使用相同的 `ADDP_LOG_OBSERVER_NODES`，�
 
 节点观察器从所在节点取得 `ADDP_HOST_NODE_NAME`，仅将该节点 Secret 投影为 `LOG_OBSERVER_SERVICE_CLIENT_SECRET`。Loki 查询代理的读取密钥不注入观察器。站点的网络策略须保证观察器不能直连 Loki 的查询端口。通过两份相同配置的 System 副本确认同一轮标记，异节点已知标记返回 `delivered=false`。实际模块日志按进程实例通过 System 正文授权接口验收。交付配置及现场证据均不得含秘密或业务日志正文。
 
+## 按模块启用 HTTP 双副本
+
+发布包为实际交付的 Quality、Security、Model、Standard 和 Graph Backend 提供可选的战略合并补丁与 PDB。逐个模块启用，保留站点镜像、卷和节点约束。同节点的两个进程只能抵御进程故障。跨节点前先验证原生镜像、日志卷和采集身份。
+
+确认 Deployment、业务容器与 Pod 标签 `app.kubernetes.io/name` 使用同名，标签仅匹配目标副本，已有 `/health/ready` HTTP 探针、至少 30 秒退出宽限期，且无冲突的 preStop、PDB 或副本控制器。核实目标版本的后台租约或事务互斥、各副本独立登记、数据库和额外一个滚动副本的容量。保存原清单，核实旧镜像可用。先在服务端预检，确认集群支持 sleep 钩子和补丁合并结果。
+
+```bash
+BACKEND=quality-backend
+kubectl -n "$SITE_NAMESPACE" patch deployment "$BACKEND" --type strategic --patch-file "k3s-$BACKEND-deployment-patch.json" --dry-run=server -o yaml
+kubectl -n "$SITE_NAMESPACE" apply --dry-run=server -f "k3s-$BACKEND-pdb.json"
+```
+
+从更新前开始经原入口持续发起已授权的只读请求，记录状态、内容和耗时。预检通过后在发布包目录执行。
+
+```bash
+kubectl -n "$SITE_NAMESPACE" apply -f "k3s-$BACKEND-pdb.json"
+kubectl -n "$SITE_NAMESPACE" patch deployment "$BACKEND" --type strategic --patch-file "k3s-$BACKEND-deployment-patch.json"
+kubectl -n "$SITE_NAMESPACE" rollout status "deployment/$BACKEND" --timeout=5m
+kubectl -n "$SITE_NAMESPACE" get endpointslices -l "kubernetes.io/service-name=$BACKEND"
+kubectl -n "$SITE_NAMESPACE" get "pdb/$BACKEND"
+```
+
+滚动时最多多起一个 Pod，新副本连续就绪 15 秒后计入可用，后续替换带钩子的 Pod 时预留 10 秒供路由摘除。首次启用时旧 Pod 仍沿用旧退出策略。确认两端均就绪、进程独立续租，按请求 ID 核对两端业务响应。出现回归时停止后续模块，按留存清单恢复原模板、副本数和策略，撤回本次新增的 PDB，复验入口。仅回退 ReplicaSet 无法恢复副本数与滚动策略。
+
 ## 有界 Worker 资源伸缩
 
 发布包根据冻结的 platform 镜像清单，为 `meta-worker`、`transfer-bounded-worker`、`quality-worker`、`security-worker` 中实际交付的服务生成各自的伸缩清单。每个服务分别选择启用。continuous Worker 的在途同步会话需要另行验证 checkpoint、退避和恢复；此有界任务配置只用于上述四种 Worker。
 
 参与调度的节点须已加载本次发布的原生镜像，集群须提供资源指标 API。Deployment 名、容器名和 Pod 标签 `app.kubernetes.io/name` 均使用该 Worker 的服务名。先用 `kubectl top nodes` 和 `kubectl top pods` 核对指标与可调度容量。空库先完成 System 引导、模块声明发布和对应 Backend 初始化，再启动 Worker；Backend Ready 后确认 Worker 已登记并持续上报。各进程使用独立身份，按 System 登记资格和本模块执行租约领取任务。
+
+滚动时新 Pod 连续 Ready 50 秒后才计入可用，留出 System 登记和多次心跳的时间。无业务就绪探针的 Worker 仍须单独核对进程资格和任务领取。启用 HPA 前检查选择器命中的旧 Pod，已结束且缺少资源请求的记录也可能导致控制器报 `FailedGetResourceMetric`。遇到此错误先按事件核实 Pod 名称、UID、终态和资源请求，再按现场保留策略处理。观察两个副本的空闲用量之和是否低于单副本的 CPU 和内存目标，持续高于任一目标时会保留多个副本。
 
 在发布包目录执行，以下示例为 Transfer 的有界 Worker：
 
@@ -425,6 +451,14 @@ cat status.json
 LaunchAgent 每 60 秒探测一次。只有同一个 Lima 宿主代理连续三轮报告运行中、来宾命令均失败且最近 45 秒内有 VZ 明确的 error 状态，才在复核后正常停启原实例。停机未确认时不再启动，禁止强停。尝试前持久化一小时冷却时间。下一轮检查来宾和 K3s 的 `/readyz`，状态写入 `status.json`，状态变化写入 macOS 系统日志。控制面未就绪、单纯连接超时、正常停机均不会触发重启。用户登出或宿主断电期间不提供恢复。
 
 维护前在该目录执行 `touch maintenance`，等下一轮显示 `maintenance` 再开始停机。维护完成、确认虚拟机正常后移除该标记。卸载时先进入维护，再执行 `launchctl bootout "gui/$(id -u)/com.addp.k3s-lima-watch"` 并移走对应的 `~/Library/LaunchAgents/com.addp.k3s-lima-watch.plist`。保留状态文件和最近一次恢复记录。用 `make test-k3s-release` 验证判定逻辑，不对现场注入故障。
+
+### WireGuard 转发恢复
+
+仅在来宾 `addp0` 有一个持续保活的对端、Lima 为该端口配置了唯一的同端口 UDP 转发且绑定具体 IPv4 地址时启用。在上述私有目录执行 `touch watch-wireguard`，运行 `/usr/bin/python3 k3s-lima-watch.py probe` 核对转发地址和最近握手秒数。删除标记即可单独关闭此检查。启用后每轮结果见 `status.json`。
+
+仅当控制面健康、握手从未成功或已超过 240 秒、当前宿主代理缺少监听且本机能绑定该地址和端口时，记录 `forward-missing`。同一代理和地址连续两轮满足条件并通过即时复核后，仅重启该来宾内的 `lima-guestagent.service` 来重新登记转发。来宾代理重连时该实例的其他转发可能短暂中断。尝试前单独记录一小时冷却时间，下一轮重新核实监听和握手。该路径不重启虚拟机或 K3s，遵守同一维护标记。
+
+监听存在但握手过期时记录 `peer-stale`，检查对端和网络。地址未恢复或端口被占用时记录 `forward-unavailable`。无法确认规则、握手或监听时记录 `network-unknown`。这些状态只报告，均不触发恢复。恢复后另查两个节点的 Ready 状态、业务 Deployment 就绪数和原 HTTPS 入口。
 
 ### 扩容与时钟检查
 

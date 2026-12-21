@@ -15,14 +15,18 @@ import (
 // SourceGrantFilter narrows the management list, not the effective-access verdict.
 // Recipient type and ID match a direct Grant, without expanding organization members.
 type SourceGrantFilter struct {
-	TableSearch   string
-	CatalogPath   *engineplugin.EngineCatalogPath
-	RecipientType string
-	RecipientID   int64
-	State         string
+	EffectiveWrite bool
+	TableSearch    string
+	CatalogPath    *engineplugin.EngineCatalogPath
+	RecipientType  string
+	RecipientID    int64
+	State          string
 }
 
 func (f SourceGrantFilter) Validate() error {
+	if f.EffectiveWrite && (f.CatalogPath == nil || f.RecipientType != "user" || f.RecipientID <= 0 || f.State != "") {
+		return commonapi.ErrBadRequest
+	}
 	switch f.State {
 	case "", "active", "revoked", "expired":
 	default:

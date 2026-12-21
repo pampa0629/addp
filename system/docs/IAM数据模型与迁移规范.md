@@ -6,6 +6,16 @@
 
 租户功能权限收敛：Role Assignment 只支持 Platform / Tenant，租户角色与分配请求不接收组织范围字段。旧部门／项目组分配先保留完整审计再退役，不升格为租户授权；范围目录、AuthContext 与数据库约束同步收敛。部门、项目组、部门层级、账号与全部组织成员关系保持原事实，源数据 Grant 与 Catalog 业务授权不在此次 IAM 收敛中改写。
 
+## PostgreSQL 与 MySQL 关系表写入
+
+PostgreSQL 358、MySQL IAM 49 与授权目录 19 沿用 `engine_access_grants` 和撤销记录。已有读取授权、NFS 目录新建和 CDC 专项批准不变。升级只登记租户可配置的 `system.engine_access_grant.approve`，不向内置角色、历史任务或已有授权对象补权。
+
+- 签发沿用 `POST /api/v1/system/engines/{id}/access_grants`，每个动作独立提交。除现有办理权限和引擎管理范围外，关系表写入还须具备上述批准权限。整引擎、指定 schema 或 MySQL database 使用递归节点。精确表提交 Meta 指纹和预期边界摘要，System 将核实后的边界与登记连接版本及当前原生表身份一起计算摘要。
+- 个人、部门及项目组均可获得「创建」（父范围新建、修改结构、删除整表）及「写入」（插入、更新、删除记录及覆盖）。创建涵盖范围内他人创建的表。仅 `drop` 动作要求显式提交 `confirm_drop_grant=true`，与授权动作一起审计，不能用来确认实际删表。历史授权按原动作生效。
+- 管理人员可在同路径 GET 传 `effective_write=true`、`recipient_type=user`、`recipient_id` 和 JSON `catalog_path`。按动作归并当前来源，`inspection.sources` 保留原接收方、路径、期限及撤销所需的 `request_id`。新建只在父范围查询。普通列表中的 `write_unverified` 仅显示规则，未核验目标。历史查询不接受 `effective_write`。
+- 精确表核验仅支持可识别的 PostgreSQL 普通持久表及 MySQL InnoDB 表。分别核对集群、库、命名空间和表 OID，或实例 UUID 和 InnoDB 表 ID。现有连接不能读取 `pg_control_system()` 或 `information_schema.innodb_tables`、名称无法精确对应或表已不存在时，返回无法核验，不替管理员扩大数据库权限。原生身份变化后需重新确认，父范围授权仍可独立匹配。
+- 用 `POST /api/v1/system/engines/{id}/access_grants/{request_id}/revoke` 撤销所选来源，再查当前剩余来源。无需连接已失联的目标库即可撤销。管理查询不发放凭据，也不替代执行前和提交前的授权核验。
+
 ## Develop 定时受控文件子执行（2026-11-17）
 
 新增前向迁移 `000302_develop_scheduled_file_inputs.up.sql`，替换同一 `guard_develop_file_authorization`，允许已有 Orchestrator 定时父执行派生只读文件子执行；根 Develop 仍仅手动。父子触发方式必须一致，仍绑定同租户真实 User／Membership／授权版本、原 running orchestration 的有效租约及原 pending／running 子执行。原 Scope、完整来源、固定预算和无覆盖保存约束不变；不发布 Permission、不绑定角色、不改 Grant、不补造历史来源，也不修改已应用迁移。签发及实际读取继续由 System 复核当前权限、源规则与冻结版本。标准验证复用 `develop-file-inputs` 前向升级及 `develop-file-authorization` 的真实 PostgreSQL 分组；Develop 原 Owner PostgreSQL 门禁验证入队及原父 claim 冻结。

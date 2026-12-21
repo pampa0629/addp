@@ -54,6 +54,16 @@ type GrantFulfillmentService struct {
 	now     func() time.Time
 }
 
+var errGrantAttemptSuperseded = errors.New("grant fulfillment attempt superseded")
+
+// A slow Catalog or Workbench call can finish after a retry or revocation.
+// Only the attempt that still owns this state may write its result.
+func grantAttempt(db *gorm.DB, a *models.Authorization) *gorm.DB {
+	return db.Model(&models.Authorization{}).
+		Where("tenant_id = ? AND id = ? AND status = ? AND fulfillment_attempt = ?",
+			a.TenantID, a.ID, a.Status, a.FulfillmentAttempt)
+}
+
 func NewGrantFulfillmentService(db *gorm.DB, catalog *commonClient.CatalogClient, owner *commonClient.WorkbenchResourceGrantClient) *GrantFulfillmentService {
 	return &GrantFulfillmentService{
 		db: db, catalog: catalogGrantResolver{client: catalog}, owner: workbenchGrantOwnerClient{client: owner},
@@ -86,6 +96,9 @@ func (s *GrantFulfillmentService) ReconcileOnce(ctx context.Context) (bool, erro
 		return false, err
 	}
 	if err := s.ensureTarget(ctx, authorization); err != nil {
+		if errors.Is(err, errGrantAttemptSuperseded) {
+			return true, nil
+		}
 		s.recordFailure(authorization, err)
 		return true, err
 	}
@@ -101,8 +114,7 @@ func (s *GrantFulfillmentService) ReconcileOnce(ctx context.Context) (bool, erro
 		_, err = s.owner.FulfillAssetGrant(ctx, uint(authorization.TenantID), authorization.ID, request)
 		if err == nil {
 			now := s.now()
-			err = s.db.WithContext(ctx).Model(&models.Authorization{}).
-				Where("id = ? AND status = ?", authorization.ID, models.AuthorizationStatusPending).
+			err = grantAttempt(s.db.WithContext(ctx), authorization).
 				Updates(map[string]any{
 					"status": models.AuthorizationStatusEffective, "fulfilled_at": now,
 					"fulfillment_last_error": "", "next_attempt_at": nil,
@@ -112,8 +124,7 @@ func (s *GrantFulfillmentService) ReconcileOnce(ctx context.Context) (bool, erro
 		_, err = s.owner.RevokeAssetGrant(ctx, uint(authorization.TenantID), authorization.ID, request)
 		if err == nil {
 			now := s.now()
-			err = s.db.WithContext(ctx).Model(&models.Authorization{}).
-				Where("id = ? AND status = ?", authorization.ID, models.AuthorizationStatusRevocationPending).
+			err = grantAttempt(s.db.WithContext(ctx), authorization).
 				Updates(map[string]any{
 					"status": models.AuthorizationStatusRevoked, "revoked_at": now,
 					"fulfillment_last_error": "", "next_attempt_at": nil,
@@ -203,8 +214,12 @@ func (s *GrantFulfillmentService) ensureTarget(ctx context.Context, authorizatio
 		"target_module": grantTargetModuleWorkbench, "target_resource_type": grantTargetResourceDataApplication,
 		"target_resource_id": resourceID.String(),
 	}
-	if err := s.db.WithContext(ctx).Model(&models.Authorization{}).Where("id = ?", authorization.ID).Updates(updates).Error; err != nil {
-		return err
+	result := grantAttempt(s.db.WithContext(ctx), authorization).Updates(updates)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return errGrantAttemptSuperseded
 	}
 	authorization.TargetModule = grantTargetModuleWorkbench
 	authorization.TargetResourceType = grantTargetResourceDataApplication
@@ -220,7 +235,7 @@ func (s *GrantFulfillmentService) recordFailure(authorization *models.Authorizat
 	if len(message) > 2000 {
 		message = message[:2000]
 	}
-	_ = s.db.Model(&models.Authorization{}).Where("id = ?", authorization.ID).
+	_ = grantAttempt(s.db, authorization).
 		Update("fulfillment_last_error", message).Error
 }
 
