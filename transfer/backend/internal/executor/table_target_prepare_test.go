@@ -117,7 +117,7 @@ func TestCreatedCommitEvidenceComesOnlyFromSuccessfulProviderSession(t *testing.
 			metrics, err := exec.Execute(t.Context(), plan)
 			wantFailure := scenario == "close_error" || scenario == "before_commit_error" || scenario == "after_commit_error"
 			wantFact := scenario == "created_proven" || scenario == "after_commit_error"
-			if (err != nil) != wantFailure || metrics == nil || metrics.TargetCreatedAndCommitted != wantFact {
+			if (err != nil) != wantFailure || metrics == nil || metrics.TargetCreatedAndCommitted != wantFact || (metrics.TargetTableDigest != "") != wantFact {
 				t.Fatalf("Provider fact lost/fabricated: scenario=%s metrics=%+v error=%v", scenario, metrics, err)
 			}
 			if writer.sessionPreparation != preparation {

@@ -15,6 +15,7 @@ import (
 // TransferProductionReceipt is owner evidence, never an Allow or an assertion
 // of initial-Grant eligibility. System must independently resolve Meta and IAM.
 type TransferProductionReceipt struct {
+	CreatedTableDigest   string                         `json:"created_table_digest,omitempty"`
 	TargetEngineVersion  int64                          `json:"target_engine_version,string" swaggertype:"string"`
 	SchemaVersion        string                         `json:"schema_version"`
 	TenantID             int64                          `json:"tenant_id,string" swaggertype:"string"`
@@ -53,7 +54,7 @@ func (r TransferProductionReceipt) ProductionEvidence() production.Receipt {
 	}
 	result := production.Receipt{Reference: production.Reference{Owner: "transfer", ExecutionID: r.ExecutionID, ResultID: r.ExecutionID},
 		TargetEngineVersion: r.TargetEngineVersion, RetryOfExecutionID: r.RetryOfExecutionID, TenantID: r.TenantID, Attempt: r.Attempt, OperationID: r.ExecutionID, CommittedAt: r.CommittedAt,
-		Primary: r.Target, Objects: []production.CommittedObject{{Target: r.Target, Created: r.CreatedAndCommitted}}, Sources: sources}
+		Primary: r.Target, Objects: []production.CommittedObject{{Target: r.Target, Created: r.CreatedAndCommitted, CreatedTableDigest: r.CreatedTableDigest}}, Sources: sources}
 	if r.UserOrigin != nil {
 		result.Origin = &production.UserOrigin{PrincipalID: r.UserOrigin.PrincipalID, MembershipID: r.UserOrigin.TenantMembershipID, AuthorizationVersion: r.UserOrigin.AuthorizationVersion}
 	}

@@ -416,36 +416,59 @@ func (s *EntryService) List(ctx context.Context, tenantID int64, access EntryAcc
 	return result, nil
 }
 
+// Keep SQL batches independent of the search provider's response size.
+const searchVisibilityBatchSize = 2000
+
 func readSearchPage(query *gorm.DB, candidates []uuid.UUID, result *EntryListResult) error {
-	// Query only identities across the ranked set. Load full entries for the
-	// requested page, keeping the first occurrence of each visible hit.
-	visible := make(map[uuid.UUID]bool)
-	for batch := range slices.Chunk(candidates, catalogSearchBatchSize) {
+	// Track each candidate once across batches. A true value marks a
+	// visible hit in a batch that can contribute to the requested page.
+	visible := make(map[uuid.UUID]bool, len(candidates))
+	batch := make([]string, 0, min(len(candidates), searchVisibilityBatchSize))
+	page := make([]uuid.UUID, 0, result.PageSize)
+	order := make(map[uuid.UUID]int, result.PageSize)
+	for hits := range slices.Chunk(candidates, searchVisibilityBatchSize) {
+		batch = batch[:0]
+		for _, id := range hits {
+			if _, seen := visible[id]; !seen {
+				visible[id] = false
+				// Bind canonical strings directly to avoid per-ID driver conversions.
+				batch = append(batch, id.String())
+			}
+		}
+		if len(batch) == 0 {
+			continue
+		}
+		check := query.Session(&gorm.Session{}).Where("entries.id IN ?", batch)
+		// Even if all remaining IDs in this batch match, it may end
+		// before the requested page. Avoid multiplying an untrusted page.
+		lastPage := totalPages(result.Total+int64(len(batch)), result.PageSize)
+		if lastPage < result.Page || len(page) == result.PageSize {
+			// Each entry has at most one current binding.
+			var count int64
+			if err := check.Count(&count).Error; err != nil {
+				return fmt.Errorf("count Catalog search candidates: %w", err)
+			}
+			result.Total += count
+			continue
+		}
 		var ids []uuid.UUID
-		if err := query.Session(&gorm.Session{}).Where("entries.id IN ?", batch).Pluck("entries.id", &ids).Error; err != nil {
+		if err := check.Pluck("entries.id", &ids).Error; err != nil {
 			return fmt.Errorf("check Catalog search candidates: %w", err)
 		}
 		for _, id := range ids {
 			visible[id] = true
 		}
-	}
-	result.Total = int64(len(visible))
-	page := make([]uuid.UUID, 0, result.PageSize)
-	order := make(map[uuid.UUID]int, result.PageSize)
-	position := 0
-	for _, id := range candidates {
-		if !visible[id] {
-			continue
-		}
-		delete(visible, id)
-		if position/result.PageSize == result.Page-1 {
-			order[id] = len(page)
-			page = append(page, id)
-			if len(page) == result.PageSize {
-				break
+		for _, id := range hits {
+			if !visible[id] {
+				continue
 			}
+			visible[id] = false // Consume only the first occurrence.
+			if int(result.Total)/result.PageSize == result.Page-1 {
+				order[id] = len(page)
+				page = append(page, id)
+			}
+			result.Total++
 		}
-		position++
 	}
 	if len(page) == 0 {
 		return nil

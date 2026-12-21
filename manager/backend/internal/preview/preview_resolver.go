@@ -1342,7 +1342,7 @@ func (req *PreviewResolverRequest) RequiresObjectPreviewVisibility() bool {
 	}
 	if req.Engine.EngineType == "nfs" && isContentFileItemType(req.ItemType) {
 		switch formatNameFromMetaAttributes(req.MetadataAttributes()) {
-		case "tiff", "kml", "kmz", "netcdf":
+		case "tiff", "kml", "kmz", "netcdf", "html":
 			return true
 		}
 	}

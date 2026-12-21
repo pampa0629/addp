@@ -86,6 +86,7 @@ func sourceGrantView(row *sourceGrant) SourceGrantView {
 }
 
 type CreateIndependentGrantInput struct {
+	ConfirmDropGrant           bool
 	Actor                      Actor
 	EngineID                   int64
 	RequestID                  uuid.UUID
@@ -101,13 +102,21 @@ type CreateIndependentGrantInput struct {
 }
 
 func prepareIndependentGrant(input CreateIndependentGrantInput) (*sourceGrant, error) {
+	// Confirmation belongs to this specific grant, never to a later DDL execution.
+	if input.ConfirmDropGrant != (input.Action == "drop") {
+		return nil, commonapi.ErrBadRequest
+	}
 	if err := validateIndependentGrantTarget(input); err != nil {
 		return nil, commonapi.ErrBadRequest
 	}
 	path, err := encodeIndependentGrantTarget(input.CatalogPath, input.NodeRecursive)
 	expires, expiryErr := shared.NormalizeSharingExpiry(input.ExpiryMode, input.ExpiresAt)
 	segments := input.CatalogPath.Segments
-	if input.Action == shared.SourceAccessCreate {
+	if isTableWrite(input.Action, input.CatalogPath) {
+		if !validTableWriteGrant(input.CatalogPath, input.NodeRecursive, input.Action, input.RecipientType) {
+			return nil, commonapi.ErrBadRequest
+		}
+	} else if input.Action == shared.SourceAccessCreate {
 		if input.NodeRecursive == nil || *input.NodeRecursive || len(segments) < 2 || segments[len(segments)-1].Kind != engineplugin.EngineCatalogKindDirectory ||
 			input.RecipientType != "user" || input.ExpiryMode != shared.SharingExpiryAtTime {
 			return nil, commonapi.ErrBadRequest
@@ -139,7 +148,7 @@ func independentReadTargetSegment(segment engineplugin.EngineCatalogSegment) boo
 func sameIndependentGrant(a, b *sourceGrant) bool {
 	return a.ApprovalMode == approvalModeIndependent && a.CatalogRequestID == nil &&
 		a.RequestID == b.RequestID && a.TenantID == b.TenantID && a.EngineID == b.EngineID && equalJSON(a.CatalogPath, b.CatalogPath) &&
-		a.ItemFingerprint == b.ItemFingerprint && a.BoundaryHash == b.BoundaryHash && sameOptionalBool(a.NodeRecursive, b.NodeRecursive) &&
+		a.ItemFingerprint == b.ItemFingerprint && (a.BoundaryHash == b.BoundaryHash || sameWriteConfirmation(a, b)) && sameOptionalBool(a.NodeRecursive, b.NodeRecursive) &&
 		a.RecipientType == b.RecipientType && a.RecipientID == b.RecipientID &&
 		a.Action == b.Action && a.OperatorPrincipalID == b.OperatorPrincipalID && a.OperatorMembershipID == b.OperatorMembershipID &&
 		a.Reason != nil && b.Reason != nil && *a.Reason == *b.Reason &&
@@ -184,11 +193,24 @@ func (s *Service) CreateIndependentGrant(ctx context.Context, input CreateIndepe
 		return nil, err
 	}
 	var result *SourceGrantView
+	permissions := []string{authorization.PermissionSystemEngineAccessGrantCreate}
+	write := isTableWrite(input.Action, input.CatalogPath)
+	if write {
+		permissions = append(permissions, authorization.PermissionSystemEngineAccessGrantApprove)
+	}
 	// Authenticate before source IO or history lookup. Historical replay needs
 	// current operator qualification, not a running source or current recipient.
-	err = s.withEngineManagementScope(ctx, input.Actor, input.EngineID, authorization.PermissionSystemEngineAccessGrantCreate, false,
-		func(tx *Repository, check func() error) error {
-			if err := tx.checkSourceAccessAction(ctx, row.TenantID, row.EngineID, row.Action); err != nil {
+	err = s.withEngineManagementRecipientScope(ctx, input.Actor, input.EngineID, permissions, false, nil,
+		func(tx *Repository, check func() error, _ *lockedFulfillmentRecipient) error {
+			if write {
+				engine, err := tx.engine(ctx, row.TenantID, row.EngineID, false)
+				if err != nil {
+					return err
+				}
+				if !validWritePath(engine.EngineType, input.CatalogPath) {
+					return commonapi.ErrBadRequest
+				}
+			} else if err := tx.checkSourceAccessAction(ctx, row.TenantID, row.EngineID, row.Action); err != nil {
 				return err
 			}
 			prior, err := tx.matchIndependentGrant(ctx, row)
@@ -204,12 +226,13 @@ func (s *Service) CreateIndependentGrant(ctx context.Context, input CreateIndepe
 	if err != nil || result != nil {
 		return result, err
 	}
-	engineVersion, err := s.verifyNewIndependentGrantTarget(ctx, input, row)
+	verified := *row
+	engineVersion, err := s.verifyNewIndependentGrantTarget(ctx, input, &verified)
 	if err != nil {
 		return nil, err
 	}
 	recipient := &fulfillmentRequest{TenantID: row.TenantID, RecipientType: row.RecipientType, RecipientID: row.RecipientID}
-	err = s.withEngineManagementRecipientScope(ctx, input.Actor, input.EngineID, authorization.PermissionSystemEngineAccessGrantCreate, true, recipient,
+	err = s.withEngineManagementRecipientScope(ctx, input.Actor, input.EngineID, permissions, true, recipient,
 		func(tx *Repository, check func() error, subject *lockedFulfillmentRecipient) error {
 			if err := tx.lockAccessRequest(ctx, row.RequestID); err != nil {
 				return err
@@ -242,7 +265,11 @@ func (s *Service) CreateIndependentGrant(ctx context.Context, input CreateIndepe
 				if row.NodeRecursive == nil && (engine.EngineType == "iceberg_rest") != authorizationfacts.IsIcebergTarget(input.CatalogPath) {
 					return commonapi.ErrBadRequest
 				}
-				if !sourceAccessActionSupported(row.Action, engine.EngineType) || (row.NodeRecursive != nil && !authorizationfacts.NodeIdentityMatchesEngine(engine.EngineType, input.CatalogPath)) {
+				if write {
+					if !validWritePath(engine.EngineType, input.CatalogPath) {
+						return commonapi.ErrBadRequest
+					}
+				} else if !sourceAccessActionSupported(row.Action, engine.EngineType) || (row.NodeRecursive != nil && !authorizationfacts.NodeIdentityMatchesEngine(engine.EngineType, input.CatalogPath)) {
 					return commonapi.ErrBadRequest
 				}
 				if engine.Version != engineVersion {
@@ -263,7 +290,7 @@ func (s *Service) CreateIndependentGrant(ctx context.Context, input CreateIndepe
 			if err := checkNew(); err != nil {
 				return err
 			}
-			if err := tx.insertSourceGrant(ctx, row); err != nil {
+			if err := tx.insertSourceGrant(ctx, &verified); err != nil {
 				return err
 			}
 			audit := input.Audit
@@ -275,14 +302,14 @@ func (s *Service) CreateIndependentGrant(ctx context.Context, input CreateIndepe
 				ModuleName: "system", EntityType: "engine_access_grant", EntityID: row.RequestID.String(),
 				Details: map[string]any{"request_id": row.RequestID, "engine_id": row.EngineID, "approval_mode": row.ApprovalMode,
 					"catalog_path": input.CatalogPath, "node_recursive": row.NodeRecursive, "recipient_type": row.RecipientType, "recipient_id": row.RecipientID,
-					"action": row.Action, "expiry_mode": row.ExpiryMode, "expires_at": row.ExpiresAt, "reason": *row.Reason},
+					"action": row.Action, "confirm_drop_grant": input.ConfirmDropGrant, "expiry_mode": row.ExpiryMode, "expires_at": row.ExpiresAt, "reason": *row.Reason},
 			}); err != nil {
 				return err
 			}
 			if err := checkNew(); err != nil {
 				return err
 			}
-			result, err = tx.sourceGrantHistory(ctx, row)
+			result, err = tx.sourceGrantHistory(ctx, &verified)
 			return err
 		})
 	if err != nil {
@@ -357,7 +384,7 @@ ORDER BY history_page.granted_at DESC, history_page.request_id DESC
 }
 
 func (s *Service) ListSourceGrants(ctx context.Context, actor Actor, engineID int64, page, size int, filter SourceGrantFilter) ([]SourceGrantView, int64, error) {
-	if page <= 0 || size <= 0 || size > 100 || page > int(^uint(0)>>1)/size {
+	if filter.EffectiveWrite || page <= 0 || size <= 0 || size > 100 || page > int(^uint(0)>>1)/size {
 		return nil, 0, commonapi.ErrBadRequest
 	}
 	if err := filter.ValidateForEngine(engineID); err != nil {

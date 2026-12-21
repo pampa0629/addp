@@ -16,7 +16,7 @@ import (
 )
 
 const mysqlIAMFoundationOwner = "system_iam_foundation"
-const mysqlIAMFoundationVersion int64 = 48
+const mysqlIAMFoundationVersion int64 = 49
 
 //go:embed mysql_iam/*.sql mysql_module_registry/*.sql mysql_engine_catalog/*.sql mysql_target_locks/*.sql mysql_source_grant_catalog/*.sql mysql_engine_delegations/*.sql mysql_cleanup/*.sql mysql_execution_authorization/*.sql mysql_search_authorization/*.sql oceanbase_iam/*.sql
 var mysqlIAMFoundationSQL embed.FS
@@ -100,7 +100,7 @@ func MigrateMySQLEngineDelegations(db *gorm.DB) error {
 }
 
 const mysqlSourceGrantCatalogOwner = "system_source_grant_catalog"
-const mysqlSourceGrantCatalogVersion = 17
+const mysqlSourceGrantCatalogVersion = 19
 
 //go:embed mysql_source_grant_node.sql
 var mysqlSourceGrantNode string
@@ -306,7 +306,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			if err != nil {
 				return err
 			}
-			type sourceIdentityMode struct{ Grant, Iceberg, Parquet, NativeDataset, OceanBase, NetCDF, TableFile, Index, Keyspace, Topic bool }
+			type sourceIdentityMode struct{ Grant, Iceberg, Parquet, NativeDataset, OceanBase, NetCDF, TableFile, Index, Keyspace, Topic, HTML bool }
 			receiptMode := sourceIdentityMode{}
 			wholeItemMode := sourceIdentityMode{Grant: true, Iceberg: true, Parquet: true, NativeDataset: true}
 			render := func(mode sourceIdentityMode) (string, error) {
@@ -391,6 +391,12 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			}
 			retired = append(retired, retiredGuard{"source_grant_keyspace_item_target", oldKeyspace})
 			wholeItemMode.Topic = true
+			oldTopic, err := render(wholeItemMode)
+			if err != nil {
+				return err
+			}
+			retired = append(retired, retiredGuard{"source_grant_topic_item_target", oldTopic})
+			wholeItemMode.HTML = true
 			wholeItem, err := render(wholeItemMode)
 			if err != nil {
 				return err
@@ -623,7 +629,7 @@ func retireExecutionTrigger(conn *gorm.DB, statement string) error {
 // Replace the unnamed action check on the original Grant table. Retain the
 // operator version check and the existing node shape and identity guards.
 func installCreateGrantAction(conn *gorm.DB) error {
-	const name = "ck_source_grant_action"
+	const name = "ck_table_write_grant_action"
 	var names []string
 	if err := conn.Raw(`SELECT t.constraint_name FROM information_schema.table_constraints t
  JOIN information_schema.check_constraints c ON c.constraint_schema=t.constraint_schema AND c.constraint_name=t.constraint_name
@@ -642,10 +648,17 @@ func installCreateGrantAction(conn *gorm.DB) error {
 		}
 		previous = candidate
 	}
-	const add = `ADD CONSTRAINT ck_source_grant_action CHECK ((operator_authorization_version>0 AND
+	const add = `ADD CONSTRAINT ck_table_write_grant_action CHECK ((operator_authorization_version>0 AND
  (action IN ('read','metadata_read') OR
  (action='create' AND approval_mode='independent' AND recipient_type='user'
  AND expiry_mode='at_time' AND node_recursive=0
- AND JSON_UNQUOTE(JSON_EXTRACT(catalog_path,'$.segments[last].kind'))='directory'))) IS TRUE)`
+ AND JSON_UNQUOTE(JSON_EXTRACT(catalog_path,'$.segments[last].kind'))='directory') OR
+ (approval_mode='independent' AND metadata_target IS NULL AND file_composition IS NULL AND scope_boundary IS NULL
+ AND catalog_path->>'$.segments[0].term'='server'
+ AND recipient_type IN ('user','department','project_group') AND action IN ('insert','update','delete','overwrite','create','alter_schema','drop')
+ AND (JSON_LENGTH(catalog_path,'$.segments')=1 OR catalog_path->>'$.segments[1].term' IN ('database','schema'))
+ AND ((node_recursive=1 AND JSON_LENGTH(catalog_path,'$.segments') IN (1,2)) OR
+ (node_recursive IS NULL AND action<>'create' AND JSON_LENGTH(catalog_path,'$.segments')=3
+ AND catalog_path->>'$.segments[2].term'='table'))))) IS TRUE)`
 	return schema.ReplaceMySQLCheck(conn, "engine_access_grants", previous, add, slices.Contains(names, name))
 }

@@ -54,7 +54,17 @@ var mysqlIAMSemanticV45 []byte
 //go:embed mysql_iam_v46.json
 var mysqlIAMDetectionV46 []byte
 
+//go:embed mysql_iam_v49.json
+var mysqlIAMTableWriteV49 []byte
+
 func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
+	if err := installMySQLIAMCatalogThrough48(tx, from); err != nil || from >= 49 {
+		return err
+	}
+	return installMySQLCatalogRevision(tx, mysqlIAMTableWriteV49)
+}
+
+func installMySQLIAMCatalogThrough48(tx *gorm.DB, from int64) error {
 	if err := installMySQLIAMCatalogThrough47(tx, from); err != nil || from >= 48 {
 		return err
 	}

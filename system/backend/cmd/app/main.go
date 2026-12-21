@@ -12,6 +12,7 @@ import (
 	commonConfig "github.com/addp/common/config"
 	"github.com/addp/common/dbbridge"
 	engineplugin "github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/starrocks"
 	"github.com/addp/common/engine/plugins/trino"
 	"github.com/addp/common/httptrace"
 	"github.com/addp/common/infra/bootstrap"
@@ -32,6 +33,13 @@ import (
 func Run(parent context.Context, listening func()) error {
 	// 加载配置
 	cfg := config.Load()
+	if cfg.StarRocksProbeCAFile != "" {
+		probe, err := starrocks.NewWithProbeCA(cfg.StarRocksProbeCAFile)
+		if err != nil {
+			return err
+		}
+		engineplugin.Register(probe)
+	}
 	if cfg.TrinoProbeCAFile != "" {
 		trinoPlugin, err := trino.NewWithProbeCA(cfg.TrinoProbeCAFile)
 		if err != nil {

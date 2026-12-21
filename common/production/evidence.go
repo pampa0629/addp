@@ -108,8 +108,9 @@ func ValidateEngineVersions(reads *plugin.QueryReadSet, versions []EngineVersion
 }
 
 type CommittedObject struct {
-	Target  plugin.EngineCatalogPath `json:"target"`
-	Created bool                     `json:"created"`
+	CreatedTableDigest string                   `json:"created_table_digest,omitempty"`
+	Target             plugin.EngineCatalogPath `json:"target"`
+	Created            bool                     `json:"created"`
 }
 
 // Receipt does not include parent status: committed results survive parent
@@ -143,6 +144,9 @@ func (r Receipt) Validate() error {
 	paths := make([]plugin.EngineCatalogPath, len(r.Objects))
 	primaryFound := false
 	for i, object := range r.Objects {
+		if object.CreatedTableDigest != "" && (!object.Created || !authorizationfacts.ValidItemFingerprint(object.CreatedTableDigest) || len(object.Target.Segments) != 3 || object.Target.Segments[2].Term != "table") {
+			return ErrEvidence
+		}
 		if object.Target.EngineID != r.Primary.EngineID {
 			return ErrEvidence
 		}

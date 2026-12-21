@@ -1,0 +1,9 @@
+services:
+  starrocks:
+    volumes:
+      - type: bind
+        source: ${STARROCKS_FE_TLS_DIR:?}
+        target: /run/addp-starrocks-tls
+        read_only: true
+        bind:
+          create_host_path: false

@@ -21,9 +21,11 @@ import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js'
 import { createAuthenticatedFetch, useAddpI18n } from '@common-ui'
 import { useAuthStore } from '@/store/auth'
 import { cameraFitDistanceForBox } from '@/utils/scene3dCamera.js'
+import { fetchOfflineModel } from '@/utils/offlineModel.js'
 import { fetchModel3DSource } from '@/utils/model3DSource.js'
 
 const props = defineProps({
+  offlineUrl: { type: String, default: '' },
   data: {
     type: Object,
     required: true
@@ -39,7 +41,7 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['view-state-change'])
-const { locale } = useAddpI18n()
+const { locale, t } = useAddpI18n()
 
 const viewportRef = ref(null)
 const loading = ref(false)
@@ -71,7 +73,7 @@ const modelURL = computed(() => {
   return content.value?.url || objectData.value?.url || ''
 })
 
-const sourceURL = computed(() => modelURL.value)
+const sourceURL = computed(() => props.offlineUrl || modelURL.value)
 const modelSourceFormat = computed(() => String(
   modelInfo.value?.format ||
   metadata.value?.format ||
@@ -80,6 +82,7 @@ const modelSourceFormat = computed(() => String(
   ''
 ).trim().toLowerCase())
 const modelLoadFormat = computed(() => {
+  if (props.offlineUrl) return 'glb'
   const renderSource = String(metadata.value?.render_source || content.value?.render_source || '').trim()
   const artifactFormat = String(modelInfo.value?.artifact_format || metadata.value?.artifact_format || '').trim().toLowerCase()
   const contentType = String(objectData.value?.content_type || content.value?.content_type || '').trim().toLowerCase()
@@ -120,10 +123,11 @@ function ensureScene() {
   el.appendChild(renderer.domElement)
 
   controls = new OrbitControls(camera, renderer.domElement)
-  controls.enableDamping = true
+  controls.enableDamping = !props.offlineUrl
   controls.dampingFactor = 0.08
   controls.minDistance = MIN_CAMERA_DISTANCE
   controls.addEventListener('end', emitCameraViewState)
+  if (props.offlineUrl) controls.addEventListener('change', requestFrame)
 
   scene.add(new THREE.HemisphereLight(0xffffff, 0x4b5563, 1.7))
   const keyLight = new THREE.DirectionalLight(0xffffff, 1.8)
@@ -141,16 +145,21 @@ function ensureScene() {
   resizeObserver = new ResizeObserver(resize)
   resizeObserver.observe(el)
   resize()
-  animate()
+}
+
+function requestFrame() {
+  if (!animationFrame) animationFrame = window.requestAnimationFrame(animate)
 }
 
 function animate() {
+  animationFrame = 0
   if (!renderer || !scene || !camera) return
   controls?.update()
   updateCameraClipPlanes()
   camera.updateMatrixWorld()
   renderer.render(scene, camera)
-  animationFrame = window.requestAnimationFrame(animate)
+  // Offline scenes redraw only on a camera change, resize or new model.
+  if (!props.offlineUrl) requestFrame()
 }
 
 function resize() {
@@ -161,6 +170,7 @@ function resize() {
   renderer.setSize(width, height, false)
   camera.aspect = width / height
   camera.updateProjectionMatrix()
+  requestFrame()
 }
 
 function clearModel() {
@@ -372,13 +382,14 @@ function applyLoadedObject(object, generation) {
     if (!applyCameraViewState(props.viewState)) {
       fitCamera(activeObject)
     }
+    requestFrame()
   }
   loading.value = false
 }
 
 function handleModelLoadError(error, generation) {
   if (generation !== modelLoadGeneration) return
-  errorMessage.value = error?.message || '三维模型加载失败'
+  errorMessage.value = props.offlineUrl ? t('manager.explorer.embeddedFailed') : (error?.message || '三维模型加载失败')
   loading.value = false
 }
 
@@ -386,7 +397,8 @@ async function loadSourceBytes(url, generation, parse) {
   const controller = new AbortController()
   managedModelRequest = controller
   try {
-    const bytes = await fetchModel3DSource(url, authenticatedFetch, {
+    const fetchBytes = props.offlineUrl ? fetchOfflineModel : fetchModel3DSource
+    const bytes = await fetchBytes(url, authenticatedFetch, {
       origin: window.location.origin, signal: controller.signal, language: locale.value
     })
     if (generation !== modelLoadGeneration || !scene) return
@@ -402,7 +414,12 @@ async function loadSourceBytes(url, generation, parse) {
 
 function loadGLTFModel(url, generation) {
   return loadSourceBytes(url, generation, async bytes => {
-    const gltf = await new GLTFLoader().parseAsync(bytes, '')
+    const manager = props.offlineUrl ? new THREE.LoadingManager() : undefined
+    manager?.setURLModifier(resource => {
+      if (!resource.startsWith('blob:')) throw new Error()
+      return resource
+    })
+    const gltf = await new GLTFLoader(manager).parseAsync(bytes, '')
     return gltf.scene || gltf.scenes?.[0]
   })
 }
@@ -459,6 +476,7 @@ function disposeScene() {
   resizeObserver = null
   clearModel()
   controls?.removeEventListener?.('end', emitCameraViewState)
+  controls?.removeEventListener?.('change', requestFrame)
   controls?.dispose()
   renderer?.dispose()
   renderer?.domElement?.remove()

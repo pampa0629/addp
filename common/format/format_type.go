@@ -23,6 +23,7 @@ const (
 	FormatRTF      FormatType = "rtf"
 	FormatPPTX     FormatType = "pptx"
 	FormatWPS      FormatType = "wps"
+	FormatHTML     FormatType = "html"
 	FormatText     FormatType = "text"
 	FormatMarkdown FormatType = "markdown"
 

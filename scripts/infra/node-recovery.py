@@ -197,7 +197,25 @@ def recover(docker,project,env,signature,path):
     return 'source recovered; successful scraping requires Monitor verification'
 
 
-def manage(action,env,project,signature,operation):
+def check_rotation(path, docker, project, inputs, rotation):
+    saved = decode(private.read(path,0o600)[0])
+    current, items = snapshot(docker,project,inputs)
+    before, after = rotation
+    prior = persistent_inputs(saved['inputs'])
+    desired = persistent_inputs(inputs)
+    for name in ('ca.crt','server.crt'):
+        old, new = prior['tls'][name], desired['tls'][name]
+        if (old['sha256'] != hashlib.sha256(before[name]).hexdigest()
+                or new['sha256'] != hashlib.sha256(after[name]).hexdigest()
+                or old['metadata'][-3:] != new['metadata'][-3:]):
+            raise ValueError('Unexpected node certificate change')
+        prior['tls'][name] = new
+    if (dict(saved, inputs=prior) != dict(current, enabled=True, inputs=desired)
+            or not all(item['running'] for item in items.values())):
+        raise ValueError('Certificate activation requires the original running node installation')
+
+
+def manage(action,env,project,signature,operation,*,rotation=None):
     folder = state_directory()
     if action == 'recover':
         if env.get('ADDP_NODE_METRICS_ENABLED','false') == 'false':
@@ -207,9 +225,15 @@ def manage(action,env,project,signature,operation):
         path = folder/'installation.json'
         if action == 'recover':
             print('Node metrics: '+recover(deployment.Docker(env),project,env,signature,path)); return
+        if rotation is not None:
+            if action != 'up' or env.get('ADDP_NODE_METRICS_ENABLED') != 'true':
+                raise ValueError('Node certificate activation requires an enabled installation')
+            docker = deployment.Docker(env)
+            before = signature(env,docker)
+            check_rotation(path,docker,project,before,rotation)
         # Retire proof before applying changes, including a failed or interrupted up.
         write(path,{'enabled':False})
-        if action == 'up':
+        if action == 'up' and rotation is None:
             docker = deployment.Docker(env)
             before = signature(env,docker)
         operation()

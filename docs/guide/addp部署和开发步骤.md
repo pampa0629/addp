@@ -1,6 +1,6 @@
 # ADDP 部署和开发步骤
 
-本文是基础设施、源码开发、本地产品容器和生产部署的操作总入口。新增模块沿[新模块指南](../spec/addp新模块开发指南.md#阅读导航)和[开发与容器部署专题](../../scripts/docs/开发与容器部署.md)执行，本文只保留入口、顺序和边界。
+基础设施、源码开发与容器部署按下列顺序操作。新增模块见[新模块指南](../spec/addp新模块开发指南.md#阅读导航) · [开发与容器部署专题](../../scripts/docs/开发与容器部署.md)。
 
 ## 快速开始
 
@@ -10,13 +10,13 @@
 
 ### Node 工具链准备与诊断
 
-根 `.node-version` 是唯一 Node 主版本来源。安装对应稳定版后，在将要运行 ADDP 命令的同一环境执行：
+按根 `.node-version` 安装对应主版本的稳定版，在运行 ADDP 的同一环境执行预检。
 
 ```bash
 make dev-doctor
 ```
 
-该检查只报告实际 Node/npm 路径和版本，不安装依赖、不改锁文件、不启动服务。多版本机器可对单条命令指定已核验的 `PATH`，后续测试、构建和重启仍须在同一环境执行。预检通过不代表完整开发环境已验收。
+预检仅报告实际 Node/npm 路径和版本，不装依赖、不改锁文件、不启动服务。多版本机器可指定已核实的 `PATH`，测试、构建、重启均须沿用该环境。完整环境另验。
 
 ### 第一步: 启动基础设施 (必须首先执行)
 
@@ -48,13 +48,13 @@ bash scripts/dev/restart.sh -system
 
 开发启动的采集恢复与监控摘要遵循[运行观测规范的统一部署分组](../spec/addp平台运行观测规范.md#采集来源统一部署分组2026-11-04)。
 
-- **本地全量启动或重启**。使用无参数或 `-all` 的 `start.sh`／`restart.sh` 时，启动脚本在刷新部署事实前显式选择 host、infra、business 三个作用域，按[统一采集入口](../../scripts/infra/metrics-sources.py)的来源登记逐项核验，只恢复已启用且通过原安装校验的来源。健康来源保持原状。首次安装、迁移、账号或配置变更由部署者显式应用。[指标中心与来源](../../scripts/infra/docs/指标中心与来源.md)
+- **本地全量启动或重启**　`start.sh`／`restart.sh` 无参数或带 `-all` 时，刷新部署事实前按[统一采集入口](../../scripts/infra/metrics-sources.py)逐项核对 host、infra、business。只恢复已启用且符合原安装证明的来源，健康来源不动。首次安装、迁移、账号或配置变更由部署者[显式应用](../../scripts/infra/docs/指标中心与来源.md)。
 - **局部模块启动或重启**。单模块、多模块选择和 Hosted 精确进程入口均跳过这项跨来源恢复与末尾监控摘要。
-- **显式主机恢复**。只需恢复既有主机来源时，由部署者在仓库根目录运行 `./scripts/infra/host-metrics.sh recover`。安装证明必须有效，且只能启动完全匹配证明的既有停止容器。证明失效或组件缺失时须显式重新应用。仅选择 Infra／Business 的引擎恢复不处理主机。
+- **显式主机恢复**　部署者在仓库根运行 `./scripts/infra/host-metrics.sh recover`，只启动与有效证明完全匹配的既有停止容器。证明失效或组件缺失须重新应用。单独恢复 Infra／Business 不处理主机。
 
-恢复阶段正常只输出一行计数，失败时仅展开失败项及原因。全量启动末尾的只读摘要报告指标中心、控制入口，并逐来源合并本次恢复结果、当前运行状态与镜像可用性；恢复回执只保存在当次进程内存中，并单列本次启动中未通过的观测步骤。恢复或检查异常保留非零退出结果，业务仍继续启动。原采集镜像不可用或 Redis／MinIO 缺少当前私有卷工具声明时，即使容器正在运行也计为异常。状态检查不替代账号、配置与完整恢复核验；本次未通过的观测步骤仍按原输出处理。[启动观测失败排查](../../scripts/infra/docs/指标中心与来源.md#startup-observation-stage-failures)
+恢复只报计数，失败项展开原因。全量启动末尾只读汇总指标中心、控制入口、各来源本次恢复回执（仅进程内）、运行状态、镜像及失败步骤。原镜像不可用或 Redis／MinIO 缺当前私有卷工具声明时，运行中也报异常。恢复或检查异常保留非零退出，业务继续启动。状态不证明账号、配置或完整恢复有效。按[原输出排查](../../scripts/infra/docs/指标中心与来源.md#startup-observation-stage-failures)。
 
-历史本机全量启动复验核对了当轮末尾摘要的七类来源状态与失败提示。实际采样、主机关联和有效指标须在 Monitor 核对，隔离门禁与本机实操按各轮记录判定。[本机启动摘要复验](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#主机恢复的空dns表示差异误拒绝2026-11-05) · [采集恢复历史证据](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#source-lifecycle-history)
+本机实操核对七类来源状态与失败提示。采样、主机关联与指标有效性另查 Monitor。隔离门禁与实操分列于[本机启动摘要复验](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#主机恢复的空dns表示差异误拒绝2026-11-05) · [采集恢复历史证据](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#source-lifecycle-history)。
 
 模块依赖清单和 Asset 等例外统一见[模块选择启动指南](../../scripts/docs/模块选择启动指南.md#如何合并依赖)。普通模块选择保留 System Backend、Gateway 和 Console；Meta 和其他业务依赖按选择结果合并，不统一拉起全部模块前端。Engine Runtime 需[显式选择](../../scripts/docs/模块选择启动指南.md#显式选择-runtime-联调)，无参数全量启动和 Manager 自有 Raster Mosaic 的规则也见该节。
 
@@ -94,7 +94,7 @@ bash scripts/build/package.sh
 
 跨 Registry 推送与打包的先后顺序见[构建流程](../../scripts/docs/构建打包与推送.md#完整构建流程)，打包参数与产物见[部署包专题](../../scripts/build/README.md#packagesh)；上传故障从[镜像推送排查](addp常见故障排查.md#按现象查找)进入，不把包生成成功当作镜像已送达。
 
-代码交付前默认使用统一影响分析入口，不要等推送后的 CI 通知才补测试或构建适配：
+交付前按改动范围选择门禁。
 
 ```bash
 # 当前工作区：包含已跟踪和未跟踪改动
@@ -354,71 +354,9 @@ python3 monolith/deployment.py extension jupyter start
 
 #### 常规微服务部署
 
-本地和生产容器部署使用 `addp-infra`、`addp-platform`、`addp-runtimes` 三个 ADDP Compose project；业务数据引擎保留独立 `business` project。平台模块共用 `addp-platform` 生命周期，计算和 Notebook Runtime 由 `docker-compose.runtimes.yml` 独立启动，并与平台和 Infra 通过外部 `addp-network` 互访。SuperMap iServer 和 GeoServer 属于 `addp-runtimes` 的可选服务，分别显式启动和登记。本机通过各自回环端点接入 Service，平台启动不依赖这些容器。Docker Desktop 中看到的 project 分组不等于 System 模块或引擎注册表。
+本地与生产 Compose 各按项目启停。GeoServer 和 MapServer 另核登记、配置与访问。
 
-启停前核对容器的 Compose project 与工作区归属；固定 `container_name` 不能由多个 project 同时占用。平台与 Runtime 的标准停止入口保留数据卷，不删除 `addp-infra` 或 `business` 的数据卷；Infra 卷删除边界见[部署与项目隔离](../../scripts/infra/docs/部署与项目隔离.md#数据持久化)。
-
-源码开发、本地 Compose 和生产 Compose 三个启动入口均先等待 System 就绪，再使用所选模块制品发布声明。企业单模块升级可以独立使用同一发布接口。凭据准备与版本冲突处理见[模块声明发布契约](../spec/api/健康与平台控制面.md#第二阶段模块声明发布契约)。
-
-源码开发模式中的容器化 Runtime 仍由 `scripts/dev/` 启停，其项目标签用于 Docker Desktop 分组，不以生产 Compose 命令接管。
-
-```bash
-# 通过 Docker Compose 启动完整平台
-bash scripts/local/start.sh
-
-# 检查状态
-bash scripts/local/status.sh
-
-# 停止平台服务与内置 Runtime（保留 Infra 和数据卷）
-bash scripts/local/stop.sh
-```
-
-#### GeoServer 私有 PostGIS 图层的 REST 规则
-
-同一 GeoServer 可以承载多张 ADDP 地图。部署时先在 System 登记 GeoServer 和所绑定的 PostgreSQL 引擎。数据源管理员使用自己的 PostgreSQL 连接配置，在源数据库执行一次接入命令。命令生成该存储专用的随机账号、密码和授权配置文件。
-
-```sh
-PGSERVICE=business-owner python3 service/backend/internal/postgis/setup_delegation.py \
-  --engine-id "$GEOSERVER_ENGINE_ID" --source-engine-id "$SOURCE_ENGINE_ID" \
-  --reader "$STORE_READER" --schema "$SOURCE_SCHEMA" --output "$PRIVATE_CONFIG_FILE"
-```
-
-ADDP 引擎管理员在该 GeoServer 的编辑窗口导入授权配置并保存。文件由安装程序以仅当前操作系统用户可读写的权限生成，保存后应通过部署方的凭据管理方式处理。发布页只显示自动只读授权状态。已有读权的发布可直接复用。完整的引擎登记与发布条件见 [Service 架构说明](../../service/docs/service核心概念和架构设计.md)。
-
-安装账号需要能创建受限数据库登录角色，以及为该 schema 中的业务表授予读取权。函数绑定 schema 和存储只读账号，调用方不能改变授权目标。不同存储的委托使用不同 LOGIN。工作区预设私有读取规则，覆盖以后创建的图层。工作区内为 ADDP 保留 `addp-wms-` 名称前缀。专用账号仅可更新该存储此前缀下的要素类型。
-
-在 GeoServer 数据目录的 `security/rest.properties` 中，把精确路径规则放在会匹配这些路径的通配规则之前。下面以一个存储为例，按部署替换工作区、存储和专用角色。[GeoServer REST 安全配置](https://docs.geoserver.org/stable/en/user/security/rest/)
-
-```properties
-/rest/workspaces/example_workspace/datastores/example_store.json;GET=ADDP_WMS_READER,ROLE_ADMINISTRATOR
-/rest/workspaces/example_workspace/datastores/example_store/featuretypes/*.json;GET=ADDP_WMS_READER,ROLE_ADMINISTRATOR
-/rest/workspaces/example_workspace/datastores/example_store/featuretypes;POST=ADDP_WMS_READER,ROLE_ADMINISTRATOR
-/rest/workspaces/example_workspace/datastores/example_store/featuretypes/addp-wms-*.json;PUT=ADDP_WMS_READER,ROLE_ADMINISTRATOR
-/**;GET,HEAD,OPTIONS=ROLE_ADMINISTRATOR
-/**;POST,DELETE,PUT=ROLE_ADMINISTRATOR
-```
-
-#### 受管 MapServer
-
-部署管理员一次接入后，发布人从 ADDP 地图服务页选表并发布。Service 自动落实目标表读权、生成 Mapfile 并验证出图。发布、停用、恢复和自测均在 ADDP 完成。
-
-1. 准备专用目录 `ADDP_MAPSERVER_MAPS_DIR`。给 Service 写入权限，给 MapServer 容器内 `www-data` 读取和遍历权限。目录仅用于 ADDP 生成的地图配置，并随部署保留。
-2. 配置专用 PostgreSQL 渲染账号，先仅给目标数据库连接权，不预先授予业务表权限。通过 `ADDP_MAPSERVER_PGPASS_FILE` 注入 libpq 密码文件，使用精确主机、端口、数据库和渲染账号。通过 `ADDP_MAPSERVER_TOKEN_FILE` 注入独立随机令牌，例如使用 `openssl rand -hex 32` 后由部署密钥管理保存。两个输入文件均由部署管理员管理，容器以只读方式挂载。
-3. 在生产 Compose 发布环境导出 `ADDP_MAPSERVER_ENABLED=true`、上述三个路径和相应镜像配置，沿用标准发布准备及 `scripts/prod/start.sh`。生产使用 Runtime 内网地址 `http://mapserver:8080`。本机源码开发先以标准 `make build-images IMAGE_BUILD_ARGS='--services mapserver'` 准备镜像，再执行下方命令。原生 Service 从环境读取同一个 `ADDP_MAPSERVER_MAPS_DIR`。数据库在同机宿主回环监听时，原生开发配置 `ADDP_MAPSERVER_LOOPBACK_HOST=host.docker.internal`，libpq 密码文件使用容器实际访问的主机名。
-4. 在 System 的引擎管理中添加 `MapServer` 服务引擎，填写私有端点、令牌、已登记的 PostgreSQL 数据引擎 ID 和渲染账号。本机端点默认 `http://127.0.0.1:18093`。用本页 GeoServer 同一条 PostGIS 委托安装命令，将 `--engine-id` 换成此 MapServer 的引擎 ID，`--reader` 使用专用渲染账号。管理员在引擎编辑页导入并保存生成的授权文件。此时发布页可显示自动只读授权就绪。
-
-```bash
-docker compose -f docker-compose.runtimes.yml -f scripts/dev/docker-compose.mapserver.yml \
-  up -d --no-deps --wait mapserver
-```
-
-首期发布普通 PostGIS 点、线或面空间表，依赖已扫描的几何字段、EPSG、范围及单列整数主键。发布后的调用入口仍为 ADDP 的 `/wms/{serviceName}`。内部 Runtime 端口仅用于平台后台，Mapfile 和密码文件独立维护。[MapServer PostGIS 说明](https://mapserver.github.io/input/vector/postgis.html)
-
-本地 GeoServer 2.28.2 用 REST ACL API 新增规则后，实测通配规则被排到了精确规则前面，原来可读的图层元数据也返回了 `403`。保存后检查持久卷中的实际顺序，并复验原图层和新增图层。需要从磁盘重新加载时，可使用 GeoServer 的 [配置重载接口](https://docs.geoserver.org/stable/en/user/rest/api/reload/)。
-
-1. 用专用账号读取存储和两个要素类型的精确 REST 地址，确认均返回 `200`。验证要素类型列表仍按管理员规则限制访问。
-2. 为每张图层选定一组 `GetMap` 参数，确认专用账号返回 `200 image/png`。匿名请求应被拒绝，GeoServer 也可能以 HTTP `200` 返回 `LayerNotDefined` 异常 XML。
-3. 在 ADDP 发布两条 WMS，轮流停用和恢复。每次验证使用各自固定的地址和 `GetMap` 参数，确认停用时返回 `503`、另一条继续返回 `200 image/png`，恢复后原地址再次出图。
+[微服务部署与地图服务](微服务部署与地图服务.md) · <a id="geoserver-私有-postgis-图层的-rest-规则"></a>[GeoServer 私有 PostGIS 图层的 REST 规则](微服务部署与地图服务.md#geoserver-私有-postgis-图层的-rest-规则) · <a id="受管-mapserver"></a>[受管 MapServer](微服务部署与地图服务.md#受管-mapserver)
 
 ### 第五步: 生产模式
 

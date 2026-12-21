@@ -50,7 +50,7 @@ func icebergReadCaller(c *gin.Context, body any) (uint, string, bool) {
 
 // Issue godoc
 // @Summary 为指定运行时签发单表读取引用 | Issue an exact table read reference for one runtime
-// @Description Manager 或 Develop 提交原操作证明、冻结的字段选择及源结构和本地保护事实。System 核对当前 Grant、Meta 表 UUID 和有序字段身份。 | System verifies the original operation, current Grant, Meta table UUID and ordered source schema against the owner’s frozen selection and protection facts.
+// @Description Manager 或 Develop 提交原操作证明、冻结的字段选择、Develop 的类型化过滤条件及源结构和本地保护事实。System 核对当前 Grant、Meta 表 UUID 和有序字段身份。 | System verifies the original operation, current Grant, Meta table UUID and ordered source schema against the owner’s frozen selection, typed Develop filter and protection facts.
 // @Tags Iceberg
 // @Accept json
 // @Produce json
@@ -81,7 +81,7 @@ func (h icebergReadHandler) Issue(c *gin.Context) {
 
 // Redeem godoc
 // @Summary 计算运行时兑换单表凭据 | Redeem an exact table lease as the nominated runtime
-// @Description 仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时复核原权限、字段及保护事实，服务端核对 Catalog 当前结构。显式选列要求运行时声明支持按列读取。 | Only the nominated runtime may redeem after a fresh authorization, protection and field check against Meta and the live Catalog. Direct projections require runtime support for field selection.
+// @Description 仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时复核原权限、字段及保护事实，服务端核对 Catalog 当前结构。显式选列与过滤分别要求运行时声明支持。 | Only the nominated runtime may redeem after a fresh authorization, protection and field check against Meta and the live Catalog. Runtime support is required separately for projections and filtering.
 // @Tags Iceberg
 // @Accept json
 // @Produce json

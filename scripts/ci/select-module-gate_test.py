@@ -897,6 +897,32 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertEqual("standard", owners(direct)["frontend_scope"])
         self.assertTrue(MODULE.select_module(self.repository, "system", direct, frontend=True)[0])
 
+    def test_catalog_search_hit_decoding_is_not_a_frontend_response(self):
+        root = "catalog/backend/internal/service/"
+        adapter = root + "search_meilisearch.go"
+        projection = root + "search_projection.go"
+        before = ('package service\n\nfunc (i *MeilisearchCatalogIndex) SearchCatalogEntries() {\n'
+                  '\tvar hits []struct {\n\t\tID string `json:"id"`\n\t}\n}\n')
+        self.write(adapter, before)
+        self.base = self.commit(projection, "package service\nconst catalogSearchBatchSize = 500\n")["ADDP_CI_HEAD"]
+        after = before.replace("ID string", "ID json.RawMessage")
+        self.write(adapter, after)
+        event = self.commit(projection, "package service\n// ID batches\nconst catalogSearchBatchSize = 2000\n")
+        output = self.repository / ".git" / "owner-outputs"
+        for kind in ("pull_request", "push", "schedule"):
+            output.write_text("")
+            env = event | {"GITHUB_OUTPUT": str(output), "ADDP_CI_EVENT": kind,
+                           "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            MODULE.select_owner_go_runners(self.repository, env)
+            self.assertIn("frontend_scope=backend-only", output.read_text().splitlines())
+        for change in (after.replace("id", "display_name"), after.replace("var hits", "checkAccess()\n\tvar hits"),
+                       after + "type Response struct{}\n"):
+            self.commit(adapter, change)
+            self.assertFalse(MODULE.private_backend_go(self.repository, self.base, self.head, adapter))
+        self.write(adapter, after)
+        self.commit("other/frontend/tests/read.js", 'readFile("search_meilisearch.go")')
+        self.assertFalse(MODULE.private_backend_go(self.repository, self.base, self.head, adapter))
+
     def test_private_backend_go_skips_registration_and_preserves_contracts(self) -> None:
         service = "sample/backend/internal/service/worker.go"
         repo = "sample/backend/internal/repository/queue.go"
@@ -1675,7 +1701,7 @@ class SelectModuleGateTest(unittest.TestCase):
     def test_release_guide_exclusions_keep_explicit_inputs_and_mixed_code(self):
         path = MODULE.CHANGE_SELECTOR
         source = (self.repository / path).read_text()
-        rule = 'and path not in {"security/CLAUDE.md", "transfer/CLAUDE.md"}'
+        rule = 'and path not in {"security/CLAUDE.md", "transfer/CLAUDE.md", "workbench/CLAUDE.md"}'
         self.assertIn(rule, source)
         self.base = self.commit(path, source.replace(rule, ""))["ADDP_CI_HEAD"]
         event = self.commit(path, source) | {"ADDP_CI_RELEASE_SELECTION": "true"}
@@ -2198,7 +2224,7 @@ class SelectModuleGateTest(unittest.TestCase):
     def test_local_test_dispatch_is_independent_of_product_selection(self):
         path = MODULE.CHANGE_SELECTOR
         source = (self.repository / path).read_text()
-        start = source.index('        if files and all(path.endswith("_test.py")', source.index("def main()"))
+        start = source.index('        if files and all(path.startswith("scripts/")', source.index("def main()"))
         end = source.index("        if book_only(files):", start)
         self.base = self.commit(path, source[:start] + source[end:])["ADDP_CI_HEAD"]
         head = self.commit(path, source)["ADDP_CI_HEAD"]
@@ -2214,6 +2240,20 @@ class SelectModuleGateTest(unittest.TestCase):
             self.assertIsNone(MODULE.runtime_selector_changes(self.repository, self.base, changed))
             self.assertFalse(MODULE.frontend_change_selector_unchanged(self.repository, self.base, changed))
             self.assertFalse(MODULE.scoped_selector_unchanged(self.repository, self.base, changed, path))
+
+    def test_release_manual_check_is_local_to_documentation(self):
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        start = source.index("            if DEPLOYMENT_GUIDE in files and not build:")
+        end = source.index("            if build:", start)
+        old = self.commit(path, source[:start] + source[end:])["ADDP_CI_HEAD"]
+        head = self.commit(path, source)["ADDP_CI_HEAD"]
+        for consumer in ("selector-suite", "go-workspace", "release", "runtime", "frontend-matrix"):
+            self.assertTrue(MODULE.scoped_selector_unchanged(self.repository, old, head, path, consumer=consumer))
+        for edit in (source.replace("in files and not build:", "in files or not build:"),
+                     source.replace("test_release_unpacked_commands_and_optional_extensions", "test_other")):
+            new = self.commit(path, edit)["ADDP_CI_HEAD"]
+            self.assertFalse(MODULE.scoped_selector_unchanged(self.repository, old, new, path, consumer="selector-suite"))
 
     def test_release_ignores_only_platform_entrypoints(self) -> None:
         source = SCRIPT.read_text()
@@ -3262,6 +3302,28 @@ class SelectModuleGateTest(unittest.TestCase):
                 for change in (pr, {"GITHUB_REF": "refs/heads/topic"}, {"ADDP_CI_EVENT": "schedule"},
                                {"ADDP_CI_FORCE": "true"}):
                     self.assertTrue(MODULE.select_module(self.repository, module, env | change)[0], change)
+
+    def test_release_native_setup_is_not_a_platform_python_input(self):
+        self.write("common-python/pyproject.toml", "[project]\nname='common-python'\n")
+        self.write("copilot/backend/requirements.txt", "PyYAML\n")
+        root = SCRIPT.parents[2]
+        platform = (root / MODULE.PLATFORM_WORKFLOW).read_text()
+        release = (root / MODULE.RELEASE_WORKFLOW).read_text()
+        nfs = "scripts/test/common-nfs-publication-gate.sh"
+        self.write(nfs, (root / nfs).read_text())
+        self.write(MODULE.PLATFORM_WORKFLOW, platform)
+        self.base = self.commit(MODULE.RELEASE_WORKFLOW, release)["ADDP_CI_HEAD"]
+        self.write("scripts/ci/check-build-registration_test.py")
+        self.write(MODULE.PLATFORM_WORKFLOW, platform.replace(
+            "gdal-bin libgdal-dev pkg-config", "gdal-bin libgdal-dev pkg-config extra", 1))
+        revised = release.replace("nfs-kernel-server nfs-common", "nfs-kernel-server nfs-common extra", 1)
+        self.assertNotEqual(release, revised)
+        event = self.commit(MODULE.RELEASE_WORKFLOW, revised)
+        self.assertTrue(MODULE.select_module(
+            self.repository, "common", self.prepare_release(event),
+            t2_gate="common-nfs-publication", t2_inputs_only=True,
+        )[0])
+        self.assert_python_control_isolated(event)
 
     def test_platform_python_keeps_own_job_shared_controls_and_mixed_inputs(self):
         workflow = (SCRIPT.resolve().parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()

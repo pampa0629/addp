@@ -89,7 +89,7 @@ def browser_action(action):
     if not (action in {
         "resolve-conflict", "verify-edit-conflict", "stage-lifecycle", "replace-lifecycle", "grant-replacement",
         "prepare-parquet-dataset", "append-parquet-dataset", "grant-dataset-neighbor", "revoke-parquet-dataset",
-        "prepare-geoparquet", "revoke-geoparquet", "append-iceberg", "revoke", "finish-metadata-only",
+        "prepare-geoparquet", "revoke-geoparquet", "append-iceberg", "before-filter", "revoke", "finish-metadata-only",
     } or re.fullmatch(r"complete-binding [1-9][0-9]*|(?:issue|seed|finish)-node (?:direct|recursive|root)", action)):
         return False
     env = online_browser.select(os.environ, online_browser.RUNTIME | {
@@ -737,7 +737,7 @@ def issue_node(phase):
         revoke(file=REPLACEMENT_GRANT)
         spark = import_module("scripts.test.spark-online-evidence")
         master = spark.application_snapshot("http://127.0.0.1:18080")
-        app = spark.completed_application(master, read("spark-baseline.json")["apps"], "ADDP Iceberg table read")
+        app = spark.completed_application(master, read("spark-before-filter.json")["apps"], "ADDP Iceberg table read")
         write("spark-before-node.json", {"id": app["id"], "apps": sorted(spark.application_ids(master))})
         name, generation = FULL_NAME, read("replacement.json")["new_uuid"]
     else:
@@ -950,9 +950,9 @@ def verify_protected_execution(payload, execution):
           "protected execution exposed result data")
 
 
-def verify_direct_result(result, execution, live, empty):
-    source = ["telephone", "phone"] if empty else ["phone"]
-    labels = ["other", "contact"] if empty else ["contact"]
+def verify_direct_result(result, execution, live, empty, filtered=False):
+    source = ["telephone", "phone"] if empty and not filtered else ["phone"]
+    labels = ["other", "contact"] if empty and not filtered else ["contact"]
     expected = [] if empty else [{"contact": FIELD_VALUES["phone"]}]
     data = result["metadata"]["result"]
     identities = [{"table_uuid": live["table_uuid"], "field_id": live["fields"][name]} for name in source]
@@ -966,7 +966,7 @@ def verify_direct_result(result, execution, live, empty):
     return dict(columns=labels, identities=identities, rows=len(expected))
 
 
-def probe_develop(security, applicant, sample, *, baseline=False, direct=None, empty=False):
+def probe_develop(security, applicant, sample, *, baseline=False, direct=None, empty=False, filtered=False, exception_filter=False):
     # Iceberg supports a fixed single-table reader. A managed target must be
     # refused before vending, even with an active Develop plaintext exemption.
     evidence = {}
@@ -981,7 +981,16 @@ def probe_develop(security, applicant, sample, *, baseline=False, direct=None, e
             quote = relation[0]
             selection = ('"telephone" AS "other", ' if empty else '') + '"phone" AS "contact"'
             selection = selection.replace('"', quote)
-        sql = f"SELECT {selection} FROM {relation} LIMIT {0 if empty else 1}"
+        condition = ""
+        if filtered:
+            check(direct is not None, "filter requires an explicit output")
+            condition = f" WHERE {quote}telephone{quote} IS {'NULL' if empty else 'NOT NULL'}"
+            selection = f"{quote}phone{quote} AS {quote}contact{quote}"
+        if exception_filter:
+            check(not baseline, "the exception must not authorize filtering")
+            selection = f"{quote}telephone{quote} AS {quote}contact{quote}"
+            condition = f" WHERE {quote}mobile{quote} IS NOT NULL"
+        sql = f"SELECT {selection} FROM {relation}{condition} LIMIT {0 if empty and not filtered else 1}"
         history = security.DEVELOP.develop_execution(applicant, engine, "", time.monotonic() + 120, sql, "sql")
         execution = history["execution_id"]
         current = applicant.request("GET", f"{FIELD_EXECUTIONS}/{execution}/result", (200,)).payload
@@ -991,7 +1000,7 @@ def probe_develop(security, applicant, sample, *, baseline=False, direct=None, e
             check(leases > 0, "no lease for an unmanaged Iceberg query")
             for view, result in (("history", history), ("current", current)):
                 if direct is not None:
-                    record[view] = verify_direct_result(result, execution, direct, empty)
+                    record[view] = verify_direct_result(result, execution, direct, empty, filtered)
                 else:
                     check(result["execution_id"] == execution and result["status"] == "success" and
                           result["metadata"]["result"]["summary"]["preview_rows"] == [FIELD_VALUES],
@@ -1090,6 +1099,8 @@ def exercise_field_security(report):
     develop["unmanaged"] = probe_develop(security, applicant, sample, baseline=True)
     develop["direct"] = probe_develop(security, applicant, sample, baseline=True, direct=live)
     develop["empty"] = probe_develop(security, applicant, sample, baseline=True, direct=live, empty=True)
+    develop["filter"] = probe_develop(security, applicant, sample, baseline=True, direct=live, filtered=True)
+    develop["filter_empty"] = probe_develop(security, applicant, sample, baseline=True, direct=live, filtered=True, empty=True)
     base = SECURITY + "/protection-enrollments"
     created = reviewer.request("POST", base, (201,), {"locator": locator}).payload
     check(created["target"]["resource_identity"] == item["fingerprint"], "wrong enrollment target")
@@ -1120,6 +1131,8 @@ def exercise_field_security(report):
     develop["prior_after_enrollment"] = observe_prior_results(applicant, develop["unmanaged"])
     develop["direct_after_enrollment"] = observe_prior_results(applicant, develop["direct"])
     develop["direct_managed"] = probe_develop(security, applicant, sample, direct=live)
+    develop["filter_managed"] = probe_develop(security, applicant, sample, direct=live, filtered=True)
+    develop["filter_after_enrollment"] = observe_prior_results(applicant, develop["filter"])
     develop["projections"] = observe_field_projections(applicant, sample)
     for phase, column, raw, expected in (
         ("rename", "phone", "13812345678", {"mobile": "138****5678", "telephone": "139****4321"}),
@@ -1147,6 +1160,9 @@ def exercise_field_security(report):
         query["active"] = probe_develop(security, applicant, sample)
         if phase == "rename":
             query["direct_active"] = probe_develop(security, applicant, sample, direct=live)
+        if phase == "swap":
+            # The active exception is for mobile, used only as a predicate.
+            query["filter_active"] = probe_develop(security, applicant, sample, direct=live, exception_filter=True)
         previous = live
         live = catalog_fields(phase, previous)
         stage.update(live)
@@ -1179,6 +1195,7 @@ def exercise_field_security(report):
     reader.request("POST", CHECK_PATH, (403,), {"targets": [target]})
     report["system_after_revoke_http"] = revoke(file=FIELD_GRANT, admin=admin, consumer=applicant)
     develop["direct_after_revoke"] = observe_prior_results(applicant, develop["direct"])
+    develop["filter_after_revoke"] = observe_prior_results(applicant, develop["filter"])
     develop["prior_after_revoke"] = observe_prior_results(applicant, develop["unmanaged"])
     report["result"] = "passed"
 
@@ -1305,6 +1322,11 @@ def main():
         check(not failures, f"Iceberg Grant cleanup incomplete: {failures}")
     elif mode == "append-iceberg":
         append_iceberg()
+    elif mode == "before-filter":
+        spark = import_module("scripts.test.spark-online-evidence")
+        master = spark.application_snapshot("http://127.0.0.1:18080")
+        app = spark.completed_application(master, read("spark-baseline.json")["apps"], "ADDP Iceberg table read")
+        write("spark-before-filter.json", {"id": app["id"], "apps": sorted(spark.application_ids(master))})
     elif mode == "revoke":
         write("table-revocation.json", revoke_read_only("grant.json", TABLE_METADATA_GRANT, read("case.json")["item_fingerprint"]))
         private("metadata-only-active").touch()
@@ -1362,9 +1384,11 @@ def main():
         check(receipt.get("metadata_only", {}).get("result") == "passed" and
               receipt.get("append", {}).get("result") == "passed", "missing Iceberg metadata-only or append proof")
         receipt["spark"]["application_id"] = baseline["id"]
-        receipt["append"]["spark"]["application_id"] = before["id"] if provider == "minio" else app["id"]
+        receipt["append"]["spark"]["application_id"] = read("spark-before-filter.json")["id"] if provider == "minio" else app["id"]
         if provider == "minio":
             check(receipt.get("node_grants", {}).get("result") == "passed", "missing Iceberg node proof")
+            check(receipt["filter"]["result"] == "passed", "missing browser filter proof")
+            receipt["filter"]["spark"]["application_id"] = before["id"]
             receipt["node_grants"]["recursive"]["nested"]["spark"]["application_id"] = app["id"]
             receipt["parquet_scan"] = read("parquet-scan.json")
             fields = receipt["field_security"] = {"result": "incomplete", "via": "gateway"}

@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -175,18 +176,26 @@ func draftSourceField(fields []datatype.FieldInfo, path []string, unwind string)
 	if len(path) == 0 {
 		return nil, fmt.Errorf("empty path")
 	}
+	// MongoDB reports every observed prefix in the same list. Fields and
+	// Element.Fields describe declared structures, not queryable child paths.
 	for i, part := range path {
 		if part == "" || strings.ContainsAny(part, ".$\x00") {
 			return nil, fmt.Errorf("ambiguous path")
 		}
+		prefix := path[:i+1]
+		name := strings.Join(prefix, ".")
 		var found *datatype.FieldInfo
 		for j := range fields {
-			if fields[j].Name == part {
-				if found != nil {
-					return nil, fmt.Errorf("duplicate field")
-				}
-				found = &fields[j]
+			field := &fields[j]
+			sameName := field.Name == name
+			samePath := slices.Equal(field.Path, prefix) || (i == 0 && len(field.Path) == 0 && sameName)
+			if !sameName && !samePath {
+				continue
 			}
+			if !sameName || !samePath || found != nil {
+				return nil, fmt.Errorf("ambiguous field")
+			}
+			found = field
 		}
 		if found == nil {
 			return nil, fmt.Errorf("unobserved field")
@@ -194,12 +203,14 @@ func draftSourceField(fields []datatype.FieldInfo, path []string, unwind string)
 		if i == len(path)-1 {
 			return found, nil
 		}
-		fields = found.Fields
-		if found.Type == datatype.FieldTypeArray {
-			if strings.Join(path[:i+1], ".") != unwind || found.Element == nil {
+		switch found.Type {
+		case datatype.FieldTypeJSON:
+		case datatype.FieldTypeArray:
+			if name != unwind {
 				return nil, fmt.Errorf("array traversal")
 			}
-			fields = found.Element.Fields
+		default:
+			return nil, fmt.Errorf("invalid parent field")
 		}
 	}
 	return nil, fmt.Errorf("unresolved field")

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -55,16 +56,20 @@ func (i *MeilisearchCatalogIndex) SearchCatalogEntries(ctx context.Context, tena
 	}
 	var ids []uuid.UUID
 	for {
-		response, err := i.client.Index(i.indexName).SearchWithContext(ctx, filter.Search, request)
+		response, err := i.client.Index(i.indexName).SearchRawWithContext(ctx, filter.Search, request)
 		if err != nil {
 			return nil, err
 		}
-		var hits []struct {
-			ID string `json:"id"`
+		// Decode the ID projection directly, without a map for every hit.
+		var result struct {
+			Hits []struct {
+				ID string `json:"id"`
+			} `json:"hits"`
 		}
-		if err := response.Hits.DecodeInto(&hits); err != nil {
+		if err := json.Unmarshal(*response, &result); err != nil {
 			return nil, err
 		}
+		hits := result.Hits
 		for _, hit := range hits {
 			if id, err := uuid.Parse(hit.ID); err == nil && id != uuid.Nil {
 				ids = append(ids, id)

@@ -158,7 +158,7 @@ func (s *Service) RevokeGrant(ctx context.Context, input RevokeGrantInput) (*Gra
 				Metadata: audit, EventName: "system.engine_access_grant.revoked", Result: iam.AuditResultSucceeded,
 				RiskLevel: iam.AuditRiskHigh, ModuleName: "system", EntityType: "engine_access_grant", EntityID: input.RequestID.String(),
 				Details: map[string]any{"request_id": input.RequestID, "engine_id": input.EngineID,
-					"revoked_request_ids": ids, "recipient_type": grant.RecipientType, "recipient_id": grant.RecipientID,
+					"action": grant.Action, "catalog_path": grant.CatalogPath, "revoked_request_ids": ids, "recipient_type": grant.RecipientType, "recipient_id": grant.RecipientID,
 					"revoked_by_membership_id": actor.MembershipID, "reason": row.Reason},
 			}); err != nil {
 				return err

@@ -39,6 +39,25 @@ class BusinessStarRocksTest(unittest.TestCase):
         self.assertEqual({(p['host_ip'], int(p['published']), p['target']) for p in value['ports']}, {('127.0.0.1',9031,9030),('127.0.0.1',8031,8030),('127.0.0.1',8041,8040)})
         self.assertEqual({v['source'] for v in value['volumes'] if v['type']=='volume'}, {'starrocks_fe_data','starrocks_be_data'})
 
+    def test_tls_configuration_requires_private_input_and_survives_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            config = directory / "fe.conf"
+            config.write_text("query_port = 9030\n")
+            command = 'configure_fe_tls "$2" "$3"'
+            self.assertNotEqual(self.shell(command, tmp, str(config)).returncode, 0)
+            (directory / "ssl_keystore.p12").write_bytes(b"fixture")
+            password = directory / "password"
+            password.write_text("x" * 32 + "\nssl_force_secure_transport = false")
+            self.assertNotEqual(self.shell(command, tmp, str(config)).returncode, 0)
+            password.write_text("x" * 32)
+            for _ in range(2):
+                result = self.shell(command, tmp, str(config))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("x" * 32, result.stdout + result.stderr)
+            self.assertEqual(config.read_text().count("ssl_force_secure_transport = true"), 1)
+            self.assertIn("query_port = 9030", config.read_text())
+
     def test_configuration_rejects_root_weak_and_shared_passwords_without_disclosure(self):
         for env in ({'STARROCKS_USER':'root'}, {'STARROCKS_PASSWORD':''}, {'STARROCKS_APP_PASSWORD':'Admin1234@abcdef'}, {'STARROCKS_USER':'bad;name'}):
             result = self.shell('validate_config', env=env)

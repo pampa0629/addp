@@ -112,6 +112,29 @@ class NodeRecoveryTest(unittest.TestCase):
         self.inputs.update(templates={'node.yml':{'sha256':'template', 'metadata':[11,22,33,44,55,0o100644,501,20]}},
                            tls={'server.key':{'sha256':'certificate', 'metadata':[11,23,34,45,56,0o100600,501,20]}})
 
+    def test_rotation_retains_node_proof_until_exact_public_change_verified(self):
+        import hashlib
+        self.file_inputs()
+        def replace(data):
+            for name,value in data.items():
+                self.inputs['tls'][name] = dict(self.inputs['tls']['server.key'],sha256=hashlib.sha256(value).hexdigest())
+        old = {'server.crt':b'old','ca.crt':b'ca'}
+        new = {'server.crt':b'new','ca.crt':b'ca'}
+        replace(old)
+        self.manage('up')
+        replace(new)
+        operations = []
+        def rotate():
+            M.manage('up',self.env,self.project,lambda env,docker:copy.deepcopy(self.inputs),
+                     lambda:operations.append('applied'),rotation=(old,new))
+        self.inputs['tls']['server.key']['sha256']='changed'
+        with self.assertRaises(ValueError): rotate()
+        self.assertEqual(operations,[])
+        self.inputs['tls']['server.key']['sha256']='certificate'
+        rotate()
+        self.assertEqual(operations,['applied'])
+        self.assertIn('healthy; source unchanged',self.manage('recover'))
+
     def test_prior_device_numbers_do_not_rewrite_proof_or_rebuild_healthy_sources(self):
         self.file_inputs()
         # Signed timestamps remain exact facts; only st_dev has a nonnegative constraint.

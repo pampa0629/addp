@@ -4985,8 +4985,49 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         makefile.write_text(root + f"\t@cat {files[0]}\n" + children)
         self.assertEqual(full, CHECK.execution_targets(self.repository, files[:1]))
 
+    def test_execution_parallel_plan_preserves_commands_and_failure_status(self):
+        from unittest.mock import patch
+
+        syntax = "test-execution-online-ci-syntax"
+        trace = "test-monitor-traces-local-runner"
+        full = "test-execution-online-ci-runner"
+        env = {"ADDP_CI_EVENT": "push", "ADDP_CI_HEAD": "HEAD"}
+        calls = []
+
+        def dry_run(command, *, cwd, check):
+            self.assertEqual(self.repository, cwd)
+            self.assertTrue(check)
+            calls.append(command)
+
+        with patch.object(CHECK.subprocess, "run", side_effect=dry_run):
+            CHECK.run_execution_checks(self.repository, env)
+        self.assertEqual(calls[0], ["make", syntax])
+        self.assertEqual(len(calls), 3)
+        self.assertIn(["make", trace], calls)
+
+        def recipes(command):
+            return subprocess.check_output(
+                [*command, "-n", "--no-print-directory"], cwd=self.source, text=True,
+            ).splitlines()
+
+        self.assertCountEqual([line for args in calls for line in recipes(args)], recipes(["make", full]))
+        for failed in (syntax, trace, full):
+            def invoke(command, *, cwd, check):
+                if command[-1] == failed:
+                    raise subprocess.CalledProcessError(2, command)
+
+            with self.subTest(failed=failed), patch.object(CHECK.subprocess, "run", side_effect=invoke) as run:
+                with self.assertRaises(subprocess.CalledProcessError) as error:
+                    CHECK.run_execution_checks(self.repository, env)
+                self.assertEqual(error.exception.cmd[-1], failed)
+                self.assertEqual(run.call_count, 1 if failed == syntax else 3)
+
     def test_execution_checks_propagate_make_failure_without_base(self):
         from unittest.mock import patch
+        # A shared dependency must keep the original single Make invocation.
+        make = self.repository / "Makefile"
+        make.write_text(make.read_text().replace("test-monitor-traces-local-runner:",
+                                                 "test-monitor-traces-local-runner: test-shared"))
         failure = subprocess.CalledProcessError(2, ["make"])
         with patch.object(CHECK.subprocess, "run", side_effect=failure) as run:
             with self.assertRaises(subprocess.CalledProcessError):

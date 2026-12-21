@@ -176,6 +176,7 @@ const (
 	MsgTrinoTypeMismatch                      = "develop.query.type_mismatch"
 	MsgTrinoSourceBindingStale                = "develop.query.trino_source_binding_stale"
 	MsgQuerySourceReadDenied                  = "develop.query.source_read_denied"
+	MsgIcebergMetadataIncomplete              = "develop.query.iceberg_metadata_incomplete"
 	MsgIcebergQueryUnsupported                = "develop.query.iceberg_query_unsupported"
 	MsgNotebookExecutionForbidden             = "develop.notebook.execution_permission_denied"
 	MsgNotebookEngineListFailed               = "develop.notebook.engine_list_failed"
