@@ -54,9 +54,9 @@ Outdoor 矩阵验证稳定绑定、动态参数、cursor 及表格、图表和�
 
 ### 3.1 异构验收服务的范围
 
-第二个验收场景固定为 Business MySQL 电商订单分析 Query Service，验收服务名为 `commerce-order-analysis`。仓库已有 `business` MySQL 的 `customers`、`orders` 和相关确定性样例数据；验收服务使用固定只读 SQL JOIN 直接查询既有表，不新增结果表、不在查询时写表，也不复制 Outdoor 的物化刷新链路。
+Business MySQL 场景 `commerce-order-analysis` 用固定只读 SQL JOIN 既有 `business` 的 `customers`、`orders` 及确定性样例。禁止建结果表、查询时写表或复制 Outdoor 物化链。
 
-服务输出固定排除姓名、电话、邮箱和地址等个人信息，该验收服务的字段为：
+排除姓名、电话、邮箱、地址等个人信息，仅输出下列字段。
 
 | 字段 | 类型重点 | 用途 |
 | --- | --- | --- |
@@ -175,7 +175,7 @@ Query Service 结构化请求支持 `select`、`filter`、`order_by`、cursor `p
 
 ### 7.3 参数选项
 
-固定选项由 Descriptor `options` 提供类型化 `value` 与 `zh-cn/en` 名称。组件编辑、默认值、预设、预览和运行共用参数控件，快照不复制选项。显式多目标绑定须同类型，允许值取交集。空交集或共同值的名称冲突须定位组件并阻止保存或发布。默认值、预设与选择联动均受最终值域约束。Descriptor 未加载或指纹失配时禁用相关输入和查询。
+Descriptor `options` 提供类型化 `value` 及 `zh-cn/en` 名称，快照不复制。编辑、默认值、预设、预览与运行共用控件。多目标显式绑定须同类型，默认值、预设和联动都取值域交集。交集为空或同值异名时定位组件，阻止保存和发布。描述未加载或指纹失配禁输入与查询。
 
 候选也可来自 Service 声明的有界选项查询、另一已发布服务或手工输入。禁止直查来源表或无界 `SELECT DISTINCT`，样例不证明完整值域。Outdoor 同源人员列表直接读取 `person_id`、`person_nickname` 和指标，分别将稳定 ID 写入 `person_id_a` 与 `person_id_b`，对应重叠度命名参数。
 
@@ -189,9 +189,9 @@ Service 用实际执行校验同源投影字段选择、操作符、排序、命
 
 ### 7.6 应用参数名称回显
 
-应用参数允许配置 `display_source: {source_component_id, label_field}`；显示来源不是另一份参数值或查询模板，取值字段仍由现有 Selection Binding 唯一确定。名称字段须为源组件已查询、可选择的 string 输出，取值字段必须允许 eq。保存和发布均验证来源、绑定、字段及契约，删除来源同步清理引用。搜索向导在能力满足时直接使用用户已选的名称字段；已有应用由筛选设置显式配置。
+`display_source: {source_component_id, label_field}` 只配置名称。取值字段由 Selection Binding 唯一指定，须支持 eq。名称须是源组件已查、可选的 string 输出。保存和发布核来源、绑定、字段与契约，删源同步清引用。搜索向导满足条件时用已选名称字段，存量应用在筛选设置显式配置。
 
-浏览器经源组件的 Service Consumer Descriptor query operation 按当前原始值精确查名：保留固定过滤、排序及命名参数，移除目录动态搜索和分页游标，最多取两行。完整唯一匹配行的非空名称才能回显；不存在、歧义、空名称及失败明确提示。参数或上下文变化立刻清除旧名称，较旧响应不得覆盖新选择。昵称不持久化，重新打开、恢复默认及切换预设均重新解析；试查和取消保留原有隔离语义。此名称只用于参数控件，不替代图表自己的服务返回名称。
+浏览器调用源 Descriptor 的 query operation，按当前原始值精确查名。保留固定过滤、排序与命名参数，移除目录动态搜索及游标，至多取两行。仅完整唯一匹配且名称非空才回显，其余及失败明确提示。值或上下文变更即清旧名、拒迟到响应。名称不持久化，重开、恢复默认、切预设须重查。仅供控件使用，不替代图表名称。试查与取消仍隔离。
 
 ### 7.7 参数控件与查询提交
 
@@ -199,7 +199,7 @@ Service 用实际执行校验同源投影字段选择、操作符、排序、命
 
 #### 7.7.1 手工输入与结果选择
 
-未配置 Selection Binding 的 Application Parameter 继续复用共享输入控件，并按既有查询操作提交，不改成逐键自动查询。已配置 Selection Binding 的条件只显示选择状态、源组件入口和非必填条件的清除操作，不再提供手填原始值输入框；底层仍只维护同一份原始参数值，不建立第二份不可见的 interaction state。
+未绑定选择的参数共用输入控件，手动提交，不逐键查询。已绑定的仅显示选择状态、来源入口及可选条件的清除操作，禁手填。两者共用原始参数值，不另存 interaction state。
 
 #### 7.7.2 源组件定位与选择弹窗
 
@@ -234,22 +234,21 @@ Service 用实际执行校验同源投影字段选择、操作符、排序、命
 | 执行查询 | `service.data_read.execute` | Service 资源策略 | Service operation 最终判断 |
 | 有限导出 | `service.data_read.execute` | Service 资源策略 | 同一 Service operation、单次有界响应与执行面审计 |
 
-Workbench 只接受已认证用户。Service 可在 Workbench 之外按公开协议允许匿名访问。某项服务撤权后保留应用配置，仅阻断相关组件，并提示重新申请或联系所有者。
+只有 Workbench 之外的 Service 公开协议可允许匿名访问。服务撤权保留应用配置，禁用受影响组件并提示重新申请或联系所有者。
 
 #### 9.1.1 数据应用交付链接与受限访问
 
-Workbench 第一阶段的 Data Application 是 Tenant 内的已认证数据应用，不是匿名网页。稳定运行地址 `/data-apps/:application_id` 及可选 `preset` 只表达应用与发布场景定位，不表达授权；复制链接不得创建 Grant，`preset` 也不得承载 Token、API Key 或任意查询参数。
+`/data-apps/:application_id` 和可选 `preset` 仅定位应用及发布场景，复制不签发 Grant。`preset` 禁带 Token、API Key 或任意查询参数。
 
-发布后统一由 `DataApplicationDeliveryDialog` 提供交付：管理页按需打开，编辑器在当前发布 mutation 成功提交后立即打开。组件只读取当前不可变已发布 Revision，列出默认参数和该 Revision 的预设，提供运行与复制 Console 同源链接；草稿预设不混入，下线应用不显示入口。对话框关闭、切换目标和卸载使迟到请求失效。列表页和编辑器只调用该组件，不扩展列表 DTO、不逐行预取、不新增 Backend API 或第二条运行路由。
+管理页按需、编辑器在当前发布 mutation 提交成功后立即打开 `DataApplicationDeliveryDialog`。仅读当前不可变已发布 Revision 的默认参数和预设，可运行或复制 Console 同源链接。排除草稿，下线隐藏入口。关闭、换目标或卸载即废弃在途结果。禁扩列表 DTO、逐行预取、增设 API 或运行路由。
 
-顶层运行端的交付体验固定为以下单一路线：
+交付界面须明示接收者需登录当前 Tenant，具备应用运行权限、有效应用 Grant 和各组件所需的 Service 数据权限。
 
-1. 匿名用户打开运行链接时进入同源 `/module-ui/workbench/login`，复用共享 `AuthLoginFlow` 完成密码、必要 MFA 与上下文选择；只有 System 返回 `session_issued` 后才离开登录页。登录地址可刷新，登录成功后以顶层文档导航返回原始 `fullPath`（包括已发布的 `preset` key 和 fragment），由 `/data-apps/` 的 Workbench 运行入口重新加载；登录回跳只接受当前 origin 的站内路径，不接受协议相对 URL 或外部 URL。
-2. 已登录用户缺少 `workbench.data_application.execute` 或当前 Data Application 的有效 Grant 时，运行端显示稳定的受限访问状态，提供 Portal 资产搜索、“我的申请与授权”和当页重试入口；Workbench 不因此在线查询 Asset ACL，也不根据 Application ID 推断 Asset。
-3. 应用运行授权生效后，各组件仍按[用户交互](#91-用户交互)用当前 User Bearer 判权。拒绝只阻断该组件，禁止换用 Workbench 或创建者身份。
-4. 交付界面必须明示链接的访问范围：接收者需登录当前 Tenant，并具备应用运行权限、有效应用授权和各 Component 依赖的 Service 数据权限。
+1. 匿名访问转同源 `/module-ui/workbench/login`，可刷新。共享 `AuthLoginFlow` 完成密码、必要 MFA 和上下文选择，System 返回 `session_issued` 后才以顶层文档导航回原 `fullPath`（含已发布 preset 和 fragment），由 `/data-apps/` 重新加载。只收当前 origin 站内路径，禁协议相对和外部 URL。
+2. 缺 `workbench.data_application.execute` 或当前应用有效 Grant 时稳定显示受限状态，提供 Portal 资产搜索、“我的申请与授权”和当页重试。不得按应用 ID 推测 Asset 或在线查 Asset ACL。
+3. 组件按[用户交互](#91-用户交互)逐项核当前 User Bearer，拒绝仅影响该组件，禁止换用 Workbench 或创建者身份。
 
-如果未来存在面向匿名公众的真实产品需求，应单独设计“公开数据应用”的显式发布策略，且只能组合已显式允许公开访问的 Service，同时完成限流、防滥用、缓存和数据暴露审查。当前不增加匿名兼容分支、秘密链接、URL 凭据或创建者身份代理。
+不支持匿名应用、秘密链接或 URL 凭据。未来开放须单独设计发布策略，限明确公开的服务，审查限流、防滥用、缓存与数据暴露。
 
 ### 9.2 BFF 和服务身份
 
@@ -261,11 +260,11 @@ Workbench 第一阶段的 Data Application 是 Tenant 内的已认证数据应�
 
 ### 9.3 Asset 授权
 
-Asset 负责申请、审批和履约，Service 或 Workbench 作为资源 owner 负责最终授权判断。接入 Portal 前必须与企业 CatalogEntry 与 `AssetComponent.catalog_entry_id` 的唯一来源链路一致，不能恢复通用 Owner ResourceRef、软授权、专属 Token 或 owner 实时查询 Asset ACL 的旧路线。
+Asset 办理申请、审批与履约，Service 或 Workbench 最终判权。仅沿 CatalogEntry 和 `AssetComponent.catalog_entry_id`，禁通用 Owner ResourceRef、软授权、专属 Token 或在线查 Asset ACL。
 
-应用资产的正式履约协议固定为：Asset 审批事务创建 `pending` Authorization；可恢复 reconciler 通过 Catalog 当前来源解析得到 Workbench Data Application UUID，再使用 `addp-asset` Tenant Service Access Token 幂等写入 Workbench `ResourceAccessRule`。Workbench 确认规则后 Authorization 进入 `effective`；撤销或过期先进入 `revocation_pending`，Workbench 确认撤销后进入 `revoked`。Portal 只有在 `effective` 时展示打开入口。
+审批事务创建 `pending` Authorization。可恢复 reconciler 按 Catalog 当前来源解析应用 UUID，用 `addp-asset` Tenant Service Access Token 幂等写 Workbench `ResourceAccessRule`。确认后才转 `effective` 并在 Portal 展示入口。撤销或过期转 `revocation_pending`，确认撤销后转 `revoked`。
 
-Workbench 规则使用 Asset Authorization ID 作为 `source_identity`，主体固定为申请 User，资源固定为 `data_application`，Permission 固定为 `workbench.data_application.execute`，effect 固定为 `allow`。重复履约或重试必须收敛到同一规则；请求载荷与既有规则不一致时必须冲突失败，不能覆盖为另一项授权。Application 发布状态为 `offline` 时，即使 Grant 仍在有效期内也不能运行。
+`source_identity` 为 Asset Authorization ID，仅 allow 申请 User 对 `data_application` 的 `workbench.data_application.execute`。重试收敛到同一规则，载荷不符报冲突，不覆盖。`offline` 即使 Grant 有效也不得运行。
 
 ## 十、契约变化
 
