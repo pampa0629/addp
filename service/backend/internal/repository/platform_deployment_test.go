@@ -50,7 +50,7 @@ func TestInstalledServiceCatalog(t *testing.T) {
 	if err := repo.Create(&item); err != nil {
 		t.Fatal(err)
 	}
-	got, err := repo.GetConsumerServiceByID(17, item.ID)
+	got, err := repo.GetConsumerServiceByID(17, item.ID, models.ServiceActor{Tenant: 17, Principal: 1, Membership: 2})
 	if err != nil || got.Title != item.Title || !reflect.DeepEqual(item.Keywords, got.Keywords) {
 		t.Fatalf("consumer readback: %+v %v", got, err)
 	}

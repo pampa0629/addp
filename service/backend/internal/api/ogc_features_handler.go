@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,10 +20,17 @@ import (
 	"gorm.io/gorm"
 )
 
+type ogcQueryExecutor interface {
+	ExecuteOGCQuery(context.Context, *models.QueryService, *models.QueryExecutionRequest) (*models.QueryExecutionResult, error)
+	FormatAsGeoJSON(*models.QueryExecutionResult, *models.QueryService) ([]byte, error)
+	DecodeFeatureID(*models.QueryService, string) (*models.QueryFilter, error)
+	FormatFirstAsGeoJSON(*models.QueryExecutionResult, *models.QueryService) ([]byte, error)
+}
+
 // OGCFeaturesHandler 处理 OGC API Features 标准端点
 type OGCFeaturesHandler struct {
 	svc         *svc.QueryServiceService
-	executorSvc *svc.QueryExecutorService
+	executorSvc ogcQueryExecutor
 	queryAccess *svc.QueryAccess
 	baseURL     string
 }

@@ -763,6 +763,10 @@ func (s *QueryServiceService) ListServices(tenantID uint, offset int, limit int,
 
 	dtos := make([]models.QueryServiceDTO, len(services))
 	for i, svc := range services {
+		if svc.AccessOnly {
+			dtos[i] = models.QueryServiceDTO{ID: svc.ID, ServiceName: svc.ServiceName, Title: svc.Title, Status: svc.Status}
+			continue
+		}
 		dtos[i] = *s.convertToDTO(&svc)
 	}
 
@@ -1016,9 +1020,11 @@ func (s *QueryServiceService) convertToDTO(service *models.QueryService) *models
 		Status:       service.Status,
 		ErrorMessage: service.ErrorMessage,
 
-		CreatedBy: service.CreatedBy,
-		CreatedAt: service.CreatedAt,
-		UpdatedAt: service.UpdatedAt,
+		CreatedBy:         service.CreatedBy,
+		OwnerMembershipID: service.OwnerMembershipID,
+		CanManage:         true,
+		CreatedAt:         service.CreatedAt,
+		UpdatedAt:         service.UpdatedAt,
 	}
 	dto.NamedParameters = append([]models.QueryServiceNamedParameter{}, service.GetNamedParameters()...)
 	dto.OutputContract = &models.QueryServiceOutputContract{Table: service.GetTableInfo()}

@@ -1557,7 +1557,8 @@ class BuildRegistrationTest(unittest.TestCase):
             '\t@[ "$${PLATFORM_FORMAT_DOCS:-}" = unaffected ] || $(MAKE) test-format-documentation\n'
             "\t@$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1\n"
             "\t@$(MAKE) test-execution-fixtures\n\t@$(MAKE) test-projection-store-ownership\n\n"
-            "test-online-runner: test-redis-core-online-runner test-notebook-storage-online-runner test-online-registration-unit\n\n"
+            "test-online-runner: test-online-core-runner test-raster-online-runner\n"
+            "test-online-core-runner: test-redis-core-online-runner test-notebook-storage-online-runner test-online-registration-unit\n\n"
             "test-execution-fixtures:\n"
             "\t@python3 scripts/test/schema-ownership-gates_test.py ExecutionFixtureGateTest\n"
             "\t@bash scripts/test/check-execution-test-fixtures.sh\n\n"
@@ -1598,7 +1599,7 @@ class BuildRegistrationTest(unittest.TestCase):
             "      cdc_jvm: ${{ steps.go_workspace.outputs.cdc }}\n"
             "    steps:\n"
             "      - uses: actions/checkout@sha\n"
-            "        with:\n          fetch-depth: 0\n"
+            "        with:\n          fetch-depth: ${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 2 || 0 }}\n"
             "      - name: Select platform scope\n"
             "        id: scope\n"
             "        env:\n"
@@ -1654,6 +1655,8 @@ class BuildRegistrationTest(unittest.TestCase):
         self._write(
             ".github/workflows/release-and-t2-gates.yml",
             "jobs:\n"
+            "  selection:\n    steps:\n"
+            "      - uses: actions/checkout@sha\n        with:\n          fetch-depth: ${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 2 || 0 }}\n"
             "  cli-release-eligibility:\n"
             "    permissions:\n      actions: read\n"
             "    steps:\n"
@@ -1989,6 +1992,18 @@ class BuildRegistrationTest(unittest.TestCase):
                 workflow.write_text(original.replace(old, new, 1))
                 self.assertIn(error, MODULE.validate_registration(self.repository))
 
+    def test_selection_checkout_depth_is_limited_to_pr_merges(self):
+        for filename, job in (("platform-ci", "platform-build-scope"), ("release-and-t2-gates", "selection")):
+            workflow = self.repository / f".github/workflows/{filename}.yml"
+            original = workflow.read_text()
+            prefix, rest = original.split(f"  {job}:\n", 1)
+            for depth in ("&& 1 || 0", "&& 2 || 2", "&& 0 || 0"):
+                with self.subTest(job=job, depth=depth):
+                    workflow.write_text(prefix + f"  {job}:\n" + rest.replace("&& 2 || 0", depth, 1))
+                    self.assertTrue(any("selection must fetch both PR merge parents" in error
+                                        for error in MODULE.validate_registration(self.repository)))
+            workflow.write_text(original)
+
     def test_platform_checkout_and_image_selection_precede_preflight(self):
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         original = workflow.read_text()
@@ -2160,7 +2175,7 @@ python3() {
     def test_platform_must_select_each_shared_online_owner(self) -> None:
         makefile = self.repository / "Makefile"
         original = makefile.read_text()
-        for owner in ("test-redis-core-online-runner", "test-notebook-storage-online-runner",
+        for owner in ("test-online-core-runner", "test-raster-online-runner", "test-redis-core-online-runner", "test-notebook-storage-online-runner",
                       "test-online-registration-unit"):
             with self.subTest(owner=owner):
                 makefile.write_text(original.replace(f" {owner}", ""))

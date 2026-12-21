@@ -27,6 +27,7 @@ from operators.raster_compute import (
 from workflow_engine import GeoPythonWorkflowRunner, execute_workflow
 from operators.building_fusion import FusionInputError
 from operators.building_roof_sections import building_roof_sections
+from operators.building_split import building_split
 import geopandas as gpd
 import shapely
 from operators.raster_operators import build_raster_mosaic
@@ -338,6 +339,60 @@ def test_multi_raster_mosaic_independent_bands_masks_alpha_and_union(tmp_path, o
         output = None
     assert not workspace.exists()
     assert [path.read_bytes() for path in sources] == originals
+
+
+@pytest.mark.parametrize('overlap', ['first', 'last'])
+def test_mosaic_multiblock_mixed_resolution_per_band_coverage(tmp_path, overlap):
+    # All eight inputs span the 512-column restoration boundary at different resolutions.
+    sources, pixels = [], []
+    for index in range(8):
+        step = 1 + index % 2
+        y, x = np.indices((32 // step, 528 // step))
+        data = np.stack([index * 10000 + 100 * y + x, x - y + index]).astype(float)
+        data[0, (x + 3 * y + index) % 7 == 1] = -9999
+        data[1, (2 * x + y + index) % 5 == 2] = -9999
+        alpha = np.where((x + y) % 11 == 3, 0., 255.)
+        path = create_raster(tmp_path / f'strip-{index}.tif', np.vstack([data, alpha[None]]),
+                             (0, step, 0, 32, 0, -step), 'EPSG:3857')
+        dataset = gdal.Open(str(path), gdal.GA_Update)
+        dataset.GetRasterBand(3).SetColorInterpretation(gdal.GCI_AlphaBand)
+        if step == 2:
+            mask = (3 * x + y) % 13 != 4
+            with gdal.config_option('GDAL_TIFF_INTERNAL_MASK', 'YES'):
+                dataset.CreateMaskBand(gdal.GMF_PER_DATASET)
+            dataset.GetRasterBand(1).GetMaskBand().WriteRaster(0, 0, x.shape[1], x.shape[0],
+                                                              (mask.astype('uint8') * 255).tobytes())
+            alpha[~mask] = 0
+        dataset = None
+        sources.append(path)
+        data[(data == -9999) | (alpha == 0)] = np.nan
+        pixels.append(data.repeat(step, axis=1).repeat(step, axis=2))
+
+    expected = np.full((2, 32, 528), np.nan)
+    for values in (pixels if overlap == 'last' else reversed(pixels)):
+        np.copyto(expected, values, where=np.isfinite(values))
+    with raster_workspace():
+        inputs = [raster_load(source_plan(path)) for path in sources]
+        result = raster_mosaic(inputs, 'EPSG:3857', [1, 1], overlap)
+        assert not list(result.workspace.glob('*.vrt'))
+        target = tmp_path / 'strips.cog.tif'
+        artifact = raster_save(result, target_plan(target), profile='cog', blocksize=128)
+        assert artifact['size_bytes'] == target.stat().st_size > 0
+        assert validate_cog(raster_load(source_plan(target)))['valid']
+        for path in (result.path, target):
+            output = gdal.Open(str(path))
+            assert output.GetGeoTransform() == (0, 1, 0, 32, 0, -1)
+            assert output.GetSpatialRef().GetAuthorityCode(None) == '3857'
+            assert output.RasterCount == 3
+            for index, values in enumerate(expected, 1):
+                band = output.GetRasterBand(index)
+                np.testing.assert_equal(read_band_values(band), values)
+                np.testing.assert_equal(read_band_values(band.GetMaskBand()), np.isfinite(values) * 255)
+            alpha_band = output.GetRasterBand(3)
+            assert alpha_band.GetColorInterpretation() == gdal.GCI_AlphaBand
+            np.testing.assert_equal(read_band_values(alpha_band), np.isfinite(expected).any(axis=0) * 255)
+            output = None
+    assert not result.workspace.exists()
 
 
 def test_multi_raster_mosaic_workflow_ref_order(tmp_path):
@@ -3196,6 +3251,54 @@ def test_outside_clip_independent_nodata_mask_alpha_and_zero(tmp_path,nodata):
     assert all(p.read_bytes() == content for p,content in originals.items())
 
 
+@pytest.mark.parametrize('mode,rotation', [('inside', 0.), ('outside', .25)])
+def test_clip_multiband_islands_hole_and_sparse_coverage_across_tiles(tmp_path, mode, rotation):
+    transform = (1000, 2, rotation, 5000, rotation, -2)
+    y, x = np.indices((521, 535))
+    first = np.where((x + y) % 53 == 0, (x - y) * .125, -9999.)
+    second = np.where((3*x + y) % 31 == 0, (x + y) * .25, -9999.)
+    first[512, 512] = 0.
+    opaque = (x + y) % 37 != 0
+    source = create_raster(tmp_path / 'input.tif', np.stack([first, second, opaque * 255.]),
+                           transform=transform, crs='EPSG:3857')
+    ds = gdal.Open(str(source), gdal.GA_Update)
+    ds.GetRasterBand(3).SetColorInterpretation(gdal.GCI_AlphaBand)
+    ds = None
+    before = source.read_bytes()
+
+    def ring(left, top, right, bottom):
+        return [[1000 + 2*i + rotation*j, 5000 + rotation*i - 2*j] for i, j in
+                [(left, top), (right, top), (right, bottom), (left, bottom), (left, top)]]
+
+    geometry = {'type': 'MultiPolygon', 'coordinates': [
+        [ring(3, 2, 518, 519), ring(211, 200, 301, 333)[::-1]], [ring(522, 4, 533, 515)]]}
+    covered = ((x >= 3) & (x < 518) & (y >= 2) & (y < 519))
+    covered[200:333, 211:301] = False
+    covered[4:515, 522:533] = True
+    retained = opaque & (covered if mode == 'inside' else ~covered)
+    window = np.s_[2:519, 3:533] if mode == 'inside' else np.s_[:, :]
+    expected = [np.where(retained & (v != -9999.), v, np.nan)[window] for v in (first, second)]
+    target = tmp_path / 'clip.cog.tif'
+    with raster_workspace():
+        clipped = raster_clip(raster_load(source_plan(source)), 'EPSG:3857', geometry=geometry, mode=mode)
+        saved = raster_save(clipped, target_plan(target), profile='cog', blocksize=128)
+        assert saved['size_bytes'] == target.stat().st_size > 0
+        assert validate_cog(raster_load(source_plan(target)))['valid']
+        for path in (clipped.path, target):
+            ds = gdal.Open(str(path))
+            assert ds.GetGeoTransform() == ((1006, 2, 0, 4996, 0, -2) if mode == 'inside' else transform)
+            assert ds.GetSpatialRef().GetAuthorityCode(None) == '3857' and ds.RasterCount == 3
+            for index, values in enumerate(expected, 1):
+                band = ds.GetRasterBand(index)
+                assert band.DataType == gdal.GDT_Float64 and np.isnan(band.GetNoDataValue())
+                np.testing.assert_equal(read_band_values(band), values)
+                np.testing.assert_array_equal(read_band_values(band.GetMaskBand()), np.isfinite(values)*255)
+            assert ds.GetRasterBand(3).GetColorInterpretation() == gdal.GCI_AlphaBand
+            np.testing.assert_equal(read_band_values(ds.GetRasterBand(3)), np.logical_or(*np.isfinite(expected))*255)
+            band = ds = None
+    assert not clipped.workspace.exists() and source.read_bytes() == before
+
+
 def test_outside_clip_center_rule_and_bounded_reads(tmp_path,monkeypatch):
     import operators.raster_compute as compute
     source = create_raster(tmp_path/'large.tif',np.ones((517,513)),transform=(0,1,0,517,0,-1))
@@ -3725,6 +3828,58 @@ def test_align_cross_crs_independent_nodata_alpha_and_zero(tmp_path, algorithm):
         output = None
 
 
+@pytest.mark.parametrize('fallback', [False, True])
+def test_align_rotated_multiband_tiles_and_saved_coverage(tmp_path, monkeypatch, fallback):
+    rows, cols = np.indices((35, 517))
+    first = np.where(cols % 17 == 0, -9999., (cols - rows) / 8.)
+    second = np.where(rows % 11 == 0, -9999., 1. + cols * 2.**-40)
+    alpha = np.where(cols % 13 == 0, 0., np.where(rows % 2 == 0, 128., 255.))
+    mask = np.where((rows + cols) % 19 == 0, 0, 255).astype(np.uint8)
+    source = create_raster(tmp_path / 'source.tif', np.stack([first, second, alpha]),
+                           (1000., 6., 2., 2000., 2., -6.), 'EPSG:3857')
+    dataset = gdal.Open(str(source), gdal.GA_Update)
+    dataset.GetRasterBand(3).SetColorInterpretation(gdal.GCI_AlphaBand)
+    with gdal.config_option('GDAL_TIFF_INTERNAL_MASK', 'YES'):
+        dataset.CreateMaskBand(gdal.GMF_PER_DATASET)
+    dataset.GetRasterBand(1).GetMaskBand().WriteRaster(0, 0, 517, 35, mask.tobytes())
+    dataset = None
+    # Each input pixel covers exactly 2x2 reference pixels, with a one-pixel exterior border.
+    transform = (996., 3., 1., 2002., 1., -3.)
+    reference = create_raster(tmp_path / 'ref.tif', np.full((72, 1036), -9999.), transform, 'EPSG:3857')
+    before = {p: hashlib.sha256(p.read_bytes()).digest() for p in (source, reference)}
+    target = tmp_path / 'aligned.cog.tif'
+    with raster_workspace():
+        src, ref = [raster_load(source_plan(p)) for p in (source, reference)]
+        existing = set(src.workspace.iterdir())
+        with monkeypatch.context() as patch:
+            if fallback:
+                original = gdal.Driver.GetMetadataItem
+                patch.setattr(gdal.Driver, 'GetMetadataItem', lambda driver, key, *args:
+                              None if key == gdal.DMD_CREATIONOPTIONLIST else original(driver, key, *args))
+            aligned = raster_align(src, ref)
+        assert set(src.workspace.iterdir()) == existing | {aligned.path}
+        raster_save(aligned, target_plan(target), profile='cog', blocksize=128)
+        assert validate_cog(raster_load(source_plan(target)))['valid']
+        for path in (aligned.path, target):
+            output = gdal.Open(str(path))
+            assert output.RasterCount == 2
+            assert output.GetGeoTransform() == transform
+            assert output.GetSpatialRef().IsSame(gdal.Open(str(reference)).GetSpatialRef())
+            if fallback or path == target:
+                assert output.GetMetadataItem('COMPRESSION', 'IMAGE_STRUCTURE') == 'DEFLATE'
+            for index, values in enumerate((first, second), 1):
+                band = output.GetRasterBand(index)
+                valid = (values != -9999.) & (mask != 0) & (alpha > 0)
+                expected = np.where(valid, values, np.nan).repeat(2, axis=0).repeat(2, axis=1)
+                expected = np.pad(expected, 1, constant_values=np.nan)
+                assert band.DataType == gdal.GDT_Float64 and np.isnan(band.GetNoDataValue())
+                np.testing.assert_equal(read_band_values(band), expected)
+                np.testing.assert_equal(read_band_values(band.GetMaskBand()), np.isfinite(expected) * 255)
+            band = output = None
+    assert not aligned.workspace.exists()
+    assert before == {p: hashlib.sha256(p.read_bytes()).digest() for p in before}
+
+
 def test_stack_select_rgb_cog_and_cross_file_weighted_expression(tmp_path):
     first = np.arange(513 * 515, dtype=float).reshape(513, 515)
     first[0, 1] = -9999
@@ -3900,6 +4055,151 @@ def test_failed_dag_cleans_workspace(monkeypatch, raster_file, tmp_path, operato
     assert paths and all(not path.exists() for path in paths)
     assert not target.exists()
     assert raster_file.read_bytes() == original_source
+
+
+@pytest.mark.parametrize('overlap', ['first', 'last'])
+def test_mosaic_alpha_offset_strips_per_band_coverage(tmp_path, overlap):
+    # Each source covers 80 by 32 metres. Adjacent strips share 16 columns.
+    sources, pixels = [], []
+    order = [7, 0, 2, 5, 3, 1, 4, 6]
+    for index in order:
+        step = 1 + index % 2
+        y, x = np.indices((32 // step, 80 // step))
+        data = np.stack([index * 10000 + 100 * y + x, x - y]).astype(float)
+        data[0, (x + 3 * y) % 7 == 1] = -9999
+        data[1, (2 * x + y) % 5 == 2] = -9999
+        alpha = np.where((x + y) % 11 == 3, 0., 255.)
+        path = create_raster(tmp_path / f'strip-{index}.tif', np.vstack([data, alpha[None]]),
+                             (64 * index, step, 0, 32, 0, -step), 'EPSG:3857')
+        dataset = gdal.Open(str(path), gdal.GA_Update)
+        dataset.GetRasterBand(3).SetColorInterpretation(gdal.GCI_AlphaBand)
+        if step == 2:
+            mask = (3 * x + y) % 13 != 4
+            with gdal.config_option('GDAL_TIFF_INTERNAL_MASK', 'YES'):
+                dataset.CreateMaskBand(gdal.GMF_PER_DATASET)
+            validity = (mask.astype('uint8') * 255).tobytes()
+            dataset.GetRasterBand(1).GetMaskBand().WriteRaster(0, 0, x.shape[1], x.shape[0], validity)
+            alpha[~mask] = 0
+        dataset = None
+        sources.append(path)
+        data[(data == -9999) | (alpha == 0)] = np.nan
+        pixels.append((64 * index, data.repeat(step, axis=1).repeat(step, axis=2)))
+
+    expected = np.full((2, 32, 528), np.nan)
+    for left, values in (pixels if overlap == 'last' else reversed(pixels)):
+        np.copyto(expected[:, :, left:left + 80], values, where=np.isfinite(values))
+    with raster_workspace():
+        inputs = [raster_load(source_plan(path)) for path in sources]
+        result = raster_mosaic(inputs, 'EPSG:3857', [1, 1], overlap)
+        target = tmp_path / 'strips.cog.tif'
+        artifact = raster_save(result, target_plan(target), profile='cog', blocksize=128)
+        assert artifact['size_bytes'] == target.stat().st_size > 0
+        assert validate_cog(raster_load(source_plan(target)))['valid']
+        for path in (result.path, target):
+            output = gdal.Open(str(path))
+            assert output.GetGeoTransform() == (0, 1, 0, 32, 0, -1)
+            assert output.GetSpatialRef().GetAuthorityCode(None) == '3857'
+            assert output.RasterCount == 3
+            for index, values in enumerate(expected, 1):
+                band = output.GetRasterBand(index)
+                np.testing.assert_equal(read_band_values(band), values)
+                np.testing.assert_equal(read_band_values(band.GetMaskBand()), np.isfinite(values) * 255)
+            alpha_band = output.GetRasterBand(3)
+            assert alpha_band.GetColorInterpretation() == gdal.GCI_AlphaBand
+            np.testing.assert_equal(read_band_values(alpha_band), np.isfinite(expected).any(axis=0) * 255)
+            output = None
+    assert not result.workspace.exists()
+
+
+@pytest.mark.parametrize('overlap', ['first', 'last'])
+@pytest.mark.parametrize('count', [2, 4, 8, 64])
+def test_mosaic_alpha_disjoint_tiles_and_overlap(tmp_path, overlap, count):
+    # Two overlapping strips, then isolated ones. Source order must not blend
+    # a translucent pixel with an opaque zero in an untouched destination tile.
+    with raster_workspace():
+        sources = []
+        offsets = [0, 64] + [96 * i for i in range(2, count)]
+        for i, left in enumerate(offsets):
+            data = np.full((4, 80), (i + 1) * 10.)
+            data[1, :8] = -9999
+            data[2, :8] = 0
+            alpha = np.full_like(data, 128.)
+            if i == 1:
+                alpha[:, :16] = 255
+            alpha[3, :8] = 0
+            source = create_raster(tmp_path / f'alpha-{i}.tif', np.stack([data, alpha]),
+                                   (left, 1, 0, 4, 0, -1), 'EPSG:3857')
+            dataset = gdal.Open(str(source), gdal.GA_Update)
+            dataset.GetRasterBand(2).SetColorInterpretation(gdal.GCI_AlphaBand)
+            dataset = None
+            sources.append(raster_load(source_plan(source)))
+
+        expected = np.full((4, offsets[-1] + 80), np.nan)
+        opacity = np.zeros_like(expected)
+        for i, left in enumerate(offsets):
+            region = np.s_[:, left:left + 80]
+            expected[region] = (i + 1) * 10.
+            opacity[region] = 128
+            expected[1::2, left:left + 8] = np.nan
+            opacity[1::2, left:left + 8] = 0
+            expected[2, left:left + 8] = 0
+        # GDAL uses Float32 alpha density. The overlap has an opaque
+        # background except where the second source is transparent or NoData.
+        density = float(np.float32(128 / 255))
+        opacity[:, 64:80] = 255
+        if overlap == 'first':
+            expected[:, 64:80] = 10 * density + 20 * (1 - density)
+            expected[2, 64:72] = 10 * density
+        expected[1::2, 64:72] = 10
+        opacity[1::2, 64:72] = 128
+        result = raster_mosaic(sources, 'EPSG:3857', [1, 1], overlap)
+        output = gdal.Open(str(result.path))
+        band = output.GetRasterBand(1)
+        assert math.isnan(band.GetNoDataValue())
+        np.testing.assert_equal(read_band_values(band), expected)
+        np.testing.assert_equal(read_band_values(band.GetMaskBand()), np.isfinite(expected) * 255)
+        np.testing.assert_equal(read_band_values(output.GetRasterBand(2)), opacity)
+        output = None
+    assert not result.workspace.exists()
+
+
+@pytest.mark.parametrize('algorithm', ['nearest', 'bilinear', 'cubic', 'cubicspline', 'lanczos', 'average', 'mode'])
+@pytest.mark.parametrize('overlap', ['first', 'last'])
+def test_mosaic_alpha_projected_gap(tmp_path, algorithm, overlap):
+    # A distant third source must not change the blend or the resampling
+    # of an already covered tile, even when it is processed first.
+    degrees = 180 / (6378137 * np.pi)
+    with raster_workspace():
+        inputs = []
+        for i, (crs, transform) in enumerate([
+            ('EPSG:3857', (0, 1, 0, 32, 0, -1)),
+            ('EPSG:4326', (0.25 * degrees, degrees, 0, 31.75 * degrees, 0, -degrees)),
+            ('EPSG:3857', (512, 1, 0, 32, 0, -1)),
+        ]):
+            shape = (31, 79) if i == 1 else (32, 80)
+            values = np.full(shape, 0 if i == 1 else 16)
+            alpha = np.full(shape, 255 if i == 1 else 128)
+            source = create_raster(tmp_path / f'projected-{i}.tif', np.stack([values, alpha]),
+                                   transform, crs)
+            dataset = gdal.Open(str(source), gdal.GA_Update)
+            dataset.GetRasterBand(2).SetColorInterpretation(gdal.GCI_AlphaBand)
+            dataset = None
+            inputs.append(raster_load(source_plan(source)))
+        pair = raster_mosaic(inputs[:2], 'EPSG:3857', [1, 1], overlap, algorithm)
+        control = gdal.Open(str(pair.path))
+        result = raster_mosaic(inputs, 'EPSG:3857', [1, 1], overlap, algorithm)
+        output = gdal.Open(str(result.path))
+        expected = np.full((32, 592), np.nan)
+        opacity = np.zeros_like(expected)
+        expected[:, :80] = read_band_values(control.GetRasterBand(1))
+        opacity[:, :80] = read_band_values(control.GetRasterBand(2))
+        expected[:, 512:] = 16
+        opacity[:, 512:] = 128
+        np.testing.assert_equal(read_band_values(output.GetRasterBand(1)), expected)
+        np.testing.assert_equal(read_band_values(output.GetRasterBand(2)), opacity)
+        np.testing.assert_equal(read_band_values(output.GetRasterBand(1).GetMaskBand()), (opacity > 0) * 255)
+        output = control = None
+    assert not result.workspace.exists()
 
 
 def test_mosaic_preserves_empty_pixels_and_overviews_survive_save(tmp_path):
@@ -4115,6 +4415,48 @@ def test_footprint_bounded_reads_preserve_cross_block_and_corner_cells(tmp_path,
         result = raster_footprint(raster_load(source_plan(source)))
         assert result.geometry.iloc[0].equals(expected)
     assert (1, 5) in reads
+
+
+@pytest.mark.parametrize('validity', ['any', 'all'])
+def test_footprint_rotated_islands_and_holes_across_batches(tmp_path, validity):
+    from shapely.affinity import affine_transform
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    # More than two full batches of islands, followed by a ring across column 512.
+    first = np.zeros((26, 521), dtype=bool)
+    first[:20:2, :440:2] = True
+    first[20:26, 507:521] = True
+    first[21:25, 509:518] = False
+    second = first.copy()
+    second[0, :440:4] = False
+    second[1, 1:440:4] = True
+    second[22, 510] = True
+    valid = first | second if validity == 'any' else first & second
+    values = np.stack([np.where(first, 0., -9999.), np.ones(first.shape), np.where(second, 2., np.nan)])
+    source = create_raster(tmp_path / 'islands.tif', values, (10, 2, .5, 420, .25, -3), 'EPSG:3857')
+    before = source.read_bytes()
+    expected = unary_union([box(x, y, x + 1, y + 1) for y, x in zip(*np.nonzero(valid))])
+    expected = affine_transform(expected, [2, .5, .25, -3, 10, 420])
+    with raster_workspace():
+        loaded = raster_load(source_plan(source))
+        result = raster_footprint(loaded, bands=[3, 1], validity=validity)
+        assert result.crs.to_epsg() == 3857 and len(result) == 1
+        geometry = result.geometry.iloc[0]
+        assert geometry.geom_type == 'MultiPolygon' and geometry.is_valid
+        assert geometry.equals(expected) and geometry.area == valid.sum() * 6.125
+        assert len(geometry.geoms) == len(expected.geoms)
+        assert sum(len(part.interiors) for part in geometry.geoms) == 1
+    assert not loaded.workspace.exists() and source.read_bytes() == before
+
+
+def test_footprint_rejects_valid_pixel_collapsed_by_affine_precision(tmp_path):
+    source = create_raster(tmp_path / 'collapsed.tif', np.ones((1, 1)), (2**54, 1, 0, 20, 0, -1), 'EPSG:3857')
+    with raster_workspace():
+        loaded = raster_load(source_plan(source))
+        with pytest.raises(ValueError, match='Raster grid cannot represent a polygonal footprint'):
+            raster_footprint(loaded)
+    assert not loaded.workspace.exists()
 
 
 @pytest.mark.parametrize('invalid', [False, True], ids=['success', 'failed'])
@@ -4904,6 +5246,54 @@ def test_vector_rasterize_overlap_follows_current_position_not_index(tmp_path):
         for batch,value in [(faces,13),(faces.iloc[::-1],0)]:
             result=vector_rasterize(batch,reference,field='value')
             ds=gdal.Open(str(result.path));np.testing.assert_array_equal(read_band_values(ds.GetRasterBand(1)),np.full((3,3),value));ds=None
+
+
+@pytest.mark.parametrize('all_touched', [False, True])
+def test_vector_rasterize_batches_preserve_order_holes_and_oversized_multipart(tmp_path, all_touched):
+    # One row with more coordinates than a normal batch. The outer ring
+    # overlaps earlier features, while the hole leaves their values intact.
+    outer = shapely.box(.1, .1, 5.9, 4.9)
+    hole = shapely.box(2.1, 1.1, 3.9, 3.9)
+    ring = shapely.segmentize(shapely.Polygon(outer.exterior, [hole.exterior]), .01)
+    multi = shapely.MultiPolygon([ring, shapely.box(6.1, .1, 6.9, .9)])
+    assert shapely.get_num_coordinates(multi) > 2048
+    geometries = [shapely.box(20, 20, 21, 21)] * 255 + [outer, multi, shapely.box(.1, .1, .3, .3)]
+    values = [1.] * 255 + [2**53-1, -(2**53-1), -3.25]
+    faces = gpd.GeoDataFrame({'code': values}, geometry=geometries, crs=3857,
+                             index=[5]*len(values)).rename_geometry('shape')
+    transform = (0, 1, 0, 5, 0, -1)
+    path = create_raster(tmp_path/'grid.tif', np.zeros((5, 7)), transform, 'EPSG:3857')
+    with raster_workspace():
+        reference = raster_load(source_plan(path))
+        for frame in (faces, faces.iloc[::-1]):
+            result = vector_rasterize(frame, reference, field='code', all_touched=all_touched)
+            visible = frame[frame.code != 1.]
+            expected = _rasterization_oracle(visible, visible.code, transform, 7, 5, all_touched)
+            ds = gdal.Open(str(result.path))
+            np.testing.assert_array_equal(ds.ReadAsArray(), expected)
+            np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(),
+                                          np.isfinite(expected)*255)
+            ds = None
+
+
+@pytest.mark.parametrize('connectivity', [4, 8])
+def test_vector_rasterize_many_regions_rotated_roundtrip_exact(tmp_path, connectivity):
+    from operators.raster_compute import raster_polygonize
+    y, x = np.indices((7, 519))
+    classes = np.array([0., -1., 2**53-1, -(2**53-1)])
+    values = classes[(2*(y % 2) + x % 2)]
+    values[(x+3*y) % 17 == 0] = -9999
+    transform = (100, 2, .5, 200, .25, -3)
+    path = create_raster(tmp_path/'classes.tif', values, transform, 'EPSG:3857')
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        regions = raster_polygonize(source, 1, connectivity)
+        result = vector_rasterize(regions, source, field='class_value')
+        ds = gdal.Open(str(result.path))
+        assert ds.GetGeoTransform() == transform and ds.GetSpatialRef().GetAuthorityCode(None) == '3857'
+        np.testing.assert_array_equal(ds.ReadAsArray(), np.where(values == -9999, np.nan, values))
+        np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(), (values != -9999)*255)
+        ds = None
 
 
 @pytest.mark.parametrize('value', [0,-1.25,2**53-1,-(2**53-1),np.int64(2**53-1),np.float32(3.25)])
@@ -24734,11 +25124,100 @@ def test_building_roof_sections_validate_inputs_and_do_not_fill_holes(tmp_path):
         building_roof_sections(roofs, **args)
 
 
+def _reference_roofs(x=100):
+    return gpd.GeoDataFrame(geometry=[shapely.box(0, 0, x, 100), shapely.box(x, 0, 300, 100)],
+                            crs=3857, index=[5, 5])
+
+
+def test_building_roof_sections_check_shared_wall_without_confirming_split(tmp_path):
+    roofs = _roof_layer().drop(columns='review_reason')
+    references = _reference_roofs().iloc[::-1].assign(building_score=.9)
+    with raster_workspace():
+        args = _roof_load(_roof_files(tmp_path, support=((), ())))
+        result = building_roof_sections(roofs, **args, reference_parts=references)
+        parts = result['candidates']
+        assert result['review'].empty
+        assert list(parts) == ['roof_row', 'roof_part', 'geometry']
+        assert parts.roof_row.tolist() == [0, 0] and parts.roof_part.tolist() == [0, 1]
+        assert shapely.equals(parts.geometry.array, references.geometry.array).all()
+        assert parts.geometry.iloc[0].touches(parts.geometry.iloc[1])
+        for invalid in [references.to_crs(32650), roofs]:
+            with pytest.raises(FusionInputError):
+                building_roof_sections(roofs, **args, reference_parts=invalid)
+
+    scored = parts.assign(building_decision='pass', building_reason='supported',
+                          building_threshold=.5, building_score=.8)
+    merged = building_split(roofs, scored, _reference_roofs(99), roofs.copy())
+    assert merged['review'].review_reason.tolist() == ['missing_support']
+    assert merged['result'].geometry.tolist() == roofs.geometry.tolist()
+    split = building_split(roofs, scored, _reference_roofs(99), _reference_roofs(101))
+    assert split['review'].empty and split['result'].split_pair.tolist() == ['ab', 'ab']
+
+
+def test_building_roof_sections_short_wall_on_stepped_parent(tmp_path):
+    with raster_workspace():
+        args = _roof_load(_roof_files(tmp_path, support=((), ())))
+        for height, reason in [(24, None), (15, 'sampling')]:
+            left, right = shapely.box(77, 10, 100, 10 + height), shapely.box(100, 0, 120, 60)
+            roofs = gpd.GeoDataFrame(geometry=[left.union(right)], crs=3857)
+            neighbors = gpd.GeoDataFrame(geometry=[left, right, shapely.box(120, 0, 140, 60)], crs=3857)
+            result = building_roof_sections(roofs, **args, reference_parts=neighbors)
+            if reason:
+                assert result['candidates'].empty and result['review'].roof_reason.tolist() == [reason]
+            else:
+                assert result['review'].empty
+                assert shapely.equals(result['candidates'].geometry.array, [left, right]).all()
+
+
+def test_building_roof_sections_require_exactly_two_complete_neighbors(tmp_path):
+    roofs = _roof_layer()
+    left, right = _reference_roofs().geometry
+    bend = shapely.Polygon([(0, 0), (100, 0), (105, 50), (100, 100), (0, 100)])
+    with raster_workspace():
+        args = _roof_load(_roof_files(tmp_path))
+        for shapes in [[], [left], [left, right, left], [left, right.buffer(1)],
+                       [left, shapely.box(100, 0, 290, 100)], [bend, roofs.geometry.iloc[0] - bend]]:
+            result = building_roof_sections(roofs, **args,
+                                            reference_parts=gpd.GeoDataFrame(geometry=shapes, crs=3857))
+            assert result['candidates'].empty
+            assert result['review'].equals(roofs.assign(roof_reason='shape'))
+
+
+@pytest.mark.parametrize('case,reason', [
+    ('offset', 'unstable'), ('instances', 'missing_support'), ('semantic', 'missing_support'),
+    ('nodata', 'sampling'), ('flat', 'no_seam'), ('stripes', 'no_seam'), ('noise', 'no_seam'),
+])
+def test_building_roof_sections_reference_rejects_false_walls(tmp_path, case, reason):
+    options = {'offset': {'seams': (105, 200)}, 'instances': {'support': ((104,), ())},
+               'semantic': {'support': ((), (104,))}}
+    paths = _roof_files(tmp_path, **options.get(case, {}))
+    if case == 'nodata':
+        ds = gdal.Open(str(paths['semantic_a']), gdal.GA_Update)
+        ds.GetRasterBand(1).WriteArray(np.array([[255]], dtype=np.uint8), 110, 60)
+        ds = None
+    if case in ('stripes', 'noise'):
+        rgb = np.random.default_rng(7).integers(0, 256, (3, 120, 320), dtype=np.uint8)
+        if case == 'stripes':
+            rgb[:] = np.tile([30, 30, 200, 200], 80)
+        for key in ('rgb_a', 'rgb_b'):
+            ds = gdal.Open(str(paths[key]), gdal.GA_Update)
+            ds.WriteArray(rgb)
+            ds = None
+    roofs = _roof_layer()
+    with raster_workspace():
+        result = building_roof_sections(roofs, **_roof_load(paths),
+                                        reference_parts=_reference_roofs(150 if case == 'flat' else 100))
+    assert result['candidates'].empty
+    assert result['review'].equals(roofs.assign(roof_reason=reason))
+
+
 def test_building_roof_sections_discovery_and_workflow(tmp_path):
     spec = next(op for op in list_operators() if op['name'] == 'building_roof_sections')
     assert spec['attributes']['resource_groups'] == ['raster']
     assert spec['effects'] == ['read'] and spec['execution_modes'] == ['workflow']
     assert [port['name'] for port in spec['output_ports']] == ['candidates', 'review']
+    optional = [p['name'] for p in spec['parameters'] if not p['required']]
+    assert optional == ['reference_parts']
     paths = _roof_files(tmp_path)
     assert {p['name'] for p in spec['parameters'] if p['type'] == 'raster' and p['required']} == set(paths)
     _roof_layer().to_file(tmp_path / 'input.geojson', index=False)
@@ -24746,12 +25225,22 @@ def test_building_roof_sections_discovery_and_workflow(tmp_path):
                   params=dict(connection_info={'mount_path': str(tmp_path)}, path='input.geojson'))]
     tasks.extend(dict(id=name, operator='raster_load', depends_on=[], params={'access_plan': source_plan(path)})
                  for name, path in paths.items())
-    tasks.append(spec['detailed_description']['workflow_example'])
+    tasks.append(dict(spec['detailed_description']['workflow_example']))
     for port in ('candidates', 'review'):
         tasks.append(dict(id=port, operator='get_area', depends_on=['sections'],
                           params={'input_gdf': {'$ref': 'sections', 'port': port}}))
     outputs = GeoPythonWorkflowRunner().execute({'tasks': tasks}).all_results
     assert len(json.loads(outputs['candidates'])['features']) == 3
+    assert json.loads(outputs['review'])['features'] == []
+
+    _reference_roofs().to_file(tmp_path / 'parts.geojson', index=False)
+    sections = next(task for task in tasks if task['id'] == 'sections')
+    sections['depends_on'] = [*sections['depends_on'], 'parts']
+    sections['params'] = {**sections['params'], 'reference_parts': {'$ref': 'parts'}}
+    tasks.insert(0, dict(id='parts', operator='load', depends_on=[],
+                         params=dict(connection_info={'mount_path': str(tmp_path)}, path='parts.geojson')))
+    outputs = GeoPythonWorkflowRunner().execute({'tasks': tasks}).all_results
+    assert len(json.loads(outputs['candidates'])['features']) == 2
     assert json.loads(outputs['review'])['features'] == []
 
 

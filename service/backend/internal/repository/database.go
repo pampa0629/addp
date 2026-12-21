@@ -24,9 +24,11 @@ func AutoMigrate(db *gorm.DB) error {
 		&models.MapAccessRule{},
 		&models.QueryAccessRule{},
 		&models.ApplicationManager{},
+		&models.ServiceManager{},
 		&models.TileService{},
 		&models.TileServiceLayer{},
 		&models.RuntimePolicy{},
+		&models.MaintenanceProgress{},
 		&models.CatalogResourceChangeRow{},
 	}
 

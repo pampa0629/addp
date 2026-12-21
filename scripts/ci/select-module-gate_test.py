@@ -307,6 +307,26 @@ class SelectModuleGateTest(unittest.TestCase):
         event = self.commit(MODULE.MODULE_SELECTOR, prefix + sep + product)
         self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(event))[0])
 
+    def test_online_fixture_extraction_still_follows_release_consumers(self):
+        self.write(MODULE.RELEASE_WORKFLOW, "    run: make test-sample-postgres\n")
+        go = "\t@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture\n"
+        for edge in ("", " test-online-runner"):
+            release = f"test-sample-postgres:{edge}\n"
+            self.base = self.commit("Makefile", release + "test-online-runner:\n" + go)["ADDP_CI_HEAD"]
+            after = (release + "test-online-runner: test-online-core-runner test-raster-source-permissions-unit\n"
+                     "test-online-core-runner: test-online-go-fixture-unit test-online-engine-registration-unit\n"
+                     "test-online-go-fixture-unit:\n" + go + "test-online-engine-registration-unit:\n"
+                     "test-raster-source-permissions-unit:\n" + go)
+            event = self.prepare_release(self.commit("Makefile", after))
+            self.assertEqual(MODULE.select_module(self.repository, "sample", event)[0], bool(edge))
+
+    def test_quality_online_registration_test_is_not_a_shared_business_input(self):
+        event = self.commit("scripts/ci/check-quality-online-ci-registration_test.py")
+        self.assertFalse(MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "sample", self.prepare_release(event))[0])
+        mixed = self.commit("sample/backend/query.go")
+        self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(mixed))[0])
+
     def test_release_uses_make_consumers_and_keeps_explicit_inputs(self):
         workflow = "    run: make test-sample-postgres\n"
         self.write(MODULE.RELEASE_WORKFLOW, workflow)
@@ -993,6 +1013,45 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertEqual("on", after["jobs"]["probe"]["name"])
         self.assertEqual([None, None], MODULE.workflow_snapshots(self.repository, self.base, head, path))
 
+    def test_only_registered_selector_checkout_preserves_downstream_inputs(self):
+        for path, selector in ((MODULE.PLATFORM_WORKFLOW, "platform-build-scope"),
+                               (MODULE.RELEASE_WORKFLOW, "selection")):
+            prefix, rest = (SCRIPT.parents[2] / path).read_text().split(f"  {selector}:\n", 1)
+            prefix += f"  {selector}:\n"
+            depth = rest.split("fetch-depth: ", 1)[1].splitlines()[0]
+            full = prefix + rest.replace(depth, "0", 1)
+            base = self.commit(path, full)["ADDP_CI_HEAD"]
+            head = self.commit(path, prefix + rest)["ADDP_CI_HEAD"]
+            before, after = MODULE.workflow_snapshots(self.repository, base, head, path)
+            self.assertEqual(before, after)
+            self.assertEqual(depth, after["jobs"][selector]["steps"][0]["with"]["fetch-depth"])
+            self.assertEqual("0", MODULE.workflow_snapshots(self.repository, base, base, path)[0]
+                             ["jobs"][selector]["steps"][0]["with"]["fetch-depth"])
+            for changed in (rest.replace("&& 2 || 0", "&& 1 || 0", 1),
+                            rest.replace("&& 2 || 0", "&& 2 || 2", 1),
+                            rest.replace("actions/checkout@", "actions/checkout@v", 1),
+                            rest.replace("persist-credentials: false", "persist-credentials: true", 1),
+                            rest.replace("id: image_control", "id: altered", 1)):
+                with self.subTest(selector=selector, change=changed[:120]):
+                    self.assertNotEqual(changed, rest)
+                    old, new = json.loads(MODULE.parsed_workflows((full, prefix + changed)))
+                    left, right = MODULE.compare_selector_checkouts(path, [old, new])
+                    self.assertNotEqual(left, right)
+
+    def test_selector_checkout_comparison_keeps_shared_parsing_and_other_callers(self):
+        source = SCRIPT.read_text()
+        call = "compare_selector_checkouts(path, json.loads(parsed_workflows(tuple(sources))))"
+        original = source.replace(call, "json.loads(parsed_workflows(tuple(sources)))")
+        original = original[:original.index("def compare_selector_checkouts(")] + original[original.index("def connect_switch_inputs("):]
+        base = self.commit(MODULE.MODULE_SELECTOR, original)["ADDP_CI_HEAD"]
+        for modified, expected in ((source, True),
+                                   (source.replace("YAML.safe_load(tree.yaml)", "nil"), False),
+                                   (source + "\nother = compare_selector_checkouts\n", False)):
+            head = self.commit(MODULE.MODULE_SELECTOR, modified)["ADDP_CI_HEAD"]
+            for consumer in ("frontend", "module", "release", "without-pr-evidence"):
+                self.assertEqual(expected, MODULE.scoped_selector_unchanged(
+                    self.repository, base, head, MODULE.MODULE_SELECTOR, consumer=consumer), consumer)
+
     def test_platform_jobs_follow_their_own_workflow_and_shared_selection(self) -> None:
         workflow = (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
         source = SCRIPT.read_text()
@@ -1153,12 +1212,13 @@ class SelectModuleGateTest(unittest.TestCase):
         )
         self.base = self.commit("Makefile", makefile)["ADDP_CI_HEAD"]
         registration = self.commit("scripts/ci/check-build-registration.py", "# platform preflight\n")
+        quality = self.commit("scripts/ci/check-quality-online-ci-registration_test.py", "# Quality Online\n")
         image = self.commit("scripts/ci/select-image-services.py", "# image plan\n")
         revised = makefile.replace("sample-db-gate.sh", "sample-db-review-gate.sh")
         isolated = self.commit("Makefile", revised)
         mixed = self.commit("develop/backend/internal/service/runner.go", "package service\n")
         shared = self.commit("Makefile", revised + "SHELL := /bin/bash\n")
-        for change, expected in ((registration, set()), (image, set()), (isolated, set()),
+        for change, expected in ((registration, set()), (quality, set()), (image, set()), (isolated, set()),
                                  (mixed, {"develop"}), (shared, set(owners))):
             for kind in ("pull_request", "push", "schedule"):
                 with self.subTest(kind=kind, expected=expected):
@@ -2763,7 +2823,7 @@ class SelectModuleGateTest(unittest.TestCase):
 
         self.base = self.head
         for old, new in (("Elasticsearch 9.5.4 and distributed Spark contracts", "Elasticsearch changed"),
-                         ("fetch-depth: 0", "fetch-depth: 1")):
+                         ("&& 2 || 0", "&& 1 || 0")):
             with self.subTest(config=old):
                 self.assertTrue(selected(self.commit(file, source.replace(old, new, 1))))
 

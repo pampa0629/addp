@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -243,7 +244,6 @@ func (p *NodeProjector) Project(ctx context.Context, targets []NodeTarget) ([]Ta
 	}
 	physical := make(map[string]bool)
 	declared := make(map[string]bool)
-	dynamic := make(map[string]bool)
 	resolve := func(endpoint string) (ResolvedEndpoint, bool, error) {
 		if declared[endpoint] {
 			return ResolvedEndpoint{}, false, ErrInvalidTarget
@@ -289,6 +289,7 @@ func (p *NodeProjector) Project(ctx context.Context, targets []NodeTarget) ([]Ta
 		}
 		groups = append(groups, TargetGroup{Targets: []string{resolved.Address}, Labels: labels})
 	}
+	dynamicStart := len(groups)
 	for _, instance := range snapshot.ModuleInstances {
 		scope := ProcessCollectionScope(instance)
 		if instance.ProcessMetrics == nil || paused[scope.ID] {
@@ -301,7 +302,6 @@ func (p *NodeProjector) Project(ctx context.Context, targets []NodeTarget) ([]Ta
 		if !accepted {
 			continue
 		}
-		dynamic[resolved.Address] = true
 		groups = append(groups, TargetGroup{Targets: []string{resolved.Address}, Labels: map[string]string{
 			"__scheme__": "https", "__metrics_path__": "/metrics",
 			"addp_module_name": instance.ModuleName, "addp_instance_id": instance.InstanceID, "addp_runtime_role": instance.Role,
@@ -319,7 +319,6 @@ func (p *NodeProjector) Project(ctx context.Context, targets []NodeTarget) ([]Ta
 		if !accepted {
 			continue
 		}
-		dynamic[resolved.Address] = true
 		groups = append(groups, TargetGroup{Targets: []string{resolved.Address}, Labels: map[string]string{
 			"__scheme__": "https", "__metrics_path__": "/metrics",
 			"addp_monitor_kind": "engine_resources", "addp_source": engine.EngineType,
@@ -344,7 +343,6 @@ func (p *NodeProjector) Project(ctx context.Context, targets []NodeTarget) ([]Ta
 			if component.IsCDC() {
 				monitorKind = "cdc_resources"
 			}
-			dynamic[resolved.Address] = true
 			groups = append(groups, TargetGroup{Targets: []string{resolved.Address}, Labels: map[string]string{
 				"__scheme__": "https", "__metrics_path__": "/metrics", "addp_monitor_kind": monitorKind, "addp_source": component.Kind,
 				"addp_component_id": component.ID(), "addp_component_container_id": component.ContainerID,
@@ -358,32 +356,55 @@ func (p *NodeProjector) Project(ctx context.Context, targets []NodeTarget) ([]Ta
 			return nil, err
 		}
 		if accepted {
-			dynamic[resolved.Address] = true
 			groups = append(groups, TargetGroup{Targets: []string{resolved.Address}, Labels: map[string]string{
 				"__scheme__": "https", "__metrics_path__": "/metrics", "addp_monitor_kind": "compute_resources", "addp_source": runtime.Kind,
 				"addp_runtime_engine_id": strconv.FormatUint(uint64(runtime.EngineID), 10), "addp_instance_id": runtime.InstanceID, CollectionScopeLabel: RuntimeCollectionScope(&runtime).DiscoveryLabel(),
 			}})
 		}
 	}
-	admitted := make([]TargetGroup, 0, len(groups))
-	for _, group := range groups {
-		if dynamic[group.Targets[0]] {
-			rejection := p.policy.admitResolved(ctx, ResolvedEndpoint{Address: group.Targets[0]})
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			if rejection != nil {
-				if group.Labels["addp_monitor_kind"] == "process_resources" {
-					probe := "authenticated_metrics"
-					if rejection.decision == ErrUnprotected {
-						probe = "anonymous_denial"
-					}
-					logger.L().WarnContext(ctx, "metrics_discovery.process_source_excluded",
-						"source_module", group.Labels["addp_module_name"], "source_instance", group.Labels["addp_instance_id"],
-						"probe", probe, "reason", rejection.reason, "http_status", rejection.status)
+	// All ownership, address uniqueness and budget checks precede network I/O.
+	// Static targets have already passed admission at configuration time.
+	dynamic := groups[dynamicStart:]
+	rejected := make([]*probeRejection, len(dynamic))
+	jobs := make(chan int, len(dynamic))
+	for i := range dynamic {
+		jobs <- i
+	}
+	close(jobs)
+	var workers sync.WaitGroup
+	for range min(4, len(dynamic)) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for i := range jobs {
+				if ctx.Err() != nil {
+					return
 				}
-				continue
+				rejected[i] = p.policy.admitResolved(ctx, ResolvedEndpoint{Address: dynamic[i].Targets[0]})
 			}
+		}()
+	}
+	workers.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// Consume in snapshot order. Never publish a partially checked snapshot.
+	admitted := groups[:dynamicStart]
+	for i, group := range dynamic {
+		if rejection := rejected[i]; rejection != nil {
+			probe := "authenticated_metrics"
+			if rejection.decision == ErrUnprotected {
+				probe = "anonymous_denial"
+			}
+			event := "metrics_discovery.dynamic_source_excluded"
+			if group.Labels["addp_monitor_kind"] == "process_resources" {
+				event = "metrics_discovery.process_source_excluded"
+			}
+			logger.L().WarnContext(ctx, event,
+				"source", group.Labels["addp_source"], "source_module", group.Labels["addp_module_name"],
+				"source_instance", group.Labels["addp_instance_id"], "probe", probe,
+				"reason", rejection.reason, "http_status", rejection.status)
+			continue
 		}
 		admitted = append(admitted, group)
 	}

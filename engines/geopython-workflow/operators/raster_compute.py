@@ -271,9 +271,14 @@ def _warped(datasets, **kwargs):
     return _warp(datasets, **kwargs)
 
 
-def _warp_dataset(datasets, initialize_zero=False, **kwargs):
+# Clip and mosaic restore coverage one Float64 band at a time. Separate
+# compressed tiles avoid recompressing other bands in the workspace.
+_BAND_TILE_OPTIONS = ('COMPRESS=DEFLATE', 'INTERLEAVE=BAND', 'ZLEVEL=5')
+
+
+def _warp_dataset(datasets, initialize_zero=False, *, tile_options=(), **kwargs):
     result = gdal.Warp(str(_path()),datasets,options=gdal.WarpOptions(
-        format='GTiff',creationOptions=['TILED=YES','COMPRESS=DEFLATE'],
+        format='GTiff',creationOptions=['TILED=YES', *(tile_options or ('COMPRESS=DEFLATE',))],
         warpOptions=['INIT_DEST=0'] if initialize_zero else [],**kwargs))
     if result is None:
         raise ValueError('GDAL raster warp failed')
@@ -294,6 +299,12 @@ def _warp(datasets, **kwargs):
         dataset.GetRasterBand(index).GetNoDataValue()
         for dataset in datasets for index in range(1,dataset.RasterCount+1)]
     restore_nodata = has_alpha and any(value is not None for value in nodata_values)
+    # A mosaic can leave destination tiles untouched until a later source.
+    # A TIFF NoData tag also affects alpha in those tiles. Keep the empty
+    # background transparent for both the main and per-band warps.
+    mosaic_nodata = kwargs.get('dstNodata') if has_alpha and len(datasets) > 1 else None
+    if mosaic_nodata is not None:
+        kwargs['dstNodata'] = 'None'  # GDAL: do not inherit source NoData on the destination
     result = _warp_dataset(datasets,initialize_zero=restore_nodata,**kwargs)
     path = result.GetDescription()
     if restore_nodata:
@@ -305,6 +316,8 @@ def _warp(datasets, **kwargs):
                       if result.GetRasterBand(index).GetColorInterpretation() != gdal.GCI_AlphaBand]
         for index in data_bands:
             band = result.GetRasterBand(index)
+            if mosaic_nodata is not None:
+                band.SetNoDataValue(mosaic_nodata)
             nodata = band.GetNoDataValue()
             if nodata is None:
                 continue
@@ -318,7 +331,10 @@ def _warp(datasets, **kwargs):
                 for dataset in datasets:
                     bands = [index] + [i for i in range(1,dataset.RasterCount+1)
                                        if dataset.GetRasterBand(i).GetColorInterpretation() == gdal.GCI_AlphaBand]
-                    sources.append(gdal.Translate(str(_path('.vrt')),dataset,format='VRT',bandList=bands))
+                    # A mosaic needs one short-lived view per source and band.
+                    # The source datasets stay open until the band warp completes.
+                    view_path = '' if len(datasets) > 1 else str(_path('.vrt'))
+                    sources.append(gdal.Translate(view_path, dataset, format='VRT', bandList=bands))
                 transform = result.GetGeoTransform()
                 options = dict(kwargs)
                 for key in ('xRes','yRes','targetAlignedPixels','cropToCutline'):
@@ -596,12 +612,16 @@ def _corners(dataset):
                          (dataset.RasterXSize,dataset.RasterYSize), (0,dataset.RasterYSize)]]
 
 
+def _raster_extent(dataset):
+    corners = _corners(dataset)
+    return [min(x for x, _ in corners), min(y for _, y in corners),
+            max(x for x, _ in corners), max(y for _, y in corners)] if corners else []
+
+
 def raster_info(input_raster):
     dataset = _open(input_raster)
     transform = dataset.GetGeoTransform(can_return_null=True)
-    corners = _corners(dataset)
-    extent = [min(x for x, _ in corners), min(y for _, y in corners),
-              max(x for x, _ in corners), max(y for _, y in corners)] if corners else []
+    extent = _raster_extent(dataset)
     crs = dataset.GetSpatialRef()
     authority = crs.GetAuthorityCode(None) if crs else None
     authority_name = crs.GetAuthorityName(None) if crs else None
@@ -889,7 +909,7 @@ def _clip_outside(dataset, shape):
     if gdal.RasterizeLayer(mask, [1], layer, burn_values=[1]) != 0:
         raise ValueError('Clip boundary rasterization failed')
     feature = layer = boundary = None
-    output = _numeric_output(dataset, len(indices) + 1)
+    output = _numeric_output(dataset, len(indices) + 1, tile_options=_BAND_TILE_OPTIONS)
     alpha = output.GetRasterBand(len(indices) + 1)
     alpha.SetColorInterpretation(gdal.GCI_AlphaBand)
     for output_index, source_index in enumerate(indices, 1):
@@ -927,7 +947,7 @@ def raster_clip(input_raster, boundary_crs, bbox=None, geometry=None, mode='insi
                 (transformed[0], transformed[1]), (transformed[2], transformed[1]),
                 (transformed[2], transformed[3]), (transformed[0], transformed[3]),
             ]))
-        extent = raster_info(input_raster)['extent']
+        extent = _raster_extent(dataset)
         bounds = [max(transformed[0], extent[0]), max(transformed[1], extent[1]), min(transformed[2], extent[2]), min(transformed[3], extent[3])]
         if bounds[0] >= bounds[2] or bounds[1] >= bounds[3]:
             raise ValueError('Clip boundary does not intersect raster')
@@ -951,7 +971,7 @@ def raster_clip(input_raster, boundary_crs, bbox=None, geometry=None, mode='insi
     for index in range(1, dataset.RasterCount + 1):
         _band(dataset, index)
     return _warped([dataset], cutlineDSName=str(cutline_path), cropToCutline=True, dstAlpha=True,
-                   outputType=gdal.GDT_Float64, dstNodata=float('nan'))
+                   outputType=gdal.GDT_Float64, dstNodata=float('nan'), tile_options=_BAND_TILE_OPTIONS)
 
 
 def raster_mosaic(input_rasters, target_crs, resolution, overlap='last', resampling='nearest'):
@@ -968,20 +988,22 @@ def raster_mosaic(input_rasters, target_crs, resolution, overlap='last', resampl
     # GDAL ignores an explicit source mask when source NoData is also present.
     # Encode that coverage per band before warping, using the same bounded
     # validity calculation as other numeric raster composition operators.
-    datasets = [_mosaic_masked_source(dataset) for dataset in datasets]
+    tile_options = _BAND_TILE_OPTIONS if datasets[0].RasterCount > 1 else ()
+    datasets = [_mosaic_masked_source(dataset, tile_options) for dataset in datasets]
     if overlap == 'first':
         datasets.reverse()
     xres, yres = _pair(resolution, 'resolution')
     return _warped(datasets, dstSRS=_crs(target_crs).ExportToWkt(), xRes=xres, yRes=yres,
-                   targetAlignedPixels=True, resampleAlg=_algorithm(resampling), outputType=gdal.GDT_Float64, dstNodata=float('nan'))
+                   targetAlignedPixels=True, resampleAlg=_algorithm(resampling), outputType=gdal.GDT_Float64,
+                   dstNodata=float('nan'), tile_options=tile_options)
 
 
-def _mosaic_masked_source(dataset):
+def _mosaic_masked_source(dataset, tile_options):
     indices = list(range(1, dataset.RasterCount + 1))
     if not any(dataset.GetRasterBand(index).GetMaskFlags() & (gdal.GMF_ALL_VALID | gdal.GMF_NODATA | gdal.GMF_ALPHA) == 0
                for index in indices):
         return dataset
-    output = _copy_data_bands([(dataset, indices)])
+    output = _copy_data_bands([(dataset, indices)], tile_options=tile_options)
     for index in indices:
         band = output.GetRasterBand(index)
         interpretation = dataset.GetRasterBand(index).GetColorInterpretation()
@@ -1055,6 +1077,51 @@ def _footprint_parts(geometry):
     return parts
 
 
+def _footprint_polygons(layer):
+    from shapely import is_empty, is_valid
+
+    parts = []
+    # Bound temporary WKB by count and bytes, keeping a single large face intact.
+    batch, size = [], 0
+
+    def append_batch():
+        # GDAL writes Polygons. Only self-touching or collapsed rings need repair.
+        polygons = from_wkb(batch)
+        repair = np.flatnonzero(~is_valid(polygons) | is_empty(polygons))
+        start = 0
+        for index in repair:
+            parts.extend(polygons[start:index])
+            parts.extend(_footprint_parts(polygons[index]))
+            start = index + 1
+        parts.extend(polygons[start:])
+
+    for feature in layer:
+        batch.append(bytes(feature.GetGeometryRef().ExportToWkb()))
+        size += len(batch[-1])
+        if len(batch) == 512 or size >= 1024 * 1024:
+            append_batch()
+            batch.clear()
+            size = 0
+    if batch:
+        append_batch()
+    return parts
+
+
+def _footprint_geometry(polygons):
+    from shapely import multipolygons
+
+    if not polygons:
+        return []
+    # The original part stack visits the last polygon first. Repair invalid
+    # collections in source order before applying that same traversal.
+    geometry = multipolygons(polygons[::-1])
+    if geometry.is_valid:
+        return [geometry]
+    del geometry
+    parts = _footprint_parts(multipolygons(polygons))
+    return [MultiPolygon(parts)] if parts else []
+
+
 def raster_footprint(input_raster, bands=None, validity='any'):
     if validity not in ('any', 'all'):
         raise ValueError('validity must be any or all')
@@ -1090,17 +1157,18 @@ def raster_footprint(input_raster, bands=None, validity='any'):
             mask_band.WriteRaster(x, y, span_x, span_y, coverage.astype(np.uint8).tobytes(), buf_type=gdal.GDT_Byte)
     mask.FlushCache()
     vector = ogr.GetDriverByName('GPKG').CreateDataSource(str(_path('.gpkg')))
-    layer = vector.CreateLayer('footprint', _crs(dataset.GetProjection()), ogr.wkbPolygon)
+    # This private layer is read sequentially once.
+    layer = vector.CreateLayer('footprint', _crs(dataset.GetProjection()), ogr.wkbPolygon,
+                               options=['SPATIAL_INDEX=NO'])
     if gdal.Polygonize(mask_band, mask_band, layer, -1, []) != 0:
         raise ValueError('Footprint polygonization failed')
-    polygons = []
-    for feature in layer:
-        polygons.extend(_footprint_parts(from_wkb(bytes(feature.GetGeometryRef().ExportToWkb()))))
-    feature = layer = vector = mask_band = mask = None
-    polygons = _footprint_parts(MultiPolygon(polygons)) if polygons else []
-    if valid_count and not polygons:
+    polygons = _footprint_polygons(layer)
+    layer = vector = mask_band = mask = None
+    footprint = _footprint_geometry(polygons)
+    del polygons
+    if valid_count and not footprint:
         raise ValueError('Raster grid cannot represent a polygonal footprint')
-    result = gpd.GeoDataFrame(geometry=[MultiPolygon(polygons)] if polygons else [], crs=dataset.GetProjection())
+    result = gpd.GeoDataFrame(geometry=footprint, crs=dataset.GetProjection())
     dataset = None
     return result
 
@@ -1426,17 +1494,38 @@ def _raster_feature_ids(input_gdf, id_field, error):
         raise error('id') from cause
 
 
+def _polygon_batches(geometries):
+    """Bound temporary coordinate and WKB arrays without splitting a polygon."""
+    from shapely import get_num_coordinates
+
+    rows = geometries.to_numpy(copy=False)
+    batch_size = 256
+    for start in range(0, len(rows), batch_size):
+        block = rows[start:start + batch_size]
+        # Keep coordinate buffers small for detailed rings and multipart rows.
+        ends = get_num_coordinates(block).cumsum()
+        first = 0
+        while first < len(block):
+            limit = (ends[first - 1] if first else 0) + 2048
+            stop = max(first + 1, ends.searchsorted(limit, side='right'))
+            yield block[first:stop]
+            first = stop
+
+
 def _polygon_geometries(input_gdf, *, error=_plain_input_error):
+    from shapely import GeometryType, get_type_id, is_empty, is_valid
+
     if not isinstance(input_gdf, gpd.GeoDataFrame):
         raise error('gdf', 'input_gdf must be a GeoDataFrame')
     try:
         geometries = input_gdf.geometry
     except AttributeError as cause:
         raise error('active_geometry', 'input_gdf must have an active geometry column') from cause
-    for geometry in geometries:
-        if (geometry is None or geometry.is_empty or geometry.geom_type not in ('Polygon', 'MultiPolygon') or
-                has_z(geometry) or has_m(geometry) or not geometry.is_valid or
-                not np.isfinite(get_coordinates(geometry)).all()):
+    for batch in _polygon_batches(geometries):
+        types = get_type_id(batch)
+        if (not ((types == GeometryType.POLYGON) | (types == GeometryType.MULTIPOLYGON)).all()
+                or is_empty(batch).any() or has_z(batch).any() or has_m(batch).any()
+                or not is_valid(batch).all() or not np.isfinite(get_coordinates(batch)).all()):
             raise error('geometry', 'Raster polygon analysis requires valid non-empty finite two-dimensional Polygon or MultiPolygon geometry')
     return geometries
 
@@ -1953,6 +2042,11 @@ def raster_line_density(input_gdf, reference_raster, radius_metres, weight_field
 
 
 def vector_rasterize(input_gdf, reference_raster, field=None, burn_value=None, all_touched=False):
+    from array import array
+    from itertools import repeat
+
+    from shapely import to_wkb
+
     geometries = _polygon_geometries(input_gdf)
     if type(all_touched) is not bool:
         raise ValueError('all_touched must be a boolean')
@@ -1962,30 +2056,37 @@ def vector_rasterize(input_gdf, reference_raster, field=None, burn_value=None, a
         if (not isinstance(field, str) or not field.strip() or
                 input_gdf.columns.to_list().count(field) != 1 or field == geometries.name):
             raise ValueError('field must name one numeric attribute column')
-        values = [_rasterize_value(value) for value in input_gdf[field]]
+        values = array('d', (_rasterize_value(value) for value in input_gdf[field]))
     else:
-        values = [_rasterize_value(burn_value)] * len(input_gdf)
+        values = repeat(_rasterize_value(burn_value), len(geometries))
     grid = _open(reference_raster)
     _grid(grid)
-    if input_gdf.crs is None or not _crs(input_gdf.crs.to_wkt()).IsSame(_crs(grid.GetProjection())):
+    reference = _crs(grid.GetProjection())
+    if input_gdf.crs is None or not _crs(input_gdf.crs.to_wkt()).IsSame(reference):
         raise ValueError('Vector and reference raster must have the same explicit CRS')
     vector = layer = feature = output = None
     try:
         vector = ogr.GetDriverByName('Memory').CreateDataSource('')
-        layer = vector.CreateLayer('features', _crs(grid.GetProjection()), ogr.wkbUnknown)
+        layer = vector.CreateLayer('features', reference, ogr.wkbUnknown)
         if layer.CreateField(ogr.FieldDefn('burn_value', ogr.OFTReal)) != 0:
             raise ValueError('Cannot create rasterization value field')
-        for geometry, value in zip(geometries, values):
-            feature = ogr.Feature(layer.GetLayerDefn())
-            feature.SetGeometry(ogr.CreateGeometryFromWkb(geometry.wkb))
-            feature.SetField('burn_value', value)
-            if layer.CreateFeature(feature) != 0:
-                raise ValueError('Cannot create rasterization feature')
-            feature = None
+        definition = layer.GetLayerDefn()
+        # Keep one OGR layer in positional order across all batches.
+        attributes = iter(values)
+        for batch in _polygon_batches(geometries):
+            for wkb in to_wkb(batch):
+                feature = ogr.Feature(definition)
+                geometry = ogr.CreateGeometryFromWkb(wkb)
+                if geometry is None or feature.SetGeometryDirectly(geometry) != 0:
+                    raise ValueError('Cannot create rasterization feature')
+                feature.SetField('burn_value', next(attributes))
+                if layer.CreateFeature(feature) != 0:
+                    raise ValueError('Cannot create rasterization feature')
+                feature = None
         output = _numeric_output(grid, 1)
         output.GetRasterBand(1).Fill(float('nan'))
         options = ['ATTRIBUTE=burn_value', 'ALL_TOUCHED=' + ('TRUE' if all_touched else 'FALSE')]
-        if values and gdal.RasterizeLayer(output, [1], layer, options=options) != 0:
+        if len(geometries) and gdal.RasterizeLayer(output, [1], layer, options=options) != 0:
             raise ValueError('GDAL vector rasterization failed')
         output.FlushCache()
         return _raster(output.GetDescription())
@@ -3297,11 +3398,11 @@ def _data_indices(dataset):
     return indices
 
 
-def _numeric_output(grid, count, *, size=None):
+def _numeric_output(grid, count, *, size=None, tile_options=()):
     width, height = size or (grid.RasterXSize, grid.RasterYSize)
     output = gdal.GetDriverByName('GTiff').Create(
         str(_path()), width, height, count, gdal.GDT_Float64,
-        ['TILED=YES', 'COMPRESS=DEFLATE', 'PHOTOMETRIC=MINISBLACK'])
+        ['TILED=YES', 'PHOTOMETRIC=MINISBLACK', *(tile_options or ('COMPRESS=DEFLATE',))])
     transform = grid.GetGeoTransform(can_return_null=True)
     if transform is not None:
         output.SetGeoTransform(transform)
@@ -4718,9 +4819,9 @@ def raster_reclassify(input_raster, rules, band=1, unmatched='nodata'):
     return _raster(path)
 
 
-def _copy_data_bands(sources):
+def _copy_data_bands(sources, *, tile_options=()):
     """Convert coverage to per-band NaN, keeping at most one 512-square band in memory."""
-    output = _numeric_output(sources[0][0], sum(len(indices) for _, indices in sources))
+    output = _numeric_output(sources[0][0], sum(len(indices) for _, indices in sources), tile_options=tile_options)
     destination_index = 0
     for dataset, indices in sources:
         for index in indices:
@@ -4736,13 +4837,25 @@ def _copy_data_bands(sources):
     return output
 
 
+def _align_tile_options():
+    # GTiff does not require ZSTD support. Choose once for both workspace
+    # files without changing the compression selected by raster_save.
+    options = gdal.GetDriverByName('GTiff').GetMetadataItem(gdal.DMD_CREATIONOPTIONLIST)
+    if options and ET.fromstring(options).find("./Option[@name='COMPRESS']/Value[.='ZSTD']") is not None:
+        return ('COMPRESS=ZSTD', 'INTERLEAVE=BAND', 'ZSTD_LEVEL=3')
+    return _BAND_TILE_OPTIONS
+
+
 def raster_align(input_raster, reference_raster, resampling='nearest'):
     dataset, reference = _open(input_raster), _open(reference_raster)
     _grid(dataset)
     _grid(reference)
     algorithm = _algorithm(resampling)
-    source = _copy_data_bands([(dataset, _data_indices(dataset))])
-    output = _numeric_output(reference, source.RasterCount)
+    indices = _data_indices(dataset)
+    options = _align_tile_options()
+    source = _copy_data_bands([(dataset, indices)], tile_options=options)
+    dataset = None
+    output = _numeric_output(reference, source.RasterCount, tile_options=options)
     path = output.GetDescription()
     # Updating a pre-created dataset retains the complete reference affine grid,
     # including rotation. Normalize coverage first so each band warps independently.
@@ -4753,7 +4866,9 @@ def raster_align(input_raster, reference_raster, resampling='nearest'):
     if not result:
         raise ValueError('GDAL raster alignment failed')
     output.FlushCache()
+    normalized_path = Path(source.GetDescription())
     output = source = None
+    normalized_path.unlink()
     return _raster(path)
 
 

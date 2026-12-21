@@ -204,7 +204,7 @@ func newServiceCleanupTestDB(t *testing.T) *gorm.DB {
 			max_features INTEGER,
 			status TEXT,
 			error_message TEXT,
-			created_by INTEGER,
+			owner_membership_id INTEGER DEFAULT 0, created_by INTEGER,
 			created_at DATETIME,
 			updated_at DATETIME
 		)`,
