@@ -147,6 +147,8 @@ Online聚合只沿Make依赖图串行复用分发／选择／栅格血缘观察�
 
 GeoPython使用现有公开 `ubuntu-24.04` 四CPU Runner（[规格](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)），不升规格或预算。完整pytest收集集合与串行相同、每例执行一次，NetCDF前置子集仍独立；pytest-xdist只为测试依赖，Worker独立临时目录／动态端口，无共享可变文件或产品服务。`--max-worker-restart=0` 禁崩溃重启，失败／不完整均阻断，不放宽资源／像元／耗时／清理；产品Gunicorn仍单Worker，本地优化与Linux完整Job证据分开。
 
+PR 或主线推送仅修改 GeoPython 栅格信息、裁剪、镶嵌、对齐的实现、已登记的分块辅助函数及配套用例时，Platform 在预检后验证栅格工作流和容量契约。共享辅助函数有多个调用者，独立 GeoPython 仍执行 NetCDF 和完整 GDAL 回归。公开签名、注册、共享夹具或其他文件变化走完整平台检查。
+
 PR 或主线推送仅修改已有的 `engines/geopython-workflow/test_online_raster_fixture.py` 时，Platform 保留预检与 Online 登记，GDAL 运行该文件及导入其夹具的 `test_raster_image_export.py`。Execution 按 Make 依赖运行实际读取者，无法确认时执行完整入口。前端无直接引用时免登记。GeoPython 根目录测试仅在确认 Dockerfile 未复制时排除镜像构建，累计范围内的运行时代码仍须构建。混合改动、增删、无有效基线、定时及手工触发保留原有平台与 GDAL 验证范围。
 
 ### 按作业输入选路
@@ -174,6 +176,7 @@ PR、主线推送与本地 `make test-changed` 对仅修改已有模块选路单
 - Execution online、生产者登记、Common Python、Agent 和 Copilot 在同一 Platform 选路作业内按各自输入选择。Release/T2 工作流文件自身不触发 Common Python、Agent 离线评估和 Copilot 后端测试。各自的 Platform 步骤、共享准备和混合改动中的代码仍按依赖选路。Copilot 的 PostgreSQL service 随其作业选择。Runtime 作业分别使用共享选择步骤的独立输出。Spark 确定性测试读取 Spark Runtime 和 Common Python，SuperMap 协议测试读取自身 C++ 源码和无 SDK 的 SGM 准入测试输入。其他引擎的改动各走自身门禁。有基线的定时与 PR、推送共用输入规则，无基线和手工全量保留全部 Runtime。选择器失败或缺少合法布尔值时，上游作业失败。纯说明文档仍走文档 T0。
 
 - Release/T2 的后台选择排除前端专属路径。实际跨界消费沿 gate 的 `ADDP_T2_INPUT_FILES` 回接：System IAM 编译并验证 Workbench／Portal 浏览器登录和授权，Monitor Trace 使用 Console 取证夹具。RustFS 按原生 Provider、持久化、Notebook 和各后端消费入口验证。共享引擎审批初始化的行为由共享前端单测及授权浏览器门禁验证。混合变更对各路径分别判断，保留实际影响。
+- Manager 读保护的内部登记模型、读取生命周期和 PostgreSQL 集成用例由后端与实库验证。前端直接读取这些输入、公开方法签名或响应契约变化时仍选 Manager 前端，混合改动逐项选路。
 - 通用及专用前端作业仍选中共享前端源码的真实消费模块。前端作业不根据实库夹具登记扩散。Common 下的 Go 源码和测试按 Go 模块依赖选择后端验证。前端矩阵不沿 Go 依赖扩散，混合改动仍按其余输入选择。Develop 浏览器实际读取 Common TOML 翻译，用于核对受保护规则的拒绝提示。现有 Go workspace、产品构建和插件登记验证编译、装配与插件元数据。
 - Apache Kafka 原实库门禁按部署、Kafka 和 Transfer DLQ 的登记输入选路。它只编译对应包及其依赖，其他插件包和通用插件组的变更由原 Go 与插件登记检查验证。公共 Go 协议、依赖锁及 Kafka 运行配置仍触发真实 Broker 门禁。Spark 两项原生门禁同样按已登记的 Doris、Spark 及对象存储插件依赖选择。
 - 通用前端矩阵按共享翻译的实际消费者选择。两份 Common JSON 同时只新增同一批普通连接字段说明，且每个键由引擎描述符的 `LabelKey` 声明时，保留 System 动态连接表单、Agent 的模块登录夹具及引用这些键的前端。其余变更逐路径独立选择。删除或修改既有消息、单边新增、未登记或无法解析的差异仍走共享影响选择。Develop 浏览器继续核实已有导出保护文案，跳过仅新增其他引擎提示的 TOML 差异。生产镜像选择沿原入口，main 夜间与全量手工运行覆盖完整前端矩阵。

@@ -531,7 +531,7 @@ jobs:
         run: make test-raster-workflow-online-runner test-vector-topology-capacity-runner
 
       - name: Set up Node.js for Online browser syntax
-        if: steps.changed-whitespace.outputs.platform_checks == 'online-contracts' && steps.changed-whitespace.outputs.online_suite != 'focal' && steps.changed-whitespace.outputs.online_suite != 'raster-fixture'
+        if: steps.changed-whitespace.outputs.platform_checks == 'online-contracts' && steps.changed-whitespace.outputs.online_suite != 'focal' && steps.changed-whitespace.outputs.online_suite != 'raster-grid' && steps.changed-whitespace.outputs.online_suite != 'raster-fixture'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
@@ -543,6 +543,7 @@ jobs:
           SUITE: ${{ steps.changed-whitespace.outputs.online_suite }}
         run: |
           case "$SUITE" in
+            raster-grid) make test-raster-workflow-online-runner test-vector-topology-capacity-runner; exit $? ;;
             raster-fixture) make test-online-registration-unit; exit $? ;;
             iceberg|focal|both|redis) ;;
             *) exit 1 ;;

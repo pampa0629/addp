@@ -1215,7 +1215,7 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
     contract = "docs/spec/workflow/栅格算子契约.md"
     iceberg_doc = "docs/plan/Iceberg接入验收清单.md"
 
-    def raster_body_only(changed: set[str], function: str, helper: str) -> bool:
+    def raster_body_only(changed: set[str], functions: set[str], helpers: set[str], *, grid: bool = False) -> bool:
         import ast
 
         if source not in changed:
@@ -1226,25 +1226,35 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             shared = []
             names = set()
             for node in tree.body:
+                if (grid and path == source and isinstance(node, ast.Assign)
+                        and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                        and node.targets[0].id == "_BAND_TILE_OPTIONS"
+                        and isinstance(node.value, ast.Tuple)
+                        and all(isinstance(v, ast.Constant) and isinstance(v.value, str) for v in node.value.elts)):
+                    if "_BAND_TILE_OPTIONS" in names:
+                        raise ValueError("duplicate raster tile options")
+                    names.add("_BAND_TILE_OPTIONS")
+                    continue
                 if isinstance(node, ast.FunctionDef):
                     # The whole test module runs. Imported fixtures and helpers stay in the comparison.
                     if path == cases and node.name.startswith("test_") and not any(
                         isinstance(ref, ast.Attribute) and ref.attr == "fixture" for ref in ast.walk(node)
                     ):
                         continue
-                    if path == source and node.name in {function, helper}:
+                    if path == source and node.name in functions | helpers:
                         if node.name in names or node.decorator_list:
                             raise ValueError("ambiguous raster implementation")
                         names.add(node.name)
-                        if node.name == helper:
+                        if node.name in helpers:
                             continue
                         # Keep the public signature and operator registration in the comparison.
                         node.body = []
                 shared.append(node)
             tree.body = shared
-            if path == source and (function not in names or any(
-                isinstance(ref, ast.Name) and ref.id == helper for ref in ast.walk(tree)
-            )):
+            # Grid helpers are shared. Keep the unfiltered GDAL suite for every caller.
+            if path == source and (not functions <= names or (not grid and any(
+                isinstance(ref, ast.Name) and ref.id in helpers for ref in ast.walk(tree)
+            ))):
                 raise ValueError("missing raster function or shared helper")
             return ast.dump(tree)
 
@@ -1259,6 +1269,12 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             ["git", "diff", "--summary", "--no-renames", base, head], cwd=repository)
 
     def online_contracts(changed: set[str]) -> str:
+        if source in changed and changed <= {source, cases} and modified_only() and raster_body_only(
+            changed, {"raster_info", "raster_clip", "raster_mosaic", "raster_align"},
+            {"_warp_dataset", "_warp", "_raster_extent", "_clip_outside", "_mosaic_masked_source",
+             "_numeric_output", "_copy_data_bands", "_align_tile_options"}, grid=True,
+        ):
+            return "raster-grid"
         if raster_fixture_only(repository, base, head, files):
             return "raster-fixture"
         if redis_browser_only(repository, base, head, files):
@@ -1270,7 +1286,7 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             return ""
         if not modified_only() or (iceberg_doc in changed and not changed & iceberg):
             return ""
-        if raster and not raster_body_only(raster, "_focal_moments", "_focal_kernel_sum"):
+        if raster and not raster_body_only(raster, {"_focal_moments"}, {"_focal_kernel_sum"}):
             return ""
         if fixture in changed:
             # Accept only literal permission lists with one consumer per role.
@@ -1380,7 +1396,7 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             elif changed and changed <= gateway:
                 platform_checks = "gateway"
             elif (source in changed and changed <= {source, cases, contract} and modified_only()
-                  and raster_body_only(changed, "raster_histogram", "_histogram_edges")):
+                  and raster_body_only(changed, {"raster_histogram"}, {"_histogram_edges"})):
                 if contract in changed:
                     validate_documentation(repository, base, [contract])
                 platform_checks = "raster-histogram"
