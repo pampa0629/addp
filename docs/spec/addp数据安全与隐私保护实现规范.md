@@ -88,7 +88,7 @@ activating -> enrolling -> active -> releasing -> released
 | `releasing` | 发布显式 release，等待必要 Owner 确认 | 安装 release 前继续执行最后有效保护 |
 | `released` | 保留历史和审计 | 纳管索引已随 release 原子移除 |
 
-创建返回 `201/activating`。固定 Owner 契约统一派生门禁、动作、编译、传播、feed、回执和升级。Manager、Develop、Service、Transfer、Graph 都须确认各阶段本次发布序号，旧回执不得推进。前四方提供[可编辑字段动作][doc7]，Graph 仅提供[资源级 graph_read](Security投影同步与出口执行.md#查询保护的引擎范围排除)。Manager preview 和 Develop query 支持[原值审批][doc3]。新增 Owner 同步更新执行及一致性门禁。[投影变化流与回执][doc4]。
+创建返回 `201/activating`。Manager、Develop、Service、Transfer、Graph 每阶段均须确认本次发布序号，旧回执无效。前四方有[字段动作][doc7]，Graph 仅有[资源级 graph_read](Security投影同步与出口执行.md#查询保护的引擎范围排除)。[原值审批][doc3]限 Manager preview 和 Develop query。门禁、动作、编译、传播、[feed 与回执][doc4]及升级共用固定 Owner 契约，新增 Owner 同步更新执行与一致性门禁。
 
 Tenant User 创建或重新纳管需 `security.enrollment.create`，退出需 `security.enrollment.update`。回执由[固定 Owner 服务身份][doc6]提交。
 
@@ -96,7 +96,7 @@ Tenant User 创建或重新纳管需 `security.enrollment.create`，退出需 `s
 - **退出。** 提交 `version`、必填原因及 `basis=manual|no_supported_findings`，冻结 `release_basis`、`release_requested_by`、`release_requested_at` 和 `release_source_snapshot_hash`。零命中须在同一事务确认最近发现成功、当前快照无 Finding、无 pending／running 发现。证据不足返回 `409/no_supported_findings_release_unavailable`，关闭该动作并刷新，不切换 manual。
 - **版本冲突。** 保留意图与输入，禁旧提交。用户显式加载最新 `GET /protection-enrollments/{id}` 后，重新纳管仍须原记录为 released。退出遇 releasing／released 则关闭，否则重填原因再确认。
 
-安装回执与真实读取各自取证。[测试与验收](#十六测试与验收) · [Graph 保护场景][doc8]。
+[测试与验收](#十六测试与验收) · [Graph 保护场景][doc8]
 
 <a id="受保护资源治理与银行卡号元数据识别"></a>
 
@@ -228,14 +228,14 @@ cd common && go run ./authorization/cmd/manifest --coverage-report --repository-
 | 路径 | 唯一职责 |
 | --- | --- |
 | `common/secretcipher` | 敏感配置值 AES-256-GCM 加解密；由现有 `common/security` 直接重命名，不保留转发包 |
-| `common/dataprotection` | ProtectionProjection 值对象、严格校验、checksum、路径遍历和确定性保护算法 |
+| `common/dataprotection` | ProtectionProjection 值对象、严格校验、checksum、路径遍历，统一管理结构化脱敏算法、参数、类型和确定性执行 |
 | `common/client/security.go` | Security Bearer-only Client、变化流和 acknowledgement 调用；不实现业务决策 |
 
-`common/dataprotection` 唯一提供结构化脱敏算法目录、参数校验、类型匹配和执行。平台内置目录通过 Security `GET /protection-algorithms` 只读发布，沿用 `security.protection_baseline.read`，不增加租户可执行代码或第二套算法事实。
+Security 以 `GET /protection-algorithms` 只读发布该内置目录，需 `security.protection_baseline.read`。租户不能添加可执行代码或另建算法目录。
 
 | 算法 | 输入与输出 | 参数 |
 | --- | --- | --- |
-| `addp.mask.keep_prefix_suffix/v2` | UTF-8 字符串 → 字符串 | `prefix_runes`、`suffix_runes`、`mask_rune` |
+| `addp.mask.keep_prefix_suffix/v2` | UTF-8 字符串 → 字符串 | `prefix_runes`、`suffix_runes` 为非负整数，`mask_rune` 为单个 Unicode rune |
 | `addp.mask.constant/v1` | string、int、bigint、float、double、bool → 同类型固定值 | `value`；字符串值限制 4096 字节，数值必须有限 |
 | `addp.mask.sm3/v1` | UTF-8 字符串 → 64 位小写十六进制字符串 | 空对象；精确对原字符串 UTF-8 字节执行普通 SM3，不 trim、大小写转换、加盐或加密 |
 
@@ -245,32 +245,32 @@ cd common && go run ./authorization/cmd/manifest --coverage-report --repository-
 
 基线与创建敏感类型使用 `parameters`、`allowed_algorithms`。启动迁移统一存量基线与 mask Policy 并删除旧 `keep_prefix/keep_suffix`。四个字段策略出口共用基线许可及异常值收紧规则；特殊派生规则见[剖析][doc9]和[全文索引](Security投影同步与出口执行.md#manager-文档全文索引)。
 
-`addp.mask.keep_prefix_suffix/v2` 只收非负整数 prefix_runes/suffix_runes 与单个 Unicode rune 的 mask_rune。UTF-8 输入须多于前后保留 rune 总数，逐个隐藏 rune 替换；类型、编码或长度错误执行 `invalid_value_effect`。算法无需手机号等格式，格式校验归检测规则。
+前后保留的 rune 总数须小于输入长度，隐藏部分逐 rune 替换。类型、编码或长度错误按 `invalid_value_effect` 处理。手机号等格式由检测规则校验。
 
 `addp.mask.phone_occurrences/v1` 仅用于文档正文中精确 11 位 ASCII 数字片段，按 `exact_runes`、`character_class` 和固定 `replacement` 执行。结构化字符串的 keep_prefix_suffix/v1 由中央当前投影、历史变化、基线和本地存储一次性迁为 v2 并重算 checksum，运行只接 v2。
 
 ## 十四、Outdoor 手机号首个纵向切片
 
-早期场景为 `Outdoor.Persons` 的 Manager 预览。Meta 按[类型化引用](#三类型化专业资源引用)扫描 fingerprint 和 `userInfo.phone`，Catalog 建档不参与激活。当时四个 Owner 安装初始门禁，Worker 用字段事实和必要受控样本生成 Finding。有效基线先编译临时 mask，正式确认后用 Assessment 修订。Manager 安装 active，在 Provider 后、HTTP 序列化前递归保护，其他三个旧 Owner 仍 enrolling deny，整体未 active。现行以含 Graph 的[五方屏障][doc1]为准。
+早期 `Outdoor.Persons` 仅验 Manager 预览。Meta 按[类型化引用](#三类型化专业资源引用)扫描 fingerprint、`userInfo.phone`，无需 Catalog 建档。四方安装初始门禁后，Worker 从字段事实和必要受控样本生成 Finding，先按基线临时 mask，再按 Assessment 修订。仅 Manager 安装 active，另三方仍 enrolling deny，整体未 active。现行要求见[五方屏障][doc1]。
 
-预览断言为 `13661384499` → `136****4499`，非 11 位 ASCII 数字候选 suppress。内部 MongoDB PreviewProvider／PreviewResolver 可读原始样本，原值不得进入公开响应、索引、剖析样例、日志、错误或 AI 上下文。服务端核 Locator，实际输出及剖析见[共用准入][doc2]与[剖析][doc9]。
+Manager 在 Provider 后、HTTP 序列化前递归保护， `13661384499` → `136****4499`，非 11 位 ASCII 数字候选 suppress。内部 MongoDB PreviewProvider／PreviewResolver 可读原始样本，原值不得进入公开响应、索引、剖析样例、日志、错误或 AI 上下文。服务端核 Locator，实际输出及剖析见[共用准入][doc2]与[剖析][doc9]。
 
 ## 十五、迁移与旧路径删除
 
-Standard 的 Classification、GradingLevel 和 Element Revision 的 `classification_id/security_level` 已退役，相关 API、Permission、Swagger、UI 与 Catalog／数据字典引用一并迁出。Security 拥有新的 SecurityClassification、SecurityGrade 和 ProtectionBaseline，开发测试重新创建治理事实，不转换旧 ID。原 `common/security` 的凭据加密由 `common/secretcipher` 承接，调用方迁移到唯一入口。
+Standard 的 Classification、GradingLevel 和 Element Revision 的 `classification_id/security_level` 已退役，相关 API、Permission、Swagger、UI 与 Catalog／数据字典引用一并迁出。Security 拥有新的 SecurityClassification、SecurityGrade 和 ProtectionBaseline，开发测试重新创建治理事实，不转换旧 ID。
 
 ## 十六、测试与验收
 
 Backend、Worker、Frontend、PG、Swagger 和镜像按影响登记 Makefile、平台门禁与 workflow。[Online 数据保护场景](testing/scenarios/数据保护.md)列正式身份与覆盖范围。下列判据须以固定运行证据核实。
 
 1. **生命周期及同步。** 未纳管走原出口、未初始化拒绝、初始门禁未齐停在 activating、enrolling 拒读。安装失败回滚，后置失败保留进度且不回执，重启接续 checkpoint。在途、过期、多资源、跨 Tenant 和最后一项 release 分验，release 为唯一解除方式，核全部必要 Owner 本次序号。[纳管状态机][doc1] · [本地执行][doc2]。
-2. **实际出口。** Catalog 未建档仍验证 Manager 嵌套 object／array 的 `136****4499` 和无效非空值 suppress。缺投影、损坏、结构失配均拒绝。原值、样本、Token、凭据及请求正文不得进入日志、错误、Finding、execution metadata 或审计。
+2. **实际出口。** 无 Catalog 档案时按[手机号样例](#十四outdoor-手机号首个纵向切片)核嵌套 object／array 脱敏与无效非空值 suppress。缺投影、损坏、结构失配均拒绝。日志、错误、Finding、execution metadata 或审计不得含原值、样本、Token、凭据及请求正文。
 3. **治理与重新发现。** 核基线收紧、不可变修订、撤销回落；旧／新绑定、无关目标不编译与事务回滚。初始等级只影响未复核候选，Detector 阈值触发有界重新发现，正式 Assessment 不漂移。显式重发遇 pending／running 拒绝，结构 Hash 变化时仅匹配的 Assessment 续用，冲突继续保守保护。[定义传播](Security发现与策略治理.md#73-保护定义变化的影响传播)。
 4. **原值申请。** Manager 以当前投影展示字段，自动发现未复核提示“需先完成复核”。核本人、异人审批、所选出口原子签发与其他出口隔离。离线到期／撤权／评估换版回落默认，主体、结构、血缘及源权限仍须核，无直接创建、续期或管理员绕过。[原值审批][doc3]。
 5. **API 与迁移。** 核版本、Tenant、Permission、Runtime 固定 Client Guard、Swagger、IAM。清理 Standard 旧治理入口及 `common/security` import 的检查覆盖代码、Swagger、i18n、测试和文档。
 6. **真实运行。** `security-mysql-owner-protection` T4 经 Gateway 核同一命令创建唯一有效初始基线、非法配置整体回滚和探针清理。Manager、Develop、Service、Transfer 分列安装及实际执行。Graph 场景单独取证。
 
-代码实施后的标准本地入口至少为：
+标准本地入口至少包括
 
 ```bash
 make test-module MODULE=security
@@ -279,8 +279,6 @@ make test-changed
 ```
 
 ## 十七、后续范围
-
-当前接入及验收按各专项。待办如下。
 
 - 用途约束、角色／组织／服务主体直接原值授权和额外双人复核。
 - 行过滤和单元格级任意策略 DSL；
