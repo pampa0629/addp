@@ -273,12 +273,12 @@ def _warped(datasets, **kwargs):
 
 # Clip and mosaic restore coverage one Float64 band at a time. Separate
 # compressed tiles avoid recompressing other bands in the workspace.
-_BAND_TILE_OPTIONS = ('INTERLEAVE=BAND', 'ZLEVEL=5')
+_BAND_TILE_OPTIONS = ('COMPRESS=DEFLATE', 'INTERLEAVE=BAND', 'ZLEVEL=5')
 
 
 def _warp_dataset(datasets, initialize_zero=False, *, tile_options=(), **kwargs):
     result = gdal.Warp(str(_path()),datasets,options=gdal.WarpOptions(
-        format='GTiff',creationOptions=['TILED=YES','COMPRESS=DEFLATE', *tile_options],
+        format='GTiff',creationOptions=['TILED=YES', *(tile_options or ('COMPRESS=DEFLATE',))],
         warpOptions=['INIT_DEST=0'] if initialize_zero else [],**kwargs))
     if result is None:
         raise ValueError('GDAL raster warp failed')
@@ -3315,7 +3315,7 @@ def _numeric_output(grid, count, *, size=None, tile_options=()):
     width, height = size or (grid.RasterXSize, grid.RasterYSize)
     output = gdal.GetDriverByName('GTiff').Create(
         str(_path()), width, height, count, gdal.GDT_Float64,
-        ['TILED=YES', 'COMPRESS=DEFLATE', 'PHOTOMETRIC=MINISBLACK', *tile_options])
+        ['TILED=YES', 'PHOTOMETRIC=MINISBLACK', *(tile_options or ('COMPRESS=DEFLATE',))])
     transform = grid.GetGeoTransform(can_return_null=True)
     if transform is not None:
         output.SetGeoTransform(transform)
@@ -4750,13 +4750,25 @@ def _copy_data_bands(sources, *, tile_options=()):
     return output
 
 
+def _align_tile_options():
+    # GTiff does not require ZSTD support. Choose once for both workspace
+    # files without changing the compression selected by raster_save.
+    options = gdal.GetDriverByName('GTiff').GetMetadataItem(gdal.DMD_CREATIONOPTIONLIST)
+    if options and ET.fromstring(options).find("./Option[@name='COMPRESS']/Value[.='ZSTD']") is not None:
+        return ('COMPRESS=ZSTD', 'INTERLEAVE=BAND', 'ZSTD_LEVEL=3')
+    return _BAND_TILE_OPTIONS
+
+
 def raster_align(input_raster, reference_raster, resampling='nearest'):
     dataset, reference = _open(input_raster), _open(reference_raster)
     _grid(dataset)
     _grid(reference)
     algorithm = _algorithm(resampling)
-    source = _copy_data_bands([(dataset, _data_indices(dataset))])
-    output = _numeric_output(reference, source.RasterCount)
+    indices = _data_indices(dataset)
+    options = _align_tile_options()
+    source = _copy_data_bands([(dataset, indices)], tile_options=options)
+    dataset = None
+    output = _numeric_output(reference, source.RasterCount, tile_options=options)
     path = output.GetDescription()
     # Updating a pre-created dataset retains the complete reference affine grid,
     # including rotation. Normalize coverage first so each band warps independently.
@@ -4767,7 +4779,9 @@ def raster_align(input_raster, reference_raster, resampling='nearest'):
     if not result:
         raise ValueError('GDAL raster alignment failed')
     output.FlushCache()
+    normalized_path = Path(source.GetDescription())
     output = source = None
+    normalized_path.unlink()
     return _raster(path)
 
 
