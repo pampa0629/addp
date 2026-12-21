@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,10 +16,12 @@ import (
 	common "github.com/addp/common/models"
 	"github.com/addp/develop/backend/internal/config"
 	"github.com/addp/develop/backend/internal/models"
+	"github.com/addp/develop/backend/internal/protection"
 	"github.com/addp/develop/backend/internal/repository"
 	"github.com/addp/develop/backend/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 func TestTaskReleaseLifecycle(t *testing.T) {
@@ -37,12 +40,7 @@ func TestTaskReleaseLifecycle(t *testing.T) {
 	system := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/system/runtime/engine-descriptors":
-			caps := common.JSONString(`{"schema_version":"engine.capabilities/v1","engine_type":"postgresql","engine_family":"tabular","compute":{"query":{"supported":true,"languages":["sql"]}},"storage":{"catalog":{"supported":true}}}`)
-			var engines []common.EngineRuntimeDescriptor
-			for _, id := range []uint{7, 8} {
-				engines = append(engines, common.EngineRuntimeDescriptor{ID: id, EngineType: "postgresql", Capabilities: &caps, LifecycleState: common.EngineLifecycleActive, ConnectionStatus: common.EngineConnectionOnline})
-			}
-			json.NewEncoder(w).Encode(gin.H{"data": engines, "total": 2, "page": 1, "page_size": 100})
+			writeReleaseEngines(w)
 		case "/api/v1/system/auth/execution-authorizations":
 			if r.Header.Get("Authorization") != "Bearer addp_at_test" {
 				t.Error("wrong actor")
@@ -69,43 +67,8 @@ func TestTaskReleaseLifecycle(t *testing.T) {
 		}
 	}))
 	defer system.Close()
-	svc := service.NewDevTaskService(tasks, client.NewSystemServiceClient(system.URL, staticDevelopServiceTokens("tenant-token"), system.Client()))
-	sql := service.NewSQLEngineService(&config.Config{}, client.NewSystemServiceClient(system.URL, staticDevelopServiceTokens("tenant-token"), system.Client()), client.NewSystemExecutionAuthorizationClient(system.URL, system.Client()))
-	exec := service.NewDevExecutor(tasks, executions, nil, nil, nil, sql, nil, nil)
-	h := releaseHandler{tasks: svc, executor: exec}
-	handler := NewExecutionHandler(exec, nil, nil)
-	router := gin.New()
 	tenant := uint(7)
-	router.Use(func(c *gin.Context) {
-		setTenantAuthContextWithPermissionsForTest(c, tenant, 9, []string{"develop.data_read.execute", "develop.task.execute", "develop.task.read", "develop.task.update"})
-		c.Next()
-	}, executionAuthContextMiddleware)
-	router.POST("/:id/execute", handler.ExecuteDevTask)
-	router.POST("/:id/release-checks", h.CheckRelease)
-	router.POST("/:id/releases", h.PublishRelease)
-	router.POST("/:id/release-withdrawals", h.WithdrawRelease)
-	router.POST("/:id/releases/:number/executions", h.RunRelease)
-	router.POST("/runs/:execution_id/retry", handler.RetryExecution)
-	post := func(path string, body any, status int) map[string]any {
-		t.Helper()
-		data, _ := json.Marshal(body)
-		req := httptest.NewRequest("POST", path, bytes.NewReader(data))
-		req.Header.Set("Authorization", "Bearer addp_at_test")
-		out := httptest.NewRecorder()
-		router.ServeHTTP(out, req)
-		if status != out.Code {
-			t.Fatalf("%s expected %d, got %d %s", path, status, out.Code, out.Body.String())
-		}
-		var result map[string]any
-		if err := json.Unmarshal(out.Body.Bytes(), &result); err != nil {
-			t.Fatal(err)
-		}
-		return result
-	}
-	task := models.DevTask{ID: 42, TenantID: 7, Name: "release", Status: "active", Timeout: 60, DevType: "query", Content: models.DevTaskContent{"query_type": "sql", "query": "SELECT 1"}, ExecutionConfig: models.DevTaskContent{"engine_id": 7}, EditorLayout: common.JSONMap{}, ProductionBindings: []models.TaskBinding{{Role: "engine", Field: "engine_id", Development: models.EnvironmentResource{EngineID: 7}, Production: models.EnvironmentResource{EngineID: 8}}}}
-	if err := tasks.Create(&task); err != nil {
-		t.Fatal(err)
-	}
+	exec, _, post := releaseFixture(t, db, system, &tenant)
 	ctx := t.Context()
 	publish := func(number, head int64) string {
 		t.Helper()
@@ -239,4 +202,78 @@ func TestTaskReleaseLifecycle(t *testing.T) {
 	if _, err = submit(nil); err == nil {
 		t.Fatal("duplicate production dispatch")
 	}
+}
+
+func releaseFixture(t *testing.T, db *gorm.DB, system *httptest.Server, tenant *uint) (*service.DevExecutor, *service.SQLEngineService, func(string, any, int) map[string]any) {
+	task := models.DevTask{ID: 42, TenantID: 7, Name: "release", Status: "active", Timeout: 60, DevType: "query", Content: models.DevTaskContent{"query_type": "sql", "query": "SELECT 1"}, ExecutionConfig: models.DevTaskContent{"engine_id": 7}, EditorLayout: common.JSONMap{}, ProductionBindings: []models.TaskBinding{{Role: "engine", Field: "engine_id", Development: models.EnvironmentResource{EngineID: 7}, Production: models.EnvironmentResource{EngineID: 8}}}}
+	return releaseTaskFixture(t, db, system, tenant, task, nil)
+}
+
+func releaseTaskFixture(t *testing.T, db *gorm.DB, system *httptest.Server, tenant *uint, task models.DevTask, gate *protection.Gate) (*service.DevExecutor, *service.SQLEngineService, func(string, any, int) map[string]any) {
+	t.Helper()
+	tasks := repository.NewDevTaskRepository(db)
+	executions := execution.NewTaskExecutionRepository(db)
+	systemClient := client.NewSystemServiceClient(system.URL, staticDevelopServiceTokens("tenant-token"), system.Client())
+	svc := service.NewDevTaskService(tasks, systemClient)
+	sql := service.NewSQLEngineService(&config.Config{}, systemClient, client.NewSystemExecutionAuthorizationClient(system.URL, system.Client()))
+	var meta *client.MetaClient
+	var workflow *service.WorkflowEngineService
+	var discovery *service.OperatorDiscoveryService
+	permissions := []string{"develop.data_read.execute", "develop.task.execute", "develop.task.read", "develop.task.update"}
+	if task.DevType == "workflow" {
+		workflow = service.NewWorkflowEngineService(systemClient)
+		meta = client.NewMetaClient(system.URL, staticDevelopServiceTokens("tenant-token"))
+		workflow.SetProtectionGate(gate)
+		workflow.SetMetaClient(meta)
+		discovery = service.NewOperatorDiscoveryService(systemClient)
+		svc.SetOperatorDiscovery(discovery)
+		permissions = append(permissions, "develop.data_write.execute")
+		slices.Sort(permissions)
+	}
+	exec := service.NewDevExecutor(tasks, executions, workflow, discovery, meta, sql, nil, nil)
+	h := releaseHandler{tasks: svc, executor: exec}
+	handler := NewExecutionHandler(exec, nil, nil)
+	router := gin.New()
+
+	router.Use(func(c *gin.Context) {
+		setTenantAuthContextWithPermissionsForTest(c, *tenant, 9, permissions)
+		c.Next()
+	}, executionAuthContextMiddleware)
+	router.POST("/:id/execute", handler.ExecuteDevTask)
+	router.POST("/:id/release-checks", h.CheckRelease)
+	router.POST("/:id/releases", h.PublishRelease)
+	router.POST("/:id/release-withdrawals", h.WithdrawRelease)
+	router.POST("/:id/releases/:number/executions", h.RunRelease)
+	router.POST("/runs/:execution_id/retry", handler.RetryExecution)
+	post := func(path string, body any, status int) map[string]any {
+		t.Helper()
+		data, _ := json.Marshal(body)
+		req := httptest.NewRequest("POST", path, bytes.NewReader(data))
+		req.Header.Set("Authorization", "Bearer addp_at_test")
+		out := httptest.NewRecorder()
+		router.ServeHTTP(out, req)
+		if status != out.Code {
+			t.Fatalf("%s expected %d, got %d %s", path, status, out.Code, out.Body.String())
+		}
+		var result map[string]any
+		if err := json.Unmarshal(out.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+
+	if err := tasks.Create(&task); err != nil {
+		t.Fatal(err)
+	}
+
+	return exec, sql, post
+}
+
+func writeReleaseEngines(w http.ResponseWriter) {
+	caps := common.JSONString(`{"schema_version":"engine.capabilities/v1","engine_type":"postgresql","engine_family":"tabular","compute":{"query":{"supported":true,"languages":["sql"]}},"storage":{"catalog":{"supported":true}}}`)
+	var engines []common.EngineRuntimeDescriptor
+	for _, id := range []uint{7, 8} {
+		engines = append(engines, common.EngineRuntimeDescriptor{ID: id, EngineType: "postgresql", Capabilities: &caps, LifecycleState: common.EngineLifecycleActive, ConnectionStatus: common.EngineConnectionOnline})
+	}
+	json.NewEncoder(w).Encode(gin.H{"data": engines, "total": 2, "page": 1, "page_size": 100})
 }
