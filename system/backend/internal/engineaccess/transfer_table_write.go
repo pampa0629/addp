@@ -141,7 +141,7 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 	}
 	read := func(r *Repository, lock bool) (transferExecution, error) {
 		var run transferExecution
-		q := r.db.WithContext(ctx).Table((execution.TaskExecution{}).TableName()).Select("actor_principal_id,actor_tenant_membership_id,issued_authorization_version,execution_boundary,execution_config,attempt,lease_token,lease_expires_at,authorization_expires_at").
+		q := r.db.WithContext(ctx).Table((execution.TaskExecution{}).TableName()).Select("source,parent_execution_id,actor_principal_id,actor_tenant_membership_id,issued_authorization_version,execution_boundary,execution_config,attempt,lease_token,lease_expires_at,authorization_expires_at").
 			Where("tenant_id=? AND execution_id=? AND module='transfer' AND task_type=? AND source_task_id IS NOT NULL AND status='running'", actor.TenantID, req.ExecutionID, execution.TaskTypeSync)
 		if lock {
 			q = q.Clauses(clause.Locking{Strength: "SHARE"})
@@ -165,6 +165,7 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 	if !source.valid() {
 		return nil, commonapi.ErrForbidden
 	}
+	var readScope *sourceReadRequest
 	qualify := func(probe bool) error {
 		var serviceUntil time.Time
 		return s.withSourceRuntimeDeadline(ctx, actor, "addp-transfer", "system.execution_authorization.execute", &serviceUntil, func(tx *Repository, check func() error) error {
@@ -184,8 +185,22 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 				return err
 			}
 			mode, err := run.mode(req, e.EngineType)
-			if err != nil || run.ActorPrincipalID != source.PrincipalID || run.ActorTenantMembershipID != source.MembershipID || run.IssuedAuthorizationVersion != source.AuthorizationVersion || run.ExecutionConfig != pre.ExecutionConfig {
+			if err != nil || run.ActorPrincipalID != source.PrincipalID || run.ActorTenantMembershipID != source.MembershipID || run.IssuedAuthorizationVersion != source.AuthorizationVersion || run.ExecutionConfig != pre.ExecutionConfig || run.Source != pre.Source || run.ParentExecutionID != pre.ParentExecutionID {
 				return commonapi.ErrForbidden
+			}
+			if run.Source == execution.ModuleOrchestrator && mode == "existing" {
+				token, err := uuid.Parse(req.LeaseToken)
+				if err != nil {
+					return commonapi.ErrForbidden
+				}
+				parent, err := uuid.Parse(run.ParentExecutionID)
+				if err != nil {
+					return commonapi.ErrForbidden
+				}
+				current, err := tx.identity().GetExecutionAuthorizationProvenance(ctx, parent, id, execution.AudienceTransfer, req.Attempt, token)
+				if err != nil || current.TenantID != actor.TenantID || current.ActorPrincipalID != source.PrincipalID || current.ActorTenantMembershipID != source.MembershipID || current.IssuedAuthorizationVersion != source.AuthorizationVersion {
+					return commonapi.ErrForbidden
+				}
 			}
 			plan.Mode = mode
 			now, err := tx.wallClock(ctx)
@@ -217,6 +232,20 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 				return commonapi.ErrForbidden
 			}
 			if !probe {
+				if readScope != nil {
+					paths, batch, err := readScope.encode()
+					if err != nil {
+						return err
+					}
+					observation, err := tx.queryCurrentSourceRules(ctx, *readScope, paths, batch)
+					if err != nil {
+						return err
+					}
+					if !observation.Covered {
+						return commonapi.ErrForbidden
+					}
+					clip(observation.ExpiresAt)
+				}
 				parent := req.Target
 				parent.Segments = parent.Segments[:2]
 				scope, err := tx.currentTableWrites(ctx, actor.TenantID, source.PrincipalID, parent, "", "")
@@ -284,6 +313,10 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 	}
 	if (plan.OriginalDigest == "" && plan.Boundary != "") || (plan.OriginalDigest != "" && (!authorizationfacts.ValidItemFingerprint(plan.Boundary) || !authorizationfacts.ValidItemFingerprint(plan.OriginalDigest))) {
 		return nil, commonapi.ErrForbidden
+	}
+	readScope, err = s.transferAppendRead(ctx, actor.TenantID, source, pre)
+	if err != nil {
+		return nil, err
 	}
 	if err := qualify(false); err != nil {
 		return nil, err

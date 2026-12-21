@@ -93,11 +93,6 @@ func exerciseTransferWriteLease(t *testing.T, db *gorm.DB, s *Service, actor Act
 	}
 	u := receipt.UserOrigin
 	path := receipt.Target
-	cfg, err := pgx.ParseConfig(os.Getenv("ADDP_SYSTEM_POSTGRES_TEST_DSN"))
-	if err != nil {
-		t.Fatal("invalid isolated PostgreSQL config")
-	}
-	conn := plugin.ConnectionInfo{"host": cfg.Host, "port": int(cfg.Port), "user": cfg.User, "password": cfg.Password, "database": cfg.Database, "sslmode": "disable"}
 	ns, table := path.Segments[1].Name, path.Segments[2].Name
 	if ns != "production" || !strings.HasPrefix(table, "new_") {
 		t.Fatal("unexpected isolated target")
@@ -172,28 +167,10 @@ func exerciseTransferWriteLease(t *testing.T, db *gorm.DB, s *Service, actor Act
 			t.Fatal("invalid", bad)
 		}
 	}
-	guarded := plugin.WithBoundedWrite(ctx, &plugin.BoundedWrite{Target: path, Version: req.EngineVersion, Mode: "append", OriginalDigest: decision.Plan.OriginalDigest, Recheck: func(ctx context.Context) error {
-		_, err := s.CheckTransferTableWrite(ctx, actor, req)
-		return err
-	}})
-	provider := &postgresql.PostgreSQLPlugin{}
-	writer, err := provider.OpenTableWriteSession(guarded, conn, path, plugin.TableWriteSessionOptions{Method: "insert", Fields: []datatype.FieldInfo{{Name: "id", Type: datatype.FieldTypeBigInt}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = writer.Abort(context.Background()) })
-	if err := writer.WriteBatch(guarded, &plugin.BatchData{Rows: []map[string]any{{"id": int64(1)}}}); err != nil {
-		t.Fatal(err)
-	}
+	checkRollback := openRevocableInsert(t, db, s, actor, req, decision, name, 1)
 	return func() {
 		defer s.WithIndependentTargetVerifier(proof)
-		if err := writer.Close(guarded); !errors.Is(err, commonapi.ErrForbidden) || writer.(plugin.CommitMarkerProvider).CommitMarker() != nil {
-			t.Fatal("revoked transaction did not abort", err)
-		}
-		var n int
-		if err := db.Raw("SELECT count(*) FROM " + name).Row().Scan(&n); err != nil || n != 0 {
-			t.Fatal("revoked write committed", n, err)
-		}
+		checkRollback()
 		if got, err := s.CheckTransferTableWrite(ctx, actor, req); !errors.Is(err, commonapi.ErrForbidden) || got != nil {
 			t.Fatal("revoked grant accepted", err)
 		}
@@ -201,6 +178,39 @@ func exerciseTransferWriteLease(t *testing.T, db *gorm.DB, s *Service, actor Act
 		req.ObservationTag = ""
 		if _, err := s.CheckTransferTableWrite(ctx, actor, req); err != nil {
 			t.Fatal("fresh decision must see independent grant", err)
+		}
+	}
+}
+
+func openRevocableInsert(t *testing.T, db *gorm.DB, s *Service, actor Actor, req client.TransferTableWriteRequest, decision *client.TransferWriteDecision, name string, key int64) func() {
+	t.Helper()
+	ctx := t.Context()
+	cfg, err := pgx.ParseConfig(os.Getenv("ADDP_SYSTEM_POSTGRES_TEST_DSN"))
+	if err != nil {
+		t.Fatal("invalid isolated PostgreSQL config")
+	}
+	conn := plugin.ConnectionInfo{"host": cfg.Host, "port": int(cfg.Port), "user": cfg.User, "password": cfg.Password, "database": cfg.Database, "sslmode": "disable"}
+	guarded := plugin.WithBoundedWrite(ctx, &plugin.BoundedWrite{Target: req.Target, Version: req.EngineVersion, Mode: decision.Plan.Mode, OriginalDigest: decision.Plan.OriginalDigest, Recheck: func(ctx context.Context) error {
+		_, err := s.CheckTransferTableWrite(ctx, actor, req)
+		return err
+	}})
+	provider := &postgresql.PostgreSQLPlugin{}
+	writer, err := provider.OpenTableWriteSession(guarded, conn, req.Target, plugin.TableWriteSessionOptions{Method: "insert", Fields: []datatype.FieldInfo{{Name: "id", Type: datatype.FieldTypeBigInt}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Abort(context.Background()) })
+	if err := writer.WriteBatch(guarded, &plugin.BatchData{Rows: []map[string]any{{"id": key}}}); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := writer.Close(guarded); !errors.Is(err, commonapi.ErrForbidden) || writer.(plugin.CommitMarkerProvider).CommitMarker() != nil {
+			t.Fatal("revoked transaction did not abort", err)
+		}
+		var n int
+		if err := db.Raw("SELECT count(*) FROM " + name).Row().Scan(&n); err != nil || n != 0 {
+			t.Fatal("revoked write committed", n, err)
 		}
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -235,14 +234,14 @@ func (s *ExecutionEngineService) executeCommonTransferTask(ctx context.Context, 
 			return wrapped
 		}
 	}
-	targetOverride, hasTargetOverride, overrideErr := executionTargetOverrideLocator(execution.Metadata)
+	targetOverride, scoped, overrideErr := orchestratedTableTarget(ctx, execution, spec)
 	if overrideErr != nil {
 		wrapped := fmt.Errorf("resolve target override: %w", overrideErr)
 		s.updateExecutionError(ctx, task, executionID, wrapped)
 		return wrapped
 	}
-	if hasTargetOverride {
-		return s.executeTargetOverrideTableTransferTask(ctx, task, execution, executionID, spec, targetOverride)
+	if scoped {
+		return s.executeOrchestratedTableTransferTask(ctx, task, execution, executionID, spec, targetOverride)
 	}
 
 	var resolver planner.EngineResolver = planner.NewHybridEngineResolver(planner.BindEngineResolver(planner.NewSystemEngineResolver(s.systemClient), task.TenantID), s.infraEngineResolver())
@@ -717,7 +716,32 @@ func prepareBoundedTableSourceProtection(
 	}
 }
 
-func (s *ExecutionEngineService) executeTargetOverrideTableTransferTask(
+// For managed native appends, the frozen plan selects the engine scopes.
+// An explicit locator only confirms the selection and controls output metadata.
+func orchestratedTableTarget(ctx context.Context, run *commonExecution.TaskExecution, spec planner.TableExportTaskSpec) (string, bool, error) {
+	explicit, supplied, err := executionTargetOverrideLocator(run.Metadata)
+	if err != nil {
+		return "", false, err
+	}
+	if !supplied {
+		w := engineplugin.CurrentBoundedWrite(ctx)
+		if run.Source != commonExecution.ModuleOrchestrator || w == nil || w.Mode != "existing" || spec.Source.Representation != "native" {
+			return "", false, nil
+		}
+	}
+	if run.Source != commonExecution.ModuleOrchestrator || run.ParentExecutionID == nil || strings.TrimSpace(*run.ParentExecutionID) == "" || !spec.Target.ManagedExisting {
+		return "", false, fmt.Errorf("managed table append requires an orchestration parent and an existing target")
+	}
+	if supplied {
+		effective, err := planner.NativeTableTargetLocator(spec)
+		if err != nil || effective != explicit {
+			return "", false, fmt.Errorf("frozen target override does not match execution input")
+		}
+	}
+	return explicit, true, nil
+}
+
+func (s *ExecutionEngineService) executeOrchestratedTableTransferTask(
 	ctx context.Context,
 	task *models.TransferTask,
 	execution *commonExecution.TaskExecution,
@@ -726,41 +750,12 @@ func (s *ExecutionEngineService) executeTargetOverrideTableTransferTask(
 	targetLocator string,
 ) error {
 	lease, ok := commonExecution.LeaseFromContext(ctx)
-	if !ok || execution == nil || execution.ParentExecutionID == nil || strings.TrimSpace(*execution.ParentExecutionID) == "" {
-		return s.failTargetOverrideTransfer(ctx, task, executionID, fmt.Errorf("target override requires a current bounded lease and orchestration parent"))
+	if !ok || lease.ExecutionID != execution.ExecutionID || lease.TenantID != execution.TenantID || lease.Attempt != execution.Attempt || s.systemRuntime == nil {
+		return s.failTargetOverrideTransfer(ctx, task, executionID, fmt.Errorf("managed table append requires a current bounded lease and System runtime"))
 	}
-	if s.systemRuntime == nil {
-		return s.failTargetOverrideTransfer(ctx, task, executionID, fmt.Errorf("System runtime client is required for target override"))
-	}
-	resolvedSpec := spec
-	effectiveTargetLocator, err := planner.NativeTableTargetLocator(resolvedSpec)
-	if err != nil || effectiveTargetLocator != targetLocator {
-		return s.failTargetOverrideTransfer(ctx, task, executionID, fmt.Errorf("frozen target override does not match execution input"))
-	}
-	sourceRef, err := resolvedSpec.Source.EngineRef()
+	accesses, err := roleTransferAccesses(spec)
 	if err != nil {
 		return s.failTargetOverrideTransfer(ctx, task, executionID, err)
-	}
-	targetRef, err := resolvedSpec.Target.EngineRef()
-	if err != nil {
-		return s.failTargetOverrideTransfer(ctx, task, executionID, err)
-	}
-	effectsByEngine := map[uint][]string{sourceRef.ID: []string{"read"}}
-	if sourceRef.ID == targetRef.ID {
-		effectsByEngine[sourceRef.ID] = []string{"read", "write"}
-	} else {
-		effectsByEngine[targetRef.ID] = []string{"write"}
-	}
-	orderedEngineIDs := make([]uint, 0, len(effectsByEngine))
-	for engineID := range effectsByEngine {
-		orderedEngineIDs = append(orderedEngineIDs, engineID)
-	}
-	sort.Slice(orderedEngineIDs, func(i, j int) bool { return orderedEngineIDs[i] < orderedEngineIDs[j] })
-	accesses := make([]commonClient.ExecutionEngineAccessScope, 0, len(orderedEngineIDs))
-	for _, engineID := range orderedEngineIDs {
-		accesses = append(accesses, commonClient.ExecutionEngineAccessScope{
-			EngineID: strconv.FormatUint(uint64(engineID), 10), Effects: append([]string(nil), effectsByEngine[engineID]...),
-		})
 	}
 	issued, err := s.systemRuntime.WithTenantID(task.TenantID).IssueExecutionAuthorizationFromExecution(ctx, commonClient.IssueExecutionAuthorizationFromExecutionRequest{
 		ParentExecutionID: *execution.ParentExecutionID,
@@ -783,11 +778,9 @@ func (s *ExecutionEngineService) executeTargetOverrideTableTransferTask(
 	}
 
 	resolver := planner.StaticEngineResolver{}
-	for _, engineID := range orderedEngineIDs {
-		requiredEffects := effectsByEngine[engineID]
+	for _, scope := range accesses {
 		access, err := s.systemRuntime.WithTenantID(task.TenantID).GetExecutionEngineAccess(ctx, issued.ID, commonClient.ExecutionEngineAccessRequest{
-			ExecutionID: execution.ExecutionID, EngineID: strconv.FormatUint(uint64(engineID), 10),
-			RequiredEffects: requiredEffects,
+			ExecutionID: execution.ExecutionID, EngineID: scope.EngineID, RequiredEffects: scope.Effects,
 		})
 		if err != nil {
 			return s.failTargetOverrideTransfer(ctx, task, executionID, err)
@@ -796,13 +789,16 @@ func (s *ExecutionEngineService) executeTargetOverrideTableTransferTask(
 		if err != nil {
 			return s.failTargetOverrideTransfer(ctx, task, executionID, err)
 		}
-		resolver[engineID] = binding
+		resolver[access.Engine.ID] = binding
 	}
-	_, metrics, err := s.runCommonTableTransferData(ctx, task, execution, executionID, resolvedSpec, resolver)
+	if targetLocator == "" {
+		return s.executeCommonTableTransferTask(ctx, task, execution, executionID, spec, resolver)
+	}
+	_, metrics, err := s.runCommonTableTransferData(ctx, task, execution, executionID, spec, resolver)
 	if err != nil {
 		return s.failTargetOverrideTransfer(ctx, task, executionID, err)
 	}
-	lineageMetadata := s.transferLineageMetadata(ctx, task, executionID, resolvedSpec.Source, resolvedSpec.Target.Locator, resolvedSpec.Target.ParentLocator, resolvedSpec.Target.Name, resolvedSpec.Target.Policy, metrics.FieldLineage)
+	lineageMetadata := s.transferLineageMetadata(ctx, task, executionID, spec.Source, spec.Target.Locator, spec.Target.ParentLocator, spec.Target.Name, spec.Target.Policy, metrics.FieldLineage)
 	if err := s.writeBoundedExecutionOutputs(ctx, executionID, targetLocator, "", "", metrics.RecordsWritten); err != nil {
 		return s.failTargetOverrideTransfer(ctx, task, executionID, err)
 	}

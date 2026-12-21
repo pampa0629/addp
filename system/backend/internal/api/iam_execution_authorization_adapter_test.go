@@ -9,6 +9,7 @@ import (
 
 	"github.com/addp/common/execution"
 	sharedauth "github.com/addp/common/middleware/auth"
+	"github.com/addp/system/internal/engineaccess"
 	"github.com/addp/system/internal/iam"
 	"github.com/addp/system/internal/models"
 	"github.com/gin-gonic/gin"
@@ -138,13 +139,16 @@ func TestIAMExecutionAuthorizationHandlerParsesCurrentLeaseBoundary(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	handler.transfer = &engineaccess.Service{}
 	router := gin.New()
-	router.POST("/api/v1/system/runtime/execution-authorizations", func(c *gin.Context) {
+	router.Use(func(c *gin.Context) {
 		if err := sharedauth.SetAuthContextForGin(c, testIAMServiceActorContext("tenant", "addp-transfer")); err != nil {
 			t.Fatal(err)
 		}
 		c.Next()
-	}, handler.IssueFromExecution)
+	})
+	router.POST("/api/v1/system/runtime/execution-authorizations", handler.IssueFromExecution)
+	router.POST("/api/v1/system/execution-authorizations/:id/engine-accesses", handler.AuthorizeEngineAccess)
 	parentExecutionID := uuid.NewString()
 	executionID := uuid.NewString()
 	leaseToken := uuid.New()
@@ -153,9 +157,16 @@ func TestIAMExecutionAuthorizationHandlerParsesCurrentLeaseBoundary(t *testing.T
 		"attempt": 3, "lease_token": leaseToken.String(),
 		"accesses": []map[string]any{{"engine_id": "12", "effects": []string{"read"}}}, "expires_in": 60,
 	}, nil)
-	if response.Code != http.StatusCreated || fakeService.issueFromExecution.Attempt != 3 ||
+	if response.Code != http.StatusCreated || fakeService.issueFromExecution.TransferCheck == nil || fakeService.issueFromExecution.Attempt != 3 ||
 		fakeService.issueFromExecution.LeaseToken != leaseToken || fakeService.issueFromExecution.ServiceClientID != "addp-transfer" {
 		t.Fatalf("issue from execution status=%d input=%#v body=%s", response.Code, fakeService.issueFromExecution, response.Body.String())
+	}
+
+	consume := performIAMJSONRequest(t, router, http.MethodPost, "/api/v1/system/execution-authorizations/92/engine-accesses", map[string]any{
+		"execution_id": executionID, "engine_id": "12", "required_effects": []string{"read"},
+	}, nil)
+	if consume.Code != http.StatusOK || fakeService.consumeInput.TransferCheck == nil {
+		t.Fatal("missing Transfer check during connection redemption", consume.Code)
 	}
 
 	invalid := performIAMJSONRequest(t, router, http.MethodPost, "/api/v1/system/runtime/execution-authorizations", map[string]any{
