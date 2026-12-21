@@ -67,6 +67,9 @@ func TestObjectInventoryBatchOrderAndRollback(t *testing.T) {
 	fail := errors.New("abort after second update")
 	updates := 0
 	must(db.Callback().Update().After("gorm:update").Register("test:batch", func(tx *gorm.DB) {
+		if strings.Contains(tx.Statement.SQL.String(), "object_index_deletions") {
+			t.Error("inventory update reads deletion records while holding tenant locks")
+		}
 		updates++
 		order = append(order, "update")
 		if updates == 2 && fail != nil {
@@ -173,5 +176,44 @@ func TestObjectInventoryRechecksLockedRows(t *testing.T) {
 	must(db.Model(&models.ObjectIndexDeletion{}).Pluck("fingerprint", &changes).Error)
 	if locks != 1 || !slices.Equal(changes, []string{"missing"}) {
 		t.Fatalf("locks=%d changes=%v", locks, changes)
+	}
+}
+
+// A fingerprint is global. A mismatched deletion must not be reused or
+// overwritten, even when already confirmed.
+func TestObjectInventoryRejectsForeignOperation(t *testing.T) {
+	db := openScanRepositoryTestDB(t)
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	root := models.MetaNode{ID: 1, TenantID: 7, EngineID: 9, NodeType: "bucket", Name: "root"}
+	item := models.MetaItem{ID: 1, TenantID: 7, EngineID: 9, NodeID: 1, Name: "file", Fingerprint: "missing"}
+	for _, row := range []any{&root, &item} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []models.ObjectIndexDeletion{
+		{Fingerprint: item.Fingerprint, TenantID: 8, EngineID: 9, OperationID: "pending"},
+		{Fingerprint: item.Fingerprint, TenantID: 7, EngineID: 10, OperationID: "confirmed", Confirmed: true},
+	} {
+		if err := db.Create(&d).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := NewScanRepository(db).SoftDeleteMissingObjectItems(t.Context(), &root, nil); err == nil {
+			t.Fatal("accepted a deletion from another scope")
+		}
+		var got models.ObjectIndexDeletion
+		if err := db.Take(&got).Error; err != nil || got != d {
+			t.Fatalf("operation changed: %+v %v", got, err)
+		}
+		if err := db.First(&models.MetaItem{}, item.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Delete(&d).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 }
