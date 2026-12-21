@@ -926,6 +926,19 @@ if files and all(path.endswith("_test.py") for path in files):
                                         for ref in ast.walk(main))):
                         block.body.pop(i)
                         break
+                # Only the local documentation branch executes this extra test.
+                # Keep its enclosing gate, other commands and any changed guard visible.
+                manual = ast.parse("""
+if DEPLOYMENT_GUIDE in files and not build:
+    steps.append(MODULE_GATE.Step("release manual", (
+        sys.executable, "-m", "unittest",
+        "scripts.ci.check-build-registration_test.MonolithSiteTest.test_release_unpacked_commands_and_optional_extensions",
+    ), repository))
+""").body[0]
+                for stmt in block.body:
+                    if (isinstance(stmt, ast.If) and not stmt.orelse
+                            and ast.unparse(stmt.test) == "build or documentation_only(files)"):
+                        stmt.body = [step for step in stmt.body if ast.dump(step) != ast.dump(manual)]
         # Ignore only reviewed Markdown exclusions in directory ownership.
         # Declared T2 reads, mixed inputs and the actual matrix still use the new rules.
         guide = "ORCHESTRATOR_TEMPLATE_GUIDE"

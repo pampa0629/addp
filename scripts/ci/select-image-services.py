@@ -586,13 +586,45 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
             return {}
         before = event["before"]
 
+        image_selector = "scripts/ci/select-image-services.py"
+
+        def evidence_only(paths):
+            # The Release comparison also masks main() after --image-control-scope.
+            # Here the plan, baseline, dispatch and verification must all match.
+            import ast
+
+            if image_selector not in paths or not paths <= {
+                image_selector, "scripts/ci/select-image-services_test.py", "docs/spec/testing/CI与交付规范.md",
+            }:
+                return False
+            signatures = []
+            for revision in (before, head):
+                source = subprocess.check_output(
+                    ["git", "show", f"{revision}:{image_selector}"], cwd=repository, text=True,
+                )
+                try:
+                    tree = ast.parse(source)
+                except SyntaxError:
+                    return False
+                functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                             and node.name == "platform_pr_coverage"]
+                if len(functions) != 1:
+                    return False
+                functions[0].body = []
+                signatures.append(ast.dump(tree))
+            return signatures[0] == signatures[1]
+
         def image_neutral_merge(paths):
             # Require the *raw* diff too: image selection can hide Makefile and workflow edits.
             if not paths:
                 return False
             frontend = "scripts/ci/check-frontend-ci-registration.py"
             registration = {frontend, "scripts/ci/check-frontend-ci-registration_test.py"}
-            if paths & registration:
+            if image_selector in paths:
+                if not evidence_only(paths):
+                    return False
+                modes = (":100644 100644 ",)
+            elif paths & registration:
                 if not paths <= registration | {"docs/spec/testing/CI与交付规范.md"}:
                     return False
                 if frontend in paths and not selector["scoped_selector_unchanged"](
@@ -627,10 +659,13 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
         neutral = False
         if services and image_base and image_base != before:
             paths = changed_image_paths(repository, before, head)
-            if independent_delta(paths):
+            independent = independent_delta(paths)
+            if independent or image_selector in paths:
                 registrations = registered_services(repository)
-                current = select_services(repository, registrations, paths)
-                neutral = not current and image_neutral_merge(paths)
+                delta = select_services(repository, registrations, paths)
+                neutral = not delta and image_neutral_merge(paths)
+                if independent:
+                    current = delta
         # The conditional Jupyter step belongs to the actual plan. Check it
         # against that plan below, including when it ran only on the prior PR.
         gates = platform_pr_gates(workflow, current or services)
