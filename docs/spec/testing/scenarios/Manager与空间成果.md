@@ -6,7 +6,7 @@
 
 [文件读取与收尾](Manager文件与预览.md#文件读取-case-的公共准备与收尾) · [持久化前提](#独立持久化专项公共前提) · [Runner／Native](#独立持久化专项验证入口) · [水文与分区](水文与地形成果验收.md#水文与分区统计专项共同要求) · [水文固定结果](D8水文分析.md#水文专项的固定结果与待验边界) · [邻域与 IDW](邻域统计与IDW.md#邻域与-idw-专项共同要求)
 
-[混合检索](#manager-hybrid-search) · [PMTiles](#vector-pmtiles-workflow) · [等值线][doc6] · [分类转面][doc7] · [矢量栅格化][doc1] · [容量][doc8] · [低盘][doc9] · [DEM](水文与地形成果验收.md#dem-专项共同验收边界)
+[端点吸附容量](#端点吸附手工容量) · [分类蚕食容量][doc8] · [低盘][doc9] · [DEM](水文与地形成果验收.md#dem-专项共同验收边界)
 
 | 内容 | 场景入口 |
 | --- | --- |
@@ -55,8 +55,8 @@ Gateway 触发真实 Meta 扫描及临时 embedding，核 Inference／pgvector�
 ## vector-pmtiles-workflow
 
 - **准入。** `vector-pmtiles-workflow` 仅手工 Hosted `ubuntu-24.04` x86_64，共用生命周期与 GeoPython 产品镜像，source／target 独立 tmpfs MinIO。Security 先起，核 Security／Develop／Meta／Manager／Monitor／Service 同提交。导出凭据前用 `--wait-protection-owners develop,manager,service` 只读核目标 Tenant 首次同步，限 60 秒。读错／超时清理退出，禁补 checkpoint 或重试。
-- **写入与冲突。** 非默认 Tenant 普通 User 经 Develop 用两点 GeoJSON 创建纯几何 PMTiles，再用 50 面 Shapefile 和显式 name／rank 替换。独立 GDAL 核 v3、gzip MVT、图层、字段、数量及量化误差。重建返回 `target_exists`，大小／hash／ETag／mtime、源、扫描、DataItem 及血缘不变。replace 保 ID／指纹，更新内容、自动扫及唯一当前 derive。每次成功核大小、DataItem、`header_hash` 与 Meta 格式事实，原 User 实页核 zoom 0–5、no-store、瓦片 hash 和绘制。
-- **证据。** `3eed180b927916d76f1385e63cf8b213d32149a2` 通过 create／冲突保护／replace，实页见 2 点及 50 面。归档七服务源码、Runtime 构建／镜像／入口与所属应用、业务容器、Runtime／镜像、registry、Infra 卷、凭据退出。HTTP 200／no-store／hash 已核，独立 S3 Range 日志缺失，Manager T1 另验 Range。业务 DELETE、历史血缘、NFS／外部云 S3、容量、十类算子全量另验。[Hosted T4 39037436667](https://github.com/pampa0629/addp/actions/runs/39037436667/job/117410000383)
+- **创建与替换**　非默认 Tenant 普通 User 经 Develop 将两点 GeoJSON 制成纯几何 PMTiles，再以 50 面 Shapefile 显式 name／rank 替换。逐次核大小、`header_hash`、DataItem 和 Meta 格式事实。独立 GDAL 核 v3、gzip MVT、图层、字段、数量及量化误差。冲突重建报 `target_exists`，大小／hash／ETag／mtime、源、扫描、DataItem、血缘不变。replace 保 ID／指纹，更新内容、自动扫描和唯一当前 derive。
+- **[Hosted T4 39037436667](https://github.com/pampa0629/addp/actions/runs/39037436667/job/117410000383)**　`3eed180b927916d76f1385e63cf8b213d32149a2` 创建、冲突、替换通过。原 User 实页 zoom 0–5 绘出 2 点和 50 面，核 200、no-store、瓦片 hash。归档七服务源码、Runtime 构建／镜像／入口及应用、业务容器、Runtime／镜像、registry、Infra 卷和凭据退出。缺 S3 Range 独立日志，Manager T1 另验。业务 DELETE、历史血缘、NFS／外部云 S3、容量和十类算子全量未覆盖。
 - **入口。** `make test-vector-pmtiles-online-runner` 纳入 `test-online-runner`，GDAL 沿 `make test-geopython-workflow` 进入 Platform，登记核 suite／CI／身份／清理，保持手工触发。
 
 同一普通用户将替换后的业务 PMTiles 发布到 Service。在 Console 编辑页停用再恢复，经 Gateway 固定 XYZ 坐标核对 200 → 503 → 200，并与业务归档独立提取的瓦片摘要对照。[瓦片验收](../../../../service/docs/testing/瓦片协议.md)记录证据字段。
@@ -65,7 +65,7 @@ Gateway 触发真实 Meta 扫描及临时 embedding，核 Inference／pgvector�
 
 **部署基线。** 手工 Hosted Linux x86_64、独占生命周期、同源 GeoPython 产品 Runtime 默认入口、当轮 NFS。分别证 Runtime 同路径 bind 写入与 Meta 原生 NFS 读。普通栅格 User 原 12 权限，准备者与拓扑按各节。禁接管个人服务、改产品／套件／权限／投影、重试、扩预算及新增夜间调度。
 
-**五项准入。** [矢量栅格化][doc1]、[整数栅格分区统计][doc3]、[邻域统计][doc4]、[矢量分区统计][doc5]及[邻近距离][doc2]另核同源七个 Backend，预检＋业务各计 600 秒。引用部署基线的其他专项按各节准入和计时。
+**五项准入**　[验证入口](#独立持久化专项验证入口)表中五项另核同源七个 Backend，每项预检＋业务共 600 秒。其他专项按各自准入和计时。
 
 **首次源扫描。** NFS 固定源尚无 DataItem 时，按 Meta／System 引擎管理范围走集中扫描。派发前核隔离准备者，分记首扫、普通 User 执行与限时授权逐笔撤销。旧夹具仍由执行者首扫时记当前版准备待核，历史仅按固定源码认定。
 
@@ -80,15 +80,15 @@ Gateway 触发真实 Meta 扫描及临时 embedding，核 Inference／pgvector�
 
 ### 独立持久化专项验证入口
 
-五项 Runner 核夹具、场景、生命周期与登记，由 `make test-raster-online-runner` 聚合。Native 物理核验及篡改反例用 `make test-geopython-workflow`。
+五项 Runner 由 `make test-raster-online-runner` 聚合，核夹具、场景、生命周期与登记。Native 用 `make test-geopython-workflow` 核真实 GDAL 成果和篡改拒绝。
 
 | 专项 | 脚本 Runner | Native 物理验证范围 |
 | --- | --- | --- |
-| [矢量栅格化][doc1] | `make test-vector-rasterize-online-runner` | 几何覆盖、完整 COG、篡改拒绝 |
-| [整数栅格分区统计][doc3] | `make test-raster-zonal-statistics-online-runner` | 真实 GDAL／CSV、篡改拒绝 |
-| [邻域统计][doc4] | `make test-raster-focal-statistics-online-runner` | 真实 GDAL／COG、篡改拒绝 |
-| [矢量分区统计][doc5] | `make test-vector-zonal-statistics-online-runner` | 真实 GDAL／GeoPackage、篡改拒绝 |
-| [邻近距离][doc2] | `make test-raster-proximity-online-runner` | 真实 GDAL／COG，像元／mask／单位／网格篡改拒绝 |
+| [矢量栅格化][doc1] | `make test-vector-rasterize-online-runner` | 几何覆盖、完整 COG |
+| [整数栅格分区统计][doc3] | `make test-raster-zonal-statistics-online-runner` | CSV |
+| [邻域统计][doc4] | `make test-raster-focal-statistics-online-runner` | COG |
+| [矢量分区统计][doc5] | `make test-vector-zonal-statistics-online-runner` | GeoPackage |
+| [邻近距离][doc2] | `make test-raster-proximity-online-runner` | COG，像元／mask／单位／网格篡改拒绝 |
 
 Hosted workflow 调各节 `make test-online ONLINE_SUITE=...`。[固定结果与缺口](../../../plan/栅格算子体系后续专题.md#二当前验收基线)
 
@@ -110,7 +110,7 @@ Hosted workflow 调各节 `make test-online ONLINE_SUITE=...`。[固定结果与
 
 [成果与退出](#成果与退出的共用核验) · [实际成果、扫描和血缘][doc10]。各专项保留矩阵、独立参考与归档范围。[栅格算子契约](../../workflow/栅格算子契约.md#栅格计算契约) · [矢量算子契约](../../workflow/矢量算子契约.md)
 
-沿各 Runner、`make test-raster-online-runner` 或原拓扑入口、`make test-geopython-workflow` 及选择／登记验证。固定源码只认实际范围。[后续事项](../../../plan/栅格算子体系后续专题.md#三后续工作)
+沿上表聚合入口或原拓扑入口核专项 Runner、Native、选择与登记。[后续事项](../../../plan/栅格算子体系后续专题.md#三后续工作)
 
 [doc1]: 栅格持久化与容量验收.md#vector-rasterize-persistence
 [doc2]: 邻近距离.md#raster-proximity-persistence

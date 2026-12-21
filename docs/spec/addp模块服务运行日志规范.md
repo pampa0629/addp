@@ -4,9 +4,7 @@
 
 ## 一、范围与职责
 
-运行日志用于排查模块进程的启动输出、运行消息和异常堆栈，覆盖 Backend、Worker、Scheduler、Gateway 的 Go/Python 实例。操作审计、任务执行记录及过程事件使用各自事实源；引擎运行时、数据库等 Infra 与浏览器日志不冒充模块实例日志。
-
-唯一正文路径为“受控实例文件 → Alloy → Loki → System 授权查询”。本地与 Docker 使用相同输出契约，System 不远程读取业务节点文件，浏览器不访问 Loki。
+Backend、Worker、Scheduler、Gateway 的 Go／Python 启动输出、消息和堆栈均沿“受控实例文件 → Alloy → Loki → System 授权查询”。本机与 Docker 同契约。System 不远读节点文件，浏览器不直连 Loki。审计、任务执行和事件另有事实源，引擎、Infra 与浏览器日志不纳入。
 
 | 所有者 | 职责 |
 | --- | --- |
@@ -215,11 +213,9 @@ System 提供日志健康摘要、来源策略、活动数量和上下文跳转�
 
 ### 7.1 唯一管理与安全传输
 
-平台通知共用 Monitor 的 Webhook、SMTP Relay、企业微信发送能力与有界重试，使用统一 `/api/v1/monitor/platform/alert-notification-destinations`、`alert-notification-deliveries` 及其凭据/测试/重投操作。日志不保留旧专用通知权限、管理路由或 System 管理表单；目标需显式订阅日志来源类别及 opened/resolved。
-
-新目标先停用，凭据独立加密设置后再启用。测试正文使用 `addp.platform-alert-notification-test/v1`，不创建正式告警或 outbox，成功仅证明该次连接及接收。无目标或 SMTP 未配置明确显示未配置，不算已通知。
-
-发送在事务外执行，claim/lease 栅栏仅允许当前领取者完成；发送前核对当前目标、订阅及抑制。网络请求已经发出时可能完成，不承诺恰好一次或取消送达。最终失败留 dead 记录；投递读取只公开安全状态、当前目标、事件及计数，不暴露地址参数、密钥、正文或 claim。
+- 管理统一用 Monitor `/api/v1/monitor/platform/alert-notification-destinations`、`alert-notification-deliveries` 及凭据、测试、重投操作。无日志专用权限、旧路由或 System 表单。新目标先停用，独立加密设凭据再启用，显式订阅日志类别及 opened/resolved。
+- 测试用 `addp.platform-alert-notification-test/v1`，不建正式告警或 outbox，仅证当次连接和接收。无目标或 SMTP 未配置须明示，不能记已通知。
+- Webhook、SMTP Relay、企业微信共用有界重试。事务外发送前复核当前目标、订阅和抑制，仅当前 claim／lease 可完成。在途请求可能送达，不保证可取消或恰好一次。最终失败记 dead，投递仅读安全状态、当前目标、事件和计数，隐去地址参数、密钥、正文与 claim。
 
 ### 7.2 通用 Webhook
 
@@ -244,15 +240,12 @@ Markdown 包含安全异常摘要、节点、严重级别、有证据的实例�
 
 ### 7.4 手动重投
 
-唯一重投接口为 `POST /api/v1/monitor/platform/alert-notification-deliveries/{id}/retry`，同时要求通知 read/update。只接受已有投递 ID、明确提交的 `expected_manual_retry_count`（首次 0 合法）与 `destination_version`，不接受地址、正文、事件类型或凭据。
+`POST /api/v1/monitor/platform/alert-notification-deliveries/{id}/retry` 需通知 read/update，只收原投递 ID、显式 `expected_manual_retry_count`（首次可为 0）和 `destination_version`。拒收地址、正文、事件类型和凭据。
 
-仅 dead 可重投；目标仍存在、启用、订阅原事件类别及类型，渠道配置可用，关联告警未被抑制。按目标 SHARE → 告警 SHARE → 投递 UPDATE 锁顺序核对状态、版本和预期次数，原子递增人工次数并重新入队；并发、延迟旧请求不能重复开启周期。
-
-保留原投递/事件/正文/发生时间，使用原目标当前配置，不迁移到新目标。`attempt_count` 是累计领取数，不等于接收方请求数；`manual_retry_count` 记录人工周期，以 `retry_base_attempt_count` 为本轮基线重新计算上限和退避。成功清除凭据，达到上限或最后领取过期再次 dead，不能无限发送。
-
-成功 HTTP 200 只表示重新入队；状态、版本或当前资格变化 409，不存在 404，格式错误 400，无权 403。页面确认展示当前目标、原事件和告警状态，允许补发已恢复告警的历史失败事件，明确历史提示，保留原时间；迟到打开消息不能重新判故障。失败保留提示，成功刷新当前页，不提示已送达。
-
-沿用 System 平台操作审计，仅追加操作者、事件/投递/目标 ID、前后次数及结果，不保存正文、关键字或密钥；跨服务审计不宣称与 Monitor 入队原子。历史失败确认、批量重投、自动补发抑制/取消记录和完整逐次网络历史不属于此能力。
+- **并发**　目标 SHARE → 告警 SHARE → 投递 UPDATE。核版本、次数、dead 状态、原目标存在且启用、仍订阅原类别及类型、渠道可用、告警未抑制。递增人工次数与入队同事务，拒绝并发或迟到旧请求。
+- **周期**　沿原投递、事件、正文、发生时间和原目标当前配置。`attempt_count` 累计领取，区别于网络请求数。`manual_retry_count` 计人工周期，`retry_base_attempt_count` 为本轮上限和退避基线。成功清凭据，达上限或末次领取过期再记 dead。
+- **页面**　确认展示当前目标、原事件和告警状态。已恢复告警可补发历史失败，须标历史与原时间，迟到打开不重判。200 仅入队，刷新当前页。失败保留提示，状态／版本／资格变动 409，缺失 404，格式 400，无权 403。
+- **审计**　System 平台审计只记操作者、事件／投递／目标 ID、前后次数与结果，不存正文、关键字或密钥，不保证与 Monitor 跨服务原子。未覆盖历史失败确认、批量重投、自动补发抑制／取消记录和完整逐次网络历史。
 
 ## 八、验证与 CI 边界
 
