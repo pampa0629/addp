@@ -112,6 +112,8 @@ Monitor Trace、MinIO 观测和 Monitor 数据库入口不消费 CSV 插件实�
 
 <a id="frontend-deterministic-job-budget"></a>
 
+仅已选中的 Console 和 Manager 在各自一次性 Runner 上核对 Ubuntu 的 `mirror+file` 配置后，将 APT 镜像列表指向 Canonical 官方 `https://archive.ubuntu.com/ubuntu/`。保留套件、组件、签名密钥和完整的 `playwright install --with-deps chromium`，准备失败即阻断该作业。
+
 前端登记作业保留完整 Git 历史供选路和证据核对。矩阵中的 `frontend-deterministic` 只检出待测提交（深度 1），保留完整工作目录，默认预算 20 分钟。
 
 | 门禁 | 总预算／并行边界 |
