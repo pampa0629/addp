@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/dataprotection/projectionstore"
 	"github.com/addp/common/infra/bootstrap"
 	"github.com/addp/common/infra/database"
 	"github.com/addp/service/internal/models"
@@ -47,7 +48,7 @@ func periodicFixture(t *testing.T) *gorm.DB {
 }
 
 func periodicForTest(db *gorm.DB, name string) periodicJob {
-	return periodicJob{name, "0 2 * * *", time.FixedZone("CST", 8*3600), func() bool { return true }, NewRegisteredServiceService(repository.NewRegisteredServiceRepository(db), ""), db}
+	return periodicJob{name: name, cron: "0 2 * * *", location: time.FixedZone("CST", 8*3600), registered: func() bool { return true }, service: NewRegisteredServiceService(repository.NewRegisteredServiceRepository(db), ""), db: db}
 }
 
 func TestPeriodicTwoReplicas(t *testing.T) {
@@ -140,6 +141,20 @@ func TestInstalledPeriodicTakeover(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
+	a := projectionstore.NewReadRegistry(db, models.ProtectionRead{}, "service-a")
+	b := projectionstore.NewReadRegistry(db, models.ProtectionRead{}, "service-b")
+	end, err := a.Begin(t.Context(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer end()
+	if b.RequireDrained(t.Context(), 7) == nil || b.RequireDrained(t.Context(), 8) != nil {
+		t.Fatal("incorrect peer read visibility")
+	}
+	end()
+	if err := b.RequireDrained(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
 	exercisePeriodicTakeover(t, db)
 }
 

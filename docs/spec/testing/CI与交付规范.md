@@ -4,9 +4,9 @@
 
 ## 适用范围与判定原则
 
-本规范只描述 CI 编排、变更选路、作业登记、预算、证据复用和交付门禁。业务断言、数据库夹具、启停与清理由对应测试入口维护。文档、确定性本地检查、CI、T2/T4/T5 和产品发布分别认定，任一层的通过不能代替另一层。
+CI 按实际消费者和直接依赖选路。业务断言、数据库夹具、启停和清理由测试入口维护。文档、本地确定性检查、CI、T2/T4/T5 和产品发布分别认定。
 
-选路以实际消费者和直接读取关系为准。`selected:false` 表示已完成选择并明确不适用。选择失败、结果缺失、状态未知、取消、排队未运行和仅有聚合摘要都不能算通过。没有可靠比较基线时恢复完整范围。
+`selected:false` 仅表示明确不适用。选路失败、输出缺失或状态未知时阻断，取消、排队、未执行及仅有聚合摘要均不算通过。无可靠比较基线时恢复完整范围。
 
 ## CI 编排与登记
 
@@ -20,40 +20,37 @@ Platform 和 Release/T2 保留每轮提交的选路和运行证据。仅 Platfor
 
 Push 按 `before...sha`。GitHub PR 验证合成树时，以本次合成提交的第一父提交为比较基线，按实际进入测试树的差异选路。显式给出分支提交及比较基线的本地回放仍使用两者的 merge-base。`changed-gate.py` 扩散共享依赖和 Owner 输入。文档未命中只跳过该轮，前序代码验收继续。`make test-platform` 的选择及登记回归覆盖连续相关提交、共享依赖、无关文档、重命名、错误基线和失败或取消。保留超时、清理、零残留及必需状态汇总。
 
-具体输入见[变更门禁](../../../scripts/test/changed-gate.py)和[模块选路](../../../scripts/ci/select-module-gate.py)。
+[变更门禁](../../../scripts/test/changed-gate.py)和[模块选路](../../../scripts/ci/select-module-gate.py)基于完整差异（含重命名前后路径）、登记、Make 目标、工作流和直接导入关系，在申请 Runner 前选定范围。仅展开命中矩阵，记录输入、跳过原因、命令、终态、清理和证据链接。
 
-1. 读取完整 Git 差异，并保留重命名前后的路径。
-2. 解析登记文件、Make 目标、工作流消费者和直接导入关系。
-3. 先生成模块、镜像、Runtime、Go workspace、前端和 Release/T2 的选择结果，再申请 Runner。
-4. 选择成功后只展开命中的矩阵。选择失败或输出缺失时阻断后续作业。
-5. 记录命中的输入、跳过原因、命令、终态、清理结果和证据链接。
-
-| 变更类型 | 最小范围 | 仍需保留的边界 |
+| 变更 | 选择依据与最小验证 | 独立边界 |
 | --- | --- | --- |
-| 纯文档 | Git 空白、仓库相对链接、Markdown 锚点和 Actions 证据链接 | 未登记规范、内置格式专题、技术栈或混合代码沿原门禁 |
-| 模块后端 | 对应 Go workspace、Owner、迁移和实际数据库门禁 | 共享 Common、权限、API、签名、路由和响应契约按消费者扩散 |
-| 前端或共享前端 | 真实消费者的前端登记、构建和浏览器入口 | 共享组件、翻译、路由和夹具变更按所有实际消费者扩散 |
+| 纯文档 | 见下文文档选路 | 按实际读取保留专项 |
+| 后端 | 跟踪的 Go 模块、`go.mod`、Common、直接读取夹具决定 Go workspace、Owner、迁移与实库范围 | 权限、API、签名、路由和响应契约按消费者扩散，T2/T4 独立 |
+| 前端 | 组件、页面、翻译、路由、夹具和 `test:e2e` 声明决定登记与矩阵 | 浏览器门禁和构建分别取证 |
 | CI／Make／登记 | 直接登记测试、选择器、构建和工作流门禁 | 公共配置、命令分派、未知依赖或混合业务输入保留完整范围 |
-| Online／Runtime | 实际 Make 子目标、夹具和分派器读取关系 | Hosted、T4 和产品服务必须沿各自正式入口，不由 T0/T1 代替 |
-| 镜像 | Dockerfile、专用 ignore、构建上下文和实际打包目录 | 版本、基础镜像、公共准备或镜像输出变化触发完整镜像组 |
+| Execution Online／Runtime | Make 子目标、分派器、脚本导入、观察器和夹具 | T0/T1 不代替数据库、Hosted T4 或产品验收 |
+| Release/T2 | `ADDP_T2_INPUT_FILES`、服务、Compose、迁移和门禁脚本 | Hosted-only、owner-managed 和发布认证按声明隔离 |
+| 产品镜像 | Dockerfile、专用 ignore、构建上下文和打包目录 | 版本、基础镜像、公共准备或输出变化选完整镜像组。构建成功不证明业务或发布认证 |
+| 格式与栅格 | 实际读取的格式规范、算子、GDAL 夹具和原生来源 | 格式、GDAL、Hosted 和页面分别取证 |
+| Monitor／搜索／存储 | 各自登记的脚本、来源、Compose 和模块依赖 | 采集、页面、真实来源和权限分别验收 |
 
 **文档选路**
 
-`make test-changed` 与 Platform consistency 共用 `documentation_only`。核对重命名前后路径，检查 Git 空白、仓内相对链接、Markdown 锚点和 Actions 引用格式。链接检查不证明原作业通过。
+`make test-changed` 与 Platform consistency 共用 `documentation_only`。文档 T0 检查 Git 空白、仓内相对链接、Markdown 锚点和 Actions 引用格式，不证明原作业通过。
 
-工作流设计、栅格与矢量算子契约、资源目录、元数据、安全、观测等规范按 `documentation_only` 登记的具体路径选路。仅修改已登记的说明和叙述性文档时，执行文档 T0，在申请 Runner 前跳过前端登记。方案、场景和历史证据可随规范一起改，仍检查链接、锚点和 Actions 引用。Execution 仍核对标准 Make 入口直接读取的规范。混入实现、工作流或未登记规范时保留原选路，内置格式专题仍验证格式登记契约。更新文档范围须验证选择器本身，运行时、前端矩阵和 Release 继续按实际输入选择。
+工作流设计、栅格与矢量算子契约、资源目录、元数据、安全、观测等按具体路径登记。PR、主线推送和有基线的定时检查仅命中文档或书稿时，执行相应门禁，不申请前端登记 Runner。Execution 仍检查标准 Make 入口直接读取的规范。运行时、前端矩阵、Release 和累计镜像各按实际输入与基线选路。更新登记须验证选择器。
 
 - 协作说明包括根 `AGENTS.md`、湖南和国能项目的 `AGENTS.md`、根及已登记的一级目录 `CLAUDE.md`（含 `scripts/CLAUDE.md`）。这些说明不因所在目录触发 Execution Online。
 - 叙述性文档限 `docs/plan/`、`docs/spec/testing/scenarios/`、`docs/spec/testing/evidence/` 下的 Markdown。新增消费者须同步选路。
 - [数据类型与格式能力规范](../addp数据类型与格式能力规范.md)已单独登记。`docs/spec/builtin-formats/` 下的内置格式与技术栈不享受该项快检。本篇 CI 规范仅与同目录的《CI作业选择与专项预算》一起改动时可纳入文档快检，须通过相对链接和锚点检查。手工及无比较基线的定时运行保留原门禁。
 
-`orchestrator/docs/参数化模板说明.md` 与 `docs/plan/` 下的 Markdown 方案可单独或一起执行文档 T0。该说明不因目录归属启动 Orchestrator、Quality、前端登记或 Execution。T2 显式登记、Execution 直接读取、编排实现与迁移仍按实际输入验证。其他模块文档不由此豁免。
+- `orchestrator/docs/参数化模板说明.md` 可单改或与 `docs/plan/` 方案同走文档 T0，不因目录触发 Orchestrator、Quality、前端登记或 Execution。保留 T2 登记、Execution 直接读取、实现及迁移检查。
 
-已核实只由文本检查消费的模块说明文件在 `changed-gate.py` 按具体路径登记。当前 `business/README.md` 在纯说明变更时执行空白、链接、锚点和 `make test-business-readme`，该 Make 目标也是 `test-business-config` 的前置条件。PR 与 main push 共用文档范围及运行时路径排除规则。混合改动继续按其他输入选择相应作业。未登记的 Markdown 沿原属主路径选路，累计镜像验证仍按自己的基线补齐。
+- `business/README.md` 纯说明变更除文档 T0 外执行 `make test-business-readme`，也是 `test-business-config` 的前置。PR 与 main push 共用具体路径登记和运行时排除规则。
 
-`docs/guide/addp部署和开发步骤.md` 单独修改或与已登记的 `docs/` 纯 Markdown 同改时，PR、主线推送和本地 `make test-changed` 共用文档 T0。另执行 `make test-dev-environment` 验证指南先运行 `make dev-doctor` 再启动 Infra，并通过单体发行包解包测试核对内嵌手册的命令和链接。混入部署脚本、其他未登记指南或构建输入时沿原门禁。
+- `docs/guide/addp部署和开发步骤.md` 单改或与已登记的 `docs/` 纯 Markdown 同改时，PR、主线推送和本地额外执行 `make test-dev-environment`，核对先 `make dev-doctor` 再启动 Infra，并以单体发行包解包测试核对内嵌手册命令与链接。
 
-`docs/books/` 另按书稿入口验收。未登记 Markdown 沿实际消费者选路，不能仅按目录跳过。
+`docs/books/` 沿书稿入口。未登记文件或混入实现、工作流、部署脚本和构建输入时按实际消费者执行原门禁。
 
 | 专用范围 | 直接消费和保留的边界 |
 | --- | --- |
@@ -90,15 +87,13 @@ Platform consistency、Platform 构建与测试选路、Release/T2 选路在 PR 
 
 完整平台检查中的格式文档校验用 `GOWORK=off` 编译 Common 并读取格式规范。仅在 PR 或推送有有效差异，且只涉及 CI 与测试脚本、计划或测试规范、模块后端 Go 文件、经登记核对的 Platform 历史对象准备时，才省略这一项。Common、格式规范、Makefile、Go 环境、未知路径、定时及手动全量检查保留校验。单独的外部格式专项和本地默认入口不变。
 
-完整 Platform consistency 通过 `make test-platform-checks` 首先执行 `make test-common-frontend`，使用根 Node 版本，失败即终止该作业。本地可用同一入口单独验证共享前端契约。纯文档快检按已有选路执行。PR、主线推送和有基线的定时检查复用文档 T0 与书稿的纯变更判定，命中时不分配 Frontend CI registration Runner，原文档或书稿门禁照常执行。混入前端或 CI 输入时仍校验前端登记。System Cleanup PG实际消费Hosted唯一观察器，须经 `ADDP_T2_INPUT_FILES` 登记观察器／支持／机器契约；改名同步真消费者，无旧别名。
+完整 Platform consistency 的 `make test-platform-checks` 首先用根 Node 版本执行 `make test-common-frontend`，失败终止。该目标可在本地独立运行。混入前端或 CI 输入仍验前端登记。System Cleanup PG 用 `ADDP_T2_INPUT_FILES` 登记 Hosted 唯一观察器、支持文件和机器契约，改名同步消费者，不留别名。
 
-Platform CI 和 Release/T2 直接用 APT 安装原生依赖时，更新和安装都只读取 Runner 的 `ubuntu.sources`，不改系统源。保留包签名校验，索引更新或安装失败即退出，不执行依赖该步骤的测试。
-
-前端矩阵和 System IAM 的 Workbench 浏览器在安装 Chromium 时，Playwright 的系统依赖仅使用 Ubuntu Runner 自带的 `ubuntu.sources`。保留签名校验、完整依赖和更新失败退出，安装结束即清理临时 APT 配置。
+Platform CI、Release/T2 直接使用 APT 及前端矩阵、System IAM 的 Workbench 浏览器通过 Playwright 安装 Chromium 依赖时，只读 Ubuntu Runner 自带的 `ubuntu.sources`，保留签名校验和完整依赖。更新或安装失败即退出，不执行下游测试。不得改系统源，安装后清理临时 APT 配置。
 
 PR 自动触发并选中前端登记时，登记按 PR 分组，前端矩阵按 PR 和模块分组。同组新作业到达时取消旧作业。新矩阵未选中的模块不会触发替换。手工重跑、主线推送、定时和手工派发按运行 ID 隔离，其他门禁保留各轮结果。
 
-`Frontend CI registration` 在同一 Runner 上按已有共享影响选择生成前端矩阵，并记录本轮选中及跳过的模块。矩阵仅为选中的模块申请 Runner。仅改 Chromium 安装脚本或在原安装步骤切换该脚本时，前端按 `test:e2e` 声明选中浏览器模块，Release 保留 System IAM 的 Workbench 登录验证和适用的工作流审计。其他作业仍按直接依赖及混合改动选择，安装条件、命令或共享编排变化沿用原检查。模块来自 Git 跟踪的前端包，浏览器需求来自已有 `test:e2e` 声明。空选择跳过矩阵，登记或选路失败、取消时保留上游终态，矩阵随依赖阻断。选中作业沿原 Make 入口、浏览器证据和时限执行。
+`Frontend CI registration` 在同一 Runner 按共享影响和 Git 跟踪的前端包生成矩阵，记录命中与跳过。空选择跳过矩阵，登记或选路失败、取消则保留上游终态并阻断矩阵。仅改 Chromium 安装脚本或在原步骤切换该脚本时，按 `test:e2e` 选择浏览器模块，Release 保留 System IAM 的 Workbench 登录与适用审计。其他输入按直接依赖选择。安装条件、命令或共享编排变化沿原检查，保留 Make 入口、浏览器证据和时限。
 
 `main` 单次合并推送时，在路径选中后、展开矩阵前，Asset、Catalog、Graph、Meta、Service 的无浏览器前端测试与构建，以及 Agent、Console、Develop、Inference、Manager、Monitor、Orchestrator、Quality、System 的独立浏览器门禁可沿用同仓 PR 的成功结果。浏览器门禁还须核实 Chromium 安装步骤与命令、模块对应的浏览器入口和参数、唯一一组 Playwright 的实际执行数与全部通过数一致，以及构建命令。Develop 使用指定配置，Orchestrator 沿用路由门禁的排除条件，其余模块的完整门禁不带筛选参数。核对最新一轮实际 Runner、准备与测试步骤、锁定安装、Node 主版本、Make 目标和成功摘要，并验证实际检出提交与主线合并提交的双亲及源码树一致，覆盖工作流、构建入口和依赖锁文件。摘要逐项列出来源作业。前端与 Release 实库共用的 PR 作业日志下载只跟随 HTTPS 跳转，跨主机不转发令牌。下载失败只报告作业编号、阶段、状态码或错误类别，不输出令牌、签名地址和响应内容。缺证据的模块照常执行，其他浏览器、PR、定时和手工验证沿用原规则。
 
@@ -106,7 +101,10 @@ PR 自动触发并选中前端登记时，登记按 PR 分组，前端矩阵按 
 
 ### 作业预算与聚合复用
 
-常规夜间 CI 由 Platform CI 和 Release and T2 gates 各自于北京时间 01:17 从默认分支 `main` 自然触发。各作业使用本次事件的 `github.sha`，巡检以每个 Run 的 `head_sha` 和实际步骤为准。GitHub 可能延迟触发，各工作流之间如遇主线前进，分别记录各自的提交。Platform 定时运行平台一致性。前端、Go workspace、Execution online 和 Python Runtime 从最近一次成功的 Platform 自然定时主线祖先累计差异，按与 push 相同的输入选路。产品构建沿独立的累计镜像验证基线选路。Release/T2 定时从最近一次成功的同工作流自然定时主线祖先累计差异，按与 push 相同的门禁输入选择实库与 CLI。失败或取消的定时轮次不推进基线，无成功基线时运行全量以建立基线。Online T4 在北京时间 00:07 独立调度。签名发布、官方介质认证、手工容量和 MySQL Hosted 验收按各自原入口，MinIO 固定源构建缓存按 Infra 输入触发。
+北京时间 01:17，Platform CI 和 Release and T2 gates 分别在 `main` 自然触发，按各自 `github.sha` 执行。遇延迟或主线前进，逐 Run 核对 `head_sha` 和实际步骤。各工作流从最近成功的自然定时主线祖先累计差异，按 push 规则选路。失败、取消不推进基线，无成功基线则全量。
+
+- Platform 运行平台一致性，按差异选前端、Go workspace、Execution online 和 Python Runtime。产品构建沿独立累计镜像基线。
+- Release/T2 按差异选实库与 CLI。Online T4 于北京时间 00:07 独立调度。签名发布、官方介质认证、手工容量和 MySQL Hosted 走各自入口，MinIO 固定源构建缓存按 Infra 输入触发。
 
 有成功定时基线时，先按累计差异选择，再对同一工作流、同一主线提交的最新 push 轮次逐项核实实际执行。只复用同仓库 main、同一 Ubuntu Runner 环境、真实检出和对应测试步骤均成功的作业。Go 全仓与 CDC JVM 分开核实，前端矩阵逐模块核对准备、适用的浏览器安装、测试构建及摘要。Release 仅复用独立输出、无矩阵、固定 Make 入口并完整执行的已登记实库。摘要保留来源链接。取证失败、步骤未执行、作业失败或取消时继续原验证，不以整轮结果替代单项证据。首次全量、手工、发布、两项必需状态、完整平台、镜像与 Hosted 保持原规则。
 
@@ -159,15 +157,7 @@ PR 或主线推送仅修改已有的 `engines/geopython-workflow/test_online_ras
 
 Job 输出一行 `ADDP_CI_GATE_RESULT ` JSON，记录 workflow、事件、workflow SHA、run、attempt、Job、gate。`selected` 为选择，`job_status` 为摘要当时状态，`gate_outcome` 为实际门禁，`failure_stage` 为已识别阶段。Platform consistency 与通用前端矩阵接入步骤及失败阶段，未知值为 JSON `null`。最终状态、步骤时间与无摘要取消查 Actions API；T4 产品 SHA 查场景报告。
 
-| 消费者 | 选择依据 | 不能被替代的门禁 |
-| --- | --- | --- |
-| Go workspace／T1 | 跟踪的 Go 模块、`go.mod`、Common、直接读取夹具 | 实库、T2、T4 仍独立选路 |
-| 前端与浏览器 | 共享包、模块页面、翻译、夹具和 `test:e2e` 声明 | 浏览器门禁和构建分别取证 |
-| Execution Online | Make 子目标、脚本导入、观察器和夹具 | 真实产品、数据库和 Hosted T4 |
-| Release/T2 | `ADDP_T2_INPUT_FILES`、服务、Compose、迁移和门禁脚本 | Hosted-only、owner-managed 和发布认证按声明隔离 |
-| 产品镜像 | Dockerfile、ignore、上下文、基础镜像和输出 | 镜像成功不证明业务或发布认证 |
-| 格式与栅格 | 实际读取的格式规范、算子、GDAL 夹具和原生来源 | 独立格式、GDAL、Hosted 和页面验收分别记录 |
-| Monitor／搜索／存储 | 各自登记的脚本、来源、Compose 和模块依赖 | 采集、页面、真实来源和权限验收不合并 |
+通用输入与独立门禁见[变更选路表](#发布路径选择与调度)，以下仅列专项条件。
 
 仅修改已有的 K3s Lima 观察脚本、对应单测或 `scripts/prod/k3s-release.md` 时，PR、主线推送和本地 `make test-changed` 保留空白、文档链接、Python 与构建登记，执行 `make test-k3s-release`。增删、改名、模式变化、混入其他文件或无有效基线时保留完整检查。
 
@@ -191,9 +181,9 @@ PR、主线推送与本地 `make test-changed` 对仅修改已有模块选路单
 - 新增或扩大合并前门禁时，在对应登记或规范中说明实际输入、可检测故障、与既有验证的重叠及必须在合并前获得结果的原因。只需主线后置验证或显式全量验收的组合沿对应入口，不为说明文档或无消费的共享目录变更增加即时验证。
 - 只涉及外部表格格式契约、读取器及对应说明的 PR，在 Platform consistency 的原前置检查后运行 `make test-format-documentation`。完整 Go 工作区、产品构建和受影响的实库门禁继续按原选择执行。涉及具体模块接入、权限、迁移、共享依赖或 CI 编排的混合改动执行完整平台一致性；主线 push、夜间及手工检查沿用现有范围。
 - 权限、迁移、公共契约与核心业务保留直接验证，同一提交的等效验证只运行一次。夜间回归记录实际执行的提交及失败证据。
-- 在分配受影响作业的 Runner 前完成选路；选择失败或结果未知时阻断。用 PR 就绪到相关门禁通过的排队和执行时长、Runner 实跑分钟及重复申请次数、相关门禁通过到合入的时长评估效果。
+- 效率按 PR 就绪到相关门禁通过的排队与执行时间、Runner 实跑分钟、重复申请次数，以及通过到合入的时长评估。
 
-构建与安全门禁中，`CLI product gate (macOS Keychain)` 和 `System IAM gate (PostgreSQL 15)` 由实际装包和 PostgreSQL 作业提供必需状态，发布标签等两项完整结果，CLI 另归档 wheel。正常选路明确不适用时才能在非发布轮次跳过。选路失败、缺失、取消、测试未执行或证据不足时不能报告成功。`make test-workflow-security` 命中 IAM、发布工作流或审计脚本时执行，失败阻断必需状态。
+`CLI product gate (macOS Keychain)` 和 `System IAM gate (PostgreSQL 15)` 分别以实际装包、PostgreSQL 作业提供必需状态。发布标签须等两项完整结果，CLI 另归档 wheel。仅非发布轮次明确不适用时可跳过。IAM、发布工作流或审计脚本命中 `make test-workflow-security` 时，失败阻断必需状态。
 
 <a id="workflow-的职责与变更闭包"></a>[Workflow 变更闭包](CI作业选择与专项预算.md#workflow-的职责与变更闭包) · <a id="辅助-macos-定时巡检"></a>[macOS 巡检](CI作业选择与专项预算.md#辅助-macos-定时巡检) · <a id="oceanbase-平台库候选三节点实库门禁"></a>[OceanBase 三节点实库门禁](CI作业选择与专项预算.md#oceanbase-平台库候选三节点实库门禁)
 

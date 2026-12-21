@@ -4,22 +4,9 @@
 
 ## Workflow 的职责与变更闭包
 
-Workflow 负责触发、选路、Runner、工具链、独占 Service、标准入口、预算、并发和证据。业务 SQL、夹具、启停、清理和断言由 Make、Owner 或模块门禁负责。自动发现不重复建立手写清单，`make test-platform` 负责核登记。
+Workflow 管触发、选路、Runner、工具链、独占 Service、标准入口、预算、并发和证据。Make 与各 Owner 管业务 SQL、夹具、启停、清理和断言。按[测试分层](../addp测试与验收规范.md#二测试分层)取证，区分确定性编排、真实来源与清理、受控页面、正式身份链路和发布认证。T3 记录入口、身份、版本和范围，T4 单列 Hosted。
 
-一次变更涉及模块、门禁、依赖、构建或 suite 时必须闭合这条链路。
-
-**Owner 断言与安全 → 根 Make → 发现／影响选择或 suite 登记 → workflow／报告 → 规范与模块文档**
-
-| 层级 | 必须保持的契约 |
-| --- | --- |
-| T0 | 文档空白、链接、锚点和登记事实，仅已登记且无其他消费者的纯说明变更走快检 |
-| T1 | 确定性单元、Go、Python、前端或 Online 编排，明确环境和命令 |
-| T2 | 真实数据库、Provider、Compose、原生来源和独占资源，记录实际运行与清理 |
-| T3 | 受控页面或浏览器证据，记录入口、身份、版本和覆盖范围 |
-| T4 | 按场景规定的环境、正式身份、实际部署、真实权限和产品链路验收，单列 Hosted 范围 |
-| T5 | 发布、镜像、介质和认证，按发布入口和必需状态认定 |
-
-永久排队、始终跳过、接开发环境的占位 workflow 不能交付。
+模块、门禁、依赖、构建或 suite 有变时，沿 **Owner 断言与安全 → 根 Make → 发现／影响选择或 suite 登记 → workflow／报告 → 规范与模块文档** 逐项核对。`make test-platform` 核登记，不为自动发现项另建清单。永久排队、始终跳过或连接开发环境的占位 workflow 不可交付。
 
 `ADDP_T2_SERVICES`、`ADDP_T2_OWNED_SERVICES`、`ADDP_T2_HOSTED_ONLY` 和 `ADDP_T2_OWNER_MANAGED` 按下述归属登记。Compose 项目、版本 tag/digest、卷、孤儿容器、PostgreSQL disposable 库名和清理归属必须一致。Hosted-only 和 owner-managed 不得被普通 workflow 或聚合入口越权调用。
 

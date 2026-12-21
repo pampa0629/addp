@@ -39,30 +39,30 @@ Transfer `sync` 的稳定语义由以下正交维度表达：
 
 | 职责 | 每笔新工作发起前 | 数据库提交的结果 |
 | --- | --- | --- |
-| 独立 bounded Worker | 每个执行槽在领取一条 `pending` 前检查本进程的 Worker 资格。停领后，队列中的任务可供其他有资格的 Worker 领取。 | Transfer 原子领取并取得本次 `attempt` 和 `lease_token`，事务成功后才开始执行。Scheduler 停触发期间，Worker 仍可消费已有的 `pending`。 |
-| Backend 内嵌 Scheduler | 每个到期项在发起触发事务前检查所在进程的 Scheduler 资格，包括已扫描且正在核验授权的候选项。 | Transfer 按既有授权及任务启用、到期和并发条件，在同一事务创建 `pending` 并推进 `next_run_at`。即使所有 Worker 都已停领，调度事务仍可提交。未发起或回滚的触发保留原到期项，恢复后沿用原调度规则。 |
+| 独立 bounded Worker | 每槽每领一条 `pending` 都核本进程 Worker 资格。停领后其他合格 Worker 可接手。 | 原子取得 `attempt` 和 `lease_token`，提交后才执行。Scheduler 停触发不影响消费已有队列。 |
+| Backend 内嵌 Scheduler | 每项发起事务前核本进程 Scheduler 资格，含已扫描、正核授权的候选。 | 授权、启用、到期及并发条件满足即同事务创建 `pending`、推进 `next_run_at`，无需在线 Worker。未发起或回滚保留原到期项，恢复沿原规则。 |
 
-治理失联或资格撤销只关闭新工作入口。已领取的任务在其业务授权、截止时间和当前 execution 租约均允许时，可用原 attempt 继续执行、续租、写进度和终态。执行租约失效时，旧 Worker 停止推进，续租、进度和终态写入按数据库权威时间、当前 attempt 和 token 拒绝。Transfer 对过期的 bounded running execution 按现有策略收敛为失败，后续按任务支持的显式重试规则处理，不能因治理恢复自动重放。
+治理失联或撤权只停新工作。在业务授权、截止时间与执行租约内，原 attempt 可继续执行、续租、写进度及终态。失租即停，按[数据库时间、attempt 和 token](执行记录与租约.md#公共写入入口与权威时间)拒旧写。过期 running 记失败，仅按任务支持的规则显式重试，治理恢复不自动重放。
 
-正常退出时按 Transfer 的停机语义中断或收敛在途运行。只有持有效执行租约才可提交相应终态；未能合法提交的 running 记录走既有过期恢复。收到退出信号本身不能写入 `cancelled`，执行租约也不承诺外部已提交效果可回滚。数据库时钟和写入规则见[公共执行租约规范](执行记录与租约.md#公共写入入口与权威时间)。试点证据见 [Transfer 后台工作资格试点验收](../testing/scenarios/部署与执行恢复.md#transfer-后台工作资格试点验收)。
+正常退出时中断或收敛在途执行，未能持有效租约提交终态的记录走过期恢复。退出信号不能直接写 `cancelled`，租约不保证回滚已提交的外部效果。[Transfer 后台工作资格试点验收](../testing/scenarios/部署与执行恢复.md#transfer-后台工作资格试点验收)。
 
 ## Transfer continuous sync v1 契约
 
-continuous execution 表示一次长期运行的 runtime session，不是把 bounded executor 放进无限循环。正式实现必须使用 Transfer 独立 continuous worker/supervisor；`transfer-bounded-worker` 只通过 PostgreSQL claim 承担 bounded execution。
+一次 continuous execution 对应一个长期 runtime session，由独立 continuous Worker／supervisor 运行。`transfer-bounded-worker` 仅以 PostgreSQL claim 领取 bounded execution，不能循环代替 continuous。
 
 ### continuous 领取与会话交接
 
-本地和 Compose 的 continuous supervisor 在**每次发起 `ClaimNext` 前**检查本进程的 System 注册状态，包括同一轮填充的每个空闲槽。首次启动、用户恢复和自动恢复均经此入口。待实施的企业试点沿用同一检查位置，按本进程的 `continuous_sync` 职责、确认截止时间和退出状态判定资格。已经发出的领取以数据库提交结果确定归属。已领取会话的下一次 poll 属于同一会话。资格来源与撤销规则见[控制面契约][doc5]。
+本地与 Compose 的 supervisor 在**每槽每次 `ClaimNext` 前**核本进程 System 注册，覆盖首次启动、用户恢复和自动恢复。企业试点待实施，拟在此核 `continuous_sync` 职责、确认期限与退出状态。已发领取以数据库提交定归属，后续 poll 属原会话。[控制面契约][doc5]。
 
 | 事件 | 新会话与在途会话的处理 |
 | --- | --- |
-| 明确撤销领取资格，或治理链路中断 | 收到撤销即停止发起领取。单纯失联可用上次确认至截止时刻，到期即停领。缓存重发和重连不能延期。已领取会话在任务仍期望运行、运行租约有效且业务条件满足时，可继续 poll、提交目标事务和 checkpoint。仅治理失联不改变 `desired_state`、不创建 recovery，也不增加失败计数。 |
-| 进程收到 SIGTERM 或正常退出 | 先关闭领取入口，迟到确认不能重开。取消各 runner，停止 poll，完成或放弃当前在途批次，等待源和目标会话关闭后才确认实际停止。仍持有效租约时释放 owner，以 `cancelled + worker_shutdown` 结束旧 execution。若任务仍可恢复，在收尾事务中产生唯一的 pending recovery，退出不增加连续失败次数。 |
-| 进程崩溃或运行租约失效 | 崩溃不能产生实际停止确认。存活的 runner 续租失败时停止推进，失去所有权后不得提交 checkpoint 或终态。Transfer 按数据库时间确认旧租约过期后，对仍期望运行且可恢复的任务，将旧 execution 收敛为失败，按 `lease_expired` 创建恢复执行。过期核对由合格 Worker 的 `ClaimNext` 驱动；所有 Worker 都已停领时，数据库可暂留旧 running 记录，过期租约仍然无效。 |
+| 撤销资格或治理中断 | 明确撤销立即停领，失联沿用上次确认至截止，缓存重发或重连不延期。任务仍期望运行、租约和业务条件有效可继续 poll、提交目标事务和 checkpoint。仅失联不改 `desired_state`、不建 recovery、不计失败。 |
+| SIGTERM 或正常退出 | 先停领，迟到确认不得重开。取消 runner、停 poll、完成或放弃在途批次，关闭源和目标后才确认实际停止。持有效租约释放 owner，旧执行记 `cancelled + stop_reason=worker_shutdown`，可恢复时同一事务创建唯一 pending recovery。 |
+| 崩溃或失租 | 崩溃无实际停止确认。续租失败即停，失权后禁交 checkpoint 或终态。合格 Worker 的 `ClaimNext` 按数据库时间确认过期，将可恢复且仍期望运行的旧执行记失败并新建 `recovery_reason=lease_expired` 执行。全员停领时旧 running 可暂留，过期租约仍无效。 |
 
-**交接位置。** 每个 task 同时仅有一个有效 runtime lease，绑定 execution、owner、截止时刻及 fencing token。接替者取得新 execution UUID 和递增的 token，沿用原任务的 `apply_identity`，从每分区 `transfer.sync_states` 已提交的 `next_offset` 继续。业务行与目标应用账本先在同一目标事务中提交，成功后才允许凭当前 token 和 state version 做 CAS 推进 checkpoint。两次提交之间中断时，接替者重读，目标账本吸收已应用记录并防止旧批次倒写。超出源端保留窗口须明确报错。完整规则见[恢复窗口](Kafka连续消费与位点.md#显式起点与恢复窗口)和[目标提交与 Infra CAS](Kafka连续消费与位点.md#共享目标提交与-infra-cas)。
+**交接位置。** 接替者用新 execution UUID 和递增 fencing token，沿原 `apply_identity` 从各分区已提交 `next_offset` 继续。先同事务提交业务行与目标账本，再凭当前 token 和 state version 以 CAS 推进 checkpoint。中断重读由账本防重、防倒写，越过源保留窗口报错。见[恢复窗口](Kafka连续消费与位点.md#显式起点与恢复窗口)和[目标提交与 Infra CAS](Kafka连续消费与位点.md#共享目标提交与-infra-cas)。
 
-**恢复领取。** 创建 pending 与实际开跑分别取证。实际领取须同时满足当前进程资格有效、任务仍期望运行、旧租约已释放或过期、`recovery_not_before` 已到及既有任务准入条件。治理重连不能跳过退避或清除熔断。用户 Pause、Stop 和待处理的 schema 变更继续按原规则阻止自动恢复。PostgreSQL CDC 的进程换代沿用原 capture generation，遵循[捕获位点与消费位点](Transfer数据库CDC.md)及[不可逆停止规则][doc6]，不触发用户 Stop 的资源清理。正式验收见[continuous 治理与位点恢复试点](../testing/scenarios/Continuous与CDC验收.md#continuous-治理与位点恢复试点)。
+**恢复领取。** pending 创建与实际开跑分别取证，见[恢复条件](#恢复领取与排除条件)。PostgreSQL CDC 换代沿原 capture generation，遵循[捕获位点与消费位点](Transfer数据库CDC.md)及[不可逆停止规则][doc6]，不触发用户 Stop 清理。[continuous 治理与位点恢复试点](../testing/scenarios/Continuous与CDC验收.md#continuous-治理与位点恢复试点)。
 
 ### continuous 来源配置与目标提交
 
@@ -96,22 +96,15 @@ continuous execution 表示一次长期运行的 runtime session，不是把 bou
 
 #### 用户期望与实际运行状态
 
-- continuous task definition 必须保存独立活状态 `desired_state=running|paused|stopped`，初始值为 `stopped`。
-- 该字段不进入 config JSON，也不复用最近 execution `status`；bounded task 不消费该字段。
-- 任务实际状态继续使用 `status=idle|running|blocked`；`blocked` 表示系统发现不可安全恢复的条件，但不覆盖用户 `desired_state`。
-- 当前只有数据库 CDC schema drift 使用 `blocked`。
+continuous 任务定义独立保存 `desired_state=running|paused|stopped`，初始 `stopped`，不进 config JSON，不复用最近 execution 状态，bounded 不消费。实际 `status=idle|running|blocked`，不可安全恢复时的 `blocked` 不改用户期望，当前仅用于数据库 CDC schema drift。
 
 #### 运行控制与执行身份
 
-- `start` 原子设置 `desired_state=running` 并创建 `status=pending` 的 execution。`pause` 设置 `desired_state=paused`，`resume` 设置 `desired_state=running` 并创建新的 pending execution，`stop` 设置 `desired_state=stopped`。
-- 同一 task 已有合法 active session 时不得重复创建 execution。
-- 每次启动或自动恢复都创建新的 pending execution，一个 execution 对应一个 runtime session，结束后不得重新变回 running。显式 Resume 沿 Start 路径创建新执行，`retry_of_execution_id` 和 `metadata.recovered_from_execution_id` 均为空。
+`start` 和显式 `resume` 原子设期望为 `running` 并创建新 `status=pending` 执行。显式恢复的 `retry_of_execution_id`、`metadata.recovered_from_execution_id` 均为空。`pause`、`stop` 分别设为 `paused`、`stopped`，按[真实停止](#continuous-的真实停止)收尾。同一任务已有合法 active session 不重建执行，已结束执行不得转回 running。
 
 #### runtime lease 与业务位点
 
-- runtime session 由 `transfer.runtime_leases` 保存 owner instance、execution、lease deadline、heartbeat 和 fencing token；lease 与 `transfer.sync_states` 的业务 position 分离。
-
-租约字段、task 唯一约束、同事务 claim／owner／lease／token 更新和 partition state CAS 见[运行租约与 fencing 持久约束](../../../transfer/docs/数据库架构.md#运行租约字段与-fencing)，不以 execution heartbeat 或 Kafka group committed offset 代替 Transfer 已提交位置。
+`transfer.runtime_leases` 每个 task 同时只允许一个有效租约，记录 owner instance、execution、截止时间、heartbeat 和 fencing token。业务位点归 `transfer.sync_states`，不取 execution heartbeat 或 Kafka group committed offset。同事务 claim、owner／lease／token 更新及分区 CAS 见[持久约束](../../../transfer/docs/数据库架构.md#运行租约字段与-fencing)。
 
 #### 状态／租约的读取与验收边界
 
@@ -125,16 +118,13 @@ continuous execution 表示一次长期运行的 runtime session，不是把 bou
 
 #### continuous 的真实停止
 
-- 用户 pause/stop 必须真实停止 poll、完成或放弃当前未提交批次、关闭 source/target session、释放 partition ownership 和 lease，再以 `cancelled` 结束当前 execution，并在 metadata 记录 `stop_reason=paused|stopped`。
-- resume 创建新 execution。
+用户 pause/stop 必须真实停止 poll、完成或放弃当前未提交批次、关闭 source/target session、释放 partition ownership 和 lease，再以 `cancelled` 结束当前 execution，并在 metadata 记录 `stop_reason=paused|stopped`。
 
 #### 任务级控制与标准取消范围
 
-任务定义的 Stop 当前只用于 continuous runtime。bounded Pause/Resume 只控制未来调度，不中断 active execution，不能把任务控制当作 bounded execution 的真实取消；具体路由、当前 User 与逐动作 Permission 见[任务定义控制入口][doc7]。
+任务 Stop 仅限 continuous。bounded Pause/Resume 只控后续调度，不中断 active execution。[任务定义控制入口][doc7]列当前 User、路由和逐动作 Permission。
 
-- `supports_cancel` 是整个 `sync` task type 的 TaskProvider 能力，在 bounded execution 也具备真实取消前必须继续为 `false`，不得注册标准 execution cancel endpoint。
-
-当前不提供 execution 级 cancel/stop API，`transfer.task.cancel` 在 Manifest 中仍为 disabled；已有任务级 Stop 不代表该 Permission 已启用或 TaskProvider 取消能力已开放。两类后续事项分别见[bounded 取消规划](../../plan/transfer后续能力清单.md#一bounded-同步)和[标准取消规划](../../plan/transfer后续能力清单.md#四continuous-运行时与观测)。
+在 [bounded 真实取消](../../plan/transfer后续能力清单.md#一bounded-同步)实现前，整个 `sync` 类型保持 `supports_cancel=false`，Manifest 的 `transfer.task.cancel` 仍 disabled，不注册 execution cancel/stop API。见[标准取消规划](../../plan/transfer后续能力清单.md#四continuous-运行时与观测)。
 
 #### 停止与清理验收边界
 
@@ -148,14 +138,13 @@ continuous execution 表示一次长期运行的 runtime session，不是把 bou
 
 #### 恢复触发与执行身份
 
-- 正常总运行时长不触发 timeout。
-- source poll、target apply、position commit 分别使用操作超时。运行租约因未能续租而过期时，Transfer 按数据库中的过期事实收敛旧 execution，对仍期望运行且可恢复的任务创建新 execution。治理确认到期仅关闭新领取入口。
-- Worker 正常退出并持有效租约收尾时，当前 execution 以 `cancelled + stop_reason=worker_shutdown` 结束。任务仍可恢复时由同一收尾事务创建 pending recovery，合格 Worker 随后领取。过期核对遇到尚缺 recovery 的合法退出记录时，沿同一恢复规则处理。
-- lease 过期恢复同样创建新 execution，并记录 `recovery_reason=lease_expired`。自动恢复继承上一 execution 的 `trigger_type`，通过公共字段 `retry_of_execution_id` 关联上一 execution，Transfer 恢复审计另在 `metadata.recovered_from_execution_id` 记录同一 UUID。旧 execution 保持原终态。 [公共执行记录字段](执行记录与租约.md#执行记录规范)
+source poll、target apply、position commit 分别限时，正常总时长不触发 timeout。停机与失租按[会话交接](#continuous-领取与会话交接)处理，过期核对发现合法退出缺 recovery 时按同规则补建。
+
+自动恢复创建新执行，继承 `trigger_type`，以[公共字段](执行记录与租约.md#执行记录规范) `retry_of_execution_id` 和审计 `metadata.recovered_from_execution_id` 指向同一前序 UUID，保留旧终态。
 
 #### 恢复领取与排除条件
 
-- 可恢复失败必须立即创建唯一的 pending recovery execution，并通过 deployment-level `recovery_not_before` 控制领取时间；不得依赖 worker 内存 timer，也不得为同一次失败重复创建 execution。
+- 可恢复失败立即且只建一条 pending recovery，按部署配置持久化 `recovery_not_before`，不用内存 timer。进程合格、任务仍期望运行且满足准入、旧租约释放或过期、退避到期才可领取。治理重连不跳过退避或清除熔断。
 - worker shutdown 不增加连续失败次数；普通 execution failure 和 lease expiry 增加连续失败次数。
 - `schema_change_blocked`、`buffer_position_lost`、用户 Pause 和 Stop 不进入自动恢复。
 

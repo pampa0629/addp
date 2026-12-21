@@ -126,35 +126,29 @@ Graph 输入、审核竞争与 Cleanup 回滚沿 PG 证据核对，正式用户�
 
 ### 9.1 目标与既有覆盖
 
-[Develop 专业详情导航](../spec/tasks/执行监控.md#develop-专业详情导航)规定最近受理、同 UUID 专业结果与回到原筛选／分页。Develop PG、`console/frontend/e2e/execution-result-navigation.spec.js` 与 `307de5e6b` 的 320 项 Linux 浏览器及构建已有分层证据。
-
-原 `make test-monitor-traces-local` 在父子终态后按 UUID 直开 Monitor。任务行 → Develop 结果 → 同次回跳另需覆盖 pending／running／success，实际止点见 §9.8–9.12。
+[Develop 专业详情导航](../spec/tasks/执行监控.md#develop-专业详情导航)已有 Develop PG、`console/frontend/e2e/execution-result-navigation.spec.js`、`307de5e6b` 的 Linux 浏览器 320 项与构建证据。原 `make test-monitor-traces-local` 在父子终态直开 Monitor，未覆盖以下三状态回跳。
 
 ### 9.2 保持的身份、部署与证据边界
 
-沿[四身份与原 11 项权限](执行事务与阶段追踪验证.md#1-环境身份与权限)和[固定产品链路](执行事务与阶段追踪验证.md#2-固定样本与真实路径)。业务 User 无配置、平台 Trace／日志或 `task.update` 权限，合成 Engine 由准备 User 操作。Develop 前端纳入构建、就绪和清理，限 0.025 CPU／32 MiB；含浏览器和采样共 7.825 CPU／10016 MiB。[固定源码与输入](#97-本轮实施与证据边界)
-
-保留阶段追踪 A1–A7、两组四次执行、四次浏览器读取及原 causal-link 首败。仅观察真实调度，禁止停 Worker／Backend、改私表或伪造状态。
+沿[四身份与原 11 权限](执行事务与阶段追踪验证.md#1-环境身份与权限)及[固定链路](执行事务与阶段追踪验证.md#2-固定样本与真实路径)。准备 User 操作合成 Engine，业务 User 无配置、平台 Trace／日志及 `task.update`。Develop 前端纳入构建、就绪、清理（0.025 CPU／32 MiB），含浏览器与采样总计 7.825 CPU／10016 MiB。保留 A1–A7、两组四次执行、四次浏览器读取与原 causal-link 首败。[固定输入](#97-本轮实施与证据边界)
 
 ### 9.3 推荐样本：沿原单 Engine 额度产生真实排队
 
-须从源码和部署证明单一 Develop Backend 沿默认 `develop.execution_policy`（Query 总并发 20、单 Engine 5）。业务 User 无 `develop.configuration.read/update`，不可授予、调配置或查私表。缺少准入证据即停，排队以实际状态认定。[执行策略](../spec/configuration/执行与模块策略.md#develop-配置字段与范围)
-
-同一业务 User 和自有 PostgreSQL Engine 上创建 **6 个 query 定义，正式提交 7 次**：五个占位各一次、导航定义两次。连同原样本，整轮至多 8 个 Develop 定义、2 个编排定义、11 个 execution（2 父＋9 Develop）。未知受理即停，占位计入资源采样，不补交或增设候选。
-
-固定合成 SQL 为 `SELECT 42 AS fixture_value FROM pg_catalog.pg_sleep(20)`，上限一行、超时 30 秒。查询无业务表读取、建表或写入，沿用执行结束后的有界结果保存。已有 Develop preflight／Provider 确定性覆盖，真实运行仍须正式预检与授权。拒绝即保留首败，禁止换 SQL、加权限或临时修样本。
+- **准入**　源码与部署须证单 Develop Backend 默认 `develop.execution_policy`（Query 总并发 20、单 Engine 5），否则停止。业务 User 无 `develop.configuration.read/update`。禁止增授权限、改配置、停 Worker／Backend、查改私表或造状态。见[执行策略](../spec/configuration/执行与模块策略.md#develop-配置字段与范围)。
+- **样本**　同一业务 User、自有 PostgreSQL Engine，6 个定义共 7 次正式提交。含原样本至多 8 个 Develop 定义、2 个编排定义和 11 次执行（2 父＋9 Develop）。占位计资源采样，受理未知即停，不补交或增候选。
+- **查询**　`SELECT 42 AS fixture_value FROM pg_catalog.pg_sleep(20)` 限一行、30 秒，不读业务表、不建表或写库，结束后保存有界结果。preflight／Provider 确定性通过仍须正式预检与授权，拒绝保留首败，不换 SQL 或改夹具。
 
 | 次序 | 真实状态与断言 |
 | --- | --- |
-| 1 | 导航定义首次提交至 success，记录旧 UUID 与实际受理顺序，保持定义与冻结输入。 |
-| 2 | 分别提交五个占位并按准确 UUID 核实全部 running，随即再次提交导航定义。产品实际返回目标 pending，`last_execution_id` 等于此次 202 的 UUID。 |
-| 3 | pending 时完成导航与回跳。目标 `started_at` 为空、attempt=0，无有效运行租约或已完成结果。 |
-| 4 | 占位自然结束，目标由产品实际 claim。同一 UUID 进入 running，写入本次开始时间、attempt=1，再走完整导航。 |
-| 5 | 同一 UUID 自然 success，结果恰为一行 42，完成第三次导航。五个占位也逐一核实终态。 |
+| 1 | 导航定义先执行成功，保存旧 UUID 与受理顺序，定义与冻结输入不变。 |
+| 2 | 五个占位按 UUID 全部核为 running 后立即重提导航定义，实测 pending 且 `last_execution_id` 匹配本次 202 UUID。 |
+| 3 | pending 无 `started_at`、有效租约或完成结果，attempt=0。 |
+| 4 | 占位自然结束，产品 claim 后 running 写本次开始时间，attempt=1。 |
+| 5 | success 恰一行 42。另逐一核五个占位终态。 |
 
 ### 9.4 每个状态的导航与断言
 
-原平台与阶段浏览器步骤先通过。只在预算足够时用同一真实 Tenant User 经 Console iframe 点击。pending／running 入口和回跳均须实测同一状态，提前变化记 `state_window_lost`，该状态未覆盖且本轮失败，禁止续窗或补交。
+平台与阶段浏览器步骤通过、预算足够后，同一 Tenant User 经 Console iframe 对步骤 3–5 的同一 UUID 各走 N1–N7，整轮按 N8 退出。pending／running 入口与回跳状态须相同，提前变化记 `state_window_lost`，该态未覆盖、整轮失败，禁续窗或补交。
 
 | 编号 | 断言 |
 | --- | --- |
@@ -220,9 +214,9 @@ HTTP 503、APT 失败和采样超时三轮分别取得 313、111、40 个完整�
 
 **对账结论。** 采样、命令、归属、测量和清理函数的 AST 与 §9.12 固定源码 `2b3489cba` 一致。失败样本中，五次命令的观察等待合计 3.916536 秒，占 4.004501 秒的约 97.8%。仅两项清单有 `owned_list_commands` 回执，inspect 和测量只有本机时序。耗时只能定位到命令等待区间，CLI、daemon、存储和宿主调度各自耗时仍未知。按原串行耗时估计，清单最多重叠约 0.248 秒，实际收益和稳定性待验证。
 
-**实施边界。** Trace 与 HTTP 的共享 Lifecycle 仅并行当轮容器和卷清单，各读一次，共用采样锁和单调 4 秒绝对截止，仍受原工作阶段截止约束。清单是同轮非原子观察。归属绑定、回收后再测量、失败取证和取消清理统一见[采样命令时序与清单读取](../spec/observability/追踪与日志关联.md#采样命令时序与清单读取)。取消单列耗时，成功截止仍为 4 秒。未确认子进程或守卫停止时保留私有目录，记录清理失败。
+**实施范围**　Trace 与 HTTP 每轮只并行读容器、卷清单各一次，非原子，共用采样锁、单调 4 秒绝对截止及原阶段截止。取消单独计时，子进程或守卫停机未证须留私有目录并记清理失败。归属、回收后测量与取证见[采样命令时序与清单读取](../spec/observability/追踪与日志关联.md#采样命令时序与清单读取)。
 
-**确定性门禁。** 四项新增清单回归及 HTTP 继承用例覆盖两种模式、请求数与对象、独立计时、失败／取消和目录删除顺序。Trace／HTTP 生命周期直跑 253 项通过。`make test-monitor-traces-local-runner` 通过 Python 249 项、导航 16 项、登记 28＋158 项和 Go 夹具。`make test-monitor-http-local-runner` 通过 Python 54 项、Node 7 项、语法和身份夹具。
+**本地**　四项清单回归和 HTTP 继承用例核双模式、对象和次数、独立计时、失败／取消与目录删除顺序。生命周期直跑 253 项，`make test-monitor-traces-local-runner`（Python 249、导航 16、登记 28＋158、Go 夹具）、`make test-monitor-http-local-runner`（Python 54、Node 7、语法与身份夹具）均通过。
 
 固定源码 `12d0302210fd77ae0e31e52bd81890ea8ecd9abb` 的 [Execution Job 133899719655](https://github.com/pampa0629/addp/actions/runs/44042355903/job/133899719655) 实际选中并通过，四项新增用例有逐项记录。[Platform Job 133899719601](https://github.com/pampa0629/addp/actions/runs/44042355903/job/133899719601) 的引用范围限已通过的 HTTP 生命周期门禁。新增继承用例在 54 项枚举内，日志只记录聚合结果。65 项输入及 HTTP 测试文件与发布稿一致。
 

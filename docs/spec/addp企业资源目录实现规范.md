@@ -98,28 +98,23 @@ merged 仅保留墓碑及 `merged_into_entry_id`。调用方解析到规范条�
 
 ### 4.1 治理状态转换
 
-允许的单一路线：
+转换前核当前可见性、版本和[操作权限](#八权限与审计)。仅允许下列转换。
 
-```text
-discovered ⇄ curated ⇄ certified
-               ⇅           ↓
-           deprecated ←────┘
-```
-
-- discovered→curated 要业务名称、说明，及[适用主域](Catalog业务语义与责任.md#31-standard-语义关联)、责任部门、负责人和至少一名数据管理员。
-- curated→discovered 原子撤销编目，清 Catalog 自有名称、说明、域、术语、责任与继任，恢复 inventory。保留身份、来源、专业事实、独立映射与审计。
-- `curated → certified` 确认当前聚合版本和已审核映射集合，要求独立认证权限和审计，禁止同时编辑编目、映射或可见性。
-- `certified → curated` 要认证权限和原因，只撤销认证。之后可走普通编目更新，再重新认证。
-- `curated|certified → deprecated` 要弃用权限和原因，只更新状态及可选推荐继任项。
-- `deprecated → deprecated` 可维护推荐继任或经独立责任子资源移交，其他编目及来源事实冻结。治理写入须弃用权限；移交须读取与编目维护权限。
-
-- `deprecated → curated` 要读取、编目维护、弃用权限、原因与当前版本。清除当前推荐继任项，审计保留旧关系；其余编目事实保留。源访问、源对象、资产发布和认证各按自身恢复规则。
+| 转换 | 条件和影响 |
+| --- | --- |
+| discovered → curated | 填业务名称、说明、[适用主域](Catalog业务语义与责任.md#31-standard-语义关联)、责任部门、负责人及至少一名数据管理员 |
+| curated → discovered | 原子撤销编目，清自有名称、说明、域、术语、责任与继任，恢复 inventory。保留身份、来源、专业事实、独立映射和审计 |
+| curated → certified | 独立认证并审计当前聚合版本和已审核映射集合，不得同改编目、映射或可见性 |
+| certified → curated | 说明原因，仅撤认证，方可普通编目后重新认证 |
+| curated 或 certified → deprecated | 说明原因，仅改状态和可选推荐继任 |
+| deprecated → deprecated | 仅维护推荐继任或经独立责任子资源移交。移交需读取和编目维护权限 |
+| deprecated → curated | 说明原因，清推荐继任并留旧关系审计，保留其余编目事实。源访问、源对象、资产发布和认证分别恢复 |
 
 弃用条目的移交提交 version、reason、完整 responsibilities。按 System 当前事实核[责任基数](Catalog业务语义与责任.md#32-责任关系)，锁 active 条目后替换、升版本、终结旧任务并写 `catalog.entry.responsibilities_transferred` 和索引任务，无需 Standard。换部门时提示发现范围变化。
 
 普通编目 `PUT /entries/:id` 只维护 discovered／curated 的完整聚合或撤销编目。认证、撤销认证、弃用、撤销弃用及维护弃用信息统一用 `PUT /entries/:id/governance`，提交 version、目标 governance_status、转换所需的 reason 和可选 recommended_successor_entry_id。
 
-治理事务锁条目核状态、版本后更新字段、升版本，并分别写 `catalog.entry.certified`、`catalog.entry.certification_withdrawn`、`catalog.entry.deprecated`、`catalog.entry.deprecation_withdrawn` 或 `catalog.entry.deprecation_updated`。不替换关联或重新远查关联事实。治理及移交均核当前可见性与权限。
+治理事务锁条目核状态、版本后更新字段、升版本，并分别写 `catalog.entry.certified`、`catalog.entry.certification_withdrawn`、`catalog.entry.deprecated`、`catalog.entry.deprecation_withdrawn` 或 `catalog.entry.deprecation_updated`。不替换关联或重新远查关联事实。
 
 ### 4.2 目录可见性
 
@@ -133,14 +128,10 @@ discovered ⇄ curated ⇄ certified
 
 ### 4.3 目录视图
 
-同一套条目提供两个互斥视图。
+Console“企业资源目录 → 资源浏览”按[治理状态转换](#41-治理状态转换)及权限开放操作。两视图共用事实与索引，DataItem 自动建档后可在盘点开始编目，弃用移交仅编辑责任。
 
-- `governance`：默认视图，只包含 `curated|certified|deprecated` 条目；调用者拥有 `catalog.inventory.read` 不改变该默认值。
-- `inventory`：企业资源盘点视图，包含 `discovered|curated|certified|deprecated` 条目，必须同时具有 `catalog.entry.read` 和 `catalog.inventory.read`。
-
-Console“企业资源目录”下的“资源浏览”提供“已编目资源／资源盘点”。页面操作按[治理状态转换](#41-治理状态转换)及权限开放。discovered 可开始编目，弃用移交只编辑责任。
-
-DataItem 自动建档进 inventory，编目后沿同一事实与索引进入 governance。
+- 已编目资源 `governance` 默认只含 curated、certified、deprecated，盘点权限不改变默认值。
+- 资源盘点 `inventory` 另含 discovered，须同时有 `catalog.entry.read` 和 `catalog.inventory.read`。
 
 资源浏览的主域、部门、类型为可分别清除的 URL 筛选。域定义和层级取 Standard；可搜索选项数量沿[分面与导航](Catalog管理与查询接口.md#分面与导航)，列表总数另计名称和高级筛选。
 
@@ -217,19 +208,18 @@ Standard 定义、主域、修订及发布归 Owner。创建人、发布人与�
 
 权限以 [Catalog Manifest](../../catalog/authorization/permissions.yaml) 为准。Tenant Role 授功能，条目可见性、实际责任、组成员、接收方及源 Grant 各自核验。
 
-- `catalog.entry.read` 是读取目录条目列表和详情的基础权限；其他专业路由按其登记分别检查。
-- `catalog.inventory.read`：在 `catalog.entry.read` 基础上额外查看自动盘点和 `inventory` 条目；不能单独授权读取接口；
+- `catalog.entry.read` 读列表及详情，专业接口另核登记权限。
+- `catalog.inventory.read` 在基础读取之上开放[盘点视图](#43-目录视图)和 inventory 可见条目，单独持有无效。
 - `catalog.entry.update`：编目和普通关系维护；
 - `catalog.standard_mapping.review` 审核、驳回或撤回组件映射；候选维护用 entry.update，条目认证用 entry.certify。提交与审核可同人，逐次独立审计；Copilot 服务身份无审核权限。[映射审核](Catalog业务语义与责任.md#standardmapping-候选与审核)
-- `catalog.entry.certify`：推进到 `certified`；
-- `catalog.entry.deprecate`：弃用、撤销弃用及维护推荐继任项，均同时要求读取与编目维护权限；
+- `catalog.entry.certify` 认证与撤销认证。
+- `catalog.entry.deprecate` 弃用、撤销弃用及维护推荐继任，同时需读取与编目维护权限。
 - `catalog.source.rebind`：显式来源重绑；
 - `catalog.audit.read` 读取目录审计。
 - `catalog.sharing_decision.create` 配合条目读取权限用于[共享确认](Catalog业务语义与责任.md#业务确认与不可变决定)；人员办理另需 System 的 `system.engine_access_fulfillment.create` 和有效管理委派。
 - `catalog.sharing_fulfillment.read` 限固定 `addp-system` 服务身份[反查已登记的办理依据](Catalog业务语义与责任.md#准备绑定与可信依据)，不授权人员浏览候选。
 - `catalog.reference.read`：由 `addp-asset` 精确批量解析可组合和可发布状态；不授权用户列表或盘点视图。
-- `catalog.collection.read`：目录集合读取功能 Permission；实际准入见[集合访问规则][doc3]；
-- `catalog.collection.update`：目录集合创建、更新和删除功能 Permission；权限组合与成员边界见[集合访问规则][doc3]。
+- `catalog.collection.read` 读集合，`catalog.collection.update` 创建、更新或删除集合。组合权限及成员要求见[集合访问规则][doc3]。
 
 Tenant、User、成员及 Permission 取可信 AuthContext。目录写入、状态、移交、关联及重绑写本域不可变审计，公共中间件只送 System 平台摘要。
 
@@ -269,41 +259,30 @@ Manager 内容索引固定使用独立配置 `MANAGER_SEARCH_CONTENT_INDEX`，�
 
 ## 十、运行、配置与基础设施
 
-- 模块目录：`catalog/`；数据库 Schema：`catalog`；
-- Backend 开发与容器端口：`8192`；Frontend 开发端口：`5189`；Frontend 容器端口：`8120`；
-- BasePath：`/api/v1/catalog`；Console 模块前缀：`/catalog`；
-- 必需 Infra：Catalog PostgreSQL Schema；第一阶段企业搜索启用后 Meilisearch 也属于本模块必需 Infra；
-- System URL 和 `CATALOG_SERVICE_CLIENT_SECRET` 来自根环境配置；Meta / Standard URL 是运行时软依赖配置，不参与 Ready；
-- 进程使用 `/health/live` 和 `/health/ready`，自身必需 Infra 正常后 Ready，另行上报 System 注册状态；
-- Meta、Standard、Manager、Asset 不可达不得出现在 Ready 必需检查中。
+`catalog/` 使用 `catalog` Schema，Backend 开发和容器端口 `8192`，Frontend 开发 `5189`、容器 `8120`。API 前缀 `/api/v1/catalog`，Console 前缀 `/catalog`。
 
-System 唯一供应内置 addp-catalog Tenant Runtime Service Principal／OAuth Client。拒绝内部 API Key 及自报 Tenant Header。
+- `/health/live` 查进程，`/health/ready` 核自身 PostgreSQL Schema 和启用企业搜索后的 Meilisearch。System 注册另报，Meta、Standard、Manager、Asset 不参与 Ready。
+- 根环境提供 System URL 和 `CATALOG_SERVICE_CLIENT_SECRET`。Meta／Standard URL 为运行时软依赖。仅 System 供应 `addp-catalog` Tenant Runtime Service Principal／OAuth Client，拒内部 API Key 和自报 Tenant Header。
 
 ## 十一、数据库迁移与旧路线删除
 
 新增 Schema 和表必须通过 Catalog 自身迁移创建；`scripts/infra/init-postgresql.sql` 只登记 Schema 与注释。跨模块引用均为带 Tenant 的软引用，不建立跨 Schema FK。
 
-阶段性迁移顺序固定为：
+迁移依次执行，每步同步 API、Swagger、调用方、根 Makefile、CI 和文档，不留双轨。
 
-1. Meta 建立 DataItem 变化日志并回填现有 DataItem；
-2. Catalog 从变化历史自动建档并验证一源一条目；
-3. Manager 增加 Catalog 摘要与跳转；
-4. Asset 切换为 `AssetComponent.catalog_entry_id` 多对象组合；
-5. 删除 Asset 跨 Meta / Standard / Service / Develop 自动发现；
-6. 删除 Meta `assets/discoverable`、`AssetRecord` 词族和企业目录含义的旧索引；
-7. 删除 `{source_module, source_reference}` 资产来源主路径和所有 fallback。
+1. Meta 建变化日志并回填 DataItem。Catalog 从历史自动建档，验证一源一条目。
+2. Manager 接入目录摘要与跳转，Asset 改用 `AssetComponent.catalog_entry_id` 多对象组合。
+3. 先删 Asset 跨 Meta／Standard／Service／Develop 自动发现，再删 Meta `assets/discoverable`、`AssetRecord` 词族及企业目录旧索引，最后移除旧来源路径及所有回退。
 
 `asset.asset_components` 用 CatalogEntry UUID 软引用，role 仅 primary／supporting，sort_order 稳定。每 Asset 恰有一个 primary、至少一个组件，同一条目不能重复。创建与编辑原子替换完整聚合。
 
 迁移保留 Asset 主记录、申请、授权、评价和目录归属。移除旧 `{source_module, source_reference}` 前将 published 原子置 offline，草稿和下架记录保留。管理者显式选 CatalogEntry 并通过发布校验后再上架；不按旧来源回填或保留兼容读。
 
-每一步都必须在同一变更中同步 API、Swagger、前后端调用方、根 Makefile、CI 注册和文档，不能保留双轨等待“以后迁移”。
-
 ## 十二、最小验收
 
 本节定义最低判据。入口见[测试与验收规范](addp测试与验收规范.md#三标准入口)，固定源码、失败与未覆盖项见[Catalog 验证导航](../../catalog/CLAUDE.md#验证导航)。页面、接口及完整链路分别认定。
 
-Catalog 须接入模块发现、Gateway、Console、开发脚本、Compose、Swagger、授权 Manifest、根 Makefile 与 Actions。最低回归覆盖以下边界。
+须接入模块发现、Gateway、Console、开发脚本、Compose、Swagger、授权 Manifest、根 Makefile 和 Actions。
 
 - **写入**　重复变化仅建一项，业务写与 checkpoint 同事务，失败不推进。版本冲突不改业务或投影。重绑保留历史，临时项转 `merged`，仅留一个规范条目。
 - **隔离**　普通读者默认看不到 `discovered`。跨租户不得探测 fingerprint、Standard ID、Department ID 或 User ID。核对 Swagger 路由和授权覆盖报告。

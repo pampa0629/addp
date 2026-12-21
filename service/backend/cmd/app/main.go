@@ -3,11 +3,11 @@ package app
 import (
 	"context"
 	"errors"
-	"log"
 	"net"
 	"strconv"
 	"time"
 
+	"github.com/addp/common/buildinfo"
 	commonClient "github.com/addp/common/client"
 	commonConfig "github.com/addp/common/config"
 	"github.com/addp/common/dataprotection/projectionstore"
@@ -98,7 +98,8 @@ func Run(parent context.Context) error {
 		logger.L().Error("Service 保护投影存储初始化失败", "error", err)
 		return err
 	}
-	protectionGate := serviceprotection.NewGate(protectionStore)
+	protectionGate := serviceprotection.NewGate(protectionStore, db, buildinfo.ProcessInstanceID())
+	go protectionGate.RecoverFinished(runtimeContext)
 	logger.L().Info("MetaClient 已初始化", "meta_url", cfg.MetaServiceURL)
 
 	// 各类发布端点统一使用服务调用入口。
@@ -152,7 +153,7 @@ func Run(parent context.Context) error {
 	dynamicTileService.SetProtectionGate(protectionGate)
 	tileCacheService := serviceInternal.NewTileCacheService(minioClient, minioBucket, "tiles")
 	cleanupService := serviceInternal.NewCleanupService(db, systemServiceClient)
-	if err := cleanupService.Start(context.Background()); err != nil {
+	if err := cleanupService.Start(runtimeContext); err != nil {
 		logger.L().Warn("Service 资源回收服务启动失败", "error", err)
 	}
 	defer cleanupService.Stop()
@@ -192,7 +193,7 @@ func Run(parent context.Context) error {
 	defer listener.Close()
 
 	// ========== 模块注册（注册到 System service_registry）==========
-	go queryServiceService.RunLineagePublisher(runtimeContext, time.Minute)
+
 	projectionstore.NewRunner(
 		protectionStore, securityClient, systemServiceClient, 30*time.Second,
 		serviceprotection.NewAcknowledgementBarrier(
@@ -223,9 +224,7 @@ func Run(parent context.Context) error {
 			}, time.Second, 30*time.Second)
 			go func() {
 				if id, ok := <-registeredEngine; ok {
-					if err := tileServiceService.AttachNativeServingEngine(runtimeContext, id); err != nil {
-						log.Printf("native serving binding initialization failed: %v", err)
-					}
+					tileServiceService.BindRegisteredNativeEngine(runtimeContext, id)
 				}
 			}()
 		}
@@ -242,7 +241,7 @@ func Run(parent context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := registeredServiceService.ScheduleMaintenance(runtimeContext, scheduler, db, opts.Location, registration.IsRegistered, cfg.HealthCheckCron, cfg.MetadataRefreshCron); err != nil {
+	if err := registeredServiceService.ScheduleMaintenance(runtimeContext, scheduler, db, opts.Location, registration, cfg.HealthCheckCron, cfg.MetadataRefreshCron, queryServiceService); err != nil {
 		return err
 	}
 	if err := scheduler.Start(runtimeContext); err != nil {
@@ -257,6 +256,9 @@ func Run(parent context.Context) error {
 	// 等待中断信号以优雅关闭
 	<-runtimeContext.Done()
 	shutdownErr := shutdownHTTP()
+	if shutdownErr == nil {
+		tileEndpointHandler.WaitForCacheWrites()
+	}
 
 	logger.L().Info("收到关闭信号，开始优雅关闭...")
 	if registration != nil {
@@ -270,13 +272,6 @@ func Run(parent context.Context) error {
 		logger.L().Error("调度器关闭失败", "error", err)
 	} else {
 		logger.L().Info("调度器已停止")
-	}
-
-	// 关闭动态瓦片服务的数据库连接
-	if err := dynamicTileService.Close(); err != nil {
-		logger.L().Error("动态瓦片服务关闭失败", "error", err)
-	} else {
-		logger.L().Info("动态瓦片服务已关闭")
 	}
 
 	logger.L().Info("Service 模块已优雅关闭")

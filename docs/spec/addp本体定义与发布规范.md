@@ -74,34 +74,33 @@ Outdoor 的统计有效活动规则 `statistically_valid_activity` 使用治理�
 
 ## 六、平台定义来源与编译
 
-平台定义由开发者在 Git 维护，部署时编译发布到 PG，管理员只读。禁止用户上传、在线修订、以 Tenant=0 表示平台或复制任务和业务实例。
+平台定义由开发者在 Git 手编，部署时编译发布到 PG。禁止上传、在线改稿、用 Tenant=0 表示平台或复制任务与业务实例。以 Transfer 为例，`transfer.json` 不从数据库或 Swagger 生成，`transfer.review.json` 按概念、关系、条件、效果、排除效果和事实入口绑定来源，列出已建模及选定的未建模范围。
 
-开发者手编 `transfer.json`，不从数据库或 Swagger 生成。`transfer.review.json` 仅把来源逐项绑定到概念、关系、条件、效果、排除效果和事实入口，列出已建模及选定的未建模范围，不代表全部能力。
-
-定义和依据同存于 PG 的不可变 v2 快照，不另建来源表。Agent 上下文沿用 v1，不附来源全文。公共 T0 和 Ontology T1 对工作区与指定 Git 提交分别核对文件 SHA-256 和锚点。缺提交或不符即拒绝，不联网补取、不跳过。先提交来源再冻结，禁止旧提交配新摘要。仅开发和 CI 核验读取 Git，服务编译、发布、运行均不依赖仓库。测试只证明引用、版本及已测行为，不能证明语义完整正确。引用本身不授予权限，也不证明模块在线。
+**来源核验。** 先提交来源再冻结。公共 T0 与 Ontology T1 分别核对工作区和指定提交的 SHA-256 与锚点。缺提交、旧提交配新摘要或其他不一致均拒绝，禁止联网补取或跳过。只有开发和 CI 核验读 Git。核验只证明引用、版本和已测行为。
 
 `make test-platform-review BASE_REF=<ref>` 按能力身份将候选发布快照与 Git 基线逐项比较。PR 合并树使用实际第一父提交，主线推送使用推送前的提交，手工复验可指定已发布提交。本地未指定基线时以 HEAD 检查工作区。基线无法读取或来源配对不全时检查失败。修订只能前进或保持，允许跳号。同一修订必须保持规范化快照一致，包括定义、来源、覆盖说明、契约和编译器版本。仅调整 JSON 排版或对象键顺序不改变快照。仓库检查不读取部署数据库，实际激活仍由发布器核对库内不可变记录。
 
 Transfer 启动能力 r19 曾在同一修订下更换任务仓库的来源提交。变更只给同时间的任务列表补充稳定排序，未改变启动条件、审批消费或执行登记。以 r20 前向发布复核后的来源，保留原 r19 记录。两种 r19 来源均应能升级，创建和执行查询修订保持不变。
 
-平台核实入口为 Console `/ontology/platform/definitions` 及 `/:capability`，只查看当前 active 定义，不编辑或发布。平台 User 持有独立、不可委托的 `ontology.platform_definition.read` Permission（Platform Scope）；默认组合进平台系统管理员，不授予 Tenant 角色或机器 Runtime。公开 `GET /platform/definitions` 沿用有界目录，详情 `GET /platform/definitions/{capability}` 从一次 PG active 读取恢复同一快照的 `context` 和 `review`，不分别读取导致版本混合。语义消费 API 保持原 Tenant/精确 Tool 委托边界。页面复用共享本体图组件，只将已发布概念和关系可视化，不查询业务实例或任意 Cypher；所有条件、效果、事实入口和成员依据均可查看，覆盖范围不是整个模块的完整度分数。认证重取期间隐藏内容、取消请求；身份变化、撤权或失败清空，不接受迟到响应。
+**只读核实。** Console `/ontology/platform/definitions` 及 `/:capability` 仅展示当前 active。平台 User 须持 Platform Scope 下独立、不可委托的 `ontology.platform_definition.read`，默认授予平台系统管理员，不授予 Tenant 角色或机器 Runtime。语义消费 API 只接受 Tenant User 或精确 Delegated Tool Scope，按[图依赖消费](#八平台能力与图依赖消费)判权。
 
-Ontology schema 6 向前调整新记录的快照约束；保留历史字节和审计，不重写旧记录，不增加 v1 Restore 分支。旧快照不能由新编译器消费，在部署新修订激活前相关读取失败关闭，不回退 JSON。来源/覆盖说明保留在 PG，FalkorDB 的投影及正式消费范围按下节的能力依赖消费规则投影；不开放任意图查询或实例推理。
+- `GET /platform/definitions` 复用有界目录。`GET /platform/definitions/{capability}` 从一次 PG active 读取恢复同版 `context` 与 `review`。
+- 共享本体图只画已发布概念和关系，不查业务实例或任意 Cypher。展示全部条件、效果、事实入口与成员依据，覆盖范围不代表模块完整度。重取认证时隐藏并取消请求，身份变化、撤权或失败清空，丢弃迟到响应。
+
+Ontology schema 6 只约束新记录。历史字节与审计保留，旧快照在新修订激活前拒读，无 v1 Restore 或 JSON 回退。来源与覆盖依据随 v2 定义存入同一不可变 PG 快照，不另建表，不进 Agent v1 上下文全文。
 
 - 每项依据记录 owner、类别、稳定身份、位置、用途、版本和摘要。Git 固定提交、路径及章节锚点，公开契约固定身份、版本和摘要。行号与可变路径只作辅助。
-- 按需捕获最小、只读的语义依据和公开结构，不保存业务实例、凭据或私有运行数据。来源捕获不是另一份可编辑定义，也不替代 owner 当前授权。平台语义来源引用与 Tenant 本体数据绑定的模型、授权及用途不同，不能混为一套字段映射。
+- 仅取只读语义依据和公开结构，排除实例、凭据及私有运行数据。与 Tenant 本体的数据绑定分开建模、授权和使用。
 - 文档说明意图与正式含义，公开契约限定交互，实现与测试证明实际行为。冲突时阻断相关发布，由 owner 核清并同步规范与实现，模型不得自行取舍或拼接。
-- Transfer 公开操作、配置语义、条件、效果、范围或保证变化时，同步规范、平台定义及依据、受影响的 Skill/Tool 与验收。整文件摘要变动须人工复核。语义不变时仅更新来源版本，快照变化仍须发布新修订。未触及冻结依据或公开语义的内部变化无需新修订。表或代码差异不能自动裁决语义或触发未确认发布。
-- Tenant 原生定义仍由 Tenant 入口编辑发布。可复用摘要、投影、审计与激活机制。平台操作前提不套用 Tenant CEL 分类模型，Transfer 不另存平台本体。
-- 运行消费区分“语义已知”“owner 当前支持”“本次授权可执行”。平台定义绑定所依据的公开契约；消费依赖该能力的请求时核实当前 owner 与契约适用性，未匹配或无法核实不能推测执行，也不能自动改用旧定义。其他业务模块缺席不影响 Ontology 自有功能的 Ready。
+- Transfer 公开操作、配置语义、条件、效果、范围或保证变化须同步规范、定义与依据、Skill／Tool 和验收。全文摘要变化须人工复核，语义不变只更新来源版本，快照有变仍发新修订。未触及冻结依据或公开语义的内部变化免发。表或代码差异不能自动裁决或发布。
+- 平台定义绑定公开契约。运行时分别核实已知语义、owner 当前支持和本次执行资格。失配或无法核实即拒绝，不回退旧定义。其他业务模块缺席不影响 Ontology 自身 Ready。
 
-平台能力定义使用独立的编译与恢复入口，不复用要求 Tenant 身份的原生 CEL 内核。编译只校验静态定义，不读取其他模块、业务数据或 IAM，不授予发布权限，也不证明定义与当前 owner 契约一致。
+**编译与恢复。** 平台与 Tenant 可共用摘要、投影、审计和激活机制。Tenant 仍自行编辑发布，Transfer 不另存本体。平台独立编译、恢复，不用 Tenant CEL。编译只验静态定义，不读外部模块、业务数据或 IAM，不授予发布权限，也不证明 owner 当前支持。
 
 - 来源 JSON 必须是单个对象，拒绝未知字段、重复键、非法 UTF-8、尾随值、超限嵌套和超限内容。概念身份唯一、名称包含中英文；关系必须引用已声明概念且不能重复；操作 Tool 必须与能力身份一致；输入、效果、排除效果和要求身份不得重复，效果与排除效果不得重叠。引用真实 Tool/owner/Skill 的跨 owner 核验继续由既有 Manifest 契约测试负责，不能由纯编译器猜测。
 - `addp.platform-definition/v2` 快照固定平台编译器版本、规范化定义及来源/覆盖依据，来源定义中的 `digest` 必须为空，由编译器计算整个快照的 SHA-256。调用方不能提交 Tenant、Actor、凭据、运行可用性或自报摘要。成员数组保留声明顺序，JSON 对象键规范化；改变定义、依据或编译契约需发布新修订，不能重解释历史修订。
 - 来源最多 64 KiB、64 条依据记录、JSON 嵌套最多 32 层；依据记录数量与运行时概念／Tool 数量分开限制，增加实现及测试依据不增加 Agent 上下文预算。能力上下文最多 32 KiB、32 个概念、64 条关系、16 项要求，每项操作输入/效果/排除效果及每项要求的 Tool 最多 32 个。普通身份和 Skill 最多 64 字节，点分能力/Tool/效果身份最多 128 字节；每个概念名称最多 16 种语言，每个名称和语言键最多 512 字节且非空；修订必须为正数且不超过 PG BIGINT 正数上界。限制由平台编译契约固定，不通过用户参数放宽。
-- 恢复只接受当前快照契约/编译器版本、完全一致的规范化内容和摘要；损坏、非规范内容或旧编译器版本明确拒绝，不自动升级，不退回文件重算。输出与序列化内容无可变别名，调用方修改上下文不能改变快照。
-- 部署统一经编译入口校验，禁止直接反序列化返回。运行仅 Restore PG active。快照不证明 published、图 ready 或发布权限。记录、机器准入与投影见下节。
+- 部署必须编译，禁止直接反序列化。运行只 Restore PG active，逐项核对当前快照契约、编译器版本、规范化内容和摘要，异常即拒绝，不自动升级或从文件重算。输出与序列化内容不得共享可变引用。快照本身不证明已发布或图已就绪。
 
 ## 七、平台记录、机器发布与激活
 
@@ -114,15 +113,17 @@ Ontology schema 6 向前调整新记录的快照约束；保留历史字节和�
 
 Backend 启动绑定 HTTP、发起 System 注册后，在独立且退出时等待的 goroutine 中编译随部署交付的定义；仅当自身 PG/FalkorDB 正常且 System 注册成功时进行一次平台发布。当前部署包只有 Transfer 创建能力。等待阶段可取消；发布仍走上述机器准入与 generation fencing，失败不在后台自动重放，后续部署/重启才产生新的尝试。日志只给稳定结果分类，不泄露原始错误、定义、凭据或图 key。平台发布失败不改变 Backend 的通用 Ready 或 Tenant Supervisor；已有平台 active 继续可读，首次失败则没有可消费定义。
 
-`GET /platform/capabilities/{capability}` 保留现有 Tenant User / 精确 Delegated Tool 与 `ontology.semantic.read` 边界，响应字段和 32 KiB 上限不变，不新增管理员写接口。同一只读可重复读 PG 事务核对 capability head、active 修订及 ready generation 的身份、摘要和激活基线，再 Restore 并按下节查询同版图依赖。平台定义是全局平台内容，读取不伪造 Platform Actor 或 Tenant=0，也不访问其他 owner schema。API 只接受规范能力身份及无 query 的请求；没有记录 404，无 active 409，损坏或图读取失败 500，不缓存、不回退。200 的 revision/digest 表示 PG 选择时点的 active 静态定义，不证明 Tool 可用、用户可执行或后续操作仍适用。
-
-源 JSON 只供部署编译和静态测试；运行时唯一读取 PG active，不保留失败回退文件的路线。真实 System/Gateway/Agent T4 单独验收。
+`GET /platform/capabilities/{capability}` 只接受规范能力身份，沿用响应及 32 KiB 上限。与[能力目录](#八平台能力与图依赖消费)共用身份、版本和图核验。无记录 404，无 active 409，损坏或读图失败 500。200 只证明选择时点的 revision／digest。真实 System／Gateway／Agent T4 另验。
 
 ## 八、平台能力与图依赖消费
 
-PG 是唯一完整定义与激活权威，FalkorDB 是正式依赖关系查询路径，而不是第二个定义库。当前创建能力切片不改变发布快照 v2 或 Agent context v1，不新增接口、权限或数据库迁移；只把已有字段确定性投影为 capability、owner、skill、tool、condition、requirement、effect 节点和有向关系。原概念、名称及显式关系继续保留。condition 对应 `inputs_required`；requirement 是声明的入口分组，经 `uses_tool` 连接 Tool，不代表每个 Tool 都必须调用。没有显式声明的条件—事实对应关系不猜测，辅助草稿入口不提升为强制前置步骤。效果与排除效果分别连接，均不是已经发生的实例事实。
+目录与详情只接受 Tenant User 或精确 Delegated Tool Scope，并检查 `ontology.semantic.read`。拒绝 query，不缓存，不伪造 Platform Actor 或 Tenant=0，不访问其他 owner schema。无管理员写接口。
 
-目录和能力详情沿唯一链路：一次只读可重复读 PG 事务选择 active revision、digest、ready generation 和 activation_version → Restore 同一不可变 payload → 使用该 generation 的受控图查询展开能力的一跳依赖和入口组到 Tool 的两跳依赖 → 核对完整投影及依赖结果 → 用同一冻结定义补全名称说明并保持原响应顺序。图调用不持有 PG 事务或行锁。读取语义固定为 PG 选择时点的版本，不把请求中途新激活的 generation 拼进旧定义；读取成功不保证后续写操作仍适用，原 Runtime 的创建前平台上下文复核继续有效。
+1. 在一次 PG 只读可重复读事务核对 capability head、active revision、digest、ready generation 和 activation_version，恢复同一不可变 payload。PG 是定义与激活权威。
+2. 释放事务和行锁，按该 generation 在 FalkorDB 查能力的一跳依赖和入口组到 Tool 的两跳依赖。校验完整投影与依赖，用冻结定义补全名称说明并保持响应顺序。图故障不得只返回 PG 语义，也不混入中途新激活版本。
+3. 投影保留概念、名称和显式关系，从已有字段生成 capability、owner、skill、tool、condition、requirement、effect 节点与有向边。condition 对应 `inputs_required`，requirement 经 `uses_tool` 连接可选入口，不要求逐个调用。不得猜测条件对应的事实或强制辅助草稿步骤。效果与排除效果分别连接，均非实例事实。
+
+此投影沿用发布快照 v2 和 Agent context v1，不新增接口、权限或迁移。读取不证明后续可写。
 
 整个语义读取使用最多 5 秒预算，图命令沿既有 1–2000 ms 预算和取消规则。目录仍最多 32 项、128 KiB，任一依赖读取失败整次失败，不返回部分目录、不自动重试、不回退源 JSON 或 PG 关系遍历。图的摘要、成员、关系或依赖结果与 PG 确定修订不一致均拒绝；不接受用户 Cypher、任意深度、任意 graph key。平台管理员核实详情仍直接读取 PG 权威快照；核实目录复用正式能力目录，经过同版图查询。详情核实成功不宣称图运行消费成功。
 
@@ -138,53 +139,54 @@ FalkorDB 按显式关系投影并查询“能力 → 条件 → 读取入口组 
 
 用户只表达业务目标，例如“把 MongoDB 的 outdoor 传到 PostgreSQL，先建任务不要运行”；读取本体、发现真实资源、禁止猜测和确认写入策略由 Runtime、Skill 与 owner 契约承担，不要求用户写出内部流程或 API 字段。
 
-平台能力正式读取按本节规则经过同版本 FalkorDB 依赖展开，再由 PG 冻结内容补全。下文“同一 PG 快照”限定权威版本选择，不表示图故障时可以只读 PG 返回语义。
+**目录与选路。** `GET /platform/capabilities` 和 `platform.capabilities.list` 按 capability 升序返回已激活且完整核验的概念、关系、条件、效果与 Skill／Tool 引用。空目录成功返回空数组，成员损坏或超过 32 项、紧凑 JSON 128 KiB 则整次失败，不分页、不截断。
 
-平台能力目录唯一入口为 `GET /platform/capabilities`，Tool 为 `platform.capabilities.list`，沿用 Tenant User / 精确 Delegated Scope 与 `ontology.semantic.read`。仅列出同一 PG 只读可重复读快照中已激活且完整核验的定义，按 capability 升序；未激活定义不进入目录，空目录返回成功空数组，损坏定义导致整次失败，不能丢弃异常成员。最多 32 项、完整紧凑 JSON 128 KiB，超限明确失败，不分页、不截断、不访问源文件或业务库；拒绝任何 query，响应不缓存。目录包含概念、关系、操作条件与效果及 Skill/Tool 引用，不证明模块可用或用户具有业务操作权限。
+- `platform_routed=true` 的领域只由初始分类决定是否进入。Runtime 经正式 ToolExecutor 读目录，LLM 从中选择一个 capability。Runtime 核对身份、Skill 装配、Tool 白名单与 Manifest owner，不维护第二套映射。空目录、无匹配或多义时解释或澄清，不取首项。读取失败终止，不回退 Skill 描述。闲聊及未接入的 Skill 不读 Ontology，不改变 Ready。
+- 领域 Skill 仍须读当前上下文、取 owner 事实并确认配置。Interaction 恢复沿用 Skill 和已观察事实，不重新选能力。目录读取记 Tool step，选择结果沿用 run state，不另建审计和版本绑定。
+- 创建切片仅说明创建，不能推导持续同步、暂停、重试或启动权限。运行和结果见[独立语义](#91-独立的-transfer-运行与结果语义)。MongoDB → PostgreSQL 快照草稿由 LLM 交付已确认业务选择，Transfer 读取当前事实，以 `confirmed_row_grain_and_fields → draft_construction` 关联的 `transfer.task.draft.build` 编译完整参数。按 Transfer 契约预检、复核。
 
-Skill Runtime 装配用 `platform_routed=true` 声明该任务领域必须经平台语义选择，不在 Agent 维护另一套能力到 Skill 的映射。初始意图分类只决定是否进入该领域，不选择其中的 Skill 或能力；随后 Runtime 经正式 ToolExecutor 读取目录，LLM 根据用户短输入和返回语义选择一个 capability，Runtime 只接受目录中的身份，并核对定义所指 Skill 已装配、Tool 属于其白名单且 owner 与 Manifest 一致。空目录、无匹配或多义时解释限制或要求补充意图，不自动选第一项；目录读取失败终止当前相关请求，不能退回 Skill 描述路由。闲聊与其他尚未纳入平台语义的 Skill 不读取 Ontology，不改变 Ready 依赖。
-
-能力选择通过后仍由领域 Skill 读取当前确定能力上下文、获取真实 owner 资源事实和确认配置；目录不是执行授权，也不是保证后续读取版本不变的票据。Interaction 恢复沿用既有 Skill 与已观察事实，不重新选择能力。当前只纳入 Transfer 创建切片，不据此宣称持续同步、启动、暂停或重试已有平台语义。新 MongoDB 到 PostgreSQL 的快照草稿通过 Transfer 的 `transfer.task.draft.build` 编译。LLM 提交已确认的业务选择，Transfer 读取当前事实并构建完整参数；平台定义通过 `confirmed_row_grain_and_fields → draft_construction` 关联这一入口。原参数仍须正式预检和用户复核，具体覆盖以 Transfer 契约为准。
-
-目录读取记录为现有 Tool step，选择后的 Skill 沿用现有 run state；当前机制不新增专门的能力选择审计或版本绑定。验证使用现有授权、Swagger、Go/Python T1、Ontology PostgreSQL T2 与 Agent 评测入口；不新增权限、基础设施或 CI Job。确定性短输入测试证明代码消费链路，真实 LLM 的短输入验收须另行记录，不能用脚本化模型替代。
+沿用授权、Swagger、Go/Python T1、Ontology PostgreSQL T2 与 Agent 评测，不增权限、设施或 CI Job。脚本化短输入只验消费链路，真实 LLM 另验。
 
 ## 九、Transfer 创建条件与复核
 
 本节的创建能力只覆盖 bounded/snapshot/native table、无计划、未启用且不自动扫描的任务定义，写入策略为 replace/append；创建不等于运行。输入 Schema、目标类型词汇由 Manifest 唯一声明，Ontology 不复制 Provider 物理规则。
 
-Agent 在当前 Harness 调用内成功读取 `platform.capability.context` 后才允许复核或创建。路由选中 Transfer 创建能力的 Harness 每次进入（包括 Interaction 恢复）时，由 Runtime 经白名单内的正式 Tool 主动读取当前能力，记录同一 AgentRun 的调用审计和检查点；不依赖模型记住刷新，不复用 checkpoint 中的旧定义。没有正式创建确认时再交给模型；确认恢复由 Runtime 按交互协议重读原参数、刷新源和目标事实并重新预检，匹配原指纹后沿原创建 Tool 提交，不再请求模型决策或收尾。稳定报告或事实变化要求同参数重新复核；条件不满足、读取失败或结果不明终止，不自动重试；新修订仍使旧复核指纹失效。Runtime 按返回的条件身份调用有限的条件适配器；未知条件明确拒绝，不交给模型自行忽略。核验源有正式结构事实、目标父节点由 owner 返回、边界/装载/写入策略符合条件，以及直接字段映射有依据。当前查询整形适配仅覆盖 Skill 已有的 MQL 显式直接投影和可选单次数组展开，拒绝复杂表达式或其他查询语言；它不替代 Provider 的正式查询分析和 Transfer 后端校验，不执行查询、不读取样本、不声称扫描结构完整覆盖业务值。
+**每次进入 Harness。** 包括 Interaction 恢复，Runtime 先清空旧观察，经白名单 Tool 读取 `platform.capability.context` 并记录本 AgentRun 审计与检查点。读取失败不得复用旧定义或同次早先的成功结果。按返回身份选择条件适配器，未知条件拒绝。核实源正式结构、owner 返回的目标父节点、边界、装载、写入策略和直接映射依据。查询整形限 MQL 显式直接投影与可选单次数组展开，拒绝复杂表达式和其他语言。不执行查询、读样本或保证结构覆盖业务值，Provider 分析和 Transfer 校验仍必需。
 
-`request_clarification` 的 `transfer_create_review` 原因要求 `operation_review={tool,arguments}` 和 confirm/cancel 两个选项。Runtime 先校验条件及 Manifest，再追加确切参数的规范化 JSON 到复核提示中；仅保存参数与能力修订/摘要绑定的指纹，选项身份由服务端生成，模型不能通过普通候选伪造已复核状态。正式 Interaction 回答才写入 confirmed；创建前重新核验全部条件和指纹。任务参数、语义摘要或 owner 结构事实变化都要求重新复核。提交前消费确认并持久化检查点，响应丢失或失败不自动重用确认。此复核是配置确认，不是新的 Owner 审批或权限授予。
+**事实与预检。** 正式 ResourceFacts 整体替换该资源观察。缺结构须补取，不补旧字段、查询名或搜索元数据。搜索、目录、预览不能覆盖或补写正式快照。
 
-确认消费使用既有 checkpoint 事件的进程内提交回执：AG-UI 适配层完成数据库事务、再次检查客户端断开和运行取消后才回执，Harness 等待回执成功后调用写 Tool；持久化失败或回执前取消不调用 owner。回执后已发出的 owner 调用不承诺撤销。回执不进入 HTTP、数据库 payload 或事件回放。每次重新读取平台上下文前清空旧观察，刷新失败不能沿用同次 Harness 内较早的成功结果。
+- 最终复核前和创建前，Runtime 均清旧报告，经同一白名单 Adapter 主动调用 `transfer.task.config.check` 并审计，不依赖模型或直连 SDK／数据库。报告限本 AgentRun，绑定完整参数摘要，原样保留 owner 的 `config_hash`／`binding_hash`，Python 不重算 Go JSON 哈希。
+- 复核指纹纳入身份、配置摘要、结构事实（含快照时刻）、诊断与未检查项。报告只排除 `observed_at` 及含该时间的 `binding_hash`。服务、权限、依赖或响应校验失败终止，不自动重试或转为 unknown。
 
-正式 ResourceFacts 刷新替换该资源原观察快照，不把新响应缺失的字段、查询名或旧搜索元数据合并回来；结构缺失明确补充事实，不能用旧结构通过创建条件。正式快照取得后只能由后续正式快照替换，搜索、目录与预览不能覆盖或补写它，从而保留完整事实来源。
+| 预检结论 | Runtime 动作 |
+| --- | --- |
+| `unsupported` | 定义拒绝，不出确认选项、不调用创建 owner。同一 ToolMessage 返回已校验的 `status/checked/not_checked/runtime_checks_required/diagnostics` 及字段位置和原因，不带主体、事实摘要或绑定哈希。完整报告留在正式步骤及检查点。模型只按 owner 诊断修稿，业务含义变化先澄清，再以完整参数重验。 |
+| `unknown` | 固定本地化提示未检查项与运行要求，取得绑定报告的知情确认后仅可保存未运行定义。 |
+| `supported` | 允许进入配置复核，不保证执行成功。 |
 
-最终创建复核采用 Runtime 生成的固定含义和本地化按钮，并附上绑定指纹的完整参数及正式预检结论。提示明确检查范围和未验证项；Transfer 与 Provider 裁决物理类型规则，Console 与 Agent 消费同一 owner 契约，不在 Agent 复制数据库规则或把 supported 称为执行保证。
+**确认与提交。** 未正式确认时交模型继续。`request_clarification` 的 `transfer_create_review` 必须含 `operation_review={tool,arguments}` 和 confirm/cancel。Runtime 核条件与 Manifest，生成固定含义的本地化按钮及服务端选项身份，展示完整规范化 JSON、预检范围和缺口。复核只保存与参数、能力修订和摘要绑定的指纹。只有正式 Interaction 回答能写 confirmed，不新增审批或权限。
 
-正式只读预检纳入创建条件及 Skill。Runtime 在最终复核前和创建前，经同一白名单 Tool Adapter 调用 `transfer.task.config.check`，不依赖模型主动调用、不直接访问 SDK 或数据库；每次调用先清空旧报告并记录正式 Tool 审计。报告只绑定本次完整 Tool 参数摘要，owner 的 `config_hash` / `binding_hash` 原样保留，不在 Python 复制 Go JSON 哈希规则。复核指纹纳入报告稳定内容（含身份、配置摘要、结构事实、诊断及未检查项），仅排除报告的 `observed_at` 和包含该时间的 `binding_hash`；结构快照时刻变化仍属于事实变化。创建前重新预检，稳定内容变化使确认失效。unsupported 拒绝复核和创建；unknown 用 Runtime 固定本地化提示明确未检查项及运行时要求，取得绑定该报告的知情确认后才能保存未运行定义；supported 也不承诺执行成功。服务、授权或无效响应失败终止当前运行，不转换成 unknown 或自动重试。报告是当前 AgentRun 的受限观察，不进入平台静态图；不新增协议、权限、数据表或执行能力。
+恢复确认时 Runtime 重读原参数、刷新源与目标事实，重新预检并核全部条件和指纹。参数、修订、结构或报告稳定内容变化须重审，条件不符或结果不明即停。匹配后沿原 Tool 创建，不再让模型决策或收尾。
 
-Runtime 自动预检的 `unsupported` 是定义拒绝，不是预检服务故障。拒绝复核或创建时，同一模型 ToolMessage 必须携带该次已校验报告的 `status/checked/not_checked/runtime_checks_required/diagnostics`，保留 owner 给出的字段位置与原因，使模型能够解释或修正草稿；不能只给条件错误码后要求模型猜测。此受限反馈不携带主体、事实摘要或绑定哈希，不新增 API 或持久化原始结果。完整报告仍由原检查点和正式预检步骤保存，拒绝时不生成确认选项、不调用创建 owner；报告损坏、权限或依赖失败仍终止，不走配置修正路径。模型只能基于 owner 诊断修改草稿，涉及业务含义变化先澄清，并对修改后的完整参数重新预检和复核，不在 Agent 复制 Provider 规则。
+提交前消费确认并持久化 checkpoint。AG-UI 适配层在事务完成且复查客户端未断开、运行未取消后发进程内回执，Harness 收到才调用写 Tool。持久化失败或回执前取消不调用，回执后已发调用不保证撤销。失败或丢响应不自动复用确认。回执不进入 HTTP、数据库 payload 或事件回放。
 
-行粒度与字段保留范围必须分开解释和确认：一文档一行、不展开数组，并不授权删除数组字段。用户要求保留顶层字段时，已观察到的顶层数组与对象也进入候选映射；缺少目标表示或转换依据时交给正式预检或澄清，不能为规避 unsupported 而静默删字段。平台定义说明这一语义，Skill 组织相应交互；当前条件适配器不提供自然语言意图的确定性解析保证，完整配置仍需用户核对。
+**草稿与报告。** Skill 将行粒度与字段范围分开确认。一文档一行、不展开数组仍须按要求保留顶层数组和对象候选。目标表示或转换不明先澄清或预检，禁止删字段规避拒绝。适配器不保证自然语言意图解析，用户仍须核对完整配置。
 
-草稿与只读检查不要求进入创建复核。用户明确要求“检查配置，只给草稿，不创建、不运行”时，Skill 在参数完整后主动调用同一 `transfer.task.config.check`，按正式报告解释三态、字段诊断及剩余要求；不得反问用户是否需要已经要求的检查，也不调用 `transfer_create_review` 或创建 Tool。只要求草稿而没有要求检查时，不自称已预检。此分工不新增自动意图授权器、接口或权限，源事实和 Provider 仍各自拥有原有职责。
-
-平台 Transfer 正式预检的事实展示由 Runtime 固定生成只读 Presentation：状态、检查时间、范围和完整诊断直接投影 owner 已验证响应，LLM 只解释，不负责构造报告卡片。Agent 与 Transfer 向导复用共享前端报告组件；不增加业务实体、ResultRef、审批或权限，不把运行报告写进静态本体。历史卡片只证明该次检查，创建条件、重新预检和绑定确认仍走原主路径；服务失败不产生 unknown 卡片。
-
-报告后的默认短答由 Transfer Skill 单点维护，Runtime 不再追加逐项转述报告的领域指导。默认解释保留业务草稿概要、三态结论及影响当前决定的关键原因，完整范围和诊断由卡片展示；用户明确要求详解时可展开所请求部分。Tool 反馈和条件裁决继续消费完整报告，不裁剪诊断或增加前端文字过滤。提示词的受控回归只证明指导被注入及完整证据未丢失，实际简洁性仍须自由模型联调确认。
+- 只要草稿不声称已检查。明确要求检查但不创建时，参数齐备即调同一预检 Tool，解释三态、字段诊断和剩余条件，不重复询问、不调复核或创建 Tool。
+- Runtime 只读 Presentation 直接投影 owner 状态、时间、范围及完整诊断。Agent 与 Transfer 向导共用报告组件，物理类型由 Transfer／Provider 裁决。历史卡片只证当次，不替代重验。失败不出 unknown 卡片。不新增实体、ResultRef、权限或协议，不写静态图。
+- Transfer Skill 统一指导短答，默认只说草稿、结论和关键原因，按需详解。LLM 不造卡片，Runtime 不追加复述，前端不过滤，Tool 和裁决保留完整诊断。受控回归只证指导注入与证据完整，简洁性须自由模型联调。
 
 ### 9.1 独立的 Transfer 运行与结果语义
 
-Runtime 只主动读取本次由正式目录核验并写入检查点的所选 capability，在 Skill 白名单内按该操作和 requirements 收窄 Tool 集合；不因同一 Skill 还包含其他操作，就强制它们都已发布。查询执行结果不装入创建或运行 Tool；创建所声明的可选后续操作仍须独立读取对应本体及满足其条件。Interaction 恢复沿原所选操作；运行审批的正式观察把后续恢复身份推进到启动能力，不由模型或客户端篡改。缺少所选身份明确拒绝，不猜测旧 Run 的操作。
+三个能力各有不可变修订、审查来源和机器发布事务，发布失败不得改变另一项 active。Runtime 只读取正式目录核验并写入检查点的所选 capability，按操作及 requirements 收窄 Skill 白名单，不要求同 Skill 其他操作已发布。恢复沿原操作，身份缺失拒绝，只有正式运行审批观察能推进到启动能力。
 
-创建定义、启动一次执行、读取执行结果分别发布为独立平台能力。`transfer.task.create` 仍只保存停止态定义，运行不成为创建的隐式效果；其可选后续依赖可以指向运行及结果 Tool。`transfer.task.start` 的条件为已保存的首期支持任务、Transfer 一次性 Owner 运行审批和当前执行授权，具体任务配置／身份／审批消费由 Owner 校验；静态本体不声称这些条件已满足。语义条件不接受模型自报，未知条件 Runtime 拒绝。
+| 能力 | 条件与效果 |
+| --- | --- |
+| `transfer.task.create` | 只存停止态定义。可选后续启动和结果入口须另读各自本体、核验条件。 |
+| `transfer.task.start` | Owner 核对已保存且支持的任务、配置与身份、一次性运行审批及当前执行授权。模型自报不作数，未知条件拒绝。 |
+| `transfer.execution.get` | 凭确定执行身份和 Owner 当前读取资格返回受限观察，不装入创建或运行 Tool，不推导内容读权、目标全量一致或业务正确。 |
 
-启动审批引用只绑定当前 AgentRun 观察的 Owner 引用、任务身份、指纹和启动本体修订／摘要，不持有批准 payload 或用户凭据。用户在 Agent 页面手动确认，浏览器直接向 Transfer 保存决定；Runtime 重新读取 Owner 状态与当前本体后确定性恢复，不再让模型决定是否重复启动。批准已消费且有执行身份时只读取原执行；语义或配置变化需重新复核，失败／未知不自动重试。
-
-`transfer.execution.get` 的前置条件为确定执行身份和 Owner 当前读取资格，效果仅为返回受限执行观察；不能从运行记录推导内容读取权、目标全量一致性或业务正确性。执行状态、审批和实际数据不写入平台静态图。PG 仍是已发布定义的权威版本；FalkorDB 同版投影操作、条件、可选后续依赖与事实入口，Agent 消费实际依赖，不把图查询当成批准或执行器。
-
-新能力与原创建能力按各自不可变修订、审查来源和机器发布事务分别部署；某项发布失败不把另一项的 active 记录改为假成功。运行时目录只列出实际激活并完成同版依赖核验的定义，不从 JSON 文件或本地默认列表兜底。
+启动引用仅绑定当前 AgentRun 观察的 Owner 引用、任务身份、指纹及启动本体修订和摘要，不带批准 payload 或凭据。用户在 Agent 页面确认，浏览器直接向 Transfer 保存决定。Runtime 重读 Owner 状态和当前本体后确定性恢复，不交模型重复启动。已消费且有执行身份只读原执行，语义或配置变化重审，失败或未知不自动重试。审批、执行状态和数据不进静态图。
 
 ## 十、Outdoor 定义夹具与验证边界
 

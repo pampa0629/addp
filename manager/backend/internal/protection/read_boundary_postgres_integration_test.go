@@ -113,12 +113,12 @@ func TestIntegrationPostgresManagerProtectionReadDisconnect(t *testing.T) {
 	}
 	<-done
 	// Neither B nor a replacement A knows that the old request has ended.
-	b.retryFinished(ctx)
+	b.reads.RetryFinished(ctx)
 	if err := barrier.ReadyToAcknowledge(ctx, tenant, "new-cursor"); err == nil {
 		t.Fatal("B released A's unresolved read")
 	}
 	offline.Store(false)
-	a.retryFinished(ctx)
+	a.reads.RetryFinished(ctx)
 	if err := barrier.ReadyToAcknowledge(ctx, tenant, "new-cursor"); err != nil {
 		t.Fatal(err)
 	}

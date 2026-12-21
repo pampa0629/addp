@@ -1,6 +1,6 @@
 # ADDP 数据类型与格式能力规范
 
-本文规定 `common/format` 的格式插件、格式描述、info provider、content reader、reader/writer provider 与 `common/datatype` 通用模型之间的边界。本文只定义格式和数据类型能力，不定义 Meta item 归并、前端 DTO 或具体引擎连接。
+本文界定 `common/format` 插件与 `common/datatype` 通用模型的分工。
 
 相关入口见 [ADDP 数据类型和格式体系图](../concepts/addp数据类型和格式体系图.md)、[ADDP 数据项体系图](../concepts/addp数据项体系图.md)、[ADDP 内容 I/O 抽象规范](addp内容IO抽象规范.md)、[ADDP 外部格式插件协议](addp外部格式插件协议.md)、[ADDP 内置数据类型与文件格式规范](addp内置数据类型与文件格式规范.md)。实现见[格式包](../../common/format/README.md)和测试，缺口见[格式完善矩阵](../plan/common-format格式完善矩阵.md)。
 
@@ -17,12 +17,10 @@ item 归并由 [ADDP 数据项探测器规范](addp数据项探测器规范.md) 
 
 ## 核心原则
 
-1. `FormatDescriptor` 是格式静态事实，已注册 plugin 的接口实现是当前进程能力事实。两者不能互相推断。
-2. `common/datatype` 是 `DataType`、`FieldType`、`GeometryType` 和各类 `TypeInfo` 的唯一公共语义源。格式包不得复制这些模型。
-3. info provider 只返回元数据事实，sample/text reader 返回轻量内容，continuous reader/writer 面向批量读写，Manager 再组装前端 DTO。
-4. 格式层接收调用方已经构造好的 `io.Reader`、`contentio.Reader` 或已授权的 runtime provider，不按 `engine_id` 自己连接、枚举或读取资源。
-5. 未知格式保持 `format=unknown`。已确认格式语义非法或必需特性不受支持时返回 `format.DefinitiveParseError`，不得降级成看似正常的 descriptor-only item。瞬时 I/O 错误和未确认语义的探测失败不使用此错误。
-6. 声明支持、当前实现和实际验收必须分别表述。能力快照只能诊断当前进程，不能替代正式格式契约或产品验收。
+1. `FormatDescriptor` 声明静态事实，已注册插件接口证明当前进程实现，实际验收另证。见[能力诊断快照](#能力诊断快照)。
+2. `common/datatype` 唯一定义 `DataType`、`FieldType`、`GeometryType` 和各类 `TypeInfo`，格式包不得复制。
+3. [Provider 与 Reader](#info-provider-与-content-reader)按意图分工，沿[读取入口](#读取入口边界)消费已授权输入，不按 `engine_id` 自行连接或枚举。
+4. 未知格式保留 `format=unknown`。已确认语义非法或必需特性不支持时返 `format.DefinitiveParseError`，不得降为 descriptor-only 项。瞬时 I/O 错误和未证语义的探测失败不用此错。
 
 ## `common/datatype` 与 `common/format` 分工
 
@@ -157,13 +155,13 @@ content reader 返回平台可继续组装的数据，不直接负责展示协�
 
 ## 能力诊断快照
 
-`ListFormatCapabilitySnapshots()` 由 descriptor 与当前已注册 plugin 接口临时派生，只用于诊断。`descriptor` 只应包含身份、默认 data type、layout 和识别规则，`implementations` 只反映实际已注册接口。业务调用方直接查询具体 provider/reader/writer，不把快照当成产品能力清单。
+`ListFormatCapabilitySnapshots()` 临时汇总身份、默认类型、布局、识别规则（`descriptor`）及已注册接口（`implementations`）。仅供诊断。业务直接查 Provider／Reader／Writer。
 
 未知非文本对象继续使用内置 `unknown` format 的 `BinaryContentReader`，不得新增普通 `binary` format。DOCX/PPTX 当前已有 `DocumentTextReader`，WPS 当前只有 document 静态身份和 raw/content 通道，不能把声明支持写成已完成后端文本解析。
 
 ## 旧 FileMetadataExtractor 退出说明
 
-早期 `FileMetadataExtractor` 混合 storage、type info、format info、capabilities 和内容数据，已从 `common/format` 删除。新增格式不得恢复同类注册表。当前统一路径是：通用元数据进入对应 info provider，格式私有事实进入 `FormatInfoProvider`，样本/文本/缩略图/raw/range 进入 content reader 或 reader provider，Meta 仅编排结果并写入标准 attributes 分区。
+`FileMetadataExtractor` 已删除，禁止恢复混合注册表。通用事实见下表，私有事实归 `FormatInfoProvider`，样本、文本、缩略图、raw／range 由内容读取层提供。Meta 只编排并写标准 attributes。
 
 ## Info Provider 与 Content Reader
 
@@ -251,13 +249,7 @@ checkpoint/resume 是批量执行恢复契约，不是 sample offset 或行号�
 
 ## Provider 输入边界
 
-provider 输入保持轻量，只接收：
-
-- 已确认的资源定位或引擎原生对象定位。
-- 所需的 `item`、`type_info`、`format_info`、`capabilities` 片段。
-- 分页、字段选择、采样大小、目标格式选项等调用参数。
-
-provider 不重新推断 format、layout、sibling、完整 engine 模型或权限。权限和凭据由上层在创建读取抽象时核实。
+仅传已确认的资源或引擎原生定位、必要的 `item`／`type_info`／`format_info`／`capabilities` 片段及分页、字段、采样、输出选项。不重新推断 format、layout、sibling、完整引擎模型或权限。上层创建读取抽象时核权限和凭据。
 
 ## 读取入口边界
 
@@ -267,7 +259,7 @@ Meta、Manager 或 Transfer 先根据 engine capability 构造 `io.Reader`/`cont
 
 ## Manager 结果组装边界
 
-FormatPlugin 提供格式事实或记录样本，info provider/content reader 提供平台语义，Manager service 负责前端 DTO。新增 DTO 字段应向 provider、reader 或 engine/format provider 提需求，不能把 Manager DTO 下沉为 format 公共模型。`preview_material`、renderer、下载 URL 和页面状态都属于 Manager/Frontend。
+Manager service 按格式事实、样本和平台语义组装 DTO。缺字段先补上游 provider 或 reader，`preview_material`、renderer、下载 URL 与页面状态归 Manager／Frontend，不下沉格式层。
 
 ## Transfer 边界
 
@@ -285,16 +277,10 @@ Transfer 按引擎连接及原生能力、endpoint 表示、类型、布局和�
 
 完成源结构变换后、创建 writer 前，按唯一 `crs_ref` 各调用一次 GeoPython `crs_to_projjson`。只更新本次执行副本，不覆盖源和 Meta，不改身份、坐标、字段、范围或索引。EPSG 仅用 Runtime 固定本地 PROJ 库，禁止联网。`ADDP:CRS:<sha256>` 须有原定义，结果顶层 ID 保留 `authority=ADDP` 和 `code=CRS:<sha256>`。Runtime 不可用、缺定义、身份冲突或编码错误均失败，禁止省略已知 CRS、写 null 或回退私有参数。
 
-格式能力、实际绑定和授权读写须分别取证。未知格式、未支持能力和确定性解析失败不得混用。
-
 ## 设计约束
 
-1. `common/format` 不放 item resolver，不决定最终 layout、claims、exclusive 或 `meta_item.full_name`。
-2. provider 只接收已确认定位、必要属性片段和调用参数，不重复做资源发现和权限裁决。
-3. FormatPlugin、info provider、content reader 不按 `engine_id` 反向构造 engine reader。
-4. Manager DTO、前端 renderer、下载协议和页面状态不进入 format 层。
-5. 静态声明、当前进程实现、实际验证范围必须分开写，unknown、unsupported、definitive parse failure 不能互相替代。
-6. GeoJSON 是独立 `format=geojson`，默认 `data_type=table`、`layout=single`，空间事实仍写入 `capabilities.spatial`。
+- 评审按[职责边界](#本文边界)、[输入](#provider-输入边界)和[读取入口](#读取入口边界)核对。`common/format` 不设 item resolver。格式声明、实际绑定与授权读写分别取证，区分未知、不支持和确定性解析失败。
+- GeoJSON 独立使用 `format=geojson`，默认 `data_type=table`、`layout=single`，空间事实归 `capabilities.spatial`。
 
 ## 后续空间格式专题
 

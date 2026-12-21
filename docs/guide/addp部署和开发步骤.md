@@ -31,18 +31,22 @@ bash scripts/infra/status.sh
 
 ### 第二步: 开发模式 (推荐用于开发)
 
-源码开发和生产使用相同的数据库准备顺序。每套部署选择一个平台数据库。部署阶段用平台部署账号依次执行 System 的 `prepare-database system` 和 `prepare-database common`，System 就绪后，根发布入口按实际选中的服务准备数据库。Go 模块执行 `prepare-database`，例如 Orchestrator 在源码部署中执行 `.dev-bins/addp-orchestrator prepare-database`。Python 模块在对应环境执行 `python -m prepare_database`。生产 Compose 和开发脚本共用[模块安装命令登记](../../scripts/infra/platform-database.sh)。部署凭据只交付给安装进程。MySQL 安装命令若返回 3，由 DBA 审阅并执行输出的 SQL，再次执行安装核验。
+**首次部署与升级。** 每套部署选一个平台库。开发和生产 Compose 共用[模块安装命令登记](../../scripts/infra/platform-database.sh)，部署凭据只交给安装进程。
 
-普通启动和重启从根 `.env` 或进程环境读取 `ADDP_DATABASE_RUNTIME_USER`、`ADDP_DATABASE_RUNTIME_PASSWORD`。使用预先创建的平台运行账号。已有开发 PG 升级前，先盘点本次部署所含模块 schema 的所有者、运行角色和已安装的版本。System 记录在 `system.schema_migrations`，Common 和已接入统一安装的其他模块分别记录在各自的 `startup_schema_revision`。首次安装时，部署账号向运行账号交付所需的表、序列及后续对象权限。日常执行 `bash scripts/dev/start.sh` 或 `bash scripts/dev/restart.sh -system` 即可。入口核对本工作区的容器归属、实际端口和库名，在启动各服务之前调用模块准备命令。已启动的服务沿用原进程。System 遇到历史摘要缺失时报告迁移版本并停止；核验历史后，由部署人员用 `prepare-database system` 恢复缺失记录。部署账号与运行账号的权限以[部署环境与密钥规范](../spec/configuration/部署环境与密钥.md)为准。
+1. 已有 PG 先核对本次模块的 schema 所有者、运行角色和版本。System 查 `system.schema_migrations`，Common 和已接入模块各查 `startup_schema_revision`。
+2. 部署账号依次执行 System 的 `prepare-database system`、`prepare-database common`。System 就绪后根入口按所选模块执行 Go 的 `prepare-database`（如 `.dev-bins/addp-orchestrator prepare-database`）或对应 Python 环境的 `python -m prepare_database`。
+3. 首装交付表、序列及后续对象权限。MySQL 退出码 3 时由 DBA 审阅并执行输出 SQL，再跑安装核验。System 缺历史摘要会报版本并停止，部署人员须核实历史后用 `prepare-database system` 恢复。
+
+**日常启停。** 根 `.env` 或进程环境中的 `ADDP_DATABASE_RUNTIME_USER`、`ADDP_DATABASE_RUNTIME_PASSWORD` 对应预建运行账号，权限见[部署环境与密钥规范](../spec/configuration/部署环境与密钥.md)。入口核对工作区容器归属、端口和库名，启动前准备模块库，普通启动复用已运行服务。
 
 ```bash
 bash scripts/dev/start.sh
 bash scripts/dev/restart.sh -system
 ```
 
-启停受工作区生命周期锁保护。全量/局部选择、Swagger 预检、停止失败、进程归属和实际端口见[启动脚本使用指南](../../scripts/docs/启动脚本使用指南.md#选择操作)及[生命周期规范](../spec/addp开发服务生命周期与构建身份规范.md#一生命周期互斥)。实际端口以启动输出和 `.dev-state/ports.env` 为准，不从 `.env` 猜测。
+全量与局部选择见[启动脚本使用指南](../../scripts/docs/启动脚本使用指南.md#选择操作)，锁、进程归属、Swagger 预检和停服失败见[生命周期规范](../spec/addp开发服务生命周期与构建身份规范.md#一生命周期互斥)。端口看启动输出和 `.dev-state/ports.env`，不从 `.env` 猜测。
 
-核心 Infra 健康时，应用启动和重启直接复用现有容器，不构建 Infra 镜像、不执行 Compose 更新。日志或指标关闭不会触发 Infra 启动；所选观测能力异常会单独提示并返回非零，业务启动继续，需要修复设施时显式运行 `bash scripts/infra/up.sh`。
+核心 Infra 健康即复用，不构建镜像或更新 Compose。关闭日志或指标不会触发 Infra 启动。所选观测异常时业务继续启动，入口返回非零。修复设施须显式执行 `bash scripts/infra/up.sh`。
 
 <a id="startup-source-recovery"></a>
 
@@ -52,11 +56,11 @@ bash scripts/dev/restart.sh -system
 - **局部模块启动或重启**。单模块、多模块选择和 Hosted 精确进程入口均跳过这项跨来源恢复与末尾监控摘要。
 - **显式主机恢复**　部署者在仓库根运行 `./scripts/infra/host-metrics.sh recover`，只启动与有效证明完全匹配的既有停止容器。证明失效或组件缺失须重新应用。单独恢复 Infra／Business 不处理主机。
 
-恢复只报计数，失败项展开原因。全量启动末尾只读汇总指标中心、控制入口、各来源本次恢复回执（仅进程内）、运行状态、镜像及失败步骤。原镜像不可用或 Redis／MinIO 缺当前私有卷工具声明时，运行中也报异常。恢复或检查异常保留非零退出，业务继续启动。状态不证明账号、配置或完整恢复有效。按[原输出排查](../../scripts/infra/docs/指标中心与来源.md#startup-observation-stage-failures)。
+全量启动末尾只读汇总指标中心、控制入口、来源恢复计数与失败原因、运行状态及镜像，回执仅存本进程。镜像不可用或 Redis／MinIO 缺当前私有卷工具声明时，即使运行中也报异常。状态不能证明账号、配置或完整恢复有效，按[原输出排查](../../scripts/infra/docs/指标中心与来源.md#startup-observation-stage-failures)。
 
 本机实操核对七类来源状态与失败提示。采样、主机关联与指标有效性另查 Monitor。隔离门禁与实操分列于[本机启动摘要复验](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#主机恢复的空dns表示差异误拒绝2026-11-05) · [采集恢复历史证据](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#source-lifecycle-history)。
 
-模块依赖清单和 Asset 等例外统一见[模块选择启动指南](../../scripts/docs/模块选择启动指南.md#如何合并依赖)。普通模块选择保留 System Backend、Gateway 和 Console；Meta 和其他业务依赖按选择结果合并，不统一拉起全部模块前端。Engine Runtime 需[显式选择](../../scripts/docs/模块选择启动指南.md#显式选择-runtime-联调)，无参数全量启动和 Manager 自有 Raster Mosaic 的规则也见该节。
+普通选择保留 System Backend、Gateway、Console，按[模块选择启动指南](../../scripts/docs/模块选择启动指南.md#如何合并依赖)合并 Meta 等依赖与 Asset 例外，不拉起全部前端。Engine Runtime 的[显式选择](../../scripts/docs/模块选择启动指南.md#显式选择-runtime-联调)、全量启动和 Manager 自有 Raster Mosaic 见该节。
 
 开发模式优先使用原生依赖，SuperMap 受 SDK 平台限制。产品部署保留容器方式。
 
@@ -68,7 +72,7 @@ bash scripts/dev/restart.sh -system
 - Raster Mosaic Runtime 归 Manager 所有，随 Manager 受控启停，不用 Docker 镜像替代原生开发依赖。
 - SuperMap 开发和产品均使用与 SDK 平台匹配的容器、许可和 NFS 权限，见[SuperMap README](../../engines/supermap-workflow/README.md#本地依赖与两层镜像)。
 
-依赖变更先停止受影响 Runtime，再更新锁文件/环境并重启。不得接管外部同名监听者、运行中改写环境或用产品容器代替开发调试边界。
+改依赖先停受影响 Runtime，再更新锁文件与环境并重启。不得接管外部监听者或改写运行中环境。
 
 ### 第三步: 构建模式 (用于 Docker 镜像构建)
 
@@ -86,13 +90,13 @@ make build-images IMAGE_BUILD_ARGS="--services pointcloud-workflow-engine --forc
 bash scripts/build/package.sh
 ```
 
-`make build` 与 `make build-images` 是平台唯一标准构建入口，分别薄调用 `scripts/build/compile.sh` 与 `scripts/build/build-images.sh`。`make build BUILD_ARGS="--arch amd64 --services system-backend,gateway"` 可精确构建指定服务；Go 产物按实际依赖指纹判断缓存并写入构建身份，供 Online 预检核对。
+标准入口 `make build`、`make build-images` 分别调用 `scripts/build/compile.sh`、`scripts/build/build-images.sh`。按需指定 `make build BUILD_ARGS="--arch amd64 --services system-backend,gateway"`。Go 按依赖指纹复用产物，写入构建身份供 Online 预检。
 
-单体后端使用显式目标 `make build BUILD_ARGS="--services monolith"`，在相同架构的 Linux 环境中执行 `make package-monolith` 生成后端离线包。需要首次安装或同版本回切时，执行 `make package-monolith-release` 生成含核心站点、Python/Jupyter/Business 扩展和统一管理入口的正式发行包。`make package-monolith-site` 仍保留为核心站点包入口，适合需要自行组合扩展的高级部署。默认微服务发布清单不包含单体。
+默认微服务清单不含单体。单体后端须[显式构建](#独占-linux-单体站点)，同架构 Linux 上用 `make package-monolith` 生成后端包，`make package-monolith-site` 生成可自配扩展的核心站点包。首装或同版本回切用 `make package-monolith-release`，含核心、Python／Jupyter／Business 扩展和管理入口。
 
-在独占的空 Docker 环境中安装时，核对站点包校验值后，在空目录用 `tar -xpf <站点包路径>` 保留归档权限。严格的 `umask 077` 会让普通解压后的 PostgreSQL 挂载配置仅解压用户可读，导致数据库初始化失败。验收时用获授权的账号预览已扫描的数据库表，核对 `preview_type=table` 和实际行内容。插件未加载时也可能返回 HTTP 200。
+独占空 Docker 环境先验站点包，再在空目录用 `tar -xpf <站点包路径>` 保留权限。`umask 077` 下普通解压可能使 PostgreSQL 无法读取挂载配置。以获授权账号预览已扫描表，核 `preview_type=table` 和实际行。未加载插件也可能返回 HTTP 200。
 
-跨 Registry 推送与打包的先后顺序见[构建流程](../../scripts/docs/构建打包与推送.md#完整构建流程)，打包参数与产物见[部署包专题](../../scripts/build/README.md#packagesh)；上传故障从[镜像推送排查](addp常见故障排查.md#按现象查找)进入，不把包生成成功当作镜像已送达。
+跨 Registry 推送与打包顺序见[构建流程](../../scripts/docs/构建打包与推送.md#完整构建流程)，参数见[部署包专题](../../scripts/build/README.md#packagesh)，故障见[镜像推送排查](addp常见故障排查.md#按现象查找)。制包、送达、启动和业务验收分别核实。
 
 交付前按改动范围选择门禁。
 
@@ -107,13 +111,11 @@ make test-changed BASE_REF=<ref>
 make test-module MODULE=<模块>
 ```
 
-构建、推送、发布包和镜像来源见[构建打包与推送](../../scripts/docs/构建打包与推送.md#完整构建流程)。生成包不代表镜像已送达、服务已启动或业务已验收。
-
 ### 第四步: 本地 Docker Compose 模式
 
 #### 独占 Linux 单体站点
 
-制包机和安装机使用同架构的 Linux（AMD64 或 ARM64）和各自独占的本机 Docker 引擎。制包机使用支持 `docker image inspect --platform` 和 `docker image save --platform` 的 Docker，已在 29.5.2 使用。指定 `DOCKER_HOST` 并取消 `DOCKER_CONTEXT`。从干净的 Git 工作树制包，在构建镜像前统一设置 `REGISTRY` 和固定的 `IMAGE_TAG`。单体制包默认使用 Git 短提交号，正式发行拒绝 `latest`。例如用以下设置准备同一提交的微服务、前端、Worker、基础设施、下表中的可选组件和三个独立扩展的本地镜像。
+制包机与安装机须为同架构 Linux（AMD64 或 ARM64），各用独占本机 Docker。制包端支持 `docker image inspect --platform` 与 `docker image save --platform`（已用 29.5.2）。指定 `DOCKER_HOST`，取消 `DOCKER_CONTEXT`。从干净工作树统一设置 `REGISTRY` 和 `IMAGE_TAG`（默认 Git 短提交号，正式发行拒绝 `latest`），再准备同提交的微服务、前端、Worker、设施、可选组件和三个独立扩展镜像。
 
 ```bash
 export REGISTRY=localhost:5001 IMAGE_TAG="$(git rev-parse --short HEAD)"
@@ -259,7 +261,9 @@ gzip -dc addp-diagnose-xxxxxxxx.json.gz | python3 -m json.tool
 
 #### 升级已有单体站点
 
-本入口用于同架构的离线发行包。默认要求部署模板与基础设施一致，支持下述两种已核对的模板变化。制包方先核对迁移路径和兼容性，再用 `UPGRADE_FROM="v1.2.2" make package-monolith-release` 声明支持的来源。可用空格分隔多个 Git 引用。制包时逐一核实是当前提交的严格祖先，将完整提交号写入 `RELEASE.json` 的 `upgrade_from`。留空时只允许新装。提交关系不能证明数据库可降级。其他服务拓扑、基础设施镜像或已有扩展配置变更仍需单独适配。
+本入口用于同架构的离线发行包。默认要求部署模板与基础设施一致，支持下述已核对的模板变化。制包方先核对迁移路径和兼容性，再用 `UPGRADE_FROM="v1.2.2" make package-monolith-release` 声明支持的来源。可用空格分隔多个 Git 引用。制包时逐一核实是当前提交的严格祖先，将完整提交号写入 `RELEASE.json` 的 `upgrade_from`。留空时只允许新装。提交关系不能证明数据库可降级。其他服务拓扑、基础设施镜像或已有扩展配置变更仍需单独适配。
+
+**从 `487b686d9` 的内置 PostgreSQL 站点升级。** 新模板增加外置数据库和 StarRocks 探测的可选设置。仅接受已核对的新旧模板组合，保留原站点配置，不切换平台数据库，也不执行旧版 Inference 建桶步骤。不同模板变化不能跨版本叠加。
 
 **从 `76b9bc601` 的默认 MinIO 站点升级。** 仅当新版声明支持该来源且两侧部署模板符合已核对的版本时，升级会移除 System 与单体容器中的日志观察器凭据，保持独立 AI Workflow 禁用，并为已安装的 Inference 补充 Develop 地址。原站点的密码、管理员模式和组件选择保持不变。自定义存储绑定需单独适配。
 
@@ -367,7 +371,7 @@ bash scripts/prod/deploy.sh v1.0.0 --skip-deploy
 bash scripts/build/package.sh --mode images
 ```
 
-生产安装、五项数据库选型、Infra Compose、IAM 初始化、主机采集和健康检查见[Prod README](../../scripts/prod/README.md#启动流程)。容器状态、回环 HTTP、公开 HTTPS 和业务就绪分别判断，公开 origin、Nginx 监听范围和 HTTPS 反向代理见[配置规范](../spec/configuration/环境变量参考.md#根目录-env)与[端口规范](../spec/addp端口分配.md)。生产业务验收必须从真实公开入口执行，容器健康不能代替业务通过。
+[Prod README](../../scripts/prod/README.md#启动流程)负责安装、五种平台库、Infra Compose、IAM 初始化、主机采集和健康检查。公开 origin、Nginx 监听与 HTTPS 反代见[配置规范](../spec/configuration/环境变量参考.md#根目录-env)和[端口规范](../spec/addp端口分配.md)。分别验容器、回环 HTTP、公开 HTTPS 和真实公开入口业务。
 
 ### 构建和部署
 
@@ -379,4 +383,4 @@ Backend/Worker 迁移职责、停止领取、Swagger 预检、schema 版本和�
 
 ## 模块实例运行日志部署
 
-模块正文日志、设施初始化、启停、状态、备份和验证入口统一见[Infra 运行日志专题](../../scripts/infra/docs/运行日志.md#模块实例运行日志)。System 管理员按实例查看日志，权限迁移可能使旧会话失效，需重新登录。Docker 和原生开发都写受控节点目录，不通过 Docker Socket 或远端任意路径读取正文。默认集中日志保留 7 天，节点源最长 48 小时并受磁盘额度限制。日志可能丢失，不承诺零丢失归档或自动备份。
+[Infra 运行日志专题](../../scripts/infra/docs/运行日志.md#模块实例运行日志)负责初始化、启停、状态、备份和验证。System 管理员按实例查正文，权限迁移后旧会话失效须重新登录。容器与原生开发都写受控节点目录，不经 Docker Socket 或任意远端路径读取。集中日志默认保留 7 天，节点源最多 48 小时且受磁盘配额限制，不保证零丢失或自动备份。

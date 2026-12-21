@@ -415,13 +415,17 @@ func TestLineagePublicationReplayUsesOwnerNamesAndTenant(t *testing.T) {
 		}
 	}
 	var received []commonClient.MetaLineageServicePublication
-	var fail bool = true
+	var lost atomic.Bool
+	fail := true
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req commonClient.MetaLineageServicePublication
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Error(err)
 		}
 		received = append(received, req)
+		if req.ServiceID == 101 {
+			lost.Store(true)
+		}
 		if fail && req.ServiceID == 1 {
 			http.Error(w, "unavailable", 503)
 			return
@@ -432,7 +436,14 @@ func TestLineagePublicationReplayUsesOwnerNamesAndTenant(t *testing.T) {
 	defer server.Close()
 	provider := &recordingQueryServiceTokenProvider{}
 	svc := NewQueryServiceService(repository.NewQueryServiceRepository(db), nil, commonClient.NewMetaClient(server.URL, provider), "")
-	if err := svc.replayLineagePublications(context.Background()); err == nil {
+	if err := db.AutoMigrate(&serviceModels.MaintenanceProgress{}); err != nil {
+		t.Fatal(err)
+	}
+	job := periodicForTest(db, lineageJob)
+	job.lineage = svc
+	job.cron = "* * * * *"
+	now := time.Now().UTC().Truncate(time.Minute)
+	if err := job.resume(t.Context(), db, now); err == nil {
 		t.Fatal("expected delivery failure")
 	}
 	if len(received) != 101 {
@@ -440,7 +451,11 @@ func TestLineagePublicationReplayUsesOwnerNamesAndTenant(t *testing.T) {
 	}
 	fail = false
 	received = nil
-	if err := svc.replayLineagePublications(context.Background()); err != nil {
+	peer := job
+	if err := peer.resume(t.Context(), db, now.Add(30*time.Second)); err != nil || len(received) != 0 {
+		t.Fatalf("peer duplicate: %d %v", len(received), err)
+	}
+	if err := peer.resume(t.Context(), db, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if len(received) != 101 || provider.tenantID.Load() != 7 {
@@ -457,5 +472,18 @@ func TestLineagePublicationReplayUsesOwnerNamesAndTenant(t *testing.T) {
 		if len(req.Dependencies) != want {
 			t.Fatalf("status dependencies = %+v", req)
 		}
+	}
+
+	// Lose eligibility after publishing the final item but before its page checkpoint.
+	received = nil
+	lost.Store(false)
+	job.registered = func() bool { return !lost.Load() }
+	later := now.Add(2 * time.Minute)
+	if err := job.resume(t.Context(), db, later); err != nil || len(received) != 101 {
+		t.Fatalf("interrupted replay: %d %v", len(received), err)
+	}
+	received = nil
+	if err := peer.resume(t.Context(), db, later); err != nil || len(received) != 1 || received[0].ServiceID != 101 {
+		t.Fatalf("peer replayed wrong page: %d %v", len(received), err)
 	}
 }

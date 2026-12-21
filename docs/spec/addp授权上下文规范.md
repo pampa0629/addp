@@ -8,11 +8,10 @@
 
 ## 一、目标
 
-- System IAM 唯一维护 Principal、账号与外部身份、Tenant、Membership、组织、Permission、Role、Role Assignment、会话及令牌。OAuth Client 只代表客户端软件，不创建另一套用户或租户。
-- 业务资源的 Grant、Policy 和最终访问判断归对应 owner；源数据规则唯一归 System 引擎访问控制领域，不等于 System IAM 接管所有业务 ACL。
-- 业务模块通过[唯一调用链](#二唯一调用链)消费 AuthContext。
+- System IAM 统一维护 Principal、账号与外部身份、Tenant、Membership、组织、Permission、Role、Role Assignment、会话及令牌。OAuth Client 只标识客户端软件。
+- 业务 Grant、Policy 和最终裁决归各 Owner。源数据规则归 System 引擎访问控制，不归 IAM 统管。
 
-概念依据：[账号与权限体系](../concepts/addp账号与权限体系图.md)、[术语表](../concepts/addp术语表.md)。
+[唯一调用链](#二唯一调用链) · [账号与权限体系](../concepts/addp账号与权限体系图.md) · [术语表](../concepts/addp术语表.md)
 
 ## 二、唯一调用链
 
@@ -56,12 +55,12 @@ Role／Permission／组织授权关系变化在同一事务推进 Principal 授�
 
 ## 五、权限计算
 
-有效访问是当前身份、Context、Tenant、audience、Scope、Role Permission、owner Grant／Policy、上下文条件、必要审批的交集，且不存在 Explicit Deny。
+有效访问取当前身份、Context、Tenant、audience、Scope、角色权限、Owner Grant／Policy、上下文条件及必要审批的交集。
 
 - 默认拒绝。支持显式 Deny 的 Owner 策略以 Deny 优先；源数据 Grant 按[来源并集](authorization/目录责任与来源权限.md#5511-元数据查看与数据读取)裁决。平台角色、连接凭据、管理员名称不产生数据读取权。跨租户聚合统计仍须独立 Statistics Permission。
 - Grant 不批量写入 Token 或 AuthContext。部门父子默认不继承；项目组权限不传播到成员所在部门。
 - 临时授权须有来源、期限和撤销事实；长期只读的显式期限模式见[办理规则](authorization/目录责任与来源权限.md#551-事实与职责分开)。
-- Delegated Token 只进入 Tool Manifest 声明的 owner 路由，唯一 audience、Scope 精确集合和 Permission all-of 均匹配；额外 Scope 也拒绝。普通 User 的原有门禁与写操作审批不能被委托守卫放宽。
+- [委托令牌](<addp OAuth授权规范.md#九受委托访问令牌>)限 Manifest 精确路由，唯一 audience、Scope 精确集合、全部权限均须匹配。守卫不能放宽普通 User 门禁和写审批。
 - Resource Ticket 只进入显式挂载 Guard 的 GET／HEAD 原生资源路由，从 `addp_resource_access_ticket` Cookie 读取；出现 Authorization Header 即拒绝。Guard 核验票据类型、owner、唯一 `resource:read` 和 Permission all-of，Handler 继续核验资源及 Assignment Scope。System 仅 AuthContext 解析入口接受该票据，其余管理 API 拒绝。
 
 ### 5.1 同步 BFF 授权
@@ -87,17 +86,17 @@ Monitor 任务诊断使用 Owner 的当前读取权限。平台日志正文另�
 
 #### 本人当前角色自查
 
-`GET /api/v1/system/auth/subject-roles` 只供当前 Tenant 的第一方登录 User 自查。无请求正文、主体、Tenant、角色或筛选参数。返回有效 Role Key 的并集，含无功能 Permission 的业务角色。AuthContext v1 仍只投影功能权限；Platform、服务、委托、资源票据和应用凭据均不可调用。
+`GET /api/v1/system/auth/subject-roles` 限当前 Tenant 第一方登录 User 自查，不接正文、主体、Tenant、角色或筛选参数。拒 Platform、服务、委托、资源票据及应用凭据。AuthContext v1 只投影功能权限。
 
-响应为 `{tenant_id, actor_principal_id, tenant_membership_id, authorization_version, role_keys, observed_at, expires_at}`，ID 为十进制字符串，角色键去重排序，可为空。System 在身份锁内按数据库时间核对当前身份与授权版本；截止取 Token、Family、Membership 和所含角色期限的最早值。响应 `Cache-Control: no-store`，Owner 当次用当前 User Bearer 核验，不持久化或改用服务身份。
+响应 `{tenant_id, actor_principal_id, tenant_membership_id, authorization_version, role_keys, observed_at, expires_at}`，ID 为十进制字符串。两种角色核验均取当前 Tenant 有效角色并集，含无功能权限者，去重排序、可空。自查在身份锁内以数据库时间核身份和授权版本，取 Token、Family、Membership 与角色最早截止。`Cache-Control: no-store`，Owner 只用当前 User Bearer，不持久化。
 
 #### 执行发起人的当前角色核验
 
 `POST /api/v1/system/execution-authorizations/{id}/subject-roles` 仅供当前 Tenant 的 `addp-develop`、`addp-transfer` 以 `system.execution_authorization.execute` 核对本模块 running 执行的发起人。只接收 execution UUID、正整数 attempt 和 lease token。DuckDB audience 由 Develop 核验，Runtime 不取得角色。
 
-System 锁定当前身份和执行，核对已封存、有效的 user 来源授权及统一执行表中的 Owner、授权 ID、Tenant、发起人、Membership、授权版本、attempt 和 lease。排除 Notebook、内部任务及旧 attempt。有 Orchestrator 父执行时，还须验证同租户、同主体来源的 running 父链。角色按当前 Tenant 有效分配取并集，含无功能 Permission 的角色，不按优先级取舍。
+System 锁身份与执行，复核封存有效的 user 授权及统一执行表的 Owner、授权 ID、Tenant、发起人、Membership、授权版本、attempt 和 lease。排除 Notebook、内部任务、旧 attempt。Orchestrator 父链须 running、同租户同主体来源。
 
-返回授权、执行、attempt、Owner、主体引用及去重排序的 `role_keys`（可为空）、`observed_at`、`expires_at`。截止取 EA、租约及所含角色期限的最早值，写审计后重核墙钟。客户端拒绝畸形、重定向和隐式重试。观察只供当次脱敏选择，四个出口分验；源读、原值及执行效果独立核权。
+返回授权、执行、attempt、Owner、主体引用及上述 `role_keys`、`observed_at`、`expires_at`。截止取 EA、租约及所含角色期限的最早值，写审计后重核墙钟。客户端拒绝畸形、重定向和隐式重试。观察只供当次脱敏选择，四个出口分验；源读、原值及执行效果独立核权。
 
 ### 5.2.1 内部任务执行授权
 
@@ -115,13 +114,13 @@ Manager 按同一计划执行并施加 Security；读取历史结果须复核生
 
 普通 User 生成受管快显须同时具有 `manager.derived_artifact.create`、`manager.data_item.read` 及整项组成的当前源授权。Manager 先保存真实人类 ActorOrigin；绑定执行授权（EA）时不改写身份，也不从任务创建者、Orchestrator 父执行或服务定义补造来源。
 
-**源与组成。** FTP／NFS／MinIO 按[精确组成契约](authorization/数据项与组成授权.md#557-dataitem-授权的统一目标契约)逐文件读取；NFS 仅打开已核验普通文件，MinIO 只批准主对象。
+**源与组成**　FTP／NFS／MinIO 按[精确组成契约](authorization/数据项与组成授权.md#557-dataitem-授权的统一目标契约)逐文件读。NFS 限已核普通文件，MinIO 只批准主对象。
 
 | 来源 | 实际授权与读取边界 |
 | --- | --- |
 | IFC、3DS、DAE | IFC 只含主项；3DS／DAE 从主项声明识别依赖，不枚举前缀或以贴图内容发现组成。DAE basic 完整 XML 上限 64 MiB，仅认领明确 PNG／JPEG。桶根、完整 refs 或前缀扫描均须证明同一精确清单。 |
-| OBJ、STL | OBJ 闭包限主项、同目录 MTL 与声明贴图；basic 的 `format_info.obj.composition_complete/material_libraries` 与 deep `scan_complete` 独立。Manager 缓冲、重核、暂存同一获权 OBJ／MTL，缺件、空图、嵌套 MTL、链接、超限或闭包变化均拒读新依赖、上传及转换。STL 只认经 basic 有界证明的唯一必需主文件。[OBJ 组成规则](builtin-formats/三维模型与场景.md#obj-精确组成授权) · [attributes 规范](addp元数据attributes规范.md) |
-| 自包含 GLB | 直接预览和原件下载共用严格 GLB 2.0 验证过的同一份字节，不创建转换任务或 EA。basic 只登记唯一必需的主 model ref 及 `format_info.glb.composition_complete=true`。总量 ≤64 MiB、JSON ≤16 MiB；外部／data URI、扩展和不完整内容均拒绝。交付前复核源权限，Range 只切分已验证字节；组成完整不证明可渲染。[GLB 组成证明](builtin-formats/三维模型与场景.md#自包含-glb-的精确组成证明) |
+| OBJ、STL | OBJ 仅主项、同目录 MTL 与声明贴图。Manager 缓冲、复核、暂存同一获权 OBJ／MTL。缺件、空图、嵌套 MTL、链接、超限或闭包变化均阻断新依赖读取、上传及转换。basic 的 `format_info.obj.composition_complete/material_libraries` 独立于 deep `scan_complete`。STL 须 basic 有界证明唯一必需主文件。[OBJ 组成规则](builtin-formats/三维模型与场景.md#obj-精确组成授权) · [attributes 规范](addp元数据attributes规范.md) |
+| 自包含 GLB | basic 须唯一必需主 model ref 且 `format_info.glb.composition_complete=true`。预览与下载共用[严格验证的 GLB 2.0](builtin-formats/三维模型与场景.md#自包含-glb-的精确组成证明)字节（总量 ≤64 MiB、JSON ≤16 MiB，拒外部／data URI、扩展或不完整内容）。不建转换任务或 EA，交付前复核源权限，Range 只切已验字节。完整不保证渲染。 |
 
 **冻结。** pending 可领取前，Manager 用同一 SQL 快照冻结 `model3d-glb-file-config/v1` 的 source／result／options、转换字段、config_version、owner_task、source_engine_version 与 source_composition。`common/execution.ManagerModel3DReadScope` 绑定 `config_digest`、`owner_task_id`、`owner_task_version`、`engine_version`、`file_composition`；ID／版本使用规范十进制字符串。原始 JSON ≤512 KiB，仅规范键序和空白，拒绝重复键、浮点往返及摘要自引用。实际文件大小不写回冻结边界。
 
@@ -131,7 +130,7 @@ Manager 按同一计划执行并施加 Security；读取历史结果须复核生
 
 **已完成成果与原件。** 受管快显用当前普通 User 与 `expected_source` 同次核对生成时组成和 Engine 版本。原任务可已删除；无冻结边界须重生成，旧 EA、Resource Ticket 或对新边界的许可均不能放行旧成果。原件在 `storage-stream`、`storage-assets`、`downloads/file` 另核入口读取／下载权，每次 Facts／Open 前复核并使用同版请求级连接。URL／capability 仅投影事实。
 
-**实测范围。** FTP／NFS／MinIO 的 IFC／3DS／DAE 单体 GLB 生成已有固定样例；MinIO DAE 的本机与独立三来源 Hosted 分别留证。OBJ 双 MTL、子目录同名贴图及 STL 扩展按各自实际运行记录认定。格式探针、模块门禁、后续授权页面 T3 与固定 Hosted 源码分别计入对应范围。[验收证据索引](testing/验收证据索引.md)
+**实测**　FTP／NFS／MinIO 的 IFC／3DS／DAE 单体 GLB 有固定样例。MinIO DAE 本机与三来源 Hosted 分证，OBJ 双 MTL、子目录同名贴图、STL 扩展各按实际运行认定。格式探针、模块门禁、授权页面 T3 不替代[固定 Hosted 证据](testing/验收证据索引.md)。
 
 ### 5.2.4 Develop GeoPackage 工作流的精确读写
 
@@ -154,7 +153,7 @@ Manager 按同一计划执行并施加 Security；读取历史结果须复核生
 
 ### 5.3 Notebook 会话授权
 
-Notebook Session Authorization 是独立的短期用户派生事实，不是 Delegated Token。Develop 在 Session 创建的同步栈用当前 User Bearer 请求签发，随后丢弃 Bearer；授权绑定 Session、Task、Tenant、Principal、Membership、Token Family、授权版本、固定 `develop` audience、操作和期限，不保存连接或 Engine 白名单。
+Develop 在创建 Session 的同步栈用当前 User Bearer 签发独立短期 Notebook Session Authorization，随即丢弃 Bearer。绑定 Session、Task、Tenant、Principal、Membership、Token Family、授权版本、`develop` audience、操作和期限。不保存连接或引擎白名单，不作委托令牌。
 
 会话要求 `develop.task.read`、`develop.notebook.update`。纯 Python 计算与保存无需源 Grant。PG 导航按原用户当前 `metadata_read` 或 `read` 和 Meta 正式身份筛选后分页，只返回可见项及必要父节点。其他引擎沿用引擎管理读取资格与原内容执行校验；两类发现资格均无时返回空列表。PG 管理权不授予业务数据发现或读取权。
 
@@ -220,20 +219,18 @@ Go `common/middleware/auth` 与 Python `common-python/addp_common/auth.py` 实�
 
 ## 七、OAuth 与 Refresh Token 要求
 
-CLI 有浏览器时使用 Authorization Code＋PKCE，否则使用 Device Authorization Flow；公共客户端无内置 Secret。Refresh Token 只保存 Hash、每次轮换，重用撤销 Family；CLI 将其保存在 OS Keychain，Access Token 短期。协议细节归 [OAuth 授权规范](<addp OAuth授权规范.md>)。
+CLI 浏览器 PKCE／设备授权、OS Keychain 及重复使用即撤 Family 的刷新轮换见[OAuth 授权规范](<addp OAuth授权规范.md>)。
 
-内部模块通过 Fosite Client Credentials 获取 Service Token：独立 Confidential Client 一对一绑定 Service Principal，Secret 保存 BCrypt Hash。Tenant 请求只能从有效 Membership 选择 Context；Platform 请求显式声明 `context_type=platform`，使用专用 Platform Service Role，不能借用平台三员。二者互斥，Token 最长 5 分钟、无 Refresh Token，认证方法为 `service_secret`、AAL 为 `not_applicable`。
+模块经 Fosite Client Credentials 取 Service Token，Confidential Client 一对一绑定 Service Principal，Secret 存 BCrypt Hash。Tenant 只选有效 Membership，Platform 显式 `context_type=platform` 且用专属 Service Role，不借三员。二者互斥，最长 5 分钟、无刷新，`service_secret`、AAL `not_applicable`。
 
 Service Token 仅进入显式机器契约，不因持有同名 Permission 就可访问平台 User 管理 API；需要平台事实时使用最小投影并校验服务、Context 与精确 Permission。API Consumer Credential 属于数据面，不生成 AuthContext，不能访问控制面或复用为 OAuth Client。请求只携带规定的凭据，不混用 Bearer、`X-Internal-API-Key`、`X-Tenant-ID` 等平行认证。
 
 ## 八、禁止事项
 
-- 模块自行解析 JWT、使用 `/users/me` 验证 Token，或恢复 `user_type` 与 Role Assignment 双轨。
-- 信任客户端自报主体／Tenant，利用空 Tenant、平台角色、Scope、API Key 或连接凭据绕过资源授权。
-- CLI／Agent／owner 保存 `JWT_SECRET`，外部 Agent 持模块 Client Secret，Worker 持久化或代传 User Token。
-- Gateway 代替 owner 最终裁决；以一次入口检查、缓存 Allow、前端隐藏或宽权限源连接替代真实执行控制。
-- 用 Service Token、Resource Ticket、Delegated Token、Execution Authorization 或 Notebook Session Authorization 互相冒用。
-- 把业务确认、受理、签发历史、规则覆盖或管理委托显示成最终数据可读；不允许原生与 DataItem 授权双轨。
+- 禁止自行解析 JWT、以 `/users/me` 验 Token、恢复 `user_type` 授权、信任客户端自报主体或 Tenant、用空 Tenant 绕过隔离。
+- CLI／Agent／Owner 不存 `JWT_SECRET`，外部 Agent 不持模块 Client Secret，Worker 不持久化或代传 User Token。五类专用凭据（Service、Resource Ticket、Delegated、执行与 Notebook 授权）不得混用。
+- Gateway、缓存 Allow、入口检查、隐藏 UI 或宽权源连接均不替代 Owner 的实际裁决。平台角色、Scope、API Key、连接凭据不能绕过资源授权。
+- 业务确认、受理、签发历史、规则覆盖和管理委托不证明可读，禁原生与 DataItem 双轨授权。
 
 Meta 既有 `resource.children.list`／`resource.ancestors.get` 工具的委托凭据，仅可转交 System 固定元数据可见性核验入口。委托必须绑定原用户、唯一 `meta` audience、恰好一个原工具 Scope 及原 Client／AgentRun／ToolCall，当前功能与 DataItem 规则仍须成立；该入口不授予内容、扫描或其他 System 操作权限。
 
@@ -247,7 +244,7 @@ Meta 既有 `resource.children.list`／`resource.ancestors.get` 工具的委托�
 | Meta 集中采集 | [现行采集规则](authorization/数据项与组成授权.md#meta-集中采集权限与范围已确认)。新规则 T1、定向 PG T2 和固定 `152392de2` 的 PG basic 功能 T4 覆盖手动重复、配置更新、自身定时、在途取消和失败清理。basic／deep 权限统一及注册初始管理范围仍须独立核实；精确项、节点刷新按各版本认定。[功能闭环与负载缺口](testing/evidence/数据保护与执行血缘历史证据.md#pg-后续功能闭环与完整负载缺口2026-11-12-归档复核) |
 | 节点范围与源 Deny 退役 | 节点主路径、最小子节点分页、退役迁移及本地 PG T2 已落地。PG／NFS／MinIO 混选保持精确项与持续节点两种目标。NFS 范围刷新有通过记录，PG 切片不证明完整套件通过；旧 Deny 用例仅适用历史版本。[分版本证据](testing/evidence/数据保护与执行血缘历史证据.md#manager-授权范围刷新--nfs-通过与-pg-前置失败2026-11-04) |
 | PG 元数据查看授权 | System PG T2 核动作包含、来源与按动作撤销；Meta／System T1、PG T2、共享授权门禁核委托、投影及 `meta.lineage.read` 的先过滤再遍历／计数／截断。隐藏项 404，样本、统计值、注释与表达式不进结构，用户服务血缘仍拒绝。固定 `152392de2` 的 T4 覆盖直接及 Catalog 动作、撤销／到期、禁止升级和 PG item／field 血缘。其他出口及版本独立认定。[元数据查看与数据读取](authorization/目录责任与来源权限.md#5511-元数据查看与数据读取) |
-| 跨引擎精确项元数据与血缘 | 已接入持久身份、System 元数据许可和 Meta 过滤，隐藏关系仅提示过滤，节点及 Catalog 范围未扩。证据含 Go T1、Meta／System PG T2、授权事实与 Swagger、共享前端 333 项、System 单元 158 项、授权页固定快照 94 项与构建。该批未重启；迁移部署、跨服务 T4 和逐引擎内容读取待验。 |
+| 跨引擎精确项元数据与血缘 | 持久身份、System 元数据许可、Meta 过滤已接入，隐藏关系仅提示过滤，不扩节点及 Catalog。已验 Go T1、Meta／System PG T2、授权事实与 Swagger、共享前端 333 项、System 单元 158 项、授权页固定快照 94 项与构建。该批未重启；迁移部署、跨服务 T4 和逐引擎内容读取待验。 |
 | 产出数据初始使用权 | [PG Transfer 初始 Grant 的实测范围](authorization/上传与任务产出初始授权.md#558-任务产出数据与初始使用权)覆盖首次新建、独立可读、撤权及清理。其他生产者和成果布局分别验收。 |
 | multi／whole 授权 | 合法组成、范围内增长和越界拒绝的契约已确定；基础组合识别与 single 精确文件组成的通过结果不能代替 multi／whole 授权及实际 I/O 的端到端验收 |
 | 列／行授权 | 保留同一 DataItem 上的扩展方向，具体规则和执行接入尚未确定 |

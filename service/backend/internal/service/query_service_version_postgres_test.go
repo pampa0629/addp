@@ -16,6 +16,7 @@ import (
 	"time"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/events"
 	"github.com/addp/service/internal/models"
 	"github.com/addp/service/internal/repository"
 	"gorm.io/driver/postgres"
@@ -258,4 +259,46 @@ func TestQueryServiceVersionAgainstPostgres(t *testing.T) {
 		}
 	})
 
+	t.Run("cleanup-rollback-and-peer-replay", func(t *testing.T) {
+		q := consumerDescriptorTestService()
+		engine := uint(801)
+		q.ServiceName = "cleanup-version"
+		q.ID, q.EngineID = 0, &engine
+		if err := tx.Create(q).Error; err != nil {
+			t.Fatal(err)
+		}
+		apply := func(db *gorm.DB, want int) error {
+			stats, err := NewCleanupService(db, nil).ExecuteCleanup(ctx, q.TenantID, events.CleanupModeLogical, map[string]any{"engine_id": engine})
+			if err != nil {
+				return err
+			}
+			if len(stats.Errors) != 0 || stats.DisabledServiceRecords != want {
+				t.Fatalf("expected %d changes: %+v", want, stats)
+			}
+			return nil
+		}
+		lost := errors.New("interrupted before receipt")
+		if err := tx.Transaction(func(owner *gorm.DB) error {
+			if err := apply(owner, 1); err != nil {
+				return err
+			}
+			return lost
+		}); !errors.Is(err, lost) {
+			t.Fatal(err)
+		}
+		if current, err := repo.GetByID(q.ID); err != nil || current.Status != "active" || current.Version != q.Version {
+			t.Fatalf("partial cleanup persisted: %v", err)
+		}
+		for _, want := range []int{1, 0} {
+			if err := apply(tx, want); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if current, err := repo.GetByID(q.ID); err != nil || current.Status != "inactive" || current.Version != q.Version+1 {
+			t.Fatalf("cleanup version did not advance exactly once: %v", err)
+		}
+		if _, err := svc.UpdateService(ctx, q.ID, q.TenantID, &models.UpdateQueryServiceRequest{Version: q.Version, Status: &active}); !errors.Is(err, commonapi.ErrConflict) {
+			t.Fatalf("stale admin edit: %v", err)
+		}
+	})
 }

@@ -2,38 +2,25 @@
 
 ## 一、目标与适用范围
 
-本文定义 ADDP Console 与各业务模块前端的公开 URL、可恢复页面状态和浏览器历史规则。所有通过 Console iframe 集成、同时支持 standalone 运行的前端模块均适用。
-
-目标是保证用户能够通过刷新、复制链接、打开新标签页以及浏览器前进/后退恢复同一业务上下文，同时避免把临时交互状态、敏感信息或大体量业务数据写入 URL。
+Console iframe 和 standalone 复用模块内 path、query。刷新、复制链接、新标签页和前进／后退须恢复同一业务上下文。临时、敏感及大体量内容留在 URL 之外。
 
 ## 二、公开路由事实源
 
-1. Console iframe 模式下，浏览器地址栏中的 Console URL 是唯一公开路由事实源。
-2. 子模块 Vue Router 只负责当前 iframe 内的渲染状态，不得形成与 Console 地址栏分叉的第二套公开历史。
-3. standalone 模式下，模块自身 URL 是公开路由事实源，并复用相同的模块内 path 和 query 契约。
-4. Console 路由固定为 `/{module}{moduleFullPath}`。模块不得硬编码 Console 端口、直接修改 `window.parent.history` 或自行实现 `postMessage` 导航协议。
-5. 跨模块导航、模块内公开导航和地址栏同步统一使用 `common-frontend` 提供的 Console navigation 能力。
+| 模式 | 唯一公开地址与职责 |
+| --- | --- |
+| Console | 开发、生产均由 Console 独占 `/{module}{moduleFullPath}`，不代理给模块。子 Router 只负责 iframe 渲染。 |
+| iframe 加载与 standalone | 同源 `/module-ui/{frontend}{moduleFullPath}`，资源基路径 `/module-ui/{frontend}/`。`frontend` 用实际名称（`modeling` 对应 `model`）。独立打开时以模块 URL 为准，不加载外壳。 |
+| 独立运行 | `/data-apps/` 转同一 Workbench 前端，资源在 `/module-ui/workbench/`。`/portal/` 不占管理路由。 |
+| 文档代理 | `/ontology/swagger/doc.json`、`/catalog/swagger/doc.json` 等精确地址只供 Swagger。 |
 
-Console 的公开路由与模块前端的加载地址必须可区分，不能让同一 Origin 的同一路径同时指向 Console 和独立模块：
+模块内、跨模块导航和地址同步统一走 `common-frontend`，禁硬编码端口、改 `window.parent.history` 或自建 `postMessage` 协议。
 
-- 开发和生产环境由 Console origin 独占 `/{module}{moduleFullPath}`；Console 不得把自己的公开路由代理给模块。
-- iframe 加载地址与独立模块正式入口统一为 Console 同 origin 的 `/module-ui/{frontend}{moduleFullPath}`，静态资源位于 `/module-ui/{frontend}/`。`frontend` 是实际模块前端名称，例如 Console 的 `modeling` 对应 `model` 前端。顶层 Console 路由不得转发给 iframe 模块。独立模块入口直接渲染模块界面，不加载 Console 外壳。
-- 生产路由只维护 `nginx/nginx.conf` 一份配置；Nginx 镜像与部署包使用同一份文件，避免模块加载路径分叉。
-- 已有的 Swagger 文档精确地址（例如 `/ontology/swagger/doc.json`、`/catalog/swagger/doc.json`）只用于文档代理，不承担模块页面路由。
-- 各模块开发与生产使用同一个静态资源基路径。开发环境由 Console Vite 统一代理模块 HTML、静态资源和 HMR WebSocket，保持浏览器加载地址同源。直接打开模块开发端口的顶层页面必须在执行脚本前跳转到正式入口，保留模块内 path、query 和 fragment；开发端口不是公开入口，不保留旧基路径兼容分支。
-- `/data-apps/` 和 `/portal/` 是独立运行入口，不占用 Console 模块管理路由。Workbench 的静态资源位于 `/module-ui/workbench/`，Console 将 `/data-apps/` 请求转交同一 Workbench 前端。
-- 确定性测试可以通过 Vite CLI `--base` 指定测试夹具路径，并使用隔离端口；此路径只属于测试夹具，不是第二条产品访问路线。同源入口回归必须使用正式基路径验证重定向、模块加载和多页面刷新协调。
+- 开发由 Console Vite 同源代理 HTML、资源和 HMR WebSocket。直接打开模块开发端口须在执行脚本前跳正式入口，保留 path、query、fragment，不兼容旧基路径。
+- 生产镜像与部署包共用 `nginx/nginx.conf`。开发沿同一资源基路径。确定性夹具可在隔离端口用 Vite CLI `--base`，同源回归须按正式路径验重定向、加载和多页刷新协调。
 
 ## 三、必须进入 URL 的状态
 
-满足以下任一条件的状态必须进入 URL：
-
-1. 决定当前业务对象身份，例如任务 ID、执行 ID、资源 Locator、服务 ID、模型 ID。
-2. 决定当前页面职责，例如创建、编辑、详情、执行结果或审批视图。
-3. 用户刷新或复制链接后合理期望恢复的稳定子视图，例如 item 的预览 / 剖析 / 属性 Tab。
-4. TaskProvider `create_url` / `edit_url`、Monitor 回跳或跨模块入口依赖的参数。
-
-推荐表达方式：
+URL 必须标识对象、页面职责（创建、编辑、详情、结果或审批）、可恢复子视图及 TaskProvider `create_url`／`edit_url`、Monitor 回跳和跨模块入口依赖的参数。
 
 | 状态 | URL 位置 | 示例 |
 | --- | --- | --- |
@@ -69,7 +56,6 @@ Transfer 创建与保存落点：
 - 具备 `transfer.task.create` 与 `meta.catalog.read`、但无 `transfer.task.read` 的账号，创建成功后显示成功反馈、清空向导并留在创建 URL，不调用任务详情或列表读取 API。此时刷新恢复空创建表单，不恢复已创建对象；取消创建也只清空向导。该分支不新增历史项。
 - 编辑保存成功与可读账号确认取消时，`replace` 回 `/tasks`，结束当前表单；保存失败或撤销确认时保留 URL 和表单。创建后的启动失败不撤销已经成功的创建，仍按创建成功的权限分支处理，并单独显示启动失败反馈。
 - 列表页内创建助手保存成功后关闭弹层并刷新列表，沿用列表 URL；不把未保存助手状态写入 URL。
-- Console 与 standalone 使用相同模块内 path 和权限分支，统一复用共享导航桥与第六节的历史规则；不建立第二条导航路线。
 
 Develop TaskProvider 的 canonical 前端路由为：
 
@@ -156,6 +142,12 @@ System 与 Monitor 的实例时间控件、RFC3339 规范化、预设目录和 A
 
 Portal 是 Console 当前 origin 下的独立用户门户，不使用 iframe 模块导航桥；其公开路由固定保留 `/portal` 前缀。详情返回只允许使用已验证的 Portal 内部历史或 owner 数据推导的固定回退目标，不接受任意 `return_url`。
 
+Model ER 图的 `domain_id` 省略表示等待选择，`all` 表示显式全域总览，正整数表示业务域；`related=1` 只在指定域时展示一跳跨域关联。Model 默认入口为 `/modeling/entities`。Model 页内关联流程查询与执行直接消费 Orchestrator 公开 API，执行使用共享确认组件，完整步骤范围必须在执行前可见。
+
+Monitor容量规则挂载定位仍使用`/monitor/platform-alerts?tab=rules`，唯一附加筛选为`node_id/metric_key/device/mountpoint/fstype`。挂载入口显式带入主机UUID、固定容量指标及完整三元组；保存稳定身份而非未保存表单。字段一旦出现须完整合法，重复／缺失／非法输入保留为拒绝条件并显示错误，禁止删掉筛选后查询全部规则；刷新及规则分页保留，切离rules页移除。导航沿唯一模块桥push，浏览器返回原主机上下文；无当前采样仍可按原规则read权限查看，写入权限及停用／缺样语义不变。
+
+Develop 执行结果页 `/develop/executions/:execution_id` 的 `return_to` 只承载同一 UUID 的 Monitor `/monitor/executions` 规范地址及已登记列表筛选／分页。它不是任意返回 URL；外站、其他路径、重复参数、未知字段或不同 UUID 均拒绝。无参数的直接深链回到该次 Monitor 详情，不回到任务历史。
+
 ## 六、浏览器历史语义
 
 | 用户动作 | 历史模式 | 说明 |
@@ -167,62 +159,38 @@ Portal 是 Console 当前 origin 下的独立用户门户，不使用 iframe 模
 | 同一对象切换高频 Tab、视图或规范化参数 | `replace` | 避免历史膨胀 |
 | 清除已删除对象的 ID | `replace` | 当前历史项不再指向不存在对象 |
 
-Console iframe 模式下，一次用户导航只能产生一条公开历史记录。禁止子模块先 `router.push()`、再让 Console `push()` 的双 push 路线。共享导航能力应在 iframe 内用本地 `replace` 完成无刷新渲染，再由 Console 按指定的 `push` 或 `replace` 更新地址栏。
+一次导航只提交一条公开历史。iframe 用本地 `replace` 渲染，Console 再按指定模式更新地址栏，禁止双 push。
 
 ## 七、Console 与模块同步
 
-1. 模块内已经完成的同步导航只更新 Console URL，不得重载活动 iframe。
-2. 浏览器前进/后退、直接打开深链接以及跨模块导航由 Console 根据公开 URL 加载目标 iframe 路由。
-3. Console 只接受活动模块 iframe 发出的同步请求；同步目标必须仍属于当前模块。
-4. 模块导航失败时必须暴露失败，不得回退到硬编码端口、旧 query 或第二条导航路径。
-5. 页面不得只在 `onMounted` 读取身份参数；同组件复用时还必须响应 canonical path/query 的变化，保证 standalone 前进/后退一致。
+- Console 只受理活动 iframe 对本模块的同步，模块内已完成的导航不重载 iframe。前进／后退、深链或跨模块时按公开 URL 加载目标。
+- 复用组件须监听 canonical path／query，不能只在 `onMounted` 读身份。失败须可见，禁止回退到旧参数、硬编码端口或其他路径。
+- `pageDescriptor` 只更新最近访问。仅接受当前同源活动 iframe 发出的本模块、已提交、与当前 `fullPath` 完全相同且仍有入口权限的描述。提前、迟到或切换身份后的旧描述丢弃，不改历史、不切 iframe、不触发离页保护。
 
-页面描述只提供已提交公开路由的展示语义，不是导航命令。Console 接收 `pageDescriptor` 时，必须确认来源为当前同源活动 iframe、目标仍属当前模块、完整路由与当前 Console `fullPath` 一致且仍有页面权限；只更新最近访问，不调用路由 `push` 或 `replace`。先于导航提交或迟到的其他路由描述应拒绝，不能覆盖原历史、触发离页保护或切换 iframe。模块真实导航仍只通过共享导航能力提交一条公开历史。
+**浏览器偏好**　按已认证 User、租户隔离，Platform 独立。身份未定暂停读写，无属主的旧记录清除，不推定归属。
 
-Console 最近访问保存在当前浏览器。同租户内按当前已认证 User 独立保存，跨租户及 Platform 上下文分别保存，每组最多五条。同一页面路径只保留最后访问的完整公开路由，按最近访问顺序显示。身份未确认时暂停读写；账号或上下文切换后，旧 iframe 的页面描述不得写入新的归属范围。展示时仍按当前页面入口权限过滤，资源访问由所属页面裁决。新版清理未绑定 User 的旧浏览器记录，由后续访问重新建立。
-
-Develop 查询参数面板宽度按当前已认证 User 和租户保存在浏览器，首次使用默认宽度。新版清理旧的共用宽度，不为其推定账号归属。Develop 工作流与 Orchestrator 编排的节点坐标随任务共享。已保存任务的缩放和平移按模块、租户、User 和任务保存在浏览器，未保存任务的视口仅在编辑器内存中保留。没有个人视口时使用默认视口，无节点坐标的任务继续自动布局并适配画布。一次性移除旧任务中无个人归属的视口，保留节点坐标。身份未确认时不读写个人偏好，个人视口变化不触发任务保存或未保存提醒。
-
+| 项目 | 保存和恢复 |
+| --- | --- |
+| 最近访问 | 每组按访问倒序最多五条，同路径仅留最新完整路由。展示复核当前入口权限，资源访问由目标页裁决。 |
+| Develop 查询参数面板 | 保存个人宽度，首次用默认值。 |
+| Develop 工作流、Orchestrator 编排 | 节点坐标随任务共享，无坐标时自动布局适配。缩放和平移再按模块与任务隔离，未保存任务只存内存，无偏好用默认视口。一次性移除旧共享视口，保留坐标。视口变化不触发保存或离页提醒。
 
 ## 八、实现与验收要求
 
 ### 未保存修改的离页保护
 
-- `common-frontend` 统一拥有离页确认、浏览器卸载提醒和 Console iframe 修改状态同步。编辑器只提供修改状态及同组件切换业务对象的判定，不得各自复制守卫。
-- 编辑器内部导航在模块 Router 提交前确认；Console 菜单、跨模块导航和浏览器前进/后退在 Console Router 提交前确认。已经完成模块内确认的同步导航不重复询问。取消时不得改变页面或公开 URL。
-- Console 只接受活动 iframe 的来源窗口及 origin 匹配的修改状态，切换 iframe 时清理状态；状态只含是否修改及注册身份，不传递表单内容。提醒由导航发起侧展示，不依赖 iframe 在用户确认期间继续响应。
-- 导航桥收到 Console 的处理中回执后允许用户完成确认，不以传输超时中断确认框；未收到回执时仍按原超时失败。取消导航必须返回取消结果，不能报告成功。
-- 刷新或关闭使用浏览器原生 `beforeunload` 提示；保存成功后解除保护，保存失败保留保护。布局位置属于需要保存的编辑成果，画布缩放和平移不作为离页提醒依据。
-- 首批消费者为 Orchestrator 编排编辑器、Develop 查询与工作流编辑器。不新增自动保存、草稿或浏览器存储旁路。
+`common-frontend` 统一确认、卸载提醒和修改状态同步。Orchestrator 编排、Develop 查询与工作流编辑器只提供修改状态和同组件换对象判定，不另建守卫、自动保存、草稿或存储旁路。
 
-共享实现必须位于 `common-frontend`。业务模块只负责：
+- 内部导航由模块、菜单／跨模块／前进后退由 Console 在各自 Router 提交前确认一次。发起侧展示提醒，无需等待 iframe 持续响应。取消须返回取消，页面和 URL 不变。
+- Console 校验活动 iframe 来源窗口及 origin，只收修改标记与注册身份，切换即清。桥收到处理中回执后等用户决定，未收到则按原超时失败。
+- 刷新／关闭走 `beforeunload`。保存成功解除，失败保留。布局坐标算编辑，个人视口除外。
 
-1. 定义本模块 canonical route 契约；只在模块内部使用的 builder 留在 owner 模块。
-2. 在用户导航时明确选择 `push` 或 `replace`。
-3. 根据当前 canonical route 加载 owner 业务对象。
-4. 删除旧参数、旧路由和直接操作父窗口的实现。
+**路由归属**　Owner 定义规范参数、选择历史模式、按地址加载对象，删除旧路由、参数及直接操作父窗口的实现。内部 builder 留在模块。稳定跨模块目标的 builder 由 `common-frontend` 唯一提供，双方禁止另拼。Manager 数据探查只用 `buildManagerDataExplorerRoute(locator)` 传主身份。
 
-当某个 owner 页面成为稳定的跨模块目标时，owner 继续定义 canonical query 契约，但跨模块调用所需的公开 route builder 必须提升到 `common-frontend` 形成唯一实现；owner 和消费模块均不得另行拼接同一路由。当前 Manager 数据探查的跨模块入口统一使用 `buildManagerDataExplorerRoute(locator)`，只传 ResourceLocator 主身份。
+**迁移验收**　Console 深链直达对象，列表进入编辑器显示 canonical ID，后退回来源、前进恢复对象。同步不增额外历史或重载 iframe。standalone 同契约。URL 不得含 Token、票据、凭据或未保存内容。
 
-每个迁移页面至少验证：
-
-1. 直接打开带 ID 的 Console URL 能恢复正确对象。
-2. 刷新后对象和稳定子视图不丢失。
-3. 列表进入编辑器后地址栏包含 canonical ID。
-4. 浏览器后退返回来源，前进重新恢复目标对象。
-5. 同步导航不会重复增加历史，也不会无故重载 iframe。
-6. standalone 模式使用相同模块内 URL 契约。
-7. URL 中不包含 Token、票据、凭据或未保存业务内容。
-
-Console iframe 的刷新恢复测试须先分别确认模块内路由和 Console 公开 URL 已提交相同的 canonical 查询，再刷新并核对控件、请求与单 iframe。模块内请求可能早于导航桥完成，仅等待 API 请求不能作为公开 URL 已提交的证据；异步顺序回归应受控延迟导航消息或响应，不使用固定 sleep 或放宽超时替代完成条件。
-
-Model ER 图的 `domain_id` 省略表示等待选择，`all` 表示显式全域总览，正整数表示业务域；`related=1` 只在指定域时展示一跳跨域关联。Model 默认入口为 `/modeling/entities`。Model 页内关联流程查询与执行直接消费 Orchestrator 公开 API，执行使用共享确认组件，完整步骤范围必须在执行前可见。
+刷新前须等模块与 Console 都提交同一 canonical 查询，刷新后核对象、子视图、控件、请求和单 iframe。API 可能先返回，竞态回归须受控延迟导航消息或响应，禁用固定 sleep 或放宽超时代替完成条件。
 
 ## Console 内存导航草稿
 
 跨模块的未保存草稿复用共享 Console navigation bridge：4 KiB 内纯 JSON，60 秒有效且一次消费，绑定身份、权限快照和精确目的路由；Console 只传输，不裁决领域有效性。发送与读取均校验当前同源 iframe，取消导航及另行导航、权限/身份变化时清除，不进入 URL、history state、浏览器存储、最近访问或日志。此类编排在独立模块模式先转入 Console 再接收输入，不维护第二套存储路线。接收 Owner 取得后再验证其领域结构与主体，并按自己的接口权限保存；刷新不恢复未保存草稿。
-
-
-Monitor容量规则挂载定位仍使用`/monitor/platform-alerts?tab=rules`，唯一附加筛选为`node_id/metric_key/device/mountpoint/fstype`。挂载入口显式带入主机UUID、固定容量指标及完整三元组；保存稳定身份而非未保存表单。字段一旦出现须完整合法，重复／缺失／非法输入保留为拒绝条件并显示错误，禁止删掉筛选后查询全部规则；刷新及规则分页保留，切离rules页移除。导航沿唯一模块桥push，浏览器返回原主机上下文；无当前采样仍可按原规则read权限查看，写入权限及停用／缺样语义不变。
-
-Develop 执行结果页 `/develop/executions/:execution_id` 的 `return_to` 只承载同一 UUID 的 Monitor `/monitor/executions` 规范地址及已登记列表筛选／分页。它不是任意返回 URL；外站、其他路径、重复参数、未知字段或不同 UUID 均拒绝。无参数的直接深链回到该次 Monitor 详情，不回到任务历史。

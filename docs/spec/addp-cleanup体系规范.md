@@ -12,7 +12,7 @@
 
 ## 一、定位
 
-Cleanup 处理 Engine、Tenant、DataItem、来源变化后留下的事实、产物、任务绑定、缓存和外部资源。System 冻结影响与确认，Owner 只处理自己拥有的资源，逻辑清理与物理清理分开。Model LogicalTable 物化目标走独立退役命令，必须确认 ownership marker、锁逻辑表版本并执行非级联删除。
+Cleanup 处理 Engine、Tenant、DataItem 或来源变化后遗留的事实、产物、绑定、缓存与外部资源。Model LogicalTable 物化目标另走退役命令，确认 ownership marker、锁定逻辑表版本后非级联删除。
 
 ## 二、核心术语
 
@@ -20,8 +20,8 @@ Cleanup 处理 Engine、Tenant、DataItem、来源变化后留下的事实、产
 | --- | --- |
 | coordinator | System 受理请求、预建父子执行、汇总回执并审计。 |
 | executor | Owner 的执行方，评估、回收和报告本域资源。 |
-| logical cleanup | 从活跃路径移除或标记 `deleted`、`missing_source`、`outdated`、`disabled`。 |
-| physical cleanup | 删除对象 key、PG 派生对象、向量行、缓存 key、临时文件等物理资源。 |
+| logical cleanup | [逻辑清理](#七清理模式)，退出活跃路径，保留历史。 |
+| physical cleanup | 按 Owner 归属实际删除物理资源。 |
 | artifact state | 派生产物的持久状态对象，不等同于 execution。 |
 | physical artifact | 可删除的真实对象、派生表、缓存或临时资源。 |
 | lifecycle event | `engine.deleted`、`tenant.deleted`、`item.deleted` 等中性事件。 |
@@ -184,7 +184,7 @@ execute 要 `confirmed=true`；`physical_cleanup` 或 `risk_level=high` 另提�
 
 - `logical_cleanup`：禁用、归档、标记 `missing_source/outdated/deleted`，保留审计、历史执行和可重绑事实。
 - `physical_cleanup`：只删当前 Owner 物理资源，先子后父、先效果后状态，按 `storage_ref` 和绑定版本定位。业务源、公共执行历史、System 审计和其他 Owner 资源排除。
-- 任何模式都不得因 TTL、终态、进程退出或容器删除宣称外部效果已停止。
+- 停止证明见[禁止规则](#十二禁止规则)，终态本身不构成证明。
 
 ## 八、结果模型
 
@@ -302,14 +302,9 @@ Monitor 只读授权后的标准 execution 事实，不能把任意 `cleanup_res
 
 <a id="Engine删除工作流"></a><a id="engine-删除工作流"></a>
 
-唯一顺序：
-
-```text
-active/disabled → 只读影响 scan → 用户确认 → deleting
-→ 权威复扫并比对 digest → cleanup execute → 全部成功 → deleted 墓碑
-```
-
-scan 只读、有期限、绑定 Tenant／Engine／User 和必选 Owner。进入 deleting 后冻结新绑定、改绑、更新和执行，但保留连接与凭据供回收。摘要变化、必选 Owner 不可用、外部未决或清理失败均保留 deleting，不自动重试。deleted 保留永久 ID、Tenant、类型和审计，不占地址；新实例使用新 ID，显式恢复原 ID 必须核权限、版本、连接、确认和地址冲突。[引擎身份契约](../concepts/addp引擎体系图.md#engine-instance-身份与生命周期)
+1. active／disabled 时只读评估，有效期内绑定 Tenant、Engine、User 及必选 Owner。用户确认后进入 deleting，冻结新绑定、改绑、更新和执行，留下回收所需连接与凭据。
+2. 权威复扫并比对 digest，再执行 Cleanup。摘要变更、必选 Owner 不可用、外部未决或清理失败，保持 deleting，不自动重试。
+3. 全部成功才置 deleted。墓碑保永久 ID、Tenant、类型和审计，不占地址。新建另取 ID，显式恢复原 ID 须按[引擎身份契约](../concepts/addp引擎体系图.md#engine-instance-身份与生命周期)核权限、版本、连接、确认及地址冲突。
 
 ### Standard 被引用资源删除工作流
 
@@ -351,6 +346,6 @@ scan 和 execute 写入 `common.task_executions`，execute 以 `based_on_scan` �
 
 ## 十五、已确认决策
 
-Engine 删除保留、禁用、物理清理、墓碑恢复与重新登记相互独立。地址冲突和权限不足返回固定错误。Owner 管资源和专业回执，System 持久化请求、协调父子任务并审计，Common 不重复保存结果。队列、回执、审计、留存与 Hosted 分别取证。新执行、重开历史和高风险删除均不自动触发。
+[职责分工](#三职责边界)下，专业回执归 Owner，Common 不重复保存。Engine 禁用、删除后保留、物理清理、恢复和新登记独立判定，地址冲突及权限不足用固定错误。队列、回执、审计、留存和 Hosted 分验。禁自动触发新执行、重开历史或高风险删除。
 
 [doc1]: Cleanup请求与授权.md#cleanup执行授权

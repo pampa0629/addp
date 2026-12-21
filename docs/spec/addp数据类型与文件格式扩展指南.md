@@ -50,7 +50,7 @@
 - GLB / glTF、OBJ、STL、单 OSGB、OSGB Scene、3D Tiles、IFC / Revit BIM 等统一归为 `model_3d`；网格模型、倾斜摄影、BIM 和分块场景由 `type_info.model_3d.model_kind`、format、layout 和 capabilities 区分，不新增平行 data type。
 - LAS / LAZ / COPC、PCD、点云型 PLY、EPT / Potree、E57 等统一归为 `point_cloud`；不得仅因点记录可以列化为 x/y/z、intensity、classification 等字段就归为 `table`。
 - 3D Gaussian Splatting PLY、`.splat`、`.ksplat`、`.spz` 等统一归为 `gaussian_splat`；不得仅因底层记录形似点集合而归为 `point_cloud`，也不得走 mesh / GLB 的 `model_3d` 快显路线。
-- PLY 是内容敏感格式：`face_count > 0` 时归为 `model_3d`；无 face 且具备传统 3DGS 属性，或具备 SuperSplat 压缩 PLY 的 `chunk` element 与 `packed_position` / `packed_rotation` / `packed_scale` / `packed_color` vertex 属性时归为 `gaussian_splat`；无 face 且不满足高斯泼溅属性时归为 `point_cloud`。
+- PLY 按[头部分类表](builtin-formats/PLY与高斯泼溅.md#ply)判断。优先识别有面的 `model_3d`，无面再区分传统或 SuperSplat 压缩 `gaussian_splat` 与普通 `point_cloud`。
 - CRS、空间定位和空间范围仍是 `capabilities.spatial`，不是 `model_3d`、`point_cloud` 或 `gaussian_splat` 私有字段。
 
 ## 2. 判断内容布局

@@ -2,21 +2,19 @@
 
 [返回测试与验收总入口](../addp测试与验收规范.md)
 
-按 Owner 选择入口。隔离身份、来源与资源，成败均按归属清理，报告保留首败。各层只认实际执行且有证据的断言。`make test-changed` 的入口发现和共享变更选路见 CI 规范。
+按 Owner 选门禁，`make test-changed` 选路见 CI 规范。身份、来源和资源隔离，成败均按归属清理、记录首败。各层仅认有证据的实际执行项。`make test-online-runner` 只验编排，不代替任何 Hosted 场景。
 
 [T0–T3 测试规范](T0-T3测试规范.md) · [T4 Online 验收规范](T4-Online验收规范.md) · [CI 与交付规范](CI与交付规范.md)
 
 | 门禁类别 | 文内入口 |
 | --- | --- |
-| Runtime 与原生转换 | [Model3D Runtime 确定性门禁](#model3d-runtime-确定性门禁)、[Manager Raster Mosaic 原生 Runtime 门禁](#manager-raster-mosaic-原生-runtime-门禁)、[SuperMap Runtime 确定性门禁](#supermap-runtime-确定性门禁)、[GeoPython Runtime 确定性门禁](#geopython-runtime-确定性门禁)、[Document 原生转换门禁](#document-原生转换门禁) |
-| 基础设施与数据引擎 | [FTP／显式 FTPS 准入门禁](#ftp显式-ftps-准入门禁)、[Business Redis 门禁](#business-redis-门禁)、[Elasticsearch 门禁](#elasticsearch-门禁)、[Redis 键值数据集门禁](#redis-键值数据集门禁)、[平台指标设施独占门禁](#平台指标设施独占门禁)、[Spark 联邦查询技术准入](#spark-联邦查询技术准入)、[Spark 数据发布门禁](#spark-数据发布门禁)、[关系型写入与安全诊断门禁](#关系型写入与安全诊断门禁)、[Oracle 原生类型与空间门禁](#oracle-原生类型与空间门禁) |
+| Runtime 与原生转换 | [Model3D](#model3d-runtime-确定性门禁)、[Manager Raster Mosaic](#manager-raster-mosaic-原生-runtime-门禁)、[SuperMap](#supermap-runtime-确定性门禁)、[GeoPython](#geopython-runtime-确定性门禁)、[Document 原生转换门禁](#document-原生转换门禁) |
+| 基础设施与数据引擎 | [FTP／显式 FTPS](#ftp显式-ftps-准入门禁)、[Business Redis](#business-redis-门禁)、[Elasticsearch](#elasticsearch-门禁)、[Redis 键值数据集门禁](#redis-键值数据集门禁)、[平台指标设施独占门禁](#平台指标设施独占门禁)、[Spark 联邦查询技术准入](#spark-联邦查询技术准入)、[Spark 数据发布门禁](#spark-数据发布门禁)、[关系型写入与安全诊断门禁](#关系型写入与安全诊断门禁)、[Oracle 原生类型与空间门禁](#oracle-原生类型与空间门禁) |
 | Owner 数据、安全与界面 | [Meta 扫描与结果归属门禁](#meta-扫描与结果归属门禁)、[Security 治理与识别门禁](#security-治理与识别门禁)、[业务图双引擎领域验收](#业务图双引擎领域验收)、[Graph/Cleanup 执行管理最小验证矩阵](Graph与Cleanup门禁.md#graphcleanup-执行管理最小验证矩阵)、[Manager 预览浏览器门禁](#manager-预览浏览器门禁)、[Manager 快显回归与基准验证](#manager-快显回归与基准验证)、[租户执行过程事件门禁](#租户执行过程事件门禁)、[保护投影与执行诊断门禁](#保护投影与执行诊断门禁) |
 
 ## Graph/Cleanup 执行管理最小验证矩阵
 
-按执行归属选矩阵，分别核验事务、恢复与清理。
-
-<a id="c2父关闭子领取与未领取拒绝子矩阵"></a><a id="c5协调关闭安全展示子矩阵"></a>[Graph与Cleanup门禁](Graph与Cleanup门禁.md)
+<a id="c2父关闭子领取与未领取拒绝子矩阵"></a><a id="c5协调关闭安全展示子矩阵"></a>[按执行归属核验事务、恢复与清理](Graph与Cleanup门禁.md)
 
 ## FTP／显式 FTPS 准入门禁
 
@@ -24,7 +22,7 @@
 | --- | --- |
 | `make test-common-ftp-unit` | 连接事实、账号根、规范路径、TLS、取消、种子／忽略目录、临时归属及 T2 登记。 |
 | `make test-common-ftp` | 固定 Business SFTPGo，私有 CA、随机密码、内外一致的回环被动端口。Linux ARM64／amd64 同入口。验 FTP 与显式 FTPS、只读权限、NLST＋MLST 完整目录、中文／空格／百分号原名、REST Range、PASV 及会话隔离。Parquet 核实际 Range 次数和完整行数。 |
-| `make test-ftp-online-runner` | 编排门禁。真实身份与消费闭环独立验收。[普通 User 消费 T4](scenarios/文件来源与模型消费验收.md#ftp-普通-user-消费ftp-consumer-flow) |
+| `make test-ftp-online-runner` | 仅验编排。[普通 User 消费 T4](scenarios/文件来源与模型消费验收.md#ftp-普通-user-消费ftp-consumer-flow) 另验。 |
 
 初建和同卷重建均须在截止前收到 `220`。只允许在欢迎前等待连接拒绝／重置／超时／EOF，遇协议拒绝、退出、后续 TLS／认证／目录错误即失败。欢迎 EOF 不算内容 EOF。固定 `48a28fbd4` 的准入 `39373761312` 两架构通过。同卷重建 EOF 曾复现并修复。镜像及协议准入不证明生产消费。
 
@@ -33,7 +31,7 @@
 ## Business Redis 门禁
 
 - `make test-business-config` 验脚本、固定镜像、回环端口避让与重启复用。
-- `make test-business-redis` 验 ACL、string／hash／list／set／zset／stream、TTL、二进制键值、大整数文本、幂等、类型冲突和 AOF 重启持久化。独占夹具共用规则见下文 Redis 键值数据集。
+- `make test-business-redis` 验 ACL、string／hash／list／set／zset／stream、TTL、二进制键值、大整数文本、幂等、类型冲突和 AOF 重启持久化。[共用夹具](#redis-键值数据集门禁)
 - `ADDP_T2_OWNED_SERVICES` 供 `make test-integration` 和 `release-and-t2-gates.yml` 自动发现，业务引擎插件与 Meta／Manager／Develop 消费另验。
 
 ## Elasticsearch 门禁
@@ -42,9 +40,7 @@
 | --- | --- |
 | `make test-common-elasticsearch-unit` | 受限 DSL、精确 ReadSet、HTTPS CA／认证、PIT 部分失败／取消清理、通用预览。 |
 | `make test-common-elasticsearch` | 固定镜像的只读用户和幂等样例，核 Common／Manager／Meta；沿根集成及 Release 登记。 |
-| `make test-online ONLINE_SUITE=elasticsearch-consumer-flow` | 仅人工 Hosted Ubuntu x86_64。非默认 Tenant，独立登记且验前移除凭据，普通 User 无设施管理权。逐请求核目录、Meta、Manager、Develop 权限。每阶段只授一笔 service 根递归 read，无精确项补权。验 Meta 重扫身份稳定、25 条文档与空索引、DSL、long／nested／来源投影／排序及同身份 Console。签发后建新普通索引，以源端实物对照隐藏索引、系统索引和别名排除。分别在撤权和自然到期前后按同一定位符核 Manager、Develop 及 System，并核历史、当前授权归零和失败清理。身份、页面、截图或清理缺证即失败。[部署与业务链](../../../business/README.md#elasticsearch) |
-
-`make test-online-runner` 验编排，macOS 和 schedule 不在该 Hosted 入口内。
+| `make test-online ONLINE_SUITE=elasticsearch-consumer-flow` | 限手工 Hosted Ubuntu x86_64，排除 macOS、schedule。非默认 Tenant，独立登记且验前移除凭据，普通 User 无设施管理权。逐请求核目录、Meta、Manager、Develop 权限。每阶段只授一笔 service 根递归 read，无精确项补权。验 Meta 重扫身份稳定、25 条文档与空索引、DSL、long／nested／来源投影／排序及同身份 Console。签发后建新普通索引，以源端实物对照隐藏索引、系统索引和别名排除。分别在撤权和自然到期前后按同一定位符核 Manager、Develop 及 System，并核历史、当前授权归零和失败清理。身份、页面、截图或清理缺证即失败。[部署与业务链](../../../business/README.md#elasticsearch) |
 
 ## Model3D Runtime 确定性门禁
 
@@ -63,9 +59,9 @@
 | Manager T3 | `data_type=key_value` 浏览／详情、二进制、大整数、score 文本、stream 字段序。 |
 | T4 `make test-online ONLINE_SUITE=redis-consumer-flow` | System server→keyspace、Meta 重扫稳定 DataItem、九种原生预览、page=2 拒绝及同 User／Tenant 的真实 Console、截图与报告。 |
 
-T4 使用 tmpfs 夹具与独立登记者、授权办理人。普通 User 原功能权限不变。扫描后先证元数据不可见和当前读取被拒，再以 Meta 的独立读取摘要签发唯一 keyspace read，消费前移除登记和签发凭据。签发前持久记录当次请求 ID，退出时按原请求撤权并核不可见、拒读。取得原定位符后还要核 Manager 列表、续页及详情均为 403，结果写入 redis-cleanup.json。由 `redis-hosted-t4` 手工调用，不设 schedule，`make test-online-runner` 只验编排。[业务 Redis](../../../business/README.md#business-redis)
+`redis-hosted-t4` 只手工触发。用 tmpfs、独立登记者和授权办理人，普通 User 不增权限。扫描后先核不可见、拒读。持久记录请求 ID，凭 Meta 独立读取摘要签发唯一 keyspace read，消费前移除登记、签发凭据。退出按原请求撤权，核不可见、拒读。已取原定位符时还须复核 Manager 列表、续页、详情均为 403，写 `redis-cleanup.json`。[业务 Redis](../../../business/README.md#business-redis)
 
-平台采集另验 `platform-node-metrics` 的 `node_metrics_case=redis-engine-admission`，核双域纳管、主机关联、HTTP SD、实际样本、Console 和清理。[Redis 平台采集场景][doc1]
+双域纳管、主机关联、HTTP SD、采样、Console 和清理另走[平台指标设施独占门禁](#平台指标设施独占门禁)。
 
 ## Meta 扫描与结果归属门禁
 
@@ -101,9 +97,9 @@ Develop／Meta Go 与 PG 核部分提交后失败、批量裁剪已提交子集�
 | `make test-monitor-redis-source-unit`／`make test-monitor-redis-source` | 配置 T1／真实协议 T2。用 `redis-owned-fixture.sh`、`common-redis-contract.sh --monitor-only`、Redis 7.2.13 与 Business 样例。 |
 | `make test-monitor-metrics-config` | 无设施的配置与部署意图 T1。docker／launchctl／lsof／ps 取替身，ps 只读声明快照。验先发布后停服、发布失败零停止、精确范围和 8／10 秒期限。真实 PID／后代／工作区、可选观测故障不阻核心 Infra 由 `make test-dev-lifecycle` 验证。 |
 | `make test-monitor-metrics` | 本地默认串行全量。CI 分组以当前矩阵为准，独占 Linux Runner、各 20 分钟、`fail-fast: false`。`Monitor metrics infrastructure` 仅汇总实际执行结果，已选分组失败、取消或跳过均不通过。[Release／T2 矩阵](../../../.github/workflows/release-and-t2-gates.yml) |
-| 正式身份 T4 | 真实纳管、HTTP SD 与 Console 闭环单独验证。[Redis 平台采集场景][doc1] |
+| 正式身份 T4 | `platform-node-metrics` 选 `node_metrics_case=redis-engine-admission`，见[Redis 平台采集场景][doc1]。 |
 
-定向例为 `make test-monitor-metrics MONITOR_METRICS_TEST_ARGS=--case=directory-publication`。各 case 自建 Prometheus、来源与私有 TLS 转发，使用固定镜像、独占项目／卷、随机回环端口、临时 CA，按原窗口、新鲜度和时限判定。共享传输可重测，领域用例按现行分组归属。[运行观测规范](../addp平台运行观测规范.md)
+定向例 `make test-monitor-metrics MONITOR_METRICS_TEST_ARGS=--case=directory-publication`。按 case 独占固定镜像、项目及卷，使用随机回环端口、临时 CA；涉及采集时自建 Prometheus、来源及私有 TLS 转发。窗口、新鲜度和时限见[运行观测规范](../addp平台运行观测规范.md)。共享传输可重测，领域用例按现行分组。
 
 | case／领域 | 独有断言与限制 |
 | --- | --- |
@@ -136,7 +132,9 @@ Develop／Meta Go 与 PG 核部分提交后失败、批量裁剪已提交子集�
 
 ## Manager 预览浏览器门禁
 
-`make test-manager-frontend` 调度共享 `scripts/test/frontend-browser-gate.mjs`、模块 `test:e2e` 与 `addpBrowserTest`。两 Worker 按文件并行、文件内串行，独立 Context／模拟 API／下载目录，样例只读，下载用 `testInfo.outputPath()`。共享组件归 T1，Manager 核布局／路由／预览 T3，覆盖表格、空间容器、分页、弹窗、视角／locator 与响应式。Console 核 iframe／认证。按可见性、bounding box、顺序、状态和实际响应判定，截图／trace／video 归当次证据，禁用 sleep 或重试掩盖失败。
+`make test-manager-frontend` 通过 `scripts/test/frontend-browser-gate.mjs`、模块 `test:e2e` 与 `addpBrowserTest` 调度。两 Worker 文件间并行、文件内串行，Context、模拟 API 和下载目录独立。只读样例，下载用 `testInfo.outputPath()`。
+
+共享组件 T1，Console 验 iframe／认证。Manager T3 核表格、空间容器、分页、弹窗、视角／locator、路由及响应式布局。看可见性、bounding box、顺序、状态及响应。当次保留截图／trace／video，禁 sleep 或重试掩盖失败。
 
 **静态轨迹**。页面核三格式、乱序／时区、Unix 秒精确毫秒及负数、时间／坐标非法、同设备同刻冲突、完整性、范围及 GeoJSON 默认 CRS。403／超预算清旧路线，丢弃迟到结果。630px、1.6 像素密度、南半球两路线验证像素及视野，仅为夹具。Common 唯一读取器核 query／字段、混合设备 ID／bigint、左闭右开、跨首段连续 CSV／JSON／GeoJSON、预算／点数、保护失效、源增长、流失败及阻塞取消，确保 JSON 闭合、稳定 EOF。[真实下载、授权与来源](scenarios/Manager文件与预览.md#设备静态轨迹范围读取)
 
@@ -178,7 +176,7 @@ capability 须区分 `source_transform_path`、`ready_3857_target`、`source_385
 
 ## Document 原生转换门禁
 
-`make test-document-native` 使用私有 LibreOffice 与固定中文字体，正式 `document_to_pdf` 转三页 PPTX，验页数、中文、临时工作目录清理与源样例不变。依赖缺失或损坏即失败，不跳过或隐式安装。Platform Document Workflow Job 供依赖，临时输入／输出／profile 无需启动 ADDP。start／restart 只验依赖与就绪。HTTP／算子确定性走 `make test-document-workflow`，跨模块产物和页面归 Manager T4。
+`make test-document-workflow` 验 HTTP／算子。`make test-document-native` 用私有 LibreOffice 和固定中文字体执行 `document_to_pdf`，核三页 PPTX 的页数、中文、临时目录清理与源保持。Platform Document Workflow Job 供依赖，输入、输出和 profile 临时隔离，无需启动 ADDP。依赖缺失或损坏即失败，禁跳过或隐式安装。start／restart 仅核依赖与就绪，跨模块产物与页面归 Manager T4。
 
 ## Spark 联邦查询技术准入
 
@@ -186,10 +184,10 @@ capability 须区分 `source_transform_path`、`ready_3857_target`、`source_385
 | --- | --- |
 | `make test-system-frontend SYSTEM_FRONTEND_BROWSER_ARGS="engine-type-groups.e2e.js"` | T1、定向 T3、构建。Master 端口与独立 Web UI 必填，扫描按 Catalog 能力。无参数走全量。 |
 | Common／Develop／System／Service／Engines `make test-module MODULE=<owner> GO_ONLY=1` | `ResolveExecutionBinding` 拒缺、重、离线和协议受众连接器错配，按角色路由。委托不冒充 HTTP 端点；请求分目标／Runtime／源且无凭据，DuckDB 拒外部计算。 |
-| `make test-spark-workflow` | `query_process.py` 真实子进程验 stdin 取源、不继承机器密钥、精确结果、有界读、超时取消与忽略 SIGTERM 后代回收。JVM／远端 Worker、bigint 与私有目录沿原生门禁；真实 HTTP 授权另验。 |
+| `make test-spark-workflow` | `query_process.py` 真实子进程验 stdin 取源、不继承机器密钥、精确结果、有界读、超时取消与忽略 SIGTERM 后代回收。JVM／远端 Worker、bigint 与私有目录沿原生门禁。 |
 | `make test-common-spark-federation` | 固定摘要 PG15／MySQL8.0／Spark3.5.0，Master／Worker 无宿主端口。按 ARM64／amd64 编译生产探针并在 Master 核 `/json/`、ALIVE Worker、RPC，无 Thrift。原生 JDBC 验 JOIN、位置参数、真实 Worker、bigint／Decimal／null／中文／尾空格，第二 Driver 不继承 catalog／临时视图。 |
 
-启动／Driver 失败须核容器、卷与网络清理。各组只认实际执行的技术断言，正式授权、HTTP 查询、快照绑定、多集群路由、JVM 取消、页面 T4 须各有独立证据。
+启动／Driver 失败核容器、卷与网络清理。正式授权、HTTP 查询、快照绑定、多集群路由、JVM 取消和页面 T4 另验。
 
 ## Spark 数据发布门禁
 
@@ -237,7 +235,7 @@ MySQL／Doris 核覆盖／追加／空成果、定义保留、字段／约束拒
 
 Common `TestPreparedOutputRejectsExpiredProjection`／`TestProjectionStoreResultExpiryAgainstPostgres` 共用四 Owner 的 native／query 矩阵。正式变化流安装 365 天历史投影，核截止前／时／后，过期的空与非空输出均拒绝，纳管标记及 cursor 保留。输出前重核全部绑定；同 ID 高 revision 后旧保护器仍拒绝，新存储刷新 cursor 及重开后应用新修订，保留空值／null，无自动续期或取消纳管。
 
-Manager 核无数据或结构泄露，Develop／Service 核执行前拒绝与无在途残留，Transfer PG 导出核 native／query 拒绝、零新增写入和旧目标不变。按原 Go／Common／Transfer PG 登记及既定有效期、时钟和业务投影。该矩阵未等待真实 365 天。
+Manager 核无数据或结构泄露，Develop／Service 核执行前拒绝与无在途残留，Transfer PG 导出核 native／query 拒绝、零新增写入和旧目标不变。沿原 Go／Common／Transfer PG 登记，不改有效期、时钟和业务投影，未实等 365 天。
 
 Transfer bounded T1 核类型化／包装／无关错误、lease 下完成及专业响应藏正文；PG 核持久诊断与读取权限。正式契约和 Hosted 稳定码、执行身份、零写入见 [bounded 失败诊断](../../../transfer/CLAUDE.md#bounded-失败诊断)。
 

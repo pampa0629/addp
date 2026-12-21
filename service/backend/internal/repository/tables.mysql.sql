@@ -112,6 +112,15 @@ CREATE TABLE IF NOT EXISTS registered_services (
     UNIQUE KEY unique_registered_service_name (service_name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
+CREATE TABLE IF NOT EXISTS protection_reads (
+    read_id varchar(36) NOT NULL,
+    tenant_id bigint NOT NULL,
+    process_instance_id varchar(100) NOT NULL,
+    started_at datetime(6) NOT NULL,
+    PRIMARY KEY (read_id),
+    KEY idx_protection_reads_tenant (tenant_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
 CREATE TABLE IF NOT EXISTS maintenance_progress (
     job varchar(32) NOT NULL,
     slot bigint NOT NULL,

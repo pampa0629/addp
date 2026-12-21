@@ -1,6 +1,6 @@
 # ADDP 术语表
 
-用 `⌘F` 或 `Ctrl+F` 搜索中文名、英文名或接口标识，从所属领域进入定义和规范。实际验收范围见[分层验收与证据](../spec/addp测试与验收规范.md)。
+用 `⌘F` 或 `Ctrl+F` 搜中英文名或接口标识，按领域查定义。见[分层验收与证据](../spec/addp测试与验收规范.md)。
 
 [引擎与资源](#引擎与资源) · [格式与内容](#格式与内容) · [元数据与检索](#元数据与检索) · [目录与质量](#目录与质量)
 
@@ -237,10 +237,10 @@
 
 ## 命名约定
 
-概念文档用中文，首次出现时可附英文。
+概念文档用中文，英文可在首次出现时附注。
 
-- 数据项与目录　Meta 用 `meta_item`、`item_id`、`node_id` 标识持久对象，node 表示树结构。引擎探查用 `EngineCatalog*`，`catalog_paths` 限于引擎上下文。Catalog、CatalogEntry 专指企业资源目录。
-- 用户界面与 Notebook　展示引擎原生名称，如 Schema、数据库、Bucket、目录、Collection。Notebook 公开方法、参数与返回值沿用原生术语，目录根、分支、Meta 实体及门面内部契约留在实现层。resource 仅作展示泛称，不用 `resource_*` 代替明确身份。
-- 类型与格式　data type 称数据类型，format 称文件格式或格式，detector 称探测器或探测。文件识别见[数据项探测器规范](../spec/addp数据项探测器规范.md)。空间、时间、统计、提取、语义、分区和索引均为横切能力。
-- 信息与内容　格式接口用 info provider 表达信息提供者，用 content reader 表达内容读取器。引擎插件的 Provider 按[插件接口规范](../spec/addp引擎插件接口规范.md)命名。
+- 数据项与目录　Meta 持久身份用 `meta_item`、`item_id`、`node_id`，node 表示树结构。`EngineCatalog*` 和 `catalog_paths` 限引擎探查，Catalog、CatalogEntry 专指企业资源目录。
+- 界面与 Notebook　显示 Schema、数据库、Bucket、目录、Collection 等原生名称。公开方法、参数和返回值沿用原生术语，不暴露根、分支、Meta 实体及门面内部契约。resource 只作展示泛称，禁用 `resource_*` 代替明确身份。
+- 类型与格式　data type 为数据类型，format 为文件格式或格式，detector 为[探测器或探测](../spec/addp数据项探测器规范.md)。空间、时间、统计、提取、语义、分区和索引均为横切能力。
+- 信息与内容　格式接口称信息提供者（info provider）、内容读取器（content reader）。引擎 Provider 见[插件接口规范](../spec/addp引擎插件接口规范.md)。
 - 扫描深度　请求深度用 `scan_depth`，已完成深度用 `scanned_depth`。不再使用 `scan_level`、deep state、`refresh_policy` 或 `if_stale`。
