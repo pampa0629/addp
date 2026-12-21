@@ -299,6 +299,12 @@ def _warp(datasets, **kwargs):
         dataset.GetRasterBand(index).GetNoDataValue()
         for dataset in datasets for index in range(1,dataset.RasterCount+1)]
     restore_nodata = has_alpha and any(value is not None for value in nodata_values)
+    # A mosaic can leave destination tiles untouched until a later source.
+    # A TIFF NoData tag also affects alpha in those tiles. Keep the empty
+    # background transparent for both the main and per-band warps.
+    mosaic_nodata = kwargs.get('dstNodata') if has_alpha and len(datasets) > 1 else None
+    if mosaic_nodata is not None:
+        kwargs['dstNodata'] = 'None'  # GDAL: do not inherit source NoData on the destination
     result = _warp_dataset(datasets,initialize_zero=restore_nodata,**kwargs)
     path = result.GetDescription()
     if restore_nodata:
@@ -310,6 +316,8 @@ def _warp(datasets, **kwargs):
                       if result.GetRasterBand(index).GetColorInterpretation() != gdal.GCI_AlphaBand]
         for index in data_bands:
             band = result.GetRasterBand(index)
+            if mosaic_nodata is not None:
+                band.SetNoDataValue(mosaic_nodata)
             nodata = band.GetNoDataValue()
             if nodata is None:
                 continue
