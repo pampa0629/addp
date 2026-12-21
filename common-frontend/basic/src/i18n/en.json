@@ -564,7 +564,7 @@
         "query_template_invalid": "Check that table parameters use unqualified parameter names. If a platform-bound query still fails, contact an administrator.",
         "relation_binding_invalid": "Select a valid table from the query engine for each table parameter, then execute again.",
         "iceberg_metadata_incomplete": "Ask an administrator to run a deep scan of this table in Meta and verify the fields before retrying.",
-        "iceberg_query_unsupported": "Use SELECT * or quoted top-level fields from one Iceberg table, optionally with quoted AS aliases and LIMIT. Use double quotes in DuckDB and backticks in Spark. WHERE accepts one quoted source field with equality, inequality, integer bounds or a NULL check. Expressions, JOIN and OFFSET are unsupported.",
+        "iceberg_query_unsupported": "Use SELECT * or quoted top-level fields from one Iceberg table, optionally with quoted AS aliases and LIMIT. Use double quotes in DuckDB and backticks in Spark. WHERE supports equality, inequality, integer bounds and NULL checks on quoted source fields. Combine conditions with AND. OR, parentheses, expressions, JOIN and OFFSET are unsupported.",
         "authorization_invalid": "Check your data read permission, then start a new execution to obtain fresh authorization.",
         "engine_unavailable": "Check the engine connection and read permission, then execute again.",
         "engine_mismatch": "Use the same engine for the input tables, output table, and query, then execute again.",

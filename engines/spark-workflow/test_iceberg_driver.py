@@ -56,6 +56,17 @@ class IcebergDriverTest(unittest.TestCase):
                 _filtered_frame(frame, self.metadata, dict(lease, filter={'groups': [bad]}), column)
         frame.filter.assert_called_once()
 
+    def test_hidden_null_check_must_not_bypass_the_second_group(self):
+        first = dict(field=self.quality, terms=[dict(op='not_null')])
+        second = dict(field=dict(self.station, field_id=3, name='private'), terms=[dict(op='is_null')])
+        frame, column = Mock(), Mock()
+        for field in (dict(second['field'], field_id=4), dict(second['field'], nullable=False),
+                      dict(second['field'], type='int'), dict(second['field'], table_uuid='other')):
+            with self.assertRaises(ValueError):
+                _filtered_frame(frame, self.metadata, dict(self.lease, filter={'groups': [first, dict(second, field=field)]}), column)
+        frame.filter.assert_not_called()
+        column.assert_not_called()
+
     def test_selection_before_sort_and_collect_including_empty_page(self):
         spark = Mock()
         ops = spark._jvm.org.apache.iceberg.StaticTableOperations.return_value

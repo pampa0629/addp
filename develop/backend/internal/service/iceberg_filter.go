@@ -138,15 +138,6 @@ func (s *icebergStatement) matchesFilter(table *models.IcebergQueryTable) bool {
 	return err == nil && reflect.DeepEqual(f, rebound)
 }
 
-// Both runtime consumers currently support exactly one group. Keep admission
-// closed for new and restored multi-field statements until both prove execution.
-func (s *icebergStatement) checkFilterSupport() error {
-	if len(s.filter) > 1 {
-		return errIcebergQueryUnsupported
-	}
-	return nil
-}
-
 func (c icebergComparison) bind(kind datatype.FieldType) (client.IcebergTerm, error) {
 	numeric := kind == datatype.FieldTypeInt || kind == datatype.FieldTypeBigInt
 	if !numeric && kind != datatype.FieldTypeBool && kind != datatype.FieldTypeString {

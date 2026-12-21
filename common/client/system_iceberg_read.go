@@ -178,12 +178,43 @@ type IcebergPageRequest struct {
 	Limit  int `json:"limit"`
 }
 
+// IcebergAppliedGroup identifies predicates compiled for one page. Literals
+// remain bound to the one-use reference and never travel back with the rows.
+type IcebergAppliedGroup struct {
+	FieldID int      `json:"field_id"`
+	Ops     []string `json:"ops"`
+}
+
+// A valid group consumes a distinct positive native Iceberg field ID.
+const IcebergMaxFilterGroups = 1<<31 - 1
+
+func (f *IcebergFilter) MatchesApplied(groups []IcebergAppliedGroup) bool {
+	if f == nil {
+		return groups == nil
+	}
+	if len(groups) == 0 || len(groups) != len(f.Groups) {
+		return false
+	}
+	for i, applied := range groups {
+		want := f.Groups[i]
+		if applied.FieldID != want.Field.FieldID || len(applied.Ops) != len(want.Terms) {
+			return false
+		}
+		for j, op := range applied.Ops {
+			if op != want.Terms[j].Op {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 type IcebergPage struct {
-	Filtered  bool                      `json:"filtered,omitempty"`
-	TableUUID string                    `json:"table_uuid"`
-	Version   plugin.IcebergReadVersion `json:"version"`
-	Query     plugin.QueryResult        `json:"query"`
-	HasMore   bool                      `json:"has_more"`
+	AppliedGroups []IcebergAppliedGroup     `json:"applied_groups,omitempty"`
+	TableUUID     string                    `json:"table_uuid"`
+	Version       plugin.IcebergReadVersion `json:"version"`
+	Query         plugin.QueryResult        `json:"query"`
+	HasMore       bool                      `json:"has_more"`
 }
 
 // FetchIcebergPage forwards only the short-lived reference to a registered runtime.
@@ -235,8 +266,9 @@ func (c *SystemServiceClient) FetchIcebergPage(ctx context.Context, tenant uint,
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
+	decoder.DisallowUnknownFields()
 	var page IcebergPage
-	if decoder.Decode(&page) != nil || page.TableUUID == "" || page.Version.MetadataLocation == "" || len(page.Query.Rows) > request.Limit || len(page.Query.Fields) != len(page.Query.Columns) {
+	if decoder.Decode(&page) != nil || decoder.Decode(new(any)) != io.EOF || page.TableUUID == "" || page.Version.MetadataLocation == "" || len(page.Query.Rows) > request.Limit || len(page.Query.Fields) != len(page.Query.Columns) {
 		return nil, ErrManagerPreviewReadUnavailable
 	}
 	return &page, nil

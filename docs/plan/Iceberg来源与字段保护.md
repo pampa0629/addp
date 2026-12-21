@@ -195,7 +195,7 @@ Console 浏览器在 DataItem 4 验证原有全列链路，追加后原游标仍
 
 **撤权后交付。** 21:38:14，System 撤销返回 200，撤销清单只有本轮请求号，当前授权恢复为 0 条。原样重提首组查询，DuckDB `c44868ea-a5df-4a76-97f1-1faa5cc58c40` 和 Spark `65d08b06-defc-43d6-8810-f57adf266128` 的结果轮询均返回 HTTP 200，执行状态 `failed`，原因 `permission_denied`，没有 `metadata.result`。工作台提示权限不足。逐一打开上述 10 条旧执行的 Console 详情，Gateway 均返回 200，保留执行号及 `success`，省略 `metadata.result`，页面均显示“暂无执行结果”。详情页读取历史接口，本机未独立取得旧执行 `/result` 的响应。该接口的撤权后 403 见[独立 Hosted 记录](#develop-双引擎条件过滤)。
 
-本轮区间只引用一个源字段。[多字段 AND](Iceberg条件过滤安全设计.md#多字段-and-安全设计) 仍处于设计阶段。
+本轮区间只引用一个源字段，未验证[多字段 AND](Iceberg条件过滤安全设计.md#多字段-and-安全设计)。
 
 ### Meta 命名空间快捷扫描复验
 

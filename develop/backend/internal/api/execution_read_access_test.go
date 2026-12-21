@@ -58,8 +58,8 @@ func TestIcebergExecutionHistoryRechecksDelivery(t *testing.T) {
 		{Term: "namespace", Kind: "namespace", Name: "north"}, {Term: "table", Kind: "table", Name: "contacts"},
 	}}
 	const tableUUID = "398c7d20-a189-4af0-b8d7-bc715c5b6b07"
-	for _, audience := range []string{"duckdb", "spark", "malformed", "projected", "selected", "filtered", "legacy"} {
-		filtered := audience == "filtered" || audience == "legacy"
+	for _, audience := range []string{"duckdb", "spark", "malformed", "projected", "selected", "filtered", "and", "legacy"} {
+		filtered := audience == "filtered" || audience == "and" || audience == "legacy"
 		query := `SELECT * FROM "lake"."a.b"."north"."contacts"`
 		if audience == "spark" {
 			query = strings.ReplaceAll(query, `"`, "`")
@@ -76,6 +76,13 @@ func TestIcebergExecutionHistoryRechecksDelivery(t *testing.T) {
 		if filtered {
 			query += ` WHERE "hidden" IS NOT NULL`
 			binding.Iceberg.Filter = &client.IcebergFilter{Groups: []client.IcebergFilterGroup{{Field: datatype.IcebergReadField{TableUUID: tableUUID, FieldID: 7, Name: "hidden", Type: datatype.FieldTypeString}, Terms: []client.IcebergTerm{{Op: "not_null"}}}}}
+		}
+		if audience == "and" {
+			query = strings.Replace(query, " WHERE ", ` WHERE "id" IS NOT NULL AND `, 1)
+			binding.Iceberg.Filter.Groups = []client.IcebergFilterGroup{
+				{Field: binding.Iceberg.Fields[0], Terms: []client.IcebergTerm{{Op: "not_null"}}},
+				binding.Iceberg.Filter.Groups[0],
+			}
 		}
 		if audience == "malformed" {
 			binding.Iceberg.TableUUID = ""
@@ -183,11 +190,13 @@ func TestIcebergExecutionHistoryRechecksDelivery(t *testing.T) {
 	hiddenID = 8
 	read("/filtered", 200, false)
 	read("/filtered/result", 403, false)
+	read("/and", 200, false)
+	read("/and/result", 403, false)
 	read("/legacy", 200, false)
 	read("/legacy/result", 403, false)
 	read("/selected/result", 200, true)
 	hiddenID = 7
-	for _, id := range []string{"/duckdb", "/spark", "/selected", "/filtered", "/legacy"} {
+	for _, id := range []string{"/duckdb", "/spark", "/selected", "/filtered", "/and", "/legacy"} {
 		before := readChecks
 		read(id, 200, true)
 		read(id+"/result", 200, true)

@@ -338,9 +338,18 @@ func TestIcebergANDGroupIdentityAndAdmission(t *testing.T) {
 			if err := validateFederatedBinding(frozen, 9); err != nil {
 				t.Fatal(err)
 			}
-			if q, err := prepareIcebergQuery(sql, 10, frozen, &federatedquery.ExecutionBinding{Audience: audience}); q != nil || !errors.Is(err, errIcebergQueryUnsupported) {
-				t.Fatal("multi-field execution was enabled", err)
+			checkReplay := func(binding *models.FederatedQueryBinding, ok bool) {
+				t.Helper()
+				item := &execution.TaskExecution{TaskType: execution.TaskTypeQuery, ExecutionConfig: commonmodels.JSONMap{"engine_id": 9, "federated_query_binding": binding, "content": commonmodels.JSONMap{"query": sql}}}
+				task := &models.DevTask{ExecutionConfig: models.DevTaskContent{"engine_id": 9}, Content: models.DevTaskContent{"query": sql}}
+				restore := restoreFederatedExecution(item, task)
+				_, history := frozenResultTable(item)
+				q, prepare := prepareIcebergQuery(sql, 10, binding, &federatedquery.ExecutionBinding{Audience: audience})
+				if (restore == nil) != ok || (history == nil) != ok || (prepare == nil) != ok || (q != nil) != ok {
+					t.Fatalf("expected admitted=%t, restore=%v history=%v prepare=%v", ok, restore, history, prepare)
+				}
 			}
+			checkReplay(frozen, true)
 			for _, mutate := range []func(*client.IcebergFilter){
 				func(f *client.IcebergFilter) { f.Groups = f.Groups[:1] },
 				func(f *client.IcebergFilter) { f.Groups[1].Terms[0].Value.Text = "true" },
@@ -349,6 +358,7 @@ func TestIcebergANDGroupIdentityAndAdmission(t *testing.T) {
 			} {
 				clone := cloneFederatedBinding(frozen)
 				mutate(clone.Iceberg.Filter)
+				checkReplay(clone, false)
 				if stmt.matchesFilter(clone.Iceberg) || !stmt.matchesFilter(table) {
 					t.Fatal("accepted changed filter or shared frozen conditions")
 				}
@@ -372,8 +382,11 @@ func TestIcebergANDGroupIdentityAndAdmission(t *testing.T) {
 
 func TestIcebergANDRejectsAmbiguousGroups(t *testing.T) {
 	stmt, err := parseIcebergStatement(filterSQL+`"reading" > 0 AND "a.b" < 9`, "duckdb")
-	if err != nil || !errors.Is(stmt.checkFilterSupport(), errIcebergQueryUnsupported) {
-		t.Fatal("multi-group admission changed", err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if table, err := stmt.freeze(icebergFilterSource(), 6); err != nil || len(table.Filter.Groups) != 2 {
+		t.Fatal("two distinct fields must be admitted", err)
 	}
 	for _, where := range []string{
 		`"reading">1 AND "active"=true AND "reading">2`,

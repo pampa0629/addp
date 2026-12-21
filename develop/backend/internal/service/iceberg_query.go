@@ -15,7 +15,7 @@ import (
 	"github.com/addp/develop/backend/internal/models"
 )
 
-var errIcebergQueryUnsupported = plugin.NewQueryError(plugin.QueryErrorCodeIcebergQueryUnsupported, errors.New("Iceberg queries require a single table, * or quoted direct fields with optional AS aliases, optional single-field conditions and LIMIT"))
+var errIcebergQueryUnsupported = plugin.NewQueryError(plugin.QueryErrorCodeIcebergQueryUnsupported, errors.New("Iceberg queries require a single table, * or quoted direct fields with optional AS aliases, optional AND-connected source conditions and LIMIT"))
 
 // Match the whole statement before deriving its sole read target.
 const icebergQuotedIdentifier = "\"(?:[^\"]|\"\")+\"|`(?:[^`]|``)+`"
@@ -98,9 +98,6 @@ func parseIcebergStatement(query, audience string) (*icebergStatement, error) {
 func validateIcebergRead(sql, audience string, table *models.IcebergQueryTable) (int, error) {
 	stmt, err := parseIcebergStatement(sql, audience)
 	if err != nil {
-		return 0, err
-	}
-	if err := stmt.checkFilterSupport(); err != nil {
 		return 0, err
 	}
 	names, projections := stmt.names, stmt.projections
@@ -204,7 +201,7 @@ func (q *icebergQuery) Execute(ctx context.Context) (*plugin.QueryResult, error)
 		if err != nil {
 			return nil, err
 		}
-		if page == nil || page.Filtered != (q.table.Filter != nil) || !q.accepts(page.Query) || page.TableUUID != q.table.TableUUID || (version != nil && *version != page.Version) || len(page.Query.Rows) > size || (page.HasMore && len(page.Query.Rows) != size) {
+		if page == nil || !q.table.Filter.MatchesApplied(page.AppliedGroups) || !q.accepts(page.Query) || page.TableUUID != q.table.TableUUID || (version != nil && *version != page.Version) || len(page.Query.Rows) > size || (page.HasMore && len(page.Query.Rows) != size) {
 			return nil, client.ErrIcebergReadChanged
 		}
 		if version == nil {

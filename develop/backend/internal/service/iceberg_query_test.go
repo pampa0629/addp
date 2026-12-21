@@ -69,6 +69,52 @@ func TestIcebergTableQueryExecutesOnlyItsFrozenReadSet(t *testing.T) {
 	}
 }
 
+func TestIcebergANDRequiresEveryGroupOnEveryPage(t *testing.T) {
+	stmt, err := parseIcebergStatement(filterSQL+`"reading">=10 AND "active" IS NOT NULL AND "reading"<20`, "duckdb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, err := stmt.freeze(icebergFilterSource(), 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bounds := client.IcebergAppliedGroup{FieldID: 12, Ops: []string{"ge", "lt"}}
+	active := client.IcebergAppliedGroup{FieldID: 14, Ops: []string{"not_null"}}
+	correct := []client.IcebergAppliedGroup{bounds, active}
+	for name, last := range map[string][]client.IcebergAppliedGroup{
+		"valid": correct, "missing": nil, "first only": {bounds}, "reordered": {active, bounds},
+		"duplicate": {bounds, bounds}, "wrong ID": {bounds, {FieldID: 13, Ops: active.Ops}},
+		"missing upper bound": {{FieldID: 12, Ops: []string{"ge"}}, active},
+		"wrong comparison":    {bounds, {FieldID: 14, Ops: []string{"is_null"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			version := plugin.IcebergReadVersion{SnapshotID: 88, MetadataLocation: "s3://fixture/table/metadata/v1"}
+			q := &icebergQuery{table: table, limit: 2001}
+			calls := 0
+			q.read = func(_ context.Context, pin *plugin.IcebergReadVersion, offset, size int) (*client.IcebergPage, error) {
+				calls++
+				result := plugin.QueryResult{Columns: []string{"site"}, Fields: []datatype.FieldInfo{{Name: "site", Type: datatype.FieldTypeString, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: table.TableUUID, FieldID: 11}}}}
+				applied := correct
+				if calls == 1 {
+					for range size {
+						result.Rows = append(result.Rows, map[string]any{"site": "A"})
+					}
+				} else {
+					if offset != 2000 || pin == nil || *pin != version {
+						t.Fatal("lost page or snapshot")
+					}
+					applied = last
+				}
+				return &client.IcebergPage{AppliedGroups: applied, TableUUID: table.TableUUID, Version: version, HasMore: calls == 1, Query: result}, nil
+			}
+			got, err := q.Execute(t.Context())
+			if calls != 2 || name == "valid" && (err != nil || got == nil || len(got.Rows) != 2000) || name != "valid" && (got != nil || !errors.Is(err, client.ErrIcebergReadChanged)) {
+				t.Fatalf("unexpected delivery calls=%d err=%v", calls, err)
+			}
+		})
+	}
+}
+
 func TestIcebergQueryRejectsUnsupportedProjectionWithStableCode(t *testing.T) {
 	for _, query := range []string{
 		`SELECT length(phone) AS digits FROM "lake"."a.b"."events"`,
@@ -186,7 +232,8 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 	}}}}
 	facts := commonmodels.MetaItemAncestors{Item: item, Ancestors: []commonmodels.MetaNode{{ID: 15, EngineID: 11, TenantID: 7, Name: "a.b", FullName: "a.b", NodeType: "namespace"}}}
 	checks, issues, pages := 0, 0, 0
-	filtered, ack := false, false
+	wantGroups, ack := 0, false
+	var unexpectedReceipt string
 	stopAt := 0
 	alias := "key"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -217,11 +264,13 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 			if json.NewDecoder(r.Body).Decode(&req) != nil || req.TableUUID != tableUUID || req.RuntimeEngineID != 9 || req.Target.EngineID != 11 || req.Develop == nil || req.Develop.SampleCredential != "addp_at_iceberg_fixture" || req.Develop.SourceVersions["11"] != "6" || req.ExecutionID != execution.String() {
 				t.Error("wrong operation proof")
 			}
-			if req.ExplicitProjection != (alias != "") || len(req.SourceSchema()) != 1 || len(req.FieldSelection) != 1 || req.FieldSelection[0] != (datatype.IcebergReadField{TableUUID: tableUUID, FieldID: 1, Name: "id", Type: datatype.FieldTypeBigInt, Alias: alias}) || req.Protection != (client.IcebergProtection{ItemFingerprint: commonmodels.GenerateItemFingerprint(11, item.FullName), State: client.IcebergUnmanaged}) {
+			if req.ExplicitProjection != (alias != "") || len(req.SourceSchema()) != max(1, wantGroups) || len(req.FieldSelection) != 1 || req.FieldSelection[0] != (datatype.IcebergReadField{TableUUID: tableUUID, FieldID: 1, Name: "id", Type: datatype.FieldTypeBigInt, Alias: alias}) || req.Protection != (client.IcebergProtection{ItemFingerprint: commonmodels.GenerateItemFingerprint(11, item.FullName), State: client.IcebergUnmanaged}) {
 				t.Error("missing frozen fields or owner proof")
 			}
-			if (req.Filter != nil) != filtered || filtered && (len(req.Filter.Groups) != 1 || req.Filter.Groups[0].Field.FieldID != 1 || req.Filter.Groups[0].Terms[0].Value.Text != "0") {
+			if (req.Filter != nil) != (wantGroups > 0) || wantGroups > 0 && (len(req.Filter.Groups) != wantGroups || req.Filter.Groups[0].Field.FieldID != 1 || req.Filter.Groups[0].Terms[0].Value.Text != "0") {
 				t.Error("missing or altered predicate")
+			} else if wantGroups == 2 && (req.Filter.Groups[1].Field.FieldID != 2 || req.Filter.Groups[1].Terms[0].Op != "is_null") {
+				t.Error("missing hidden group")
 			}
 			issues++
 			write(client.IcebergReadReference{ExecutionID: execution.String(), Reference: "execution-bound-ref"})
@@ -235,7 +284,20 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 			if label == "" {
 				label = "id"
 			}
-			write(client.IcebergPage{Filtered: ack, TableUUID: tableUUID, Version: plugin.IcebergReadVersion{MetadataLocation: "s3://fixture/table/metadata/v1", SnapshotID: 77}, Query: icebergResult(tableUUID, label, 1)})
+			var applied []client.IcebergAppliedGroup
+			if ack || wantGroups == 2 {
+				applied = []client.IcebergAppliedGroup{{FieldID: 1, Ops: []string{"ge"}}}
+				if ack && wantGroups == 2 {
+					applied = append(applied, client.IcebergAppliedGroup{FieldID: 2, Ops: []string{"is_null"}})
+				}
+			}
+			page := client.IcebergPage{AppliedGroups: applied, TableUUID: tableUUID, Version: plugin.IcebergReadVersion{MetadataLocation: "s3://fixture/table/metadata/v1", SnapshotID: 77}, Query: icebergResult(tableUUID, label, 1)}
+			if unexpectedReceipt != "" {
+				raw, _ := json.Marshal(page)
+				w.Write([]byte(unexpectedReceipt + string(raw[1:])))
+				return
+			}
+			write(page)
 		default:
 			t.Error("unexpected operation", r.URL.Path)
 			w.WriteHeader(404)
@@ -253,7 +315,7 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 		{Name: "id", Type: datatype.FieldTypeBigInt, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: tableUUID, FieldID: 1}},
 		{Name: "hidden", Type: datatype.FieldTypeString, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: tableUUID, FieldID: 2}},
 	})
-	for _, condition := range []string{`"id" > 0 AND "hidden" IS NULL`, `"id" > 0 OR true`, `"unknown" = 'secret'`} {
+	for _, condition := range []string{`"id" > 0 AND "hidden" IS NULL AND "id" > 1`, `"id" > 0 OR true`, `"unknown" = 'secret'`} {
 		sql := `SELECT * FROM "lake"."a.b"."events" WHERE ` + condition
 		if f, err := service.FreezeBinding(t.Context(), 7, 9, sql); f != nil || !errors.Is(err, errIcebergQueryUnsupported) || checks+issues+pages != 0 {
 			t.Fatalf("filter escaped admission: binding=%v err=%v", f, err)
@@ -261,6 +323,21 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 	}
 	service.SetProtectionGate(preparedServiceGateFixture{})
 	projectedSQL := `SELECT "id" AS "key" FROM "lake"."a.b"."events" LIMIT 10`
+	multiSQL := strings.Replace(projectedSQL, " LIMIT", ` WHERE "id" >= 0 AND "hidden" IS NULL LIMIT`, 1)
+	multi, err := service.FreezeBinding(t.Context(), 7, 9, multiSQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantGroups = 2
+	for _, complete := range []bool{false, true} {
+		ack = complete
+		got, err := service.ExecuteQuery(t.Context(), 7, multi, execution, 41, multiSQL, 30, 10, "addp_at_iceberg_fixture")
+		if (err == nil) != complete || (got != nil) != complete || complete && (len(got.Columns) != 1 || got.Columns[0] != "key") {
+			t.Fatalf("AND result with complete receipt=%t: %v", complete, err)
+		}
+	}
+	checks, issues, pages = 0, 0, 0
+	wantGroups, ack = 0, false
 	delete(schema, "fields")
 	for _, sql := range []string{projectedSQL, strings.Replace(projectedSQL, "\"id\" AS \"key\"", "*", 1)} {
 		if binding, err := service.FreezeBinding(t.Context(), 7, 9, sql); binding != nil || plugin.QueryErrorCodeOf(err) != plugin.QueryErrorCodeIcebergMetadataIncomplete || checks+issues+pages != 0 {
@@ -304,7 +381,7 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 	if result, err := service.ExecuteQuery(t.Context(), 7, projected, execution, 41, projectedSQL, 30, 10, "addp_at_iceberg_fixture"); err != nil || result == nil || result.Columns[0] != "key" || checks != 2 || issues != 1 || pages != 1 {
 		t.Fatalf("projected execution: checks=%d issues=%d pages=%d result=%t err=%v", checks, issues, pages, result != nil, err)
 	}
-	filtered = true
+	wantGroups = 1
 	filteredSQL := strings.Replace(projectedSQL, " LIMIT", ` WHERE "id" >= 0 LIMIT`, 1)
 	withFilter, err := service.FreezeBinding(t.Context(), 7, 9, filteredSQL)
 	if err != nil {
@@ -318,7 +395,14 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 			t.Fatalf("filter delivery ack=%t: %v", claimed, err)
 		}
 	}
-	filtered, ack = false, false
+	for _, prefix := range []string{`{"filtered":true,`, `{"value":"secret",`} {
+		unexpectedReceipt = prefix
+		if got, err := service.ExecuteQuery(t.Context(), 7, withFilter, execution, 41, filteredSQL, 30, 10, "addp_at_iceberg_fixture"); got != nil || !errors.Is(err, client.ErrManagerPreviewReadUnavailable) {
+			t.Fatalf("unexpected receipt accepted: %v", err)
+		}
+	}
+	unexpectedReceipt = ""
+	wantGroups, ack = 0, false
 	alias = ""
 	checks, issues, pages = 0, 0, 0
 	sql := `SELECT * FROM "lake"."a.b"."events" LIMIT 10`
