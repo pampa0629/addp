@@ -675,7 +675,25 @@ def workflow_snapshots(repository: Path, base: str, head: str, path: str) -> lis
     if sources[0] == sources[-1]:
         encoded = parsed_workflows((sources[0],))
         return [json.loads(encoded)[0], json.loads(encoded)[0]]
-    return json.loads(parsed_workflows(tuple(sources)))
+    return compare_selector_checkouts(path, json.loads(parsed_workflows(tuple(sources))))
+
+
+def compare_selector_checkouts(path: str, snapshots: list[dict | None]) -> list[dict | None]:
+    # Only the two selectors compare the synthetic PR merge with its first
+    # parent. Leave actual job checkouts and single-revision evidence intact.
+    selector = {PLATFORM_WORKFLOW: "platform-build-scope", RELEASE_WORKFLOW: "selection"}.get(path)
+    before, after = snapshots
+    if not selector or not before or not after:
+        return snapshots
+    old = before.get("jobs", {}).get(selector, {}).get("steps", [])
+    new = after.get("jobs", {}).get(selector, {}).get("steps", [])
+    if not old or not new or not re.fullmatch(r"actions/checkout@[0-9a-f]{40}", old[0].get("uses", "")):
+        return snapshots
+    depth = "${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 2 || 0 }}"
+    if (old[0].get("with") == {"fetch-depth": "0", "persist-credentials": "false"}
+            and new[0] == {**old[0], "with": {"fetch-depth": depth, "persist-credentials": "false"}}):
+        old[0]["with"]["fetch-depth"] = depth
+    return snapshots
 
 
 def connect_switch_inputs(command: str) -> tuple[str, str] | None:
@@ -1218,6 +1236,19 @@ if selector_path in files:
         return None
     function = functions[0]
     if not change:
+        # Checkout comparison is covered by preflight. Keep YAML parsing,
+        # the single-revision evidence path and any other callers visible.
+        for node in list(tree.body):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            if node.name == "compare_selector_checkouts" and not node.decorator_list:
+                tree.body.remove(node)
+            elif node.name == "workflow_snapshots" and isinstance(node.body[-1], ast.Return):
+                value = node.body[-1].value
+                if ast.unparse(value) == "compare_selector_checkouts(path, json.loads(parsed_workflows(tuple(sources))))":
+                    node.body[-1].value = value.args[1]
+        if any(isinstance(n, ast.Name) and n.id == "compare_selector_checkouts" for n in ast.walk(tree)):
+            return None
         # Only the literal list of isolated Platform recipes is covered by
         # the Make graph tests. Keep workflow parsing, callers and fallbacks.
         for helper in tree.body:

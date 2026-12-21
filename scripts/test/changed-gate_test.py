@@ -1614,12 +1614,12 @@ class ChangedGateTest(unittest.TestCase):
                 self.assertIn("expected two parents", failed.stderr)
                 self.assertEqual("", output.read_text())
 
-        def check_selection(head, scope, run, images):
+        def check_selection(head, scope, run, images, *, repository=self.repository):
             expectations = (f"scope={scope}\nbase={actual}\nplatform_checks={scope}\n", run, run, images)
             for (name, command), expected in zip(commands.items(), expectations, strict=True):
                 with self.subTest(selector=name, scope=scope):
                     output.write_text("")
-                    result = subprocess.run(command, cwd=self.repository, env=environment | {"ADDP_CI_HEAD": head},
+                    result = subprocess.run(command, cwd=repository, env=environment | {"ADDP_CI_HEAD": head},
                                             capture_output=True, text=True, check=True)
                     self.assertEqual(expected, result.stdout if name == "images" else output.read_text())
 
@@ -1630,17 +1630,17 @@ class ChangedGateTest(unittest.TestCase):
             for depth in (1, 2):
                 shallow = Path(directory) / str(depth)
                 git("clone", "-q", "-c", "advice.detachedHead=false", "--depth", str(depth), "--no-tags", self.repository.as_uri(), str(shallow))
-                output.write_text("")
-                result = subprocess.run(commands["platform"], cwd=shallow, env=environment,
-                                        text=True, capture_output=True)
                 if depth == 1:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("expected two parents", result.stderr)
-                    self.assertEqual(output.read_text(), "")
+                    for name, command in commands.items():
+                        with self.subTest(selector=name, depth=depth):
+                            output.write_text("")
+                            result = subprocess.run(command, cwd=shallow, env=environment,
+                                                    text=True, capture_output=True)
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertIn("expected two parents", result.stderr)
+                            self.assertEqual(output.read_text(), "")
                 else:
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn(f"base={actual}", output.read_text().splitlines())
-                    self.assertIn("platform_checks=documentation", output.read_text().splitlines())
+                    check_selection(merged, "documentation", "run=false\n", "\n", repository=shallow)
                     # test-platform-review also needs the recorded SHA:path,
                     # which can predate both parents of the tested merge.
                     source = f"{stale}:common/source.go"
@@ -1655,7 +1655,13 @@ class ChangedGateTest(unittest.TestCase):
         git("commit", "-qm", "rename a shared input")
         git("switch", "-q", "--detach", actual)
         git("merge", "--no-ff", "-qm", "GitHub merge result with removed source", "pr")
-        check_selection(git("rev-parse", "HEAD"), "full", "run=true\n", "system-backend,sample-backend\n")
+        mixed = git("rev-parse", "HEAD")
+        check_selection(mixed, "full", "run=true\n", "system-backend,sample-backend\n")
+        with tempfile.TemporaryDirectory() as directory:
+            git("clone", "-q", "-c", "advice.detachedHead=false", "--depth", "2", "--no-tags",
+                self.repository.as_uri(), directory)
+            check_selection(mixed, "full", "run=true\n", "system-backend,sample-backend\n",
+                            repository=Path(directory))
 
     def test_documentation_gate_checks_relative_targets_anchors_and_actions_references(self):
         path = "docs/spec/testing/scenarios/业务.md"

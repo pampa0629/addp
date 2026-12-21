@@ -1598,7 +1598,7 @@ class BuildRegistrationTest(unittest.TestCase):
             "      cdc_jvm: ${{ steps.go_workspace.outputs.cdc }}\n"
             "    steps:\n"
             "      - uses: actions/checkout@sha\n"
-            "        with:\n          fetch-depth: 0\n"
+            "        with:\n          fetch-depth: ${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 2 || 0 }}\n"
             "      - name: Select platform scope\n"
             "        id: scope\n"
             "        env:\n"
@@ -1654,6 +1654,8 @@ class BuildRegistrationTest(unittest.TestCase):
         self._write(
             ".github/workflows/release-and-t2-gates.yml",
             "jobs:\n"
+            "  selection:\n    steps:\n"
+            "      - uses: actions/checkout@sha\n        with:\n          fetch-depth: ${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 2 || 0 }}\n"
             "  cli-release-eligibility:\n"
             "    permissions:\n      actions: read\n"
             "    steps:\n"
@@ -1988,6 +1990,18 @@ class BuildRegistrationTest(unittest.TestCase):
                 self.assertIn(old, original)
                 workflow.write_text(original.replace(old, new, 1))
                 self.assertIn(error, MODULE.validate_registration(self.repository))
+
+    def test_selection_checkout_depth_is_limited_to_pr_merges(self):
+        for filename, job in (("platform-ci", "platform-build-scope"), ("release-and-t2-gates", "selection")):
+            workflow = self.repository / f".github/workflows/{filename}.yml"
+            original = workflow.read_text()
+            prefix, rest = original.split(f"  {job}:\n", 1)
+            for depth in ("&& 1 || 0", "&& 2 || 2", "&& 0 || 0"):
+                with self.subTest(job=job, depth=depth):
+                    workflow.write_text(prefix + f"  {job}:\n" + rest.replace("&& 2 || 0", depth, 1))
+                    self.assertTrue(any("selection must fetch both PR merge parents" in error
+                                        for error in MODULE.validate_registration(self.repository)))
+            workflow.write_text(original)
 
     def test_platform_checkout_and_image_selection_precede_preflight(self):
         workflow = self.repository / ".github/workflows/platform-ci.yml"
