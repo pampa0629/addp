@@ -1359,7 +1359,7 @@ def test_vector_geometry_groups_have_expected_counts_and_clear_display_names():
 def test_building_supplement_is_discoverable_with_optional_evidence_and_named_ports():
     specs = {item['id']: item for item in list_operators()}
     for name, required, optional in [
-        ('building_fusion', {'input_gdf', 'evidence_a', 'evidence_b'}, {'evidence_c'}),
+        ('building_fusion', {'input_gdf', 'evidence_a', 'evidence_b'}, {'evidence_c', 'report_coverage'}),
         ('building_split', {'input_gdf', 'candidates', 'evidence_a', 'evidence_b'}, {'evidence_c'}),
         ('building_supplement', {'input_gdf', 'candidate_a'}, {'candidate_b', 'candidate_c', 'candidate_d'}),
     ]:
@@ -1367,7 +1367,12 @@ def test_building_supplement_is_discoverable_with_optional_evidence_and_named_po
         assert op['execution_modes'] == ['workflow'] and op['effects'] == ['read']
         assert {p['name'] for p in op['parameters'] if p['required']} == required
         assert {p['name'] for p in op['parameters'] if not p['required']} == optional
-        assert all(p['param_type'] == 'input' for p in op['parameters'])
+        for param in op['parameters']:
+            if param['name'] == 'report_coverage':
+                assert param['param_type'] == 'param' and param['type'] == 'boolean'
+                assert param['default'] is False
+            else:
+                assert param['param_type'] == 'input'
         assert [port['name'] for port in op['output_ports']] == ['result', 'review']
 
 

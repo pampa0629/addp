@@ -35,11 +35,12 @@ func TestIntegrationMySQLManagerPreviewArtifactIdentity(t *testing.T) {
 			if tx.Error != nil {
 				t.Fatal(tx.Error)
 			}
-			t.Cleanup(func() {
+			// Roll back before t.Context is canceled and database/sql starts its own rollback.
+			defer func() {
 				if err := tx.Rollback().Error; err != nil {
 					t.Error(err)
 				}
-			})
+			}()
 			first := newResult()
 			if err := tx.Create(first).Error; err != nil {
 				t.Fatal(err)

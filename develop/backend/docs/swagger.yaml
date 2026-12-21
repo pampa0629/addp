@@ -2721,6 +2721,8 @@ definitions:
     properties:
       created:
         type: boolean
+      created_table_digest:
+        type: string
       target:
         $ref: '#/definitions/plugin.EngineCatalogPath'
     type: object

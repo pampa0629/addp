@@ -675,7 +675,25 @@ def workflow_snapshots(repository: Path, base: str, head: str, path: str) -> lis
     if sources[0] == sources[-1]:
         encoded = parsed_workflows((sources[0],))
         return [json.loads(encoded)[0], json.loads(encoded)[0]]
-    return json.loads(parsed_workflows(tuple(sources)))
+    return compare_selector_checkouts(path, json.loads(parsed_workflows(tuple(sources))))
+
+
+def compare_selector_checkouts(path: str, snapshots: list[dict | None]) -> list[dict | None]:
+    # Only the two selectors compare the synthetic PR merge with its first
+    # parent. Leave actual job checkouts and single-revision evidence intact.
+    selector = {PLATFORM_WORKFLOW: "platform-build-scope", RELEASE_WORKFLOW: "selection"}.get(path)
+    before, after = snapshots
+    if not selector or not before or not after:
+        return snapshots
+    old = before.get("jobs", {}).get(selector, {}).get("steps", [])
+    new = after.get("jobs", {}).get(selector, {}).get("steps", [])
+    if not old or not new or not re.fullmatch(r"actions/checkout@[0-9a-f]{40}", old[0].get("uses", "")):
+        return snapshots
+    depth = "${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 2 || 0 }}"
+    if (old[0].get("with") == {"fetch-depth": "0", "persist-credentials": "false"}
+            and new[0] == {**old[0], "with": {"fetch-depth": depth, "persist-credentials": "false"}}):
+        old[0]["with"]["fetch-depth"] = depth
+    return snapshots
 
 
 def connect_switch_inputs(command: str) -> tuple[str, str] | None:
@@ -968,7 +986,9 @@ if DEPLOYMENT_GUIDE in files and not build:
                     and ast.unparse(node.targets[0]) == "SCOPED_CI_CONTROL_FILES"
                     and isinstance(node.value, ast.Set)):
                 node.value.elts = [item for item in node.value.elts if not (
-                    isinstance(item, ast.Constant) and item.value == "scripts/ci/select-gate-by-paths.sh")]
+                    isinstance(item, ast.Constant) and item.value in {
+                        "scripts/ci/select-gate-by-paths.sh", "scripts/ci/check-quality-online-ci-registration_test.py",
+                    })]
         if consumer in {"runtime", "frontend-matrix", "frontend-paths", "platform-python",
                         "platform-checks", "go-workspace"}:
             # Platform does not set Release selection. Compare the shared
@@ -1218,11 +1238,39 @@ if selector_path in files:
         return None
     function = functions[0]
     if not change:
+        # Checkout comparison is covered by preflight. Keep YAML parsing,
+        # the single-revision evidence path and any other callers visible.
+        for node in list(tree.body):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            if node.name == "compare_selector_checkouts" and not node.decorator_list:
+                tree.body.remove(node)
+            elif node.name == "workflow_snapshots" and isinstance(node.body[-1], ast.Return):
+                value = node.body[-1].value
+                if ast.unparse(value) == "compare_selector_checkouts(path, json.loads(parsed_workflows(tuple(sources))))":
+                    node.body[-1].value = value.args[1]
+        if any(isinstance(n, ast.Name) and n.id == "compare_selector_checkouts" for n in ast.walk(tree)):
+            return None
         # Only the literal list of isolated Platform recipes is covered by
         # the Make graph tests. Keep workflow parsing, callers and fallbacks.
         for helper in tree.body:
             if not isinstance(helper, ast.FunctionDef) or helper.name != "release_reads_make_changes":
                 continue
+            # Only the complete set of extracted Online fixture targets can
+            # join the existing check. Keep the Make graph traversal visible.
+            online = ast.parse(
+                "{'test-online-core-runner', 'test-online-go-fixture-unit', "
+                "'test-online-engine-registration-unit', 'test-raster-source-permissions-unit'} <= changes",
+                mode="eval",
+            ).body
+            for guard in helper.body:
+                if (isinstance(guard, ast.If) and isinstance(guard.test, ast.BoolOp)
+                        and isinstance(guard.test.op, ast.Or) and len(guard.test.values) == 2):
+                    last = guard.test.values[-1]
+                    if (isinstance(last, ast.UnaryOp) and isinstance(last.op, ast.Not)
+                            and isinstance(last.operand, ast.BoolOp) and isinstance(last.operand.op, ast.Or)
+                            and len(last.operand.values) == 2 and ast.dump(last.operand.values[0]) == ast.dump(online)):
+                        last.operand = last.operand.values[1]
             for check in ast.walk(helper):
                 if not (isinstance(check, ast.Compare) and isinstance(check.left, ast.Name)
                         and check.left.id == "target" and len(check.ops) == 1
@@ -1693,11 +1741,12 @@ def release_reads_make_changes(gate, repository: Path, base: str, head: str, fil
     if "Makefile" not in files or RELEASE_WORKFLOW in files:
         return True
     changes = gate.scoped_make_changes(repository, base, head)
-    if not changes or not all(
+    if not changes or not ({"test-online-core-runner", "test-online-go-fixture-unit",
+                            "test-online-engine-registration-unit", "test-raster-source-permissions-unit"} <= changes or all(
         target in {"test-platform-checks", "test-platform-preflight", "test-python-ci-registration",
                    "test-raster-contour-fixture-unit", "test-raster-online-runner", "test-vector-topology-online-runner"}
         or re.fullmatch(r"test-raster-[a-z0-9-]+-preparation", target) for target in changes
-    ):
+    )):
         return True
     workflow = repository / RELEASE_WORKFLOW
     if not workflow.is_file():

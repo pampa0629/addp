@@ -233,10 +233,9 @@ test-manager-sgm-local: ## 人工运行本机隔离 ARM64 SGM 页面验收（非
 	@python3 scripts/test/manager-sgm-local-gate.py $(SGM_LOCAL_ARGS)
 
 .PHONY: test-manager-sgm-local-runner
-test-manager-sgm-local-runner: ## 验证 SGM 本机隔离准入、Compose 所有权及清理契约
+test-manager-sgm-local-runner: test-online-go-fixture-unit ## 验证 SGM 本机隔离准入、Compose 所有权及清理契约
 	@node --check --input-type=module < console/frontend/e2e/online/manager-sgm-local.spec.js
 	@python3 -m unittest scripts/test/manager-sgm-local-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
 
 .PHONY: test-model3d-workflow
 test-model3d-workflow: ## 运行 Model3D Runtime 格式边界和 GLB 发布校验测试
@@ -591,11 +590,10 @@ test-common-ftp: test-common-ftp-unit ## 独占官方 FTP/FTPS 协议准入与�
 	@bash scripts/test/common-ftp-gate.sh
 
 .PHONY: test-ftp-online-runner
-test-ftp-online-runner: test-online-dispatcher-unit test-online-registration-unit ## FTP 普通 User 页面验收与 Hosted 隔离生命周期回归
+test-ftp-online-runner: test-online-dispatcher-unit test-online-registration-unit test-online-go-fixture-unit ## FTP 普通 User 页面验收与 Hosted 隔离生命周期回归
 	@python3 -m unittest scripts/test/ftp-consumer-flow-online_test.py scripts/test/online-hosted-ftp-gate_test.py scripts/test/online-file-model-nfs-fixture_test.py scripts/test/online-file-model-minio-fixture_test.py
 	@node --check console/frontend/e2e/online/ftp-consumer-flow.spec.js
 	@bash -n scripts/test/online-hosted-ftp-gate.sh
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
 
 .PHONY: test-common-starrocks test-common-starrocks-unit
 test-common-starrocks-unit: ## StarRocks 准入夹具归属、脱敏、清理及共享只读拒绝边界
@@ -608,11 +606,10 @@ test-common-starrocks: ## 独占官方 StarRocks 验证原生目录、精度及�
 	@bash scripts/test/common-starrocks-gate.sh
 
 .PHONY: test-starrocks-online-runner
-test-starrocks-online-runner: test-online-dispatcher-unit test-online-registration-unit ## 验证 StarRocks 只读页面验收、原生边界及 Hosted 隔离清理
+test-starrocks-online-runner: test-online-dispatcher-unit test-online-registration-unit test-online-go-fixture-unit ## 验证 StarRocks 只读页面验收、原生边界及 Hosted 隔离清理
 	@python3 -m unittest scripts/test/starrocks-consumer-flow-online_test.py scripts/test/online-hosted-starrocks-gate_test.py
 	@node --check console/frontend/e2e/online/readonly-sql-consumer-flow.spec.js
 	@bash -n scripts/test/online-hosted-analytic-sql-gate.sh
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
 
 .PHONY: test-common-gaussdb test-common-gaussdb-unit
 test-common-gaussdb-unit: ## GaussDB 只读能力、独立驱动与标准入口确定性验证
@@ -767,10 +764,9 @@ test-orchestrator-online-runner: ## 验证 Orchestrator Online 故障、权限�
 test-vector-pmtiles-online-syntax:
 	@node --check console/frontend/e2e/online/vector-pmtiles-workflow.spec.js
 
-test-vector-pmtiles-online-runner: test-vector-pmtiles-online-syntax test-online-dispatcher-unit test-online-registration-unit ## 验证 PMTiles T4 场景、物理夹具与隔离生命周期
+test-vector-pmtiles-online-runner: test-vector-pmtiles-online-syntax test-online-dispatcher-unit test-online-registration-unit test-online-go-fixture-unit ## 验证 PMTiles T4 场景、物理夹具与隔离生命周期
 	@bash -n scripts/test/online-hosted-vector-pmtiles-gate.sh
 	@python3 -m unittest scripts/test/vector-pmtiles-workflow-online_test.py scripts/test/online-vector-pmtiles-fixture_test.py scripts/test/online-hosted-vector-pmtiles-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
 
 .PHONY: test-raster-contour-fixture-unit
 test-raster-contour-fixture-unit:
@@ -781,10 +777,9 @@ test-raster-contour-fixture-unit:
 test-vector-topology-online-syntax:
 	@node --check console/frontend/e2e/online/vector-topology-persistence.spec.js
 
-test-vector-topology-online-runner: test-vector-topology-online-syntax test-online-dispatcher-unit test-online-registration-unit test-raster-contour-fixture-unit ## 验证构面、几何修复、严格吸附、面叠面缝悬点线叠自叠及普通User的Hosted隔离生命周期
+test-vector-topology-online-runner: test-vector-topology-online-syntax test-online-dispatcher-unit test-online-registration-unit test-raster-contour-fixture-unit test-online-go-fixture-unit ## 验证构面、几何修复、严格吸附、面叠面缝悬点线叠自叠及普通User的Hosted隔离生命周期
 	@bash -n scripts/test/online-hosted-topology-gate.sh
 	@python3 -m unittest scripts/test/vector-topology-persistence-online_test.py scripts/test/online-vector-topology-fixture_test.py scripts/test/online-hosted-topology-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
 
 .PHONY: test-vector-zonal-statistics-online-runner
 test-vector-zonal-statistics-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit ## 验证矢量分区统计独立 T4、完整 GeoPackage 与隔离生命周期
@@ -839,9 +834,9 @@ test-raster-flow-length-d8-online-runner: test-gate-selection-unit test-raster-l
 .PHONY: test-raster-flow-accumulation-area-d8-online-runner
 test-raster-flow-accumulation-area-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit test-raster-lineage-observer-unit test-raster-flow-accumulation-area-d8-preparation ## 验证D8 汇流面积独立 T4、完整 COG 与隔离生命周期
 
-# Full Execution runs the parent in test-raster-focal-neighborhood-preparation.
+# Execution and both Online aggregates run the parent in test-raster-focal-neighborhood-preparation.
 # Focused targets still run their own permission subtest.
-override raster_source_subtest = $(if $(filter test-execution-online-ci-runner,$(MAKECMDGOALS)),,cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run '$(1)' -count=1)
+override raster_source_subtest = $(if $(filter test-execution-online-ci-runner test-online-core-runner test-online-runner,$(MAKECMDGOALS)),,cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run '$(1)' -count=1)
 
 .PHONY: test-raster-flow-accumulation-area-d8-preparation
 test-raster-flow-accumulation-area-d8-preparation:
@@ -885,10 +880,9 @@ test-raster-surface-area-preparation:
 test-raster-sight-orthogonal-online-runner: test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit test-raster-sight-orthogonal-scenario-unit ## 验证16成功、40双语拒绝、776次CSV/COG全检与600秒生命周期
 
 .PHONY: test-raster-sight-orthogonal-scenario-unit
-test-raster-sight-orthogonal-scenario-unit:
+test-raster-sight-orthogonal-scenario-unit: test-online-go-fixture-unit
 	@bash -n scripts/test/online-hosted-raster-sight-orthogonal-gate.sh
 	@python3 -m unittest scripts/test/raster-sight-orthogonal-persistence-online_test.py scripts/test/online-raster-sight-orthogonal-fixture_test.py scripts/test/online-hosted-raster-sight-orthogonal-gate_test.py scripts/test/raster-viewshed-persistence-online_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
 
 .PHONY: test-raster-viewshed-online-runner
 test-raster-viewshed-online-runner: test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit test-raster-viewshed-preparation ## 验证16条三态COG、36次双语拒绝、712次全检与600秒生命周期
@@ -975,10 +969,13 @@ test-raster-focal-variety-preparation:
 
 # Local fixtures only. Formal Hosted runs remain separate manual jobs.
 .PHONY: test-raster-focal-neighborhood-preparation
-test-raster-focal-neighborhood-preparation:
+.PHONY: test-raster-source-permissions-unit
+test-raster-source-permissions-unit:
+	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation' -count=1
+
+test-raster-focal-neighborhood-preparation: test-raster-source-permissions-unit
 	@python3 -m unittest scripts/test/raster-focal-circle-persistence-online_test.py scripts/test/raster-focal-circle-orthogonal-persistence-online_test.py scripts/test/raster-focal-square-seven-persistence-online_test.py
 	@python3 -m unittest scripts/test/raster-focal-percentiles-persistence-online_test.py scripts/test/online-hosted-raster-focal-percentiles-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation' -count=1
 
 .PHONY: test-raster-focal-circle-online-runner
 test-raster-focal-circle-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit ## 验证分类种类数18成功100失败1971全检及600秒隔离生命周期
@@ -991,10 +988,9 @@ test-raster-focal-circle-orthogonal-online-runner: test-raster-lineage-observer-
 	@python3 -m unittest scripts/test/raster-focal-circle-orthogonal-persistence-online_test.py scripts/test/online-raster-focal-circle-orthogonal-fixture_test.py scripts/test/online-hosted-raster-focal-circle-orthogonal-gate_test.py
 
 .PHONY: test-raster-focal-circle-weighted-online-runner
-test-raster-focal-circle-weighted-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit ## 验证加权圆窗27成功72失败2322全检及600秒隔离生命周期
+test-raster-focal-circle-weighted-online-runner: test-raster-source-permissions-unit test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit ## 验证加权圆窗27成功72失败2322全检及600秒隔离生命周期
 	@bash -n scripts/test/online-hosted-raster-focal-circle-weighted-gate.sh
 	@python3 -m unittest scripts/test/raster-focal-circle-weighted-persistence-online_test.py scripts/test/online-raster-focal-circle-weighted-fixture_test.py scripts/test/online-hosted-raster-focal-circle-weighted-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation' -count=1
 
 .PHONY: test-raster-boundary-clean-two-rounds-online-runner
 test-raster-boundary-clean-two-rounds-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit test-raster-boundary-clean-two-rounds-preparation ## 验证边界清理两轮12成功32失败462全检及600秒隔离生命周期
@@ -1359,10 +1355,9 @@ test-raster-disk-pressure-preparation:
 	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-disk-pressure)
 
 .PHONY: test-raster-nibble-capacity-online-runner
-test-raster-nibble-capacity-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit ## 验证分类蚕食容量矩阵、资源采样、完整成果与隔离生命周期
+test-raster-nibble-capacity-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit test-online-go-fixture-unit ## 验证分类蚕食容量矩阵、资源采样、完整成果与隔离生命周期
 	@bash -n scripts/test/online-hosted-raster-nibble-capacity-gate.sh
 	@python3 -m unittest scripts/test/raster-nibble-capacity-online_test.py scripts/test/online-raster-nibble-capacity-fixture_test.py scripts/test/online-hosted-raster-nibble-capacity-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
 
 .PHONY: test-raster-nibble-online-runner
 test-raster-nibble-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit ## 验证分类蚕食持久化及隔离生命周期
@@ -1396,10 +1391,9 @@ test-raster-workflow-online-runner: ## 验证栅格工作流 Online runner 的�
 	@python3 -m unittest scripts/test/online-hosted-raster-gate_test.py
 	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run '^TestRasterBranchLineageFixtureIsExclusiveToMainWorkflow$$' -count=1
 
-test-raster-online-runner: test-raster-slope-orthogonal-online-runner test-raster-aspect-orthogonal-online-runner test-raster-hillshade-orthogonal-online-runner test-raster-sight-orthogonal-online-runner test-raster-viewshed-online-runner test-raster-workflow-online-runner test-raster-image-export-online-runner test-raster-boundary-clean-online-runner test-raster-thin-online-runner test-raster-fill-depressions-online-runner test-raster-flow-direction-d8-online-runner test-raster-flow-accumulation-d8-online-runner test-raster-drainage-basins-d8-online-runner test-raster-flow-length-d8-online-runner test-raster-flow-accumulation-area-d8-online-runner test-raster-distance-to-stream-d8-online-runner test-raster-hand-d8-online-runner test-raster-curvature-online-runner test-raster-profile-curvature-online-runner test-raster-cut-fill-online-runner test-raster-surface-area-online-runner test-raster-line-of-sight-online-runner test-raster-tangential-curvature-online-runner test-raster-plan-curvature-online-runner test-raster-tpi-online-runner test-raster-tri-online-runner test-raster-roughness-online-runner test-raster-twi-online-runner test-raster-spi-online-runner test-raster-sieve-online-runner test-raster-focal-percentile-online-runner test-raster-focal-variety-online-runner test-raster-focal-circle-online-runner test-raster-focal-circle-orthogonal-online-runner test-raster-focal-circle-weighted-online-runner test-raster-boundary-clean-two-rounds-online-runner test-raster-region-group-online-runner test-raster-focal-weighted-mean-online-runner test-raster-focal-weighted-stddev-online-runner test-raster-focal-weighted-sum-online-runner test-raster-proximity-rectangular-online-runner test-raster-proximity-orthogonal-online-runner test-raster-sieve-protected-online-runner test-raster-sieve-area-online-runner test-raster-flow-length-upstream-d8-online-runner test-raster-stream-order-d8-online-runner test-raster-stream-shreve-d8-online-runner test-raster-stream-to-vector-d8-online-runner test-raster-stream-link-d8-online-runner test-raster-flow-accumulation-weighted-d8-online-runner test-raster-watershed-d8-online-runner test-raster-subcatchments-d8-online-runner test-raster-snap-pour-points-online-runner test-raster-disk-pressure-online-runner test-raster-proximity-online-runner test-vector-zonal-statistics-online-runner test-raster-focal-mode-online-runner test-raster-band-recommendation-online-runner test-raster-statistics-percentile-online-runner test-raster-statistics-percentiles-online-runner test-raster-zonal-percentile-online-runner test-raster-zonal-percentiles-online-runner test-raster-zonal-class-frequency-online-runner test-raster-zonal-weighted-online-runner test-raster-zonal-weighted-stddev-online-runner test-vector-zonal-percentile-online-runner test-vector-zonal-percentiles-online-runner test-raster-sample-points-online-runner test-raster-sample-points-bilinear-online-runner test-vector-zonal-class-frequency-online-runner test-raster-sample-lines-online-runner test-raster-interpolate-idw-online-runner test-raster-interpolate-idw-min-points-online-runner test-raster-interpolate-idw-max-points-online-runner test-raster-interpolate-idw-power-online-runner test-raster-point-density-online-runner test-raster-line-density-online-runner test-raster-line-density-weighted-online-runner test-raster-line-kernel-density-online-runner test-raster-point-kernel-density-online-runner test-raster-point-density-weighted-online-runner test-raster-focal-percentiles-online-runner test-raster-focal-square-seven-online-runner test-vector-zonal-weighted-online-runner test-vector-zonal-weighted-stddev-online-runner test-vector-zonal-area-weighted-online-runner test-vector-zonal-area-weighted-stddev-online-runner test-raster-nibble-online-runner test-raster-nibble-capacity-online-runner test-raster-focal-statistics-online-runner test-raster-zonal-statistics-online-runner test-vector-rasterize-online-runner test-online-dispatcher-unit test-online-registration-unit test-raster-contour-fixture-unit ## 验证栅格 T4 场景、物理夹具与隔离生命周期
+test-raster-online-runner: test-raster-slope-orthogonal-online-runner test-raster-aspect-orthogonal-online-runner test-raster-hillshade-orthogonal-online-runner test-raster-sight-orthogonal-online-runner test-raster-viewshed-online-runner test-raster-workflow-online-runner test-raster-image-export-online-runner test-raster-boundary-clean-online-runner test-raster-thin-online-runner test-raster-fill-depressions-online-runner test-raster-flow-direction-d8-online-runner test-raster-flow-accumulation-d8-online-runner test-raster-drainage-basins-d8-online-runner test-raster-flow-length-d8-online-runner test-raster-flow-accumulation-area-d8-online-runner test-raster-distance-to-stream-d8-online-runner test-raster-hand-d8-online-runner test-raster-curvature-online-runner test-raster-profile-curvature-online-runner test-raster-cut-fill-online-runner test-raster-surface-area-online-runner test-raster-line-of-sight-online-runner test-raster-tangential-curvature-online-runner test-raster-plan-curvature-online-runner test-raster-tpi-online-runner test-raster-tri-online-runner test-raster-roughness-online-runner test-raster-twi-online-runner test-raster-spi-online-runner test-raster-sieve-online-runner test-raster-focal-percentile-online-runner test-raster-focal-variety-online-runner test-raster-focal-circle-online-runner test-raster-focal-circle-orthogonal-online-runner test-raster-focal-circle-weighted-online-runner test-raster-boundary-clean-two-rounds-online-runner test-raster-region-group-online-runner test-raster-focal-weighted-mean-online-runner test-raster-focal-weighted-stddev-online-runner test-raster-focal-weighted-sum-online-runner test-raster-proximity-rectangular-online-runner test-raster-proximity-orthogonal-online-runner test-raster-sieve-protected-online-runner test-raster-sieve-area-online-runner test-raster-flow-length-upstream-d8-online-runner test-raster-stream-order-d8-online-runner test-raster-stream-shreve-d8-online-runner test-raster-stream-to-vector-d8-online-runner test-raster-stream-link-d8-online-runner test-raster-flow-accumulation-weighted-d8-online-runner test-raster-watershed-d8-online-runner test-raster-subcatchments-d8-online-runner test-raster-snap-pour-points-online-runner test-raster-disk-pressure-online-runner test-raster-proximity-online-runner test-vector-zonal-statistics-online-runner test-raster-focal-mode-online-runner test-raster-band-recommendation-online-runner test-raster-statistics-percentile-online-runner test-raster-statistics-percentiles-online-runner test-raster-zonal-percentile-online-runner test-raster-zonal-percentiles-online-runner test-raster-zonal-class-frequency-online-runner test-raster-zonal-weighted-online-runner test-raster-zonal-weighted-stddev-online-runner test-vector-zonal-percentile-online-runner test-vector-zonal-percentiles-online-runner test-raster-sample-points-online-runner test-raster-sample-points-bilinear-online-runner test-vector-zonal-class-frequency-online-runner test-raster-sample-lines-online-runner test-raster-interpolate-idw-online-runner test-raster-interpolate-idw-min-points-online-runner test-raster-interpolate-idw-max-points-online-runner test-raster-interpolate-idw-power-online-runner test-raster-point-density-online-runner test-raster-line-density-online-runner test-raster-line-density-weighted-online-runner test-raster-line-kernel-density-online-runner test-raster-point-kernel-density-online-runner test-raster-point-density-weighted-online-runner test-raster-focal-percentiles-online-runner test-raster-focal-square-seven-online-runner test-vector-zonal-weighted-online-runner test-vector-zonal-weighted-stddev-online-runner test-vector-zonal-area-weighted-online-runner test-vector-zonal-area-weighted-stddev-online-runner test-raster-nibble-online-runner test-raster-nibble-capacity-online-runner test-raster-focal-statistics-online-runner test-raster-zonal-statistics-online-runner test-vector-rasterize-online-runner test-online-dispatcher-unit test-online-registration-unit test-raster-contour-fixture-unit test-online-go-fixture-unit ## 验证栅格 T4 场景、物理夹具与隔离生命周期
 	@bash -n scripts/test/online-hosted-raster-polygonize-gate.sh
 	@python3 -m unittest scripts/test/raster-polygonize-persistence-online_test.py scripts/test/online-raster-polygonize-fixture_test.py scripts/test/online-hosted-raster-polygonize-gate_test.py scripts/test/raster-contour-persistence-online_test.py scripts/test/online-raster-minio-fixture_test.py scripts/test/raster-workflow-capacity-online_test.py scripts/test/online-raster-capacity-fixture_test.py scripts/test/online-hosted-raster-capacity-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
 
 HDFS_ONLINE_TEST_ARGS ?=
 .PHONY: test-iceberg-online-runner
@@ -1410,11 +1404,10 @@ test-iceberg-online-runner: ## 校验 Iceberg 浏览器、独占部署与临时�
 	@cd system/backend && go test ./cmd/online-test-fixture -run TestIcebergOnlineIdentity -count=1
 
 .PHONY: test-hdfs-online-runner
-test-hdfs-online-runner: test-online-registration-unit ## 验证 HDFS Spark 及 MySQL/Doris 页面 T4、物理夹具与隔离生命周期
-	@python3 -m unittest -v scripts/test/hdfs-spark-consumer-flow-online_test.py scripts/test/spark-table-consumer-online_test.py scripts/test/online-hdfs-spark-fixture_test.py scripts/test/online-hosted-hdfs-gate_test.py scripts/test/online-engine-registration_test.py $(HDFS_ONLINE_TEST_ARGS)
+test-hdfs-online-runner: test-online-registration-unit test-online-go-fixture-unit ## 验证 HDFS Spark 及 MySQL/Doris 页面 T4、物理夹具与隔离生命周期
+	@python3 -m unittest -v scripts/test/hdfs-spark-consumer-flow-online_test.py scripts/test/spark-table-consumer-online_test.py scripts/test/online-hdfs-spark-fixture_test.py scripts/test/online-hosted-hdfs-gate_test.py $(HDFS_ONLINE_TEST_ARGS)
 	@node --check --input-type=module < console/frontend/e2e/online/hdfs-spark-consumer-flow.spec.js
 	@node --check --input-type=module < console/frontend/e2e/online/spark-multicluster.spec.js
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
 
 .PHONY: test-elasticsearch-online-runner
 test-elasticsearch-online-runner: ## 验证 ES Spark T4 场景、物理夹具与隔离生命周期
@@ -1431,20 +1424,18 @@ test-node-metrics-online-runner: test-node-metrics-online-syntax test-online-reg
 	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run Metrics -count=1
 
 .PHONY: test-quality-online-runner
-test-quality-online-runner: ## 验证 Quality Hosted 准备、身份、事件及退出清理契约
+test-quality-online-runner: test-online-go-fixture-unit ## 验证 Quality Hosted 准备、身份、事件及退出清理契约
 	@python3 scripts/ci/check-quality-bounded-recovery.py --repository "$(CURDIR)"
 	@python3 -m unittest scripts/test/quality-dynamic-binding-online_test.py scripts/test/quality-bounded-recovery-online_test.py scripts/test/quality-bounded-recovery-faults_test.py scripts/test/quality-online-fixture_test.py scripts/test/online-quality-postgres-fixture_test.py scripts/test/online-hosted-quality-gate_test.py scripts/ci/check-quality-online-ci-registration_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
 
 .PHONY: test-transfer-online-runner
 .PHONY: test-transfer-online-syntax
 test-transfer-online-syntax:
 	@node --check --input-type=module < console/frontend/e2e/online/transfer-relational-sql-etl.spec.js
 
-test-transfer-online-runner: test-transfer-online-syntax test-online-registration-unit ## 验证 Transfer Hosted 身份、只读预检、场景与清理契约
+test-transfer-online-runner: test-transfer-online-syntax test-online-registration-unit test-online-go-fixture-unit ## 验证 Transfer Hosted 身份、只读预检、场景与清理契约
 	@bash -n business/scripts/online-transfer-relational-sql-etl-fixture.sh
 	@python3 -m unittest scripts/test/online-hosted-transfer-gate_test.py scripts/test/online-transfer-relational-sql-etl-fixture_test.py scripts/test/transfer-relational-sql-etl-online_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
 	@cd transfer/backend && GOWORK=off go test ./internal/planner -run '^TestHostedWriteFailureTaskContract$$' -count=1
 
 .PHONY: test-transfer-continuous-online-runner
@@ -1458,11 +1449,10 @@ test-transfer-cdc-source-guard: ## 以真实 JVM 验证 CDC 签名、连接截�
 test-transfer-connect-management: ## 用独占 Connect 和 PostgreSQL 验证运维停采与连接权限
 	@bash scripts/test/transfer-connect-management-gate.sh
 
-test-transfer-continuous-online-runner: test-transfer-cdc-source-guard ## 验证连续任务 Hosted 生命周期、业务事实、事件与故障安全契约
+test-transfer-continuous-online-runner: test-transfer-cdc-source-guard test-online-engine-registration-unit test-online-go-fixture-unit ## 验证连续任务 Hosted 生命周期、业务事实、事件与故障安全契约
 	@node --check --input-type=module < console/frontend/e2e/online/continuous-execution-events.spec.js
 	@bash -n business/scripts/online-continuous-fixture.sh scripts/test/online-hosted-continuous-gate.sh
-	@python3 -m unittest scripts/test/transfer-continuous-events-online_test.py scripts/test/continuous-execution-faults_test.py scripts/test/online-continuous-fixture_test.py scripts/test/online-hosted-continuous-gate_test.py scripts/test/online-engine-registration_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
+	@python3 -m unittest scripts/test/transfer-continuous-events-online_test.py scripts/test/continuous-execution-faults_test.py scripts/test/online-continuous-fixture_test.py scripts/test/online-hosted-continuous-gate_test.py
 
 .PHONY: test-infra-object-barrier-postgres
 test-infra-object-barrier-postgres: ## 用独占 PG 验证新建目标的领取观察屏障并自动清理
@@ -1492,12 +1482,11 @@ test-meta-scan-claim-online-runner: ## 验证单次 Meta 扫描 Hosted 租约与
 	@python3 -m unittest scripts/test/meta-scan-claim-online_test.py scripts/test/standard-document-storage-online_test.py
 
 .PHONY: test-pg-authorization-online-runner
-test-pg-authorization-online-runner: test-online-registration-unit test-online-dispatcher-unit ## 验证 PG 源授权 Online 场景、隔离和清理
+test-pg-authorization-online-runner: test-online-registration-unit test-online-dispatcher-unit test-online-go-fixture-unit ## 验证 PG 源授权 Online 场景、隔离和清理
 	@python3 -m unittest scripts/test/metadata-refresh-scope-online_test.py
 	@node --check --input-type=module < console/frontend/e2e/online/pg-source-authorization.spec.js
 	@bash -n scripts/test/online-hosted-pg-authorization-gate.sh business/scripts/online-metric-postgres-fixture.sh
-	@python3 -m unittest scripts/test/pg-source-authorization-online_test.py scripts/test/online-hosted-pg-authorization-gate_test.py scripts/test/online-engine-registration_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
+	@python3 -m unittest scripts/test/pg-source-authorization-online_test.py scripts/test/online-hosted-pg-authorization-gate_test.py
 
 .PHONY: test-dameng-source-grants-local test-dameng-source-grants-runner
 test-dameng-source-grants-local: ## 在本机 ARM64 Docker 运行达梦隔离授权跨服务技术验收
@@ -1520,10 +1509,9 @@ test-tidb-online-runner: ## 验证 TiDB 跨服务消费、节点授权、源端�
 	@bash -n scripts/test/online-hosted-tidb-gate.sh && bash -n business/scripts/online-tidb-consumer-fixture.sh
 	@python3 -m unittest scripts/test/online-tidb-consumer-fixture_test.py scripts/test/tidb-node-read-online_test.py scripts/test/relational-consumer-flow-online_test.py
 
-test-opengauss-online-runner: test-online-registration-unit ## 验证 openGauss 精确授权准备、关系消费及 Hosted 隔离清理
+test-opengauss-online-runner: test-online-registration-unit test-online-go-fixture-unit ## 验证 openGauss 精确授权准备、关系消费及 Hosted 隔离清理
 	@bash -n scripts/test/online-hosted-opengauss-gate.sh business/scripts/online-opengauss-consumer-fixture.sh
-	@python3 -m unittest -v scripts/test/relational-consumer-flow-online_test.py scripts/test/online-hosted-opengauss-gate_test.py scripts/test/online-opengauss-consumer-fixture_test.py scripts/test/online-engine-registration_test.py $(OPENGAUSS_ONLINE_TEST_ARGS)
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
+	@python3 -m unittest -v scripts/test/relational-consumer-flow-online_test.py scripts/test/online-hosted-opengauss-gate_test.py scripts/test/online-opengauss-consumer-fixture_test.py $(OPENGAUSS_ONLINE_TEST_ARGS)
 
 
 # Shared Online regressions have one owner; GNU Make executes each dependency once.
@@ -1534,25 +1522,29 @@ test-gate-selection-unit:
 	@python3 -m unittest scripts/test/changed-gate_test.py
 test-raster-lineage-observer-unit:
 	@python3 -m unittest scripts/test/online-raster-lineage_test.py
-test-online-registration-unit:
-	@python3 -m unittest scripts/test/online-engine-registration_test.py
+test-online-registration-unit: test-online-engine-registration-unit
 	@python3 -m unittest scripts/ci/check-online-ci-registration_test.py
 	@python3 scripts/ci/check-online-ci-registration.py --repository "$(CURDIR)"
 
-.NOTPARALLEL: test-catalog-domain-online-runner test-execution-online-ci-runner test-graph-online-runner test-manager-online-runner test-online-runner test-raster-online-runner test-security-online-runner test-vector-pmtiles-online-runner test-vector-topology-online-runner test-node-metrics-online-runner test-transfer-online-runner test-highgo-online-runner test-platform-administrator-online-runner test-dev-lifecycle test-infra-runtime-log-lifecycle
+.NOTPARALLEL: test-catalog-domain-online-runner test-execution-online-ci-runner test-graph-online-runner test-manager-online-runner test-online-runner test-online-core-runner test-raster-online-runner test-security-online-runner test-vector-pmtiles-online-runner test-vector-topology-online-runner test-node-metrics-online-runner test-transfer-online-runner test-highgo-online-runner test-platform-administrator-online-runner test-dev-lifecycle test-infra-runtime-log-lifecycle
 
-test-online-runner: test-iceberg-online-runner test-dameng-source-grants-runner test-oceanbase-online-runner test-tidb-online-runner test-redis-core-online-runner test-notebook-storage-online-runner test-meta-scan-claim-online-runner test-ontology-online-runner test-opengauss-online-runner test-execution-retention-online-runner test-execution-events-pagination-runner test-catalog-domain-online-runner test-workflow-runtime-health-online-runner test-sql-pool-online-runner test-starrocks-online-runner test-ftp-online-runner test-common-gaussdb-unit test-security-online-runner test-highgo-online-runner test-pg-authorization-online-runner test-transfer-continuous-online-runner test-transfer-online-runner test-node-metrics-online-runner test-platform-administrator-online-runner test-hdfs-online-runner test-raster-online-runner test-vector-pmtiles-online-runner test-vector-topology-online-runner test-elasticsearch-online-runner test-orchestrator-online-runner test-manager-online-runner test-quality-online-runner test-online-dispatcher-unit test-online-registration-unit ## 运行 Online 分发器和预检器的确定性测试
+.PHONY: test-online-core-runner test-online-go-fixture-unit test-online-engine-registration-unit
+test-online-go-fixture-unit:
+	@cd system/backend && GOWORK=off go test -v ./cmd/online-test-fixture
+test-online-engine-registration-unit:
+	@python3 -m unittest scripts/test/online-engine-registration_test.py
+
+test-online-runner: test-online-core-runner test-raster-online-runner ## 运行 Online 分发器和预检器的确定性测试
+test-online-core-runner: test-gate-selection-unit test-iceberg-online-runner test-dameng-source-grants-runner test-oceanbase-online-runner test-tidb-online-runner test-redis-core-online-runner test-notebook-storage-online-runner test-meta-scan-claim-online-runner test-ontology-online-runner test-opengauss-online-runner test-execution-retention-online-runner test-execution-events-pagination-runner test-catalog-domain-online-runner test-workflow-runtime-health-online-runner test-sql-pool-online-runner test-starrocks-online-runner test-ftp-online-runner test-common-gaussdb-unit test-security-online-runner test-highgo-online-runner test-pg-authorization-online-runner test-transfer-continuous-online-runner test-transfer-online-runner test-node-metrics-online-runner test-platform-administrator-online-runner test-hdfs-online-runner test-vector-pmtiles-online-runner test-vector-topology-online-runner test-elasticsearch-online-runner test-orchestrator-online-runner test-manager-online-runner test-quality-online-runner test-online-dispatcher-unit test-online-registration-unit test-online-go-fixture-unit
 	@python3 -m unittest scripts/test/redis-consumer-flow-online_test.py scripts/test/online-hosted-redis-gate_test.py scripts/test/online-redis-consumer-fixture_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
 	@python3 -m unittest scripts/test/compose-public-origin-online_test.py scripts/test/online-hosted-public-origin-gate_test.py
-	@python3 -m unittest scripts/test/online-preflight_test.py scripts/test/online-host-gate_test.py scripts/test/online-hosted-metric-gate_test.py scripts/test/online-security-owner-fixture_test.py scripts/test/online-owner-managed-kingbase-gate_test.py scripts/test/online-engine-registration_test.py scripts/test/online-engine-fixture_test.py scripts/test/online-workbench-mysql-fixture_test.py scripts/test/online-kingbase-consumer-fixture_test.py scripts/test/online-transfer-insert-only-fixture_test.py scripts/test/online-security-transfer-fixture_test.py scripts/test/consumer-engine-recovery-online_test.py scripts/test/consumer-process-stability-online_test.py scripts/test/module-registry-recovery-online_test.py scripts/test/online-hosted-module-registry-gate_test.py scripts/test/transfer-insert-only-mysql-online_test.py scripts/test/metric-service-revision-lifecycle-online_test.py scripts/test/standard-model-reference-deletion-online_test.py scripts/test/enterprise-catalog-publishing-online_test.py scripts/test/workbench-service-consumption-online_test.py scripts/test/manager-hybrid-search-online_test.py
+	@python3 -m unittest scripts/test/online-preflight_test.py scripts/test/online-host-gate_test.py scripts/test/online-hosted-metric-gate_test.py scripts/test/online-security-owner-fixture_test.py scripts/test/online-owner-managed-kingbase-gate_test.py scripts/test/online-engine-fixture_test.py scripts/test/online-workbench-mysql-fixture_test.py scripts/test/online-kingbase-consumer-fixture_test.py scripts/test/online-transfer-insert-only-fixture_test.py scripts/test/online-security-transfer-fixture_test.py scripts/test/consumer-engine-recovery-online_test.py scripts/test/consumer-process-stability-online_test.py scripts/test/module-registry-recovery-online_test.py scripts/test/online-hosted-module-registry-gate_test.py scripts/test/transfer-insert-only-mysql-online_test.py scripts/test/metric-service-revision-lifecycle-online_test.py scripts/test/standard-model-reference-deletion-online_test.py scripts/test/enterprise-catalog-publishing-online_test.py scripts/test/workbench-service-consumption-online_test.py scripts/test/manager-hybrid-search-online_test.py
 
 
 .PHONY: test-ontology-online-runner
-test-ontology-online-runner: ## 核验本体发布与受保护单记录 Agent 场景的协议和隔离生命周期
+test-ontology-online-runner: test-online-go-fixture-unit ## 核验本体发布与受保护单记录 Agent 场景的协议和隔离生命周期
 	@bash -n scripts/test/online-hosted-ontology-gate.sh
 	@python3 -m unittest scripts/test/ontology-revision-lifecycle-online_test.py scripts/test/ontology-agent-protection-online_test.py scripts/test/online-hosted-ontology-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
 
 .PHONY: test-sql-pool-local test-sql-pool-online-runner
 test-sql-pool-local: check-node-runtime ## 在本机隔离验收 MySQL 页面超时与恢复
@@ -2101,7 +2093,7 @@ test-manager-tiff-metadata-grant-runner:
 	@python3 -m unittest scripts/test/manager-tiff-metadata-grant-online_test.py
 
 test-manager-online-runner: test-manager-online-syntax test-online-registration-unit test-manager-sgm-local-runner test-manager-tiff-metadata-grant-runner ## 验证 Manager 私有成果 Online 场景、物理夹具与 Hosted 生命周期
-	@python3 -m unittest scripts/test/manager-netcdf-online_test.py scripts/test/manager-grib-online_test.py scripts/test/manager-envi-online_test.py scripts/test/online-engine-registration_test.py scripts/test/metadata-refresh-scope-online_test.py
+	@python3 -m unittest scripts/test/manager-netcdf-online_test.py scripts/test/manager-grib-online_test.py scripts/test/manager-envi-online_test.py scripts/test/metadata-refresh-scope-online_test.py
 	@python3 -m unittest scripts/test/manager-filegdb-online_test.py scripts/test/manager-filegdb-export-online_test.py scripts/test/manager-upload-initial-online_test.py
 	@python3 -m unittest scripts/test/manager-orc-online_test.py scripts/test/manager-avro-online_test.py scripts/test/manager-feather-online_test.py scripts/test/manager-delimited-online_test.py
 	@python3 -m unittest scripts/test/manager-kml-export-online_test.py
@@ -2117,9 +2109,8 @@ test-highgo-online-syntax:
 	@node --check --input-type=module < console/frontend/e2e/online/highgo-consumer-flow.spec.js
 	@node --check --input-type=module < console/frontend/e2e/online/highgo-sql-timeout.spec.js
 
-test-highgo-online-runner: test-highgo-online-syntax test-online-dispatcher-unit test-online-registration-unit ## 验证瀚高 Online 场景、普通身份、物理夹具和 Hosted 隔离清理
+test-highgo-online-runner: test-highgo-online-syntax test-online-dispatcher-unit test-online-registration-unit test-online-go-fixture-unit ## 验证瀚高 Online 场景、普通身份、物理夹具和 Hosted 隔离清理
 	@python3 -m unittest scripts/test/highgo-consumer-flow-online_test.py scripts/test/online-highgo-consumer-fixture_test.py scripts/test/online-hosted-highgo-gate_test.py scripts/test/highgo-sql-timeout-online_test.py scripts/test/online-hosted-starrocks-gate_test.py scripts/test/online-hosted-ftp-gate_test.py scripts/test/online-hosted-gaussdb-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
 
 .PHONY: test-common-neo4j
 test-common-neo4j: ## 独占 Neo4j 验证只读范围证明、图结果与拒绝边界
@@ -2211,17 +2202,15 @@ test-catalog-domain-online-runner: test-catalog-browser-local-runner test-online
 	@node --check console/frontend/e2e/catalog-domain-overview.spec.js
 
 .PHONY: test-execution-retention-online-runner
-test-execution-retention-online-runner: test-online-dispatcher-unit test-online-registration-unit ## 验证租户执行概览只读评估及30天事件清理的 Hosted 准入、断言与清理
+test-execution-retention-online-runner: test-online-dispatcher-unit test-online-registration-unit test-online-go-fixture-unit ## 验证租户执行概览只读评估及30天事件清理的 Hosted 准入、断言与清理
 	@bash -n scripts/test/online-hosted-execution-retention-gate.sh
 	@python3 -m unittest scripts/test/execution-retention-readonly-online_test.py scripts/test/execution-events-retention-online_test.py scripts/test/execution-retention-hourly-online_test.py scripts/test/online-hosted-execution-retention-gate_test.py
-	@cd system/backend && GOWORK=off go test -v ./cmd/online-test-fixture
 
 .PHONY: test-execution-events-pagination-runner test-execution-event-pagination-fixture
-test-execution-events-pagination-runner: test-online-dispatcher-unit test-online-registration-unit ## 验证租户大事件分页、截断及真实入口验收守卫
+test-execution-events-pagination-runner: test-online-dispatcher-unit test-online-registration-unit test-online-go-fixture-unit ## 验证租户大事件分页、截断及真实入口验收守卫
 	@bash -n scripts/test/online-hosted-event-pagination-gate.sh
 	@python3 -m unittest scripts/test/execution-events-pagination-online_test.py scripts/test/online-hosted-event-pagination-gate_test.py
 	@cd common && GOWORK=off go test ../scripts/test/execution-event-pagination-fixture_test.go -count=1 -v
-	@cd system/backend && GOWORK=off go test -v ./cmd/online-test-fixture
 	@node --check console/frontend/e2e/online/execution-events-pagination.spec.js
 
 test-execution-event-pagination-fixture: ## 仅显式隔离Hosted生成Common真实写入事件夹具
@@ -2254,10 +2243,9 @@ test-monitor-http-local-runner: ## 验证本地 Python HTTP 产品准入、预�
 .PHONY: test-raster-slope-orthogonal-online-runner test-raster-slope-orthogonal-scenario-unit
 test-raster-slope-orthogonal-online-runner: test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit test-raster-slope-orthogonal-scenario-unit ## 验证16条坡度COG、36次双语拒绝、712次全检与600秒生命周期
 
-test-raster-slope-orthogonal-scenario-unit:
+test-raster-slope-orthogonal-scenario-unit: test-online-go-fixture-unit
 	@bash -n scripts/test/online-hosted-raster-slope-orthogonal-gate.sh
 	@python3 -m unittest scripts/test/raster-slope-orthogonal-persistence-online_test.py scripts/test/online-raster-slope-orthogonal-fixture_test.py scripts/test/online-hosted-raster-slope-orthogonal-gate_test.py scripts/test/raster-sight-orthogonal-persistence-online_test.py scripts/test/raster-viewshed-persistence-online_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
 
 .PHONY: test-raster-aspect-orthogonal-online-runner test-raster-aspect-orthogonal-scenario-unit
 test-raster-aspect-orthogonal-online-runner: test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit test-raster-aspect-orthogonal-scenario-unit ## 验证坡向 Hosted 的固定矩阵、归档与隔离登记

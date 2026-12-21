@@ -53,8 +53,19 @@ def verify(probe, path):
             return False
 
     probe.wait(ready, "StarRocks TLS", 100, interval=1)
-    port = int(fixture.inspect("container", name)["NetworkSettings"]["Ports"]["9030/tcp"][0]["HostPort"])
-    password = json.loads((path / "connection.json").read_text())["reader_password"]
+    # Docker can reassign the published port when the fixture restarts for TLS.
+    mapping = fixture.owned("container", name, json.loads((path / "state.json").read_text()))["NetworkSettings"]["Ports"]["9030/tcp"]
+    if len(mapping) != 1 or mapping[0]["HostIp"] != "127.0.0.1":
+        raise RuntimeError("random loopback-only SQL binding required")
+    port = int(mapping[0]["HostPort"])
+    descriptor = path / "connection.json"
+    connection = json.loads(descriptor.read_text())
+    connection["port"] = port
+    descriptor.write_text(json.dumps(connection))
+    subprocess.run(
+        ["go", "test", "./engine/plugins/starrocks", "-run", "^TestIntegrationTLSGrantTarget$", "-count=1", "-v"],
+        cwd=fixture.ROOT / "common", env=dict(os.environ, GOWORK="off", ADDP_STARROCKS_INTEGRATION="1"), check=True)
+    password = connection["reader_password"]
     source = dict(catalog="sr", engine_id=32, version=1, engine_type="starrocks", host="127.0.0.1", port=port,
                   database="addp_acceptance", user="fixture_reader", jdbc_host="host.docker.internal",
                   jdbc_user="fixture_reader", server_certificate_sha256=trino.certificate_fingerprint(path / "cert"))

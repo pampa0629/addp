@@ -2,10 +2,14 @@ package engineaccess
 
 import (
 	"context"
+	"errors"
+	"strconv"
 	"testing"
 	"time"
 
+	commonapi "github.com/addp/common/api"
 	shared "github.com/addp/common/authorization"
+	"github.com/addp/common/client"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
 	"github.com/google/uuid"
@@ -23,6 +27,20 @@ func exerciseObjectPreviewVisibility(t *testing.T, db *gorm.DB, service *Service
 		if err != nil || !result.Matches(request) || result.Targets[0].Visible != visible || result.Targets[0].ContentReadable != readable {
 			t.Fatalf("object visibility want=%v/%v result=%+v err=%v", visible, readable, result, err)
 		}
+		if target.Segments[len(target.Segments)-1].Term == "file" {
+			req := SourceReadCheckRequest{Targets: request.Targets}
+			if facts.Boundary.FileComposition.ImageFormat() && facts.Boundary.FileComposition.Format == "tiff" {
+				engine, err := service.repository.engine(ctx, actor.TenantID, int64(target.EngineID), false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.ExpectedSource = &client.ManagerFileExpectedSource{EngineVersion: strconv.FormatInt(engine.Version, 10), FileComposition: *facts.Boundary.FileComposition}
+			}
+			got, err := service.ObserveCurrentSourceRead(authenticatedManagerReadRequest(ctx, service, credential), credential, req)
+			if readable && (got == nil || err != nil) || !readable && (got != nil || !errors.Is(err, commonapi.ErrForbidden)) {
+				t.Fatalf("file read want=%v, got=%+v err=%v", readable, got, err)
+			}
+		}
 	}
 	check(false, false)
 	command := CreateIndependentGrantInput{Actor: actor, EngineID: int64(target.EngineID), RequestID: uuid.New(), CatalogPath: target, ItemFingerprint: facts.ItemFingerprint, ExpectedBoundaryHash: *facts.BoundaryHash, RecipientType: "user", RecipientID: reader.PrincipalID, Action: shared.SourceAccessMetadataRead, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "Object metadata visibility fixture"}
@@ -34,6 +52,9 @@ func exerciseObjectPreviewVisibility(t *testing.T, db *gorm.DB, service *Service
 	read := command
 	read.RequestID = uuid.New()
 	read.Action = shared.SourceAccessRead
+	if facts.SingleFileRead != nil {
+		read.ExpectedBoundaryHash = facts.SingleFileRead.BoundaryHash
+	}
 	content, err := service.CreateIndependentGrant(ctx, read)
 	if err != nil {
 		t.Fatalf("issue read Grant: %v", err)
@@ -63,16 +84,24 @@ func exerciseObjectPreviewVisibility(t *testing.T, db *gorm.DB, service *Service
 	check(false, false)
 	service.WithAuthorizationFactsReader(original)
 	for _, action := range []string{shared.SourceAccessMetadataRead, shared.SourceAccessRead} {
-		command.Action = action
+		if action == shared.SourceAccessRead {
+			command = read
+		}
+		// Issuance and the first authenticated read must both fit before
+		// expiry. Identity resolution alone can take more than two seconds.
 		var expiry time.Time
-		if err := db.Raw("SELECT clock_timestamp()+interval '2 seconds'").Scan(&expiry).Error; err != nil {
+		if err := db.Raw("SELECT clock_timestamp()+interval '4 seconds'").Scan(&expiry).Error; err != nil {
 			t.Fatal(err)
 		}
 		command.RequestID = uuid.New()
 		command.ExpiryMode = shared.SharingExpiryAtTime
 		command.ExpiresAt = &expiry
-		if _, err := service.CreateIndependentGrant(ctx, command); err != nil {
-			t.Fatal(err)
+		issued, err := service.CreateIndependentGrant(ctx, command)
+		if err != nil {
+			t.Fatalf("issue timed %s Grant expiring at %s: %v", action, expiry, err)
+		}
+		if issued == nil || issued.ExpiresAt == nil || !issued.ExpiresAt.Equal(expiry) || !issued.GrantedAt.Before(expiry) {
+			t.Fatalf("%s Grant did not preserve the requested future expiry %s", action, expiry)
 		}
 		check(true, action == shared.SourceAccessRead)
 		if err := db.Exec("SELECT pg_sleep(GREATEST(0,EXTRACT(EPOCH FROM (?::timestamptz-clock_timestamp())))+0.03)", expiry).Error; err != nil {

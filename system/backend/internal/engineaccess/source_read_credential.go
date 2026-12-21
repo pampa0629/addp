@@ -120,7 +120,7 @@ func (r *Repository) observePreparedSourceRules(ctx context.Context, action stri
 				}
 			} else {
 				for _, binding := range bindings {
-					if !commonexecution.ManagerFileSourceComposition(engine.EngineType, binding.FileComposition) {
+					if !commonexecution.ManagerCurrentFileSourceComposition(engine.EngineType, binding.FileComposition) {
 						return commonapi.ErrForbidden
 					}
 				}

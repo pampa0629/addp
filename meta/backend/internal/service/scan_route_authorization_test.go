@@ -53,7 +53,7 @@ func (p *routeSource) OpenContent(_ context.Context, _ plugin.ConnectionInfo, ta
 }
 
 func TestScanRouteAuthorization(t *testing.T) {
-	// These are Meta proofs. System separately applies engine restrictions (e.g. FTP models only).
+	// These are Meta proofs. System separately applies engine restrictions (e.g. NFS-only containers).
 	for _, kind := range []string{"nfs", "ftp", "minio"} {
 		for _, group := range []struct {
 			samples     string
@@ -205,6 +205,11 @@ func exerciseScanRoute(t *testing.T, kind, ext string, wantProof, deep bool) {
 			t.Fatalf("%s lost metadata target: %v", step, err)
 		}
 		_, proofErr := f.ProvePrimaryTarget(entry.Path)
+		if kind == "ftp" && (ext == "csv" || ext == "parquet") {
+			if f.SingleFileRead == nil || f.SingleFileRead.FileComposition.Format != ext || f.SingleFileRead.BoundaryHash == *f.BoundaryHash {
+				t.Fatalf("%s: missing independent content proof", step)
+			}
+		}
 		if ext == "blocked.glb" {
 			if p.ranges != 0 || proofErr == nil {
 				t.Fatal("out-of-scope GLB read or admitted")

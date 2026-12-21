@@ -309,73 +309,79 @@ func TestCatalogFulfillmentServiceAgainstMySQL(t *testing.T) {
 			}
 		}
 	})
-	t.Run("HDFS file read and metadata visibility", func(t *testing.T) {
-		path := engineplugin.FileItemPath(87, "visibility/orders.csv")
-		sibling := engineplugin.FileItemPath(87, "sibling/orders.csv")
-		facts := hdfsSingleFileFacts(t, path, "csv")
-		other := hdfsSingleFileFacts(t, sibling, "csv")
-		metadata, err := facts.MetadataBinding()
-		if err != nil {
-			t.Fatal(err)
-		}
-		current := facts.SingleFileRead
-		source := userProvenance{PrincipalID: confirmer.PrincipalID, MembershipID: confirmer.MembershipID, AuthorizationVersion: confirmer.AuthorizationVersion}
-		operator, reason := actorFor(50001), "read HDFS files"
-		navigation := NewService(repo, func(e *models.Engine) bool { return e.EngineType == "hdfs" }).
-			WithAuthorizationFactsReader(bindingFactsReaderFunc(func(_ context.Context, tenant uint, fp string) (*authorizationfacts.AuthorizationFacts, error) {
-				if tenant != 7 || fp != current.ItemFingerprint {
-					t.Fatal("unexpected HDFS navigation target")
-				}
-				return facts, nil
-			}))
-		root := engineplugin.EngineCatalogRootPath(engineplugin.FileCatalogModel(), path.EngineID)
-		q := shared.SourceNavigationCheckRequest{Targets: []engineplugin.EngineCatalogPath{root}}
-		for _, directory := range []bool{false, true} {
-			target := path
-			grant := sourceGrant{RequestID: uuid.New(), ApprovalMode: approvalModeIndependent, TenantID: 7, EngineID: int64(path.EngineID),
-				RecipientType: "user", RecipientID: confirmer.PrincipalID, Action: shared.SourceAccessRead, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: &reason,
-				OperatorPrincipalID: operator.PrincipalID, OperatorMembershipID: operator.MembershipID, OperatorAuthorizationVersion: operator.AuthorizationVersion}
-			if directory {
-				target.Segments = target.Segments[:2]
-				recursive := false
-				grant.NodeRecursive = &recursive
-			} else {
-				grant.ItemFingerprint, grant.BoundaryHash = current.ItemFingerprint, current.BoundaryHash
-				grant.FileComposition, err = json.Marshal(current.FileComposition)
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			grant.CatalogPath, err = json.Marshal(target)
+	for _, fixture := range []struct {
+		id   uint
+		kind string
+	}{{87, "hdfs"}, {82, "ftp"}} {
+		id, kind := fixture.id, fixture.kind
+		t.Run(kind+" file read and metadata visibility", func(t *testing.T) {
+			path := engineplugin.FileItemPath(id, "table-files/orders.csv")
+			sibling := engineplugin.FileItemPath(id, "sibling/orders.csv")
+			facts := hdfsSingleFileFacts(t, path, "csv")
+			other := hdfsSingleFileFacts(t, sibling, "csv")
+			metadata, err := facts.MetadataBinding()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.transaction(ctx, func(tx *Repository) error { return tx.insertSourceGrant(ctx, &grant) }); err != nil {
-				t.Fatal(err)
-			}
-			check := func(active bool) {
-				t.Helper()
-				rules, err := repo.queryCurrentSourceRules(ctx, sourceReadRequest{TenantID: 7, Source: source, Action: shared.SourceAccessRead},
-					[]engineplugin.EngineCatalogPath{path, path, sibling}, []sourceRuleTarget{{Binding: *current, Action: shared.SourceAccessRead}, {Binding: metadata, WholeReadHash: current.BoundaryHash, Action: shared.SourceAccessMetadataRead}, {Binding: *other.SingleFileRead, Action: shared.SourceAccessRead}})
-				if err != nil || len(rules.Targets) != 3 || rules.Targets[0].Covered != active || rules.Targets[1].Covered != active || rules.Targets[2].Covered {
-					t.Fatalf("directory=%v active=%v: %+v, %v", directory, active, rules, err)
-				}
-				if !directory {
-					got, err := navigation.observeNavigation(ctx, q, false, func(*Repository) (navigationSubject, error) {
-						return navigationSubject{tenant: 7, source: source, expiresAt: time.Now().Add(time.Minute)}, nil
-					})
-					if err != nil || !got.MatchesNavigation(q) || got.Targets[0].Visible != active {
-						t.Fatalf("HDFS navigation active=%v: %+v, %v", active, got, err)
+			current := facts.SingleFileRead
+			source := userProvenance{PrincipalID: confirmer.PrincipalID, MembershipID: confirmer.MembershipID, AuthorizationVersion: confirmer.AuthorizationVersion}
+			operator, reason := actorFor(50001), "read table files"
+			navigation := NewService(repo, func(e *models.Engine) bool { return e.EngineType == kind }).
+				WithAuthorizationFactsReader(bindingFactsReaderFunc(func(_ context.Context, tenant uint, fp string) (*authorizationfacts.AuthorizationFacts, error) {
+					if tenant != 7 || fp != current.ItemFingerprint {
+						t.Fatal("unexpected table file navigation target")
+					}
+					return facts, nil
+				}))
+			root := engineplugin.EngineCatalogRootPath(engineplugin.FileCatalogModel(), path.EngineID)
+			q := shared.SourceNavigationCheckRequest{Targets: []engineplugin.EngineCatalogPath{root}}
+			for _, directory := range []bool{false, true} {
+				target := path
+				grant := sourceGrant{RequestID: uuid.New(), ApprovalMode: approvalModeIndependent, TenantID: 7, EngineID: int64(path.EngineID),
+					RecipientType: "user", RecipientID: confirmer.PrincipalID, Action: shared.SourceAccessRead, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: &reason,
+					OperatorPrincipalID: operator.PrincipalID, OperatorMembershipID: operator.MembershipID, OperatorAuthorizationVersion: operator.AuthorizationVersion}
+				if directory {
+					target.Segments = target.Segments[:2]
+					recursive := false
+					grant.NodeRecursive = &recursive
+				} else {
+					grant.ItemFingerprint, grant.BoundaryHash = current.ItemFingerprint, current.BoundaryHash
+					grant.FileComposition, err = json.Marshal(current.FileComposition)
+					if err != nil {
+						t.Fatal(err)
 					}
 				}
+				grant.CatalogPath, err = json.Marshal(target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := repo.transaction(ctx, func(tx *Repository) error { return tx.insertSourceGrant(ctx, &grant) }); err != nil {
+					t.Fatal(err)
+				}
+				check := func(active bool) {
+					t.Helper()
+					rules, err := repo.queryCurrentSourceRules(ctx, sourceReadRequest{TenantID: 7, Source: source, Action: shared.SourceAccessRead},
+						[]engineplugin.EngineCatalogPath{path, path, sibling}, []sourceRuleTarget{{Binding: *current, Action: shared.SourceAccessRead}, {Binding: metadata, WholeReadHash: current.BoundaryHash, Action: shared.SourceAccessMetadataRead}, {Binding: *other.SingleFileRead, Action: shared.SourceAccessRead}})
+					if err != nil || len(rules.Targets) != 3 || rules.Targets[0].Covered != active || rules.Targets[1].Covered != active || rules.Targets[2].Covered {
+						t.Fatalf("directory=%v active=%v: %+v, %v", directory, active, rules, err)
+					}
+					if !directory {
+						got, err := navigation.observeNavigation(ctx, q, false, func(*Repository) (navigationSubject, error) {
+							return navigationSubject{tenant: 7, source: source, expiresAt: time.Now().Add(time.Minute)}, nil
+						})
+						if err != nil || !got.MatchesNavigation(q) || got.Targets[0].Visible != active {
+							t.Fatalf("table file navigation active=%v: %+v, %v", active, got, err)
+						}
+					}
+				}
+				check(true)
+				if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: operator, EngineID: grant.EngineID, RequestID: grant.RequestID, Reason: "withdraw table file read"}); err != nil {
+					t.Fatal(err)
+				}
+				check(false)
 			}
-			check(true)
-			if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: operator, EngineID: grant.EngineID, RequestID: grant.RequestID, Reason: "withdraw HDFS read"}); err != nil {
-				t.Fatal(err)
-			}
-			check(false)
-		}
-	})
+		})
+	}
 	t.Run("Redis keyspace read and metadata visibility", func(t *testing.T) {
 		path := engineplugin.KeyspacePath(89)
 		facts := directReadFacts(t, path)

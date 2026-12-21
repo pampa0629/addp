@@ -79,7 +79,7 @@
 
 先核实存储准入、字段 ID 和投影，再核对两端执行与撤权。
 
-<a id="iceberg-字段演进与-security-保护审查"></a><a id="aws-s3-准入核查"></a><a id="iceberg-字段身份与保护复核"></a><a id="minio-hosted-字段演进与保护复核"></a><a id="develop-纳管与旧执行回读"></a><a id="develop-直接字段冻结与全列读取隔离"></a><a id="system-读取范围核验"></a><a id="develop-双引擎直接字段投影"></a><a id="本机-console-双引擎直接投影复验"></a><a id="meta-命名空间快捷扫描复验"></a><a id="rustfs-单表临时凭据"></a>[Iceberg来源与字段保护](Iceberg来源与字段保护.md) · <a id="develop-双引擎条件过滤"></a>[Develop 双引擎条件过滤](Iceberg来源与字段保护.md#develop-双引擎条件过滤)
+<a id="iceberg-字段演进与-security-保护审查"></a><a id="aws-s3-准入核查"></a><a id="iceberg-字段身份与保护复核"></a><a id="minio-hosted-字段演进与保护复核"></a><a id="develop-纳管与旧执行回读"></a><a id="develop-直接字段冻结与全列读取隔离"></a><a id="system-读取范围核验"></a><a id="develop-双引擎直接字段投影"></a><a id="本机-console-双引擎直接投影复验"></a><a id="meta-命名空间快捷扫描复验"></a><a id="rustfs-单表临时凭据"></a>[Iceberg来源与字段保护](Iceberg来源与字段保护.md) · <a id="develop-双引擎条件过滤"></a>[Develop 双引擎条件过滤](Iceberg来源与字段保护.md#develop-双引擎条件过滤) · [本机 Console 条件过滤复验](Iceberg来源与字段保护.md#本机-console-条件过滤复验)
 
 ## Hosted 身份与交付
 
