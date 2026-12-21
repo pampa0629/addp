@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"reflect"
 	"time"
 
+	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/execution"
 	commonrepo "github.com/addp/common/repository"
 	"github.com/addp/common/scheduler"
@@ -20,6 +22,7 @@ import (
 const (
 	healthJob   = "health-check"
 	metadataJob = "metadata-refresh"
+	lineageJob  = "lineage-replay"
 )
 
 type periodicJob struct {
@@ -27,18 +30,30 @@ type periodicJob struct {
 	location   *time.Location
 	registered func() bool
 	service    *RegisteredServiceService
+	lineage    *QueryServiceService
 	db         *gorm.DB
 }
 
 // The common scheduler wakes both replicas every minute, including between
 // sparse cron ticks so an incomplete run can be resumed after session loss.
-func (s *RegisteredServiceService) ScheduleMaintenance(ctx context.Context, runner scheduler.Scheduler, db *gorm.DB, location *time.Location, registered func() bool, health, metadata string) error {
+func (s *RegisteredServiceService) ScheduleMaintenance(ctx context.Context, runner scheduler.Scheduler, db *gorm.DB, location *time.Location, registration *commonClient.ModuleRegistrationLifecycle, health, metadata string, lineage *QueryServiceService) error {
 	for _, job := range []periodicJob{
-		{healthJob, health, location, registered, s, db},
-		{metadataJob, metadata, location, registered, s, db},
+		{name: healthJob, cron: health, service: s},
+		{name: metadataJob, cron: metadata, service: s},
+		{name: lineageJob, cron: "* * * * *", lineage: lineage},
 	} {
+		job.db, job.registered, job.location = db, registration.IsRegistered, location
 		if err := runner.Schedule(ctx, job.name, "* * * * *", job.run); err != nil {
 			return err
+		}
+		if job.name == lineageJob && registration != nil {
+			go func() {
+				if registration.WaitUntilRegistered(ctx) == nil {
+					if err := job.run(ctx, job.name); err != nil && ctx.Err() == nil {
+						log.Printf("initial lineage replay failed: %v", err)
+					}
+				}
+			}()
 		}
 	}
 	return nil
@@ -87,6 +102,9 @@ func (j periodicJob) resume(ctx context.Context, db *gorm.DB, now time.Time) err
 }
 
 func (j periodicJob) candidates(db *gorm.DB) *gorm.DB {
+	if j.name == lineageJob {
+		return db.Model(&models.QueryService{})
+	}
 	q := db.Model(&models.RegisteredService{}).Where("status = ?", "active")
 	if j.name == metadataJob {
 		q = q.Where("service_type IN ?", []string{"wms", "wfs", "wmts", "ogc_api"})
@@ -95,6 +113,9 @@ func (j periodicJob) candidates(db *gorm.DB) *gorm.DB {
 }
 
 func (j periodicJob) process(ctx context.Context, db *gorm.DB, p *models.MaintenanceProgress) error {
+	if j.name == lineageJob {
+		return j.replayLineage(ctx, db, p)
+	}
 	for p.LastID < p.UpperID && ctx.Err() == nil && j.registered() {
 		var item models.RegisteredService
 		err := j.candidates(db).Select("id", "tenant_id", "service_name", "service_type", "endpoint_url", "health_check_url", "auth_type", "auth_config").Where("id > ? AND id <= ?", p.LastID, p.UpperID).Order("id").Take(&item).Error
@@ -177,4 +198,38 @@ func sameTarget(current, original *models.RegisteredService) bool {
 	return current.Status == "active" && current.ServiceType == original.ServiceType &&
 		current.EndpointURL == original.EndpointURL && current.HealthCheckURL == original.HealthCheckURL &&
 		current.AuthType == original.AuthType && reflect.DeepEqual(current.AuthConfig, original.AuthConfig)
+}
+
+// RecordServicePublication also runs on definition writes. Meta deduplicates
+// owner facts and rejects stale versions. A crash may replay the unfinished
+// page. A rejected fact must not starve the rest of this or later pages.
+func (j periodicJob) replayLineage(ctx context.Context, db *gorm.DB, p *models.MaintenanceProgress) error {
+	repo := repository.NewQueryServiceRepository(db)
+	var first error
+	for p.LastID < p.UpperID && ctx.Err() == nil && j.registered() {
+		rows, err := repo.ListLineagePublications(ctx, p.LastID, p.UpperID, 100)
+		if err != nil {
+			return errors.Join(first, err)
+		}
+		if len(rows) == 0 {
+			return errors.Join(first, advance(db, p, p.UpperID))
+		}
+		for i := range rows {
+			if ctx.Err() != nil || !j.registered() {
+				return errors.Join(first, ctx.Err())
+			}
+			if err := j.lineage.recordLineagePublication(ctx, &rows[i]); err != nil && first == nil {
+				first = fmt.Errorf("service %d: %w", rows[i].ID, err)
+			}
+		}
+		if ctx.Err() != nil || !j.registered() {
+			return errors.Join(first, ctx.Err())
+		}
+		last := int64(rows[len(rows)-1].ID)
+		if err := advance(db, p, last); err != nil {
+			return errors.Join(first, err)
+		}
+		p.LastID = last
+	}
+	return first
 }

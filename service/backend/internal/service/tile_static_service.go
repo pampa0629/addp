@@ -17,7 +17,7 @@ import (
 	"github.com/addp/service/internal/models"
 )
 
-type StaticTileEngineClient interface {
+type TileEngineClient interface {
 	GetEngineForTenant(context.Context, uint, uint) (*commonModels.Engine, error)
 }
 
@@ -28,7 +28,7 @@ type StaticTile struct {
 }
 
 type StaticTileService struct {
-	systemClient   StaticTileEngineClient
+	systemClient   TileEngineClient
 	protectionGate interface {
 		BeginCatalogPath(context.Context, uint, enginePlugin.EnginePlugin, enginePlugin.EngineCatalogPath) (func(), error)
 	}
@@ -40,7 +40,7 @@ func (s *StaticTileService) SetProtectionGate(gate interface {
 	s.protectionGate = gate
 }
 
-func NewStaticTileService(systemClient StaticTileEngineClient) *StaticTileService {
+func NewStaticTileService(systemClient TileEngineClient) *StaticTileService {
 	return &StaticTileService{systemClient: systemClient}
 }
 

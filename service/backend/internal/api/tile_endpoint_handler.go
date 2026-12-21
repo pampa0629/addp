@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/addp/common/logger"
@@ -19,11 +20,15 @@ import (
 
 // TileEndpointHandler 处理瓦片服务的公开端点
 type TileEndpointHandler struct {
+	cacheWrites        sync.WaitGroup
 	tileServiceService tileServiceLookup
 	staticTileService  staticTileReader
 	dynamicTileService *service.DynamicTileService
 	tileCacheService   *service.TileCacheService
 }
+
+// WaitForCacheWrites runs after HTTP handlers have drained.
+func (h *TileEndpointHandler) WaitForCacheWrites() { h.cacheWrites.Wait() }
 
 type tileServiceLookup interface {
 	CheckServingEngine(context.Context, *models.TileService, string) error
@@ -160,16 +165,19 @@ func (h *TileEndpointHandler) serveTile(c *gin.Context, tileService *models.Tile
 		tileData = staticTile.Data
 	} else if layer.LayerType == "dynamic" {
 		// 动态瓦片：检查缓存 → 实时生成 → 保存缓存
-		endProtection, protectionErr := h.dynamicTileService.BeginProtectedRead(ctx, tileService.TenantID, layer)
+		read, protectionErr := h.dynamicTileService.BeginProtectedRead(ctx, tileService.TenantID, layer)
 		if protectionErr != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to protect tile source"})
 			return
 		}
-		protectionOwnedByCacheWrite := false
+		var cacheWrite func()
 		defer func() {
-			if !protectionOwnedByCacheWrite {
-				endProtection()
+			if cacheWrite != nil {
+				h.cacheWrites.Add(1)
+				go func() { defer h.cacheWrites.Done(); cacheWrite() }()
+				return
 			}
+			read.End()
 		}()
 
 		// 5.1 检查缓存配置
@@ -188,7 +196,7 @@ func (h *TileEndpointHandler) serveTile(c *gin.Context, tileService *models.Tile
 
 		// 5.2 尝试从缓存读取
 		if cacheEnabled {
-			tileData, err = h.tileCacheService.GetCachedTile(ctx, tileService.TenantID, tileService.ID, layer.ID, z, x, y)
+			tileData, err = h.tileCacheService.GetCachedTile(ctx, tileService.TenantID, tileService.ID, layer.ID, read.Revision(), z, x, y)
 			if err == nil && len(tileData) > 0 {
 				fromCache = true
 				logger.L().Debug("✅ 缓存命中", "z", z, "x", x, "y", y, "size", len(tileData))
@@ -198,7 +206,7 @@ func (h *TileEndpointHandler) serveTile(c *gin.Context, tileService *models.Tile
 		// 5.3 缓存未命中，实时生成
 		if tileData == nil || len(tileData) == 0 {
 			startTime := time.Now()
-			tileData, err = h.dynamicTileService.GetDynamicTile(ctx, tileService.TenantID, layer, z, x, y)
+			tileData, err = h.dynamicTileService.GetDynamicTile(ctx, read, z, x, y)
 			duration := time.Since(startTime)
 
 			if err != nil {
@@ -216,15 +224,17 @@ func (h *TileEndpointHandler) serveTile(c *gin.Context, tileService *models.Tile
 				// The cache write is part of the old-cursor read. Keep that read
 				// registered until the asynchronous write completes so the
 				// acknowledgement barrier purges after, never before, this write.
-				protectionOwnedByCacheWrite = true
-				go func() {
-					defer endProtection()
-					bgCtx := context.Background()
+				// Start the write only after c.Data returns. The peer must see
+				// this read until both output and cache publication are done.
+				cacheWrite = func() {
+					defer read.End()
+					bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
 					if err := h.tileCacheService.PutCachedTile(
 						bgCtx,
 						tileService.TenantID,
 						tileService.ID,
-						layer.ID,
+						layer.ID, read.Revision(),
 						z, x, y,
 						tileData,
 						cacheTTL,
@@ -235,9 +245,9 @@ func (h *TileEndpointHandler) serveTile(c *gin.Context, tileService *models.Tile
 							"z", z, "x", x, "y", y,
 							"error", err)
 					}
-				}()
+				}
 
-				logger.L().Info("✅ 瓦片已生成并异步缓存",
+				logger.L().Info("瓦片已生成，待异步缓存",
 					"z", z, "x", x, "y", y,
 					"duration", duration,
 					"size", len(tileData))

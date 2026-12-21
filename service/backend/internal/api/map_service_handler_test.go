@@ -97,6 +97,9 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	if err := db.AutoMigrate(&models.MapAccessRule{}, &models.ApplicationManager{}, &models.ServiceManager{}); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Exec("CREATE TABLE service.protection_reads(read_id TEXT PRIMARY KEY,tenant_id INTEGER,process_instance_id TEXT,started_at DATETIME)").Error; err != nil {
+		t.Fatal(err)
+	}
 	store, err := projectionstore.Migrate(db, "service", "service", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +125,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	defer system.Close()
 	tenantClient := client.NewSystemServiceClient(system.URL, apiRoleTestTokens{}, system.Client())
 	meta := client.NewMetaClient(system.URL, apiRoleTestTokens{})
-	maps := service.NewMapService(db, tenantClient, meta, protection.NewGate(store), "https://publish.example.test", func(ctx context.Context, source *commonmodels.Engine, c postgis.Delegation, schema, table, reader string) error {
+	maps := service.NewMapService(db, tenantClient, meta, protection.NewGate(store, db, "map"), "https://publish.example.test", func(ctx context.Context, source *commonmodels.Engine, c postgis.Delegation, schema, table, reader string) error {
 		if (nativeLayer && publicGeoServer.Load()) || !grant.Load() || checked.Load() == 0 || source.ID != 12 || schema != "public" || table != "test_points" || reader != "reader" {
 			t.Fatal("table read delegation outside authorized binding")
 		}

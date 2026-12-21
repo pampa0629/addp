@@ -236,9 +236,9 @@ func (r *QueryServiceRepository) CountByEngine(engineID uint) (int64, error) {
 }
 
 // ListLineagePublications is an owner-internal replay cursor, never a catalog API.
-func (r *QueryServiceRepository) ListLineagePublications(ctx context.Context, afterID uint, limit int) ([]models.QueryService, error) {
+func (r *QueryServiceRepository) ListLineagePublications(ctx context.Context, afterID, upperID int64, limit int) ([]models.QueryService, error) {
 	var rows []models.QueryService
-	err := r.db.WithContext(ctx).Where("id > ?", afterID).Order("id").Limit(limit).Find(&rows).Error
+	err := r.db.WithContext(ctx).Where("id > ? AND id <= ?", afterID, upperID).Order("id").Limit(limit).Find(&rows).Error
 	return rows, err
 }
 
