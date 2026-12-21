@@ -18038,6 +18038,50 @@ def test_vector_zonal_weighted_stddev_async_full_geopackage_all_properties_submi
 _VECTOR_AREA_FIELDS = ['covered_area_m2','valid_area_m2','area_weighted_mean']
 
 
+def test_vector_area_fractions_match_full_overlay_at_holes_slivers_and_batch_seams():
+    import operators.raster_compute as c
+    from shapely.geometry import MultiPolygon, Polygon, box
+
+    # The hole lies wholly inside a single cell. Neither a centre test nor a
+    # four-corner test can establish the covered fraction.
+    left = Polygon(box(10, 20, 54, 88).exterior, [box(11.125, 21.125, 11.25, 21.25).exterior])
+    right = Polygon([(56, 20), (76, 78.75), (56, 88)])
+    sliver = box(77, 20, np.nextafter(77., 78.), 88)
+    geometry = MultiPolygon([left, right, sliver])
+    y, x = np.mgrid[20:88, 10:79]
+    cells = shapely.box(x, y, x+1, y+1)
+    expected = shapely.area(shapely.intersection(cells, geometry))
+    actual = c._vector_area_fractions(geometry, 10, 20, x.shape)
+    assert actual.tobytes() == expected.tobytes()
+    assert actual[1, 1] == 1 - 1/64
+    assert actual[0, 44] == 0 and actual[0, 67] == np.spacing(77.)
+
+
+def test_vector_area_batches_preserve_exact_moments_and_invalid_coverage(monkeypatch):
+    import operators.raster_compute as c
+    from fractions import Fraction
+
+    values = np.zeros((131, 503))
+    weights = np.full(values.shape, .5)
+    valid = np.ones(values.shape, dtype=bool)
+    values[0, 0], values[65, 0], values[-1, -1] = 1e200, 3., -1e200
+    valid[64, -1] = False
+    weights[65, 0] = .25
+    encode = c._dyadic_units
+
+    def bounded(array):
+        assert array.size <= 32768
+        return encode(array)
+
+    monkeypatch.setattr(c, '_dyadic_units', bounded)
+    stats = c._VectorAreaStatistics(weighted=c._ZoneWeights(include_stddev=True))
+    stats.add(values, valid, weights)
+    assert stats.covered == Fraction(values.size, 2) - Fraction(1, 4)
+    assert stats.weighted.mass == stats.covered - Fraction(1, 2)
+    assert stats.weighted.total == Fraction(3, 4)
+    assert stats.weighted.squares == Fraction(1e200)**2 + Fraction(9, 4)
+
+
 def _area_faces(rectangles, grid, *, crs='EPSG:3857'):
     import geopandas as gpd
     from shapely.geometry import box, Polygon, MultiPolygon
@@ -20287,6 +20331,67 @@ def test_zonal_frequency_multiple_native_uint64_alpha_nodata_does_not_drop_adjac
     assert result['count'].tolist()==[2]and result.proportion.tolist()==[1.]
     assert result.total_count.tolist()==[2 if role=='zones'else 3]
 
+
+
+@pytest.mark.parametrize('size', [0, 1, 64, 65, 32769])
+def test_zonal_frequency_block_counts_keep_large_codes_and_prior_totals(size):
+    from collections import Counter
+    import operators.raster_compute as c
+    codes = 2**53 - 1 - np.arange(size, dtype=np.int64)
+    counts = {2**53 - 1: 5}
+    expected = Counter(counts)
+    expected.update(codes.tolist())
+    c._add_class_counts(counts, codes)
+    assert counts == expected and sum(counts.values()) == size + 5
+
+
+def test_zonal_frequency_exact_ratio_above_float_integer_precision():
+    from fractions import Fraction
+    import operators.raster_compute as c
+    count, valid = 2**53 + 5, 2**54 + 7
+    frame = c._zonal_frequency_frame({0: valid + 2}, {0: {-1: count, 1: valid - count}})
+    assert frame.proportion.iloc[0] == float(Fraction(count, valid)) != float(count)/float(valid)
+    assert frame.invalid_count.tolist() == [2, 2]
+
+
+def test_zonal_frequency_many_pairs_cross_blocks_and_preserve_int64_and_nulls(tmp_path):
+    from collections import Counter
+    import operators.raster_compute as c
+    y, x = np.indices((129, 515))
+    ids = np.array([-2**63, 2**53, 2**53 + 1, 2**63 - 1], dtype=np.int64)
+    zones = ids[x % 4]
+    values = 2**53 - 1 - (y*512 + x % 512)
+    values[(zones == ids[0]) | ((x+y) % 31 == 0)] = -9999
+    zones[x == 11] = -9999
+    paths = []
+    for name, array in [('classes', values), ('zones', zones)]:
+        path = tmp_path/(name+'.tif')
+        ds = gdal.GetDriverByName('GTiff').Create(str(path), 515, 129, 1, gdal.GDT_Int64)
+        ds.SetGeoTransform((0, 1, 0, 129, 0, -1))
+        crs = osr.SpatialReference()
+        crs.ImportFromEPSG(3857)
+        ds.SetSpatialRef(crs)
+        ds.GetRasterBand(1).SetNoDataValueAsInt64(-9999)
+        ds.GetRasterBand(1).WriteArray(array)
+        ds = None
+        paths.append(path)
+    with raster_workspace():
+        result = c.raster_zonal_statistics(*(raster_load(source_plan(p)) for p in paths),
+                                          1, 1, method='class_frequency')
+    assert result.zone_value.drop_duplicates().tolist() == ids.tolist()
+    for zone in ids:
+        group = result[result.zone_value == zone]
+        selected = values[zones == zone]
+        counts = Counter(int(v) for v in selected if v != -9999)
+        valid = sum(counts.values())
+        assert group['count'].sum() == valid
+        assert (group.valid_count == valid).all() and (group.total_count == selected.size).all()
+        assert (group.invalid_count == selected.size - valid).all()
+        if valid:
+            assert list(zip(group.class_value, group['count'])) == sorted(counts.items())
+            assert group.proportion.tolist() == [counts[k]/valid for k in sorted(counts)]
+        else:
+            assert len(group) == 1 and group.class_value.isna().all() and group.proportion.isna().all()
 
 
 def test_zonal_frequency_signed_zone_and_safe_class_extremes_keep_exact_identifiers(tmp_path):
