@@ -25,8 +25,8 @@ func (b *AcknowledgementBarrier) ReadyToAcknowledge(ctx context.Context, tenantI
 	if b == nil || b.gate == nil || b.purger == nil || tenantID <= 0 || cursor == "" {
 		return fmt.Errorf("service protection acknowledgement barrier is not configured")
 	}
-	if b.gate.HasActiveExecutionsForTenant(tenantID) {
-		return fmt.Errorf("service still has requests running under the previous protection cursor")
+	if err := b.gate.reads.RequireDrained(ctx, tenantID); err != nil {
+		return err
 	}
 	b.mu.Lock()
 	alreadyPurged := b.purged[tenantID] == cursor

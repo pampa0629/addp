@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -22,6 +23,7 @@ import (
 	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/dataprotection/projectionstore"
 	"github.com/addp/common/datatype"
+	"github.com/addp/common/dbbridge"
 	"github.com/addp/common/engine/plugin"
 	commonmodels "github.com/addp/common/models"
 	commonquery "github.com/addp/common/query"
@@ -84,6 +86,9 @@ func TestSQLRoleSelectionAgainstPostgres(t *testing.T) {
 	if err = pdb.Exec("ATTACH DATABASE ':memory:' AS service").Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := pdb.Exec("CREATE TABLE service.protection_reads(read_id TEXT PRIMARY KEY,tenant_id INTEGER,process_instance_id TEXT,started_at DATETIME)").Error; err != nil {
+		t.Fatal(err)
+	}
 	store, err := projectionstore.Migrate(pdb, "service", "service", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +142,35 @@ func TestSQLRoleSelectionAgainstPostgres(t *testing.T) {
 	defer server.Close()
 	tokens := client.ServiceTokenProviderFunc(func(context.Context, uint) (string, error) { return "addp_at_fixture", nil })
 	executor := NewQueryExecutorService(client.NewSystemClient(server.URL, tokens), client.NewSystemServiceClient(server.URL, nil, server.Client()), []byte("0123456789abcdef0123456789abcdef"))
-	executor.SetProtectionGate(protection.NewGate(store))
+	executor.SetProtectionGate(protection.NewGate(store, pdb, "roles"))
+	t.Run("dynamic-tiles-across-replicas", func(t *testing.T) {
+		if _, err := db.Exec("CREATE EXTENSION IF NOT EXISTS postgis; CREATE TABLE " + schema + ".points(geom geometry(Point,3857)); INSERT INTO " + schema + ".points VALUES(ST_SetSRID(ST_Point(0,0),3857))"); err != nil {
+			t.Fatal(err)
+		}
+		defer dbbridge.ClosePool(engineID)
+		source := map[string]any{"engine_id": float64(engineID), "schema": schema, "table": "points", "geometry_column": "geom", "srid": float64(3857)}
+		layer := models.TileServiceLayer{ID: 2, ServiceID: 1, LayerType: "dynamic", LayerName: "points", LayerConfig: models.JSONB{"source": source}}
+		var previous []byte
+		for _, instance := range []string{"service-a", "service-b"} {
+			svc := NewDynamicTileService(client.NewSystemClient(server.URL, tokens))
+			svc.SetProtectionGate(protection.NewGate(store, pdb, instance))
+			source["table"] = "persons"
+			if r, err := svc.BeginProtectedRead(t.Context(), tenant, &layer); err == nil || r != nil || !errors.Is(err, dataprotection.ErrDenied) {
+				t.Fatalf("protected source: %v", err)
+			}
+			source["table"] = "points"
+			read, err := svc.BeginProtectedRead(t.Context(), tenant, &layer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := svc.GetDynamicTile(t.Context(), read, 0, 0, 0)
+			read.End()
+			if err != nil || len(data) == 0 || (previous != nil && !bytes.Equal(previous, data)) {
+				t.Fatalf("%s generated %d bytes: %v", instance, len(data), err)
+			}
+			previous = data
+		}
+	})
 	ctx := WithQueryProtectionUser(t.Context(), facts, "addp_at_current")
 	q := roleTestService()
 	q.ID = 0
@@ -190,6 +223,9 @@ func TestSQLRoleSelectionAgainstPostgres(t *testing.T) {
 		if err := joinDB.Exec("ATTACH DATABASE ':memory:' AS service").Error; err != nil {
 			t.Fatal(err)
 		}
+		if err := joinDB.Exec("CREATE TABLE service.protection_reads(read_id TEXT PRIMARY KEY,tenant_id INTEGER,process_instance_id TEXT,started_at DATETIME)").Error; err != nil {
+			t.Fatal(err)
+		}
 		joinStore, err := projectionstore.Migrate(joinDB, "service", "service", nil)
 		if err != nil {
 			t.Fatal(err)
@@ -219,7 +255,7 @@ func TestSQLRoleSelectionAgainstPostgres(t *testing.T) {
 		}
 		applyPolicies("", "join-1", &leftPolicy, &rightPolicy)
 		joinExecutor := *executor
-		joinExecutor.SetProtectionGate(protection.NewGate(joinStore))
+		joinExecutor.SetProtectionGate(protection.NewGate(joinStore, joinDB, "roles"))
 		options := func(sql string) (*models.QueryProtectionOptionsResponse, error) {
 			return joinExecutor.QueryProtectionOptions(ctx, tenant, &models.QueryProtectionOptionsRequest{ConfigType: "sql", EngineID: engineID, SQL: sql})
 		}

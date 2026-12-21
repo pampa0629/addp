@@ -34,11 +34,12 @@ func (s *TileCacheService) GetCachedTile(
 	ctx context.Context,
 	tenantID uint,
 	serviceID, layerID uint,
+	revision string,
 	z, x, y int,
 ) ([]byte, error) {
 	// 构建对象路径（包含租户隔离）
-	objectName := fmt.Sprintf("%s/%d/%d/%d/cache/%d/%d/%d.mvt.gz",
-		s.tileBasePath, tenantID, serviceID, layerID, z, x, y)
+	objectName := fmt.Sprintf("%s/%d/%d/%d/cache/%s/%d/%d/%d.mvt.gz",
+		s.tileBasePath, tenantID, serviceID, layerID, revision, z, x, y)
 
 	// 从 MinIO 读取
 	object, err := s.minioClient.GetObject(ctx, s.bucket, objectName, minio.GetObjectOptions{})
@@ -79,6 +80,7 @@ func (s *TileCacheService) PutCachedTile(
 	ctx context.Context,
 	tenantID uint,
 	serviceID, layerID uint,
+	revision string,
 	z, x, y int,
 	tileData []byte,
 	ttl int,
@@ -93,8 +95,8 @@ func (s *TileCacheService) PutCachedTile(
 	gzipWriter.Close()
 
 	// 构建对象路径（包含租户隔离）
-	objectName := fmt.Sprintf("%s/%d/%d/%d/cache/%d/%d/%d.mvt.gz",
-		s.tileBasePath, tenantID, serviceID, layerID, z, x, y)
+	objectName := fmt.Sprintf("%s/%d/%d/%d/cache/%s/%d/%d/%d.mvt.gz",
+		s.tileBasePath, tenantID, serviceID, layerID, revision, z, x, y)
 
 	// 上传到 MinIO
 	_, err = s.minioClient.PutObject(
@@ -130,7 +132,7 @@ func (s *TileCacheService) PutCachedTile(
 		"compressed_size", buf.Len(),
 		"ttl", ttl)
 
-	return nil
+	return ctx.Err()
 }
 
 // ClearLayerCache 清理图层的所有缓存
@@ -165,7 +167,7 @@ func (s *TileCacheService) ClearLayerCache(
 		"layer_id", layerID,
 		"deleted_count", deletedCount)
 
-	return nil
+	return ctx.Err()
 }
 
 // ClearServiceCache 清理服务的所有缓存
@@ -199,5 +201,5 @@ func (s *TileCacheService) ClearServiceCache(
 		"service_id", serviceID,
 		"deleted_count", deletedCount)
 
-	return nil
+	return ctx.Err()
 }

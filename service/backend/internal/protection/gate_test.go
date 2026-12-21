@@ -18,9 +18,9 @@ import (
 )
 
 func TestGateDeniesExactManagedPathAndTracksOnlyAllowedRequest(t *testing.T) {
-	store := serviceProjectionStore(t)
+	store, registryDB := serviceProjectionStore(t)
 	installServiceProjection(t, store, models.GenerateItemFingerprint(11, "Outdoor.Persons"))
-	gate := NewGate(store)
+	gate := NewGate(store, registryDB, "first")
 	enginePlugin, err := plugin.Get("mongodb")
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +32,7 @@ func TestGateDeniesExactManagedPathAndTracksOnlyAllowedRequest(t *testing.T) {
 	if _, err := gate.BeginCatalogPath(t.Context(), 7, enginePlugin, persons); !errors.Is(err, dataprotection.ErrDenied) {
 		t.Fatalf("Persons path gate error = %v, want ErrDenied", err)
 	}
-	if gate.HasActiveExecutionsForTenant(7) {
+	if gate.reads.RequireDrained(t.Context(), 7) != nil {
 		t.Fatal("denied request must not remain active")
 	}
 
@@ -43,18 +43,18 @@ func TestGateDeniesExactManagedPathAndTracksOnlyAllowedRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !gate.HasActiveExecutionsForTenant(7) {
+	if gate.reads.RequireDrained(t.Context(), 7) == nil {
 		t.Fatal("allowed request must remain active until its read completes")
 	}
 	end()
 	end()
-	if gate.HasActiveExecutionsForTenant(7) {
+	if gate.reads.RequireDrained(t.Context(), 7) != nil {
 		t.Fatal("completed request remained active")
 	}
 }
 
 func TestGateMasksManagedMongoQueryForServiceExecute(t *testing.T) {
-	store := serviceProjectionStore(t)
+	store, registryDB := serviceProjectionStore(t)
 	model := plugin.DynamicSchemaCatalogModel()
 	path := plugin.EngineCatalogBranchLeafPath(model, 11,
 		plugin.EngineCatalogTermDatabase, "Outdoor",
@@ -79,7 +79,7 @@ func TestGateMasksManagedMongoQueryForServiceExecute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	protect, end, err := NewGate(store).BeginPreparedQuery(t.Context(), 7, enginePlugin, prepared, nil)
+	protect, end, err := NewGate(store, registryDB, "first").BeginPreparedQuery(t.Context(), 7, enginePlugin, prepared, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestGateMasksManagedMongoQueryForServiceExecute(t *testing.T) {
 }
 
 func TestGateAllowsUnmanagedPostgresQueryWithoutOutputLineage(t *testing.T) {
-	store := serviceProjectionStore(t)
+	store, registryDB := serviceProjectionStore(t)
 	installServiceProjection(t, store, models.GenerateItemFingerprint(11, "Outdoor.Persons"))
 	path := plugin.TabularItemPath(2, plugin.EngineCatalogTermSchema, "outdoor", "ods_outdoor_activities")
 	lineageCalls := 0
@@ -120,7 +120,7 @@ func TestGateAllowsUnmanagedPostgresQueryWithoutOutputLineage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	protect, end, err := NewGate(store).BeginPreparedQuery(t.Context(), 7, enginePlugin, prepared, nil)
+	protect, end, err := NewGate(store, registryDB, "first").BeginPreparedQuery(t.Context(), 7, enginePlugin, prepared, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,11 +141,11 @@ func (p *recordingPurger) PurgeProtectionDerivedData(context.Context, int64) err
 }
 
 func TestAcknowledgementBarrierWaitsForOldRequestAndPurgesOncePerCursor(t *testing.T) {
-	store := serviceProjectionStore(t)
+	store, registryDB := serviceProjectionStore(t)
 	if err := store.ApplyBatch(t.Context(), 7, "", &dataprotection.ProjectionChangesResponse{SchemaVersion: dataprotection.ProjectionChangesSchemaV1}, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	gate := NewGate(store)
+	gate := NewGate(store, registryDB, "first")
 	purger := &recordingPurger{}
 	barrier := NewAcknowledgementBarrier(gate, purger)
 
@@ -177,7 +177,7 @@ func TestAcknowledgementBarrierWaitsForOldRequestAndPurgesOncePerCursor(t *testi
 	}
 }
 
-func serviceProjectionStore(t *testing.T) *projectionstore.Store {
+func serviceProjectionStore(t *testing.T) (*projectionstore.Store, *gorm.DB) {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {
@@ -190,16 +190,20 @@ func serviceProjectionStore(t *testing.T) *projectionstore.Store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return store
+	if err := db.Exec("CREATE TABLE service.protection_reads(read_id TEXT PRIMARY KEY,tenant_id INTEGER,process_instance_id TEXT,started_at DATETIME)").Error; err != nil {
+		t.Fatal(err)
+	}
+	return store, db
 }
 
 func TestRoleOptionsUninitializedProjectionIsProtectionRefusal(t *testing.T) {
-	gate := NewGate(serviceProjectionStore(t))
+	store, registryDB := serviceProjectionStore(t)
+	gate := NewGate(store, registryDB, "first")
 	options, err := gate.RoleOptions(t.Context(), 7, dataprotection.ResourceReference{}, []string{"custom.analytics"})
 	if options != nil || !errors.Is(err, projectionstore.ErrNotInitialized) || !errors.Is(err, ErrRequired) {
 		t.Fatalf("uninitialized role options = %v, %v; want typed protection refusal", options, err)
 	}
-	if gate.HasActiveExecutionsForTenant(7) {
+	if gate.reads.RequireDrained(t.Context(), 7) != nil {
 		t.Fatal("refused options request remained active")
 	}
 }
@@ -279,7 +283,7 @@ func installActiveServiceProjectionAt(t *testing.T, store *projectionstore.Store
 }
 
 func TestGateRejectsExpiredActiveProjectionBeforeQueryExecution(t *testing.T) {
-	store := serviceProjectionStore(t)
+	store, registryDB := serviceProjectionStore(t)
 	model := plugin.DynamicSchemaCatalogModel()
 	path := plugin.EngineCatalogBranchLeafPath(model, 11, plugin.EngineCatalogTermDatabase, "Outdoor", plugin.EngineCatalogTermCollection, plugin.EngineCatalogKindCollection, "Persons")
 	fields := []datatype.FieldInfo{{Name: "userInfo", Path: []string{"userInfo"}, Type: datatype.FieldTypeJSON, Nullable: true}, {Name: "phone", Path: []string{"userInfo", "phone"}, Type: datatype.FieldTypeString, Nullable: true}}
@@ -300,12 +304,61 @@ func TestGateRejectsExpiredActiveProjectionBeforeQueryExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gate := NewGate(store)
+	gate := NewGate(store, registryDB, "first")
 	protect, end, err := gate.BeginPreparedQuery(t.Context(), 7, provider, prepared, nil)
-	if !errors.Is(err, dataprotection.ErrDenied) || !errors.Is(err, ErrRequired) || protect != nil || end != nil || executions != 0 || gate.HasActiveExecutionsForTenant(7) {
-		t.Fatalf("expired query admission: error=%v, protector=%t, end=%t, executions=%d, active=%t", err, protect != nil, end != nil, executions, gate.HasActiveExecutionsForTenant(7))
+	if !errors.Is(err, dataprotection.ErrDenied) || !errors.Is(err, ErrRequired) || protect != nil || end != nil || executions != 0 || gate.reads.RequireDrained(t.Context(), 7) != nil {
+		t.Fatalf("expired query admission: error=%v, protector=%t, end=%t, executions=%d, active=%t", err, protect != nil, end != nil, executions, gate.reads.RequireDrained(t.Context(), 7) != nil)
 	}
 	if !store.Gate(7, dataprotection.ResourceReference{OwnerModule: "meta", ResourceType: "data_item", ResourceIdentity: models.GenerateItemFingerprint(11, "Outdoor.Persons")}, time.Now().UTC()).Managed {
 		t.Fatal("expired resource was released")
+	}
+}
+
+func TestPeerCannotAcknowledgeDuringRead(t *testing.T) {
+	store, registryDB := serviceProjectionStore(t)
+	if err := store.ApplyBatch(t.Context(), 7, "", &dataprotection.ProjectionChangesResponse{SchemaVersion: dataprotection.ProjectionChangesSchemaV1}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	a, b := NewGate(store, registryDB, "first"), NewGate(store, registryDB, "second")
+	end, err := a.BeginUnresolvedRead(t.Context(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer end()
+	purger := &recordingPurger{}
+	barrier := NewAcknowledgementBarrier(b, purger)
+	if err := barrier.ReadyToAcknowledge(t.Context(), 7, "next"); err == nil || purger.calls != 0 {
+		t.Fatal("peer acknowledged before outstanding read completed")
+	}
+	if err := barrier.ReadyToAcknowledge(t.Context(), 8, "other"); err != nil {
+		t.Fatal(err)
+	}
+	end()
+	if err := barrier.ReadyToAcknowledge(t.Context(), 7, "next"); err != nil || purger.calls != 2 {
+		t.Fatalf("purge after end: %v calls=%d", err, purger.calls)
+	}
+}
+
+func TestPeerCannotReleaseAnotherProcessesRead(t *testing.T) {
+	store, db := serviceProjectionStore(t)
+	a, b := NewGate(store, db, "first"), NewGate(store, db, "second")
+	end, err := a.begin(t.Context(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("CREATE TRIGGER service.failed_release BEFORE DELETE ON protection_reads BEGIN SELECT RAISE(ABORT,'injected failure'); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	end()
+	if err := db.Exec("DROP TRIGGER service.failed_release").Error; err != nil {
+		t.Fatal(err)
+	}
+	b.reads.RetryFinished(t.Context())
+	if b.reads.RequireDrained(t.Context(), 7) == nil {
+		t.Fatal("peer released an unconfirmed read")
+	}
+	a.reads.RetryFinished(t.Context())
+	if err := b.reads.RequireDrained(t.Context(), 7); err != nil {
+		t.Fatal(err)
 	}
 }

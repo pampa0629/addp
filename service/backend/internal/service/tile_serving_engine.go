@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"log"
+	"time"
 
 	"github.com/addp/common/engine/plugin"
 	native "github.com/addp/common/engine/plugins/native_serving"
@@ -12,6 +14,23 @@ import (
 )
 
 var ErrServingUnavailable = errors.New("bound serving engine unavailable")
+
+// The registration channel delivers the assigned engine ID only once.
+// A database outage during binding should not strand an otherwise healthy replica.
+func (s *TileServiceService) BindRegisteredNativeEngine(ctx context.Context, id uint) {
+	for ctx.Err() == nil && id != 0 {
+		if err := s.AttachNativeServingEngine(ctx, id); err == nil {
+			return
+		} else {
+			log.Printf("native serving binding failed, retrying: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second * 5):
+		}
+	}
+}
 
 // AttachNativeServingEngine adopts only pre-binding tile definitions at the registered native endpoint.
 func (s *TileServiceService) AttachNativeServingEngine(ctx context.Context, id uint) error {

@@ -2,10 +2,13 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/events"
 	"github.com/addp/service/internal/models"
+	"github.com/addp/service/internal/repository"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
@@ -344,4 +347,29 @@ func createServiceCleanupTileLayer(t *testing.T, db *gorm.DB, serviceID uint, na
 		t.Fatalf("create tile layer: %v", err)
 	}
 	return item
+}
+
+func TestServiceCleanupPeerReplay(t *testing.T) {
+	db := newServiceCleanupTestDB(t)
+	id := uint(11)
+	item := createServiceCleanupQueryService(t, db, 7, "roads", &id)
+	tile := createServiceCleanupTileService(t, db, 7, "tiles")
+	createServiceCleanupTileLayer(t, db, tile.ID, "roads", id)
+	for i := 0; i < 2; i++ {
+		stats, err := NewCleanupService(db, nil).ExecuteCleanup(t.Context(), 7, events.CleanupModeLogical, map[string]interface{}{"engine_id": id})
+		if err != nil || len(stats.Errors) > 0 {
+			t.Fatalf("cleanup: %+v %v", stats, err)
+		}
+		if stats.DisabledServiceRecords != 2*(1-i) || stats.DisabledTileLayers != 1-i {
+			t.Fatalf("attempt %d changed rows: %+v", i+1, stats)
+		}
+	}
+	_, err := repository.NewQueryServiceRepository(db).UpdateVersioned(t.Context(), item.ID, 7, item.Version, func(*models.QueryService) error { t.Fatal("stale mutation accepted"); return nil })
+	if !errors.Is(err, commonapi.ErrConflict) {
+		t.Fatalf("stale edit: %v", err)
+	}
+	var updated models.QueryService
+	if err := db.First(&updated, item.ID).Error; err != nil || updated.Version != item.Version+1 {
+		t.Fatalf("version after cleanup %d want %d, %v", updated.Version, item.Version+1, err)
+	}
 }

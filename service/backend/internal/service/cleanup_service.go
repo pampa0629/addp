@@ -13,6 +13,7 @@ import (
 	"github.com/addp/common/logger"
 	"github.com/addp/service/internal/models"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type CleanupService struct {
@@ -99,7 +100,13 @@ func (s *CleanupService) ExecuteCleanup(ctx context.Context, tenantID uint, clea
 	if err := events.ValidateCleanupMode(cleanupMode); err != nil {
 		return nil, err
 	}
-	candidates, err := s.listCandidates(ctx, tenantID, cleanupContext)
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("service resource reclaim database is not configured")
+	}
+	// The owner runs this inside Run.Effect. Lock in a consistent order
+	// before inspecting engine bindings, including the JSON source of tile layers.
+	locked := &CleanupService{db: s.db.Clauses(clause.Locking{Strength: "UPDATE"}).Order("id").Session(&gorm.Session{})}
+	candidates, err := locked.listCandidates(ctx, tenantID, cleanupContext)
 	if err != nil {
 		return nil, err
 	}
@@ -241,65 +248,59 @@ func (s *CleanupService) listEngineCandidates(ctx context.Context, tenantID uint
 }
 
 func (s *CleanupService) disableCandidates(ctx context.Context, candidates serviceCleanupCandidates, stats *ServiceCleanupStats) {
-	message := "missing_source: resource reclaim lifecycle context"
-	for _, item := range candidates.queryServices {
-		if err := s.db.WithContext(ctx).Model(&models.QueryService{}).Where("id = ?", item.ID).Updates(map[string]interface{}{"status": "inactive", "error_message": message}).Error; err != nil {
-			stats.Errors = append(stats.Errors, fmt.Sprintf("disable query service %d failed: %v", item.ID, err))
-			continue
+	const message = "missing_source: resource reclaim lifecycle context"
+	disable := func(model any, tenant, id uint, versioned bool) {
+		updates := map[string]any{"status": "inactive", "error_message": message}
+		if versioned {
+			updates["version"] = gorm.Expr("version + 1")
 		}
-		stats.DisabledServiceRecords++
+		result := s.db.WithContext(ctx).Model(model).Where("id = ? AND tenant_id = ?", id, tenant).
+			Where("status <> ? OR error_message IS NULL OR error_message <> ?", "inactive", message).Updates(updates)
+		if result.Error != nil {
+			stats.Errors = append(stats.Errors, fmt.Sprintf("disable %T %d failed: %v", model, id, result.Error))
+			return
+		}
+		stats.DisabledServiceRecords += int(result.RowsAffected)
+	}
+	for _, item := range candidates.queryServices {
+		disable(&models.QueryService{}, item.TenantID, item.ID, true)
 	}
 	for _, item := range candidates.graphQueryServices {
-		if err := s.db.WithContext(ctx).Model(&models.GraphQueryService{}).Where("id = ?", item.ID).Updates(map[string]interface{}{"status": "inactive", "error_message": message}).Error; err != nil {
-			stats.Errors = append(stats.Errors, fmt.Sprintf("disable graph query service %d failed: %v", item.ID, err))
-			continue
-		}
-		stats.DisabledServiceRecords++
+		disable(&models.GraphQueryService{}, item.TenantID, item.ID, false)
 	}
 	for _, item := range candidates.tileServices {
-		if err := s.db.WithContext(ctx).Model(&models.TileService{}).Where("id = ?", item.ID).Updates(map[string]interface{}{"status": "inactive", "error_message": message}).Error; err != nil {
-			stats.Errors = append(stats.Errors, fmt.Sprintf("disable tile service %d failed: %v", item.ID, err))
-			continue
-		}
-		stats.DisabledServiceRecords++
+		disable(&models.TileService{}, item.TenantID, item.ID, false)
 	}
 	for _, item := range candidates.tileLayers {
-		if err := s.db.WithContext(ctx).Model(&models.TileServiceLayer{}).Where("id = ?", item.ID).Update("enabled", false).Error; err != nil {
-			stats.Errors = append(stats.Errors, fmt.Sprintf("disable tile layer %d failed: %v", item.ID, err))
+		result := s.db.WithContext(ctx).Model(&models.TileServiceLayer{}).Where("id = ? AND service_id = ? AND enabled = ?", item.ID, item.ServiceID, true).Update("enabled", false)
+		if result.Error != nil {
+			stats.Errors = append(stats.Errors, fmt.Sprintf("disable tile layer %d failed: %v", item.ID, result.Error))
 			continue
 		}
-		stats.DisabledTileLayers++
+		stats.DisabledTileLayers += int(result.RowsAffected)
 	}
 }
 
 func (s *CleanupService) deleteCandidates(ctx context.Context, candidates serviceCleanupCandidates, stats *ServiceCleanupStats) {
-	for _, item := range candidates.tileLayers {
-		if err := s.db.WithContext(ctx).Unscoped().Delete(&models.TileServiceLayer{}, item.ID).Error; err != nil {
-			stats.Errors = append(stats.Errors, fmt.Sprintf("delete tile layer %d failed: %v", item.ID, err))
-			continue
+	remove := func(model any, scope string, parent, id uint, count *int) {
+		result := s.db.WithContext(ctx).Unscoped().Where(map[string]any{scope: parent, "id": id}).Delete(model)
+		if result.Error != nil {
+			stats.Errors = append(stats.Errors, fmt.Sprintf("delete %T %d failed: %v", model, id, result.Error))
+			return
 		}
-		stats.DeletedTileLayers++
+		*count += int(result.RowsAffected)
+	}
+	for _, item := range candidates.tileLayers {
+		remove(&models.TileServiceLayer{}, "service_id", item.ServiceID, item.ID, &stats.DeletedTileLayers)
 	}
 	for _, item := range candidates.queryServices {
-		if err := s.db.WithContext(ctx).Unscoped().Delete(&models.QueryService{}, item.ID).Error; err != nil {
-			stats.Errors = append(stats.Errors, fmt.Sprintf("delete query service %d failed: %v", item.ID, err))
-			continue
-		}
-		stats.DeletedServiceRecords++
+		remove(&models.QueryService{}, "tenant_id", item.TenantID, item.ID, &stats.DeletedServiceRecords)
 	}
 	for _, item := range candidates.graphQueryServices {
-		if err := s.db.WithContext(ctx).Unscoped().Delete(&models.GraphQueryService{}, item.ID).Error; err != nil {
-			stats.Errors = append(stats.Errors, fmt.Sprintf("delete graph query service %d failed: %v", item.ID, err))
-			continue
-		}
-		stats.DeletedServiceRecords++
+		remove(&models.GraphQueryService{}, "tenant_id", item.TenantID, item.ID, &stats.DeletedServiceRecords)
 	}
 	for _, item := range candidates.tileServices {
-		if err := s.db.WithContext(ctx).Unscoped().Delete(&models.TileService{}, item.ID).Error; err != nil {
-			stats.Errors = append(stats.Errors, fmt.Sprintf("delete tile service %d failed: %v", item.ID, err))
-			continue
-		}
-		stats.DeletedServiceRecords++
+		remove(&models.TileService{}, "tenant_id", item.TenantID, item.ID, &stats.DeletedServiceRecords)
 	}
 }
 
