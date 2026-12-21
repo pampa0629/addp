@@ -8,6 +8,7 @@ import (
 
 	"github.com/addp/common/dataitem"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/format"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/metaenrich"
 	metaRepo "github.com/addp/meta/internal/repository"
@@ -33,6 +34,20 @@ func checkParquetScanScope(repo *metaRepo.ScanRepository, tenantID, engineID uin
 	}
 	if whole {
 		return fmt.Errorf("partial scan inside a Parquet table requires scanning the table root")
+	}
+	return nil
+}
+
+// A leaf inventory cannot establish the removal of previously observed
+// companions. Only a complete scan can replace that multi-file identity.
+func checkLeafComposition(repo *metaRepo.ScanRepository, tenantID, engineID uint, fullName string) error {
+	item, exists, err := repo.FindItemByFullName(tenantID, engineID, fullName)
+	if err != nil || !exists {
+		return err
+	}
+	descriptor := scanflow.KnownItemDescriptorFromAttributes(item.Attributes)
+	if descriptor.Layout == format.LayoutMulti && len(descriptor.Refs) > 1 {
+		return fmt.Errorf("partial scan of a multi-file item requires scanning the parent directory or submitting complete refs")
 	}
 	return nil
 }
@@ -97,6 +112,9 @@ func (s *FilesystemCatalogRuntime) ScanLeaf(ctx context.Context, resource *commo
 	}
 	enginePlugin, err := plugin.Get(resource.EngineType)
 	if err != nil {
+		return scanflow.DispatchResult{}, err
+	}
+	if err := checkLeafComposition(s.repo, tenantID, resource.ID, file.Path); err != nil {
 		return scanflow.DispatchResult{}, err
 	}
 	if err := scanresource.VerifyParquetLeaf(ctx, resource, enginePlugin, "", file.Path); err != nil {
