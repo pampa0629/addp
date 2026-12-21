@@ -16,56 +16,11 @@
 
 ## ⚠️ 关键原则（必读）
 
-新模块开发必须遵循以下原则，确保与现有模块的一致性：
-
-1. **配置加载统一性**
-   - ✅ Go 模块使用 `common/config.LoadEnv()` 补齐根环境配置，保留启动入口显式注入的值
-   - ✅ 复用 `commonConfig.BaseConfig` 与 `LoadDeploymentConfig()`，普通运行配置归 owner 持久化管理
-   - ❌ 禁止硬编码 `.env` 文件路径（如 `godotenv.Load("../../.env")`）
-   - ❌ 禁止重复定义通用配置字段
-
-2. **代码复用原则**
-   - ✅ 通用功能必须提取到 `common/` 或 `common-frontend/`
-   - ✅ 参考现有模块的实现模式（推荐：manager、meta）
-   - ❌ 禁止在新模块中重复实现已有的通用功能
-
-3. **Schema 隔离原则**
-   - ✅ 每个模块使用独立的 PostgreSQL schema
-   - ✅ owner Backend 使用唯一的版本化启动迁移创建 schema；Worker 只读校验版本
-   - ✅ 公共 `common` schema 由 System Backend 初始化，业务 Backend 和 Worker 只校验
-   - ✅ DSN 连接字符串必须包含 `search_path` 参数
-
-4. **脚本集成原则**
-   - ✅ 同步接入启动、重启、停止与实际端口解析，复用标准生命周期及内容指纹构建
-   - ✅ 测试、构建和 CI 的自动发现或显式登记必须覆盖新模块
-   - ✅ 支持独立启动模式（`-your-module`）
-   - ✅ 支持全量启动模式（默认行为）
-
-5. **国际化原则**
-   - ✅ 前后端用户可见文本遵循[国际化基本原则](addp国际化开发规范.md#基本原则)，复用共享能力，业务词条归所属模块
-   - ✅ Swagger 注解按[双语规范](addp国际化开发规范.md#swagger-双语注解规范)使用 `中文 | English`；文档双语不能代替运行时错误翻译
-
-6. **Console 页面描述原则**
-   - ✅ 侧边栏固定菜单页由 Console 自动记录最近访问；若侧边栏短标签依赖模块上下文，必须在 `SIDEBAR_MENUS` 中另设可独立识别的 `recentLabel`
-   - ✅ 稳定动态页面在业务对象加载后使用 `useConsolePageDescriptor()` 声明页面标题和对象名称
-   - ✅ 页面标题和对象名称必须国际化，并在语言切换后自动更新
-   - ✅ 页面描述的 `title` 必须是脱离当前模块和页面上下文后仍可独立识别的业务对象类型，如“传输任务”“质量检查执行”；“任务详情”“执行详情”“服务信息”等局部页面标题不得直接复用
-   - ✅ 页面描述的 `subject` 只承载具体对象名称、标题或业务编码；不得依赖对象名称中的偶然动词来补足 `title` 语义
-   - ❌ Console 不解析模块动态路由，不跨模块查询业务对象
-   - ❌ 创建、编辑、登录、OAuth 回调等临时页面不得进入最近访问
-
-7. **启动依赖边界**
-   - ✅ Backend 和附属 Worker 必须支持零 Engine Instance 启动并进入各自正常空闲状态
-   - ✅ 模块可以把自身必需 Infra 作为启动或 readiness 条件；Infra 不属于 Engine Instance 启动解耦范围
-   - ✅ 业务进程可在 System 不可达时保持 Alive 并后台恢复注册，HTTP Ready 只看自身就绪条件
-   - ✅ 其他业务模块不可达只失败依赖该能力的具体请求或 execution，不得成为本模块 Ready 条件
-   - ✅ 引擎缺失、离线或能力不匹配只失败实际使用该引擎的请求或 execution
-   - ✅ Engine Runtime 在自身服务就绪后异步自注册，注册失败不得阻塞 Runtime readiness
-   - ❌ 模块启动、健康检查或构造函数不得查询、连接、等待或隐式拉起可选 Engine Instance / Engine Runtime
-
-**违反以上原则的代码将无法通过 Code Review。**
-
----
+- **复用**　先查 manager、meta 等已有实现。通用功能归 `common/` 或 `common-frontend/`，禁止模块内另建同一能力。
+- **配置与存储**　按[后端接入步骤](#后端接入步骤)加载配置和迁移。公共 `common` schema 只由 System Backend 初始化，其他 Backend 和 Worker 只校验。
+- **生命周期**　Backend、Worker 须能在零 Engine Instance 时正常启动并空闲。自身必需 Infra 可参与 Ready。启动、构造和健康检查不得连接、等待、查询或拉起可选引擎。其他模块不可达或引擎缺失、离线、能力不符，只失败依赖它的请求或执行。System 不可达时保持 Alive 并后台恢复注册。Engine Runtime 自身就绪后异步注册，注册失败不阻断 readiness。
+- **国际化**　前后端可见文本遵循[国际化原则](addp国际化开发规范.md#基本原则)，复用共享能力，业务词条归模块。Swagger 按[双语注解](addp国际化开发规范.md#swagger-双语注解规范)写 `中文 | English`，另做运行时错误翻译。
+- **最近访问**　固定菜单由 Console 记录，短标签需上下文时在 `SIDEBAR_MENUS` 提供独立 `recentLabel`。动态稳定页加载对象后调用 `useConsolePageDescriptor()`。`title` 用可独立识别的类型（如“传输任务”，禁用“任务详情”），`subject` 仅放对象名、标题或编码，两者随语言更新。Console 不解析动态路由或跨模块查对象。排除创建、编辑、登录与 OAuth 回调等临时页。
 
 ## 后端接入步骤
 
@@ -87,7 +42,7 @@
    ```
 2. **数据库约定**:
 
-   - 使用 PostgreSQL schema 隔离 (所有模块使用 PostgreSQL 和专用 schemas)
+   - PostgreSQL 按模块独立 schema，DSN 必含 `search_path`。
    - 使用 GORM 作为 ORM；连接数据库与执行迁移分离，模块 schema 只由 owner Backend 的启动迁移负责
    - 在 `scripts/infra/init-postgresql.sql` 登记模块 schema 与注释，登记不能代替 owner 迁移；表、约束和索引由 owner 通过 `common/schema` 的事务锁与版本记录迁移，变更同步递增 `SchemaVersion`，并提供 migration 测试和 CI 入口
    - Worker 只校验模块及公共 schema 版本，缺失或不匹配即明确失败，不执行 DDL 或自行修复版本；Backend Ready 后再启动所属 Worker。版本与启动顺序见[生命周期规范](addp开发服务生命周期与构建身份规范.md#模块迁移与-worker-启动顺序)
@@ -104,7 +59,7 @@
    | 平台或 Tenant 的普通运行配置 | owner 自己的持久化配置与范围规则，不以根环境变量或 System 下发值作 fallback |
    | Engine、任务定义、execution 参数和用户偏好 | 各自的强类型资源或执行快照，不改存为通用配置键值 |
 
-   Go 模块的部署加载顺序：
+   Go 模块复用 `common/config.LoadEnv()`、`BaseConfig` 和 `LoadDeploymentConfig()`，不另定义通用字段。加载顺序如下。
 
    1. 在进程启动入口调用 `commonConfig.LoadEnv()`，只用根 `.env` 补齐缺失的环境变量；显式注入的实际端口和地址优先，禁止硬编码相对 `.env` 路径或增加私有覆盖文件。
    2. 模块配置嵌入 `commonConfig.BaseConfig`，通过 `commonConfig.LoadDeploymentConfig(&cfg.BaseConfig)` 加载共享部署字段；数据库、`SystemServiceURL` 和共享日志配置保持唯一字段与读取路径，不再建 `SystemURL` 镜像字段，只增加模块确有独立语义的配置。
@@ -302,49 +257,23 @@ export default createAPIClient(() => useAuthStore(), {
 
 ## 检查清单
 
-开发新模块时，使用此清单确保所有步骤完成：
+**接入与交付**
 
-**后端开发**:
-- [ ] 按[后端接入步骤](#后端接入步骤)建立目录结构（`backend/cmd/server/`、`backend/internal/`）
-- [ ] 按[配置接入要求](#后端接入步骤)核对事实来源、共享加载和必要字段校验
-- [ ] 按[数据库接入要求](#后端接入步骤)核对 DSN、schema 登记、owner 迁移及其测试与 CI 入口
-- [ ] Worker 只读校验及启动顺序符合[模块迁移规范](addp开发服务生命周期与构建身份规范.md#模块迁移与-worker-启动顺序)
-- [ ] 实现唯一存活和就绪端点 (`/health/live`、`/health/ready`)
-- [ ] 按[统一模块生命周期接入](#统一模块生命周期接入)完成注册、心跳、Ready 门禁和注销
+- [ ] [后端](#后端接入步骤)核 `backend/cmd/server/`、`backend/internal/`、部署配置校验、DSN、schema 登记、迁移与测试。[Worker 只读核版本及启动顺序](addp开发服务生命周期与构建身份规范.md#模块迁移与-worker-启动顺序)。
+- [ ] [生命周期](#统一模块生命周期接入)核注册、心跳、Ready 门禁及退出注销。标准启停与内容指纹构建覆盖新增单元，核参数、实际端口、构建路径和进程归属。
+- [ ] [前端工程](#创建新模块前端)核模块声明、锁文件、单 Vue、共享 Vite、Console 与 Router 基路径、镜像输入、模块 Nginx 及 Compose 统一路由。
+- [ ] [页面](#添加前端页面)核共享组件复用、双模式 Layout、父菜单及[主题初始化与变量](../../common-frontend/docs/frontend-style/主题接入.md#主题系统实施指南)。
+- [ ] [前后端连接](#开发中的前端-后端连接)核共享 AuthStore、守卫和 API Client。认证经同 origin Gateway，实查请求 URL 无重复前缀。
+- [ ] [国际化](addp国际化开发规范.md#验证方式)核中英文、Element Plus locale、Console 语言同步和 `Accept-Language`。
+- [ ] 提交 `.env.example`、首选端口登记及模块 `CLAUDE.md`，同步本地配置和根 `CLAUDE.md` 模块清单。
 
-**前端开发**:
-- [ ] 按[前端依赖接入步骤](#创建新模块前端)核对模块声明、锁文件和 Vue 单一实例
-- [ ] 登记开发首选端口，并消费标准启动入口解析的实际端口
-- [ ] 按[前端接入步骤](#创建新模块前端)核对共享 Vite 登记、Console 入口与部署路由，Router 基路径一致
-- [ ] 按[页面接入步骤](#添加前端页面)完成双模式 Layout 与所属父菜单激活
-- [ ] 按[主题接入步骤](../../common-frontend/docs/frontend-style/主题接入.md#主题系统实施指南)完成共享 CSS、挂载前初始化和 Layout 变量接入
-- [ ] 新建组件前已检索并复用 `common-frontend` 和现有模块的规范实现，没有重复建设相同语义职责与交互契约的前端能力
-- [ ] 共享 AuthStore、路由守卫和 API Client 已接入，认证请求经同 origin Gateway
-- [ ] 按[前后端连接说明](#开发中的前端-后端连接)核对实际请求 URL，控制面前缀没有重复拼接
-- [ ] 中英文、Element Plus locale、Console 语言同步和 `Accept-Language` 已接入，并按[国际化验证要求](addp国际化开发规范.md#验证方式)核对
-- [ ] 按[前端镜像接入步骤](#创建新模块前端)核对构建输入、模块 Nginx 与 Compose／统一路由登记
+**实际验证**
 
-**脚本集成**:
-- [ ] 启动、重启、停止与端口入口已按[开发脚本集成要求](#后端接入步骤)核对，参数、停止范围、进程归属和构建路径完整
-- [ ] 所有新增单元的构建、测试与 CI 登记可由自动发现命中，或已完成必要的显式登记
-- [ ] 按[开发脚本集成要求](#后端接入步骤)的标准门禁记录实际验证结果
-- [ ] 验证独立启动 (`-your-module`)
-- [ ] 验证全量启动
-- [ ] 验证局部重启，核对所选停止范围，其他模块和公共依赖保持
-
-**文档和配置**:
-- [ ] 在受版本控制的 `.env.example` 与端口规范中登记首选配置，并按配置规范同步本地环境
-- [ ] 创建模块的 `CLAUDE.md` 文档
-- [ ] 更新根目录 `CLAUDE.md` 的模块列表
-
-**测试验证**:
-- [ ] 实际持久写出业务 DataItem 时，按[统一产出办理规则](addp授权上下文规范.md#558-任务产出数据与初始使用权)登记生产 owner，接入成果回执、Meta 限定识别、System 唯一初始签发及后台续办；同 owner 新算子复用协议，不另建作者 ACL 或逐算子机器权限。实际来源 ReadSet 与同次读取 Engine 版本一并冻结，不从当前配置或血缘补造；后台复用统一核清与续办协议。覆盖部分成功、父任务失败后的已提交成果、来源／边界、幂等与撤权重放，并同步标准 Make／CI 门禁；尚未接通或验收必须明确记录。生产者只在 `common/client.NewProductionRegistry` 正式装配一次，System／Meta Backend／Worker 共用；运行 `make test-production-owner-registration`（亦被 `make test-authorization` 和独立 CI 复用）核对目录、owner Manifest、既有最小机器角色和接线一致性，不在各消费者复制登记。
-- [ ] System 不可达但业务 Backend 自身就绪时，`/health/live` 与 `/health/ready` 均返回 200，直连业务请求继续走原授权链
-- [ ] System 恢复后，同一 `instance_id` 自动完成登记，`registration_state` 恢复为 `registered`
-- [ ] 数据库表创建在正确的 schema
-- [ ] 实例向 System 注册成功，Gateway 可发现已启用业务模块中具有有效租约的 Backend
-- [ ] 前端可以访问后端 API
-- [ ] Console 可以嵌入模块前端
+- [ ] 记录构建、测试与 CI 自动发现或显式登记结果。验证 `-your-module` 单启、默认全量及局部重启，核停止范围，其他模块和公共依赖不受影响。
+- [ ] 持久产出业务 DataItem 时按[初始授权](addp授权上下文规范.md#558-任务产出数据与初始使用权)核成果回执、Meta 限定识别、System 唯一签发、后台核清与续办。冻结实际 ReadSet 和同次读取 Engine 版本，禁按配置或血缘补造。覆盖部分成功、父失败已提交成果、来源边界、幂等与撤权重放，记录未接通项。
+- [ ] 生产者在 `common/client.NewProductionRegistry` 只装配一次，System／Meta Backend／Worker 共用。同 Owner 新算子不另建作者 ACL 或机器权限。同步 Make／CI，以 `make test-production-owner-registration` 核目录、Manifest、最小机器角色及接线，`make test-authorization` 和独立 CI 复用。
+- [ ] 核表建在正确 schema。业务 Backend 自身就绪且 System 失联时 `/health/live` 与 `/health/ready` 均 200，直连仍核原授权。恢复后同一 `instance_id` 自动回到 `registration_state=registered`。Gateway 发现已启用且租约有效的 Backend。
+- [ ] Console 能嵌入模块，前端能访问后端 API。
 - [ ] 按[主题验证清单](../../common-frontend/docs/frontend-style/主题接入.md#验证清单)实际切换 Console 主题，核对模块界面与组件变化
 - [ ] 按[独立模式与正式入口说明](#运行单个前端-独立模式)验证顶层与 Console iframe 的登录、刷新和退出；直接访问开发端口会跳转到正式入口
 - [ ] 按[镜像验证要求](../../scripts/docs/前端镜像构建规范.md#新增模块与验证)在真实镜像下刷新受保护页面的深层 URL，并验证所属静态资源可达

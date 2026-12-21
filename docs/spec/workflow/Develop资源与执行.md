@@ -14,15 +14,11 @@
 
 `connection_info`、`engine_id` 及派生的 `schema/table/path` 只从适配器交给 Runtime。外部仅能提交 Public 明确定义的同名业务字段。
 
-资源选择器按存储实例能力、计算引擎接入能力和算子操作要求取交集。直接连接路径的读写范围唯一来自当前 Runtime Engine 的 `compute.workflow.storage_access`；Develop Adapter 只声明资源输入输出及节点形态，不维护引擎类型名单。Develop 按输入读取范围或输出写入范围生成 `ui_config.engine_types`，该字段只是引擎声明的 UI 投影，不是算子定义中的事实源。执行前必须重新读取当前 Runtime 实例声明并校验源、目标；已有任务和直接提交的资源不能绕过。目标还必须通过真实存储引擎原生目录模型校验，不得通过伪造 locator 类型切换访问方式。单个直接连接适配只能绑定一处资源；同时提交源和目标必须拒绝，不能让后一个资源覆盖共享连接。分别读写两端资源的操作必须使用已声明的 access-plan 契约。
+直接连接的候选范围按[资源参数规则](#工作流算子资源参数)生成。执行前重读当前 Runtime 实例声明，复核源、目标及目标原生目录模型。已有任务、直接提交均不能绕过，禁伪造 locator 类型切换访问方式。单个直接连接适配只绑一处，源和目标同时提交即拒绝。双端操作必须使用[访问计划](#持久化转换访问计划)。
 
 Spark `save` 当前只支持 PostgreSQL、MySQL、Doris、MinIO。NFS 尚未消费真实服务器与导出路径，不作为候选；MinIO 继续遵守普通 Parquet `create` 成果契约。受控 access-plan 算子按对应 Provider 能力校验，不消费直接连接器范围；选择器类型范围由 Common 访问计划解析器的实际访问方法映射派生。算子可约束所需访问方法，例如 SuperMap OSGB Scene 输入必须是 `mounted_path`，不能在适配器中重复写 NFS 类型名单。
 
-Develop 的算子发现 API 必须为前端提供独立的 `public_parameters`。前端工作流编辑器、参数面板、输入连线和任务保存只允许消费 `public_parameters`，不得读取 Workflow Runtime 返回的 `parameters`。`parameters` 保留为 Runtime Operator Spec；在 Runtime 元数据完成净化前，即使其中仍存在历史 UI 或公开资源字段，也不得再作为前端契约使用。
-
-Public Operator Spec 由 Develop Adapter Spec registry 统一维护。Workflow Runtime 的 `parameters[]` 禁止出现 `ui_type=resource_tree_picker`，禁止出现 `locator`、`target_parent_locator`、`target_name` 等 ADDP 公开资源身份参数；runtime 必须直接声明自身真实消费的 `connection_info/schema/table/path` 等执行参数。
-
-Develop 聚合算子时必须校验 Runtime Operator Spec：发现 UI 参数或公开资源身份参数时拒绝该运行时算子目录；存在 Develop Adapter Spec 时，runtime `parameters[]` 必须完整声明 adapter spec 所需的运行时参数。不得在参数缺失时继续展示算子并等待执行阶段失败。
+Develop Adapter Spec registry 维护公开契约。编辑器、参数面板、连线及保存只用发现 API 的 `public_parameters`。Runtime 的 `parameters[]` 只声明真实执行参数，禁带 `ui_config`、`ui_type=resource_tree_picker`、`locator`、`target_parent_locator`、`target_name` 等 UI 或公开身份字段。发现混入或适配器所需参数不全时，聚合阶段拒绝整个运行时目录。
 
 ## 执行语言接线
 
@@ -41,34 +37,9 @@ Develop Backend (Go)
 
 ## 调用流程
 
-```go
-// 1. 前端先向 Develop Backend 获取可用工作流引擎实例
-GET /api/v1/develop/workflow-engines
-
-// 2. 用户选择具体工作流引擎实例后，前端按实例 ID 获取该实例的算子目录
-GET /api/v1/develop/workflow-engines/{workflow_engine_id}/operators
-
-// 3. Develop Backend 查询该引擎实例，确认它已启用且具备 compute.workflow 能力
-engine := systemClient.GetEngineByID(workflowEngineID)
-assert engine.IsActive && SupportsComputeEntrypoint(engine, "workflow")
-
-// 4. Common Engine 校验实例 capabilities 后创建通用 HTTP WorkflowRuntimeProvider
-provider := commonEngine.GetWorkflowRuntimeProvider(engine)
-
-// 5. Provider 使用该实例 Runtime Descriptor 中的 endpoint，按 addp.workflow/v1 调用 GET /api/operators
-operators := provider.ListOperators(ctx, engine.ConnectionInfo)
-
-// 6. 执行工作流时，Develop 仍使用工作流引擎实例 ID 作为 execution_config.engine_id
-resp := provider.ExecuteWorkflow(ctx, engine.ConnectionInfo, workflowRequest)
-```
-
-Develop 对前端暴露的算子发现主路径必须是 `GET /api/v1/develop/workflow-engines/{workflow_engine_id}/operators`。`workflow_engine_id` 是 System 中已注册的具体工作流运行时实例 ID；API 路径不得包含 `geopython_workflow`、`spark_workflow`、`math_workflow` 等具体 `engine_type`，也不得使用 `module` 表达算子来源或分组。这样用户动态注册的新扩展工作流引擎只要具备 `compute.workflow` 能力，就能通过同一条路径被 Develop 发现和消费。
-
-Develop 不提供按 `engine_type`、`module` 或全局汇总查询算子的公开 API；所有上层调用方必须先选择具体工作流引擎实例，再通过实例 ID 路径获取算子。这样可以避免同一 `engine_type` 多实例、用户扩展引擎或同名算子场景下发生混淆。
-
-Develop 的算子发现 API 是工作流编排视角，只返回 `execution_modes` 显式包含 `workflow` 的算子。只支持 `direct` 的算子不得出现在工作流画布或 Copilot 工作流生成链路中；业务模块若需要调用 direct 算子，必须通过受控的单算子调用路径，并在调用前校验目标算子显式支持 `direct`。
-
-Copilot 等上层智能生成链路也必须沿用同一实例 ID 契约：生成工作流时只接收 `workflow_engine_id`，不得要求前端额外提交 `engine_type` 作为生成上下文或算子发现条件。工作流引擎类型只能由 Develop/System 后端按实例 ID 查询得到，不能成为 API 输入侧的第二事实源。
+1. 前端用 `GET /api/v1/develop/workflow-engines` 选具体实例，再调 `GET /api/v1/develop/workflow-engines/{workflow_engine_id}/operators`。内置、同类型多实例和动态扩展均按实例区分。禁止全局聚合或按 `module`、`engine_type` 查算子。Copilot 生成也只接收 `workflow_engine_id` 作为引擎身份，类型由 Develop／System 查得。
+2. Develop 读 System 实例，核启用与 `compute.workflow`。Common Engine 校验 capabilities，创建通用 HTTP Provider，按该实例 Runtime Descriptor 端点调用 `ListOperators()`。画布及 Copilot 仅见 `execution_modes` 明列 `workflow` 的算子。direct-only 按[受控单算子调用](HTTP协议.md#调用单个算子)在调用前核实 `direct`。
+3. 执行配置 `execution_config.engine_id` 仍用该工作流实例 ID。Develop 按[三层契约](#算子契约分层)派生请求，由 Provider 调用 `ExecuteWorkflow()`。
 
 ### Copilot 工作流入口身份
 
@@ -106,20 +77,24 @@ TaskProvider 详情仍必须返回有效任务级 `execution_contract`；无法�
 
 ## 工作流算子资源参数
 
-用户、AI 和前端工作流画布配置数据源/目标时，资源身份必须使用标准 `ResourceLocator`：
+公开资源统一用 `ResourceLocator`，执行前由 Develop Backend 派生参数。
 
 - 读取已有资源：使用 `locator`，例如表/集合 `addp://engine/12/path/public/roads?type=table&item_id=99`，NFS 文件 `addp://engine/3/path/data/roads.csv?type=file&item_id=45`，对象存储对象 `addp://engine/4/path/addp/lake/roads.parquet?type=object&item_id=46`。
 - 创建新目标：使用 `target_parent_locator + target_name`。父 locator 必须指向真实父节点，例如 schema/database、NFS root/directory、对象存储 bucket/prefix；不得提前构造尚不存在的虚拟目标 locator。
 
-Develop Backend 在调用 `WorkflowRuntimeProvider.ExecuteWorkflow()` 前负责把上述公开参数派生为运行时参数：
+| 已有资源 | `connection_info` 外的直接连接参数 |
+| --- | --- |
+| table／collection | `schema + table` |
+| NFS／file | 挂载根内相对 `path` |
+| MinIO／S3 object | `path`，Spark 使用 `s3a://bucket/key` |
 
-- table/collection：派生 `connection_info + schema + table`。
-- NFS/file：派生 `connection_info + path`，其中 `path` 为挂载根内相对路径。
-- MinIO/S3 object：派生 `connection_info + path`，其中 Spark Workflow 的运行时 `path` 使用 `s3a://bucket/key`。
+`source_type`／`target_type` 为 `table`、`file`、`geojson` 等访问形态，禁用 `nfs`、`minio`、`s3` 等引擎类型。引擎类型只取 locator 对应的 System 实例及派生的 `connection_info.engine_type`。
 
-算子 `source_type` / `target_type` 表达访问形态，统一使用 `table`、`file`、`geojson` 等值；不得使用 `nfs`、`minio`、`s3` 等存储引擎类型作为算子数据源类型。具体存储引擎类型只来自 locator 对应的 System engine 及派生后的 `connection_info.engine_type`。
+适配器按操作声明 `engine_families`、节点、格式等要求。直接连接将这些要求与存储实例能力、本 Runtime 的 `compute.workflow.storage_access` 输入读或输出写范围取交集，生成 `ui_config.engine_types`。未声明则为空，不得选择。该列表仅为界面投影，禁在适配器或按引擎类型硬编码。
 
-Develop Adapter Spec registry 为 Public Operator Spec 提供资源选择器 `ui_config`。适配器只按操作所需的资源形态声明 `engine_families`、节点类型、格式与其他操作约束，不得内嵌具体 `engine_types` 白名单。直接连接路径的 `ui_config.engine_types` 必须由当前计算引擎实例的 `compute.workflow.storage_access` 生成，并与存储实例能力、`engine_families` 取交集；未声明接入范围时生成空列表，不允许选中任何直接连接资源。不同实例可以声明不同范围，Develop 不按 `spark_workflow` 等固定类型生成名单。Workflow Runtime 的 `parameters[]` 不得包含 `ui_config` 或任何资源树 UI 参数。
+资源选择器必须通过 `ui_config.resource_binding` 显式声明参数绑定，前端不得按算子 ID 或固定参数名猜测。读取已有资源使用 `mode=existing + locator_param`；创建目标使用 `mode=target + parent_locator_param + name_param`。需要同步公开访问形态时声明 `type_param + type_values`，需要选择后填充默认公开参数时声明 `default_params`。
+
+资源选择后需要绑定标准元数据事实时，也必须由 `resource_binding` 显式声明目标参数。例如 `geometry_column_param` 表示从所选 item 的 `capabilities.spatial.geometry_columns[]` 读取可用几何列：单列自动选择；多列默认第一列并允许用户改选；无几何列时不得显示手工文本输入框。前端不得猜测 `geom`、`geometry` 等固定字段名。
 
 ### 持久化转换访问计划
 
@@ -129,34 +104,21 @@ Develop 将该算子显示为“矢量切片”，位于“矢量处理 / 成果
 
 运行时参数仍为 `access_plan + tile + options`，`tile` 只由调用方派生；运行时复核字段和 CRS。按元数据 attributes 规范，Meta 中的范围属于源数据的原生 CRS，因此 Develop 使用同一源 SRID 派生 `tile.source_srs` 和 `tile.extent_srid`，不要求额外的范围 CRS 元数据字段。输出必须是 `format=pmtiles + layout=single` 的 PMTiles v3 单文件，复用标准 `create/replace` 发布。Develop 生成命名稳定输出、`produced_targets`、真实来源血缘和 Meta 扫描；Manager 私有缓存与业务瓦片集各自保留现有归属。两端访问参数不进入长期结果。
 
-文件、对象和目录型持久化转换统一使用以下内部契约：
-
 矢量切片的源 GDAL 检查、CRS 复核和范围转换在独立子进程内执行，避免原生库上下文跨 HTTP worker 的 fork／线程边界；源凭据只传给源读取子进程，发布继续由标准目标发布器负责。原生回归须从正式 Gunicorn 入口验证 CRS 调用后 worker 与共享执行状态仍保持有效。
+
+文件、对象和目录型转换共用内部计划。例如将挂载的 LAS 转为新建对象。
 
 ```json
 {
   "schema_version": "addp.workflow.access-plan/v1",
   "source": {
-    "kind": "file",
-    "format": "las",
-    "entrypoint": "sample.las",
-    "access": {
-      "method": "mounted_path",
-      "path": "/mnt/business/sample.las"
-    }
+    "kind": "file", "format": "las", "entrypoint": "sample.las",
+    "access": {"method": "mounted_path", "path": "/mnt/business/sample.las"}
   },
   "target": {
-    "kind": "file",
-    "format": "copc",
-    "name": "sample.copc.laz",
-    "write_mode": "create",
-    "access": {
-      "method": "object_store",
-      "endpoint": "minio:9000",
-      "bucket": "research",
-      "object": "pointcloud/sample.copc.laz",
-      "use_ssl": false
-    }
+    "kind": "file", "format": "copc", "name": "sample.copc.laz", "write_mode": "create",
+    "access": {"method": "object_store", "endpoint": "minio:9000", "bucket": "research",
+               "object": "pointcloud/sample.copc.laz", "use_ssl": false}
   }
 }
 ```
@@ -167,19 +129,12 @@ Develop 将该算子显示为“矢量切片”，位于“矢量处理 / 成果
 2. `source.kind` / `target.kind` 只表达 `file` 或 `directory`；`format` 使用平台规范格式标识。
 3. `access.method` 第一版只允许 `mounted_path` / `object_store`。对象存储的下载、staging、presigned URL 或本地工作目录属于运行时实现，不扩展为 Public Operator 参数。
 4. `target.write_mode` 只允许 `create` / `replace`，默认 `create`；不得在 `create` 失败后隐式回退为覆盖。共享发布器确认目标已存在时抛出类型化冲突，Python DAG 包装与异步 execution 快照保留稳定 `error_code=TARGET_ALREADY_EXISTS`；Develop 将该终态映射为 `stage=result`、`reason=target_exists` 的受控诊断。不得解析错误文案判断冲突，通用提示不得携带目标路径或连接信息；该诊断只表示本次发布拒绝覆盖，不保证整个 DAG 尚无其他产出。
-5. 访问计划只在执行期存在，可以携带临时连接信息；用户任务定义只保存 `locator`、`target_parent_locator + target_name` 和公开业务参数。
-6. 调用方必须同时生成不含密钥的 audit plan，用于领域结果或统一执行记录；不得把运行时访问计划原文长期保存。
-7. Manager infra 目标和 Develop 业务目标分别在调用方领域边界内解析，再进入同一个访问计划构造器。Develop 的源和目标存储必须是当前租户的业务 Engine Instance，不得选择 `tenant_id=nil` 的平台 infra 存储；Manager 可按私有 artifact 生命周期显式构造 infra 目标。访问计划不表达 owner module、artifact/data item 归属或 Meta 扫描策略。
-8. Runtime 完成写入后只返回转换结果事实。Manager 负责登记私有 artifact；Develop 负责记录 `produced_targets`，在统一 execution 终态结果中为已确认提交的产物写入 `lineage_facts`，随后立即通知 Meta 采集并提交 Meta scan。工作流血缘根据本次冻结的实际参数和 `$ref` 数据流按产出节点生成，输入、输出端口分别绑定读取节点、产出节点；独立分支不能共享来源，单纯 `depends_on` 不生成来源边。Meta scan 是异步的，目标 Item 尚未落库时由周期 collector 负责重试；用户 Item refresh 不承担血缘触发职责。
-9. 每个 Runtime Operator Spec 必须显式声明 `effects`；允许值与效果含义统一见[算子元数据规范](算子元数据与实现.md#算子描述结构)。
-10. Develop 在执行前按整个 DAG 汇总效果，并结合源/目标 locator 和当前 User AuthContext 创建 Execution Authorization。客户端提交的效果、Runtime 返回值或 Engine 创建人均不能替代服务端汇总结果。
-11. Workflow Access Plan 只承载本次运行所需的临时访问参数；其允许效果不得超过 Execution Authorization。Runtime 收到计划后必须按算子声明再次拒绝越权效果，不得把连接信息、访问计划或 Token写入运行时状态、统一 execution 或用户任务定义。
+5. Manager 在私有 artifact 生命周期内解析 infra 目标，Develop 两端均限本租户业务实例，禁选 `tenant_id=nil` 平台存储。共用构造器，计划不表达模块、产物、数据项归属或扫描策略。
+6. 每个算子显式声明 [`effects`](算子元数据与实现.md#算子描述结构)。Develop 汇总整个 DAG，结合源目标定位符与当前 User AuthContext 创建 Execution Authorization。客户端声明、Runtime 返回值及引擎创建人均不能替代。计划不得超权，Runtime 按算子声明复核。
+7. 连接与计划仅执行期使用。任务只存公开定位和业务参数，连接、计划原文及 Token 禁入运行时状态、统一执行和任务定义。调用方另生成无密钥 audit plan 供领域或统一记录。
+8. Runtime 只返回转换结果事实。Manager 登记私有 artifact；Develop 记录 `produced_targets`，按[实际产出节点和参数引用](../addp数据血缘能力规范.md#41-lineage_facts)将已提交成果的 `lineage_facts` 写入统一终态。独立分支不共享来源，单纯 `depends_on` 不建边。随即通知 Meta 采集并提交异步扫描，目标未落库由周期 collector 重试，用户刷新不触发血缘。
 
-Python 实现的 Workflow Runtime 应共享 `common-python` 中的协议执行核心，包括 workflow definition 校验、DAG 拓扑排序、引用解析、异步 execution 状态和标准错误；GeoDataFrame、Spark DataFrame、PDAL、三维转换器等领域执行仍保留在各自运行时。该公共核心是库，不是新的 System Engine Instance 或独立服务。
-
-资源选择器必须通过 `ui_config.resource_binding` 显式声明参数绑定，前端不得按算子 ID 或固定参数名猜测。读取已有资源使用 `mode=existing + locator_param`；创建目标使用 `mode=target + parent_locator_param + name_param`。需要同步公开访问形态时声明 `type_param + type_values`，需要选择后填充默认公开参数时声明 `default_params`。
-
-资源选择后需要绑定标准元数据事实时，也必须由 `resource_binding` 显式声明目标参数。例如 `geometry_column_param` 表示从所选 item 的 `capabilities.spatial.geometry_columns[]` 读取可用几何列：单列自动选择；多列默认第一列并允许用户改选；无几何列时不得显示手工文本输入框。前端不得猜测 `geom`、`geometry` 等固定字段名。
+Python Runtime 复用[公共执行核心](Runtime注册与扩展.md#2-复用公共执行核心)处理 DAG 校验、排序、引用、异步状态和标准错误。该库不另建引擎或服务，GeoDataFrame、Spark DataFrame、PDAL、三维转换各归对应 Runtime。
 
 ## 工作流任务执行输入与输出
 
