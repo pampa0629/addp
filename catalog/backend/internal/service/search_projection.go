@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -176,7 +177,7 @@ func (w *ProjectionWorker) processNext(ctx context.Context) (bool, error) {
 	if err != nil || task == nil {
 		return false, err
 	}
-	document, deleteDocument, builtVersion, err := buildCatalogSearchDocument(w.db.WithContext(ctx), task.TenantID, task.CatalogEntryID)
+	document, deleteDocument, builtVersion, err := task.buildSearchDocument(w.db.WithContext(ctx))
 	if err == nil {
 		if deleteDocument {
 			err = w.index.Delete(ctx, task.CatalogEntryID.String())
@@ -195,7 +196,8 @@ func (w *ProjectionWorker) processNext(ctx context.Context) (bool, error) {
 
 type projectionClaim struct {
 	models.ProjectionTask
-	pendingIDs []int64
+	pendingIDs          []int64
+	responsibilityNames []string // nil when the entry had no responsibilities
 }
 
 func claimedProjection(db *gorm.DB, task models.ProjectionTask) *gorm.DB {
@@ -220,6 +222,17 @@ func (w *ProjectionWorker) completeTask(ctx context.Context, task projectionClai
 			// The external write may have landed after a newer worker's write.
 			// Leave any replacement claim intact and schedule a fresh projection.
 			return enqueueProjection(tx, task.TenantID, task.CatalogEntryID)
+		}
+		// A rename changes search terms without changing the business version.
+		// Check under the entry lock so a late write cannot undo a newer one.
+		if err == nil && task.responsibilityNames != nil {
+			names, _, err := readSearchResponsibilities(tx, task.TenantID, task.CatalogEntryID)
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(names, task.responsibilityNames) {
+				return enqueueProjection(tx, task.TenantID, task.CatalogEntryID)
+			}
 		}
 		if completed.RowsAffected != 0 && len(task.pendingIDs) != 0 {
 			if err := tx.Where("id IN ? AND status = ?", task.pendingIDs, "pending").Delete(&models.ProjectionTask{}).Error; err != nil {
@@ -279,7 +292,8 @@ func (w *ProjectionWorker) releaseFailed(ctx context.Context, task models.Projec
 	}).Error
 }
 
-func buildCatalogSearchDocument(db *gorm.DB, tenantID int64, entryID uuid.UUID) (*CatalogSearchDocument, bool, int64, error) {
+func (task *projectionClaim) buildSearchDocument(db *gorm.DB) (*CatalogSearchDocument, bool, int64, error) {
+	tenantID, entryID := task.TenantID, task.CatalogEntryID
 	var entry models.Entry
 	if err := db.Where("tenant_id = ? AND id = ?", tenantID, entryID).First(&entry).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -325,16 +339,14 @@ func buildCatalogSearchDocument(db *gorm.DB, tenantID int64, entryID uuid.UUID) 
 			document.PrimaryDomainID = domainID
 		}
 	}
-	var responsibilities []models.Responsibility
-	if err := db.Where("tenant_id = ? AND catalog_entry_id = ?", tenantID, entryID).Find(&responsibilities).Error; err != nil {
-		return nil, false, entry.Version, fmt.Errorf("read Catalog responsibilities for projection: %w", err)
+	names, departmentID, err := readSearchResponsibilities(db, tenantID, entryID)
+	if err != nil {
+		return nil, false, entry.Version, err
 	}
-	for _, responsibility := range responsibilities {
-		name, _ := responsibility.ObservedSnapshot["name"].(string)
-		document.ResponsibilityNames = appendNonEmpty(document.ResponsibilityNames, name)
-		if responsibility.Role == models.ResponsibilityRoleAccountableDepartment && responsibility.Status == models.ResponsibilityStatusActive {
-			document.AccountableDepartmentID = fmt.Sprintf("%d", responsibility.SubjectID)
-		}
+	if names != nil {
+		task.responsibilityNames = names
+		document.ResponsibilityNames = names
+		document.AccountableDepartmentID = departmentID
 	}
 	var components []models.Component
 	if err := db.Where("tenant_id = ? AND catalog_entry_id = ? AND component_status = ?", tenantID, entryID, models.SourceStatusActive).Find(&components).Error; err != nil {
@@ -345,9 +357,30 @@ func buildCatalogSearchDocument(db *gorm.DB, tenantID int64, entryID uuid.UUID) 
 	}
 	sort.Strings(document.DomainNames)
 	sort.Strings(document.GlossaryNames)
-	sort.Strings(document.ResponsibilityNames)
 	sort.Strings(document.ComponentNames)
 	return document, false, entry.Version, nil
+}
+
+func readSearchResponsibilities(db *gorm.DB, tenantID int64, entryID uuid.UUID) ([]string, string, error) {
+	var rows []models.Responsibility
+	if err := db.Select("role", "status", "subject_id", "observed_snapshot").
+		Where("tenant_id = ? AND catalog_entry_id = ?", tenantID, entryID).Find(&rows).Error; err != nil {
+		return nil, "", fmt.Errorf("read Catalog responsibilities for projection: %w", err)
+	}
+	if len(rows) == 0 {
+		return nil, "", nil
+	}
+	names := make([]string, 0, len(rows))
+	var departmentID string
+	for _, row := range rows {
+		name, _ := row.ObservedSnapshot["name"].(string)
+		names = appendNonEmpty(names, name)
+		if row.Role == models.ResponsibilityRoleAccountableDepartment && row.Status == models.ResponsibilityStatusActive {
+			departmentID = strconv.FormatInt(row.SubjectID, 10)
+		}
+	}
+	sort.Strings(names)
+	return names, departmentID, nil
 }
 
 func textValue(value *string) string {
