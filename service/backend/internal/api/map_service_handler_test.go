@@ -395,8 +395,9 @@ func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.Conn
 			case "Bearer addp_at_publisher":
 				permissions = append(permissions, "service.definition.publish", "service.definition.offline", "service.map_access.update", "service.application_access.update")
 			case "Bearer addp_at_publisher_no_execute":
-				permissions = []string{"service.definition.publish", "service.map_access.update"}
+				permissions = []string{"service.definition.publish", "service.map_access.update", "service.query_access.update"}
 			case "Bearer addp_at_other_publisher":
+				permissions = append(permissions, "service.query_access.update")
 				membership := "4"
 				facts.Context.TenantMembershipID = &membership
 				facts.Principal.ID = "2"

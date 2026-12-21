@@ -29,7 +29,7 @@ func TestCatalogResourceRoutesRequireCatalogServiceAndResolveReusableTask(t *tes
 			id INTEGER PRIMARY KEY AUTOINCREMENT, feed_seq INTEGER NOT NULL DEFAULT 42, tenant_id INTEGER NOT NULL, source_type TEXT NOT NULL,
 			source_identity INTEGER NOT NULL, operation TEXT NOT NULL, snapshot JSON NOT NULL, observed_at DATETIME NOT NULL)`,
 		`CREATE TABLE develop.dev_tasks (
-            version INTEGER NOT NULL DEFAULT 1,
+            version INTEGER NOT NULL DEFAULT 1, production_bindings TEXT,
 			id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, name TEXT NOT NULL, display_name TEXT,
 			dev_type TEXT NOT NULL, content JSON, execution_config JSON, status TEXT NOT NULL, deleted_at DATETIME)`,
 		`INSERT INTO develop.catalog_resource_changes

@@ -246,3 +246,6 @@ other = "The service identity is unavailable. No downstream execution request wa
 
 [orchestrator.execution.dispatch_denied]
 other = "The downstream identity or execution authorization check failed; this step was not accepted."
+
+[orchestrator.error.release_conflict]
+other = "Refresh the version and check the release, step references and online dependencies."

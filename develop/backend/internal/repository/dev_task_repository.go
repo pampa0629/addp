@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -30,12 +31,21 @@ func (r *DevTaskRepository) Create(item *models.DevTask) error {
 
 // Update 更新开发任务
 func (r *DevTaskRepository) Update(item *models.DevTask) error {
-	item.UpdatedAt = time.Now()
+	return r.updateDraft(r.db, item, "name", "display_name", "content", "execution_config", "editor_layout", "timeout", "description", "tags", "status")
+}
+
+// UpdateEnvironment never re-encodes the development SQL, DAG or parameter defaults.
+func (r *DevTaskRepository) UpdateEnvironment(ctx context.Context, item *models.DevTask) error {
+	return r.updateDraft(r.db.WithContext(ctx), item)
+}
+
+func (r *DevTaskRepository) updateDraft(db *gorm.DB, item *models.DevTask, definitionFields ...string) error {
 	next := *item
+	next.UpdatedAt = time.Now()
 	next.Version++
-	// Update only editable fields. A concurrent execution owns the latest-run summary.
-	result := r.db.Model(&models.DevTask{}).Where("tenant_id = ? AND id = ? AND version = ?", item.TenantID, item.ID, item.Version).
-		Select("version", "name", "display_name", "content", "execution_config", "editor_layout", "timeout", "description", "tags", "status", "updated_by", "updated_at").Updates(&next)
+	fields := append(definitionFields, "version", "production_bindings", "updated_by", "updated_at")
+	result := db.Model(&models.DevTask{}).Where("tenant_id = ? AND id = ? AND version = ?", item.TenantID, item.ID, item.Version).
+		Select(fields).Updates(&next)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -139,6 +149,18 @@ func (r *DevTaskRepository) List(req *models.ListDevTasksRequest, tenantID uint)
 		query = query.Where("LOWER(name) LIKE LOWER(?) OR LOWER(description) LIKE LOWER(?)", keyword, keyword)
 	}
 
+	if req.Production != "" && req.Production != "all" {
+		query = query.Where("dev_type IN ?", []string{"query", "workflow"})
+		heads := currentEvents(r.db, tenantID)
+		switch req.Production {
+		case "online":
+			query = query.Where("id IN (?)", heads.Select("task_id").Where("action <> ?", "offline"))
+		case "offline":
+			query = query.Where("id IN (?)", heads.Select("task_id").Where("action = ?", "offline"))
+		case "unpublished":
+			query = query.Where("id NOT IN (?)", heads.Select("task_id"))
+		}
+	}
 	// 查询总数
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -153,6 +175,11 @@ func (r *DevTaskRepository) List(req *models.ListDevTasksRequest, tenantID uint)
 		return nil, 0, err
 	}
 
+	if req.Production != "" {
+		if err := r.populateProduction(items, tenantID); err != nil {
+			return nil, 0, err
+		}
+	}
 	return items, total, nil
 }
 
@@ -199,8 +226,16 @@ func (r *DevTaskRepository) ListNotebookScripts(req *models.ListDevTasksRequest,
 
 // Delete 删除开发任务（软删除）
 func (r *DevTaskRepository) Delete(id uint, tenantID uint) error {
-	return r.db.Where("id = ? AND tenant_id = ?", id, tenantID).
-		Delete(&models.DevTask{}).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		head, err := lockRelease(tx, tenantID, id, false)
+		if err != nil {
+			return err
+		}
+		if head.Number > 0 && head.Action != "offline" {
+			return ErrReleaseConflict
+		}
+		return tx.Where("id = ? AND tenant_id = ?", id, tenantID).Delete(&models.DevTask{}).Error
+	})
 }
 
 // UpdateLastExecution 更新最后执行信息

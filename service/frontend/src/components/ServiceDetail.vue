@@ -15,9 +15,9 @@
         <el-tab-pane name="overview" :label="t('service.management.overview')"><slot name="overview" /></el-tab-pane>
         <el-tab-pane name="configuration" :label="t('service.management.configuration')"><slot name="configuration" /></el-tab-pane>
         <el-tab-pane v-if="$slots.invoke" name="invoke" :label="t('service.management.invoke')" lazy><slot name="invoke" /></el-tab-pane>
-        <el-tab-pane v-if="kind === 'map' && service.published && service.publisher_self && auth.hasPermission('service.map_access.update')"
+        <el-tab-pane v-if="mayManageMembers"
           name="members" :label="t('service.memberAccess.title')" lazy>
-          <MapMemberAccess :key="service.id" :service-id="service.id" />
+          <ServiceMemberAccess :key="kind + service.id" :kind="kind" :service-id="service.id" />
         </el-tab-pane>
         <el-tab-pane v-if="mayCheckAccess && showAccess" name="access" :label="t('service.access.title')" />
       </el-tabs>
@@ -31,7 +31,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import MapMemberAccess from './MapMemberAccess.vue'
+import ServiceMemberAccess from './ServiceMemberAccess.vue'
 import ServiceApplicationAccess from './ServiceApplicationAccess.vue'
 import ServiceStatus from './ServiceStatus.vue'
 import { useAuthStore } from '../store/auth'
@@ -42,6 +42,13 @@ const { t } = useI18n()
 const auth = useAuthStore()
 const tab = ref('overview')
 const showAccess = ref(false)
+const mayManageMembers = computed(() => {
+  const { kind, service } = props
+  if (kind === 'map') return service?.published && service.publisher_self && auth.hasPermission('service.map_access.update')
+  const identity = auth.authContext
+  return kind === 'query' && identity?.principal?.type === 'user' && identity.token?.type === 'first_party_access_token' &&
+    service?.created_by > 0 && String(service.created_by) === identity.principal.id && auth.hasPermission('service.query_access.update')
+})
 const mayCheckAccess = computed(() => (props.kind === 'query' || (props.kind === 'map' && props.service?.published)) &&
   auth.hasPermission('service.application_access.update'))
 function setAccessVisibility(visible) {

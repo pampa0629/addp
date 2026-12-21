@@ -138,11 +138,12 @@ func (s *DevTaskService) createDevTask(ctx context.Context, bearer string, req *
 
 // UpdateDevTask 更新开发任务
 func (s *DevTaskService) UpdateDevTask(ctx context.Context, bearer string, id uint, req *models.UpdateDevTaskRequest, tenantID uint, userID uint) (*models.DevTask, error) {
-	return s.updateDevTask(ctx, bearer, id, req, tenantID, userID, false)
+	return s.updateDevTask(ctx, bearer, id, req, tenantID, userID, nil)
 }
 
 // A revision replaces all definition fields, including a previously unset workflow configuration.
-func (s *DevTaskService) updateDevTask(ctx context.Context, bearer string, id uint, req *models.UpdateDevTaskRequest, tenantID uint, userID uint, restore bool) (*models.DevTask, error) {
+func (s *DevTaskService) updateDevTask(ctx context.Context, bearer string, id uint, req *models.UpdateDevTaskRequest, tenantID uint, userID uint, restored *models.TaskDraft) (*models.DevTask, error) {
+	restore := restored != nil
 	// 获取现有开发任务
 	item, err := s.devTaskRepo.FindByID(id, tenantID)
 	if err != nil {
@@ -200,6 +201,9 @@ func (s *DevTaskService) updateDevTask(ctx context.Context, bearer string, id ui
 	}
 	if restore || req.ExecutionConfig != nil {
 		item.ExecutionConfig = req.ExecutionConfig
+	}
+	if restore {
+		item.ProductionBindings = restored.ProductionBindings
 	}
 	if restore || req.EditorLayout != nil {
 		item.EditorLayout = sharedEditorLayout(req.EditorLayout)

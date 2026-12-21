@@ -1,24 +1,40 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/addp/catalog/internal/models"
 	"github.com/addp/catalog/internal/repository"
 	"github.com/addp/catalog/internal/service"
 	commonauth "github.com/addp/common/authorization"
 	"github.com/addp/common/authorization/authtest"
+	"github.com/addp/common/client"
 	"github.com/addp/common/modulelifecycle"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
+
+type lifecycleRevisionResolver struct{}
+
+func (lifecycleRevisionResolver) ValidateElementReference(context.Context, int64, int64) error {
+	return nil
+}
+func (lifecycleRevisionResolver) ResolveExactElementRevisions(context.Context, int64, []int64) (map[int64]*client.ElementRevisionBinding, error) {
+	return map[int64]*client.ElementRevisionBinding{12: {ElementID: 11, RevisionID: 12, Status: "published"}}, nil
+}
+func (lifecycleRevisionResolver) ListPublishedElementRevisions(context.Context, int64, int64) ([]client.ElementRevisionResponse, error) {
+	return nil, fmt.Errorf("unexpected revision listing")
+}
 
 func TestPostgresLifecycleRoutesUseCurrentVisibilityAndIndependentPermissions(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -70,10 +86,10 @@ func TestPostgresLifecycleRoutesUseCurrentVisibilityAndIndependentPermissions(t 
 		_ = json.NewEncoder(w).Encode(authContext)
 	}))
 	defer system.Close()
-	router := SetupRouter(system.URL, modulelifecycle.NewStandalone("catalog"), service.NewEntryService(db, nil, nil), nil, nil, nil, nil, nil)
-	request := func(path, body string, want int) {
+	router := SetupRouter(system.URL, modulelifecycle.NewStandalone("catalog"), service.NewEntryService(db, nil, nil).WithDataDictionaryResolvers(nil, lifecycleRevisionResolver{}), nil, nil, nil, nil, nil)
+	call := func(method, path, body string, want int) []byte {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/catalog/entries/"+id.String()+path, strings.NewReader(body))
+		req := httptest.NewRequest(method, "/api/v1/catalog/"+path, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer addp_at_test")
 		req.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
@@ -81,7 +97,62 @@ func TestPostgresLifecycleRoutesUseCurrentVisibilityAndIndependentPermissions(t 
 		if response.Code != want {
 			t.Fatalf("%s status=%d want=%d body=%s", path, response.Code, want, response.Body.String())
 		}
+		return response.Body.Bytes()
 	}
+	request := func(path, body string, want int) {
+		t.Helper()
+		call(http.MethodPut, "entries/"+id.String()+path, body, want)
+	}
+	curationID := uuid.New()
+	if err := db.Create(&models.Entry{ID: curationID, TenantID: 7, EntryType: models.EntryTypeDataItem, EntryStatus: models.EntryStatusActive,
+		GovernanceStatus: models.GovernanceStatusDiscovered, Visibility: models.VisibilityInventory, Version: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&models.SourceBinding{ID: uuid.New(), TenantID: 7, CatalogEntryID: curationID, SourceModule: models.SourceModuleMeta,
+		SourceType: models.SourceTypeDataItem, SourceIdentity: uuid.NewString(), SourceStatus: models.SourceStatusActive,
+		SourceVersion: "00000000000000000001", IsCurrent: true, ObservedSnapshot: map[string]interface{}{"name": "Discovered"}, ObservedAt: time.Now().UTC()}).Error; err != nil {
+		t.Fatal(err)
+	}
+	ordinaryUpdate := func(granted []string, want int) {
+		t.Helper()
+		permissions = granted
+		call(http.MethodPut, "entries/"+curationID.String(), `{"version":1,"governance_status":"discovered","visibility":"inventory"}`, want)
+	}
+	ordinaryUpdate(nil, http.StatusForbidden)
+	ordinaryUpdate([]string{"catalog.entry.read"}, http.StatusForbidden)
+	tenant = "8"
+	ordinaryUpdate([]string{"catalog.entry.update"}, http.StatusNotFound)
+	tenant = "7"
+	ordinaryUpdate([]string{"catalog.entry.update"}, http.StatusOK)
+
+	// Exercise actual writes, including the distinction between a valid user
+	// without role assignments and a malformed authorization response.
+	component := models.Component{ID: uuid.New(), TenantID: 7, CatalogEntryID: curationID, ComponentKey: "amount", DisplayName: "Amount", ComponentStatus: models.SourceStatusActive, ObservedSnapshot: map[string]any{}}
+	if err := db.Create(&component).Error; err != nil {
+		t.Fatal(err)
+	}
+	const mappings = "standard-mappings"
+	candidate := fmt.Sprintf(`{"catalog_entry_id":%q,"component_id":%q,"element_id":"11","element_revision_id":"12","evidence":{"reason":"manual"}}`, curationID, component.ID)
+	permissions = nil
+	call(http.MethodPost, mappings, candidate, http.StatusForbidden)
+	permissions = []string{"catalog.entry.update"}
+	payload := call(http.MethodPost, mappings, candidate, http.StatusCreated)
+	var row models.StandardMapping
+	if err := json.Unmarshal(payload, &row); err != nil || row.ID == uuid.Nil || row.ReviewStatus != models.StandardMappingProposed || row.ComponentID != component.ID {
+		t.Fatalf("candidate=%s err=%v", payload, err)
+	}
+	mapping := mappings + "/" + row.ID.String()
+	permissions = nil
+	call(http.MethodGet, mapping, "", http.StatusForbidden)
+	permissions = []string{"catalog.entry.read"}
+	call(http.MethodGet, mapping, "", http.StatusNotFound)
+	permissions = append(permissions, "catalog.inventory.read")
+	call(http.MethodGet, mapping, "", http.StatusOK)
+	call(http.MethodDelete, mapping, `{"version":1}`, http.StatusForbidden)
+	permissions = []string{"catalog.entry.update"}
+	call(http.MethodPost, mapping+"/approve", `{"version":1}`, http.StatusForbidden)
+	call(http.MethodDelete, mapping, `{"version":1}`, http.StatusNoContent)
+
 	withdraw := `{"version":1,"governance_status":"curated","reason":"Restore use"}`
 	transfer := `{"version":1,"reason":"Transfer","responsibilities":[{"role":"accountable_department","subject_type":"department","subject_id":"30"},{"role":"business_owner","subject_type":"user","subject_id":"40"},{"role":"data_steward","subject_type":"user","subject_id":"41"}]}`
 	for _, granted := range [][]string{{}, {"catalog.entry.read"}, {"catalog.entry.update"}} {

@@ -602,3 +602,40 @@ def test_netcdf_named_slice_exact_order_and_mask(tmp_path, row, col):
     np.testing.assert_array_equal(np.array(result['values'], dtype=int), expected[:, 1:])
     np.testing.assert_array_equal(result['valid'], expected[:, 1:] != -9999)
     assert result['selection'] == selection and result['spatial'] is None
+
+
+def test_globe_restore_batch_binds_actual_axes_and_complete_column(tmp_path):
+    path = tmp_path / 'restore.nc'
+    dimensions = [('lon', 4), ('depth', 303), ('lat', 3)]
+    variables = [
+        dict(name='lon', type=5, dims=[0], values=[90, 0, -90, -180], attrs=[('units', 2, 'degrees_east')]),
+        dict(name='depth', type=5, dims=[1], values=list(range(303)), attrs=[('units', 2, 'km_downward')]),
+        dict(name='lat', type=5, dims=[2], values=[-90, 0, 90], attrs=[('units', 2, 'degrees_north')]),
+        dict(name='anomaly', type=5, dims=[0, 1, 2], values=list(range(3636)), attrs=[('units', 2, 'dvs, (%), relative to PREM')]),
+        dict(name='other', type=5, dims=[0, 1, 2], values=list(range(3636)), attrs=[('units', 2, 'degrees_celsius')]),
+    ]
+    classic_dataset(path, dimensions, variables)
+    plan = source_plan(path, 'netcdf')
+    version = netcdf.inspect(plan)['format_info']['source_version']
+    plane = dict(variable='/anomaly', axes=['/lat', '/lon'], indices=[44], x=0, y=0, width=4, height=3, strides=[1, 1])
+    point = dict(variable='/anomaly', axes=['/lat', '/lon'], indices=[44], x=2, y=1, width=1, height=1)
+    column = [dict(point, axes=['/depth', '/lon'], indices=[1], y=y, height=h) for y, h in [(0, 128), (128, 128), (256, 47)]]
+    windows = [plane, point, *column]
+    for col, width, index in [('/lon', 4, 1), ('/lat', 3, 2)]:
+        section = dict(plane, axes=['/depth', col], indices=[index], width=width, height=61, strides=[5, 1])
+        windows.extend([section, dict(section, y=302, height=1)])
+    expected = [netcdf.read_slice(plan, version, w) for w in windows]
+    assert expected[1]['values'][0] == expected[2]['values'][44]
+    for n in (5, 9):
+        with patch.object(netcdf, 'stage_source_file', wraps=netcdf.stage_source_file) as stage:
+            assert netcdf.read_slice(plan, version, {'batch': windows[:n]})['slices'] == expected[:n]
+            assert stage.call_count == 1
+    with patch.object(netcdf, '_read_window') as read:
+        for bad in [windows + [point], windows[:-1], [point]*5, [dict(w, variable='/other') for w in windows],
+                    [dict(plane, strides=[2, 2]), *windows[1:]], [plane, dict(point, x=3), *windows[2:]],
+                    [*windows[:4], dict(windows[4], height=46)], [*windows[:-1], dict(windows[-1], y=301)]]:
+            with pytest.raises(netcdf.SliceSelectionError):
+                netcdf.read_slice(plan, version, {'batch': bad})
+        with pytest.raises(netcdf.SourceChanged):
+            netcdf.read_slice(plan, 'sha256:' + '0'*64, {'batch': windows})
+        read.assert_not_called()

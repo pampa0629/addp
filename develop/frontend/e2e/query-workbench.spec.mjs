@@ -2082,3 +2082,35 @@ test('Trino join template uses both selected sources, keeps denied drafts and wa
   expect(executionRequests[0].content.query).toBe(query)
   expect(executionRequests[0].content.target_locator).toBeUndefined()
 })
+
+test('editor version review compares live SQL with saved draft without discarding edits', async ({ page }) => {
+  await installMockBackend(page, { resultKind: 'table', locale: 'zh-cn' })
+  const base = '**/api/v1/develop/task-definitions/901'
+  const task = { id: 901, version: 7, name: 'Saved', dev_type: 'query', content: { query: 'SELECT 2', query_type: 'sql' }, execution_config: { engine_id: ENGINE.id } }
+  const methods = []
+  await page.route(base + '**', route => {
+    methods.push(route.request().method())
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/releases')) return fulfillJSON(route, { data: [{ number: 4, revision_number: 1, action: 'publish' }] })
+    if (path.endsWith('/revisions')) return fulfillJSON(route, { data: [{ revision_number: 3 }], total: 1 })
+    if (path.endsWith('/revisions/1')) return fulfillJSON(route, { revision_number: 1, draft: { content: { query: 'SELECT 1' } } })
+    return fulfillJSON(route, task)
+  })
+  await page.goto('/sql?action=edit&id=901')
+  const editor = page.locator('.monaco-editor .view-lines')
+  await expect(editor).toContainText('SELECT 2')
+  await page.locator('.monaco-editor').click()
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.type('SELECT 999')
+  await page.getByRole('button', { name: '版本对照' }).click()
+  const drawer = page.getByRole('dialog', { name: 'Saved · 版本历史' })
+  await expect(drawer).toContainText('本地修改未保存')
+  await expect(drawer).toContainText('最近提交 · V3')
+  await drawer.getByRole('button', { name: '线上版本 · V1 · #4' }).click()
+  await expect(drawer.locator('.removed')).toHaveText('SELECT 1')
+  await expect(drawer.locator('.added')).toHaveText('SELECT 2')
+  await expect(drawer.getByRole('button', { name: /提交版本|恢复到草稿|生产运行/ })).toHaveCount(0)
+  await drawer.locator('.el-drawer__close-btn').click()
+  await expect(editor).toContainText('SELECT 999')
+  expect(methods.every(method => method === 'GET')).toBe(true)
+})

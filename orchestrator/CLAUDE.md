@@ -64,7 +64,7 @@ Orchestrator 执行可靠性统一沿[正式契约](../docs/spec/tasks/编排与
 
 参数处理统一沿 [Orchestrator 默认值校验](../docs/spec/tasks/TaskProvider接口.md#orchestrator-默认值校验)，编辑器操作与绑定示例见[执行参数专题](docs/参数化模板说明.md)；本模块不另行定义合并或回退规则。
 
-保存编排定义沿用 System Task Authorization Subject：创建／更新除各自 `orchestrator.workflow.create|update` 外，还需 `orchestrator.workflow.execute` 与 `system.execution_authorization.create`，由 System 以当前 User 凭据同步核验并绑定定义摘要；不保存 Token。System 通用任务主体接口接入 Transfer 后，Orchestrator 仍仅解析自己的 orchestration 二元组，不能解析 Transfer sync 主体。Swagger 同步声明三项权限交集。
+创建／更新草稿需要各自的 `orchestrator.workflow.create|update` 与 `orchestrator.workflow.execute`。提交、恢复和生产状态变更需要 update 与 execute。启用定时计划时，System 另核 `system.execution_authorization.create`，以当前 User 绑定固定版本摘要，不保存 Token。手工生产执行只运行当前线上发布。固定引用、下线与迁移见[生产调度切换](../docs/spec/tasks/编排与调度.md#生产调度切换)。
 
 编排执行创建前按[执行显示语言](../docs/spec/tasks/执行记录与租约.md#执行显示语言)冻结 `execution_config.display_language`：根执行取公共请求上下文语言，无用户请求时使用平台默认；子编排在同一事务内核验父执行和主体后继承父快照，不接受子请求覆盖。父快照缺失或非法时拒绝创建子执行，不为历史执行补默认值。
 

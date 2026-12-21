@@ -28,11 +28,14 @@ type QueryServiceHandler struct {
 	svc                  *svc.QueryServiceService
 	executorSvc          *svc.QueryExecutorService
 	executionAuditWriter QueryExecutionAuditWriter
+	queryAccess          *svc.QueryAccess
 }
 
 func (h *QueryServiceHandler) SetExecutionAuditWriter(writer QueryExecutionAuditWriter) {
 	h.executionAuditWriter = writer
 }
+
+func (h *QueryServiceHandler) SetQueryAccess(access *svc.QueryAccess) { h.queryAccess = access }
 
 // NewQueryServiceHandler 创建新的查询服务处理器
 func NewQueryServiceHandler(s *svc.QueryServiceService, executorSvc *svc.QueryExecutorService) *QueryServiceHandler {
@@ -500,7 +503,7 @@ func (h *QueryServiceHandler) QueryData(c *gin.Context) {
 			c.JSON(http.StatusForbidden, gin.H{"error": commoni18n.T(c, commoni18n.MsgForbidden), "error_code": auditState.errorCode})
 			return
 		}
-		if !hasTenantQueryExecutionPermission(c, tenantID) {
+		if !hasQueryExecutionAccess(c, service, h.queryAccess) {
 			auditState.errorCode = "permission_denied"
 			c.JSON(http.StatusForbidden, gin.H{
 				"error": commoni18n.T(c, commoni18n.MsgForbidden), "error_code": auditState.errorCode,
@@ -541,7 +544,7 @@ func (h *QueryServiceHandler) QueryData(c *gin.Context) {
 		_, application := c.Get(apiConsumerContextKey)
 		validToken := facts.Token.Type == "first_party_access_token" ||
 			(facts.Token.Type == "oauth_access_token" && slices.Contains(facts.Client.Scopes, "addp.api") && slices.Contains(facts.Client.Audiences, "addp.api"))
-		if service.PublicAccess || application || c.GetHeader("X-API-Key") != "" || !user ||
+		if service.PublicAccess || application || !hasTenantQueryExecutionPermission(c, tenantID) || c.GetHeader("X-API-Key") != "" || !user ||
 			facts.Principal.Type != "user" || facts.Delegation != nil || !validToken {
 			auditState.errorCode = "permission_denied"
 			c.JSON(http.StatusForbidden, gin.H{"error": commoni18n.T(c, commoni18n.MsgForbidden), "error_code": auditState.errorCode})
