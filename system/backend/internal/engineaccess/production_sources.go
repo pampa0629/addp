@@ -19,7 +19,8 @@ var errInitialProductionEvidence = errors.Join(commonapi.ErrConflict, errors.New
 // All fields are private owner evidence, never a credential or a grant command.
 // Preparation does not prove that creation and the successful write belonged to
 // the same production. The committed logical-result fact, not survival of the
-// original physical table until issuance, is the eligibility basis.
+// original physical table until issuance, is the basis for read only.
+// Maintenance additionally requires a matching live original object.
 type preparedInitialProduction struct {
 	production     *preparedProduction
 	sources        sourceReadRequest

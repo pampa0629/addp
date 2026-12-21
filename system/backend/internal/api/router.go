@@ -206,7 +206,8 @@ func SetupRouter(db *gorm.DB, cfg *config.Config, redisClient *redis.Client, mod
 		if err != nil {
 			panic(err)
 		}
-		fulfillmentService.WithProductionRegistry(producers).WithProductionIdentificationReader(metaClient)
+		fulfillmentService.WithProductionRegistry(producers).WithProductionIdentificationReader(metaClient).
+			WithIndependentTargetVerifier(service.NewIndependentGrantTargetVerifier(engineService))
 		fulfillmentService.WithUploadReaders(commonClient.NewManagerUploadClient(cfg.ManagerServiceURL, tokens, nil), metaClient)
 	}
 	if err := fulfillmentService.ConfigureSearchObservation(cfg.EncryptionKey, metaBasis); err != nil {

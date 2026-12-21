@@ -104,6 +104,10 @@ func (s *Service) IssueInitialProductionGrant(ctx context.Context, actor Product
 		}
 		return s.recordInitialProductionDenial(ctx, actor, ref, code)
 	}
+	creatorBoundary, err := s.verifyCreatorTable(ctx, prepared.production)
+	if err != nil {
+		return nil, err
+	}
 	var result *shared.InitialProductionResult
 	err = s.withProductionRuntime(ctx, actor, ref, func(tx *Repository, runtimeCheck func() error) error {
 		// The wrapper locked the union of runtime/human principals first, so
@@ -193,6 +197,11 @@ func (s *Service) IssueInitialProductionGrant(ctx context.Context, actor Product
 		outcome, err := tx.insertInitialProductionOutcome(ctx, actor.Actor, ref, grant, "")
 		if err != nil {
 			return err
+		}
+		if creatorBoundary != "" {
+			if err := tx.issueCreatorGrants(ctx, actor, grant, creatorBoundary); err != nil {
+				return err
+			}
 		}
 		if err := tx.auditInitialProduction(ctx, actor, ref, "issued", ""); err != nil {
 			return err

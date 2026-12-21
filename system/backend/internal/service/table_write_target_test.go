@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 
@@ -67,6 +69,19 @@ func exerciseWriteIdentity(t *testing.T, kind, term, namespace string, info mode
 	exec(create)
 	defer pool.Exec("DROP TABLE IF EXISTS iam_write_identity_probe")
 	first := read()
+	var digest string
+	if kind == "postgresql" {
+		var native string
+		if err := pool.Raw(`SELECT concat_ws('/',(pg_control_system()).system_identifier,d.oid,n.oid,c.oid)
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_database d ON d.datname=current_database()
+ WHERE n.nspname=? AND c.relname=?`, namespace, table).Row().Scan(&native); err != nil {
+			t.Fatal(err)
+		}
+		digest = fmt.Sprintf("%x", sha256.Sum256([]byte(native)))
+		if _, bound, err := v.VerifyCreatedTable(t.Context(), int64(tenant), path, "binding", digest); err != nil || bound != first {
+			t.Fatal("original creation mismatch", err)
+		}
+	}
 	exec("INSERT INTO iam_write_identity_probe VALUES (1)")
 	if read() != first {
 		t.Fatal("data changed identity")
@@ -76,6 +91,11 @@ func exerciseWriteIdentity(t *testing.T, kind, term, namespace string, info mode
 		t.Fatalf("missing table: %v", err)
 	}
 	exec(create)
+	if digest != "" {
+		if _, bound, err := v.VerifyCreatedTable(t.Context(), int64(tenant), path, "binding", digest); !errors.Is(err, engineaccess.ErrAuthorizationBoundaryChanged) || bound != "" {
+			t.Fatal("replaced table accepted original receipt", err)
+		}
+	}
 	if read() == first {
 		t.Fatal("replacement table inherited original identity")
 	}
