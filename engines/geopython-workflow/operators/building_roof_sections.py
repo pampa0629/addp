@@ -1,11 +1,13 @@
 """Propose roof sections for review from two offset RGB and prediction windows."""
+from typing import NamedTuple
+
 import geopandas as gpd
 import numpy as np
 from osgeo import gdal
 import shapely
 
 from .base import OperatorCategory, OperatorMetadata, OperatorParam, OperatorType, OutputPort, register_operator
-from .building_fusion import FusionInputError, _polygons
+from .building_fusion import FusionInputError, _layers, _polygons
 from .raster_compute import _blocks, _crs, _open, _require_same_grid
 
 
@@ -69,7 +71,11 @@ def _sample(window, axes):
         if pixels.min() < 0 or pixels.max() >= limit:
             return None
         indices.append(pixels.astype(np.int64))
-    x, y = indices
+    return _sample_pixels(window, *indices)
+
+
+def _sample_pixels(window, x, y):
+    h, w = x.shape
     left, top = int(x.min()), int(y.min())
     bounds = (left, top, int(x.max()) - left + 1, int(y.max()) - top + 1)
     # Only retain the three colour bands and two foreground flags for this roof.
@@ -191,8 +197,104 @@ def _propose(geometry, windows):
     return sections, None
 
 
-def building_roof_sections(input_gdf, rgb_a, instances_a, semantic_a, rgb_b, instances_b, semantic_b):
-    geometry = _polygons(input_gdf)
+class _WallSample(NamedTuple):
+    seam: bool
+    supported: bool
+    shift: np.ndarray
+    resolution: float
+
+
+def _wall_sample(window, endpoints, parts):
+    # Evaluate one narrow strip in native pixels. Never move a reference wall
+    # to a nearby edge or use an instance identifier as independent evidence.
+    transform = np.asarray(window[0].GetGeoTransform()).reshape(2, 3)
+    inverse = np.asarray(gdal.InvGeoTransform(window[0].GetGeoTransform())).reshape(2, 3)
+    start, stop = endpoints @ inverse[:, 1:].T + inverse[:, 0]
+    delta = stop - start
+    length = np.linalg.norm(delta)
+    if not 16 <= length <= 1024:
+        return None
+    normal = np.array([-delta[1], delta[0]]) / length
+    line = start + np.linspace(.1, .9, round(.8 * length))[:, None] * delta
+    pixels = line[:, None, :] + np.arange(-6, 7)[None, :, None] * normal
+    x, y = np.floor(pixels).transpose(2, 0, 1)
+    image = window[0]
+    if x.min() < 0 or y.min() < 0 or x.max() >= image.RasterXSize or y.max() >= image.RasterYSize:
+        return None
+    # Exclude street, courtyard and neighbouring pixels from both side tests.
+    centres = (np.stack((x, y), axis=-1) + .5) @ transform[:, 1:].T + transform[:, 0]
+    sides = (slice(0, 3), slice(-3, None))
+    inside = []
+    for side in sides:
+        sx, sy = centres[:, side].transpose(2, 0, 1)
+        masks = [shapely.contains_xy(part, sx, sy) for part in parts]
+        inside.append(max(enumerate(masks), key=lambda item: item[1].sum()))
+    if inside[0][0] == inside[1][0] or any(mask.mean() < .8 for _, mask in inside):
+        return None
+    data = _sample_pixels(window, x.astype(np.int64), y.astype(np.int64))
+    if data is None:
+        return None
+    supported = all(data[:, side, 3:][mask].mean(axis=0).min() > .5
+                    for side, (_, mask) in zip(sides, inside))
+    rgb = data[:, :, :3].astype(float)
+    contrast = np.abs(rgb[:, 2:] - rgb[:, :-2]).mean(axis=2)
+    # A consistent offset across the wall is required, not unrelated local peaks.
+    # Repeating roof stripes and noisy patches can pass the continuity test
+    # everywhere. Require a peak above the background on both sides too.
+    profile = np.minimum(contrast, 64).mean(axis=0)
+    peaks = []
+    for offset in range(-3, 4):
+        column = contrast[:, 4 + offset:7 + offset].max(axis=1)
+        i = 5 + offset
+        background = max(profile[:i-1].mean(), profile[i+2:].mean())
+        if (column >= 24).mean() >= .8 and profile[i] - background > 10:
+            peaks.append((profile[i], -abs(offset), offset))
+    step = transform[:, 1:] @ normal
+    shift = max(peaks)[2] if peaks else 0
+    return _WallSample(bool(peaks), supported, shift * step, np.linalg.norm(step))
+
+
+def _reference_sections(parent, references, windows):
+    # Reject partial coverage and competing proposals instead of choosing a subset.
+    indices = sorted(i for i in references.query(parent)
+                     if parent.relate_pattern(references.geometries[i], 'T********'))
+    if len(indices) != 2:
+        return (), 'shape'
+    parts = [shapely.get_parts(references.geometries[i]) for i in indices]
+    if any(len(group) != 1 or group[0].interiors or len(group[0].simplify(0).exterior.coords) < 5 for group in parts):
+        return (), 'shape'
+    left, right = (group[0] for group in parts)
+    if left.relate_pattern(right, 'T********') or not parent.equals(left.union(right)):
+        return (), 'shape'
+    shared = left.boundary.intersection(right.boundary)
+    if shared.geom_type not in ('LineString', 'MultiLineString'):
+        return (), 'shape'
+    wall = shapely.line_merge(shared)
+    if wall.geom_type != 'LineString' or wall.is_empty:
+        return (), 'shape'
+    endpoints = np.asarray(wall.normalize().coords)[[0, -1]]
+    if not wall.equals(shapely.LineString(endpoints)):
+        return (), 'shape'
+    a, b = (_wall_sample(window, endpoints, (left, right)) for window in windows)
+    if a is None or b is None:
+        return (), 'sampling'
+    if not a.seam and not b.seam:
+        return (), 'no_seam'
+    if not (a.seam and b.seam) or np.linalg.norm(a.shift - b.shift) > max(a.resolution, b.resolution):
+        return (), 'unstable'
+    if not (a.supported and b.supported):
+        return (), 'missing_support'
+    return [shapely.MultiPolygon([part]) for part in (left, right)], None
+
+
+def building_roof_sections(input_gdf, rgb_a, instances_a, semantic_a, rgb_b, instances_b, semantic_b,
+                           reference_parts=None):
+    references = None
+    if reference_parts is None:
+        geometry = _polygons(input_gdf)
+    else:
+        geometry, parts = _layers([input_gdf, reference_parts])
+        references = shapely.STRtree(parts.array)
     if 'roof_reason' in input_gdf or geometry.name in ('roof_row', 'roof_part'):
         raise FusionInputError('schema')
     windows = (_window(rgb_a, instances_a, semantic_a, geometry.crs),
@@ -202,7 +304,8 @@ def building_roof_sections(input_gdf, rgb_a, instances_a, semantic_a, rgb_b, ins
 
     rows, parts, polygons, skipped = [], [], [], {}
     for row, shape in enumerate(geometry.array):
-        sections, reason = _propose(shape, windows)
+        sections, reason = (_propose(shape, windows) if references is None
+                            else _reference_sections(shape, references, windows))
         if reason:
             skipped[row] = reason
         for part, polygon in enumerate(sections):
@@ -225,10 +328,12 @@ for suffix, title in [('a', '窗口 A'), ('b', '窗口 B')]:
 METADATA = OperatorMetadata(
     name='building_roof_sections', type=OperatorType.SPATIAL, category=OperatorCategory.VECTOR_PREPARATION,
     description='屋顶分段候选', brief_description='对照两组错位航片与模型掩膜，为粘连建筑提取待核子面。',
-    overview='在长矩形屋顶上核对连续纹理线及两种模型的前景变化。仅生成候选，不能直接认定分栋。',
+    overview='在长矩形屋顶上寻找分界，或核对两个参考面之间的直线共墙。仅生成候选，不能直接认定分栋。',
     execution_modes=['workflow'], effects=['read'], attributes={'resource_groups': ['raster']},
     params=[OperatorParam(name=name, type='input', data_type='GeoDataFrame' if name == 'input_gdf' else 'raster',
-                          description=label) for name, label in _INPUTS.items()],
+                          description=label) for name, label in _INPUTS.items()] + [
+        OperatorParam(name='reference_parts', type='input', data_type='GeoDataFrame', required=False,
+                      description='可选参考子面。提供时仅核对完整拼合原面的两个相邻子面，按参考行序输出候选。')],
     output_ports=[
         OutputPort(name='candidates', type='geodataframe', description='待影像复核的候选子面'),
         OutputPort(name='review', type='geodataframe', description='未生成候选的原建筑及原因', is_default=False),

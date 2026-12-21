@@ -107,7 +107,7 @@ def _execute_workflow_operator(operator, params):
     if operator == 'building_roof_sections':
         if 'input_gdf' not in params:
             raise FusionInputError()
-        if any(p['name'] not in params for p in OPERATORS[operator]['param_schema']):
+        if any(p['required'] and p['name'] not in params for p in OPERATORS[operator]['param_schema']):
             raise FusionInputError('roof_grid')
     if operator == 'building_fusion' and not {'input_gdf', 'evidence_a', 'evidence_b'} <= params.keys():
         raise FusionInputError()

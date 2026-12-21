@@ -27,6 +27,7 @@ from operators.raster_compute import (
 from workflow_engine import GeoPythonWorkflowRunner, execute_workflow
 from operators.building_fusion import FusionInputError
 from operators.building_roof_sections import building_roof_sections
+from operators.building_split import building_split
 import geopandas as gpd
 import shapely
 from operators.raster_operators import build_raster_mosaic
@@ -24824,11 +24825,100 @@ def test_building_roof_sections_validate_inputs_and_do_not_fill_holes(tmp_path):
         building_roof_sections(roofs, **args)
 
 
+def _reference_roofs(x=100):
+    return gpd.GeoDataFrame(geometry=[shapely.box(0, 0, x, 100), shapely.box(x, 0, 300, 100)],
+                            crs=3857, index=[5, 5])
+
+
+def test_building_roof_sections_check_shared_wall_without_confirming_split(tmp_path):
+    roofs = _roof_layer().drop(columns='review_reason')
+    references = _reference_roofs().iloc[::-1].assign(building_score=.9)
+    with raster_workspace():
+        args = _roof_load(_roof_files(tmp_path, support=((), ())))
+        result = building_roof_sections(roofs, **args, reference_parts=references)
+        parts = result['candidates']
+        assert result['review'].empty
+        assert list(parts) == ['roof_row', 'roof_part', 'geometry']
+        assert parts.roof_row.tolist() == [0, 0] and parts.roof_part.tolist() == [0, 1]
+        assert shapely.equals(parts.geometry.array, references.geometry.array).all()
+        assert parts.geometry.iloc[0].touches(parts.geometry.iloc[1])
+        for invalid in [references.to_crs(32650), roofs]:
+            with pytest.raises(FusionInputError):
+                building_roof_sections(roofs, **args, reference_parts=invalid)
+
+    scored = parts.assign(building_decision='pass', building_reason='supported',
+                          building_threshold=.5, building_score=.8)
+    merged = building_split(roofs, scored, _reference_roofs(99), roofs.copy())
+    assert merged['review'].review_reason.tolist() == ['missing_support']
+    assert merged['result'].geometry.tolist() == roofs.geometry.tolist()
+    split = building_split(roofs, scored, _reference_roofs(99), _reference_roofs(101))
+    assert split['review'].empty and split['result'].split_pair.tolist() == ['ab', 'ab']
+
+
+def test_building_roof_sections_short_wall_on_stepped_parent(tmp_path):
+    with raster_workspace():
+        args = _roof_load(_roof_files(tmp_path, support=((), ())))
+        for height, reason in [(24, None), (15, 'sampling')]:
+            left, right = shapely.box(77, 10, 100, 10 + height), shapely.box(100, 0, 120, 60)
+            roofs = gpd.GeoDataFrame(geometry=[left.union(right)], crs=3857)
+            neighbors = gpd.GeoDataFrame(geometry=[left, right, shapely.box(120, 0, 140, 60)], crs=3857)
+            result = building_roof_sections(roofs, **args, reference_parts=neighbors)
+            if reason:
+                assert result['candidates'].empty and result['review'].roof_reason.tolist() == [reason]
+            else:
+                assert result['review'].empty
+                assert shapely.equals(result['candidates'].geometry.array, [left, right]).all()
+
+
+def test_building_roof_sections_require_exactly_two_complete_neighbors(tmp_path):
+    roofs = _roof_layer()
+    left, right = _reference_roofs().geometry
+    bend = shapely.Polygon([(0, 0), (100, 0), (105, 50), (100, 100), (0, 100)])
+    with raster_workspace():
+        args = _roof_load(_roof_files(tmp_path))
+        for shapes in [[], [left], [left, right, left], [left, right.buffer(1)],
+                       [left, shapely.box(100, 0, 290, 100)], [bend, roofs.geometry.iloc[0] - bend]]:
+            result = building_roof_sections(roofs, **args,
+                                            reference_parts=gpd.GeoDataFrame(geometry=shapes, crs=3857))
+            assert result['candidates'].empty
+            assert result['review'].equals(roofs.assign(roof_reason='shape'))
+
+
+@pytest.mark.parametrize('case,reason', [
+    ('offset', 'unstable'), ('instances', 'missing_support'), ('semantic', 'missing_support'),
+    ('nodata', 'sampling'), ('flat', 'no_seam'), ('stripes', 'no_seam'), ('noise', 'no_seam'),
+])
+def test_building_roof_sections_reference_rejects_false_walls(tmp_path, case, reason):
+    options = {'offset': {'seams': (105, 200)}, 'instances': {'support': ((104,), ())},
+               'semantic': {'support': ((), (104,))}}
+    paths = _roof_files(tmp_path, **options.get(case, {}))
+    if case == 'nodata':
+        ds = gdal.Open(str(paths['semantic_a']), gdal.GA_Update)
+        ds.GetRasterBand(1).WriteArray(np.array([[255]], dtype=np.uint8), 110, 60)
+        ds = None
+    if case in ('stripes', 'noise'):
+        rgb = np.random.default_rng(7).integers(0, 256, (3, 120, 320), dtype=np.uint8)
+        if case == 'stripes':
+            rgb[:] = np.tile([30, 30, 200, 200], 80)
+        for key in ('rgb_a', 'rgb_b'):
+            ds = gdal.Open(str(paths[key]), gdal.GA_Update)
+            ds.WriteArray(rgb)
+            ds = None
+    roofs = _roof_layer()
+    with raster_workspace():
+        result = building_roof_sections(roofs, **_roof_load(paths),
+                                        reference_parts=_reference_roofs(150 if case == 'flat' else 100))
+    assert result['candidates'].empty
+    assert result['review'].equals(roofs.assign(roof_reason=reason))
+
+
 def test_building_roof_sections_discovery_and_workflow(tmp_path):
     spec = next(op for op in list_operators() if op['name'] == 'building_roof_sections')
     assert spec['attributes']['resource_groups'] == ['raster']
     assert spec['effects'] == ['read'] and spec['execution_modes'] == ['workflow']
     assert [port['name'] for port in spec['output_ports']] == ['candidates', 'review']
+    optional = [p['name'] for p in spec['parameters'] if not p['required']]
+    assert optional == ['reference_parts']
     paths = _roof_files(tmp_path)
     assert {p['name'] for p in spec['parameters'] if p['type'] == 'raster' and p['required']} == set(paths)
     _roof_layer().to_file(tmp_path / 'input.geojson', index=False)
@@ -24836,12 +24926,22 @@ def test_building_roof_sections_discovery_and_workflow(tmp_path):
                   params=dict(connection_info={'mount_path': str(tmp_path)}, path='input.geojson'))]
     tasks.extend(dict(id=name, operator='raster_load', depends_on=[], params={'access_plan': source_plan(path)})
                  for name, path in paths.items())
-    tasks.append(spec['detailed_description']['workflow_example'])
+    tasks.append(dict(spec['detailed_description']['workflow_example']))
     for port in ('candidates', 'review'):
         tasks.append(dict(id=port, operator='get_area', depends_on=['sections'],
                           params={'input_gdf': {'$ref': 'sections', 'port': port}}))
     outputs = GeoPythonWorkflowRunner().execute({'tasks': tasks}).all_results
     assert len(json.loads(outputs['candidates'])['features']) == 3
+    assert json.loads(outputs['review'])['features'] == []
+
+    _reference_roofs().to_file(tmp_path / 'parts.geojson', index=False)
+    sections = next(task for task in tasks if task['id'] == 'sections')
+    sections['depends_on'] = [*sections['depends_on'], 'parts']
+    sections['params'] = {**sections['params'], 'reference_parts': {'$ref': 'parts'}}
+    tasks.insert(0, dict(id='parts', operator='load', depends_on=[],
+                         params=dict(connection_info={'mount_path': str(tmp_path)}, path='parts.geojson')))
+    outputs = GeoPythonWorkflowRunner().execute({'tasks': tasks}).all_results
+    assert len(json.loads(outputs['candidates'])['features']) == 2
     assert json.loads(outputs['review'])['features'] == []
 
 

@@ -321,7 +321,7 @@ SPI只有`raster_spi`一个入口：显式m2汇流面积与degree/percent坡度�
 
 [建筑候选融合](../../../docs/spec/workflow/矢量算子契约.md#建筑候选融合) `building_fusion` 从两至三组实例面中选两组核对分界。可开启[双尺度覆盖复核](../../../docs/spec/workflow/矢量算子契约.md#双尺度覆盖复核)查看各组及共同覆盖比例。[建筑补漏](../../../docs/spec/workflow/矢量算子契约.md#建筑补漏) `building_supplement` 保留基准建筑，从已核对分界并完成影像复核的候选中择优补入不重叠的建筑。两步均单独输出待复核面。
 
-[屋顶分段候选](../../../docs/spec/workflow/矢量算子契约.md#屋顶分段候选) `building_roof_sections` 用两组错位航片、实例和语义掩膜提取待核子面。`candidates` 送影像复核，`review` 保留未分段原面。
+[屋顶分段候选](../../../docs/spec/workflow/矢量算子契约.md#屋顶分段候选) `building_roof_sections` 用两组错位航片、实例和语义掩膜提取待核子面。默认分析长矩形，连接可选的 `reference_parts` 时仅核对完整拼合原面的两个参考子面之间的直线共墙。`candidates` 送影像复核，`review` 保留未分段原面。
 
 [建筑分栋](../../../docs/spec/workflow/矢量算子契约.md#建筑分栋) `building_split` 只在同两组证据支持整组分界时用已复核子面替换原建筑。未确认的疑似粘连建筑在结果中保留，同时列入复核。
 
