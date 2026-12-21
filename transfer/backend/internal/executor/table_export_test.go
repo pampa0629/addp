@@ -1228,6 +1228,12 @@ func (s *fakeNativeTableWriteSession) Close(context.Context) error {
 	return s.writer.sessionCloseError
 }
 
+func (s *fakeNativeTableWriteSession) CommittedTableDigest() string {
+	if s.CreatedTableCommitted() {
+		return strings.Repeat("a", 64)
+	}
+	return ""
+}
 func (s *fakeNativeTableWriteSession) CreatedTableCommitted() bool {
 	return s.writer.creationCommitted && s.writer.closed && !s.writer.aborted
 }
