@@ -1414,7 +1414,12 @@ if selector_path in files:
             "if t2_gate and 'Makefile' in files and changed_gate.MODULE_GATE.gate_input_covers(inputs, 'Makefile'):\n"
             "    return True, f'{t2_gate}: matched its registered inputs'"
         ).body[0]
-        additive_guards = {ast.dump(guard), ast.dump(declared_make)}
+        initial_manager = ast.parse(
+            "if frontend and module_name == 'manager' and environment.get('ADDP_CI_EVENT') == 'push' "
+            "and not environment.get('ADDP_CI_BEFORE', '').strip('0'):\n"
+            "    return True, 'cannot exclude Manager frontend changes without the push base'"
+        ).body[0]
+        additive_guards = {ast.dump(guard), ast.dump(declared_make), ast.dump(initial_manager)}
         function.body = [stmt for stmt in function.body if ast.dump(stmt) not in additive_guards]
 
         # These options are mutually exclusive. Strip only unreachable branches
@@ -1951,7 +1956,19 @@ def private_backend_go(repository: Path, base: str, head: str, path: str) -> boo
                 "transfer/backend/internal/continuous/data_runner_test.go",
                 "manager/backend/internal/worker/bounded_execution_supervisor_test.go"}:
         return True
-    if not match and not runtime and not supervisor and not replay:
+    manager_reads = path in {
+        "manager/backend/internal/models/protection_read.go",
+        "manager/backend/internal/protection/read_boundary.go",
+        "manager/backend/internal/protection/read_boundary_postgres_integration_test.go",
+    }
+    if manager_reads:
+        # The browser uses the API, not the read registry. Check fixture reads
+        # on both revisions before dropping even the database test.
+        markers = ["protection_read.go", "read_boundary.go", "read_boundary_postgres_integration_test.go",
+                   "ProtectionRead", "ReadBoundary", "protection_reads"]
+        if any(frontend_literal_consumers(repository, ref, markers) != set() for ref in (base, head)):
+            return False
+    if not match and not runtime and not supervisor and not replay and not manager_reads:
         return False
     if path.endswith("_test.go"):
         return True
@@ -1989,6 +2006,27 @@ def private_backend_go(repository: Path, base: str, head: str, path: str) -> boo
     if re.search(r"json:|binding:|gin\.|\.JSON\(|[Pp]ermission|[Aa]uthorize|[Cc]heckAccess|[Rr]oute|"
                  r"\.(?:GET|POST|PUT|DELETE|PATCH|Handle|Use|Group)\(|@(?:Param|Success|Failure)", lines):
         return False
+    if manager_reads:
+        # Only the private GORM record and registry lifecycle. Public methods
+        # keep their signatures even when a delegate collapses to a one-liner.
+        if path.endswith("/protection_read.go"):
+            return all(re.fullmatch(
+                r'//.*|import "[^"]+"|type ProtectionRead (?:struct \{|projectionstore\.ProtectionRead)|}'
+                r'|\s+\w+\s+[\w.]+\s+`gorm:"[^"]+"`', line,
+            ) for line in lines.splitlines() if line)
+        if not all(section == " import (" or section == " type ReadBoundary struct {" or re.match(
+            r" func (?:NewReadBoundary|\(\w+ \*ReadBoundary\) \w+)\(", section,
+        ) for section in sections):
+            return False
+
+        def exported_methods(sign: str) -> list[str]:
+            return sorted(re.findall(
+                rf"(?m)^{sign}(func \(\w+ \*ReadBoundary\) [A-Z]\w*\([^\n{{]*\{{)", patch,
+            ))
+
+        return not re.search(
+            r"(?m)^(?!//|}|func \(\w+ \*ReadBoundary\) \w+\([^\n{]*\{)\S|\bapi\.", lines,
+        ) and exported_methods("-") == exported_methods(r"\+")
     if replay:
         # Offset replay is internal. Keep declarations, diagnostics and
         # changes outside the worker loop visible to the frontend.
@@ -2577,6 +2615,9 @@ def select_module(
             repository, base, head, MODULE_SELECTOR, consumer="frontend" if frontend else "module",
         ):
             files.remove(MODULE_SELECTOR)
+    if (frontend and module_name == "manager" and environment.get("ADDP_CI_EVENT") == "push"
+            and not environment.get("ADDP_CI_BEFORE", "").strip("0")):
+        return True, "cannot exclude Manager frontend changes without the push base"
     if frontend:
         files = [path for path in files if path not in FRONTEND_OTHER_CI_FILES
                  and not private_backend_go(repository, base, head, path)]
