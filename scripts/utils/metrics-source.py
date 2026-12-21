@@ -131,6 +131,19 @@ def transport(env, root, prefix, error=ValueError):
     return str(ip), port, material
 
 
+def certificate_change(installed, material, rotation, error):
+    """Normal recovery requires byte equality. Only an explicit owner rotation
+    can replace the exact old public pair with its prevalidated successor."""
+    if installed == material:
+        return False
+    public = {'ca.crt', 'server.crt'}
+    if (rotation is None or set(installed) != public | {'server.key'}
+            or set(material) != set(installed) or installed['server.key'] != material['server.key']
+            or rotation != tuple({k: files[k] for k in public} for files in (installed, material))):
+        raise error('Metrics recovery TLS changed; use the standard deployment entry')
+    return True
+
+
 class Source:
     def __init__(self,docker,scope,state,root,kind,project,error=ValueError):
         if kind not in {'redis','minio','redpanda','kafka-connect','meilisearch', *group.PRODUCTS} or scope not in {'infra','business'} or (kind in {'redpanda','kafka-connect','meilisearch'} and scope != 'infra'): raise error('Unknown metrics source owner')
@@ -230,7 +243,7 @@ class Source:
         return files
 
     @observed('source-check')
-    def recover(self, database, config, ip, port, material, check, *, expected_image=None):
+    def recover(self, database, config, ip, port, material, check, *, expected_image=None, rotation=None):
         """Reuse an exact enabled installation without account or image builds."""
         def unique(pairs):
             result = {}
@@ -295,14 +308,17 @@ class Source:
         expected = dict(config, address=address)
         if self.kind == 'minio':
             expected['container_started_at'] = old_start
-        if installed != expected or files != material:
+        if installed != expected:
             raise self.error('Metrics recovery credentials or TLS changed; use the standard deployment entry')
+        changed = certificate_change(files, material, rotation, self.error)
         check()
         healthy = (fact is not None and fact['running'] and old_start == database.facts['started_at'] and address == database.address
                    and fact['network_mode'] == database.network and set(fact['networks']) == {database.network}
                    and fact['networks'][database.network]['NetworkID'] == database.facts['networks'][database.network]['NetworkID']
                    and fact['ports'] == {'9443/tcp':[{'HostIp':ip,'HostPort':str(port)}]})
-        if healthy:
+        if rotation is not None and not healthy:
+            raise self.error('Certificate activation requires a running, unchanged installation')
+        if healthy and not changed:
             return 'healthy; source unchanged'
         try:
             self.stop()
