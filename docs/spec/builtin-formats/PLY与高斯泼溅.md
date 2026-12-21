@@ -55,6 +55,8 @@ PLY deep scan 不应读取完整大文件数据体；header 级事实足以完�
 
 ## SPLAT
 
+SPLAT 与 KSPLAT 均由扩展名和内置 descriptor 识别为 `gaussian_splat`，不归 `model_3d` 或 `point_cloud`。两者的 `type_info.gaussian_splat` 均写 `representation=3d_gaussian_splatting`，不要求扫描完整文件统计基元数。Manager 可用高斯泼溅 renderer 直接按原 URL 基础预览，不开放 GLB 快显。
+
 ### 识别与组织
 
 | 维度 | 取值 |
@@ -64,19 +66,18 @@ PLY deep scan 不应读取完整大文件数据体；header 级事实足以完�
 | `format` | `splat` |
 | 主资源 | `meta_item.full_name` 指向 `.splat` 文件资源 |
 
-`.splat` 是高斯泼溅的直接消费格式。Meta scan 通过扩展名和内置 descriptor 将其归为 `gaussian_splat`，不归入 `model_3d` 或 `point_cloud`。
+SPLAT 可直接消费。
 
 ### attributes 写入
 
 | 分区 | 写入内容 |
 |---|---|
-| `item` | `layout=single`、`data_type=gaussian_splat`、`format=splat` |
-| `type_info.gaussian_splat` | `representation=3d_gaussian_splatting`；不强制扫描完整文件计算基元数 |
+| `item` | 按上表写入 `layout`、`data_type`、`format` |
 | `format_info.splat` | `encoding=splat` 等格式私有轻量事实 |
 
 ### 消费要求
 
-Manager 可使用高斯泼溅 renderer 直接读取 `.splat` URL 做基础预览；不得开放 GLB 快显生成入口。需要平台受管 artifact、统一对象存储发布或大模型优化时，走 `gaussian_splat_ksplat_generation` 专用路线，由 `model3d_workflow` 的 `gaussian_splat_to_ksplat` operator 转换为 KSplat artifact，不复用 `model_3d_glb_generation`。
+受管发布、统一对象存储或大模型优化用 `gaussian_splat_ksplat_generation`，由 `model3d_workflow` 的 `gaussian_splat_to_ksplat` 转换，不走 `model_3d_glb_generation`。
 
 ## KSPLAT
 
@@ -89,16 +90,15 @@ Manager 可使用高斯泼溅 renderer 直接读取 `.splat` URL 做基础预览
 | `format` | `ksplat` |
 | 主资源 | `meta_item.full_name` 指向 `.ksplat` 文件资源 |
 
-`.ksplat` 是面向高斯泼溅渲染优化的压缩消费格式。Meta scan 通过扩展名和内置 descriptor 将其归为 `gaussian_splat`，不归入 `model_3d` 或 `point_cloud`。
+KSPLAT 为渲染优化的压缩格式，识别和基础预览同 [SPLAT](#splat)。
 
 ### attributes 写入
 
 | 分区 | 写入内容 |
 |---|---|
-| `item` | `layout=single`、`data_type=gaussian_splat`、`format=ksplat` |
-| `type_info.gaussian_splat` | `representation=3d_gaussian_splatting`；不强制扫描完整文件计算基元数 |
+| `item` | 按上表写入 `layout`、`data_type`、`format` |
 | `format_info.ksplat` | `encoding=ksplat` 等格式私有轻量事实 |
 
 ### 消费要求
 
-Manager 可使用高斯泼溅 renderer 直接读取 `.ksplat` URL 做基础预览；不得开放 GLB 快显生成入口，也不为源 `.ksplat` 创建 KSplat 快显任务。`.ksplat` 同时是高斯泼溅受管快显的目标文件格式；`gaussian_splat_ksplat_generation` 只对 `ply` / `splat` 源执行真实转换，不复用 `model_3d_glb_generation`。
+KSPLAT 是受管快显的目标格式。仅 `ply`／`splat` 源可执行 `gaussian_splat_ksplat_generation`，源 `.ksplat` 不再生成。

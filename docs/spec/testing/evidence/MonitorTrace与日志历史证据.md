@@ -2,9 +2,9 @@
 
 [返回 Monitor 历史证据](Monitor历史证据.md) · [返回验收证据索引](../验收证据索引.md)
 
-本页仅保留主题结论、实际验证范围、关键证据和后续待办。证据绑定所列固定源码或私有快照；本机实测、受控页面、Linux T2 与正式身份本机闭环分别认定，不表示当前 HEAD、Hosted T4 或生产发布已验收。
+证据绑定所列固定源码或私有快照；本机实测、受控页面、Linux T2 与正式身份本机闭环分别认定，不表示当前 HEAD、Hosted T4 或生产发布已验收。
 
-现行规则见[追踪与日志关联](../../addp平台运行观测规范.md#65-分布式追踪与日志关联二期第一批)、[Python 同步 HTTP](../../addp平台运行观测规范.md#python-同步-http-追踪接入第二批)及[执行短阶段与 Link](../../addp平台运行观测规范.md#执行短阶段与-trace-link第三批)。逐窗口准入、构建、资源轮询和临时文件清单不再逐次保留。
+现行规则见[追踪与日志关联](../../addp平台运行观测规范.md#65-分布式追踪与日志关联二期第一批)、[Python 同步 HTTP](../../addp平台运行观测规范.md#python-同步-http-追踪接入第二批)及[执行短阶段与 Link](../../addp平台运行观测规范.md#执行短阶段与-trace-link第三批)。
 
 [SDK 与执行关联](#trace-sdk-conclusions) · [容量基线](#http-追踪隔离容量基线本地) · [正式身份本机闭环](#正式身份本地窗口总览) · [Linux 关键证据](#trace-linux-a21ee1f8-20261108) · [本机页面](#trace-personal-safari-postfix-20261109) · [Manager 部分通过与待办](#trace-manager-partial-conclusions)
 

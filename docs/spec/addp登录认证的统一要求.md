@@ -259,21 +259,10 @@ BroadcastChannel 和 Refresh Token Family 协调域，不需要在新窗口 URL�
 
 ## 九、完成检查
 
-- [ ] Access Token 未写入任何浏览器持久化存储。
-- [ ] Console iframe URL 和新窗口 URL 不包含用户 Access Token。
-- [ ] 图片、媒体、下载和三维资源 URL 不包含 User Access Token 或 Resource Access Ticket。
-- [ ] Resource Access Ticket 只在 Owner 明确允许的 GET/HEAD 资源路由生效。
-- [ ] iframe 使用受信任 origin 的认证握手。
-- [ ] 页面刷新、新标签页和浏览器重启可在有效 Family 内静默恢复。
-- [ ] 多标签页同时到期时最多一个刷新成功，其余请求返回可重试冲突，且不会触发 Refresh Token 重用撤销。
-- [ ] 401 只重试一次，不形成刷新循环。
-- [ ] Role Assignment 或 Role Permission 变化后旧 Access Token 立即失效，有效 Family 可通过唯一 Refresh 路径推进授权版本并静默恢复。
-- [ ] Principal、密码/MFA、Tenant Membership、Tenant 或 Refresh Token 重用等安全事件仍撤销 Family，不能通过授权版本推进恢复。
-- [ ] 用户退出会同步到其他标签页和 iframe。
-- [ ] 会话撤销后顶层 Console 进入带原路径 `redirect` 的登录页，iframe 不停留空白页。
-- [ ] iframe Refresh 的非认证故障不清理会话，不发送 `addp-auth-logout`。
-- [ ] Access Token 只绑定 `platform` 或一个当前 Tenant，上下文切换后旧权限不会继续生效。
-- [ ] 多 Context 登录在选择前不签发业务 Token，Selection Ticket 过期、重放和并发消费均失败。
-- [ ] Browser Context Switch 撤销旧 Web Family，但不改变既有 CLI / OAuth Family。
-- [ ] 登录、MFA、Context Selection、OAuth、Token 和 Secret 请求体未进入 Gateway AccessLog、System AuditLog 或应用日志。
-- [ ] Console、一个 iframe 模块和一个独立模块完成自动化或在线验收。
+- [ ] **凭据**　Access Token 不入持久存储、iframe 或新窗口 URL。图片、媒体、下载、三维 URL 禁带 User Access Token 和 Resource Access Ticket。票据仅用于 Owner 明确放行的 GET/HEAD 资源路由。
+- [ ] **恢复**　有效 Family 内刷新、新标签和重启可静默恢复。多标签同时到期最多一个成功，其余可重试冲突，不触发重用撤销。401 只重试一次。
+- [ ] **授权变化**　Role Assignment／Role Permission 变化立即废止旧 Access Token，有效 Family 仅经 Refresh 推进授权版本。Principal、密码／MFA、Tenant Membership、Tenant 安全事件和 Refresh Token 重用仍撤销 Family。
+- [ ] **上下文**　Access Token 仅绑定 `platform` 或一个当前 Tenant，切换不沿用旧权限。多 Context 选择前不签业务 Token，拒 Selection Ticket 过期、重放与并发消费。Browser Context Switch 仅撤旧 Web Family，不影响 CLI／OAuth。
+- [ ] **联动**　iframe 按可信 origin 握手。退出同步所有标签和 iframe。撤销后顶层 Console 跳登录并保留 `redirect`，iframe 不留白。iframe Refresh 非认证故障不清会话或发 `addp-auth-logout`。
+- [ ] **日志**　Gateway AccessLog、System AuditLog 和应用日志无登录、MFA、Context Selection、OAuth、Token 和 Secret 请求体。
+- [ ] **实测**　Console、一个 iframe 模块及一个独立模块均完成自动化或在线验收。
