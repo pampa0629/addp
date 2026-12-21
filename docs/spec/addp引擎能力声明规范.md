@@ -1,8 +1,8 @@
 # ADDP 引擎能力声明规范
 
-本文规范结构化引擎能力声明。原生实现见[引擎插件接口规范](addp引擎插件接口规范.md)，目录、ResourceLocator 和指纹见[存储引擎路径规范](addp存储引擎路径体系规范.md)。
+本文规范结构化引擎能力声明。原生实现见[引擎插件接口规范][doc1]，目录、ResourceLocator 和指纹见[存储引擎路径规范](addp存储引擎路径体系规范.md)。
 
-按主题查阅：[实例探测与版本](#实例探测与版本) · [原生引擎准入](#原生引擎准入) · [空间工作区](#空间工作区) · [存储能力](#三storagecapabilities) · [计算能力](#四computecapabilities) · [校验规则](#八校验规则)。
+按主题查阅：[实例探测与版本](#实例探测与版本) · [原生引擎准入](#原生引擎准入) · [空间工作区](#空间工作区) · [存储能力](#三storagecapabilities) · [计算能力](引擎计算能力声明.md#四computecapabilities) · [校验规则](#八校验规则)。
 
 ### 原生实例概况
 
@@ -10,13 +10,7 @@
 
 原生 PostgreSQL 提供当前库大小、连接数、累计提交／回滚。Redis 提供所选逻辑 DB 键数和可选 INFO 的服务内存、连接、即时命令率。MinIO 只报当前账号可列桶数，与默认 bucket 或桶内容授权无关。兼容插件须独立准入。MinIO 容量和对象数仍处技术准入，禁遍历对象、缺统计补零或用外部采集补值。分组缺权只记 permission_denied，不提权、换凭据或标离线。
 
-当前版本固定为：
-
-```text
-engine.capabilities/v1
-```
-
----
+声明版本固定为 `engine.capabilities/v1`。
 
 ## 服务发布能力
 
@@ -29,7 +23,7 @@ engine.capabilities/v1
 - 能力取实例原生事实及实际 Provider 承诺。Engine Catalog、Facts、Store、Query、Workflow、Script 分开声明。有可调用能力须有对应 Provider 或明确执行面。
 - 官方介质夹具、`common/engine/certification` 协议测试只供技术认证。生产进程能合法加载独立插件及 Provider 后才可登记 `engine_type`、创建实例或发布能力。
 - 跨模块 DTO 原样投影 System 保存的 `capabilities`。Meta／Manager 等消费方按字段与接口判断，不按 `engine_type`、`engine_family` 或名单猜测。
-- 原生查询、完整来源证明和实际执行绑定各自核验。兼容或转发不继承原生授权读取准入。来源未知、不完整或无法绑定须在首读前拒绝。Security 未命中或隐藏无权引擎不构成授权。见[引擎插件接口规范](addp引擎插件接口规范.md)。
+- 原生查询、完整来源证明和实际执行绑定各自核验。兼容或转发不继承原生授权读取准入。来源未知、不完整或无法绑定须在首读前拒绝。Security 未命中或隐藏无权引擎不构成授权。见[引擎插件接口规范][doc1]。
 - 核心只表达引擎与 Provider 能兑现、已有消费方的能力。模块适配、执行参数和 UI 派生入口由各自维护。引擎独有事实放 `extensions`，不得覆盖核心字段。
 
 ### 实例探测与版本
@@ -44,12 +38,12 @@ engine.capabilities/v1
 
 ### 原生引擎准入
 
-各条目只列已声明能力、介质及排除项。原生目录、写入失败、事务与复用条件分别见[目录事实](addp引擎插件接口规范.md#enginecatalogfactsprovider)、[Store](addp引擎插件接口规范.md#storeprovider)、[有界水位与幂等](addp引擎插件接口规范.md#有界水位与幂等写入)及[查询运行时](addp引擎插件接口规范.md#queryruntimeprovider)。
+各条目只列已声明能力、介质及排除项。原生目录、写入失败、事务与复用条件分别见[目录事实][doc3]、[Store][doc2]、[有界水位与幂等][doc4]及[查询运行时](addp引擎插件接口规范.md#queryruntimeprovider)。
 
 - **Oracle。** Catalog、Facts、参数 SQL、BatchRead、TableReadSession、普通表准备／写入／删除及基础空间 Facts、EWKB 读写。普通写会话可处理 `MDSYS.SDO_GEOMETRY`，不注册 SDE 或改 geodatabase 系统表。CDC 目标另声明分区原子应用，捕获归 Transfer，普通 Engine 不声明 `change_stream_read` 或 SDE 逻辑变化源。见[Oracle CDC 与 bounded 写入边界](tasks/Transfer数据库CDC.md#oracle-cdc-与-bounded-写入能力)。
-- **OceanBase（MySQL 模式）与 TiDB。** 均声明 database/table 目录、字段／统计 Facts、参数 SQL、BatchRead、非空间有界水位、表准备／写会话／删除和幂等 upsert。不声明 BatchWrite、CDC、分区应用或空间，也不由协议推导 Oracle 模式、MySQL replication 或 TiCDC。OceanBase 限真实 MySQL 模式认证。TiDB 普通路径以 8.5.8 T2 为首版证据，普通查询用 `validated_statement`，水位只在 Snapshot Isolation 执行 Provider 生成的 SELECT。InnoDB 是兼容元数据，不等同存储引擎。分析能力另验。[TiDB 只读边界](addp引擎插件接口规范.md#联邦查询运行时) · [分析计算能力](#411-分析计算能力)。
+- **OceanBase（MySQL 模式）与 TiDB。** 均声明 database/table 目录、字段／统计 Facts、参数 SQL、BatchRead、非空间有界水位、表准备／写会话／删除和幂等 upsert。不声明 BatchWrite、CDC、分区应用或空间，也不由协议推导 Oracle 模式、MySQL replication 或 TiCDC。OceanBase 限真实 MySQL 模式认证。TiDB 普通路径以 8.5.8 T2 为首版证据，普通查询用 `validated_statement`，水位只在 Snapshot Isolation 执行 Provider 生成的 SELECT。InnoDB 是兼容元数据，不等同存储引擎。分析能力另验。[TiDB 只读边界](addp引擎插件接口规范.md#联邦查询运行时) · [分析计算能力](引擎计算能力声明.md#411-分析计算能力)。
 - **GaussDB。** `engine_type=gaussdb`，固定混合云开发者版 10.0、gaussdb-go v1.0.0-rc1。仅非空间 schema/table 目录、基础字段及主键 Facts、BatchRead、TableReadSession、QueryReadSession 和参数化只读 SQL。独立 Driver 识别已认证内核，用数据库只读事务。不声明写入、COPY、TableResult、水位、空间、CDC、索引／分区或 PostgreSQL 扩展。真实 Provider 与 System／Meta／Manager 消费分别经 T2／T4，Business 生命周期与协议认证不代替消费验收。
-- **HighGo。** `engine_type=highgo`，限 V4.5 SM3、非空间 schema/table 目录、字段／索引／命名约束／字段分区 Facts、BatchRead、TableReadSession、QueryReadSession、参数只读 SQL。写侧为非空间 TableWritePrepare、BatchWrite、COPY TableWriteSession、可见普通表 Delete。无任意写 SQL、upsert、空间、CDC 或分析编译。[原生回滚和不级联删除](addp引擎插件接口规范.md#原生目录与空间工作区核验)。原生隔离提交／回滚与 PostgreSQL 协议回归分别取证，JDBC 调查不代替 Go Provider。
+- **HighGo。** `engine_type=highgo`，限 V4.5 SM3、非空间 schema/table 目录、字段／索引／命名约束／字段分区 Facts、BatchRead、TableReadSession、QueryReadSession、参数只读 SQL。写侧为非空间 TableWritePrepare、BatchWrite、COPY TableWriteSession、可见普通表 Delete。无任意写 SQL、upsert、空间、CDC 或分析编译。[原生回滚和不级联删除][doc5]。原生隔离提交／回滚与 PostgreSQL 协议回归分别取证，JDBC 调查不代替 Go Provider。
 - **KingbaseES。** 仅 `DB_MODE=pg`、V9R1C10 `V009R001C010B0004`，声明 schema/table 目录、普通表 Facts、参数 SQL、BatchRead、TableReadSession、QueryReadSession、非空间水位、表准备／写会话／删除和 upsert。仅显式转发已验 PostgreSQL wire/catalog、`lib/pq`、COPY、repeatable-read、`ON CONFLICT(keys)`。系统对象过滤覆盖枚举、计数和精确目录。无 PostGIS、GIS、CDC、PG 扩展、分区变化应用、其他数据库模式或 openGauss MERGE。扩展须同固定介质、合法 License 并完成 T5／T2。
 - **DM8。** 固定官方 ARM64 介质及同版 Go 驱动，Linux ARM64 Docker 真实 T2。声明 schema/table 目录、字段／统计／主键和唯一约束 Facts、参数只读 SQL、BatchRead、TableReadSession、QueryReadSession、非空间水位、表准备／写会话／删除和 upsert。独立 dameng SQLDialect 使用 `?`，upsert 用原生 MERGE。无空间、CDC、分区应用、Oracle Provider、宿主 macOS 数据面或通用 ARM64／生产认证。无官方驱动时不得执行或报告在线。
 - **StarRocks。** `engine_type=starrocks`，仅 3.5.21 的 `default_catalog` 内部普通表目录、字段／有序主键／统计 Facts、BatchRead 和参数只读 SQL。`validated_statement`、专用 SELECT 账号、服务端绑定，Decimal 取固定协议元数据并保留 QueryResult.Fields。无视图、外部 catalog、游标、取消、跨批快照、写入、空间、CDC 或 Spark。原生协议准入、Provider T2 与平台 T4 分开认定。
@@ -59,7 +53,7 @@ engine.capabilities/v1
 
 `extensions.spatial_workspaces` 供 System 识别空间工作区、执行显式高危启用及选择 Provider。`can_enable` 表示具备启用条件，实际动作仅由 System 入口执行。调用方不改能力 JSON。SuperMap 两种 kind 分开声明，不合并为 `sdx+`。
 
-**ArcGIS。** `arcgis/sde` 由 Oracle 字典只读探测。同一 `SDE` owner 须同时可见 `TABLE_REGISTRY`、`GDB_ITEMS`、`GDB_ITEMTYPES`、`GEOMETRY_COLUMNS`。`STATES`、`STATE_LINEAGES`、`VERSIONS`、`LAYERS` 另记为版本化和要素类证据。仅 schema、单表或 `SDO_GEOMETRY` 列不足。登记 `backend_engine_type=oracle`、`can_enable=false`、`risk_level=high`，缺组合为 `state=not_detected`，字典可见但核心表拒读为 `state=permission_denied`。不改变 `storage.store` 或开放启用／change_stream_read。后续数据面沿[独立逻辑变化源](addp引擎插件接口规范.md#原生目录与空间工作区核验)。
+**ArcGIS。** `arcgis/sde` 由 Oracle 字典只读探测。同一 `SDE` owner 须同时可见 `TABLE_REGISTRY`、`GDB_ITEMS`、`GDB_ITEMTYPES`、`GEOMETRY_COLUMNS`。`STATES`、`STATE_LINEAGES`、`VERSIONS`、`LAYERS` 另记为版本化和要素类证据。仅 schema、单表或 `SDO_GEOMETRY` 列不足。登记 `backend_engine_type=oracle`、`can_enable=false`、`risk_level=high`，缺组合为 `state=not_detected`，字典可见但核心表拒读为 `state=permission_denied`。不改变 `storage.store` 或开放启用／change_stream_read。后续数据面沿[独立逻辑变化源][doc5]。
 
 SuperMap workspace kind 固定如下：
 
@@ -70,11 +64,11 @@ SuperMap workspace kind 固定如下：
 
 同一 PostgreSQL 实例的两种 SuperMap workspace 互斥，检测其一即禁启另一。PostGIS 扩展可与任一种共存。
 
-`supermap/sdx_postgresql` 的 `bound_runtime_engine_id` 是 Transfer table session 与 Meta Facts 的唯一长期绑定。按[工作流能力](#42-workflowcapability)查 System 同租户 Descriptor。缺失、不可见、非 active、协议或 direct 算子不符即拒绝，不换实例或退回 PG 私有 Blob。
+`supermap/sdx_postgresql` 的 `bound_runtime_engine_id` 是 Transfer table session 与 Meta Facts 的唯一长期绑定。按[工作流能力][doc6]查 System 同租户 Descriptor。缺失、不可见、非 active、协议或 direct 算子不符即拒绝，不换实例或退回 PG 私有 Blob。
 
 `capabilities_view` 归 System 生成，主页面只消费[展示模型](#五能力展示模型)。
 
-修改 `engine.capabilities/v1`、能力展示 API 或模型时，同步核本规范、[引擎插件接口规范](addp引擎插件接口规范.md)、`system/docs/tables/engines表.md` 和使用能力的 Manager 文档。
+修改 `engine.capabilities/v1`、能力展示 API 或模型时，同步核本规范、[引擎插件接口规范][doc1]、`system/docs/tables/engines表.md` 和使用能力的 Manager 文档。
 
 ---
 
@@ -95,7 +89,7 @@ Go 类型以 [capabilities.go](../../common/engine/plugin/capabilities.go) 为�
 
 Meta 据 `EngineCatalogModelSpec` 与实际 Provider 决定目录扫描、内容读取及动态采样。`engine_family` 仅粗分类，消费规则见[目录模型](#31-enginecatalogmodelspec)。
 
-Redis 声明 `engine_family=key_value`、`server -> keyspace`、Catalog／Facts 和 `storage.store.key_value_read`。一个连接指定库即一个 leaf，空库也返回，目录不全量 SCAN。Meta 登记单个 `data_type=key_value` 数据集，无表、记录集合、查询或写入声明。键浏览和样本属内容读取。连通不证明 key 权限。[原生键值读取](addp引擎插件接口规范.md#storeprovider)。
+Redis 声明 `engine_family=key_value`、`server -> keyspace`、Catalog／Facts 和 `storage.store.key_value_read`。一个连接指定库即一个 leaf，空库也返回，目录不全量 SCAN。Meta 登记单个 `data_type=key_value` 数据集，无表、记录集合、查询或写入声明。键浏览和样本属内容读取。连通不证明 key 权限。[原生键值读取][doc2]。
 
 ### 2.1 Limits
 
@@ -197,7 +191,7 @@ Redis 声明 `engine_family=key_value`、`server -> keyspace`、Catalog／Facts 
 | `sampling` | 是否需要或支持通过采样推断结构。 |
 | `native_facts` | 是否能获取引擎原生事实，如对象大小、ETag、修改时间、存储类别等。 |
 
-字段、约束、统计、索引、分区、空间、采样和原生详情分别声明。`constraints=true` 要求至少一类正式约束，`partitioning=true` 要求正式 `TablePartitioningFacts`。Provider 实现或私有 `native` 不证明其他子能力。[Facts 取值约束](addp引擎插件接口规范.md#enginecatalogfactsprovider)。
+字段、约束、统计、索引、分区、空间、采样和原生详情分别声明。`constraints=true` 要求至少一类正式约束，`partitioning=true` 要求正式 `TablePartitioningFacts`。Provider 实现或私有 `native` 不证明其他子能力。[Facts 取值约束][doc3]。
 
 ### 3.4 StoreCapability
 
@@ -228,9 +222,9 @@ Redis 声明 `engine_family=key_value`、`server -> keyspace`、Catalog／Facts 
 
 `table_spatial_encoding` 只声明 Provider 边界的标准几何行值。PostgreSQL／PostGIS 与 MySQL 声明 `geometry_read_encodings=["ewkb","geojson"]`、`geometry_write_encodings=["ewkb"]`、`read_transform=true`、`native_spatial_functions=true`。Oracle 两向均为 EWKB，声明原生空间函数，未声明 transform。不得暴露数据库私有二进制或从普通 batch／DDL 推导空间编码。MySQL 8 限二维，Z/M 拒绝。见[Oracle 能力登记](../../common/engine/plugins/oracle/plugin.go)。
 
-`native_spatial_functions=true` 与 `SpatialFeatureReadProvider` 双向校验。按稳定 identity field 精确读取单要素，返回 EWKB、centroid EWKB、SRID 和 SpatialInfo。原生函数与轴序归插件，不形成第二套表读取路径。见[Store 接口](addp引擎插件接口规范.md#storeprovider)。
+`native_spatial_functions=true` 与 `SpatialFeatureReadProvider` 双向校验。按稳定 identity field 精确读取单要素，返回 EWKB、centroid EWKB、SRID 和 SpatialInfo。原生函数与轴序归插件，不形成第二套表读取路径。见[Store 接口][doc2]。
 
-`bounded_watermark_read` 须冻结 execution 上界，并从实读行生成稳定位置。单字段游标只读新增，水位字段精确匹配非空主键或唯一约束。复合游标可读新增及更新，tie breaker 同样须精确匹配非空主键或适用唯一约束。`table_upsert` 须承诺唯一键校验及单批事务幂等，普通读写声明不包含这两项。PostgreSQL、MySQL、MySQL 模式 OceanBase、TiDB、openGauss、KingbaseES 及固定介质 DM8 均声明两项，后五种限非空间。PG／MySQL 空间读取须使用协商后的标准行编码。各引擎的事务、键约束和原生 upsert 见[有界水位与幂等写入](addp引擎插件接口规范.md#有界水位与幂等写入)。
+`bounded_watermark_read` 须冻结 execution 上界，并从实读行生成稳定位置。单字段游标只读新增，水位字段精确匹配非空主键或唯一约束。复合游标可读新增及更新，tie breaker 同样须精确匹配非空主键或适用唯一约束。`table_upsert` 须承诺唯一键校验及单批事务幂等，普通读写声明不包含这两项。PostgreSQL、MySQL、MySQL 模式 OceanBase、TiDB、openGauss、KingbaseES 及固定介质 DM8 均声明两项，后五种限非空间。PG／MySQL 空间读取须使用协商后的标准行编码。各引擎的事务、键约束和原生 upsert 见[有界水位与幂等写入][doc4]。
 
 `change_stream_read` 是原始 record／position 读取。业务 Kafka 要求 `partitioned=true`、`seek=true`、`pause_resume=true` 及 `position_types=["kafka_offset/v1"]`。同一 reader 返回每分区 earliest／latest，供 lag 和 retention。能力不包含解码、目标应用或 exactly-once，Infra Kafka 无 System 能力记录。[变更流接口](addp引擎插件接口规范.md#changestreamreaderprovider)。
 
@@ -254,149 +248,9 @@ Redis 声明 `engine_family=key_value`、`server -> keyspace`、Catalog／Facts 
 
 ## 四、ComputeCapabilities
 
-`compute` 声明查询、工作流、脚本及推理能力。UI 从各字段派生开发入口，不写回旧 `dev_modes`。
+按运行时、查询和工作流核对能力，声明须与实际 Provider 匹配。
 
-| 派生开发入口 | 能力事实源 |
-| --- | --- |
-| 查询工作台 | `compute.query.supported=true` |
-| 工作流编辑器 | `compute.workflow.supported=true` |
-| Notebook 无头执行 | `compute.script.supported=true`，并结合 `compute.script.modes` |
-| Notebook 交互编辑 | 在 Notebook 模式基础上还要求 `compute.script.interactive=true` |
-| AI 推理调用 | `compute.inference.supported=true` |
-
-### 4.1 QueryCapability
-
-查询参数和联邦类型见同一 [capabilities.go](../../common/engine/plugin/capabilities.go)，分析声明类型见 [analytical.go](../../common/engine/plugin/analytical.go)。
-
-| 字段 | 说明 |
-| --- | --- |
-| `supported` | 是否可作为查询运行时。 |
-| `languages` | 支持的查询语言，如 `sql`、`mql`、`cypher`、`opensearch_dsl`、`mango`。 |
-| `default_language` | 默认编辑器语言和样例查询语言。 |
-| `identifier_quotes` | 按语言提供标识符引号。未声明则拒绝自动插入，不猜引擎类型、沿用裸名称或借其他默认值。 |
-| `result_kinds` | 查询结果形态，如 `table`、`document`、`graph`、`scalar`。 |
-| `read_only` | 运行时是否只允许只读查询。 |
-| `supports_explain` | 是否支持查询计划 / 性能诊断。 |
-| `supports_cancel` | 是否支持取消运行中的查询。 |
-| `table_result` | 按同一准备、授权和事务写入同 Engine 现有目标，返回实际字段事实。由 TableResultProvider 实现，独立于 SQL 方言与 batch_write。 |
-| `read_session` | 是否支持通过 `QueryReadSessionProvider` 连续、无隐式结果行数上限地读取只读查询结果。 |
-| `parameters` | 可选的类型化查询参数能力；声明后必须由 Provider 原生安全绑定。 |
-| `federation` | 可选的多数据源联邦查询能力；声明后必须实现 `FederatedQueryRuntimeProvider`。 |
-| `analytical` | 已实现编译器和实际实例共同兑现的计划版本、语义配置。见[分析计算能力](#411-分析计算能力)。 |
-
-`parameters.languages` 与 `parameters.types` 仅列已实现绑定。类型为 `string`、`integer`、`number`、`boolean`、`relation`。SQL `:name`、Cypher `$name`、MQL 结构化节点按[原生绑定](addp引擎插件接口规范.md#联邦查询运行时)处理。`relation` 仅由 Develop 的 PostgreSQL AST 编译器把已声明裸关系名绑定同引擎 ResourceLocator，按方言引用。当前 PostgreSQL、openGauss、KingbaseES 声明。禁止任意动态标识符、查询片段或字符串替换。
-
-`integer` 是 JSON 可无损表达的整数，`number` 是双精度数值（含整数）。任意精度 bigint／decimal 以十进制 `string` 原样保存，由 SQL Provider 按列上下文绑定，禁止经 JavaScript Number 或 Go float64。Owner 调用前同时核开关、语言及每个值的类型。
-
-DuckDB 声明 `runtime_api="addp.query-runtime/v1"`、`source_engine_types=["postgresql","mysql","minio","s3"]`、`object_formats=["parquet"]`。其他 Engine 已接入不推导为已装联邦连接器。
-
-Business Spark 为执行目标，内置 Spark Workflow 为同服务的查询与工作流 Runtime，二者均无 `storage`。工作台选集群，工作流选 Runtime 后绑集群。查询须集群、Runtime 及源连接器均合格。旧表目录和 Thrift 不参与。登记和原生探测见[连接探测](addp引擎插件接口规范.md#连接探测与实例版本)与[引擎体系图](../concepts/addp引擎体系图.md#spark-集群与内置运行时边界)，实际覆盖见[双集群 Hosted](testing/evidence/引擎与空间计算历史证据.md#双集群与-sql-诊断-hosted)。System 注册表单、扫描配置与保存后扫描只对同时声明 `catalog_model`、`catalog.supported`、`catalog.real_time` 的引擎开放，计算目标不自动建 Meta scan。
-
-联邦查询在 `compute.query.federation` 内区分执行目标与实际 Runtime：
-
-| 字段 | 契约 |
-| --- | --- |
-| `execution_audience` | 实际 Runtime 消费的执行授权受众，必须明确声明，调用方不能固定写 DuckDB。 |
-| `runtime_engine_type` | 选定目标需要的平台内置 Runtime 类型；未声明时目标自身就是 Runtime。声明时目标不暴露 Runtime HTTP 端点。 |
-| `target_engine_types` | Runtime 需要的外部计算目标类型；非空时它不是可单独选择的查询目标，只能经匹配集群派发。 |
-
-DuckDB 自身兼作目标及 Runtime，受众 `duckdb`。Business Spark 声明 `runtime_engine_type=spark_workflow`、受众 `spark`。内置 Runtime 用 `target_engine_types=[spark]` 声明接收该目标。按同协议、受众和源连接器从可信 Descriptor 解析唯一有效 Runtime。缺失、重复、离线或不匹配即拒绝，不硬编码地址或回退 Thrift。
-
-Source Owner 从无原始行的 `ResourceFact.query_references.federated_sql.parts` 给正式引用。关系表为 `[sanitized_source_engine_name, 原始schema, 原始table]`，对象表为 `[sanitized_source_engine_name, 已确认的虚拟table别名]`。逐段按 `identifier_quotes.sql` 引用。Copilot／前端不重算别名、改原名或由 locator/full_name 拼接。无旧 `query_names`。
-
-`QueryRequest.Language` 结合语言和引号声明选现有 Provider。`result_kinds=document` 只指 JSON 结果形态，DataItem 类型独立。节点／关系结构走 `GraphQueryProvider`。
-
-切换实例时，以实际用户执行授权查实时 Catalog 并由 Provider 按默认语言生成样例，缺可用 leaf 或发现失败则明确报错。样例不入静态能力。见[样例与执行绑定](addp引擎插件接口规范.md#联邦查询运行时)。
-
-### 4.1.1 分析计算能力
-
-`compute.query.analytical` 声明通用分析能力，不含 Model 页面状态、`model_supported` 或指标名称。计划、编译、发布和执行见[分析计算契约](addp引擎插件接口规范.md#数据库无关分析计算契约)。
-
-以下为实例通过原生认证后可发布的配置。
-
-```json
-{
-  "supported": true,
-  "plan_versions": ["addp.query_plan/v1"],
-  "semantic_profiles": ["relational_analytics_v1"]
-}
-```
-
-- 要求 `compute.query.supported=true`、表格结果、正式 `AnalyticalCompilerProvider`、受认证语义配置及合格实例。协议、连接或单个函数可用不足以准入。
-- 语义配置承诺确定的基本操作与结果。参数、结构、精度等仍由 `Check(CompileRequest)` 逐计划校验。
-- 缺省或 `supported=false` 均为未支持，false 的版本与配置列表须空。true 时两列表非空、去重且均须被编译器识别。
-- System 沿[统一实例探测与版本规则](#实例探测与版本)落库。`engine/selection` 派生支持、可选及当前可执行状态。后端绑定和执行仍复查实例、能力、本地编译器身份。
-
-- 仅接口实现或第三方言夹具不进入生产声明。Model／Service 指标须沿中立计划移除旧编译路径后单独交付，不从旧 `AnalyticalSQLProvider/AnalyticalDialect` 或 capability JSON 推定。
-
-正向认证从 PostgreSQL 15、原生 MySQL 8.0 起步。TiDB 另有[独立实例探测](../../common/engine/plugins/tidb/analytical_instance.go)、编译器及 `make test-common-tidb` 门禁。版本匹配由各自插件维护，PG 协议兼容不继承 PG 编译器。真实数据库验证和 Model／Service／Hosted 消费分开认定。见[所有权与依赖](addp引擎插件接口规范.md#所有权与依赖)。
-
-原生认证在调用方同一连接／事务内只读探测，无业务源，不改会话。PG 要求客户端／服务端 UTF8。MySQL 要求连接、客户端和结果均 utf8mb4，拒绝 READ-UNCOMMITTED。TiDB 按自身版本、字符集和隔离级别核验。探测覆盖精确整数／decimal、日期边界与月份偏移、NULL、大小写、尾空格和字面子串。已知不合格返回 supported=false 与稳定码。连接、权限、取消或超时返回 error，禁止伪造或复用旧认证。预算 5 秒并服从较短 deadline。
-
-SupportReport 只证明探测，不能直接发布 AnalyticalCapability 或替代完整语义门禁。InstanceCapabilitiesResolver 认证后投影。实际 PreparedQuery 在同一受控事务复核实例、来源和隔离。MySQL 逐表核事务语义，不由默认引擎推断。
-
-原生静态模板无 analytical supported。解析器在固定连接上认证，通过才投影版本与配置。不支持为 false＋空列表，探测错中止刷新，不修改输入模板或沿用旧 analytical。Common 校验实例声明及本地编译器契约。Identity 由原生包维护，Check／Compile 共用实现，数据库测试调用正式 Provider。
-
-### 4.2 WorkflowCapability
-
-| 字段 | 说明 |
-| --- | --- |
-| `supported` | 是否可作为工作流运行时。 |
-| `runtime_api` | 工作流运行时接口版本或协议。 |
-| `private_files_api` | 可选的执行私有文件传输协议；首期唯一版本 `addp.workflow.private-files/v2`，只能随已支持的 `addp.workflow/v1` 声明。未声明即不支持，调用方不得按引擎类型猜测或回退为业务挂载。它不表示读取或发布授权。 |
-| `dynamic_operators` | 算子是否可动态发现。 |
-| `supported_operator_mode` | 支持的算子运行模式。 |
-| `storage_access` | 当前 Workflow Runtime 直接连接存储引擎的接入能力；`read_engine_types`、`write_engine_types` 分别声明已实现的读取与写入引擎类型。 |
-
-静态声明包含协议、模式及直接存储接入。算子依 `WorkflowRuntimeProvider.ListOperators()` 动态发现（`GET /api/operators`），执行用 `ExecuteWorkflow()`（`POST /api/workflow`）。集群或其他执行期资源绑定随请求传入。见[工作流接口规范](addp工作流计算引擎接口规范.md)。
-
-仅 `sdx_postgresql` 持久保存 `bound_runtime_engine_id`，由系统 Descriptor 的 `compute.workflow.runtime_api` 与动态 direct 算子核验，不存 `runtime_engine_type` 白名单。`sdx_postgis` 只在显式启用时临时发现 Runtime。
-
-兼容 Runtime 注册并进入 online 后，System 立即以其 direct 算子协调 active 实例的持续工作区绑定。协调独立于启动顺序，无需重建引擎、手改 capabilities 或触发业务扫描。
-
-Workflow Runtime 维护 `storage_access`。存在时读写字段都须为数组，每个类型名非空且去重。空数组表示该方向不支持，字段缺失表示未声明。接入声明不代替实例 Store、目录、授权、格式与写模式，也不因新增存储 Engine 自动安装连接器。
-
-仅直接消费执行期 `connection_info` 的路径核此范围。`addp.workflow.access-plan/v1` 仍须满足计划与实例 Provider。连接器缺失不能走计划兜底。算子只声明要求与资源形态。System 原样保存并由 Runtime Descriptor 投影。
-
-以下为直接读取 HDFS／MinIO、写入 MinIO 的声明示例。格式和写模式按操作契约。
-
-```json
-"storage_access": {
-  "read_engine_types": ["hdfs", "minio"],
-  "write_engine_types": ["minio"]
-}
-```
-
-Spark Workflow 声明读 PostgreSQL、MySQL、Doris、Elasticsearch、HDFS、MinIO，写 PostgreSQL、MySQL、Doris、MinIO。HDFS／Elasticsearch 只读，MinIO 写限普通 Parquet＋create，NFS 不在直接接入范围。
-
-`dynamic_operators=true` 表示可动态发现，能力中不保存算子目录或调用方适配状态。
-
-手工注册的外部 Runtime 若声明 `compute.workflow.supported=true` 和 `runtime_api="addp.workflow/v1"`，保存前以 `GET /health` 核可达、`GET /api/operators` 核结构及算子 `engine_type` 一致。探测由声明触发，不按内置类型白名单。
-
-### 4.3 ScriptCapability
-
-| 字段 | 说明 |
-| --- | --- |
-| `supported` | 是否可作为脚本或 Notebook 运行时。 |
-| `modes` | 交互模式，如 `notebook`。 |
-| `interactive` | 是否支持由 owner 模块创建、代理和关闭短期隔离交互会话；不得仅因存在共享 Lab 入口而声明。 |
-| `languages` | 支持的语言，如 `python`。 |
-
-### 4.4 InferenceCapability
-
-| 字段 | 说明 |
-| --- | --- |
-| `supported` | 是否可作为统一 AI 推理运行时。 |
-| `runtime_api` | 固定为当前实现的 `addp.inference/v1`。 |
-| `operations` | Runtime 真正支持的标准操作，取值为 `chat`、`embedding`、`rerank`、`segmentation` 的子集。 |
-| `modalities` | Runtime 可接收的输入模态，取值为 `text`、`image` 的子集。 |
-| `streaming` | `chat` 是否支持标准流式响应。 |
-
-`inference_runtime` 仅表达数据面。System 保存／刷新只探测 `/health/ready` 和 Runtime capability，须实现 `InferenceRuntimeProvider`。Provider Connection、Deployment、Profile 和凭据归 Inference，不按厂商选私有客户端。见[Runtime Provider](addp引擎插件接口规范.md#runtime-provider)。
-
-首版平台内置单实例。System Descriptor 须解析唯一 active 且支持能力的候选，零个或多个均报错。多实例需显式 Engine 绑定及身份规则，不按顺序或健康自动换实例。
-
----
+<a id="41-querycapability"></a><a id="411-分析计算能力"></a><a id="42-workflowcapability"></a><a id="43-scriptcapability"></a><a id="44-inferencecapability"></a>[引擎计算能力声明](引擎计算能力声明.md)
 
 ## 五、能力展示模型
 
@@ -428,9 +282,9 @@ System 生成 `capabilities_view` 的 `summary`、`sections` 和 `json_view`，�
 - 普通查询以 `QueryRuntimeProvider.PrepareQuery()` 为唯一入口，QueryAnalysis 受 `schema_coverage` 约束。联邦须 `FederatedQueryRuntimeProvider` 及非空 `runtime_api`。`TableResultProvider` 和 `QueryReadSessionProvider` 分别与 `compute.query.table_result`、`compute.query.read_session` 双向匹配。禁在查询未支持时声明写表结果，会话须从同一 PreparedQuery 打开。
 - `QueryDefinitionChecker`／`TableWriteDefinitionChecker` 为可选离线接口，无 capability 开关。缺接口为 unknown。只用已存结构，不调用 PreparedQuery、实时 Catalog 或采样，也不证明实例可执行。
 - `compute.query.parameters.supported=true` 要求每种声明语言实际绑定类型化值，并拒绝缺失、未知或未使用参数。
-- 编译期 workflow 须 `WorkflowRuntimeProvider`。外部 `addp.workflow/v1` Runtime 由唯一 `HTTPWorkflowRuntimeProvider` 消费，按[注册探测](#42-workflowcapability)核验。Script 须 `ScriptRuntimeProvider`。Inference 须 `InferenceRuntimeProvider`、`runtime_api="addp.inference/v1"` 及非空 `operations`。
+- 编译期 workflow 须 `WorkflowRuntimeProvider`。外部 `addp.workflow/v1` Runtime 由唯一 `HTTPWorkflowRuntimeProvider` 消费，按[注册探测][doc6]核验。Script 须 `ScriptRuntimeProvider`。Inference 须 `InferenceRuntimeProvider`、`runtime_api="addp.inference/v1"` 及非空 `operations`。
 
-- 反向校验覆盖目录模型／浏览／Facts／动态采样、具体 Store、变更流、普通／联邦／图查询及各 Runtime Provider。实现即须声明相应能力，`StoreProvider` marker 本身无开关。各原生接口见[引擎插件接口规范](addp引擎插件接口规范.md)。
+- 反向校验覆盖目录模型／浏览／Facts／动态采样、具体 Store、变更流、普通／联邦／图查询及各 Runtime Provider。实现即须声明相应能力，`StoreProvider` marker 本身无开关。各原生接口见[引擎插件接口规范][doc1]。
 - System 将结构能力序列化为 JSONB。插件模板及实例刷新遵循[实例探测与版本](#实例探测与版本)。
 - 编译期引擎的普通 API、内部自注册及 Registry 均忽略提交的 `capabilities`，按插件及实例解析生成。无独立编译插件的 `addp.workflow/v1` Runtime 必须提交完整 `engine.capabilities/v1`，System 校验并保存，不按类型生成模板。脚本不提交平行的 `workflow_runtime`／`script_runtime`。
 - 旧 capabilities 结构不再兼容，发现旧结构可直接刷新或清空。
@@ -440,92 +294,21 @@ System 生成 `capabilities_view` 的 `summary`、`sections` 和 `json_view`，�
 
 ## 九、示例
 
-PostgreSQL 示例：
+以下声明均使用 `catalog.path/v1` 和实时目录。从根到叶，非末级为分支，层级的 `i18n_key` 为 `engine.term.<term>`，未另注时 `kinds` 只含同名项。
 
-```json
-{
-  "schema_version": "engine.capabilities/v1",
-  "engine_type": "postgresql",
-  "engine_family": "tabular",
-  "storage": {
-    "catalog_model": {
-      "path_version": "catalog.path/v1",
-      "root_term": "server",
-      "levels": [
-        {"term": "schema", "kinds": ["schema"], "role": "branch", "i18n_key": "engine.term.schema"},
-        {"term": "table", "kinds": ["table", "view", "materialized_view"], "role": "leaf", "i18n_key": "engine.term.table"}
-      ]
-    },
-    "catalog": {"supported": true, "real_time": true, "system_filtering": true},
-    "facts": {"supported": true, "field_info": true, "statistics": true, "indexes": true, "constraints": true, "spatial_facts": true},
-    "store": {"batch_read": true}
-  },
-  "compute": {
-    "query": {"supported": true, "languages": ["sql"], "default_language": "sql", "result_kinds": ["table", "scalar"]}
-  }
-}
-```
-
-MinIO 示例：
-
-```json
-{
-  "schema_version": "engine.capabilities/v1",
-  "engine_type": "minio",
-  "engine_family": "object",
-  "storage": {
-    "catalog_model": {
-      "path_version": "catalog.path/v1",
-      "root_term": "service",
-      "levels": [
-        {"term": "bucket", "kinds": ["bucket"], "role": "branch", "i18n_key": "engine.term.bucket"},
-        {"term": "prefix", "kinds": ["prefix"], "role": "branch", "optional": true, "i18n_key": "engine.term.prefix"},
-        {"term": "object", "kinds": ["object"], "role": "leaf", "i18n_key": "engine.term.object"}
-      ]
-    },
-    "catalog": {"supported": true, "real_time": true},
-    "facts": {"supported": true, "native_facts": true},
-    "store": {"stream_read": true, "range_read": true},
-    "semantics": ["bucket", "prefix_listing", "object", "stream_read", "range_read"],
-    "not_supported": ["range_write", "real_directory"]
-  }
-}
-```
-
-Kafka 示例（插件实现完成后才允许落库声明）：
-
-```json
-{
-  "schema_version": "engine.capabilities/v1",
-  "engine_type": "kafka",
-  "engine_family": "event_stream",
-  "storage": {
-    "catalog_model": {
-      "path_version": "catalog.path/v1",
-      "root_term": "service",
-      "levels": [
-        {"term": "topic", "kinds": ["topic"], "role": "leaf", "i18n_key": "engine.term.topic"}
-      ]
-    },
-    "catalog": {
-      "supported": true,
-      "real_time": true,
-      "node_kinds": ["topic"]
-    },
-    "facts": {"supported": true, "native_facts": true},
-    "store": {
-      "change_stream_read": {
-        "supported": true,
-        "partitioned": true,
-        "seek": true,
-        "pause_resume": true,
-        "position_types": ["kafka_offset/v1"]
-      }
-    }
-  }
-}
-```
+| engine_type / engine_family | 路径 | 示例声明 |
+| --- | --- | --- |
+| `postgresql` / `tabular` | server → schema → table（含 view、materialized_view） | 过滤系统对象，提供字段、统计、索引、约束和空间事实及批读。查询默认 SQL，返回 table 或 scalar。 |
+| `minio` / `object` | service → bucket → 可选 prefix → object | 原生事实。声明 bucket、prefix_listing、object、stream_read、range_read，拒绝 range_write、real_directory。 |
+| `kafka` / `event_stream` | service → topic，`node_kinds` 仅 topic | 插件实现后才可落库。原生事实，`change_stream_read` 支持 partitioned、seek、pause_resume，位置仅 `kafka_offset/v1`。 |
 
 ## Elasticsearch 首版能力边界
 
 `engine_type=elasticsearch`、dynamic_schema、`service -> index`。仅声明已有验证的目录、Mapping 字段 Facts、显式精确计数、RecordReadSession 及 `es_dsl`，无写入、CDC、查询搬运、空间或动态采样。`schema_type=mapping`、`is_sampled=false` 仅标明字段来源，不能证明 `_source` 结构完整。见[实际读取约束](addp引擎插件接口规范.md#文档记录集合的统一读取与-elasticsearch-首版)。
+
+[doc1]: addp引擎插件接口规范.md
+[doc2]: addp引擎插件接口规范.md#storeprovider
+[doc3]: addp引擎插件接口规范.md#enginecatalogfactsprovider
+[doc4]: addp引擎插件接口规范.md#有界水位与幂等写入
+[doc5]: addp引擎插件接口规范.md#原生目录与空间工作区核验
+[doc6]: 引擎计算能力声明.md#42-workflowcapability
