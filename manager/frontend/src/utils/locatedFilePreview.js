@@ -11,13 +11,20 @@ export function prepareLocatedFile(store, locator, loc, enginesReady, locating) 
       buildLocator(loc) !== locator || loc.path.some(part => part.includes('/'))) return
   const auth = useAuthStore()
   const user = auth.user?.id
-  const tenant = auth.authContext?.context?.tenant_id
+  // A refreshed context can have the same IDs, including after a tenant round trip.
+  const context = auth.authContext
+  const tenant = context?.context?.tenant_id
   if (!user || !tenant) return
   const controller = new AbortController()
   const { signal } = controller
   const current = () => !signal.aborted && user === auth.user?.id &&
-    tenant === auth.authContext?.context?.tenant_id && store.isEngineAvailable(loc.engineId) &&
+    context === auth.authContext && tenant === context.context?.tenant_id &&
+    store.isEngineAvailable(loc.engineId) &&
     store.engineById(loc.engineId)?.engine_type === 'nfs'
+  const requireCurrent = value => {
+    if (!current()) throw new DOMException('', 'AbortError')
+    return value
+  }
   const pageSize = store.pagination.pageSize
   let preview, state, globe, saved, denial
   const discard = () => {
@@ -42,13 +49,10 @@ export function prepareLocatedFile(store, locator, loc, enginesReady, locating) 
 
     preview = client.get('/manager/preview', { params: { locator, page: 1, page_size: pageSize }, signal })
       .then(result => {
-        if (!current() || result?.metadata?.locator !== locator) throw new Error('Preview target changed')
-        return result
+        if (result?.metadata?.locator !== locator) throw new Error('Preview target changed')
+        return requireCurrent(result)
       })
-    state = quickViewAPI.getPreviewStateByLocator(locator, signal).then(value => {
-      if (!current()) throw new Error('Preview context changed')
-      return value
-    })
+    state = quickViewAPI.getPreviewStateByLocator(locator, signal).then(requireCurrent)
     const [result, settings] = await Promise.all([preview, state])
     if (!locating() || !current()) return
     saved = settings?.view_state?.basic_preview?.grid?.globe
@@ -86,9 +90,15 @@ export function prepareLocatedFile(store, locator, loc, enginesReady, locating) 
         },
         takeGlobe(key, version, variable) {
           if (!globe || !current() || key !== locator || saved.source_version !== version || saved.variable !== variable) return
-          const result = globe
+          const { load, clear } = globe
           globe = null
-          return result
+          return {
+            clear,
+            async load(selection, requestSignal) {
+              requireCurrent()
+              return requireCurrent(await load(selection, requestSignal))
+            }
+          }
         }
       }
     }
