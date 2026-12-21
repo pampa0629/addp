@@ -11961,6 +11961,49 @@ def test_building_fusion_requires_mutual_agreement_and_unique_majorities():
     assert review.fusion_iou.tolist() == [.5, 0., 0., 0., 0.]
 
 
+def test_building_fusion_reports_joint_footprint_not_minimum_or_sum():
+    first, second, third = [box(x, 0, x+10, 10) for x in (0, 20, 40)]
+    source, a = overlay_inputs([first, second, third], [box(0, 0, 6, 10), box(0, 0, 6, 10), second])
+    _, b = overlay_inputs(b=[box(4, 0, 10, 10), second])
+    source.index = [7, 7, 7]
+    op = get_operator('building_fusion')
+    original = op(source, a, b)
+    ports = op(source, a, b, report_coverage=True)
+    cols = ['cover_a', 'cover_b', 'cover_ab']
+    for name in ('result', 'review'):
+        assert_geodataframe_equal(ports[name].drop(columns=cols), original[name])
+    assert ports['result'][cols].values.tolist() == [[1., 1., 1.]]
+    assert ports['review'][cols].values.tolist() == [[.6, .6, .2], [0., 0., 0.]]
+    assert ports['review'].review_reason.tolist() == ['ambiguous', 'missing_support']
+    assert not set(cols).intersection(source)
+
+
+def test_building_fusion_coverage_keeps_merged_roofs_in_review_and_respects_holes():
+    roof = box(0, 0, 20, 10)
+    court = box(0, 0, 10, 10).difference(box(2, 2, 8, 8))
+    source, a = overlay_inputs([court, box(10, 0, 20, 10)], [roof])
+    _, b = overlay_inputs(b=[box(0, 0, 10, 10), box(10, 0, 20, 10)])
+    _, c = overlay_inputs(b=[box(2, 2, 8, 8), box(10, 0, 15, 10)])
+    op = get_operator('building_fusion')
+    ports = op(source, a, b, c, report_coverage=True)
+    assert ports['result'].empty
+    review = ports['review']
+    assert review.review_reason.tolist() == ['ambiguous', 'ambiguous']
+    assert review.cover_ab.tolist() == [1., 1.]
+    assert review.cover_c.tolist() == review.cover_ac.tolist() == review.cover_bc.tolist() == [0., .5]
+    assert review.fusion_pair.tolist() == ['', '']
+    empty = op(source.iloc[:0], a, b, c, report_coverage=True)
+    assert all(frame.empty and 'cover_bc' in frame for frame in empty.values())
+    for value in [1, 'false', None]:
+        with pytest.raises(ValueError):
+            op(source, a, b, report_coverage=value)
+    for col in ('cover_a', 'cover_b', 'cover_ab', 'cover_c', 'cover_ac', 'cover_bc'):
+        existing = source.assign(**{col: 9})
+        assert op(existing, a, b, c)['review'][col].tolist() == [9, 9]
+        with pytest.raises(ValueError):
+            op(existing, a, b, c, report_coverage=True)
+
+
 def test_building_fusion_empty_support_and_invalid_inputs():
     op = get_operator('building_fusion')
     source, a = overlay_inputs()
