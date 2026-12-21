@@ -115,8 +115,8 @@ func (i *ElasticsearchCatalogIndex) SearchCatalogEntries(ctx context.Context, te
 			TimedOut bool `json:"timed_out"`
 			Hits     struct {
 				Hits []struct {
-					ID   uuid.UUID         `json:"_id"`
-					Sort []json.RawMessage `json:"sort"`
+					ID   uuid.UUID       `json:"_id"`
+					Sort json.RawMessage `json:"sort"`
 				}
 			}
 		}
@@ -134,8 +134,9 @@ func (i *ElasticsearchCatalogIndex) SearchCatalogEntries(ctx context.Context, te
 			return ids, nil
 		}
 		// A deterministic ID tie-breaker lets search_after cross max_result_window.
-		cursor := hits[len(hits)-1].Sort
-		if len(cursor) != 3 {
+		// Only the final hit supplies a cursor. Keep its JSON numbers exact.
+		var cursor []json.RawMessage
+		if err := json.Unmarshal(hits[len(hits)-1].Sort, &cursor); err != nil || len(cursor) != 3 {
 			return nil, fmt.Errorf("missing Catalog Elasticsearch search cursor")
 		}
 		search["search_after"] = cursor
