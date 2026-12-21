@@ -11,6 +11,17 @@ validate_config() {
         echo 'Distinct administrator and reader passwords of at least 12 characters required.' >&2; return 1;
     }
 }
+configure_fe_tls() {
+    local directory=$1 config=$2 password
+    [ -d "$directory" ] || return 0
+    [ -s "$directory/ssl_keystore.p12" ] && [ -r "$directory/password" ] || return 1
+    password=$(cat "$directory/password")
+    [[ "$password" =~ ^[A-Za-z0-9_-]{24,128}$ ]] || { echo 'Invalid FE TLS keystore password format.' >&2; return 1; }
+    chmod 600 "$config"
+    sed -i.bak '/^# ADDP FE TLS BEGIN$/,/^# ADDP FE TLS END$/d' "$config"
+    rm -f "$config.bak"
+    printf '\n# ADDP FE TLS BEGIN\nssl_keystore_location = %s/ssl_keystore.p12\nssl_keystore_password = %s\nssl_key_password = %s\nssl_force_secure_transport = true\n# ADDP FE TLS END\n' "$directory" "$password" "$password" >> "$config"
+}
 sql_string() {
     local value=$1
     value=${value//\\/\\\\}
@@ -43,6 +54,7 @@ main() {
         }
         fresh=1
     fi
+    configure_fe_tls /run/addp-starrocks-tls "$SR_HOME/fe/conf/fe.conf"
     # A persisted marker proves a previous startup, not this initialization.
     rm -f "$SR_HOME/fe/meta/.addp-business-initialized"
     # The official director inherits MYSQL_PWD. Disable only its autostart so

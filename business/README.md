@@ -107,7 +107,9 @@ bash business/scripts/restart.sh -trino
 
 **ClickHouse 只接入满足[联邦读取条件](../docs/spec/providers/查询运行与联邦执行.md#联邦查询准备与保护读取计划)的专用实例。** 保留 System 登记的原生端口 `port`，通过该端口执行 `SELECT serverUUID()`，将结果写入该项的 `server_uuid`。另填不同的 HTTP 端口 `jdbc_port`。例如 `jdbc_port` 为 8123，目录配置使用 `connector.name=clickhouse` 和 `connection-url=jdbc:clickhouse://clickhouse:8123/default`。主机和数据库与清单一致，主机只用小写字母、数字、点和短横线，库名使用小写字母、数字和下划线且不能以数字开头。镜像启动和 Worker 读取时均通过 JDBC 核对实例 UUID。
 
-**StarRocks 只接入启用 FE TLS 的专用只读实例。** StarRocks 使用 MySQL 协议，来源清单中的 `engine_type` 仍填 `starrocks`，原生 `port` 填 FE 的 MySQL 端口（通常为 9030），目录配置使用 `connector.name=mysql` 和 `jdbc:mysql://.../<数据库>`。清单另填 FE 叶证书 DER SHA-256 `server_certificate_sha256`，目录中放与 `catalog` 同名的 PKCS#12 信任库 `<catalog>.p12`，使用空密码并只包含批准的 FE 证书。JDBC URL 固定 `sslMode=VERIFY_IDENTITY`、该信任库路径和空密码。启动器先校验证书主机名及指纹，再用同一 URL 核对数据库和只读账号；表 ID、分片 ID 不作为实例身份。替换同名 StarRocks 实例或证书后，启动在任何业务表读取前失败。普通账号无法读取 `SHOW FRONTENDS` 时，不得用集群管理权限绕过这项校验。
+**StarRocks 只接入启用 FE TLS 的专用只读实例。** StarRocks 使用 MySQL 协议，来源清单中的 `engine_type` 仍填 `starrocks`，原生 `port` 填 FE 的 MySQL 端口（通常为 9030），目录配置使用 `connector.name=mysql` 和 `jdbc:mysql://<主机>:<端口>?sslMode=VERIFY_IDENTITY&trustCertificateKeyStoreUrl=file:/etc/trino/catalog/<catalog>.p12&trustCertificateKeyStorePassword=`。地址不带数据库路径，连接后按清单的 `database` 选库。清单另填 FE 叶证书 DER SHA-256 `server_certificate_sha256`，目录中放与 `catalog` 同名的 PKCS#12 信任库 `<catalog>.p12`，使用空密码并只包含批准的 FE 证书。JDBC URL 固定 `sslMode=VERIFY_IDENTITY`、该信任库路径和空密码。启动器先校验证书主机名及指纹，再用同一 URL 核对数据库和只读账号；表 ID、分片 ID 不作为实例身份。替换同名 StarRocks 实例或证书后，启动在任何业务表读取前失败。普通账号无法读取 `SHOW FRONTENDS` 时，不得用集群管理权限绕过这项校验。
+
+仅支持由英文字母、数字、下划线组成且首字符非数字的库表名。按[联邦读取约束](../docs/spec/providers/查询运行与联邦执行.md#联邦查询准备与保护读取计划)核对专用账号、普通表和分片。不要为通过检查扩大已有权限。新增表和分片变化须核实后重启 Trino。Docker Desktop 可用支持 `pkcs12 -jdktrust` 的 OpenSSL 运行 `python3 -m scripts.test.trino-starrocks`，在临时实例验证 FE 强制 TLS、换表拒绝、撤权恢复和视图权限拒绝，结束时自动清理。
 
 为 `jdbc_user` 固定 `readonly=1`，仅授予所需业务表和 `system` 库中 `tables`、`databases`、`columns`、`user_directories`、`grants`、`row_policies` 的 SELECT，须能完整核对全实例授权。服务期间禁止热更配置、切换实例或执行集群 DDL。普通可改表的 Business ClickHouse 保持原状，不能直接作为此类来源。
 
@@ -163,6 +165,8 @@ Hosted 场景由隔离夹具用同一 Business 镜像启动一个独立 Worker�
 ## StarRocks Business 部署
 
 独立 `-starrocks` profile，不进入 `-all`。使用 Compose 唯一固定的官方 3.5.21 ARM64／amd64 镜像，保留原生单机 FE／BE 和 director；SQL、FE HTTP、BE HTTP 仅绑定回环9031、8031、8041，端口可显式配置，冲突直接失败。`starrocks_fe_data` 与 `starrocks_be_data` 持久卷、固定 hostname 保证重建时不丢失引擎身份。Business 不登记 System 引擎。
+
+启用 FE 强制 TLS 时，将私钥及证书链打包为 `ssl_keystore.p12`，同一私有目录放置 `password` 文件（密钥和库使用同一口令，24 至 128 位字母、数字、下划线或短横线）。在 `business/.env` 设置 `STARROCKS_FE_TLS_DIR` 为该目录的绝对路径。标准启动脚本以只读方式挂载。先在 ADDP 根目录 `.env` 设置 `SYSTEM_STARROCKS_PROBE_CA_FILE` 为受信任的 PEM 文件并换载 System。该项使 System 的全部 StarRocks 探测强制验证 TLS 和登记主机名，仅影响探测。另行核实其他客户端已启用 TLS，再执行 `bash business/scripts/restart.sh -starrocks`，核对明文拒绝和 TLS 查询。Trino JDBC 使用自己的批准和信任库。
 
 在 `business/.env` 分别填写至少12字符且不同的 `STARROCKS_PASSWORD`（原生 root）和 `STARROCKS_APP_PASSWORD`，普通账号 `STARROCKS_USER` 默认 `business_reader`。通过 `bash business/scripts/start.sh -starrocks` 启动，`stop.sh -starrocks` 停止，`restart.sh -starrocks` 重建应用配置但保留卷。初始化先启动官方 FE，设置首次管理员密码，再启用使用该密码的官方 director 注册 BE，避免空密码与原生初始化检查竞态；不替换 FE／BE 运行实现。
 

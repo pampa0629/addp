@@ -8,11 +8,11 @@
       "kind": "normative",
       "path": "transfer/docs/transfer-基本概念及配置说明.md",
       "anchor": "## 一、核心对象",
-      "commit": "92b0f9c7e7f4b43b76c1583b1031335682b267ff",
-      "sha256": "bb9960af698e8132a39d8611fd2aa34b10ba5dc0c362d4c3cc35f0022568832b",
+      "commit": "e9b760dccd28c463f89423eda6a79fe23c9fce6f",
+      "sha256": "bab465686f5ec9645e21bc2329b9520d49c16b92108f4fb110c04be20d8e726a",
       "use": {
-        "zh-cn": "正式只读预检纳入无调度的 RustFS 单 Parquet DataItem 到 PostgreSQL 表，核对精确对象身份和深扫结构。平台创建仍限定停止态原生表任务。草稿通过当前租户的单项描述确认源、目标可用且归属本租户。预检按当前生命周期和登记修订号接受正式恢复的租户引擎。批次进度和检查点仅在执行阶段更新，创建不启动执行。",
-        "en": "Formal read-only preflight covers an unscheduled single RustFS Parquet DataItem to PostgreSQL using exact identity and a deep schema snapshot. Platform creation remains limited to stopped native table tasks. Drafts use tenant-scoped single descriptors to verify both engines are available and tenant-owned. Preflight admits formally restored tenant engines using current lifecycle and record revision. Only execution updates batch progress and checkpoints. Creation does not start a run."
+        "zh-cn": "明确按 MongoDB 的完整字段路径核对对象与单个已选数组下的字段。保留当前主体、资源身份、预检及创建条件。",
+        "en": "Verify complete MongoDB field paths for objects and one selected array. Preserve caller, resource identity, preflight and creation requirements."
       }
     },
     {
@@ -476,11 +476,11 @@
       "kind": "implementation",
       "path": "transfer/backend/internal/service/task_config_draft.go",
       "anchor": "func buildTaskConfigDraft(",
-      "commit": "5416461d7d721c87c9ed2b27eefb8c35d7b8c713",
-      "sha256": "ab41dd4318f8cef2751e104e415be8fdf22c35a254fb26c348dca681dafd1bc4",
+      "commit": "e9b760dccd28c463f89423eda6a79fe23c9fce6f",
+      "sha256": "848f1d9925b1a01525e27448eb8d94dd70ed984a78247439bb387b934c10acdf",
       "use": {
-        "zh-cn": "从已确认选择只读编译配置，核验正式结构、四项权限和独立预检组合。草稿不保存任务、不授权运行。",
-        "en": "Read-only compilation of confirmed choices with formal facts, four permissions and independent preflight composition. Draft construction neither persists a task nor approves a run."
+        "zh-cn": "按同一列表中的正式路径逐级核对，匹配唯一字段和类型，仅允许跨越明确展开的数组。查询和映射仍由 Transfer 构建。",
+        "en": "Resolve each prefix uniquely against the observed path list and its types. Only traverse the selected array. Transfer still builds the query and mappings."
       }
     },
     {
@@ -515,11 +515,11 @@
       "kind": "test",
       "path": "transfer/backend/internal/service/task_config_draft_test.go",
       "anchor": "func TestTaskConfigDraftComposesWithOwnerPrecheck(",
-      "commit": "d9778c21a4f659559ed5696f51125787e2021f02",
-      "sha256": "25d47803b315e8b10cb55057325c50c837a185c8e68270fe8116d1befd0f4c01",
+      "commit": "e9b760dccd28c463f89423eda6a79fe23c9fce6f",
+      "sha256": "7fc12d12b019ef040e5c721875165061e0dee3e36a42db92678ddcd928e7fe4b",
       "use": {
-        "zh-cn": "复核默认类型由 Transfer 推导及新草稿多源必须确认的改动。模型不复制源类型为覆盖参数；Runtime 基于正式搜索候选暂停并核对恢复选择。完整原参数绑定、预检三态、创建和运行审批边界保持。草稿契约覆盖双方描述、Meta 请求、完整参数以及两端拒绝条件。",
-        "en": "Reviewed owner-derived default types and mandatory multi-source selection for new drafts. Source types are not copied as overrides; Runtime pauses on formal candidates and checks the resumed choice. Exact parameter binding, tri-state preflight, creation and run approval boundaries remain. Draft tests assert both descriptor lookups, Meta requests, complete arguments and denial cases for either engine."
+        "zh-cn": "用 MongoDB 的分段路径覆盖数组展开与正式预检组合、投影和映射次序。拒绝路径冲突、缺失父级与未展开数组。",
+        "en": "Exercise MongoDB array expansion through preflight, projection and ordered mappings. Reject conflicting paths, absent parents and traversal of other arrays."
       }
     },
     {

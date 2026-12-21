@@ -3263,6 +3263,28 @@ class SelectModuleGateTest(unittest.TestCase):
                                {"ADDP_CI_FORCE": "true"}):
                     self.assertTrue(MODULE.select_module(self.repository, module, env | change)[0], change)
 
+    def test_release_native_setup_is_not_a_platform_python_input(self):
+        self.write("common-python/pyproject.toml", "[project]\nname='common-python'\n")
+        self.write("copilot/backend/requirements.txt", "PyYAML\n")
+        root = SCRIPT.parents[2]
+        platform = (root / MODULE.PLATFORM_WORKFLOW).read_text()
+        release = (root / MODULE.RELEASE_WORKFLOW).read_text()
+        nfs = "scripts/test/common-nfs-publication-gate.sh"
+        self.write(nfs, (root / nfs).read_text())
+        self.write(MODULE.PLATFORM_WORKFLOW, platform)
+        self.base = self.commit(MODULE.RELEASE_WORKFLOW, release)["ADDP_CI_HEAD"]
+        self.write("scripts/ci/check-build-registration_test.py")
+        self.write(MODULE.PLATFORM_WORKFLOW, platform.replace(
+            "gdal-bin libgdal-dev pkg-config", "gdal-bin libgdal-dev pkg-config extra", 1))
+        revised = release.replace("nfs-kernel-server nfs-common", "nfs-kernel-server nfs-common extra", 1)
+        self.assertNotEqual(release, revised)
+        event = self.commit(MODULE.RELEASE_WORKFLOW, revised)
+        self.assertTrue(MODULE.select_module(
+            self.repository, "common", self.prepare_release(event),
+            t2_gate="common-nfs-publication", t2_inputs_only=True,
+        )[0])
+        self.assert_python_control_isolated(event)
+
     def test_platform_python_keeps_own_job_shared_controls_and_mixed_inputs(self):
         workflow = (SCRIPT.resolve().parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
         self.base = self.commit(MODULE.PLATFORM_WORKFLOW, workflow)["ADDP_CI_HEAD"]

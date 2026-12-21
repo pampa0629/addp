@@ -162,7 +162,7 @@ func (e *DevExecutor) beginIcebergResult(ctx context.Context, tenant uint, beare
 	}
 	system := e.sqlEngine.systemService
 	target := table.Target
-	if _, _, err := currentIcebergSelection(ctx, tenant, system, federatedquery.NewCatalog(system, e.metaClient), table); err != nil {
+	if _, _, _, err := currentIcebergSelection(ctx, tenant, system, federatedquery.NewCatalog(system, e.metaClient), table); err != nil {
 		return nil, protection.ErrResultRequired
 	}
 	provider, err := plugin.Get("iceberg_rest")
@@ -184,11 +184,11 @@ func (e *DevExecutor) beginIcebergResult(ctx context.Context, tenant uint, beare
 
 // Resolve against the same Meta identity for execution and subsequent delivery.
 // Unselected fields are sent to System only as proof of the complete schema.
-func currentIcebergSelection(ctx context.Context, tenant uint, system *client.SystemServiceClient, catalog *federatedquery.Catalog, table *models.IcebergQueryTable) ([]datatype.IcebergReadField, []datatype.IcebergReadField, error) {
+func currentIcebergSelection(ctx context.Context, tenant uint, system *client.SystemServiceClient, catalog *federatedquery.Catalog, table *models.IcebergQueryTable) ([]datatype.IcebergReadField, []datatype.IcebergReadField, *client.IcebergFilter, error) {
 	target := table.Target
 	source, err := system.WithTenantID(tenant).GetEngineRuntimeDescriptor(ctx, target.EngineID)
 	if err != nil || source.ID != target.EngineID || source.EngineType != "iceberg_rest" || source.Version != table.EngineVersion {
-		return nil, nil, client.ErrIcebergReadChanged
+		return nil, nil, nil, client.ErrIcebergReadChanged
 	}
 	names := make([]string, 0, len(target.Segments)-1)
 	for _, segment := range target.Segments[1:] {
@@ -196,30 +196,37 @@ func currentIcebergSelection(ctx context.Context, tenant uint, system *client.Sy
 	}
 	current, err := catalog.IcebergTable(ctx, tenant, source, names)
 	if err != nil || current.TableUUID != table.TableUUID || !slices.Equal(current.NativeTarget.Segments, target.Segments) {
-		return nil, nil, client.ErrIcebergReadChanged
+		return nil, nil, nil, client.ErrIcebergReadChanged
 	}
 
 	if len(table.Fields) == 0 && !table.ExplicitProjection {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	} // Historical wildcard without field facts.
 	fields, ok := datatype.FreezeIcebergFields(table.TableUUID, current.IcebergFields)
 	if !ok {
-		return nil, nil, client.ErrIcebergReadChanged
+		return nil, nil, nil, client.ErrIcebergReadChanged
+	}
+	var filter *client.IcebergFilter
+	if table.Filter != nil {
+		filter, ok = table.Filter.Resolve(table.TableUUID, fields)
+		if !ok {
+			return nil, nil, nil, client.ErrIcebergReadChanged
+		}
 	}
 	if !table.ExplicitProjection {
 		if !slices.Equal(fields, table.Fields) {
-			return nil, nil, client.ErrIcebergReadChanged
+			return nil, nil, nil, client.ErrIcebergReadChanged
 		}
-		return nil, table.Fields, nil
+		return nil, table.Fields, filter, nil
 	}
 	selected, ok := datatype.ResolveIcebergSelection(table.TableUUID, fields, table.Fields, true)
 	if !ok {
-		return nil, nil, client.ErrIcebergReadChanged
+		return nil, nil, nil, client.ErrIcebergReadChanged
 	}
 	for i, f := range table.Fields {
 		if f.Alias == "" && f.Name != selected[i].Name {
 			selected[i].Alias = f.Name
 		}
 	}
-	return fields, selected, nil
+	return fields, selected, filter, nil
 }

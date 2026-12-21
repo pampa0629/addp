@@ -46,3 +46,18 @@ func TestTextPluginRemovesBOM(t *testing.T) {
 		t.Fatalf("ReadDocumentText() = %q, want hello", got)
 	}
 }
+
+func TestHTMLIsAnInertDocument(t *testing.T) {
+	if format.DetectFormat("viewer.HTML", nil) != format.FormatHTML || format.MIMEToFormat("text/html") != format.FormatHTML {
+		t.Fatal("HTML detection mismatch")
+	}
+	p := NewPlugin(format.FormatHTML)
+	if p.Descriptor().Format != format.FormatHTML || p.Descriptor().DataType != "document" {
+		t.Fatal("HTML should be a document")
+	}
+	const content = "<script>alert(1)</script>"
+	text, cut, err := p.ReadDocumentText(context.Background(), strings.NewReader(content), 0, nil)
+	if err != nil || cut || text != content {
+		t.Fatal("preserve untrusted markup only as source text")
+	}
+}

@@ -133,7 +133,8 @@ func (s *IcebergReadService) Redeem(ctx context.Context, tenant uint, runtime st
 	}
 	req := proof.Intent
 	// A runtime that does not enforce selected columns must not receive this lease.
-	if req.ExplicitProjection && (!ref.SupportsFieldSelection || proof.Owner != "addp-develop" || req.Develop == nil) {
+	if (req.ExplicitProjection && !ref.SupportsFieldSelection) || (req.Filter != nil && !ref.SupportsFilter) ||
+		((req.ExplicitProjection || req.Filter != nil) && (proof.Owner != "addp-develop" || req.Develop == nil)) {
 		return nil, commonapi.ErrForbidden
 	}
 	currentRuntime, currentVersion, err := s.runtime(tenant, req.RuntimeEngineID)
@@ -195,7 +196,7 @@ func (s *IcebergReadService) Redeem(ctx context.Context, tenant uint, runtime st
 	if region == "" {
 		region = "us-east-1"
 	}
-	read := &client.IcebergRuntimeRead{FieldSelection: req.FieldSelection, ExplicitProjection: req.ExplicitProjection, TableUUID: req.TableUUID, Version: lease.Version, Location: lease.Table.Metadata.Location, Endpoint: endpoint, Region: region, TLS: tls, ExpiresAt: expiry, AccessKey: access, SecretKey: key, SessionToken: token}
+	read := &client.IcebergRuntimeRead{Filter: req.Filter, FieldSelection: req.FieldSelection, ExplicitProjection: req.ExplicitProjection, TableUUID: req.TableUUID, Version: lease.Version, Location: lease.Table.Metadata.Location, Endpoint: endpoint, Region: region, TLS: tls, ExpiresAt: expiry, AccessKey: access, SecretKey: key, SessionToken: token}
 	if runtime == "addp-spark" {
 		read.TargetVersion = req.Develop.EngineVersion
 		read.TargetEngineID = req.Develop.EngineID

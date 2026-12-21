@@ -87,6 +87,10 @@ class IcebergHostedTest(unittest.TestCase):
             self.assertEqual(calls, [(8, 'SELECT * FROM "IcebergLake"."science"."contacts" LIMIT 1'),
                                      (17, 'SELECT * FROM `IcebergLake`.`science`.`contacts` LIMIT 1')])
             self.assertEqual(set(report), {"duckdb", "spark"})
+            runner.probe_develop(security, user, sample, direct={}, exception_filter=True)
+            self.assertIn('SELECT "telephone" AS "contact"', calls[-2][1])
+            self.assertIn('WHERE "mobile" IS NOT NULL', calls[-2][1])
+            self.assertIn('WHERE `mobile` IS NOT NULL', calls[-1][1])
             for wrong in (dict(denial, execution_id="other"), dict(denial, status="success"),
                           dict(denial, metadata={"result": {}}), dict(denial, payload="13711112222"),
                           dict(denial, error_details={"diagnostic": dict(stage="authorization", reason="permission_denied")})):
@@ -399,13 +403,15 @@ class IcebergHostedTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_ARTIFACT_DIR=directory,
                                                                    ADDP_ONLINE_SECRET_DIR=directory, ADDP_ONLINE_ICEBERG_STORAGE="minio"):
             runner.write("parquet-scan.json", {"iceberg_data_items": 1})
-            runner.write("spark-before-node.json", {"id": "append", "apps": ["baseline", "append"]})
+            runner.write("spark-before-node.json", {"id": "filter", "apps": ["baseline", "append", "filter"]})
+            runner.write("spark-before-filter.json", {"id": "append", "apps": ["baseline", "append"]})
             runner.write("spark-baseline.json", {"id": "baseline", "apps": ["baseline"]})
             evidence = Path(directory, "iceberg-browser.json")
             evidence.write_text(json.dumps({"spark": {"rows": 41}, "next_page_http": 403,
                                             "warehouse_binding": {"conflict_http": 409, "edit_conflict": {"result": "passed"}},
                                             "metadata_only": {"result": "passed"},
                                             "append": {"result": "passed", "spark": {"rows": 61}},
+                                            "filter": {"result": "passed", "spark": {"rows": 1}},
                                             "parquet_dataset": {"result": "passed"},
                                             "snapshot_lifecycle": {"result": "passed"},
                                             "node_grants": {"result": "passed", "recursive": {"nested": {"spark": {"rows": 1}}}},
@@ -431,6 +437,7 @@ class IcebergHostedTest(unittest.TestCase):
             self.assertEqual(report, json.loads(evidence.read_text()))
             self.assertEqual(report["spark"], {"rows": 41, "application_id": "baseline"})
             self.assertEqual(report["append"]["spark"], {"rows": 61, "application_id": "append"})
+            self.assertEqual(report["filter"]["spark"], {"rows": 1, "application_id": "filter"})
             self.assertEqual(report["node_grants"]["recursive"]["nested"]["spark"], {"rows": 1, "application_id": app["id"]})
             self.assertEqual(report["field_security"], {"result": "passed", "via": "gateway"})
             self.assertEqual(report["parquet_scan"], {"iceberg_data_items": 1})

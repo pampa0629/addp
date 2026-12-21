@@ -231,9 +231,13 @@ func testIcebergProjectedPages(t *testing.T, ctx context.Context, path string) {
 		t.Fatal("invalid delegated projection")
 	}
 	options := FederatedSessionOptions{MemoryLimit: "256MB", Threads: 2}
-	for offset, want := range []map[string]any{{"metric": "high", "site": "A"}, {"metric": "low", "site": "B"}, nil} {
+	expected := []map[string]any{
+		{"metric": "high", "site": "A"}, {"metric": "high", "site": nil},
+		{"metric": "low", "site": "B"}, {"metric": nil, "site": "C"},
+	}
+	for offset, want := range append(expected, nil) {
 		page, err := ReadIcebergPage(ctx, &read, offset, 1, options)
-		if err != nil || page.HasMore != (offset == 0) || page.Version != read.Version || page.TableUUID != read.TableUUID ||
+		if err != nil || page.HasMore != (offset+1 < len(expected)) || page.Version != read.Version || page.TableUUID != read.TableUUID ||
 			!slices.Equal(page.Query.Columns, []string{"metric", "site"}) || len(page.Query.Fields) != 2 {
 			t.Fatalf("projection page %d: %v", offset, err)
 		}
@@ -251,6 +255,23 @@ func testIcebergProjectedPages(t *testing.T, ctx context.Context, path string) {
 		} else if len(page.Query.Rows) != 1 || !maps.Equal(page.Query.Rows[0], want) {
 			t.Fatalf("unexpected projected values on page %d", offset)
 		}
+	}
+	var filtered client.IcebergRuntimeRead
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(path), "filtered-lease.json"))
+	if err != nil || json.Unmarshal(raw, &filtered) != nil || filtered.Filter == nil {
+		t.Fatal("missing filter lease")
+	}
+	for offset, want := range []map[string]any{expected[2], expected[3], nil} {
+		page, err := ReadIcebergPage(ctx, &filtered, offset, 1, options)
+		if err != nil || !page.Filtered || page.Version != read.Version || page.HasMore != (offset == 0) ||
+			!slices.Equal(page.Query.Columns, []string{"metric", "site"}) ||
+			(want == nil && len(page.Query.Rows) != 0) || (want != nil && (len(page.Query.Rows) != 1 || !maps.Equal(page.Query.Rows[0], want))) {
+			t.Fatalf("filter before paging %d: %v", offset, err)
+		}
+	}
+	filtered.Filter.Field.FieldID = 3
+	if page, err := ReadIcebergPage(ctx, &filtered, 0, 1, options); page != nil || !errors.Is(err, client.ErrIcebergReadChanged) {
+		t.Fatal("changed filter identity accepted")
 	}
 	read.FieldSelection[0].FieldID = 3
 	if page, err := ReadIcebergPage(ctx, &read, 0, 1, options); page != nil || !errors.Is(err, client.ErrIcebergReadChanged) {
