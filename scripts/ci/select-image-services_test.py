@@ -134,6 +134,24 @@ class SelectImageServicesTest(unittest.TestCase):
                 self.assertTrue(expected)
                 self.assertEqual(expected, self._select(*tests, path))
 
+    def test_geopython_root_tests_are_not_runtime_files(self):
+        root = "engines/geopython-workflow/"
+        test = root + "test_online_raster_fixture.py"
+        dockerfile = root + "Dockerfile"
+        source = (SCRIPT.parents[2] / dockerfile).read_text()
+        self._write(dockerfile, source)
+        image = ["geopython-workflow-engine"]
+        self.assertEqual([], self._select(test, root + "test_raster_image_export.py"))
+        for other in (dockerfile, root + "operators/test_reader.py", root + "requirements.txt"):
+            self.assertEqual(image, self._select(test, other))
+        for copy in (test, root, ".", root + "*.py", "/" + test):
+            self._write(dockerfile, source + f"\nCOPY {copy} /app/\n")
+            self.assertEqual(image, self._select(test), copy)
+
+        for instruction in (f'COPY ["{test}","/app"]', f"ADD {test} /app", "RUN --mount=type=bind,target=/repo ls"):
+            self._write(dockerfile, source + "\n" + instruction + "\n")
+            self.assertEqual(image, self._select(test), instruction)
+
     def test_image_history_retains_production_changes_across_test_only_commits(self):
         before = self.init_history()
         product = self.commit("meta/frontend/src/main.js", "export default 1\n")
@@ -585,14 +603,16 @@ class SelectImageServicesTest(unittest.TestCase):
         self.assertEqual({step["name"] for step in steps} - {
             "Run curvature fixtures and algorithm regressions",
             "Run raster computation and operator metadata regressions",
+            "Run raster fixture and image export regressions",
         }, required)
         for step, change in (
             (steps[1], {"if": "github.event_name == 'pull_request'"}),
             (steps[2], {"if": "github.ref == 'refs/heads/main'"}),
             (steps[7], {"if": "always()"}),
-            (steps[8], {"env": {"PYTEST_ADDOPTS": "-k netcdf"}}),
-            (steps[8], {"run": steps[7]["run"]}),
-            (steps[8], {"continue-on-error": "true"}),
+            (steps[8], {"if": "always()"}),
+            (steps[9], {"env": {"PYTEST_ADDOPTS": "-k netcdf"}}),
+            (steps[9], {"run": steps[8]["run"]}),
+            (steps[9], {"continue-on-error": "true"}),
         ):
             with self.subTest(step=step["name"], change=change), patch.dict(step, change):
                 self.assertNotIn(job["name"], MODULE.platform_pr_gates(workflow, []))
@@ -674,6 +694,7 @@ class SelectImageServicesTest(unittest.TestCase):
             (registration, "0.024s", "(cached)"),
             (geo, "scope: full", "scope: raster-curvature"),
             (geo, "scope: full", "scope: raster-histogram"),
+            (geo, "scope: full", "scope: online-contracts"),
             (geo, "3.12.16", "3.11.18"),
             (geo, "GDAL: 3.8.4", "GDAL: 3.8.5"),
             (geo, "arrow-first", "gdal-first"),
