@@ -21,7 +21,7 @@ var errIcebergQueryUnsupported = plugin.NewQueryError(plugin.QueryErrorCodeIcebe
 const icebergQuotedIdentifier = "\"(?:[^\"]|\"\")+\"|`(?:[^`]|``)+`"
 
 var icebergIdentifier = regexp.MustCompile(icebergQuotedIdentifier)
-var icebergSelect = regexp.MustCompile(`(?is)^\s*select\s+(.+?)\s+from\s+((?:` + icebergQuotedIdentifier + `)(?:\s*\.\s*(?:` + icebergQuotedIdentifier + `)){2,})(?:\s+limit\s+([0-9]+))?\s*;?\s*$`)
+var icebergSelect = regexp.MustCompile(`(?is)^\s*select\s+(.+?)\s+from\s+((?:` + icebergQuotedIdentifier + `)(?:\s*\.\s*(?:` + icebergQuotedIdentifier + `)){2,})(?:\s+where\s+(.+?))?(?:\s+limit\s+([0-9]+))?\s*;?\s*$`)
 
 type icebergProjection struct {
 	Name  string
@@ -35,21 +35,38 @@ func unquoteIceberg(token, quote string) string {
 	return strings.ReplaceAll(token[1:len(token)-1], quote+quote, quote)
 }
 
-func icebergQuerySelection(query, audience string) ([]string, []icebergProjection, int, error) {
+type icebergStatement struct {
+	names       []string
+	projections []icebergProjection
+	filter      []icebergComparison
+	limit       int
+}
+
+// Both initial submission and replay must pass this gate. Do not consult
+// metadata for filters or discard a predicate on a projection-only reader.
+func executableIcebergStatement(sql, audience string) (*icebergStatement, error) {
+	stmt, err := parseIcebergStatement(sql, audience)
+	if err != nil || len(stmt.filter) != 0 {
+		return nil, errIcebergQueryUnsupported
+	}
+	return stmt, nil
+}
+
+func parseIcebergStatement(query, audience string) (*icebergStatement, error) {
 	match := icebergSelect.FindStringSubmatch(query)
 	if match == nil {
-		return nil, nil, 0, errIcebergQueryUnsupported
+		return nil, errIcebergQueryUnsupported
 	}
 	quote := `"`
 	if audience == "spark" {
 		quote = "`"
 	} else if audience != "duckdb" {
-		return nil, nil, 0, errIcebergQueryUnsupported
+		return nil, errIcebergQueryUnsupported
 	}
 	names := make([]string, 0)
 	for _, token := range icebergIdentifier.FindAllString(match[2], -1) {
 		if token[:1] != quote {
-			return nil, nil, 0, errIcebergQueryUnsupported
+			return nil, errIcebergQueryUnsupported
 		}
 		names = append(names, unquoteIceberg(token, quote))
 	}
@@ -58,7 +75,7 @@ func icebergQuerySelection(query, audience string) ([]string, []icebergProjectio
 		for {
 			part := icebergColumn.FindStringSubmatch(text)
 			if part == nil || part[1][:1] != quote || part[2] != "" && part[2][:1] != quote {
-				return nil, nil, 0, errIcebergQueryUnsupported
+				return nil, errIcebergQueryUnsupported
 			}
 			field := icebergProjection{Name: unquoteIceberg(part[1], quote)}
 			if part[2] != "" {
@@ -72,21 +89,29 @@ func icebergQuerySelection(query, audience string) ([]string, []icebergProjectio
 		}
 	}
 	limit := -1
-	if match[3] != "" {
+	if match[4] != "" {
 		var err error
-		limit, err = strconv.Atoi(match[3])
+		limit, err = strconv.Atoi(match[4])
 		if err != nil {
-			return nil, nil, 0, errIcebergQueryUnsupported
+			return nil, errIcebergQueryUnsupported
 		}
 	}
-	return names, projections, limit, nil
+	filter, err := parseIcebergFilter(match[3], quote)
+	if err != nil {
+		return nil, err
+	}
+	return &icebergStatement{names: names, projections: projections, filter: filter, limit: limit}, nil
 }
 
 // Bind SQL to the exact frozen selection. Legacy executions with a projected
 // statement but no selection marker may have produced all columns.
 func validateIcebergRead(sql, audience string, table *models.IcebergQueryTable) (int, error) {
-	names, projections, limit, err := icebergQuerySelection(sql, audience)
-	if err != nil || (len(projections) > 0) != table.ExplicitProjection || (table.ExplicitProjection && len(projections) != len(table.Fields)) {
+	stmt, err := executableIcebergStatement(sql, audience)
+	if err != nil {
+		return 0, err
+	}
+	names, projections := stmt.names, stmt.projections
+	if (len(projections) > 0) != table.ExplicitProjection || (table.ExplicitProjection && len(projections) != len(table.Fields)) {
 		return 0, errIcebergQueryUnsupported
 	}
 	for i, p := range projections {
@@ -102,7 +127,7 @@ func validateIcebergRead(sql, audience string, table *models.IcebergQueryTable) 
 			return 0, plugin.ErrQueryReadSetUnresolved
 		}
 	}
-	return limit, nil
+	return stmt.limit, nil
 }
 
 type icebergQuery struct {
@@ -134,7 +159,7 @@ func prepareIcebergQuery(sql string, limit int, frozen *models.FederatedQueryBin
 func freezeIcebergFields(table *federatedquery.TableRef, projections []icebergProjection) ([]datatype.IcebergReadField, error) {
 	fields, ok := datatype.FreezeIcebergFields(table.TableUUID, table.IcebergFields)
 	if !ok {
-		return nil, errIcebergQueryUnsupported
+		return nil, plugin.NewQueryError(plugin.QueryErrorCodeIcebergMetadataIncomplete, errors.New("Iceberg field metadata is incomplete"))
 	}
 	if len(projections) == 0 {
 		return fields, nil

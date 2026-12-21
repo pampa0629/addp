@@ -120,7 +120,7 @@ def snapshot_page(spark, lease, offset, limit):
             # Spark may widen nullability while resolving a DataSourceV2Relation.
             result.update(type=field['type'], nullable=field['nullable'],
                           iceberg={'table_uuid': lease['table_uuid'], 'field_id': field['field_id']})
-        order = [column(name) for name in columns]
+        order = [column(name).asc_nulls_last() for name in columns]
         rows = frame.orderBy(*order).offset(offset).limit(limit + 1).collect()
         values = [{field['name']: result_value(field, row[i]) for i, field in enumerate(fields)}
                   for row in rows[:limit]]

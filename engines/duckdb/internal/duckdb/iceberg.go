@@ -79,7 +79,7 @@ func ReadIcebergPage(ctx context.Context, lease *client.IcebergRuntimeRead, offs
 	}
 	// PinnedFields verified this file's current snapshot. snapshot_from_id
 	// would use its original schema, ignoring subsequent schema-only commits.
-	result, err := ExecuteQuery(ctx, conn, "SELECT "+projection+" FROM iceberg_scan(?) AS src ORDER BY ALL LIMIT ? OFFSET ?", location, limit+1, offset)
+	result, err := ExecuteQuery(ctx, conn, "SELECT "+projection+" FROM iceberg_scan(?) AS src ORDER BY ALL ASC NULLS LAST LIMIT ? OFFSET ?", location, limit+1, offset)
 	if err != nil {
 		return nil, errors.New("could not read the authorized Iceberg snapshot")
 	}

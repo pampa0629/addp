@@ -82,7 +82,7 @@ func TestIcebergQueryRejectsUnsupportedProjectionWithStableCode(t *testing.T) {
 		`SELECT "phone FROM "lake"."a.b"."events"`,
 		`SELECT *, "phone" FROM "lake"."a.b"."events"`,
 	} {
-		_, _, _, err := icebergQuerySelection(query, "duckdb")
+		_, err := executableIcebergStatement(query, "duckdb")
 		if plugin.QueryErrorCodeOf(err) != plugin.QueryErrorCodeIcebergQueryUnsupported {
 			t.Fatalf("query %q returned %v", query, err)
 		}
@@ -90,8 +90,12 @@ func TestIcebergQueryRejectsUnsupportedProjectionWithStableCode(t *testing.T) {
 }
 
 func TestIcebergDirectProjectionParserAcceptsFieldsAndAliases(t *testing.T) {
-	names, projections, limit, err := icebergQuerySelection(`SELECT "phone" AS "contact", "id" FROM "lake"."a.b"."events" LIMIT 8`, "duckdb")
-	if err != nil || limit != 8 || len(names) != 3 || len(projections) != 2 || projections[0] != (icebergProjection{Name: "phone", Alias: "contact"}) || projections[1].Name != "id" {
+	stmt, err := executableIcebergStatement(`SELECT "phone" AS "contact", "id" FROM "lake"."a.b"."events" LIMIT 8`, "duckdb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, projections, limit := stmt.names, stmt.projections, stmt.limit
+	if limit != 8 || len(names) != 3 || len(projections) != 2 || projections[0] != (icebergProjection{Name: "phone", Alias: "contact"}) || projections[1].Name != "id" {
 		t.Fatalf("direct projection parse = names=%#v projections=%#v limit=%d err=%v", names, projections, limit, err)
 	}
 }
@@ -105,8 +109,12 @@ func TestIcebergProjectionCannotReachWildcardReader(t *testing.T) {
 		query := func(projection string) string {
 			return strings.ReplaceAll(`SELECT `+projection+` FROM "lake"."a.b"."events" LIMIT 8`, `"`, quote)
 		}
-		_, parts, _, err := icebergQuerySelection(query(`"a,b" AS "c""d", "id"`), audience)
-		if err != nil || len(parts) != 2 || parts[0] != (icebergProjection{Name: "a,b", Alias: "c" + quote + "d"}) || parts[1].Name != "id" {
+		stmt, err := executableIcebergStatement(query(`"a,b" AS "c""d", "id"`), audience)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts := stmt.projections
+		if len(parts) != 2 || parts[0] != (icebergProjection{Name: "a,b", Alias: "c" + quote + "d"}) || parts[1].Name != "id" {
 			t.Fatalf("%s lost identifier boundaries: %v %v", audience, parts, err)
 		}
 		for _, column := range []string{`"id"`, `"id" AS "key"`, `"id", "phone"`, `length("phone")`} {
@@ -153,7 +161,7 @@ func TestIcebergDirectProjectionFreezesNativeFieldIdentity(t *testing.T) {
 		bad := *table
 		bad.IcebergFields = datatype.CloneFieldInfos(table.IcebergFields)
 		change(&bad.IcebergFields[1])
-		if _, err := freezeIcebergFields(&bad, nil); !errors.Is(err, errIcebergQueryUnsupported) {
+		if _, err := freezeIcebergFields(&bad, nil); plugin.QueryErrorCodeOf(err) != plugin.QueryErrorCodeIcebergMetadataIncomplete {
 			t.Fatalf("invalid schema admitted: %+v", bad.IcebergFields)
 		}
 	}
@@ -235,8 +243,23 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 	runtime.RuntimeEndpoint = &commonmodels.EngineRuntimeEndpoint{Protocol: "http", Host: endpoint.Hostname(), Port: port}
 	tokens := staticServiceTokenSource("service")
 	service := NewFederatedQueryService(client.NewSystemServiceClient(server.URL, tokens, server.Client()), client.NewMetaClient(server.URL, tokens))
+	for _, condition := range []string{`"id" > 0`, `"unknown" = 'secret'`} {
+		sql := `SELECT * FROM "lake"."a.b"."events" WHERE ` + condition
+		if f, err := service.FreezeBinding(t.Context(), 7, 9, sql); f != nil || !errors.Is(err, errIcebergQueryUnsupported) || checks+issues+pages != 0 {
+			t.Fatalf("filter escaped admission: binding=%v err=%v", f, err)
+		}
+	}
 	service.SetProtectionGate(preparedServiceGateFixture{})
 	projectedSQL := `SELECT "id" AS "key" FROM "lake"."a.b"."events" LIMIT 10`
+	schema := item.Attributes["type_info"].(map[string]any)["table"].(map[string]any)
+	saved := schema["fields"]
+	delete(schema, "fields")
+	for _, sql := range []string{projectedSQL, strings.Replace(projectedSQL, "\"id\" AS \"key\"", "*", 1)} {
+		if binding, err := service.FreezeBinding(t.Context(), 7, 9, sql); binding != nil || plugin.QueryErrorCodeOf(err) != plugin.QueryErrorCodeIcebergMetadataIncomplete || checks+issues+pages != 0 {
+			t.Fatalf("missing scan: binding=%v err=%v checks=%d leases=%d pages=%d", binding, err, checks, issues, pages)
+		}
+	}
+	schema["fields"] = saved
 	projected, err := service.FreezeBinding(t.Context(), 7, 9, projectedSQL)
 	if err != nil {
 		t.Fatal(err)

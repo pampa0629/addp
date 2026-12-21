@@ -165,6 +165,8 @@ ES DSL 查询沿用普通 query 执行及 TaskProvider 契约主路径；`POST /
 
 #### 读取计划与保护范围
 
+Iceberg 的 `WHERE` 仅在 Develop 内部解析、按同一份 Meta 字段事实冻结并做隔离测试。行选择依赖独立于输出，按表 UUID 和原生字段 ID 识别。当前执行绑定只承载投影，提交、恢复、准备和结果回读均拒绝带条件的 SQL。双引擎、System 委托及交付核验完成前不得去掉条件执行，也不得写入过滤值或发放读取租约。
+
 需要读取／输出来源判断时，Develop 只消费同一 `PreparedQuery` 的 `ReadSet()` 与 `OutputLineage()`，使用独立 `query` 动作，在结果写 execution metadata 或返回 Workbench／Notebook Kernel 前完成保护。不自行解析查询或按同名结果列猜来源；纳管匹配、实时结构校验、direct／derived／opaque 边界及 Provider 支持范围统一见[Owner 本地执行契约](../docs/spec/addp数据安全与隐私保护实现规范.md#十owner-本地执行契约)。
 
 引擎范围排除、首次同步与重放以[范围排除契约](../docs/spec/addp数据安全与隐私保护实现规范.md#查询保护的引擎范围排除)为准：同步未确认时拒绝，范围相交或未知时进入同一计划的精确 ReadSet 判断，所需完整来源或保护证明不可得时拒绝。Neo4j 仍由 openCypher 9 AST、物理数据库与内置函数事实证明原生只读范围，模板与正式图查询消费同一不可变计划；同引擎已有纳管目标而本次完整来源无法证明时拒绝。确定性验证沿 `make test-common-neo4j` 和关联 Owner 门禁，不替代真实用户链路。

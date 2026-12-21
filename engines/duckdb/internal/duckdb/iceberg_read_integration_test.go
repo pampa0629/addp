@@ -231,9 +231,13 @@ func testIcebergProjectedPages(t *testing.T, ctx context.Context, path string) {
 		t.Fatal("invalid delegated projection")
 	}
 	options := FederatedSessionOptions{MemoryLimit: "256MB", Threads: 2}
-	for offset, want := range []map[string]any{{"metric": "high", "site": "A"}, {"metric": "low", "site": "B"}, nil} {
+	expected := []map[string]any{
+		{"metric": "high", "site": "A"}, {"metric": "high", "site": nil},
+		{"metric": "low", "site": "B"}, {"metric": nil, "site": "C"},
+	}
+	for offset, want := range append(expected, nil) {
 		page, err := ReadIcebergPage(ctx, &read, offset, 1, options)
-		if err != nil || page.HasMore != (offset == 0) || page.Version != read.Version || page.TableUUID != read.TableUUID ||
+		if err != nil || page.HasMore != (offset+1 < len(expected)) || page.Version != read.Version || page.TableUUID != read.TableUUID ||
 			!slices.Equal(page.Query.Columns, []string{"metric", "site"}) || len(page.Query.Fields) != 2 {
 			t.Fatalf("projection page %d: %v", offset, err)
 		}
