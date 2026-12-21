@@ -2047,6 +2047,9 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
     # Only Connect uses the shell selector in this step. Its own paths
     # still include the script, independently of the three Go suites.
     shared.discard("scripts/ci/select-gate-by-paths.sh")
+    # test-quality-online-runner owns this test. Keep the original paths
+    # for explicit fixtures, Online registration and the frontend selector.
+    shared.discard("scripts/ci/check-quality-online-ci-registration_test.py")
     # Image plans and build registration are checked by platform preflight.
     shared.difference_update({"scripts/ci/check-build-registration.py", "scripts/ci/select-image-services.py"})
     if "Makefile" in shared:
