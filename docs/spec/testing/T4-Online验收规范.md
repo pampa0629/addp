@@ -2,11 +2,11 @@
 
 [返回测试与验收总入口](../addp测试与验收规范.md)
 
-各条款按 suite 和 profile 生效，实际通过须有同次业务与清理证据。部署、Runner 与工具链以 [Online workflow](../../../.github/workflows/online-t4-gates.yml)、Online registry 和 Host Gate 为准。
+按 suite 与 profile 判定。以 [Online workflow](../../../.github/workflows/online-t4-gates.yml)、Online registry 和 Host Gate 核部署、Runner 与工具链，通过须有同次业务和清理证据。
 
 ## 专用环境
 
-各 profile 独立部署，按下表准备与退出。
+三类环境独立部署，共用 `make test-online`。workflow 只调用标准生命周期及 Owner 入口。
 
 | profile | 专用准入与退出范围 |
 | --- | --- |
@@ -14,15 +14,13 @@
 | 商业License owner-managed | 专用Linux＋owner＋声明架构标签、受保护Environment审批；KingbaseES固定X64，DM8 ARM64须匹配认证主机。`GITHUB_ACTIONS=true`、`RUNNER_OS=Linux`、`ADDP_ONLINE_OWNER_MANAGED=1`、仓库外owner-only配置及介质／License SHA-256均核验，与Hosted互斥。不回退macOS／Hosted，Job退出销毁Infra。 |
 | GitHub Hosted | 仅已声明Linux/CPU限制或可从零建完整夹具且无永久身份的suite；干净 `ubuntu-24.04` x86_64临时checkout，逐轮创建并销毁Infra／身份／Engine／业务引擎，不用Environment或仓库Secret。额外核 `GITHUB_ACTIONS=true`、`RUNNER_OS=Linux`、`ADDP_ONLINE_HOSTED=1`。 |
 
-三类环境共用 `make test-online`，workflow 只调用标准生命周期和 Owner 入口。
-
-- **环境与触发**。禁止复用个人工作区、进程、会话和网络。公开仓库 self-hosted 须可独立重置，隔离个人及生产网络、账号与凭据。仅受保护 Environment 的 `workflow_dispatch` 与已毕业 suite 的固定 schedule 可触发，禁 `pull_request`、`pull_request_target`、push、Issue 及外部动态 workflow。`GITHUB_TOKEN` 仅 `contents: read`，第三方 Action 固定 commit，接单前人工批准。
+- **隔离**　禁用个人工作区、进程、会话及网络。公开仓库 self-hosted 须可独立重置，与个人／生产网络、账号和凭据隔离，接单前人工批准。触发限制见[触发策略](#触发策略)。
 - **启动与材料**。`ADDP_ONLINE_HOST=1`，服务限 Runner 可达回环，启停前只读准入。根目录无 T4 `.env`。长期夹具凭据留专用设备仓外 owner-only 文件或加密存储；Hosted 仅用当轮 `runner.temp` 的 owner-only 材料，均拒长期业务 Secret。
-- **库与证据**。标准库为 `POSTGRES_DB=addp_online`，拒 `addp`／`addp_test`／`addp_iam_test`。报告在仓外，凭据目录不归档，构建身份匹配干净检出。
+- **库与构建**　标准库 `POSTGRES_DB=addp_online`，拒 `addp`／`addp_test`／`addp_iam_test`，构建身份须匹配干净检出。
 
-Hosted 空 Infra 准入后用 `hosted_start_platform_infra` 建立当轮安装／运行身份。顺序启动原生模块用 `hosted_start_native_modules`，批量启动先将相同参数交 `hosted_prepare_native_targets`。二者沿 `addp_prepare_module_database` 按展开后的目标准备数据库，包含 `-model`、`-quality` 引入的 Standard 以及 `-gateway`、`-console` 展开的后端。Compose 将所选服务交 `hosted_prepare_compose_database`，沿 `addp_prepare_selected_databases` 准备。运行身份仅有已准备 schema 的用权及表、序列权限。分阶段恢复沿同一实例数据库；历史 SHA 按受验版本能力准备，库随当轮卷销毁。
+Hosted 空 Infra 准入后由 `hosted_start_platform_infra` 建本轮安装／运行身份。原生顺序启动用 `hosted_start_native_modules`，批量启动先以相同参数调 `hosted_prepare_native_targets`。两者经 `addp_prepare_module_database` 准备展开目标，含 `-model`／`-quality` 引入的 Standard 和 `-gateway`／`-console` 展开的后端。Compose 走 `hosted_prepare_compose_database` → `addp_prepare_selected_databases`。运行身份限已备 schema 使用权及表、序列权限。分阶段恢复复用同实例，历史 SHA 按原版能力准备，库随卷销毁。
 
-下列本机技术例外均非正式Linux Runner T4，不能推广到其他引擎或伪造GitHub profile：
+本机技术例外不计正式 Linux Runner T4，禁跨引擎套用、伪造 GitHub profile 或定时调度。
 
 | 例外 | 独有约束与证据边界 |
 | --- | --- |
@@ -33,13 +31,13 @@ Hosted Manager 的 PointCloud／Document 原生 Python 按实际回环端口、P
 
 ## 正式身份的本地 Trace 技术验收
 
-`make test-monitor-traces-local` 仅人工本机一次性技术验收，验证正式密码／MFA、Orchestrator→Develop bounded query、Platform Trace与精确日志；不属GitHub profile、不进workflow／schedule、不代正式Runner T4。身份／资源／停止线／清理唯一沿[运行观测规范](../addp平台运行观测规范.md#正式身份的本机隔离闭环)，System夹具仅本机标记＋`execution-trace-local`，不借SGM例外／扩大生产权限。
+`make test-monitor-traces-local` 仅人工本机一次性验证密码／MFA、Orchestrator→Develop bounded query、Platform Trace 和精确日志。身份、资源、停止线与清理见[运行观测规范](../addp平台运行观测规范.md#正式身份的本机隔离闭环)。System 夹具仅本机标记＋`execution-trace-local`，禁借 SGM 扩权或进入 workflow／schedule。
 
 直接新建的版本核对／构建探针／容量辅助容器也须显式覆盖本轮Compose project／辅助service标签，不能继承个人镜像标签而被Infra发现为正式引擎；业务容器仍由本轮项目管理，归属拒绝与清理不变。
 
 ## Catalog 本地隔离浏览器验收
 
-`make test-catalog-browser-local` 仅本机一次性浏览器，不属GitHub T4、不调用 `make test-online`、不重跑既有API T4。已提交源码／正式产品构建和Compose，独占System／Gateway／Catalog／Standard／Model／Console及必需Infra；账号／样本／页面断言沿[授权与共享场景](scenarios/授权与共享.md#catalog-本地普通用户浏览器复验)。
+`make test-catalog-browser-local` 只验本机一次性浏览器，不调用 `make test-online` 或复跑 API T4。已提交源码走产品构建和 Compose，独占 System／Gateway／Catalog／Standard／Model／Console 及必需 Infra。账号、样本和断言见[授权与共享](scenarios/授权与共享.md#catalog-本地普通用户浏览器复验)。
 
 | 边界 | 必需判定 |
 | --- | --- |
@@ -71,7 +69,7 @@ Hosted Manager 的 PointCloud／Document 原生 Python 按实际回环端口、P
 
 ## 触发策略
 
-新增 T4 suite 先通过手工 `workflow_dispatch` 执行。专用 Runner 至少完成一次真实通过，并确认构建身份、清理和零残留证据后，才允许增加夜间 schedule。环境未就绪必须报告环境失败，不得 Skip 为通过。
+仅手工 `workflow_dispatch` 和已毕业 suite 的固定 schedule，禁 `pull_request`、`pull_request_target`、push、Issue 和外部动态 workflow。self-hosted 须受保护 Environment。`GITHUB_TOKEN` 仅 `contents: read`，第三方 Action 固定 commit。新增 suite 先手工，专用 Runner 真实通过且核对构建、清理及零残留后才可加夜间调度。环境未就绪报失败，不得 Skip 为通过。
 
 ## 专用场景
 
@@ -86,9 +84,9 @@ Hosted Manager 的 PointCloud／Document 原生 Python 按实际回环端口、P
 | Graph：`ONLINE_SUITE=graph-protection`、`ADDP_ONLINE_GRAPH_CASE=execution-lifecycle`，分别FalkorDB／Neo4j | 同产品镜像，主副不同runtime instance及 `127.0.0.1:8186`／`127.0.0.1:18186`，lease30秒／heartbeat5秒；副实例仅本case，受控抽取器绑定Run ID／case。运行中崩溃绑定execution／task／attempt=1、真实started观测、不重放、unknown holding、迟到不改终态；非真实模型，Provider身份不足拒reopen。 |
 | `ONLINE_SUITE=cleanup-execution` | System／Gateway及Meta、Manager、Transfer、Develop、Service、Quality、Graph、Asset、Model、Standard十Owner，Graph／Asset单实例，共享正式runtime服务身份、不扩业务权限。十Owner×scan/execute共20唯一UUID，核回执一致、他人拒绝、GET零写；`physical_effect_acceptance=not_run` 不得称原生效果通过。 |
 
-`graph-execution.json`／`cleanup-execution.json` 须与stdout一致，schema正确、`result=passed`、`control_cleanup=passed`且必需checks齐全。仅控制本轮准确容器，不暂停PG；两Graph实例的地址及身份均须不同。
+`graph-execution.json`／`cleanup-execution.json` 须与stdout一致，schema正确、`result=passed`、`control_cleanup=passed`且必需checks齐全。仅控制本轮准确容器，不暂停PG。
 
-`hosted_destruction=required` 是外层义务：成败／超时／信号先在同私有环境执行 `python3 -m scripts.test.execution-online-support resume`，核精确暂停实例和空pins，再销毁当次应用／夹具／Infra／卷／凭据。恢复失败仍精确销毁且Job失败；无记录只表示无暂停意图，非法／他轮／替换容器不能按名恢复。场景成功不代外层退出／清零，恢复原记录／Token／PG探针／控制日志不归档。
+`hosted_destruction=required` 要求每次退出先在同一私有环境执行 `python3 -m scripts.test.execution-online-support resume`，核暂停实例和空 pins，再销毁应用、夹具、Infra、卷和凭据。无记录只证明无暂停意图，非法／他轮／替换容器禁按名恢复。恢复失败仍精确销毁并判 Job 失败。恢复原记录、Token、PG 探针及控制日志不归档。
 
 Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独立 `cleanup-browser.json` 与汇总browser完全一致；刷新及翻页分别核真实先读、精确撤权拒绝、清旧及迟到隔离，绑定身份／Run ID／request／execution。准备真实Console／System前端、生产Nginx入口及Chromium，口令／原Playwright输出仅私有。
 
@@ -114,7 +112,7 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 
 ### 原生 Cleanup 的独立有限验收
 
-`cleanup-native-effects` 为独立人工Hosted，逻辑回执／浏览器 `cleanup-execution` 不代原生效果。六个基础case：`manager-success`、`manager-object-unknown`、`manager-index-unknown`、`transfer-engine`、`transfer-dlq-unknown`、`transfer-capture-unknown`，由 `ADDP_ONLINE_NATIVE_CASE` 显式选一个，无默认／全矩阵，每case新部署；新运行／切环境另行确认。额外晚写case单列于下。
+`cleanup-native-effects` 须另获人工 Hosted 授权。每次新部署用 `ADDP_ONLINE_NATIVE_CASE` 单选 `manager-success`、`manager-object-unknown`、`manager-index-unknown`、`transfer-engine`、`transfer-dlq-unknown`、`transfer-capture-unknown` 或[晚写专项](#额外显式专项manager-晚写)。无默认或全矩阵，切环境重新确认。`cleanup-execution` 回执与浏览器不证明原生效果。
 
 `make test-cleanup-native-online-runner` 验编排。普通 User 权限及 case checks 见[机器契约](../../../scripts/test/execution-online-contract.json)，缺失／重复／跨case／伪造通过拒绝。产品归属与删除语义见[Cleanup职责](../addp-cleanup体系规范.md#三职责边界)。
 
@@ -176,31 +174,35 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 
 ## Manager／Develop CSV 导出对照
 
-在 `Online T4 gates` 选择 `infra-object-csv-export`，用 `pg_source_commit` 固定产品提交。RustFS 成功后，另一个 GitHub Hosted Runner 用同一产品提交运行 MinIO。两轮都由正式部署入口初始化所选对象存储，源表和平台 PostgreSQL 均为本轮独占。
+**两种对象存储对照共用**　在 `Online T4 gates` 用 `pg_source_commit` 固定产品提交。RustFS 通过后，另一 GitHub Hosted Runner 以同版跑 MinIO。每轮正式初始化所选存储，独占源及平台库。确定性检查用 `make test-infra-object-online-runner`。
+
+本节选 `infra-object-csv-export`，平台库用 PostgreSQL。
 
 业务源固定两行，准备身份经 Meta 定向扫描和 System 的精确读取授权交给普通用户。普通用户经 Gateway 各提交一次 Manager 和 Develop CSV 导出，Develop 的前置查询执行单列。按两个 `transfer_execution_id` 核对真实 Worker 租约和事件、`manager` 桶内各自的对象键及 Gateway 下载字节。同租户他人、跨租户用户分别核对状态与文件拒绝。
 
-导出成功后仅把这两条已识别会话的创建和更新时间回拨 25 小时，原清理器处理过期会话。归档核对会话和前缀消失，其他前缀哨兵与源数据保留，再经正式入口撤回夹具读取授权并清理独占资源。确定性检查走 `make test-infra-object-online-runner`。
+仅两条已核会话的创建／更新时间回拨 25 小时。由原清理器处理，核会话与前缀消失、其他前缀哨兵和源数据保留，经正式入口撤回读取授权后清理。
 
 <a id="infra-object-shapefile-import"></a>
 
 ## Transfer Shapefile 导入对照
 
-在 `Online T4 gates` 选择 `infra-object-shapefile-import`，用 `pg_source_commit` 固定产品提交。RustFS 通过后，同一提交在新的 GitHub Hosted Runner 运行 MinIO。每轮独立部署，普通租户经 Gateway 上传一次同字节的 Shapefile ZIP，由原 Manager 导入入口触发一次 Transfer 任务。
+沿[双存储对照](#managerdevelop-csv-导出对照)选 `infra-object-shapefile-import`。普通租户每轮经 Gateway 上传一次相同 Shapefile ZIP，从 Manager 触发一次 Transfer。
 
-按上传 UUID、任务 ID 和执行 ID 关联真实有界 Worker 的领取、启动与提交回执。独立从 S3 读取该上传的每个组件并核对 ZIP 中的字节；同执行的目标提交回执须持有对应上传者和相同组件清单摘要。业务 PostgreSQL 须逐要素验证属性、二维 Point、坐标和 SRID，并保留写后 Meta 扫描和正常初始授权。最后经正式入口删除本轮任务，确认已发布目标保留，再销毁本轮业务库、平台库和对象存储卷并检查残留。确定性检查走 `make test-infra-object-online-runner`。
+按上传 UUID、任务与执行 ID 核有界 Worker 领取、启动、提交。独立读 S3 逐组件对照 ZIP 字节，目标回执须匹配上传人和组件清单摘要。业务 PG 逐要素核属性、二维 Point、坐标、SRID，保留写后 Meta 扫描及正常初始授权。正式删任务后核目标仍在，再销毁业务库、平台库和对象卷并核残留。
 
 <a id="mysql-rustfs-standard-restart"></a>
 
 ## MySQL 与 RustFS 普通重启
 
-在 `Online MySQL platform` 选择 `standard-rustfs-restart`，用 `product_commit` 固定完整产品提交。独占 GitHub Hosted Runner 走正式全量发布，使用独占外置 MySQL 和正式 RustFS 模型。普通租户经 Gateway 创建一份 Standard 草稿并上传一次，经 MySQL 运行账号只读冻结租户、文档、修订、逻辑文件键和摘要，再从实际配置绑定的桶读取原对象。
+以下普通重启、五项备选 Infra 和检索切换均在 `Online MySQL platform` 用 `product_commit` 固定完整产品提交，独占 GitHub Hosted Runner。
 
-通过正式 `stop.sh` 与不带数据库准备参数的 `start.sh` 重启。核对平台和 Runtime 容器换代、MySQL 实例及 RustFS 数据卷连续、运行身份无部署凭据、库版本和结构摘要不变。重启后由同一普通用户读回同一修订，Gateway 下载字节、MySQL 引用及同一 S3 原对象均须匹配。最后经正式接口删除草稿，确认 MySQL 文档与修订、物理对象消失，再销毁本轮独占资源。
+`standard-rustfs-restart` 全量发布外置 MySQL 与 RustFS。普通租户经 Gateway 建 Standard 草稿并上传一次。用 MySQL 运行账号只读冻结租户、文档、修订、逻辑文件键与摘要，从绑定桶读原件。
+
+正式 `stop.sh` 后用无数据库准备参数的 `start.sh` 重启。平台与 Runtime 容器换代，MySQL 实例、库版本、结构摘要与 RustFS 卷不变，运行身份无部署凭据。同用户回读原修订，核 Gateway 字节、MySQL 引用与 S3 原件。正式删草稿，确认文档、修订和对象消失，再销毁独占资源。
 
 ## Full 部署同时选择五项备选 Infra
 
-在 `Online MySQL platform` 选择 `full-alternative-infra` 并传入完整 `product_commit`。一个独占 Runner 完成正式 full 安装，平台使用外置 MySQL 和 Elasticsearch，受管 Infra 使用 Valkey、RustFS 和 Apache Kafka。两套业务 PostgreSQL 分别提供 Meta 检索样本和 CDC 源与目标表。
+沿[固定提交约束](#mysql-与-rustfs-普通重启)选 `full-alternative-infra`。正式 full 安装使用外置 MySQL、Elasticsearch 和受管 Valkey、RustFS、Apache Kafka。两套业务 PG 分供 Meta 检索与 CDC 源／目标。
 
 首装后冻结 Standard 文档修订、RustFS 物理对象和 CDC 双账本。Transfer 探针执行一次正式停启，在应用停机期间写一条源标记，恢复后核原任务续传且目标恰有一条。Standard 经 Gateway 下载原修订并核对象字节，普通租户完成登录、密码轮换和旧会话拒绝，Meta 扫描两张表供 Manager 验证检索分页、撤权与旧游标拒绝。归档保留两轮健康检查、各数据库版本与结构摘要、Worker 换代、ES 三个索引、Valkey 与 RustFS 卷身份，以及逐业务和最终清理结果。本场景沿用 full Hosted 的开源 Runtime 和应用本地日志接收器。集中日志、商业 SDK、Quality 业务与缓存限流由各自专项验收。
 
@@ -208,11 +210,11 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 
 ### 五项备选部署的集中日志
 
-`full-alternative-logs` 在独占 Runner 选用相同的五项 Infra，开启正式集中日志，完成 full 新装和健康检查。系统管理员通过 Gateway 完成 MFA，在读取本人认证上下文时取得响应的 `X-Request-ID`。从 System 实例的正式日志查询入口以该 ID 检索，逐项核对实例、请求 ID、路由和 HTTP 200 的完成事件。
+`full-alternative-logs` 同选五项 Infra，开集中日志并验 full 新装与健康。系统管理员经 Gateway 完成 MFA，读取本人认证上下文，按响应 `X-Request-ID` 从 System 实例日志核实例、请求、路由及 HTTP 200 完成事件。
 
-同一入口可用 `product_commit` 固定源版本，并用 `upgrade_commit` 固定其后继目标版本。升级用例在同一部署目录保留站点配置与持久卷，用源版本的正式停止入口和目标版本的完整部署入口。两端记录实际镜像、五组件数据卷名称和创建时间、平台库版本。本批核 System IAM 从 31 升至 32 且两端无待执行项。同一管理员重新完成 MFA，按源时间窗口、旧实例和旧请求读取同一日志条目，并核新实例处理新请求。构建前后记录磁盘余量；凭据仅保存于该作业的私有临时目录。
+升级另用 `upgrade_commit` 指定 `product_commit` 的后继。源版正式停服，目标版完整部署，保目录、站点配置和卷。两端记录镜像、五组件卷名与创建时间、平台库版本，核 IAM 31 → 32 且均无待执行项。原管理员重新 MFA，按原时间窗、实例、请求查旧日志，核新实例处理新请求。构建前后记磁盘余量，凭据仅入作业私有临时目录。
 
-通过本轮私有日志网络刷出 Loki chunk，再用 Loki 专桶身份从 RustFS 独立读取新增对象，记录桶、键、字节数、SHA-256 及覆盖事件时间的区间。日志 API 提供单条事件证据，对象读取证明该时间段存在物理 chunk。观察器通过同部署的 System 和 Monitor 内网地址上报；核对日志事件的节点名，从 Monitor 正式查询入口读取本轮节点的观测序号和接收时间，再从 System 来源列表按节点读回最近一次来源上报的采样时间和接收时间。原始凭据与日志正文仅在运行时使用。归档包含 `central-logs.json`、full 健康报告和清理结果。
+经私有日志网刷出 Loki chunk，用专桶身份从 RustFS 独立读新增对象，记录桶、键、字节数、SHA-256 与覆盖区间。对象只证区间内 chunk，单条事件看日志 API。观察器经本部署内网向 System 和 Monitor 上报，按事件节点从 Monitor 核序号与接收时间，从 System 来源列表核末次采样与接收时间。只归档 `central-logs.json`、full 健康和清理结果，不存凭据及日志正文。
 
 固定产品 `32f2642dc` 的集中日志新装，以及该版本到 `d3baa2e28` 的同选型升级均通过。升级前后五项 Infra 的实际镜像及数据卷身份一致，旧日志可查，新实例可写入并检索新日志。[新装归档](https://github.com/pampa0629/addp/actions/runs/46909781647/artifacts/15639528807) · [升级归档](https://github.com/pampa0629/addp/actions/runs/47002334648/artifacts/15683920408)
 
@@ -224,7 +226,7 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 
 ## Manager 两张表检索投影跨后端重建
 
-在 `Online MySQL platform` 选择 `manager-search-cutover`，用 `product_commit` 固定完整产品提交。独占 Runner 先准备两种不可变发布清单，再用同一个 MySQL 平台库、同一逻辑索引名和两个独立检索后端。沿原测试租户、两张表和权限发起 Meilisearch 检索，取有效游标并核对旧投递已经终结。正式停服关闭原业务入口，正式发布将同名目标改为 Elasticsearch，验收只使用本机维护入口。
+沿[固定提交约束](#mysql-与-rustfs-普通重启)选 `manager-search-cutover`。准备两份不可变发布清单，两个独立后端共用 MySQL 平台库和逻辑索引名。原租户按两表权限从 Meilisearch 取有效游标，核旧投递终结。正式停服关闭原业务入口，同名目标正式切至 Elasticsearch，仅用本机维护入口验收。
 
 在未投递的空目标核旧游标仍在有效期内并返回 409。Meta 从既有表重新投递技术元数据，Manager 的原维护命令对两条现存目标投影重建。核对两指纹、原序号、可见结果、撤权过滤和新后端原生凭据，与旧端原始回执分开核验。验收后清理独占资源。本场景的范围为两张表的技术元数据，确定性登记沿 `make test-compose-release`。
 
@@ -234,6 +236,6 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 
 System 专用准备夹具调用固定产品现有领域服务创建零 Role／Permission 的 Tenant Service Account 和精确 Query Consumer；不发行管理员 Token、不 SQL 写 IAM。Query 普通准备用户沿既有源 Grant、Meta 和 Security 链路；C 配额2、原固定60秒窗口、Gateway与System分别断Redis、原Token复用与窗口到期不变均须真实HTTP证明。HTTP透传只计实际request_id／方法／路径，不模拟Backend或放宽Ready；后台无ID请求与必需探针分开，重复相同响应ID只核成同一身份，不接受不同ID。
 
-`make test-redis-core-online-runner` 为确定性编排／固定身份编译门禁；`make test-redis-core-wiring` 为复用独占Redis和标准IAM PG锁的局部T2，完整门禁归 `make test-common-redis-core`。T2在独立子进程运行固定源码的System／Gateway生产Router，证明身份与代理接线，不代表产品main启动、真实Service Query或完整T4通过。仅手工 Hosted，实际运行另行授权。业务清理、历史随自有 Infra 销毁及外层零残留分别报告。禁接管个人环境或执行 keepalive。
+`make test-redis-core-online-runner` 验编排与固定身份编译。`make test-redis-core-wiring` 复用独占 Redis 和 IAM PG 标准锁，在独立子进程跑固定版 System／Gateway 生产 Router。局部 T2 仅证身份与代理接线，完整门禁归 `make test-common-redis-core`。产品 main、真实 Service Query 与完整 T4 另获授权验证。业务清理、历史随 Infra 销毁及外层零残留分报。禁接管个人环境或运行 keepalive。
 
 [doc1]: ../addp测试与验收规范.md#online-场景索引

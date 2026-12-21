@@ -4,49 +4,34 @@
 
 ## 引擎注册
 
-工作流运行时注册后形成 ADDP 引擎实例身份；可用候选还必须满足 active、online 和目标 capability。生产内置运行时先监听，再异步向 System Backend 自注册；本地必需工具缺失或 `/health` 返回 unhealthy 不阻止身份登记，注册失败按统一策略退避重试。System 通过公共 Provider 周期探测，将未就绪实例标为 offline、恢复后的实例标为 online，不改变生命周期和永久身份。注册成功不改变健康结果，Runtime 健康也不依赖注册成功。参考示例运行时可以只作为扩展规范样例存在，由用户在 System 引擎管理中按扩展引擎手动注册。
+注册建立永久实例身份。生产内置 Runtime 先监听，异步向 System Backend 自注册并退避重试。本地缺工具或 `/health` 不健康不阻止登记，注册结果也不决定健康。System 周期调用公共 Provider 探测，仅切换 offline／online，不改生命周期和身份。候选须 active、online 且具备目标能力。
 
-所有注册方式最终都必须形成同一种 System Engine Instance：实例保存稳定 `engine_type`、`engine.capabilities/v1` 和确定的 `protocol/host/port`。业务模块通过 Tenant Service Access Token 读取 System Runtime Descriptor；不得读取 `/api/v1/internal/engines`、转发用户 Token、发送 Internal API Key，或根据运行时名称和固定端口拼接 endpoint。Common Engine 根据实例 capabilities 选择唯一的通用 HTTP Provider，不维护 GeoPython、Spark、Math、Model3D、PointCloud、SuperMap 等按 `engine_type` 重复实现的 Workflow Plugin。
+System Engine Instance 保存稳定 `engine_type`、`engine.capabilities/v1` 和确定的 `protocol/host/port`。业务模块持 Tenant Service Access Token 读 System Runtime Descriptor，禁读 `/api/v1/internal/engines`、转发用户 Token、发送 Internal API Key 或按名称与固定端口拼地址。Common Engine 按能力选唯一通用 HTTP Provider，不按类型另建 Workflow Plugin。
 
-GeoPython Workflow / Spark Workflow 等生产内置运行时的注册由所属模块使用独立 Service Principal 和 Confidential OAuth Client 完成：先以 `context_type=platform` 通过 Client Credentials Grant 获取短期 Platform Service Access Token，再调用 System 唯一的公开注册 API，并且只发送 `Authorization: Bearer <service_access_token>`。不得调用 `/api/v1/internal/**`，不得发送 `X-Internal-API-Key` 或 `X-Tenant-ID`。需要外部 SDK 或许可绑定的运行时（例如 SuperMap Workflow）也可以启动后由 System 扩展引擎表单手动注册。
+GeoPython、Spark 等所属模块各用独立 Service Principal 和 Confidential OAuth Client，以 `context_type=platform` 走 Client Credentials Grant。唯一公开注册 API 仅带短期 `Authorization: Bearer <service_access_token>`，禁用 `/api/v1/internal/**`、`X-Internal-API-Key` 和 `X-Tenant-ID`。依赖 SDK 或许可的 SuperMap 等也可启动后在 System 手动注册。
 
 平台自注册入口只允许 `addp-ai-workflow` 登记内置 `ai_workflow`，该客户端不能登记其他类型或操作模块实例。System 从平台令牌取得登记者，续登记时核对原端点。该运行时只声明支持动态算子目录的 `addp.workflow/v1` 工作流能力，混入推理、查询、脚本、存储或发布能力时拒绝登记。角色 `platform.ai_workflow_runtime` 仅含 `system.runtime_registry.update`。独立凭据 `AI_WORKFLOW_SERVICE_CLIENT_SECRET` 留空时禁用，移除后由 System 在重新装载配置时撤销旧令牌。平台登记不授予租户数据或模型权限。执行阶段使用独立签发的租户服务令牌，只能发现语义推理端点并按[语义分割执行核验](<../addp AI推理接口规范.md#语义分割执行核验>)调用模型。
 
 内置 `spark_workflow` 作为 Develop 租户服务令牌的接收端时，System 只接受固定平台服务客户端 `addp-spark` 对该内置实例的登记。System 从已认证的服务身份记录登记者，并在既有实例重新登记时核对同一运行端点；历史记录必须由该客户端重新登记后才取得此证明。Develop 从本次授权所指的运行时实例取得登记事实，发送令牌前核对内置属性、平台归属、Spark 工作流类型和登记者。租户手动登记扩展实例不会取得该证明。
 
-Math Workflow 是 `addp.workflow/v1` 参考实现，可以随 ADDP 开发环境启动服务，但不随启动自动注册。需要使用时，在 System 引擎管理中选择“注册扩展引擎”，填入 `engine_type=math_workflow`、默认端口 `8089`，可先通过表单“检查服务”确认 `/health` 与 `/api/operators` 可达，再测试连接并保存。
+Math 是 `addp.workflow/v1` 参考实现，随开发环境启动也不自动登记。在 System 选择“注册扩展引擎”，填 `engine_type=math_workflow` 与实际端口（默认 `8089`），可先“检查服务”再测试连接并保存。
 
-默认部署运行时和用户自研扩展运行时在 System 中待遇一致：业务模块不得假设 `geopython_workflow`、`spark_workflow`、`math_workflow`、`model3d_workflow`、`pointcloud_workflow` 等工作流引擎一定存在；只有已注册、启用且声明 `compute.workflow.supported=true` 的 Engine Instance 才能被发现和调用。所有实现 `addp.workflow/v1` 的运行时都必须在自注册 payload 中提交或由手动注册表单生成完整 `engine.capabilities/v1`；System 校验并保存该声明，不按 `engine_type` 生成内置能力。算子列表、参数、分类、执行模式和输出端口通过 `GET /api/operators` 动态获取，不写入能力声明。
+内置和扩展实例均须登记并启用 `compute.workflow.supported=true`，不可假定某个引擎存在。自注册请求或手动表单提供完整能力声明，System 校验保存，禁止按类型推断。算子列表、参数、分类、执行模式和端口由 `GET /api/operators` 动态返回，不进声明。
 
-System 在保存声明 `compute.workflow.supported=true` 且 `compute.workflow.runtime_api="addp.workflow/v1"` 的手动注册扩展运行时前，必须执行一次只读协议探测：
+手动扩展实例声明上述能力及 `compute.workflow.runtime_api="addp.workflow/v1"` 时，表单测试只调创建前测试 API，保存时后端必须重新探测。两者共用 Common Engine 的 `WorkflowRuntimeProvider` 只读路径，失败拒存。其他通用引擎用 `EnginePlugin.TestConnection()`。
 
-- 校验 `engine.capabilities/v1` 的 `engine_type` 与注册请求中的 `engine_type` 完全一致。
-- 调用该运行时实例的 `GET /health`，必须满足 HTTP `200`、`status="healthy"` 及完整健康响应契约；复用公共 Provider 的校验，不能只判断 HTTP 状态。
-- 调用同一运行时实例的 `GET /api/operators`，响应必须是 `addp.workflow/v1` 算子列表结构。
-- 若 `operators` 非空，必须对每个算子执行完整元数据契约校验；其中算子 `engine_type` 必须等于注册请求中的 `engine_type`，不得返回 `geopython_workflow`、`spark_workflow` 等其他运行时类型作为兼容值。
-- 探测阶段只验证协议面、必填字段、分类、执行模式和输出端口结构；不做算子参数枚举、范围、正则、业务语义等深度校验。
+1. 能力声明与请求的 `engine_type` 完全一致。
+2. 同一实例的 `GET /health` 须 HTTP `200`、`status="healthy"` 且通过完整[健康响应校验](HTTP协议.md#健康检查)。
+3. `GET /api/operators` 须符合 v1 结构，逐项校验元数据必填字段、分类、执行模式和输出端口。算子类型须与登记类型一致，禁兼容值。不深验参数枚举、范围、正则和业务语义。
 
-System 管理界面可以在用户保存前提供手动“测试连接/协议探测”入口，便于用户先确认运行时可达和算子契约有效。该入口只能复用创建前测试 API，不能在前端或 System 后端另写一套按具体 `engine_type` 判断的探测逻辑。
+Common Engine 调用 `WorkflowRuntimeProvider.ExecuteWorkflow()` 前，须从同实例 `ListOperators()` 严验元数据。每个 `tasks[].operator` 均须存在且 `execution_modes` 明列 `workflow`，拒绝 direct-only 算子。
 
-探测失败时 System 不得保存该引擎，也不得降级为“已保存但不可用”。创建前测试 API 和最终保存入口必须使用同一条 Common Engine / `WorkflowRuntimeProvider` 主路径；最终保存入口仍必须再次探测，不能因为前端已经手动测试通过就跳过后端校验。普通通用引擎仍按对应 `EnginePlugin.TestConnection()` 做只读连接测试。
-
-工作流执行由 Common Engine 的 `WorkflowRuntimeProvider.ExecuteWorkflow()` 统一调用。Common Engine 在调用运行时前必须通过同一工作流运行时实例的 `ListOperators()` 获取算子列表，严格校验算子元数据，并确认工作流定义中每个 `tasks[].operator` 存在且 `execution_modes` 显式包含 `workflow`；不满足时应拒绝执行，不能把 direct-only 算子交给工作流运行时编排。
-
-Common Engine 同时必须校验工作流定义本身：
-
-- `tasks` 必须是非空数组。
-- 每个任务必须显式提供非空 `id`、非空 `operator`、对象类型 `params`、字符串数组 `depends_on`。
-- `tasks[].id` 不得重复。
-- `depends_on` 不得为空字符串、不得引用自身、不得重复、不得引用不存在的任务。
-- 任务依赖图不得包含环。
-- `params` 中出现 `{ "$ref": "<task_id>" }` 时，`<task_id>` 必须存在且必须同时出现在该任务的 `depends_on` 中。
-- `{ "$ref": "<task_id>", "port": "<port_name>" }` 引用非默认端口时，`<port_name>` 必须存在于被引用任务算子的 `output_ports[]` 中。
+- `tasks` 为非空数组。每项显式给出非空唯一 `id`、非空 `operator`、对象 `params` 和字符串数组 `depends_on`。
+- 依赖不得为空串、自引、重复、悬空或成环。`params` 中的 `{"$ref":"<task_id>"}` 必须指向已列依赖。指定非默认 `port` 时须命中上游算子 `output_ports[]`。
 
 Develop 画布加载、导入和再次保存时必须保留这一区别：没有参数引用的 `depends_on` 仅以虚线显示执行顺序，不参与输入参数绑定；不能根据端口类型或参数名称为它补造 `$ref`。真实数据连线继续以实线显示并按参数引用保存。
 
-工作流运行时仍必须保留同等或更细的校验防线，但不能把 Common Engine 的前置校验缺失作为运行时私有行为处理。
-
-若某类工作流引擎需要绑定外部运行时资源，例如 `spark_workflow` 需要实际 Spark 资源 ID，应作为执行期运行时参数传入标准请求顶层字段（当前为 `engine_id`），而不是写入 `capabilities`，也不是由 Develop 等业务模块直接拼接引擎私有 HTTP 契约。对 `spark_workflow`，Develop 执行配置必须提供 `engine_specific.spark_cluster_id`；后端在调用 Provider 前必须校验该 ID 指向已启用的 `engine_type=spark` 通用引擎资源，并将其映射为标准请求顶层 `engine_id`。GeoPython Workflow、Math Workflow、Model3D Workflow、PointCloud Workflow、SuperMap Workflow 不需要也不得携带该 Spark 绑定。
+Runtime 至少重复同等校验。外部资源绑定只走[执行请求](HTTP协议.md#执行工作流)，禁写入 capabilities 或拼私有协议。仅 Spark 在调用 Provider 前由 Develop 核验 `engine_specific.spark_cluster_id` 并映射为顶层 `engine_id`。
 
 Model3D Workflow 是三维建模与格式转换运行时，`engine_type=model3d_workflow`，默认端口 `8101`。建筑轮廓建模仅支持 workflow，格式转换算子同时支持 workflow 与 direct，完整清单与逐格式范围见 [Model3D README](../../../engines/model3d-workflow/README.md)。Runtime Operator Spec 只描述计算和持久化结果，快显归属由 Manager 管理；Manager direct 调用选择 infra 目标并登记私有 artifact，Develop workflow 调用要求用户选择业务存储并触发 Meta scan。`_3dtile`、Assimp、IfcConvert、OpenSKP、Blender/MAX 导入器和 KSplat 脚本均是运行时内部依赖。PLY / SPLAT 高斯泼溅可以转 KSplat；源已经是 KSplat 时直接作为业务数据项或 Manager 基础预览读取，不进入转换算子。
 
@@ -78,17 +63,13 @@ PostgreSQL Engine Instance 的 SuperMap 空间工作区只保存 `bound_runtime_
 
 `datasource.upgrade_udbx` 对已有 UDBX 执行原位 schema 升级：运行时先以 SQLite 只读检查 SuperMap 系统表和 `SmRegister` 关键字段，再以可写方式打开数据源，由当前 iObjects C++ SDK 完成官方 schema 迁移，关闭后重新检查并返回 `changed`、`schema_current` 和 `dataset_count`。该算子必须保持幂等；调用方负责权限确认、升级前备份和审计，不得在普通读取链路中隐式触发。ADDP `locator` 只属于 Develop/UI 的资源选择契约，调用方在调用 runtime 前必须把它派生为 `connection_info`、`schema` 和 `table` 并移除，SuperMap runtime 不解析 ADDP locator。完整 SuperMap C++ SDK 作为外部只读母版保存，不进入 ADDP 代码仓库或最终运行镜像；基础镜像从显式指定的母版构建。许可作为受控制品单独注入。运行时未绑定 SDK runtime 或许可时 `/health` 应返回不可用依赖，System 连接测试必须失败并提示具体缺失项。
 
-单算子调用由 Common Engine 的 `WorkflowRuntimeProvider.InvokeOperator()` 统一调用，只允许调用 `execution_modes` 包含 `direct` 的算子。`InvokeOperator()` 是模块受控能力调用，不是任务执行入口；它不创建 Develop 任务，不进入 Orchestrator，也不进入 Monitor 通用执行监控。调用方模块必须持有明确业务目的并管理自身领域状态，例如 Manager 触发 `raster_to_cog` 后负责记录 COG 生成结果状态、源 item fingerprint、目标 `storage_ref` 和失败原因。凡是需要任务编排、调度、重试、跨模块依赖或统一监控的执行，必须建模为工作流任务并走 `ExecuteWorkflow()`。
+**单算子调用**　`WorkflowRuntimeProvider.InvokeOperator()` 仅供有明确业务目的的模块使用，不创建 Develop 任务，不进 Orchestrator 或 Monitor 通用监控。编排、调度、重试、跨模块依赖或统一监控必须建工作流任务并走 `ExecuteWorkflow()`。
 
-业务模块需要 direct 算子能力时，不得按内置 `engine_type` 硬编码查找运行时，例如不得要求 `geopython_workflow` 必须存在。调用方应声明自己需要的算子名和调用模式，例如 `operator=raster_to_cog`、`execution_mode=direct`；Common Engine 或调用方模块应在当前租户可见的已启用 workflow 引擎中，通过 `ListOperators()` 查找实际提供该 direct 算子的运行时实例。有可用运行时则调用；没有任何运行时提供该算子时，该业务功能应进入“能力暂不可用”状态或产生明确失败原因，而不是回退到私有 HTTP、单节点 workflow 或固定内置引擎假设。
+按算子名及 `execution_mode=direct` 在租户可见候选中发现实例。调用前须以同实例 `ListOperators()` 确认 `execution_modes` 含 `direct`，运行时仍须[拒绝不支持的调用](HTTP协议.md#调用单个算子)（`403 DIRECT_NOT_SUPPORTED`）。无匹配时提示能力暂不可用或明确失败，禁退回私有 HTTP、单节点工作流或固定引擎。
 
-调用方模块在 direct 调用前必须通过同一个工作流运行时实例的 `ListOperators()` / `GET /api/operators` 获取算子元数据，并确认目标算子的 `execution_modes` 显式包含 `direct`；不得只依赖运行时 `/api/operators/{name}/invoke` 返回 403 作为权限判断。运行时仍必须保留 `DIRECT_NOT_SUPPORTED` 防线，调用方前置校验和运行时校验共同构成单一路径的能力边界。
+**状态归属**　模块只经 Provider／dbbridge 的 `WorkflowRuntimeProvider.GetExecutionStatus()` [查询本地执行](HTTP协议.md#查询执行状态)。本地 `execution_id` 与 `common.task_executions.execution_id` 分开。Develop 仅将 `success` 记成功，`failed/error/cancelled` 对应失败或取消，`running/pending` 继续轮询。Monitor 与 Orchestrator 只认 `common.task_executions`，metadata 中的 `runtime_status` 仅供诊断。
 
-运行时本地执行状态查询由 Common Engine 的 `WorkflowRuntimeProvider.GetExecutionStatus()` 统一调用，对应 `GET /api/executions/{execution_id}`。Develop、Orchestrator 或其他模块如果需要轮询工作流运行时本地状态，必须通过 Provider / dbbridge 主路径，不得自行拼接运行时私有 HTTP URL。这里的 `execution_id` 是工作流运行时返回的本地执行 ID，不是 `common.task_executions.execution_id`；进入 ADDP 任务体系后的统一执行状态仍以 `common.task_executions` 为准。
-
-Develop 执行工作流时必须把工作流运行时的本地状态收敛为 ADDP 统一执行状态：`success` 才能写入统一成功态；`failed` / `error` / `cancelled` 必须写入统一失败或取消语义；`running` / `pending` 只能作为中间态轮询，不得直接结束统一 execution。运行时状态摘要可以保存到 execution metadata 的 `runtime_status`，但该字段只用于诊断，不作为 Monitor 或 Orchestrator 的主状态源。
-
-业务模块使用 direct 调用时必须在本模块领域表或执行记录中保存最小审计信息，而不是把运行时响应作为唯一事实源。至少包括：
+**direct 审计**　调用模块须在领域表或执行记录保留以下事实。
 
 - **调用目的**：模块名、领域动作或任务类型，例如 Manager 的 `raster_cog_generation`。
 - **运行时身份**：工作流运行时实例 ID、实例名称、`engine_type`，以及运行时返回的 `execution_id`（若有）。
@@ -97,7 +78,7 @@ Develop 执行工作流时必须把工作流运行时的本地状态收敛为 AD
 - **领域状态**：调用前后的领域对象状态、产物状态、大小/空间事实等可供前端和后续任务消费的结果摘要。
 - **失败信息**：错误码或错误消息、失败阶段、是否可重试；失败不能只留在运行时日志中。
 
-以 Manager COG 生成结果为例，Manager 通过 `InvokeOperator("raster_to_cog")` 调用实际提供该 direct 算子的工作流运行时，但 COG 是否可用以 `manager.raster_cog.status` 为准；`raster_cog` 记录中应保留源 item fingerprint、源 locator、目标 `storage_ref`、`workflow_runtime.engine_id/name/engine_type/execution_id/operator/mode`、栅格 facts 与失败原因。工作流运行时只负责执行 GDAL 转换，不负责登记 Manager 的 COG 结果生命周期。
+例如 Manager 调用 `InvokeOperator("raster_to_cog")` 后，在 `manager.raster_cog` 保存上述摘要、`workflow_runtime` 与栅格 facts。可用性看该表 `status`，Runtime 仅执行 GDAL 转换。
 
 ### 内置运行时指标来源
 
@@ -106,7 +87,6 @@ Develop 执行工作流时必须把工作流运行时的本地状态收敛为 AD
 GeoPython 读取本进程的 CPU、内存约束，以及栅格准入状态、运行数、等待数和已应用的额度。当前无有效额度时对应序列缺样。来源状态不影响工作流 Readiness 和业务请求。声明不进入引擎业务连接描述、能力声明或租户接口。
 
 部署需显式配置 `ADDP_GEOPYTHON_METRICS_ENDPOINT`、`ADDP_GEOPYTHON_METRICS_LISTEN` 和仓库外的 `ADDP_GEOPYTHON_METRICS_TLS_DIR`。容器部署同时配置 `ADDP_GEOPYTHON_METRICS_CONTAINER_PORT`，生产启动将监听映射到指定宿主机私有地址，并把 TLS 目录只读挂载给 Runtime。TLS 目录和其中的材料须归 Runtime 进程用户。证书须覆盖由 Monitor 准入后实际拨号的 IP。有效声明预留一个目标配额，实际采集还须通过来源准入。
-
 
 Document、PointCloud、Model3D 和 Spark Workflow 发布进程运行时长及当前运行、等待任务数。DuckDB 与 Inference 发布进程运行时长和常驻内存。SuperMap 在其 C++ 进程内发布运行时长，租约绑定部署指定的 `ADDP_SUPERMAP_METRICS_ENGINE_ID`。每个来源使用独立证书和端口，配置键为 `ADDP_<名称>_METRICS_ENDPOINT`、`_LISTEN`、`_TLS_DIR`，Spark 计算运行时使用 `SPARK_WORKFLOW`，Business Spark 集群使用 `SPARK`。Monitor 按生效租约列出当前的内置计算引擎，从服务端解析私有地址和进程代次。Business NFS 的宿主导出状态由开发节点采集器读取。
 
@@ -156,24 +136,17 @@ Math 用于学习协议与公共核心；生产服务的 HTTP 进程组织可参
 
 ### 关键要点
 
-1. **遵循标准接口**: 确保实现 5 个标准 API 接口
-2. **算子元数据完整**: 提供完整的必填字段、参数、执行模式、effects 和输出端口，并通过 `engines/docs/workflow_operator_contract.py` 校验
-3. **错误处理**: 使用标准错误码，提供清晰的错误信息
-4. **注册方式明确**: 生产内置运行时可启动自注册；参考实现和用户自研运行时可在 System 引擎管理中手动注册
-5. **文档完善**: 编写 `README.md`；API 文档以 OpenAPI/Swagger 或本规范为准，不维护手写 API 清单
+接入时按[五步流程](#python-runtime-接入步骤)核验接口、元数据、错误码、注册和交付。编写 `README.md`，API 以 OpenAPI／Swagger 或本规范为准，不另抄接口清单。
 
 ### 常见问题
 
-**Q1: 如何支持分布式计算？**
-- DAG 校验、依赖解析与状态管理继续复用 `common-python/addp_common/workflow_runtime`；Spark 或 Dask 只作为算子执行器或 Runtime 私有调度后端接入，不复制公共 DAG 核心。
+- **分布式计算**　Spark 或 Dask 仅作算子执行器或私有调度后端，复用[公共 DAG 核心](#2-复用公共执行核心)。
 
-**Q2: 如何处理大文件输入？**
-- 使用标准对象存储 `ResourceLocator`，例如 `locator=addp://engine/4/path/bucket/path/data.parquet?type=object&item_id=46`；Develop Backend 会在执行前派生运行时所需的 `connection_info` 和 Spark 可读 `s3a://bucket/path/data.parquet`。
+- **大文件**　使用标准对象存储 `ResourceLocator`，例如 `locator=addp://engine/4/path/bucket/path/data.parquet?type=object&item_id=46`；Develop Backend 会在执行前派生运行时所需的 `connection_info` 和 Spark 可读 `s3a://bucket/path/data.parquet`。
 
-**Q3: 如何支持异步执行？**
-- `/api/executions/<id>` 是必需接口。单进程 Python Runtime 使用公共 `ExecutionRegistry`；需要跨进程或分布式执行时，可以替换其状态持久化和调度后端，但对外状态契约保持一致。未知 ID 必须返回 `EXECUTION_NOT_FOUND`。
+- **异步执行**　单进程 Python 使用 `ExecutionRegistry`，跨进程可换存储与调度后端，均须满足[状态查询契约](HTTP协议.md#查询执行状态)，未知 ID 返回 `EXECUTION_NOT_FOUND`。
 
-Spark Workflow 保持同步 `/api/workflow`，本地标准生命周期使用原生 Python/JDK，产品验收独立运行镜像；两者均以 `python api_server.py` 启动 Gunicorn，一个 HTTP worker、四个请求线程共享 `ExecutionRegistry`。HTTP worker 数量不限制远端 Spark Executor 数量。Runtime 先通过自身 HTTP 健康检查，再在后台使用公共注册客户端持续退避注册到 System；System 未就绪不阻塞 HTTP readiness。注册地址使用稳定 `RUNTIME_HOST` 和公共 advertised-port 规则。执行快照只在该 worker 生命周期内有效，平台业务执行历史仍由 `common.task_executions` 持有，不新增状态数据库。
+Spark Workflow 的 `/api/workflow` 保持同步。原生 Python/JDK 开发与独立产品镜像均用 `python api_server.py` 启动 Gunicorn，单 HTTP worker、四请求线程共享 `ExecutionRegistry`，不限制远端 Executor 数。自身 HTTP 健康后后台退避注册，System 未就绪不阻塞 HTTP readiness。地址用稳定 `RUNTIME_HOST` 和公共 advertised-port。快照随 worker 失效，平台历史不另建库。
 
 Spark 只提供领域算子执行器和已声明输出端口适配；DAG 校验、排序、嵌套引用与 `$input` 参数统一由公共 `WorkflowRunner` 执行。单端口节点的 `all_results[task_id]` 直接返回结果，多端口返回端口对象；DataFrame 对外仅返回轻量摘要。容器默认根据选择的 Spark general Engine 连接真实集群，不强制 `SPARK_MODE=local`。镜像构建中的显式本地计算仅验证依赖，不作为分布式验收。
 
