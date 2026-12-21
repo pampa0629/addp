@@ -587,30 +587,31 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
         before = event["before"]
 
         image_selector = "scripts/ci/select-image-services.py"
+        module_selector = "scripts/ci/select-module-gate.py"
 
-        def evidence_only(paths):
-            # The Release comparison also masks main() after --image-control-scope.
-            # Here the plan, baseline, dispatch and verification must all match.
+        def isolated_bodies(paths, script, allowed):
+            # Compare everything except the named bodies. In particular keep
+            # dispatch, image planning, workflow parsing and PR job verification.
             import ast
 
-            if image_selector not in paths or not paths <= {
-                image_selector, "scripts/ci/select-image-services_test.py", "docs/spec/testing/CI与交付规范.md",
+            if not paths <= {
+                script, script.removesuffix(".py") + "_test.py", "docs/spec/testing/CI与交付规范.md",
             }:
                 return False
             signatures = []
             for revision in (before, head):
                 source = subprocess.check_output(
-                    ["git", "show", f"{revision}:{image_selector}"], cwd=repository, text=True,
+                    ["git", "show", f"{revision}:{script}"], cwd=repository, text=True,
                 )
                 try:
                     tree = ast.parse(source)
                 except SyntaxError:
                     return False
-                functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
-                             and node.name == "platform_pr_coverage"]
-                if len(functions) != 1:
-                    return False
-                functions[0].body = []
+                for name in allowed:
+                    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name]
+                    if len(functions) != 1 or functions[0].decorator_list:
+                        return False
+                    functions[0].body = []
                 signatures.append(ast.dump(tree))
             return signatures[0] == signatures[1]
 
@@ -621,7 +622,13 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
             frontend = "scripts/ci/check-frontend-ci-registration.py"
             registration = {frontend, "scripts/ci/check-frontend-ci-registration_test.py"}
             if image_selector in paths:
-                if not evidence_only(paths):
+                if not isolated_bodies(paths, image_selector, ("platform_pr_coverage",)):
+                    return False
+                modes = (":100644 100644 ",)
+            elif module_selector in paths:
+                # Neither Release MySQL selection nor its impact comparison
+                # runs when checking the preceding product build.
+                if not isolated_bodies(paths, module_selector, ("select_mysql_cases", "scoped_selector_tree")):
                     return False
                 modes = (":100644 100644 ",)
             elif paths & registration:

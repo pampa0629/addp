@@ -795,6 +795,15 @@ class SelectImageServicesTest(unittest.TestCase):
         self._write("common/go.mod", "go 1.24.2\n")
         registration_test = "scripts/ci/check-frontend-ci-registration_test.py"
         self._write(registration_test, "# initial")
+        module = "scripts/ci/select-module-gate.py"
+        module_test = "scripts/ci/select-module-gate_test.py"
+        spec = "docs/spec/testing/CI与交付规范.md"
+        module_source = ("def select_mysql_cases(repository, environment): return []\n"
+                         "def scoped_selector_tree(source, path, consumer): return None\n"
+                         "def same_tree_pr_jobs(): return []\n")
+        self._write(module, module_source)
+        self._write(module_test, "# initial")
+        self._write(spec, "initial")
         image = "scripts/ci/select-image-services.py"
         source = SCRIPT.read_text()
         self._write(image, source)
@@ -885,12 +894,33 @@ class SelectImageServicesTest(unittest.TestCase):
 
         # An edit inside the evidence lookup can carry the last complete
         # product plan. Never hide a change in its caller or in validation.
-        def maintain(parent, branch, code):
+        def maintain(parent, branch, code, path=image, extra=()):
             git("switch", "-qc", branch, parent)
-            topic = self.commit(image, code)
+            for file in extra:
+                self._write(file, branch)
+            topic = self.commit(path, code)
             git("switch", "-q", "--detach", parent)
             git("merge", "-q", "--no-ff", "-m", branch, topic)
             return git("rev-parse", "HEAD")
+
+        # PR #793 changed MySQL routing and its impact comparator together.
+        mysql = module_source.replace("return []", "return ['projection']", 1).replace("return None", "return source")
+        carrier = maintain(previous, "mysql", mysql, module, (module_test, spec))
+        proof = dict(revision=carrier, missing=carrier, selected=previous_plan)
+        self.assertEqual({"images": previous}, check(**proof))
+        self.assertFalse(check(**proof, partial=previous))
+        self.assertFalse(check(**proof, forced=True))
+        for index, mutation in enumerate((
+            mysql.replace("same_tree_pr_jobs(): return []", "same_tree_pr_jobs(): return [1]"),
+            mysql.replace("repository, environment", "repository, environment=None"),
+            mysql + "def select_mysql_cases(): pass\n",
+            mysql + "invalid syntax\n",
+        )):
+            other = maintain(previous, f"unsafe-module-{index}", mutation, module)
+            self.assertFalse(check(revision=other, missing=other, selected=previous_plan))
+        for index, extra in enumerate(("scripts/build/compile.sh", registration_test)):
+            mixed = maintain(previous, f"mysql-mixed-{index}", mysql, module, (extra,))
+            self.assertFalse(check(revision=mixed, missing=mixed, selected=previous_plan))
 
         start = source.index("    head =", source.index("def platform_pr_coverage("))
         evidence = source[:start] + "    coverage_hint = None\n" + source[start:]
