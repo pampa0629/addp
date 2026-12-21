@@ -426,6 +426,14 @@ LaunchAgent 每 60 秒探测一次。只有同一个 Lima 宿主代理连续三�
 
 维护前在该目录执行 `touch maintenance`，等下一轮显示 `maintenance` 再开始停机。维护完成、确认虚拟机正常后移除该标记。卸载时先进入维护，再执行 `launchctl bootout "gui/$(id -u)/com.addp.k3s-lima-watch"` 并移走对应的 `~/Library/LaunchAgents/com.addp.k3s-lima-watch.plist`。保留状态文件和最近一次恢复记录。用 `make test-k3s-release` 验证判定逻辑，不对现场注入故障。
 
+### WireGuard 转发恢复
+
+仅在来宾 `addp0` 有一个持续保活的对端、Lima 为该端口配置了唯一的同端口 UDP 转发且绑定具体 IPv4 地址时启用。在上述私有目录执行 `touch watch-wireguard`，运行 `/usr/bin/python3 k3s-lima-watch.py probe` 核对转发地址和最近握手秒数。删除标记即可单独关闭此检查。启用后每轮结果见 `status.json`。
+
+仅当控制面健康、握手从未成功或已超过 240 秒、当前宿主代理缺少监听且本机能绑定该地址和端口时，记录 `forward-missing`。同一代理和地址连续两轮满足条件并通过即时复核后，仅重启该来宾内的 `lima-guestagent.service` 来重新登记转发。来宾代理重连时该实例的其他转发可能短暂中断。尝试前单独记录一小时冷却时间，下一轮重新核实监听和握手。该路径不重启虚拟机或 K3s，遵守同一维护标记。
+
+监听存在但握手过期时记录 `peer-stale`，检查对端和网络。地址未恢复或端口被占用时记录 `forward-unavailable`。无法确认规则、握手或监听时记录 `network-unknown`。这些状态只报告，均不触发恢复。恢复后另查两个节点的 Ready 状态、业务 Deployment 就绪数和原 HTTPS 入口。
+
 ### 扩容与时钟检查
 
 仅在维护窗口为目标实例设置维护标记并确认守护程序暂停。保留原 `lima.yaml`，正常停止该实例后用 `limactl edit --cpus=12 addp-k3s` 调整核数，再正常启动并复核 K3s 节点可分配 CPU。数值按站点容量选择。不要改动宿主时钟或其他实例。
