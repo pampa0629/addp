@@ -8,6 +8,11 @@ if [[ -n "${ADDP_TEST_OCEANBASE_HARNESS_ROOT:-}" ]]; then
   root=$(cd "$ADDP_TEST_OCEANBASE_HARNESS_ROOT" && pwd)
 fi
 cd "$root"
+meta_layout=${ADDP_TEST_OCEANBASE_META_LAYOUT:-}
+case "$meta_layout:${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-}" in
+  :*|baseline:meta-scan|grouped:meta-scan) ;;
+  *) echo "Meta layout comparison requires meta-scan and baseline or grouped" >&2; exit 2 ;;
+esac
 if [[ -n "${ADDP_TEST_OCEANBASE_RELEASE_PHASE:-}" || -n "${ADDP_TEST_OCEANBASE_EVIDENCE:-}" ]]; then
   case "${ADDP_TEST_OCEANBASE_RELEASE_PHASE:-}" in installed|restarted) ;; *) exit 2 ;; esac
   [[ -z "${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-}" && -z "${ADDP_TEST_OCEANBASE_RESTORE:-}" ]] || exit 2
@@ -1005,6 +1010,19 @@ SQL
       "$system_http" /release/meta prepare-database >"$work/meta-installation.log" 2>&1
     sql 0 root@addp_platform '' -e "SELECT owner,version,pending_version FROM meta.startup_schema_revision ORDER BY owner" >"$work/meta-revisions.tsv"
     awk '$1 ~ /^meta($|_scan_)/ && $2>0 && $3==0 { count++ } END { exit count!=4 || NR!=4 }' "$work/meta-revisions.tsv"
+    if [[ "${meta_layout:-}" == grouped ]]; then
+      # Disposable tenant only. Keep the production installer and runtime grants unchanged.
+      stage=meta-tablegroup
+      sql 0 root@addp_platform '' >"$work/meta-tablegroup.log" 2>&1 <<'SQL'
+CREATE TABLEGROUP addp_meta_inventory SHARDING = 'NONE';
+ALTER TABLE meta.meta_item TABLEGROUP = 'addp_meta_inventory';
+ALTER TABLE meta.authorization_basis_revisions TABLEGROUP = 'addp_meta_inventory';
+ALTER TABLE meta.data_item_changes TABLEGROUP = 'addp_meta_inventory';
+ALTER TABLE meta.catalog_feed_position TABLEGROUP = 'addp_meta_inventory';
+SQL
+      sql 0 root@addp_platform '' -e "SELECT TABLE_NAME, SHARDING FROM oceanbase.DBA_OB_TABLEGROUP_TABLES
+        WHERE TABLEGROUP_NAME='addp_meta_inventory' ORDER BY TABLE_NAME" >"$work/meta-group.tsv"
+    fi
     {
       awk '/^(ENV|TZ|ADDP_INFRA_DATABASE_PROVIDER|ADDP_MYSQL_[A-Z]+|REDIS_HOST|REDIS_PASSWORD|META_SERVICE_CLIENT_SECRET)=/' "$credentials/runtime.env"
       printf 'ADDP_DATABASE_RUNTIME_USER=%s%s\nADDP_DATABASE_RUNTIME_PASSWORD=%s\n' "$meta_user" "$http_user_suffix" "$meta_password"
@@ -1396,16 +1414,46 @@ WRAPPER
       # Exercise the same installed schema after the Gateway scan. Direct
       # endpoints keep both writers and the observer on distinct OBServers.
       stage=meta-inventory-locks
+      inventory_hosts=("${addresses[@]}")
+      if [[ -n "${meta_layout:-}" ]]; then
+        layout_check=(python3 "$root/scripts/test/platform-oceanbase-meta-scan.py" --inventory-layout "$work" "$meta_layout")
+        layout_sql="SELECT COALESCE(INDEX_NAME,TABLE_NAME),TABLET_ID,LS_ID,ZONE,SVR_IP,ROLE,REPLICA_TYPE
+          FROM oceanbase.CDB_OB_TABLE_LOCATIONS WHERE TENANT_ID=$tenant AND DATABASE_NAME='meta'
+          AND (TABLE_NAME IN ('meta_item','authorization_basis_revisions','data_item_changes','catalog_feed_position')
+            OR INDEX_NAME IN ('uq_meta_item_fingerprint','idx_meta_item_node','idx_meta_item_engine_tenant',
+                              'idx_data_item_changes_source','uq_catalog_feed_seq')) ORDER BY TABLET_ID,ZONE"
+        # Physical tablet movement may finish later than ALTER TABLE.
+        deadline=$((SECONDS + 120))
+        while :; do
+          sys_sql 0 -e "$layout_sql" >"$work/meta-layout-before.tsv"
+          if "${layout_check[@]}" before >"$work/meta-endpoints.txt"; then break; else rc=$?; fi
+          if [[ "$meta_layout" != grouped || "$rc" != 3 || "$SECONDS" -ge "$deadline" ]]; then exit "$rc"; fi
+          sleep 2
+        done
+        read -r -a inventory_hosts <"$work/meta-endpoints.txt"
+      fi
       docker cp "$work/service.test" "${nodes[0]}:$observer_home/service.test"
       awk '/^(ENV|TZ|ADDP_INFRA_DATABASE_PROVIDER|ADDP_MYSQL_SSLMODE|ADDP_DATABASE_RUNTIME_PASSWORD)=/' \
         "$credentials/meta.env" >"$credentials/inventory.env"
       docker exec --env-file "$credentials/inventory.env" -e ADDP_TEST_CATALOG_FEED=1 \
         -e "ADDP_DATABASE_RUNTIME_USER=$meta_user@addp_platform" -e ADDP_MYSQL_PORT=2881 \
-        -e "ADDP_MYSQL_HOST=${addresses[0]}" -e "ADDP_TEST_META_PEER=${addresses[1]}" \
-        -e "ADDP_TEST_META_READER=${addresses[2]}" "${nodes[0]}" "$observer_home/service.test" \
+        -e "ADDP_MYSQL_HOST=${inventory_hosts[0]}" -e "ADDP_TEST_META_PEER=${inventory_hosts[1]}" \
+        -e "ADDP_TEST_META_READER=${inventory_hosts[2]}" "${nodes[0]}" "$observer_home/service.test" \
         -test.run '^TestCatalogFeedConcurrentAppend$' -test.v -test.timeout 360s >"$work/$stage.log" 2>&1
       grep -F -- '--- PASS: TestCatalogFeedConcurrentAppend/inventory ' "$work/$stage.log"
       grep -F -- '--- PASS: TestCatalogFeedConcurrentAppend ' "$work/$stage.log"
+      if [[ -n "${meta_layout:-}" ]]; then
+        stage=meta-layout-audit
+        sys_sql 0 -e "$layout_sql" >"$work/meta-layout-after.tsv"
+        cmp "$work/meta-layout-before.tsv" "$work/meta-layout-after.tsv"
+        # No query text or bind values. Collect after both commits, outside the timing window.
+        sql 0 root@addp_platform '' -e "SELECT REQUEST_TIME,SVR_IP,TRACE_ID,SQL_ID,TX_ID,ELAPSED_TIME,
+          RPC_COUNT,RETRY_CNT,RET_CODE,AFFECTED_ROWS,STMT_TYPE FROM oceanbase.GV\$OB_SQL_AUDIT
+          WHERE DB_NAME='meta' AND USER_NAME='addp_meta_runtime' AND IS_EXECUTOR_RPC=0
+          AND ((STMT_TYPE='UPDATE' AND AFFECTED_ROWS=800) OR (STMT_TYPE='INSERT' AND AFFECTED_ROWS=100))
+          ORDER BY REQUEST_TIME" >"$work/meta-inventory-audit.tsv"
+        "${layout_check[@]}" after
+      fi
     fi
   else
   verify_http() {

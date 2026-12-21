@@ -54,6 +54,14 @@ class PlatformOceanBaseLocalVMTest(unittest.TestCase):
             self.assertEqual(run.returncode, 2)
             self.assertIn("unsupported offline OceanBase scenario", run.stderr)
 
+    def test_layout_only_applies_to_explicit_inventory_run(self):
+        for script in (VM, VM.with_name("platform-oceanbase-cluster.sh")):
+            for mode, layout in (("manager-search", "grouped"), ("meta-scan", "unknown")):
+                env = dict(os.environ, ADDP_TEST_OCEANBASE_SYSTEM_HTTP=mode, ADDP_TEST_OCEANBASE_META_LAYOUT=layout)
+                run = subprocess.run(["bash", script], env=env, capture_output=True, text=True)
+                self.assertEqual(run.returncode, 2)
+                self.assertIn("Meta layout comparison requires", run.stderr)
+
     def test_model3d_requires_one_claim_and_exact_physical_bytes(self):
         checks = import_module("scripts.test.platform-oceanbase-model3d")
         events = [dict(kind="started", attempt=1), dict(kind="completed", attempt=1)]
@@ -103,13 +111,15 @@ echo 'build -ldflags=-X github.com/addp/common/buildinfo.GitCommit=0000000000000
                     exec(check, {})
 
     def test_lima_collects_failure_and_checks_owned_cleanup(self):
-        for status, code, residual, expected in (("Running", 42, "", 42), ("Stopped", 0, "leftover", 1),
-                                                  ("Stopped", 0, "", 0)):
+        for status, code, residual, layout, expected in (("Running", 42, "", "", 42), ("Stopped", 0, "leftover", "", 1),
+                                                         ("Stopped", 0, "", "", 0), ("Running", 0, "", "grouped", 0),
+                                                         ("Running", 0, "", "baseline", 1)):
             with self.subTest(status=status, code=code, residual=residual), tempfile.TemporaryDirectory() as tmp:
                 work = Path(tmp)
                 (work / "product").mkdir()
                 (work / "report").mkdir()
                 (work / "report/summary.txt").write_text("stage=complete\nexit=0\ncleanup=passed\n")
+                (work / "report/meta-layout.json").write_text(json.dumps(dict(layout="grouped", sha="a" * 40)))
                 (work / "report/manager-model3d.json").write_text(json.dumps({
                     "result": "passed", "version": "a" * 40, "sha256": "b" * 64,
                     "object_absent": True, "cleanup": {"residual_resources": 0}}))
@@ -139,7 +149,7 @@ case "$*" in
     cat >/dev/null
     echo 'OceanBase evidence: /tmp/addp-oceanbase-platform.ABC123xy'
     exit "$CODE" ;;
-  *"tar -czf - -C /tmp/addp-oceanbase-platform.ABC123xy "*) tar -czf - -C report ./summary.txt ./manager-model3d.json ./converter.sha256 ;;
+  *"tar -czf - -C /tmp/addp-oceanbase-platform.ABC123xy "*) tar -czf - -C report ./summary.txt ./manager-model3d.json ./converter.sha256 ./meta-layout.json ;;
   *) echo "unexpected call $*" >&2; exit 80 ;;
 esac
 """)
@@ -148,9 +158,13 @@ esac
                 evidence = work / "evidence"
                 env = dict(PATH=f"{work}:{os.environ['PATH']}", STATUS=status, CODE=str(code), RESIDUAL=residual,
                            ADDP_OCEANBASE_VM_PACKAGE=tmp, ADDP_OCEANBASE_VM_EVIDENCE=str(evidence))
+                if layout:
+                    env.update(ADDP_TEST_OCEANBASE_SYSTEM_HTTP="meta-scan", ADDP_TEST_OCEANBASE_META_LAYOUT=layout)
                 run = subprocess.run(["bash", VM], cwd=work, env=env, text=True, capture_output=True, timeout=60)
                 self.assertEqual(run.returncode, expected, run.stderr)
                 calls = (work / "calls").read_text().splitlines()
+                if layout:
+                    self.assertIn(f"ADDP_TEST_OCEANBASE_META_LAYOUT={layout}", " ".join(calls))
                 self.assertEqual("stop addp-oceanbase-ob" in calls, status == "Stopped")
                 self.assertIn("cleanup=" + ("failed" if residual else "passed"), (evidence / "summary.txt").read_text())
                 with tarfile.open(evidence / "cluster.tar.gz") as archive:

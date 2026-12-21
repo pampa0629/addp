@@ -1,9 +1,11 @@
 """Verify one Gateway scan against the isolated OceanBase deployment."""
+from collections import namedtuple
 import hashlib
 from importlib import import_module
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -14,6 +16,74 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 claim = import_module("scripts.test.meta-scan-claim-online")
 iam = import_module("scripts.test.platform-oceanbase-system-http")
 preflight = import_module("scripts.test.online-preflight")
+
+
+def inventory_hosts(work, layout):
+    tables = {"meta_item", "authorization_basis_revisions", "data_item_changes", "catalog_feed_position"}
+    indexes = {"uq_meta_item_fingerprint", "idx_meta_item_node", "idx_meta_item_engine_tenant",
+               "idx_data_item_changes_source", "uq_catalog_feed_seq"}
+    if layout == "grouped":
+        members = (work / "meta-group.tsv").read_text().splitlines()
+        claim.require(sorted(members) == sorted(f"{t}\tNONE" for t in tables), "unexpected Meta tablegroup")
+    servers = {}
+    for line in (work / "servers.tsv").read_text().splitlines():
+        ip, zone, status = line.split("\t")
+        claim.require(status == "ACTIVE", "inactive inventory server")
+        servers[zone] = ip
+    claim.require(len(servers) == len(set(servers.values())) == 3, "expected three inventory servers")
+    replicas = {name: [] for name in tables | indexes}
+    for line in (work / "meta-layout-before.tsv").read_text().splitlines():
+        name, tablet, ls, zone, ip, role, kind = line.split("\t")
+        claim.require(servers.get(zone) == ip and kind == "FULL" and role in ("LEADER", "FOLLOWER"),
+                      f"unexpected replica for {name}")
+        replicas[name].append((int(tablet), int(ls), ip, role))
+    leaders = {}
+    for name, rows in replicas.items():
+        primary = [ip for _, _, ip, role in rows if role == "LEADER"]
+        claim.require(len(rows) == 3 and {ip for _, _, ip, _ in rows} == set(servers.values())
+                      and len({(tablet, ls) for tablet, ls, _, _ in rows}) == len(primary) == 1,
+                      f"incomplete inventory tablet: {name}")
+        leaders[name] = primary[0]
+    if layout == "grouped" and len(set(leaders.values())) != 1:
+        print("Meta tablegroup leaders have not converged", file=sys.stderr)
+        sys.exit(3)
+    claim.require(layout == "grouped" or len({leaders[t] for t in tables}) > 1,
+                  "baseline already has one Meta leader")
+    # Compare one local and one remote writer in both trials, regardless of primary zone.
+    local = leaders["meta_item"]
+    return [local] + [ip for ip in servers.values() if ip != local]
+
+
+def inventory_metrics(work, layout, hosts):
+    # The last reseed (100 rows per full INSERT) separates the disjoint phase
+    # from the intentional deadlock and same-directory recovery.
+    Audit = namedtuple("Audit", "start host trace sql tx elapsed rpc retries code affected kind")
+    audit = [Audit(*line.split("\t")) for line in (work / "meta-inventory-audit.tsv").read_text().splitlines()]
+    seed = max((int(r.start) for r in audit if r.kind == "INSERT" and r.affected == "100"
+                and r.code == "0" and r.host == hosts[0]), default=0)
+    updates = [r for r in audit if int(r.start) > seed and r.kind == "UPDATE"]
+    claim.require(seed and len(updates) == len({r.trace for r in updates}) == 4
+                  and len({r.sql for r in updates}) == 1 and len({r.tx for r in updates}) == 2
+                  and all(r.code == "0" and r.affected == "800" and int(r.tx) > 0
+                          and r.rpc.isdecimal() and r.retries.isdecimal() and int(r.elapsed) > 0 for r in updates),
+                  "missing or ambiguous disjoint inventory audit")
+    log = (work / "meta-inventory-locks.log").read_text()
+    scan = json.loads((work / "meta-scan.json").read_text())
+    report = dict(sha=scan["sha"], layout=layout, reader=hosts[2], update_sql_id=updates[0].sql, writers=[])
+    for side, ip in enumerate(hosts[:2]):
+        batches = [r for r in updates if r.host == ip]
+        claim.require(len(batches) == 2 and batches[0].tx == batches[1].tx, f"unexpected writer transaction: {ip}")
+        samples = re.findall(rf"scope={side} rows=1601 batches=3 .*?tenant_wait=(\S+) first_update=(\S+) "
+                             r"first_return_to_commit_response=(\S+) total=(\S+)", log)
+        claim.require(len(samples) == 1, f"missing or duplicate inventory timings: {ip}")
+        wait, first, remaining, total = samples[0]
+        report["writers"].append(dict(host=ip, item_leader=side == 0, tx_id=batches[0].tx,
+                                      rpc_per_full_batch=[int(r.rpc) for r in batches],
+                                      full_batch_elapsed_us=[int(r.elapsed) for r in batches],
+                                      full_batch_retries=[int(r.retries) for r in batches],
+                                      tenant_wait=wait, first_update=first,
+                                      first_return_to_commit_response=remaining, total=total))
+    return report
 
 
 def source_count(source, *, waiting=False):
@@ -285,6 +355,16 @@ def observe(private, evidence, gateway, observer, source, source_address, sha, r
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--inventory-layout"]:
+        work, layout, phase = sys.argv[2:]
+        work = Path(work)
+        hosts = inventory_hosts(work, layout)
+        if phase == "before":
+            print(*hosts)
+        else:
+            report = inventory_metrics(work, layout, hosts)
+            (work / "meta-layout.json").write_text(json.dumps(report, indent=2) + "\n")
+        sys.exit(0)
     private, evidence, gateway, observer, source, address, sha, *options = sys.argv[1:]
     claim.require(options in ([], ["--worker-failover"]), "unexpected scan options")
     evidence = Path(evidence)

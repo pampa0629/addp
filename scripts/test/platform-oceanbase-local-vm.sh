@@ -15,6 +15,11 @@ keep_vm=${ADDP_OCEANBASE_VM_KEEP:-0}
 
 fail() { printf 'platform-oceanbase-local-vm: %s\n' "$*" >&2; exit 2; }
 mode=${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-manager-search}
+layout=${ADDP_TEST_OCEANBASE_META_LAYOUT:-}
+case "$layout:$mode" in
+  :*|baseline:meta-scan|grouped:meta-scan) ;;
+  *) fail 'Meta layout comparison requires meta-scan and baseline or grouped' ;;
+esac
 restore=${ADDP_TEST_OCEANBASE_RESTORE:-0}
 case "$restore:$mode" in
   0:0|0:1|0:failover|0:odp-failover|0:meta-scan|0:meta-worker-failover|0:manager-search|1:1) ;;
@@ -116,7 +121,8 @@ limactl shell "$name" sudo tar -xzf - -C "$vm_root/tests" <"$binaries_tar"
 limactl shell "$name" sudo tar -xf - -C "$vm_root/source" --strip-components=1 <"$package/harness.tar"
 COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C "$package/product" . | limactl shell "$name" sudo tar -xf - -C "$vm_root/product"
 gate_result=0
-limactl shell "$name" sudo env ADDP_TEST_OCEANBASE_PRODUCT_SHA="$source_commit" ADDP_TEST_OCEANBASE_SYSTEM_HTTP="$mode" ADDP_TEST_OCEANBASE_RESTORE="$restore" VM_ROOT="$vm_root" bash -s >"$evidence/gate.log" 2>&1 <<'VM_RUN' || gate_result=$?
+limactl shell "$name" sudo env ADDP_TEST_OCEANBASE_PRODUCT_SHA="$source_commit" ADDP_TEST_OCEANBASE_SYSTEM_HTTP="$mode" \
+  ADDP_TEST_OCEANBASE_META_LAYOUT="$layout" ADDP_TEST_OCEANBASE_RESTORE="$restore" VM_ROOT="$vm_root" bash -s >"$evidence/gate.log" 2>&1 <<'VM_RUN' || gate_result=$?
 set -euo pipefail
 for binary in oceanbase-common.test oceanbase-claim.test iam.test migration.test server.test engineaccess.test repository.test service.test; do
   test -x "$VM_ROOT/tests/$binary"
@@ -147,12 +153,16 @@ elif (( gate_result == 0 )); then
   fail 'missing cluster evidence path'
 fi
 if (( gate_result == 0 )); then
-  python3 - "$evidence/cluster.tar.gz" "$source_commit" "$mode" <<'PY_VERIFY' || gate_result=1
+  python3 - "$evidence/cluster.tar.gz" "$source_commit" "$mode" "$layout" <<'PY_VERIFY' || gate_result=1
 import json, sys, tarfile
 with tarfile.open(sys.argv[1]) as archive:
     summary = dict(line.split("=", 1) for line in archive.extractfile("./summary.txt").read().decode().splitlines())
     if any(summary.get(k) != v for k, v in dict(stage="complete", exit="0", cleanup="passed").items()):
         sys.exit("Incomplete cluster acceptance or cleanup")
+    if sys.argv[4]:
+        layout = json.load(archive.extractfile("./meta-layout.json"))
+        if layout["layout"] != sys.argv[4] or layout["sha"] != sys.argv[2]:
+            sys.exit("Meta comparison does not match the selected layout and product")
     if sys.argv[3] != "manager-search":
         sys.exit(0)
     report = json.load(archive.extractfile("./manager-model3d.json"))
