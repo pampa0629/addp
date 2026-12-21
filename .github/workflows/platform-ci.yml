@@ -518,7 +518,7 @@ jobs:
           fi
 
       - name: Set up Go for Online contracts
-        if: steps.changed-whitespace.outputs.platform_checks == 'raster-histogram' || (steps.changed-whitespace.outputs.platform_checks == 'online-contracts' && steps.changed-whitespace.outputs.online_suite != 'redis')
+        if: steps.changed-whitespace.outputs.platform_checks == 'raster-histogram' || (steps.changed-whitespace.outputs.platform_checks == 'online-contracts' && steps.changed-whitespace.outputs.online_suite != 'redis' && steps.changed-whitespace.outputs.online_suite != 'raster-fixture')
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: common/go.mod
@@ -530,7 +530,7 @@ jobs:
         run: make test-raster-workflow-online-runner test-vector-topology-capacity-runner
 
       - name: Set up Node.js for Online browser syntax
-        if: steps.changed-whitespace.outputs.platform_checks == 'online-contracts' && steps.changed-whitespace.outputs.online_suite != 'focal'
+        if: steps.changed-whitespace.outputs.platform_checks == 'online-contracts' && steps.changed-whitespace.outputs.online_suite != 'focal' && steps.changed-whitespace.outputs.online_suite != 'raster-fixture'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
@@ -542,6 +542,7 @@ jobs:
           SUITE: ${{ steps.changed-whitespace.outputs.online_suite }}
         run: |
           case "$SUITE" in
+            raster-fixture) make test-online-registration-unit; exit $? ;;
             iceberg|focal|both|redis) ;;
             *) exit 1 ;;
           esac
@@ -1461,12 +1462,16 @@ jobs:
         if: steps.geo-scope.outputs.platform_checks == 'raster-histogram'
         run: make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k "test_raster_compute or test_operator_metadata" --tb=short'
 
+      - name: Run raster fixture and image export regressions
+        if: steps.geo-scope.outputs.online_suite == 'raster-fixture'
+        run: make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k "test_online_raster_fixture or test_raster_image_export" --tb=short'
+
       - name: Run NetCDF native composition regression
-        if: steps.geo-scope.outputs.platform_checks != 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram'
+        if: steps.geo-scope.outputs.platform_checks != 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram' && steps.geo-scope.outputs.online_suite != 'raster-fixture'
         run: make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'
 
       - name: Run GeoPython GDAL tests
-        if: steps.geo-scope.outputs.platform_checks != 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram'
+        if: steps.geo-scope.outputs.platform_checks != 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram' && steps.geo-scope.outputs.online_suite != 'raster-fixture'
         run: make test-geopython-workflow
 
       - name: Summarize GeoPython GDAL gate

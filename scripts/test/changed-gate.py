@@ -925,6 +925,15 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
             print(f"{key}={str(selected).lower()}", file=output)
 
 
+def raster_fixture_only(repository: Path, base: str, head: str, files: list[str]) -> bool:
+    """Only edit the reviewed GDAL test in place. Its imports are tested separately."""
+    fixture = "engines/geopython-workflow/test_online_raster_fixture.py"
+    return bool(base) and files == [fixture] and all(
+        subprocess.check_output(["git", "ls-tree", revision, "--", fixture], cwd=repository)
+        .startswith(b"100644 blob ") for revision in (base, head)
+    )
+
+
 def redis_browser_only(repository: Path, base: str, head: str, files: list[str]) -> bool:
     """The Hosted Redis spec is excluded from the ordinary Console browser gate."""
     spec = "console/frontend/e2e/online/redis-consumer-flow.spec.js"
@@ -1129,6 +1138,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             ["git", "diff", "--summary", "--no-renames", base, head], cwd=repository)
 
     def online_contracts(changed: set[str]) -> str:
+        if raster_fixture_only(repository, base, head, files):
+            return "raster-fixture"
         if redis_browser_only(repository, base, head, files):
             return "redis"
         fixture = "system/backend/cmd/online-test-fixture/main.go"
@@ -1224,8 +1235,9 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 "gateway/internal/proxy/proxy.go",
             }
             curvature = []
-            if files and all(path.startswith(("business/scripts/online-raster-", "engines/geopython-workflow/test_online_"))
-                             for path in files):
+            if files and all("curvature" in path and path.startswith((
+                "business/scripts/online-raster-", "engines/geopython-workflow/test_online_",
+            )) for path in files):
                 online = runpy.run_path(str(Path(__file__).parents[1] / "ci/check-online-ci-registration.py"))
                 curvature = online["curvature_targets"](files)
             changed = set(files)
