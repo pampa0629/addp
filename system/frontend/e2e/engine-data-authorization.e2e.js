@@ -126,7 +126,7 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
           boundary: factsState === 'complete' ? metadataOnly ? { layout: wholeMetadata ? 'whole' : 'single', metadata_target: {target:primary,layout:wholeMetadata ? 'whole' : 'single',data_type:tableFile ? 'table' : model ? 'model_3d' : 'container',format,composition_digest:'a'.repeat(64)} } : sourceType === 'rustfs' && ftp === 'csv' ? {layout:'single',native_target:primary} : ftp === 'gdb' ? { layout: 'whole', scope: { format: 'filegdb', rule_version: 1, root: primary } } : { layout: tiff ? 'multi' : 'single', file_composition: { format, ...(tiff ? {source_layout:'multi'} : {}), refs: [
             ...(ftp === 'obj' ? [{ target: modelPath('model.mtl'), role: 'material_library', required: true, primary: false }] : []),
             ...(['3ds', 'dae', 'obj'].includes(ftp) ? [{ target: modelPath('TEST.PNG'), role: 'texture', required: true, primary: false }] : []),
-            { target: primary, role: { jpeg: 'image', geojson: 'data', kml: 'container', kmz: 'container', netcdf: 'container', geopackage: 'container', grib: 'container', tiff: 'image' }[format] || 'model', required: true, primary: true },
+            { target: primary, role: { html: 'main', jpeg: 'image', geojson: 'data', kml: 'container', kmz: 'container', netcdf: 'container', geopackage: 'container', grib: 'container', tiff: 'image' }[format] || 'model', required: true, primary: true },
             ...(tiff ? [{ target: modelPath('model.tif.msk'), role: 'mask', required: false, primary: false }] : [])
           ] } } : null })
       }
@@ -881,7 +881,7 @@ async function selectFTPModel(page, format) {
   await tree.getByRole('textbox').fill(`model.${format}`)
   await resourceOption(tree, `model.${format}`).click()
 }
-for (const [sourceType, format] of [['ftp','tif'], ['ftp','jpeg'], ['ftp','geojson'], ['ftp','ifc'], ['ftp','3ds'], ['ftp','dae'], ['minio','ifc'], ['minio','3ds'], ['minio','dae'], ['ftp','obj'], ['minio','obj'], ['ftp','stl'], ['nfs','stl'], ['minio','stl'], ['ftp','glb'], ['nfs','glb'], ['minio','glb'], ['ftp','fbx'], ['nfs','fbx'], ['minio','fbx'], ['nfs','gdb'], ['nfs','kml'], ['nfs','kmz'], ['nfs','nc'], ['nfs','gpkg'], ['nfs','grb2'], ['minio','grb2'], ['nfs','tif'], ['minio','tif']]) test(`${sourceType} ${format} uses one full DataItem Grant, confirms constituents and supports exact filtering and revocation`, async ({ page }, testInfo) => {
+for (const [sourceType, format] of [['ftp','tif'], ['ftp','jpeg'], ['ftp','geojson'], ['ftp','ifc'], ['ftp','3ds'], ['ftp','dae'], ['minio','ifc'], ['minio','3ds'], ['minio','dae'], ['ftp','obj'], ['minio','obj'], ['ftp','stl'], ['nfs','stl'], ['minio','stl'], ['ftp','glb'], ['nfs','glb'], ['minio','glb'], ['ftp','fbx'], ['nfs','fbx'], ['minio','fbx'], ['nfs','gdb'], ['nfs','html'], ['nfs','kml'], ['nfs','kmz'], ['nfs','nc'], ['nfs','gpkg'], ['nfs','grb2'], ['minio','grb2'], ['nfs','tif'], ['minio','tif']]) test(`${sourceType} ${format} uses one full DataItem Grant, confirms constituents and supports exact filtering and revocation`, async ({ page }, testInfo) => {
   const { reads, writes } = await fixture(page, { allowed: [...grantPermissions, 'catalog.entry.read'], ftp: format, sourceType })
   const expectedPath = format === 'gdb' ? gdbPath : sourceType === 'minio' ? minioObjectPath : ftpFilePath
   await selectFTPModel(page, format)
@@ -891,7 +891,7 @@ for (const [sourceType, format] of [['ftp','tif'], ['ftp','jpeg'], ['ftp','geojs
   const confirmation = page.locator('.el-message-box')
   await expect(confirmation).toContainText(format === 'gdb' ? '当前和以后新增的专属组成成员' : '完整文件组成')
   await expect(confirmation).toContainText(`Models / model.${format}`)
-  if (['stl', 'glb', 'fbx', 'kml', 'kmz', 'nc'].includes(format)) {
+  if (['stl', 'glb', 'fbx', 'html', 'kml', 'kmz', 'nc'].includes(format)) {
     await expect(confirmation).not.toContainText('TEST.PNG')
     await expect(confirmation).not.toContainText('model.mtl')
   }
