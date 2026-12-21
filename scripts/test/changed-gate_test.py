@@ -1147,13 +1147,17 @@ class ChangedGateTest(unittest.TestCase):
         command = step.split("        run: |\n", 1)[1]
         stub = 'python3() { echo "$@"; return "$PY_CODE"; }\n'
         stub += 'make() { echo "$@"; return "$MAKE_CODE"; }\ngo() { echo "$@"; return "$GO_CODE"; }\n'
-        for suite in ("iceberg", "focal", "both", "", "unknown"):
+        for suite in ("iceberg", "focal", "both", "raster-fixture", "", "unknown"):
             for py_code, make_code, go_code in ((0, 0, 0), (16, 0, 0), (0, 17, 0), (0, 0, 19)):
                 with self.subTest(suite=suite, py=py_code, make=make_code, go=go_code):
                     result = subprocess.run(["bash", "-e", "-c", stub + command], cwd=SCRIPT.parents[2],
                                             env={**os.environ, "SUITE": suite, "PY_CODE": str(py_code),
                                                  "MAKE_CODE": str(make_code),
                                                  "GO_CODE": str(go_code)}, text=True, capture_output=True)
+                    if suite == "raster-fixture":
+                        self.assertEqual(result.returncode, make_code)
+                        self.assertEqual(result.stdout.splitlines(), ["test-online-registration-unit"])
+                        continue
                     if suite in ("", "unknown"):
                         self.assertEqual((result.returncode, result.stdout), (1, ""))
                         continue
