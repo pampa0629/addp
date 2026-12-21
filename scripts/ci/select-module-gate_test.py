@@ -2241,6 +2241,20 @@ class SelectModuleGateTest(unittest.TestCase):
             self.assertFalse(MODULE.frontend_change_selector_unchanged(self.repository, self.base, changed))
             self.assertFalse(MODULE.scoped_selector_unchanged(self.repository, self.base, changed, path))
 
+    def test_release_manual_check_is_local_to_documentation(self):
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        start = source.index("            if DEPLOYMENT_GUIDE in files and not build:")
+        end = source.index("            if build:", start)
+        old = self.commit(path, source[:start] + source[end:])["ADDP_CI_HEAD"]
+        head = self.commit(path, source)["ADDP_CI_HEAD"]
+        for consumer in ("selector-suite", "go-workspace", "release", "runtime", "frontend-matrix"):
+            self.assertTrue(MODULE.scoped_selector_unchanged(self.repository, old, head, path, consumer=consumer))
+        for edit in (source.replace("in files and not build:", "in files or not build:"),
+                     source.replace("test_release_unpacked_commands_and_optional_extensions", "test_other")):
+            new = self.commit(path, edit)["ADDP_CI_HEAD"]
+            self.assertFalse(MODULE.scoped_selector_unchanged(self.repository, old, new, path, consumer="selector-suite"))
+
     def test_release_ignores_only_platform_entrypoints(self) -> None:
         source = SCRIPT.read_text()
         before = source.replace('RELEASE_OTHER_CI_FILES = frozenset({\n    "scripts/ci/check-build-registration.py",',

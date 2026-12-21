@@ -568,7 +568,7 @@ def parse_args() -> argparse.Namespace:
 
 def platform_pr_coverage(repository: Path, environment: dict[str, str], services: list[str],
                          image_base: str | None) -> dict[str, str]:
-    """Verify the current merge first. Only image coverage can span the preceding merge."""
+    """Verify the current merge first. Only images can use the preceding PR plans."""
     if (environment.get("ADDP_CI_EVENT") != "push" or environment.get("GITHUB_REF") != "refs/heads/main"
             or not environment.get("GH_TOKEN") or not environment.get("GITHUB_ENV")
             or environment.get("ADDP_CI_REPORT_IMAGE_PLAN") != "true"):
@@ -586,13 +586,25 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
             return {}
         before = event["before"]
 
-        def narrative_merge(paths):
-            # Check the unfiltered delta: changed_image_paths can hide Makefile or workflow edits.
-            if not paths or not all(p.startswith("docs/") and p.endswith(".md") for p in paths):
+        def image_neutral_merge(paths):
+            # Require the *raw* diff too: image selection can hide Makefile and workflow edits.
+            if not paths:
                 return False
-            roots = selector["load_changed_gate"](Path(__file__).resolve().parents[2]).NARRATIVE_DOCUMENTATION
-            if not all(p.startswith(roots) for p in paths):
-                return False
+            frontend = "scripts/ci/check-frontend-ci-registration.py"
+            registration = {frontend, "scripts/ci/check-frontend-ci-registration_test.py"}
+            if paths & registration:
+                if not paths <= registration | {"docs/spec/testing/CI与交付规范.md"}:
+                    return False
+                if frontend in paths and not selector["scoped_selector_unchanged"](
+                    repository, before, head, frontend, consumer="frontend",
+                ):
+                    return False
+                modes = (":100644 100644 ", ":100755 100755 ")
+            else:
+                roots = selector["load_changed_gate"](Path(__file__).resolve().parents[2]).NARRATIVE_DOCUMENTATION
+                if not all(p.startswith(roots) and p.endswith(".md") for p in paths):
+                    return False
+                modes = (":100644 100644 ", ":000000 100644 ")
             parents = subprocess.check_output(
                 ["git", "show", "-s", "--format=%P", head], cwd=repository, text=True,
             ).split()
@@ -603,19 +615,22 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
                 cwd=repository, text=True,
             ).split("\0")[:-1]
             return (len(delta) == 2 * len(paths) and set(delta[1::2]) == paths
-                    and all(row.startswith((":100644 100644 ", ":000000 100644 ")) for row in delta[::2]))
+                    and all(row.startswith(modes) for row in delta[::2]))
 
-        current = []
-        narrative = False
-        if services and image_base and image_base != before:
-            paths = changed_image_paths(repository, before, head)
+        def independent_delta(paths):
             shared = FULL_BUILD_INPUTS | {
                 ".node-version", "common/go.mod", "scripts/utils/node-runtime.sh", "scripts/ci/select-image-services.py",
             }
-            if paths.isdisjoint(shared) and not any(path.startswith(".github/actions/") for path in paths):
+            return paths.isdisjoint(shared) and not any(path.startswith(".github/actions/") for path in paths)
+
+        current = []
+        neutral = False
+        if services and image_base and image_base != before:
+            paths = changed_image_paths(repository, before, head)
+            if independent_delta(paths):
                 registrations = registered_services(repository)
                 current = select_services(repository, registrations, paths)
-                narrative = not current and narrative_merge(paths)
+                neutral = not current and image_neutral_merge(paths)
         # The conditional Jupyter step belongs to the actual plan. Check it
         # against that plan below, including when it ran only on the prior PR.
         gates = platform_pr_gates(workflow, current or services)
@@ -635,37 +650,55 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
                 product = steps, logs, url
             for key in verified_platform_outputs(repository, name, steps, logs, services):
                 coverage[key] = url
-        if "images" in coverage or (product is None and not narrative) or (product and not current):
+        if "images" in coverage:
             return coverage
 
-        # The latest PR may have verified just the delta since a preceding
-        # same-tree PR. Never use the earlier run for a changed service.
-        parents = subprocess.check_output(
-            ["git", "show", "-s", "--format=%P", before], cwd=repository, text=True,
-        ).split()
-        if len(parents) != 2 or subprocess.run(
-            ["git", "merge-base", "--is-ancestor", image_base, parents[0]], cwd=repository,
-        ).returncode:
-            return coverage
-        previous = select_services(repository, registrations, changed_image_paths(repository, image_base, before))
-        if narrative:
-            # No build for this merge. Require the prior PR to prove the full ordered plan alone.
-            if previous != services:
+        # At most two complete plans, optionally behind one verified no-image merge.
+        # Recompute the delta at each boundary so a newer change to an overlapping
+        # service always needs its own evidence, even when the older plan lists it.
+        urls = []
+        workflow_inputs = image_workflow_inputs(workflow)
+        for _ in range(2):
+            if product is None:
+                if not neutral:
+                    return coverage
+                neutral = False
+            else:
+                steps, logs, url = product
+                if not current or not verified_platform_outputs(repository, "product-build", steps, logs, current):
+                    return coverage
+                urls.insert(0, url)
+            parents = subprocess.check_output(
+                ["git", "show", "-s", "--format=%P", before], cwd=repository, text=True,
+            ).split()
+            if len(parents) != 2 or subprocess.run(
+                ["git", "merge-base", "--is-ancestor", image_base, parents[0]], cwd=repository,
+            ).returncode:
                 return coverage
-        else:
-            steps, logs, url = product
-            if (not previous or set(services) != (set(previous) | set(current))
-                    or not verified_platform_outputs(repository, "product-build", steps, logs, current)):
+            previous = select_services(repository, registrations, changed_image_paths(repository, image_base, before))
+            if not previous or (not urls and previous != services):
                 return coverage
-        previous_workflow = selector["workflow_snapshots"](repository, before, before, PLATFORM_WORKFLOW)[0]
-        if image_workflow_inputs(previous_workflow) != image_workflow_inputs(workflow):
-            return coverage
-        targets = {title: spec for title, spec in platform_pr_gates(previous_workflow, previous).items()
-                   if spec[0] == "product-build"}
-        prior = dict(evidence, ADDP_CI_HEAD=before, ADDP_CI_BEFORE=parents[0])
-        for name, steps, logs, previous_url in verified(prior, targets):
-            if verified_platform_outputs(repository, name, steps, logs, previous) == ["images"]:
-                coverage["images"] = previous_url if narrative else f"{previous_url} + {url}"
+            if urls and set(services) != set(previous) | set(current):
+                return coverage
+            previous_workflow = selector["workflow_snapshots"](repository, before, before, PLATFORM_WORKFLOW)[0]
+            if not workflow_inputs or image_workflow_inputs(previous_workflow) != workflow_inputs:
+                return coverage
+            current = []
+            if not urls:
+                paths = changed_image_paths(repository, parents[0], before)
+                current = select_services(repository, registrations, paths) if independent_delta(paths) else []
+            targets = {title: spec for title, spec in platform_pr_gates(previous_workflow, current or previous).items()
+                       if spec[0] == "product-build"}
+            prior = dict(evidence, ADDP_CI_HEAD=before, ADDP_CI_BEFORE=parents[0])
+            product = None
+            for name, steps, logs, previous_url in verified(prior, targets):
+                if verified_platform_outputs(repository, name, steps, logs, previous) == ["images"]:
+                    coverage["images"] = " + ".join([previous_url, *urls])
+                    return coverage
+                product = steps, logs, previous_url
+            if urls or not current:
+                return coverage
+            before = parents[0]
         return coverage
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
         print(f"Platform PR evidence unavailable ({type(error).__name__}), running selected jobs.", file=sys.stderr)

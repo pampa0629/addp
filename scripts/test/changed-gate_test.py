@@ -664,6 +664,28 @@ class ChangedGateTest(unittest.TestCase):
         self.assertFalse(MODULE.documentation_only(["docs/guide/addp IAM三员初始化操作指南.md"]))
         self.assertFalse(MODULE.external_table_format_only(["common/format/external/table.go", guide]))
 
+    def test_reviewed_documentation_batch_keeps_the_deployment_consumers(self):
+        docs = [
+            MODULE.DEPLOYMENT_GUIDE, "docs/guide/微服务部署与地图服务.md",
+            "docs/spec/testing/CI与交付规范.md", "docs/spec/testing/CI作业选择与专项预算.md",
+            "docs/spec/tasks/Transfer同步执行.md", "docs/spec/workflow/DEM与水文算子.md",
+            "docs/spec/testing/scenarios/Manager与空间成果.md", "docs/ppt/一体化平台建设思路.md",
+        ]
+        self.assertTrue(MODULE.documentation_only(docs))
+        self.assertFalse(MODULE.documentation_only(docs, standalone=False))
+        for other in ("Makefile", "docs/spec/未登记.md", "monolith/deployment.py", "common/format/type.go",
+                      "docs/spec/builtin-formats/GeoPackage.md", ".github/workflows/platform-ci.yml"):
+            self.assertFalse(MODULE.documentation_only([*docs, other]), other)
+        for path in docs:
+            target = self.repository / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("# 文档\n", encoding="utf-8")
+        plan = subprocess.check_output([sys.executable, str(SCRIPT), "--repository", str(self.repository),
+                                        "--dry-run"], text=True)
+        self.assertEqual(plan.count("make test-dev-environment"), 1)
+        self.assertEqual(plan.count("test_release_unpacked_commands_and_optional_extensions"), 1)
+        self.assertNotIn("make test-platform", plan)
+
     def test_build_registration_selects_only_consumed_inputs_and_propagates_failure(self):
         site = "monolith/deployment.py"
         for path in (site, *MODULE.BUILD_REGISTRATION_TESTS):

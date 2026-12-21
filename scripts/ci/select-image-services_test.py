@@ -793,6 +793,8 @@ class SelectImageServicesTest(unittest.TestCase):
         self.init_history()
         self._write(".node-version", "24\n")
         self._write("common/go.mod", "go 1.24.2\n")
+        registration_test = "scripts/ci/check-frontend-ci-registration_test.py"
+        self._write(registration_test, "# initial")
         base = self.commit(MODULE.PLATFORM_WORKFLOW, (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text())
 
         def git(*args):
@@ -802,7 +804,7 @@ class SelectImageServicesTest(unittest.TestCase):
             git("switch", "-qc", branch, parent)
             for path in files:
                 self._write(path, branch)
-            topic = self.commit("docs/plan/readme.md", branch)
+            topic = self.commit(registration_test if registration_test in files else "docs/plan/readme.md", branch)
             git("switch", "-q", "--detach", parent)
             git("merge", "-q", "--no-ff", "-m", branch, topic)
             return git("rev-parse", "HEAD")
@@ -818,12 +820,13 @@ class SelectImageServicesTest(unittest.TestCase):
         selector = runpy.run_path(str(SCRIPT.with_name("select-module-gate.py")))
 
         def check(earlier=previous_plan, latest=current_plan, missing=None, selected=cumulative, anchor=base,
-                  revision=head, partial=None, forced=False):
-            event.write_text(json.dumps(dict(ref=env["GITHUB_REF"], before=previous, after=revision, forced=forced)))
+                  revision=head, partial=None, forced=False, carrier=None):
+            event.write_text(json.dumps(dict(ref=env["GITHUB_REF"], before=revision if carrier else previous,
+                                             after=carrier or revision, forced=forced)))
 
             def jobs(repository, inputs, workflow, gates):
                 sha = inputs["ADDP_CI_HEAD"]
-                if sha == missing:
+                if sha in (missing, carrier):
                     return
                 plan = latest if sha == revision else earlier
                 if sha == previous:
@@ -847,7 +850,8 @@ class SelectImageServicesTest(unittest.TestCase):
             selector["same_tree_pr_jobs"] = jobs
             with (patch.object(MODULE.runpy, "run_path", return_value=selector),
                   patch.object(MODULE, "registered_services", return_value=self.registrations)):
-                return MODULE.platform_pr_coverage(self.repository, env | {"ADDP_CI_HEAD": revision}, selected, anchor)
+                return MODULE.platform_pr_coverage(self.repository, env | {"ADDP_CI_HEAD": carrier or revision},
+                                                   selected, anchor)
 
         self.assertEqual({"images": previous + " + " + head}, check())
         for sha in (previous, head):
@@ -860,6 +864,21 @@ class SelectImageServicesTest(unittest.TestCase):
         self.assertFalse(check(anchor=previous))
         other = merge(previous, "toolchain", ["console/frontend/input", ".node-version"])
         self.assertFalse(check(revision=other))
+
+        # No new build inputs after two overlapping plans. A later omission
+        # of Meta cannot be repaired with the older plan that also lists it.
+        registration = merge(head, "registration", [registration_test])
+        docs_after = merge(head, "docs-after", ["docs/plan/check.md"])
+        for carrier in (registration, docs_after):
+            self.assertEqual({"images": previous + " + " + head}, check(carrier=carrier))
+            for sha in (previous, head):
+                self.assertFalse(check(carrier=carrier, missing=sha))
+                self.assertFalse(check(carrier=carrier, partial=sha))
+            self.assertFalse(check(carrier=carrier, latest=["console"]))
+            self.assertFalse(check(carrier=carrier, selected=cumulative[::-1]))
+        mixed = merge(head, "registration-mixed", [registration_test, "Makefile"])
+        self.assertFalse(check(carrier=mixed))
+        self.assertFalse(check(carrier=merge(docs_after, "second-doc", ["docs/plan/another.md"])))
 
         # A narrative merge has no image job of its own. The preceding
         # verified plan must cover the entire unchanged list, including Jupyter.
