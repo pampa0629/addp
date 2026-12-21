@@ -741,6 +741,98 @@ class SelectModuleGateTest(unittest.TestCase):
         with self.assertRaisesRegex(MODULE.SelectionError, "inputs unavailable"):
             MODULE.select_module(self.repository, "other", env)
 
+    def test_browser_setup_only_keeps_playwright_and_iam_consumers(self):
+        root = SCRIPT.parents[2]
+        self.write("common-python/pyproject.toml", "[project]\nname='common-python'\n")
+        self.write("copilot/backend/requirements.txt", "PyYAML\n")
+        self.write("system/backend/go.mod", "module example.com/system\n")
+        self.write("system/backend/service.go", "package service\n")
+        self.write("scripts/test/system-iam-postgres-gate.sh",
+                   (root / "scripts/test/system-iam-postgres-gate.sh").read_text())
+        self.write("scripts/test/sample-postgres-gate.sh", "# ADDP_T2_INPUT_FILES=sample/backend/\n")
+        self.write("agent/frontend/package.json", '{"scripts":{"build":"vite build","test:e2e":"playwright test"}}')
+        install = f"        shell: bash --noprofile --norc ../../{MODULE.PLAYWRIGHT_INSTALLER} {{0}}\n"
+        flows = {}
+        for path, command in ((MODULE.PLATFORM_WORKFLOW, "        working-directory: ${{ matrix.module }}/frontend\n"
+                               "        run: npx playwright install --with-deps chromium"),
+                              (MODULE.RELEASE_WORKFLOW, "        working-directory: workbench/frontend\n"
+                               "        run: npm exec --offline -- playwright install --with-deps chromium")):
+            source = (root / path).read_text().replace(install, "")
+            self.assertEqual(source.count(command), 1)
+            self.write(path, source)
+            flows[path] = source.replace(command, install + command)
+        self.write("Makefile", "test-execution-online-ci-runner:\n\t@echo test\n")
+        self.base = self.commit_files(self.repository)
+        for path, workflow in flows.items():
+            self.write(path, workflow)
+        self.write("scripts/ci/check-frontend-ci-registration_test.py")
+        self.write("docs/spec/testing/CI与交付规范.md")
+        event = self.commit(MODULE.PLAYWRIGHT_INSTALLER)
+        output = self.repository / ".git" / "results"
+        frontend = runpy.run_path(str(SCRIPT.with_name("check-frontend-ci-registration.py")))
+        online = runpy.run_path(str(SCRIPT.with_name("check-online-ci-registration.py")))
+
+        def check(env, browsers, go=False, execution=False, sample=False):
+            output.write_text("")
+            env = env | {"GITHUB_OUTPUT": str(output)}
+            MODULE.select_owner_go_runners(self.repository, env)
+            online["select_execution_runner"](self.repository, env)
+            frontend["select_frontend_matrix"](self.repository, env)
+            fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual({e["module"] for e in json.loads(fields["matrix"])["include"]}, browsers)
+            self.assertEqual(fields["run"], str(execution).lower())
+            self.assertEqual(fields["system"], str(go).lower())
+            for name in ("develop", "transfer"):
+                self.assertEqual(fields[name], "false")
+            release = self.prepare_release(env)
+            self.assertTrue(MODULE.select_module(self.repository, "system", release, t2_gate="system-iam-postgres")[0])
+            self.assertFalse(MODULE.select_module(self.repository, "agent", release)[0])
+            self.assertEqual(sample, MODULE.select_module(self.repository, "sample", release,
+                                                        t2_gate="sample-postgres", t2_execution_inputs=True)[0])
+
+        for change in ({}, {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base},
+                       {"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base}):
+            check(event | change, {"agent"})
+        self.assert_python_control_isolated(event)
+        for env in (event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": "0" * 40},
+                    {"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_EVENT": "workflow_dispatch"},
+                    {"ADDP_CI_FORCE": "true"}):
+            self.assertTrue(MODULE.select_module(self.repository, "other", env, frontend=True, playwright=False)[0])
+        self.write("other/frontend/src/main.js")
+        self.write("sample/backend/api.go")
+        check(self.commit("system/backend/service.go", "package service\nvar x = 1\n"),
+              {"agent", "other"}, go=True, execution=True, sample=True)
+        self.base = self.head
+        check(self.commit(MODULE.PLAYWRIGHT_INSTALLER, "# updated wrapper\n"), {"agent"})
+        self.base = self.head
+        # A change confined to the IAM step must still select IAM without a script diff.
+        iam_only = self.commit(MODULE.RELEASE_WORKFLOW, flows[MODULE.RELEASE_WORKFLOW].replace(install, ""))
+        release = self.prepare_release(iam_only)
+        self.assertTrue(MODULE.select_module(self.repository, "system", release, t2_gate="system-iam-postgres")[0])
+        self.assertFalse(MODULE.select_module(self.repository, "agent", release)[0])
+        self.write("Makefile", f"test-execution-online-ci-runner:\n\t@bash {MODULE.PLAYWRIGHT_INSTALLER}\n")
+        self.base = self.commit_files(self.repository)
+        check(self.commit(MODULE.PLAYWRIGHT_INSTALLER, "# consumed wrapper\n"), {"agent"}, execution=True)
+
+    def test_browser_launcher_does_not_mask_guards_or_sibling_changes(self):
+        for platform, path, marker in (
+            (True, MODULE.PLATFORM_WORKFLOW, "matrix.playwright == true"),
+            (False, MODULE.RELEASE_WORKFLOW, "needs.selection.outputs.system != 'false'"),
+        ):
+            source = (SCRIPT.parents[2] / path).read_text()
+            install = f"        shell: bash --noprofile --norc ../../{MODULE.PLAYWRIGHT_INSTALLER} {{0}}\n"
+            plain = source.replace(install, "")
+            prefix = "        working-directory: " + ("${{ matrix.module }}" if platform else "workbench") + "/frontend\n"
+            command = prefix + "        run: " + ("npx" if platform else "npm exec --offline --") + " playwright install"
+            wrapped = plain.replace(command, install + command)
+            self.assertNotEqual(wrapped, plain)
+            for modified, expected in ((wrapped, True), (wrapped.replace(marker, "always()"), False),
+                                       (wrapped.replace("actions/checkout@", "other/checkout@"), False),
+                                       (wrapped.replace(install, "        shell: sh\n"), False)):
+                snapshots = json.loads(MODULE.parsed_workflows((plain, modified)))
+                self.assertEqual(MODULE.browser_shell_only(snapshots, platform=platform), expected)
+            self.assertFalse(MODULE.browser_shell_only([None, None], platform=platform))
+
     def test_release_snapshot_preserves_workflow_consumers(self):
         source = (SCRIPT.parents[2] / MODULE.RELEASE_WORKFLOW).read_text()
         self.base = self.commit(MODULE.RELEASE_WORKFLOW, source)["ADDP_CI_HEAD"]
