@@ -30,6 +30,7 @@ func scanObjectRefGroups(
 	if !ok {
 		return scanflow.DispatchResult{}, fmt.Errorf("engine %s does not implement ContentReadableProvider", resource.EngineType)
 	}
+	contentReader = scanresource.BoundRefreshReader(ctx, resource, contentReader)
 	catalogProvider, ok := enginePlugin.(plugin.EngineCatalogProvider)
 	if !ok {
 		return scanflow.DispatchResult{}, fmt.Errorf("engine %s does not implement EngineCatalogProvider", resource.EngineType)

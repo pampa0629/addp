@@ -24,10 +24,10 @@ func (s *TypeService) ListTypes(tenantID uint) ([]models.TypeDefinition, error) 
 	return types, err
 }
 
-// GetType 根据 ID 获取类型定义
-func (s *TypeService) GetType(id int64) (*models.TypeDefinition, error) {
+// GetType 根据租户和 ID 获取类型定义。全局内置类型对所有租户可见，租户自定义类型只对所属租户可见。
+func (s *TypeService) GetType(tenantID uint, id int64) (*models.TypeDefinition, error) {
 	var t models.TypeDefinition
-	if err := s.db.First(&t, id).Error; err != nil {
+	if err := s.db.Where("id = ? AND (tenant_id = ? OR tenant_id = 0)", id, tenantID).First(&t).Error; err != nil {
 		return nil, err
 	}
 	return &t, nil

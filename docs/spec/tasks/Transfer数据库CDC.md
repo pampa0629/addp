@@ -102,7 +102,7 @@ MySQL 的逐表批准仅覆盖已准备好的目标 database 中指定的业务�
 
 System 从仅挂载给本进程的 `SYSTEM_MYSQL_CDC_REGISTRAR_DIR` 读取 `<租户ID>-<引擎ID>-<引擎版本>.json`，例如 `3-17-2.json`。内容形如 `{"user":"cdc_registrar","password":"<登记账号口令>","tls":true}`，启用 TLS 时校验服务器证书。只从已登记引擎取主机和端口，数据库名来自已批准的目标。引擎版本变化后需重新核对端点并配置对应文件。凭据不通过引擎连接接口下发。凭据缺失、账号与 Worker 相同或目标库拒绝登记均阻断准备。加列审批账号按相同格式放入仅 Transfer API 可读的 `TRANSFER_MYSQL_CDC_SCHEMA_APPROVER_DIR`。
 
-Hosted 场景 `transfer-continuous-events` 的 `native_case=mysql-target` 使用临时 PostgreSQL 源和 MySQL 业务目标。它通过 Gateway 完成逐表审批、首次写入、源端加列后的阻断和批准恢复，并从目标库核对登记版本、物理表身份和业务行。System 和 Transfer API 容器分别只读挂载本身份的凭据，continuous Worker 验证两个挂载点均不可见。运行中的撤权和自然到期分别验收。以已追平目标行、目标库位点和 Transfer 位点为基线，批准失效后在源端提交更新、按主键删除和插入。须在本任务 Kafka 分区读回这三条事件，并核对原执行因目标写入权限被拒而失败，目标行与两个位点保持基线。两处同时到期后仅重新批准，不显式恢复，核验新执行沿原代次、原物理表和原位点回放三条事件，并比对两处新批准的版本与截止时间。是否通过以该次固定源码的 Hosted 报告和清理结果为准。
+Hosted `transfer-continuous-events/native_case=mysql-target` 已按 Gateway 逐表审批、首次写入、加列阻断、撤权、自然到期和重新批准路径验收。验收同时核目标登记版本、物理表身份、业务行、Kafka 三条事件、目标／Transfer 位点、双凭据挂载隔离和清理结果；重新批准沿原代次、原表和原位点续传，不显式恢复。结论只认该固定源码的 Hosted 报告。
 
 管理员在确认的目标 database/schema 内使用原生 SQL 客户端执行对应的初始化脚本：[PostgreSQL](../../../common/engine/plugins/postgresql/cdc_target_init.sql)、[MySQL](../../../common/engine/plugins/mysql/cdc_target_init.sql)、[Oracle](../../../common/engine/plugins/oracle/cdc_target_init.sql)。Oracle 使用 SQL*Plus 或 SQLcl 脚本模式。已确定用途的目标可在部署时执行；以后接入的目标在启用时执行。运行账号需要位点表 SELECT、INSERT、UPDATE（PostgreSQL 还需要 schema USAGE）。存量表在运行时核验，初始化脚本保留历史位点。
 
@@ -124,7 +124,7 @@ System 复用已批准 CDC 任务的 Transfer 投影读取原源表和最新捕�
 
 运行中续期由 System 单独回查 Transfer 的当前捕获代次及源表绑定，并按原授权主体复核。目标表写入批准到期只影响目标应用。既有引擎身份指纹从登记信息计算，核验过程无需解密密码。System 使用 CDC 专用 Ed25519 私钥签发短期授权。签名覆盖租户、任务、定义摘要、原主体与成员、精确源表、引擎指纹、捕获记录与代次、本次接收端挑战值、数据库复核时间和绝对截止。接收端取两个期限中的较早者：绝对截止，以及从发起本次挑战起按单调时钟计算的剩余授权时长。传输耗时和两台机器的时钟差都不能增加有效时长。已验签的新裁决缩短有效期时，按新截止停止现有连接。Connect 使用部署时独立提供的公钥验签；数据 Worker 和中转通道均无签发资格。源库连接和平台访问令牌不进入签名。每次重新启动采集进程必须取得绑定新挑战值的授权；已停采代次恢复前仍须办理显式恢复。标准 Compose 发布中的 PostgreSQL 采集使用部署内的 Connect HTTPS 管理入口交换挑战与签名断言。只有 Transfer 显式启动或恢复能建立接收状态，后台只对尚未截止的接收状态发起续期。Connect 重启后需要再次显式恢复并取得新断言。
 
-`make test-transfer-cdc-source-guard` 使用真实 JVM 与本地 TCP 对端验证签名、截止断开和重放拒绝。`make test-transfer-connect-management` 使用发布镜像、System 签发处理器、隔离授权夹具和真实 PostgreSQL 复制槽，核对原会话在授权截止之前断开。[真实 Grant 提前到期与 Connect 重启](https://github.com/pampa0629/addp/actions/runs/47477992706/job/145541923956)和 [System 持续不可用](https://github.com/pampa0629/addp/actions/runs/47492735268/job/145588937300)已经过独立 Hosted 验收。后者保持源表 Grant 有效，实测原会话在最后一次成功复核后 58.983 秒断开，等待 System 恢复期间保留原位点，随后通过显式操作从原槽恢复。运行中明确撤权造成的即时停采仍需独立 Hosted 验收。撤销精确源表 Grant 时保留尚未到期的签名，记录撤销回执、System 拒绝续期、Transfer 收到拒绝和 PostgreSQL 原会话结束的时刻。Transfer 的关闭确认日志记录任务、租户、捕获代次和收到拒绝的时刻。随后核对断连后写入源表的标记事务在显式恢复前未进入 Kafka，恢复时沿原代次和原槽回放。
+`make test-transfer-cdc-source-guard` 和 `make test-transfer-connect-management` 已覆盖签名、截止断开、重放拒绝、隔离凭据和真实 PostgreSQL 复制槽。Grant 提前到期、Connect 重启和 System 暂不可用已有独立 Hosted 证据，后者实测最后一次复核后 58.983 秒断开并保留原位点。运行中明确撤权的即时停采仍待独立 Hosted 验收，须记录撤销、拒绝续期、源会话结束和恢复后的原代次回放。
 
 PostgreSQL 源端验收通过复制槽的 `active_pid` 和 `backend_start` 绑定本代次的原会话。对照同一时间基准下的授权截止和该会话的源库断连日志。如果只有轮询样本，报告最后一次活跃至首次非活跃之间的区间。区间跨过截止时刻时，准时停采仍待验证。Connect 重启后还须核对源库的新复制连接记录，显式重新授权后核对原复制槽及已提交位点。
 

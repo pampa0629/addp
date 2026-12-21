@@ -33,7 +33,7 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 		t.Run("STL single-primary SQL contract", func(t *testing.T) { exerciseSTLCompositionSQL(t, db) })
 		t.Run("glTF multi SQL contract", func(t *testing.T) { exerciseGLTFCompositionSQL(t, db) })
 		t.Run("TIFF PAM SQL contract", func(t *testing.T) { exerciseTIFFCompositionSQL(t, db) })
-		for _, fixture := range []struct{ kind, format string }{{"ftp", "3ds"}, {"nfs", "3ds"}, {"ftp", "dae"}, {"nfs", "dae"}, {"minio", "3ds"}, {"minio", "dae"}, {"ftp", "obj"}, {"nfs", "obj"}, {"minio", "obj"}, {"ftp", "stl"}, {"nfs", "stl"}, {"minio", "stl"}, {"ftp", "glb"}, {"nfs", "glb"}, {"minio", "glb"}, {"ftp", "gltf"}, {"nfs", "gltf"}, {"minio", "gltf"}, {"ftp", "fbx"}, {"nfs", "fbx"}, {"minio", "fbx"}, {"nfs", "filegdb"}, {"nfs", "smwu"}, {"nfs", "udb"}, {"nfs", "envi"}, {"minio", "envi"}, {"nfs", "geopackage"}, {"nfs", "kml"}, {"nfs", "kmz"}, {"nfs", "netcdf"}, {"nfs", "html"}, {"ftp", "html"}, {"ftp", "kml"}, {"ftp", "netcdf"}, {"ftp", "geopackage"}, {"nfs", "tiff"}, {"minio", "tiff"}, {"minio", "geojson"}, {"rustfs", "csv"}, {"rustfs", "json"}, {"rustfs", "parquet"}, {"rustfs", "text"}, {"rustfs", "png"}, {"rustfs", "geojson"}, {"rustfs", "tiff"}, {"s3", "parquet"}, {"iceberg_rest", "iceberg"}} {
+		for _, fixture := range []struct{ kind, format string }{{"ftp", "3ds"}, {"nfs", "3ds"}, {"ftp", "dae"}, {"nfs", "dae"}, {"minio", "3ds"}, {"minio", "dae"}, {"ftp", "obj"}, {"nfs", "obj"}, {"minio", "obj"}, {"ftp", "stl"}, {"nfs", "stl"}, {"minio", "stl"}, {"ftp", "glb"}, {"nfs", "glb"}, {"minio", "glb"}, {"ftp", "gltf"}, {"nfs", "gltf"}, {"minio", "gltf"}, {"ftp", "fbx"}, {"nfs", "fbx"}, {"minio", "fbx"}, {"nfs", "filegdb"}, {"nfs", "smwu"}, {"nfs", "udb"}, {"nfs", "envi"}, {"minio", "envi"}, {"nfs", "geopackage"}, {"nfs", "kml"}, {"nfs", "kmz"}, {"nfs", "netcdf"}, {"nfs", "html"}, {"ftp", "html"}, {"ftp", "kml"}, {"ftp", "netcdf"}, {"ftp", "geopackage"}, {"nfs", "tiff"}, {"minio", "tiff"}, {"nfs", "jpeg"}, {"minio", "jpeg"}, {"minio", "geojson"}, {"rustfs", "csv"}, {"rustfs", "json"}, {"rustfs", "parquet"}, {"rustfs", "text"}, {"rustfs", "png"}, {"rustfs", "geojson"}, {"rustfs", "tiff"}, {"s3", "parquet"}, {"iceberg_rest", "iceberg"}} {
 			kind, format := fixture.kind, fixture.format
 			t.Run(kind+"/"+format, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
@@ -110,6 +110,9 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 					case "kml", "kmz", "netcdf":
 						refs = refs[:1]
 						refs[0].Role = "container"
+					case "jpeg":
+						refs = refs[:1]
+						refs[0].Role = "image"
 					case "smwu", "html":
 						refs = refs[:1]
 						refs[0].Role = "main"
@@ -668,7 +671,7 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 				if format == "gltf" {
 					expectedRefs = 3
 				}
-				if format == "stl" || format == "glb" || format == "fbx" || format == "tiff" || format == "geojson" || format == "smwu" {
+				if format == "stl" || format == "glb" || format == "fbx" || format == "tiff" || format == "jpeg" || format == "geojson" || format == "smwu" {
 					expectedRefs = 1
 				}
 				if format == "obj" {
@@ -753,7 +756,7 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 				if kind == "minio" && format == "tiff" {
 					exerciseImageSegmentationAccess(t, db, service, tenantID, reader, current)
 				}
-				if format != "glb" && format != "filegdb" && format != "tiff" {
+				if format != "glb" && format != "filegdb" && format != "tiff" && format != "jpeg" {
 					exerciseManagerFileAuthorization(t, db, service, tenantID, reader, session.AccessToken, actor, engine.ID, format+".file-composition.invalid", current)
 				}
 				// A primary-only row cannot become a full composition Grant.
@@ -765,10 +768,10 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 				if err := repo.insertSourceGrant(ctx, bare); !errors.Is(err, commonapi.ErrBadRequest) {
 					t.Fatal("primary-only upgrade accepted", err)
 				}
-				if format == "stl" || format == "glb" || format == "fbx" || format == "filegdb" {
+				if format == "stl" || format == "glb" || format == "fbx" || format == "jpeg" || format == "filegdb" {
 					current.BasisState, current.Boundary, current.BoundaryHash = authorizationfacts.AuthorizationBasisIncomplete, nil, nil
 					if result, err := service.ObserveCurrentSourceRead(authenticatedManagerReadRequest(ctx, service, session.AccessToken), session.AccessToken, request); result != nil || !errors.Is(err, commonapi.ErrConflict) {
-						t.Fatal("incomplete STL facts did not fail closed", err)
+						t.Fatal("incomplete file facts did not fail closed", err)
 					}
 					current = original
 					read(request, true)
@@ -782,10 +785,10 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 					read(request, true)
 					offline = true
 					if result, err := service.ObserveCurrentSourceRead(authenticatedManagerReadRequest(ctx, service, session.AccessToken), session.AccessToken, request); result != nil || !errors.Is(err, ErrAuthorizationFactsUnavailable) {
-						t.Fatal("Meta outage allowed STL", err)
+						t.Fatal("Meta outage allowed file read", err)
 					}
 					offline = false
-					if _, err := service.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: grantA.RequestID, Reason: "Withdraw STL"}); err != nil {
+					if _, err := service.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: grantA.RequestID, Reason: "Withdraw file read"}); err != nil {
 						t.Fatal(err)
 					}
 					read(request, false)

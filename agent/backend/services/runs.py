@@ -9,12 +9,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agents.checkpoint import confirm_selection, new_checkpoint, normalize_checkpoint, validate_checkpoint_size
 from agents.platform_conditions import CREATE_TOOL
+from i18n import run_error_message
 from services.drafts import read_review_draft
 from models.interaction import Interaction
 from models.run import AgentRun
 from models.run_event import AgentRunEvent
 from models.run_step import AgentRunStep
 from services.interactions import cancel_pending_interactions
+from services.runtime import current_runtime_instance_id
 
 
 ERROR_MESSAGE_MAX_LENGTH = 1000
@@ -97,7 +99,12 @@ async def create_agent_run(
         tenant_id=tenant_id,
         initial_protocol_run_id=protocol_run_id,
         status="running",
-        checkpoint=normalize_checkpoint({**new_checkpoint(), "reply_detail": reply_detail}),
+        checkpoint=normalize_checkpoint({
+            **new_checkpoint(),
+            "reply_detail": reply_detail,
+            "submitted_message_id": submitted_message_id,
+            "runtime_instance_id": current_runtime_instance_id(),
+        }),
     )
     if submitted_message_id is not None and submitted_content is not None:
         from agents.transfer_parameters import explicit_user_arguments, parameter_reference
@@ -179,6 +186,7 @@ async def resume_agent_run(
                     checkpoint=checkpoint, session_id=session_id, user_id=user_id, tenant_id=tenant_id,
                 )
                 checkpoint["draft_ref"] = snapshot["reference"]
+    checkpoint["runtime_instance_id"] = current_runtime_instance_id()
     validate_checkpoint_size(checkpoint)
     run.checkpoint = checkpoint
     run.status = "running"
@@ -207,6 +215,12 @@ async def retry_agent_run(
     )
     if run.status != "failed":
         raise AgentRunStateError(f"只有失败的 AgentRun 可以重试: {run.status}")
+    checkpoint = normalize_checkpoint(run.checkpoint)
+    if checkpoint["submitted_message_id"] is None:
+        raise AgentRunStateError("历史 AgentRun 缺少原始用户消息，无法自动重试，请重新发起请求")
+    checkpoint["runtime_instance_id"] = current_runtime_instance_id()
+    validate_checkpoint_size(checkpoint)
+    run.checkpoint = checkpoint
     run.status = "running"
     run.error_source = None
     run.error_code = None
@@ -214,6 +228,54 @@ async def retry_agent_run(
     run.completed_at = None
     await db.flush()
     return run
+
+
+async def reconcile_orphaned_agent_runs(db: AsyncSession, *, runtime_instance_id: str) -> int:
+    """收敛上一进程遗留的 running 运行，保留 waiting 交互和无归属旧记录。"""
+    from services.run_events import append_run_event
+
+    result = await db.execute(
+        select(AgentRun)
+        .where(AgentRun.status == "running")
+        .with_for_update()
+    )
+    runs = result.scalars().all()
+    count = 0
+    for run in runs:
+        if run.status != "running":
+            continue
+        checkpoint = normalize_checkpoint(run.checkpoint)
+        owner = checkpoint.get("runtime_instance_id")
+        if owner is None or owner == runtime_instance_id:
+            continue
+        run.status = "failed"
+        run.error_source = "runtime"
+        run.error_code = "runtime_process_lost"
+        run.error_message = run_error_message("zh-cn", run.error_code)
+        run.completed_at = datetime.now(timezone.utc)
+        run.checkpoint = checkpoint
+        await append_run_event(
+            db,
+            agent_run_id=run.id,
+            protocol_invocation_id=run.initial_protocol_run_id,
+            event_payload={
+                "type": "STATE_SNAPSHOT",
+                "snapshot": {"sessionId": run.session_id, "agentRunId": str(run.id), "status": "failed"},
+            },
+        )
+        await append_run_event(
+            db,
+            agent_run_id=run.id,
+            protocol_invocation_id=run.initial_protocol_run_id,
+            event_payload={
+                "type": "RUN_ERROR",
+                "message": run.error_message,
+                "code": "runtime_process_lost",
+            },
+        )
+        count += 1
+    await db.flush()
+    return count
 
 
 async def cancel_agent_run(

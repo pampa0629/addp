@@ -46,8 +46,8 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		t.Fatalf("LoadRepositoryAuthorizationCatalog() error = %v", err)
 	}
 	descriptors := report.Permissions
-	if len(descriptors) != 578 {
-		t.Fatalf("descriptor count = %d, want 578", len(descriptors))
+	if len(descriptors) != 579 {
+		t.Fatalf("descriptor count = %d, want 579", len(descriptors))
 	}
 	for _, descriptor := range descriptors {
 		if strings.HasPrefix(descriptor.Key, "system.infra_configuration.") &&
@@ -608,6 +608,7 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		"service.external_registration.read",
 		"service.external_registration.update",
 		"service.map_access.update",
+		"service.query_access.update",
 		"system.engine_catalog.read",
 		"system.execution_authorization.create",
 	})

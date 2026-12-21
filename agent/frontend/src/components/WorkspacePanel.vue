@@ -78,6 +78,7 @@ import { runAPI, sessionAPI } from '../api'
 import AgentPlan from './AgentPlan.vue'
 import { stepDuration } from '../utils/workspace'
 import { conversationReferences } from '../utils/history'
+import { runErrorRecoveryAction } from '../utils/runErrorRecovery'
 
 const props = defineProps({ sessionId: { type: String, required: true }, messages: { type: Array, default: () => [] }, workspace: Object, canReadRuns: Boolean, revision: Number, activeRunId: String, expandDetails: Boolean })
 const emit = defineEmits(['locate', 'close'])
@@ -101,9 +102,7 @@ const statusExplanation = computed(() => {
       : 'agent.workspace.runExplanation.waiting'
   }
   if (run?.status === 'failed') {
-    const unavailable = run.error_source === 'runtime' && run.error_code === 'runtime_exception' &&
-      run.error_message?.startsWith('inference_upstream_unavailable:')
-    return unavailable ? 'agent.workspace.runExplanation.inferenceUnavailable' : 'agent.workspace.runExplanation.failed'
+    return `agent.workspace.runExplanation.${runErrorRecoveryAction(run.error_code)}`
   }
   return null
 })

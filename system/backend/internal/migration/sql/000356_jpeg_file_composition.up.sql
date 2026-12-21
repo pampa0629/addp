@@ -1,6 +1,6 @@
 BEGIN;
 
--- Admit only one required main file for standalone HTML or a self-contained table.
+-- Match the existing single-image JPEG boundary without changing stored grants.
 
 CREATE OR REPLACE FUNCTION system.valid_source_file_composition(composition jsonb, primary_path jsonb, engine bigint)
 RETURNS boolean LANGUAGE plpgsql IMMUTABLE STRICT SET search_path = pg_catalog AS $$
@@ -8,7 +8,7 @@ DECLARE ref jsonb; parent jsonb; prefix jsonb; primary_count integer := 0; total
 BEGIN
  IF NOT (system.valid_source_file_path(primary_path, engine) OR system.valid_source_object_path(primary_path, engine)) OR jsonb_typeof(composition) <> 'object'
    OR composition - (CASE WHEN composition->>'format'='tiff' THEN ARRAY['format','refs','source_layout'] ELSE ARRAY['format','refs'] END) <> '{}'::jsonb
-   OR composition->>'format' IS NULL OR composition->>'format' NOT IN ('ifc','3ds','dae','obj','stl','glb','gltf','fbx','envi','geopackage','tiff','geojson','grib','smwu','udb','kml','kmz','netcdf','csv','json','parquet','html')
+   OR composition->>'format' IS NULL OR composition->>'format' NOT IN ('ifc','3ds','dae','obj','stl','glb','gltf','fbx','envi','geopackage','tiff','jpeg','geojson','grib','smwu','udb','kml','kmz','netcdf','csv','json','parquet')
    OR jsonb_typeof(composition->'refs') IS DISTINCT FROM 'array' THEN RETURN false; END IF;
  total := jsonb_array_length(composition->'refs');
  IF composition->>'format' IN ('kml','kmz') AND (
@@ -17,11 +17,12 @@ BEGIN
  ) THEN RETURN false; END IF;
  IF composition->>'format'='netcdf' AND (total<>1 OR NOT system.valid_source_file_path(primary_path,engine)
     OR lower(primary_path->'segments'->-1->>'name') !~ '\.(nc|cdf|nc4)$') THEN RETURN false; END IF;
+ IF composition->>'format'='jpeg' AND (total<>1 OR lower(primary_path->'segments'->-1->>'name') !~ '\.jpe?g$') THEN RETURN false; END IF;
  IF composition->>'format'='geojson' AND (total<>1 OR lower(primary_path->'segments'->-1->>'name') !~ '\.geojson$') THEN RETURN false; END IF;
  IF composition->>'format'='grib' AND (total<>1 OR lower(primary_path->'segments'->-1->>'name') !~ '\.(grib[12]?|grb[12]?)$') THEN RETURN false; END IF;
  IF composition->>'format'='smwu' AND (total<>1 OR lower(primary_path->'segments'->-1->>'name') !~ '\.smwu$') THEN RETURN false; END IF;
  IF composition->>'format'='udb' AND (total<>2 OR lower(primary_path->'segments'->-1->>'name') !~ '\.udb$') THEN RETURN false; END IF;
- IF composition->>'format' IN ('csv','json','parquet','html') AND (
+ IF composition->>'format' IN ('csv','json','parquet') AND (
    total<>1 OR NOT system.valid_source_file_path(primary_path,engine)
    OR right(lower(primary_path->'segments'->-1->>'name'),1+length(composition->>'format')) <> '.' || (composition->>'format')
    OR composition->'refs'->0->>'role' IS DISTINCT FROM 'main'
@@ -67,7 +68,7 @@ BEGIN
      OR (composition->>'format' IN ('geopackage','grib','kml','kmz','netcdf') AND ref->>'role' IS DISTINCT FROM 'container')
      OR (composition->>'format' IN ('smwu','udb') AND ref->>'role' IS DISTINCT FROM 'main')
      OR (composition->>'format'='geojson' AND ref->>'role' IS DISTINCT FROM 'data')
-     OR (composition->>'format'='tiff' AND ref->>'role' IS DISTINCT FROM 'image') THEN RETURN false; END IF;
+     OR (composition->>'format' IN ('tiff','jpeg') AND ref->>'role' IS DISTINCT FROM 'image') THEN RETURN false; END IF;
   END IF;
  END LOOP;
  IF composition->>'format'='gltf' AND (SELECT count(DISTINCT value->>'role') <> total FROM jsonb_array_elements(composition->'refs')) THEN RETURN false; END IF;

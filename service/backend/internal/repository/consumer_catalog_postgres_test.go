@@ -41,6 +41,23 @@ func TestConsumerCatalogAgainstPostgres(t *testing.T) {
 
 	t.Run("map publication binding", func(t *testing.T) { checkMapPublicationBinding(t, tx) })
 
+	t.Run("member grants are keyed by tenant, query and membership", func(t *testing.T) {
+		grant := models.QueryAccessRule{TenantID: 7, QueryServiceID: 53, MembershipID: 42, OwnerID: 1, Permission: "service.data_read.execute", Effect: "allow", GrantedAt: time.Now().UTC()}
+		for _, ids := range [][3]uint{{7, 53, 42}, {7, 54, 42}, {8, 53, 42}, {7, 53, 43}} {
+			row := grant
+			row.TenantID, row.QueryServiceID, row.MembershipID = ids[0], ids[1], ids[2]
+			if err := tx.Create(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if result := tx.Model(&grant).Update("revoked_at", time.Now().UTC()); result.Error != nil || result.RowsAffected != 1 {
+			t.Fatalf("revoke: %v rows=%d", result.Error, result.RowsAffected)
+		}
+		var active int64
+		if err := tx.Model(&models.QueryAccessRule{}).Where("revoked_at IS NULL").Count(&active).Error; err != nil || active != 3 {
+			t.Fatalf("remaining grants=%d err=%v", active, err)
+		}
+	})
 	t.Run("managers are scoped to one service", func(t *testing.T) {
 		query := models.ApplicationManager{TenantID: 7, ServiceType: "query", ServiceID: 53, MembershipID: 42}
 		layer := query

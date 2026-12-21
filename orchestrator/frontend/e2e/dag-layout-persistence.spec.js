@@ -60,6 +60,27 @@ test.describe('responsive orchestration dialog snapshots', () => {
     await expect(clearSurface).toHaveScreenshot('orchestration-clear-confirm-narrow.png', { animations: 'disabled' })
   })
 
+  test('production detail reads the original revision even after a new release', async ({ page }) => {
+    const execution = { ...createExecutionFixture(), environment: 'production', release_number: 5, revision: 2 }
+    const task = { ...createLayoutFixture(), online: true, release_number: 7, production_revision: 4 }
+    await installMockBackend(page, task, { executions: [execution] })
+    const versions = []
+    await page.route(`**/orchestrations/${ORCHESTRATION_ID}/versions/*`, route => {
+      versions.push(new URL(route.request().url()).pathname.split('/').pop())
+      return fulfillJSON(route, {
+        definition: { steps: [{ id: 's', name: '旧步骤', provider: 'develop', task_type: 'query', task_id: 36 }] },
+        pins: { s: { number: '3', revision: '1' } }, checks: { s: 'newer' }
+      })
+    })
+    await page.goto(`/orchestrations/${ORCHESTRATION_ID}/executions`)
+    await page.getByRole('button', { name: '详情', exact: true }).click()
+    const detail = page.getByRole('dialog', { name: '执行详情', exact: true }).locator('details')
+    await expect(detail.locator('summary')).toContainText('#5 / V2')
+    await detail.locator('summary').click()
+    await expect(detail.locator('li')).toContainText('旧步骤 · develop/query #36 · #3 / V1')
+    expect(versions).toEqual(['2'])
+  })
+
   test('keeps execution details readable in a narrow window', async ({ page }) => {
     const execution = createExecutionFixture()
     await installMockBackend(page, createLayoutFixture(), { executions: [execution] })
@@ -1986,4 +2007,29 @@ test('orchestration canvas themes retain selection and editable data', async ({ 
   await page.getByRole('button', { name: '删除选中项', exact: true }).click()
   await saveOrchestration(page)
   expect(backend.getPersistedPayload().steps).toEqual(before.steps)
+})
+
+test('original production release uses the orchestration owner and never launches the editable draft', async ({ page }) => {
+  const task = { ...createLayoutFixture(), id: 41, online: true, release_number: 5 }
+  const execution = { ...createExecutionFixture(), environment: 'production', source_task_id: '41', release_number: 5, revision: 2 }
+  const writes = []
+  await installMockBackend(page, task, { executions: [execution] })
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (request.method() === 'POST' && path.startsWith('/api/v1/orchestrator/')) writes.push(path)
+  })
+  const base = '/api/v1/orchestrator/orchestrations/41'
+  await page.route('**' + base + '/versions/2', route => fulfillJSON(route, { definition: { steps: [] }, pins: {} }))
+  await page.route('**' + base + '/versions', route => fulfillJSON(route, {
+    task, releases: [{ task_id: 41, action: 'publish', number: 5, revision: 2 }]
+  }))
+  await page.route('**' + base + '/production/5', route => route.fulfill({ status: 202, json: { execution_id: 'new-production-id' } }))
+  await page.goto('/orchestrations/41/executions')
+  await page.getByRole('button', { name: '详情', exact: true }).click()
+  await page.getByRole('button', { name: /按原发布运行/ }).click()
+  await expect(page.locator('.run-actions')).toContainText('#5 · V2')
+  expect(writes).toEqual([])
+  await page.getByRole('button', { name: '确认新建执行' }).click()
+  await expect(page.locator('.run-actions')).toContainText('new-production-id')
+  expect(writes).toEqual([base + '/production/5'])
 })

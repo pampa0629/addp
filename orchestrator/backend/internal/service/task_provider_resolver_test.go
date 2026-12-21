@@ -176,6 +176,111 @@ func TestValidateStepTaskReferencesAcceptsOnlyDeclaredTypeCompatibleOutputs(t *t
 	}
 }
 
+func TestValidateStepTaskReferencesAcceptsModel3DVehicleAndSceneChain(t *testing.T) {
+	// Model the resource ports of saved Develop tasks. Outputs use the actual
+	// node ID, which is independent of the orchestration step ID.
+	const locator = `{"type":"string","format":"resource-locator"}`
+	const input = `{"type":"object","properties":{"locator":` + locator + `},"required":["locator"],"additionalProperties":false}`
+	const source = `"source_resource":` + input
+	const pair = source + `,"layer_resource":` + input
+	contract := func(node, ports string) string {
+		return fmt.Sprintf(`{
+			"input_schema":{"type":"object","additionalProperties":false,"properties":{
+				"%[1]s":{"type":"object","additionalProperties":false,"properties":{%[2]s}}
+			}},
+			"input_defaults":{},"input_ui_schema":{},
+			"output_schema":{"type":"object","additionalProperties":false,"properties":{
+				"%[1]s":{"type":"object","additionalProperties":false,"required":["resource"],"properties":{
+					"resource":{"type":"object","required":["locator","type"],"properties":{"locator":`+locator+`,"type":{"type":"string"}}}
+				}}
+			}}
+		}`, node, ports)
+	}
+	registry := taskProviderResolverForTest(t, map[uint]string{
+		101: contract("candidate_save_1", ""),
+		102: contract("vehicle", source),
+		103: contract("merge", pair),
+		104: contract("aerial_model_1", source),
+		105: contract("export", source),
+	})
+	binding := func(value string) map[string]interface{} {
+		return map[string]interface{}{"locator": value}
+	}
+	candidate := binding("{{detect.outputs.candidate_save_1.resource.locator}}")
+	layer := binding("{{cars.outputs.vehicle.resource.locator}}")
+	merge := map[string]interface{}{
+		"source_resource": binding("{{base.outputs.aerial_model_1.resource.locator}}"),
+		"layer_resource":  layer,
+	}
+	steps := models.Steps{
+		{ID: "detect", Name: "车辆检测", Provider: "develop", TaskType: "workflow", TaskID: 101},
+		{ID: "cars", Name: "车辆建模", Provider: "develop", TaskType: "workflow", TaskID: 102, DependsOn: []string{"detect"},
+			Parameters: map[string]interface{}{"vehicle": map[string]interface{}{"source_resource": candidate}}},
+		{ID: "base", Name: "影像底图", Provider: "develop", TaskType: "workflow", TaskID: 104},
+		{ID: "city", Name: "场景合成", Provider: "develop", TaskType: "workflow", TaskID: 103, DependsOn: []string{"base", "cars"},
+			Parameters: map[string]interface{}{"merge": merge}},
+		{ID: "viewer", Name: "离线网页", Provider: "develop", TaskType: "workflow", TaskID: 105, DependsOn: []string{"city"},
+			Parameters: map[string]interface{}{"export": map[string]interface{}{"source_resource": binding("{{city.outputs.merge.resource.locator}}")}}},
+	}
+	validate := func() error {
+		if err := models.ValidateSteps(steps); err != nil {
+			return err
+		}
+		return registry.ValidateStepTaskReferences(context.Background(), 7, steps)
+	}
+	if err := validate(); err != nil {
+		t.Fatal(err)
+	}
+	result := func(node, uri string) models.StepResult {
+		return models.StepResult{Status: "success", Result: map[string]interface{}{
+			"outputs": map[string]interface{}{node: map[string]interface{}{"resource": map[string]interface{}{"locator": uri, "type": "file"}}},
+		}}
+	}
+	const ground = "addp://engine/1/path/results/base.glb?type=file"
+	const vehicles = "addp://engine/1/path/results/cars.glb?type=file"
+	resolved, err := (&Executor{}).resolveTemplateReferences(steps[3].Parameters, models.StepResults{
+		"base": result("aerial_model_1", ground), "cars": result("vehicle", vehicles),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ports := resolved["merge"].(map[string]interface{})
+	if ports["source_resource"].(map[string]interface{})["locator"] != ground || ports["layer_resource"].(map[string]interface{})["locator"] != vehicles {
+		t.Fatalf("unexpected scene inputs: %v", ports)
+	}
+
+	steps[3].DependsOn = []string{"base"}
+	if err := models.ValidateSteps(steps); err == nil || !strings.Contains(err.Error(), "depends_on does not include") {
+		t.Fatalf("missing layer dependency: %v", err)
+	}
+	steps[3].DependsOn = []string{"base", "cars"}
+	for _, tc := range []struct {
+		name             string
+		target           map[string]interface{}
+		key, value, want string
+	}{
+		{"metadata", layer, "locator", "{{cars.metadata.result.produced_targets.0.locator}}", "declared output"},
+		{"wrong node", layer, "locator", "{{cars.outputs.unknown.resource.locator}}", "undeclared output"},
+		{"unknown input", merge, "unknown_resource", "{{cars.outputs.vehicle.resource.locator}}", "not allowed by input_schema"},
+		{"object as locator", candidate, "locator", "{{detect.outputs.candidate_save_1}}", "type"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, exists := tc.target[tc.key]
+			tc.target[tc.key] = tc.value
+			defer func() {
+				if exists {
+					tc.target[tc.key] = before
+				} else {
+					delete(tc.target, tc.key)
+				}
+			}()
+			if err := registry.ValidateStepTaskReferences(context.Background(), 7, steps); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
 func TestGetTaskExecutionContractRequiresValidTaskDetailContract(t *testing.T) {
 	registry := taskProviderResolverForTest(t, map[uint]string{
 		1: `{"input_schema":{"type":"object"}}`,

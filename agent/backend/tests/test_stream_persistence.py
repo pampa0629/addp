@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 from ag_ui.core import RunAgentInput
 
+from addp_common.client import InferenceError
 from agents.events import text_event
 from api.chat import chat
 from models.run import AgentRun
@@ -28,7 +29,11 @@ class StreamingPersistenceTests(unittest.IsolatedAsyncioTestCase):
         db = DB()
         async def status(_db, **values):
             run.status = values['status']
+            run.error_code = values.get('error_code')
+            run.error_message = values.get('error_message')
         async def record(_db, **values):
+            if values['event_payload']['type'] == 'RUN_ERROR':
+                run.failure = values['event_payload']
             if values['event_payload']['type'] == 'TEXT_MESSAGE_CONTENT':
                 # emit() has projected the entire visible prefix before appending the replay event.
                 self.assertEqual(len(db.added), 1)
@@ -115,6 +120,23 @@ class StreamingPersistenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(closed.is_set())
             self.assertEqual(run.status, 'failed')
             self.assertFalse(db.added[0].is_complete)
+
+            self.assertEqual(run.error_code, 'client_disconnected')
+            self.assertEqual(run.failure['code'], run.error_code)
+            self.assertEqual(run.failure['message'], run.error_message)
+
+    async def test_only_typed_upstream_error_enables_retry(self):
+        for error, code in ((InferenceError('inference_upstream_unavailable', 'secret'), 'inference_upstream_unavailable'),
+                            (RuntimeError('inference_upstream_unavailable: secret'), 'runtime_exception')):
+            async def source(*args, **kwargs):
+                yield text_event('partial')
+                raise error
+            async with self.invocation(source) as (stream, db, run):
+                chunks = [chunk async for chunk in stream]
+                self.assertEqual(run.error_code, code)
+                self.assertEqual(run.failure['code'], code)
+                self.assertEqual(run.failure['message'], run.error_message)
+                self.assertNotIn('secret', str(chunks))
 
     async def test_failure_preserves_partial_but_does_not_mark_it_complete(self):
         async def source(*args, **kwargs):

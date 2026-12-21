@@ -450,19 +450,35 @@ def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
         "docs/ppt/一体化平台建设思路（七章完整思维导图）.xmind",
     }:
         return True
-    # These design notes have no build or test consumer. Keep them out of
-    # mixed code shortcuts, which have their own reviewed documentation.
-    if standalone and files and set(files) <= {
+    # Reviewed specifications can accompany narrative evidence, but never
+    # expand mixed code shortcuts or exempt a whole specification directory.
+    specifications = {
         "docs/README.md",
         "docs/concepts/addp引擎体系图.md",
         "docs/concepts/addp术语表.md",
         "docs/concepts/glossary/工作流与空间计算.md",
         "docs/concepts/glossary/智能体与语义.md",
         "docs/spec/addp AI推理接口规范.md",
+        "docs/spec/addp-cleanup体系规范.md",
+        "docs/spec/addp企业资源目录实现规范.md",
+        "docs/spec/addp元数据attributes规范.md",
+        "docs/spec/addp元数据扫描机制规范.md",
         "docs/spec/addp工作流计算引擎接口规范.md",
+        "docs/spec/addp平台运行观测规范.md",
+        "docs/spec/addp数据安全与隐私保护实现规范.md",
+        "docs/spec/addp数据引擎扩展指南.md",
+        "docs/spec/addp数据服务消费与数据应用规范.md",
+        "docs/spec/addp数据类型与格式能力规范.md",
+        "docs/spec/addp本体定义与发布规范.md",
+        "docs/spec/configuration/部署环境与密钥.md",
+        "docs/spec/observability/主机与采集发现.md",
+        "docs/spec/observability/追踪与日志关联.md",
+        "docs/spec/tasks/Transfer数据库CDC.md",
+        "docs/spec/tasks/执行监控.md",
         "docs/spec/workflow/智能计算工作流.md",
-    }:
-        return True
+        "docs/spec/workflow/栅格算子契约.md",
+        "docs/spec/workflow/矢量算子契约.md",
+    }
     if len(files) == 1 and files[0] in DOCUMENTATION_GATES:
         return True
     # Only reviewed module guides, never arbitrary Markdown or nested fixtures.
@@ -476,6 +492,7 @@ def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
         path in {"AGENTS.md", "CLAUDE.md", "docs/projects/hunan-bigdata/AGENTS.md",
                  "docs/projects/guoneng/AGENTS.md"} or path in MODULE_DOCUMENTATION
         or path == ORCHESTRATOR_TEMPLATE_GUIDE
+        or (standalone and path in specifications)
         or (path.endswith("/CLAUDE.md") and path.rpartition("/")[0] in guides)
         or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md"))
         for path in files
@@ -1249,6 +1266,11 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 platform_checks = "preflight"
             elif selector_checks_only(repository, base, head, files):
                 platform_checks = "selector"
+            elif (files and all(path.endswith("_test.py") for path in files)
+                  and Path(__file__).with_name("platform_test_scope.py").is_file()
+                  and runpy.run_path(str(Path(__file__).with_name("platform_test_scope.py")))["plan"](
+                      repository, files, base, head)):
+                platform_checks = "test-files"
             elif frontend_platform_only(files):
                 platform_checks = "frontend"
     else:
@@ -1289,7 +1311,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             ".github/workflows/platform-ci.yml",
             # Review and topology run unconditionally in the full gate.
             *identity,
-            "scripts/test/prepare-platform-sources.py",
+            "scripts/test/prepare-platform-sources.py", "scripts/test/platform_test_scope.py",
+            "scripts/ci/select-module-gate.py", "scripts/ci/select-module-gate_test.py",
             "scripts/test/redis-core-http-online_test.py",
             "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
             "scripts/ci/check-build-registration.py", "scripts/ci/check-build-registration_test.py",
@@ -1705,6 +1728,10 @@ def main() -> int:
             return 0
         files = changed_files(repository, args.base_ref)
         print("Changed files: " + (str(len(files)) if files else "none"), flush=True)
+        if files and all(path.endswith("_test.py") for path in files):
+            from platform_test_scope import run_local
+            if run_local(repository, files, args, MODULE_GATE, validate_whitespace, declared_gate_inputs):
+                return 0
         if book_only(files):
             print("==> book T0: Git whitespace checks", flush=True)
             if not args.dry_run:

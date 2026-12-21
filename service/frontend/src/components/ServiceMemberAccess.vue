@@ -1,6 +1,6 @@
 <template>
   <section v-loading="busy" class="member-access">
-    <p>{{ t('service.memberAccess.scope') }}</p>
+    <p>{{ t(scopeKey) }}</p>
     <div class="access-row">
       <AccessMemberSelect v-model="member" :path="path" :disabled="busy || !grants" :excluded="excluded"
         @update:model-value="error = ''" />
@@ -21,7 +21,7 @@
       </el-table-column>
       <el-table-column :label="t('service.common.actions')" width="100" fixed="right">
         <template #default="{ row }">
-          <el-popconfirm :title="t('service.memberAccess.confirm', { id: memberLabel(row) })" width="260"
+          <el-popconfirm :title="t(confirmKey, { id: memberLabel(row) })" width="260"
             :confirm-button-text="t('service.common.confirm')" :cancel-button-text="t('service.common.cancel')"
             @confirm="change(row.membership_id, false)">
             <template #reference>
@@ -42,9 +42,12 @@ import client from '../api/client'
 import AccessMemberSelect from './AccessMemberSelect.vue'
 import { memberLabel, validMemberId } from './accessMember'
 
-const props = defineProps({ serviceId: { type: Number, required: true } })
+const props = defineProps({ kind: { type: String, required: true }, serviceId: { type: Number, required: true } })
 const { t, locale } = useI18n()
-const path = '/service/maps/' + props.serviceId + '/access-grants'
+const query = props.kind === 'query'
+const path = (query ? '/service/query/' : '/service/maps/') + props.serviceId + '/access-grants'
+const scopeKey = query ? 'service.memberAccess.queryScope' : 'service.memberAccess.scope'
+const confirmKey = query ? 'service.memberAccess.queryConfirm' : 'service.memberAccess.confirm'
 const member = ref('')
 const grants = ref(null)
 const busy = ref(false)

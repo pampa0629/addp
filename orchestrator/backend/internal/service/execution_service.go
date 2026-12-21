@@ -12,6 +12,7 @@ import (
 
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/orchestrator/internal/models"
+	"github.com/addp/orchestrator/internal/repository"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -40,6 +41,15 @@ func NewExecutionService(
 
 // CreateExecutionWithContext 创建带标准 TaskProvider 上下文的编排执行记录。
 func (s *ExecutionService) CreateExecutionWithContext(ctx context.Context, orchestrationID, tenantID uint, triggerType, source string, parentExecutionID *string, actor ExecutionActor) (*commonExecution.TaskExecution, error) {
+	return s.createVersion(ctx, orchestrationID, tenantID, triggerType, source, parentExecutionID, actor, 0)
+}
+func (s *ExecutionService) RunProduction(ctx context.Context, id, tenant uint, number int64, actor ExecutionActor) (*commonExecution.TaskExecution, error) {
+	if number <= 0 {
+		return nil, commonExecution.ErrReleaseUnavailable
+	}
+	return s.createVersion(ctx, id, tenant, commonExecution.TriggerTypeManual, commonExecution.ModuleOrchestrator, nil, actor, number)
+}
+func (s *ExecutionService) createVersion(ctx context.Context, orchestrationID, tenantID uint, triggerType, source string, parentExecutionID *string, actor ExecutionActor, number int64) (*commonExecution.TaskExecution, error) {
 	if tenantID == 0 {
 		return nil, fmt.Errorf("tenant_id is required")
 	}
@@ -48,11 +58,33 @@ func (s *ExecutionService) CreateExecutionWithContext(ctx context.Context, orche
 	defer stage.End(httptrace.OutcomeRejected)
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var orch models.Orchestration
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("id = ? AND tenant_id = ?", orchestrationID, tenantID).First(&orch).Error; err != nil {
+		var err error
+		var pin *commonExecution.ReleaseRef
+		if parentExecutionID != nil {
+			var parent commonExecution.TaskExecution
+			if err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id=? AND execution_id=?", tenantID, *parentExecutionID).Take(&parent).Error; err != nil {
+				return err
+			}
+			pin, err = commonExecution.ConsumeProductionStep(tx, &parent, "orchestrator", "orchestration", orchestrationID, triggerType)
+			if err != nil {
+				return err
+			}
+			if pin != nil {
+				number = pin.Number
+			}
+		}
+		q := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND tenant_id=?", orchestrationID, tenantID)
+		if number > 0 {
+			q = q.Omit("steps", "editor_layout")
+		}
+		if err = q.First(&orch).Error; err != nil {
 			return err
 		}
-		var err error
+		if number > 0 {
+			if err = repository.LoadProduction(tx, &orch, number, pin); err != nil {
+				return err
+			}
+		}
 		execution, err = createOrchestrationExecution(ctx, tx, &orch, triggerType, source, parentExecutionID, actor, stage)
 		return err
 	})
@@ -76,7 +108,7 @@ func createOrchestrationExecution(ctx context.Context, tx *gorm.DB, orch *models
 	if parent != nil && source != commonExecution.ModuleOrchestrator {
 		return nil, fmt.Errorf("orchestrator child execution source must be orchestrator")
 	}
-	config, err := freezeExecutionPlan(orch.Steps)
+	config, err := freezePlan(orch.Steps, orch.Production)
 	if err != nil {
 		return nil, err
 	}

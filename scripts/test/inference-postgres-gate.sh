@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ADDP_T2_OWNED_SERVICES=postgres
 # ADDP_T2_COMPOSE_FILE=scripts/test/docker-compose.inference-postgres-t2.yml
-# ADDP_T2_INPUT_FILES=scripts/test/inference-platform-startup.py common/infra/bootstrap/ common/schema/
+# ADDP_T2_INPUT_FILES=scripts/test/t2-pull-image.sh scripts/test/inference-platform-startup.py common/infra/bootstrap/ common/schema/
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
@@ -20,7 +20,9 @@ cleanup() {
     exit "$status"
 }
 trap cleanup EXIT
-compose up -d --wait postgres
+source "$root/scripts/test/t2-pull-image.sh"
+t2_pull_image postgres
+compose up --pull never -d --wait postgres
 export POSTGRES_HOST=127.0.0.1 POSTGRES_DB=addp_inference_disposable
 mapping=$(compose port postgres 5432)
 export POSTGRES_PORT="${mapping##*:}"

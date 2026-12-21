@@ -5101,6 +5101,66 @@ def test_zonal_statistics_rotated_grid_validity_groups_and_empty_zones(tmp_path)
 
 
 
+@pytest.mark.parametrize('size', [32767, 32768, 32769, 65537])
+def test_zonal_statistics_exact_batch_boundaries_and_weighted_cancellation(tmp_path, size):
+    import operators.raster_compute as compute
+    from fractions import Fraction
+
+    # One GDAL block, with unequal binary scales and a partial final batch.
+    shape = ((size + 511) // 512, 512)
+    zones = np.full(shape, -9999, dtype=np.int64)
+    zones.flat[:size] = 2**53 + 1
+    values = np.full(shape, .125)
+    values.flat[0] = 1.e100
+    values.flat[size - 1] = -1.e100
+    weights = np.full(shape, .5)
+    weights.flat[0] = weights.flat[size - 1] = .25
+    paths = [proximity_source(tmp_path/(name+'.tif'), data, dtype=dtype) for name, data, dtype in (
+        ('v', values, gdal.GDT_Float64), ('z', zones, gdal.GDT_Int64), ('w', weights, gdal.GDT_Float64))]
+    with raster_workspace():
+        v, z, w = [raster_load(source_plan(path)) for path in paths]
+        result = compute.raster_zonal_statistics(v, z, 1, 1, weights_raster=w, weights_band=1,
+                                                 include_weighted_stddev=True)
+    assert result.zone_value.tolist() == [2**53 + 1]
+    row, = result.itertuples(index=False)
+    assert (row.total_count, row.valid_count, row.invalid_count) == (size, size, 0)
+    assert (row.sum, row.min, row.max, row.mean) == ((size-2)/8, -1.e100, 1.e100, float(Fraction(size-2, 8*size)))
+    assert row.stddev == statistics.pstdev(values.ravel()[:size])
+    assert (row.weight_sum, row.weighted_sum, row.weighted_mean) == (
+        (size-1)/2, (size-2)/16, float(Fraction(size-2, 8*(size-1))))
+    # Integer multiplicities 1:2:1 provide an independent population oracle.
+    assert row.weighted_stddev == statistics.pstdev([1.e100, -1.e100] + [.125] * (2*(size-2)))
+
+
+def test_zonal_statistics_sparse_int64_singletons_and_null_zones(tmp_path):
+    import pandas as pd
+    import operators.raster_compute as compute
+
+    codes = np.array([-2**63, -2**53-1, 0, 2**53, 2**53+1, 2**63-1], dtype=np.int64)
+    zones = np.tile(codes[::-1], (130, 1))
+    values = np.full(zones.shape, -9999.)
+    values[1, :5] = [0., .5, 1., -.125, 2.]
+    weights = np.full(zones.shape, -9999.)
+    weights[1, :5] = [.5, .25, 0., 2., 1.]
+    paths = [proximity_source(tmp_path/(name+'.tif'), data, dtype=dtype) for name, data, dtype in (
+        ('v', values, gdal.GDT_Float64), ('z', zones, gdal.GDT_Int64), ('w', weights, gdal.GDT_Float64))]
+    with raster_workspace():
+        v, z, w = [raster_load(source_plan(path)) for path in paths]
+        ranked = compute.raster_zonal_statistics(v, z, 1, 1, percentiles=[0, 50, 100])
+        result = compute.raster_zonal_statistics(v, z, 1, 1, weights_raster=w, weights_band=1,
+                                                 include_weighted_stddev=True)
+    pd.testing.assert_frame_equal(ranked.iloc[:, :9], result.iloc[:, :9], check_exact=True)
+    assert result.zone_value.tolist() == codes.tolist()
+    assert result.total_count.tolist() == [130]*6
+    assert result.valid_count.tolist() == [0, 1, 1, 1, 1, 1]
+    assert result.iloc[0, 4:].isna().all()
+    assert result.weighted_sum.tolist()[1:] == [2., -.25, 0., .125, 0.]
+    assert result.weighted_stddev.isna().tolist() == [True, False, False, True, False, False]
+    assert result.weighted_stddev.dropna().tolist() == [0.]*4
+    for i in range(1, 4):
+        pd.testing.assert_series_equal(ranked[f'percentile_value_{i}'], result['mean'], check_names=False, check_exact=True)
+
+
 @pytest.mark.parametrize('kind', ['float_safe','int64','uint64','empty'])
 def test_zonal_statistics_classification_precision_and_empty_schema(tmp_path, kind):
     from operators.raster_compute import raster_zonal_statistics
@@ -18957,6 +19017,37 @@ _CIRCLE_WEIGHTED_REFERENCES = {
 
 
 @pytest.mark.parametrize('method', _CIRCLE_WEIGHTED_REFERENCES)
+@pytest.mark.parametrize('size', [3, 5, 7])
+@pytest.mark.parametrize('layout', ['square', 'circle', 'gap'])
+def test_focal_distinct_weight_rows_exact_bits_and_mask(tmp_path, method, size, layout):
+    radius = size // 2
+    rows, cols = np.indices((size, size)) - radius
+    weights = np.random.default_rng(33405).uniform(.1, 3., (size, size))
+    if layout == 'circle':
+        weights[rows**2 + cols**2 > radius**2] = 0.
+    elif layout == 'gap':
+        weights[radius, radius] = 0.
+    # Unequal row widths, cancellation, partial coverage and an invalid center.
+    values = np.resize(np.array([1.e16, -.25, -1.e16, .125, 3., -4., .5, 0., -7., 1.e-40]), (16, 17))
+    values[7, 8] = -9999.
+    valid = values != -9999.
+    expected = _CIRCLE_WEIGHTED_REFERENCES[method](values, valid, weights.tolist())
+    path = create_raster(tmp_path/'distinct.tif', values, crs='EPSG:3857')
+    options = (dict(window_type='circle_metres', radius_metres=radius)
+               if layout == 'circle' else dict(window_size=size))
+    with raster_workspace():
+        result = raster_focal_statistics(raster_load(source_plan(path)), 1, method=method,
+                                         weights=weights.tolist(), **options)
+        ds = gdal.Open(str(result.path))
+        actual = ds.ReadAsArray()
+        mask = np.isfinite(expected)
+        np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(), mask*255)
+        np.testing.assert_array_equal(actual[mask].view(np.uint64), expected[mask].view(np.uint64))
+        assert np.isnan(actual[~mask]).all()
+        ds = None
+
+
+@pytest.mark.parametrize('method', _CIRCLE_WEIGHTED_REFERENCES)
 @pytest.mark.parametrize('weights', [
     # Same column offsets in separated rows, and a different row with the same count.
     [[0, 1, 0, 1, 0], [1, 0, 1, 0, 0], [0, 0, 0, 0, 0],
@@ -18983,6 +19074,44 @@ def test_focal_grouped_weight_positions_and_exact_mass(tmp_path, method, weights
             ds = gdal.Open(str(result.path))
             np.testing.assert_array_equal(ds.ReadAsArray(), expected)
             np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(), np.isfinite(expected)*255)
+            ds = None
+
+
+@pytest.mark.parametrize('method', _CIRCLE_WEIGHTED_REFERENCES)
+@pytest.mark.parametrize('size', [3, 5, 7])
+@pytest.mark.parametrize('pattern', ['gaussian', 'rings', 'levels', 'gap'])
+def test_focal_repeated_weight_rows_exact_bits_across_strips(tmp_path, method, size, pattern):
+    radius = size // 2
+    y, x = np.indices((size, size)) - radius
+    if pattern == 'gaussian':
+        weights = np.exp(-(x*x + y*y) / (2*1.25**2))
+    elif pattern == 'rings':
+        weights = radius + 1 - np.maximum(abs(y), abs(x))
+    elif pattern == 'levels':
+        weights = 1 + (x + 2*y) % 3
+    else:
+        # Equal rows with an internal gap and a near-match in the middle.
+        weights = np.where(x == 0, 0., 1. + (x % 3))
+        weights[radius, 0] = math.nextafter(weights[radius, 0], math.inf)
+
+    values = np.resize(np.array([1.e16, .125, -1.e16, -.25, 0., 7., -3.]), (35, 9))
+    values[31:33, 4] = -9999.
+    valid = values != -9999.
+    path = create_raster(tmp_path/'repeated.tif', values, crs='EPSG:3857')
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        for circle in (False, True):
+            kernel = np.where(x*x+y*y <= radius**2, weights, 0.) if circle else weights
+            options = (dict(window_type='circle_metres', radius_metres=radius)
+                       if circle else dict(window_size=size))
+            expected = _CIRCLE_WEIGHTED_REFERENCES[method](values, valid, kernel.tolist())
+            result = raster_focal_statistics(source, 1, method=method, weights=kernel.tolist(), **options)
+            ds = gdal.Open(str(result.path))
+            actual = ds.ReadAsArray()
+            mask = np.isfinite(expected)
+            np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(), mask*255)
+            np.testing.assert_array_equal(actual[mask].view(np.uint64), expected[mask].view(np.uint64))
+            assert np.isnan(actual[~mask]).all()
             ds = None
 
 

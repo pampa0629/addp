@@ -4,6 +4,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+(cd "$ROOT_DIR" && python3 -m unittest scripts/test/dev-metrics-certificates_test.py)
 LOCK_SCRIPT="${ROOT_DIR}/scripts/dev/lifecycle-lock.sh"
 BUILD_SCRIPT="${ROOT_DIR}/scripts/dev/build-identity.sh"
 PORT_SCRIPT="${ROOT_DIR}/scripts/dev/ports.sh"

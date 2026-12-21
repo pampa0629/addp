@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 type runnerTestRegistry struct{ tenantIDs []uint }
@@ -37,5 +38,51 @@ func TestSourceSyncRunnerKeepsOwnerSourcesIndependent(t *testing.T) {
 
 	if len(meta.tenants) != 1 || meta.tenants[0] != 7 || len(model.tenants) != 1 || model.tenants[0] != 7 || len(standard.tenants) != 1 || standard.tenants[0] != 7 || len(service.tenants) != 1 || service.tenants[0] != 7 || len(develop.tenants) != 1 || develop.tenants[0] != 7 {
 		t.Fatalf("source calls Meta=%v Model=%v Standard=%v Service=%v Develop=%v", meta.tenants, model.tenants, standard.tenants, service.tenants, develop.tenants)
+	}
+}
+
+type blockingRunnerSynchronizer struct {
+	entered chan<- struct{}
+	release <-chan struct{}
+}
+
+func (s blockingRunnerSynchronizer) SourceName() string { return "Meta" }
+
+func (s blockingRunnerSynchronizer) SyncTenant(context.Context, int64) error {
+	s.entered <- struct{}{}
+	<-s.release
+	return nil
+}
+
+func TestSourceSyncRunnerProcessesTenantsWithBoundedConcurrency(t *testing.T) {
+	tenantIDs := make([]uint, 8)
+	for index := range tenantIDs {
+		tenantIDs[index] = uint(index + 1)
+	}
+	entered := make(chan struct{}, len(tenantIDs))
+	release := make(chan struct{})
+	runner := NewSourceSyncRunner(nil, 0, runnerTestRegistry{tenantIDs: tenantIDs}, blockingRunnerSynchronizer{entered: entered, release: release})
+	done := make(chan struct{})
+	go func() {
+		runner.syncObservedTenants(context.Background())
+		close(done)
+	}()
+
+	parallel := true
+	for range 2 {
+		select {
+		case <-entered:
+		case <-time.After(time.Second):
+			parallel = false
+		}
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("source sync runner did not finish after releasing tenants")
+	}
+	if !parallel {
+		t.Fatal("source sync runner processed tenants serially")
 	}
 }

@@ -82,7 +82,7 @@ func (h *Handler) getType(c *gin.Context) {
 	if !ok {
 		return
 	}
-	typeDefinition, err := h.typeSvc.GetType(id)
+	typeDefinition, err := h.typeSvc.GetType(commonAuth.GetTenantID(c), id)
 	if err != nil {
 		commonAPI.NotFoundError(c, commoni18n.T(c, i18nkeys.MsgTypeNotFound))
 		return
