@@ -31,6 +31,8 @@ class FusionInputError(ValueError):
             'split_overlap': ('原有建筑面内部不得相交。', 'Original buildings must have disjoint interiors.'),
             'base': ('基准建筑须已通过复核，边界简单且内部互不相交。',
                      'Base buildings must be approved with simple boundaries and disjoint interiors.'),
+            'coverage': ('覆盖分析须为布尔值，候选属性不能与本次输出的 cover_* 列重名。',
+                         'Use a boolean for coverage reporting and avoid collisions with generated cover_* fields.'),
             'field': ('候选图层已含 fusion_iou、fusion_pair 或 review_reason 列。',
                       'The candidate layer already contains fusion_iou, fusion_pair or review_reason.'),
         }
@@ -88,7 +90,30 @@ def _ports(frame, accepted, reasons):
     }
 
 
-def building_fusion(input_gdf, evidence_a, evidence_b, evidence_c=None):
+def _coverage(candidates, evidence):
+    # Dissolve only inside one proposal at a time. Multiple instances can support
+    # the same roof pixels without confirming the boundary of an individual building.
+    trees = {key: shapely.STRtree(layer.array) for key, layer in zip('abc', evidence)}
+    pairs = list(combinations(trees, 2))
+    names = list(trees) + [a + b for a, b in pairs]
+    fields = {key: np.zeros(len(candidates)) for key in names}
+    if any('cover_' + key in candidates for key in fields):
+        raise FusionInputError('coverage')
+    for i, polygon in enumerate(candidates.geometry.array):
+        area = polygon.area
+        clips = {}
+        for key, tree in trees.items():
+            hits = tree.geometries[tree.query(polygon)]
+            clips[key] = shapely.union_all(shapely.intersection(hits, polygon))
+            fields[key][i] = min(1., clips[key].area / area)
+        for a, b in pairs:
+            # Roundoff in overlay can put the intersection slightly above the smaller clip.
+            shared = clips[a].intersection(clips[b]).area / area
+            fields[a + b][i] = min(fields[a][i], fields[b][i], shared)
+    return {'cover_' + key: values for key, values in fields.items()}
+
+
+def building_fusion(input_gdf, evidence_a, evidence_b, evidence_c=None, report_coverage=False):
     frames = [input_gdf, evidence_a, evidence_b]
     if evidence_c is not None:
         frames.append(evidence_c)
@@ -97,6 +122,9 @@ def building_fusion(input_gdf, evidence_a, evidence_b, evidence_c=None):
             evidence_c is not None and 'fusion_pair' in input_gdf):
         raise FusionInputError('field')
 
+    if not isinstance(report_coverage, bool):
+        raise FusionInputError('coverage')
+    coverage = _coverage(input_gdf, evidence) if report_coverage else {}
     tree = shapely.STRtree(candidates.array)
     support = [_matches(candidates.array, tree, layer.array) for layer in evidence]
     reasons = dict.fromkeys(_collisions(dict(enumerate(candidates.array))), 'overlap')
@@ -118,7 +146,7 @@ def building_fusion(input_gdf, evidence_a, evidence_b, evidence_c=None):
         if scores[i] <= .5:
             reasons[i] = 'inconsistent'
 
-    result = input_gdf.assign(fusion_iou=scores)
+    result = input_gdf.assign(fusion_iou=scores, **coverage)
     if evidence_c is not None:
         result['fusion_pair'] = pairs
     return _ports(result, [i for i in range(len(result)) if i not in reasons], reasons)
@@ -223,12 +251,15 @@ METADATA = OperatorMetadata(
         OperatorParam(name='evidence_b', type='input', data_type='GeoDataFrame', description='第二组独立分割实例面'),
         OperatorParam(name='evidence_c', type='input', data_type='GeoDataFrame', required=False,
                       description='第三组独立分割实例面，提供时按最小交并比择优选两组'),
+        OperatorParam(name='report_coverage', type='param', data_type='bool', required=False, default=False,
+                      description='统计候选面内各组覆盖比例与两两共同覆盖比例，便于筛选待复核建筑，不改变分界判定'),
     ],
     output_ports=[
         OutputPort(name='result', type='geodataframe', description='分界一致的候选面及最小交并比'),
         OutputPort(name='review', type='geodataframe', description='需核对的原候选面及原因', is_default=False),
     ],
-    notes=['各组使用同一投影，分别来自不同分割结果。实例编号只在本图层有效。'],
+    notes=['各组使用同一投影，分别来自不同分割结果。实例编号只在本图层有效。',
+           '开启覆盖分析后，cover_a、cover_b 为各组比例，cover_ab 为同位置共同覆盖比例。第三组同理。多栋粘连也可能高覆盖。'],
     use_cases=['核对不同采样倍率或旋转方向下的建筑分界'],
     workflow_example={'id': 'fuse', 'operator': 'building_fusion', 'depends_on': ['fit', 'east', 'west'],
                       'params': {'input_gdf': {'$ref': 'fit', 'port': 'result'},
