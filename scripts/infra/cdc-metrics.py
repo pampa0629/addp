@@ -150,7 +150,7 @@ def product_password(component, kind, env):
     return password
 
 
-def run(action, scope, kind, env):
+def run(action, scope, kind, env, *, rotation=None):
     state = state_directory(env,scope,kind)
     prefix = PREFIXES[kind]
     enabled = env.get(prefix+'_ENABLED','false')
@@ -180,7 +180,7 @@ def run(action, scope, kind, env):
 
         if action == 'recover':
             if not (state/'compose.json').exists(): return 'not installed; recovery skipped'
-            return source.recover(component,config,ip,port,material,component.unchanged)
+            return source.recover(component,config,ip,port,material,component.unchanged,rotation=rotation)
         image = source.build(source_inputs(kind))
         component.unchanged()
         sources.write(owner,json.dumps(expected,sort_keys=True))

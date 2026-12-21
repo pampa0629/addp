@@ -151,7 +151,7 @@ func changeBatch(nextCursor string, hasMore bool, changes ...commonClient.MetaDa
 	}
 }
 
-func openCatalogServiceTestDB(t *testing.T) *gorm.DB {
+func openCatalogServiceTestDB(t testing.TB) *gorm.DB {
 	t.Helper()
 	dsn := fmt.Sprintf("file:catalog-service-%s?mode=memory&cache=shared", t.Name())
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})

@@ -181,11 +181,11 @@ func TestIntegrationPostgresProductionMetadataSerialization(t *testing.T) {
 	}, func(tx *gorm.DB) error {
 		repo := repository.NewTaskRepository(tx)
 		versions := []production.EngineVersion{{EngineID: int64(sources.Paths[0].EngineID), Version: 1}}
-		if err := repo.RecordTargetCommit(ctx, lease, locator, sources, false, nil, versions); err != nil {
+		if err := repo.RecordTargetCommit(ctx, lease, locator, sources, false, "", nil, versions); err != nil {
 			return err
 		}
 		clockSample = commitSample.Add(time.Second)
-		return repo.RecordTargetCommit(ctx, lease, locator, sources, false, nil, versions)
+		return repo.RecordTargetCommit(ctx, lease, locator, sources, false, "", nil, versions)
 	})
 	var stored execution.TaskExecution
 	if err := db.First(&stored, item.ID).Error; err != nil {

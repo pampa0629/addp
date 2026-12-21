@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/addp/common/dataitem/authorizationfacts"
 	plugin "github.com/addp/common/engine/plugin"
 	"github.com/addp/common/execution"
 	"github.com/addp/common/production"
@@ -26,6 +27,7 @@ const (
 // a public execution output. A created preparation alone does not prove an
 // initial business DataItem or a successful execution.
 type TargetProduction struct {
+	CreatedTableDigest   string                         `json:"created_table_digest,omitempty"`
 	TargetEngineVersion  int64                          `json:"target_engine_version,string"`
 	SchemaVersion        string                         `json:"schema_version"`
 	TenantID             int                            `json:"tenant_id"`
@@ -82,6 +84,9 @@ func DecodeTargetProduction(value interface{}) (TargetProduction, error) {
 		}
 	default:
 		return result, fmt.Errorf("unknown production phase")
+	}
+	if result.CreatedTableDigest != "" && (!result.CreatedAndCommitted || !authorizationfacts.ValidItemFingerprint(result.CreatedTableDigest)) {
+		return result, fmt.Errorf("invalid created table digest")
 	}
 	if result.CreatedAndCommitted && (result.Phase != TargetProductionCommitted || result.Preparation != plugin.TableTargetCreated) {
 		return result, fmt.Errorf("creation commit evidence contradicts production phase or operation")

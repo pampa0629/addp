@@ -7573,6 +7573,9 @@ const docTemplatetransfer = `{
                 "created_and_committed": {
                     "type": "boolean"
                 },
+                "created_table_digest": {
+                    "type": "string"
+                },
                 "execution_id": {
                     "type": "string"
                 },
