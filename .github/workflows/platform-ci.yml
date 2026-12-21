@@ -1671,6 +1671,7 @@ jobs:
 
       - name: Install Chromium for ${{ matrix.name }} Playwright tests
         if: matrix.playwright == true
+        shell: bash --noprofile --norc ../../.github/actions/prepare-frontend-gate/playwright-ubuntu.sh {0}
         working-directory: ${{ matrix.module }}/frontend
         run: npx playwright install --with-deps chromium
 

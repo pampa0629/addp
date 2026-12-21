@@ -388,3 +388,31 @@ func int64String(value int64) string {
 	encoded, _ := json.Marshal(value)
 	return string(encoded)
 }
+
+func TestAssetTypeFieldsUseTenantVisibleTypes(t *testing.T) {
+	db := consumerTestDB(t)
+	if err := db.Exec("CREATE TABLE asset.type_field_schemas (id INTEGER PRIMARY KEY, type_id INTEGER, field_key TEXT, sort_order INTEGER)").Error; err != nil {
+		t.Fatal(err)
+	}
+	authServer := authtest.NewTenantUserAuthContextServer(t, "7", map[string][]string{"Bearer consumer": {"asset.management.read", "asset.entry.read"}})
+	defer authServer.Close()
+	router := SetupRouter(db, authServer.URL, assetservice.NewAssetService(db, nil, nil), modulelifecycle.NewStandalone("asset"))
+	for _, tenant := range []int64{0, 7, 8} {
+		def := models.TypeDefinition{TenantID: tenant, Name: "Dataset", Code: "dataset"}
+		if err := db.Create(&def).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec("INSERT INTO asset.type_field_schemas (type_id,field_key) VALUES (?, 'orders')", def.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		resp := consumerRequest(t, router, http.MethodGet, "/api/v1/asset/assets/type-fields/"+int64String(def.ID), "")
+		var fields []models.TypeFieldSchema
+		want := 1
+		if tenant == 8 {
+			want = 0
+		}
+		if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &fields) != nil || len(fields) != want {
+			t.Errorf("type owner %d: status=%d body=%s", tenant, resp.Code, resp.Body.String())
+		}
+	}
+}
