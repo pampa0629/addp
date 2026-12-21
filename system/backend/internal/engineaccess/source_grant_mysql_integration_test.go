@@ -47,6 +47,15 @@ func TestSourceGrantWriterAgainstMySQL(t *testing.T) {
 	repo := mysqlSourceGrantRepository(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
+	// A PostgreSQL business table does not imply a PostgreSQL IAM store.
+	// No verifier is registered here. Unsupported stores must not contact it.
+	created := productionBindingReceipt(7, 2)
+	created.CreatedTableDigest = strings.Repeat("a", 64)
+	if proof, err := (&Service{repository: repo}).verifyCreatorTable(ctx, &preparedProduction{
+		engineType: "postgresql", receipt: created.ProductionEvidence(),
+	}); err != nil || proof != "" {
+		t.Fatalf("unsupported creator origin affected MySQL grants: %q, %v", proof, err)
+	}
 	request := testFulfillmentRequest()
 	catalogPath, _, err := request.encode()
 	if err != nil {

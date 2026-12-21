@@ -3705,29 +3705,30 @@ func TestRunnerAgainstPostgres(t *testing.T) {
 	checkStage := func(version int) {
 		t.Helper()
 		var actual, publisher, approval, assigned int
-		var dirty, jpeg, html, writeAction bool
+		var dirty, jpeg, html, writeAction, creator bool
 		err := db.QueryRow(`SELECT version,dirty,
  (SELECT count(*) FROM system.role_permissions rp JOIN system.permissions p ON rp.permission_id=p.id JOIN system.roles r ON rp.role_id=r.id WHERE p.permission_key='service.query_access.update' AND r.role_key='tenant.service_publisher'),
  (SELECT count(*) FROM system.permissions WHERE permission_key='system.engine_access_grant.approve' AND status='active' AND tenant_customizable AND NOT delegable),
  (SELECT count(*) FROM system.role_permissions rp JOIN system.permissions p ON rp.permission_id=p.id WHERE p.permission_key='system.engine_access_grant.approve'),
  position('''jpeg''' in pg_get_functiondef('system.valid_source_file_composition(jsonb,jsonb,bigint)'::regprocedure))>0,
  position('''html''' in pg_get_functiondef('system.valid_source_file_composition(jsonb,jsonb,bigint)'::regprocedure))>0,
- (SELECT position('overwrite' in pg_get_constraintdef(oid))>0 FROM pg_constraint WHERE conrelid='system.engine_access_grants'::regclass AND conname='engine_access_grant_action')
- FROM system.schema_migrations`).Scan(&actual, &dirty, &publisher, &approval, &assigned, &jpeg, &html, &writeAction)
-		if err != nil || actual != version || dirty || publisher != 1 || jpeg != (version >= 356) || html != (version >= 357) || approval > 1 || (approval == 1) != (version >= 358) || assigned != 0 || writeAction != (version >= 358) {
-			t.Fatalf("stage=%d actual=%d dirty=%v publisher=%d html=%v approval=%d assigned=%d write=%v err=%v", version, actual, dirty, publisher, html, approval, assigned, writeAction, err)
+ (SELECT position('overwrite' in pg_get_constraintdef(oid))>0 FROM pg_constraint WHERE conrelid='system.engine_access_grants'::regclass AND conname='engine_access_grant_action'),
+ EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='system.engine_access_grants'::regclass AND conname='creator_grant_origin')
+ FROM system.schema_migrations`).Scan(&actual, &dirty, &publisher, &approval, &assigned, &jpeg, &html, &writeAction, &creator)
+		if err != nil || actual != version || dirty || publisher != 1 || jpeg != (version >= 356) || html != (version >= 357) || approval > 1 || (approval == 1) != (version >= 358) || assigned != 0 || writeAction != (version >= 358) || creator != (version >= 359) {
+			t.Fatalf("stage=%d actual=%d dirty=%v publisher=%d html=%v approval=%d assigned=%d write=%v creator=%v err=%v", version, actual, dirty, publisher, html, approval, assigned, writeAction, creator, err)
 		}
-		t.Logf("version=%d publisher=%d html=%t approval=%d assigned=%d write=%t", version, publisher, html, approval, assigned, writeAction)
+		t.Logf("version=%d publisher=%d html=%t approval=%d assigned=%d write=%t creator=%t", version, publisher, html, approval, assigned, writeAction, creator)
 	}
-	for i, name := range []string{"000355_service_query_access.up.sql", "000356_jpeg_file_composition.up.sql", "000357_html_file_grants.up.sql"} {
+	for i, name := range []string{"000355_service_query_access.up.sql", "000356_jpeg_file_composition.up.sql", "000357_html_file_grants.up.sql", "000358_table_write_grants.up.sql"} {
 		_, through := migrationFilesBeforeAndThrough(t, name)
 		if err := (&Runner{DSN: dsn, FS: through, Root: DefaultMigrationsRoot, RequireCompleteHistory: true}).Run(ctx); err != nil {
 			t.Fatal(err)
 		}
 		checkStage(355 + i)
 	}
-	if err := CheckPostgresSystemStartup(ctx, db); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("database=357 required=%d dirty=false", catalog.LatestVersion)) {
-		t.Fatalf("startup must reject the clean pre-write catalog: %v", err)
+	if err := CheckPostgresSystemStartup(ctx, db); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("database=358 required=%d dirty=false", catalog.LatestVersion)) {
+		t.Fatalf("startup must reject the clean pre-creator catalog: %v", err)
 	}
 	previous, _ := migrationFilesBeforeAndThrough(t, catalog.Names[len(catalog.Names)-1])
 	if err := (&Runner{DSN: dsn, FS: previous, Root: DefaultMigrationsRoot}).Run(ctx); err != nil {
@@ -3738,9 +3739,9 @@ func TestRunnerAgainstPostgres(t *testing.T) {
 	if err := runner.Run(ctx); err != nil {
 		t.Fatalf("upgrade previous release: %v", err)
 	}
-	checkStage(358)
+	checkStage(int(catalog.LatestVersion))
 	if err := CheckPostgresSystemStartup(ctx, db); err != nil {
-		t.Fatalf("startup after table grant migration: %v", err)
+		t.Fatalf("startup after creator grant migration: %v", err)
 	}
 	t.Run("existing source needs exactly the active revision", func(t *testing.T) {
 		var registration, connection int64

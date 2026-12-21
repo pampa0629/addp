@@ -47,7 +47,7 @@ const inspectionSourceAggregationCTEs = `, sources AS (
  CASE WHEN count(DISTINCT approval_mode) = 1 THEN min(approval_mode) ELSE 'mixed' END AS approval_mode,
  CASE WHEN bool_or(expiry_mode = 'until_revoked') THEN 'until_revoked' ELSE 'at_time' END AS expiry_mode,
  CASE WHEN bool_or(expiry_mode = 'until_revoked') THEN NULL ELSE max(expires_at) END AS expires_at
- FROM observed_grants GROUP BY position, catalog_path, node_recursive, recipient_type, recipient_id, action
+ FROM observed_grants GROUP BY CASE WHEN approval_mode='table_creator' THEN request_id END, position, catalog_path, node_recursive, recipient_type, recipient_id, action
 ), source_sets AS (
  SELECT position, sum(grant_count) AS grant_count, max(granted_at) AS granted_at,
  CASE WHEN bool_or(expiry_mode = 'until_revoked') THEN 'until_revoked' ELSE 'at_time' END AS expiry_mode,

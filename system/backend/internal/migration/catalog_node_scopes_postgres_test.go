@@ -64,10 +64,16 @@ func TestCatalogNodeScopesForwardMigrationAgainstPostgres(t *testing.T) {
 		}
 		return func() {
 			check(beforeUpgrade, plugin.FileDirectoryPath(engines["ftp"], "existing"), false, "read", "")
-			grants := func() string {
+			grants := func(before359 bool) string {
 				t.Helper()
 				var snapshot string
-				if err := db.QueryRow(`SELECT jsonb_agg(to_jsonb(g) ORDER BY request_id)::text
+				// v359 adds a nullable provenance column. Require its presence and
+				// a null value on every legacy row, alongside all original columns.
+				row := "to_jsonb(g)"
+				if before359 {
+					row += " || jsonb_build_object('creator_origin_id', NULL)"
+				}
+				if err := db.QueryRow(`SELECT jsonb_agg(`+row+` ORDER BY request_id)::text
 					FROM system.engine_access_grants g WHERE tenant_id=$1`, tenant).Scan(&snapshot); err != nil {
 					t.Fatal(err)
 				}
@@ -93,7 +99,7 @@ func TestCatalogNodeScopesForwardMigrationAgainstPostgres(t *testing.T) {
 				return snapshot
 			}
 			checkOriginal()
-			saved := grants()
+			saved := grants(true)
 			runner := NewRunner(os.Getenv("ADDP_SYSTEM_POSTGRES_TEST_DSN"))
 			var current grantActor
 			var applied string
@@ -102,7 +108,7 @@ func TestCatalogNodeScopesForwardMigrationAgainstPostgres(t *testing.T) {
 					t.Fatal(err)
 				}
 				checkOriginal()
-				if grants() != saved {
+				if grants(false) != saved {
 					t.Fatal("migration changed existing Grants")
 				}
 				if pass == 0 {
@@ -116,7 +122,7 @@ func TestCatalogNodeScopesForwardMigrationAgainstPostgres(t *testing.T) {
 				}
 			}
 			check(beforeUpgrade, plugin.FileDirectoryPath(engines["ftp"], "stale"), false, "read", "engine_access_grant_actor")
-			if grants() != saved {
+			if grants(false) != saved {
 				t.Fatal("rejected stale actor changed existing Grants")
 			}
 			iceberg := engines["iceberg_rest"]

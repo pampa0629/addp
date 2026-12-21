@@ -24753,6 +24753,9 @@ const docTemplatesystem = `{
                 "catalog_request_id": {
                     "type": "string"
                 },
+                "creator_origin_id": {
+                    "type": "string"
+                },
                 "engine_id": {
                     "type": "string",
                     "example": ""
