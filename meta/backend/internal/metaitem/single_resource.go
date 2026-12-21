@@ -17,12 +17,25 @@ type SingleResourceInput struct {
 	Format      string
 }
 
-// ResolveSingleResourceItem uses the same bounded structure proof as a
-// directory scan for a self-contained GLB. A leaf cannot claim siblings.
+// ResolveSingleResourceItem applies the directory model parsers with a
+// candidate set restricted to the observed leaf. External refs remain unproven.
 func ResolveSingleResourceItem(ctx context.Context, input DirectoryResolveInput, file StorageFileRef) *DetectedItem {
-	if input.StructureReader != nil && format.DetectFormat(file.Path, nil) == format.FormatGLB {
+	if input.StructureReader != nil {
 		input.EngineCatalogPathFor = func(string) plugin.EngineCatalogPath { return file.EngineCatalogPath }
-		return resolveStructuredExchangeModelItem(ctx, input, file, nil, format.FormatGLB)
+		input.ModelReferenceFiles = nil
+		f := format.DetectFormat(file.Path, nil)
+		switch {
+		case isExchangeModelFormat(f):
+			return resolveStructuredExchangeModelItem(ctx, input, file, nil, f)
+		case f == format.FormatOBJ:
+			if items := resolveOBJResourceItems(ctx, input, []StorageFileRef{file}); len(items) == 1 {
+				return items[0]
+			}
+		case f == format.FormatGLTF:
+			if items := resolveGLTFManifestItems(ctx, input, []StorageFileRef{file}); len(items) == 1 {
+				return items[0]
+			}
+		}
 	}
 	return InferSingleResourceItem(file)
 }
