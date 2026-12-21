@@ -1788,8 +1788,9 @@ jobs:
           cache: false
       - name: Install native NFS server
         run: |
-          sudo apt-get update
-          sudo apt-get install -y nfs-kernel-server nfs-common
+          ubuntu=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get update "${ubuntu[@]}" --error-on=any -o APT::Get::List-Cleanup=false
+          sudo apt-get install "${ubuntu[@]}" -y nfs-kernel-server nfs-common
       - name: Run NFS deterministic gate
         run: make test-common-nfs-unit
       - name: Run NFS publication gate
@@ -2442,8 +2443,9 @@ jobs:
           cache: false
       - name: Install native build dependencies
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends cmake ninja-build bison flex patch libssl-dev
+          ubuntu=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get update "${ubuntu[@]}" --error-on=any -o APT::Get::List-Cleanup=false
+          sudo apt-get install "${ubuntu[@]}" -y --no-install-recommends cmake ninja-build bison flex patch libssl-dev
       - name: Verify the native scanner and Runtime
         run: make test-engines-duckdb-postgres-scanner
 

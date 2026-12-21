@@ -1919,11 +1919,27 @@ class BuildRegistrationTest(unittest.TestCase):
         for workflow, job, step, packages in (
             ("platform-ci", "ai-workflow-tests", "Install GDAL system libraries",
              ["-y", "gdal-bin", "libgdal-dev", "pkg-config"]),
+            ("platform-ci", "raster-mosaic-runtime-tests", "Install GDAL system libraries",
+             ["-y", "gdal-bin", "libgdal-dev", "pkg-config"]),
+            ("platform-ci", "geopython-workflow-tests", "Install GDAL system libraries",
+             ["-y", "gdal-bin", "libgdal-dev", "libhdf5-dev", "libnetcdf-dev", "libaec-dev",
+              "build-essential", "pkg-config", "unixodbc", "odbc-mdbtools"]),
+            ("platform-ci", "supermap-workflow-core-tests", "Prepare C++ protocol dependencies",
+             ["-y", "cmake", "nlohmann-json3-dev"]),
+            ("platform-ci", "document-workflow-tests", "Install Document native system libraries",
+             ["-y", "--no-install-recommends", "libfontconfig1", "libcairo2", "libcups2t64",
+              "libdbus-1-3", "libnspr4", "libnss3", "libsm6", "libx11-6", "libxext6",
+              "libxinerama1", "libxrender1", "libxcb1", "libxslt1.1", "libgpgme11t64", "libgpgmepp6t64"]),
+            ("release-and-t2-gates", "common-nfs-publication", "Install native NFS server",
+             ["-y", "nfs-kernel-server", "nfs-common"]),
+            ("release-and-t2-gates", "duckdb-postgres-scanner", "Install native build dependencies",
+             ["-y", "--no-install-recommends", "cmake", "ninja-build", "bison", "flex", "patch", "libssl-dev"]),
             ("release-and-t2-gates", "common-postgres", "Prepare PostgreSQL snapshot client",
              ["-y", "--no-install-recommends", "postgresql-client"]),
         ):
             source = (SCRIPT.parents[2] / f".github/workflows/{workflow}.yml").read_text()
-            target = source.split(f"  {job}:\n", 1)[1].split(f"      - name: {step}\n", 1)[1]
+            job_body = re.split(r"(?m)^  [a-z0-9-]+:$", source.split(f"  {job}:\n", 1)[1], maxsplit=1)[0]
+            target = job_body.split(f"      - name: {step}\n", 1)[1]
             script = textwrap.dedent(target.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
             with self.subTest(job=job), tempfile.TemporaryDirectory() as directory:
                 sudo = Path(directory) / "sudo"

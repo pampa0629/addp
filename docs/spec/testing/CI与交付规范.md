@@ -92,6 +92,8 @@ Platform consistency 在 PR 合并引用上先检出合成提交和双亲（深�
 
 完整 Platform consistency 通过 `make test-platform-checks` 首先执行 `make test-common-frontend`，使用根 Node 版本，失败即终止该作业。本地可用同一入口单独验证共享前端契约。纯文档快检按已有选路执行。PR、主线推送和有基线的定时检查复用文档 T0 与书稿的纯变更判定，命中时不分配 Frontend CI registration Runner，原文档或书稿门禁照常执行。混入前端或 CI 输入时仍校验前端登记。System Cleanup PG实际消费Hosted唯一观察器，须经 `ADDP_T2_INPUT_FILES` 登记观察器／支持／机器契约；改名同步真消费者，无旧别名。
 
+Platform CI 和 Release/T2 直接用 APT 安装原生依赖时，更新和安装都只读取 Runner 的 `ubuntu.sources`，不改系统源。保留包签名校验，索引更新或安装失败即退出，不执行依赖该步骤的测试。
+
 前端矩阵和 System IAM 的 Workbench 浏览器在安装 Chromium 时，Playwright 的系统依赖仅使用 Ubuntu Runner 自带的 `ubuntu.sources`。保留签名校验、完整依赖和更新失败退出，安装结束即清理临时 APT 配置。
 
 PR 自动触发并选中前端登记时，登记按 PR 分组，前端矩阵按 PR 和模块分组。同组新作业到达时取消旧作业。新矩阵未选中的模块不会触发替换。手工重跑、主线推送、定时和手工派发按运行 ID 隔离，其他门禁保留各轮结果。
