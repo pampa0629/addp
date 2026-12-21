@@ -70,25 +70,23 @@ TPI、TRI 及粗糙度沿[DEM 高程准入][doc1]，显式带及单位，限北�
 
 输入任意正尺寸，仅完整有效 3×3 计算，否则 NoData。含一格 halo 读 ≤512×512，原网格单波段 Float64／NaN，metre，经 COG 保存。
 
-按原生类型保高差至最终舍入。非有限或非零下溢为零失败，无效邻域的极值不触发结果错误。无半径、多尺度、平滑、标准化或分类。[地形指标验收](../testing/scenarios/DEM曲率与地形指标.md)
+原生高差与抵消保精确值至最终舍入。非有限或非零下溢为零失败，无效邻域极值不报结果错。无半径、多尺度、平滑、标准化或分类。[地形指标验收](../testing/scenarios/DEM曲率与地形指标.md)
 
 ### DEM 地形位置指数（TPI）
 
 `raster_tpi(input_raster, band, elevation_unit)` 为中心减其余八点等权均值，再换算米。正为较高、负为较低。平地、倾斜面和鞍点均可为零，不自动判山脊谷地。
 
-保精确原生高差与抵消，最终一次舍入。无标准化 TPI。
-
 ### DEM 地形崎岖度（TRI）
 
 `raster_tri(input_raster, band, elevation_unit)` 只实现 Riley TRI。中心与其余八点差的平方和开方，换算米，不除以 8 或去趋势。平地为 0，倾斜面通常为正。[GDAL Riley TRI](https://gdal.org/en/stable/programs/gdaldem.html#tri)
 
-精确累计高差平方和二进制单位，最终根才舍入，保相邻 64 位微差。
+精确累计平方和与二进制单位，开方才舍入，保相邻 64 位微差。
 
 ### DEM 地形粗糙度（Roughness）
 
 `raster_roughness(input_raster, band, elevation_unit)` 取九点极差换算米，无半差或去趋势。平地 0，倾斜面通常为正。[GDAL Roughness](https://github.com/OSGeo/gdal/blob/v3.8.4/apps/gdaldem_lib.cpp#L2467-L2488)
 
-原生排序和精确差值只作最终舍入，保可表示的非零次正规数，COG 最近邻。
+按原生值排序，保可表示的非零次正规数，COG 最近邻。
 
 ### 填挖方
 
@@ -122,13 +120,11 @@ TPI、TRI 及粗糙度沿[DEM 高程准入][doc1]，显式带及单位，限北�
 
 ### DEM 单观察点可视域
 
-`raster_viewshed(input_raster, band, elevation_unit, observer_xy, observer_height_m, target_height_m, radius_metres)` 共用[两点通视](#dem-两点通视)的 DEM、单位、定位和逐格规则。观察点须在半开范围且高程有效。`radius_metres` 有限正实数，拒布尔、字符串、null。
+`raster_viewshed(input_raster, band, elevation_unit, observer_xy, observer_height_m, target_height_m, radius_metres)` 沿[两点通视](#dem-两点通视)的 DEM、单位、定位、地表及逐格遮挡规则。观察点须在半开范围且高程有效。半径限有限正实数，拒布尔、字符串和 null。
 
-用原仿射及单位精确比平方距，半径含边界，无吸附或 epsilon。原网格单波段 Byte，0 遮挡、1 可见、2 无法判定、NoData 255。半径外及目标高程无效写 255。目标中心恰与观察点重合为 1，同格其他中心按实际路径。无有效目标可全 NoData，观察点仍须有效。
+目标取原生高程加 `target_height_m`。按原仿射和单位以精确有理数比平方距，含圆周，不吸附、不加 epsilon、不用舍入后中心作差。原网格单波段 Byte，0 遮挡、1 可见、2 无法判定。半径外或无效目标为 NoData 255，可全 NoData。目标中心与观察点重合为 1，同格其他中心按实际路径。
 
-目标用原生高程加 target_height_m，[两点通视](#dem-两点通视)的格边角和遮挡优先级保持。精确有理比较，不用已舍入中心作差。
-
-读 256×256、最多缓存 4 片，写 ≤512×512。逐格走射线，无全图射线矩阵，成本随目标数及路径长增长。失败即时关删私有结果，COG 最近邻。Native 独立格交核全图／mask、半径 ULP 边界、重合／子像元、贴地／边角、NoData、单位、64 位、跨块、COG 与失败。仅单观察点，沿用两点通视的地表模型。[可视域 Hosted](../testing/scenarios/DEM通视与可视域.md#dem-单观察点可视域独立-hosted-验收)
+读 256×256、最多缓存 4 片，写 ≤512×512。逐格走射线，无全图射线矩阵，成本随目标数及路径长增长。失败即时关删私有结果，COG 最近邻。Native 独立格交核全图／mask、半径 ULP 边界、重合／子像元、贴地／边角、NoData、单位、64 位、跨块、COG 与失败。仅单观察点。[可视域 Hosted](../testing/scenarios/DEM通视与可视域.md#dem-单观察点可视域独立-hosted-验收)
 
 ## D8 水文分析
 
@@ -156,13 +152,13 @@ TPI、TRI 及粗糙度沿[DEM 高程准入][doc1]，显式带及单位，限北�
 
 ### 汇流计数、面积与权重
 
-`raster_flow_accumulation_d8(input_raster, band, measure='count')` 显式选择方向波段，无需高程单位。
+`raster_flow_accumulation_d8(input_raster, band, measure='count')` 只需显式方向波段，不需高程。读源前仅接受小写 `count`（默认）或 `area`。两者均拒计数 >2^53−1。
 
-`count` 不计自身，A→B→C 得 0、1、2，开放终点保上游量。无单位，>2^53−1 失败，全无效成功。各终点计数＋1 的和须等于有效格数。无高程、径流或派生河网输入。
+`count` 不计自身，A→B→C 得 0、1、2，开放终点保上游量。无单位，全无效成功。各终点计数加自身后的总和等于有效格数。无高程、径流或派生河网输入。
 
-`measure` 只收精确小写 `count`（默认）和 `area`，读源前校验。`area=(count+1)×S` 含自身，S=横纵步长绝对值之积×水平单位因子²。A→B→C 得 S、2S、3S，单格出口为 S。单位 `m2`，只计投影格面积。
+`area=(count+1)×S` 含自身。投影格面积 S（`m2`）为横纵步长绝对值之积乘水平单位因子²。A→B→C 得 S、2S、3S，单格出口为 S。
 
-S 用精确比例转有限正 Float64，全无效仍验 S 和网格，最终溢出失败，计数上限仍适用。独立逐源核全图／mask 和出口面积守恒（有浮点容差），保 count 与双语回归。吸附仅收未加权 count。
+S 用精确比例转有限正 Float64，全无效仍验 S 和网格，最终溢出失败。独立逐源核全图／mask 和出口面积守恒（有浮点容差），保 count 与双语回归。吸附仅收未加权 count。
 
 `raster_flow_accumulation_weighted_d8(input_raster, weights_raster, band, weights_band)` 沿[方向图与多源输入][doc2]，有限非负权重保合法零。
 
@@ -220,15 +216,15 @@ S 用精确比例转有限正 Float64，全无效仍验 S 和网格，最终溢�
 
 无单位，非河网有效 0，空河网和全无效可成功，级别／量级 ≤2^53−1。无编号、矢量、剪枝或自动阈值。Native 独立递归核 Strahler、逐源核 Shreve 与出口守恒，并验汇合、断流、双语拒绝及 COG。
 
-`raster_distance_to_stream_d8(input_raster, stream_raster, band, stream_band)` 沿[方向图与多源输入][doc2]校验整图及连续性。
+下列距离与 HAND 均按[方向图与多源输入][doc2]验全图和连续性，沿下游取首次河网命中。河网为有效 0，未达或无效写 NoData，空河网或全无效通过准入后输出全 NoData。
 
-取下游首次河网命中的中心间距离，河网为 0，边界非零照常前行。未达路径及终点为 NoData，空河网／全无效验准入后全 NoData。
+`raster_distance_to_stream_d8(input_raster, stream_raster, band, stream_band)` 取中心间距离，边界非零方向继续前行。
 
 单位 metre，沿流长步长，反向拓扑传播可达距离与补偿和，累计不可表示失败。无高差、成本、三维／测地或自动输入。Native 逐源核首次命中、覆盖、三单位、矩形对角、空域、断流和 COG／异步失败。
 
 `raster_hand_d8(input_raster, stream_raster, elevation_raster, band, stream_band, elevation_band, elevation_unit)` 另按[DEM 准入][doc1]提供同网格、同覆盖高程，可为负。
 
-全图按原高程核每条边下游 ≤ 当前，逆坡失败，无容差或修正。填洼方向须配一致高程，混用逆坡即拒。原高程减首次命中的河网高程后转米。河网及等高为有效 0，未达和无效为 NaN。空河网／全无效校验后全 NoData。
+全图按原高程逐边核下游 ≤ 当前，含填洼后的方向。逆坡即拒，无容差或修正。原高程减命中河网高程再转米，等高为有效 0，NoData 为 NaN。
 
 原生整数精确比和作差，浮点取原值，最终 Float64。非有限或正差下溢为零失败。仅垂直高差，无沿程、水深、水位、淹没或水动力。Native 独立逐源核基准、平坦、未达、mask、三单位、64 位微差、逆坡、双语拒绝、COG 和失败清理。[HAND 原始研究](https://www.sciencedirect.com/science/article/pii/S0022169411002599)
 
@@ -252,21 +248,19 @@ S 用精确比例转有限正 Float64，全无效仍验 S 和网格，最终溢�
 
 ### 地形湿度指数 TWI
 
-`raster_twi(input_raster, slope_raster, band, slope_band, slope_unit)` 显式选汇流面积和坡度实数数据波段，必填 `slope_unit=degree/percent`。面积波段须声明 `m2` 且计自身，沿 `raster_flow_accumulation_d8(measure='area')`。坡度已有单位须一致，缺单位取显式值。无外部算法或水文来源推断。
+`raster_twi(input_raster, slope_raster, band, slope_band, slope_unit)` 与 SPI 共用下列条件。
 
-TWI 与 SPI 均须同网格、米制北向无旋转方形，拒未应用的 scale/offset。水平因子不改面积的 m² 口径。
+- 显式选实数数据波段和 `slope_unit=degree/percent`，坡度有单位须一致。面积须声明 `m2`、计自身，沿 `raster_flow_accumulation_d8(measure='area')`。同网格、米制北向无旋转方形，拒未应用的 scale/offset。水平因子只换算边长 d，不改变面积 A。
+- 取 `a=A/d`，百分比令 tanβ=坡度/100，角度须 0≤β<90°。逐源拒非正面积、负坡度和非法角度，即使另一源无效。仅算共同有效格，不设小值阈值，无可算格全 NaN。
+- 保原值和米制宽度精确比，用 80 位 Decimal 有界三角级数，最终转 Float64，非有限或非零下溢失败。512×512 分块，仅块内去重。同网格单波段 Float64／NaN，清 scale/offset 与色表，沿 COG。
 
-TWI 取 `a=A/d`（d 为米制边长）和 `ln(a/tanβ)`。百分比令 tanβ=坡度/100，角度须 0≤β<90°。逐源有效域中面积 ≤0、负坡度或非法角度均失败，即使另一源无效。只算共同有效且坡度 >0，零坡度为 NoData，极小非零无阈值，无可算格为全 NaN。
-
-两者保原值及米制宽度精确比，以 80 位 Decimal 的有界三角级数计算，最终转 Float64，非有限或非零下溢失败。按 512×512 分块，仅块内去重，同网格单波段 Float64／NaN，清 scale/offset 与色表，沿 COG。TWI 对数也用 80 位 Decimal，保负值和合法零，单位 `1`。
+TWI 以 80 位 Decimal 算 `ln(a/tanβ)`，保负值和合法零，单位 `1`。零坡度写 NoData，不推断外部算法或水文来源。
 
 无多流向、土壤透水率、降雨、湿地识别或重算输入。[SAGA TWI](https://saga-gis.sourceforge.io/saga_tool_doc/9.12.0/ta_hydrology_20.html) 的宽度与零坡度以本契约为准。Native 核独立对数、坡度两单位、水平单位、64 位面积、覆盖、跨块及双语拒绝。[测试场景](../testing/scenarios/Manager与空间成果.md#地形湿度指数-twi-独立-hosted-验收)
 
 ### 水流功率指数 SPI
 
-`raster_spi(input_raster, slope_raster, band, slope_band, slope_unit)` 共用 [TWI](#地形湿度指数-twi) 的面积、坡度、网格、逐源检查和精度。取 `(A/d)×tanβ`，A 含自身、单位 m²，d 为米制边长。
-
-仅共同有效处算，零坡度得有效 0，无阈值，无共同有效格为全 NaN。输出单位 metre。
+`raster_spi(input_raster, slope_raster, band, slope_band, slope_unit)` 沿 [TWI](#地形湿度指数-twi) 共用条件算 `a×tanβ`，单位 metre。零坡度得有效 0。
 
 SPI 表达地形潜在侵蚀倾向，无实际功率、侵蚀量或泥沙量。不引入降雨、土壤、流量、多流向、对齐或新权限。[SAGA SPI](https://saga-gis.sourceforge.io/saga_tool_doc/9.0.0/ta_hydrology_21.html) 的宽度与零坡度以本契约为准。[测试场景](../testing/scenarios/Manager与空间成果.md#水流功率指数-spi-独立-hosted-验收)
 

@@ -4,24 +4,11 @@
 
 ## 核心结论
 
-数据类型比文件格式更高层：
-
-- `data type` 回答“这个 data item 在用户观感和平台处理上是什么”。
-- `format` 回答“这个 data item 或资源使用什么格式编码”。
-
-二者是多对多语义中的常见一对多落点：
-
-- 一个数据类型可以由多种格式承载，例如 `table` 可以来自 CSV、TSV、Parquet、Shapefile、GeoJSON、数据库表、JSON 记录集合。
-- 一个格式也可能根据内容结构落到不同数据类型，例如 JSON 可以是 table、document 或 container。
-- 数据库表、动态 schema 记录集合、graph 等引擎原生 item 可以没有文件格式，但仍必须有数据类型。
+`data_type` 决定如何理解与处理数据项，`format` 描述编码。两者多对多。例如 `table` 可由 CSV、Parquet、Shapefile 或 JSON 记录集合承载，JSON 也可表示文档。引擎原生表、动态 schema 集合和图可无文件格式，仍须有数据类型。
 
 ## 数据类型
 
-数据类型是对一类 data item 的高层抽象。它们通常具备相似的数据特征、内容读取方式、处理手段和治理方式。
-
-ADDP 只维护一套稳定的数据类型和类型信息语义。各模块不得按自己的展示、扫描或读写习惯重新发明平行的数据类型边界；具体代码结构、接口契约和字段落点见规范层文档。
-
-当前基础数据类型与 `common/datatype/data_type.go` 一致，共 10 种具体类型及 `unknown`：
+数据特征、读取、处理与治理相近的数据项共用同一类型及类型信息。模块不得按展示或读写方式另立类型。`common/datatype/data_type.go` 定义 10 种具体类型及 `unknown`。
 
 | 数据类型 | 含义 | 典型处理方式 |
 |---|---|---|
@@ -39,11 +26,9 @@ ADDP 只维护一套稳定的数据类型和类型信息语义。各模块不得
 
 ### 当前支持汇总
 
-本表按当前内置实现汇总数据类型、引擎和文件格式的关系。格式清单来自 [内置插件加载入口](../../common/format/builtin/init.go)及各格式包的 `Descriptor()`；按默认 `data_type` 归类，并明确 JSON、PLY 的内容分类结果。逐格式的 `layout` 与限制见[内置数据类型与文件格式规范](../spec/addp内置数据类型与文件格式规范.md#总览)。新增或调整内置格式时，两处汇总须同步更新。
+按[内置插件](../../common/format/builtin/init.go)的 `Descriptor()` 默认类型归类，JSON、PLY 另列内容判定结果。变更时同步[内置格式总览](../spec/addp内置数据类型与文件格式规范.md#总览)的布局和限制。注册仅确认身份，扫描、预览、读写须核对应 Provider、Reader、Writer 及专题契约。Excel、GeoTIFF、GeoParquet、JSON Lines 分别用 `excel`、`tiff`、`parquet`、`json`。
 
-“内置格式”表示已注册稳定格式身份，不代表已完整实现扫描、预览、读取和写出；具体能力以已注册 plugin 的 provider / reader / writer 接口及专题规范为准。格式 ID 也不等于文件后缀：Excel 工作簿使用 `excel`，GeoTIFF 使用 `tiff`，GeoParquet 使用 `parquet`，JSON Lines 使用 `json`。
-
-表中的引擎列举来源示例，不是完整引擎清单。数据库、动态 schema、键值和图引擎可以产生原生 data item；对象存储和文件存储引擎只提供文件 / 对象内容承载，最终 data type 仍由格式识别、格式 provider 和扫描结果决定。GeoPython Workflow、Spark Workflow、Math Workflow、Jupyter 等计算 / 脚本引擎不作为 data item 的原生存储来源列入本表。
+表中仅列来源示例。文件与对象引擎提供存储，类型由格式识别、Provider 与扫描确认。GeoPython、Spark、Math Workflow 及 Jupyter 等计算或脚本引擎不列作原生存储。
 
 | 数据类型 | 原生 / 承载引擎示例 | 当前内置格式与容器 child | 说明 |
 |---|---|---|---|
@@ -59,88 +44,32 @@ ADDP 只维护一套稳定的数据类型和类型信息语义。各模块不得
 | `gaussian_splat` | 文件 / 对象承载：NFS、S3、MinIO。当前没有专用原生高斯泼溅 catalog 引擎。 | `splat`、`ksplat`；3DGS 型 `ply` 按内容归类，含受支持的 SuperSplat 压缩 PLY。 | 高斯泼溅虽然通常由 PLY vertex 或 splat record 承载，但每条记录表示可渲染高斯基元，不是普通点云采样点；尺度、旋转、不透明度、球谐颜色等进入 `type_info.gaussian_splat`，格式私有事实进入 `format_info.<format>`。 |
 | `unknown` | 文件 / 对象承载：NFS、S3、MinIO；其他存储扫描中无法判断内容语义的叶子也可落为 `unknown`。 | `unknown`、`mongodb_extended_jsonl`。 | `unknown` format 提供原始二进制兜底。`mongodb_extended_jsonl` 是 MongoDB Canonical Extended JSON Lines 的专用导出编码身份，descriptor 默认 data type 为 unknown，当前不提供通用 table / document reader 或 writer；这不改变源 MongoDB collection 的 table 语义。 |
 
-未计入上述内置清单的范围：`kmz` 只有 fallback 扩展名 / MIME 识别，未加载内置格式 plugin；RDF / GraphML / GEXF、Revit RVT / 3MX / SLPK、Potree、SPZ、RAR / TAR 等仍是规范示例或后续方向。`postgres` / `mysql` 格式常量也不等于已注册文件格式；原生数据库表、键值和图数据可以没有文件 `format`。下文的“典型来源”用于解释类型边界，当前实现范围以上表及逐格式规范为准。
+[KMZ](../spec/builtin-formats/表格与矢量交换.md#kmz-单主文件只读) 已注册为单文件容器，只读自包含归档，唯一成员须为根目录 KML 文件。RDF、GraphML、GEXF、Revit RVT、3MX、SLPK、Potree、SPZ、RAR 和 TAR 仅作示例或后续方向。`postgres`、`mysql` 常量也不代表已注册文件格式。
 
 ### table
 
-`table` 是所有表格型 data item 的通用数据类型。
+按行列消费的 CSV、TSV 和记录型 JSON 归 `table`。MongoDB collection 是动态 schema 的 JSON/BSON 记录集合，保留引擎原生术语。Iceberg REST Catalog 表同属原生表。
 
-典型来源：
-
-- 数据库表。
-- CSV / TSV。
-- 严格记录集合型 JSON，例如顶层对象数组。
-- GeoJSON FeatureCollection。
-- Shapefile。
-- Parquet / ORC / Avro。
-- Iceberg REST Catalog 的原生表。
-- MongoDB collection 等动态 schema 的 JSON/BSON 记录集合。
-
-CSV 和 JSON 虽然有文本属性，但只要平台把它们作为行列数据处理，就应归为 `table`。文本属性属于文件格式或读取方式，不应把 CSV 放进 `document`。
-
-MongoDB collection 是动态 schema 的 JSON/BSON 记录集合容器。它既不是关系型数据库表，也不是 PDF / DOCX 这类以阅读和正文提取为主的 document；在 ADDP 当前语义中，它按记录集合归入 `table`，同时保留 collection 作为引擎原生 catalog 术语。具体 attributes 落点、采样结构推断和索引事实归属见规范层文档。
-
-JSON 默认按 `document` 兜底；只有内容事实能严格证明它是记录集合时才升级为 `table`。当前 JSON 明确支持顶层对象数组和 JSON Lines 记录集合。GeoJSON `FeatureCollection.features` 是独立 `geojson` 格式，不再作为 `json` 格式的空间结构分支。`{"data":[...]}`、`{"rows":[...]}` 等结构是否作为 table，需要先补规范再实现，不能用字段名或习惯做隐式猜测。
-
-JSON / GeoJSON 也不默认具备空间能力。只有实际记录里发现 GeoJSON geometry 结构，或字段值可被严格解析为 WKB / EWKB 几何时，才写入 `capabilities.spatial`。后端只表达 `data_type=table + capabilities.spatial` 这样的横切能力组合，不新增“空间表”数据类型；Manager 前端可以据此选择“表格 + 空间”的渲染方式。
+- JSON 默认 `document`，只将严格记录集合（顶层对象数组、JSON Lines）识别为表。不得按 `{"data":[...]}` 或 `{"rows":[...]}` 猜测。`FeatureCollection.features` 由独立 `geojson` 格式处理。
+- JSON／GeoJSON 实际记录含 GeoJSON geometry 或字段可严格解析为 WKB／EWKB 时，才附 `capabilities.spatial`，供 Manager 叠加空间展示。
 
 ### document
 
-`document` 是以阅读、正文提取和片段检索为主的 data item。
-
-典型来源：
-
-- PDF。
-- Word / WPS / RTF / Markdown / 纯文本。
-- 配置文件或嵌套 JSON 文档。
-- 文档型数据库中的单条阅读型记录。
-
-`document` 只说明用户如何理解和消费该 item，不等于后端已经能完整解析正文。DOC、DOCX、RTF、WPS 都保留各自的稳定格式事实；Manager 可只提供 raw content 或 range content，由浏览器端统一 Office renderer 解释内容。旧式 DOC / WPS 与 RTF 的浏览器预览以正文可读为目标，不承诺替代 WPS Office 或 Microsoft Word 的高保真版式渲染。
+以阅读、正文提取和片段检索为主，含配置、嵌套 JSON 或单条阅读型记录。分类不保证后端能解析全文。DOC、DOCX、RTF、WPS 各保留格式身份，Manager 可只供原件或 Range，由浏览器 Office renderer 统一解释。旧 DOC、WPS 和 RTF 仅承诺正文可读。
 
 ### media
 
-`media` 是以视觉、音频或视频消费为主的 data item。
-
-典型来源：
-
-- 图片：JPEG / PNG / GIF / TIFF / WebP / BMP / SVG / AVIF / HEIC / GeoTIFF。
-- 栅格镶嵌数据集：由 manifest、index、leaf COG 和 overview COG 组成的 raster mosaic。
-- 视频：MP4 / MOV / MKV / AVI / WebM 等容器格式。
-- 音频：MP3 / WAV / FLAC / AAC / OGG 等音频格式。
-
-图片、视频、音频之间的差异属于媒体类型信息，不新增基础数据类型。
-
-媒体文件的容器格式、编码格式和横切能力应分层表达。视频编码、音频编码、帧率、采样率、码率、轨道数等细粒度事实暂不作为媒体主事实；GeoTIFF、带 GPS 的图片等空间语义也不新增“空间图片”或“视频数据”数据类型。具体字段归属见规范层文档。
+图片、视频和音频以媒体信息区分。容器、编码与横切能力分层。音视频编码、帧率、采样率、码率和轨道数暂不作主事实。GeoTIFF 与 GPS 图片另记空间能力。栅格镶嵌由 manifest、index、leaf COG 和 overview COG 组成。
 
 ### container
 
-`container` 表示 item 内部包含子对象或子资源。
-
-典型来源：
-
-- Excel。
-- SQLite。
-- GeoPackage。
-- ZIP / RAR / TAR。
-
-容器是数据类型，不是内容布局。大多数容器文件外层仍是单资源 item，内部对象作为容器 child 摘要表达。
+`container` 表示子对象关系，外层通常仍是单资源（如 Excel、SQLite、GeoPackage、ZIP），内部对象记为 child 摘要。
 
 ### graph
 
-`graph` 表示节点、边和关系结构数据。
+图以整体为查询、采样、预览与治理单元。原生图通常无需文件解码。Neo4j label、relationship type、RDF class 和推断的结构簇供 Manager 或 Graph 展示与筛选，不另设类型。
 
-典型来源：
-
-- Neo4j graph item。
-- RDF。
-- GraphML / GEXF。
-- 图结构 JSON。
-
-图结构既可以来自引擎原生查询，也可以来自文件格式。引擎原生图数据通常不经过文件格式解码。
-
-graph 的核心是节点和关系。Neo4j label、relationship type、RDF class 或采样推断出的结构簇，都是图结构的分组、分类或投影视角，不是比 graph 更底层的独立 data type。平台可以在 Manager 或 Graph 模块中按这些视角展示和筛选，但 graph item 本身仍表示一个可被查询、采样、预览和治理的图整体。
-
-通用 graph 类型信息只描述结构摘要，例如节点形状、关系形状、连接模式、属性结构和计数。实际节点样本、路径探索结果、图算法结果和前端图组件数据属于读取、查询或 Graph 模块能力，不进入 graph 的通用类型信息。
+类型信息只记节点与关系形状、连接模式、属性和计数。节点样本、路径探索、算法结果及组件数据归读取、查询或 Graph。
 
 ### cad
 
@@ -150,51 +79,17 @@ CAD entity 可在查询界面投影为行，也可经显式导入转换为 GIS G
 
 ### model_3d
 
-`model_3d` 是所有三维模型型 data item 的通用数据类型。
+网格、倾斜摄影、BIM 和分块场景由 `type_info.model_3d.model_kind` 区分，建议值 `mesh_scene`、`photogrammetry_scene`、`bim_model`、`tiled_scene`、`generic`。格式组织、构件、LOD、纹理与空间参考按布局、格式私有信息、类型摘要和空间能力分层，示例见[文件格式](#文件格式)。
 
-典型来源：
-
-- GLB / glTF 单体或多资源模型。
-- OBJ / STL / PLY 等网格模型。
-- 单 OSGB 模型文件。
-- OSGB 倾斜摄影场景。
-- 3D Tiles 分块三维场景。
-- IFC / Revit 等 BIM / 参数化建筑模型。
-
-`model_3d` 不只表示普通网格模型，也覆盖倾斜摄影、BIM 构件模型和分块三维场景。子形态通过 `type_info.model_3d.model_kind` 表达，第一版取值建议为 `mesh_scene`、`photogrammetry_scene`、`bim_model`、`tiled_scene`、`generic`。单个 `.osgb` 文件使用 `format=osgb`，一套 OSGB 倾斜摄影场景使用 `format=osgb_scene`；二者和 Revit / IFC 都不新增独立 data type。它们的格式组织、构件属性、LOD、纹理、空间参考和原生摘要分别进入 layout、`format_info.<format>`、`type_info.model_3d` 和 `capabilities.spatial`。
-
-三维模型的预览数据、转换产物、缩略图、瓦片化结果、构件查询结果不进入 `type_info.model_3d`。Manager 应基于已入库 item 和标准 attributes 选择内容读取或派生预览能力。
+Manager 根据入库项和标准 attributes 选择原内容或派生预览。转换产物、缩略图、瓦片和构件查询结果不得写入类型摘要。
 
 ### point_cloud
 
-`point_cloud` 是所有点云型 data item 的通用数据类型。
-
-典型来源：
-
-- LAS / LAZ。
-- COPC。
-- PCD。
-- 点云型 PLY。
-- XYZ / PTS / PTX 等文本点云。
-- EPT / Potree 等 whole-scope 点云数据集。
-- E57 等多站扫描集合。
-
-点云虽然可以被展开成 x/y/z、intensity、classification 等列，但用户和平台的主要消费方式是点云抽样、三维预览、空间范围、点属性、LOD 和分块读取，因此不应仅因“可列化”而归为 `table`。点属性摘要进入 `type_info.point_cloud` 或 `capabilities.statistics`；真实点样本、抽稀点集和可视化瓦片属于内容读取或 Manager 派生产物，不写入 attributes。
+点云以抽样、三维预览、空间范围、点属性、LOD 和分块读取为主。可展开成坐标、强度或分类列的文本点云（如 XYZ、PTS、PTX）仍按点云理解。属性摘要进 `type_info.point_cloud` 或 `capabilities.statistics`，真实样本、抽稀点集和瓦片归内容读取或 Manager 派生，不写 attributes。
 
 ### gaussian_splat
 
-`gaussian_splat` 是三维高斯泼溅型 data item 的通用数据类型。
-
-典型来源：
-
-- 3D Gaussian Splatting PLY。
-- `.splat`。
-- `.ksplat`。
-- `.spz`。
-
-高斯泼溅与普通点云的共同点是都可以由大量 vertex-like 记录组成；关键区别是高斯泼溅的每个记录不是采样点，而是带尺度、旋转、不透明度和视角相关颜色的可渲染高斯基元。因此它不能归入 `point_cloud`，也不应走 `model_3d` 的 mesh / GLB 转换路线。
-
-PLY 是内容敏感格式：同一个 `format=ply` 可以根据 header 分别落为三种 data type：
+高斯基元具备尺度、旋转、不透明度与视角相关颜色，使用专用渲染，既不作普通采样点，也不转 mesh／GLB。`format=ply` 按 header 分三类。
 
 - `element face` 数量大于 0：`data_type=model_3d`，`format=ply`，`format_info.ply.layout=mesh`。
 - 没有 face，且具备受支持的传统 3DGS 属性组合，或 SuperSplat 压缩 PLY 的 `chunk` element 与 `packed_position` / `packed_rotation` / `packed_scale` / `packed_color` vertex 属性：`data_type=gaussian_splat`，`format=ply`，`format_info.ply.layout=gaussian_splat`；完整判定规则见 [PLY 专题](../spec/builtin-formats/PLY与高斯泼溅.md#ply)。
@@ -204,55 +99,27 @@ PLY 是内容敏感格式：同一个 `format=ply` 可以根据 header 分别落
 
 ### unknown
 
-`unknown` 用于暂未识别或暂不接入的数据。
-
-`unknown` 不是失败状态，而是平台对资源保持可管理、可检索、可下载的兜底语义。后续探测能力增强后，可以重新扫描并升级为更具体的数据类型。
-
-`file` 不是基础数据类型。文件、对象、目录、bucket、prefix、root 等只表示 catalog / storage 形态；路径、名称、大小、MIME、etag、hash、last_modified 等事实属于 storage 或 catalog 标准字段。无法判断内容语义时，data item 使用 `data_type=unknown`，不得新增 `data_type=file` 或 `type_info.file`。
+未识别或暂未接入的项保留 `data_type=unknown`，可管理、检索、按权限下载和重新扫描。文件、对象、目录、bucket、prefix 和 root 归 catalog／storage，路径、名称、大小、MIME、etag、hash、last_modified 沿用标准字段，禁设 `data_type=file` 或 `type_info.file`。
 
 ## 文件格式
 
-文件格式回答 item 或资源的编码方式，例如：
+完整清单见[当前支持汇总](#当前支持汇总)。下表按 `format` 对照 `data_type` 与 `layout`，同一类型可有不同组成。
 
-- `csv`、`tsv`
-- `json`
-- `geojson`
-- `parquet`、`orc`、`avro`
-- `shapefile`
-- `sqlite`、`geopackage`
-- `excel`
-- `zip`、`rar`
-- `pdf`、`wps`
-- `jpeg`、`png`、`tiff`
-- `glb`、`gltf`、`obj`、`stl`、`fbx`、`ifc`、`osgb`、`osgb_scene`、`s3m`、`3dtiles`
-- `las`、`laz`、`copc`、`e57`、`pcd`、`xyz`、`ept`
-
-文件格式不等于数据类型，也不等于内容布局：
-
-- Shapefile = `data_type=table` + `layout=multi` + `format=shapefile` + `capabilities.spatial`。
-- GeoJSON = `data_type=table` + `layout=single` + `format=geojson`，当 feature 实际包含 geometry 时再附加 `capabilities.spatial`。
-- GeoTIFF = `data_type=media` + `layout=single` + `format=tiff` + `capabilities.spatial`。
-- Raster mosaic = `data_type=media` + `layout=whole` + `format=raster_mosaic` + `capabilities.spatial`。
-- 业务矢量瓦片集 = `data_type=media` + `layout=single` + `format=pmtiles` + `capabilities.spatial`；PMTiles v3 header、层级与压缩信息进入 `format_info.pmtiles`。
-- Excel = `data_type=container` + `layout=single` + `format=excel`。
-- Iceberg REST Catalog 原生表 = `data_type=table` + `layout=single` + `format=iceberg`。
-- GLB = `data_type=model_3d` + `layout=single` + `format=glb`。
-- glTF = `data_type=model_3d` + `layout=multi` + `format=gltf`，`.gltf` manifest 为 primary ref，`buffers[].uri` / `images[].uri` 中命中的本地相对资源作为 related refs。
-- OBJ / STL / FBX = `data_type=model_3d` + `layout=single` + 对应 `format`，普通单体网格语义由 `model_kind=mesh_scene` 表达；三者均可生成 GLB 快显。
-- IFC = `data_type=model_3d` + `layout=single` + `format=ifc`，BIM 语义由 `model_kind=bim_model` 表达；识别和轻量 attributes 由 Meta 完成，GLB 快显通过 `model3d_workflow.ifc_to_glb` 专用 operator 生成。
-- PLY mesh = `data_type=model_3d` + `layout=single` + `format=ply`，由 `element face` 判定为网格模型。
-- PLY point cloud = `data_type=point_cloud` + `layout=single` + `format=ply`，没有 face 且不满足高斯泼溅字段组合。
-- PLY / SPLAT / KSPLAT Gaussian Splat = `data_type=gaussian_splat` + `layout=single` + `format=ply|splat|ksplat`，PLY 由 header 中的高斯基元属性判定，SPLAT / KSPLAT 由格式身份判定，均不转换为 GLB。
-- 3D Tiles = `data_type=model_3d` + `layout=whole` + `format=3dtiles`，`tileset.json` 作为 manifest ref，分块场景语义由 `model_kind=tiled_scene` 表达；1.0 / 1.1 版本差异写入 `format_info.3dtiles`，不拆分 data type。
-- S3M = `data_type=model_3d` + `layout=whole` + `format=s3m`，ADDP 产物统一以 `config/scene.scp` 作为 manifest ref；旧版 XML SCP + `.s3m` 与新版 JSON SCP + `.s3mb` 的差异写入 `format_info.s3m.manifest_encoding` 和 `tile_extension`，不拆分 data type。
-- OSGB = `data_type=model_3d` + `layout=single` + `format=osgb`，表示单个 `.osgb` 文件；浏览器快显通过转换后的 GLB artifact 实现。
-- OSGB Scene = `data_type=model_3d` + `layout=whole` + `format=osgb_scene`，表示由 `metadata.xml` 和 `Data/` 组织的一套倾斜摄影场景，倾斜摄影语义可由 `model_kind=photogrammetry_scene` 表达。
-- LAS / LAZ = `data_type=point_cloud` + `layout=single` + `format=las|laz`，CRS 和空间范围进入 `capabilities.spatial`。
-- COPC = `data_type=point_cloud` + `layout=single` + `format=copc`，作为分块点云文件接入，点数、bounds、scale / offset 等轻量摘要进入 `type_info.point_cloud`，COPC profile、压缩信息和 Info VLR 摘要进入 `format_info.copc`。
-- E57 = `data_type=point_cloud` + `layout=single` + `format=e57`，读取 header 和预算内 XML section 后写入 scan collection 摘要。
-- PCD = `data_type=point_cloud` + `layout=single` + `format=pcd`，PCD header 中的 fields、points、width / height 和 data encoding 进入点云摘要与 `format_info.pcd`。
-- XYZ = `data_type=point_cloud` + `layout=single` + `format=xyz`，表示无标准 header 的文本点云；第一阶段只做预算内采样摘要，不把文本列化为 `table`。
-- EPT = `data_type=point_cloud` + `layout=whole` + `format=ept`，`ept.json` 作为 manifest ref；manifest 级结构摘要通过 scope 点云 provider 写入 `type_info.point_cloud`、`format_info.ept` 和可解析的空间能力。
+| 格式 | 类型／布局 | 组成或能力边界 |
+|---|---|---|
+| `shapefile`、`geojson` | table／multi、single | 前者具备空间能力，后者按实际几何判定。 |
+| `tiff`（GeoTIFF）、`pmtiles` | media／single | 均具空间能力。矢量瓦片集 v3 header、层级和压缩进 `format_info.pmtiles`。 |
+| `raster_mosaic` | media／whole | 空间镶嵌数据集。 |
+| `excel`、`iceberg` | container、table／均 single | 工作簿与 Iceberg REST Catalog 原生表分别识别。 |
+| `glb`、`obj`、`stl`、`fbx` | model_3d／single | 后三者为 mesh_scene，均可生成 GLB 快显。 |
+| `gltf` | model_3d／multi | 主引用为 .gltf manifest，只收 `buffers[].uri`、`images[].uri` 命中的本地相对资源。 |
+| `ifc` | model_3d／single | bim_model。Meta 识别并提取轻量摘要，`model3d_workflow.ifc_to_glb` 生成快显。 |
+| `ply`、`splat`、`ksplat` | single | PLY 依[头部判据](#gaussian_splat)区分网格、点云与高斯，SPLAT 和 KSPLAT 固定为高斯。 |
+| `3dtiles`、`s3m` | model_3d／whole | tiled_scene。前者以 `tileset.json` 为 manifest，1.0／1.1 进 `format_info.3dtiles`。ADDP 的 S3M 产物以 `config/scene.scp` 为 manifest，XML SCP + .s3m 与 JSON SCP + .s3mb 分记 `format_info.s3m.manifest_encoding` 和 `tile_extension`。 |
+| `osgb`、`osgb_scene` | model_3d／single、whole | 单文件转 GLB 快显，倾斜摄影场景由 `metadata.xml` 和 `Data/` 组成。 |
+| `las`、`laz`、`copc` | point_cloud／single | LAS／LAZ 的 CRS 和范围进空间能力。COPC 为分块点云，点数、bounds、scale／offset 进类型摘要，profile、压缩和 Info VLR 进 `format_info.copc`。 |
+| `e57`、`pcd`、`xyz` | point_cloud／single | E57 读 header 与预算内 XML 形成多站摘要。PCD 的 fields、points、宽高及编码进点云摘要与 `format_info.pcd`。XYZ 无标准头，仅预算内采样。 |
+| `ept` | point_cloud／whole | scope Provider 依据 `ept.json` 写 manifest 级 `type_info.point_cloud`、`format_info.ept` 及可解析空间能力。 |
 
 ## 类型信息与格式信息
 
@@ -269,11 +136,7 @@ PLY 是内容敏感格式：同一个 `format=ply` 可以根据 header 分别落
 | `point_cloud` | point_cloud_kind、点数、点格式、维度列表、三维包围盒、scale / offset、颜色 / intensity / classification 能力 |
 | `gaussian_splat` | representation、splat_count、opacity / scale / rotation / spherical harmonics 能力、三维包围盒 |
 
-这些 type info 是结构事实，不是内容数据，也不是格式私有信息。文档正文、表格样本、图片缩略图、原始二进制、视频流、图节点样本等必须通过 content reader、sample reader、query provider 或业务模块结果表达，不写入 `type_info`。
-
-每个 data type 只有一类通用 info。格式、引擎和扫描实现只负责提供事实；具体如何写入 attributes 由规范层定义。
-
-格式信息是某个具体文件格式才有的描述：
+格式、引擎和扫描只提供事实。下表列格式私有信息，与类型摘要分别存放。
 
 | 文件格式 | 格式信息示例 |
 |---|---|
@@ -285,53 +148,21 @@ PLY 是内容敏感格式：同一个 `format=ply` 可以根据 header 分别落
 | `zip` | compression_method、entry_count、encrypted |
 | `ifc` | schema identifiers、schema version、entity count、entity type counts |
 
-类型信息不等于内容数据。`table info` 描述字段、行数、主键等元数据；表格样本、文档原文片段、图片缩略图、原始二进制内容等属于内容读取能力。
-
-空间、时间、统计、提取、语义、分区、索引等是横切事实，不新增为基础 data type，也不塞进某个 type info。具体落点见元数据 attributes 规范。
-
-内容读取访问索引不是 data type、本体类型信息或格式私有信息；它只描述如何更快定位内容窗口，例如表格稀疏行索引。
+样本、原文、缩略图、视频流或原始字节由 content reader、sample reader、query provider 或业务模块提供，不写类型摘要。稀疏行索引等只加速定位，单列为 `access_index`。
 
 ## 格式能力
 
-格式能力描述平台能否识别某种内容编码、能否获取对应数据类型信息、能否读取样本或连续内容，以及能否执行写出或传输。格式能力不决定最终 data item 边界；最终 item 由数据项识别和 Meta 扫描上下文共同确认。
+格式插件声明身份与探测、single／multi／whole 布局、主引用、相关引用和 manifest。按实现提供类型与格式信息、样本、文本片段、缩略图、原件和范围读取、横切候选事实，以及 Transfer 批量读写、相关引用写入和提交边界。
 
-格式能力可以覆盖：
-
-- 格式身份：稳定格式 ID、名称、默认数据类型。
-- 格式探测：扩展名、MIME、magic bytes、内容签名。
-- 布局能力：single / multi / whole、primary ref、related refs 规则、manifest 规则。
-- 元信息能力：数据类型信息和格式信息。
-- 内容读取能力：样本、文本片段、缩略图、原始内容、范围内容。
-- 横切能力事实：spatial、temporal、statistics、extraction 等候选事实。
-- transfer 相关能力：批量读写、related refs 写入、提交边界。
-
-格式能力不负责：
-
-- 构造 engine reader。
-- 接收 `engine_id` 后反向访问存储。
-- 最终决定 data item 边界。
-- 直接写 `meta_item.attributes`。
-- 返回 Manager 或 Frontend 专用展示协议。
+插件不构造引擎 Reader，不凭 `engine_id` 回访存储，不裁定最终数据项、不直接写 `meta_item.attributes`，也不返回 Manager 或前端专用协议。
 
 ## 格式身份与格式识别
 
-`format identity` 定义“平台支持的这个格式是谁”。它是静态注册事实。
+- **Identity** 静态注册 ID、名称、默认类型与能力。
+- **Detection** 根据文件名、MIME、magic bytes、内容签名、片段和引用上下文给出候选。Meta detector 结合布局与现场确认边界，单个 .shp、.dbf 或 .shx 不能证明 Shapefile 已归并。
+- **Normalization** 归一已有字符串，未识别用 `unknown`，不得直接写裸后缀或未知字符串。
 
-`format detection` 从当前内容识别格式候选，具体输入与兜底规则见 [Format Identity 与 Format Detection](../spec/addp数据类型与格式能力规范.md#format-identity-与-format-detection)。
-
-`format normalization` 是消费已有 format-like 字符串时的归一化过程。识别不到就是 `unknown`，不能把裸后缀或未知字符串当作 format 写入系统语义字段。
-
-| 维度 | Format Identity | Format Detection |
-|---|---|---|
-| 回答的问题 | 平台支持哪些格式以及这些格式能做什么 | 当前 content 看起来是什么格式 |
-| 性质 | 静态注册事实 | 动态识别过程 |
-| 输入 | 格式注册信息 | 文件名、MIME、magic bytes、内容片段、ref 上下文 |
-| 输出 | 格式身份和能力 | 指向某个 format 的识别结果 |
-| 是否决定 item | 不决定 | 不最终决定，只给 Meta detector 提供格式候选 |
-
-Shapefile 这类 multi 格式尤其要区分：单个 `.shp/.dbf/.shx` 的识别不等于 data item 归并；最终 item 边界由 Meta detector 根据 format layout 和候选 content 上下文决定。
-
-未知扩展名文本文件不需要预先注册一个具体 format。当扩展名、MIME、内容签名和 magic bytes 都失败后，可以根据内容前缀的文本特征识别为 `format=text`；没有内容证据时保持 `unknown`。剩余 unknown 非文本内容只能作为 raw binary 兜底，不引入 `binary` data type 或 `binary` format。
+常规探测失败后，前缀有文本证据可用 `format=text`，缺证据保持 `unknown`。其余未知非文本只按原始字节兜底，不新增 binary 类型或格式。见 [Format Identity 与 Format Detection](../spec/addp数据类型与格式能力规范.md#format-identity-与-format-detection)。
 
 ## 横切能力
 
@@ -347,14 +178,7 @@ Shapefile 这类 multi 格式尤其要区分：单个 `.shp/.dbf/.shx` 的识别
 | `partitioning` | 分区字段、分区范围、分区样例 |
 | `indexing` | 空间索引、全文索引、向量索引等能力描述 |
 
-`spatial` 是典型横切能力：
-
-- PostGIS 表 = `data_type=table` + `capabilities.spatial`。
-- Shapefile = `data_type=table` + `format=shapefile` + `capabilities.spatial`。
-- GeoTIFF = `data_type=media` + `format=tiff` + `capabilities.spatial`。
-- Raster mosaic = `data_type=media` + `format=raster_mosaic` + `capabilities.spatial`。
-
-空间能力不应新增为 data type，也不应塞进某个格式私有字段。
+例如 PostGIS 表、Shapefile、GeoTIFF 和栅格镶嵌共用 `capabilities.spatial`，保留各自类型，不把空间能力写成格式私有字段。
 
 ## attributes 分层
 

@@ -174,7 +174,7 @@ Redis／MinIO 按[恢复与校验](../../scripts/infra/docs/指标中心与来�
 
 ### 9.1 标准门禁
 
-新增入口、服务、权限或数据库依赖须同次接入门禁。Owner、依赖、入口和 CI 登记沿[测试与验收规范](addp测试与验收规范.md)。按实际影响验证，分别记录未执行、失败和跳过。
+新增入口、服务、权限或数据库依赖须按[测试与验收规范](addp测试与验收规范.md)同步登记 Owner、依赖和 CI。按[标准入口](addp测试与验收规范.md#三标准入口)选门禁，分记未执行、失败和跳过。
 
 | 层级 | 主要验证内容 | 现有标准入口 |
 | --- | --- | --- |
@@ -185,19 +185,19 @@ Redis／MinIO 按[恢复与校验](../../scripts/infra/docs/指标中心与来�
 | T4 | 正式 System/Gateway/User/Service 身份和真实 SDK/exporter/页面闭环 | 已登记 `platform-node-metrics` Hosted suite |
 | T5 | 生产安装/停用/升级、真实 OS 权限、资源预算与发布 | 对应 Release suite，不能以本地或 Hosted Linux 替代 |
 
-按[标准入口](addp测试与验收规范.md#三标准入口)选择工作区及 Owner 门禁。部署选择与清单导出用 `make test-dev-lifecycle`。本地先以 `bash scripts/infra/status.sh` 核映射，仅用 `addp_test`、`addp_iam_test`，不接管个人 Infra 或另建库。
+部署选择与清单导出用 `make test-dev-lifecycle`。本地先以 `bash scripts/infra/status.sh` 核映射，仅用 `addp_test`、`addp_iam_test`，不接管个人 Infra 或另建库。
 
 核心故障覆盖：未部署所有观测设施、仅部署部分、单来源故障、中心故障与恢复、配置/凭据错误、进程重启和地址变化、配额/窗口缺失、跨上下文越权、预算耗尽及退出零残留。生产 HA、规模和全平台容量必须另有证据，不能从设计默认值推断。
 
 ### 9.2 Hosted 身份与操作范围
 
-正式入口为 [platform-node-metrics](testing/scenarios/平台观测与语义生命周期.md#platform-node-metrics)，按 `node_metrics_case` 选择 [Hosted workflow](../../.github/workflows/online-t4-gates.yml) 的用例。身份沿[节点控制面的隔离身份](testing/scenarios/平台观测与语义生命周期.md#节点控制面的隔离身份例外)。一次性 Hosted Linux 中经三员 Bootstrap 创建临时平台系统管理员，以真实密码／MFA 登录，浏览器校验后等自然 TOTP 周期，只登录一次，失败停。无个人身份、Token 注入、改时钟或拦截业务 API，Prometheus 用独立最小身份。
+从 [Hosted workflow](../../.github/workflows/online-t4-gates.yml) 以 `node_metrics_case` 选择 [platform-node-metrics](testing/scenarios/平台观测与语义生命周期.md#platform-node-metrics)。按[隔离身份](testing/scenarios/平台观测与语义生命周期.md#节点控制面的隔离身份例外)在一次性 Linux 经三员 Bootstrap 建临时平台系统管理员。真实密码／MFA 登录一次，浏览器校验后等自然 TOTP 周期，失败即停。禁个人身份、注入 Token、改时钟或拦截业务 API。Prometheus 独立最小授权。
 
 | 用途 | 获准操作与判据 |
 | --- | --- |
 | 默认回归 `regression` | 当轮主机与采集管理、26 项即时／趋势（含 TCP 当前连接）、预算 CAS 与热生效。服务摘要和 CPU／RSS 趋势只读当前实例，经真实 Console／Monitor iframe 核验。不读退出实例历史；单真实主机总览只证明该授权集合。 |
 | `engine-admission` | Infra／Business PostgreSQL 可验证临时主机关联、来源发现、批量接入、管理版本冲突与退役；禁止读取租户连接或业务 SQL。[自管引擎部署的自动接入](testing/scenarios/平台观测与语义生命周期.md#自管引擎部署的自动接入) |
-| `host-admission` | System 确认主机后，Monitor 正式拒绝采集配置，再对原主机重试。双 Owner 独立回读并退役。仅当轮新主机放行 Monitor；标准生命周期更换 Monitor 进程并注入清单 `ADDP_HOST_NODE_ID`。核验新旧实例、System 实例仍未绑定、停用时拒绝且进程资源和 Ready 正常、重新启用后同实例恢复，页面跳转／返回／刷新定位同一主机。禁止混用 macOS 与 Desktop VM 或修改个人部署、生产 IAM、已登记实例声明。[宿主绑定专项](testing/scenarios/平台观测与语义生命周期.md#清单接入后的真实进程宿主绑定) |
+| `host-admission` | System 确认主机后，Monitor 拒绝配置，再对原主机重试。双方独立回读和退役。仅放行当轮新主机，按标准生命周期更换 Monitor 进程并注入清单 `ADDP_HOST_NODE_ID`。核新旧实例、System 仍未绑定、停用拒绝而资源与 Ready 正常、重启用后同实例恢复、跳转／返回／刷新同主机。禁止混用 macOS 与 Desktop VM，禁改个人部署、生产 IAM 和登记实例声明。[宿主绑定专项](testing/scenarios/平台观测与语义生命周期.md#清单接入后的真实进程宿主绑定) |
 | `complete-comparison` | 最多等 720 秒自然采样，CPU、内存须分别覆盖连续十分钟网格；两项比较及刷新恢复三次均完整。缺样、坏网格、版本不符或超时即失败，不补样或降低完整度，不重复内存压力和故障注入。 |
 | 资源告警与 `cpu-pressure` | 仅当轮规则、事件／投递、回环 HTTPS Webhook 与临时凭据。加压前依新鲜样本定标并发布阈值。内存上限为 2 GiB 与当前可用内存 25% 的较小值；CPU 上限为 1 核与整机 25% 的较小值，单次最多 300 秒，用固定镜像，启动前核对硬配额、启动后核对 cgroup v2 `cpu.max`。验打开、释放恢复和签名重试，缺样保持由内存场景验证。禁止事后调阈值、改历史、数据库或 exporter 内容；确认／抑制、人工重投、邮件和生产满载另验。[主机资源告警](testing/scenarios/平台观测与语义生命周期.md#主机资源告警) |
 

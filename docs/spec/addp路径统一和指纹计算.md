@@ -518,87 +518,31 @@ Meta 查询 API 只读取已经扫描并持久化的 `meta_node`、`meta_item`�
 
 ### 对象存储
 
-```go
-// 示例1：对象存储文件
-engineID := uint(9)
-bucket := "addp"
-path := "image/"
-name := "开会.jpg"
-
-fullName := commonModels.JoinObjectPath(bucket, path, name)
-// fullName = "addp/image/开会.jpg"
-
-fingerprint := commonModels.GenerateItemFingerprint(engineID, fullName)
-// fingerprint = SHA256("9:addp/image/开会.jpg")
-// = "43788d99024bc40b4b7d19ed651f68014d18fa0199a1fb8d471cffb9897b67e4"
-```
+引擎 9，`JoinObjectPath("addp", "image/", "开会.jpg")` 生成 `addp/image/开会.jpg`。见[对象存储两步计算](#指纹计算两步方式)。
 
 ### 数据库表
 
-```go
-// 示例2：数据库表
-engineID := uint(2)
-schema := "public"
-table := "buildings"
-
-fullName := fmt.Sprintf("%s.%s", schema, table)
-// fullName = "public.buildings"
-
-fingerprint := commonModels.GenerateItemFingerprint(engineID, fullName)
-// fingerprint = SHA256("2:public.buildings")
-```
+引擎 2，`public.buildings` 的输入为 `2:public.buildings`。见[数据库两步计算](#指纹计算两步方式-1)。
 
 ### 文件系统
 
-```go
-// 示例3a：NFS 根目录下的文件
-engineID := uint(3)
-root := ""
-path := ""
-name := "README.md"
+引擎 3 的[文件系统两步计算](#指纹计算两步方式-2)使用 `root + path + name`。以下为传给 SHA256 的完整字符串。
 
-fullName := root + path + name
-// fullName = "README.md"
-
-fingerprint := commonModels.GenerateItemFingerprint(engineID, fullName)
-// fingerprint = SHA256("3:README.md")
-
-// 示例3b：NFS 子目录文件
-root = ""
-path = "dir1/dir2/"
-name = "users.csv"
-
-fullName = root + path + name
-// fullName = "dir1/dir2/users.csv"
-
-fingerprint = commonModels.GenerateItemFingerprint(engineID, fullName)
-// fingerprint = SHA256("3:dir1/dir2/users.csv")
-
-// 示例3c：Linux 文件系统
-root = "/"
-path = "data/image/"
-name = "开会.jpg"
-
-fullName = root + path + name
-// fullName = "/data/image/开会.jpg"
-
-fingerprint = commonModels.GenerateItemFingerprint(engineID, fullName)
-// fingerprint = SHA256("3:/data/image/开会.jpg")
-```
+| 情形 | 输入 |
+| --- | --- |
+| NFS 根 | `3:README.md` |
+| NFS 子目录 | `3:dir1/dir2/users.csv` |
+| Linux 根为 `/` | `3:/data/image/开会.jpg` |
 
 ## 十一、常见问题 (FAQ)
 
-**Q: 为什么删除便利函数？**
-A: 简化概念，统一为两步计算方式，减少函数数量和参数混淆。
-
-**Q: 如何从旧代码迁移？**
-A: 查找所有 `GenerateObjectFingerprint` 等函数调用，改为两步方式（参考上面示例）。
+**如何迁移旧便利函数？**  将 `GenerateObjectFingerprint` 等调用统一改为先组装 `full_name`，再调 `GenerateItemFingerprint`，避免参数混淆。
 
 **Q: 指纹会改变吗？**
-A: `engine_id` 与 `full_name` 都不变时，指纹不变，数据内容变化不影响它。改名、路径变化或 Engine ID 变化会改变指纹；删除后在同一引擎、同一路径下重建对象，则会得到相同指纹。ADDP 按逻辑 DataItem 授权，外部同名重建不因物理实例变化自动撤销原规则；但指纹相同不证明布局与组成边界相同，不能借 single 变 whole、根范围变化等扩大旧许可。whole 既定合法范围内增加成员属于内容更新，不改变该数据项授权身份。指纹本身不是访问许可；仍须核验当前边界、规则、主体、动作和有效期。指纹算法保持不变，不增加内容哈希或新资源 ID 作为另一套授权身份；统一目标及当前实施差距遵循[授权上下文规范 5.5.7](addp授权上下文规范.md#557-dataitem-授权的统一目标契约)。
+引擎与 `full_name` 不变则指纹不变，含内容更新和同址重建。改名、迁址或换 Engine ID 则变化。外部同名重建不自动撤销逻辑 DataItem 规则。合法 whole 范围内增员算内容更新，但 single 改 whole 或根范围变化不可扩权。仍核当前组成边界、规则、主体、动作及有效期，不另加内容哈希或 ID。见[授权上下文规范 5.5.7](addp授权上下文规范.md#557-dataitem-授权的统一目标契约)。
 
 **Q: full_name 是否需要存储？**
 A: 优先动态拼接。只有在查询性能关键时才考虑冗余存储。
 
 **Q: attributes 中还能保留旧字段吗？**
-A: 不能。旧 attributes 字段、旧分区和平铺字段不保留兼容读取或兼容写入。历史数据应删除后重新 Meta 扫描生成新结构；仍依赖旧结构的代码应尽早暴露并修正。
+不能。旧结构须按[Meta 属性规范](addp元数据attributes规范.md#meta_itemattributes-目标结构)重扫并修正消费者。

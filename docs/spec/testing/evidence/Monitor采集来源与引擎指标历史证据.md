@@ -6,7 +6,7 @@
 
 [PostgreSQL](#pg-source-history) · [共享目录限制](#pg-directory-history) · [Redis](#redis-source-history) · [MinIO](#minio-source-history) · [引擎页面](#engine-ui-history) · [统一采集与恢复](#source-lifecycle-history) · [严格证书](#source-tls-conclusions) · [七来源联合核验](#seven-sources-live-conclusions) · [最新 MinIO 发现故障](#minio-helper-label-conclusions) · [待办](#source-evidence-todos)
 
-现行契约由[运行观测规范](../../addp平台运行观测规范.md)维护，部署操作见[指标中心与来源](../../../../scripts/infra/docs/指标中心与来源.md)。本页不重复账号配方、固定查询、启动选择和私有卷规则；历史“尚未接入”“等待应用”等中间状态按后续实际结论归并。
+现行契约由[运行观测规范](../../addp平台运行观测规范.md)维护，部署操作见[指标中心与来源](../../../../scripts/infra/docs/指标中心与来源.md)。
 
 <a id="engine-coverage-20261120"></a>
 
@@ -164,17 +164,17 @@ Safari 两域六卡片／六详情实际值、主机关联及选中曲线通过�
 
 ## 最新 MinIO 发现故障：辅助容器标签（2026-11-14）
 
-**首败与原因**：正式 `addp-minio` 健康，但本地 Trace 镜像自带正式 `addp-infra/minio` 标签，直接 run/create 的 verify／build／space 辅助容器继承标签，污染唯一部署发现，来源恢复被拒绝。原唯一性检查正确，不能通过放宽来源选择、账号或数据卷约束规避。
+正式 `addp-minio` 健康。Trace 镜像的 `addp-infra/minio` 标签被 run/create 的 verify／build／space 辅助容器继承，污染唯一发现，正确拒绝恢复。不得放宽来源、账号或卷约束。
 
-**修复范围**：本地 Trace 唯一 Docker 新建入口显式覆盖当轮 project 和 `service=local-helper`，保留原专属运行／role 标签及资源参数。旧实现反例失败，修复后 225 项确定性测试、Node 语法及离线 TLS 夹具通过；**完整 `make test-monitor-traces-local-runner` 仍非零**，全局登记阻断后 System fixture Go 未运行，新的真实隔离 Trace 未验。原记录未列该修复的固定 SHA／Job，不能借旧成功记录补齐。
+Trace 统一入口显式覆盖当轮 project 和 `service=local-helper`，保留专属运行／role 标签与资源参数。旧反例失败，修复后 225 项确定性测试、Node 语法及离线 TLS 夹具通过。`make test-monitor-traces-local-runner` 仍因全局登记非零，System fixture Go 未运行。
 
-**当前恢复依据**：旧辅助容器由其原生命周期自行清理后，只读部署核验及来源状态恢复；不是尚未进入新运行的修复已经生效。受限 mTLS 核验唯一 up=1、最近一分钟四样本、观测约 11.88 秒、目标无错误，收据 `/tmp/addp-infra-minio-sampling-20261114.json` 与 `/tmp/addp-infra-minio-target-20261114.json`。没有重跑 up/recover 或个人服务。
+旧辅助容器自行清理后只读核验恢复，不能归功于新代码。未重跑 up/recover 或个人服务。受限 mTLS 核唯一 up=1、近一分钟四样本、约 11.88 秒、目标无错。收据 `/tmp/addp-infra-minio-sampling-20261114.json`、`/tmp/addp-infra-minio-target-20261114.json`。
 
 <a id="source-evidence-todos"></a>
 
 ## 后续待办与证据缺口
 
-1. Redis 修复后的正式 Hosted 全链路仍需独立证据，补专业页面、双域停采／恢复、对等存活和清理；原采样超时、`cleanup=failed` 与缺少逐指标取证保留。MinIO 本页也没有正式 Hosted 通过结论。
-2. 最新 Trace 辅助标签修复尚缺新真实隔离运行证明及固定源码／实际 Job；确定性通过和旧容器自行清理不能补成运行验收。本会话不处理该实现或无关登记问题。
-3. Desktop 原子替换可见性的上游根因／候选版本、Safari hidden／缓存和早期超时仍有未明处；后续成功样本不等于根因关闭。按对应正式排查说明另行取证，不在文档整理中加重试或回退。
-4. 原生 Linux 全宿主实机恢复、真实长期留存／删除、容量、其他集群与生产 T5 均按独立范围认定；既有个人页面或局部 CI 不扩张为这些能力已验收。
+1. Redis 待补正式 Hosted 页面、双域停采恢复、对等存活和清理。首轮采样超时、缺逐指标证据、`cleanup=failed`。MinIO 也无正式 Hosted 通过结论。
+2. Trace 辅助标签修复缺固定 SHA、实际 Job 与新隔离实跑。
+3. Desktop 原子替换可见性上游根因及候选版本、Safari hidden／缓存和早期超时仍待查，后续成功不能结案。
+4. 原生 Linux 全宿主恢复、长期留存／删除、容量、其他集群和生产 T5 另验。

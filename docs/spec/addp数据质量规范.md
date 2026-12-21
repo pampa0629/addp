@@ -2,9 +2,9 @@
 
 ## 1. 目标与边界
 
-Quality 以“质量检查方案（QualityPlan）”统一字段值检查、结构检查和业务断言。方案声明表别名及可选默认资源，执行时必须完成实际资源绑定；支持用户手动执行与 Orchestrator 调用。删除原 RuleApplication、CheckTask、DataValidationTask 的独立配置和执行路线。
+质量检查方案（QualityPlan）统一字段值、结构和业务断言。手动执行与 Orchestrator 共用[执行与授权](#4-执行与授权)。RuleApplication、CheckTask、DataValidationTask 按[替换与验证](#7-替换与验证)退出。
 
-Quality 不依赖 Catalog。方案中的目标绑定只表达检查作用域，不代表已审核的企业标准映射，不回写 Catalog，不计算落标覆盖率。Catalog 将来可以联邦展示 Quality 公开结果，但不成为配置、执行或服务启动前置。
+目标绑定只定检查范围，不证明已审核的企业标准映射，不回写 Catalog 或计算落标覆盖率。Catalog 可联邦展示公开摘要，不参与配置、执行或启动。
 
 | Owner | 事实 |
 | --- | --- |
@@ -23,7 +23,9 @@ QualityRule（质量规则）是可复用的独立主资源；QualityPlan（质�
 
 规则定义保存名称、说明、类型、约束参数及 Standard 来源，不保存实际引擎、表或字段。规则内容变化时生成不可变的 rule_revision，仅调整治理归属不生成内容修订；revision_no 与并发 version 是不同语义的字段，不设额外审批流程。方案检查项保存稳定 rule_key、rule_id、revision_no、bindings、severity 和 disabled；bindings 只保存目标表别名与实际字段，不允许覆盖规则约束。修改公共规则只产生新修订，不自动改写方案。页面展示最新修订提示，用户明确升级后按方案版本保存；被任一方案引用的规则禁止删除。
 
-方案保存名称、说明、table_bindings 与 check_items 引用集合。table_bindings 声明唯一 alias 和可选的默认 ResourceLocator；无默认目标的别名必须在执行时绑定。规则字段通过检查项声明，不要求预先选一张样例表。执行参数唯一形状为 `{"table_bindings":{"people":"ResourceLocator"}}`；只接受已声明别名，显式空值非法，未提供的别名使用已保存默认值，仍缺失则拒绝执行。参数不修改方案，也不允许覆盖规则约束、级别或固定修订。一次执行的全部目标仍须属于同一 Engine，不在定义中保存 SQL、凭据或方言连接参数。完整默认目标在保存时校验；所有实际目标在执行时重新校验表、所需字段、类型与授权。检查项引用集合与方案版本原子提交。
+方案保存名称、说明、`table_bindings` 和 `check_items`，引用集合与方案版本原子提交。每表声明唯一 alias 和可选默认 ResourceLocator，检查项声明字段，无需样例表。禁存 SQL、凭据和方言连接参数。
+
+执行只收 `{"table_bindings":{"people":"ResourceLocator"}}`。拒未知别名和显式空值，未传用默认，仍缺则拒绝。不得改方案或覆盖约束、级别和固定修订。所有目标须同 Engine。保存校验完整默认目标，执行重验实际表、字段、类型及授权。
 
 手动执行与 Orchestrator 使用同一目标解析路径；TaskProvider 按方案别名声明资源输入、默认值及必填项，复用 Orchestrator 的显式值和上游稳定输出绑定，不接受 DataFrame、日志或未声明结果字段。上游缺失值不能回退默认值。worker 只消费冻结后的完整物理目标，不回读方案。
 
@@ -69,21 +71,28 @@ PostgreSQL 标识符必须通过共享 dialect 引用，值使用绑定参数；
 
 ## 4. 执行与授权
 
-TaskProvider 只声明 quality_plan，一套列表、详情、执行和状态接口。方案手动执行和编排调用进入相同持久 worker；不启动请求外业务 goroutine，不保留 check/data_validation 的可执行兼容分支。
+TaskProvider 仅声明 `quality_plan`，统一列表、详情、执行与状态。两种触发均进入持久 Worker，禁止请求外业务 goroutine、复制引擎凭据或以 Service Token 替代用户授权。
 
-手动执行通过当前 User Access Token 签发精确 read 授权；Orchestrator 调用必须保存同租户、正在运行的父 execution 的授权血缘，并在 claim 后按当前 attempt/lease_token 派生子授权。不能把 Service Token 当用户授权，也不能复制引擎凭据。
+| 触发 | 授权与失败 |
+| --- | --- |
+| 手动 | 凭当前 User Access Token 签精确 read。System 拒签 403 时返回 403／`permission_denied`，已有执行在领取前记失败，禁止领取。授权服务异常报服务错误，隐藏上游细节 |
+| 编排 | 保存同租户运行中父 execution 的授权血缘，claim 后按当前 attempt／lease_token 派生子授权 |
 
-手动执行时，System 拒绝签发执行授权并返回 403，Quality 向调用方返回 403 和 `permission_denied`。已创建的执行按领取前授权失败收敛，Worker 无法领取。授权服务异常仍作为服务错误处理，响应不暴露上游诊断细节。
+手动提交在建执行后、绑授权前中断时，Worker 启动及每 30 秒按数据库时间检查。仅创建超过两分钟、未授权、未领取、无父执行的手动 pending 以 `quality.authorization.issue_failed` 收尾。收尾与授权绑定互斥，锁定同一执行行，先提交者生效。只更新仍指向本次的待执行摘要，无补签、尝试或事件，允许重提。排除编排及恢复排队。
 
-手动提交在创建执行后、绑定授权前中断时，Quality Worker 启动时及每 30 秒按数据库时间检查一次。创建已超过两分钟、仍无授权、从未领取且没有父执行的手动 pending 按 `quality.authorization.issue_failed` 失败收尾。仅同步仍指向该执行的待执行摘要，不补签、不产生尝试或过程事件。同目标可重新手动提交。授权绑定和收尾在同一执行行上互斥，先提交的一方生效。编排子任务及恢复排队的尝试不适用。
+触发时锁方案，在 `common.task_executions.execution_config` 按 `addp.quality.plan-execution-config/v2` 冻结 version、完整实际目标、target_key、全部规则和 check_timeout_ms。Worker 拒缺失、非法或 v1 快照，不回读当前规则、Standard、Model 或 Catalog。
 
-触发时在方案锁内冻结 version、完整实际目标、target_key、全部规则和 check_timeout_ms 到 common.task_executions.execution_config，schema 为 addp.quality.plan-execution-config/v2。worker 不回读当前规则、Standard、Model 或 Catalog。缺失或非法快照失败关闭，不使用当前配置补齐。部署前排空旧活动执行；旧历史快照不改写，新 worker 不执行 v1 快照。
-
-worker 复用 common/execution 的 claim、租约、heartbeat、恢复和终态原语。同一方案、同一目标集合最多一个活动 execution，不同目标集合可并发。目标集合身份由排序后的别名与规范 ResourceLocator 物理身份计算 SHA-256，忽略 Meta item_id/node_id 提示；不接受客户端提供身份。终态、最近执行摘要、问题对账必须在同一有效租约事务提交；旧执行完成不能覆盖更新一次执行的摘要。方案有任一活动执行时仍禁止修改与删除。只读执行可在 lease 过期后重试；耗尽次数进入失败。超时与运行异常不发布部分合格结论或对账。
+服务端按排序别名及规范 ResourceLocator 物理身份算 SHA-256，忽略 Meta item_id/node_id 提示，拒客户端指定身份。同方案同目标集合仅一条活动执行，不同集合可并发。任何活动执行均阻止改删方案。Worker 复用 common/execution 的领取、租约、heartbeat、恢复与终态原语，只读失租可重试，耗尽记失败。
 
 ### 执行过程事件
 
-租户过程诊断复用 `common.execution_events`，不另建 Quality 日志表。领取与 `started` 事件同事务；每条启用规则完成检查及证据采集后，按已检查规则数 / 本次启用规则总数写实际百分比，进度与 `progress` 事件同事务。该进度只表示检查完成度，不表示质量通过率或问题已提交；运行异常、授权失败和超时保留实际进度，不强制改为 100%。领取后的终态事件、执行终态、最近摘要及问题对账同事务提交；租约耗尽失败使用 Common 过期收敛事件入口。领取前签发授权失败只保留执行失败概览，不开放无租约事件写入。自动重试由同一 execution 的新 attempt 和新 `started` 表达，不伪造前次 attempt 的成功或终态。事件只含闭合种类和百分比，不写规则内容、表定位、SQL、观测值、失败证据或授权信息；不推测未记录的步骤。读取沿用 Monitor 与 Quality Owner 的读取裁决，复用现有游标、每日预算、截断和 30 天清理。专业结果与操作审计保持各自授权和生命周期。
+租户诊断只用 `common.execution_events`，无独立日志表。
+
+- 领取与 `started` 同事务。自动重试在同一 execution 的新 attempt 重记 started，不补造前次终态。签发失败只记领取前失败概览，无租约不写事件。
+- 每条启用规则完成检查和取证后，同事务写进度与 `progress`。百分比为已检查数／本次启用总数，不能推断通过率或问题提交。运行异常、授权失败或超时保留实值，不补 100%。
+- 领取后在有效租约事务一并提交终态事件、执行终态、最近摘要及问题对账。旧执行不得覆盖新摘要。超时或运行异常不发部分结论、不对账。租约耗尽走 Common 过期收敛事件入口。
+
+事件仅含闭合种类和百分比，禁规则、表定位、SQL、观测值、失败证据或授权信息，不推测缺失步骤。按 Monitor 与 Quality Owner 裁决读取，沿用游标、每日预算、截断和 30 天清理。专业结果和操作审计独立授权与留存。
 
 ## 5. 结果与问题
 
@@ -97,13 +106,15 @@ quality_score 表示本次启用规则通过率（通过规则数 / 已检查规
 
 ### 接受当前历史异常
 
-“接受当前历史异常”是对本次完整观测中具体失败记录的人工处理，不是忽略规则、修改合格结论或解除执行阻断。正常治理状态为 `open/resolved/accepted`；既有 `ignored` 仅用于历史事实及引擎清理，不再提供人工忽略入口，也不等于记录级接受。失败行数、规则通过率和 error 阻断语义不变。当前失败记录全部已接受时显示 accepted，混有未接受记录时仍为 open，并分别显示已接受数和待处理数。
+`open/resolved/accepted` 表达治理状态。接受仅处理当前完整观测中的具体失败记录，不改失败行数、合格结论、通过率或 error 阻断。全接受才显示 accepted，否则仍 open，分列已接受和待处理数。`ignored` 只留历史和引擎清理，禁人工忽略。
 
-方案 `table_bindings[].record_key` 可显式声明最多 8 个稳定记录键字段（有序复合键），不自动推断主键。逐行检查在同一只读可重复读事务内验证全表键非空且唯一，并取得完整失败键集合。只保存规范键表示的 SHA-256，不存储原值或行样本；该摘要不是匿名化承诺，不向客户端输出。每条规则最多保存 10000 个失败键，超限、不支持的聚合规则、未配置键或键不满足条件时，返回明确的证据不可用原因，禁止接受，不把部分样本当完整集合。键字段不存在属于配置错误。
+`table_bindings[].record_key` 显式指定最多 8 个有序稳定键字段，不推断主键，字段不存在属配置错。逐行规则在同一只读可重复读事务核全表键非空且唯一，并取完整失败键集。每规则最多 10000 键，只存规范键 SHA-256，不存原值或样本，不向客户端输出，不承诺匿名。超限、不支持的聚合、缺配置或键不合格须说明原因并禁接受。
 
-接受范围同时绑定工单目标集合、规则修订及实际约束/字段绑定、稳定键定义。重新检查时只保留仍连续失败的已接受记录；已恢复的记录立即退出接受集合，日后复发重新待处理；新增记录即使失败总数不变也重新待处理。规则定义/绑定/稳定键改变或证据不可用时不延续接受范围。查询异常不提交部分对账，亦不表示恢复。
+接受绑定目标集合、规则修订、实际约束／字段绑定和稳定键定义。仅连续失败记录延续，恢复即退出，复发和新增均待处理，哪怕总数不变。定义、绑定、键变化或证据不可用即失效。查询异常不算恢复，不提交部分对账。
 
-工单持有正整数并发 `version`；每次完整观测和人工处理原子推进版本。`PUT /issues/{id}/status` 必须提交 version、status（resolved 或 accepted）及 note；accepted 只能接受用户所见版本的完整失败集合，旧版本返回 409 并保留输入。处理历史追加写入独立审计表，保存租户、工单/方案、执行、操作、操作者、时间、说明及接受范围证据；复查、重开、方案删除均不清除审计。工单详情返回处理历史，不返回记录键摘要。存量处理说明（包括 ignored）迁入审计且保持原状态，不伪造成精确记录接受；之后完整失败观测仍会重开没有接受证据的工单。不保留 ignored 人工写入路线，不改写执行历史。租户物理删除仍按平台清理协议删除其全部事实。
+完整观测和人工处理均原子递增正整数 `version`。`PUT /issues/{id}/status` 必传 version、status（resolved 或 accepted）及 note。只能接受所见版本的完整失败集合，旧版本 409 并保留输入。
+
+独立审计表追加租户、工单／方案、执行、操作、人、时间、说明及范围证据。详情可读历史，不含键摘要。存量说明含 ignored 按原状态迁入，不补造接受或改写执行历史。无接受证据的工单在下次完整失败时重开。复查、重开和方案删除保留审计，租户物理删除按平台协议清全部事实。
 
 Quality migration 16 增加工单版本、记录证据与处理审计，SchemaVersion 升为 4。Backend/Worker 必须同步更新并排空活动执行；记录键随现有执行快照冻结，执行参数仍只覆盖 ResourceLocator。
 
@@ -119,7 +130,7 @@ Quality 提供 `/overview` 聚合查询与同名页面：当前按方案和目�
 
 历史迁移产生的已发布修订若存在值约束与编译规则不一致，必须在 Standard 通过新草稿、审核、发布生成新修订修复；不原位改写历史修订，不在 Quality 补算或伪造来源。数据元 length 表示最大长度，不等于定长或特定业务格式；不得在修复中擅自增加非空、格式等业务要求。
 
-规则页明确区分手工定义与标准导入。标准来源按已保存的 element_id + element_revision_id 查询 Standard 的精确修订详情，展示数据元编码、名称、修订和其固定码值集修订、码项编码与含义；不以当前修订替代历史，不按允许值相似度推断来源。来源详情是管理界面的只读投影，不写回规则、不生成新修订、不参与执行；通过当前用户身份调用 Standard，遵守 standard.element.read。无权限或查询失败时保留已保存来源身份并明确提示，不伪装为手工来源，不阻止已有冻结约束执行。
+规则页区分手工与导入。以当前用户 `standard.element.read` 按已存 element_id + element_revision_id 查 Standard，展示编码、名称、精确修订及固定码值集修订、码项编码和含义。禁替换为当前版或按相似值猜来源。无权或失败保留来源身份并提示，不改为手工。只读展示不改规则、不生修订、不影响冻结执行。
 
 规则 CRUD 使用 /api/v1/quality/rules，规则引用方案查询使用 /rules/{id}/plans；数据元候选由 /rules/element-candidates 提供。方案 CRUD 使用 /api/v1/quality/plans，手动执行 POST /plans/{id}/run。前端分为 /quality/rules 与 /quality/plans 两页：前者编辑可复用约束和来源，后者选规则、绑定目标、配置策略并执行。两页版本冲突都保留编辑内容。执行详情使用 /quality/executions/{execution_id}，问题使用 /quality/issues；执行总览复用 Monitor。
 
@@ -127,16 +138,23 @@ Quality 提供 `/overview` 聚合查询与同名页面：当前按方案和目�
 
 ### 专业执行读取与安全 DTO
 
-Quality 专业执行列表和详情同时要求 `monitor.execution.read` 与 `quality.plan.read`，仅接受第一方 Web 或普通 OAuth API 的租户 User；委托令牌、资源票据和机器身份不得进入该专业读取入口。Quality 在查询前安装自身的 `quality_plan` 读取范围：有 `source_task_id` 的执行按本租户方案读取权限开放，包括已删除方案的历史；无任务定义的一次性执行仅当前发起人可读，缺少主体证据或归属不完整时拒绝。分页、总数与详情使用同一 SQL 范围；不可读、不存在、跨租户和跨模块的执行详情统一返回 404。该裁决不授予子执行读取权，也不套用到 TaskProvider 的固定机器身份接口。前端专业详情及问题到执行的链接使用相同的两项权限条件。专业详情使用 Quality 显式 DTO，提供冻结方案版本、目标绑定、历史业务域归属和强类型规则结果，不序列化任意执行配置、任意 metadata 或执行授权引用；业务域未记录与显式公共 null 必须区分。列表只返回安全执行概览，TaskProvider 只返回安全状态和稳定 outputs，Monitor 继续只提供安全诊断投影。
+专业列表、详情和问题跳转均需 `monitor.execution.read` 与 `quality.plan.read`。仅第一方 Web 或普通 OAuth API 的租户 User 可读，拒委托、资源票据和机器身份。TaskProvider 另走固定机器入口。
+
+- 查询前限定 `quality_plan`，总数、分页与详情用同一 SQL 范围。有 `source_task_id` 按本租户方案权限含已删历史，无定义的一次性执行仅发起人可读。缺主体或归属不全即拒，不继承子执行读取权。不可读、不存在、跨租户或跨模块详情一律 404。
+- 列表限安全概览。详情以显式 DTO 给出冻结版本、目标绑定、历史业务域（未记录与公共 null 分开）及强类型规则结果，不透传任意执行配置、metadata 或授权引用。TaskProvider 限安全状态和稳定 outputs，Monitor 限安全诊断。
 
 ## 7. 替换与验证
 
-原任务定义一次性迁为方案，已有执行历史不改写为新契约，仅由 Monitor 展示原始历史，不由新版 Quality 详情解释。运行中旧任务必须先排空，迁移不得静默丢弃 pending/running execution。旧规则应用、检查任务、数据校验任务表及其 API、菜单、权限授予和可执行任务类型在替换后删除，不保留兼容路线；IAM 保留禁用权限行仅用于审计。Orchestrator 自行迁移本模块保存的任务引用，不跨 Schema 读取 Quality 私有定义。
+先排空 pending/running，不得静默丢弃。旧任务一次迁为方案，原执行历史仅 Monitor 展示，不用新版 Quality 详情解释。删除旧规则应用、检查任务、数据校验任务表及 API、菜单、授权和可执行类型（check/data_validation），IAM 仅留禁用行审计。Orchestrator 自迁引用，不跨 Schema 读私有定义。
 
-方案内嵌规则逐条迁为独立规则 R1 和检查项，不按名称或约束自动去重；保留原检查项 rule_key、目标、级别和 Standard 来源，原执行快照不改写。删除 plans.rules 持久字段和方案页内约束编辑路线，不保留双写。迁移前排空 Quality 活动执行。
+内嵌规则逐条迁为独立规则 R1 与检查项，不按名称或约束去重。保留 rule_key、目标、级别、Standard 来源和原执行快照，删除 plans.rules 与方案页内约束编辑，不双写。
 
-验证至少覆盖严格规则契约、租户隔离、并发版本、规则跨方案复用及同方案多目标、固定修订不漂移、显式升级、引用删除保护、来源冻结、手动与编排授权、真实 PG 的全部规则与空值/空表/组合键口径、过期租约写入拒绝、超时、质量失败阻断、问题闭环、旧任务迁移、前端创建编辑执行、Swagger、权限清单、Console/Monitor 导航及 TaskProvider 唯一入口。
+标准入口 `make test-module MODULE=quality`，共享、权限、编排和前端消费者按 `make test-changed` 选取。本地 PG 只用 `addp_test`，IAM 只用 `addp_iam_test`。
 
-跨表断言复用现有标准入口：`make test-quality-backend` 覆盖表达式边界、作用域、绑定精确匹配、标识符引用及数值精度；`make test-quality-postgres` 在 `addp_test` 中覆盖存在性、嵌套参照、重复行、NULL、空表和聚合对账，清理自建测试 Schema；`make test-quality-frontend` 覆盖结构化编辑、延迟目标绑定、修订升级及双语词条。测试文件自动纳入现有 Quality T1、`release-and-t2-gates.yml` 的 Quality PG 任务和 `platform-ci.yml` 的前端矩阵，无新增服务、数据库或独立执行入口。
+| 门禁 | 最小覆盖 |
+| --- | --- |
+| `make test-quality-backend`（T1） | 严格契约、表达式、作用域、精确绑定、标识符、数值精度、租户隔离、版本并发、跨方案复用、多目标、修订冻结与显式升级、引用删除保护 |
+| `make test-quality-postgres`（`release-and-t2-gates.yml`） | 真实 PG 全规则，含存在性、嵌套参照、重复行、NULL、空表、组合键与聚合对账，清自建 Schema |
+| `make test-quality-frontend`（`platform-ci.yml`） | 创建、结构化编辑、延迟目标绑定、升级、执行、双语和 Console／Monitor 导航 |
 
-标准入口：make test-module MODULE=quality、make test-quality-postgres、make test-quality-frontend；受影响的共享、权限、编排和前端消费者同时纳入 make test-changed。本地 PG 只使用 addp_test，IAM 只使用 addp_iam_test。
+另核来源冻结、手动与编排授权、过期拒写、超时、质量失败阻断、问题闭环、旧任务迁移、Swagger、权限清单与 TaskProvider 唯一入口。跨表断言沿现有门禁自动登记，不另设服务、数据库或入口。

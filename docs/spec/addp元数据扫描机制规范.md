@@ -14,7 +14,7 @@ Meta 扫描只保留四个核心维度：
 
 | 维度 | 字段 | 取值 | 说明 |
 |---|---|---|---|
-| 触发方式 | `trigger_type` | `manual` / `scheduled` | 只区分手动和定时。System 立即扫描、Manager 刷新、Meta 前端手动扫描都属于 `manual`。 |
+| 触发方式 | `trigger_type` | `manual` / `scheduled` | 各入口取值见[默认组合](#默认组合)。 |
 | 请求深度 | `scan_depth` | `basic` / `deep` | 本次扫描要达到的深度。 |
 | 已扫深度 | `scanned_depth` | `none` / `basic` / `deep` | 当前 node / item 已经达到的扫描深度。 |
 | 是否强制 | `force` | `true` / `false` | 是否不管已有元数据和时间戳都重新扫描。 |
@@ -152,7 +152,7 @@ object／file adapter 只处理路径、父节点计划、存储事实和 leaf �
 
 ### Transfer 产物扫描
 
-下表三类入口均使用 Meta 手动扫描接口，固定 `source=transfer`、`trigger_type=manual`、`scan_depth=deep`、`force=true`。Transfer 自身定时触发不改变子扫描的触发方式。另有成功产出回执的首次新项先走[精确 basic 识别][doc3]。
+Transfer 三类入口均走 Meta 手动扫描，`source=transfer`，强制深扫见[默认组合](#默认组合)。父任务定时不改变子扫描触发方式。有成功产出回执的首次新项先走[精确 basic 识别][doc3]。
 
 | 入口 | 可信来源与唯一目标 |
 | --- | --- |
@@ -190,11 +190,9 @@ object／file adapter 只处理路径、父节点计划、存储事实和 leaf �
 
 ## Scanned Depth
 
-上层只用 `scanned_depth` 判断已完成深度，`meta_item` 按项、`meta_node` 按范围记录。`scan_status` 单独表示 pending、running、completed 或 failed。
+`scanned_depth` 是唯一已完成深度，`meta_item` 按项、`meta_node` 按范围记录。`scan_status` 独立取 pending、running、completed 或 failed。`scanned_at` 仅成功更新，无成功时为空，不按深度拆分。执行起止、失败及取消看执行记录。
 
-`scanned_at` 只在成功完成后更新，尚无成功时为空。失败、取消和执行起止写执行记录；无需按深度拆时间字段。
-
-node 的状态属于最近一次覆盖该范围的执行。失败阻止本节点及同次覆盖的祖先成功或提升深度，兄弟范围独立。归属按完整路径，禁止用截断报告。空目录须收尾；单项／ref_groups 不更新父状态。
+节点状态取最近一次覆盖执行。按完整路径归属，不用截断报告。失败阻止本节点和同次覆盖的祖先成功或提升深度，兄弟独立。空目录也须收尾，单项／ref_groups 不更新父状态。
 
 一次性迁移清空旧 running／failed node 混用开始时间的 `scanned_at`，保留状态、已完成深度和内容事实，后续成功重建时间。
 
@@ -215,9 +213,9 @@ node 的状态属于最近一次覆盖该范围的执行。失败阻止本节点
 
 ## 扫描目标
 
-engine 从显性结构 root 开始；node 从选中的 `meta_node` 开始。root node 与 engine 范围相同，其 ResourceLocator 的 path 为空，保留 `type`、`node_id`，不能把展示名作路径。item 只刷新该数据项及其组成。
+`engine_id` 从显性 root 起扫，`node_id` 从指定节点起扫。仅根节点等同引擎范围，locator path 为空，保留 `type`、`node_id`，不含展示名。`item_id` 仅刷新该项和组成。
 
-可直接提交 `engine_id`、`node_id`、`item_id`，也可通过 `targets` 提交完整 locator，如 `addp://engine/1/path/addp/shp/farmland.shp?type=object&item_id=100`。`type` 表示 catalog 术语，`node_id` 与 `item_id` 互斥，无需额外 `target_type`。路径与组成见[扫描目标字段](#扫描目标字段)，解析与拒绝规则见[ScanSelector 与 ScanScope][doc1]。
+也可在 `targets` 提交完整 locator，如 `addp://engine/1/path/addp/shp/farmland.shp?type=object&item_id=100`。`type` 用 catalog 术语，`node_id` 与 `item_id` 互斥。见[扫描目标字段](#扫描目标字段)及[解析与拒绝规则][doc1]。
 
 ### 已入库 item 的刷新输入
 
@@ -225,9 +223,7 @@ CSV／TSV 单项仅在 `single + table + deep` 接受 `encoding`（utf-8、gbk�
 
 选项／范围非法返回 `400/scan_delimited_options_invalid`；JSON 解码失败沿用 Meta `scan_request_invalid`／Manager `invalid_params`，不回显输入或原错误。
 
-已入库 item 按下表还原输入，禁止枚举兄弟以改边界。统一扫描入口按本次深度执行，直接单项刷新申请 deep；已知文件 basic 复用已登记组成和唯一 processor，不重新探测、提取正文或计算 hash。边界重识别须扫描必要目录或提交完整 refs。
-
-刷新输入规则：
+直接单项刷新申请 deep，统一入口按请求深度。已知文件 basic 复用登记组成与唯一 processor，不重探、不提正文或算 hash。按表还原输入，禁止枚举兄弟。重识别须扫必要目录或交完整 refs。
 
 | item layout | refresh 输入 |
 |---|---|
@@ -254,24 +250,19 @@ multi 的 `storage.physical_path` 即使指向目录，也不能替代完整 ref
 | Meta 前端手动扫描 | `manual` | 用户选择，默认 `basic` | 用户选择；已扫描范围重新扫描默认 `true`，首次扫描默认 `false` |
 | Meta 前端定时扫描 | `scheduled` | 用户选择，默认 `deep` | 默认 `false` |
 | Manager node 行内刷新 | `manual` | `basic` | `true` |
-| Manager node 详情深度扫描 | `manual` | `deep` | `true` |
-| Manager item 刷新 | `manual` | `deep` | `true` |
-| Transfer 写后、持续同步首次扫描、结构审批补扫 | `manual` | `deep` | `true` |
+| Manager node 详情深扫、item 刷新 | `manual` | `deep` | `true` |
+| [Transfer 三类产物扫描](#transfer-产物扫描) | `manual` | `deep` | `true` |
 | 已提交成果的首次新项识别 | `manual` | `basic` | `true` |
 
-扫描／重新扫描先显示引擎、精确目标、深度及 force。单项用共享选择器原样提交完整 `targets` locator，顶层／批量用 `catalog_paths`；不得扩大为父级。提交走同一 manual execution，不创建调度任务。
+手动选择读实时 Engine Catalog，可选未入库的目录或叶子。浏览不读内容、不触发扫描或授权。先展示引擎、精确目标、深度及 force。共享选择器单项原样交 `targets` 类型化 locator，顶层／批量用 `catalog_paths`。禁伪造 Meta ID 或在失败时扩大到父级。提交只建手动执行。
 
-手动选择从实时 Engine Catalog 读取，包括尚未入库的目录或叶子。提交目标自身的类型化 locator，不伪造 Meta ID。浏览不触发读取内容、扫描或授权；解析和选取失败不回退到父级。
-
-手动默认 basic。组成授权所需的完成条件见[元数据身份与授权事实接口](扫描深度与授权事实.md#元数据身份与授权事实接口)。
-
-两类产物入口的来源、权限与完成判据分别见[Transfer 产物扫描](#transfer-产物扫描)与[已提交成果的冻结与新项证明][doc3]。
+[组成授权完成条件](扫描深度与授权事实.md#元数据身份与授权事实接口) · [首次新项的冻结与证明][doc3]
 
 ## Manager 边界
 
 Manager 按已登记 `scanned_depth` 和格式对应的读取契约展示预览。只有 basic 元数据或缺少索引时，按格式展示可读材料或提示用户显式刷新；已索引源发生变化时须待刷新后重读。打开预览不发起 deep execution。Manager 不用 `attributes.capabilities.extraction.metadata_extracted`、`format_info`、`type_info` 或 `access_index` 的个别字段推断 deep 成功。可选事实是否支持或因成本跳过由 Meta 与 Provider 决定。
 
-节点详情通过 `POST /api/v1/meta/scan/run/manual` 提交当前 node 的完整 locator，如 `addp://engine/1/path/public?type=schema&node_id=100`，来源为 `manager`。深度与强制选项见[默认组合](#默认组合)。只有 root 的结构范围等同整引擎，实际可读范围仍按[Manager 授权范围刷新](扫描选择与冻结计划.md#manager-授权范围刷新)核验。
+Manager 详情以 `source=manager` 向 `POST /api/v1/meta/scan/run/manual` 交当前节点的完整 locator，如 `addp://engine/1/path/public?type=schema&node_id=100`。按[默认组合](#默认组合)提交，根范围也须核[实际授权](扫描选择与冻结计划.md#manager-授权范围刷新)。
 行内与详情刷新共用等待流程：提交冲突与执行失败分开反馈，成功后回读本次目标节点及祖先。当前选择变化不改执行范围，回读不得覆盖新选择。[Manager 交互规范](../../manager/docs/数据预览与资源树实现规范.md)。
 
 文件范围观测只公开固定 `ScanExecutionResponse.scan_progress`。阶段为 discovering、identifying、processing、finalizing，操作为 listing、identifying、enriching、hashing、extracting、saving、indexing，以及下述 cleaning_index。路径仅为引擎内相对路径，不含挂载、连接或 locator query。
@@ -308,7 +299,7 @@ Manager 按已登记 `scanned_depth` 和格式对应的读取契约展示预览�
 {"item_id": 100, "scan_depth": "deep", "force": true, "trigger_type": "manual", "source": "meta"}
 ```
 
-`scan_depth` 只接受 basic／deep，`force` 默认 false；`trigger_type` 在新执行与公共表均限 manual／scheduled。来源模块由可信入口确定；普通入口省略时按入口填充，受保护的服务提交须提供可核验的生产来源。不保留 full／shallow 或同步执行路径。
+新执行及公共表枚举沿[核心维度](#核心维度)，`force` 默认 false。来源由可信入口确定，普通入口可补省略值，受保护服务须提供可核验的生产来源。不保留 full／shallow 或同步路径。
 
 ### Develop 产物自动扫描来源
 扫描提交仅登记 execution。产物先确认 Owner 已持久化并形成成功收据，再按精确范围等待扫描终态、回读目标及需要的父执行关联。失败或缺回读证明分别按生产方规则处理。[生产来源与产物扫描](tasks/生产来源与产物扫描.md)。

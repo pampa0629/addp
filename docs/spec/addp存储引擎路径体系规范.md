@@ -1,9 +1,6 @@
 # 存储引擎路径体系规范
 
-本文定义 ADDP 中所有已支持存储引擎的路径体系，
-作为元数据扫描、资源定位、数据预览等模块的设计规范。
-
-下列插件均提供 `EngineCatalogProvider`。表中列出主要附加接口，完整准入见[引擎插件接口规范](addp引擎插件接口规范.md)。
+元数据扫描、定位与预览共用下列路径语义。各插件均提供 `EngineCatalogProvider`，主要附加接口如下，完整准入见[引擎插件接口规范](addp引擎插件接口规范.md)。
 
 | 引擎 | 主要附加接口 |
 | --- | --- |
@@ -39,18 +36,11 @@
 
 ### 引擎目录根与业务路径
 
-所有存储引擎都有显性引擎目录根。引擎目录根是资源树和 Meta 树的结构入口，不是业务路径段：
+显性根是资源树与 Meta 树的结构入口。`meta_node.parent_node_id=NULL`，`name` 显示引擎实例名，`full_name=""`。原生名如有意义存 `meta_node.attributes.catalog.native_name`。
 
-- root `meta_node.parent_node_id` 为 `NULL`。
-- root `meta_node.name` 使用引擎实例名称，展示层直接显示为存储引擎。
-- root `meta_node.full_name` 固定为空字符串 `""`。
-- root 的 ResourceLocator path 为空，但必须和普通 node 一样携带 `type` 与 `node_id`，例如 `addp://engine/8/path/?type=server&node_id=99`。
-- root 不进入 `EngineCatalogPath.StringPath()`、`full_name`、`storage_ref`、ResourceLocator 业务 path 或指纹输入。
-- `EngineCatalogPath` 的结构 root segment 名称固定为空字符串。文件系统 Provider 的路径规范化、`ListChildren` 和 `ResolvePath` 必须保留这个规范表示，不能把空名称改为原生挂载根 `/`；定位转换与精确扫描校验使用同一条路径，不按字符串路径相同放宽结构校验。
-- root 原生名称如有实际价值，写入 `meta_node.attributes.catalog.native_name`；例如 NFS 挂载根为 `/`。
-- Provider 枚举第一层业务 branch 时必须使用 `ListChildren(rootPath)`，不得用 empty path 表达业务第一层。
-
-bucket、schema、database、directory 是 root 下第一层业务 branch。它们可以对用户可见，也可以作为扫描目标，但不再被称为引擎根。
+- `ResourceLocator` 的根 path 为空，仍须带 `type` 与 `node_id`，如 `addp://engine/8/path/?type=server&node_id=99`。根不进入 `EngineCatalogPath.StringPath()`、`full_name`、`storage_ref`、业务 path 或指纹。
+- `EngineCatalogPath` 根段名固定为空字符串。文件系统规范化、`ListChildren`、`ResolvePath` 不得换成 `/`。定位转换和精确扫描共用结构校验，不以拼接字符串相等放行。
+- `ListChildren(rootPath)` 枚举首层业务分支，不传 empty path。bucket、schema、database、directory 可见、可扫，均在根下。
 
 ### 声明层级与公共路径转换
 
@@ -71,9 +61,9 @@ bucket、schema、database、directory 是 root 下第一层业务 branch。它�
 | Neo4j | graph | `graph` | `data_type=graph` |
 | Kafka | topic | `topic` | 第一版固定 `data_type=unknown`；消息结构由 Transfer 任务的 JSON mapping 定义，不通过 Meta 采样猜测。 |
 
-因此，同一个 `sales.csv` 在 MinIO 中是 `item_type=object`，在 NFS 中是 `item_type=file`；它们都可以同时拥有 `attributes.item.data_type=table`、`attributes.item.format=csv`。不得因为对象内容可按表格读取，就把对象存储中的 `item_type` 写成 `table`。
+`sales.csv` 在 MinIO 是 object、NFS 是 file，均可声明 table／csv。格式只影响 `attributes.item` 的 `data_type`、`format`、`layout` 及 `type_info.<data_type>`。
 
-MongoDB collection 由 JSON/BSON document 记录组成，不是关系型数据库表，也不是 DOCX / PDF 这类阅读型 `document`。在当前 ADDP 能力中，collection 作为动态 schema 记录集合消费：`meta_item.item_type=collection` 保留 MongoDB 原生 catalog 术语，`attributes.item.data_type=table` 用于预览、查询、数据剖析和传输等平台能力选择。不得为 MongoDB collection 写入 `type_info.document` 或新增 `type_info.collection`。
+MongoDB collection 按表格语义选预览、查询、剖析与传输能力。JSON/BSON 记录不等同于关系表或阅读型文档，禁写 `type_info.document` 或另设 `type_info.collection`。
 
 ### storage_ref
 
@@ -84,9 +74,9 @@ MongoDB collection 由 JSON/BSON document 记录组成，不是关系型数据�
 | 对象存储（MinIO / S3） | `addp/image/photo.jpg` | 以 bucket 开头，后接 object key |
 | 文件系统（NFS） | `gis-data/sample.csv` | 挂载根内相对路径，不包含 NFS `export_path` |
 
-`storage_ref` 指向的是存储叶子，不是任意可预览对象。ZIP entry、Excel sheet、SQLite table 等容器内部 child 不是独立存储叶子，不能伪造 `storage_ref`。数据库 table、SQL 查询结果和计算结果也不是存储叶子，它们的完整下载属于导出语义。
+ZIP entry、Excel sheet、SQLite table 等容器 child 不生成独立 `storage_ref`。数据库表、SQL 与计算结果的完整下载走导出。
 
-对于 `layout=multi` 的 data item，primary content 可以作为入口 `storage_ref`，完整读取或下载必须再消费 Meta 已确认的 `attributes.item.refs`。`storage_ref` 本身不替代 multi refs 集合。
+`layout=multi` 仅主内容可作该引用，完整读取或下载还须使用 Meta 确认的 `attributes.item.refs`。
 
 ---
 
@@ -110,32 +100,23 @@ full_name 以 bucket 开头，包含完整的层级路径：
 | prefix 节点 | `addp/image` |
 | object 数据项 | `addp/image/photo.jpg` |
 
-对象存储的 item 叶子类型固定为 `object`。CSV、Shapefile、Parquet、WPS、PDF、图片等格式只改变 `attributes.item.data_type`、`attributes.item.format` 和 `attributes.item.layout`，不改变 `meta_item.item_type=object`。
+CSV、Shapefile、Parquet 等格式均沿[原生叶子规则](#item_type-与-data_type-分工)。
 
 ### 文件系统（NFS）
 
-full_name 是相对于挂载点的路径，不包含挂载点本身：
+`full_name` 相对于挂载点，`export_path` 只属连接配置。导出根内坐标为 `"/" + full_name`，不拼宿主挂载路径。
 
-| 节点/数据项类型 | full_name 示例 | 说明 |
-|--------------|--------------|------|
-| root 节点 | `""` | 挂载根，空字符串 |
-| dir 节点 | `gis-data` | 挂载点内的一级目录 |
-| dir 节点（嵌套） | `gis-data/shp` | 多级目录 |
-| file 数据项 | `gis-data/sample.csv` | 目录内的文件 |
-| file 数据项（根目录） | `README.md` | 挂载根下的文件 |
+| 节点或数据项 | full_name | 根内坐标 |
+| --- | --- | --- |
+| root | `""` | `/` |
+| dir | `gis-data` | `/gis-data` |
+| 嵌套 dir | `gis-data/shp` | `/gis-data/shp` |
+| file | `gis-data/sample.csv` | `/gis-data/sample.csv` |
+| 根目录 file | `README.md` | `/README.md` |
 
-文件系统的 item 叶子类型固定为 `file`。文件内容可以是表格、文档、媒体或容器；这些语义进入 `attributes.item.data_type` 和 `type_info.<data_type>`，不把文件系统中的 `item_type` 改写为 `table`。
+Provider 从导出根句柄按原名逐段 LOOKUP，逐级核 NFSv3 目录或普通文件类型。拒绝全部符号链接（含根内）、特殊文件和未知类型。用同一核验句柄执行 Facts、READ、READDIRPLUS，不按路径重开。句柄仅供本次 I/O，不改 DataItem 身份或授权摘要，不保证多文件原子快照。
 
-**NFS 导出根内路径表示**：`"/" + full_name` 表示导出根内坐标。Provider 的读取按原始路径分段相对导出根句柄执行 LOOKUP，核验后以同一文件句柄执行 Facts、READ 或 READDIRPLUS，不拼接宿主机挂载路径。
-
-| full_name | 物理路径 |
-|-----------|---------|
-| `""` | `/` |
-| `gis-data` | `/gis-data` |
-| `gis-data/sample.csv` | `/gis-data/sample.csv` |
-| `README.md` | `/README.md` |
-
-文件系统的 `EngineCatalogPath` 必须继续遵守 `root -> directory* -> file` 模型；内容读取不能因为底层 NFS 需要 `/a/b.csv` 这样的物理路径，就额外发明单段 `path` 语义。对象存储同理，内容读取仍使用 `bucket -> prefix* -> object` 的 item path。物理路径只作为 storage attribute 或插件内部解析结果存在，不成为第二套上层路径模型。
+读取沿[原目录模型](#七对象存储与文件系统模型边界)，物理路径限存储属性或插件内部，禁另造单段 `path`。
 
 ### 扫描请求路径字段
 
@@ -176,43 +157,21 @@ Meta scan 内部必须把“跨模块输入路径”和“扫描期规范化资�
 
 ### 关系型数据库（PostgreSQL / Oracle / MySQL / OceanBase / openGauss / TiDB / Doris / ClickHouse）
 
-full_name 使用引擎原生术语：
-
-- PostgreSQL/openGauss：`<schema>.<table>`
-- MySQL / OceanBase / TiDB / Doris / ClickHouse：`<database>.<table>`
+PostgreSQL／openGauss 用 `<schema>.<table>`，MySQL／OceanBase／TiDB／Doris／ClickHouse 用 `<database>.<table>`。Oracle 和独立引擎身份见[关系型树](#关系型数据库postgresql--mysql--oceanbase--tidb--doris--clickhouse)。
 
 前端资源摘要和选择结果必须沿用所属引擎的原生路径风格：关系型数据库、MongoDB 和 Neo4j 的层级名称使用 `.`，对象存储和文件系统使用 `/`；Kafka topic 保留原名。`ResourceLocator` 的 `/path/` 仅是平台内部 URI 编码，不是用户可见路径格式。资源摘要同时展示引擎实例名称，不能以 Engine ID 或 locator 代替。
 
-| 节点/数据项类型 | full_name 示例 | 说明 |
-|--------------|--------------|------|
-| PostgreSQL schema 节点 | `public` | PostgreSQL schema 名 |
-| MySQL/OceanBase/TiDB/Doris/ClickHouse database 节点 | `analytics` | database 名 |
-| table 数据项 | `public.users` / `analytics.users` | `<schema|database> + 表名` |
-| view 数据项 | `public.v_active_users` | `<schema|database> + 视图名（若引擎支持）` |
+例如 `public` 下的 `public.users`、`public.v_active_users`（须支持视图），或 `analytics` 下的 `analytics.users`。
 
 **full_name 自动计算**：schema 或 database 节点传入 `nil`，由 `UpsertNode` 自动计算为 `parent.full_name + "." + name`。
 
 ### Branch/Leaf 型引擎（MongoDB / Neo4j）
 
-full_name 由 `database.item` 两段组成，使用 `.` 分隔：
-
-| 引擎 | 节点/数据项类型 | full_name 示例 | 说明 |
-|------|--------------|--------------|------|
-| MongoDB | database 节点 | `mydb` | MongoDB database 名 |
-| MongoDB | collection 数据项 | `mydb.orders` | database + collection 名 |
-| Neo4j | database 节点 | `neo4j` | Neo4j database 名 |
-| Neo4j | graph 数据项 | `neo4j.graph` | database + graph item 名 |
+`database.item` 保留数据库名，MongoDB 的 collection 如 `mydb.orders`，Neo4j 的 graph 如 `neo4j.graph`。
 
 ### 消息系统（Kafka）
 
-Kafka topic 直接位于 service root 下，`full_name` 等于 topic 原名。partition 不进入 full_name、EngineCatalogPath、ResourceLocator 或 Meta 树。
-
-| 节点/数据项类型 | full_name 示例 | 说明 |
-|---|---|---|
-| service root | `""` | 结构入口，展示 Kafka Engine 实例名称。 |
-| topic 数据项 | `orders.events` | Kafka topic 原名；`.` 是 topic 名的一部分，不按数据库路径拆分。 |
-
----
+topic 直接位于 service root 下，`full_name` 保留原名，`orders.events` 中的点不分层。partition 不进入路径、ResourceLocator 或 Meta 树。
 
 ## 三、元数据树结构
 
@@ -239,35 +198,7 @@ Engine (Business NFS)
         └── file: README.md
 ```
 
-root 节点在数据库和 Manager 资源树中都显式存在，标题使用引擎实例名称。目录选择器等需要表达挂载根原生语义时，可以读取 `meta_node.attributes.catalog.native_name="/"`。
-
 #### NFS root、name 与 full_name 的语义定位
-
-NFS 的 root 容易混淆，是因为它不像 MinIO bucket 或 PostgreSQL schema 那样是用户明确创建、可见且有业务名称的根对象。
-
-MinIO/S3 的 bucket 同时是可见节点和业务路径起点：
-
-```text
-bucket.name = "addp"
-bucket.full_name = "addp"
-```
-
-PostgreSQL 的 schema 也同时是可见节点和业务路径起点：
-
-```text
-schema.name = "public"
-schema.full_name = "public"
-```
-
-NFS 不同。NFS root 是“挂载点内的结构性根”，不是业务路径本身：
-
-```text
-root.name = "Business NFS"
-root.full_name = ""
-root 的 `meta_node.attributes.catalog.native_name = "/"`
-```
-
-因此，NFS 在 ADDP 中要按四层语义分别处理：
 
 | 层次 | 字段 / 概念 | NFS root 取值 | 用途 |
 |---|---|---|---|
@@ -276,105 +207,28 @@ root 的 `meta_node.attributes.catalog.native_name = "/"`
 | Meta 树结构 | `meta_node.path` | node id 链 | 表达父子节点关系，不是存储路径 |
 | 底层物理路径 | NFS plugin 内部路径 | `/` | 传给 NFS client 的真实文件系统路径 |
 
-这一点是 NFS 与对象存储、数据库 catalog 最大的差异：
+NFS 必建显式 `node_type=root`，数据库与 Manager 树都保留。`meta_node.attributes.catalog.native_name="/"` 供选择器表达挂载根。MinIO 的 `addp` bucket 与 PG 的 `public` schema 属业务节点，名称即路径起点。NFS 根标题如 `Business NFS` 不进路径。
 
-```text
-Engine 实例
-  └── root: Business NFS   ← 结构性 root，不进入 full_name
-        ├── file: README.md
-        ├── dir: shp
-        │     └── file: shp/a3.shp
-        └── dir: exports
-              └── file: exports/a.csv
-```
-
-root 不透明化。根目录文件的 `node_id` 指向 root node；`shp/a3.shp` 的 `node_id` 必须指向 `shp` dir node，不能因为 `full_name` 已包含 `shp/` 就挂到 root node 下。
-
-一句话原则：
-
-```text
-NFS root 是结构上必须存在、语义路径上为空、展示标题使用引擎实例名称的节点。
-```
-
-NFS 必须创建 root meta_node，且 root 的 `name` 必须使用引擎实例名称。这是统一显性 catalog root 的结构性要求：
-
-- NFS 的 `export_path` 属于连接配置，不得暴露为数据路径，也不得进入 `full_name`。
-- 挂载根目录下直接存在的文件必须有父 node 容纳；该父 node 就是 root meta_node。
-- root meta_node 是元数据树结构根，不是用户真实数据路径的一部分。
-- `.` 只是底层文件系统 API 可接受的当前目录写法，不得进入 EngineCatalogPath、`full_name`、ResourceLocator 或 Transfer 任务 JSON。
-
-root 节点字段规范：
-
-| 字段 | 值 |
-|------|-----|
-| `name` | 引擎实例名称 |
-| `full_name` | `""` |
-| `node_type` | `root` |
-| `meta_node.attributes.catalog.native_name` | `/` |
-
-这里三个字段含义不同，不能互相替代：
-
-- `name` 是节点名 / 展示名；统一使用引擎实例名称。
-- `full_name` 是引擎内资源语义路径；NFS 根路径为空字符串。
-- `path` 是 Meta 内部节点层级路径，由 node id 组成，不表达存储路径。
+`README.md` 的 `node_id` 指向根，`shp/a3.shp` 指向 `shp` 目录。`.` 仅可用于底层 API，禁止写入 EngineCatalogPath、`full_name`、ResourceLocator 或 Transfer 任务 JSON。
 
 ### 关系型数据库（PostgreSQL / MySQL / OceanBase / TiDB / Doris / ClickHouse）
 
-```
-Engine (PostgreSQL)
-  └── server: Business PG    ← full_name=""
-        ├── schema: public         ← full_name="public"
-        │     ├── item: users      ← full_name="public.users"
-        │     └── item: orders     ← full_name="public.orders"
-        └── schema: gis            ← full_name="gis"
-              └── item: regions    ← full_name="gis.regions"
-```
+`server(root)` 下按原生术语展示 schema 或 database，再挂表与视图，如 `public.users` 和 `analytics.orders`。相同层级与协议不改变引擎身份。
 
-```
-Engine (MySQL)
-  └── server: Business MySQL ← full_name=""
-        └── database: analytics    ← full_name="analytics"
-              ├── item: users      ← full_name="analytics.users"
-              └── item: orders     ← full_name="analytics.orders"
-```
-
-OceanBase MySQL 模式使用与 MySQL 相同的 `server(root) -> database -> table/view` 路径模型，但 Engine Instance 必须保持独立 `engine_type=oceanbase`，账号使用 `user@tenant` 完整身份；协议兼容、SQL 方言和路径同构都不得把它降格登记为 MySQL。
-
-TiDB 使用与 MySQL 相同的 `server(root) -> database -> table/view` 路径模型，但 Engine Instance 必须保持独立 `engine_type=tidb`；MySQL 协议、SQL 方言和路径同构只属于插件内部复用事实，不得把 TiDB 登记为 MySQL，也不得据此声明 MySQL replication、CDC、分区变化应用或空间能力。
+- OceanBase MySQL 模式登记 `engine_type=oceanbase`，保留 `user@tenant`。
+- TiDB 登记 `engine_type=tidb`，不得由 MySQL 兼容推断 replication、CDC、分区变化应用或空间能力。
 
 Oracle 使用与 PostgreSQL 相同的结构层级 `server(root) -> schema -> table/view/materialized_view`。`service_name` 是 Engine 连接身份字段，不进入 catalog path；schema 名和对象名保留 Oracle catalog 返回的原始大小写，`full_name` 固定为 `schema.object`。`MDSYS.SDO_GEOMETRY` 是表字段类型事实，随表的 SpatialInfo 与标准 EWKB 行值读取能力暴露，不改变 catalog leaf 层级；synonym、ArcGIS SDE 内部对象和 CDC capture resource 仍不投影为普通 catalog leaf。
 
-server root 是结构入口，标题使用引擎实例名称。schema/database 节点对用户可见；术语按引擎原生语义展示。
 系统 schema/database（如 `pg_catalog`、`information_schema`、`mysql`）由插件过滤，不进入元数据树。
 
 ### Branch/Leaf 型引擎（MongoDB / Neo4j）
 
-```
-Engine (MongoDB)
-  └── server: Business Mongo ← full_name=""
-        └── database: mydb         ← full_name="mydb"
-              ├── item: orders     ← full_name="mydb.orders"      (collection)
-              └── item: users      ← full_name="mydb.users"       (collection)
-```
-
-```
-Engine (Neo4j)
-  └── server: Business Neo4j ← full_name=""
-        └── database: neo4j        ← full_name="neo4j"
-              └── item: graph      ← full_name="neo4j.graph"      (graph)
-```
-
-server root 是结构入口，标题使用引擎实例名称。database 作为独立节点展示，用户可以按 database 触发扫描。
+`server(root) → database → collection／graph`。database 独立展示，可按库触发扫描。
 
 ### 消息系统（Kafka）
 
-```text
-Engine (Kafka)
-  └── service: Business Kafka   ← full_name=""
-        ├── item: orders.events ← full_name="orders.events" (topic)
-        └── item: audit.events  ← full_name="audit.events"  (topic)
-```
-
+`service(root) → topic`。topic 可选。partition 数、leader、副本、ISR 与 offset 范围仅属实时事实和诊断，不建分区节点或数据项。
 topic 是可选择 leaf。partition 数量、leader、副本、ISR 和 offset 范围属于实时 topic facts / diagnostics，不创建 partition `meta_node` 或 `meta_item`。
 
 ---
@@ -387,24 +241,12 @@ topic 是可选择 leaf。partition 数量、leader、副本、ISR 和 offset �
 
 ## 七、对象存储与文件系统模型边界
 
-对象存储和文件系统在树形浏览和内容流读取上有相似性，但路径模型和 catalog 模型不能共享：
+两者共用[显性结构根](#引擎目录根与业务路径)，可复用内容流、MIME 推断、格式解析与 preview composer，不能共用 Engine Catalog Model 或路径拼装。
 
-| 维度 | 对象存储（MinIO/S3） | 文件系统（NFS、本地 FS） |
+| 模型 | 业务路径 | 层级含义 |
 | --- | --- | --- |
-| 根节点 | bucket，有业务含义，可见，可有多个 | root，结构性根，通常一个 |
-| 中间层 | prefix，通常是 key 前缀，不一定真实存在 | directory，真实目录实体 |
-| 叶子 | object | file |
-| 路径起点 | bucket | 挂载点内 `/` 或本地 `/` |
-| root 是否进入 full_name | bucket 进入 full_name | root 不进入 NFS full_name |
-
-规范要求：
-
-- 对象存储使用 `bucket -> prefix -> object`。
-- 文件系统使用 `root -> directory -> file`。
-- 对象存储中的 `meta_item.item_type` 必须使用 `object`，文件系统中的 `meta_item.item_type` 必须使用 `file`；表格、文档、媒体、容器等内容语义进入 `attributes.item.data_type`。
-- 对象存储和文件系统不得共享 Engine Catalog Model 或 Engine Catalog 拼装实现。
-- 二者可以共享内容流读写接口、MIME 推断、格式解析、preview composer 等底层能力。
-- Linux / macOS 本地文件系统后续也必须有结构性 root meta_node，用于容纳根目录下文件；展示名可另行确认，但不得省略 root。
+| MinIO／S3 | `bucket → prefix* → object` | bucket 可多个且进入 `full_name`。prefix 可仅是 key 前缀。 |
+| NFS／本地 FS | `root → directory* → file` | 目录为实体。NFS 自挂载根内起算，省略结构根。Linux／macOS 本地文件系统同样须建根节点容纳根下文件，展示名另定。 |
 
 ## FTP 账号根路径契约
 
@@ -414,20 +256,20 @@ FTP／显式 FTPS 使用文件系统 `root -> directory* -> file` 模型。根�
 
 ## HDFS 路径目标契约
 
-本节定义 HDFS Simple 只读接入契约，范围包括只读插件、Business 样例及 Spark 原生读取。跨模块消费链沿用同一普通 User 的 Meta 扫描、Manager 预览及 Develop 正式 Spark 工作流；支持范围限于本节规定的 Simple 只读接入。T2 与 Hosted T4 的接入历史见[测试与验收规范的证据索引](testing/验收证据索引.md#addp-验收证据索引)。产品容器默认入口与后续 PostgreSQL 结果发布的最终证据仍由 [Spark Runtime 验证说明][doc1]维护，不从早期失败记录推断当前阻塞。
+限 Simple 只读插件、Business 样例及同一普通 User 的 Meta 扫描、Manager 预览与 Develop Spark 工作流。[T2 与 Hosted T4 记录](testing/验收证据索引.md#addp-验收证据索引)与[产品容器入口、PG 结果发布][doc1]分验，旧失败不代表当前阻断。
 
-HDFS 以独立 `engine_type=hdfs`、`engine_family=file` 接入，复用 `FileCatalogModel` 的 `root -> directory -> file` 层级和 Catalog/Content Provider；不复用对象存储目录模型，不新增 data type。CSV、JSON、Parquet 等内容的类型与格式由现有文件探测和解析能力裁决。
+`engine_type=hdfs`、`engine_family=file`，复用 `FileCatalogModel` 和 Catalog／Content Provider。CSV、JSON、Parquet 等用原探测解析，不增数据类型。
 
 - 每个 Engine Instance 绑定一个管理根目录。WebHDFS 端点、原生 HDFS RPC 地址或 nameservice、管理根目录和认证配置属于连接事实，不进入 `full_name`、ResourceLocator 或指纹输入。
-- 显性 root 使用引擎实例名称，`full_name=""`；根目录下普通文件可以直接成为 leaf。业务路径保留根目录内的原始名称，例如管理根为 `/addp` 时，`/addp/samples/orders.parquet` 的 `full_name` 为 `samples/orders.parquet`，locator 业务 path 为 `samples/orders.parquet`，`item_type=file`。
-- 只有经过根目录边界检查的目录和普通文件进入 Catalog；拒绝穿越根目录的路径，不把符号链接作为普通文件或可递归目录。列举、路径解析、事实查询与内容读取必须使用同一边界。 NFS 首期拒绝所有符号链接（含导出根内链接）、特殊文件及类型不明的目标；逐级以 NFSv3 原生类型核验目录与普通文件，Facts、列举和读取使用核验后的文件句柄，不在检查后重新按路径打开。文件句柄仅为本次 I/O 事实，不改变 DataItem 身份或授权摘要；不承诺多个文件的原子快照。
+- 根下可直接挂文件。管理根 `/addp` 内的 `/addp/samples/orders.parquet` 使用原名，`full_name` 和 locator 业务路径均为 `samples/orders.parquet`，`item_type=file`。
+- 列举、解析、事实与读取共用边界。仅纳入已核目录与普通文件，拒穿越，不把符号链接当文件或递归目录。
 - 管理根目录是平台资源命名空间边界，不能替代引擎原生认证、权限或集群网络隔离。
 
 WebHDFS `LISTSTATUS_BATCH` 分页使用固定 Hadoop 3.5.0 实际协议字段 `startafter`，不同时发送 `startAfter` 别名。跨页校验归入独占 HDFS T2；不能因默认小样本恰好一页而省略分页契约。具体协议实现与测试入口见[引擎插件规范](addp引擎插件接口规范.md)及[HDFS/Spark 标准验证][doc1]。
 
-Meta/Manager 通过 WebHDFS 消费目录事实和有界内容读取；Spark 通过原生 Hadoop 客户端读取同一个资源。两者共享同一存储 Engine Instance，不为 Spark 重复登记一份 HDFS。Develop 从经过授权和实时校验的资源 locator 与连接事实派生执行期 HDFS URI、Hadoop 配置和认证上下文；用户任务不保存物理路径、连接参数或凭据。Spark 计算集群仍独立选择，不得用 HDFS Engine ID 替代 Spark 集群 ID。
+Meta／Manager 走 WebHDFS 目录事实与有界读取，Spark 用原生客户端，共用同一 HDFS 实例，计算集群另选。Develop 按已授权并实时核验的 locator 与连接派生 URI、Hadoop 配置和身份，任务不存物理路径、连接或凭据。
 
-首版交付范围为统一登记、Meta 扫描、Manager 预览和 Spark 分布式读取。认证已确认采用 Simple 开发实验模式，`user.name` 只是访问主体声明，不是安全认证。每个 Spark 应用使用固定 Hadoop 用户，Driver 与 Executor 必须一致，且与 HDFS 引擎连接配置的用户一致；共享 Spark 会话不得按资源切换全局用户，身份不符须拒绝执行。部署通过 `HADOOP_USER_NAME` 设置该主体。HDFS 写回、Kerberos、HA、YARN 和 MapReduce 不因完成读取自动获得支持声明。
+Simple 仅供开发实验，`user.name` 不提供安全认证。部署用 `HADOOP_USER_NAME` 固定应用用户，Driver、Executor 和 HDFS 连接须一致，错配拒绝，共享会话禁按资源切换全局用户。读取不证明写回、Kerberos、HA、YARN 或 MapReduce。
 
 Spark 原生通道消费精确文件资源，不把 locator 文件名解释为 Hadoop glob 表达式。首版对包含 `*?[]{}\` 的物理路径拒绝 Spark 消费，不能扩大已授权源文件的读取集合；WebHDFS Catalog/Content 的原始名称读取不因此改用通配符。URI 由 Develop 编码一次，Spark 适配器在校验管理根和 RPC authority 后解码一次，再传给 Hadoop `Path(String)`，防止空格、Unicode、百分号被重复编码。
 
@@ -439,7 +281,7 @@ Redis 的逻辑数据库由 Engine Instance 连接配置固定。唯一目录模
 
 `meta_item.item_type=keyspace`、`attributes.item.layout=single`、`attributes.item.data_type=key_value`。单个 key 是数据集内容，不再作为目录叶子或 Meta item；完整重扫成功后移除旧 key item，不保留旧 locator 路线。原始键通过 `k:<无填充 Base64URL>` 内容令牌寻址，空 key 为 `k:`；该令牌不进入 ResourceLocator、full_name 或指纹。内容键预算为 64 KiB，超过预算明确失败，冒号和任意二进制字节不产生目录层级。
 
-Redis 数据集的 `keyspace` 目录术语与 `key_value` 数据类型保持分离；重扫及跨 Console/Manager 跳转保持数据集 item_id 和指纹稳定。
+重扫和跨 Console／Manager 跳转须保持数据集 item_id 与指纹。
 
 ## Elasticsearch 索引路径
 
