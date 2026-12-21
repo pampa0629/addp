@@ -2,24 +2,21 @@
 
 [返回工作流计算引擎接口规范](../addp工作流计算引擎接口规范.md)
 
-
 ## 标准接口清单
 
-所有工作流引擎**必须**实现以下 5 个标准 API 接口：
+所有引擎须实现五个接口。
 
-| 接口 | 方法 | 路径 | 说明 |
-|------|------|------|------|
-| **健康检查** | GET | `/health` | 检查引擎状态 |
-| **算子列表** | GET | `/api/operators` | 获取算子元数据 |
-| **工作流执行** | POST | `/api/workflow` | 执行完整工作流（DAG） |
-| **单算子调用** | POST | `/api/operators/<name>/invoke` | 受控调用单个算子，不进入 ADDP 任务体系 |
-| **执行状态查询** | GET | `/api/executions/<execution_id>` | 查询执行状态 |
+| 请求 | 契约 |
+| --- | --- |
+| `GET /health` | [健康检查](#健康检查) |
+| `GET /api/operators` | [算子元数据](#获取算子列表) |
+| `POST /api/workflow` | [执行 DAG](#执行工作流) |
+| `POST /api/operators/<name>/invoke` | [受控单算子调用](#调用单个算子) |
+| `GET /api/executions/<execution_id>` | [运行时本地状态](#查询执行状态) |
 
 ## 接口详细规范
 
 ### 健康检查
-
-**请求**：`GET /health`。
 
 Math 的响应示例与字段定义统一见 [OpenAPI](../../../engines/docs/workflow-engine-api-v1.yaml) 的 `GET /health` / `HealthResponse`；示例返回 `status`、`service`、`version`、`uptime` 和 `operators_count`。`uptime` 单位为秒，运行时长与算子数量以实际实例为准。
 
@@ -51,11 +48,9 @@ Spark 工作流派发由 Develop 对选定的 Business Spark 集群负责。Deve
 
 Develop 仅向经平台确认的内置 Spark Runtime 端点发送本租户的服务令牌，携带令牌的请求禁止跟随重定向。Spark 父 Runtime 通过 System AuthContext 校验有效的租户服务身份、固定客户端 `addp-develop` 及租户一致性；在启动 Driver 前核对派发信息完整、授权在有效期内，并沿用 DAG 效果校验。父 Runtime 使用本次派发的集群地址，Driver 不继承服务令牌。平台执行 ID 与 Spark 本地运行回执 ID 各自保留。联邦查询沿用其面向 Spark 的执行授权。
 
-`input_data` 是可选的外部输入对象；提供时必须为 JSON object，不能为 `null`。共享 Go 客户端在没有外部输入时发送 `{}`，不改变 Runtime 的对象校验契约。
-
-`runtime.tenant_id` 是 Workflow Runtime 的必填租户上下文。它必须由拥有工作流执行入口的 ADDP 后端模块从已验证的 AuthContext 派生并注入；浏览器、前端模块和外部客户端不得直接提交或覆盖该值。Runtime 使用该租户上下文获取 Tenant Service Access Token、访问租户资源，并隔离租户级运行时状态。
-
-`runtime.execution_authorization` 是 Workflow Runtime 的必填执行期授权摘要。`id` 必须为正整数；`effects` 必须是非空、无重复的 `read | write | ddl | external_effect` 集合，并覆盖本次 DAG 全部算子声明的 `effects`。Runtime 必须在执行前重新聚合 DAG effects 并拒绝缺失授权、未知效果或授权不足的请求。唯一特例是下述已绑定的执行私有文件模式：其输入解码与成果编码不产生业务写入，只消费来源 `read`；不能把此规则用于普通 save 或其他 write 算子。该摘要不是 Access Token；Runtime 不接收 User Token、Service Token 或明文 Engine 连接作为授权事实。
+- `input_data` 可省略，提供时须为 JSON 对象，禁 `null`。Go 客户端无输入时传 `{}`。
+- `runtime.tenant_id` 必填，由执行入口后端从已验证 AuthContext 注入，外部客户端不得提交或覆盖。Runtime 据此获取 Tenant Service Access Token、访问资源并隔离状态。
+- `runtime.execution_authorization` 必填，`id` 为正整数，`effects` 是 `read | write | ddl | external_effect` 的非空无重复子集。执行前重新聚合 DAG 全部效果，缺授权、未知效果或覆盖不足均拒绝。唯一例外见[私有传输](#首期私有传输接口)。摘要不作令牌，User Token、Service Token 或明文引擎连接也不作授权事实。
 
 **响应**：
 ```json
@@ -103,28 +98,13 @@ Spark 工作流 SQL 算子的原生 `TABLE_OR_VIEW_NOT_FOUND` 以 HTTP 500 返�
 
 ### 调用单个算子
 
-单算子调用用于业务模块受控消费扩展引擎能力，例如 Manager 触发 `raster_to_cog` 生成 COG 结果。它不是任务执行入口，不创建 Develop 工作流任务，不进入 Orchestrator 编排，也不进入 Monitor 通用任务监控；调用方模块必须负责自己的领域状态、审计和失败处理。
+模块按[实例发现和领域审计规则](Runtime注册与扩展.md#引擎注册)调用并负责状态与失败处理。该调用不进任务体系。同一实例的 `execution_modes` 须明列 `direct`。Math 的 `add` 和当前 Spark 内置算子均限 `workflow`，调用返回 HTTP `403` 和 `DIRECT_NOT_SUPPORTED`，Spark 不启动 Driver。
 
-只有同一运行时返回的算子元数据 `execution_modes` 显式包含 `direct` 时，才允许调用。Math 的 `add` 只声明 `workflow`，通过该接口调用应返回 HTTP `403` 和 `DIRECT_NOT_SUPPORTED`。
-
-**请求封装示意**：
-
-```http
-POST /api/operators/<name>/invoke
-Content-Type: application/json
-
-{
-  "params": {}
-}
-```
-
-`<name>` 和 `params` 必须按该运行时的算子元数据填写；空对象仅展示请求封装，不代表实际算子无必填参数。资源参数的派生遵循 [Develop 资源与执行契约](Develop资源与执行.md#算子契约分层)。
-
-当前 Spark 内置算子均只声明 `workflow`。对已知 Spark 算子发起 direct 调用返回 HTTP 403 和 `DIRECT_NOT_SUPPORTED`，不启动 Driver。
+请求体为 `application/json`，如 `{"params":{}}`。算子名与必填参数以该实例元数据为准，空对象仅示意封装。资源派生见[算子契约分层](Develop资源与执行.md#算子契约分层)。
 
 GeoPython 栅格 direct 调用还需由 owner 提供顶层 `tenant_id`，用于额度计数；租户身份与授权边界见[栅格资源准入](栅格算子契约.md#geopython-栅格资源准入)。
 
-成功响应中的 `result` 按实际算子定义返回，`execution_time_ms` 表达执行耗时。`execution_id` 是可选字段：同步执行且调用方模块自行管理领域状态时可以不返回；如果引擎内部为 direct 调用生成了运行时执行记录，可以返回该 ID 供诊断使用。完整请求与响应字段见 [OpenAPI](../../../engines/docs/workflow-engine-api-v1.yaml) 的 `OperatorInvokeRequest` / `OperatorInvokeResponse`。
+[OpenAPI](../../../engines/docs/workflow-engine-api-v1.yaml) 的 `OperatorInvokeRequest`／`OperatorInvokeResponse` 定义报文。`result` 按算子返回，`execution_time_ms` 为耗时。同步且模块自管状态可省 `execution_id`，引擎有执行记录时可返回该 ID 供诊断。
 
 声明支持二进制 direct 的算子还可以接收与 `params` 并列的 `binary_payload`：
 
@@ -142,30 +122,13 @@ GeoPython 栅格 direct 调用还需由 owner 提供顶层 `tenant_id`，用于�
 
 ### 查询执行状态
 
-**请求**：
-```http
-GET /api/executions/uuid-1234-5678
-```
+仅查询已知本地 `execution_id`，同步引擎也须对未知 ID 返回 HTTP `404` 和 `EXECUTION_NOT_FOUND`。只用 `status`，禁并列 `task_status`。例如上文 Math 的执行快照为
 
-**响应**：
 ```json
-{
-  "status": "success",
-  "execution_id": "uuid-1234-5678",
-  "result": 60,
-  "all_results": {
-    "task1": 30,
-    "task2": 60
-  },
-  "progress": 100,
-  "execution_time_ms": 12.34,
-  "message": "执行完成"
-}
+{"status":"success","execution_id":"uuid-1234-5678","result":60,"all_results":{"task1":30,"task2":60},"progress":100,"execution_time_ms":12.34,"message":"执行完成"}
 ```
 
-状态查询响应只使用一个 `status` 表达运行时本地执行状态，不得再同时返回 `task_status`。同步执行的引擎也必须只对已知的本地 `execution_id` 返回状态；未知执行 ID 必须返回 404 和 `EXECUTION_NOT_FOUND`。
-
-`POST /api/workflow` 可以同步完成并返回 `status="success"` / `status="failed"`，也可以仅完成受理并返回 `status="running"` / `status="pending"`。只要返回了 `running` 或 `pending`，运行时必须已经创建可查询的本地 `execution_id`，并保证 `GET /api/executions/{execution_id}` 能持续返回该执行的最新状态，直到进入 `success`、`failed` 或 `cancelled` 等终态。进入 ADDP 任务体系的调用方不得把 `running` / `pending` 当作成功；Develop 后端必须通过 `WorkflowRuntimeProvider.GetExecutionStatus()` 轮询到终态后，才更新 `common.task_executions` 的最终状态。
+工作流可同步返回 `success` 或 `failed`。受理返回 `running` 或 `pending` 时，本地 ID 必须已可查且持续提供最新状态。Develop 经 `WorkflowRuntimeProvider.GetExecutionStatus()` 轮询至 `success`、`failed` 或 `cancelled` 等终态后才写 `common.task_executions` 最终状态。
 
 持久化节点正常返回的结果表示其发布/事务提交已经确认，不能提前返回计划目标。`all_results` 保留已完成节点的结果；失败节点的部分结果必须由该算子的逐项提交契约解释，不能等同于节点整体完成。`task_order` 是实际尝试的顺序，`failed/error` 快照末项为失败节点，之前的节点必须已完成；未提供可核验节点结果或顺序时，调用方不得猜测失败执行的标量产出。确认原子事务整体回滚后不得在已提交结果中保留回滚写入。
 
@@ -177,7 +140,7 @@ Develop 负责业务 I/O。按[精确读写契约](../addp授权上下文规范.
 
 每个保存节点按清单中的序号和格式交付完整私有文件。Develop 核对对应节点、字节数和摘要，经 System 逐件放行后由 Provider 无覆盖发布。运行时编码成功不代表业务文件已提交，后续扫描、初始读取授权与本次执行血缘按实际提交分别办理。
 
-Owner 声明、System 封存和私有事实投影分别使用 `develop.file-intent/v2`、`develop.file-bound-scope/v2` 与 `develop.file-execution/v2`，仅保留当前协议主路径；旧记录不转译、不重放。私有文件绑定同一 Tenant、原 owner execution、attempt、Execution Authorization、绝对截止、冻结 DAG 摘要以及明确的输入/输出节点。每个输入声明完整长度与 SHA-256；节点标识只用于绑定，不作为文件系统路径。输入结构在 HTTP 边界校验并转换为不可变内部类型；每次实际操作仍须核验当前机器身份、所属执行、状态和截止时间。机器调用沿 System 当前 Tenant Service AuthContext，限定原 Develop Service Principal；不得用用户 Token、服务凭据写进 JSON、租户请求头或自报授权摘要替代。文件、摘要、恢复私有状态不进入公共 `result/all_results`。
+Owner 声明、System 封存和私有投影分别为 `develop.file-intent/v2`、`develop.file-bound-scope/v2`、`develop.file-execution/v2`。旧记录不转译、不重放。HTTP 入口将校验后的输入转为不可变内部类型。每次操作按[私有传输接口](#首期私有传输接口)重核机器身份、执行与 attempt、授权、状态、截止及冻结 DAG 摘要和节点。
 
 Python Runtime 启动外部转换器、版本探测或 GeoPython 计算子进程前，从最终环境中移除所有以 `_SERVICE_CLIENT_SECRET` 结尾的机器客户端密钥（名称不区分大小写）。显式环境也遵守此规则。父进程保留自己的注册和认证能力，任务原有的访问计划与授权边界不变。GeoPython 私有文件工作进程通过标准输入接收已绑定的 DAG、私有目录及执行限制，不将这些参数写入命令行或环境变量。
 
@@ -189,7 +152,7 @@ Runtime 只在全部输入完整核验后启动本次执行专用的可终止工
 
 ### 首期私有传输接口
 
-以下端点仅接受 System 当前 AuthContext 确认的 Tenant Service Principal、固定 client `addp-develop` 及 `system.workflow_private_files.execute`。该既有机器 Permission 由 System 正式发布，前向迁移仅绑定 `tenant.develop_runtime`，规范身份字段为 `principal.type=service_principal`、`token.type=service_access_token`，不接受历史别名或普通第一方 User Token。不向 User、其他服务或 Platform Scope 发布；它不替代源 read Grant、原 EA/Scope 或逐目标新建凭据。逐次验证同一创建主体与 Tenant；用户 Token、委托 Token、其他服务及调用方自报身份不具备此用途。System 无法确认身份时拒绝，不缓存旧 Allow。`runtime_execution_id` 是 Owner 在发起传输前持久化的本次 Runtime UUID；它与原 Owner execution UUID 分别绑定，不从节点名或业务路径派生。
+每次均经 System 当前 AuthContext 确认同一创建主体及 Tenant，无法确认即拒绝，不缓存 Allow。仅 `addp-develop` 的 `principal.type=service_principal`、`token.type=service_access_token` 和 `system.workflow_private_files.execute` 组合可用。该权限由 System 正式发布，前向迁移仅绑定 `tenant.develop_runtime`，不授 User、其他服务或平台。拒绝旧别名、用户或委托令牌、JSON 凭据、租户头及自报身份或摘要。仍须源 read Grant、原 EA/Scope 和逐目标新建凭据。Owner 在传输前持久化 `runtime_execution_id`，此 UUID 与 Owner execution UUID 分别绑定，禁由节点名或路径派生。
 
 | 方法与路径 | 请求与结果 |
 | --- | --- |
@@ -201,9 +164,9 @@ Runtime 只在全部输入完整核验后启动本次执行专用的可终止工
 
 Manifest 固定 `schema_version=addp.workflow.private-files/v2`，包含十进制字符串 `tenant_id`、`authorization_id`，原 Owner `execution_id` UUID、正整数 `attempt`、System 封存的 `scope_digest`、带时区的绝对 `deadline`，以及 `workflow_json`、`inputs` 和 `outputs`。`workflow_json` 为已冻结的私有 DAG 原始 JSON 文本；Develop 只移除并替换其实际业务 I/O 技术参数，不以此重新计算 System 的原配置/授权摘要。每个输入固定 `{node_id,format,size_bytes,sha256}`，`format` 为 System 封存的 `geopackage | geojson | tiff`，不从原文件名猜测；Runtime 只按序号和格式生成 `.gpkg`／`.geojson`／`.tif` 私有路径，长度用十进制字符串、摘要用小写 SHA-256。输出是冻结顺序的保存节点 ID 清单，每个节点只出现一次，与输入节点互异，Runtime 按相同序号交付私有文件和完整回执清单；零输出场景不声明虚拟目标、批准或成果。节点名不参与文件路径。DAG 的 load/save 不得含业务连接、路径、access plan，GeoPackage 保存固定 `mode=fail`，栅格保存固定 COG、无覆盖；其余节点只接受不具有外部存储参数的已登记只读内存算子，未声明的 I/O 拒绝。
 
-完成输入后仍通过唯一的 `POST /api/workflow` 派发，私有模式请求只包含 `runtime`：既有的 Tenant / EA 身份，加 `private_files: {execution_id: <runtime_execution_id>}`。此模式消费的源 EA 效果严格为 `read`。只有 manifest 已逐一绑定的 `load`／`raster_load` 和 `save`／`raster_save` 节点可解码输入或编码私有成果，二者不因此取得业务 `write`；其余节点必须为已登记只读内存计算，不允许把任意写入算子改称私有编码。原公开 save 元数据及业务效果不变，只有 Develop 经 System 对每个目标核验凭据并放行后，才可实际新建业务文件。该私有分界是前述通用 DAG 效果覆盖规则的明确前置条件，不可用于其他执行模式。
+输入齐备后，每个 UUID 仅派发一次 `POST /api/workflow`。仅传 `runtime` 中的 Tenant／EA 身份和 `private_files: {execution_id: <runtime_execution_id>}`，禁另传 `workflow_def` 或 `input_data`。只运行 manifest 冻结 DAG。
 
-不同时提交另一份 `workflow_def` 或 `input_data`，实际计算只消费 manifest 冻结的 DAG。同一个 UUID 只派发一次；`GET /api/executions/{runtime_execution_id}` 返回既有公开执行投影，但仍须上述同主体资格，不混入文件长度/摘要、私有路径或恢复状态。其他不属于上述私有文件范围的 DAG 沿用原调用协议。
+仅限逐一绑定的 `load`／`raster_load` 解码与 `save`／`raster_save` 私有编码。两者只消费源 EA 的 `read`，不授业务 `write`。其他写入算子、公开 save 元数据和普通执行的效果规则不变。`GET /api/executions/{runtime_execution_id}` 仍限同主体，仅返回公开投影，排除文件长度、摘要、私有路径与恢复状态。
 
 私有模式的 `result/all_results` 只投影计算结果类型、DataFrame 行数及 COG 的有界 RasterArtifact，不再次编码全量行、坐标或业务属性。实际端口值仍由同一个 Runner 在内存中传给下游，完整编码文件是唯一成果字节来源；不得为状态预览把业务值改成 null、丢行或重新生成文件。由此，不能转成合法 JSON 的业务属性也不应在 load 的预览阶段提前阻断原本合法的文件计算。普通调用的既有预览投影保持不变；受控错误仍保留标准 code、v3 diagnostic 和实际任务顺序。
 
@@ -215,11 +178,13 @@ Manifest 固定 `schema_version=addp.workflow.private-files/v2`，包含十进�
 
 异步 `GET /api/executions/{execution_id}` 的失败快照可附 `diagnostic`，仅用于已类型化的参数错误且要求 `status=failed`、`error_code=INVALID_PARAMS`。结构沿唯一 `addp.execution-failure/v3`：`stage=execution`、受控 `reason` 及 `operator={node_index,operator_id,parameter?,field?}`；严格拒绝未知字段、自由文本、值及非法组合。节点序号对应原 workflow_def.tasks 的1起始位置而非拓扑调度顺序，算子必须来自该节点。字段限制、首批组合和展示边界见[执行监控规范](../tasks/执行监控.md#租户执行诊断)。后端Owner须再次与冻结定义绑定，不因错误字符串包含“参数”或“distance”推断诊断。成功、未知异常、目标冲突与定义错误不携带本参数诊断；查询已失败记录HTTP200不表示业务成功。
 
-点位栅格采样（`raster_sample_points`）与沿线栅格采样（`raster_sample_lines`）的节点诊断组合见 [OpenAPI 的 `WorkflowInputDiagnostic`](../../../engines/docs/workflow-engine-api-v1.yaml)。波段及 alpha 定位到 `band`，采样方法定位到 `method`，几何及输出列冲突定位到 `input_gdf`，栅格网格及采样值精度定位到 `input_raster`。沿线间距和编号分别定位到 `spacing_metres` 和 `id_field`。CRS 冲突及无法定位单一参数的沿线里程或坐标数值错误省略 `parameter`。这些组合均省略 `field`。DEM 沿线高程剖面（`raster_elevation_profile`）沿用沿线取样诊断。缺失、非法或冲突的高程单位绑定 `elevation_unit`，未应用的编码、复数波段及剖面数值范围绑定 `input_raster`。
+以下组合以 [OpenAPI 的 `WorkflowInputDiagnostic`](../../../engines/docs/workflow-engine-api-v1.yaml) 为准。Develop 按冻结提交语言解析原节点消息。跨输入 CRS 冲突均省略 `parameter`。
 
-矢量面分区统计（`raster_vector_zonal_statistics`）按同一契约报告分类频数、百分位、外部权重和面积权重的已知输入拒绝。波段与数据源按实际角色绑定，统计列冲突绑定 `input_gdf`，跨输入 CRS 或互斥关系省略 `parameter`。输出字段仍由固定原因及登记参数描述。Develop 按冻结提交语言解析原节点消息，完整组合以 OpenAPI 的 `WorkflowInputDiagnostic` 为准。
+- 点位栅格采样（`raster_sample_points`）与沿线栅格采样（`raster_sample_lines`）均省略 `field`。波段、alpha 对应 `band`，方法对应 `method`，几何与输出列冲突对应 `input_gdf`，网格及采样精度对应 `input_raster`。沿线间距、编号对应 `spacing_metres`、`id_field`，里程或坐标数值无法定位时省略 `parameter`。DEM 沿线高程剖面（`raster_elevation_profile`）沿用沿线取样诊断。缺失、非法或冲突的高程单位绑定 `elevation_unit`，未应用的编码、复数波段及剖面数值范围绑定 `input_raster`。
 
-IDW、点密度和线密度的参数与源数据拒绝使用同一节点诊断。半径、方法、支撑点数及距离幂次绑定各自参数，样本值、重复点和几何问题绑定 `input_gdf`，模板网格问题绑定 `reference_raster`。跨输入 CRS 或支撑点上下限冲突省略 `parameter`。原生块写入和结果数值极限沿原执行错误。完整绑定以 OpenAPI 的 `WorkflowInputDiagnostic` 为准。
+- 矢量面分区统计（`raster_vector_zonal_statistics`）按同一契约报告分类频数、百分位、外部权重和面积权重的已知输入拒绝。波段与数据源按实际角色绑定，统计列冲突绑定 `input_gdf`，互斥关系省略 `parameter`。输出字段仍由固定原因及登记参数描述。
+
+- IDW、点密度和线密度的参数与源数据拒绝使用同一节点诊断。半径、方法、支撑点数及距离幂次绑定各自参数，样本值、重复点和几何问题绑定 `input_gdf`，模板网格问题绑定 `reference_raster`。支撑点上下限冲突省略 `parameter`。原生块写入和结果数值极限沿原执行错误。
 
 ## 标准错误码
 
@@ -247,4 +212,4 @@ Feather V2内置direct读取算子`feather.inspect`／`feather.read_batch`使用
 
 Common Python ExecutionRegistry 在持锁更新实际运行状态时一并追加这些记录，快照复制隔离数组；pending 不补开始记录。Common Go Provider 在 HTTP 边界解析闭合字段，Develop 从同次 Runtime 终态回执取日志，在原有效 lease 的终态结果事务中保存 `metadata.result.logs`；不新增表、重试、流式接口或独立写入事务。其他未产生该记录的 Runtime 和旧执行保持无日志。
 
-GeoPython 私有文件子进程复用同一记录函数，从实际 Runner 回调生成日志，沿既有唯一最终 `result.json` 和私有状态投影返回；Develop 将同次有效回执的日志保存于原终态事务。不新增进程、请求、等待、文件写入步骤或凭据用途；硬终止／崩溃未留下最终回执时保持缺失，不在父进程补造开始或终态日志。
+GeoPython 私有子进程以同一函数记录真实 Runner 回调，经唯一最终 `result.json` 和私有状态投影交付。沿用上述终态事务，不增加进程、请求、等待、文件写入或凭据用途。硬终止或崩溃缺最终回执时父进程不补造日志。
