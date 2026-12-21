@@ -102,6 +102,39 @@ func TestSourceGrantWriterAgainstMySQL(t *testing.T) {
 			}
 			observe(hash, 2-i)
 		}
+		// Only the department includes the test user. The project group
+		// must not contribute a second source, even for the same scope.
+		for _, kind := range []string{"department", "project_group"} {
+			for _, action := range []string{"delete", "overwrite", "create", "alter_schema", "drop"} {
+				grant := cmd
+				grant.RequestID = uuid.New()
+				grant.RecipientType, grant.Action = kind, action
+				grant.RecipientID = 41001
+				if kind == "project_group" {
+					grant.RecipientID = 42001
+				}
+				grant.ItemFingerprint, grant.BoundaryHash = "", ""
+				grant.NodeRecursive = &recursive
+				grant.CatalogPath, _ = json.Marshal(plugin.TabularNamespacePath(84, "database", "sales"))
+				if err := repo.transaction(ctx, func(tx *Repository) error { return tx.insertSourceGrant(ctx, &grant) }); err != nil {
+					t.Fatalf("%s %s: %v", kind, action, err)
+				}
+			}
+		}
+		rows, err := repo.currentTableWrites(ctx, 7, 40001, path, b.ItemFingerprint, hash)
+		if err != nil || len(rows) != 4 {
+			t.Fatalf("effective organization table grants: %+v %v", rows, err)
+		}
+		for i, want := range []string{"alter_schema", "delete", "drop", "overwrite"} {
+			row := rows[i]
+			if row.Action != want || len(row.Inspection.Sources) != 1 || row.Inspection.Sources[0].RecipientType != "department" {
+				t.Fatalf("wrong source for %s: %+v", want, row)
+			}
+		}
+		adjacent := plugin.TabularItemPath(84, "database", "sales2", "orders")
+		if rows, err := repo.currentTableWrites(ctx, 7, 40001, adjacent, b.ItemFingerprint, hash); err != nil || len(rows) != 0 {
+			t.Fatalf("adjacent database: %+v %v", rows, err)
+		}
 	})
 	actor := Actor{TenantID: prior.TenantID, PrincipalID: *prior.IssuerPrincipalID, MembershipID: *prior.IssuerMembershipID}
 	executionID, resultID := uuid.New(), uuid.New()

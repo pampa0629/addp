@@ -1210,6 +1210,26 @@
         "failed": "Unable to read the table structure. Select the table again or refresh to retry."
       },
       "sourceGrants": {
+        "table": {
+          "metadata_read": "View metadata",
+          "read": "Read",
+          "structure": "Create",
+          "write": "Write",
+          "rangeHint": "Create and Write cover existing and future business tables in the selected scope. The descendant option only affects Read and View metadata.",
+          "writeHint": "Read includes metadata. Write allows inserting, updating, deleting all rows or replacing contents while keeping the table.",
+          "scopeHint": "Create allows new tables in selected scopes and altering or dropping tables created by others. Exact tables exclude new tables.",
+          "exactHint": "Alter or drop only the selected original tables, including tables created by others.",
+          "confirm": "Grant {recipient} access to {target}. Actions include {action}. Validity is {expiry}.",
+          "dropWarning": "Confirm that the recipient may drop entire tables within scope, including tables created by others.",
+          "confirmDrop": "Confirm drop permission",
+          "inspect": "Check effective table permissions",
+          "back": "Back to grants",
+          "unknown": "Verification unavailable. Return to grants to inspect or revoke existing rules.",
+          "checking": "Checking target and sources",
+          "verified": "Only effective structure and data actions for this person and target are shown. Execution requires fresh checks.",
+          "empty": "No effective structure or data grants found.",
+          "remaining": "As last checked, {count} other sources still grant this action to the account."
+        },
         "selectAction": "Select permission type",
         "metadataOnlySelection": "The scope of readable content has not been confirmed for the selected items. Only metadata access can be granted.",
         "mixedReadLimit": "To grant read access to the other targets, first remove the items marked “Metadata grants only” ({count}).",
@@ -1306,7 +1326,7 @@
         "invalid": "Select an eligible recipient and permission type, explicit validity and a reason. A specific expiration must be in the future.",
         "invalidReason": "Enter a revocation reason (up to 2000 characters).",
         "revokeBoundary": "Withdraw all effective grants for this data item, recipient and access type, retaining history. Other access types and recipients are unchanged. Withdrawing personal access does not withdraw department or project group access, or create a prohibition.",
-        "revoked": "This read authorization relation is withdrawn; history is retained. Other personal or organization sources are unchanged.",
+        "revoked": "Grant withdrawn. History and other personal or organizational sources are preserved.",
         "scopeKinds": {
           "item": "Exact DataItem",
           "direct": "Direct DataItems, including future items",
@@ -1317,7 +1337,7 @@
       "dataAuthorization": {
         "newAuthorization": "New authorization",
         "title": "Data authorization",
-        "boundary": "Select DataItems, recipients and read expiry, then confirm. Handling a grant does not give the operator read access.",
+        "boundary": "Select scope, recipient, permissions and validity. Issuers do not automatically gain access.",
         "selectData": "1. Choose data to authorize",
         "basis": {
           "title": "DataItem basic identification",

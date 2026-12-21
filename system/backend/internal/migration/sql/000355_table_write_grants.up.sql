@@ -15,7 +15,7 @@ ALTER TABLE system.engine_access_grants
     AND catalog_path->'segments'->(-1)->>'kind'='directory') OR
    (approval_mode='independent' AND metadata_target IS NULL AND file_composition IS NULL AND scope_boundary IS NULL
     AND catalog_path->'segments'->0->>'term'='server'
-    AND (action IN ('insert','update') OR (recipient_type='user' AND action IN ('delete','overwrite','create','alter_schema','drop')))
+    AND recipient_type IN ('user','department','project_group') AND action IN ('insert','update','delete','overwrite','create','alter_schema','drop')
     AND (jsonb_array_length(catalog_path->'segments')=1 OR catalog_path->'segments'->1->>'term' IN ('schema','database'))
     AND ((node_recursive IS TRUE AND jsonb_array_length(catalog_path->'segments') IN (1,2)) OR
          (node_recursive IS NULL AND action<>'create' AND jsonb_array_length(catalog_path->'segments')=3

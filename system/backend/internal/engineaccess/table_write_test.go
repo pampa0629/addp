@@ -39,7 +39,15 @@ func TestTableWriteScope(t *testing.T) {
 				}
 				for _, recipient := range []string{"user", "department", "project_group"} {
 					cmd.RecipientType = recipient
-					want := (recipient == "user" || action == "insert" || action == "update") && (action != "create" || depth < 3)
+					cmd.ConfirmDropGrant = action == "drop"
+					want := action != "create" || depth < 3
+					if want {
+						wrong := cmd
+						wrong.ConfirmDropGrant = !cmd.ConfirmDropGrant
+						if _, err := prepareIndependentGrant(wrong); err == nil {
+							t.Fatalf("invalid confirmation %s %s", action, recipient)
+						}
+					}
 					_, err := prepareIndependentGrant(cmd)
 					if (err == nil) != want {
 						t.Fatalf("%s %d %s %s: %v", pair[0], depth, action, recipient, err)
@@ -201,6 +209,57 @@ func exerciseTableWrites(t *testing.T, db *gorm.DB, roleService *iam.TenantRoleS
 	retry, err = service.CreateIndependentGrant(ctx, cmd)
 	if err != nil || retry.Revocation == nil {
 		t.Fatalf("lost withdrawal: %v", err)
+	}
+	observe(path, 0)
+	// A different user's existing table can be managed through a department's
+	// schema grant. Neither a similar schema name nor data writes imply drop.
+	checkActions := func(target plugin.EngineCatalogPath, want ...string) {
+		t.Helper()
+		rows, total, err := service.ListSourceGrantRelations(ctx, ordinary, cmd.EngineID, 1, 20, SourceGrantFilter{EffectiveWrite: true, CatalogPath: &target, RecipientType: "user", RecipientID: user.PrincipalID})
+		if err != nil || total != int64(len(want)) || len(rows) != len(want) {
+			t.Fatalf("expected %v, got %+v %v", want, rows, err)
+		}
+		for i, row := range rows {
+			if row.Action != want[i] || len(row.Inspection.Sources) != 1 {
+				t.Fatalf("unexpected action %s, want %s", row.Action, want[i])
+			}
+		}
+	}
+	var revoke []CreateIndependentGrantInput
+	for _, action := range []string{"insert", "update", "delete", "overwrite", "create", "alter_schema", "drop"} {
+		c := schema
+		c.RequestID = uuid.New()
+		c.Action = action
+		if action == "drop" {
+			if _, err := service.CreateIndependentGrant(ctx, c); !errors.Is(err, commonapi.ErrBadRequest) {
+				t.Fatalf("missing confirmation: %v", err)
+			}
+			c.ConfirmDropGrant = true
+		}
+		for range 2 {
+			if _, err := service.CreateIndependentGrant(ctx, c); err != nil {
+				t.Fatalf("department %s: %v", action, err)
+			}
+		}
+		revoke = append(revoke, c)
+		if action == "overwrite" {
+			checkActions(path, "delete", "insert", "overwrite", "update")
+		}
+	}
+	checkActions(path, "alter_schema", "delete", "drop", "insert", "overwrite", "update")
+	checkActions(future, "alter_schema", "delete", "drop", "insert", "overwrite", "update")
+	checkActions(other)
+	checkActions(schema.CatalogPath, "alter_schema", "create", "delete", "drop", "insert", "overwrite", "update")
+	for _, c := range revoke {
+		if _, err := service.RevokeGrant(ctx, RevokeGrantInput{Actor: ordinary, EngineID: c.EngineID, RequestID: c.RequestID, Reason: "remove schema grant"}); err != nil {
+			t.Fatal(err)
+		}
+		if c.Action == "drop" {
+			var count int64
+			if err := db.Table("system.audit_logs").Where("entity_id=? AND details->>'action'='drop' AND (event_name='system.engine_access_grant.revoked' OR (event_name='system.engine_access_grant.issued' AND details->>'confirm_drop_grant'='true'))", c.RequestID.String()).Count(&count).Error; err != nil || count != 2 {
+				t.Fatalf("drop grant audits: %d %v", count, err)
+			}
+		}
 	}
 	observe(path, 0)
 	// A live organization Grant cannot outlast the user's active membership.

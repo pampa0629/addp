@@ -11,6 +11,7 @@
 PostgreSQL 355、MySQL IAM 48 与授权目录 18 沿用 `engine_access_grants` 和撤销记录。已有读取授权、NFS 目录新建和 CDC 专项批准不变。升级只登记租户可配置的 `system.engine_access_grant.approve`，不向内置角色、历史任务或已有授权对象补权。
 
 - 签发沿用 `POST /api/v1/system/engines/{id}/access_grants`，每个动作独立提交。除现有办理权限和引擎管理范围外，关系表写入还须具备上述批准权限。整引擎、指定 schema 或 MySQL database 使用递归节点。精确表提交 Meta 指纹和预期边界摘要，System 将核实后的边界与登记连接版本及当前原生表身份一起计算摘要。
+- 个人、部门及项目组均可获得「创建」（父范围新建、修改结构、删除整表）及「写入」（插入、更新、删除记录及覆盖）。创建涵盖范围内他人创建的表。仅 `drop` 动作要求显式提交 `confirm_drop_grant=true`，与授权动作一起审计，不能用来确认实际删表。历史授权按原动作生效。
 - 管理人员可在同路径 GET 传 `effective_write=true`、`recipient_type=user`、`recipient_id` 和 JSON `catalog_path`。按动作归并当前来源，`inspection.sources` 保留原接收方、路径、期限及撤销所需的 `request_id`。新建只在父范围查询。普通列表中的 `write_unverified` 仅显示规则，未核验目标。历史查询不接受 `effective_write`。
 - 精确表核验仅支持可识别的 PostgreSQL 普通持久表及 MySQL InnoDB 表。分别核对集群、库、命名空间和表 OID，或实例 UUID 和 InnoDB 表 ID。现有连接不能读取 `pg_control_system()` 或 `information_schema.innodb_tables`、名称无法精确对应或表已不存在时，返回无法核验，不替管理员扩大数据库权限。原生身份变化后需重新确认，父范围授权仍可独立匹配。
 - 用 `POST /api/v1/system/engines/{id}/access_grants/{request_id}/revoke` 撤销所选来源，再查当前剩余来源。无需连接已失联的目标库即可撤销。管理查询不发放凭据，也不替代执行前和提交前的授权核验。

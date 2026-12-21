@@ -649,7 +649,7 @@ func installCreateGrantAction(conn *gorm.DB) error {
  AND JSON_UNQUOTE(JSON_EXTRACT(catalog_path,'$.segments[last].kind'))='directory') OR
  (approval_mode='independent' AND metadata_target IS NULL AND file_composition IS NULL AND scope_boundary IS NULL
  AND catalog_path->>'$.segments[0].term'='server'
- AND (action IN ('insert','update') OR (recipient_type='user' AND action IN ('delete','overwrite','create','alter_schema','drop')))
+ AND recipient_type IN ('user','department','project_group') AND action IN ('insert','update','delete','overwrite','create','alter_schema','drop')
  AND (JSON_LENGTH(catalog_path,'$.segments')=1 OR catalog_path->>'$.segments[1].term' IN ('database','schema'))
  AND ((node_recursive=1 AND JSON_LENGTH(catalog_path,'$.segments') IN (1,2)) OR
  (node_recursive IS NULL AND action<>'create' AND JSON_LENGTH(catalog_path,'$.segments')=3

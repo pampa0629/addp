@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { captureIndependentGrant } from '../src/utils/independentGrant'
+import { captureIndependentGrant, tableGrantActions } from '../src/utils/independentGrant'
 import zh from '../src/i18n/zh-cn.json'
 import en from '../src/i18n/en.json'
 
@@ -157,4 +157,31 @@ it('metadata-only targets can issue metadata grants without content elevation', 
  expect(JSON.parse(captured.payload).metadata_target).toBeUndefined()
  expect(()=>captureIndependentGrant('2',requirement,form,candidates)).toThrow()
  expect(()=>captureIndependentGrant('2',{...requirement,binding:{...requirement.binding,native_target:target}},{...form,action:'metadata_read'},candidates)).toThrow()
+})
+
+
+describe('table permissions', () => {
+  it.each(['postgresql','mysql'])('keeps %s row changes separate from table lifecycle', engine_type => {
+    const catalog_path = structuredClone(path)
+    if (engine_type === 'mysql') catalog_path.segments[1].term = 'database'
+    const exact = { ...requirement, engine_type, catalog_path, binding: { ...binding, native_target: catalog_path } }
+    const rows = ['insert','update','delete','overwrite']
+    expect(tableGrantActions(engine_type, exact, ['write'])).toEqual(rows)
+    expect(tableGrantActions(engine_type, exact, ['structure'])).toEqual(['alter_schema','drop'])
+    expect(() => captureIndependentGrant('2', exact, { ...form, action:'create' }, candidates)).toThrow()
+    for (const depth of [1,2]) {
+      const parent = { engine_type, engine_id:'2', node_recursive:true, catalog_path:{...catalog_path, segments:catalog_path.segments.slice(0,depth)} }
+      const actions = tableGrantActions(engine_type, parent, ['structure','write'])
+      expect(actions).toEqual(['create',...rows,'alter_schema','drop'])
+      for (const recipientType of ['user','department','project_group']) {
+        for (const action of actions) {
+          const cmd = captureIndependentGrant('2', parent, {...form,action,recipientType}, candidates)
+          expect(JSON.parse(cmd.payload).confirm_drop_grant).toBe(action==='drop' ? true : undefined)
+        }
+      }
+      expect(() => captureIndependentGrant('2', {...parent,node_recursive:false}, {...form,action:'drop'}, candidates)).toThrow()
+    }
+    expect(tableGrantActions('nfs',exact,['structure','write'])).toEqual([])
+    expect(tableGrantActions(engine_type,{...exact,metadata_only:true},['structure','write'])).toEqual([])
+  })
 })

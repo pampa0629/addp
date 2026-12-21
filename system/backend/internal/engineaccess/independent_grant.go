@@ -86,6 +86,7 @@ func sourceGrantView(row *sourceGrant) SourceGrantView {
 }
 
 type CreateIndependentGrantInput struct {
+	ConfirmDropGrant           bool
 	Actor                      Actor
 	EngineID                   int64
 	RequestID                  uuid.UUID
@@ -101,6 +102,10 @@ type CreateIndependentGrantInput struct {
 }
 
 func prepareIndependentGrant(input CreateIndependentGrantInput) (*sourceGrant, error) {
+	// Confirmation belongs to this specific grant, never to a later DDL execution.
+	if input.ConfirmDropGrant != (input.Action == "drop") {
+		return nil, commonapi.ErrBadRequest
+	}
 	if err := validateIndependentGrantTarget(input); err != nil {
 		return nil, commonapi.ErrBadRequest
 	}
@@ -297,7 +302,7 @@ func (s *Service) CreateIndependentGrant(ctx context.Context, input CreateIndepe
 				ModuleName: "system", EntityType: "engine_access_grant", EntityID: row.RequestID.String(),
 				Details: map[string]any{"request_id": row.RequestID, "engine_id": row.EngineID, "approval_mode": row.ApprovalMode,
 					"catalog_path": input.CatalogPath, "node_recursive": row.NodeRecursive, "recipient_type": row.RecipientType, "recipient_id": row.RecipientID,
-					"action": row.Action, "expiry_mode": row.ExpiryMode, "expires_at": row.ExpiresAt, "reason": *row.Reason},
+					"action": row.Action, "confirm_drop_grant": input.ConfirmDropGrant, "expiry_mode": row.ExpiryMode, "expires_at": row.ExpiresAt, "reason": *row.Reason},
 			}); err != nil {
 				return err
 			}

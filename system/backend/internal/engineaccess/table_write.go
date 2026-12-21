@@ -23,7 +23,7 @@ func isTableWrite(action string, p plugin.EngineCatalogPath) bool {
 }
 
 func validTableWriteGrant(p plugin.EngineCatalogPath, recursive *bool, action, recipient string) bool {
-	if !isTableWrite(action, p) || (recipient != "user" && action != "insert" && action != "update") {
+	if !isTableWrite(action, p) || !oneOfRecipient(recipient) {
 		return false
 	}
 	if !validWritePath("postgresql", p) && !validWritePath("mysql", p) {

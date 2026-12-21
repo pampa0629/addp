@@ -103,6 +103,9 @@ func TestIndependentGrantHTTPContract(t *testing.T) {
 		}
 	}
 	qualified := independentGrantTestService{create: func(input engineaccess.CreateIndependentGrantInput) (*engineaccess.SourceGrantView, error) {
+		if input.ConfirmDropGrant != (input.Action == "drop") {
+			t.Fatalf("lost explicit drop grant confirmation: %+v", input)
+		}
 		if input.RecipientID != 9007199254740993 || input.EngineID != 1 || input.RequestID != id || input.Actor.PrincipalID <= 0 || input.Actor.MembershipID <= 0 {
 			t.Fatalf("lost provenance: %+v", input)
 		}
@@ -118,6 +121,12 @@ func TestIndependentGrantHTTPContract(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &fields); err != nil || fields["recipient_id"] != "9007199254740993" {
 		t.Fatalf("lossy IDs: %s %v", response.Body.String(), err)
 	}
+	drop := body()
+	drop["action"] = "drop"
+	drop["confirm_drop_grant"] = true
+	engineDelegationTestRequest(t, grantTestRouter(t, &projection, qualified), "POST", path, drop, 201)
+	drop["confirm_drop_grant"] = "true"
+	engineDelegationTestRequest(t, grantTestRouter(t, &projection, unused), "POST", path, drop, 400)
 	first := body()
 	first["initialize_approval"] = true
 	engineDelegationTestRequest(t, grantTestRouter(t, &projection, unused), "POST", path, first, 400)

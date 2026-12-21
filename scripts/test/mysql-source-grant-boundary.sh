@@ -167,6 +167,10 @@ INSERT INTO principals(id,principal_type) VALUES(40001,'user');
 INSERT INTO users(id,display_name) VALUES(40001,'Source writer fixture');
 INSERT INTO tenant_memberships(id,tenant_id,principal_id,source_type,joined_at)
 VALUES(50001,7,40001,'manual',NOW(6));
+INSERT INTO departments(id,tenant_id,code,name) VALUES(41001,7,'writers','Writers');
+INSERT INTO project_groups(id,tenant_id,code,name) VALUES(42001,7,'reviewers','Reviewers');
+INSERT INTO department_memberships(tenant_id,department_id,tenant_membership_id,membership_type)
+VALUES(7,41001,50001,'primary');
 UPDATE oauth_clients SET status='active',client_secret_hash='isolated-unusable-test-hash'
 WHERE client_id IN ('addp-transfer','addp-manager');
 INSERT INTO tenant_memberships(id,tenant_id,principal_id,source_type,joined_at)
