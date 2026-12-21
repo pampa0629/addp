@@ -399,6 +399,7 @@ func exerciseCreatorRights(t *testing.T, ctx context.Context, db *gorm.DB, s *Se
 	var checkRevoked func()
 	if db.Dialector.Name() == "postgres" {
 		checkRevoked = exerciseTransferWriteLease(t, db, s, actor.Actor, receipt, proof)
+		exerciseTransferDestinations(t, db, s, actor.Actor, receipt, grants[3], revoke)
 	}
 	original := grants[3]
 	manual := original

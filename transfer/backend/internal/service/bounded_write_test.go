@@ -139,3 +139,49 @@ func TestTransferTableWriteBinding(t *testing.T) {
 		})
 	}
 }
+
+func TestOrchestratedTableTarget(t *testing.T) {
+	spec, err := planner.ParseTableExportTaskSpec(validOverridableTargetTransferTaskConfig(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := uuid.NewString()
+	run := &execution.TaskExecution{Source: execution.ModuleOrchestrator, ParentExecutionID: &parent}
+	ctx := plugin.WithBoundedWrite(t.Context(), &plugin.BoundedWrite{Mode: "existing"})
+	same, err := planner.NativeTableTargetLocator(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := "addp://engine/3/path/public/other?type=table"
+	for _, tc := range []struct{ target, engine string }{{"", "2"}, {same, "2"}, {other, "3"}} {
+		target := tc.target
+		frozen := spec
+		if target != "" {
+			frozen, err = planner.ResolveTargetOverride(spec, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run.Metadata = models.JSONMap{"execution_inputs": map[string]any{"target_locator": target}}
+		}
+		got, scoped, err := orchestratedTableTarget(ctx, run, frozen)
+		if err != nil || !scoped || got != target {
+			t.Fatalf("target %q: got %q, scoped=%t, err=%v", target, got, scoped, err)
+		}
+		scopes, err := roleTransferAccesses(frozen)
+		if err != nil || len(scopes) != 2 || scopes[0].EngineID != "1" || scopes[1].EngineID != tc.engine {
+			t.Fatalf("wrong frozen scopes: %+v %v", scopes, err)
+		}
+	}
+	if _, _, err := orchestratedTableTarget(ctx, run, spec); err == nil {
+		t.Fatal("accepted a different frozen target")
+	}
+	run.Metadata = nil
+	run.ParentExecutionID = nil
+	if _, _, err := orchestratedTableTarget(ctx, run, spec); err == nil {
+		t.Fatal("accepted missing parent")
+	}
+	run.Source = execution.ModuleTransfer
+	if _, scoped, err := orchestratedTableTarget(ctx, run, spec); err != nil || scoped {
+		t.Fatal("changed ordinary execution", err)
+	}
+}

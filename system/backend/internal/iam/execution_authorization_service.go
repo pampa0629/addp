@@ -65,7 +65,13 @@ type IssueExecutionAuthorizationInput struct {
 	Audit             AuditMetadata
 }
 
+// TransferTableCheck is supplied by the authenticated service adapter, never
+// decoded from an HTTP request. Only an exact frozen table plan may substitute
+// live source and destination Grants for the generic engine effect permissions.
+type TransferTableCheck func(context.Context, uuid.UUID, int, uuid.UUID, int64, []ExecutionEngineAccessScope) (bool, error)
+
 type IssueExecutionAuthorizationFromExecutionInput struct {
+	TransferCheck      TransferTableCheck
 	ParentExecutionID  uuid.UUID
 	Audience           string
 	ExecutionID        uuid.UUID
@@ -113,6 +119,7 @@ type ExecutionEngineAccessScope struct {
 }
 
 type AuthorizeExecutionEngineAccessInput struct {
+	TransferCheck      TransferTableCheck
 	AuthorizationID    int64
 	ExecutionID        uuid.UUID
 	EngineID           int64
@@ -394,6 +401,13 @@ func (s *ExecutionAuthorizationService) IssueFromExecution(
 		return nil, ErrExecutionAuthorizationPermissionDenied
 	}
 
+	scoped := false
+	if audience == commonExecution.AudienceTransfer && hasAttempt && input.TransferCheck != nil {
+		scoped, err = input.TransferCheck(ctx, input.ExecutionID, input.Attempt, input.LeaseToken, 0, accesses)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var issued *IssuedExecutionAuthorization
 	err = s.repository.Transaction(ctx, func(tx *Repository) error {
 		principal, membership, now, err := lockAndValidateExecutionActor(
@@ -410,7 +424,7 @@ func (s *ExecutionAuthorizationService) IssueFromExecution(
 		if err != nil {
 			return err
 		}
-		if !containsAllExecutionPermissions(permissionRows, audience, effects) {
+		if !executionPermissionsForPlan(permissionRows, audience, effects, scoped) {
 			return ErrExecutionAuthorizationPermissionDenied
 		}
 		for _, access := range accesses {
@@ -495,6 +509,24 @@ func (s *ExecutionAuthorizationService) AuthorizeEngineAccess(
 	if err != nil {
 		return nil, err
 	}
+	// The table owner may need remote metadata. Do this before taking IAM
+	// locks, then revalidate the sealed authorization and lease below.
+	scoped := false
+	if input.ServiceClientID == "addp-transfer" && input.TransferCheck != nil {
+		snapshot, err := s.repository.GetExecutionAuthorization(ctx, input.AuthorizationID)
+		if err != nil {
+			return nil, err
+		}
+		if snapshot.Audience == commonExecution.AudienceTransfer && snapshot.SourceExecutionAttempt != nil && snapshot.SourceExecutionLeaseToken != nil {
+			if snapshot.ExecutionID != input.ExecutionID || snapshot.TenantID != input.TenantID || snapshot.RevokedAt != nil || snapshot.SealedAt == nil {
+				return nil, ErrExecutionAuthorizationUnavailable
+			}
+			scoped, err = input.TransferCheck(ctx, input.ExecutionID, *snapshot.SourceExecutionAttempt, *snapshot.SourceExecutionLeaseToken, snapshot.ID, []ExecutionEngineAccessScope{{EngineID: input.EngineID, Effects: requiredEffects}})
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	var authorized *AuthorizedExecutionEngineAccess
 	err = s.repository.Transaction(ctx, func(tx *Repository) error {
 		snapshot, err := tx.GetExecutionAuthorization(ctx, input.AuthorizationID)
@@ -571,7 +603,7 @@ func (s *ExecutionAuthorizationService) AuthorizeEngineAccess(
 			if err != nil {
 				return err
 			}
-			if !containsAllExecutionPermissions(permissionRows, authorization.Audience, requiredEffects) {
+			if !executionPermissionsForPlan(permissionRows, authorization.Audience, requiredEffects, scoped) {
 				return ErrExecutionAuthorizationPermissionDenied
 			}
 		}
@@ -808,6 +840,21 @@ func sameLockedUserAccessTokenSnapshot(
 		snapshot.FamilyPrincipalID == principal.ID && snapshot.CredentialFamilyID == family.ID &&
 		snapshot.CredentialID == accessToken.ID && family.PrincipalID == principal.ID &&
 		accessToken.FamilyID == family.ID
+}
+
+func executionPermissionsForPlan(rows []RoleAssignmentPermissionProjection, audience string, effects []string, scoped bool) bool {
+	if !scoped {
+		return containsAllExecutionPermissions(rows, audience, effects)
+	}
+	if audience != commonExecution.AudienceTransfer {
+		return false
+	}
+	for _, row := range rows {
+		if row.PermissionKey == transferExecutionPermission {
+			return true
+		}
+	}
+	return false
 }
 
 func containsAllExecutionPermissions(

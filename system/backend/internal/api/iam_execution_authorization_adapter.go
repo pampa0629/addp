@@ -168,8 +168,20 @@ type executionEngineResolver interface {
 }
 
 type IAMExecutionAuthorizationHandler struct {
-	service iamExecutionAuthorizationService
-	engines executionEngineResolver
+	transfer *engineaccess.Service
+	service  iamExecutionAuthorizationService
+	engines  executionEngineResolver
+}
+
+func (h *IAMExecutionAuthorizationHandler) transferCheck(c *gin.Context, client string) (iam.TransferTableCheck, bool) {
+	if client != "addp-transfer" || h.transfer == nil {
+		return nil, true
+	}
+	actor, ok := sourceServiceActor(c, client)
+	if !ok {
+		return nil, false
+	}
+	return h.transfer.TransferTableCheck(actor.Actor), true
 }
 
 func NewIAMExecutionAuthorizationHandler(
@@ -287,7 +299,12 @@ func (h *IAMExecutionAuthorizationHandler) IssueFromExecution(c *gin.Context) {
 		respondExecutionAuthorizationError(c, commonapi.ErrUnauthorized)
 		return
 	}
+	check, ok := h.transferCheck(c, *authContext.Client.ClientID)
+	if !ok {
+		return
+	}
 	issued, err := h.service.IssueFromExecution(c.Request.Context(), iam.IssueExecutionAuthorizationFromExecutionInput{
+		TransferCheck:     check,
 		ParentExecutionID: parentExecutionID, Audience: request.Audience,
 		ExecutionID: executionID, Attempt: attempt, LeaseToken: leaseToken,
 		Accesses:  accesses,
@@ -370,7 +387,12 @@ func (h *IAMExecutionAuthorizationHandler) AuthorizeEngineAccess(c *gin.Context)
 		respondExecutionAuthorizationError(c, commonapi.ErrUnauthorized)
 		return
 	}
+	check, ok := h.transferCheck(c, *authContext.Client.ClientID)
+	if !ok {
+		return
+	}
 	authorized, err := h.service.AuthorizeEngineAccess(c.Request.Context(), iam.AuthorizeExecutionEngineAccessInput{
+		TransferCheck:   check,
 		AuthorizationID: int64(authorizationID), ExecutionID: executionID,
 		EngineID: int64(engineID), RequiredEffects: append([]string(nil), request.RequiredEffects...),
 		ServicePrincipalID: int64(principalID), ServiceClientID: *authContext.Client.ClientID,
