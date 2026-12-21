@@ -3902,6 +3902,151 @@ def test_failed_dag_cleans_workspace(monkeypatch, raster_file, tmp_path, operato
     assert raster_file.read_bytes() == original_source
 
 
+@pytest.mark.parametrize('overlap', ['first', 'last'])
+def test_mosaic_alpha_offset_strips_per_band_coverage(tmp_path, overlap):
+    # Each source covers 80 by 32 metres. Adjacent strips share 16 columns.
+    sources, pixels = [], []
+    order = [7, 0, 2, 5, 3, 1, 4, 6]
+    for index in order:
+        step = 1 + index % 2
+        y, x = np.indices((32 // step, 80 // step))
+        data = np.stack([index * 10000 + 100 * y + x, x - y]).astype(float)
+        data[0, (x + 3 * y) % 7 == 1] = -9999
+        data[1, (2 * x + y) % 5 == 2] = -9999
+        alpha = np.where((x + y) % 11 == 3, 0., 255.)
+        path = create_raster(tmp_path / f'strip-{index}.tif', np.vstack([data, alpha[None]]),
+                             (64 * index, step, 0, 32, 0, -step), 'EPSG:3857')
+        dataset = gdal.Open(str(path), gdal.GA_Update)
+        dataset.GetRasterBand(3).SetColorInterpretation(gdal.GCI_AlphaBand)
+        if step == 2:
+            mask = (3 * x + y) % 13 != 4
+            with gdal.config_option('GDAL_TIFF_INTERNAL_MASK', 'YES'):
+                dataset.CreateMaskBand(gdal.GMF_PER_DATASET)
+            validity = (mask.astype('uint8') * 255).tobytes()
+            dataset.GetRasterBand(1).GetMaskBand().WriteRaster(0, 0, x.shape[1], x.shape[0], validity)
+            alpha[~mask] = 0
+        dataset = None
+        sources.append(path)
+        data[(data == -9999) | (alpha == 0)] = np.nan
+        pixels.append((64 * index, data.repeat(step, axis=1).repeat(step, axis=2)))
+
+    expected = np.full((2, 32, 528), np.nan)
+    for left, values in (pixels if overlap == 'last' else reversed(pixels)):
+        np.copyto(expected[:, :, left:left + 80], values, where=np.isfinite(values))
+    with raster_workspace():
+        inputs = [raster_load(source_plan(path)) for path in sources]
+        result = raster_mosaic(inputs, 'EPSG:3857', [1, 1], overlap)
+        target = tmp_path / 'strips.cog.tif'
+        artifact = raster_save(result, target_plan(target), profile='cog', blocksize=128)
+        assert artifact['size_bytes'] == target.stat().st_size > 0
+        assert validate_cog(raster_load(source_plan(target)))['valid']
+        for path in (result.path, target):
+            output = gdal.Open(str(path))
+            assert output.GetGeoTransform() == (0, 1, 0, 32, 0, -1)
+            assert output.GetSpatialRef().GetAuthorityCode(None) == '3857'
+            assert output.RasterCount == 3
+            for index, values in enumerate(expected, 1):
+                band = output.GetRasterBand(index)
+                np.testing.assert_equal(read_band_values(band), values)
+                np.testing.assert_equal(read_band_values(band.GetMaskBand()), np.isfinite(values) * 255)
+            alpha_band = output.GetRasterBand(3)
+            assert alpha_band.GetColorInterpretation() == gdal.GCI_AlphaBand
+            np.testing.assert_equal(read_band_values(alpha_band), np.isfinite(expected).any(axis=0) * 255)
+            output = None
+    assert not result.workspace.exists()
+
+
+@pytest.mark.parametrize('overlap', ['first', 'last'])
+@pytest.mark.parametrize('count', [2, 4, 8, 64])
+def test_mosaic_alpha_disjoint_tiles_and_overlap(tmp_path, overlap, count):
+    # Two overlapping strips, then isolated ones. Source order must not blend
+    # a translucent pixel with an opaque zero in an untouched destination tile.
+    with raster_workspace():
+        sources = []
+        offsets = [0, 64] + [96 * i for i in range(2, count)]
+        for i, left in enumerate(offsets):
+            data = np.full((4, 80), (i + 1) * 10.)
+            data[1, :8] = -9999
+            data[2, :8] = 0
+            alpha = np.full_like(data, 128.)
+            if i == 1:
+                alpha[:, :16] = 255
+            alpha[3, :8] = 0
+            source = create_raster(tmp_path / f'alpha-{i}.tif', np.stack([data, alpha]),
+                                   (left, 1, 0, 4, 0, -1), 'EPSG:3857')
+            dataset = gdal.Open(str(source), gdal.GA_Update)
+            dataset.GetRasterBand(2).SetColorInterpretation(gdal.GCI_AlphaBand)
+            dataset = None
+            sources.append(raster_load(source_plan(source)))
+
+        expected = np.full((4, offsets[-1] + 80), np.nan)
+        opacity = np.zeros_like(expected)
+        for i, left in enumerate(offsets):
+            region = np.s_[:, left:left + 80]
+            expected[region] = (i + 1) * 10.
+            opacity[region] = 128
+            expected[1::2, left:left + 8] = np.nan
+            opacity[1::2, left:left + 8] = 0
+            expected[2, left:left + 8] = 0
+        # GDAL uses Float32 alpha density. The overlap has an opaque
+        # background except where the second source is transparent or NoData.
+        density = float(np.float32(128 / 255))
+        opacity[:, 64:80] = 255
+        if overlap == 'first':
+            expected[:, 64:80] = 10 * density + 20 * (1 - density)
+            expected[2, 64:72] = 10 * density
+        expected[1::2, 64:72] = 10
+        opacity[1::2, 64:72] = 128
+        result = raster_mosaic(sources, 'EPSG:3857', [1, 1], overlap)
+        output = gdal.Open(str(result.path))
+        band = output.GetRasterBand(1)
+        assert math.isnan(band.GetNoDataValue())
+        np.testing.assert_equal(read_band_values(band), expected)
+        np.testing.assert_equal(read_band_values(band.GetMaskBand()), np.isfinite(expected) * 255)
+        np.testing.assert_equal(read_band_values(output.GetRasterBand(2)), opacity)
+        output = None
+    assert not result.workspace.exists()
+
+
+@pytest.mark.parametrize('algorithm', ['nearest', 'bilinear', 'cubic', 'cubicspline', 'lanczos', 'average', 'mode'])
+@pytest.mark.parametrize('overlap', ['first', 'last'])
+def test_mosaic_alpha_projected_gap(tmp_path, algorithm, overlap):
+    # A distant third source must not change the blend or the resampling
+    # of an already covered tile, even when it is processed first.
+    degrees = 180 / (6378137 * np.pi)
+    with raster_workspace():
+        inputs = []
+        for i, (crs, transform) in enumerate([
+            ('EPSG:3857', (0, 1, 0, 32, 0, -1)),
+            ('EPSG:4326', (0.25 * degrees, degrees, 0, 31.75 * degrees, 0, -degrees)),
+            ('EPSG:3857', (512, 1, 0, 32, 0, -1)),
+        ]):
+            shape = (31, 79) if i == 1 else (32, 80)
+            values = np.full(shape, 0 if i == 1 else 16)
+            alpha = np.full(shape, 255 if i == 1 else 128)
+            source = create_raster(tmp_path / f'projected-{i}.tif', np.stack([values, alpha]),
+                                   transform, crs)
+            dataset = gdal.Open(str(source), gdal.GA_Update)
+            dataset.GetRasterBand(2).SetColorInterpretation(gdal.GCI_AlphaBand)
+            dataset = None
+            inputs.append(raster_load(source_plan(source)))
+        pair = raster_mosaic(inputs[:2], 'EPSG:3857', [1, 1], overlap, algorithm)
+        control = gdal.Open(str(pair.path))
+        result = raster_mosaic(inputs, 'EPSG:3857', [1, 1], overlap, algorithm)
+        output = gdal.Open(str(result.path))
+        expected = np.full((32, 592), np.nan)
+        opacity = np.zeros_like(expected)
+        expected[:, :80] = read_band_values(control.GetRasterBand(1))
+        opacity[:, :80] = read_band_values(control.GetRasterBand(2))
+        expected[:, 512:] = 16
+        opacity[:, 512:] = 128
+        np.testing.assert_equal(read_band_values(output.GetRasterBand(1)), expected)
+        np.testing.assert_equal(read_band_values(output.GetRasterBand(2)), opacity)
+        np.testing.assert_equal(read_band_values(output.GetRasterBand(1).GetMaskBand()), (opacity > 0) * 255)
+        output = control = None
+    assert not result.workspace.exists()
+
+
 def test_mosaic_preserves_empty_pixels_and_overviews_survive_save(tmp_path):
     left = create_raster(tmp_path / 'left.tif', np.ones((4, 4)))
     right = create_raster(tmp_path / 'right.tif', np.full((4, 4), 3.0), transform=(6, 1, 0, 4, 0, -1))
