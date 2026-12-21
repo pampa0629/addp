@@ -49,6 +49,8 @@ service/
 
 ## 核心 API
 
+以下为当前实现。涉及服务权限变更时先查[统一授权目标](../docs/spec/addp数据服务消费与数据应用规范.md#94-服务统一授权模型)、[来源读取授权](../docs/spec/addp数据服务消费与数据应用规范.md#95-服务来源读取授权)和[各类服务迁移差异](../docs/plan/Service统一授权迁移与验收.md)。目标规范不代表现有端点已切换。
+
 Service 是 `service.definition.*`、`service.external_registration.*` 和 `service.catalog.read` 的 Permission owner；定义只存在于 `authorization/permissions.yaml`，通过 `common/authorization` 发布期聚合，不在服务启动时动态注册。`service.catalog.read` 只授予 `tenant.catalog_runtime`，不得委派或由 Tenant 定制。地图服务分别使用 `service.definition.publish` 发布或恢复、`service.definition.offline` 停用。查询、地图按[服务归属与授权范围](../docs/spec/api/认证授权.md)限制管理和私有调用，地图出图仍复核原发布人对来源的读取权。
 
 管理路由前缀：`/api/v1/service`。
