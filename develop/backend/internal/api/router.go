@@ -159,6 +159,7 @@ func SetupRouter(
 			taskDefinitions.POST("/:id/environment-binding-checks", permission(developauthorization.PermissionDevelopTaskRead), devTaskHandler.CheckTaskEnvironment)
 			taskDefinitions.PUT("/:id/environment-bindings", permission(developauthorization.PermissionDevelopTaskRead, developauthorization.PermissionDevelopTaskUpdate), devTaskHandler.SaveTaskEnvironment)
 			releases := &releaseHandler{tasks: devTaskHandler.devTaskService, executor: executionHandler.devExecutor}
+			taskDefinitions.GET("/:id/releases/:number/health", permission(developauthorization.PermissionDevelopTaskRead, developauthorization.PermissionDevelopDataReadExecute), releases.ReleaseHealth)
 			taskDefinitions.GET("/:id/releases", permission(developauthorization.PermissionDevelopTaskRead), releases.ListReleases)
 			taskDefinitions.POST("/:id/release-checks", permission(developauthorization.PermissionDevelopTaskRead, developauthorization.PermissionDevelopTaskUpdate, developauthorization.PermissionDevelopTaskExecute), releases.CheckRelease)
 			taskDefinitions.POST("/:id/releases", permission(developauthorization.PermissionDevelopTaskRead, developauthorization.PermissionDevelopTaskUpdate, developauthorization.PermissionDevelopTaskExecute), releases.PublishRelease)

@@ -194,7 +194,7 @@ func (s *DevTaskService) buildRelease(ctx context.Context, e *DevExecutor, row m
 	if err != nil || prepared.task.FederatedBinding != nil {
 		return nil, nil, ErrReleasePlan
 	}
-	effects, err := e.productionEffects(ctx, prepared.task, view)
+	effects, write, err := e.productionEffects(ctx, prepared.task, view)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -223,7 +223,7 @@ func (s *DevTaskService) buildRelease(ctx context.Context, e *DevExecutor, row m
 		resources = append(resources, slot.Production)
 	}
 	prepared.inputs["production_resources"] = resources
-	return &models.TaskReleasePreview{Release: row, Slots: view.Slots, Effects: effects}, prepared, nil
+	return &models.TaskReleasePreview{Release: row, Slots: view.Slots, Effects: effects, TableWrite: write}, prepared, nil
 }
 
 // Reuse the normal workflow override compiler, retaining format, geometry and
@@ -271,18 +271,18 @@ func productionParameters(task *models.DevTask, view *models.TaskEnvironment, bi
 	return params, nil
 }
 
-func (e *DevExecutor) productionEffects(ctx context.Context, task *models.DevTask, view *models.TaskEnvironment) ([]string, error) {
+func (e *DevExecutor) productionEffects(ctx context.Context, task *models.DevTask, view *models.TaskEnvironment) ([]string, *models.TableWriteReview, error) {
 	if task.DevType == "query" {
 		query, _ := task.Content["query"].(string)
 		analysis, err := AnalyzeQuery(task.GetQueryType(), query)
 		if err != nil || analysis.RequiresConfirmation || analysis.Effect != string(SQLExecutionEffectRead) {
-			return nil, ErrReleasePlan
+			return nil, nil, ErrReleasePlan
 		}
-		return []string{"read"}, nil
+		return []string{"read"}, nil, nil
 	}
 	plan, err := e.buildWorkflowExecutionAuthorizationPlan(ctx, task, task.TenantID)
 	if err != nil || plan == nil {
-		return nil, ErrReleasePlan
+		return nil, nil, ErrReleasePlan
 	}
 	effects := workflowEffectUnion(plan.engineEffects)
 	if len(plan.fileSources) > 0 {
@@ -295,9 +295,9 @@ func (e *DevExecutor) productionEffects(ctx context.Context, task *models.DevTas
 		}
 	}
 	if len(effects) == 0 || !slices.Contains(effects, "read") {
-		return nil, ErrReleasePlan
+		return nil, nil, ErrReleasePlan
 	}
-	return effects, nil
+	return effects, reviewTableWrite(task, view, effects, plan.writes), nil
 }
 
 func releasePermissions(facts authorization.AuthContext, effects []string) bool {
@@ -339,4 +339,22 @@ func (e *DevExecutor) releaseResourceIdentities(ctx context.Context, tenant uint
 		}
 	}
 	return ids, nil
+}
+
+func (e *DevExecutor) ReleaseHealth(ctx context.Context, tenant, id uint, number int64) (*execution.ReleaseHealth, error) {
+	task, err := e.devTaskRepo.ReleaseIdentity(ctx, tenant, id)
+	if err != nil {
+		return nil, err
+	}
+	repo, readCtx := e.professionalExecutionRepository(ctx, tenant)
+	return repo.ReleaseHistoryHealth(readCtx, tenant, number, func(n int64) (*execution.ReleaseRef, error) {
+		row, err := e.devTaskRepo.Release(ctx, tenant, id, n)
+		if err != nil {
+			return nil, err
+		}
+		if row.Action == "offline" {
+			return nil, nil
+		}
+		return &execution.ReleaseRef{TaskID: id, Module: execution.ModuleDevelop, TaskType: task.DevType, Number: n, Revision: row.RevisionNumber, Digest: row.PlanHash}, nil
+	})
 }

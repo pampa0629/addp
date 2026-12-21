@@ -624,3 +624,199 @@ test('release review requires the actual live baseline and compares it to the ch
   await expect(drawer.locator('.sql .added')).toHaveText('SELECT 3')
   await expect(drawer.getByRole('button', { name: '确认 · 上线' })).toBeEnabled()
 })
+
+test('production impact checks only the requested owner and distinguishes rollback releases', async ({ page }) => {
+  const task = { id: 41, name: 'roads', dev_type: 'query', status: 'active', production: { state: 'online', number: 3, revision: 1 } }
+  await installMockBackend(page, { taskItems: [task] })
+  const context = structuredClone(developAuthContext)
+  context.authorization.role_assignments[0].permissions.push('orchestrator.workflow.read')
+  await page.route('**/system/auth/context', route => fulfillJSON(route, context))
+  const base = '**/task-definitions/41'
+  await page.route(base + '/releases', route => fulfillJSON(route, { data: [{ action: 'rollback', number: 3, revision_number: 1 }] }))
+  await page.route(base + '/revisions?*', route => fulfillJSON(route, { data: [], total: 0 }))
+  let unavailable = false
+  await page.route('**/production-dependencies/develop/41', route => unavailable
+    ? route.fulfill({ status: 503, json: {} })
+    : fulfillJSON(route, [
+      { id: 11, name: 'Daily', release_number: 4, target_number: 1, target_revision: 1, enabled: false },
+      { id: 12, name: 'Weekly', release_number: 5, target_number: 3, target_revision: 1, enabled: true, schedule: '0 3 * * 1' },
+      { id: 12, name: 'Weekly', release_number: 5, target_number: 2, target_revision: 2, enabled: true, schedule: '0 3 * * 1' }
+    ]))
+  const requests = []
+  const pin = { module: 'develop', task_type: 'query', task_id: '41', number: '1', revision: '1' }
+  await page.route('**/orchestrator/orchestrations/**', route => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname.split('/orchestrations/')[1]
+    requests.push(req.method() + ' ' + path)
+    if (path === '11/versions') return fulfillJSON(route, {
+      task: { id: 11, online: true, release_number: 4 }, releases: [{ number: 4, revision: 2 }],
+      draft: { pins: { read: pin } }, latest: { read: { ...pin, number: '3' } }
+    })
+    if (path === '11/versions/2') return fulfillJSON(route, {
+      definition: { steps: [{ id: 'read', name: 'Read roads' }] }, pins: { read: pin }, checks: { read: 'newer' }
+    })
+    return route.fulfill({ status: 404, json: {} })
+  })
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: /已上线.*#3/ }).click()
+  const panel = page.locator('.production-impact')
+  await expect(panel).toContainText('共 2 个线上编排，3 条引用，其中 2 条固定在历史发布')
+  await expect(panel.locator('li').nth(1)).toContainText('当前发布')
+  await expect(panel.locator('li').nth(1).getByRole('button')).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: '选择性批量升级' })).toHaveCount(0)
+  const daily = panel.locator('li').first()
+  await expect(daily).toContainText('定时未启用')
+  expect(requests).toEqual([])
+  await daily.getByRole('button', { name: '核对升级 #3' }).click()
+  await expect(daily).toContainText('Read roads · 可在编排草稿中选择 #3 / V1')
+  expect(requests).toEqual(['GET 11/versions', 'GET 11/versions/2'])
+  unavailable = true
+  await panel.getByRole('button', { name: '刷新引用' }).click()
+  await expect(panel).toContainText('无法确认线上依赖')
+  await expect(panel).not.toContainText('Daily')
+  await expect(panel).not.toContainText('没有线上编排引用此任务')
+})
+
+test('production upgrade checks selected owners once and publishes only reviewed direct references', async ({ page }) => {
+  const task = { id: 41, name: 'roads', dev_type: 'query', status: 'active', production: { state: 'online', number: 3, revision: 1 } }
+  await installMockBackend(page, { taskItems: [task] })
+  const context = structuredClone(developAuthContext)
+  context.authorization.role_assignments[0].permissions.push('orchestrator.workflow.read', 'orchestrator.workflow.update', 'orchestrator.workflow.execute')
+  await page.route('**/system/auth/context', route => fulfillJSON(route, context))
+  const base = '**/task-definitions/41'
+  await page.route(base + '/releases', route => fulfillJSON(route, { data: [{ action: 'rollback', number: 3, revision_number: 1 }] }))
+  await page.route(base + '/revisions?*', route => fulfillJSON(route, { data: [], total: 0 }))
+  const rows = ['Untouched', 'Draft', 'Conflict', 'Lost', 'Daily'].map((name, i) => ({
+    id: i + 11, name, version: 7, release_number: 4, target_number: 1, target_revision: 1, enabled: false
+  }))
+  await page.route('**/production-dependencies/develop/41', route => fulfillJSON(route, [...rows, { ...rows[4], target_number: 2 }]))
+  const calls = []
+  const digest = 'b'.repeat(64)
+  await page.route('**/orchestrator/orchestrations/*/release-upgrades', route => {
+    const id = Number(new URL(route.request().url()).pathname.split('/').at(-2))
+    const command = route.request().postDataJSON()
+    calls.push([id, command])
+    if (id === 12) return route.fulfill({ status: 409, json: { error_code: 'upgrade_draft' } })
+    if (command.action === 'check') return fulfillJSON(route, { version: 7, digest, changes: [{ id: 's', name: 'Read', number: 1, revision: 1 }] })
+    if (id === 13) return route.fulfill({ status: 409, json: { error_code: 'resource_version_conflict' } })
+    if (id === 14) return route.abort()
+    return fulfillJSON(route, { version: 8, release: { task_id: id, number: 5, revision: 4, digest } })
+  })
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: /已上线.*#3/ }).click()
+  await page.getByRole('button', { name: '选择性批量升级' }).click()
+  const batch = page.locator('.upgrade')
+  await expect(batch.getByRole('checkbox')).toHaveCount(5)
+  await expect(batch.locator(':checked')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /预检所选/ })).toBeDisabled()
+  for (const name of ['Draft', 'Conflict', 'Lost', 'Daily']) await batch.getByText(name, { exact: false }).first().click()
+  await page.getByRole('button', { name: '预检所选（4）' }).click()
+  await expect(batch).toContainText('草稿与线上版本不同')
+  await expect(batch).toContainText('Read (s) · #1 / V1 → #3 / V1')
+  const check = { action: 'check', version: 7, release_number: 4, module: 'develop', task_id: 41, number: 3, revision: 1 }
+  const apply = page.getByRole('button', { name: '确认升级并上线（3）' })
+  await expect(apply).toBeDisabled()
+  expect(calls).toEqual([12, 13, 14, 15].map(id => [id, check]))
+  await batch.getByPlaceholder('填写升级说明').fill('Reviewed')
+  await apply.click()
+  await expect(batch).toContainText('已上线 #5 / V4')
+  await expect(batch).toContainText('版本冲突')
+  await expect(batch).toContainText('发布结果未确认')
+  await expect(apply).toHaveCount(0)
+  expect(calls.slice(4)).toEqual([13, 14, 15].map(id => [id, { ...check, action: 'apply', digest, message: 'Reviewed' }]))
+})
+
+test('production health is read on demand and selective rollback requires explicit review', async ({ page }) => {
+  const task = { id: 41, name: 'roads', dev_type: 'query', status: 'active', production: { state: 'online', number: 3, revision: 1 } }
+  await installMockBackend(page, { taskItems: [task] })
+  const context = structuredClone(developAuthContext)
+  context.authorization.role_assignments[0].permissions.push('develop.data_read.execute', 'orchestrator.workflow.read', 'orchestrator.workflow.update', 'orchestrator.workflow.execute')
+  await page.route('**/system/auth/context', route => fulfillJSON(route, context))
+  const base = '**/task-definitions/41'
+  await page.route(base + '/releases', route => fulfillJSON(route, { data: [{ action: 'rollback', number: 3, revision_number: 1 }] }))
+  await page.route(base + '/revisions?*', route => fulfillJSON(route, { data: [], total: 0 }))
+  let reads = 0
+  const run = { execution_id: 'failed-run', status: 'failed', failure_category: 'permission_denied', created_at: '2026-12-01T09:00:00Z', duration_ms: 400 }
+  const sample = { number: 3, revision: 1, first: run, recent: [run, { ...run, execution_id: 'ok', status: 'success', duration_ms: 200, failure_category: undefined }] }
+  await page.route(base + '/releases/3/health', route => {
+    reads++
+    return reads === 1 ? route.fulfill({ status: 503, json: {} }) : fulfillJSON(route, {
+      current: sample, previous: { number: 2, revision: 2, recent: [] }
+    })
+  })
+  const rows = ['Keep', 'Revert', 'Regular'].map((name, index) => ({
+    id: index + 7, name, version: 8, release_number: 5, target_number: 3, target_revision: 1, enabled: false, upgraded: index !== 2
+  }))
+  await page.route('**/production-dependencies/develop/41', route => fulfillJSON(route, rows))
+  await page.route('**/orchestrator/orchestrations/8/releases/5/health', route => fulfillJSON(route, {
+    current: { ...sample, number: 5, revision: 4 }
+  }))
+  const calls = []
+  const digest = 'c'.repeat(64)
+  await page.route('**/orchestrator/orchestrations/*/release-upgrades', route => {
+    const command = route.request().postDataJSON()
+    calls.push([new URL(route.request().url()).pathname.split('/').at(-2), command])
+    return fulfillJSON(route, command.action === 'check_rollback'
+      ? { version: 8, restore_number: 4, restore_revision: 2, digest, changes: [{ id: 's', name: 'Read', number: 1, revision: 1 }] }
+      : { version: 9, release: { task_id: 8, number: 6, revision: 2, digest, rollback_from: 4, action: 'rollback' } })
+  })
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: /已上线.*#3/ }).click()
+  await expect(page.locator('.production-impact')).toContainText('Revert')
+  expect(reads).toBe(0)
+  const health = page.locator('.releases > .release-health')
+  await health.locator('summary').click()
+  await expect(health).toContainText('无法核实运行记录')
+  await expect(health).not.toContainText('没有可见的留存执行记录')
+  await health.getByRole('button', { name: '刷新记录' }).click()
+  await expect(health).toContainText('成功率 50%')
+  await expect(health).toContainText('平均耗时 300 毫秒')
+  await expect(health).toContainText('上一发布 · #2 / V2')
+  await expect(health).toContainText('没有可见的留存执行记录')
+  await health.getByText('查看 2 条记录').click()
+  await expect(health).toContainText('读取或执行权限不足')
+  await page.locator('.production-impact li').nth(1).locator('summary').click()
+  await expect(page.locator('.production-impact')).toContainText('所选发布 · #5 / V4')
+  await page.getByRole('button', { name: '选择性回退' }).click()
+  const batch = page.locator('.upgrade')
+  await expect(batch.getByRole('checkbox')).toHaveCount(2)
+  await expect(batch.locator(':checked')).toHaveCount(0)
+  await batch.getByText(/Revert/).first().click()
+  expect(calls).toEqual([])
+  await page.getByRole('button', { name: '预检所选（1）' }).click()
+  await expect(batch).toContainText('恢复编排发布 #4 / V2 的内容')
+  await expect(batch).toContainText('Read (s) · #3 / V1 → #1 / V1')
+  const confirm = page.getByRole('button', { name: '确认回退并上线（1）' })
+  await expect(confirm).toBeDisabled()
+  const check = { action: 'check_rollback', version: 8, release_number: 5, module: 'develop', task_id: 41, number: 3, revision: 1 }
+  expect(calls).toEqual([['8', check]])
+  await batch.getByPlaceholder('填写回退原因').fill('reviewed')
+  await confirm.click()
+  await expect(batch).toContainText('已上线 #6 / V2')
+  expect(calls).toEqual([['8', check], ['8', { ...check, action: 'apply_rollback', digest, message: 'reviewed' }]])
+})
+
+for (const locale of ['zh-cn', 'en']) test(`production table writes show the mapped target without offering orchestration (${locale})`, async ({ page }) => {
+  const task = { id: 41, name: 'buffer', dev_type: 'workflow', status: 'active', last_execution_id: 'development-run', last_execution_status: 'success', last_run_at: '2026-12-01T09:00:00Z' }
+  await installMockBackend(page, { taskItems: [task], locale })
+  const base = '**/api/v1/develop/task-definitions/41'
+  await page.route(base + '/releases', route => fulfillJSON(route, { data: [], head: 0 }))
+  await page.route(base + '/revisions?*', route => fulfillJSON(route, { data: [{ revision_number: 1, message: 'buffer' }], total: 1 }))
+  await page.route(base + '/revisions/1', route => fulfillJSON(route, { revision_number: 1, draft: { content: { workflow_definition: { tasks: [] } } } }))
+  const target = 'addp://engine/10/path/analytics/live_buffers?type=table'
+  await page.route(base + '/release-checks', route => fulfillJSON(route, {
+    release: { revision_number: 1, manual_only: true, test_execution_id: task.last_execution_id, plan_hash: 'a'.repeat(64) },
+    slots: [], effects: ['read', 'write'], table_write: { node: 'save1', mode: 'append', target, blocker: 'authorization' }
+  }))
+  const zh = locale === 'zh-cn'
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: zh ? '更多' : 'More', exact: true }).click()
+  await page.getByRole('menuitem', { name: zh ? '生产发布' : 'Production releases' }).click()
+  const drawer = page.locator('.el-drawer')
+  await drawer.locator('input[maxlength="500"]').fill('review')
+  await drawer.getByRole('button', { name: zh ? '检查发布' : 'Check release', exact: true }).click()
+  await expect(drawer).toContainText('save1 · ' + target)
+  await expect(drawer).toContainText(zh ? '重复执行可能产生重复数据' : 'Running again may duplicate data')
+  await expect(drawer).toContainText(zh ? '原表身份和写入权限尚未核验' : 'Table identity and write access are unverified')
+  await expect(drawer).toContainText(zh ? '仅可手动运行' : 'Manual runs only')
+})
