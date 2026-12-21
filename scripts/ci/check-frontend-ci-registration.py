@@ -152,7 +152,10 @@ def select_frontend_matrix(repository: Path, environment: dict[str, str]) -> Non
     for entry in frontend_matrix_entries(repository):
         module = entry["module"]
         try:
-            run, reason = selector["select_module"](repository, module, environment, frontend=True, matrix=matrix_inputs)
+            run, reason = selector["select_module"](
+                repository, module, environment, frontend=True, matrix=matrix_inputs,
+                playwright=entry.get("playwright", False),
+            )
         except selector["SelectionError"] as error:
             raise RegistrationError(str(error)) from error
         print(f"{module} frontend {'selected' if run else 'skipped'}: {reason}.", flush=True)
