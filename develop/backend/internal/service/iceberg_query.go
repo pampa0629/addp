@@ -15,7 +15,7 @@ import (
 	"github.com/addp/develop/backend/internal/models"
 )
 
-var errIcebergQueryUnsupported = plugin.NewQueryError(plugin.QueryErrorCodeIcebergQueryUnsupported, errors.New("Iceberg queries require a single table, * or quoted direct fields with optional AS aliases, and optional LIMIT"))
+var errIcebergQueryUnsupported = plugin.NewQueryError(plugin.QueryErrorCodeIcebergQueryUnsupported, errors.New("Iceberg queries require a single table, * or quoted direct fields with optional AS aliases, optional single-field conditions and LIMIT"))
 
 // Match the whole statement before deriving its sole read target.
 const icebergQuotedIdentifier = "\"(?:[^\"]|\"\")+\"|`(?:[^`]|``)+`"
@@ -40,16 +40,6 @@ type icebergStatement struct {
 	projections []icebergProjection
 	filter      []icebergComparison
 	limit       int
-}
-
-// Both initial submission and replay must pass this gate. Do not consult
-// metadata for filters or discard a predicate on a projection-only reader.
-func executableIcebergStatement(sql, audience string) (*icebergStatement, error) {
-	stmt, err := parseIcebergStatement(sql, audience)
-	if err != nil || len(stmt.filter) != 0 {
-		return nil, errIcebergQueryUnsupported
-	}
-	return stmt, nil
 }
 
 func parseIcebergStatement(query, audience string) (*icebergStatement, error) {
@@ -106,12 +96,12 @@ func parseIcebergStatement(query, audience string) (*icebergStatement, error) {
 // Bind SQL to the exact frozen selection. Legacy executions with a projected
 // statement but no selection marker may have produced all columns.
 func validateIcebergRead(sql, audience string, table *models.IcebergQueryTable) (int, error) {
-	stmt, err := executableIcebergStatement(sql, audience)
+	stmt, err := parseIcebergStatement(sql, audience)
 	if err != nil {
 		return 0, err
 	}
 	names, projections := stmt.names, stmt.projections
-	if (len(projections) > 0) != table.ExplicitProjection || (table.ExplicitProjection && len(projections) != len(table.Fields)) {
+	if !stmt.matchesFilter(table) || (len(projections) > 0) != table.ExplicitProjection || (table.ExplicitProjection && len(projections) != len(table.Fields)) {
 		return 0, errIcebergQueryUnsupported
 	}
 	for i, p := range projections {
@@ -211,7 +201,7 @@ func (q *icebergQuery) Execute(ctx context.Context) (*plugin.QueryResult, error)
 		if err != nil {
 			return nil, err
 		}
-		if page == nil || !q.accepts(page.Query) || page.TableUUID != q.table.TableUUID || (version != nil && *version != page.Version) || len(page.Query.Rows) > size || (page.HasMore && len(page.Query.Rows) != size) {
+		if page == nil || page.Filtered != (q.table.Filter != nil) || !q.accepts(page.Query) || page.TableUUID != q.table.TableUUID || (version != nil && *version != page.Version) || len(page.Query.Rows) > size || (page.HasMore && len(page.Query.Rows) != size) {
 			return nil, client.ErrIcebergReadChanged
 		}
 		if version == nil {

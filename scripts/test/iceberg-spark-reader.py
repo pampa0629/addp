@@ -38,7 +38,16 @@ if sys.argv[1:] == ["verify-runtime"]:
             fields = result["query"]["fields"]
             assert [f["iceberg"] for f in fields] == [{"table_uuid": lease["table_uuid"], "field_id": n} for n in (2, 1)]
             assert all(f["nullable"] and f["type"] == "string" for f in fields)
-        for invalid in (dict(lease, field_selection=[dict(lease["field_selection"][0], field_id=3)]),
+        filtered = leases["filtered"]
+        for offset in range(3):
+            result = snapshot_page(spark, filtered, offset, 1)
+            assert result["filtered"] and result["version"] == lease["version"]
+            assert result["query"]["columns"] == ["metric", "site"]
+            assert result["has_more"] == (offset == 0)
+            assert result["query"]["rows"] == expected[offset + 2:offset + 3]
+        wrong_field = dict(filtered["filter"]["field"], field_id=3)
+        for invalid in (dict(filtered, filter=dict(filtered["filter"], field=wrong_field)),
+                        dict(lease, field_selection=[dict(lease["field_selection"][0], field_id=3)]),
                         dict(lease, version=dict(lease["version"], snapshot_id="-1"))):
             try:
                 snapshot_page(spark, invalid, 0, 1)
@@ -83,10 +92,10 @@ if verify_reader:
     spark.stop()
     print("Verified Spark reads with catalog-vended table credentials", flush=True)
     sys.exit(0)
-spark.sql("CREATE TABLE lake.science.projections (station STRING, quality STRING, private STRING) USING iceberg TBLPROPERTIES ('format-version'='2')")
+spark.sql("CREATE TABLE lake.science.projections (station STRING, quality STRING, private STRING, reading BIGINT) USING iceberg TBLPROPERTIES ('format-version'='2')")
 spark.sql("""INSERT INTO lake.science.projections SELECT /*+ COALESCE(1) */ * FROM VALUES
-             ('C',NULL,'hidden-C'), (NULL,'high','hidden-D'), ('B','low','hidden-B'),
-             ('A','high','hidden-A') AS t(station,quality,private)""")
+             ('C',NULL,'hidden-C',9007199254740994L), (NULL,'high','hidden-D',NULL), ('B','low','hidden-B',9007199254740993L),
+             ('A','high','hidden-A',9007199254740992L) AS t(station,quality,private,reading)""")
 projection_uuid = spark._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(
     spark._jsparkSession, "lake.science.projections").operations().current().uuid()
 assert values("station")==[]

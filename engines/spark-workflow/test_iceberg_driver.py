@@ -4,7 +4,7 @@ from unittest.mock import Mock, call, patch
 
 from pyspark.sql import types
 
-from iceberg_driver import _projection, snapshot_page
+from iceberg_driver import _filtered_frame, _projection, snapshot_page
 
 
 def native(field_id, name, kind='STRING'):
@@ -32,6 +32,25 @@ class IcebergDriverTest(unittest.TestCase):
         self.metadata.currentSnapshot.return_value.snapshotId.return_value = 9007199254740993
         self.columns = self.metadata.schema.return_value.columns
         self.columns.return_value = [native(1, 'old.site'), native(2, 'quality'), native(3, 'private')]
+
+    def test_filter_resolves_hidden_source_and_keeps_literal_separate(self):
+        frame, column = Mock(), Mock()
+        value = "x' OR TRUE --"
+        field = dict(self.station, name='renamed')
+        condition = dict(field=field, terms=[dict(op='eq', value=dict(type='string', text=value))])
+        lease = dict(self.lease, filter=condition)
+        with patch('pyspark.sql.functions.lit') as lit:
+            _filtered_frame(frame, self.metadata, lease, column)
+            column.assert_called_once_with('old.site')
+            lit.assert_called_once_with(value)
+            frame.filter.assert_called_once()
+        for bad in (dict(condition, field=dict(field, field_id=9)), dict(condition, field=dict(field, nullable=False)),
+                    dict(condition, terms=[dict(op='lt', value=dict(type='string', text='x'))]),
+                    dict(condition, terms=[dict(op='eq', value=dict(type='int', text='1'))]),
+                    dict(condition, terms=[dict(op='not_null'), dict(op='is_null')])):
+            with self.assertRaises(ValueError):
+                _filtered_frame(frame, self.metadata, dict(lease, filter=bad), column)
+        frame.filter.assert_called_once()
 
     def test_selection_before_sort_and_collect_including_empty_page(self):
         spark = Mock()

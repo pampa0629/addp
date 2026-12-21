@@ -167,7 +167,7 @@ func (s *FederatedQueryService) FreezeBinding(ctx context.Context, tenantID, sel
 	}
 	frozen := &models.FederatedQueryBinding{SchemaVersion: federatedBindingSchema, SelectedEngineID: selectedID, RuntimeEngineID: binding.Runtime.ID, Audience: binding.Audience, SourceEngineIDs: append([]uint(nil), sources...)}
 	if native != nil {
-		stmt, err := executableIcebergStatement(query, binding.Audience)
+		stmt, err := parseIcebergStatement(query, binding.Audience)
 		if err != nil {
 			return nil, err
 		}
@@ -186,11 +186,7 @@ func (s *FederatedQueryService) FreezeBinding(ctx context.Context, tenantID, sel
 		if err != nil {
 			return nil, err
 		}
-		read, err := stmt.freeze(table, descriptor.Version)
-		if err != nil {
-			return nil, err
-		}
-		frozen.Iceberg, err = read.projectionBinding()
+		frozen.Iceberg, err = stmt.freeze(table, descriptor.Version)
 		if err != nil {
 			return nil, err
 		}

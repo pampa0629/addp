@@ -1,10 +1,12 @@
 package service
 
 import (
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/addp/common/client"
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/federatedquery"
 	"github.com/addp/common/query/plan"
@@ -53,83 +55,83 @@ func parseIcebergFilter(text, quote string) ([]icebergComparison, error) {
 	}
 }
 
-// This is an internal preparation result only. Execution snapshots and the
-// lease protocol do not support a row dependency yet.
-type frozenIcebergRead struct {
-	table  *models.IcebergQueryTable
-	filter *frozenIcebergFilter
-}
-
-type frozenIcebergFilter struct {
-	field datatype.IcebergReadField
-	terms []icebergTerm
-}
-
-type icebergTerm struct {
-	op    string
-	value plan.Literal
-}
-
-// Never downcast a filtered read into a projection-only execution snapshot.
-func (r *frozenIcebergRead) projectionBinding() (*models.IcebergQueryTable, error) {
-	if r.filter != nil {
-		return nil, errIcebergQueryUnsupported
-	}
-	return r.table, nil
-}
-
-func (s *icebergStatement) freeze(table *federatedquery.TableRef, version int64) (*frozenIcebergRead, error) {
+func (s *icebergStatement) freeze(table *federatedquery.TableRef, version int64) (*models.IcebergQueryTable, error) {
 	fields, err := freezeIcebergFields(table, s.projections)
 	if err != nil {
 		return nil, err
 	}
 	target := table.NativeTarget
 	target.Segments = slices.Clone(target.Segments)
-	read := &frozenIcebergRead{table: &models.IcebergQueryTable{
+	read := &models.IcebergQueryTable{
 		Target: target, TableUUID: table.TableUUID, EngineVersion: version,
 		Alias: s.names[0], Fields: fields, ExplicitProjection: len(s.projections) != 0,
-	}}
+	}
 	if len(s.filter) == 0 {
 		return read, nil
 	}
 	name := s.filter[0].name
-	for _, p := range s.projections {
-		if strings.EqualFold(p.Alias, name) {
-			return nil, errIcebergQueryUnsupported
-		}
-	}
 	// Resolve the unaliased source, including when it is absent from output.
 	source, err := freezeIcebergFields(table, []icebergProjection{{Name: name}})
 	if err != nil {
 		return nil, err
 	}
-	read.filter = &frozenIcebergFilter{field: source[0]}
-	for _, c := range s.filter {
-		term, err := c.bind(source[0].Type)
-		if err != nil {
-			return nil, err
-		}
-		read.filter.terms = append(read.filter.terms, term)
+	read.Filter, err = s.bindFilter(table.TableUUID, source[0])
+	if err != nil {
+		return nil, err
 	}
 	return read, nil
 }
 
-func (c icebergComparison) bind(kind datatype.FieldType) (icebergTerm, error) {
+// Rebuild comparison values from the original SQL on every replay. The
+// source identity is checked separately against current Meta and pinned data.
+func (s *icebergStatement) bindFilter(id string, field datatype.IcebergReadField) (*client.IcebergFilter, error) {
+	if len(s.filter) == 0 || field.Name != s.filter[0].name {
+		return nil, errIcebergQueryUnsupported
+	}
+	for _, p := range s.projections {
+		if strings.EqualFold(p.Alias, field.Name) {
+			return nil, errIcebergQueryUnsupported
+		}
+	}
+	filter := &client.IcebergFilter{Field: field}
+	for _, c := range s.filter {
+		term, err := c.bind(field.Type)
+		if err != nil {
+			return nil, err
+		}
+		filter.Terms = append(filter.Terms, term)
+	}
+	if !filter.Valid(id) {
+		return nil, errIcebergQueryUnsupported
+	}
+	return filter, nil
+}
+
+func (s *icebergStatement) matchesFilter(table *models.IcebergQueryTable) bool {
+	f := table.Filter
+	if f == nil {
+		return len(s.filter) == 0
+	}
+	rebound, err := s.bindFilter(table.TableUUID, f.Field)
+	return err == nil && reflect.DeepEqual(f, rebound)
+}
+
+func (c icebergComparison) bind(kind datatype.FieldType) (client.IcebergTerm, error) {
 	numeric := kind == datatype.FieldTypeInt || kind == datatype.FieldTypeBigInt
 	if !numeric && kind != datatype.FieldTypeBool && kind != datatype.FieldTypeString {
-		return icebergTerm{}, errIcebergQueryUnsupported
+		return client.IcebergTerm{}, errIcebergQueryUnsupported
 	}
 	if c.op == "is_null" || c.op == "not_null" {
-		return icebergTerm{op: c.op}, nil
+		return client.IcebergTerm{Op: c.op}, nil
 	}
 	if !numeric && c.op != "eq" && c.op != "ne" {
-		return icebergTerm{}, errIcebergQueryUnsupported
+		return client.IcebergTerm{}, errIcebergQueryUnsupported
 	}
 	text := c.token
 	switch kind {
 	case datatype.FieldTypeString:
 		if !strings.HasPrefix(text, "'") {
-			return icebergTerm{}, errIcebergQueryUnsupported
+			return client.IcebergTerm{}, errIcebergQueryUnsupported
 		}
 		text = unquoteIceberg(text, "'")
 	case datatype.FieldTypeBool:
@@ -137,7 +139,7 @@ func (c icebergComparison) bind(kind datatype.FieldType) (icebergTerm, error) {
 	}
 	value, err := (plan.Literal{Type: kind, Text: text}).Canonical()
 	if err != nil {
-		return icebergTerm{}, errIcebergQueryUnsupported
+		return client.IcebergTerm{}, errIcebergQueryUnsupported
 	}
-	return icebergTerm{op: c.op, value: value}, nil
+	return client.IcebergTerm{Op: c.op, Value: &value}, nil
 }

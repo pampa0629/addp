@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/addp/common/client"
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/infra/database/dbtypes"
@@ -65,8 +66,9 @@ type DevTask struct {
 }
 
 // FederatedQueryBinding belongs to an execution snapshot, never a task definition.
-// It contains identities only; connections and credentials remain in System.
+// It holds field identities and typed conditions. Credentials stay in System.
 type IcebergQueryTable struct {
+	Filter             *client.IcebergFilter       `json:"filter,omitempty"`
 	Target             plugin.EngineCatalogPath    `json:"target"`
 	TableUUID          string                      `json:"table_uuid"`
 	EngineVersion      int64                       `json:"engine_version"`
