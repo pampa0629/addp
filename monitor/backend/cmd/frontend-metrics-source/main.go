@@ -102,6 +102,37 @@ func positivePID(raw string) (int, bool) {
 	return pid, err == nil && pid > 1 && strconv.Itoa(pid) == raw
 }
 
+// Darwin's listen queue includes the owning process and PID. Querying only
+// listeners avoids walking every open file twice within the four-second scrape.
+func darwinListeners(raw string, ports []string) map[string]string {
+	wanted := make(map[string]bool, len(ports))
+	for _, port := range ports {
+		wanted[port] = true
+	}
+	result := make(map[string]string)
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		addr := fields[1]
+		dot := strings.LastIndexByte(addr, '.')
+		if dot < 0 || !wanted[addr[dot+1:]] {
+			continue
+		}
+		port := addr[dot+1:]
+		var pid string
+		if len(fields) >= 7 && strings.HasPrefix(fields[6], "node:") {
+			pid = strings.TrimPrefix(fields[6], "node:")
+		}
+		if old, exists := result[port]; exists && old != pid {
+			pid = ""
+		}
+		result[port] = pid
+	}
+	return result
+}
+
 // Take node-wide snapshots so adding a module does not add another set of lsof/ps processes.
 func nativeResources(ctx context.Context, run command, workspace string, frontends []frontend) map[string]*resource {
 	result := make(map[string]*resource)
@@ -113,6 +144,13 @@ func nativeResources(ctx context.Context, run command, workspace string, fronten
 		ports = append(ports, strconv.Itoa(f.port))
 	}
 	listeners := func() map[string]string {
+		if runtime.GOOS == "darwin" {
+			raw, err := run(ctx, "netstat", "-Lanv", "-p", "tcp")
+			if err != nil {
+				return nil
+			}
+			return darwinListeners(raw, ports)
+		}
 		raw, err := run(ctx, "lsof", "-nP", "-iTCP:"+strings.Join(ports, ","), "-sTCP:LISTEN", "-Fpn")
 		byPort := make(map[string]string)
 		if err != nil {

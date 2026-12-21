@@ -422,7 +422,10 @@ test('TIFF approval preserves the scanned layout and exact image boundary', asyn
     boundary_hash: 'a'.repeat(64),
     boundary: {
       layout,
-      file_composition: { format: 'tiff', source_layout: layout, refs: [{ target: structuredClone(target), role: 'image', primary: true, required: true }] }
+      file_composition: { format: 'tiff', source_layout: layout, refs: [
+        { target: structuredClone(target), role: 'image', primary: true, required: true },
+        ...(layout === 'multi' ? [{ target: filePath('scene.TIF.msk'), role: 'mask', primary: false, required: false }] : [])
+      ] }
     }
   })
   for (const layout of ['single', 'multi']) {
@@ -433,6 +436,7 @@ test('TIFF approval preserves the scanned layout and exact image boundary', asyn
     facts => { facts.boundary.layout = 'multi' },
     facts => { delete facts.boundary.file_composition.source_layout },
     facts => { facts.boundary.file_composition.refs[0].role = 'model' },
+    facts => { facts.boundary.file_composition.refs.push({ target: filePath('scene.TIF.msk'), role: 'mask', primary: false, required: false }) },
     facts => { facts.boundary.file_composition.refs.push({ target: filePath('extra.tif'), role: 'image', primary: false, required: true }) },
     facts => { facts.boundary.file_composition.refs[0].target.segments.at(-1).name = 'other.tif' }
   ]) {
@@ -441,6 +445,51 @@ test('TIFF approval preserves the scanned layout and exact image boundary', asyn
       invalidate(facts)
       return facts
     }), /invalidDataItemBoundary/)
+  }
+})
+
+test('TIFF approval keeps optional companions inside the exact file or object parent', async () => {
+  for (const makePath of [filePath, objectPath]) {
+    const primary = makePath('sample.tiff')
+    const make = fp => ({
+      ...fileFacts(fp), item_type: primary.segments.at(-1).term,
+      boundary: { layout: 'multi', file_composition: { format: 'tiff', source_layout: 'multi', refs: [
+        { target: primary, role: 'image', primary: true, required: true },
+        { target: makePath('sample.tiff.aux.xml'), role: 'auxiliary_metadata', primary: false, required: false }
+      ] } }
+    })
+    const binding = await observeNativeApprovalBinding(primary, async (_, fp) => make(fp))
+    assert.deepEqual(binding.file_composition, make('').boundary.file_composition)
+    for (const change of [
+      refs => refs.pop(),
+      refs => { refs[1].role = 'image' },
+      refs => { refs[1].target.engine_id = 99 },
+      refs => { refs[1].target.segments.at(-2).name = 'other' },
+      refs => refs[1].target.segments.splice(-1, 0, structuredClone(refs[1].target.segments.at(-2)))
+    ]) {
+      await assert.rejects(observeNativeApprovalBinding(primary, async (_, fp) => {
+        const facts = make(fp)
+        change(facts.boundary.file_composition.refs)
+        return facts
+      }), /invalidDataItemBoundary/)
+    }
+  }
+})
+
+test('GeoPackage and GRIB bindings require one exact container and a matching extension', async () => {
+  for (const [format, ext, path] of [
+    ['geopackage', 'GPKG', filePath], ['grib', 'grb', filePath], ['grib', 'GRIB2', objectPath], ['grib', 'grb1', objectPath]
+  ]) {
+    const primary = path('field.' + ext)
+    const read = (target, role = 'container', extra = []) => observeNativeApprovalBinding(target, async (_, fp) => ({
+      ...fileFacts(fp), item_type: target.segments.at(-1).term,
+      boundary: { layout: 'single', file_composition: { format, refs: [{ target, role, required: true, primary: true }, ...extra] } }
+    }))
+    assert.equal((await read(primary)).file_composition.format, format)
+    await assert.rejects(read(primary, 'model'))
+    await assert.rejects(read(primary, 'container', [{ target: path('other.dat'), role: 'data', primary: false, required: true }]))
+    await assert.rejects(read(path('field.txt')))
+    if (format === 'geopackage') await assert.rejects(read(objectPath('field.gpkg')))
   }
 })
 
