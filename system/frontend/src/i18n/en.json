@@ -1377,6 +1377,7 @@
         "modes": {
           "independent": "Direct approval",
           "catalog": "Business approval",
+          "table_creator": "Automatic table creator grant",
           "task_production": "Initial task output grant",
           "mixed": "Multiple authorization sources",
           "upload_creation": "Initial uploaded DataItem grant"

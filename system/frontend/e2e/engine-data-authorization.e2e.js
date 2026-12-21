@@ -156,7 +156,8 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
       if (request.method() === 'GET') {
         const grouped = new Map()
         for (const grant of grants.filter(item => !item.revocation && (!item.expires_at || new Date(item.expires_at) > new Date()))) {
-          const key = JSON.stringify([grant.catalog_path, grant.recipient_type, grant.recipient_id, grant.action])
+          const key = grant.approval_mode === 'table_creator' ? grant.request_id :
+            JSON.stringify([grant.catalog_path, grant.recipient_type, grant.recipient_id, grant.action])
           const previous = grouped.get(key)
           grouped.set(key, { ...grant, grant_count: (previous?.grant_count || 0) + 1 })
         }
@@ -192,7 +193,8 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
     if (path.includes('/access_grants/') && path.endsWith('/revoke')) {
       const body = request.postDataJSON(); writes.push({ path, body })
       const id = path.split('/').at(-2), anchor = grants.find(item => item.request_id === id)
-      const same = item => JSON.stringify([item.catalog_path, item.recipient_type, item.recipient_id, item.action]) === JSON.stringify([anchor.catalog_path, anchor.recipient_type, anchor.recipient_id, anchor.action])
+      const same = item => item.approval_mode === 'table_creator' || anchor.approval_mode === 'table_creator'
+        ? item.request_id === id : JSON.stringify([item.catalog_path, item.recipient_type, item.recipient_id, item.action]) === JSON.stringify([anchor.catalog_path, anchor.recipient_type, anchor.recipient_id, anchor.action])
       const ids = grants.filter(item => same(item) && !item.revocation).map(item => item.request_id)
       const revocation = { request_id: id, revoked_at: '2026-10-07T01:00:00Z', reason: body.reason, revoked_request_ids: ids }
       grants = grants.map(item => same(item) && !item.revocation ? { ...item, revocation: { ...revocation, request_id: item.request_id } } : item)
@@ -2066,6 +2068,31 @@ test('table grants check a precise user target and retain other sources after wi
   await expect.poll(()=>reads.filter(url=>url.includes('effective_write=true')).length).toBe(2)
   await expect(page.getByTestId('source-grant-list')).toContainText('删除整张表')
   expect(writes).toHaveLength(1)
+})
+
+test('table grants withdraw creator maintenance without withdrawing the same manual permission', async ({ page }) => {
+  const history = [
+    { ...historicalGrant(), action: 'drop', request_id: 'creator', approval_mode: 'table_creator' },
+    { ...historicalGrant(), action: 'drop', request_id: 'manual', approval_mode: 'independent' }
+  ]
+  const { reads, writes } = await fixture(page, { allowed: writePermissions, history })
+  await page.goto('/engines/2?tab=data-authorization')
+  await selectAccountFilter(page)
+  await page.locator('.resource-tree-select__toggle').click()
+  const panel = page.locator('.resource-tree-select__panel')
+  await panel.getByRole('treeitem', { name: 'outdoor', exact: true }).locator('.el-tree-node__expand-icon').first().click()
+  await panel.getByRole('treeitem', { name: 'activities', exact: true }).click()
+  await page.getByTestId('inspect-writes').click()
+  await page.getByTestId('account-grant-expand').click()
+  const sources = page.getByTestId('account-grant-sources')
+  await sources.getByRole('row').filter({ hasText: '建表人自动授权' }).getByTestId('source-grant-revoke').click()
+  await expect(page.getByTestId('remaining-write-sources')).toContainText('1 个其他来源')
+  await page.getByTestId('source-grant-revoke-reason').fill('Withdraw creator maintenance only')
+  await page.getByTestId('source-grant-revoke-confirm').click()
+  await expect.poll(() => reads.filter(url => url.includes('effective_write=true')).length).toBe(2)
+  expect(writes).toHaveLength(1)
+  expect(writes[0].path).toContain('/creator/revoke')
+  await expect(page.getByTestId('source-grant-list')).toContainText('删除整张表')
 })
 
 test('table grants distinguish failed scope inspection from an empty result without issuing commands', async ({ page }) => {

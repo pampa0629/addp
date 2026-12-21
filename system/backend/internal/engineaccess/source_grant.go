@@ -30,6 +30,7 @@ type sourceGrant struct {
 	RequestID                    uuid.UUID `gorm:"type:uuid;primaryKey"`
 	GrantedAt                    time.Time
 	ApprovalMode                 string
+	CreatorOriginID              *uuid.UUID `gorm:"type:uuid"`
 	CatalogRequestID             *uuid.UUID `gorm:"type:uuid"`
 	TenantID                     int64
 	EngineID                     int64
@@ -111,7 +112,7 @@ func validateSourceGrantTarget(grant *sourceGrant) error {
 		return commonapi.ErrBadRequest
 	}
 	if isTableWrite(grant.Action, primary) {
-		if grant.ApprovalMode != approvalModeIndependent || !validTableWriteGrant(primary, grant.NodeRecursive, grant.Action, grant.RecipientType) ||
+		if (grant.ApprovalMode != approvalModeIndependent && grant.ApprovalMode != creatorMode) || !validTableWriteGrant(primary, grant.NodeRecursive, grant.Action, grant.RecipientType) ||
 			len(grant.MetadataTarget)+len(grant.FileComposition)+len(grant.ScopeBoundary) != 0 {
 			return commonapi.ErrBadRequest
 		}
