@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -79,14 +80,19 @@ func ReadIcebergPage(ctx context.Context, lease *client.IcebergRuntimeRead, offs
 	}
 	// PinnedFields verified this file's current snapshot. snapshot_from_id
 	// would use its original schema, ignoring subsequent schema-only commits.
-	result, err := ExecuteQuery(ctx, conn, "SELECT "+projection+" FROM iceberg_scan(?) AS src ORDER BY ALL LIMIT ? OFFSET ?", location, limit+1, offset)
+	where, params, err := icebergWhere(lease, fields)
+	if err != nil {
+		return nil, err
+	}
+	args := append([]any{location}, params...)
+	result, err := ExecuteQuery(ctx, conn, "SELECT "+projection+" FROM iceberg_scan(?) AS src"+where+" ORDER BY ALL ASC NULLS LAST LIMIT ? OFFSET ?", append(args, limit+1, offset)...)
 	if err != nil {
 		return nil, errors.New("could not read the authorized Iceberg snapshot")
 	}
 	if err := bindIcebergFields(result, expected); err != nil {
 		return nil, err
 	}
-	page := &client.IcebergPage{TableUUID: lease.TableUUID, Version: lease.Version, HasMore: len(result.Rows) > limit, Query: plugin.QueryResult{Columns: result.Columns, Fields: result.Fields, Rows: result.Rows}}
+	page := &client.IcebergPage{Filtered: lease.Filter != nil, TableUUID: lease.TableUUID, Version: lease.Version, HasMore: len(result.Rows) > limit, Query: plugin.QueryResult{Columns: result.Columns, Fields: result.Fields, Rows: result.Rows}}
 	if page.HasMore {
 		page.Query.Rows = page.Query.Rows[:limit]
 	}
@@ -139,4 +145,52 @@ func bindIcebergFields(result *QueryResult, expected []datatype.FieldInfo) error
 		column.Nullable = field.Nullable
 	}
 	return nil
+}
+
+func icebergWhere(lease *client.IcebergRuntimeRead, pinned []datatype.FieldInfo) (string, []any, error) {
+	if lease.Filter == nil {
+		return "", nil, nil
+	}
+	source, ok := datatype.FreezeIcebergFields(lease.TableUUID, pinned)
+	if !ok {
+		return "", nil, client.ErrIcebergReadChanged
+	}
+	filter, ok := lease.Filter.Resolve(lease.TableUUID, source)
+	if !ok {
+		return "", nil, client.ErrIcebergReadChanged
+	}
+	column := "src." + query.ForDialect("duckdb").QuoteIdentifier(filter.Field.Name)
+	var predicates []string
+	var args []any
+	for _, term := range filter.Terms {
+		switch term.Op {
+		case "is_null":
+			return " WHERE " + column + " IS NULL", nil, nil
+		case "not_null":
+			return " WHERE " + column + " IS NOT NULL", nil, nil
+		}
+		op := map[string]string{"eq": "=", "ne": "<>", "lt": "<", "le": "<=", "gt": ">", "ge": ">="}[term.Op]
+		predicates = append(predicates, column+" "+op+" ?")
+		// Resolve has already checked canonical text and exact integer widths.
+		v := term.Value
+		switch v.Type {
+		case datatype.FieldTypeString:
+			args = append(args, v.Text)
+		case datatype.FieldTypeBool:
+			args = append(args, v.Text == "true")
+		case datatype.FieldTypeInt, datatype.FieldTypeBigInt:
+			n, err := strconv.ParseInt(v.Text, 10, 64)
+			if err != nil {
+				return "", nil, client.ErrIcebergReadChanged
+			}
+			if v.Type == datatype.FieldTypeInt {
+				args = append(args, int32(n))
+			} else {
+				args = append(args, n)
+			}
+		default:
+			return "", nil, client.ErrIcebergReadChanged
+		}
+	}
+	return " WHERE " + strings.Join(predicates, " AND "), args, nil
 }

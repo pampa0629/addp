@@ -13,6 +13,7 @@ import (
 	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/query/plan"
 	"github.com/google/uuid"
 )
 
@@ -42,6 +43,37 @@ func TestIcebergReadRequiresExactFieldsAndProtection(t *testing.T) {
 	direct.FieldSelection = slices.Clone(req.FieldSelection[1:])
 	direct.FieldSelection[0].Alias = "site"
 	check(direct, nil, path)
+	filter := client.IcebergFilter{Field: req.FieldSelection[0], Terms: []client.IcebergTerm{{Op: "eq", Value: &plan.Literal{Type: datatype.FieldTypeString, Text: "fixture"}}}}
+	filtered := direct
+	filtered.Filter = &filter
+	check(filtered, nil, path)
+	filtered.ExplicitProjection = false
+	filtered.SourceFields = nil
+	filtered.FieldSelection = req.FieldSelection
+	check(filtered, nil, path)
+	filtered.Develop = nil
+	check(filtered, ErrAuthorizationBoundaryChanged, path)
+	filtered = direct
+	filtered.Filter = &filter
+	for _, change := range []func(*client.IcebergFilter){
+		func(f *client.IcebergFilter) { f.Field.FieldID++ },
+		func(f *client.IcebergFilter) { f.Field.TableUUID = uuid.NewString() },
+		func(f *client.IcebergFilter) { f.Field.Name = "old" },
+		func(f *client.IcebergFilter) { f.Field.Alias = "alias" },
+		func(f *client.IcebergFilter) { f.Field.Nullable = false },
+		func(f *client.IcebergFilter) { f.Terms = nil },
+		func(f *client.IcebergFilter) {
+			f.Terms = []client.IcebergTerm{{Op: "lt", Value: filter.Terms[0].Value}}
+		},
+	} {
+		bad := filter
+		change(&bad)
+		filtered.Filter = &bad
+		check(filtered, ErrAuthorizationBoundaryChanged, path)
+	}
+	filtered.Filter = &filter
+	filtered.Protection.State = dataprotection.ProjectionStateActive
+	check(filtered, ErrAuthorizationBoundaryChanged, path)
 	direct.Protection.State = dataprotection.ProjectionStateActive
 	check(direct, commonapi.ErrForbidden, path)
 	direct.Protection.State = client.IcebergUnmanaged
