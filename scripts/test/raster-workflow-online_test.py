@@ -821,6 +821,18 @@ class RasterWorkflowOnlineTest(unittest.TestCase):
                 execution = {'metadata': {'result': {'summary': {'has_result': True}, 'final_result': result}}}
                 with self.assertRaises(m.SuiteError): m.validate_footprint(execution, case)
 
+    def test_footprint_rows_subtract_holes_before_combining_polygons(self):
+        def rectangle(x0, y0, x1, y1):
+            return [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+
+        # Overlapping holes stay empty. A separate polygon can fill part of
+        # either hole, and its overlap with the exterior must stay covered.
+        shell = [rectangle(0, 0, 6, 6), rectangle(1, 1, 4, 4), rectangle(2, 2, 5, 5)]
+        strip = [rectangle(3, 3, 6, 4)]
+        expected = [0b111111, 0b110001, 0b100001, 0b111001, 0b100011, 0b111111]
+        for polygons in ([shell, strip], [strip, shell]):
+            self.assertEqual(m._footprint_rows(polygons, 6), expected)
+
     def test_footprint_oracle_accepts_equivalent_ring_start_and_orientation(self):
         for case in m.fixture.FOOTPRINT_CASES:
             result = footprint_result(case)
@@ -1979,8 +1991,12 @@ class RasterWorkflowOnlineTest(unittest.TestCase):
                     if fault == 'success': event['message'] = event['message'].replace('工作流引擎调用失败:', '工作流引擎返回成功:')
                     path.write_text(json.dumps(event) + '\n{')
                     if fault:
-                        with self.assertRaises(m.SuiteError):
-                            m.duplicate_create_diagnostic(root, {}, 'run-2', .001)
+                        # Read the real fixture once, then advance past the deadline.
+                        with patch.object(m, 'time') as clock:
+                            clock.monotonic.side_effect = [0, 0, 1]
+                            with self.assertRaisesRegex(m.SuiteError, 'exact Owner target-conflict'):
+                                m.duplicate_create_diagnostic(root, {}, 'run-2', .001)
+                            clock.sleep.assert_called_once_with(1)
                     else:
                         self.assertEqual(m.duplicate_create_diagnostic(root, {}, 'run-2', 1)['cause'], 'target_already_exists')
 
