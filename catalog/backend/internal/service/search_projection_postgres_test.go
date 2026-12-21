@@ -9,7 +9,8 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestPostgresProjectionRefreshAndLease(t *testing.T) {
+func openProjectionPostgresDB(t testing.TB) *gorm.DB {
+	t.Helper()
 	dsn := os.Getenv("CATALOG_POSTGRES_TEST_DSN")
 	if dsn == "" {
 		t.Skip("CATALOG_POSTGRES_TEST_DSN is not set")
@@ -22,15 +23,20 @@ func TestPostgresProjectionRefreshAndLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(func() { _ = pool.Close() })
 	tx := db.Begin()
 	if tx.Error != nil {
 		t.Fatal(tx.Error)
 	}
-	defer tx.Rollback()
+	t.Cleanup(func() { tx.Rollback() })
 	if err := repository.Migrate(tx); err != nil {
 		t.Fatal(err)
 	}
+	return tx
+}
+
+func TestPostgresProjectionRefreshAndLease(t *testing.T) {
+	tx := openProjectionPostgresDB(t)
 	exerciseProjectionRefresh(t, tx)
 	exerciseProjectionReclaim(t, tx)
 	t.Run("visible_search_page", func(t *testing.T) { exerciseVisibleSearchPage(t, tx) })
