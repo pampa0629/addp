@@ -8,8 +8,10 @@ import (
 	"os"
 	"testing"
 
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/dbbridge"
 	"github.com/addp/common/engine/plugin"
+	mysqlprovider "github.com/addp/common/engine/plugins/mysql"
 	_ "github.com/addp/common/engine/plugins/postgresql"
 	"github.com/addp/system/internal/engineaccess"
 	"github.com/addp/system/internal/models"
@@ -66,20 +68,70 @@ func exerciseWriteIdentity(t *testing.T, kind, term, namespace string, info mode
 		}
 		return hash
 	}
-	exec(create)
-	defer pool.Exec("DROP TABLE IF EXISTS iam_write_identity_probe")
-	first := read()
-	var digest string
-	if kind == "postgresql" {
-		var native string
-		if err := pool.Raw(`SELECT concat_ws('/',(pg_control_system()).system_identifier,d.oid,n.oid,c.oid)
- FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_database d ON d.datname=current_database()
- WHERE n.nspname=? AND c.relname=?`, namespace, table).Row().Scan(&native); err != nil {
+	p := &mysqlprovider.MySQLPlugin{}
+	opts := plugin.TableWriteSessionOptions{Fields: []datatype.FieldInfo{{Name: "id", Type: datatype.FieldTypeBigInt, PrimaryKey: true}}}
+	prepare := func() plugin.TableTargetPreparation {
+		t.Helper()
+		prep, err := p.PrepareTableTarget(t.Context(), plugin.ConnectionInfo(info), path, plugin.TableTargetPrepareOptions{Definition: plugin.TableWriteOptions{Fields: opts.Fields}})
+		if err != nil {
 			t.Fatal(err)
 		}
-		digest = fmt.Sprintf("%x", sha256.Sum256([]byte(native)))
-		if _, bound, err := v.VerifyCreatedTable(t.Context(), int64(tenant), path, "binding", digest); err != nil || bound != first {
-			t.Fatal("original creation mismatch", err)
+		return prep
+	}
+	if kind == "mysql" {
+		opts.TargetPreparation = prepare()
+		if opts.TargetPreparation.Disposition != plugin.TableTargetCreated || opts.TargetPreparation.CreationWitness == "" {
+			t.Fatal("missing new table witness")
+		}
+	} else {
+		exec(create)
+	}
+	defer pool.Exec("DROP TABLE IF EXISTS iam_write_identity_probe")
+	first := read()
+	var native string
+	query := `SELECT concat_ws('/',(pg_control_system()).system_identifier,d.oid,n.oid,c.oid)
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_database d ON d.datname=current_database()
+ WHERE n.nspname=? AND c.relname=?`
+	if kind == "mysql" {
+		query = `SELECT CONCAT(@@server_uuid,'/',table_id) FROM information_schema.innodb_tables WHERE BINARY name=BINARY CONCAT(?,'/',?)`
+	}
+	if err := pool.Raw(query, namespace, table).Row().Scan(&native); err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(native)))
+	if _, bound, err := v.VerifyCreatedTable(t.Context(), int64(tenant), path, "binding", digest); err != nil || bound != first {
+		t.Fatal("original creation mismatch", err)
+	}
+	if kind == "mysql" {
+		if reused := prepare(); reused.Disposition != plugin.TableTargetReused || reused.CreationWitness != "" {
+			t.Fatal("adopted existing table")
+		}
+		for _, commit := range []bool{false, true} {
+			session, err := p.OpenTableWriteSession(t.Context(), plugin.ConnectionInfo(info), path, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Abort(t.Context())
+			evidence := session.(plugin.CreatedTableCommitEvidenceProvider)
+			if err := session.WriteBatch(t.Context(), &plugin.BatchData{Rows: []map[string]any{{"id": int64(42)}}}); err != nil {
+				t.Fatal(err)
+			}
+			if evidence.CreatedTableCommitted() || evidence.CommittedTableDigest() != "" {
+				t.Fatal("premature proof")
+			}
+			if !commit {
+				if err := session.Abort(t.Context()); err != nil || evidence.CreatedTableCommitted() || evidence.CommittedTableDigest() != "" {
+					t.Fatal("aborted proof", err)
+				}
+				continue
+			}
+			if err := session.Close(t.Context()); err != nil || !evidence.CreatedTableCommitted() || evidence.CommittedTableDigest() != digest {
+				t.Fatal("wrong commit proof", err)
+			}
+			var n int
+			if err := pool.Raw("SELECT COUNT(*) FROM iam_write_identity_probe WHERE id=42").Row().Scan(&n); err != nil || n != 1 {
+				t.Fatal("missing inserted row", err)
+			}
 		}
 	}
 	exec("INSERT INTO iam_write_identity_probe VALUES (1)")
@@ -91,9 +143,13 @@ func exerciseWriteIdentity(t *testing.T, kind, term, namespace string, info mode
 		t.Fatalf("missing table: %v", err)
 	}
 	exec(create)
-	if digest != "" {
-		if _, bound, err := v.VerifyCreatedTable(t.Context(), int64(tenant), path, "binding", digest); !errors.Is(err, engineaccess.ErrAuthorizationBoundaryChanged) || bound != "" {
-			t.Fatal("replaced table accepted original receipt", err)
+	if _, bound, err := v.VerifyCreatedTable(t.Context(), int64(tenant), path, "binding", digest); !errors.Is(err, engineaccess.ErrAuthorizationBoundaryChanged) || bound != "" {
+		t.Fatal("replaced table accepted original receipt", err)
+	}
+	if kind == "mysql" {
+		if s, err := p.OpenTableWriteSession(t.Context(), plugin.ConnectionInfo(info), path, opts); err == nil {
+			_ = s.Abort(t.Context())
+			t.Fatal("opened replacement with stale preparation")
 		}
 	}
 	if read() == first {

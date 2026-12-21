@@ -21,9 +21,7 @@ type createdTableVerifier interface {
 // Never look up a name to backfill missing commit evidence. No IAM locks across IO.
 func (s *Service) verifyCreatorTable(ctx context.Context, p *preparedProduction) (string, error) {
 	r := p.receipt
-	// Only PostgreSQL IAM has the immutable origin relation. Do not send a
-	// creator grant to the MySQL procedure or block its existing read flow.
-	if s.repository.db.Dialector.Name() != "postgres" || r.Reference.Owner != "transfer" || p.engineType != "postgresql" {
+	if r.Reference.Owner != "transfer" || (p.engineType != "postgresql" && p.engineType != "mysql") {
 		return "", nil
 	}
 	if len(r.Objects) != 1 || !r.Objects[0].Created || r.Objects[0].CreatedTableDigest == "" || !validTableWriteGrant(r.Primary, nil, "insert", "user") {

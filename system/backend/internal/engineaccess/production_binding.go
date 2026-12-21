@@ -68,7 +68,20 @@ func (s *Service) prepareProduction(ctx context.Context, tenantID int64, ref pro
 	if err != nil {
 		return nil, err
 	}
-	if engine.EngineType != "postgresql" && engine.EngineType != "nfs" {
+	switch engine.EngineType {
+	case "postgresql":
+		if len(copy.Primary.Segments) != 3 || copy.Primary.Segments[1].Term != plugin.EngineCatalogTermSchema {
+			return nil, errProductionTargetChanged
+		}
+	case "mysql":
+		if ref.Owner != "transfer" || len(copy.Primary.Segments) != 3 || copy.Primary.Segments[1].Term != plugin.EngineCatalogTermDatabase || len(copy.Objects) != 1 || copy.Objects[0].CreatedTableDigest == "" {
+			return nil, errProductionTargetChanged
+		}
+	case "nfs":
+		if len(copy.Primary.Segments) == 0 || copy.Primary.Segments[0].Term == plugin.EngineCatalogTermServer {
+			return nil, errProductionTargetChanged
+		}
+	default:
 		return nil, errProductionTargetChanged
 	}
 	if engine.Version != copy.TargetEngineVersion {
@@ -109,7 +122,7 @@ func (r *Repository) productionEngine(ctx context.Context, tenantID, engineID in
 		Where("tenant_id = ? AND id = ?", tenantID, engineID).Take(&engine).Error; err != nil {
 		return nil, mapError(err)
 	}
-	if (engine.EngineType != "postgresql" && engine.EngineType != "nfs" && engine.EngineType != "rustfs") || engine.LifecycleState != models.EngineLifecycleActive || engine.Version <= 0 {
+	if (engine.EngineType != "postgresql" && engine.EngineType != "mysql" && engine.EngineType != "nfs" && engine.EngineType != "rustfs") || engine.LifecycleState != models.EngineLifecycleActive || engine.Version <= 0 {
 		return nil, errProductionTargetChanged
 	}
 	return &engine, nil

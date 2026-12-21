@@ -9,6 +9,7 @@ import (
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/dbbridge"
 	"github.com/addp/common/engine/plugin"
+	mysqlprovider "github.com/addp/common/engine/plugins/mysql"
 	"github.com/addp/system/internal/engineaccess"
 	"github.com/addp/system/internal/models"
 )
@@ -53,12 +54,7 @@ func (v *IndependentGrantTargetVerifier) verifyTable(ctx context.Context, tenant
 		if ns.Term != "database" || strings.ContainsAny(ns.Name+table, "/@#") {
 			return 0, "", commonapi.ErrBadRequest
 		}
-		// Require an exact native name, never guess the server's filename encoding.
-		query = `SELECT CONCAT(@@server_uuid,'/',i.table_id)
- FROM information_schema.tables t JOIN information_schema.innodb_tables i
- ON BINARY i.name=BINARY CONCAT(t.table_schema,'/',t.table_name)
- WHERE BINARY t.table_schema=BINARY ? AND BINARY t.table_name=BINARY ?
- AND t.table_type='BASE TABLE' AND t.engine='InnoDB'`
+		query = mysqlprovider.TableIdentitySQL
 	default:
 		return 0, "", commonapi.ErrBadRequest
 	}

@@ -10,7 +10,7 @@ CREATE PROCEDURE system.persist_source_grant(
     IN p_operator_authorization_version BIGINT, IN p_reason LONGTEXT,
     IN p_producer_owner VARCHAR(255), IN p_execution_id CHAR(36), IN p_result_id CHAR(36),
     IN p_upload_id CHAR(36), IN p_issuer_principal_id BIGINT, IN p_issuer_membership_id BIGINT,
-    IN p_recorded_at DATETIME(6), IN p_denial_code VARCHAR(64)
+    IN p_recorded_at DATETIME(6), IN p_denial_code VARCHAR(64), IN p_creator_origin_id CHAR(36)
 )
 SQL SECURITY DEFINER
 MODIFIES SQL DATA
@@ -25,8 +25,9 @@ BEGIN
             RESIGNAL;
         END;
 
-        IF p_approval_mode IS NULL OR BINARY p_approval_mode NOT IN
-            ('catalog', 'independent', 'task_production', 'upload_creation') THEN
+        IF (p_approval_mode='table_creator') <> (p_creator_origin_id IS NOT NULL)
+            OR p_approval_mode IS NULL OR BINARY p_approval_mode NOT IN
+            ('catalog', 'independent', 'table_creator', 'task_production', 'upload_creation') THEN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid source grant origin';
         END IF;
         IF p_approval_mode IN ('task_production', 'upload_creation') THEN
@@ -52,14 +53,14 @@ BEGIN
                 metadata_target, recipient_type, recipient_id, action, expiry_mode, expires_at,
                 operator_principal_id, operator_membership_id, operator_authorization_version,
                 reason, producer_owner, production_execution_id, production_result_id, upload_id,
-                issuer_principal_id, issuer_membership_id
+                issuer_principal_id, issuer_membership_id, creator_origin_id
             ) VALUES (
                 p_request_id, p_approval_mode, p_tenant_id, p_engine_id, p_catalog_path, p_catalog_request_id,
                 p_node_recursive, p_item_fingerprint, p_boundary_hash, p_file_composition, p_scope_boundary,
                 p_metadata_target, p_recipient_type, p_recipient_id, p_action, p_expiry_mode, p_expires_at,
                 p_operator_principal_id, p_operator_membership_id, p_operator_authorization_version,
                 p_reason, p_producer_owner, p_execution_id, p_result_id, p_upload_id,
-                p_issuer_principal_id, p_issuer_membership_id
+                p_issuer_principal_id, p_issuer_membership_id, p_creator_origin_id
             );
         END IF;
 
