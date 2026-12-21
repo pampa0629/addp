@@ -987,17 +987,22 @@ OBSERVER_KEY = "LOG_OBSERVER_SERVICE_CLIENT_SECRET"
 WORKFLOW_KEY = "AI_WORKFLOW_SERVICE_CLIENT_SECRET"
 
 
-def inference_transition(root, old):
+def runtime_transition(root, old):
     # 76b9bc601 -> optional AI workflow, private inference bucket and removal
     # of the log observer credential from System. No other template drift.
     before = template_fingerprint(root, RUNTIME_TEMPLATES, old)
     after = template_fingerprint(Path("."), RUNTIME_TEMPLATES)
     if before == after:
-        return False
+        return None
+    # 487b686d9: optional external database and StarRocks probe settings.
+    # The built-in PostgreSQL stack and the installed environment stay intact.
+    if (before == "5a03d775df3d389d6cc5f442d93b25206c543d9d709413f9b0ed071836a4cef4" and
+            after == "0213b5fb7ef6e5916435193b88e91c85a647701cfd0c68c2872e5305bec5f504"):
+        return "optional_defaults"
     require(before == "b6241dcf5615d8472bf9a203f6685d4e2972f15054abc9337d390ce11bc37370" and
             after == "5a03d775df3d389d6cc5f442d93b25206c543d9d709413f9b0ed071836a4cef4",
             "未核准的运行环境模板变化")
-    return True
+    return "inference"
 
 
 def adapt_inference(services, contract):
@@ -1064,11 +1069,12 @@ def upgrade_plan(root, stack, env):
     if merging:
         check_redis_transition(root, old)
         search_cache_container(stack["name"])
-    provision = not merging and inference_transition(root, old)
+    transition = None if merging else runtime_transition(root, old)
+    provision = transition == "inference"
     for item in ("images.json", "compose.json", ".env.example", *(p for p in INPUTS if p.endswith(".yml"))):
         require(digest(root / item) == old[item], f"原站点文件变化 {item}")
         if (item not in ("images.json", "compose.json") and not (merging and item in REDIS_TEMPLATES)
-                and not (provision and item in RUNTIME_TEMPLATES)):
+                and not (transition and item in RUNTIME_TEMPLATES)):
             require(old[item] == digest(Path(item)), f"部署模板变化，需单独适配 {item}")
     def contract(path):
         model = json.loads(path.read_text())
