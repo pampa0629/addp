@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -110,7 +112,16 @@ func exerciseVisibleSearchPage(t *testing.T, db *gorm.DB) {
 	if err := db.Model(&models.SourceBinding{}).Where("catalog_entry_id = ?", missing).Update("source_status", models.SourceStatusMissing).Error; err != nil {
 		t.Fatal(err)
 	}
-	ids := []uuid.UUID{restricted, foreign, second, missing, uuid.New(), first, second, third}
+	// Fill the first batch with just two identities. The first page spans
+	// batches after revocation, while page two always skips the first batch.
+	ids := slices.Repeat([]uuid.UUID{restricted, second}, searchVisibilityBatchSize/2)
+	ids = append(ids, slices.Repeat([]uuid.UUID{second}, searchVisibilityBatchSize)...)
+	ids = append(ids, first, first, second)
+	for len(ids) < 3*searchVisibilityBatchSize {
+		ids = append(ids, uuid.New())
+	}
+	// Count-only batches still have to enforce tenant, source and access filters.
+	ids = append(ids, foreign, missing, restricted, third, third)
 	search := &fakeCatalogSearchResolver{ids: ids}
 	svc := NewEntryService(db, nil, nil).WithSearch(search)
 	filter := EntryListFilter{Search: "orders", PageSize: 2, SourceStatus: models.SourceStatusActive}
@@ -139,12 +150,14 @@ func exerciseVisibleSearchPage(t *testing.T, db *gorm.DB) {
 		t.Fatal(err)
 	}
 	check(1, 4, restricted, second)
+	check(2, 4, first, third)
 	if err := db.Model(&department).Update("status", models.ResponsibilityStatusNeedsTransfer).Error; err != nil {
 		t.Fatal(err)
 	}
 	check(1, 3, second, first)
 	check(2, 3, third)
 	check(3, 3)
+	check(math.MaxInt, 3)
 	filter.SourceIdentity = "fingerprint-" + third.String()
 	check(1, 1, third)
 	filter.SourceIdentity = ""
