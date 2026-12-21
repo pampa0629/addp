@@ -140,7 +140,8 @@ exit 1
                     run = subprocess.run(["bash", str(fixture), "--prepare-core-images", *mode],
                                          env=env, capture_output=True, text=True)
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-                    self.assertEqual(run.stdout.splitlines(), [f"pull --policy missing {images}"])
+                    self.assertEqual(run.stderr.splitlines(), [f"pull --policy missing {service}"
+                                                               for service in images.split()])
             prepared = subprocess.run(["bash", str(fixture), "--cutover", "true"],
                                       env={**env, "ADDP_REDIS_CORE_IMAGES_READY": "1"},
                                       capture_output=True, text=True)
@@ -170,7 +171,8 @@ while (( $# )); do
     case "$1" in
         pull)
             echo "$*" >> "$CALLS"
-            if [[ $(grep -c '^pull ' "$CALLS") == 1 && -n "$FIRST" ]]; then
+            if [[ -n "$LIMIT_SERVICE" && "$4" != "$LIMIT_SERVICE" ]]; then exit 0; fi
+            if [[ $(grep -Fxc "$*" "$CALLS") == 1 && -n "$FIRST" ]]; then
                 echo "$FIRST" >&2
                 exit 43
             fi
@@ -223,6 +225,25 @@ exit 99
                             self.assertEqual(events.pop(0), "up --pull never -d --wait " +
                                              ("--wait-timeout 120 redis" if service == "redis" else "postgres"))
                         self.assertEqual(events, ["down --volumes --remove-orphans"])
+
+            # Only the rate-limited image can be retried, even midway through core preparation.
+            for error, second, expected in ((rate, 0, 0), (data, 44, 44), ("digest mismatch", 0, 43)):
+                with self.subTest(core_error=error, second=second):
+                    calls.write_text("")
+                    run = subprocess.run(["bash", str(ROOT / "scripts/test/redis-owned-fixture.sh"),
+                                          "--prepare-core-images"],
+                                         env=dict(env, FIRST=error, SECOND=str(second), LIMIT_SERVICE="valkey"),
+                                         capture_output=True, text=True, timeout=10)
+                    self.assertEqual(run.returncode, expected, run.stderr)
+                    self.assertIn(error, run.stderr)
+                    events = calls.read_text().splitlines()
+                    self.assertEqual(events[:2], ["pull --policy missing redis-cutover", "pull --policy missing valkey"])
+                    rest = events[2:]
+                    if error in (rate, data):
+                        self.assertRegex(rest.pop(0), r"^sleep ([5-9]|1[0-4])$")
+                        self.assertEqual(rest.pop(0), "pull --policy missing valkey")
+                    self.assertEqual(rest, [] if expected else [
+                        "pull --policy missing redis-infra", "pull --policy missing redis-core-source"])
 
     def test_missing_pg_configuration_fails_before_docker(self):
         env=dict(os.environ);env.pop("ADDP_SYSTEM_POSTGRES_TEST_DSN",None)
