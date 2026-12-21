@@ -420,6 +420,7 @@ class Probe:
         spec = spec_from_file_location("trino_config", context / "config.py")
         preflight = module_from_spec(spec)
         spec.loader.exec_module(preflight)
+        verify_starrocks_url(preflight, image)
         preflight.check_catalogs(self.directory, image)
         catalog = self.directory / "catalog/pg_source.properties"
         catalog.write_text(swapped.read_text())
@@ -783,6 +784,29 @@ class Probe:
         }
         save_json(self.output / "cleanup.json", remaining)
         assert not any(remaining.values()), remaining
+
+
+def verify_starrocks_url(preflight, image):
+    # Offline URL validation only. The launcher checks the truststore contents at login.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        catalog = root / "catalog"
+        catalog.mkdir()
+        save_json(root / "sources.json", [dict(catalog="sr", engine_id=32, version=1, engine_type="starrocks",
+                  host="fe", port=9030, database="business", user="reader", jdbc_host="fe", jdbc_user="reader",
+                  server_certificate_sha256="a" * 64)])
+        (catalog / "sr.p12").touch()
+        endpoint = "jdbc:mysql://fe:9030"
+        tls = "?sslMode=VERIFY_IDENTITY&trustCertificateKeyStoreUrl=file:/etc/trino/catalog/sr.p12&trustCertificateKeyStorePassword="
+        for suffix in (tls, "/business" + tls, "", "?sslMode=PREFERRED"):
+            (catalog / "sr.properties").write_text(
+                f"connector.name=mysql\nconnection-user=reader\nconnection-url={endpoint}{suffix}\n")
+            try:
+                preflight.check_catalogs(root, image)
+            except preflight.PreflightError as error:
+                assert suffix != tls and str(error) == "sr：JDBC 目标与批准来源不一致", str(error)
+            else:
+                assert suffix == tls, "accepted unapproved StarRocks URL"
 
 
 def openssl(certs, *args):

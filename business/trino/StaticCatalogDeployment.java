@@ -157,13 +157,15 @@ public final class StaticCatalogDeployment {
         String url = settings.get("connection-url");
         require(url != null && url.startsWith("jdbc:" + (mysql ? "mysql" : kind) + "://"), label + "catalog endpoint differs from registered source");
         URI uri = new URI(url.substring("jdbc:".length()));
-        String expectedPath = kind.equals("mysql") ? "" : "/" + source.database();
+        // Both MySQL protocol sources select the database via setCatalog after login.
+        String expectedPath = mysql ? "" : "/" + source.database();
+        String query = uri.getRawQuery();
+        boolean validQuery = starRocks ? starRocksQuery(source.catalog()).equals(query)
+                : query == null || !clickHouse && (mysql ? "sslMode=VERIFY_IDENTITY" : "sslmode=verify-full").equals(query);
         require(uri.getHost() != null && uri.getHost().equalsIgnoreCase(source.jdbc_host()) &&
                 validJdbcHost(source.host(), source.jdbc_host()) && uri.getPort() == (clickHouse ? source.jdbc_port() : source.port()) &&
                 uri.getUserInfo() == null && uri.getFragment() == null && expectedPath.equals(uri.getRawPath()) &&
-                !source.database().matches(".*[/;%?#].*") &&
-                (uri.getRawQuery() == null || !clickHouse && (kind.equals("postgresql") ? "sslmode=verify-full" :
-                        starRocks ? starRocksQuery(source.catalog()) : "sslMode=VERIFY_IDENTITY").equals(uri.getRawQuery())),
+                !source.database().matches(".*[/;%?#].*") && validQuery,
                 label + "catalog endpoint differs from registered source");
         return url;
     }
