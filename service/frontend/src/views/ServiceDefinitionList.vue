@@ -33,8 +33,8 @@
       <template #default="{ row }">{{ t(row.public_access ? 'service.common.public' : 'service.common.private') }}</template>
     </el-table-column>
     <template #actions="{ row }">
-      <el-button v-if="canWrite('update')" link type="primary" @click="open(row.id + '/edit')">{{ t('service.common.edit') }}</el-button>
-      <el-button v-if="auth.hasPermission('service.definition.delete')" link type="danger" :disabled="deleting" @click="remove(row)">{{ t('service.common.delete') }}</el-button>
+      <el-button v-if="(kind !== 'query' || row.can_manage) && canWrite('update')" link type="primary" @click="open(row.id + '/edit')">{{ t('service.common.edit') }}</el-button>
+      <el-button v-if="(kind !== 'query' || row.service_owner) && auth.hasPermission('service.definition.delete')" link type="danger" :disabled="deleting" @click="remove(row)">{{ t('service.common.delete') }}</el-button>
     </template>
   </ServiceList>
 </template>

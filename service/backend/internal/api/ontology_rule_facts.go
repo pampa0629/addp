@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
+	"strconv"
 	"time"
 
 	commonapi "github.com/addp/common/api"
@@ -66,7 +68,12 @@ func (h ontologyRuleFactsHandler) ReadOntologyRuleFacts(c *gin.Context) {
 	defer h.query.writeQueryExecutionAudit(c, audit)
 	ctx, cancel := context.WithDeadline(svc.WithOntologyFactRoles(c.Request.Context(), roles), roles.ExpiresAt)
 	defer cancel()
-	if ctx.Err() != nil {
+	// System has checked tenant execution permission for this delegated user.
+	// Check the same service instance as REST, never the machine credential.
+	principal, _ := strconv.ParseUint(roles.ActorPrincipalID, 10, 64)
+	mid, _ := strconv.ParseUint(roles.TenantMembershipID, 10, 64)
+	actor := models.ServiceActor{Principal: uint(principal), Membership: uint(mid), Tenant: tenant, Administrator: slices.Contains(roles.RoleKeys, "tenant.administrator")}
+	if ctx.Err() != nil || roles.TenantID != strconv.FormatUint(uint64(tenant), 10) || h.query.queryAccess == nil || !h.query.queryAccess.Allows(ctx, actor, queryService.ID) {
 		audit.errorCode = "permission_denied"
 		c.Status(http.StatusForbidden)
 		return

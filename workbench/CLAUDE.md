@@ -13,6 +13,8 @@ Workbench 是面向数据消费者、以已发布 Service 为唯一数据入口�
 
 ## 边界
 
+[服务授权调整对应用的影响](../docs/plan/Service统一授权迁移与验收.md#workbench-影响核对)覆盖创作、分享、组件执行与撤权。服务授权与应用运行权分别验收。
+
 - 只消费 Service Consumer Catalog、Consumer Descriptor 和声明的 operation，不读取管理 DTO，不直连 Engine、数据库、Model、Develop execution 或上游业务表；真实查询由浏览器直接调用 Service，Workbench 不做代理。
 - Data Application 是唯一持久化的用户创作聚合根，Component 直接保存在其快照中；不恢复 Workbench View 中间资源或双轨创建路径。
 - 管理读写、发布和下线匹配当前 Tenant 与 owner User。创建、更新和发布使用当前 User Bearer 重新校验各 Component Descriptor；运行查询也使用当前 User Bearer，全链路不保存 Token。列表、管理详情与删除的依赖只限 Workbench 自身事实，不依赖 Service 可达。

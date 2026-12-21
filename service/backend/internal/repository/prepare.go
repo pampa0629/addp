@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const SchemaVersion = 12
+const SchemaVersion = 13
 
 //go:embed tables.mysql.sql
 var mysqlTables string
@@ -79,6 +79,15 @@ func prepareMySQL(db *gorm.DB) error {
 	if !db.Migrator().HasColumn("map_services", "upstream_store") {
 		if err := db.Exec("ALTER TABLE map_services ADD COLUMN upstream_store TEXT NOT NULL DEFAULT ('')").Error; err != nil {
 			return err
+		}
+	}
+	for _, col := range []struct{ table, name string }{
+		{"map_services", "created_by"}, {"map_services", "owner_membership_id"}, {"query_services", "owner_membership_id"},
+	} {
+		if !db.Migrator().HasColumn(col.table, col.name) {
+			if err := db.Exec("ALTER TABLE " + col.table + " ADD COLUMN " + col.name + " BIGINT UNSIGNED NOT NULL DEFAULT 0").Error; err != nil {
+				return err
+			}
 		}
 	}
 	if !db.Migrator().HasColumn("tile_services", "serving_engine_id") {

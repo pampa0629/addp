@@ -90,11 +90,11 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	db := tileProtocolTestDB(t)
 	db.Config.TranslateError = true
 	if err := db.Exec(`CREATE TABLE service.map_services (id INTEGER PRIMARY KEY, tenant_id INTEGER, name TEXT UNIQUE, title TEXT,
-		serving_engine_id INTEGER, source_item_id INTEGER, map_name TEXT, publisher_id INTEGER, remote_name TEXT DEFAULT '',
+		serving_engine_id INTEGER, source_item_id INTEGER, map_name TEXT, created_by INTEGER DEFAULT 0, owner_membership_id INTEGER DEFAULT 0, publisher_id INTEGER, remote_name TEXT DEFAULT '',
 		workspace_path TEXT DEFAULT '', targets JSON, published BOOLEAN DEFAULT FALSE, offline BOOLEAN NOT NULL DEFAULT FALSE, upstream_store TEXT NOT NULL DEFAULT '')`).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&models.MapAccessRule{}, &models.ApplicationManager{}); err != nil {
+	if err := db.AutoMigrate(&models.MapAccessRule{}, &models.ApplicationManager{}, &models.ServiceManager{}); err != nil {
 		t.Fatal(err)
 	}
 	store, err := projectionstore.Migrate(db, "service", "service", nil)
@@ -151,7 +151,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		}
 		return resp
 	}
-	draft := `{"name":"china","title":"China","serving_engine_id":8,"source_item_id":9,"map_name":"China"}`
+	draft := `{"name":"china","title":"China","serving_engine_id":8,"source_item_id":53,"map_name":"China"}`
 	if useGeoServer || useMapServer {
 		draft = strings.Replace(draft, `"map_name":"China"`, `"map_name":"test_points"`, 1)
 	}
@@ -242,6 +242,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		unsupported = "EPSG:4326"
 	}
 	call("GET", endpoint+strings.Replace(query, "SRS="+srs, "SRS="+unsupported, 1), publisherToken, "", 400)
+	call("GET", endpoint+query, "addp_at_other_publisher", "", 403)
 	const accessRule = "/api/v1/service/maps/1/access-grants/4"
 	call("PUT", accessRule, "addp_at_viewer", "", 403)
 	call("PUT", accessRule, "addp_at_other_publisher", "", 403)
@@ -264,6 +265,12 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	if result := call("GET", "/api/v1/service/maps/1/access-grants", publisherToken, "", 200); !strings.Contains(result.Body.String(), `"display_name":"Map User"`) {
 		t.Fatal("missing granted member identity")
 	}
+	if result := call("GET", "/api/v1/service/maps", "addp_at_other_publisher", "", 200).Body.String(); !strings.Contains(result, `"can_manage":false`) || strings.Contains(result, "source_item_id") || strings.Contains(result, "serving_engine_id") {
+		t.Fatalf("unsafe member projection: %s", result)
+	}
+	if result := call("GET", "/api/v1/service/maps", publisherToken, "", 200).Body.String(); !strings.Contains(result, `"can_manage":true`) || !strings.Contains(result, "source_item_id") {
+		t.Fatalf("missing manager definition: %s", result)
+	}
 	var anotherMap models.MapService
 	if err := db.Take(&anotherMap, 1).Error; err != nil {
 		t.Fatal(err)
@@ -281,10 +288,10 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	call("PUT", consumerRule, "addp_at_other_publisher", "", 403)
 	call("PUT", consumerRule, "addp_at_viewer", "", 403)
 	call("PUT", "/api/v1/service/application-access/map/1/consumers/5", publisherToken, "", 403)
-	if err := db.Exec("CREATE TABLE service.query_services (id INTEGER PRIMARY KEY, tenant_id INTEGER, created_by INTEGER)").Error; err != nil {
+	if err := db.Exec("CREATE TABLE service.query_services (id INTEGER PRIMARY KEY, tenant_id INTEGER, created_by INTEGER, owner_membership_id INTEGER DEFAULT 0)").Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("INSERT INTO service.query_services VALUES (1,7,1),(2,8,1)").Error; err != nil {
+	if err := db.Exec("INSERT INTO service.query_services (id,tenant_id,created_by) VALUES (1,7,1),(2,8,1)").Error; err != nil {
 		t.Fatal(err)
 	}
 	const manager = "/api/v1/service/application-access/map/1/managers/4"
@@ -331,20 +338,29 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	call("GET", endpoint+query, key, "", 403)
 	call("GET", endpoint+caps, key, "", 403)
 	call("GET", endpoint+query, "addp_at_publisher_no_execute", "", 403)
-	shared := call("GET", endpoint+query, "addp_at_viewer", "", 200)
+	call("GET", endpoint+query, "addp_at_viewer", "", 403)
+	shared := call("GET", endpoint+query, "addp_at_other_publisher", "", 200)
 	if shared.Header().Get("Content-Type") != "image/png" || !bytes.Equal(shared.Body.Bytes(), before) {
 		t.Fatal("granted viewer did not receive the same map output")
 	}
-	call("GET", endpoint+"?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetCapabilities", "addp_at_viewer", "", 200)
+	call("GET", endpoint+"?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetCapabilities", "addp_at_other_publisher", "", 200)
 	grant.Store(false)
-	call("GET", endpoint+query, "addp_at_viewer", "", 403)
+	call("GET", endpoint+query, "addp_at_other_publisher", "", 403)
 	grant.Store(true)
 	call("DELETE", accessRule, "addp_at_other_publisher", "", 403)
 	call("DELETE", accessRule, publisherToken, "", 204)
+	call("GET", endpoint+query, "addp_at_other_publisher", "", 403)
 	call("GET", endpoint+query, "addp_at_viewer", "", 403)
 	call("POST", offlineEndpoint, "", "", 401)
 	call("POST", offlineEndpoint, "addp_at_viewer", "", 403)
 	call("POST", offlineEndpoint, "addp_at_other_publisher", "", 403)
+	const managed = "/api/v1/service/management/map/1/managers/4"
+	call("PUT", managed, publisherToken, "", 204)
+	call("GET", endpoint+query, "addp_at_other_publisher", "", 200)
+	call("GET", "/wms/separate-map"+query, "addp_at_other_publisher", "", 403)
+	call("GET", "/api/v1/service/maps/1/access-grants", "addp_at_other_publisher", "", 200)
+	call("DELETE", managed, publisherToken, "", 204)
+	call("GET", endpoint+query, "addp_at_other_publisher", "", 403)
 	disabled := call("POST", offlineEndpoint, publisherToken, "", 200)
 	var offline mapServiceDTO
 	if err := json.Unmarshal(disabled.Body.Bytes(), &offline); err != nil || !offline.Published || !offline.Offline || offline.URL != public.URL {
@@ -378,6 +394,12 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	if !bytes.Equal(before, restored) {
 		t.Fatal("resumed WMS returned a different PNG")
 	}
+	// Transfer must not rewrite the publisher used by the source-read check.
+	call("PUT", "/api/v1/service/management/map/1/owner/4", publisherToken, "", 204)
+	call("POST", offlineEndpoint, publisherToken, "", 403)
+	call("GET", endpoint+query, publisherToken, "", 403)
+	call("GET", endpoint+query, "addp_at_other_publisher", "", 200)
+	call("POST", offlineEndpoint, "addp_at_other_publisher", "", 200)
 }
 
 func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.ConnectionInfo, grant *atomic.Bool, checked *atomic.Int32) *httptest.Server {
@@ -390,12 +412,12 @@ func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.Conn
 		switch r.URL.Path {
 		case "/api/v1/system/auth/context":
 			facts := protocolAuthContext(7)
-			permissions := []string{"service.definition.read", "service.definition.create", "service.data_read.execute"}
+			permissions := []string{"service.definition.read", "service.definition.update", "service.definition.delete", "service.definition.create", "service.data_read.execute"}
 			switch r.Header.Get("Authorization") {
 			case "Bearer addp_at_publisher":
 				permissions = append(permissions, "service.definition.publish", "service.definition.offline", "service.map_access.update", "service.application_access.update")
 			case "Bearer addp_at_publisher_no_execute":
-				permissions = []string{"service.definition.publish", "service.map_access.update", "service.query_access.update"}
+				permissions = []string{"service.definition.update", "service.definition.publish", "service.map_access.update", "service.query_access.update"}
 			case "Bearer addp_at_other_publisher":
 				permissions = append(permissions, "service.query_access.update")
 				membership := "4"
@@ -424,9 +446,9 @@ func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.Conn
 			tenant := uint(7)
 			write(commonmodels.Engine{ID: 12, TenantID: &tenant, EngineType: "postgresql", LifecycleState: "active",
 				ConnectionInfo: commonmodels.ConnectionInfo{"host": "source", "database": "business", "password": "source-writer-secret"}})
-		case "/api/v1/meta/items/9":
+		case "/api/v1/meta/items/53":
 			if spatialTable {
-				write(commonmodels.MetaItem{ID: 9, TenantID: 7, EngineID: 12, ItemType: "table", Name: "test_points", FullName: "public.test_points", Attributes: map[string]any{
+				write(commonmodels.MetaItem{ID: 53, TenantID: 7, EngineID: 12, ItemType: "table", Name: "test_points", FullName: "public.test_points", Attributes: map[string]any{
 					"type_info": map[string]any{"table": map[string]any{
 						"native": map[string]any{"relkind": "r"}, "primary_key": []string{"gid"},
 						"fields": []map[string]any{{"name": "gid", "type": "int"}, {"name": "shape", "type": "geometry"}},
@@ -438,7 +460,7 @@ func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.Conn
 				}})
 				return
 			}
-			write(commonmodels.MetaItem{ID: 9, TenantID: 7, EngineID: 12, ItemType: "file", FullName: "data/China.smwu", Attributes: map[string]any{
+			write(commonmodels.MetaItem{ID: 53, TenantID: 7, EngineID: 12, ItemType: "file", FullName: "data/China.smwu", Attributes: map[string]any{
 				"format_info": map[string]any{"smwu": map[string]any{"maps": map[string]any{"China": map[string]any{
 					"direct_sources_resolved": true, "sources": map[string]any{"China": map[string]any{
 						"catalog_path": "data/source.udb", "data_item_fingerprint": commonmodels.GenerateItemFingerprint(12, "data/source.udb"), "read_only": true,

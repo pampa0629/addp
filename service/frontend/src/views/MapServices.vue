@@ -52,7 +52,7 @@
           <el-input :model-value="detail.wms_url" :aria-label="t('service.map.address')" readonly>
             <template #append><el-button @click="copyURL">{{ t('service.common.copy') }}</el-button></template>
           </el-input>
-          <el-button v-if="detail.published && !detail.offline && !detail.publisher_self"
+          <el-button v-if="detail.published && !detail.offline && !detail.can_manage && auth.hasPermission('service.data_read.execute')"
             class="member-preview" type="primary" :loading="active === detail.id" @click="preview(detail)">
             {{ t('service.map.memberPreview') }}
           </el-button>
@@ -205,7 +205,7 @@ async function copyURL() {
 
 watch(detail, async (row, _, onCleanup) => {
   detailSource.value = null
-  if (!row) return
+  if (!row?.can_manage) return
   let activeDetail = true
   onCleanup(() => { activeDetail = false })
   if (mayCreate.value && !detailEngine.value) {
@@ -330,7 +330,7 @@ async function preview(row) {
 
 function previewFailed(failure) {
   previewOpen.value = false
-  const denied = detail.value && !detail.value.publisher_self ? 'service.map.memberDenied' : 'service.map.denied'
+  const denied = detail.value && !detail.value.can_manage ? 'service.map.memberDenied' : 'service.map.denied'
   error.value = failure.response?.status === 403 ? t(denied) : t('service.map.failed')
 }
 

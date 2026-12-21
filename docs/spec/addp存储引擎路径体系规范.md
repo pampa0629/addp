@@ -3,28 +3,22 @@
 本文定义 ADDP 中所有已支持存储引擎的路径体系，
 作为元数据扫描、资源定位、数据预览等模块的设计规范。
 
-当前已支持的存储引擎（按插件类型分类）：
+下列插件均提供 `EngineCatalogProvider`。表中列出主要附加接口，完整准入见[引擎插件接口规范](addp引擎插件接口规范.md)。
 
-| 引擎类型标识 | 显示名称 | 主要 Provider |
-|------------|---------|---------|
-| `postgresql` | PostgreSQL | EngineCatalogProvider + EngineCatalogFactsProvider + SQLQueryRuntimeProvider |
-| `oracle` | Oracle Database | EngineCatalogProvider + EngineCatalogFactsProvider + SQLQueryRuntimeProvider + TableReadSessionProvider |
-| `mysql` | MySQL | EngineCatalogProvider + EngineCatalogFactsProvider + SQLQueryRuntimeProvider + AnalyticalCompilerProvider + AnalyticalSQLExecutionValidator |
-| `oceanbase` | OceanBase（MySQL 模式） | EngineCatalogProvider + EngineCatalogFactsProvider + SQLQueryRuntimeProvider + BoundedWatermarkReadProvider + TableUpsertProvider |
-| `opengauss` | openGauss（PG 兼容模式） | EngineCatalogProvider + EngineCatalogFactsProvider + SQLQueryRuntimeProvider + TableReadSessionProvider + BoundedWatermarkReadProvider + TableUpsertProvider |
-| `tidb` | TiDB | EngineCatalogProvider + EngineCatalogFactsProvider + SQLQueryRuntimeProvider + AnalyticalCompilerProvider + AnalyticalSQLExecutionValidator + BoundedWatermarkReadProvider + TableUpsertProvider |
-| `doris` | Apache Doris | EngineCatalogProvider + EngineCatalogFactsProvider + SQLQueryRuntimeProvider |
-| `clickhouse` | ClickHouse | EngineCatalogProvider + EngineCatalogFactsProvider + SQLQueryRuntimeProvider |
-| `mongodb` | MongoDB | EngineCatalogProvider + EngineCatalogFactsProvider + QueryRuntimeProvider |
-| `neo4j` | Neo4j | EngineCatalogProvider + QueryRuntimeProvider + GraphQueryProvider |
-| `minio` | MinIO | EngineCatalogProvider + ContentReadableProvider |
-| `s3` | Amazon S3 | EngineCatalogProvider + ContentReadableProvider |
-| `rustfs` | RustFS | EngineCatalogProvider + EngineCatalogFactsProvider + ContentReadableProvider + RangeReadableProvider + ContentWritableProvider + ResourceDeleteProvider |
-| `nfs` | NFS 文件系统 | EngineCatalogProvider + ContentReadableProvider |
+| 引擎 | 主要附加接口 |
+| --- | --- |
+| `postgresql`、`doris`、`clickhouse` | 表格基线为 EngineCatalogFactsProvider、SQLQueryRuntimeProvider |
+| `oracle` | 表格基线加 TableReadSessionProvider |
+| `mysql` | 表格基线加 AnalyticalCompilerProvider、AnalyticalSQLExecutionValidator |
+| `oceanbase`（MySQL 模式） | 表格基线加 BoundedWatermarkReadProvider、TableUpsertProvider |
+| `opengauss`（PG 兼容模式） | 表格基线加 TableReadSessionProvider、BoundedWatermarkReadProvider、TableUpsertProvider |
+| `tidb` | MySQL 所列接口加 BoundedWatermarkReadProvider、TableUpsertProvider |
+| `mongodb` | EngineCatalogFactsProvider、QueryRuntimeProvider |
+| `neo4j` | QueryRuntimeProvider、GraphQueryProvider |
+| `minio`、`s3`、`nfs` | ContentReadableProvider |
+| `rustfs` | EngineCatalogFactsProvider、ContentReadableProvider、RangeReadableProvider、ContentWritableProvider、ResourceDeleteProvider |
 
----
-
-Kafka common Engine 插件已实现 `service -> topic` 路径、Engine Catalog、topic facts、ResourceLocator 契约和 ChangeStreamReaderProvider。System 后端可注册业务 Kafka Engine；Console 配置表单和 Transfer continuous runtime 尚未开放，不得据此宣称 continuous 任务已经可执行。
+业务 Kafka 可在 System 登记。插件提供 `service → topic`、目录和 topic 事实、ResourceLocator 与 ChangeStreamReaderProvider。任务准入另见[业务 Kafka 来源与消息协议](tasks/Kafka连续消费与位点.md#业务-kafka-来源与消息协议)。
 
 ## 一、核心概念
 
@@ -387,130 +381,9 @@ topic 是可选择 leaf。partition 数量、leader、副本、ISR 和 offset �
 
 ## 四、ResourceLocator 路径规则
 
-Locator URI 格式：
-```
-addp://engine/{engine_id}/path/{segments}?type={type}&node_id={node_id}&item_id={item_id}
-```
+按 ResourceLocator、扫描行为和 full_name 核对资源身份。
 
-`node_id` 与 `item_id` 互斥，分别表示 MetaNode 与 MetaItem 的真实 ID。不得使用 `meta_id` 混合表达两类 ID，也不得把前端虚拟 ID 编码进 locator。
-
-`type` 表达 catalog / 路径模型中的稳定术语，用于路径语义、路由提示和展示，不表示内容数据类型，也不负责区分 node / item。ID 对应的 Meta 事实优先于 `type`。
-
-`path segments` 由 `full_name` 按 `/` 分割得到。
-注意：数据库与 branch/leaf 型引擎的 `full_name` 使用 `.` 分隔（如 `public.users`、`mydb.orders`），
-在 Locator 中应先按业务语义转换为路径段（如 `public/users`、`mydb/orders`）。
-
-| 引擎类型 | full_name | path segments | 示例 URI |
-|---------|-----------|---------------|---------|
-| 引擎目录根 | `""` | `[]` | `.../path/?type=server&node_id=12` / `.../path/?type=service&node_id=12` / `.../path/?type=root&node_id=12` |
-| 对象存储 | `addp/image/data.jpg` | `["addp","image","data.jpg"]` | `.../path/addp/image/data.jpg?type=object&item_id=456` |
-| NFS | `gis-data/sample.csv` | `["gis-data","sample.csv"]` | `.../path/gis-data/sample.csv?type=file&item_id=789` |
-| 关系型数据库 | `public.users` | `["public","users"]` | `.../path/public/users?type=table&item_id=123` |
-| MongoDB collection | `mydb.orders` | `["mydb","orders"]` | `.../path/mydb/orders?type=collection&item_id=234` |
-| Neo4j graph | `neo4j.graph` | `["neo4j","graph"]` | `.../path/neo4j/graph?type=graph&item_id=578` |
-| Kafka topic | `orders.events` | `["orders.events"]` | `.../path/orders.events?type=topic&item_id=680` |
-
-数据库与 branch/leaf 型引擎的解析语义：`branch = path[0]`，`leaf = join(path[1:])`，具体数据项类型由 locator 的 `type` 决定。关系型数据库的 schema/database、MongoDB/Neo4j 的 database 都是 server root 下的第一层 branch。
-Neo4j 的 catalog leaf 必须使用 `type=graph`；节点 label、relationship type 和连接模式属于 `type_info.graph`，不得作为独立 catalog leaf。
-NFS 物理路径重建公式为 `"/" + join(path, "/")`。
-Kafka topic locator 的 path 必须且只能有一个业务 segment；topic 名中的 `.`、`_`、`-` 保持原样。partition 不得进入 path 或 query 参数。
-
-### ADDP infra locator 与业务 ResourceLocator 的边界
-
-平台对象使用内部 `addp-infra://object/{area}/{key...}?type=object|prefix`。`area` 为逻辑区域，部署在进程启动时将其绑定到对象存储实现和物理桶。Manager 导入及 Manager／Develop 导出共用 `manager` 区域，默认映射同名桶。Inference 核准的离线模型包使用私有 `inference` 区域，平台和租户前缀隔离，模型版本按整个包的 SHA-256 定位。引用只供服务内部使用，不能作为业务数据源、Notebook 或工作流输入。部署例外允许 `standard`、`develop`、`inference`，`manager` 暂按同名映射启动。Develop Notebook 使用 `develop` 区域，持久任务和内部 Runtime 请求统一使用 `notebook_locator`；引用只定位文件，不授予会话或业务数据读取权限。
-
-```text
-addp-infra://object/manager/tenant_7/import/20260622/upload-uuid/roads.shp?type=object
-addp-infra://object/manager/tenant_7/export/develop/20260622/export-uuid?type=prefix
-```
-
-路径段各编码、解码一次；空段、`.`、`..`、编码后的路径分隔符及未知 type 必须拒绝。对象要求非空键。前缀与对象保持不同类型，派生子项通过公共引用契约完成。
-
-1. 对象引用只定位内部内容；上传者、租户、任务、执行、会话及当前保护资格分别由 Owner 在操作处核验。
-2. 引用不携带业务 engine ID 或对象存储凭据；内部暂存对象不进入业务资源树和 Meta 持久扫描。
-3. Transfer、Meta 复用公共区域内容／目录适配和原有格式 Reader／Writer。物理桶只在具体对象存储适配内定位。
-4. 导出继续使用 `auto_scan_metadata=false`；导入后业务目标扫描使用实际业务 locator。
-5. 导入由 Manager 保存上传者、文件组成摘要和绑定任务；Transfer 在实际读取时核对当前执行与该来源。导出按已认证 Service Client 推导 Manager／Develop owner，核对预绑定 execution 和完整请求摘要，下载与清理限制在会话范围。
-6. 升级先停止相关新提交、排空活动执行，等待短期导出会话到期并清理。各 owner 协同转换可变上传来源及持久任务定义，全部核对完成后启用新表示。冻结执行、授权摘要、审计和存证保留原字节。旧产品名 URI 只由一次升级工具处理。
-
-
----
-
-## 五、扫描行为规范
-
-### 扫描触发粒度
-
-| 引擎类型 | 扫描单元 | 说明 |
-|---------|---------|------|
-| 对象存储（MinIO/S3） | bucket / path | 可按 bucket 或指定路径触发扫描 |
-| NFS | 挂载根 `/` 或任意目录路径 | 可扫描整个挂载点，也可按目录路径扫描；扫描非根路径时必须先确保 root -> directory 节点链存在 |
-| 关系型数据库（PostgreSQL/openGauss/MySQL/OceanBase/TiDB/Doris/ClickHouse） | schema 或 database | 用户按引擎术语选择（PostgreSQL/openGauss 选 schema；MySQL/OceanBase/TiDB/Doris/ClickHouse 选 database） |
-| Branch/Leaf 型引擎（MongoDB/Neo4j） | database branch | 用户选择一个或多个 database 触发扫描 |
-| Kafka | service root | basic scan 只发现 topic leaf；第一版不读取消息、不采样 schema、不创建 partition 子节点。 |
-
-### NFS 扫描流程
-
-1. 通过 `EngineCatalogRootEntry(model, engineID, engineName)` 获取结构 root，EngineCatalogPath 包含 root segment，但其 `StringPath()` 为空。
-2. 创建 root `meta_node`，`name = engine.name`，`full_name = ""`，`meta_node.attributes.catalog.native_name="/"`。
-3. 扫描根目录时，递归扫描 `/` 下的所有目录和文件。
-4. 扫描非根目录时，先按 `catalog_paths` 确保从 root 到目标目录的 `dir meta_node` 链存在，再把扫描上下文切换到该目录 node。
-5. 子目录创建 dir `meta_node`，`full_name = 目录相对路径`。
-6. 文件创建 `meta_item`（`item_type = file`），`node_id` 指向所在目录 node，`full_name = 文件相对路径`。
-7. 文件格式和内容语义写入 `attributes.item.data_type`、`attributes.item.format`、`attributes.item.layout` 等 attributes 分区。
-
-### 对象存储扫描流程
-
-1. upsert service root `meta_node`，再通过 `EngineCatalogProvider.ListChildren(root)` 获取 bucket 列表，创建 bucket `meta_node`
-2. 通过 `EngineCatalogProvider.ListChildren(bucket/prefix)` 获取 prefix 和 object
-3. prefix 创建 `meta_node`（`node_type = prefix`），`full_name = bucket + "/" + prefix`
-4. object 创建 `meta_item`（`item_type = object`），`full_name = bucket + "/" + object_key`
-5. object 的格式和内容语义写入 `attributes.item.data_type`、`attributes.item.format`、`attributes.item.layout` 等 attributes 分区
-
-### 关系型数据库扫描流程
-
-1. 通过 `EngineCatalogProvider.ListChildren(root)` 获取 namespace 列表（PostgreSQL/openGauss 为 schema；MySQL/OceanBase/TiDB/Doris/ClickHouse 为 database）
-2. 插件负责过滤系统 schema/database，或通过 `EngineCatalogCapability.system_filtering` 声明过滤能力
-3. upsert server root `meta_node`，为每个 schema 或 database 创建子 `meta_node`
-4. 通过 `EngineCatalogProvider.ListChildren(namespace)` 获取表/视图，创建 `meta_item`（`item_type = table/view`）
-5. `meta_item.full_name` 使用 `<schema|database>.<table>`
-
-### MongoDB / Neo4j 扫描流程
-
-1. 通过 `EngineCatalogProvider.ListChildren(root)` 获取第一层业务 branch（MongoDB / Neo4j 为 database）
-2. upsert server root `meta_node`，为每个 database branch 创建子 `meta_node`（`node_type = database`，`full_name = database`）
-3. 通过 `EngineCatalogProvider.ListChildren(database branch)` 获取 collection/graph leaf，创建 `meta_item`
-4. `meta_item.full_name` 使用 `database.collection`（Neo4j 为 `database.graph`）
-5. Neo4j label、relationship type 和 endpoint pattern 写入 `attributes.type_info.graph`，不作为独立 `meta_item`
-
-### Kafka 扫描流程
-
-1. upsert service root `meta_node`，通过 `EngineCatalogProvider.ListChildren(root)` 获取当前凭据可见的 topic。
-2. topic 创建 `meta_item`，`item_type=topic`、`full_name=topic name`、`attributes.item.data_type=unknown`。
-3. 第一版 scan 不读取 topic 消息、不推断 JSON schema，也不把 partition 创建为 node/item。
-4. partition count、leader、副本、ISR、earliest/latest offset 等事实由实时 `EngineCatalogFactsProvider` 或 Transfer runtime diagnostics 返回；在正式定义持久化结构前不得塞入 Meta attributes 兜底字段。
-
----
-
-## 六、full_name 自动计算规则
-
-`UpsertNode` 写入节点时，`fullName` 参数：
-
-- 传入 `nil`：由系统自动计算，规则为 `parent.full_name + "." + name`（用于关系型数据库 schema/database 节点、MongoDB/Neo4j database 节点）
-- 传入具体值（含空字符串）：直接使用，不覆盖（用于对象存储和文件系统，full_name 由扫描服务显式计算）
-
-关系型数据库表和 branch/leaf 型 collection/graph 的 `full_name` 由扫描服务显式拼接：
-
-- 关系型数据库：`schema + "." + table`（PostgreSQL/openGauss）或 `database + "." + table`（MySQL/OceanBase/TiDB/Doris/ClickHouse）
-- MongoDB：`database + "." + collection`
-- Neo4j：`database + ".graph"`
-
-文件系统各节点 full_name 的计算由 `filesystem_scan_service` 负责，遵循本文第二节的规则。
-
----
-
-### whole 范围根的持久归属与名称
-
-所有 whole 数据项的 `node_id` 指向自身范围根：文件系统为 dir，对象存储为 prefix。item 与根节点使用相同的真实 `name` 和规范 `full_name`；资源树显示该名称，仅输出 DataItem 身份，隐藏同路径节点及内部碎片。single／multi 仍归主资源的父节点。目录名与产出目录命名由源端／产出 owner 决定，Meta 不新增别名或改名。此规则不把普通目录识别为 whole，不开放管理根／bucket whole 识别，也不扩大内容或普通节点范围授权。
+<a id="addp-infra-locator-与业务-resourcelocator-的边界"></a>[资源定位与扫描路径](资源定位与扫描路径.md) · <a id="kafka-扫描流程"></a><a id="mongodb--neo4j-扫描流程"></a><a id="关系型数据库扫描流程"></a><a id="对象存储扫描流程"></a><a id="nfs-扫描流程"></a><a id="扫描触发粒度"></a><a id="五扫描行为规范"></a>[五、扫描行为规范](资源定位与扫描路径.md#五扫描行为规范) · <a id="whole-范围根的持久归属与名称"></a><a id="六full_name-自动计算规则"></a>[六、full_name 自动计算规则](资源定位与扫描路径.md#六full_name-自动计算规则)
 
 ## 七、对象存储与文件系统模型边界
 
@@ -541,7 +414,7 @@ FTP／显式 FTPS 使用文件系统 `root -> directory* -> file` 模型。根�
 
 ## HDFS 路径目标契约
 
-本节定义 HDFS Simple 只读接入契约，范围包括只读插件、Business 样例及 Spark 原生读取。跨模块消费链沿用同一普通 User 的 Meta 扫描、Manager 预览及 Develop 正式 Spark 工作流；支持范围限于本节规定的 Simple 只读接入。T2 与 Hosted T4 的接入历史见[测试与验收规范的证据索引](testing/验收证据索引.md#addp-验收证据索引)。产品容器默认入口与后续 PostgreSQL 结果发布的最终证据仍由 [Spark Runtime 验证说明](../../engines/spark-workflow/README.md#运行测试)维护，不从早期失败记录推断当前阻塞。
+本节定义 HDFS Simple 只读接入契约，范围包括只读插件、Business 样例及 Spark 原生读取。跨模块消费链沿用同一普通 User 的 Meta 扫描、Manager 预览及 Develop 正式 Spark 工作流；支持范围限于本节规定的 Simple 只读接入。T2 与 Hosted T4 的接入历史见[测试与验收规范的证据索引](testing/验收证据索引.md#addp-验收证据索引)。产品容器默认入口与后续 PostgreSQL 结果发布的最终证据仍由 [Spark Runtime 验证说明][doc1]维护，不从早期失败记录推断当前阻塞。
 
 HDFS 以独立 `engine_type=hdfs`、`engine_family=file` 接入，复用 `FileCatalogModel` 的 `root -> directory -> file` 层级和 Catalog/Content Provider；不复用对象存储目录模型，不新增 data type。CSV、JSON、Parquet 等内容的类型与格式由现有文件探测和解析能力裁决。
 
@@ -550,7 +423,7 @@ HDFS 以独立 `engine_type=hdfs`、`engine_family=file` 接入，复用 `FileCa
 - 只有经过根目录边界检查的目录和普通文件进入 Catalog；拒绝穿越根目录的路径，不把符号链接作为普通文件或可递归目录。列举、路径解析、事实查询与内容读取必须使用同一边界。 NFS 首期拒绝所有符号链接（含导出根内链接）、特殊文件及类型不明的目标；逐级以 NFSv3 原生类型核验目录与普通文件，Facts、列举和读取使用核验后的文件句柄，不在检查后重新按路径打开。文件句柄仅为本次 I/O 事实，不改变 DataItem 身份或授权摘要；不承诺多个文件的原子快照。
 - 管理根目录是平台资源命名空间边界，不能替代引擎原生认证、权限或集群网络隔离。
 
-WebHDFS `LISTSTATUS_BATCH` 分页使用固定 Hadoop 3.5.0 实际协议字段 `startafter`，不同时发送 `startAfter` 别名。跨页校验归入独占 HDFS T2；不能因默认小样本恰好一页而省略分页契约。具体协议实现与测试入口见[引擎插件规范](addp引擎插件接口规范.md)及[HDFS/Spark 标准验证](../../engines/spark-workflow/README.md#运行测试)。
+WebHDFS `LISTSTATUS_BATCH` 分页使用固定 Hadoop 3.5.0 实际协议字段 `startafter`，不同时发送 `startAfter` 别名。跨页校验归入独占 HDFS T2；不能因默认小样本恰好一页而省略分页契约。具体协议实现与测试入口见[引擎插件规范](addp引擎插件接口规范.md)及[HDFS/Spark 标准验证][doc1]。
 
 Meta/Manager 通过 WebHDFS 消费目录事实和有界内容读取；Spark 通过原生 Hadoop 客户端读取同一个资源。两者共享同一存储 Engine Instance，不为 Spark 重复登记一份 HDFS。Develop 从经过授权和实时校验的资源 locator 与连接事实派生执行期 HDFS URI、Hadoop 配置和认证上下文；用户任务不保存物理路径、连接参数或凭据。Spark 计算集群仍独立选择，不得用 HDFS Engine ID 替代 Spark 集群 ID。
 
@@ -572,7 +445,6 @@ Redis 数据集的 `keyspace` 目录术语与 `key_value` 数据类型保持分�
 
 Elasticsearch 使用 `service(root) -> index(leaf)`，root 的 `full_name` 为空；index 的 `full_name` 等于完整索引名。索引名中的 `.` 不分层，ResourceLocator 只有一个业务路径段，例如 `addp://engine/31/path/orders.v1?type=index`。连接端点和认证主体属于 ConnectionSpec，不进入数据路径。首版只列出当前身份可见的普通、打开、非隐藏索引；别名、data stream、隐藏/系统索引不投影为普通索引。解析明确的 index 路径必须验证它是具体索引，不允许别名或通配符扩大读取范围。
 
-
 ## FalkorDB 业务图引擎
 
 `falkordb` 使用 `server(root) -> graph` 目录。一个 Engine Instance 的 `database` 固定一个 Redis 逻辑数据库，属于连接身份，不进入业务路径；原生 graph key 是图 leaf 的名称，`full_name` 为完整 graph key，不附加虚构的 database 或 graph 后缀。GRAPH.LIST 来自原生全局图注册表，目录必须对名称去重，并在连接指定的逻辑数据库中用 TYPE 确认 key 为 graphdata 后返回；其他数据库的图或当前数据库的同名非图 key 不进入目录。TYPE 的权限或连接错误明确失败，不作为不存在忽略。ResolvePath 同样精确验证目标 key 的 graph 原生类型；不存在或无权限明确失败，不创建图。不同 graph key 分别生成 DataItem 指纹，label、relationship type 和 endpoint pattern 只作为 graph facts。
@@ -580,3 +452,5 @@ Elasticsearch 使用 `service(root) -> index(leaf)`，root 的 `full_name` 为�
 graph key 作为一个完整业务路径段处理，其中的点号和斜杠（包括首尾斜杠）不分层、不裁剪；`/graph/`、`graph` 和 `/` 是不同图名。Meta 直接叶子扫描与保护目标统一复用 `DataItemIdentityFromCatalogPath` 生成 `full_name` 和指纹，不用 `StringPath()` 的路径展示结果生成身份。
 
 业务实例与 Ontology 私有 Infra 分离：System 注册使用用户提供的业务连接；不读取 `INFRA_FALKORDB_*`，不枚举或改写 Ontology 投影。正式图查询必须指定 graph leaf 的 EngineCatalogPath，不能静默选择某个图。
+
+[doc1]: ../../engines/spark-workflow/README.md#运行测试
