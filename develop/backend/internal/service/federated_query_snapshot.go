@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -54,21 +55,23 @@ func validateFederatedBinding(binding *models.FederatedQueryBinding, selectedID 
 			if len(table.Fields) == 0 || !f.Valid(table.TableUUID) {
 				return errFederatedBindingInvalid
 			}
-			found := false
-			for _, out := range table.Fields {
-				if strings.EqualFold(out.Alias, f.Field.Name) {
-					return errFederatedBindingInvalid
-				}
-				if out.FieldID == f.Field.FieldID || strings.EqualFold(out.Name, f.Field.Name) {
-					out.Alias = ""
-					if out != f.Field {
+			for _, group := range f.Groups {
+				found := false
+				for _, out := range table.Fields {
+					if strings.EqualFold(out.Alias, group.Field.Name) {
 						return errFederatedBindingInvalid
 					}
-					found = true
+					if out.FieldID == group.Field.FieldID || strings.EqualFold(out.Name, group.Field.Name) {
+						out.Alias = ""
+						if out != group.Field {
+							return errFederatedBindingInvalid
+						}
+						found = true
+					}
 				}
-			}
-			if !found && !table.ExplicitProjection {
-				return errFederatedBindingInvalid
+				if !found && !table.ExplicitProjection {
+					return errFederatedBindingInvalid
+				}
 			}
 		}
 		if _, _, err := authorizationfacts.MetadataTargetIdentity(table.Target); err != nil {
@@ -101,11 +104,15 @@ func cloneFederatedBinding(binding *models.FederatedQueryBinding) *models.Federa
 		native.Fields = slices.Clone(table.Fields)
 		if table.Filter != nil {
 			f := *table.Filter
-			f.Terms = slices.Clone(f.Terms)
-			for i, t := range f.Terms {
-				if t.Value != nil {
-					v := *t.Value
-					f.Terms[i].Value = &v
+			f.Groups = slices.Clone(f.Groups)
+			for i := range f.Groups {
+				g := &f.Groups[i]
+				g.Terms = slices.Clone(g.Terms)
+				for j, t := range g.Terms {
+					if t.Value != nil {
+						v := *t.Value
+						g.Terms[j].Value = &v
+					}
 				}
 			}
 			native.Filter = &f
@@ -115,7 +122,72 @@ func cloneFederatedBinding(binding *models.FederatedQueryBinding) *models.Federa
 	return &copy
 }
 
+// Only persisted executions may contain the former single-field shape.
+// Wrap its exact recorded facts in memory. Neither System nor new bindings
+// accept this shape. Never infer missing facts from a live table.
+func normalizeStoredIcebergFilter(value any) (any, error) {
+	binding, ok := mapValue(value)
+	if !ok {
+		return value, nil
+	}
+	table, _ := mapValue(binding["iceberg"])
+	raw, present := table["filter"]
+	if !present {
+		return value, nil
+	}
+	filter, ok := mapValue(raw)
+	if !ok {
+		return nil, errFederatedBindingInvalid
+	}
+	if groups, grouped := filter["groups"]; grouped {
+		items, ok := groups.([]any)
+		if !ok || len(filter) != 1 {
+			return nil, errFederatedBindingInvalid
+		}
+		for _, item := range items {
+			if !hasStoredIcebergFacts(item) {
+				return nil, errFederatedBindingInvalid
+			}
+		}
+		return value, nil
+	}
+	if !hasStoredIcebergFacts(filter) {
+		return nil, errFederatedBindingInvalid
+	}
+	table = maps.Clone(table)
+	table["filter"] = map[string]any{"groups": []any{filter}}
+	binding = maps.Clone(binding)
+	binding["iceberg"] = table
+	return binding, nil
+}
+
+// False nullability and the empty string are valid facts. Decoding straight
+// into Go values would silently supply them for missing or null JSON members.
+func hasStoredIcebergFacts(raw any) bool {
+	group, _ := mapValue(raw)
+	field, _ := mapValue(group["field"])
+	_, nullable := field["nullable"].(bool)
+	terms, ok := group["terms"].([]any)
+	if !nullable || !ok {
+		return false
+	}
+	for _, term := range terms {
+		t, _ := mapValue(term)
+		if literal, present := t["value"]; present {
+			value, _ := mapValue(literal)
+			if _, ok := value["text"].(string); !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func decodeFederatedBinding(value interface{}, selectedID uint) (*models.FederatedQueryBinding, error) {
+	value, err := normalizeStoredIcebergFilter(value)
+	if err != nil {
+		return nil, err
+	}
 	payload, err := json.Marshal(value)
 	if err != nil {
 		return nil, errFederatedBindingInvalid

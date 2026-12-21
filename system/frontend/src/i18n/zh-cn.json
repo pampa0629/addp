@@ -1379,6 +1379,7 @@
         "modes": {
           "independent": "直接批准",
           "catalog": "业务批准",
+          "table_creator": "建表人自动授权",
           "task_production": "任务产出初始授权",
           "mixed": "多种授权来源",
           "upload_creation": "上传新数据初始授权"

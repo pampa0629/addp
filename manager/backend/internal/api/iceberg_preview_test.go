@@ -37,6 +37,7 @@ func TestIcebergPreviewPinsVersionAndRechecksEachPage(t *testing.T) {
 	var intent client.IcebergReadIntent
 	issues, pages := 0, 0
 	denied := false
+	var applied []client.IcebergAppliedGroup
 	var port int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer manager-service" {
@@ -66,7 +67,7 @@ func TestIcebergPreviewPinsVersionAndRechecksEachPage(t *testing.T) {
 				t.Error("runtime received wrong page")
 			}
 			pages++
-			encode.Encode(client.IcebergPage{TableUUID: table, Version: version, HasMore: true, Query: plugin.QueryResult{Rows: []map[string]any{{}}}})
+			encode.Encode(client.IcebergPage{AppliedGroups: applied, TableUUID: table, Version: version, HasMore: true, Query: plugin.QueryResult{Rows: []map[string]any{{}}}})
 		default:
 			t.Error("unexpected endpoint", r.URL.Path)
 		}
@@ -115,5 +116,10 @@ func TestIcebergPreviewPinsVersionAndRechecksEachPage(t *testing.T) {
 	denied = true
 	if _, err = call("alice", second.NextPageCursor); !errors.Is(err, client.ErrManagerPreviewReadDenied) || pages != 2 {
 		t.Fatal("revoked page delivered", err)
+	}
+	denied = false
+	applied = []client.IcebergAppliedGroup{{FieldID: 9, Ops: []string{"not_null"}}}
+	if got, err := call("alice", second.NextPageCursor); got != nil || !errors.Is(err, preview.ErrTablePageCursor) || pages != 3 {
+		t.Fatal("Manager received an unrequested filter", err)
 	}
 }

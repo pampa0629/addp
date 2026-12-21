@@ -103,17 +103,17 @@ function wholeScopeRoot(scope) {
 // independently rereads Meta and computes the approved boundary on submission.
 function fileCompositionPrimary(composition) {
   const tiff = composition?.format === 'tiff'
-  const tableFile = ['csv','json','parquet'].includes(composition?.format)
+  const singleMainFile = ['csv', 'json', 'parquet', 'html'].includes(composition?.format)
   const exactContainer = ['kml', 'kmz', 'netcdf', 'geopackage', 'grib'].includes(composition?.format)
   if (!composition || Object.keys(composition).sort().join(',') !== (tiff ? 'format,refs,source_layout' : 'format,refs') ||
-      (!tableFile && !exactContainer && !['ifc', '3ds', 'dae', 'obj', 'stl', 'glb', 'gltf', 'fbx', 'envi', 'tiff', 'geojson', 'jpeg', 'smwu', 'udb'].includes(composition.format)) || !Array.isArray(composition.refs) ||
+      (!singleMainFile && !exactContainer && !['ifc', '3ds', 'dae', 'obj', 'stl', 'glb', 'gltf', 'fbx', 'envi', 'tiff', 'geojson', 'jpeg', 'smwu', 'udb'].includes(composition.format)) || !Array.isArray(composition.refs) ||
       !composition.refs.length || composition.refs.length > 200 || new TextEncoder().encode(JSON.stringify(composition)).length > 65536) return boundaryError()
   if (tiff && (!['single', 'multi'].includes(composition.source_layout) || (composition.source_layout === 'single') !== (composition.refs.length === 1))) return boundaryError()
   const seen = new Set(), gltfRoles = new Set(), primary = composition.refs.filter(ref => ref?.primary === true)
-  const primaryRole = tableFile ? 'main' : exactContainer ? 'container' : { tiff: 'image', jpeg: 'image', geojson: 'data', envi: 'raster', gltf: 'manifest', smwu: 'main', udb: 'main' }[composition.format] || 'model'
+  const primaryRole = singleMainFile ? 'main' : exactContainer ? 'container' : { tiff: 'image', jpeg: 'image', geojson: 'data', envi: 'raster', gltf: 'manifest', smwu: 'main', udb: 'main' }[composition.format] || 'model'
   if (primary.length !== 1 || primary[0].required !== true || primary[0].role !== primaryRole) return boundaryError()
   const target = primary[0].target
-  if (!modelPath(target) || ((exactContainer || tableFile) && (composition.refs.length !== 1 || (composition.format !== 'grib' && target.segments.at(-1).term !== 'file')))) return boundaryError()
+  if (!modelPath(target) || ((exactContainer || singleMainFile) && (composition.refs.length !== 1 || (composition.format !== 'grib' && target.segments.at(-1).term !== 'file')))) return boundaryError()
   const primaryName = target.segments.at(-1).name
   const name = primaryName.toLowerCase()
   if (composition.format === 'netcdf' ? !/\.(nc|cdf|nc4)$/.test(name) :

@@ -173,6 +173,9 @@ func (p *TablePipeline) Execute(ctx context.Context) (result *TablePipelineMetri
 	var firstBatch *engineplugin.BatchData
 	missingTableInfo := tableInfoEmpty(tableInfo)
 	if missingTableInfo || p.verifyFileGDBSpatial {
+		if err := engineplugin.CheckBoundedWrite(ctx); err != nil {
+			return nil, err
+		}
 		firstBatch, err = reader.ReadBatch(ctx, batchSize)
 		if err != nil {
 			return nil, err
@@ -244,6 +247,9 @@ func (p *TablePipeline) Execute(ctx context.Context) (result *TablePipelineMetri
 			firstBatch = nil
 		} else {
 			var err error
+			if err := engineplugin.CheckBoundedWrite(ctx); err != nil {
+				return metrics, err
+			}
 			batch, err = reader.ReadBatch(ctx, batchSize)
 			if err != nil {
 				return metrics, err
@@ -259,6 +265,9 @@ func (p *TablePipeline) Execute(ctx context.Context) (result *TablePipelineMetri
 			if err != nil {
 				return metrics, fmt.Errorf("transform table batch at offset %d: %w", sourceOffset, err)
 			}
+		}
+		if err := engineplugin.CheckBoundedWrite(ctx); err != nil {
+			return metrics, err
 		}
 		if err := writer.WriteBatch(ctx, batch); err != nil {
 			return metrics, err
@@ -1159,6 +1168,16 @@ type nativeTableBatchTarget struct {
 
 func (t *nativeTableBatchTarget) Open(ctx context.Context, tableInfo *datatype.TableInfo, spatialInfo *datatype.SpatialInfo) (TableBatchWriter, error) {
 	t.preparation = engineplugin.TableTargetPreparation{}
+	guarded := engineplugin.CurrentBoundedWrite(ctx) != nil
+	if guarded {
+		_, ok := t.preparer.(engineplugin.TableTargetPreparer)
+		if t.tableSessionProvider == nil || !t.managedExisting && !ok {
+			return nil, engineplugin.ErrBoundedTargetChanged
+		}
+		if err := engineplugin.CheckBoundedWrite(ctx); err != nil {
+			return nil, err
+		}
+	}
 	if t.definitionChecker != nil {
 		definition := engineplugin.TableWriteDefinitionFromOptions(engineplugin.TableWriteOptions{Fields: tableInfoFields(tableInfo), SpatialInfo: spatialInfo})
 		if err := t.definitionChecker.CheckTableWriteDefinition(definition).UnsupportedError(); err != nil {
@@ -1192,7 +1211,11 @@ func (t *nativeTableBatchTarget) Open(ctx context.Context, tableInfo *datatype.T
 		}
 	}
 	fields := tableInfoFields(tableInfo)
-	if t.tableSessionProvider != nil && isCopyWriteMethod(t.writeOptions.Method) {
+	// A newly observed MySQL table needs one transaction through the final
+	// commit even when the plan spells out its insert method.
+	method := strings.ToLower(strings.TrimSpace(t.writeOptions.Method))
+	createdInsert := t.preparation.CreationWitness != "" && len(t.path.Segments) == 3 && t.path.Segments[1].Term == engineplugin.EngineCatalogTermDatabase && (method == "insert" || method == "mysql_insert")
+	if t.tableSessionProvider != nil && (guarded || isCopyWriteMethod(method) || createdInsert) {
 		if t.replace && !t.managedExisting {
 			t.effectsPossible = true
 		}

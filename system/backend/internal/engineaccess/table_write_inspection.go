@@ -114,7 +114,7 @@ func (r *Repository) currentTableWrites(ctx context.Context, tenant, account int
  g.approval_mode,g.granted_at,g.item_fingerprint,g.boundary_hash,input.observed_at
  FROM input JOIN system.engine_access_grants g ON g.tenant_id=input.tenant_id AND g.engine_id=?
  JOIN recipients r ON r.recipient_type=g.recipient_type AND r.recipient_id=g.recipient_id
- WHERE g.approval_mode='independent' AND g.action IN ('insert','update','delete','overwrite','create','alter_schema','drop')
+ WHERE g.approval_mode IN ('independent','table_creator') AND g.action IN ('insert','update','delete','overwrite','create','alter_schema','drop')
  AND (` + predicate + `) AND ` + sourceGrantCurrentPredicate + ` ORDER BY g.action,g.request_id`
 	var grants []struct {
 		SourceGrantInspectionSource   `gorm:"embedded"`
@@ -159,6 +159,9 @@ func (r *Repository) currentTableWrites(ctx context.Context, tenant, account int
 		}
 		if current.GrantedAt == nil || g.GrantedAt.After(*current.GrantedAt) {
 			current.GrantedAt = &g.GrantedAt
+		}
+		if current.ApprovalMode != g.ApprovalMode {
+			current.ApprovalMode = "mixed"
 		}
 		current.GrantCount++
 		g.GrantCount = 1

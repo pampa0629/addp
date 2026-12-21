@@ -78,7 +78,11 @@ Outdoor 的统计有效活动规则 `statistically_valid_activity` 使用治理�
 
 **来源核验。** 先提交来源再冻结。公共 T0 与 Ontology T1 分别核对工作区和指定提交的 SHA-256 与锚点。缺提交、旧提交配新摘要或其他不一致均拒绝，禁止联网补取或跳过。只有开发和 CI 核验读 Git。核验只证明引用、版本和已测行为。
 
-**只读核实。** Console `/ontology/platform/definitions` 及 `/:capability` 仅展示当前 active。平台 User 须持 Platform Scope 下独立、不可委托的 `ontology.platform_definition.read`，默认授予平台系统管理员，不授予 Tenant 角色或机器 Runtime。Tenant 语义消费另按[图依赖消费](#八平台能力与图依赖消费)判权。
+`make test-platform-review BASE_REF=<ref>` 按能力身份将候选发布快照与 Git 基线逐项比较。PR 合并树使用实际第一父提交，主线推送使用推送前的提交，手工复验可指定已发布提交。本地未指定基线时以 HEAD 检查工作区。基线无法读取或来源配对不全时检查失败。修订只能前进或保持，允许跳号。同一修订必须保持规范化快照一致，包括定义、来源、覆盖说明、契约和编译器版本。仅调整 JSON 排版或对象键顺序不改变快照。仓库检查不读取部署数据库，实际激活仍由发布器核对库内不可变记录。
+
+Transfer 启动能力 r19 曾在同一修订下更换任务仓库的来源提交。变更只给同时间的任务列表补充稳定排序，未改变启动条件、审批消费或执行登记。以 r20 前向发布复核后的来源，保留原 r19 记录。两种 r19 来源均应能升级，创建和执行查询修订保持不变。
+
+**只读核实。** Console `/ontology/platform/definitions` 及 `/:capability` 仅展示当前 active。平台 User 须持 Platform Scope 下独立、不可委托的 `ontology.platform_definition.read`，默认授予平台系统管理员，不授予 Tenant 角色或机器 Runtime。语义消费 API 只接受 Tenant User 或精确 Delegated Tool Scope，按[图依赖消费](#八平台能力与图依赖消费)判权。
 
 - `GET /platform/definitions` 复用有界目录。`GET /platform/definitions/{capability}` 从一次 PG active 读取恢复同版 `context` 与 `review`。
 - 共享本体图只画已发布概念和关系，不查业务实例或任意 Cypher。展示全部条件、效果、事实入口与成员依据，覆盖范围不代表模块完整度。重取认证时隐藏并取消请求，身份变化、撤权或失败清空，丢弃迟到响应。

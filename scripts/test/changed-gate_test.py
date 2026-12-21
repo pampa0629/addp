@@ -1240,6 +1240,11 @@ class ChangedGateTest(unittest.TestCase):
         doc = "docs/plan/Iceberg接入验收清单.md"
         code = "def _focal_moments(x): return x\n"
         focal = "def _focal_kernel_sum(x): return x+1\ndef _focal_moments(x): return _focal_kernel_sum(x)\n"
+        grid = "".join(f"def raster_{name}(x): return x\n" for name in ("info", "clip", "mosaic", "align"))
+        tiles = ("_BAND_TILE_OPTIONS = ('COMPRESS=DEFLATE',)\ndef _warp(x): return x\n"
+                 + grid.replace("clip(x): return x", "clip(x): return _warp(x)"))
+        code += grid
+        focal += grid
         roles = ('var icebergApplicantPermissions = []string{\n\t"meta.read",\n}\n'
                  'var icebergReviewerPermissions = []string{\n\t"security.review",\n}\n'
                  'var roles = [][]string{icebergApplicantPermissions, icebergReviewerPermissions}\n')
@@ -1249,6 +1254,12 @@ class ChangedGateTest(unittest.TestCase):
         raster = {source: focal, tests: "def test_focal(): pass\n"}
         out = self.repository / ".git" / "scope"
         for changes, expected in (
+            ({source: code.replace(grid, tiles), tests: "def test_tiles(): pass\n"}, "raster-grid"),
+            ({source: code.replace(grid, tiles.replace("clip(x)", "clip(x, crs)"))}, ""),
+            ({source: code.replace(grid, tiles.replace("('COMPRESS=DEFLATE',)", "options()"))}, ""),
+            ({source: code.replace(grid, tiles) + "def shared(): pass\n"}, ""),
+            ({source: code.replace(grid, tiles), tests: "def fixture(): pass\n"}, ""),
+            ({source: code.replace(grid, tiles), "other.py": "pass\n"}, ""),
             (iceberg, "iceberg"), (raster, "focal"), (iceberg | raster, "both"),
             ({fixture: revised + "func shared() {}\n"}, ""),
             ({fixture: revised.replace('"meta.read"', 'external')}, ""),
@@ -1260,7 +1271,7 @@ class ChangedGateTest(unittest.TestCase):
         ):
             head = commit(changes)
             events = ["pull_request", "push"]
-            if expected == "both":
+            if expected in ("both", "raster-grid"):
                 events.extend(["schedule", "workflow_dispatch", "push-no-base"])
             for event in events:
                 with self.subTest(head=head, event=event):
@@ -1283,13 +1294,18 @@ class ChangedGateTest(unittest.TestCase):
         command = step.split("        run: |\n", 1)[1]
         stub = 'python3() { echo "$@"; return "$PY_CODE"; }\n'
         stub += 'make() { echo "$@"; return "$MAKE_CODE"; }\ngo() { echo "$@"; return "$GO_CODE"; }\n'
-        for suite in ("iceberg", "focal", "both", "raster-fixture", "", "unknown"):
+        for suite in ("iceberg", "focal", "both", "raster-fixture", "raster-grid", "", "unknown"):
             for py_code, make_code, go_code in ((0, 0, 0), (16, 0, 0), (0, 17, 0), (0, 0, 19)):
                 with self.subTest(suite=suite, py=py_code, make=make_code, go=go_code):
                     result = subprocess.run(["bash", "-e", "-c", stub + command], cwd=SCRIPT.parents[2],
                                             env={**os.environ, "SUITE": suite, "PY_CODE": str(py_code),
                                                  "MAKE_CODE": str(make_code),
                                                  "GO_CODE": str(go_code)}, text=True, capture_output=True)
+                    if suite == "raster-grid":
+                        self.assertEqual(result.returncode, make_code)
+                        self.assertEqual(result.stdout.split(), ["test-raster-workflow-online-runner",
+                                                                 "test-vector-topology-capacity-runner"])
+                        continue
                     if suite == "raster-fixture":
                         self.assertEqual(result.returncode, make_code)
                         self.assertEqual(result.stdout.splitlines(), ["test-online-registration-unit"])

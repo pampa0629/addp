@@ -602,6 +602,9 @@ func (r *Repository) ExecutionAuthorizationLeaseCurrent(
 			  AND child.lease_token = ?
 			  AND child.lease_expires_at > %s
 			  AND parent.module = 'orchestrator'
+			  AND parent.actor_principal_id = child.actor_principal_id
+			  AND parent.actor_tenant_membership_id = child.actor_tenant_membership_id
+			  AND parent.issued_authorization_version = child.issued_authorization_version
 			  AND parent.status = 'running'
 			  AND child.actor_principal_id = ?
 			  AND child.actor_tenant_membership_id = ?

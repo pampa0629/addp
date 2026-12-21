@@ -126,7 +126,7 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
           boundary: factsState === 'complete' ? metadataOnly ? { layout: wholeMetadata ? 'whole' : 'single', metadata_target: {target:primary,layout:wholeMetadata ? 'whole' : 'single',data_type:tableFile ? 'table' : model ? 'model_3d' : 'container',format,composition_digest:'a'.repeat(64)} } : sourceType === 'rustfs' && ftp === 'csv' ? {layout:'single',native_target:primary} : ftp === 'gdb' ? { layout: 'whole', scope: { format: 'filegdb', rule_version: 1, root: primary } } : { layout: tiff ? 'multi' : 'single', file_composition: { format, ...(tiff ? {source_layout:'multi'} : {}), refs: [
             ...(ftp === 'obj' ? [{ target: modelPath('model.mtl'), role: 'material_library', required: true, primary: false }] : []),
             ...(['3ds', 'dae', 'obj'].includes(ftp) ? [{ target: modelPath('TEST.PNG'), role: 'texture', required: true, primary: false }] : []),
-            { target: primary, role: { jpeg: 'image', geojson: 'data', kml: 'container', kmz: 'container', netcdf: 'container', geopackage: 'container', grib: 'container', tiff: 'image' }[format] || 'model', required: true, primary: true },
+            { target: primary, role: { html: 'main', jpeg: 'image', geojson: 'data', kml: 'container', kmz: 'container', netcdf: 'container', geopackage: 'container', grib: 'container', tiff: 'image' }[format] || 'model', required: true, primary: true },
             ...(tiff ? [{ target: modelPath('model.tif.msk'), role: 'mask', required: false, primary: false }] : [])
           ] } } : null })
       }
@@ -157,7 +157,8 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
       if (request.method() === 'GET') {
         const grouped = new Map()
         for (const grant of grants.filter(item => !item.revocation && (!item.expires_at || new Date(item.expires_at) > new Date()))) {
-          const key = JSON.stringify([grant.catalog_path, grant.recipient_type, grant.recipient_id, grant.action])
+          const key = grant.approval_mode === 'table_creator' ? grant.request_id :
+            JSON.stringify([grant.catalog_path, grant.recipient_type, grant.recipient_id, grant.action])
           const previous = grouped.get(key)
           grouped.set(key, { ...grant, grant_count: (previous?.grant_count || 0) + 1 })
         }
@@ -193,7 +194,8 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
     if (path.includes('/access_grants/') && path.endsWith('/revoke')) {
       const body = request.postDataJSON(); writes.push({ path, body })
       const id = path.split('/').at(-2), anchor = grants.find(item => item.request_id === id)
-      const same = item => JSON.stringify([item.catalog_path, item.recipient_type, item.recipient_id, item.action]) === JSON.stringify([anchor.catalog_path, anchor.recipient_type, anchor.recipient_id, anchor.action])
+      const same = item => item.approval_mode === 'table_creator' || anchor.approval_mode === 'table_creator'
+        ? item.request_id === id : JSON.stringify([item.catalog_path, item.recipient_type, item.recipient_id, item.action]) === JSON.stringify([anchor.catalog_path, anchor.recipient_type, anchor.recipient_id, anchor.action])
       const ids = grants.filter(item => same(item) && !item.revocation).map(item => item.request_id)
       const revocation = { request_id: id, revoked_at: '2026-10-07T01:00:00Z', reason: body.reason, revoked_request_ids: ids }
       grants = grants.map(item => same(item) && !item.revocation ? { ...item, revocation: { ...revocation, request_id: item.request_id } } : item)
@@ -879,7 +881,7 @@ async function selectFTPModel(page, format) {
   await tree.getByRole('textbox').fill(`model.${format}`)
   await resourceOption(tree, `model.${format}`).click()
 }
-for (const [sourceType, format] of [['ftp','tif'], ['ftp','jpeg'], ['ftp','geojson'], ['ftp','ifc'], ['ftp','3ds'], ['ftp','dae'], ['minio','ifc'], ['minio','3ds'], ['minio','dae'], ['ftp','obj'], ['minio','obj'], ['ftp','stl'], ['nfs','stl'], ['minio','stl'], ['ftp','glb'], ['nfs','glb'], ['minio','glb'], ['ftp','fbx'], ['nfs','fbx'], ['minio','fbx'], ['nfs','gdb'], ['nfs','kml'], ['nfs','kmz'], ['nfs','nc'], ['nfs','gpkg'], ['nfs','grb2'], ['minio','grb2'], ['nfs','tif'], ['minio','tif']]) test(`${sourceType} ${format} uses one full DataItem Grant, confirms constituents and supports exact filtering and revocation`, async ({ page }, testInfo) => {
+for (const [sourceType, format] of [['ftp','tif'], ['ftp','jpeg'], ['ftp','geojson'], ['ftp','ifc'], ['ftp','3ds'], ['ftp','dae'], ['minio','ifc'], ['minio','3ds'], ['minio','dae'], ['ftp','obj'], ['minio','obj'], ['ftp','stl'], ['nfs','stl'], ['minio','stl'], ['ftp','glb'], ['nfs','glb'], ['minio','glb'], ['ftp','fbx'], ['nfs','fbx'], ['minio','fbx'], ['nfs','gdb'], ['nfs','html'], ['nfs','kml'], ['nfs','kmz'], ['nfs','nc'], ['nfs','gpkg'], ['nfs','grb2'], ['minio','grb2'], ['nfs','tif'], ['minio','tif']]) test(`${sourceType} ${format} uses one full DataItem Grant, confirms constituents and supports exact filtering and revocation`, async ({ page }, testInfo) => {
   const { reads, writes } = await fixture(page, { allowed: [...grantPermissions, 'catalog.entry.read'], ftp: format, sourceType })
   const expectedPath = format === 'gdb' ? gdbPath : sourceType === 'minio' ? minioObjectPath : ftpFilePath
   await selectFTPModel(page, format)
@@ -889,7 +891,7 @@ for (const [sourceType, format] of [['ftp','tif'], ['ftp','jpeg'], ['ftp','geojs
   const confirmation = page.locator('.el-message-box')
   await expect(confirmation).toContainText(format === 'gdb' ? '当前和以后新增的专属组成成员' : '完整文件组成')
   await expect(confirmation).toContainText(`Models / model.${format}`)
-  if (['stl', 'glb', 'fbx', 'kml', 'kmz', 'nc'].includes(format)) {
+  if (['stl', 'glb', 'fbx', 'html', 'kml', 'kmz', 'nc'].includes(format)) {
     await expect(confirmation).not.toContainText('TEST.PNG')
     await expect(confirmation).not.toContainText('model.mtl')
   }
@@ -2068,6 +2070,31 @@ test('table grants check a precise user target and retain other sources after wi
   await expect.poll(()=>reads.filter(url=>url.includes('effective_write=true')).length).toBe(2)
   await expect(page.getByTestId('source-grant-list')).toContainText('删除整张表')
   expect(writes).toHaveLength(1)
+})
+
+test('table grants withdraw creator maintenance without withdrawing the same manual permission', async ({ page }) => {
+  const history = [
+    { ...historicalGrant(), action: 'drop', request_id: 'creator', approval_mode: 'table_creator' },
+    { ...historicalGrant(), action: 'drop', request_id: 'manual', approval_mode: 'independent' }
+  ]
+  const { reads, writes } = await fixture(page, { allowed: writePermissions, history })
+  await page.goto('/engines/2?tab=data-authorization')
+  await selectAccountFilter(page)
+  await page.locator('.resource-tree-select__toggle').click()
+  const panel = page.locator('.resource-tree-select__panel')
+  await panel.getByRole('treeitem', { name: 'outdoor', exact: true }).locator('.el-tree-node__expand-icon').first().click()
+  await panel.getByRole('treeitem', { name: 'activities', exact: true }).click()
+  await page.getByTestId('inspect-writes').click()
+  await page.getByTestId('account-grant-expand').click()
+  const sources = page.getByTestId('account-grant-sources')
+  await sources.getByRole('row').filter({ hasText: '建表人自动授权' }).getByTestId('source-grant-revoke').click()
+  await expect(page.getByTestId('remaining-write-sources')).toContainText('1 个其他来源')
+  await page.getByTestId('source-grant-revoke-reason').fill('Withdraw creator maintenance only')
+  await page.getByTestId('source-grant-revoke-confirm').click()
+  await expect.poll(() => reads.filter(url => url.includes('effective_write=true')).length).toBe(2)
+  expect(writes).toHaveLength(1)
+  expect(writes[0].path).toContain('/creator/revoke')
+  await expect(page.getByTestId('source-grant-list')).toContainText('删除整张表')
 })
 
 test('table grants distinguish failed scope inspection from an empty result without issuing commands', async ({ page }) => {

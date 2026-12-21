@@ -14,7 +14,7 @@ import (
 )
 
 const mysqlGrantProcedureOwner = "system_source_grant_procedure"
-const mysqlGrantProcedureVersion = 2
+const mysqlGrantProcedureVersion = 3
 
 //go:embed mysql_source_grant/persist_source_grant.sql
 var grantProcedureDDL string

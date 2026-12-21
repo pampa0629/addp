@@ -234,6 +234,7 @@ func testIcebergProjectedPages(t *testing.T, ctx context.Context, path string) {
 	expected := []map[string]any{
 		{"metric": "high", "site": "A"}, {"metric": "high", "site": nil},
 		{"metric": "low", "site": "B"}, {"metric": nil, "site": "C"},
+		{"metric": nil, "site": "E"}, {"metric": nil, "site": "F"}, {"metric": nil, "site": "G"},
 	}
 	for offset, want := range append(expected, nil) {
 		page, err := ReadIcebergPage(ctx, &read, offset, 1, options)
@@ -256,22 +257,34 @@ func testIcebergProjectedPages(t *testing.T, ctx context.Context, path string) {
 			t.Fatalf("unexpected projected values on page %d", offset)
 		}
 	}
-	var filtered client.IcebergRuntimeRead
-	raw, err := os.ReadFile(filepath.Join(filepath.Dir(path), "filtered-lease.json"))
-	if err != nil || json.Unmarshal(raw, &filtered) != nil || filtered.Filter == nil {
-		t.Fatal("missing filter lease")
-	}
-	for offset, want := range []map[string]any{expected[2], expected[3], nil} {
-		page, err := ReadIcebergPage(ctx, &filtered, offset, 1, options)
-		if err != nil || !page.Filtered || page.Version != read.Version || page.HasMore != (offset == 0) ||
-			!slices.Equal(page.Query.Columns, []string{"metric", "site"}) ||
-			(want == nil && len(page.Query.Rows) != 0) || (want != nil && (len(page.Query.Rows) != 1 || !maps.Equal(page.Query.Rows[0], want))) {
-			t.Fatalf("filter before paging %d: %v", offset, err)
-		}
-	}
-	filtered.Filter.Field.FieldID = 3
-	if page, err := ReadIcebergPage(ctx, &filtered, 0, 1, options); page != nil || !errors.Is(err, client.ErrIcebergReadChanged) {
-		t.Fatal("changed filter identity accepted")
+	for _, tc := range []struct {
+		name string
+		ids  []int
+	}{{"filtered", []int{4}}, {"and", []int{4, 3}}, {"reversed", []int{3, 4}}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var filtered client.IcebergRuntimeRead
+			raw, err := os.ReadFile(filepath.Join(filepath.Dir(path), tc.name+"-lease.json"))
+			if err != nil || json.Unmarshal(raw, &filtered) != nil || filtered.Filter == nil || len(filtered.Filter.Groups) != len(tc.ids) {
+				t.Fatal("missing filter lease")
+			}
+			for offset, want := range []map[string]any{expected[2], expected[3], nil} {
+				page, err := ReadIcebergPage(ctx, &filtered, offset, 1, options)
+				if err != nil || !filtered.Filter.MatchesApplied(page.AppliedGroups) || page.Version != read.Version || page.HasMore != (offset == 0) ||
+					!slices.Equal(page.Query.Columns, []string{"metric", "site"}) ||
+					(want == nil && len(page.Query.Rows) != 0) || (want != nil && (len(page.Query.Rows) != 1 || !maps.Equal(page.Query.Rows[0], want))) {
+					t.Fatalf("filter before paging %d: %v", offset, err)
+				}
+				for i, id := range tc.ids {
+					if page.AppliedGroups[i].FieldID != id {
+						t.Fatal("wrong applied group order")
+					}
+				}
+			}
+			filtered.Filter.Groups[len(tc.ids)-1].Field.FieldID = 5
+			if page, err := ReadIcebergPage(ctx, &filtered, 0, 1, options); page != nil || !errors.Is(err, client.ErrIcebergReadChanged) {
+				t.Fatal("changed filter identity accepted")
+			}
+		})
 	}
 	read.FieldSelection[0].FieldID = 3
 	if page, err := ReadIcebergPage(ctx, &read, 0, 1, options); page != nil || !errors.Is(err, client.ErrIcebergReadChanged) {

@@ -943,6 +943,45 @@ class SelectModuleGateTest(unittest.TestCase):
         self.commit("other/frontend/tests/read.js", 'readFile("search_meilisearch.go")')
         self.assertFalse(MODULE.private_backend_go(self.repository, self.base, self.head, adapter))
 
+    def test_initial_push_guard_is_additive_only(self):
+        source = SCRIPT.read_text()
+        start = source.index('    if (frontend and module_name == "manager"')
+        end = source.index('    if frontend:\n', start)
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source[:start] + source[end:])["ADDP_CI_HEAD"]
+        for result, selected in (("True", False), ("False", True)):
+            code = source[:start] + source[start:end].replace("return True,", f"return {result},") + source[end:]
+            event = self.commit(MODULE.MODULE_SELECTOR, code)
+            self.assertEqual(MODULE.select_module(self.repository, "sample", event, frontend=True)[0], selected)
+
+    def test_manager_read_registry_keeps_database_and_frontend_consumers(self):
+        self.write("manager/backend/go.mod", "module example.com/manager\n")
+        model = "manager/backend/internal/models/protection_read.go"
+        boundary = "manager/backend/internal/protection/read_boundary.go"
+        integration = "manager/backend/internal/protection/read_boundary_postgres_integration_test.go"
+        method = "func (b *ReadBoundary) RecoverFinished()"
+        self.write(model, 'type ProtectionRead struct {\n\tID string `gorm:"primaryKey"`\n}\n')
+        self.write(integration, "package protection\n")
+        self.base = self.commit(boundary, method + " {\n\tb.retry()\n}\n")["ADDP_CI_HEAD"]
+        self.write(model, "type ProtectionRead projectionstore.ProtectionRead\n")
+        self.write(integration, "package protection\n// new database case\n")
+        body = method + " {\n\tb.reads.RecoverFinished()\n}\n"
+        event = self.commit(boundary, body)
+        for kind in ("pull_request", "push"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base}
+            self.assertFalse(MODULE.select_module(self.repository, "manager", env, frontend=True)[0])
+            self.assertTrue(MODULE.select_module(self.repository, "manager", env)[0])
+        initial = event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": "0" * 40}
+        self.assertTrue(MODULE.select_module(self.repository, "manager", initial, frontend=True)[0])
+        for code in (body.replace("Finished()", "Finished(id int)"),
+                     body.replace("b.reads.RecoverFinished()", "gin.JSON()")):
+            self.assertTrue(MODULE.select_module(self.repository, "manager", self.commit(boundary, code),
+                                                 frontend=True)[0])
+        self.write(boundary, body)
+        env = self.commit("manager/frontend/tests/registry.js", "read('read_boundary.go')\n")
+        self.assertTrue(MODULE.select_module(self.repository, "manager", env, frontend=True)[0])
+        for left, right in ((self.base, self.head), (self.head, self.base)):
+            self.assertFalse(MODULE.private_backend_go(self.repository, left, right, boundary))
+
     def test_private_backend_go_skips_registration_and_preserves_contracts(self) -> None:
         service = "sample/backend/internal/service/worker.go"
         repo = "sample/backend/internal/repository/queue.go"

@@ -43,6 +43,7 @@ type RevokeInput struct {
 }
 type Service struct {
 	searchObservationKey     []byte
+	transferWriteKey         []byte
 	searchRevisionReader     AuthorizationBasisRevisionReader
 	repository               *Repository
 	catalogEligible          func(*models.Engine) bool

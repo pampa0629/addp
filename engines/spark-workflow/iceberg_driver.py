@@ -78,15 +78,35 @@ def _projection(metadata, lease):
 def _filtered_frame(frame, metadata, lease, column):
     from pyspark.sql.functions import lit
 
-    condition = lease['filter']
-    field, terms = condition['field'], condition['terms']
-    if (set(condition) != {'field', 'terms'} or 'alias' in field or not isinstance(terms, list)
-            or len(terms) not in (1, 2)):
-        raise ValueError('invalid Iceberg filter')
-    # Resolve the hidden field against the same pinned native schema.
-    name, _, _ = _projection(metadata, dict(lease, explicit_projection=True, field_selection=[field]))[0]
-    col = column(name)
-    kind = field['type']
+    predicate = lease['filter']
+    if (not isinstance(predicate, dict) or set(predicate) != {'groups'}
+            or not isinstance(predicate['groups'], list) or not predicate['groups']):
+        raise ValueError('invalid Iceberg filter groups')
+    groups = predicate['groups']
+    fields = []
+    for group in groups:
+        if (not isinstance(group, dict) or set(group) != {'field', 'terms'}
+                or not isinstance(group['field'], dict) or 'alias' in group['field']
+                or not isinstance(group['terms'], list) or len(group['terms']) not in (1, 2)):
+            raise ValueError('invalid Iceberg filter group')
+        fields.append(group['field'])
+    # Resolve all dependencies against one native schema before building a predicate.
+    resolved = _projection(metadata, dict(lease, explicit_projection=True, field_selection=fields))
+    predicates, applied = [], []
+    for (name, _, field), group in zip(resolved, groups):
+        ops = []
+        for op, expr in _comparisons(column(name), field['type'], group['terms'], lit):
+            predicates.append(expr)
+            ops.append(op)
+        applied.append({'field_id': field['field_id'], 'ops': ops})
+    # Keep the JVM expression tree shallow even for wide tables.
+    while len(predicates) > 1:
+        predicates = [a & b for a, b in zip(predicates[::2], predicates[1::2])] + (
+            predicates[-1:] if len(predicates) % 2 else [])
+    return frame.filter(predicates[0]), applied
+
+
+def _comparisons(col, kind, terms, lit):
     if kind not in ('string', 'int', 'bigint', 'bool'):
         raise ValueError('unsupported Iceberg filter type')
     ops = {'eq': operator.eq, 'ne': operator.ne, 'lt': operator.lt, 'le': operator.le,
@@ -97,7 +117,8 @@ def _filtered_frame(frame, metadata, lease, column):
         if op in ('is_null', 'not_null'):
             if len(terms) != 1 or set(term) != {'op'}:
                 raise ValueError('invalid null predicate')
-            return frame.filter(col.isNull() if op == 'is_null' else col.isNotNull())
+            yield op, col.isNull() if op == 'is_null' else col.isNotNull()
+            return
         if op not in ops or set(term) != {'op', 'value'}:
             raise ValueError('invalid comparison')
         if op in ('eq', 'ne'):
@@ -122,8 +143,7 @@ def _filtered_frame(frame, metadata, lease, column):
             if text not in ('true', 'false'):
                 raise ValueError('invalid boolean')
             text = text == 'true'
-        frame = frame.filter(ops[op](col, lit(text).cast('boolean' if kind == 'bool' else kind)))
-    return frame
+        yield op, ops[op](col, lit(text).cast('boolean' if kind == 'bool' else kind))
 
 
 def _pinned_frame(spark, iceberg, ops):
@@ -162,8 +182,9 @@ def snapshot_page(spark, lease, offset, limit):
         def column(name):
             return col('`' + name.replace('`', '``') + '`')
 
+        applied = []
         if 'filter' in lease:
-            frame = _filtered_frame(frame, metadata, lease, column)
+            frame, applied = _filtered_frame(frame, metadata, lease, column)
 
         # Select before sorting or collecting. Both column references and
         # aliases are literal identifiers, never SQL or nested-field expressions.
@@ -181,7 +202,7 @@ def snapshot_page(spark, lease, offset, limit):
         rows = frame.orderBy(*order).offset(offset).limit(limit + 1).collect()
         values = [{field['name']: result_value(field, row[i]) for i, field in enumerate(fields)}
                   for row in rows[:limit]]
-        return {**({'filtered': True} if 'filter' in lease else {}),
+        return {**({'applied_groups': applied} if applied else {}),
                 'table_uuid': lease['table_uuid'], 'version': lease['version'], 'has_more': len(rows) > limit,
                 'query': {'fields': fields, 'columns': columns, 'rows': values}}
     finally:

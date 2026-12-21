@@ -26,9 +26,51 @@ test "$result" = 3
 admin < "$work/source-triggers.sql"
 "$work/system-server" prepare-database system > "$work/source-replay.sql"
 test ! -s "$work/source-replay.sql"
+# Restore the v19 relation at its original position and require the
+# replacement guard before the installer retires the old one.
+admin <<'SQL'
+DROP TRIGGER source_grant_creator_relation;
+ALTER TABLE engine_access_grants DROP CHECK ck_creator_grant_origin, DROP INDEX uq_creator_grant_action,
+ DROP COLUMN creator_origin_id, DROP CHECK ck_creator_write_action,
+ ADD CONSTRAINT ck_table_write_grant_action CHECK ((operator_authorization_version>0 AND
+ (action IN ('read','metadata_read') OR
+ (action='create' AND approval_mode='independent' AND recipient_type='user'
+ AND expiry_mode='at_time' AND node_recursive=0
+ AND JSON_UNQUOTE(JSON_EXTRACT(catalog_path,'$.segments[last].kind'))='directory') OR
+ (approval_mode='independent' AND metadata_target IS NULL AND file_composition IS NULL AND scope_boundary IS NULL
+ AND catalog_path->>'$.segments[0].term'='server'
+ AND recipient_type IN ('user','department','project_group') AND action IN ('insert','update','delete','overwrite','create','alter_schema','drop')
+ AND (JSON_LENGTH(catalog_path,'$.segments')=1 OR catalog_path->>'$.segments[1].term' IN ('database','schema'))
+ AND ((node_recursive=1 AND JSON_LENGTH(catalog_path,'$.segments') IN (1,2)) OR
+ (node_recursive IS NULL AND action<>'create' AND JSON_LENGTH(catalog_path,'$.segments')=3
+ AND catalog_path->>'$.segments[2].term'='table'))))) IS TRUE),
+ ADD CONSTRAINT ck_v19_origin CHECK ((approval_mode='catalog' AND catalog_request_id IS NOT NULL AND catalog_request_id=request_id AND reason IS NULL)
+ OR (approval_mode='independent' AND catalog_request_id IS NULL AND reason IS NOT NULL
+ AND reason=TRIM(reason) AND CHAR_LENGTH(reason) BETWEEN 1 AND 2000)
+ OR (approval_mode IN ('task_production','upload_creation') AND catalog_request_id IS NULL AND reason IS NULL));
+UPDATE startup_schema_revision SET version=19 WHERE owner='system_source_grant_catalog';
+UPDATE startup_schema_revision SET version=2 WHERE owner='system_source_grant_procedure';
+SQL
+{ echo 'DELIMITER $$'; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/;2a\
+FOLLOWS source_grant_provenance
+' "$system_backend/internal/migration/mysql_source_grant_relation_v19.sql"; echo '$$'; } | admin
+for phase in install retire; do
+    result=0
+    "$work/system-server" prepare-database system > "$work/v20-$phase.sql" || result=$?
+    if [ "$phase" = install ]; then
+        test "$result" = 3
+        test "$(admin <<<"SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema='system' AND trigger_name='source_grant_active_relation'")" = 1
+    elif [ "$result" = 0 ]; then break; fi
+    test "$result" = 3
+    admin < "$work/v20-$phase.sql"
+done
+"$work/system-server" prepare-database system > "$work/v20-replay.sql"
+test ! -s "$work/v20-replay.sql"
+test "$(admin <<<"SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema='system' AND trigger_name='source_grant_active_relation'")" = 0
+test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_procedure' AND pending_version=0")" = 3
 # v18 already has HTML. Only the action constraint changes on upgrade.
 admin <<'SQL'
-ALTER TABLE engine_access_grants DROP CHECK ck_table_write_grant_action,
+ALTER TABLE engine_access_grants DROP CHECK ck_creator_write_action,
  ADD CONSTRAINT ck_source_grant_action CHECK ((operator_authorization_version>0 AND
  (action IN ('read','metadata_read') OR
  (action='create' AND approval_mode='independent' AND recipient_type='user'
@@ -39,9 +81,9 @@ SQL
 for attempt in 1 2; do
     "$work/system-server" prepare-database system > "$work/v19-replay.sql"
     test ! -s "$work/v19-replay.sql"
-    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 19
+    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 20
     test "$(admin <<<"SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema='system' AND trigger_name='source_grant_html_item_target'")" = 1
-    test "$(admin <<<"SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_schema='system' AND table_name='engine_access_grants' AND constraint_name='ck_table_write_grant_action'")" = 1
+    test "$(admin <<<"SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_schema='system' AND table_name='engine_access_grants' AND constraint_name='ck_creator_write_action'")" = 1
 done
 # Reconstruct the exact v17 definition without HTML.
 awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_html_item_target$/{emit=1}
@@ -115,7 +157,7 @@ awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_native_item_target$/
     emit && /^END\$\$/{exit}' "$work/native-item-v7.sql" > "$work/old-item.sql"
 test -s "$work/old-item.sql"
 for revision in 4 5 6 7 8 9 10 12 13 14 15 16 17; do
-    admin <<<"DROP TRIGGER source_grant_multipart_node; DROP TRIGGER source_grant_html_item_target"
+    admin <<<"DROP TRIGGER source_grant_creator_relation; DROP TRIGGER source_grant_multipart_node; DROP TRIGGER source_grant_html_item_target"
     if [ "$revision" -ge 7 ] && [ "$revision" -lt 13 ]; then
         { echo 'DELIMITER $$'; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node_v12.sql"; echo '$$'; } | admin
     fi
@@ -182,7 +224,7 @@ for revision in 4 5 6 7 8 9 10 12 13 14 15 16 17; do
     done
     test "$result" = 0
     test "$(admin <<<"$guard_count")" = 0
-    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 19
+    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 20
     "$work/system-server" prepare-database system > "$work/node-replay.sql"
     test ! -s "$work/node-replay.sql"
 done
@@ -270,7 +312,7 @@ call() {
     cat <<SQL
 CALL system.persist_source_grant('$mode',$request,7,$engine,$path,$catalog_request,NULL,
     $fingerprint,SHA2('boundary',256),$composition,NULL,NULL,'user',40001,'read','until_revoked',NULL,40001,50001,$human_version,$reason,
-    $owner,$execution,$result_id,$upload,$issuer,$membership,$recorded,$denial)
+    $owner,$execution,$result_id,$upload,$issuer,$membership,$recorded,$denial,NULL)
 SQL
 }
 table_path="JSON_OBJECT('version','catalog.path/v1','engine_id',12,'segments',JSON_ARRAY(JSON_OBJECT('term','server','kind','server','name',''),JSON_OBJECT('term','schema','kind','namespace','name','public'),JSON_OBJECT('term','table','kind','table','name','orders')))"
@@ -281,7 +323,7 @@ node_call() {
     cat <<SQL
 CALL system.persist_source_grant('independent',$(uuid 120),7,$engine,$path,NULL,$recursive,
     '','',NULL,NULL,NULL,'user',40001,'$action',$expiry,40001,50001,$human_version,'node fixture',
-    NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)
+    NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)
 SQL
 }
 schema_node="JSON_REMOVE($table_path,'$.segments[2]')"
@@ -348,7 +390,7 @@ precise_call() {
     cat <<SQL
 CALL system.persist_source_grant('independent',$(uuid 125),7,$engine,$path,NULL,NULL,
     $fingerprint,SHA2('boundary',256),$composition,$scope,$metadata,'user',40001,'$action','until_revoked',
-    NULL,40001,50001,$human_version,'target fixture',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)
+    NULL,40001,50001,$human_version,'target fixture',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)
 SQL
 }
 iceberg="JSON_ARRAY_INSERT(JSON_SET($table_path,'$.engine_id',86,'$.segments[1].term','namespace','$.segments[1].name','a.b','$.segments[2].name','表'),'$.segments[2]',JSON_OBJECT('term','namespace','kind','namespace','name','team/data'))"
@@ -549,3 +591,24 @@ expect_error system_gate 1142 "TRUNCATE TABLE $revocations;"
 # Preserve the one prior revocation and independently account for FTP, HDFS, index, keyspace and topic withdrawals.
 test "$(admin <<<"SELECT COUNT(*),SUM(g.engine_id NOT IN (82,87,88,89,90)),SUM(g.engine_id=90 AND g.node_recursive IS NULL),SUM(g.engine_id=90 AND g.node_recursive IS TRUE),SUM(g.engine_id=89 AND g.node_recursive IS NULL),SUM(g.engine_id=89 AND g.node_recursive IS TRUE),SUM(g.engine_id=88 AND g.node_recursive IS NULL),SUM(g.engine_id=88 AND g.node_recursive IS TRUE),SUM(g.engine_id=87 AND g.node_recursive IS NULL),SUM(g.engine_id=87 AND g.node_recursive IS FALSE),SUM(g.engine_id=82 AND g.node_recursive IS NULL),SUM(g.engine_id=82 AND g.node_recursive IS FALSE) FROM audit_logs a JOIN engine_access_grant_revocations r ON r.request_id=a.entity_id JOIN engine_access_grants g ON g.request_id=r.request_id WHERE a.event_name='system.engine_access_grant.revoked' AND a.principal_id=r.revoked_by_principal_id AND a.tenant_id=7")" = $'11\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1'
 test "$(admin <<<"SELECT COUNT(*) FROM audit_logs a JOIN engine_access_grants g ON g.request_id=a.entity_id WHERE a.event_name='system.engine_access_grant.issued' AND a.principal_id=$catalog_id AND a.tenant_id=7 AND g.approval_mode='catalog'")" = 2
+
+# Issue through the production service with only the original execution
+# permissions. Do not give the human role grant administration as a shortcut.
+# Engine 84 already has a revoked engine-wide grant in its history.
+admin <<'SQL'
+INSERT INTO engines(id,tenant_id,name,engine_type,connection_info,identity_key)
+VALUES(184,7,'Creator database','mysql',JSON_OBJECT(),JSON_OBJECT('id',184));
+INSERT INTO roles(tenant_id,role_key,name,role_type,allowed_scope_types,allowed_principal_types,immutable,created_by_principal_id)
+VALUES(7,'custom.creator_execute','Production execution only','tenant_custom',JSON_ARRAY('tenant'),JSON_ARRAY('user'),0,40001);
+SET @creator=LAST_INSERT_ID();
+INSERT INTO role_permissions(role_id,permission_id,source_type,created_by_principal_id)
+SELECT @creator,id,'tenant',40001 FROM permissions WHERE permission_key IN ('system.execution_authorization.create','transfer.task.execute');
+SET @transfer=(SELECT service_principal_id FROM oauth_clients WHERE client_id='addp-transfer');
+SET @runtime=(SELECT id FROM roles WHERE role_key='tenant.transfer_runtime');
+INSERT INTO role_assignments(principal_id,role_id,scope_type,tenant_id,source_type,created_by_principal_id,grant_reason)
+VALUES(40001,@creator,'tenant',7,'manual',40001,'Create output'),(@transfer,@runtime,'tenant',7,'manual',40001,'Transfer runtime');
+SQL
+(cd "$system_backend" && GOWORK=off ADDP_TEST_MYSQL_SOURCE_GRANT=1 ADDP_TEST_MYSQL_PASSWORD="$runtime_password" \
+    go test ./internal/engineaccess -run '^TestCreatorMaintenanceAgainstMySQL$' -count=1 -timeout=60s -v) | tee "$work/creator-grant.log"
+grep -q '^--- PASS: TestCreatorMaintenanceAgainstMySQL ' "$work/creator-grant.log"
+test "$(admin <<<"SELECT COUNT(*) FROM audit_logs WHERE event_name='system.engine_access_grant.table_creator' AND tenant_id=7 AND principal_id=$transfer_id")" = 1

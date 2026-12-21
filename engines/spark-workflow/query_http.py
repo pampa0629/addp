@@ -259,12 +259,21 @@ def _iceberg_result(result, lease, limit):
 
     expected_keys = {'query', 'has_more', 'table_uuid', 'version'}
     if 'filter' in lease:
-        expected_keys.add('filtered')
+        expected_keys.add('applied_groups')
     if (not isinstance(result, dict) or set(result) != expected_keys
-            or result.get('filtered', False) is not ('filter' in lease)
             or result['table_uuid'] != lease['table_uuid'] or result['version'] != lease['version']
             or type(result['has_more']) is not bool):
         invalid()
+    if 'filter' in lease:
+        groups = lease['filter'].get('groups')
+        applied = result['applied_groups']
+        if not groups or not isinstance(applied, list) or len(applied) != len(groups):
+            invalid()
+        for receipt, group in zip(applied, groups):
+            if (not isinstance(receipt, dict) or type(receipt.get('field_id')) is not int
+                    or receipt != {'field_id': group['field']['field_id'],
+                                   'ops': [t['op'] for t in group['terms']]}):
+                invalid()
     query = _http_result(result['query'], limit, iceberg=True)
     fields = query['fields']
     selection = lease_fields(lease)

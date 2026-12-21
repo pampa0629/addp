@@ -66,22 +66,32 @@ func (p *PostgreSQLPlugin) WriteBatch(ctx context.Context, connInfo plugin.Conne
 	}
 	defer tx.Rollback()
 
-	for start := 0; start < len(batch.Rows); start += chunkSize {
+	if err := insertPostgresChunks(ctx, tx, schema, table, columns, batch.Rows, chunkSize, fieldTypes); err != nil {
+		return err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit postgresql batch write: %w", err)
+	}
+	return nil
+}
+
+func insertPostgresChunks(ctx context.Context, tx *sql.Tx, schema, table string, columns []string, rows []map[string]interface{}, chunkSize int, fieldTypes map[string]datatype.FieldType) error {
+	if chunkSize <= 0 {
+		return fmt.Errorf("invalid postgresql insert chunk size")
+	}
+	for start := 0; start < len(rows); start += chunkSize {
 		end := start + chunkSize
-		if end > len(batch.Rows) {
-			end = len(batch.Rows)
+		if end > len(rows) {
+			end = len(rows)
 		}
-		insertSQL, args, err := buildPostgresInsertSQL(schema, table, columns, batch.Rows[start:end], fieldTypes)
+		insertSQL, args, err := buildPostgresInsertSQL(schema, table, columns, rows[start:end], fieldTypes)
 		if err != nil {
 			return fmt.Errorf("encode postgresql batch insert rows %d-%d: %w", start, end, err)
 		}
 		if _, err := tx.ExecContext(ctx, insertSQL, args...); err != nil {
 			return fmt.Errorf("execute postgresql batch insert rows %d-%d: %w", start, end, err)
 		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit postgresql batch write: %w", err)
 	}
 	return nil
 }

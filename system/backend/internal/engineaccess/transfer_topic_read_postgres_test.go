@@ -82,7 +82,7 @@ func kafkaWorkerChecks(t *testing.T, db *gorm.DB, svc *Service, user userProvena
 				t.Error(err)
 			}
 		})
-		var saved topicExecution
+		var saved transferExecution
 		if err := db.Table(row.TableName()).Select("execution_boundary,execution_config,metadata,attempt,lease_token,lease_expires_at,actor_principal_id,actor_tenant_membership_id,issued_authorization_version").Where("execution_id=?", row.ExecutionID).Take(&saved).Error; err != nil {
 			t.Fatal(err)
 		}

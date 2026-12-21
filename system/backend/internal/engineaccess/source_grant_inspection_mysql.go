@@ -45,7 +45,7 @@ func (r *Repository) mysqlAccountGrantRelations(ctx context.Context, tenantID, e
  (t.depth>0 AND g.node_recursive IS NOT NULL AND (g.node_recursive OR t.depth=1)))
  JOIN recipients r ON r.recipient_type=g.recipient_type AND r.recipient_id=g.recipient_id
  WHERE g.action=t.action OR (t.action='metadata_read' AND g.action='read')
- WINDOW rel AS (PARTITION BY t.pos,SHA2(CAST(g.catalog_path AS CHAR),256),g.catalog_path,g.node_recursive,g.recipient_type,g.recipient_id,g.action)
+ WINDOW rel AS (PARTITION BY t.pos,g.creator_origin_id,SHA2(CAST(g.catalog_path AS CHAR),256),g.catalog_path,g.node_recursive,g.recipient_type,g.recipient_id,g.action)
  )
  SELECT EXISTS(SELECT 1 FROM input), totals.n, p.pos,p.catalog_path,p.node_recursive,
  COALESCE(p.item_fingerprint,''),COALESCE(p.action,''),(SELECT observed_at FROM input),

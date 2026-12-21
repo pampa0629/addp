@@ -40,7 +40,11 @@ func (s *ExecutionService) ReadProductionReceipt(ctx context.Context, tenantID u
 	if err != nil || locator == nil || locator.ItemID != nil || locator.NodeID != nil || locator.ToURI() != record.TargetLocator || locator.Type != resourcetree.TypeTable || len(locator.Path) != 2 {
 		return nil, commonapi.ErrConflict
 	}
-	path, err := resourcetree.EngineCatalogPathFromLocator(plugin.TabularCatalogModel(plugin.EngineCatalogTermSchema), locator)
+	term := record.NamespaceTerm
+	if term == "" {
+		term = plugin.EngineCatalogTermSchema
+	}
+	path, err := resourcetree.EngineCatalogPathFromLocator(plugin.TabularCatalogModel(term), locator)
 	if err != nil {
 		return nil, commonapi.ErrConflict
 	}

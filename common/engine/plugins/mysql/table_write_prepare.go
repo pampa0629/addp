@@ -65,6 +65,13 @@ func (p *MySQLPlugin) serverDSN(connInfo plugin.ConnectionInfo) (string, error) 
 }
 
 func prepareMySQLTable(ctx context.Context, db *sql.DB, database, table string, fields []datatype.FieldInfo, spatialInfo *datatype.SpatialInfo, policy shared.MySQLUpsertTargetPolicy, exists bool) error {
+	if err := createMySQLTable(ctx, db, database, table, fields, spatialInfo, policy, exists); err != nil {
+		return err
+	}
+	return finishMySQLTable(ctx, db, database, table, mysqlWriteFields(fields), spatialInfo)
+}
+
+func createMySQLTable(ctx context.Context, db *sql.DB, database, table string, fields []datatype.FieldInfo, spatialInfo *datatype.SpatialInfo, policy shared.MySQLUpsertTargetPolicy, exists bool) error {
 	if err := (&MySQLPlugin{}).CheckTableWriteDefinition(plugin.TableWriteDefinitionFromOptions(plugin.TableWriteOptions{Fields: fields, SpatialInfo: spatialInfo})).UnsupportedError(); err != nil {
 		return err
 	}
@@ -108,6 +115,10 @@ func prepareMySQLTable(ctx context.Context, db *sql.DB, database, table string, 
 			return fmt.Errorf("create mysql table %s.%s: %w", database, table, err)
 		}
 	}
+	return nil
+}
+
+func finishMySQLTable(ctx context.Context, db *sql.DB, database, table string, writeFields []datatype.FieldInfo, spatialInfo *datatype.SpatialInfo) error {
 	if err := evolveMySQLTableSchema(ctx, db, database, table, writeFields, spatialInfo); err != nil {
 		return err
 	}

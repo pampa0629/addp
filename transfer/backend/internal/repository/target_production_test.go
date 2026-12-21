@@ -59,14 +59,14 @@ func TestTargetProductionDurableLifecycle(t *testing.T) {
 	if err := repo.RecordTargetCommit(ctx, lease, productionTestLocator, nil, false, "", nil, nil); err == nil {
 		t.Fatal("commit without intent accepted")
 	}
-	if err := repo.BeginTargetProduction(ctx, lease, productionTestLocator, 1); err != nil {
+	if err := repo.BeginTargetProduction(ctx, lease, productionTestLocator, 1, plugin.EngineCatalogTermSchema); err != nil {
 		t.Fatal(err)
 	}
 	first := readProductionRecord(t, db, item.ID)
 	if first.Phase != models.TargetProductionPending || first.Preparation != "" {
 		t.Fatal("pending inferred creation")
 	}
-	if err := repo.BeginTargetProduction(ctx, lease, productionTestLocator, 1); err == nil {
+	if err := repo.BeginTargetProduction(ctx, lease, productionTestLocator, 1, plugin.EngineCatalogTermSchema); err == nil {
 		t.Fatal("pending receipt reset to allow replay")
 	}
 	if err := repo.RecordTargetCommit(ctx, lease, productionTestLocator, nil, false, "", nil, nil); err == nil {
@@ -122,7 +122,7 @@ func TestTargetProductionFreezesActualReadSetWithCommit(t *testing.T) {
 			item, lease := productionExecutionFixture(t, db)
 			repo := NewTaskRepository(db)
 			ctx := t.Context()
-			if err := repo.BeginTargetProduction(ctx, lease, productionTestLocator, 1); err != nil {
+			if err := repo.BeginTargetProduction(ctx, lease, productionTestLocator, 1, plugin.EngineCatalogTermSchema); err != nil {
 				t.Fatal(err)
 			}
 			if err := repo.RecordTargetPreparation(ctx, lease, productionTestLocator, plugin.TableTargetPreparation{Disposition: plugin.TableTargetCreated}); err != nil {
@@ -172,7 +172,7 @@ func assertCommittedProductionQueues(t *testing.T, db *gorm.DB, item execution.T
 		t.Fatal(err)
 	}
 	repo := NewTaskRepository(db)
-	if err := repo.BeginTargetProduction(t.Context(), lease, productionTestLocator, 1); err != nil {
+	if err := repo.BeginTargetProduction(t.Context(), lease, productionTestLocator, 1, plugin.EngineCatalogTermSchema); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.RecordTargetPreparation(t.Context(), lease, productionTestLocator, plugin.TableTargetPreparation{Disposition: plugin.TableTargetCreated}); err != nil {
@@ -217,7 +217,7 @@ func TestTargetProductionCommitEvidenceCannotBeBackfilled(t *testing.T) {
 			db := newTaskRepositoryTestDB(t)
 			item, lease := productionExecutionFixture(t, db)
 			repo := NewTaskRepository(db)
-			if err := repo.BeginTargetProduction(t.Context(), lease, productionTestLocator, 1); err != nil {
+			if err := repo.BeginTargetProduction(t.Context(), lease, productionTestLocator, 1, plugin.EngineCatalogTermSchema); err != nil {
 				t.Fatal(err)
 			}
 			if err := repo.RecordTargetPreparation(t.Context(), lease, productionTestLocator, plugin.TableTargetPreparation{Disposition: disposition}); err != nil {
@@ -248,7 +248,7 @@ func TestTargetProductionRejectsStaleIdentity(t *testing.T) {
 			db := newTaskRepositoryTestDB(t)
 			item, lease := productionExecutionFixture(t, db)
 			repo := NewTaskRepository(db)
-			if err := repo.BeginTargetProduction(t.Context(), lease, productionTestLocator, 1); err != nil {
+			if err := repo.BeginTargetProduction(t.Context(), lease, productionTestLocator, 1, plugin.EngineCatalogTermSchema); err != nil {
 				t.Fatal(err)
 			}
 			switch change {
@@ -291,7 +291,7 @@ func TestTargetProductionFreezesPrivateImportProofForItsActorAndTask(t *testing.
 	}
 	repo := NewTaskRepository(db)
 	ctx := t.Context()
-	if err := repo.BeginTargetProduction(ctx, lease, productionTestLocator, 1); err != nil {
+	if err := repo.BeginTargetProduction(ctx, lease, productionTestLocator, 1, plugin.EngineCatalogTermSchema); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.RecordTargetPreparation(ctx, lease, productionTestLocator, plugin.TableTargetPreparation{Disposition: plugin.TableTargetCreated}); err != nil {
@@ -319,7 +319,7 @@ func TestCommittedServiceProductionKeepsTechnicalContinuationWithoutHuman(t *tes
 	db := newTaskRepositoryTestDB(t)
 	item, lease := productionExecutionFixture(t, db)
 	repo := NewTaskRepository(db)
-	if err := repo.BeginTargetProduction(t.Context(), lease, productionTestLocator, 1); err != nil {
+	if err := repo.BeginTargetProduction(t.Context(), lease, productionTestLocator, 1, plugin.EngineCatalogTermSchema); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.RecordTargetPreparation(t.Context(), lease, productionTestLocator, plugin.TableTargetPreparation{Disposition: plugin.TableTargetCreated}); err != nil {
