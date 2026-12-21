@@ -22,6 +22,8 @@ func TestNativeFrontendRequiresListenerOwnedByLauncher(t *testing.T) {
 	owner := "90"
 	run := func(_ context.Context, name string, args ...string) (string, error) {
 		switch {
+		case name == "netstat":
+			return "0/0/128 ::1.5170 0 0 131072 131072 node:91 00100", nil
 		case name == "lsof" && args[0] == "-nP":
 			return "p91\nf5\nn[::1]:5170", nil
 		case name == "lsof" && args[0] == "-a":
@@ -155,5 +157,21 @@ func TestBusinessNFSChecksExactHostExport(t *testing.T) {
 		if string(got) != tc.expect {
 			t.Fatalf("export observation %q", got)
 		}
+	}
+}
+
+func TestDarwinListenersRejectAmbiguousAndUnrelatedProcesses(t *testing.T) {
+	raw := `Listen Local Address
+0/0/128 ::1.5170 0 0 131072 131072 node:91 00100
+0/0/128 127.0.0.1.5170 0 0 131072 131072 node:91 00100
+0/0/128 *.5171 0 0 131072 131072 node:92 00100
+0/0/128 *.5171 0 0 131072 131072 node:93 00100
+0/0/128 *.5172 0 0 131072 131072 Python:94 00100
+0/0/128 *.5172 0 0 131072 131072 node:95 00100
+0/0/128 *.5173 0 0 131072 131072 node:96 00100
+0/0/128 *.5174 0 0 131072 131072 97 00100`
+	got := darwinListeners(raw, []string{"5170", "5171", "5172", "5174"})
+	if got["5170"] != "91" || got["5171"] != "" || got["5172"] != "" || got["5173"] != "" || got["5174"] != "" {
+		t.Fatal(got)
 	}
 }
