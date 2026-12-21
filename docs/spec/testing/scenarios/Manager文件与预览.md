@@ -1,87 +1,10 @@
 # ADDP Online 场景：Manager 文件与预览
 
+<a id="manager-文件与预览"></a>
+
 [返回测试与验收总入口](../../addp测试与验收规范.md) · [T4 通用准入、取证与清理](../T4-Online验收规范.md)
 
-本文是 Manager 文件读取与预览的场景索引，只保留公共准入、格式独有断言、固定证据、首败和未覆盖项。逐样例准备、重复下载、重复清理和版本轮询记录以历史证据专题为准。
-
-<a id="grib2-授权与来源"></a>
-<a id="grib2-逐消息数值"></a>
-<a id="grib2-页面切片与原件"></a>
-<a id="grib2-清理与未覆盖项"></a>
-<a id="grib2-验证与历史证据"></a>
-<a id="grib1-扩展验收待正式执行"></a>
-<a id="grib1-扩展验收限定正式-hosted通过"></a>
-<a id="netcdf-来源与权限"></a>
-<a id="netcdf-变量与切片"></a>
-<a id="netcdf-页面与原件"></a>
-<a id="netcdf-清理与未覆盖项"></a>
-<a id="netcdf-验证与历史证据"></a>
-<a id="max-模型-hosted-验收"></a>
-<a id="manager-internal-artifact-lineage"></a>
-<a id="明确的验收-case"></a>
-<a id="文件读取-case-的公共准备与收尾"></a>
-<a id="surfer-grd-读取"></a>
-<a id="grd-格式准入"></a>
-<a id="grd-四份样例"></a>
-<a id="grd-页面与原件"></a>
-<a id="grd-清理与能力边界"></a>
-<a id="grd-分版本证据"></a>
-<a id="kml-实际页面导出"></a>
-<a id="avro-单文件表格读取"></a>
-<a id="avro-来源与权限"></a>
-<a id="avro-三种-codec"></a>
-<a id="avro-分页与批量传输"></a>
-<a id="avro-清理与未覆盖项"></a>
-<a id="avro-验证与历史证据"></a>
-<a id="orc-单文件表格-hosted"></a>
-<a id="orc-入口与权限"></a>
-<a id="orc-平坦字段与批量传输"></a>
-<a id="orc-嵌套对象与数组只读"></a>
-<a id="orc-源变化与读取限制"></a>
-<a id="orc-清理与报告"></a>
-<a id="orc-分层验证与历史证据"></a>
-<a id="feather-v2-基础标量独立-hosted"></a>
-<a id="feather-身份与基础标量"></a>
-<a id="feather-时间字段"></a>
-<a id="feather-日期与定点小数"></a>
-<a id="feather-清理与未覆盖项"></a>
-<a id="feather-分版本证据"></a>
-<a id="csvtsv-gb18030-独立读取设置-case"></a>
-<a id="gb18030-身份与来源准备"></a>
-<a id="gb18030-结构与内容投影"></a>
-<a id="gb18030-页面读取与原件"></a>
-<a id="gb18030-清理与能力边界"></a>
-<a id="gb18030-分层验证与历史证据"></a>
-<a id="filegdb-实际页面导出"></a>
-<a id="mysql-filegdb-实际页面导出"></a>
-<a id="tiff-无定位小图的-cog-布局回归"></a>
-<a id="tiff-minio-无定位小图"></a>
-<a id="tiff-nfs-渲染与自然到期"></a>
-<a id="tiff-msk-组成扩展"></a>
-<a id="tiff-组成的浏览器画布断言"></a>
-<a id="tiff-清理与共同边界"></a>
-<a id="tiff-分版本证据"></a>
-<a id="envi-双文件-cog限定-hosted-已验收"></a>
-<a id="envi-身份与来源"></a>
-<a id="envi-精确组成授权"></a>
-<a id="envi-minio-持续节点授权"></a>
-<a id="envi-cog-与缓存"></a>
-<a id="envi-撤权恢复与组成变化"></a>
-<a id="envi-清理与失败"></a>
-<a id="envi-验证与历史证据"></a>
-<a id="img-原生扫描与-cog-快显"></a>
-<a id="imgjpeg2000-正文分工与来源"></a>
-<a id="imgjpeg2000-cog-与缓存"></a>
-<a id="imgjpeg2000-页面与原件"></a>
-<a id="imgjpeg2000-清理与验证"></a>
-<a id="imgjpeg2000-历史证据与未覆盖项"></a>
-<a id="部署模型转换与通用清理"></a>
-<a id="点云与-pptx"></a>
-<a id="彩色-fbx-只读预览"></a>
-<a id="kmlgmltopojson-的-s3-兼容消费"></a>
-<a id="设备静态轨迹范围读取"></a>
-<a id="表格json-与八模型固定断言"></a>
-<a id="manager-文件与预览"></a>
+先核对[身份与验收层级](#明确的验收-case)和[公共准备与收尾](#文件读取-case-的公共准备与收尾)，再按格式查阅独立断言和证据。
 
 ## manager-internal-artifact-lineage
 
@@ -99,13 +22,30 @@ NFS 源先完成精确 Basic 事实和组成核验，再按 metadata_read／cont
 
 ## 表格与科学容器
 
+<a id="grib2-授权与来源"></a>
+<a id="grib2-逐消息数值"></a>
+<a id="grib2-页面切片与原件"></a>
+<a id="grib2-清理与未覆盖项"></a>
+<a id="grib2-验证与历史证据"></a>
+
 ### GRIB2 单文件只读
 
 GRIB2 每条消息是独立二维 array，核消息完整性、网格、时间、层次、bitmap、单位和 GDAL 唯一数值出口。当前 Hosted 只覆盖声明的规则网格、模板和点数预算，复杂打包、地图、导出和其他编码另验。[科学容器只读验收](科学容器只读验收.md#grib2-单文件只读)
 
+<a id="grib1-扩展验收待正式执行"></a>
+<a id="grib1-扩展验收限定正式-hosted通过"></a>
+
+[GRIB1 扩展验收](科学容器只读验收.md#grib1-扩展验收限定正式-hosted通过)仅覆盖所列 Hosted 样例。
+
+<a id="netcdf-来源与权限"></a>
+<a id="netcdf-变量与切片"></a>
+<a id="netcdf-页面与原件"></a>
+<a id="netcdf-清理与未覆盖项"></a>
+<a id="netcdf-验证与历史证据"></a>
+
 ### NetCDF 单文件只读
 
-经典 CDF 和根组 NetCDF-4 只接受自包含、有界、已证明的变量／维度／filter。窗口最多 4096 格，原值、掩膜、属性和坐标轴按原生类型读取，未知 CRS 不定位。metadata_read 只给结构，不授内容。Hosted 证据见[资源读取历史](../evidence/资源读取与预览历史证据.md#netcdf-当前元数据授权契约适配--限定正式-hosted-通过)。
+经典 CDF 和根组 NetCDF-4 只接受自包含、有界、已证明的变量／维度／filter。窗口最多 4096 格，原值、掩膜、属性和坐标轴按原生类型读取，未知 CRS 不定位。metadata_read 只给结构，不授内容。[切片与原件核验](科学容器只读验收.md#netcdf-单文件只读) · [资源读取历史](../evidence/资源读取与预览历史证据.md#netcdf-当前元数据授权契约适配--限定正式-hosted-通过)。
 
 ### Surfer GRD 读取
 
@@ -344,8 +284,6 @@ MAX 只认固定 Hosted 版本、正式镜像、私有工具包、模型加载�
 代表性固定断言只证明当轮格式、权限、页面、物理产物和清理。ORC 嵌套、平面批量、八模型、JSON／GeoJSON、普通图片和路径空白均按各自历史证据入口区分，不合并为“所有格式已通过”。
 
 ## 旧锚点与后续待办
-
-旧主题锚点仍指向本页的精简结论和外部证据。后续只补格式独有约束、固定版本、关键失败、清理和未覆盖项，不恢复逐样例流水。
 
 1. 补齐尚未覆盖的真实页面、容量、原件下载、Hosted T4 和产品容器验收。
 2. 保持格式身份、组成授权、Range、缓存和清理边界分离。

@@ -8,7 +8,7 @@
 
 ## Transfer 数据库 CDC v1 契约（PostgreSQL/MySQL/Oracle）
 
-仅支持 PostgreSQL、MySQL 8.0 或 Oracle 单表。经对应 Debezium Connector → Infra Kafka → Transfer Continuous Worker 写入 PostgreSQL／MySQL／Oracle 新目标表。
+每任务捕获一张源表，经 Debezium Connector → Infra Kafka → Transfer Continuous Worker 写新目标表。源和目标均限 PostgreSQL、MySQL 8.0 或 Oracle native table，目标须有完整原子应用能力。
 
 System 按源 locator 解析 Engine 并唯一确定 provider。公开配置不含 provider 类型、connector、replication slot、publication、schema-history topic、Infra Kafka data topic 或 consumer group。
 
@@ -121,14 +121,14 @@ PostgreSQL 源端验收通过复制槽的 `active_pid` 和 `backend_start` 绑�
 
 ### 数据面与捕获约束
 
-1. 当前 CDC source 和 target 均允许 PostgreSQL、MySQL 8.0 或 Oracle native table；target 必须声明完整原子应用能力，一个任务只捕获一张源表。公开 capability 固定声明 `sources=[postgresql,mysql,oracle]`、`targets=[postgresql,mysql,oracle]`、`bootstrap=[initial_snapshot]`、`apply_mode=upsert_delete`。Oracle 支持普通字段和 `MDSYS.SDO_GEOMETRY`，但仍不开放普通业务 LOB；Oracle readiness 必须从 `V$PARAMETER.cluster_database` 得到明确 `FALSE`，`TRUE` 或未知值都在 capture generation 创建前拒绝。多表 connector、无主键表、RAC、ArcGIS SDE 和 Kafka target 均未进入当前实现。
+1. 公开声明 `sources=[postgresql,mysql,oracle]`、`targets=[postgresql,mysql,oracle]`、`bootstrap=[initial_snapshot]`、`apply_mode=upsert_delete`。Oracle 支持普通字段与 `MDSYS.SDO_GEOMETRY`，禁普通业务 LOB。建捕获代次前 `V$PARAMETER.cluster_database` 必须明确为 `FALSE`，拒 `TRUE` 和未知。无多表 connector、无主键表、RAC、ArcGIS SDE 或 Kafka 目标。
 2. 源表必须有稳定、非空且捕获期间不可修改的主键；Debezium record key 必须完整包含该复合主键。源主键经 `field_mapping` 映射后必须与 `target.policy.keys` 一一对应。
 3. `bootstrap` 第一版只允许 `initial_snapshot`，对应 Debezium `snapshot.mode=initial`。Debezium 负责一致性 snapshot、日志起点和 snapshot/stream 无空洞交接；Transfer 只按 Infra Kafka 顺序消费，不另起 bounded snapshot 路线。
 4. 初次 bootstrap 的目标表必须不存在，由本任务按固定字段映射创建。第一版不接管、清空或合并已有目标表，避免 snapshot upsert 无法识别目标残留行。
 5. envelope、字段编码与内部载体限制见[Envelope 与字段编码](CDC事件与源类型.md#envelope-与字段编码)；单分区通知配置与顺序见[通知通道与时序](CDC事件与源类型.md#初始快照通知通道与时序)。
 6. 数据事件与快照通知的归一化、完成判定见[事件语义](CDC事件与源类型.md#事件归一化与快照完成判定)；未知或畸形输入按[协议错误与位点拒绝](CDC事件与源类型.md#协议错误与位点拒绝)处理，不静默推进 offset。
 7. delete 只按映射后的稳定目标 key 执行物理行删除，不依赖 `before` 包含完整旧行。目标必须使用 `apply_mode=upsert_delete`，目标 `PartitionedTableChangeApplyProvider` 必须真实声明并实现 `operations=[upsert,delete,skip]` 后才可开放 CDC capability；`skip` 只推进目标 ledger，不写业务行。
-8. snapshot/upsert/delete 必须与目标 Provider 的业务库 apply ledger 在同一事务按 partition monotonic apply；PostgreSQL 使用 `addp_transfer.apply_positions`，MySQL 使用目标业务数据库内的 `_addp_transfer_apply_positions` InnoDB 私有表，Oracle 使用目标 schema 内的 `_ADDP_TRANSFER_APPLY_POSITIONS` 私有表。`transfer.sync_states` 继续保存 `kafka_offset/v1.next_offset`，目标提交后才允许以 runtime fencing + state version 做 CAS 推进。
+8. snapshot/upsert/delete 与目标账本同事务按分区单调应用。PostgreSQL 用 `addp_transfer.apply_positions`，MySQL 用目标库私有 InnoDB 表 `_addp_transfer_apply_positions`，Oracle 用目标 schema 私表 `_ADDP_TRANSFER_APPLY_POSITIONS`。提交后才凭 runtime fencing 和 state version 以 CAS 推进 `transfer.sync_states` 的 `kafka_offset/v1.next_offset`。
 9. Kafka Connect offset 是捕获位点，回答源数据库日志已捕获到哪里；Transfer committed position 是消费位点，回答目标已应用到哪个 Infra Kafka offset。两者由各自 owner 管理，任何一方都不能代替另一方。
 10. PostgreSQL LSN、MySQL binlog file/position/GTID、Oracle SCN、事务 ID 和事件时间可以进入 ChangeEvent 诊断信息，但不得替代 Kafka partition offset，也不承诺把一个源数据库事务跨多行原子提交到目标；交付保证仍是 at-least-once + target monotonic apply。
 

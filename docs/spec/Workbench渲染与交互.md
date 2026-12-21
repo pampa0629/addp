@@ -227,23 +227,22 @@ Service 返回的 decimal 字符串在表格、数值卡片及图表的数据标
 
 ### 8.11 状态呈现规则
 
-字段显示名、单位和精度解决“读得懂”，但最终应用还需要在不改变数据事实的前提下突出需要关注的状态。该能力统一称为 **State Presentation / 状态呈现规则**，是 Field Presentation 和 Value item 的受控子配置，不是 Service 过滤器、计算字段、告警任务、任意表达式或第二套 renderer。
+**State Presentation / 状态呈现规则** 是 Field Presentation 和 Value item 的展示配置，不承载筛选、计算、告警、任意表达式或独立 renderer。
 
-每个可展示标量字段最多声明 8 条有序 `state_rules`。每条规则只包含 `operator`、`operand`、`label` 和 `tone`：
+每个可展示标量字段最多 8 条 `state_rules`。Backend 按冻结 Descriptor 严验数量及下列四项。Frontend 提供匹配类型的控件和排序，按快照顺序首次命中即停，无命中不展示，不按阈值重排。
 
-- `operator` 只允许 `eq | lt | lte | gt | gte`；所有受支持标量类型可使用 `eq`，大小比较只允许数值类型；
-- `operand` 必须与 Consumer Descriptor 的字段类型一致，整数类型不能接受小数；
-- `label` 是必填的业务状态标签，最长 50 个字符；
-- `tone` 只允许 `info | success | warning | danger`，由 ADDP / Element Plus 主题语义色解析，不接受十六进制、RGB、CSS 变量名或任意颜色；
-- 规则按快照顺序执行，第一条命中即停止；未命中时不显示状态。编辑器必须允许调整顺序，不能通过隐式阈值排序改变用户声明。
+| 字段 | 约束 |
+| --- | --- |
+| `operator` | 标量可用 `eq`，仅数值可用 `lt / lte / gt / gte` |
+| `operand` | 同字段类型，整数拒小数 |
+| `label` | 必填，最多 50 字符 |
+| `tone` | 仅 `info / success / warning / danger`，用 ADDP／Element Plus 主题语义色，不收自定义颜色 |
 
-状态呈现必须保留格式化后的原值，并在支持文本展示的位置追加状态标签：Table 单元格和 Value 卡片直接显示语义状态，Chart 只在 tooltip 中显示，Map 只在 popup 中显示。Chart series 和 Map feature 的视觉编码继续分别由 Chart 配置和 Map `uniform | categorical | continuous` 主题样式负责，不能让状态规则形成第二套图形配色来源。原始 rows、导出内容、`result-select.row_index`、Parameter Binding、Selection Binding 和 Service 请求均不改变。
-
-Backend 必须按当前冻结 Descriptor 对规则数量、操作符、operand 类型、标签和 tone 严格校验；Frontend 只提供与字段类型匹配的受控表单。共享匹配、格式化和语义状态解析归 `common-frontend/basic` 唯一所有，Table、Value、Chart 和 Map 只能组合该能力。任何示例阈值、状态标签、字段名或 Outdoor 事实只能保存进具体 Data Application Snapshot，不能进入生产代码或默认配置。
+`common-frontend/basic` 统一匹配、格式化与状态解析。保留格式化原值，Table 单元格和 Value 卡片直接追加标签，Chart 仅 tooltip、Map 仅 popup。series 和 feature 仍由 Chart 配置与 Map `uniform | categorical | continuous` 样式着色。不得改 rows、导出、`result-select.row_index`、Parameter Binding、Selection Binding 或 Service 请求。阈值、标签、字段名及 Outdoor 示例只进具体应用快照，不入代码或默认配置。
 
 ### 8.12 运行布局与选择反馈
 
-最终应用的 Component placement 既是位置约束也是可用展示区域。Chart、Map、Table 等可伸展 renderer 必须填满卡片标题和固定操作区之外的剩余高度，不能继续使用固定 `420px` 形成大块无意义留白；移动端退化为纵向流式布局时仍保留受控最小高度。该行为只改变运行画布布局，不修改 Snapshot placement、查询契约或 renderer 数据语义。表格渲染宿主必须把剩余高度传递到共享表格的内部滚动区，分页区不参与压缩；大量结果行不得溢出覆盖分页按钮或截获其点击。
+Chart、Map、Table 填满卡片标题和操作区外的可用高度，不固定为 `420px`。表格把余高传给内部滚动区，分页不压缩，行不得遮挡或截获分页点击。移动端纵向布局保留最小高度。仅调整运行布局，不改 Snapshot placement、查询或渲染语义。
 
 桌面运行与整页预览中，若一个独立横排内的组件均已切换为全期数字卡片，该排按内容高度呈现并带动下方组件上移；标题、说明、日期范围和多度量换行共同决定高度，不使用固定的缩小高度。与图表、表格混排或存在跨排组件时保留原网格行高，避免挤压其他内容。按月及参数失效后恢复保存的图表布局。编辑画布与大屏保持显式 placement；此适配不写回快照，不增加布局字段或查询。窄屏数字卡片同样按内容展开。
 
@@ -255,7 +254,7 @@ Selection Binding 的源选择是浏览器会话内的瞬时交互状态，不�
 
 草稿预览与发布运行共用 `DataApplicationCanvas`。按组件的 `service_ref` 读取当前 Descriptor，经[契约校验](addp数据服务消费与数据应用规范.md#十契约变化)后，使用[当前用户身份][doc2]调用声明的 operation。参数、结果及 cursor 只在当前页面会话内保存。
 
-已发布应用在所有 Descriptor 有效且必填默认值可执行时，以既有“查询全部组件”首查一次，随后按 [Wallboard 刷新策略](Workbench组件与应用模型.md#56-wallboard-应用刷新策略)计时。数字 `0` 和布尔 `false` 是有效值，`is_null | is_not_null` 仅 `true` 启用。默认值缺失、Descriptor 不可用或契约漂移均阻断首查。桌面草稿显式查询，Wallboard 草稿沿用刷新策略。
+发布运行仅在所有 Descriptor 有效、必填默认值可执行时“查询全部组件”一次，再按 [Wallboard 刷新策略](Workbench组件与应用模型.md#56-wallboard-应用刷新策略)计时。`0` 和 `false` 均有效，`is_null | is_not_null` 仅 `true` 启用。桌面草稿显式查询，Wallboard 草稿沿用刷新策略。
 
 | 状态或操作 | 唯一处理语义 |
 | --- | --- |

@@ -88,9 +88,9 @@ Iceberg 深扫的 `type_info.table.fields[].iceberg` 记录保护所需的原生
 | 类型信息 | `attributes.type_info.<data_type>` | table、document、media、container、graph、cad、model_3d、point_cloud、gaussian_splat 等通用类型信息 |
 | 格式信息 | `attributes.format_info.<format>` | 具体文件格式私有信息 |
 | 访问定位索引 | `attributes.access_index.<data_type>` | 面向内容读取优化的索引，例如 table 稀疏行索引 |
-| 横切能力 | `attributes.capabilities.<capability>` | spatial、temporal、statistics、extraction、semantic、partitioning、indexing |
+| 横切能力 | `attributes.capabilities.<capability>` | spatial、temporal、statistics、extraction、semantic、constraints、partitioning、indexing |
 
-同一事实只能有一个规范存储点，不允许双写旧字段和新字段。
+禁止双写新旧字段。
 
 `meta_item.item_type` 必须跟随所属引擎的稳定 catalog leaf 术语：对象存储为 `object`，文件系统为 `file`，关系型数据库为 `table` / `view`，MongoDB 为 `collection`，Neo4j 为 `graph`，业务 Kafka 为 `topic`。内容可读成表格、文档、媒体或容器时，只更新 `attributes.item.data_type`、`attributes.item.format`、`type_info`、`format_info` 和 `capabilities`，不得反向改写 `meta_item.item_type`。
 
@@ -98,16 +98,16 @@ Kafka topic 第一版 basic scan 只保存 item identity，`attributes.item.data
 
 ## 分区职责
 
-各分区只由 Meta normalizer 写入，来源职责如下。空分区不落库，历史平铺字段不保留兼容读写。
+各分区只由 Meta normalizer 写入，空分区不落库。字段清单见[唯一事实源](#唯一事实源)。
 
 | 分区 | 主要来源 | 持久事实 |
 |---|---|---|
 | `storage` | 引擎抽象层、catalog、对象枚举 | `physical_path`、bucket、path、MIME、ETag、修改时间、大小。 |
-| `item` | Meta 扫描与 item normalizer | layout、data_type、format、refs、file_count、scope_exclusive、claim_policy。 |
-| `type_info` | 数据库 metadata、format provider、采样器 | table、document、media、container、graph、CAD、3D、点云和 Gaussian Splat 的通用结构事实。 |
+| `item` | Meta 扫描与 item normalizer | 数据项身份、布局与组成边界 |
+| `type_info` | 数据库 metadata、format provider、采样器 | 跨格式通用类型结构 |
 | `format_info` | format plugin/provider | CSV、Shapefile、JSON、SQLite、TIFF 等格式私有事实。 |
 | `access_index` | format plugin／reader | 面向内容窗口的读取索引，不承载字段或行数。 |
-| `capabilities` | engine／format provider、扫描事实 | spatial、temporal、statistics、extraction、semantic、constraints、partitioning、indexing 等横切能力。 |
+| `capabilities` | engine／format provider、扫描事实 | 已确认的横切能力 |
 
 扩展名只能提供基础 MIME，不能代替实测编码。CSV／TSV 编码写入 `format_info.<format>.encoding`。`common/datatype` 是 type info、字段类型、空间事实和访问索引的代码事实源，attributes 是其落库模型；datatype 包不解释 attributes 路径语义，Meta normalizer 负责分区映射。
 
