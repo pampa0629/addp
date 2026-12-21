@@ -429,6 +429,14 @@ def makefile_script_references(makefile: str) -> set[str]:
     return references
 
 
+def checks_merge_parents(steps: list[str]) -> bool:
+    if not steps or "uses: actions/checkout@" not in steps[0]:
+        return False
+    return [line for line in steps[0].splitlines() if "fetch-depth:" in line] == [
+        "          fetch-depth: ${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 2 || 0 }}",
+    ]
+
+
 def validate_registration(repository: Path) -> list[str]:
     compile_script = (repository / "scripts/build/compile.sh").read_text(encoding="utf-8")
     image_script = (repository / "scripts/build/build-images.sh").read_text(encoding="utf-8")
@@ -464,10 +472,7 @@ def validate_registration(repository: Path) -> list[str]:
         if re.search(r"(?m)^    (?:if|needs|continue-on-error):", consistency_job):
             errors.append("Platform CI must run independently without masking failures")
         consistency_steps = re.split(r"(?m)^      - ", consistency_job)[1:]
-        if not consistency_steps or [line for line in consistency_steps[0].splitlines()
-                                     if "fetch-depth:" in line] != [
-            "          fetch-depth: ${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 2 || 0 }}",
-        ]:
+        if not checks_merge_parents(consistency_steps):
             errors.append("Platform consistency must fetch both PR merge parents and full history for other events")
         if (len(consistency_steps) < 5 or "        id: image_control" not in consistency_steps[3].splitlines()
                 or "        run: python3 scripts/ci/select-image-services.py --image-control-scope"
@@ -641,6 +646,8 @@ def validate_registration(repository: Path) -> list[str]:
             platform_workflow,
         )
         scope_job = scope_match.group("job") if scope_match else ""
+        if not checks_merge_parents(re.split(r"(?m)^      - ", scope_job)[1:]):
+            errors.append("Platform selection must fetch both PR merge parents and full history for other events")
         scope_expected = (
             "      scope: ${{ steps.scope.outputs.scope }}",
             "      images: ${{ steps.images.outputs.services }}",
@@ -652,7 +659,6 @@ def validate_registration(repository: Path) -> list[str]:
             "        id: images",
             "          services=$(make --no-print-directory select-image-services)",
             '          echo "services=$services" >> "$GITHUB_OUTPUT"',
-            "          fetch-depth: 0",
             "        id: scope",
             "          ADDP_CI_BEFORE: ${{ github.event.before }}",
             "          ADDP_CI_EVENT: ${{ github.event_name }}",
@@ -695,6 +701,12 @@ def validate_registration(repository: Path) -> list[str]:
         errors.append(".github/workflows/release-and-t2-gates.yml is missing")
     else:
         release_workflow = release_workflow_path.read_text(encoding="utf-8")
+        selection = re.search(
+            r"(?ms)^  selection:\s*\n(?P<job>.*?)(?=^  [A-Za-z0-9_-]+:\s*$|\Z)",
+            release_workflow,
+        )
+        if not selection or not checks_merge_parents(re.split(r"(?m)^      - ", selection["job"])[1:]):
+            errors.append("Release selection must fetch both PR merge parents and full history for other events")
         eligibility_match = re.search(
             r"(?ms)^  cli-release-eligibility:\s*\n(?P<job>.*?)(?=^  [A-Za-z0-9_-]+:\s*$|\Z)",
             release_workflow,
