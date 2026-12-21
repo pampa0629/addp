@@ -4762,6 +4762,42 @@ def test_raster_polygonize_code_mapping_remains_consistent_across_blocks(tmp_pat
         assert dict(zip(result.class_value.to_list(), result.geometry.area))=={2**53+1:3077,2**53+2:4}
 
 
+@pytest.mark.parametrize('connectivity', [4, 8])
+def test_raster_polygonize_sparse_fragments_match_every_cell_across_batches(tmp_path, connectivity):
+    from operators.raster_compute import raster_polygonize
+    # 1,025 isolated pixels, including two across the 512-column block boundary.
+    values = np.full((17, 1025), -9999, dtype=np.int64)
+    codes = np.array([-2**63, 2**53, 2**53+1, 2**63-1, 0], dtype=np.int64)
+    rows, cols = np.divmod(np.arange(1025), 513)
+    values[rows*4, cols*2] = codes[np.arange(1025) % len(codes)]
+    path = tmp_path/'fragments.tif'
+    ds = gdal.GetDriverByName('GTiff').Create(str(path), 1025, 17, 1, gdal.GDT_Int64)
+    ds.SetGeoTransform((10, 2, 0, 50, 0, -3))
+    ds.SetProjection(_crs_wkt_for_footprint(3857))
+    ds.GetRasterBand(1).SetNoDataValueAsInt64(-9999)
+    ds.GetRasterBand(1).WriteArray(values)
+    ds = None
+    with raster_workspace():
+        result = raster_polygonize(raster_load(source_plan(path)), 1, connectivity)
+    expected = {(10+2*x, 50-3*y): int(values[y, x]) for y, x in zip(*np.where(values != -9999))}
+    assert len(result) == len(expected) == 1025 and str(result.class_value.dtype) == 'int64'
+    assert result.crs.to_epsg() == 3857 and result.geometry.is_valid.all()
+    assert result.geometry.area.sum() == 1025*6
+    for code, region in zip(result.class_value, result.geometry):
+        left, _, _, top = region.bounds
+        assert expected.pop((left, top)) == code
+        assert region.geom_type == 'MultiPolygon' and region.equals(shapely.box(left, top-3, left+2, top))
+    assert not expected
+
+
+@pytest.mark.parametrize('points', [[], [(0, 0), (1, 0), (2, 0), (0, 0)]])
+def test_raster_polygonize_rejects_empty_or_collapsed_region_among_valid_faces(points):
+    from operators.raster_compute import _classification_regions
+    valid = shapely.box(0, 0, 1, 1).wkb
+    with pytest.raises(ValueError, match='Raster grid cannot represent classification region geometry'):
+        _classification_regions([valid, shapely.Polygon(points).wkb, valid])
+
+
 def test_raster_polygonize_actual_gpkg_save_preserves_large_codes(tmp_path):
     from operators.raster_compute import raster_polygonize
     from operators.io_operators import save
