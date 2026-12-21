@@ -331,20 +331,20 @@ def validate_frontend_matrix_routing(jobs: list[str]) -> list[str]:
     return []
 
 
-def validate_console_browser_preparation(jobs: list[str], *, has_console: bool = True) -> list[str]:
-    """Keep Console's Ubuntu archive choice scoped to its disposable runner."""
+def validate_browser_archive(jobs: list[str]) -> list[str]:
+    """Only the two long browser gates use the Canonical archive."""
     errors = []
     for job in jobs:
-        if not job.startswith("  frontend-deterministic:") or not has_console:
+        if not job.startswith("  frontend-deterministic:"):
             continue
         steps = re.split(r"(?m)^      - ", job)
-        configured = [step for step in steps if step.startswith("name: Configure Console Ubuntu archive\n")]
+        configured = [step for step in steps if step.startswith("name: Configure Console and Manager Ubuntu archive\n")]
         if len(configured) != 1:
-            errors.append("console: exactly one scoped Ubuntu archive preparation step is required")
+            errors.append("console/manager: exactly one scoped Ubuntu archive preparation step is required")
             continue
         step = configured[0]
-        if not re.search(r"(?m)^        if: matrix\.module == 'console'$", step):
-            errors.append("console: Ubuntu archive preparation must select only the Console gate")
+        if "        if: matrix.module == 'console' || matrix.module == 'manager'" not in step.splitlines():
+            errors.append("Ubuntu archive preparation must select only Console and Manager")
         required = (
             "set -euo pipefail",
             "test -f /etc/apt/apt-mirrors.txt",
@@ -352,10 +352,10 @@ def validate_console_browser_preparation(jobs: list[str], *, has_console: bool =
             "printf '%s\\n' 'https://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt",
         )
         if any(command not in step for command in required):
-            errors.append("console: verify the runner mirror contract and use the Canonical HTTPS archive")
+            errors.append("console/manager: verify the runner mirror contract and use the Canonical HTTPS archive")
         installs = [item for item in steps if re.search(r"(?m)^        run: npx playwright install --with-deps chromium$", item)]
         if len(installs) != 1 or steps.index(step) >= steps.index(installs[0]):
-            errors.append("console: archive preparation must precede the unchanged full Chromium dependency installation")
+            errors.append("console/manager: archive preparation must precede the unchanged full Chromium dependency installation")
     return errors
 
 
@@ -441,7 +441,8 @@ def validate_registration(repository: Path, *, jobs: list[str] | None = None) ->
             )
     errors.extend(validate_frontend_job_budgets(jobs))
     errors.extend(validate_frontend_matrix_routing(jobs))
-    errors.extend(validate_console_browser_preparation(jobs, has_console="console" in modules))
+    if {"console", "manager"}.intersection(modules):
+        errors.extend(validate_browser_archive(jobs))
     errors.extend(validate_browser_isolation(repository))
     return errors
 
