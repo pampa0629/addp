@@ -151,6 +151,8 @@ Execution online 在主线单次合并推送命中后，申请 Runner 前核对�
 
 等高线夹具和 Hosted 模拟测试从栅格、矢量拓扑两个入口提取到共享依赖时，只有逐字还原原命令及其余 Makefile 后才按两个测试入口选路。Release 检查工作流中所有 Make 入口的依赖，Common Python、Agent 离线评测和 Copilot 分别检查自身目标的依赖。未引用这些目标的作业不因这次提取启动。显式登记的输入、混合变更中的其他文件和无法识别的命令仍按原规则验证。
 
+仅修改 `select_platform_scope` 内部的 Online 目标选择函数体时，PR 和主线推送执行选择器回归及消费端登记。函数签名、调用条件、参数或结果输出变化仍按完整平台检查处理。
+
 完整 Platform 在 PR 和主线推送中，对以下三类独立改动执行 `test-online-core-runner`，配套文件须在选路登记范围内。
 
 - Service 周期维护或注册服务。
