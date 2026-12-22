@@ -1488,7 +1488,9 @@ def switch(stack, mode):
     independent = [name for name in INDEPENDENT if name in services]
     infra = [*INFRA]
     if "redpanda" in services:
-        infra.extend(("redpanda", "kafka-connect"))
+        infra.append("redpanda")
+        if mode != "stop":
+            infra.append("kafka-connect")
     # Never stop shared dependencies when changing the API processes.
     if mode == "stop":
         run(*COMPOSE, "stop", "-t", "45", "nginx", *independent)
@@ -1502,6 +1504,9 @@ def switch(stack, mode):
         run(*COMPOSE, "stop", "-t", "45", "system-backend")
         if mode == "stop":
             run(*COMPOSE, "stop", "-t", "45", "monolith")
+            # Connect needs the broker to flush offsets and leave its group.
+            if "kafka-connect" in services:
+                run(*COMPOSE, "stop", "-t", "45", "kafka-connect")
             run(*COMPOSE, "stop", "-t", "45", *infra)
             return
         up(*infra)

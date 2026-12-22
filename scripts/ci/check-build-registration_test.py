@@ -1406,7 +1406,8 @@ class MonolithSiteTest(unittest.TestCase):
             self.assertEqual(starts[-1][-1], "nginx")
             self.assertNotIn("--no-recreate", starts[-1])
             site.switch(stack, "stop")
-            self.assertEqual(run.call_args.args[-2:], ("redpanda", "kafka-connect"))
+            self.assertEqual(run.call_args_list[-2].args, (*site.COMPOSE, "stop", "-t", "45", "kafka-connect"))
+            self.assertEqual(run.call_args.args, (*site.COMPOSE, "stop", "-t", "45", *site.INFRA, "redpanda"))
             for call in run.call_args_list:
                 for name in ("redpanda-init", *site.COMPONENTS["ai"], *site.COMPONENTS["raster"]):
                     self.assertNotIn(name, call.args)

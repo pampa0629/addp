@@ -290,14 +290,14 @@ addp --base-url "$url" auth login --device
 
 升级沿用平台 Redis 数据卷，重建平台 Redis 容器，保留 `manager_search` 专用账号、原独立密码及 `manager:search:*` 键范围。单体和本站点的微服务都使用平台 Redis 地址。旧实例只存放五分钟内的混合搜索续查进度，停机即失效，用户需重新发起检索。个人搜索历史保存在 Manager 数据库中。升级失败后按下文恢复，旧站点启动时会重新创建独立临时缓存。恢复后同样需要重新检索。
 
-以下示例假设现有目录名为 `site`，请将 `release` 设为新版解包目录名。使用原部署用户、原独占 Docker 引擎和可信的新版发行包，按上文校验外层摘要并在 `site` 同级解包，避免覆盖旧文件。安排维护窗口，停止接收任务、等在途任务完成并关闭 Notebook 会话。按各扩展自己的流程备份数据，只停止已安装的扩展。
+以下示例假设现有目录名为 `site`，请将 `release` 设为新版解包目录名。使用原部署用户、原独占 Docker 引擎和可信的新版发行包，按上文校验外层摘要并在 `site` 同级解包，避免覆盖旧文件。安排维护窗口，停止接收任务、等在途任务完成并关闭 Notebook 会话。按各扩展自己的流程备份数据，只停止已安装的扩展。使用 Business 作为 CDC 源库时，先暂停同步并确认写入已停稳，再停止站点，最后停止 Business。这样 Connect 退出时仍能访问源库和 Redpanda。
 
 ```bash
 cd site
 ./addp extension jupyter stop
 ./addp extension geopython stop
-./addp extension business stop
 ./addp stop
+./addp extension business stop
 cd "../$release"
 ./addp version --verify
 ./addp upgrade --site ../site --check
