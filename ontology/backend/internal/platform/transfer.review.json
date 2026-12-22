@@ -593,8 +593,8 @@
       "kind": "normative",
       "path": "docs/spec/addp智能体交互协议规范.md",
       "anchor": "Transfer 参数来源只接受三种受信任输入",
-      "commit": "18f064fa7f61a710cf75bc22f37844a1f80f6639",
-      "sha256": "f9683f5c35e6d86ed9e9685cfccf3241494ad4a419c02fdc1ca274b04101f0cb",
+      "commit": "9ebf82b09041e98ef0a2c5d815e2424cbd40bff4",
+      "sha256": "66bcf34a60be4df364a9eced2c5e66ef664b5faf948f5425f8bd32b4bc116faf",
       "use": {
         "zh-cn": "源候选确认和参数绑定后仅按正式同源路径构建。历史解释、重试和进程恢复均不增加写权限。",
         "en": "Build with formal same-source paths after selection and binding. History, retry and process recovery grant no additional write access."
