@@ -23,6 +23,8 @@ import (
 )
 
 type engineAccessGrantService interface {
+	ListServiceSources(context.Context, engineaccess.Actor, int64, uint) ([]engineaccess.ServiceSourceGrant, error)
+	RevokeServiceSource(context.Context, engineaccess.Actor, int64, string, string) error
 	MyCreateDirectories(context.Context, string) ([]engineaccess.CreateDirectoryCandidate, error)
 	RevokeGrant(context.Context, engineaccess.RevokeGrantInput) (*engineaccess.GrantRevocation, error)
 	CreateIndependentGrant(context.Context, engineaccess.CreateIndependentGrantInput) (*engineaccess.SourceGrantView, error)
@@ -352,4 +354,65 @@ func (h *EngineAccessGrantHandler) MyCreateDirectories(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, rows)
+}
+
+// ServiceSources godoc
+// @Summary 查看数据项的服务来源授权 | List service grants for a managed table
+// @Tags 源数据授权 | Source Data Grants
+// @Produce json
+// @Security BearerAuth
+// @Param id path string true "引擎 ID | Engine ID"
+// @Param item_id query integer true "数据项 ID | DataItem ID"
+// @Success 200 {array} engineaccess.ServiceSourceGrant
+// @Failure 400,401,403,404,500,503 {object} IAMErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.engine_access_grant.read"]
+// @Router /engines/{id}/access_grants/service-sources [get]
+func (h *EngineAccessGrantHandler) ServiceSources(c *gin.Context) {
+	actor, engine, ok := engineAccessActor(c)
+	if !ok {
+		return
+	}
+	item, err := strconv.ParseUint(c.Query("item_id"), 10, 63)
+	if err != nil || item == 0 || len(c.Request.URL.Query()) != 1 || len(c.Request.URL.Query()["item_id"]) != 1 {
+		respondIAMError(c, commonapi.ErrBadRequest)
+		return
+	}
+	rows, err := h.service.ListServiceSources(c.Request.Context(), actor, engine, uint(item))
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, rows)
+}
+
+// RevokeServiceSource godoc
+// @Summary 只撤销指定服务版本的来源读取授权 | Revoke only one service revision source grant
+// @Tags 源数据授权 | Source Data Grants
+// @Accept json
+// @Security BearerAuth
+// @Param id path string true "引擎 ID | Engine ID"
+// @Param revision path string true "发布版本 | Publication revision"
+// @Param request body RevokeEngineAccessGrantRequest true "撤销原因 | Revocation reason"
+// @Success 204 "已撤销 | Revoked"
+// @Failure 400,401,403,404,409,500,503 {object} IAMErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.engine_access_grant.revoke"]
+// @Router /engines/{id}/access_grants/service-sources/{revision}/revoke [post]
+func (h *EngineAccessGrantHandler) RevokeServiceSource(c *gin.Context) {
+	actor, engine, ok := engineAccessActor(c)
+	if !ok {
+		return
+	}
+	var req RevokeEngineAccessGrantRequest
+	if c.Request.URL.RawQuery != "" || commonapi.BindOptionalJSONStrict(c, &req) != nil {
+		respondIAMError(c, commonapi.ErrBadRequest)
+		return
+	}
+	if err := h.service.RevokeServiceSource(c.Request.Context(), actor, engine, c.Param("revision"), req.Reason); err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
 }

@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const SchemaVersion = 14
+const SchemaVersion = 15
 
 //go:embed tables.mysql.sql
 var mysqlTables string
@@ -105,6 +105,13 @@ func prepareMySQL(db *gorm.DB) error {
 	if legacyColumnCount != 0 {
 		if err := db.Exec("ALTER TABLE tile_services DROP COLUMN public_access").Error; err != nil {
 			return err
+		}
+	}
+	for _, table := range []string{"map_services", "query_services"} {
+		if !db.Migrator().HasColumn(table, "source_revision") {
+			if err := db.Exec("ALTER TABLE " + table + " ADD COLUMN source_revision VARCHAR(36) NOT NULL DEFAULT ''").Error; err != nil {
+				return err
+			}
 		}
 	}
 	triggers := []string{cleanup.MySQLResultUpdateGuard}

@@ -69,6 +69,14 @@ func TestSQLRoleSelectionAgainstPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("source grant for item 53", func(t *testing.T) {
+		if _, err := db.Exec(`CREATE EXTENSION IF NOT EXISTS postgis;
+          CREATE TABLE "` + schema + `".source53(id bigint PRIMARY KEY,geom geometry(Point,4326));
+          INSERT INTO "` + schema + `".source53 VALUES(1,ST_SetSRID(ST_Point(120,35),4326))`); err != nil {
+			t.Fatal(err)
+		}
+		exerciseQuerySource(t, schema, conn)
+	})
 	baseSQL := `SELECT id,phone AS phone_alias,phone AS phone_copy FROM ` + qualified + ` WHERE id >= :minimum`
 	probe, err := engine.(plugin.QueryRuntimeProvider).PrepareQuery(t.Context(), conn, plugin.QueryRequest{EngineID: engineID, Language: "sql", Query: `SELECT id,phone FROM ` + qualified, Options: plugin.QueryOptions{EngineID: engineID, EngineType: "postgresql", ReadOnly: true}})
 	if err != nil {

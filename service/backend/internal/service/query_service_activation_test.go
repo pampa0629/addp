@@ -20,6 +20,7 @@ func TestUpdateServiceRejectsInvalidActiveRESTContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := db.Exec(`CREATE TABLE service.query_services (
+        source_revision TEXT NOT NULL DEFAULT '',
         version INTEGER NOT NULL DEFAULT 1,
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		tenant_id INTEGER NOT NULL,

@@ -187,6 +187,7 @@ func newServiceCleanupTestDB(t *testing.T) *gorm.DB {
 	}
 	statements := []string{
 		`CREATE TABLE service.query_services (
+        source_revision TEXT NOT NULL DEFAULT '',
         version INTEGER NOT NULL DEFAULT 1,
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			tenant_id INTEGER NOT NULL,

@@ -81,7 +81,7 @@ SQL
 for attempt in 1 2; do
     "$work/system-server" prepare-database system > "$work/v19-replay.sql"
     test ! -s "$work/v19-replay.sql"
-    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 20
+    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 21
     test "$(admin <<<"SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema='system' AND trigger_name='source_grant_html_item_target'")" = 1
     test "$(admin <<<"SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_schema='system' AND table_name='engine_access_grants' AND constraint_name='ck_creator_write_action'")" = 1
 done
@@ -181,7 +181,7 @@ for revision in 4 5 6 7 8 9 10 12 13 14 15 16 17; do
             test "$result" = 1
             test ! -s "$work/swapped.sql"
             grep -Fq 'trigger source_grant_multipart_node differs in definition, definer or order' "$work/swapped.err"
-            test "$(admin <<<"SELECT pending_version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND version=17")" = 20
+            test "$(admin <<<"SELECT pending_version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND version=17")" = 21
             admin <<<"DROP TRIGGER source_grant_multipart_node; DROP TRIGGER source_grant_topic_item_target"
         fi
         { echo 'DELIMITER $$'; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node.sql"; echo '$$'; cat "$work/$item.sql"; } | admin
@@ -242,7 +242,7 @@ for revision in 4 5 6 7 8 9 10 12 13 14 15 16 17; do
             WHERE trigger_schema='system' AND event_object_table='engine_access_grants' AND action_timing='BEFORE' AND event_manipulation='INSERT'")" = \
             'source_grant_provenance,source_grant_multipart_node,source_grant_html_item_target,source_grant_creator_relation'
     fi
-    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 20
+    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 21
     "$work/system-server" prepare-database system > "$work/node-replay.sql"
     test ! -s "$work/node-replay.sql"
 done

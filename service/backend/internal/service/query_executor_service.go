@@ -97,6 +97,9 @@ func (s *QueryExecutorService) execute(
 	} else if request.ExpectedServiceID != 0 || request.ExpectedServiceVersion != "" {
 		return nil, ErrInvalidStructuredQuery
 	}
+	if err := s.checkQuerySource(ctx, queryService); err != nil {
+		return nil, err
+	}
 	if err := s.validateMetricSource(ctx, queryService, request.Parameters); err != nil {
 		return nil, err
 	}
@@ -106,7 +109,14 @@ func (s *QueryExecutorService) execute(
 		}
 		return s.executeFederatedQuery(ctx, queryService, request, protocol)
 	}
-	return s.executeDirectQuery(ctx, queryService, request, protocol)
+	result, err := s.executeDirectQuery(ctx, queryService, request, protocol)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkQuerySource(ctx, queryService); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func (s *QueryExecutorService) executeDirectQuery(
