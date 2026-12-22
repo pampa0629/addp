@@ -795,6 +795,60 @@ def test_aggregate_streams_large_groups_and_cross_block_boundaries(tmp_path, mon
     assert sum(width*height for width, height in windows) == data.size
 
 
+@pytest.mark.parametrize('method', ['sum', 'mean'])
+@pytest.mark.parametrize('height', [1024, 1025])
+def test_aggregate_uint32_exact_across_float64_sum_boundary(tmp_path, method, height):
+    # 1024 rows fit the exact bound. With one more row, naive Float64
+    # accumulation of UINT32_MAX loses low bits across the source tiles.
+    path = tmp_path / 'large-integers.tif'
+    width, value = 2048, 2**32 - 1
+    ds = gdal.GetDriverByName('GTiff').Create(str(path), width, height, 1, gdal.GDT_UInt32)
+    ds.GetRasterBand(1).Fill(value)
+    ds = None
+    with raster_workspace():
+        result = raster_aggregate(raster_load(source_plan(path)), [width, height], method)
+        expected = value * width * height if method == 'sum' else value
+        np.testing.assert_array_equal(_twi_read(result), [[float(expected)]])
+
+
+@pytest.mark.parametrize('method', ['sum', 'mean', 'min', 'max'])
+def test_aggregate_signed_integer_partial_groups_and_alpha(tmp_path, method):
+    path = tmp_path / 'integer.tif'
+    rows, cols = np.indices((7, 517))
+    data = np.stack([cols - rows, rows * 2 - cols]).astype(np.int32)
+    data[0, :3, :5] = -9999
+    data[1, 1, 512] = -9999
+    data[0, 2, 512] = -(2**31)
+    data[1, 2, 513] = 2**31 - 1
+    alpha = np.full(rows.shape, 255, dtype=np.int32)
+    alpha[0, 510], alpha[2, 512] = 0, 128
+    ds = gdal.GetDriverByName('GTiff').Create(str(path), 517, 7, 3, gdal.GDT_Int32)
+    ds.SetGeoTransform((100., 6., 2., 200., 2., -6.))
+    for index, values in enumerate([*data, alpha], 1):
+        band = ds.GetRasterBand(index)
+        band.SetNoDataValue(-9999)
+        band.WriteArray(values)
+    band.SetColorInterpretation(gdal.GCI_AlphaBand)
+    band = ds = None
+    with raster_workspace():
+        result = raster_aggregate(raster_load(source_plan(path)), [5, 3], method)
+        ds = gdal.Open(str(result.path))
+        assert ds.RasterCount == 2 and ds.GetGeoTransform() == (100., 30., 6., 200., 10., -18.)
+        for index, values in enumerate(data, 1):
+            expected = np.full((3, 104), np.nan)
+            for row, col in np.ndindex(expected.shape):
+                window = np.s_[row*3:row*3+3, col*5:col*5+5]
+                block = values[window]
+                valid = block[(block != -9999) & (alpha[window] > 0)].tolist()
+                if valid:
+                    expected[row, col] = {'sum': sum, 'mean': statistics.mean,
+                                          'min': min, 'max': max}[method](valid)
+            band = ds.GetRasterBand(index)
+            np.testing.assert_equal(read_band_values(band), expected)
+            np.testing.assert_equal(read_band_values(band.GetMaskBand()), np.isfinite(expected) * 255)
+        band = ds = None
+
+
 _MAX_FLOAT = float(np.finfo(np.float64).max)
 _REDUCTION_CASES = [
     [1e16, 1., -1e16],
