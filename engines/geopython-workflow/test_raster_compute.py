@@ -25755,6 +25755,12 @@ def _parts_case(tmp_path, kind, step=.5):
         surface[zone & ~tower] = 19  # Two connected high zones with no third level.
     if kind == 'coverage':
         surface[:] = -9999
+    if kind.startswith('unequal'):
+        surface[zone] = 19
+        surface[zone & (x < 26)] = 30
+        surface[zone & (x > 34)] = {'unequal_equal': 30, 'unequal_close': 33}.get(kind, 38)
+        if kind in ('unequal_courtyard', 'unequal_nodata'):
+            surface[(x > 15) & (x < 15.8) & (y > 24) & (y < 26)] = 0 if kind == 'unequal_courtyard' else -9999
     grids = _elevation_grid_pair(tmp_path, surface, np.zeros_like(surface), step)
     neighbor = shapely.box(500009, 2500019, 500011, 2500021) if kind == 'neighbor' else shapely.box(
         500001, 2500002, 500005, 2500005
@@ -25807,3 +25813,39 @@ def test_building_roof_parts_rejects_inconclusive_or_conflicting_evidence(tmp_pa
                     frame.drop(columns='roof_spec'), frame.assign(roof_kind='tiers')):
             with pytest.raises(FusionInputError):
                 building_roof_parts(bad, **grids)
+
+
+@pytest.mark.parametrize('step', [.25, .5, 1.])
+def test_building_roof_parts_asymmetric_towers_keep_original(tmp_path, step):
+    from operators.building_roof_parts import building_roof_parts
+
+    with raster_workspace():
+        frame, grids = _parts_case(tmp_path, 'unequal', step)
+        ports = building_roof_parts(frame, **grids)
+        assert ports['result'][frame.columns].equals(frame)
+        row = ports['review'].iloc[0]
+        assert (row.roof_reason, row.roof_kind, row.parts_reason) == ('review_only', 'tiers', 'tiers')
+        assert row.parts_fit_mae <= .8 * row.parts_base_mae and row.parts_iou >= .9
+        surfaces = json.loads(row.roof_spec[3:])['surfaces']
+        for x, expected in [(12, 30), (30, 19), (36, 38)]:
+            assert [z for z, ring in surfaces if shapely.contains_xy(shapely.Polygon(ring), 500000+x, 2500024)] == [expected]
+
+
+@pytest.mark.parametrize('case', ['sliver', 'courtyard', 'nodata', 'large', 'unsampled', 'close', 'equal'])
+def test_building_roof_parts_requires_measured_continuity_and_distinct_towers(tmp_path, case):
+    from operators.building_roof_parts import building_roof_parts
+
+    with raster_workspace():
+        frame, grids = _parts_case(tmp_path, 'unequal_' + case)
+        width = {'large': 1.5, 'unsampled': .15}.get(case, .8)
+        hole = shapely.box(500015, 2500022, 500015+width, 2500024)
+        frame.iloc[0, frame.columns.get_loc('footprint')] = frame.geometry.iloc[0].difference(hole)
+        ports = building_roof_parts(frame, **grids)
+        assert ports['result'][frame.columns].equals(frame)
+        assert ports['result'].geometry.iloc[0].disjoint(hole.centroid)
+        if case == 'sliver':
+            assert ports['review'].geometry.iloc[0].covers(hole)
+            assert ports['review'].roof_kind.iloc[0] == 'tiers'
+        else:
+            assert ports['result'].parts_reason.iloc[0] == ('unstable' if case in ('close', 'equal') else 'incomplete')
+            assert ports['review'].equals(ports['result'])

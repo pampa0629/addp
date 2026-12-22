@@ -17,13 +17,16 @@ def _screen(mask, surface, ground, height, step, area):
         cells = sh.box(x, y, x + 1, y + 1)
         return [p for p in sh.get_parts(sh.coverage_union_all(cells)) if p.area * step**2 >= minimum]
 
+    unequal = False
     previous = []
     for fraction in (0.82, 0.86, 0.90):
         parts = groups(fraction, max(60, 0.10 * area))
         if len(parts) != 2:
             return 'no_pair'
         a, b = parts
-        if min(a.area, b.area) < 0.55 * max(a.area, b.area):
+        ratio = min(a.area, b.area) / max(a.area, b.area)
+        unequal |= ratio < 0.55
+        if ratio < 0.25:
             return 'unbalanced'
         if previous and any(max(_iou(q, p) for p in previous) < 0.72 for q in parts):
             return 'unstable'
@@ -31,7 +34,9 @@ def _screen(mask, surface, ground, height, step, area):
 
     lower = groups(0.56, 0.10 * area)
     if len(lower) == 1 and all(lower[0].covers(q) for q in parts):
-        return 'tiers'
+        return 'unequal' if unequal else 'tiers'
+    if unequal:
+        return 'unbalanced'
     if len(lower) == 2 and all(sum(p.covers(q) for q in parts) == 1 for p in lower):
         return 'wings'
     return 'ambiguous'
@@ -170,6 +175,40 @@ def _fit(poly, axes, center, xy, surface, terrain, step, mode):
     return ground, surfaces, outline
 
 
+def _supported_sliver(hole, window, base, height):
+    # A narrow gap in a raster outline may cross a continuous raised roof.
+    # Require direct returns inside it, independently of the fitted surfaces.
+    if hole.area > 2 or _axes(hole)[-1] > 1:
+        return False
+    east, north, valid, (surface, terrain), _ = window
+    inside = sh.contains_xy(hole, east, north)
+    around = sh.contains_xy(hole.buffer(1), east, north) & ~inside
+    if inside.sum() < 3 or around.sum() < 8 or not valid[inside | around].all():
+        return False
+    z = surface[inside]
+    return (
+        np.all(z - terrain[inside] >= 3)
+        and np.all(z >= base + 0.82 * height)
+        and np.all(abs(z - np.median(surface[around])) <= 1.5)
+    )
+
+
+def _tower_pair(surfaces, xy, surface, base, height):
+    # A large podium can make outline IoU insensitive to a misplaced small tower.
+    low = min(z for _, z in surfaces)
+    high = sh.union_all([q for q, z in surfaces if z > low])
+    groups = []
+    for q in high.geoms:
+        samples = surface[sh.contains_xy(q, *xy.T)]
+        if len(samples) < 10 or np.mean(samples > base + 0.86 * height) < 0.8:
+            return None
+        groups.append((float(np.median(samples)), q))
+    groups.sort(key=lambda item: item[0])
+    if groups[1][0] - groups[0][0] < 4:
+        return None
+    return [q for _, q in groups]
+
+
 def _metrics():
     return dict(
         parts_reason='coverage',
@@ -213,10 +252,16 @@ def _assess(pair, shape, kind):
         return info, None
     mode = _screen(mask, bands[0], base, height, step, poly.area)
     info['parts_reason'] = mode
+    unequal = mode == 'unequal'
+    if unequal:
+        mode = 'tiers'
     if mode not in ('wings', 'tiers'):
         return info, None
-    # Never fill a material courtyard. Tiny raster slivers still count in the area test.
-    if any(sh.Polygon(ring).area > 1 for ring in poly.interiors) or mask.sum() != inside.sum():
+    holes = [sh.Polygon(ring) for ring in poly.interiors]
+    if mask.sum() != inside.sum() or any(
+        not _supported_sliver(hole, window, base, height) if unequal else hole.area > 1
+        for hole in holes
+    ):
         info['parts_reason'] = 'incomplete'
         return info, None
     axes, _, length, _ = _axes(poly)
@@ -229,13 +274,22 @@ def _assess(pair, shape, kind):
     xy = np.column_stack([east[mask], north[mask]])
 
     def fit(rows):
-        return _fit(poly, axes, center, xy[rows], surface[rows], terrain[rows], step, mode)
+        fitted = _fit(poly, axes, center, xy[rows], surface[rows], terrain[rows], step, mode)
+        if unequal and fitted is not None:
+            for hole in holes:
+                if not any(q.covers(hole) for q, _ in fitted[1]):
+                    return None
+        return fitted
 
     final = fit(slice(None))
     info['parts_reason'] = 'unstable'
     if final is None:
         return info, None
     ground, surfaces, outline = final
+    if unequal:
+        towers = _tower_pair(surfaces, xy, surface, ground, height)
+        if towers is None:
+            return info, None
     errors = baseline = 0.0
     minimum = 1.0
     for shift in (0, 1):
@@ -248,12 +302,18 @@ def _assess(pair, shape, kind):
             if trial is None:
                 return info, None
             minimum = min(minimum, _iou(trial[2], outline))
+            if unequal:
+                training = surface[~test]
+                pair_height = np.percentile(training, 65) - trial[0]
+                fitted = _tower_pair(trial[1], xy[~test], training, trial[0], pair_height)
+                if fitted is None or any(_iou(a, b) < 0.9 for a, b in zip(towers, fitted)):
+                    return info, None
             prediction = terrain[test].copy()
             for q, z in trial[1]:
                 prediction[sh.intersects_xy(q, *xy[test].T)] = z
             error = abs(prediction - surface[test]).sum()
             reference = abs(np.median(surface[~test]) - surface[test]).sum()
-            if minimum < 0.9 or error >= reference:
+            if minimum < 0.9 or error >= reference or (unequal and error > 0.8 * reference):
                 return info, None
             errors += error
             baseline += reference
