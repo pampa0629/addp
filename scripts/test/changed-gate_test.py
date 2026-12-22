@@ -126,6 +126,42 @@ class ChangedGateTest(unittest.TestCase):
         MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_BEFORE": "0" * 40})
         self.assertIn("platform_checks=full", output.read_text())
 
+    def test_platform_ownership_checks_run_first_without_changing_product_inputs(self):
+        current = (SCRIPT.parents[2] / "Makefile").read_text()
+        header = "test-platform-checks:\n"
+        guards = "\t@$(MAKE) test-execution-fixtures\n\t@$(MAKE) test-projection-store-ownership\n"
+        self.assertIn(header + guards, current)
+        self.assertEqual(current.count(guards), 1)
+        later = "\t@$(MAKE) test-authorization\n"
+        old = current.replace(header + guards, header).replace(later, guards + later, 1)
+        base = self.commit_makefile(old)
+        head = self.commit_makefile(current)
+        self.assertEqual({"test-platform-checks"}, MODULE.scoped_make_changes(self.repository, base, head))
+        output = self.repository / ".git" / "scope"
+        inputs = ["Makefile", "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py"]
+        def targets(event, files, revision):
+            output.write_text("")
+            with patch.object(MODULE, "changed_files_between", return_value=files):
+                MODULE.select_platform_scope(self.repository, {
+                    "ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base, "ADDP_CI_HEAD": revision,
+                    "ADDP_CI_EVENT": event, "GITHUB_OUTPUT": str(output), "GITHUB_REF": "refs/pull/1/head",
+                })
+            fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual("full", fields["platform_checks"])
+            return set(fields.get("online_targets", "").split())
+
+        for event in ("pull_request", "push"):
+            self.assertEqual({"test-online-registration-unit", "test-online-dispatcher-unit",
+                              "test-redis-core-online-runner", "test-notebook-storage-online-runner",
+                              "test-workflow-runtime-health-online-runner"}, targets(event, inputs, head))
+            self.assertFalse(targets(event, inputs + ["system/backend/main.go"], head))
+        altered = current.replace("$${PLATFORM_ONLINE_TARGETS:-test-online-runner}", "test-online-runner")
+        self.assertFalse(targets("pull_request", inputs, self.commit_makefile(altered)))
+        for extra in (current.replace("ADDP_PLATFORM_PREPARED", "OTHER_FLAG"),
+                      current + "SHELL := /bin/false\n", current.replace(guards, ""),
+                      current.replace(guards, guards * 2), current + header + "\t@true\n"):
+            self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(extra)))
+
     def test_platform_recipes_follow_consuming_targets(self):
         before = (self.repository / "Makefile").read_text() + (
             "test-platform-checks:\n\t@$(MAKE) test-dev-lifecycle test-online-runner -j1\n"
