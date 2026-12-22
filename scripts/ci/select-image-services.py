@@ -567,7 +567,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def platform_pr_coverage(repository: Path, environment: dict[str, str], services: list[str],
-                         image_base: str | None) -> dict[str, str]:
+                         image_base: str | None, *, deferred: bool) -> dict[str, str]:
     """Verify the current merge first. Only images can use the preceding PR plans."""
     if (environment.get("ADDP_CI_EVENT") != "push" or environment.get("GITHUB_REF") != "refs/heads/main"
             or not environment.get("GH_TOKEN") or not environment.get("GITHUB_ENV")
@@ -590,6 +590,68 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
         module_selector = "scripts/ci/select-module-gate.py"
 
         site_script = "monolith/deployment.py"
+
+        def strip_release_evidence(tree):
+            """Project the shared PR reader onto Platform without hiding any product check."""
+            import ast
+
+            private = {"normal_main_push", "database_pr_gates", "monitor_pr_gates", "verified_monitor_job",
+                       "provider_pr_gates", "verified_search_cases", "verified_provider_cases", "provider_pr_evidence"}
+            seen = set()
+            for node in list(tree.body):
+                if not isinstance(node, ast.FunctionDef):
+                    continue
+                if node.name in private:
+                    if (node.name in seen or node.decorator_list or node.args.defaults or any(node.args.kw_defaults)
+                            or any(isinstance(ref, ast.Call) for ref in ast.walk(node.args))):
+                        return False
+                    seen.add(node.name)
+                    tree.body.remove(node)
+                elif node.name == "record_release_pr_coverage":
+                    node.body = []
+                elif node.name == "main":
+                    provider = ast.parse(
+                        "if selected and (proof := provider_pr_evidence(args, environment)):\n"
+                        "    selected, reason = False, proof"
+                    ).body[0]
+                    for block in node.body:
+                        if isinstance(block, ast.Try):
+                            block.body = [stmt for stmt in block.body if ast.dump(stmt) != ast.dump(provider)]
+                elif node.name == "same_tree_pr_jobs":
+                    # Product builds have no Monitor matrix or Release database jobs.
+                    # Match only these exact exclusions. Compare the rest of the reader,
+                    # including all copied-job, identity, tree and step checks.
+                    matrix = ast.parse(
+                        "monitor = {name for name, (gate, _, _) in gates.items() "
+                        "if gate in {'monitor-metrics', 'monitor-metrics-cases'}}\n"
+                        "if monitor - {job['name'] for job in jobs}:\n"
+                        "    jobs = [job for job in jobs if job['name'] not in monitor]"
+                    ).body
+                    copied = {ast.dump(ast.parse(f"if {condition}: return None").body[0]) for condition in (
+                        "job['name'] in monitor",
+                        "job['name'] in monitor or gates[job['name']][0] in "
+                        "{'common-postgres', 'catalog-postgres', 'develop-postgres', 'common-elasticsearch'}",
+                    )}
+                    for block in ast.walk(node):
+                        if isinstance(block, ast.For):
+                            for i, stmt in enumerate(block.body):
+                                if (ast.dump(stmt) == ast.dump(matrix[0]) and i + 1 < len(block.body)
+                                        and ast.dump(block.body[i + 1]) == ast.dump(matrix[1])):
+                                    del block.body[i:i + 2]
+                                    break
+                        elif isinstance(block, ast.FunctionDef) and block.name == "execution":
+                            block.body = [stmt for stmt in block.body if ast.dump(stmt) not in copied]
+                        elif (isinstance(block, ast.If) and isinstance(block.test, ast.Compare)
+                              and ast.unparse(block.test.left) == "job_id" and len(block.test.ops) == 1
+                              and isinstance(block.test.ops[0], ast.In)
+                              and isinstance(group := block.test.comparators[0], ast.Set)):
+                            release = {"monitor-metrics", "monitor-metrics-cases", "common-postgres",
+                                       "catalog-postgres", "develop-postgres", "common-elasticsearch"}
+                            group.elts = [item for item in group.elts
+                                          if not (isinstance(item, ast.Constant) and item.value in release)]
+                    if any(isinstance(ref, ast.Name) and ref.id == "monitor" for ref in ast.walk(node)):
+                        return False
+            return not any(isinstance(ref, ast.Name) and ref.id in private for ref in ast.walk(tree))
 
         def isolated_bodies(before, head, paths, script, allowed):
             # Compare everything except the named bodies. In particular keep
@@ -616,6 +678,8 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
                     if len(functions) != 1 or functions[0].decorator_list:
                         return False
                     functions[0].body = []
+                if script == module_selector and not strip_release_evidence(tree):
+                    return False
                 signatures.append(ast.dump(tree))
             return signatures[0] == signatures[1]
 
@@ -682,6 +746,10 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
                 neutral = not delta and image_neutral_merge(before, head, paths)
                 if independent:
                     current = delta
+        # A running job is not evidence. After deferral only the current
+        # merge can cover the remainder, and only as its exact complete plan.
+        if deferred and services != current:
+            services = current = []
         # The conditional Jupyter step belongs to the actual plan. Check it
         # against that plan below, including when it ran only on the prior PR.
         gates = platform_pr_gates(workflow, current or services)
@@ -709,7 +777,7 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
                     coverage["platform_consistency"] = url
                 else:
                     coverage[key] = url
-        if "images" in coverage:
+        if deferred or "images" in coverage:
             return coverage
 
         # Two lookups at most: two complete plans, or one complete plan
@@ -1072,7 +1140,7 @@ def main() -> int:
         # This step runs before Go, Python and Runtime selection. Only publish verified
         # job URLs. A skipped build never advances the cumulative main baseline.
         coverage = platform_pr_coverage(
-            repository, os.environ, services if image_base and remaining == services else [], image_base,
+            repository, os.environ, remaining if image_base else [], image_base, deferred=remaining != services,
         )
         if source := coverage.pop("platform_consistency", None):
             with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
@@ -1083,11 +1151,12 @@ def main() -> int:
                 with Path(summary).open("a") as stream:
                     print(f"- Platform consistency PR evidence: {source}", file=stream)
         if source := coverage.pop("images", None):
+            scope = "Product images" if remaining == services else "Remaining product images"
             remaining = []
-            print(f"Product images: reused successful same-tree PR job {source}", file=sys.stderr)
+            print(f"{scope}: reused successful same-tree PR job {source}", file=sys.stderr)
             if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
                 with Path(summary).open("a") as stream:
-                    print(f"- Product images: reused successful same-tree PR job {source}", file=stream)
+                    print(f"- {scope}: reused successful same-tree PR job {source}", file=stream)
         if coverage:
             with Path(os.environ["GITHUB_ENV"]).open("a") as output:
                 for key, url in coverage.items():
