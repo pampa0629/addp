@@ -931,7 +931,7 @@ def same_tree_pr_jobs():
 
             def jobs(repository, inputs, workflow, gates):
                 sha = inputs["ADDP_CI_HEAD"]
-                if active is not None:
+                if active:
                     self.assertEqual(sha, revision)  # No borrowing from earlier PRs.
                     if "Product binary build" not in gates:
                         return
@@ -972,16 +972,19 @@ def same_tree_pr_jobs():
                       patch("builtins.print", wraps=print) as printed):
                     self.assertEqual(0, MODULE.main())
                 pending = printed.call_args.args[0]
-                self.assertEqual("plan=" + MODULE.image_plan(pending.split(",") if pending else [], False) + "\n",
-                                 output.read_text())
+                plan = pending.split(",") if pending else []
+                self.assertEqual("plan=" + MODULE.image_plan(plan, plan == cumulative) + "\n", output.read_text())
                 return pending
 
         self.assertEqual({"images": previous + " + " + head}, check())
-        for sha in (previous, head):
-            self.assertFalse(check(missing=sha))
-            self.assertFalse(check(partial=sha))
-        self.assertFalse(check(latest=["console"]))  # Meta changed again after the first PR.
-        self.assertFalse(check(earlier=previous_plan[:-1]))
+        # A missing/partial older plan cannot clear Jupyter. Only the newest
+        # complete PR can clear Meta (changed twice) and Console.
+        for change in (dict(missing=previous), dict(partial=previous), dict(earlier=previous_plan[:-1])):
+            with self.subTest(change=change):
+                self.assertEqual("jupyter-engine", check(active=[], **change))
+        for change in (dict(missing=head), dict(partial=head), dict(latest=["console"]), dict(forced=True)):
+            with self.subTest(change=change):
+                self.assertEqual(",".join(cumulative), check(active=[], **change))
         self.assertFalse(check(selected=cumulative + ["gateway"]))
         self.assertFalse(check(anchor=None))
         self.assertFalse(check(anchor=previous))
