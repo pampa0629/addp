@@ -386,6 +386,40 @@ func (s *ExecutionService) UpdateExecution(ctx context.Context, id uint, updates
 	})
 }
 
+// UpsertBatch has already committed. Cancellation must stop further business
+// I/O, but must not discard this receipt. Keep the attempt lease in context
+// and fence the final progress write in the same transaction as the cursor.
+func (s *ExecutionService) confirmWatermarkBatch(ctx context.Context, id uint, state *models.SyncState, cursor *commonPlugin.WatermarkCursor, read, written int64) error {
+	confirmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	position := models.JSONMap{
+		"type": "watermark", "version": "v1",
+		"cursor": map[string]interface{}{"values": cursor.Values},
+	}
+	err := s.withLockedExecution(confirmCtx, id, func(tx *gorm.DB, item *commonExecution.TaskExecution) error {
+		if item.SourceTaskID == nil || *item.SourceTaskID != fmt.Sprint(state.TaskID) ||
+			metadataUint64(item.Metadata, "sync_state_id") != uint64(state.ID) ||
+			metadataUint64(item.Metadata, "fencing_token") != state.FencingToken {
+			return repository.ErrSyncStateFenced
+		}
+		if err := repository.NewSyncStateRepository(tx).CommitPosition(confirmCtx, state.ID, state.StateVersion, state.FencingToken, position, item.ExecutionID); err != nil {
+			return err
+		}
+		return s.updateLockedExecution(confirmCtx, tx, item, map[string]interface{}{
+			"records_read": read, "records_written": written,
+			"checkpoint_offset": read,
+			"checkpoint_state": map[string]interface{}{
+				"version": "watermark/v1", "committed_position": position,
+				"state_version": state.StateVersion + 1, "fencing_token": state.FencingToken, "target_committed": true,
+			},
+		})
+	})
+	if err == nil {
+		state.StateVersion++
+	}
+	return err
+}
+
 // Serialize metadata merges with private production receipts; stale full-object
 // updates must not erase a pending/prepared/committed fact.
 func (s *ExecutionService) withLockedExecution(ctx context.Context, id uint, update func(*gorm.DB, *commonExecution.TaskExecution) error) error {
@@ -681,6 +715,9 @@ func (s *ExecutionService) RetryExecution(ctx context.Context, id, tenantID, use
 		Status: commonExecution.ExecutionStatusPending, TriggerType: commonExecution.TriggerTypeManual,
 		ExecutionBoundary: commonExecution.ExecutionBoundaryBounded, RetryOfExecutionID: &oldExecution.ExecutionID,
 		TriggeredBy: &triggeredBy, ExecutionConfig: task.Config, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := commonExecution.ApplyUserOrigin(ctx, record); err != nil {
+		return nil, err
 	}
 	if choices, err := models.SourceProtectionChoices(task.Config); err != nil {
 		return nil, err
