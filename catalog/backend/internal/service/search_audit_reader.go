@@ -18,6 +18,7 @@ const auditPageSize = 200
 type auditCursor struct {
 	offset int
 	after  string
+	filter string
 }
 
 type auditReader interface {
@@ -25,30 +26,46 @@ type auditReader interface {
 }
 
 func (i *MeilisearchCatalogIndex) auditPage(ctx context.Context, tenantID int64, cursor auditCursor) ([]CatalogSearchDocument, int, error) {
-	// The Catalog key can search but cannot browse documents. An empty query
-	// with just the tenant filter includes inventory and merged residues.
-	raw, err := i.client.Index(i.indexName).SearchRawWithContext(ctx, "", &meilisearch.SearchRequest{
-		Filter: fmt.Sprintf("tenant_id = %d", tenantID), Facets: []string{"tenant_id"},
-		Limit: auditPageSize, Offset: int64(cursor.offset),
-	})
-	if err != nil {
-		return nil, 0, err
+	page, count, err := i.searchAudit(ctx, tenantID, cursor, nil)
+	return page.Hits, count, err
+}
+
+type meiliAuditPage struct {
+	Hits   []CatalogSearchDocument   `json:"hits"`
+	Facets map[string]map[string]int `json:"facetDistribution"`
+}
+
+func (i *MeilisearchCatalogIndex) searchAudit(ctx context.Context, tenantID int64, cursor auditCursor, facets []string) (meiliAuditPage, int, error) {
+	var page meiliAuditPage
+	req := &meilisearch.SearchRequest{
+		Filter: fmt.Sprintf("tenant_id = %d", tenantID) + cursor.filter,
+		Facets: []string{"tenant_id"}, Limit: auditPageSize, Offset: int64(cursor.offset),
 	}
-	var page struct {
-		Hits   []CatalogSearchDocument `json:"hits"`
-		Facets struct {
-			Tenant map[string]int `json:"tenant_id"`
-		} `json:"facetDistribution"`
+	if facets != nil {
+		req.Facets = facets
+		req.Limit = 1
+		req.AttributesToRetrieve = []string{"id", "tenant_id"}
+	}
+	raw, err := i.client.Index(i.indexName).SearchRawWithContext(ctx, "", req)
+	if err != nil {
+		return page, 0, err
 	}
 	if err := json.Unmarshal(*raw, &page); err != nil {
-		return nil, 0, err
+		return page, 0, err
 	}
-	if page.Hits == nil || page.Facets.Tenant == nil {
-		return nil, 0, errors.New("missing Catalog Meilisearch hits or tenant counts")
+	if page.Hits == nil || page.Facets["tenant_id"] == nil {
+		return page, 0, errors.New("missing Catalog Meilisearch hits or tenant counts")
 	}
-	// Unlike estimatedTotalHits, the tenant facet also counts matches beyond
-	// maxTotalHits. A truncated window must never become a missing-ID report.
-	return page.Hits, page.Facets.Tenant[strconv.FormatInt(tenantID, 10)], nil
+	// The tenant facet also counts matches beyond maxTotalHits.
+	counts := page.Facets["tenant_id"]
+	count := counts[strconv.FormatInt(tenantID, 10)]
+	if facets != nil && (len(page.Hits) != 1 || page.Hits[0].TenantID != tenantID) {
+		return page, 0, errors.New("invalid Catalog partition probe")
+	}
+	if len(counts) > 1 || (len(counts) == 1 && count <= 0) {
+		return page, 0, errors.New("unexpected tenant in Catalog facet counts")
+	}
+	return page, count, nil
 }
 
 func (i *ElasticsearchCatalogIndex) auditPage(ctx context.Context, tenantID int64, cursor auditCursor) ([]CatalogSearchDocument, int, error) {

@@ -25,12 +25,16 @@ type SearchAudit struct {
 }
 
 type auditDifferences struct {
-	Count  int      `json:"count"`
-	Sample []string `json:"sample_ids,omitempty"`
+	Count               int      `json:"count"`
+	WithOutstandingTask int      `json:"with_outstanding_task"`
+	Sample              []string `json:"sample_ids,omitempty"`
 }
 
-func (d *auditDifferences) add(id uuid.UUID) {
+func (d *auditDifferences) add(id uuid.UUID, queued bool) {
 	d.Count++
+	if queued {
+		d.WithOutstandingTask++
+	}
 	// Keep a deterministic sample, including when iterating unmatched IDs.
 	const limit = 10
 	key := id.String()
@@ -54,13 +58,27 @@ func AuditSearch(ctx context.Context, db *gorm.DB, index auditReader, tenantID i
 		return nil, err
 	}
 	report := SearchAudit{TenantID: tenantID, Indexed: len(indexed)}
+	queued := make(map[uuid.UUID]bool)
 	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&models.ProjectionTask{}).Where("tenant_id = ? AND projection IN ? AND status IN ?", tenantID,
-			[]string{"search", "catalog_entries"}, []string{"pending", "processing"}).Count(&report.OutstandingTasks).Error; err != nil {
+		// Count tasks and affected entries separately: multiple writes may
+		// have scheduled work for the same entry.
+		var groups []struct {
+			CatalogEntryID uuid.UUID
+			TaskCount      int64
+		}
+		if err := tx.Model(&models.ProjectionTask{}).Select("catalog_entry_id, COUNT(*) AS task_count").
+			Where("tenant_id = ? AND projection IN ? AND status IN ?", tenantID,
+				[]string{"search", "catalog_entries"}, []string{"pending", "processing"}).
+			Group("catalog_entry_id").Find(&groups).Error; err != nil {
 			return err
 		}
+		for _, group := range groups {
+			report.OutstandingTasks += group.TaskCount
+			queued[group.CatalogEntryID] = true
+		}
 		var entries []models.Entry
-		return tx.Where("tenant_id = ? AND entry_status <> ?", tenantID, models.EntryStatusMerged).
+		return tx.Select("id", "tenant_id", "entry_type", "entry_status", "business_name", "business_description", "governance_status", "visibility", "updated_at").
+			Where("tenant_id = ? AND entry_status <> ?", tenantID, models.EntryStatusMerged).
 			FindInBatches(&entries, auditPageSize, func(batch *gorm.DB, _ int) error {
 				ids := make([]uuid.UUID, len(entries))
 				for j, entry := range entries {
@@ -74,7 +92,7 @@ func AuditSearch(ctx context.Context, db *gorm.DB, index auditReader, tenantID i
 					report.Expected++
 					got, ok := indexed[entry.ID]
 					if !ok {
-						report.Missing.add(entry.ID)
+						report.Missing.add(entry.ID, queued[entry.ID])
 						continue
 					}
 					want, err := json.Marshal(facts[entry.ID].document(entry))
@@ -82,7 +100,7 @@ func AuditSearch(ctx context.Context, db *gorm.DB, index auditReader, tenantID i
 						return err
 					}
 					if got != sha256.Sum256(want) {
-						report.Stale.add(entry.ID)
+						report.Stale.add(entry.ID, queued[entry.ID])
 					}
 					delete(indexed, entry.ID)
 				}
@@ -93,44 +111,65 @@ func AuditSearch(ctx context.Context, db *gorm.DB, index auditReader, tenantID i
 		return nil, fmt.Errorf("read Catalog projection snapshot: %w", err)
 	}
 	for id := range indexed {
-		report.Extra.add(id)
+		report.Extra.add(id, queued[id])
 	}
 	return &report, nil
 }
 
 func readIndexDigests(ctx context.Context, index auditReader, tenantID int64) (map[uuid.UUID][sha256.Size]byte, error) {
 	seen := make(map[uuid.UUID][sha256.Size]byte)
-	var cursor auditCursor
-	total := -1
+	window, total, err := readAuditPages(ctx, index, tenantID, auditCursor{}, -1, seen)
+	if err == nil {
+		return seen, nil
+	}
+	meili, ok := index.(*MeilisearchCatalogIndex)
+	if !ok || window <= 0 {
+		return nil, err
+	}
+	// The first scan hit the configured search window. Discard its prefix:
+	// partitions have their own ordering and must cover the tenant exactly.
+	clear(seen)
+	if err := meili.auditPartitions(ctx, tenantID, total, window, seen); err != nil {
+		return nil, err
+	}
+	return seen, nil
+}
+
+// Return a positive window only for a short page against a stable total.
+// A changed count, invalid ID or provider error must abort the whole audit.
+func readAuditPages(ctx context.Context, index auditReader, tenantID int64, cursor auditCursor, total int, seen map[uuid.UUID][sha256.Size]byte) (int, int, error) {
 	for {
 		page, count, err := index.auditPage(ctx, tenantID, cursor)
 		if err != nil {
-			return nil, fmt.Errorf("read Catalog index at offset %d: %w", cursor.offset, err)
+			return 0, total, fmt.Errorf("read Catalog index at offset %d: %w", cursor.offset, err)
 		}
 		if total == -1 {
 			total = count
 		}
-		if count != total || count < cursor.offset || len(page) != min(auditPageSize, count-cursor.offset) {
-			return nil, fmt.Errorf("incomplete Catalog index scan (offset %d, received %d, total %d, initial %d)", cursor.offset, len(page), count, total)
+		if count != total || count < cursor.offset || len(page) > min(auditPageSize, count-cursor.offset) {
+			return 0, total, fmt.Errorf("incomplete Catalog index scan (offset %d, received %d, total %d, initial %d)", cursor.offset, len(page), count, total)
 		}
 		for _, doc := range page {
 			id, err := uuid.Parse(doc.ID)
 			if err != nil || id == uuid.Nil || id.String() != doc.ID || doc.TenantID != tenantID {
-				return nil, errors.New("unexpected Catalog document identity or tenant")
+				return 0, total, errors.New("unexpected Catalog document identity or tenant")
 			}
 			if _, ok := seen[id]; ok {
-				return nil, errors.New("duplicate Catalog document during scan")
+				return 0, total, errors.New("duplicate Catalog document during scan")
 			}
 			raw, err := json.Marshal(doc)
 			if err != nil {
-				return nil, err
+				return 0, total, err
 			}
 			seen[id] = sha256.Sum256(raw)
 			cursor.after = doc.ID
 		}
+		if len(page) < min(auditPageSize, count-cursor.offset) {
+			return cursor.offset + len(page), total, fmt.Errorf("incomplete Catalog index scan (offset %d, received %d, initial %d)", cursor.offset, len(page), total)
+		}
 		cursor.offset += len(page)
 		if cursor.offset == total {
-			return seen, nil
+			return 0, total, nil
 		}
 	}
 }

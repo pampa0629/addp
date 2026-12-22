@@ -333,7 +333,8 @@ func readSearchFacts(db *gorm.DB, tenantID int64, ids []uuid.UUID) (map[uuid.UUI
 		return db.Where("tenant_id = ? AND catalog_entry_id IN ?", tenantID, ids)
 	}
 	var sources []models.SourceBinding
-	if err := scope().Where("is_current = ?", true).Find(&sources).Error; err != nil {
+	if err := scope().Select("catalog_entry_id", "source_module", "source_identity", "source_status", "observed_snapshot").
+		Where("is_current = ?", true).Find(&sources).Error; err != nil {
 		return nil, fmt.Errorf("read Catalog sources for projection: %w", err)
 	}
 	for _, source := range sources {
@@ -346,7 +347,8 @@ func readSearchFacts(db *gorm.DB, tenantID int64, ids []uuid.UUID) (map[uuid.UUI
 		return nil, fmt.Errorf("read Catalog source for projection: %w", gorm.ErrRecordNotFound)
 	}
 	var links []models.SemanticAssociation
-	if err := scope().Find(&links).Error; err != nil {
+	if err := scope().Select("catalog_entry_id", "semantic_type", "semantic_id", "relation_role", "observed_snapshot").
+		Find(&links).Error; err != nil {
 		return nil, fmt.Errorf("read Catalog semantics for projection: %w", err)
 	}
 	for _, link := range links {
