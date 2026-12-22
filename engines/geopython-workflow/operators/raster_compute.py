@@ -4824,22 +4824,25 @@ def _copy_data_bands(sources, *, tile_options=()):
     output = _numeric_output(sources[0][0], sum(len(indices) for _, indices in sources), tile_options=tile_options)
     destination_index = 0
     for dataset, indices in sources:
+        # A repeated selection reuses the same normalized tile, never a whole band.
+        destinations = {}
         for index in indices:
             destination_index += 1
-            band = output.GetRasterBand(destination_index)
+            destinations.setdefault(index, []).append(output.GetRasterBand(destination_index))
+        for index, bands in destinations.items():
             for x, y, arrays, masks in _blocks(dataset, [index]):
                 values = arrays[0].copy()
                 values[~masks[0]] = np.nan
-                band.WriteRaster(x, y, values.shape[1], values.shape[0], values.tobytes(),
-                                 buf_type=gdal.GDT_Float64)
-    band = None
+                data = values.tobytes()
+                for band in bands:
+                    band.WriteRaster(x, y, values.shape[1], values.shape[0], data, buf_type=gdal.GDT_Float64)
     output.FlushCache()
     return output
 
 
-def _align_tile_options():
-    # GTiff does not require ZSTD support. Choose once for both workspace
-    # files without changing the compression selected by raster_save.
+def _band_copy_tile_options():
+    # GTiff does not require ZSTD support. Only change the temporary compression,
+    # leaving the encoding requested by raster_save independent.
     options = gdal.GetDriverByName('GTiff').GetMetadataItem(gdal.DMD_CREATIONOPTIONLIST)
     if options and ET.fromstring(options).find("./Option[@name='COMPRESS']/Value[.='ZSTD']") is not None:
         return ('COMPRESS=ZSTD', 'INTERLEAVE=BAND', 'ZSTD_LEVEL=3')
@@ -4852,7 +4855,7 @@ def raster_align(input_raster, reference_raster, resampling='nearest'):
     _grid(reference)
     algorithm = _algorithm(resampling)
     indices = _data_indices(dataset)
-    options = _align_tile_options()
+    options = _band_copy_tile_options()
     source = _copy_data_bands([(dataset, indices)], tile_options=options)
     dataset = None
     output = _numeric_output(reference, source.RasterCount, tile_options=options)
@@ -4906,7 +4909,8 @@ def raster_update(input_raster, update_raster):
 def raster_stack(input_raster, other_raster):
     dataset, other = _open(input_raster), _open(other_raster)
     _require_same_grid(dataset, other)
-    output = _copy_data_bands([(dataset, _data_indices(dataset)), (other, _data_indices(other))])
+    output = _copy_data_bands([(dataset, _data_indices(dataset)), (other, _data_indices(other))],
+                              tile_options=_band_copy_tile_options())
     path = output.GetDescription()
     output = None
     return _raster(path)
@@ -4923,7 +4927,7 @@ def raster_select_bands(input_raster, bands, color_model='multispectral'):
         raise ValueError('Unsupported color_model')
     if color_model == 'rgb' and len(bands) != 3:
         raise ValueError('RGB requires exactly three data bands')
-    output = _copy_data_bands([(dataset, bands)])
+    output = _copy_data_bands([(dataset, bands)], tile_options=_band_copy_tile_options())
     if color_model == 'rgb':
         for index, interpretation in enumerate((gdal.GCI_RedBand, gdal.GCI_GreenBand, gdal.GCI_BlueBand), 1):
             output.GetRasterBand(index).SetColorInterpretation(interpretation)
