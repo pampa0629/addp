@@ -3279,6 +3279,47 @@ class SelectModuleGateTest(unittest.TestCase):
             (self.repository / consumer).unlink()
             self.assertEqual(all_cases, set(MODULE.select_mysql_cases(self.repository, self.push(store))))
 
+    def test_mysql_plugin_inputs_follow_both_trees(self):
+        script = "scripts/test/common-mysql-data-protection-gate.sh"
+        self.write(script, (SCRIPT.parents[2] / script).read_text())
+        independent = {"platform-inference-install", "platform-projection-store",
+                       "platform-cleanup-results", "platform-database"}
+        roots = {"inference/backend/cmd/server"}.union(*(MODULE.MYSQL_TEST_PACKAGES[k] for k in independent))
+        for root in roots:
+            self.write(root + "/entry.go", 'import "github.com/addp/common/client"\n')
+        plugin = "common/engine/plugins/shared/mysql_compatible_query_read_set.go"
+        self.write("common/client/client.go", 'import "github.com/addp/common/engine/plugin"\n')
+        self.base = self.commit(plugin, "package shared")["ADDP_CI_HEAD"]
+        self.write("system/backend/internal/config/config.go")
+        self.write("common/engine/plugins/doris/plugin.go")
+        self.write("common/engine/plugins/starrocks/plugin.go")
+        event = self.commit(plugin, "package shared // session")
+        full = set(MODULE.MYSQL_TEST_PACKAGES)
+        for env in (event, event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base},
+                    event | {"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base}):
+            self.assertEqual(full - independent, set(MODULE.select_mysql_cases(self.repository, env)))
+        for extra in ({"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_FORCE": "true"},
+                      {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": "0" * 40}):
+            self.assertEqual(full, set(MODULE.select_mysql_cases(self.repository, event | extra)))
+        self.write("common/cleanup/result_mysql_test.go")
+        mixed = self.commit("inference/backend/internal/repository/db.go")
+        self.assertEqual(full - {"platform-projection-store", "platform-database"},
+                         set(MODULE.select_mysql_cases(self.repository, mixed)))
+        self.assertEqual(full, set(MODULE.select_mysql_cases(self.repository, self.commit("common/schema/table.go"))))
+        # An indirect import can be added or removed outside the plugin diff.
+        bridge = "common/client/client.go"
+        self.base = self.head
+        self.write(bridge, 'import _ "github.com/addp/common/engine/plugins/builtin/all"\n')
+        with_import = self.commit(plugin, "package shared // new")
+        self.assertEqual(full, set(MODULE.select_mysql_cases(self.repository, with_import)))
+        self.base = self.head
+        self.assertEqual(full, set(MODULE.select_mysql_cases(self.repository, self.commit(plugin, "package shared"))))
+        self.write(bridge, 'import "github.com/addp/common/engine/plugin"\n')
+        self.base = self.commit_files(self.repository)
+        self.write("common/cleanup/special_test.go", 'import "github.com/addp/common/engine/plugins/shared"\n')
+        self.base = self.commit_files(self.repository)
+        self.assertEqual(full, set(MODULE.select_mysql_cases(self.repository, self.commit(plugin, "package shared // test"))))
+
     def test_mysql_selector_body_is_private_to_its_command(self):
         source = SCRIPT.read_text()
         self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]

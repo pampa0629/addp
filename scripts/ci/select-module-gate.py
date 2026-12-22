@@ -2527,6 +2527,54 @@ def select_mysql_cases(repository: Path, environment: dict[str, str]) -> list[st
     ):
         return list(inputs)
     selected = set()
+    # These standalone MySQL suites compile only Common, Gateway and
+    # Inference. Other suites load builtins (including through test imports).
+    plugin_inputs = {path for path in files if path in {
+        "common/engine/plugins/starrocks/plugin.go", "common/engine/plugins/doris/plugin.go",
+        "common/engine/plugins/shared/mysql_compatible_query_read_session.go",
+        "common/engine/plugins/shared/mysql_compatible_query_read_set.go",
+    }}
+    if plugin_inputs and not (environment.get("ADDP_CI_EVENT") == "push"
+                              and not environment.get("ADDP_CI_BEFORE", "").strip("0")):
+        groups = {"platform-inference-install", "platform-projection-store",
+                  "platform-cleanup-results", "platform-database"}
+        roots = {"inference/backend/cmd/server"}.union(*(MYSQL_TEST_PACKAGES[k] for k in groups))
+        # Union both revisions and all build tags. Follow production imports
+        # transitively, but go test compiles test files only in the named roots.
+        revisions = (merge_base(repository, base, head), head)
+        refs = subprocess.run([
+            "git", "grep", "-z", "-o", "-E", "github[.]com/addp/[[:alnum:]_./-]+",
+            *revisions, "--", "common/*.go", "gateway/*.go", "inference/backend/*.go",
+        ], cwd=repository, capture_output=True, text=True)
+        if refs.returncode not in (0, 1):
+            raise SelectionError("cannot determine MySQL plugin consumers")
+        imports = {}
+        observed = set()
+        for row in refs.stdout.splitlines():
+            filename, reference = row.split("\0")
+            revision, _, path = filename.partition(":")
+            owner = path.rpartition("/")[0]
+            if path.endswith("_test.go") and owner not in roots:
+                continue
+            observed.add((revision, owner))
+            dependency = reference.removeprefix("github.com/addp/")
+            if dependency.startswith("inference/"):
+                dependency = "inference/backend/" + dependency.removeprefix("inference/")
+            imports.setdefault(owner, set()).add(dependency)
+        pending = roots.copy()
+        seen = set()
+        while pending:
+            package = pending.pop()
+            if package.startswith("common/engine/plugins/") or not package.startswith(
+                ("common/", "gateway/", "inference/backend/")
+            ):
+                break
+            seen.add(package)
+            pending.update(imports.get(package, set()) - seen)
+        else:
+            if all((rev, root) in observed for rev in revisions for root in roots):
+                selected.update(inputs.keys() - groups)
+                files = [path for path in files if path not in plugin_inputs]
     # Only these cases build projectionstore, directly or via Manager and
     # the protection owners. Do not discard any other path in a mixed change.
     projection = {path for path in files if not path.endswith("_test.go") and
