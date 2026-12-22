@@ -28,7 +28,11 @@ AgentRun 保存可恢复的运行事实。AG-UI 描述单次协议调用。消�
 
 **计划投影**　Runtime 私有 `write_todos` 复用 Harness TodoListMiddleware。每次模型响应至多更新一次，最多 12 条。content 非空且不超过 300 字符，status 限 pending/in_progress/completed。遵守[同批顺序与预检优先级](addp智能体Tool开放规范.md#七错误与安全)。
 
-Activity `addp-plan` 以 `{agent_run_id, todos}` 替换当前计划，安全事件与 `presentation_ref` 保留当时快照，刷新、回放同源。同一 Run 恢复只取已提交消息中的最近快照，重新校验上限，不存 LangGraph 私有消息、隐藏推理或完整 state。暂停、恢复或终态不自动勾选。标题须区分模型自报进度与正式执行、预检。计划不能证明业务成功、资源事实或审批。成果侧栏只索引既有 A2UI 成果和 ResultRef，排除计划及 Interaction，不另建 Artifact。
+Activity `addp-plan` 携带 `{agent_run_id, todos}`。同一回复原位更新 `presentation_ref`，历史消息保留各自快照。安全事件按顺序记录更新，刷新与回放不改写历史。
+
+[运行详情、交互恢复和失败重试](../../agent/backend/services/plans.py)按当前用户、租户和 AgentRun 从 `run_events` 读取 `activityType=addp-plan` 的 `ACTIVITY_SNAPSHOT`，取已提交事件中 `sequence` 最大的一条。无记录返回空计划，载荷归属不符或条目校验失败则拒绝，不从消息正文、旧快照或框架状态补取。
+
+不保存 LangGraph 私有消息、隐藏推理或完整 state。暂停、恢复和终态不自动勾选。标题区分模型自报进度与正式执行、预检。计划不能证明业务成功、资源事实或审批。成果侧栏只索引 A2UI 成果和 ResultRef，排除计划及 Interaction，不另建 Artifact。
 
 ### 3.1 身份
 
