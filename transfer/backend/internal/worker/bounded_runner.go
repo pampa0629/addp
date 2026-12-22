@@ -56,20 +56,20 @@ func (r *BoundedRunner) Run(ctx context.Context, canClaim func() bool) {
 	workers.Wait()
 }
 
-func (r *BoundedRunner) claimNext(ctx context.Context, workerID string) func() {
+func (r *BoundedRunner) claimNext(ctx context.Context, workerID string) (func(), error) {
 	execution, lease, err := r.tasks.ClaimNextBoundedExecution(ctx, workerID, r.config.LeaseDuration)
 	if err != nil {
 		if ctx.Err() == nil {
 			r.logger.Error("claim bounded execution failed", "worker_id", workerID, "error", err)
 		}
-		return nil
+		return nil, err
 	}
 	if execution == nil || lease == nil {
-		return nil
+		return nil, nil
 	}
 	return func() {
 		r.executeClaimed(ctx, uint(execution.ID), *lease)
-	}
+	}, nil
 }
 
 func (r *BoundedRunner) executeClaimed(ctx context.Context, executionID uint, lease commonExecution.Lease) {
