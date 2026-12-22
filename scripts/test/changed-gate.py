@@ -1271,7 +1271,7 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
     def online_contracts(changed: set[str]) -> str:
         if source in changed and changed <= {source, cases} and modified_only() and raster_body_only(
             changed, {"raster_info", "raster_clip", "raster_mosaic", "raster_align",
-                      "raster_stack", "raster_select_bands"},
+                      "raster_stack", "raster_select_bands", "raster_update"},
             {"_warp_dataset", "_warp", "_raster_extent", "_clip_outside", "_mosaic_masked_source",
              "_numeric_output", "_copy_data_bands", "_align_tile_options", "_band_copy_tile_options"}, grid=True,
         ):

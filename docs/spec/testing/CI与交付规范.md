@@ -163,7 +163,7 @@ Online聚合只沿Make依赖图串行复用分发／选择／栅格血缘观察�
 
 GeoPython使用现有公开 `ubuntu-24.04` 四CPU Runner（[规格](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)），不升规格或预算。完整pytest收集集合与串行相同、每例执行一次，NetCDF前置子集仍独立；pytest-xdist只为测试依赖，Worker独立临时目录／动态端口，无共享可变文件或产品服务。`--max-worker-restart=0` 禁崩溃重启，失败／不完整均阻断，不放宽资源／像元／耗时／清理；产品Gunicorn仍单Worker，本地优化与Linux完整Job证据分开。
 
-PR 或主线推送仅修改 GeoPython 栅格信息、裁剪、镶嵌、对齐、波段堆叠或选带的函数体、已登记的分块及临时压缩辅助函数和配套用例时，Platform 在预检后验证栅格工作流和容量契约。共享辅助函数有多个调用者，独立 GeoPython 仍执行 NetCDF 和完整 GDAL 回归。公开签名、注册、共享夹具或其他文件变化不适用此专项。仅原地修改 `raster_compute.py` 及其测试文件中的一项或两项，且基线与待测树均无前端直接引用时，跳过独立前端登记。
+PR 或主线推送仅修改 GeoPython 栅格信息、裁剪、镶嵌、对齐、波段堆叠、选带或局部更新（`raster_update`）的函数体、已登记的分块及临时压缩辅助函数和配套用例时，Platform 在预检后验证栅格工作流和容量契约。共享辅助函数有多个调用者，独立 GeoPython 仍执行 NetCDF 和完整 GDAL 回归。公开签名、注册、共享夹具或其他文件变化不适用此专项。仅原地修改 `raster_compute.py` 及其测试文件中的一项或两项，且基线与待测树均无前端直接引用时，跳过独立前端登记。
 
 PR 或主线推送仅修改已有的 `engines/geopython-workflow/test_online_raster_fixture.py` 时，Platform 保留预检与 Online 登记，GDAL 运行该文件及导入其夹具的 `test_raster_image_export.py`。Execution 按 Make 依赖运行实际读取者，无法确认时执行完整入口。前端无直接引用时免登记。GeoPython 根目录测试仅在确认 Dockerfile 未复制时排除镜像构建，累计范围内的运行时代码仍须构建。混合改动、增删、无有效基线、定时及手工触发保留原有平台与 GDAL 验证范围。
 

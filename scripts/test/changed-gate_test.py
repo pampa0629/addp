@@ -1254,7 +1254,7 @@ class ChangedGateTest(unittest.TestCase):
         code = "def _focal_moments(x): return x\n"
         focal = "def _focal_kernel_sum(x): return x+1\ndef _focal_moments(x): return _focal_kernel_sum(x)\n"
         grid = "".join(f"def raster_{name}(x): return x\n"
-                       for name in ("info", "clip", "mosaic", "align", "stack", "select_bands"))
+                       for name in ("info", "clip", "mosaic", "align", "stack", "select_bands", "update"))
         grid += "def _align_tile_options(): return ()\n"
         tiles = ("_BAND_TILE_OPTIONS = ('COMPRESS=DEFLATE',)\ndef _warp(x): return x\n"
                  + grid.replace("clip(x): return x", "clip(x): return _warp(x)"))
@@ -1263,6 +1263,7 @@ class ChangedGateTest(unittest.TestCase):
                  .replace("select_bands(x): return x", "select_bands(x): return _copy_data_bands(x)")
                  .replace("align(x): return x", "align(x): return _band_copy_tile_options()")
                  + "def _copy_data_bands(x): return x\n")
+        updated = bands.replace("update(x): return x", "update(x): return _band_copy_tile_options()")
         code += grid
         focal += grid
         roles = ('var icebergApplicantPermissions = []string{\n\t"meta.read",\n}\n'
@@ -1274,6 +1275,9 @@ class ChangedGateTest(unittest.TestCase):
         raster = {source: focal, tests: "def test_focal(): pass\n"}
         out = self.repository / ".git" / "scope"
         for changes, expected in (
+            ({source: code.replace(grid, updated), tests: "def test_update(): pass\n"}, "raster-grid"),
+            ({source: code.replace(grid, updated.replace("update(x)", "update(x, mask)"))}, ""),
+            ({source: code.replace(grid, updated), "other.py": "pass\n"}, ""),
             ({source: code.replace(grid, bands),
               tests: "@pytest.mark.parametrize('i', [1, 2])\ndef test_stack(i): pass\n"}, "raster-grid"),
             ({source: code.replace(grid, bands.replace("stack(x)", "stack(x, y)"))}, ""),
