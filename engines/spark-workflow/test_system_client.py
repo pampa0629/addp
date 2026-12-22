@@ -55,7 +55,7 @@ class SystemClientTest(unittest.TestCase):
             self.assertEqual(redeem_iceberg_page(7, 'execution', 'once'), {'lease': 'ok'})
             self.assertEqual(post.call_args.kwargs['json'], {
                 'execution_id': 'execution', 'reference': 'once', 'owner_client_id': 'addp-develop',
-                'supports_field_selection': True, 'max_filter_groups': 2**31 - 1})
+                'supports_field_selection': True, 'supports_aggregation': True, 'max_filter_groups': 2**31 - 1})
 
     def test_execution_access_is_bound_to_exact_execution_source_and_consumer(self):
         execution = '9a21ab1a-2900-42a5-ae91-821339b3fcdd'

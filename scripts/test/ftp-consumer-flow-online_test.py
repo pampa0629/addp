@@ -411,7 +411,7 @@ class FTPConsumerTest(unittest.TestCase):
             self.assertEqual(gate._parse_stage_report('scenario', stdout.getvalue()), archived)
 
     def test_ftp_tables_recheck_original_locators_after_withdrawal_and_expiry(self):
-        for fault in ('none', 'expired transfer', 'wrong bytes', 'never expired', 'leaked preview',
+        for fault in ('none', 'inventory failed', 'expired transfer', 'wrong bytes', 'never expired', 'leaked preview',
                       'metadata rows', 'future bytes', 'future transferred', 'root still active'):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as root:
                 client = FakeClient()
@@ -451,21 +451,36 @@ class FTPConsumerTest(unittest.TestCase):
                     self.assertEqual(row['expiry_mode'], 'at_time')
                     expired.append(issuer.grants.pop(row['request_id']))
 
-                def scan(consumer, engine, directories, depth, timeout):
-                    if directories == ['examples']:
-                        return 'scan'
+                scans = []
+
+                def start_scan(body):
+                    expected = dict(engine_id=17, scan_depth='deep', trigger_type='manual', force=True)
+                    if not scans:
+                        self.assertEqual(body, expected)
+                        self.assertFalse(grants)
+                        exact.grant.assert_not_called()
+                        return
                     self.assertEqual(len(grants), 3)
                     self.assertIn(grants[2]['request_id'], issuer.grants)
                     path, = data.glob('engine-*/*.json')
-                    self.assertEqual((directories, depth), ([path.parent.name], 'deep'))
+                    self.assertEqual(body, dict(expected, catalog_paths=[path.parent.name]))
                     self.assertEqual(json.loads(path.read_bytes()), M.SEED.ROWS)
                     name = str(path.relative_to(data))
                     client.items.append(dict(client.items[1], id=999, full_name=name,
                                              fingerprint=hashlib.sha256(f'17:{name}'.encode()).hexdigest()))
-                    return 'future-scan'
 
                 def request(method, url, statuses, *a, **kw):
                     nonlocal transfers
+                    if url == '/api/v1/meta/scan/run/manual':
+                        self.assertEqual((method, statuses), ('POST', (201,)))
+                        start_scan(*a)
+                        scans.append(str(M.uuid.uuid4()))
+                        return SimpleNamespace(payload=dict(execution_id=scans[-1]))
+                    if url.startswith('/api/v1/meta/executions/'):
+                        self.assertEqual((method, url), ('GET', '/api/v1/meta/executions/' + scans[-1]))
+                        status = 'failed' if fault == 'inventory failed' else 'success'
+                        return SimpleNamespace(payload=dict(execution_id=scans[-1], status=status,
+                                                            scan_context=dict(scan_depth='deep')))
                     if '/api/v1/manager/' in url:
                         urls.append((url, statuses))
                     future = 'item_id%3D999' in url
@@ -488,7 +503,7 @@ class FTPConsumerTest(unittest.TestCase):
                 client.request = request
                 client.bad_download = fault == 'wrong bytes'
                 with patch.object(M.SUPPORT, 'required_environment', return_value=root), \
-                     patch.object(M.SUPPORT, 'GatewayClient', return_value=issuer), patch.object(M, 'scan_scope', scan), \
+                     patch.object(M.SUPPORT, 'GatewayClient', return_value=issuer), \
                      patch.object(M.API, 'wait_manager_read_boundary'), patch.object(M, 'source_read_control') as control, \
                      patch.object(M.REGISTRATION, 'ExactFileMetadataGrants', return_value=exact), \
                      patch.object(M, 'owned_ftp_fixture', return_value=Path(root)), patch.object(M.time, 'sleep', expire), \
@@ -509,7 +524,7 @@ class FTPConsumerTest(unittest.TestCase):
                             self.assertTrue(row['node_recursive'])
                             self.assertEqual(row['catalog_path']['segments'], [dict(term='root', kind='root', name='')])
                         self.assertEqual(expired, [grants[0], grants[3]])
-                        self.assertEqual(result['future']['scan'], 'future-scan')
+                        self.assertEqual(scans, [result['scan'], result['future']['scan']])
                         for sample in result['samples'] + [result['future']]:
                             expected = [200, 200 if sample['format'] == 'csv' else 403, 200, 403]
                             self.assertEqual([sample[k]['download'] for k in
@@ -526,7 +541,12 @@ class FTPConsumerTest(unittest.TestCase):
                     else:
                         with self.assertRaises(M.SuiteError):
                             M.verify_ftp_table_grants(client, 2, 17, 60)
-                    exact.cleanup.assert_called()
+                    if fault == 'inventory failed':
+                        self.assertEqual(len(scans), 1)
+                        exact.grant.assert_not_called()
+                        self.assertFalse(grants)
+                    else:
+                        exact.cleanup.assert_called()
                     self.assertFalse(issuer.grants)
                     self.assertFalse(list(data.iterdir()))
 
@@ -1163,6 +1183,10 @@ class FTPConsumerTest(unittest.TestCase):
                 return SimpleNamespace(payload={'execution_id': identifier} if method == 'POST' else
                                        {'execution_id': identifier, 'status': 'success', 'scan_context': {'scan_depth': observed_depth}})
             client = SimpleNamespace(request=request)
+            for empty in (None, []):
+                with self.assertRaises(M.SuiteError):
+                    M.scan_scope(client, 17, empty, 'basic', 30)
+            self.assertFalse(calls)
             if observed_depth == 'basic':
                 self.assertEqual(M.scan_scope(client, 17, ['models/3ds'], 'basic', 30), identifier)
             else:

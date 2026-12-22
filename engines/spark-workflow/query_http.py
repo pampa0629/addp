@@ -20,7 +20,7 @@ from flask import jsonify, request
 import httpx
 import requests
 
-from iceberg_driver import lease_fields
+from iceberg_driver import lease_fields, lease_measures
 from query_guard import MAX_QUERY_BYTES
 from query_messages import MESSAGES, message
 from query_process import QueryDriverError, PreparedDriver, run_driver
@@ -258,6 +258,8 @@ def _iceberg_result(result, lease, limit):
         raise QueryRequestError('query_result_invalid', 502)
 
     expected_keys = {'query', 'has_more', 'table_uuid', 'version'}
+    if 'aggregate' in lease:
+        expected_keys.add('applied_measures')
     if 'filter' in lease:
         expected_keys.add('applied_groups')
     if (not isinstance(result, dict) or set(result) != expected_keys
@@ -276,6 +278,22 @@ def _iceberg_result(result, lease, limit):
                 invalid()
     query = _http_result(result['query'], limit, iceberg=True)
     fields = query['fields']
+    if 'aggregate' in lease:
+        measures, _ = lease_measures(lease)
+        receipts = result['applied_measures']
+        if (limit != 1 or result['has_more'] or len(query['rows']) != 1 or not isinstance(receipts, list)
+                or len(receipts) != len(measures) or len(fields) != len(measures)):
+            invalid()
+        for field, receipt, measure in zip(fields, receipts, measures):
+            expected = {'op': measure['op'], 'alias': measure['alias']}
+            if 'field' in measure:
+                expected['field_id'] = measure['field']['field_id']
+            nullable = measure['op'] in ('min', 'max')
+            if (receipt != expected or type(receipt.get('field_id', 0)) is not int or 'iceberg' in field
+                    or field['name'] != measure['alias'] or field['nullable'] != nullable
+                    or field['type'] != (measure['field']['type'] if nullable else 'bigint')):
+                invalid()
+        return dict(result, query=query)
     selection = lease_fields(lease)
     if len(fields) != len(selection):
         invalid()
