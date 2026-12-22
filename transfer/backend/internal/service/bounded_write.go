@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"github.com/addp/common/execution"
 	"github.com/addp/transfer/internal/executor"
 	"github.com/addp/transfer/internal/planner"
+	"github.com/addp/transfer/internal/repository"
 )
 
 type executionStopKey struct{}
@@ -24,21 +26,86 @@ func WithBoundedStop(ctx context.Context, stop context.CancelFunc) context.Conte
 	return context.WithValue(ctx, executionStopKey{}, stop)
 }
 
-func (s *ExecutionEngineService) authorizeBoundedTarget(ctx context.Context, run *execution.TaskExecution, spec planner.TableExportTaskSpec) (context.Context, func(), error) {
+// The poller must not extend a guarded lease while the initial check is
+// outstanding. Reuse the live attempt's serialized check and original grants.
+type boundedRenewal struct {
+	mu    sync.Mutex
+	check func(context.Context) error
+}
+type renewalKey struct{}
+
+func WithBoundedRenewal(ctx context.Context) (context.Context, func() bool) {
+	gate := &boundedRenewal{}
+	return context.WithValue(ctx, renewalKey{}, gate), func() bool {
+		gate.mu.Lock()
+		check := gate.check
+		gate.mu.Unlock()
+		return check != nil && check(ctx) == nil && ctx.Err() == nil
+	}
+}
+
+func (s *TaskService) CheckBoundedClaim(ctx context.Context, run *execution.TaskExecution) (*time.Time, error) {
+	if s == nil || s.executionEngine == nil {
+		return nil, errors.New("bounded execution engine is required")
+	}
+	return s.executionEngine.CheckBoundedClaim(ctx, run)
+}
+
+// Only standalone table transfers use the pending check. Parent executions,
+// replay and protected exports retain their own authorization protocols.
+func (s *ExecutionEngineService) CheckBoundedClaim(ctx context.Context, run *execution.TaskExecution) (*time.Time, error) {
+	if run.Source != execution.ModuleTransfer || run.SourceTaskID == nil || run.ParentExecutionID != nil || isReplayExecutionConfig(run.ExecutionConfig) {
+		return nil, nil
+	}
+	source, _ := run.ExecutionConfig["source"].(map[string]any)
+	target, _ := run.ExecutionConfig["target"].(map[string]any)
+	if source["representation"] != "native" || target["representation"] != "native" {
+		return nil, nil
+	}
+	spec, err := planner.ParseTableExportTaskSpec(run.ExecutionConfig, 1)
+	if err != nil {
+		return nil, err
+	}
+	if len(spec.Source.ProtectionChoices) > 0 {
+		return nil, nil
+	}
+	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, check, err := s.boundedWriteRequest(bounded, run, spec)
+	if err != nil || check == nil {
+		return nil, err
+	}
+	req.Preflight = true
+	result, err := check(bounded, req)
+	if err != nil {
+		var api *client.TenantAPIError
+		if errors.As(err, &api) && api.StatusCode == http.StatusForbidden && api.ErrorCode == client.TransferClaimDeniedCode {
+			return nil, repository.ErrBoundedClaimDenied
+		}
+		return nil, err
+	}
+	if result.ObservedAt.IsZero() || !result.ExpiresAt.After(result.ObservedAt) || result.ExpiresAt.Sub(result.ObservedAt) > 30*time.Second || result.ObservationTag != "" || !reflect.DeepEqual(result.Plan, client.TransferWritePlan{}) {
+		return nil, errors.New("invalid bounded admission window")
+	}
+	return &result.ExpiresAt, nil
+}
+
+func (s *ExecutionEngineService) boundedWriteRequest(ctx context.Context, run *execution.TaskExecution, spec planner.TableExportTaskSpec) (client.TransferTableWriteRequest, writeCheck, error) {
+	var req client.TransferTableWriteRequest
 	if spec.Target.Representation != "native" {
-		return ctx, func() {}, nil
+		return req, nil, nil
 	}
 	ref, err := spec.Target.EngineRef()
 	if err != nil || s.systemRuntime == nil || run == nil || run.TenantID <= 0 {
-		return ctx, nil, errors.New("bounded target requires a System descriptor")
+		return req, nil, errors.New("bounded target requires a System descriptor")
 	}
 	runtime := s.systemRuntime.WithTenantID(uint(run.TenantID))
 	descriptor, err := runtime.GetEngineRuntimeDescriptor(ctx, ref.ID)
 	if err != nil {
-		return ctx, nil, fmt.Errorf("resolve bounded target: %w", err)
+		return req, nil, fmt.Errorf("resolve bounded target: %w", err)
 	}
 	if descriptor.ID != ref.ID || descriptor.EngineType == "" {
-		return ctx, nil, plugin.ErrBoundedTargetChanged
+		return req, nil, plugin.ErrBoundedTargetChanged
 	}
 	var term string
 	switch descriptor.EngineType {
@@ -47,16 +114,34 @@ func (s *ExecutionEngineService) authorizeBoundedTarget(ctx context.Context, run
 	case "mysql":
 		term = "database"
 	default:
-		return ctx, func() {}, nil
+		return req, nil, nil
 	}
 	parent, err := spec.Target.ParentResourceLocator()
-	lease, ok := execution.LeaseFromContext(ctx)
-	if err != nil || !ok || lease.ExecutionID != run.ExecutionID || lease.TenantID != run.TenantID || lease.Attempt != run.Attempt || descriptor.Version <= 0 {
-		return ctx, nil, errors.New("missing current bounded target lease or version")
+	if err != nil || descriptor.Version <= 0 {
+		return req, nil, plugin.ErrBoundedTargetChanged
 	}
-	req := client.TransferTableWriteRequest{ExecutionID: lease.ExecutionID, Attempt: lease.Attempt, LeaseToken: lease.Token, EngineVersion: descriptor.Version,
+	req = client.TransferTableWriteRequest{ExecutionID: run.ExecutionID, EngineVersion: descriptor.Version,
 		Target: plugin.TabularItemPath(ref.ID, term, strings.TrimSpace(parent.LastSegment()), strings.TrimSpace(spec.Target.Name))}
-	return watchTransferWrites(ctx, req, runtime.CheckTransferTableWrite, 10*time.Second)
+	return req, runtime.CheckTransferTableWrite, nil
+}
+
+func (s *ExecutionEngineService) authorizeBoundedTarget(ctx context.Context, run *execution.TaskExecution, spec planner.TableExportTaskSpec) (context.Context, func(), error) {
+	req, check, err := s.boundedWriteRequest(ctx, run, spec)
+	if err != nil {
+		return ctx, nil, err
+	}
+	if check == nil {
+		if ctx.Value(renewalKey{}) != nil {
+			return ctx, nil, plugin.ErrBoundedTargetChanged
+		}
+		return ctx, func() {}, nil
+	}
+	lease, ok := execution.LeaseFromContext(ctx)
+	if !ok || lease.ExecutionID != run.ExecutionID || lease.TenantID != run.TenantID || lease.Attempt != run.Attempt {
+		return ctx, nil, errors.New("missing current bounded target lease")
+	}
+	req.Attempt, req.LeaseToken = lease.Attempt, lease.Token
+	return watchTransferWrites(ctx, req, check, 10*time.Second)
 }
 
 type writeCheck func(context.Context, client.TransferTableWriteRequest) (client.TransferWriteDecision, error)
@@ -128,6 +213,11 @@ func watchTransferWrites(parent context.Context, req client.TransferTableWriteRe
 	if err := refresh(ctx); err != nil {
 		stop()
 		return parent, nil, err
+	}
+	if gate, ok := parent.Value(renewalKey{}).(*boundedRenewal); ok {
+		gate.mu.Lock()
+		gate.check = refresh
+		gate.mu.Unlock()
 	}
 	w := &plugin.BoundedWrite{Target: req.Target, Version: req.EngineVersion, Mode: req.Original.Mode, OriginalDigest: req.Original.OriginalDigest, Recheck: refresh}
 	go func() {

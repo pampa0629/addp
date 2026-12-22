@@ -18,6 +18,7 @@ import (
 	"github.com/addp/common/models"
 	"github.com/addp/transfer/internal/executor"
 	"github.com/addp/transfer/internal/planner"
+	"github.com/addp/transfer/internal/repository"
 	"github.com/google/uuid"
 )
 
@@ -183,5 +184,73 @@ func TestOrchestratedTableTarget(t *testing.T) {
 	run.Source = execution.ModuleTransfer
 	if _, scoped, err := orchestratedTableTarget(ctx, run, spec); err != nil || scoped {
 		t.Fatal("changed ordinary execution", err)
+	}
+}
+
+func TestBoundedClaimRequiresExplicitTaskDenial(t *testing.T) {
+	for _, test := range []struct {
+		status int
+		code   string
+		denied bool
+	}{
+		{403, client.TransferClaimDeniedCode, true}, {403, "", false}, {429, client.TransferClaimDeniedCode, false}, {503, "", false}, {401, "", false}, {200, "", false},
+	} {
+		var calls atomic.Int32
+		server := authtest.NewExecutionServiceServer(t, "7", "addp-transfer", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/system/runtime/engine-descriptors/2":
+				json.NewEncoder(w).Encode(models.EngineRuntimeDescriptor{ID: 2, EngineType: "postgresql", Version: 3})
+			case "/api/v1/system/engine-access/write-checks/transfer-table":
+				calls.Add(1)
+				var got client.TransferTableWriteRequest
+				if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&got) != nil || !got.Preflight || got.ExecutionID != "pending" || got.Original != nil || got.LeaseToken != "" || got.Attempt != 0 || got.EngineVersion != 3 {
+					t.Error("wrong preflight")
+				}
+				w.WriteHeader(test.status)
+				if test.status != 200 {
+					json.NewEncoder(w).Encode(map[string]string{"error_code": test.code})
+					return
+				}
+				now := time.Now()
+				json.NewEncoder(w).Encode(client.TransferWriteDecision{ObservedAt: now, ExpiresAt: now.Add(10 * time.Second)})
+			default:
+				t.Error("unexpected credential or data request", r.URL.Path)
+			}
+		}), "addp_at_role_service")
+		s := ExecutionEngineService{systemRuntime: client.NewSystemServiceClient(server.URL, roleTestTokens{}, server.Client())}
+		run := &execution.TaskExecution{ExecutionID: "pending", Source: "transfer", TenantID: 7, SourceTaskID: execution.NewSourceTaskIDFromUint(1), TriggerType: "manual", ExecutionConfig: validOverridableTargetTransferTaskConfig()}
+		until, err := s.CheckBoundedClaim(t.Context(), run)
+		server.Close()
+		if calls.Load() != 1 || errors.Is(err, repository.ErrBoundedClaimDenied) != test.denied || (err == nil) != (test.status == 200) || (until != nil) != (test.status == 200) {
+			t.Fatalf("status %d code %q calls %d err %v", test.status, test.code, calls.Load(), err)
+		}
+	}
+}
+
+func TestBoundedRenewalNeedsLiveOriginalGrant(t *testing.T) {
+	owner, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	gate, renew := WithBoundedRenewal(owner)
+	if renew() {
+		t.Fatal("renewed before initial authorization")
+	}
+	var calls atomic.Int32
+	ctx, stop, err := watchTransferWrites(WithBoundedStop(gate, cancel), client.TransferTableWriteRequest{}, func(ctx context.Context, req client.TransferTableWriteRequest) (client.TransferWriteDecision, error) {
+		n := calls.Add(1)
+		if n > 1 && (req.Original == nil || req.Original.Grants["insert"] != "grant-id" || req.ObservationTag != "test-observation") {
+			t.Error("renewal switched grant")
+		}
+		result := testDecision(30 * time.Second)
+		if n > 2 {
+			result.Plan.Grants["insert"] = "different"
+		}
+		return result, nil
+	}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if !renew() || renew() || ctx.Err() == nil || owner.Err() == nil || renew() || calls.Load() != 3 {
+		t.Fatal("renewal did not stop with original grant")
 	}
 }

@@ -566,6 +566,11 @@ func respondIAMError(c *gin.Context, err error) {
 	messageID := sysi18n.MsgInternalError
 	var errorCode *string
 	switch {
+	case errors.Is(err, engineaccess.ErrTransferClaimDenied):
+		status = http.StatusForbidden
+		messageID = commoni18n.MsgForbidden
+		code := client.TransferClaimDeniedCode
+		errorCode = &code
 	case errors.Is(err, engineaccess.ErrAuthorizationFactsUnavailable):
 		status = http.StatusServiceUnavailable
 		messageID = sysi18n.MsgAuthorizationFactsUnavailable

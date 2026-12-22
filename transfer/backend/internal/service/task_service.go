@@ -55,6 +55,7 @@ type CaptureControl interface {
 type SchemaChangeInspector func(context.Context, planner.DatabaseCDCTaskSpec, planner.DatabaseCDCBindings, []string) ([]models.SchemaChangeField, error)
 
 type TaskExecutionEngine interface {
+	CheckBoundedClaim(context.Context, *commonExecution.TaskExecution) (*time.Time, error)
 	ExecuteExecution(ctx context.Context, executionID uint) error
 	PrepareReplayExecution(ctx context.Context, tenantID uint, taskConfig map[string]interface{}, request ReplayExecutionRequest, executionApplyIdentity string) (*ReplayExecutionPreparation, error)
 }

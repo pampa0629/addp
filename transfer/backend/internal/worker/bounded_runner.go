@@ -28,6 +28,7 @@ type BoundedRunner struct {
 	config     BoundedRunnerConfig
 	logger     *slog.Logger
 	active     atomic.Int64
+	cursor     repository.BoundedCursor // owned by the single claim loop
 }
 
 func (r *BoundedRunner) ActiveCount() int { return int(r.active.Load()) }
@@ -57,7 +58,12 @@ func (r *BoundedRunner) Run(ctx context.Context, canClaim func() bool) {
 }
 
 func (r *BoundedRunner) claimNext(ctx context.Context, workerID string) (func(), error) {
-	execution, lease, err := r.tasks.ClaimNextBoundedExecution(ctx, workerID, r.config.LeaseDuration)
+	var guarded bool
+	execution, lease, err := r.tasks.ClaimNextBoundedExecution(ctx, workerID, r.config.LeaseDuration, &r.cursor, func(ctx context.Context, item *commonExecution.TaskExecution) (*time.Time, error) {
+		until, err := r.service.CheckBoundedClaim(ctx, item)
+		guarded = until != nil
+		return until, err
+	})
 	if err != nil {
 		if ctx.Err() == nil {
 			r.logger.Error("claim bounded execution failed", "worker_id", workerID, "error", err)
@@ -68,11 +74,11 @@ func (r *BoundedRunner) claimNext(ctx context.Context, workerID string) (func(),
 		return nil, nil
 	}
 	return func() {
-		r.executeClaimed(ctx, uint(execution.ID), *lease)
+		r.executeClaimed(ctx, uint(execution.ID), *lease, guarded)
 	}, nil
 }
 
-func (r *BoundedRunner) executeClaimed(ctx context.Context, executionID uint, lease commonExecution.Lease) {
+func (r *BoundedRunner) executeClaimed(ctx context.Context, executionID uint, lease commonExecution.Lease, guarded bool) {
 	r.active.Add(1)
 	defer r.active.Add(-1)
 
@@ -80,7 +86,11 @@ func (r *BoundedRunner) executeClaimed(ctx context.Context, executionID uint, le
 	r.executions.BindBoundedLease(executionID, lease)
 	defer r.executions.UnbindBoundedLease(executionID)
 	heartbeatDone := make(chan error, 1)
-	go r.heartbeat(execCtx, cancel, lease, heartbeatDone)
+	var canRenew func() bool
+	if guarded {
+		execCtx, canRenew = service.WithBoundedRenewal(execCtx)
+	}
+	go r.heartbeat(execCtx, cancel, lease, canRenew, heartbeatDone)
 	execErr := r.service.ExecuteExecution(service.WithBoundedStop(execCtx, cancel), executionID)
 	cancel()
 	heartbeatErr := <-heartbeatDone
@@ -94,7 +104,7 @@ func (r *BoundedRunner) executeClaimed(ctx context.Context, executionID uint, le
 	}
 }
 
-func (r *BoundedRunner) heartbeat(ctx context.Context, cancel context.CancelFunc, lease commonExecution.Lease, done chan<- error) {
+func (r *BoundedRunner) heartbeat(ctx context.Context, cancel context.CancelFunc, lease commonExecution.Lease, canRenew func() bool, done chan<- error) {
 	ticker := time.NewTicker(r.config.HeartbeatInterval)
 	defer ticker.Stop()
 	for {
@@ -103,6 +113,9 @@ func (r *BoundedRunner) heartbeat(ctx context.Context, cancel context.CancelFunc
 			done <- nil
 			return
 		case <-ticker.C:
+			if canRenew != nil && !canRenew() {
+				continue
+			}
 			if err := r.tasks.RenewBoundedExecutionLease(ctx, lease, r.config.LeaseDuration); err != nil {
 				if ctx.Err() != nil {
 					done <- nil
