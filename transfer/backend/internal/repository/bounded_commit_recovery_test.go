@@ -37,8 +37,8 @@ func TestTransferRecoveryNeverReplaysBoundedWrite(t *testing.T) {
 	}
 	for _, durable := range []bool{false, true} {
 		faulty := NewTaskRepository(databasetest.LoseCommitReply(t, db, 1, durable))
-		if _, err := faulty.FailExpiredBoundedExecutions(ctx, 10); !errors.Is(err, io.ErrUnexpectedEOF) {
-			t.Fatalf("recovery outcome: %v", err)
+		if count, err := faulty.FailExpiredBoundedExecutions(ctx, 10); !errors.Is(err, io.ErrUnexpectedEOF) || count != 0 {
+			t.Fatalf("unconfirmed recovery count=%d: %v", count, err)
 		}
 		var row execution.TaskExecution
 		var owner models.TransferTask
@@ -50,6 +50,13 @@ func TestTransferRecoveryNeverReplaysBoundedWrite(t *testing.T) {
 		}
 		if row.Attempt != 1 || row.ExecutionID != item.ExecutionID || owner.LastExecutionStatus == nil || *owner.LastExecutionStatus != row.Status {
 			t.Fatal("execution and task summary disagree")
+		}
+		var failures int64
+		if err := db.Model(&execution.Event{}).Where("execution_id=? AND attempt=? AND kind=?", item.ExecutionID, lease.Attempt, "failed").Count(&failures).Error; err != nil {
+			t.Fatal(err)
+		}
+		if (durable && failures != 1) || (!durable && failures != 0) {
+			t.Fatalf("durable=%t, failed events=%d", durable, failures)
 		}
 		if durable {
 			if row.Status != "failed" || row.ErrorDetails["code"] != "transfer.execution.lease_expired_recovery_required" || owner.Status != models.TaskStatusIdle || row.LeaseToken != nil {
