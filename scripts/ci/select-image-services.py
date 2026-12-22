@@ -811,6 +811,11 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
             previous_workflow = selector["workflow_snapshots"](repository, before, before, PLATFORM_WORKFLOW)[0]
             if not workflow_inputs or image_workflow_inputs(previous_workflow) != workflow_inputs:
                 return coverage
+            # A complete current PR plan stands on its own, even when the
+            # cumulative baseline predates the previous PR. Keep the rest due.
+            if not lookup and urls and set(current) < set(services):
+                coverage["image_delta"] = url
+                coverage["image_services"] = ",".join(current)
             current = []
             if not urls:
                 paths = changed_image_paths(repository, parents[0], before)
@@ -821,6 +826,8 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
             product = None
             for name, steps, logs, previous_url in verified(prior, targets):
                 if verified_platform_outputs(repository, name, steps, logs, previous) == ["images"]:
+                    coverage.pop("image_delta", None)
+                    coverage.pop("image_services", None)
                     coverage["images"] = " + ".join([previous_url, *urls])
                     return coverage
                 product = steps, logs, previous_url
@@ -1150,9 +1157,16 @@ def main() -> int:
             if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
                 with Path(summary).open("a") as stream:
                     print(f"- Platform consistency PR evidence: {source}", file=stream)
-        if source := coverage.pop("images", None):
+        source = coverage.pop("images", None)
+        if source:
             scope = "Product images" if remaining == services else "Remaining product images"
             remaining = []
+        elif source := coverage.pop("image_delta", None):
+            verified = coverage.pop("image_services")
+            covered = set(verified.split(","))
+            remaining = [name for name in remaining if name not in covered]
+            scope = f"Product images ({verified})"
+        if source:
             print(f"{scope}: reused successful same-tree PR job {source}", file=sys.stderr)
             if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
                 with Path(summary).open("a") as stream:
