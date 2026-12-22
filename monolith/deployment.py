@@ -1,5 +1,6 @@
 """Offline, single-host ADDP Go deployment. Run from the unpacked directory."""
 import argparse
+import asyncio
 from datetime import datetime, timezone
 import fcntl
 import gzip
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from urllib.parse import unquote, urlsplit
 
 INFRA = ("postgres", "redis", "minio", "meilisearch", "falkordb")
 CORE = ("security-backend", "security-worker", "meta-worker", "quality-worker",
@@ -1761,9 +1763,151 @@ def confirm(message):
         raise SystemExit(0)
 
 
+def transfer_write_plan(config):
+    """Project the saved bounded target. Never infer the caller or a missing table."""
+    target, load = config["target"], config["load"]
+    if (config["runtime"]["boundary"] != "bounded" or target["representation"] != "native"
+            or target.get("data_type") != "table" or target.get("override_policy")):
+        raise ValueError
+    parent = target["parent_locator"]
+    match = re.fullmatch(r"addp://engine/([1-9][0-9]*)/path/([^/?#]+)\?type=(schema|database)", parent)
+    if not match or re.search(r"%(?![0-9a-fA-F]{2})", parent):
+        raise ValueError
+    engine, namespace, term = match.groups()
+    namespace = unquote(namespace, errors="strict")
+    name = target["name"]
+    if not isinstance(name, str) or not name.strip() or not namespace.strip():
+        raise ValueError
+    path = {"version": "catalog.path/v1", "engine_id": int(engine), "segments": [
+        {"term": "server", "kind": "server", "name": ""},
+        {"term": term, "kind": "namespace", "name": namespace.strip()},
+        {"term": "table", "kind": "table", "name": name.strip()},
+    ]}
+    mode = target["policy"]["apply_mode"]
+    if load["mode"] == "snapshot" and load.get("change_detection") is None:
+        if mode == "append":
+            return path, {"table": ["insert"]}
+        if mode == "replace":
+            return path, {"table": ["drop"], "parent": ["create", "insert"]}
+    if (mode == "upsert" and load["mode"] == "incremental"
+            and load["change_detection"]["type"] == "watermark"):
+        return path, {"table": ["insert", "update"]}
+    raise ValueError
+
+
+async def observed_writes(client, principal, path):
+    # System resolves current group membership, scope, expiry and native identity.
+    page = await client.get(f"/api/v1/system/engines/{path['engine_id']}/access_grants", params={
+        "effective_write": "true", "recipient_type": "user", "recipient_id": principal,
+        "catalog_path": json.dumps(path, separators=(",", ":"), ensure_ascii=False), "page": 1, "page_size": 100})
+    rows = page["data"]
+    if (not isinstance(rows, list) or page["page"] != 1 or page["page_size"] != 100
+            or type(page["total"]) is not int or page["total"] != len(rows)):
+        raise ValueError
+    found = set()
+    for row in rows:
+        fact = row["inspection"]
+        action = row["action"]
+        if (row["recipient_type"] != "user" or row["recipient_id"] != principal or row["catalog_path"] != path
+                or fact["account_id"] != principal or fact["catalog_path"] != path
+                or fact["reason"] != "grant" or fact["rule_covered"] is not True
+                or not isinstance(fact["sources"], list) or not fact["sources"]
+                or not all(s["action"] == action and s["request_id"] for s in fact["sources"])):
+            raise ValueError
+        found.add(action)
+    return found
+
+
+async def review_transfer_writes(client, tenant, principal):
+    tasks = {}
+    page, total = 1, None
+    while True:
+        data = await client.get("/api/v1/transfer/task-definitions", params={
+            "runtime_boundary": "bounded", "page": page, "page_size": 100})
+        if total is None:
+            total = data["total"]
+        items = data["items"]
+        if (type(total) is not int or total < 0 or data["total"] != total or data["page"] != page
+                or data["page_size"] != 100 or not isinstance(items, list) or len(items) != min(100, total-len(tasks))):
+            raise ValueError
+        for task in items:
+            key = task["id"]
+            if type(key) is not int or key <= 0 or key in tasks or str(task["tenant_id"]) != tenant:
+                raise ValueError
+            tasks[key] = task["config"]
+        if len(tasks) == total:
+            break
+        page += 1
+    results = []
+    for key, config in tasks.items():
+        item = {"task_id": key, "status": "unknown"}
+        results.append(item)
+        try:
+            path, required = transfer_write_plan(config)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            item["reason"] = "unresolved_target_or_plan"
+            continue
+        item.update(target=path, required=required)
+        missing = {}
+        try:
+            for scope, actions in required.items():
+                target = path if scope == "table" else {**path, "segments": path["segments"][:-1]}
+                found = await observed_writes(client, principal, target)
+                absent = [a for a in actions if a not in found]
+                if absent:
+                    missing[scope] = absent
+        except (ValueError, TypeError, KeyError, RuntimeError):
+            item["reason"] = "write_observation_unavailable"
+            continue
+        item.update(status="missing" if missing else "covered", missing=missing)
+    return {"tenant_id": tenant, "principal_id": principal, "scope": "bounded_existing_tables",
+            "tasks": results, "needs_review": any(r["status"] != "covered" for r in results)}
+
+
+async def review_writes(args):
+    addr = urlsplit(args.base_url)
+    if (args.base_url.strip() != args.base_url or addr.scheme not in ("https", "http") or not addr.hostname or addr.path not in ("", "/")
+            or addr.username is not None or addr.query or addr.fragment
+            or addr.scheme == "http" and addr.hostname not in ("127.0.0.1", "localhost", "::1")
+            or not all(re.fullmatch("[1-9][0-9]*", v) for v in (args.tenant, args.principal))):
+        raise SystemExit("请指定可信 HTTPS 或回环 HTTP 站点根地址、租户及执行人正整数 ID")
+    try:
+        from addp_common.auth import resolve_authorization_context
+        from addp_common.client import BaseClient
+        from addp_common.oauth import refresh_access_token
+        import httpx
+    except ImportError:
+        raise SystemExit("请在已安装正式 addp-common 的管理终端执行此项核对") from None
+
+    class Reader(BaseClient):
+        async def get(self, path, params):
+            try:
+                return await super().get(path, params=params)
+            except httpx.HTTPError:
+                raise RuntimeError from None
+
+    try:
+        url = args.base_url.rstrip("/")
+        token = await refresh_access_token(url)
+        context = await resolve_authorization_context(url, token)
+        require(context.context_type == "tenant" and context.principal_type == "user"
+                and str(context.tenant_id) == args.tenant, "请先登录指定租户的用户会话")
+        async with Reader(base_url=url, user_token=token) as client:
+            report = await review_transfer_writes(client, args.tenant, args.principal)
+    except Exception:
+        raise SystemExit("核对未完成，请检查 CLI 登录、任务读取权限、站点状态和分页结果") from None
+    print(json.dumps(report, separators=(",", ":")))
+    if report["needs_review"]:
+        raise SystemExit(1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    review = commands.add_parser("review-writes", help="停机前检查指定人员对 Transfer 已有关系表目标的写入授权")
+    review.add_argument("--base-url", required=True, help="已登录 ADDP CLI 的可信站点根地址")
+    review.add_argument("--tenant", required=True, help="当前租户 ID")
+    review.add_argument("--principal", required=True, help="拟执行任务的用户 Principal ID")
     upgrade = commands.add_parser("upgrade", help="从新版目录升级已停止的站点")
     upgrade.add_argument("--site", type=Path, required=True, help="原站点目录，与新版位于同一父目录")
     upgrade.add_argument("--check", action="store_true", help="仅检查，不导入、备份或修改站点")
@@ -1812,6 +1956,8 @@ def main():
     if args.command == "wizard":
         require(sys.stdin.isatty() and sys.stdout.isatty(), "安装向导需要交互式终端，自动部署请使用 install。")
     require(sys.version_info >= (3, 11), "需要 Python 3.11 或更高版本")
+    if args.command == "review-writes":
+        return asyncio.run(review_writes(args))
     if args.command == "version" and not STATE.exists():
         show_version(args)
         return
