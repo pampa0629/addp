@@ -37,14 +37,19 @@ func (s *Storage) CreateAccessTokenSession(
 	}
 	db := s.dbFromContext(ctx)
 	repository := iam.NewRepository(db)
+	start := time.Now()
 	family, err := s.getFamilyByProtocolRequestID(ctx, db, requestID)
+	TokenTimingFrom(ctx).record("family_lookup", start, err != nil && !errors.Is(err, gorm.ErrRecordNotFound))
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		family, err = s.createOAuthFamily(ctx, repository, requestID, request)
 	}
 	if err != nil {
 		return toFositeStorageError(err)
 	}
-	if err := enrichTokenTransactionAudit(ctx, repository, family); err != nil {
+	start = time.Now()
+	err = enrichTokenTransactionAudit(ctx, repository, family)
+	TokenTimingFrom(ctx).record("audit_identity", start, err != nil)
+	if err != nil {
 		return toFositeStorageError(err)
 	}
 	expiresAt := request.GetSession().GetExpiresAt(fosite.AccessToken)
@@ -55,12 +60,15 @@ func (s *Storage) CreateAccessTokenSession(
 	if err != nil {
 		return err
 	}
-	return toFositeStorageError(repository.CreateAccessToken(ctx, &iam.AccessToken{
+	start = time.Now()
+	err = repository.CreateAccessToken(ctx, &iam.AccessToken{
 		TokenHash: signature,
 		FamilyID:  family.ID,
 		ExpiresAt: expiresAt.UTC(),
 		CreatedAt: now,
-	}))
+	})
+	TokenTimingFrom(ctx).record("token_insert", start, err != nil)
+	return toFositeStorageError(err)
 }
 
 func enrichTokenTransactionAudit(
@@ -456,7 +464,9 @@ func (s *Storage) createOAuthFamily(
 	}
 	// Serialize authorization-code redemption with a user lock. A code
 	// granted before lock/unlock cannot issue a new family afterwards.
+	start := time.Now()
 	principal, err := repository.LockPrincipal(ctx, session.PrincipalID)
+	TokenTimingFrom(ctx).record("family_lock", start, err != nil)
 	if err != nil {
 		return nil, repositoryErrorToFosite(err)
 	}
@@ -480,7 +490,10 @@ func (s *Storage) createOAuthFamily(
 		CreatedAt:                  now,
 		UpdatedAt:                  now,
 	}
-	if err := repository.CreateRefreshTokenFamily(ctx, family); err != nil {
+	start = time.Now()
+	err = repository.CreateRefreshTokenFamily(ctx, family)
+	TokenTimingFrom(ctx).record("family_insert", start, err != nil)
+	if err != nil {
 		return nil, err
 	}
 	return family, nil

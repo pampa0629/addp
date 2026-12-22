@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -136,6 +137,10 @@ func (s *MapService) bind(ctx context.Context, row *models.MapService, conn plug
 	if err != nil {
 		return fmt.Errorf("%w: workspace metadata", ErrMapUnavailable)
 	}
+	return bindWorkspace(row, conn, item)
+}
+
+func bindWorkspace(row *models.MapService, conn plugin.ConnectionInfo, item *commonmodels.MetaItem) error {
 	root := plugin.GetString(conn, "workspace_root")
 	engine, err := strconv.ParseUint(plugin.GetString(conn, "nfs_engine_id"), 10, 64)
 	if item == nil || item.TenantID != row.TenantID || item.ID != row.SourceItemID || item.ItemType != "file" ||
@@ -170,6 +175,32 @@ func (s *MapService) bind(ctx context.Context, row *models.MapService, conn plug
 	row.Targets = []plugin.EngineCatalogPath{plugin.FileItemPath(item.EngineID, item.FullName)}
 	for _, file := range slices.Compact(files) {
 		row.Targets = append(row.Targets, plugin.FileItemPath(item.EngineID, file))
+	}
+	return nil
+}
+
+// Rebuild only from the current trusted deep scan. Never silently adopt a
+// different workspace, mount or map dependency during recovery or rendering.
+func (s *MapService) workspaceSource(ctx context.Context, row *models.MapService, conn plugin.ConnectionInfo, src *client.ServiceSource) error {
+	if row.UpstreamStore != "" || len(row.Targets) < 2 {
+		return ErrMapDenied
+	}
+	item, err := s.meta.GetItemByIDForTenant(ctx, row.TenantID, row.SourceItemID)
+	if err != nil {
+		return ErrMapUnavailable
+	}
+	current := *row
+	if bindWorkspace(&current, conn, item) != nil || current.WorkspacePath != row.WorkspacePath || !reflect.DeepEqual(current.Targets, row.Targets) {
+		return ErrMapDenied
+	}
+	src.WorkspaceSHA256 = commonjson.String(item.Attributes, "storage", "content_hash")
+	if commonjson.String(item.Attributes, "storage", "content_hash_algorithm") != "sha256" || len(src.WorkspaceSHA256) != sha256.Size*2 {
+		return ErrMapDenied
+	}
+	src.Dependencies = row.Targets[1:]
+	src.DefinitionHash, err = outputHash(row.Name, row.ServingEngineID, row.MapName, row.RemoteName, row.WorkspacePath, strings.TrimRight(plugin.GetString(conn, "base_url"), "/"), row.Targets, src.WorkspaceSHA256)
+	if err != nil {
+		return ErrMapDenied
 	}
 	return nil
 }
@@ -323,9 +354,6 @@ func (s *MapService) mapServerPublication(ctx context.Context, row *models.MapSe
 }
 
 func (s *MapService) publication(ctx context.Context, row *models.MapService, engine *commonmodels.Engine) (mapPublication, error) {
-	if row.SourceRevision != "" && !spatialTableEngine(engine.EngineType) {
-		return nil, ErrMapDenied
-	}
 	if engine.EngineType == supermap_iserver.Type {
 		if row.UpstreamStore != "" {
 			return nil, ErrMapDefinition
@@ -422,15 +450,16 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 			row.SourceRevision = uuid.NewString()
 		}
 	}
-	// A GeoServer draft may already have a staged layer from before the
-	// migration. Published legacy maps retain their original read checks.
+	// A draft may already have an upstream alias. Never upgrade an
+	// unbound published map or issue a second grant on a bound retry.
+	bindWorkspaceGrant := engine.EngineType == supermap_iserver.Type && !row.Published && row.SourceRevision == ""
 	bindGeo := engine.EngineType == geo.Type && !row.Published && row.SourceRevision == ""
 	var release func()
-	if row.SourceRevision != "" {
-		if !spatialTableEngine(engine.EngineType) {
-			return nil, ErrMapDenied
-		}
-		if err := s.mapSource(ctx, &row, initial, credential); err != nil {
+	if bindWorkspaceGrant {
+		// Hold protection before System verifies the workspace contents.
+		release, err = s.protectMapSources(ctx, &row)
+	} else if row.SourceRevision != "" {
+		if err := s.mapSource(ctx, &row, engine, initial, credential); err != nil {
 			return nil, err
 		}
 		release, err = s.protectMapSources(ctx, &row)
@@ -452,13 +481,15 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 		if err != nil {
 			return nil, errors.Join(ErrMapUnavailable, err)
 		}
+	}
+	if bindGeo || bindWorkspaceGrant {
 		row.PublisherID = actor
 		row.SourceRevision = uuid.NewString()
-		if err := s.mapSource(ctx, &row, true, credential); err != nil {
+		if err := s.mapSource(ctx, &row, engine, true, credential); err != nil {
 			return nil, err
 		}
 	}
-	if initial || bindGeo {
+	if initial || bindGeo || bindWorkspaceGrant {
 		result := db.Model(&row).Where("remote_name = ? AND source_revision = '' AND published = ?", originalName, false).
 			Select("SourceRevision", "PublisherID", "RemoteName", "WorkspacePath", "UpstreamStore", "Targets").Updates(&row)
 		if result.Error != nil {
@@ -564,8 +595,12 @@ func (s *MapService) Access(ctx context.Context, tenant, actor, membership uint,
 	if row.Offline {
 		return nil, nil, nil, nil, ErrMapOffline
 	}
+	engine, err := s.engine(ctx, &row)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
 	if row.SourceRevision != "" {
-		if err := s.mapSource(ctx, &row, false, ""); err != nil {
+		if err := s.mapSource(ctx, &row, engine, false, ""); err != nil {
 			return nil, nil, nil, nil, err
 		}
 	} else {
@@ -579,11 +614,6 @@ func (s *MapService) Access(ctx context.Context, tenant, actor, membership uint,
 	}
 	release, err := s.protectMapSources(ctx, &row)
 	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-	engine, err := s.engine(ctx, &row)
-	if err != nil {
-		release()
 		return nil, nil, nil, nil, err
 	}
 	publication, err := s.publication(ctx, &row, engine)

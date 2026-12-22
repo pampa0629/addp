@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"time"
 
 	"github.com/addp/common/engine/plugin"
 	commonModels "github.com/addp/common/models"
@@ -142,14 +141,14 @@ func (d *EngineCatalogScanDispatcher) scanTargetLeaf(scanner catalogLeafScanner,
 		if plan.Strategy == scanflow.EngineCatalogScanTabular {
 			key = d.locker.GenerateNamespaceLockKey(req.TenantID, req.Resource.ID, name)
 		}
-		acquired, err := d.locker.TryAcquireLock(req.Context, key, 2*time.Hour)
+		release, err := d.acquireRange(req.Context, key)
 		if err != nil {
 			return scanflow.DispatchResult{}, err
 		}
-		if !acquired {
+		if release == nil {
 			return scanflow.DispatchResult{}, fmt.Errorf("scan target range is already running")
 		}
-		defer d.clearLock(req.Context, true, key, "清除扫描目标锁失败", "target", entry.Name)
+		defer release()
 	}
 	nodes, items, fields, err := scanner.ScanLeaf(req.Context, p, req.Resource, req.TenantID, entry, req.ScanDepth, req.Force)
 	return scanflow.DispatchResult{CatalogNodes: nodes, Items: items, Fields: fields}, err

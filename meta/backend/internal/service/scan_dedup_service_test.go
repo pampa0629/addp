@@ -85,6 +85,27 @@ func TestScanExecutionLockAgainstRedis(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
+	if cutover == "" {
+		t.Run("joining_worker_preserves_active_scan", func(t *testing.T) {
+			db := openObjectCatalogScanTestDB(t)
+			node := models.MetaNode{TenantID: 1, EngineID: 9, NodeType: "schema", Name: "live", ScanStatus: "running"}
+			if err := db.Create(&node).Error; err != nil {
+				t.Fatal(err)
+			}
+			key := first.GenerateNamespaceLockKey(node.TenantID, node.EngineID, node.Name)
+			if acquired, err := first.TryAcquireOwnedLock(t.Context(), key, "active", time.Minute); err != nil || !acquired {
+				t.Fatalf("acquire active lock: %v", err)
+			}
+			NewScanExecutionService(db, nil, nil, second.redis)
+			var stored models.MetaNode
+			if err := db.First(&stored, node.ID).Error; err != nil || stored.ScanStatus != "running" {
+				t.Errorf("joining worker changed live scan status to %q: %v", stored.ScanStatus, err)
+			}
+			if released, err := first.ReleaseOwnedLock(t.Context(), key, "active"); err != nil || !released {
+				t.Fatalf("joining worker removed active lock: %v", err)
+			}
+		})
+	}
 	if cutover != "target" {
 		ttl := 500 * time.Millisecond
 		if cutover == "source" {

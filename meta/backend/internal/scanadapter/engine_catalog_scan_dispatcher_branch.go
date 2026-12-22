@@ -3,7 +3,6 @@ package scanadapter
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/addp/common/engine/plugin"
 	commonModels "github.com/addp/common/models"
@@ -75,25 +74,23 @@ func (d *EngineCatalogScanDispatcher) scanBranchLeaves(
 				reporter.Message(fmt.Sprintf("开始扫描 catalog 分支 %s", branch))
 			}
 
-			var branchLock string
-			lockAcquired := false
 			if d.locker != nil {
-				branchLock = d.locker.GenerateBranchLockKey(tenantID, resourceID, branch)
-				acquired, err := d.locker.TryAcquireLock(ctx, branchLock, 2*time.Hour)
+				key := d.locker.GenerateBranchLockKey(tenantID, resourceID, branch)
+				release, err := d.acquireRange(ctx, key)
 				if err != nil {
-					d.log.Warn("加 catalog 分支级锁失败", "branch", branch, "error", err)
-				} else if !acquired {
+					failures.Add(branch, err)
+					completed++
+					return
+				}
+				if release == nil {
 					d.log.Info("catalog 分支正在扫描中，跳过", "engine_id", resourceID, "branch", branch)
 					if reporter != nil {
 						reporter.Message(fmt.Sprintf("catalog 分支 %s 正在扫描中，跳过", branch))
 					}
 					completed++
 					return
-				} else {
-					lockAcquired = true
 				}
-
-				defer d.clearLock(ctx, lockAcquired, branchLock, "清除 catalog 分支级锁失败", "branch", branch)
+				defer release()
 			}
 
 			catalogNodes, items, fields, err := d.branchScan.ScanBranch(ctx, enginePlugin, resource, tenantID, branch, scanDepth, force)

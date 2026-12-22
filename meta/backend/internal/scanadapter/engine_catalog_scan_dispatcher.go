@@ -40,8 +40,8 @@ type directLeafScanner interface {
 type scanLocker interface {
 	GenerateNamespaceLockKey(tenantID, engineID uint, namespaceName string) string
 	GenerateBranchLockKey(tenantID, engineID uint, branchName string) string
-	TryAcquireLock(ctx context.Context, taskKey string, ttl time.Duration) (bool, error)
-	ClearTask(ctx context.Context, taskKey string) error
+	TryAcquireOwnedLock(ctx context.Context, key, owner string, ttl time.Duration) (bool, error)
+	ReleaseOwnedLock(ctx context.Context, key, owner string) (bool, error)
 }
 
 type EngineCatalogScanDispatcher struct {

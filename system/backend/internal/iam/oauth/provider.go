@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"context"
 	"errors"
 
 	"github.com/ory/fosite"
@@ -24,6 +25,7 @@ func NewProvider(
 	if err != nil {
 		return nil, err
 	}
+	config.ClientSecretsHasher = timedClientHasher{config.GetSecretsHasher(context.Background())}
 	storage, err := NewStorage(db, providerConfig.DevicePollingInterval)
 	if err != nil {
 		return nil, err

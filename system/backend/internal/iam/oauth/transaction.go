@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/addp/system/internal/iam"
 	fositestorage "github.com/ory/fosite/storage"
@@ -36,7 +37,9 @@ func (s *Storage) BeginTX(ctx context.Context) (context.Context, error) {
 	if ctx.Value(transactionContextKey{}) != nil {
 		return nil, errors.New("OAuth Storage 不支持嵌套事务")
 	}
+	start := time.Now()
 	tx := s.db.WithContext(ctx).Begin()
+	TokenTimingFrom(ctx).record("transaction_begin", start, tx.Error != nil)
 	if tx.Error != nil {
 		return nil, tx.Error
 	}
@@ -58,11 +61,17 @@ func (s *Storage) Commit(ctx context.Context) error {
 		state.audit.mu.Lock()
 		event := state.audit.event
 		state.audit.mu.Unlock()
-		if err := s.writeAudit(ctx, event); err != nil {
+		start := time.Now()
+		err := s.writeAudit(ctx, event)
+		TokenTimingFrom(ctx).record("transaction_audit", start, err != nil)
+		if err != nil {
 			return err
 		}
 	}
-	if err := state.db.Commit().Error; err != nil {
+	start := time.Now()
+	err = state.db.Commit().Error
+	TokenTimingFrom(ctx).record("transaction_commit", start, err != nil)
+	if err != nil {
 		state.done = true
 		return err
 	}
@@ -86,7 +95,10 @@ func (*Storage) Rollback(ctx context.Context) error {
 		return errors.New("OAuth Storage 事务已经结束")
 	}
 	state.done = true
-	return state.db.Rollback().Error
+	start := time.Now()
+	err = state.db.Rollback().Error
+	TokenTimingFrom(ctx).record("transaction_rollback", start, false)
+	return err
 }
 
 func (s *Storage) dbFromContext(ctx context.Context) *gorm.DB {

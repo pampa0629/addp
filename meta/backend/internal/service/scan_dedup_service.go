@@ -47,11 +47,6 @@ func (s *ScanDedupService) GenerateExecutionLockKey(tenantID, engineID uint, ite
 	return fmt.Sprintf("meta:scan:lock:execution:%s:%s", mode, strings.Join(keyParts, ":"))
 }
 
-// TryAcquireLock 原子获取扫描锁。返回 false 表示锁已被其他执行持有。
-func (s *ScanDedupService) TryAcquireLock(ctx context.Context, lockKey string, ttl time.Duration) (bool, error) {
-	return s.redis.SetNX(ctx, lockKey, time.Now().Unix(), ttl).Result()
-}
-
 // TryAcquireOwnedLock 原子获取带 owner 的扫描锁。owner 通常使用 execution_id。
 func (s *ScanDedupService) TryAcquireOwnedLock(ctx context.Context, lockKey string, owner string, ttl time.Duration) (bool, error) {
 	return s.redis.SetNX(ctx, lockKey, owner, ttl).Result()
@@ -70,11 +65,6 @@ return 0
 		return false, err
 	}
 	return deleted > 0, nil
-}
-
-// ClearTask 清除任务标记
-func (s *ScanDedupService) ClearTask(ctx context.Context, taskKey string) error {
-	return s.redis.Del(ctx, taskKey).Err()
 }
 
 // GetLastScanTime 获取上次扫描时间
