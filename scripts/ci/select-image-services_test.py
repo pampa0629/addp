@@ -876,9 +876,18 @@ class SelectImageServicesTest(unittest.TestCase):
         module = "scripts/ci/select-module-gate.py"
         module_test = "scripts/ci/select-module-gate_test.py"
         spec = "docs/spec/testing/CI与交付规范.md"
-        module_source = ("def select_mysql_cases(repository, environment): return []\n"
-                         "def scoped_selector_tree(source, path, consumer): return None\n"
-                         "def same_tree_pr_jobs(): return []\n")
+        module_source = """\
+def select_mysql_cases(repository, environment): return []
+def scoped_selector_tree(source, path, consumer): return None
+def record_release_pr_coverage(): return []
+def same_tree_pr_jobs():
+    for candidates in runs:
+        jobs = candidates
+        def execution(job):
+            return job if job["conclusion"] == "success" else None
+        if job_id in {"platform-consistency"}:
+            check_identity()
+"""
         self._write(module, module_source)
         self._write(module_test, "# initial")
         self._write(spec, "initial")
@@ -995,7 +1004,7 @@ class SelectImageServicesTest(unittest.TestCase):
         self.assertFalse(check(**proof, partial=previous))
         self.assertFalse(check(**proof, forced=True))
         for index, mutation in enumerate((
-            mysql.replace("same_tree_pr_jobs(): return []", "same_tree_pr_jobs(): return [1]"),
+            mysql.replace("jobs = candidates", "jobs = []"),
             mysql.replace("repository, environment", "repository, environment=None"),
             mysql + "def select_mysql_cases(): pass\n",
             mysql + "invalid syntax\n",
@@ -1005,6 +1014,49 @@ class SelectImageServicesTest(unittest.TestCase):
         for index, extra in enumerate(("scripts/build/compile.sh", registration_test)):
             mixed = maintain(previous, f"mysql-mixed-{index}", mysql, module, (extra,))
             self.assertFalse(check(revision=mixed, missing=mixed, selected=previous_plan))
+
+        # #904 after two overlapping product plans. Compare the same shared
+        # reader before and after the Release-only additions.
+        filters = """\
+        monitor = {name for name, (gate, _, _) in gates.items()
+                   if gate in {"monitor-metrics", "monitor-metrics-cases"}}
+        if monitor - {job["name"] for job in jobs}:
+            jobs = [job for job in jobs if job["name"] not in monitor]
+"""
+        release = module_source.replace("        jobs = candidates\n", "        jobs = candidates\n" + filters)
+        release = release.replace("            return job", """\
+            if job["name"] in monitor or gates[job["name"]][0] in {
+                    "common-postgres", "catalog-postgres", "develop-postgres", "common-elasticsearch"}:
+                return None
+            return job""").replace('{"platform-consistency"}', '{"platform-consistency", "monitor-metrics"}')
+        release = release.replace("record_release_pr_coverage(): return []",
+                                  "record_release_pr_coverage(): return monitor_pr_gates({})") + textwrap.dedent("""\
+            def monitor_pr_gates(workflow): return {}
+            def normal_main_push(env): return True
+            def database_pr_gates(workflow): return {}
+        """)
+        carrier = maintain(head, "release", release, module, (module_test, spec))
+        self.assertEqual({"images": previous + " + " + head}, check(carrier=carrier))
+        for sha in (previous, head):
+            self.assertFalse(check(carrier=carrier, missing=sha))
+            self.assertFalse(check(carrier=carrier, partial=sha))
+        self.assertFalse(check(carrier=carrier, latest=["console"]))
+        self.assertFalse(check(carrier=carrier, forced=True))
+        for i, mutation in enumerate((
+            release.replace('job["conclusion"] == "success"', 'job["conclusion"] != "failure"'),
+            release.replace('"common-elasticsearch"', '"product-build"'),
+            release.replace('"monitor-metrics-cases"', '"product-build"'),
+            release.replace('"platform-consistency"', '"product-build"'),
+            release.replace("jobs = candidates", "jobs = monitor_pr_gates({})"),
+            release.replace("def normal_main_push", "@cache\ndef normal_main_push"),
+            release.replace("database_pr_gates(workflow)", "database_pr_gates(workflow=read_jobs())"),
+            release + "def monitor_pr_gates(workflow): return {}\n",
+        )):
+            self.assertNotEqual(release, mutation)
+            unsafe = maintain(head, f"unsafe-release-{i}", mutation, module, (module_test, spec))
+            self.assertFalse(check(carrier=unsafe))
+        mixed = maintain(head, "release-mixed", release, module, (module_test, spec, "Makefile"))
+        self.assertFalse(check(carrier=mixed))
 
         start = source.index("    head =", source.index("def platform_pr_coverage("))
         evidence = source[:start] + "    coverage_hint = None\n" + source[start:]

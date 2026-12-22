@@ -591,6 +591,68 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
 
         site_script = "monolith/deployment.py"
 
+        def strip_release_evidence(tree):
+            """Project the shared PR reader onto Platform without hiding any product check."""
+            import ast
+
+            private = {"normal_main_push", "database_pr_gates", "monitor_pr_gates", "verified_monitor_job",
+                       "provider_pr_gates", "verified_search_cases", "verified_provider_cases", "provider_pr_evidence"}
+            seen = set()
+            for node in list(tree.body):
+                if not isinstance(node, ast.FunctionDef):
+                    continue
+                if node.name in private:
+                    if (node.name in seen or node.decorator_list or node.args.defaults or any(node.args.kw_defaults)
+                            or any(isinstance(ref, ast.Call) for ref in ast.walk(node.args))):
+                        return False
+                    seen.add(node.name)
+                    tree.body.remove(node)
+                elif node.name == "record_release_pr_coverage":
+                    node.body = []
+                elif node.name == "main":
+                    provider = ast.parse(
+                        "if selected and (proof := provider_pr_evidence(args, environment)):\n"
+                        "    selected, reason = False, proof"
+                    ).body[0]
+                    for block in node.body:
+                        if isinstance(block, ast.Try):
+                            block.body = [stmt for stmt in block.body if ast.dump(stmt) != ast.dump(provider)]
+                elif node.name == "same_tree_pr_jobs":
+                    # Product builds have no Monitor matrix or Release database jobs.
+                    # Match only these exact exclusions. Compare the rest of the reader,
+                    # including all copied-job, identity, tree and step checks.
+                    matrix = ast.parse(
+                        "monitor = {name for name, (gate, _, _) in gates.items() "
+                        "if gate in {'monitor-metrics', 'monitor-metrics-cases'}}\n"
+                        "if monitor - {job['name'] for job in jobs}:\n"
+                        "    jobs = [job for job in jobs if job['name'] not in monitor]"
+                    ).body
+                    copied = {ast.dump(ast.parse(f"if {condition}: return None").body[0]) for condition in (
+                        "job['name'] in monitor",
+                        "job['name'] in monitor or gates[job['name']][0] in "
+                        "{'common-postgres', 'catalog-postgres', 'develop-postgres', 'common-elasticsearch'}",
+                    )}
+                    for block in ast.walk(node):
+                        if isinstance(block, ast.For):
+                            for i, stmt in enumerate(block.body):
+                                if (ast.dump(stmt) == ast.dump(matrix[0]) and i + 1 < len(block.body)
+                                        and ast.dump(block.body[i + 1]) == ast.dump(matrix[1])):
+                                    del block.body[i:i + 2]
+                                    break
+                        elif isinstance(block, ast.FunctionDef) and block.name == "execution":
+                            block.body = [stmt for stmt in block.body if ast.dump(stmt) not in copied]
+                        elif (isinstance(block, ast.If) and isinstance(block.test, ast.Compare)
+                              and ast.unparse(block.test.left) == "job_id" and len(block.test.ops) == 1
+                              and isinstance(block.test.ops[0], ast.In)
+                              and isinstance(group := block.test.comparators[0], ast.Set)):
+                            release = {"monitor-metrics", "monitor-metrics-cases", "common-postgres",
+                                       "catalog-postgres", "develop-postgres", "common-elasticsearch"}
+                            group.elts = [item for item in group.elts
+                                          if not (isinstance(item, ast.Constant) and item.value in release)]
+                    if any(isinstance(ref, ast.Name) and ref.id == "monitor" for ref in ast.walk(node)):
+                        return False
+            return not any(isinstance(ref, ast.Name) and ref.id in private for ref in ast.walk(tree))
+
         def isolated_bodies(before, head, paths, script, allowed):
             # Compare everything except the named bodies. In particular keep
             # dispatch, image planning, workflow parsing and PR job verification.
@@ -616,6 +678,8 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
                     if len(functions) != 1 or functions[0].decorator_list:
                         return False
                     functions[0].body = []
+                if script == module_selector and not strip_release_evidence(tree):
+                    return False
                 signatures.append(ast.dump(tree))
             return signatures[0] == signatures[1]
 

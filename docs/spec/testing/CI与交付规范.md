@@ -120,7 +120,8 @@ Manager Hosted 的 Infra MinIO 缓存仅按 Infra 输入精确命中。键绑定
 | --- | --- |
 | 叙述文档 | 仅新增或修改 `NARRATIVE_DOCUMENTATION` 下的普通 Markdown。 |
 | 前端登记及测试 | 可附本规范，须通过前端选择签名不变检查。 |
-| 选择器取证 | 仅镜像 `platform_pr_coverage` 或模块 `select_mysql_cases`、`scoped_selector_tree` 的函数体，可附对应测试及本规范。签名、调用、累计基线、服务选择、公共取证及镜像验证逻辑不变。 |
+| 选择器取证 | 镜像 `platform_pr_coverage` 或模块 `select_mysql_cases`、`scoped_selector_tree` 的函数体，可附对应测试及本规范。保留签名、调用、累计基线、服务选择和镜像验证逻辑。 |
+| Release 专项取证 | 仅模块选择器内独立的 Monitor、双库与搜索取证及其已识别的专用分支，可附对应测试及本规范。共享读取器中只排除这些作业专用的矩阵过滤、跨轮拒绝和额外校验名单。公共成功条件、检出树与双亲、步骤、摘要、日志和轮次校验有变化时重新构建。 |
 | 单体部署 | 仅 `monolith/deployment.py` 的 `runtime_transition` 函数体，可附构建登记测试及《addp部署和开发步骤》。保留部署与登记检查。 |
 
 **栅格分类算法**　PR 或主线推送仅修改栅格小斑块筛除、连通斑块编号和边界清理的算法体、登记的分类辅助函数及配套用例时，Platform 在预检后用一次 Make 验证工作流、连通编号、普通与保护及面积筛除、单轮与双轮边界清理。保留完整 GDAL 回归。函数签名、注册、共享夹具或其他文件变化不适用此专项。
