@@ -187,7 +187,21 @@ Console 在 DataItem 4 验全列，追加后原游标读 20＋20＋1 行，新�
 
 追加验证在表被覆盖为上述 7 行后，按原 metadata 和 snapshot 委托两端读取原来的 10001 行。均得到 10001、10001、0、10000，超过明细单页的 2000 行上限。两个独占项目均清理容器、网络和卷。
 
-另表按初始空状态、首次写入、追加且应用位置删除和等值删除后的快照依次计得 0、2、1。此组单独检验引擎快照语义。四统计项对照使用 System 兑换的专用聚合租约。Develop 定向测试覆盖读取前和交付前撤权、回执错误、结果错列、范围溢出和历史缺证。Security 单元测试覆盖个人例外不放行计数、极值及隐藏过滤列。以上均为隔离验证，尚未计入 Hosted 验收。
+另表按初始空状态、首次写入、追加且应用位置删除和等值删除后的快照依次计得 0、2、1。此组单独检验引擎快照语义。四统计项对照使用 System 兑换的专用聚合租约。Develop 定向测试覆盖读取前和交付前撤权、回执错误、结果错列、范围溢出和历史缺证。Security 单元测试覆盖个人例外不放行计数、极值及隐藏过滤列。以上均为隔离验证。
+
+**MinIO Hosted。** 2026-12-22 北京时间，[#833](https://github.com/pampa0629/addp/pull/833) 的 [Run 50976743039，Job 157374971442](https://github.com/pampa0629/addp/actions/runs/50976743039/job/157374971442) 第一次执行成功。源码、工作流和浏览器回执固定为 `01ea9cbd6629d7bb6a9b77d79de520c2ce8470c3`。[官方工件 17514279774](https://github.com/pampa0629/addp/actions/runs/50976743039/artifacts/17514279774) 为 9698 字节，SHA-256 为 `419820b9cc34af63cc8ea56aaaa0dc72a658d72a356b263cbf66435855df44c6`，三个文件 CRC 均通过。`summary.txt` 记录 `result=passed`、`cleanup=passed` 和 `infra_cleanup=zero_residuals`。
+
+**Console 经过 Gateway。** Meta 登记 `science/nested/observations` 为 DataItem 8，表 UUID 为 `b07e4b58-703f-4b09-8a43-ef3b3e95e2dc`。普通用户凭 System 递归 read 在 Manager 看到 20＋1 行。`iceberg-browser.json` 中 `node_grants.recursive.aggregate` 的六次执行各申请一份租约，工作台当次结果与历史一致。输出依次为 `COUNT(*)`、`COUNT(reading)`、`MIN(reading)`、`MAX(reading)`，均为派生字段，不带原生 ID。
+
+| 条件与结果 | DuckDB 执行 | Spark 执行及应用 |
+| --- | --- | --- |
+| 全表，21、20、1、21 | `d71bce5c-700d-45d6-bf98-3a7cf33fdf3c` | `19832dd0-6b8f-41e7-84a0-3aeb4cd37382`，`app-20261222053034-0005` |
+| reading 在 [10, 15) 内且 quality 等于 `good AND checked`，2、2、11、14 | `992e7550-7bb2-4e3a-958b-297cada3cda0` | `3d846206-ec66-48d6-9426-e355d0e16e3a`，`app-20261222053049-0006` |
+| 同一质量条件，区间改为 [10, 11)，0、0、NULL、NULL | `5ab60268-8267-4b83-beea-42c375deb4f5` | `da8ab0ed-c806-4990-b47a-8f4ae06e4443`，`app-20261222053106-0007` |
+
+撤销 `ec1ec48a-4020-4dfa-8a8e-2d068908d94b` 返回 200，System 授权核验和 Manager 原游标下一页均为 403。六次旧执行的历史详情只保留审计，当次 `/result` 均为 403。六次重提均在轮询 HTTP 200 时读到 `permission_denied`，无新增租约。零计数和 NULL 同样受保护。
+
+**Gateway 纳管和例外。** DataItem 11，表 UUID `fe535eca-fcbc-4a22-8f6f-b0502f50185a`。`field_security.develop.aggregate` 中无条件行计数均为 1，DuckDB 执行 `1fff23f4-5d60-4de3-8d9f-b1a082eb5835`，Spark 执行 `716b4a69-950d-4c15-8f88-4d1ad6b0e3d8`，应用 `app-20261222053455-0012`。纳管后重提行计数，以及持有效原值例外、仅在第二个条件引用受保护的 mobile 时，双端共四次均在准备阶段以 `protection_operation_unsupported` 拒绝，租约为零。对纳管前的计数在纳管后和最终撤权后各回读一次，双端合计四次历史 200 且省略结果，四次当次 403。此时仍纳管，单独撤权的证据见 DataItem 8。执行中撤权由 Develop 定向测试覆盖。
 
 ### 本机 Console 双引擎直接投影复验
 
