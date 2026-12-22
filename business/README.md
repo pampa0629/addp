@@ -162,6 +162,16 @@ Trino 脚本报就绪后，到 System 确认引擎在线之前，Develop 打开�
 
 Hosted 场景由隔离夹具用同一 Business 镜像启动一个独立 Worker，协调器关闭本地任务调度。Worker 只在夹具内部网络发现协调器，使用同一只读来源清单，回调证书私钥只挂载在协调器。验收按两库原生 SQL 日志的连接地址核对实际读取位置。停止 Worker 后，夹具在协调器容器内通过本地 JMX 核对活跃 Worker 数已从 1 降至 0，再从工作台提交同一联查，核对返回 503、提示无可用 Worker 且两库内容读取均为零。夹具将协调器的原生 Worker 等待预算设为 8 秒，页面需在 25 秒内显示失败。重启同一 Worker 并确认协调器的活跃 Worker 数恢复为 1 后，沿用同一登记、批准和表授权验证恢复。Business `-trino` 标准入口管理协调器；Hosted 夹具负责这个额外 Worker 的起停与清理。
 
+### Doris 只读副本隔离实验
+
+在仓库根目录执行 `python3 -m scripts.test.trino-doris`。需支持 `pkcs12 -jdktrust` 的 OpenSSL（实测 3.6.4），预先缓存脚本固定的 Doris 2.1.0 和 Trino 484 镜像，给两容器预留合计 10 GiB 内存和 7 个 CPU。实验使用独立内部网络，不发布端口。Worker 仅在临时目录编译，读取合成数据。退出时销毁临时实例，不能将封存步骤用于共享库。
+
+- TLS 使用一次性 CA 和带主机名的 FE 证书。JDBC 启用 `VERIFY_IDENTITY`，分别验证正确 CA 连接成功、同名错误 CA 验证失败。FE 开启 SSL 后仍接受明文客户端。
+- 维护阶段在 Worker 实读前撤销源端单表权限，验证拒绝和恢复。停止 Worker 后交换同名分区的两张表，核对旧分区 ID 被拒绝。再次停读后换成同名视图，核对视图被拒绝。
+- 封存阶段核对账号、授权与会话，轮换并丢弃临时实例管理凭据。在核表与读取之间验证原管理登录和读账号的结构变更均被拒绝，核对批准的普通表返回预期值。
+
+此实验只覆盖单 FE、单分区、无其他管理入口的一次性实例。FE 名称、集群 ID 和分区 ID 用于比对测试对象。正式接入仍需验证实际部署中的证书和实例绑定、管理隔离及平台授权回调。现有 Business Doris 保持直连。
+
 ## StarRocks Business 部署
 
 独立 `-starrocks` profile，不进入 `-all`。使用 Compose 唯一固定的官方 3.5.21 ARM64／amd64 镜像，保留原生单机 FE／BE 和 director；SQL、FE HTTP、BE HTTP 仅绑定回环9031、8031、8041，端口可显式配置，冲突直接失败。`starrocks_fe_data` 与 `starrocks_be_data` 持久卷、固定 hostname 保证重建时不丢失引擎身份。Business 不登记 System 引擎。
