@@ -971,14 +971,14 @@ func exerciseMetadataOnlyGrants(t *testing.T, db *gorm.DB, tenantID, adminID int
 				if err != nil || !mixedResult.Matches(mixed) || mixedResult.Targets[0].Visible || !mixedResult.Targets[1].Visible {
 					t.Fatal("missing target poisoned a visible target or disclosed existence", err)
 				}
-				assertMetaLineageTiming(t, mixedTiming(), 1)
+				assertMetadataTiming(t, mixedTiming(), "meta_lineage", 1)
 				absent := shared.SourceMetadataCheckRequest{Targets: []plugin.EngineCatalogPath{missingTarget}}
 				absentCtx, absentTiming := ObserveMetaLineageTiming(ctx)
 				missingResult, err := service.CheckMetaLineageRead(absentCtx, credential, absent)
 				if err != nil || !missingResult.Matches(absent) || missingResult.Targets[0].Visible {
 					t.Fatal("missing target was not independently invisible", err)
 				}
-				assertMetaLineageTiming(t, absentTiming(), 0)
+				assertMetadataTiming(t, absentTiming(), "meta_lineage", 0)
 				rows, total, err := repo.listAccountGrantRelations(ctx, tenantID, int64(engine.ID), reader.PrincipalID, 1, 100, SourceGrantFilter{})
 				if err != nil || total != 1 || len(rows) != 1 || rows[0].Inspection == nil || !rows[0].Inspection.RuleCovered {
 					t.Fatalf("metadata relation: %+v %d %v", rows, total, err)
@@ -1090,20 +1090,20 @@ func metadataFixtureUserToken(t *testing.T, db *gorm.DB, user userProvenance) st
 	return session.AccessToken
 }
 
-func assertMetaLineageTiming(t *testing.T, observed slog.Attr, wantQueries int64) {
+func assertMetadataTiming(t *testing.T, observed slog.Attr, group string, wantQueries int64) {
 	t.Helper()
-	fields := lineageTimingFields(observed.Value)
-	if observed.Key != "meta_lineage" || fields["rule_query_count"].Int64() != wantQueries ||
+	fields := metadataTimingFields(observed.Value)
+	if observed.Key != group || fields["rule_query_count"].Int64() != wantQueries ||
 		(fields["rule_sql_ns"].Int64() > 0) != (wantQueries > 0) || fields["meta_facts_ns"].Int64() <= 0 {
-		t.Fatalf("invalid lineage query timing: %v", observed)
+		t.Fatalf("invalid metadata query timing: %v", observed)
 	}
 	for _, phase := range []string{"pre_meta_auth", "final_auth"} {
-		phaseFields := lineageTimingFields(fields[phase])
+		phaseFields := metadataTimingFields(fields[phase])
 		begin, wall := phaseFields["outer_transaction_begin_ns"].Int64(), phaseFields["wall_ns"].Int64()
 		if begin <= 0 || wall <= begin {
 			t.Fatalf("invalid outer transaction timing in %s: %v", phase, fields[phase])
 		}
-		iamStages := lineageTimingFields(phaseFields["iam_ns"])
+		iamStages := metadataTimingFields(phaseFields["iam_ns"])
 		if len(iamStages) != 7 {
 			t.Fatalf("expected only the seven existing IAM phases in %s: %v", phase, iamStages)
 		}
@@ -1115,7 +1115,7 @@ func assertMetaLineageTiming(t *testing.T, observed slog.Attr, wantQueries int64
 	}
 }
 
-func lineageTimingFields(value slog.Value) map[string]slog.Value {
+func metadataTimingFields(value slog.Value) map[string]slog.Value {
 	fields := make(map[string]slog.Value)
 	for _, field := range value.Group() {
 		fields[field.Key] = field.Value

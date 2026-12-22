@@ -3,6 +3,8 @@ package engineaccess
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"net/http"
 	"strconv"
 	"testing"
 	"time"
@@ -228,4 +230,68 @@ func (f objectPreviewFactsObserver) ReadAuthorizationFacts(ctx context.Context, 
 		f.after()
 	}
 	return result, err
+}
+
+// Distinguish three resolutions of the same credential. No extra permission
+// or Grant is needed to observe that this file is still hidden.
+func exercisePreviewDiagnostics(t *testing.T, ctx context.Context, service *Service, token string, file plugin.EngineCatalogPath) {
+	original := service.authorizationFacts
+	defer service.WithAuthorizationFactsReader(original)
+	request := shared.SourceMetadataCheckRequest{Targets: []plugin.EngineCatalogPath{file}}
+	for _, mode := range []string{"present", "absent", "offline", "invalid"} {
+		t.Run(mode, func(t *testing.T) {
+			service.WithAuthorizationFactsReader(original)
+			if mode == "absent" || mode == "offline" {
+				service.WithAuthorizationFactsReader(bindingFactsReaderFunc(func(context.Context, uint, string) (*authorizationfacts.AuthorizationFacts, error) {
+					if mode == "absent" {
+						return nil, &client.TenantAPIError{StatusCode: http.StatusNotFound}
+					}
+					return nil, errors.New("private Meta failure")
+				}))
+			}
+			observed, finish := ObserveManagerObjectPreviewTiming(ctx)
+			observed = authenticatedManagerReadRequest(observed, service, token)
+			credential := token
+			if mode == "invalid" {
+				credential = "addp_at_invalid"
+			}
+			result, err := service.CheckManagerObjectPreview(observed, credential, request)
+			diag := finish()
+			fields := metadataTimingFields(diag.Value)
+			if diag.Key != "manager_object_preview" || len(metadataTimingFields(fields["route_auth"])["iam_ns"].Group()) != 7 {
+				t.Fatalf("missing entry timing: %v", diag)
+			}
+			pre := metadataTimingFields(fields["pre_meta_auth"])
+			if pre["wall_ns"].Int64() <= 0 {
+				t.Fatal("missing pre-Meta timing")
+			}
+			if mode == "invalid" {
+				if !errors.Is(err, commonapi.ErrUnauthorized) || result != nil || fields["meta_facts_ns"].Int64() != 0 || pre["iam_ns"].Kind() == slog.KindGroup || fields["final_auth"].Kind() == slog.KindGroup {
+					t.Fatalf("early denial: %v %v", err, diag)
+				}
+				return
+			}
+			if fields["engine_action_ns"].Int64() <= 0 || fields["metadata_binding_ns"].Int64() < fields["meta_facts_ns"].Int64() || fields["meta_facts_ns"].Int64() <= 0 || len(pre["iam_ns"].Group()) != 7 {
+				t.Fatalf("missing preview phases: %v", diag)
+			}
+			if mode == "offline" {
+				if !errors.Is(err, ErrAuthorizationFactsUnavailable) || result != nil || fields["final_auth"].Kind() == slog.KindGroup || fields["rule_query_count"].Int64() != 0 {
+					t.Fatalf("offline: %v %v", err, diag)
+				}
+				return
+			}
+			if err != nil || !result.Matches(request) || result.Targets[0].Visible || result.Targets[0].ContentReadable {
+				t.Fatalf("unexpected visibility: %v %v", result, err)
+			}
+			want := int64(1)
+			if mode == "absent" {
+				want = 0
+			}
+			assertMetadataTiming(t, diag, "manager_object_preview", want)
+			final := metadataTimingFields(fields["final_auth"])
+			if fields["rule_observation_ns"].Int64() < final["wall_ns"].Int64()+fields["rule_sql_ns"].Int64() {
+				t.Fatalf("invalid nested timing: %v", diag)
+			}
+		})
+	}
 }
