@@ -1,6 +1,7 @@
 """Offline, single-host ADDP Go deployment. Run from the unpacked directory."""
 import argparse
 import asyncio
+import copy
 from datetime import datetime, timezone
 import fcntl
 import gzip
@@ -487,6 +488,17 @@ def extension(stack, args, env, images=None):
             print("Business credentials:", path.parent / "credentials.env")
 
 
+DEFAULT_CONNECT_HEAP = "-Xms512m -Xmx512m"
+
+
+def adapt_connect_heap(env):
+    # Only the site default needs more room for Debezium plugin discovery.
+    if env.get("HEAP_OPTS") != DEFAULT_CONNECT_HEAP:
+        return False
+    env["HEAP_OPTS"] = "-Xms512m -Xmx1024m"
+    return True
+
+
 def render(services, images, project, port, components):
     isolate = importlib.import_module("scripts.utils.disposable-compose").isolate_compose
     aliases = members(services["monolith"])
@@ -504,9 +516,7 @@ def render(services, images, project, port, components):
         app["redpanda"]["networks"]["isolated"]["aliases"].append("platform-broker")
         connect = app["kafka-connect"]
         connect.pop("extra_hosts", None)
-        # Debezium plugin discovery can exhaust the shared 512 MiB heap on cold start.
-        if connect["environment"].get("HEAP_OPTS") == "-Xms512m -Xmx512m":
-            connect["environment"]["HEAP_OPTS"] = "-Xms512m -Xmx1024m"
+        adapt_connect_heap(connect["environment"])
     for name in ("postgres", "redis", "redpanda-init", "kafka-connect"):
         if name not in app:
             continue
@@ -1182,6 +1192,10 @@ def upgrade_plan(root, stack, env):
             require(child == images[name], f"基础设施升级须单独处理 {name}")
         changed.add(name)
         service["image"] = images[name]
+    if "cdc" in components and adapt_connect_heap(services["kafka-connect"]["environment"]):
+        check_connect_heap(services["kafka-connect"]["container_name"], DEFAULT_CONNECT_HEAP)
+        print("升级将重建 Kafka Connect，保留原卷，最大堆从 512 MiB 调至 1 GiB")
+        changed.add("kafka-connect")
     stack["x-addp-package"] = digest(Path("SHA256SUMS"))
     print(f"{stack['name']} · {source.get('version', source['source_commit'][:12])} → {target['version']} · "
           f"{target['platform']} · 端口 {port} · 组件 {' '.join(groups)} · 独立扩展 {' '.join(extensions) or '无'}")
@@ -1293,20 +1307,67 @@ def restore_plan(backup, daemon):
     return original, names
 
 
-def check_connect_backup(backup, stack):
+def check_connect_heap(container, heap):
+    actual = output("docker", "inspect", "--type", "container", "--format",
+                    '{{range .Config.Env}}{{if eq (index (split . "=") 0) "HEAP_OPTS"}}{{println .}}{{end}}{{end}}',
+                    container)
+    require(actual == "HEAP_OPTS=" + heap, "Kafka Connect 实际堆参数与站点配置不匹配")
+
+
+def connect_record(backup):
     path = backup / "connect.json"
     require(path.is_file() and not path.is_symlink()
             and digest(path) == checksums(backup / "SHA256SUMS").get("connect.json"),
             "Kafka Connect 备份缺失或校验失败")
-    connect = connect_mounts(stack)
-    require(connect == json.loads(path.read_text()), "Kafka Connect 备份与原容器挂载不匹配")
-    return connect["container"]
+    return json.loads(path.read_text())
+
+
+def check_connect_backup(backup, stack):
+    expected = connect_record(backup)
+    marker = STATE / "upgrade-pending"
+    if marker.is_file():
+        pending = json.loads(marker.read_text())
+        if "connect_container" in pending:
+            expected["container"] = pending["connect_container"]
+    require(connect_mounts(stack) == expected, "Kafka Connect 备份与原容器挂载不匹配")
+    return expected["container"]
+
+
+def replace_connect(backup, stack):
+    # Docker cannot change a container's environment in place. Pin legacy
+    # image volumes by name for this one create, without changing site topology.
+    marker = STATE / "upgrade-pending"
+    pending = json.loads(marker.read_text())
+    expected = connect_record(backup)
+    previous = check_connect_backup(backup, stack)
+    service_heap = stack["services"]["kafka-connect"]["environment"]["HEAP_OPTS"]
+    if "connect_container" not in pending:
+        check_connect_heap(previous, DEFAULT_CONNECT_HEAP)
+    with tempfile.TemporaryDirectory(dir=STATE) as tmp:
+        model = copy.deepcopy(stack)
+        if expected["anonymous"]:
+            service = model["services"]["kafka-connect"]
+            for path, name in expected["mounts"].items():
+                key = "existing-connect-" + path.split("/")[-1]
+                model["volumes"][key] = {"name": name, "external": True}
+                service["volumes"].append({"type": "volume", "target": path, "source": key,
+                                           "volume": {"nocopy": True}})
+        config = Path(tmp, "stack.json").absolute()
+        config.write_text(json.dumps(model))
+        run(*COMPOSE[:-1], str(config), "up", "--no-start", "--no-deps", "--force-recreate", "kafka-connect")
+        current = connect_mounts(stack)
+        require(current["container"] != previous and current == {**expected, "container": current["container"]},
+                "Kafka Connect 重建后挂载不匹配")
+        pending["connect_container"] = current["container"]
+        update = Path(tmp, "pending")
+        update.write_text(json.dumps(pending))
+        update.replace(marker)
+        check_connect_heap(current["container"], service_heap)
 
 
 def restore_volumes(backup, stack, names):
     require(stopped_volumes(stack) == names, "恢复前站点卷发生变化")
-    # Connect is pinned across upgrades. Keep its verified stopped container:
-    # recreating a legacy container would silently allocate three empty volumes.
+    # Keep the verified stopped Connect container attached throughout extraction.
     ids = output("docker", "ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}={stack['name']}",
                  "--filter", "label=com.docker.compose.project=" + stack["name"]).split()
     if "cdc" in stack.get("x-addp-components", ()):
@@ -1353,6 +1414,9 @@ def restore_site(backup, daemon, check_only):
         staged = Path(temp) / "site"
         shutil.copytree(backup / "release", staged, symlinks=True)
         restore_state(backup, staged)
+        if "cdc" in stack.get("x-addp-components", ()) and "connect_container" in json.loads(
+                (STATE / "upgrade-pending").read_text()):
+            replace_connect(backup, stack)
         restore_volumes(backup, stack, names)
         failed = Path(tempfile.mkdtemp(dir=root.parent, prefix=root.name + ".failed-")) / "release"
         root.rename(failed)
@@ -1411,6 +1475,9 @@ def upgrade_site(site, daemon, env, check_only):
             pending.replace(STACK)
             if merging:
                 retire_search_cache(stack["name"])
+            if "kafka-connect" in changed:
+                replace_connect(backup, stack)
+                changed.remove("kafka-connect")
             if changed:
                 run(*COMPOSE, "up", "--no-start", "--no-deps", "--force-recreate", *changed)
             up(*INFRA)
@@ -1422,6 +1489,8 @@ def upgrade_site(site, daemon, env, check_only):
             diagnose(stack, False)
         except BaseException:
             print(f"升级未完成，请保留现场和备份 {backup}，禁止直接启动旧程序", file=sys.stderr)
+            if "kafka-connect" in stack.get("services", {}):
+                run(*COMPOSE, "stop", "-t", "45", "kafka-connect")
             run(*COMPOSE, "stop", "-t", "45")
             raise
         marker.unlink()
