@@ -621,6 +621,28 @@ func TestStartTaskRejectsPersistedNonSyncTaskType(t *testing.T) {
 	}
 }
 
+func checkContinuousInitialization(t *testing.T, taskSvc *TaskService, db *gorm.DB, ctx context.Context, id uint) {
+	t.Helper()
+	initialized, waits := false, 0
+	taskSvc.SetInitialProtectionSync(func(_ context.Context, tenant int64) (bool, error) {
+		if tenant != 7 {
+			t.Fatalf("unexpected tenant %d", tenant)
+		}
+		return initialized, nil
+	}, func(context.Context, int64) error {
+		waits++
+		return nil
+	})
+	if got, err := taskSvc.StartTask(ctx, id, 7, 9); got != nil || !errors.Is(err, dataprotection.ErrNotReady) || waits != 1 {
+		t.Fatalf("uninitialized start: %v %v waits=%d", got, err, waits)
+	}
+	var pending int64
+	if err := db.Model(&commonExecution.TaskExecution{}).Count(&pending).Error; err != nil || pending != 0 {
+		t.Fatalf("premature execution: %d %v", pending, err)
+	}
+	initialized = true
+}
+
 func TestContinuousTaskLifecycleIsAtomicWithoutAsynqQueue(t *testing.T) {
 	db := newTransferTaskServiceTestDB(t)
 	taskSvc := NewTaskService(db, nil, nil)
@@ -648,6 +670,7 @@ func TestContinuousTaskLifecycleIsAtomicWithoutAsynqQueue(t *testing.T) {
 		t.Fatalf("unauthorized start: %v %v", got, err)
 	}
 	allowed = true
+	checkContinuousInitialization(t, taskSvc, db, transferTestUserOrigin(), task.ID)
 	first, err := taskSvc.StartTask(transferTestUserOrigin(), task.ID, 7, 9)
 	if err != nil {
 		t.Fatalf("StartTask() error = %v", err)
@@ -774,6 +797,10 @@ func TestPostgreSQLCDCTaskStartsCaptureBeforeRuntimeAndResumesGeneration(t *test
 	approval.ExpiresAt = now.Add(time.Hour)
 	if err := db.Save(&approval).Error; err != nil {
 		t.Fatal(err)
+	}
+	checkContinuousInitialization(t, taskSvc, db, startCtx, task.ID)
+	if control.startCalls != 0 {
+		t.Fatal("uninitialized task started capture")
 	}
 	first, err := taskSvc.StartTask(startCtx, task.ID, 7, 9)
 	if err != nil {
@@ -1219,7 +1246,7 @@ func TestBoundedFirstRunWaitsBeforeClaim(t *testing.T) {
 				t.Fatal(err)
 			}
 			reads, waits := 0, 0
-			s.SetBoundedProtectionSync(func(ctx context.Context, tenant int64) (bool, error) {
+			s.SetInitialProtectionSync(func(ctx context.Context, tenant int64) (bool, error) {
 				if tenant != 7 {
 					t.Fatal(tenant)
 				}
