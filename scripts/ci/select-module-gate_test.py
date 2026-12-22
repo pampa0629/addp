@@ -1499,9 +1499,10 @@ class SelectModuleGateTest(unittest.TestCase):
         payload = dict(ref=env["GITHUB_REF"], forced=False, before=self.base, after=head)
         for mutation in (dict(forced=True), dict(before="wrong"), dict(after="wrong"), dict(ref="refs/tags/v1")):
             event.write_text(json.dumps(payload | mutation))
-            self.assertFalse(MODULE.database_pr_gates(workflow, env))
+            self.assertFalse(MODULE.normal_main_push(env))
         event.write_text(json.dumps(payload))
-        gates = MODULE.database_pr_gates(workflow, env)
+        self.assertTrue(MODULE.normal_main_push(env))
+        gates = MODULE.database_pr_gates(workflow)
         self.assertEqual(len(gates), 2)
         stamp = "2026-12-22T07:00:00Z "
         for job_id, title, required in gates.values():
@@ -1677,6 +1678,84 @@ class SelectModuleGateTest(unittest.TestCase):
             api.assert_not_called()
             MODULE.record_release_pr_coverage(self.repository, env)
             self.assertEqual(output.read_text(), "")
+
+    def test_monitor_pr_reuse_requires_nine_real_cases_and_successful_aggregate(self):
+        source = SCRIPT.parents[2]
+        self.write("common/go.mod", "module example.com/common\ngo 1.24.2\n")
+        head = self.commit(MODULE.RELEASE_WORKFLOW, (source / MODULE.RELEASE_WORKFLOW).read_text())["ADDP_CI_HEAD"]
+        workflow = MODULE.workflow_snapshots(self.repository, head, head, MODULE.RELEASE_WORKFLOW)[0]
+        gates = MODULE.monitor_pr_gates(workflow)
+        self.assertEqual(len(gates), 10)
+        title = "Monitor metrics infrastructure"
+        self.assertNotIn(title + " (node-recovery)", gates)
+        self.assertNotIn(title + " (directory-publication)", gates)
+        tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=self.repository, text=True).strip()
+        merge = subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                         "commit-tree", tree, "-p", self.base, "-p", head, "-m", "merge"],
+                                        cwd=self.repository, text=True).strip()
+        output, event = self.repository / "env", self.repository / "event"
+        env = dict(ADDP_CI_EVENT="push", GITHUB_REF="refs/heads/main", ADDP_CI_BEFORE=self.base,
+                   ADDP_CI_HEAD=merge, GITHUB_REPOSITORY="addp/test", GITHUB_ENV=str(output),
+                   GITHUB_EVENT_PATH=str(event))
+        payload = dict(ref=env["GITHUB_REF"], before=self.base, after=merge, forced=False)
+        run = dict(id=100, head_sha=head, event="pull_request", run_attempt=1,
+                   head_repository={"full_name": "addp/test"})
+        jobs, logs = [], {}
+        for index, (name, (gate, _, required)) in enumerate(gates.items(), 1):
+            jobs.append(dict(id=index, name=name, run_attempt=1, run_id=100, head_sha=head, runner_id=123,
+                             labels=["ubuntu-24.04"], status="completed", conclusion="success",
+                             steps=[dict(name=s, conclusion="success") for s in required]))
+            record = dict(schema_version=1, workflow_sha=merge, workflow=workflow["name"], run_id="100",
+                          run_attempt="1", event="pull_request", job=gate, gate=name, selected=True, job_status="success")
+            lines = ["[command]/usr/bin/git log -1 --format=%H", merge, "ADDP_CI_GATE_RESULT " + json.dumps(record)]
+            if name == title:
+                lines += ["  METRICS_SELECTED: true", "  METRICS_SELECTION_RESULT: success",
+                          "  METRICS_CASES_RESULT: success", title + " completed successfully."]
+            else:
+                case = name.split("(")[1][:-1]
+                lines += ["go version go1.24.2 linux/amd64", "##[group]Run make test-monitor-metrics",
+                          "  MONITOR_METRICS_TEST_ARGS: --case=" + case]
+                if case == "http-quality":
+                    http = index
+                    report = dict(case=case, result="passed", inputs_unchanged=True, exit_code=0,
+                                  cleanup_verified=True, private_directory_removed=True)
+                    lines += ["HTTP functional budget result: " + json.dumps(report),
+                              "Artifact monitor-http-budget-100-1 successfully finalized. Artifact ID 42"]
+            logs[index] = "".join(f"2026-12-22T11:00:00Z {line}\r\n" for line in lines)
+
+        def coverage(candidates=jobs, forced=False):
+            def api(url, environment):
+                if "/workflows/" in url:
+                    return json.dumps({"workflow_runs": [run]})
+                if "/attempts/1/jobs?" in url:
+                    return json.dumps(dict(total_count=len(candidates), jobs=candidates))
+                if "/git/commits/" in url:
+                    return json.dumps(dict(tree=dict(sha=tree), parents=[dict(sha=self.base), dict(sha=head)]))
+                return logs[int(url.split("/")[-2])]
+            event.write_text(json.dumps(payload | {"forced": forced}))
+            output.write_text("")
+            with patch.object(MODULE, "actions_api", side_effect=api), patch("sys.stdout", new_callable=io.StringIO):
+                MODULE.record_release_pr_coverage(self.repository, env)
+            return output.read_text()
+
+        self.assertEqual(coverage(), "ADDP_CI_PR_monitor_metrics=https://github.com/addp/test/actions/runs/100/job/1\n")
+        self.assertFalse(coverage(forced=True))
+        for missing in (jobs[1:], jobs[:-1], jobs + jobs[:1]):
+            self.assertFalse(coverage(missing))
+        for job, change in [(jobs[0], dict(conclusion="failure")), (jobs[-1], dict(conclusion="cancelled")),
+                            (jobs[1], dict(run_attempt=2)), (jobs[2], dict(runner_id=0)),
+                            (jobs[http-1], dict(steps=[s for s in jobs[http-1]["steps"] if "Preserve" not in s["name"]]))]:
+            with self.subTest(change=change), patch.dict(job, change):
+                self.assertFalse(coverage())
+        for old, new in (("1.24.2", "1.24.3"), ("--case=http-quality", "--case=target-budget"),
+                         ("make test-monitor-metrics", "make other"), ("monitor-http-budget-100-1", "other"),
+                         ('"cleanup_verified": true', '"cleanup_verified": false'),
+                         ('"result": "passed"', '"result": "failed"'), ("result: {", "result: {invalid")):
+            with self.subTest(old=old), patch.dict(logs, {http: logs[http].replace(old, new)}):
+                self.assertFalse(coverage())
+        matrix = next(s for s in workflow["jobs"]["selection"]["steps"] if s.get("id") == "monitor_metrics_matrix")
+        with patch.dict(matrix, run=matrix["run"].replace("cdc-native)", "cdc-native another)")):
+            self.assertFalse(MODULE.monitor_pr_gates(workflow))
 
     def test_release_pr_evidence_only_applies_to_selected_main_gate(self):
         self.commit("scripts/test/common-redis-core-gate.sh", "# ADDP_T2_INPUT_FILES=common/cache.go\n")

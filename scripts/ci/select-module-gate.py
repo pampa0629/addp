@@ -110,6 +110,11 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
 
             stage = "jobs"
             jobs = list(successful_jobs(attempt).values())
+            # An incomplete matrix cannot qualify. Avoid fetching any of its logs.
+            monitor = {name for name, (gate, _, _) in gates.items()
+                       if gate in {"monitor-metrics", "monitor-metrics-cases"}}
+            if monitor - {job["name"] for job in jobs}:
+                jobs = [job for job in jobs if job["name"] not in monitor]
             if not jobs:
                 continue
 
@@ -140,6 +145,8 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
             def execution(job):
                 if not copied(job):
                     return job, attempt, job_log(job)
+                if job["name"] in monitor:
+                    return None  # Never combine a matrix and aggregate from different attempts.
                 source = previous.get(job["name"])
                 if (not source or source.get("run_attempt") != attempt - 1 or not source.get("id")
                         or source["id"] == job["id"] or any(source.get(key) != job[key] for key in (
@@ -168,7 +175,8 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                             "job_status": "success"}
                 if record.get("selected") is not True or any(record.get(key) != value for key, value in expected.items()):
                     continue
-                if job_id in {"system-iam-postgres-verification", "common-mysql-data-protection", "platform-consistency"}:
+                if job_id in {"system-iam-postgres-verification", "common-mysql-data-protection", "platform-consistency",
+                              "monitor-metrics", "monitor-metrics-cases"}:
                     if (job.get("run_id") != run_id or job.get("run_attempt") != source_attempt
                             or job.get("head_sha") != parents[1] or record.get("failure_stage") is not None):
                         continue
@@ -215,15 +223,17 @@ def release_gate_steps(repository: Path, head: str, *, for_pr: bool) -> dict[str
     return gates
 
 
-def database_pr_gates(workflow: dict, environment: dict[str, str]) -> dict:
-    """Only a normal push of the exact merge can inherit database checks."""
+def normal_main_push(environment: dict[str, str]) -> bool:
+    """The push payload must independently confirm both endpoints and no force."""
     try:
         event = json.loads(Path(environment["GITHUB_EVENT_PATH"]).read_text())
-        if (event["ref"] != "refs/heads/main" or event["forced"] is not False
-                or event["before"] != environment["ADDP_CI_BEFORE"] or event["after"] != environment["ADDP_CI_HEAD"]):
-            return {}
+        return (event["ref"] == "refs/heads/main" and event["forced"] is False
+                and event["before"] == environment["ADDP_CI_BEFORE"] and event["after"] == environment["ADDP_CI_HEAD"])
     except (KeyError, OSError, ValueError, TypeError):
-        return {}
+        return False
+
+
+def database_pr_gates(workflow: dict) -> dict:
     gates = {}
     for gate, service in (("system-iam-postgres", "postgres"), ("common-mysql-data-protection", "mysql")):
         job_id = gate + "-verification" if service == "postgres" else gate
@@ -282,16 +292,94 @@ def verified_database_cases(repository: Path, workflow: dict, job: dict, record:
     return passed if registered == list(MYSQL_TEST_PACKAGES) and commands == expected else []
 
 
+def monitor_pr_gates(workflow: dict) -> dict:
+    """Only the fixed group controlled by METRICS_SELECTED can share one proof."""
+    jobs = workflow["jobs"]
+    matrix = jobs.get("monitor-metrics-cases", {})
+    aggregate = jobs.get("monitor-metrics", {})
+    title = "Monitor metrics infrastructure"
+    if (matrix.get("needs") != "selection" or matrix.get("if") != "needs.selection.outputs.monitor_metrics == 'true'"
+            or matrix.get("name") != title + " (${{ matrix.case }})" or aggregate.get("name") != title
+            or matrix.get("strategy", {}).get("matrix") != {"case": "${{ fromJSON(needs.selection.outputs.monitor_metrics_cases) }}"}
+            or aggregate.get("needs") != ["selection", "monitor-metrics-cases"]
+            or any(j.get("runs-on") != "ubuntu-24.04" or j.get("continue-on-error")
+                   or any(s.get("continue-on-error") for s in j.get("steps", [])) for j in (matrix, aggregate))):
+        return {}
+    # The other two selectors have independent inputs and must still run.
+    steps = jobs.get("selection", {}).get("steps", [])
+    combiners = [s for s in steps if s.get("id") == "monitor_metrics_matrix"]
+    if (len(combiners) != 1 or combiners[0].get("env", {}).get("METRICS_SELECTED") != "${{ steps.monitor_metrics.outputs.run }}"
+            or not combiners[0].get("run", "").startswith("[4,")):
+        return {}
+    body = json.loads(combiners[0]["run"])[1]
+    group = re.findall(r'(?m)^if \[\[ "\$METRICS_SELECTED" == true \]\]; then\n  cases\+=\(([a-z0-9\s-]+)\)\nfi$', body)
+    if len(group) != 1 or body.count("$METRICS_SELECTED") != 2:
+        return {}
+    cases = group[0].split()
+    if len(cases) != 9 or len(set(cases)) != 9 or "http-quality" not in cases:
+        return {}
+    gates = {title: ("monitor-metrics", title, {"Require every selected metrics case", "Summarize complete metrics gate"})}
+    for case in cases:
+        name = f"{title} ({case})"
+        required = {"Verify isolated metrics lifecycle", "Summarize metrics case"}
+        if case == "http-quality":
+            required.add("Preserve HTTP functional budget evidence")
+        gates[name] = ("monitor-metrics-cases", name, required)
+    return gates
+
+
+def verified_monitor_job(repository: Path, workflow: dict, job: dict, record: dict, logs: str) -> bool:
+    if (record.get("workflow") != workflow["name"] or record.get("failure_stage") is not None
+            or record.get("gate_outcome") is not None):
+        return False
+    if record["job"] == "monitor-metrics":
+        return all(f"Z {line}" in logs for line in (
+            "  METRICS_SELECTED: true", "  METRICS_SELECTION_RESULT: success", "  METRICS_CASES_RESULT: success",
+            "Monitor metrics infrastructure completed successfully.",
+        ))
+    case = job["name"].split("(")[1].removesuffix(")")
+    try:
+        module = (repository / "common/go.mod").read_text()
+    except (OSError, UnicodeError):
+        return False
+    versions = re.findall(r"(?m)^toolchain go(\S+)$", module) or re.findall(r"(?m)^go (\S+)$", module)
+    if (len(versions) != 1 or re.findall(r"(?m)^\S+Z go version go(\S+) linux/amd64\r?$", logs) != versions
+            or re.findall(r"(?m)^\S+Z ##\[group\]Run (make [^\r\n]+)\r?$", logs) != ["make test-monitor-metrics"]
+            or re.findall(r"(?m)^\S+Z   MONITOR_METRICS_TEST_ARGS: ([^\r\n]+)\r?$", logs) != ["--case=" + case]):
+        return False
+    if case != "http-quality":
+        return True
+    reports = re.findall(r"(?m)^\S+Z HTTP functional budget result: (\{[^\r\n]+\})\r?$", logs)
+    if len(reports) != 1:
+        return False
+    try:
+        report = json.loads(reports[0])
+    except ValueError:
+        return False
+    return (isinstance(report, dict) and report.get("case") == case and report.get("result") == "passed"
+            and report.get("exit_code") == 0 and report.get("inputs_unchanged") is True
+            and report.get("cleanup_verified") is True and report.get("private_directory_removed") is True
+            and f"Z Artifact monitor-http-budget-{job['run_id']}-{job['run_attempt']} successfully finalized." in logs)
+
+
 def record_release_pr_coverage(repository: Path, environment: dict[str, str]) -> None:
     if environment.get("ADDP_CI_EVENT") != "push" or environment.get("GITHUB_REF") != "refs/heads/main":
         return
     head = environment["ADDP_CI_HEAD"]
     gates = release_gate_steps(repository, head, for_pr=True)
     workflow = workflow_snapshots(repository, head, head, RELEASE_WORKFLOW)[0]
-    databases = database_pr_gates(workflow, environment) if workflow else {}
+    normal = workflow and normal_main_push(environment)
+    databases = database_pr_gates(workflow) if normal else {}
+    metrics = monitor_pr_gates(workflow) if normal else {}
+    verified = {}
+    targets = gates | databases | metrics
     with Path(environment["GITHUB_ENV"]).open("a") as output:
-        for job, record, logs, url in same_tree_pr_jobs(repository, environment, "release-and-t2-gates.yml", gates | databases):
+        for job, record, logs, url in same_tree_pr_jobs(repository, environment, "release-and-t2-gates.yml", targets):
             gate = record["job"]
+            if job["name"] in metrics:
+                if verified_monitor_job(repository, workflow, job, record, logs):
+                    verified[job["name"]] = url
+                continue
             if job["name"] in databases:
                 cases = verified_database_cases(repository, workflow, job, record, logs)
                 if not cases:
@@ -301,6 +389,10 @@ def record_release_pr_coverage(repository: Path, environment: dict[str, str]) ->
                 else:
                     gate = "system-iam-postgres"
             print(f"ADDP_CI_PR_{gate.replace('-', '_')}={url}", file=output)
+        if metrics and verified.keys() == metrics.keys():
+            print(f"ADDP_CI_PR_monitor_metrics={verified['Monitor metrics infrastructure']}", file=output)
+            for name, source in verified.items():
+                print(f"{name} PR evidence: {source}")
 
 
 def registered_t2_inputs(
@@ -1612,7 +1704,8 @@ if selector_path in files:
         # Coverage only supplies evidence to an already selected gate. Keep
         # the decision to use it, the event guards and the business inputs.
         if consumer not in {"frontend", "without-pr-evidence"}:
-            evidence_helpers = {"database_pr_gates", "verified_database_cases", "release_gate_steps",
+            evidence_helpers = {"normal_main_push", "monitor_pr_gates", "verified_monitor_job",
+                                "database_pr_gates", "verified_database_cases", "release_gate_steps",
                                 "record_release_pr_coverage", "schedule_push_coverage"}
             # These two helpers are private to evidence collection. Preserve
             # signatures, decorators and any new reference from input selection.
@@ -1698,7 +1791,8 @@ if selector_path in files:
                 tree.body.remove(node)
         if any(isinstance(ref, ast.Name) and ref.id == "release_reads_make_changes" for ref in ast.walk(tree)):
             return None
-        evidence = {"database_pr_gates", "verified_database_cases", "release_gate_steps", "record_release_pr_coverage",
+        evidence = {"normal_main_push", "monitor_pr_gates", "verified_monitor_job",
+                    "database_pr_gates", "verified_database_cases", "release_gate_steps", "record_release_pr_coverage",
                     "same_tree_pr_jobs", "actions_api", "release_api",
                     "schedule_push_coverage", "record_push_coverage"}
         if consumer == "frontend":
