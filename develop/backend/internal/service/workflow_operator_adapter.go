@@ -338,8 +338,9 @@ type modelLayerInput struct {
 }
 
 var modelLayerInputs = map[string]modelLayerInput{
-	"building_texture": {"image", "tiff", developi18n.MsgBuildingImageLabel, developi18n.MsgBuildingImageDescription},
-	"scene_compose":    {"layer", "glb", developi18n.MsgSceneLayerLabel, developi18n.MsgSceneLayerDescription},
+	"building_roof_reconstruct": {"roof", "geojson", developi18n.MsgRoofDataLabel, developi18n.MsgRoofDataDescription},
+	"building_texture":          {"image", "tiff", developi18n.MsgBuildingImageLabel, developi18n.MsgBuildingImageDescription},
+	"scene_compose":             {"layer", "glb", developi18n.MsgSceneLayerLabel, developi18n.MsgSceneLayerDescription},
 }
 
 func twoFileModelAdapter(operator string) workflowOperatorAdapterSpec {
@@ -359,13 +360,14 @@ func twoFileModelAdapter(operator string) workflowOperatorAdapterSpec {
 
 func model3DWorkflowAdapterSpecs() map[string]workflowOperatorAdapterSpec {
 	return map[string]workflowOperatorAdapterSpec{
-		"building_extrude": buildingExtrudeAdapter(),
-		"aerial_model":     singleFileModelAdapter("aerial_model", "GeoTIFF", "tiff", nil),
-		"tree_model":       treeModelAdapter(),
-		"road_model":       roadModelAdapter(),
-		"vehicle_model":    vehicleModelAdapter(),
-		"building_texture": twoFileModelAdapter("building_texture"),
-		"scene_compose":    twoFileModelAdapter("scene_compose"),
+		"building_extrude":          buildingExtrudeAdapter(),
+		"aerial_model":              singleFileModelAdapter("aerial_model", "GeoTIFF", "tiff", nil),
+		"tree_model":                treeModelAdapter(),
+		"road_model":                roadModelAdapter(),
+		"vehicle_model":             vehicleModelAdapter(),
+		"building_roof_reconstruct": twoFileModelAdapter("building_roof_reconstruct"),
+		"building_texture":          twoFileModelAdapter("building_texture"),
+		"scene_compose":             twoFileModelAdapter("scene_compose"),
 		"glb_to_html": modelGLBAdapter("glb_to_html", []commonModels.ParameterDescriptor{
 			{Name: "viewer_title", Type: "string", DisplayName: developi18n.MsgViewerTitleLabel, Description: developi18n.MsgViewerTitleDescription},
 		}),

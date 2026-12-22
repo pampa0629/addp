@@ -67,6 +67,8 @@ const (
 	MsgBayWidthDescription                 = "develop.workflow.parameters.bay_width_m.description"
 	MsgSceneLayerLabel                     = "develop.workflow.parameters.layer_resource.label"
 	MsgSceneLayerDescription               = "develop.workflow.parameters.layer_resource.description"
+	MsgRoofDataLabel                       = "develop.workflow.parameters.roof_resource.label"
+	MsgRoofDataDescription                 = "develop.workflow.parameters.roof_resource.description"
 	MsgBuildingImageLabel                  = "develop.workflow.parameters.image_resource.label"
 	MsgBuildingImageDescription            = "develop.workflow.parameters.image_resource.description"
 	MsgBuildingHeightMLabel                = "develop.workflow.parameters.height_m.label"
