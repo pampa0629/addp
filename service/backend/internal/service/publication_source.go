@@ -8,6 +8,8 @@ import (
 
 	"github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/supermap_iserver"
+	commonmodels "github.com/addp/common/models"
 	"github.com/addp/service/internal/models"
 	"github.com/google/uuid"
 )
@@ -103,18 +105,36 @@ func (s *MapService) CheckMapDelivery(ctx context.Context, m *models.MapService)
 	if m.SourceRevision == "" {
 		return nil
 	}
-	return s.mapSource(ctx, m, false, "")
+	var engine *commonmodels.Engine
+	if len(m.Targets) > 1 {
+		var err error
+		engine, err = s.engine(ctx, m)
+		if err != nil {
+			return err
+		}
+	}
+	return s.mapSource(ctx, m, engine, false, "")
 }
 
-func (s *MapService) mapSource(ctx context.Context, m *models.MapService, issue bool, bearer string) error {
-	if len(m.Targets) != 1 || m.SourceRevision == "" {
+func (s *MapService) mapSource(ctx context.Context, m *models.MapService, engine *commonmodels.Engine, issue bool, bearer string) error {
+	if len(m.Targets) == 0 || m.SourceRevision == "" {
 		return ErrMapDenied
 	}
-	hash, err := outputHash(m.Name, m.ServingEngineID, m.MapName, m.RemoteName, m.UpstreamStore)
-	if err != nil {
-		return ErrMapDenied
+	src := client.ServiceSource{Revision: m.SourceRevision, ServiceType: "map", ServiceID: m.ID, ItemID: m.SourceItemID, Target: m.Targets[0]}
+	var err error
+	if engine != nil && engine.EngineType == supermap_iserver.Type {
+		if err = s.workspaceSource(ctx, m, plugin.ConnectionInfo(engine.ConnectionInfo), &src); err != nil {
+			return err
+		}
+	} else {
+		if len(m.Targets) != 1 || m.WorkspacePath != "" {
+			return ErrMapDenied
+		}
+		src.DefinitionHash, err = outputHash(m.Name, m.ServingEngineID, m.MapName, m.RemoteName, m.UpstreamStore)
+		if err != nil {
+			return ErrMapDenied
+		}
 	}
-	src := client.ServiceSource{Revision: m.SourceRevision, ServiceType: "map", ServiceID: m.ID, ItemID: m.SourceItemID, Target: m.Targets[0], DefinitionHash: hash}
 	system := s.system.WithTenantID(m.TenantID)
 	if issue {
 		err = system.IssueServiceSource(ctx, src, bearer)

@@ -466,6 +466,23 @@ func (p *NFSPlugin) readFileRange(ctx context.Context, connInfo plugin.Connectio
 
 // getStorageObjectFacts 获取存储对象事实
 func (p *NFSPlugin) getStorageObjectFacts(ctx context.Context, connInfo plugin.ConnectionInfo, path string) (*plugin.StorageObjectFacts, error) {
+	info, err := p.statRegularFile(ctx, connInfo, path)
+	if err != nil {
+		return nil, err
+	}
+	return &plugin.StorageObjectFacts{
+		Name:        filepath.Base(path),
+		Path:        path,
+		Size:        info.Size(),
+		ModifiedAt:  info.ModTime(),
+		ContentType: inferContentType(path),
+	}, nil
+}
+
+func (p *NFSPlugin) statRegularFile(ctx context.Context, connInfo plugin.ConnectionInfo, path string) (*gonfs.Fattr, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := allowPublicNFSPath(path); err != nil {
 		return nil, err
 	}
@@ -486,19 +503,13 @@ func (p *NFSPlugin) getStorageObjectFacts(ctx context.Context, connInfo plugin.C
 	entry.mu.Unlock()
 	if err != nil {
 		// An exact lookup can prove a sibling absent without a transport failure.
-		if !errors.Is(err, os.ErrNotExist) {
+		if entry.mount != nil && !errors.Is(err, os.ErrNotExist) {
 			invalidatePool(server, exportPath)
 		}
 		return nil, fmt.Errorf("failed to stat NFS file %s: %w", filePath, err)
 	}
 
-	return &plugin.StorageObjectFacts{
-		Name:        filepath.Base(filePath),
-		Path:        path,
-		Size:        info.Size(),
-		ModifiedAt:  info.ModTime(),
-		ContentType: inferContentType(filePath),
-	}, nil
+	return info, nil
 }
 
 // === 写入方法（NFS 插件专有）===
