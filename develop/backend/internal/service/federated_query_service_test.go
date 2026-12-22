@@ -102,6 +102,9 @@ func TestFederatedQueryServiceResolvesOnlyReferencedSupportedSources(t *testing.
 	if !reflect.DeepEqual(ids, []uint{12, 13}) {
 		t.Fatalf("engine IDs = %#v, want [12 13]", ids)
 	}
+	if _, err := svc.FreezeBinding(t.Context(), 7, 90, `SELECT COUNT(*) AS "n" FROM "Business_PostgreSQL"."public"."cities"`); err != nil {
+		t.Fatal("ordinary federation must retain aggregate support", err)
+	}
 	frozen, err := svc.FreezeBinding(context.Background(), 7, 90, "SELECT t.id FROM Business_PostgreSQL.public.cities AS t JOIN Business_MySQL.sales.orders AS o ON o.id = t.id")
 	if err != nil || frozen.SelectedEngineID != 90 || frozen.RuntimeEngineID != 90 || frozen.Audience != "duckdb" || !reflect.DeepEqual(frozen.SourceEngineIDs, []uint{12, 13}) {
 		t.Fatalf("admission binding=%+v error=%v", frozen, err)

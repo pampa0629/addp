@@ -217,15 +217,25 @@ func TestIcebergFilterCannotReplayAsProjection(t *testing.T) {
 	}
 }
 
+func TestIcebergAggregateManagedTableDeniedEvenWithPersonalException(t *testing.T) {
+	for _, sql := range []string{
+		`SELECT COUNT(*) AS "n" FROM "lake"."a.b"."events"`,
+		`SELECT COUNT("reading") AS "n", MIN("reading") AS "lo", MAX("reading") AS "hi" FROM "lake"."a.b"."events"`,
+		`SELECT COUNT("station") AS "n" FROM "lake"."a.b"."events" WHERE "active" = false AND "reading" IS NULL`,
+	} {
+		t.Run(sql, func(t *testing.T) { testProtectedIcebergRead(t, sql, true) })
+	}
+}
+
 // Exercise the real projection gate independently of SQL admission. Only
 // reading is protected, and it is not an output column.
 func TestIcebergFilterProtectedSourceDeniedBeforeRead(t *testing.T) {
 	for _, where := range []string{`"reading" >= 1`, `"active" = false AND "reading" >= 1`} {
-		t.Run(where, func(t *testing.T) { testProtectedIcebergFilter(t, where) })
+		t.Run(where, func(t *testing.T) { testProtectedIcebergRead(t, filterSQL+where+" LIMIT 0", false) })
 	}
 }
 
-func testProtectedIcebergFilter(t *testing.T, where string) {
+func testProtectedIcebergRead(t *testing.T, query string, aggregate bool) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -245,20 +255,30 @@ func testProtectedIcebergFilter(t *testing.T, where string) {
 	}
 	gate := protection.NewGate(store)
 	source := icebergFilterSource()
-	stmt, err := parseIcebergStatement(filterSQL+where+" LIMIT 0", "duckdb")
+	stmt, err := parseIcebergStatement(query, "duckdb")
 	if err != nil {
 		t.Fatal(err)
 	}
 	frozen, err := stmt.freeze(source, 6)
-	if err != nil || len(frozen.Fields) != 1 || frozen.Fields[0].FieldID == frozen.Filter.Groups[0].Field.FieldID {
-		t.Fatal("missing hidden dependency", err)
+	if err != nil || aggregate != (frozen.Aggregate != nil) {
+		t.Fatal("unexpected frozen read", err)
+	}
+	if !aggregate && (len(frozen.Fields) != 1 || frozen.Fields[0].FieldID == frozen.Filter.Groups[0].Field.FieldID) {
+		t.Fatal("missing hidden dependency")
 	}
 	target, err := dataprotection.DataItemTargetFromCatalogPath(plugin.IcebergCatalogModel(), source.NativeTarget)
 	if err != nil {
 		t.Fatal(err)
 	}
-	field := frozen.Filter.Groups[len(frozen.Filter.Groups)-1].Field
-	if field.Name != "reading" || field.FieldID != 12 || frozen.Fields[0].FieldID != 11 {
+	fields, ok := datatype.FreezeIcebergFields(source.TableUUID, source.IcebergFields)
+	if !ok {
+		t.Fatal("missing native fields")
+	}
+	field := fields[1]
+	if frozen.Filter != nil {
+		field = frozen.Filter.Groups[len(frozen.Filter.Groups)-1].Field
+	}
+	if field.Name != "reading" || field.FieldID != 12 || !aggregate && frozen.Fields[0].FieldID != 11 {
 		t.Fatal("expected only the last hidden field to be protected")
 	}
 	component := dataprotection.Component{Key: field.Name, Path: []dataprotection.PathSegment{{Name: field.Name, Container: "scalar"}}, ValueType: string(field.Type)}
@@ -276,6 +296,13 @@ func testProtectedIcebergFilter(t *testing.T, where string) {
 		Revision: "00000000000000000001", ConsumerOwner: "develop", State: dataprotection.ProjectionStateActive,
 		Target: target, SourceSnapshotHash: hash, ValidFrom: now.Add(-time.Minute),
 		Rules: []dataprotection.Rule{{Action: "query", Component: component, Decision: dataprotection.Decision{Effect: dataprotection.EffectDeny, InvalidValueEffect: dataprotection.EffectDeny}}},
+	}
+	if aggregate {
+		subject := dataprotection.SubjectReference{Type: "user", ID: "41"}
+		projection.Rules[0].Authorizations = []dataprotection.TemporaryAuthorization{{Subject: subject, Effect: dataprotection.EffectAllow, ValidFrom: now, ValidUntil: now.Add(time.Hour)}}
+		if projection.Rules[0].EffectiveDecision(subject, now).Effect != dataprotection.EffectAllow {
+			t.Fatal("inactive personal exception")
+		}
 	}
 	if err = projection.Seal(); err != nil {
 		t.Fatal(err)

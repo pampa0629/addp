@@ -38,6 +38,7 @@ func unquoteIceberg(token, quote string) string {
 type icebergStatement struct {
 	names       []string
 	projections []icebergProjection
+	measures    []icebergMeasure
 	filter      []icebergConditionGroup
 	limit       int
 }
@@ -60,8 +61,16 @@ func parseIcebergStatement(query, audience string) (*icebergStatement, error) {
 		}
 		names = append(names, unquoteIceberg(token, quote))
 	}
-	var projections []icebergProjection // nil means SELECT *
-	if text := strings.TrimSpace(match[1]); text != "*" {
+	var projections []icebergProjection
+	var measures []icebergMeasure
+	text := strings.TrimSpace(match[1])
+	if icebergMeasurePattern.MatchString(text) {
+		var err error
+		measures, err = parseIcebergMeasures(text, quote)
+		if err != nil || match[4] != "" {
+			return nil, errIcebergQueryUnsupported
+		}
+	} else if text != "*" {
 		for {
 			part := icebergColumn.FindStringSubmatch(text)
 			if part == nil || part[1][:1] != quote || part[2] != "" && part[2][:1] != quote {
@@ -90,7 +99,7 @@ func parseIcebergStatement(query, audience string) (*icebergStatement, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &icebergStatement{names: names, projections: projections, filter: filter, limit: limit}, nil
+	return &icebergStatement{names: names, projections: projections, measures: measures, filter: filter, limit: limit}, nil
 }
 
 // Bind SQL to the exact frozen selection. Legacy executions with a projected
@@ -99,6 +108,10 @@ func validateIcebergRead(sql, audience string, table *models.IcebergQueryTable) 
 	stmt, err := parseIcebergStatement(sql, audience)
 	if err != nil {
 		return 0, err
+	}
+	// Neither execution nor historical delivery supports derived output yet.
+	if stmt.measures != nil || table.Aggregate != nil {
+		return 0, errIcebergQueryUnsupported
 	}
 	names, projections := stmt.names, stmt.projections
 	if !stmt.matchesFilter(table) || (len(projections) > 0) != table.ExplicitProjection || (table.ExplicitProjection && len(projections) != len(table.Fields)) {

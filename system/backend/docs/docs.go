@@ -1862,7 +1862,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Manager 或 Develop 提交原操作证明、冻结的字段选择、Develop 的有序 AND 过滤组及源结构和本地保护事实。System 核对当前 Grant、Meta 表 UUID 和有序字段身份。 | System verifies the original operation, current Grant, Meta table UUID and ordered source schema against the owner’s frozen selection, ordered Develop filter groups and protection facts.",
+                "description": "Manager 或 Develop 提交原操作证明、冻结的字段选择、Develop 的有序 AND 过滤组或统计项及源结构和本地保护事实。System 核对当前 Grant、Meta 表 UUID 和有序字段身份。 | System verifies the original operation, current Grant, Meta table UUID and ordered source schema against the owner’s frozen selection, ordered Develop filter groups, aggregate measures and protection facts.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1935,7 +1935,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时复核原权限、字段及保护事实，服务端核对 Catalog 当前结构。显式选列需要运行时支持，过滤组总数不得超过运行时声明的上限。 | Only the nominated runtime may redeem after a fresh authorization, protection and field check against Meta and the live Catalog. Require projection support and sufficient capacity for every filter group.",
+                "description": "仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时复核原权限、字段及保护事实，服务端核对 Catalog 当前结构。显式选列或聚合需要运行时声明对应能力，过滤组总数不得超过运行时声明的上限。 | Only the nominated runtime may redeem after a fresh authorization, protection and field check against Meta and the live Catalog. Require support for the requested projection or aggregation and sufficient capacity for every filter group.",
                 "consumes": [
                     "application/json"
                 ],
@@ -23219,6 +23219,17 @@ const docTemplatesystem = `{
                 }
             }
         },
+        "client.IcebergAggregate": {
+            "type": "object",
+            "properties": {
+                "measures": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/client.IcebergMeasure"
+                    }
+                }
+            }
+        },
         "client.IcebergFilter": {
             "type": "object",
             "properties": {
@@ -23241,6 +23252,26 @@ const docTemplatesystem = `{
                     "items": {
                         "$ref": "#/definitions/client.IcebergTerm"
                     }
+                }
+            }
+        },
+        "client.IcebergMeasure": {
+            "type": "object",
+            "properties": {
+                "alias": {
+                    "type": "string"
+                },
+                "field": {
+                    "$ref": "#/definitions/datatype.IcebergReadField"
+                },
+                "op": {
+                    "type": "string",
+                    "enum": [
+                        "count_rows",
+                        "count_value",
+                        "min",
+                        "max"
+                    ]
                 }
             }
         },
@@ -23268,6 +23299,9 @@ const docTemplatesystem = `{
         "client.IcebergReadIntent": {
             "type": "object",
             "properties": {
+                "aggregate": {
+                    "$ref": "#/definitions/client.IcebergAggregate"
+                },
                 "develop": {
                     "$ref": "#/definitions/client.DevelopQueryReadRequest"
                 },
@@ -23296,7 +23330,7 @@ const docTemplatesystem = `{
                     "type": "integer"
                 },
                 "source_fields": {
-                    "description": "SourceFields proves membership against Meta's full digest for a direct selection.\nIt never goes to the runtime.",
+                    "description": "SourceFields proves membership against Meta's full digest for a direct selection or aggregation.\nIt never goes to the runtime.",
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/datatype.IcebergReadField"
@@ -23331,6 +23365,9 @@ const docTemplatesystem = `{
                 "reference": {
                     "type": "string"
                 },
+                "supports_aggregation": {
+                    "type": "boolean"
+                },
                 "supports_field_selection": {
                     "type": "boolean"
                 }
@@ -23352,6 +23389,9 @@ const docTemplatesystem = `{
             "properties": {
                 "access_key": {
                     "type": "string"
+                },
+                "aggregate": {
+                    "$ref": "#/definitions/client.IcebergAggregate"
                 },
                 "authorization_id": {
                     "type": "string"

@@ -178,6 +178,9 @@ func (s *FederatedQueryService) FreezeBinding(ctx context.Context, tenantID, sel
 		if err != nil {
 			return nil, err
 		}
+		if stmt.measures != nil {
+			return nil, errIcebergQueryUnsupported
+		}
 		names := stmt.names
 		if names[0] != federatedquery.SanitizeIdentifier(native.Name) {
 			return nil, plugin.NewQueryError(plugin.QueryErrorCodeSourceReferenceUnavailable, nil)

@@ -32,8 +32,9 @@ const IcebergUnmanaged = "unmanaged"
 // IcebergReadIntent is submitted by the owner after it has fixed its user operation.
 // Only the Manager preview carries UserCredential. Develop carries its execution proof.
 type IcebergReadIntent struct {
-	Filter *IcebergFilter `json:"filter,omitempty"`
-	// SourceFields proves membership against Meta's full digest for a direct selection.
+	Aggregate *IcebergAggregate `json:"aggregate,omitempty"`
+	Filter    *IcebergFilter    `json:"filter,omitempty"`
+	// SourceFields proves membership against Meta's full digest for a direct selection or aggregation.
 	// It never goes to the runtime.
 	SourceFields       []datatype.IcebergReadField `json:"source_fields,omitempty"`
 	ExplicitProjection bool                        `json:"explicit_projection,omitempty"`
@@ -75,6 +76,13 @@ func (i IcebergReadIntent) SourceSchema() []datatype.IcebergReadField {
 }
 
 func (i IcebergReadIntent) sourceFields() []datatype.IcebergReadField {
+	if i.Aggregate != nil {
+		if i.ExplicitProjection || i.FieldSelection != nil || i.Develop == nil || i.Protection.State != IcebergUnmanaged ||
+			!i.Aggregate.Valid(i.TableUUID, i.SourceFields) {
+			return nil
+		}
+		return i.SourceFields
+	}
 	if !i.ExplicitProjection {
 		if i.SourceFields != nil {
 			return nil
@@ -98,6 +106,7 @@ type IcebergReadReference struct {
 }
 
 type IcebergReadRedemption struct {
+	SupportsAggregation    bool `json:"supports_aggregation"`
 	MaxFilterGroups        uint `json:"max_filter_groups"`
 	SupportsFieldSelection bool `json:"supports_field_selection"`
 	IcebergReadReference
@@ -108,6 +117,7 @@ var ErrIcebergReadChanged = errors.New("Iceberg table or authorization changed")
 
 // IcebergRuntimeRead is used only on the service-authenticated redemption route.
 type IcebergRuntimeRead struct {
+	Aggregate          *IcebergAggregate           `json:"aggregate,omitempty"`
 	Filter             *IcebergFilter              `json:"filter,omitempty"`
 	FieldSelection     []datatype.IcebergReadField `json:"field_selection"`
 	ExplicitProjection bool                        `json:"explicit_projection"`
