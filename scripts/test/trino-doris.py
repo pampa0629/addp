@@ -1,6 +1,7 @@
 """Local-only Trino Worker experiment. Never targets a registered Doris instance."""
 from concurrent.futures import ThreadPoolExecutor
 from importlib import import_module
+import argparse
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,11 @@ JAR = "io.trino_trino-base-jdbc-484.jar"
 QUERY = "SELECT id FROM dor.business.customers"
 SWAP = 'ALTER TABLE business.customers REPLACE WITH TABLE other PROPERTIES("swap"="true")'
 ACCOUNT = "'reader'@'%'"
+LIMIT_HEAP = """
+set -e
+sed -i 's/-Xmx8192m/-Xmx1024m/g; s/-Xms8192m/-Xms256m/g' /opt/apache-doris/fe/conf/fe.conf
+echo 'mem_limit = 1G' >> /opt/apache-doris/be/conf/be.conf
+"""
 BOOT = """
 set -e
 echo 'enable_fqdn_mode = true' >> /opt/apache-doris/fe/conf/fe.conf
@@ -77,6 +83,34 @@ def compile_worker(path):
                  ROOT / "scripts/test/testdata/trino-doris/DorisObservation.java",
                  ROOT / "scripts/test/testdata/trino-doris/DorisTls.java"):
         (path / file.name).write_bytes(file.read_bytes())
+    page = path / "JdbcPageSource.java"
+    code = page.read_text()
+    for anchor, replacement in [
+        ("private long completedPositions;", """private long completedPositions;
+    private final String queryId;
+    private long started;
+    private long firstPage;
+    private int pages;"""),
+        ("ordinary = new OrdinaryRelations(handle);", "queryId = session.getQueryId(); ordinary = new OrdinaryRelations(handle);"),
+        ("ordinary.check(connection);", "started = nanoTime(); ordinary.check(connection);"),
+        ("pageBuilder.reset();", """pageBuilder.reset();
+        if (page.getPositionCount() > 0 && ++pages == 1) {
+            firstPage = nanoTime() - started;
+        }
+        if (finished) {
+            try {
+                java.nio.file.Files.writeString(java.nio.file.Path.of("/tmp/scan-" + queryId),
+                        completedPositions + " " + pages + " " + firstPage + " " + (nanoTime() - started),
+                        java.nio.file.StandardOpenOption.CREATE_NEW);
+            }
+            catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        }"""),
+    ]:
+        assert code.count(anchor) == 1
+        code = code.replace(anchor, replacement)
+    page.write_text(code)
     run("run", "--rm", "--network", "none", "--pull=never", "--user", f"{os.getuid()}:{os.getgid()}",
         "-v", f"{path}:/work", "--entrypoint", "bash", trino.TRINO, "-ec",
         "mkdir /work/classes; javac --release 25 -proc:none -cp '/usr/lib/trino/plugin/mysql/*:/usr/lib/trino/lib/*' "
@@ -124,13 +158,14 @@ class Fixture(trino.Probe):
             raise RuntimeError("stop the worker before maintenance")
         return self.source(statement, user="root", password=self.maintainer)
 
-    def start_source(self):
+    def start_source(self, *, snapshot=None):
         certificates(self.directory, self.project)
+        memory = "3200m" if snapshot else "6g"
         run("run", "-d", "--pull=never", "--name", self.project,
             "-v", f"{self.directory}/ca.p12:/tls/ca.p12:ro", "-v", f"{self.directory}/ca.crt:/tls/ca.crt:ro",
             "-v", f"{self.directory}/server.p12:/tls/server.p12:ro", "--label", self.owner,
-            "--cpus=4", "--memory=6g", "--memory-swap=6g", "--network", self.project, "--hostname", "doris",
-            "-e", "BUILD_TYPE=production", "--entrypoint", "bash", DORIS, "-c", BOOT)
+            f"--cpus={2 if snapshot else 4}", f"--memory={memory}", f"--memory-swap={memory}", "--network", self.project, "--hostname", "doris",
+            "-e", "BUILD_TYPE=production", "--entrypoint", "bash", DORIS, "-c", (LIMIT_HEAP if snapshot else "") + BOOT)
 
         def bootstrap(q):
             return self.source(q, user="root", password="")
@@ -145,11 +180,14 @@ class Fixture(trino.Probe):
 
         self.wait(ready, "single Doris backend with capacity and initial tablets", 180, interval=2)
         bootstrap("CREATE DATABASE business")
-        for name, marker in (("customers", 1), ("other", 2)):
-            bootstrap(f"""CREATE TABLE business.{name} (id BIGINT NOT NULL) DUPLICATE KEY(id)
-                          PARTITION BY RANGE(id) (PARTITION p1 VALUES LESS THAN ("100"))
-                          DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES("replication_num"="1","storage_medium"="HDD")""")
-            bootstrap(f"INSERT INTO business.{name} VALUES({marker})")
+        if snapshot:
+            seed_snapshot(bootstrap, snapshot)
+        else:
+            for name, marker in (("customers", 1), ("other", 2)):
+                bootstrap(f"""CREATE TABLE business.{name} (id BIGINT NOT NULL) DUPLICATE KEY(id)
+                              PARTITION BY RANGE(id) (PARTITION p1 VALUES LESS THAN ("100"))
+                              DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES("replication_num"="1","storage_medium"="HDD")""")
+                bootstrap(f"INSERT INTO business.{name} VALUES({marker})")
         bootstrap(f"CREATE USER {ACCOUNT} IDENTIFIED BY '{self.reader}'")
         bootstrap(f"GRANT SELECT_PRIV ON business.customers TO {ACCOUNT}")
         bootstrap("REVOKE 'admin' FROM 'admin'@'%'")
@@ -160,7 +198,7 @@ class Fixture(trino.Probe):
         catalog = self.directory / "catalog"
         catalog.mkdir()
         (catalog / "dor.properties").write_text(
-            f"connector.name=mysql\nconnection-url={self.url}\n"
+            f"connector.name=mysql\nconnection-url={self.url.replace('trust.p12', 'trust0.p12')}\n"
             f"connection-user=reader\nconnection-password={self.reader}\n")
 
     def check_tls(self):
@@ -176,16 +214,22 @@ class Fixture(trino.Probe):
 
     def approval(self):
         fe, cluster = self.source("SELECT Name,ClusterId FROM frontends()").split("\t")
-        partition, = self.source("SHOW PARTITIONS FROM business.customers").splitlines()
-        return fe, cluster, partition.split("\t")[0]
+        partitions = self.source("SHOW PARTITIONS FROM business.customers").splitlines()
+        ids = sorted(row.split("\t")[0] for row in partitions)
+        assert ids and all(item.isdigit() for item in ids) and len(set(ids)) == len(ids)
+        return fe, cluster, ",".join(ids)
 
-    def start_worker(self, approval):
-        fe, cluster, partition = approval
+    def start_worker(self, approval, *, additional=()):
+        options = []
+        for index, (source, (fe, cluster, partitions)) in enumerate([(self, approval), *additional]):
+            options.extend(["-e", f"FIXTURE_{index}={source.project}|{fe}|{cluster}|{partitions}",
+                            "-v", f"{source.directory}/ca-trust.p12:/tmp/trust{index}.p12:ro"])
+        options.extend(["-e", f"HOLD_HOST={self.project}"])
         run("run", "-d", "--pull=never", "--network", self.project, "--name", self.worker, "--label", self.owner,
-            "--cpus=3", "--memory=4g", "--memory-swap=4g", "-e", "FIXTURE_FE=" + fe, "-e", "FIXTURE_CLUSTER=" + cluster,
-            "-e", "FIXTURE_PARTITION=" + partition, "-v", f"{self.directory}/worker.jar:/usr/lib/trino/plugin/mysql/{JAR}:ro",
-            "-v", f"{self.directory}/ca-trust.p12:/tmp/trust.p12:ro",
+            "--cpus=3", "--memory=4g", "--memory-swap=4g", *options, "-v", f"{self.directory}/worker.jar:/usr/lib/trino/plugin/mysql/{JAR}:ro",
             "-v", f"{self.directory}/catalog:/etc/trino/catalog:ro", trino.TRINO)
+        for source, _ in additional:
+            run("network", "connect", source.project, self.worker)
         self.wait(self.coordinator_ready, "Trino Worker", 120, interval=1)
 
     def http(self, uri, method="GET", statement=None):
@@ -203,10 +247,10 @@ class Fixture(trino.Probe):
         assert rows == ([] if error else [[marker]]), qid
         print(qid, error or rows, flush=True)
 
-    def paused(self, action, **expected):
+    def paused(self, action, read=None, **expected):
         run("exec", self.worker, "sh", "-ec", "rm -f /tmp/addp-locked-Doris; touch /tmp/addp-hold-ordinary")
         with ThreadPoolExecutor(1) as pool:
-            query = pool.submit(self.verify, **expected)
+            query = pool.submit(read or self.verify, **expected)
             try:
                 def observed():
                     if query.done():
@@ -279,16 +323,123 @@ class Fixture(trino.Probe):
         self.verify(2)
 
 
+ROWS = 1_048_576
+PARTS = 8
+
+
+def seed_snapshot(sql, version):
+    count = 1 if version == 1 else PARTS
+    ranges = ", ".join(f'PARTITION p{i} VALUES LESS THAN ("{(i + 1) * ROWS // count}")' for i in range(count))
+    sql(f"""CREATE TABLE business.customers (id BIGINT NOT NULL, rev BIGINT NOT NULL, payload VARCHAR(64) NOT NULL)
+            DUPLICATE KEY(id) PARTITION BY RANGE(id) ({ranges})
+            DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES("replication_num"="1","storage_medium"="HDD")""")
+    sql(f"""INSERT INTO business.customers SELECT number, {version}, repeat('x', 64)
+            FROM numbers("number"="{ROWS}")""")
+    assert sql("SELECT count(*) FROM business.customers") == str(ROWS)
+
+
+def scan(worker, catalog, version, label):
+    # Trino-specific expressions keep the aggregation above the JDBC scan.
+    sql = f"""SELECT CAST(id AS bigint) / {ROWS // PARTS} AS bucket, count(*), min(rev), max(rev),
+                      sum(id), sum(length(to_utf8(payload))), count(DISTINCT id)
+              FROM {catalog}.business.customers GROUP BY 1 ORDER BY 1"""
+    start = time.monotonic()
+    qid, rows = worker.query(sql)
+    wall = time.monotonic() - start
+    n = ROWS // PARTS
+    expected = [[i, n, version, version, (2 * i * n + n - 1) * n // 2, 64 * n, n] for i in range(PARTS)]
+    assert rows == expected, (qid, rows)
+    sample = run("exec", worker.worker, "cat", f"/tmp/scan-{qid}")
+    positions, pages, first, total = map(int, sample.split())
+    assert positions == ROWS and pages > 1 and 0 < first <= total
+    result = dict(test=label, query=qid, version=version, rows=positions, pages=pages,
+                  first_ms=round(first / 1e6, 2), scan_ms=round(total / 1e6, 2),
+                  wall_ms=round(wall * 1000), rows_per_sec=round(ROWS * 1e9 / total))
+    print(json.dumps(result), flush=True)
+    return result
+
+
+def snapshots(worker, candidate):
+    for version, fixture in enumerate((worker, candidate), 1):
+        start = time.monotonic()
+        fixture.start_source(snapshot=version)
+        fixture.seal()
+        print("sealed", version, round(time.monotonic() - start, 2), "s", flush=True)
+    old, new = worker.approval(), candidate.approval()
+    assert old[:2] != new[:2] and len(old[2].split(",")) == 1 and len(new[2].split(",")) == PARTS
+    catalog = worker.directory / "catalog"
+    settings = (candidate.directory / "catalog/dor.properties").read_text()
+    (catalog / "updated.properties").write_text(settings.replace("trust0.p12", "trust1.p12"))
+    # A single local publisher. Resolve once per request, never once per partition.
+    route = worker.directory / "active"
+
+    def publish(name):
+        pending = route.with_suffix(".next")
+        pending.write_text(name)
+        pending.replace(route)
+
+    def read(version, label):
+        return scan(worker, route.read_text(), version, label)
+
+    publish("dor")
+    stale = (*new[:2], new[2].rsplit(",", 1)[0])
+    worker.start_worker(old, additional=[(candidate, stale)])
+    qid, rows = worker.query("SELECT id FROM updated.business.customers LIMIT 1", "JDBC_ERROR", "Doris partition changed")
+    assert not rows
+    print(qid, "incomplete partition approval rejected", flush=True)
+    read(1, "unchanged_after_rejection")
+    worker.stop_worker()
+
+    worker.start_worker(old, additional=[(candidate, new)])
+    targets = (("dor", 1), ("updated", 2))
+    for target in targets:
+        scan(worker, *target, "warmup")
+    for i in range(3):
+        for target in targets:
+            scan(worker, *target, f"repeat_{i + 1}")
+
+    def switch():
+        publish("updated")
+        read(2, "new_during_old")
+
+    worker.paused(switch, read=lambda: read(1, "in_flight_old"))
+    read(2, "after_switch")
+
+    # Fail the candidate for real. No failed query is retried on another version.
+    run("kill", candidate.project)
+    assert run("wait", candidate.project) == "137"
+    start = time.monotonic()
+    qid, rows = worker.query(f"SELECT id FROM {route.read_text()}.business.customers LIMIT 1", "JDBC_ERROR")
+    assert not rows
+    print(qid, "candidate offline, rejected in", round(time.monotonic() - start, 2), "s", flush=True)
+    publish("dor")
+    read(1, "rollback")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("assertions required")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--snapshots", action="store_true")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="trino-doris-") as directory:
         path = Path(directory).resolve()
         compile_worker(path)
         fixture = Fixture(path)
         run("network", "create", "--internal", "--label", fixture.owner, fixture.project)
         try:
-            fixture.test()
+            if args.snapshots:
+                directory = path / "candidate"
+                directory.mkdir()
+                candidate = Fixture(directory)
+                run("network", "create", "--internal", "--label", candidate.owner, candidate.project)
+                try:
+                    snapshots(fixture, candidate)
+                finally:
+                    fixture.stop_worker()
+                    candidate.cleanup()
+            else:
+                fixture.test()
         finally:
             fixture.cleanup()
 
