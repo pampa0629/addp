@@ -32,7 +32,6 @@ Model 声明 `logical_table_materialization` TaskProvider；已持久化的 Logi
 
 建表使用公共 bounded execution 领取和租约协议。仅在当前 Backend 向 System 注册有效时领取新任务，事务提交前复核。失去注册时停止新领取，恢复后继续发现原队列，已领取的执行仍按原租约处理。先签发精确引擎 read+ddl 授权再领取，执行上限 45 秒、租约 90 秒。过期租约收敛失败，不自动重放；用户重试产生新 execution。后台退出停止领取并取消在途执行。任务版本改变、草稿或结构冲突明确失败；不自动 ALTER。任务发现和状态协议沿用 TaskProvider，人工查看执行记录使用 Monitor。
 
-
 Model 只负责由已审批 LogicalTable 创建或校验目标物理表，以及显式删除仍由该逻辑表管理的目标表；不拥有数据刷新、暂存批次、封存或原子发布组。删除 MaterializationGroup、MaterializationBatch、物化读上下文和 prepare/seal/publish TaskProvider，不保留兼容入口。
 
 `POST /logical-tables/{id}/materialized-target` 使用当前用户授权及逻辑表 `version`，返回 202 和统一执行标识。TaskProvider 执行入口仅接受 addp-orchestrator 与有效父 execution，二者调用同一服务，交由 Model Backend 内嵌执行方领取后在目标 PostgreSQL 事务中建表。目标不存在时创建；已存在时必须归属本逻辑表且结构完全一致，幂等成功并保留记录。结构不一致明确拒绝，不自动丢弃或替换表。结构升级需要单独明确设计，当前不猜测 ALTER 或破坏性重建。
@@ -120,28 +119,24 @@ Entity 和 LogicalTable 当前生命周期统一为 `draft` 与 `approved`。只
 
 ### 完整更新语义
 
-Model 资源统一使用 `PUT` 表达完整更新，不提供并行的部分更新路径。请求必须携带资源的完整可编辑状态；`domain_id`、`element_id`、`length` 等可空字段使用 JSON `null` 表示解除引用或清空值。缺失的可空字段与 `null` 含义一致，不能被解释为保留旧值；必填字段缺失或为空必须返回 `400 invalid_request`。维度层级及成员通过 Model 聚合写接口维护，不在 LogicalField 上保留 `hierarchy_id` 或 `hierarchy_level` 双重事实。
+`PUT` 完整替换。前端回传全部可编辑状态，包括当前页不编辑的 `sort_order`。可空字段（如 `domain_id`、`element_id`、`length`）缺失或 null 均清空，必填缺失或空值返回 `400 invalid_request`。不提供部分更新。
 
-前端保存详情和子资源时必须提交完整表单状态。对于当前页面不直接编辑但属于资源状态的字段，例如属性、字段的 `sort_order`，前端也必须从已加载资源中原样带回，不能依赖后端保留旧值。概念实现映射不混入 LogicalTable 基本信息 PUT，只能经唯一的完整替换接口写入。
+维度层级和成员只走聚合接口，LogicalField 不存 `hierarchy_id` 或 `hierarchy_level`。概念实现映射独立完整替换，不混入 LogicalTable 基本信息。
 
 ### 并发版本与聚合写入
 
-Model 遵循平台 API 规范中的资源并发版本规则。`Entity`、`LogicalTable`、`DWLayer` 和 `EntityRelation` 是独立版本主体，数据库均保存非空 `BIGINT version`，创建时从 `1` 开始。`EntityAttribute` 共用所属 `Entity.version`；`LogicalField`、`TableRelation`、`DimensionHierarchy`、层级成员和概念实现映射共用所属 LogicalTable 的 `version`，这些聚合子资源不得再建立自己的并发版本。
+按[资源版本与并发更新](../../docs/spec/api/资源版本与并发更新.md)校验 `tenant_id + id + version`。独立版本为非空 BIGINT，创建从 1 起。聚合子项不另建版本，写入只推进表中主体。
 
-| 写入对象 | 并发版本主体 | 事务边界 |
-| --- | --- | --- |
-| Entity 基本信息、审批、退回草稿、删除 | Entity | 按 `tenant_id + id + version` 条件写入并推进 Entity 版本 |
-| EntityAttribute 新增、更新、删除 | 所属 Entity | 校验 Entity 为 `draft`、写入属性并推进 Entity 版本 |
-| LogicalTable 基本信息、审批、退回草稿、删除 | LogicalTable | 按 `tenant_id + id + version` 条件写入并推进 LogicalTable 版本 |
-| LogicalField 新增、更新、删除 | 所属 LogicalTable | 校验 LogicalTable 为 `draft`、写入字段并推进 LogicalTable 版本 |
-| TableRelation 新增、更新、删除 | 事实侧 LogicalTable | 写入时锁定并校验事实表为 `draft`；新增和更新同时锁定目标维度并校验同租户、表类型与字段，允许引用已审批维度。只推进事实表版本，不改变维度审批及冻结修订 |
-| DimensionHierarchy 及层级成员新增、更新、删除 | 所属维度 LogicalTable | 校验维度表为 `draft`、层级字段均属于该表、`level_num` 从 1 开始且不重复，写入并推进 LogicalTable 版本 |
-| 概念实现映射完整替换 | 所属 LogicalTable | 校验逻辑表为 `draft`、概念来源已审批、字段与关系归属闭合，替换三类映射并仅推进一次 LogicalTable 版本 |
-| MetricImplementation 新增、草稿修改、发布、撤回、删除 | MetricImplementation | 使用独立版本；来源必须为已审批事实表；冻结发布的指标定义修订并校验依赖，不修改事实表状态或版本 |
-
-| EntityRelation 更新、删除 | EntityRelation | `PUT` 携带完整端点和关系定义；校验关系版本，同时锁定并校验变更前后涉及的全部 Entity 均为 `draft` |
-| EntityRelation 创建 | 创建时无关系版本 | 同一事务锁定并校验两端 Entity 均为 `draft`，新关系版本从 `1` 开始 |
-| DWLayer 更新、删除 | DWLayer | 更新按版本条件写入；删除在同一事务完成版本校验、LogicalTable 引用检查和删除 |
+| 写入对象 | 版本主体 | 同事务附加校验 |
+|---|---|---|
+| Entity／LogicalTable 基本信息、审批、退回、删除 | 自身 | 审批时锁根并核完整性 |
+| EntityAttribute／LogicalField | `Entity.version`／`LogicalTable.version` | 父须为 draft |
+| TableRelation | 事实侧 LogicalTable | 锁草稿事实表。增改另锁同租户目标维度并核类型与字段，可引已审批维度，维度状态与冻结修订不变 |
+| DimensionHierarchy 与成员 | 所属维度 LogicalTable | 草稿，字段归本表，`level_num` 从 1 起不重复 |
+| 概念实现映射 | 所属 LogicalTable | 草稿、概念已审批、字段与关系归属闭合，三类映射一次替换只推进一次 |
+| MetricImplementation | 自身 | 来源为已审批事实表，冻结已发布指标定义修订并验依赖，不改事实表状态与版本 |
+| EntityRelation | 自身 | 创建无前版。增删改均锁变更前后全部 Entity，须为 draft。PUT 带完整端点和定义 |
+| DWLayer | 自身 | 删除前核 LogicalTable 引用 |
 
 ### 指标实现独立修订
 
@@ -199,15 +194,11 @@ Model 将名称字段及关联纳入既有依赖快照与数据库无关计划�
 
 删除 LogicalTable 若级联移除其他事实表拥有的 TableRelation，必须在同一事务中锁定这些事实表，并将每个幸存事实表的 `version` 推进一次；同一事实表存在多条被级联删除的关系时也只推进一次。
 
-版本校验、生命周期校验、引用锁定、业务写入和版本递增必须在同一数据库事务中完成。Service 先读取 `draft` 状态、Repository 随后无条件写入的做法不成立，因为审批可能在两步之间完成。LogicalTable 审批必须在事务内锁定聚合根并校验字段完整性；Entity 审批同理。版本或状态冲突不得留下属性、字段、关系、指标映射或回收队列副作用。
+**事务顺序**　先在事务外校验 Standard 引用、读取 System 引擎描述。事务内重新锁定版本、状态、归属与引用，复核指标引擎身份，冻结完整来源绑定和编译器身份，再写入及推进版本。禁持锁等网络或先查 draft 后无条件写。冲突不得留下子项、关系、映射或回收队列副作用。
 
-跨 Standard 的 HTTP 引用校验和 System 引擎运行描述读取在进入本地数据库事务前完成，不能持有 Model 行锁等待网络请求。指标计划在事务内重新核对来源引擎身份，并将完整来源绑定和编译器身份冻结入依赖。本地资源版本、生命周期、父子归属和外键引用仍必须在事务内重新锁定并校验。
+**请求与返回**　已有资源的更新、删除、审批和退回均用 JSON body 传主体 `version`，含 DELETE，禁 query、Header 或服务端补版。直接更新和状态转换返完整资源，删除根或独立关系只返删除结果。子项增改返具体业务键（attribute、field、relation、mapping 等）和父版本，删除返 `{"version":n}`。后续写顺序使用新父版本。
 
-已有资源的更新、删除、审批和退回草稿必须在 JSON body 中携带自己的 `version`；聚合子资源写入必须在 JSON body 中携带父资源 `version`。成功的子资源写入至少返回新的父版本，前端后续写请求必须顺序使用该值。`DELETE` 同样只使用 JSON body 传递版本，不接受 query、Header 或服务端当前值兜底。
-
-直接资源更新、审批和退回草稿返回更新后的完整资源。聚合子资源新增、更新返回 `{ "resource": ..., "version": n }`，其中 `resource` 使用具体业务字段名 `attribute`、`field`、`relation` 或 `mapping`；聚合子资源删除返回 `{ "version": n }`。删除聚合根或独立关系成功后资源已不存在，只返回删除结果，不返回新版本。
-
-并发版本不替代生命周期冲突。请求版本过期统一返回 `409 resource_version_conflict`；版本仍有效但资源状态不允许操作时，继续返回具体的 `entity_state_conflict`、`logical_table_state_conflict` 等领域错误。前端收到版本冲突后必须保留弹窗、表单、未保存内容和脏状态，由用户主动刷新后再建立新基线，不得自动换用最新版本重试。
+**冲突**　过期返回 `409 resource_version_conflict`，保留弹窗、表单、未保存内容和脏状态，用户刷新后才换基线，不自动重试。版本有效但状态不符时用 `entity_state_conflict`、`logical_table_state_conflict` 等领域码。
 
 ### 请求与过滤参数约束
 
@@ -285,7 +276,6 @@ Cleanup 是内部强制生命周期写入，不从外部请求接收 `version`�
 - 已删除任务的历史执行事实仅保留审计，不提供再次执行入口。
 - 当前不提供发布组或多表原子切换；仅在未来明确出现共同可见需求时重新设计。
 - 验证复用 `make test-model-frontend`、`make test-model-postgres`、`make test-authorization`、`make test-platform` 和 System IAM PostgreSQL migration 门禁。现有 CI 自动命中新物化任务生命周期、路由权限和迁移测试；TaskProvider 新增 API 同步 Swagger 与权限声明，不新增测试入口。
-
 
 指标编译计划的命名参数通过 `options` 声明有限允许值及完整 `zh-cn/en` 名称。内置名称取自 Model 国际化资源；允许值同时用于 Model 输入校验，不能在编译签名和校验中分别维护。Service 原样冻结，不把编译器元数据变成第二套指标定义。
 

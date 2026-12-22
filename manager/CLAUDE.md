@@ -6,11 +6,11 @@
 
 Manager 模块负责数据探查、数据预览、表格数据剖析、混合检索、空间快显和瓦片缓存能力。它不管理存储引擎配置，存储引擎由 System 管理；Manager 通过 System、Meta 和实际数据源完成只读探查与预览。资源树的节点和条目来自 Meta API，读取这些扫描事实无需连接 Manager 平台库。Manager 的引擎资源树是技术浏览视图，不是 Enterprise Catalog，也不拥有企业 `CatalogEntry`、业务语义关联或责任事实。Catalog 落地后，Manager 只按需读取企业资源摘要并跳转企业资源目录；Catalog 不可达只影响该摘要和跳转，不得回退到旧 Asset 发现或在 Manager 内复制企业资源目录。
 
-数据剖析执行和结果归 Manager，Meta 只提供身份、结构、源版本和扫描事实。剖析按需创建 `data_profiling` ad-hoc execution，不创建持久任务定义、不声明 TaskProvider capability；首版采样只开放已扫描 PostgreSQL 单表，视图、物化视图和多来源计划不支持。独立 execution 源授权、逐页／提交前复核及源端并发 DDL 的未覆盖边界，以[数据剖析规范](docs/数据剖析规范.md#当前授权切换边界)为准。
+Manager 持有剖析执行与结果，Meta 提供身份、结构、源版本及扫描事实。`data_profiling` 为按需执行，无持久定义或 TaskProvider 能力。首期只收已扫描 PostgreSQL 普通单表，排除视图、物化视图和多来源。独立执行授权、逐页与提交前复核、并发 DDL 缺口见[数据剖析规范](docs/数据剖析规范.md#当前授权切换边界)。
 
-预览必须使用当前 User 或固定 `data.preview` 委托身份。PostgreSQL 经同一 Provider PreparedQuery 证明完整 ReadSet、核验 System 源授权并执行本地 Security 保护，不回退 ReadBatch；MySQL、HighGo、GaussDB 普通表内容页沿 Provider 受控表会话，在锁定实际表后将 ReadSet 和实时字段交给同一当前 User 来源检查及字段保护，再读取有界内容页，不回退旧批读取；所有关系型原生表预览路径，在结构／统计和内容读取前分别复核精确表的当前来源许可，并执行既有实时字段保护，不按引擎名称维护授权白名单。不得借用服务身份；其他引擎的实现和授权认证范围按各自证据认定。保护必须在响应输出前执行，空页也不能暴露被抑制列；具体规则见[预览实现规范](docs/数据预览与资源树实现规范.md)。
+预览仅用当前用户或精确 `data.preview` 委托，不借服务身份。按[来源核验](docs/数据预览与资源树实现规范.md#关系表与集合的来源核验)区分原生表路径检查、受控会话和 PostgreSQL 全量 ReadSet。不得降级批读或按厂商豁免，交付前执行保护，空页也须移除抑制列。各引擎分别验收，见[预览实现规范](docs/数据预览与资源树实现规范.md)。
 
-预览、剖析和全文索引只消费本地持久保护投影，Tenant HTTP／有界执行生命周期与 Security 回执屏障保持独立。剖析的保护版本核验与结果落库使用同一 checkpoint 事务；统计移除以完整源字段快照核验组件路径、类型与指纹，写前和读后使用同一幂等执行器，不要求已移除的敏感统计在结果中重新出现。结果读取失败停止轮询并显示读取失败，不保留旧的执行中状态；重试读取不创建新执行。Meilisearch 投递使用持久关联标记和完成回执，未知状态不得重发或提前开放搜索。完整规则及多 Backend／HA 未认证边界见[数据安全规范](../docs/spec/addp数据安全与隐私保护实现规范.md)和[剖析规范](docs/数据剖析规范.md)。旧 Meilisearch 数据卷迁移须按[Infra 说明](../scripts/infra/README.md)另行确认。
+预览、剖析及全文索引只用本地持久投影。Tenant HTTP、有界执行与 Security 回执屏障独立。剖析在同一 checkpoint 事务核保护版本并存结果。写前和读后按完整源字段路径、类型与指纹幂等清除敏感统计，不要求已删统计重现。读取失败停止轮询并提示，重读不新建执行。Meilisearch 以持久关联标记和完成回执判定，未知不得重发或开放检索。多 Backend／HA 仍未认证，见[数据安全规范](../docs/spec/addp数据安全与隐私保护实现规范.md)、[剖析规范](docs/数据剖析规范.md)。旧卷迁移另核[Infra 说明](../scripts/infra/README.md)。
 
 Manager 导入使用持久 Transfer `sync` 任务并保持上传者私有来源；来源记录保存成功上传的 Tenant、Uploader、UUID、精确 source locator、各组成文件的 SHA-256 与一次绑定的 Transfer task ID，未绑定或主体／任务不符时拒绝，不从路径推断所有权。一次性导出使用 Common `exportartifact` 与 Transfer bounded `sync` ad-hoc execution，导出会话只保存 execution ID，不保存 Transfer task ID。两类操作不共用状态机。
 
@@ -79,7 +79,7 @@ manager/
 
 数据检索的结果对象仍为 DataItem。仅有元数据查看权时可搜索资源名称、路径和已登记技术字段名，只返回身份、定位及实际命中的字段名高亮；不搜索字段类型、注释、正文、样本值或内容向量，也不返回完整结构。当前内容读取权的既有字段上下文与 Security 保护路线保留。字段命中只来自搜索服务实际高亮的已登记事实，页面展示上下文并转义源文本；纯向量命中不声明字段命中。技术／正文快照分别幂等更新、精确删除、结构覆盖范围及历史补录均以 `docs/spec/addp元数据扫描机制规范.md` 的“DataItem 技术元数据搜索投影”和“技术投影的检索消费与覆盖边界”为准，不在本入口另存一份契约。验证沿用 `make test-manager-frontend`、`make test-manager-postgres`、`make test-go` 及 Swagger 标准检查。
 
-集合检索采用“先检索候选、当前批量鉴权、完整分段归并、单遍增量RRF、顺序游标续查”，不先枚举租户全部索引或全部授权范围。`GET /search` 固定 `q`、可选 `engine_id`、`page_size` 与不透明 `cursor`，返回 `results`、`page_size`、`next_cursor`、`exhausted`；旧page／total已删除，空批有游标仍可继续。状态只存身份和排序位置，期限5分钟，单查询8MiB、总64MiB及64个会话；容量不足明确失败，不丢项或默认落PG。依据变化使整次排名和游标失效；输出前仍按原规则当前裁决。序号映射属于索引元数据，只在投递及旧索引准备时写PG。详细约束与证据边界统一见[集合检索的候选鉴权与续查](../docs/spec/addp授权上下文规范.md#81-集合检索的候选鉴权与续查)。本批本地T1-T3及隔离原生引擎门禁已通过；未重启现有服务或运行真实身份T4，不承诺进程／实例间恢复。
+按[集合检索的候选鉴权与续查](../docs/spec/addp授权上下文规范.md#81-集合检索的候选鉴权与续查)先取候选、当前批量鉴权、完整分段归并和单遍增量 RRF，禁止预枚举租户全部索引或授权范围。`GET /search` 固定 `q`、可选 `engine_id`、`page_size` 与不透明 `cursor`，返回 `results/page_size/next_cursor/exhausted`，空批有游标仍续查。仅存身份和排序位置，5 分钟、每查询 8 MiB、总 64 MiB、64 会话。容量不足显式失败，不丢项或回落 PG。依据变化使排名和游标失效，输出前重判。序号映射仅投递与旧索引准备时写 PG。本地 T1–T3 及隔离原生门禁通过，未重启或实跑身份 T4，不保证跨进程／实例恢复。
 
 路由前缀：`/api/v1/manager`。
 
@@ -174,7 +174,7 @@ Raster Mosaic Runtime 由 Manager 管理，普通 Manager 启停入口包含该�
 
 `make test-raster-mosaic-runtime` 覆盖瓦片单测和真实 GDAL/COG 渲染，模块门禁自动发现该入口；测试可通过 `RASTER_MOSAIC_RUNTIME_PYTHON` 指定独立的 Python 环境。
 
-启动或重启前遵循根 AGENTS.md：先说明原因与涉及模块，由用户在自己的终端执行。实际端口以标准启动输出和 `.dev-state/ports.env` 为准；测试或构建验证不要求重启。
+启停权限见[根协作规则](../AGENTS.md#环境数据与操作授权)。以下为开发入口，端口核对启动输出和 `.dev-state/ports.env`。文档、测试或构建验证无需重启。
 
 ```bash
 bash scripts/dev/start.sh -manager
@@ -188,9 +188,9 @@ make test-module MODULE=manager
 make test-manager-online-runner
 ```
 
-过程事件验证使用 `make test-manager-backend` 和 `make test-manager-postgres`，新增 PostgreSQL 用例必须以 `TestIntegrationPostgresManager` 命名，由现有 CI 自动发现；该门禁按包串行执行共用 Manager schema 的 repository／service／preview，避免测试初始化 DDL 互锁；未运行真实 T4 时不计为通过。
+过程事件用 `make test-manager-backend`、`make test-manager-postgres`。新增用例以 `TestIntegrationPostgresManager` 命名。共用 schema 的 repository／service／preview 按包串行，防止初始化 DDL 互锁。
 
-共享依赖变更按真实影响扩散；确定性 runner 不替代真实 T4。Manager 内部产物、混合检索和 Transfer 私有导入各按已登记 suite 认定，不共用通过结论。仅调整 Markdown 时核对内容、链接和锚点，并执行 `git diff --check`。
+共享变更按实际消费者扩验。Markdown 核正文、链接、锚点和 `git diff --check`。以下各套件分别认定，确定性 Runner 不能替代真实 T4。
 
 场景要求与历史结果分别维护：
 
@@ -242,7 +242,6 @@ make test-manager-online-runner
 - [数据安全与保护投影](../docs/spec/addp数据安全与隐私保护实现规范.md)
 - [资源回收规范](../docs/spec/addp-cleanup体系规范.md#4-manager)
 - [验证与历史证据导航](#开发与验证)
-
 
 ### 全量导出旧观测失效（2026-11-13）
 

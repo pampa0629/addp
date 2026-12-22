@@ -216,6 +216,7 @@ Info provider 只返回元数据，主要服务 Meta 写入 `type_info.*`、`for
 | `ScopeTableInfoProvider` | `table` | `whole` | `contentio.Reader` + scope | 目录 / prefix / scope 级 table 类型信息。 | Meta、Manager 探查、Transfer 规划 | Parquet dataset、未来 lake table |
 | `ScopeTableSampleReader` | `table` | `whole` | `contentio.Reader` + scope | 目录 / prefix / scope 级 table 样本读取。 | Manager 预览、轻量探查 | Parquet dataset、未来 lake table |
 | `ScopeTableReaderProvider` | `table` | `whole` | `contentio.Reader` + scope -> `TableReader` | 目录 / prefix / scope 级 table 连续全量读取会话。 | Transfer 主链路 | Parquet dataset、未来 lake table |
+| `ScopeTableWriterProvider` | `table` | `whole` | `contentio.Writer` + scope → `TableWriter` | 整个 scope 统一提交，失败由 writer 清理，禁止分发内部文件。 | Transfer | 以已注册能力为准 |
 | `DocumentInfoProvider` | `document` | 通常 `single` | `io.Reader` | 返回文档标题、语言、编码、大小等文档类型信息。 | Meta、Manager、Search | text、markdown、json、pdf、docx、pptx；未来 WPS 解析 |
 | `DocumentTextReader` | `document` | 通常 `single` | `io.Reader` | 读取正文片段，可标记 truncated。 | Manager、Search、AI / 摘要 | text、markdown、json、docx、pptx；未来 PDF/WPS 解析 |
 | `BinaryContentReader` | `unknown` | 通常 `single` | `io.Reader` | 对已判定为 unknown 且非文本的内容读取原始字节片段，可标记 truncated。 | Manager、Transfer 探查 | unknown |
@@ -230,12 +231,7 @@ Info provider 只返回元数据，主要服务 Meta 写入 `type_info.*`、`for
 | `RelatedRefSpecProvider` | 任意 multi 格式 | `multi` | 无内容输入 | 声明 related ref 的角色、扩展名、必需性和 primary。 | Meta item detector、Transfer multi reader/writer 构造 | Shapefile 等多 content 格式 |
 | `RefDescriptorProvider` | 任意 multi 格式 | `multi` | `[]RelatedRef` | 把 refs 解释成用户可理解的描述。 | Manager、Meta 展示 | Shapefile 相关内容展示 |
 
-同一格式可以按内容结构参与多个 data type 的 Provider，例如 JSON 默认是
-`document`，只有记录数组或 JSON Lines 才由 `TableInfoProvider` 升级为
-`table`。当输入内容合法、但不属于当前 Provider 的结构时，Provider 必须返回
-`ProviderNotApplicableError`；调用方把它解释为“本次能力未命中”并保留当前
-data type。已经命中目标结构但内容损坏、无效或不受支持时仍返回普通解析错误或
-`DefinitiveParseError`，不得把真实错误降级为未命中。
+同一格式可按内容参与多种类型。JSON 默认 document，仅记录数组或 JSON Lines 由 `TableInfoProvider` 升为 table。合法内容不适用时返回 `ProviderNotApplicableError`，调用方保留原类型。命中后损坏、无效或不支持须报解析错误或 `DefinitiveParseError`，不得降为未命中。
 
 Container 通用事实直接使用 `datatype.ContainerInfo` / `datatype.ContainerChildInfo`，`common/format` 不再保留平行结构或别名。child 可以用字符串 `Format` 表达内容格式，用 `Native` 承载受控的 child 定位或原生摘要；不承载 `layout`。父容器级格式统计、采样上限和截断状态由 `FormatInfoProvider` 写入 `format_info.<format>`，不得写入 `type_info.container.native`。容器内多文件归并、refs 展示等 layout 事实由 dataitem / Manager / Meta 编排层动态计算。
 
@@ -270,65 +266,10 @@ Container 通用事实直接使用 `datatype.ContainerInfo` / `datatype.Containe
 | `Resolver` | 把容器内部定位解析成可继续读取的 content。 |
 | `RefDescriptorProvider` / `RelatedRefSpecProvider` | 提供 ref 描述或相关 ref 推导规则，不读取内容。 |
 
-治理策略：新代码使用明确的 info、sample、continuous reader、writer 接口；不得新增 `*Provider` 组合接口来同时表达多种消费意图。
+一个接口只表达一种消费意图。签名见 [provider.go](provider.go)，不要把信息、抽样、连续读写合为一个接口。
 
-```go
-type FormatPlugin interface {
-    Format() FormatType
-}
-
-type TableInfoProvider interface {
-    FormatPlugin
-    DescribeTable(ctx context.Context, input io.Reader, options *ParseOptions) (*format.TableDescribeResult, error)
-}
-
-type TableSampleReader interface {
-    FormatPlugin
-    SampleTable(ctx context.Context, input io.Reader, offset, limit int64, options *ParseOptions) ([]map[string]interface{}, error)
-}
-```
-
-多 ref table 格式按读取意图拆分接口。info 和 sample 分别注册，面向元数据、预览和少量样本读取：
-
-```go
-type MultiTableInfoProvider interface {
-    FormatPlugin
-    RelatedRefSpecs() []RelatedRefSpec
-    DescribeMultiTable(ctx context.Context, reader contentio.Reader, refs []RelatedRef, options *ParseOptions) (*format.TableDescribeResult, error)
-}
-
-type MultiTableSampleReader interface {
-    FormatPlugin
-    RelatedRefSpecs() []RelatedRefSpec
-    SampleMultiTable(ctx context.Context, reader contentio.Reader, refs []RelatedRef, offset, limit int64, options *ParseOptions) ([]map[string]interface{}, error)
-}
-```
-
-全量批处理读取使用 `MultiTableReaderProvider`，打开一次连续读取：
-
-```go
-type MultiTableReaderProvider interface {
-    FormatPlugin
-    RelatedRefSpecs() []RelatedRefSpec
-    OpenMultiTableReader(ctx context.Context, reader contentio.Reader, refs []RelatedRef, options *ParseOptions) (TableReader, error)
-}
-
-type TableReader interface {
-    Fields() []datatype.FieldInfo
-    ReadRows(ctx context.Context, limit int) ([]map[string]interface{}, error)
-    Close(ctx context.Context) error
-}
-
-type TableSpatialInfoProvider interface {
-    SpatialInfo() *datatype.SpatialInfo
-}
-
-type MultiTableWriterProvider interface {
-    FormatPlugin
-    RelatedRefSpecs() []RelatedRefSpec
-    OpenMultiTableWriter(ctx context.Context, writer contentio.Writer, refs []RelatedRef, tableInfo *datatype.TableInfo, options *WriteOptions) (TableWriter, error)
-}
-```
+- 单流表分别用 `DescribeTable`、`SampleTable`。多 ref 表分别登记 `DescribeMultiTable`、`SampleMultiTable` 和连续读写接口，均由 `RelatedRefSpecs()` 声明组成约束。
+- `OpenMultiTableReader` 只打开一次，按 `Fields` 和 `ReadRows` 分批读取，末尾关闭。可选的 `TableSpatialInfoProvider.SpatialInfo()` 返回空间事实。写出走 `OpenMultiTableWriter`。
 
 空间表的 `FieldTypeGeometry` 只表达字段语义，行值编码由 `ParseOptions.GeometryEncoding` 决定。默认 geometry 行值编码由各 format 的 `SpatialEncodingCapabilities.DefaultReadEncoding` 声明，主要用于 Manager sample、日志和调试；Transfer 等连续批处理链路必须显式协商 source read encoding 与 target write encoding，跨 format / engine 优先使用 `ewkb`。`wkb` / `ewkb` 行值为 `[]byte`。SRID / CRS 事实以 `datatype.SpatialInfo` 为准，`ewkb` 携带 SRID 只是行值编码能力，不替代空间参考事实。具体格式的 native 几何类型只能通过显式声明的 `GeometryEncoding` 暴露，例如 Shapefile 的 `shapefile_shape`；不得绕过编码协议隐式泄漏到 format 根接口或 engine 层。
 
@@ -338,26 +279,9 @@ type MultiTableWriterProvider interface {
 
 格式对 CRS 定义编码有额外要求时，通过 `CRSDefinitionWriteRequirementProvider` 根据本次 `SpatialInfo` 动态声明，不在 Transfer 中硬编码目标格式。Transfer 必须在 writer 创建前完成定义表达转换，并把结果放入 execution-local `SpatialInfo` 副本；format writer 只消费满足声明的定义，不负责调用 PROJ、猜测 EPSG 或修改几何坐标。
 
-目录 scope 格式同样拆成 info 和 sample：
+目录或 prefix 分别走 `DescribeTableScope`、`SampleTableScope`、`OpenTableScopeReader` 与 `OpenTableScopeWriter`。Runtime factory 只标识工厂，绑定访问计划后才能使用相应能力。
 
-```go
-type ScopeTableInfoProvider interface {
-    FormatPlugin
-    DescribeTableScope(ctx context.Context, reader contentio.Reader, scope contentio.Ref, options *ParseOptions) (*format.TableDescribeResult, error)
-}
-
-type ScopeTableSampleReader interface {
-    FormatPlugin
-    SampleTableScope(ctx context.Context, reader contentio.Reader, scope contentio.Ref, offset, limit int64, options *ParseOptions) ([]map[string]interface{}, error)
-}
-
-type ScopeTableReaderProvider interface {
-    FormatPlugin
-    OpenTableScopeReader(ctx context.Context, reader contentio.Reader, scope contentio.Ref, options *ParseOptions) (TableReader, error)
-}
-```
-
-调用示例：
+Parquet 示例中，两次调用各需位于内容起点的独立流。
 
 ```go
 import _ "github.com/addp/common/format/builtin"
@@ -367,7 +291,7 @@ if err != nil {
     return err
 }
 
-info, err := provider.DescribeTable(ctx, input, nil)
+info, err := provider.DescribeTable(ctx, infoInput, nil)
 if err != nil {
     return err
 }
@@ -376,7 +300,7 @@ reader, err := format.GetTableSampleReader(format.FormatParquet)
 if err != nil {
     return err
 }
-rows, err := reader.SampleTable(ctx, input, 0, 50, nil)
+rows, err := reader.SampleTable(ctx, sampleInput, 0, 50, nil)
 ```
 
 使用约束：
@@ -531,15 +455,7 @@ func (m *OracleTypeMapper) FromCommon(commonType datatype.FieldType) (string, in
 
 ## 旧 FileMetadataExtractor 已删除
 
-早期 `FileMetadataExtractor` 注册表按 MIME 类型提取增强元数据，返回结构混合了 storage info、type info、format info、capabilities 和内容数据。该旁路机制已经删除，不再作为 Meta 按需提取或新增格式扩展入口。
-
-当前写法：
-
-- 确定的类型元数据进入 `TableInfoProvider`、`DocumentInfoProvider`、`MediaInfoProvider`、`ContainerInfoProvider`、`Model3DInfoProvider`、`PointCloudInfoProvider`、`GaussianSplatInfoProvider` 等 info provider。
-- 格式私有元信息进入 `FormatInfoProvider`。
-- 空间等横切事实和访问索引作为同级结果进入 Meta normalizer，不塞进 `TableInfo`。
-- 样本、文本片段、缩略图、raw content、range content 等进入独立 content reader。
-- Meta 只编排 provider / reader 结果并写入标准 attributes，不通过 MIME extractor 旁路写 attributes。
+旧 MIME 注册表不再参与 Meta 提取。按[选择矩阵](#provider-选择矩阵)分开类型信息、格式私有事实和内容读取。空间等横切事实及访问索引与类型信息同级，由 Meta normalizer 写入标准 attributes，不塞入 `TableInfo`。
 
 ## 新增格式的推荐步骤
 
@@ -569,18 +485,19 @@ go test ./manager/backend/internal/preview ./manager/backend/internal/objectcont
 
 ## 相关文档
 
-- `docs/spec/addp数据类型与格式能力规范.md`
-- `docs/spec/addp数据类型与文件格式扩展指南.md`
-- `docs/spec/addp内容IO抽象规范.md`
-- Manager 内容展示边界文档由 Manager 模块维护，不能反向约束 `common/format`。
+[格式能力](../../docs/spec/addp数据类型与格式能力规范.md) · [扩展指南](../../docs/spec/addp数据类型与文件格式扩展指南.md) · [内容 IO](../../docs/spec/addp内容IO抽象规范.md)。Manager 负责展示协议。
 
-DAE / 3DS 的 `Model3DInfoProvider` 解析预算为 64 MiB；模型字段写入 `type_info.model_3d`，源版本、单位、上轴与声明贴图引用写入 `format_info.dae` / `format_info.3ds`。Meta 消费 `texture_refs` 精确认领资源，格式插件不访问存储目录。二者保持 `layout=single`，GLB 转换边界见内置格式规范。
+### 模型组成与深度描述
 
-3DS 另实现 `Model3DCompositionProvider`，只消费调用方绑定到一个主文件的 `io.ReaderAt` 与已观察大小，返回完整原生贴图声明，不返回网格统计或授权结果。基础识别只读取必要 chunk 头和材质声明，跳过几何 payload；逻辑长度 64 MiB、实际读取 256 KiB／4096 次、嵌套 64 层、声明 200 条／每条 4096 字节是硬预算，任何错误均不返回部分声明。Meta 独占目录／refs 匹配、claims 和持久化，不将此接口当作读取许可；无 range 能力不转为全文件读取。现有 deep 模型统计仍由 `Model3DInfoProvider` 独占。
+DAE／3DS 为 `layout=single`。`Model3DInfoProvider` 在 64 MiB 内生成深度模型统计，模型字段写 `type_info.model_3d`，源版本、单位、上轴和声明贴图写 `format_info.dae` 或 `format_info.3ds`。[内置格式规范](../../docs/spec/addp内置数据类型与文件格式规范.md)维护 GLB 边界。
 
-DAE 同样实现 `Model3DCompositionProvider`，通过调用方绑定的 range reader 完整解析不超过 64 MiB 的 XML（XML 无 3DS chunk 的可跳跃结构）。只返回原始 `texture_refs`，至多 200 条、单条 4096 字节，禁止 DTD/实体和不完整 XML；不输出深度网格摘要或访问依赖。Meta 负责依赖匹配及失败快照替换；FTP/NFS 执行校验同一主文件并暂存批准清单，不重读后发现更多文件。
+`Model3DCompositionProvider` 仅读已绑定主文件的 range，不发现或打开依赖，不返回网格统计或授权结论。DAE／3DS 最多 200 条原始贴图声明，每条 4096 字节，任何错误均不交付部分结果。Meta 独占 `texture_refs` 匹配、claims、持久化与失败快照替换。
 
-OBJ 复用同一单文档接口返回完整 `mtllib` 原始声明，MTL 的 `obj.ReadMTLTextureRefs` 是 OBJ 格式包的结构解析 helper，不另注册 MTL 数据格式，也不接收自由路径回调。调用方逐个绑定明确的 MTL range reader，并独立证明目录/批准范围与合计预算；格式包不访问依赖、引擎、权限或 Meta。名字、选项、完整性和硬预算以[OBJ 格式规范](../../docs/spec/builtin-formats/三维模型与场景.md#obj-精确组成授权)为准；深度几何 `scan_complete` 与基础 `composition_complete` 不共用含义。
+- 3DS 传 `io.ReaderAt` 和已观察大小。只读 chunk 头与材质，跳过几何。逻辑长度 64 MiB，实读 256 KiB／4096 次，嵌套 64 层。无 range 不改读全文件。
+- DAE 完整解析 ≤64 MiB XML，拒绝 DTD、实体及不完整内容。FTP／NFS 执行核同一主文件，只暂存批准清单。
+- OBJ 返回完整 `mtllib` 声明。`obj.ReadMTLTextureRefs` 仅作结构解析，不另登记 MTL 或接自由路径。调用方逐一绑定 MTL reader，证明目录、许可和总预算。`composition_complete` 与 `scan_complete` 分判。名称、选项及预算见[OBJ 格式规范](../../docs/spec/builtin-formats/三维模型与场景.md#obj-精确组成授权)。
+
+### 表格与媒体的绑定读取
 
 ORC 单文件只读通过 `RuntimeTableProviderFactory` 绑定 source-only access plan；`BoundTableProvider` 的描述、分页和连续读取共用 GeoPython 内部固定 PyORC。平面标量可连续批量读取；声明式嵌套 struct/list 仅开放描述和分页，批量入口明确拒绝，Map/Union 不支持。它不实现未绑定的 io.Reader 表格接口，也不把 ORC 声明为 container 或 whole。范围与预算见[列式文件规范](../../docs/spec/builtin-formats/列式文件与数据容器.md#orc-单文件只读)。
 

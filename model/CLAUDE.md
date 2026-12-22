@@ -13,22 +13,17 @@
 - 维度建模：事实表与维度表的显式关联关系
 - 概念实现映射：业务实体/属性/关系到逻辑表/字段/维度关联的显式追溯，不创建第二套逻辑表
 - 公共/一致性维度与维度层级：由 Model 独占定义，层级成员关联本模型字段
-- 指标实现：冻结 Standard 指标定义修订并维护粒度、来源、连接、过滤和可执行表达式
-- `count_distinct` 可显式开启 `include_details`，汇总与明细共享构建路径并在同一修订冻结；明细按主体、bucket 和 member 去重，不补零，通过既有 plan 接口的 `result_kind=details` 选择。模型双数据库金样同时验证去重与期间对账。
-- 指标主体当前显示名称通过可选 `subject_label` 显式引用同一主体维度的 string 字段，作为聚合后的名称输出；继续由 Model 冻结中立计划、Service 执行、Workbench 展示，不引入数据库方言或前端目录补全。
+- [指标实现](docs/model概念与数据约束规范.md#指标实现独立修订)冻结 Standard 修订与中立计划，由 Service 执行，Workbench 展示。`count_distinct` 的 `include_details` 与汇总同修订，`result_kind=details` 按主体、bucket、member 去重且不补零，双库金样核期间对账。`subject_label` 只取同主体维度 string 字段的当前名称，前端不补查。
+
 - ER 图 Mermaid 导入导出
 - 建表语句预览（创建目标物理表前的 SQL 预览）
 - 数仓分层（DW Layer）定义
 
-Model Entity / LogicalTable 是企业 Catalog 的专业资源来源。Model 权威拥有完整对象、属性、字段、Domain / ElementRevision / MetricDefinitionRevision 引用、维度层级、指标实现和建模关系；Catalog 只通过 owner-local 变化源自动建立企业身份，并动态读取当前专业摘要，不保存或编辑这些专业事实的副本。变化捕获、动态解析 API、`model.catalog.read` 权限和软依赖边界以 [Model 概念与数据约束规范](docs/model概念与数据约束规范.md) 为准。
+**专业事实**　Model 持有 Entity、LogicalTable、引用、层级、指标实现及关系。当前用户用 `/:id/relations` 只读本地概念映射一跳图，不调 Catalog／Standard，不存反向指针，已移除 `logical_tables.entity_id`。`addp-catalog` 凭 `model.catalog.read` 同步变化、批读动态摘要，不复制专业对象。详见[Model 概念与数据约束规范](docs/model概念与数据约束规范.md)的[企业目录接入](docs/model概念与数据约束规范.md#企业目录接入边界)。
 
-DimensionHierarchy 已整体迁入 Model，`logical_fields.hierarchy_id + hierarchy_level` 以及对 `standard.dimension_hierarchies` 的依赖已经删除。旧 `fact_metric_mappings` 已由 Model-owned MetricImplementation 整体替换，不保留兼容路线。
+维度层级归 Model，禁用 `logical_fields.hierarchy_id + hierarchy_level`、`standard.dimension_hierarchies` 或 `fact_metric_mappings` 旧路径。
 
-Model Entity 与 LogicalTable 的专业关系由概念实现映射提供，并通过当前 User Token 读取 `/:id/relations` 一跳图；它与只供 `addp-catalog` 机器同步使用的变化流、批量摘要解析严格分离。该查询只读 Model 本地事实，不调用 Catalog 或 Standard，不保存 CatalogEntry 反向引用。旧 `logical_tables.entity_id` 单值指针已删除，不保留兼容字段。
-
-Model 负责已审批逻辑表的目标物理表创建、结构校验与显式删除；Develop 负责计算并写入已存在表，Quality 负责目标表数据校验，Orchestrator 负责依赖、调度和完整流程。建表不计算数据，数据刷新不依赖发布组或暂存批次。
-
-Model 以持久化 LogicalTable 提供 `logical_table_materialization` TaskProvider，手动与 Orchestrator 入口复用同一执行服务。任务身份、审批与目标前提、版本冻结和执行结果见[目标物理表建表](docs/model概念与数据约束规范.md#目标物理表建表)。
+**物理表**　已审批 LogicalTable 的 `logical_table_materialization` 手动与编排共用执行服务。Model 建表、校验结构及显式删除，Develop 写已有表，Quality 验数据，Orchestrator 调度依赖。刷新不依赖发布组或暂存批次。冻结与结果见[目标物理表建表](docs/model概念与数据约束规范.md#目标物理表建表)。
 
 **端口与访问入口**:
 
@@ -450,11 +445,9 @@ Cleanup 内部强制写入的资源锁定、资源 `version` 与 Tenant 实体�
 
    - [client.js](frontend/src/api/client.js) 使用共享 `createAPIClient` 创建 Model 业务客户端，并提供跨客户端复用的 403 授权刷新；刷新后仍将原始拒绝交给调用方，不自动再次查询。
    - [auth.js](frontend/src/api/auth.js) 适配 System 认证 API；[store/auth.js](frontend/src/store/auth.js) 接入共享 `createAuthStore`，认证与会话主线统一见[登录认证要求](../docs/spec/addp登录认证的统一要求.md#一认证事实与唯一主路径)。
-   - [model.js](frontend/src/api/model.js) 组织 Model 业务 API、Standard 引用读取及 Service 查询定义的引用查询、创建与重绑。跨模块调用的身份与权限分工见[模块依赖关系](#模块依赖关系)。授权变化、令牌续期及失败后的结果处理见[引用服务弹窗与授权交互](#引用服务弹窗与授权交互)；入口存在不代表当前版本已通过真实跨模块验收。
+   - [model.js](frontend/src/api/model.js) 负责 Model API、Standard 引用及 Service 查询定义的引用查询、创建与重绑。身份与失败处理见[模块依赖关系](#模块依赖关系)和[引用服务弹窗与授权交互](#引用服务弹窗与授权交互)，真实链路另验。
 
-   实体属性与逻辑字段的数据元选择只消费 Standard `current_revision`；冻结名称通过 `elements/:id/revisions/:revision_id` 读取，不能取 `draft_revision`、旧顶层字段或用当前名称替代历史名称。两个页面共用 `modelDetailState.js` 的引用加载与展示逻辑。实体审批／退回草稿后重载属性和修订引用。对应选择、不可用、历史修订及生命周期交互由既有 `make test-model-frontend` 覆盖。
-
-   冻结修订链接由 `FrozenElementLink` 统一组合共享 Standard route builder 与 Console 导航；无 `standard.element.read` 时禁用，不在 Model 增加标准详情。跨模块地址与无权限浏览器回归由既有前端门禁覆盖。
+   实体属性与逻辑字段共用 `modelDetailState.js`，只选 Standard `current_revision`。冻结名从 `elements/:id/revisions/:revision_id` 读取，不用 `draft_revision`、旧顶层字段或现名。实体审批／退回后重载属性及引用。`FrozenElementLink` 经共享 Standard route builder 和 Console 跳转，无 `standard.element.read` 禁用，Model 不建标准详情。`make test-model-frontend` 覆盖选择、不可用、历史、生命周期、跨模块地址和无权浏览器回归。
 
 ## 开发与验证
 
@@ -492,17 +485,11 @@ Service 负责在线指标查询，Develop 负责持久表加工；页面物理�
 
 ### 浏览器失败产物
 
-Model 确定性浏览器门禁只在失败时保留截图与 Playwright trace；trace 可用于查看页面快照、请求响应及浏览器错误。产物写入操作系统临时目录（CI 通过 `TMPDIR=RUNNER_TEMP` 指向 Runner 目录）下当轮独立的 `addp-model-playwright-results-*/`，不进入仓库。
-
-Model 前端 CI Job 在失败时上传该目录，保留 14 天；每轮使用独立目录，重跑不覆盖此前失败产物；成功退出时删除当轮目录。
-
-排查使用失败输出中的 `playwright show-trace` 命令，不通过增加重试或放宽断言超时掩盖偶发失败。
+`make test-model-frontend` 失败时保留截图与 Playwright trace（快照、请求响应、浏览器错误）。每轮独立使用临时目录 `addp-model-playwright-results-*/`，CI 设 `TMPDIR=RUNNER_TEMP`，失败上传保留 14 天，成功删除当轮目录。用失败输出的 `playwright show-trace` 排查，不加重试或放宽超时。
 
 ### 引用服务弹窗与授权交互
 
-指标修订的引用服务弹窗和撤回确认弹窗只在打开、翻页或显式刷新时查询引用服务。403 后重载授权不得自动再次查询，避免拒绝请求与令牌轮换形成循环；失去读取权限时立即清除已有结果，未完成请求也不得写入无权限界面。
-
-令牌续期中的授权重载不取消原有查询；引用查询入口在返回成功结果前等待正在进行的 AuthContext 加载，两个弹窗再按最终读取权限展示，不能因查询响应先于授权响应到达而丢失结果。该行为由 `make test-model-frontend` 的可控授权重载与续期用例覆盖。
+引用服务和撤回确认弹窗只在打开、翻页或显式刷新时查询。403 后重载授权不得自动重查。令牌续期不取消查询，成功交付前等待 AuthContext 加载完毕。失权立即清空并拒绝在途回写。`make test-model-frontend` 核重载与续期。
 
 ## 前端公开路由
 
