@@ -704,6 +704,137 @@ class HDFSOnlineTest(unittest.TestCase):
 if __name__ == '__main__': unittest.main()
 
 
+class NodeGrantTest(unittest.TestCase):
+    def test_separate_grants_cover_original_and_later_samples_without_exact_fallback(self):
+        grants = Mock(operator='7', recipient='9')
+        grants.target = MODULE.REGISTRATION.ExactFileMetadataGrants.target
+        grants.observe.return_value = dict(observed_at='2099-01-01T00:00:00Z')
+        current, history, events = [], [], []
+        identity = dict(run_id='run-hdfs', engine_id=17, cluster_id=18, tenant_id=2, principal_id='9')
+        state = dict(identity, runtime_id=20, pending=None)
+
+        def request(method, path, statuses, body=None):
+            if method == 'GET':
+                rows = history if path.endswith('/history') else current
+                return SimpleNamespace(payload=dict(total=len(rows), data=rows))
+            if path == '/grants':
+                self.assertFalse(current)
+                row = dict(body, engine_id='17', operator_principal_id='7', approval_mode='independent', grant_count=1)
+                current.append(row)
+                history.append(row)
+                events.append('grant')
+                return SimpleNamespace(payload=row)
+            self.assertEqual(path, '/grants/' + history[-1]['request_id'] + '/revoke')
+            if not current:
+                self.assertEqual(statuses, (409,))
+                return SimpleNamespace(status=409, payload=dict(error_code='engine_access_grant_expired'))
+            row = current.pop()
+            row['revocation'] = dict(request_id=row['request_id'])
+            return SimpleNamespace(status=200, payload=dict(request_id=row['request_id'], revoked_request_ids=[row['request_id']]))
+
+        def probe(command, env, **unused):
+            self.assertNotIn('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN', env)
+            self.assertNotIn('ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', env)
+            if command[-1] == 'seed-future':
+                events.append('seed')
+                return
+            self.assertEqual(command[-1], '--probe-node-access')
+            events.append(MODULE.read_private(MODULE.NODE_PROBE)['phase'])
+            MODULE.probe_node_access(grants.consumer)
+
+        def check(client, engine, phase, locators):
+            self.assertEqual(bool(current), phase in MODULE.NODE_RULES)
+            locators.update(dict(MODULE.FILES, nested=MODULE.NESTED))
+            return dict(csv=dict(status=200 if current else 404, rows=20 if current and phase != 'metadata' else 0))
+
+        def compute(client, probe, source, allowed):
+            self.assertEqual(allowed, bool(current) and current[0]['action'] == 'read'
+                             and (source == 'csv' or (source == 'nested' and len(history) == 2)
+                                  or (source == 'original' and len(history) == 4)))
+            return dict(execution_id=str(uuid.uuid4()))
+
+        grants.authorizer.request.side_effect = request
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=root,
+                ADDP_ONLINE_ARTIFACT_DIR=root, ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN='issuer',
+                ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN='provisioner'), patch.object(MODULE, 'source_identity', return_value=identity), \
+                patch.object(MODULE.support, 'wait_for_scan', side_effect=['first', 'later']), \
+                patch.object(MODULE.subprocess, 'run', side_effect=probe), patch.object(MODULE, 'check_node_files', side_effect=check), \
+                patch.object(MODULE, 'node_workflow', side_effect=compute), patch.object(MODULE.time, 'sleep', side_effect=lambda _: current.clear()), \
+                patch.object(MODULE.SPARK, 'runtime_cleanup_evidence', return_value={}), patch('builtins.print') as output:
+            MODULE.node_scenario(grants, '/grants', state, MODULE.time.monotonic() + 900)
+            report = json.loads(Path(root, 'hdfs-node-grants.json').read_text())
+            self.assertEqual(report, json.loads(output.call_args.args[0]))
+            self.assertIsNone(MODULE.read_private(MODULE.NODE_JOURNAL)['pending'])
+        self.assertEqual(events, ['grant', 'metadata', 'metadata_revoked', 'grant', 'seed', 'recursive',
+                                  'recursive_revoked', 'grant', 'direct', 'direct_revoked', 'grant', 'engine', 'engine_expired'])
+        self.assertEqual([(r['action'], len(r['catalog_path']['segments']), r['node_recursive']) for r in history],
+                         [('metadata_read', 1, True), ('read', 2, True), ('read', 2, False), ('read', 1, True)])
+        self.assertEqual((report['revoked'], report['expired'], report['current_count']), (3, 1, 0))
+
+    def test_exact_locator_hidden_and_visible_content_matrix(self):
+        client = Mock()
+        files = dict(MODULE.FILES, nested=MODULE.NESTED)
+        items = {k: dict(id=i, full_name=v, item_type='file', node_id=1, fingerprint='valid') for i, (k, v) in enumerate(files.items(), 1)}
+        locators = {}
+        rows = [dict(id=i, amount=i*10, region='west' if i % 2 else 'east') for i in range(1, 21)]
+        for phase, keys in [('metadata', set(MODULE.FILES)), ('recursive', set(files)-{'original'}),
+                            ('direct', {'csv', 'json', 'parquet'}), ('engine', set(files)), ('engine_expired', set())]:
+            def request(method, path, statuses):
+                if path.endswith('/items'):
+                    return SimpleNamespace(payload=[items[k] for k in keys])
+                uri = MODULE.urllib.parse.parse_qs(MODULE.urllib.parse.urlsplit(path).query)['locator'][0]
+                key = next(k for k, v in items.items() if MODULE.locator(17, v) == uri)
+                self.assertEqual(statuses, (200,) if key in keys else (404,))
+                if key not in keys:
+                    return SimpleNamespace(payload={'error': 'hidden'})
+                if phase == 'metadata':
+                    return SimpleNamespace(payload=dict(preview_type='metadata_only', data=dict(mode='metadata_only', item_meta={'id': 1})))
+                return SimpleNamespace(payload=dict(preview_type='table', data=dict(columns=['id','amount','region'], rows=rows)))
+            client.request.side_effect = request
+            evidence = MODULE.check_node_files(client, 17, phase, locators)
+            self.assertEqual({k for k, v in evidence.items() if v['rows']}, set() if phase == 'metadata' else keys)
+        self.assertEqual(len(locators), 5)
+        keys.add('nested')
+        with self.assertRaises(MODULE.SuiteError):
+            MODULE.check_node_files(client, 17, 'engine_expired', locators)
+
+    def test_denial_requires_typed_failure_no_result_and_no_spark_submission(self):
+        state = dict(locators=MODULE.FILES, cluster_id=18, runtime_id=19, deadline=MODULE.time.monotonic()+10)
+        execution = dict(execution_id='id', status='failed', error_details=dict(code='develop.workflow.execution_failed',
+                         diagnostic=dict(schema_version='addp.execution-failure/v3', stage='authorization', reason='permission_denied')))
+        with patch.object(MODULE, 'submit_and_wait') as submit, patch.object(MODULE.SPARK, 'application_snapshot', return_value={}) as snapshot:
+            submit.return_value = ('id', execution)
+            self.assertEqual(MODULE.node_workflow(None, state, 'original', False)['new_applications'], 0)
+            for extra in [dict(status='timeout'), dict(error_details={}), dict(outputs={'save': {}}),
+                          dict(metadata=dict(result={})), dict(metadata=dict(runtime_execution_id='unexpected'))]:
+                submit.return_value = ('id', dict(execution, **extra))
+                with self.assertRaises(MODULE.SuiteError):
+                    MODULE.node_workflow(None, state, 'original', False)
+            submit.return_value = ('id', execution)
+            snapshot.side_effect = [{}, {'completedapps': [dict(id='unexpected')]}]
+            with self.assertRaises(MODULE.SuiteError):
+                MODULE.node_workflow(None, state, 'original', False)
+
+    def test_ambiguous_grant_cleanup_and_unexpected_coverage(self):
+        grants = Mock(recipient='9')
+        rule = dict(MODULE.node_scope(17, 'direct', '9'), request_id=str(uuid.uuid4()))
+        state = dict(engine_id=17, pending=dict(phase='direct', rule=rule, confirmed=False))
+        grants.authorizer.request.return_value.payload = dict(total=1, data=[dict(rule, grant_count=2)])
+        with self.assertRaises(MODULE.SuiteError):
+            MODULE.current_node(grants, '/grants', rule)
+        grants.authorizer.request.reset_mock()
+        rule['node_recursive'] = True
+        with self.assertRaises(MODULE.SuiteError):
+            MODULE.close_node(grants, '/grants', state, cleanup=True)
+        grants.authorizer.request.assert_not_called()
+        rule['node_recursive'] = False
+        grants.authorizer.request.side_effect = [SimpleNamespace(status=404), SimpleNamespace(payload=dict(total=0, data=[]))]
+        with patch.object(MODULE, 'write_private'):
+            MODULE.close_node(grants, '/grants', state, cleanup=True)
+        self.assertIn(404, grants.authorizer.request.call_args_list[0].args[2])
+        self.assertIsNone(state['pending'])
+
+
 class ComputeClusterRoleTest(unittest.TestCase):
     def test_selector_is_independent_of_storage_and_keeps_credentials_private(self):
         from copy import deepcopy

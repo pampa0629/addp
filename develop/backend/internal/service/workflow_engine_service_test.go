@@ -1580,11 +1580,16 @@ func TestPreprocessWorkflowHDFSReadOnly(t *testing.T) {
 	if r.checkSourceReads(t.Context()) == nil {
 		t.Fatal("missing workflow lease accepted")
 	}
+	bad := lease
+	bad.Token = ""
+	if err := r.checkSourceReads(commonExecution.ContextWithLease(t.Context(), bad)); err != commonClient.ErrDevelopQueryReadDenied || checks != 0 {
+		t.Fatalf("invalid lease cannot prove System denial: %v", err)
+	}
 	ctx := commonExecution.ContextWithLease(t.Context(), lease)
 	if err := r.checkSourceReads(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.checkSourceReads(ctx); err != commonClient.ErrDevelopQueryReadDenied || checks != 2 {
+	if err := r.checkSourceReads(ctx); err != errWorkflowSourceDenied || checks != 2 {
 		t.Fatalf("withdrawal did not stop delivery: %v", err)
 	}
 	workflow := map[string]interface{}{"tasks": []interface{}{map[string]interface{}{"id": "save_hdfs", "operator": "save", "params": map[string]interface{}{"target_type": "file", "target_parent_locator": "addp://engine/3/path/samples?type=directory&node_id=18", "target_name": "result.parquet"}, "depends_on": []interface{}{}}}}
