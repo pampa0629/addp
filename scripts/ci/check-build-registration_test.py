@@ -584,8 +584,14 @@ class MonolithSiteTest(unittest.TestCase):
                 if "cdc" in groups:
                     self.assertIn("platform-broker", app["redpanda"]["networks"]["isolated"]["aliases"])
                     self.assertNotIn("extra_hosts", app["kafka-connect"])
-                    for name in ("kafka-connect", "redpanda-init"):
-                        self.assertEqual(app[name]["volumes"], services[name]["volumes"])
+                    self.assertEqual(app["redpanda-init"]["volumes"], services["redpanda-init"]["volumes"])
+                    mounts = app["kafka-connect"]["volumes"]
+                    self.assertEqual(mounts[:1], services["kafka-connect"]["volumes"])
+                    self.assertEqual([m["target"] for m in mounts[1:]], ["/kafka/config", "/kafka/data", "/kafka/logs"])
+                    for m in mounts[1:]:
+                        self.assertEqual(m["type"], "volume")
+                        self.assertEqual(stack["volumes"][m["source"]],
+                                         {"name": "fresh-" + m["source"], "labels": {site.LABEL: "fresh"}})
         self.assertIn("extra_hosts", services["kafka-connect"])
 
     def test_site_publishes_one_browser_origin_and_keeps_both_backends_internal(self):
@@ -840,6 +846,83 @@ class MonolithSiteTest(unittest.TestCase):
         services["inference-backend"] = {"environment": {"DEVELOP_URL": "custom"}}
         with self.assertRaisesRegex(SystemExit, "已自定义"):
             site.adapt_inference(services, contract)
+
+    def test_connect_backup_requires_stopped_exclusive_container_and_exact_mounts(self):
+        import copy
+        site = self.site
+        paths = ["/kafka/config", "/kafka/data", "/kafka/logs"]
+        names = [char * 64 for char in "abc"]
+        service = {"container_name": "test-kafka-connect", "image": "pinned", "volumes": []}
+        stack = {"name": "test", "x-addp-components": ["cdc"], "services": {"kafka-connect": service}}
+        info = {"id": "original", "name": "/test-kafka-connect", "status": "exited", "image": "pinned",
+                "labels": {site.LABEL: "test", "com.docker.compose.project": "test",
+                           "com.docker.compose.service": "kafka-connect"},
+                "mounts": [{"Name": n, "Destination": p, "RW": True, "Type": "volume", "Driver": "local"}
+                           for n, p in zip(names, paths)]}
+        volumes = [{"Name": n, "Labels": {"com.docker.volume.anonymous": ""}, "Options": None,
+                    "Driver": "local"} for n in names]
+
+        def inspect(*args):
+            if args[1] == "inspect":
+                return json.dumps(info)
+            if args[1] == "volume":
+                return json.dumps(volumes)
+            if args[1] == "ps" and args[-1].startswith("volume="):
+                return "original"
+            return ""
+
+        with patch.object(site, "output", side_effect=inspect), patch.object(site, "check_volumes",
+                return_value=["test-redpanda"]):
+            self.assertEqual(site.stopped_volumes(stack), ["test-redpanda", *names])
+            for update in ({"status": "running"}, {"image": "other"}, {"labels": {}},
+                           {"mounts": info["mounts"][:-1]}, {"mounts": info["mounts"] * 2}):
+                with patch.dict(info, update), self.assertRaises(SystemExit):
+                    site.stopped_volumes(stack)
+            for update in ({"Driver": "nfs"}, {"Labels": {}}, {"Options": {"device": "/tmp"}}):
+                with patch.dict(volumes[0], update), self.assertRaises(SystemExit):
+                    site.stopped_volumes(stack)
+            with patch.object(site, "output", side_effect=[json.dumps(info), json.dumps(volumes), "original\nother"]), \
+                    self.assertRaisesRegex(SystemExit, "独占"):
+                site.connect_mounts(stack)
+            with tempfile.TemporaryDirectory() as tmp:
+                backup = Path(tmp)
+                record = backup / "connect.json"
+                record.write_text(json.dumps(site.connect_mounts(stack)))
+                (backup / "SHA256SUMS").write_text(f"{site.digest(record)}  connect.json\n")
+                self.assertEqual(site.check_connect_backup(backup, stack), "original")
+                swapped = copy.deepcopy(info["mounts"])
+                swapped[0]["Name"], swapped[1]["Name"] = swapped[1]["Name"], swapped[0]["Name"]
+                with patch.dict(info, mounts=swapped), self.assertRaisesRegex(SystemExit, "挂载"):
+                    site.check_connect_backup(backup, stack)
+                record.write_text("{}")
+                with self.assertRaisesRegex(SystemExit, "校验"):
+                    site.check_connect_backup(backup, stack)
+
+            stack["volumes"] = {}
+            for path, mount in zip(paths, info["mounts"]):
+                key = "kafka-connect-" + path.split("/")[-1]
+                mount["Name"] = "test-" + key
+                stack["volumes"][key] = {"name": mount["Name"]}
+                service["volumes"].append({"type": "volume", "source": key, "target": path})
+            self.assertFalse(site.connect_mounts(stack)["anonymous"])
+            with patch.dict(info["mounts"][0], Name="other"), self.assertRaisesRegex(SystemExit, "具名卷"):
+                site.connect_mounts(stack)
+
+    def test_restore_keeps_only_pinned_connect_and_verifies_all_volume_roots(self):
+        site = self.site
+        stack = {"name": "test", "x-addp-components": ["cdc"], "services": {"postgres": {"image": "pg"}}}
+        names = ["test-redpanda", *[c * 64 for c in "abc"]]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(site, "stopped_volumes", return_value=names), \
+                patch.object(site, "check_connect_backup", return_value="keep"), \
+                patch.object(site, "output", return_value="old keep changed"), patch.object(site, "run") as run:
+            (Path(tmp) / "volumes.tar").touch()
+            site.restore_volumes(Path(tmp), stack, names)
+            self.assertEqual(run.call_args_list[0].args, ("docker", "rm", "old", "changed"))
+            self.assertEqual(len(run.call_args_list), 3)
+            for call in run.call_args_list[1:]:
+                for name in names:
+                    self.assertIn("./" + name, call.args)
+                    self.assertIn(f"type=volume,src={name},dst=/snapshot/{name},volume-nocopy", call.args)
 
     def test_upgrade_rejects_running_engine_and_foreign_volumes(self):
         from unittest.mock import patch

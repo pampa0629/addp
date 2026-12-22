@@ -512,6 +512,11 @@ def render(services, images, project, port, components):
                     and path.is_file(), "Unexpected configuration mount")
             del stack["volumes"][app[name]["volumes"][index]["source"]]
             app[name]["volumes"][index] = mount
+    if "cdc" in components:
+        for path in CONNECT_PATHS:
+            key = "kafka-connect-" + path.split("/")[-1]
+            stack["volumes"][key] = {"name": project + "-" + key, "labels": {LABEL: project}}
+            app["kafka-connect"]["volumes"].append({"type": "volume", "source": key, "target": path})
     app["monolith"]["networks"]["isolated"]["aliases"] = aliases
     for name in ("monolith", "manager-backend"):
         app[name]["environment"]["RASTER_MOSAIC_RUNTIME_URL"] = "http://raster-mosaic-runtime:8291"
@@ -833,11 +838,59 @@ def check_upgrade_identity(source, target):
     require(source.get("version") != target["version"], "不能以相同版本号升级")
 
 
+CONNECT_PATHS = ("/kafka/config", "/kafka/data", "/kafka/logs")
+
+
+def connect_mounts(stack):
+    """Resolve only the three image volumes of this site's stopped Connect."""
+    project = stack["name"]
+    service = stack.get("services", {}).get("kafka-connect")
+    if "cdc" not in stack.get("x-addp-components", ()):
+        require(service is None, "CDC 组件与服务不一致")
+        return {}
+    require(service and service["container_name"] == project + "-kafka-connect", "缺少本站 Kafka Connect")
+    container = service["container_name"]
+    info = json.loads(output("docker", "inspect", "--type", "container", "--format",
+                             '{"id":{{json .Id}},"name":{{json .Name}},"status":{{json .State.Status}},'
+                             '"labels":{{json .Config.Labels}},"image":{{json .Image}},'
+                             '"mounts":{{json .Mounts}}}', container))
+    labels = info["labels"]
+    require(info["name"] == "/" + container and info["status"] in ("exited", "created")
+            and info["image"] == service["image"] and labels.get(LABEL) == project
+            and labels.get("com.docker.compose.project") == project
+            and labels.get("com.docker.compose.service") == "kafka-connect", "Kafka Connect 容器归属或状态不符")
+    mounts = [m for m in info["mounts"] if m["Type"] == "volume"]
+    actual = {m["Destination"]: m["Name"] for m in mounts if m["RW"] and m["Driver"] == "local"}
+    require(len(mounts) == len(CONNECT_PATHS) and set(actual) == set(CONNECT_PATHS)
+            and len(set(actual.values())) == len(CONNECT_PATHS), "Kafka Connect 卷挂载不符")
+    declared = [m for m in service["volumes"] if m["type"] == "volume"]
+    if declared:
+        expected = {path: "kafka-connect-" + path.split("/")[-1] for path in CONNECT_PATHS}
+        require(len(declared) == len(expected) and {m["target"]: m["source"] for m in declared} == expected
+                and all(stack["volumes"][key]["name"] == actual[path] for path, key in expected.items()),
+                "Kafka Connect 具名卷不匹配")
+    else:
+        # Pre-existing installations have image-created anonymous volumes.
+        require(all(re.fullmatch("[0-9a-f]{64}", name) for name in actual.values()), "Kafka Connect 匿名卷名称不符")
+        volumes = json.loads(output("docker", "volume", "inspect", *actual.values()))
+        require({v["Name"] for v in volumes} == set(actual.values()) and all(
+            v["Driver"] == "local" and not v["Options"] and v["Labels"] == {"com.docker.volume.anonymous": ""}
+            for v in volumes), "Kafka Connect 匿名卷归属不符")
+    for name in actual.values():
+        require(output("docker", "ps", "-aq", "--no-trunc", "--filter", "volume=" + name) == info["id"],
+                "Kafka Connect 卷未由原容器独占")
+    return {"container": info["id"], "mounts": actual, "anonymous": not declared}
+
+
 def stopped_volumes(stack):
     # The installer already requires an exclusive local engine. Reject any
     # writer, including independent extensions and active Notebook sessions.
     require(not output("docker", "ps", "-q"), "请先停止站点、独立扩展和所有在途任务")
-    return check_volumes(stack)
+    names = check_volumes(stack)
+    connect = connect_mounts(stack)
+    if connect.get("anonymous"):
+        names.extend(connect["mounts"][path] for path in CONNECT_PATHS)
+    return names
 
 
 def check_volumes(stack):
@@ -1114,6 +1167,7 @@ def upgrade_plan(root, stack, env):
                          digest(path) == digest(path.relative_to(root))), f"挂载配置不一致 {name}")
         if prior == images[name]:
             continue
+        require(name != "kafka-connect", "Kafka Connect 镜像变化，需单独适配数据卷")
         if name in fixed:
             # Older Docker exports pinned the parent OCI index instead of the
             # platform manifest. Permit a new ID only for identical content.
@@ -1142,8 +1196,13 @@ def backup_site(root, stack, names, backup):
         run(*cmd, image, "--numeric-owner", "-cf", "-", "-C", "/snapshot", ".", stdout=stream)
     with tarfile.open(backup / "volumes.tar") as archive:
         check_snapshot(archive, set(names))
+    files = ["state.tar", "volumes.tar"]
+    connect = connect_mounts(stack)
+    if connect:
+        (backup / "connect.json").write_text(json.dumps(connect, sort_keys=True))
+        files.append("connect.json")
     (backup / "SHA256SUMS").write_text("".join(
-        f"{digest(backup / item)}  {item}\n" for item in ("state.tar", "volumes.tar")))
+        f"{digest(backup / item)}  {item}\n" for item in files))
 
 
 def check_snapshot(archive, roots, *, state=False):
@@ -1194,6 +1253,8 @@ def restore_plan(backup, daemon):
             and current["services"].keys() == expected_services, "站点或组件不匹配")
     check_owner(original)
     names = stopped_volumes(original)
+    if "cdc" in original["x-addp-components"]:
+        check_connect_backup(backup, original)
     with tarfile.open(backup / "volumes.tar") as archive:
         check_snapshot(archive, set(names))
     require(digest(old / "RELEASE.SHA256SUMS") == pending["release"], "旧版发行清单不匹配")
@@ -1226,12 +1287,26 @@ def restore_plan(backup, daemon):
     return original, names
 
 
+def check_connect_backup(backup, stack):
+    path = backup / "connect.json"
+    require(path.is_file() and not path.is_symlink()
+            and digest(path) == checksums(backup / "SHA256SUMS").get("connect.json"),
+            "Kafka Connect 备份缺失或校验失败")
+    connect = connect_mounts(stack)
+    require(connect == json.loads(path.read_text()), "Kafka Connect 备份与原容器挂载不匹配")
+    return connect["container"]
+
+
 def restore_volumes(backup, stack, names):
     require(stopped_volumes(stack) == names, "恢复前站点卷发生变化")
-    # Discard only this stopped project's containers. Old start uses
-    # --no-recreate, so leaving any new container would mix versions.
+    # Connect is pinned across upgrades. Keep its verified stopped container:
+    # recreating a legacy container would silently allocate three empty volumes.
     ids = output("docker", "ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}={stack['name']}",
                  "--filter", "label=com.docker.compose.project=" + stack["name"]).split()
+    if "cdc" in stack.get("x-addp-components", ()):
+        connect_id = check_connect_backup(backup, stack)
+        require(connect_id in ids, "Kafka Connect 不属于本站点")
+        ids.remove(connect_id)
     if ids:
         run("docker", "rm", *ids, stdout=subprocess.DEVNULL)
     cmd = ["docker", "run", "--pull=never", "--rm", "-i", "--network", "none", "--read-only",
