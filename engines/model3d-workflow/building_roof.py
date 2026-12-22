@@ -134,7 +134,7 @@ def _array_xy(value, count=4):
     return np.array(value, dtype=float)
 
 
-_REVIEW_KINDS = ('wings', 'tiers')
+_REVIEW_KINDS = ('wings', 'tiers', 'courtyard', 'podium')
 
 
 def _surfaces(poly, spec, kind, origin):
@@ -187,14 +187,21 @@ def _mesh(poly, spec, kind, origin, panels, atlas, facade):
     inferred = False
     flat = kind == 'levels' or kind in _REVIEW_KINDS
     if flat:
-        if kind in _REVIEW_KINDS:
+        _require(isinstance(facade, dict))
+        bay = _number(facade.get('bay_width_m'))
+        storey = _number(facade.get('floor_height_m'))
+        _require(1 <= bay <= 12 and 1 <= storey <= 12)
+        if kind == 'courtyard':
+            main = _number(spec.get('main'))
+            _require(0 < main <= 1100 and set(spec) == {'main', 'ground', 'epsg'})
+            surfaces = [(poly, main, False)]
+        elif kind in ('wings', 'tiers'):
             surfaces = _surfaces(poly, spec, kind, origin)
-            _require(isinstance(facade, dict))
-            bay = _number(facade.get('bay_width_m'))
-            storey = _number(facade.get('floor_height_m'))
-            _require(1 <= bay <= 12 and 1 <= storey <= 12)
         else:
-            surfaces = _levels(poly, spec, origin)
+            surfaces = list(_levels(poly, spec, origin))
+            if kind == 'podium':
+                _require(len(spec['parts']) == 1 and len(surfaces) == 2
+                         and surfaces[0][1] - surfaces[1][1] >= 4)
         for surface, height, expanded in surfaces:
             inferred |= expanded
             # Quantize before triangulation. A sliver between an inferred
@@ -243,6 +250,10 @@ def _mesh(poly, spec, kind, origin, panels, atlas, facade):
         error = np.linalg.norm(residual, axis=2).max(axis=0)
         i = error.argmin()
         cuts = [z for z in levels if low < z < min(h, k)]
+        # Evaluate the whole exposed wall, even when another roof level cuts it into strips.
+        facade_step = len(segments) == 2 and (
+            kind == 'tiers' or (kind in ('levels', 'podium') and h - low >= 2 * storey)
+        ) and math.dist(a, b) >= bay * .6
         base = low
         for high_a, high_b in [*((z, z) for z in cuts), (h, k)]:
             vertices = [
@@ -253,10 +264,8 @@ def _mesh(poly, spec, kind, origin, panels, atlas, facade):
                 position(b, high_b),
                 position(a, high_a),
             ]
-            # Keep window courses horizontal below the eaves. Narrow returns,
-            # gables and vertical risers retain the existing plain material.
-            if kind == 'tiers' and len(segments) == 2 and math.dist(a, b) >= bay * .6:
-                # New exposed walls above the connector use the existing building atlas.
+            # Keep a continuous window grid across the exposed facade.
+            if facade_step:
                 cols = max(1, round(math.dist(a, b) / bay))
                 rows = max(1, round((h - low) / storey))
                 for point, side in zip(vertices, [0, 1, 1, 0, 1, 0]):
@@ -362,6 +371,7 @@ def reconstruct(model, path):
         )
         kind = properties.get('roof_kind')
         _require(kind in ('keep', 'gable', 'arch', 'twin', 'levels', *_REVIEW_KINDS))
+        _require((kind in _REVIEW_KINDS) == (properties.get('roof_reason') == 'review_only'))
         stats[kind] += 1
         primitives = mesh['primitives']
         _require(len(primitives) in (2, 3))
@@ -397,10 +407,11 @@ def reconstruct(model, path):
             continue
         _require(
             len(primitives) == 3 and len(shape.geoms) == (2 if kind == 'wings' else 1)
-            and all(not part.interiors for part in shape.geoms) and len(xy) <= 256
+            and all(len(part.interiors) == (1 if kind == 'courtyard' else 0) for part in shape.geoms)
+            and len(xy) <= 256
         )
         if kind in _REVIEW_KINDS:
-            _require(properties.get('roof_reason') == 'review_only' and properties.get('parts_reason') == kind)
+            _require(properties.get('parts_reason') == kind)
             meta['review_only'] = True
             review_rows.append(i)
         for ids in [{p}, {idx, ri}, {uv}, {wp}, {wu}]:
@@ -417,8 +428,9 @@ def reconstruct(model, path):
         panels = _attribute(doc, binary, wp, 3).reshape(-1, 6, 3)
         atlas = _attribute(doc, binary, wu, 2).reshape(-1, 6, 2)
         _require(0 < len(panels) == len(atlas) <= len(xy))
+        footprint = shape if kind == 'wings' else sh.orient_polygons(shape.geoms[0])
         points, floor, roof, walls, texture, inferred = _mesh(
-            shape if kind in _REVIEW_KINDS else sh.Polygon(xy),
+            footprint,
             spec, kind, frame['origin_m'], panels, atlas, frame['facade']
         )
         original_uv = _attribute(doc, binary, uv, 2)[::2]
