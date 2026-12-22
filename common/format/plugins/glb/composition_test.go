@@ -301,3 +301,49 @@ func TestGLBCompositionNeverProvesPartialReadOrCancellation(t *testing.T) {
 		t.Fatal("interrupted call produced proof", refs, err)
 	}
 }
+
+func TestGLBCompositionMaterialResources(t *testing.T) {
+	const fields = `"extensionsUsed":["KHR_materials_transmission","KHR_materials_volume"],"extensionsRequired":["KHR_materials_transmission"],"materials":[{"extensions":{"KHR_materials_transmission":{"transmissionFactor":1,"transmissionTexture":{"index":0}},"KHR_materials_volume":{"thicknessTexture":{"index":0},"thicknessFactor":0.22,"attenuationColor":[0.8,0.8,0.8]}}}],"textures":[{"source":0}]`
+	doc := embeddedGLBJSON[:len(embeddedGLBJSON)-1] + "," + fields + "}"
+	bin := []byte{1, 2, 3, 4, 5}
+	for name, raw := range map[string][]byte{
+		"embedded textures": compositionGLB(doc, bin),
+		"volume only":       compositionGLB(`{"asset":{"version":"2.0"},"extensionsUsed":["KHR_materials_volume"],"materials":[{"extensions":{"KHR_materials_volume":{"attenuationDistance":1}}}]}`, nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			refs, err := NewPlugin().ReadModel3DComposition(t.Context(), bytes.NewReader(raw), int64(len(raw)))
+			if err != nil || refs == nil || len(refs) != 0 {
+				t.Fatalf("refs=%v err=%v", refs, err)
+			}
+		})
+	}
+	for name, edit := range map[string][2]string{
+		"duplicate declaration":              {`"extensionsRequired":["KHR_materials_transmission"]`, `"extensionsRequired":["KHR_materials_transmission","KHR_materials_transmission"]`},
+		"invalid texture coordinate":         {`"index":0`, `"index":0,"texCoord":-1`},
+		"unknown extension property":         {`"transmissionFactor":1`, `"otherTexture":{}`},
+		"invalid distance":                   {`"thicknessFactor":0.22`, `"attenuationDistance":0`},
+		"missing BIN image":                  {`"bufferView":0`, `"bufferView":1`},
+		"external image":                     {`"bufferView":0`, `"uri":"neighbor.png"`},
+		"missing texture source":             {`"source":0`, `"sampler":0`},
+		"source beyond images":               {`"source":0`, `"source":1`},
+		"transmission texture out of bounds": {`"transmissionTexture":{"index":0}`, `"transmissionTexture":{"index":1}`},
+		"volume texture missing index":       {`"thicknessTexture":{"index":0}`, `"thicknessTexture":{}`},
+		"nested URI":                         {`"thicknessFactor":0.22`, `"extras":{"uri":"x"}`},
+		"unknown nested extension":           {`"thicknessFactor":0.22`, `"extensions":{"VENDOR_external":{}}`},
+		"null extension":                     {`{"transmissionFactor":1,"transmissionTexture":{"index":0}}`, `null`},
+		"wrong location":                     {`"materials"`, `"nodes"`},
+		"missing used declaration":           {`,"KHR_materials_volume"]`, `]`},
+		"required but not used":              {`"extensionsRequired":["KHR_materials_transmission"]`, `"extensionsRequired":["KHR_materials_clearcoat"]`},
+		"non-numeric transmission":           {`"transmissionFactor":1`, `"transmissionFactor":true`},
+		"negative thickness":                 {`"thicknessFactor":0.22`, `"thicknessFactor":-1`},
+		"invalid color":                      {`[0.8,0.8,0.8]`, `[1,2]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			invalid := strings.Replace(doc, edit[0], edit[1], 1)
+			if invalid == doc {
+				t.Fatal("fixture edit did not match")
+			}
+			assertBadComposition(t, compositionGLB(invalid, bin))
+		})
+	}
+}
