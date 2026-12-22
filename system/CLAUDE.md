@@ -104,7 +104,12 @@ Meta 授权资源事实核对使用 `GET /api/v1/system/engines/:id/data-items/:
 
 Develop 精确 GeoPackage 保存用途同时核发起人的既有 `develop.data_write.execute`；签发、准入及发布前复核，并将其期限纳入原业务截止，原单次目标批准不替代功能权限。Meta basic 身份／逻辑组成足以办理源与成果授权，deep 的内部完整性结果不参与 Grant 判定。验证沿 System Go T1、`make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package iam --test develop-file-authorization"`；真实跨模块另行确认。
 
-PG 任务产出初始授权沿同一源 Grant 表与读取／撤销链管理，来源为 `task_production`。迁移 000225 发布仅 `tenant.transfer_runtime` 持有的不可委派、不可自定义 `system.engine_access_initial_grant.execute`，已注册 owner 的 Tenant Service 调用统一 `GET/POST /runtime/initial_production_grants/:producer_owner/:execution_id/:result_id`，当前登记 Transfer 原生回执及 Develop 私有文件回执适配器。无请求体或自报身份／目标；System 以自身统一 client 反查 Transfer v5 已提交产出（冻结实际源、目标引擎版本，不要求父任务成功）、完整实际 ReadSet、Meta 原成果新逻辑项识别事实与当前 DataItem 边界，锁内重核当前人类来源、执行功能权限、来源 Grant/Deny、期限和目标全部授权历史。成功与唯一 Grant、审计原子提交，拒绝只保存不可变终态；暂时依赖故障返回安全 503、不生成终态。迁移 000286 将不可变终态及 Grant 的唯一键扩为同租户、owner、原执行与原独立成果；历史 Transfer 单成果以原执行 UUID 确定映射，保留原 Grant 和拒绝。相同原执行的同一成果只恢复原签发或拒绝，不续期、不复活撤权，历史查询不依赖 Meta 或原人类仍有资格。人类来源与机器签发者分别留痕，不伪造人工批准要求；Transfer 后台续办与 Meta 限定基础补扫已接入，对应 T1／PostgreSQL T2 及 PG 普通表新建成果的 Hosted T4 已通过，涵盖唯一初始 Grant、Manager 实际读取及源／成果分别撤权；该历史 T4 不证明本轮 Develop 文件链路、其他引擎或 multi／whole 成果初始授权，见[验收证据索引](../docs/spec/testing/验收证据索引.md)。本轮通用成果键和 v5 回执的测试沿 `make test-module MODULE=common GO_ONLY=1`、`make test-module MODULE=system GO_ONLY=1`、`make test-transfer-postgres`、`make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package migration --test production-results"` 与原 `--package engineaccess --test production-sources`；历史 T4 不替代本轮真实跨模块验收。
+**[任务产出初始授权](../docs/spec/authorization/上传与任务产出初始授权.md#558-任务产出数据与初始使用权)**　沿源 Grant 表读取、撤销，来源 `task_production`。
+
+- 迁移 000225 将不可委派、不可自定义的 `system.engine_access_initial_grant.execute` 仅授予 `tenant.transfer_runtime`。已注册 Owner 的 Tenant Service 用 `GET/POST /runtime/initial_production_grants/:producer_owner/:execution_id/:result_id`，无请求体，不自报身份或目标。当前登记 Transfer 原生、Develop 私有文件回执适配器。
+- System 以自身 client 复核 Transfer v5 已提交产出（冻结实际源与目标引擎版本，不要求父任务成功）、完整实际 ReadSet、Meta 新项识别及当前 DataItem 边界。锁内复核当前人类来源、执行权限、源 Grant/Deny、期限及目标全部授权历史。成功与唯一 Grant、审计原子提交，拒绝仅存不可变终态，临时依赖故障安全返回 503 不落终态。人和机器分别留痕，不虚构人工审批。
+- 迁移 000286 按租户、Owner、原执行和独立成果唯一约束终态与 Grant。历史 Transfer 单成果按执行 UUID 映射，保留签发与拒绝。回查不依赖 Meta 或原人资格，重放不续期、不恢复已撤权。
+- Transfer 续办、Meta 限定基础补扫已有 T1／PostgreSQL T2。[验收证据索引](../docs/spec/testing/验收证据索引.md)中 PG 普通表新建 Hosted T4 覆盖唯一签发、Manager 读取及源与成果分别撤权，未证实 Develop 文件、其他引擎、multi／whole 或新版跨模块链路。通用成果键与 v5 回执核 `make test-module MODULE=common GO_ONLY=1`、`make test-module MODULE=system GO_ONLY=1`、`make test-transfer-postgres`、`make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package migration --test production-results"` 和 `--package engineaccess --test production-sources`。
 
 000288 的 Develop 最小回执读取权只授予 System／Meta Runtime；000289 让 Develop Runtime 进入唯一初始签发入口，NFS 文件完整组成沿同一 `task_production` Grant、读取和撤销链。实际来源版本与 ReadSet 同次冻结，签发逐项比对；后台核清历史不依赖 Meta 在线，不重算、重发发布或换号。规范与真实验收边界见[统一授权规范](../docs/spec/addp授权上下文规范.md#558-任务产出数据与初始使用权)。
 
@@ -493,7 +498,7 @@ API 消费方不是 Principal，不能分配 Role。首期只绑定 Service Cons
 
 execute 必须引用本租户已 `completed` 的 scan 并提交 `confirmed=true`；高风险或物理回收另需确认文本 `CONFIRM`，物理回收须显式选择 `external_artifact_policy=delete|abandon`，逻辑回收不接受该策略。参数与确认规则统一见[scan 与 execute](../docs/spec/addp-cleanup体系规范.md#六scan-与-execute)；确认字段不授予权限。
 
-能力范围见[executor 参与范围](../docs/spec/addp-cleanup体系规范.md#executor-参与范围)、[结果与状态](../docs/spec/addp-cleanup体系规范.md#八结果模型)及[System 页面与 API](../docs/spec/addp-cleanup体系规范.md#system-页面与任务-api)。[Monitor](../docs/spec/addp-cleanup体系规范.md#1-monitor)独立执行 Owner 读取裁决与安全投影；引擎删除须走[专用工作流](../docs/spec/addp-cleanup体系规范.md#engine-删除工作流)，不能用通用 execute 替代。
+能力范围见[executor 参与范围](../docs/spec/Cleanup请求与授权.md#executor-参与范围)、[结果与状态](../docs/spec/addp-cleanup体系规范.md#八结果模型)及[System 页面与 API](../docs/spec/addp-cleanup体系规范.md#system-页面与任务-api)。[Monitor](../docs/spec/addp-cleanup体系规范.md#1-monitor)独立执行 Owner 读取裁决与安全投影；引擎删除须走[专用工作流](../docs/spec/addp-cleanup体系规范.md#engine-删除工作流)，不能用通用 execute 替代。
 
 Cleanup“协调已关闭、模块未开始”的[安全展示细则](../docs/spec/addp-cleanup体系规范.md#协调关闭与模块未开始的安全展示)已获用户确认，牵头负责实施和验证。System沿原父详情入口核验本请求权限与Tenant，同一User取得子Owner范围后读取公共一致快照；不持事务等待HTTP、不代授子权限、不查Graph私表、不将未响应模块填成timeout／零结果。现有 `GetTaskStatus` 仍会重算并调用状态更新，尚不符合目标纯GET契约，不能因文档存在认定已迁移。新读取顺序、空集合／省略区别及视图失效要求以正式契约为准，本轮需完成实际改造与相关门禁，新的Hosted另行确认。
 

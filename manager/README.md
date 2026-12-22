@@ -63,7 +63,7 @@ Manager 随根 Compose 的 `addp-platform` 部署；镜像准备、启动顺序�
 
 ### 数据库
 
-表格、动态 schema 集合、图与键值等数据库来源按实际读取能力与已注册 Provider 匹配；职责与模式见[PreviewRegistry 与 PreviewProvider](./docs/数据预览与资源树实现规范.md#3-previewregistry-与-previewprovider)。事件流 Topic 等其他来源也有对应的内置路线，统一见[Provider 加载入口](./backend/internal/preview/preview_plugin_loader.go)。Apache Spark 是[计算目标](../docs/concepts/addp引擎体系图.md#spark-集群与内置运行时边界)，不列为 Manager 存储引擎。
+表格、动态 schema 集合、图与键值等数据库来源按实际读取能力与已注册 Provider 匹配；职责与模式见[PreviewRegistry 与 PreviewProvider](./docs/数据预览与资源树实现规范.md#3-previewregistry-与-previewprovider)。事件流 Topic 等其他来源也有对应的内置路线，统一见[Provider 加载入口](./backend/internal/preview/preview_plugin_loader.go)。Apache Spark 是[计算目标](../docs/concepts/引擎模块消费关系.md#spark-集群与内置运行时边界)，不列为 Manager 存储引擎。
 
 ### 对象存储
 
@@ -151,10 +151,10 @@ PMTiles 是矢量瓦片归档格式，MVT 是归档内瓦片类型，分别进�
 
 #### COG／COPC 运行要求
 
-- **访问计划与发布**：Manager 构造 `addp.workflow.access-plan/v1` 源／目标计划，通过 Runtime direct operator 生成并发布 Manager infra MinIO 受管结果。COG 的 `raster_to_cog` 调用、受控目录、结构校验和失败状态见[COG 执行契约](./docs/quick-view/TIFF与COG.md#执行与租约)；PointCloud 的 direct 算子与产物归属见[点云职责边界](./docs/三维模型、点云与高斯泼溅预览说明.md#一职责边界)。源读取与目标发布细节统一由访问计划和 Runtime 契约维护。
+- **访问计划与发布**　Manager 构造 `addp.workflow.access-plan/v1` 源／目标计划，Runtime direct 算子生成并发布至 Manager infra MinIO。`raster_to_cog` 受控目录、结构与失败见[COG 执行契约](./docs/quick-view/TIFF与COG.md#执行与租约)，点云算子与归属见[点云职责边界](./docs/三维模型、点云与高斯泼溅预览说明.md#一职责边界)。
 - **路径与端点可达**：NFS／NAS 源由 Manager 按 engine `mount_path`／`export_path` 派生的路径，必须在实际 Runtime 进程所在环境可读。原生开发使用宿主机路径；产品容器需提供对应挂载，并保证计划中的路径在容器内仍可访问。MinIO／S3 源和 infra 目标端点同样须从该 Runtime 可达，宿主机实际端点与 Docker 网络端点分别按[部署指南](../docs/guide/addp部署和开发步骤.md#第三步-构建模式-用于-docker-镜像构建)选择，不从 Manager 本机可达外推 Runtime 可达。
 - **原生开发与产品容器**：GeoPython 使用独立 venv 原生进程，PointCloud 使用隔离 Conda 原生进程；依赖准备、路径与监听归属分别见[GeoPython 本地开发](../engines/geopython-workflow/docs/geopython-workflow容器管理指南.md#本地开发)、[PointCloud 开发启动](../engines/pointcloud-workflow/README.md#开发启动)。产品部署保留[GeoPython 产品镜像](../engines/geopython-workflow/docs/geopython-workflow容器管理指南.md#产品镜像)与[PointCloud 产品容器](../engines/pointcloud-workflow/README.md#产品部署)，不作为开发启动的备选路线。
-- **COPC 工作目录**：开发工作目录由标准入口按 `POINTCLOUD_WORK_HOST_PATH` 解析并注入 `POINTCLOUD_WORK_DIR`／`CPL_TMPDIR`，需可写且空间充足；产品挂载以[Runtime Compose](../docker-compose.runtimes.yml)为准。COPC 先写本地临时文件，再按目标访问计划发布并由 Manager 登记 `point_cloud_copc`；工作目录规则与 PDAL 2.10.2 `writers.copc` 不能可靠直接写 `/vsis3/` 的既有记录统一见[PointCloud 运行约束](../engines/pointcloud-workflow/README.md)，不把 COPC 描述为纯流式写入。
+- **COPC 工作目录**　开发入口按 `POINTCLOUD_WORK_HOST_PATH` 注入 `POINTCLOUD_WORK_DIR`／`CPL_TMPDIR`，须可写且空间充足。产品挂载见[Runtime Compose](../docker-compose.runtimes.yml)。PDAL 2.10.2 `writers.copc` 不能可靠直写 `/vsis3/`，按[PointCloud 运行约束](../engines/pointcloud-workflow/README.md)先落本地临时文件，再按目标计划发布，由 Manager 登记 `point_cloud_copc`。
 
 依赖预检、进程就绪、真实转换与发布、页面读取及清理分别验收；引擎验证范围见[GeoPython 验证](../engines/geopython-workflow/docs/geopython-workflow容器管理指南.md#验证)、[PointCloud 测试](../engines/pointcloud-workflow/README.md#测试)，Manager 跨模块链路、固定版本证据与未覆盖项见[模块验证说明](./CLAUDE.md#开发与验证)。原生回归不替代产品容器验收，未运行、失败或未覆盖项不计通过。
 

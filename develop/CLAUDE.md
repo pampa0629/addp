@@ -2,7 +2,6 @@
 
 Develop 的任务、执行策略、私有文件、导出会话和保护投影由根部署命令准备。普通启动核验 Common 与 Develop 的版本，任务和 Notebook 的对象引用仍按启动时的逻辑区域解析。
 
-
 阅读导航：[关键架构](#关键架构)、[数据库文档](#数据库文档)、[开发场景](#常见开发场景)、[注意事项](#注意事项)、[开发与验证](#开发与验证)、[相关文档](#相关文档)。
 
 查询编辑器的 Monaco 配色读取已应用的共享主题 CSS 变量，经浏览器解析为十六进制后，通过 `defineTheme` 原位刷新背景、行号、选择区及补全/悬浮控件；不能把 Element Plus 的 RGB 变量直接交给仅接受十六进制的主题接口。不接受固定主题 prop，不复制 Console 主题协议或系统偏好监听。切换四主题或系统深浅偏好不得替换模型、查询内容、光标、视口及撤销历史，组件卸载时清理主题观察器。回归由现有 `make test-develop-frontend` 和 Develop Frontend CI 自动覆盖。
@@ -129,7 +128,12 @@ TaskProvider 状态读取只接受 addp-orchestrator Service，限定 source=orc
 
 Develop 在模块定义中声明 TaskProvider 角色，发布 `query`、`workflow`、`script` 三种任务类型。算子工作流必须先在 Develop 中保存为 `dev_tasks.dev_type=workflow` 的任务定义，再以 `provider=develop, task_type=workflow, task_id=...` 被 Orchestrator 引用。Notebook 是 `script` 任务的当前实现形态和 UI 入口，不作为独立 `task_type`。当前 Develop 不具备 owner scheduler / `next_run_at` due claim 闭环，因此不声明定时能力，不保存或暴露 `schedule`、`enabled`、`next_run_at`。
 
-TaskProvider 具体任务详情必须返回有效任务级 `execution_contract`。人员编辑用的任务详情在动态契约不可用时仍返回原定义和非持久化 `execution_contract_error`，不返回空契约；前端显示诊断并阻断执行，允许明确纠正后保存。预检与保存复用当前公开参数类型校验，不转换或删弃非法值；详见[参数准入与可编辑读取](../docs/spec/workflow/Develop资源与执行.md#工作流参数准入与可编辑读取)。工作流契约根据当前保存的 workflow definition 和目标运行时算子动态生成：未被内部连线占用的公开参数默认可覆盖，内部 `$ref` 连线、DAG 和 Runtime/Adapter 派生参数不得暴露；保存算子只声明可持久化的 ResourceLocator 稳定输出。查询契约根据 `content.query_parameters[]` 动态生成，每个参数只保存 `name + type + default? + description?`；参数定义必须与 SQL `:name`、Cypher `$name`、MQL `{\"$param\":\"name\"}` 或 PostgreSQL 裸关系名引用完全一致。所有类型的 `default` 都是可选字段；缺少默认值的参数统一由 `input_schema.required` 声明为执行必填，有默认值的参数进入 `input_defaults`，本次执行或 Orchestrator 均可覆盖。参数分组按稳定 DAG 拓扑顺序声明 `input_ui_schema.order`，查询参数按定义数组顺序声明字段 `order`。资源参数展示统一消费共享资源树 selection：摘要展示引擎实例名称、引擎原生路径和本地化资源类型，geometry 字段由资源空间事实自动回填，单字段直接确定、多字段使用选择控件，不提供自由文本输入。手动执行和 Orchestrator 调用都只提交本次 `parameters` 部分覆盖，未提交字段使用任务保存值，且不得改写任务定义。`script` 当前返回空的闭合输入/输出契约。
+TaskProvider 任务详情必须有有效 `execution_contract`。人员编辑时若契约生成失败，返回原定义和临时 `execution_contract_error`，禁止空契约。前端提示并阻断执行，允许纠正后保存。预检与保存按[参数准入与可编辑读取](../docs/spec/workflow/Develop资源与执行.md#工作流参数准入与可编辑读取)拒绝非法值，不转换或丢弃。
+
+- 工作流按已存定义和目标 Runtime 算子生成。公开且未连线参数默认可覆盖，禁止暴露内部 `$ref`、DAG 或 Runtime/Adapter 派生参数。保存算子只声明可持久化 ResourceLocator 稳定输出，`input_ui_schema.order` 按 DAG 稳定拓扑分组。
+- 查询按 `content.query_parameters[]` 的 `name + type + default? + description?` 及数组顺序生成字段 `order`。定义须精确匹配 SQL `:name`、Cypher `$name`、MQL `{"$param":"name"}` 或 PostgreSQL 裸关系名。`script` 返回空闭合输入输出。
+- 所有类型的 `default` 可选。缺默认值进 `input_schema.required`，有则进 `input_defaults`。手动执行与 Orchestrator 仅交当次 `parameters` 覆盖，未传用保存值，不改定义。
+- 共享资源树 selection 展示引擎实例名、原生路径与本地化类型。按资源空间事实回填 geometry，单字段确定、多字段选择，禁自由输入。
 
 TaskProvider、执行状态回查和 Asset 发现属于服务间接口，统一只接受 Bearer Service Access Token 和 canonical AuthContext。TaskProvider 固定由 `addp-orchestrator` 调用，Asset 发现固定由 `addp-asset` 调用；两者还要校验各自精确 Permission。代表用户创建或继续执行任务时必须引用由原 User AuthContext 派生、绑定唯一 execution 的 Execution Authorization；内部调用不能凭 Service Principal 自身权限伪造 User、Tenant、`triggered_by` 或数据访问能力。旧 `/api/v1/develop/internal`、`X-Internal-API-Key` 和 `X-Tenant-ID` 已删除，不保留双轨。
 
@@ -167,18 +171,17 @@ ES DSL 查询沿用普通 query 执行及 TaskProvider 契约主路径；`POST /
 
 #### 读取计划与保护范围
 
-Iceberg 单表 `WHERE` 按源字段首次出现顺序分组，以表 UUID 和原生字段 ID 冻结每个行选择依赖。多字段条件只支持平铺 `AND`。逐页核对 `applied_groups` 的字段 ID、顺序及每组操作符，空页也须核验。按[读取委托与保护](../docs/spec/addp数据安全与隐私保护实现规范.md#102-develop-当次原值结果与脱敏历史)核对过滤字段、操作符和类型化条件。恢复、运行时分页或结果回读缺少证明时拒绝，禁止忽略条件执行。
+Iceberg 单表 `WHERE` 按源字段首次出现顺序分组，以表 UUID 和原生字段 ID 冻结每个行选择依赖。多字段条件只支持平铺 `AND`。逐页核对 `applied_groups` 的字段 ID、顺序及每组操作符，空页也须核验。按[读取委托与保护](../docs/spec/Security投影同步与出口执行.md#102-develop-当次原值结果与脱敏历史)核对过滤字段、操作符和类型化条件。恢复、运行时分页或结果回读缺少证明时拒绝，禁止忽略条件执行。
 
-需要读取／输出来源判断时，Develop 只消费同一 `PreparedQuery` 的 `ReadSet()` 与 `OutputLineage()`，使用独立 `query` 动作，在结果写 execution metadata 或返回 Workbench／Notebook Kernel 前完成保护。不自行解析查询或按同名结果列猜来源；纳管匹配、实时结构校验、direct／derived／opaque 边界及 Provider 支持范围统一见[Owner 本地执行契约](../docs/spec/addp数据安全与隐私保护实现规范.md#十owner-本地执行契约)。
+Develop 仅据同一 `PreparedQuery` 的 `ReadSet()`、`OutputLineage()` 判断来源，不另解析或按列名猜测。写入执行 metadata 或返回 Workbench／Notebook Kernel 前以独立 `query` 动作执行保护。纳管、实时结构、direct／derived／opaque 与 Provider 范围见[Owner 本地执行契约](../docs/spec/Security投影同步与出口执行.md#十owner-本地执行契约)。
 
-引擎范围排除、首次同步与重放以[范围排除契约](../docs/spec/addp数据安全与隐私保护实现规范.md#查询保护的引擎范围排除)为准：同步未确认时拒绝，范围相交或未知时进入同一计划的精确 ReadSet 判断，所需完整来源或保护证明不可得时拒绝。Neo4j 仍由 openCypher 9 AST、物理数据库与内置函数事实证明原生只读范围，模板与正式图查询消费同一不可变计划；同引擎已有纳管目标而本次完整来源无法证明时拒绝。确定性验证沿 `make test-common-neo4j` 和关联 Owner 门禁，不替代真实用户链路。
+按[范围排除契约](../docs/spec/Security投影同步与出口执行.md#查询保护的引擎范围排除)核排除、首次同步与重放。同步未确认即拒，范围相交或未知时核同一计划的精确 ReadSet，缺完整来源或保护证明即拒。Neo4j 模板与正式图查询共用不可变计划，以 openCypher 9 AST、物理库和内置函数事实证明只读范围。同引擎已纳管且来源不全即拒。`make test-common-neo4j` 与 Owner 门禁不覆盖真实用户链路。
 
 支持已准备读取计划的联邦 Provider 在同一在途读取屏障内准备 Runtime 会话，按 Source Engine 的真实 Catalog Model 消费来源范围和表级读取集合，并复用 Common 的范围排除与 DataItem 判断。未命中纳管数据才执行同一 Driver 的同一计划；命中表、投影不可用或闭包未知均拒绝，结束／拒绝释放会话。首期 Spark 的 PG 读取使用受控 `ONLY`，MySQL 仅 InnoDB 基础表；不按结果列名猜字段保护，不降低未知 Runtime 的原有保守拒绝。
 
 Spark 工作台在同一准备会话内另用实际 ReadSet 观察原用户对所有来源的当前读取 Grant，执行前和结果交付前均检查。样例试读沿当前同步用户凭据，异步执行沿当前租约；同次 Runtime 准备返回的引擎版本用于 System 重核，保护门禁与来源授权各自独立。
 
 DuckDB 和 Spark 联邦 SQL 的来源首段使用当前目标下资源树显示的 `catalog_name`，保留大小写。资源树展示引擎名和 SQL 别名，双击按后端提供的别名及完整路径插入。预检和提交复用同一来源发现逻辑，无法定位可用来源时返回 HTTP 400 `source_reference_unavailable`，不按显示名猜测或改写 SQL。预检通过仍需在执行时验证完整读集和实际权限。若运行时返回来源未匹配，工作台提示从当前可见资源树插入正式引用。只有实际授权裁决拒绝才报告权限不足。准备阶段超时单独显示。执行诊断仅采信约定状态码和固定错误码，不回显运行时正文或候选来源。
-
 
 查询模板只接受用户显式选中的数据项定位符。未选数据项时提示先选，不枚举候选源或其他数据项。模板必须经过一次有界的真实执行才能返回。该验证读取与普通查询共用同一个 `PreparedQuery -> BeginPreparedQuery -> Execute -> protectResult` 路径；受保护资源不得因模板生成而走 `BeginCatalogPath` 的“仅允许未纳管资源”门禁，验证执行也不得绕过字段级保护。
 
@@ -196,7 +199,7 @@ Trino 对所选表生成模板时，若协调器在准备阶段返回原生 `TAB
 
 #### 实时结果、历史与日志
 
-暂存、当次原值接口和默认历史的规则统一见[Develop 结果与历史契约](../docs/spec/addp数据安全与隐私保护实现规范.md#102-develop-当次原值结果与脱敏历史)；角色所选结果继续按上述角色方式契约单独复核。
+暂存、当次原值接口和默认历史的规则统一见[Develop 结果与历史契约](../docs/spec/Security投影同步与出口执行.md#102-develop-当次原值结果与脱敏历史)；角色所选结果继续按上述角色方式契约单独复核。
 
 实时所选脱敏结果与历史默认预览由同一次 PreparedQuery 分别形成；共享计划仅延后所选字段的原生变换，其余仍走原 SQL／Go 协同保护，不伪造 allow、不重跑查询、不对掩码再次哈希。交付沿现有 5 分钟／大小有界进程内缓存，每次读取核对当前 User 角色及本地投影；失效或淘汰明确要求重新查询。其他字段既有临时原值授权仍独立复核，撤销／到期的原值逐字段从后续快照移除；CAS 与每版独立计时标识防止并发旧读取恢复原值或延长暂存。持久执行历史始终只含默认脱敏预览；详情与 Monitor 共用 `protection_role_choice_unavailable` 中英文说明。
 
@@ -300,7 +303,7 @@ Notebook Native Engine Facade 只存在于 `common-python`，按具体 Engine �
 
 Notebook 数据读取统一进入当前 Kernel Session 下的 `table-scans`、`record-scans`、`queries`、`graph-samples`、`graph-queries`、`content-reads`、`change-streams` 代理。Develop 每次派生独立只读 Execution Authorization，并按 `common` Provider 契约选择表游标、动态记录游标、图、内容、range 或 change stream；不得为具体引擎增加旁路端点。
 
-Notebook 数据源注入在接入同一 Execution Authorization 消费路径前必须 fail-closed。各读取方式与正式 Provider 的对应关系、Notebook 独有读取限制见[Facade 读取契约](../docs/concepts/addp引擎体系图.md#读取契约与授权)，路径缓存与期限规则见[目录新鲜度](../docs/concepts/addp引擎体系图.md#目录新鲜度与调用期限)。
+Notebook 数据源注入在接入同一 Execution Authorization 消费路径前必须 fail-closed。各读取方式与正式 Provider 的对应关系、Notebook 独有读取限制见[Facade 读取契约](../docs/concepts/引擎模块消费关系.md#读取契约与授权)，路径缓存与期限规则见[目录新鲜度](../docs/concepts/引擎模块消费关系.md#目录新鲜度与调用期限)。
 
 #### 文件与运行时重绑
 
@@ -572,7 +575,7 @@ curl -H "Authorization: Bearer <token>" \
 | Develop Owner 后端 | 上述 Develop 模块门禁；[Session 回归](backend/internal/service/notebook_session_service_test.go)验证主体／能力绑定、关闭取消和有界读取，[原生读取回归](backend/internal/service/notebook_session_native_data_test.go)验证 Provider 选择与只读限制，[重绑回归](backend/internal/service/notebook_runtime_binding_test.go)验证只改当前定义，[Copilot 回归](backend/internal/service/notebook_copilot_service_test.go)验证候选与角色路径。 |
 | Develop 前端 | 模块门禁包含 `make test-develop-frontend`；[Notebook 绑定浏览器用例](frontend/e2e/notebook-engine-binding.spec.mjs)使用受控 API 夹具验证引擎／Kernel 展示、重绑及对话框，不运行真实 JupyterLab；[Copilot 静态用例](frontend/tests/notebookCopilotBehavior.test.mjs)核对接线，不能证明 bridge 已在浏览器实际插入单元。 |
 | Jupyter Runtime | [Runtime 验证](../engines/jupyter/README.md#验证)维护标准命令、身份／摘要／隔离会话用例与替身边界。 |
-| Common Python Facade | [共享库标准验证](../common-python/README.md#开发与验证)运行全量 SDK 回归；[Notebook 用例](../common-python/tests/test_notebook_engines.py)覆盖注入能力、精确引擎注册、原生目录与分页、单方法 deadline 及有界读取；不以 mock HTTP 或受控时钟结果证明真实 Owner 授权、跨模块取消传播或实际延迟。目录错误的调用者处理方式统一见[失败语义](../docs/concepts/addp引擎体系图.md#失败语义)，SDK 当前类型范围见[注册状态](../docs/concepts/addp引擎体系图.md#原生表达与-sdk-注册状态)。 |
+| Common Python Facade | [共享库标准验证](../common-python/README.md#开发与验证)运行全量 SDK 回归；[Notebook 用例](../common-python/tests/test_notebook_engines.py)覆盖注入能力、精确引擎注册、原生目录与分页、单方法 deadline 及有界读取；不以 mock HTTP 或受控时钟结果证明真实 Owner 授权、跨模块取消传播或实际延迟。目录错误的调用者处理方式统一见[失败语义](../docs/concepts/引擎模块消费关系.md#失败语义)，SDK 当前类型范围见[注册状态](../docs/concepts/引擎模块消费关系.md#原生表达与-sdk-注册状态)。 |
 
 上述分项与镜像检查不能替代真实 System → Develop → Runtime 会话、同源代理、文件保存、撤权／到期和公开 HTTPS 的实际验收，也不证明排队运行授权闭环。历史门禁数量、失败、修复和清理只认下节记录的版本与场景；未执行或未覆盖项不计为通过。
 
@@ -600,7 +603,6 @@ curl -H "Authorization: Bearer <token>" \
 - **共享数据库桥接** - `common/dbbridge`
 - [启动脚本指南](../scripts/docs/启动脚本使用指南.md) - 启停边界、进程归属与实例日志排查
 - [模块服务运行日志规范](../docs/spec/addp模块服务运行日志规范.md) - 正文来源、独立读取授权与验证范围
-
 
 <a id="全量导出在途观测失效2026-11-12"></a>
 <a id="原值复核跨截止时间的前端修正2026-11-12"></a>

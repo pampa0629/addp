@@ -4,7 +4,10 @@
 
 ## 模块定位
 
-Meta 模块负责从 Engine Catalog 扫描并持久化 DataItem 技术事实，以及元数据查询、对象元数据提取、扫描任务调度和扫描运行记录。Meta 不拥有企业 `CatalogEntry`、业务语义关联、责任或治理状态，也不再向 Asset 提供自动发现接口。企业 Catalog 接入时，Meta 只提供 DataItem fingerprint 为身份的可恢复游标变化源和精确批量读取契约，不同步调用 Catalog，也不保存 `catalog_entry_id` 反向投影。Security 对显式纳管 DataItem 使用 `GET /api/v1/meta/runtime/data-items/{fingerprint}/security-facts` 精确读取无原值字段事实；无字段的文档则继续使用 `GET /api/v1/meta/runtime/data-items/{fingerprint}/security-sample` 临时读取有界正文样本。两个端点都固定 `addp-security` Client Guard 和 `meta.security_facts.read`，不提供列表或变化订阅；样本不写入 Meta attributes。PostgreSQL table 的 Catalog 变化摘要由 Meta 直接带出结构化 `schema_name + table_name`，供 Catalog 向 Quality 动态解析当前摘要；消费方不得拆分 `full_name` 猜测定位。
+Meta 扫描 Engine Catalog，持久化 DataItem 技术事实，负责元数据查询、对象提取、扫描调度和运行记录。
+
+- 企业 `CatalogEntry`、业务语义、责任和治理状态归 Catalog。Meta 按 fingerprint 提供可恢复游标变化源和精确批读，不同步调用 Catalog，不反存 `catalog_entry_id`，不向 Asset 提供自动发现。PostgreSQL 摘要提供 `schema_name + table_name`，供 Catalog 动态查 Quality，禁止拆 `full_name`。
+- 显式纳管项仅供 `addp-security` Client Guard 加 `meta.security_facts.read` 精确读取。`GET /api/v1/meta/runtime/data-items/{fingerprint}/security-facts` 返回无原值字段事实。无字段文档通过 `GET /api/v1/meta/runtime/data-items/{fingerprint}/security-sample` 临时取有界正文，不写 attributes。均无列表或订阅。
 
 ## 用户资源树可见性
 
@@ -13,7 +16,6 @@ Meta 模块负责从 Engine Catalog 扫描并持久化 DataItem 技术事实，�
 PG 用户的通用数据项列表、按 ID／路径查询、字段详情及节点查询采用同一可见性裁决，不能保留绕过资源树的 Tenant 全量读取。结构查询投影只包含身份、字段结构、主键和声明坐标系，删除原始 attributes 中的内容、统计、备注及默认／生成表达式；数据内容及统计仍由对应读取出口核验当前读取权和 Security，不由结构查询返回。不可见目标与不存在目标使用相同 404；列表先过滤，祖先和节点只保留可见后代所需导航，并重新计算可见数量。Meta 内部及原有受保护机器事实消费保持各自契约。上述结构查询和统计已有本地 Meta Go T1 证据；跨服务 T4 未验证。
 
 PG 用户元数据总数只计入当前可见的有效数据项；引擎选项保留注册身份，扫描节点统计和最近扫描时间仅来自可见分支，不返回原始检测错误文本。内部机器扫描统计不改变，不能用用户过滤后的数量推导引擎整体治理覆盖率。
-
 
 元数据可见性批次通过同一 Meta 授权事实批量契约回查，每次最多64个精确指纹；每批在同一只读 Repeatable Read 快照中读取数据项和最多64层持久父链，消除逐项事务与重复父链 SQL，技术事实共享不代替逐项身份校验或人员许可；先完整取得并逐项核对事实，再消费 System 当前授权裁决。不能因目录含有大量数据项退回逐项 HTTP、缓存许可、扩大超时或删除隐藏过滤。请求取消会中止后续目录数据库查询及事实批次，依赖故障不返回部分统计。
 
@@ -67,7 +69,7 @@ Meta 前端只保留扫描任务定义、调度配置和当前扫描反馈。跨
 
 ## Meta 扫描分层约定
 
-集中采集权限、basic／deep 目标及当前完成边界统一见[集中扫描规范](../docs/spec/addp元数据扫描机制规范.md#集中采集权限与两种范围语义)，本入口不重复维护阶段进度。Meta 通过 `SystemServiceClient.CheckMetaCollection` 核对冻结摘要与当前 lease；不支持的 selector 拒绝，不降级。定义在排队／运行中删除时仍须结束原 execution，不重建任务摘要，也不让缺失定义阻塞队列。
+按[集中扫描规范](../docs/spec/扫描选择与冻结计划.md#集中采集权限与两种范围语义)核权限、basic／deep 范围与完成边界。`SystemServiceClient.CheckMetaCollection` 复核冻结摘要和当前 lease，不支持的 selector 直接拒绝。排队或运行中删除定义，仍须结束原 execution，不重建摘要或阻塞队列。
 
 PG basic 的执行条件重核以一次 `EngineCatalogProvider.ListChildren` 枚举为读取单元，已放行调用可结束其内部 SQL，下一次调用须重核。中途明确拒绝立即结束后续 namespace 遍历，保留拒绝类型、失败目标诊断及已完成枚举计数，不把全范围标为完成。逐语句诊断不改变这一运行边界，也不表示已支持逐 SQL 取消；现行门禁与历史记录从[集中扫描验证范围](#集中扫描验证范围)分别进入。
 
@@ -135,7 +137,7 @@ GeoPackage 的 basic 单主文件身份和逻辑组成即可用于 DataItem 授�
 
 对象存储 catalog scan：
 
-目录归属只取决于 bucket 内规范路径和已识别布局，不取决于扫描起点。single／multi 归父 bucket／prefix，whole 归自身范围根 prefix，名称与范围根一致。single、composite 和 `ref_groups` 必须共用 repository 的完整 prefix 链构造；扫描范围只控制枚举与扫描状态，不能参与父节点路径拼接。目录归属统一见[对象目录归属不变量](../docs/spec/addp元数据扫描机制规范.md#对象目录归属不变量)，节点统计、Node／DataItem 身份与展开规则见[资源查询与树投影](../docs/spec/addp元数据扫描机制规范.md#资源查询与树投影)。
+目录归属只取决于 bucket 内规范路径和已识别布局，不取决于扫描起点。single／multi 归父 bucket／prefix，whole 归自身范围根 prefix，名称与范围根一致。single、composite 和 `ref_groups` 必须共用 repository 的完整 prefix 链构造；扫描范围只控制枚举与扫描状态，不能参与父节点路径拼接。目录归属统一见[对象目录归属不变量](../docs/spec/扫描选择与冻结计划.md#对象目录归属不变量)，节点统计、Node／DataItem 身份与展开规则见[资源查询与树投影](../docs/spec/addp元数据扫描机制规范.md#资源查询与树投影)。
 
 精确 file/object 目标由 `ResolvePath` 返回的 `EngineCatalogEntry` 直接进入内容运行时 `ScanLeaf`，复用完整扫描的资源转换和 single processor，保留大小、源修改时间、MIME 与对象 ETag。不得转为只含路径的 `ref_groups`；不枚举同级内容、不清理兄弟 item、不完成父范围状态。`TestPreciseContentStorageFacts` 与标准 `make test-meta-postgres` 中的 `TestPreciseContentStorageFactsAgainstPostgres` 覆盖基本、深度和重复精确扫描的事实与范围不变量；真实 COG 自动扫描仍由既有 Raster Hosted T4 复验。
 
@@ -198,10 +200,9 @@ Manager 预览不会重新识别格式，只消费已落库 Meta attributes 中�
 
 ### 直连图叶子扫描
 
-根节点直连 graph leaf 的引擎由既有 DirectLeafRuntime 扫描；basic／deep 的 Facts 读取、已有深层事实保留及失败边界统一见[Facts 读取选项与扫描深度](../docs/spec/addp元数据扫描机制规范.md#facts-读取选项与扫描深度)。deep 通过 `ApplyGraphItemAttributes` 写入 `data_type=graph` 与 `type_info.graph`，不将图伪装成表或 Unknown。直接叶子扫描复用 `DataItemIdentityFromCatalogPath`，与保护目标生成保持一致；不使用 `StringPath()` 生成数据项身份。FalkorDB 完整 graph key 保留为单段目录名称和 full_name，包含首尾斜杠的名字不得裁剪，稳定重扫不改变 DataItem ID／fingerprint。真实扫描回归纳入 `make test-common-falkordb`，与 Common／Develop 共享同次 disposable 实例并自动销毁；不借用 Ontology Infra。
+根节点直连 graph leaf 的引擎由既有 DirectLeafRuntime 扫描；basic／deep 的 Facts 读取、已有深层事实保留及失败边界统一见[Facts 读取选项与扫描深度](../docs/spec/扫描深度与授权事实.md#facts-读取选项与扫描深度)。deep 通过 `ApplyGraphItemAttributes` 写入 `data_type=graph` 与 `type_info.graph`，不将图伪装成表或 Unknown。直接叶子扫描复用 `DataItemIdentityFromCatalogPath`，与保护目标生成保持一致；不使用 `StringPath()` 生成数据项身份。FalkorDB 完整 graph key 保留为单段目录名称和 full_name，包含首尾斜杠的名字不得裁剪，稳定重扫不改变 DataItem ID／fingerprint。真实扫描回归纳入 `make test-common-falkordb`，与 Common／Develop 共享同次 disposable 实例并自动销毁；不借用 Ontology Infra。
 
 FalkorDB 图属性结构来自每个节点形态或关系类型的最多 100 条记录观察，500 项预算统计去重后的属性名／原生类型组合；相同属性在多条记录出现不能耗尽结构预算，同名不同类型仍合并为 mixed，真正超出预算必须明确失败，不能截断后声明结构完整。节点和关系两侧的重复观察、混合类型及 500/501 边界由同一 Common FalkorDB T2 覆盖。
-
 
 ## 核心 API
 
@@ -244,19 +245,19 @@ FalkorDB 图属性结构来自每个节点形态或关系类型的最多 100 条
 
 ### 人工来源与冻结计划
 
-人工扫描、任务手动触发、item 刷新和资源树刷新按[生产来源规范](../docs/spec/tasks/生产来源与产物扫描.md#生产执行与后台扫描的来源)从当前可信 AuthContext 固化完整人类来源，不能仅凭 userID、任务创建者或历史记录补齐身份。资源树刷新继续返回安全 `ScanExecutionResponse`，字段与读取范围沿[Meta 专业读取契约](../docs/spec/tasks/执行监控.md#meta-专业执行读取与响应)。来源不授予扫描或源内容访问资格，交互入口与集中治理的范围、当前实现及目标替换、Worker 重核按[集中扫描规范](../docs/spec/addp元数据扫描机制规范.md#集中采集权限与两种范围语义)独立裁决。
+人工扫描、任务手动触发、item 刷新和资源树刷新按[生产来源规范](../docs/spec/tasks/生产来源与产物扫描.md#生产执行与后台扫描的来源)从当前可信 AuthContext 固化完整人类来源，不能仅凭 userID、任务创建者或历史记录补齐身份。资源树刷新继续返回安全 `ScanExecutionResponse`，字段与读取范围沿[Meta 专业读取契约](../docs/spec/tasks/执行监控.md#meta-专业执行读取与响应)。来源不授予扫描或源内容访问资格，交互入口与集中治理的范围、当前实现及目标替换、Worker 重核按[集中扫描规范](../docs/spec/扫描选择与冻结计划.md#集中采集权限与两种范围语义)独立裁决。
 
 冻结计划事实只供固定 `addp-system` Tenant Service 以 `meta.task_provider.read` 读取，唯一 DTO／客户端为 `execution.MetaScanPlanFacts`／`MetaClient.ReadScanPlanFacts`，入口和严格读取契约见下表。Meta 仅读同一已提交快照，不调用源 Provider 或当前 System Engine API；未证明的范围保持非完整，200／complete 都不等于 Allow。
 
 | 阅读目的 | 权威正文 |
 | --- | --- |
-| 访问身份、Permission、端点与只读调用约束 | [计划事实的访问身份与读取](../docs/spec/addp元数据扫描机制规范.md#计划事实的访问身份与读取) |
-| wire、范围投影与严格响应校验 | [计划事实响应与范围](../docs/spec/addp元数据扫描机制规范.md#计划事实响应与范围) |
-| 冻结版本、任务／执行摘要及失败语义 | [计划冻结版本与摘要](../docs/spec/addp元数据扫描机制规范.md#计划冻结版本与摘要) |
-| 实际执行与任务定义逐项核验 | [计划执行与任务一致性](../docs/spec/addp元数据扫描机制规范.md#计划执行与任务一致性) |
-| 首次 PG 产出回执、原目标与私有冻结 | [首次 PG 产出补扫的冻结与投影](../docs/spec/addp元数据扫描机制规范.md#已提交成果的冻结与新项证明) |
-| 事实投影、System 裁决与 Worker 消费的区别 | [计划事实与授权裁决](../docs/spec/addp元数据扫描机制规范.md#计划事实与授权裁决) |
-| 专项门禁、历史证据和实际覆盖范围 | [计划事实验证与验收边界](../docs/spec/addp元数据扫描机制规范.md#计划事实验证与验收边界) |
+| 访问身份、Permission、端点与只读调用约束 | [计划事实的访问身份与读取](../docs/spec/扫描选择与冻结计划.md#计划事实的访问身份与读取) |
+| wire、范围投影与严格响应校验 | [计划事实响应与范围](../docs/spec/扫描选择与冻结计划.md#计划事实响应与范围) |
+| 冻结版本、任务／执行摘要及失败语义 | [计划冻结版本与摘要](../docs/spec/扫描选择与冻结计划.md#计划冻结版本与摘要) |
+| 实际执行与任务定义逐项核验 | [计划执行与任务一致性](../docs/spec/扫描选择与冻结计划.md#计划执行与任务一致性) |
+| 首次 PG 产出回执、原目标与私有冻结 | [首次 PG 产出补扫的冻结与投影](../docs/spec/扫描选择与冻结计划.md#已提交成果的冻结与新项证明) |
+| 事实投影、System 裁决与 Worker 消费的区别 | [计划事实与授权裁决](../docs/spec/扫描选择与冻结计划.md#计划事实与授权裁决) |
+| 专项门禁、历史证据和实际覆盖范围 | [计划事实验证与验收边界](../docs/spec/扫描选择与冻结计划.md#计划事实验证与验收边界) |
 
 任务变化后的 `needs_refresh/null scope` 与旧快照的 `409` 按上述版本与摘要正文区分，不以当前版本补齐旧计划；首次产出目标缺失或冲突保持非完整，不从 locator 反推或扩大根范围。事实投影不签发许可，也不替代执行授权或 Worker 实际读取；本模块标准命令与覆盖范围仍由[专项验证入口](#专项验证入口)维护，不将已有 PG 产出链路结果外推为本接口全部范围已验收。
 
@@ -276,7 +277,7 @@ Develop 路径沿[产物自动扫描的执行归属](../docs/spec/tasks/生产�
 
 #### Transfer 首次产出与结构审批
 
-PG 成功产出限定基础识别的固定服务身份、回执权限、首次新建准入与精确目标统一见[初始使用权契约](../docs/spec/addp授权上下文规范.md#558-任务产出数据与初始使用权)，与普通运行中产物扫描的区别见[生产来源专题](../docs/spec/tasks/生产来源与产物扫描.md#首次-pg-成功产出补扫)。原目标及主体的私有冻结沿[冻结与投影契约](../docs/spec/addp元数据扫描机制规范.md#已提交成果的冻结与新项证明)，不把来源或投影当作授权。Meta 统一使用 `/runtime/productions/:producer_owner/:execution_id/:result_id/basic-scan`：POST 仅已注册 owner 对应机器，GET 仅 System 和既有 `meta.task_provider.read`。创建时冻结完整最小回执、新逻辑候选与可选人员来源，扫描成功后核对真实 Meta 新项时间和全部组成；System 签发同时要求该新逻辑项事实及当前边界。当前组合登记 Transfer 与 Develop；Develop NFS 文件成果复用同一原 operation 回执及完整组成边界，不为算子另开扫描路径。真实跨模块验收独立留证。Meta 并发请求通过同租户原执行与成果锁恢复唯一子扫描；已排队或已结束扫描只恢复原状态，不复活失败执行。`TRANSFER_URL`、`DEVELOP_URL` 是既有部署地址，仅作运行时软依赖，不增加 Ready 前置；无正文、私有回执或凭据投影到响应。
+PG 成功产出限定基础识别的固定服务身份、回执权限、首次新建准入与精确目标统一见[初始使用权契约](../docs/spec/addp授权上下文规范.md#558-任务产出数据与初始使用权)，与普通运行中产物扫描的区别见[生产来源专题](../docs/spec/tasks/生产来源与产物扫描.md#首次-pg-成功产出补扫)。原目标及主体的私有冻结沿[冻结与投影契约](../docs/spec/扫描选择与冻结计划.md#已提交成果的冻结与新项证明)，不把来源或投影当作授权。Meta 统一使用 `/runtime/productions/:producer_owner/:execution_id/:result_id/basic-scan`：POST 仅已注册 owner 对应机器，GET 仅 System 和既有 `meta.task_provider.read`。创建时冻结完整最小回执、新逻辑候选与可选人员来源，扫描成功后核对真实 Meta 新项时间和全部组成；System 签发同时要求该新逻辑项事实及当前边界。当前组合登记 Transfer 与 Develop；Develop NFS 文件成果复用同一原 operation 回执及完整组成边界，不为算子另开扫描路径。真实跨模块验收独立留证。Meta 并发请求通过同租户原执行与成果锁恢复唯一子扫描；已排队或已结束扫描只恢复原状态，不复活失败执行。`TRANSFER_URL`、`DEVELOP_URL` 是既有部署地址，仅作运行时软依赖，不增加 Ready 前置；无正文、私有回执或凭据投影到响应。
 
 Go T1 和 `make test-meta-postgres` 覆盖精确范围、归属、并发去重与恢复；`META_POSTGRES_TEST_ARGS="--test production"` 沿同一门禁验证多 owner／无人员来源、逻辑新项／已有项、组成完整性及原 Worker lease 的精确读取约束。PG 普通表的新建成果基础补扫、初始授权及实际读取／撤权的 Hosted T4 结果按[固定版本证据](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#pg-dataitem-源授权与-transfer-新成果初始授权--hosted-t4)认定。事实投影专项与完整链路分别验收，不外推其他产出入口、引擎或全部事实接口，标准分工见[专项验证入口](#专项验证入口)。
 
@@ -340,7 +341,7 @@ Backend／Worker 服务正文使用[模块实例运行日志](../scripts/infra/d
 
 ### 集中扫描验证范围
 
-现行权限、租户定时、枚举取消与存量迁移统一见[集中采集规范](../docs/spec/addp元数据扫描机制规范.md#集中采集权限与两种范围语义)，不在模块入口重复维护规则清单。Meta schema revision 4 关闭存量 PG 调度并经 Owner 取消旧执行，不自动运行任务；这不替代实际部署迁移与跨服务验收。
+权限、租户定时、枚举取消与存量迁移见[集中采集规范](../docs/spec/扫描选择与冻结计划.md#集中采集权限与两种范围语义)。Meta schema revision 4 关闭旧 PG 调度，由 Owner 取消旧执行，不自动运行。部署迁移与跨服务验收另核。
 
 确定性入口与 authorization-facts PostgreSQL 专项见[专项验证入口](#专项验证入口)，新规则真实运行要求见[PG basic 集中扫描场景](../docs/spec/testing/scenarios/授权与共享.md#pg-basic-集中扫描)。固定 `152392de2` 的 PG basic 功能 Hosted T4 已验证手动／定时、在途取消及失败清理，完整负载及后续源码范围分别见[归档复核](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#pg-后续功能闭环与完整负载缺口2026-11-12-归档复核)。旧 API／Worker、审批页、自然到期、定时及在途门禁的固定源码、失败、清理和未覆盖项统一见[历史采集资格验收导读](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#meta-采集资格验收导读)；旧版通过不计为新规则通过，后续成功也不改记早轮失败。
 

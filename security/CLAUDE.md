@@ -1,6 +1,10 @@
 # Security 模块说明
 
-Security 是 ADDP 数据安全控制面，唯一拥有敏感数据类型、安全分类、安全等级、检测器、发现、资源安全评估、保护基线、策略、原值访问申请、临时原值授权和保护投影。DetectorCapability 是平台代码提供的只读可信能力，Detector 是 Tenant 把能力绑定到 SensitiveDataType 的版本化启用配置；发现不得通过敏感类型代码或名称猜测绑定。当前已经实现基础定义、显式保护纳管、Owner 投影变化流、acknowledgement 激活/释放屏障，以及手机号元数据/文档、邮箱、身份证件号码和银行卡号元数据检测、无原值 Finding、一次性 Finding review、不可变 Assessment/ProtectionPolicy revision、唯一投影编译、显式重新发现和资源级有效期设置。Manager、Develop、Service 已具备自身字段级动作投影，Transfer bounded snapshot 的独立 `export` 动作与 PostgreSQL、MongoDB 原始记录执行器已完成。当前用户从 Manager 或 Develop 复用共享交互发起 ProtectionAccessRequest，显式选择 Manager 预览、Develop 查询或两者；另一名有审批权限的用户一次审批，原子形成各精确出口的 ProtectionExemption。授权仍按用户、按字段、最长 30 天，已有 Manager 授权不扩大。Projection v5 始终保留默认保护决策并携带主体级限时 `allow`，Owner 到期、撤销、Assessment 修订变化或主体不匹配时本地自动回落。用途约束和其他主体类型属于后续阶段。
+Security 是敏感类型、分类、等级、检测器、发现、资源评估、保护基线与策略、原值申请和临时授权、投影的唯一控制面。
+
+- 平台提供只读 DetectorCapability。租户用版本化 Detector 显式绑定 SensitiveDataType，不按名称或代码猜测。元数据检测覆盖手机号、邮箱、身份证件和银行卡号，手机号另支持文档。Finding 无原值、仅审一次。Assessment／ProtectionPolicy 修订不可变，投影统一编译，支持显式重发现和资源级期限。
+- 字段级出口与含 Graph 的纳管／退出屏障见下文 Owner 契约。Transfer bounded snapshot 的独立 `export` 已接入 PostgreSQL、MongoDB 原始记录执行器。
+- 用户在 Manager 或 Develop 发起 ProtectionAccessRequest，显式选预览、查询或两者。另一名有权用户一次审批，原子生成各出口的 ProtectionExemption，不扩大已有 Manager 授权。按用户和字段最长 30 天。Projection v5 保留默认决策与限时 `allow`，到期、撤销、评估换版或主体不符时 Owner 本地回落。用途约束与其他主体类型待定。
 
 [模块边界](#边界) · [运行角色](#运行角色) · [启动迁移](#数据库启动所有权) · [缓存与角色验收](#缓存角色资格与文件交付验收) · [早期保护验收](../docs/spec/testing/evidence/Security保护策略与交付验收.md#早期保护验收结论与缺口)
 
@@ -18,7 +22,9 @@ Security 是 ADDP 数据安全控制面，唯一拥有敏感数据类型、安�
 
 ## 运行角色
 
-敏感数据发现的过程事件复用 `common.execution_events`：实际 claim 与 `started` 同事务，成功时与 Finding、Enrollment 当前来源和保护投影一起提交 `completed`，既有失败及租约重试耗尽分别提交唯一 `failed`。错配或过期 lease 不得追加，事件写入失败回滚对应事务。仍按现有 `max_attempts` 恢复：回到 pending 时不伪造 execution 终态事件，新 attempt 实际 claim 后记录自己的 started。心跳不产生事件；本切片不新增百分比或 Runtime 步骤，不保存字段、样本、Detector 配置、专业结果或授权信息。读取复用已有 Owner 读取裁决，30 天事件维护不改变专业证据、执行概览或审计生命周期。验证沿 `make test-module MODULE=security GO_ONLY=1` 和 `make test-security-postgres`；新增 `TestDiscoveryExecutionEventsAgainstPostgres` 纳入后者既有服务测试筛选，既有 Go／Security PostgreSQL CI 自动覆盖。确定性测试不能代替真实 Gateway／Worker／Monitor T4。
+发现复用 `common.execution_events`。每次有效 claim 同事务写 `started`，随 Finding、Enrollment 当前来源和保护投影提交 `completed`。失败或租约重试耗尽只写一次 `failed`。过期或错配 lease 禁写，写失败回滚。按 `max_attempts` 重排 pending 不记终态，心跳不记事件。不存百分比、Runtime 步骤、字段、样本、检测配置、专业结果或授权。
+
+读取沿 Owner 裁决。30 天事件维护不改变专业证据、概览和审计周期。`make test-module MODULE=security GO_ONLY=1` 与 `make test-security-postgres`（含 `TestDiscoveryExecutionEventsAgainstPostgres`）由现有 CI 覆盖，Gateway／Worker／Monitor T4 另验。
 
 - Backend：端口 `8194`，API 前缀 `/api/v1/security`，维护控制面事实。
 - Worker：独立运行角色；通过 `common.task_executions` 领取 `security/sensitive_data_discovery` 有界执行，使用 `addp-security` Tenant Service Access Token 精确读取 Meta 技术事实，并且只对已显式纳管的文档按 fingerprint 读取临时受控正文样本；通用租约过期后按 `max_attempts` 重试或失败收口，不运行定时调度或 TaskProvider。[正文取样的授权与验收边界](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#文档正文取样的授权与验收)
@@ -50,12 +56,12 @@ Security 的领域事实存于 PostgreSQL `security` schema。下表名称均以
 
 ### 定义、策略与授权事务
 
-- 新 SensitiveDataType 与其初始等级的有效 ProtectionBaseline 原子创建。定义变更用 Security 自有事实精确定位依赖，将受影响投影与定义写入同事务提交。Assessment 修订冻结当时的类型、分类和等级，展示变更不制造新投影。字段策略按 Assessment 和精确出口追加不可变修订，与对应 Owner 的新投影同事务；`manager/profile` 仍由编译器派生。[保护定义影响](../docs/spec/addp数据安全与隐私保护实现规范.md#73-保护定义变化的影响传播) · [字段策略](../docs/spec/addp数据安全与隐私保护实现规范.md#71-protectionpolicy-首期语义) · [剖析派生规则](../docs/spec/addp数据安全与隐私保护实现规范.md#101-manager-profile-动作)
+- 新 SensitiveDataType 与其初始等级的有效 ProtectionBaseline 原子创建。定义变更用 Security 自有事实精确定位依赖，将受影响投影与定义写入同事务提交。Assessment 修订冻结当时的类型、分类和等级，展示变更不制造新投影。字段策略按 Assessment 和精确出口追加不可变修订，与对应 Owner 的新投影同事务；`manager/profile` 仍由编译器派生。[保护定义影响](../docs/spec/addp数据安全与隐私保护实现规范.md#73-保护定义变化的影响传播) · [字段策略](../docs/spec/addp数据安全与隐私保护实现规范.md#71-protectionpolicy-首期语义) · [剖析派生规则](../docs/spec/Security投影同步与出口执行.md#101-manager-profile-动作)
 - 同租户、Assessment 与主体的持久 `pending` 申请受部分唯一索引约束。待审批和历史读取按服务端时间认定有效申请状态，再按当前各出口授权状态筛选和分页。本人不可自审。审批结论、所有所选出口的授权修订和 Projection v5 更新同事务，当前授权与原批准结论分别呈现。申请人及审批人的 Principal ID 是审计身份，显示名在动作发生时经 System 可信租户用户引用固化，Backend 启动补齐缺失快照；审批读取使用已存快照。[申请、审批与授权](../docs/spec/addp数据安全与隐私保护实现规范.md#72-protectionaccessrequest-与-protectionexemption)
 
 ### 投影与回执
 
-Security 写入当前投影修订时，同事务追加该 Owner 的变化记录。消费只使用固定 Tenant Service Access Token，确认本地持久安装后的 cursor。激活及退出以 [Owner 契约](backend/internal/service/protection_owner_contract.go)中的全部必要 Owner 为准，含 Graph 的独立屏障。旧回执无法确认新修订，重复确认不推进 Enrollment 版本或重复入队。SQLite T1 和 `make test-security-postgres` 的生命周期回归验证该屏障，真实 Owner、Gateway 或浏览器链路按独立 Online 验收认定。[变化流及回执](../docs/spec/addp数据安全与隐私保护实现规范.md#九投影变化流与-owner-确认) · [Graph 引擎范围与保护](../docs/spec/addp数据安全与隐私保护实现规范.md#查询保护的引擎范围排除)
+每次写投影修订同事务追加 Owner 变化。固定 Tenant Service Access Token 消费并在本地持久安装后确认 cursor。以[Owner 契约](backend/internal/service/protection_owner_contract.go)规定的全部 Owner（含 Graph）为准。旧回执不能确认新修订，重复确认不推进 Enrollment 或重复入队。SQLite T1 与 `make test-security-postgres` 核屏障，真实 Owner、Gateway、浏览器另验。[变化流及回执](../docs/spec/Security投影同步与出口执行.md#九投影变化流与-owner-确认) · [Graph 引擎范围与保护](../docs/spec/Security投影同步与出口执行.md#查询保护的引擎范围排除)
 
 Standard 旧分类分级 ID 和数据不迁移、不映射，既有兼容入口已移除。[迁移与旧路径删除](../docs/spec/addp数据安全与隐私保护实现规范.md#十五迁移与旧路径删除)
 
@@ -110,7 +116,7 @@ Service 的角色选择与首败见[SQL 资格生命周期](../docs/spec/testing
 
 ### Graph 投影消费边界
 
-固定 `addp-graph` 只消费 `graph` 投影和确认 cursor，纳入安装及解除屏障。启动事务补齐未 released 资源和 releasing 的解除变化。Graph 领域读取复用 Common 对显式 graph leaf 的门禁，命中纳管则拒绝。Graph 不提供属性脱敏、Policy 或原值豁免，源数据授权归 System。消费者集合以 `protection_owner_contract.go` 为准。验证沿 Graph／Security／System Go、Security PostgreSQL、System migration 与 Common Neo4j／FalkorDB 门禁。Graph 的实际验收由独立场景认定。[Owner 确认规则](../docs/spec/addp数据安全与隐私保护实现规范.md#九投影变化流与-owner-确认) · [Graph 保护场景](../docs/spec/testing/scenarios/数据保护.md#graph-protection)
+固定 `addp-graph` 只消费 `graph` 投影和确认 cursor，纳入安装及解除屏障。启动事务补齐未 released 资源和 releasing 的解除变化。Graph 领域读取复用 Common 对显式 graph leaf 的门禁，命中纳管则拒绝。Graph 不提供属性脱敏、Policy 或原值豁免，源数据授权归 System。消费者集合以 `protection_owner_contract.go` 为准。验证沿 Graph／Security／System Go、Security PostgreSQL、System migration 与 Common Neo4j／FalkorDB 门禁。Graph 的实际验收由独立场景认定。[Owner 确认规则](../docs/spec/Security投影同步与出口执行.md#九投影变化流与-owner-确认) · [Graph 保护场景](../docs/spec/testing/scenarios/数据保护.md#graph-protection)
 
 ## 执行身份约束的角色事实接口（2026-10-22）
 
@@ -128,7 +134,7 @@ Service 的角色选择与首败见[SQL 资格生命周期](../docs/spec/testing
 
 ### v5 迁移与就绪
 
-运行时只接受 `addp.protection_projection/v5`。Security 从可信 Enrollment 前像迁移中央投影与历史变化，保留发布序号。消费端由 `005_projection_role_options_v5` 清除旧缓存及完整 checkpoint，再完成重放。最初只清 cursor 会留下 `initialized=true` 并提前就绪，修复后通过 SQLite 与真实 PostgreSQL 回归。该次 Security 和 Transfer 启动 schema 均升至 6，确保已运行旧 schema 的 Transfer 也执行共享迁移；这是迁移发生时的版本。回放期间的拒绝及完整确认见[Projection v5](../docs/spec/addp数据安全与隐私保护实现规范.md#八protection-projection-v5)与[Owner 确认](../docs/spec/addp数据安全与隐私保护实现规范.md#九投影变化流与-owner-确认)。
+运行时只接受 `addp.protection_projection/v5`。Security 从可信 Enrollment 前像迁移中央投影与历史变化，保留发布序号。消费端由 `005_projection_role_options_v5` 清除旧缓存及完整 checkpoint，再完成重放。最初只清 cursor 会留下 `initialized=true` 并提前就绪，修复后通过 SQLite 与真实 PostgreSQL 回归。该次 Security 和 Transfer 启动 schema 均升至 6，确保已运行旧 schema 的 Transfer 也执行共享迁移；这是迁移发生时的版本。回放期间的拒绝及完整确认见[Projection v5](../docs/spec/addp数据安全与隐私保护实现规范.md#八protection-projection-v5)与[Owner 确认](../docs/spec/Security投影同步与出口执行.md#九投影变化流与-owner-确认)。
 
 ### Develop 保存、执行与历史
 

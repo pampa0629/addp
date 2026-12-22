@@ -1,12 +1,6 @@
 # Service 模块说明
 
-2026-11-08，修复查询服务管理DTO的空命名参数数组：数据库保存 `[]`，`GetNamedParameters()`以nil切片复制空集合，旧DTO因此输出null，与已声明的数组契约不符。唯一 `convertToDTO` 边界改用非nil空集合复制，创建／更新／详情／列表共享；不改内部绑定、SQL或快照，不加null兼容路线。已有Swagger的 `named_parameters` 类型仍为array，无接口／注解结构变化，不需生成同内容产物。新增SQLite仓储读取→正式GetService→JSON序列化回归覆盖nil、空及非空声明，并核对SQL和无Meta Source保持。先重现null与[]失败，再转绿；`make test-module MODULE=service GO_ONLY=1`通过，仅Go T1，未新增PostgreSQL T2／本地HTTP／Hosted通过。Security隔离套件已拆开来源、SQL及参数声明错误，32项相关检查及根Make所属recipe265项、登记反例与CLI通过；四个聚合依赖目标本轮未重跑。日志 `/tmp/p145-service-empty-parameters-{red,green,module}.log`、`/tmp/p145-service-definition-{diagnostic-green,owner-gate,registration,registration-cli}.log`。实际T4仍待专门CI会话复验；完整失败、落库证据和范围见[Security记录](../security/CLAUDE.md#v44-sql角色服务空参数数组修正2026-11-08)。
-
-2026-11-08，保护门禁HTTP解释与详情预览提示已细分：七种实际类型原因及对应中英文建议，原状态码、错误码、角色与查询错误分类保持；详情持续展示并清旧行／游标，成功恢复。代码及Service T1、12项PG T2、120项前端／构建和10项相关受控浏览器通过；完整模块被无关Manager登记错误阻断，新版真实HTTP／Hosted待验。实现边界、首次失败及证据见[本轮专题](docs/testing/查询与要素协议.md#service-保护拒绝细分与持续提示2026-11-08)。
-
-2026-11-08，Service提示修复已完成新运行的限定Hosted T4：Run42472539366／Job128706485615，实际SHA `5a00785ae3640c7543b4822d97d4904c15e562a8`，v44/v9及清理通过；21图逐张目视确认英文到期原因／建议持续展示和恢复后消失。其余六原因及中文真实页面不由此扩展。本地#7正常输出与停用收尾另已限定通过；完整范围、首次失败与独立审计见[限定Hosted验收](docs/testing/查询与要素协议.md#service-提示修复的限定-hosted-验收2026-11-08)。
-
-2026-11-08，五类默认中文具体原因／建议的严格HTTP断言已在精确 `a06d7433e46bd1265134251ee2f3af9ce77c0ae8` 的[Run42480965474／Job128732582625](https://github.com/pampa0629/addp/actions/runs/42480965474/job/128732582625)实际通过v44/v9及零残留清理；独立审计和21图目视通过。Service真实UI仍仅覆盖英文到期／恢复，未扩为所有原因和语言；详情及原件见[五类原因Hosted闭环](docs/testing/查询与要素协议.md#service-五类具体原因与建议的-hosted-闭环2026-11-08)。
+**查询管理 DTO**　创建、更新、详情、列表统一在 `convertToDTO` 将 `GetNamedParameters()` 的 nil／空集合输出为 `[]`。保持 Swagger `named_parameters` 数组契约及原 SQL、绑定和快照，不兼容 null。
 
 ## 模块定位
 
@@ -88,8 +82,8 @@ Service 是 `service.definition.*`、`service.external_registration.*` 和 `serv
 - 指标只读编译预览的接口、依赖复核与返回字段统一见[执行查询预览](docs/architecture/指标来源与版本.md#执行查询预览)。须校验当前 Tenant 和 `service.definition.read`；仅编译、不执行业务查询，不返回连接配置或保存 SQL 副本。编译成功不证明执行权限或真实取数通过。
 - TiDB 指标绑定、结果编译由 Service T1 覆盖；发布持久化沿 `make test-service-postgres` 覆盖 PG/MySQL/TiDB 包；TiDB 实库执行沿 `make test-common-tidb` 覆盖来源解析、参数绑定、结果筛选及保护拒绝。后者的 Model/System HTTP 响应为受控夹具，不代替 `metric-service-revision-lifecycle` Hosted T4 的完整发布链路验收。
 - 指标执行经既有 QueryRuntimeProvider.PrepareQuery、完整 ReadSet/OutputLineage 和 Service 数据保护门禁。编译期 SourceBindings 不是权限证明；受保护聚合来源不能证明允许输出时仍拒绝。新发布计划包和 Consumer Descriptor 必须同步验证，Workbench 不解析引擎、计划或原生查询。
-- 普通查询与单次有界导出共用同一 operation、授权及数量上限，沿[身份授权与资源限制](docs/architecture/查询发布与执行.md#身份授权与资源限制)执行。用途头及 CSV/GeoJSON 必需的分页、服务版本响应头统一见[REST Query](docs/testing/查询与要素协议.md#rest-query)，用途头只表达审计意图，不授予额外能力。审计脱敏沿[有限导出规范](../docs/spec/addp数据服务消费与数据应用规范.md#88-有限导出)，不得记录筛选字面值、cursor、原始 Body、SQL 或返回数据。单次有界响应不等于全量导出。
-- REST Query 与 OGC Features 沿[统一执行契约](docs/architecture/查询发布与执行.md#统一执行契约)及[Service 动作规范](../docs/spec/addp数据安全与隐私保护实现规范.md#103-service-service_execute-动作)：命中纳管资源时，基于同一 PreparedQuery 的完整 ReadSet、OutputLineage 与 Service 独立 `service_execute` 规则，在协议格式化前保护结果。联邦、图、旧 Data API、查询样例和瓦片在独立动作执行器完成前继续资源级拒绝，不借用此动作或 Manager 规则。分页方法与实际覆盖见[协议测试专题](docs/testing/查询与要素协议.md)。
+- 普通查询与单次有界导出共用同一 operation、授权及数量上限，沿[身份授权与资源限制](docs/architecture/查询发布与执行.md#身份授权与资源限制)执行。用途头及 CSV/GeoJSON 必需的分页、服务版本响应头统一见[REST Query](docs/testing/查询与要素协议.md#rest-query)，用途头只表达审计意图，不授予额外能力。审计脱敏沿[有限导出规范](../docs/spec/Workbench渲染与交互.md#88-有限导出)，不得记录筛选字面值、cursor、原始 Body、SQL 或返回数据。单次有界响应不等于全量导出。
+- REST Query 与 OGC Features 沿[统一执行契约](docs/architecture/查询发布与执行.md#统一执行契约)及[Service 动作规范](../docs/spec/Security投影同步与出口执行.md#103-service-service_execute-动作)：命中纳管资源时，基于同一 PreparedQuery 的完整 ReadSet、OutputLineage 与 Service 独立 `service_execute` 规则，在协议格式化前保护结果。联邦、图、旧 Data API、查询样例和瓦片在独立动作执行器完成前继续资源级拒绝，不借用此动作或 Manager 规则。分页方法与实际覆盖见[协议测试专题](docs/testing/查询与要素协议.md)。
 - QueryService REST Query 与 OGC Features 共用唯一执行错误出口，分类与验收范围统一见[权限与失败用例](docs/testing/查询与要素协议.md#权限与失败用例)：角色资格 403、角色选择失效 409 与通用保护 `403/data_protection_required` 分别核对。Provider 类型化查询错误与 SQLSTATE 优先保留原查询失败分类，不因门禁包装而改为保护拒绝。保护拒绝仅返回本地化 `error` 与稳定 `error_code`，不含原始错误、源结构或数据，不改变规则、有效期或读取授权。
 - QueryService 预览的失败提示、旧结果与分页元数据清理、日志行为统一见[REST 测试按钮与页面预览](docs/testing/查询与要素协议.md#rest-测试按钮与页面预览)；仅专题列明的保护拒绝省略控制台异常，其他失败保留异常日志。确定性验证沿既有 `make test-service-frontend`；无控制台异常不代表通过。
 - 原生单表、可证明直接字段／别名的单表 SQL 和同一 PostgreSQL 两个普通表显式 JOIN 的角色方式、候选、共享表单及消费版本沿[角色脱敏选择契约](docs/architecture/查询发布与执行.md#登录用户的角色脱敏选择)。配置或保留非空选择时，保存、更新、准备与交付均复核同 Tenant 当前第一方 User 资格；具备更新权限时，仅提交 `version` 与 `status=inactive` 可停用并保留选择，不依赖方式仍有效，重新启用、其他更新及实际调用仍严格核验。失效不自动清除，主动移除并保存才恢复默认，来源切换不得隐式丢弃选择；普通 SQL 按实际 PreparedQuery 证明来源与直接输出，不伪造 source_snapshot.source；联邦／对象表／指标及不能证明的 SQL 非空选择继续拒绝，AK/SK 绑定暂缓。候选唯一使用 POST /query-protection-options，原 GET 删除；SQL 不放 URL，保存只准备并复用保护编译器验证结构，不执行业务查询。拒绝分类沿[权限与失败用例](docs/testing/查询与要素协议.md#权限与失败用例)，实际覆盖沿[分版本验收证据](docs/testing/查询与要素协议.md#角色与-csv-的历史验收证据)。
@@ -118,7 +112,12 @@ make test-module MODULE=service
 
 代理请求体完整转发、客户端响应完整性与中断失败按[完整性核对](docs/testing/注册服务与代理.md#请求与响应完整性核对)分别验收。
 
-分版本证据索引如下；源码、失败与修复结论、证据清单、清理和未覆盖项由对应专题维护，不合并不同记录的覆盖范围。
+- **2026-11-08 空数组**　SQLite → GetService → JSON 复现 null 后回归 nil、空、非空、原 SQL 和无 Meta Source。`make test-module MODULE=service GO_ONLY=1` 通过。Security 隔离套件分辨来源、SQL 与参数错误，32 项专项、265 项所属检查、登记反例与 CLI 通过。四个聚合依赖未重跑，不计 PostgreSQL T2、真实 HTTP 或 Hosted，见[Security记录](../security/CLAUDE.md#v44-sql角色服务空参数数组修正2026-11-08)。
+- **2026-11-08 保护提示**　七类原因与中英文建议沿原状态码、角色和查询错误分类。详情保留失败提示、清旧行和游标，恢复后消失。Service T1、12 项 PG T2、120 项前端／构建及 10 项受控浏览器通过。完整模块受 Manager 登记错误阻断，见[本轮专题](docs/testing/查询与要素协议.md#service-保护拒绝细分与持续提示2026-11-08)。
+- **英文页面**　Run42472539366／Job128706485615，`5a00785ae3640c7543b4822d97d4904c15e562a8`。v44/v9 和清理通过，21 图目视仅验英文到期与恢复。本地 #7 另验正常输出和停用收尾，见[限定Hosted验收](docs/testing/查询与要素协议.md#service-提示修复的限定-hosted-验收2026-11-08)。
+- **中文 HTTP**　`a06d7433e46bd1265134251ee2f3af9ce77c0ae8` 的[Run42480965474／Job128732582625](https://github.com/pampa0629/addp/actions/runs/42480965474/job/128732582625)核五类默认中文原因与建议，v44/v9、零残留、独立审计及 21 图目视通过。未扩展中文或其他原因真实页面，见[五类原因Hosted闭环](docs/testing/查询与要素协议.md#service-五类具体原因与建议的-hosted-闭环2026-11-08)。
+
+分版本证据按专题分别认定。
 
 | 范围 | 专题与验收边界 |
 | --- | --- |
@@ -169,8 +168,6 @@ make test-module MODULE=service
 - 注册表单的真实 iframe 离页回归由 Console 的 `registered-service-unsaved.spec.js` 执行，复用上述正式页面夹具，覆盖字段/关键词/认证草稿、内部及宿主导航、历史、刷新、创建与更新的失败保留和成功清除。HTTP 写请求全部模拟，不写业务数据库。
 - 业务导航统一调用 `frontend/src/utils/moduleNavigation.js`。
 
-
 2026-11-08，用户批准的私有SQL测试服务#7本地收尾通过：#33／Tenant1，中英文JSON／CSV四次200、各五行，双phone别名保护检查、no-store及CSV历史摘要一致；v11→v12→v13并恢复停用，配置保持、会话注销。仅保留报告和摘要，未归档原始响应，不扩展为新拒绝／页面／T4。详见[本地启停收尾](docs/testing/查询与要素协议.md#私有-sql-服务本地启停收尾2026-11-08)。
-
 
 2026-11-12，详情数据预览的迟到响应已修正：通过正式Vue页面的隔离浏览器在中英文实际重现新403后旧成功恢复phone行。两个已有入口共用的loadPreviewData改为只有最新请求、同一服务定义可写回；旧成功／失败及finally不能覆盖当前结果／错误／加载状态，定义变更或停用后的响应丢弃。无后端、权限或接口变化。三个单元红例转绿；make test-service-frontend的123项及构建通过，Console标准隔离浏览器原原因／语言两例加新迟到两例共4项通过，前端CI登记通过。只是T1/T3，不增加真实账号HTTP或Hosted结论，不需重启后端；证据与首次失败见[迟到响应专题](docs/testing/查询与要素协议.md#保护拒绝后的旧预览响应回流2026-11-12)。

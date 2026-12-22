@@ -58,11 +58,15 @@ common/
 
 ### 进程指标
 
-`common/processmetrics` 是 macOS/Linux Go 进程 CPU 累计时间、当前 RSS 与启动时间的唯一自身采样 SDK，不读取其他进程。仅在部署显式选择 `cgroup_v2=true` 时，Linux 另读取自身控制组的 CPU／内存用量与内核身份，读取失败不影响原进程采集；组统计不证明独立容器或配额，启动内核身份随不可变私有声明登记；部署侧完整层级证明与产品读取由 System／Monitor 独立核验。`common/config` 解析显式 `ADDP_PROCESS_METRICS_DEPLOYMENTS`；普通注册生命周期与 System Bootstrap 复用 `StartOptional`，仅成功启动的独立 mTLS 来源发布不可变声明，来源失败不阻断业务登记。`common/client` 的当前 User 实例精确读取与后台私有投影分别授权，不以机器身份补读用户请求。指标身份、容器证明与查询边界见[固定指标目录](../docs/spec/addp平台运行观测规范.md#61-固定指标目录)和[资源查询与预算](../docs/spec/addp平台运行观测规范.md#62-资源查询与预算)。
+`common/processmetrics` 只采 macOS/Linux Go 自身 CPU 累计、当前 RSS 和启动时间。Linux 显式 `cgroup_v2=true` 才读自身组 CPU／内存和内核身份，失败不影响进程采集。启动身份随私有声明登记，组统计不证明容器独占或配额，System／Monitor 分别核层级证明与读取。
+
+`common/config` 解析 `ADDP_PROCESS_METRICS_DEPLOYMENTS`。普通注册与 System Bootstrap 共用 `StartOptional`，仅成功的独立 mTLS 来源发布不可变声明，失败不阻断业务登记。`common/client` 分别授权当前 User 精确读取与后台私有投影，禁机器身份补读。见[固定指标目录](../docs/spec/运行指标与资源查询.md#61-固定指标目录)、[资源查询与预算](../docs/spec/运行指标与资源查询.md#62-资源查询与预算)。
 
 ### HTTP 指标
 
-`common/httpmetrics` 独占 Go/Gin HTTP 原始指标采集内核：请求及失败计数、秒级耗时直方图和独立并发数。仅消费 Gin 匹配模板、有限方法、HTTP 状态及固定传输错误类别，不读取业务响应、用户身份或完整 URL；各运行实例持有独立 collector，不注册全局指标、不启动监听、不参与业务 Ready。失败计入 5xx 及超时、取消、写失败或未恢复异常中断的请求，4xx 单独保留状态，单请求不重复计失败。Go HTTP 模块通过 `modulelifecycle.NewRouter` 唯一工厂接入，同一进程 mTLS 来源同时暴露 HTTP 指标；查询、页面与告警按接口质量后续阶段分别验证，不将原始采集接入计为产品闭环验收。T1 由 `make test-module MODULE=common GO_ONLY=1` 自动发现，不新增门禁入口。查询、页面与告警的验收分工见[HTTP 接口质量](../docs/spec/addp平台运行观测规范.md#64-http-接口质量分阶段接入)。
+`common/httpmetrics` 按 Go/Gin 实例采请求、失败、秒级耗时直方图及独立并发数。限定路由模板、有限方法、状态与固定传输错误，不读响应正文、身份或完整 URL。5xx、超时、取消、写失败或未恢复异常中断每请求至多计一次失败，4xx 单列状态。
+
+仅经 `modulelifecycle.NewRouter` 接入，复用进程 mTLS 来源。不注册全局指标、不另监听、不参与 Ready。`make test-module MODULE=common GO_ONLY=1` 自动发现 T1，查询、页面与告警按[HTTP 接口质量](../docs/spec/运行指标与资源查询.md#64-http-接口质量分阶段接入)另验。
 
 ### 运行日志
 
@@ -70,12 +74,11 @@ common/
 
 ### 查询保护
 
-查询保护消费当前 Projection v5。Common 负责投影值对象、严格校验、checksum、本地投影存储和查询保护门禁，Security 负责发布事实与 Owner 回执。引擎范围排除、完整重放后初始化和单调回执统一见[查询保护引擎范围与初始化规则](../docs/spec/addp数据安全与隐私保护实现规范.md#查询保护的引擎范围排除)。Neo4j 的模板与正式查询复用同一不可变只读计划，同引擎纳管而精确 ReadSet 未覆盖时仍拒绝；原 v4 阶段实现与门禁记录见[Security 历史记录](../security/CLAUDE.md#前端验证与失败取证)。
+查询保护消费当前 Projection v5。Common 负责投影值对象、严格校验、checksum、本地投影存储和查询保护门禁，Security 负责发布事实与 Owner 回执。引擎范围排除、完整重放后初始化和单调回执统一见[查询保护引擎范围与初始化规则](../docs/spec/Security投影同步与出口执行.md#查询保护的引擎范围排除)。Neo4j 的模板与正式查询复用同一不可变只读计划，同引擎纳管而精确 ReadSet 未覆盖时仍拒绝；原 v4 阶段实现与门禁记录见[Security 历史记录](../security/CLAUDE.md#前端验证与失败取证)。
 
 ### FalkorDB 业务插件
 
 业务 `falkordb` 插件与 Ontology Infra 分离，使用单端点、连接固定 Redis database 和 `server -> graph` 目录，完整 graph key 是 leaf 名称。共享 openCypher 9 AST 唯一位于 `common/query/cypherread`；Neo4j 保留原生物理数据库／内置函数证明，FalkorDB 在已认证 4.20.6 的原生函数与 GRAPH.RO_QUERY 边界内证明精确目标图。正式查询消费 PreparedGraphQuery 与当前 Projection v5，不由 Develop 按引擎类型跳过保护。`make test-common-falkordb-unit` 和 `make test-common-falkordb` 分别承接 T1 和独占真实 Common／Meta／Develop T2；两者均不操作已有业务图或 Ontology 投影。Graph 领域适配仍须完成全文索引管理权确认，不将基础插件验收冒充 Graph 完整支持。
-
 
 ## 开发规则
 
@@ -106,7 +109,7 @@ common/
 - `common` schema 中的共享表应按领域归入 `common/<domain>`，由领域包提供模型、仓储和 `EnsureStore`，仅 System Backend 在就绪前调用公共 schema 的迁移，其他进程只读验证版本；执行记录必须复用 `common/execution.TaskExecution`、`common/execution.TaskExecutionRepository` 和 `common/execution.EnsureStore`。
 - API 响应优先复用 `common/api`。
 - 用户 Bearer Token 统一调用 System `/api/v1/system/auth/context`；业务模块不通过 `/users/me` 验证 Token，不自行解析 JWT。
-- `common/query` 承载查询参数绑定、SQL 副作用分析和共享查询能力。已确认的分析计算目标契约由 `common/query/plan` 的中立计划、`common/engine/plugin` 的开放编译接口与各引擎实现组成，见 [引擎插件规范](../docs/spec/addp引擎插件接口规范.md#数据库无关分析计算契约)；`query/plan` 已实现类型化 DAG、严格 JSON、语义校验与稳定指纹；`engine/plugin/analytical*.go` 已实现开放编译接口、物理绑定、冻结包及内部结果检查协议；SQL PreparedQuery 已接入不可变编译请求校验、检查记录消费及类型规范化，仍走原有一次性 Execute。`query/sqlcompile/result.go` 通过引擎注入的 ResultDialect 组合独立断言与结果根，不能对组合后的查询追加外层分页。真实 PostgreSQL 结果协议验证纳入 `make test-common-postgres`。无损整数转换由 `query/sqlcompile/integer.go` 统一生成安全值和违例条件，PG/MySQL 只提供原生转换与截断判定语法；`query/sqlcompile/conditional.go` 组合 CASE/COALESCE 的安全值与受分支约束的错误条件，未选分支不报错，已求值错误不能被补值吞掉；`query/sqlcompile/arithmetic.go` 通过 ArithmeticDialect 的精确十进制工作区实现整数加减乘和 decimal 四则运算，拆分乘积并用精确余数决定除法舍入，不读取会话配置或引擎名单；`query/sqlcompile/expression.go` 提供正式递归表达式入口，复用 plan.AnalyzeExpression 的既有类型规则，按作用域映射列并交由引擎编码值／精确比较；`query/sqlcompile/relations.go` 按依赖顺序编译关系节点，并通过 ScanDialect 接入完整 SourceBinding 的原生表扫描与字段类型检查，并把节点求值检查接入同一查询的结果协议；测试 fixture 不再自带表达式递归或固定 DAG 编译实现，`calendar.go` 统一校验严格日期、月初及月份偏移范围，通过 CalendarDialect 的原生操作保留日号并裁剪目标月不存在的日期；`date_buckets.go` 生成有界相交月份，空／反向／超限区间均进入独立求值检查；`text.go` 沿用 Literal 规范化表示完成文本转换，原生实现只负责十进制尾零裁剪与固定 ISO 日期格式；`query/sqlcompile/conformance` 是共享测试矩阵，由 PostgreSQL、MySQL 与 TiDB 的既有数据库门禁消费。`query/sqlcompile/instance_probe.go` 复用共享编译器探测固定语义，各原生 `analytical_instance.go` 在同一连接／事务检查实例版本与编码，返回实例认证报告；CompiledQuery 的来源绑定由执行桥接私有传入现有只读事务；原生 AnalyticalSQLExecutionValidator 锁定结构、复核实例与字段后才执行查询，原生 InstanceCapabilitiesResolver 据认证结果投影 analytical 能力，静态模板不声明支持。编译派生的 EvaluationCheck 保留求值错误，与业务 Assertion 分开，PG/MySQL/TiDB 正式编译器分别注册，共享 RelationalCompiler 组合原生组件，测试矩阵已删除临时编译器包装；engine/selection 按能力和生命周期派生分析选择状态。query/plan/result.go 在原结果根后追加类型化过滤、keyset、稳定排序、limit+1 和输出投影，运行时值使用独立参数，稳定键作为隐藏输出保留，原节点与独立断言保持不变；结果请求与原计划共用参数／节点／表达式预算。各引擎既有 AnalyticalRelations 集成门禁包含同一 ResultRequest 矩阵。Model/Service 已切换到中立 Plan 与冻结 AnalyticalPlanPackage：Model 通过 Meta 获取来源结构，Service 派生参数和输出并使用注册编译器执行；封闭 AnalyticalSQLProvider/AnalyticalDialect 及旧指标 SQL 拼接路径已删除。新包由 `make test-go` 的 Common `./...` 和既有 platform-ci Go 作业自动发现，无额外注册入口。PostGIS 等空间能力仍归 `common/spatial`。
+- `common/query` 负责参数绑定、SQL 副作用分析与共享查询。分析能力见[引擎插件规范](../docs/spec/addp引擎插件接口规范.md#数据库无关分析计算契约)及[分析计划与编译](../docs/spec/providers/分析计划与编译.md)，空间能力归 `common/spatial`。
 - MySQL 读取集合与输出血缘共用 Dolthub Vitess AST，非递归 CTE 在分析树内按作用域展开；执行保持原 SQL。只接受已证明无副作用的函数，展开受节点和深度预算限制；计算输出按表达式所依赖的全部字段产生 derived bindings，跨非递归 CTE／派生表／UNION ALL 保留来源和派生标记，不得清为空映射或伪造直通绑定；只有已证明无字段值依赖的常量、参数和 count(*) 可为空。受保护派生输出由既有共享保护门禁拒绝。 标量子查询、DEFAULT 等尚无完整字段证明的表达式保留全部读取 source 并标记 opaque，不保留部分映射或伪称无字段依赖。
 - `common/engine/plugin.PreparedQuery` 是普通查询唯一的执行计划边界；Provider 必须从同一计划提供 `Analysis()`、`EngineReadScope()`、`ReadSet()` 与一次性 `Execute()`；未证明完整引擎范围时显式返回 `ErrQueryEngineReadScopeUnresolved`，不能用空范围代替。共享计划缓存并深拷贝范围，精确 ReadSet 不得越过已证明的上界；当前 Projection v5 与共享门禁先验证完整同步，再按可信引擎范围排除无关保护；未知范围保留精确判断，Owner 不得直接调用 `ExecuteSQL()`，也不得另行解析查询语义或依赖。生产搬运的 `QueryReadSessionProvider` 和现有表写入 `TableResultProvider` 也必须消费这一个不可变计划；SQL Provider 通过共享的 SQL PreparedQuery 消费边界取回已绑定请求，不得二次绑定或另建执行路线。字段诊断只有在 `schema_coverage=complete` 时才能断言不存在；暂未实现完整读取集合的方言必须返回 `ErrQueryReadSetUnresolved`。
 - `common/config` 承载部署配置读取和进程启动辅助；模块端口事实必须来自各模块已加载的配置，不维护第二张模块默认端口表。
@@ -118,22 +121,45 @@ common/
 - 空间能力不要默认几何字段名为 `geom`，应通过元数据或调用方参数传入。
 - `common/dataprotection/projectionstore.InflightReads` 是 Owner 本进程按 Tenant 追踪在途保护读取的唯一计数实现；Begin 必须先于保护门禁，幂等 end 必须覆盖最终输出。Owner 仍负责持久 cursor 刷新、跨进程有效 execution lease 核对和回执；计数不产生资源授权。
 - `projectionstore.CaptureVersion/CommitVersion` 是数据库内派生提交的唯一保护版本边界；复用持久 checkpoint 锁，在同一锁下读取版本和事实、核验版本并执行 Owner 事务回调。采样和外部 I/O 不进入事务；Owner 仍负责提交时的有效期校验、结果保护和 lease 核验，版本不产生资源授权。真实 PostgreSQL 锁竞争及首次并发初始化由既有 `make test-common-postgres` 自动发现。
-- 修改 `common/` 后通常需要 `./scripts/dev/restart.sh -all` 验证受影响模块。
+- 运行验证需换载共享实现时，按[开发服务生命周期规范](../docs/spec/addp开发服务生命周期与构建身份规范.md)由获授权会话执行 `./scripts/dev/restart.sh -all`。仅改文档无需重启。
 
 `NewFilePublicationProvider` 独占完整单文件的新建发布，普通 `CreateContent` 不提供原子命名发布承诺。NFS 通过目标同目录的操作专属短期文件 准备完整字节，执行 owner 保存私有回执及原派发状态后才能消费无覆盖 LINK。准备未知、发布未知和独立清理分别表达；句柄不作授权身份。确定性门禁沿 `make test-common-nfs-unit`；原生协议沿独占 Hosted Linux 的 `make test-common-nfs-publication`，不启动个人服务、不以夹具整体销毁替代业务清理事实。System 放行、发起人权限、Runtime 限时及成果初始 Grant 的接线按授权规范另行验证，不能以 Provider 通过代替全链路验收。
 
 NFS `OpenContent` 的实际读取器通过可选 `ReadSessionEvidence` 返回同一会话的规范 file leaf 来源集合：首次 I/O 前冻结 typed target，成功打开原句柄后才附带，返回深拷贝且关闭后保留。内部字符串读取与 range 不产生此证明；来源闭包不等于字节消费完成、内容快照或许可，不改变 Meta/System 授权边界。沿上述 NFS T1 与原生 T2 门禁验证。
 
+### 分析计划与 SQL 编译
+
+Model 从 Meta 取结构，生成中立 Plan 与冻结 AnalyticalPlanPackage。Service 派生参数和输出，使用注册编译器，禁拼接指标 SQL。`common/query/plan` 管类型化 DAG、严格 JSON、语义和指纹。`common/engine/plugin` 的 `engine/plugin/analytical*.go` 定义开放编译、物理绑定、冻结包与内部结果检查。
+
+| 维护入口 | 职责 |
+| --- | --- |
+| `query/plan/result.go` | 原结果根后加过滤、keyset、稳定排序、limit+1 与投影。运行值独立绑定，隐藏保留稳定键。共用原参数、节点与表达式预算，不裁原节点或断言。 |
+| `query/sqlcompile/relations.go`、`query/sqlcompile/expression.go` | 依赖序编译，ScanDialect 核完整 SourceBinding 和字段类型。递归复用 plan.AnalyzeExpression，按作用域映射列，引擎编码与精确比较。 |
+| `query/sqlcompile/integer.go`、`query/sqlcompile/arithmetic.go` | 共享生成无损整数转换与违例，原生只供转换／截断语法。ArithmeticDialect 精确十进制工作区处理整数加减乘与 decimal 四则，拆乘积、按精确余数舍入商，不靠会话设置或引擎名单。 |
+| `query/sqlcompile/conditional.go`、`query/sqlcompile/result.go` | CASE/COALESCE 只报已求值分支错误，补值不吞错。EvaluationCheck 独立于业务 Assertion。ResultDialect 在同一查询组合检查、独立断言和结果根，禁止外加分页。 |
+| `calendar.go`、`date_buckets.go`、`text.go` | 严格校验日期、月初及偏移。CalendarDialect 保日号，越界裁至月末。只生成有界相交月，空、反向或超限单独检查。文本沿 Literal，原生只裁十进制尾零、固定 ISO 日期。 |
+
+`query/sqlcompile/instance_probe.go` 复用共享编译器，原生 `analytical_instance.go` 同连接／事务核版本和编码。InstanceCapabilitiesResolver 据认证报告投影能力，静态模板不声明。engine/selection 按能力与生命周期选择。PG、MySQL、TiDB 各注册编译器，由 RelationalCompiler 组合原生组件。
+
+执行桥将 CompiledQuery 来源私传只读事务。AnalyticalSQLExecutionValidator 锁结构、复核实例与字段。PreparedQuery 核不可变请求，一次 Execute 消费检查并规范类型。三库门禁共用 `query/sqlcompile/conformance` 及 AnalyticalRelations 的 ResultRequest 矩阵，夹具不另写编译器。`make test-common-postgres` 验结果协议。`make test-go` 与现有 Go CI 自动发现 Common `./...`。
+
 ## 验证
 
-PostgreSQL 的 `query_output_rewrite.go` 已接入同一 SQL PreparedQuery 的一次性物理输出绑定，普通 Execute 与游标分批读取在交付前消费同一私有校验协议；原逻辑 ReadSet／OutputLineage 保持不变，失败绑定禁止原查询执行，未接入校验的原子写表桥接拒绝已转换计划。实际游标原生字段元数据复用 SQLResultField，偏移与事务内读取证据保留。`projectionstore.PrepareQueryProtection` 为 Manager、Develop、Service、Transfer 的既有查询入口绑定该计划，同一执行中的 SM3 和非字符串固定值继续由共享 Go 算法保护。它接受直接字段／别名，以及单一普通基表的独立 `*`／`别名.*` 及同表直接字段／别名混合投影（结果名唯一，同一敏感字段的所有副本逐一保护）。单层带别名的分页包装允许内外直接投影中的星号，按基础字段及内层投影顺序展开，内容变换仅施加于最外层，保留原值筛选／排序／分页；多层派生、JOIN、CTE 及计算表达式不开放。通配符按同一 PreparedQuery 的实际字段展开，并在普通执行或游标事务内锁定结构、核对完整字段名称／顺序／原生类型／NULL 属性／精度；结构变化即拒绝，零行也校验。支持字符串前后掩码、字符串固定值替换和移除，拒绝尚无等价证明的 DISTINCT、分组、集合操作、多表／多层嵌套通配符、重复列名及带计算表达式的混合投影、受保护派生表达式；只读非递归 SELECT CTE 的内部结构保留，未受保护的具名显示表达式不改写；SM3 不下推到 SQL，由同一查询的共享 Go 输出阶段完成，不安装数据库函数或扩展。别名／序号排序保留原输入表达式，算法值继续绑定参数，私有异常标志在结果交付前消费。Common Go T1 自动发现确定性测试；真实数据库与统一 Go 算法的值、缺失字段、Unicode、NULL、JOIN、排序、分页、源数据不变和精确夹具清理由 `make test-common-postgres COMMON_POSTGRES_TEST_ARGS="--test query-read-set"` 承接。默认完整 Common PostgreSQL 门禁亦包含该组，且缺少真实重写等价测试的 PASS 或有跳过都拒绝通过。编译结果衔接实际输出 `QueryResult.Fields` 契约：列名、顺序与类型说明须完整一致；内部异常标志及被移除字段在 Rows、Columns、Fields 中同步移除，其他真实原生类型与 precision/scale 保留，不以源字段或 Go 值补造输出类型。真实等价分组同时保留超过 JavaScript 安全整数范围的 NUMERIC 值与字段声明，并对同一请求的普通执行、分批游标结果、拒绝时无部分批次和一次性消费作对照。`dataprotection/conformance` 进一步以正式保护存储和原生 PreparedQuery 对照四个 Owner 的混合算法、Manager／Develop 原值授权、默认历史预览及撤销；这些 T2 证据不代替业务出口的 Hosted T4。并行开发的冻结源码验证可由原工作区执行同一门禁并显式传入 `--source-root <源码 checkout>`；该 checkout 的提交必须是当前仓库 main 的祖先，Common 模块身份须匹配，数据库归属、实际映射和本地库名限制仍由原工作区核验，不把快照目录冒充 Infra 所有者。
+**查询输出保护**　Manager、Develop、Service、Transfer 经 `projectionstore.PrepareQueryProtection` 绑定同一 PreparedQuery。按[读取集合与输出血缘](../docs/spec/providers/查询运行与联邦执行.md#读取集合与输出血缘)保留逻辑 ReadSet／OutputLineage。
 
-MySQL 输出重写使用同一 PreparedQuery 绑定与 Common 结果校验协议，首批接受可限定来源的直接字段／别名，保留源字段排序、参数绑定与原生数值字段；文本字面量、复杂表达式与未证明算法明确拒绝。`make test-common-mysql-data-protection` 的原有 MySQL 8 门禁包含真实值与统一 Go 算法的等价分组；`COMMON_MYSQL_TEST_ARGS=--local-disposable` 可在本机由同一入口创建独立测试容器，复用现有本地 CI 固定镜像与原生健康检查，以随机回环端口避免接触 Business MySQL，退出时清理精确测试数据库、容器与卷。同一共享保护入口已接入业务查询代码；既有 MySQL 门禁包含四个 Owner 的混合算法和授权对照，真实业务出口仍须由新版 Hosted T4 验收。
+- PostgreSQL `query_output_rewrite.go` 只绑定一次物理输出。绑定失败禁止执行原查询，未接校验的原子写表桥拒绝转换计划。Execute 与事务游标交付前同验，保留 SQLResultField、偏移与事务证据。
+- 普通单表可混合直接列、别名、`*` 和 `别名.*`，结果名唯一，逐副本保护。一层分页包装按基表和内层投影顺序展开内外星号，只改最外层内容，保留原值筛选、排序和分页。别名／序号排序保留原表达式。拒绝多层、JOIN、CTE 或计算混合通配符，拒绝 DISTINCT、分组、集合操作和受保护派生表达式。只读非递归 SELECT CTE 内部及未受保护的具名展示表达式不改写。
+- 同计划展开并锁结构，含零行也核名称、顺序、原生类型、NULL 属性和精度。变化即拒。字符串前后掩码、固定替换和移除按参数绑定。SM3 与非字符串固定值留在共享 Go 阶段，不装数据库函数或扩展。消费私有异常标志后同步从 Rows、Columns、`QueryResult.Fields` 删除标志及移除列。保留真实输出类型和 precision/scale，禁止从源字段或 Go 值推断。
+
+Common Go T1 自动发现。`make test-common-postgres COMMON_POSTGRES_TEST_ARGS="--test query-read-set"` 及默认完整门禁对照数据库和 Go 算法，覆盖缺字段、Unicode、NULL、JOIN、排序分页、超 JS 安全整数 NUMERIC 与字段声明、源不变及精确清理。比较同请求普通与游标输出、一次消费、拒绝无部分批次，缺 PASS 或跳过即失败。`dataprotection/conformance` 以正式保护存储和原生计划对照四 Owner 混合算法、Manager／Develop 原值授权、历史预览与撤销。T2 不替代 Hosted T4。
+
+冻结验证由原工作区传 `--source-root <源码 checkout>`，只接收本仓 main 祖先且 Common 身份匹配的版本。Infra 归属、实际端口与库名限制仍由原工作区核验。
+
+MySQL 共用上述绑定与校验。可证明来源的直接列和别名保留原生数值、源字段排序与参数绑定。拒绝文本字面量、复杂表达式和未证明算法。`make test-common-mysql-data-protection` 验 MySQL 8 与 Go 等价及四 Owner 算法和授权。`COMMON_MYSQL_TEST_ARGS=--local-disposable` 使用固定镜像、原生健康检查和随机回环端口，不接触 Business MySQL，退出清理精确数据库、容器与卷。
 
 ```bash
-cd common && go test ./...
+make test-module MODULE=common GO_ONLY=1
 ADDP_TEST_MYSQL_PASSWORD=<disposable-mysql-password> make test-common-mysql-data-protection
-./scripts/dev/restart.sh -all
 ```
 
 ## 相关文档

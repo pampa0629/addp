@@ -14,8 +14,8 @@ Monitor 聚合任务执行事实，提供授权诊断、统计、健康观测、
 | 租户告警与通知 | [概念说明](../../docs/concepts/monitoring/执行诊断与租户告警.md#执行信号与租户告警)及[术语表](../../docs/concepts/addp术语表.md)维护 incident / event / delivery、通用规则、Webhook、邮件和通知路由；各渠道消费同一生命周期事实，规则不改写 execution。 |
 | 平台观测与告警 | [平台运行观测规范](../../docs/spec/addp平台运行观测规范.md)和[运行日志规范](../../docs/spec/addp模块服务运行日志规范.md)维护主机身份、遥测、平台事件及通知；Platform 与 Tenant 分别授权。 |
 | Platform 能力状态与验收缺口 | [后续事项能力表](../../docs/plan/ADDP平台运行监控与可观测性设计.md#一当前实现与剩余工作)维护实现状态和剩余覆盖；固定版本、失败与实际验收范围见[模块主题证据导航](../CLAUDE.md#历史证据导航)及对应专题。 |
-| 服务组失联 | [部署预期与租约投影](../../docs/spec/addp平台运行观测规范.md#48-服务部署预期与分组租约观测)、[运行确认与失联规则](../../docs/spec/addp平台运行观测规范.md#711-服务组失联规则)分别维护事实与判定；真实故障注入、恢复、通知及清理要求见[正式测试场景](../../docs/spec/testing/scenarios/平台观测与语义生命周期.md#服务组失联恢复与通知)。受控验证、个人页面与 Hosted 准备的实际范围见[服务组失联历史证据](../../docs/spec/testing/evidence/Monitor告警与规则历史证据.md#alert-evidence-availability)。 |
-| HTTP 接口质量 | [正式规范 6.4](../../docs/spec/addp平台运行观测规范.md#64-http-接口质量分阶段接入)定义平台职责、全量请求口径、Gateway/Backend 分层、固定窗口与权限；Common 采集、Monitor 固定查询与 HTTP 规则复用既有身份、指标中心和平台 outbox，Tenant 发布服务质量归 Service。停源实例的读取权限与样本口径见[停源历史趋势契约](../../docs/spec/addp平台运行观测规范.md#停源实例的-http-历史趋势)。各轮首败、已完成阶段及清理见[正式 HTTP full 失败记录](../../docs/spec/testing/evidence/Monitor历史证据.md#正式-http-full-失败入口)。 |
+| 服务组失联 | [部署预期与租约投影](../../docs/spec/observability/主机与采集发现.md#48-服务部署预期与分组租约观测)提供事实，[运行确认与失联规则](../../docs/spec/平台告警与通知.md#711-服务组失联规则)判定失联。注入、恢复、通知及清理见[正式测试场景](../../docs/spec/testing/scenarios/平台观测与语义生命周期.md#服务组失联恢复与通知)。受控验证、个人页面与 Hosted 准备分见[服务组失联历史证据](../../docs/spec/testing/evidence/Monitor告警与规则历史证据.md#alert-evidence-availability)。 |
+| HTTP 接口质量 | [正式规范 6.4](../../docs/spec/运行指标与资源查询.md#64-http-接口质量分阶段接入)规定全量请求、Gateway/Backend 分层、窗口与权限。Common 采集，Monitor 复用既有身份、指标中心和平台 outbox 查询告警。租户发布质量归 Service。停源读取见[停源历史趋势契约](../../docs/spec/addp平台运行观测规范.md#停源实例的-http-历史趋势)，首败、进度与清理见[正式 HTTP full 失败记录](../../docs/spec/testing/evidence/Monitor历史证据.md#正式-http-full-失败入口)。 |
 
 ## 存储、接口与页面
 
@@ -59,14 +59,17 @@ Monitor 聚合任务执行事实，提供授权诊断、统计、健康观测、
 
 工作区变更、Monitor 模块、持久化和前端门禁的命令统一见[模块开发与验证](../CLAUDE.md#开发与验证)。测试分层及跨模块场景沿[测试与验收规范](../../docs/spec/addp测试与验收规范.md)；固定版本、失败、清理及未覆盖项统一见[模块主题证据导航](../CLAUDE.md#历史证据导航)，按各专题原记录认定。
 
-bounded 恢复时间由三组回归覆盖。[Common 租约回归](../../common/execution/lease_test.go)验证首次与再次 claim、恢复排队及旧运行体写入拒绝，沿 `make test-module MODULE=common GO_ONLY=1` 发现。[Quality 事件回归](../../quality/backend/internal/repository/plan_events_test.go)用 SQLite／PostgreSQL 核对恢复摘要，并确认排队失败时没有沿用旧开始时间或耗时，PostgreSQL 沿 `make test-quality-postgres` 发现。[Monitor 时间聚合回归](../backend/internal/repository/execution_runtime_metrics_repository_postgres_test.go)沿模块 PostgreSQL 门禁验证恢复排队、再次运行与完成、排队失败的统计结果，沿用现有排队和运行时长公式。Hosted 与生产环境的重启恢复须有独立验收证据。
+bounded 恢复沿用排队与运行时长公式，Hosted 和生产重启另验。
+
+- [Common 租约回归](../../common/execution/lease_test.go)验首次／再次 claim、恢复排队、旧运行体写入拒绝（`make test-module MODULE=common GO_ONLY=1`）。
+- [Quality 事件回归](../../quality/backend/internal/repository/plan_events_test.go)用 SQLite／PostgreSQL 核摘要，排队失败不沿用旧开始时间或耗时（`make test-quality-postgres`）。
+- [Monitor 时间聚合回归](../backend/internal/repository/execution_runtime_metrics_repository_postgres_test.go)在模块 PostgreSQL 门禁核恢复排队、重跑完成及排队失败统计。
 
 验收结论须对应固定源码、实际执行项与完整证据，旧样本数量、成功率、缓存命中率或日期标记不能代替当前验收。真实 System / Gateway / Owner / Worker 链路仍按对应 T4 场景核对，生产部署不由单元测试或历史通过结论外推。端口、启动与重启沿[端口规范](../../docs/spec/addp端口分配.md)和[部署指南](../../docs/guide/addp部署和开发步骤.md)，需要重启时由用户执行标准生命周期命令。
 
-
 ### CDC 任务性能规则
 
-规则类型、阈值、暂停与缺样语义统一见[CDC 性能告警契约](../../docs/spec/tasks/Transfer同步执行.md#cdc-任务持续性能告警2026-11-14-已确认)。
+规则类型、阈值、暂停与缺样语义统一见[CDC 性能告警契约](../../docs/spec/tasks/连续同步告警与投递.md#cdc-任务持续性能告警2026-11-14-已确认)。
 
 Monitor 在既有 `monitor.alert_rules` 持久化阈值和 CDC 评估窗口，由既有 store AutoMigrate 管理，不新增公共存储；评估写入不修改配置的 `updated_at`，落事件前复核规则及当前版本。通知复用既有事务 outbox。租户邮件、Webhook 与平台告警投递都在短事务中选择到期行，跳过其他进程已锁定的行，并在提交前写入租约、读回投递记录。PG 和 MySQL 使用同一领取流程。发送在提交后进行，回写结果时核对原领取身份。
 

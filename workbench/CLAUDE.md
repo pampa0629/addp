@@ -27,13 +27,13 @@ Workbench 是面向数据消费者、以已发布 Service 为唯一数据入口�
 | 主题 | 权威正文 |
 | --- | --- |
 | 消费投影与服务发现 | [Consumer Descriptor](../docs/spec/addp数据服务消费与数据应用规范.md#61-消费描述职责)、[Consumer Catalog](../docs/spec/addp数据服务消费与数据应用规范.md#64-service-consumer-catalog-与唯一-api) |
-| Component、草稿与发布修订 | [聚合与 Component](../docs/spec/addp数据服务消费与数据应用规范.md#531-聚合component-与创作范围)、[参数与查询配置](../docs/spec/addp数据服务消费与数据应用规范.md#52-component-参数与查询配置)、[草稿、修订与并发](../docs/spec/addp数据服务消费与数据应用规范.md#532-草稿修订与并发) |
-| Renderer 所有权与字段显示 | [共享层与模块分工](../docs/spec/addp数据服务消费与数据应用规范.md#81-common-frontend-与-workbench-边界)、[字段呈现与有限值名称](../docs/spec/addp数据服务消费与数据应用规范.md#810-字段呈现规则) |
-| Renderer 配置示例 | [Table](../docs/spec/addp数据服务消费与数据应用规范.md#82-table-renderer-config)、[Chart](../docs/spec/addp数据服务消费与数据应用规范.md#83-chart-renderer-config)、[Map](../docs/spec/addp数据服务消费与数据应用规范.md#84-map-renderer-config)、[Value](../docs/spec/addp数据服务消费与数据应用规范.md#85-value-renderer-config) |
-| 空草稿空间探索向导 | [通用空间组合](../docs/spec/addp数据服务消费与数据应用规范.md#86-通用空间数据应用组合) |
-| 应用参数、选择联动与预设 | [Selection Binding](../docs/spec/addp数据服务消费与数据应用规范.md#54-组件联动与受控下钻设计)、[参数控件与提交](../docs/spec/addp数据服务消费与数据应用规范.md#77-参数控件与查询提交)、[Parameter Preset](../docs/spec/addp数据服务消费与数据应用规范.md#510-application-parameter-preset) |
-| 展示模式、刷新与区块 | [展示模式](../docs/spec/addp数据服务消费与数据应用规范.md#55-单页-wallboard-展示模式)、[刷新策略](../docs/spec/addp数据服务消费与数据应用规范.md#56-wallboard-应用刷新策略)、[呈现区块](../docs/spec/addp数据服务消费与数据应用规范.md#57-wallboard-应用呈现区块) |
-| 预览隔离与显式初始值回写 | [保存前预览](../docs/spec/addp数据服务消费与数据应用规范.md#89-保存前整页预览)、[创作端的显式回写动作](../docs/spec/addp数据服务消费与数据应用规范.md#212-画布联动与预览回写) |
+| Component、草稿与发布修订 | [聚合与 Component](../docs/spec/Workbench组件与应用模型.md#531-聚合component-与创作范围)、[参数与查询配置](../docs/spec/Workbench组件与应用模型.md#52-component-参数与查询配置)、[草稿、修订与并发](../docs/spec/Workbench组件与应用模型.md#532-草稿修订与并发) |
+| Renderer 所有权与字段显示 | [共享层与模块分工](../docs/spec/Workbench渲染与交互.md#81-common-frontend-与-workbench-边界)、[字段呈现与有限值名称](../docs/spec/Workbench渲染与交互.md#810-字段呈现规则) |
+| Renderer 配置示例 | [Table](../docs/spec/Workbench渲染与交互.md#82-table-renderer-config)、[Chart](../docs/spec/Workbench渲染与交互.md#83-chart-renderer-config)、[Map](../docs/spec/Workbench渲染与交互.md#84-map-renderer-config)、[Value](../docs/spec/Workbench渲染与交互.md#85-value-renderer-config) |
+| 空草稿空间探索向导 | [通用空间组合](../docs/spec/Workbench渲染与交互.md#86-通用空间数据应用组合) |
+| 应用参数、选择联动与预设 | [Selection Binding](../docs/spec/Workbench组件与应用模型.md#54-组件联动与受控下钻设计)、[参数控件与提交](../docs/spec/addp数据服务消费与数据应用规范.md#77-参数控件与查询提交)、[Parameter Preset](../docs/spec/Workbench组件与应用模型.md#510-application-parameter-preset) |
+| 展示模式、刷新与区块 | [展示模式](../docs/spec/Workbench组件与应用模型.md#55-单页-wallboard-展示模式)、[刷新策略](../docs/spec/Workbench组件与应用模型.md#56-wallboard-应用刷新策略)、[呈现区块](../docs/spec/Workbench组件与应用模型.md#57-wallboard-应用呈现区块) |
+| 预览隔离与显式初始值回写 | [保存前预览](../docs/spec/Workbench渲染与交互.md#89-保存前整页预览)、[创作端的显式回写动作](../docs/spec/addp数据服务消费与数据应用规范.md#212-画布联动与预览回写) |
 | 权限、访问身份与契约变化 | [用户交互](../docs/spec/addp数据服务消费与数据应用规范.md#91-用户交互)、[BFF 与服务身份](../docs/spec/addp数据服务消费与数据应用规范.md#92-bff-和服务身份)、[契约变化](../docs/spec/addp数据服务消费与数据应用规范.md#十契约变化) |
 
 契约漂移使用组件编辑器已有“按当前契约重新配置”入口，复用 Service 选择与 Descriptor 加载；确认后仍须保存、检查应用参数映射并发布新修订，不能自动改写历史快照。
@@ -84,7 +84,9 @@ Playwright 自动管理当轮独立回环端口的 Workbench Vite 测试服务�
 
 自由文本回车由 `ApplicationParameterFields` 发出提交意图，画布按所在区域复用单组件或全页查询；输入法确认候选、重复键及下拉选项确认不得触发。`metric-publication.spec.js` 覆盖中英文回车查询、局部筛选清空、游标重置和原始 ID 联动。
 
-已配置 Selection Binding 的条件不再显示手填原始值输入框；运行态通过源组件定位选择，组件试查、应用默认值和场景预设通过同一个 ApplicationSelectionDialog 选择。弹窗复用 DataApplicationCanvas 的 Descriptor、查询、结果渲染、分页、值校验与 buildSelectionUpdate，只展示并查询对应源组件，停用自动刷新；点选只回填当前编辑条件，取消丢弃弹窗状态，试查不改变应用默认值、预设或组件历史默认值。来源统一由 applicationParameterSelectionSources 派生，不按名称猜测 ID，不增加 API、快照字段或第二套查询路径。没有 Selection Binding 的普通参数仍复用共享 ParameterValueInput。中英文 T3 覆盖无手填框、选择与取消、默认值与预设隔离、窄屏和原始查询值；无新增 CI 入口。
+普通参数用 ParameterValueInput。Selection Binding 隐藏手填框，applicationParameterSelectionSources 派生来源，禁按名称猜 ID。运行时定位源组件，试查、默认值和预设共用 ApplicationSelectionDialog。
+
+弹窗只查对应源，禁自动刷新，复用 DataApplicationCanvas 的 Descriptor、查询、渲染、分页、校验和 buildSelectionUpdate。点选只回填当前条件，取消丢弃。试查不改应用默认值、预设或组件历史默认值。不另加 API、快照字段或查询路径。中英文 T3 验手填框隐藏、选择／取消、默认值和预设隔离、窄屏及原始查询值。
 
 Application Parameter 可显式配置 `display_source: {source_component_id, label_field}`。取值字段从该源组件到当前参数的唯一 Selection Binding 推导，不重复保存。名称字段必须为已选、可选择的 string 输出；取值字段必须已选且契约允许 eq 过滤，源契约指纹必须匹配。Backend 在保存和发布时拒绝悬空来源、缺失绑定及不合法字段；移除选择来源时一并清除其显示来源配置。没有该配置时只显示选择状态，不猜测名称。
 
@@ -100,7 +102,9 @@ Table/Chart 的 date 字段可显式配置 `temporal_format=period` 和 `period`
 
 `metric-publication.spec.js` 的组合回归覆盖人员、日期与粒度变更后的请求参数、月份与零值绘制、服务返回昵称、双向比率精度，以及恢复默认参数且不改写发布快照。浏览器使用固定 Service 响应，不重算指标；真实按月聚合、日期边界和零分母计算继续由 Model PostgreSQL 门禁负责。
 
-`frontend/e2e/metric-publication.spec.js` 使用真实 Vue 页面和内存 HTTP fixture，覆盖契约变化后显式重配组件、保存与发布不可变修订、运行参数选择、异步 Descriptor 就绪、中英文显示及共享参数冲突。Model 的 `metric-workspace.spec.js` 负责服务来源重绑交互；Workbench 回归从重绑后的 Consumer Descriptor 边界开始，不跨模块读取 Model 内部事实。同一浏览器门禁还覆盖 50 行结果在受限卡片中的内部滚动和分页按钮可点击，以及可选 `contains` 输入的字面值提交、翻页后变更筛选重置游标及清空恢复查询；Common 的 PostgreSQL/MySQL `AnalyticalText` 既有 T2 门禁负责真实子串语义，Service T1 负责能力投影和参数绑定。这些测试不等同于真实后端与数据库的在线联调。
+`frontend/e2e/metric-publication.spec.js` 从重绑后的 Consumer Descriptor 开始，用真实 Vue 和内存 HTTP 验重配、保存与发布不可变修订、运行参数选择、异步就绪、中英文及共享参数冲突。不读 Model 内部事实，重绑交互由 Model `metric-workspace.spec.js` 验。
+
+浏览器另验受限卡片 50 行内滚与可点分页、可选 `contains` 字面值、翻页后改筛选重置游标及清空恢复。Common PostgreSQL/MySQL `AnalyticalText` T2 验真实子串，Service T1 验投影和绑定，均不替代在线联调。
 
 指标浏览器回归还验证服务返回的双向主体名称、空昵称、目录当前页缺少主体，以及目录旧昵称不能覆盖指标服务当前昵称；选择联动只提交稳定人员标识。Online suite 复用商务 MySQL 夹具验证持久化草稿的值名称、维度文本、CSV 原值和选择联动原值，只使用可清理的未发布应用；报告缺少任一证据即失败，不把本地 HTTP fixture 通过记为真实 T4 通过。
 
