@@ -869,6 +869,8 @@ class ChangedGateTest(unittest.TestCase):
         ]
         for suite, expected in (("module-test", frontend), ("change-test", frontend), ("selector-tests", frontend),
                                 ("frontend-registration", frontend),
+                                ("iam-service", ["make test-local-ci-runner test-system-iam-runner test-release-runner "
+                                                 "test-t2-ci-registration test-workflow-security"]),
                                 ("module-source", shared + ["python3 scripts/ci/check-t2-ci-registration.py --repository ."]),
                                 ("change-source", shared + owners),
                                 ("online", ["make test-frontend-ci-registration test-online-registration-unit"]),
@@ -983,6 +985,36 @@ class ChangedGateTest(unittest.TestCase):
                     self.assertEqual(fields["platform_checks"], "full")
                     expected = skip and event in ("pull_request", "push")
                     self.assertEqual(fields.get("format_docs"), "unaffected" if expected else None)
+
+    def test_only_iam_postgres_service_options_use_release_checks(self):
+        path = ".github/workflows/release-and-t2-gates.yml"
+        target = self.repository / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        source = (SCRIPT.parents[2] / path).read_text()
+
+        def commit(content):
+            target.write_text(content)
+            subprocess.run(["git", "add", path], cwd=self.repository, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                            "commit", "-qm", "workflow"], cwd=self.repository, check=True)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+
+        base = commit(source)
+        output = self.repository / ".git" / "scope"
+        options = source.replace("--tmpfs /var/lib/postgresql/data:rw,size=2g", "--tmpfs /var/lib/postgresql/data:rw,size=1g")
+        self.assertNotEqual(source, options)
+        for content, expected in ((options, "selector"),
+                                  (options.replace("make test-system-iam-postgres", "make test-system-iam-postgres -n"), "full"),
+                                  (options.replace("timeout-minutes: 30", "timeout-minutes: 31"), "full")):
+            head = commit(content)
+            for event in ("pull_request", "push"):
+                output.write_text("")
+                MODULE.select_platform_scope(self.repository, dict(
+                    ADDP_CI_EVENT=event, ADDP_CI_BEFORE=base, ADDP_CI_PR_BASE=base, ADDP_CI_HEAD=head,
+                    GITHUB_OUTPUT=str(output)))
+                fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(fields["platform_checks"], expected)
+                self.assertEqual(fields.get("selector_suite"), "iam-service" if expected == "selector" else None)
 
     def test_format_documentation_keeps_workflow_setup_changes(self):
         path = ".github/workflows/platform-ci.yml"
@@ -1271,6 +1303,7 @@ class ChangedGateTest(unittest.TestCase):
              owners | {"test-manager-online-runner", "test-tidb-online-runner"}),
             (tables + ["scripts/test/manager-avro-online.py"], set()),
             (tables + ["manager/backend/main.go"], set()),
+            (build + ["scripts/ci/select-image-services.py", "scripts/ci/select-image-services_test.py"], owners),
             (build, owners), (build + ["scripts/test/redis-core-http-online_test.py"], owners),
             (build + ["scripts/ci/select-module-gate.py", "scripts/ci/select-module-gate_test.py",
                       "scripts/test/platform_test_scope.py"], owners),
