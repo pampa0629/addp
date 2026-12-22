@@ -236,6 +236,26 @@ Grant 有效时重提及交换列名前仅以获准原值的 `mobile`（ID 3）�
 
 **Security 经 Gateway。** DataItem 11，UUID 为 `0d37dc09-5948-48fb-8c04-68d645604db6`。纳管前按 phone 分组，两端各一组、计数 1，Spark 应用为 `app-20261222122218-0015`。纳管后重提，以及持有效个人原值例外、按 telephone 分组且仅在过滤条件使用 mobile 时，两端共四次均以 `protection_operation_unsupported` 拒绝，未申请租约。对纳管前的两次执行，在纳管后和最终撤权后共回读八次，四次历史 200 且无结果，四次当次 403，均无原值。此表撤权时仍在纳管，单独撤权见上表。
 
+### 本机 Console 分组复验
+
+2026-12-22 北京时间，[#885](https://github.com/pampa0629/addp/pull/885) 和 [#889](https://github.com/pampa0629/addp/pull/889) 随 [#898](https://github.com/pampa0629/addp/pull/898) 合入。22:53:26 和 23:04:18 核对 System、Meta、Develop、Gateway 均 ready，DuckDB 为 ok，提交均为 `e90cf6caa81af2949a4b4d1964ab24a9b4c1fe8e`。Spark Workflow 健康接口返回 healthy，未提供提交号。
+
+1. **Meta 登记。** 复用[原三列样表](#本机-console-双引擎直接投影复验) DataItem 49765。System 查询的 Meta 事实为引擎 45、`science/projection_sample`、UUID `4dba380d-9013-42c9-b3ff-3efa16589c96`，基础识别完整，有序字段摘要非空。本轮按路径、指纹和 UUID 核对，未重扫、改表或补写数据。
+2. **System 授权。** 初始当前授权为零。22:57:33 只向当前开发管理员本人签发样表的精确 read，HTTP 201，请求 `edd8d4df-cbe2-4bae-a5c0-3f910ab78f1c`，到期 23:27。指纹和边界哈希与授权前事实一致，授权后共一条。未授权所在节点。
+3. **Develop 查询。** 在 Console 工作台分别选 DuckDB 联邦查询 Runtime 和 Business Spark，经 Gateway 查询 `Iceberg_Local_Polaris.science.projection_sample`。DuckDB 用双引号，Spark 用反引号。按下表顺序输出分组键，随后是 `COUNT(*) AS n`、`COUNT(reading) AS observed`、`MIN(reading) AS low`、`MAX(reading) AS high`。表中省略 SQL 标识符引号。
+
+| 分组键和筛选 | 两端一致的结果 | DuckDB 执行 | Spark 执行 |
+| --- | --- | --- | --- |
+| quality | fair 得 1、1、20、20，good 得 1、1、10、10，unknown 得 1、0、NULL、NULL | `68668f75-5441-4bb6-8a2d-3aeb860b8bc7` | `0b0b1508-1649-4cb3-84bd-76ffab7bc35c` |
+| quality、station | 依次为 (fair, B)、(good, A)、(unknown, C)，统计值与上行对应 | `6479984d-32b4-4be6-bb58-37e530c5f6e6` | `f36ae157-9ed6-4436-840e-17dcff074063` |
+| reading | 10、20、NULL 依次成组，NULL 组得 1、0、NULL、NULL | `8d3118f2-c058-4b59-8146-549c00814859` | `6d0210f6-9750-4374-8231-db36a7facd14` |
+| quality，`station IS NOT NULL AND quality <> 'fair'` | 仅 good、unknown 两组，未输出 station | `6b470324-d312-4c8a-9d72-6666b33ac084` | `9f909725-8b67-4d52-9a08-68e45f51db74` |
+| quality、station，`reading >= 20 AND quality = 'good'` | 零行，页面显示执行成功但无数据，响应保留两个键的身份 | `5979674c-1dca-468e-afdb-8204b0ac388f` | `db592c10-4f44-4556-8955-b462bd98cfd5` |
+
+十次执行均成功且未截断。逐项对照页面和当次结果，键的表 UUID 一致，quality、station、reading 的原生 ID 分别为 3、1、2，复合键按 3、1 返回。两端的行序、值和 NULL 一致，未返回内部回执。原表三行的 quality 互异，跨文件合并同组的证据见[独占实库](#develop-原生分组聚合)。
+
+**撤权与历史。** 23:01:43 撤销本轮请求，HTTP 200，当前授权归零。原样重提第四组，DuckDB `13ca3c5d-0728-4613-afde-1e3cd189e192` 和 Spark `c12c484c-96fc-4ce0-89dd-1d2af62dfdfe` 均失败，原因为 `permission_denied`，无结果。经 Console 逐条打开上表十个历史执行，HTTP 200，执行号与成功状态保留，均无 `metadata.result`、预览行或内部回执，页面显示“暂无执行结果”。本轮验的是管理员本人重提和历史详情。普通用户原执行 `/result` 的 403 及零新增租约由[独立 Hosted](#develop-原生分组聚合)验证。
+
 ### 本机 Console 双引擎聚合复验
 
 2026-12-22（北京时间），[#833](https://github.com/pampa0629/addp/pull/833)、[#844](https://github.com/pampa0629/addp/pull/844) 随 [#862](https://github.com/pampa0629/addp/pull/862) 合入。17:53:41、17:59:09 两次核 Gateway、System、Meta、Develop 和 DuckDB 为 `d2905fe0812dbcd83338799d4f8c55d21aaecc72`。Spark 工作目录为共享主线 `engines/spark-workflow`，源码一致，健康接口不报 SHA。
