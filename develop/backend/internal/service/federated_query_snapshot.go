@@ -116,6 +116,7 @@ func cloneFederatedBinding(binding *models.FederatedQueryBinding) *models.Federa
 		native.SourceFields = slices.Clone(table.SourceFields)
 		if table.Aggregate != nil {
 			a := *table.Aggregate
+			a.Keys = slices.Clone(a.Keys)
 			a.Measures = slices.Clone(a.Measures)
 			for i, m := range a.Measures {
 				if m.Field != nil {

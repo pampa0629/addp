@@ -1,6 +1,8 @@
 package client
 
 import (
+	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/addp/common/datatype"
@@ -62,5 +64,46 @@ func TestIcebergAggregatePinnedArguments(t *testing.T) {
 		if plan.MatchesApplied(receipts) {
 			t.Fatal("changed measure accepted")
 		}
+	}
+}
+
+func TestIcebergGroupKeysCannotDowngradeToGlobal(t *testing.T) {
+	for _, keys := range []string{"[]", "null", `[{"extra":1}]`} {
+		var a IcebergAggregate
+		if json.Unmarshal([]byte(`{"measures":[{"op":"count_rows","alias":"n"}],"keys":`+keys+`}`), &a) == nil {
+			t.Fatal("accepted malformed keys", keys)
+		}
+	}
+	const id = "398c7d20-a189-4af0-b8d7-bc715c5b6b07"
+	f := datatype.IcebergReadField{TableUUID: id, FieldID: 7, Name: "station", Type: datatype.FieldTypeString}
+	g := datatype.IcebergReadField{TableUUID: id, FieldID: 9, Name: "active", Type: datatype.FieldTypeBool}
+	a := &IcebergAggregate{Measures: []IcebergMeasure{{Op: "count_rows", Alias: "n"}}}
+	intent := IcebergReadIntent{TableUUID: id, SourceFields: []datatype.IcebergReadField{f, g}, Develop: &DevelopQueryReadRequest{}, Protection: IcebergProtection{State: IcebergUnmanaged}, Aggregate: a}
+	for _, keys := range []IcebergGroupKeys{nil, {}, {g}, {g, f}, {f, f}} {
+		a.Keys = keys
+		data, err := json.Marshal(a)
+		var decoded IcebergAggregate
+		if err != nil || (json.Unmarshal(data, &decoded) == nil) != (keys == nil || len(keys) > 0) || !slices.Equal(decoded.Keys, keys) {
+			t.Fatal("lost group key shape", string(data))
+		}
+		for _, limit := range []int{-1, 0, 1, IcebergMaxGroupRows, IcebergMaxGroupRows + 1} {
+			intent.GroupLimit = limit
+			want := keys == nil && limit == 0 || len(keys) > 0 && keys[0] == g && limit >= 1 && limit <= IcebergMaxGroupRows
+			if (intent.SourceSchema() != nil) != want {
+				t.Fatalf("invalid scope keys=%v limit=%d", keys, limit)
+			}
+		}
+	}
+	a.Keys = IcebergGroupKeys{g, f}
+	if a.MatchesApplied([]IcebergAppliedMeasure{{Op: "count_rows", Alias: "n"}}) {
+		t.Fatal("measure receipt proved grouping")
+	}
+	pinned, ok := a.Resolve(id, intent.SourceFields)
+	if !ok {
+		t.Fatal("valid grouped scope rejected")
+	}
+	a.Keys[1].Alias = "site"
+	if pinned.Keys[1] != f || a.Valid(id, intent.SourceFields) {
+		t.Fatal("aliased or shared keys")
 	}
 }

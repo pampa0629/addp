@@ -1144,6 +1144,10 @@ definitions:
     type: object
   client.IcebergAggregate:
     properties:
+      keys:
+        items:
+          $ref: '#/definitions/datatype.IcebergReadField'
+        type: array
       measures:
         items:
           $ref: '#/definitions/client.IcebergMeasure'
@@ -1211,6 +1215,8 @@ definitions:
         type: array
       filter:
         $ref: '#/definitions/client.IcebergFilter'
+      group_limit:
+        type: integer
       protection:
         $ref: '#/definitions/client.IcebergProtection'
       runtime_engine_id:
@@ -1236,6 +1242,9 @@ definitions:
       execution_id:
         type: string
       max_filter_groups:
+        type: integer
+      max_group_keys:
+        description: MaxGroupKeys is zero for runtimes that only support global aggregation.
         type: integer
       owner_client_id:
         type: string
@@ -1273,6 +1282,8 @@ definitions:
         type: array
       filter:
         $ref: '#/definitions/client.IcebergFilter'
+      group_limit:
+        type: integer
       location:
         type: string
       region:
@@ -9045,11 +9056,11 @@ paths:
     post:
       consumes:
       - application/json
-      description: Manager 或 Develop 提交原操作证明、冻结的字段选择、Develop 的有序 AND 过滤组或统计项及源结构和本地保护事实。System
+      description: Manager 或 Develop 提交原操作证明、冻结的字段选择、Develop 的有序 AND 过滤组、分组键、组数上限或统计项及源结构和本地保护事实。System
         核对当前 Grant、Meta 表 UUID 和有序字段身份。 | System verifies the original operation,
         current Grant, Meta table UUID and ordered source schema against the owner’s
-        frozen selection, ordered Develop filter groups, aggregate measures and protection
-        facts.
+        frozen selection, ordered Develop filter groups, grouping keys, group limit,
+        aggregate measures and protection facts.
       parameters:
       - description: 源表与操作证明 | Source table and operation proof
         in: body
@@ -9097,10 +9108,10 @@ paths:
       consumes:
       - application/json
       description: 仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时复核原权限、字段及保护事实，服务端核对 Catalog
-        当前结构。显式选列或聚合需要运行时声明对应能力，过滤组总数不得超过运行时声明的上限。 | Only the nominated runtime may
-        redeem after a fresh authorization, protection and field check against Meta
-        and the live Catalog. Require support for the requested projection or aggregation
-        and sufficient capacity for every filter group.
+        当前结构。显式选列或聚合需要运行时声明对应能力，过滤组数和分组键数分别不得超过运行时声明的上限。 | Only the nominated runtime
+        may redeem after a fresh authorization, protection and field check against
+        Meta and the live Catalog. Require support for the requested projection or
+        aggregation and independent capacity for all filter groups and grouping keys.
       parameters:
       - description: 本次执行的引用 | Execution-bound reference
         in: body

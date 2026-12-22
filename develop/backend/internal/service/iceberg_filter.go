@@ -137,9 +137,24 @@ func (s *icebergStatement) matchesFilter(table *models.IcebergQueryTable) bool {
 	if f == nil {
 		return len(s.filter) == 0
 	}
-	fields := make([]datatype.IcebergReadField, len(f.Groups))
-	for i, g := range f.Groups {
-		fields[i] = g.Field
+	// Aggregates freeze the entire source. Rebind hidden conditions by
+	// SQL name against it, never against the predicate's own claimed ID.
+	fields := make([]datatype.IcebergReadField, len(s.filter))
+	if table.Aggregate != nil {
+		byName := make(map[string]datatype.IcebergReadField, len(table.SourceFields))
+		for _, field := range table.SourceFields {
+			byName[field.Name] = field
+		}
+		for i, group := range s.filter {
+			fields[i] = byName[group.name]
+		}
+	} else {
+		if len(fields) != len(f.Groups) {
+			return false
+		}
+		for i, g := range f.Groups {
+			fields[i] = g.Field
+		}
 	}
 	rebound, err := s.bindFilter(table.TableUUID, fields)
 	return err == nil && reflect.DeepEqual(f, rebound)
