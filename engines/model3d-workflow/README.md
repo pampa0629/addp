@@ -283,28 +283,22 @@ SKP 继续使用固定 OpenSKP 1.3.0 的唯一实例化 GLB 路线；`skp_depend
 
 VFF 的材质身份由 `skp_materials.validate_vff_material_bindings` 在固定 SDK 解析后、GLB 写出前复核：原始登记中的重复 ID、XML 重名、名称/目录冲突、缺失绑定，以及全部定义与根节点的正背面和实例悬空引用均明确失败；SDK 绑定结果必须与唯一源候选一致。XML 名和目录名不同但唯一可定位、多个 ID 指向同一材质、没有显式材质的默认面仍允许。该校验复用固定 SDK 的记录边界，不修改其五份源码修正或 RECORD，不解释未知模型/资源语义，也不开放新精确组成授权。现有 Model3D 标准入口覆盖原反例、合法控制和旧产物保留；产品镜像的同一验证脚本增加三项实际拒绝及旧 GLB 保留 smoke，不新增测试入口或服务。
 
-标准目标通过 `MODEL3D_WORKFLOW_PYTHON` 指定测试解释器。已准备本页原生 Python 3.12 环境时，可显式传入 `MODEL3D_WORKFLOW_PYTHON=engines/model3d-workflow/venv/bin/python`；同一变量也可传给 `make test-module MODULE=engines`。
+`MODEL3D_WORKFLOW_PYTHON` 可为本页测试或 `make test-module MODULE=engines` 指定原生 Python 3.12（如 `engines/model3d-workflow/venv/bin/python`）。`make test-dev-lifecycle` 核开发生命周期，`make test-manager-online-runner` 和 `make test-online-runner` 核编排。
 
-确定性测试由 `make test-model3d-workflow` 自动发现；开发生命周期由 `make test-dev-lifecycle` 验证。产品镜像使用上面的根构建入口，Manager Hosted 与编排回归使用 `make test-manager-online-runner` 和 `make test-online-runner`。
+**产品构建**　Product binary build CI 按变更选镜像。最终 Runtime 用真实 Blender 核静态 GLB、贴图及默认米与手选毫米的 1000 倍比例。统一核源文件不变、失败保留旧产物。网格按世界坐标、三角面、节点实例、材质和实际 UV／贴图核验，允许语义等价的顶点合并。
 
-现有 Product binary build CI 会按受影响路径选择 Model3D 镜像，构建后用真实 Blender 检查静态 GLB、贴图、默认米与手选毫米的 1000 倍比例、源文件不变及失败时旧产物保留。此检查不代替真实业务源、Manager 页面与 Monitor 的 T4 验收。
+**FBX**　只收 `binary7400_static_untextured`，唯一主文件 ≤64 MiB，所有网格和图层索引有效，无 Texture、Video、外部引用、动画、蒙皮或形变。ASCII、其他版本和越界声明拒绝。Common 与 Runtime 独立执行 [共同语料](../../common/format/plugins/fbx/testdata/composition-cases.json)。Common 不判授权。Runtime 核 `file/fbx` 计划，只把通过校验的同字节私有快照交 Assimp。禁止换源、修复或改用其他转换器。
 
-产品构建的最终 Runtime 转换检查覆盖 FBX／OBJ 静态网格。FBX 首期仅支持 `binary7400_static_untextured`：主文件不超过 64 MiB，完整证明无 Texture／Video／外部引用、动画、蒙皮或形变；所有网格和图层索引必须有效。Common 格式插件与 Runtime 分别在各自读取边界执行同一 profile，并消费 `common/format/plugins/fbx/testdata/composition-cases.json` 的共同正反例。Common 只读取绑定的唯一主文件，不裁决授权；Runtime 要求 `file/fbx` 访问计划，校验后交给 Assimp 的是同字节私有快照，源后续变化不会替换已验证输入。ASCII、其他版本及越界声明明确拒绝，不增加转换器或修复源文件的旁路。
+FBX 正向夹具 `tests/fixtures/mesh/static-two-triangles.fbx` 为 ADDP 自建的两个静态三角形，13740 字节，SHA-256 `7d585849dadf512d973a0262bd1ef9bc6e1d105b15596e99b50cdb864d06ef30`。制作时从自建 OBJ／MTL 经绑定的 Assimp 5.2.5 导出，再为自有夹具编写 Binary 7400 framing、明确米单位及不透明材质，移除未使用的空图层声明；这只用于夹具制作，产品运行不修改 FBX 源。两个三角形世界坐标分别为 `(0,0,0),(2,0,0),(0,3,1)` 与 `(4,0,0),(6,0,0),(4,3,1)`，Y 向上，材质 RGBA 为 `(0.2,0.4,0.8,1)`。原 Assimp `v5.4.3` 的 `box.fbx`（SHA-256 `ad2d79fe89d4d646bc7930dc952eb28e69976a321b387bf7851ecd3f37e667f8`，原许可保留于 `LICENSE-assimp.txt`）缺少颜色索引，保留为转换前拒绝并保留旧成果的反例。共同语料还保留 Three.js `vCube.fbx` 与原始 `LICENSE-three.txt`，验证合法的索引颜色／法线／UV。OBJ 继续使用自建三角形及漫反射 PNG。构建另核颜色和不透明度。
 
-FBX 正向夹具 `tests/fixtures/mesh/static-two-triangles.fbx` 为 ADDP 自建的两个静态三角形，13740 字节，SHA-256 `7d585849dadf512d973a0262bd1ef9bc6e1d105b15596e99b50cdb864d06ef30`。制作时从自建 OBJ／MTL 经绑定的 Assimp 5.2.5 导出，再为自有夹具编写 Binary 7400 framing、明确米单位及不透明材质，移除未使用的空图层声明；这只用于夹具制作，产品运行不修改 FBX 源。两个三角形世界坐标分别为 `(0,0,0),(2,0,0),(0,3,1)` 与 `(4,0,0),(6,0,0),(4,3,1)`，Y 向上，材质 RGBA 为 `(0.2,0.4,0.8,1)`。原 Assimp `v5.4.3` 的 `box.fbx`（SHA-256 `ad2d79fe89d4d646bc7930dc952eb28e69976a321b387bf7851ecd3f37e667f8`，原许可保留于 `LICENSE-assimp.txt`）缺少颜色索引，保留为转换前拒绝并保留旧成果的反例。共同语料还保留 Three.js `vCube.fbx` 与原始 `LICENSE-three.txt`，验证合法的索引颜色／法线／UV。OBJ 继续使用自建三角形及漫反射 PNG。构建检查比较完整三角形、节点实例、材质颜色／不透明度、源字节及失败保留；不等于三引擎 Manager Hosted 已验收。
+**OBJ**　FTP／NFS／MinIO 按 Go 格式层的精确组成校验。以 `.obj` 为入口，每行 `mtllib` 的全部余部为一个文件名。MTL 同目录，可多份，读取前核总预算。PNG／JPEG 可在子目录。用目录描述符和 no-follow/nonblock 只开明确依赖，拒绝软链、FIFO、大小写错误和越界，不按 basename 回退。沿 `validate_source` 和 Assimp → GLB 发布，声明贴图却未输出时拒绝。复杂材质仍限基本静态检查。
 
-OBJ 的 FTP/NFS/MinIO 精确组成路线与 Go 格式层使用同一语义：OBJ 必须以 `.obj` 为实际入口，每行 `mtllib` 的整行余部是一个原始文件名；首期一个或多个 MTL 必须位于 OBJ 同目录，PNG/JPEG 可位于子目录。Runtime 只打开明确依赖，目录描述符和 no-follow/nonblock 约束拒绝软链接、FIFO、错大小写和越界；MTL 合计预算在读取内容前核对，不使用同 basename 材质库或贴图兜底。旧的按空格拆分材质库校验已删除，OBJ 复用 `validate_source` 与同一 Assimp→GLB 发布主路径。声明贴图而转换器输出无贴图时拒绝发布；复杂材质仍受现有 GLB 基本静态门禁限制。
+`obj_to_glb` 探针用两份带空格的同目录 MTL 和两个子目录下同名异色 PNG。核两面几何、UV、材质对应的 PNG 原字节和像元。嵌套 MTL、缺图或越界须在调用转换器前拒绝。
 
-产品构建还必须通过两份带空格名称的同目录 MTL、两个子目录中同 basename 异色 PNG 的正式 `obj_to_glb` 探针：核对两面几何、UV、材质对应的实际 PNG 原字节和像元、源文件不变，以及嵌套 MTL／缺图／越界在调用转换器前拒绝并保留旧产物。该构建验证与 Hosted 真实认证、源授权、缓存和退出清理分别认定；不把本机构建或源校验单元测试记为跨模块 T4。
-
-FBX／OBJ 构建检查比较源角点坐标、三角面、UV 与实际贴图像素，允许语义等价的顶点合并，不把上游导入器测试中的顶点数直接作为 GLB 存储要求。Linux ARM64 构建、Linux x86_64 产品链路与 Manager 页面验收分别认定。
-
-同一产品构建运行文件存在性回归，模拟 `stat()` 失败但输出结构残留普通文件标志，并核对真实文件、目录及缺失路径；最终 Runtime 使用真实 Assimp 反复转换带相对 PNG 引用的 3DS，核对几何、UV、内嵌像素、源文件不变和失败时旧产物保留。原有 FBX／OBJ／OSGB／SKP／MAX 检查继续执行。Linux amd64 的 Manager 页面与对象存储完整链路仍由原 Hosted suite 验收，构建检查不能替代 T4。
+**3DS 与文件判定**　模拟 `stat()` 失败但输出结构残留普通文件标志，并核真实文件、目录及缺失路径。最终 Runtime 经真实 Assimp 反复转换带相对 PNG 的 3DS，检查几何、UV 和内嵌像素。保留 OSGB 等原检查。
 
 MAX 的跨模块验收沿既有 `manager-internal-artifact-lineage`，核对源授权、单位与 bitmap 映射、转换结果、缓存、血缘和零残留清理。专用 Business MinIO 夹具、完整断言及标准入口统一见[Manager MAX Hosted 场景](../../docs/spec/testing/scenarios/Manager文件与预览.md#max-模型-hosted-验收)，实际通过范围按固定版本证据认定。
 
-SKP 真实解析与转换回归自动进入同一 `make test-model3d-workflow`：自建 SKP 包含共享组件和内嵌贴图，验证米制尺寸、Y 上轴、实例共享、实际贴图像素、源文件不变，以及隐藏内容／损坏输入拒绝和旧产物保留。上面的标准产品构建入口还在生产 Runtime 镜像内生成并转换 SKP，检查 GLB 与米制尺寸。原生构建、NFS 本机页面与 S3／Hosted 的结果分别见[测试与验收规范的证据索引](../../docs/spec/testing/验收证据索引.md#addp-验收证据索引)，不以某一环境通过替代其他环境的验收。
+**SKP**　`make test-model3d-workflow` 以自建共享组件及内嵌贴图核米制尺寸、Y 上轴、实例共享、像素、隐藏及损坏输入拒绝。生产 Runtime 另生成并转换 SKP，核 GLB 和米制尺寸。
 
-本机原生转换、产品镜像构建和 Hosted Manager T4 分别验证，历史源码、产物身份、覆盖范围及限制统一见[测试与验收规范的证据索引](../../docs/spec/testing/验收证据索引.md#addp-验收证据索引)。本机页面成功不替代产品镜像或 Hosted 结果，后续成功也不自动证明早期未归因故障已修复。
-
-Converter 单独镜像或与既有 Runtime 依赖的组合验证，不代表完整新 Runtime 镜像通过；失败、超时或下载阻断的轮次不计通过。各环境和源码下的最终验收证据以索引记录为准。
+**结果认定**　[测试与验收规范的证据索引](../../docs/spec/testing/验收证据索引.md#addp-验收证据索引)分列本机原生、NFS 页面、Linux arm64／amd64 镜像及 S3／Hosted。仅 Converter 或组合依赖通过，不证明完整新 Runtime 镜像可用。Manager 页面、真实三引擎认证与源授权、对象存储、缓存、Monitor 和退出清理须单独验证。失败、超时及下载阻断不算通过，后续成功不解释早期未知故障。

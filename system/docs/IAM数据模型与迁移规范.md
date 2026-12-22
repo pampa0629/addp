@@ -1,7 +1,5 @@
 # System IAM 数据模型与迁移规范
 
-更新日期：2026-10-31
-
 状态：System 模块正式实现规范。本文定义已投入运行的 IAM PostgreSQL 模型、事务边界、迁移路径和安全约束。
 
 租户功能权限收敛：Role Assignment 只支持 Platform / Tenant，租户角色与分配请求不接收组织范围字段。旧部门／项目组分配先保留完整审计再退役，不升格为租户授权；范围目录、AuthContext 与数据库约束同步收敛。部门、项目组、部门层级、账号与全部组织成员关系保持原事实，源数据 Grant 与 Catalog 业务授权不在此次 IAM 收敛中改写。
@@ -27,21 +25,22 @@ PostgreSQL 359 和 MySQL 授权目录 20 为 `engine_access_grants` 增加可空
 
 ## 持续节点 Grant 与源 Deny 退役（2026-11-02）
 
-MinIO 扩展（2026-11-04）：000270 只扩展现有节点路径约束和引擎 profile guard，允许 bucket／普通 prefix 的 metadata_read、read 与显式递归；当时服务根只导航。000295 扩展同一约束和引擎 profile guard，允许签发递归服务根授权；不改写任何存量 Grant。既有 Grant、期限、撤销与审计不改写。Meta 使用已有最小身份机器权限核对；整体容器继续为精确 DataItem。节点范围不能把仅元数据边界升级为可读内容边界。
+`000270` 扩展既有路径约束与引擎 profile guard，允许 MinIO bucket／普通 prefix。`000295` 再开放递归服务根。均沿最小身份机器权限核验，不改历史 Grant、期限、撤销或审计。整体容器仍走精确 DataItem，节点授权不把元数据边界升级为内容读取。
 
 FileGDB 精确源表授权（实施中）：沿用 `execution_authorizations.source_read_scope`，新增只用于 Manager 发起、Transfer 执行的 `filegdb_source`。范围冻结完整执行配置摘要、PostGIS／MySQL 原生单表的身份及边界摘要、引擎版本。签发要求同一用户的精确待执行任务、现有两项 Manager 功能权限和当前源 Grant。消费只允许固定 Transfer Runtime 的当前租约，重新读取 Meta 和源规则后返回同版本的受控源引擎连接。既有通用引擎访问接口拒绝消费此授权。数据库迁移不改写已有授权、角色或 Grant。实际 Manager 派发、下载和 Hosted 验收分别登记。
 
-状态：持续节点主路径、最小节点事实及前向迁移已实现并通过本地 PG T2。MinIO bucket／prefix 的 ENVI→Manager 实际读取、未来新项、撤权、自然到期和清理，已在 `516822366` 的独立 Hosted 通过，见[限定正式证据](../../docs/spec/testing/evidence/资源读取与预览历史证据.md#envi-双文件读取与-cog-hosted-t4)。本次不代表其他格式、引擎节点或授权表单全流程均已取得真实闭环；其余范围按各自证据登记，旧版本验证不能替代本节新模型。
+**持久模型**　`engine_access_grants` 同表保存精确项和持续节点，不建目录 ACL。`000266` 首期仅 PG 根／schema，后续按上文逐引擎扩展。Deny 退役、并发去重与升级校验见[源读取规则与退役迁移](#源读取规则与退役迁移)。
 
-- 使用同一 `engine_access_grants` 承载精确 DataItem 与持续节点范围，节点不是 DataItem，不新增独立目录 ACL 表。节点范围绑定 Tenant、Engine、类型化路径及显式递归选项；非递归只覆盖直属项，递归覆盖后代，期限内当前及以后新识别项均可命中，不逐项复制 Grant。
-- 接收方仍为账号、部门、项目组，动作仍为 `metadata_read`／`read`。来源取并集，`read` 包含必要元数据；节点与数据项、个人与组织的独立来源可重叠，撤销只终止指定来源。范围／递归／动作／接收方修改须先撤销再新命令，不原地扩大。
-- 源数据显式 Deny 及建立／解除 Permission、角色关联、路由、数据表和裁决分支统一退役；迁移清理旧源 Deny，不伪装成 Grant 撤销、不修改功能权限或 Security 保护。IAM 权限发布历史与通用审计保留，现有用户不自动补权。
-- System Runtime 通过统一 Meta Client 核验真实节点；独立最小只读节点身份事实 Permission 只授予运行身份，返回租户、引擎、完整类型化路径及存在状态，不返回内容、统计或完整属性。普通账号不能调用机器端点，网页不能自报节点即视为可信。
-- 用户已确认最小子节点身份分页，复用同一机器 Permission。Meta 只返回直接 server／schema 节点存在事实；System `/engines/{id}/authorization-nodes/query` 经当前人员授权读取功能与引擎管理范围保护，不返回叶子、内容或技术属性。页面按层浏览无需加载节点全部数据项；签发不复用导航缓存。
-- 同一直接 Grant API 的节点变体使用真实 `catalog_path` 与显式布尔 `node_recursive`，不提交数据项指纹或摘要；精确数据项变体不携带 `node_recursive`，继续提交指纹及预期摘要。存储以 nullable `node_recursive` 区分目标，非空时只准 PG 节点，节点目标不接受文件组成或 whole。两个变体严格互斥，没有旧协议回退。
-- 节点范围匹配只使用经过 Meta 当前事实核验的 DataItem 完整边界和类型化路径，同引擎、段语义及距离同时匹配，不能用文本前缀。首次实现 PG 根／schema；其他引擎不因共享类型存在即自动准入。
-- 当前列表解释覆盖来源，历史记录保持原签发目标；不把一条节点 Grant 展成伪造叶子历史。撤销、到期、组织退出后按下一次正式校验的当前有效来源裁决，既有模块经同一 System 入口消费。
-- 迁移、本地 T1／PostgreSQL T2、共享 client／协议守卫、System 前端与 Console、原 PG T4 必须同步；旧 Deny 断言改为默认拒绝、来源并集、独立撤销、自然到期、未来新项与兄弟／跨范围拒绝。新真实结果取得前不得宣称闭环。
+| 目标 | 直接 Grant 请求与覆盖 |
+|---|---|
+| 精确 DataItem | 指纹、边界及预期摘要，不传 `node_recursive`。批量选节点仅冻结当时的叶子。 |
+| 持续节点 | 真实 `catalog_path` 和显式布尔 `node_recursive`，禁指纹、摘要、文件组成或 whole。非递归限直属项，递归含后代，有效期内新识别项也可命中。 |
+
+两种请求严格互斥。System Runtime 经统一 Meta Client 与专用只读机器 Permission 核 Tenant、Engine、完整类型化路径和存在状态。按当前 DataItem 边界、路径段及距离匹配，禁文本前缀、网页自报或导航缓存。`/engines/{id}/authorization-nodes/query` 另核人员读取权限及引擎管理范围。分页只取直接 server／schema 节点事实，不返叶子、统计、内容或技术属性。人员不得直调机器端点。
+
+当前列表解释覆盖来源，历史只记原签发目标，不展开为叶子授权。改范围、递归、动作或接收方须撤销后新签。组织退出、到期和撤销均在下次正式校验按剩余来源裁决。
+
+**验收**　主路径、最小节点事实及前向迁移通过本地 PG T2。`516822366` 的[限定正式证据](../../docs/spec/testing/evidence/资源读取与预览历史证据.md#envi-双文件读取与-cog-hosted-t4)仅覆盖 MinIO bucket／prefix、ENVI → Manager 实读、未来新项、撤权、到期及清理。共享 Client、协议守卫、System 前端、Console、PG T4 各自核验，不能外推至其他格式、引擎或完整授权表单。
 
 ## 直接授权简化（2026-10-31）
 
@@ -69,9 +68,15 @@ System 的既有 Manager 文件组成校验和执行授权数据库触发器接�
 
 前向迁移 000275 在同一 EA 增加可空 `develop_file_business_deadline`，不是新的授权实体。仅同一真实 running 执行的首次精确读取可将其从空值封存为原 StartedAt＋预算及更早授权／资格上限；数据库禁止清空、修改或跨用途赋值，既有 Scope 和 EA 到期不改写。pending 不写截止。短租约与机器 Token 只约束本次 `expires_at`，续租不能修改已封存的 `business_deadline`。当前源／人员资格每次仍需复核，不能消费旧观察作为 Allow。验证复用既有 `--package iam --test develop-file-authorization` 和 migration 完整 Runner 门禁，不新增实际角色或 Grant。
 
-Owner 事实读取的 `develop.file_execution.read` 仅登记为 Tenant、不可定制／委托的低风险 Permission 定义；迁移 000274 不写 Role Permission、Role Assignment、资源 Grant，不推进现有主体授权版本或撤销 Token。新增目录项本身不赋予 System 服务读取资格。目录／权限关系前后不变由 `make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package migration --test develop-file-definition"` 验证。原 000274 的定义边界和历史校验保持不变。后续 000291 向既有 `tenant.system_runtime` 发布这一项 Permission，复用原服务成员关系／角色分配，不给人员或其他服务增权；现有触发器推进受影响机器主体授权版本，并撤销其旧 Token Family。新租户沿原角色初始化自动取得同一资格。标准定向验证为 `make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package migration --test develop-file-runtime"` 与 `--package api --test develop-file-runtime`，并纳入原默认 migration／API 门禁。真实 OAuth 和共享路由守卫证明机器读取资格，Develop Owner 本地事实读写由其原标准门禁证明；真实跨模块 T4 仍另行确认。
+**私有文件机器权限**　两项均为 Tenant 低风险 Permission，禁止定制、委托。发布到既有机器角色时复用成员关系和分配，不新增 Assignment、人员权限、其他服务权限或数据 Grant。Role Permission 触发器推进受影响机器授权版本并撤旧 Token Family，新租户走角色初始化。
 
-000293 正式发布既有私有文件入口契约 `system.workflow_private_files.execute`：只定义 Tenant 低风险、不可定制/委托的 Permission，并绑定既有 `tenant.develop_runtime`。不新建 Assignment、User 权限或数据 Grant。复用 Role Permission 授权版本触发器，并撤旧机器 Token Family；新 Tenant 复用正式初始化。标准入口 `make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package migration --test workflow-private-files"` 与 `--package api --test workflow-private-files` 验证升级、真实 OAuth/AuthContext 和实际 Python Runtime 守卫；默认 migration/API 门禁自动发现。Python 守卫验证只操作测试请求，不计算业务或部署 Runtime。标准入口默认复用 `engines/geopython-workflow/venv/bin/python`，也可用测试变量 `ADDP_WORKFLOW_PRIVATE_FILES_PYTHON` 指定独立解释器；该解释器仅需 `common-python` 与 `scripts/test/workflow-private-files-auth-requirements.txt`，不需要 GDAL／GeoPandas。CI 同步准备这一最小环境；所选集成测试缺少解释器、依赖或真实 PASS 一律失败，不以 Skip 计通过。
+| 迁移 | 生效范围 | `--test` |
+|---|---|---|
+| 000274 | 只登记 Owner 事实读取 `develop.file_execution.read`，不写 Role Permission、不赋 System 读取权、不升版撤令牌。保留原定义校验。 | `develop-file-definition`（仅 migration） |
+| 000291 | 将该读取权限发布给 `tenant.system_runtime`，真实 OAuth 与共享路由守卫验机器资格。Develop 本地事实读写另走 Owner 门禁，跨模块 T4 待验。 | `develop-file-runtime` |
+| 000293 | `system.workflow_private_files.execute` 绑定 `tenant.develop_runtime`，验升级、真实 OAuth/AuthContext 和 Python Runtime 守卫。只处理测试请求，不部署 Runtime 或计算业务。 | `workflow-private-files` |
+
+定向用 `make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package migration --test develop-file-definition"`，按表替换测试名。两项发布还须以 `--package api` 验证，均纳入默认 migration／API 门禁。Python 默认 `engines/geopython-workflow/venv/bin/python`，可用 `ADDP_WORKFLOW_PRIVATE_FILES_PYTHON` 指定。与 CI 一样只需 `common-python` 和 `scripts/test/workflow-private-files-auth-requirements.txt`，无需 GDAL／GeoPandas。已选测试缺解释器、依赖或真实 PASS 均失败。
 
 ## 一、事实边界
 
@@ -256,7 +261,6 @@ Role、Assignment、Membership、组织关系或 Principal 状态变化时，数
 
 完整 `binding` 同时绑定原操作人的 User Principal、Tenant Membership 和授权版本，以十进制字符串保留 bigint 精度，不保存 User Token 或 Role／Permission／责任副本。首次受理通过 IAM Repository 的事务内 `LockUserAuthorizationSource` 按 Principal → Membership → Tenant 取得共享行锁，再进入请求和目标边界；核验当前对象类型、状态、成员身份范围、授权版本和有效期，业务核验后重新检查数据库墙钟。共享锁既阻止 IAM 状态修改，又兼容审计外键引用检查，避免身份写锁与目标锁的循环等待；原管理委派写事务不改用共享锁。原操作人失效不阻止同参历史核清或持久关闭，但不得据历史结果新建受理。此底线本身不证明这些字段确实来自该用户操作；正式消费者通过 Catalog 专用 owner 接口核对原操作人持久来源，并独立核验当前功能 Permission 与管理委派，不保存或透传 User Token。
 
-
 迁移 `000170_catalog_sharing_decision_permission` 随 Catalog 真实业务确认 API 发布独立 `catalog.sharing_decision.create`：仅 Tenant Scope、high risk、不可委托、允许租户定制。它只登记功能权限，不默认分配给内置管理员或任何 Role，不新增 Assignment 或数据 Grant、不修改已有主体授权版本。Catalog 仍须以该权限与当前业务负责人资格取交集；System 新受理消费者已接通，实际源数据规则尚未贯通。前向升级和重复执行由既有 System IAM PostgreSQL 门禁覆盖，不操作开发业务库的迁移状态。
 
 迁移 `000178_engine_access_fulfillment_handling` 随 System 当前 User 办理范围观察和 Catalog 人类候选摘要读取登记独立 `system.engine_access_fulfillment.create`：仅 Tenant Scope、high risk、不可委托、允许租户定制。没有默认 Role Permission、Assignment 或 Grant，不修改现有主体授权版本。业务确认权、编目权、管理委派或机器 `.execute` 都不能替代它；有效管理委派仍须另外核验。前向迁移与重复运行并入既有 `engine-access-coordination` PostgreSQL 分组和完整迁移门禁。该观察接口本身不是受理或内容授权入口；正式准备与首次受理另通过专用入口消费同一独立 Permission。
@@ -269,9 +273,9 @@ Role、Assignment、Membership、组织关系或 Principal 状态变化时，数
 
 ### 源读取规则与退役迁移
 
-源数据不再建立显式 Deny。有效账号、直接部门和项目组的精确／节点来源取并集；撤销仅作用于原签发范围及关系，最后一个有效来源消失后默认拒绝。元数据与内容读取动作保持独立，读取包含必要元数据；功能权限、引擎状态和 Security 保护继续独立核验。
+账号、直接部门、项目组的有效精确／节点 Grant 取并集。`read` 含必要元数据，`metadata_read` 不授内容。撤销仅终止指定来源，最后一项失效即默认拒绝。功能权限、引擎状态、Security 保护独立核验。
 
-迁移 `000266_node_source_grants_retire_denies` 增加 nullable `node_recursive` 和 PG 类型化范围匹配，精确数据项仍绑定原指纹和边界摘要，节点只接收真实节点路径及显式递归布尔。数据库约束拒绝混合字段、非 PG 节点和 Catalog 节点变体；并发关系去重包括原节点路径及递归语义，不混合节点与数据项、父子节点或不同动作。存量精确 Grant 及撤销、通用审计不改写，不复制新授权。源 Deny 及解除表、触发函数、HTTP 和裁决分支删除；旧 Permission 仅保留禁用发布历史，清理 Role Permission 关联并使相关会话失效。历史迁移是升级输入，不形成兼容 API。
+`000266_node_source_grants_retire_denies` 用 nullable `node_recursive` 区分目标。该版只准 PG 类型化节点，拒绝混合字段及 Catalog 节点变体。去重区分原路径、递归、动作、父子及目标类型。不改存量精确 Grant、撤销和通用审计，不自动补权。删除源 Deny 及解除表、触发函数、路由和裁决分支，不伪造撤销。禁用旧 Permission 并保留发布历史，清角色关联、使相关会话失效。后续扩展及请求见[持续节点](#持续节点-grant-与源-deny-退役2026-11-02)。
 
 本地前向迁移门禁核对旧精确 Grant 原样保留、退役对象确实消失、typed path 距离／相邻 schema 不越界，以及重复运行不改变历史。新的 PG T4 须分别证明节点未来项、来源并集、撤销、自然到期和失败清理；旧 Deny 验收不能替代。
 
@@ -506,7 +510,6 @@ Console 公开路由与 System standalone 路由使用同一模块内 path 和 q
 | [240：进程内核身份声明迁移](../../docs/guide/troubleshooting/数据库迁移.md#240-号进程内核身份声明迁移的定向恢复) | 精确 `(240, dirty)`；1—239 的文件名／SHA-256 逐条匹配且无 240 checksum 记录；旧声明 CHECK 已验证且定义未变，不可变触发器保持启用且函数未变。 | 串行化事务内锁定迁移状态、checksum 和实例表，仅将 `240/dirty` 恢复为 `239/clean`；不改声明行、约束、角色、权限或 checksum。 |
 
 任一前置事实不匹配即拒绝；四者均不得扩展为通用 dirty force、跳过版本或 checksum 改写能力。实际开发库恢复须由用户自行执行或取得本次明确授权。恢复后由唯一 Migration Runner 重跑对应迁移及后续版本，240 号保留专题中的全量重启要求。构建、隔离测试与只读现场核对不等于实际恢复，恢复成功也不等于后续迁移和业务验收通过。
-
 
 ## 十三、验证
 

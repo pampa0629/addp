@@ -1,6 +1,6 @@
 # ADDP 脚本：Online数据保护
 
-当前代码领域报告为 v46，沿 v45 分组三出口范围分别核对 Develop 当次结果与默认历史；浏览器为 v10、23 张必需图。最近完整通过的真实 Hosted 仍是 v44/v10（421da33a）；v45首轮已失败，v46一次复验因软件源DNS在业务前停止；此后另经确认的Run43140011471已进入业务，前六阶段通过，第七阶段在所选方式Transfer任务的执行授权签发403处停止，仍无完整领域／浏览器报告（0/23图）。原失败分别保留，旧版本通过不覆盖新断言。
+[v46／v10 固定版本实测](#分组实测范围)通过。按 v45 分组三出口范围区分 Develop 当次结果和默认历史，浏览器须有 23 张图。v44／v10（`421da33a`）不覆盖分组扩展。v45 断言失败、v46 软件源 DNS 阻断及签发与更新两次 403 均单列，后续成功只认对应源码。
 
 [返回脚本导航](../README.md) · [返回测试与发布入口](测试与发布入口.md#test---测试与发布门禁)
 
@@ -18,19 +18,18 @@
 
 ### Hosted 精确许可准备与清理
 
-2026-11-07 用户确认：为继续现有字段检索及脱敏验收，原普通消费 User 在 MongoDB `Outdoor.Persons`、MySQL `security_fixture.customers`、`security_fixture.bank_card_accounts` 三项上各保留独立 `metadata_read`，另补一项精确 `read`。六项仅存在于当次 disposable Hosted 环境，原七张 PostgreSQL `read` 范围、角色、功能 Permission 及原值审批不变。read 只解决源读取资格，不能绕过 Security 脱敏。正式“元数据查看权应允许搜索字段名”规则由「数据权限-性能优化」会话调整，本轮不能以持有read的成功替代metadata-only能力验收。
+2026-11-07 确认的六项许可仅限当次隔离 Hosted。普通消费 User 对 MongoDB `Outdoor.Persons` 和 MySQL `security_fixture.customers`、`security_fixture.bank_card_accounts` 各持独立 `metadata_read` 与 `read`。原七张 PG 表、角色、功能 Permission 和原值审批不变。`read` 不绕过脱敏，带 `read` 的成功不能证明仅元数据许可可搜字段名。
 
-独立准备账号沿既有扫描权限先 basic 识别两个引擎，再从 System 读取可信指纹／边界。先签发三项 metadata_read 并核对同一DataItem可见性，再逐项签发 read，核对当前用户固定Manager检索裁决的 content_readable 从false到true。不得更换账号、对父节点授权或扩大数据项范围。原v44字段高亮、算法／重启与v9浏览器断言保留，不以名称检索替代。
-
-每项写入前把 request_id、action、精确目标、身份及Run记录到0600私有 `security-record-grants.json`，包含未知写入结果。普通消费与浏览器不接收准备凭据。应用停止前，独立子进程重载私有凭据，按动作先撤销read并核对不可读，再撤销metadata_read并核对不可见；任一项失败仍尝试其余项，两类动作均尝试。初始化失败、场景失败、中断及正常结束都走此收尾，清理失败影响总结果。checkpoint仅允许同Run／主体、三目标×两动作的六条唯一请求，拒绝动作错配、重复、跨范围或丢失已签发关系。
-
-准备／清理回执改用 `addp.security-record-grant-fixture/v2`，文件为 `security-record-grant-preparation.json`、`security-record-grant-cleanup.json`；成功须三项read和三项metadata_read、pending为空、content_unreadable与metadata_hidden确认。新旧夹具回执不兼容，不将此前三项元数据许可通过当作六项通过。领域仍v44、浏览器仍v9；原两次Hosted失败保留，现有确定性门禁与真实T4分别认定。
+- **签发**　独立准备账号按原权限 basic 识别两个引擎，从 System 取可信指纹和边界。先验三项元数据许可及精确 DataItem 可见，再逐项授读，同一用户的 Manager 固定检索裁决 `content_readable` 须由 false 转 true。禁止扩大目标、改授父节点或换主体。保留 v44 字段高亮、算法／重启和浏览器 v9 断言，名称命中不足。
+- **追踪**　每次写前将 `request_id`、动作、目标、身份与 Run 记入私有 `0600 security-record-grants.json`，含结果未知的请求。checkpoint 限同 Run、同主体、三目标各两动作，拒绝重复、错配、越界和丢失已签关系。消费端与浏览器不接收准备凭据。
+- **清理**　所有退出路径（含初始化失败和中断）在停应用前由独立子进程重载凭据。先撤读验不可读，再撤元数据验不可见。单项失败仍尝试其余目标和动作，总结果记失败。
+- **回执**　`security-record-grant-preparation.json` 与 `security-record-grant-cleanup.json` 用 `addp.security-record-grant-fixture/v2`，核两类各三项、pending 为空、`content_unreadable` 和 `metadata_hidden`。不兼容旧三项回执。该变更沿用领域 v44／浏览器 v9，保留两次 Hosted 失败，确定性门禁与 T4 分判。
 
 ### 统一门禁与结果认定
 
 确定性入口为 `make test-security-online-runner`，由 `make test-online-runner` 与既有 Platform CI 覆盖；共享存储与 Provider 的 PostgreSQL／MySQL 门禁仍各自认定 T2。真实 HTTP／浏览器使用既有 `security-mysql-owner-protection` Hosted suite，由专门 CI 会话安排与回传。套件复用现有部署、账号、角色、产品接口与 CI 路线；各场景经用户确认的最小身份及精确许可范围仍是独立前提。
 
-确定性回归、协议单元格、旧版本结果与实际 T4 分开记录。本文没有新增或刷新运行证据，各新增断言原有的“未运行／待回传”状态仍保留；尤其 v27 不证明自然到期或其他出口、v30 不证明 v31 的新错误区分、v24 不证明 v25 的新增 runtime 单元格，v37可选默认参数、v38默认值修订及v39新默认续页范围仍待独立Hosted证据。未运行、失败、跳过或清理失败均不能计为通过，身份、敏感信息和清理要求继续按各主题执行。
+按源码分别认定确定性、协议、真实 HTTP 与浏览器。v24 不含 v25 新 runtime，v27 不证自然到期或其他出口，v30 不证 v31 新错误。v37–v39 原轮无独立 Hosted 结果，后续覆盖见[v44 实测](#v44-实测范围)和[v46 实测](#分组实测范围)。未执行、跳过、失败或清理失败均不算通过。
 
 ## Transfer 保护与原值访问
 
@@ -114,8 +113,11 @@ Hosted `security-mysql-owner-protection` 报告 v23 的 `bank_card_metadata.deve
 
 `protection_not_yet_valid` 是现有协议防御状态，产品没有保护开始时间的设置入口，不为验收新增该配置或更改宿主机／进程时钟。通过既有 `make test-common-postgres` 自动发现的真实 PostgreSQL 用例，用协议显式时间参数安装未来投影、重新 Open 后在当前时间拒绝准备，并验证执行诊断持久化／安全观察和无结果，再由正常的新修订恢复掩码输出；仅记 T2，不冒称完整 HTTP／浏览器 T4。上述扩展实际运行前均不得计为通过，原 v23 的通过范围保持。
 
-
 ## Service 角色方式撤销后的旧游标
+
+**v34–v41 共用条件**　按[统一门禁与结果认定](#统一门禁与结果认定)验证实际派发、报告字段、资源计数以及删除派发／报告后的拒绝。版本号对应首次引入断言的领域报告，浏览器保持 v9。各轮沿同一套件，不增加部署或权限。服务创建即登记 ID，成功、失败、中断均逐一删除并核 404，一项失败仍清其他项。共享 Policy 由原生命周期撤销。
+
+SQL 只持久化声明、发布默认值和选择，不造 Meta Source，不回写调用值。报告只记服务与字段身份、保护结果哈希、游标摘要、拒绝与恢复事实，禁参数实值、源值、CSV 正文、完整游标和凭据。
 
 SQL角色服务定义检查分别验证：快照没有单一Meta Source、SQL文本与发布请求一致、`named_parameters` 与发布的参数数组完全一致。无命名参数的管理DTO仍必须返回 `[]`，不接受null或省略成员；不得把三项检查合并为“伪造来源或SQL改变”，也不在夹具中把null兜底成空数组。Service统一DTO转换边界负责保留已声明数组形状，不改变SQL、实际绑定、保护方式或来源快照。
 
@@ -133,7 +135,7 @@ SQL角色服务定义检查分别验证：快照没有单一Meta Source、SQL文
 
 成功及拒绝响应严格验证单个 `Cache-Control: no-store`；报告只保存行数、结构、CSV 哈希、游标哈希／长度、角色观察和策略／定义／投影修订，不归档原值、CSV 正文、完整游标或令牌。本人角色、Membership、授权版本和默认 Baseline 保持；不做角色资格或原值／源授权变更。新 SQL 场景增加一个受控 Service 的创建／删除计数，政策修订保留为隔离 Infra 内审计事实，成功、失败及中断仍按捕获 ID 撤销 Policy、删除服务并确认 404。Console 浏览器 v9 及原有图片数量与边界不变。
 
-确定性入口仍为 `make test-security-online-runner`，CI 自动登记必须同时约束 v34、SQL 场景派发及报告字段，不能仅新增未执行函数。本文约定的是新增断言，不表示 v34 已实际执行通过；既有本地 MySQL Persons 的十二项／六份 CSV 证据见 [Service 本地 SQL 验收](../../service/docs/testing/查询与要素协议.md#sql-单表角色方式本地验收2026-11-03)，不能替代隔离合成来源的新 Hosted/T4。CI 仍由专门会话跟进，不自行派发、查询、重跑或设置定时。
+[Service 本地 SQL 验收](../../service/docs/testing/查询与要素协议.md#sql-单表角色方式本地验收2026-11-03)的 MySQL Persons 十二项／六份 CSV 不覆盖隔离合成源。
 
 ### v35：SQL 输入命名参数与游标绑定
 
@@ -143,7 +145,7 @@ SQL角色服务定义检查分别验证：快照没有单一Meta Source、SQL文
 
 边界检查分别在初始默认、角色方式有效及显式移除后恢复默认阶段执行；方式撤销后的续读与无游标拒绝继续使用合法且不变的参数，避免用参数错误冒充保护拒绝。前后定义、命名参数声明、当前用户角色及默认 Baseline 保持；成功、失败或中断沿同一捕获 ID 撤销 Policy、删除本轮服务并确认 404。只增加一个私有 Service 的创建／删除计数，不新增账号、权限、引擎或部署，不归档参数取值、游标、令牌、原值或 CSV 正文。
 
-该阶段报告为 v35（现由 v42 接续），CI 登记必须约束新增场景的派发／报告、参数边界事实及服务计数。确定性门禁沿 `make test-security-online-runner`，不新增测试入口或工作流；实际 v35 Hosted/T4 尚未运行，仍由专门 CI 会话跟进。本切片只验证一个必填整数 SQL 输入，不扩展为全部参数类型、可选默认值、原值授权或角色资格变更的运行证据。
+v35 只验证必填整数，登记须核参数边界及服务计数。未覆盖其他类型、可选默认、原值授权或资格变化。
 
 ### v36：SQL 角色资格撤销与自然到期
 
@@ -151,7 +153,7 @@ SQL角色服务定义检查分别验证：快照没有单一Meta Source、SQL文
 
 失效前两个服务分别完成4/1两页JSON/CSV正向对照；失效后保持各自服务定义、选择、Policy及保护投影不变，SQL旧游标及新请求的JSON/CSV均须精确403/`query_protection_roles_unavailable`，只有错误、JSON错误类型及单个no-store，不接受401、409或400。主动撤销仍先证明旧令牌401、正式重登同一普通User后资格403；自然到期仍保持同一有效会话、授权版本和主功能Permission，仅资格active/expired，不重登、续期、撤销或修改时钟。显式移除选择后两个服务分别恢复默认五行JSON/CSV。
 
-SQL定义只保存声明，不伪造Meta Source，不持久化调用值。报告记录SQL独立服务ID、字段、受控结果哈希、游标摘要、精确拒绝和恢复；不保存凭据、游标全文、CSV或源值。两个新增Service均立即捕获ID，任何失败或中断都逐一删除并核对404，即使一项清理失败仍尝试其他清理；同一Policy仅由原生命周期撤销。资源总计增加2。该阶段报告v36（现由v42接续），原浏览器v9不扩展；沿现有Makefile入口及CI自动登记，无新增工作流。本文为断言合同，v36实际Hosted/T4未运行，CI仍由专门会话跟进。
+v36 资源计数增加两项 Service，SQL 摘要单列。原生与 SQL 路径共用一次资格变化，分别判定。
 
 ### v37：可选默认参数的保护与游标
 
@@ -159,13 +161,13 @@ SQL定义只保存声明，不伪造Meta Source，不持久化调用值。报告
 
 在默认保护、角色全遮盖、恢复默认三个阶段，分别验证省略整个parameters成员、空参数映射、显式默认值和合法改值。省略与显式默认值的两页JSON／CSV须返回同样行／列及CSV字节；由省略参数产生的游标可带显式默认值续读，由显式默认值产生的游标也可省略参数续读，服务版本保持。改为另一合法值须真实筛选出不同ID，拿旧游标改值则精确400/`invalid_structured_query`、无结果、JSON错误类型、单个no-store。显式null、布尔、对象、空字符串及未声明参数同样拒绝，不能把显式null当作未传而套默认值。
 
-服务定义中保存的是发布默认值，不是本次调用值；任意读取后声明、默认值、SQL及保存选择均不变，不伪造Meta Source。方式撤销后，省略和显式默认值的新查询及旧游标JSON／CSV都精确409/`query_protection_choice_invalid`，不能用400参数错误替代保护拒绝，也不静默默认恢复。主动移除角色选择后恢复初始默认CSV。新增一个私有Service的创建／删除计数，当前唯一报告v37，浏览器v9保持；报告不归档运行参数取值、源值、CSV正文、游标全文或凭据。确定性入口及CI登记沿已有Makefile，不新增工作流。此为验收合同，不表示新增Hosted/T4已运行，仍由专门CI会话跟进。
+v37 增一项私有 Service。方式撤销后，省略与显式默认值的新查询、旧游标在 JSON／CSV 下均须 `409/query_protection_choice_invalid`。400 和静默默认均不合格。主动移除后须恢复初始默认 CSV。
 
 ### v38：发布默认值修订与旧游标拒绝
 
 沿[正式默认值修改入口](../../service/docs/architecture/查询发布与执行.md#已发布-sql-参数默认值修改)，在v37可选参数服务已完成角色撤销、主动清除及初始默认CSV恢复后，使用同一Service的版本PUT将minimum_id默认值从1改为2。定义必须持久化新默认并推进管理版本；SQL、来源、其他声明和空角色选择保持，运行查询不得反向写入默认。旧恢复游标在省略参数及显式旧默认1时，JSON／CSV都精确400/invalid_structured_query、无结果、JSON错误正文和单个no-store；显式旧值也拒绝以证明服务版本绑定，不能只验证改参数错误。
 
-新查询省略参数与显式新默认2的JSON／CSV均返回2～5行且CSV字节一致；新查询显式旧值1仍可正常分页1～5，所有输出继续按当前默认保护核对双别名、NULL及空单元格。服务依赖版本须变化；既有角色事实和Baseline复核仍执行。报告新增published_default_revision，沿原摘要规则，不保存凭据、源值、CSV正文或游标全文；不增加Service／Policy／角色／部署数量，领域唯一v38、浏览器仍v9，继续既有失败／中断精确清理。确定性反例覆盖默认未持久化、版本未变、SQL被改及旧游标放行。现有标准门禁和CI登记同步覆盖，`make test-security-online-runner`退出0（41／80／198／185／376项及登记CLI），所属171项通过；新增Hosted/T4尚未运行，仍由专门CI会话跟进，不把T1/T2/T3当作Hosted结果。
+新查询省略与显式默认 2 均返 2–5 行，CSV 字节一致。显式旧值 1 仍可分页 1–5。核双别名默认保护、NULL、空单元格、依赖版本变化、角色事实与 Baseline。报告加 `published_default_revision`，资源数不变。反例含默认未持久化、版本不变、SQL 被改、旧游标放行。Runner 退出 0（41／80／198／185／376 项及登记 CLI），所属 171 项通过。
 
 ### v39：新默认值游标的连续第二页
 
@@ -173,7 +175,7 @@ SQL定义只保存声明，不伪造Meta Source，不持久化调用值。报告
 
 本矩阵正向JSON／CSV及无游标四行参考共用既有读取与断言。CSV分页has-more和Service-version响应头必须各恰好一个，且与对应JSON一致；HTTP传输只额外保留这两个无凭据头的全部值，禁止采集完整游标或通用Header。新游标改int为1或改string下界为CUST-10003的JSON／CSV共四次请求须精确400/invalid_structured_query、无数据、JSON错误及单个no-store，不能替代旧版本拒绝。报告在published_default_revision下增加continuation_checks，仅保留计数、ID／CSV摘要、版本与布尔事实，不保存源值、CSV正文、完整游标或凭据。两方向第二页、四行参考、CSV分页头、拒绝状态／原因／缓存和失败／中断精确清理必须有确定性反例。
 
-领域唯一报告升级v39，浏览器仍v9、资源计数及领域／Infra清理边界不变。沿既有make test-security-online-runner及CI登记和删除派发／报告反例同步覆盖，不新增workflow或权限。新矩阵接入及确定性门禁不是Hosted通过；已有本地9项／9组JSON-CSV证据保留在Service测试专题，Hosted仍由专门CI会话跟进。
+v39 复用原服务。Service 本机 9 项／9 组 JSON-CSV 不替代 Hosted。
 
 ### v40：允许值列表内的默认修订与失败不变性
 
@@ -181,13 +183,13 @@ SQL定义只保存声明，不伪造Meta Source，不持久化调用值。报告
 
 合法int默认1→2前，正式版本PUT分别提交列表外int=3、列表外string=CUST-10002、合法int与非法string混合的部分更新，均须400/invalid_named_parameter_defaults、只含本地化error/error_code且无结果。每次GET完整定义须与更新前相同，不推进版本、不修改默认／允许值／标签；旧默认真实游标在这些失败后仍可正常返回最后一行JSON/CSV，版本及单个no-store、分页头保持。随后合法默认更新必须持久化且只改默认，v39的新旧游标拒绝、双方向续页、默认保护、CSV空单元格及精确清理全部继续执行；报告在published_default_revision中增加invalid_default_updates、unchanged_default_cursor及option_domains_preserved，不记录凭据／游标全文／源值。
 
-领域唯一v40、浏览器v9及14+task_ids资源计数保持，沿现有Runner与CI登记门禁，不新增部署或权限。Service标准PostgreSQL补选项保留、列表外失败不落库及失败后旧游标继续可用；Console已有默认编辑用例增中英文固定选项变体，不替代自由标量用例。确定性、受控浏览器、个人环境HTTP与Hosted分别记录；本轮Hosted仍由专门会话跟进，不计未运行通过。
+v40 保持 `14+task_ids`。Service PostgreSQL 核选项保留、非法值不落库及原游标可用。Console 新增中英文固定选项，保留自由标量回归。
 
 ### v41：字符串默认值修订后的保护与续页
 
 沿同一可选参数Service和[已发布默认值修改契约](../../service/docs/architecture/查询发布与执行.md#已发布-sql-参数默认值修改)，完成int默认修订后保持minimum_id=2，仅将minimum_code默认从CUST-10001改为列表内CUST-10003。修改前用显式新string值取得2行＋1行与单次3行参考；string的null、数字、布尔、空串、列表外值及混合部分非法更新均须400/invalid_named_parameter_defaults，完整定义、两个默认、选项与双语标签、版本不变，原int修订游标仍可续读。合法string更新只改变该默认及现有版本事实，原版本游标省略／显式原默认的JSON／CSV四次请求均400/invalid_structured_query、无结果、单个no-store。
 
-修订后省略和显式两默认值的新查询／双方向续页须与修订前显式新string参考相同，仍按独立源值核对两别名掩码、NULL／移除、CSV空单元格、逐页版本与has-more头；新查询显式旧string值仍返回原2～5行掩码结果。新游标改int或string合法选项的四次请求须明确拒绝；stale管理version更新须409/resource_version_conflict且定义不变。报告在published_default_revision中增加string_default_revision，不归档游标全文、凭据或源值；领域唯一v41，浏览器v9、14+task_ids资源计数及既有全部清理边界保持。不新增服务、Policy或部署，沿现有Service Go、PostgreSQL及Security Runner/CI登记门禁。该段是断言合同，实际结果分层记录，未运行的个人环境HTTP／Hosted不计通过。
+修订后省略和显式两默认值的新查询／双方向续页须与修订前显式新string参考相同，仍按独立源值核对两别名掩码、NULL／移除、CSV空单元格、逐页版本与has-more头；新查询显式旧string值仍返回原2～5行掩码结果。新游标改int或string合法选项的四次请求须明确拒绝；stale管理version更新须409/resource_version_conflict且定义不变。报告在published_default_revision中增加string_default_revision，不归档游标全文、凭据或源值；领域唯一v41，浏览器v9、14+task_ids资源计数及既有全部清理边界保持。Service Go、PostgreSQL 与 Runner 分层核验。
 
 ## 用户角色资格撤销
 
@@ -217,11 +219,11 @@ SQL定义只保存声明，不伪造Meta Source，不持久化调用值。报告
 
 ### v42：扫描准备身份与业务精确刷新
 
-用户已确认本切片仅适配Hosted隔离夹具。现有独立source initializer在原11项源准备功能之上，仅对security-mysql-owner-protection追加meta.scan_task.execute/read，沿其已有正式引擎管理范围完成PG整引擎basic初识别；首次扫描成功后按原正式接口签发addp_online_security内既有7张表的精确read Grants，随后才由consumer等待检索可用。准备身份须在任何扫描／授权写入前核验为同一临时Tenant内与consumer不同的当前User，权限精确为原集合加两项；任一身份或权限不符即停止，不自动补权。
+仅限 `security-mysql-owner-protection` 隔离夹具，生产权限和 API 不变。
 
-消费User保持原角色与功能权限。初始化后的PG扫描只通过原7张表中的精确Meta item_id请求deep刷新，显式携带对应engine_id，不请求整引擎、不使用父schema范围、不留准备Token到业务Runner或浏览器。精确项必须由consumer自己的正常目录解析后证明名称、table类型及正整数ID；目标不在原7表、身份解析不明或扫描失败时明确停止。MySQL／MongoDB来源扫描和源授权范围保持既有契约，不对其新增数据项授权。MongoDB查询三个PG目标分别刷新并归档逐表真实扫描UUID映射，删除旧的单个目标scan字段；其他单目标扫描UUID保持其实际精确项语义，报告明确PG精确刷新范围，领域唯一v42，浏览器v9与14+task_ids资源计数保持。
-
-门禁沿System夹具Go及现有make test-security-online-runner：覆盖准备／消费角色分离、basic初识别先于7表授权、消费检索在授权后、扫描失败无授权写入、缺少／多余权限停止、精确item请求体、越表拒绝、三个目标均刷新、无消费侧PG整引擎路径和失败／中断清理。CI登记同步当前领域版本与派发／报告断言，不新增workflow、产品API或备用路线。四出口、六计算、Mongo、角色资格生命周期、int/string默认修订、浏览器及完整清理断言全部保留。本切片的门禁和真实Hosted结果分别记录，不自动追加派发或把原v41初始化失败改记通过。
+1. **准备者**　扫描或授权前验证 source initializer 是同一临时 Tenant 内区别于 consumer 的当前 User。功能限原 11 项加 `meta.scan_task.execute`、`meta.scan_task.read`，多缺均停止，不补权。沿既有引擎管理范围先 PG 整引擎 basic，失败不写授权。成功才签发 `addp_online_security` 七表精确 `read`，随后由 consumer 等待检索。
+2. **消费者**　角色与权限不变，业务 Runner／浏览器不得持准备 Token。只从本人目录解析七表的名称、table 类型及正整数 ID，以 `engine_id` 和精确 `item_id` 做 deep 刷新。禁止父 schema 或整引擎。越表、身份不明、扫描失败均停止。MongoDB 查询的三个 PG 目标分别刷新，v42 以逐表真实扫描 UUID 映射替换单值，单目标仍记精确 UUID。此版不扩大 MySQL／MongoDB 来源范围，后续许可见[六项许可](#hosted-精确许可准备与清理)。
+3. **门禁**　System 夹具 Go 和 `make test-security-online-runner` 核上述顺序、请求、拒绝与失败／中断清理。同步 CI 登记和派发／报告断言。保留浏览器 v9、`14+task_ids` 资源计数、四出口、六计算、Mongo、资格生命周期、int／string 默认修订及完整清理。[v41 首败与 v42 回归](../../service/docs/testing/查询与要素协议.md#sql-角色资格生命周期隔离断言2026-11-04)与 Hosted 分判。
 
 ### v30：资格到期与旧错误投影
 
@@ -277,7 +279,6 @@ Transfer 的这两个 SQL 查询源拒绝复用套件已纳管的 PostgreSQL `sp
 
 查询源拒绝语句必须符合实际原生方言：PostgreSQL 的字符串字面量过滤可以安全重写，不能因 MySQL 的保守限制而预期 PostgreSQL 拒绝。Transfer 的操作不支持探针使用直接字段的 `SELECT DISTINCT`（血缘直接、输出重写不支持）；计算输出探针使用 `CAST(value_a AS text)`（血缘派生），不依赖尚不能证明所有函数依赖的 SUBSTRING 重载。两者须经真实 PostgreSQL Provider／Transfer pipeline 的精确准备拒绝和目标不变回归，且保留字符串过滤合法对照必须只写脱敏值；不扩展 Provider 或函数可信范围。
 
-
 ## 默认导出文件随保护规则变化失效
 
 ### v33：现行范围与来源绑定
@@ -310,33 +311,35 @@ Transfer 的这两个 SQL 查询源拒绝复用套件已纳管的 PostgreSQL `sp
 
 沿现有真实 IAM 撤销，仅撤销同一个资格分配。旧会话核对 401，同一普通用户重新登录后，两种格式的旧游标及无游标查询均须精确 403 / `query_protection_roles_unavailable`、无结果且 `no-store`。两侧 Policy、投影和已保存选择保持。主动移除选择后恢复双表默认脱敏及两页结果。临时服务与两条角色策略在成功、失败或中断后精确清理。领域报告在 `service_role_membership_revocation.postgres_join_eligibility` 留存候选列、分页、拒绝和恢复证据。浏览器合同仍为 v9。
 
-
 ## v44／v9 实际 Hosted 证据（2026-11-08）
 
-[Run42454542147／Job128650659824](https://github.com/pampa0629/addp/actions/runs/42454542147/job/128650659824)，attempt1，实际SHA `bd68a07014353d5c4a693fd863b3a3428bfdf460`。领域v44、浏览器v9、27阶段及完整清理通过，21图全部目视，六项临时metadata/read许可最终正式撤销；默认导出42条边界和六份CSV、Transfer两表JOIN、Service SQL资格与默认参数修订等限定范围由本次运行补证。不是早期v33／v43提交的精确重跑，原失败仍保留。
+<a id="v44-实测范围"></a>
 
-独立审计核对原始Run／Job与实际步骤、归档SHA／CRC、同构建新实例重启、拒绝原因与UUID、六份CSV固定值及全部清理回执；报告断言和未保留的原始HTTP正文不混淆。七原因四出口保持20个runtime／8个protocol_only，尚未生效仅T2。证据、未验范围和全部审计命令统一见[Security本次验收记录](../../security/CLAUDE.md#v44-完整-hosted-验收与清理闭环2026-11-08)。本节只记录实际验收，不改变上述稳定合同或扩展权限；后续不再将本次已覆盖的导出、JOIN和资格生命周期统列为“Hosted未运行”。
+[Run42454542147／Job128650659824](https://github.com/pampa0629/addp/actions/runs/42454542147/job/128650659824)，attempt 1，`bd68a07014353d5c4a693fd863b3a3428bfdf460`。v44／v9 的 27 阶段、21 图目视、六项临时许可撤销与清理通过。涵盖 42 条导出边界、六份 CSV、Transfer 两表 JOIN、Service SQL 资格与默认修订。七原因四出口为 20 runtime／8 protocol_only，尚未生效仅 T2。[Security本次验收记录](../../security/CLAUDE.md#v44-完整-hosted-验收与清理闭环2026-11-08)保留原件、重启、UUID 及审计，未留 HTTP 原文不能据报告复原。未重跑早期 v33／v43，原失败保留。
 
-
-2026-11-08，Service细原因解释接入后的同一自然到期浏览器探针，改为检查“保护规则已到期＋续期或长期有效”的精确文案及预览区域持续提示，不再要求通用文案的短暂toast；恢复后提示须消失。403、两成员错误体、五行恢复、原资源与21张图片要求不变，领域v44／浏览器v9报告结构不变。新版断言的确定性检查和前端T3不代替新的真实Hosted运行；上一节bd68的成功仅适用当时源码。详见[本轮实现与验证](../../service/docs/testing/查询与要素协议.md#service-保护拒绝细分与持续提示2026-11-08)。
+后续[本轮实现与验证](../../service/docs/testing/查询与要素协议.md#service-保护拒绝细分与持续提示2026-11-08)改验到期原因、续期或长期有效建议及持续提示，恢复即消失，不再查短暂通用 toast。403、两成员错误体、五行恢复及 21 图不变。此改动不计入上述版本。
 
 ### 浏览器 v10：同一自然到期周期的中英文 Service 页面
 
-在既有私有 Service 与 Transfer 自然到期浏览器周期内，通过 Console 的正式语言菜单切换为中文，不更改 localStorage 或伪造语言响应。Service 初始英文五行结果保持；自然到期后先核对英文拒绝，再切换中文，以实际请求的 `Accept-Language: zh-cn` 和完整中文原因／续期建议核对同一403。两个页面均必须持续展示错误区域、清空旧结果，并且不能显示“暂无数据”替代失败。恢复同一资源为长期有效并同步后，先验证中文五行安全结果／错误消失，再回到英文验证原恢复场景。切换后必须等待 iframe 控件语言同步；恢复后保留原资源精确清理。
+沿用 v44 的私有 Service／Transfer 同一 90 秒自然到期周期、20 runtime／8 protocol_only、身份、权限、资源、40 分钟预算及原件清理。只通过 Console 语言菜单切换，等待 iframe 同步，不改 localStorage 或模拟响应。
 
-浏览器唯一报告升级 v10，新增 `service_chinese_expiry_verified` 和 `service_chinese_recovery_verified` 两项严格布尔事实；预期 Service 403 从1变为2，新增中文拒绝／恢复两张必需图片，原21图保持，总数23。领域报告 v44、20runtime／8protocol_only、同一90秒自然到期、原资源数量、主体、权限与40分钟预算不变。新增三次Service请求（中文拒绝、中文恢复、中文初始安全结果），无新增业务写入；语言切换通过现有Console/iframe协议，不增加认证或保护协议。中英文均需先有五行结果再验证清空。此切片只补真实到期页面的中文证据，不代表其他原因已完成真实UI验收；未执行的新Hosted不得记为通过。现有Security Runner及登记门禁自动覆盖，新增版本／图片与反例同次适配，不新增workflow或运行路线。
+1. Service 中英文均先取五行。到期后先验英文拒绝，再切中文核 `Accept-Language: zh-cn`、完整原因与续期建议。两种语言均须 403、持续显示错误并清空旧结果，禁止显示“暂无数据”。
+2. 同一资源恢复长期有效并同步，中文先验五行安全结果与错误消失，再回英文验恢复。新增三次中文请求（初始、拒绝、恢复），不增加写入。
+3. v10 报告必填严格布尔值 `service_chinese_expiry_verified`、`service_chinese_recovery_verified`，两次 Service 403，原 21 图加中文拒绝／恢复共 23 图。只验到期原因，未推及其他 UI。
 
 ### 技术字段检索消费现行续查契约
 
-Security准备、重新发现／重启恢复及浏览器中的技术字段检索沿Manager唯一 `GET /search` 契约，固定q和engine范围，API批次采用合法page_size=50；不传管理页码、不接受旧total／页码模型。JSON仍是 `data.results`，并明确核对page_size、布尔exhausted及不透明next_cursor。直到exhausted为true才完成本次完整查找；短批或空批不能代替耗尽，空批有游标必须继续。保持同一查询和页大小，将游标原样传回，重复游标、畸形分页及跨引擎／重复目标身份均拒绝；不在日志／报告保存完整游标。既有短deadline约束完整续查，不因分页追加等待或每页重置deadline。
+准备、重新发现、重启和浏览器同源探针共用 Manager `GET /search`。固定 q、引擎及 `page_size=50`，核 `data.results`、页大小、布尔 `exhausted` 与不透明 `next_cursor`。不用页码或 total。短批、空批仍按原游标续查至耗尽，全链共用原短截止，不记录完整游标。拒绝重复游标、畸形分页、跨引擎和重复目标。
 
-浏览器准备的同源技术索引探针同样续查所有批次；实际检索页面通过现有“继续查找／加载更多”按钮完成同一游标链，不能仅检查首页或以直接API命中代替页面展示。继续保留真实字段名高亮、精确locator和资源身份核对。保护尚未就绪与搜索隔离只按原稳定码等待；403权限不足、400、无效／到期游标等明确失败，不自动重开查询掩盖错误。此为已授权Security验收消费者适配，不改变Manager产品协议、权限、数据或保护规则；v44/v10、90秒、23PNG、两个Service403及全部清理要求保持。新增分页模拟反例纳入原Security Runner／登记入口，不新增workflow。新的Hosted复验需用户明确授权，不能将原6ef失败或清理成功记为中文页面通过。
+页面须点击“继续查找／加载更多”，核精确 locator、资源身份和真实字段名高亮。仅保护未就绪和搜索隔离按稳定码等待。400、权限 403、无效或过期游标立即失败，不重开。沿用上节断言。原 6ef 失败或清理成功均不能证明中文页面通过。
 
 ### 精确源许可准备与清理的观察协议
 
-Security隔离夹具复用 `online-engine-registration.py` 的 `ExactRecordGrants`，read许可的准备／签发后／撤销后及最终观察必须遵守[System搜索观察协议](../../docs/spec/addp授权上下文规范.md)。每次独立观察生成新的16字节小写十六进制query_nonce，首次显式expected_observation_tag=null，验证规范观察时间、精确目标、布尔裁决、可见目标指纹及合法不透明标记；同次观察再带原nonce和标记复核，依据变化或协议不符直接失败，不重开或重试。签发／撤销故意改变依据，因此下一观察另起新nonce，不把变更前标记跨写入当作预期不变事实。标记不落盘、不写日志、不成为权限或未来Allow；metadata_read仍使用原meta-query观察，不修改System接口／权限／业务保护规则。
+[六项许可](#hosted-精确许可准备与清理)复用 `online-engine-registration.py` 的 `ExactRecordGrants`。`metadata_read` 走 meta-query，`read` 在准备、签发后、撤销后与最终核对时遵循[System搜索观察协议](../../docs/spec/addp授权上下文规范.md)。
 
-这是现行消费者契约修正，新增真实请求形状／标签时序的确定性拒绝回归，由既有Security Runner标准入口及其当前Platform CI覆盖；共享调用方Transfer沿原入口验证。没有新增运行时、数据库、配置或Hosted重派授权。旧失败、清理失败和未执行部分分别保留，修复测试不能替代真实六Grant和v44/v10验收。
+每次独立观察用新的 16 字节小写十六进制 `query_nonce` 和显式 `expected_observation_tag=null`。核时间、目标、布尔裁决、可见目标指纹与合法不透明标记。同次复核带原 nonce 和标记，依据变化或协议不符立即失败，不重试。写后另起观察。标记不跨写入、不落盘或记日志、不作授权。
+
+语言、分页和标签时序反例走既有 Security Runner 和 CI 登记，Transfer 另走原入口。确定性回归不替代真实许可或页面验收。Hosted 重派仍需明确授权。
 
 ### v45：PostgreSQL 分组三出口与方式撤销
 
@@ -346,30 +349,28 @@ Security隔离夹具复用 `online-engine-registration.py` 的 `ExactRecordGrant
 
 Develop 查询及重复历史、私有 SQL Service 两页 JSON／CSV、Transfer bounded/snapshot 独立任务和物理目标均与独立固定样本核对。初始默认规则保留前3／后4，三个出口分别沿现有 Policy 创建前1／后1默认及全遮盖角色选项，使用同一普通登录用户的现有角色保存选择；不借用发布人身份、不改角色资格。全遮盖后仅撤销这三项方式，等待各 Owner 确认；保留旧选择的 Develop 执行须准备阶段精确拒绝、同一历史无结果，Service 新读和旧游标的 JSON／CSV 须409/`query_protection_choice_invalid`且 no-store，Transfer 原任务启动须409/`transfer_protection_choice_invalid`且不新增执行或改写物理目标。该阶段验证方式撤销，不将它计为角色资格撤销或自然到期。
 
-显式移除选择后重新查询、服务读取和任务执行，恢复最初默认输出。期间核对普通用户本人角色、授权版本与全套 Baseline 不变；原值、SQL全文、令牌、游标及CSV正文不进入报告，仅归档保护输出摘要、真实UUID、计数和拒绝事实。复用已有受控物理夹具，目标只能为本Run的精确分组表；先确认不存在，再由fixture准备归属于原Writer的表，正式任务沿既有replace写入。成功、失败或中断都尝试删除捕获的任务／服务、撤销活动Policy并等待同步、删除及证明目标不存在、核对源摘要不变；清理失败保留原业务错误且使整体验收失败。新增一个Service和两条任务计入领域资源清理，Policy审计保留到一次性Infra销毁。现有Security Runner、Fixture及登记门禁同次覆盖，无新workflow或本地服务启停。此为新断言合同，真实v45 Hosted尚未运行，交专门CI会话安排后再认定结果。
-
+主动移除后复核三出口恢复默认，本人角色、授权版本与 Baseline 不变。仅归档保护摘要、UUID、计数和拒绝事实，不存 SQL、原值或凭据。两目标须本 Run 独占，先验不存在，再由夹具按原 Writer 建表，正式任务 replace。各退出路径均删两任务和一服务、撤销活动 Policy 并等待同步、删目标且证明不存在、核源摘要未变。保留 Policy 审计至 Infra 销毁。清理失败须保留业务首错并判整轮失败。
 
 ### v46：分组当次结果与默认历史分开核对
 
-沿v45相同SQL、数据源、身份、角色方式、两任务／一服务／两目标、28阶段／23图及预算，不增加业务操作范围。Develop专业执行详情与列表是默认脱敏历史，不是当前角色方式的交付接口；当前方式输出沿现行GET /executions/{execution_id}/result交付。每个分组正例都先严格核对历史默认值，再核对同一UUID当次结果的所选值和单一no-store，最后复读同一历史并确认默认值不变。所选全遮盖与当时Policy的前1／后1默认必须分别命中独立固定样本，不再要求两者相同。恢复后两通道都核对原初默认值。准备阶段拒绝仍只读取同一失败历史并核对无结果；Service、Transfer及旧游标拒绝不变。
+v45 首败把默认历史当作当次全遮盖结果，未调用结果接口。v46 只修验收消费者与模拟。沿用原 SQL、身份、资源和预算，28 阶段、23 图。
 
-v45实际运行在选中方式后的历史检查失败：该检查将默认历史与全遮盖的当次值比较，且没有调用当次接口。v46修正验收消费者及其边界模拟，不改变产品规则，不删除原值、字段、计数或排序断言；新增当次返回默认、当次混入原值、错误UUID、缺no-store、历史错误采用所选值等拒绝回归。领域报告唯一升为v46，原v45首失败保留，修正后的真实Hosted必须另经用户确认，不自动重派。
-
+同一 UUID 依次核专业详情／列表的默认历史、`GET /executions/{execution_id}/result` 的所选结果及唯一 no-store、复读历史不变。全遮盖与默认前 1 后 1 各用独立样本。恢复后两者均为初始默认。准备拒绝仅验失败历史无结果。反例含当次返回默认或原值、错 UUID、缺 no-store、历史误用所选值。字段、计数、排序、Service／Transfer 和旧游标拒绝不变。
 
 ### v46 分组 Transfer 执行签发前提修正（2026-11-12，用户已确认）
 
-精确业务源码7faff9ab8的Run43140011471／Job130924454141已实际进入第七阶段；所选方式的Transfer任务#9启动403。关联请求78ebe164-1ea5-4071-ac58-df13aaf01ef4在System的本人角色自查200、执行授权签发403，尚未创建该任务的Worker执行。现有角色选择链路会为原PG引擎签发read/write执行范围；System现行签发契约要求transfer.task.execute、develop.data_read.execute和develop.data_write.execute。该套件普通消费用户已有前两项及system.execution_authorization.create，但consumerPermissions与套件附加集合均未包含develop.data_write.execute；独立Transfer资格用户的专用权限集合已有此项，不能借该账号冒充原三出口同一用户验收。
+`7faff9ab8` Run43140011471／Job130924454141 第七阶段，任务 #9 启动 403。请求 `78ebe164-1ea5-4071-ac58-df13aaf01ef4` 本人角色自查 200，System 签发 403，未建 Worker 执行。原 PG read/write 范围除已有 `system.execution_authorization.create`、`transfer.task.execute` 和 `develop.data_read.execute`，还需 `develop.data_write.execute`。不得换用独立资格账号。六 Grant 清理成功。
 
-用户已确认并实施的最小方案：只在security-mysql-owner-protection的套件专属附加功能权限中加入既有develop.data_write.execute；不修改全局consumerPermissions、不增加源Grant、引擎、角色、用户、原值授权或产品签发规则。新增夹具正反回归核对该套件唯一增加此项、其他套件不受影响；沿现有System夹具Go与make test-security-online-runner登记验证。范围仍为本Job disposable账号及原目标，需新的精确候选和单次Hosted确认后才运行。本次只修改隔离夹具定义，当前个人账号没有增权、Hosted没有重派；原403与缺失领域／浏览器报告、0/23图保留，六Grant清理成功不替代业务通过。
-
+此处及下项补权仅限 `security-mysql-owner-protection` 的当轮 disposable 消费账号。全局 consumerPermissions、准备者、资格用户、其他套件、源 Grant、原值授权与产品规则不变。两次失败均缺领域／浏览器报告，0/23 图。System 夹具 Go 与 `make test-security-online-runner` 核必需权限及不扩散。
 
 ### v46 分组 Transfer 主动恢复的任务更新前提（2026-11-12）
 
 精确业务2664dd82881a553f6634afbbb4a2c3389803d9f0的Run43180455765／Job131054875358已实际失败：前六阶段通过，第七阶段在主动移除已失效选择、恢复默认时，PUT /api/v1/transfer/task-definitions/9返回403 permission_denied。该操作沿既有接口要求transfer.task.update，与前轮启动时需要的develop.data_write.execute不同。原始请求19d3a3e9-76f7-491a-acf0-bf1b1d7f8e55中System auth/context为200，Transfer PUT为403；无最终领域／浏览器报告、0/23图。六Grant、wrapper及Infra清理分别核验，不替代业务通过。
 
-用户已确认本轮最小修正范围：仅向security-mysql-owner-protection的disposable消费账号套件附加集合增加既有transfer.task.update；global consumerPermissions、准备账号、独立资格账号、其他套件、源Grant、原值授权和产品权限规则均不变。沿已有System夹具Go回归验证必需权限及不扩散边界，并运行make test-security-online-runner；现有入口及CI自动发现已覆盖，无需新增workflow。领域v46／浏览器v10、28阶段／23图、90秒资格／2400秒预算、固定值oracle及清理均保持。修正后由专门CI会话安排本次获准的同范围复验，本会话不自行派发或重试。
-
+主动恢复另需 `transfer.task.update`，按上节同一隔离范围补齐。预算、固定样本、报告和清理要求不变。
 
 ### v46/v10 固定范围实际验收（2026-11-13复核）
+
+<a id="分组实测范围"></a>
 
 固定业务45fe76a6f830d0968d73476e66812436659a4fd2、control6d30e0f4fdc54a5035d7b3f88e397e6c3244eb68的Run43217668163／Job131180952821已实际成功。领域v46／浏览器v10，28阶段、23图、原值样本分组默认／所选／撤销拒绝／主动恢复、6份CSV字节与42条导出边界、三组资格自然到期及六Grant最终清理已独立核；总耗时2028525ms，领域26/26/0、两组浏览器各2/2/0，wrapper及Infra清理通过。原v45、DNS、POST403、2664 PUT403及Graph聚合超时保持失败，不改写为通过。20 runtime／8 protocol_only及future-start仅T2边界不变；不将本次业务源码替换成后继前端修复SHA。详见[原件、审计命令与未验范围](../../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#v46v10-分组角色脱敏-hosted-验收2026-11-13-独立复核)，本节仅补实际证据，不改变合同或批准新的运行。

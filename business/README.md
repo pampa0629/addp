@@ -241,9 +241,13 @@ Schema 使用[该版本通用 SQL 参考](https://support.huaweicloud.com/intl/e
 
 构建／初始化由 `business/gaussdb/` 唯一维护，既有 `make test-release RELEASE_SUITE=gaussdb-official-media` 双架构门禁复用它，新增独占数据卷、删除并重建容器后用户数据及样例修改保留的检查；所有退出路径核对容器、网络、卷、镜像零残留。确定性验证为 `make test-business-config` 和 `make test-release-runner`。
 
-2026-10-18：[原生验收39090295754](https://github.com/pampa0629/addp/actions/runs/39090295754)，运行源码 `454b71ec7f94310a29c4d06664cd21697a4e16a3`。Linux ARM64、amd64 均实际通过：五张样例表准确位于 `business.addp_business`，普通账号新连接核验基础记录，删除并重建容器后数据卷、用户修改“持久化保留中文”及额外记录42均保留；两种架构均实际执行并通过四平台编译、驱动共存、精确数值、只读事务及取消恢复，清理零残留。该证据确认 `-f` 采用可定位的常规文件后完整样例初始化与重建持久化可用；此前管道输入只有客户端成功退出而无样例表的失败不计通过。本机首启失败的容器和不完整卷已获用户授权清理，初始化模板权限修复见 `4ce23d780`；用户标准启动后，macOS ARM64 Docker 正式 Business 实例已健康，普通业务账号新连接核验五表及基础样例通过。正式 `engine_type=gaussdb` 只读插件已落地，System 登记为 Business GaussDB（本机 ID 31）且连接测试成功；当前开发管理员经 Console 深度扫描成功（执行 UUID `14e62759-6e5a-482d-9e5d-e5bfe1c912c6`，5个数据项、28字段），Manager 五表预览与行数1/3/4/3/3一致，中文、Boolean、时间及商品 Decimal(12,2) 金额和主键／字段类型核验通过；此本机管理员验收不替代普通消费 User 的 Hosted 隔离认证。Provider T2 已在 macOS ARM64 Docker 通过 SELECT-only 目录、原生复合主键顺序、读取会话、精确数值及取消恢复并核对清理零残留；Linux 双架构 Provider T2 和 Hosted 平台 T4 以各自运行结果认定，不将入口登记或排队计为通过。此前协议 T5 通过不替代本次 Business 生命周期证明。
+**GaussDB 只读验收（2026-10-18）**
 
-2026-10-18：独立 GaussDB Provider 的[Linux 双架构 T2 39127525840](https://github.com/pampa0629/addp/actions/runs/39127525840)在精确源码 `4ce23d780b06d7f715ed8e7e754d70ac0ca66eb7` 上通过 ARM64 Job `117684461819`、amd64 Job `117684461837`；两项实库测试均执行且无跳过，退出码0、清理零残留。该记录只证明 GaussDB Job，不将同流水线的其他服务失败或聚合状态计入。Hosted 平台运行 `39127556160` 曾因 Meta 将原生复合主键 `name,id` 覆盖为字段顺序 `id,name` 失败；`b77649f3d` 删除深度扫描和单项刷新中的两处覆盖，Meta Go、22项真实 PostgreSQL 标准门禁及本机 GaussDB Provider 回归通过。[Hosted T4 39132521164](https://github.com/pampa0629/addp/actions/runs/39132521164)在 `b77649f3dd430d963bbf0dcbf81b1f765a4dabbc` 上已通过字段／有序主键／行数校验，但因测试部署缺少 Security 及 Manager 保护投影初始化，预览按正式规则返回403。`d38b7b4e2` 已补齐标准 Security 生命周期、同提交 preflight 和 System 既有只读 `--wait-protection-owners manager`，不增加用户权限或绕过保护检查；GaussDB单元及生命周期13项、场景分发12项与CI登记检查通过。[Hosted T4 39136787617](https://github.com/pampa0629/addp/actions/runs/39136787617)在精确源码 `d38b7b4e2492f8ff8993b06d4ced118276807803` 上已实际通过：System／Gateway／Meta／Manager／Security 同提交和构建指纹检查，普通消费 User 仅持有既定六项目录／扫描／预览权限，API 与 Console 同一主体；验证唯一获准源表、深度扫描、原生有序复合主键 `name,id`、bigint `9007199254740993`、Decimal(38,18)、中文、尾随空格与原生 NULL。浏览器预览及属性 JSON 断言通过并归档两张截图；原生 Meta 落库保留主键顺序、四个字段及精确2行。Business 夹具清理 `remaining_resources=0`、应用／凭据清理通过、Infra `zero_residuals`。该证明覆盖只读首版平台链路，不扩展为写入、空间、CDC 或 Spark 接入。
+- **生命周期**　[原生验收39090295754](https://github.com/pampa0629/addp/actions/runs/39090295754)（`454b71ec7f94310a29c4d06664cd21697a4e16a3`）Linux ARM64／amd64 均通过。管道输入曾退出成功却无表，改用 `-f` 可定位文件后，普通新连接验 `business.addp_business` 五表，重建容器保留卷、修改值“持久化保留中文”和新增记录 42。两架构均验四平台编译、驱动共存、精确数值、只读事务及取消恢复，清理零残留。协议 T5 不代替此项。
+- **本机**　获准清除首启失败容器与不完整卷，`4ce23d780` 修模板权限。用户标准启动后 macOS ARM64 Docker 健康，普通账号新连接验五表基础样例。System Business GaussDB（`engine_type=gaussdb`，本机 31）连接成功。开发管理员 Console 深扫 `14e62759-6e5a-482d-9e5d-e5bfe1c912c6` 得 5 项 28 字段，Manager 预览 1/3/4/3/3 行，中文、Boolean、时间、商品 Decimal(12,2)、主键和字段类型正确。
+- **Provider T2**　本机验 SELECT-only 目录、有序复合主键、读取会话、精确数值和取消恢复。[Linux 双架构 T2 39127525840](https://github.com/pampa0629/addp/actions/runs/39127525840)（`4ce23d780b06d7f715ed8e7e754d70ac0ca66eb7`）ARM64 `117684461819`、amd64 `117684461837` 实库均无跳过、退出 0。三处清理零残留，仅认 GaussDB Job，同流水线其他服务失败另计。
+- **Hosted 首败**　`39127556160` 中 Meta 将原生 `name,id` 覆盖为字段顺序 `id,name`。`b77649f3d` 移除深扫和单项刷新覆盖，Meta Go、22 项 PostgreSQL 及本机 Provider 回归通过。[Hosted T4 39132521164](https://github.com/pampa0629/addp/actions/runs/39132521164)（`b77649f3dd430d963bbf0dcbf81b1f765a4dabbc`）字段／主键／行数通过，缺 Security 与 Manager 保护投影初始化，预览 403。`d38b7b4e2` 补 Security 生命周期、同提交 preflight 和 System 只读 `--wait-protection-owners manager`，未扩权。单元与生命周期 13 项、分发 12 项及 CI 登记通过。
+- **Hosted 通过**　[Hosted T4 39136787617](https://github.com/pampa0629/addp/actions/runs/39136787617)（`d38b7b4e2492f8ff8993b06d4ced118276807803`）核 System／Gateway／Meta／Manager／Security 同提交及构建指纹。API 与 Console 同一普通用户仅有目录／扫描／预览六权。唯一获准表深扫，Meta 落库 `name,id`、四字段两行。预览与属性 JSON 验 bigint `9007199254740993`、Decimal(38,18)、中文、尾空格与原生 NULL，归档两图。Business `remaining_resources=0`，应用与凭据清理通过，Infra `zero_residuals`。不覆盖写入、空间、CDC 或 Spark。
 
 ## 概述
 
@@ -306,24 +310,22 @@ bash business/scripts/restart.sh -highgo
 
 `make test-business-config` 覆盖 profile 隔离、固定镜像、回环端口、独立数据卷及初始化回归，已纳入 `make test-platform` 和现有 Platform CI。确定性回归验证三行密码文件、失败清理、拒绝空值／换行口令、SM3/TLS HBA 及数据卷复用；不等同于原生数据库运行验收。用户启动后需核验版本、TLS、样例及业务密码登录。System 使用同一数据库身份登记；已有 Engine 只更新业务账号凭据。
 
-2026-10-15 本机运行复核：标准入口已启动 `business-highgo`，状态 healthy，实际映射 `127.0.0.1:5866`。原生只读事务确认版本 `HighGo Database Management System 4.5 on aarch64,build on 20250227`、数据库 `highgo`、SM3、TLS 1.3 和一行样例；配置密码可登录三个管理角色。数据库保留默认口令有效期，本轮初始化的三权账号提示截止到 2026-10-22，不自动改为无限期。原生 Go 标准入口 `scripts/test/common-postgres-gate.sh --test highgo-write --highgo-native` 通过建表、COPY/INSERT、精确类型、Abort 和失败批次回滚，随机测试 schema 已清理且零残留。System 页面首轮连接被旧插件的中文版本字串检查误拒绝；共享插件已修复并通过 Common/System Go T1。用户重启全部模块后，System 表单和保存后的连接检测均成功，新建 Engine 29「Business HighGo」（`127.0.0.1:5866/highgo`，`sslmode=require`）；原远程 Engine 28 保持删除状态。Meta 基础扫描成功，Manager 可浏览 `addp_business` 和 `public`，并在数据项 44352 预览 `addp_business.addp_engine_probe` 的 1 行、2 字段，内容为 `1 / HighGo V4.5 Business`。此复核确认本地接入、基础目录及样例预览，不代表全量深度扫描或所有消费链路认证。
+**本机复核（2026-10-15 至 16）**　Engine 29 的实测地址为 `127.0.0.1:5866/highgo`，`sslmode=require`，HighGo 4.5 aarch64（20250227）。原远程 Engine 28 保持删除。以下结论限本机 Console 和原生回读，不覆盖独立 T4、upsert、增量、CDC 或分区表页面。
 
-2026-10-15 审计对象预览回归：`SYSDBA` 对 `public.hg_t_audit_log` 的通用 SELECT ACL 虽返回 true，原生读取仍按三权分立拒绝；Manager 原失败发生在 `SELECT COUNT(*)`。另一个运行监控视图 `pg_stat_statements` 因未预加载而不可读。HighGo 插件复用现有系统对象过滤，排除 `hg_t_audit_log`、`pg_buffercache`、`pg_stat_statements`，不删除源对象、不扩大账号权限、不关闭审计。原生目录过滤／旧路径拒绝及写入门禁已通过，测试 schema 零残留；用户重启全部模块后，Engine 29 根节点的完整范围深度扫描成功，技术数据项数量由 4 收敛为 1；`public` 目录显示 0 项，三个系统对象已不在业务目录中。原生只读目录查询确认源数据库中的三个对象仍保留。Manager 对数据项 44352 的业务样例预览再次通过（1 行、2 字段）；旧审计表链接无法再定位误发现的数据项，页面回到待选择状态。运行复验完成。
+- **连接与身份**　首轮中文版本字串被误拒，插件修复后建连。System 改按 JSONB 地址内容比较，`scripts/test/system-iam-postgres-gate.sh --package repository --test engine-address` 验证键序与空格不影响比较，端口变更仍需确认。原 ID、地址不变，改用普通 `business` 持有 schema 和探针，容器健康检查及重复初始化、轮换、SM3/TLS 1.3 登录通过。
+- **密码例外**　仅该旧卷的 `business` 及 `sysdba`、`syssso`、`syssao` 的 `rolvaliduntil` 均为 `infinity`，原 10 月 22 日提醒解除。三位管理员各自轮换，临时有效期策略从 0 恢复 7 天，三权分立和复杂度要求保留。管理密码仅存忽略的 `0600 business/.env`，新卷沿默认策略。
+- **目录**　`SYSDBA` 对 `public.hg_t_audit_log` 的 SELECT ACL 为真，实际 COUNT 仍拒绝。`pg_stat_statements` 未预加载。插件过滤这两项及 `pg_buffercache`，不删对象、不扩权、不关审计。原生核三者仍在，深扫从 4 项降到 1，public 为 0，旧链接回待选择。Manager 预览 44352（`addp_business.addp_engine_probe`）的一行两字段探针 `1 / HighGo V4.5 Business`。
+- **关系样例**　两次初始化指纹一致，深扫共五项。重启后连接成功，`storage.facts.indexes`、`constraints`、`partitioning`、`storage.store.delete` 均为 true。客户、商品、订单、明细分别 3×6、3×7、3×7、4×5，中文、布尔、小数、时间正常。Manager 属性与原生 11 个具名约束、10 个索引一致，含主键标记、三条外键、订单 `updated_at,id` 顺序和明细 `order_id,product_id` 唯一键。普通表不产生分区事实，RANGE／LIST／HASH 与子分区仅原生验证。
 
-2026-10-15 业务账号收敛：用户明确确认仅业务账号长期有效。已在现有卷创建普通账号 `business`，三权角色的权限和 2026-10-22 有效期保持原值；`addp_business` 与探针表均由 `business` 持有，探针仍为 1 行。独立业务密码保存在忽略的 Business `.env`，原生 SM3/TLS 登录、幂等重复初始化及密码轮换已实测；普通业务账号通过现有 HighGo 原生建表／COPY／INSERT／精确类型／回滚门禁，随机 schema 零残留。`make test-business-config` 通过新增账号初始化回归（共 11 个瀚高用例）及已有 Business 配置检查。工作区 `make test-changed` 因其他受影响 owner 缺少 T2 连接配置在 preflight 阻断，不计为通过。System 凭据更新过程中发现通用地址比较误判：JSONB 返回的键顺序和空格与新生成文本不同。System 已改为按地址对象内容比较，Go T1 与 `scripts/test/system-iam-postgres-gate.sh --package repository --test engine-address` 真实 JSONB 回归通过；改变实际端口仍被拒绝为未确认搬迁。新 PostgreSQL 用例由现有 repository T2 自动发现，不新增 CI 路线。用户通过标准入口重启后，容器已采用 `business` 账号健康检查并恢复 healthy。随后 Engine 29 的连接账号已实际保存为 `business`，原 ID、`highgo` 数据库及地址键不变；保存后的连接测试成功。Manager 对既有数据项 44352 的 `addp_business.addp_engine_probe` 预览通过，显示 1 行、2 字段及 `1 / HighGo V4.5 Business`。重启后再次以普通业务账号运行原生读写门禁通过，测试 schema 零残留；本机业务账号切换、容器健康检查和样例预览验收完成。
+**PostgreSQL → HighGo**　Engine 2 单表深扫后用七个同名字段做 bounded snapshot。两次成功执行均读写各 3 行，与源逐值一致，金额合计 `6795.50`，自动扫描后 Manager 预览 3 行 7 字段。
 
-2026-10-15 管理员长期密码：按用户对本机测试环境的明确要求，三个管理账号分别使用自身身份轮换为同一组新的强密码，现有 `sysdba`、`syssso`、`syssao` 的 `rolvaliduntil` 均已核验为 `infinity`；`business` 继续长期有效。管理密码仅保存到忽略且权限为 `0600` 的 `business/.env` 中 `HIGHGO_PASSWORD`，不进入日志或仓库。操作期间临时将原生密码有效期策略设为 0，轮换完成后已恢复原来的 7 天默认值，三权分立、最高口令复杂度、身份鉴别、SM3 和 TLS 保留。新密码登录、使用新配置执行既有 Business 幂等初始化及业务探针读取均通过，无需为此立即重启；后续标准启动会将更新的管理员配置应用到容器。长期有效期保存在现有数据卷；新建卷仍遵循初始化默认策略。此前 10 月 22 日管理员到期提醒已解除。
+| 任务与执行 | 判定 |
+|---|---|
+| 13 首次 replace `86e59858-424d-41cb-a6e6-59c6cad34f66` | 旧预检误报支持，缺 ResourceDeleteProvider，读写前失败，原生无目标表。执行详情未展示已记录的错误，诊断归观测 Owner。 |
+| 13 append `2895342d-b40a-4f3c-94aa-b9fc4aec0507` | 监控 573。`public.highgo_sync_orders_src_20261015_ac48d5` → `addp_business.orders_from_pg_20261015_ac48d5`，自动建表，金额 `numeric(14,2)`，数据项 44575，订单 `PG-SYNC-2026-0001` 至 `0003`。原五表不变，保留任务与表，重跑会追加。 |
+| 14 replace `de0fdd08-41d3-4fce-8458-592b826a5dc1` | 修复预检并声明 `delete=true` 后，`addp_business.orders_replace_20261016_2f83c643` 的一行哨兵被替换，数据项 44581。任务 13 未重跑，追加表仍为 3 行。 |
 
-2026-10-15 普通关系样例验收：沿用 Business 初始化入口补齐客户／商品／订单／订单明细四表，`business` 原生连续初始化两次后逐表内容指纹一致，行数分别为 3／3／3／4；探针仍为 1 行。三条外键、普通账号属主、逐单金额及订单／明细合计 `6795.50` 均核验通过。Manager 在 Engine 29 的 `addp_business` 执行完整范围深度扫描成功，目录由 1 项增加至 5 项；四张新表逐表预览通过，字段数分别为 6／7／7／5，中文、布尔、小数和时间正常显示。`make test-business-config` 通过（11 个瀚高用例及已有 Business 检查）。`make test-module MODULE=business` 已完整通过：平台检查、66 项原生运行时等生命周期回归、38 项 Infra 定向回归及独占 Redis T2 的 5 项断言均通过。Infra 测试夹具改用 Shell 模拟 Docker，命令序列保持一致，参数记录覆盖空值、回车、换行及中文；完整启动场景采用 30 秒有界等待。该组由唯一 `make test-infra-runtime-log-lifecycle` 子入口接入既有生命周期和 Platform CI，不修改生产重启逻辑。工作流审计使用经 PyPI SHA-256 校验的固定版本本地 wheel，通过原标准审计入口执行。此次样例沿用现有 SQL 与配置验证入口，无新增依赖、生命周期或 CI 路线。
-
-
-2026-10-15 PostgreSQL → 瀚高本机同步验收：通过 Console 创建 Transfer 任务 13（`瀚高同步验收-PG订单-20261015_ac48d5`），从 Engine 2 的 `public.highgo_sync_orders_src_20261015_ac48d5` 同步到 Engine 29 的独立新表 `addp_business.orders_from_pg_20261015_ac48d5`。源表为三行合成订单，源字段经单表深度扫描取得；采用 bounded snapshot、append 和 7 个同名字段映射，普通账号 `business` 自动建表并写入。执行 `2895342d-b40a-4f3c-94aa-b9fc4aec0507` 成功，读取／写入均为 3，统一监控记录 573 显示成功。原生只读查询逐行比较全部七字段一致，金额列为 `numeric(14,2)`，两端合计均为 `6795.50`；原五张样例表行数仍为 1／3／3／3／4。自动扫描发现目标数据项 44575，Manager 预览显示三行七字段，订单号为 `PG-SYNC-2026-0001` 至 `0003`。保留任务和验收表供复查；append 再次执行会追加同一批记录，不应将其当作幂等刷新任务。
-
-本次同时发现范围限制：初次选择 replace 的执行 `86e59858-424d-41cb-a6e6-59c6cad34f66` 在读写前失败，原因是当时 HighGo 尚未声明／实现 ResourceDeleteProvider；失败后原生确认目标表仍不存在，随后在同一任务改用已支持的 append 才成功。只读配置预检此前仍显示定义受支持，Transfer 执行详情也未展示已记录的错误 message，其中覆盖能力及配置预检已在后续修复；本段保留首次验收事实，执行失败诊断由共享观测能力的 Owner 维护。本记录只证明本机一次快照新表写入及预览，不计为隔离 T4、replace、upsert、增量或 CDC 认证。本轮未变更运行代码、API、依赖或 CI 路线；验收证据来自正式页面与两端原生只读查询，文档执行 `git diff --check -- business/README.md`，不重复执行上节已经通过的完整 Business 门禁。
-
-2026-10-16 覆盖运行复验：用户重启共享代码后，Engine 29 连接检测成功且能力声明 `delete=true`。Console 创建独立合成任务 14，目标为 `addp_business.orders_replace_20261016_2f83c643`；只读配置预检返回受支持，正式执行 `de0fdd08-41d3-4fce-8458-592b826a5dc1` 成功，读取／写入各 3 行。原 1 行哨兵已被替换，七字段与 PostgreSQL 源逐值一致，金额合计 `6795.50`；Meta 自动发现数据项 44581，Manager 预览显示 3 行、7 字段。原任务 13 未重新执行，原追加表仍为 3 行。此记录只证明本机 Console／原生链路，不代替隔离 Hosted T4 或完整模块门禁。
-
-2026-10-16 关系元数据运行复验：用户重启全部模块后，在 Console 对 Engine 29 执行连接检测成功，能力声明中的 `storage.facts.indexes`、`constraints`、`partitioning` 均为 `true`，覆盖所需 `storage.store.delete` 仍为 `true`。分别深度刷新 `customers`、`products`、`orders`、`order_items`，从 Manager 正式属性 JSON 取得的 11 个具名约束和 10 个索引与原生目录逐项一致，包括主键字段标记、订单 `updated_at, id` 索引顺序、明细 `order_id, product_id` 复合唯一键及三条外键的引用 schema／表／字段。四表预览分别为 3 行 6 字段、3 行 7 字段、3 行 7 字段、4 行 5 字段。本机样例均为普通表，不生成分区事实；RANGE／LIST／HASH 和子分区边界由已有原生 HighGo 标准测试入口覆盖，此处不计为分区表页面验收、隔离 Hosted T4 或完整 Transfer 模块门禁。
+`scripts/test/common-postgres-gate.sh --test highgo-write --highgo-native` 验建表、COPY／INSERT、精确类型、Abort 和失败回滚，随机 schema 零残留。`make test-business-config` 含 11 个瀚高用例，`make test-module MODULE=business` 通过。早期 `make test-changed` 因其他 Owner 缺 T2 连接配置止于预检。
 
 瀚高自动化链路使用 `make test-online ONLINE_SUITE=highgo-consumer-flow`，仅由手动 Hosted profile `scripts/test/online-hosted-highgo-gate.sh` 编排。物理夹具复用本节固定镜像和初始化，创建独立 PG 源与瀚高目标；核验四表关系事实、Console 预览及两次覆盖同步，退出删除当次平台、业务容器和匿名卷。`make test-highgo-online-runner` 覆盖确定性反例、隔离清理和登记一致性。首次真实 Hosted 结果另行记录，不以脚本实现完成代替运行通过。
 
@@ -534,7 +536,9 @@ TiDB Provider 的唯一 T2 入口是仓库根 `make test-common-tidb`。门禁�
 
 ### scripts/online-workbench-mysql-fixture.sh - Workbench T4 MySQL Fixture
 
-该入口只允许 `ADDP_ONLINE_HOST=1` 的 macOS 专用 Runner 使用，且只接受仓库外 `ADDP_ONLINE_WORKBENCH_MYSQL_*` 环境变量。它不读取或生成 `business/.env`，只操作由 `business/mysql` Compose service 拥有的 `business-mysql`，重建确定性测试数据，并将预置 Engine Instance 使用的账号收敛为仅有 `SELECT` 权限。个人开发环境不得调用该脚本。
+以下 Workbench、OceanBase、Security/Transfer 夹具只供 `ADDP_ONLINE_HOST=1` 的 macOS 专用 Runner，不读写 `business/.env`，禁止个人环境调用。TiDB 和 MinIO 按各自场景选 Runner。
+
+Workbench 仅接收仓库外 `ADDP_ONLINE_WORKBENCH_MYSQL_*`，只重建 `business/mysql` 所属 `business-mysql` 的确定性数据。预置引擎账号仅授 SELECT。
 
 ```bash
 bash scripts/online-workbench-mysql-fixture.sh start
@@ -544,7 +548,7 @@ bash scripts/online-workbench-mysql-fixture.sh stop
 
 ### scripts/online-oceanbase-consumer-fixture.sh - OceanBase 消费链路 T4 Fixture
 
-该入口只允许 `ADDP_ONLINE_HOST=1` 的 macOS 专用 Runner 使用，且只接受仓库外 `ADDP_ONLINE_OCEANBASE_*` 环境变量。它固定使用 `oceanbase/oceanbase-ce:4.4.2-lts` 和 `business/oceanbase` Compose service，不读取或生成 `business/.env`。`start` 将 `addp_online_consumer_source` 恢复为 5 行 watermark 基线并将同构目标表清空；`advance` 只更新 1 行并新增 1 行；`stop` 在移除容器前再次恢复基线，因此成功、失败和中断后的物理数据边界一致。永久 Engine Instance 必须以 `engine_type=oceanbase` 指向同一端点，Fixture 不创建、修改或删除 Engine Instance；正式 T4 通过 Meta 定位目标后，分别由 Manager、Develop 和 Service 读取 Transfer 结果并比较一致性。个人开发环境不得调用该脚本。
+仅接收仓库外 `ADDP_ONLINE_OCEANBASE_*`。`business/oceanbase` 使用 `oceanbase/oceanbase-ce:4.4.2-lts`。start 将 `addp_online_consumer_source` 恢复到 5 行 watermark 基线并清空同构目标，advance 改 1 行增 1 行，stop 在移除前恢复基线，含失败和中断。预置 `engine_type=oceanbase` 须指向同一端点，夹具不管理引擎登记。T4 由 Meta 定位目标，Manager、Develop、Service 比较 Transfer 结果。
 
 ```bash
 bash scripts/online-oceanbase-consumer-fixture.sh start
@@ -566,7 +570,15 @@ bash scripts/online-tidb-consumer-fixture.sh stop
 
 ### scripts/online-manager-minio-fixture.sh - Manager 内部产物血缘 T4 Fixture
 
-该入口要求 `ADDP_ONLINE_HOST=1`：Manager 内部产物套件由 GitHub Hosted Linux x86_64 运行，混合检索套件仍由 macOS 专用 Runner 运行。它通过 `business/minio` Compose service 管理独立 Business MinIO，用 Python 标准库在临时目录确定性生成 LAS 1.2 三点 EPSG:3857 夹具，并发布仓库已跟踪的 3 页 PPTX；Hosted 套件无需本机 NFS 样例或永久 Engine Instance，退出时销毁业务容器、网络和数据卷。只有混合检索套件额外发布专用部署中的 JPG。模型夹具由脚本在操作系统临时目录用 Python 标准库确定性生成：`model3d/dae/model.dae` 和 `model3d/3ds/model.3ds` 各包含一个带 UV 的静态三角形，并引用同目录的 `texture.png`；两者不引入外部下载。IFC 与单体 OSGB 使用 `business/fixtures/manager/addp_online_model_fixture.*` 自有夹具：IFC 来源于 Model3D 原生预检的 IFC4 米制立方体；OSGB 由现有 `docker/converter/tests/osgb_compression_smoke.cpp` 的 `generate ... dxt5` 生成，保留 zlib 压缩、8 × 8 红色 DXT5 贴图和带 UV 的三角形，不使用第三方数据或开发容器。SKP 自有夹具 `addp_online_model_fixture.skp` 由固定 OpenSKP 1.3.0 的 `create()` 生成：同一组件中的三角形坐标为 `(0,0,0)`、`(1,0,0)`、`(0,2,0)`（英寸），正背面使用同一内嵌 4 × 4 彩色 PNG；放置两个组件实例，第二个沿 X 位移 2 英寸。生成的 GLB 共享一个网格，场景米制尺寸为 `[0.0762, 0, 0.0508]`，贴图 SHA-256 为 `3168c3aa8cd3338d29b9ca74ee6794a2290b69d4da04d0869788187cb6ac4cf3`。夹具直接随仓库复制到 `model3d/skp/model.skp`，Business 不安装解析器或生成解析元数据。MAX 夹具 `addp_online_model_fixture.max` 是未经修改的 0 A.D. 项目贡献者马模型，由 Stanislas Dolcini（StanleySweet）分享，许可为 [CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/legalcode)，来源为 [io_scene_max issue 1](https://github.com/nrgsille76/io_scene_max/issues/1) 和其中的 [horses.zip](https://github.com/user-attachments/files/15525512/horses.zip)。模型 SHA-256 为 `916714595bf7a2953264b8afaafe339fa60bdb4944b4664f6802ccb288190653`；不声明动画或骨架保真。ADDP 自建红色 4 × 4 测试 PNG `addp_online_max_texture.png` 并非原始 0 A.D. 贴图，复制为同目录 `max/texture.png`，由验收显式声明源 bitmap 引用映射。DAE 使用厘米单位，生成后的两类模型均为 1 × 2 的三角形。FBX 精确组成验收夹具 `addp_online_model_fixture.fbx` 使用 ADDP 自有的 `engines/model3d-workflow/tests/fixtures/mesh/static-two-triangles.fbx` 原始字节（Binary 7400；13740 字节；SHA-256 `7d585849dadf512d973a0262bd1ef9bc6e1d105b15596e99b50cdb864d06ef30`），包含两个独立静态网格；来源及几何／材质 oracle 由格式侧固定，消费层不修补或重新导出源。旧 Assimp box 的缺失颜色索引失败保留历史记录，不作为新严格 profile 正例。模型 object 路径固定为该专用夹具的协议，不增加部署配置。脚本只接受仓库外 `ADDP_ONLINE_MANAGER_MINIO_*` 变量，不读取或生成 `business/.env`，也不接触 Manager infra MinIO。个人开发环境不得调用该脚本。
+仅 `ADDP_ONLINE_HOST=1`，内部产物用 Hosted Linux x86_64，混合检索用 macOS 专用 Runner。脚本只接收仓库外 `ADDP_ONLINE_MANAGER_MINIO_*`，不碰 `business/.env` 或 Infra MinIO。个人环境禁用。Hosted 无需本机 NFS 或永久引擎，退出销毁独立 `business/minio` 容器、网络及卷。
+
+Python 标准库在临时目录生成 LAS 1.2 三点 EPSG:3857，另发布仓库三页 PPTX。仅混合检索发布专用 JPG。模型路径为固定夹具协议，Business 不安装解析器或生成解析元数据。[文件与预览验收](../docs/spec/testing/scenarios/Manager文件与预览.md)另核消费结果。
+
+- DAE／3DS 本地生成 `model3d/dae/model.dae` 和 `model3d/3ds/model.3ds`，各含带 UV 的 1×2 三角形，引用同目录 `texture.png`，DAE 用厘米。
+- `business/fixtures/manager/addp_online_model_fixture.*` 中 IFC 为 Model3D 预检的 IFC4 米制立方体。单体 OSGB 由 `docker/converter/tests/osgb_compression_smoke.cpp` 的 `generate ... dxt5` 生成，zlib、8×8 红色 DXT5 贴图和带 UV 三角形，无第三方数据或开发容器。
+- `addp_online_model_fixture.skp` 用 OpenSKP 1.3.0 `create()`，三角形英寸坐标 (0,0,0)、(1,0,0)、(0,2,0)，双面同一内嵌 4×4 彩色 PNG。两实例共享网格，第二个沿 X 移 2 英寸。复制到 `model3d/skp/model.skp`，GLB 米制尺寸 [0.0762,0,0.0508]，贴图 SHA-256 `3168c3aa8cd3338d29b9ca74ee6794a2290b69d4da04d0869788187cb6ac4cf3`。
+- `addp_online_model_fixture.max` 为 Stanislas Dolcini（StanleySweet）分享的未修改 0 A.D. 马模型，[CC-BY-SA-3.0](https://creativecommons.org/licenses/by-sa/3.0/legalcode)，来自 [io_scene_max issue 1](https://github.com/nrgsille76/io_scene_max/issues/1) 的 [horses.zip](https://github.com/user-attachments/files/15525512/horses.zip)。SHA-256 `916714595bf7a2953264b8afaafe339fa60bdb4944b4664f6802ccb288190653`。`addp_online_max_texture.png` 是 ADDP 自建红色 4×4 PNG，复制为 `max/texture.png` 并显式映射源 bitmap。未验原贴图、动画或骨架保真。
+- `addp_online_model_fixture.fbx` 原件 `engines/model3d-workflow/tests/fixtures/mesh/static-two-triangles.fbx` 含两个静态网格，Binary 7400，13740 字节，SHA-256 `7d585849dadf512d973a0262bd1ef9bc6e1d105b15596e99b50cdb864d06ef30`。格式侧固定几何与材质基准，消费层不修补或重导出。旧 Assimp box 缺颜色索引，不能作严格正例。
 
 ```bash
 bash scripts/online-manager-minio-fixture.sh start
@@ -576,7 +588,7 @@ bash scripts/online-manager-minio-fixture.sh stop
 
 ### scripts/online-security-transfer-fixture.sh - Security/Transfer T4 Fixture
 
-该入口只允许 `ADDP_ONLINE_HOST=1` 的 macOS 专用 Runner 使用。它复用 PostgreSQL Online Fixture，并管理独立的 `business-mongodb`：幂等建立 3 条合成文档和只读 MongoDB 账号，同时准备固定 PostgreSQL 目标表。平台长期预置的 MongoDB Engine Instance 只能使用只读账号；root 凭据仅由 Fixture 生命周期使用。脚本不读取或生成 `business/.env`，个人开发环境不得调用。
+复用 PostgreSQL Online Fixture 准备固定目标表，独立 `business-mongodb` 幂等建立 3 条合成文档与只读账号。预置 MongoDB 引擎只能用只读账号，root 仅供夹具生命周期使用。
 
 ```bash
 bash scripts/online-security-transfer-fixture.sh start
@@ -791,12 +803,13 @@ Redis 业务消费的正式 Online 入口为 `make test-online ONLINE_SUITE=redi
 
 Redis 平台采集验收使用独立的 `platform-node-metrics` suite，在 Hosted 人工触发时选择 `node_metrics_case=redis-engine-admission`。场景覆盖 Infra 和 Business Redis 的纳管、主机关联、Monitor HTTP SD、Prometheus 实际采样、Console 专业页面及退出清理，按该场景的实际回执认定。[Redis 平台采集 Hosted T4 场景](../docs/spec/testing/scenarios/平台观测与语义生命周期.md#redis-自管接入专业观测与页面)
 
-
 ## HDFS Simple 实验环境
 
-现有手动 Hosted `hdfs-spark-consumer-flow` 同时验收 Spark → MySQL/Doris 的正式页面链路。Business 夹具复用真实 Worker T2 的固定镜像与 Doris 唯一初始化，为当次 Run 建立独占数据库；`online-spark-table-oracle.py` 只核对原生五行精确值、类型、表身份、DDL 与暂存清理，不访问平台 API。首次创建经 Develop 执行并自动扫描后，System 准备身份签发精确表读取 Grant，随即撤出准备凭据；普通 User 继续覆盖、Manager 预览和 Spark 复用。全部退出路径先检查目标表删除及零暂存，再销毁容器与卷。Console 的 Meta 重扫必须经过正式范围／深度确认框，确认仅扫描 `samples`、基础扫描与强制识别，并核对实际 POST 载荷后继续观察执行；不能点击重扫后直接等待请求或通过 API 代替页面确认。原 HDFS 汇总结果的六个计数／金额列均为 bigint：Manager 预览必须按 API 规范返回十进制字符串，Spark Runtime 摘要和下游复用继续核对原生整数；测试分别比较两个边界，不转换实际响应来兼容两种表示。协议回归仍为 `make test-hdfs-online-runner`，真实页面证据由原 Hosted suite 归档；实现和脚本回归不代表扩展已通过真实 T4。
+[手动 Hosted 消费验收](../docs/spec/testing/scenarios/Spark与HDFS消费验收.md#hdfs-spark-consumer-flow)统一定义身份、页面与回读。业务侧复用 Worker T2 固定镜像和 Doris 唯一初始化，按 Run 独占库。`online-spark-table-oracle.py` 仅读原生五行、类型、表身份、DDL 与暂存状态。Develop 首建并自动扫描后才由准备者精确授权并撤出凭据。退出先验目标删除、零暂存，再销毁容器与卷。
 
-扩展后的 Hosted T4 已于 2026-10-18（北京时间）通过：[运行 39067187419](https://github.com/pampa0629/addp/actions/runs/39067187419)，受验提交 `f82b1f8904dc21bc6b17396073950f93bf2ca316`。六个服务与 Spark Runtime 均核对同一源码，独立 Tenant 普通 User 完成 Meta 范围确认重扫、CSV／JSON／Parquet 及中文空格百分号路径四源预览，各 20 行、金额合计 2100；JSON 在 basic 重扫后保持已由 deep 确认的表格语义。PostgreSQL 结果、两次独立 MinIO whole Parquet 产物及后续 Spark 复用通过；MySQL／Doris 的五行精确值、首次创建、覆盖、自动扫描、原生表身份／DDL 保持及 Spark 复用通过，保留 bigint、Decimal(38,18)、null／空串／尾随空格。已归档并核对 20 张真实 Console 截图及 browser 收据；业务夹具、Runtime 和 Infra 清理通过，双库目标已删除、暂存表为零。此记录只证明该源码下声明的手动 Simple／Standalone 消费与发布场景，不替代其他部署形态或故障注入验证。
+Console 重扫须操作范围和深度确认框，核 POST 仅含 samples、基础扫描和强制识别。六个 bigint 汇总列在 Manager 按十进制字符串核验，Runtime 与复用按原生整数核验，不转换响应。
+
+**扩展证据**　[运行 39067187419](https://github.com/pampa0629/addp/actions/runs/39067187419)（`f82b1f8904dc21bc6b17396073950f93bf2ca316`）核六服务与 Runtime 同源、独立租户普通用户重扫及四源预览（含中文、空格、百分号路径）。每源 20 行、金额 2100，JSON basic 未覆盖 deep 表格语义。PostgreSQL、两份 MinIO whole Parquet、MySQL／Doris 首建与覆盖、自动扫描、保表身份及 DDL、Spark 复用通过，五行含 bigint、Decimal(38,18)、null、空串与尾空格。20 张 Console 截图及浏览器回执，双库删表、零暂存，夹具、Runtime、Infra 清理通过。限 Simple／Standalone，未验故障注入。
 
 该 Hosted 夹具使用 Linux host 网络，必须显式将 Doris 容器主机名 `doris` 映射到 `127.0.0.1`；只设置 `--hostname` 不会建立地址解析。FE 启用 FQDN 模式后会解析自身主机名，映射缺失时因 `UnknownHostException` 退出，而 BE 仍可能运行并等待心跳。因此就绪核验继续要求 FE 可查询且唯一 BE 为 Alive；失败归档保留 FE 启动初段、日志文件和主机名解析结果，不能通过延长等待或仅检查容器存活掩盖启动失败。
 
@@ -810,11 +823,15 @@ Redis 平台采集验收使用独立的 `platform-node-metrics` suite，在 Host
 
 System 中选择独立 `hdfs` 引擎：填写启动输出的 `webhdfs_endpoint` 和 `rpc_uri`，`root_path=/addp`、`authentication=simple`、`user=addp_business_reader`。根目录不进入 locator；例如 `samples/orders.parquet` 保持 `type=file`。Spark 计算集群单独选择，源文件通过已授权 locator 在执行时派生原生 HDFS URI；任务不保存连接参数。Spark Workflow 部署设置 `HADOOP_USER_NAME=addp_business_reader`，Worker 使用同一应用用户；身份不符或 HDFS 保存请求会被拒绝。Simple 是开发实验的主体声明，首版不提供 Kerberos、HA、YARN、MapReduce 或 HDFS 写回。
 
-`make test-common-hdfs-unit` 与 `make test-spark-workflow` 验证确定性契约；`make test-common-hdfs` 创建专属无宿主端口集群，验证 WebHDFS、共享格式解析、样例幂等、真实 Worker 的 CSV/JSON/Parquet 读取聚合、PostgreSQL 普通和空间结果事务保存、已有表结构及权限保留、失败回滚、实际行数与结果再次读取，以及退出后的容器、卷、网络零残留。正式消费链路使用手动 Hosted T4 `hdfs-spark-consumer-flow`；`scripts/online-hdfs-spark-fixture.sh` 只在干净 Linux x86_64 Runner 管理当次宿主网络 Hadoop/Spark/PostgreSQL/MinIO 容器及现有样例，输出 owner-only 描述，由 System 独立登记。独立准备 User 通过 System 正式独立批准命令，仅为普通消费 User 授予 `results.hdfs_totals` 的精确读取 Grant，并核对授予前拒绝、授予后通过；消费 User 不拥有签发 Grant 或管理委派的 Permission，准备凭据在业务验收前撤出环境。T4 在原三格式读取基础上验证该 User 的结果保存、自动扫描、血缘、Manager 预览和下游读取；执行或写入权限不替代当前读取 Grant。PostgreSQL 凭据及 seed SQL 只保存在当次 secret 目录，不归档。Spark Master 与 Worker 固定同一官方 digest。`make test-hdfs-online-runner` 验证隔离生命周期与断言；真实 System/Meta/Manager/Develop 和 Console 仍须由该 T4 实际运行通过，不能仅以 T1/T2 声明平台验收完成。
+**验证层级**
 
-Hosted T4 已于 2026-10-05（北京时间）通过：[运行 37217772982](https://github.com/pampa0629/addp/actions/runs/37217772982)，提交 `11bbacfd577cb568f22c47a0a9fe1a39fd3a70bc`。报告确认同一租户与普通用户完成 Meta 目录重扫、四个文件预览和 Develop 正式工作流详情；三格式各 20 行、金额合计 2100，Standalone Application 对应的真实 Worker 完成 37 个 Executor 任务，归档六张 Console 截图。应用、业务夹具和 Infra 清理通过且零残留。该记录证明此提交在标准开发入口下的 Simple 只读消费链路，容器部署入口另须验收；仍只登记手动触发。
+- `make test-common-hdfs-unit`、`make test-spark-workflow` 和 `make test-hdfs-online-runner` 只核契约与编排。`make test-common-hdfs` 用独占无宿主端口集群核 WebHDFS、格式、样例幂等、真实 Worker 三格式聚合、PostgreSQL 普通及空间结果事务保存、结构权限保留、失败回滚、行数回读和容器、卷、网络零残留。
+- T4 的 `scripts/online-hdfs-spark-fixture.sh` 只在干净 Linux x86_64 上管理当次 host 网络 Hadoop、Spark、PostgreSQL 和 MinIO。Master／Worker 同一官方 digest。owner-only 描述交 System 登记，PostgreSQL 密钥与 seed SQL 仅存临时 secret 目录。独立准备 User 经正式批准只授 `results.hdfs_totals` 精确读取，核授权前拒绝、授权后通过。消费 User 无签发或委派权，写入不授读取。真实验收另核保存、扫描、血缘、预览及下游读取。
 
-产品容器默认入口已于 2026-10-10（北京时间）复验通过：[HDFS T4 37954899129](https://github.com/pampa0629/addp/actions/runs/37954899129)，提交 `ddaa982600608c94db56e04ac5ed130765cd77c1`。Spark Workflow 产品镜像自动登记后，同一租户与普通用户完成扫描、四文件预览及八节点正式工作流，保留六张 Console 截图；三格式各 20 行、金额合计各 2100，实际 Standalone Worker 完成 37 个任务，连续八次 Runtime 状态查询一致。产品镜像实际 image ID 与 `python api_server.py` 默认入口核验通过；Business 容器与 Runtime/临时镜像仓库分别按自身所有权清理，最终 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。该记录只证明对应提交的 Simple 只读消费范围，仍只登记手动 T4。
+**Simple 只读基线**　两次均由同租户普通用户扫描、预览四文件，CSV／JSON／Parquet 各 20 行、金额 2100，Standalone Worker 完成 37 个任务，各有六张 Console 截图。
+
+- 开发入口 [运行 37217772982](https://github.com/pampa0629/addp/actions/runs/37217772982)（`11bbacfd577cb568f22c47a0a9fe1a39fd3a70bc`）核 Develop 工作流详情，应用、业务及 Infra 零残留。
+- 产品入口 [HDFS T4 37954899129](https://github.com/pampa0629/addp/actions/runs/37954899129)（`ddaa982600608c94db56e04ac5ed130765cd77c1`）核镜像 ID、`python api_server.py`、自动登记、八节点流程和连续八次状态一致。Business、Runtime、临时仓库按归属清理，Infra 零残留。
 
 MinIO Parquet 成果沿用上述同一 T2/T4 入口。T2 另有两个独占 MinIO endpoint，验证同名 bucket 不串用连接、空成果读取、Magic Committer 提交、pending 记录中 upload ID 的精确取消及兄弟上传保留、记录缺失／损坏时保留证据；T4 在 System 正式登记当次 MinIO，连续两次发布到独立目录，核对 `table/parquet/whole`、自动扫描、精确血缘、Manager 预览和下游 Spark 读取，并复查第一份成果保持不变。MinIO 凭据不归档，不使用 Infra 的数据或凭据。此处描述验收契约，实际通过记录须对应当前提交的运行证据。
 
@@ -835,7 +852,6 @@ Graph 中的“工作关系示例（Neo4j）”和“工作关系示例（Falkor
 2026-10-20 经任务、服务、授权、资产及目录治理引用核对，清理了 66 张未使用的 Ontology 历史副本（5,213 个节点、7,046 条关系），保留 Graph 已绑定的两张 r27 副本及 `work_relationships`。Business FalkorDB 与 Meta 资源树均从 69 张图收敛为 3 张，保留项的 DataItem ID／指纹稳定；Catalog Owner 将 66 项来源标记为 missing，保留历史记录。Infra 源图及 Neo4j 工作关系数据未由此次清理操作改写。
 
 清理前在仓库外私有目录 `~/addp-backups/business-falkordb-cleanup-20261020T034913Z` 保存完整 RDB、69 份逐图备份、引用清单及 SHA-256。RDB 完整性检查通过；通过既有 `make test-common-falkordb` 的独占服务，临时附加本机备份恢复核验，69 份逐图备份均恢复成功，保留的 3 张图与恢复结果的完整节点、关系、属性和索引定义一致，随后清理隔离实例。备份文件摘要用于完整性检查，保留内容以完整逻辑图比对验证；本次未新增产品代码、长期脚本、CI 路线或普通账号 Hosted T4 结论。
-
 
 ## FTP／显式 FTPS Business 部署
 

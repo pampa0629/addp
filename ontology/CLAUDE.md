@@ -30,7 +30,6 @@ Ontology 自身 PG 和 FalkorDB 构成 HTTP Ready 前置；除 System 外，不�
 
 平台能力由 `internal/platform` 随代码发布，无在线修订入口。定义与溯源记录经唯一 `Compile` 路径严格校验，形成绑定 `addp.platform-definition/v2`、编译器版本、定义、来源和覆盖声明的不可变快照。`Restore` 拒绝损坏、非规范或旧版内容，不自动升级或回退。
 
-
 `skills/transfer-generation` 先消费平台语义，再经事实 owner 确认引擎、源结构与目标父节点，信息不足要求澄清。新增 `transfer.task.create` 仅创建 bounded/snapshot/native table、无计划、未启用且不自动扫描的任务定义，返回 idle/stopped；不能运行任务。System 迁移 181 只开放已有创建权限的委托标志，不给角色增加权限。确定性 Agent 场景 `platform-transfer-create`、Common Python HTTP 契约、Transfer owner 拒绝与零 execution 断言沿现有标准门禁执行；真实用户/LLM 对话验收待新服务加载后进行。
 
 `backend/internal/semantic` 是正式 Go 语义内核；`internal/service`、`internal/repository` 管理原生定义的 PG 修订生命周期。`cmd/server` 已装配统一 Lifecycle、管理 HTTP API 和投影 Supervisor；FalkorDB 是私有 Infra。`frontend` 提供 Console 原生定义建模与修订管理页面；两个只读 Agent Tool 提供激活定义消费，不影响 Graph 的当前功能。2026-09-18 已在用户启动的个人开发环境完成真实用户的建模、发布激活和 Agent 定义读取联调；不把本地手工联调或 T1/T2/T3 当作正式隔离 T4 上线验收。
@@ -186,20 +185,23 @@ Outdoor 合成示例用于测试夹具及用户显式创建的本地演示本体
 
 没有业务实例查询或分类 API 的验收。修订、审计和图历史在场景中保留，退出时停止当次应用、销毁整个独占 Infra 及数据卷和临时凭据；生命周期另查容器/网络/卷零残留。发现旧 Infra 容器或卷时必须在启动前拒绝，不能误用或删除既有环境。确定性脚本验证由 `make test-online-runner` 纳入 T0，实际执行由 `.github/workflows/online-t4-gates.yml` 的 `ontology-hosted-t4` Job 完成。
 
-平台 Transfer 修订 10 仅同步 CSV / TSV 编码读取消费调整后的 Planner 来源审查：本次任务未显式指定编码时，Planner 复用 Meta 已扫描编码；显式任务读取参数保持原契约。已重新审查 `validateTableTransferSpec` 的快照目标约束，仍只接受 replace/append。创建条件、效果、权限和选定覆盖范围不扩张，读取能力回归不表示创建切片或真实执行均已验证；来源提交与文件摘要一起冻结，标准 T0 检查漂移。
+### Transfer 创建能力的来源变更
 
-2026-10-15 Transfer 修订 22 复核并冻结 `091391c54` 的配置预检修复：replace 额外要求实例与插件均声明删除能力且实现删除 Provider，已知缺失返回 unsupported，缺少结构快照不覆盖确定反证。创建流程、权限、三态含义、两次预检和现有能力覆盖保持原定义，只更新 config／handler 来源及发布修订；不新增 API、迁移、权限或 Provider 能力。来源先提交后固定真实 Git 身份；沿已有 `make test-platform-review` 与 Ontology Go T1 自动发现来源漂移和修订绑定回归，部署激活另需用户按标准入口重启 Ontology。
+以下为历史修订。共同边界是仅创建 idle／stopped 的 bounded snapshot 原生表任务。权限、条件、效果及排除效果不随读取实现扩大，来源校验不证明部署激活或文件执行。现行流程见[来源变更复核](#来源变更复核)。
 
-2026-10-27 平台 Transfer 修订 34 复核来源 `5227df6c72f08bd5baecf6d4a8b2de7d320d111f` 的单文件 encoded ORC Reader 与源版本绑定。逐项检查确认 Planner 只在 encoded 分支增加运行时读取准入和版本校验；当前平台定义仍只建停止态 bounded/snapshot/native table，原有条件、权限、效果、排除效果及文件执行未建模边界保持。定义除 revision 外逐字段相同，只冻结实际已提交来源与新摘要，不修改发布／投影实现或 schema，不宣称修订已在运行环境激活。验证沿原 `make test-platform-review` 与 Ontology Go 门禁；ORC 产品的 Native、Meta／Manager／Transfer 与正式 Hosted 由格式 owner 分别验收。
+| 修订 | 来源与判断 |
+|---|---|
+| 10 | CSV／TSV 未显式配置编码时 Planner 复用 Meta 扫描值。`validateTableTransferSpec` 仍只收 replace／append。 |
+| 22 | `091391c54` 的 config／handler。replace 须实例与插件声明删除能力且具备删除 Provider。已知缺失返回 unsupported，不被结构快照缺失覆盖。三态与两次预检不变。 |
+| 34 | `5227df6c72f08bd5baecf6d4a8b2de7d320d111f` 仅改 encoded ORC 的运行读取准入与源版本绑定。Native、跨模块和 Hosted 由格式 Owner 另验。 |
+| 35 | `4c9e1e53ee1e895c398dd0e0aaa46de54d832422` 的 `task_service.go` 相对 `d01c5772f` 仅为已验 Manager／Develop ExportSession 的 CreateAdHocExecution 初始化私有 ExportProtectionReceipt。无授权、字段转换或业务写入。Worker 保护和再次交付不属 CreateTask。 |
 
+**修订 35 的首败与恢复**　原提交漏同步 service 来源，非缓存 `make test-platform-review` 复现漂移。只固定该来源提交、用途与 SHA-256，推进修订和严格断言。原入口 `-count=1`、`make test-module MODULE=ontology GO_ONLY=1` 及 Transfer 同门禁通过。真实 Git 字节、当前文件、锚点、伪造拒绝与绑定检查不变。沿唯一编译器嵌入定义及审查 JSON，不手写 PG 快照。
 
-2026-10-27 平台 Transfer 修订35复核 `4c9e1e53ee1e895c398dd0e0aaa46de54d832422` 的导出保护记录增量。对照此前 `d01c5772f` 的 `task_service.go`，唯一新增是已核验 Manager/Develop ExportSession 的 CreateAdHocExecution 分支初始化私有 ExportProtectionReceipt；普通 CreateTask 仍保存 idle/stopped 定义，委托准入、权限、确认、条件、效果及排除效果均不变。记录初始化不授予权限、不变换字段、不写业务数据；Worker保护与再次交付仍在当前创建能力的未建模范围。仅更新 service 来源的用途、真实已提交身份和SHA-256，保留全部来源/绑定/覆盖条目；定义除revision外逐字段相等，不将导出执行纳入创建语义。没有额外生成文件或手工PG快照，沿既有唯一编译器冻结嵌入的定义与审查JSON。
+- `79fa05e7b9907b0ad978ce8716ac050b56314a80` Go workspace Run40521342460／Job122248960679 实跑全部受管 Go 模块测试。
+- `7ebf98370ebc965e09cb5744983dbf8ee7fbbbce` Platform consistency Run40523616999／Job122257071998 实跑完整门禁。两次来源包均通过。
 
-本轮先以非缓存 `make test-platform-review` 实际复现 service 漂移，再同步修订35及原有修订断言；同一标准入口强制 `-count=1` 后通过，`make test-module MODULE=ontology GO_ONLY=1` 与 `make test-module MODULE=transfer GO_ONLY=1` 通过。原门禁保留真实Git提交字节/当前文件/锚点核验、伪造来源拒绝和完整绑定约束，未刷新其他来源、删源或放宽断言；已有Platform T0与Ontology Go自动发现，无新测试/构建/依赖/CI入口，未改schema、发布/投影内核或前端，未重复T2/T3。日志 `/tmp/p145-export-source-review-{red,green}.log`、`/tmp/p145-export-source-{ontology,transfer}-t1.log`，独立差异核对 `/tmp/p145-export-platform-review-audit.json`。4c原提交漏同步本项；此前T1/T2/T3不能替代本次强制非缓存来源门禁，已纠正交付记录。此结果不宣称新CI来源恢复、修订35已激活或真实CSV验收通过；CI由专门会话跟进，用户重启及实际CSV闭环仍待完成。
-
-
-2026-10-28 修订35的来源漂移修复已有实际CI恢复证据：`79fa05e7b9907b0ad978ce8716ac050b56314a80` 的 Go workspace run40521342460/job122248960679 的 `Run all tracked Go module tests` 实际成功，平台来源包0.676s通过；包含修复的后继 `7ebf98370ebc965e09cb5744983dbf8ee7fbbbce` 的完整 Platform consistency run40523616999/job122257071998 的 `Run platform consistency gate` 实际成功，同包0.176s通过。专门CI会话确认终态，本会话只核对保存的原始日志摘要、Job元数据/来源/attempt及实际非跳过步骤，没有查询或重跑CI。审计 `/tmp/addp-ci-20261027-160029/Transfer_79fa_review_source_actual_CI_recovery_audit.json`，独立复核 `/tmp/p145-export-source-ci-return-independent-audit.json`，链接与范围详见 security/CLAUDE.md 本日记录。旧失败保留，仅收口该来源漂移；不等于修订35已激活或真实CSV验收通过，后者仍未收到已有脚本的运行证据。仅归档证据，无产品/规范/发布内核变化，复用既有门禁不重复执行。
-
+复核日志与 Job 元数据见 `/tmp/p145-export-source-review-{red,green}.log`、`/tmp/p145-export-source-{ontology,transfer}-t1.log`、`/tmp/p145-export-platform-review-audit.json`、`/tmp/addp-ci-20261027-160029/Transfer_79fa_review_source_actual_CI_recovery_audit.json` 和 `/tmp/p145-export-source-ci-return-independent-audit.json`。仅关闭漂移，未复跑 T2／T3，未证明修订激活或真实 CSV 交付。
 
 <a id="transfer-rustfs-预检来源复核2026-11-18"></a>
 <a id="transfer-创建来源复核2026-11-13"></a>

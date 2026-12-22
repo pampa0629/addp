@@ -6,7 +6,7 @@
 
 ### Iceberg 字段演进与 Security 保护审查
 
-**缺口基线**　2026-12-12，`9e4b00515` 本地 T1。按字段 ID 读数不能证明保护连续性。下表固定表 UUID、DataItem 和预览投影，以普通主体和持有效临时原值授权主体，分别核更新 Meta 后的结构与保留旧 Meta 时的页面及输出。
+**缺口基线**　`9e4b00515`（2026-12-12）固定表 UUID、DataItem 与预览投影，对比更新／保留旧 Meta 时的结构和输出。能按字段 ID 读数不足以证明保护连续。
 
 [Iceberg 插件](../../common/engine/plugins/icebergrest/facts.go)在 `native.schema` 中保留原生字段 ID。[Meta 提供给 Security 的事实](../../meta/backend/internal/service/metadata_query_items.go)使用标准字段。[公共校验](../../common/dataprotection/table_schema.go)按路径、标准类型、元素类型和可空性计算整表快照与组件指纹，排除顺序和原生 ID。[Manager](../../manager/backend/internal/api/explorer_handler.go)先核 Meta 字段，再由[预览入口](../../manager/backend/internal/preview/preview_provider_database.go)核当前页字段，交付前应用[输出保护](../../manager/backend/internal/api/preview_protection.go)。
 
@@ -16,7 +16,7 @@
 | 单列改名、删除受保护列 | 更新后的 Meta 结构未通过旧投影校验。保留旧 Meta 时，两个主体均在页面字段复核时被拒绝。 |
 | 删除后同名重建、原生字段与路径的对应关系变化 | 发现原生身份发生变化但标准结构仍匹配的情况。旧掩码或临时原值授权可能作用于不同字段，须复核。 |
 
-`make test-module MODULE=manager GO_ONLY=1` 以 `-overlay` 测 6 组结构 × 2 主体。插件、序列化、投影校验、预览与输出保护为真，REST Catalog、页面数据、源许可及投影为夹具。未改判定或授权，未验现场、完整审批、Polaris 实库或 Hosted 浏览器。修复见[字段身份与保护复核](#iceberg-字段身份与保护复核)。
+Manager Go T1（`make test-module MODULE=manager GO_ONLY=1`，`-overlay`）覆盖 6 组结构 × 普通／临时原值主体。插件、序列化、投影校验和预览保护实跑，REST Catalog、页面数据、许可与投影用夹具。现场、审批、Polaris 实库和 Hosted 页面另验。修复见[字段身份与保护复核](#iceberg-字段身份与保护复核)。
 
 Develop 经[联邦执行准备](../../develop/backend/internal/service/federated_query_service.go)和[本地保护门禁](../../develop/backend/internal/protection/gate.go)拒绝纳管表查询，不能套用 Manager 结论。
 
@@ -46,11 +46,11 @@ Develop 经[联邦执行准备](../../develop/backend/internal/service/federated
 
 ### MinIO Hosted 字段演进与保护复核
 
-**MinIO 证据口径**　以下 Hosted 各轮单独部署，DataItem 编号不跨轮标识表。Console 只证明明确列出的页面，新增字段断言经 Gateway 正式接口。三次演进依次为改名、删除后同名重建、交换列名。
+**MinIO 证据口径**　下列 12 月 18 日 Hosted 运行各自部署。`science/contacts` 的 DataItem 11 和申请人 60 仅在各自租户有效，表 UUID 与精确 read Grant 分轮记录。演进顺序为改名、删除同名重建、交换列名。新增断言走 Gateway 正式接口，Console 只计明确列出的页面。
 
-2026-12-18 [完整部署作业](https://github.com/pampa0629/addp/actions/runs/50120104019/job/154539743169) `a16f6452b5e16392b6762c77cca57a4c77aacc8b` 首次通过。独占 Polaris／MinIO，Spark 改顶层字段，Manager 用 DuckDB 预览。未验新增页面交互或 Develop 保护。
+2026-12-18 [完整部署作业](https://github.com/pampa0629/addp/actions/runs/50120104019/job/154539743169) `a16f6452b5e16392b6762c77cca57a4c77aacc8b` 通过。独占 Polaris／MinIO，Spark 改顶层字段，Manager 用 DuckDB 预览。未验 Develop 保护。
 
-Meta 深扫 `science/contacts` 得 DataItem 11，表 UUID `08413714-5eaf-4799-ab47-bc42015f15e5`。申请人 60 的精确 `read` Grant `824c773c-1f8c-452c-9ff3-20b66e958201`、表身份和指纹全程不变。纳管后两列均掩码。每轮单列申请自批 403，61 批准后仅该列见原值。
+表 `08413714-5eaf-4799-ab47-bc42015f15e5`、Grant `824c773c-1f8c-452c-9ff3-20b66e958201` 与指纹不变。深扫纳管后两列均掩码。各轮申请自批 403，61 批准后仅该列见原值。
 
 | Spark 操作 | Polaris 当前字段与原生 ID | Schema ID | 数据快照 | 复核后 Manager |
 | --- | --- | --- | --- | --- |
@@ -61,15 +61,15 @@ Meta 深扫 `science/contacts` 得 DataItem 11，表 UUID `08413714-5eaf-4799-ab
 
 每轮重扫前、重扫后、重新发现待审三个时点均拒绝，共 9 次 `403/security_protection_required`，无数据。首时点前后读到旧 Meta 且各请求一次临时凭据，其余零新增。复核后旧例外均在到期前 `superseded`，原申请人只见掩码。最后撤表 Grant，System 核原目标 403。
 
-[官方工件](https://github.com/pampa0629/addp/actions/runs/50120104019/artifacts/17149937942)的 ZIP SHA-256 为 `56b8f372f1aafe0285a2de64f0f6ccdfb4d910a9a141a892444a9ffc5e1ab412`。摘要和三项 CRC 均通过，`iceberg-browser.json` 的 `field_security.result=passed`，`summary.txt` 确认清理通过且基础设施零残留。
+[官方工件](https://github.com/pampa0629/addp/actions/runs/50120104019/artifacts/17149937942) ZIP SHA-256 `56b8f372f1aafe0285a2de64f0f6ccdfb4d910a9a141a892444a9ffc5e1ab412` 及三项 CRC 通过。`iceberg-browser.json` 的 `field_security.result=passed`，`summary.txt` 确认清理成功、Infra 零残留。
 
 [首轮](https://github.com/pampa0629/addp/actions/runs/50099685287/job/154467715479)私有身份文件缺申请人与复核人，未进字段步骤。[第二轮](https://github.com/pampa0629/addp/actions/runs/50108006142/job/154497190948)完成三轮复核，撤表 Grant 前误读已清空的管理员环境变量。两轮均清理成功、整轮失败。最终改用私有管理员客户端，撤权断言不变。
 
 ### Develop 纳管与旧执行回读
 
-2026-12-18 [MinIO Hosted T4](https://github.com/pampa0629/addp/actions/runs/50196683425/job/154807415874) `07935f1a00fc4505c6aa017e9b751a623125692e` 首跑通过当时的正式接口断言。旧执行泄露及投影错误另列，新增步骤未验页面。
+2026-12-18 [MinIO Hosted T4](https://github.com/pampa0629/addp/actions/runs/50196683425/job/154807415874) `07935f1a00fc4505c6aa017e9b751a623125692e` 仅通过当时断言，另有旧执行泄露与投影错误。
 
-Meta 扫描 `science/contacts` 登记 DataItem `11`，表 UUID `af24c43c-c7b5-4504-9994-93c78c2189d2`。System 对申请人 `60` 签发精确 read Grant `908892ec-92c3-4ef5-89a7-6f1adfce1bc0`。纳管前，DuckDB、Spark 的 `SELECT * … LIMIT 1` 各请求一次表凭据，当次和历史均核对一行样本。Spark 应用 `app-20261218012935-0003` 完成。
+表 `af24c43c-c7b5-4504-9994-93c78c2189d2`，Grant `908892ec-92c3-4ef5-89a7-6f1adfce1bc0`。纳管前 DuckDB、Spark 的 `SELECT * … LIMIT 1` 各取一次表凭据，当次与历史各核一行。Spark `app-20261218012935-0003` 完成。
 
 | 纳管后的核验 | 实测 |
 | --- | --- |
@@ -80,7 +80,7 @@ Meta 扫描 `science/contacts` 登记 DataItem `11`，表 UUID `af24c43c-c7b5-45
 
 **原因**　纳管前可见行写入默认结果，旧版[历史详情](../../develop/backend/internal/service/execution_read_access.go)直接返回，[当次接口](../../develop/backend/internal/service/query_result.go)无暂存原值则回退详情，均未复核当前表授权和纳管状态。见[结果与历史契约][doc1]。
 
-[官方工件](https://github.com/pampa0629/addp/actions/runs/50196683425/artifacts/17184128064) ZIP SHA-256 `1df348e079c671906a966449e9e5d8c772b8aaeeeb42316c43b4394f516579a5` 和三项 CRC 通过。`iceberg-browser.json` 的 `field_security.develop` 分列旧执行两次回读与投影结果，三轮执行见各阶段的 `develop`。回执不含样本原值。`cleanup=passed`，`infra_cleanup=zero_residuals`。
+[官方工件](https://github.com/pampa0629/addp/actions/runs/50196683425/artifacts/17184128064) ZIP SHA-256 `1df348e079c671906a966449e9e5d8c772b8aaeeeb42316c43b4394f516579a5` 及三项 CRC 通过。`field_security.develop` 记录旧执行两次回读与投影，各阶段 `develop` 记录三轮执行。无样本原值，清理通过、Infra 零残留。
 
 **修复判据**　原成功执行的历史详情 200、保留身份与状态但省略 `metadata.result`，当次 `/result` 返回 403 `data_protection_required`，均无原值。`make test-module MODULE=develop GO_ONLY=1` 的[HTTP 回归](../../develop/backend/internal/api/execution_read_access_test.go)通过。SQLite 保存双引擎执行，替身模拟纳管、撤权、授权不可用、同名换表与引擎换版，均符合判据。未纳管且获权或恢复原条件后两处可读，畸形 UUID 拒交付，列表无预览。
 
