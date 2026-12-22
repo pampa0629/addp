@@ -53,13 +53,15 @@ if sys.argv[1:] == ["verify-runtime"]:
             for op, alias in (("count_value", "observed"), ("min", "lo"), ("max", "hi"))]
         for key, counts, groups in (
                 ("and", ["2", "2", "9007199254740993", "9007199254740994"], [other, interval]),
+                ("large", ["10001", "10001", "0", "10000"], None),
                 ("all", ["7", "6", "9007199254740991", "9007199254740996"], None),
                 ("null", ["1", "0", None, None], [{"field_id": 4, "ops": ["is_null"]}]),
                 ("empty", ["0", "0", None, None], [{"field_id": 4, "ops": ["eq"]}])):
             aggregate = leases["aggregate_" + key]
             result = snapshot_page(spark, aggregate, 0, 1)
             assert result["applied_measures"] == measures and result.get("applied_groups") == groups
-            assert not result["has_more"] and result["version"] == lease["version"]
+            assert not result["has_more"] and result["version"] == aggregate["version"]
+            assert (result["version"] != lease["version"]) == (key == "large")
             query = result["query"]
             assert query["columns"] == ["n", "observed", "lo", "hi"]
             assert query["rows"] == [dict(zip(query["columns"], counts))]
@@ -122,7 +124,12 @@ if verify_reader:
     print("Verified Spark reads with catalog-vended table credentials", flush=True)
     sys.exit(0)
 spark.sql("CREATE TABLE lake.science.projections (station STRING, quality STRING, private STRING, reading BIGINT) USING iceberg TBLPROPERTIES ('format-version'='2')")
-spark.sql("""INSERT INTO lake.science.projections SELECT /*+ COALESCE(1) */ * FROM VALUES
+# A retained input larger than a detail page, replaced before lease issuance.
+spark.sql("INSERT INTO lake.science.projections SELECT 'large', NULL, NULL, id FROM range(10001)")
+large = spark._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(
+    spark._jsparkSession, "lake.science.projections").operations().current()
+large_version = {"snapshot_id": str(large.currentSnapshot().snapshotId()), "metadata_location": large.metadataFileLocation()}
+spark.sql("""INSERT OVERWRITE lake.science.projections SELECT /*+ COALESCE(1) */ * FROM VALUES
              ('C',NULL,'hidden-C',9007199254740994L), (NULL,'high','hidden-D',NULL), ('B','low','hidden-B',9007199254740993L),
              ('E',NULL,NULL,9007199254740995L), ('F',NULL,'hidden-F',9007199254740996L),
              ('G',NULL,'hidden-G',9007199254740991L), ('A','high','hidden-A',9007199254740992L) AS t(station,quality,private,reading)""")
@@ -163,7 +170,7 @@ assert values("name") == ["A"]
 assert sorted(rows(f"SELECT DISTINCT content FROM {table}.delete_files")) == [1, 2]
 assert values("station", f"VERSION AS OF {first}") == ["A", "B"]
 native.refresh()
-receipt = {"projection_uuid": projection_uuid, "first_metadata": first_metadata, "renamed_metadata": renamed_metadata, "first": first, "last": native.currentSnapshot().snapshotId(),
+receipt = {"large_version": large_version, "projection_uuid": projection_uuid, "first_metadata": first_metadata, "renamed_metadata": renamed_metadata, "first": first, "last": native.currentSnapshot().snapshotId(),
            "metadata": native.operations().current().metadataFileLocation()}
 print("ADDP_ICEBERG_READ_RECEIPT=" + json.dumps(receipt), flush=True)
 print("Verified Spark read of renamed field, position/equality deletes and original snapshot")

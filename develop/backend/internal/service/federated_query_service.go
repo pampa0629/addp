@@ -33,6 +33,7 @@ type FederatedQueryService struct {
 }
 
 type FederatedQueryResult struct {
+	receipt         *icebergAggregateReceipt
 	Columns         []string                 `json:"columns"`
 	Fields          []datatype.FieldInfo     `json:"fields"`
 	Rows            []map[string]interface{} `json:"rows"`
@@ -171,9 +172,6 @@ func (s *FederatedQueryService) FreezeBinding(ctx context.Context, tenantID, sel
 		if err != nil {
 			return nil, err
 		}
-		if stmt.measures != nil {
-			return nil, errIcebergQueryUnsupported
-		}
 		names := stmt.names
 		if names[0] != federatedquery.SanitizeIdentifier(native.Name) {
 			return nil, plugin.ErrQueryReadSetUnresolved
@@ -300,10 +298,16 @@ func (s *FederatedQueryService) ExecuteQuery(
 		CallerAccessToken: callerToken,
 	}
 	var result *plugin.QueryResult
+	var native *icebergQuery
 	if preparer, ok := provider.(plugin.PreparedFederatedQueryProvider); ok || frozen.Iceberg != nil {
 		result, err = s.executePreparedFederation(ctx, tenantID, req, sampleCredential, func(ctx context.Context) (plugin.PreparedFederatedQuery, error) {
 			if frozen.Iceberg != nil {
-				return prepareIcebergQuery(query, limit, frozen, binding)
+				var err error
+				native, err = prepareIcebergQuery(query, limit, frozen, binding)
+				if err != nil {
+					return nil, err
+				}
+				return native, nil
 			}
 			return preparer.PrepareFederatedQuery(ctx, plugin.ConnectionInfo(binding.Runtime.AsEngine().ConnectionInfo), req)
 		}, binding.Runtime)
@@ -318,7 +322,11 @@ func (s *FederatedQueryService) ExecuteQuery(
 	if err != nil {
 		return nil, err
 	}
-	return federatedResult(result, start), nil
+	out := federatedResult(result, start)
+	if native != nil {
+		out.receipt = native.receipt
+	}
+	return out, nil
 }
 
 func federatedResult(result *plugin.QueryResult, start time.Time) *FederatedQueryResult {

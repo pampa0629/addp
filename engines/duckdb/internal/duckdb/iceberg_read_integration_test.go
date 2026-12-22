@@ -163,6 +163,7 @@ func TestIcebergSnapshotReads(t *testing.T) {
 			"and":   {int64(2), int64(2), int64(9007199254740993), int64(9007199254740994)},
 			"all":   {int64(7), int64(6), int64(9007199254740991), int64(9007199254740996)},
 			"null":  {int64(1), int64(0), nil, nil},
+			"large": {int64(10001), int64(10001), int64(0), int64(10000)},
 			"empty": {int64(0), int64(0), nil, nil},
 		} {
 			var agg client.IcebergRuntimeRead

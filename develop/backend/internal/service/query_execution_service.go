@@ -544,6 +544,10 @@ func queryExecutionMetadata(result commonModels.JSONMap) commonModels.JSONMap {
 	if result == nil {
 		return metadata
 	}
+	if receipt, ok := result["iceberg_receipt"].(*icebergAggregateReceipt); ok {
+		metadata["iceberg_receipt"] = receipt
+		delete(result, "iceberg_receipt")
+	}
 	metadata["result"] = result
 	if payload, err := json.Marshal(result); err == nil {
 		metadata["result_size_bytes"] = int64(len(payload))
