@@ -287,6 +287,9 @@ func (s *ExecutionEngineService) executeWatermarkIncrementalTask(ctx context.Con
 		s.updateExecutionError(ctx, task, executionID, err)
 		return err
 	}
+	if state.TaskID != task.ID || state.FencingToken != fencingToken {
+		return repository.ErrSyncStateFenced
+	}
 	start, err := watermarkCursorFromPosition(state.Position)
 	if err != nil {
 		s.updateExecutionError(ctx, task, executionID, err)
@@ -305,27 +308,11 @@ func (s *ExecutionEngineService) executeWatermarkIncrementalTask(ctx context.Con
 		return fmt.Errorf("%w: RustFS does not admit incremental reads", executor.ErrProtectionPreparation)
 	}
 	build.Plan.Start = start
-	expectedVersion := state.StateVersion
 	build.Plan.BeforeApply = func(ctx context.Context) error {
 		return s.syncStateRepo.AssertFence(ctx, state.ID, fencingToken)
 	}
 	build.Plan.AfterApply = func(ctx context.Context, cursor *engineplugin.WatermarkCursor, recordsRead, recordsWritten int64) error {
-		position := models.JSONMap{
-			"type": "watermark", "version": "v1",
-			"cursor": map[string]interface{}{"values": append([]string(nil), cursor.Values...)},
-		}
-		if err := s.syncStateRepo.CommitPosition(ctx, state.ID, expectedVersion, fencingToken, position, execution.ExecutionID); err != nil {
-			return err
-		}
-		expectedVersion++
-		return s.executionService.UpdateExecution(ctx, executionID, map[string]interface{}{
-			"records_read": recordsRead, "records_written": recordsWritten,
-			"checkpoint_offset": recordsRead,
-			"checkpoint_state": map[string]interface{}{
-				"version": "watermark/v1", "committed_position": position,
-				"state_version": expectedVersion, "fencing_token": fencingToken, "target_committed": true,
-			},
-		})
+		return s.executionService.confirmWatermarkBatch(ctx, executionID, state, cursor, recordsRead, recordsWritten)
 	}
 	incrementalExecutor, err := executor.NewWatermarkIncrementalExecutor(build.SourceEngineType, build.TargetEngineType)
 	if err != nil {

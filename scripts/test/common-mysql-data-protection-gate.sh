@@ -338,8 +338,14 @@ fi
 
 if [ "$test_group" = platform-execution ]; then
     mysql_compose exec -T mysql sh -ec 'exec mysql --user=root --password="$MYSQL_ROOT_PASSWORD" --execute="CREATE DATABASE manager"'
-    (cd "$ROOT_DIR/common" && ADDP_TEST_MYSQL_COMMON_EXECUTION=1 GOWORK=off go test -p 1 ./schema ./execution \
-        -run '^(TestPlatformMySQLExecutionLifecycle|TestExecutionRetentionAssessmentAgainstMySQL|TestCleanupScanReceiptAgainstMySQL)$' -count=1 -timeout=90s -v) | tee "$WORK_DIR/platform-execution.log"
+    # 两个包共用 MySQL，按顺序执行测试，依赖编译保留 Go 默认并行度。
+    (
+        cd "$ROOT_DIR/common" || exit 1
+        for package in ./schema ./execution; do
+            ADDP_TEST_MYSQL_COMMON_EXECUTION=1 GOWORK=off go test "$package" \
+                -run '^(TestPlatformMySQLExecutionLifecycle|TestExecutionRetentionAssessmentAgainstMySQL|TestCleanupScanReceiptAgainstMySQL)$' -count=1 -timeout=90s -v || exit $?
+        done
+    ) | tee "$WORK_DIR/platform-execution.log"
     for scenario in execution_resources storage_semantics string_order session_lifecycle sql_limits \
         execution_references execution_references/delete_first_{true,false}_commit_{true,false}; do
         grep -Fq -- "--- PASS: TestPlatformMySQLExecutionLifecycle/$scenario " "$WORK_DIR/platform-execution.log"
