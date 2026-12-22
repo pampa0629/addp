@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	trinoplugin "github.com/addp/common/engine/plugins/trino"
 	"github.com/addp/common/engine/selection"
 	commonExecution "github.com/addp/common/execution"
+	"github.com/addp/common/logger"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/develop/backend/internal/models"
 	"github.com/addp/develop/backend/internal/trino"
@@ -58,6 +60,28 @@ func (s *FederatedQueryService) approvedTrino(tenantID uint, target *commonModel
 	return s.trinoCallbacks.OpenCoordinator(s.trinoDirectory, tenantID, target.ID, target.ConnectionVersion, endpoint)
 }
 
+// The freeze may run before an execution exists. Use its request trace,
+// never an invented execution ID, to correlate that validation.
+func trinoStatementLogger(log *slog.Logger, executionID uuid.UUID) func(context.Context, trino.StatementTiming) {
+	return func(ctx context.Context, timing trino.StatementTiming) {
+		phase := "execute"
+		if timing.Validation {
+			phase = "validate"
+			if executionID == uuid.Nil {
+				phase = "freeze"
+			}
+		}
+		attrs := []slog.Attr{slog.String("phase", phase), slog.Int64("duration_ms", timing.Elapsed.Milliseconds()), slog.Bool("success", timing.Success)}
+		if executionID != uuid.Nil {
+			attrs = append(attrs, slog.String("execution_id", executionID.String()))
+		}
+		if timing.QueryID != "" {
+			attrs = append(attrs, slog.String("trino_query_id", timing.QueryID))
+		}
+		log.LogAttrs(ctx, slog.LevelInfo, "trino.statement", attrs...)
+	}
+}
+
 // Freeze only native source identities. No source credentials or result rows
 // leave the coordinator during EXPLAIN (TYPE VALIDATE).
 func (s *FederatedQueryService) freezeTrinoBinding(ctx context.Context, tenantID uint, target *commonModels.EngineRuntimeDescriptor, query string) (*models.FederatedQueryBinding, error) {
@@ -66,6 +90,7 @@ func (s *FederatedQueryService) freezeTrinoBinding(ctx context.Context, tenantID
 		return nil, err
 	}
 	defer coordinator.Close()
+	coordinator.OnStatement = trinoStatementLogger(logger.L(), uuid.Nil)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	plan, err := coordinator.Prepare(ctx, query, coordinator.Catalogs(nil), 0)
@@ -100,6 +125,7 @@ func (s *FederatedQueryService) executeTrinoQuery(ctx context.Context, tenantID 
 		return nil, federatedBindingError(ctx)
 	}
 	defer coordinator.Close()
+	coordinator.OnStatement = trinoStatementLogger(logger.L(), executionID)
 	if timeout <= 0 {
 		timeout = 30
 	}

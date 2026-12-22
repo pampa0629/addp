@@ -33,12 +33,8 @@ import (
 func Run(parent context.Context, listening func()) error {
 	// 加载配置
 	cfg := config.Load()
-	if cfg.StarRocksProbeCAFile != "" {
-		probe, err := starrocks.NewWithProbeCA(cfg.StarRocksProbeCAFile)
-		if err != nil {
-			return err
-		}
-		engineplugin.Register(probe)
+	if err := starrocks.ValidateDeploymentTLS(); err != nil {
+		return err
 	}
 	if cfg.TrinoProbeCAFile != "" {
 		trinoPlugin, err := trino.NewWithProbeCA(cfg.TrinoProbeCAFile)

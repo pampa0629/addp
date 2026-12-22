@@ -4648,6 +4648,61 @@ def test_update_rejects_grid_and_band_mismatch(tmp_path,fault):
         with pytest.raises(ValueError): raster_update(loaded,update)
 
 
+@pytest.mark.parametrize('fallback', [False, True])
+def test_update_multiband_chain_across_tiles_preserves_last_valid_sample(tmp_path, monkeypatch, fallback):
+    rows, cols = np.indices((515, 519))
+    transform = (600000., 6., 2., 4000000., 2., -6.)
+    expected = np.full((2, *rows.shape), np.nan)
+    sources = []
+    for step in range(3):
+        values = np.stack([step * 1000. + rows + cols * 2.**-40, -step * 1000. - cols - rows / 8.])
+        if step:
+            values[:, (rows < 509) | (cols < 508)] = -9999.
+        values[0, (cols + step) % 7 == 0] = -9999.
+        values[1, (rows + step) % 5 == 0] = -9999.
+        alpha = np.full(rows.shape, 255.)
+        if step == 2:
+            values[:, 512, 512] = [0., np.inf]
+            alpha[512, 512] = 128.
+            alpha[511, 511] = 0.
+        values[:, -1, -1] = -9999.
+        for index, data in enumerate(values):
+            valid = (alpha > 0) & np.isfinite(data) & (data != -9999.)
+            expected[index, valid] = data[valid]
+        path = create_raster(tmp_path / f'patch-{step}.tif', np.stack([*values, alpha]), transform, 'EPSG:3857')
+        ds = gdal.Open(str(path), gdal.GA_Update)
+        ds.GetRasterBand(3).SetColorInterpretation(gdal.GCI_AlphaBand)
+        ds = None
+        sources.append(path)
+
+    before = [hashlib.sha256(path.read_bytes()).digest() for path in sources]
+    with raster_workspace():
+        base, first, last = [raster_load(source_plan(path)) for path in sources]
+        with monkeypatch.context() as patch:
+            if fallback:
+                original = gdal.Driver.GetMetadataItem
+                patch.setattr(gdal.Driver, 'GetMetadataItem', lambda driver, key, *args:
+                              None if key == gdal.DMD_CREATIONOPTIONLIST else original(driver, key, *args))
+            result = raster_update(raster_update(base, first), last)
+        target = tmp_path / 'updated.cog.tif'
+        raster_save(result, target_plan(target), profile='cog', blocksize=128)
+        assert validate_cog(raster_load(source_plan(target)))['valid']
+        for path in (result.path, target):
+            ds = gdal.Open(str(path))
+            assert ds.RasterCount == 2 and ds.GetGeoTransform() == transform
+            assert ds.GetSpatialRef().IsSame(gdal.Open(str(sources[0])).GetSpatialRef())
+            if path == target or fallback:
+                assert ds.GetMetadataItem('COMPRESSION', 'IMAGE_STRUCTURE') == 'DEFLATE'
+            for index, data in enumerate(expected, 1):
+                band = ds.GetRasterBand(index)
+                assert band.DataType == gdal.GDT_Float64 and np.isnan(band.GetNoDataValue())
+                np.testing.assert_equal(read_band_values(band), data)
+                np.testing.assert_equal(read_band_values(band.GetMaskBand()), np.isfinite(data) * 255)
+            band = ds = None
+    assert not result.workspace.exists()
+    assert before == [hashlib.sha256(path.read_bytes()).digest() for path in sources]
+
+
 def test_update_chained_priority_and_bounded_reads(tmp_path,monkeypatch):
     import operators.raster_compute as compute
     original=compute._read_values
