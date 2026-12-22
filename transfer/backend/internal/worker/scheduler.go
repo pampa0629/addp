@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 
 	commonClient "github.com/addp/common/client"
 	commonExecution "github.com/addp/common/execution"
+	"github.com/addp/transfer/internal/models"
 	"github.com/addp/transfer/internal/repository"
 	"github.com/addp/transfer/internal/service"
 	"github.com/google/uuid"
@@ -23,6 +25,12 @@ type Scheduler struct {
 	executionService *service.ExecutionService
 	claimGate        func() bool
 	taskSubjects     *commonClient.SystemServiceClient
+
+	// Owned by the single scheduler loop. Keep the due timestamp intact on
+	// failures and bound each pass even when System cannot verify a whole page.
+	after      *repository.DueSchedule
+	cutoff     time.Time
+	retryAfter map[uint]time.Time
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
@@ -40,8 +48,9 @@ func (s *Scheduler) SetClaimGate(claimGate func() bool) {
 // NewScheduler 创建定时调度器。
 func NewScheduler(taskRepo *repository.TaskRepository) *Scheduler {
 	return &Scheduler{
-		taskRepo: taskRepo,
-		stopCh:   make(chan struct{}),
+		taskRepo:   taskRepo,
+		retryAfter: make(map[uint]time.Time),
+		stopCh:     make(chan struct{}),
 	}
 }
 
@@ -85,6 +94,9 @@ func (s *Scheduler) ensureScheduledTaskNextRuns(ctx context.Context) error {
 	now := time.Now()
 	for i := range tasks {
 		task := tasks[i]
+		if !task.Enabled || task.Status == models.TaskStatusRunning || task.Schedule == "" || task.NextRunAt == nil || task.NextRunAt.After(now) {
+			return nil
+		}
 		next, err := service.NextTransferRunAtForScheduler(task.Schedule, now)
 		if err != nil {
 			log.Printf("⚠️  计算定时任务下次执行时间失败 - TaskID: %d, Error: %v", task.ID, err)
@@ -129,15 +141,35 @@ func (s *Scheduler) runDueScheduledTasks(ctx context.Context) {
 	}
 
 	now := time.Now()
-	taskIDs, err := s.taskRepo.ListDueScheduledTaskIDs(ctx, now, 100)
+	const pageSize = 100
+	if s.after == nil {
+		s.cutoff = now
+	}
+	due, err := s.taskRepo.ListDueSchedules(ctx, s.cutoff, s.after, pageSize)
 	if err != nil {
-		log.Printf("⚠️  查询到期定时任务失败: %v", err)
+		log.Printf("查询到期定时任务失败: %v", err)
 		return
 	}
-	for _, taskID := range taskIDs {
-		if err := s.claimAndExecuteDueTask(ctx, taskID, now); err != nil {
-			log.Printf("⚠️  触发定时任务失败 - TaskID: %d, Error: %v", taskID, err)
+	for id, until := range s.retryAfter {
+		if !until.After(now) {
+			delete(s.retryAfter, id)
 		}
+	}
+	for i, item := range due {
+		if ctx.Err() != nil || (s.claimGate != nil && !s.claimGate()) {
+			return
+		}
+		s.after = &due[i]
+		if _, waiting := s.retryAfter[item.ID]; waiting {
+			continue
+		}
+		if err := s.claimAndExecuteDueTask(ctx, item.ID, now); err != nil {
+			s.retryAfter[item.ID] = time.Now().Add(10 * schedulePollInterval)
+			log.Printf("触发定时任务失败 - TaskID: %d, Error: %v", item.ID, err)
+		}
+	}
+	if len(due) < pageSize {
+		s.after = nil
 	}
 }
 
@@ -145,6 +177,9 @@ func (s *Scheduler) claimAndExecuteDueTask(ctx context.Context, taskID uint, now
 	task, err := s.taskRepo.GetByID(taskID)
 	if err != nil || task == nil {
 		return err
+	}
+	if !task.Enabled || task.Status == models.TaskStatusRunning || task.Schedule == "" || task.NextRunAt == nil || task.NextRunAt.After(now) {
+		return nil
 	}
 	next, err := service.NextTransferRunAtForScheduler(task.Schedule, now)
 	if err != nil {
@@ -158,13 +193,20 @@ func (s *Scheduler) claimAndExecuteDueTask(ctx context.Context, taskID uint, now
 		return fmt.Errorf("scheduled task authorization is missing or stale")
 	}
 	subject, err := s.taskSubjects.WithTenantID(task.TenantID).ResolveTaskAuthorizationSubject(ctx, strconv.FormatInt(*task.AuthorizationSubjectID, 10), commonClient.TaskAuthorizationSubjectRequest{
-		OwnerModule: "transfer", TaskType: "sync", TaskRef: task.ApplyIdentity, DefinitionHash: hash,
+		OwnerModule: "transfer", TaskType: "sync", TaskRef: task.ApplyIdentity, DefinitionHash: hash, AuthorizedAt: task.AuthorizedAt,
 	})
 	if err != nil {
+		if errors.Is(err, commonClient.ErrTaskAuthorizationRevoked) && (s.claimGate == nil || s.claimGate()) {
+			return s.taskRepo.StopRevokedSchedule(ctx, task, now)
+		}
 		return fmt.Errorf("scheduled task authorization resolution failed")
 	}
 	if subject.TenantID != strconv.FormatUint(uint64(task.TenantID), 10) || subject.PrincipalID != strconv.FormatInt(*task.AuthorizationPrincipalID, 10) || subject.TenantMembershipID != strconv.FormatInt(*task.AuthorizationMembershipID, 10) || subject.AuthorizationVersion != strconv.FormatInt(*task.AuthorizationVersion, 10) || !subject.AuthorizedAt.Equal(*task.AuthorizedAt) {
 		return fmt.Errorf("scheduled task authorization origin mismatch")
+	}
+	executionVersion, err := strconv.ParseInt(subject.ExecutionAuthorizationVersion, 10, 64)
+	if err != nil {
+		return err
 	}
 	executionID := uuid.New().String()
 	taskName := task.Name
@@ -177,14 +219,14 @@ func (s *Scheduler) claimAndExecuteDueTask(ctx context.Context, taskID uint, now
 		ExecutionConfig:   task.Config, CreatedAt: now, UpdatedAt: now,
 	}
 	by := int(*task.AuthorizationPrincipalID)
-	origin := commonExecution.TaskExecution{TenantID: int(task.TenantID), TriggeredBy: &by, ActorPrincipalID: task.AuthorizationPrincipalID, ActorTenantMembershipID: task.AuthorizationMembershipID, IssuedAuthorizationVersion: task.AuthorizationVersion}
+	origin := commonExecution.TaskExecution{TenantID: int(task.TenantID), TriggeredBy: &by, ActorPrincipalID: task.AuthorizationPrincipalID, ActorTenantMembershipID: task.AuthorizationMembershipID, IssuedAuthorizationVersion: &executionVersion}
 	if err := commonExecution.CopyActorOrigin(execution, &origin); err != nil {
 		return err
 	}
 	if s.claimGate != nil && !s.claimGate() {
 		return nil
 	}
-	claimed, _, err := s.taskRepo.ClaimDueScheduledExecution(ctx, taskID, task.Schedule, hash, now, next, execution, service.IncrementalSourceIdentityForTask(task))
+	claimed, _, err := s.taskRepo.ClaimDueScheduledExecution(ctx, task, executionVersion, now, next, execution, service.IncrementalSourceIdentityForTask(task))
 	if err != nil || claimed == nil {
 		return err
 	}

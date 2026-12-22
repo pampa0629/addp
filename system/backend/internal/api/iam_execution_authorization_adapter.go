@@ -520,6 +520,10 @@ func respondExecutionAuthorizationError(c *gin.Context, err error) {
 		status = http.StatusConflict
 		messageID = sysi18n.MsgExecutionAuthorizationConflict
 		errorCode = "execution_authorization_conflict"
+	case errors.Is(err, iam.ErrTaskAuthorizationRevoked):
+		status = http.StatusForbidden
+		messageID = sysi18n.MsgExecutionAuthorizationUnavailable
+		errorCode = "task_authorization_revoked"
 	case errors.Is(err, iam.ErrExecutionAuthorizationUnavailable):
 		status = http.StatusForbidden
 		messageID = sysi18n.MsgExecutionAuthorizationUnavailable

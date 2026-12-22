@@ -447,46 +447,90 @@ func (r *TaskRepository) InitializeNextRunAt(ctx context.Context, task models.Tr
 		Update("next_run_at", nextRunAt).Error
 }
 
-func (r *TaskRepository) ListDueScheduledTaskIDs(ctx context.Context, now time.Time, limit int) ([]uint, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	var taskIDs []uint
-	err := r.db.WithContext(ctx).
-		Model(&models.TransferTask{}).
-		Where("enabled = ? AND schedule <> '' AND next_run_at IS NOT NULL AND next_run_at <= ? AND status <> ?", true, now, models.TaskStatusRunning).
-		Order("next_run_at ASC").
-		Limit(limit).
-		Pluck("id", &taskIDs).Error
-	return taskIDs, err
+type DueSchedule struct {
+	ID        uint
+	NextRunAt time.Time
 }
 
-func (r *TaskRepository) ClaimDueScheduledExecution(ctx context.Context, taskID uint, schedule string, authorizedHash string, now time.Time, nextRunAt *time.Time, execution *commonExecution.TaskExecution, sourceIdentity string) (*models.TransferTask, *models.SyncState, error) {
+func (r *TaskRepository) ListDueSchedules(ctx context.Context, cutoff time.Time, after *DueSchedule, limit int) ([]DueSchedule, error) {
+	var due []DueSchedule
+	query := r.db.WithContext(ctx).Model(&models.TransferTask{}).
+		Select("id, next_run_at").
+		Where("enabled = ? AND schedule <> '' AND next_run_at <= ? AND status <> ?", true, cutoff, models.TaskStatusRunning)
+	if after != nil {
+		query = query.Where("(next_run_at > ? OR (next_run_at = ? AND id > ?))", after.NextRunAt, after.NextRunAt, after.ID)
+	}
+	err := query.Order("next_run_at ASC, id ASC").Limit(limit).Scan(&due).Error
+	return due, err
+}
+
+// Both rejection and admission must still refer to the exact due occurrence
+// and authorization observed before the System call, even after a same-user save.
+func lockDueSchedule(tx *gorm.DB, observed *models.TransferTask, now time.Time, lock clause.Locking) (*models.TransferTask, error) {
+	var task models.TransferTask
+	err := tx.Clauses(lock).
+		Where("id = ? AND tenant_id = ? AND enabled = ? AND schedule = ? AND next_run_at <= ? AND status <> ?", observed.ID, observed.TenantID, true, observed.Schedule, now, models.TaskStatusRunning).
+		First(&task).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	hash, err := task.DefinitionAuthorizationHash()
+	if err != nil {
+		return nil, err
+	}
+	if task.ApplyIdentity != observed.ApplyIdentity || observed.NextRunAt == nil || !task.NextRunAt.Equal(*observed.NextRunAt) ||
+		task.AuthorizationDefinitionHash == nil || observed.AuthorizationDefinitionHash == nil || hash != *task.AuthorizationDefinitionHash || hash != *observed.AuthorizationDefinitionHash ||
+		task.AuthorizedAt == nil || observed.AuthorizedAt == nil || !task.AuthorizedAt.Equal(*observed.AuthorizedAt) ||
+		!sameScheduleID(task.AuthorizationSubjectID, observed.AuthorizationSubjectID) ||
+		!sameScheduleID(task.AuthorizationPrincipalID, observed.AuthorizationPrincipalID) ||
+		!sameScheduleID(task.AuthorizationMembershipID, observed.AuthorizationMembershipID) ||
+		!sameScheduleID(task.AuthorizationVersion, observed.AuthorizationVersion) {
+		return nil, fmt.Errorf("scheduled authorization changed during resolution")
+	}
+	return &task, nil
+}
+
+func sameScheduleID(a, b *int64) bool { return a != nil && b != nil && *a > 0 && *a == *b }
+
+func (r *TaskRepository) StopRevokedSchedule(ctx context.Context, observed *models.TransferTask, now time.Time) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// A confirmed revocation must not be lost to a transient row lock.
+		task, err := lockDueSchedule(tx, observed, now, clause.Locking{Strength: "UPDATE"})
+		if err != nil || task == nil {
+			return err
+		}
+		return tx.Model(task).Updates(map[string]any{
+			"enabled":                  false,
+			"authorization_subject_id": nil, "authorization_definition_hash": nil,
+			"authorization_principal_id": nil, "authorization_membership_id": nil,
+			"authorization_version": nil, "authorized_at": nil,
+		}).Error
+	})
+}
+
+func (r *TaskRepository) ClaimDueScheduledExecution(ctx context.Context, observed *models.TransferTask, executionVersion int64, now time.Time, nextRunAt *time.Time, execution *commonExecution.TaskExecution, sourceIdentity string) (*models.TransferTask, *models.SyncState, error) {
 	var claimed *models.TransferTask
 	var claimedState *models.SyncState
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var task models.TransferTask
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-			Where("id = ? AND enabled = ? AND schedule = ? AND next_run_at IS NOT NULL AND next_run_at <= ? AND status <> ?", taskID, true, schedule, now, models.TaskStatusRunning).
-			First(&task).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil
-			}
+		task, err := lockDueSchedule(tx, observed, now, clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
+		if err != nil || task == nil {
 			return err
 		}
-
-		hash, err := task.DefinitionAuthorizationHash()
-		if err != nil {
-			return err
-		}
-		if task.AuthorizationDefinitionHash == nil || task.AuthorizationSubjectID == nil || task.AuthorizedAt == nil || hash != authorizedHash || hash != *task.AuthorizationDefinitionHash || task.AuthorizationPrincipalID == nil || task.AuthorizationMembershipID == nil || task.AuthorizationVersion == nil || execution == nil || execution.TenantID != int(task.TenantID) || execution.Module != "transfer" || execution.TaskType != "sync" || execution.ParentExecutionID != nil || execution.Status != commonExecution.ExecutionStatusPending || execution.TriggerType != commonExecution.TriggerTypeScheduled || execution.ExecutionBoundary != commonExecution.ExecutionBoundaryBounded || execution.SourceTaskID == nil || *execution.SourceTaskID != fmt.Sprint(task.ID) {
+		if executionVersion < *task.AuthorizationVersion || execution == nil || execution.TenantID != int(task.TenantID) ||
+			execution.Module != "transfer" || execution.TaskType != "sync" || execution.ParentExecutionID != nil ||
+			execution.Status != commonExecution.ExecutionStatusPending || execution.TriggerType != commonExecution.TriggerTypeScheduled ||
+			execution.ExecutionBoundary != commonExecution.ExecutionBoundaryBounded ||
+			execution.SourceTaskID == nil || *execution.SourceTaskID != fmt.Sprint(task.ID) {
 			return fmt.Errorf("scheduled execution authorization does not match locked task definition")
 		}
 		origin := commonExecution.TaskExecution{TenantID: execution.TenantID}
 		if err := commonExecution.CopyActorOrigin(&origin, execution); err != nil {
 			return err
 		}
-		if *origin.ActorPrincipalID != *task.AuthorizationPrincipalID || *origin.ActorTenantMembershipID != *task.AuthorizationMembershipID || *origin.IssuedAuthorizationVersion != *task.AuthorizationVersion {
+		if *origin.ActorPrincipalID != *task.AuthorizationPrincipalID || *origin.ActorTenantMembershipID != *task.AuthorizationMembershipID || *origin.IssuedAuthorizationVersion != executionVersion {
 			return fmt.Errorf("scheduled execution origin does not match locked task authorization")
 		}
 		// Freeze inputs from the locked definition, never from the earlier due read.
@@ -529,7 +573,7 @@ func (r *TaskRepository) ClaimDueScheduledExecution(ctx context.Context, taskID 
 			return err
 		}
 
-		claimed = &task
+		claimed = task
 		return nil
 	})
 	return claimed, claimedState, err

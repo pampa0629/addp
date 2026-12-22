@@ -2,6 +2,7 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -47,7 +48,7 @@ func TestTaskAuthorizationSubjectAgainstPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	insertRoleAssignment(t, db, user.PrincipalID, role.RoleKey, "tenant", &tenant.ID, nil, nil, time.Now().Add(-time.Minute), nil, "manual")
+	assignment := insertRoleAssignment(t, db, user.PrincipalID, role.RoleKey, "tenant", &tenant.ID, nil, nil, time.Now().Add(-time.Minute), nil, "manual")
 	var principal Principal
 	if err := db.First(&principal, user.PrincipalID).Error; err != nil {
 		t.Fatal(err)
@@ -61,12 +62,12 @@ func TestTaskAuthorizationSubjectAgainstPostgres(t *testing.T) {
 	if err := db.Raw("SELECT id FROM system.service_principals WHERE name='addp-transfer'").Scan(&runtimeID).Error; err != nil {
 		t.Fatal(err)
 	}
-	resolve := ResolveTaskSubjectInput{SubjectID: subject.ID, OwnerModule: "transfer", TaskType: "sync", TaskRef: input.TaskRef, DefinitionHash: input.DefinitionHash, TenantID: tenant.ID, ServicePrincipalID: runtimeID, ServiceClientID: "addp-transfer", Audit: audit}
+	resolve := ResolveTaskSubjectInput{SubjectID: subject.ID, AuthorizedAt: &subject.AuthorizedAt, OwnerModule: "transfer", TaskType: "sync", TaskRef: input.TaskRef, DefinitionHash: input.DefinitionHash, TenantID: tenant.ID, ServicePrincipalID: runtimeID, ServiceClientID: "addp-transfer", Audit: audit}
 	current, err := svc.Resolve(ctx, resolve)
-	if err != nil || current.PrincipalID != user.PrincipalID || current.TenantMembershipID != membership.Membership.ID || current.AuthorizationVersion != principal.AuthorizationVersion {
+	if err != nil || current.PrincipalID != user.PrincipalID || current.TenantMembershipID != membership.Membership.ID || current.AuthorizationVersion != principal.AuthorizationVersion || current.ExecutionAuthorizationVersion != principal.AuthorizationVersion {
 		t.Fatalf("resolve: %#v %v", current, err)
 	}
-	for _, scenario := range []string{"client", "tenant", "hash", "owner_type", "version", "membership", "principal", "expired_permission"} {
+	for _, scenario := range []string{"client", "tenant", "hash", "owner_type", "missing_time", "older_version", "membership", "principal", "expired_permission"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := resolve
 			switch scenario {
@@ -78,8 +79,10 @@ func TestTaskAuthorizationSubjectAgainstPostgres(t *testing.T) {
 				r.DefinitionHash = strings.Repeat("b", 64)
 			case "owner_type":
 				r.TaskType = "orchestration"
-			case "version":
-				if err := db.Model(&Principal{}).Where("id=?", user.PrincipalID).Update("authorization_version", principal.AuthorizationVersion+1).Error; err != nil {
+			case "missing_time":
+				r.AuthorizedAt = nil
+			case "older_version":
+				if err := db.Model(&Principal{}).Where("id=?", user.PrincipalID).Update("authorization_version", principal.AuthorizationVersion-1).Error; err != nil {
 					t.Fatal(err)
 				}
 				defer db.Model(&Principal{}).Where("id=?", user.PrincipalID).Update("authorization_version", principal.AuthorizationVersion)
@@ -116,6 +119,7 @@ func TestTaskAuthorizationSubjectAgainstPostgres(t *testing.T) {
 					t.Fatal(err)
 				}
 				r.SubjectID = expiring.ID
+				r.AuthorizedAt = &expiring.AuthorizedAt
 				r.TaskRef = expiring.TaskRef
 				for {
 					now, err = repo.CurrentDatabaseTime(ctx)
@@ -131,6 +135,8 @@ func TestTaskAuthorizationSubjectAgainstPostgres(t *testing.T) {
 			}
 			if _, err := svc.Resolve(ctx, r); err == nil {
 				t.Fatal("invalid current task authorization resolved")
+			} else if errors.Is(err, ErrTaskAuthorizationRevoked) != (scenario == "membership" || scenario == "principal" || scenario == "expired_permission") {
+				t.Fatalf("incorrect revocation classification: %v", err)
 			}
 		})
 	}
@@ -161,9 +167,39 @@ func TestTaskAuthorizationSubjectAgainstPostgres(t *testing.T) {
 		t.Fatal("old definition hash still resolved")
 	}
 	resolve.DefinitionHash = input.DefinitionHash
+	if _, err := svc.Resolve(ctx, resolve); !errors.Is(err, ErrExecutionAuthorizationPermissionDenied) {
+		t.Fatalf("earlier binding with current hash: %v", err)
+	}
+	resolve.AuthorizedAt = &newer.AuthorizedAt
 	if _, err := svc.Resolve(ctx, resolve); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("foreign_role_change_then_local_revocation", func(t *testing.T) {
+		peer := createContextSelectionTenant(t, ctx, members, "schedule-peer", audit)
+		establishContextSelectionMembership(t, ctx, members, peer.ID, user.PrincipalID, audit)
+		roles := NewTenantRoleService(repo, nil)
+		peerRole, err := roles.CreateRole(ctx, CreateTenantRoleInput{TenantID: peer.ID, RoleKey: "tenant.schedule_peer", Name: "Peer", PermissionKeys: []string{"transfer.task.execute", "system.execution_authorization.create"}, ActorPrincipalID: user.PrincipalID, Audit: audit})
+		if err != nil {
+			t.Fatal(err)
+		}
+		insertRoleAssignment(t, db, user.PrincipalID, peerRole.RoleKey, "tenant", &peer.ID, nil, nil, time.Now().Add(-time.Minute), nil, "manual")
+		if err := db.First(&principal, user.PrincipalID).Error; err != nil {
+			t.Fatal(err)
+		}
+		got, err := svc.Resolve(ctx, resolve)
+		if err != nil || got.AuthorizationVersion != newer.AuthorizationVersion || got.ExecutionAuthorizationVersion != principal.AuthorizationVersion || got.ExecutionAuthorizationVersion <= got.AuthorizationVersion || got.TenantMembershipID != newer.TenantMembershipID || !got.AuthorizedAt.Equal(newer.AuthorizedAt) {
+			t.Fatalf("unexpected cross-tenant resolution: %+v %v", got, err)
+		}
+		if _, err := svc.Authorize(ctx, input); !errors.Is(err, ErrExecutionAuthorizationUnavailable) {
+			t.Fatalf("stale User authorized: %v", err)
+		}
+		if _, err := roles.RevokeAssignment(ctx, RevokeTenantRoleAssignmentInput{TenantID: tenant.ID, ActorPrincipalID: user.PrincipalID, AssignmentID: assignment, Reason: "scheduled role revoked", Audit: audit}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.Resolve(ctx, resolve); !errors.Is(err, ErrTaskAuthorizationRevoked) {
+			t.Fatalf("peer permission replaced local qualification: %v", err)
+		}
+	})
 	var denies int64
 	if err := db.Model(&AuditLog{}).Where("event_name=?", "iam.task_authorization.resolve_denied").Count(&denies).Error; err != nil || denies < 6 {
 		t.Fatalf("missing durable denial audits: %d %v", denies, err)

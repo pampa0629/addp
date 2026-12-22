@@ -16163,7 +16163,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "仅对应 owner 的 addp-orchestrator 或 addp-transfer Tenant Service Principal 可解析与当前定义哈希匹配且仍有效的任务授权主体 | Only the matching owner addp-orchestrator or addp-transfer tenant service principal may resolve a still-valid task subject matching the current definition hash",
+                "description": "限对应模块解析原任务。Transfer 须提供原授权时间 authorized_at，同时返回保存版本和本次执行版本，原主体失去调度资格返回 403 task_authorization_revoked。 | Only the owning module may resolve the bound task. Transfer requires the original authorized_at and returns saved and current execution versions. Loss of the original actor's eligibility returns 403 task_authorization_revoked.",
                 "consumes": [
                     "application/json"
                 ],
@@ -16188,7 +16188,7 @@ const docTemplatesystem = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/internal_api.IAMTaskAuthorizationSubjectRequest"
+                            "$ref": "#/definitions/internal_api.IAMResolveTaskSubjectRequest"
                         }
                     }
                 ],
@@ -30056,6 +30056,26 @@ const docTemplatesystem = `{
                 }
             }
         },
+        "internal_api.IAMResolveTaskSubjectRequest": {
+            "type": "object",
+            "properties": {
+                "authorized_at": {
+                    "type": "string"
+                },
+                "definition_hash": {
+                    "type": "string"
+                },
+                "owner_module": {
+                    "type": "string"
+                },
+                "task_ref": {
+                    "type": "string"
+                },
+                "task_type": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_api.IAMReviewAdministratorChangeRequest": {
             "type": "object",
             "properties": {
@@ -30282,6 +30302,9 @@ const docTemplatesystem = `{
                     "type": "string"
                 },
                 "definition_hash": {
+                    "type": "string"
+                },
+                "execution_authorization_version": {
                     "type": "string"
                 },
                 "id": {
