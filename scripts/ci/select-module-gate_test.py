@@ -4287,6 +4287,64 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertEqual(frozenset(), MODULE.engine_approval_consumers(self.repository, base, event["ADDP_CI_HEAD"]))
         self.assertTrue(selected("sample", event))
 
+    def test_execution_messages_keep_consumers_and_other_paths(self):
+        en, zh = sorted(MODULE.SHARED_FRONTEND_CATALOGS)
+        test = "common-frontend/basic/tests/executionFailure.test.mjs"
+        self.write("sample/frontend/package.json", '{"dependencies":{"@addp/common-frontend":"file:../../common-frontend"}}')
+        self.write("other/frontend/src/result.vue", "<ExecutionResultPage />")
+        self.write("agent/frontend/src/login.js", "import messages from '../../../common-frontend/basic/src/i18n/en.json'")
+        old = json.dumps({"common": {"executionFailure": {
+            "reasons": {"timeout": "Expired"}, "actions": {"timeout": "Retry"}}, "save": "Save"}})
+        new = old.replace("Expired", "Too late").replace("Retry", "Try again")
+        self.write(test, "assert(old)")
+        self.write(en, old)
+        self.base = self.commit(zh, old)["ADDP_CI_HEAD"]
+        self.write(test, "assert(new)")
+        self.write(en, new)
+        event = self.commit(zh, new)
+
+        def selected(owner, change):
+            return MODULE.select_module(self.repository, owner, change, frontend=True)[0]
+
+        for change in (event, event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}):
+            self.assertTrue(selected("other", change))
+            self.assertTrue(selected("agent", change))
+            self.assertFalse(selected("sample", change))
+        for extra in ({"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base},
+                      {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": "0" * 40}, {"ADDP_CI_FORCE": "true"}):
+            self.assertTrue(selected("sample", event | extra))
+        for invalid in (old, new.replace("Save", "Submit"), new.replace("Too late", "{user}"),
+                        new.replace("Try again", "Retry"), new.replace("timeout", "another"),
+                        new.replace('"Too late"', '"bad", "timeout": "Too late"'), "{"):
+            with self.subTest(invalid=invalid):
+                self.assertTrue(selected("sample", self.commit(zh, invalid)))
+        self.write(zh, new)
+        self.assertTrue(selected("sample", self.commit("common-frontend/basic/src/extra.js")))
+        (self.repository / "common-frontend/basic/src/extra.js").unlink()
+        self.assertTrue(selected("sample", self.commit("sample/frontend/src/edit.js")))
+
+    def test_unknown_shared_diagnostic_wrappers_and_extra_selector_callers_stay_visible(self):
+        en, zh = sorted(MODULE.SHARED_FRONTEND_CATALOGS)
+        old = '{"common":{"executionFailure":{"reasons":{"timeout":"Expired"},"actions":{}}}}'
+        self.write("other/frontend/src/result.vue", "<ExecutionResultPage />")
+        self.write("common-frontend/basic/src/other.vue", "<ExecutionFailure />")
+        self.write(en, old)
+        self.base = self.commit(zh, old)["ADDP_CI_HEAD"]
+        self.write(en, old.replace("Expired", "Timeout"))
+        self.commit(zh, old.replace("Expired", "Timeout"))
+        self.assertFalse(MODULE.diagnostic_consumers(self.repository, self.base, self.head, False))
+        source = SCRIPT.read_text()
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
+        for updated, expected in (
+            (source.replace("Narrow only paired", "Narrow paired"), False),
+            (source.replace("if SHARED_FRONTEND_CATALOGS.issubset(files) and (", "if True and ("), True),
+            (source + "\nextra_consumer = diagnostic_consumers\n", True),
+        ):
+            self.assertNotEqual(source, updated)
+            change = self.commit(MODULE.MODULE_SELECTOR, updated)
+            for frontend in (True, False):
+                self.assertEqual(expected, MODULE.select_module(self.repository, "other", change, frontend=frontend)[0])
+
     def test_bilingual_additive_engine_labels_use_their_frontend_consumers(self) -> None:
         en = "common-frontend/basic/src/i18n/en.json"
         zh = "common-frontend/basic/src/i18n/zh-cn.json"
