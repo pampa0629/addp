@@ -2232,6 +2232,7 @@ class NodeMetricsDeploymentTest(unittest.TestCase):
         services = json.loads(value.stdout)['services']
         self.assertEqual(set(services), {'node-exporter'})
         source = services['node-exporter']
+        self.assertEqual(source['entrypoint'], ['/bin/node_exporter', '--collector.schedstat'])
         self.assertNotEqual(source.get('network_mode'), 'host')
         self.assertNotEqual(source.get('pid'), 'host')
         self.assertFalse(source.get('privileged', False))
@@ -2281,6 +2282,7 @@ class NodeMetricsDeploymentTest(unittest.TestCase):
             '/host', '/etc/addp/node-metrics/web.yml', '/etc/addp/node-metrics/tls/ca.crt',
             '/etc/addp/node-metrics/tls/server.crt', '/etc/addp/node-metrics/tls/server.key'})
         self.assertIn('--collector.disable-defaults', source['command'])
+        self.assertIsNone(source.get('entrypoint'))
         collectors = {c for c in source['command'] if c.startswith('--collector.')
                       and c != '--collector.disable-defaults' and '=' not in c}
         self.assertEqual(collectors, {'--collector.'+name for name in (
