@@ -187,6 +187,11 @@ Hosted 场景由隔离夹具用同一 Business 镜像启动一个独立 Worker�
 
 两种实验均不修改 ADDP 的来源绑定。切换实验覆盖在途请求，规模实验覆盖停写全量重建。未验证在线增量同步或多发布者并发。
 
+[宽表与持续写入实验](../docs/spec/testing/evidence/引擎与空间计算历史证据.md#doris-宽表并发与持续写入实验)沿用上述临时镜像和证书。两种模式串行运行。
+
+- `python3 -m scripts.test.trino-doris --wide` 资源要求同规模实验。每条 Trino 查询按 ID 读取 2,048 行、37 列，核对 16 KiB 和 256 KiB 文本、JSON、可空小数、时间及 32 个文本列。1、2、4、8 并发各测三轮，输出整轮耗时、单请求耗时、Worker 读取重叠数、Doris 审计和内存采样。每条读取范围固定，8 并发正文和文本校验列合计 318 MiB。此结果不代表可以开放任意行宽或无上限扫描。
+- `python3 -m scripts.test.trino-doris --live` 预留至少 11 GiB 可用内存、9 个 CPU。一个临时 Doris 持续整表更新，两个临时 Doris 分别装载并封存单次查询得到的版本。拒绝混合或缺行版本，验证切换时的在途请求、强停新版和显式回退。实验使用单表合成版本标记和进程内的目录选择，不提供线上发布服务。
+
 ## StarRocks Business 部署
 
 独立 `-starrocks` profile，不进入 `-all`。使用 Compose 唯一固定的官方 3.5.21 ARM64／amd64 镜像，保留原生单机 FE／BE 和 director；SQL、FE HTTP、BE HTTP 仅绑定回环9031、8031、8041，端口可显式配置，冲突直接失败。`starrocks_fe_data` 与 `starrocks_be_data` 持久卷、固定 hostname 保证重建时不丢失引擎身份。Business 不登记 System 引擎。
