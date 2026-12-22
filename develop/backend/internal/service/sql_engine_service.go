@@ -87,6 +87,7 @@ type SQLResult struct {
 }
 
 type IssuedSQLExecutionAuthorization struct {
+	standaloneSQL              bool
 	AuthorizationID            int64
 	Effects                    []SQLExecutionEffect
 	EngineIDs                  []uint
@@ -447,10 +448,27 @@ func (s *SQLEngineService) ExecuteIssuedSQLAuthorization(
 		}
 		limit = policyLimit
 	}
-	engine, err := s.executionEngine(ctx, tenantID, executionID, engineID, authorization)
+	executionEffect, err := ClassifySQLExecutionEffect(sqlContent)
+	if err != nil || authorization == nil || !containsSQLExecutionEffect(authorization.Effects, executionEffect) {
+		return nil, fmt.Errorf("执行 SQL 效果不在授权范围内")
+	}
+	var proof *commonClient.DevelopSQLWriteRequest
+	if executionEffect == SQLExecutionEffectWrite {
+		lease, ok := commonExecution.LeaseFromContext(ctx)
+		if !ok || lease.TenantID != int(tenantID) || lease.ExecutionID != executionID.String() || lease.Attempt < 1 || lease.Token == "" {
+			return nil, plugin.ErrBoundedTargetChanged
+		}
+		proof = &commonClient.DevelopSQLWriteRequest{Attempt: lease.Attempt, LeaseToken: lease.Token}
+	}
+	getAccess := func(call context.Context) (*commonClient.ExecutionEngineAccess, error) {
+		return s.executionAccess(call, tenantID, executionID, engineID, authorization, proof)
+	}
+	started := time.Now()
+	access, err := getAccess(ctx)
 	if err != nil {
 		return nil, err
 	}
+	engine := access.Engine
 	if err := requireQueryParameterCapability(engine, "sql", parameters); err != nil {
 		return nil, err
 	}
@@ -460,10 +478,6 @@ func (s *SQLEngineService) ExecuteIssuedSQLAuthorization(
 
 	execCtx, cancel := context.WithTimeout(plugin.WithPoolEngineVersion(ctx, engine.ID, engine.Version), time.Duration(timeout)*time.Second)
 	defer cancel()
-	executionEffect, err := ClassifySQLExecutionEffect(sqlContent)
-	if err != nil || !containsSQLExecutionEffect(authorization.Effects, executionEffect) {
-		return nil, fmt.Errorf("执行 SQL 效果不在授权范围内")
-	}
 	if executionEffect == SQLExecutionEffectRead {
 		if s.protectionGate == nil {
 			return nil, protection.ErrRequired
@@ -517,6 +531,18 @@ func (s *SQLEngineService) ExecuteIssuedSQLAuthorization(
 		}, nil
 	}
 
+	if proof != nil && (engine.EngineType == "postgresql" || engine.EngineType == "mysql") {
+		if access.DevelopWrite == nil || access.Audience != commonExecution.AudienceDevelop || engine.Version != access.DevelopWrite.EngineVersion {
+			return nil, plugin.ErrBoundedTargetChanged
+		}
+		proof.GrantID = access.DevelopWrite.GrantID
+		var stop func()
+		execCtx, stop, err = watchSQLWrite(execCtx, engine.ID, engine.EngineType, started, *access.DevelopWrite, getAccess, 10*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		defer stop()
+	}
 	rowsAffected, err := dbbridge.ExecuteStatement(execCtx, engine, sqlContent, parameters)
 	if err != nil {
 		return nil, err
@@ -533,11 +559,27 @@ func (s *SQLEngineService) executionEngine(
 	engineID uint,
 	authorization *IssuedSQLExecutionAuthorization,
 ) (*commonModels.Engine, error) {
+	access, err := s.executionAccess(ctx, tenantID, executionID, engineID, authorization, nil)
+	if err != nil {
+		return nil, err
+	}
+	return access.Engine, nil
+}
+
+func (s *SQLEngineService) executionAccess(ctx context.Context, tenantID uint, executionID uuid.UUID, engineID uint, authorization *IssuedSQLExecutionAuthorization, proof *commonClient.DevelopSQLWriteRequest) (*commonClient.ExecutionEngineAccess, error) {
 	if s == nil || s.systemService == nil || tenantID == 0 || engineID == 0 || executionID == uuid.Nil ||
 		authorization == nil || authorization.AuthorizationID <= 0 || len(authorization.Effects) == 0 ||
 		!containsEngineID(authorization.EngineIDs, engineID) ||
 		!authorization.ExpiresAt.After(time.Now().UTC()) {
 		return nil, fmt.Errorf("执行授权无效或已过期")
+	}
+	var read *commonClient.DevelopQueryAdmission
+	if authorization.standaloneSQL && len(authorization.Effects) == 1 && authorization.Effects[0] == SQLExecutionEffectRead {
+		lease, ok := commonExecution.LeaseFromContext(ctx)
+		if !ok || lease.TenantID != int(tenantID) || lease.ExecutionID != executionID.String() {
+			return nil, commonClient.ErrDevelopQueryReadDenied
+		}
+		read = &commonClient.DevelopQueryAdmission{Attempt: lease.Attempt, LeaseToken: lease.Token}
 	}
 	access, err := s.systemService.WithTenantID(tenantID).GetExecutionEngineAccess(
 		ctx,
@@ -546,12 +588,14 @@ func (s *SQLEngineService) executionEngine(
 			ExecutionID:     executionID.String(),
 			EngineID:        strconv.FormatUint(uint64(engineID), 10),
 			RequiredEffects: formatSQLExecutionEffects(authorization.Effects),
+			DevelopWrite:    proof,
+			DevelopRead:     read,
 		},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("获取执行期引擎访问失败: %w", err)
 	}
-	return access.Engine, nil
+	return access, nil
 }
 
 func formatSQLExecutionEffects(effects []SQLExecutionEffect) []string {

@@ -89,7 +89,7 @@ def browser_action(action):
     if not (action in {
         "resolve-conflict", "verify-edit-conflict", "stage-lifecycle", "replace-lifecycle", "grant-replacement",
         "prepare-parquet-dataset", "append-parquet-dataset", "grant-dataset-neighbor", "revoke-parquet-dataset",
-        "prepare-geoparquet", "revoke-geoparquet", "append-iceberg", "before-filter", "before-conjunction", "before-aggregate-all", "before-aggregate-and", "before-aggregate-empty", "revoke", "finish-metadata-only",
+        "prepare-geoparquet", "revoke-geoparquet", "append-iceberg", "before-filter", "before-conjunction", "before-aggregate-all", "before-aggregate-and", "before-aggregate-empty", "before-group-single", "before-group-multi", "before-group-empty", "revoke", "finish-metadata-only",
     } or re.fullmatch(r"complete-binding [1-9][0-9]*|(?:issue|seed|finish)-node (?:direct|recursive|root)", action)):
         return False
     env = online_browser.select(os.environ, online_browser.RUNTIME | {
@@ -966,7 +966,7 @@ def verify_direct_result(result, execution, live, empty, filtered=False):
     return dict(columns=labels, identities=identities, rows=len(expected))
 
 
-def probe_develop(security, applicant, sample, *, baseline=False, direct=None, empty=False, filtered=False, exception_filter=False, conjunction=False, aggregate=False):
+def probe_develop(security, applicant, sample, *, baseline=False, direct=None, empty=False, filtered=False, exception_filter=False, conjunction=False, aggregate=False, grouped=False):
     # Iceberg supports a fixed single-table reader. A managed target must be
     # refused before vending, even with an active Develop plaintext exemption.
     evidence = {}
@@ -998,6 +998,10 @@ def probe_develop(security, applicant, sample, *, baseline=False, direct=None, e
         if aggregate:
             quote = relation[0]
             sql = f"SELECT COUNT(*) AS {quote}total{quote} FROM {relation}{condition}"
+        if grouped:
+            quote = relation[0]
+            key = f"{quote}{'telephone' if exception_filter else 'phone'}{quote}"
+            sql = f"SELECT {key}, COUNT(*) AS {quote}total{quote} FROM {relation}{condition} GROUP BY {key}"
         history = security.DEVELOP.develop_execution(applicant, engine, "", time.monotonic() + 120, sql, "sql")
         execution = history["execution_id"]
         current = applicant.request("GET", f"{FIELD_EXECUTIONS}/{execution}/result", (200,)).payload
@@ -1006,7 +1010,14 @@ def probe_develop(security, applicant, sample, *, baseline=False, direct=None, e
         if baseline:
             check(leases > 0, "no lease for an unmanaged Iceberg query")
             for view, result in (("history", history), ("current", current)):
-                if aggregate:
+                if grouped:
+                    data = result["metadata"]["result"]
+                    check(result["execution_id"] == execution and result["status"] == "success" and
+                          data["columns"] == ["phone", "total"] and not data["truncated"] and
+                          data["summary"]["preview_rows"] == [{"phone": FIELD_VALUES["phone"], "total": "1"}],
+                          "unexpected unmanaged grouped result")
+                    record[view] = {"groups": 1, "total": "1"}
+                elif aggregate:
                     data = result["metadata"]["result"]
                     check(result["execution_id"] == execution and result["status"] == "success" and
                           data["columns"] == ["total"] and data["summary"]["preview_rows"] == [{"total": "1"}],
@@ -1113,6 +1124,7 @@ def exercise_field_security(report):
     develop["direct"] = probe_develop(security, applicant, sample, baseline=True, direct=live)
     develop["empty"] = probe_develop(security, applicant, sample, baseline=True, direct=live, empty=True)
     develop["filter"] = probe_develop(security, applicant, sample, baseline=True, direct=live, filtered=True)
+    develop["grouped"] = probe_develop(security, applicant, sample, baseline=True, grouped=True)
     develop["aggregate"] = probe_develop(security, applicant, sample, baseline=True, aggregate=True)
     develop["and"] = probe_develop(security, applicant, sample, baseline=True, direct=live, filtered=True, conjunction=True)
     develop["and_empty"] = probe_develop(security, applicant, sample, baseline=True, direct=live, filtered=True, conjunction=True, empty=True)
@@ -1147,6 +1159,8 @@ def exercise_field_security(report):
     develop["prior_after_enrollment"] = observe_prior_results(applicant, develop["unmanaged"])
     develop["direct_after_enrollment"] = observe_prior_results(applicant, develop["direct"])
     develop["direct_managed"] = probe_develop(security, applicant, sample, direct=live)
+    develop["grouped_managed"] = probe_develop(security, applicant, sample, grouped=True)
+    develop["grouped_after_enrollment"] = observe_prior_results(applicant, develop["grouped"])
     develop["aggregate_managed"] = probe_develop(security, applicant, sample, aggregate=True)
     develop["aggregate_after_enrollment"] = observe_prior_results(applicant, develop["aggregate"])
     develop["and_managed"] = probe_develop(security, applicant, sample, direct=live, filtered=True, conjunction=True)
@@ -1183,6 +1197,7 @@ def exercise_field_security(report):
         if phase == "swap":
             # The active exception is for mobile, used only as a predicate.
             query["filter_active"] = probe_develop(security, applicant, sample, direct=live, exception_filter=True)
+            query["grouped_active"] = probe_develop(security, applicant, sample, direct=live, exception_filter=True, grouped=True)
             query["aggregate_active"] = probe_develop(security, applicant, sample, direct=live, exception_filter=True, conjunction=True, aggregate=True)
             query["and_active"] = probe_develop(security, applicant, sample, direct=live, exception_filter=True, conjunction=True)
         previous = live
@@ -1217,6 +1232,7 @@ def exercise_field_security(report):
     reader.request("POST", CHECK_PATH, (403,), {"targets": [target]})
     report["system_after_revoke_http"] = revoke(file=FIELD_GRANT, admin=admin, consumer=applicant)
     develop["direct_after_revoke"] = observe_prior_results(applicant, develop["direct"])
+    develop["grouped_after_revoke"] = observe_prior_results(applicant, develop["grouped"])
     develop["aggregate_after_revoke"] = observe_prior_results(applicant, develop["aggregate"])
     develop["and_after_revoke"] = observe_prior_results(applicant, develop["and"])
     develop["filter_after_revoke"] = observe_prior_results(applicant, develop["filter"])
@@ -1346,13 +1362,16 @@ def main():
         check(not failures, f"Iceberg Grant cleanup incomplete: {failures}")
     elif mode == "append-iceberg":
         append_iceberg()
-    elif mode in {"before-filter", "before-conjunction", "before-aggregate-all", "before-aggregate-and", "before-aggregate-empty"}:
+    elif mode in {"before-filter", "before-conjunction", "before-aggregate-all", "before-aggregate-and", "before-aggregate-empty", "before-group-single", "before-group-multi", "before-group-empty"}:
         spark = import_module("scripts.test.spark-online-evidence")
         master = spark.application_snapshot("http://127.0.0.1:18080")
         previous = {"before-filter": "spark-baseline.json", "before-conjunction": "spark-before-node.json",
                     "before-aggregate-all": "spark-before-conjunction.json",
                     "before-aggregate-and": "spark-before-aggregate-all.json",
-                    "before-aggregate-empty": "spark-before-aggregate-and.json"}[mode]
+                    "before-aggregate-empty": "spark-before-aggregate-and.json",
+                    "before-group-single": "spark-before-aggregate-empty.json",
+                    "before-group-multi": "spark-before-group-single.json",
+                    "before-group-empty": "spark-before-group-multi.json"}[mode]
         app = spark.completed_application(master, read(previous)["apps"], "ADDP Iceberg table read")
         write(f"spark-{mode}.json", {"id": app["id"], "apps": sorted(spark.application_ids(master))})
     elif mode == "revoke":
@@ -1405,7 +1424,7 @@ def main():
                             "--config=playwright.online.config.js"], cwd="console/frontend", check=True, env=env)
         baseline = read("spark-baseline.json")
         provider = os.environ["ADDP_ONLINE_ICEBERG_STORAGE"]
-        before = read("spark-before-aggregate-empty.json") if provider == "minio" else baseline
+        before = read("spark-before-group-empty.json") if provider == "minio" else baseline
         app = spark.completed_application(spark.application_snapshot(master), before["apps"], "ADDP Iceberg table read")
         evidence = Path(os.environ["ADDP_ONLINE_ARTIFACT_DIR"]) / "iceberg-browser.json"
         receipt = json.loads(evidence.read_text())
@@ -1425,13 +1444,25 @@ def main():
             check(aggregate["result"] == "passed" and aggregate["item_id"] == recursive["directory"]["item_id"]
                   and aggregate["table_uuid"] == recursive["table_uuid"], "missing native aggregate evidence")
             aggregate["all"]["spark"]["application_id"] = read("spark-before-aggregate-and.json")["id"]
-            aggregate["and"]["spark"]["application_id"] = before["id"]
-            aggregate["empty"]["spark"]["application_id"] = app["id"]
+            aggregate["and"]["spark"]["application_id"] = read("spark-before-aggregate-empty.json")["id"]
+            aggregate["empty"]["spark"]["application_id"] = read("spark-before-group-single.json")["id"]
+            grouping = recursive["grouping"]
+            check(grouping["result"] == "passed" and grouping["item_id"] == aggregate["item_id"]
+                  and grouping["table_uuid"] == aggregate["table_uuid"], "missing grouped aggregate evidence")
+            grouping["single"]["spark"]["application_id"] = read("spark-before-group-multi.json")["id"]
+            grouping["multi"]["spark"]["application_id"] = before["id"]
+            grouping["empty"]["spark"]["application_id"] = app["id"]
             receipt["parquet_scan"] = read("parquet-scan.json")
+            check(receipt.get("result") == "passed", "incomplete Iceberg browser proof")
             fields = receipt["field_security"] = {"result": "incomplete", "via": "gateway"}
+            # Preserve verified Spark IDs if the dispatcher ends the process
+            # before the separate Security lifecycle finishes.
+            receipt["result"] = "incomplete"
+            evidence.write_text(json.dumps(receipt, indent=2))
             try:
                 exercise_field_security(fields)
                 check(fields["result"] == "passed", "missing Iceberg field protection proof")
+                receipt["result"] = "passed"
             except Exception:
                 receipt["result"] = "failed"
                 evidence.write_text(json.dumps(receipt, indent=2))

@@ -405,6 +405,13 @@
                         }
                       }
                     },
+                    "applied_keys": {
+                      "description": "仅分组返回，按编译顺序回报原生字段 ID | Native IDs in compiled grouping order, grouped results only.",
+                      "type": "array",
+                      "uniqueItems": true,
+                      "minItems": 1,
+                      "items": {"type": "integer", "minimum": 1}
+                    },
                     "applied_measures": {
                       "description": "仅聚合返回，按输出顺序，行计数无参数 | Aggregates only, in output order. Row counts have no argument.",
                       "type": "array",

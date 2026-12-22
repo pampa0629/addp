@@ -17,6 +17,19 @@ func (s *TaskService) SetCDCSourceAuthorizer(authorize func(context.Context, uin
 	s.cdcSourceAuthorize = authorize
 }
 
+// AuthorizeBusinessRecovery rechecks the original source subject. A paused
+// consumer still captures changes, but a stopped task must never be restarted.
+func (s *TaskService) AuthorizeBusinessRecovery(ctx context.Context, resource *models.CaptureResource) (repository.CDCSourceAdmission, error) {
+	var task models.TransferTask
+	if err := s.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", resource.TenantID, resource.TaskID).Take(&task).Error; err != nil {
+		return repository.CDCSourceAdmission{}, err
+	}
+	if task.DesiredState != models.TaskDesiredStateRunning && task.DesiredState != models.TaskDesiredStatePaused {
+		return repository.CDCSourceAdmission{}, commonapi.ErrForbidden
+	}
+	return s.authorizeCDCSource(ctx, &task, resource)
+}
+
 func (s *TaskService) authorizeCDCSource(ctx context.Context, task *models.TransferTask, capture *models.CaptureResource) (repository.CDCSourceAdmission, error) {
 	admission := repository.CDCSourceAdmission{}
 	if s.cdcSourceAuthorize == nil {

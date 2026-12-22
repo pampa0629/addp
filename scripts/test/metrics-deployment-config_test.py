@@ -2232,7 +2232,7 @@ class NodeMetricsDeploymentTest(unittest.TestCase):
         services = json.loads(value.stdout)['services']
         self.assertEqual(set(services), {'node-exporter'})
         source = services['node-exporter']
-        self.assertEqual(source['entrypoint'], ['/bin/node_exporter', '--collector.schedstat'])
+        self.assertEqual(source['entrypoint'], ['/bin/node_exporter', '--collector.pressure'])
         self.assertNotEqual(source.get('network_mode'), 'host')
         self.assertNotEqual(source.get('pid'), 'host')
         self.assertFalse(source.get('privileged', False))

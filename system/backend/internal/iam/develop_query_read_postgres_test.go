@@ -24,7 +24,7 @@ func testDevelopQueryReadObservation(t *testing.T, ctx context.Context, db *gorm
 			t.Fatal(err)
 		}
 		base := client.DevelopQueryReadRequest{AuthorizationID: strconv.FormatInt(issued.ID, 10), ExecutionID: issued.ExecutionID.String(), EngineID: strconv.FormatInt(engineID, 10), EngineVersion: strconv.FormatInt(version, 10), ReadSet: set, SampleCredential: token}
-		for _, scenario := range []string{"sample", "no-grant-observation", "sample-other-user", "execution", "wrong-attempt", "wrong-lease", "lease-changed-after-Meta", "sample-cannot-bypass-existing-execution", "expired-source-boundary"} {
+		for _, scenario := range []string{"version-forward", "version-parent", "version-wrong-engine", "version-no-grant", "version-sample", "sample", "no-grant-observation", "sample-other-user", "execution", "wrong-attempt", "wrong-lease", "lease-changed-after-Meta", "sample-cannot-bypass-existing-execution", "expired-source-boundary"} {
 			t.Run(scenario, func(t *testing.T) {
 				tx := db.Begin()
 				if tx.Error != nil {
@@ -37,11 +37,31 @@ func testDevelopQueryReadObservation(t *testing.T, ctx context.Context, db *gorm
 				}
 				request := base
 				lease := uuid.New()
-				asynchronous := scenario == "execution" || scenario == "wrong-attempt" || scenario == "wrong-lease" || scenario == "lease-changed-after-Meta" || scenario == "sample-cannot-bypass-existing-execution"
+				versionChange := scenario == "version-forward" || scenario == "version-parent" || scenario == "version-wrong-engine" || scenario == "version-no-grant"
+				if versionChange || scenario == "version-sample" {
+					if err := tx.Exec("UPDATE system.principals SET authorization_version=authorization_version+1 WHERE id=?", issued.ActorPrincipalID).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+				asynchronous := versionChange || scenario == "execution" || scenario == "wrong-attempt" || scenario == "wrong-lease" || scenario == "lease-changed-after-Meta" || scenario == "sample-cannot-bypass-existing-execution"
 				if asynchronous {
 					err = tx.Exec(`INSERT INTO common.task_executions (execution_id,execution_authorization_id,tenant_id,module,task_type,status,attempt,lease_token,lease_expires_at,actor_principal_id,actor_tenant_membership_id,issued_authorization_version) VALUES (?,?,?,'develop','query','running',1,?,clock_timestamp()+interval '1 minute',?,?,?)`, issued.ExecutionID, issued.ID, issued.TenantID, lease, issued.ActorPrincipalID, issued.TenantMembershipID, issued.IssuedAuthorizationVersion).Error
 					if err != nil {
 						t.Fatal(err)
+					}
+					if versionChange {
+						target := engineID
+						if scenario == "version-wrong-engine" {
+							target++
+						}
+						if err := tx.Exec(`UPDATE common.task_executions SET execution_config=jsonb_build_object('engine_id',?::bigint,'content',jsonb_build_object('query_type','sql','query','SELECT 1')) WHERE execution_id=?`, target, issued.ExecutionID).Error; err != nil {
+							t.Fatal(err)
+						}
+						if scenario == "version-parent" {
+							if err := tx.Exec("UPDATE common.task_executions SET source='orchestrator' WHERE execution_id=?", issued.ExecutionID).Error; err != nil {
+								t.Fatal(err)
+							}
+						}
 					}
 					if scenario != "sample-cannot-bypass-existing-execution" {
 						request.SampleCredential = ""
@@ -67,7 +87,7 @@ func testDevelopQueryReadObservation(t *testing.T, ctx context.Context, db *gorm
 					}
 					return func(ctx context.Context, db *gorm.DB, a *ExecutionAuthorization) (*client.DevelopQueryReadObservation, error) {
 						verified++
-						if scenario == "no-grant-observation" {
+						if scenario == "no-grant-observation" || scenario == "version-no-grant" {
 							return nil, commonapi.ErrForbidden
 						}
 						var now time.Time
@@ -81,7 +101,10 @@ func testDevelopQueryReadObservation(t *testing.T, ctx context.Context, db *gorm
 						return out, nil
 					}, nil
 				})
-				allowed := scenario == "sample" || scenario == "execution"
+				if scenario == "version-no-grant" && verified != 1 {
+					t.Fatal("current grant verifier was skipped")
+				}
+				allowed := scenario == "version-forward" || scenario == "sample" || scenario == "execution"
 				if allowed {
 					if err != nil || result == nil || !result.ExpiresAt.After(result.ObservedAt) || prepared != 1 || verified != 1 {
 						t.Fatalf("observation=%+v err=%v prepare=%d verify=%d", result, err, prepared, verified)

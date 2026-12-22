@@ -401,6 +401,15 @@ func ExecuteStatement(ctx context.Context, engine *models.Engine, query string, 
 	if err != nil {
 		return 0, err
 	}
+	if engine.EngineType == "postgresql" || engine.EngineType == "mysql" {
+		effect, err := commonquery.Classify(query)
+		if err != nil {
+			return 0, err
+		}
+		if effect == commonquery.Write || plugin.CurrentBoundedWrite(ctx) != nil {
+			return executeSQLWrite(ctx, engine, query, args)
+		}
+	}
 	db, err := GetOrCreatePool(engine, DefaultPoolConfig())
 	if err != nil {
 		return 0, fmt.Errorf("获取连接池失败：%w", err)
@@ -475,4 +484,61 @@ func firstQueryLanguage(languages []string) string {
 		return ""
 	}
 	return languages[0]
+}
+
+// executeSQLWrite never dispatches autocommit DML. In particular a cancelled
+// MySQL client can return before the server finishes waiting on a row lock.
+func executeSQLWrite(ctx context.Context, engine *models.Engine, statement string, args []any) (int64, error) {
+	guard := plugin.CurrentBoundedWrite(ctx)
+	p, err := plugin.Get(engine.EngineType)
+	provider, ok := p.(plugin.SQLWriteProvider)
+	if err != nil || !ok || guard == nil || guard.Recheck == nil {
+		return 0, plugin.ErrBoundedTargetChanged
+	}
+	database, _ := engine.ConnectionInfo["database"].(string)
+	path, action, err := provider.SQLWriteTarget(statement, database, engine.ID)
+	if err != nil || !guard.Match(path, engine.Version) || guard.Mode != action {
+		return 0, plugin.ErrBoundedTargetChanged
+	}
+	db, err := GetOrCreatePool(engine, DefaultPoolConfig())
+	if err != nil {
+		return 0, err
+	}
+	pool, err := db.DB()
+	if err != nil {
+		return 0, err
+	}
+	return transactSQLWrite(ctx, pool, provider, path, statement, args)
+}
+
+func transactSQLWrite(ctx context.Context, pool *sql.DB, provider plugin.SQLWriteProvider, path plugin.EngineCatalogPath, statement string, args []any) (int64, error) {
+	tx, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if err := provider.LockSQLWrite(ctx, tx, path); err != nil {
+		return 0, err
+	}
+	if err := plugin.CheckBoundedWrite(ctx); err != nil {
+		return 0, err
+	}
+	result, err := tx.ExecContext(ctx, statement, args...)
+	if err != nil {
+		return 0, err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if err := plugin.CheckBoundedWrite(ctx); err != nil {
+		return 0, err
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("SQL write commit outcome uncertain: %w", err)
+	}
+	return count, nil
 }

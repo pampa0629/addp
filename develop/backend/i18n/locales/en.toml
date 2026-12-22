@@ -56,7 +56,7 @@ other = "SQL execution failed"
 other = "Iceberg field metadata is incomplete. Ask an administrator to run a deep scan of this table in Meta and verify the fields before retrying."
 
 [develop.query.iceberg_query_unsupported]
-other = "For one Iceberg table, select * or quoted fields with optional AS aliases and LIMIT. For COUNT(*), COUNT(column) and integer MIN or MAX, give every measure a quoted AS alias. Do not mix details with aggregates or add LIMIT to aggregates. Quote fields and aliases with double quotes in DuckDB and backticks in Spark. WHERE supports equality, inequality, integer ranges and NULL checks joined by AND. OR, grouping, other expressions, JOIN and OFFSET are unsupported."
+other = "For one Iceberg table, select * or quoted fields with optional AS aliases and LIMIT. For COUNT(*), COUNT(column) and integer MIN or MAX, give every measure a quoted AS alias. Do not mix details with aggregates or add LIMIT to aggregates. Quote fields and aliases with double quotes in DuckDB and backticks in Spark. WHERE supports equality, inequality, integer ranges and NULL checks joined by AND. For GROUP BY, list the same quoted keys first in SELECT, in order and without aliases. OR, HAVING, other expressions, JOIN and OFFSET are unsupported."
 
 [develop.query.connection_test_success]
 other = "Connection test succeeded"

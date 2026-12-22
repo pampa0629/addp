@@ -215,7 +215,7 @@ func (f *workflowPair) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if strings.Contains(path, "/runtime/") {
-			if r.Header.Get("Authorization") != "Bearer tenant-token" || req.ParentExecutionID == "" || req.ParentExecutionID != f.parentID || req.ExecutionID != f.lease.ExecutionID || req.Attempt != 1 || req.LeaseToken != f.lease.Token {
+			if r.Header.Get("Authorization") != "Bearer "+releaseServiceToken || req.ParentExecutionID == "" || req.ParentExecutionID != f.parentID || req.ExecutionID != f.lease.ExecutionID || req.Attempt != 1 || req.LeaseToken != f.lease.Token {
 				reject()
 				return
 			}
@@ -230,7 +230,7 @@ func (f *workflowPair) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/api/v1/system/execution-authorizations/") && strings.HasSuffix(path, "/engine-accesses"):
 		var req client.ExecutionEngineAccessRequest
 		grant, ok := f.issued[strings.Split(path, "/")[5]]
-		if !ok || r.Header.Get("Authorization") != "Bearer tenant-token" || json.NewDecoder(r.Body).Decode(&req) != nil || req.ExecutionID != grant.ExecutionID || req.ExecutionID != f.lease.ExecutionID {
+		if !ok || r.Header.Get("Authorization") != "Bearer "+releaseServiceToken || json.NewDecoder(r.Body).Decode(&req) != nil || req.ExecutionID != grant.ExecutionID || req.ExecutionID != f.lease.ExecutionID {
 			reject()
 			return
 		}

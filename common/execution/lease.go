@@ -213,6 +213,12 @@ func lockQueueRows(query *gorm.DB, orderColumn string, limit int) ([]TaskExecuti
 }
 
 func RenewLease(ctx context.Context, db *gorm.DB, lease Lease, duration time.Duration) error {
+	return RenewLeaseBefore(ctx, db, lease, duration, nil)
+}
+
+// RenewLeaseBefore checks a short-lived admission again at the database write.
+// The worker's recovery lease and the authorization window are independent.
+func RenewLeaseBefore(ctx context.Context, db *gorm.DB, lease Lease, duration time.Duration, notAfter *time.Time) error {
 	duration = duration.Truncate(time.Microsecond)
 	if duration <= 0 {
 		return fmt.Errorf("execution lease duration must be at least one microsecond")
@@ -225,7 +231,11 @@ func RenewLease(ctx context.Context, db *gorm.DB, lease Lease, duration time.Dur
 		if err != nil {
 			return err
 		}
-		result := ownedActiveExecution(tx, lease, now).Updates(map[string]any{
+		update := ownedActiveExecution(tx, lease, now)
+		if notAfter != nil {
+			update = update.Where("? < ?", leaseClockValue(tx, now), notAfter.UTC().Truncate(time.Microsecond))
+		}
+		result := update.Updates(map[string]any{
 			"lease_expires_at": now.Add(duration), "updated_at": now,
 		})
 		return requireOwnedRow(result, lease.ExecutionID, "renew")

@@ -71,6 +71,37 @@ if sys.argv[1:] == ["verify-runtime"]:
             counted = dict(leases[key], field_selection=None, aggregate={"measures": measures[:1]})
             assert snapshot_page(spark, counted, 0, 1)["query"]["rows"] == [{"n": count}]
         print("Verified Spark native aggregates, snapshot deletes and empty inputs", flush=True)
+        base = 9007199254740991
+        pairs = [("high", "A", 1), ("high", None, None), ("low", "B", 2),
+                 (None, "C", 3), (None, "E", 4), (None, "F", 5), (None, "G", 0)]
+
+        def summary(i):
+            return ["1", "0", None, None] if i is None else ["1", "1", str(base+i), str(base+i)]
+
+        for key, ids, rows in (
+                ("single", [2], [["high", "2", "1", str(base+1), str(base+1)],
+                                 ["low", *summary(2)], [None, "4", "4", str(base), str(base+5)]]),
+                ("multi", [2, 1], [[q, s, *summary(i)] for q, s, i in pairs]),
+                ("and", [2, 1], [[q, s, *summary(i)] for q, s, i in pairs[2:4]]),
+                ("empty", [2, 1], []),
+                ("integer", [4], [[str(base+i), *summary(i)] for i in range(6)] + [[None, *summary(None)]]),
+                ("large", [1, 2], [["large", None, "10001", "10001", "0", "10000"]])):
+            grouped = leases["group_" + key]
+            result = snapshot_page(spark, grouped, 0, grouped["group_limit"])
+            assert result["version"] == grouped["version"] and not result["has_more"]
+            assert result["applied_keys"] == ids and result["applied_measures"] == measures
+            assert result.get("applied_groups") == {"and": [other, interval], "empty": [{"field_id": 4, "ops": ["eq"]}]}.get(key)
+            query = result["query"]
+            assert [f["iceberg"]["field_id"] for f in query["fields"][:len(ids)]] == ids
+            assert query["columns"] == [k["name"] for k in grouped["aggregate"]["keys"]] + ["n", "observed", "lo", "hi"]
+            assert query["rows"] == [dict(zip(query["columns"], row)) for row in rows], key
+        try:
+            snapshot_page(spark, leases["group_overflow"], 0, 2)
+        except ValueError as exc:
+            assert "aggregate row count" in str(exc)
+        else:
+            raise AssertionError("Spark delivered partial groups")
+        print("Verified Spark ordered keys, multi-file groups, hidden filters, NULL, empty, bigint and overflow denial", flush=True)
         filtered = leases["filtered"]
         group, = filtered["filter"]["groups"]
         wrong_field = dict(group["field"], field_id=3)
@@ -125,7 +156,9 @@ if verify_reader:
     sys.exit(0)
 spark.sql("CREATE TABLE lake.science.projections (station STRING, quality STRING, private STRING, reading BIGINT) USING iceberg TBLPROPERTIES ('format-version'='2')")
 # A retained input larger than a detail page, replaced before lease issuance.
-spark.sql("INSERT INTO lake.science.projections SELECT 'large', NULL, NULL, id FROM range(10001)")
+for start, end in ((0, 5000), (5000, 10001)):
+    spark.sql(f"INSERT INTO lake.science.projections SELECT 'large', NULL, NULL, id FROM range({start}, {end})")
+assert spark.sql("SELECT count(*) FROM lake.science.projections.files").first()[0] >= 2
 large = spark._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(
     spark._jsparkSession, "lake.science.projections").operations().current()
 large_version = {"snapshot_id": str(large.currentSnapshot().snapshotId()), "metadata_location": large.metadataFileLocation()}

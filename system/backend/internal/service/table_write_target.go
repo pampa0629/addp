@@ -89,3 +89,29 @@ func (v *IndependentGrantTargetVerifier) ObserveTransferTable(ctx context.Contex
 	digest := sha256.Sum256([]byte(fmt.Sprintf("write/v1:%d:%d:%s:%d:%s:%s", tenant, engine.ID, engine.EngineType, engine.ConnectionVersion, boundary, native)))
 	return engine.Version, fmt.Sprintf("%x", digest), fmt.Sprintf("%x", sha256.Sum256([]byte(native))), nil
 }
+
+// DevelopReadSet prepares the persisted statement for catalog resolution only.
+// Never execute the caller's SQL or return the connection to the queue.
+func (v *IndependentGrantTargetVerifier) DevelopReadSet(ctx context.Context, tenant int64, id uint, version int64, raw string, params map[string]any) (*plugin.QueryReadSet, error) {
+	e, err := v.engines.GetForConnection(id, uint(tenant))
+	if err != nil || e == nil {
+		return nil, engineaccess.ErrIndependentGrantSourceUnavailable
+	}
+	if e.ID != id || e.TenantID == nil || int64(*e.TenantID) != tenant || e.Version != version || e.LifecycleState != models.EngineLifecycleActive {
+		return nil, commonapi.ErrForbidden
+	}
+	p, err := plugin.Get(e.EngineType)
+	provider, ok := p.(plugin.QueryRuntimeProvider)
+	if err != nil || !ok {
+		return nil, engineaccess.ErrIndependentGrantSourceUnavailable
+	}
+	prepared, err := provider.PrepareQuery(ctx, plugin.ConnectionInfo(e.ConnectionInfo), plugin.QueryRequest{EngineID: id, Language: "sql", Query: raw, Options: plugin.QueryOptions{EngineID: id, EngineType: e.EngineType, ReadOnly: true, Parameters: params}})
+	if err != nil || prepared == nil {
+		return nil, commonapi.ErrForbidden
+	}
+	set, err := prepared.ReadSet(ctx)
+	if err != nil || set == nil {
+		return nil, engineaccess.ErrIndependentGrantSourceUnavailable
+	}
+	return set, nil
+}

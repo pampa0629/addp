@@ -219,6 +219,10 @@ func TestIcebergFilterCannotReplayAsProjection(t *testing.T) {
 
 func TestIcebergAggregateManagedTableDeniedEvenWithPersonalException(t *testing.T) {
 	for _, sql := range []string{
+		`SELECT "station","reading",COUNT(*) AS "n"` + aggregateFrom + ` GROUP BY "station","reading"`,
+		`SELECT "station",MIN("reading") AS "lo"` + aggregateFrom + ` GROUP BY "station"`,
+		`SELECT "station",COUNT(*) AS "n"` + aggregateFrom + ` WHERE "active" = false AND "reading" IS NULL GROUP BY "station"`,
+		`SELECT "station",COUNT(*) AS "n"` + aggregateFrom + ` GROUP BY "station"`,
 		`SELECT COUNT(*) AS "n" FROM "lake"."a.b"."events"`,
 		`SELECT COUNT("reading") AS "n", MIN("reading") AS "lo", MAX("reading") AS "hi" FROM "lake"."a.b"."events"`,
 		`SELECT COUNT("station") AS "n" FROM "lake"."a.b"."events" WHERE "active" = false AND "reading" IS NULL`,
