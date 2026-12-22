@@ -71,9 +71,19 @@ type OAuthServiceTokenSource struct {
 	httpClient           *http.Client
 	mu                   sync.Mutex
 	nextSweep            time.Time
+	pending              *serviceTokenExchange
 	cache                map[string]cachedServiceToken
 	now                  func() time.Time
 	authorizationVersion func(context.Context, string) (int64, error)
+}
+
+// Preserve the per-client issuance budget without holding the cache lock
+// across HTTP. Waiters revalidate the cache instead of receiving a raw token.
+type serviceTokenExchange struct {
+	key     string
+	version int64
+	done    chan struct{}
+	err     error
 }
 
 type cachedServiceToken struct {
@@ -172,50 +182,73 @@ func WithTenantSweep(ctx context.Context, wake <-chan struct{}) context.Context 
 
 func (s *OAuthServiceTokenSource) token(ctx context.Context, cacheKey string, contextValues url.Values) (string, error) {
 	wake, sweep := ctx.Value(sweepTokenKey{}).(<-chan struct{})
+	sweep = sweep && cacheKey != "platform"
+	if !sweep {
+		wake = nil
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		token, delay, err := s.tryToken(ctx, cacheKey, contextValues, sweep && cacheKey != "platform")
-		if delay <= 0 {
-			return token, err
+		var version int64
+		if s.authorizationVersion != nil {
+			var err error
+			version, err = s.authorizationVersion(ctx, s.clientID)
+			if err != nil || version <= 0 {
+				return "", errors.New("service authorization version unavailable")
+			}
 		}
-		// Wait outside the source lock. Recheck the cache, version and budget
-		// after waking, since a foreground call may have refreshed this token.
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return "", ctx.Err()
-		case <-wake:
-			timer.Stop()
-			return "", ErrSweepInterrupted
-		case <-timer.C:
+		s.mu.Lock()
+		now := s.now().UTC()
+		if cached, exists := s.cache[cacheKey]; exists && cached.version == version && cached.refreshAt.After(now) {
+			s.mu.Unlock()
+			return cached.value, nil
 		}
-	}
-}
+		if pending := s.pending; pending != nil {
+			s.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-wake:
+				return "", ErrSweepInterrupted
+			case <-pending.done:
+				if pending.err != nil && pending.key == cacheKey && pending.version == version {
+					return "", pending.err
+				}
+				// Recheck version, invalidation, expiry and budget after every wait.
+				continue
+			}
+		}
+		if sweep && s.nextSweep.After(now) {
+			delay := s.nextSweep.Sub(now)
+			s.mu.Unlock()
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return "", ctx.Err()
+			case <-wake:
+				timer.Stop()
+				return "", ErrSweepInterrupted
+			case <-timer.C:
+				continue
+			}
+		}
+		pending := &serviceTokenExchange{key: cacheKey, version: version, done: make(chan struct{})}
+		s.pending = pending
+		s.mu.Unlock()
 
-func (s *OAuthServiceTokenSource) tryToken(ctx context.Context, cacheKey string, contextValues url.Values, sweep bool) (string, time.Duration, error) {
-	var version int64
-	if s.authorizationVersion != nil {
-		var err error
-		version, err = s.authorizationVersion(ctx, s.clientID)
-		if err != nil || version <= 0 {
-			return "", 0, errors.New("service authorization version unavailable")
+		token, err := s.exchange(ctx, cacheKey, contextValues, version, now, sweep)
+		s.mu.Lock()
+		// A canceled leader cannot decide the outcome for a live waiter.
+		if ctx.Err() == nil {
+			pending.err = err
 		}
+		s.pending = nil
+		close(pending.done)
+		s.mu.Unlock()
+		return token, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := s.now().UTC()
-	if cached, exists := s.cache[cacheKey]; exists && cached.version == version && cached.refreshAt.After(now) {
-		return cached.value, 0, nil
-	}
-
-	if sweep && s.nextSweep.After(now) {
-		return "", s.nextSweep.Sub(now), nil
-	}
-	token, err := s.exchange(ctx, cacheKey, contextValues, version, now, sweep)
-	return token, 0, err
 }
 
 // The issuer reports the end of its minute window truncated to Unix seconds.
@@ -266,7 +299,9 @@ func (s *OAuthServiceTokenSource) exchange(ctx context.Context, cacheKey string,
 		return "", &ServiceTokenError{Code: "service_token_unavailable", Retryable: true}
 	}
 	defer response.Body.Close()
+	s.mu.Lock()
 	s.observeBudget(response.Header, sweep)
+	s.mu.Unlock()
 	responseBody, readErr := io.ReadAll(io.LimitReader(response.Body, 8192))
 	if readErr != nil {
 		return "", &ServiceTokenError{Code: "service_token_unavailable", Retryable: true}
@@ -345,6 +380,8 @@ func (s *OAuthServiceTokenSource) exchange(ctx context.Context, cacheKey string,
 		responseDiagnostics.ResponseReason = "scope"
 		return "", &responseDiagnostics
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	_, warm := s.cache[cacheKey]
 	refreshAt := now.Add(time.Duration(payload.ExpiresIn-30) * time.Second)
 	// Shift only the first renewal. Separate paired requests even when the

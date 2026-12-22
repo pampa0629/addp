@@ -589,3 +589,197 @@ func TestServiceTokenRenewalPhases(t *testing.T) {
 		})
 	}
 }
+
+func TestServiceTokenCacheIndependentOfSlowIssuance(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if r.FormValue("tenant_id") == "2" {
+			close(started)
+			<-release
+		}
+		fmt.Fprintf(w, `{"access_token":"addp_at_test%d","token_type":"Bearer","expires_in":300}`, n)
+	}))
+	defer server.Close()
+	var once sync.Once
+	releaseIssue := func() { once.Do(func() { close(release) }) }
+	defer releaseIssue()
+	source, err := NewOAuthServiceTokenSource(server.URL, "addp-system", testServiceClientSecret, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial, err := source.Token(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	platform, err := source.PlatformToken(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := source.Token(t.Context(), 2); done <- err }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("expected blocked issuance: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("issuance never started")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	waiting := make(chan error, 1)
+	go func() { _, err := source.Token(ctx, 2); waiting <- err }()
+	hit := make(chan bool, 1)
+	start := time.Now()
+	go func() {
+		tenant, e := source.Token(t.Context(), 1)
+		p, pe := source.PlatformToken(t.Context())
+		hit <- e == nil && pe == nil && tenant == initial && p == platform
+	}()
+	select {
+	case ok := <-hit:
+		if !ok {
+			t.Fatal("cached credentials changed")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cache hit blocked behind unrelated tenant exchange")
+	}
+	t.Logf("tenant and platform cache hits completed in %s with issuance blocked", time.Since(start))
+	cancel()
+	select {
+	case e := <-waiting:
+		if !errors.Is(e, context.Canceled) {
+			t.Fatalf("canceled waiter returned %v", e)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("waiter did not honor cancellation")
+	}
+	releaseIssue()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("unexpected exchanges: %d", calls.Load())
+	}
+}
+
+// The first Done call on a follower is its cancellable wait on the pending exchange.
+// Synchronize the test on that wait rather than a scheduler delay.
+type tokenWaitContext struct {
+	context.Context
+	joined chan struct{}
+	once   sync.Once
+}
+
+func (c *tokenWaitContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.joined) })
+	return c.Context.Done()
+}
+
+func TestServiceTokenOverlappingRefresh(t *testing.T) {
+	for _, scenario := range []string{"expired", "invalidated", "limited", "version_changed", "revoked", "leader_canceled"} {
+		t.Run(scenario, func(t *testing.T) {
+			var calls atomic.Int32
+			var version atomic.Int64
+			version.Store(1)
+			entered, release := make(chan struct{}), make(chan struct{})
+			var unblock sync.Once
+			resume := func() { unblock.Do(func() { close(release) }) }
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := calls.Add(1)
+				if n == 2 {
+					close(entered)
+					<-release
+					if scenario == "limited" {
+						http.Error(w, `{"error":"temporarily_unavailable"}`, 429)
+						return
+					}
+				}
+				fmt.Fprintf(w, `{"access_token":"addp_at_round%d","token_type":"Bearer","expires_in":300}`, n)
+			}))
+			defer server.Close()
+			defer resume()
+			s, err := NewOAuthServiceTokenSource(server.URL, "addp-system", testServiceClientSecret, server.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.SetAuthorizationVersionReader(func(context.Context, string) (int64, error) { return version.Load(), nil })
+			first, err := s.Token(t.Context(), 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "expired" {
+				now := s.cache["tenant:7"].refreshAt
+				s.now = func() time.Time { return now }
+			} else {
+				s.InvalidateToken(7, first)
+			}
+			type result struct {
+				token string
+				err   error
+			}
+			get := func(ctx context.Context, out chan result) { v, e := s.Token(ctx, 7); out <- result{v, e} }
+			leader := make(chan result, 1)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			go get(ctx, leader)
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("no new exchange")
+			}
+			const count = 16
+			followers := make(chan result, count)
+			for range count {
+				waiter := &tokenWaitContext{Context: t.Context(), joined: make(chan struct{})}
+				go get(waiter, followers)
+				select {
+				case <-waiter.joined:
+				case <-time.After(3 * time.Second):
+					t.Fatal("waiter did not join exchange")
+				}
+			}
+			wantCalls := int32(2)
+			switch scenario {
+			case "revoked":
+				version.Store(0)
+			case "version_changed":
+				version.Store(2)
+				wantCalls = 3
+			case "leader_canceled":
+				cancel()
+				wantCalls = 3
+			}
+			resume()
+			primary := <-leader
+			if scenario == "leader_canceled" && (primary.err == nil || primary.token != "") {
+				t.Fatal("canceled leader returned a token")
+			}
+			if scenario != "limited" && scenario != "leader_canceled" && (primary.err != nil || primary.token != "addp_at_round2") {
+				t.Fatal("leader did not complete")
+			}
+			for range count {
+				r := <-followers
+				switch scenario {
+				case "revoked":
+					if r.err == nil || r.token != "" {
+						t.Fatal("revoked waiter reused token")
+					}
+				case "limited":
+					var limited *ServiceTokenError
+					if !errors.As(r.err, &limited) || limited.StatusCode != 429 || r.token != "" {
+						t.Fatal("rate limit not propagated")
+					}
+				default:
+					if r.err != nil || r.token != fmt.Sprintf("addp_at_round%d", wantCalls) {
+						t.Fatal("waiter used wrong token")
+					}
+				}
+			}
+			if calls.Load() != wantCalls {
+				t.Fatalf("exchanges %d want %d", calls.Load(), wantCalls)
+			}
+		})
+	}
+}

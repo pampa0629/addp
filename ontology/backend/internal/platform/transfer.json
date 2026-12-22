@@ -2,7 +2,7 @@
   "schema_version": "addp.platform-capability-context/v1",
   "knowledge_kind": "platform_definition",
   "capability": "transfer.task.create",
-  "revision": 99,
+  "revision": 100,
   "digest": "",
   "availability": "not_observed",
   "concepts": [
