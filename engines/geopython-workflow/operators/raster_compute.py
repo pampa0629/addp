@@ -4266,21 +4266,30 @@ def _classification_labels(dataset, band, connectivity, *, error):
 
 
 def _sieve_donors(labels, roots, sizes, classes, anchors, min_pixels, connectivity, protected):
-    """Only original roots above the threshold are donors; no chain propagation."""
+    """Only original roots meeting the threshold are donors; no chain propagation."""
+    if min_pixels <= 1 or min_pixels > labels.size:
+        return {}
+    # Evaluate the frozen size test once. Both int and Fraction expose the
+    # exact ratio, even when a square-metre threshold is just above equality.
+    numerator, denominator = min_pixels.as_integer_ratio()
+    eligible = np.fromiter((size * denominator >= numerator for size in sizes),
+                           dtype=bool, count=len(sizes))
+    if not eligible.any():
+        return {}
     chosen = {}
 
     def consider(left, right):
-        different = (left != right) & (left != 0) & (right != 0)
-        if not different.any():
+        candidate = (eligible[left] != eligible[right]) & (left != 0) & (right != 0)
+        if not candidate.any():
             return
-        pairs = np.unique(np.column_stack((left[different], right[different])), axis=0)
-        for first, second in pairs.tolist():
-            for small, donor in ((first, second), (second, first)):
-                if sizes[small] >= min_pixels or classes[small] in protected or sizes[donor] < min_pixels:
-                    continue
-                rank = (-sizes[donor], classes[donor], anchors[donor], donor)
-                if small not in chosen or rank < chosen[small]:
-                    chosen[small] = rank
+        # Repeated contacts are harmless: only a strictly better rank wins.
+        for first, second in zip(left[candidate].tolist(), right[candidate].tolist()):
+            small, donor = (second, first) if eligible[first] else (first, second)
+            if classes[small] in protected:
+                continue
+            rank = (-sizes[donor], classes[donor], anchors[donor], donor)
+            if small not in chosen or rank < chosen[small]:
+                chosen[small] = rank
 
     previous = None
     for row in range(labels.shape[0]):
@@ -4362,13 +4371,13 @@ def raster_sieve(input_raster, band, min_pixels=_SIEVE_THRESHOLD_UNSET, connecti
             replacement[0] = np.nan
             for small, donor in donors.items():
                 replacement[small] = classes[donor]
-            output = _numeric_output(dataset, 1)
+            output = _numeric_output(dataset, 1, tile_options=_band_copy_tile_options())
             output_path = Path(output.GetDescription())
             destination = output.GetRasterBand(1)
-            for row in range(dataset.RasterYSize):
+            for row in range(0, dataset.RasterYSize, 128):
                 for x in range(0, dataset.RasterXSize, 512):
-                    result = replacement[roots[np.asarray(labels[row, x:x + 512])]]
-                    destination.WriteArray(result.reshape(1, -1), x, row)
+                    result = replacement[roots[np.asarray(labels[row:row + 128, x:x + 512])]]
+                    destination.WriteArray(result, x, row)
             destination = None
             output.FlushCache()
             output = None

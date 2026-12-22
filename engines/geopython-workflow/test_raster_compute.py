@@ -16256,6 +16256,62 @@ def test_sieve_area_finite_product_and_nonzero_tiny_threshold_not_rounded(tmp_pa
 
 
 @pytest.mark.parametrize('connectivity', [4, 8])
+def test_sieve_repeated_contacts_choose_original_donor_by_anchor(connectivity):
+    from operators.raster_compute import _sieve_donors
+
+    # Equal-size, equal-class donors. The earlier anchor has the larger root ID.
+    # A protected donor can supply, but a protected singleton cannot be replaced.
+    high = 2**53 - 1
+    labels = np.array([[4, 4, 4, 4, 4], [0, 2, 2, 2, 0], [1, 1, 1, 1, 1],
+                       [3, 0, 0, 0, 0], [0, 0, 0, 0, 0]], dtype=np.int64)
+    roots = np.arange(5)
+    sizes = [0, 5, 3, 1, 5]
+    classes = [0, high, 7, -high, high]
+    anchors = [0, 10, 6, 15, 0]
+    assert _sieve_donors(labels, roots, sizes, classes, anchors, 5, connectivity, {high, -high}) == {2: 4}
+
+
+@pytest.mark.parametrize('fallback', [False, True])
+def test_sieve_area_fragmented_holes_across_output_tiles(tmp_path, monkeypatch, fallback):
+    from operators.raster_compute import raster_sieve
+
+    rows, cols = np.indices((131, 517))
+    high = 2**53 - 1
+    values = np.where((cols // 13 + rows // 9) % 2, high, -high)
+    values[(rows + cols * 3) % 19 == 0] = 7
+    values[(rows + cols * 7) % 43 == 0] = 0
+    valid = ((cols % 13 - 6)**2 + (rows % 9 - 4)**2 > 5) & (rows >= 118)
+    path = create_raster(tmp_path / 'islands.tif', np.where(valid, values, -9999),
+                         (100, 2, 0, 200, 0, -3), 'EPSG:3857')
+    before = path.read_bytes()
+    minimum = float(np.nextafter(12., math.inf))
+    expected = _sieve_area_reference(path, values, valid, minimum, 8, [0])
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        prior = set(source.workspace.rglob('*'))
+        with monkeypatch.context() as patch:
+            if fallback:
+                original = gdal.Driver.GetMetadataItem
+                patch.setattr(gdal.Driver, 'GetMetadataItem', lambda driver, key, *args:
+                              None if key == gdal.DMD_CREATIONOPTIONLIST else original(driver, key, *args))
+            result = raster_sieve(source, 1, connectivity=8, min_area_m2=minimum, protected_values=[0])
+        assert set(result.workspace.rglob('*')) == prior | {result.path}
+        target = tmp_path / 'sieve.cog.tif'
+        raster_save(result, target_plan(target), profile='cog', blocksize=128)
+        assert validate_cog(raster_load(source_plan(target)))['valid']
+        for output in (result.path, target):
+            ds = gdal.Open(str(output))
+            if output == target or fallback:
+                assert ds.GetMetadataItem('COMPRESSION', 'IMAGE_STRUCTURE') == 'DEFLATE'
+            band = ds.GetRasterBand(1)
+            np.testing.assert_array_equal(read_band_values(band), expected)
+            np.testing.assert_array_equal(read_band_values(band.GetMaskBand()), valid * 255)
+            band = ds = None
+    assert not result.workspace.exists()
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize('connectivity', [4, 8])
 def test_sieve_area_cross_block_cog_complete_pixels_masks_raw_band_grid_and_cleanup(tmp_path, monkeypatch, connectivity):
     import operators.raster_compute as compute
     values = np.zeros((515, 519)); values[:,511:513] = 1; values[511,510] = 1; values[10,10] = 7
