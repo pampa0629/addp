@@ -91,6 +91,21 @@
 
 场景 `extras.facade` 记录 `source=procedural`、样式和参考尺寸，有贴图的节点以 `extras.facade_rows` 记录示意窗格排数，结果 `conversion.facade_walls` 记录已贴图墙段数。窗格、配色和层间带只用于展示，无法据此推断真实楼层、建筑用途或立面材质。
 
+## 建筑屋面重建
+
+`building_roof_reconstruct` 仅用于 workflow。在 Develop 选择「三维建模 → 建筑 → 建筑屋面重建」。输入须为依次经过 `building_extrude → building_texture → building_facade` 的建筑 GLB（最多 64 MiB）以及 [GeoPython 高程屋面重建](../../docs/spec/workflow/建筑处理与矢量叠加.md#高程屋面重建) 的完整投影 GeoJSON（最多 16 MiB）。先在上游统一筛选体块，拉伸时不要额外过滤。尚未合成其他图层或重建过的原始立面模型才能用于此步。
+
+例如在估高工作流 `heights` 中，将同一批建筑面同时交给拉伸的输入保存节点和曲线拟合节点。分层的 `result` 由 `roof_result` 保存，`review` 单独保存。Orchestrator 中新增步骤 `rebuild`，依赖 `facade` 和 `heights`。若两项建模任务内的节点均名为 `model`，按已登记的资源输出绑定。
+
+| 运行参数 | 上游引用 |
+|---|---|
+| `model.source_resource.locator` | `{{facade.outputs.model.resource.locator}}` |
+| `model.roof_resource.locator` | `{{heights.outputs.roof_result.resource.locator}}` |
+
+未绑定的输入沿用各自默认值。Develop 独立检查两份实际输入的读授权、数据保护及目标目录写授权，派发主 `access_plan` 和只读 `roof_access_plan`，记录两条输入血缘。只允许在挂载目录新建 GLB。后续 `scene_compose` 可将 `{{rebuild.outputs.model.resource.locator}}` 绑定到图层输入，最后用 `glb_to_html` 导出。
+
+重建逐行核对分区、原点、编号及轮廓顶点。错位、缺行、无效参数或网格未闭合时整批停止发布。`keep` 保留原几何和材质，全部保留时仍可新建结果。新面复用屋顶影像与立面纹理，山墙、台阶竖面和原窄墙使用素色。低平台距外缘不足 1.12 米时可推断延至外墙，节点 `inferred_platform_edges` 标识实际延伸。节点记录 `previous_height_m`、`height_m`（最高点相对地面）、`terrain_m` 和 `roof_profile`。结果 `conversion.roof_reconstruction` 按类型计数，`reconstructed_count` 只计重建的建筑。输出仍采用局部水平底面。
+
 ## 格式转换
 
 以下转换算子同时支持 Develop workflow 和 Manager direct 调用：
