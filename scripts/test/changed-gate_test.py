@@ -1537,6 +1537,34 @@ class ChangedGateTest(unittest.TestCase):
                 MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": event})
                 self.assertEqual(f"scope=full\nbase={base}\nplatform_checks={expected}\n", output.read_text())
 
+    def test_manager_browser_helper_keeps_shared_and_unknown_platform_inputs(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        def add(path, text):
+            target = self.repository / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+            git("add", path)
+            git("commit", "-qm", path)
+
+        base = git("rev-parse", "HEAD")
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "scope"
+            env = {"ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base, "ADDP_CI_HEAD": "HEAD", "GITHUB_OUTPUT": str(output)}
+            for path, text, scope in (
+                ("manager/frontend/e2e/tree-support.js", "export const value = 1", "full"),
+                ("manager/frontend/e2e/tree.spec.js", "import './tree-support.js'", "frontend"),
+                ("manager/frontend/e2e/other.spec.js", "import './tree-support.js'", "frontend"),
+                ("manager/backend/main.go", "package main", "full"),
+            ):
+                add(path, text)
+                for event in ("pull_request", "push"):
+                    output.write_text("")
+                    MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": event})
+                    self.assertIn(f"platform_checks={scope}", output.read_text().splitlines(), (path, event))
+
     def test_frontend_platform_scope_excludes_online_discovery_and_mixed_inputs(self):
         approval = ["common-frontend/basic/src/utils/engineApprovalInitialization.mjs",
                     "common-frontend/basic/tests/engineApprovalInitialization.test.mjs",

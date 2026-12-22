@@ -2334,7 +2334,37 @@ def console_frontend_inputs(repository: Path, base: str, head: str, files: list[
     if not specs:
         return files
     names = sorted({Path(path).stem for path in specs})
-    for revision in (merge_base(repository, base, head), head):
+    ancestor = merge_base(repository, base, head)
+    # A support file can also be loaded by Online, Console or a platform
+    # script. Only omit it together with all its local Playwright callers.
+    helpers = set(files) - specs
+    helper = next(iter(helpers)) if len(helpers) == 1 else ""
+    if (re.fullmatch(r"manager/frontend/e2e/[\w-]+-support\.js", helper)
+            and all(path.startswith("manager/frontend/e2e/") for path in specs)):
+        changes = subprocess.check_output(
+            ["git", "diff", "--raw", "-z", "--no-renames", ancestor, head, "--", *files],
+            cwd=repository, text=True,
+        ).split("\0")[:-1]
+        if set(changes[1::2]) != set(files) or not all(
+            row.startswith((":000000 100644 ", ":100644 100644 ")) for row in changes[::2]
+        ):
+            return files
+        for revision in (ancestor, head):
+            refs = subprocess.run(
+                ["git", "grep", "-l", "-z", "-F", "-e", Path(helper).stem, revision, "--"],
+                cwd=repository, capture_output=True, text=True,
+            )
+            callers = {ref.partition(":")[2] for ref in refs.stdout.split("\0") if ref}
+            if refs.returncode not in (0, 1) or not callers <= specs or (revision == head and not callers):
+                return files
+            external = subprocess.run(
+                ["git", "grep", "-q", "-F", *(arg for name in names for arg in ("-e", name)), revision, "--"],
+                cwd=repository,
+            )
+            if external.returncode != 1:
+                return files
+        return []
+    for revision in (ancestor, head):
         if frontend_literal_consumers(repository, revision, names) != set():
             return files
     return [path for path in files if path not in specs]
