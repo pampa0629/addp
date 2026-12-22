@@ -979,6 +979,22 @@ func exerciseMetadataOnlyGrants(t *testing.T, db *gorm.DB, tenantID, adminID int
 					t.Fatal("missing target was not independently invisible", err)
 				}
 				assertMetadataTiming(t, absentTiming(), "meta_lineage", 0)
+				for _, tc := range []struct {
+					request shared.SourceMetadataCheckRequest
+					queries int64
+				}{{mixed, 1}, {absent, 0}} {
+					queryCtx, report := ObserveMetaQueryTiming(ctx)
+					got, err := service.CheckMetaMetadataRead(queryCtx, credential, tc.request)
+					if err != nil || !got.Matches(tc.request) || got.Targets[0].Visible || (tc.queries == 1 && !got.Targets[1].Visible) {
+						t.Fatal("timed metadata visibility changed", err)
+					}
+					event := report()
+					assertMetadataTiming(t, event, "meta_query", tc.queries)
+					phases := metadataTimingFields(event.Value)
+					if phases["engine_action_ns"].Int64() <= 0 || phases["metadata_binding_ns"].Int64() < phases["meta_facts_ns"].Int64() || phases["rule_observation_ns"].Int64() < metadataTimingFields(phases["final_auth"])["wall_ns"].Int64() {
+						t.Fatal("incomplete metadata query phases")
+					}
+				}
 				rows, total, err := repo.listAccountGrantRelations(ctx, tenantID, int64(engine.ID), reader.PrincipalID, 1, 100, SourceGrantFilter{})
 				if err != nil || total != 1 || len(rows) != 1 || rows[0].Inspection == nil || !rows[0].Inspection.RuleCovered {
 					t.Fatalf("metadata relation: %+v %d %v", rows, total, err)

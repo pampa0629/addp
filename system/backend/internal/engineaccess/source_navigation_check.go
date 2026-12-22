@@ -141,8 +141,16 @@ func (s *Service) readNavigationGrants(ctx context.Context, engines []uint, node
 	var tenant int64
 	var observed time.Time
 	var grants []sourceGrant
+	timing := metadataTiming(ctx)
+	start := time.Now()
 	err := s.repository.readCommitted(ctx, func(tx *Repository) error {
+		if timing != nil {
+			timing.activeAuth.transactionBegin = time.Since(start)
+		}
 		subject, err := resolve(tx)
+		if timing != nil {
+			timing.activeAuth.wall = time.Since(start)
+		}
 		if err != nil {
 			return err
 		}
@@ -152,7 +160,13 @@ func (s *Service) readNavigationGrants(ctx context.Context, engines []uint, node
 		if nodesOnly {
 			query += " AND g.node_recursive IS NOT NULL"
 		}
-		if err = tx.db.WithContext(ctx).Raw(query, tenant, subject.source.PrincipalID, subject.source.MembershipID, subject.source.AuthorizationVersion, engines).Scan(&grants).Error; err != nil {
+		sqlStart := time.Now()
+		err = tx.db.WithContext(ctx).Raw(query, tenant, subject.source.PrincipalID, subject.source.MembershipID, subject.source.AuthorizationVersion, engines).Scan(&grants).Error
+		if timing != nil {
+			timing.ruleQueries++
+			timing.ruleSQL += time.Since(sqlStart)
+		}
+		if err != nil {
 			return err
 		}
 		observed, err = tx.wallClock(ctx)
@@ -182,7 +196,15 @@ func (s *Service) observeNavigation(ctx context.Context, q shared.SourceNavigati
 			engines = append(engines, target.EngineID)
 		}
 	}
+	timing := metadataTiming(ctx)
+	if timing != nil {
+		timing.activeAuth = &timing.preMeta
+	}
+	started := time.Now()
 	tenant, grants, observed, err := s.readNavigationGrants(ctx, engines, nodesOnly, resolve)
+	if timing != nil {
+		timing.initialSnapshot = time.Since(started)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +250,12 @@ func (s *Service) observeNavigation(ctx context.Context, q shared.SourceNavigati
 				return nil, ErrAuthorizationFactsUnavailable
 			}
 			query := authorizationfacts.NodeIdentityQuery{Target: path}
+			nodeStart := time.Now()
 			fact, e := s.nodeIdentities.ResolveNodeIdentity(ctx, uint(tenant), query)
+			if timing != nil {
+				timing.nodeCalls++
+				timing.nodes += time.Since(nodeStart)
+			}
 			if e != nil || fact == nil || fact.Validate(uint(tenant), query) != nil {
 				return nil, ErrAuthorizationFactsUnavailable
 			}
@@ -242,7 +269,11 @@ func (s *Service) observeNavigation(ctx context.Context, q shared.SourceNavigati
 	for offset := 0; offset < len(paths); offset += 200 {
 		end := min(offset+200, len(paths))
 		wholeReadHashes := make(map[string]string)
+		bindingStart := time.Now()
 		bindings, e := s.resolveMetadataBindingsWithIndexVersion(ctx, tenant, paths[offset:end], nil, nil, wholeReadHashes, nil)
+		if timing != nil {
+			timing.binding += time.Since(bindingStart)
+		}
 		if e != nil {
 			return nil, e
 		}
@@ -262,7 +293,14 @@ func (s *Service) observeNavigation(ctx context.Context, q shared.SourceNavigati
 		return result, nil
 	}
 	// Only immutable grant IDs that survived both snapshots may expose paths.
+	if timing != nil {
+		timing.activeAuth = &timing.final
+	}
+	started = time.Now()
 	finalTenant, current, finalTime, err := s.readNavigationGrants(ctx, engines, nodesOnly, resolve)
+	if timing != nil {
+		timing.finalSnapshot = time.Since(started)
+	}
 	if err != nil {
 		return nil, err
 	}

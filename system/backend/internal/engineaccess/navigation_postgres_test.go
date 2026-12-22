@@ -63,10 +63,33 @@ func exerciseEngineNavigation(t *testing.T, db *gorm.DB, s *Service, ctx context
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkTimedRoot := func(want bool) {
+		t.Helper()
+		nctx, report := ObserveManagerNavigationTiming(ctx)
+		q := shared.SourceNavigationCheckRequest{Targets: []plugin.EngineCatalogPath{root}}
+		got, err := s.CheckManagerNavigation(nctx, credential, q)
+		if err != nil || !got.MatchesNavigation(q) || got.Targets[0].Visible != want {
+			t.Fatal("timed engine navigation changed", err)
+		}
+		event := report()
+		fields := metadataTimingFields(event.Value)
+		if want {
+			assertMetadataTiming(t, event, "manager_navigation", 2)
+			if fields["node_resolve_count"].Int64() != 1 || fields["node_resolve_ns"].Int64() <= 0 || fields["initial_snapshot_ns"].Int64() <= 0 || fields["final_snapshot_ns"].Int64() <= 0 || fields["metadata_binding_ns"].Int64() < fields["meta_facts_ns"].Int64() {
+				t.Fatal("incomplete navigation timing")
+			}
+		} else {
+			if fields["rule_query_count"].Int64() != 1 || fields["node_resolve_count"].Int64() != 0 || fields["meta_facts_ns"].Int64() != 0 || fields["pre_meta_auth"].Any() == nil || fields["final_auth"].Any() != nil || fields["final_snapshot_ns"].Any() != nil {
+				t.Fatal("revoked grant caused extra navigation work")
+			}
+		}
+	}
+	checkTimedRoot(true)
 	check([]plugin.EngineCatalogPath{root, parent, empty}, []bool{true, true, true})
 	revoke(grant.RequestID)
 	check([]plugin.EngineCatalogPath{root, parent, empty}, []bool{true, true, false})
 	revoke(precise.RequestID)
+	checkTimedRoot(false)
 	check([]plugin.EngineCatalogPath{root, parent, empty}, []bool{false, false, false})
 	node.RequestID = uuid.New()
 	node.CatalogPath = empty

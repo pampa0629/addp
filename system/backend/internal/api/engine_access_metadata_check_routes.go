@@ -8,6 +8,7 @@ import (
 	commoni18n "github.com/addp/common/middleware/i18n"
 	systemi18n "github.com/addp/system/i18n"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -33,6 +34,22 @@ type metaMetadataCheckService interface {
 type EngineAccessMetadataCheckHandler struct{ service metaMetadataCheckService }
 
 const managerSearchStartedKey = "addp.system.manager_search_started"
+
+// Route checks run inside the generic audit middleware. Attach the audit time
+// after the write, before the outer request logger emits its single record.
+func metadataCheckDiagnostics(start func(context.Context) (context.Context, func() slog.Attr)) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ctx, observe := start(c.Request.Context())
+		c.Request = c.Request.WithContext(ctx)
+		c.Next()
+		group := observe()
+		logging.SetCompletionDiagnostics(c, group)
+		middleware.ObserveRequestAudit(c, func(elapsed time.Duration) {
+			group.Value = slog.GroupValue(append(group.Value.Group(), slog.Int64("request_audit_ns", elapsed.Nanoseconds()))...)
+			logging.SetCompletionDiagnostics(c, group)
+		})
+	}
+}
 
 func RegisterEngineAccessMetadataCheckRoutes(api *gin.RouterGroup, runtime *IAMRuntime, handler *EngineAccessMetadataCheckHandler) error {
 	if api == nil || runtime == nil || runtime.Authentication == nil || runtime.UserAccessCredential == nil || handler == nil || handler.service == nil {
@@ -77,7 +94,7 @@ func RegisterEngineAccessMetadataCheckRoutes(api *gin.RouterGroup, runtime *IAMR
 		guards[current.Client.Scopes[0]](c)
 	}
 	api.POST("/engine-access/metadata-checks/meta-navigation", runtime.Authentication, runtime.UserAccessCredential, tenant, permission, handler.CheckMetaNavigation)
-	api.POST("/engine-access/metadata-checks/meta-query", runtime.Authentication, credential, tenant, delegated, permission, handler.CheckMetaQuery)
+	api.POST("/engine-access/metadata-checks/meta-query", metadataCheckDiagnostics(engineaccess.ObserveMetaQueryTiming), runtime.Authentication, credential, tenant, delegated, permission, handler.CheckMetaQuery)
 	lineagePermission, err := middleware.NewIAMPermissionGuard(engineaccess.MetaLineageReadPermission)
 	if err != nil {
 		return err
@@ -97,7 +114,7 @@ func RegisterEngineAccessMetadataCheckRoutes(api *gin.RouterGroup, runtime *IAMR
 	if err != nil {
 		return err
 	}
-	api.POST("/engine-access/metadata-checks/manager-navigation", runtime.Authentication, runtime.UserAccessCredential, tenant, previewPermission, handler.CheckManagerNavigation)
+	api.POST("/engine-access/metadata-checks/manager-navigation", metadataCheckDiagnostics(engineaccess.ObserveManagerNavigationTiming), runtime.Authentication, runtime.UserAccessCredential, tenant, previewPermission, handler.CheckManagerNavigation)
 	previewDelegate, err := sharedauth.NewDelegatedRouteGuard(sharedauth.DelegatedRouteGuardConfig{Audience: "manager", RequiredScopes: []string{"data.preview"}, RequiredPermissions: []string{engineaccess.ManagerPreviewReadPermission}})
 	if err != nil {
 		return err

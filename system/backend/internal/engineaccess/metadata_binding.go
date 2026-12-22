@@ -38,7 +38,7 @@ func (s *Service) resolveMetadataBindingsWithIndexVersion(ctx context.Context, t
 		timing.metaFacts = time.Since(started)
 	}
 	if timing := metadataTiming(ctx); timing != nil {
-		timing.facts = time.Since(started)
+		timing.facts += time.Since(started)
 	}
 	if err != nil {
 		return nil, err

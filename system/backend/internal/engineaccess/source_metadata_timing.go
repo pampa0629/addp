@@ -17,12 +17,14 @@ type metadataAuthTiming struct {
 }
 
 type metadataCheckTiming struct {
-	group                             string
-	binding, actionCheck, observation time.Duration
-	activeAuth                        *metadataAuthTiming
-	routeAuth, preMeta, final         metadataAuthTiming
-	facts, factsHTTP, ruleSQL         time.Duration
-	factsCalls, ruleQueries           int
+	group                                 string
+	binding, actionCheck, observation     time.Duration
+	activeAuth                            *metadataAuthTiming
+	routeAuth, preMeta, final             metadataAuthTiming
+	facts, factsHTTP, ruleSQL             time.Duration
+	factsCalls, ruleQueries               int
+	nodeCalls                             int
+	nodes, initialSnapshot, finalSnapshot time.Duration
 }
 
 // Only synchronous metadata checks may use the request-local phase pointer.
@@ -32,6 +34,14 @@ func ObserveMetaLineageTiming(ctx context.Context) (context.Context, func() slog
 
 func ObserveManagerObjectPreviewTiming(ctx context.Context) (context.Context, func() slog.Attr) {
 	return observeMetadataTiming(ctx, "manager_object_preview")
+}
+
+func ObserveMetaQueryTiming(ctx context.Context) (context.Context, func() slog.Attr) {
+	return observeMetadataTiming(ctx, "meta_query")
+}
+
+func ObserveManagerNavigationTiming(ctx context.Context) (context.Context, func() slog.Attr) {
+	return observeMetadataTiming(ctx, "manager_navigation")
 }
 
 func observeMetadataTiming(ctx context.Context, group string) (context.Context, func() slog.Attr) {
@@ -60,6 +70,12 @@ func (timing *metadataCheckTiming) logGroup() slog.Attr {
 		slog.Int64("meta_client_http_ns", timing.factsHTTP.Nanoseconds()),
 		slog.Int("rule_query_count", timing.ruleQueries),
 		slog.Int64("rule_sql_ns", timing.ruleSQL.Nanoseconds()),
+	}
+	if timing.initialSnapshot > 0 {
+		fields = append(fields, slog.Int64("initial_snapshot_ns", timing.initialSnapshot.Nanoseconds()), slog.Int("node_resolve_count", timing.nodeCalls), slog.Int64("node_resolve_ns", timing.nodes.Nanoseconds()))
+	}
+	if timing.finalSnapshot > 0 {
+		fields = append(fields, slog.Int64("final_snapshot_ns", timing.finalSnapshot.Nanoseconds()))
 	}
 	if timing.actionCheck > 0 {
 		fields = append(fields, slog.Int64("engine_action_ns", timing.actionCheck.Nanoseconds()))

@@ -54,6 +54,8 @@ Manager 对象预览与 Meta 血缘裁决复用同一套分段计时。`POST /en
 
 对象预览另记引擎操作检查 `engine_action_ns`、事实绑定 `metadata_binding_ns` 和最终规则观察 `rule_observation_ns`。事实绑定包含 `meta_facts_ns`，成功的 Meta 客户端调用才计入 `meta_client_call_count` 和 `meta_client_http_ns`。规则观察包含最终身份复核及规则查询。入口认证用 `route_auth.iam_ns` 各子段，Meta 前与最终认证的 `wall_ns` 已包含各自外层事务开始与 IAM 子段。不要重复相加，也不要把墙钟耗时直接当作数据库 CPU 耗时。读前与交付前各自独立核验，未命中有效目标仍保留最终身份复核。
 
+同一日志下，精确路径等元数据核权看 `diagnostics.meta_query`，Manager 引擎导航看 `diagnostics.manager_navigation`。两者沿用上述身份分段。`request_audit_ns` 单独记录通用请求审计的同步写入，位于业务处理之后。Meta 查询的 `rule_observation_ns` 含最终凭据复核和规则读取，无有效目标时仍复核，规则 SQL 次数为零。导航的 `initial_snapshot_ns` 和 `final_snapshot_ns` 各自包含事务、身份解析和 Grant 查询，`rule_sql_ns` 和 `rule_query_count` 汇总实际查询。没有已证明的授权时不执行第二次快照。`node_resolve_ns` 及 `node_resolve_count` 单列节点核验，数据项绑定及事实耗时按批次累计。按请求 ID、路由、时间窗口关联 Token 签发，回传和调度耗时不能直接归入 SQL。
+
 PG 新成果初始授权的内部准备消费 Transfer 不可变实际 ReadSet，逐项核验来源／目标引擎版本及 Meta 完整边界；当前源规则、执行 IAM 和目标批准／办理／Grant／Deny 历史在同一只读快照观察，不签发或冻结期限，不把未知来源、已解除限制或空历史解释为首次新建证明。正式签发在准备之后沿唯一 Grant 写入链执行，只以已证明的新建提交为资格，不要求跨库保持原物理对象。标准验证为 `make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package engineaccess --test production-sources"`；新增 exercise 也由默认 engineaccess 门禁自动发现，使用独立操作预算，不延长已有测试的资格期限。
 
 Manager 剖析结果的固定同步源检查 `POST /engine-access/read-checks/manager-profile-result` 只接受当前普通第一方／OAuth API User，核验固定 `manager.data_item.read` 与结果实际历史完整 ReadSet 的现行源规则；与预览共享只读快照底座，但不开放委托、Service 或 Resource Ticket。仅返回不可缓存的当次观察时刻，不授予剖析执行权限，不替代 Manager 本地 Security；缺失历史来源由 Manager 拒绝，不用当前视图依赖补造。
