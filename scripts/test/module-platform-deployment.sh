@@ -426,6 +426,8 @@ if [[ $owner == model ]]; then
 fi
 if [[ $owner == service ]]; then
   (cd "$root/service/backend" && ADDP_TEST_SERVICE_DEPLOYMENT=1 GOWORK=off go test ./internal/repository ./internal/service -run '^(TestInstalledServiceCatalog|TestInstalledPeriodicTakeover)$' -count=1 -v)
+  # Use the same installed schema after the periodic probe has finished checking tenant reads.
+  (cd "$root/service/backend" && ADDP_TEST_SERVICE_DEPLOYMENT=1 GOWORK=off go test ./internal/api -run '^TestInstalledMapPublicationTakeover$' -count=1 -v)
 fi
 if [[ "$owner" == asset ]]; then
   curl --fail --silent --show-error --header @- "$MEILISEARCH_URL/indexes/$ASSET_SEARCH_INDEX" \

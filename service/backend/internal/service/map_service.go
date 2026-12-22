@@ -34,6 +34,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var (
@@ -424,35 +425,24 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 	if err != nil {
 		return nil, err
 	}
-	if row.Published {
-		if engine.EngineType != supermap_iserver.Type {
-			err = publication.Publish(ctx, connection)
-		} else {
+	// The binding must already be committed. If the remote write succeeds
+	// but its reply is lost, a peer can resume that exact object.
+	return s.changePublication(ctx, actor, row, func() error {
+		if row.Published && engine.EngineType == supermap_iserver.Type {
 			_, err = publication.MapCapabilities(ctx, connection)
+		} else {
+			err = publication.Publish(ctx, connection)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrMapUnavailable, err)
+			return fmt.Errorf("%w: %w", ErrMapUnavailable, err)
 		}
-		if err := db.Model(&row).Update("offline", false).Error; err != nil {
-			return nil, err
-		}
-		row.Offline = false
-		return &row, nil
-	}
-	if err := publication.Publish(ctx, connection); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrMapUnavailable, err)
-	}
-	if err := db.Model(&row).Update("published", true).Error; err != nil {
-		return nil, err
-	}
-	row.Published = true
-	return &row, nil
+		return nil
+	})
 }
 
 func (s *MapService) Offline(ctx context.Context, tenant, actor, id uint) (*models.MapService, error) {
 	var row models.MapService
-	db := s.db.WithContext(ctx)
-	if err := db.Where("tenant_id = ? AND id = ?", tenant, id).Take(&row).Error; err != nil {
+	if err := s.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenant, id).Take(&row).Error; err != nil {
 		return nil, err
 	}
 	if !row.Published {
@@ -461,11 +451,48 @@ func (s *MapService) Offline(ctx context.Context, tenant, actor, id uint) (*mode
 	if err := s.checkMapManager(ctx, tenant, actor, &row); err != nil {
 		return nil, err
 	}
-	if !row.Offline {
-		if err := db.Model(&row).Update("offline", true).Error; err != nil {
-			return nil, err
+	return s.changePublication(ctx, actor, row, nil)
+}
+
+// Serialize only this map's remote mutation and local state transition.
+// A nonblocking lock also prevents an offline request from reporting success
+// while a peer is still restoring the WMS.
+func (s *MapService) changePublication(ctx context.Context, actor uint, expected models.MapService, publish func() error) (*models.MapService, error) {
+	var row models.MapService
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).
+			Where("tenant_id = ? AND id = ?", expected.TenantID, expected.ID).Take(&row).Error
+		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "55P03" || platformmysql.IsNowaitConflict(tx, err) {
+				return ErrMapInProgress
+			}
+			return err
 		}
-		row.Offline = true
+		locked := *s
+		locked.db = tx
+		if err := locked.checkMapManager(ctx, expected.TenantID, actor, &row); err != nil {
+			return err
+		}
+		if row.RemoteName != expected.RemoteName || row.Published != expected.Published || row.Offline != expected.Offline {
+			return ErrMapInProgress
+		}
+		if publish == nil {
+			if row.Offline {
+				return nil
+			}
+			return tx.Model(&row).Update("offline", true).Error
+		}
+		if err := publish(); err != nil {
+			return err
+		}
+		if row.Published {
+			return tx.Model(&row).Update("offline", false).Error
+		}
+		return tx.Model(&row).Update("published", true).Error
+	})
+	if err != nil {
+		return nil, err
 	}
 	return &row, nil
 }
