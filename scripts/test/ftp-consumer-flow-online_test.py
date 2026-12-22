@@ -1,5 +1,5 @@
 from importlib import import_module
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 import base64
 import copy
 import hashlib
@@ -394,6 +394,22 @@ class FakeSourceIssuer:
 
 
 class FTPConsumerTest(unittest.TestCase):
+    def test_ftp_table_entry_delivers_the_archived_report_to_the_online_dispatcher(self):
+        gate = import_module('scripts.test.online-gate')
+        report = dict(engine_id=17, tenant_id=2, principal_id='9', samples=[dict(format='csv')],
+                      future=dict(full_name='engine-test/新增 %.json'), cleanup=dict(future_removed=True))
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, ADDP_ONLINE_TEST='1',
+                ADDP_ONLINE_HOSTED='1', ADDP_ONLINE_FTP_CASE='table-grants', ADDP_ONLINE_FTP_ENGINE_ID='17',
+                GATEWAY_URL='http://127.0.0.1:8000', ADDP_ONLINE_TEST_TENANT_ID='2',
+                ADDP_ONLINE_TEST_USER_ACCESS_TOKEN='consumer-token', ADDP_ONLINE_ARTIFACT_DIR=root), \
+                patch.object(M, 'verify_ftp_table_grants', return_value=report) as verify, redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(M.main(), 0)
+            verify.assert_called_once()
+            self.assertEqual(verify.call_args.args[1:3], (2, 17))
+            archived = json.loads(Path(root, 'ftp-table-grants.json').read_text())
+            self.assertEqual(archived, report)
+            self.assertEqual(gate._parse_stage_report('scenario', stdout.getvalue()), archived)
+
     def test_ftp_tables_recheck_original_locators_after_withdrawal_and_expiry(self):
         for fault in ('none', 'expired transfer', 'wrong bytes', 'never expired', 'leaked preview',
                       'metadata rows', 'future bytes', 'future transferred', 'root still active'):
