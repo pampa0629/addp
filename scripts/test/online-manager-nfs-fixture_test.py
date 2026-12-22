@@ -49,23 +49,30 @@ class NFSFixtureLifecycleTest(unittest.TestCase):
                         ADDP_ONLINE_TEST_RUN_ID="manager-42-1", ADDP_ONLINE_SECRET_DIR=str(self.secret),
                         TEST_EXPORT=str(self.exports), TEST_TRACE=str(self.trace))
         self.executable("uname", '#!/bin/sh\nif [ "$1" = -m ]; then echo x86_64; else echo Linux; fi\n')
-        self.executable("sudo", '''#!/usr/bin/env python3
-import os, sys
-from pathlib import Path
-args = sys.argv[1:]
-export = Path(os.environ['TEST_EXPORT'])
-with open(os.environ['TEST_TRACE'], 'a') as trace: trace.write(' '.join(args) + '\\n')
-if args[:2] == ['exportfs', '-s']:
-    if os.environ.get('TEST_EXISTING_EXPORT') == '1': print('/existing 127.0.0.1')
-    elif export.exists(): print(export.read_text().strip())
-elif args[0] == 'tee': export.write_text(sys.stdin.read())
-elif args[:2] == ['rm', '-f']: export.unlink(missing_ok=True)
-elif args[:2] == ['systemctl', 'start'] and os.environ.get('TEST_START_FAIL') == '1': sys.exit(1)
+        # Each lifecycle invokes these shims repeatedly under the same 10s
+        # budget. Keep their state in the per-test files, without booting
+        # a Python interpreter for every simulated system command.
+        self.executable("sudo", '''#!/bin/sh
+set -eu
+printf '%s\\n' "$*" >> "$TEST_TRACE"
+case "$1 $2" in
+    "exportfs -s")
+        if [ "${TEST_EXISTING_EXPORT:-}" = 1 ]; then
+            echo '/existing 127.0.0.1'
+        elif [ -f "$TEST_EXPORT" ]; then
+            cat "$TEST_EXPORT"
+        fi ;;
+    "tee "*) cat > "$TEST_EXPORT" ;;
+    "rm -f") rm -f "$TEST_EXPORT" ;;
+    "systemctl start") [ "${TEST_START_FAIL:-}" != 1 ] ;;
+esac
 ''')
-        self.executable("showmount", '''#!/usr/bin/env python3
-import os
-from pathlib import Path
-if os.environ.get('TEST_DISCOVERY_FAIL') != '1': print(Path(os.environ['TEST_EXPORT']).read_text().split()[0] + ' 127.0.0.1')
+        self.executable("showmount", '''#!/bin/sh
+set -eu
+if [ "${TEST_DISCOVERY_FAIL:-}" != 1 ]; then
+    read -r root options < "$TEST_EXPORT"
+    printf '%s 127.0.0.1\\n' "$root"
+fi
 ''')
         self.addCleanup(self.cleanup_fixture)
 
