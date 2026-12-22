@@ -1013,12 +1013,13 @@ SQL
     if [[ "${meta_layout:-}" == grouped ]]; then
       # Disposable tenant only. Keep the production installer and runtime grants unchanged.
       stage=meta-tablegroup
-      sql 0 root@addp_platform '' >"$work/meta-tablegroup.log" 2>&1 <<'SQL'
+      sql 0 root@addp_platform '' -D oceanbase >"$work/meta-tablegroup.log" 2>&1 <<'SQL'
 CREATE TABLEGROUP addp_meta_inventory SHARDING = 'NONE';
 ALTER TABLE meta.meta_item TABLEGROUP = 'addp_meta_inventory';
 ALTER TABLE meta.authorization_basis_revisions TABLEGROUP = 'addp_meta_inventory';
 ALTER TABLE meta.data_item_changes TABLEGROUP = 'addp_meta_inventory';
 ALTER TABLE meta.catalog_feed_position TABLEGROUP = 'addp_meta_inventory';
+CALL DBMS_BALANCE.TRIGGER_PARTITION_BALANCE();
 SQL
       sql 0 root@addp_platform '' -e "SELECT TABLE_NAME, SHARDING FROM oceanbase.DBA_OB_TABLEGROUP_TABLES
         WHERE TABLEGROUP_NAME='addp_meta_inventory' ORDER BY TABLE_NAME" >"$work/meta-group.tsv"

@@ -1245,7 +1245,8 @@ docker() {
                 if existing == "0" and layout == "grouped":
                     tables = ("meta_item", "authorization_basis_revisions", "data_item_changes", "catalog_feed_position")
                     self.assertEqual(ddl.read_text().splitlines(), ["CREATE TABLEGROUP addp_meta_inventory SHARDING = 'NONE';"]
-                                     + [f"ALTER TABLE meta.{table} TABLEGROUP = 'addp_meta_inventory';" for table in tables])
+                                     + [f"ALTER TABLE meta.{table} TABLEGROUP = 'addp_meta_inventory';" for table in tables]
+                                     + ["CALL DBMS_BALANCE.TRIGGER_PARTITION_BALANCE();"])
                 else:
                     self.assertFalse(ddl.exists())
                 sql = (work / "sql.txt").read_text()
