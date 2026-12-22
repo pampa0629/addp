@@ -2563,6 +2563,61 @@ def test_math_is_safe_and_propagates_nodata(raster_file):
                 raster_band_math(raster, expression)
 
 
+@pytest.mark.parametrize('fallback', [False, True])
+def test_band_math_ndvi_across_tiles_temporary_and_saved_cog(tmp_path, monkeypatch, fallback):
+    rows, cols = np.indices((515, 519))
+    red = 1. + rows / 8.
+    nir = red + (cols - 512) * 2.**-40
+    alpha = np.full(rows.shape, 255.)
+    coverage = np.full(rows.shape, 255, dtype=np.uint8)
+    red[::11, :] = -9999.
+    nir[:, ::13] = -9999.
+    nir[511, 511] = -red[511, 511]
+    nir[512, 511] = np.inf
+    alpha[511, 512], alpha[512, 512] = 0., 128.
+    coverage[512, 513] = 0
+    transform = (600000., 6., 2., 4000000., 2., -6.)
+    path = create_raster(tmp_path / 'bands.tif', np.stack([red, nir, alpha]), transform, 'EPSG:3857')
+    ds = gdal.Open(str(path), gdal.GA_Update)
+    ds.GetRasterBand(3).SetColorInterpretation(gdal.GCI_AlphaBand)
+    with gdal.config_option('GDAL_TIFF_INTERNAL_MASK', 'YES'):
+        ds.CreateMaskBand(gdal.GMF_PER_DATASET)
+    ds.GetRasterBand(1).GetMaskBand().WriteArray(coverage)
+    ds = None
+    before = hashlib.sha256(path.read_bytes()).digest()
+    options = gdal.GetDriverByName('GTiff').GetMetadataItem(gdal.DMD_CREATIONOPTIONLIST) or ''
+    temporary_codec = 'ZSTD' if not fallback and '<Value>ZSTD</Value>' in options else 'DEFLATE'
+    valid = ((red != -9999.) & (nir != -9999.) & np.isfinite(nir) & (nir != -red)
+             & (coverage != 0) & (alpha > 0))
+    expected = np.full(rows.shape, np.nan)
+    expected[valid] = (nir[valid] - red[valid]) / (nir[valid] + red[valid])
+    assert expected[512, 512] == 0 and 0 < expected[512, 514] < 1e-12
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        with monkeypatch.context() as patch:
+            if fallback:
+                original = gdal.Driver.GetMetadataItem
+                patch.setattr(gdal.Driver, 'GetMetadataItem', lambda driver, key, *args:
+                              None if key == gdal.DMD_CREATIONOPTIONLIST else original(driver, key, *args))
+            result = raster_band_math(source, '(b2-b1)/(b2+b1)')
+        target = tmp_path / 'index.cog.tif'
+        raster_save(result, target_plan(target), profile='cog', blocksize=128)
+        assert validate_cog(raster_load(source_plan(target)))['valid']
+        for output in (result.path, target):
+            ds = gdal.Open(str(output))
+            assert ds.RasterCount == 1 and ds.GetGeoTransform() == transform
+            assert ds.GetSpatialRef().IsSame(gdal.Open(str(path)).GetSpatialRef())
+            codec = 'DEFLATE' if output == target else temporary_codec
+            assert ds.GetMetadataItem('COMPRESSION', 'IMAGE_STRUCTURE') == codec
+            band = ds.GetRasterBand(1)
+            assert band.DataType == gdal.GDT_Float64 and np.isnan(band.GetNoDataValue())
+            np.testing.assert_equal(read_band_values(band), expected)
+            np.testing.assert_equal(read_band_values(band.GetMaskBand()), valid * 255)
+            band = ds = None
+    assert not result.workspace.exists()
+    assert hashlib.sha256(path.read_bytes()).digest() == before
+
+
 def test_resampling_and_reprojection(raster_file):
     with raster_workspace():
         raster = raster_load(source_plan(raster_file))

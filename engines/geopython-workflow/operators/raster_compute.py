@@ -3364,7 +3364,9 @@ def raster_band_math(input_raster, expression):
     dataset = _open(input_raster)
     indices, calculate = _expression(expression, dataset.RasterCount)
     path = _path()
-    output = gdal.GetDriverByName('GTiff').Create(str(path), dataset.RasterXSize, dataset.RasterYSize, 1, gdal.GDT_Float64, ['TILED=YES', 'COMPRESS=DEFLATE'])
+    output = gdal.GetDriverByName('GTiff').Create(
+        str(path), dataset.RasterXSize, dataset.RasterYSize, 1, gdal.GDT_Float64,
+        ['TILED=YES', *_band_copy_tile_options()])
     if dataset.GetGeoTransform(can_return_null=True):
         output.SetGeoTransform(dataset.GetGeoTransform())
     output.SetProjection(dataset.GetProjection())
