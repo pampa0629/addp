@@ -4837,9 +4837,9 @@ def _copy_data_bands(sources, *, tile_options=()):
     return output
 
 
-def _align_tile_options():
-    # GTiff does not require ZSTD support. Choose once for both workspace
-    # files without changing the compression selected by raster_save.
+def _band_copy_tile_options():
+    # GTiff does not require ZSTD support. Only change the temporary compression,
+    # leaving the encoding requested by raster_save independent.
     options = gdal.GetDriverByName('GTiff').GetMetadataItem(gdal.DMD_CREATIONOPTIONLIST)
     if options and ET.fromstring(options).find("./Option[@name='COMPRESS']/Value[.='ZSTD']") is not None:
         return ('COMPRESS=ZSTD', 'INTERLEAVE=BAND', 'ZSTD_LEVEL=3')
@@ -4852,7 +4852,7 @@ def raster_align(input_raster, reference_raster, resampling='nearest'):
     _grid(reference)
     algorithm = _algorithm(resampling)
     indices = _data_indices(dataset)
-    options = _align_tile_options()
+    options = _band_copy_tile_options()
     source = _copy_data_bands([(dataset, indices)], tile_options=options)
     dataset = None
     output = _numeric_output(reference, source.RasterCount, tile_options=options)
@@ -4885,7 +4885,7 @@ def raster_update(input_raster, update_raster):
     indices, update_indices = _data_indices(dataset), _data_indices(update)
     if len(indices) != len(update_indices):
         raise ValueError('Raster update inputs must have the same data band count')
-    output = _numeric_output(dataset, len(indices))
+    output = _numeric_output(dataset, len(indices), tile_options=_band_copy_tile_options())
     for destination_index, (base_index, update_index) in enumerate(zip(indices, update_indices), 1):
         destination = output.GetRasterBand(destination_index)
         for x, y, arrays, masks in _blocks(dataset, [base_index]):
