@@ -518,7 +518,9 @@ def release_consumers_unchanged(snapshots: list[dict | None], module: str, gate:
             ):
                 return False
             body = json.dumps({key: value for key, value in definition.items() if key != "needs"})
-            if re.search(r"\bneeds\b(?!\.selection\.outputs\.\w+)", body):
+            # Required checks read the selection status alongside their module output.
+            # Keep indirect references and unknown properties on the full path.
+            if re.search(r'\bneeds\b(?!\.selection\.(?:outputs\.\w+|result)(?=[\s"!),=]))', body):
                 return False
             if outputs.intersection(re.findall(r"needs\.selection\.outputs\.(\w+)", body)):
                 return False
