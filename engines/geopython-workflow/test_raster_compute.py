@@ -3917,6 +3917,74 @@ def test_stack_select_rgb_cog_and_cross_file_weighted_expression(tmp_path):
     assert hashes == [hashlib.sha256(path.read_bytes()).hexdigest() for path in sources]
 
 
+@pytest.mark.parametrize('fallback', [False, True])
+def test_stack_select_repeated_bands_read_once_preserve_independent_coverage(tmp_path, monkeypatch, fallback):
+    import operators.raster_compute as compute
+
+    rows, cols = np.indices((515, 517))
+    transform = (1000., 6., 2., 2000., 2., -6.)
+    sources, expected = [], []
+    for i in range(2):
+        a = np.where((cols + i) % 23 == 0, -9999., (cols - rows) / 8. + i)
+        b = np.where((rows + i) % 13 == 0, -9999., 10. + i + cols * 2.**-40)
+        a[512, 512] = np.inf
+        alpha = np.where((rows + cols + i) % 11 == 0, 0., np.where(cols % 3 == 0, 128., 255.))
+        mask = np.where((rows + 2 * cols + i) % 19 == 0, 0, 255).astype(np.uint8)
+        path = create_raster(tmp_path / f'source-{i}.tif', np.stack([a, b, alpha]), transform, 'EPSG:3857')
+        ds = gdal.Open(str(path), gdal.GA_Update)
+        ds.GetRasterBand(3).SetColorInterpretation(gdal.GCI_AlphaBand)
+        with gdal.config_option('GDAL_TIFF_INTERNAL_MASK', 'YES'):
+            ds.CreateMaskBand(gdal.GMF_PER_DATASET)
+        ds.GetRasterBand(1).GetMaskBand().WriteRaster(0, 0, 517, 515, mask.tobytes())
+        ds = None
+        sources.append(path)
+        for values in (a, b):
+            valid = (alpha > 0) & (mask != 0) & np.isfinite(values) & (values != -9999.)
+            expected.append(np.where(valid, values, np.nan))
+
+    def check(path, indices):
+        ds = gdal.Open(str(path))
+        assert ds.GetGeoTransform() == transform
+        assert ds.GetSpatialRef().IsSame(gdal.Open(str(sources[0])).GetSpatialRef())
+        assert ds.RasterCount == len(indices)
+        for pos, index in enumerate(indices, 1):
+            band = ds.GetRasterBand(pos)
+            values = expected[index - 1]
+            assert band.DataType == gdal.GDT_Float64 and np.isnan(band.GetNoDataValue())
+            np.testing.assert_equal(read_band_values(band), values)
+            np.testing.assert_equal(read_band_values(band.GetMaskBand()), np.isfinite(values) * 255)
+
+    before = [hashlib.sha256(p.read_bytes()).digest() for p in sources]
+    with raster_workspace():
+        if fallback:
+            original = gdal.Driver.GetMetadataItem
+            monkeypatch.setattr(gdal.Driver, 'GetMetadataItem', lambda driver, key, *args:
+                                None if key == gdal.DMD_CREATIONOPTIONLIST else original(driver, key, *args))
+        stacked = raster_stack(*(raster_load(source_plan(p)) for p in sources))
+        check(stacked.path, [1, 2, 3, 4])
+        reads = []
+        blocks = compute._blocks
+
+        def tracked(dataset, indices, **kwargs):
+            for x, y, arrays, masks in blocks(dataset, indices, **kwargs):
+                reads.extend((i, x, y) for i in indices)
+                yield x, y, arrays, masks
+
+        with monkeypatch.context() as patch:
+            patch.setattr(compute, '_blocks', tracked)
+            selected = raster_select_bands(stacked, [4, 1, 4], 'rgb')
+        assert sorted(reads) == [(i, x, y) for i in (1, 4) for x in (0, 512) for y in (0, 512)]
+        check(selected.path, [4, 1, 4])
+        assert [b['color_interpretation'] for b in raster_info(selected)['bands']] == ['Red', 'Green', 'Blue']
+        if fallback:
+            for raster in (stacked, selected):
+                ds = gdal.Open(str(raster.path))
+                assert ds.GetMetadataItem('COMPRESSION', 'IMAGE_STRUCTURE') == 'DEFLATE'
+                ds = None
+    assert not stacked.workspace.exists()
+    assert before == [hashlib.sha256(p.read_bytes()).digest() for p in sources]
+
+
 def test_select_bands_respects_per_band_mask_alpha_and_missing_georeferencing(tmp_path):
     values = np.array([[[0, 1, 2, 3]], [[10, 11, 12, 13]], [[128, 255, 0, 255]]], dtype=float)
     source = create_raster(tmp_path / 'masked.tif', values, transform=None, crs='')
