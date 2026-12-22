@@ -4797,7 +4797,7 @@ def raster_reclassify(input_raster, rules, band=1, unmatched='nodata'):
     selected = _band(dataset, band)
     if selected.GetColorInterpretation() == gdal.GCI_AlphaBand:
         raise ValueError('Alpha is coverage, not a classification data band')
-    output = _numeric_output(dataset, 1)
+    output = _numeric_output(dataset, 1, tile_options=_band_copy_tile_options())
     destination = output.GetRasterBand(1)
     for x, y, arrays, masks in _blocks(dataset, [band]):
         source, valid = arrays[0], masks[0]
@@ -4806,8 +4806,7 @@ def raster_reclassify(input_raster, rules, band=1, unmatched='nodata'):
         positions = np.maximum(indices, 0)
         matched = (indices >= 0) & ((values < upper[positions]) |
                                     (inclusive[positions] & (values == upper[positions])))
-        classified = values.copy() if unmatched == 'keep' else np.full(values.shape, np.nan)
-        classified[matched] = classes[positions[matched]]
+        classified = np.where(matched, classes[positions], values if unmatched == 'keep' else np.nan)
         result = np.full(source.shape, np.nan)
         result[valid] = classified
         destination.WriteRaster(x, y, result.shape[1], result.shape[0], result.tobytes(),

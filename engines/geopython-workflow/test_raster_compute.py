@@ -1023,6 +1023,68 @@ def test_reclassify_binary_lookup_matches_independent_oracle_across_blocks(tmp_p
     assert len(windows) == 6 and all(width <= 512 and height <= 512 for width, height in windows)
 
 
+@pytest.mark.parametrize('unmatched', ['nodata', 'keep'])
+@pytest.mark.parametrize('fallback', [False, True])
+def test_reclassify_many_rules_cross_tile_float_edges_and_cog(tmp_path, monkeypatch, unmatched, fallback):
+    rows, cols = np.indices((515, 519))
+    values = ((rows * 519 + cols) % 4096).astype(float) + 4.
+    values[::2, :] += .5
+    edges = np.array([.1, 1., 2.])
+    values[512, 506:518] = np.r_[np.nextafter(edges, -np.inf), edges,
+                                 np.nextafter(edges, np.inf), -0., np.inf, -9999.]
+    alpha = np.full(rows.shape, 255.)
+    alpha[511, :] = 0.
+    alpha[512, 512] = 128.
+    transform = (600000., 6., 2., 4000000., 2., -6.)
+    path = create_raster(tmp_path / 'source.tif', np.stack([values, alpha]), transform, 'EPSG:3857')
+    ds = gdal.Open(str(path), gdal.GA_Update)
+    ds.GetRasterBand(2).SetColorInterpretation(gdal.GCI_AlphaBand)
+    ds = None
+    before = hashlib.sha256(path.read_bytes()).digest()
+    options = gdal.GetDriverByName('GTiff').GetMetadataItem(gdal.DMD_CREATIONOPTIONLIST) or ''
+    temporary_codec = 'ZSTD' if not fallback and '<Value>ZSTD</Value>' in options else 'DEFLATE'
+    rules = [{'min': i, 'max': i + .5, 'class': -i} for i in reversed(range(4, 4100))]
+    rules.extend([{'min': .1, 'max': 1., 'class': 0.}, {'min': 1., 'max': 2., 'class': 2**40 + .5},
+                  {'value': 2., 'class': -1.}])
+    valid = (alpha > 0) & np.isfinite(values) & (values != -9999.)
+    expected = np.full(values.shape, np.nan)
+    if unmatched == 'keep':
+        expected[valid] = values[valid]
+    # Each generated value at or above 4 is either a lower bound or an excluded upper bound.
+    hit = valid & (values >= 4) & (values == np.floor(values))
+    expected[hit] = -values[hit]
+    expected[valid & (values >= .1) & (values < 1.)] = 0.
+    expected[valid & (values >= 1.) & (values < 2.)] = 2**40 + .5
+    expected[valid & (values == 2.)] = -1.
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        with monkeypatch.context() as patch:
+            if fallback:
+                original = gdal.Driver.GetMetadataItem
+                patch.setattr(gdal.Driver, 'GetMetadataItem', lambda driver, key, *args:
+                              None if key == gdal.DMD_CREATIONOPTIONLIST else original(driver, key, *args))
+            result = raster_reclassify(source, rules, unmatched=unmatched)
+        target = tmp_path / 'classes.cog.tif'
+        raster_save(result, target_plan(target), profile='cog', blocksize=128)
+        assert validate_cog(raster_load(source_plan(target)))['valid']
+        for output in (result.path, target):
+            ds = gdal.Open(str(output))
+            assert ds.RasterCount == 1 and ds.GetGeoTransform() == transform
+            assert ds.GetSpatialRef().IsSame(gdal.Open(str(path)).GetSpatialRef())
+            codec = 'DEFLATE' if output == target else temporary_codec
+            assert ds.GetMetadataItem('COMPRESSION', 'IMAGE_STRUCTURE') == codec
+            band = ds.GetRasterBand(1)
+            assert band.DataType == gdal.GDT_Float64 and np.isnan(band.GetNoDataValue())
+            actual = read_band_values(band)
+            finite = np.isfinite(expected)
+            np.testing.assert_equal(np.isnan(actual), ~finite)
+            np.testing.assert_equal(actual[finite].view(np.uint64), expected[finite].view(np.uint64))
+            np.testing.assert_equal(read_band_values(band.GetMaskBand()), finite * 255)
+            band = ds = None
+    assert not result.workspace.exists()
+    assert hashlib.sha256(path.read_bytes()).digest() == before
+
+
 def test_reclassify_default_policy_and_invalid_options(raster_file):
     with raster_workspace():
         source = raster_load(source_plan(raster_file))
