@@ -898,6 +898,19 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                 return None
         if consumer == "owner-go":
             return tree
+        if consumer == "selector-suite":
+            # Only the nested Online plan is private. Compare its signature,
+            # call site, full-scope guard and output handling verbatim.
+            for scope in tree.body:
+                if not isinstance(scope, ast.FunctionDef) or scope.name != "select_platform_scope":
+                    continue
+                plans = [n for n in scope.body if isinstance(n, ast.FunctionDef)
+                         and n.name == "platform_online_targets"]
+                if len(plans) == 1 and not plans[0].decorator_list:
+                    if any(isinstance(n, (ast.Global, ast.Nonlocal, ast.Yield, ast.YieldFrom))
+                           for n in ast.walk(plans[0])):
+                        return None
+                    plans[0].body = [ast.Pass()]
     if path == "scripts/ci/select-image-services.py":
         # Release invokes --image-control-scope and imports registered_services
         # through release-images.py. Only Platform looks up prior PR jobs.
