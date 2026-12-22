@@ -313,6 +313,16 @@ class SelectModuleGateTest(unittest.TestCase):
             self.assertEqual(expected, MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
             self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(event))[0])
 
+    def test_release_isolates_only_the_shared_online_pair(self):
+        source = SCRIPT.read_text()
+        line = '                   "test-online-core-runner", "test-online-shared-unit",'
+        self.assertEqual(source.count(line), 1)
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source.replace(line, ""))["ADDP_CI_HEAD"]
+        for replacement, selected in ((line, False), ('"test-online-core-runner",', True),
+                                      (line.replace("test-online-shared-unit", "test-sample-postgres"), True)):
+            event = self.commit(MODULE.MODULE_SELECTOR, source.replace(line, replacement))
+            self.assertEqual(MODULE.select_module(self.repository, "sample", self.prepare_release(event))[0], selected)
+
     def test_release_make_allowlist_does_not_hide_product_inputs(self):
         source = SCRIPT.read_text()
         prefix, sep, helper = source.partition("def release_reads_make_changes(")
@@ -2047,6 +2057,17 @@ class SelectModuleGateTest(unittest.TestCase):
 
         self.commit("docs/spec/testing/CI与交付规范.md")
         self.commit("scripts/ci/select-module-gate_test.py")
+        marker = "def platform_online_targets(files: list[str]) -> list[str]:"
+        edit = source.replace(marker, marker + "\n        return ['test-online-registration-unit']")
+        self.assertNotEqual(edit, source)
+        event = self.commit(path, edit)
+        check(event, "selector")
+        check(event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}, "selector")
+        check(event | {"ADDP_CI_EVENT": "schedule"}, "full")
+        check(self.commit(path, edit.replace("platform_online_targets(files)", "platform_online_targets([])")), "full")
+        check(self.commit(path, edit.replace(marker, marker.replace("-> list[str]", "-> tuple[str]"))), "full")
+        check(self.commit(path, edit.replace('platform_checks == "full" and (targets :=',
+                                             'platform_checks != "full" and (targets :=')), "full")
         for flag in ("go_workspace", "runtime_jobs"):
             name = f"select_{flag}"
             marker = f"def {name}(repository: Path, environment: dict[str, str]) -> None:"

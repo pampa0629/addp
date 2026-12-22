@@ -898,6 +898,19 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                 return None
         if consumer == "owner-go":
             return tree
+        if consumer == "selector-suite":
+            # Only the nested Online plan is private. Compare its signature,
+            # call site, full-scope guard and output handling verbatim.
+            for scope in tree.body:
+                if not isinstance(scope, ast.FunctionDef) or scope.name != "select_platform_scope":
+                    continue
+                plans = [n for n in scope.body if isinstance(n, ast.FunctionDef)
+                         and n.name == "platform_online_targets"]
+                if len(plans) == 1 and not plans[0].decorator_list:
+                    if any(isinstance(n, (ast.Global, ast.Nonlocal, ast.Yield, ast.YieldFrom))
+                           for n in ast.walk(plans[0])):
+                        return None
+                    plans[0].body = [ast.Pass()]
     if path == "scripts/ci/select-image-services.py":
         # Release invokes --image-control-scope and imports registered_services
         # through release-images.py. Only Platform looks up prior PR jobs.
@@ -1321,11 +1334,14 @@ if selector_path in files:
                         and isinstance(check.ops[0], ast.In) and isinstance(check.comparators[0], ast.Set)):
                     continue
                 targets = check.comparators[0]
-                extracted = {"test-raster-contour-fixture-unit", "test-raster-online-runner",
-                             "test-vector-topology-online-runner"}
-                if extracted <= {item.value for item in targets.elts if isinstance(item, ast.Constant)}:
-                    targets.elts = [item for item in targets.elts
-                                    if not (isinstance(item, ast.Constant) and item.value in extracted)]
+                for extracted in (
+                    {"test-raster-contour-fixture-unit", "test-raster-online-runner",
+                     "test-vector-topology-online-runner"},
+                    {"test-online-core-runner", "test-online-shared-unit"},
+                ):
+                    if extracted <= {item.value for item in targets.elts if isinstance(item, ast.Constant)}:
+                        targets.elts = [item for item in targets.elts
+                                        if not (isinstance(item, ast.Constant) and item.value in extracted)]
         # Compare the previous two-selector form with the three-selector form.
         # Do not mask additions of business paths or changes to the filters.
         for node in tree.body:
@@ -1793,6 +1809,7 @@ def release_reads_make_changes(gate, repository: Path, base: str, head: str, fil
     if not changes or not ({"test-online-core-runner", "test-online-go-fixture-unit",
                             "test-online-engine-registration-unit", "test-raster-source-permissions-unit"} <= changes or all(
         target in {"test-platform-checks", "test-platform-preflight", "test-python-ci-registration",
+                   "test-online-core-runner", "test-online-shared-unit",
                    "test-raster-contour-fixture-unit", "test-raster-online-runner", "test-vector-topology-online-runner"}
         or re.fullmatch(r"test-raster-[a-z0-9-]+-preparation", target) for target in changes
     )):
