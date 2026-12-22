@@ -7141,6 +7141,51 @@ def test_boundary_clean_default_and_two_rounds_use_the_complete_previous_baselin
         np.testing.assert_array_equal(reranked, 1.)
 
 
+@pytest.mark.parametrize('rounds', [1, 2])
+@pytest.mark.parametrize('fallback', [False, True])
+def test_boundary_clean_sparse_multiclass_across_halo_corners(tmp_path, monkeypatch, rounds, fallback):
+    import operators.raster_compute as compute
+
+    y, x = np.indices((515, 517))
+    high = 2**53 - 1
+    values = np.where((x + y) % 2, high - x, -high + y)
+    valid = (x * 17 + y * 31) % 131 == 0
+    # A dense island straddles the four 510-cell cores. Its last row changes
+    # the frequency order, but the second round still uses the source ranks.
+    valid[505:, 505:] = False
+    valid[509:512, 509:512] = True
+    values[509:512, 509:512] = np.array([[0], [1], [2]])
+    path = create_raster(tmp_path / 'islands.tif', np.where(valid, values, -9999),
+                         (100, 2, .5, 200, .25, -3), 'EPSG:3857')
+    before = path.read_bytes()
+    expected = _boundary_clean_oracle(values, valid, rounds)
+    np.testing.assert_array_equal(expected[509:512, 509:512], [[0]*3, [1]*3, [1]*3])
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        prior = set(source.workspace.iterdir())
+        with monkeypatch.context() as patch:
+            if fallback:
+                original = gdal.Driver.GetMetadataItem
+                patch.setattr(gdal.Driver, 'GetMetadataItem', lambda driver, key, *args:
+                              None if key == gdal.DMD_CREATIONOPTIONLIST else original(driver, key, *args))
+            result = compute.raster_boundary_clean(source, 1, rounds=rounds)
+        assert set(source.workspace.iterdir()) == prior | {result.path}
+        target = tmp_path / 'clean.cog.tif'
+        artifact = raster_save(result, target_plan(target), profile='cog', blocksize=128)
+        assert artifact['size_bytes'] == target.stat().st_size > 0
+        assert validate_cog(raster_load(source_plan(target)))['valid']
+        for output in (result.path, target):
+            ds = gdal.Open(str(output))
+            if fallback or output == target:
+                assert ds.GetMetadataItem('COMPRESSION', 'IMAGE_STRUCTURE') == 'DEFLATE'
+            band = ds.GetRasterBand(1)
+            np.testing.assert_array_equal(read_band_values(band), expected)
+            np.testing.assert_array_equal(read_band_values(band.GetMaskBand()), valid * 255)
+            band = ds = None
+    assert not source.workspace.exists()
+    assert path.read_bytes() == before
+
+
 def test_boundary_clean_global_disconnected_counts_override_code_and_local_majority(tmp_path):
     import operators.raster_compute as compute
     # Class 1 wins globally, despite its remote disconnected regions. Local mode

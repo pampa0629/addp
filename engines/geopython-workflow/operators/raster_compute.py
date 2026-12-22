@@ -4502,27 +4502,34 @@ def raster_boundary_clean(input_raster, band, rounds=1):
             output_path.unlink(missing_ok=True)
 
 
+def _boundary_expand(values, classes, priorities):
+    """Rank each valid cell once per halo block, retaining the first sample on ties."""
+    center = values[1:-1, 1:-1]
+    valid = np.isfinite(values)
+    ranks = np.full(values.shape, -1, dtype=np.int64)
+    ranks[valid] = priorities[np.searchsorted(classes, values[valid])]
+    best = np.full(center.shape, -1, dtype=np.int64)
+    result = np.full(center.shape, np.nan)
+    for sample, candidate in zip(_boundary_neighbours(values), _boundary_neighbours(ranks)):
+        take = candidate > best
+        np.copyto(result, sample, where=take)
+        np.copyto(best, candidate, where=take)
+    result[~np.isfinite(center)] = np.nan
+    return result
+
+
 def _boundary_clean_round(dataset, band, classes, priorities):
     """Read the complete round baseline and return a closed private result."""
     expanded = output = destination = None
     expanded_path = output_path = None
     completed = False
     try:
-        expanded = _numeric_output(dataset, 1)
+        tile_options = _band_copy_tile_options()
+        expanded = _numeric_output(dataset, 1, tile_options=tile_options)
         expanded_path = Path(expanded.GetDescription())
         destination = expanded.GetRasterBand(1)
         for x, y, values in _cell_neighbourhood_blocks(dataset, band):
-            center = values[1:-1, 1:-1]
-            best = np.full(center.shape, -1, dtype=np.int64)
-            result = np.full(center.shape, np.nan)
-            for sample in _boundary_neighbours(values):
-                valid = np.isfinite(sample)
-                candidate = np.full(center.shape, -1, dtype=np.int64)
-                candidate[valid] = priorities[np.searchsorted(classes, sample[valid])]
-                take = candidate > best
-                np.copyto(result, sample, where=take)
-                np.copyto(best, candidate, where=take)
-            result[~np.isfinite(center)] = np.nan
+            result = _boundary_expand(values, classes, priorities)
             if destination.WriteArray(result, x, y) != gdal.CE_None:
                 raise _boundary_error('write')
         destination = None
@@ -4532,7 +4539,7 @@ def _boundary_clean_round(dataset, band, classes, priorities):
         expanded = gdal.Open(str(expanded_path))
         if expanded is None:
             raise _boundary_error('read')
-        output = _numeric_output(dataset, 1)
+        output = _numeric_output(dataset, 1, tile_options=tile_options)
         output_path = Path(output.GetDescription())
         destination = output.GetRasterBand(1)
         for x, y, values in _cell_neighbourhood_blocks(expanded, 1):
