@@ -423,7 +423,7 @@ class IcebergHostedTest(unittest.TestCase):
             runner.write("spark-before-filter.json", {"id": "append", "apps": ["baseline", "append"]})
             runner.write("spark-baseline.json", {"id": "baseline", "apps": ["baseline"]})
             evidence = Path(directory, "iceberg-browser.json")
-            evidence.write_text(json.dumps({"spark": {"rows": 41}, "next_page_http": 403,
+            evidence.write_text(json.dumps({"result": "passed", "spark": {"rows": 41}, "next_page_http": 403,
                                             "warehouse_binding": {"conflict_http": 409, "edit_conflict": {"result": "passed"}},
                                             "metadata_only": {"result": "passed"},
                                             "append": {"result": "passed", "spark": {"rows": 61}},
@@ -449,13 +449,23 @@ class IcebergHostedTest(unittest.TestCase):
                 self.assertEqual(Path(env["ADDP_ONLINE_ICEBERG_BROWSER_DIR"]), runner.browser_directory())
                 print("1 passed")
 
+            def security(fields):
+                checkpoint = json.loads(evidence.read_text())
+                self.assertEqual(checkpoint["result"], "incomplete")
+                self.assertEqual(checkpoint["field_security"]["result"], "incomplete")
+                groups = checkpoint["node_grants"]["recursive"]["grouping"]
+                self.assertEqual([groups[k]["spark"]["application_id"] for k in ("single", "multi", "empty")],
+                                 ["single", "multi", app["id"]])
+                fields.update(result="passed")
+
             with patch.object(sys, "argv", ["runner", "browser"]), patch.object(os, "umask"), \
                     patch.object(runner.subprocess, "run", side_effect=browser), \
-                    patch.object(runner, "exercise_field_security", side_effect=lambda r: r.update(result="passed")), \
+                    patch.object(runner, "exercise_field_security", side_effect=security), \
                     patch.object(spark, "application_snapshot", side_effect=[{}, {"completedapps": [app]}]), \
                     patch.object(sys, "stdout", new_callable=io.StringIO) as output:
                 runner.main()
             report = dispatcher._parse_stage_report("scenario", output.getvalue())
+            self.assertEqual(report["result"], "passed")
             self.assertEqual(report, json.loads(evidence.read_text()))
             self.assertEqual(report["spark"], {"rows": 41, "application_id": "baseline"})
             self.assertEqual(report["append"]["spark"], {"rows": 61, "application_id": "append"})

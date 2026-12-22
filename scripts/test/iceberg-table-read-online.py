@@ -1453,10 +1453,16 @@ def main():
             grouping["multi"]["spark"]["application_id"] = before["id"]
             grouping["empty"]["spark"]["application_id"] = app["id"]
             receipt["parquet_scan"] = read("parquet-scan.json")
+            check(receipt.get("result") == "passed", "incomplete Iceberg browser proof")
             fields = receipt["field_security"] = {"result": "incomplete", "via": "gateway"}
+            # Preserve verified Spark IDs if the dispatcher ends the process
+            # before the separate Security lifecycle finishes.
+            receipt["result"] = "incomplete"
+            evidence.write_text(json.dumps(receipt, indent=2))
             try:
                 exercise_field_security(fields)
                 check(fields["result"] == "passed", "missing Iceberg field protection proof")
+                receipt["result"] = "passed"
             except Exception:
                 receipt["result"] = "failed"
                 evidence.write_text(json.dumps(receipt, indent=2))
