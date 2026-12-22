@@ -3,11 +3,11 @@ package app
 import (
 	"context"
 	"errors"
-	"log"
 	"net"
 	"strconv"
 	"time"
 
+	"github.com/addp/common/buildinfo"
 	commonClient "github.com/addp/common/client"
 	commonConfig "github.com/addp/common/config"
 	"github.com/addp/common/dataprotection/projectionstore"
@@ -98,7 +98,8 @@ func Run(parent context.Context) error {
 		logger.L().Error("Service 保护投影存储初始化失败", "error", err)
 		return err
 	}
-	protectionGate := serviceprotection.NewGate(protectionStore)
+	protectionGate := serviceprotection.NewGate(protectionStore, db, buildinfo.ProcessInstanceID())
+	go protectionGate.RecoverFinished(runtimeContext)
 	logger.L().Info("MetaClient 已初始化", "meta_url", cfg.MetaServiceURL)
 
 	// 各类发布端点统一使用服务调用入口。
@@ -152,7 +153,7 @@ func Run(parent context.Context) error {
 	dynamicTileService.SetProtectionGate(protectionGate)
 	tileCacheService := serviceInternal.NewTileCacheService(minioClient, minioBucket, "tiles")
 	cleanupService := serviceInternal.NewCleanupService(db, systemServiceClient)
-	if err := cleanupService.Start(context.Background()); err != nil {
+	if err := cleanupService.Start(runtimeContext); err != nil {
 		logger.L().Warn("Service 资源回收服务启动失败", "error", err)
 	}
 	defer cleanupService.Stop()
@@ -192,7 +193,7 @@ func Run(parent context.Context) error {
 	defer listener.Close()
 
 	// ========== 模块注册（注册到 System service_registry）==========
-	go queryServiceService.RunLineagePublisher(runtimeContext, time.Minute)
+
 	projectionstore.NewRunner(
 		protectionStore, securityClient, systemServiceClient, 30*time.Second,
 		serviceprotection.NewAcknowledgementBarrier(
@@ -223,9 +224,7 @@ func Run(parent context.Context) error {
 			}, time.Second, 30*time.Second)
 			go func() {
 				if id, ok := <-registeredEngine; ok {
-					if err := tileServiceService.AttachNativeServingEngine(runtimeContext, id); err != nil {
-						log.Printf("native serving binding initialization failed: %v", err)
-					}
+					tileServiceService.BindRegisteredNativeEngine(runtimeContext, id)
 				}
 			}()
 		}
@@ -234,178 +233,19 @@ func Run(parent context.Context) error {
 		modulelifecycle.CancelRuntimeOnFatal(registration, stopRuntime)
 	}
 
-	// 初始化调度器
-	ctx := context.Background()
-	scheduler, err := commonScheduler.NewScheduler(commonScheduler.Options{
-		Name: "service-scheduler",
-	})
+	opts := commonScheduler.Options{Name: "service-scheduler"}
+	if err := opts.ApplyDefaults(); err != nil {
+		return err
+	}
+	scheduler, err := commonScheduler.NewScheduler(opts)
 	if err != nil {
-		logger.L().Error("调度器初始化失败", "error", err)
 		return err
 	}
-
-	// 启动调度器
-	if err := scheduler.Start(ctx); err != nil {
-		logger.L().Error("调度器启动失败", "error", err)
+	if err := registeredServiceService.ScheduleMaintenance(runtimeContext, scheduler, db, opts.Location, registration, cfg.HealthCheckCron, cfg.MetadataRefreshCron, queryServiceService); err != nil {
 		return err
 	}
-	logger.L().Info("调度器已启动")
-
-	// 注册定时任务
-	// 1. 每小时自动健康检查所有活跃服务
-	healthCheckHandler := func(ctx context.Context, taskID string) error {
-		if registration == nil || !registration.IsRegistered() {
-			return nil
-		}
-		logger.L().Info("开始执行定时健康检查")
-
-		// 获取所有租户列表
-		var tenants []struct {
-			ID uint
-		}
-
-		// 如果有 System 客户端，则从 System 服务获取租户列表
-		// 否则，从数据库中查询所有不同的租户ID
-		if systemClient != nil {
-			// TODO: 调用 System API 获取租户列表
-			// 暂时使用数据库查询
-			logger.L().Debug("从数据库查询租户列表")
-		}
-
-		// 从注册服务表中查询所有唯一的租户ID
-		if err := db.Raw("SELECT DISTINCT tenant_id AS id FROM service.registered_services WHERE status = 'active'").Scan(&tenants).Error; err != nil {
-			logger.L().Error("查询租户列表失败", "error", err)
-			return err
-		}
-
-		logger.L().Info("找到活跃租户", "count", len(tenants))
-
-		// 遍历每个租户
-		totalChecked := 0
-		totalSuccess := 0
-		totalFailed := 0
-
-		for _, tenant := range tenants {
-			// 获取该租户下所有活跃的注册服务
-			services, err := registeredServiceRepo.GetByTenant(tenant.ID, map[string]interface{}{
-				"status": "active",
-			})
-			if err != nil {
-				logger.L().Error("获取租户服务失败", "tenant_id", tenant.ID, "error", err)
-				continue
-			}
-
-			logger.L().Debug("租户服务数量", "tenant_id", tenant.ID, "count", len(services))
-
-			// 对每个服务执行健康检查
-			for _, service := range services {
-				totalChecked++
-				result, err := registeredServiceService.HealthCheck(service.ID, tenant.ID)
-				if err != nil {
-					logger.L().Error("健康检查失败", "service_id", service.ID, "service_name", service.ServiceName, "error", err)
-					totalFailed++
-				} else {
-					if result.Status == "healthy" {
-						totalSuccess++
-					} else {
-						totalFailed++
-					}
-					logger.L().Debug("健康检查完成",
-						"service_id", service.ID,
-						"service_name", service.ServiceName,
-						"status", result.Status,
-						"response_time", result.ResponseTime)
-				}
-			}
-		}
-
-		logger.L().Info("定时健康检查完成",
-			"total", totalChecked,
-			"success", totalSuccess,
-			"failed", totalFailed)
-
-		return nil
-	}
-	if err := scheduler.Schedule(ctx, "health-check", cfg.HealthCheckCron, healthCheckHandler); err != nil {
-		logger.L().Warn("健康检查任务调度失败", "error", err)
-	} else {
-		logger.L().Info("健康检查任务已调度", "cron", cfg.HealthCheckCron)
-	}
-
-	// 2. 每天凌晨刷新所有服务元数据
-	metadataRefreshHandler := func(ctx context.Context, taskID string) error {
-		if registration == nil || !registration.IsRegistered() {
-			return nil
-		}
-		logger.L().Info("开始执行定时元数据刷新")
-
-		// 获取所有租户的租户ID
-		var tenants []struct {
-			ID uint
-		}
-
-		// 从注册服务表中查询所有唯一的租户ID（仅OGC服务需要刷新）
-		if err := db.Raw(`SELECT DISTINCT tenant_id AS id
-			FROM service.registered_services
-			WHERE service_type IN ('wms', 'wfs', 'wmts', 'ogc_api')
-			AND status = 'active'`).Scan(&tenants).Error; err != nil {
-			logger.L().Error("查询租户列表失败", "error", err)
-			return err
-		}
-
-		logger.L().Info("找到有OGC服务的租户", "count", len(tenants))
-
-		// 遍历每个租户
-		totalRefreshed := 0
-		totalSuccess := 0
-		totalFailed := 0
-
-		for _, tenant := range tenants {
-			// 获取该租户下所有OGC服务
-			services, err := registeredServiceRepo.GetByTenant(tenant.ID, map[string]interface{}{
-				"status": "active",
-			})
-			if err != nil {
-				logger.L().Error("获取租户服务失败", "tenant_id", tenant.ID, "error", err)
-				continue
-			}
-
-			// 仅处理 OGC 服务
-			for _, service := range services {
-				if service.ServiceType == "wms" || service.ServiceType == "wfs" ||
-					service.ServiceType == "wmts" || service.ServiceType == "ogc_api" {
-
-					totalRefreshed++
-					err := registeredServiceService.RefreshMetadata(service.ID, tenant.ID, false)
-					if err != nil {
-						logger.L().Error("元数据刷新失败",
-							"service_id", service.ID,
-							"service_name", service.ServiceName,
-							"type", service.ServiceType,
-							"error", err)
-						totalFailed++
-					} else {
-						totalSuccess++
-						logger.L().Debug("元数据刷新成功",
-							"service_id", service.ID,
-							"service_name", service.ServiceName,
-							"type", service.ServiceType)
-					}
-				}
-			}
-		}
-
-		logger.L().Info("定时元数据刷新完成",
-			"total", totalRefreshed,
-			"success", totalSuccess,
-			"failed", totalFailed)
-
-		return nil
-	}
-	if err := scheduler.Schedule(ctx, "metadata-refresh", cfg.MetadataRefreshCron, metadataRefreshHandler); err != nil {
-		logger.L().Warn("元数据刷新任务调度失败", "error", err)
-	} else {
-		logger.L().Info("元数据刷新任务已调度", "cron", cfg.MetadataRefreshCron)
+	if err := scheduler.Start(runtimeContext); err != nil {
+		return err
 	}
 
 	// 启动 HTTP 服务（在 goroutine 中运行）
@@ -416,6 +256,9 @@ func Run(parent context.Context) error {
 	// 等待中断信号以优雅关闭
 	<-runtimeContext.Done()
 	shutdownErr := shutdownHTTP()
+	if shutdownErr == nil {
+		tileEndpointHandler.WaitForCacheWrites()
+	}
 
 	logger.L().Info("收到关闭信号，开始优雅关闭...")
 	if registration != nil {
@@ -429,13 +272,6 @@ func Run(parent context.Context) error {
 		logger.L().Error("调度器关闭失败", "error", err)
 	} else {
 		logger.L().Info("调度器已停止")
-	}
-
-	// 关闭动态瓦片服务的数据库连接
-	if err := dynamicTileService.Close(); err != nil {
-		logger.L().Error("动态瓦片服务关闭失败", "error", err)
-	} else {
-		logger.L().Info("动态瓦片服务已关闭")
 	}
 
 	logger.L().Info("Service 模块已优雅关闭")

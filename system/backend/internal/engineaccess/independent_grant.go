@@ -27,7 +27,7 @@ var (
 // IndependentReadIdentity contains the format or native table identity observed by Meta.
 type IndependentReadIdentity struct {
 	NativeObjectFormat string
-	SingleTableFile    bool
+	FileComposition    *authorizationfacts.FileCompositionBoundary
 	TableUUID          string
 	ScopeFormat        string
 }
@@ -45,6 +45,7 @@ func (s *Service) WithIndependentTargetVerifier(verifier IndependentTargetVerifi
 // SourceGrantView exposes issuance/revocation history, not an access verdict.
 // Do not expose the operator's historical authorization version as a credential.
 type SourceGrantView struct {
+	CreatorOriginID       *uuid.UUID       `json:"creator_origin_id,omitempty" swaggertype:"string"`
 	RequestID             uuid.UUID        `json:"request_id"`
 	GrantedAt             time.Time        `json:"granted_at"`
 	ApprovalMode          string           `json:"approval_mode"`
@@ -75,7 +76,7 @@ type SourceGrantView struct {
 }
 
 func sourceGrantView(row *sourceGrant) SourceGrantView {
-	return SourceGrantView{RequestID: row.RequestID, GrantedAt: row.GrantedAt, ApprovalMode: row.ApprovalMode,
+	return SourceGrantView{CreatorOriginID: row.CreatorOriginID, RequestID: row.RequestID, GrantedAt: row.GrantedAt, ApprovalMode: row.ApprovalMode,
 		CatalogRequestID: row.CatalogRequestID, EngineID: row.EngineID, CatalogPath: row.CatalogPath, NodeRecursive: row.NodeRecursive,
 		ItemFingerprint: row.ItemFingerprint, BoundaryHash: row.BoundaryHash, FileComposition: row.FileComposition, ScopeBoundary: row.ScopeBoundary, MetadataTarget: row.MetadataTarget,
 		RecipientType: row.RecipientType, RecipientID: row.RecipientID, Action: row.Action,

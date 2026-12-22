@@ -1,9 +1,9 @@
 <template>
-  <el-button v-if="auth.hasPermission('service.definition.publish') && (!row.published || (row.offline && row.publisher_self))"
+  <el-button v-if="auth.hasPermission('service.definition.publish') && row.can_manage && (!row.published || row.offline)"
     :link="inline" type="primary" :loading="busy" @click="emit('change', row, 'publish')">
     {{ t(row.offline ? 'service.map.resume' : 'service.map.publish') }}
   </el-button>
-  <template v-if="row.published && row.publisher_self && !row.offline">
+  <template v-if="row.published && row.can_manage && !row.offline">
     <el-button v-if="auth.hasPermission('service.definition.offline')" :link="inline" :loading="busy"
       type="warning" @click="emit('change', row, 'offline')">{{ t('service.map.offline') }}</el-button>
     <el-button v-if="auth.hasPermission('service.data_read.execute')" :link="inline" :loading="busy"

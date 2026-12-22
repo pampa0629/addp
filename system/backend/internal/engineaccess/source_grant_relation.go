@@ -43,7 +43,7 @@ active AS MATERIALIZED (
  CASE WHEN count(DISTINCT approval_mode) = 1 THEN min(approval_mode) ELSE 'mixed' END AS approval_mode,
  (array_agg(request_id ORDER BY granted_at DESC, request_id DESC))[1] AS request_id,
  max(granted_at) AS granted_at
- FROM active GROUP BY item_fingerprint, catalog_path, node_recursive, recipient_type, recipient_id, action
+ FROM active GROUP BY creator_origin_id, item_fingerprint, catalog_path, node_recursive, recipient_type, recipient_id, action
 )
  SELECT * FROM relations`
 
@@ -118,15 +118,23 @@ func (r *Repository) directGrantRelations(ctx context.Context, tenantID, engineI
 }
 
 // Caller holds the exact target boundary. Personal and organization recipients
-// are never merged; approval provenance and operator do not split a relation.
+// are never merged. Each automatic creator source is independently revocable.
 func (r *Repository) activeRelationGrants(ctx context.Context, grant sourceGrant) ([]sourceGrant, error) {
 	var rows []sourceGrant
 	target := "catalog_path = ?::jsonb AND node_recursive IS NOT DISTINCT FROM ?"
+	query := r.db.WithContext(ctx)
 	if r.db.Dialector.Name() == "mysql" {
+		if grant.CreatorOriginID == nil {
+			query = query.Where("creator_origin_id IS NULL")
+		} else {
+			query = query.Where("creator_origin_id = ?", *grant.CreatorOriginID)
+		}
 		target = "catalog_path = CAST(? AS JSON) AND node_recursive <=> ?"
+	} else {
+		query = query.Where("creator_origin_id IS NOT DISTINCT FROM ?::uuid", grant.CreatorOriginID)
 	}
 	clock := gorm.Expr(r.wallClockSQL())
-	err := r.db.WithContext(ctx).Where(`tenant_id = ? AND engine_id = ? AND item_fingerprint = ? AND `+target+`
+	err := query.Where(`tenant_id = ? AND engine_id = ? AND item_fingerprint = ? AND `+target+`
  AND recipient_type = ? AND recipient_id = ? AND action = ? AND granted_at <= ?
  AND (expires_at IS NULL OR expires_at > ?)
  AND NOT EXISTS (SELECT 1 FROM system.engine_access_grant_revocations r WHERE r.request_id = system.engine_access_grants.request_id)`,

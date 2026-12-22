@@ -95,7 +95,7 @@ func (h *ExplorerHandler) icebergPreview(tenant uint, subject, credential, curso
 		if err != nil {
 			return nil, icebergPreviewError(err, proof)
 		}
-		if page.TableUUID != current.TableUUID || (pinned != nil && *pinned != page.Version) {
+		if page.AppliedGroups != nil || page.TableUUID != current.TableUUID || (pinned != nil && *pinned != page.Version) {
 			return nil, preview.ErrTablePageCursor
 		}
 		result := &models.TablePreview{Mode: "table", Columns: page.Query.Columns, Fields: page.Query.Fields, Rows: page.Query.Rows, Sequential: true, HasMore: page.HasMore, Page: req.Page, PageSize: req.PageSize}

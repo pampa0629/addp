@@ -47,6 +47,7 @@ BUILD_REGISTRATION_TESTS = frozenset({
 })
 SCOPED_CI_CONTROL_FILES = {
     *BUILD_REGISTRATION_TESTS,
+    "scripts/ci/check-quality-online-ci-registration_test.py",
     # Shell callers match their own input patterns against the original paths.
     "scripts/ci/select-gate-by-paths.sh",
     ".github/workflows/infra-minio-cache.yml",
@@ -282,6 +283,69 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
     )
     if oceanbase_runner_added(before, after):
         return frozenset({OCEANBASE_VM, "test-platform-checks"})
+    # Online fixture sharing changes literal test edges and relocates existing
+    # commands. Keep every other byte, including global settings, observable.
+    def online_plan(source: str) -> tuple[str, dict[str, str]]:
+        blocks = {}
+        header = re.compile(
+            r"(?m)(?<!\\\n)^(test-[a-z0-9-]+):(?: test-[a-z0-9-]+)*(?: ## [^\\\n]*)?\n"
+            r"(?:\t[^\n]*\n)*")
+
+        def strip(match):
+            name = match[1]
+            if name in blocks:
+                return match[0]
+            blocks[name] = match[0]
+            return ""
+
+        rest = header.sub(strip, source)
+        return rest, blocks
+
+    units = {"test-online-core-runner", "test-online-go-fixture-unit",
+             "test-online-engine-registration-unit", "test-raster-source-permissions-unit"}
+    if all(f"\n{name}:" in after and f"\n{name}:" not in before for name in units):
+        old_rest, old = online_plan(before)
+        new_rest, new = online_plan(after)
+        if new.keys() - old.keys() != units or not old.keys() <= new.keys():
+            return frozenset()
+        for declaration in (
+            ".PHONY: test-raster-source-permissions-unit\n\n",
+            ".PHONY: test-online-core-runner test-online-go-fixture-unit test-online-engine-registration-unit\n\n",
+        ):
+            new_rest = new_rest.replace(declaration, "", 1)
+        new_rest = re.sub(r"(?m)^(\.NOTPARALLEL: [a-z0-9 -]+ test-online-runner) test-online-core-runner ",
+                          r"\1 ", new_rest, count=1)
+        new_rest = new_rest.replace(
+            "# Execution and both Online aggregates run the parent", "# Full Execution runs the parent", 1,
+        )
+        helper = "override raster_source_subtest = $(if $(filter test-execution-online-ci-runner"
+        new_rest = new_rest.replace("\n" + helper + " test-online-core-runner test-online-runner,",
+                                    "\n" + helper + ",", 1)
+        affected = {name for name in new if old.get(name) != new[name]}
+
+        # Compare distinct invocations, allowing the engine module to move
+        # out of a suite and verbose logging for an identical Go package.
+        def commands(blocks: dict[str, str]) -> set[str]:
+            result = set()
+            for name in affected:
+                for line in blocks.get(name, "").splitlines()[1:]:
+                    if line.startswith("\t@python3 -m unittest "):
+                        engine = " scripts/test/online-engine-registration_test.py"
+                        if engine in line:
+                            result.add(engine)
+                            line = line.replace(engine, "")
+                    if line == "\t@cd system/backend && GOWORK=off go test -v ./cmd/online-test-fixture":
+                        line = line.replace("go test -v ", "go test ")
+                    result.add(line)
+            return result
+
+        if (old_rest == new_rest and commands(old) == commands(new)
+                and all(name.startswith(("test-online-", "test-raster-"))
+                        or name.endswith("-online-runner") or name in {
+                            "test-manager-sgm-local-runner", "test-execution-events-pagination-runner",
+                        } for name in affected)):
+            return frozenset(affected)
+
     readme_targets = set()
     for path, target in MODULE_README_GATES.items():
         # Moving the same literal README assertion to its own prerequisite
@@ -347,7 +411,8 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
         # A dedicated permission helper may replace the final Go invocation
         # in raster tests. Never discard a shared definition or another caller.
         go = "cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run "
-        helper = ("override raster_source_subtest = $(if $(filter test-execution-online-ci-runner,"
+        helper = ("override raster_source_subtest = $(if $(filter test-execution-online-ci-runner "
+                  "test-online-core-runner test-online-runner,"
                   "$(MAKECMDGOALS)),," + go + "'$(1)' -count=1)\n\n")
         definition = re.search(r"(?m)(?<!\\\n)^(?:# [^\\\n]*\n)*" + re.escape(helper), source)
         raster = re.compile(
@@ -458,27 +523,83 @@ def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
         "docs/concepts/addp术语表.md",
         "docs/concepts/glossary/工作流与空间计算.md",
         "docs/concepts/glossary/智能体与语义.md",
+        "docs/concepts/引擎模块消费关系.md",
+        "docs/guide/微服务部署与地图服务.md",
+        "docs/ppt/一体化平台建设思路.md",
+        "docs/spec/Catalog业务语义与责任.md",
+        "docs/spec/Catalog来源同步与影响分析.md",
+        "docs/spec/Catalog管理与查询接口.md",
+        "docs/spec/Cleanup请求与授权.md",
+        "docs/spec/Security发现与策略治理.md",
+        "docs/spec/Security投影同步与出口执行.md",
+        "docs/spec/Workbench渲染与交互.md",
+        "docs/spec/Workbench组件与应用模型.md",
         "docs/spec/addp AI推理接口规范.md",
         "docs/spec/addp-cleanup体系规范.md",
         "docs/spec/addp企业资源目录实现规范.md",
         "docs/spec/addp元数据attributes规范.md",
         "docs/spec/addp元数据扫描机制规范.md",
+        "docs/spec/addp存储引擎路径体系规范.md",
         "docs/spec/addp工作流计算引擎接口规范.md",
         "docs/spec/addp平台运行观测规范.md",
+        "docs/spec/addp引擎能力声明规范.md",
         "docs/spec/addp数据安全与隐私保护实现规范.md",
         "docs/spec/addp数据引擎扩展指南.md",
         "docs/spec/addp数据服务消费与数据应用规范.md",
         "docs/spec/addp数据类型与格式能力规范.md",
+        "docs/spec/addp数据血缘能力规范.md",
         "docs/spec/addp本体定义与发布规范.md",
+        "docs/spec/addp权限与角色发布规范.md",
+        "docs/spec/addp栅格计算与成果契约规范.md",
+        "docs/spec/addp登录认证的统一要求.md",
         "docs/spec/configuration/部署环境与密钥.md",
         "docs/spec/observability/主机与采集发现.md",
+        "docs/spec/observability/引擎专业采集来源.md",
         "docs/spec/observability/追踪与日志关联.md",
+        "docs/spec/observability/部署侧来源发现.md",
+        "docs/spec/tasks/CDC事件与源类型.md",
+        "docs/spec/tasks/CDC审批与捕获生命周期.md",
+        "docs/spec/tasks/Graph构建与执行契约.md",
+        "docs/spec/tasks/Kafka连续消费与位点.md",
+        "docs/spec/tasks/Transfer同步执行.md",
         "docs/spec/tasks/Transfer数据库CDC.md",
         "docs/spec/tasks/执行监控.md",
+        "docs/spec/tasks/模块任务契约.md",
+        "docs/spec/tasks/租户执行诊断与阶段追踪.md",
+        "docs/spec/tasks/连续同步告警与投递.md",
+        "docs/spec/testing/CI作业选择与专项预算.md",
+        "docs/spec/testing/Graph与Cleanup门禁.md",
+        "docs/spec/testing/Owner补充门禁.md",
+        "docs/spec/testing/Standard空目标恢复验收.md",
+        "docs/spec/testing/T4-Online验收规范.md",
+        "docs/spec/workflow/DEM与水文算子.md",
+        "docs/spec/workflow/Develop资源与执行.md",
+        "docs/spec/workflow/工作流执行输入与受控文件.md",
+        "docs/spec/workflow/建筑处理与矢量叠加.md",
         "docs/spec/workflow/智能计算工作流.md",
         "docs/spec/workflow/栅格算子契约.md",
+        "docs/spec/workflow/栅格采样统计与分类.md",
+        "docs/spec/workflow/矢量拓扑与几何检查.md",
         "docs/spec/workflow/矢量算子契约.md",
+        "docs/spec/元数据类型事实.md",
+        "docs/spec/平台告警与通知.md",
+        "docs/spec/引擎计算能力声明.md",
+        "docs/spec/扫描深度与授权事实.md",
+        "docs/spec/扫描选择与冻结计划.md",
+        "docs/spec/栅格成果验收范围.md",
+        "docs/spec/格式私有事实与横切能力.md",
+        "docs/spec/登录会话与前端接入.md",
+        "docs/spec/血缘图查询契约.md",
+        "docs/spec/角色与作用域分配.md",
+        "docs/spec/资源定位与扫描路径.md",
+        "docs/spec/运行指标与资源查询.md",
     }
+    # The CI guide and its extracted job budget must be checked together.
+    # A change to the guide alone still takes the normal platform path.
+    if "docs/spec/testing/CI作业选择与专项预算.md" in files:
+        specifications.add("docs/spec/testing/CI与交付规范.md")
+    if DEPLOYMENT_GUIDE in files and all(path.startswith("docs/") for path in files):
+        specifications.add(DEPLOYMENT_GUIDE)
     if len(files) == 1 and files[0] in DOCUMENTATION_GATES:
         return True
     # Only reviewed module guides, never arbitrary Markdown or nested fixtures.
@@ -1094,7 +1215,7 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
     contract = "docs/spec/workflow/栅格算子契约.md"
     iceberg_doc = "docs/plan/Iceberg接入验收清单.md"
 
-    def raster_body_only(changed: set[str], function: str, helper: str) -> bool:
+    def raster_body_only(changed: set[str], functions: set[str], helpers: set[str], *, grid: bool = False) -> bool:
         import ast
 
         if source not in changed:
@@ -1105,25 +1226,35 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             shared = []
             names = set()
             for node in tree.body:
+                if (grid and path == source and isinstance(node, ast.Assign)
+                        and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                        and node.targets[0].id == "_BAND_TILE_OPTIONS"
+                        and isinstance(node.value, ast.Tuple)
+                        and all(isinstance(v, ast.Constant) and isinstance(v.value, str) for v in node.value.elts)):
+                    if "_BAND_TILE_OPTIONS" in names:
+                        raise ValueError("duplicate raster tile options")
+                    names.add("_BAND_TILE_OPTIONS")
+                    continue
                 if isinstance(node, ast.FunctionDef):
                     # The whole test module runs. Imported fixtures and helpers stay in the comparison.
                     if path == cases and node.name.startswith("test_") and not any(
                         isinstance(ref, ast.Attribute) and ref.attr == "fixture" for ref in ast.walk(node)
                     ):
                         continue
-                    if path == source and node.name in {function, helper}:
+                    if path == source and node.name in functions | helpers:
                         if node.name in names or node.decorator_list:
                             raise ValueError("ambiguous raster implementation")
                         names.add(node.name)
-                        if node.name == helper:
+                        if node.name in helpers:
                             continue
                         # Keep the public signature and operator registration in the comparison.
                         node.body = []
                 shared.append(node)
             tree.body = shared
-            if path == source and (function not in names or any(
-                isinstance(ref, ast.Name) and ref.id == helper for ref in ast.walk(tree)
-            )):
+            # Grid helpers are shared. Keep the unfiltered GDAL suite for every caller.
+            if path == source and (not functions <= names or (not grid and any(
+                isinstance(ref, ast.Name) and ref.id in helpers for ref in ast.walk(tree)
+            ))):
                 raise ValueError("missing raster function or shared helper")
             return ast.dump(tree)
 
@@ -1138,6 +1269,13 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             ["git", "diff", "--summary", "--no-renames", base, head], cwd=repository)
 
     def online_contracts(changed: set[str]) -> str:
+        if source in changed and changed <= {source, cases} and modified_only() and raster_body_only(
+            changed, {"raster_info", "raster_clip", "raster_mosaic", "raster_align",
+                      "raster_stack", "raster_select_bands"},
+            {"_warp_dataset", "_warp", "_raster_extent", "_clip_outside", "_mosaic_masked_source",
+             "_numeric_output", "_copy_data_bands", "_align_tile_options", "_band_copy_tile_options"}, grid=True,
+        ):
+            return "raster-grid"
         if raster_fixture_only(repository, base, head, files):
             return "raster-fixture"
         if redis_browser_only(repository, base, head, files):
@@ -1149,7 +1287,7 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             return ""
         if not modified_only() or (iceberg_doc in changed and not changed & iceberg):
             return ""
-        if raster and not raster_body_only(raster, "_focal_moments", "_focal_kernel_sum"):
+        if raster and not raster_body_only(raster, {"_focal_moments"}, {"_focal_kernel_sum"}):
             return ""
         if fixture in changed:
             # Accept only literal permission lists with one consumer per role.
@@ -1259,7 +1397,7 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             elif changed and changed <= gateway:
                 platform_checks = "gateway"
             elif (source in changed and changed <= {source, cases, contract} and modified_only()
-                  and raster_body_only(changed, "raster_histogram", "_histogram_edges")):
+                  and raster_body_only(changed, {"raster_histogram"}, {"_histogram_edges"})):
                 if contract in changed:
                     validate_documentation(repository, base, [contract])
                 platform_checks = "raster-histogram"
@@ -1285,6 +1423,11 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 if any(path.endswith(".md") for path in files):
                     validate_documentation(repository, base, files)
                 platform_checks = "test-files"
+            elif (files and all(path.startswith("manager/frontend/e2e/") for path in files)
+                  and any(path.endswith("-support.js") for path in files)):
+                selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+                if not selector["console_frontend_inputs"](repository, base, head, files):
+                    platform_checks = "frontend"
             elif frontend_platform_only(files):
                 platform_checks = "frontend"
     else:
@@ -1311,6 +1454,39 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
     def platform_online_targets(files: list[str]) -> list[str]:
         # Only narrow the Online part of the full platform gate. Never turn a
         # changed filename into a Make argument. Empty output means full coverage.
+        # Keep the complete System fixture, dispatcher, registration and public
+        # origin checks. Only the separate raster scenario group is unrelated.
+        service = (r"service/backend/internal/(?:service/(?:periodic|registered_service_service)"
+                   r"|repository/registered_service_repository)(?:_test)?\.go")
+        grants = r"system/backend/internal/(?:engineaccess/[a-z0-9_]+|service/table_write_target(?:_test)?)\.go"
+        for owner, related in (
+            (service, (
+                r"scripts/test/module-platform-deployment\.sh",
+                r"service/backend/cmd/app/main\.go",
+                r"service/backend/internal/models/runtime_policy\.go",
+                r"service/backend/internal/repository/(?:database\.go|prepare\.go|tables\.mysql\.sql)",
+                r"service/docs/(?:tables/registered_service_layers表|数据库架构)\.md",
+            )),
+            (grants, (
+                r"system/backend/(?:internal/api/router\.go|docs/(?:docs\.go|swagger\.json|swagger\.yaml))",
+                r"system/backend/internal/migration/(?:catalog_node_scopes_postgres|catalog|runner_postgres)_test\.go",
+                r"system/backend/internal/migration/sql/[0-9]+_table_creator_grants\.up\.sql",
+                r"system/frontend/e2e/engine-data-authorization\.e2e\.js",
+                r"system/frontend/src/components/engines/EngineSourceGrants\.vue",
+                r"system/frontend/src/i18n/(?:en|zh-cn)\.json",
+                r"system/docs/IAM数据模型与迁移规范\.md",
+                r"docs/spec/authorization/(?:目录责任与来源权限|直接授权与业务交接)\.md",
+            )),
+        ):
+            if (any(re.fullmatch(owner, path) for path in files)
+                    and all(any(re.fullmatch(pattern, path) for pattern in (owner, *related)) for path in files)):
+                # Reject deletes, renames, symlinks and mode changes.
+                changes = git_paths(repository, ["diff", "--raw", "--no-renames", "-z", f"{base}...{head}", "--"])
+                if (sorted(changes[1::2]) == sorted(files)
+                        and all(re.fullmatch(r":(?:000000|100644) 100644 [0-9a-f]+ [0-9a-f]+ [AM]", entry)
+                                for entry in changes[::2])):
+                    return ["test-online-core-runner"]
+                return []
         controls = set(files) - {"docs/spec/testing/CI与交付规范.md"}
         registration = "scripts/ci/check-online-ci-registration.py"
         identity = {"scripts/test/pinned_identity.py", "scripts/test/infra-object-storage-online_test.py"}
@@ -1771,6 +1947,12 @@ def main() -> int:
                 validate_documentation(repository, args.base_ref or "HEAD", files)
             steps = [MODULE_GATE.Step(f"{path} T0", ("make", DOCUMENTATION_GATES[path]), repository)
                      for path in files if path in DOCUMENTATION_GATES]
+            if DEPLOYMENT_GUIDE in files and not build:
+                # The offline release embeds the standalone manual from this guide.
+                steps.append(MODULE_GATE.Step("release manual", (
+                    sys.executable, "-m", "unittest",
+                    "scripts.ci.check-build-registration_test.MonolithSiteTest.test_release_unpacked_commands_and_optional_extensions",
+                ), repository))
             if build:
                 steps.append(MODULE_GATE.Step("build registration", ("make", "test-build-registration"), repository))
             MODULE_GATE.run_steps(steps, args.dry_run)

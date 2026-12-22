@@ -232,6 +232,7 @@ on:
           - full
           - node-glb
           - node-models
+          - table-grants
       highgo_case:
         description: HighGo acceptance scope
         required: true

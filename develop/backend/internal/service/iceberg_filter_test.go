@@ -63,7 +63,7 @@ func TestIcebergFilterFreezesSourceSeparately(t *testing.T) {
 		}
 		expected := datatype.IcebergReadField{TableUUID: source.TableUUID, FieldID: 12, Name: "reading", Type: datatype.FieldTypeBigInt, Nullable: true}
 		want := []client.IcebergTerm{{Op: "ge", Value: &plan.Literal{Type: expected.Type, Text: "-9223372036854775808"}}, {Op: "lt", Value: &plan.Literal{Type: expected.Type, Text: "9007199254740993"}}}
-		if len(read.Fields) != 1 || read.Fields[0].Alias != "site" || read.Fields[0].FieldID != 11 || read.Filter.Field != expected || !reflect.DeepEqual(read.Filter.Terms, want) {
+		if len(read.Fields) != 1 || read.Fields[0].Alias != "site" || read.Fields[0].FieldID != 11 || read.Filter.Groups[0].Field != expected || !reflect.DeepEqual(read.Filter.Groups[0].Terms, want) {
 			t.Fatalf("%s mixed row dependency into output or lost bounds", engine)
 		}
 		if _, err := validateIcebergRead(sql, engine, read); err != nil {
@@ -71,7 +71,7 @@ func TestIcebergFilterFreezesSourceSeparately(t *testing.T) {
 		}
 		source.NativeTarget.Segments[2].Name = "unrelated"
 		source.IcebergFields[1].Iceberg.FieldID = 999
-		if read.Target.Segments[2].Name != "events" || read.Filter.Field != expected {
+		if read.Target.Segments[2].Name != "events" || read.Filter.Groups[0].Field != expected {
 			t.Fatal("source mutation changed frozen identity")
 		}
 		for _, change := range []func(*datatype.FieldInfo){
@@ -85,7 +85,7 @@ func TestIcebergFilterFreezesSourceSeparately(t *testing.T) {
 			change(&changed.IcebergFields[1])
 			fields, ok := datatype.FreezeIcebergFields(source.TableUUID, changed.IcebergFields)
 			if ok {
-				if _, ok := datatype.ResolveIcebergSelection(source.TableUUID, fields, []datatype.IcebergReadField{read.Filter.Field}, true); ok {
+				if _, ok := datatype.ResolveIcebergSelection(source.TableUUID, fields, []datatype.IcebergReadField{read.Filter.Groups[0].Field}, true); ok {
 					t.Fatal("changed filter identity accepted")
 				}
 			}
@@ -112,7 +112,7 @@ func TestIcebergFilterSourceRename(t *testing.T) {
 		if !ok {
 			t.Fatal("invalid fixture")
 		}
-		resolved, ok := datatype.ResolveIcebergSelection(source.TableUUID, fields, []datatype.IcebergReadField{frozen.Filter.Field}, true)
+		resolved, ok := datatype.ResolveIcebergSelection(source.TableUUID, fields, []datatype.IcebergReadField{frozen.Filter.Groups[0].Field}, true)
 		if ok == reuse || ok && (resolved[0].FieldID != 12 || resolved[0].Name != "new_reading") {
 			t.Fatal("unsafe rename resolution")
 		}
@@ -135,14 +135,14 @@ func TestIcebergFilterTypedLiterals(t *testing.T) {
 			t.Fatalf("parse %s: %v", tc.sql, err)
 		}
 		read, err := stmt.freeze(icebergFilterSource(), 6)
-		if err != nil || read.Filter.Terms[0].Op != tc.op || (read.Filter.Terms[0].Value == nil && tc.text != "") || (read.Filter.Terms[0].Value != nil && read.Filter.Terms[0].Value.Text != tc.text) || read.Filter.Field.Alias != "" {
+		if err != nil || read.Filter.Groups[0].Terms[0].Op != tc.op || (read.Filter.Groups[0].Terms[0].Value == nil && tc.text != "") || (read.Filter.Groups[0].Terms[0].Value != nil && read.Filter.Groups[0].Terms[0].Value.Text != tc.text) || read.Filter.Groups[0].Field.Alias != "" {
 			t.Fatalf("bind %s: %v", tc.sql, err)
 		}
 	}
 	for _, cond := range []string{
 		`"site"='x'`, `"reading"=NULL`, `"reading" > '1'`, `"reading" = "a.b"`, `"reading" != 2`, `"reading" = 2.0`,
 		`"a.b"=2147483648`, `"reading"=9223372036854775808`, `"reading" < 2e1`, `"active"=1`, `"day" IS NULL`,
-		`"reading" > 0 AND "a.b" < 9`, `"reading">0 AND "reading">2`, `"reading">0 AND "reading"<2 AND "reading"<1`,
+		`"reading" > 0 AND "a.b" < 9 AND "reading" = 2`, `"reading">0 AND "reading">2`, `"reading">0 AND "reading"<2 AND "reading"<1`,
 		`"active" IS NULL OR TRUE`, `"active" > false`, `"station" = true`, `"station" < 'x'`, `"station" = 'a\b'`,
 		`"station" LIKE '%'`, `"station" IN ('x')`, `"reading" = ?`, `lower("station")='a'`, `"reading" = (SELECT 1)`,
 		`"reading"=1 -- x`, `"reading"=1; SELECT 1`, `"reading"=1 LIMIT 1 OFFSET 2`, "`reading`=1", "reading=1", "",
@@ -190,8 +190,8 @@ func TestIcebergFilterCannotReplayAsProjection(t *testing.T) {
 		}
 	}
 	clone := cloneFederatedBinding(binding)
-	clone.Iceberg.Filter.Terms[0].Value.Text = "2"
-	if _, err := validateIcebergRead(sql+` WHERE "reading" = 1`, "duckdb", clone.Iceberg); err == nil || binding.Iceberg.Filter.Terms[0].Value.Text != "1" {
+	clone.Iceberg.Filter.Groups[0].Terms[0].Value.Text = "2"
+	if _, err := validateIcebergRead(sql+` WHERE "reading" = 1`, "duckdb", clone.Iceberg); err == nil || binding.Iceberg.Filter.Groups[0].Terms[0].Value.Text != "1" {
 		t.Fatal("mutated or shared filter")
 	}
 	clone.Iceberg.Filter = nil
@@ -199,7 +199,7 @@ func TestIcebergFilterCannotReplayAsProjection(t *testing.T) {
 		t.Fatal("missing filter accepted")
 	}
 	clone = cloneFederatedBinding(binding)
-	clone.Iceberg.Filter.Field.FieldID++
+	clone.Iceberg.Filter.Groups[0].Field.FieldID++
 	if _, err := decodeFederatedBinding(clone, 9); err == nil {
 		t.Fatal("substituted native ID")
 	}
@@ -220,6 +220,12 @@ func TestIcebergFilterCannotReplayAsProjection(t *testing.T) {
 // Exercise the real projection gate independently of SQL admission. Only
 // reading is protected, and it is not an output column.
 func TestIcebergFilterProtectedSourceDeniedBeforeRead(t *testing.T) {
+	for _, where := range []string{`"reading" >= 1`, `"active" = false AND "reading" >= 1`} {
+		t.Run(where, func(t *testing.T) { testProtectedIcebergFilter(t, where) })
+	}
+}
+
+func testProtectedIcebergFilter(t *testing.T, where string) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -239,19 +245,22 @@ func TestIcebergFilterProtectedSourceDeniedBeforeRead(t *testing.T) {
 	}
 	gate := protection.NewGate(store)
 	source := icebergFilterSource()
-	stmt, err := parseIcebergStatement(filterSQL+`"reading" >= 1 LIMIT 0`, "duckdb")
+	stmt, err := parseIcebergStatement(filterSQL+where+" LIMIT 0", "duckdb")
 	if err != nil {
 		t.Fatal(err)
 	}
 	frozen, err := stmt.freeze(source, 6)
-	if err != nil || len(frozen.Fields) != 1 || frozen.Fields[0].FieldID == frozen.Filter.Field.FieldID {
+	if err != nil || len(frozen.Fields) != 1 || frozen.Fields[0].FieldID == frozen.Filter.Groups[0].Field.FieldID {
 		t.Fatal("missing hidden dependency", err)
 	}
 	target, err := dataprotection.DataItemTargetFromCatalogPath(plugin.IcebergCatalogModel(), source.NativeTarget)
 	if err != nil {
 		t.Fatal(err)
 	}
-	field := frozen.Filter.Field
+	field := frozen.Filter.Groups[len(frozen.Filter.Groups)-1].Field
+	if field.Name != "reading" || field.FieldID != 12 || frozen.Fields[0].FieldID != 11 {
+		t.Fatal("expected only the last hidden field to be protected")
+	}
 	component := dataprotection.Component{Key: field.Name, Path: []dataprotection.PathSegment{{Name: field.Name, Container: "scalar"}}, ValueType: string(field.Type)}
 	component.SchemaFingerprint, err = dataprotection.ComponentSchemaFingerprint(source.IcebergFields, component)
 	if err != nil {
@@ -299,4 +308,165 @@ func TestIcebergFilterProtectedSourceDeniedBeforeRead(t *testing.T) {
 			t.Fatal("read barrier or driver leaked")
 		}
 	}
+}
+
+func TestIcebergANDGroupIdentityAndAdmission(t *testing.T) {
+	for _, audience := range []string{"duckdb", "spark"} {
+		t.Run(audience, func(t *testing.T) {
+			source := icebergFilterSource()
+			sql := filterSQL + `"reading" >= 9007199254740993 AND "active" = false AND "reading" < 9007199254740995 AND "station" <> 'a''b AND c' LIMIT 0`
+			if audience == "spark" {
+				sql = strings.ReplaceAll(sql, `"`, "`")
+			}
+			stmt, err := parseIcebergStatement(sql, audience)
+			if err != nil {
+				t.Fatal(err)
+			}
+			table, err := stmt.freeze(source, 6)
+			if err != nil {
+				t.Fatal(err)
+			}
+			groups := table.Filter.Groups
+			if len(groups) != 3 || len(table.Fields) != 1 || table.Fields[0].FieldID != 11 ||
+				groups[0].Field.FieldID != 12 || groups[1].Field.FieldID != 14 || groups[2].Field.FieldID != 11 ||
+				len(groups[0].Terms) != 2 || groups[0].Terms[0].Value.Text != "9007199254740993" ||
+				groups[0].Terms[1].Op != "lt" || groups[1].Terms[0].Value.Text != "false" ||
+				groups[2].Terms[0].Value.Text != "a'b AND c" || !stmt.matchesFilter(table) {
+				t.Fatal("lost ordered groups or mixed output and hidden source identities")
+			}
+			frozen := &models.FederatedQueryBinding{SchemaVersion: federatedBindingSchema, SelectedEngineID: 9, RuntimeEngineID: 9, Audience: audience, SourceEngineIDs: []uint{11}, Iceberg: table}
+			if err := validateFederatedBinding(frozen, 9); err != nil {
+				t.Fatal(err)
+			}
+			checkReplay := func(binding *models.FederatedQueryBinding, ok bool) {
+				t.Helper()
+				item := &execution.TaskExecution{TaskType: execution.TaskTypeQuery, ExecutionConfig: commonmodels.JSONMap{"engine_id": 9, "federated_query_binding": binding, "content": commonmodels.JSONMap{"query": sql}}}
+				task := &models.DevTask{ExecutionConfig: models.DevTaskContent{"engine_id": 9}, Content: models.DevTaskContent{"query": sql}}
+				restore := restoreFederatedExecution(item, task)
+				_, history := frozenResultTable(item)
+				q, prepare := prepareIcebergQuery(sql, 10, binding, &federatedquery.ExecutionBinding{Audience: audience})
+				if (restore == nil) != ok || (history == nil) != ok || (prepare == nil) != ok || (q != nil) != ok {
+					t.Fatalf("expected admitted=%t, restore=%v history=%v prepare=%v", ok, restore, history, prepare)
+				}
+			}
+			checkReplay(frozen, true)
+			for _, mutate := range []func(*client.IcebergFilter){
+				func(f *client.IcebergFilter) { f.Groups = f.Groups[:1] },
+				func(f *client.IcebergFilter) { f.Groups[1].Terms[0].Value.Text = "true" },
+				func(f *client.IcebergFilter) { f.Groups[0].Terms[1].Op = "le" },
+				func(f *client.IcebergFilter) { slices.Reverse(f.Groups) },
+			} {
+				clone := cloneFederatedBinding(frozen)
+				mutate(clone.Iceberg.Filter)
+				checkReplay(clone, false)
+				if stmt.matchesFilter(clone.Iceberg) || !stmt.matchesFilter(table) {
+					t.Fatal("accepted changed filter or shared frozen conditions")
+				}
+			}
+			for _, change := range []func(*datatype.FieldInfo){
+				func(f *datatype.FieldInfo) { f.Iceberg.FieldID++ },
+				func(f *datatype.FieldInfo) { f.Nullable = true },
+				func(f *datatype.FieldInfo) { f.Type = datatype.FieldTypeString },
+				func(f *datatype.FieldInfo) { f.Iceberg.TableUUID = "other" },
+			} {
+				other := icebergFilterSource()
+				change(&other.IcebergFields[3])
+				current, _ := datatype.FreezeIcebergFields(source.TableUUID, other.IcebergFields)
+				if _, ok := table.Filter.Resolve(source.TableUUID, current); ok {
+					t.Fatal("second group lost identity")
+				}
+			}
+		})
+	}
+}
+
+func TestIcebergANDRejectsAmbiguousGroups(t *testing.T) {
+	stmt, err := parseIcebergStatement(filterSQL+`"reading" > 0 AND "a.b" < 9`, "duckdb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if table, err := stmt.freeze(icebergFilterSource(), 6); err != nil || len(table.Filter.Groups) != 2 {
+		t.Fatal("two distinct fields must be admitted", err)
+	}
+	for _, where := range []string{
+		`"reading">1 AND "active"=true AND "reading">2`,
+		`"active"=true AND "reading">1 AND "active" IS NULL`,
+		`"reading">1 AND "active"='false'`,
+		`"reading">1 AND "site" IS NULL`,
+		`"reading">1 AND ("active"=true)`,
+		`"reading">1 AND "active"=true OR "a.b"=1`,
+		`"reading">1 AND "active"=true AND `,
+	} {
+		stmt, err := parseIcebergStatement(filterSQL+where, "duckdb")
+		if err == nil {
+			_, err = stmt.freeze(icebergFilterSource(), 6)
+		}
+		if !errors.Is(err, errIcebergQueryUnsupported) {
+			t.Errorf("accepted %q", where)
+		}
+	}
+}
+
+func TestIcebergLegacySingleGroupRequiresOriginalEvidence(t *testing.T) {
+	for _, condition := range []string{`"reading" >= 2 AND "reading" < 5`, `"station" = ''`} {
+		t.Run(condition, func(t *testing.T) { testStoredIcebergFilter(t, filterSQL+condition) })
+	}
+}
+
+func testStoredIcebergFilter(t *testing.T, query string) {
+	stmt, err := parseIcebergStatement(query, "duckdb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, err := stmt.freeze(icebergFilterSource(), 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frozen := models.FederatedQueryBinding{SchemaVersion: federatedBindingSchema, SelectedEngineID: 9, RuntimeEngineID: 9, Audience: "duckdb", SourceEngineIDs: []uint{11}, Iceberg: table}
+	data, err := json.Marshal(frozen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err = json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	ice := raw["iceberg"].(map[string]any)
+	old := ice["filter"].(map[string]any)["groups"].([]any)[0].(map[string]any)
+	check := func(sql string, ok bool) {
+		t.Helper()
+		item := &execution.TaskExecution{TaskType: execution.TaskTypeQuery, ExecutionConfig: commonmodels.JSONMap{"engine_id": 9, "federated_query_binding": raw, "content": commonmodels.JSONMap{"query": sql}}}
+		task := &models.DevTask{ExecutionConfig: models.DevTaskContent{"engine_id": 9}, Content: models.DevTaskContent{"query": sql}}
+		restored := restoreFederatedExecution(item, task)
+		history, read := frozenResultTable(item)
+		if (restored == nil) != ok || (read == nil) != ok {
+			t.Fatalf("restore %v, history %v", restored, read)
+		}
+		if ok && (!reflect.DeepEqual(history, table) || !reflect.DeepEqual(task.FederatedBinding.Iceberg, table)) {
+			t.Fatal("not an exact one-group conversion")
+		}
+	}
+	grouped := ice["filter"]
+	for _, form := range []any{grouped, old} {
+		ice["filter"] = form
+		check(query, true)
+		literal := old["terms"].([]any)[0].(map[string]any)["value"].(map[string]any)
+		text := literal["text"]
+		delete(literal, "text")
+		check(query, false)
+		literal["text"] = text
+	}
+	check("", false)
+	check(query+` AND "active"=true`, false)
+	check(filterSQL+`"reading" >= 3 AND "reading" < 5`, false)
+	if _, ok := ice["filter"].(map[string]any)["field"]; !ok {
+		t.Fatal("rewrote stored audit facts")
+	}
+	old["groups"] = []any{}
+	check(query, false)
+	delete(old, "groups")
+	delete(old["field"].(map[string]any), "nullable")
+	check(query, false)
+	delete(ice, "filter")
+	check(query, false)
 }

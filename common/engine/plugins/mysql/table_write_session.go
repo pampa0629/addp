@@ -46,7 +46,7 @@ func (p *MySQLPlugin) OpenTableWriteSession(ctx context.Context, connInfo plugin
 	if err := p.CheckTableWriteDefinition(plugin.TableWriteDefinitionFromOptions(plugin.TableWriteOptions{Fields: opts.Fields, SpatialInfo: opts.SpatialInfo})).UnsupportedError(); err != nil {
 		return nil, err
 	}
-	if !shared.HasSpatialTableWrite(opts.Fields, opts.SpatialInfo) {
+	if plugin.CurrentBoundedWrite(ctx) == nil && opts.TargetPreparation.CreationWitness == "" && !shared.HasSpatialTableWrite(opts.Fields, opts.SpatialInfo) {
 		return p.nonSpatialTableWriter().OpenTableWriteSession(ctx, connInfo, path, opts)
 	}
 	if err := resume.RejectUnsupported(opts.ResumeMarker, "mysql.table_write_session"); err != nil {
@@ -82,7 +82,18 @@ func (p *MySQLPlugin) OpenTableWriteSession(ctx context.Context, connInfo plugin
 		return nil, fmt.Errorf("begin mysql table write session: %w", err)
 	}
 
-	return &mysqlTableWriteSession{
+	if err := lockBoundedMySQL(ctx, tx, path, database, table); err != nil {
+		tx.Rollback()
+		db.Close()
+		return nil, err
+	}
+	digest, err := checkCreation(ctx, tx, path, opts.TargetPreparation, database, table)
+	if err != nil {
+		_ = tx.Rollback()
+		_ = db.Close()
+		return nil, err
+	}
+	return &mysqlTableWriteSession{creationDigest: digest,
 		db:            db,
 		tx:            tx,
 		database:      database,
@@ -271,6 +282,7 @@ func mysqlGeometryWriteValue(value interface{}, expectedSRID int) ([]byte, int, 
 }
 
 type mysqlTableWriteSession struct {
+	creationDigest string
 	db             *sql.DB
 	tx             *sql.Tx
 	database       string
@@ -350,6 +362,9 @@ func (s *mysqlTableWriteSession) Close(ctx context.Context) (err error) {
 	if err := ctx.Err(); err != nil {
 		return errors.Join(err, s.abort())
 	}
+	if err := plugin.CheckBoundedWrite(ctx); err != nil {
+		return errors.Join(err, s.abort())
+	}
 	if err := s.tx.Commit(); err != nil {
 		_ = s.db.Close()
 		return fmt.Errorf("commit mysql table write session: %w", err)
@@ -359,6 +374,17 @@ func (s *mysqlTableWriteSession) Close(ctx context.Context) (err error) {
 		return fmt.Errorf("close mysql table write session connection: %w", err)
 	}
 	return nil
+}
+
+func (s *mysqlTableWriteSession) CreatedTableCommitted() bool {
+	return s != nil && s.creationDigest != "" && s.commitMarker != nil && s.writeErr == nil
+}
+
+func (s *mysqlTableWriteSession) CommittedTableDigest() string {
+	if !s.CreatedTableCommitted() {
+		return ""
+	}
+	return s.creationDigest
 }
 
 func (s *mysqlTableWriteSession) CommitMarker() *resume.Marker {

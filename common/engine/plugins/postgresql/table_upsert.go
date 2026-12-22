@@ -65,7 +65,16 @@ func (p *PostgreSQLPlugin) prepareTableUpsert(ctx context.Context, connInfo plug
 			}
 		}
 	}
-	if err := createPostgresTable(ctx, db, schema, table, writeFields, opts.SpatialInfo, !requireTargetAbsent); err != nil {
+	if w := plugin.CurrentBoundedWrite(ctx); w != nil {
+		if !w.Match(path, w.Version) || w.Mode != "upsert" || exists != (w.OriginalDigest != "") {
+			return plugin.ErrBoundedTargetChanged
+		}
+		if !exists {
+			if _, err := p.PrepareTableTarget(ctx, connInfo, path, plugin.TableTargetPrepareOptions{Definition: plugin.TableWriteOptions{Fields: writeFields, SpatialInfo: opts.SpatialInfo}}); err != nil {
+				return err
+			}
+		}
+	} else if err := createPostgresTable(ctx, db, schema, table, writeFields, opts.SpatialInfo, !requireTargetAbsent); err != nil {
 		return err
 	}
 	if err := validatePostgresUniqueFields(ctx, db, schema, table, "upsert keys", keys); err != nil {
@@ -114,7 +123,13 @@ func (p *PostgreSQLPlugin) UpsertBatch(ctx context.Context, connInfo plugin.Conn
 		return err
 	}
 	defer tx.Rollback()
+	if err := lockBoundedPostgres(ctx, tx, path, schema, table); err != nil {
+		return err
+	}
 	if err := upsertPostgresRowsTx(ctx, tx, schema, table, batch, keys, shared.TableWriteFieldTypes(opts.Fields)); err != nil {
+		return err
+	}
+	if err := plugin.CheckBoundedWrite(ctx); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

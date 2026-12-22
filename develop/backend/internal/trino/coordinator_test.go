@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -28,7 +29,7 @@ func TestRejectUnboundCoordinatorPage(t *testing.T) {
 				}
 				switch test {
 				case "read-denied":
-					io.WriteString(w, `{"id":"q","error":{"errorName":"JDBC_ERROR","message":"ADDP_SOURCE_READ_DENIED"}}`)
+					io.WriteString(w, `{"id":"20261221_163633_00023_2ag6z","error":{"errorName":"JDBC_ERROR","message":"ADDP_SOURCE_READ_DENIED"}}`)
 				case "source-login":
 					io.WriteString(w, `{"id":"q","error":{"errorName":"JDBC_ERROR","message":"ADDP_SOURCE_CONNECTION_FAILED"}}`)
 				case "relation":
@@ -44,7 +45,7 @@ func TestRejectUnboundCoordinatorPage(t *testing.T) {
 				case "next":
 					io.WriteString(w, `{"id":"q","nextUri":"`+other.URL+`/v1/statement/q"}`)
 				case "error":
-					io.WriteString(w, `{"id":"q","error":{"message":"private database detail"}}`)
+					io.WriteString(w, `{"id":"private database detail","error":{"message":"private database detail"}}`)
 				case "table-not-found":
 					io.WriteString(w, `{"id":"q","error":{"errorName":"TABLE_NOT_FOUND","message":"private database detail"}}`)
 				case "no-worker":
@@ -66,9 +67,18 @@ func TestRejectUnboundCoordinatorPage(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second*4)
 			defer cancel()
+			var timings []StatementTiming
+			c.OnStatement = func(_ context.Context, timing StatementTiming) { timings = append(timings, timing) }
 			plan, err := c.Prepare(ctx, "SELECT id FROM pg.public.t;\n", []string{"pg"}, 1)
 			if err == nil || strings.Contains(err.Error(), "private database detail") || plan != nil {
 				t.Fatalf("unexpected preparation: %v %v", plan, err)
+			}
+			wantID := ""
+			if test == "read-denied" {
+				wantID = "20261221_163633_00023_2ag6z"
+			}
+			if len(timings) != 1 || !timings[0].Validation || timings[0].Success || timings[0].QueryID != wantID || timings[0].Elapsed <= 0 {
+				t.Fatalf("unexpected statement timing: %+v", timings)
 			}
 			var source SourceError
 			errors.As(err, &source)
@@ -82,5 +92,57 @@ func TestRejectUnboundCoordinatorPage(t *testing.T) {
 				t.Fatalf("unexpected table lookup error: %v", err)
 			}
 		})
+	}
+}
+
+func TestStatementTimingSpansAllPages(t *testing.T) {
+	const validationID, executionID = "20261221_163633_00023_2ag6z", "20261221_163633_00024_2ag6z"
+	cb := &Callbacks{}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			fmt.Fprintf(w, `{"id":%q,"columns":[{"name":"id","type":"bigint"}],"data":[[17]]}`, strings.TrimPrefix(r.URL.Path, "/"))
+			return
+		}
+		id := executionID
+		body, _ := io.ReadAll(r.Body)
+		if strings.HasPrefix(string(body), "EXPLAIN") {
+			id = validationID
+		}
+		key := strings.TrimPrefix(r.Header.Get("X-Trino-Extra-Credential"), "addp_phase=")
+		cb.mu.RLock()
+		phase := cb.phases[key]
+		cb.mu.RUnlock()
+		var resource Resource
+		resource.Table.Catalog, resource.Table.Schema, resource.Table.Name, resource.Table.Columns = "pg", "public", "orders", []string{"id"}
+		if phase == nil || !phase.decide("SelectFromColumns", id, resource) {
+			t.Error("missing or rejected callback")
+			http.Error(w, "denied", http.StatusForbidden)
+			return
+		}
+		fmt.Fprintf(w, `{"id":%q,"nextUri":%q}`, id, "https://"+r.Host+"/"+id)
+	}))
+	defer server.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	c, err := newCoordinator(server.URL, &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, cb, sha256.Sum256(server.Certificate().Raw), testDeployment(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	var timings []StatementTiming
+	c.OnStatement = func(_ context.Context, timing StatementTiming) { timings = append(timings, timing) }
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	plan, err := c.Prepare(ctx, "SELECT id FROM pg.public.orders", []string{"pg"}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := plan.Execute(ctx)
+	if err != nil || len(result.Rows) != 1 || string(result.Rows[0][0]) != "17" {
+		t.Fatalf("unexpected result: %v %v", result, err)
+	}
+	if len(timings) != 2 || !timings[0].Validation || timings[1].Validation || !timings[0].Success || !timings[1].Success ||
+		timings[0].QueryID != validationID || timings[1].QueryID != executionID {
+		t.Fatalf("unexpected timings: %+v", timings)
 	}
 }

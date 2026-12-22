@@ -2,6 +2,7 @@ package starrocks
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
@@ -11,6 +12,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	commonapi "github.com/addp/common/api"
@@ -26,24 +28,50 @@ import (
 )
 
 // Plugin exposes only the admitted internal ordinary-table read surface.
-type Plugin struct{ probeRoots *x509.CertPool }
+type Plugin struct {
+	trustOnce sync.Once
+	tlsConfig string
+	trustErr  error
+}
 
-// NewWithProbeCA restricts System probes to TLS verified against deployment trust.
-func NewWithProbeCA(path string) (*Plugin, error) {
+var native = &Plugin{}
+
+// Load after the process has loaded its environment. All native consumers,
+// including pool factories and workers, use the same immutable trust policy.
+func (p *Plugin) loadTrust() error {
+	p.trustOnce.Do(func() {
+		p.tlsConfig, p.trustErr = loadTLSConfig(os.Getenv("SYSTEM_STARROCKS_PROBE_CA_FILE"))
+	})
+	return p.trustErr
+}
+
+// ValidateDeploymentTLS lets System reject a broken CA at startup.
+func ValidateDeploymentTLS() error { return native.loadTrust() }
+
+func loadTLSConfig(path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(data) {
-		return nil, fmt.Errorf("invalid StarRocks probe CA")
+		return "", fmt.Errorf("invalid StarRocks FE CA")
 	}
-	return &Plugin{probeRoots: roots}, nil
+	// The driver clones the named config and sets ServerName from the DSN host.
+	// Keep different deployments separate in the process-wide driver registry.
+	name := fmt.Sprintf("addp-starrocks-%x", sha256.Sum256(data))
+	if err := mysql.RegisterTLSConfig(name, &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}); err != nil {
+		return "", err
+	}
+	return name, nil
 }
 
 var certifiedVersion = regexp.MustCompile(`^3\.5\.21-[0-9a-f]+$`)
 
-func init()                          { plugin.Register(&Plugin{}) }
+func init()                          { plugin.Register(native) }
 func (*Plugin) Type() string         { return "starrocks" }
 func (*Plugin) DisplayName() string  { return "StarRocks" }
 func (*Plugin) EngineOrigin() string { return "general" }
@@ -71,6 +99,10 @@ func (p *Plugin) BuildDSN(info plugin.ConnectionInfo) (string, error) {
 	c := mysql.NewConfig()
 	c.Net, c.Addr, c.DBName, c.User, c.Passwd = "tcp", net.JoinHostPort(parts.Host, fmt.Sprint(parts.Port)), parts.Database, parts.User, parts.Password
 	c.ParseTime = true
+	if err := p.loadTrust(); err != nil {
+		return "", err
+	}
+	c.TLSConfig = p.tlsConfig
 	c.Timeout, c.ReadTimeout, c.WriteTimeout = 10*time.Second, 30*time.Second, 30*time.Second
 	c.Params = map[string]string{"charset": "utf8mb4"}
 	return c.FormatDSN(), nil
@@ -107,31 +139,15 @@ func (*Plugin) probeSQL(ctx context.Context, db *sql.DB) (plugin.ConnectionProbe
 	}
 	return plugin.ConnectionProbeResult{ServerVersion: version}, nil
 }
-func (p *Plugin) probeConfig(info plugin.ConnectionInfo) (*mysql.Config, error) {
+func (p *Plugin) ProbeConnection(ctx context.Context, info plugin.ConnectionInfo) (plugin.ConnectionProbeResult, error) {
 	dsn, err := p.BuildDSN(info)
 	if err != nil {
-		return nil, err
+		return plugin.ConnectionProbeResult{}, err
 	}
-	cfg, err := mysql.ParseDSN(dsn)
-	if err != nil {
-		return nil, err
-	}
-	if p.probeRoots != nil {
-		cfg.TLS = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: p.probeRoots}
-	}
-	return cfg, nil
-}
-
-func (p *Plugin) ProbeConnection(ctx context.Context, info plugin.ConnectionInfo) (plugin.ConnectionProbeResult, error) {
-	cfg, err := p.probeConfig(info)
+	db, err := sql.Open("mysql", dsn)
 	if err != nil {
 		return plugin.ConnectionProbeResult{}, err
 	}
-	connector, err := mysql.NewConnector(cfg)
-	if err != nil {
-		return plugin.ConnectionProbeResult{}, err
-	}
-	db := sql.OpenDB(connector)
 	defer db.Close()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -156,6 +172,12 @@ func (p *Plugin) CreateConnectionPool(info plugin.ConnectionInfo, config *plugin
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	// FE 3.5.21 can stall on SHOW CREATE TABLE immediately after a
+	// server-prepared catalog lookup on the same TLS socket. Keep the
+	// pool's concurrency bound and parameter binding, retire idle sockets.
+	if p.tlsConfig != "" {
+		sqlDB.SetMaxIdleConns(0)
+	}
 	if _, err := p.probeSQL(ctx, sqlDB); err != nil {
 		_ = sqlDB.Close()
 		return nil, err
@@ -163,7 +185,13 @@ func (p *Plugin) CreateConnectionPool(info plugin.ConnectionInfo, config *plugin
 	return db, nil
 }
 func (p *Plugin) provenance() shared.MySQLCompatibleQueryProvenance {
-	return shared.MySQLCompatibleQueryProvenance{EngineName: p.DisplayName(), DefaultPort: p.DefaultPort(), CatalogModel: p.EngineCatalogModel(), BuildDSN: p.BuildDSN, IsSystemNamespace: isSystemNamespace, DescribeFacts: p.DescribeEngineCatalogFacts, TableEngine: "StarRocks"}
+	// BuildDSN propagates any trust error before opening a connection.
+	_ = p.loadTrust()
+	return shared.MySQLCompatibleQueryProvenance{
+		EngineName: p.DisplayName(), DefaultPort: p.DefaultPort(), CatalogModel: p.EngineCatalogModel(),
+		BuildDSN: p.BuildDSN, IsSystemNamespace: isSystemNamespace, DescribeFacts: p.DescribeEngineCatalogFacts,
+		TableEngine: "StarRocks", KeepCatalogStatement: p.tlsConfig != "",
+	}
 }
 func (p *Plugin) PrepareQuery(_ context.Context, info plugin.ConnectionInfo, req plugin.QueryRequest) (plugin.PreparedQuery, error) {
 	if !req.Options.ReadOnly {
@@ -173,20 +201,20 @@ func (p *Plugin) PrepareQuery(_ context.Context, info plugin.ConnectionInfo, req
 	return plugin.PrepareSQLRuntimeQuery(p, info, req, provenance.ResolveReadSet, provenance.ResolveOutputLineage)
 }
 func (p *Plugin) OpenGuardedQueryReadSession(ctx context.Context, prepared plugin.PreparedQuery, authorize plugin.QueryReadAuthorizer) (plugin.GuardedQueryReadSession, error) {
-	return shared.OpenGuardedMySQLCompatibleStatementReadSession(ctx, p, p.BuildDSN, resultField, prepared, authorize, p.resolveSessionSources)
+	return shared.OpenGuardedMySQLCompatibleStatementReadSession(ctx, p, p.provenance(), resultField, prepared, authorize, p.verifySessionCatalog)
 }
 
 var _ plugin.GuardedQueryReadSessionProvider = (*Plugin)(nil)
 
-func (p *Plugin) resolveSessionSources(ctx context.Context, conn *sql.Conn, request plugin.QueryRequest) (*plugin.QueryReadSet, error) {
+func (p *Plugin) verifySessionCatalog(ctx context.Context, conn *sql.Conn) error {
 	var catalog string
 	if err := conn.QueryRowContext(ctx, "SELECT CATALOG()").Scan(&catalog); err != nil {
-		return nil, fmt.Errorf("%w: read StarRocks execution catalog: %w", plugin.ErrQueryReadSetUnresolved, err)
+		return fmt.Errorf("%w: read StarRocks execution catalog: %w", plugin.ErrQueryReadSetUnresolved, err)
 	}
 	if catalog != "default_catalog" {
-		return nil, plugin.ErrQueryReadSetUnresolved
+		return plugin.ErrQueryReadSetUnresolved
 	}
-	return p.provenance().ResolveSessionReadSet(ctx, conn, request)
+	return nil
 }
 
 func (p *Plugin) GenerateSampleQuery(ctx context.Context, info plugin.ConnectionInfo, opts plugin.SampleQueryOptions) (string, string) {

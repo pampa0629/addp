@@ -84,18 +84,47 @@ func createPostgresTableWithPolicy(ctx context.Context, db *sql.DB, schema, tabl
 	}
 	createSQL := fmt.Sprintf("%s%s (%s)", createPrefix, dialect.QualifiedTable(schema, table), strings.Join(definitions, ", "))
 	if !ensureTable {
-		// Only the existing strict-CREATE phase is transactional here. Schema
-		// preparation and Transfer's original DROP boundary remain unchanged;
-		// rows are still written/committed by the separate original session.
+		// Guarded replacements lock, drop and create in this transaction.
+		// The separate data session commits the rows.
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
 			return "", err
 		}
 		defer tx.Rollback()
+		if w := plugin.CurrentBoundedWrite(ctx); w != nil {
+			if !w.Creates() || w.CreatedDigest != "" {
+				return "", plugin.ErrBoundedTargetChanged
+			}
+			if w.OriginalDigest != "" {
+				if _, err := tx.ExecContext(ctx, "LOCK TABLE "+dialect.QualifiedTable(schema, table)+" IN ACCESS EXCLUSIVE MODE"); err != nil {
+					return "", err
+				}
+				if postgresWriteDigest(observePostgresCreationWitness(ctx, tx, schema, table, false)) != w.OriginalDigest {
+					return "", plugin.ErrBoundedTargetChanged
+				}
+				if err := plugin.CheckBoundedWrite(ctx); err != nil {
+					return "", err
+				}
+				if _, err := tx.ExecContext(ctx, "DROP TABLE "+dialect.QualifiedTable(schema, table)); err != nil {
+					return "", err
+				}
+			}
+			if err := plugin.CheckBoundedWrite(ctx); err != nil {
+				return "", err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, createSQL); err != nil {
 			return "", fmt.Errorf("create postgresql table %s.%s: %w", schema, table, err)
 		}
 		witness := observePostgresCreationWitness(ctx, tx, schema, table, false)
+		if plugin.CurrentBoundedWrite(ctx) != nil {
+			if witness == nil {
+				return "", plugin.ErrBoundedTargetChanged
+			}
+			if err := plugin.CheckBoundedWrite(ctx); err != nil {
+				return "", err
+			}
+		}
 		if err := tx.Commit(); err != nil {
 			return "", fmt.Errorf("commit postgresql table preparation: %w", err)
 		}

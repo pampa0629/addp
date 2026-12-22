@@ -9,7 +9,7 @@ import (
 )
 
 func (g *Gate) RoleOptions(ctx context.Context, tenant int64, target dataprotection.ResourceReference, roles []string) ([]dataprotection.FieldRoleOptions, error) {
-	end, err := g.begin(uint(tenant))
+	end, err := g.begin(ctx, uint(tenant))
 	if err != nil {
 		return nil, err
 	}
@@ -22,7 +22,7 @@ func (g *Gate) RoleOptions(ctx context.Context, tenant int64, target dataprotect
 }
 
 func (g *Gate) ValidateRoleChoices(ctx context.Context, tenant int64, selection *dataprotection.QueryRoleSelection) error {
-	end, err := g.begin(uint(tenant))
+	end, err := g.begin(ctx, uint(tenant))
 	if err != nil {
 		return err
 	}

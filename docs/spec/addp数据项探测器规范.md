@@ -229,31 +229,15 @@ whole scope 的 `refs` 与 `claims` 必须分工明确：
 
 ## Shapefile 校准用例
 
-目录：
+`/shp/` 是 node。Manager 在其下展示四项。
 
-```text
-/shp/
-  farmland.shp
-  farmland.shx
-  farmland.dbf
-  farmland.prj
-  roads.shp
-  roads.shx
-  roads.dbf
-  readme.pdf
-  raw.csv
-```
+| 同目录资源 | 归并结果 |
+| --- | --- |
+| `farmland.shp`、`farmland.shx`、`farmland.dbf`、`farmland.prj` | 一项 table／multi／shapefile |
+| `roads.shp`、`roads.shx`、`roads.dbf` | 另一项 table／multi／shapefile |
+| `readme.pdf`、`raw.csv` | 分别为 document／single、table／single |
 
-期望：
-
-1. `/shp/` 是 node，不是 Shapefile item。
-2. `farmland.*` 生成一个 `data_type=table`、`layout=multi`、`format=shapefile` item。
-3. `roads.*` 生成另一个 `data_type=table`、`layout=multi`、`format=shapefile` item。
-4. `readme.pdf` 生成 `data_type=document`、`layout=single` item。
-5. `raw.csv` 生成 `data_type=table`、`layout=single` item。
-6. 两个 Shapefile item 的 `full_name` 分别来自入口文件全路径。
-7. Manager 中两个 Shapefile、PDF、CSV 都挂在 `/shp/` 目录下。
-8. Shapefile 内容读取使用 `meta_item.full_name` 和 `item.refs`，不得重新枚举 sibling 后猜测。
+两组各取入口文件全路径作 `meta_item.full_name`，读取只按该值和 `item.refs`，禁止重枚举 sibling 推断。
 
 ## OSGB Scene 校准用例
 
@@ -381,17 +365,16 @@ whole scope 的 `refs` 与 `claims` 必须分工明确：
 
 期望：
 
-1. `tower.obj` 生成一个 `data_type=model_3d`、`layout=single`、`format=obj` item，`meta_item.full_name` 来源于 `/models/mesh/tower.obj`。
-2. `tower.stl` 生成一个 `data_type=model_3d`、`layout=single`、`format=stl` item，`meta_item.full_name` 来源于 `/models/mesh/tower.stl`。
-3. `machine.fbx` 生成一个 `data_type=model_3d`、`layout=single`、`format=fbx` item，`meta_item.full_name` 来源于 `/models/mesh/machine.fbx`。
-4. `building.ifc` 生成一个 `data_type=model_3d`、`layout=single`、`format=ifc` item，`meta_item.full_name` 来源于 `/models/mesh/building.ifc`。
-5. OBJ / STL / FBX 的 `type_info.model_3d.model_kind` 均为 `mesh_scene`；只能写入扫描可稳定确认的 mesh、顶点、三角面、包围盒等跨格式摘要。IFC 的 `type_info.model_3d.model_kind=bim_model`，不得按普通 mesh 处理。
-6. OBJ 文本中的 object / group / `mtllib` / `usemtl` 摘要进入 `format_info.obj`；P3BJet 等导出器写在注释头部的 `BoundingBox(...)`、`Vertices:`、`Faces:` 可以作为声明摘要进入 `type_info.model_3d` 和 `format_info.obj.declared_*`；超大 OBJ 超过扫描预算时不得失败，应写入 `format_info.obj.scan_complete=false`。
-7. STL 的 ASCII / binary 编码、顶点数、三角面数进入 `format_info.stl`；超大 ASCII / binary STL 超过扫描预算时不得失败，应写入 `format_info.stl.scan_complete=false`；不得臆造材质、纹理或业务语义。
-8. FBX 的 binary / ASCII 编码事实进入 `format_info.fbx`；不解析 proprietary scene graph 时不得臆造节点、材质、动画等细节。
-9. IFC 的 STEP schema identifiers、entity count 和 entity type counts 进入 `format_info.ifc`；构件属性集、楼层、空间树和几何转换结果不进入 `type_info.model_3d`。
-10. Manager 对 `format=obj`、`format=stl`、`format=fbx` 和 `format=ifc` 暴露 `model_3d_glb_generation` GLB 快显任务入口；IFC 必须走 `model3d_workflow.ifc_to_glb` 专用 operator，不得复用 glTF / FBX / OBJ / STL 的 mesh converter 路线。
-11. `tower.mtl`、未被明确规范认领的纹理和 `readme.txt` 仍按普通 single resource 识别或进入对应格式规则；OBJ / STL / FBX / IFC 单体 item 不独占父目录。
+`/models/mesh/` 下列四个文件各为独立 `data_type=model_3d`、`layout=single` 项，以各自完整路径作 `meta_item.full_name`。前三者 `type_info.model_3d.model_kind=mesh_scene`，仅写可稳定确认的 mesh、顶点、三角面和包围盒等通用摘要。IFC 用 `bim_model`。
+
+| 文件／format | 格式私有摘要 |
+| --- | --- |
+| `tower.obj`／obj | `format_info.obj` 记 object、group、`mtllib`、`usemtl`。P3BJet 等头注释的 `BoundingBox(...)`、`Vertices:`、`Faces:` 可作声明值写 `type_info.model_3d` 与 `format_info.obj.declared_*`。 |
+| `tower.stl`／stl | `format_info.stl` 记 ASCII／binary、顶点和三角面数，不推测材质、纹理或业务语义。 |
+| `machine.fbx`／fbx | `format_info.fbx` 记 binary／ASCII。未解析专有场景图不推测节点、材质或动画。 |
+| `building.ifc`／ifc | `format_info.ifc` 记 STEP schema identifiers、entity count 和 entity type counts。构件属性集、楼层、空间树与几何转换结果不进类型摘要。 |
+
+OBJ 和两种编码的 STL 超预算不失败，分别记 `format_info.obj.scan_complete=false`、`format_info.stl.scan_complete=false`。Manager 均提供 `model_3d_glb_generation`，IFC 只走 `model3d_workflow.ifc_to_glb`，禁用网格转换器。均不独占父目录，`tower.mtl`、未认领纹理和 `readme.txt` 独立识别或走各自规则。
 
 ## TIFF / GeoTIFF 校准用例
 
@@ -409,26 +392,11 @@ TIFF / GeoTIFF 的主资源是 `.tif` 或 `.tiff`。当同 basename 存在空间
 | `.hdr` | header | 否 | 栅格头文件或补充说明。 |
 | `.msk` | mask | 否 | 主 TIFF 完整文件名追加 `.msk` 的外置有效像元掩膜。仅实际存在时与主文件组成 multi；登记后完整参与授权、组件版本和读取，不独立计为另一个 DataItem。 |
 
-目录：
+`/rasters/dem.tif` 决定 `full_name`，类型 media、格式 tiff。无 sidecar 为 single，与 `dem.tfw`、`dem.prj`、`dem.tif.aux.xml` 同在时合为 multi。`readme.txt` 和 `thumbnail.png` 独立识别。
 
-```text
-/rasters/
-  dem.tif
-  dem.tfw
-  dem.prj
-  dem.tif.aux.xml
-  readme.txt
-  thumbnail.png
-```
+`item.refs` 记录 `.tfw`、`.prj`、`.aux.xml` 等 related refs。计算和 COG 生成按[栅格计算与成果契约](addp栅格计算与成果契约规范.md)消费已登记的 PAM。
 
-期望：
-
-1. `dem.tif`、`dem.tfw`、`dem.prj`、`dem.tif.aux.xml` 生成一个 `data_type=media`、`layout=multi`、`format=tiff` item。
-2. 该 item 的 `full_name` 来自 `dem.tif`。
-3. `item.refs` 记录 `.tfw`、`.prj`、`.aux.xml` 等 related refs。计算和 COG 生成按[栅格计算与成果契约](addp栅格计算与成果契约规范.md)消费已登记的 PAM。
-4. `readme.txt`、`thumbnail.png` 仍按自身格式独立识别。
-5. 如果只有 `dem.tif` 且没有 sidecar，则生成 `layout=single`、`data_type=media`、`format=tiff` item。
-6. COG 不是新的基础 `format`；是否是 COG 由 `format_info.tiff.profile` 或 Manager 的 `raster_cog` 生成结果表达。
+COG 不是新的基础 `format`；是否是 COG 由 `format_info.tiff.profile` 或 Manager 的 `raster_cog` 生成结果表达。
 
 TIFF related refs 归并必须对 NFS、MinIO、S3 等存储引擎保持一致。对象存储场景中，basename 匹配基于 bucket 内 object key 的同 prefix sibling，不得把 bucket 再拼入 detector 内部的相对路径进行二次匹配。
 

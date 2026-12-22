@@ -66,9 +66,9 @@ func TestServiceExecuteProtectionAgainstPostgres(t *testing.T) {
 		t.Fatalf("output lineage = %#v, err=%v", lineage, err)
 	}
 	fields := lineage.Sources[0].Fields
-	store := serviceProjectionStore(t)
+	store, registryDB := serviceProjectionStore(t)
 	installActiveFlatServiceProjection(t, store, 91, models.GenerateItemFingerprint(91, schemaName+"."+tableName), fields)
-	protect, end, err := NewGate(store).BeginPreparedQuery(ctx, 7, enginePlugin, prepared, nil)
+	protect, end, err := NewGate(store, registryDB, "first").BeginPreparedQuery(ctx, 7, enginePlugin, prepared, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestServiceRoleChoiceAgainstPostgres(t *testing.T) {
 	if err != nil || len(lineage.Sources) != 1 {
 		t.Fatal(err)
 	}
-	store := serviceProjectionStore(t)
+	store, registryDB := serviceProjectionStore(t)
 	p := installActiveFlatServiceProjection(t, store, 91, models.GenerateItemFingerprint(91, "service_security_it."+table), lineage.Sources[0].Fields)
 	p.Revision = "00000000000000000002"
 	p.Rules[0].RoleOptions = &dataprotection.RoleMaskingOptions{PolicyID: "c4d8478d-5a76-49de-a073-0c107c34b0fd", PolicyRevision: 1, AssessmentRevision: 1, Options: []dataprotection.RoleMaskingOption{{ID: "c5024432-a0a1-498c-b320-5cb4547515a3", Name: "Full mask", RoleKeys: []string{"custom.analytics"}, Decision: dataprotection.Decision{Effect: dataprotection.EffectMask, Algorithm: dataprotection.AlgorithmKeepPrefixSuffixV2, Parameters: map[string]any{"prefix_runes": 0, "suffix_runes": 0, "mask_rune": "*"}, InvalidValueEffect: dataprotection.EffectSuppress}}}}
@@ -203,7 +203,7 @@ func TestServiceRoleChoiceAgainstPostgres(t *testing.T) {
 		}
 	}
 	apply("cursor-service-postgres", "role-2", "role-upsert")
-	gate := NewGate(store)
+	gate := NewGate(store, registryDB, "first")
 	selection := &dataprotection.QueryRoleSelection{Choices: []dataprotection.FieldRoleChoice{{Target: p.Target, ComponentKey: "phone", Selection: dataprotection.RoleOptionSelection{PolicyID: p.Rules[0].RoleOptions.PolicyID, PolicyRevision: 1, AssessmentRevision: 1, OptionID: p.Rules[0].RoleOptions.Options[0].ID}}}, RoleKeys: []string{"custom.analytics"}, ExpiresAt: time.Now().Add(time.Minute)}
 	for _, selected := range []bool{false, true} {
 		q := prepare()
@@ -249,7 +249,7 @@ func TestServiceRoleChoiceAgainstPostgres(t *testing.T) {
 		t.Fatalf("revoked prepared delivery: %v", err)
 	}
 	end()
-	if gate.HasActiveExecutionsForTenant(7) {
+	if gate.reads.RequireDrained(t.Context(), 7) != nil {
 		t.Fatal("request remained active")
 	}
 	var phone string

@@ -43,8 +43,14 @@ try:
             spark.sql("CREATE NAMESPACE lake.science.nested")
             spark.sql("CREATE NAMESPACE lake.outside")
             # A second page must exist when the recursive Grant is withdrawn.
-            spark.sql("CREATE TABLE lake.science.nested.observations (station STRING) USING iceberg TBLPROPERTIES ('format-version'='2')")
-            spark.sql("INSERT INTO lake.science.nested.observations SELECT concat('nested-', lpad(cast(id AS STRING), 2, '0')) FROM range(1, 22, 1, 1)")
+            spark.sql("CREATE TABLE lake.science.nested.observations (station STRING, reading BIGINT, quality STRING) USING iceberg TBLPROPERTIES ('format-version'='2')")
+            # Only 11 and 14 satisfy both groups. 9 and 15 test the two bounds,
+            # 10 fails quality, and each hidden field can independently be null.
+            spark.sql("""INSERT INTO lake.science.nested.observations
+                         SELECT concat('nested-', lpad(cast(id AS STRING), 2, '0')),
+                                CASE WHEN id = 12 THEN NULL ELSE id END,
+                                CASE WHEN id = 13 THEN NULL WHEN id = 10 THEN 'skip' ELSE 'good AND checked' END
+                         FROM range(1, 22, 1, 1)""")
             samples = {"science.later": "direct-new", "outside.observations": "outside-only"}
         else:
             samples = {"outside.later": "engine-new"}

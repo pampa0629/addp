@@ -675,7 +675,25 @@ def workflow_snapshots(repository: Path, base: str, head: str, path: str) -> lis
     if sources[0] == sources[-1]:
         encoded = parsed_workflows((sources[0],))
         return [json.loads(encoded)[0], json.loads(encoded)[0]]
-    return json.loads(parsed_workflows(tuple(sources)))
+    return compare_selector_checkouts(path, json.loads(parsed_workflows(tuple(sources))))
+
+
+def compare_selector_checkouts(path: str, snapshots: list[dict | None]) -> list[dict | None]:
+    # Only the two selectors compare the synthetic PR merge with its first
+    # parent. Leave actual job checkouts and single-revision evidence intact.
+    selector = {PLATFORM_WORKFLOW: "platform-build-scope", RELEASE_WORKFLOW: "selection"}.get(path)
+    before, after = snapshots
+    if not selector or not before or not after:
+        return snapshots
+    old = before.get("jobs", {}).get(selector, {}).get("steps", [])
+    new = after.get("jobs", {}).get(selector, {}).get("steps", [])
+    if not old or not new or not re.fullmatch(r"actions/checkout@[0-9a-f]{40}", old[0].get("uses", "")):
+        return snapshots
+    depth = "${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 2 || 0 }}"
+    if (old[0].get("with") == {"fetch-depth": "0", "persist-credentials": "false"}
+            and new[0] == {**old[0], "with": {"fetch-depth": depth, "persist-credentials": "false"}}):
+        old[0]["with"]["fetch-depth"] = depth
+    return snapshots
 
 
 def connect_switch_inputs(command: str) -> tuple[str, str] | None:
@@ -780,13 +798,28 @@ def release_job_unchanged(snapshots: list[dict | None], gate: str, *, execution_
 
 
 @lru_cache(maxsize=16)
-def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:
+def frontend_workflow_unchanged(repository: Path, base: str, head: str, *, skip_archive: bool = False) -> bool:
     # Registration still validates routing before it expands the matrix.
     if "frontend-ci-registration" in unchanged_platform_jobs(repository, base, head):
         return True
     before, after = workflow_snapshots(repository, base, head, PLATFORM_WORKFLOW)
     if not before or not after:
         return False
+    # Compare the complete matrix after removing only the archive preparation
+    # that cannot run for this module. Keep both owners and all shared changes.
+    if skip_archive:
+        guards = {
+            "Configure Console Ubuntu archive": "matrix.module == 'console'",
+            "Configure Console and Manager Ubuntu archive": "matrix.module == 'console' || matrix.module == 'manager'",
+        }
+        for snapshot in (before, after):
+            steps = snapshot.get("jobs", {}).get("frontend-deterministic", {}).get("steps", [])
+            steps[:] = [step for step in steps if not (
+                set(step) == {"name", "if", "run"} and step["name"] in guards
+                and step["if"] == guards[step["name"]]
+            )]
+        if before == after:
+            return True
     old, new = before.pop("jobs", {}), after.pop("jobs", {})
     scope = "platform-build-scope"
     # A cumulative diff may also contain unrelated selector edits. Only the
@@ -926,6 +959,19 @@ if files and all(path.endswith("_test.py") for path in files):
                                         for ref in ast.walk(main))):
                         block.body.pop(i)
                         break
+                # Only the local documentation branch executes this extra test.
+                # Keep its enclosing gate, other commands and any changed guard visible.
+                manual = ast.parse("""
+if DEPLOYMENT_GUIDE in files and not build:
+    steps.append(MODULE_GATE.Step("release manual", (
+        sys.executable, "-m", "unittest",
+        "scripts.ci.check-build-registration_test.MonolithSiteTest.test_release_unpacked_commands_and_optional_extensions",
+    ), repository))
+""").body[0]
+                for stmt in block.body:
+                    if (isinstance(stmt, ast.If) and not stmt.orelse
+                            and ast.unparse(stmt.test) == "build or documentation_only(files)"):
+                        stmt.body = [step for step in stmt.body if ast.dump(step) != ast.dump(manual)]
         # Ignore only reviewed Markdown exclusions in directory ownership.
         # Declared T2 reads, mixed inputs and the actual matrix still use the new rules.
         guide = "ORCHESTRATOR_TEMPLATE_GUIDE"
@@ -955,7 +1001,9 @@ if files and all(path.endswith("_test.py") for path in files):
                     and ast.unparse(node.targets[0]) == "SCOPED_CI_CONTROL_FILES"
                     and isinstance(node.value, ast.Set)):
                 node.value.elts = [item for item in node.value.elts if not (
-                    isinstance(item, ast.Constant) and item.value == "scripts/ci/select-gate-by-paths.sh")]
+                    isinstance(item, ast.Constant) and item.value in {
+                        "scripts/ci/select-gate-by-paths.sh", "scripts/ci/check-quality-online-ci-registration_test.py",
+                    })]
         if consumer in {"runtime", "frontend-matrix", "frontend-paths", "platform-python",
                         "platform-checks", "go-workspace"}:
             # Platform does not set Release selection. Compare the shared
@@ -1165,7 +1213,13 @@ if selector_path in files:
         # Preserve dispatch, imports, module discovery and every matrix helper.
         checks = {"validate_frontend_matrix_routing", "validate_registration",
                   "validate_independent_frontend_jobs", "workflow_jobs"}
-        for node in tree.body:
+        archive_checks = {"validate_console_browser_preparation", "validate_browser_archive"}
+        for node in list(tree.body):
+            if (isinstance(node, ast.FunctionDef) and node.name in archive_checks and not node.decorator_list
+                    and ast.unparse(node.args) in {"jobs: list[str]", "jobs: list[str], *, has_console: bool=True"}
+                    and node.returns and ast.unparse(node.returns) == "list[str]"):
+                tree.body.remove(node)
+                continue
             if isinstance(node, ast.FunctionDef) and node.name in checks and not node.decorator_list:
                 node.body = [ast.Pass()]
                 if node.name == "validate_registration" and ast.unparse(node.args).endswith(
@@ -1178,7 +1232,7 @@ if selector_path in files:
                     if (isinstance(block, ast.Try) and block.body and ast.unparse(block.body[0]) ==
                             "if args.select_matrix:\n    select_frontend_matrix(repository, dict(os.environ))\n    return 0"):
                         block.body = block.body[:1]
-            if any(isinstance(ref, ast.Name) and ref.id in checks for ref in ast.walk(node)):
+            if any(isinstance(ref, ast.Name) and ref.id in checks | archive_checks for ref in ast.walk(node)):
                 return None
             if not isinstance(node, ast.FunctionDef):
                 continue
@@ -1205,11 +1259,62 @@ if selector_path in files:
         return None
     function = functions[0]
     if not change:
+        # Other commands never consume the MySQL case list. Keep dispatch,
+        # parameters and shared helpers visible, and reject any additional caller.
+        mysql = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "select_mysql_cases"]
+        if mysql:
+            calls = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "select_mysql_cases"]
+            guards = [stmt for main in tree.body if isinstance(main, ast.FunctionDef) and main.name == "main"
+                      for block in main.body if isinstance(block, ast.Try) for stmt in block.body
+                      if isinstance(stmt, ast.If) and ast.unparse(stmt.test) == "args.mysql_cases"]
+            if (len(mysql) != 1 or len(calls) != 1 or len(guards) != 1 or not guards[0].body
+                    or calls[0] not in ast.walk(guards[0].body[0])
+                    or ast.unparse(guards[0].body[0]) != "cases = select_mysql_cases(repository, dict(os.environ))"):
+                return None
+            mysql[0].body = [ast.Pass()]
+        # Only the exact owner guard may differ in the workflow comparator call.
+        for node in tree.body:
+            if (isinstance(node, ast.FunctionDef) and node.name == "frontend_workflow_unchanged"
+                    and ast.unparse(node.args) == "repository: Path, base: str, head: str, *, skip_archive: bool=False"):
+                node.args.kwonlyargs.clear()
+                node.args.kw_defaults.clear()
+        for call in ast.walk(function):
+            if (isinstance(call, ast.Call) and ast.unparse(call) ==
+                    "frontend_workflow_unchanged(repository, base, head, skip_archive=module_name not in {'console', 'manager'})"):
+                call.keywords.clear()
+        # Checkout comparison is covered by preflight. Keep YAML parsing,
+        # the single-revision evidence path and any other callers visible.
+        for node in list(tree.body):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            if node.name == "compare_selector_checkouts" and not node.decorator_list:
+                tree.body.remove(node)
+            elif node.name == "workflow_snapshots" and isinstance(node.body[-1], ast.Return):
+                value = node.body[-1].value
+                if ast.unparse(value) == "compare_selector_checkouts(path, json.loads(parsed_workflows(tuple(sources))))":
+                    node.body[-1].value = value.args[1]
+        if any(isinstance(n, ast.Name) and n.id == "compare_selector_checkouts" for n in ast.walk(tree)):
+            return None
         # Only the literal list of isolated Platform recipes is covered by
         # the Make graph tests. Keep workflow parsing, callers and fallbacks.
         for helper in tree.body:
             if not isinstance(helper, ast.FunctionDef) or helper.name != "release_reads_make_changes":
                 continue
+            # Only the complete set of extracted Online fixture targets can
+            # join the existing check. Keep the Make graph traversal visible.
+            online = ast.parse(
+                "{'test-online-core-runner', 'test-online-go-fixture-unit', "
+                "'test-online-engine-registration-unit', 'test-raster-source-permissions-unit'} <= changes",
+                mode="eval",
+            ).body
+            for guard in helper.body:
+                if (isinstance(guard, ast.If) and isinstance(guard.test, ast.BoolOp)
+                        and isinstance(guard.test.op, ast.Or) and len(guard.test.values) == 2):
+                    last = guard.test.values[-1]
+                    if (isinstance(last, ast.UnaryOp) and isinstance(last.op, ast.Not)
+                            and isinstance(last.operand, ast.BoolOp) and isinstance(last.operand.op, ast.Or)
+                            and len(last.operand.values) == 2 and ast.dump(last.operand.values[0]) == ast.dump(online)):
+                        last.operand = last.operand.values[1]
             for check in ast.walk(helper):
                 if not (isinstance(check, ast.Compare) and isinstance(check.left, ast.Name)
                         and check.left.id == "target" and len(check.ops) == 1
@@ -1353,7 +1458,12 @@ if selector_path in files:
             "if t2_gate and 'Makefile' in files and changed_gate.MODULE_GATE.gate_input_covers(inputs, 'Makefile'):\n"
             "    return True, f'{t2_gate}: matched its registered inputs'"
         ).body[0]
-        additive_guards = {ast.dump(guard), ast.dump(declared_make)}
+        initial_manager = ast.parse(
+            "if frontend and module_name == 'manager' and environment.get('ADDP_CI_EVENT') == 'push' "
+            "and not environment.get('ADDP_CI_BEFORE', '').strip('0'):\n"
+            "    return True, 'cannot exclude Manager frontend changes without the push base'"
+        ).body[0]
+        additive_guards = {ast.dump(guard), ast.dump(declared_make), ast.dump(initial_manager)}
         function.body = [stmt for stmt in function.body if ast.dump(stmt) not in additive_guards]
 
         # These options are mutually exclusive. Strip only unreachable branches
@@ -1680,11 +1790,12 @@ def release_reads_make_changes(gate, repository: Path, base: str, head: str, fil
     if "Makefile" not in files or RELEASE_WORKFLOW in files:
         return True
     changes = gate.scoped_make_changes(repository, base, head)
-    if not changes or not all(
+    if not changes or not ({"test-online-core-runner", "test-online-go-fixture-unit",
+                            "test-online-engine-registration-unit", "test-raster-source-permissions-unit"} <= changes or all(
         target in {"test-platform-checks", "test-platform-preflight", "test-python-ci-registration",
                    "test-raster-contour-fixture-unit", "test-raster-online-runner", "test-vector-topology-online-runner"}
         or re.fullmatch(r"test-raster-[a-z0-9-]+-preparation", target) for target in changes
-    ):
+    )):
         return True
     workflow = repository / RELEASE_WORKFLOW
     if not workflow.is_file():
@@ -1889,7 +2000,19 @@ def private_backend_go(repository: Path, base: str, head: str, path: str) -> boo
                 "transfer/backend/internal/continuous/data_runner_test.go",
                 "manager/backend/internal/worker/bounded_execution_supervisor_test.go"}:
         return True
-    if not match and not runtime and not supervisor and not replay:
+    manager_reads = path in {
+        "manager/backend/internal/models/protection_read.go",
+        "manager/backend/internal/protection/read_boundary.go",
+        "manager/backend/internal/protection/read_boundary_postgres_integration_test.go",
+    }
+    if manager_reads:
+        # The browser uses the API, not the read registry. Check fixture reads
+        # on both revisions before dropping even the database test.
+        markers = ["protection_read.go", "read_boundary.go", "read_boundary_postgres_integration_test.go",
+                   "ProtectionRead", "ReadBoundary", "protection_reads"]
+        if any(frontend_literal_consumers(repository, ref, markers) != set() for ref in (base, head)):
+            return False
+    if not match and not runtime and not supervisor and not replay and not manager_reads:
         return False
     if path.endswith("_test.go"):
         return True
@@ -1927,6 +2050,27 @@ def private_backend_go(repository: Path, base: str, head: str, path: str) -> boo
     if re.search(r"json:|binding:|gin\.|\.JSON\(|[Pp]ermission|[Aa]uthorize|[Cc]heckAccess|[Rr]oute|"
                  r"\.(?:GET|POST|PUT|DELETE|PATCH|Handle|Use|Group)\(|@(?:Param|Success|Failure)", lines):
         return False
+    if manager_reads:
+        # Only the private GORM record and registry lifecycle. Public methods
+        # keep their signatures even when a delegate collapses to a one-liner.
+        if path.endswith("/protection_read.go"):
+            return all(re.fullmatch(
+                r'//.*|import "[^"]+"|type ProtectionRead (?:struct \{|projectionstore\.ProtectionRead)|}'
+                r'|\s+\w+\s+[\w.]+\s+`gorm:"[^"]+"`', line,
+            ) for line in lines.splitlines() if line)
+        if not all(section == " import (" or section == " type ReadBoundary struct {" or re.match(
+            r" func (?:NewReadBoundary|\(\w+ \*ReadBoundary\) \w+)\(", section,
+        ) for section in sections):
+            return False
+
+        def exported_methods(sign: str) -> list[str]:
+            return sorted(re.findall(
+                rf"(?m)^{sign}(func \(\w+ \*ReadBoundary\) [A-Z]\w*\([^\n{{]*\{{)", patch,
+            ))
+
+        return not re.search(
+            r"(?m)^(?!//|}|func \(\w+ \*ReadBoundary\) \w+\([^\n{]*\{)\S|\bapi\.", lines,
+        ) and exported_methods("-") == exported_methods(r"\+")
     if replay:
         # Offset replay is internal. Keep declarations, diagnostics and
         # changes outside the worker loop visible to the frontend.
@@ -2034,6 +2178,9 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
     # Only Connect uses the shell selector in this step. Its own paths
     # still include the script, independently of the three Go suites.
     shared.discard("scripts/ci/select-gate-by-paths.sh")
+    # test-quality-online-runner owns this test. Keep the original paths
+    # for explicit fixtures, Online registration and the frontend selector.
+    shared.discard("scripts/ci/check-quality-online-ci-registration_test.py")
     # Image plans and build registration are checked by platform preflight.
     shared.difference_update({"scripts/ci/check-build-registration.py", "scripts/ci/select-image-services.py"})
     if "Makefile" in shared:
@@ -2068,9 +2215,17 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
         )
         skip_registration = internal or changed_gate.documentation_only(files) or changed_gate.book_only(files)
         if not skip_registration and environment.get("ADDP_CI_FORCE", "false").lower() != "true":
-            if changed_gate.raster_fixture_only(repository, base, head, original):
+            # A Python implementation or test can also be a frontend fixture.
+            # Require ordinary edits and check both revisions before skipping registration.
+            raster_compute = bool(original) and set(original) <= {
+                "engines/geopython-workflow/operators/raster_compute.py",
+                "engines/geopython-workflow/test_raster_compute.py",
+            } and not subprocess.check_output(
+                ["git", "diff", "--summary", "--no-renames", base, head], cwd=repository,
+            )
+            if raster_compute or changed_gate.raster_fixture_only(repository, base, head, original):
                 skip_registration = all(
-                    frontend_literal_consumers(repository, revision, [Path(original[0]).stem]) == set()
+                    frontend_literal_consumers(repository, revision, [Path(path).stem for path in original]) == set()
                     for revision in (base, head)
                 )
             else:
@@ -2187,7 +2342,37 @@ def console_frontend_inputs(repository: Path, base: str, head: str, files: list[
     if not specs:
         return files
     names = sorted({Path(path).stem for path in specs})
-    for revision in (merge_base(repository, base, head), head):
+    ancestor = merge_base(repository, base, head)
+    # A support file can also be loaded by Online, Console or a platform
+    # script. Only omit it together with all its local Playwright callers.
+    helpers = set(files) - specs
+    helper = next(iter(helpers)) if len(helpers) == 1 else ""
+    if (re.fullmatch(r"manager/frontend/e2e/[\w-]+-support\.js", helper)
+            and all(path.startswith("manager/frontend/e2e/") for path in specs)):
+        changes = subprocess.check_output(
+            ["git", "diff", "--raw", "-z", "--no-renames", ancestor, head, "--", *files],
+            cwd=repository, text=True,
+        ).split("\0")[:-1]
+        if set(changes[1::2]) != set(files) or not all(
+            row.startswith((":000000 100644 ", ":100644 100644 ")) for row in changes[::2]
+        ):
+            return files
+        for revision in (ancestor, head):
+            refs = subprocess.run(
+                ["git", "grep", "-l", "-z", "-F", "-e", Path(helper).stem, revision, "--"],
+                cwd=repository, capture_output=True, text=True,
+            )
+            callers = {ref.partition(":")[2] for ref in refs.stdout.split("\0") if ref}
+            if refs.returncode not in (0, 1) or not callers <= specs or (revision == head and not callers):
+                return files
+            external = subprocess.run(
+                ["git", "grep", "-q", "-F", *(arg for name in names for arg in ("-e", name)), revision, "--"],
+                cwd=repository,
+            )
+            if external.returncode != 1:
+                return files
+        return []
+    for revision in (ancestor, head):
         if frontend_literal_consumers(repository, revision, names) != set():
             return files
     return [path for path in files if path not in specs]
@@ -2380,6 +2565,84 @@ def select_mysql_cases(repository: Path, environment: dict[str, str]) -> list[st
     ):
         return list(inputs)
     selected = set()
+    # These standalone MySQL suites compile only Common, Gateway and
+    # Inference. Other suites load builtins (including through test imports).
+    plugin_inputs = {path for path in files if path in {
+        "common/engine/plugins/starrocks/plugin.go", "common/engine/plugins/doris/plugin.go",
+        "common/engine/plugins/shared/mysql_compatible_query_read_session.go",
+        "common/engine/plugins/shared/mysql_compatible_query_read_set.go",
+    }}
+    if plugin_inputs and not (environment.get("ADDP_CI_EVENT") == "push"
+                              and not environment.get("ADDP_CI_BEFORE", "").strip("0")):
+        groups = {"platform-inference-install", "platform-projection-store",
+                  "platform-cleanup-results", "platform-database"}
+        roots = {"inference/backend/cmd/server"}.union(*(MYSQL_TEST_PACKAGES[k] for k in groups))
+        # Union both revisions and all build tags. Follow production imports
+        # transitively, but go test compiles test files only in the named roots.
+        revisions = (merge_base(repository, base, head), head)
+        refs = subprocess.run([
+            "git", "grep", "-z", "-o", "-E", "github[.]com/addp/[[:alnum:]_./-]+",
+            *revisions, "--", "common/*.go", "gateway/*.go", "inference/backend/*.go",
+        ], cwd=repository, capture_output=True, text=True)
+        if refs.returncode not in (0, 1):
+            raise SelectionError("cannot determine MySQL plugin consumers")
+        imports = {}
+        observed = set()
+        for row in refs.stdout.splitlines():
+            filename, reference = row.split("\0")
+            revision, _, path = filename.partition(":")
+            owner = path.rpartition("/")[0]
+            if path.endswith("_test.go") and owner not in roots:
+                continue
+            observed.add((revision, owner))
+            dependency = reference.removeprefix("github.com/addp/")
+            if dependency.startswith("inference/"):
+                dependency = "inference/backend/" + dependency.removeprefix("inference/")
+            imports.setdefault(owner, set()).add(dependency)
+        pending = roots.copy()
+        seen = set()
+        while pending:
+            package = pending.pop()
+            if package.startswith("common/engine/plugins/") or not package.startswith(
+                ("common/", "gateway/", "inference/backend/")
+            ):
+                break
+            seen.add(package)
+            pending.update(imports.get(package, set()) - seen)
+        else:
+            if all((rev, root) in observed for rev in revisions for root in roots):
+                selected.update(inputs.keys() - groups)
+                files = [path for path in files if path not in plugin_inputs]
+    # Only these cases build projectionstore, directly or via Manager and
+    # the protection owners. Do not discard any other path in a mixed change.
+    projection = {path for path in files if not path.endswith("_test.go") and
+                  re.fullmatch(r"common/dataprotection/projectionstore/[^/]+\.go", path)}
+    if projection and not (environment.get("ADDP_CI_EVENT") == "push"
+                           and not environment.get("ADDP_CI_BEFORE", "").strip("0")):
+        # Check both trees in one scan. Include indirect imports through
+        # conformance and owner modules. A new caller restores all common/ inputs.
+        refs = subprocess.run([
+            "git", "grep", "-l", "-z", "-E",
+            r"github\.com/addp/(common/dataprotection/(projectionstore|conformance)|manager|develop|service|transfer|graph|monolith)",
+            merge_base(repository, base, head), head, "--", "*.go",
+            ":(exclude)manager/backend/", ":(exclude)develop/backend/", ":(exclude)service/backend/",
+            ":(exclude)transfer/backend/", ":(exclude)graph/backend/", ":(exclude)monolith/cmd/server/",
+        ], cwd=repository, capture_output=True, text=True)
+        known = {
+            "common/dataprotection/conformance/query_output.go",
+            "common/engine/plugins/mysql/query_output_rewrite_integration_test.go",
+            "common/engine/plugins/postgresql/query_output_rewrite_integration_test.go",
+            "common/engine/plugins/falkordb/integration_test.go",
+            "common/engine/plugins/neo4j/query_scope_integration_test.go",
+            "system/backend/cmd/online-test-fixture/protection_readiness.go",
+        }
+        consumers = {hit.partition(":")[2] for hit in refs.stdout.split("\0") if hit}
+        if refs.returncode == 0 and consumers and consumers <= known:
+            selected.update({"platform-execution", "platform-manager-storage",
+                             "platform-projection-store", "data-protection"})
+            files = [path for path in files if path not in projection]
+        elif refs.returncode not in (0, 1):
+            raise SelectionError("cannot determine MySQL projectionstore consumers")
     if "Makefile" in files:
         changes = changed_gate.scoped_make_changes(repository, base, head)
         if not changes:
@@ -2512,6 +2775,9 @@ def select_module(
             repository, base, head, MODULE_SELECTOR, consumer="frontend" if frontend else "module",
         ):
             files.remove(MODULE_SELECTOR)
+    if (frontend and module_name == "manager" and environment.get("ADDP_CI_EVENT") == "push"
+            and not environment.get("ADDP_CI_BEFORE", "").strip("0")):
+        return True, "cannot exclude Manager frontend changes without the push base"
     if frontend:
         files = [path for path in files if path not in FRONTEND_OTHER_CI_FILES
                  and not private_backend_go(repository, base, head, path)]
@@ -2530,7 +2796,7 @@ def select_module(
         if not playwright and PLAYWRIGHT_INSTALLER in files:
             files.remove(PLAYWRIGHT_INSTALLER)
         if PLATFORM_WORKFLOW in files and (
-            frontend_workflow_unchanged(repository, base, head)
+            frontend_workflow_unchanged(repository, base, head, skip_archive=module_name not in {"console", "manager"})
             or not playwright and platform_browser_shell_only(repository, base, head)
         ):
             files.remove(PLATFORM_WORKFLOW)

@@ -99,7 +99,7 @@ class MonolithSiteTest(unittest.TestCase):
             self.assertIn("menu", usage)
             manual = (release / "README.md").read_text()
             for command in ("./addp wizard", "./addp iam-apply", "./addp diagnose --bundle",
-                            "./addp microservices --check", "./addp upgrade --site", "./addp restore --backup"):
+                            "./addp microservices --check", "./addp review-writes", "./addp upgrade --site", "./addp restore --backup"):
                 self.assertIn(command, manual)
             self.assertNotIn("常规微服务部署", manual)
             from urllib.parse import unquote
@@ -113,7 +113,7 @@ class MonolithSiteTest(unittest.TestCase):
             non_tty = subprocess.run([release / "addp", "menu"], input="5\ny\n", capture_output=True, text=True)
             self.assertNotEqual(non_tty.returncode, 0)
             self.assertIn("交互式终端", non_tty.stderr)
-            for action in ("menu", "version", "preflight", "upgrade", "restore", "wizard", "install", "add", "start", "microservices", "stop", "status",
+            for action in ("menu", "version", "preflight", "review-writes", "upgrade", "restore", "wizard", "install", "add", "start", "microservices", "stop", "status",
                            "diagnose", "extension", "iam-prepare", "iam-apply"):
                 with self.subTest(action=action):
                     result = subprocess.run([release / "addp", action, "--help"], capture_output=True, text=True)
@@ -663,6 +663,150 @@ class MonolithSiteTest(unittest.TestCase):
                     site.load_images(("core", "cdc"))
                 run.assert_not_called()
 
+    def test_review_existing_transfer_writes(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        site = self.site
+        client = AsyncMock()
+        tenant = "42"
+        principal = "77"
+
+        def task(key, mode="append", ns="schema"):
+            target = {"representation": "native", "data_type": "table",
+                      "parent_locator": f"addp://engine/8/path/t%2Feam?type={ns}",
+                      "name": "订单", "policy": {"apply_mode": mode}}
+            load = ({"mode": "incremental", "change_detection": {"type": "watermark"}}
+                    if mode == "upsert" else {"mode": "snapshot"})
+            return {"id": key, "tenant_id": 42, "created_by": 99, "config": {
+                "runtime": {"boundary": "bounded"}, "target": target, "load": load,
+                "source": {"private": "never-print-this"}}}
+
+        tasks = [task(1), task(2, "upsert", "database"), task(3, "replace"), task(4), task(5)]
+        tasks[3]["config"]["target"]["override_policy"] = "existing_table_append"
+        tasks[4]["config"]["target"]["parent_locator"] = "addp://engine/8/path/a/b?type=schema"
+        observed = []
+
+        async def get(url, params):
+            if url == "/api/v1/transfer/task-definitions":
+                self.assertEqual(params, {"page": 1, "page_size": 100, "runtime_boundary": "bounded"})
+                return {"page": 1, "page_size": 100, "total": len(tasks), "items": tasks}
+            self.assertEqual(url, "/api/v1/system/engines/8/access_grants")
+            self.assertEqual(params["recipient_id"], principal)
+            self.assertEqual(params["recipient_type"], "user")
+            self.assertEqual(params["effective_write"], "true")
+            target = json.loads(params["catalog_path"])
+            self.assertEqual(target["engine_id"], 8)
+            segments = target["segments"]
+            self.assertEqual(segments[1]["name"], "t/eam")
+            self.assertEqual(segments[1]["term"], "database" if len(observed) == 1 else "schema")
+            observed.append(len(segments))
+            if len(segments) == 3:
+                self.assertEqual(segments[2], {"kind": "table", "term": "table", "name": "订单"})
+            actions = [[], ["insert"], ["drop", "insert"], ["create"]][len(observed)-1]
+            rows = [{"recipient_id": principal, "recipient_type": "user", "catalog_path": target,
+                     "action": a, "inspection": {"account_id": principal, "catalog_path": target,
+                     "reason": "grant", "rule_covered": True, "sources": [
+                         {"action": a, "recipient_type": "department", "request_id": "sample"}]}}
+                    for a in actions]
+            return {"page": 1, "page_size": 100, "total": len(rows), "data": rows}
+
+        client.get.side_effect = get
+        report = asyncio.run(site.review_transfer_writes(client, tenant, principal))
+        self.assertTrue(report["needs_review"])
+        self.assertEqual(observed, [3, 3, 3, 2])
+        rows = report["tasks"]
+        self.assertEqual([r["missing"] for r in rows[:3]],
+                         [{"table": ["insert"]}, {"table": ["update"]}, {"parent": ["insert"]}])
+        self.assertEqual([r["status"] for r in rows[3:]], ["unknown", "unknown"])
+        self.assertNotIn("never-print-this", json.dumps(report))
+        self.assertFalse(client.post.called)
+
+        tasks[:] = [task(1)]
+        observed[:] = [3]
+        tasks[0]["config"]["target"]["parent_locator"] = "addp://engine/8/path/t%2Feam?type=database"
+        covered = asyncio.run(site.review_transfer_writes(client, tenant, principal))
+        self.assertFalse(covered["needs_review"])
+        self.assertEqual(covered["tasks"][0]["status"], "covered")
+
+    def test_review_incomplete_or_mismatched_evidence(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        site = self.site
+        client = AsyncMock()
+        task = {"id": 1, "tenant_id": 1, "config": {
+            "runtime": {"boundary": "bounded"}, "load": {"mode": "snapshot"},
+            "target": {"representation": "native", "data_type": "table", "name": "t",
+                       "parent_locator": "addp://engine/1/path/public?type=schema",
+                       "policy": {"apply_mode": "append"}}}}
+        page = {"total": 1, "page": 1, "page_size": 100, "items": [task]}
+        for observation in (RuntimeError(), {"total": 1, "page": 1, "page_size": 100, "data": []},
+                            {"total": 1, "page": 1, "page_size": 100, "data": [
+                                {"recipient_type": "user", "recipient_id": "999", "action": "insert", "inspection": {}}]}):
+            client.get.side_effect = [page, observation]
+            report = asyncio.run(site.review_transfer_writes(client, "1", "2"))
+            self.assertTrue(report["needs_review"])
+            self.assertEqual(report["tasks"][0]["status"], "unknown")
+        for first in (dict(page, total=2), dict(page, items=[dict(task, tenant_id=2)]),
+                      dict(page, total=2, items=[task, task])):
+            client.get.side_effect = [first]
+            with self.assertRaises(ValueError):
+                asyncio.run(site.review_transfer_writes(client, "1", "2"))
+        first = dict(page, total=101, items=[dict(task, id=i, config={}) for i in range(1, 101)])
+        client.get.side_effect = [first, dict(page, page=2, total=101, items=[dict(task, id=101, config={})])]
+        self.assertEqual(len(asyncio.run(site.review_transfer_writes(client, "1", "2"))["tasks"]), 101)
+
+    def test_review_uses_current_cli_tenant_without_injecting_secrets(self):
+        import asyncio
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock
+
+        args = SimpleNamespace(base_url="https://example.org/", tenant="2", principal="62")
+        refresh = AsyncMock(return_value="private-access-material")
+        resolve = AsyncMock(return_value=SimpleNamespace(
+            context_type="tenant", principal_type="user", tenant_id=3))
+        get = AsyncMock(return_value={"page": 1, "page_size": 100, "total": 0, "items": []})
+
+        class Client:
+            def __init__(self, *, base_url, user_token):
+                if base_url != "https://example.org" or user_token != refresh.return_value:
+                    raise ValueError
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                pass
+
+            async def get(self, *a, **kw):
+                return await get(*a, **kw)
+
+        modules = {"addp_common": MagicMock(), "addp_common.client": SimpleNamespace(BaseClient=Client),
+                   "addp_common.oauth": SimpleNamespace(refresh_access_token=refresh),
+                   "addp_common.auth": SimpleNamespace(resolve_authorization_context=resolve),
+                   "httpx": SimpleNamespace(HTTPError=OSError)}
+        out = io.StringIO()
+        with patch.dict(sys.modules, modules), contextlib.redirect_stdout(out):
+            for url in ("http://example.org", "https://user@example.org", "https://example.org/?secret=1"):
+                with self.assertRaises(SystemExit):
+                    asyncio.run(self.site.review_writes(SimpleNamespace(base_url=url, tenant="2", principal="62")))
+            refresh.assert_not_called()
+            with self.assertRaisesRegex(SystemExit, "指定租户"):
+                asyncio.run(self.site.review_writes(args))
+            get.assert_not_called()
+            resolve.return_value.tenant_id = 2
+            asyncio.run(self.site.review_writes(args))
+            refresh.assert_awaited_with("https://example.org")
+            resolve.assert_awaited_with("https://example.org", refresh.return_value)
+            self.assertEqual(json.loads(out.getvalue())["tasks"], [])
+            get.side_effect = OSError("private-access-material")
+            with self.assertRaisesRegex(SystemExit, "核对未完成") as err:
+                asyncio.run(self.site.review_writes(args))
+            self.assertNotIn(refresh.return_value, str(err.exception) + out.getvalue())
+
     def test_upgrade_requires_explicit_ancestor_and_matching_architecture(self):
         from unittest.mock import patch
         site = self.site
@@ -768,7 +912,22 @@ class MonolithSiteTest(unittest.TestCase):
             for item in (".env", ".env.example"):
                 self.assertEqual((site.STATE / item).read_bytes(), keep)
 
-    def test_upgrade_inference_only_accepts_the_audited_template_pair(self):
+    def test_upgrade_optional_defaults_do_not_provision_inference(self):
+        site = self.site
+        previous = "5a03d775df3d389d6cc5f442d93b25206c543d9d709413f9b0ed071836a4cef4"
+        current = "0213b5fb7ef6e5916435193b88e91c85a647701cfd0c68c2872e5305bec5f504"
+        inference = "b6241dcf5615d8472bf9a203f6685d4e2972f15054abc9337d390ce11bc37370"
+        clarified = "c41d7afc6cff78190e4258bef2dd77cc6719ca8dd2f7efb77451ada8783317ac"
+        for pair, expected in [((previous, current), "optional_defaults"), ((inference, previous), "inference"),
+                               ((previous, clarified), "optional_defaults"), ((current, clarified), "optional_defaults")]:
+            with self.subTest(pair=pair), patch.object(site, "template_fingerprint", side_effect=pair):
+                self.assertEqual(site.runtime_transition(Path("old"), {}), expected)
+        for pair in [(current, previous), (inference, current), (previous, "unknown"), (clarified, previous),
+                     (clarified, current), (inference, clarified), ("unknown", clarified), (current, "unknown")]:
+            with patch.object(site, "template_fingerprint", side_effect=pair), self.assertRaisesRegex(SystemExit, "未核准"):
+                site.runtime_transition(Path("old"), {})
+
+    def test_upgrade_rejects_unaudited_runtime_templates(self):
         from contextlib import chdir
         site = self.site
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
@@ -778,13 +937,17 @@ class MonolithSiteTest(unittest.TestCase):
                 Path(name).write_text("unchanged")
                 (old / name).write_text("unchanged")
             sums = {k: site.digest(old / k) for k in site.RUNTIME_TEMPLATES}
-            self.assertFalse(site.inference_transition(old, sums))
+            self.assertFalse(site.runtime_transition(old, sums))
+            Path(".env.example").write_text("unchanged\n# unexpected comment\n")
+            with self.assertRaisesRegex(SystemExit, "未核准"):
+                site.runtime_transition(old, sums)
+            Path(".env.example").write_text("unchanged")
             Path("docker-compose.yml").write_text("unexpected")
             with self.assertRaisesRegex(SystemExit, "未核准"):
-                site.inference_transition(old, sums)
+                site.runtime_transition(old, sums)
             (old / "docker-compose.yml").write_text("unexpected")
             with self.assertRaisesRegex(SystemExit, "原站点文件变化"):
-                site.inference_transition(old, sums)
+                site.runtime_transition(old, sums)
 
     def test_upgrade_inference_preserves_site_settings_and_optional_services(self):
         site = self.site
@@ -1557,7 +1720,8 @@ class BuildRegistrationTest(unittest.TestCase):
             '\t@[ "$${PLATFORM_FORMAT_DOCS:-}" = unaffected ] || $(MAKE) test-format-documentation\n'
             "\t@$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1\n"
             "\t@$(MAKE) test-execution-fixtures\n\t@$(MAKE) test-projection-store-ownership\n\n"
-            "test-online-runner: test-redis-core-online-runner test-notebook-storage-online-runner test-online-registration-unit\n\n"
+            "test-online-runner: test-online-core-runner test-raster-online-runner\n"
+            "test-online-core-runner: test-redis-core-online-runner test-notebook-storage-online-runner test-online-registration-unit\n\n"
             "test-execution-fixtures:\n"
             "\t@python3 scripts/test/schema-ownership-gates_test.py ExecutionFixtureGateTest\n"
             "\t@bash scripts/test/check-execution-test-fixtures.sh\n\n"
@@ -1598,7 +1762,7 @@ class BuildRegistrationTest(unittest.TestCase):
             "      cdc_jvm: ${{ steps.go_workspace.outputs.cdc }}\n"
             "    steps:\n"
             "      - uses: actions/checkout@sha\n"
-            "        with:\n          fetch-depth: 0\n"
+            "        with:\n          fetch-depth: ${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 2 || 0 }}\n"
             "      - name: Select platform scope\n"
             "        id: scope\n"
             "        env:\n"
@@ -1654,6 +1818,8 @@ class BuildRegistrationTest(unittest.TestCase):
         self._write(
             ".github/workflows/release-and-t2-gates.yml",
             "jobs:\n"
+            "  selection:\n    steps:\n"
+            "      - uses: actions/checkout@sha\n        with:\n          fetch-depth: ${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 2 || 0 }}\n"
             "  cli-release-eligibility:\n"
             "    permissions:\n      actions: read\n"
             "    steps:\n"
@@ -1989,6 +2155,18 @@ class BuildRegistrationTest(unittest.TestCase):
                 workflow.write_text(original.replace(old, new, 1))
                 self.assertIn(error, MODULE.validate_registration(self.repository))
 
+    def test_selection_checkout_depth_is_limited_to_pr_merges(self):
+        for filename, job in (("platform-ci", "platform-build-scope"), ("release-and-t2-gates", "selection")):
+            workflow = self.repository / f".github/workflows/{filename}.yml"
+            original = workflow.read_text()
+            prefix, rest = original.split(f"  {job}:\n", 1)
+            for depth in ("&& 1 || 0", "&& 2 || 2", "&& 0 || 0"):
+                with self.subTest(job=job, depth=depth):
+                    workflow.write_text(prefix + f"  {job}:\n" + rest.replace("&& 2 || 0", depth, 1))
+                    self.assertTrue(any("selection must fetch both PR merge parents" in error
+                                        for error in MODULE.validate_registration(self.repository)))
+            workflow.write_text(original)
+
     def test_platform_checkout_and_image_selection_precede_preflight(self):
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         original = workflow.read_text()
@@ -2160,7 +2338,7 @@ python3() {
     def test_platform_must_select_each_shared_online_owner(self) -> None:
         makefile = self.repository / "Makefile"
         original = makefile.read_text()
-        for owner in ("test-redis-core-online-runner", "test-notebook-storage-online-runner",
+        for owner in ("test-online-core-runner", "test-raster-online-runner", "test-redis-core-online-runner", "test-notebook-storage-online-runner",
                       "test-online-registration-unit"):
             with self.subTest(owner=owner):
                 makefile.write_text(original.replace(f" {owner}", ""))

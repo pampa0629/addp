@@ -763,6 +763,10 @@ func (s *QueryServiceService) ListServices(tenantID uint, offset int, limit int,
 
 	dtos := make([]models.QueryServiceDTO, len(services))
 	for i, svc := range services {
+		if svc.AccessOnly {
+			dtos[i] = models.QueryServiceDTO{ID: svc.ID, ServiceName: svc.ServiceName, Title: svc.Title, Status: svc.Status}
+			continue
+		}
 		dtos[i] = *s.convertToDTO(&svc)
 	}
 
@@ -1016,9 +1020,11 @@ func (s *QueryServiceService) convertToDTO(service *models.QueryService) *models
 		Status:       service.Status,
 		ErrorMessage: service.ErrorMessage,
 
-		CreatedBy: service.CreatedBy,
-		CreatedAt: service.CreatedAt,
-		UpdatedAt: service.UpdatedAt,
+		CreatedBy:         service.CreatedBy,
+		OwnerMembershipID: service.OwnerMembershipID,
+		CanManage:         true,
+		CreatedAt:         service.CreatedAt,
+		UpdatedAt:         service.UpdatedAt,
 	}
 	dto.NamedParameters = append([]models.QueryServiceNamedParameter{}, service.GetNamedParameters()...)
 	dto.OutputContract = &models.QueryServiceOutputContract{Table: service.GetTableInfo()}
@@ -1061,44 +1067,4 @@ func (s *QueryServiceService) buildEndpoints(service *models.QueryService) map[s
 	}
 
 	return endpoints
-}
-
-// RunLineagePublisher replays owner facts after startup and retries failed delivery.
-// Meta owns the idempotent projection; Service owns names and published revisions.
-func (s *QueryServiceService) RunLineagePublisher(ctx context.Context, interval time.Duration) {
-	if s.metaClient == nil {
-		return
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		if err := s.replayLineagePublications(ctx); err != nil && ctx.Err() == nil {
-			logger.L().Warn("Service lineage publication replay failed", "error", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
-func (s *QueryServiceService) replayLineagePublications(ctx context.Context) error {
-	var afterID uint
-	var failures []error
-	for {
-		rows, err := s.repo.ListLineagePublications(ctx, afterID, 100)
-		if err != nil {
-			return errors.Join(append(failures, err)...)
-		}
-		for i := range rows {
-			if err := s.recordLineagePublication(ctx, &rows[i]); err != nil {
-				failures = append(failures, fmt.Errorf("service %d: %w", rows[i].ID, err))
-			}
-			afterID = rows[i].ID
-		}
-		if len(rows) < 100 {
-			return errors.Join(failures...)
-		}
-	}
 }

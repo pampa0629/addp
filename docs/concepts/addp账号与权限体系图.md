@@ -6,29 +6,13 @@
 
 ## 一、目标
 
-本文为 ADDP IAM（Identity and Access Management，身份与访问管理）体系建立概念共识，覆盖：
-
-1. 没有外部 IdP 时，ADDP 自有账号、认证和授权闭环；
-2. 存在外部 IdP 时，ADDP 与企业身份体系联合；
-3. 浏览器 SSO、CLI、Device Flow 和后续非浏览器登录方式；
-4. 租户内细粒度角色和功能权限；
-5. 多级部门、跨部门项目组和数据资源权限。
-
-本文只回答“有哪些稳定概念、事实归谁、边界如何划分”，不回答数据库表、API、协议库或产品选型。
+本文界定 ADDP IAM 的身份、事实归属和权限边界，涵盖自有账号与外部 IdP 联合、浏览器 SSO、CLI、Device Flow 等非浏览器登录，以及租户内角色、部门、项目组和资源授权。数据库、API 及选型沿[配套规范](#十四规范与后续专题)。
 
 ## 二、当前事实与后续边界
 
-当前 ADDP 已完成 IAM 核心主路径切换：
+System 统一维护 Principal、User、Service Principal、Tenant Membership、Role、Permission 与 Role Assignment。Web、CLI、服务及外部 Agent 共用 opaque Token Family 和 `addp.auth_context/v1`。业务模块经共享中间件取得上下文，继续核租户、Scope 与资源。OAuth Scope 只能收窄 Role Permission。内置角色用单一 Manifest。
 
-- System 以 Principal、User、Service Principal、Tenant Membership、Role、Permission 和 Role Assignment 作为唯一 IAM 事实；
-- 平台系统管理员、安全管理员和审计管理员三个 Role 替代旧全权账号，角色互斥且不存在 `super_admin` 兼容判断；
-- Web、CLI、Service Principal 和外部 Agent 使用统一 opaque Token Family 与 `addp.auth_context/v1`；
-- 业务模块通过共享中间件消费 System AuthContext，并继续执行 Tenant、Scope 和资源级校验；
-- OAuth Scope 只能缩小能力，不能提升 Role Permission；
-- Permission 由业务 owner 声明并在发布期聚合，内置 Role 使用单一 Manifest；
-- Tenant 与 Department、Project Group 已分离，Platform Context 与 Tenant Context 互斥。
-
-尚未完成的后续能力不改变上述概念：
+当前覆盖与缺口如下。
 
 - owner Resource Grant / Policy、Explicit Deny 和 Asset 跨服务履约已以 Workbench Data Application 形成第一条统一运行时；其他 owner 必须复用同一 ResourceAccessRule 与可恢复履约语义，不得新增软授权或中央 ACL；
 - 外部 IdP 登录、账号供应、属性同步和单点退出尚未启用；
@@ -36,18 +20,10 @@
 
 ## 三、核心决策
 
-本体系确定以下稳定决策：
-
-1. **ADDP 始终保留自己的内部用户身份。** 外部 IdP 负责证明“你是谁”，不能成为 ADDP 租户、权限和数据授权的直接事实源。
-2. **System 是 ADDP 的唯一 IAM 权威。** 是否未来拆成独立部署不改变逻辑事实源，也不建立第二套用户、角色或会话。
-3. **采用全局 User + Tenant Membership。** 同一个内部 User 可以加入多个 Tenant，但一次业务会话只能选择一个当前 Tenant；平台管理会话属于 Platform Realm，不与 Tenant 权限混用。
-4. **身份、登录账号和认证方式分离。** 一个 ADDP User 可以绑定本地账号、一个或多个外部身份以及多种认证方式。
-5. **认证与授权分离。** 登录成功只产生已认证主体；能否执行操作还要经过角色、权限、资源策略、上下文条件和审批判断。
-6. **功能权限以 RBAC 为主，数据权限使用 RBAC + 关系/属性策略。** 不把部门名、项目名或数据路径编码进角色名称。
-7. **部门和项目组是授权主体集合，不是角色。** 部门表达稳定组织归属，项目组表达跨部门协作。
-8. **平台管理权不自动等于租户数据访问权。** 平台管理员默认只管理平台和 Tenant 生命周期；跨租户统计必须通过独立的聚合数据权限访问，租户业务明细只能通过显式 Tenant 授权或受审计的紧急访问获得。
-9. **资源 owner 持有资源和细粒度授权事实。** System 提供身份、组织、角色和通用授权事实，不建立复制所有业务资源的中央 ACL 大表。
-10. **默认拒绝，显式授权，拒绝优先。** Scope、角色和组织关系都只能在 Tenant 边界内增加候选允许，不能绕过 owner 的资源校验。
+- **身份**　保留内部全局 User。账号、外部身份与认证方式可多重绑定，外部 IdP 只证明身份。System 是唯一 IAM 权威，独立部署也不另建用户、角色或会话。
+- **作用域**　全局 User 可有多个 Tenant Membership，一次业务会话仅选一个 Tenant，与 Platform Realm 互斥。部门和项目组是授权主体集合，不是角色。
+- **授权**　登录只确认主体。功能用 RBAC，数据结合关系和属性策略，另核上下文和审批。禁把部门名、项目名或路径编码进角色。平台管理权不含租户业务数据，例外见[安全与治理](#十安全与治理原则)。
+- **裁决**　System 提供通用授权事实，资源与细粒度授权归 Owner，禁集中复制 ACL。默认拒绝、显式授权、Deny 优先。角色与组织关系只在租户边界内提供候选，不能绕过 Owner。
 
 ## 四、统一概念模型
 
@@ -195,12 +171,7 @@ Permission 是稳定、最小的功能动作，例如“查看用户”“创建
 
 ### 6.2 Role
 
-Role 是 Permission 的命名集合。当前体系允许：
-
-- ADDP 内置平台角色；
-- ADDP 内置 Tenant 角色；
-- Tenant 基于稳定 Permission 创建自定义角色；
-- owner 模块提供领域 Permission，但不各自建立用户和角色体系。
+Role 是 Permission 的命名集合，分内置平台角色、内置 Tenant 角色和基于稳定 Permission 的 Tenant 自定义角色。Owner 只定义领域 Permission，不在启动时注册，不自建用户或角色体系。
 
 Role Assignment 只包含 Platform 或 Tenant Scope：平台角色服务平台治理，租户角色控制当前租户的功能入口与 API。Department、Project Group 及其账号成员关系继续由组织管理维护，用于组织归属与资源授权接收方，不参与角色分配。具体业务资源范围由 owner 的 Resource Grant / Policy、责任或管理委派表达，不进入 System Role Assignment。`tenant_admin` 不应继续作为同时表达身份类别和全部权限的永久字段。
 
@@ -370,7 +341,7 @@ ADDP 应支持两类来源，但最终生成同一种内部 User：
 - 本地管理员创建或邀请；
 - 外部 IdP 首次登录即时供应，或通过目录同步预先供应。
 
-是否允许即时供应、默认进入哪个 Tenant/Department、是否自动分配 Role，必须由 Tenant 策略决定。
+外部身份支持管理员预配及策略控制的即时供应，默认不开即时供应。是否允许、默认 Tenant／Department 和自动分配 Role 均由 Tenant 策略决定。
 
 ### 9.2 属性权威
 
@@ -440,16 +411,12 @@ System IAM 负责统一身份和通用授权事实，但不承载所有业务资
 
 ## 十三、已确认的概念决策
 
-1. **User 与 Tenant 的关系**：采用全局 User + Tenant Membership；一次业务会话只选择一个当前 Tenant，平台管理会话与 Tenant 业务会话互斥。
-2. **正规模式平台最高管理权限**：以平台系统管理员、平台安全管理员和平台审计管理员三员分立替代永久 `super_admin`，角色互斥且不存在全权合并角色。
-3. **平台管理员的数据权限**：默认无 Tenant 业务数据权限；聚合统计通过独立 Statistics Permission 访问，业务明细只能通过显式 Tenant 授权或 Break-glass Grant 访问。
-4. **Department 成员关系**：一个主部门、多个附加部门，父子部门授权默认不继承，策略可显式包含子部门。
-5. **Project Group 边界**：严格限制在单 Tenant，第一阶段不支持嵌套。
-6. **Tenant 自定义角色**：允许基于 ADDP 稳定 Permission 组合自定义 Role，但不允许创造任意 Permission 字符串。
-7. **Permission 所有权**：业务 Permission 由对应 owner 模块定义，通过唯一发布期聚合生成 System 运行时目录；System 不拥有业务实现语义，模块也不在启动时动态注册 Permission。
-8. **资源显式 Deny**：支持并优先于 Allow，用于密级数据和例外隔离。
-9. **外部身份供应**：同时保留管理员预配和策略控制的即时供应，不默认开启即时供应。
-10. **Service Principal**：纳入同一 IAM 主体模型，但与 User、OAuth Client、API Consumer 严格分离；API Consumer 不属于 Principal 体系，只表达对已发布数据面 API 的外部机器调用方。
+| 查阅事项 | 决策与正文 |
+| --- | --- |
+| 身份与治理 | [全局用户与单租户会话](#三核心决策)、[标准模式三员互斥](#64-平台三员分立)、[跨租户统计](#75-跨租户全局统计)与[明细访问](#十安全与治理原则) |
+| 组织 | [主部门、附加部门及显式继承](#51-department)、[单租户非嵌套项目组](#52-project-group) |
+| 权限 | [Owner 声明与发布聚合](#61-permission)、[租户自定义角色](#62-role)、[密级与例外隔离的显式 Deny](#74-统一判定原则) |
+| 外部接入 | [供应方式](#91-账号供应)。Service Principal 与 User、OAuth Client 分离。API Consumer 仅表示已发布数据面 API 的外部机器调用方，不属于 Principal。 |
 
 ## 十四、规范与后续专题
 

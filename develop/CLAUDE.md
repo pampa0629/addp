@@ -165,7 +165,7 @@ ES DSL 查询沿用普通 query 执行及 TaskProvider 契约主路径；`POST /
 
 #### 读取计划与保护范围
 
-Iceberg 单表 `WHERE` 以表 UUID 和原生字段 ID 冻结行选择依赖。按[读取委托与保护](../docs/spec/addp数据安全与隐私保护实现规范.md#102-develop-当次原值结果与脱敏历史)核对过滤字段、操作符和类型化条件。恢复、运行时分页或结果回读缺少证明时拒绝，禁止忽略条件执行。
+Iceberg 单表 `WHERE` 按源字段首次出现顺序分组，以表 UUID 和原生字段 ID 冻结每个行选择依赖。多字段条件只支持平铺 `AND`。逐页核对 `applied_groups` 的字段 ID、顺序及每组操作符，空页也须核验。按[读取委托与保护](../docs/spec/addp数据安全与隐私保护实现规范.md#102-develop-当次原值结果与脱敏历史)核对过滤字段、操作符和类型化条件。恢复、运行时分页或结果回读缺少证明时拒绝，禁止忽略条件执行。
 
 需要读取／输出来源判断时，Develop 只消费同一 `PreparedQuery` 的 `ReadSet()` 与 `OutputLineage()`，使用独立 `query` 动作，在结果写 execution metadata 或返回 Workbench／Notebook Kernel 前完成保护。不自行解析查询或按同名结果列猜来源；纳管匹配、实时结构校验、direct／derived／opaque 边界及 Provider 支持范围统一见[Owner 本地执行契约](../docs/spec/addp数据安全与隐私保护实现规范.md#十owner-本地执行契约)。
 
@@ -207,6 +207,8 @@ Backend 与查询执行进程共用的数据库连接必须使用 `common/logger
 Trino 模板与即时查询共用来源诊断。来源 JDBC 账号被拒绝、来源连接失败返回 502，来源关系未通过普通表检查或查询类型不匹配返回 422。仅识别受控 JDBC 标记和协调器明确的错误码。表不可见不能推断缺权，当前用户读取授权拒绝仍返回 403。执行后的错误使用同一组受控原因，不向用户返回 JDBC 原文。
 
 Trino 即时查询在创建执行前，若协调器明确报告等待结束时活跃 Worker 为零，则提交接口返回 HTTP 503 和 `trino_no_available_worker`。工作台在原结果面板显示本地化提示。协调器原始错误只在内部用于识别情况。
+
+排查 Trino 联查耗时可在 Develop 日志中查 `trino.statement`。来源冻结（`freeze`）在创建执行前，按可用的请求追踪 ID 定位。执行前复验（`validate`）和查询（`execute`）按 `execution_id` 定位。各阶段收到标准格式的 `trino_query_id` 时，可用它对照协调器的等待和运行时间。`duration_ms` 计入协议往返、分页和回调核对，不能再叠加协调器耗时。`trino.authorization` 单列读取前（`before_read`）和交付前（`before_delivery`）的核权时间。`success` 仅表示本阶段成功，交付结果以最终执行状态为准。这两类事件均不记录 SQL、结果、凭据或错误正文。
 
 ### 固定目标写入契约
 

@@ -47,7 +47,7 @@ class QualityOnlineRegistrationTest(unittest.TestCase):
             original = path.read_text()
             with self.subTest(fragment=fragment):
                 if relative == 'Makefile':
-                    changed = re.sub(rf'(?m)^(test-online-runner:[^\n]*?)\b{re.escape(fragment)}\b',
+                    changed = re.sub(rf'(?m)^(test-online-core-runner:[^\n]*?)\b{re.escape(fragment)}\b',
                                      r'\1removed', original, count=1)
                 else:
                     changed = original.replace(fragment, "removed")

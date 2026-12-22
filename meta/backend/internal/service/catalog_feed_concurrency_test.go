@@ -202,11 +202,14 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 	explicit := database.IsOceanBase(first)
 	type traceKey struct{}
 	type trace struct {
-		synchronize           func()
-		wait, first, returned time.Time
-		locks                 []string
-		batches               int
-		err                   error
+		synchronize            func()
+		wait, first, returned  time.Time
+		locks                  []string
+		batches                int
+		itemStart, updateStart time.Time
+		locking                time.Duration
+		updateTimes            []time.Duration
+		err                    error
 	}
 	for _, pool := range []*gorm.DB{first, second} {
 		if explicit {
@@ -220,6 +223,11 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 				return tr
 			}
 			must(queries.Before("gorm:query").Register(begin, func(tx *gorm.DB) {
+				_, item := tx.Statement.Model.(*models.MetaItem)
+				_, locked := tx.Statement.Clauses["FOR"]
+				if tr, ok := tx.Statement.Context.Value(traceKey{}).(*trace); ok && item && locked {
+					tr.itemStart = time.Now()
+				}
 				if tr := counter(tx); tr != nil {
 					if len(tr.locks) == 0 {
 						if tr.synchronize != nil {
@@ -232,6 +240,10 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 			}))
 			defer queries.Remove(begin)
 			must(queries.After("gorm:query").Register(end, func(tx *gorm.DB) {
+				if tr, ok := tx.Statement.Context.Value(traceKey{}).(*trace); ok && !tr.itemStart.IsZero() {
+					tr.locking += time.Since(tr.itemStart)
+					tr.itemStart = time.Time{}
+				}
 				if tr := counter(tx); tr != nil && tx.Error != nil {
 					tr.err = tx.Error
 					tr.returned = time.Now()
@@ -255,6 +267,7 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 						tr.wait = tr.first
 					}
 				}
+				tr.updateStart = time.Now()
 				tr.batches++
 			}
 		}))
@@ -263,9 +276,12 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 			if _, ok := tx.Statement.Model.(*models.MetaItem); !ok {
 				return
 			}
-			if tr, ok := tx.Statement.Context.Value(traceKey{}).(*trace); ok && tr.batches == 1 {
-				tr.returned = time.Now()
-				tr.err = tx.Error
+			if tr, ok := tx.Statement.Context.Value(traceKey{}).(*trace); ok {
+				tr.updateTimes = append(tr.updateTimes, time.Since(tr.updateStart))
+				if tr.batches == 1 {
+					tr.returned = time.Now()
+					tr.err = tx.Error
+				}
 			}
 		}))
 		defer updates.Remove(after)
@@ -399,23 +415,51 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 	retryCtx, finishRetry := context.WithTimeout(t.Context(), 40*time.Second)
 	defer finishRetry()
 	release := make(chan struct{})
-	completed := make(chan error, 2)
-	for _, db := range []*gorm.DB{first, second} {
+	type sample struct {
+		trace
+		side          int
+		start, finish time.Time
+		result        error
+	}
+	samples := make(chan sample, 2)
+	run := func(ctx context.Context, db *gorm.DB, writer, scope int, sync func()) {
+		r := sample{side: writer}
+		r.synchronize = sync
+		r.result = db.WithContext(ctx).Connection(func(conn *gorm.DB) error {
+			if err := databasetest.LogLockWait(t, conn); err != nil {
+				return err
+			}
+			r.start = time.Now()
+			err := measured(ctx, conn.Session(&gorm.Session{NewDB: true}), scope, &r.trace)
+			r.finish = time.Now()
+			return err
+		})
+		samples <- r
+	}
+	for writer, db := range []*gorm.DB{first, second} {
 		go func() {
 			<-release
-			completed <- db.WithContext(retryCtx).Connection(func(conn *gorm.DB) error {
-				if err := databasetest.LogLockWait(t, conn); err != nil {
-					return err
-				}
-				return scan(retryCtx, conn.Session(&gorm.Session{NewDB: true}), a.side)
-			})
+			run(retryCtx, db, writer, a.side, nil)
 		}()
 	}
 	start = time.Now()
 	close(release)
-	one, two := <-completed, <-completed
-	must(one)
-	must(two)
+	one, two := <-samples, <-samples
+	if explicit {
+		for _, r := range []sample{one, two} {
+			t.Logf("same scope=%d writer=%d item_lock_sql=%v updates=%v total=%v result=%v", a.side, r.side, r.locking, r.updateTimes, r.finish.Sub(r.start), r.result)
+		}
+	}
+	if one.result != nil || two.result != nil {
+		// Never infer a rollback from a client timeout. Check the visible
+		// inventory and both counters on the observer after both calls return.
+		var deleted int
+		must(observer.Raw("SELECT COUNT(*) FROM meta.meta_item WHERE tenant_id=? AND node_id=? AND deleted_at IS NOT NULL", tenant, roots[a.side].ID).Row().Scan(&deleted))
+		done[a.side] = deleted == size
+		t.Logf("same scope=%d deleted=%d after both calls", a.side, deleted)
+		verify(done)
+		t.Fatalf("concurrent reconciliation failed: %v / %v", one.result, two.result)
+	}
 	t.Logf("two concurrent reconciliations of %d items completed in %v", size, time.Since(start))
 	verify([2]bool{true, true})
 	must(scan(retryCtx, second, b.side))
@@ -428,31 +472,10 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 	seed()
 	batchCtx, stop := context.WithTimeout(t.Context(), 70*time.Second)
 	defer stop()
-	type sample struct {
-		trace
-		side          int
-		start, finish time.Time
-		result        error
-	}
-	samples := make(chan sample, 2)
 	atUpdate := make(chan struct{}, 2)
 	gate := make(chan struct{})
 	for side, db := range []*gorm.DB{first, second} {
-		go func() {
-			var r sample
-			r.side = side
-			r.synchronize = func() { atUpdate <- struct{}{}; <-gate }
-			r.result = db.WithContext(batchCtx).Connection(func(conn *gorm.DB) error {
-				if err := databasetest.LogLockWait(t, conn); err != nil {
-					return err
-				}
-				r.start = time.Now()
-				err := measured(batchCtx, conn.Session(&gorm.Session{NewDB: true}), side, &r.trace)
-				r.finish = time.Now()
-				return err
-			})
-			samples <- r
-		}()
+		go run(batchCtx, db, side, side, func() { atUpdate <- struct{}{}; <-gate })
 	}
 	for range 2 {
 		select {
@@ -470,6 +493,9 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 	}
 	close(gate)
 	for _, r := range []sample{<-samples, <-samples} {
+		if explicit {
+			t.Logf("disjoint scope=%d item_lock_sql=%v updates=%v result=%v", r.side, r.locking, r.updateTimes, r.result)
+		}
 		must(r.result)
 		if explicit && strings.Join(r.locks, ",") != "authorization_basis_revisions,catalog_feed_position" {
 			t.Fatalf("unexpected lock order: %v", r.locks)

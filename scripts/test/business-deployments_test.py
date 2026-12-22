@@ -955,11 +955,9 @@ class DiscoveryTests(unittest.TestCase):
         class MultipleSource(Source):
             def __call__(self, *args):
                 if len(args) > 2 and args[2] == 'inspect':
-                    value = copy.deepcopy(self.container)
-                    value['id'] = args[-1]
-                    if args[-1] == 'c'*64:
-                        value['service'] = 'redis'
-                    return json.dumps(value)
+                    self.commands.append(args)
+                    return '\n'.join(json.dumps(dict(self.container, id=cid,
+                        service='redis' if cid == 'c'*64 else 'postgres')) for cid in args[7:])
                 return super().__call__(*args)
         source = MultipleSource()
         source.ids = '\n'.join(letter*64 for letter in ('c', 'b', 'a'))
@@ -967,6 +965,34 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual([s['service'] for s in values], ['postgres', 'redis'])
         self.assertEqual([c['container_id'] for c in values[0]['containers']], ['a'*64, 'b'*64])
         self.assertEqual(len(values[1]['containers']), 1)
+
+        self.assertEqual([args[7:] for args in source.commands if args[2:3] == ('inspect',)],
+                         [tuple(ch*64 for ch in 'abc')]*2)
+
+    def test_batched_inspect_binds_every_reply_on_both_passes(self):
+        class Batch(Source):
+            def __init__(self, corrupt):
+                super().__init__()
+                self.ids = '\n'.join(f'{i:064x}' for i in range(1, 11))
+                self.corrupt = corrupt
+                self.sizes = []
+
+            def __call__(self, *args):
+                if args[2:3] != ('inspect',):
+                    return super().__call__(*args)
+                ids = args[7:]
+                self.sizes.append(len(ids))
+                if len(self.sizes) == 4:
+                    ids = self.corrupt(ids)
+                return '\n'.join(json.dumps(dict(self.container, id=cid)) for cid in ids)
+
+        source = Batch(lambda ids: ids)
+        self.assertEqual(len(self.discover(source)['services'][0]['containers']), 10)
+        self.assertEqual(source.sizes, [8, 2, 8, 2])
+        for corrupt in (lambda ids: ids[:-1], lambda ids: ids + ids[:1],
+                        lambda ids: ids[::-1], lambda ids: ids[:1]*2):
+            with self.assertRaises(ValueError):
+                self.discover(Batch(corrupt))
 
     def test_publication_is_private_and_scope_isolation_is_preserved(self):
         with tempfile.TemporaryDirectory() as tmp:

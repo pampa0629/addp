@@ -22,7 +22,7 @@ const ConsumerQueryIntentHeader = "X-ADDP-Query-Intent"
 
 type consumerQueryServiceRepository interface {
 	ListConsumerServices(filter models.ConsumerServiceListFilter) ([]models.QueryService, int64, error)
-	GetConsumerServiceByID(tenantID, serviceID uint) (*models.QueryService, error)
+	GetConsumerServiceByID(tenantID, serviceID uint, actor models.ServiceActor) (*models.QueryService, error)
 	MigrateInvalidQueryServiceConsumerContracts(validate func(*models.QueryService) error) (int64, error)
 }
 
@@ -65,8 +65,8 @@ func (s *ConsumerCatalogService) ListQueryServices(ctx context.Context, filter m
 	return result, total, nil
 }
 
-func (s *ConsumerCatalogService) GetQueryService(ctx context.Context, tenantID, serviceID uint) (*models.ConsumerDescriptor, error) {
-	service, err := s.repo.GetConsumerServiceByID(tenantID, serviceID)
+func (s *ConsumerCatalogService) GetQueryService(ctx context.Context, tenantID, serviceID uint, actor models.ServiceActor) (*models.ConsumerDescriptor, error) {
+	service, err := s.repo.GetConsumerServiceByID(tenantID, serviceID, actor)
 	if err != nil {
 		return nil, err
 	}

@@ -16,7 +16,15 @@ System、Gateway、Meta、Manager、Asset、Catalog、Develop、Graph、Model、
 
 ## Worker 运行时
 
-ADDP 的 execution worker 是执行 owner 的运行时角色。Quality、Meta、Security 和 Transfer bounded 使用各模块附属的独立 Worker 进程，Transfer continuous 使用专用长期运行时 Worker；Develop query/workflow/script、Manager bounded、Orchestrator orchestration 与 Model logical table materialization 使用各自 Backend 内嵌的有界执行监督器。Manager 当前的受管快显任务由 Manager Backend 持有领域 execution 并把重型计算委托给独立专业 Workflow Runtime；`pptx_pdf_generation` 唯一调用 Document Workflow `document_to_pdf`，LibreOffice 不进入 Manager 进程。PostgreSQL/PostGIS 原生 MVT、MySQL/Oracle 临时 FlatGeobuf 到 GeoPython PMTiles、文件或对象到 GeoPython PMTiles，以及矢量物化视图仍按各自既有唯一执行路线运行。Manager 受管当前结果任务不启动 owner scheduler；Embedding 的逐 item 调度器独立保留。后续若统一引入 Manager Worker，必须整体迁移对应任务类型的 execution owner，不保留 Backend 与 Worker 双轨。
+执行 Worker 是 Owner 的运行角色。同一任务类型只走一条正式路线。
+
+| 运行位置 | 任务 |
+| --- | --- |
+| 模块独立 Worker | Quality `quality_plan`、Meta `scan`、Security `sensitive_data_discovery`、Transfer bounded |
+| Backend 内嵌有界监督器 | Develop query/workflow/script、Manager bounded、Orchestrator orchestration、Model logical table materialization |
+| 专用长驻 Worker | Transfer continuous |
+
+Manager Backend 持有受管快显 execution，重计算委托专业 Workflow Runtime。`pptx_pdf_generation` 只调 Document Workflow `document_to_pdf`，不内嵌 LibreOffice。PostgreSQL/PostGIS 原生 MVT、MySQL/Oracle 临时 FlatGeobuf 到 GeoPython PMTiles、文件或对象到 GeoPython PMTiles 及矢量物化视图各走原路线。若改用 Manager Worker，须整体迁移相应任务的执行归属。
 
 ### 模块启动与引擎可用性边界
 
@@ -99,7 +107,7 @@ graph TB
 - **Manager 受管结果调度边界**: 瓦片缓存、矢量物化视图等受管当前结果任务均为 `supports_schedule=false`，不由 Manager 自身定时调度；周期性刷新由 Orchestrator 显式携带本次覆盖确认触发。Embedding 的逐 item owner scheduler 独立保留。
 - **执行记录**: 各模块执行状态统一写入 `common.task_executions`。
 - **角色边界**: owner scheduler 负责创建和投递 execution，execution worker 负责真实运行体与终态，Monitor dispatcher 只消费通知 outbox；固定 cleanup、collector 和 heartbeat 属于 maintenance loop，不应统称 worker。
-- **单一路线**: 同一 task type 只能有一条正式执行路线。Quality `quality_plan`、Meta scan、Security `sensitive_data_discovery` 和 Transfer bounded 的正式路线是独立 Worker + PostgreSQL claim；Develop query/workflow/script、Manager bounded、Orchestrator orchestration 与 Model logical table materialization 的正式路线是 Backend 内嵌 Supervisor + PostgreSQL claim，不保留请求外 goroutine 或独立 Worker 双轨。
+- **领取**　[独立 Worker 和内嵌监督器](#worker-运行时)执行有界任务均用 PostgreSQL claim，禁止请求外 goroutine 或进程双轨。
 - **结果状态**: Manager 瓦片缓存结果状态写入 `manager.vector_tile_cache`，矢量物化视图结果状态写入 `manager.vector_materialized_view`，不由 execution 替代。
 - **未来切换条件**: 当 Manager API 响应因后台生成受影响、临时材料与 GeoPython 调用需要独立资源隔离，或需要多个执行器并行消费同一类任务时，对应任务类型应切换到唯一的 Manager Worker 或 GIS 执行引擎运行时。
 

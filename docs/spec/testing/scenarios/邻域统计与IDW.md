@@ -2,7 +2,7 @@
 
 [返回测试与验收总入口](../../addp测试与验收规范.md) · [返回空间成果场景](Manager与空间成果.md) · [T4 Online 通用准入](../T4-Online验收规范.md)
 
-本页只保留各专项的验收结论、独有判据、固定证据和未覆盖项。公共部署、授权、扫描、回读、清理和 CI 规则归[Manager 与空间成果](Manager与空间成果.md)及[栅格算子契约](../../workflow/栅格算子契约.md)。
+公共部署、授权、扫描、回读、清理和 CI 规则归[Manager 与空间成果](Manager与空间成果.md)及[栅格算子契约](../../workflow/栅格算子契约.md)。
 
 | 阅读主题 | 入口 |
 |---|---|
@@ -27,9 +27,9 @@
 
 ## 三种邻域加权方法的共同复核
 
-均值、总体标准差、求和各覆盖 16 COG、56 次双语拒绝、1,032 次全检和 73 次物理调用。3/5 窗、非对称/同比例权重、中心零权重、全无效、分类重分类、旋转、缺定位、Int64/UInt64、第二波段 scale-offset/mask/alpha 均有独立断言。均值用 Decimal 加权除法，标准差用中心偏差后开方，求和逐项 Decimal 累加，禁产品算法和额外容差。
+3/5 窗、非对称/同比例权重、中心零权重、全无效、分类重分类、旋转、缺定位、Int64/UInt64、第二波段 scale-offset/mask/alpha 均有独立断言。均值用 Decimal 加权除法，标准差用中心偏差后开方，求和逐项 Decimal 累加，禁产品算法和额外容差。
 
-固定 Hosted 复验使用 `4aa64e2e62ee8096ccbdd59772551e4c2a2037c5`，三套均 attempt 1，通过 16 条保存链、56 次拒绝、1,032 次全检、73 次物理调用和逐笔撤权。[加权均值 Job](https://github.com/pampa0629/addp/actions/runs/47308287068/job/144956815655) · [总体标准差 Job](https://github.com/pampa0629/addp/actions/runs/47309895834/job/144962281572) · [求和 Job](https://github.com/pampa0629/addp/actions/runs/47310541739/job/144964474583)。原始 ZIP、失败记录和未覆盖项保留在[历史证据](../evidence/资源读取与预览历史证据.md)。其他权重、极端溢出、TRI 和页面覆盖不在本轮。
+固定 Hosted 复验使用 `4aa64e2e62ee8096ccbdd59772551e4c2a2037c5`，三套均 attempt 1，各通过 16 条 COG 保存链、56 次双语拒绝、1,032 次全检、73 次物理调用和逐笔撤权。[加权均值 Job](https://github.com/pampa0629/addp/actions/runs/47308287068/job/144956815655) · [总体标准差 Job](https://github.com/pampa0629/addp/actions/runs/47309895834/job/144962281572) · [求和 Job](https://github.com/pampa0629/addp/actions/runs/47310541739/job/144964474583)。原始 ZIP、失败记录和未覆盖项保留在[历史证据](../evidence/资源读取与预览历史证据.md)。其他权重、极端溢出、TRI 和页面覆盖不在本轮。
 
 #### 三种加权方法的矩阵与拒绝条件
 
@@ -45,7 +45,7 @@
 
 ### 邻域加权均值独立 Hosted 验收
 
-`raster-focal-weighted-mean-persistence`。同比例放大权重结果逐像元/mask 相等，原方法对照、缓存、撤权和清理沿共同矩阵核对。
+`raster-focal-weighted-mean-persistence`。同比例放大权重结果逐像元/mask 相等，另核原方法对照与缓存。
 
 ## raster-focal-statistics-persistence
 
@@ -107,7 +107,7 @@
 
 ## 米制加权圆窗独立 Hosted 验收
 
-权重矩阵与米制边界同时生效，显式权重不翻转，零/负权重保留，空正权重输出 NoData。固定 Hosted 通过 27 条链、拒绝矩阵、2,322 次全检、100 次物理调用和撤权清理；历史首跑的回执字段和 403 仍作为失败证据，不覆盖修复后结论。
+权重矩阵与米制边界同时生效，权重方向、零负值与空正权重按[邻域参数](#邻域参数与专项范围)核验。固定 Hosted 通过 27 条链、拒绝矩阵、2,322 次全检、100 次物理调用和撤权清理；历史首跑的回执字段和 403 仍作为失败证据，不覆盖修复后结论。
 
 ## 点数据IDW插值独立 Hosted 验收
 

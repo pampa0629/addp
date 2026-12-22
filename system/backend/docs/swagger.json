@@ -1855,7 +1855,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Manager 或 Develop 提交原操作证明、冻结的字段选择、Develop 的类型化过滤条件及源结构和本地保护事实。System 核对当前 Grant、Meta 表 UUID 和有序字段身份。 | System verifies the original operation, current Grant, Meta table UUID and ordered source schema against the owner’s frozen selection, typed Develop filter and protection facts.",
+                "description": "Manager 或 Develop 提交原操作证明、冻结的字段选择、Develop 的有序 AND 过滤组及源结构和本地保护事实。System 核对当前 Grant、Meta 表 UUID 和有序字段身份。 | System verifies the original operation, current Grant, Meta table UUID and ordered source schema against the owner’s frozen selection, ordered Develop filter groups and protection facts.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1928,7 +1928,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时复核原权限、字段及保护事实，服务端核对 Catalog 当前结构。显式选列与过滤分别要求运行时声明支持。 | Only the nominated runtime may redeem after a fresh authorization, protection and field check against Meta and the live Catalog. Runtime support is required separately for projections and filtering.",
+                "description": "仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时复核原权限、字段及保护事实，服务端核对 Catalog 当前结构。显式选列需要运行时支持，过滤组总数不得超过运行时声明的上限。 | Only the nominated runtime may redeem after a fresh authorization, protection and field check against Meta and the live Catalog. Require projection support and sufficient capacity for every filter group.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3657,6 +3657,91 @@
                 "x-addp-auth-mode": "permission",
                 "x-addp-required-permissions": [
                     "system.develop_query_read_check.execute"
+                ]
+            }
+        },
+        "/engine-access/write-checks/transfer-table": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅 Transfer 根据当前执行租约重核原用户的目标表写入权限。 | Only Transfer may check the original user's table write access for the current execution lease.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "目标表写入检查 | Table Write Checks"
+                ],
+                "summary": "核验普通任务目标表写入权 | Check bounded table write access",
+                "parameters": [
+                    {
+                        "description": "当前执行和目标表 | Current execution and target table",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/client.TransferTableWriteRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/client.TransferWriteDecision"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.execution_authorization.execute"
                 ]
             }
         },
@@ -22799,6 +22884,17 @@
         "client.IcebergFilter": {
             "type": "object",
             "properties": {
+                "groups": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/client.IcebergFilterGroup"
+                    }
+                }
+            }
+        },
+        "client.IcebergFilterGroup": {
+            "type": "object",
+            "properties": {
                 "field": {
                     "$ref": "#/definitions/datatype.IcebergReadField"
                 },
@@ -22888,6 +22984,9 @@
                 "execution_id": {
                     "type": "string"
                 },
+                "max_filter_groups": {
+                    "type": "integer"
+                },
                 "owner_client_id": {
                     "type": "string"
                 },
@@ -22895,9 +22994,6 @@
                     "type": "string"
                 },
                 "supports_field_selection": {
-                    "type": "boolean"
-                },
-                "supports_filter": {
                     "type": "boolean"
                 }
             }
@@ -23309,6 +23405,33 @@
                 }
             }
         },
+        "client.TransferTableWriteRequest": {
+            "type": "object",
+            "properties": {
+                "attempt": {
+                    "type": "integer"
+                },
+                "engine_version": {
+                    "type": "string",
+                    "example": ""
+                },
+                "execution_id": {
+                    "type": "string"
+                },
+                "lease_token": {
+                    "type": "string"
+                },
+                "observation_tag": {
+                    "type": "string"
+                },
+                "original": {
+                    "$ref": "#/definitions/client.TransferWritePlan"
+                },
+                "target": {
+                    "$ref": "#/definitions/plugin.EngineCatalogPath"
+                }
+            }
+        },
         "client.TransferTopicReadRequest": {
             "type": "object",
             "properties": {
@@ -23334,6 +23457,43 @@
                 },
                 "target": {
                     "$ref": "#/definitions/plugin.EngineCatalogPath"
+                }
+            }
+        },
+        "client.TransferWriteDecision": {
+            "type": "object",
+            "properties": {
+                "expires_at": {
+                    "type": "string"
+                },
+                "observation_tag": {
+                    "type": "string"
+                },
+                "observed_at": {
+                    "type": "string"
+                },
+                "plan": {
+                    "$ref": "#/definitions/client.TransferWritePlan"
+                }
+            }
+        },
+        "client.TransferWritePlan": {
+            "type": "object",
+            "properties": {
+                "boundary": {
+                    "type": "string"
+                },
+                "grants": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "mode": {
+                    "type": "string"
+                },
+                "original_digest": {
+                    "type": "string"
                 }
             }
         },
@@ -24744,6 +24904,9 @@
                     "type": "object"
                 },
                 "catalog_request_id": {
+                    "type": "string"
+                },
+                "creator_origin_id": {
                     "type": "string"
                 },
                 "engine_id": {

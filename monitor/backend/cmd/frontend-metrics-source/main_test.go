@@ -5,10 +5,16 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"time"
+
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/addp/monitor/internal/frontendprobe"
 )
 
 func TestNativeFrontendRequiresListenerOwnedByLauncher(t *testing.T) {
@@ -173,5 +179,47 @@ func TestDarwinListenersRejectAmbiguousAndUnrelatedProcesses(t *testing.T) {
 	got := darwinListeners(raw, []string{"5170", "5171", "5172", "5174"})
 	if got["5170"] != "91" || got["5171"] != "" || got["5172"] != "" || got["5173"] != "" || got["5174"] != "" {
 		t.Fatal(got)
+	}
+}
+
+func TestViteSlowProcessLookupDoesNotSuppressEntryAndAsset(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{".dev-state", ".dev-pids"} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, content := range map[string]string{".dev-state/ports.env": "CONSOLE_FE_PORT=5170\n", ".dev-pids/console-frontend.pid": "90\n"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	asset := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<div id="app"></div><script type="module" src="/src/main.js"></script>`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/javascript")
+		_, _ = w.Write([]byte("export default 1"))
+		close(asset)
+	}))
+	defer server.Close()
+	origin, _ := url.Parse(server.URL)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	run := func(ctx context.Context, name string, args ...string) (string, error) {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-asset:
+			return "", os.ErrNotExist
+		}
+	}
+	data, err := collect(ctx, configuration{Mode: "vite", Workspace: root}, frontendprobe.New(origin), run)
+	want := "addp_frontend_entry_up{frontend_module=\"console\",frontend_mode=\"vite\"} 1\naddp_frontend_asset_up{frontend_module=\"console\",frontend_mode=\"vite\"} 1\n"
+	if err != nil || string(data) != want {
+		t.Fatalf("missing independent health or fabricated resources: %s %v", data, err)
 	}
 }

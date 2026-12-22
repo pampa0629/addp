@@ -184,7 +184,7 @@ class HighGoRegistrationTest(unittest.TestCase):
             for path, fragment in faults:
                 dest = root / path; original = dest.read_text()
                 if path == 'Makefile':
-                    changed = re.sub(rf'(?m)^(test-online-runner:[^\n]*?)\b{re.escape(fragment)}\b',
+                    changed = re.sub(rf'(?m)^(test-online-core-runner:[^\n]*?)\b{re.escape(fragment)}\b',
                                      r'\1removed', original, count=1)
                 else:
                     changed = original.replace(fragment, 'removed')

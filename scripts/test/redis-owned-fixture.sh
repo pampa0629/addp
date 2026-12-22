@@ -11,7 +11,10 @@ if [[ "${1:-}" == --prepare-core-images ]]; then
     if [[ "${2:-}" != --cutover-only ]]; then
         services+=(redis-infra redis-core-source)
     fi
-    compose pull --policy missing "${services[@]}"
+    source "$ROOT_DIR/scripts/test/t2-pull-image.sh"
+    for service in "${services[@]}"; do
+        t2_pull_image "$service"
+    done
     exit 0
 fi
 

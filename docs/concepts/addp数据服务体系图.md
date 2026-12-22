@@ -166,15 +166,13 @@ Consumer Descriptor 的 `contract_fingerprint` 另按公开操作、输入与输
 
 ### OGC API Features 端点
 
-当前 Service 与 Gateway 挂载 Landing Page、Conformance、Collections、要素列表和单要素路由，未挂载独立 collection 详情路由。完整路径、请求示例和参数限制统一见[OGC API Features 测试专题](../../service/docs/testing/查询与要素协议.md#ogc-api-features)。
+Service 与 Gateway 提供 Landing Page、Conformance、Collections、要素列表和单要素，无独立 collection 详情。每个 QueryService 的集合 ID 是 `service_name`。沿集合列表的 ID、items、声明范围及 CRS 读取，不猜名称、几何字段或坐标系。按 next 或不透明 cursor 续页，按响应 Feature ID 读单项。
 
-一个 QueryService 对应一个 collection，ID 为 `service_name`；消费前读取集合列表返回的 ID、items 链接及已声明的范围/CRS，不猜测集合名、几何字段或坐标系。分页沿响应的 next 链接或不透明 cursor，单要素使用响应中的 Feature ID；地址来源、代理转发及返回链接的真实可达性统一见[元数据链接与公开入口核对](../../service/docs/testing/查询与要素协议.md#元数据链接与公开入口核对)。
-
-集合发现或 conformance 声明成功不证明要素读取、空间筛选、分页、身份权限及 GIS 客户端互通均已通过。按上述专题和[客户端互通](../../service/docs/testing/验收方法与排查.md#客户端互通)分别留证；未接通的参数或请求级 CRS 转换不能以 HTTP 200 判为生效，未运行项单列为未验证。
+[OGC API Features 测试专题](../../service/docs/testing/查询与要素协议.md#ogc-api-features)规定路径与参数。发现和声明成功后仍须分验读取、空间筛选、分页、身份、[元数据链接与公开入口核对](../../service/docs/testing/查询与要素协议.md#元数据链接与公开入口核对)和[客户端互通](../../service/docs/testing/验收方法与排查.md#客户端互通)。HTTP 200 不证明未接参数或请求级 CRS 转换生效。
 
 ### 查询服务管理 API
 
-查询服务定义的管理前缀为 `/api/v1/service/query`；CRUD、源快照差异检查、显式刷新和 SQL 输出契约检测统一见[Service 核心 API](../../service/CLAUDE.md#核心-api)与[查询表契约](../../service/docs/tables/query_services表.md#当前入口)。本图保留查询来源、发布快照与执行边界，不另维护一份方法和路径清单。
+查询服务定义的管理前缀为 `/api/v1/service/query`；CRUD、源快照差异检查、显式刷新和 SQL 输出契约检测统一见[Service 核心 API](../../service/CLAUDE.md#核心-api)与[查询表契约](../../service/docs/tables/query_services表.md#当前入口)。
 
 ---
 
@@ -237,7 +235,7 @@ WMS / WFS / WMTS 读取 GetCapabilities 并将有限解析结果写入图层表�
 | `bearer` | Bearer Token |
 | `api_key` | API Key（Header 或 Query 参数） |
 
-`auth_type/auth_config` 用于 Service 向上游装配凭据，不授予平台调用者消费权。参数、缺失配置与更新语义统一见[上游认证配置](../../service/docs/数据库架构.md#上游认证配置)；Basic 的 Base64 编码不属于加密，Bearer 与 API Key 的装配也不代表凭据有效或保护已完成。
+`auth_type/auth_config` 仅供 Service 装配上游凭据，不授平台消费权。Basic 的 Base64 不加密，装配不保证有效。缺项和更新见[上游认证配置](../../service/docs/数据库架构.md#上游认证配置)。
 
 ### 注册服务管理 API
 
@@ -247,19 +245,18 @@ Gateway 仅在服务调用入口转发 `/api/service/registered/proxy/:id/*path`
 
 ### 自动化任务
 
-健康检查与元数据刷新使用 Service 启动时应用的 `runtime_policy`，持久配置更新按重启生效；调度与默认值统一见[健康检查与定时刷新](../../service/docs/数据库架构.md#健康检查与定时刷新)，本图不另维护固定 cron。
+Service 启动应用 `runtime_policy`，更新后重启生效。[健康检查与定时刷新](../../service/docs/数据库架构.md#健康检查与定时刷新)仅在模块已注册时按 Tenant 串行处理 active，元数据刷新另限 WMS、WFS、WMTS、OGC API。
 
-- **定时范围**：仅在模块已注册时执行，按 Tenant 串行处理 `status=active` 的服务；元数据刷新还限定为 WMS、WFS、WMTS、OGC API 类型，不是对所有注册服务执行同一刷新。
-- **状态与恢复**：健康检查的检查时间和状态分步回写，回写错误未向调用方返回；创建与元数据刷新也可能写入 active，因此持久状态不是最近健康结果的专用快照。定时循环不处理 error/inactive，不承诺自动重试或恢复；手动健康检查成功可能将 inactive 改为 active，旧错误信息仍可能保留。状态与非原子刷新分别沿上述专题及[注册与刷新流程](../../service/docs/数据库架构.md#注册与元数据刷新)核对。
-- **实际验收**：按[健康结果与状态回写](../../service/docs/testing/注册服务与代理.md#健康结果与状态回写核对)和[元数据刷新核对](../../service/docs/testing/注册服务与代理.md#元数据刷新核对)分别验证调度执行、HTTP 结果、详情回读和图层内容；日志成功计数或 HTTP 200 不证明状态全部落库、图层完整或公开代理可用。未执行的真实调度和运行链路单列为未验证。
+- 检查时间与状态分写，写错未返调用方。创建或刷新也可写 active。定时跳过 error／inactive，无自动恢复保证。手动检查成功可能重新激活 inactive，旧错仍可保留。见[注册与刷新流程](../../service/docs/数据库架构.md#注册与元数据刷新)的非原子边界。
+- [健康结果与状态回写](../../service/docs/testing/注册服务与代理.md#健康结果与状态回写核对)与[元数据刷新核对](../../service/docs/testing/注册服务与代理.md#元数据刷新核对)分别核真实调度、HTTP、详情回读和图层完整性。日志计数或 200 不证明全部落库或公开代理可用。
 
 ### 安全边界
 
-- **存储与 DTO**：`auth_config` 当前按 JSONB 保存，未接入字段加解密；管理 DTO 不返回其正文，但仍返回上游 URL。字段隐藏不等于存储已加密或 URL 已脱敏，统一见[上游认证配置](../../service/docs/数据库架构.md#上游认证配置)。
+- **存储**　`auth_config` 为未加密 JSONB。管理 DTO 隐去正文，仍返上游 URL。
 - **网络目标**：当前注册代理路径未接入域名白名单及完整的内网地址、DNS 重绑定和重定向目标限制；已登记端点或请求构造成功不构成 SSRF 防护。实际范围见[管理面与公开代理](../../service/docs/数据库架构.md#管理面与公开代理)。
 - **传输与泄露**：凭据在服务端装配不保证 Service 到上游使用 TLS，也不保证 URL、响应 Header/正文或日志已脱敏。传输和过滤边界沿[外部服务专题](../../service/docs/外部服务架构设计.md#认证租户与传输边界)及[代理日志边界](../../service/docs/外部服务架构设计.md#代理日志边界)核对。
 
-按[上游认证矩阵](../../service/docs/testing/注册服务与代理.md#上游认证矩阵)使用合成凭据与受控上游，分别核对凭据装配、配置持久化/DTO、存储保护、实际 TLS、网络目标及泄露范围。上游认证成功仅证明所测类型和路径；未实现、未运行或失败项分别记录，不计为保护验收通过。
+按[上游认证矩阵](../../service/docs/testing/注册服务与代理.md#上游认证矩阵)用合成凭据和受控上游分验装配、持久化与 DTO、存储保护、TLS、目标限制和泄露风险。成功仅限所测类型和路径。
 
 ---
 
@@ -300,11 +297,11 @@ graph TB
 
 ### 支持的协议与端点
 
-图中的协议节点表示已挂载的入口，不表示按每个服务的 `protocols.*.enabled` 动态注册或撤销路由。`protocols` 配置保存、Router 挂载和消费时拒绝是不同事实；TMS 配置键也不证明存在对应路由。配置字段与当前能力统一见[服务与协议契约](../../service/docs/tables/tile_services表.md#服务图层与协议)。
+图示路由静态挂载，保存 `protocols.*.enabled` 不改变路由，TMS 配置键也不证明已挂载。见[服务与协议契约](../../service/docs/tables/tile_services表.md#服务图层与协议)。
 
-现有 public/private Tenant 校验及来源保护不能代替服务状态、协议开关或图层启用检查。当前 XYZ 按 layer_name 查找图层，没有按 enabled 过滤，`enabled=false` 不能视为已阻断读取；三者的统一执行资格沿[管理与消费状态](../../service/docs/architecture/瓦片发布与缓存.md#管理与消费状态)保留为待核对。按[访问验证](../../service/docs/testing/瓦片协议.md#空瓦片缓存与访问)分别记录已保存的配置、请求入口、元数据与实际瓦片结果，不用保存提示、路由存在或单次 HTTP 结果推导禁用已生效；未实现或未运行项不计为通过。
+public/private Tenant 校验与来源保护不覆盖服务状态、协议和图层开关。XYZ 按 layer_name 查，未过滤 enabled，停用未证阻断。[管理与消费状态](../../service/docs/architecture/瓦片发布与缓存.md#管理与消费状态)的统一裁决仍待核。按[访问验证](../../service/docs/testing/瓦片协议.md#空瓦片缓存与访问)分记配置、入口、元数据和实际瓦片。
 
-以下相对协议路径经根 Nginx 的服务调用入口转至 Gateway。平台入口对这些协议返回 404；直连、公开 HTTPS、元数据生成链接与实际验收的区别统一见[Service 入口专题](../../service/docs/architecture/瓦片发布与缓存.md#元数据链接与公开入口)，具体核对沿[公开入口验证](../../service/docs/testing/瓦片协议.md#元数据链接与公开入口核对)。
+根 Nginx 的服务调用入口转至 Gateway，平台入口返回 404。直连、公开 HTTPS 和生成链接分验。[Service 入口专题](../../service/docs/architecture/瓦片发布与缓存.md#元数据链接与公开入口) · [公开入口验证](../../service/docs/testing/瓦片协议.md#元数据链接与公开入口核对)
 
 | 协议 | 服务端入口概览 | 当前实现 |
 |------|------|------|
@@ -324,9 +321,7 @@ graph TB
 
 ## 服务目录
 
-服务管理浏览、Service 消费目录与企业 Catalog 使用不同投影。管理页面沿[页面与模块协作](../../service/docs/architecture/管理界面与模块协作.md#统一入口与页面)导航；消费目录只返回当前调用者有权执行的只读摘要和 Consumer Descriptor，不返回 SQL、引擎连接或管理 DTO，也不因目录可见就跳过实际执行授权。
-
-目录方法、Permission 与当前支持范围统一见[Service 核心 API](../../service/CLAUDE.md#核心-api)。企业 Catalog 当前仅接入 QueryService 的最小摘要与变化流，不能把查询、图查询、瓦片和第三方注册都写成已具备统一消费契约；不再沿用旧聚合目录路径。
+[页面与模块协作](../../service/docs/architecture/管理界面与模块协作.md#统一入口与页面)说明管理导航。消费目录仅返当前可执行的只读摘要与 Consumer Descriptor，排除 SQL、连接和管理 DTO，执行时仍验权。企业 Catalog 仅接 QueryService 最小摘要和变化流，未统一覆盖图查询、瓦片和第三方注册。方法及 Permission 见[Service 核心 API](../../service/CLAUDE.md#核心-api)，旧聚合路径停用。
 
 ---
 

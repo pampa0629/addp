@@ -424,8 +424,14 @@ async function create() {
 const remainingSources = computed(() => {
   if (!effective.value || !revokeRow.value) return 0
   const sources = rows.value.find(item => item.action === revokeRow.value.action)?.inspection?.sources || []
-  return sources.filter(source => source.recipient_type !== revokeRow.value.recipient_type ||
-    source.recipient_id !== revokeRow.value.recipient_id || !approvalTargetsEqual(source.catalog_path, revokeRow.value.catalog_path)).length
+  const anchor = revokeRow.value
+  return sources.filter(source => {
+    if (source.approval_mode === 'table_creator' || anchor.approval_mode === 'table_creator') {
+      return source.request_id !== anchor.request_id
+    }
+    return source.recipient_type !== anchor.recipient_type || source.recipient_id !== anchor.recipient_id ||
+      !approvalTargetsEqual(source.catalog_path, anchor.catalog_path)
+  }).length
 })
 function openRevoke(row) { if (!props.authorizationReady || !canRevoke.value || listMode.value !== 'current') return; revokeRow.value = row; revokeReason.value = ''; revokeError.value = ''; revokeVisible.value = true }
 async function revoke() {

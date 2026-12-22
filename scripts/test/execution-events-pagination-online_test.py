@@ -39,7 +39,7 @@ class EventPaginationOnlineTest(unittest.TestCase):
                   ('Makefile','test-execution-events-pagination-runner')]:
     p=root/n;original=p.read_text()
     if part=='test-execution-events-pagination-runner':
-     changed=re.sub(rf'(?m)^(test-online-runner:[^\n]*?)\b{re.escape(part)}\b',r'\1removed',original,count=1)
+     changed=re.sub(rf'(?m)^(test-online-core-runner:[^\n]*?)\b{re.escape(part)}\b',r'\1removed',original,count=1)
     else:changed=original.replace(part,'removed')
     self.assertNotEqual(original,changed,part);p.write_text(changed)
     with self.subTest(part=part),self.assertRaises(check.RegistrationError):check.validate_event_pagination_profile(root,{M.SUITE})

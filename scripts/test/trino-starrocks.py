@@ -11,27 +11,6 @@ from business.starrocks import admission as fixture
 trino = import_module("scripts.test.trino-admission")
 
 
-def configure_fe(path, name, catalog):
-    # Use a throwaway certificate and the disposable fixture's reader only.
-    def openssl(*args):
-        trino.openssl(path, *args)
-
-    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=host.docker.internal",
-            "-addext", "subjectAltName=DNS:host.docker.internal,IP:127.0.0.1", "-keyout", "key", "-out", "cert")
-    openssl("pkcs12", "-export", "-in", "cert", "-inkey", "key", "-out", "fe.p12", "-passout", "pass:fixture-only")
-    trust = catalog / "sr.p12"
-    openssl("pkcs12", "-export", "-jdktrust", "anyExtendedKeyUsage", "-in", "cert", "-out", str(trust), "-passout", "pass:")
-    trust.chmod(0o644)
-    fixture.run("docker", "cp", str(path / "fe.p12"), name + ":/tmp/fe.p12")
-    fixture.run("docker", "exec", "-i", name, "sh", "-c", "cat >> /data/deploy/starrocks/fe/conf/fe.conf", input="""
-ssl_keystore_location = /tmp/fe.p12
-ssl_keystore_password = fixture-only
-ssl_key_password = fixture-only
-ssl_force_secure_transport = true
-""")
-    fixture.run("docker", "restart", name, timeout=90)
-
-
 def verify(probe, path):
     fixture.start()
     name = json.loads((path / "state.json").read_text())["name"]
@@ -39,22 +18,22 @@ def verify(probe, path):
     def sql(statement):
         return fixture.sql(name, "USE addp_acceptance; " + statement)
 
+    connection = fixture.enable_tls()
+    port = connection["port"]
+    catalog = probe.directory / "catalog"
+    trust = catalog / "sr.p12"
+    trino.openssl(path, "pkcs12", "-export", "-jdktrust", "anyExtendedKeyUsage", "-in", "cert",
+                  "-out", str(trust), "-passout", "pass:")
+    trust.chmod(0o644)
+    subprocess.run(
+        ["go", "test", "./engine/plugins/starrocks", "-run", "^TestIntegrationTLSGrantTarget$", "-count=1", "-v"],
+        cwd=fixture.ROOT / "common", env=dict(os.environ, GOWORK="off", ADDP_STARROCKS_INTEGRATION="1",
+                                            SYSTEM_STARROCKS_PROBE_CA_FILE=str(path / "cert")), check=True)
     sql("""REVOKE SELECT ON VIEW addp_acceptance.visible_view FROM USER fixture_reader;
            REVOKE SELECT ON TABLE addp_acceptance.source FROM USER fixture_reader;
            GRANT SELECT ON ALL TABLES IN DATABASE addp_acceptance TO USER fixture_reader;
            INSERT INTO write_probe VALUES (202);""")
-    catalog = probe.directory / "catalog"
-    configure_fe(path, name, catalog)
-
-    def ready():
-        try:
-            return "9007199254740993" in sql("SELECT id FROM source")
-        except RuntimeError:
-            return False
-
-    probe.wait(ready, "StarRocks TLS", 100, interval=1)
-    port = int(fixture.inspect("container", name)["NetworkSettings"]["Ports"]["9030/tcp"][0]["HostPort"])
-    password = json.loads((path / "connection.json").read_text())["reader_password"]
+    password = connection["reader_password"]
     source = dict(catalog="sr", engine_id=32, version=1, engine_type="starrocks", host="127.0.0.1", port=port,
                   database="addp_acceptance", user="fixture_reader", jdbc_host="host.docker.internal",
                   jdbc_user="fixture_reader", server_certificate_sha256=trino.certificate_fingerprint(path / "cert"))

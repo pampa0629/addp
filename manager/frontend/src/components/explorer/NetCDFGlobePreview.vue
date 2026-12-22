@@ -249,7 +249,7 @@ let pathWall
 let globeRequest, pointRequest, sectionRequest, renderer, observer, controls, sphere, reference, marker, camera
 let walls = []
 let pointerDown, render
-let repaintFrame
+let repaintFrame, renderFrame
 let cutRequest, cutBundle, cutMesh, cutRim
 
 // Resolve rounded label collisions once per axis, not once per option per frame.
@@ -942,9 +942,16 @@ onMounted(async () => {
   controls.minDistance = 1.3
   controls.maxDistance = 7
   controls.enablePan = false
-  render = () => {
+  // The first non-empty resize draws the latest scene at the actual viewport size.
+  let sized = false
+  const draw = () => {
+    renderFrame = undefined
     renderer.render(scene, camera)
     projectPins()
+  }
+  render = () => {
+    // Overview, sections and point can resolve in separate microtasks of one frame.
+    if (sized) renderFrame ??= requestAnimationFrame(draw)
   }
   controls.addEventListener('change', render)
   camera.position.copy(position(74, 28, 3.8))
@@ -953,10 +960,13 @@ onMounted(async () => {
   observer = new ResizeObserver(() => {
     const { clientWidth, clientHeight } = surface.value
     if (!clientWidth || !clientHeight) return
+    sized = true
     renderer.setSize(clientWidth, clientHeight)
     camera.aspect = clientWidth / clientHeight
     camera.updateProjectionMatrix()
-    render()
+    // Resizing clears the canvas. Repaint before the browser presents it.
+    cancelAnimationFrame(renderFrame)
+    draw()
   })
   observer.observe(surface.value)
   renderer.domElement.onpointerdown = event => { pointerDown = [event.clientX, event.clientY] }
@@ -1004,6 +1014,7 @@ onBeforeUnmount(() => {
   clearRegionMesh()
   disposeRegionOutline()
   cancelAnimationFrame(repaintFrame)
+  cancelAnimationFrame(renderFrame)
   observer?.disconnect()
   controls?.dispose()
   clearWalls()

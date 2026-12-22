@@ -243,6 +243,22 @@ func TestExecutionAuthorizationServiceAgainstPostgres(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("consume current Transfer attempt authorization: %v", err)
 	}
+	t.Run("parent identity changed after issue", func(t *testing.T) {
+		setVersion := func(v int64) {
+			if err := db.Exec("UPDATE common.task_executions SET issued_authorization_version=? WHERE execution_id=?", v, parentExecutionID).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		setVersion(issued.IssuedAuthorizationVersion + 1)
+		defer setVersion(issued.IssuedAuthorizationVersion)
+		if got, err := service.AuthorizeEngineAccess(ctx, AuthorizeExecutionEngineAccessInput{
+			AuthorizationID: issuedFromLease.ID, ExecutionID: transferExecutionID, EngineID: builtinEngineID,
+			RequiredEffects: []string{"write"}, ServicePrincipalID: transferPrincipalID,
+			ServiceClientID: "addp-transfer", TenantID: tenant.ID, Audit: transferAudit,
+		}); got != nil || !errors.Is(err, ErrExecutionAuthorizationUnavailable) {
+			t.Fatal("changed parent accepted", err)
+		}
+	})
 	for name, input := range map[string]AuthorizeExecutionEngineAccessInput{
 		"source write expansion": {
 			AuthorizationID: issuedFromLease.ID, ExecutionID: transferExecutionID, EngineID: tenantEngineID,

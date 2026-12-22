@@ -811,29 +811,31 @@ class PlaywrightUbuntuTest(unittest.TestCase):
                     self.assertIn("packages.microsoft.com", other.read_text())
 
 
-class ConsoleBrowserPreparationTest(unittest.TestCase):
+class BrowserArchiveTest(unittest.TestCase):
     def job(self) -> str:
         return next(job for job in MODULE.workflow_jobs(SCRIPT.parents[2])
                     if job.startswith("  frontend-deterministic:"))
 
     def script(self) -> str:
         step = next(step for step in re.split(r"(?m)^      - ", self.job())
-                    if step.startswith("name: Configure Console Ubuntu archive\n"))
+                    if step.startswith("name: Configure Console and Manager Ubuntu archive\n"))
         return textwrap.dedent(step.split("        run: |\n", 1)[1])
 
-    def test_preserves_full_installation_and_console_only_scope(self) -> None:
-        self.assertEqual([], MODULE.validate_console_browser_preparation([self.job()]))
+    def test_preserves_full_installation_and_console_manager_scope(self) -> None:
+        self.assertEqual([], MODULE.validate_browser_archive([self.job()]))
         for before, after in (
-            ("name: Configure Console Ubuntu archive", "name: Unregistered archive choice"),
-            ("matrix.module == 'console'", "matrix.playwright == true"),
+            ("name: Configure Console and Manager Ubuntu archive", "name: Unregistered archive choice"),
+            (" || matrix.module == 'manager'", ""),
+            ("matrix.module == 'console' || ", ""),
+            ("matrix.module == 'console' || matrix.module == 'manager'", "matrix.playwright == true"),
             ("https://archive.ubuntu.com/ubuntu/", "http://azure.archive.ubuntu.com/ubuntu/"),
             ("test -f /etc/apt/apt-mirrors.txt", "true"),
             ("grep -Fxq 'URIs: mirror+file:/etc/apt/apt-mirrors.txt'", "echo"),
             ("playwright install --with-deps chromium", "playwright install chromium"),
         ):
             with self.subTest(after=after):
-                self.assertTrue(MODULE.validate_console_browser_preparation([self.job().replace(before, after)]))
-        self.assertEqual([], MODULE.validate_console_browser_preparation(["  unrelated:\n"]))
+                self.assertTrue(MODULE.validate_browser_archive([self.job().replace(before, after)]))
+        self.assertEqual([], MODULE.validate_browser_archive(["  unrelated:\n"]))
 
     def run_preparation(self, directory: Path, *, mirror=True, expected_source=True, diagnostics_ok=True):
         apt = directory / "apt"

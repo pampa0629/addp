@@ -16,15 +16,7 @@
 | 关系证据 | 已解析的资源关系及其执行/发布依据 | Meta collector | 历史追踪和审计 |
 | 当前投影 | 当前有效的上游、下游和服务依赖 | Meta 根据证据维护 | 查询、影响分析和展示 |
 
-当前投影不是事实源。任何关系都必须能回溯到执行事实或服务发布事实。
-
-本规范第一阶段不解决：
-
-- 外部系统未被 ADDP 观察时的推断血缘。
-- 运行时内存对象作为独立数据资产登记。
-- 任意 SQL 方言的字段级自动解析。
-- 用户访问行为、调用次数和客户端作为数据血缘边。
-- 用 AGE、Neo4j 或其他独立图数据库承载血缘事实。
+关系须能追溯到执行或服务发布事实。当前投影不作事实源，不推断平台未观察的外部血缘，不以 AGE、Neo4j 等独立图库存储事实。任意 SQL 方言字段解析尚未覆盖。
 
 ## 二、核心概念
 
@@ -129,10 +121,10 @@ Service 仍由 Service 模块拥有，Meta 只保存用于血缘查询的关系�
 - `reference`：按当前发布或 DDL 定义替换旧的逻辑依赖。
 - 未知写入语义：只能保存 observation，不得伪造 current projection。
 - Meta 发现目标在没有对应 ADDP 执行时发生外部变化：标记关系为 `unverified` 或 `stale`，不得猜测新的来源。
-- `meta_item` 从有效状态转为软删除时，所有以该 item 为端点的非关闭 item relation 以及以该 item 为来源的 service dependency 必须标记为 `stale`；不可变 observation 继续保留。该 item 后续恢复只恢复资源身份，不自动重新激活关系，只有新的执行或发布事实可以把对应投影重新置为 `active`。
-- Meta 物理清理不得删除仍被当前投影或不可变 observation 引用的 `meta_item`。这类软删除 item 是血缘身份锚点，不属于可释放候选；清理执行必须保留并报告跳过，不能级联删除关系或证据，也不能把外键冲突降级成删除成功。只有不再被 `lineage_item_relations`、`lineage_service_dependencies`、`lineage_observations` 引用的 item 才能物理删除，其所属 node 仅在不再包含任何 item 后才能物理删除。
+- `meta_item` 软删时，涉及它的未关闭 item relation 和以它为源的 service dependency 均置 `stale`。恢复只恢复资源身份，须新执行或发布事实才能再激活。
+- 只要 `lineage_item_relations`、`lineage_service_dependencies` 或 `lineage_observations` 仍有引用，物理清理就须跳过并报告，禁级联或把外键冲突计作成功。所属 node 无任何 item 才可删。
 
-关系查询必须支持当前投影和基于 observed_at / execution 的历史视图，不能只保留一条无时态边。
+保留不可变 observation，支持当前投影和按 observed_at／execution 的历史视图。PG、MySQL 均按目标 DataItem ID 顺序取得字段映射事务行锁。锁内核验有无更新的执行观察后再更新当前投影，晚到事实只留历史。
 
 ## 四、统一执行事实
 
@@ -182,7 +174,7 @@ Service 仍由 Service 模块拥有，Meta 只保存用于血缘查询的关系�
 - 只有真实读写 owner 可以产生资源级 lineage facts。
 - Orchestrator 只通过 `parent_execution_id` 提供父执行上下文，不重复生成资源边。
 
-Develop 算子工作流按本次 execution 冻结并应用执行参数后的工作流生成资源血缘。每个读取节点使用独立的 `input.<节点ID>` 端口，每个实际产出节点使用独立的 `output.<节点ID>` 端口；同一节点的批量产物共用该节点输出端口并逐项保留真实 ResourceLocator 和写入模式。每个产出节点单独声明 `derive` operation，只关联该节点直接读取的资源，以及沿参数中的标准 `$ref` 数据引用追溯到的读取节点。数组与嵌套对象中的引用同样参与追溯，重复来源去重；未参与该产物计算的读取节点不产生该产物的来源边。`depends_on` 只约束执行顺序，不证明资源来源；不得把整个工作流的所有输入和输出做交叉配对。Meta 继续只消费既有 `lineage_facts` 端口和 operations，不解析 Develop 私有 DAG，不登记运行时内存对象。
+Develop 按本次 execution 冻结并应用参数后的工作流取证。读取端口 `input.<节点ID>`，产出端口 `output.<节点ID>`。同一节点的批量产物共用端口，逐项保留真实 ResourceLocator 和写入模式。每个实际产出节点独立声明 `derive`，合并直接读取及沿 `$ref` 追溯的来源，含数组与嵌套对象，重复去重。`depends_on` 仅定顺序，禁交叉配对无关分支。Meta 只消费 `lineage_facts` 的端口和 operations，不解析私有 DAG 或登记内存对象。
 
 ### 4.2 服务发布事实
 
@@ -194,6 +186,8 @@ Service 发布或变更一个版本时，必须向 Meta collector 提供等价�
 - 输出字段和依赖快照摘要。
 
 表模式直接使用已有 source snapshot。SQL 模式如果不能得到明确的源 item 列表，只能标记依赖不完整，不能伪造血缘边。
+
+Service 同传 `service_name` 与单调递增的 `service_updated_at`，禁从版本哈希猜名称。Meta 按租户和服务串行处理，同一事务保存名称和已接受时间，含首次空依赖。新发布关闭其他版本的当前依赖，旧通知不得覆盖，历史保留。Service 定期重放现有发布事实补名、补漏，非 active 重放空依赖。
 
 ## 五、采集边界
 
@@ -272,13 +266,7 @@ PostgreSQL Provider 已能在同一 PreparedQuery 内组合非递归 CTE、派�
 - 统一 `GET /lineage/graph` 增加 `subject_kind=field_ref`、`field_name` 和可选 `schema_snapshot_hash`；省略 hash 时依据 Meta 当前结构定位，指定 hash 时使用对应执行证据。字段图按字段身份沿固定方向遍历，保留租户、深度、数量和端点完整性约束；as_of 沿冻结快照查询已观察的写入事实，stale 标记仍保留在历史关系上，不因当前结构变化删除历史来源，也不反推未观察的外部变更时间；首期字段视图不接受数据项 ID 的局部展开参数。字段视图返回 `field_lineage_status=complete|unavailable`，complete 且无入边可表示已证明的 generated 字段；unavailable 不等于没有来源。
 - 数据项主体可使用 `granularity=field` 一次查询表内字段图。Meta 按根结构顺序播种全部字段（受统一 limit 限制），共用字段引用的有向遍历与批量取证；字段边批量取证只读取匹配关系的最新证据摘要，不为每条边重复传输完整源、目标结构快照，根结构仍由不可变执行证据校验；不逐字段查询或合并多张独立图。根字段分别返回 `field_lineage_status=complete|unavailable`；完整但没有来源边的字段仍保留。历史结构 hash 必须由执行证据证明。响应 subject 仍是根数据项，nodes 是字段引用，根结构 hash 随 subject 返回。
 - Manager 数据探查直接进入血缘页只读取 Meta 元数据与血缘事实，不隐式请求数据预览；切换到预览页才读取数据，并执行原有数据读取授权检查。资源树的深度刷新只更新元数据；刷新完成后仅当前预览页重读数据，血缘页不要求数据读取 Grant。浏览器历史恢复遵循同一按需加载规则。
-- `common-frontend/graph` 统一管理数据项级/字段级切换，字段视图按所属数据项和结构快照分组为表卡片，字段行之间连线。点击字段在已加载图中聚焦上下游关系，清除聚焦恢复全图，不重新请求每个字段。宿主只传入是否支持字段视图及粒度，并请求同一 API。字段名称作为精确标识传递，不拆分点号。节点详情提供字段名、所属数据项及结构快照 hash，关系详情提供转换语义和执行证据。删除原逐字段下拉查询交互。字段表卡采用紧凑的左右布局，尺寸、字段行锚点和绘制区域保持一致；适应窗口必须完整显示已加载图，字段文字按可用宽度截断，悬停和详情显示精确全名，不用最小缩放裁掉上游来代替全图。典型四表三跳图在 820px 画布适应窗口后，字段文字至少为 11px。默认进入优先保留满足这一字号的全图；更大图才聚焦当前表，并允许缩放和平移。
-- 字段图的搜索、拖拽和自动布局统一由 `common-frontend/graph` 提供：搜索只筛选已加载根字段的入口，不裁掉图中字段或关系，字段名仍按精确标识选中；点击入口定位该字段并聚焦其上下游，字段文字低于 11px 时恢复到这一可读字号，已有更大缩放保持不变。此要求同样适用于自动布局或适应窗口之后的字段定位。血缘连线统一采用水平三次贝塞尔曲线，控制点仅由当前两端锚点计算，同高度端点自然呈直线；不保留布局生成的折线路由，不增加样式切换配置。方向箭头、交叉隔离、悬停及选中高亮、精确关系证据保持一致。表卡可拖拽，字段行锚点与曲线随表卡移动；自动布局复用共享 DAG 能力，按表卡实际宽高重新排列、重算曲线并适应窗口，保留当前字段或关系选择。布局坐标仅属于当前浏览会话，不写入血缘事实或后端。适应窗口只改变视口，不撤销拖拽；图数据重新加载时重新布局，主题或语言切换保留坐标、视口、搜索和当前选择。四表以内优先维持阅读字号，更多表时扩大层间距。多分支图为连线保留层间和同层空间。
-- 图形模型直接由当前粒度的投影生成。字段级只为表卡生成节点展示模型，不能先为全部字段生成独立节点模型再丢弃；每条字段边保留精确原始关系和锚点，单次映射生成展示样式，不逐边扫描完整边列表。该优化不减少字段事实、关系数量或执行证据，也不建立另一套缓存或渲染路径。
-
-- 字段表卡支持单表及全部表的收起/展开。收起时显示字段数量，字段身份和关系数量保持不变；该表的字段连线临时对齐摘要行，不聚合或删除字段事实，点击关系仍可核对精确两端及执行证据。展开恢复字段行锚点。手动折叠仅调整表卡高度，保持左上角、手动坐标、缩放及当前选择，相关连线重算；需要重新排列时显式使用自动布局。通过字段入口选择字段时，自动展开该字段上下游链路所属表，其他表保持原折叠状态；入口触发展开时复用共享 DAG 能力，按展开后的实际表卡宽高重新排列，再按上述可读字号要求定位所选字段，避免紧凑布局中的长表展开后互相覆盖。未触发展开的字段选择不重新排列。主题、语言及全屏切换保留折叠状态；重查图数据后恢复全部展开。此交互仅由共享 LineageViewer 拥有，不增加 API、后端事实或持久化偏好。
-
-- 血缘查看支持浏览器原生全屏，包含工具栏、字段入口、画布及详情；Console 沿用现有 iframe 全屏授权。进入、退出和 Esc 退出不重建图，不重查接口，不重新布局，保留节点坐标、缩放、搜索及当前选择；画布随容器尺寸变化。适应窗口由用户显式触发。全屏生命周期由 Basic 共享 composable 统一管理，Office 预览复用同一实现；下拉菜单和提示框留在全屏元素内。
+字段交互归[共享查看器](#八共享前端边界)。同一数据项和结构快照的字段合为表卡，详情保留精确字段名（点号不拆）、数据项及结构 hash。关系可追溯转换语义和执行证据。任何视图操作都不得删减原始字段、关系或执行证据。
 
 #### 验收与证据
 
@@ -296,131 +284,27 @@ UDBX Dataset、GeoPackage layer 等容器内部对象只有在数据项体系为
 
 ## 七、统一查询 API
 
-Meta 提供唯一的图查询入口：
+按租户和权限裁剪资源、字段与关系，保留证据定位。
 
-```http
-GET /api/v1/meta/lineage/graph
-```
-
-查询参数：
-
-| 参数 | 说明 |
-| --- | --- |
-| `subject_kind` | `data_item`、`field_ref` 或 `published_service` |
-| `granularity` | `item` / `field`；data_item 默认 item，field_ref 默认且仅支持 field，published_service 仅支持 item。data_item + field 返回根表全部字段的有界图。响应带同名粒度。 |
-| `item_id` | `subject_kind=data_item` 或 `field_ref` 时必须提供 |
-| `field_name` | `subject_kind=field_ref` 时必须提供精确字段名；其他主体不接受此参数，字段名中的点号不拆分 |
-| `schema_snapshot_hash` | 仅字段粒度使用；省略时依据 Meta 当前结构定位，提供时必须有对应执行结构证据 |
-| `service_id` | `subject_kind=published_service` 时使用 |
-| `revision` | 服务发布版本，服务根节点必须明确版本 |
-| `direction` | `upstream` / `downstream` / `both`，默认 `both` |
-| `depth` | 展开深度，服务端限制最大值 |
-| `expand_upstream` / `expand_downstream` | 逗号分隔的 data item ID；在根主体对应方向已可达的节点处额外展开一层，最多各 100 个。不作为新的根，不能借此进入旁系。字段粒度不接受这两个参数。 |
-| `limit` | 节点和边分别计数的上限，根字段与关联字段都计入节点额度。item 粒度默认 100、范围 1–500；field 粒度默认 5000、范围 1–5000。消费方省略时由 Meta 按粒度确定默认值，不固定沿用数据项图的 100。超过时返回 `truncated=true`，截断不能解释为字段没有来源。 |
-| `as_of` | 可选历史观察时间 |
-
-响应使用直接图结构，不新增 `{code,message,data}` 包装：
-
-```json
-{
-  "granularity": "item",
-  "subject": {
-    "kind": "data_item",
-    "item_id": 22,
-    "item_fingerprint": "...",
-    "engine_id": 21,
-    "engine_name": "SuperMap SDX+ for PostgreSQL",
-    "full_name": "sdx.farmland"
-  },
-  "nodes": [],
-  "edges": [],
-  "truncated": false,
-  "as_of": "2026-08-07T00:00:00Z"
-}
-```
-
-节点可以包含 `data_item`、`published_service`、`execution` 和 `field_ref`，但资源身份和执行身份必须保持不同。`data_item` 节点必须返回所属 `engine_id` 和 System 当前的 `engine_name`，用于在同名 schema / table、跨引擎派生等场景中明确资源边界；共享前端不得解析 locator 或调用其他模块补猜引擎名称。边必须返回 relation kind、granularity、evidence summary 和时间状态。
-
-字段图的每条边只投影对应观察中的 `execution_id`、`write_mode`、`field_lineage_status` 和 `transformation` 证据摘要；缺失值不补造。整份 operation 的 `field_mappings` 与结构快照仍由不可变执行／观察事实保留，不重复放入每条字段边的响应。批量取证在数据库查询中只读取这些摘要和观察时间，避免宽表按字段数平方重复传输和解码。500 列、两跳、1500 节点与 1000 条边的标准宽表夹具完整 JSON 响应应小于 4 MiB；不得通过丢弃节点、关系或证据身份满足该预算。
-
-当前图响应必须保持结构闭合：每条 edge 的 source 和 target 都必须存在于同一响应的 nodes 中。当前已软删除的 data item 不进入 nodes，其相关 `stale` 投影也不进入当前 edges；历史证据通过 observation 和后续历史视图查询，不得以缺失端点的边混入当前图。
-
-图查询以当前主体为根，`upstream` 只沿输入方向追溯，`downstream` 只沿输出方向展开，`both` 为这两种有向遍历的并集；遍历中不能改变方向进入共同上游的其他产物或共同下游的其他输入。其他主体之间真实存在的事实继续保留，不能因为不在当前视图中而删除。每条资源派生或服务依赖边计一层，`depth=0` 只返回主体（数据项主体的字段粒度返回根结构字段）；服务是下游终点，以服务为主体时可沿依赖继续追溯数据项。租户和未删除端点约束在每一层遍历时执行。超出节点或边上限时保留根及已连通部分，并返回 `truncated=true`。
-
-该 API 必须执行 Tenant、Meta lineage read Permission 和 owner 资源可见性校验。不得因为用户能看到某个服务，就自动泄露该服务无权访问的上游数据项名称。
-
-用户查询开放可靠识别且已接入当前元数据裁决的 DataItem／字段血缘，使用当前用户凭据由 System 固定核验 `meta.lineage.read` 和当前 `metadata_read` 裁决（有效 `read` 按授权规范蕴含元数据查看）。历史时点查询也不能恢复已撤销的查看权限。起点不可见与不存在统一返回 404；关系必须两端均可见，不能跨不可见节点继续遍历。可见集合须在遍历、limit、未展开邻居计数和 truncated 计算前应用；无权节点不进入上述计数。
-
-Meta 先精确核验起点，再按方向逐层批量核验匹配租户、存续状态、时态及粒度条件的相邻 DataItem。未展开邻居计数只补充核验已到达节点尚未展示的直接邻居，不因此扩大 `permission_filtered` 的探测边界。同一查询复用已核验的 DataItem 决策，每次新查询重新裁决。
-
-首期用户图不返回 published_service 节点、服务依赖或其数量，以服务为起点明确返回 403，等待 Service 自身可见性接入。跨引擎数据项仍须通过同一元数据目标核验，不按引擎类型默认放行。Service Principal 的内部事实查询继续遵循原机器权限契约。Meta Agent 的资源树／祖先委托 Scope 不因此扩大到血缘。
-
-用户图只返回授权端点的结构、关系类型和观察状态，不返回 transformation 表达式或任意 evidence 内容；执行标识、写入模式和字段血缘状态可作为摘要，访问执行详情仍由对应 owner 核验。
-
-**2026-11-02 已确认的统一目标。** 血缘事实保存不依赖浏览用户的当前查看权；采集身份、Tenant、可靠资源定位和真实来源证据仍须成立。用户具备血缘功能权限及根 DataItem 的元数据查看权即可打开，邻接项分别裁决，不要求预先取得整个上下游的权限。跨引擎元数据授权复用 System 的唯一当前裁决，不将非 PG 默认放行，也不因某格式内容授权尚未接入而否定其可靠元数据身份。通用 DataItem 身份、System 元数据裁决和 Meta 过滤接通后统一准入；内容读取仍按各自已接入 profile 核验。
-
-图响应的 `permission_filtered` 为布尔值，仅表示本次实际查询方向、深度及可见路径边界上，存在因当前权限未展示的数据项关系。查询只探测存在性，不返回隐藏端点、方向分项、数量、结构或证据，不跨隐藏节点探测后续关系；其他 Tenant、已删除端点、时态范围外关系和尚未接入的服务关系均不触发此标记。item／field 粒度沿各自精确资源或字段及结构快照边界探测；没有字段来源证据不能借 item 关系推断字段隐藏。隐藏起点仍返回 404，不返回这个标记。
-
-共享查看器在 `permission_filtered=true` 时明确提示“部分上下游因数据权限限制未显示”；无可见关系时提示“当前无可显示的上下游关系，部分关系因数据权限限制已隐藏”。字段无依赖提示只在未被权限过滤且未截断时展示。`truncated` 仍仅表达显示上限，现有 `hidden_upstream_count`／`hidden_downstream_count` 仍只计可见但未展开的邻居，均不得混入无权关系。Manager 的重新核验、请求失败和身份边界变化须清除旧图及旧提示，迟到响应不能恢复旧授权视图。
-
-
-### 7.1 执行事实采集 API
-
-真实读写 owner 在真实终态和已确认提交的 `lineage_facts` 持久化后，可通知 Meta 立即采集指定 execution：
-
-```http
-POST /api/v1/meta/lineage/executions/{execution_id}/collect
-```
-
-该接口是模块间内部 API，不是前端查询入口。当前 Develop 使用 `addp-develop` Service Principal，并要求 `meta.lineage.create` Permission。成功响应直接返回：
-
-```json
-{
-  "observed": 1,
-  "skipped": 0
-}
-```
-
-立即采集与周期 collector 必须共同调用 `LineageService.CollectExecution`；通知失败不得改变成功 execution，周期 collector 负责漏采和失败重试。Item refresh 不调用该接口。
-
-本规范不保留旧计划中的 `/upstream`、`/downstream`、`/path`、`/impact` 多套并行入口；这些能力由 `direction`、`depth`、`as_of` 和统一图结构表达。
+<a id="71-执行事实采集-api"></a>[血缘图查询契约](血缘图查询契约.md)
 
 ## 八、共享前端边界
 
-血缘 API 和关系事实归 Meta；血缘查看器归 `common-frontend/graph`，不是 Manager 私有组件。
+Meta 拥有 API 和关系事实。`common-frontend/graph` 提供 `LineageViewer.vue`、DTO 与标准化函数、`createLineageApi` 和中英文消息。消费模块按需声明 G6，保持 Vue 单实例，共享前端不设 `node_modules`。Manager、Catalog、Service、Asset、Portal 共用[数据血缘组件](../../common-frontend/docs/components/预览与结果展示.md#数据血缘组件)。
 
-共享组件至少包括：
-
-- `LineageViewer.vue`。
-- lineage DTO 类型和标准化函数。
-- 注入宿主认证 API client 的 `createLineageApi` 或 composable。
-- 中英文 i18n 消息。
-
-共享组件只负责展示、交互和节点事件，不负责权限、Token、业务路由、Service/Asset DTO 解析或 Meta 数据刷新。Manager、Catalog、Service、Asset、Portal 通过宿主页面传入根主体和导航回调，集成同一个查看器。Catalog 必须使用当前 User Access Token 直接查询 Meta，不得使用 Catalog Service Principal 扩权代查。
-
-组件放在 `common-frontend/graph`，不放入 `basic`；消费模块按需声明 G6 依赖，保持 Vue 单实例和共享前端无自有 `node_modules`。
-
-Manager 血缘画布填满标签页可用空间，并随容器宽高变化调整。默认显示上下游各两层，工具栏提供 1、2、3、5、10、20 层的有界选择，层数变化由宿主请求同一图 API 并清空局部展开。节点的 `hidden_upstream_count` / `hidden_downstream_count` 只统计当前根有向血缘范围内尚未显示的直接邻居；点击节点查看详情，点击其方向提示追加一层。累计展开仍受最大 20 层及节点、边数量上限约束，保留视图缩放和被展开节点的位置。连线交叉使用背景隔离描边，选中或悬停连线时突出该连线及端点；截断状态必须可见，详情支持完整名称和证据查看。存在 execution 证据时由宿主使用统一 Monitor 导航打开来源执行。
-
-Service 发布事实同时传递人类可读的 `service_name` 和单调递增的 owner 更新时间 `service_updated_at`；Meta 在依赖投影保存该名称和时间，不从版本哈希推断名称。Meta 按租户和服务串行处理通知，并在同一事务保存已接受的 owner 更新时间，包括首次收到空依赖的发布。字段映射按目标 DataItem ID 顺序取得事务行锁，持锁后核对是否已有较新的执行观察，再更新当前投影；晚到执行仍可留下历史观察。PG 和 MySQL 遵循相同规则。较新的发布事实关闭该服务其他版本的当前依赖，较旧的通知不得覆盖新版本，历史 observation 保留。Service 定期重放自身现有服务发布事实，以补齐名称并重试漏发；非 active 服务重放空依赖。当前图服务卡片以名称为标题，ID 和版本只在详情展示。
+- **宿主**　传入根主体、认证 client、字段能力、粒度与导航回调，负责权限、Token、业务路由、Service／Asset DTO 解析及刷新。Catalog 只用当前 User Access Token 直查 Meta，禁用服务身份扩权。服务卡标题用[发布名称](#42-服务发布事实)，ID 和版本仅进详情。
+- **范围**　Manager 画布随标签页可用空间调整，默认上下游各 2 层。改选 1、2、3、5、10、20 层时重查同一 API 并清空局部展开。`hidden_upstream_count`／`hidden_downstream_count` 仅计根有向范围内未显示的直接邻居。方向提示每次加一层，保留缩放和该节点位置，仍限 20 层及节点、边上限。截断可见，点节点看全名与证据，有 execution 时由宿主走统一 Monitor 导航。
+- **[绘图](../../common-frontend/docs/components/预览与结果展示.md#绘图与高亮)**　字段粒度仅建表卡，单次映射精确边及行锚点，禁逐边扫描全图、另建缓存或渲染路径。用端点决定水平三次贝塞尔曲线，等高成直线，不保留折线路由或增加样式开关。交叉处用背景描边，悬停、选中突出连线和端点。
+- **[布局与折叠](../../common-frontend/docs/components/预览与结果展示.md#搜索布局与字段折叠)**　紧凑左右布局，卡片尺寸、绘区和行锚点一致。适应窗口须展示全图，820px 四表三跳文字至少 11px，截断可悬停看全名。默认优先可读全图，大图才聚焦当前表，增加层间距，为分支留同层空间。搜索仅筛本地根字段入口，聚焦上下游，清除恢复全图。定位至少 11px，不缩小已有大字号。单表／全部折叠显示数量，边暂接摘要行。手动折叠只改高度与连线；入口触发展开只开相关链，按实际尺寸重排再定位，未展开不重排。自动布局复用共享 DAG，适应窗口不撤销拖拽。坐标只留本次会话，重查全展开并重新布局。
+- **[全屏与状态](../../common-frontend/docs/components/预览与结果展示.md#主题全屏与生命周期)**　与 Office 共用 Basic 全屏 composable，沿用 Console iframe 授权。工具栏、字段入口、详情及浮层留在全屏元素内。切换主题、语言、进出全屏（含 Esc）保持坐标、视口、折叠、搜索和选择。全屏切换不重建、不重查、不重排，用户显式触发适应窗口。
 
 ## 九、当前状态与后续边界
 
-阶段 1 已完成并验证：
+Meta 在 PostgreSQL 保存关系、证据与当前投影。Transfer、Develop 的资源级 `lineage_facts` 已验证幂等采集与历史追溯。Develop 成功落库即通知，周期采集补漏和重试。统一图查询、租户权限检查与共享查看器已接入。Service 发布版本的 `serve` 依赖已纳入模型和 API 契约。
 
-1. 关系表、关系证据和当前投影位于 Meta schema，PostgreSQL 是唯一事实源。
-2. Transfer / Develop 的资源级 `lineage_facts`、Meta collector、幂等投影和历史证据闭环已落地。
-3. Develop 成功事实落库后立即通知 Meta；周期 collector 负责漏采和失败重试。
-4. Meta 统一图查询 API、租户 / 权限校验和 `common-frontend/graph` 查看器已具备。
-5. Service 发布版本的 `serve` 依赖事实已纳入模型和 API 契约。
-6. 字段级首期的执行证据、时态投影、整表字段图、500 列宽表及 Provider 可证明的单来源和多来源查询已有对应 [血缘场景历史证据（Hosted T4）](testing/验收证据索引.md#历史证据索引)；支持边界以 6.1 为准。
+字段级执行证据、时态投影、整表字段图、500 列宽表和 Provider 可证明的单源／多源查询见[血缘场景历史证据（Hosted T4）](testing/验收证据索引.md#历史证据索引)。支持范围及 Transfer 显式映射见 6.1。
 
-后续能力必须先更新本规范和术语表，再单一路线实现：
-
-- SQL 方言的字段级自动解析；Transfer 显式 field mapping 的首期范围见 6.1。
-- SQL 方言解析及无法可靠解析时的“不完整依赖”表达。
-- UDBX Dataset 等容器内部对象的稳定 data item 身份。
-- Model / Quality 独立关系图层。
+后续先更新本规范与术语表，再实现 SQL 方言解析和不完整依赖表达、UDBX Dataset 等容器内部对象的稳定身份、Model／Quality 独立关系图层。
 
 验收持续覆盖：幂等、重试、软删除恢复、replace/append/upsert 时态、延迟扫描、失败/取消、执行清理后的证据保留、多租户权限和深度查询性能。
 

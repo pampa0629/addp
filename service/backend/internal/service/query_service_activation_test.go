@@ -40,7 +40,7 @@ func TestUpdateServiceRejectsInvalidActiveRESTContract(t *testing.T) {
 		max_features INTEGER,
 		status TEXT,
 		error_message TEXT,
-		created_by INTEGER NOT NULL,
+		owner_membership_id INTEGER NOT NULL DEFAULT 0, created_by INTEGER NOT NULL,
 		created_at DATETIME,
 		updated_at DATETIME
 	)`).Error; err != nil {

@@ -154,6 +154,21 @@ def test_building_fusion_workflow_separates_stable_and_unconfirmed_boundaries():
     assert [f['properties']['id'] for f in review] == [2, 3]
     assert all(f['properties']['review_reason'] == 'ambiguous' for f in review)
 
+    tasks[3]['params']['report_coverage'] = True
+    covered = GeoPythonWorkflowRunner().execute({'tasks': tasks}).all_results
+    assert [f['properties']['cover_ab'] for f in json.loads(covered['result'])['features']] == [1.]
+    review = json.loads(covered['review'])['features']
+    assert [(f['properties']['review_reason'], f['properties']['cover_ab']) for f in review] == [
+        ('ambiguous', 1.), ('ambiguous', 1.)]
+
+    priority = {'id': 'priority', 'operator': 'filter_by_attribute', 'depends_on': ['fuse'],
+                'params': {'input_gdf': {'$ref': 'fuse', 'port': 'review'},
+                           'field': 'cover_ab', 'operator': '>', 'value': .5}}
+    measure = {'id': 'measure', 'operator': 'get_area', 'depends_on': ['priority'],
+               'params': {'input_gdf': {'$ref': 'priority'}}}
+    selected = GeoPythonWorkflowRunner().execute({'tasks': tasks + [priority, measure]}).all_results
+    assert json.loads(selected['measure'])['features'] == review
+
     tasks[3]['params']['evidence_b'] = {'$ref': 'north'}
     tasks[3]['depends_on'] = ['proposals', 'north']
     rejected = execute_workflow({'tasks': tasks})

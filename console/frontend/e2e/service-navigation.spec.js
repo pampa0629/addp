@@ -511,12 +511,12 @@ for (const [name, type] of [['GeoServer', 'geoserver'], ['MapServer', 'mapserver
       expect(definition).toEqual({
         name: serviceName, title: '测试点', serving_engine_id: 19, source_item_id: 53, map_name: 'test_points'
       })
-      draft = { ...definition, id: 1, published: false }
+      draft = { ...definition, id: 1, can_manage: true, service_owner: true, published: false }
       return route.fulfill({ status: 201, json: draft })
     })
     await page.route('**/api/v1/service/maps/1/publish', route => {
       if (!layerReadable) return route.fulfill({ status: 503, json: { error: layerError } })
-      draft = { ...draft, published: true, publisher_self: true, wms_url: wmsURL }
+      draft = { ...draft, published: true, service_owner: true, can_manage: true, wms_url: wmsURL }
       return route.fulfill({ json: draft })
     })
 
@@ -632,12 +632,12 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   const wmsURL = 'https://publish.example.test/wms/china'
   await page.route('**/api/v1/service/maps', async route => {
     if (route.request().method() === 'GET') return route.fulfill({ json: { data: draft ? [draft] : [] } })
-    draft = { ...route.request().postDataJSON(), id: 1, published: false }
+    draft = { ...route.request().postDataJSON(), id: 1, can_manage: true, service_owner: true, published: false }
     expect(draft).toMatchObject({ name: 'china', title: 'China 地图', serving_engine_id: 8, source_item_id: 71, map_name: 'China' })
     return route.fulfill({ status: 201, json: draft })
   })
   await page.route('**/api/v1/service/maps/1/publish', route => {
-    draft = { ...draft, published: true, offline: false, publisher_self: true, wms_url: wmsURL }
+    draft = { ...draft, published: true, offline: false, service_owner: true, can_manage: true, wms_url: wmsURL }
     return route.fulfill({ json: draft })
   })
   await page.route('**/api/v1/service/maps/1/offline', route => {
@@ -760,7 +760,7 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   await page.getByRole('dialog').locator('.el-dialog__headerbtn').click()
 
   // A member can invoke the WMS without reading its source or managing the service.
-  draft = { ...draft, publisher_self: false }
+  draft = { ...draft, service_owner: false, can_manage: false }
   await page.route('**/api/v1/meta/items/71', route => route.fulfill({ status: 403, json: {} }))
   await page.route('**/api/v1/service/application-access/map/1', route => route.fulfill({ json: { can_manage: false } }))
   calls.length = 0
@@ -792,7 +792,7 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
 test('catalog groups published maps with registered WMS and keeps their identities separate', async ({ page }) => {
   const map = {
     id: 49, title: 'Private rail', name: 'private-rail', map_name: 'rail', serving_engine_id: 9, source_item_id: 53,
-    published: true, publisher_self: false, wms_url: 'https://example.test/wms/private-rail'
+    published: true, service_owner: false, can_manage: false, wms_url: 'https://example.test/wms/private-rail'
   }
   await page.route('**/api/v1/service/maps', route => route.fulfill({ json: { data: [
     map, { ...map, id: 50, title: 'Offline rail', offline: true }, { ...map, id: 51, title: 'Draft rail', published: false }
@@ -811,8 +811,8 @@ test('catalog groups published maps with registered WMS and keeps their identiti
   await page.getByRole('heading', { name: map.title }).click()
   await opened
   await expect(page).toHaveURL(`${standaloneURL}#/maps/49`)
-  await page.getByRole('tab', { name: '来源与配置' }).click()
-  await expect(page.getByText('53', { exact: true })).toBeVisible()
+  await expect(page.getByRole('tab', { name: '来源与配置' })).toHaveCount(0)
+  await expect(page.getByText('53', { exact: true })).toHaveCount(0)
   await expect(page.getByText('数据引擎名称')).toHaveCount(0)
   await expect(page.getByRole('tab', { name: '应用调用权' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: /停用|自测/ })).toHaveCount(0)
@@ -872,7 +872,7 @@ test('switching definition lists uses the new service kind and displays its own 
 async function openMapAccess(page, access, overrides = {}) {
   const service = {
     id: 1, name: 'mapserver-item-53', title: 'MapServer 53', map_name: 'points', source_item_id: 53,
-    serving_engine_id: 9, published: true, publisher_self: true, ...overrides
+    serving_engine_id: 9, published: true, service_owner: true, can_manage: true, ...overrides
   }
   await page.route('**/api/v1/service/maps', route => route.fulfill({ json: { data: [service] } }))
   await page.route('**/api/v1/service/serving-engines?service_type=map', route => route.fulfill({ json: { data: [] } }))
@@ -909,7 +909,7 @@ for (const kind of ['WMS', 'query']) test(`${kind} member grants are lazy and in
   } else {
     await page.route('**/api/v1/system/engine-catalog/engines', route => route.fulfill({ json: [] }))
     await page.route('**/api/v1/service/query/41', route => route.fulfill({ json: {
-      id: 41, created_by: 3, title: 'My query', service_name: 'my_query', status: 'active', config_type: 'sql',
+      id: 41, created_by: 3, can_manage: true, service_owner: true, title: 'My query', service_name: 'my_query', status: 'active', config_type: 'sql',
       sql_query: 'SELECT 1', named_parameters: [], protocols: {}, endpoints: {}
     } }))
     await page.route('**/api/v1/service/application-access/query/41', route => route.fulfill({ json: {
@@ -1017,7 +1017,7 @@ test('offline WMS publisher with only member permission can refresh after failur
 
 for (const [name, access, flags] of [
   ['draft', 'both', { published: false }],
-  ['application manager who did not publish', 'both', { publisher_self: false }],
+  ['application manager who did not publish', 'both', { service_owner: false, can_manage: false }],
   ['publisher without member permission', 'apps', {}]
 ]) {
   test('no member access tab or requests for ' + name, async ({ page }) => {
@@ -1085,4 +1085,40 @@ test('service owner selects application managers by username and removes the sam
   await expect(page.locator('details').getByText('同名用户 · alpha · 7')).toBeVisible()
   await page.getByRole('button', { name: '移除', exact: true }).click()
   await expect(page.getByText('调用授权管理者 · 0')).toBeVisible()
+})
+
+test('MapServer 53 owner delegates management and transfers without making a call grant', async ({ page }) => {
+  const path = '**/api/v1/service/management/map/1'
+  const user = { membership_id: '2', display_name: '户外开发者', username: 'outdoor' }
+  const changes = []
+  await page.route(path, route => route.fulfill({ json: {
+    owner: true, initial_principal: '3', managers: changes.length ? [user] : []
+  } }))
+  await page.route(path + '/member-search', route => {
+    expect(route.request().postDataJSON()).toEqual({ search: 'outdoor' })
+    return route.fulfill({ json: [user] })
+  })
+  for (const target of ['managers', 'owner']) {
+    await page.route(path + '/' + target + '/2', route => {
+      expect(route.request().method()).toBe('PUT')
+      changes.push(target)
+      return route.fulfill({ status: 204 })
+    })
+  }
+  await openMapAccess(page, 'both')
+  await page.getByRole('tab', { name: '服务管理' }).click()
+  const choose = async () => {
+    await page.getByRole('combobox', { name: '按姓名或账号搜索成员' }).fill('outdoor')
+    await page.getByRole('option', { name: '户外开发者 · outdoor · 2' }).click()
+  }
+  await choose()
+  const assign = page.getByRole('button', { name: '添加管理者' })
+  await assign.click()
+  await expect(page.getByRole('row').filter({ hasText: 'outdoor' })).toBeVisible()
+  await choose()
+  await expect(assign).toBeDisabled()
+  await page.getByRole('button', { name: '移交负责人' }).click()
+  await page.locator('.el-popconfirm').getByRole('button', { name: '移交负责人' }).click()
+  await expect(page.getByRole('heading', { name: '地图服务', exact: true })).toBeVisible()
+  expect(changes).toEqual(['managers', 'owner'])
 })

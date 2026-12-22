@@ -333,7 +333,7 @@
           class="open-inspector"
           circle
           :aria-label="t('develop.workflow.openParamsPanel')"
-          @click="rightPanelCollapsed = false"
+          @click="canvasRef?.openNodeParams(selectedNode.id)"
         >
           <el-icon><Setting /></el-icon>
         </el-button>

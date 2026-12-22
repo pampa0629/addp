@@ -418,6 +418,7 @@ jobs:
         env:
           PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}
           PLATFORM_FORMAT_DOCS: ${{ steps.changed-whitespace.outputs.format_docs }}
+          ADDP_PLATFORM_REVIEW_BASE: ${{ steps.changed-whitespace.outputs.base }}
           GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ steps.platform-sources.outputs.objects }}
           # These checks run immediately before the platform gate. The Make target
           # uses this marker to avoid running the same checks a second time.
@@ -530,7 +531,7 @@ jobs:
         run: make test-raster-workflow-online-runner test-vector-topology-capacity-runner
 
       - name: Set up Node.js for Online browser syntax
-        if: steps.changed-whitespace.outputs.platform_checks == 'online-contracts' && steps.changed-whitespace.outputs.online_suite != 'focal' && steps.changed-whitespace.outputs.online_suite != 'raster-fixture'
+        if: steps.changed-whitespace.outputs.platform_checks == 'online-contracts' && steps.changed-whitespace.outputs.online_suite != 'focal' && steps.changed-whitespace.outputs.online_suite != 'raster-grid' && steps.changed-whitespace.outputs.online_suite != 'raster-fixture'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
@@ -542,6 +543,7 @@ jobs:
           SUITE: ${{ steps.changed-whitespace.outputs.online_suite }}
         run: |
           case "$SUITE" in
+            raster-grid) make test-raster-workflow-online-runner test-vector-topology-capacity-runner; exit $? ;;
             raster-fixture) make test-online-registration-unit; exit $? ;;
             iceberg|focal|both|redis) ;;
             *) exit 1 ;;
@@ -682,7 +684,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 2 || 0 }}
           persist-credentials: false
 
       - name: Select image-only CI scope
@@ -1664,8 +1666,8 @@ jobs:
         working-directory: security/frontend
         run: npm ci
 
-      - name: Configure Console Ubuntu archive
-        if: matrix.module == 'console'
+      - name: Configure Console and Manager Ubuntu archive
+        if: matrix.module == 'console' || matrix.module == 'manager'
         run: |
           set -euo pipefail
           test -f /etc/apt/apt-mirrors.txt

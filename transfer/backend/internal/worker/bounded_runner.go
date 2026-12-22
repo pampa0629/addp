@@ -81,7 +81,7 @@ func (r *BoundedRunner) executeClaimed(ctx context.Context, executionID uint, le
 	defer r.executions.UnbindBoundedLease(executionID)
 	heartbeatDone := make(chan error, 1)
 	go r.heartbeat(execCtx, cancel, lease, heartbeatDone)
-	execErr := r.service.ExecuteExecution(execCtx, executionID)
+	execErr := r.service.ExecuteExecution(service.WithBoundedStop(execCtx, cancel), executionID)
 	cancel()
 	heartbeatErr := <-heartbeatDone
 	if heartbeatErr != nil {

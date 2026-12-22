@@ -5441,9 +5441,29 @@ test-comment:
                    "scripts/test/online-hosted-raster-contour-gate_test.py")
         for module in ("scripts/test/online-gate_test.py", "scripts/test/changed-gate_test.py",
                        "scripts/test/online-raster-lineage_test.py", "scripts/ci/check-online-ci-registration_test.py",
-                       *contour):
+                       "scripts/test/online-engine-registration_test.py", *contour):
             with self.subTest(module=module):
                 self.assertEqual(plan.count(module), 1)
+        core = subprocess.run(["make", "--no-print-directory", "-n", "test-online-core-runner"],
+                              cwd=root, check=True, capture_output=True, text=True, timeout=60).stdout
+        for commands in (plan, core):
+            self.assertEqual(commands.splitlines().count(
+                "cd system/backend && GOWORK=off go test -v ./cmd/online-test-fixture"), 1)
+            self.assertEqual(commands.count("-run 'RasterHostedSourcePreparation' -count=1"), 1)
+            self.assertNotIn("-run 'RasterHostedSourcePreparation/", commands)
+            self.assertIn("scripts/test/compose-public-origin-online_test.py", commands)
+            self.assertIn("scripts/test/online-security-owner-fixture_test.py", commands)
+        raster_case = "scripts/test/raster-focal-circle-weighted-persistence-online_test.py"
+        self.assertIn(raster_case, plan)
+        self.assertNotIn(raster_case, core)
+        makefile = (root / "Makefile").read_text()
+        for owner in ("test-execution-retention-online-runner", "test-execution-events-pagination-runner",
+                      "test-quality-online-runner", "test-manager-sgm-local-runner", "test-raster-online-runner"):
+            self.assertIn("go test -v ./cmd/online-test-fixture", CHECK.make_target_commands(makefile, owner), owner)
+        for owner in ("test-pg-authorization-online-runner", "test-transfer-continuous-online-runner",
+                      "test-hdfs-online-runner", "test-manager-online-runner", "test-opengauss-online-runner"):
+            self.assertIn("scripts/test/online-engine-registration_test.py",
+                          CHECK.make_target_commands(makefile, owner), owner)
         for owner in ("test-vector-topology-online-runner", "test-raster-online-runner"):
             commands = CHECK.make_target_commands((root / "Makefile").read_text(), owner)
             for module in contour:

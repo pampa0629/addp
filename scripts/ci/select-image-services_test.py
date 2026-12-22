@@ -795,6 +795,24 @@ class SelectImageServicesTest(unittest.TestCase):
         self._write("common/go.mod", "go 1.24.2\n")
         registration_test = "scripts/ci/check-frontend-ci-registration_test.py"
         self._write(registration_test, "# initial")
+        module = "scripts/ci/select-module-gate.py"
+        module_test = "scripts/ci/select-module-gate_test.py"
+        spec = "docs/spec/testing/CI与交付规范.md"
+        module_source = ("def select_mysql_cases(repository, environment): return []\n"
+                         "def scoped_selector_tree(source, path, consumer): return None\n"
+                         "def same_tree_pr_jobs(): return []\n")
+        self._write(module, module_source)
+        self._write(module_test, "# initial")
+        self._write(spec, "initial")
+        image = "scripts/ci/select-image-services.py"
+        source = SCRIPT.read_text()
+        self._write(image, source)
+        site = "monolith/deployment.py"
+        companions = ("scripts/ci/check-build-registration_test.py", "docs/guide/addp部署和开发步骤.md")
+        transition = "def runtime_transition(root, old): return old\ndef package(): pass\n"
+        self._write(site, transition)
+        for path in companions:
+            self._write(path, "initial")
         base = self.commit(MODULE.PLATFORM_WORKFLOW, (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text())
 
         def git(*args):
@@ -826,7 +844,7 @@ class SelectImageServicesTest(unittest.TestCase):
 
             def jobs(repository, inputs, workflow, gates):
                 sha = inputs["ADDP_CI_HEAD"]
-                if sha in (missing, carrier):
+                if sha in (missing, carrier) or sha not in (revision, previous):
                     return
                 plan = latest if sha == revision else earlier
                 if sha == previous:
@@ -879,6 +897,81 @@ class SelectImageServicesTest(unittest.TestCase):
         mixed = merge(head, "registration-mixed", [registration_test, "Makefile"])
         self.assertFalse(check(carrier=mixed))
         self.assertFalse(check(carrier=merge(docs_after, "second-doc", ["docs/plan/another.md"])))
+
+        # An edit inside the evidence lookup can carry the last complete
+        # product plan. Never hide a change in its caller or in validation.
+        def maintain(parent, branch, code, path=image, extra=()):
+            git("switch", "-qc", branch, parent)
+            for file in extra:
+                self._write(file, branch)
+            topic = self.commit(path, code)
+            git("switch", "-q", "--detach", parent)
+            git("merge", "-q", "--no-ff", "-m", branch, topic)
+            return git("rev-parse", "HEAD")
+
+        # PR #793 changed MySQL routing and its impact comparator together.
+        mysql = module_source.replace("return []", "return ['projection']", 1).replace("return None", "return source")
+        carrier = maintain(previous, "mysql", mysql, module, (module_test, spec))
+        proof = dict(revision=carrier, missing=carrier, selected=previous_plan)
+        self.assertEqual({"images": previous}, check(**proof))
+        self.assertFalse(check(**proof, partial=previous))
+        self.assertFalse(check(**proof, forced=True))
+        for index, mutation in enumerate((
+            mysql.replace("same_tree_pr_jobs(): return []", "same_tree_pr_jobs(): return [1]"),
+            mysql.replace("repository, environment", "repository, environment=None"),
+            mysql + "def select_mysql_cases(): pass\n",
+            mysql + "invalid syntax\n",
+        )):
+            other = maintain(previous, f"unsafe-module-{index}", mutation, module)
+            self.assertFalse(check(revision=other, missing=other, selected=previous_plan))
+        for index, extra in enumerate(("scripts/build/compile.sh", registration_test)):
+            mixed = maintain(previous, f"mysql-mixed-{index}", mysql, module, (extra,))
+            self.assertFalse(check(revision=mixed, missing=mixed, selected=previous_plan))
+
+        start = source.index("    head =", source.index("def platform_pr_coverage("))
+        evidence = source[:start] + "    coverage_hint = None\n" + source[start:]
+        changed = maintain(previous, "evidence", evidence)
+        proof = dict(revision=changed, missing=changed, selected=previous_plan)
+        self.assertEqual({"images": previous}, check(**proof))
+        self.assertFalse(check(**proof, partial=previous))
+        self.assertFalse(check(**proof, forced=True))
+        self.assertFalse(check(**proof, anchor=None))
+        for index, mutation in enumerate((
+            evidence.replace("if FULL_BUILD_INPUTS.intersection", "if not FULL_BUILD_INPUTS.intersection"),
+            evidence.replace("remaining = services", "remaining = []"),
+            evidence.replace("def verified_platform_outputs(", "def changed_validation("),
+            evidence.replace("def platform_pr_coverage(", "def changed_signature("),
+            evidence + "\ninvalid syntax\n",
+        )):
+            self.assertNotEqual(evidence, mutation)
+            other = maintain(previous, f"unsafe-evidence-{index}", mutation)
+            self.assertFalse(check(revision=other, missing=other, selected=previous_plan))
+
+        # #792 -> #794 (evidence only) -> #795 (site transition). Only
+        # the first PR built images. Check each intervening merge separately.
+        updated = transition.replace("return old", "return None")
+        site_change = maintain(changed, "site-transition", updated, site, companions)
+        chain = dict(proof, carrier=site_change)
+        self.assertEqual({"images": previous}, check(**chain))
+        for change in (dict(partial=previous), dict(earlier=previous_plan[:-1]),
+                       dict(selected=previous_plan[::-1]), dict(anchor=previous), dict(forced=True)):
+            with self.subTest(change=change):
+                self.assertFalse(check(**(chain | change)))
+        for index, (code, extra) in enumerate((
+            (updated.replace("package(): pass", "package(): return 1"), ()),
+            (updated.replace("root, old", "root, old=None"), ()),
+            (updated, ("Makefile",)),
+            (updated, ("meta/backend/input",)),
+        )):
+            unsafe = maintain(changed, f"site-mixed-{index}", code, site, extra)
+            self.assertFalse(check(**proof, carrier=unsafe))
+        for index, unsafe in enumerate((
+            maintain(previous, "unrelated-body", evidence + "other = 1\n"),
+            maintain(previous, "mixed-body", evidence, image, ("Makefile",)),
+            maintain(changed, "third-merge", evidence + "# comment\n"),
+        )):
+            after = maintain(unsafe, f"site-after-{index}", updated, site)
+            self.assertFalse(check(revision=unsafe, missing=unsafe, carrier=after, selected=previous_plan), index)
 
         # A narrative merge has no image job of its own. The preceding
         # verified plan must cover the entire unchanged list, including Jupyter.

@@ -304,6 +304,11 @@ func (f *sourceReadCheckFixture) CheckTransferTopicExecution(ctx context.Context
 }
 
 func TestTransferTopicExecutionIdentity(t *testing.T) {
+	for _, path := range []string{"read-checks/transfer-topic-execution", "write-checks/transfer-table"} {
+		t.Run(path, func(t *testing.T) { testBoundedIdentity(t, path) })
+	}
+}
+func testBoundedIdentity(t *testing.T, path string) {
 	for _, scenario := range []string{"allowed", "other-client", "human", "no-permission", "wrong-field", "query", "denied"} {
 		t.Run(scenario, func(t *testing.T) {
 			current := sourceReadCheckAuth()
@@ -314,7 +319,7 @@ func TestTransferTopicExecutionIdentity(t *testing.T) {
 			current.Authorization.RoleAssignments[0].Permissions = []string{"system.execution_authorization.execute"}
 			f := &sourceReadCheckFixture{}
 			body := `{"execution_id":"abc"}`
-			route := "/api/v1/system/engine-access/read-checks/transfer-topic-execution"
+			route := "/api/v1/system/engine-access/" + path
 			status, calls := 403, 0
 			switch scenario {
 			case "allowed":
@@ -496,4 +501,9 @@ func TestIAMConsumerAdministrationRejectsServiceGrants(t *testing.T) {
 			t.Fatalf("%s status %d body %s", method, resp.Code, resp.Body)
 		}
 	}
+}
+
+func (f *sourceReadCheckFixture) CheckTransferTableWrite(ctx context.Context, actor engineaccess.Actor, request client.TransferTableWriteRequest) (*client.TransferWriteDecision, error) {
+	f.calls++
+	return &client.TransferWriteDecision{}, f.err
 }

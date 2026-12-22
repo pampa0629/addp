@@ -586,13 +586,61 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
             return {}
         before = event["before"]
 
-        def image_neutral_merge(paths):
+        image_selector = "scripts/ci/select-image-services.py"
+        module_selector = "scripts/ci/select-module-gate.py"
+
+        site_script = "monolith/deployment.py"
+
+        def isolated_bodies(before, head, paths, script, allowed):
+            # Compare everything except the named bodies. In particular keep
+            # dispatch, image planning, workflow parsing and PR job verification.
+            import ast
+
+            companions = (
+                {"scripts/ci/check-build-registration_test.py", "docs/guide/addp部署和开发步骤.md"}
+                if script == site_script else {script.removesuffix(".py") + "_test.py", "docs/spec/testing/CI与交付规范.md"}
+            )
+            if not paths <= {script} | companions:
+                return False
+            signatures = []
+            for revision in (before, head):
+                source = subprocess.check_output(
+                    ["git", "show", f"{revision}:{script}"], cwd=repository, text=True,
+                )
+                try:
+                    tree = ast.parse(source)
+                except SyntaxError:
+                    return False
+                for name in allowed:
+                    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name]
+                    if len(functions) != 1 or functions[0].decorator_list:
+                        return False
+                    functions[0].body = []
+                signatures.append(ast.dump(tree))
+            return signatures[0] == signatures[1]
+
+        def image_neutral_merge(before, head, paths):
             # Require the *raw* diff too: image selection can hide Makefile and workflow edits.
             if not paths:
                 return False
             frontend = "scripts/ci/check-frontend-ci-registration.py"
             registration = {frontend, "scripts/ci/check-frontend-ci-registration_test.py"}
-            if paths & registration:
+            if image_selector in paths:
+                if not isolated_bodies(before, head, paths, image_selector, ("platform_pr_coverage",)):
+                    return False
+                modes = (":100644 100644 ",)
+            elif module_selector in paths:
+                # Neither Release MySQL selection nor its impact comparison
+                # runs when checking the preceding product build.
+                if not isolated_bodies(before, head, paths, module_selector, ("select_mysql_cases", "scoped_selector_tree")):
+                    return False
+                modes = (":100644 100644 ",)
+            elif site_script in paths:
+                # Site installation compares templates after the product is built.
+                if not isolated_bodies(before, head, paths, site_script, ("runtime_transition",)):
+                    return False
+                modes = (":100644 100644 ",)
+            elif paths & registration:
                 if not paths <= registration | {"docs/spec/testing/CI与交付规范.md"}:
                     return False
                 if frontend in paths and not selector["scoped_selector_unchanged"](
@@ -627,10 +675,13 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
         neutral = False
         if services and image_base and image_base != before:
             paths = changed_image_paths(repository, before, head)
-            if independent_delta(paths):
+            independent = independent_delta(paths)
+            if independent or image_selector in paths:
                 registrations = registered_services(repository)
-                current = select_services(repository, registrations, paths)
-                neutral = not current and image_neutral_merge(paths)
+                delta = select_services(repository, registrations, paths)
+                neutral = not delta and image_neutral_merge(before, head, paths)
+                if independent:
+                    current = delta
         # The conditional Jupyter step belongs to the actual plan. Check it
         # against that plan below, including when it ran only on the prior PR.
         gates = platform_pr_gates(workflow, current or services)
@@ -653,12 +704,13 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
         if "images" in coverage:
             return coverage
 
-        # At most two complete plans, optionally behind one verified no-image merge.
+        # Two lookups at most: two complete plans, or one complete plan
+        # behind a verified evidence-only edit and a neutral merge.
         # Recompute the delta at each boundary so a newer change to an overlapping
         # service always needs its own evidence, even when the older plan lists it.
         urls = []
         workflow_inputs = image_workflow_inputs(workflow)
-        for _ in range(2):
+        for lookup in range(2):
             if product is None:
                 if not neutral:
                     return coverage
@@ -696,8 +748,16 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
                     coverage["images"] = " + ".join([previous_url, *urls])
                     return coverage
                 product = steps, logs, previous_url
-            if urls or not current:
+            if urls:
                 return coverage
+            if not current:
+                # Only spend the second lookup on an isolated evidence edit.
+                # Never bridge a failed/partial plan or an unknown intermediate diff.
+                if (lookup or product is not None or image_selector not in paths
+                        or select_services(repository, registrations, paths)
+                        or not image_neutral_merge(parents[0], before, paths)):
+                    return coverage
+                neutral = True
             before = parents[0]
         return coverage
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:

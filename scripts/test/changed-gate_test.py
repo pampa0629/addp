@@ -254,6 +254,22 @@ class ChangedGateTest(unittest.TestCase):
                       after.replace("go test", "go build"), after.replace("bash -n", "bash")):
             self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(mixed)))
 
+    def test_shared_online_units_cannot_mask_a_build_edit(self):
+        go = "\t@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture\n"
+        engine = "\t@python3 -m unittest scripts/test/online-engine-registration_test.py\n"
+        before = "build:\n\t@true\ntest-online-runner:\n" + go + engine
+        base = self.commit_makefile(before)
+        after = ("build:\n\t@true\ntest-online-runner: test-online-core-runner test-raster-source-permissions-unit\n"
+                 "test-online-core-runner: test-online-go-fixture-unit test-online-engine-registration-unit\n"
+                 "test-online-go-fixture-unit:\n" + go + "test-online-engine-registration-unit:\n" + engine
+                 + "test-raster-source-permissions-unit:\n" + go)
+        changes = MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(after))
+        self.assertIn("test-online-runner", changes)
+        for variant in (after.replace("@true", "@false"), after + "SHELL := /bin/bash\n",
+                        after.replace("build:", "build: test-online-runner"), after.replace(engine, ""),
+                        after.replace(go, "\t@go build ./cmd/online-test-fixture\n", 1)):
+            self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(variant)))
+
     def test_extracting_identical_raster_tests_preserves_both_consumers_only(self):
         shared = "test-raster-contour-fixture-unit"
         tests = "scripts/test/contour_test.py scripts/test/fixture_test.py"
@@ -664,6 +680,28 @@ class ChangedGateTest(unittest.TestCase):
         self.assertFalse(MODULE.documentation_only(["docs/guide/addp IAM三员初始化操作指南.md"]))
         self.assertFalse(MODULE.external_table_format_only(["common/format/external/table.go", guide]))
 
+    def test_reviewed_documentation_batch_keeps_the_deployment_consumers(self):
+        docs = [
+            MODULE.DEPLOYMENT_GUIDE, "docs/guide/微服务部署与地图服务.md",
+            "docs/spec/testing/CI与交付规范.md", "docs/spec/testing/CI作业选择与专项预算.md",
+            "docs/spec/tasks/Transfer同步执行.md", "docs/spec/workflow/DEM与水文算子.md",
+            "docs/spec/testing/scenarios/Manager与空间成果.md", "docs/ppt/一体化平台建设思路.md",
+        ]
+        self.assertTrue(MODULE.documentation_only(docs))
+        self.assertFalse(MODULE.documentation_only(docs, standalone=False))
+        for other in ("Makefile", "docs/spec/未登记.md", "monolith/deployment.py", "common/format/type.go",
+                      "docs/spec/builtin-formats/GeoPackage.md", ".github/workflows/platform-ci.yml"):
+            self.assertFalse(MODULE.documentation_only([*docs, other]), other)
+        for path in docs:
+            target = self.repository / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("# 文档\n", encoding="utf-8")
+        plan = subprocess.check_output([sys.executable, str(SCRIPT), "--repository", str(self.repository),
+                                        "--dry-run"], text=True)
+        self.assertEqual(plan.count("make test-dev-environment"), 1)
+        self.assertEqual(plan.count("test_release_unpacked_commands_and_optional_extensions"), 1)
+        self.assertNotIn("make test-platform", plan)
+
     def test_build_registration_selects_only_consumed_inputs_and_propagates_failure(self):
         site = "monolith/deployment.py"
         for path in (site, *MODULE.BUILD_REGISTRATION_TESTS):
@@ -1073,6 +1111,50 @@ class ChangedGateTest(unittest.TestCase):
                       ".github/workflows/platform-ci.yml", "manager/backend/main.go"):
             self.assertEqual(scope["plan"](root, paths + [extra], "HEAD", "HEAD"), [])
 
+    def test_online_core_keeps_full_platform_for_service_and_grants(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        output = self.repository / ".git" / "scope"
+        service = "service/backend/internal/service/periodic.go"
+        grants = "system/backend/internal/engineaccess/source_grant.go"
+        def selection(base, event):
+            output.write_text("")
+            MODULE.select_platform_scope(self.repository, {
+                "ADDP_CI_EVENT": event, "ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base,
+                "ADDP_CI_HEAD": git("rev-parse", "HEAD"), "GITHUB_OUTPUT": str(output)})
+            fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(fields["platform_checks"], "full")
+            return fields.get("online_targets", "")
+
+        for paths, expected in (
+            ([service, "service/backend/internal/repository/tables.mysql.sql", "scripts/test/module-platform-deployment.sh"], True),
+            ([grants, "system/backend/internal/migration/sql/000359_table_creator_grants.up.sql",
+              "system/backend/docs/swagger.yaml", "system/frontend/src/i18n/en.json"], True),
+            ([grants, service], False),
+            ([service, "scripts/test/online-raster-lineage_test.py"], False),
+            ([grants, "system/backend/cmd/online-test-fixture/main.go"], False),
+            ([service, "common/format/plugins/geo.go"], False),
+            ([service, "service/backend/internal/service/unknown.go"], False),
+        ):
+            base = git("rev-parse", "HEAD")
+            for path in paths:
+                target = self.repository / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(base + "\n")
+            git("add", *paths)
+            git("commit", "-qm", "sample")
+            for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+                with self.subTest(paths=paths, event=event):
+                    narrow = expected and event in ("pull_request", "push")
+                    self.assertEqual(selection(base, event), "test-online-core-runner" if narrow else "")
+        base = git("rev-parse", "HEAD")
+        git("rm", "-q", service)
+        git("commit", "-qm", "delete")
+        self.assertEqual(selection(base, "push"), "")
+        self.assertEqual(selection("0" * 40, "push"), "")
+
     def test_full_platform_scopes_only_online_for_reviewed_ci_inputs(self):
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
         output = self.repository / ".git" / "scope"
@@ -1158,6 +1240,18 @@ class ChangedGateTest(unittest.TestCase):
         doc = "docs/plan/Iceberg接入验收清单.md"
         code = "def _focal_moments(x): return x\n"
         focal = "def _focal_kernel_sum(x): return x+1\ndef _focal_moments(x): return _focal_kernel_sum(x)\n"
+        grid = "".join(f"def raster_{name}(x): return x\n"
+                       for name in ("info", "clip", "mosaic", "align", "stack", "select_bands"))
+        grid += "def _align_tile_options(): return ()\n"
+        tiles = ("_BAND_TILE_OPTIONS = ('COMPRESS=DEFLATE',)\ndef _warp(x): return x\n"
+                 + grid.replace("clip(x): return x", "clip(x): return _warp(x)"))
+        bands = (grid.replace("_align_tile_options", "_band_copy_tile_options")
+                 .replace("stack(x): return x", "stack(x): return _copy_data_bands(x)")
+                 .replace("select_bands(x): return x", "select_bands(x): return _copy_data_bands(x)")
+                 .replace("align(x): return x", "align(x): return _band_copy_tile_options()")
+                 + "def _copy_data_bands(x): return x\n")
+        code += grid
+        focal += grid
         roles = ('var icebergApplicantPermissions = []string{\n\t"meta.read",\n}\n'
                  'var icebergReviewerPermissions = []string{\n\t"security.review",\n}\n'
                  'var roles = [][]string{icebergApplicantPermissions, icebergReviewerPermissions}\n')
@@ -1167,6 +1261,18 @@ class ChangedGateTest(unittest.TestCase):
         raster = {source: focal, tests: "def test_focal(): pass\n"}
         out = self.repository / ".git" / "scope"
         for changes, expected in (
+            ({source: code.replace(grid, bands),
+              tests: "@pytest.mark.parametrize('i', [1, 2])\ndef test_stack(i): pass\n"}, "raster-grid"),
+            ({source: code.replace(grid, bands.replace("stack(x)", "stack(x, y)"))}, ""),
+            ({source: code.replace(grid, bands.replace("def raster_select_bands", "@register\ndef raster_select_bands"))}, ""),
+            ({source: code.replace(grid, bands), tests: "@pytest.fixture\ndef test_shared(): pass\n"}, ""),
+            ({source: code.replace(grid, bands) + "register(raster_stack)\n"}, ""),
+            ({source: code.replace(grid, tiles), tests: "def test_tiles(): pass\n"}, "raster-grid"),
+            ({source: code.replace(grid, tiles.replace("clip(x)", "clip(x, crs)"))}, ""),
+            ({source: code.replace(grid, tiles.replace("('COMPRESS=DEFLATE',)", "options()"))}, ""),
+            ({source: code.replace(grid, tiles) + "def shared(): pass\n"}, ""),
+            ({source: code.replace(grid, tiles), tests: "def fixture(): pass\n"}, ""),
+            ({source: code.replace(grid, tiles), "other.py": "pass\n"}, ""),
             (iceberg, "iceberg"), (raster, "focal"), (iceberg | raster, "both"),
             ({fixture: revised + "func shared() {}\n"}, ""),
             ({fixture: revised.replace('"meta.read"', 'external')}, ""),
@@ -1178,7 +1284,7 @@ class ChangedGateTest(unittest.TestCase):
         ):
             head = commit(changes)
             events = ["pull_request", "push"]
-            if expected == "both":
+            if expected in ("both", "raster-grid"):
                 events.extend(["schedule", "workflow_dispatch", "push-no-base"])
             for event in events:
                 with self.subTest(head=head, event=event):
@@ -1201,13 +1307,18 @@ class ChangedGateTest(unittest.TestCase):
         command = step.split("        run: |\n", 1)[1]
         stub = 'python3() { echo "$@"; return "$PY_CODE"; }\n'
         stub += 'make() { echo "$@"; return "$MAKE_CODE"; }\ngo() { echo "$@"; return "$GO_CODE"; }\n'
-        for suite in ("iceberg", "focal", "both", "raster-fixture", "", "unknown"):
+        for suite in ("iceberg", "focal", "both", "raster-fixture", "raster-grid", "", "unknown"):
             for py_code, make_code, go_code in ((0, 0, 0), (16, 0, 0), (0, 17, 0), (0, 0, 19)):
                 with self.subTest(suite=suite, py=py_code, make=make_code, go=go_code):
                     result = subprocess.run(["bash", "-e", "-c", stub + command], cwd=SCRIPT.parents[2],
                                             env={**os.environ, "SUITE": suite, "PY_CODE": str(py_code),
                                                  "MAKE_CODE": str(make_code),
                                                  "GO_CODE": str(go_code)}, text=True, capture_output=True)
+                    if suite == "raster-grid":
+                        self.assertEqual(result.returncode, make_code)
+                        self.assertEqual(result.stdout.split(), ["test-raster-workflow-online-runner",
+                                                                 "test-vector-topology-capacity-runner"])
+                        continue
                     if suite == "raster-fixture":
                         self.assertEqual(result.returncode, make_code)
                         self.assertEqual(result.stdout.splitlines(), ["test-online-registration-unit"])
@@ -1439,6 +1550,34 @@ class ChangedGateTest(unittest.TestCase):
                 MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": event})
                 self.assertEqual(f"scope=full\nbase={base}\nplatform_checks={expected}\n", output.read_text())
 
+    def test_manager_browser_helper_keeps_shared_and_unknown_platform_inputs(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        def add(path, text):
+            target = self.repository / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+            git("add", path)
+            git("commit", "-qm", path)
+
+        base = git("rev-parse", "HEAD")
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "scope"
+            env = {"ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base, "ADDP_CI_HEAD": "HEAD", "GITHUB_OUTPUT": str(output)}
+            for path, text, scope in (
+                ("manager/frontend/e2e/tree-support.js", "export const value = 1", "full"),
+                ("manager/frontend/e2e/tree.spec.js", "import './tree-support.js'", "frontend"),
+                ("manager/frontend/e2e/other.spec.js", "import './tree-support.js'", "frontend"),
+                ("manager/backend/main.go", "package main", "full"),
+            ):
+                add(path, text)
+                for event in ("pull_request", "push"):
+                    output.write_text("")
+                    MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": event})
+                    self.assertIn(f"platform_checks={scope}", output.read_text().splitlines(), (path, event))
+
     def test_frontend_platform_scope_excludes_online_discovery_and_mixed_inputs(self):
         approval = ["common-frontend/basic/src/utils/engineApprovalInitialization.mjs",
                     "common-frontend/basic/tests/engineApprovalInitialization.test.mjs",
@@ -1592,12 +1731,12 @@ class ChangedGateTest(unittest.TestCase):
                 self.assertIn("expected two parents", failed.stderr)
                 self.assertEqual("", output.read_text())
 
-        def check_selection(head, scope, run, images):
+        def check_selection(head, scope, run, images, *, repository=self.repository):
             expectations = (f"scope={scope}\nbase={actual}\nplatform_checks={scope}\n", run, run, images)
             for (name, command), expected in zip(commands.items(), expectations, strict=True):
                 with self.subTest(selector=name, scope=scope):
                     output.write_text("")
-                    result = subprocess.run(command, cwd=self.repository, env=environment | {"ADDP_CI_HEAD": head},
+                    result = subprocess.run(command, cwd=repository, env=environment | {"ADDP_CI_HEAD": head},
                                             capture_output=True, text=True, check=True)
                     self.assertEqual(expected, result.stdout if name == "images" else output.read_text())
 
@@ -1608,17 +1747,17 @@ class ChangedGateTest(unittest.TestCase):
             for depth in (1, 2):
                 shallow = Path(directory) / str(depth)
                 git("clone", "-q", "-c", "advice.detachedHead=false", "--depth", str(depth), "--no-tags", self.repository.as_uri(), str(shallow))
-                output.write_text("")
-                result = subprocess.run(commands["platform"], cwd=shallow, env=environment,
-                                        text=True, capture_output=True)
                 if depth == 1:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("expected two parents", result.stderr)
-                    self.assertEqual(output.read_text(), "")
+                    for name, command in commands.items():
+                        with self.subTest(selector=name, depth=depth):
+                            output.write_text("")
+                            result = subprocess.run(command, cwd=shallow, env=environment,
+                                                    text=True, capture_output=True)
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertIn("expected two parents", result.stderr)
+                            self.assertEqual(output.read_text(), "")
                 else:
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn(f"base={actual}", output.read_text().splitlines())
-                    self.assertIn("platform_checks=documentation", output.read_text().splitlines())
+                    check_selection(merged, "documentation", "run=false\n", "\n", repository=shallow)
                     # test-platform-review also needs the recorded SHA:path,
                     # which can predate both parents of the tested merge.
                     source = f"{stale}:common/source.go"
@@ -1633,7 +1772,13 @@ class ChangedGateTest(unittest.TestCase):
         git("commit", "-qm", "rename a shared input")
         git("switch", "-q", "--detach", actual)
         git("merge", "--no-ff", "-qm", "GitHub merge result with removed source", "pr")
-        check_selection(git("rev-parse", "HEAD"), "full", "run=true\n", "system-backend,sample-backend\n")
+        mixed = git("rev-parse", "HEAD")
+        check_selection(mixed, "full", "run=true\n", "system-backend,sample-backend\n")
+        with tempfile.TemporaryDirectory() as directory:
+            git("clone", "-q", "-c", "advice.detachedHead=false", "--depth", "2", "--no-tags",
+                self.repository.as_uri(), directory)
+            check_selection(mixed, "full", "run=true\n", "system-backend,sample-backend\n",
+                            repository=Path(directory))
 
     def test_documentation_gate_checks_relative_targets_anchors_and_actions_references(self):
         path = "docs/spec/testing/scenarios/业务.md"

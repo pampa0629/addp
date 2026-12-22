@@ -12,11 +12,11 @@ import (
 // Only owners may select recipients. A delegated application manager may not
 // appoint another manager or use the tenant member search.
 func (s *ApplicationAccess) ManagerCandidates(ctx context.Context, a ApplicationScope, term string) ([]client.ServiceMember, error) {
-	owner, err := s.isOwner(ctx, a)
+	r, err := s.responsibility(ctx, a)
 	if err != nil {
 		return nil, err
 	}
-	if !owner {
+	if !r.Owner {
 		return nil, commonapi.ErrForbidden
 	}
 	return searchMembers(ctx, s.system.WithTenantID(a.Tenant), term)

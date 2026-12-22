@@ -18,8 +18,8 @@ var errInitialProductionEvidence = errors.Join(commonapi.ErrConflict, errors.New
 
 // All fields are private owner evidence, never a credential or a grant command.
 // Preparation does not prove that creation and the successful write belonged to
-// the same production. The committed logical-result fact, not survival of the
-// original physical table until issuance, is the eligibility basis.
+// the same production. Maintenance and MySQL initial access also require
+// a matching live original object at issuance.
 type preparedInitialProduction struct {
 	production     *preparedProduction
 	sources        sourceReadRequest
@@ -83,7 +83,8 @@ func (s *Service) prepareInitialProduction(ctx context.Context, tenantID int64, 
 		if err != nil {
 			return nil, err
 		}
-		if engine.Version != frozen.Version {
+		// Database targets do not expand the set of admitted source providers.
+		if engine.EngineType == "mysql" || engine.Version != frozen.Version {
 			return nil, errProductionTargetChanged
 		}
 		for _, path := range sources.Targets {
@@ -202,7 +203,11 @@ func (r *Repository) queryInitialProduction(ctx context.Context, prepared *prepa
 		var history bool
 		// Any historical rule/approval blocks inferring a fresh logical target.
 		// Revocations and releases never erase their parent facts.
-		if err := tx.db.WithContext(ctx).Raw(productionTargetHistorySQL,
+		historySQL := productionTargetHistorySQL
+		if tx.db.Dialector.Name() == "mysql" {
+			historySQL = mysqlProductionTargetHistorySQL
+		}
+		if err := tx.db.WithContext(ctx).Raw(historySQL,
 			request.TenantID, int64(prepared.production.receipt.Primary.EngineID), prepared.production.binding.ItemFingerprint, string(path)).Scan(&history).Error; err != nil {
 			return err
 		}
@@ -217,14 +222,23 @@ func (r *Repository) queryInitialProduction(ctx context.Context, prepared *prepa
 	return result, nil
 }
 
+const productionGrantHistorySQL = ` UNION ALL SELECT 1 FROM target t JOIN system.engine_access_grants g
+ ON g.tenant_id=t.tenant_id AND g.engine_id=t.engine_id AND (g.item_fingerprint=t.fingerprint OR g.catalog_path=t.path)
+)`
+
+const mysqlProductionTargetHistorySQL = `WITH target AS (
+ SELECT CAST(? AS SIGNED) AS tenant_id, CAST(? AS SIGNED) AS engine_id, CAST(? AS CHAR) AS fingerprint, CAST(? AS JSON) AS path
+) SELECT EXISTS (
+ SELECT 1 FROM target t JOIN system.engine_access_fulfillment_outcomes o
+ ON o.tenant_id=t.tenant_id AND o.engine_id=t.engine_id AND (o.binding->>'$.item_fingerprint'=t.fingerprint OR o.catalog_path=t.path)
+` + productionGrantHistorySQL
+
 const productionTargetHistorySQL = `WITH target AS (
  SELECT ?::bigint AS tenant_id, ?::bigint AS engine_id, ?::text AS fingerprint, ?::jsonb AS path
 ) SELECT EXISTS (
  SELECT 1 FROM target t JOIN system.engine_access_fulfillment_outcomes o
  ON o.tenant_id=t.tenant_id AND o.engine_id=t.engine_id AND (o.binding->>'item_fingerprint'=t.fingerprint OR o.catalog_path=t.path)
- UNION ALL SELECT 1 FROM target t JOIN system.engine_access_grants g
- ON g.tenant_id=t.tenant_id AND g.engine_id=t.engine_id AND (g.item_fingerprint=t.fingerprint OR g.catalog_path=t.path)
-)`
+` + productionGrantHistorySQL
 
 // The private upload is a proven input outside the DataItem Grant store.
 // It still requires the same live human identity at issuance and commit.
@@ -241,7 +255,11 @@ func (r *Repository) queryProductionSourceRules(ctx context.Context, prepared *p
 		ObservedAt time.Time
 		Covered    bool
 	}
-	err := r.db.WithContext(ctx).Raw(privateImportSourceSQL, request.TenantID, request.Source.PrincipalID,
+	query := privateImportSourceSQL
+	if r.db.Dialector.Name() == "mysql" {
+		query = mysqlSourceSubjectInput + privateImportSubject
+	}
+	err := r.db.WithContext(ctx).Raw(query, request.TenantID, request.Source.PrincipalID,
 		request.Source.MembershipID, request.Source.AuthorizationVersion).Scan(&subject).Error
 	return &sourceReadRules{ObservedAt: subject.ObservedAt, Covered: subject.Covered}, err
 }
@@ -250,4 +268,5 @@ const privateImportSourceSQL = `WITH input AS MATERIALIZED (
  SELECT ?::bigint AS tenant_id, ?::bigint AS principal_id,
         ?::bigint AS membership_id, ?::bigint AS authorization_version,
         clock_timestamp() AS observed_at
-)` + sourceReadSubjectCTEs + ` SELECT input.observed_at, EXISTS (SELECT 1 FROM current_source) AS covered FROM input`
+)` + privateImportSubject
+const privateImportSubject = sourceReadSubjectCTEs + ` SELECT input.observed_at, EXISTS (SELECT 1 FROM current_source) AS covered FROM input`

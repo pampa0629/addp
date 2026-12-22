@@ -29,6 +29,7 @@ import (
 	"github.com/addp/service/internal/models"
 	"github.com/addp/service/internal/postgis"
 	"github.com/addp/service/internal/protection"
+	"github.com/addp/service/internal/repository"
 	"github.com/addp/service/internal/wms"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -68,9 +69,26 @@ func NewMapService(db *gorm.DB, system *client.SystemServiceClient, meta *client
 
 func (s *MapService) URL(name string) string { return s.origin + "/wms/" + name }
 
-func (s *MapService) List(ctx context.Context, tenant uint) ([]models.MapService, error) {
+// List also exposes published WMS summaries to callers and existing
+// application operators. Never project source identifiers in these rows.
+func (s *MapService) List(ctx context.Context, tenant uint, invoke bool) ([]models.MapService, error) {
 	items := []models.MapService{}
-	err := s.db.WithContext(ctx).Where("tenant_id = ?", tenant).Order("id DESC").Find(&items).Error
+	db := s.db.WithContext(ctx)
+	a := repository.Actor(ctx)
+	if !a.Valid(tenant) {
+		return nil, ErrMapDenied
+	}
+	managed := repository.ServiceScope(db.Model(&models.MapService{}), a, tenant, "map", false).Select("id")
+	scope := db.Where("id IN (?)", managed)
+	if invoke {
+		called := repository.ServiceScope(db.Model(&models.MapService{}), a, tenant, "map", true).Select("id")
+		scope = scope.Or("published=? AND id IN (?)", true, called)
+	}
+	if a.ManageApplications {
+		delegated := repository.ApplicationServices(db, a, "map")
+		scope = scope.Or("published=? AND id IN (?)", true, delegated)
+	}
+	err := db.Model(&models.MapService{}).Select("*, id IN (?) AS can_manage", managed).Where("tenant_id=?", tenant).Where(scope).Order("id DESC").Find(&items).Error
 	return items, err
 }
 
@@ -81,7 +99,11 @@ func (s *MapService) Create(ctx context.Context, tenant uint, definition models.
 	if strings.TrimSpace(definition.Title) == "" || !iserver.ValidMapName(definition.MapName) {
 		return nil, ErrMapDefinition
 	}
-	row := models.MapService{TenantID: tenant, MapDefinition: definition}
+	a := repository.Actor(ctx)
+	if !a.Valid(tenant) {
+		return nil, ErrMapDenied
+	}
+	row := models.MapService{TenantID: tenant, CreatedBy: a.Principal, MapDefinition: definition}
 	err := s.db.WithContext(ctx).Create(&row).Error
 	if mapNameConflict(err) {
 		return nil, ErrMapNameConflict
@@ -341,8 +363,8 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 	if err := db.Where("tenant_id = ? AND id = ?", tenant, id).Take(&row).Error; err != nil {
 		return nil, err
 	}
-	if row.PublisherID != 0 && row.PublisherID != actor {
-		return nil, ErrMapDenied
+	if err := s.checkMapManager(ctx, tenant, actor, &row); err != nil {
+		return nil, err
 	}
 	if row.Published && !row.Offline {
 		return &row, nil
@@ -436,8 +458,8 @@ func (s *MapService) Offline(ctx context.Context, tenant, actor, id uint) (*mode
 	if !row.Published {
 		return nil, ErrMapDraft
 	}
-	if row.PublisherID != actor {
-		return nil, ErrMapDenied
+	if err := s.checkMapManager(ctx, tenant, actor, &row); err != nil {
+		return nil, err
 	}
 	if !row.Offline {
 		if err := db.Model(&row).Update("offline", true).Error; err != nil {

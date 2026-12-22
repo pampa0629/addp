@@ -4,25 +4,27 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/dataprotection/projectionstore"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/service/internal/models"
+	"gorm.io/gorm"
 )
 
 var ErrRequired = errors.New("service data protection gate is required")
 
 type Gate struct {
-	store  *projectionstore.Store
-	mu     sync.Mutex
-	active map[int64]int
+	store *projectionstore.Store
+	reads *projectionstore.ReadRegistry
 }
 
-func NewGate(store *projectionstore.Store) *Gate {
-	return &Gate{store: store, active: make(map[int64]int)}
+func NewGate(store *projectionstore.Store, db *gorm.DB, instance string) *Gate {
+	return &Gate{store: store, reads: projectionstore.NewReadRegistry(db, models.ProtectionRead{}, instance)}
 }
+
+func (g *Gate) RecoverFinished(ctx context.Context) { g.reads.RecoverFinished(ctx) }
 
 type PreparedQueryProtection struct {
 	Apply         func(*plugin.QueryResult) error
@@ -30,7 +32,7 @@ type PreparedQueryProtection struct {
 }
 
 func (g *Gate) BeginPreparedQuery(ctx context.Context, tenantID uint, enginePlugin plugin.EnginePlugin, prepared plugin.PreparedQuery, selection *dataprotection.QueryRoleSelection, tokenFields ...string) (*PreparedQueryProtection, func(), error) {
-	end, err := g.begin(tenantID)
+	end, err := g.begin(ctx, tenantID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -63,7 +65,7 @@ func (g *Gate) BeginCatalogPath(ctx context.Context, tenantID uint, enginePlugin
 }
 
 func (g *Gate) BeginCatalogPaths(ctx context.Context, tenantID uint, enginePlugin plugin.EnginePlugin, paths []plugin.EngineCatalogPath) (func(), error) {
-	end, err := g.begin(tenantID)
+	end, err := g.begin(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +92,7 @@ func (g *Gate) BeginCatalogPaths(ctx context.Context, tenantID uint, enginePlugi
 }
 
 func (g *Gate) BeginUnresolvedRead(ctx context.Context, tenantID uint) (func(), error) {
-	end, err := g.begin(tenantID)
+	end, err := g.begin(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -105,32 +107,13 @@ func (g *Gate) BeginUnresolvedRead(ctx context.Context, tenantID uint) (func(), 
 	return end, nil
 }
 
-func (g *Gate) begin(tenantID uint) (func(), error) {
+func (g *Gate) begin(ctx context.Context, tenantID uint) (func(), error) {
 	if g == nil || g.store == nil || tenantID == 0 {
 		return nil, ErrRequired
 	}
-	tenant := int64(tenantID)
-	g.mu.Lock()
-	g.active[tenant]++
-	g.mu.Unlock()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			g.mu.Lock()
-			g.active[tenant]--
-			if g.active[tenant] <= 0 {
-				delete(g.active, tenant)
-			}
-			g.mu.Unlock()
-		})
-	}, nil
-}
-
-func (g *Gate) HasActiveExecutionsForTenant(tenantID int64) bool {
-	if g == nil || tenantID <= 0 {
-		return false
+	end, err := g.reads.Begin(ctx, int64(tenantID))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrRequired, err)
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.active[tenantID] > 0
+	return end, nil
 }
