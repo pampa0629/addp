@@ -97,6 +97,10 @@ Backend schema 版本 2 单向删除历史 `metadata.execution_logs` 和 `error_
 
 snapshot 失败重跑时，原 execution 的 `checkpoint_state` 保留为历史观测。watermark 跨 execution 续读使用 `transfer.sync_states` 中单独保存的 committed position。准入条件、写入策略和结果核对见[恢复分级](../transfer-基本概念及配置说明.md#恢复分级)，持久状态的职责见[状态所有权](../transfer-任务语义与同步模式.md#五状态checkpoint-与-replay)。
 
+水位增量 upsert 的目标批次明确提交后，Transfer 在同一平台事务中确认主位点和执行检查点。确认受当前执行租约、位点版本和 fencing token 约束。此时若收到取消，仍限时确认已提交的这一批，停止后续读写，执行保留失败或取消结果。
+
+手动重试以当前操作人的身份重新核验权限。新执行从主位点之后续读，检查点偏移只累计本次处理的行数。目标提交结果未知、进程中断或平台确认失败时，未确认批次可能再次应用。稳定键保证目标行幂等，触发器等副作用仍可能重复。
+
 格式级 marker 恢复还须源定位、目标幂等提交和 provider 消费同时满足，条件见[格式恢复契约](../../../docs/spec/addp数据类型与格式能力规范.md#checkpoint--resume-契约)。保存 marker 不表示 snapshot 已支持断点续写。
 
 ### 自动恢复字段与安全 DTO
