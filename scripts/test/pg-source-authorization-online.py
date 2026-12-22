@@ -69,7 +69,7 @@ LATENCY_ROUNDS, LATENCY_SAMPLES, LATENCY_WARMUPS = 3, 500, 10
 LOAD_ROUNDS, LOAD_SAMPLES, LOAD_WARMUPS = 3, 100, 10
 CPU_LOAD_PROFILE = 'single_target_cpu'
 AUTH_CONTEXT_PHASES = ('route', 'rule_snapshot')
-AUTH_CONTEXT_STAGES = ('transaction_begin', 'session_snapshot', 'departments', 'project_groups',
+AUTH_CONTEXT_STAGES = ('transaction_begin', 'session_snapshot', 'organization',
                        'role_permissions', 'projection', 'transaction_commit')
 SNAPSHOT_QUERY_TIMINGS = ('session_snapshot_query_wall', 'session_snapshot_server_to_row',
                          'session_snapshot_before_query', 'session_snapshot_to_first_row',

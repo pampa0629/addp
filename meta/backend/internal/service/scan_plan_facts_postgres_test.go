@@ -61,6 +61,7 @@ func TestScanPlanFactsAgainstPostgres(t *testing.T) {
 	exerciseCollectionRetirement(t, tx)
 	exerciseCollectionDeniedAttempt(t, tx)
 	exerciseScanCancellation(t, tx)
+	exerciseBasicScanAdmissionRecovery(t, tx)
 	exerciseScanPlanFacts(t, tx)
 	exerciseProductionScanPlanFacts(t, tx)
 	exerciseScanPlanTaskBinding(t, tx)

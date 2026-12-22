@@ -72,16 +72,18 @@ func main() {
 		log.Fatalf("Meta bounded worker 配置无效: %v", err)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	runtimeCtx, cancelRuntime := context.WithCancel(context.Background())
+	defer cancelRuntime()
+	ctx, stop := signal.NotifyContext(runtimeCtx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	registrationDone := systemClient.RegisterAndHeartbeat(ctx, &commonClient.ModuleRegistrationRequest{
+	registrationDone := systemClient.RegisterAndHeartbeat(runtimeCtx, &commonClient.ModuleRegistrationRequest{
 		ModuleName: commonExecution.ModuleMeta, InstanceID: buildinfo.ProcessInstanceID(),
 		Role: commonClient.ModuleRuntimeRoleWorker, Metadata: map[string]interface{}{
 			"runtime_name": commonExecution.TaskTypeScan,
 			"capacity":     cfg.ConcurrentTasks,
 		},
 	})
-	modulelifecycle.CancelRuntimeOnFatal(registrationDone, stop)
+	modulelifecycle.CancelRuntimeOnFatal(registrationDone, cancelRuntime)
 	reporter, err := commonRuntimeHealth.NewReporter(commonRuntimeHealth.NewRepository(db), commonRuntimeHealth.ReporterConfig{
 		InstanceID: workerInstanceID, Module: commonExecution.ModuleMeta, Role: commonRuntimeHealth.RoleExecutionWorker,
 		RuntimeName: commonExecution.TaskTypeScan, Capacity: cfg.ConcurrentTasks,
@@ -94,11 +96,12 @@ func main() {
 	reporterDone := make(chan struct{})
 	go func() {
 		defer close(reporterDone)
-		reporter.Run(ctx)
+		reporter.Run(runtimeCtx)
 	}()
 	go scanService.RunObjectIndexDelivery(ctx)
 	logger.L().Info("meta bounded worker started", "concurrency", cfg.ConcurrentTasks, "lease", cfg.BoundedLeaseDuration)
-	runner.Run(ctx, modulelifecycle.WorkerClaimGate(registrationDone.IsRegistered))
+	runner.Run(runtimeCtx, ctx, modulelifecycle.WorkerClaimGate(registrationDone.IsRegistered))
+	cancelRuntime()
 	<-reporterDone
 	<-registrationDone.Done()
 	logger.L().Info("meta bounded worker stopped")

@@ -172,7 +172,7 @@ func exerciseExpiredScanRecovery(t *testing.T, db *gorm.DB) {
 	}
 
 	service.BindBoundedLease(execution.ExecutionID, *lease)
-	defer service.UnbindBoundedLease(execution.ExecutionID)
+	defer service.UnbindBoundedLease(*lease)
 	err = service.completeBoundedExecution(context.Background(), claimed, commonExecution.ExecutionStatusSuccess, now.Add(3*time.Minute), map[string]interface{}{"progress": 100})
 	if !errors.Is(err, commonapi.ErrConflict) {
 		t.Fatalf("late completion error = %v, want conflict", err)
@@ -271,7 +271,7 @@ func TestScanCompletionRetainsFinalProgressSnapshot(t *testing.T) {
 				t.Fatalf("claim: %v", err)
 			}
 			svc.BindBoundedLease(execution.ExecutionID, *lease)
-			defer svc.UnbindBoundedLease(execution.ExecutionID)
+			defer svc.UnbindBoundedLease(*lease)
 			reporter := scantask.NewExecProgressReporter(svc, execution.ExecutionID, 7)
 			reporter.Report(models.ScanProgress{Phase: "finalizing", FilesDiscovered: 20, FilesTotalKnown: true,
 				ItemsPlanned: 2, ItemsTotalKnown: true, ItemsCompleted: 2, ItemsSucceeded: 1, ItemsFailed: 1, LastProgressAt: now})

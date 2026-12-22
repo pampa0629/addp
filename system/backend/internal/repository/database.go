@@ -14,8 +14,25 @@ func InitDB(cfg *config.Config) (*gorm.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := bootstrap.ReuseBackgroundConnections(db); err != nil {
+	if err := configureRuntimePool(db); err != nil {
 		return nil, err
 	}
 	return db, nil
+}
+
+func configureRuntimePool(db *gorm.DB) error {
+	if err := bootstrap.ReuseBackgroundConnections(db); err != nil {
+		return err
+	}
+	if db.Dialector.Name() != "postgres" {
+		return nil
+	}
+	pool, err := db.DB()
+	if err != nil {
+		return err
+	}
+	// Overlapping IAM lookups otherwise reconnect on each burst. Keep the
+	// shared one-minute idle timeout and the existing active connection limit.
+	pool.SetMaxIdleConns(8)
+	return nil
 }
