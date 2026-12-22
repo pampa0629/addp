@@ -868,24 +868,24 @@ class SelectModuleGateTest(unittest.TestCase):
         self.base = self.commit_files(self.repository)
         check(self.commit(MODULE.PLAYWRIGHT_INSTALLER, "# consumed wrapper\n"), {"agent"}, execution=True)
 
-    def test_archive_preparation_keeps_both_owners_and_other_real_inputs(self):
+    def test_archive_preparation_keeps_all_owners_and_other_real_inputs(self):
         path = MODULE.PLATFORM_WORKFLOW
         current = (SCRIPT.parents[2] / path).read_text()
-        guard = "matrix.module == 'console' || matrix.module == 'manager'"
-        original = current.replace("Configure Console and Manager Ubuntu archive", "Configure Console Ubuntu archive")
-        for name in ("console", "manager", "agent"):
+        guard = "matrix.module == 'console' || matrix.module == 'develop' || matrix.module == 'manager'"
+        original = current.replace("Configure Console, Develop and Manager Ubuntu archive", "Configure Console and Manager Ubuntu archive")
+        for name in ("console", "develop", "manager", "agent"):
             self.write(f"{name}/frontend/package.json", '{"scripts":{"build":"vite build","test:e2e":"playwright test"}}')
-        self.base = self.commit(path, original.replace(guard, "matrix.module == 'console'"))["ADDP_CI_HEAD"]
+        self.base = self.commit(path, original.replace(guard, "matrix.module == 'console' || matrix.module == 'manager'"))["ADDP_CI_HEAD"]
         event = self.commit(path, current)
 
         def selected(env):
-            return {name for name in ("console", "manager", "agent", "other")
+            return {name for name in ("console", "develop", "manager", "agent", "other")
                     if MODULE.select_module(self.repository, name, env, frontend=True, playwright=name != "other")[0]}
 
         for kind in ("pull_request", "push", "schedule"):
             env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
-            self.assertEqual(selected(env), {"console", "manager"})
-        all_owners = {"console", "manager", "agent", "other"}
+            self.assertEqual(selected(env), {"console", "develop", "manager"})
+        all_owners = {"console", "develop", "manager", "agent", "other"}
         self.assertEqual(selected(event | {"ADDP_CI_EVENT": "schedule"}), all_owners)
         self.assertEqual(selected(event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": "0" * 40}), all_owners)
         for unsafe in (current.replace(guard, "always()"), current.replace("npx playwright install", "echo install"),
@@ -893,7 +893,7 @@ class SelectModuleGateTest(unittest.TestCase):
             self.assertNotEqual(current, unsafe)
             self.assertEqual(selected(self.commit(path, unsafe)), all_owners)
         self.write(path, current)
-        self.assertEqual(selected(self.commit("other/frontend/src/App.vue")), {"console", "manager", "other"})
+        self.assertEqual(selected(self.commit("other/frontend/src/App.vue")), {"console", "develop", "manager", "other"})
 
     def test_browser_launcher_does_not_mask_guards_or_sibling_changes(self):
         for platform, path, marker in (
