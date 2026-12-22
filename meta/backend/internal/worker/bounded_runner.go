@@ -42,18 +42,43 @@ func NewBoundedRunner(executions *service.ScanExecutionService, config BoundedRu
 	return &BoundedRunner{executions: executions, config: config, logger: logger}, nil
 }
 
-func (r *BoundedRunner) Run(ctx context.Context, canClaim func() bool) {
+// SIGTERM closes claims and readiness first. Keep heartbeats and registration
+// alive during drain, but never extend a fatal runtime or a lost lease.
+func (r *BoundedRunner) Run(runtimeCtx, claimCtx context.Context, canClaim func() bool) {
+	active, cancel := drainContext(runtimeCtx, claimCtx, 20*time.Second)
+	defer cancel()
 	var workers sync.WaitGroup
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
-		r.recoveryLoop(ctx)
+		r.recoveryLoop(claimCtx)
 	}()
-	commonExecution.RunClaimLoop(ctx, r.config.WorkerID, r.config.Concurrency, r.config.ClaimInterval, canClaim, r.claimNext)
+	commonExecution.RunClaimLoop(claimCtx, r.config.WorkerID, r.config.Concurrency, r.config.ClaimInterval, canClaim, func(ctx context.Context, id string) (func(), error) {
+		return r.claimNext(ctx, active, id)
+	})
 	workers.Wait()
 }
 
-func (r *BoundedRunner) claimNext(ctx context.Context, workerID string) (func(), error) {
+func drainContext(runtimeCtx, claimCtx context.Context, grace time.Duration) (context.Context, context.CancelFunc) {
+	active, cancel := context.WithCancel(runtimeCtx)
+	go func() {
+		select {
+		case <-active.Done():
+			return
+		case <-claimCtx.Done():
+		}
+		timer := time.NewTimer(grace)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			cancel()
+		case <-active.Done():
+		}
+	}()
+	return active, cancel
+}
+
+func (r *BoundedRunner) claimNext(ctx, active context.Context, workerID string) (func(), error) {
 	execution, lease, err := r.executions.ClaimNextBoundedExecution(ctx, workerID, time.Now().UTC(), r.config.LeaseDuration)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -65,7 +90,7 @@ func (r *BoundedRunner) claimNext(ctx context.Context, workerID string) (func(),
 		return nil, nil
 	}
 	return func() {
-		r.executeClaimed(ctx, execution.ExecutionID, *lease)
+		r.executeClaimed(active, execution.ExecutionID, *lease)
 	}, nil
 }
 
@@ -80,7 +105,7 @@ func (r *BoundedRunner) executeClaimed(ctx context.Context, executionID string, 
 	execErr := r.executions.ExecuteScanRun(execCtx, executionID)
 	cancel()
 	heartbeatErr := <-heartbeatDone
-	r.executions.UnbindBoundedLease(executionID)
+	r.executions.UnbindBoundedLease(lease)
 	if heartbeatErr != nil {
 		r.logger.Error("meta bounded execution lease lost", "execution_id", executionID, "error", heartbeatErr)
 		return
@@ -129,7 +154,7 @@ func (r *BoundedRunner) recoveryLoop(ctx context.Context) {
 				r.logger.Error("meta bounded execution recovery failed", "error", err)
 			}
 		} else if count > 0 {
-			r.logger.Warn("expired meta executions require explicit retry", "count", count)
+			r.logger.Warn("expired meta executions processed", "count", count)
 		}
 		select {
 		case <-ctx.Done():

@@ -55,8 +55,8 @@ func (s *ScanExecutionService) BindBoundedLease(executionID string, lease common
 	s.activeLeases.Store(executionID, lease)
 }
 
-func (s *ScanExecutionService) UnbindBoundedLease(executionID string) {
-	s.activeLeases.Delete(executionID)
+func (s *ScanExecutionService) UnbindBoundedLease(lease commonExecution.Lease) {
+	s.activeLeases.CompareAndDelete(lease.ExecutionID, lease)
 }
 
 func (s *ScanExecutionService) boundedLease(ctx context.Context, executionID string) (commonExecution.Lease, bool) {
