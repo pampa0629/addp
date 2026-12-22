@@ -7141,6 +7141,51 @@ def test_boundary_clean_default_and_two_rounds_use_the_complete_previous_baselin
         np.testing.assert_array_equal(reranked, 1.)
 
 
+@pytest.mark.parametrize('rounds', [1, 2])
+@pytest.mark.parametrize('fallback', [False, True])
+def test_boundary_clean_sparse_multiclass_across_halo_corners(tmp_path, monkeypatch, rounds, fallback):
+    import operators.raster_compute as compute
+
+    y, x = np.indices((515, 517))
+    high = 2**53 - 1
+    values = np.where((x + y) % 2, high - x, -high + y)
+    valid = (x * 17 + y * 31) % 131 == 0
+    # A dense island straddles the four 510-cell cores. Its last row changes
+    # the frequency order, but the second round still uses the source ranks.
+    valid[505:, 505:] = False
+    valid[509:512, 509:512] = True
+    values[509:512, 509:512] = np.array([[0], [1], [2]])
+    path = create_raster(tmp_path / 'islands.tif', np.where(valid, values, -9999),
+                         (100, 2, .5, 200, .25, -3), 'EPSG:3857')
+    before = path.read_bytes()
+    expected = _boundary_clean_oracle(values, valid, rounds)
+    np.testing.assert_array_equal(expected[509:512, 509:512], [[0]*3, [1]*3, [1]*3])
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        prior = set(source.workspace.iterdir())
+        with monkeypatch.context() as patch:
+            if fallback:
+                original = gdal.Driver.GetMetadataItem
+                patch.setattr(gdal.Driver, 'GetMetadataItem', lambda driver, key, *args:
+                              None if key == gdal.DMD_CREATIONOPTIONLIST else original(driver, key, *args))
+            result = compute.raster_boundary_clean(source, 1, rounds=rounds)
+        assert set(source.workspace.iterdir()) == prior | {result.path}
+        target = tmp_path / 'clean.cog.tif'
+        artifact = raster_save(result, target_plan(target), profile='cog', blocksize=128)
+        assert artifact['size_bytes'] == target.stat().st_size > 0
+        assert validate_cog(raster_load(source_plan(target)))['valid']
+        for output in (result.path, target):
+            ds = gdal.Open(str(output))
+            if fallback or output == target:
+                assert ds.GetMetadataItem('COMPRESSION', 'IMAGE_STRUCTURE') == 'DEFLATE'
+            band = ds.GetRasterBand(1)
+            np.testing.assert_array_equal(read_band_values(band), expected)
+            np.testing.assert_array_equal(read_band_values(band.GetMaskBand()), valid * 255)
+            band = ds = None
+    assert not source.workspace.exists()
+    assert path.read_bytes() == before
+
+
 def test_boundary_clean_global_disconnected_counts_override_code_and_local_majority(tmp_path):
     import operators.raster_compute as compute
     # Class 1 wins globally, despite its remote disconnected regions. Local mode
@@ -7420,6 +7465,60 @@ def test_raster_thin_all_neighbourhoods_and_phase_order():
             assert removed == expected and actual[0,0] == (not expected),(phase,number)
             values[1,1] = 0
             assert not compute._thin_subiteration(values,phase)[1]
+
+
+@pytest.mark.parametrize('phase', [0, 1])
+@pytest.mark.parametrize('origin', [None, (0, 0), (12, 17), (26, 35)])
+def test_raster_thin_sparse_core_keeps_halo_and_snapshot(phase, origin):
+    import operators.raster_compute as compute
+
+    # Foreground outside the core alone must never seed a deletion inside it.
+    values = np.zeros((31, 41), dtype=np.uint8)
+    values[[0, -1], :] = 1
+    values[:, [0, -1]] = 1
+    if origin is not None:
+        y, x = origin
+        values[y+1:y+4, x+1:x+5] = 1
+    values.flags.writeable = False
+    expected = values[1:-1, 1:-1].copy()
+    offsets = ((0,1),(-1,1),(-1,0),(-1,-1),(0,-1),(1,-1),(1,0),(1,1))
+    for y, x in np.argwhere(expected):
+        bits = [bool(values[y+1+dy, x+1+dx]) for dy, dx in offsets]
+        if _thin_scalar_delete(bits, phase):
+            expected[y, x] = 0
+    actual, removed = compute._thin_subiteration(values, phase)
+    np.testing.assert_array_equal(actual, expected)
+    assert actual.dtype == np.uint8
+    assert removed == bool(np.any(expected != values[1:-1, 1:-1]))
+
+
+def test_raster_thin_snapshot_compression_fallback_and_valid_zero(tmp_path, monkeypatch):
+    import operators.raster_compute as compute
+
+    values = np.full((17, 519), 2**53 - 1, dtype=np.int64)
+    values[3:13, 497:516] = 0
+    values[6:10, 501:512] = -9999
+    valid = values != -9999
+    expected = _thin_oracle(values, valid, 0)
+    path = create_raster(tmp_path / 'ring.tif', values)
+    before = path.read_bytes()
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        prior = set(source.workspace.iterdir())
+        with monkeypatch.context() as patch:
+            original = gdal.Driver.GetMetadataItem
+            patch.setattr(gdal.Driver, 'GetMetadataItem', lambda driver, key, *args:
+                          None if key == gdal.DMD_CREATIONOPTIONLIST else original(driver, key, *args))
+            result = compute.raster_thin(source, 1, 0)
+        assert set(source.workspace.iterdir()) == prior | {result.path}
+        ds = gdal.Open(str(result.path))
+        assert ds.GetMetadataItem('COMPRESSION', 'IMAGE_STRUCTURE') == 'DEFLATE'
+        band = ds.GetRasterBand(1)
+        np.testing.assert_array_equal(read_band_values(band), expected)
+        np.testing.assert_array_equal(read_band_values(band.GetMaskBand()), valid * 255)
+        band = ds = None
+    assert not source.workspace.exists()
+    assert path.read_bytes() == before
 
 
 def test_raster_thin_published_guo_hall_golden_and_idempotence(tmp_path):
@@ -16427,6 +16526,62 @@ def test_sieve_area_finite_product_and_nonzero_tiny_threshold_not_rounded(tmp_pa
 
 
 @pytest.mark.parametrize('connectivity', [4, 8])
+def test_sieve_repeated_contacts_choose_original_donor_by_anchor(connectivity):
+    from operators.raster_compute import _sieve_donors
+
+    # Equal-size, equal-class donors. The earlier anchor has the larger root ID.
+    # A protected donor can supply, but a protected singleton cannot be replaced.
+    high = 2**53 - 1
+    labels = np.array([[4, 4, 4, 4, 4], [0, 2, 2, 2, 0], [1, 1, 1, 1, 1],
+                       [3, 0, 0, 0, 0], [0, 0, 0, 0, 0]], dtype=np.int64)
+    roots = np.arange(5)
+    sizes = [0, 5, 3, 1, 5]
+    classes = [0, high, 7, -high, high]
+    anchors = [0, 10, 6, 15, 0]
+    assert _sieve_donors(labels, roots, sizes, classes, anchors, 5, connectivity, {high, -high}) == {2: 4}
+
+
+@pytest.mark.parametrize('fallback', [False, True])
+def test_sieve_area_fragmented_holes_across_output_tiles(tmp_path, monkeypatch, fallback):
+    from operators.raster_compute import raster_sieve
+
+    rows, cols = np.indices((131, 517))
+    high = 2**53 - 1
+    values = np.where((cols // 13 + rows // 9) % 2, high, -high)
+    values[(rows + cols * 3) % 19 == 0] = 7
+    values[(rows + cols * 7) % 43 == 0] = 0
+    valid = ((cols % 13 - 6)**2 + (rows % 9 - 4)**2 > 5) & (rows >= 118)
+    path = create_raster(tmp_path / 'islands.tif', np.where(valid, values, -9999),
+                         (100, 2, 0, 200, 0, -3), 'EPSG:3857')
+    before = path.read_bytes()
+    minimum = float(np.nextafter(12., math.inf))
+    expected = _sieve_area_reference(path, values, valid, minimum, 8, [0])
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        prior = set(source.workspace.rglob('*'))
+        with monkeypatch.context() as patch:
+            if fallback:
+                original = gdal.Driver.GetMetadataItem
+                patch.setattr(gdal.Driver, 'GetMetadataItem', lambda driver, key, *args:
+                              None if key == gdal.DMD_CREATIONOPTIONLIST else original(driver, key, *args))
+            result = raster_sieve(source, 1, connectivity=8, min_area_m2=minimum, protected_values=[0])
+        assert set(result.workspace.rglob('*')) == prior | {result.path}
+        target = tmp_path / 'sieve.cog.tif'
+        raster_save(result, target_plan(target), profile='cog', blocksize=128)
+        assert validate_cog(raster_load(source_plan(target)))['valid']
+        for output in (result.path, target):
+            ds = gdal.Open(str(output))
+            if output == target or fallback:
+                assert ds.GetMetadataItem('COMPRESSION', 'IMAGE_STRUCTURE') == 'DEFLATE'
+            band = ds.GetRasterBand(1)
+            np.testing.assert_array_equal(read_band_values(band), expected)
+            np.testing.assert_array_equal(read_band_values(band.GetMaskBand()), valid * 255)
+            band = ds = None
+    assert not result.workspace.exists()
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize('connectivity', [4, 8])
 def test_sieve_area_cross_block_cog_complete_pixels_masks_raw_band_grid_and_cleanup(tmp_path, monkeypatch, connectivity):
     import operators.raster_compute as compute
     values = np.zeros((515, 519)); values[:,511:513] = 1; values[511,510] = 1; values[10,10] = 7
@@ -20238,6 +20393,52 @@ def test_region_group_cross_blocks_global_anchors_cog_and_bounded_native_reads(t
         ds=gdal.Open(str(target));b=ds.GetRasterBand(1);np.testing.assert_array_equal(b.ReadAsArray(),expected)
         np.testing.assert_array_equal(b.GetMaskBand().ReadAsArray()!=0,valid);assert b.GetOverviewCount()>0;b=ds=None
     assert len(reads)==515*2 and source.read_bytes()==before
+
+
+@pytest.mark.parametrize('connectivity', [4, 8])
+@pytest.mark.parametrize('fallback', [False, True])
+def test_region_group_checkerboard_gaps_and_donors_across_tiles(tmp_path, monkeypatch, connectivity, fallback):
+    import operators.raster_compute as c
+
+    rows, cols = np.indices((131, 517))
+    high = 2**53 - 1
+    values = high - (rows + cols) % 2
+    # A blank row separates the islands. Runs meet across both output tile edges.
+    valid = ((rows >= 123) | (rows == 0)) & ((cols + rows * 3) % 29 != 0)
+    valid[126:, 509:] = True
+    values[126:, 509:511] = values[126:, 513:] = 0
+    values[129, 509:] = 0
+    values[128, 511] = -high
+    path = create_raster(tmp_path / 'checker.tif', np.where(valid, values, -9999),
+                         (100, 2, .5, 200, .25, -3), 'EPSG:3857')
+    before = path.read_bytes()
+    expected, _ = _region_group_oracle(values, valid, connectivity)
+    sieved = _sieve_oracle(values, valid, 3, connectivity, protected=[-high])
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        prior = set(source.workspace.rglob('*'))
+        with monkeypatch.context() as patch:
+            if fallback:
+                original = gdal.Driver.GetMetadataItem
+                patch.setattr(gdal.Driver, 'GetMetadataItem', lambda driver, key, *args:
+                              None if key == gdal.DMD_CREATIONOPTIONLIST else original(driver, key, *args))
+            result = c.raster_region_group(source, 1, connectivity)
+        filtered = c.raster_sieve(source, 1, 3, connectivity, protected_values=[-high])
+        assert set(source.workspace.rglob('*')) == prior | {result.path, filtered.path}
+        target = tmp_path / 'checker.cog.tif'
+        artifact = raster_save(result, target_plan(target), profile='cog', blocksize=128)
+        assert artifact['size_bytes'] == target.stat().st_size > 0
+        assert validate_cog(raster_load(source_plan(target)))['valid']
+        for output, reference in ((result.path, expected), (target, expected), (filtered.path, sieved)):
+            ds = gdal.Open(str(output))
+            if output == target or (output == result.path and fallback):
+                assert ds.GetMetadataItem('COMPRESSION', 'IMAGE_STRUCTURE') == 'DEFLATE'
+            band = ds.GetRasterBand(1)
+            np.testing.assert_array_equal(read_band_values(band), reference)
+            np.testing.assert_array_equal(read_band_values(band.GetMaskBand()), valid * 255)
+            band = ds = None
+    assert not source.workspace.exists()
+    assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize('dtype,code,nodata',[(gdal.GDT_Int64,-(2**53-1),-2**63),(gdal.GDT_UInt64,2**53-1,2**64-1)])
