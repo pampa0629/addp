@@ -101,7 +101,7 @@
 
 ### 来源配置与目标提交验收边界
 
-Topic 选择、尾部有界样本与用户确认映射的操作规则见[配置专题](../../../transfer/docs/transfer-基本概念及配置说明.md#业务-kafka-来源与映射)；样本建议不形成新的 Topic schema，也不扩大源读或目标写授权。各目标 ledger、CDC 原子应用与 Oracle 目标独有约束仍沿[CDC 数据面契约](Transfer数据库CDC.md#数据面与捕获约束)和[Oracle 目标契约](Transfer数据库CDC.md#oracle-目标应用约束)。
+Topic 选择、尾部有界样本与用户确认映射的操作规则见[配置专题](../../../transfer/docs/transfer-基本概念及配置说明.md#业务-kafka-来源与映射)；样本建议不形成新的 Topic schema，也不扩大源读或目标写授权。各目标 ledger、CDC 原子应用与 Oracle 目标独有约束仍沿[CDC 数据面契约](Transfer数据库CDC.md#数据面与捕获约束)和[Oracle 目标契约](CDC事件与源类型.md#oracle-目标应用约束)。
 
 配置保存、读取样本或创建 pending execution 不证明目标提交、Infra CAS、重放吸收或失效 worker 拒绝已实际通过。源读、目标业务行与账本、committed position、故障恢复和清理须分别核对；证据入口见[Transfer 验收][doc1]。
 
@@ -145,7 +145,7 @@ Topic 选择、尾部有界样本与用户确认映射的操作规则见[配置�
 
 ### 采样诊断的读取与验收边界
 
-`position_committed_at` 的持久事实与采样展示见[分区诊断说明](../../../transfer/docs/transfer-任务语义与同步模式.md#分区位置与-kafka-恢复窗口)，采样间隔、阈值和策略配置页面沿[运行配置](../../../transfer/docs/transfer-基本概念及配置说明.md#诊断与安全投影)。数据库捕获健康、源日志窗口和事务压力分别沿[CDC 观测契约](Transfer数据库CDC.md#捕获线程与源连接健康)及其相邻专题，不与 Kafka retention 或 checkpoint health 混用。
+`position_committed_at` 的持久事实与采样展示见[分区诊断说明](../../../transfer/docs/transfer-任务语义与同步模式.md#分区位置与-kafka-恢复窗口)，采样间隔、阈值和策略配置页面沿[运行配置](../../../transfer/docs/transfer-基本概念及配置说明.md#诊断与安全投影)。数据库捕获健康、源日志窗口和事务压力分别沿[CDC 观测契约](CDC审批与捕获生命周期.md#捕获线程与源连接健康)及其相邻专题，不与 Kafka retention 或 checkpoint health 混用。
 
 公共与专业响应的允许字段、身份与读取授权沿[专业读取规范](执行监控.md#transfer-专业执行读取与响应)，不能由原始 metadata、私有位置或诊断字段的持久化推定访问权。健康状态或时间余量估算不证明暂停后仍可恢复、实际位点已提交或目标数据正确；恢复前仍按[位置恢复边界](../../../transfer/docs/transfer-任务语义与同步模式.md#用户运行控制)核对，证据入口见[Transfer 验收][doc1]。
 

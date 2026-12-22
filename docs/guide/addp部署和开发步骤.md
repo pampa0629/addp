@@ -44,23 +44,28 @@ bash scripts/dev/start.sh
 bash scripts/dev/restart.sh -system
 ```
 
-全量与局部选择见[启动脚本使用指南](../../scripts/docs/启动脚本使用指南.md#选择操作)，锁、进程归属、Swagger 预检和停服失败见[生命周期规范](../spec/addp开发服务生命周期与构建身份规范.md#一生命周期互斥)。端口看启动输出和 `.dev-state/ports.env`，不从 `.env` 猜测。
+[启动脚本](../../scripts/docs/启动脚本使用指南.md#选择操作)说明全量与局部操作，[生命周期规范](../spec/addp开发服务生命周期与构建身份规范.md#一生命周期互斥)规定锁、进程归属、Swagger 预检和停止失败。端口看启动输出与 `.dev-state/ports.env`，不从 `.env` 推断。
 
-核心 Infra 健康即复用，不构建镜像或更新 Compose。关闭日志或指标不会触发 Infra 启动。所选观测异常时业务继续启动，入口返回非零。修复设施须显式执行 `bash scripts/infra/up.sh`。
+普通选择保留 System Backend、Gateway 和 Console，按[模块依赖](../../scripts/docs/模块选择启动指南.md#如何合并依赖)合并 Meta 与 Asset 例外，不启动全部前端。Engine Runtime [显式选择、全量与 Manager 自有 Raster Mosaic](../../scripts/docs/模块选择启动指南.md#显式选择-runtime-联调)分别处理。
+
+核心 Infra 健康时复用，不构建镜像或更新 Compose。关闭日志或指标不触发 Infra 启动。所选观测异常时业务继续启动，入口非零退出。显式修复用 `bash scripts/infra/up.sh`。
 
 <a id="startup-source-recovery"></a>
+#### 开发启动与采集恢复
 
-开发启动的采集恢复与监控摘要遵循[运行观测规范的统一部署分组](../spec/addp平台运行观测规范.md#采集来源统一部署分组2026-11-04)。
+按[统一部署分组](../spec/observability/主机与采集发现.md#采集来源统一部署分组2026-11-04)选择操作。
 
-- **本地全量启动或重启**　`start.sh`／`restart.sh` 无参数或带 `-all` 时，刷新部署事实前按[统一采集入口](../../scripts/infra/metrics-sources.py)逐项核对 host、infra、business。只恢复已启用且符合原安装证明的来源，健康来源不动。首次安装、迁移、账号或配置变更由部署者[显式应用](../../scripts/infra/docs/指标中心与来源.md)。
-- **局部模块启动或重启**。单模块、多模块选择和 Hosted 精确进程入口均跳过这项跨来源恢复与末尾监控摘要。
-- **显式主机恢复**　部署者在仓库根运行 `./scripts/infra/host-metrics.sh recover`，只启动与有效证明完全匹配的既有停止容器。证明失效或组件缺失须重新应用。单独恢复 Infra／Business 不处理主机。
+| 操作 | 范围 |
+| --- | --- |
+| 本地 `start.sh`／`restart.sh` 无参数或 `-all` | 刷新部署事实前经[统一入口](../../scripts/infra/metrics-sources.py)逐项核 host、infra、business。仅恢复已启用且符合原安装证明的来源，健康来源不动。 |
+| 单模块、多模块选择或 Hosted 精确进程 | 跳过跨来源恢复和末尾监控摘要。 |
+| 部署者在仓库根执行 `./scripts/infra/host-metrics.sh recover` | 仅启动与有效证明完全匹配的既有停止容器。单独恢复 Infra／Business 不处理主机。 |
 
-全量启动末尾只读汇总指标中心、控制入口、来源恢复计数与失败原因、运行状态及镜像，回执仅存本进程。镜像不可用或 Redis／MinIO 缺当前私有卷工具声明时，即使运行中也报异常。状态不能证明账号、配置或完整恢复有效，按[原输出排查](../../scripts/infra/docs/指标中心与来源.md#startup-observation-stage-failures)。
+首次安装、迁移、账号或配置变化、证明失效及组件缺失均须部署者[显式应用](../../scripts/infra/docs/指标中心与来源.md)。全量末尾只读汇总指标中心、控制入口、恢复计数和原因、状态及镜像，回执仅存本进程。镜像不可用或 Redis／MinIO 缺当前私有卷工具声明，运行中也报异常。按[原输出排查](../../scripts/infra/docs/指标中心与来源.md#startup-observation-stage-failures)复核账号、配置和恢复结果。
 
-本机实操核对七类来源状态与失败提示。采样、主机关联与指标有效性另查 Monitor。隔离门禁与实操分列于[本机启动摘要复验](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#主机恢复的空dns表示差异误拒绝2026-11-05) · [采集恢复历史证据](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#source-lifecycle-history)。
+[本机启动摘要](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#主机恢复的空dns表示差异误拒绝2026-11-05)只核七类来源状态与失败提示。[隔离门禁与实操](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#source-lifecycle-history)分列，实际采样、主机关联和指标有效性另查 Monitor。
 
-普通选择保留 System Backend、Gateway、Console，按[模块选择启动指南](../../scripts/docs/模块选择启动指南.md#如何合并依赖)合并 Meta 等依赖与 Asset 例外，不拉起全部前端。Engine Runtime 的[显式选择](../../scripts/docs/模块选择启动指南.md#显式选择-runtime-联调)、全量启动和 Manager 自有 Raster Mosaic 见该节。
+#### 工作流与运行时依赖
 
 开发模式优先使用原生依赖，SuperMap 受 SDK 平台限制。产品部署保留容器方式。
 
@@ -140,9 +145,9 @@ make package-monolith-release
 
 #### 首次安装
 
-准备与安装机架构一致的发行包和同名 `.sha256` 文件，先在空目录核对摘要。使用专用 Linux 主机、Python 3.11 或更高版本、Bash、OpenSSL、Docker 和 Compose v2 或更高版本。首次安装要求专用引擎没有容器和卷。不要清空已有引擎来满足条件。只安装所需扩展，以下示例预检了全部三种，若不需要请去掉 `--extensions` 及其参数。
+使用专用 Linux 主机，准备 Python 3.11+、Bash、OpenSSL、Docker 和 Compose v2+。先确认本地套接字指向独占、无容器和卷的引擎，不要清空已有引擎。
 
-下例使用 AMD64，请将发行包名称换成实际文件名。确认本地套接字属于专用空引擎后再设置环境变量。
+将同架构发行包及同名 `.sha256` 放入空目录。以下 AMD64 示例请换实际包名，`--extensions` 只列所需扩展，无需扩展时去掉整项。
 
 ```bash
 release=addp-standalone-v1.2.3-linux-amd64
@@ -156,13 +161,17 @@ export DOCKER_HOST=unix:///var/run/docker.sock
 ./addp wizard
 ```
 
-`preflight` 按计划选用与 `install` 一致的 `--profile`、`--components` 和端口，可省略 `--extensions`。默认检查标准安装和回环端口 18543。它检查引擎独占、系统和镜像架构、依赖、目录与配置权限、端口、所选归档及摘要，报告资源和磁盘余量。归档大小只供估算，需另留解压和数据空间。预检不导入镜像、不创建站点。向导确认和脚本安装会在首次导入前重做检查。
+| 检查 | 范围与阻断条件 |
+| --- | --- |
+| `./addp version --json` | 安装前离线读 `RELEASE.json` 中的版本、制包提交、UTC 时间、架构和扩展。安装后另核站点与引擎归属，报告运行形态及镜像差异。交付前另核预构建镜像和二进制来源，镜像 ID 见各自 `images.json`。健康度用 `diagnose`。 |
+| `--verify` | 按 `RELEASE.SHA256SUMS` 校验整包，缺少未选扩展也失败。安装时只要求所选镜像归档，按站点及扩展各自的 `SHA256SUMS` 校验。 |
+| `preflight` | `--profile`、`--components`、端口和扩展与安装计划一致，默认标准安装、回环端口 18543。引擎非空或被共用、系统或镜像架构不符、依赖或权限不满足、端口占用、所选归档缺失或摘要错误均阻断。预检不导入镜像、不创建站点。 |
 
-`RELEASE.json` 记录版本、制包仓库提交、UTC 制包时间、目标架构和扩展名称。安装前 `./addp version --json` 可离线查询，安装后还会核对站点与引擎归属、报告当前运行形态和发现的镜像差异。加 `--verify` 按 `RELEASE.SHA256SUMS` 校验整包，缺少未选扩展也会失败。服务健康度另用 `diagnose`。制包提交标识制包工作树，交付前仍须核对预构建镜像和二进制的来源。镜像 ID 分别见站点和各扩展的 `images.json`。整包校验覆盖所有文件，安装器沿用站点和各扩展各自的 `SHA256SUMS`，仅要求所选的镜像归档。核心站点的 `images-core.tar` 含回切镜像和统一 Web 镜像，其他组为 `images-ai.tar`、`images-raster.tar`、`images-cdc.tar`。只需要站点包时可单独执行 `make package-monolith-site`，自行配套所需扩展。
+`images-core.tar` 含回切和统一 Web 镜像，其他组为 `images-ai.tar`、`images-raster.tar`、`images-cdc.tar`。仅需站点可用 `make package-monolith-site`，自行配套扩展。
 
-发行包内的 `./addp` 调用原有的 `monolith/deployment.py`。下文运行命令中的 `python3 monolith/deployment.py` 可换成 `./addp`，包括 `install` 和 `add`。`./addp start` 以单体方式启动，`./addp microservices` 在本站点内回切到同版本微服务。扩展仍独立启停。请在解包目录运行，管理员清单的相对路径也按该目录解析。
+**运行目录**　以下命令和管理员清单相对路径均以解包目录为准。`./addp` 可替代 `python3 monolith/deployment.py`，含 `install` 和 `add`。
 
-在交互终端执行 `./addp` 或 `./addp menu`，每次选择一项操作，输入 `q` 退出。未安装时可查版本、安装或从新包升级。已安装时可查版本、状态、诊断，启停站点、切换模式或管理扩展。失败升级在原站点提供恢复和停稳入口。升级、恢复和切换默认仅预检，选择继续后仍需确认。非交互环境无参数时显示帮助，脚本用原有子命令，直接执行子命令不会等待菜单确认。
+**交互菜单**　`./addp` 或 `./addp menu` 每次选一项，`q` 退出。未安装时可查版本、安装或从新包升级。已安装时可查版本、状态、诊断，启停站点、切换模式或管理扩展。升级失败可在原站点恢复或停稳。升级、恢复和切换默认仅预检，继续须确认。非交互无参数显示帮助，直接执行子命令不等菜单确认。
 
 | 安装方式 | 包含内容 | 单体正常运行时的常驻容器数 |
 | --- | --- | --- |
@@ -174,17 +183,21 @@ export DOCKER_HOST=unix:///var/run/docker.sock
 - `raster` 增加栅格镶嵌服务。两种后端形态的 Manager 都通过站点内网使用该服务。
 - `cdc` 增加单节点 Redpanda 和 Kafka Connect。初次启用时执行一次 Redpanda 初始化。单体站点新装或增装 CDC 时，Kafka Connect 使用 512 MiB 初始堆和 1 GiB 最大堆，给冷启动插件扫描留出空间。升级已有 CDC 站点只调整仍使用原默认值 `-Xms512m -Xmx512m` 的 Connect，自定义堆参数保持原值。只提供站点内的消息和连接器基础设施，不自动接入外部源库或创建同步任务。
 
-在解包目录执行。先设定独占、无容器和数据卷的本地 Linux Docker 引擎的 `DOCKER_HOST=unix://...` 并取消 `DOCKER_CONTEXT`。安装方式与 `--platform-admin-mode standard|simple` 独立，租户管理员沿用原有授权。
+**向导选择**　在站点本机交互终端执行 `./addp wizard`（等同 `python3 monolith/deployment.py wizard`）。依次选安装方式、扩展、管理员模式和回环端口。自定义组件用空格分隔，如 `raster cdc`。`--platform-admin-mode standard|simple` 独立于安装方式，租户管理员授权不变。
 
-在 Linux 站点本机使用交互终端执行 `python3 monolith/deployment.py wizard`。按提示选择基础、标准或自定义安装、独立扩展、管理员模式和回环端口。自定义组件用空格分隔，例如 `raster cdc`。三种安装方式都可另选 `geopython jupyter business`，直接回车跳过。选择 Business 时可输入 `postgres mysql minio` 的子集，回车安装三项。选择子集仍会导入完整 Business 镜像包，仅创建和启动所选服务。
+三种方式均可另选 `geopython jupyter business`，回车跳过。Business 可选 `postgres mysql minio` 的子集，回车全选。始终导入完整 Business 镜像包，仅创建并启动所选服务。
 
-向导展示站点计划、归档清单、引擎资源和站点目录所在文件系统的剩余空间。确认后先校验所选包的完整性、镜像架构和 Jupyter 前提，再导入镜像。站点启动后按序安装独立项目，之后引导 IAM 初始化。扩展失败会中止向导并保留已启动的项目和站点数据，按下文检查并完成剩余安装，随后使用 `iam-prepare` 和 `iam-apply`。确认前输入 `q` 或直接拒绝确认即可退出。端口占用、镜像缺失、校验不通过或引擎非空都会阻止安装。资源只展示，不设固定门槛。Docker 数据盘与站点目录可能位于不同分区，请另行确认镜像和数据卷所需空间。
+**确认与中断**
+
+1. 核对站点计划、归档、引擎资源与站点目录余量。资源仅展示，无固定门槛。归档大小只供估算，另核 Docker 数据盘及站点分区的解压、镜像与卷空间。确认前可输入 `q` 或拒绝确认退出。
+2. 向导和脚本均在首次导入前重做预检。向导核实所选包、架构及 Jupyter 前提后导入镜像，启动站点，再按序安装独立项目，最后引导 IAM 初始化。
+3. 扩展失败会中止向导，保留已启动项目和站点数据。检查并补齐剩余安装后再初始化管理员。
 
 #### 初始化管理员并验证登录
 
-服务就绪后可输入已准备好的管理员清单文件路径，依次进入原有 `iam-prepare` 和 `iam-apply` 终端流程。按[初始化指南](addp%20IAM三员初始化操作指南.md)处理一次性密钥、密码和验证码。留空则稍后单独初始化，此时平台服务已经启动，尚未创建管理员。管理员初始化中断后按指南恢复，不重复安装。
+服务就绪后，按[初始化指南](addp%20IAM三员初始化操作指南.md)准备清单。标准模式填三名管理员，简单模式只填一名 `platform.simple_administrator`。密码、一次性密钥和验证码仅在受控终端交互输入。
 
-首次初始化时，标准模式按指南准备三名管理员，简单模式只填一名 `platform.simple_administrator`。若向导中留空，在交互终端依次运行下列命令。清单路径请换成实际路径，密码、一次性密钥和验证码只能在受控终端交互输入。已有管理员的站点不要重复初始化。
+向导中填清单路径会依次进入 `iam-prepare` 和 `iam-apply`。留空时服务已启动、管理员尚未创建，稍后在交互终端执行下列命令并替换路径。中断按指南恢复，勿重装或重复初始化已有管理员的站点。
 
 ```bash
 ./addp iam-prepare
@@ -203,7 +216,7 @@ python3 monolith/deployment.py install --port 18543 --profile standard
 python3 monolith/deployment.py install --port 18543 --profile custom --components raster cdc
 ```
 
-例如基础安装后需要 AI 和 CDC，补齐同一包的对应镜像归档，在维护窗口执行以下命令。增装完毕站点保持停止，按需启动单体或使用 `microservices` 在站点内回切。增装不重建站点和已有数据库角色，不支持移除组件。增装前备份站点状态和数据卷，失败时保留原站点清单，已写入的数据卷和数据库变更不会自动撤销。
+基础安装后增装 AI 和 CDC 时，备份站点状态和数据卷，补齐同包镜像归档，在维护窗口停机。`add` 不重建站点或已有数据库角色，不支持移除组件。失败保留原清单，已写入的卷和数据库变更不自动回滚。成功后仍停机，按需启动单体或用 `microservices` 回切同版微服务。
 
 ```bash
 python3 monolith/deployment.py stop

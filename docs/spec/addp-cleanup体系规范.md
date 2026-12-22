@@ -103,7 +103,7 @@ Tenant 生命周期逻辑清理将本域任务置为 `archived`、停调度并�
 
 Engine 影响包含绑定的 `graph.knowledge_graphs` 及其 `graph.build_tasks`、`graph.build_materials`、`graph.review_items`。两种模式只归档命中图谱，本体、材料及审核保留重绑或显式删除。Tenant 还纳入本体、实体／关系类型及本体版本，按父范围归档，子状态不单改；仅 Tenant 物理模式按先子后父删除本域 PG。首期保留 Neo4j 数据、MinIO 材料和执行历史，物理产物须先登记归属。
 
-按[Graph 执行契约](tasks/模块任务契约.md#graph-与-cleanup-准入)关闭精确准入，再锁外取消并核清。活动执行、在途审核或未知外部效果均阻断。状态摘要、失租、进程退出、TTL 不证明停止。超时保存关闭与证据，核清后另行显式 execute。[Graph 锁序及实际停机](tasks/模块任务契约.md#graph-事务与锁顺序)。
+按[Graph 执行契约](tasks/Graph构建与执行契约.md#graph-与-cleanup-准入)关闭精确准入，再锁外取消并核清。活动执行、在途审核或未知外部效果均阻断。状态摘要、失租、进程退出、TTL 不证明停止。超时保存关闭与证据，核清后另行显式 execute。[Graph 锁序及实际停机](tasks/Graph构建与执行契约.md#graph-事务与锁顺序)。
 
 #### Asset
 
@@ -264,7 +264,7 @@ Graph 的 C 未开始只说明这次子执行，G 的关闭、构建、审核、
 
 保留 pending／failed 及原状态计数，旁列双语共享说明。未领取无启动时刻或耗时，不填 0 秒、100% 或倒计时。pending 数量不代表可派发量。父 timeout 与子拒绝时刻分列。
 
-标签无写操作。切 Tenant、User、执行或代际时清旧结果并作废迟到响应；401／403／404 或 Owner 裁决 503 按[诊断页失效规则](tasks/执行监控.md#执行诊断页面与授权失效)清详情、停刷新，不自动补读。System、Monitor、Common、共享前端及双语 Swagger 同步。[最小验证矩阵](testing/Owner补充门禁.md#c5协调关闭安全展示子矩阵)区分受控页面、真实 Gateway 和 Hosted。
+标签无写操作。切 Tenant、User、执行或代际时清旧结果并作废迟到响应；401／403／404 或 Owner 裁决 503 按[诊断页失效规则](tasks/执行监控.md#执行诊断页面与授权失效)清详情、停刷新，不自动补读。System、Monitor、Common、共享前端及双语 Swagger 同步。[最小验证矩阵](testing/Graph与Cleanup门禁.md#c5协调关闭安全展示子矩阵)区分受控页面、真实 Gateway 和 Hosted。
 
 ## 九、监控与审计
 

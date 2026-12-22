@@ -124,25 +124,29 @@ Develop TaskProvider 的 canonical 前端路由为：
 
 模块内 Router path 不得重复携带 Console 模块前缀。例如 Modeling 模块内使用 `/entities/:id`，Console 公开 URL 才是 `/modeling/entities/:id`。
 
-System 模块管理默认进入模块概览；实例筛选参数仅用于 `tab=instances`。实例视图默认 UP、以登记时间为依据、全部时间、第 1 页、每页 10 条，默认值省略；全部状态显式使用 `status=all`，API 请求不传状态筛选。`time_basis` 唯一支持 `registered|offline`，默认 `registered` 省略；`offline` 按当前离线观测的判定时间筛选，没有离线观测的实例不进入结果。状态始终表示当前有效状态，同一实例恢复后退出离线时间查询，不重建历史在线状态或已经恢复的离线事件。租约超时只表示失联，不证明进程已经退出。
+### System 与 Monitor 实例筛选
 
-System 实例视图的模块、角色、状态及预设时段选择后立即查询，登记主机或节点名输入停顿 300 毫秒后查询，按 Enter 或清空输入立即查询；自定义起止时间完整且有效后查询。筛选变化回到第一页，不保留手动查询按钮。
+System 模块管理默认显示概览，仅 `tab=instances` 用实例筛选。默认 UP、登记时间、全部时段、第 1 页、每页 10 条，URL 省略默认值。`status=all` 显式选全部，API 不传状态。
 
-`stop_reason` 支持 `graceful|lease_expired`，未筛选原因时省略。它按当前有效离线观测过滤，与其他条件取交集，不自动修改状态或时间依据；UP 与原因组合返回空结果。租约已过期但未被扫描落库的实例按 `lease_expired` 查询，恢复后退出原因筛选结果。选择原因立即查询并回到第 1 页，保留其他条件；重置清除原因。
+两页按 System **当前**离线观测过滤。恢复后退出离线时间和原因结果，不重建历史。租约超时只证明失联。各条件取交集，不联动改写状态或时间依据。
 
-Monitor `/service-resources` 同样使用 `stop_reason=graceful|lease_expired`，默认省略，非法或重复值删除。仅按 System 当前离线观测过滤，与状态、采集声明、时间取交集，不自动修改其他条件；恢复实例退出结果。原因选择沿 Monitor 表单草稿，搜索／范围切换提交后回到第 1 页并关闭趋势；分页、刷新、导航及重载保留已提交值，重置清除。未提交草稿不影响自动刷新，原因参数不进入资源趋势。System 与 Monitor 统一复用 Common Frontend 原因选择器、枚举规范化及译名，模块仅决定提交时机。
+- `time_basis` 仅 `registered|offline`，默认 `registered` 省略。`offline` 按当前离线判定时间过滤，无观测则排除。
+- `stop_reason=graceful|lease_expired`，不筛选时省略，Monitor 删除非法或重复值。租约超期未落库也按 `lease_expired` 查，UP 加原因返回空。共用 Common Frontend 选择器、枚举规范化和译名。
+- `node_ip`、`node_name` 只收单值字符串，去首尾空白，删除空值或重复参数。仅传 System 实例列表，不推断主机关联。System 规范化 IPv4／IPv6 并还原 IPv4 映射地址，精确匹配 `host_node_ips`。无效 IP 保留条件并报错，禁退回无筛选结果。独立于 `registered_host` 和 `node_id`，不查 DNS，不要求 Worker 有监听端点。名称忽略大小写精确匹配 `host_node_name` 或 `runtime_hostname`，不匹配纳管主机显示名或登记端点。
 
-Monitor `/service-resources` 的承载主机 IP 使用 System 既有 `node_ip`：前端与 System 实例页一样只接受单值字符串并去除首尾空白，空值或重复参数删除；非空地址由 System 校验、规范化 IPv4／IPv6（含 IPv4 映射地址还原）并精确匹配实例的 `host_node_ips`。无效地址保留查询条件并显示请求错误，不退回无筛选结果。此条件独立于登记端点 `registered_host` 和当前绑定 `node_id`，不解析 DNS、不推断绑定，也不要求 Worker 有监听端点。搜索／范围切换提交草稿后回第 1 页并关闭趋势；分页、刷新、重载、趋势及主机跳转返回保留已提交 IP，自动刷新不提交草稿，重置清除；`node_ip` 只传 System 实例列表。
+**提交与恢复**　筛选提交回第 1 页，重置清条件。System 的模块、角色、状态、原因和预设时段立即提交，保留其他条件。登记主机或节点名输入停顿 300 毫秒后查，Enter／清空立即查，自定义时间完整有效才查，无手动查询按钮。
 
-Monitor `/service-resources` 的 `node_name` 与 System 实例页一样只接受单值字符串并去除首尾空白，空值或重复参数删除，大小写不敏感的精确匹配由 System 负责。它匹配登记的宿主名 `host_node_name` 或运行环境名 `runtime_hostname`，不匹配当前纳管主机显示名称或登记端点，不据此推断主机关联。与 `node_ip` 及其他条件取交集；搜索／范围切换提交后回第 1 页并关闭趋势，分页、刷新、重载、趋势及主机跳转返回恢复已提交名称，自动刷新不使用草稿，重置清除；不传入趋势 API。
+Monitor `/service-resources` 在搜索或范围切换时提交草稿并关闭趋势。分页、刷新、重载、趋势和主机跳转返回均恢复已提交条件，自动刷新不提交草稿。原因、IP 与名称均不传趋势 API。
 
-System 与 Monitor 的实例时间控件、RFC3339 规范化、预设目录和 API 时间边界换算统一由 Common Frontend 的 `RuntimeInstanceTimeFilter`／`runtimeInstanceTime` 拥有，模块只组合自身列表和草稿提交，不保留平行的日期校验或时段换算。
+**时间与 URL**　共用 `RuntimeInstanceTimeFilter`／`runtimeInstanceTime` 的预设、校验和换算。`time_period` 支持 `15m|30m|1h|6h|12h|24h|7d|custom`，相对时段每次查询重算。自定义 `time_from`／`time_to` 须唯一、成对、带时区的 RFC3339 且起点早于终点，URL 用 UTC ISO。API 同字段与时间依据，左闭右开，按所选时间倒序稳定分页，禁旧登记时间专属 query。
 
-`time_period` 支持 `15m|30m|1h|6h|12h|24h|7d|custom`；相对时段在每次查询时重新计算，分享链接仍表示“最近”时段。自定义范围使用唯一的 `time_from` / `time_to`，必须同时提供有时区的 RFC3339 起止时间且起点早于终点，URL 统一为 UTC ISO 时间。API 使用同一 `time_basis` / `time_from` / `time_to` 契约，范围下界包含、上界不包含，按选定的时间依据倒序稳定分页；不保留旧的登记时间专属 query。未完成的自定义范围和尚未应用的输入不写入 URL；未知参数、重复参数、无效枚举和分页值通过 replace 规范化。页签、筛选、分页和重置统一 replace 当前历史项；刷新和后台轮询不修改 URL。外部历史导航恢复 URL 中的状态，不沿用组件内的旧条件。
+不完整范围与未提交输入不写 URL。未知或重复参数、无效枚举和分页值用 replace 规范化。页签、筛选、分页、重置均 replace，刷新和轮询不改 URL，历史导航只恢复 URL 状态。
+
+### Portal、Model 与容量规则
 
 Portal 是 Console 当前 origin 下的独立用户门户，不使用 iframe 模块导航桥；其公开路由固定保留 `/portal` 前缀。详情返回只允许使用已验证的 Portal 内部历史或 owner 数据推导的固定回退目标，不接受任意 `return_url`。
 
-Model ER 图的 `domain_id` 省略表示等待选择，`all` 表示显式全域总览，正整数表示业务域；`related=1` 只在指定域时展示一跳跨域关联。Model 默认入口为 `/modeling/entities`。Model 页内关联流程查询与执行直接消费 Orchestrator 公开 API，执行使用共享确认组件，完整步骤范围必须在执行前可见。
+Model 根路径按[建模导航与页面准入](../../model/docs/model概念与数据约束规范.md#建模导航与物理目标操作入口)选首个有权页面，`/modeling/entities` 仅为首选。无可访问页进 `/forbidden`，显式地址独立鉴权。ER 图 `domain_id` 省略表示待选，`all` 为全域，正整数为业务域，仅指定域可用 `related=1` 展示一跳跨域关联。页内关联流程直调 Orchestrator 公开 API，执行前通过共享确认组件展示完整步骤范围。
 
 Monitor容量规则挂载定位仍使用`/monitor/platform-alerts?tab=rules`，唯一附加筛选为`node_id/metric_key/device/mountpoint/fstype`。挂载入口显式带入主机UUID、固定容量指标及完整三元组；保存稳定身份而非未保存表单。字段一旦出现须完整合法，重复／缺失／非法输入保留为拒绝条件并显示错误，禁止删掉筛选后查询全部规则；刷新及规则分页保留，切离rules页移除。导航沿唯一模块桥push，浏览器返回原主机上下文；无当前采样仍可按原规则read权限查看，写入权限及停用／缺样语义不变。
 

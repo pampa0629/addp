@@ -40,7 +40,7 @@
 
 各条目只列已声明能力、介质及排除项。原生目录、写入失败、事务与复用条件分别见[目录事实][doc3]、[Store][doc2]、[有界水位与幂等][doc4]及[查询运行时](addp引擎插件接口规范.md#queryruntimeprovider)。
 
-- **Oracle。** Catalog、Facts、参数 SQL、BatchRead、TableReadSession、普通表准备／写入／删除及基础空间 Facts、EWKB 读写。普通写会话可处理 `MDSYS.SDO_GEOMETRY`，不注册 SDE 或改 geodatabase 系统表。CDC 目标另声明分区原子应用，捕获归 Transfer，普通 Engine 不声明 `change_stream_read` 或 SDE 逻辑变化源。见[Oracle CDC 与 bounded 写入边界](tasks/Transfer数据库CDC.md#oracle-cdc-与-bounded-写入能力)。
+- **Oracle。** Catalog、Facts、参数 SQL、BatchRead、TableReadSession、普通表准备／写入／删除及基础空间 Facts、EWKB 读写。普通写会话可处理 `MDSYS.SDO_GEOMETRY`，不注册 SDE 或改 geodatabase 系统表。CDC 目标另声明分区原子应用，捕获归 Transfer，普通 Engine 不声明 `change_stream_read` 或 SDE 逻辑变化源。见[Oracle CDC 与 bounded 写入边界](tasks/CDC事件与源类型.md#oracle-cdc-与-bounded-写入能力)。
 - **OceanBase（MySQL 模式）与 TiDB。** 均声明 database/table 目录、字段／统计 Facts、参数 SQL、BatchRead、非空间有界水位、表准备／写会话／删除和幂等 upsert。不声明 BatchWrite、CDC、分区应用或空间，也不由协议推导 Oracle 模式、MySQL replication 或 TiCDC。OceanBase 限真实 MySQL 模式认证。TiDB 普通路径以 8.5.8 T2 为首版证据，普通查询用 `validated_statement`，水位只在 Snapshot Isolation 执行 Provider 生成的 SELECT。InnoDB 是兼容元数据，不等同存储引擎。分析能力另验。[TiDB 只读边界](addp引擎插件接口规范.md#联邦查询运行时) · [分析计算能力](引擎计算能力声明.md#411-分析计算能力)。
 - **GaussDB。** `engine_type=gaussdb`，固定混合云开发者版 10.0、gaussdb-go v1.0.0-rc1。仅非空间 schema/table 目录、基础字段及主键 Facts、BatchRead、TableReadSession、QueryReadSession 和参数化只读 SQL。独立 Driver 识别已认证内核，用数据库只读事务。不声明写入、COPY、TableResult、水位、空间、CDC、索引／分区或 PostgreSQL 扩展。真实 Provider 与 System／Meta／Manager 消费分别经 T2／T4，Business 生命周期与协议认证不代替消费验收。
 - **HighGo。** `engine_type=highgo`，限 V4.5 SM3、非空间 schema/table 目录、字段／索引／命名约束／字段分区 Facts、BatchRead、TableReadSession、QueryReadSession、参数只读 SQL。写侧为非空间 TableWritePrepare、BatchWrite、COPY TableWriteSession、可见普通表 Delete。无任意写 SQL、upsert、空间、CDC 或分析编译。[原生回滚和不级联删除][doc5]。原生隔离提交／回滚与 PostgreSQL 协议回归分别取证，JDBC 调查不代替 Go Provider。
@@ -228,7 +228,7 @@ Redis 声明 `engine_family=key_value`、`server -> keyspace`、Catalog／Facts 
 
 `change_stream_read` 是原始 record／position 读取。业务 Kafka 要求 `partitioned=true`、`seek=true`、`pause_resume=true` 及 `position_types=["kafka_offset/v1"]`。同一 reader 返回每分区 earliest／latest，供 lag 和 retention。能力不包含解码、目标应用或 exactly-once，Infra Kafka 无 System 能力记录。[变更流接口](addp引擎插件接口规范.md#changestreamreaderprovider)。
 
-`partitioned_table_change_apply` 要求原子提交业务行及目标 ledger，并声明 `atomic_position_commit=true`、`monotonic=true`、`position_types=["kafka_offset/v1"]` 与 `operations=["upsert","delete","skip"]`，操作须已实现且去重。业务 Kafka 目标为 PostgreSQL／MySQL。Oracle 同样声明这些操作，范围由 CDC 目标契约限定。`skip` 只在已持久化死信后推进 ledger，不改业务行。目标账本位置、MySQL InnoDB 及同名结构拒绝、Oracle schema 范围见[分区账本](tasks/Transfer同步执行.md#目标应用身份与分区账本)和[Oracle 目标应用](tasks/Transfer数据库CDC.md#oracle-目标应用约束)。目标原子提交不构成跨 Kafka／目标／Infra 的 exactly-once。
+`partitioned_table_change_apply` 要求原子提交业务行及目标 ledger，并声明 `atomic_position_commit=true`、`monotonic=true`、`position_types=["kafka_offset/v1"]` 与 `operations=["upsert","delete","skip"]`，操作须已实现且去重。业务 Kafka 目标为 PostgreSQL／MySQL。Oracle 同样声明这些操作，范围由 CDC 目标契约限定。`skip` 只在已持久化死信后推进 ledger，不改业务行。目标账本位置、MySQL InnoDB 及同名结构拒绝、Oracle schema 范围见[分区账本](tasks/Kafka连续消费与位点.md#目标应用身份与分区账本)和[Oracle 目标应用](tasks/CDC事件与源类型.md#oracle-目标应用约束)。目标原子提交不构成跨 Kafka／目标／Infra 的 exactly-once。
 
 ### Checkpoint / Resume 能力
 

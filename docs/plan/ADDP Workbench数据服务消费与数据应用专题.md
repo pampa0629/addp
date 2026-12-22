@@ -6,7 +6,7 @@
 
 - 服务与数据：Graph、Tile、Registered Service 适配，多服务 JOIN，自由 SQL 和计算字段语言。
 - 应用与后台：多页面、定时刷新、订阅、告警、邮件报表、多页拼接、异步文件生成与无界导出、AI 自动生成分析或图表。缓存、物化和 OLAP 沿现有 Owner 路线。
-- Map 按组件选底图仍待实现。计划中省略 `base_map_profile_id` 沿当前平台默认，显式值只能引用已批准 profile，失效显式报错，禁止自动改绑。配置只保存引用，不保存 URL、Key 或颜色。当前严格拒绝该字段。[Map 配置与拒绝边界](../spec/addp数据服务消费与数据应用规范.md#84-map-renderer-config)
+- Map 按组件选底图仍待实现。计划中省略 `base_map_profile_id` 沿当前平台默认，显式值只能引用已批准 profile，失效显式报错，禁止自动改绑。配置只保存引用，不保存 URL、Key 或颜色。当前严格拒绝该字段。[Map 配置与拒绝边界](../spec/Workbench渲染与交互.md#84-map-renderer-config)
 
 延期项不通过隐藏路由、占位表、禁用字段或前端硬编码预留。
 
@@ -64,7 +64,7 @@
 
 ### 4.1 用户入口与身份
 
-拟定 `ADDPService.Contents(base_url, client_id)`，使用公开 Gateway 根地址和当前 Tenant 独立注册的 Public Client。生产使用 HTTPS，凭据作用域为 `base_url + client_id`，固定 `scope=addp.api`。Power Query 宿主的标准 HTTPS callback 须原样登记。凭据只来自当前 OAuth 登录，入口不接收 Client Secret、API Key、用户名密码或内置 Client ID。[外部 BI 契约](../spec/addp数据服务消费与数据应用规范.md#59-外部-bi-消费服务契约) · [外部 OAuth Client](../spec/addp%20OAuth授权规范.md#21-租户管理的外部-oauth-client)
+拟定 `ADDPService.Contents(base_url, client_id)`，使用公开 Gateway 根地址和当前 Tenant 独立注册的 Public Client。生产使用 HTTPS，凭据作用域为 `base_url + client_id`，固定 `scope=addp.api`。Power Query 宿主的标准 HTTPS callback 须原样登记。凭据只来自当前 OAuth 登录，入口不接收 Client Secret、API Key、用户名密码或内置 Client ID。[外部 BI 契约](../spec/Workbench组件与应用模型.md#59-外部-bi-消费服务契约) · [外部 OAuth Client](../spec/addp%20OAuth授权规范.md#21-租户管理的外部-oauth-client)
 
 | OAuth 回调 | Connector 待验证行为 |
 | --- | --- |

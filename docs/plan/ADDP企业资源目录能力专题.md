@@ -9,14 +9,14 @@
 | 概念、身份与所有权 | [术语表](../concepts/addp术语表.md) · [企业资源目录体系图](../concepts/addp企业资源目录体系图.md) |
 | 建档、治理、生命周期与 API | [企业资源目录实现规范](../spec/addp企业资源目录实现规范.md) |
 | 业务决定、直接授权与当前访问 | [授权上下文规范](../spec/addp授权上下文规范.md#55-目录责任业务授权决定与源数据授权) |
-| 保护投影、技术索引、备份恢复 | [数据保护规范](../spec/addp数据安全与隐私保护实现规范.md)第九节 · [技术元数据搜索投影](../spec/addp元数据扫描机制规范.md#dataitem-技术元数据搜索投影) · [Meilisearch 迁移与回滚](../../scripts/infra/docs/备份恢复与搜索迁移.md#旧-meilisearch-卷迁移与回滚) |
+| 保护投影、技术索引、备份恢复 | [数据保护规范](../spec/addp数据安全与隐私保护实现规范.md)第九节 · [技术元数据搜索投影](../spec/扫描深度与授权事实.md#dataitem-技术元数据搜索投影) · [Meilisearch 迁移与回滚](../../scripts/infra/docs/备份恢复与搜索迁移.md#旧-meilisearch-卷迁移与回滚) |
 | 剖析与 Outdoor 业务 | [数据剖析规范](../../manager/docs/数据剖析规范.md) · [Outdoor 业务数据治理推进方案](Outdoor业务数据治理推进方案.md) |
 | 测试分层、隔离与 CI | [测试与验收规范](../spec/addp测试与验收规范.md) |
 
 ## 二、当前能力边界
 
 - Meta 持久化 DataItem，Catalog 建立企业身份并维护业务关联与责任，Asset 组合发布，Portal 消费。来源变化沿 Owner 日志和独立 checkpoint 收敛，Manager 提供技术浏览、预览、剖析和检索。旧 discoverable、Meta AssetRecord、Asset 自动发现和通用 source_reference 已退役。
-- 组织治理按当前权限执行，批量分配限当前页显式成员。专业资源按稳定身份联邦读取，专业定义和关系边留在 Owner。人工 StandardMapping、独立审核与冻结字典已有正式契约，Copilot 接入和真实闭环见下节。[责任关系](../spec/addp企业资源目录实现规范.md#32-责任关系) · [Owner 读取](../spec/addp企业资源目录实现规范.md#53-其他-owner-读取契约) · [StandardMapping](../spec/addp企业资源目录实现规范.md#31-standard-语义关联) · [字典](../spec/addp企业资源目录实现规范.md#514-数据字典联邦读模型)
+- 组织治理按当前权限执行，批量分配限当前页显式成员。专业资源按稳定身份联邦读取，专业定义和关系边留在 Owner。人工 StandardMapping、独立审核与冻结字典已有正式契约，Copilot 接入和真实闭环见下节。[责任关系](../spec/Catalog业务语义与责任.md#32-责任关系) · [Owner 读取](../spec/Catalog来源同步与影响分析.md#53-其他-owner-读取契约) · [StandardMapping](../spec/Catalog业务语义与责任.md#31-standard-语义关联) · [字典](../spec/Catalog来源同步与影响分析.md#514-数据字典联邦读模型)
 - System 统一签发和裁决精确 DataItem 的 Grant／Deny。直接签发可独立于 Catalog 部署运行，无逐项许可前置。责任、功能 Permission、引擎管理资格和内容读取权分别核验。Manager 剖析使用独立 execution 源授权。[直接授权与交接](../spec/addp授权上下文规范.md#555-直接授权业务批准与明确交接) · [剖析授权切换](../../manager/docs/数据剖析规范.md#当前授权切换边界)
 - 技术投影与正文分别幂等更新。既有 MongoDB 漏投递修复、命中字段展示仅覆盖原验收场景。已完成的 Meilisearch 独立导入及新卷切换保留旧卷、镜像和备份，Owner 权限与外部索引故障另验。
 
@@ -27,7 +27,7 @@
 ### 3.1 企业目录与标准映射
 
 - [ ] **StandardMapping。** 在专用环境验人工候选、独立审核、已审核字典及认证时的映射版本证据。Copilot 接入先定 Service Principal、候选权限和证据，AI 只提交候选。
-- [ ] **指标一跳图。** 正式规范与 Catalog 页面匹配 `standard.metric.base_metric`／`standard.metric.dependency`，Standard 按持久关系种类生成 `standard.metric.base`／`standard.metric.component`，未匹配时页面回退显示机器类型。命名确认后先统一规范，再同步生成、显示与回归，保持一套公开名称。域级引用继续走独立 `standard.metric.dependency`＋`position=base|component`。现有 SQLite 只直接断言 `base`，两类边显示和真实页面待验。[一跳关系契约](../spec/addp企业资源目录实现规范.md#510-model--standard-专业关系查询契约) · [Standard 生成器](../../standard/backend/internal/service/professional_relation_service.go) · [Catalog 详情](../../catalog/frontend/src/views/EntryDetail.vue)
+- [ ] **指标一跳图。** 正式规范与 Catalog 页面匹配 `standard.metric.base_metric`／`standard.metric.dependency`，Standard 按持久关系种类生成 `standard.metric.base`／`standard.metric.component`，未匹配时页面回退显示机器类型。命名确认后先统一规范，再同步生成、显示与回归，保持一套公开名称。域级引用继续走独立 `standard.metric.dependency`＋`position=base|component`。现有 SQLite 只直接断言 `base`，两类边显示和真实页面待验。[一跳关系契约](../spec/Catalog来源同步与影响分析.md#510-model--standard-专业关系查询契约) · [Standard 生成器](../../standard/backend/internal/service/professional_relation_service.go) · [Catalog 详情](../../catalog/frontend/src/views/EntryDetail.vue)
 - [ ] **角色与业务域。** 用普通读者、治理者和有 Project Group membership 的真实用户核默认入口、盘点、我的目录、项目集合名称及菜单优先级。补验至少两个业务域、零资源域、切域迟到响应、Standard／Quality 拒绝与不可达的独立状态，以及 Model／Quality 导航。域级覆盖率和下钻只在获准的精确域盘点视图计算。[业务域总览与资源浏览](../spec/addp企业资源目录实现规范.md#44-业务域总览与资源浏览)
 - [ ] **后续关联。** 域级反向关系和关联发布资产暂缓。推进前明确查询 Owner、权限、对象、子域及跨域计数口径。
 
@@ -41,9 +41,9 @@ PG 普通单表已有直接签发、接收方读取、Deny／收权和同参恢�
 
 ### 3.3 搜索覆盖与故障恢复
 
-- [ ] **历史覆盖。** 逐引擎盘点历史 DataItem 的正式投递，并独立核索引事实。补录前确认范围、成本与正式入口。Neo4j 图标签、关系和属性仍未进入结构投影，接入前明确非表事实白名单和命中解释。[历史补录](../spec/addp元数据扫描机制规范.md#dataitem-技术元数据搜索投影) · [结构检索覆盖](../spec/addp元数据扫描机制规范.md#技术投影的检索消费与覆盖边界)
+- [ ] **历史覆盖。** 逐引擎盘点历史 DataItem 的正式投递，并独立核索引事实。补录前确认范围、成本与正式入口。Neo4j 图标签、关系和属性仍未进入结构投影，接入前明确非表事实白名单和命中解释。[历史补录](../spec/扫描深度与授权事实.md#dataitem-技术元数据搜索投影) · [结构检索覆盖](../spec/扫描深度与授权事实.md#技术投影的检索消费与覆盖边界)
 - [ ] **Meta NFS 失败。** 原手动扫描报 `meta.execution.lease_expired_recovery_required`，精确恢复待补证。重试前核对 execution、Worker 租约、部分元数据及投递，只处理确认的范围。[扫描 Worker 与租约](../../meta/CLAUDE.md#服务身份与-system-调用)
-- [ ] **Manager／Security 真实故障。** 隔离验证「接收后响应丢失＋进程退出」，须找回同一任务，提交次数保持，历史不足或有冲突时继续隔离。HTTP 夹具和 PostgreSQL T2 各按原层级记证。多 Backend／HA 回执与恢复另验。[投影变化流与 Owner 确认](../spec/addp数据安全与隐私保护实现规范.md#九投影变化流与-owner-确认)
+- [ ] **Manager／Security 真实故障。** 隔离验证「接收后响应丢失＋进程退出」，须找回同一任务，提交次数保持，历史不足或有冲突时继续隔离。HTTP 夹具和 PostgreSQL T2 各按原层级记证。多 Backend／HA 回执与恢复另验。[投影变化流与 Owner 确认](../spec/Security投影同步与出口执行.md#九投影变化流与-owner-确认)
 - [ ] **搜索消费。** Manager／Catalog／Asset 分别验当前租户、可见性、上架与保护负例。Asset 单独推进投递可靠性和精确分页，保留索引估计总数与权威过滤后不足一页的边界。[Asset 搜索读取](../../asset/CLAUDE.md#api-与数据)
 
 #### Catalog 存量索引只读遍历（待决策）

@@ -2,21 +2,21 @@
 
 [返回测试与验收总入口](../addp测试与验收规范.md)
 
-按 suite 与 profile 判定。以 [Online workflow](../../../.github/workflows/online-t4-gates.yml)、Online registry 和 Host Gate 核部署、Runner 与工具链，通过须有同次业务和清理证据。
+按 suite 与 profile 查 [Online workflow](../../../.github/workflows/online-t4-gates.yml)、Online registry 和 Host Gate，核部署、Runner 与工具链。同次业务与清理均通过才认定成功。
 
 ## 专用环境
 
-三类环境独立部署，共用 `make test-online`。workflow 只调用标准生命周期及 Owner 入口。
+三类独立部署共用 `make test-online`，workflow 只调标准生命周期和 Owner 入口。两种 Linux profile 互斥，均核 `GITHUB_ACTIONS=true`、`RUNNER_OS=Linux`，退出销毁 Infra。
 
 | profile | 专用准入与退出范围 |
 | --- | --- |
-| 常规self-hosted | `self-hosted`／`macOS`／`addp-online` Runner及同名GitHub Environment，稳定Tenant／User／Engine夹具；独立设备账号／checkout。应用退出停止，专用Infra可常驻。 |
-| 商业License owner-managed | 专用Linux＋owner＋声明架构标签、受保护Environment审批；KingbaseES固定X64，DM8 ARM64须匹配认证主机。`GITHUB_ACTIONS=true`、`RUNNER_OS=Linux`、`ADDP_ONLINE_OWNER_MANAGED=1`、仓库外owner-only配置及介质／License SHA-256均核验，与Hosted互斥。不回退macOS／Hosted，Job退出销毁Infra。 |
-| GitHub Hosted | 仅已声明Linux/CPU限制或可从零建完整夹具且无永久身份的suite；干净 `ubuntu-24.04` x86_64临时checkout，逐轮创建并销毁Infra／身份／Engine／业务引擎，不用Environment或仓库Secret。额外核 `GITHUB_ACTIONS=true`、`RUNNER_OS=Linux`、`ADDP_ONLINE_HOSTED=1`。 |
+| 常规 self-hosted | `self-hosted`／`macOS`／`addp-online` Runner 及同名 GitHub Environment，独立设备账号和检出，稳定 Tenant／User／Engine。退出停应用，专用 Infra 可常驻。 |
+| 商业 License owner-managed | `ADDP_ONLINE_OWNER_MANAGED=1`，专用 Linux、owner 和声明架构标签，受保护 Environment 审批。KingbaseES 固定 X64，DM8 ARM64 须认证主机。核仓外 owner-only 配置和介质／License SHA-256，禁回退 macOS 或 Hosted。 |
+| GitHub Hosted | `ADDP_ONLINE_HOSTED=1`，限声明 Linux／CPU 限制或可从零建完整夹具且无永久身份的 suite。干净 `ubuntu-24.04` x86_64 临时检出，当轮创建并销毁身份、Engine 和业务引擎，禁用 Environment 和仓库 Secret。 |
 
-- **隔离**　禁用个人工作区、进程、会话及网络。公开仓库 self-hosted 须可独立重置，与个人／生产网络、账号和凭据隔离，接单前人工批准。触发限制见[触发策略](#触发策略)。
-- **启动与材料**。`ADDP_ONLINE_HOST=1`，服务限 Runner 可达回环，启停前只读准入。根目录无 T4 `.env`。长期夹具凭据留专用设备仓外 owner-only 文件或加密存储；Hosted 仅用当轮 `runner.temp` 的 owner-only 材料，均拒长期业务 Secret。
-- **库与构建**　标准库 `POSTGRES_DB=addp_online`，拒 `addp`／`addp_test`／`addp_iam_test`，构建身份须匹配干净检出。
+- **隔离**　禁用个人工作区、进程、会话和网络。公开仓库 self-hosted 须可独立重置，隔离个人及生产网络、账号、凭据，接单前人工批准。见[触发策略](#触发策略)。
+- **启动**　`ADDP_ONLINE_HOST=1`，仅 Runner 回环可达，启停前只读准入。构建匹配干净检出，标准库 `POSTGRES_DB=addp_online`，拒 `addp`／`addp_test`／`addp_iam_test`。
+- **材料**　根目录无 T4 `.env`，禁长期业务 Secret。长期夹具凭据留专用设备仓外 owner-only 文件或加密存储，Hosted 仅用当轮 `runner.temp` 的 owner-only 材料。
 
 Hosted 空 Infra 准入后由 `hosted_start_platform_infra` 建本轮安装／运行身份。原生顺序启动用 `hosted_start_native_modules`，批量启动先以相同参数调 `hosted_prepare_native_targets`。两者经 `addp_prepare_module_database` 准备展开目标，含 `-model`／`-quality` 引入的 Standard 和 `-gateway`／`-console` 展开的后端。Compose 走 `hosted_prepare_compose_database` → `addp_prepare_selected_databases`。运行身份限已备 schema 使用权及表、序列权限。分阶段恢复复用同实例，历史 SHA 按原版能力准备，库随卷销毁。
 
@@ -77,21 +77,18 @@ Hosted Manager 的 PointCloud／Document 原生 Python 按实际回环端口、P
 
 ## Graph 与 Cleanup 执行生命周期专项
 
-仅人工 Hosted Linux，实际运行单独授权。结果与缺口见[执行管理专题](../../plan/ADDP任务执行管理统一收口专题.md#六剩余工作与共享环境) · [Owner 矩阵](Owner补充门禁.md#graphcleanup-执行管理最小验证矩阵)。
+仅人工授权的 Hosted Linux。按 [Owner 矩阵](Graph与Cleanup门禁.md#graphcleanup-执行管理最小验证矩阵)选场景，结果见[执行管理专题](../../plan/ADDP任务执行管理统一收口专题.md#六剩余工作与共享环境)。
 
-| suite／范围 | 专项断言 |
+| suite | 部署与断言 |
 | --- | --- |
-| Graph：`ONLINE_SUITE=graph-protection`、`ADDP_ONLINE_GRAPH_CASE=execution-lifecycle`，分别FalkorDB／Neo4j | 同产品镜像，主副不同runtime instance及 `127.0.0.1:8186`／`127.0.0.1:18186`，lease30秒／heartbeat5秒；副实例仅本case，受控抽取器绑定Run ID／case。运行中崩溃绑定execution／task／attempt=1、真实started观测、不重放、unknown holding、迟到不改终态；非真实模型，Provider身份不足拒reopen。 |
-| `ONLINE_SUITE=cleanup-execution` | System／Gateway及Meta、Manager、Transfer、Develop、Service、Quality、Graph、Asset、Model、Standard十Owner，Graph／Asset单实例，共享正式runtime服务身份、不扩业务权限。十Owner×scan/execute共20唯一UUID，核回执一致、他人拒绝、GET零写；`physical_effect_acceptance=not_run` 不得称原生效果通过。 |
+| `ONLINE_SUITE=graph-protection`，`ADDP_ONLINE_GRAPH_CASE=execution-lifecycle` | FalkorDB、Neo4j 分验。同产品镜像，主副 runtime instance 不同，分别用 `127.0.0.1:8186`、`127.0.0.1:18186`，lease 30 秒、heartbeat 5 秒。副实例仅本 case，受控抽取器绑定 Run ID／case。按 execution、task、attempt=1 和真实 started 核运行中崩溃、不重放、unknown holding、迟写不改终态、Provider 身份不足拒 reopen。未验真实模型。 |
+| `ONLINE_SUITE=cleanup-execution` | System／Gateway 与 Meta、Manager、Transfer、Develop、Service、Quality、Graph、Asset、Model、Standard 共用正式 runtime 服务身份，不扩业务权限。Graph／Asset 单实例。十 Owner 各 scan、execute，核 20 个唯一 UUID、回执一致、他人拒绝及 GET 零写。`physical_effect_acceptance=not_run`，原生效果[单独验收](#原生-cleanup-的独立有限验收)。 |
 
-`graph-execution.json`／`cleanup-execution.json` 须与stdout一致，schema正确、`result=passed`、`control_cleanup=passed`且必需checks齐全。仅控制本轮准确容器，不暂停PG。
+- **页面**　Cleanup 的 `browser_revocation_refresh_pagination_late_response` 用真实 Console、System 前端、生产 Nginx 与 Chromium。刷新、翻页分别绑定身份／Run ID／request／execution，核真实先读、精确撤权拒绝、清旧和迟到隔离。`cleanup-browser.json` 与汇总 browser 完全一致，口令和 Playwright 原输出仅私存。
+- **报告**　`graph-execution.json`／`cleanup-execution.json` 须与 stdout 一致，schema 正确、`result=passed`、`control_cleanup=passed` 且必需 checks 齐全。
+- **恢复**　只控本轮精确容器，不暂停 PG。`hosted_destruction=required` 时每次退出先在原私有环境执行 `python3 -m scripts.test.execution-online-support resume`，核暂停实例及空 pins，再销毁应用、夹具、Infra、卷和凭据。无记录只证无暂停意图。非法、他轮或替换容器禁按名恢复。恢复失败仍精确销毁并判 Job 失败。恢复原记录、Token、PG 探针与控制日志不归档。
 
-`hosted_destruction=required` 要求每次退出先在同一私有环境执行 `python3 -m scripts.test.execution-online-support resume`，核暂停实例和空 pins，再销毁应用、夹具、Infra、卷和凭据。无记录只证明无暂停意图，非法／他轮／替换容器禁按名恢复。恢复失败仍精确销毁并判 Job 失败。恢复原记录、Token、PG 探针及控制日志不归档。
-
-Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独立 `cleanup-browser.json` 与汇总browser完全一致；刷新及翻页分别核真实先读、精确撤权拒绝、清旧及迟到隔离，绑定身份／Run ID／request／execution。准备真实Console／System前端、生产Nginx入口及Chromium，口令／原Playwright输出仅私有。
-
-本组不证明原生写图回包丢失、Manager／Transfer未知原生效果、同物理目标positive reopen或全故障矩阵，未执行／拒绝路径不充当其他成功能力。
-
+未覆盖原生写图回包丢失、Manager／Transfer 未知原生效果、同物理目标正向 reopen 或全故障矩阵。拒绝用例仅证明相应阻断。
 ## 平台三员治理隔离验收
 
 `platform-administrator-governance` 仅人工 Hosted Linux x86_64，独占 Infra／addp_online／System／Gateway／Console。平台身份仅用于该 suite。
@@ -110,13 +107,13 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 
 凭据／PTY内容仅进程内存，子进程退出关终端并清引用，禁参数／环境／文件／URL／日志／报告；浏览器禁截图／Trace／视频／Storage State。报告只留固定布尔／脱敏身份，恢复非敏感编号也不作为凭据副本保存。准入、业务和清理均须通过。
 
-### 原生 Cleanup 的独立有限验收
+## 原生 Cleanup 的独立有限验收
 
 `cleanup-native-effects` 须另获人工 Hosted 授权。每次新部署用 `ADDP_ONLINE_NATIVE_CASE` 单选 `manager-success`、`manager-object-unknown`、`manager-index-unknown`、`transfer-engine`、`transfer-dlq-unknown`、`transfer-capture-unknown` 或[晚写专项](#额外显式专项manager-晚写)。无默认或全矩阵，切环境重新确认。`cleanup-execution` 回执与浏览器不证明原生效果。
 
 `make test-cleanup-native-online-runner` 验编排。普通 User 权限及 case checks 见[机器契约](../../../scripts/test/execution-online-contract.json)，缺失／重复／跨case／伪造通过拒绝。产品归属与删除语义见[Cleanup职责](../addp-cleanup体系规范.md#三职责边界)。
 
-#### 身份、来源准备与实际效果
+### 身份、来源准备与实际效果
 
 | Owner／路径 | 独有授权、事实与失败断言 |
 | --- | --- |
@@ -127,7 +124,7 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 | Transfer Engine／Capture | Engine删除保留并禁用定义／DLQ，显式删任务才清DLQ，业务行不变。Capture case核准确Tenant／任务、无调度continuous在创建及留存读回均boolean `enabled=false`、原生运行体已停、unknown持久隔离及新producer拒绝；禁用不等清理成功／运行预期。 |
 | Transfer拒绝／授权范围 | producer围栏必须409／`transfer_cleanup_unresolved`，报告含 `producer_refusal_http_status=409`、`producer_refusal_error_code=transfer_cleanup_unresolved`，error为安全本地化文案，500／他码不算；DELETE外部清理失败仍503。Engine／Capture两case按现有Tenant／任务权限，不准备无消费链源Grant或调Manager同步检查；CDC靠正式runtime／独立行探针，不认证当前Grant/Deny／撤权／运行中收权闭环。 |
 
-#### 期限、阶段与读取约束
+### 期限、阶段与读取约束
 
 读取限下表时窗与原权限，禁止补读隐藏 Owner 或私表。物理成功判据保持。
 
@@ -141,7 +138,7 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 | 评估观察 | 120秒仅原GET最后观察；请求／Engine／原User／scan／Engine分支完整七Owner全匹配后，仅投影授权可见Manager／Transfer子项，不补读专业结果。 |
 | execute观察 | 360秒及原Engine GET／成功谓词不变；无execute引用且有合法validation scan与余额时，同User才读Engine发布的validation投影，单次限原HTTP及余额。有execute只读execute；validation终态不代execute，读失败不覆盖已有安全观察或改等待判定。 |
 
-#### 失败诊断的唯一投影
+### 失败诊断的唯一投影
 
 只在对应阶段失败时输出。成功报告中字段即使为 null 也拒绝。按已有异常、回执或上表允许的读取闭集归类，保留首败；禁止新增请求、身份、重试或等待，禁止原错误正文、URL／query／路径、连接配置、凭据或敏感标识。
 
@@ -154,13 +151,13 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 | `engine_assessment_diagnostic` | 本轮请求ID、父闭集状态、请求／Engine／原User／scan／七Owner匹配布尔；完整匹配才给可见子闭集状态、attempt／开始、回执状态／安全原因及准入授权拒绝／不可用。读前失败记未观测，非法结构／错绑定另分，无时间戳／Metadata／统计。 |
 | `engine_cleanup_diagnostic` | 最后同Engine闭集lifecycle、四固定deletion_error／空／未识别、两引用合法存在；最后validation/execute安全观察及最近读失败。沿assessment绑定且action准确，无名字／时间戳／Metadata，原六权限／七断言不变。Manager分 `manager_cleanup_engine_facts`／`manager_cleanup_inventory`；Transfer仅计划连接／停止／Capture原生步骤／DLQ提交，须同Owner／当前attempt1／已开始failed／唯一step与failed/terminal一致，阶段集合沿Cleanup规范。 |
 
-#### 故障代理与退出清理
+### 故障代理与退出清理
 
 四个一次性代理在应用前固定指向当次Infra，只对准确关联操作真实变更一次后丢回包并阻重发；控制端点仅容器loopback。Kafka内部advertised listener过代理，外部listener给独立只读探针。秘密manifest／描述符／proxy配置／展开Compose保持私有0600、不归档。
 
 退出先停产品／Worker／Runtime，再销毁proxy／夹具／Infra；恢复、销毁或清零失败均令Job失败。六基础case不证明旧writer晚写、写图丢回包或positive reopen，保留 `not_run`。
 
-#### 额外显式专项：Manager 晚写
+### 额外显式专项：Manager 晚写
 
 `manager-late-writer` 仅证 `manager_glb_upload_after_owner_crash`，不扩六基础case。计划直接将 `MINIO_ENDPOINT` 给Model3D原生S3，proxy仅对当次pending StorageRef精确PUT设私有有界barrier，无产品路由。仅本case设 `MANAGER_EXECUTION_LEASE_DURATION=30s`／`MANAGER_EXECUTION_HEARTBEAT_INTERVAL=5s`。
 
@@ -174,13 +171,12 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 
 ## Manager／Develop CSV 导出对照
 
-**两种对象存储对照共用**　在 `Online T4 gates` 用 `pg_source_commit` 固定产品提交。RustFS 通过后，另一 GitHub Hosted Runner 以同版跑 MinIO。每轮正式初始化所选存储，独占源及平台库。确定性检查用 `make test-infra-object-online-runner`。
+**双存储对照**　`Online T4 gates` 以 `pg_source_commit` 固定产品。RustFS 通过后换 GitHub Hosted Runner 同版验 MinIO。每轮正式初始化所选存储，独占源和平台库。`make test-infra-object-online-runner` 只验编排。
 
-本节选 `infra-object-csv-export`，平台库用 PostgreSQL。
+`infra-object-csv-export` 用 PostgreSQL 平台库。准备者经 Meta 定向扫描、System 精确授权两行业务源。普通用户经 Gateway 各提交一次 Manager、Develop CSV 导出，Develop 前置查询单列。
 
-业务源固定两行，准备身份经 Meta 定向扫描和 System 的精确读取授权交给普通用户。普通用户经 Gateway 各提交一次 Manager 和 Develop CSV 导出，Develop 的前置查询执行单列。按两个 `transfer_execution_id` 核对真实 Worker 租约和事件、`manager` 桶内各自的对象键及 Gateway 下载字节。同租户他人、跨租户用户分别核对状态与文件拒绝。
-
-仅两条已核会话的创建／更新时间回拨 25 小时。由原清理器处理，核会话与前缀消失、其他前缀哨兵和源数据保留，经正式入口撤回读取授权后清理。
+- 按两个 `transfer_execution_id` 核 Worker 租约与事件、`manager` 桶对象键及 Gateway 下载字节。同租户他人、跨租户用户查状态和取文件均拒绝。
+- 仅回拨两条已核会话的创建／更新时间 25 小时。原清理器须清会话及前缀，保其他前缀哨兵和源数据。正式撤回读权后清理。
 
 <a id="infra-object-shapefile-import"></a>
 
@@ -232,10 +228,11 @@ Cleanup浏览器 `browser_revocation_refresh_pagination_late_response` 须有独
 
 ## Redis R1 固定产品隔离验收
 
-`infra-redis-core` 仅人工 Hosted Linux x86_64，固定产品 `690754af4890f493e5ec3fe560e7a5d12ba60c9d` 与验收检出分离；编排、Owner identity 补丁和观察器不得进入产品服务。详细阶段、35 秒原窗口截止、权限和拒绝谓词见[解耦设计第 4.6 节](../../plan/平台数据库与对象存储解耦设计.md#r1-固定版本隔离-http-t4-编排已审核编排实施中未实跑)。
+`infra-redis-core` 仅人工 Hosted Linux x86_64。固定产品 `690754af4890f493e5ec3fe560e7a5d12ba60c9d` 与验收检出分离，编排、Owner identity 补丁和观察器不得进入产品服务。
 
-System 专用准备夹具调用固定产品现有领域服务创建零 Role／Permission 的 Tenant Service Account 和精确 Query Consumer；不发行管理员 Token、不 SQL 写 IAM。Query 普通准备用户沿既有源 Grant、Meta 和 Security 链路；C 配额2、原固定60秒窗口、Gateway与System分别断Redis、原Token复用与窗口到期不变均须真实HTTP证明。HTTP透传只计实际request_id／方法／路径，不模拟Backend或放宽Ready；后台无ID请求与必需探针分开，重复相同响应ID只核成同一身份，不接受不同ID。
-
-`make test-redis-core-online-runner` 验编排与固定身份编译。`make test-redis-core-wiring` 复用独占 Redis 和 IAM PG 标准锁，在独立子进程跑固定版 System／Gateway 生产 Router。局部 T2 仅证身份与代理接线，完整门禁归 `make test-common-redis-core`。产品 main、真实 Service Query 与完整 T4 另获授权验证。业务清理、历史随 Infra 销毁及外层零残留分报。禁接管个人环境或运行 keepalive。
+- **身份**　System 夹具调原领域服务建零 Role／Permission 的 Tenant Service Account 和精确 Query Consumer，不发管理员 Token，不用 SQL 写 IAM。普通用户按[源授权与保护登记](../../plan/平台存储解耦实施与验证.md#r1-独占预验方案保护登记到真实-query待审核)准备 Query。
+- **实测**　按[35 秒截止与 A～E 断言](../../plan/平台存储解耦实施与验证.md#r1-固定版本隔离-http-t4-编排)核两端断连、原 Token 复用与配额窗口。只计真实 HTTP request_id／方法／路径，后台无 ID 请求分列，重复响应 ID 仅认同一身份。禁模拟 Backend 或放宽 Ready。
+- **分层**　`make test-redis-core-online-runner` 验编排和固定身份编译。`make test-redis-core-wiring` 用独占 Redis、IAM PG 标准锁和独立子进程验固定版 System／Gateway 生产 Router 接线。完整 T2 走 `make test-common-redis-core`。
+- **缺口**　[四轮 Hosted](../../plan/平台存储解耦实施与验证.md#redis-r1-四轮隔离-http-t4-结果)均未验 Query／OAuth 基线。业务清理、历史随 Infra 销毁和外层零残留分报。产品 main、真实 Service Query 与完整 T4 另获授权，禁接管个人环境或运行 keepalive。
 
 [doc1]: ../addp测试与验收规范.md#online-场景索引
