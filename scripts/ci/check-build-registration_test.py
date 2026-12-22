@@ -1848,7 +1848,7 @@ class BuildRegistrationTest(unittest.TestCase):
             "        run: make test-format-documentation\n"
             "  platform-build-scope:\n"
             "    outputs:\n"
-            "      platform_covered: ${{ steps.scope.outputs.platform_checks == 'full' && steps.scope.outputs.online_targets == '' && steps.scope.outputs.format_docs == '' && steps.image_control.outputs.only == 'false' && steps.images.outputs.platform_covered == 'true' }}\n"
+            "      platform_covered: ${{ steps.scope.outputs.platform_checks == 'full' && steps.images.outputs.platform_plan == format('online:{0}', steps.scope.outputs.online_targets) && steps.scope.outputs.format_docs == '' && steps.image_control.outputs.only == 'false' && steps.images.outputs.platform_covered == 'true' }}\n"
             "      scope: ${{ steps.scope.outputs.scope }}\n"
             "      images: ${{ steps.images.outputs.services }}\n"
             "      go_workspace: ${{ steps.go_workspace.outputs.go }}\n"
@@ -2419,7 +2419,7 @@ python3() {
                               MODULE.validate_registration(self.repository))
 
         for guard in ("github.event_name != 'push' || ", "needs.platform-build-scope.result != 'success' || ",
-                      "steps.scope.outputs.online_targets == '' && ", "steps.scope.outputs.format_docs == '' && "):
+                      "steps.images.outputs.platform_plan == format('online:{0}', steps.scope.outputs.online_targets) && ", "steps.scope.outputs.format_docs == '' && "):
             with self.subTest(guard=guard):
                 self.assertIn(guard, original)
                 workflow.write_text(original.replace(guard, ""))

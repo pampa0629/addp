@@ -617,7 +617,7 @@ class SelectImageServicesTest(unittest.TestCase):
             with self.subTest(step=step["name"], change=change), patch.dict(step, change):
                 self.assertNotIn(job["name"], MODULE.platform_pr_gates(workflow, []))
 
-    def test_platform_consistency_requires_complete_plan(self):
+    def platform_log(self):
         self._write("common/go.mod", "go 1.24.2\n")
         self._write(".node-version", "24\n")
         lines = ["  PLATFORM_CHECKS: full", "  CHECKS: full", "  ADDP_PLATFORM_PREPARED: true",
@@ -627,15 +627,73 @@ class SelectImageServicesTest(unittest.TestCase):
                  "##[group]Run make check-node-runtime test-node-runtime test-dev-environment",
                  "##[group]Run make test-platform-checks"]
 
+        return lines
+
+    def test_platform_consistency_requires_complete_plan(self):
+        lines = self.platform_log()
+
         def verified(rows):
             logs = "".join("2026-12-22T07:00:00Z " + row + "\n" for row in rows)
             return MODULE.verified_platform_outputs(self.repository, "platform-consistency", [], logs, [])
 
-        self.assertEqual(verified(lines), ["platform_consistency"])
+        self.assertEqual(verified(lines), ["online:"])
+        plan = ("test-online-registration-unit test-online-dispatcher-unit test-redis-core-online-runner "
+                "test-notebook-storage-online-runner test-workflow-runtime-health-online-runner")
+        scoped = [row + plan if "PLATFORM_ONLINE_TARGETS" in row else row for row in lines]
+        self.assertEqual(verified(scoped), ["online:" + plan])
+        self.assertNotEqual(verified(scoped), verified(lines))
+        for changed in ("", plan.split()[0], " ".join(reversed(plan.split()))):
+            mismatch = scoped.copy()
+            mismatch[mismatch.index("  PLATFORM_ONLINE_TARGETS: " + plan)] = "  PLATFORM_ONLINE_TARGETS: " + changed
+            self.assertFalse(verified(mismatch))
+        for invalid in (plan + " " + plan, " " + plan, plan + " -j", plan + " $other", plan.upper()):
+            self.assertFalse(verified([row.replace(plan, invalid) for row in scoped]))
+        self.assertFalse(verified(scoped + ["  PLATFORM_ONLINE_TARGETS: " + plan]))
+        self.assertFalse(verified([row + "unaffected" if "PLATFORM_FORMAT_DOCS" in row else row for row in scoped]))
         for index in range(len(lines)):
             self.assertFalse(verified(lines[:index] + lines[index+1:]))
         for field in ("PLATFORM_ONLINE_TARGETS", "PLATFORM_FORMAT_DOCS"):
             self.assertFalse(verified([row + "partial" if field in row else row for row in lines]))
+
+    def test_platform_plan_output_requires_success_and_same_base(self):
+        before = self.init_history()
+        head = self.commit(MODULE.PLATFORM_WORKFLOW, (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text())
+        output = self.repository / "output"
+        event = self.repository / "event"
+        event.write_text(json.dumps(dict(before=before, after=head, forced=False, ref="refs/heads/main")))
+        env = dict(ADDP_CI_EVENT="push", ADDP_CI_HEAD=head, ADDP_CI_REPORT_IMAGE_PLAN="true",
+                   GITHUB_REPOSITORY="addp/test", GITHUB_RUN_ID="10", GITHUB_REF="refs/heads/main",
+                   GITHUB_EVENT_PATH=str(event), GH_TOKEN="test", GITHUB_OUTPUT=str(output),
+                   GITHUB_ENV=str(self.repository / "env"))
+        base_log = self.platform_log()
+        selector = runpy.run_path(str(SCRIPT.with_name("select-module-gate.py")))
+        args = MODULE.argparse.Namespace(repository=self.repository, changed_path=[], image_control_scope=False)
+
+        def outputs(first, second, review=before, outcome="success"):
+            def jobs(repository, evidence, workflow_name, gates):
+                name, title, required = gates["Platform consistency"]
+                record = dict(workflow="Platform CI", job=name, gate_outcome=outcome)
+                targets = iter((first, second))
+                rows = [line + next(targets) if "PLATFORM_ONLINE_TARGETS" in line else line for line in base_log]
+                rows.extend(["  BASE_REF: " + before, "  ADDP_PLATFORM_REVIEW_BASE: " + review])
+                logs = "".join("2026-12-22T07:00:00Z " + line + "\n" for line in rows)
+                yield dict(steps=[dict(name=s, conclusion="success") for s in required]), record, logs, "url/platform"
+
+            selector["same_tree_pr_jobs"] = jobs
+            output.write_text("")
+            with (patch.dict(os.environ, env, clear=True), patch.object(MODULE, "parse_args", return_value=args),
+                  patch.object(MODULE, "registered_services", return_value=self.registrations),
+                  patch.object(MODULE, "main_image_activity", return_value=(head, [])),
+                  patch.object(MODULE.runpy, "run_path", return_value=selector)):
+                self.assertEqual(MODULE.main(), 0)
+            return [line for line in output.read_text().splitlines() if line.startswith("platform_")]
+
+        plan = "test-online-registration-unit test-online-dispatcher-unit"
+        for value in ("", plan):
+            self.assertEqual(outputs(value, value), ["platform_plan=online:" + value, "platform_covered=true"])
+        self.assertFalse(outputs(plan, ""))
+        self.assertFalse(outputs(plan, plan, review=head))
+        self.assertFalse(outputs(plan, plan, outcome="cancelled"))
 
     def test_platform_coverage_needs_real_main_merge_and_complete_suites(self):
         before = self.init_history()

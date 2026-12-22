@@ -704,7 +704,11 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
                     or re.findall(r"(?m)^\S+Z   ADDP_PLATFORM_REVIEW_BASE: ([^\r\n]*)\r?$", logs) != [before]):
                 continue
             for key in verified_platform_outputs(repository, name, steps, logs, services):
-                coverage[key] = url
+                if key.startswith("online:"):
+                    coverage["platform_plan"] = key
+                    coverage["platform_consistency"] = url
+                else:
+                    coverage[key] = url
         if "images" in coverage:
             return coverage
 
@@ -971,16 +975,24 @@ def verified_platform_outputs(repository: Path, name: str, steps: list[dict], lo
     if len(versions) != 1 or re.findall(r"(?m)^\S+Z go version go(\S+) linux/amd64\r?$", logs) != versions:
         return []
     if name == "platform-consistency":
-        # A full PR with a narrowed Online plan is not proof of an unrestricted push.
+        # The history preparation and the actual gate must agree. Export
+        # a nonempty, typed value even for the unrestricted (empty) plan.
+        plans = re.findall(r"(?m)^\S+Z   PLATFORM_ONLINE_TARGETS: ([^\r\n]*)\r?$", logs)
+        if len(plans) != 2 or plans[0] != plans[1]:
+            return []
+        plan = plans[0]
+        if plan and (not re.fullmatch(r"test-[a-z0-9-]+(?: test-[a-z0-9-]+)*", plan)
+                     or len(plan.split()) != len(set(plan.split()))):
+            return []
         fields = {"ADDP_PLATFORM_PREPARED": ["true"],
                   "PLATFORM_CHECKS": ["full"], "CHECKS": ["full"], "IMAGE_ONLY": ["false", "false"],
-                  "PLATFORM_ONLINE_TARGETS": ["", ""], "PLATFORM_FORMAT_DOCS": [""]}
+                  "PLATFORM_FORMAT_DOCS": [""]}
         node = (repository / ".node-version").read_text().strip()
         if (commands == ["check-node-runtime test-node-runtime test-dev-environment", "test-platform-checks"]
                 and re.findall(r"(?m)^\S+Z node: v(\d+)\.\d+\.\d+\r?$", logs) == [node] * 3
                 and all(re.findall(rf"(?m)^\S+Z   {key}: ([^\r\n]*)\r?$", logs) == values
                         for key, values in fields.items())):
-            return ["platform_consistency"]
+            return ["online:" + plan]
         return []
     if owner:
         node = (repository / ".node-version").read_text().strip()
@@ -1064,11 +1076,12 @@ def main() -> int:
         )
         if source := coverage.pop("platform_consistency", None):
             with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+                print("platform_plan=" + coverage.pop("platform_plan"), file=output)
                 print("platform_covered=true", file=output)
-            print(f"Full Platform consistency evidence: {source}", file=sys.stderr)
+            print(f"Platform consistency PR evidence: {source}", file=sys.stderr)
             if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
                 with Path(summary).open("a") as stream:
-                    print(f"- Full Platform consistency evidence: {source}", file=stream)
+                    print(f"- Platform consistency PR evidence: {source}", file=stream)
         if source := coverage.pop("images", None):
             remaining = []
             print(f"Product images: reused successful same-tree PR job {source}", file=sys.stderr)
