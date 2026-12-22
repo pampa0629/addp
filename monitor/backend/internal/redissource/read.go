@@ -77,6 +77,9 @@ func Read(ctx context.Context, target Target) (Snapshot, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	user := "addp_" + target.Scope + "_observer"
+	// One new connection per observation. OnConnect runs after HELLO/AUTH,
+	// before the first command. Never add a warm-up command to the protocol.
+	var connected time.Time
 	client := redis.NewClient(&redis.Options{
 		Addr: target.Address.String(), Username: user, Password: target.Password,
 		Protocol: 3, DisableIdentity: true, MaxRetries: -1,
@@ -84,15 +87,21 @@ func Read(ctx context.Context, target Target) (Snapshot, error) {
 		PoolSize:                 1, MaxActiveConns: 1, MinIdleConns: 0,
 		ContextTimeoutEnabled: true, DialTimeout: 3 * time.Second,
 		ReadTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second,
+		OnConnect: func(context.Context, *redis.Conn) error {
+			connected = time.Now()
+			return nil
+		},
 		Dialer: func(ctx context.Context, network, address string) (net.Conn, error) {
 			return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, network, address)
 		},
 	})
 	defer client.Close()
 	client.AddHook(fixedCommands{user: user, password: target.Password})
+	started := time.Now()
 	if value, err := client.Ping(ctx).Result(); err != nil || value != "PONG" {
 		return Snapshot{}, ErrUnavailable
 	}
+	pong := time.Now()
 	info, err := client.Do(ctx, infoArguments...).Text()
 	if err != nil {
 		return Snapshot{}, ErrUnavailable
@@ -107,6 +116,11 @@ func Read(ctx context.Context, target Target) (Snapshot, error) {
 	}
 	if err := snapshot.VerifyBoundary(boundary); err != nil {
 		return Snapshot{}, err
+	}
+	if target.Scope == "infra" && !connected.IsZero() {
+		snapshot.connectionStart = started
+		snapshot.connectDuration = connected.Sub(started)
+		snapshot.pingDuration = pong.Sub(connected)
 	}
 	return snapshot, nil
 }

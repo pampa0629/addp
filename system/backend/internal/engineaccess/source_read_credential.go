@@ -51,16 +51,16 @@ func (r *Repository) observePreparedSourceRules(ctx context.Context, action stri
 		return nil, errSourceReadRules
 	}
 	timing := managerSearchTiming(ctx)
-	lineage := lineageTiming(ctx)
+	diagnostics := metadataTiming(ctx)
 	var begin time.Time
-	if lineage != nil {
+	if diagnostics != nil {
 		begin = time.Now()
 	}
 	var result *sourceReadRules
 	publishing := expectedEngine != nil && expectedEngine.publish != nil
 	err := r.sourceSnapshot(ctx, !publishing, func(tx *Repository) error {
-		if lineage != nil {
-			lineage.final.transactionBegin = time.Since(begin)
+		if diagnostics != nil {
+			diagnostics.final.transactionBegin = time.Since(begin)
 		}
 		auth, err := iam.NewAuthContextService(tx.identity())
 		if err != nil {
@@ -73,8 +73,8 @@ func (r *Repository) observePreparedSourceRules(ctx context.Context, action stri
 		if timing != nil {
 			timing.observedCredential = time.Since(started)
 		}
-		if lineage != nil {
-			lineage.final.wall = time.Since(begin)
+		if diagnostics != nil {
+			diagnostics.final.wall = time.Since(begin)
 		}
 		if err != nil {
 			return err
@@ -193,14 +193,14 @@ func (r *Repository) observePreparedSourceRules(ctx context.Context, action stri
 // credential with current rules. Never hold an IAM transaction across owner IO.
 func (r *Repository) resolveSourceCredentialTenant(ctx context.Context, resolve func(*iam.AuthContextService) (*commonauth.AuthContext, error), qualify func(commonauth.AuthContext) error) (int64, error) {
 	var tenantID int64
-	lineage := lineageTiming(ctx)
+	diagnostics := metadataTiming(ctx)
 	var begin time.Time
-	if lineage != nil {
+	if diagnostics != nil {
 		begin = time.Now()
 	}
 	err := r.readCommitted(ctx, func(tx *Repository) error {
-		if lineage != nil {
-			lineage.activeAuth.transactionBegin = time.Since(begin)
+		if diagnostics != nil {
+			diagnostics.activeAuth.transactionBegin = time.Since(begin)
 		}
 		auth, err := iam.NewAuthContextService(tx.identity())
 		if err != nil {
@@ -231,8 +231,8 @@ func (r *Repository) resolveSourceCredentialTenant(ctx context.Context, resolve 
 		}
 		return nil
 	})
-	if lineage != nil {
-		lineage.activeAuth.wall = time.Since(begin)
+	if diagnostics != nil {
+		diagnostics.activeAuth.wall = time.Since(begin)
 	}
 	return tenantID, err
 }

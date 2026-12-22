@@ -3,6 +3,8 @@ package models
 import "time"
 
 const (
+	PlatformAlertCategoryCollection       = "collection_health"
+	PlatformAlertSubjectCollection        = "scrape_job"
 	PlatformAlertCategoryCredentialExpiry = "credential_expiry"
 	PlatformAlertSubjectHighGoRole        = "highgo_role"
 	PlatformAlertCategoryLog              = "log_pipeline"

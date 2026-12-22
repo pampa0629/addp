@@ -38,6 +38,7 @@ type PeriodicEvaluators struct {
 	Processes              ProcessAlertRuleService
 	Availability           ServiceAvailabilityRuleService
 	HighGoCredentialExpiry HighGoCredentialExpiryEvaluator
+	Collection             CollectionEvaluator
 }
 
 func (e PeriodicEvaluators) Run(ctx context.Context, interval time.Duration) {
@@ -50,12 +51,13 @@ func (e PeriodicEvaluators) Run(ctx context.Context, interval time.Duration) {
 		e.Processes.writer, e.Processes.startedAt = w, start
 		e.Availability.writer, e.Availability.startedAt = w, start
 		e.HighGoCredentialExpiry.writer = w
+		e.Collection.writer = w
 		if err := e.Logs.resetEvaluationWindow(active); err != nil {
 			return err
 		}
 		log.Print("Monitor periodic evaluation started")
 		var group sync.WaitGroup
-		for _, run := range []func(context.Context){e.Logs.Run, e.Resources.Run, e.HTTP.Run, e.Processes.Run, e.Availability.Run, e.HighGoCredentialExpiry.Run} {
+		for _, run := range []func(context.Context){e.Logs.Run, e.Resources.Run, e.HTTP.Run, e.Processes.Run, e.Availability.Run, e.HighGoCredentialExpiry.Run, e.Collection.Run} {
 			group.Add(1)
 			go func() { defer group.Done(); run(active) }()
 		}

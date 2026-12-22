@@ -181,7 +181,8 @@ async function openGlobeFixture(page, depth = [400, 400.010009765625], compare =
           source_version, slices: request.batch.map(build) } : build(request)
         return send({ preview_type: 'object', data: { mode: 'object', object: { content: { kind: 'grid_slice', json } } } })
       }
-      return send({ preview_type: 'object', metadata: { locator }, data: { mode: 'object', object: {
+      return send({ preview_type: 'object', metadata: { locator }, data: { mode: 'object',
+        item_meta: { full_name: item.label, item_type: 'file', attributes: [] }, object: {
         attributes: { item: { format: 'netcdf', data_type: 'container', layout: 'single' }, format_info: { netcdf: { source_version: 'sha256:' + '1'.repeat(64) } }, type_info: { container: { children } } },
         content: { kind: 'container', json: { format: 'netcdf', children } }
       } } })
@@ -191,6 +192,24 @@ async function openGlobeFixture(page, depth = [400, 400.010009765625], compare =
   await page.goto('/data-explorer?locator=' + encodeURIComponent(locator))
   return { selections, batches, shaderErrors, treeReads, get state() { return state }, get lastPoint() { return lastPoint } }
 }
+
+test('NetCDF preview uses attached item metadata on deep link and tree reselection', async ({ page }) => {
+  const metadataReads = []
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.endsWith('/meta/items/31')) metadataReads.push(request.url())
+  })
+  await openGlobeFixture(page)
+  const globe = page.getByRole('button', { name: '3D globe' })
+  await expect(globe).toBeVisible()
+  const reread = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return url.pathname.endsWith('/manager/preview') && !url.searchParams.has('grid_slice')
+  })
+  await page.locator('.el-tree-node__content').filter({ hasText: 'mantle.nc' }).click()
+  await (await reread).finished()
+  await expect(globe).toBeVisible()
+  expect(metadataReads).toEqual([])
+})
 
 for (const outcome of ['visible', 'hidden', 'revoked', 'switch', 'denied', 'stale']) {
   test(`direct NetCDF preview waits for the visible tree, one read per selection (${outcome})`, async ({ page }) => {

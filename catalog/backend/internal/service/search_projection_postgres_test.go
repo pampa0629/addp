@@ -41,4 +41,5 @@ func TestPostgresProjectionRefreshAndLease(t *testing.T) {
 	exerciseProjectionRefresh(t, tx)
 	exerciseProjectionReclaim(t, tx)
 	t.Run("visible_search_page", func(t *testing.T) { exerciseVisibleSearchPage(t, tx) })
+	t.Run("search_audit", func(t *testing.T) { exerciseSearchAudit(t, tx) })
 }

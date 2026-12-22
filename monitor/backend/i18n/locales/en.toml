@@ -228,3 +228,18 @@ other = "Receiver dropped entries or write failures increased"
 
 [monitor.platform_alert.name.source_early_cleaning]
 other = "Source files cleaned before retention"
+
+[monitor.platform_alert.name.discovery_failed]
+other = "Target discovery failing"
+
+[monitor.platform_alert.name.target_samples_missing]
+other = "Missing samples from discovered targets"
+
+[monitor.platform_alert.name.scrape_timeout]
+other = "Scrape timeout persisting"
+
+[monitor.platform_alert.name.scrape_failed]
+other = "Scrapes failing"
+
+[monitor.platform_alert.name.target_excluded]
+other = "Collection targets repeatedly excluded"

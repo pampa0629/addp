@@ -39,6 +39,10 @@ func (e PlatformAlertEvaluation) valid() bool {
 		return false
 	}
 	switch e.Category {
+	case models.PlatformAlertCategoryCollection:
+		if e.SubjectKind != models.PlatformAlertSubjectCollection || e.SubjectID != collectionJob || e.InstanceID != "" || e.Severity != "warning" || !stringListContains(collectionSignals[:], e.Signal) {
+			return false
+		}
 	case models.PlatformAlertCategoryLog:
 		if e.SubjectKind != models.PlatformAlertSubjectLogObserver || !logpipeline.Identity.MatchString(e.SubjectID) {
 			return false

@@ -56,7 +56,7 @@ func (s *Service) checkMetaVisibility(ctx context.Context, credential string, re
 		}
 		return auth.ResolveUserAccessToken(ctx, credential)
 	}
-	timing := lineageTiming(ctx)
+	timing := metadataTiming(ctx)
 	if timing != nil {
 		timing.activeAuth = &timing.preMeta
 	}

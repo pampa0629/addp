@@ -1418,8 +1418,15 @@ class ChangedGateTest(unittest.TestCase):
                  .replace("align(x): return x", "align(x): return _band_copy_tile_options()")
                  + "def _copy_data_bands(x): return x\n")
         updated = bands.replace("update(x): return x", "update(x): return _band_copy_tile_options()")
-        code += grid
-        focal += grid
+        classification = "".join(f"def {name}(x): return x\n" for name in (
+            "raster_sieve", "raster_region_group", "raster_boundary_clean",
+            "_classification_components", "_sieve_donors", "_boundary_clean_round",
+        ))
+        code += grid + classification
+        focal += grid + classification
+        labels = code.replace("_classification_components(x): return x", "_classification_components(x): return x+1")
+        boundary = labels.replace("_boundary_clean_round(x): return x", "_boundary_clean_round(x): return _boundary_expand(x)")
+        boundary += "def _boundary_expand(x): return x\n"
         roles = ('var icebergApplicantPermissions = []string{\n\t"meta.read",\n}\n'
                  'var icebergReviewerPermissions = []string{\n\t"security.review",\n}\n'
                  'var roles = [][]string{icebergApplicantPermissions, icebergReviewerPermissions}\n')
@@ -1429,6 +1436,12 @@ class ChangedGateTest(unittest.TestCase):
         raster = {source: focal, tests: "def test_focal(): pass\n"}
         out = self.repository / ".git" / "scope"
         for changes, expected in (
+            ({source: labels}, "raster-classification"),
+            ({source: boundary, tests: "def test_boundary(): pass\n"}, "raster-classification"),
+            ({source: labels.replace("raster_sieve(x)", "raster_sieve(x, mask)")}, ""),
+            ({source: boundary + "def shared(x): return _boundary_expand(x)\n"}, ""),
+            ({source: labels, tests: "def fixture(): pass\n"}, ""),
+            ({source: labels, "other.py": "pass\n"}, ""),
             ({source: code.replace(grid, updated), tests: "def test_update(): pass\n"}, "raster-grid"),
             ({source: code.replace(grid, updated.replace("update(x)", "update(x, mask)"))}, ""),
             ({source: code.replace(grid, updated), "other.py": "pass\n"}, ""),
@@ -1455,7 +1468,7 @@ class ChangedGateTest(unittest.TestCase):
         ):
             head = commit(changes)
             events = ["pull_request", "push"]
-            if expected in ("both", "raster-grid"):
+            if expected in ("both", "raster-grid", "raster-classification"):
                 events.extend(["schedule", "workflow_dispatch", "push-no-base"])
             for event in events:
                 with self.subTest(head=head, event=event):
@@ -1478,13 +1491,22 @@ class ChangedGateTest(unittest.TestCase):
         command = step.split("        run: |\n", 1)[1]
         stub = 'python3() { echo "$@"; return "$PY_CODE"; }\n'
         stub += 'make() { echo "$@"; return "$MAKE_CODE"; }\ngo() { echo "$@"; return "$GO_CODE"; }\n'
-        for suite in ("iceberg", "focal", "both", "raster-fixture", "raster-grid", "", "unknown"):
+        for suite in ("iceberg", "focal", "both", "raster-fixture", "raster-grid", "raster-classification", "", "unknown"):
             for py_code, make_code, go_code in ((0, 0, 0), (16, 0, 0), (0, 17, 0), (0, 0, 19)):
                 with self.subTest(suite=suite, py=py_code, make=make_code, go=go_code):
                     result = subprocess.run(["bash", "-e", "-c", stub + command], cwd=SCRIPT.parents[2],
                                             env={**os.environ, "SUITE": suite, "PY_CODE": str(py_code),
                                                  "MAKE_CODE": str(make_code),
                                                  "GO_CODE": str(go_code)}, text=True, capture_output=True)
+                    if suite == "raster-classification":
+                        self.assertEqual(result.returncode, make_code)
+                        self.assertEqual(result.stdout.split(), [
+                            f"test-raster-{name}-online-runner" for name in (
+                                "workflow", "region-group", "sieve", "sieve-protected", "sieve-area",
+                                "boundary-clean", "boundary-clean-two-rounds",
+                            )
+                        ])
+                        continue
                     if suite == "raster-grid":
                         self.assertEqual(result.returncode, make_code)
                         self.assertEqual(result.stdout.split(), ["test-raster-workflow-online-runner",

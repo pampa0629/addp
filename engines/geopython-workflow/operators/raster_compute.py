@@ -4225,18 +4225,23 @@ def _classification_components(dataset, band, connectivity, labels, *, error):
     padding = 1 if connectivity == 8 else 0
     width = dataset.RasterXSize
     for row, (values, valid) in enumerate(_classification_rows(dataset, band, error=error)):
-        # False sentinels split invalid pixels as well as adjacent differing classes.
-        starts = np.flatnonzero(valid & np.r_[True, ~valid[:-1] | (values[1:] != values[:-1])])
-        ends = np.flatnonzero(valid & np.r_[~valid[1:] | (values[1:] != values[:-1]), True])
+        # Each run gets the next global ID in scan order, before any unions.
+        same = valid[:-1] & valid[1:] & (values[:-1] == values[1:])
+        starts, ends = valid.copy(), valid.copy()
+        starts[1:] &= ~same
+        ends[:-1] &= ~same
+        # Count starts directly into the mapped row. Gaps keep label zero.
+        line = np.asarray(labels[row])
+        np.cumsum(starts, dtype=np.int64, out=line)
+        line += len(parents) - 1
+        line[~valid] = 0
         current = []
-        labels[row] = 0
         position = 0
-        for start, end in zip(starts.tolist(), ends.tolist()):
+        for start, end in zip(np.flatnonzero(starts).tolist(), np.flatnonzero(ends).tolist()):
             value = int(values[start])
             identifier = len(parents)
             parents.append(identifier); sizes.append(end - start + 1)
             classes.append(value); anchors.append(row * width + start)
-            labels[row, start:end + 1] = identifier
             while position < len(previous) and previous[position][1] < start - padding:
                 position += 1
             other = position
@@ -4268,21 +4273,30 @@ def _classification_labels(dataset, band, connectivity, *, error):
 
 
 def _sieve_donors(labels, roots, sizes, classes, anchors, min_pixels, connectivity, protected):
-    """Only original roots above the threshold are donors; no chain propagation."""
+    """Only original roots meeting the threshold are donors; no chain propagation."""
+    if min_pixels <= 1 or min_pixels > labels.size:
+        return {}
+    # Evaluate the frozen size test once. Both int and Fraction expose the
+    # exact ratio, even when a square-metre threshold is just above equality.
+    numerator, denominator = min_pixels.as_integer_ratio()
+    eligible = np.fromiter((size * denominator >= numerator for size in sizes),
+                           dtype=bool, count=len(sizes))
+    if not eligible.any():
+        return {}
     chosen = {}
 
     def consider(left, right):
-        different = (left != right) & (left != 0) & (right != 0)
-        if not different.any():
+        candidate = (eligible[left] != eligible[right]) & (left != 0) & (right != 0)
+        if not candidate.any():
             return
-        pairs = np.unique(np.column_stack((left[different], right[different])), axis=0)
-        for first, second in pairs.tolist():
-            for small, donor in ((first, second), (second, first)):
-                if sizes[small] >= min_pixels or classes[small] in protected or sizes[donor] < min_pixels:
-                    continue
-                rank = (-sizes[donor], classes[donor], anchors[donor], donor)
-                if small not in chosen or rank < chosen[small]:
-                    chosen[small] = rank
+        # Repeated contacts are harmless: only a strictly better rank wins.
+        for first, second in zip(left[candidate].tolist(), right[candidate].tolist()):
+            small, donor = (second, first) if eligible[first] else (first, second)
+            if classes[small] in protected:
+                continue
+            rank = (-sizes[donor], classes[donor], anchors[donor], donor)
+            if small not in chosen or rank < chosen[small]:
+                chosen[small] = rank
 
     previous = None
     for row in range(labels.shape[0]):
@@ -4364,13 +4378,13 @@ def raster_sieve(input_raster, band, min_pixels=_SIEVE_THRESHOLD_UNSET, connecti
             replacement[0] = np.nan
             for small, donor in donors.items():
                 replacement[small] = classes[donor]
-            output = _numeric_output(dataset, 1)
+            output = _numeric_output(dataset, 1, tile_options=_band_copy_tile_options())
             output_path = Path(output.GetDescription())
             destination = output.GetRasterBand(1)
-            for row in range(dataset.RasterYSize):
+            for row in range(0, dataset.RasterYSize, 128):
                 for x in range(0, dataset.RasterXSize, 512):
-                    result = replacement[roots[np.asarray(labels[row, x:x + 512])]]
-                    destination.WriteArray(result.reshape(1, -1), x, row)
+                    result = replacement[roots[np.asarray(labels[row:row + 128, x:x + 512])]]
+                    destination.WriteArray(result, x, row)
             destination = None
             output.FlushCache()
             output = None
@@ -4429,13 +4443,13 @@ def raster_region_group(input_raster, band, connectivity):
     try:
         with _classification_labels(dataset, band, connectivity, error=_region_group_error) as (labels, roots, _, _, anchors):
             numbers = _region_group_numbers(roots, anchors)
-            output = _numeric_output(dataset, 1)
+            output = _numeric_output(dataset, 1, tile_options=_band_copy_tile_options())
             output_path = Path(output.GetDescription())
             destination = output.GetRasterBand(1)
-            for row in range(dataset.RasterYSize):
+            for row in range(0, dataset.RasterYSize, 128):
                 for x in range(0, dataset.RasterXSize, 512):
-                    result = numbers[roots[np.asarray(labels[row, x:x+512])]]
-                    destination.WriteArray(result.reshape(1, -1), x, row)
+                    result = numbers[roots[np.asarray(labels[row:row + 128, x:x + 512])]]
+                    destination.WriteArray(result, x, row)
             destination = None
             output.FlushCache()
             output = None
@@ -4502,27 +4516,34 @@ def raster_boundary_clean(input_raster, band, rounds=1):
             output_path.unlink(missing_ok=True)
 
 
+def _boundary_expand(values, classes, priorities):
+    """Rank each valid cell once per halo block, retaining the first sample on ties."""
+    center = values[1:-1, 1:-1]
+    valid = np.isfinite(values)
+    ranks = np.full(values.shape, -1, dtype=np.int64)
+    ranks[valid] = priorities[np.searchsorted(classes, values[valid])]
+    best = np.full(center.shape, -1, dtype=np.int64)
+    result = np.full(center.shape, np.nan)
+    for sample, candidate in zip(_boundary_neighbours(values), _boundary_neighbours(ranks)):
+        take = candidate > best
+        np.copyto(result, sample, where=take)
+        np.copyto(best, candidate, where=take)
+    result[~np.isfinite(center)] = np.nan
+    return result
+
+
 def _boundary_clean_round(dataset, band, classes, priorities):
     """Read the complete round baseline and return a closed private result."""
     expanded = output = destination = None
     expanded_path = output_path = None
     completed = False
     try:
-        expanded = _numeric_output(dataset, 1)
+        tile_options = _band_copy_tile_options()
+        expanded = _numeric_output(dataset, 1, tile_options=tile_options)
         expanded_path = Path(expanded.GetDescription())
         destination = expanded.GetRasterBand(1)
         for x, y, values in _cell_neighbourhood_blocks(dataset, band):
-            center = values[1:-1, 1:-1]
-            best = np.full(center.shape, -1, dtype=np.int64)
-            result = np.full(center.shape, np.nan)
-            for sample in _boundary_neighbours(values):
-                valid = np.isfinite(sample)
-                candidate = np.full(center.shape, -1, dtype=np.int64)
-                candidate[valid] = priorities[np.searchsorted(classes, sample[valid])]
-                take = candidate > best
-                np.copyto(result, sample, where=take)
-                np.copyto(best, candidate, where=take)
-            result[~np.isfinite(center)] = np.nan
+            result = _boundary_expand(values, classes, priorities)
             if destination.WriteArray(result, x, y) != gdal.CE_None:
                 raise _boundary_error('write')
         destination = None
@@ -4532,7 +4553,7 @@ def _boundary_clean_round(dataset, band, classes, priorities):
         expanded = gdal.Open(str(expanded_path))
         if expanded is None:
             raise _boundary_error('read')
-        output = _numeric_output(dataset, 1)
+        output = _numeric_output(dataset, 1, tile_options=tile_options)
         output_path = Path(output.GetDescription())
         destination = output.GetRasterBand(1)
         for x, y, values in _cell_neighbourhood_blocks(expanded, 1):
@@ -4585,7 +4606,15 @@ def _thin_subiteration(values, phase):
     immutable global snapshot, so decisions never see same-phase deletions.
     """
     cells = values == 1  # NaN halo outside the image is background.
-    nw, n, ne, w, center, e, sw, s, se = _boundary_neighbours(cells)
+    # Only foreground centers can change. Keep one cell of the same snapshot
+    # around their bounding box, including neighbours owned by adjacent blocks.
+    core = cells[1:-1, 1:-1]
+    rows = np.flatnonzero(core.any(axis=1))
+    if not rows.size:
+        return core.astype(np.uint8), False
+    cols = np.flatnonzero(core.any(axis=0))
+    window = cells[rows[0]:rows[-1] + 3, cols[0]:cols[-1] + 3]
+    nw, n, ne, w, center, e, sw, s, se = _boundary_neighbours(window)
     neighbours = (e, ne, n, nw, w, sw, s, se)
     transitions = np.zeros(center.shape, dtype=np.uint8)
     pairs_a = np.zeros(center.shape, dtype=np.uint8)
@@ -4597,7 +4626,8 @@ def _thin_subiteration(values, phase):
     count = np.minimum(pairs_a, pairs_b)
     protected = ((ne | n | ~se) & e) if phase == 0 else ((sw | s | ~nw) & w)
     remove = center & (transitions == 1) & (count >= 2) & (count <= 3) & ~protected
-    return (center & ~remove).astype(np.uint8), bool(remove.any())
+    center[remove] = False  # View of the private boolean copy, after all decisions.
+    return core.astype(np.uint8), bool(remove.any())
 
 
 def raster_thin(input_raster, band, foreground_value):
@@ -4629,10 +4659,11 @@ def raster_thin(input_raster, band, foreground_value):
     output_path = None
     completed = False
     try:
+        tile_options = _band_copy_tile_options()
         paths = [_path(), _path()]
         destination = gdal.GetDriverByName('GTiff').Create(
             str(paths[0]), dataset.RasterXSize, dataset.RasterYSize, 1,
-            gdal.GDT_Byte, ['TILED=YES', 'COMPRESS=DEFLATE'])
+            gdal.GDT_Byte, ['TILED=YES', *tile_options])
         target = destination.GetRasterBand(1)
         for x, y, arrays, masks in _blocks(dataset, [band], native=True):
             target.WriteArray((masks[0] & (arrays[0] == foreground_value)).astype(np.uint8), x, y)
@@ -4645,9 +4676,10 @@ def raster_thin(input_raster, band, foreground_value):
                 snapshot = gdal.Open(str(paths[0]))
                 destination = gdal.GetDriverByName('GTiff').Create(
                     str(paths[1]), dataset.RasterXSize, dataset.RasterYSize, 1,
-                    gdal.GDT_Byte, ['TILED=YES', 'COMPRESS=DEFLATE'])
+                    gdal.GDT_Byte, ['TILED=YES', *tile_options])
                 target = destination.GetRasterBand(1)
-                for x, y, values in _cell_neighbourhood_blocks(snapshot, 1):
+                for x, y, array, valid, padding in _neighbourhood_windows(snapshot, 1, native=True):
+                    values = np.pad(np.where(valid, array, 0), padding)
                     result, removed = _thin_subiteration(values, phase)
                     changed |= removed
                     target.WriteArray(result, x, y)
@@ -4658,7 +4690,7 @@ def raster_thin(input_raster, band, foreground_value):
             if not changed:
                 break
         snapshot = gdal.Open(str(paths[0]))
-        output = _numeric_output(dataset, 1)
+        output = _numeric_output(dataset, 1, tile_options=tile_options)
         output_path = Path(output.GetDescription())
         target = output.GetRasterBand(1)
         for x, y, arrays, masks in _blocks(dataset, [band]):

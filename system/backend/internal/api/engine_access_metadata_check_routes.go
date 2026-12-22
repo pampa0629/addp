@@ -102,7 +102,12 @@ func RegisterEngineAccessMetadataCheckRoutes(api *gin.RouterGroup, runtime *IAMR
 	if err != nil {
 		return err
 	}
-	api.POST("/engine-access/metadata-checks/manager-object-preview", runtime.Authentication, credential, tenant, previewDelegate, previewPermission, handler.CheckManagerObjectPreview)
+	api.POST("/engine-access/metadata-checks/manager-object-preview", func(c *gin.Context) {
+		ctx, observe := engineaccess.ObserveManagerObjectPreviewTiming(c.Request.Context())
+		c.Request = c.Request.WithContext(ctx)
+		c.Next()
+		logging.SetCompletionDiagnostics(c, observe())
+	}, runtime.Authentication, credential, tenant, previewDelegate, previewPermission, handler.CheckManagerObjectPreview)
 	searchPermission, err := middleware.NewIAMPermissionGuard(engineaccess.ManagerSearchPermission)
 	if err != nil {
 		return err
