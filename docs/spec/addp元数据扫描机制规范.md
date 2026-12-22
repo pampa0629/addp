@@ -110,7 +110,8 @@ sequenceDiagram
 短时去重锁按精确范围生成，优先 item_id、catalog_paths 或 ref_groups，最后才用 engine，不让不同范围共用一把锁。
 
 - 原子取锁，以 execution_id 为 owner，释放核 owner。创建失败或事务回滚立即释放，不等 TTL。
-- namespace／branch／bucket 短锁可复用 primitive，独立于 execution 锁。
+- namespace／branch 短锁独立于 execution 锁，每次取锁使用独立持有者标识。取锁出错时该目标失败，锁已被其他执行持有时沿用原有冲突或跳过规则。退出当前范围时按持有者原子释放。异常退出未释放的短锁按原有两小时 TTL 到期。
+- 新 Backend 或 Worker 启动时不清理其他进程的锁，也不重置扫描节点。节点的 `running` 状态不能证明持有者已退出。
 - 手动扫描或刷新冲突返回本地化 `409 scan_scope_active`，不创建 execution、释放原锁或改其状态。前端提示该范围正在扫描，保留进度。
 
 ## 扫描编排依据

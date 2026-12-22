@@ -3,7 +3,6 @@ package scanadapter
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/meta/internal/scanflow"
@@ -18,14 +17,14 @@ func (d *EngineCatalogScanDispatcher) dispatchDirectLeafScan(ctx context.Context
 	}
 	if d.locker != nil {
 		key := d.locker.GenerateBranchLockKey(req.TenantID, req.Resource.ID, "")
-		acquired, err := d.locker.TryAcquireLock(ctx, key, 2*time.Hour)
+		release, err := d.acquireRange(ctx, key)
 		if err != nil {
 			return scanflow.DispatchResult{}, err
 		}
-		if !acquired {
+		if release == nil {
 			return scanflow.DispatchResult{}, fmt.Errorf("scan target range is already running")
 		}
-		defer d.clearLock(ctx, true, key, "清除扫描目标锁失败", "target", req.Resource.Name)
+		defer release()
 	}
 	if req.Reporter != nil {
 		req.Reporter.Message("正在扫描 catalog root 下的业务项")
