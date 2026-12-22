@@ -22,19 +22,19 @@ Common 维护公共状态、时间、attempt、租约及受控写入。Owner 冻
 
 ## 三、Graph 已实施路径与恢复边界
 
-Graph Backend 内嵌有界监督器，沿 Common 持久队列。锁外调用原生引擎。运行前复核冻结输入、目标和当前权限，失联默认失败，取消以准确 attempt 的持久意图与实际收敛认定。[入队与冻结输入](../spec/tasks/模块任务契约.md#graph-持久入队与冻结输入) · [取消、失联与待核清](../spec/tasks/模块任务契约.md#graph-取消失联与待核清) · [事务与锁顺序](../spec/tasks/模块任务契约.md#graph-事务与锁顺序) · [Cleanup 准入](../spec/tasks/模块任务契约.md#graph-与-cleanup-准入)
+Graph Backend 内嵌有界监督器，沿 Common 持久队列。锁外调用原生引擎。运行前复核冻结输入、目标和当前权限，失联默认失败，取消以准确 attempt 的持久意图与实际收敛认定。[入队与冻结输入](../spec/tasks/Graph构建与执行契约.md#graph-持久入队与冻结输入) · [取消、失联与待核清](../spec/tasks/Graph构建与执行契约.md#graph-取消失联与待核清) · [事务与锁顺序](../spec/tasks/Graph构建与执行契约.md#graph-事务与锁顺序) · [Cleanup 准入](../spec/tasks/Graph构建与执行契约.md#graph-与-cleanup-准入)
 
-当前 reconcile 只消费完整 known 操作。可信原生绑定、恢复证据 Provider 与正向 reopen 暂缓，缺证据保持 409。System 永久登记身份只证明登记。FalkorDB 4.20.6 仍缺代际及回执证明，Neo4j 当前自动重试入口与未来受控原生操作的区别见[正式恢复契约](../spec/tasks/模块任务契约.md#graph-原生身份与恢复证据)。[Neo4j T2 反例](执行恢复证据与未决方案.md#841-固定neo4j原生身份反例t2) · [正向恢复待决项](执行恢复证据与未决方案.md#842-正向恢复的新边界待讨论)
+当前 reconcile 只消费完整 known 操作。可信原生绑定、恢复证据 Provider 与正向 reopen 暂缓，缺证据保持 409。System 永久登记身份只证明登记。FalkorDB 4.20.6 仍缺代际及回执证明，Neo4j 当前自动重试入口与未来受控原生操作的区别见[正式恢复契约](../spec/tasks/Graph构建与执行契约.md#graph-原生身份与恢复证据)。[Neo4j T2 反例](执行恢复证据与未决方案.md#841-固定neo4j原生身份反例t2) · [正向恢复待决项](执行恢复证据与未决方案.md#842-正向恢复的新边界待讨论)
 
 ## 四、Cleanup 已实施路径与外部效果
 
 ### 4.1 单一持久队列及父子结论
 
-System 原事务冻结请求、主体、范围、确认、截止及参与 Owner，预建父子 pending。唯一队列为 `common.task_executions`，Owner 领取子执行并提交合法结果。父关闭只封准入，原截止冻结结论，恢复只重读持久事实。当前 lease 内真实迟到结果可保存，父终态保持，失权及 unknown 继续隔离。旧 Redis Stream、watcher 和 GET 写状态路线已移除。[持久队列与完成回执](../spec/addp-cleanup体系规范.md#持久队列与完成回执)
+System 原事务冻结请求、主体、范围、确认、截止及参与 Owner，预建父子 pending。唯一队列为 `common.task_executions`，Owner 领取子执行并提交合法结果。父关闭只封准入，原截止冻结结论，恢复只重读持久事实。当前 lease 内真实迟到结果可保存，父终态保持，失权及 unknown 继续隔离。旧 Redis Stream、watcher 和 GET 写状态路线已移除。[持久队列与完成回执](../spec/Cleanup请求与授权.md#持久队列与完成回执)
 
 ### 4.2 已确认的授权与安全读取
 
-通用 Cleanup 要当前 `system.cleanup.execute`，Engine 删除派生要当前 `system.engine.delete`。Owner runtime 按持久 cause 及准确父子、attempt 和 lease 复核原用户权限。范围限 active Tenant 可信来源，closed Tenant 暂缓。[Cleanup 执行授权](../spec/addp-cleanup体系规范.md#cleanup执行授权)
+通用 Cleanup 要当前 `system.cleanup.execute`，Engine 删除派生要当前 `system.engine.delete`。Owner runtime 按持久 cause 及准确父子、attempt 和 lease 复核原用户权限。范围限 active Tenant 可信来源，closed Tenant 暂缓。[Cleanup 执行授权](../spec/Cleanup请求与授权.md#cleanup执行授权)
 
 公共读取逐项裁决父子权限，协调关闭只按持久证据投影。专业结果由 Owner 按现有窄权限、第一方 Tenant User 和精确范围提供，System 浏览器经 Gateway 按需读取。身份切换、失败和迟到响应清旧值。请求、回执和专业结果有独立留存边界，研发旧记录清理许可限原范围。[安全展示](../spec/addp-cleanup体系规范.md#协调关闭与模块未开始的安全展示) · [专业结果读取](../spec/addp-cleanup体系规范.md#owner-专业结果读取)
 
@@ -57,35 +57,30 @@ System 原事务冻结请求、主体、范围、确认、截止及参与 Owner�
 - **PG 与原生。** Common：`make test-common-postgres`。Graph：同入口加 `COMMON_POSTGRES_TEST_ARGS="--test graph"`，原生分别走 `make test-common-falkordb-unit`、`make test-common-falkordb`、`make test-common-neo4j`。System：`make test-system-cleanup`、`make test-system-iam-postgres`。其他 Owner 沿现有 PostgreSQL 和 `make test-module MODULE=<owner>`。
 - **确定性与 Hosted。** 沿 `make test-execution-online-ci-runner`、`make test-graph-online-runner`、`make test-cleanup-native-online-runner`、`make test-t2-ci-registration`。真实入口为 `make test-online ONLINE_SUITE=<suite>`，实际运行须单独确认。
 
-固定源码的分项执行、聚合及真实覆盖分别认定。queued、skipped、cancelled 和未运行均无通过结论。历史聚合失败保留。[Owner 矩阵][doc2] · [CI 与交付][doc1]
+按固定源码区分分项、聚合与真实覆盖。排队、跳过、取消、未运行或缺证均不计通过，保留聚合首败。[Owner 矩阵][doc2] · [CI 与交付][doc1]
 
 ### 5.2 专项身份、故障与退出
 
-`cleanup-native-effects` 每轮显式选择一个 case，断言以 `scripts/test/execution-online-contract.json` 为准。三名普通 User 分离，Engine User 按四项生命周期权限与两项专业结果读取权限组合。Manager 源准备走正式授权，Transfer 此批只验当前任务权限下的读取，源 Grant／Deny、撤权及运行中收权未覆盖。
+`cleanup-native-effects` 按[原生 Cleanup](../spec/testing/T4-Online验收规范.md#原生-cleanup-的独立有限验收)单选 case，对照 `scripts/test/execution-online-contract.json`。三名普通 User 分离，Engine User 限四项生命周期及两项专业结果读取权限。Manager 走正式源授权，Transfer 仅验任务权限，未验源 Grant／Deny、撤权及运行中收权。
 
-故障限当轮精确目标，独立原生探针核验效果，回包丢失须证明真实发送、上游响应及零重发。退出恢复控制与 barrier、清理自有对象，业务失败、清理和零残留分别记录。[原生 Cleanup 的身份、诊断与退出规则](../spec/testing/T4-Online验收规范.md#原生-cleanup-的独立有限验收)
+独立探针核当轮原生效果，丢回包须证真实发送、上游响应、零重发。退出恢复控制与 barrier，清自有对象，业务、清理、零残留分报。
 
 ## 六、剩余工作与共享环境
 
-固定记录见[验收证据索引](../spec/testing/验收证据索引.md)。
-
 ### 对账口径与已落地项
 
-仅按记录的源码、环境和场景认定通过。
+按[证据索引](../spec/testing/验收证据索引.md)限定版本、环境和场景。下表列已验范围，未验项及关闭条件见下节。
 
-| 范围 | 当前结论 | 仍未覆盖 |
-| --- | --- | --- |
-| Common／Graph／System | 公共队列、锁序、父子回执、恢复准入、关闭回滚和安全读取已通过固定 PG／Go 门禁。 | 跨类锁、真实丢回包、新图提交围栏及正向 reopen。 |
-| Manager | GLB、对象和索引清理已有 Hosted 结果，迟到写入只有 runner 证据。 | 真实 Hosted late-writer。 |
-| Transfer | Engine、Capture、DLQ 和 CDC 审批已有 Hosted 结果，业务行与 DLQ 保留边界已确认。 | 硬终止后的生产核清、源撤权和完整 Owner 物理矩阵。 |
-| Graph／Cleanup 业务故障 | 已有确定性 runner 与原生 T2。 | 完整 Hosted 故障矩阵和跨 Owner 离线恢复。 |
-| 阶段追踪与执行日志 | 安全 DTO、前端状态和受控浏览器门禁已通过。 | 正式 Tenant User → Gateway → Owner → Tempo 的完整链路。 |
-
-固定源码和 Job 仍以[Owner 矩阵][doc2]、[CI 与交付规范][doc1]及各历史证据专题为准。queued、skipped、cancelled、未运行和证据不完整均不计为通过。
+| 范围 | 已有证据 |
+| --- | --- |
+| Common／Graph／System | 固定 PG／Go 验队列、锁序、父子回执、恢复准入、关闭回滚和安全读取。Graph／Cleanup 业务故障仅有确定性 runner 与原生 T2。 |
+| Manager | [GLB、对象与索引](执行恢复证据与未决方案.md#843-manager-原生成功基线准备)有 Hosted 结果，[迟写](执行恢复证据与未决方案.md#844-manager-迟到写入验收准备)仅验 runner。 |
+| Transfer | Engine、Capture、DLQ 与 CDC 审批有 Hosted 结果，核业务行和 DLQ 保留边界。源撤权及完整 Owner 物理矩阵待验。 |
+| 阶段追踪与执行日志 | 安全 DTO、前端状态与受控浏览器门禁通过。 |
 
 ### 本次新增关闭的记录缺口
 
-已补原 scan 基线、Graph 输入冻结、最近执行导航确定性门禁、共享前端登记和 CDC 审批精度。以各专题固定源码、Job、首败及覆盖范围为准。
+[原 scan 基线与 Graph 输入冻结](执行事务与阶段追踪验证.md#graph-输入冻结与原-scan-基线) · [最近执行导航与共享前端登记](#97-本轮实施与证据边界) · [CDC 审批精度](执行恢复证据与未决方案.md#845-transfer-cdc-审批精度与-kafka-旧会话后继-19-项已通过额外核清待讨论)
 
 ### 准确剩余清单与推进顺序
 
@@ -94,10 +89,10 @@ System 原事务冻结请求、主体、范围、确认、截止及参与 Owner�
 | 事项 | 关闭条件 |
 | --- | --- |
 | 真实三状态导航 | 同一真实 Tenant User 实测 pending、running、success／failed、Monitor 回跳、权限撤回和清理。 |
-| 正式用户阶段追踪 | 复验 A1–A7，取得正式 API、Tempo、Console 和清理回执。 |
-| Graph PG 与 Cleanup 消费者 | 补跨类锁、外键锁、父撤权、非法计数、双语展示和真实双连接顺序。 |
+| 正式用户阶段追踪 | 正式 Tenant User 经 Gateway 到 Owner，复验 A1–A7，取 API、Tempo、Console 和清理回执。 |
+| Graph PG 与 Cleanup 消费者 | 补跨类锁、外键锁、父撤权、非法计数、双语展示、双连接顺序和新图提交围栏。 |
 | Manager 迟到写入 | Hosted 核准确 attempt、迟到失败、父 timeout、hold、409 和零残留。 |
-| Graph／Cleanup Hosted 故障 | 逐 profile 证明平台上下文、审计、父子树、外部效果和恢复。 |
+| Graph／Cleanup Hosted 故障 | 逐 profile 证明平台上下文、审计、父子树、外部效果、真实丢回包及跨 Owner 离线恢复。 |
 | 几何差集执行日志 | Hosted 核本人读取、五次终态、刷新回跳、预算、撤权和清理。 |
 
 #### 待评审与暂缓事项
@@ -108,9 +103,9 @@ Graph 可信原生绑定、恢复证据 Provider、正向 reopen、Transfer 硬�
 
 ### 本轮 PG 增补验证
 
-Graph 输入、审核竞争与 Cleanup 回滚沿 PG 证据核对，正式用户阶段追踪另看真实窗口。
+[审核竞争](执行事务与阶段追踪验证.md#graph-审核竞争) · [Cleanup 准入与回滚](执行事务与阶段追踪验证.md#graph-cleanup-准入竞争与终态回滚) · [固定门禁与缺口](执行事务与阶段追踪验证.md#固定版本门禁与未验范围)
 
-<a id="固定版本门禁与未验范围"></a><a id="graph-cleanup-准入竞争与终态回滚"></a><a id="graph-审核竞争"></a><a id="graph-输入冻结与原-scan-基线"></a>[执行事务与阶段追踪验证](执行事务与阶段追踪验证.md) · <a id="租户任务执行到阶段追踪已确认最小切片"></a>[租户任务执行到阶段追踪（已确认最小切片）](执行事务与阶段追踪验证.md#租户任务执行到阶段追踪已确认最小切片) · <a id="1-环境身份与权限"></a><a id="2-固定样本与真实路径"></a><a id="3-两类核心断言与页面验收"></a><a id="4-观察预算证据与清理"></a><a id="5-确认后的实施顺序"></a><a id="三次本机隔离实跑"></a><a id="凭据修订与-causal-link-取证"></a><a id="固定版本门禁"></a><a id="commongraph-原-scan-基线修复实施验证"></a><a id="graph-cleanup-已领取子执行与父关闭-pg-增补验证"></a><a id="graph-cleanup-最终子终态更新回滚-pg-增补验证"></a><a id="graph-g8-输入冻结验证"></a><a id="graph-scan-后候选漂移核查与已确认方案"></a><a id="graph-任务材料删除与-cleanup-竞争-pg-增补验证"></a><a id="graph-入队与-cleanup-竞争-pg-增补验证"></a><a id="graph-同项审核竞争-pg-增补验证"></a><a id="graph-图配置删除与-cleanup-竞争-pg-增补验证"></a><a id="graph-基础-pg-增补验证"></a><a id="graph-审核与-cleanup-竞争-pg-增补验证"></a><a id="tenant-stage-chain-acceptance"></a><a id="正式用户阶段追踪真实链路验收方案凭据fixture已修复本机真实链路待复验"></a>[正式用户阶段追踪真实链路验收方案（凭据fixture已修复；本机真实链路待复验）](执行事务与阶段追踪验证.md#正式用户阶段追踪真实链路验收方案凭据fixture已修复本机真实链路待复验)
+<a id="固定版本门禁与未验范围"></a><a id="graph-cleanup-准入竞争与终态回滚"></a><a id="graph-审核竞争"></a><a id="graph-输入冻结与原-scan-基线"></a>[执行事务与阶段追踪验证](执行事务与阶段追踪验证.md) · <a id="租户任务执行到阶段追踪已确认最小切片"></a>[租户任务执行到阶段追踪（已确认最小切片）](执行事务与阶段追踪验证.md#租户任务执行到阶段追踪已确认最小切片) · <a id="1-环境身份与权限"></a><a id="2-固定样本与真实路径"></a><a id="3-两类核心断言与页面验收"></a><a id="4-观察预算证据与清理"></a><a id="5-确认后的实施顺序"></a><a id="三次本机隔离实跑"></a><a id="凭据修订与-causal-link-取证"></a><a id="固定版本门禁"></a><a id="commongraph-原-scan-基线修复实施验证"></a><a id="graph-cleanup-已领取子执行与父关闭-pg-增补验证"></a><a id="graph-cleanup-最终子终态更新回滚-pg-增补验证"></a><a id="graph-g8-输入冻结验证"></a><a id="graph-scan-后候选漂移核查与已确认方案"></a><a id="graph-任务材料删除与-cleanup-竞争-pg-增补验证"></a><a id="graph-入队与-cleanup-竞争-pg-增补验证"></a><a id="graph-同项审核竞争-pg-增补验证"></a><a id="graph-图配置删除与-cleanup-竞争-pg-增补验证"></a><a id="graph-基础-pg-增补验证"></a><a id="graph-审核与-cleanup-竞争-pg-增补验证"></a><a id="tenant-stage-chain-acceptance"></a><a id="正式用户阶段追踪真实链路验收方案凭据fixture已修复本机真实链路待复验"></a>[正式链路待复验](执行事务与阶段追踪验证.md#正式用户阶段追踪真实链路验收方案凭据fixture已修复本机真实链路待复验)
 
 ## 七、确认范围与协作分工
 
@@ -231,4 +226,4 @@ Runtime、GeoPython 和离线入口共用结构化日志契约。页面区分未
 `vector-topology-persistence` 仅对 `geometry-difference` 五次既有执行补日志只读验收。成功须有同 UUID 的九行混合几何日志，四类失败须各有固定阶段和唯一 ERROR，页面刷新保持 UUID 与回跳，清理分别核源、成果、扫描、血缘、会话和部署。runner、夹具和受控页面已验，真实 GeoPython 回执、本人读取、撤权和 Hosted 清理仍待确认。
 
 [doc1]: ../spec/testing/CI与交付规范.md
-[doc2]: ../spec/testing/Owner补充门禁.md#graphcleanup-执行管理最小验证矩阵
+[doc2]: ../spec/testing/Graph与Cleanup门禁.md#graphcleanup-执行管理最小验证矩阵

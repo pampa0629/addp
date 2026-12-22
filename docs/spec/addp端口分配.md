@@ -20,7 +20,7 @@ Business MinIO 独用 `MINIO_BIND_HOST`，默认也为 `0.0.0.0`。仅回环须�
 
 `addp-infra`、`business`、`addp-platform` 和 `addp-runtimes` 分管基础设施、业务引擎、平台应用与计算／Notebook／可选服务。平台不按模块分项目，Runtime 独立启停，不作模块启动依赖。根 `docker-compose.yml` 与 `docker-compose.runtimes.yml` 通过 Infra 的 `addp-network` 通信。项目不决定注册或 Engine 身份，见[Infra 部署与项目隔离](../../scripts/infra/docs/部署与项目隔离.md#docker-compose-项目)。
 
-主机、Infra、Business 在 `addp-metrics-sources` 内按作用域和类型选择。来源与数据库分别核生命周期，账号、证书、卷、网络及清理见[采集项目与来源隔离](addp平台运行观测规范.md#采集项目与来源隔离)。容器状态不证明采样或业务可用。
+主机、Infra、Business 在 `addp-metrics-sources` 内按作用域和类型选择。来源与数据库分别核生命周期，账号、证书、卷、网络及清理见[采集项目与来源隔离](observability/主机与采集发现.md#采集项目与来源隔离)。容器状态不证明采样或业务可用。
 
 根 Nginx 转发页面与 `/api/`，Gateway 按 System 的 Backend 实例发现路由。Frontend 不登记，宿主映射见[部署入口](#前端-docker-端口规则)。
 

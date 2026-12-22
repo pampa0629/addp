@@ -1,10 +1,10 @@
 # Graph 与Cleanup门禁
 
-[返回 Owner补充门禁](Owner补充门禁.md#graphcleanup-执行管理最小验证矩阵)
+[返回 Owner 补充门禁](Owner补充门禁.md#graphcleanup-执行管理最小验证矩阵) · [C2 事务竞争](#c2父关闭子领取与未领取拒绝子矩阵) · [C5 安全展示](#c5协调关闭安全展示子矩阵) · [Neo4j 身份](#neo4j-原生身份反例)
 
 ## Graph/Cleanup 执行管理最小验证矩阵
 
-G 为 Graph 围栏，E 为构建 execution，P／C 为 Cleanup 父／子，T/B 为 Graph 领域行。契约见[Graph 构建](../tasks/模块任务契约.md#graph-构建任务)、[公共 lease](../tasks/执行记录与租约.md#bounded-execution-领取租约和恢复契约)与[Cleanup 持久协议](../addp-cleanup体系规范.md#持久队列与完成回执)。固定源码与运行结果见[执行管理专题][doc1]。
+G 为 Graph 围栏，E 为构建 execution，P／C 为 Cleanup 父／子，T/B 为 Graph 领域行。契约见[Graph 构建](../tasks/模块任务契约.md#graph-构建任务)、[公共 lease](../tasks/执行记录与租约.md#bounded-execution-领取租约和恢复契约)与[Cleanup 持久协议](../Cleanup请求与授权.md#持久队列与完成回执)。固定源码与运行结果见[执行管理专题][doc1]。
 
 | 范围 | 标准入口 |
 | --- | --- |
@@ -13,7 +13,7 @@ G 为 Graph 围栏，E 为构建 execution，P／C 为 Cleanup 父／子，T/B �
 | System Cleanup PG | `make test-system-cleanup`，必需主项实际 PASS，缺项、skip、错名、仅子项 PASS 或 IAM PG 通过均不计 |
 | 原生效果 T2 | `make test-common-falkordb`、`make test-common-neo4j` |
 | 安全读取与页面 | `make test-monitor-postgres` 及相关模块门禁，共享输入按消费者扩散 |
-| 故障场景 | `make test-graph-online-runner` 验编排，正式 Hosted 须单独授权并按实际断言认定。[专项范围](T4-Online验收规范.md#graph-与-cleanup-执行生命周期专项) |
+| 故障场景 | `make test-graph-online-runner` 验编排。正式 Hosted 单独授权，区分[执行生命周期](T4-Online验收规范.md#graph-与-cleanup-执行生命周期专项)与[原生 Cleanup 效果](T4-Online验收规范.md#原生-cleanup-的独立有限验收)。 |
 
 PG 竞争须用真实双连接锁屏障及 backend PID，SQLite、SQL 字符串和 sleep 不计。Graph PG 须命中 repository 的 `^TestIntegrationPostgresGraph` 及 service 的 `^TestIntegrationPostgresGraph(BuildInputRuntime|CleanupRuntime)$`，两个 service 主用例均实际 PASS。新增包或用例核对选择范围。生命周期及 System Cleanup PG 另验 prepare 失败与外层 claim 回滚。
 
@@ -40,7 +40,7 @@ PG 竞争须用真实双连接锁屏障及 backend PID，SQLite、SQL 字符串�
 
 ### C2父关闭／子领取与未领取拒绝子矩阵
 
-锁后时间、提交竞争和回滚沿统一 PG 入口。详见[父子协议](../addp-cleanup体系规范.md#父关闭与子领取协议)及[固定版本 PG 结果](../../plan/ADDP任务执行管理统一收口专题.md#本轮-pg-增补验证)。
+锁后时间、提交竞争和回滚沿统一 PG 入口。详见[父子协议](../Cleanup请求与授权.md#父关闭与子领取协议)及[固定版本 PG 结果](../../plan/ADDP任务执行管理统一收口专题.md#本轮-pg-增补验证)。
 
 | 编号 | 必验判据 |
 | --- | --- |
@@ -79,8 +79,10 @@ PG 竞争须用真实双连接锁屏障及 backend PID，SQLite、SQL 字符串�
 
 已有读取过滤、零 grant 与 503 的 PG 反例、跨提交快照、输入拒绝、凭据与解析回归。撤权失效及双语界面目前仅有部分受控覆盖。
 
-**Neo4j 原生身份反例**。固定摘要的 Community 5.26.24，以独占 T2 核九阶段，同一回环端口、库名及连接身份。只读核 `db.info`、`dbms.info`、`databaseID` 及实际恢复数据。标识可能相同而物理代际或数据已回退，须保留反例并阻断正向绑定／reopen。缺字段记缺证，认证失败判失败，权限范围限当轮身份。[九阶段与固定证据](../../plan/ADDP任务执行管理统一收口专题.md#841-固定neo4j原生身份反例t2)
+### Neo4j 原生身份反例
 
-重启、归档装载、整卷复制与成功销毁沿同容器正常退出（0、无 OOM）判定，137 或不可读均失败，清理前保留脱敏诊断。每组 Bolt 静默 1 秒、Docker 停止 10 秒、就绪 240 秒、CI 20 分钟，阶段不跳过，成败均核资源零残留。
+独占 T2 用固定摘要 Community 5.26.24，保持回环端口、库名和连接身份。只读核 `db.info`、`dbms.info`、`databaseID` 及恢复数据。标识相同仍可能发生物理代际或数据回退，须阻断正向绑定／reopen。缺字段记缺证，认证失败判失败，限当轮身份。[九阶段与固定证据](../../plan/执行恢复证据与未决方案.md#841-固定neo4j原生身份反例t2)
+
+每组 Bolt 静默 1 秒、Docker 停止 10 秒、就绪 240 秒、CI 20 分钟。重启、归档装载、整卷复制及成功销毁均核同容器退出 0 且无 OOM，137 或不可读即失败。九阶段不跳过，清理前留脱敏诊断，成败均核零残留。
 
 [doc1]: ../../plan/ADDP任务执行管理统一收口专题.md#六剩余工作与共享环境

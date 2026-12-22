@@ -258,7 +258,7 @@ Meilisearch 对账用租户分面计数核对分页。遇到 `maxTotalHits` 截�
 
 Meta 技术树索引、Manager 内容索引、Catalog 企业元数据索引和 Asset 已发布资产索引必须物理或逻辑隔离，不能继续复用 `asset` 文档模型。
 
-Manager 管技术内容全文与向量及索引生命周期，Meta 只经正式 Tenant Runtime API 投递。Manager 失联不影响扫描持久事实，记 index_failed。[投影构建与完成判定](addp元数据扫描机制规范.md#dataitem-技术元数据搜索投影)。
+Manager 管技术内容全文与向量及索引生命周期，Meta 只经正式 Tenant Runtime API 投递。Manager 失联不影响扫描持久事实，记 index_failed。[投影构建与完成判定](扫描深度与授权事实.md#dataitem-技术元数据搜索投影)。
 
 以下是 Meta 投递及删除入口，均核 addp-meta Tenant Service、manager.content_index.update 与可信 Tenant。
 

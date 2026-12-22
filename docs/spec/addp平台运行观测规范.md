@@ -67,12 +67,12 @@ Monitor 不直接查询 System 私有表，不直接读取主机文件，不复�
 | <a id="采集项目与来源隔离"></a>[采集项目与来源隔离](observability/主机与采集发现.md#采集项目与来源隔离) |
 | <a id="旧来源退役边界"></a>[旧来源退役边界](observability/主机与采集发现.md#旧来源退役边界) |
 | <a id="45-部署侧自动发现来源"></a>[4.5 部署侧自动发现来源](observability/主机与采集发现.md#45-部署侧自动发现来源) |
-| <a id="postgresql-source-pair-discovery"></a>[PostgreSQL 配对来源发现](observability/主机与采集发现.md#postgresql-source-pair-discovery) |
-| <a id="cdc-基础设施组件的自动发现"></a>[CDC 基础设施组件的自动发现](observability/主机与采集发现.md#cdc-基础设施组件的自动发现) |
+| <a id="postgresql-source-pair-discovery"></a>[PostgreSQL 配对来源发现](observability/部署侧来源发现.md#postgresql-source-pair-discovery) |
+| <a id="cdc-基础设施组件的自动发现"></a>[CDC 基础设施组件的自动发现](observability/部署侧来源发现.md#cdc-基础设施组件的自动发现) |
 | <a id="46-postgresql-数据库侧汇总读取边界"></a>[4.6 PostgreSQL 数据库侧汇总读取边界](observability/主机与采集发现.md#46-postgresql-数据库侧汇总读取边界) |
-| <a id="47-postgresql-受保护的固定指标来源"></a>[4.7 PostgreSQL 受保护的固定指标来源](observability/主机与采集发现.md#47-postgresql-受保护的固定指标来源) |
-| <a id="redis-专业观测首期边界2026-11-01-确认分阶段实施"></a>[Redis 专业观测首期边界（2026-11-01 确认，分阶段实施）](observability/主机与采集发现.md#redis-专业观测首期边界2026-11-01-确认分阶段实施) |
-| <a id="minio-专业观测首期边界2026-11-02-已确认"></a>[MinIO 专业观测首期边界（2026-11-02 已确认）](observability/主机与采集发现.md#minio-专业观测首期边界2026-11-02-已确认) |
+| <a id="47-postgresql-受保护的固定指标来源"></a>[4.7 PostgreSQL 受保护的固定指标来源](observability/引擎专业采集来源.md#47-postgresql-受保护的固定指标来源) |
+| <a id="redis-专业观测首期边界2026-11-01-确认分阶段实施"></a>[Redis 专业观测首期边界（2026-11-01 确认，分阶段实施）](observability/引擎专业采集来源.md#redis-专业观测首期边界2026-11-01-确认分阶段实施) |
+| <a id="minio-专业观测首期边界2026-11-02-已确认"></a>[MinIO 专业观测首期边界（2026-11-02 已确认）](observability/引擎专业采集来源.md#minio-专业观测首期边界2026-11-02-已确认) |
 | <a id="48-服务部署预期与分组租约观测"></a>[4.8 服务部署预期与分组租约观测](observability/主机与采集发现.md#48-服务部署预期与分组租约观测) |
 | <a id="开发-backend-启动失败"></a>[开发 Backend 启动失败](observability/主机与采集发现.md#开发-backend-启动失败) |
 

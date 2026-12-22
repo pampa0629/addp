@@ -106,7 +106,7 @@ TPI、TRI 及粗糙度沿[DEM 高程准入][doc1]，显式带及单位，限北�
 
 一行普通 DataFrame。Int64 `total_quad_count/valid_quad_count/invalid_quad_count`，Float64 `projected_area_m2/surface_area_low_m2/surface_area_high_m2/surface_area_mean_m2/surface_to_projected_ratio`。总面片 max(width−1,0)×max(height−1,0)，有效加排除等于总数。比值=平均表面积／有效投影面积，平地面积等且比值 1，倾斜平面取斜面积。禁止用舍入坡度替代剖分，无完整有效面片失败。
 
-按左上角分块，右下各多读一格（≤512×512），每片只计一次。高差、长度、叉积和投影面积保留精确有理值。开方、比较和累计保留上下界。仅当两端舍入到不同的 Float64 时提高精度重新求界，恰在中点时取尾数为偶数的一侧。非有限或非零下溢失败，无效片极值不参与。沿 CSV，无分区、外缘补偿、曲率、TIN、多尺度或工程认证。Native 用独立高精度叉积核解析平面、剖分、单位、64 位微差、跨块及故障。[测试场景](../testing/scenarios/Manager与空间成果.md#dem-三维表面积统计独立-hosted-验收)
+按左上角分块，右下各多读一格（≤512×512），每片只计一次。高差、长度、叉积和投影面积保留精确有理值。开方、比较和累计保留上下界。仅当两端舍入到不同的 Float64 时提高精度重新求界，恰在中点时取尾数为偶数的一侧。非有限或非零下溢失败，无效片极值不参与。沿 CSV，无分区、外缘补偿、曲率、TIN、多尺度或工程认证。Native 用独立高精度叉积核解析平面、剖分、单位、64 位微差、跨块及故障。[测试场景](../testing/scenarios/水文与地形成果验收.md#dem-三维表面积统计独立-hosted-验收)
 
 ### DEM 两点通视
 
@@ -256,13 +256,13 @@ S 用精确比例转有限正 Float64，全无效仍验 S 和网格，最终溢�
 
 TWI 以 80 位 Decimal 算 `ln(a/tanβ)`，保负值和合法零，单位 `1`。零坡度写 NoData，不推断外部算法或水文来源。
 
-无多流向、土壤透水率、降雨、湿地识别或重算输入。[SAGA TWI](https://saga-gis.sourceforge.io/saga_tool_doc/9.12.0/ta_hydrology_20.html) 的宽度与零坡度以本契约为准。Native 核独立对数、坡度两单位、水平单位、64 位面积、覆盖、跨块及双语拒绝。[测试场景](../testing/scenarios/Manager与空间成果.md#地形湿度指数-twi-独立-hosted-验收)
+无多流向、土壤透水率、降雨、湿地识别或重算输入。[SAGA TWI](https://saga-gis.sourceforge.io/saga_tool_doc/9.12.0/ta_hydrology_20.html) 的宽度与零坡度以本契约为准。Native 核独立对数、坡度两单位、水平单位、64 位面积、覆盖、跨块及双语拒绝。[测试场景](../testing/scenarios/水文与地形成果验收.md#地形湿度指数-twi-独立-hosted-验收)
 
 ### 水流功率指数 SPI
 
 `raster_spi(input_raster, slope_raster, band, slope_band, slope_unit)` 沿 [TWI](#地形湿度指数-twi) 共用条件算 `a×tanβ`，单位 metre。零坡度得有效 0。
 
-SPI 表达地形潜在侵蚀倾向，无实际功率、侵蚀量或泥沙量。不引入降雨、土壤、流量、多流向、对齐或新权限。[SAGA SPI](https://saga-gis.sourceforge.io/saga_tool_doc/9.0.0/ta_hydrology_21.html) 的宽度与零坡度以本契约为准。[测试场景](../testing/scenarios/Manager与空间成果.md#水流功率指数-spi-独立-hosted-验收)
+SPI 表达地形潜在侵蚀倾向，无实际功率、侵蚀量或泥沙量。不引入降雨、土壤、流量、多流向、对齐或新权限。[SAGA SPI](https://saga-gis.sourceforge.io/saga_tool_doc/9.0.0/ta_hydrology_21.html) 的宽度与零坡度以本契约为准。[测试场景](../testing/scenarios/水文与地形成果验收.md#水流功率指数-spi-独立-hosted-验收)
 
 [doc1]: #坡度坡向晕渲与等值线
 [doc2]: #方向图与多源输入

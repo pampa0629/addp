@@ -17,8 +17,8 @@
 | 任务发现、标准接口、参数契约与能力声明 | [TaskProvider 接口](tasks/TaskProvider接口.md) |
 | 任务编排、可靠派发与调度 | [编排规范](tasks/编排与调度.md#orchestrator-规范)、[执行可靠性](tasks/编排与调度.md#orchestrator-执行可靠性)、[编排与子任务调度](tasks/编排与调度.md#编排调度与子任务自身调度)、[调度规范](tasks/编排与调度.md#调度规范) |
 | 编排参数来源、画布连线与绑定操作示例 | [Orchestrator 执行参数专题](../../orchestrator/docs/参数化模板说明.md)（模块操作说明） |
-| 通用执行告警规则、目标范围与统一评估 | [通用告警契约](tasks/Transfer同步执行.md#通用执行告警规则与统一评估)、[continuous Owner 信号](tasks/Transfer同步执行.md#continuous-观测信号告警与过程事件分工) |
-| 租户 Webhook／邮件通知、事务 outbox 与投递边界 | [租户通知契约](tasks/Transfer同步执行.md#租户告警通知与渠道投递) |
+| 通用执行告警规则、目标范围与统一评估 | [通用告警契约](tasks/Transfer同步执行.md#通用执行告警规则与统一评估)、[continuous Owner 信号](tasks/连续同步告警与投递.md#continuous-观测信号告警与过程事件分工) |
+| 租户 Webhook／邮件通知、事务 outbox 与投递边界 | [租户通知契约](tasks/连续同步告警与投递.md#租户告警通知与渠道投递) |
 | 执行监控、安全诊断、过程事件和健康 | [执行列表与分页](tasks/执行监控.md#执行列表筛选与分页)、[执行详情与安全投影](tasks/执行监控.md#执行详情与安全投影)、[过程事件](tasks/执行监控.md#通用执行读取与过程事件)、[Provider 与运行实例健康](tasks/执行监控.md#provider-与后台运行实例健康) |
 
 ## 范围

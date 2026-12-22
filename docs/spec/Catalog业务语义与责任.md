@@ -104,7 +104,7 @@ Catalog 按 Tenant 对账 active／needs_transfer 责任，按[System 精确批�
 
 负责人可确认普通查看或读取，包含本人及当前项目组。期限用 `at_time` 或 `until_revoked` 明确表达，按 UTC 微秒截断。委派、临时接入、原值、写入及 DDL 不走此入口，访问仍核身份、成员、功能、撤销和 Security。
 
-来源仅限 Meta 已扫描的原生 table，由 addp-catalog Tenant Service 调 `common/client.MetaClient.ReadAuthorizationFacts` 获取完整边界和原名路径，并按 System 描述核 active Engine 与目录模型，不读源库或用显示字段推断。`metadata_read` 仅限 PG，事实格式沿[授权资源描述契约](addp元数据扫描机制规范.md#授权资源描述契约)。
+来源仅限 Meta 已扫描的原生 table，由 addp-catalog Tenant Service 调 `common/client.MetaClient.ReadAuthorizationFacts` 获取完整边界和原名路径，并按 System 描述核 active Engine 与目录模型，不读源库或用显示字段推断。`metadata_read` 仅限 PG，事实格式沿[授权资源描述契约](扫描深度与授权事实.md#授权资源描述契约)。
 
 `POST /entries/:id/sharing_decisions` 要当前 Tenant 负责人、`catalog.entry.read` 与 `catalog.sharing_decision.create`，条目和来源须 active 且未弃用。请求显式提交 decision_id、version、动作、接收方、期限、用途和 `expected_boundary_hash`，服务端核主体、时间、精确路径与权限，非法动作拒绝。
 

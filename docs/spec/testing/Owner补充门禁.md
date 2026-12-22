@@ -2,7 +2,7 @@
 
 [返回测试与验收总入口](../addp测试与验收规范.md)
 
-按 Owner 选门禁，`make test-changed` 选路见 CI 规范。身份、来源和资源隔离，成败均按归属清理、记录首败。各层仅认有证据的实际执行项。`make test-online-runner` 只验编排，不代替任何 Hosted 场景。
+按 Owner 选门禁，`make test-changed` 选路见 CI 规范。隔离身份、来源和资源，成败均按归属清理，记录首败。各层只认实际取证项。`make test-online-runner` 只验编排，Hosted 另验。
 
 [T0–T3 测试规范](T0-T3测试规范.md) · [T4 Online 验收规范](T4-Online验收规范.md) · [CI 与交付规范](CI与交付规范.md)
 
@@ -14,7 +14,7 @@
 
 ## Graph/Cleanup 执行管理最小验证矩阵
 
-<a id="c2父关闭子领取与未领取拒绝子矩阵"></a><a id="c5协调关闭安全展示子矩阵"></a>[按执行归属核验事务、恢复与清理](Graph与Cleanup门禁.md)
+[执行矩阵](Graph与Cleanup门禁.md) · <a id="c2父关闭子领取与未领取拒绝子矩阵"></a>[父关闭与子领取](Graph与Cleanup门禁.md#c2父关闭子领取与未领取拒绝子矩阵) · <a id="c5协调关闭安全展示子矩阵"></a>[协调关闭的安全展示](Graph与Cleanup门禁.md#c5协调关闭安全展示子矩阵)
 
 ## FTP／显式 FTPS 准入门禁
 
@@ -22,11 +22,11 @@
 | --- | --- |
 | `make test-common-ftp-unit` | 连接事实、账号根、规范路径、TLS、取消、种子／忽略目录、临时归属及 T2 登记。 |
 | `make test-common-ftp` | 固定 Business SFTPGo，私有 CA、随机密码、内外一致的回环被动端口。Linux ARM64／amd64 同入口。验 FTP 与显式 FTPS、只读权限、NLST＋MLST 完整目录、中文／空格／百分号原名、REST Range、PASV 及会话隔离。Parquet 核实际 Range 次数和完整行数。 |
-| `make test-ftp-online-runner` | 仅验编排。[普通 User 消费 T4](scenarios/文件来源与模型消费验收.md#ftp-普通-user-消费ftp-consumer-flow) 另验。 |
+| `make test-ftp-online-runner` | [普通 User 消费 T4](scenarios/文件来源与模型消费验收.md#ftp-普通-user-消费ftp-consumer-flow) 的编排。 |
 
-初建和同卷重建均须在截止前收到 `220`。只允许在欢迎前等待连接拒绝／重置／超时／EOF，遇协议拒绝、退出、后续 TLS／认证／目录错误即失败。欢迎 EOF 不算内容 EOF。固定 `48a28fbd4` 的准入 `39373761312` 两架构通过。同卷重建 EOF 曾复现并修复。镜像及协议准入不证明生产消费。
+初建和同卷重建都须按时收到 `220`。仅欢迎前可等连接拒绝、重置、超时或 EOF，协议拒绝、进程退出及后续 TLS／认证／目录错误立即失败。欢迎 EOF 与内容 EOF 分判。同卷重建 EOF 已复现修复，`48a28fbd4` 的 `39373761312` 两架构通过，仅证镜像和协议准入。
 
-连接失败只公开阶段、协议码与脱敏类别。`readiness-initial.json`／`readiness-recreated.json` 仅记阶段、类别和固定日志计数。清理前按 owner 标签收集末 200 行至私有 `server-final-<index>.log`。公开 `server-final.json` 只给 sender／level 计数或不可用标记，原文、stderr、路径、身份与凭据均留私有。取证失败仍清理。
+连接失败只公开阶段、协议码和脱敏类别。`readiness-initial.json`／`readiness-recreated.json` 仅留阶段、类别和固定日志计数。清理前按 owner 标签私存末 200 行为 `server-final-<index>.log`，`server-final.json` 只报 sender／level 计数或不可用。原文、stderr、路径、身份与凭据私存，取证失败仍清理。
 
 ## Business Redis 门禁
 
@@ -40,7 +40,9 @@
 | --- | --- |
 | `make test-common-elasticsearch-unit` | 受限 DSL、精确 ReadSet、HTTPS CA／认证、PIT 部分失败／取消清理、通用预览。 |
 | `make test-common-elasticsearch` | 固定镜像的只读用户和幂等样例，核 Common／Manager／Meta；沿根集成及 Release 登记。 |
-| `make test-online ONLINE_SUITE=elasticsearch-consumer-flow` | 限手工 Hosted Ubuntu x86_64，排除 macOS、schedule。非默认 Tenant，独立登记且验前移除凭据，普通 User 无设施管理权。逐请求核目录、Meta、Manager、Develop 权限。每阶段只授一笔 service 根递归 read，无精确项补权。验 Meta 重扫身份稳定、25 条文档与空索引、DSL、long／nested／来源投影／排序及同身份 Console。签发后建新普通索引，以源端实物对照隐藏索引、系统索引和别名排除。分别在撤权和自然到期前后按同一定位符核 Manager、Develop 及 System，并核历史、当前授权归零和失败清理。身份、页面、截图或清理缺证即失败。[部署与业务链](../../../business/README.md#elasticsearch) |
+| `make test-online ONLINE_SUITE=elasticsearch-consumer-flow` | 仅手工 Hosted Ubuntu x86_64，非默认 Tenant。独立登记后移除凭据，普通 User 无设施管理权。按请求核目录、Meta、Manager、Develop 权限。详见[部署与业务链](../../../business/README.md#elasticsearch)。 |
+
+每阶段仅一笔 service 根递归 read，禁精确项补权。核 Meta 重扫身份、25 条文档、空索引、DSL、long／nested／来源投影／排序及同身份 Console。签发后新建普通索引，对照源端实物核隐藏索引、系统索引和别名排除。撤权、自然到期各按同一定位符前后核 Manager、Develop、System 与历史，当前授权归零。失败仍清理，身份、页面、截图或清理缺证即失败。
 
 ## Model3D Runtime 确定性门禁
 
@@ -96,7 +98,7 @@ Develop／Meta Go 与 PG 核部分提交后失败、批量裁剪已提交子集�
 | --- | --- |
 | `make test-monitor-redis-source-unit`／`make test-monitor-redis-source` | 配置 T1／真实协议 T2。用 `redis-owned-fixture.sh`、`common-redis-contract.sh --monitor-only`、Redis 7.2.13 与 Business 样例。 |
 | `make test-monitor-metrics-config` | 无设施的配置与部署意图 T1。docker／launchctl／lsof／ps 取替身，ps 只读声明快照。验先发布后停服、发布失败零停止、精确范围和 8／10 秒期限。真实 PID／后代／工作区、可选观测故障不阻核心 Infra 由 `make test-dev-lifecycle` 验证。 |
-| `make test-monitor-metrics` | 本地默认串行全量。CI 分组以当前矩阵为准，独占 Linux Runner、各 20 分钟、`fail-fast: false`。`Monitor metrics infrastructure` 仅汇总实际执行结果，已选分组失败、取消或跳过均不通过。[Release／T2 矩阵](../../../.github/workflows/release-and-t2-gates.yml) |
+| `make test-monitor-metrics` | 本地默认串行全量。[CI 选组](CI作业选择与专项预算.md#monitor-与缓存夹具)按 [Release／T2 矩阵](../../../.github/workflows/release-and-t2-gates.yml)独占 Linux Runner，各 20 分钟，`fail-fast: false`。`Monitor metrics infrastructure` 汇总时已选项失败、取消或跳过均不通过。 |
 | 正式身份 T4 | `platform-node-metrics` 选 `node_metrics_case=redis-engine-admission`，见[Redis 平台采集场景][doc1]。 |
 
 定向例 `make test-monitor-metrics MONITOR_METRICS_TEST_ARGS=--case=directory-publication`。按 case 独占固定镜像、项目及卷，使用随机回环端口、临时 CA；涉及采集时自建 Prometheus、来源及私有 TLS 转发。窗口、新鲜度和时限见[运行观测规范](../addp平台运行观测规范.md)。共享传输可重测，领域用例按现行分组。
@@ -187,7 +189,7 @@ capability 须区分 `source_transform_path`、`ready_3857_target`、`source_385
 | `make test-spark-workflow` | `query_process.py` 真实子进程验 stdin 取源、不继承机器密钥、精确结果、有界读、超时取消与忽略 SIGTERM 后代回收。JVM／远端 Worker、bigint 与私有目录沿原生门禁。 |
 | `make test-common-spark-federation` | 固定摘要 PG15／MySQL8.0／Spark3.5.0，Master／Worker 无宿主端口。按 ARM64／amd64 编译生产探针并在 Master 核 `/json/`、ALIVE Worker、RPC，无 Thrift。原生 JDBC 验 JOIN、位置参数、真实 Worker、bigint／Decimal／null／中文／尾空格，第二 Driver 不继承 catalog／临时视图。 |
 
-启动／Driver 失败核容器、卷与网络清理。正式授权、HTTP 查询、快照绑定、多集群路由、JVM 取消和页面 T4 另验。
+启动或 Driver 失败核容器、卷、网络清理。[原生 JVM 取消 T2](scenarios/Spark与HDFS消费验收.md#spark-查询取消与超时原生-t2)与[正式授权、HTTP 查询、快照绑定、双集群路由及页面 T4](scenarios/Spark与HDFS消费验收.md#hdfs-spark-consumer-flow)分别验收。
 
 ## Spark 数据发布门禁
 
