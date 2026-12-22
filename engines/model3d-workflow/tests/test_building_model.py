@@ -424,10 +424,14 @@ def test_aerial_rejects_unreferenced_or_non_rgb_rasters(buildings):
         assert not model.exists()
 
 
-def roof_inputs(buildings, kind):
+def roof_inputs(buildings, kind, facade_options=None):
     path, model, _ = buildings
     data = json.loads(path.read_text())
     data["features"][0]["geometry"] = {"type": "Polygon", "coordinates": [square(500000, 2500000, 10)]}
+    if kind in ("courtyard", "podium"):
+        data["features"][0]["properties"].update(parts_reason=kind, roof_reason="review_only")
+        if kind == "courtyard":
+            data["features"][0]["geometry"]["coordinates"].append(square(500003, 2500003, 4))
     if kind in ("tiers", "wings"):
         def strip(x0, x1):
             return [[500000+x, 2500000+y] for x, y in [(x0, 0), (x1, 0), (x1, 10), (x0, 10)]]
@@ -442,9 +446,15 @@ def roof_inputs(buildings, kind):
     source, texture = texture_inputs(buildings)
     invoke_operator("building_texture", texture)
     facade = model.with_name("facade.glb")
-    invoke_operator("building_facade", {"access_plan": file_plan(source, facade, "glb", "glb")})
+    invoke_operator("building_facade", {
+        "access_plan": file_plan(source, facade, "glb", "glb"), "options": facade_options or {},
+    })
     spec = dict(epsg=32650, ground=22)
-    if kind == "tiers":
+    if kind == "courtyard":
+        spec.update(main=18)
+    elif kind == "podium":
+        spec.update(main=8, parts=[[15, square(500002, 2500002, 6)[:-1]]])
+    elif kind == "tiers":
         spec.update(surfaces=[[12, left], [7, strip(4, 6)], [15, right]])
     elif kind == "wings":
         spec.update(surfaces=[[12, left], [12, right]])
@@ -464,7 +474,8 @@ def roof_inputs(buildings, kind):
 
 
 @pytest.mark.parametrize("kind,heights", [("gable", {8, 11}), ("levels", {7, 10, 14}),
-                                        ("tiers", {7, 12, 15}), ("wings", {12})])
+                                        ("tiers", {7, 12, 15}), ("wings", {12}),
+                                        ("courtyard", {18}), ("podium", {8, 15})])
 def test_roof_reconstruction_closes_mesh_preserves_atlas_and_review(buildings, kind, heights):
     facade, target, params = roof_inputs(buildings, kind)
     initial, source = read_glb(facade)
@@ -472,7 +483,7 @@ def test_roof_reconstruction_closes_mesh_preserves_atlas_and_review(buildings, k
     assert facts["reconstructed_count"] == 1 and facts["roof_reconstruction"] == {kind: 1, "keep": 1}
     doc, chunks = read_glb(target)
     assert facts["closed_mesh_count"] == 1
-    review = kind in ("tiers", "wings")
+    review = kind in ("tiers", "wings", "courtyard", "podium")
     assert facts["review_rows"] == ([0] if review else [])
     assert doc["nodes"][0]["extras"].get("review_only", False) is review
     assert doc["nodes"][1] == initial["nodes"][1]
@@ -495,6 +506,11 @@ def test_roof_reconstruction_closes_mesh_preserves_atlas_and_review(buildings, k
     np.testing.assert_allclose(uv * [40, 32], positions[:, [0, 2]] + [20.5, 15], atol=1e-5)
     top = positions[read(roof["indices"], "<u4", 1).ravel()]
     assert set(top[:, 1]) == heights
+    if kind == "courtyard":
+        import shapely as sh
+        faces = sh.polygons(top.reshape(-1, 3, 3)[:, :, ::2])
+        roof_area = sh.union_all(faces)
+        assert roof_area.area == pytest.approx(84) and len(roof_area.interiors) == 1
     if kind == "levels":
         assert top[top[:, 1] == 7, 0].min() == positions[:, 0].min()
     bottom = positions[read(floor["indices"], "<u4", 1).ravel()]
@@ -578,6 +594,64 @@ def test_roof_rejects_ambiguous_review_surfaces(buildings, bad):
     else:
         parts[0][0] += 1
     props["roof_spec"] = "v1:" + json.dumps(spec)
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError):
+        invoke_operator("building_roof_reconstruct", params)
+    assert not target.exists()
+
+
+@pytest.mark.parametrize('rise,storey,bay,textured', [
+    (7, 3.5, 3, True), (6.9, 3.5, 3, False), (7, 4, 3, False), (7, 3.5, 6, False),
+])
+def test_roof_podium_respects_storeys_and_bay_width(buildings, rise, storey, bay, textured):
+    _, target, params = roof_inputs(buildings, 'levels', dict(floor_height_m=storey, bay_width_m=bay))
+    path = buildings[0]
+    data = json.loads(path.read_text())
+    props = data['features'][0]['properties']
+    spec = json.loads(props['roof_spec'][3:])
+    spec['parts'] = [[10 + rise, square(500003, 2500003, 3)[:-1]]]
+    props['roof_spec'] = 'v1:' + json.dumps(spec)
+    path.write_text(json.dumps(data))
+    result = invoke_operator('building_roof_reconstruct', params)['conversion']
+    assert result['closed_mesh_count'] == 1
+    doc, chunks = read_glb(target)
+    wall = doc['meshes'][0]['primitives'][2]['attributes']
+
+    def attribute(name, width):
+        ac = doc['accessors'][wall[name]]
+        start = doc['bufferViews'][ac['bufferView']]['byteOffset'] + ac.get('byteOffset', 0)
+        return np.frombuffer(chunks[1][1], '<f4', ac['count'] * width, start).reshape(-1, 6, width)
+
+    panels = attribute('POSITION', 3)
+    upper = panels[:, :, 1].min(axis=1) >= 10
+    assert upper.sum() == (4 if textured else 0)
+    if textured:
+        from building_facade import TILES
+        uv = attribute('TEXCOORD_0', 2)[upper]
+        np.testing.assert_allclose(np.ptp(uv, axis=1) * TILES, [[1, 2]] * 4)
+        np.testing.assert_allclose(panels[upper, :, 1].max(axis=1), 10 + rise)
+
+
+@pytest.mark.parametrize("kind", ["courtyard", "podium"])
+@pytest.mark.parametrize("bad", ["marker", "reason", "spec", "downgrade"])
+def test_roof_inset_rejects_mislabeled_or_invalid_candidate(buildings, kind, bad):
+    _, target, params = roof_inputs(buildings, kind)
+    path = buildings[0]
+    data = json.loads(path.read_text())
+    props = data["features"][0]["properties"]
+    if bad == "downgrade":
+        props["roof_kind"] = "keep"
+    elif bad == "marker":
+        del props["roof_reason"]
+    elif bad == "reason":
+        props["parts_reason"] = "unstable"
+    else:
+        spec = json.loads(props["roof_spec"][3:])
+        if kind == "courtyard":
+            spec["main"] = -1
+        else:
+            spec["parts"][0][0] = 5
+        props["roof_spec"] = "v1:" + json.dumps(spec)
     path.write_text(json.dumps(data))
     with pytest.raises(ValueError):
         invoke_operator("building_roof_reconstruct", params)

@@ -39,8 +39,8 @@ database=transfer_fixture
 owner=transfer-relational-sql-etl
 action=${1:-}
 case "$action" in
-  start|evolve|write-failures|binary-roundtrip|manager-import|header-target|object-facts|rustfs-orders|rustfs-node-seed|rustfs-node-gets|verify|stop|status) ;;
-  *) fail "usage: bash business/scripts/online-transfer-relational-sql-etl-fixture.sh start|evolve|write-failures|binary-roundtrip|manager-import|header-target|object-facts|rustfs-orders|rustfs-node-seed|rustfs-node-gets|verify|stop|status" ;;
+  start|evolve|write-failures|binary-roundtrip|manager-import|header-target|object-facts|rustfs-orders|rustfs-node-seed|rustfs-root-seed|rustfs-node-gets|verify|stop|status) ;;
+  *) fail "usage: bash business/scripts/online-transfer-relational-sql-etl-fixture.sh start|evolve|write-failures|binary-roundtrip|manager-import|header-target|object-facts|rustfs-orders|rustfs-node-seed|rustfs-root-seed|rustfs-node-gets|verify|stop|status" ;;
 esac
 [ "$#" -eq 1 ] || fail "exactly one action is required"
 containers=("$container" "$mongodb_container" "$doris_container" "$clickhouse_container" "$minio_container" "$rustfs_container")
@@ -591,22 +591,30 @@ PY_DESCRIPTOR
     assert_owned "$rustfs_container"
     docker logs "$rustfs_container" 2>&1 | python3 -c 'import sys; print(sum("GetObject request started with " in line for line in sys.stdin))'
     ;;
-  rustfs-node-seed)
+  rustfs-node-seed|rustfs-root-seed)
     assert_owned "$rustfs_container"
-    python3 - "$rustfs_container" <<'PY_NODE'
+    python3 - "$rustfs_container" "$1" <<'PY_NODE'
 import importlib, json, os, subprocess, sys
 from pathlib import Path
 from urllib.parse import quote
 source = json.loads((Path(os.environ['ADDP_ONLINE_SECRET_DIR'])/'transfer-rustfs-engine.json').read_text())['connection_info']
 image = importlib.import_module('business.scripts.online-raster-minio-fixture').MINIO_IMAGE
 alias = 'http://' + quote(source['access_key'], safe='') + ':' + quote(source['secret_key'], safe='') + '@127.0.0.1:9000'
-parquet = Path('transfer/backend/internal/planner/testdata/rustfs-orders/orders.parquet').read_bytes()
-for key, data in [('tables/node-future.csv', b'id,name\n37,node-future\n'),
-                  ('tables/node-future.parquet', parquet), ('tables-other/node-future.parquet', parquet)]:
+
+def mc(*args, data=None):
     subprocess.run(['docker', 'run', '--rm', '-i', '--network', 'container:' + sys.argv[1],
-                    '-e', 'MC_HOST_fixture', '--entrypoint', 'mc', image, 'pipe', 'fixture/addp-demo/' + key],
+                    '-e', 'MC_HOST_fixture', '--entrypoint', 'mc', image, *args],
                    input=data, env=dict(os.environ, MC_HOST_fixture=alias),
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=45)
+
+if sys.argv[2] == 'rustfs-root-seed':
+    mc('mb', 'fixture/addp-later')
+    mc('pipe', 'fixture/addp-later/tables/node-future.csv', data=b'id,name\n38,root-future\n')
+else:
+    parquet = Path('transfer/backend/internal/planner/testdata/rustfs-orders/orders.parquet').read_bytes()
+    mc('pipe', 'fixture/addp-demo/tables/node-future.csv', data=b'id,name\n37,node-future\n')
+    mc('pipe', 'fixture/addp-demo/tables/node-future.parquet', data=parquet)
+    mc('pipe', 'fixture/addp-demo/tables-other/node-future.parquet', data=parquet)
 PY_NODE
     ;;
   rustfs-orders)

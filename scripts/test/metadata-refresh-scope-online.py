@@ -398,12 +398,7 @@ class ScopedRefreshScenario:
         self.evidence['result'] = 'passed'
 
 
-def run_nfs_refresh(issuer, scanner, tenant, principal, engine, environment, evidence, *, initializer):
-    """Reuse the owned native-envi NFS server and its existing scan operator.
-
-    The ENVI consumer already has scan execute/read. Reuse it without adding
-    roles; only the existing initializer performs initial fixture identification.
-    """
+def owned_nfs_root(environment):
     require(all(environment.get(k) == v for k, v in dict(ADDP_ONLINE_HOST='1', ADDP_ONLINE_HOSTED='1',
                 GITHUB_ACTIONS='true', RUNNER_OS='Linux', ADDP_ONLINE_MANAGER_CASE='native-envi').items()),
             'NFS refresh requires the existing isolated ENVI profile')
@@ -416,6 +411,16 @@ def run_nfs_refresh(issuer, scanner, tenant, principal, engine, environment, evi
             and root.is_dir() and not root.is_symlink()
             and (root / '.addp-online-owner').read_text().strip() == environment['ADDP_ONLINE_TEST_RUN_ID'],
             'refusing a foreign NFS source')
+    return root
+
+
+def run_nfs_refresh(issuer, scanner, tenant, principal, engine, environment, evidence, *, initializer):
+    """Reuse the owned native-envi NFS server and its existing scan operator.
+
+    The ENVI consumer already has scan execute/read. Reuse it without adding
+    roles; only the existing initializer performs initial fixture identification.
+    """
+    root = owned_nfs_root(environment)
     name = 'refresh_scope_' + uuid.uuid4().hex
     directory = root / name
     expected = {p: b'metadata scope acceptance\n' for p in

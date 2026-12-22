@@ -86,6 +86,118 @@ def cleanup_fixture(client,fixture,timeout,tenant,owner,physical):
     return dict(fixture.cleanup,results_observed=len(rows),**proof)
 
 
+def verify_nfs_node_scope(client, authorization, owner, environment, timeout, *, evidence, clock=time.time, sleep=time.sleep):
+    """Check actual downloads using fixed item locators, even after read withdrawal."""
+    engine = authorization.engine_id
+    root = REFRESH.owned_nfs_root(environment)
+    parent = 'nfs_scope_' + uuid.uuid4().hex
+    scene = parent + '/scene'
+    folders = [scene, scene + '/child', scene + '-other']
+    pairs = {folder + '/' + spec['name']: spec for folder, spec in zip(folders, FIXTURE.sources(), strict=True)}
+    direct, nested, neighbor = pairs
+    note = scene + '/note.html'
+    files = {note: b'<!doctype html><html><body>ADDP</body></html>\n'}
+    for name, spec in pairs.items():
+        for filename, raw in FIXTURE.pair(spec).items():
+            files[name.rsplit('/', 1)[0] + '/' + filename] = raw
+    items = {}
+    evidence.update(result='incomplete', commands=[], downloads=[], cleanup={})
+
+    def issue(folder, action, recursive, seconds=None):
+        receipt = authorization.node_grant(REFRESH.path(engine, 'nfs', folder, node=True),
+                                           action=action, recursive=recursive, seconds=seconds)
+        evidence['commands'].append(dict(folder=folder, action=action, recursive=recursive,
+                                        request_id=receipt['request_id'], expires_at=receipt['expires_at']))
+        return receipt
+
+    def download(phase, name, status):
+        locator = owner.build_item_locator(engine, items[name])
+        response = client.request('GET', '/api/v1/manager/downloads/file?' + urlencode({'locator': locator}), (status,))
+        fact = dict(phase=phase, locator=locator, status=status)
+        if status == 403:
+            require(isinstance(response.payload, dict) and response.payload.get('error') and
+                    set(response.payload) <= {'error', 'error_code'} and
+                    response.payload.get('error_code') != 'security_protection_required', 'invalid NFS source denial')
+        elif name == note:
+            require(response.raw == files[note], 'NFS exact HTML bytes changed')
+            fact['sha256'] = hashlib.sha256(response.raw).hexdigest()
+        else:
+            fact['bundle'] = owner.validate_model_bundle(response.raw, pairs[name]['members'])
+        evidence['downloads'].append(fact)
+
+    def check(phase, *allowed):
+        for name in items:
+            download(phase, name, 200 if name in allowed else 403)
+
+    def verify_empty():
+        current = authorization.issuer.request('GET', authorization.base + '/access_grants?' + urlencode({
+            'recipient_type': 'user', 'recipient_id': authorization.recipient, 'page_size': 100}), (200,)).payload
+        require(current.get('total') == 0 and current.get('data') == [], 'unexpected NFS source grants')
+
+    verify_empty()
+    directory = root / parent
+    directory.mkdir(mode=0o755)
+    try:
+        for folder in folders:
+            (root / folder).mkdir(mode=0o755)
+        for name, raw in files.items():
+            (root / name).write_bytes(raw)
+            (root / name).chmod(0o644)
+        evidence['execution_id'] = owner.wait_for_meta_scan(authorization.issuer, engine, time.monotonic() + timeout,
+                                                            scope={'catalog_paths': [parent]})
+        metadata = issue(parent, 'metadata_read', True)
+        for name in [*pairs, note]:
+            item = owner.find_fixture_item(client, engine, name, 'NFS directory')
+            require(item['fingerprint'] == hashlib.sha256(f'{engine}:{name}'.encode()).hexdigest(), 'NFS identity mismatch')
+            items[name] = item
+        check('metadata')
+        broad = issue(parent, 'read', True)
+        check('parent', direct, nested, neighbor)
+        authorization.revoke(broad['request_id'])
+        shallow = issue(scene, 'read', False)
+        check('direct', direct)
+        authorization.revoke(shallow['request_id'])
+        check('withdrawn')
+        recursive = issue(scene, 'read', True)
+        check('recursive', direct, nested)
+        exact = authorization.grant(dict(format='html', full_name=note, fingerprint=items[note]['fingerprint'],
+            composition=[dict(path=note, role='main', primary=True, required=True)]))
+        evidence['html'] = exact
+        download('exact', note, 200)
+        authorization.revoke(exact['request_id'])
+        check('exact_revoked', direct, nested)
+        authorization.revoke(recursive['request_id'])
+        check('recursive_revoked')
+        timed = issue(scene, 'read', True, seconds=15)
+        download('timed', nested, 200)
+        expires = datetime.fromisoformat(timed['expires_at'].replace('Z', '+00:00')).timestamp()
+        require(0 < expires - clock() <= 16, 'NFS read must precede natural expiry')
+        sleep(expires - clock() + 0.1)
+        require(clock() > expires, 'NFS read grant has not yet expired')
+        check('expired')
+        authorization.revoke(metadata['request_id'])
+        for item in items.values():
+            client.request('GET', f"/api/v1/meta/items/{item['id']}", (404,))
+    finally:
+        try:
+            authorization.cleanup()
+            verify_empty()
+            evidence['cleanup']['zero_current_source_rules'] = True
+        finally:
+            for folder in [parent, *folders]:
+                require(not (root / folder).is_symlink(), 'NFS fixture directory replaced')
+            for name, raw in files.items():
+                target = root / name
+                if target.exists():
+                    require(not target.is_symlink() and target.is_file() and target.read_bytes() == raw, 'NFS fixture changed')
+                    target.unlink()
+            for folder in reversed([parent, *folders]):
+                if (root / folder).exists():
+                    (root / folder).rmdir()
+            evidence['cleanup']['fixture_removed'] = True
+    evidence['result'] = 'passed'
+
+
 def verify_minio_node_scope(client, authorization, engine, bucket, spec, owner, physical, timeout, *, clock=time.time, sleep=time.sleep, evidence=None):
     """Existing MinIO fixture only; no personal account, extra role or source ACL."""
     report = evidence if evidence is not None else dict(checks={}, commands=[], cleanup={})
@@ -462,6 +574,10 @@ def run(repository,environment,owner,*,physical_runner=None,browser_runner=None)
                 stage='nfs-authorized-refresh'
                 REFRESH.run_nfs_refresh(issuer,client,tenant,grant.recipient,engine,environment,
                     report.setdefault('nfs_scoped_refresh',{}),initializer=grant.operator)
+                stage='nfs-node-scope'
+                proof=report['nfs_node_scope']={}
+                verify_nfs_node_scope(client,grant,owner,environment,timeout,evidence=proof)
+                require(proof.get('result')=='passed','incomplete NFS directory evidence')
             for spec in seed['sources']:
                 name=prefix+'envi/'+spec['name'];header=prefix+'envi/'+spec['header']
                 stage='source_approval'
