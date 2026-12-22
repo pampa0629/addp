@@ -3,6 +3,7 @@ package service
 import (
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,4 +154,39 @@ func testCatalogSearchProvider(t *testing.T, name string) {
 	resolver.referenceable = true
 	refresh()
 	search(member, criteria, ids[1])
+	// The worker's document must match, the overwritten inventory document
+	// is stale and three fixtures have no row.
+	reader, err := OpenCatalogSearchIndex(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing, _ := createEditableCatalogEntry(t, db, 7)
+	report, err := AuditSearch(t.Context(), db, reader, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Expected != 3 || report.Indexed != 5 || report.Missing.Count != 1 || report.Missing.Sample[0] != missing.ID.String() ||
+		report.Stale.Count != 1 || report.Stale.Sample[0] != ids[0].String() || report.Extra.Count != 3 {
+		t.Fatalf("tenant audit: %+v", report)
+	}
+	if hits, total, err := reader.auditPage(t.Context(), 97, auditCursor{}); err != nil || total != 0 || len(hits) != 0 {
+		t.Fatalf("empty tenant audit: %d/%d, %v", len(hits), total, err)
+	}
+	if meili, ok := index.(*MeilisearchCatalogIndex); ok {
+		// Exceed the default search window without changing settings or keys.
+		docs := make([]CatalogSearchDocument, 1001)
+		for j := range docs {
+			docs[j] = CatalogSearchDocument{ID: uuid.NewString(), TenantID: 97}
+		}
+		task, err := meili.client.Index(name).AddDocumentsWithContext(t.Context(), docs, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := meili.waitTask(t.Context(), task.TaskUID); err != nil {
+			t.Fatal(err)
+		}
+		if report, err := AuditSearch(t.Context(), db, reader, 97); report != nil || err == nil || !strings.Contains(err.Error(), "incomplete Catalog index scan") || !strings.Contains(err.Error(), "initial 1001") {
+			t.Fatalf("expected truncated tenant scan, got %+v, %v", report, err)
+		}
+	}
 }

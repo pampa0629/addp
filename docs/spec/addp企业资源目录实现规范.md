@@ -240,6 +240,18 @@ Catalog 事务登记索引任务，外部失败保留权威写入并后台重试
 
 Elasticsearch 与 Meilisearch 共用文档、过滤与数据库复核，前者由 Common 提供连接，Catalog 拥有映射。真实双引擎入口 `make test-common-elasticsearch COMMON_ELASTICSEARCH_TEST_ARGS="--test platform-catalog"` 覆盖 Tenant／部门、状态、更新、删除与分页，分词和排序可不同。生产仍用 Meilisearch。
 
+**存量核查**　在获准的运行环境中，用 Catalog 后端可执行文件执行 `audit-search <tenant-id>`，一次只核查一个正整数租户 ID。沿用运行账号和本模块索引配置，只查询已有索引，不初始化索引、不更新设置、不启动后台任务、不回填。该命令覆盖盘点条目，限运维核查，不作为用户检索入口。
+
+先按租户读取索引文档，再在数据库只读快照内按投影规则组装未合并条目，每批 200 条。内存按索引文档数保存 ID 和摘要。成功时标准输出为一份 JSON，退出码 0 表示核查完成。用 `expected`、`indexed` 对照两侧总数，逐类读取 `count` 和最多 10 个 `sample_ids`。
+
+| 差异 | 判定 |
+| --- | --- |
+| `missing` | 数据库应投影的条目在该租户索引中缺失 |
+| `stale` | 同 ID 的投影字段不同，包括仅责任名称变化的情况 |
+| `extra` | 索引有文档，当前租户没有对应的应投影条目，含已合并条目残留 |
+
+索引与数据库不共享快照。并发写入可能造成暂时差异，`outstanding_tasks` 为该租户待执行和处理中的搜索任务总数。应在投影追平、写入稳定后复核，不能凭单次结果删除文档。索引不可读、分页总数变化、ID 重复、租户不符或 Meilisearch 的 `maxTotalHits` 截断结果时，命令以非零状态退出，不输出差异报告。核查不覆盖缺少租户标记的文档、分词和排序。
+
 Meta 技术树索引、Manager 内容索引、Catalog 企业元数据索引和 Asset 已发布资产索引必须物理或逻辑隔离，不能继续复用 `asset` 文档模型。
 
 Manager 管技术内容全文与向量及索引生命周期，Meta 只经正式 Tenant Runtime API 投递。Manager 失联不影响扫描持久事实，记 index_failed。[投影构建与完成判定](addp元数据扫描机制规范.md#dataitem-技术元数据搜索投影)。

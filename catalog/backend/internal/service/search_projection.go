@@ -59,6 +59,7 @@ type CatalogSearchResolver interface {
 }
 
 type CatalogSearchIndex interface {
+	auditReader
 	CatalogSearchProjection
 	CatalogSearchResolver
 	Health(context.Context) error
@@ -226,10 +227,11 @@ func (w *ProjectionWorker) completeTask(ctx context.Context, task projectionClai
 		// A rename changes search terms without changing the business version.
 		// Check under the entry lock so a late write cannot undo a newer one.
 		if err == nil && task.responsibilityNames != nil {
-			names, _, err := readSearchResponsibilities(tx, task.TenantID, task.CatalogEntryID)
+			rows, err := readSearchResponsibilities(tx.Where("tenant_id = ? AND catalog_entry_id = ?", task.TenantID, task.CatalogEntryID))
 			if err != nil {
 				return err
 			}
+			names, _ := searchResponsibilityFields(rows)
 			if !slices.Equal(names, task.responsibilityNames) {
 				return enqueueProjection(tx, task.TenantID, task.CatalogEntryID)
 			}
@@ -304,26 +306,86 @@ func (task *projectionClaim) buildSearchDocument(db *gorm.DB) (*CatalogSearchDoc
 	if entry.EntryStatus == models.EntryStatusMerged {
 		return nil, true, entry.Version, nil
 	}
-	var source models.SourceBinding
-	if err := db.Where("tenant_id = ? AND catalog_entry_id = ? AND is_current = ?", tenantID, entryID, true).First(&source).Error; err != nil {
-		return nil, false, entry.Version, fmt.Errorf("read Catalog source for projection: %w", err)
+	facts, err := readSearchFacts(db, tenantID, []uuid.UUID{entryID})
+	if err != nil {
+		return nil, false, entry.Version, err
 	}
+	data := facts[entryID]
+	document := data.document(entry)
+	if len(data.responsibilities) > 0 {
+		task.responsibilityNames = document.ResponsibilityNames
+	}
+	return document, false, entry.Version, nil
+}
+
+type searchFacts struct {
+	source           models.SourceBinding
+	links            []models.SemanticAssociation
+	responsibilities []models.Responsibility
+	components       []models.Component
+}
+
+// The worker and the read-only audit use the same inputs and document builder.
+// Read each relation once per batch, even for entries with many components.
+func readSearchFacts(db *gorm.DB, tenantID int64, ids []uuid.UUID) (map[uuid.UUID]*searchFacts, error) {
+	facts := make(map[uuid.UUID]*searchFacts, len(ids))
+	scope := func() *gorm.DB {
+		return db.Where("tenant_id = ? AND catalog_entry_id IN ?", tenantID, ids)
+	}
+	var sources []models.SourceBinding
+	if err := scope().Where("is_current = ?", true).Find(&sources).Error; err != nil {
+		return nil, fmt.Errorf("read Catalog sources for projection: %w", err)
+	}
+	for _, source := range sources {
+		if facts[source.CatalogEntryID] != nil {
+			return nil, errors.New("multiple current Catalog sources for projection")
+		}
+		facts[source.CatalogEntryID] = &searchFacts{source: source}
+	}
+	if len(facts) != len(ids) {
+		return nil, fmt.Errorf("read Catalog source for projection: %w", gorm.ErrRecordNotFound)
+	}
+	var links []models.SemanticAssociation
+	if err := scope().Find(&links).Error; err != nil {
+		return nil, fmt.Errorf("read Catalog semantics for projection: %w", err)
+	}
+	for _, link := range links {
+		f := facts[link.CatalogEntryID]
+		f.links = append(f.links, link)
+	}
+	rows, err := readSearchResponsibilities(scope())
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		f := facts[row.CatalogEntryID]
+		f.responsibilities = append(f.responsibilities, row)
+	}
+	var components []models.Component
+	if err := scope().Select("catalog_entry_id", "display_name").Where("component_status = ?", models.SourceStatusActive).Find(&components).Error; err != nil {
+		return nil, fmt.Errorf("read Catalog components for projection: %w", err)
+	}
+	for _, component := range components {
+		f := facts[component.CatalogEntryID]
+		f.components = append(f.components, component)
+	}
+	return facts, nil
+}
+
+func (f *searchFacts) document(entry models.Entry) *CatalogSearchDocument {
+	source := f.source
 	document := &CatalogSearchDocument{
-		ID: entry.ID.String(), TenantID: tenantID, EntryStatus: entry.EntryStatus, EntryType: entry.EntryType,
+		ID: entry.ID.String(), TenantID: entry.TenantID, EntryStatus: entry.EntryStatus, EntryType: entry.EntryType,
 		BusinessName: textValue(entry.BusinessName), BusinessDescription: textValue(entry.BusinessDescription),
 		SourceIdentity: source.SourceIdentity, SourceStatus: source.SourceStatus,
 		GovernanceStatus: entry.GovernanceStatus, Visibility: entry.Visibility,
-		DomainNames: []string{}, GlossaryNames: []string{}, ResponsibilityNames: []string{}, ComponentNames: []string{},
+		DomainNames: []string{}, GlossaryNames: []string{}, ComponentNames: []string{},
 		UpdatedAt: entry.UpdatedAt.UTC().Format(time.RFC3339Nano),
 	}
 	document.SourceName, _ = source.ObservedSnapshot["name"].(string)
 	document.SourceEngineID, _ = numericInt64(source.ObservedSnapshot["engine_id"])
 
-	var semanticLinks []models.SemanticAssociation
-	if err := db.Where("tenant_id = ? AND catalog_entry_id = ?", tenantID, entryID).Find(&semanticLinks).Error; err != nil {
-		return nil, false, entry.Version, fmt.Errorf("read Catalog semantics for projection: %w", err)
-	}
-	for _, link := range semanticLinks {
+	for _, link := range f.links {
 		name, _ := link.ObservedSnapshot["name"].(string)
 		if link.SemanticType == models.SemanticTypeDomain {
 			document.DomainNames = appendNonEmpty(document.DomainNames, name)
@@ -339,37 +401,25 @@ func (task *projectionClaim) buildSearchDocument(db *gorm.DB) (*CatalogSearchDoc
 			document.PrimaryDomainID = domainID
 		}
 	}
-	names, departmentID, err := readSearchResponsibilities(db, tenantID, entryID)
-	if err != nil {
-		return nil, false, entry.Version, err
-	}
-	if names != nil {
-		task.responsibilityNames = names
-		document.ResponsibilityNames = names
-		document.AccountableDepartmentID = departmentID
-	}
-	var components []models.Component
-	if err := db.Where("tenant_id = ? AND catalog_entry_id = ? AND component_status = ?", tenantID, entryID, models.SourceStatusActive).Find(&components).Error; err != nil {
-		return nil, false, entry.Version, fmt.Errorf("read Catalog components for projection: %w", err)
-	}
-	for _, component := range components {
+	document.ResponsibilityNames, document.AccountableDepartmentID = searchResponsibilityFields(f.responsibilities)
+	for _, component := range f.components {
 		document.ComponentNames = appendNonEmpty(document.ComponentNames, component.DisplayName)
 	}
 	sort.Strings(document.DomainNames)
 	sort.Strings(document.GlossaryNames)
 	sort.Strings(document.ComponentNames)
-	return document, false, entry.Version, nil
+	return document
 }
 
-func readSearchResponsibilities(db *gorm.DB, tenantID int64, entryID uuid.UUID) ([]string, string, error) {
+func readSearchResponsibilities(scope *gorm.DB) ([]models.Responsibility, error) {
 	var rows []models.Responsibility
-	if err := db.Select("role", "status", "subject_id", "observed_snapshot").
-		Where("tenant_id = ? AND catalog_entry_id = ?", tenantID, entryID).Find(&rows).Error; err != nil {
-		return nil, "", fmt.Errorf("read Catalog responsibilities for projection: %w", err)
+	if err := scope.Select("catalog_entry_id", "role", "status", "subject_id", "observed_snapshot").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("read Catalog responsibilities for projection: %w", err)
 	}
-	if len(rows) == 0 {
-		return nil, "", nil
-	}
+	return rows, nil
+}
+
+func searchResponsibilityFields(rows []models.Responsibility) ([]string, string) {
 	names := make([]string, 0, len(rows))
 	var departmentID string
 	for _, row := range rows {
@@ -380,7 +430,7 @@ func readSearchResponsibilities(db *gorm.DB, tenantID int64, entryID uuid.UUID) 
 		}
 	}
 	sort.Strings(names)
-	return names, departmentID, nil
+	return names, departmentID
 }
 
 func textValue(value *string) string {
