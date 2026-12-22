@@ -301,6 +301,37 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
         rest = header.sub(strip, source)
         return rest, blocks
 
+    # Extract a literal unittest list from the Online aggregate. No other
+    # rule, variable, prerequisite or shell command may change.
+    shared = "test-online-shared-unit"
+    if shared not in before and after.count(shared) == 3:
+        old_rest, old = online_plan(before)
+        new_rest, new = online_plan(after)
+        core = "test-online-core-runner"
+        declaration = f".PHONY: {shared}\n"
+        if (new_rest.replace("\n" + declaration, "", 1) == old_rest and declaration in new_rest
+                and set(new) == set(old) | {shared} and core in old
+                and all(new[k] == old[k] for k in old if k != core)
+                and new[core].splitlines()[0] == old[core].splitlines()[0] + " " + shared
+                and new[shared].splitlines()[0] == shared + ":"):
+            def modules(block: str) -> set[str] | None:
+                lines = block.splitlines()[1:]
+                if not all(re.fullmatch(r"\t@python3 -m unittest(?: scripts/test/[a-z0-9-]+_test\.py)+", line)
+                           for line in lines):
+                    return None
+                return {item for line in lines for item in line.split()[3:]}
+
+            before_tests, kept, moved = modules(old[core]), modules(new[core]), modules(new[shared])
+            # The protected deployment and Execution prerequisites already
+            # run the public-origin pair, metrics and preflight.
+            duplicates = {f"scripts/test/{name}_test.py" for name in (
+                "compose-public-origin-online", "online-hosted-public-origin-gate",
+                "online-hosted-metric-gate", "online-preflight",
+            )}
+            if (before_tests and kept and moved and not kept & moved
+                    and (kept | moved) == before_tests - duplicates):
+                return frozenset({core, shared})
+
     units = {"test-online-core-runner", "test-online-go-fixture-unit",
              "test-online-engine-registration-unit", "test-raster-source-permissions-unit"}
     if all(f"\n{name}:" in after and f"\n{name}:" not in before for name in units):
@@ -1496,9 +1527,27 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 if (sorted(changes[1::2]) == sorted(files)
                         and all(re.fullmatch(r":(?:000000|100644) 100644 [0-9a-f]+ [0-9a-f]+ [AM]", entry)
                                 for entry in changes[::2])):
-                    targets = ["test-online-core-runner"]
+                    if owner != query:
+                        return ["test-online-core-runner"]
+                    # The full preflight already ran changed-gate. Keep the execution
+                    # goal explicit so its Go parent covers the raster subtests once.
+                    targets = [
+                        "test-online-registration-unit", "test-online-dispatcher-unit",
+                        "test-online-go-fixture-unit", "test-execution-online-ci-runner",
+                        "test-security-online-runner", "test-online-shared-unit",
+                        "test-iceberg-online-runner", "test-notebook-storage-online-runner",
+                        "test-opengauss-online-runner", "test-execution-retention-online-runner",
+                        "test-execution-events-pagination-runner", "test-sql-pool-online-runner",
+                        "test-starrocks-online-runner", "test-common-gaussdb-unit",
+                        "test-highgo-online-runner", "test-pg-authorization-online-runner",
+                        "test-transfer-online-runner", "test-elasticsearch-online-runner",
+                        "test-orchestrator-online-runner", "test-hdfs-online-runner",
+                    ]
                     if execution_handler in files:
-                        targets.append("test-raster-workflow-online-runner")
+                        targets.extend([
+                            "test-workflow-runtime-health-online-runner", "test-vector-pmtiles-online-runner",
+                            "test-vector-topology-online-runner", "test-raster-workflow-online-runner",
+                        ])
                     return targets
                 return []
         controls = set(files) - {"docs/spec/testing/CI与交付规范.md"}
