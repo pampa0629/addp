@@ -157,7 +157,7 @@ func TestCreateAdHocExecutionPersistsNoTransferTaskDefinition(t *testing.T) {
 	if execution.SourceTaskID != nil || execution.Source != "asset" || execution.MaxAttempts != 1 || execution.TriggeredBy != nil {
 		t.Fatalf("ad-hoc execution = %#v", execution)
 	}
-	claimed, lease, err := taskService.taskRepo.ClaimNextBoundedExecution(context.Background(), "transfer-test-worker", time.Minute)
+	claimed, lease, err := taskService.taskRepo.ClaimNextBoundedExecution(context.Background(), "transfer-test-worker", time.Minute, &repository.BoundedCursor{}, allowFixtureClaim)
 	if err != nil || claimed == nil || lease == nil || claimed.ExecutionID != result.ExecutionID {
 		t.Fatalf("claim = %#v lease = %#v error = %v", claimed, lease, err)
 	}
@@ -206,7 +206,7 @@ func TestCreateAdHocFileGDBFreezesVerifiedActorAndWaitsForAuthorization(t *testi
 		record.ExecutionAuthorizationID != nil || record.Status != commonExecution.ExecutionStatusPending {
 		t.Fatal("pending record did not retain exact actor and admission state")
 	}
-	if claimed, lease, err := service.taskRepo.ClaimNextBoundedExecution(t.Context(), "filegdb-worker", time.Minute); err != nil || claimed != nil || lease != nil {
+	if claimed, lease, err := service.taskRepo.ClaimNextBoundedExecution(t.Context(), "filegdb-worker", time.Minute, &repository.BoundedCursor{}, allowFixtureClaim); err != nil || claimed != nil || lease != nil {
 		t.Fatalf("unbound FileGDB export reached the worker: %#v %#v %v", claimed, lease, err)
 	}
 }
@@ -1193,4 +1193,12 @@ func TestStartRejectsUnverifiedOriginBeforeCaptureOrExecutionWrite(t *testing.T)
 	if err := db.Model(&commonExecution.TaskExecution{}).Count(&count).Error; err != nil || count != 0 {
 		t.Fatalf("invalid source created executions: %d %v", count, err)
 	}
+}
+
+func allowFixtureClaim(context.Context, *commonExecution.TaskExecution) (*time.Time, error) {
+	return nil, nil
+}
+
+func (e *fakeReplayTaskExecutionEngine) CheckBoundedClaim(context.Context, *commonExecution.TaskExecution) (*time.Time, error) {
+	return nil, nil
 }

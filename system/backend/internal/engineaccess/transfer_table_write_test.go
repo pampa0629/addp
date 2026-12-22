@@ -126,7 +126,7 @@ func exerciseTransferWriteLease(t *testing.T, db *gorm.DB, s *Service, actor Act
 	req := client.TransferTableWriteRequest{Target: path, EngineVersion: receipt.TargetEngineVersion, ExecutionID: uuid.NewString(), Attempt: 1, LeaseToken: uuid.NewString()}
 	run := execution.TaskExecution{
 		TenantID: int(actor.TenantID), ExecutionID: req.ExecutionID, Module: execution.ModuleTransfer, TaskType: execution.TaskTypeSync, Source: execution.ModuleTransfer, SourceTaskID: execution.NewSourceTaskIDFromUint(1),
-		Status: "running", TriggerType: "manual", ExecutionBoundary: "bounded", Attempt: 1, LeaseToken: &req.LeaseToken, LeaseExpiresAt: &until,
+		Status: "pending", TriggerType: "manual", ExecutionBoundary: "bounded",
 		ActorPrincipalID: &u.PrincipalID, ActorTenantMembershipID: &u.TenantMembershipID, IssuedAuthorizationVersion: &u.AuthorizationVersion,
 		ExecutionConfig: models.JSONMap{
 			"source": map[string]any{"representation": "native", "locator": fmt.Sprintf("addp://engine/%d/path/%s/%s?type=table", src.EngineID, src.Segments[1].Name, src.Segments[2].Name)},
@@ -140,6 +140,24 @@ func exerciseTransferWriteLease(t *testing.T, db *gorm.DB, s *Service, actor Act
 			t.Error(err)
 		}
 	})
+	pending := client.TransferTableWriteRequest{Preflight: true, ExecutionID: req.ExecutionID, Target: path, EngineVersion: req.EngineVersion}
+	admit, err := s.CheckTransferTableWrite(ctx, actor, pending)
+	if err != nil || admit == nil || admit.ObservedAt.IsZero() || !admit.ExpiresAt.After(admit.ObservedAt) || admit.ObservationTag != "" || admit.Plan.Mode != "" || admit.Plan.Grants != nil {
+		t.Fatal("pending admission must return only a time window", err)
+	}
+	mixed := req
+	mixed.Preflight = true
+	for _, bad := range []client.TransferTableWriteRequest{mixed, req} {
+		if got, err := s.CheckTransferTableWrite(ctx, actor, bad); err == nil || got != nil {
+			t.Fatal("pending accepted running lease")
+		}
+	}
+	if err := db.Model(&run).Updates(map[string]any{"status": "running", "attempt": 1, "lease_token": req.LeaseToken, "lease_expires_at": until}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.CheckTransferTableWrite(ctx, actor, pending); err == nil || got != nil {
+		t.Fatal("running attempt accepted preflight")
+	}
 	decision, err := s.CheckTransferTableWrite(ctx, actor, req)
 	if err != nil || decision.Plan.Grants["insert"] == "" || decision.ExpiresAt.After(until.Add(time.Microsecond)) {
 		t.Fatal("initial authorization", err)

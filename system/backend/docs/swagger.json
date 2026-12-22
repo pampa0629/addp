@@ -3667,7 +3667,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "仅 Transfer 可按当前执行租约复核原用户的目标表写权。普通原生表任务同时核验全部源表读权。 | Only Transfer may recheck the original user's target write access under the current execution lease. Bounded native table transfers also require read access to every source table.",
+                "description": "仅 Transfer 可预检待领取的普通原生表任务，或按当前租约复核原用户的目标表写权。预检仅返回有效时段。普通原生表任务同时核验全部源表读权。 | Only Transfer may preflight a pending standalone native table task for its admission window or recheck the original user's target write access under the current execution lease. Bounded native table transfers also require read access to every source table.",
                 "consumes": [
                     "application/json"
                 ],
@@ -23426,6 +23426,9 @@
                 },
                 "original": {
                     "$ref": "#/definitions/client.TransferWritePlan"
+                },
+                "preflight": {
+                    "type": "boolean"
                 },
                 "target": {
                     "$ref": "#/definitions/plugin.EngineCatalogPath"
