@@ -34,8 +34,8 @@
       "kind": "implementation",
       "path": "transfer/backend/internal/service/task_service.go",
       "anchor": "Status:       models.TaskStatusIdle,",
-      "commit": "5f572b6a4d24aed97e6f7816bc7c11b8e997f325",
-      "sha256": "8da7484902a335a0238bf5e73161a2e80be4541464af7ef803c55e4659a12e4b",
+      "commit": "3512b059599c1293fcae0daf25af13b381eb7e71",
+      "sha256": "894dfa75748fc124555333db9359a775ebcc469bf5dfbda69009614f891900a3",
       "use": {
         "zh-cn": "普通任务拒绝专用 object_source，保存为 idle。创建不授予表写权，启动前的首次保护同步和领取时的授权检查各自独立。业务 Kafka 启动、恢复和回放另核当前主题读取权，创建不授予读取权。数据库 CDC 仍核逐表审批和源表 Grant。",
         "en": "Regular creation rejects reserved object_source and saves idle. Creation grants no table write access. Initial protection sync before start and authorization at claim are separate checks. Business Kafka start, resume and replay check current topic access separately. Creation grants no read access. Database CDC retains per-table approvals and source grants."
