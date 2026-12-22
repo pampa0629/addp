@@ -39,7 +39,6 @@ func (s *ScanExecutionService) executeRun(ctx context.Context, executionID strin
 	if exec.Status != commonExecution.ExecutionStatusRunning {
 		return fmt.Errorf("有界执行不是运行中状态: execution_id=%s status=%s", executionID, exec.Status)
 	}
-	defer s.finishExecutionDedupState(executionID, execConfig, lockKey)
 	// Reject malformed frozen read declarations before opening content.
 	if _, err := format.HeaderModeFromOptions(exec.ExecutionConfig); err != nil {
 		return err
@@ -53,7 +52,11 @@ func (s *ScanExecutionService) executeRun(ctx context.Context, executionID strin
 		if exec.StartedAt != nil {
 			durationMs = completedAt.Sub(*exec.StartedAt).Milliseconds()
 		}
-		return errors.Join(err, s.completeExecutionWithFailure(ctx, exec, nil, execConfig.StorageType, err, completedAt, durationMs))
+		finishErr := s.completeExecutionWithFailure(ctx, exec, nil, execConfig.StorageType, err, completedAt, durationMs)
+		if finishErr == nil {
+			s.finishExecutionDedupState(executionID, execConfig, lockKey)
+		}
+		return errors.Join(err, finishErr)
 	}
 	ctx = collectionCtx
 
@@ -61,9 +64,11 @@ func (s *ScanExecutionService) executeRun(ctx context.Context, executionID strin
 	if exec.StartedAt != nil {
 		start = *exec.StartedAt
 	}
-	if err := commonExecution.UpdateWithLease(ctx, s.db, lease, scantask.RunningExecutionFields()); err != nil {
+	if err := s.beginScan(ctx, exec, lease); err != nil {
 		return err
 	}
+
+	defer s.finishExecutionDedupState(executionID, execConfig, lockKey)
 
 	if execConfig.ScanDepth == "" {
 		execConfig.ScanDepth = scanflow.ScanDepthDeep

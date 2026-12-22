@@ -36,6 +36,7 @@ func TestSlowAuthContextDiagnosticThresholdAndSafeFields(t *testing.T) {
 	}
 	allowed := map[string]bool{}
 	for _, key := range []string{"time", "level", "msg", "event", "request_id", "elapsed_ms", "stage_wall_ms", "pool_stats_available",
+		"pool_open_before", "pool_idle_before", "pool_max_idle_closed_delta", "pool_max_idle_time_closed_delta",
 		"pool_open", "pool_in_use", "pool_idle", "pool_max_open", "pool_wait_count_total", "pool_wait_duration_total_ms",
 		"pool_wait_count_delta", "pool_wait_duration_delta_ms"} {
 		allowed[key] = true
@@ -94,5 +95,30 @@ func TestSlowAuthContextDiagnosticUnavailableStatsAreNotZeroWait(t *testing.T) {
 		if strings.HasPrefix(key, "pool_") && key != "pool_stats_available" {
 			t.Fatalf("missing pool evidence was fabricated: %s", key)
 		}
+	}
+}
+
+func TestSlowAuthContextSeparatesIdleChurnFromWait(t *testing.T) {
+	service, output := authContextDiagnosticFixture(t)
+	pool, err := service.repository.db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.SetMaxIdleConns(1)
+	if err := pool.PingContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	before, available := service.authContextPoolStats()
+	pool.SetMaxIdleConns(0)
+	start := time.Now()
+	service.logSlowAuthContextResolution(t.Context(), start, start.Add(time.Second), nil, before, available)
+	var record map[string]any
+	if err := json.Unmarshal(output.Bytes(), &record); err != nil {
+		t.Fatal(err)
+	}
+	if record["pool_open_before"] != float64(1) || record["pool_idle_before"] != float64(1) ||
+		record["pool_open"] != float64(0) || record["pool_max_idle_closed_delta"] != float64(1) ||
+		record["pool_max_idle_time_closed_delta"] != float64(0) || record["pool_wait_count_delta"] != float64(0) {
+		t.Fatalf("unexpected idle close or wait: %#v", record)
 	}
 }

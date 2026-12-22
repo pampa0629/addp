@@ -71,7 +71,7 @@ func testMosaicScanWholeCompletion(t *testing.T, db *gorm.DB) {
 				t.Fatalf("claim: %+v %v", claimed, err)
 			}
 			svc.BindBoundedLease(run.ExecutionID, *lease)
-			defer svc.UnbindBoundedLease(run.ExecutionID)
+			defer svc.UnbindBoundedLease(*lease)
 			reporter := scantask.NewExecProgressReporter(svc, run.ExecutionID, int(tenantID))
 			reporter.Report(models.ScanProgress{Phase: "scanning", FilesDiscovered: 7, ItemsPlanned: 1})
 			reporter.Close()

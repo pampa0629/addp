@@ -159,7 +159,7 @@ func exerciseCollectionDeniedAttempt(t *testing.T, db *gorm.DB) {
 				t.Fatalf("claim=%+v %v", claimed, err)
 			}
 			s.BindBoundedLease(run.ExecutionID, *lease)
-			defer s.UnbindBoundedLease(run.ExecutionID)
+			defer s.UnbindBoundedLease(*lease)
 			if scenario.deletedAfterClaim {
 				if err := db.Delete(&task).Error; err != nil {
 					t.Fatal(err)

@@ -71,7 +71,7 @@ func (s *UserSelfService) ResolveCurrentUserOrganization(ctx context.Context, ac
 			return err
 		}
 		result.Tenant = &CurrentOrganizationReference{ID: tenant.ID, Name: tenant.Name, Code: tenant.Code}
-		departments, err := tx.ListEffectiveDepartmentMemberships(ctx, membershipID, tenantID)
+		departments, groups, err := tx.ListEffectiveOrganizationMemberships(ctx, membershipID, tenantID)
 		if err != nil {
 			return err
 		}
@@ -106,10 +106,6 @@ func (s *UserSelfService) ResolveCurrentUserOrganization(ctx context.Context, ac
 				CurrentOrganizationReference: ref, Path: path,
 				MembershipType: membership.MembershipType, RelationRole: membership.RelationRole,
 			})
-		}
-		groups, err := tx.ListEffectiveProjectGroupMemberships(ctx, membershipID, tenantID)
-		if err != nil {
-			return err
 		}
 		for _, membership := range groups {
 			group, err := tx.GetProjectGroup(ctx, tenantID, membership.ProjectGroupID)

@@ -240,7 +240,7 @@ func (s *AuthContextService) resolveSessionCredential(
 	var queryTiming sessionSnapshotQueryTiming
 	startedAt := time.Now()
 	poolBefore, poolAvailable := s.authContextPoolStats()
-	stageDurations := make(map[string]time.Duration, 7)
+	stageDurations := make(map[string]time.Duration, 6)
 	stage, stageStartedAt := "transaction_begin", startedAt
 	enterStage := func(next string) {
 		now := time.Now()
@@ -264,8 +264,8 @@ func (s *AuthContextService) resolveSessionCredential(
 		if snapshot.FamilyContextType == ContextTypeTenant {
 			tenantID = snapshot.TenantID
 			tenantMembershipID = snapshot.TenantMembershipID
-			enterStage("departments")
-			departments, err := tx.ListEffectiveDepartmentMemberships(
+			enterStage("organization")
+			departments, projectGroups, err := tx.ListEffectiveOrganizationMemberships(
 				ctx,
 				*tenantMembershipID,
 				*tenantID,
@@ -288,15 +288,6 @@ func (s *AuthContextService) resolveSessionCredential(
 				})
 			}
 
-			enterStage("project_groups")
-			projectGroups, err := tx.ListEffectiveProjectGroupMemberships(
-				ctx,
-				*tenantMembershipID,
-				*tenantID,
-			)
-			if err != nil {
-				return err
-			}
 			organization.ProjectGroups = make([]commonauth.ProjectGroupMembership, 0, len(projectGroups))
 			for _, membership := range projectGroups {
 				organization.ProjectGroups = append(organization.ProjectGroups, commonauth.ProjectGroupMembership{

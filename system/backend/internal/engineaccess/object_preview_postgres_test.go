@@ -258,7 +258,7 @@ func exercisePreviewDiagnostics(t *testing.T, ctx context.Context, service *Serv
 			result, err := service.CheckManagerObjectPreview(observed, credential, request)
 			diag := finish()
 			fields := metadataTimingFields(diag.Value)
-			if diag.Key != "manager_object_preview" || len(metadataTimingFields(fields["route_auth"])["iam_ns"].Group()) != 7 {
+			if diag.Key != "manager_object_preview" || len(metadataTimingFields(fields["route_auth"])["iam_ns"].Group()) != 6 {
 				t.Fatalf("missing entry timing: %v", diag)
 			}
 			pre := metadataTimingFields(fields["pre_meta_auth"])
@@ -271,7 +271,7 @@ func exercisePreviewDiagnostics(t *testing.T, ctx context.Context, service *Serv
 				}
 				return
 			}
-			if fields["engine_action_ns"].Int64() <= 0 || fields["metadata_binding_ns"].Int64() < fields["meta_facts_ns"].Int64() || fields["meta_facts_ns"].Int64() <= 0 || len(pre["iam_ns"].Group()) != 7 {
+			if fields["engine_action_ns"].Int64() <= 0 || fields["metadata_binding_ns"].Int64() < fields["meta_facts_ns"].Int64() || fields["meta_facts_ns"].Int64() <= 0 || len(pre["iam_ns"].Group()) != 6 {
 				t.Fatalf("missing preview phases: %v", diag)
 			}
 			if mode == "offline" {
