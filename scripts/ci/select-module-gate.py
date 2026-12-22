@@ -145,8 +145,9 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
             def execution(job):
                 if not copied(job):
                     return job, attempt, job_log(job)
-                if job["name"] in monitor:
-                    return None  # Never combine a matrix and aggregate from different attempts.
+                if job["name"] in monitor or gates[job["name"]][0] in {
+                        "common-postgres", "catalog-postgres", "develop-postgres", "common-elasticsearch"}:
+                    return None  # Require this attempt for provider and matrix evidence.
                 source = previous.get(job["name"])
                 if (not source or source.get("run_attempt") != attempt - 1 or not source.get("id")
                         or source["id"] == job["id"] or any(source.get(key) != job[key] for key in (
@@ -176,7 +177,8 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                 if record.get("selected") is not True or any(record.get(key) != value for key, value in expected.items()):
                     continue
                 if job_id in {"system-iam-postgres-verification", "common-mysql-data-protection", "platform-consistency",
-                              "monitor-metrics", "monitor-metrics-cases"}:
+                              "monitor-metrics", "monitor-metrics-cases", "common-postgres", "catalog-postgres",
+                              "develop-postgres", "common-elasticsearch"}:
                     if (job.get("run_id") != run_id or job.get("run_attempt") != source_attempt
                             or job.get("head_sha") != parents[1] or record.get("failure_stage") is not None):
                         continue
@@ -362,6 +364,155 @@ def verified_monitor_job(repository: Path, workflow: dict, job: dict, record: di
             and f"Z Artifact monitor-http-budget-{job['run_id']}-{job['run_attempt']} successfully finalized." in logs)
 
 
+def provider_pr_gates(workflow: dict) -> dict:
+    """Index actual jobs, not the module names shared with unrelated gates."""
+    gates = {}
+    jobs = workflow["jobs"]
+    for gate in ("common-postgres", "develop-postgres", "catalog-postgres", "common-elasticsearch"):
+        job = jobs.get(gate, {})
+        steps = job.get("steps", [])
+        search = gate == "common-elasticsearch"
+        if (job.get("needs") != "selection" or job.get("runs-on") != "ubuntu-24.04"
+                or "strategy" in job or job.get("continue-on-error") or not steps
+                or "github.event" in json.dumps(job) or any(not s.get("name") or s.get("continue-on-error") for s in steps)
+                or len({s["name"] for s in steps}) != len(steps)):
+            continue
+        required = {s["name"] for s in steps}
+        if search:
+            if not independent_job_inputs(workflow, gate):
+                continue
+            names = re.fullmatch(r"\$\{\{ needs.selection.outputs.elasticsearch == 'true' && '([^']+)' \|\| '([^']+)' \}\}",
+                                 job["name"])
+            if not names or len(set(names.groups())) != 2 or sum("run" in s for s in steps) != 3:
+                continue
+            required -= {s["name"] for s in steps if "run" in s}
+            for title in names.groups():
+                gates[title] = (gate, title, required)
+        else:
+            module = gate.removesuffix("-postgres")
+            condition = f"needs.selection.outputs.{module} == 'true'"
+            if module == "common":
+                condition += " || needs.selection.outputs.sdx_catalog == 'true'"
+            if job.get("if") != condition or set(job.get("services", {})) != {"postgres"}:
+                continue
+            gates[job["name"]] = (gate, job["name"], required | {"Initialize containers", "Stop containers"})
+    return gates
+
+
+def verified_search_cases(job: dict, logs: str, commands: list[str]) -> list[str]:
+    # A provider-only job can run either or both adapters. It never covers Spark.
+    steps = {"Run Elasticsearch and distributed Spark contracts": "elasticsearch",
+             "Run Catalog search providers": "catalog_search", "Run Manager search providers": "manager_search"}
+    results = {s["name"]: s["conclusion"] for s in job["steps"]}
+    if len(results) != len(job["steps"]) or any(results.get(s) not in {"success", "skipped"} for s in steps):
+        return []
+    cases = [key for name, key in steps.items() if results[name] == "success"]
+    full = cases == ["elasticsearch"]
+    if (not cases or ("elasticsearch" in cases and not full)
+            or full != job["name"].endswith(" and distributed Spark contracts")):
+        return []
+    expected = ["make test-common-elasticsearch"] if full else [
+        f"make test-common-elasticsearch COMMON_ELASTICSEARCH_TEST_ARGS='--test platform-{key.removesuffix('_search')}'"
+        for key in cases]
+    scope = "PLATFORM_SEARCH_SCOPE_PASS catalog_and_asset_indexes=isolated cluster_admin=denied key_admin=denied"
+    clean = r"(?m)^\S+Z ELASTICSEARCH_T2_CLEANUP_PASS project=addp-elasticsearch-t2-\d+-\d+ containers=0 volumes=0 networks=0\r?$"
+    if commands != expected or logs.count("Z " + scope) != len(cases) or len(re.findall(clean, logs)) != len(cases):
+        return []
+    if full:
+        if ("Z ES_SPARK_PASS rows=25 amount_sum=562.5 empty=true multi_shard=true distributed=true" not in logs
+                or "Z ELASTICSEARCH_T2_PASS plugin, consumers and distributed Spark contracts" not in logs):
+            return []
+        cases.extend(["catalog_search", "manager_search"])
+    required = []
+    if "catalog_search" in cases:
+        required.append("TestPlatformCatalogSearchProviders")
+    if "manager_search" in cases:
+        required.append("TestPlatformManagerCandidateIdentityIndexes")
+        for test in ("lost_response_write_purge_delete", "partial_bulk_isolated", "whole_index_maintenance"):
+            if f"--- PASS: TestElasticsearchManagerDeliveryProof/{test} " not in logs:
+                return []
+    if full:
+        required.append("TestPlatformAssetSearchProviders")
+    return cases if all(f"--- PASS: {name}/{engine} " in logs
+                        for name in required for engine in ("elasticsearch", "meilisearch")) else []
+
+
+def verified_provider_cases(repository: Path, workflow: dict, job: dict, record: dict, logs: str) -> list[str]:
+    gate = record["job"]
+    spec = workflow["jobs"][gate]
+    module = gate.split("-")[0]
+    modfile = "common/go.mod" if module == "common" else f"{module}/backend/go.mod"
+    if (record.get("workflow") != workflow["name"] or record.get("gate_outcome") is not None
+            or [s.get("with", {}).get("go-version-file") for s in spec["steps"] if s["name"] == "Set up Go"] != [modfile]):
+        return []
+    try:
+        mod = (repository / modfile).read_text()
+    except (OSError, UnicodeError):
+        return []
+    versions = re.findall(r"(?m)^toolchain go(\S+)$", mod) or re.findall(r"(?m)^go (\S+)$", mod)
+    if len(versions) != 1 or re.findall(r"(?m)^\S+Z go version go(\S+) linux/amd64\r?$", logs) != versions:
+        return []
+    parts = re.split(r"(?m)^\S+Z ##\[group\]Run ((?:make |bash scripts/test/)[^\r\n]+)\r?$", logs)
+    commands = parts[1::2]
+    if gate == "common-elasticsearch":
+        return verified_search_cases(job, logs, commands)
+
+    owner = "graph" if module == "common" else module
+    image = spec["services"]["postgres"].get("image", "")
+    prefix = "postgis/postgis:" if module == "common" else "postgres:"
+    if (not re.fullmatch(prefix + r"[\d.-]+@sha256:[a-f0-9]{64}", image)
+            or not re.search(r"(?m)^\S+Z ##\[command\]\S*/docker pull " + re.escape(image) + r"\r?$", logs)
+            or "Z postgres service is healthy." not in logs
+            or commands != [f"make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-{owner}-install'",
+                            f'bash scripts/test/module-platform-deployment.sh "$PLATFORM_CI_PG_ID" {owner}',
+                            f"make test-{gate}"]):
+        return []
+    installed = {"graph": ["GraphOntology"], "develop": ["DevelopTask"],
+                 "catalog": ["CatalogFulfillment", "CatalogSharingDecision"]}
+    for engine, section in zip(("mysql", "postgres"), parts[2:5:2]):
+        cycles = re.findall(rf"(?m)^\S+Z {engine}: runtime cycle (\d+) exited normally; Common and {owner} schema SHA-256 ([0-9a-f]{{64}})\r?$", section)
+        if len(cycles) != 2 or [n for n, _ in cycles] != ["1", "2"] or cycles[0][1] != cycles[1][1]:
+            return []
+        if any(section.count(f"Z --- PASS: TestInstalled{name} ") != 1 for name in installed[owner]):
+            return []
+    logs = parts[-1]
+    if module == "common":
+        if re.findall(r"(?m)^\S+Z   COMMON_POSTGRES_TEST_ARGS: *([^\r\n]*)", logs) != [""]:
+            return []
+        tests = ["TestIntegrationPostgresCatalogPreciseReadOnlySDXDatasets", "TestIntegrationPostgresSharedSQLPool",
+                 "TestIntegrationPostgresPartitionedTableChangeApplyIsMonotonic"]
+    elif module == "develop":
+        tests = ["TestProductionPairAgainstPostgres/" + case for case in ("query", "workflow", "workflow-write")]
+    else:
+        tests = ["TestPostgresFulfillmentProtectsCurationAndSyncCheckpoint"]
+    if not all(f"--- PASS: {test} " in logs for test in tests):
+        return []
+    return ["common", "sdx_catalog"] if module == "common" else [module]
+
+
+def provider_pr_evidence(args: argparse.Namespace, environment: dict[str, str]) -> str | None:
+    if (environment.get("ADDP_CI_RELEASE_SELECTION") != "true" or args.frontend
+            or environment.get("ADDP_CI_EVENT") != "push" or environment.get("GITHUB_REF") != "refs/heads/main"
+            or environment.get("ADDP_CI_FORCE", "").lower() == "true"):
+        return None
+    key = {
+        ("common", None, None): "common",
+        ("catalog", None, None): "catalog",
+        ("develop", None, None): "develop",
+        ("common", "common-postgres", "sdx-catalog"): "sdx_catalog",
+        ("common", "common-elasticsearch", None): "elasticsearch",
+        ("common", "common-elasticsearch", "platform-catalog"): "catalog_search",
+        ("common", "common-elasticsearch", "platform-manager"): "manager_search",
+    }.get((args.module, args.t2_gate, args.t2_case))
+    if not key or not (url := environment.get("ADDP_CI_PR_provider_" + key)) or not normal_main_push(environment):
+        return None
+    reason = f"reused successful same-tree PR job {url}"
+    if summary := environment.get("GITHUB_STEP_SUMMARY"):
+        with Path(summary).open("a") as stream:
+            print(f"- {key}: {reason}", file=stream)
+    return reason
+
+
 def record_release_pr_coverage(repository: Path, environment: dict[str, str]) -> None:
     if environment.get("ADDP_CI_EVENT") != "push" or environment.get("GITHUB_REF") != "refs/heads/main":
         return
@@ -372,10 +523,15 @@ def record_release_pr_coverage(repository: Path, environment: dict[str, str]) ->
     databases = database_pr_gates(workflow) if normal else {}
     metrics = monitor_pr_gates(workflow) if normal else {}
     verified = {}
-    targets = gates | databases | metrics
+    providers = provider_pr_gates(workflow) if normal else {}
+    targets = gates | databases | metrics | providers
     with Path(environment["GITHUB_ENV"]).open("a") as output:
         for job, record, logs, url in same_tree_pr_jobs(repository, environment, "release-and-t2-gates.yml", targets):
             gate = record["job"]
+            if job["name"] in providers:
+                for case in verified_provider_cases(repository, workflow, job, record, logs):
+                    print(f"ADDP_CI_PR_provider_{case}={url}", file=output)
+                continue
             if job["name"] in metrics:
                 if verified_monitor_job(repository, workflow, job, record, logs):
                     verified[job["name"]] = url
@@ -1449,6 +1605,19 @@ if selector_path in files:
         return None
     function = functions[0]
     if not change:
+        # Only the main-push evidence lookup runs after the ordinary selection.
+        # Keep any change to its dispatch, assignment or other call sites visible.
+        provider = ast.dump(ast.parse(
+            "if selected and (proof := provider_pr_evidence(args, environment)):\n"
+            "    selected, reason = False, proof"
+        ).body[0])
+        for main in tree.body:
+            if isinstance(main, ast.FunctionDef) and main.name == "main":
+                for block in main.body:
+                    if isinstance(block, ast.Try):
+                        block.body = [stmt for stmt in block.body if ast.dump(stmt) != provider]
+                if any(isinstance(ref, ast.Name) and ref.id in {"proof", "provider_pr_evidence"} for ref in ast.walk(main)):
+                    return None
         # Other commands never consume the MySQL case list. Keep dispatch,
         # parameters and shared helpers visible, and reject any additional caller.
         mysql = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "select_mysql_cases"]
@@ -1705,6 +1874,7 @@ if selector_path in files:
         # the decision to use it, the event guards and the business inputs.
         if consumer not in {"frontend", "without-pr-evidence"}:
             evidence_helpers = {"normal_main_push", "monitor_pr_gates", "verified_monitor_job",
+                                "provider_pr_gates", "verified_search_cases", "verified_provider_cases", "provider_pr_evidence",
                                 "database_pr_gates", "verified_database_cases", "release_gate_steps",
                                 "record_release_pr_coverage", "schedule_push_coverage"}
             # These two helpers are private to evidence collection. Preserve
@@ -1792,6 +1962,7 @@ if selector_path in files:
         if any(isinstance(ref, ast.Name) and ref.id == "release_reads_make_changes" for ref in ast.walk(tree)):
             return None
         evidence = {"normal_main_push", "monitor_pr_gates", "verified_monitor_job",
+                    "provider_pr_gates", "verified_search_cases", "verified_provider_cases", "provider_pr_evidence",
                     "database_pr_gates", "verified_database_cases", "release_gate_steps", "record_release_pr_coverage",
                     "same_tree_pr_jobs", "actions_api", "release_api",
                     "schedule_push_coverage", "record_push_coverage"}
@@ -3337,6 +3508,8 @@ def main() -> int:
                                          t2_case=args.t2_case,
                                          runtime_engine_messages=None if args.runtime_engine_messages is None else
                                          tuple(args.runtime_engine_messages))
+        if selected and (proof := provider_pr_evidence(args, environment)):
+            selected, reason = False, proof
         if selected and args.t2_gate and not args.t2_case:
             key = args.t2_gate.replace("-", "_")
             url = None

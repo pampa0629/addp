@@ -1679,6 +1679,126 @@ class SelectModuleGateTest(unittest.TestCase):
             MODULE.record_release_pr_coverage(self.repository, env)
             self.assertEqual(output.read_text(), "")
 
+    def test_provider_pr_reuse_requires_each_database_and_direct_tests(self):
+        source = SCRIPT.parents[2]
+        workflow = MODULE.workflow_snapshots(source, "HEAD", "HEAD", MODULE.RELEASE_WORKFLOW)[0]
+        gates = MODULE.provider_pr_gates(workflow)
+        self.assertEqual(len(gates), 5)
+        for module, owner, installed, direct in (
+            ("common", "graph", ["GraphOntology"], ["TestIntegrationPostgresCatalogPreciseReadOnlySDXDatasets",
+                "TestIntegrationPostgresSharedSQLPool", "TestIntegrationPostgresPartitionedTableChangeApplyIsMonotonic"]),
+            ("develop", "develop", ["DevelopTask"], ["TestProductionPairAgainstPostgres/" + case
+                                                     for case in ("query", "workflow", "workflow-write")]),
+            ("catalog", "catalog", ["CatalogFulfillment", "CatalogSharingDecision"],
+             ["TestPostgresFulfillmentProtectsCurationAndSyncCheckpoint"]),
+        ):
+            with self.subTest(module=module):
+                gate = module + "-postgres"
+                spec = workflow["jobs"][gate]
+                required = gates[spec["name"]][2]
+                self.assertTrue({"Initialize containers", "Stop containers"} <= required)
+                if module == "common":
+                    self.assertIn("Prepare PostgreSQL snapshot client", required)
+                self.write("common/go.mod" if module == "common" else f"{module}/backend/go.mod",
+                           "go 1.24.2\ntoolchain go1.24.7\n")
+                record = dict(job=gate, workflow=workflow["name"])
+                image = spec["services"]["postgres"]["image"]
+                lines = [f"##[command]/usr/bin/docker pull {image}", "postgres service is healthy.",
+                         "go version go1.24.7 linux/amd64"]
+                for engine, command in (
+                    ("mysql", f"make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-{owner}-install'"),
+                    ("postgres", f'bash scripts/test/module-platform-deployment.sh "$PLATFORM_CI_PG_ID" {owner}'),
+                ):
+                    lines.append("##[group]Run " + command)
+                    lines.extend(f"{engine}: runtime cycle {n} exited normally; Common and {owner} schema SHA-256 {'a'*64}"
+                                 for n in (1, 2))
+                    lines.extend(f"--- PASS: TestInstalled{name} (0.2s)" for name in installed)
+                lines.append(f"##[group]Run make test-{gate}")
+                if module == "common":
+                    lines.append("  COMMON_POSTGRES_TEST_ARGS: ")
+                lines.extend(f"--- PASS: {name} (0.2s)" for name in direct)
+                logs = "".join("2026-12-22T12:00:00Z " + line + "\n" for line in lines)
+
+                def verify(text):
+                    return MODULE.verified_provider_cases(self.repository, workflow, {}, record, text)
+
+                self.assertEqual(verify(logs), ["common", "sdx_catalog"] if module == "common" else [module])
+                for marker in (image, "go1.24.7", "postgres service is healthy", "mysql: runtime cycle 2",
+                               "postgres: runtime cycle 1", "a"*64, "TestInstalled" + installed[-1],
+                               "--local-disposable", direct[-1]):
+                    self.assertEqual(verify(logs.replace(marker, "b"*64, 1)), [], marker)
+                if module == "common":
+                    self.assertFalse(verify(logs.replace("ARGS: ", "ARGS: --test sdx-catalog")))
+
+    def test_search_pr_reuse_separates_full_and_provider_only_results(self):
+        names = ["Run Elasticsearch and distributed Spark contracts", "Run Catalog search providers",
+                 "Run Manager search providers"]
+        scope = "PLATFORM_SEARCH_SCOPE_PASS catalog_and_asset_indexes=isolated cluster_admin=denied key_admin=denied"
+        clean = "ELASTICSEARCH_T2_CLEANUP_PASS project=addp-elasticsearch-t2-123-456 containers=0 volumes=0 networks=0"
+        spark = "ES_SPARK_PASS rows=25 amount_sum=562.5 empty=true multi_shard=true distributed=true"
+        for indexes in ((0,), (1,), (2,), (1, 2)):
+            full = indexes == (0,)
+            job = dict(name="Elasticsearch 9.5.4 and distributed Spark contracts" if full else
+                       "Elasticsearch and Meilisearch provider contracts",
+                       steps=[dict(name=name, conclusion="success" if i in indexes else "skipped")
+                              for i, name in enumerate(names)])
+            expected = ["elasticsearch", "catalog_search", "manager_search"] if full else [
+                ("catalog_search" if i == 1 else "manager_search") for i in indexes]
+            lines, commands = [], []
+            for i in indexes:
+                command = "make test-common-elasticsearch"
+                if not full:
+                    command += " COMMON_ELASTICSEARCH_TEST_ARGS='--test platform-" + ("catalog" if i == 1 else "manager") + "'"
+                commands.append(command)
+                lines.append(scope)
+                for n, name in enumerate(("PlatformAssetSearchProviders", "PlatformCatalogSearchProviders",
+                                          "PlatformManagerCandidateIdentityIndexes")):
+                    if full or i == n:
+                        lines.extend(f"--- PASS: Test{name}/{engine} (0.1s)" for engine in ("elasticsearch", "meilisearch"))
+                if full or i == 2:
+                    lines.extend(f"--- PASS: TestElasticsearchManagerDeliveryProof/{case} (0.1s)" for case in
+                                 ("lost_response_write_purge_delete", "partial_bulk_isolated", "whole_index_maintenance"))
+                if full:
+                    lines.extend([spark, "ELASTICSEARCH_T2_PASS plugin, consumers and distributed Spark contracts"])
+                lines.append(clean)
+            logs = "".join("2026-12-22T12:00:00Z " + line + "\n" for line in lines)
+            self.assertEqual(MODULE.verified_search_cases(job, logs, commands), expected)
+            for marker in [scope, clean, "/meilisearch"] + ([spark] if full else []):
+                self.assertFalse(MODULE.verified_search_cases(job, logs.replace(marker, ""), commands))
+            self.assertFalse(MODULE.verified_search_cases(job, logs, commands[:-1]))
+            job["steps"][indexes[0]]["conclusion"] = "cancelled"
+            self.assertFalse(MODULE.verified_search_cases(job, logs, commands))
+
+    def test_provider_pr_reuse_only_applies_after_release_selection_on_normal_main_push(self):
+        event, output = self.repository / "push", self.repository / "out"
+        env = dict(ADDP_CI_EVENT="push", GITHUB_REF="refs/heads/main", ADDP_CI_RELEASE_SELECTION="true",
+                   ADDP_CI_BEFORE=self.base, ADDP_CI_HEAD="b"*40, GITHUB_OUTPUT=str(output),
+                   GITHUB_EVENT_PATH=str(event), ADDP_CI_PR_provider_catalog_search="https://example.com/job")
+        payload = dict(ref=env["GITHUB_REF"], before=self.base, after=env["ADDP_CI_HEAD"], forced=False)
+        event.write_text(json.dumps(payload))
+
+        def selected(case="platform-catalog", **changes):
+            argv = [str(SCRIPT), "--repository", str(self.repository), "--module", "common",
+                    "--t2-gate", "common-elasticsearch", "--t2-execution-inputs"]
+            if case:
+                argv += ["--t2-case", case]
+            output.write_text("")
+            with patch.dict(os.environ, env | changes, clear=True), patch.object(sys, "argv", argv), \
+                    patch.object(MODULE, "select_module", return_value=(True, "hit")), patch("sys.stdout", io.StringIO()):
+                self.assertEqual(MODULE.main(), 0)
+            return output.read_text().strip()
+
+        self.assertEqual(selected(), "run=false")
+        for case in (None, "platform-manager"):
+            self.assertEqual(selected(case), "run=true")
+        for kind in ("pull_request", "workflow_dispatch", "schedule"):
+            self.assertEqual(selected(ADDP_CI_EVENT=kind), "run=true")
+        for changes in (dict(ADDP_CI_BEFORE="0"*40), dict(ADDP_CI_FORCE="true"), dict(GITHUB_REF="refs/tags/v1"),
+                        dict(ADDP_CI_RELEASE_SELECTION=""), dict(ADDP_CI_PR_provider_catalog_search="")):
+            self.assertEqual(selected(**changes), "run=true")
+        event.write_text(json.dumps(dict(payload, forced=True)))
+        self.assertEqual(selected(), "run=true")
+
     def test_monitor_pr_reuse_requires_nine_real_cases_and_successful_aggregate(self):
         source = SCRIPT.parents[2]
         self.write("common/go.mod", "module example.com/common\ngo 1.24.2\n")
