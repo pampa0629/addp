@@ -193,12 +193,17 @@ func run(parent context.Context, monolith bool) error {
 				return systemRuntimeClient.WithTenantID(tenant).RenewCDCSourceLease(ctx, task, request)
 			}
 		}
+		var recovery func(context.Context, *models.CaptureResource) (transferRepo.CDCSourceAdmission, error)
+		if monolith {
+			recovery = taskService.AuthorizeBusinessRecovery
+		}
 		captureSupervisor, err := capture.NewSupervisor(
 			transferRepo.NewCaptureRepository(db),
 			capturePlanResolver,
 			connectClient, topicAdmin, capture.DatabaseSourceResources{},
 			capture.SupervisorConfig{
-				ReadSourceLeaseBinding: taskService.ReadRunningCDCSource, IssueSourceLease: issueLease,
+				AuthorizeBusinessRecovery: recovery,
+				ReadSourceLeaseBinding:    taskService.ReadRunningCDCSource, IssueSourceLease: issueLease,
 				TopicRetention: cfg.CaptureTopicRetention, TopicRetentionBytes: cfg.CaptureTopicRetentionBytes,
 				TopicReplication: int16(cfg.CaptureTopicReplicationFactor), ConnectLoopbackHost: cfg.KafkaConnectLoopbackHost,
 				ConnectBootstrapServers: cfg.KafkaConnectBootstrapServers,
