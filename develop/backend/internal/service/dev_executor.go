@@ -897,11 +897,15 @@ func (e *DevExecutor) executeSQL(ctx context.Context, devTask *models.DevTask, e
 		if executeErr != nil {
 			return nil, nil, fmt.Errorf("联邦查询执行失败: %w", executeErr)
 		}
-		return e.queryResult(
+		preview, affected, err := e.queryResult(
 			devTask.QueryResultLimit,
 			federatedResult.Columns, federatedResult.Fields, federatedResult.Rows, int64(federatedResult.RowCount),
 			SQLExecutionEffectRead, "table", nil,
 		)
+		if err == nil && federatedResult.receipt != nil {
+			preview["iceberg_receipt"] = federatedResult.receipt
+		}
+		return preview, affected, err
 	}
 	if authorization == nil {
 		return nil, nil, fmt.Errorf("异步 SQL 执行缺少 Execution Authorization")

@@ -147,6 +147,21 @@ def wait_for_greeting(root, state, connection, phase, timeout=90):
         write(root / ('readiness-' + phase + '.json'), report)
 
 
+def seed_files(root, data):
+    write_samples(data)
+    # The table case inventories the entire account. Byte-identity probes
+    # named *.PNG are not images and belong only to the model/provider fixture.
+    if os.environ.get('ADDP_ONLINE_FTP_CASE') == 'table-grants':
+        return
+    write(root / 'ftp-model-samples.json', write_model_samples(data))
+    padded = data / 'models' / ' whitespace '
+    padded.mkdir(mode=0o755)
+    for filename in ('TEST.PNG', ' TEST.PNG ', ' ', '资料%2F.png　'):
+        target = padded / filename
+        target.write_bytes(filename.encode('utf-8'))
+        target.chmod(0o644)
+
+
 def start():
     root = owner()
     if (root / 'state.json').exists():
@@ -195,14 +210,7 @@ def start():
     wait_for_greeting(root, state, connection, 'initial')
     # Publish a new host directory only after the FTP server is actually ready.
     # The subsequent native FTP/Provider/Meta checks must see it without restart.
-    write_samples(data)
-    write(root / 'ftp-model-samples.json', write_model_samples(data))
-    padded = data / 'models' / ' whitespace '
-    padded.mkdir(mode=0o755)
-    for filename in ('TEST.PNG', ' TEST.PNG ', ' ', '资料%2F.png　'):
-        target = padded / filename
-        target.write_bytes(filename.encode('utf-8'))
-        target.chmod(0o644)
+    seed_files(root, data)
     samples = data / 'examples'
     (samples / '中文 空格%样例.csv').write_text('id,name,amount\n1,长沙,100.25\n2,株洲,200.50\n')
     (samples / 'demo.json').write_text('[{"id":1,"name":"长沙"},{"id":2,"name":"株洲"}]')

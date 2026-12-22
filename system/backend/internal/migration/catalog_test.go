@@ -4,10 +4,45 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 )
+
+func TestSourceGrantUpgradeOrder(t *testing.T) {
+	for _, tc := range []struct {
+		version    string
+		name       string
+		beforeNode bool
+	}{
+		{"v13", "source_grant_netcdf_item_target", true},
+		{"v14", "source_grant_table_file_item_target", false},
+		{"v15", "source_grant_index_item_target", false},
+		{"v16", "source_grant_keyspace_item_target", false},
+		{"v17", "source_grant_topic_item_target", false},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			// Before upgrading, the relation trigger still follows provenance.
+			// It may also be the last guard left to retire on a DBA retry.
+			current := []string{"provenance", "receipt", "node", "html"}
+			withOld := insertRetiredGrantTrigger(slices.Clone(current), 1, tc.name, "item", "v6")
+			withOld = insertRetiredGrantTrigger(withOld, 1, "source_grant_active_relation", "relation", "v6")
+			want := []string{"provenance", "relation", "receipt", "node", "item", "html"}
+			if tc.beforeNode {
+				want[3], want[4] = want[4], want[3]
+			}
+			if !slices.Equal(withOld, want) {
+				t.Fatalf("trigger order %v, want %v", withOld, want)
+			}
+			i := slices.Index(withOld, "item")
+			remaining := slices.Delete(withOld, i, i+1)
+			if !slices.Equal(remaining, insertRetiredGrantTrigger(current, 1, "source_grant_active_relation", "relation", "v6")) {
+				t.Fatalf("unexpected order when resuming: %v", remaining)
+			}
+		})
+	}
+}
 
 // JSON unquoting returns utf8mb4_bin. A numeric CAST inherits the session
 // collation. Both physical guards must keep the same exact ID comparison.
