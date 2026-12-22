@@ -208,6 +208,14 @@ it('interpolates across both sides of the antimeridian on a descending source ax
   expect(pixels.slice(4, 8)).not.toEqual(pixels.slice(0, 4))
 })
 
+it('keeps raw strings intact and uses the current mask when repainting a slice', () => {
+  const values = Object.freeze(['4.000', '0', '-2.5e-1', '4'])
+  const valid = [true, true, true, false]
+  expect(raster(values, valid).slice(0, 4)).toEqual([0, 0, 0, 0])
+  valid[3] = true
+  expect(raster(values, valid)).toEqual(raster([4, 0, -0.25, 4], valid))
+})
+
 it('leaves pixels transparent when their interpolation depends on a missing value', () => {
   const pixels = raster([4, 0, 0, 4], [true, true, true, false])
   expect(pixels.slice(0, 4)).toEqual([0, 0, 0, 0])
