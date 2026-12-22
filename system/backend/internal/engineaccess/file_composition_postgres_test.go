@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -734,6 +735,44 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 						}
 					}
 					preview(false)
+					// A single map version requires both DataItems, including
+					// the database sidecar. The repository and grants are real.
+					version := "v1"
+					service.WithExecutionEngineSnapshot(func(e *models.Engine) (*models.Engine, error) { return e, nil })
+					var inspected int
+					service.workspaceRevision = func(_ context.Context, _ plugin.ConnectionInfo, target plugin.EngineCatalogPath, expected string, issue bool) (string, error) {
+						if expected != "" {
+							if target.StringPath() != primary.StringPath() || expected != strings.Repeat("b", 64) {
+								t.Fatal("wrong workspace digest target")
+							}
+							if issue {
+								inspected++
+							}
+						}
+						if target.StringPath() == targetFor("map.udd").StringPath() {
+							return version, nil
+						}
+						if target.StringPath() != primary.StringPath() && target.StringPath() != dataSourceTarget.StringPath() {
+							t.Fatal("wrong source revision target")
+						}
+						return "stable", nil
+					}
+					src := client.ServiceSource{Revision: uuid.NewString(), ServiceType: "map", ServiceID: 15, ItemID: 49580, Target: primary, Dependencies: []plugin.EngineCatalogPath{dataSourceTarget}, WorkspaceSHA256: strings.Repeat("b", 64), DefinitionHash: strings.Repeat("c", 64)}
+					publish := func(want error) {
+						t.Helper()
+						got, err := service.IssueServiceSource(ctx, tenantID, client.ServiceSourcePublication{Source: src, UserCredential: session.AccessToken})
+						if !errors.Is(err, want) || (got == nil) != (want != nil) {
+							t.Fatalf("workspace publication got %v, want %v", err, want)
+						}
+					}
+					check := func(want error) {
+						t.Helper()
+						got, err := service.CheckServiceSource(ctx, tenantID, src)
+						if !errors.Is(err, want) || (got == nil) != (want != nil) {
+							t.Fatalf("workspace grant got %v, want %v", err, want)
+						}
+					}
+					publish(commonapi.ErrForbidden)
 					sourceGrant := input
 					sourceGrant.RequestID, sourceGrant.CatalogPath = uuid.New(), dataSourceTarget
 					sourceGrant.ItemFingerprint, sourceGrant.ExpectedBoundaryHash = dataSource.ItemFingerprint, *dataSource.BoundaryHash
@@ -745,10 +784,24 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 					if observed, err := service.CheckServiceMapPublishRead(authenticatedManagerReadRequest(ctx, service, session.AccessToken), session.AccessToken, request); err != nil || observed == nil {
 						t.Fatalf("map publish source check: result=%v, err=%v", observed, err)
 					}
+					publish(nil)
+					check(nil)
 					if _, err := service.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: grant.RequestID, Reason: "Withdraw UDB read"}); err != nil {
 						t.Fatal(err)
 					}
 					preview(false)
+					check(nil)
+					version = "v2"
+					check(commonapi.ErrForbidden)
+					version = "v1"
+					check(nil)
+					if err := service.RevokeServiceSource(ctx, actor, int64(engine.ID), src.Revision, "Withdraw only workspace publication"); err != nil {
+						t.Fatal(err)
+					}
+					check(commonapi.ErrForbidden)
+					if inspected != 1 {
+						t.Fatalf("workspace body reads %d", inspected)
+					}
 					sourceGrant.RequestID = uuid.New()
 					if _, err := service.CreateIndependentGrant(ctx, sourceGrant); err != nil {
 						t.Fatal(err)

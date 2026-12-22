@@ -13,6 +13,7 @@ import (
 	commonmodels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/models"
 	"github.com/addp/meta/internal/scantask"
+	"gorm.io/gorm"
 )
 
 func TestScanClaimSkipsBusyPageAndRespectsBasicDependency(t *testing.T) {
@@ -105,6 +106,11 @@ func TestMetaBoundedClaimAndExpiredRecoveryAreLeaseFenced(t *testing.T) {
 	db := openObjectCatalogScanTestDB(t)
 	createTaskExecutionTable(t, db)
 	createScanTaskTable(t, db)
+	exerciseExpiredScanRecovery(t, db)
+}
+
+func exerciseExpiredScanRecovery(t *testing.T, db *gorm.DB) {
+	t.Helper()
 	now := time.Now().UTC()
 	task := &models.ScanTask{TenantID: 7, EngineID: 9, Name: "lease scan", CreatedAt: now, UpdatedAt: now}
 	if err := db.Create(task).Error; err != nil {
@@ -132,9 +138,23 @@ func TestMetaBoundedClaimAndExpiredRecoveryAreLeaseFenced(t *testing.T) {
 	if err := db.Model(&commonExecution.TaskExecution{}).Where("execution_id = ?", execution.ExecutionID).Update("lease_expires_at", time.Now().UTC().Add(-time.Second)).Error; err != nil {
 		t.Fatal(err)
 	}
-	recovered, err := service.FailExpiredBoundedExecutions(context.Background(), now.Add(2*time.Minute), 100)
+	successor := NewScanExecutionService(db, nil, nil, nil)
+	// A conflicting summary must roll back both the failed event and the terminal state.
+	if err := db.Model(task).Update("last_execution_status", commonExecution.ExecutionStatusPending).Error; err != nil {
+		t.Fatal(err)
+	}
+	if n, err := successor.FailExpiredBoundedExecutions(t.Context(), now, 100); n != 0 || err == nil || !strings.Contains(err.Error(), "summary no longer matches") {
+		t.Fatalf("conflicting recovery = %d, %v", n, err)
+	}
+	if err := db.Model(task).Update("last_execution_status", commonExecution.ExecutionStatusRunning).Error; err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := successor.FailExpiredBoundedExecutions(t.Context(), now.Add(2*time.Minute), 100)
 	if err != nil || recovered != 1 {
 		t.Fatalf("expired recovery = %d, %v", recovered, err)
+	}
+	if n, err := service.FailExpiredBoundedExecutions(t.Context(), now.Add(3*time.Minute), 100); err != nil || n != 0 {
+		t.Fatalf("repeat recovery = %d, %v", n, err)
 	}
 	got, err := service.GetExecution(context.Background(), execution.ExecutionID, 7)
 	if err != nil {
@@ -156,6 +176,16 @@ func TestMetaBoundedClaimAndExpiredRecoveryAreLeaseFenced(t *testing.T) {
 	err = service.completeBoundedExecution(context.Background(), claimed, commonExecution.ExecutionStatusSuccess, now.Add(3*time.Minute), map[string]interface{}{"progress": 100})
 	if !errors.Is(err, commonapi.ErrConflict) {
 		t.Fatalf("late completion error = %v, want conflict", err)
+	}
+	if got.ErrorDetails["code"] != "meta.execution.lease_expired_recovery_required" || got.Attempt != lease.Attempt {
+		t.Fatalf("unexpected recovery reason or attempt: %v, %d", got.ErrorDetails["code"], got.Attempt)
+	}
+	var events []commonExecution.Event
+	if err := db.Where("execution_id = ? AND tenant_id = ? AND attempt = ?", execution.ExecutionID, task.TenantID, lease.Attempt).Order("id").Find(&events).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[0].Kind != "started" || events[1].Kind != "failed" {
+		t.Fatalf("expected one started and one failed event, got %v", events)
 	}
 }
 

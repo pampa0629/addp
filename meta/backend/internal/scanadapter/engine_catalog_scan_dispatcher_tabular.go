@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/engine/plugin"
@@ -99,25 +98,23 @@ func (d *EngineCatalogScanDispatcher) scanResourceNamespaces(
 				reporter.Message(fmt.Sprintf("开始扫描命名空间 %s", namespace))
 			}
 
-			var namespaceLock string
-			lockAcquired := false
 			if d.locker != nil {
-				namespaceLock = d.locker.GenerateNamespaceLockKey(tenantID, resourceID, namespace)
-				acquired, err := d.locker.TryAcquireLock(ctx, namespaceLock, 2*time.Hour)
+				key := d.locker.GenerateNamespaceLockKey(tenantID, resourceID, namespace)
+				release, err := d.acquireRange(ctx, key)
 				if err != nil {
-					d.log.Warn("加命名空间级锁失败", "namespace", namespace, "error", err)
-				} else if !acquired {
+					failures.Add(namespace, err)
+					completed++
+					return
+				}
+				if release == nil {
 					d.log.Info("命名空间正在扫描中，跳过", "engine_id", resourceID, "namespace", namespace)
 					if reporter != nil {
 						reporter.Message(fmt.Sprintf("命名空间 %s 正在扫描中，跳过", namespace))
 					}
 					completed++
 					return
-				} else {
-					lockAcquired = true
 				}
-
-				defer d.clearLock(ctx, lockAcquired, namespaceLock, "清除命名空间级锁失败", "namespace", namespace)
+				defer release()
 			}
 
 			schemas, tables, fields, err := d.namespaceScan.ScanNamespace(ctx, enginePlugin, resource, tenantID, resourceID, namespace, scanDepth, force)

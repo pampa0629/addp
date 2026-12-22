@@ -1,27 +1,22 @@
 """Run inside the prepared source root with the locked DocReader dependencies."""
 
 import os
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import grpc
-from docx import Document
 
-sys.path.insert(0, str(Path.cwd()))
-from docreader.main import DocReaderServicer, docreader_pb2_grpc
-
-
-def sample_pdf():
+def sample_pdf(message="Verify water levels every Friday before noon."):
     # A single text line with a known page number, no external fixture or font file.
-    line = b"BT /F1 12 Tf 40 740 Td (Verify water levels every Friday before noon.) Tj ET"
+    line = f"BT /F1 12 Tf 40 740 Td ({message}) Tj ET".encode("ascii")
     objects = [
         b"<</Type/Catalog/Pages 2 0 R>>",
         b"<</Type/Pages/Kids [3 0 R]/Count 1>>",
-        b"<</Type/Page/Parent 2 0 R/MediaBox [0 0 612 792]/Resources "
-        b"<</Font <</F1 5 0 R>>>>/Contents 4 0 R>>",
+        (b"<</Type/Page/Parent 2 0 R/MediaBox [0 0 612 792]/Resources "
+         b"<</Font <</F1 5 0 R>>>>/Contents 4 0 R>>"),
         b"<</Length %d>>\nstream\n" % len(line) + line + b"\nendstream",
         b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
     ]
@@ -38,26 +33,43 @@ def sample_pdf():
     return data
 
 
-def verify():
-    with TemporaryDirectory() as samples, ThreadPoolExecutor(max_workers=2) as pool:
-        Path(samples, "sample.pdf").write_bytes(sample_pdf())
-        document = Document()
-        document.add_paragraph("水库防汛：每周核对水位。")
-        document.save(Path(samples, "sample.docx"))
+@contextmanager
+def reader():
+    import grpc
+    sys.path.insert(0, str(Path.cwd()))
+    from docreader.main import DocReaderServicer, docreader_pb2_grpc
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
         service = DocReaderServicer()
         server = grpc.server(pool)
         docreader_pb2_grpc.add_DocReaderServicer_to_server(service, server)
         port = server.add_insecure_port("127.0.0.1:0")
         server.start()
         try:
-            env = dict(os.environ, GOWORK="off", ADDP_TEST_READER_PORT=str(port),
-                       ADDP_TEST_SAMPLES=samples, GRPC_AUTH_TOKEN="", GRPC_TLS_ENABLED="false")
-            subprocess.run(["go", "test", "-mod=readonly", "-count=1", "-v", "./internal/addpsource"],
-                           env=env, check=True)
+            yield port
         finally:
             server.stop(0).wait()
             service.close()
 
 
+def verify():
+    from docx import Document
+
+    with TemporaryDirectory() as samples, reader() as port:
+        Path(samples, "sample.pdf").write_bytes(sample_pdf())
+        document = Document()
+        document.add_paragraph("水库防汛：每周核对水位。")
+        document.save(Path(samples, "sample.docx"))
+        env = dict(os.environ, GOWORK="off", ADDP_TEST_READER_PORT=str(port),
+                   ADDP_TEST_SAMPLES=samples, GRPC_AUTH_TOKEN="", GRPC_TLS_ENABLED="false")
+        subprocess.run(["go", "test", "-mod=readonly", "-count=1", "-v", "./internal/addpsource"],
+                       env=env, check=True)
+
+
 if __name__ == "__main__":
-    verify()
+    if sys.argv[1:] == ["--pilot"]:
+        with reader() as port:
+            print(f"pilot-port={port}", flush=True)
+            sys.stdin.readline()
+    else:
+        verify()

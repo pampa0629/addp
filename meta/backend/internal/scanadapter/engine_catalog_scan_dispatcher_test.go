@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/addp/common/engine/plugin"
 	commonModels "github.com/addp/common/models"
@@ -325,4 +326,74 @@ func openEngineCatalogScanDispatcherTestDB(t *testing.T) *gorm.DB {
 
 func (a catalogDispatcherTestContentAdapter) ScanLeaf(context.Context, *commonModels.Engine, uint, plugin.EngineCatalogEntry, string, bool) (scanflow.DispatchResult, error) {
 	return scanflow.DispatchResult{Items: 1}, nil
+}
+
+type rangeLockFixture struct {
+	scanLocker
+	owner string
+	err   error
+}
+
+func (l *rangeLockFixture) GenerateNamespaceLockKey(uint, uint, string) string { return "namespace" }
+
+func (l *rangeLockFixture) TryAcquireOwnedLock(_ context.Context, key, owner string, ttl time.Duration) (bool, error) {
+	if l.err != nil || l.owner != "" {
+		return false, l.err
+	}
+	l.owner = owner
+	return true, nil
+}
+
+func (l *rangeLockFixture) ReleaseOwnedLock(ctx context.Context, key, owner string) (bool, error) {
+	if ctx.Err() != nil || l.owner != owner {
+		return false, ctx.Err()
+	}
+	l.owner = ""
+	return true, nil
+}
+
+func TestRangeLockReleaseAfterReacquisitionAndCancellation(t *testing.T) {
+	lock := &rangeLockFixture{}
+	dispatcher := &EngineCatalogScanDispatcher{locker: lock, log: slog.Default()}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	old, err := dispatcher.acquireRange(ctx, "namespace")
+	if err != nil || old == nil || lock.owner == "" {
+		t.Fatal("missing original range lock", err)
+	}
+	lock.owner = "" // TTL expired while the first scan was still finishing.
+	current, err := dispatcher.acquireRange(ctx, "namespace")
+	if err != nil || current == nil || lock.owner == "" {
+		t.Fatal("missing replacement range lock", err)
+	}
+	old()
+	if lock.owner == "" {
+		t.Fatal("late release deleted another scan's lock")
+	}
+	cancel()
+	current()
+	if lock.owner != "" {
+		t.Fatal("cancelled scan left its own range locked")
+	}
+}
+
+func TestNamespaceScanRequiresSuccessfulRangeLock(t *testing.T) {
+	scanner := &catalogDispatcherTestNamespaceScanner{}
+	lock := &rangeLockFixture{owner: "another scan"}
+	d := &EngineCatalogScanDispatcher{locker: lock, namespaceScan: scanner, log: slog.Default()}
+	scan := func() error {
+		_, _, _, err := d.scanResourceNamespaces(t.Context(), nil, &commonModels.Engine{ID: 9}, 1, []string{"public"}, 0, "basic", false, scanflow.DispatchManual, nil)
+		return err
+	}
+	if err := scan(); err != nil || len(scanner.namespaces) != 0 || lock.owner != "another scan" {
+		t.Fatal("busy range was not skipped", err)
+	}
+	lock.owner, lock.err = "", errors.New("lock unavailable")
+	if err := scan(); err == nil || len(scanner.namespaces) != 0 {
+		t.Fatal("lock error admitted an unprotected scan")
+	}
+	lock.err = nil
+	if err := scan(); err != nil || len(scanner.namespaces) != 1 || lock.owner != "" {
+		t.Fatal("available range not scanned and released", err)
+	}
 }

@@ -116,11 +116,6 @@ func (s *ScanService) SetDedupService(dedupService *ScanDedupService) {
 	if s.engineCatalogScanDispatcher != nil {
 		s.engineCatalogScanDispatcher.SetLocker(dedupService)
 	}
-
-	// 启动时清理所有残留的扫描锁（防止上次服务异常退出时的锁未清理）
-	if dedupService != nil {
-		s.cleanupStaleScanLocks()
-	}
 }
 
 func (s *ScanService) ScanEngineWithOptions(opts scanflow.Options) (*models.ScanResponse, error) {

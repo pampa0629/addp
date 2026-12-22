@@ -127,6 +127,17 @@ func TestProductionBasicScanAgainstPostgres(t *testing.T) {
 	if err := db.AutoMigrate(&models.MetaNode{}, &models.MetaItem{}); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("expired_scan_recovery", func(t *testing.T) {
+		tx := db.Begin()
+		if tx.Error != nil {
+			t.Fatal(tx.Error)
+		}
+		defer tx.Rollback()
+		if err := tx.AutoMigrate(&models.ScanTask{}); err != nil {
+			t.Fatal(err)
+		}
+		exerciseExpiredScanRecovery(t, tx)
+	})
 	t.Run("summary_conflict_rolls_back_claim_and_event", func(t *testing.T) {
 		tx := db.Begin()
 		if tx.Error != nil {
