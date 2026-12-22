@@ -2,6 +2,10 @@ package engineaccess
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -12,6 +16,7 @@ import (
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/dbbridge"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/nfs"
 	"github.com/addp/system/internal/authorization"
 	"github.com/addp/system/internal/iam"
 	"github.com/google/uuid"
@@ -47,11 +52,24 @@ func validRevision(value string) bool {
 	return err == nil && id != uuid.Nil && id.String() == value
 }
 
-func (s *Service) publicationFacts(ctx context.Context, tenant int64, source client.ServiceSource) (*ServiceSourceGrant, []authorizationfacts.Binding, int64, error) {
-	paths := []plugin.EngineCatalogPath{source.Target}
-	if _, err := s.serviceMapSourceBindings(paths); err != nil || tenant <= 0 || !validRevision(source.Revision) ||
+func (s *Service) publicationFacts(ctx context.Context, tenant int64, source client.ServiceSource, preflight func([]plugin.EngineCatalogPath, []authorizationfacts.Binding) error) (*ServiceSourceGrant, []authorizationfacts.Binding, int64, error) {
+	paths := append([]plugin.EngineCatalogPath{source.Target}, source.Dependencies...)
+	check, err := s.serviceMapSourceBindings(paths)
+	if err != nil || tenant <= 0 || !validRevision(source.Revision) ||
 		(source.ServiceType != "query" && source.ServiceType != "map") || source.ServiceID == 0 || source.ItemID == 0 ||
 		!authorizationfacts.ValidItemFingerprint(source.DefinitionHash) {
+		return nil, nil, 0, commonapi.ErrBadRequest
+	}
+	if len(paths) > 1 {
+		if source.ServiceType != "map" || !authorizationfacts.ValidItemFingerprint(source.WorkspaceSHA256) {
+			return nil, nil, 0, commonapi.ErrBadRequest
+		}
+		for i := 2; i < len(paths); i++ {
+			if paths[i-1].StringPath() >= paths[i].StringPath() {
+				return nil, nil, 0, commonapi.ErrBadRequest
+			}
+		}
+	} else if source.WorkspaceSHA256 != "" {
 		return nil, nil, 0, commonapi.ErrBadRequest
 	}
 	bindings, err := s.resolveReadBindings(ctx, tenant, paths)
@@ -62,11 +80,34 @@ func (s *Service) publicationFacts(ctx context.Context, tenant int64, source cli
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	if engine.EngineType != "postgresql" || engine.LifecycleState != "active" || engine.DeletedAt != nil || engine.ConnectionVersion <= 0 || s.executionEngineSnapshot == nil {
+	if engine.LifecycleState != "active" || engine.DeletedAt != nil || engine.ConnectionVersion <= 0 || s.executionEngineSnapshot == nil {
 		return nil, nil, 0, commonapi.ErrForbidden
 	}
 	decoded, err := s.executionEngineSnapshot(engine)
 	if err != nil || decoded == nil {
+		return nil, nil, 0, commonapi.ErrForbidden
+	}
+	if len(paths) > 1 {
+		if err := check(ctx, tenant, bindings); err != nil {
+			return nil, nil, 0, err
+		}
+		if engine.EngineType != "nfs" || s.workspaceRevision == nil {
+			return nil, nil, 0, commonapi.ErrForbidden
+		}
+		if preflight != nil {
+			if err := preflight(paths, bindings); err != nil {
+				return nil, nil, 0, err
+			}
+		}
+		identity, err := s.workspaceIdentity(ctx, plugin.ConnectionInfo(decoded.ConnectionInfo), source, bindings, preflight != nil)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		return &ServiceSourceGrant{TenantID: tenant, Revision: source.Revision, ServiceType: source.ServiceType, ServiceID: source.ServiceID,
+			DefinitionHash: source.DefinitionHash, EngineID: engine.ID, ConnectionVersion: engine.ConnectionVersion, RelationIdentity: identity,
+			ItemID: source.ItemID, ItemFingerprint: bindings[0].ItemFingerprint, BoundaryHash: bindings[0].BoundaryHash, SourceName: source.Target.StringPath()}, bindings, engine.Version, nil
+	}
+	if engine.EngineType != "postgresql" {
 		return nil, nil, 0, commonapi.ErrForbidden
 	}
 	db, err := dbbridge.GetOrCreatePool(decoded, dbbridge.DefaultPoolConfig())
@@ -97,6 +138,38 @@ func (s *Service) publicationFacts(ctx context.Context, tenant int64, source cli
 		SourceName: parts[1].Name + "." + parts[2].Name}, bindings, engine.Version, nil
 }
 
+func (s *Service) workspaceIdentity(ctx context.Context, conn plugin.ConnectionInfo, source client.ServiceSource, bindings []authorizationfacts.Binding, issuing bool) (string, error) {
+	// Preserve the workspace as the management entry point. One revision
+	// covers all ordered DataItem boundaries and all physical members.
+	digest := sha256.New()
+	enc := json.NewEncoder(digest)
+	if err := enc.Encode(source.WorkspaceSHA256); err != nil {
+		return "", errSourceReadRules
+	}
+	for i, b := range bindings {
+		if err := enc.Encode([]string{b.ItemFingerprint, b.BoundaryHash}); err != nil {
+			return "", errSourceReadRules
+		}
+		for _, ref := range b.FileComposition.Refs {
+			expected := ""
+			if i == 0 && ref.Primary {
+				expected = source.WorkspaceSHA256
+			}
+			version, err := s.workspaceRevision(ctx, conn, ref.Target, expected, issuing)
+			if errors.Is(err, nfs.ErrRevisionChanged) {
+				return "", commonapi.ErrForbidden
+			}
+			if err != nil || version == "" {
+				return "", errSourceReadRules
+			}
+			if err := enc.Encode([]string{ref.Target.StringPath(), version}); err != nil {
+				return "", errSourceReadRules
+			}
+		}
+	}
+	return fmt.Sprintf("%x", digest.Sum(nil)), nil
+}
+
 func (s *Service) IssueServiceSource(ctx context.Context, tenant int64, req client.ServiceSourcePublication) (*SourceReadCheck, error) {
 	resolve := func(a *iam.AuthContextService) (*auth.AuthContext, error) {
 		return a.ResolveUserAccessToken(ctx, req.UserCredential)
@@ -117,16 +190,31 @@ func (s *Service) IssueServiceSource(ctx context.Context, tenant int64, req clie
 	if actual != tenant {
 		return nil, commonapi.ErrForbidden
 	}
-	grant, bindings, version, err := s.publicationFacts(ctx, tenant, req.Source)
+	// Only read workspace bytes after the publisher is authorized. The
+	// write transaction observes the same bindings again after the NFS operation.
+	preflight := func(paths []plugin.EngineCatalogPath, bindings []authorizationfacts.Binding) error {
+		rules, err := s.repository.observeSourceRules(ctx, req.UserCredential, auth.SourceAccessRead, paths, bindings, nil, tenant, resolve, qualify, nil)
+		if err != nil {
+			return err
+		}
+		if rules == nil || !rules.Covered {
+			return commonapi.ErrForbidden
+		}
+		return nil
+	}
+	grant, bindings, version, err := s.publicationFacts(ctx, tenant, req.Source, preflight)
 	if err != nil {
 		return nil, err
 	}
 	engine := &sourceReadEngineVersion{ID: grant.EngineID, Type: "postgresql", Version: version}
+	if len(bindings) > 1 {
+		engine.Type = "nfs"
+	}
 	engine.publish = func(tx *Repository, issuer int64, rules *sourceReadRules, now time.Time) error {
 		grant.IssuerID, grant.IssuedAt, grant.ExpiresAt = issuer, now, rules.ExpiresAt
 		return tx.db.WithContext(ctx).Create(grant).Error
 	}
-	rules, err := s.repository.observeSourceRules(ctx, req.UserCredential, auth.SourceAccessRead, []plugin.EngineCatalogPath{req.Source.Target}, bindings, nil, tenant, resolve, qualify, engine)
+	rules, err := s.repository.observeSourceRules(ctx, req.UserCredential, auth.SourceAccessRead, append([]plugin.EngineCatalogPath{req.Source.Target}, req.Source.Dependencies...), bindings, nil, tenant, resolve, qualify, engine)
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +222,7 @@ func (s *Service) IssueServiceSource(ctx context.Context, tenant int64, req clie
 }
 
 func (s *Service) CheckServiceSource(ctx context.Context, tenant int64, source client.ServiceSource) (*SourceReadCheck, error) {
-	current, _, _, err := s.publicationFacts(ctx, tenant, source)
+	current, _, _, err := s.publicationFacts(ctx, tenant, source, nil)
 	if err != nil {
 		return nil, err
 	}

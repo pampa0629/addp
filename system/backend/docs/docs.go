@@ -23826,6 +23826,13 @@ const docTemplatesystem = `{
                 "definition_hash": {
                     "type": "string"
                 },
+                "dependencies": {
+                    "description": "Dependencies is the sorted set of UDB DataItems for a SMWU target.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.EngineCatalogPath"
+                    }
+                },
                 "item_id": {
                     "type": "integer"
                 },
@@ -23840,6 +23847,9 @@ const docTemplatesystem = `{
                 },
                 "target": {
                     "$ref": "#/definitions/plugin.EngineCatalogPath"
+                },
+                "workspace_sha256": {
+                    "type": "string"
                 }
             }
         },

@@ -30,7 +30,7 @@ func TestInstalledMapPublicationTakeover(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(repository.WithActor(t.Context(), models.ServiceActor{Tenant: 7, Principal: 1, Membership: 3}), 20*time.Second)
 	defer cancel()
-	upstream := newMapIServerFixture(t, nil, "EPSG:4326", "", `minx="114" miny="38" maxx="119" maxy="42"`, `<LatLonBoundingBox minx="114" miny="38" maxx="119" maxy="42"/>`)
+	upstream := newMapIServerFixture(t, nil, "EPSG:4326", "", `minx="114" miny="38" maxx="119" maxy="42"`, `<LatLonBoundingBox minx="114" miny="38" maxx="119" maxy="42"/>`, func() {})
 	defer upstream.Close()
 	var providers, components, activations, probes atomic.Int32
 	restoring, resume := make(chan struct{}), make(chan struct{})
@@ -63,10 +63,11 @@ func TestInstalledMapPublicationTakeover(t *testing.T) {
 		upstream.Config.Handler.ServeHTTP(w, r)
 	}))
 	defer proxy.Close()
-	var personal atomic.Bool
+	var personal, grant atomic.Bool
+	grant.Store(true)
 	var checks atomic.Int32
 	personal.Store(true)
-	system := mapAuthorityFixture(t, "supermap_iserver", plugin.ConnectionInfo{"base_url": proxy.URL + "/iserver", "user": "publisher", "password": "fixture", "publication_role": "private", "nfs_engine_id": "12", "workspace_root": "/readonly"}, nil, &personal, &checks)
+	system := mapAuthorityFixture(t, "supermap_iserver", plugin.ConnectionInfo{"base_url": proxy.URL + "/iserver", "user": "publisher", "password": "fixture", "publication_role": "private", "nfs_engine_id": "12", "workspace_root": "/readonly"}, &grant, &personal, &checks)
 	defer system.Close()
 	peer := func(name string) (*service.MapService, *gorm.DB) {
 		db, err := bootstrap.OpenPlatformRuntime(database.Config{Host: os.Getenv("POSTGRES_HOST"), Port: os.Getenv("POSTGRES_PORT"), DBName: os.Getenv("POSTGRES_DB"), Schema: "service"}, "service", &gorm.Config{})
@@ -114,22 +115,23 @@ func TestInstalledMapPublicationTakeover(t *testing.T) {
 	if err := <-done; !errors.Is(err, service.ErrMapUnavailable) {
 		t.Fatalf("lost reply: %v", err)
 	}
-	if readErr != nil || binding.Published || binding.RemoteName == "" || binding.SourceRevision != "" {
+	if readErr != nil || binding.Published || binding.RemoteName == "" || binding.SourceRevision == "" {
 		t.Fatalf("missing durable draft: %v", readErr)
 	}
 	if !errors.Is(conflict, service.ErrMapInProgress) || activations.Load() != 0 {
 		t.Fatalf("concurrent publish: err=%v enabled=%d", conflict, activations.Load())
 	}
-	// iServer still checks the publisher on takeover, even with a durable alias.
+	// A peer cannot replace an absent source grant with a personal read.
+	grant.Store(false)
 	personal.Store(false)
 	before := checks.Load()
 	if _, err := publish(b); !errors.Is(err, service.ErrMapDenied) || checks.Load() != before+1 {
 		t.Fatalf("revoked source: %v", err)
 	}
-	personal.Store(true)
+	grant.Store(true)
 	for _, replica := range []*service.MapService{b, a} {
 		row, err := publish(replica)
-		if err != nil || !row.Published || row.Offline || row.RemoteName != binding.RemoteName {
+		if err != nil || !row.Published || row.Offline || row.RemoteName != binding.RemoteName || row.SourceRevision != binding.SourceRevision {
 			t.Fatalf("takeover or replay: %v", err)
 		}
 	}
@@ -150,7 +152,7 @@ func TestInstalledMapPublicationTakeover(t *testing.T) {
 		t.Fatalf("restore=%v concurrent offline=%v", err, conflict)
 	}
 	var current models.MapService
-	if err := db.First(&current, draft.ID).Error; err != nil || current.Offline || !current.Published || current.RemoteName != binding.RemoteName {
+	if err := db.First(&current, draft.ID).Error; err != nil || current.Offline || !current.Published || current.RemoteName != binding.RemoteName || current.SourceRevision != binding.SourceRevision {
 		t.Fatalf("restore lost original binding: %v", err)
 	}
 	if providers.Load() != 1 || components.Load() != 1 || activations.Load() != 1 {

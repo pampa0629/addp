@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -77,10 +78,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	var upstream *httptest.Server
 	var publicGeoServer, publicMapServer, revokeOnRender atomic.Bool
 	var personal, sourceGrant atomic.Bool
-	grant := &personal
-	if useGeoServer || useMapServer {
-		grant = &sourceGrant
-	}
+	grant := &sourceGrant
 	var tableRead atomic.Int32
 	var mapServerConfig service.MapServerConfig
 	var reboundGeoServer, changedReader, layerCreated, blockedGeoServerLayer, activated atomic.Bool
@@ -95,7 +93,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		mapServerConfig.Directory = t.TempDir()
 		upstream = newMapServerFixture(t, mapServerConfig.Directory, bounds, geographic, &publicMapServer, onRender)
 	} else {
-		upstream = newMapIServerFixture(t, raster.Bytes(), srs, bbox, bounds, geographic)
+		upstream = newMapIServerFixture(t, raster.Bytes(), srs, bbox, bounds, geographic, onRender)
 	}
 	defer upstream.Close()
 	db := tileProtocolTestDB(t)
@@ -230,9 +228,14 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		grant.Store(false)
 		call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 403)
 		grant.Store(true)
-		checked.Store(0)
+	} else {
+		personal.Store(false)
+		call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 403)
+		personal.Store(true)
 	}
+	checked.Store(0)
 	resp := call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 200)
+	personal.Store(false)
 	var public mapServiceDTO
 	if err := json.Unmarshal(resp.Body.Bytes(), &public); err != nil || public.URL != "https://publish.example.test"+endpoint {
 		t.Fatal("publish did not return the stable gateway URL")
@@ -254,10 +257,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	call("GET", endpoint+query, publisherToken, "", 403)
 	grant.Store(true)
 	after := call("GET", endpoint+query, publisherToken, "", 200).Body.Bytes()
-	expectedChecks := int32(5)
-	if useMapServer || useGeoServer {
-		expectedChecks += 4 // before activation and delivery of capabilities and both PNGs
-	}
+	expectedChecks := int32(9) // Includes activation and final delivery of capabilities and both PNGs.
 	if (!useMapServer && !bytes.Equal(before, raster.Bytes())) || !bytes.Equal(after, before) || checked.Load() != expectedChecks {
 		t.Fatal("stable WMS address did not recheck current grants")
 	}
@@ -301,15 +301,17 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		t.Fatal(err)
 	}
 	anotherMap.ID, anotherMap.Name = 0, "separate-map"
-	if useGeoServer {
-		// A previously published map on this same layer still has no independent grant.
+	if !useMapServer {
+		// Legacy published layers and workspaces retain publisher checks.
 		anotherMap.SourceRevision = ""
+	}
+	if useGeoServer {
 		anotherMap.UpstreamStore = upstream.URL + "/geoserver/rest/workspaces/managed/datastores/store"
 	}
 	if err := db.Create(&anotherMap).Error; err != nil {
 		t.Fatal(err)
 	}
-	if useGeoServer {
+	if !useMapServer {
 		call("GET", "/wms/separate-map"+query, publisherToken, "", 403)
 		personal.Store(true)
 		grant.Store(false)
@@ -395,26 +397,24 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	call("POST", offlineEndpoint, "addp_at_other_publisher", "", 403)
 	const managed = "/api/v1/service/management/map/1/managers/4"
 	call("PUT", managed, publisherToken, "", 204)
-	if useMapServer || useGeoServer {
-		personal.Store(false)
-		revokeOnRender.Store(true)
-		denied := call("GET", endpoint+query, publisherToken, "", 403)
-		if denied.Header().Get("Content-Type") == "image/png" || grant.Load() {
-			t.Fatal("render delivered after grant withdrawal")
-		}
-		grant.Store(true)
-		call("GET", endpoint+query, publisherToken, "", 200)
-		call("POST", offlineEndpoint, "addp_at_other_publisher", "", 200)
-		call("GET", endpoint+query, publisherToken, "", 503)
-		// Withdrawing the grant during the remote probe must leave the map offline.
-		revokeOnRender.Store(true)
-		call("POST", "/api/v1/service/maps/1/publish", "addp_at_other_publisher", "", 403)
-		call("GET", endpoint+query, publisherToken, "", 503)
-		grant.Store(true)
-		call("POST", "/api/v1/service/maps/1/publish", "addp_at_other_publisher", "", 200)
-		call("GET", endpoint+query, publisherToken, "", 200)
-		personal.Store(true)
+	personal.Store(false)
+	revokeOnRender.Store(true)
+	denied := call("GET", endpoint+query, publisherToken, "", 403)
+	if denied.Header().Get("Content-Type") == "image/png" || grant.Load() {
+		t.Fatal("render delivered after grant withdrawal")
 	}
+	grant.Store(true)
+	call("GET", endpoint+query, publisherToken, "", 200)
+	call("POST", offlineEndpoint, "addp_at_other_publisher", "", 200)
+	call("GET", endpoint+query, publisherToken, "", 503)
+	// Withdrawing the grant during the remote probe must leave the map offline.
+	revokeOnRender.Store(true)
+	call("POST", "/api/v1/service/maps/1/publish", "addp_at_other_publisher", "", 403)
+	call("GET", endpoint+query, publisherToken, "", 503)
+	grant.Store(true)
+	call("POST", "/api/v1/service/maps/1/publish", "addp_at_other_publisher", "", 200)
+	call("GET", endpoint+query, publisherToken, "", 200)
+	personal.Store(true)
 	call("GET", endpoint+query, "addp_at_other_publisher", "", 200)
 	call("GET", "/wms/separate-map"+query, "addp_at_other_publisher", "", 403)
 	call("GET", "/api/v1/service/maps/1/access-grants", "addp_at_other_publisher", "", 200)
@@ -451,10 +451,31 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		call("GET", capabilitiesURL, publisherToken, "", 503)
 		changedReader.Store(false)
 	}
-	if useGeoServer || useMapServer {
-		if public.SourceRevision == "" || active.SourceRevision != public.SourceRevision {
-			t.Fatal("resume changed the source revision")
+	if !useGeoServer && !useMapServer {
+		// A frozen workspace cannot follow a different mount or a new UDB.
+		var saved models.MapService
+		if err := db.First(&saved, 1).Error; err != nil {
+			t.Fatal(err)
 		}
+		changed := []plugin.EngineCatalogPath{saved.Targets[0], plugin.FileItemPath(12, "data/other.udb")}
+		if err := db.Model(&saved).Select("Targets").Updates(&models.MapService{Targets: changed}).Error; err != nil {
+			t.Fatal(err)
+		}
+		call("GET", endpoint+query, publisherToken, "", 403)
+		if err := db.Model(&saved).Select("Targets").Updates(&models.MapService{Targets: []plugin.EngineCatalogPath{saved.Targets[0], plugin.FileItemPath(12, "data/source.udb")}}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(&saved).Update("workspace_path", "/other/data/China.smwu").Error; err != nil {
+			t.Fatal(err)
+		}
+		call("GET", capabilitiesURL, publisherToken, "", 403)
+		if err := db.Model(&saved).Update("workspace_path", "/readonly/data/China.smwu").Error; err != nil {
+			t.Fatal(err)
+		}
+		call("GET", endpoint+query, publisherToken, "", 200)
+	}
+	if public.SourceRevision == "" || active.SourceRevision != public.SourceRevision {
+		t.Fatal("resume changed the source revision")
 	}
 	if useMapServer && tableRead.Load() != 4 {
 		t.Fatalf("expected initial and resumed read checks, got %d", tableRead.Load())
@@ -473,6 +494,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.ConnectionInfo, grant, personal *atomic.Bool, checked *atomic.Int32) *httptest.Server {
 	t.Helper()
 	var applicationGranted atomic.Bool
+	var mu sync.Mutex
 	var issued client.ServiceSource
 	spatialTable := engineType != "supermap_iserver"
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -530,6 +552,7 @@ func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.Conn
 				return
 			}
 			write(commonmodels.MetaItem{ID: 53, TenantID: 7, EngineID: 12, ItemType: "file", FullName: "data/China.smwu", Attributes: map[string]any{
+				"storage": map[string]any{"content_hash_algorithm": "sha256", "content_hash": strings.Repeat("b", 64)},
 				"format_info": map[string]any{"smwu": map[string]any{"maps": map[string]any{"China": map[string]any{
 					"direct_sources_resolved": true, "sources": map[string]any{"China": map[string]any{
 						"catalog_path": "data/source.udb", "data_item_fingerprint": commonmodels.GenerateItemFingerprint(12, "data/source.udb"), "read_only": true,
@@ -581,14 +604,23 @@ func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.Conn
 			}
 			w.WriteHeader(204)
 		case "/api/v1/system/engine-access/read-checks/service-source-publication", "/api/v1/system/engine-access/read-checks/service-source":
-			if !spatialTable || r.Header.Get("Authorization") != "Bearer addp_at_owner" {
+			mu.Lock()
+			defer mu.Unlock()
+			if r.Header.Get("Authorization") != "Bearer addp_at_owner" {
 				t.Error("unexpected grant client")
 			}
 			checked.Add(1)
 			if strings.HasSuffix(r.URL.Path, "-publication") {
 				var req client.ServiceSourcePublication
-				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.UserCredential != "addp_at_publisher" || req.Source.ItemID != 53 || req.Source.ServiceID != 1 || req.Source.ServiceType != "map" || req.Source.Target.EngineID != 12 || req.Source.Target.StringPath() != "public/test_points" || req.Source.Revision == "" || issued.Revision != "" {
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.UserCredential != "addp_at_publisher" || req.Source.ItemID != 53 || req.Source.ServiceID == 0 || req.Source.ServiceType != "map" || req.Source.Target.EngineID != 12 || req.Source.Revision == "" || issued.Revision != "" {
 					t.Error("wrong or repeated issue")
+				}
+				if spatialTable {
+					if req.Source.ServiceID != 1 || req.Source.Target.StringPath() != "public/test_points" || len(req.Source.Dependencies) != 0 || req.Source.WorkspaceSHA256 != "" {
+						t.Error("wrong table grant")
+					}
+				} else if req.Source.Target.StringPath() != "data/China.smwu" || len(req.Source.Dependencies) != 1 || req.Source.Dependencies[0].StringPath() != "data/source.udb" || req.Source.WorkspaceSHA256 != strings.Repeat("b", 64) {
+					t.Error("wrong workspace grant")
 				}
 				if !personal.Load() {
 					w.WriteHeader(403)
@@ -607,6 +639,8 @@ func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.Conn
 			}
 			write(map[string]time.Time{"observed_at": time.Now()})
 		case "/api/v1/system/engine-access/read-checks/service-map-publish", "/api/v1/system/engine-access/read-checks/service-map-render":
+			mu.Lock()
+			defer mu.Unlock()
 			if engineType == "mapserver" || (issued.Revision != "" && strings.HasSuffix(r.URL.Path, "-publish")) {
 				t.Error("personal fallback for bound service")
 			}
@@ -698,7 +732,7 @@ func newMapServerFixture(t *testing.T, directory, bounds, geographic string, pub
 	}))
 }
 
-func newMapIServerFixture(t *testing.T, raster []byte, srs, bbox, bounds, geographic string) *httptest.Server {
+func newMapIServerFixture(t *testing.T, raster []byte, srs, bbox, bounds, geographic string, onRender func()) *httptest.Server {
 	t.Helper()
 	if srs == "EPSG:0" {
 		// iServer also emits the local meter bounds under a geographic tag.
@@ -762,8 +796,10 @@ func newMapIServerFixture(t *testing.T, raster []byte, srs, bbox, bounds, geogra
 		case strings.HasSuffix(key, "/wms111/China") && private:
 			switch r.URL.Query().Get("REQUEST") {
 			case "GetCapabilities":
+				onRender()
 				fmt.Fprintf(w, `<WMT_MS_Capabilities><Capability><Layer><SRS>%s</SRS><Layer><Name>0</Name>%s<BoundingBox SRS="%s" %s/><Layer><Name>0.1</Name></Layer></Layer></Layer></Capability></WMT_MS_Capabilities>`, srs, geographic, srs, bounds)
 			case "GetMap":
+				onRender()
 				query := r.URL.Query()
 				if query.Get("LAYERS") != "0" || query.Get("SRS") != srs || query.Get("BBOX") != bbox {
 					t.Error("unexpected whole-map viewport", query)
