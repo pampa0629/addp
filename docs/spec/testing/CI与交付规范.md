@@ -204,6 +204,8 @@ PR、主线推送与本地 `make test-changed` 对仅修改已有模块选路单
 
 `CLI product gate (macOS Keychain)` 和 `System IAM gate (PostgreSQL 15)` 分别以实际装包、PostgreSQL 作业提供必需状态。发布标签须等两项完整结果，CLI 另归档 wheel。仅非发布轮次明确不适用时可跳过。IAM、发布工作流或审计脚本命中 `make test-workflow-security` 时，失败阻断必需状态。
 
+System IAM 仅将反复重建 Schema 的一次性 PostgreSQL 服务数据目录挂载到上限 2 GiB 的 `tmpfs`。崩溃恢复测试仍使用独立持久卷，核验持久化设置、重启后数据及卷身份。IAM 实库和原生数据库安装、校验和恢复均须在原 30 分钟内通过。
+
 <a id="workflow-的职责与变更闭包"></a>[Workflow 变更闭包](CI作业选择与专项预算.md#workflow-的职责与变更闭包) · <a id="辅助-macos-定时巡检"></a>[macOS 巡检](CI作业选择与专项预算.md#辅助-macos-定时巡检) · <a id="oceanbase-平台库候选三节点实库门禁"></a>[OceanBase 三节点实库门禁](CI作业选择与专项预算.md#oceanbase-平台库候选三节点实库门禁)
 
 ## 交付与完成标准
