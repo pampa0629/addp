@@ -475,20 +475,39 @@ def makefile_changes_outside_image_build(repository: Path, base: str, head: str)
     selector = runpy.run_path(str(Path(__file__).parents[1] / "test/changed-gate.py"))
     if selector["standalone_release_added"](before, after):
         return True
-    wrapper = b"scripts/utils/node-runtime.sh --frontend"
-    if after.count(wrapper) > before.count(wrapper):
-        # The four build entries above are direct recipes. Also require the
-        # registry and Jupyter steps to have no frontend prerequisites or calls.
-        scope = runpy.run_path(str(Path(__file__).with_name("select-module-gate.py")))
-        original = scope["frontend_make_base"](repository, base, head)
-        if original is not None and all(
+
+    def direct_container_targets(original: str) -> bool:
+        # Neither registry startup nor the kernel check may enter the test aggregate.
+        return all(
             len(re.findall(rf"(?m)^[^:\n\t]*\b{target}\s*:", original)) == 1
             and re.search(rf"(?m)^{target}:[ \t]*(?:#[^\n\\]*)?\n{recipe}\n(?!\t)", original)
             for target, recipe in (
                 ("registry-start", r'(?:\t@echo "\$\(GREEN\)[^"$`\\\n]*\$\(NC\)"\n)?\t@\./scripts/registry/start\.sh'),
                 ("test-jupyter-container", r"\t@bash scripts/test/jupyter-isolation\.sh"),
             )
-        ):
+        )
+
+    # A new backend unittest recipe is independent only if removing it and
+    # its two literal registrations restores every byte of the old Makefile.
+    for block in re.finditer(
+        rb"(?m)(?<=\n\n)^test-([a-z][a-z0-9-]*):(?: ## [^\r\n$\\]*)?\n"
+        rb"\t@cd \1/backend && venv/bin/python -m unittest discover -s tests -v\n\n", after,
+    ):
+        target = b"test-" + block[1]
+        if target in before or after.count(target) != 3:
+            continue
+        rest = after[:block.start()] + after[block.end():]
+        for prefix in (rb"\.PHONY:", rb"test:"):
+            rest = re.sub(rb"(?m)(?<!\\\n)^(" + prefix + rb"(?: [a-z0-9-]+)*) " + target + rb"(?= |$)",
+                          rb"\1", rest, count=1)
+        if rest == before and direct_container_targets(before.decode()):
+            return True
+
+    wrapper = b"scripts/utils/node-runtime.sh --frontend"
+    if after.count(wrapper) > before.count(wrapper):
+        scope = runpy.run_path(str(Path(__file__).with_name("select-module-gate.py")))
+        original = scope["frontend_make_base"](repository, base, head)
+        if original is not None and direct_container_targets(original):
             return True
     changes = selector["scoped_make_changes"](repository, base, head)
     return bool(changes) and not selector["make_targets_read_changes"](
