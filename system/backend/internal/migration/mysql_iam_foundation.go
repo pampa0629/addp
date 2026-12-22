@@ -424,18 +424,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 					return err
 				}
 				if present {
-					position := len(withOld) - 2
-					switch old.name {
-					case "source_grant_active_relation", "source_grant_node_target", "source_receipt_item_target":
-						position = oldPosition
-					case "source_grant_namespace_node":
-						// v6 had the original item guard before the node guard.
-						// From v7 on the replacement item guards followed it.
-						if withOld[oldPosition+1] != oldItem {
-							position = oldPosition + 1
-						}
-					}
-					withOld = slices.Insert(withOld, position, old.ddl)
+					withOld = insertRetiredGrantTrigger(withOld, oldPosition, old.name, old.ddl, oldItem)
 					retireNames = append(retireNames, old.name)
 				}
 			}
@@ -461,6 +450,28 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 		}
 		return checkSystemMySQLTriggers(conn, triggers)
 	}, data)
+}
+
+// Check each retired guard in the position used by its original installer.
+// The current node and HTML guards are the last two entries until verification.
+func insertRetiredGrantTrigger(withOld []string, oldPosition int, name, ddl, oldItem string) []string {
+	position := len(withOld) - 2
+	switch name {
+	case "source_grant_active_relation", "source_grant_node_target", "source_receipt_item_target":
+		position = oldPosition
+	case "source_grant_table_file_item_target", "source_grant_index_item_target",
+		"source_grant_keyspace_item_target", "source_grant_topic_item_target":
+		// v13 installed NetCDF before multipart_node. From v14 the node
+		// guard came first and the item guard followed it, including on upgrades.
+		position = len(withOld) - 1
+	case "source_grant_namespace_node":
+		// v6 had the original item guard before the node guard.
+		// From v7 on the replacement item guards followed it.
+		if withOld[oldPosition+1] != oldItem {
+			position = oldPosition + 1
+		}
+	}
+	return slices.Insert(withOld, position, ddl)
 }
 
 // Other System trigger checks protect DML, so keep their locking reads on

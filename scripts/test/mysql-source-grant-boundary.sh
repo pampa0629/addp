@@ -162,18 +162,29 @@ for revision in 4 5 6 7 8 9 10 12 13 14 15 16 17; do
         { echo 'DELIMITER $$'; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node_v12.sql"; echo '$$'; } | admin
     fi
     old_guard=source_grant_item_target
-    if [ "$revision" = 17 ]; then
-        old_guard=source_grant_topic_item_target
-        { echo 'DELIMITER $$'; cat "$work/topic-v17.sql"; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node.sql"; echo '$$'; } | admin
-    elif [ "$revision" = 16 ]; then
-        old_guard=source_grant_keyspace_item_target
-        { echo 'DELIMITER $$'; cat "$work/keyspace-v16.sql"; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node.sql"; echo '$$'; } | admin
-    elif [ "$revision" = 15 ]; then
-        old_guard=source_grant_index_item_target
-        { echo 'DELIMITER $$'; cat "$work/index-v15.sql"; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node.sql"; echo '$$'; } | admin
-    elif [ "$revision" = 14 ]; then
-        old_guard=source_grant_table_file_item_target
-        { echo 'DELIMITER $$'; cat "$work/table-file-v14.sql"; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node.sql"; echo '$$'; } | admin
+    if [ "$revision" -ge 14 ]; then
+        # v14 through v17 installed the node guard before each successive item guard.
+        case "$revision" in
+            14) old_guard=source_grant_table_file_item_target; item=table-file-v14 ;;
+            15) old_guard=source_grant_index_item_target; item=index-v15 ;;
+            16) old_guard=source_grant_keyspace_item_target; item=keyspace-v16 ;;
+            17) old_guard=source_grant_topic_item_target; item=topic-v17 ;;
+        esac
+        if [ "$revision" = 17 ]; then
+            # Reproduce the pre-v20 relation and reject a swapped pair before
+            # handing any replacement or retirement statements to the DBA.
+            { echo 'DELIMITER $$'; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_relation_v19.sql"; echo '$$'
+              cat "$work/$item.sql"; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node.sql"; echo '$$'; } | admin
+            admin <<<"UPDATE startup_schema_revision SET version=17,pending_version=0 WHERE owner='system_source_grant_catalog'"
+            result=0
+            "$work/system-server" prepare-database system > "$work/swapped.sql" 2>"$work/swapped.err" || result=$?
+            test "$result" = 1
+            test ! -s "$work/swapped.sql"
+            grep -Fq 'trigger source_grant_multipart_node differs in definition, definer or order' "$work/swapped.err"
+            test "$(admin <<<"SELECT pending_version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND version=17")" = 20
+            admin <<<"DROP TRIGGER source_grant_multipart_node; DROP TRIGGER source_grant_topic_item_target"
+        fi
+        { echo 'DELIMITER $$'; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node.sql"; echo '$$'; cat "$work/$item.sql"; } | admin
     elif [ "$revision" = 13 ]; then
         old_guard=source_grant_netcdf_item_target
         { echo 'DELIMITER $$'; cat "$work/netcdf-v13.sql"; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node.sql"; echo '$$'; } | admin
@@ -208,7 +219,9 @@ for revision in 4 5 6 7 8 9 10 12 13 14 15 16 17; do
             echo 'DELIMITER ;'
         } | admin
     fi
-    admin <<<"UPDATE startup_schema_revision SET version=$revision,pending_version=0 WHERE owner='system_source_grant_catalog'"
+    if [ "$revision" != 17 ]; then
+        admin <<<"UPDATE startup_schema_revision SET version=$revision,pending_version=0 WHERE owner='system_source_grant_catalog'"
+    fi
     result=0
     "$work/system-server" prepare-database system > "$work/node-upgrade.sql" || result=$?
     test "$result" = 3
@@ -224,6 +237,11 @@ for revision in 4 5 6 7 8 9 10 12 13 14 15 16 17; do
     done
     test "$result" = 0
     test "$(admin <<<"$guard_count")" = 0
+    if [ "$revision" = 17 ]; then
+        test "$(admin <<<"SELECT GROUP_CONCAT(trigger_name ORDER BY action_order) FROM information_schema.triggers
+            WHERE trigger_schema='system' AND event_object_table='engine_access_grants' AND action_timing='BEFORE' AND event_manipulation='INSERT'")" = \
+            'source_grant_provenance,source_grant_multipart_node,source_grant_html_item_target,source_grant_creator_relation'
+    fi
     test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 20
     "$work/system-server" prepare-database system > "$work/node-replay.sql"
     test ! -s "$work/node-replay.sql"
