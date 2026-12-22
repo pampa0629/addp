@@ -115,10 +115,21 @@ func TestOceanBaseSystemInstallation(t *testing.T) {
 		if err := prepareDatabase("system", io.Discard, false); err == nil || !strings.Contains(err.Error(), "test interrupted grant installation") {
 			t.Fatalf("expected intentional failure before committing source grant revision: %v", err)
 		}
-		if !deploy.Migrator().HasConstraint("engine_access_grants", "ck_source_grant_action") {
+		if err := runtime.Raw("SELECT version,pending_version FROM startup_schema_revision WHERE owner='system_source_grant_catalog'").Row().Scan(&version, &pending); err != nil || version != 0 || pending == 0 {
+			t.Fatalf("unexpected interrupted grant revision: %d/%d, %v", version, pending, err)
+		}
+		if err := migration.CheckMySQLSystemStartup(runtime); err == nil || !strings.Contains(err.Error(), "system_source_grant_catalog has unfinished MySQL migration") {
+			t.Fatalf("expected runtime rejection for unfinished source grants: %v", err)
+		}
+		t.Logf("runtime rejected interrupted source grants at %d/pending %d", version, pending)
+		if !deploy.Migrator().HasConstraint("engine_access_grants", "ck_creator_write_action") {
 			t.Fatal("missing replacement action check")
 		}
-		if err := deploy.Exec(`ALTER TABLE engine_access_grants ADD CONSTRAINT test_old_action CHECK (action IN ('read','metadata_read') AND operator_authorization_version>0)`).Error; err != nil {
+		if err := deploy.Exec(`ALTER TABLE engine_access_grants ADD CONSTRAINT ck_source_grant_action CHECK ((operator_authorization_version>0 AND
+ (action IN ('read','metadata_read') OR
+ (action='create' AND approval_mode='independent' AND recipient_type='user'
+ AND expiry_mode='at_time' AND node_recursive=0
+ AND JSON_UNQUOTE(JSON_EXTRACT(catalog_path,'$.segments[last].kind'))='directory'))) IS TRUE)`).Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := deploy.Exec("DROP TRIGGER addp_test_interrupt_grant_revision").Error; err != nil {
@@ -150,9 +161,26 @@ func TestOceanBaseSystemInstallation(t *testing.T) {
 	if !deploy.Migrator().HasConstraint("principals", "security_lock_user_only") || !deploy.Migrator().HasConstraint("engines", "ck_engine_pool_version") {
 		t.Fatal("missing security lock or engine pool version check after installation")
 	}
-	if !deploy.Migrator().HasConstraint("engine_access_grants", "ck_source_grant_action") || deploy.Migrator().HasConstraint("engine_access_grants", "test_old_action") {
-		t.Fatal("expected only the replacement action check after installation")
+	var checks []string
+	if err := deploy.Raw(`SELECT constraint_name FROM information_schema.table_constraints
+		WHERE constraint_schema='system' AND table_name='engine_access_grants' AND constraint_type='CHECK'
+		AND constraint_name IN ('ck_creator_grant_origin','ck_creator_write_action','ck_table_write_grant_action','ck_source_grant_action')
+		ORDER BY constraint_name`).Scan(&checks).Error; err != nil || !slices.Equal(checks, []string{"ck_creator_grant_origin", "ck_creator_write_action"}) {
+		t.Fatalf("unexpected source grant checks %v: %v", checks, err)
 	}
+	var columns, fullUnique int
+	if err := deploy.Raw(`SELECT COUNT(*), COALESCE(SUM(non_unique=0 AND sub_part IS NULL AND
+		((seq_in_index=1 AND column_name='creator_origin_id') OR (seq_in_index=2 AND column_name='action'))),0)
+		FROM information_schema.statistics WHERE table_schema='system' AND table_name='engine_access_grants'
+		AND index_name='uq_creator_grant_action'`).Row().Scan(&columns, &fullUnique); err != nil || columns != 2 || fullUnique != 2 {
+		t.Fatalf("creator grant unique index columns=%d matched=%d: %v", columns, fullUnique, err)
+	}
+	var approvals, bindings int
+	if err := runtime.Raw(`SELECT COUNT(*),COUNT(rp.role_id) FROM permissions p LEFT JOIN role_permissions rp ON rp.permission_id=p.id
+		WHERE p.permission_key='system.engine_access_grant.approve' AND p.status='active' AND p.tenant_customizable AND NOT p.delegable`).Row().Scan(&approvals, &bindings); err != nil || approvals != 1 || bindings != 0 {
+		t.Fatalf("write approval: %d permissions, %d bindings, %v", approvals, bindings, err)
+	}
+	t.Log("source grant replacement checks, creator unique index and unassigned write approval verified")
 	// OceanBase reports 3819 without a check name. Vary only the guarded
 	// field on the same connection, and roll back the positive control.
 	tx := deploy.Begin()

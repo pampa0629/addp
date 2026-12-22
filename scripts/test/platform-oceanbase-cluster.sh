@@ -187,6 +187,7 @@ installed_cases=(
   'ontology service TestInstalledOntologyRevision'
   'quality repository TestInstalledQualityStorage'
   'service repository TestInstalledServiceCatalog'
+  'service service TestInstalledPeriodicTakeover'
   'standard repository TestInstalledMetricDependencyTransactions'
   'standard service TestInstalledElementPublication'
   'transfer repository TestInstalledTransferStorage'
@@ -875,7 +876,8 @@ SQL
               FROM information_schema.columns WHERE table_schema=DATABASE() ORDER BY table_name,ordinal_position;
             SELECT table_name,index_name,non_unique,seq_in_index,column_name,sub_part FROM information_schema.statistics
               WHERE table_schema=DATABASE() ORDER BY table_name,index_name,seq_in_index;
-            SELECT trigger_name,event_manipulation,action_timing,action_statement FROM information_schema.triggers
+            SELECT trigger_name,event_object_table,event_manipulation,action_timing,action_order,definer,action_statement
+              FROM information_schema.triggers
               WHERE trigger_schema=DATABASE() ORDER BY trigger_name;
             SELECT routine_name,routine_type,security_type,sql_data_access,definer,routine_definition
               FROM information_schema.routines WHERE routine_schema=DATABASE() ORDER BY routine_type,routine_name" >"$work/$owner-$pass-$node.schema"
