@@ -507,6 +507,19 @@ def test_nibble_integer_envelope_large_costs_near_ties_and_all_masks():
         compute._squared_distance_line(np.array([0., .5]))
 
 
+def test_nibble_equal_horizontal_cost_requires_every_row_and_valid_costs():
+    cost = np.full(5, 2**62 + 1, dtype=np.int64)
+    np.testing.assert_array_equal(compute._nearest_line_sites(cost), np.arange(5))
+    valid = np.array([True, False, False, False, True])
+    np.testing.assert_array_equal(compute._nearest_line_sites(cost, valid=valid), [0, 0, 0, 4, 4])
+    for invalid in (np.inf, np.nan, .5):
+        with pytest.raises(ValueError, match='finite integers'):
+            compute._nearest_line_sites(np.full(5, invalid), valid=np.ones(5, dtype=bool))
+    # The two values differ by one despite sharing a Float64 representation.
+    adjacent = np.array([2**64 - 1, 2**64 - 2], dtype=np.uint64)
+    np.testing.assert_array_equal(compute._nearest_line_sites(adjacent, x_weight=2), [1, 1])
+
+
 def test_nibble_exhaustive_three_by_three_original_site_identities(tmp_path):
     for bits in itertools.product((False, True), repeat=9):
         if not any(bits):
@@ -646,6 +659,20 @@ def test_nibble_cross_blocks_multiband_invalid_donors_and_transparent_barrier(tm
         _assert_clean(result.workspace)
     assert reads and any(x > 0 for x, _, _, _ in reads) and any(y > 0 for _, y, _, _ in reads)
     assert source.read_bytes() == before
+
+
+def test_nibble_partial_last_tile_does_not_alias_next_tile_row(tmp_path):
+    values = np.full((514, 1025), 7, dtype=np.int64)
+    values[510, 1024] = 2**53 - 1
+    values[512, 511] = 2**53 - 2
+    values[511, 768] = 0
+    values[511, 769] = -9999
+    expected = _oracle(values, [0, 7], values != -9999)
+    source = _source(tmp_path / 'partial.tif', values, dtype=gdal.GDT_Int64)
+    with raster_workspace():
+        result = raster_nibble(raster_load(_source_plan(source)), 1, [0, 7])
+        np.testing.assert_array_equal(_values(result.path), expected)
+        _assert_clean(result.workspace)
 
 
 @pytest.mark.parametrize('dtype,values', [
