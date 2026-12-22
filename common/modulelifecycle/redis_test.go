@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/config"
+	"github.com/addp/common/infra/bootstrap"
 	"github.com/addp/common/logger"
 	"github.com/alicebob/miniredis/v2"
 	redisserver "github.com/alicebob/miniredis/v2/server"
@@ -60,7 +63,11 @@ func TestRedisPingDiagnostics(t *testing.T) {
 	logger.Init(logger.Options{Writer: &output})
 	t.Cleanup(func() { logger.Init(logger.Options{}) })
 	server := miniredis.RunT(t)
-	client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	server.RequireAuth("private-fixture")
+	client, err := bootstrap.OpenRequiredRedis(t.Context(), config.RedisConfig{Host: server.Host(), Port: server.Port(), Password: "private-fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer client.Close()
 	controller := NewStandalone("redis-gate", RedisCheck(client))
 	router := NewRouter()
@@ -80,13 +87,26 @@ func TestRedisPingDiagnostics(t *testing.T) {
 	// The slow success is still forwarded once; the check adds no second Ping.
 	server.Server().SetPreHook(func(_ *redisserver.Peer, cmd string, _ ...string) bool {
 		if strings.EqualFold(cmd, "ping") {
-			time.Sleep(101 * time.Millisecond)
+			time.Sleep(150 * time.Millisecond)
 		}
 		return false
 	})
 	request(204)
-	if !strings.Contains(output.String(), `"event":"infra.redis.ping"`) || !strings.Contains(output.String(), `"result":"ok"`) {
-		t.Fatal(output.String())
+	var pingOK, readOK bool
+	for _, line := range bytes.Split(bytes.TrimSpace(output.Bytes()), []byte("\n")) {
+		var r map[string]any
+		if err := json.Unmarshal(line, &r); err != nil {
+			t.Fatal(err)
+		}
+		switch r["event"] {
+		case "infra.redis.ping":
+			pingOK = r["stage"] == "complete" && r["result"] == "ok" && r["command_ms"].(float64) >= 100
+		case "infra.redis.transport":
+			readOK = r["op"] == "read" && r["result"] == "ok" && r["elapsed_ms"].(float64) >= 100 && r["request_id"] == nil
+		}
+	}
+	if !pingOK || !readOK || strings.Contains(output.String(), "private-fixture") || strings.Contains(output.String(), server.Addr()) {
+		t.Fatal("missing slow Ping or exposed transport data")
 	}
 	server.SetError("ERR private-upstream-content")
 	id := request(503)
@@ -101,7 +121,7 @@ func TestRedisPingDiagnostics(t *testing.T) {
 		}
 		if record["event"] == "infra.redis.ping" {
 			events++
-			if record["request_id"] != id || record["result"] != "unavailable" || record["pool_wait_count_delta"] == nil || record["started_unix_ms"] == nil || record["elapsed_ms"] == nil {
+			if record["request_id"] != id || record["stage"] != "command" || record["result"] != "unavailable" || record["pool_wait_count_delta"] == nil || record["started_unix_ms"] == nil || record["elapsed_ms"] == nil {
 				t.Fatal(record)
 			}
 		}
@@ -114,5 +134,70 @@ func TestRedisPingDiagnostics(t *testing.T) {
 	request(204)
 	if calls != 2 || server.CommandCount() != before+1 {
 		t.Fatal(calls, server.CommandCount()-before)
+	}
+}
+
+func TestRedisPingPoolAndReplyBoundaries(t *testing.T) {
+	var out bytes.Buffer
+	logger.Init(logger.Options{Writer: &out})
+	t.Cleanup(func() { logger.Init(logger.Options{}) })
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr(), PoolSize: 1, PoolTimeout: 30 * time.Millisecond, MaxRetries: -1, ContextTimeoutEnabled: true})
+	defer client.Close()
+	check := RedisCheck(client)
+	expect := func(ctx context.Context, result, stage string, encoded bool) {
+		t.Helper()
+		out.Reset()
+		if check(ctx).Status != CheckNotReady {
+			t.Fatal("unexpected readiness")
+		}
+		var e map[string]any
+		if err := json.Unmarshal(out.Bytes(), &e); err != nil {
+			t.Fatal(err)
+		}
+		if e["result"] != result || e["stage"] != stage || (e["command_ms"] != nil) != encoded || e["acquire_ms"] == nil {
+			t.Fatal(e)
+		}
+		elapsed := e["acquire_ms"].(float64)
+		if encoded {
+			elapsed += e["command_ms"].(float64)
+		}
+		if math.Abs(elapsed-e["elapsed_ms"].(float64)) > 0.001 {
+			t.Fatal(e)
+		}
+	}
+	held := client.Conn()
+	if err := held.Ping(t.Context()).Err(); err != nil {
+		_ = held.Close()
+		t.Fatal(err)
+	}
+	before := server.CommandCount()
+	expect(t.Context(), "pool_timeout", "pool", false)
+	if server.CommandCount() != before {
+		t.Fatal("command sent while pool exhausted")
+	}
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server.Server().SetPreHook(func(_ *redisserver.Peer, cmd string, _ ...string) bool {
+		if strings.EqualFold(cmd, "ping") {
+			time.Sleep(180 * time.Millisecond)
+		}
+		return false
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Millisecond)
+	defer cancel()
+	expect(ctx, "io_timeout", "read", true)
+}
+
+func TestRedisPingNetworkStage(t *testing.T) {
+	for _, op := range []string{"dial", "read", "write"} {
+		err := fmt.Errorf("wrapped: %w", &net.OpError{Op: op, Err: os.ErrDeadlineExceeded})
+		if got := pingStage(err, op != "dial"); got != op {
+			t.Fatal(got)
+		}
+	}
+	if got := pingStage(context.Canceled, false); got != "acquire" {
+		t.Fatal(got)
 	}
 }
