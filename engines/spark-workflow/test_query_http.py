@@ -234,6 +234,27 @@ class QueryHTTPTest(unittest.TestCase):
             self.assertEqual(post(payload).status_code, 403)
             self.assertEqual(driver.call_count, 1)
 
+    def test_iceberg_aggregate_requires_compiled_measures_and_one_derived_row(self):
+        source = dict(table_uuid='bound', field_id=9, name='x', type='bigint', nullable=False)
+        count = dict(op='count_rows', alias='n')
+        low = dict(op='min', alias='lo')
+        lease = dict(table_uuid='bound', version={'snapshot_id': '15'},
+                     aggregate={'measures': [count, dict(low, field=source)]})
+        fields = [dict(name='n', type='bigint', nullable=False), dict(name='lo', type='bigint', nullable=True)]
+        query = dict(fields=fields, columns=['n', 'lo'], rows=[{'n': '0', 'lo': None}])
+        receipt = dict(low, field_id=9)
+        page = dict(query=query, table_uuid='bound', version=lease['version'], has_more=False,
+                    applied_measures=[count, receipt])
+        self.assertEqual(query_http._iceberg_result(page, lease, 1), page)
+        for bad in (dict(page, has_more=True), dict(page, applied_measures=[count]),
+                    dict(page, applied_measures=[receipt, count]),
+                    dict(page, applied_measures=[count, dict(receipt, field_id=8)]),
+                    dict(page, applied_measures=[dict(count, field_id=0), receipt]),
+                    dict(page, query=dict(query, rows=[])),
+                    dict(page, query=dict(query, fields=[fields[0], dict(fields[1], iceberg=source)]))):
+            with self.assertRaises(query_http.QueryRequestError):
+                query_http._iceberg_result(bad, lease, 1)
+
     def test_iceberg_checks_driver_output_against_the_lease_even_on_empty_pages(self):
         identity = {'table_uuid': 'bound', 'field_id': 8}
         field = dict(self.result['fields'][0], iceberg=identity)

@@ -493,8 +493,60 @@ async function observeNodeGrants(page, api, duck, spark, sample, dir, checkpoint
       const entry = record.conjunction[key] = { execution, leases: count() - before, columns: data.columns,
         output_id: data.fields[0].iceberg.field_id, rows: data.summary.preview_rows }
       expect(entry.leases).toBeGreaterThan(0)
-      probes.push({ entry, tab, engine, sql })
+      probes.push({ entry, tab, engine, sql, label })
       checkpoint(evidence)
+    }
+  }
+
+  async function checkAggregates(record, probes) {
+    record.aggregate = { item_id: record.directory.item_id, table_uuid: record.table_uuid }
+    for (const [kind, values] of [
+      ['all', ['21', '20', '1', '21']], ['and', ['2', '2', '11', '14']], ['empty', ['0', '0', null, null]]
+    ]) {
+      fixtureCommand('before-aggregate-' + kind)
+      const group = record.aggregate[kind] = {}
+      for (const [key, tab, label, engine, quote] of [
+        ['duckdb', duck, sample.duck_name, sample.duck, '"'],
+        ['spark', spark, 'IcebergSpark', sample.cluster, '`']
+      ]) {
+        const col = name => quote + name + quote
+        const columns = ['total', 'observed', 'lo', 'hi']
+        const expected = Object.fromEntries(columns.map((name, i) => [name, values[i]]))
+        const source = ['IcebergLake', ...nested.split('/')].map(col).join('.')
+        const reading = col('reading')
+        const list = ['COUNT(*)', 'COUNT(' + reading + ')', 'MIN(' + reading + ')', 'MAX(' + reading + ')']
+        const where = kind === 'all' ? '' : ' WHERE ' + reading + ' >= 10 AND ' + col('quality') +
+          " = 'good AND checked' AND " + reading + (kind === 'and' ? ' < 15' : ' < 11')
+        const sql = 'SELECT ' + list.map((op, i) => op + ' AS ' + col(columns[i])).join(', ') + ' FROM ' + source + where
+        const before = count()
+        await openQuery(tab, label, sql)
+        const { reply, result } = await runWorkbenchQuery(tab, engine, sql)
+        expect(reply.status()).toBe(200)
+        expect(result.status).toBe('success')
+        const execution = path(reply).split('/').at(-2)
+        expect(execution).toBe(result.execution_id)
+        expect(executions.has(execution)).toBe(false)
+        executions.add(execution)
+        const history = await json(await api.get('/api/v1/develop/executions/' + execution), 'aggregate history')
+        expect(history.execution_id).toBe(execution)
+        for (const view of [result, history]) {
+          expect(view.metadata.iceberg_receipt).toBeUndefined()
+          const data = view.metadata.result
+          expect(data.columns).toEqual(columns)
+          expect(data.fields.map(f => f.name)).toEqual(columns)
+          expect(data.fields.every(f => f.type === 'bigint' && !('iceberg' in f))).toBe(true)
+          expect(data.fields.map(f => f.nullable)).toEqual([false, false, true, true])
+          expect(data.rows_count).toBe(1)
+          expect(data.truncated).toBe(false)
+          expect(data.summary.preview_rows).toEqual([expected])
+        }
+        await expect(frame(tab).locator('.query-result').getByRole('cell', { name: values[0], exact: true }).first()).toBeVisible()
+        const entry = group[key] = { execution, leases: count() - before, columns, current: expected,
+          history: history.metadata.result.summary.preview_rows[0] }
+        expect(entry.leases).toBe(1)
+        probes.push({ entry, tab, engine, sql, label })
+        checkpoint(evidence)
+      }
     }
   }
 
@@ -524,6 +576,7 @@ async function observeNodeGrants(page, api, duck, spark, sample, dir, checkpoint
   await probe(recursive, 'outside', 'outside/observations', null)
   const probes = []
   await checkConjunction(recursive, probes)
+  await checkAggregates(recursive, probes)
   transition('recursive', 'finish')
   const before = count()
   const [denied] = await Promise.all([
@@ -536,7 +589,8 @@ async function observeNodeGrants(page, api, duck, spark, sample, dir, checkpoint
   expect((await denied.json()).data).toBeUndefined()
   expect(count()).toBe(before)
   recursive.next_page = { http: denied.status(), same_cursor: true, leases: 0 }
-  for (const { entry, tab, engine, sql } of probes) {
+  for (const { entry, tab, engine, sql, label } of probes) {
+    await openQuery(tab, label, sql)
     const startCount = count()
     entry.after_revoke = await revokedQuery(api, entry.execution, tab, engine, sql)
     expect(count()).toBe(startCount)
@@ -544,6 +598,7 @@ async function observeNodeGrants(page, api, duck, spark, sample, dir, checkpoint
     checkpoint(evidence)
   }
   recursive.conjunction.result = 'passed'
+  recursive.aggregate.result = 'passed'
   await checkHidden(recursive, branch.locator)
   await probe(recursive, 'revoked', nested, null, true)
 
