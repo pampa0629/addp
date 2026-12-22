@@ -26,7 +26,8 @@ type factsQueryCounter struct {
 
 func (l *factsQueryCounter) Trace(ctx context.Context, begin time.Time, fc func() (string, int64), err error) {
 	sql, rows := fc()
-	if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(sql)), "SELECT") {
+	statement := strings.ToUpper(strings.TrimSpace(sql))
+	if strings.HasPrefix(statement, "SELECT") || strings.HasPrefix(statement, "WITH") {
 		l.reads++
 	}
 	l.Interface.Trace(ctx, begin, func() (string, int64) { return sql, rows }, err)
@@ -60,7 +61,7 @@ func exerciseAuthorizationFactsBatch(t *testing.T, db *gorm.DB) {
 			t.Fatal("full batch lost a proven sibling")
 		}
 	}
-	if counter.reads > 4 {
+	if counter.reads != 2 {
 		t.Fatalf("%d siblings used %d SELECTs; require a shared committed fact snapshot", len(fingerprints), counter.reads)
 	}
 	t.Logf("%d authorization facts: %d SELECTs", len(fingerprints), counter.reads)
@@ -71,7 +72,7 @@ func exerciseAuthorizationFactsBatch(t *testing.T, db *gorm.DB) {
 	counter.reads = 0
 	tree := &ResourceTreeService{metadataQueryService: counted}
 	targets, err := tree.metadataItemVisibilityTargets(t.Context(), 7, item.EngineID, ids)
-	if err != nil || len(targets) != len(fingerprints) || counter.reads > 4 {
+	if err != nil || len(targets) != len(fingerprints) || counter.reads != 2 {
 		t.Fatalf("%d navigation targets: %d SELECTs, %d targets, err=%v", len(fingerprints), counter.reads, len(targets), err)
 	}
 	t.Logf("%d navigation targets: %d SELECTs", len(fingerprints), counter.reads)
