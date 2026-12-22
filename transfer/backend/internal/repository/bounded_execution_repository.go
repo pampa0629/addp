@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"time"
 
 	commonAPI "github.com/addp/common/api"
 	commonClient "github.com/addp/common/client"
 	commonExecution "github.com/addp/common/execution"
+	"github.com/addp/common/infra/database"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/transfer/internal/models"
 	"gorm.io/gorm"
@@ -59,23 +61,73 @@ func (r *TaskRepository) BindFileGDBExportAuthorization(ctx context.Context, ten
 	})
 }
 
-func (r *TaskRepository) ClaimNextBoundedExecution(ctx context.Context, workerID string, leaseDuration time.Duration) (*commonExecution.TaskExecution, *commonExecution.Lease, error) {
+// BoundedAdmission checks an immutable snapshot outside the queue transaction.
+// A deadline mandates live authorization on every subsequent lease renewal.
+type BoundedAdmission func(context.Context, *commonExecution.TaskExecution) (*time.Time, error)
+
+type BoundedCursor struct {
+	CreatedAt time.Time
+	ID        int64
+}
+
+func boundedCandidates(tx *gorm.DB) *gorm.DB {
+	object, filegdb := boundedSourceFields(tx)
+	return tx.Where("module=? AND task_type=? AND execution_boundary=? AND status=?", commonExecution.ModuleTransfer, commonExecution.TaskTypeSync, commonExecution.ExecutionBoundaryBounded, commonExecution.ExecutionStatusPending).
+		Where(`(
+            (`+object+` IS NULL AND (source <> ? OR source_task_id IS NOT NULL OR `+filegdb+` IS NULL))
+            OR (execution_authorization_id IS NOT NULL AND authorization_expires_at IS NOT NULL)
+        )`, commonExecution.ModuleManager)
+}
+
+// ClaimNextBoundedExecution advances a per-poller cursor on temporary failures.
+// No network call holds a queue lock. A competing claimant wins at most once.
+func (r *TaskRepository) ClaimNextBoundedExecution(ctx context.Context, workerID string, leaseDuration time.Duration, cursor *BoundedCursor, check BoundedAdmission) (*commonExecution.TaskExecution, *commonExecution.Lease, error) {
+	var candidate commonExecution.TaskExecution
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		q := boundedCandidates(tx)
+		if cursor.ID != 0 {
+			q = q.Where("(created_at > ? OR (created_at = ? AND id > ?))", cursor.CreatedAt, cursor.CreatedAt, cursor.ID)
+		}
+		_, err := database.LockFirstQueued(q, database.QueueOrder[int64, time.Time]{Key: "id", Position: "created_at"}, &candidate)
+		return err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if candidate.ID == 0 {
+		*cursor = BoundedCursor{}
+		return nil, nil, nil
+	}
+	*cursor = BoundedCursor{CreatedAt: candidate.CreatedAt, ID: candidate.ID}
+	if check == nil {
+		return nil, nil, errors.New("missing bounded admission check")
+	}
+	until, checkErr := check(ctx, &candidate)
+	if checkErr != nil && !errors.Is(checkErr, ErrBoundedClaimDenied) {
+		return nil, nil, checkErr
+	}
+	identity := commonExecution.PendingIdentity{ExecutionID: candidate.ExecutionID, TenantID: candidate.TenantID, Module: candidate.Module, TaskType: candidate.TaskType, Source: candidate.Source}
 	var execution *commonExecution.TaskExecution
 	var lease *commonExecution.Lease
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var err error
-		// Exact-source executions are frozen before System issues authorization.
-		// Leave them pending until the owner binds that authorization.
-		object, filegdb := boundedSourceFields(tx)
-		eligible := tx.Where(`(
-			(`+object+` IS NULL AND (source <> ? OR source_task_id IS NOT NULL OR `+filegdb+` IS NULL))
-   OR (execution_authorization_id IS NOT NULL AND authorization_expires_at IS NOT NULL)
-		)`, commonExecution.ModuleManager)
-		execution, lease, err = commonExecution.ClaimNext(ctx, eligible, commonExecution.ClaimOptions{
-			Module: commonExecution.ModuleTransfer, TaskType: commonExecution.TaskTypeSync,
-			WorkerID: workerID, LeaseDuration: leaseDuration,
-		})
-		if err != nil || execution == nil {
+	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current commonExecution.TaskExecution
+		err := boundedCandidates(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=?", candidate.ID).Take(&current).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, candidate) {
+			return commonAPI.ErrConflict
+		}
+		if checkErr != nil {
+			return rejectBoundedClaim(ctx, tx, identity, &current)
+		}
+		execution, lease, err = commonExecution.ClaimPending(ctx, tx, identity, commonExecution.ClaimOptions{
+			Module: commonExecution.ModuleTransfer, TaskType: commonExecution.TaskTypeSync, WorkerID: workerID, LeaseDuration: leaseDuration,
+		}, until)
+		if err != nil {
 			return err
 		}
 		if err := commonExecution.AppendBoundedEvent(ctx, tx, *lease, commonExecution.EventInput{Kind: "started"}); err != nil {
@@ -112,10 +164,31 @@ func (r *TaskRepository) ClaimNextBoundedExecution(ctx context.Context, workerID
 	if err != nil {
 		return nil, nil, err
 	}
-	if execution == nil {
-		return nil, nil, nil
+	if execution != nil {
+		*cursor = BoundedCursor{}
 	}
 	return execution, lease, nil
+}
+
+var ErrBoundedClaimDenied = errors.New("transfer execution authorization denied")
+
+func rejectBoundedClaim(ctx context.Context, tx *gorm.DB, identity commonExecution.PendingIdentity, item *commonExecution.TaskExecution) error {
+	taskID, err := commonExecution.ParseSourceTaskIDUint(item.SourceTaskID)
+	if err != nil {
+		return err
+	}
+	result := tx.Model(&models.TransferTask{}).
+		Where("id=? AND tenant_id=? AND last_execution_id=? AND last_execution_status=?", taskID, item.TenantID, item.ExecutionID, commonExecution.ExecutionStatusPending).
+		Updates(map[string]any{"status": models.TaskStatusIdle, "progress": 0, "last_execution_status": commonExecution.ExecutionStatusFailed})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return commonAPI.ErrConflict
+	}
+	return commonExecution.RejectUnstarted(ctx, tx, identity, map[string]any{
+		"error_details": commonModels.JSONMap{"code": commonClient.TransferClaimDeniedCode, "message": ErrBoundedClaimDenied.Error()},
+	})
 }
 
 // FailExpiredBoundedExecutions fails closed for lost attempts and abandoned

@@ -34,13 +34,13 @@ SuperMap 地图发布绑定工作空间数据项和选定地图。普通编辑�
 
 GeoServer 实例在 System 登记私有工作区、PostGIS 存储和受管 PostgreSQL 引擎，存储绑定数据库、schema、数据库侧地址和只读账号。用户在 ADDP 选择空间表。点击发布时，Service 先核对租户、发布权限、数据项当前整表读权和保护策略，再检查绑定的物理表。若存储账号缺少读取权限，使用数据源管理员在一次性接入中生成、由 ADDP 引擎管理员导入的专用委托账号执行受限数据库函数。委托按存储账号和 schema 配置，函数只为选定的普通空间表补齐读取所需权限。已有读权直接复用。业务表清单由用户的实际发布决定。发布页仅显示自动只读授权是否已接入。管理员步骤见[部署指南](../../docs/guide/addp部署和开发步骤.md#geoserver-私有-postgis-图层的-rest-规则)。
 
-Service 在已绑定存储中为缺失的图层分配专属 `addp-wms-` 名称并持久化。首次创建使用 `EXCLUDE` 过滤所有要素，核对归属标记、原生表和匿名 GetMap 拒绝后，才将该图层更新为 `INCLUDE`，同时让 GeoServer 重算原生坐标及经纬度范围。出图验证和页面自测使用更新后的 WMS 范围。匿名可出图时保留空图层供修复后重试。已有图层需核对名称、原生表名、工作区及存储，拒绝 SQL 虚拟表和过滤图层。私有工作区应对新图层默认禁止匿名访问；发布及恢复须确认匿名请求被拒绝、专用账号可取得 PNG。每次自测复核发布人当前数据读权，停用和恢复沿用同一 ADDP 地址。数据源一次委托的安装入口见 [PostGIS 读权委托](../backend/internal/postgis/delegate.sql)。
+Service 在已绑定存储中为缺失的图层分配专属 `addp-wms-` 名称并持久化。首次创建使用 `EXCLUDE` 过滤所有要素，核对归属标记、原生表和匿名 GetMap 拒绝后，才将该图层更新为 `INCLUDE`，同时让 GeoServer 重算原生坐标及经纬度范围。出图验证和页面自测使用更新后的 WMS 范围。匿名可出图时保留空图层供修复后重试。已有图层需核对名称、原生表名、工作区及存储，拒绝 SQL 虚拟表和过滤图层。私有工作区应对新图层默认禁止匿名访问；发布及恢复须确认匿名请求被拒绝、专用账号可取得 PNG。首次发布按 [GeoServer 来源授权](../../docs/plan/Service统一授权迁移与验收.md#来源授权第二阶段)绑定服务版本。自测和恢复复核该授权，未绑定的已发布版本仍复核原发布人的数据读权。数据源一次委托的安装入口见 [PostGIS 读权委托](../backend/internal/postgis/delegate.sql)。
 
 本机启动使用 `docker-compose.runtimes.yml` 与 `scripts/dev/docker-compose.geoserver.yml`。设置 `GEOSERVER_ADMIN_PASSWORD_FILE` 为部署管理的密码文件绝对路径，再用两份 Compose 文件执行 `up -d --no-deps geoserver`。密码文件用于首次初始化 `geoserver-data` 卷的安全目录。已有安全目录的实例从卷读取账号、角色和权限，管理员密码轮换在 GeoServer 中完成。System 中登记 `http://127.0.0.1:18092/geoserver`，使用专用账号。GeoServer 对存储 REST 查询要求工作区目录管理资格。部署方在专用工作区为该角色开放目录资格、目标存储与其要素类型的 REST GET、该存储 featuretypes 集合的 POST、仅限 `addp-wms-*` 要素类型的 PUT，以及私有 WMS。工作区、数据库存储、安全规则及其他 REST 写操作归管理员。独立部署使用其实际 URL。[GeoServer 容器说明](https://docs.geoserver.org/stable/en/user/installation/docker/) · [GeoServer 图层安全](https://docs.geoserver.org/stable/en/user/security/layer/)
 
 首期 iServer 通过预先配置的只读共享目录，直接打开 ADDP 受管的原 SMWU。工作空间中引用 UDB 的连接也须设为只读。发布记录保存工作空间数据项、选定地图，以及本次发布时核准的来源数据项和成员范围。数据源别名只用于匹配地图内的引用，实际存储身份由 ADDP 核对。发布无需另存 SMWU 或复制 UDB/UDD。
 
-地图服务保留草稿、已发布和已停用三种状态。持有 `service.definition.offline` 的原发布人通过 `POST /api/v1/service/maps/{id}/offline` 停用自己的已发布 WMS。停用期间，原发布人调用同一网关 WMS 地址返回 503。停用保留发布身份、来源绑定和 iServer 对象。恢复沿用 `POST /api/v1/service/maps/{id}/publish` 和现有发布权限，复核当前数据读权和 WMS 就绪状态后恢复原地址。
+地图服务保留草稿、已发布和已停用三种状态。服务负责人或指定管理者持有 `service.definition.offline` 时，可通过 `POST /api/v1/service/maps/{id}/offline` 停用 WMS。停用期间，有调用权的用户访问原地址返回 503。停用保留发布身份、来源绑定和上游对象。恢复需要 `service.definition.publish` 和该服务的管理资格，通过 `POST /api/v1/service/maps/{id}/publish` 复核原来源授权和 WMS 就绪状态后恢复原地址。
 
 多副本发布先提交远端对象名和来源绑定，再按租户和地图定义锁定对应记录，复核管理资格与发布状态。外部写入、就绪核验和本地状态提交期间，同一地图的竞争发布或恢复中的停用返回 HTTP 409。不同地图可独立操作。上游已创建对象但回包丢失时，原绑定保留。获授权的用户重新发起发布后，任一副本可按原名核验并续办，来源读权已撤销时拒绝继续。数据库连接丢失无法撤回已发送的外部请求，因此不保证外部调用只发送一次，也不根据超时自动删除远端对象。
 

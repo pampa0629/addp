@@ -32,7 +32,7 @@ func TestObjectExecutionWaitsForExactAuthorizationAndRejectsFailedPreparation(t 
 	if _, _, err := repo.ClaimExecution(ctx, task.ID, task.TenantID, record, ""); err != nil {
 		t.Fatal(err)
 	}
-	if row, lease, err := repo.ClaimNextBoundedExecution(ctx, "object-worker", time.Minute); err != nil || row != nil || lease != nil {
+	if row, lease, err := repo.ClaimNextBoundedExecution(ctx, "object-worker", time.Minute, &BoundedCursor{}, allowFixtureClaim); err != nil || row != nil || lease != nil {
 		t.Fatal("unbound object scope was claimable", row, err)
 	}
 	raw, _ := json.Marshal(record.ExecutionConfig)
@@ -50,7 +50,7 @@ func TestObjectExecutionWaitsForExactAuthorizationAndRejectsFailedPreparation(t 
 	if err := repo.BindTransferObjectAuthorization(ctx, record, issued); err != nil {
 		t.Fatal(err)
 	}
-	row, lease, err := repo.ClaimNextBoundedExecution(ctx, "object-worker", time.Minute)
+	row, lease, err := repo.ClaimNextBoundedExecution(ctx, "object-worker", time.Minute, &BoundedCursor{}, allowFixtureClaim)
 	if err != nil || row == nil || lease == nil || row.ExecutionID != record.ExecutionID || lease.Attempt != 1 {
 		t.Fatal("exact authorization did not release pending execution", err)
 	}

@@ -112,7 +112,7 @@ func TestBoundedExecutionClaimUsesDatabaseLeaseAndRecoveryFailsClosed(t *testing
 		t.Fatalf("create pending execution: %v", err)
 	}
 
-	claimed, lease, err := repo.ClaimNextBoundedExecution(context.Background(), "transfer-bounded-worker-1", time.Minute)
+	claimed, lease, err := repo.ClaimNextBoundedExecution(context.Background(), "transfer-bounded-worker-1", time.Minute, &BoundedCursor{}, allowFixtureClaim)
 	if err != nil || claimed == nil || lease == nil {
 		t.Fatalf("ClaimNextBoundedExecution = %#v %#v, %v", claimed, lease, err)
 	}
@@ -235,7 +235,7 @@ func testBoundedClaimWaitsForFileGDBSourceAuthorization(t *testing.T, db *gorm.D
 	}
 	claim := func(want string) {
 		t.Helper()
-		row, lease, err := repo.ClaimNextBoundedExecution(ctx, "transfer-bounded-worker-1", time.Minute)
+		row, lease, err := repo.ClaimNextBoundedExecution(ctx, "transfer-bounded-worker-1", time.Minute, &BoundedCursor{}, allowFixtureClaim)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -305,7 +305,7 @@ func TestTargetOverrideExecutionExpiredLeaseFailsClosed(t *testing.T) {
 		t.Fatalf("create pending execution: %v", err)
 	}
 
-	claimed, lease, err := repo.ClaimNextBoundedExecution(context.Background(), "transfer-bounded-worker-1", time.Minute)
+	claimed, lease, err := repo.ClaimNextBoundedExecution(context.Background(), "transfer-bounded-worker-1", time.Minute, &BoundedCursor{}, allowFixtureClaim)
 	if err != nil || claimed == nil || lease == nil || lease.Attempt != 1 {
 		t.Fatalf("first claim execution=%#v lease=%#v error=%v", claimed, lease, err)
 	}
@@ -333,7 +333,7 @@ func TestTargetOverrideExecutionExpiredLeaseFailsClosed(t *testing.T) {
 		failed.ActorPrincipalID == nil || *failed.ActorPrincipalID != principalID {
 		t.Fatalf("failed execution = %#v", failed)
 	}
-	claimedAgain, leaseAgain, err := repo.ClaimNextBoundedExecution(context.Background(), "transfer-bounded-worker-2", time.Minute)
+	claimedAgain, leaseAgain, err := repo.ClaimNextBoundedExecution(context.Background(), "transfer-bounded-worker-2", time.Minute, &BoundedCursor{}, allowFixtureClaim)
 	if err != nil || claimedAgain != nil || leaseAgain != nil {
 		t.Fatalf("second claim execution=%#v lease=%#v error=%v", claimedAgain, leaseAgain, err)
 	}
@@ -761,4 +761,88 @@ func TestTaskPagesBreakTimeTiesByID(t *testing.T) {
 			}
 		}
 	}
+}
+
+func allowFixtureClaim(context.Context, *commonExecution.TaskExecution) (*time.Time, error) {
+	return nil, nil
+}
+
+func TestBoundedClaimChecksBeforeStartingAndSkipsUnavailable(t *testing.T) {
+	db := newTaskRepositoryTestDB(t)
+	repo := NewTaskRepository(db)
+	ctx := t.Context()
+	queue := func(id string) commonExecution.TaskExecution {
+		task := createTaskRepositoryTestTask(t, db, 7, id)
+		item := claimTestExecution(task, id)
+		item.ExecutionConfig = targetOverrideTaskRepositoryConfig()
+		if _, _, err := repo.ClaimExecution(ctx, task.ID, task.TenantID, &item, ""); err != nil {
+			t.Fatal(err)
+		}
+		return item
+	}
+	assertUnstarted := func(item commonExecution.TaskExecution, status string) {
+		t.Helper()
+		var row commonExecution.TaskExecution
+		if err := db.First(&row, item.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		var task models.TransferTask
+		if err := db.Where("last_execution_id=?", item.ExecutionID).Take(&task).Error; err != nil {
+			t.Fatal(err)
+		}
+		if row.Status != status || row.Attempt != 0 || row.StartedAt != nil || row.LeaseToken != nil || row.LeaseOwner != nil || row.LeaseExpiresAt != nil || task.LastExecutionStatus == nil || *task.LastExecutionStatus != status {
+			t.Fatalf("unexpected attempt or summary for %s", item.ExecutionID)
+		}
+		if status == "failed" && (row.CompletedAt == nil || row.ErrorDetails["code"] != commonClient.TransferClaimDeniedCode || task.Status != models.TaskStatusIdle) {
+			t.Fatal("revocation did not close the pending execution")
+		}
+	}
+	first := queue("temporary")
+	second := queue("denied")
+	third := queue("allowed")
+	var cursor BoundedCursor
+	offline := errors.New("unavailable")
+	check := func(ctx context.Context, item *commonExecution.TaskExecution) (*time.Time, error) {
+		assertUnstarted(*item, "pending")
+		switch item.ExecutionID {
+		case first.ExecutionID:
+			return nil, offline
+		case second.ExecutionID:
+			return nil, ErrBoundedClaimDenied
+		}
+		until := time.Now().Add(time.Minute)
+		return &until, nil
+	}
+	claim := func(check BoundedAdmission) (*commonExecution.TaskExecution, *commonExecution.Lease, error) {
+		return repo.ClaimNextBoundedExecution(ctx, "worker", time.Minute, &cursor, check)
+	}
+	if got, lease, err := claim(check); !errors.Is(err, offline) || got != nil || lease != nil {
+		t.Fatal("offline execution started", err)
+	}
+	assertUnstarted(first, "pending")
+	if got, lease, err := claim(check); err != nil || got != nil || lease != nil {
+		t.Fatal("denied execution started", err)
+	}
+	assertUnstarted(second, "failed")
+	if got, lease, err := claim(check); err != nil || got == nil || got.ExecutionID != third.ExecutionID || lease == nil {
+		t.Fatal("healthy entry blocked", err)
+	}
+	if got, lease, err := claim(func(context.Context, *commonExecution.TaskExecution) (*time.Time, error) {
+		past := time.Now().Add(-time.Minute)
+		return &past, nil
+	}); !errors.Is(err, commonAPI.ErrConflict) || got != nil || lease != nil {
+		t.Fatal("expired admission started", err)
+	}
+	assertUnstarted(first, "pending")
+	cursor = BoundedCursor{}
+	if got, lease, err := claim(func(ctx context.Context, item *commonExecution.TaskExecution) (*time.Time, error) {
+		if err := db.Model(&commonExecution.TaskExecution{}).Where("id=?", item.ID).UpdateColumn("actor_principal_id", int64(99)).Error; err != nil {
+			t.Fatal(err)
+		}
+		until := time.Now().Add(time.Minute)
+		return &until, nil
+	}); !errors.Is(err, commonAPI.ErrConflict) || got != nil || lease != nil {
+		t.Fatal("stale admission started", err)
+	}
+	assertUnstarted(first, "pending")
 }
