@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	commonAPI "github.com/addp/common/api"
+	"github.com/addp/common/authorization/authtest"
 	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/datatype"
 	commonPlugin "github.com/addp/common/engine/plugin"
@@ -26,11 +28,21 @@ import (
 )
 
 func TestRetryExecutionCreatesDurablePendingExecution(t *testing.T) {
-	ctx := context.Background()
+	ctx := transferTestUserOrigin()
 	db := newExecutionServiceTestDB(t)
 	task := createExecutionServiceTestTask(t, db)
 	oldExecution := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusFailed)
 	service := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
+
+	for _, invalid := range []context.Context{
+		t.Context(),
+		commonExecution.WithUserOrigin(t.Context(), authtest.NewTenantUserAuthContext("8", "9", nil)),
+		commonExecution.WithUserOrigin(t.Context(), authtest.NewTenantUserAuthContext("7", "10", nil)),
+	} {
+		if _, err := service.RetryExecution(invalid, uint(oldExecution.ID), task.TenantID, 9); !errors.Is(err, commonAPI.ErrForbidden) {
+			t.Fatalf("retry without matching user origin: %v", err)
+		}
+	}
 
 	newExecution, err := service.RetryExecution(ctx, uint(oldExecution.ID), uint(task.TenantID), 9)
 	if err != nil {
@@ -53,6 +65,10 @@ func TestRetryExecutionCreatesDurablePendingExecution(t *testing.T) {
 	}
 	if storedExecution.Status != commonExecution.ExecutionStatusPending || storedExecution.TriggerType != commonExecution.TriggerTypeManual {
 		t.Fatalf("new execution status=%s trigger=%s, want pending manual", storedExecution.Status, storedExecution.TriggerType)
+	}
+	if storedExecution.ActorPrincipalID == nil || *storedExecution.ActorPrincipalID != 9 ||
+		storedExecution.ActorTenantMembershipID == nil || storedExecution.IssuedAuthorizationVersion == nil {
+		t.Fatal("retry did not capture the current user origin")
 	}
 	if storedExecution.StartedAt != nil {
 		t.Fatalf("pending retry started_at = %v, want nil", storedExecution.StartedAt)
@@ -127,7 +143,7 @@ func TestProgressEventsRequireCurrentLeaseAndDoNotStoreText(t *testing.T) {
 }
 
 func TestRetryExecutionDoesNotCarryCheckpointState(t *testing.T) {
-	ctx := context.Background()
+	ctx := transferTestUserOrigin()
 	db := newExecutionServiceTestDB(t)
 	task := createExecutionServiceTestTask(t, db)
 	oldExecution := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusFailed)
@@ -620,6 +636,84 @@ func bindExecutionServiceTestLease(t *testing.T, db *gorm.DB, service *Execution
 		t.Fatalf("save execution lease: %v", err)
 	}
 	service.BindBoundedLease(uint(execution.ID), commonExecution.Lease{ExecutionID: execution.ExecutionID, TenantID: execution.TenantID, Attempt: 1, Token: token, Owner: owner})
+}
+
+func TestWatermarkConfirmationAfterCancellation(t *testing.T) {
+	for _, scenario := range []string{"committed", "replaced lease", "stale fence", "stale version", "checkpoint failure"} {
+		t.Run(scenario, func(t *testing.T) {
+			db := newExecutionServiceTestDB(t)
+			if err := db.Exec(`CREATE TABLE transfer.sync_states (
+				id INTEGER PRIMARY KEY, task_id INTEGER, position JSON, state_version INTEGER,
+				fencing_token INTEGER, updated_execution_id TEXT, position_committed_at DATETIME, created_at DATETIME, updated_at DATETIME
+			)`).Error; err != nil {
+				t.Fatal(err)
+			}
+			task := createExecutionServiceTestTask(t, db)
+			item := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
+			state := models.SyncState{ID: 5, TaskID: task.ID, FencingToken: 3}
+			if err := db.Select("ID", "TaskID", "FencingToken", "StateVersion").Create(&state).Error; err != nil {
+				t.Fatal(err)
+			}
+			item.Metadata = models.JSONMap{"sync_state_id": state.ID, "fencing_token": state.FencingToken, "other": "kept"}
+			service := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
+			bindExecutionServiceTestLease(t, db, service, &item)
+			id := uint(item.ID)
+			lease, _ := service.executionLease(t.Context(), id)
+			service.UnbindBoundedLease(id)
+			ctx, cancel := context.WithCancel(commonExecution.ContextWithLease(t.Context(), lease))
+			defer cancel()
+			confirm := func(n int64) error {
+				return service.confirmWatermarkBatch(ctx, id, &state, &commonPlugin.WatermarkCursor{Values: []string{fmt.Sprint(n)}}, n, n)
+			}
+			if err := confirm(1); err != nil {
+				t.Fatal(err)
+			}
+			switch scenario {
+			case "replaced lease":
+				if err := db.Model(&item).Update("attempt", 2).Error; err != nil {
+					t.Fatal(err)
+				}
+			case "stale fence":
+				if err := db.Model(&models.SyncState{}).Where("id = ?", state.ID).Update("fencing_token", 4).Error; err != nil {
+					t.Fatal(err)
+				}
+			case "stale version":
+				state.StateVersion = 0
+			case "checkpoint failure":
+				if err := db.Exec(`CREATE TRIGGER common.reject_checkpoint BEFORE UPDATE OF metadata ON task_executions
+					BEGIN SELECT RAISE(ABORT, 'checkpoint failure'); END`).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			cancel()
+			err := confirm(2)
+			want := uint64(1)
+			if scenario == "committed" {
+				want = 2
+			}
+			if (err == nil) != (want == 2) {
+				t.Fatalf("confirmation error = %v", err)
+			}
+			stored, err := repository.NewSyncStateRepository(db).GetByID(t.Context(), state.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cursor, err := watermarkCursorFromPosition(stored.Position)
+			if err != nil || cursor == nil || len(cursor.Values) != 1 || cursor.Values[0] != fmt.Sprint(want) || stored.StateVersion != want || stored.UpdatedExecutionID != item.ExecutionID {
+				t.Fatalf("unexpected sync state %+v, err=%v", stored, err)
+			}
+			var run commonExecution.TaskExecution
+			if err := db.First(&run, item.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			checkpoint, _ := run.Metadata["checkpoint_state"].(map[string]interface{})
+			if run.Metadata["other"] != "kept" || metadataUint64(run.Metadata, "checkpoint_offset") != want ||
+				metadataUint64(checkpoint, "state_version") != want || checkpoint["target_committed"] != true ||
+				run.RecordsWritten == nil || *run.RecordsWritten != int64(want) {
+				t.Fatalf("unexpected execution checkpoint %+v", run.Metadata)
+			}
+		})
+	}
 }
 
 func TestFinishExecutionCommitsFactsOnlyWithCurrentLease(t *testing.T) {

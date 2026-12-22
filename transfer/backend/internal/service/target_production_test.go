@@ -131,7 +131,7 @@ func TestProductionEvidenceSurvivesUpdatesAndRetry(t *testing.T) {
 	if execution.Observe(&original).Metadata[models.TargetProductionMetadataKey] != nil {
 		t.Fatal("observation exposes private receipt")
 	}
-	retry, err := svc.RetryExecution(t.Context(), uint(item.ID), uint(item.TenantID), 9)
+	retry, err := svc.RetryExecution(transferTestUserOrigin(), uint(item.ID), uint(item.TenantID), 9)
 	if err != nil {
 		t.Fatal(err)
 	}
