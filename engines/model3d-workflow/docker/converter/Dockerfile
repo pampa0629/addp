@@ -51,10 +51,11 @@ COPY engines/model3d-workflow/docker/converter/Cargo.lock /src/3dtiles/Cargo.loc
 WORKDIR /src/3dtiles
 ENV CARGO_TERM_COLOR=always
 ENV VCPKG_HAS_BEEN_INSTALLED=1
+COPY engines/model3d-workflow/docker/converter/prepare-freetype.sh /tmp/prepare-freetype.sh
 RUN --mount=type=cache,target=/root/.cache/vcpkg \
     --mount=type=cache,target=/opt/vcpkg/downloads \
     --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo build --locked --release -vv
+    sh /tmp/prepare-freetype.sh && cargo build --locked --release -vv
 
 COPY engines/model3d-workflow/docker/converter/tests/osgb_compression_smoke.cpp /tmp/osgb_compression_smoke.cpp
 RUN set -eu; \
