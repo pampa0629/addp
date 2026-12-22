@@ -17,6 +17,10 @@ def image_reference(image, *, max_pixels=16_777_216):
             or tags.get(274, 1) != 1 or 34264 in tags or 42113 in tags
             or max(image.size) > 8192 or image.width * image.height > max_pixels):
         raise ValueError("Expected a north-up 8-bit RGB GeoTIFF without NoData")
+    return geotiff_reference(tags)
+
+
+def geotiff_reference(tags):
     directory = tags.get(34735, ())
     if (len(directory) < 4 or directory[:2] != (1, 1) or len(directory) != 4 + 4 * directory[3]):
         raise ValueError("Missing or invalid GeoTIFF keys")

@@ -25,6 +25,7 @@ import scene_polygons
 import vehicle_model
 import tree_model
 import road_model
+import terrain_model
 from exchange_model import validate_source
 from fbx_model import stage_fbx_source
 from gltf_model import validate_source as validate_gltf_source, has_used_textures, prepare_converter_source
@@ -57,6 +58,17 @@ BLENDER_ENV = "MODEL3D_BLENDER_BIN"
 MAX_ADDON_ENV = "MODEL3D_MAX_ADDON_PATH"
 TILE_EXTENSIONS = {".b3dm", ".i3dm", ".pnts", ".cmpt", ".glb", ".gltf"}
 TILESET_REF = "tileset.json"
+
+
+_TWO_FILE_MODELS = {
+    "building_texture": ("image", "tiff", building_texture.texture_scene),
+    "scene_compose": ("layer", "glb", scene_compose.compose),
+    "building_roof_reconstruct": ("roof", "geojson", building_roof.reconstruct),
+    "terrain_model": ("dtm", "tiff", terrain_model.build_scene),
+    "building_ground": ("terrain", "glb", terrain_model.ground_buildings),
+    "road_drape": ("terrain", "glb", terrain_model.drape_roads),
+    "tree_ground": ("terrain", "glb", terrain_model.ground_trees),
+}
 
 
 class ConverterError(Exception):
@@ -458,6 +470,31 @@ def list_operators(language: str = "zh-cn") -> list[dict[str, Any]]:
         "output_ports": [{"name": "result", "type": "object", "is_default": True,
                           "description": tr("重建 GLB 发布结果、拟合及保留数量。", "Published GLB and reconstructed and retained building counts.")}],
     })
+    for name, title, category, description in [
+        ("terrain_model", tr("航片地形建模", "Textured terrain"), tr("场景", "Scenes"),
+         tr("用同投影的地面高程生成起伏航片底图。", "Fit an aerial GLB to a ground elevation raster in the same UTM projection.")),
+        ("building_ground", tr("建筑贴地", "Ground buildings"), tr("建筑", "Buildings"),
+         tr("延伸基脚至地形以下，保留拟合屋面高程。", "Extend foundations below terrain while preserving fitted roof elevations.")),
+        ("road_drape", tr("道路贴地", "Drape roads"), tr("道路", "Roads"),
+         tr("沿地形裁切道路实体的顶面并贴上航片纹理。", "Clip road tops to terrain faces and map the aerial texture.")),
+        ("tree_ground", tr("树木贴地", "Ground trees"), tr("树木", "Trees"),
+         tr("按树干底部地形高程竖直安放树木。", "Place upright trees by sampling terrain beneath their trunks.")),
+    ]:
+        port = _TWO_FILE_MODELS[name][0]
+        secondary = (tr("地面高程 GeoTIFF 只读访问计划。", "Read-only DTM GeoTIFF plan.") if port == "dtm"
+                     else tr("独立地形 GLB 只读访问计划。", "Read-only standalone terrain GLB plan."))
+        operators.append({
+            "id": name, "name": name, "engine_type": ENGINE_TYPE, "display_name": title,
+            "category": group, "category_path": [group, category], "description": description,
+            "execution_modes": ["workflow"], "effects": ["read", "write"],
+            "parameters": [
+                {"name": "access_plan", "type": "object", "required": True,
+                 "description": tr("输入 GLB 和新建 GLB 的访问计划。", "Access plan for the input GLB and a new GLB.")},
+                {"name": port + "_access_plan", "type": "object", "required": True, "description": secondary},
+            ],
+            "output_ports": [{"name": "result", "type": "object", "is_default": True,
+                              "description": tr("发布结果和地形定位信息。", "Published GLB and terrain reference.")}],
+        })
     operators.append({
         "id": "aerial_model", "name": "aerial_model",
         "display_name": tr("影像平面底图", "Aerial ground plane"), "engine_type": ENGINE_TYPE,
@@ -566,7 +603,9 @@ def invoke_operator(
 ) -> dict[str, Any]:
     if get_operator(name) is None:
         raise ConverterError("OPERATOR_NOT_FOUND", f"Operator not found: {name}", http_status=404)
-    if name in {"aerial_model", "building_extrude", "building_texture", "building_facade", "building_roof_reconstruct", "tree_model", "road_model", "vehicle_model", "scene_compose"}:
+    if name in _TWO_FILE_MODELS or name in {
+        "aerial_model", "building_extrude", "building_facade", "tree_model", "road_model", "vehicle_model"
+    }:
         return _scene_glb(params, name)
     if name == "glb_to_html":
         return _glb_to_html(params)
@@ -637,12 +676,8 @@ def _scene_glb(params: dict[str, Any], operator: str) -> dict[str, Any]:
         elif operator == "building_facade":
             model = stage_source_file(plan, work, max_bytes=building_texture.MAX_BYTES)
             doc, binary, facts = building_facade.facade_scene(model, params.get("options", {}))
-        elif operator in {"building_texture", "scene_compose", "building_roof_reconstruct"}:
-            port, fmt, build = {
-                "building_texture": ("image", "tiff", building_texture.texture_scene),
-                "scene_compose": ("layer", "glb", scene_compose.compose),
-                "building_roof_reconstruct": ("roof", "geojson", building_roof.reconstruct),
-            }[operator]
+        elif operator in _TWO_FILE_MODELS:
+            port, fmt, build = _TWO_FILE_MODELS[operator]
             other = require_source_plan({"access_plan": params.get(port + "_access_plan")})
             if (other["source"]["kind"] != "file" or plan_source_format(other) != fmt
                     or other["source"].get("related_files")):

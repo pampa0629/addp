@@ -338,6 +338,10 @@ type modelLayerInput struct {
 }
 
 var modelLayerInputs = map[string]modelLayerInput{
+	"terrain_model":             {"dtm", "tiff", developi18n.MsgDTMLabel, developi18n.MsgDTMDescription},
+	"building_ground":           {"terrain", "glb", developi18n.MsgTerrainLabel, developi18n.MsgTerrainDescription},
+	"road_drape":                {"terrain", "glb", developi18n.MsgTerrainLabel, developi18n.MsgTerrainDescription},
+	"tree_ground":               {"terrain", "glb", developi18n.MsgTerrainLabel, developi18n.MsgTerrainDescription},
 	"building_roof_reconstruct": {"roof", "geojson", developi18n.MsgRoofDataLabel, developi18n.MsgRoofDataDescription},
 	"building_texture":          {"image", "tiff", developi18n.MsgBuildingImageLabel, developi18n.MsgBuildingImageDescription},
 	"scene_compose":             {"layer", "glb", developi18n.MsgSceneLayerLabel, developi18n.MsgSceneLayerDescription},
@@ -365,6 +369,10 @@ func model3DWorkflowAdapterSpecs() map[string]workflowOperatorAdapterSpec {
 		"tree_model":                treeModelAdapter(),
 		"road_model":                roadModelAdapter(),
 		"vehicle_model":             vehicleModelAdapter(),
+		"terrain_model":             twoFileModelAdapter("terrain_model"),
+		"building_ground":           twoFileModelAdapter("building_ground"),
+		"road_drape":                twoFileModelAdapter("road_drape"),
+		"tree_ground":               twoFileModelAdapter("tree_ground"),
 		"building_roof_reconstruct": twoFileModelAdapter("building_roof_reconstruct"),
 		"building_texture":          twoFileModelAdapter("building_texture"),
 		"scene_compose":             twoFileModelAdapter("scene_compose"),
