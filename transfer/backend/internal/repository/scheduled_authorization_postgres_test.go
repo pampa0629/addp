@@ -43,7 +43,7 @@ func TestIntegrationPostgresScheduledAuthorizationClaim(t *testing.T) {
 	t.Run("startup_backfill_preserves_newer_schedule", func(t *testing.T) {
 		exerciseScheduleStartupBackfill(t, db)
 	})
-	for _, scenario := range []string{"concurrent", "changed_definition", "changed_actor"} {
+	for _, scenario := range []string{"concurrent", "changed_definition", "changed_actor", "reauthorized", "revoked"} {
 		t.Run(scenario, func(t *testing.T) {
 			due := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 			task := models.TransferTask{TenantID: 999999, Name: "schedule-" + uuid.NewString(), TaskType: "sync", Config: models.JSONMap{"runtime": map[string]interface{}{"boundary": "bounded"}, "load": map[string]interface{}{"mode": "snapshot"}}, Schedule: "0 */5 * * * *", Enabled: true, NextRunAt: &due, Status: models.TaskStatusIdle}
@@ -54,7 +54,7 @@ func TestIntegrationPostgresScheduledAuthorizationClaim(t *testing.T) {
 				_ = db.Where("module=? AND source_task_id=?", "transfer", fmt.Sprint(task.ID)).Delete(&commonExecution.TaskExecution{}).Error
 				_ = db.Unscoped().Delete(&models.TransferTask{}, task.ID).Error
 			})
-			hash := authorizeScheduledRepositoryTask(t, db, &task)
+			authorizeScheduledRepositoryTask(t, db, &task)
 			if scenario == "changed_definition" {
 				if err := db.Model(&task).Update("auto_scan_metadata", true).Error; err != nil {
 					t.Fatal(err)
@@ -65,11 +65,29 @@ func TestIntegrationPostgresScheduledAuthorizationClaim(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if scenario == "reauthorized" || scenario == "revoked" {
+				if scenario == "reauthorized" {
+					if err := db.Model(&models.TransferTask{}).Where("id=?", task.ID).Update("authorized_at", task.AuthorizedAt.Add(time.Second)).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+				err := NewTaskRepository(db).StopRevokedSchedule(context.Background(), &task, time.Now())
+				if (err != nil) != (scenario == "reauthorized") {
+					t.Fatalf("revoke: %v", err)
+				}
+				var current models.TransferTask
+				if err := db.First(&current, task.ID).Error; err != nil {
+					t.Fatal(err)
+				}
+				if current.Enabled != (scenario == "reauthorized") || (current.AuthorizationSubjectID != nil) != current.Enabled || !current.NextRunAt.Equal(due) {
+					t.Fatal("revocation changed the wrong schedule")
+				}
+			}
 			claim := func() (bool, error) {
 				record := claimTestExecution(task, uuid.NewString())
 				record.TriggerType = "scheduled"
 				next := time.Now().UTC().Add(time.Hour)
-				claimed, _, err := NewTaskRepository(db).ClaimDueScheduledExecution(context.Background(), task.ID, task.Schedule, hash, time.Now(), &next, &record, "")
+				claimed, _, err := NewTaskRepository(db).ClaimDueScheduledExecution(context.Background(), &task, *task.AuthorizationVersion, time.Now(), &next, &record, "")
 				return claimed != nil, err
 			}
 			if scenario == "concurrent" {
@@ -98,6 +116,10 @@ func TestIntegrationPostgresScheduledAuthorizationClaim(t *testing.T) {
 				}
 				if winners != 1 {
 					t.Fatalf("claim winners=%d", winners)
+				}
+			} else if scenario == "revoked" {
+				if ok, err := claim(); ok || err != nil {
+					t.Fatalf("revoked schedule claimed: %v %v", ok, err)
 				}
 			} else {
 				if _, err := claim(); err == nil {

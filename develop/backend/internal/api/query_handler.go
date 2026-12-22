@@ -36,7 +36,8 @@ type QueryHandler struct {
 // @Produce json
 // @Param body body models.QueryPreflightRequest true "查询预检请求 | Query preflight request"
 // @Success 200 {object} models.QueryPreflightResponse "预检结果 | Preflight result"
-// @Failure 400 {object} models.ErrorResponse "查询语句无效 | Invalid query"
+// @Failure 400 {object} models.ErrorResponse "查询无效或联邦来源别名不匹配 (source_reference_unavailable) | Invalid query or unavailable federated SQL alias (source_reference_unavailable)"
+// @Failure 422 {object} models.ErrorResponse "Iceberg 不支持多个来源 | Multiple sources are unsupported for Iceberg"
 // @Failure 401 {object} models.ErrorResponse "需要登录 | Authentication required"
 // @Failure 503 {object} models.ErrorResponse "查询分析服务不可用 | Query analysis unavailable"
 // @x-addp-auth-mode "permission"
@@ -72,6 +73,9 @@ func (h *QueryHandler) PreflightQuery(c *gin.Context) {
 		req.Parameters, req.QueryParameters, service.SQLExecutionEffect(analysis.Effect) == service.SQLExecutionEffectRead,
 	)
 	if err != nil {
+		if writeSourceReferenceError(c, err) || writeIcebergQueryError(c, err) {
+			return
+		}
 		c.JSON(http.StatusServiceUnavailable, gin.H{
 			"error": commoni18n.T(c, developi18n.MsgQueryAnalysisUnavailable), "error_code": "query_analysis_unavailable",
 		})
@@ -385,6 +389,14 @@ func (h *QueryHandler) writeConnectionTestError(c *gin.Context, err error) {
 	})
 }
 
+func writeSourceReferenceError(c *gin.Context, err error) bool {
+	if plugin.QueryErrorCodeOf(err) != plugin.QueryErrorCodeSourceReferenceUnavailable {
+		return false
+	}
+	c.JSON(http.StatusBadRequest, models.ErrorResponse{Error: commoni18n.T(c, developi18n.MsgQuerySourceReferenceUnavailable), ErrorCode: string(plugin.QueryErrorCodeSourceReferenceUnavailable)})
+	return true
+}
+
 func writeIcebergQueryError(c *gin.Context, err error) bool {
 	code := plugin.QueryErrorCodeOf(err)
 	var key string
@@ -428,13 +440,10 @@ func (h *QueryHandler) writeSQLExecutionError(c *gin.Context, err error) {
 		c.JSON(http.StatusConflict, gin.H{"error": commoni18n.T(c, developi18n.MsgTrinoSourceBindingStale), "error_code": commonClient.TrinoSourceBindingStaleCode})
 		return
 	}
-	if writeTrinoQueryError(c, err) || writeIcebergQueryError(c, err) {
+	if writeSourceReferenceError(c, err) || writeTrinoQueryError(c, err) || writeIcebergQueryError(c, err) {
 		return
 	}
 	switch plugin.QueryErrorCodeOf(err) {
-	case plugin.QueryErrorCodeSourceReferenceUnavailable:
-		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, developi18n.MsgQuerySourceReferenceUnavailable), "error_code": plugin.QueryErrorCodeSourceReferenceUnavailable})
-		return
 	case plugin.QueryErrorCodePreparationTimeout:
 		c.JSON(http.StatusGatewayTimeout, gin.H{"error": commoni18n.T(c, developi18n.MsgQueryPreparationTimeout), "error_code": plugin.QueryErrorCodePreparationTimeout})
 		return

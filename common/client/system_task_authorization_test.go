@@ -50,3 +50,17 @@ func TestTaskAuthorizationNeverFollowsCredentialRedirects(t *testing.T) {
 		}
 	}
 }
+
+type deniedScheduleToken struct{ staticSystemServiceTokenSource }
+
+func (deniedScheduleToken) Token(context.Context, uint) (string, error) {
+	return "", &SystemAPIError{Method: http.MethodPost, Path: "/oauth/token", StatusCode: 403, ErrorCode: "task_authorization_revoked"}
+}
+
+func TestScheduleMachineTokenFailureCannotDisableUserSchedule(t *testing.T) {
+	c := NewSystemServiceClient("http://127.0.0.1", deniedScheduleToken{}, http.DefaultClient).WithTenantID(7)
+	_, err := c.ResolveTaskAuthorizationSubject(context.Background(), "81", TaskAuthorizationSubjectRequest{OwnerModule: "transfer"})
+	if status, ok := SystemAPIStatusCode(err); !ok || status != 403 || err == ErrTaskAuthorizationRevoked {
+		t.Fatalf("machine error classified as user revocation: %v", err)
+	}
+}

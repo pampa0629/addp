@@ -79,6 +79,8 @@ Push 按 `before...sha`。GitHub PR 验证合成树时，以本次合成提交�
 
 Manager Hosted Infra MinIO 缓存只接受精确命中。缓存键绑定 Linux amd64、缓存脚本、解析后的 MinIO 镜像、Compose 构建定义、Dockerfile、专用 ignore 文件以及被放行源码的 Git 跟踪文件和执行权限。新 Runner 必须热验 Compose 构建、Dockerfile RUN 和 Server/mc 二进制摘要。缺热验、归档损坏或构建失败均阻断，部署前删除转移归档。
 
+Execution 的本地 Trace 测试只调用 Trace 登记校验时，Manager 登记函数中列出的 ORC、Avro、Feather 和分隔文本场景单测由 Platform 验证。直接读取这些文件、执行登记脚本、其他调用者导入登记脚本或 Trace 新增校验调用时，仍按实际依赖选中。TIFF 授权测试继续由 Execution 直接覆盖。
+
 Execution 引用 Online 分派器时，`compose-public-origin` 的 Hosted 命令声明不代表执行该观察器。独立读取、导入或直接执行观察器仍触发 Execution。Platform 通过 `test-online-runner` 保留公开入口登记和 `test-protection-deployment-runner`，Hosted 场景沿原入口执行。
 
 固定 Redis HTTP 夹具、Notebook 存储编排及其 Go 探针、Online 全量登记由 Platform consistency 的 `make test-online-runner` 执行一次。它们的源码、测试和构建输入仍走 PR／push 的完整平台检查，定时和手工运行也执行。独立 Execution online 作业继续检查 Graph/Cleanup 与相关观察器和分发，使用同一 Make 入口与 10 分钟预算。全量计划先检查语法，再在同一 Runner 内并行执行独立的本地 Trace 测试（含 Develop 导航只读校验）和其余检查。两路均须成功，原目标中的栅格权限父测试及末尾安全检查保留。专项计划或依赖关系无法确认时沿用单次 Make 调用。在有比较基线的 PR、主线推送和定时检查中，`manager/docs/` 下的 Markdown 仅在该入口或其依赖实际读取时触发此作业。其他变更文件独立判断。两个作业分别报告实际结论。任一受影响作业失败或取消时，沿该作业继续核验。
@@ -179,7 +181,7 @@ Job 输出一行 `ADDP_CI_GATE_RESULT ` JSON，记录 workflow、事件、workfl
 
 Workbench 顶层 `CLAUDE.md` 不因目录归属启动实库，显式登记和混合代码仍按实际输入验证。Catalog 两个搜索引擎的内部命中解码和候选批量常量不触发前端登记或前端矩阵。前端直接读取、响应契约和访问控制变化保留验证，Go、搜索实库、数据库和镜像独立选择。
 
-PR、主线推送与本地 `make test-changed` 对仅修改已有模块选路单测、Manager PostgreSQL 模拟测试及已核对的 Online 独立测试文件按消费者取并集。文件与命令由 `scripts/test/platform_test_scope.py` 登记。保留空白、Python 登记、镜像脚本语法与构建登记。模块选路单测保留前端登记，Manager 保留模拟测试、T2 登记和独立实库选路。Online 共用一次登记与分发器测试，按改动执行 Elasticsearch、Meta 扫描、Orchestrator、OceanBase 或 TiDB 的原有确定性目标。Execution 作业命中这些 Online 测试时沿 Make 依赖保留所有消费者，无法覆盖全部输入时执行完整入口。文件增删、共享夹具、未知路径、混合业务改动、定时、手工及缺少基线时沿用原规则。专项失败直接阻断当前检查，不作为完整平台或 Hosted 验收证据。
+PR、主线推送与本地 `make test-changed` 对仅修改已有模块选路单测、Manager PostgreSQL 模拟测试及已核对的 Online 独立测试文件按消费者取并集。文件与命令由 `scripts/test/platform_test_scope.py` 登记。保留空白、Python 登记、镜像脚本语法与构建登记。模块选路单测保留前端登记，Manager 保留模拟测试、T2 登记和独立实库选路。Online 共用一次登记与分发器测试，按改动执行 Elasticsearch、Meta 扫描、Orchestrator、OceanBase 或 TiDB 的原有确定性目标。仅改 Manager 的 ORC、Avro、Feather 或分隔文本场景单测时，保留 Manager 语法检查和原有四文件测试组。Avro 仅在同一故障测试内按编码器和编解码格式复用不可变源字节，每个场景独立生成元数据和任务并验证清理。成功场景、重复编码校验及真实运行保持独立。专项计划脚本与已登记的独立单测或 Manager NFS 模拟测试同改时，保留完整平台正文，Online 在控制脚本原有目标上追加对应模块的完整测试入口。Execution 作业命中这些 Online 测试时沿 Make 依赖保留所有消费者，无法覆盖全部输入时执行完整入口。文件增删、共享夹具、未知路径、混合业务改动、定时、手工及缺少基线时沿用原规则。专项失败直接阻断当前检查，不作为完整平台或 Hosted 验收证据。
 
 - Platform 复用 Go 全仓与产品构建的选路作业，同时选择 System、Develop、Transfer 的 Go T1 和 Connect CDC 鉴权作业，随后并行运行选中的门禁。三个 Go 作业沿用各自的 Owner 和共享输入。Connect 实库门禁在 PR 和主线 push 中按相同路径检查 Connect 构建上下文、凭据准备、System 与 Transfer 后台、Common 和门禁自身输入。根 Makefile 的改动能定位到独立测试目标时，只按 `test-transfer-connect-management` 及其依赖判断该文件的影响。共享设置、无法定位的改动和其他直接输入仍触发实库验证。工作流输入诊断与执行失败诊断的四个专用源码及测试文件仍由 Go 工作区和模块门禁验证。只有工作流中的 Connect 作业和上游输入均未变时，才排除该工作流路径。仅改独立 Runtime、Go workspace 或平台检查分支时，Connect 仍核对差异读取和 PR 基线逻辑，混合改动继续按其余输入选择。主线 push 比较推送前后两端的完整差异，不只检查最后一次提交。推送前提交缺失、全零或不属于当前提交的祖先时保留完整 Connect 验证，差异解析失败须显式报错。定时和手工事件仍执行完整 Connect 验证。
 - 前端矩阵和 Runtime 仅在根 Makefile 有变更时调用测试目标解析器。仅调整该解析器的函数体或其专用正则时，由选路测试验证。混合改动继续按实际文件和当前 Make 目标依赖选择，共享设置或无法确定影响范围的 Makefile 改动保留完整检查。

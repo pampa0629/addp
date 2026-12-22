@@ -71,21 +71,21 @@ func TestClaimDueScheduledTaskAdvancesNextRunAt(t *testing.T) {
 		t.Fatalf("update task: %v", err)
 	}
 
-	ids, err := repo.ListDueScheduledTaskIDs(context.Background(), time.Now(), 100)
+	ids, err := repo.ListDueSchedules(context.Background(), time.Now(), nil, 100)
 	if err != nil {
-		t.Fatalf("ListDueScheduledTaskIDs() error = %v", err)
+		t.Fatalf("ListDueSchedules() error = %v", err)
 	}
-	if len(ids) != 1 || ids[0] != task.ID {
+	if len(ids) != 1 || ids[0].ID != task.ID {
 		t.Fatalf("due ids = %#v, want [%d]", ids, task.ID)
 	}
 
 	task.Schedule = "0 */5 * * * *"
 	task.NextRunAt = &dueAt
 	task.Enabled = true
-	hash := authorizeScheduledRepositoryTask(t, db, &task)
+	authorizeScheduledRepositoryTask(t, db, &task)
 	execution := claimTestExecution(task, "scheduled-claim")
 	execution.TriggerType = commonExecution.TriggerTypeScheduled
-	claimed, _, err := repo.ClaimDueScheduledExecution(context.Background(), task.ID, "0 */5 * * * *", hash, time.Now(), &nextRunAt, &execution, "")
+	claimed, _, err := repo.ClaimDueScheduledExecution(context.Background(), &task, *task.AuthorizationVersion, time.Now(), &nextRunAt, &execution, "")
 	if err != nil {
 		t.Fatalf("ClaimDueScheduledTask() error = %v", err)
 	}
@@ -671,10 +671,10 @@ func createTaskRepositoryTestExecution(t *testing.T, db *gorm.DB, task models.Tr
 	}
 }
 
-func authorizeScheduledRepositoryTask(t *testing.T, db *gorm.DB, task *models.TransferTask) string {
+func authorizeScheduledRepositoryTask(t *testing.T, db *gorm.DB, task *models.TransferTask) {
 	t.Helper()
 	id, principal, membership, version := int64(81), int64(9), int64(19), int64(1)
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	hash, err := task.DefinitionAuthorizationHash()
 	if err != nil {
 		t.Fatal(err)
@@ -688,7 +688,6 @@ func authorizeScheduledRepositoryTask(t *testing.T, db *gorm.DB, task *models.Tr
 	if err := db.Save(task).Error; err != nil {
 		t.Fatal(err)
 	}
-	return hash
 }
 
 func TestScheduledClaimRejectsMissingChangedOrMismatchedOrigin(t *testing.T) {
@@ -700,14 +699,14 @@ func TestScheduledClaimRejectsMissingChangedOrMismatchedOrigin(t *testing.T) {
 			task.Schedule = "0 */5 * * * *"
 			task.Enabled = true
 			task.NextRunAt = &due
-			hash := authorizeScheduledRepositoryTask(t, db, &task)
+			authorizeScheduledRepositoryTask(t, db, &task)
 			execution := claimTestExecution(task, "scheduled-"+change)
 			execution.TriggerType = commonExecution.TriggerTypeScheduled
 			switch change {
 			case "missing":
 				db.Model(&task).Update("authorization_subject_id", nil)
 			case "definition":
-				hash = "stale"
+				*task.AuthorizationDefinitionHash = "stale"
 			case "actor":
 				*execution.ActorPrincipalID = 42
 			case "membership":
@@ -720,7 +719,7 @@ func TestScheduledClaimRejectsMissingChangedOrMismatchedOrigin(t *testing.T) {
 				db.Model(&task).Update("auto_scan_metadata", !task.AutoScanMetadata)
 			}
 			next := time.Now().Add(time.Hour)
-			if _, _, err := NewTaskRepository(db).ClaimDueScheduledExecution(context.Background(), task.ID, task.Schedule, hash, time.Now(), &next, &execution, ""); err == nil {
+			if _, _, err := NewTaskRepository(db).ClaimDueScheduledExecution(context.Background(), &task, *task.AuthorizationVersion, time.Now(), &next, &execution, ""); err == nil {
 				t.Fatal("unauthorized scheduled execution was created")
 			}
 			var count int64

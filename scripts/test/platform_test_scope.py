@@ -8,6 +8,9 @@ import subprocess
 K3S_WATCH = {"scripts/prod/k3s-lima-watch.py", "scripts/test/k3s-lima-watch_test.py", "scripts/prod/k3s-release.md"}
 MODULE_TEST = "scripts/ci/select-module-gate_test.py"
 MANAGER_TEST = "scripts/test/manager-postgres-gate_test.py"
+# Keep the exact grouped unittest invocation from test-manager-online-runner.
+MANAGER_TABLE_TESTS = tuple(f"scripts/test/manager-{fmt}-online_test.py"
+                            for fmt in ("orc", "avro", "feather", "delimited"))
 # Only isolated Python/shell owners. Shared test helpers, e.g. the HDFS
 # container fixture imported by several other suites, stay on the full path.
 ONLINE_TESTS = {
@@ -30,7 +33,8 @@ ONLINE_OWNERS = {f"scripts/test/{name}_test.py": target
 def plan(repository: Path, files: list[str], base: str, head: str | None = None) -> list[tuple[str, ...]]:
     """Return only fixed commands. An empty plan leaves the original gates intact."""
     paths = set(files)
-    if not paths or not (paths <= K3S_WATCH or paths <= ONLINE_OWNERS.keys() | {MODULE_TEST, MANAGER_TEST}):
+    isolated = ONLINE_OWNERS.keys() | {MODULE_TEST, MANAGER_TEST, *MANAGER_TABLE_TESTS}
+    if not paths or not (paths <= K3S_WATCH or paths <= isolated):
         return []
     if not base or subprocess.check_output(
         ["git", "diff", "--summary", "--no-renames", base, *([head] if head else []), "--"], cwd=repository,
@@ -53,8 +57,12 @@ def plan(repository: Path, files: list[str], base: str, head: str | None = None)
         commands.extend([("python3", MANAGER_TEST),
                          ("python3", "scripts/ci/check-t2-ci-registration.py", "--repository", ".")])
     targets = sorted({ONLINE_OWNERS[path] for path in paths & ONLINE_OWNERS.keys()})
-    if targets:
-        commands.append(("make", "-j1", "test-online-registration-unit", "test-online-dispatcher-unit", *targets))
+    tables = paths.intersection(MANAGER_TABLE_TESTS)
+    if tables or targets:
+        syntax = ("test-manager-online-syntax",) if tables else ()
+        commands.append(("make", "-j1", *syntax, "test-online-registration-unit", "test-online-dispatcher-unit", *targets))
+    if tables:
+        commands.append(("python3", "-m", "unittest", *MANAGER_TABLE_TESTS))
     return commands
 
 

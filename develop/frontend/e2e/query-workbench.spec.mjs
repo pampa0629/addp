@@ -734,7 +734,7 @@ test('loads only current Trino source trees while switching targets and refreshi
   await installMockBackend(page, { resultKind: 'table', engines: [trino, DUCKDB_RUNTIME], metaEngines: [pg, mysql] })
   await page.route(url => url.pathname === '/api/v1/develop/source-engines', async route => {
     const target = new URL(route.request().url()).searchParams.get('target_engine_id')
-    if (target !== String(trino.id)) return fulfillJSON(route, [pg])
+    if (target !== String(trino.id)) return fulfillJSON(route, [{ ...pg, catalog_name: 'PostgreSQL_Demo' }])
     const sources = trinoSources
     if (delayedTrino) await delayedTrino
     return fulfillJSON(route, sources)
@@ -764,6 +764,7 @@ test('loads only current Trino source trees while switching targets and refreshi
   await switchTo(DUCKDB_RUNTIME.name)
   await expect(pgRoot).toBeVisible()
   await expect(tree.getByText('pg_source', { exact: true })).toHaveCount(0)
+  await expect(pgRoot.getByText('PostgreSQL_Demo', { exact: true })).toBeVisible()
   await expect(mysqlRoot).toHaveCount(0)
 
   let releaseTrino
@@ -779,6 +780,8 @@ test('loads only current Trino source trees while switching targets and refreshi
   delayedTrino = null
   releaseTrino()
   await (await late).finished()
+  await expect(pgRoot.getByText('PostgreSQL_Demo', { exact: true })).toBeVisible()
+  await expect(tree.getByText('pg_source', { exact: true })).toHaveCount(0)
   await expect(mysqlRoot).toHaveCount(0)
 
   trinoSources = [pg]
@@ -861,6 +864,7 @@ for (const [engineType, quote] of [['spark', '`'], ['duckdb', '"'], ['trino', '"
     await tree.getByRole('treeitem', { name: ENGINE.name, exact: true }).click()
     await tree.getByRole('treeitem', { name: 'public', exact: true }).locator('.el-tree-node__expand-icon').click()
     await tree.getByRole('treeitem', { name: 'customers', exact: true }).dblclick()
+    await expect(tree.getByText('approved_source', { exact: true })).toBeVisible()
     const expected = ['approved_source', ...parts.slice(1)].map(part => quote + part.replaceAll(quote, quote + quote) + quote).join('.')
     await expect.poll(() => page.locator('.monaco-editor-container').evaluate(el => el.__vueParentComponent.setupState.editor.getValue())).toBe(expected)
     expect(calls).toContain(locator)

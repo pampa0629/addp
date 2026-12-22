@@ -3386,8 +3386,10 @@ paths:
           schema:
             $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ApprovalRequiredResponse'
         "400":
-          description: 请求或公开参数无效；委托审批请求错误使用 ToolApprovalErrorResponse | Invalid request
-            or public parameters; delegated approval request errors use ToolApprovalErrorResponse
+          description: 请求或公开参数无效，联邦来源别名不匹配返回 source_reference_unavailable，委托审批请求错误使用
+            ToolApprovalErrorResponse | Invalid request or public parameters, unavailable
+            federated SQL alias (source_reference_unavailable), or delegated approval
+            error (ToolApprovalErrorResponse)
           schema:
             $ref: '#/definitions/internal_api.WorkflowParametersErrorResponse'
         "403":
@@ -3683,6 +3685,10 @@ paths:
             additionalProperties:
               type: string
             type: object
+        "400":
+          description: 联邦来源别名不匹配 | Unavailable federated SQL alias
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
         "409":
           description: 生产执行需从当前发布重新发起 | Use the current release for production runs
           schema:
@@ -4813,11 +4819,16 @@ paths:
           schema:
             $ref: '#/definitions/github_com_addp_develop_backend_internal_models.QueryPreflightResponse'
         "400":
-          description: 查询语句无效 | Invalid query
+          description: 查询无效或联邦来源别名不匹配 (source_reference_unavailable) | Invalid query
+            or unavailable federated SQL alias (source_reference_unavailable)
           schema:
             $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
         "401":
           description: 需要登录 | Authentication required
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "422":
+          description: Iceberg 不支持多个来源 | Multiple sources are unsupported for Iceberg
           schema:
             $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
         "503":

@@ -75,7 +75,12 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		t.Fatal(err)
 	}
 	var upstream *httptest.Server
-	var publicGeoServer, publicMapServer, revokeOnRender, grant atomic.Bool
+	var publicGeoServer, publicMapServer, revokeOnRender atomic.Bool
+	var personal, sourceGrant atomic.Bool
+	grant := &personal
+	if useMapServer {
+		grant = &sourceGrant
+	}
 	var tableRead atomic.Int32
 	var mapServerConfig service.MapServerConfig
 	var reboundGeoServer, layerCreated, blockedGeoServerLayer, activated atomic.Bool
@@ -114,9 +119,8 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	var personal atomic.Bool
 	personal.Store(true)
-	grant.Store(true)
+	sourceGrant.Store(true)
 	var checked atomic.Int32
 	connection := plugin.ConnectionInfo{"base_url": upstream.URL + "/iserver", "user": "publisher", "password": "fixture", "publication_role": "private", "nfs_engine_id": "12", "workspace_root": "/readonly"}
 	if useGeoServer {
@@ -127,7 +131,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		connection = plugin.ConnectionInfo{"base_url": upstream.URL, "token": mapServerToken,
 			"source_engine_id": "12", "reader": "reader", "provision_user": "delegate", "provision_password": "private-delegation-fixture"}
 	}
-	system := mapAuthorityFixture(t, engineType, connection, &grant, &personal, &checked)
+	system := mapAuthorityFixture(t, engineType, connection, &sourceGrant, &personal, &checked)
 	defer system.Close()
 	tenantClient := client.NewSystemServiceClient(system.URL, apiRoleTestTokens{}, system.Client())
 	meta := client.NewMetaClient(system.URL, apiRoleTestTokens{})
@@ -218,6 +222,12 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		if err != nil || len(files) != 0 || tableRead.Load() != 0 {
 			t.Fatalf("MapServer denial wrote artifacts or granted table read: files=%v grants=%d error=%v", files, tableRead.Load(), err)
 		}
+		// The failed remote probe left a bound draft. Retry must use only
+		// the original service grant, without issuing a new revision.
+		personal.Store(false)
+		grant.Store(false)
+		call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 403)
+		grant.Store(true)
 		checked.Store(0)
 	}
 	resp := call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 200)
@@ -244,7 +254,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	after := call("GET", endpoint+query, publisherToken, "", 200).Body.Bytes()
 	expectedChecks := int32(5)
 	if useMapServer {
-		expectedChecks += 3 // check again before delivering the capabilities and both PNGs
+		expectedChecks += 4 // before activation and delivery of capabilities and both PNGs
 	}
 	if (!useMapServer && !bytes.Equal(before, raster.Bytes())) || !bytes.Equal(after, before) || checked.Load() != expectedChecks {
 		t.Fatal("stable WMS address did not recheck current grants")
@@ -380,6 +390,11 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		call("GET", endpoint+query, publisherToken, "", 200)
 		call("POST", offlineEndpoint, "addp_at_other_publisher", "", 200)
 		call("GET", endpoint+query, publisherToken, "", 503)
+		// Withdrawing the grant during the remote probe must leave the map offline.
+		revokeOnRender.Store(true)
+		call("POST", "/api/v1/service/maps/1/publish", "addp_at_other_publisher", "", 403)
+		call("GET", endpoint+query, publisherToken, "", 503)
+		grant.Store(true)
 		call("POST", "/api/v1/service/maps/1/publish", "addp_at_other_publisher", "", 200)
 		call("GET", endpoint+query, publisherToken, "", 200)
 		personal.Store(true)
@@ -416,7 +431,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		call("GET", endpoint+query, publisherToken, "", 503)
 		reboundGeoServer.Store(false)
 	}
-	if useMapServer && tableRead.Load() != 3 {
+	if useMapServer && tableRead.Load() != 4 {
 		t.Fatalf("expected initial and resumed read checks, got %d", tableRead.Load())
 	}
 	if !bytes.Equal(before, restored) {
@@ -589,7 +604,7 @@ func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.Conn
 				return
 			}
 			checked.Add(1)
-			if !grant.Load() {
+			if !personal.Load() {
 				w.WriteHeader(403)
 				return
 			}
