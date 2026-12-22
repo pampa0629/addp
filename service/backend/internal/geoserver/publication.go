@@ -3,9 +3,12 @@ package geoserver
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base32"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -14,6 +17,7 @@ import (
 	"github.com/addp/common/engine/plugin"
 	geo "github.com/addp/common/engine/plugins/geoserver"
 	"github.com/addp/service/internal/wms"
+	"github.com/google/uuid"
 )
 
 var ErrBinding = errors.New("GeoServer feature type does not match the managed PostGIS table")
@@ -22,8 +26,9 @@ var ErrLayerRead = errors.New("cannot read the configured GeoServer feature type
 var ErrProvisionLayer = errors.New("GeoServer feature type creation failed")
 
 type Publication struct {
-	StoreURL, Database, Schema, Table, RemoteName string
-	EnsureRead                                    func(context.Context, geo.Connection, string) error
+	StoreBinding, Database, Schema, Table, RemoteName string
+	Versioned                                         bool
+	EnsureRead                                        func(context.Context, geo.Connection, string) error
 }
 
 func (p Publication) layer() string {
@@ -63,12 +68,38 @@ func (p Publication) feature(ctx context.Context, c geo.Connection) (featureType
 	return ft, nil
 }
 
+// Include the effective PostGIS destination and reader without persisting
+// credentials. Password rotation does not change the published data source.
+func storeBinding(c geo.Connection, database, schema, reader string) string {
+	parts := []string{c.Base + c.StorePath(), c.StoreHost, c.StorePort, database, schema, reader}
+	return fmt.Sprintf("geoserver:%x", sha256.Sum256([]byte(strings.Join(parts, "\x00"))))
+}
+
+// Bind resolves the final layer before System signs the definition. A prior
+// draft may already own a staged alias; never switch it to a project layer.
+func (p Publication) Bind(ctx context.Context, connection plugin.ConnectionInfo) (string, string, error) {
+	c, reader, err := p.store(ctx, connection)
+	if err != nil {
+		return "", "", err
+	}
+	remote := p.RemoteName
+	if !strings.HasPrefix(remote, geo.ManagedPrefix) {
+		if _, err := p.feature(ctx, c); errors.Is(err, geo.ErrNotFound) {
+			id := uuid.New()
+			remote = geo.ManagedPrefix + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(id[:]))
+		} else if err != nil {
+			return "", "", err
+		}
+	}
+	return remote, storeBinding(c, p.Database, p.Schema, reader), nil
+}
+
 func (p Publication) store(ctx context.Context, connection plugin.ConnectionInfo) (geo.Connection, string, error) {
 	c, err := geo.NewConnection(connection)
 	if err != nil {
 		return c, "", err
 	}
-	if !geo.ValidName(p.Table) || !geo.ValidName(p.layer()) || c.Base+c.StorePath() != p.StoreURL {
+	if !geo.ValidName(p.Table) || !geo.ValidName(p.layer()) || (!p.Versioned && c.Base+c.StorePath() != p.StoreBinding) {
 		return c, "", ErrBinding
 	}
 	store, err := c.ReadStore(ctx)
@@ -76,6 +107,9 @@ func (p Publication) store(ctx context.Context, connection plugin.ConnectionInfo
 		return c, "", err
 	}
 	if store["database"] != p.Database || store["schema"] != p.Schema || store["jndiReferenceName"] != "" || store["user"] == "" {
+		return c, "", ErrBinding
+	}
+	if p.Versioned && p.StoreBinding != storeBinding(c, p.Database, p.Schema, store["user"]) {
 		return c, "", ErrBinding
 	}
 	return c, store["user"], nil
