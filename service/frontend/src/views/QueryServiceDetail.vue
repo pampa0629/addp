@@ -72,6 +72,7 @@
       </el-card>
     </template>
     <template #configuration>
+      <ServiceSourceGrant v-if="service.config_type === 'table'" kind="query" :service="service" :engine-id="service.engine_id" :item-id="sourceSnapshot?.source?.item_id" />
       <el-button v-if="service.config_type === 'table'" style="justify-self: start" :loading="snapshotChecking" @click="checkSourceSnapshot">
         {{ t('service.query.snapshotCheck') }}
       </el-button>
@@ -382,6 +383,7 @@
 </template>
 
 <script setup>
+import ServiceSourceGrant from '../components/ServiceSourceGrant.vue'
 import ServiceDetail from '../components/ServiceDetail.vue'
 import ServiceStatus from '../components/ServiceStatus.vue'
 

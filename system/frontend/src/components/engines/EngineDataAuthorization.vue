@@ -5,6 +5,7 @@
         <el-radio-button v-if="canGrant" value="create" data-testid="authorization-new">{{ t('system.engine.dataAuthorization.newAuthorization') }}</el-radio-button>
         <el-radio-button ref="currentTab" value="current" :disabled="!canReadGrants">{{ t('system.engine.sourceGrants.current') }}</el-radio-button>
         <el-radio-button value="history" :disabled="!canReadGrants">{{ t('system.engine.sourceGrants.history') }}</el-radio-button>
+        <el-radio-button v-if="canReadGrants && ['postgresql', 'nfs'].includes(engine.engine_type)" value="services" data-testid="service-source-tab">{{ t('system.engine.serviceSources.title') }}</el-radio-button>
       </el-radio-group>
     </div>
     <el-alert v-if="workspaceView === 'create'" type="info" :closable="false" show-icon :title="t('system.engine.dataAuthorization.boundary')" />
@@ -47,7 +48,8 @@
         </template>
       </template>
     </template>
-    <EngineSourceGrants :engine="engine" :authorization-key="authorizationKey" :authorization-ready="authorizationReady" :target-ready="directRequirements.length > 0 && directRequirements.every(row => ['complete', 'node'].includes(basisState(row.catalog_path)))" :view="workspaceView" :list-mode="workspaceTab === 'history' ? 'history' : 'current'" :requirements="directRequirements" :catalog-adapter="itemAdapter" :scope-adapter="adapter" @busy="grantBusy = $event" @close="closeGrant" @issued="reloadAfterGrant" />
+    <EngineServiceSources v-if="workspaceTab === 'services'" :key="authorizationKey" :engine="engine" :adapter="itemAdapter" :ready="authorizationReady && canReadGrants" @busy="grantBusy = $event" />
+    <EngineSourceGrants v-else :engine="engine" :authorization-key="authorizationKey" :authorization-ready="authorizationReady" :target-ready="directRequirements.length > 0 && directRequirements.every(row => ['complete', 'node'].includes(basisState(row.catalog_path)))" :view="workspaceView" :list-mode="workspaceTab === 'history' ? 'history' : 'current'" :requirements="directRequirements" :catalog-adapter="itemAdapter" :scope-adapter="adapter" @busy="grantBusy = $event" @close="closeGrant" @issued="reloadAfterGrant" />
   </section>
 </template>
 
@@ -59,6 +61,7 @@ import { enginesAPI } from '../../api/engines'
 import { useAuthStore } from '../../store/auth'
 import { grantReadLimit, independentGrantBinding } from '../../utils/independentGrant'
 import { approvalPathLabel, approvalTargetsEqual, approvalTargetFromSelection, isApprovalTarget, isApprovalNode, approvalScopeContains, createApprovalCatalogAdapter, createMixedApprovalCatalogAdapter } from '../../utils/engineApprovalCatalog'
+import EngineServiceSources from './EngineServiceSources.vue'
 import EngineSourceGrants from './EngineSourceGrants.vue'
 
 const props = defineProps({ engine: { type: Object, required: true }, authorizationKey: { type: String, required: true }, authorizationReady: Boolean })

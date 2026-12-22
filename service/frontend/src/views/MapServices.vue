@@ -40,6 +40,7 @@
         </el-descriptions>
       </template>
       <template #configuration>
+        <ServiceSourceGrant v-if="detail.published || detail.source_revision" kind="map" :service="detail" :engine-id="detailSource?.engineId" :item-id="detail.source_item_id" />
         <el-descriptions :column="1" border>
           <el-descriptions-item v-if="detailSource?.engineId" :label="t('service.map.sourceEngineName')">{{ detailSource.engineName || '—' }}</el-descriptions-item>
           <el-descriptions-item v-if="detailSource?.engineId" :label="t('service.map.sourceEngineId')">{{ detailSource.engineId }}</el-descriptions-item>
@@ -120,6 +121,7 @@ import { navigateServiceRoute } from '../utils/moduleNavigation'
 import { isNativeTableNode, isNativeTableVisibleNode } from '../utils/resourceSelection'
 import { ElMessage } from 'element-plus'
 import ServiceList from '../components/ServiceList.vue'
+import ServiceSourceGrant from '../components/ServiceSourceGrant.vue'
 import ServiceDetail from '../components/ServiceDetail.vue'
 import MapActions from '../components/MapActions.vue'
 import { useListFilters } from '../store/listFilters'

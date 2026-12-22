@@ -13,7 +13,7 @@
     <template v-if="service">
       <el-tabs v-model="tab">
         <el-tab-pane name="overview" :label="t('service.management.overview')"><slot name="overview" /></el-tab-pane>
-        <el-tab-pane v-if="!scoped || service.can_manage" name="configuration" :label="t('service.management.configuration')"><slot name="configuration" /></el-tab-pane>
+        <el-tab-pane v-if="!scoped || service.can_manage" name="configuration" :label="t('service.management.configuration')" :lazy="scoped"><slot name="configuration" /></el-tab-pane>
         <el-tab-pane v-if="$slots.invoke" name="invoke" :label="t('service.management.invoke')" lazy><slot name="invoke" /></el-tab-pane>
         <el-tab-pane v-if="scoped && service.can_manage" name="stewards" :label="t('service.stewards.title')" lazy>
           <ServiceManagement :key="kind + service.id" :kind="kind" :service-id="service.id" @transferred="emit('back')" />
