@@ -567,7 +567,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def platform_pr_coverage(repository: Path, environment: dict[str, str], services: list[str],
-                         image_base: str | None) -> dict[str, str]:
+                         image_base: str | None, *, deferred: bool) -> dict[str, str]:
     """Verify the current merge first. Only images can use the preceding PR plans."""
     if (environment.get("ADDP_CI_EVENT") != "push" or environment.get("GITHUB_REF") != "refs/heads/main"
             or not environment.get("GH_TOKEN") or not environment.get("GITHUB_ENV")
@@ -746,6 +746,10 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
                 neutral = not delta and image_neutral_merge(before, head, paths)
                 if independent:
                     current = delta
+        # A running job is not evidence. After deferral only the current
+        # merge can cover the remainder, and only as its exact complete plan.
+        if deferred and services != current:
+            services = current = []
         # The conditional Jupyter step belongs to the actual plan. Check it
         # against that plan below, including when it ran only on the prior PR.
         gates = platform_pr_gates(workflow, current or services)
@@ -773,7 +777,7 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
                     coverage["platform_consistency"] = url
                 else:
                     coverage[key] = url
-        if "images" in coverage:
+        if deferred or "images" in coverage:
             return coverage
 
         # Two lookups at most: two complete plans, or one complete plan
@@ -1136,7 +1140,7 @@ def main() -> int:
         # This step runs before Go, Python and Runtime selection. Only publish verified
         # job URLs. A skipped build never advances the cumulative main baseline.
         coverage = platform_pr_coverage(
-            repository, os.environ, services if image_base and remaining == services else [], image_base,
+            repository, os.environ, remaining if image_base else [], image_base, deferred=remaining != services,
         )
         if source := coverage.pop("platform_consistency", None):
             with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
@@ -1147,11 +1151,12 @@ def main() -> int:
                 with Path(summary).open("a") as stream:
                     print(f"- Platform consistency PR evidence: {source}", file=stream)
         if source := coverage.pop("images", None):
+            scope = "Product images" if remaining == services else "Remaining product images"
             remaining = []
-            print(f"Product images: reused successful same-tree PR job {source}", file=sys.stderr)
+            print(f"{scope}: reused successful same-tree PR job {source}", file=sys.stderr)
             if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
                 with Path(summary).open("a") as stream:
-                    print(f"- Product images: reused successful same-tree PR job {source}", file=stream)
+                    print(f"- {scope}: reused successful same-tree PR job {source}", file=stream)
         if coverage:
             with Path(os.environ["GITHUB_ENV"]).open("a") as output:
                 for key, url in coverage.items():

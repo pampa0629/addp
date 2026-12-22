@@ -819,10 +819,10 @@ class SelectImageServicesTest(unittest.TestCase):
         with patch.object(MODULE.runpy, "run_path", return_value=selector):
             for change in ({"forced": True}, {"after": before}, {"ref": "refs/heads/other"}):
                 event_path.write_text(json.dumps(event | change))
-                self.assertFalse(MODULE.platform_pr_coverage(self.repository, env, [], None))
+                self.assertFalse(MODULE.platform_pr_coverage(self.repository, env, [], None, deferred=False))
             event_path.write_text(json.dumps(event))
             for change in ({"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_EVENT": "pull_request"}, {"GH_TOKEN": ""}):
-                self.assertFalse(MODULE.platform_pr_coverage(self.repository, env | change, [], before))
+                self.assertFalse(MODULE.platform_pr_coverage(self.repository, env | change, [], before, deferred=False))
             expected = {"go": "url/go-tests", "document_workflow": "url/document-workflow-tests"}
             expected["production_owner"] = "url/" + registration
             expected["geopython_workflow"] = "url/" + geo
@@ -830,9 +830,9 @@ class SelectImageServicesTest(unittest.TestCase):
                             python_common_python="url/common-python-tests")
             expected.update({owner + "_go": f"url/{owner}-go-ci-runner" for owner in owners})
             self.assertEqual(expected | {"connect": "url/" + connect},
-                             MODULE.platform_pr_coverage(self.repository, env, [], None))
+                             MODULE.platform_pr_coverage(self.repository, env, [], None, deferred=False))
             for outcome in (None, "skipped", "failure"):
-                self.assertEqual(expected, MODULE.platform_pr_coverage(self.repository, env, [], None))
+                self.assertEqual(expected, MODULE.platform_pr_coverage(self.repository, env, [], None, deferred=False))
         for name, lines in samples.items():
             for index, line in enumerate(lines):
                 with self.subTest(job=name, missing=line):
@@ -925,12 +925,16 @@ def same_tree_pr_jobs():
         selector = runpy.run_path(str(SCRIPT.with_name("select-module-gate.py")))
 
         def check(earlier=previous_plan, latest=current_plan, missing=None, selected=cumulative, anchor=base,
-                  revision=head, partial=None, forced=False, carrier=None):
+                  revision=head, partial=None, forced=False, carrier=None, active=None):
             event.write_text(json.dumps(dict(ref=env["GITHUB_REF"], before=revision if carrier else previous,
                                              after=carrier or revision, forced=forced)))
 
             def jobs(repository, inputs, workflow, gates):
                 sha = inputs["ADDP_CI_HEAD"]
+                if active is not None:
+                    self.assertEqual(sha, revision)  # No borrowing from earlier PRs.
+                    if "Product binary build" not in gates:
+                        return
                 if sha in (missing, carrier) or sha not in (revision, previous):
                     return
                 plan = latest if sha == revision else earlier
@@ -955,8 +959,22 @@ def same_tree_pr_jobs():
             selector["same_tree_pr_jobs"] = jobs
             with (patch.object(MODULE.runpy, "run_path", return_value=selector),
                   patch.object(MODULE, "registered_services", return_value=self.registrations)):
-                return MODULE.platform_pr_coverage(self.repository, env | {"ADDP_CI_HEAD": carrier or revision},
-                                                   selected, anchor)
+                inputs = env | {"ADDP_CI_HEAD": carrier or revision}
+                if active is None:
+                    return MODULE.platform_pr_coverage(self.repository, inputs, selected, anchor, deferred=False)
+                output = self.repository / ".git" / "output"
+                output.write_text("")
+                args = MODULE.argparse.Namespace(repository=self.repository, changed_path=[], image_control_scope=False)
+                inputs.update(GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY="addp/test", GITHUB_RUN_ID="123")
+                with (patch.dict(os.environ, inputs, clear=True),
+                      patch.object(MODULE, "parse_args", return_value=args),
+                      patch.object(MODULE, "main_image_activity", return_value=(anchor, active)),
+                      patch("builtins.print", wraps=print) as printed):
+                    self.assertEqual(0, MODULE.main())
+                pending = printed.call_args.args[0]
+                self.assertEqual("plan=" + MODULE.image_plan(pending.split(",") if pending else [], False) + "\n",
+                                 output.read_text())
+                return pending
 
         self.assertEqual({"images": previous + " + " + head}, check())
         for sha in (previous, head):
@@ -967,6 +985,16 @@ def same_tree_pr_jobs():
         self.assertFalse(check(selected=cumulative + ["gateway"]))
         self.assertFalse(check(anchor=None))
         self.assertFalse(check(anchor=previous))
+        # Jupyter is still running. Meta changed again and must be covered
+        # together with Console by the new PR, even if the earlier PR passed.
+        marker = MODULE.PRODUCT_IMAGE_PLAN_STEP + MODULE.image_plan(previous_plan, True)
+        running = [(previous, dict(id=42, steps=[dict(name=marker, conclusion="success")]))]
+        self.assertEqual("", check(active=running))
+        for change in (dict(missing=head), dict(partial=head), dict(forced=True),
+                       dict(latest=current_plan[::-1]), dict(latest=["console"]), dict(latest=cumulative)):
+            with self.subTest(change=change):
+                self.assertEqual(",".join(current_plan), check(active=running, **change))
+
         other = merge(previous, "toolchain", ["console/frontend/input", ".node-version"])
         self.assertFalse(check(revision=other))
 
