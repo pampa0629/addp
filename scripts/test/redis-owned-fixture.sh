@@ -5,16 +5,51 @@ ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 export ADDP_REDIS_T2_PROJECT="addp-redis-t2-${PPID}-$$"
 export BUSINESS_REDIS_ADMIN_PASSWORD="$(python3 -c 'import secrets;print(secrets.token_urlsafe(24))')"
 export BUSINESS_REDIS_READER_PASSWORD="$(python3 -c 'import secrets;print(secrets.token_urlsafe(24))')"
-compose() { docker compose --profile redis-core-source --profile redis-observation --profile redis-cutover --profile valkey-core -p "$ADDP_REDIS_T2_PROJECT" -f "$ROOT_DIR/scripts/test/docker-compose.redis-t2.yml" "$@"; }
-if [[ "${1:-}" == --prepare-core-images ]]; then
-    services=(redis-cutover valkey)
-    if [[ "${2:-}" != --cutover-only ]]; then
-        services+=(redis-infra redis-core-source)
+redis_source=ecr
+redis_pin=7.2.13@sha256:37aa82f9fdff30517603b2e2c5376b34b106d353c2b508262260d3bb0d2c21ba
+
+compose() {
+    local args=(--profile redis-core-source --profile redis-observation --profile redis-cutover --profile valkey-core
+                -p "$ADDP_REDIS_T2_PROJECT" -f "$ROOT_DIR/scripts/test/docker-compose.redis-t2.yml")
+    if [[ "$redis_source" == hub ]]; then
+        docker compose "${args[@]}" -f - "$@" <<EOF
+services:
+  redis-infra:
+    image: docker.io/library/redis:$redis_pin
+EOF
+    else
+        docker compose "${args[@]}" "$@"
     fi
+}
+
+use_redis_hub() {
+    local image
+    image=$(compose config --images redis-infra) || return $?
+    if [[ "$image" != "public.ecr.aws/docker/library/redis:$redis_pin" ]]; then
+        echo 'Redis Infra source or digest does not match the approved Docker Hub pin' >&2
+        return 1
+    fi
+    redis_source=hub
+    image=$(compose config --images redis-infra) || return $?
+    if [[ "$image" != "docker.io/library/redis:$redis_pin" ]]; then
+        echo 'Redis Infra Docker Hub image override mismatch' >&2
+        return 1
+    fi
+    printf 'Redis Infra fixture uses %s\n' "$image" >&2
+}
+
+if [[ "${1:-}" == --prepare-core-images ]]; then
     source "$ROOT_DIR/scripts/test/t2-pull-image.sh"
-    for service in "${services[@]}"; do
-        t2_pull_image "$service"
-    done
+    prepared_source=ecr
+    t2_pull_image redis-cutover >&2
+    t2_pull_image valkey >&2
+    if [[ "${2:-}" != --cutover-only ]]; then
+        t2_pull_image redis-infra use_redis_hub >&2
+        prepared_source=$redis_source
+        redis_source=ecr
+        t2_pull_image redis-core-source >&2
+    fi
+    printf '%s\n' "$prepared_source"
     exit 0
 fi
 
@@ -62,7 +97,15 @@ elif [[ "${1:-}" == --valkey ]]; then
   export ADDP_REDIS_CORE_ENDPOINT="$(compose port valkey 6379)"
   export ADDP_REDIS_CORE_PASSWORD="$BUSINESS_REDIS_ADMIN_PASSWORD"
 elif [[ "${ADDP_REDIS_CORE_T2:-0}" == 1 ]]; then
+  if [[ "${ADDP_REDIS_CORE_IMAGES_READY:-0}" == 1 ]]; then
+    case "${ADDP_REDIS_INFRA_PREPARED_SOURCE:?missing prepared Redis source}" in
+      ecr) ;;
+      hub) use_redis_hub ;;
+      *) echo "Invalid prepared Redis source" >&2; exit 1 ;;
+    esac
+  fi
   up -d --wait --wait-timeout 120 redis-infra
+  redis_source=ecr
   export ADDP_REDIS_CORE_ENDPOINT="$(compose port redis-infra 6379)"
   export ADDP_REDIS_CORE_PASSWORD="$BUSINESS_REDIS_ADMIN_PASSWORD"
 else
