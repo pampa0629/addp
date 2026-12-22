@@ -50,6 +50,7 @@ func exerciseSearchAudit(t *testing.T, db *gorm.DB) {
 		t.Fatal(err)
 	}
 	if report.Expected != 2 || report.Indexed != 2 || report.OutstandingTasks != 1 ||
+		report.Missing.WithOutstandingTask != 1 || report.Stale.WithOutstandingTask != 0 || report.Extra.WithOutstandingTask != 0 ||
 		report.Missing.Count != 1 || !slices.Equal(report.Missing.Sample, []string{missing.ID.String()}) ||
 		report.Stale.Count != 1 || !slices.Equal(report.Stale.Sample, []string{stale.ID.String()}) ||
 		report.Extra.Count != 1 || !slices.Equal(report.Extra.Sample, []string{merged.ID.String()}) {
@@ -58,6 +59,17 @@ func exerciseSearchAudit(t *testing.T, db *gorm.DB) {
 	var tasks []models.ProjectionTask
 	if err := db.Where("tenant_id = ?", tenant).Find(&tasks).Error; err != nil || len(tasks) != 1 || tasks[0].Status != "pending" || tasks[0].CatalogEntryID != missing.ID {
 		t.Fatalf("audit changed queue: %+v %v", tasks, err)
+	}
+	if err := db.Create(&[]models.ProjectionTask{
+		{TenantID: tenant, CatalogEntryID: missing.ID, Projection: "search", Status: "processing"},
+		{TenantID: tenant, CatalogEntryID: stale.ID, Projection: "search", Status: "processing"},
+		{TenantID: tenant, CatalogEntryID: merged.ID, Projection: "search", Status: "pending"},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	report, err = AuditSearch(t.Context(), db, docs, tenant)
+	if err != nil || report.OutstandingTasks != 4 || report.Missing.WithOutstandingTask != 1 || report.Stale.WithOutstandingTask != 1 || report.Extra.WithOutstandingTask != 1 {
+		t.Fatalf("outstanding tasks per difference: %+v %v", report, err)
 	}
 	encoded, _ := json.Marshal(report)
 	if strings.Contains(string(encoded), "old department") {
@@ -164,5 +176,66 @@ func TestSearchAuditElasticsearchCursor(t *testing.T) {
 	seen, err := readIndexDigests(t.Context(), reader, 7)
 	if err != nil || len(seen) != total {
 		t.Fatalf("scanned %d documents: %v", len(seen), err)
+	}
+}
+
+func TestMeilisearchAuditPartitionCoverage(t *testing.T) {
+	// A window of one forces an immediate split. The tenant has two docs but
+	// just one has a source_engine_id, so it has no value in the other facet.
+	for _, tc := range []struct{ name, failure string }{
+		{"complete", ""}, {"duplicate", "duplicate"}, {"changed partition", "incomplete"}, {"changed tenant", "coverage mismatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := CatalogSearchDocument{ID: uuid.NewString(), TenantID: 7, SourceEngineID: 3}
+			second := CatalogSearchDocument{ID: uuid.NewString(), TenantID: 7}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Filter string
+					Facets []string
+					Limit  int
+				}
+				if r.Method != http.MethodPost || r.URL.Path != "/indexes/catalog_entries/search" || json.NewDecoder(r.Body).Decode(&req) != nil {
+					t.Error("expected only a search for the existing index")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				doc, count := first, 2
+				switch req.Filter {
+				case "tenant_id = 7":
+					if req.Limit == 1 && len(req.Facets) == 1 && tc.name == "changed tenant" {
+						count++
+					}
+				case `tenant_id = 7 AND (source_engine_id IN ["3"])`:
+					count = 1
+				case `tenant_id = 7 AND NOT (source_engine_id IN ["3"])`:
+					doc, count = second, 1
+					if tc.name == "duplicate" {
+						doc = first
+					}
+					if tc.name == "changed partition" {
+						count++
+					}
+				default:
+					t.Errorf("unexpected partition %q", req.Filter)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(meiliAuditPage{Hits: []CatalogSearchDocument{doc}, Facets: map[string]map[string]int{"tenant_id": {"7": count}, "source_engine_id": {"3": 1}}})
+			}))
+			defer server.Close()
+			reader, err := NewMeilisearchCatalogIndex(server.URL, "", "catalog_entries")
+			if err != nil {
+				t.Fatal(err)
+			}
+			docs, err := readIndexDigests(t.Context(), reader, 7)
+			if tc.failure == "" {
+				if err != nil || len(docs) != 2 {
+					t.Fatalf("incomplete result: %d docs %v", len(docs), err)
+				}
+			} else if docs != nil || err == nil || !strings.Contains(err.Error(), tc.failure) {
+				t.Fatalf("partial scan: %d docs %v", len(docs), err)
+			}
+		})
 	}
 }

@@ -1,6 +1,8 @@
 package service
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"slices"
 	"strings"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/addp/catalog/internal/models"
 	"github.com/google/uuid"
+	"github.com/meilisearch/meilisearch-go"
 )
 
 func TestPlatformCatalogSearchProviders(t *testing.T) {
@@ -188,5 +191,42 @@ func testCatalogSearchProvider(t *testing.T, name string) {
 		if report, err := AuditSearch(t.Context(), db, reader, 97); report != nil || err == nil || !strings.Contains(err.Error(), "incomplete Catalog index scan") || !strings.Contains(err.Error(), "initial 1001") {
 			t.Fatalf("expected truncated tenant scan, got %+v, %v", report, err)
 		}
+
+		const size = 10000
+		docs = make([]CatalogSearchDocument, size)
+		for j := range docs {
+			docs[j] = CatalogSearchDocument{ID: uuid.NewString(), TenantID: 98, SourceEngineID: int64(j % 20), EntryType: models.EntryTypeDataItem}
+		}
+		task, err = meili.client.Index(name).AddDocumentsWithContext(t.Context(), docs, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := meili.waitTask(t.Context(), task.TaskUID); err != nil {
+			t.Fatal(err)
+		}
+		meter := &auditRequestMeter{ServiceManager: meili.client}
+		start := time.Now()
+		report, err := AuditSearch(t.Context(), db, &MeilisearchCatalogIndex{client: meter, indexName: name}, 98)
+		t.Logf("Catalog audit %d docs, %d search requests, %s", size, meter.calls, time.Since(start))
+		if err != nil || report.Indexed != size || report.Expected != 0 || report.Extra.Count != size {
+			t.Fatalf("partitioned scan: %+v, %v", report, err)
+		}
 	}
+}
+
+type auditRequestMeter struct {
+	meilisearch.ServiceManager
+	calls int
+}
+type auditIndexMeter struct {
+	meilisearch.IndexManager
+	meter *auditRequestMeter
+}
+
+func (m *auditRequestMeter) Index(uid string) meilisearch.IndexManager {
+	return auditIndexMeter{m.ServiceManager.Index(uid), m}
+}
+func (i auditIndexMeter) SearchRawWithContext(ctx context.Context, query string, req *meilisearch.SearchRequest) (*json.RawMessage, error) {
+	i.meter.calls++
+	return i.IndexManager.SearchRawWithContext(ctx, query, req)
 }
