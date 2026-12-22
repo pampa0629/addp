@@ -5011,18 +5011,24 @@ def _nearest_line_sites(cost, *, valid=None, x_weight=1, y_weight=1):
     sites = np.flatnonzero(np.isfinite(cost) if valid is None else valid)
     if not len(sites):
         return np.full(cost.shape, -1, dtype=np.int64)
-    if any(not np.isfinite(cost[site]) or int(cost[site]) != cost[site] for site in sites):
+    if cost.dtype.kind not in 'iu' and any(
+            not np.isfinite(cost[site]) or int(cost[site]) != cost[site] for site in sites):
         raise ValueError('Squared raster distance costs must be finite integers')
+    # With every row present at equal horizontal cost, any vertical move costs more.
+    if len(sites) == len(cost) and np.all(cost == cost[0]):
+        return sites.astype(np.int64, copy=False)
     vertices = np.empty(len(sites), dtype=np.int64)
     boundaries = [None] * (len(sites) + 1)
     vertices[0] = sites[0]
     top = 0
-    for site in sites[1:]:
+    for site in map(int, sites[1:]):
+        site_cost = int(cost[site])
         while True:
-            previous = vertices[top]
-            numerator = (x_weight * (int(cost[site]) - int(cost[previous]))
-                         + y_weight * (int(site) - int(previous)) * (int(site) + int(previous)))
-            crossing = numerator // (2 * y_weight * (int(site) - int(previous))) + 1
+            previous = int(vertices[top])
+            delta = site - previous
+            numerator = (x_weight * (site_cost - int(cost[previous]))
+                         + y_weight * delta * (site + previous))
+            crossing = numerator // (2 * y_weight * delta) + 1
             if top == 0 or crossing > boundaries[top]:
                 break
             top -= 1
@@ -5323,6 +5329,8 @@ def raster_nibble(input_raster, band, target_values):
             with _nearest_pixel_sites(dataset, band, target_values, non_targets=True) as (_, sites_path):
                 output = _numeric_output(dataset, 1)
                 destination = output.GetRasterBand(1)
+                # Int32 grid bounds imply at most 2**44 tiles, so keys fit Int64.
+                tile_stride = (dataset.RasterXSize + 511) // 512
                 with sites_path.open('rb') as sites:
                     for x, y, arrays, masks in _blocks(dataset, [band]):
                         values, valid = arrays[0].copy(), masks[0]
@@ -5338,10 +5346,11 @@ def raster_nibble(input_raster, band, target_values):
                         if np.any((donor_rows < 0) | (donor_rows >= dataset.RasterYSize)
                                   | (donor_columns < 0) | (donor_columns >= dataset.RasterXSize)):
                             raise RuntimeError('Invalid private nearest-site coordinate')
-                        tile_keys = np.stack((donor_rows // 512, donor_columns // 512), axis=1)
-                        for tile_row, tile_column in np.unique(tile_keys, axis=0):
-                            within = (tile_keys[:, 0] == tile_row) & (tile_keys[:, 1] == tile_column)
-                            sx, sy = int(tile_column) * 512, int(tile_row) * 512
+                        tile_keys = (donor_rows // 512) * tile_stride + donor_columns // 512
+                        for key in np.unique(tile_keys):
+                            tile_row, tile_column = divmod(int(key), tile_stride)
+                            within = tile_keys == key
+                            sx, sy = tile_column * 512, tile_row * 512
                             sw, sh = min(512, dataset.RasterXSize - sx), min(512, dataset.RasterYSize - sy)
                             source = _read_values(selected, sx, sy, sw, sh)
                             values[rows[within], columns[within]] = source[donor_rows[within] - sy, donor_columns[within] - sx]
