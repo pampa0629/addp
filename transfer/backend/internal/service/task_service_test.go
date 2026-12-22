@@ -392,6 +392,45 @@ func TestValidateNewTaskConfigAcceptsPostgreSQLCDCAfterDataPlaneIsAvailable(t *t
 	}
 }
 
+func TestBusinessRecoveryRechecksOriginalSubject(t *testing.T) {
+	db := newTransferTaskServiceTestDB(t)
+	s := NewTaskService(db, nil, nil)
+	config := validPostgreSQLCDCTaskConfig()
+	config["source"].(map[string]interface{})["locator"] = "addp://engine/12/path/business/orders?type=table"
+	task := models.TransferTask{ID: 4, TenantID: 7, Name: "existing", ApplyIdentity: "aa0bcdef-1234-1234-1234-123456789abc", TaskType: "sync", Config: config, DesiredState: models.TaskDesiredStatePaused}
+	if err := db.Create(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	digest, err := task.DefinitionAuthorizationHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := models.CaptureResource{ID: 2, TenantID: 7, TaskID: 4, Generation: 3, SourceType: models.CaptureSourceMySQL, SourcePrincipalID: 6, SourceMembershipID: 8, SourceDefinitionHash: digest, SourceEngineID: 12}
+	calls := 0
+	s.SetCDCSourceAuthorizer(func(ctx context.Context, tenant, id uint, req commonClient.CDCCaptureSourceRequest) (*commonClient.CDCCaptureSourceConnection, error) {
+		calls++
+		if tenant != 7 || id != 4 || req.UserCredential != "" || req.Generation != 3 || req.CaptureID != 2 || req.ApplyIdentity != task.ApplyIdentity {
+			t.Fatal("wrong source binding")
+		}
+		if calls == 2 {
+			return nil, &commonClient.SystemAPIError{StatusCode: http.StatusForbidden}
+		}
+		return &commonClient.CDCCaptureSourceConnection{EngineID: 12, Provider: "mysql", Subject: commonClient.CDCCaptureSubject{PrincipalID: 6, MembershipID: 8, DefinitionHash: digest}}, nil
+	})
+	if _, err := s.AuthorizeBusinessRecovery(t.Context(), &r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AuthorizeBusinessRecovery(t.Context(), &r); !errors.Is(err, commonAPI.ErrForbidden) {
+		t.Fatal(err)
+	}
+	if err := db.Model(&task).Update("desired_state", "stopped").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AuthorizeBusinessRecovery(t.Context(), &r); !errors.Is(err, commonAPI.ErrForbidden) || calls != 2 {
+		t.Fatalf("stopped recovery %v %d", err, calls)
+	}
+}
+
 func TestTaskServiceAcceptsMySQLCDCThroughDatabaseCDCParser(t *testing.T) {
 	db := newTransferTaskServiceTestDB(t)
 	taskSvc := NewTaskService(db, nil, nil)

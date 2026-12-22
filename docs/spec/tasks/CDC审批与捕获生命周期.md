@@ -87,6 +87,10 @@ capture supervisor 先在同一事务登记 generation 与对应 provider 子事
 - pause 的无损恢复只在 connector 健康且 committed position 未被 Kafka retention 清除时成立，不是无限期保证。暂停期间必须继续观测 connector 状态、slot/WAL lag、topic 容量和 committed position 的 retention horizon。
 - 暂停／恢复请求只执行控制动作和必要的只读 Connector／源端健康检查，不调用周期观测发布，也不通过控制请求写入健康／失败快照。后台 Capture 采样统一发布当前代次的周期观测，首次创建代次的准备与初始事实仍由 Start 完成。控制检查结束后重新读取当前 generation 及 cleaning／cleanup_failed／stopped 状态；期间仅观测版本推进不阻断控制，代次变化或已进入不可逆停止则拒绝。后台观测继续使用原 generation CAS，禁止跨终态写回，不新增自动重试、锁或版本字段。
 
+单体模式下，周期观测记录故障后，Transfer 可单独恢复晚启动的 Business MySQL 捕获。仅处理已登记的原连接器仍运行、唯一内部任务因解析 `business-mysql` 失败或连接被拒而失败的情况。原任务须仍在运行或暂停，按原主体复核授权，核对源身份、连接指纹、内网端点、完整连接器配置、当前代次及资源版本。源库探测成功并再次确认故障后，仅请求重启失败的内部任务。单体进程内，同一资源在恢复健康前只接受一次重启。授权失效、配置变化和其他错误留待排查。
+
+该动作不启停 Business，不重建连接器，不重置位点，也不恢复已暂停的消费。微服务模式不执行该动作。
+
 ### PostgreSQL 任务源端指标
 
 Capture 后台按当前 generation 保存的 source identity、连接 fingerprint、PostgreSQL provider 槽／publication 及 ownership 关联读取，暂停期间继续采样。只读取任务实际源库的系统目录，不从 Infra／Business 部署选择推断来源，不扫描其他槽或业务行。公开 `capture.source_type` 与 `capture.postgresql_observation`，后者包含 status、sampled_at、expires_at、slot_active、wal_status、retained_wal_bytes、unacknowledged_wal_bytes、safe_wal_size_bytes、wal_keep_unlimited、risk_state。字节数使用精确十进制字符串，不公开槽名、LSN、数据库连接或原始错误。

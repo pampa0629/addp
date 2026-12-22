@@ -30,6 +30,7 @@ type ResourceStore interface {
 }
 
 type SupervisorConfig struct {
+	AuthorizeBusinessRecovery    func(context.Context, *models.CaptureResource) (repository.CDCSourceAdmission, error)
 	ReadSourceLeaseBinding       func(context.Context, uint, uint) (*client.CDCSourceBinding, error)
 	IssueSourceLease             func(context.Context, uint, uint, client.CDCSourceLeaseRequest) (*client.CDCSourceLease, error)
 	TopicRetention               time.Duration
@@ -58,13 +59,14 @@ func (c SupervisorConfig) Validate() error {
 // Supervisor 是数据库 CDC 捕获资源的唯一 lifecycle owner。
 // pause 不调用 Kafka Connect pause：它只停止目标应用，connector 必须继续捕获。
 type Supervisor struct {
-	store   ResourceStore
-	plans   PlanResolver
-	connect ConnectControl
-	topics  TopicControl
-	source  SourceResourceControl
-	config  SupervisorConfig
-	logger  *slog.Logger
+	restarted map[uint]bool
+	store     ResourceStore
+	plans     PlanResolver
+	connect   ConnectControl
+	topics    TopicControl
+	source    SourceResourceControl
+	config    SupervisorConfig
+	logger    *slog.Logger
 }
 
 func NewSupervisor(store ResourceStore, plans PlanResolver, connect ConnectControl, topics TopicControl, source SourceResourceControl, config SupervisorConfig, logger *slog.Logger) (*Supervisor, error) {
@@ -610,7 +612,9 @@ func (s *Supervisor) refreshAll(ctx context.Context) error {
 		if err := s.observeBuffer(ctx, &resources[i]); err != nil {
 			s.logger.Warn("capture buffer observation failed", "task_id", resources[i].TaskID, "error", err)
 		}
-		if _, err := s.Refresh(ctx, &resources[i]); err != nil {
+		status, err := s.Refresh(ctx, &resources[i])
+		s.recoverBusinessSource(ctx, &resources[i], status)
+		if err != nil {
 			s.logger.Warn("capture connector is unhealthy", "task_id", resources[i].TaskID, "connector", resources[i].ConnectorName, "error", err)
 		}
 		if err := s.store.RecordMetricHistory(ctx, resources[i].ID, time.Now().UTC()); err != nil {
