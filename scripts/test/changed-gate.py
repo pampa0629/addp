@@ -283,6 +283,22 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
     )
     if oceanbase_runner_added(before, after):
         return frozenset({OCEANBASE_VM, "test-platform-checks"})
+    # A platform-only reorder may cross the unchanged prepared-environment
+    # shell block. Keep that block and all other Makefile bytes significant.
+    def platform_order(source: str) -> tuple[str, list[str]] | None:
+        matches = [m for m in PLATFORM_TEST_RECIPES.finditer(source) if m[1] == "test-platform-checks"]
+        if len(matches) != 1 or len(re.findall(r"(?m)^(?!\t)[^:\n]*\btest-platform-checks\s*:", source)) != 1:
+            return None
+        recipe = matches[0]
+        calls = re.compile(r"(?m)(?<!\\\n)^\t@\$\(MAKE\) test-[a-z0-9-]+\n")
+        body = recipe[2]
+        return (source[:recipe.start(2)] + calls.sub("", body) + source[recipe.end(2):],
+                sorted(calls.findall(body)))
+
+    order = platform_order(before)
+    if order and before != after and order == platform_order(after):
+        return frozenset({"test-platform-checks"})
+
     # Online fixture sharing changes literal test edges and relocates existing
     # commands. Keep every other byte, including global settings, observable.
     def online_plan(source: str) -> tuple[str, dict[str, str]]:
@@ -1555,10 +1571,19 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         identity = {"scripts/test/pinned_identity.py", "scripts/test/infra-object-storage-online_test.py"}
         extra = []
         if "Makefile" in controls:
-            # Only the proven extraction affects the two original Online consumers.
-            extra = ["test-raster-online-runner", "test-vector-topology-online-runner"]
-            if scoped_make_changes(repository, base, head) != {*extra, "test-raster-contour-fixture-unit"}:
-                return []
+            changes = scoped_make_changes(repository, base, head)
+            if changes == {"test-platform-checks"}:
+                # A platform recipe can also change the Online invocation.
+                # Ignore only relocation of the two independent schema guards.
+                guards = b"\t@$(MAKE) test-execution-fixtures\n\t@$(MAKE) test-projection-store-ownership\n"
+                old, new = (subprocess.check_output(["git", "show", f"{rev}:Makefile"], cwd=repository)
+                            for rev in (base, head))
+                if old.count(guards) != 1 or new.count(guards) != 1 or old.replace(guards, b"") != new.replace(guards, b""):
+                    return []
+            else:
+                extra = ["test-raster-online-runner", "test-vector-topology-online-runner"]
+                if changes != {*extra, "test-raster-contour-fixture-unit"}:
+                    return []
             controls.remove("Makefile")
         elif "scripts/test/platform_test_scope.py" in controls:
             # Test-plan maintenance often includes the isolated tests it owns.

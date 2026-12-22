@@ -71,7 +71,7 @@ Push 按 `before...sha`。GitHub PR 验证合成树时，以本次合成提交�
 | `Frontend CI registration` | Ubuntu 24.04，10 分钟。先登记和选矩阵，再按模块 Make 入口执行。 |
 | `Execution online CI runner` | 10 分钟。只证明确定性 Graph/Cleanup 编排、准入、报告、恢复和登记，跳过必须输出 `selected:false`。 |
 | `make test-platform-preflight` | Git、Bash、Make、Python。核登记、选择、发布事务和构建登记，不准备业务依赖。 |
-| `make test-platform-checks` | 在预检成功后运行完整平台检查。包括共享前端、Go、Swagger、登记、构建和实际已选夹具。 |
+| `make test-platform-checks` | 预检成功后，先检查执行存储测试夹具和保护投影表的所有权，再运行共享前端、Go、Swagger、登记、构建和实际已选夹具。仅在该目标内移动这两项检查时，保留同行 CI 变更的 Online 范围。 |
 | `make test-workflow-security` | 临时 venv 使用固定 zizmor 1.28.0（auditor／medium），退出清除环境，只扫描 `.github/workflows/release-and-t2-gates.yml`，禁止在线审计、自定义配置和忽略项。安装、收集、扫描失败都阻断。 |
 | `make build-images` | 唯一产品镜像调度入口，最多两路。前端按锁文件安装，根 Node 版本变化选全部前端镜像。基础镜像预热、并发上限、失败汇总、日志隔离、中断进程和临时目录清理由入口负责。 |
 
