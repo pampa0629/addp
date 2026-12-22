@@ -201,6 +201,7 @@
 - 评测与发布　智能体评测场景 Agent Evaluation Scenario、智能体评测报告 Agent Evaluation Report、智能体发布评测基线 Agent Release Evaluation Baseline
 - <a id="ai-推理"></a>AI 推理　AI 推理运行时 AI Inference Runtime、交互式影像分割 interactive image segmentation、AI 推理运行时引擎实例 AI Inference Runtime Engine Instance、模型服务模板 Provider Template、模型提供方连接 Provider Connection、离线模型包 Offline Model Package、模型部署 Model Deployment、模型档案 Model Profile、场景绑定 Scenario Binding
 - 输入与凭据　输入资源解析与确认 Input Resource Resolution、资源查询引用 Resource Query Reference、推理凭据 inference credential
+- [知识库](glossary/智能体与语义.md#知识库)　知识库 Knowledge Base、知识模块 Knowledge
 - <a id="知识图谱"></a>知识图谱　业务图引擎 business graph engine、图谱索引管理范围 graph index management、本体实体类型 ontology entity type、节点展示字段 node display property
 - <a id="领域本体"></a>领域本体　领域本体 domain ontology、平台能力语义 platform capability semantics、平台本体 platform ontology、平台能力目录 platform capability catalog、语义来源引用 semantic source reference、条件取证路径 condition evidence path、租户领域语义 tenant domain semantics、运行时业务事实 runtime business fact
 - 本体修订、绑定与求值　本体类 ontology class、本体修订 ontology revision、本体数据绑定 ontology data binding、语义投影 semantic projection、分类规则 classification rule、语义上下文 semantic context
