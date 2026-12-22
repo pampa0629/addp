@@ -78,21 +78,22 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	var publicGeoServer, publicMapServer, revokeOnRender atomic.Bool
 	var personal, sourceGrant atomic.Bool
 	grant := &personal
-	if useMapServer {
+	if useGeoServer || useMapServer {
 		grant = &sourceGrant
 	}
 	var tableRead atomic.Int32
 	var mapServerConfig service.MapServerConfig
-	var reboundGeoServer, layerCreated, blockedGeoServerLayer, activated atomic.Bool
+	var reboundGeoServer, changedReader, layerCreated, blockedGeoServerLayer, activated atomic.Bool
+	onRender := func() {
+		if revokeOnRender.Swap(false) {
+			grant.Store(false)
+		}
+	}
 	if useGeoServer {
-		upstream = newMapGeoServerFixture(t, raster.Bytes(), bounds, geographic, &publicGeoServer, &reboundGeoServer, &layerCreated, &blockedGeoServerLayer, &activated, nativeLayer)
+		upstream = newMapGeoServerFixture(t, raster.Bytes(), bounds, geographic, &publicGeoServer, &reboundGeoServer, &changedReader, &layerCreated, &blockedGeoServerLayer, &activated, nativeLayer, onRender)
 	} else if useMapServer {
 		mapServerConfig.Directory = t.TempDir()
-		upstream = newMapServerFixture(t, mapServerConfig.Directory, bounds, geographic, &publicMapServer, func() {
-			if revokeOnRender.Swap(false) {
-				grant.Store(false)
-			}
-		})
+		upstream = newMapServerFixture(t, mapServerConfig.Directory, bounds, geographic, &publicMapServer, onRender)
 	} else {
 		upstream = newMapIServerFixture(t, raster.Bytes(), srs, bbox, bounds, geographic)
 	}
@@ -196,12 +197,12 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		}
 		call("GET", endpoint+query, publisherToken, "", 404)
 		blockedGeoServerLayer.Store(false)
-		grant.Store(false)
+		personal.Store(false)
 		call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 403)
 		if layerCreated.Load() {
 			t.Fatal("GeoServer layer created without data read permission")
 		}
-		grant.Store(true)
+		personal.Store(true)
 		publicGeoServer.Store(true)
 		call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 503)
 		call("GET", endpoint+query, publisherToken, "", 404)
@@ -209,7 +210,6 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 			t.Fatal("public probe released real features")
 		}
 		publicGeoServer.Store(false)
-		checked.Store(0)
 	}
 	if useMapServer {
 		personal.Store(false)
@@ -222,6 +222,8 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		if err != nil || len(files) != 0 || tableRead.Load() != 0 {
 			t.Fatalf("MapServer denial wrote artifacts or granted table read: files=%v grants=%d error=%v", files, tableRead.Load(), err)
 		}
+	}
+	if useMapServer || useGeoServer {
 		// The failed remote probe left a bound draft. Retry must use only
 		// the original service grant, without issuing a new revision.
 		personal.Store(false)
@@ -253,7 +255,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	grant.Store(true)
 	after := call("GET", endpoint+query, publisherToken, "", 200).Body.Bytes()
 	expectedChecks := int32(5)
-	if useMapServer {
+	if useMapServer || useGeoServer {
 		expectedChecks += 4 // before activation and delivery of capabilities and both PNGs
 	}
 	if (!useMapServer && !bytes.Equal(before, raster.Bytes())) || !bytes.Equal(after, before) || checked.Load() != expectedChecks {
@@ -299,8 +301,22 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		t.Fatal(err)
 	}
 	anotherMap.ID, anotherMap.Name = 0, "separate-map"
+	if useGeoServer {
+		// A previously published map on this same layer still has no independent grant.
+		anotherMap.SourceRevision = ""
+		anotherMap.UpstreamStore = upstream.URL + "/geoserver/rest/workspaces/managed/datastores/store"
+	}
 	if err := db.Create(&anotherMap).Error; err != nil {
 		t.Fatal(err)
+	}
+	if useGeoServer {
+		call("GET", "/wms/separate-map"+query, publisherToken, "", 403)
+		personal.Store(true)
+		grant.Store(false)
+		call("GET", "/wms/separate-map"+query, publisherToken, "", 200)
+		call("GET", endpoint+query, publisherToken, "", 403)
+		grant.Store(true)
+		personal.Store(false)
 	}
 	call("GET", "/wms/separate-map"+query, "addp_at_viewer", "", 403)
 	const consumerRule = "/api/v1/service/application-access/map/1/consumers/4"
@@ -379,7 +395,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	call("POST", offlineEndpoint, "addp_at_other_publisher", "", 403)
 	const managed = "/api/v1/service/management/map/1/managers/4"
 	call("PUT", managed, publisherToken, "", 204)
-	if useMapServer {
+	if useMapServer || useGeoServer {
 		personal.Store(false)
 		revokeOnRender.Store(true)
 		denied := call("GET", endpoint+query, publisherToken, "", 403)
@@ -430,6 +446,15 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		reboundGeoServer.Store(true)
 		call("GET", endpoint+query, publisherToken, "", 503)
 		reboundGeoServer.Store(false)
+		changedReader.Store(true)
+		call("GET", endpoint+query, publisherToken, "", 503)
+		call("GET", capabilitiesURL, publisherToken, "", 503)
+		changedReader.Store(false)
+	}
+	if useGeoServer || useMapServer {
+		if public.SourceRevision == "" || active.SourceRevision != public.SourceRevision {
+			t.Fatal("resume changed the source revision")
+		}
 	}
 	if useMapServer && tableRead.Load() != 4 {
 		t.Fatalf("expected initial and resumed read checks, got %d", tableRead.Load())
@@ -556,7 +581,7 @@ func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.Conn
 			}
 			w.WriteHeader(204)
 		case "/api/v1/system/engine-access/read-checks/service-source-publication", "/api/v1/system/engine-access/read-checks/service-source":
-			if engineType != "mapserver" || r.Header.Get("Authorization") != "Bearer addp_at_owner" {
+			if !spatialTable || r.Header.Get("Authorization") != "Bearer addp_at_owner" {
 				t.Error("unexpected grant client")
 			}
 			checked.Add(1)
@@ -582,7 +607,7 @@ func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.Conn
 			}
 			write(map[string]time.Time{"observed_at": time.Now()})
 		case "/api/v1/system/engine-access/read-checks/service-map-publish", "/api/v1/system/engine-access/read-checks/service-map-render":
-			if engineType == "mapserver" {
+			if engineType == "mapserver" || (issued.Revision != "" && strings.HasSuffix(r.URL.Path, "-publish")) {
 				t.Error("personal fallback for bound service")
 			}
 			var input client.ServiceMapRenderReadRequest
@@ -753,7 +778,7 @@ func newMapIServerFixture(t *testing.T, raster []byte, srs, bbox, bounds, geogra
 	}))
 }
 
-func newMapGeoServerFixture(t *testing.T, raster []byte, bounds, geographic string, public, rebound, created, blockedLayer, activated *atomic.Bool, nativeLayer bool) *httptest.Server {
+func newMapGeoServerFixture(t *testing.T, raster []byte, bounds, geographic string, public, rebound, changedReader, created, blockedLayer, activated *atomic.Bool, nativeLayer bool, onRender func()) *httptest.Server {
 	t.Helper()
 	var layer atomic.Value
 	layer.Store("")
@@ -804,7 +829,11 @@ func newMapGeoServerFixture(t *testing.T, raster []byte, bounds, geographic stri
 		}
 		switch r.URL.Path {
 		case "/geoserver/rest/workspaces/managed/datastores/store.json":
-			w.Write([]byte(`{"dataStore":{"name":"store","type":"PostGIS","enabled":true,"connectionParameters":{"entry":[{"@key":"user","$":"reader"},{"@key":"dbtype","$":"postgis"},{"@key":"host","$":"source"},{"@key":"port","$":"5432"},{"@key":"database","$":"business"},{"@key":"schema","$":"public"}]}}}`))
+			reader := "reader"
+			if changedReader.Load() {
+				reader = "different_reader"
+			}
+			fmt.Fprintf(w, `{"dataStore":{"name":"store","type":"PostGIS","enabled":true,"connectionParameters":{"entry":[{"@key":"user","$":%q},{"@key":"dbtype","$":"postgis"},{"@key":"host","$":"source"},{"@key":"port","$":"5432"},{"@key":"database","$":"business"},{"@key":"schema","$":"public"}]}}}`, reader)
 		case collection + "/test_points.json":
 			if blockedLayer.Load() {
 				w.WriteHeader(http.StatusForbidden)
@@ -845,6 +874,7 @@ func newMapGeoServerFixture(t *testing.T, raster []byte, bounds, geographic stri
 				}
 				fmt.Fprintf(w, `<WMT_MS_Capabilities><Capability><Layer><SRS>EPSG:4326</SRS><Layer><Name>managed:other</Name></Layer><Layer><Name>managed:%s</Name>%s<BoundingBox SRS="EPSG:4326" %s/></Layer></Layer></Capability></WMT_MS_Capabilities>`, name, layerGeographic, layerBounds)
 			case "GetMap":
+				onRender()
 				if values.Get("LAYERS") != "managed:"+name {
 					t.Error("GetMap requested a layer outside its managed binding")
 				}

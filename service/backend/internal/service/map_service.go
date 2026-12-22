@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base32"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -197,7 +196,11 @@ func (s *MapService) engine(ctx context.Context, row *models.MapService) (*commo
 }
 
 func mapEngineType(kind string) bool {
-	return kind == supermap_iserver.Type || kind == geo.Type || kind == mapRuntime.Type
+	return kind == supermap_iserver.Type || spatialTableEngine(kind)
+}
+
+func spatialTableEngine(kind string) bool {
+	return kind == geo.Type || kind == mapRuntime.Type
 }
 
 func (s *MapService) bindSpatialTable(ctx context.Context, row *models.MapService, sourceEngineID uint) error {
@@ -320,7 +323,7 @@ func (s *MapService) mapServerPublication(ctx context.Context, row *models.MapSe
 }
 
 func (s *MapService) publication(ctx context.Context, row *models.MapService, engine *commonmodels.Engine) (mapPublication, error) {
-	if row.SourceRevision != "" && engine.EngineType != mapRuntime.Type {
+	if row.SourceRevision != "" && !spatialTableEngine(engine.EngineType) {
 		return nil, ErrMapDenied
 	}
 	if engine.EngineType == supermap_iserver.Type {
@@ -336,17 +339,23 @@ func (s *MapService) publication(ctx context.Context, row *models.MapService, en
 		}
 		return s.mapServerPublication(ctx, row, c, false)
 	}
+	return s.geoServerPublication(ctx, row, engine)
+}
+
+func (s *MapService) geoServerPublication(ctx context.Context, row *models.MapService, engine *commonmodels.Engine) (geoserver.Publication, error) {
 	connection, err := geo.NewConnection(plugin.ConnectionInfo(engine.ConnectionInfo))
 	if err != nil || len(row.Targets) != 1 || len(row.Targets[0].Segments) != 3 || row.Targets[0].EngineID != connection.SourceEngineID {
-		return nil, ErrMapDefinition
+		return geoserver.Publication{}, ErrMapDefinition
 	}
 	target := row.Targets[0]
 	source, err := s.spatialTableSource(ctx, row.TenantID, target.EngineID)
 	if err != nil {
-		return nil, err
+		return geoserver.Publication{}, err
 	}
-	return geoserver.Publication{StoreURL: row.UpstreamStore, Database: plugin.GetString(plugin.ConnectionInfo(source.ConnectionInfo), "database"),
-		Schema: target.Segments[1].Name, Table: target.Segments[2].Name, RemoteName: row.RemoteName,
+	return geoserver.Publication{
+		StoreBinding: row.UpstreamStore, Versioned: row.SourceRevision != "",
+		Database: plugin.GetString(plugin.ConnectionInfo(source.ConnectionInfo), "database"),
+		Schema:   target.Segments[1].Name, Table: target.Segments[2].Name, RemoteName: row.RemoteName,
 		EnsureRead: func(ctx context.Context, c geo.Connection, reader string) error {
 			return s.tableRead(ctx, source, postgis.Delegation{ProvisionUser: c.ProvisionUser, ProvisionPassword: c.ProvisionPassword}, target.Segments[1].Name, target.Segments[2].Name, reader)
 		}}, nil
@@ -398,7 +407,11 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 		return nil, err
 	}
 	connection := plugin.ConnectionInfo(engine.ConnectionInfo)
-	initial := row.RemoteName == ""
+	originalName := row.RemoteName
+	initial := originalName == ""
+	if initial && row.SourceRevision != "" {
+		return nil, ErrMapDenied
+	}
 	if initial {
 		if err := s.bindPublication(ctx, &row, engine.EngineType, connection); err != nil {
 			return nil, err
@@ -409,9 +422,12 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 			row.SourceRevision = uuid.NewString()
 		}
 	}
+	// A GeoServer draft may already have a staged layer from before the
+	// migration. Published legacy maps retain their original read checks.
+	bindGeo := engine.EngineType == geo.Type && !row.Published && row.SourceRevision == ""
 	var release func()
 	if row.SourceRevision != "" {
-		if engine.EngineType != mapRuntime.Type {
+		if !spatialTableEngine(engine.EngineType) {
 			return nil, ErrMapDenied
 		}
 		if err := s.mapSource(ctx, &row, initial, credential); err != nil {
@@ -425,37 +441,31 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 		return nil, err
 	}
 	defer release()
-	if initial {
-		result := db.Model(&row).Where("remote_name = ''").Select("SourceRevision", "PublisherID", "RemoteName", "WorkspacePath", "UpstreamStore", "Targets").Updates(&row)
+	if bindGeo {
+		// Only inspect the upstream after checking the publisher and protection.
+		// The final alias and store identity must be fixed before issuance.
+		p, err := s.geoServerPublication(ctx, &row, engine)
+		if err != nil {
+			return nil, err
+		}
+		row.RemoteName, row.UpstreamStore, err = p.Bind(ctx, connection)
+		if err != nil {
+			return nil, errors.Join(ErrMapUnavailable, err)
+		}
+		row.PublisherID = actor
+		row.SourceRevision = uuid.NewString()
+		if err := s.mapSource(ctx, &row, true, credential); err != nil {
+			return nil, err
+		}
+	}
+	if initial || bindGeo {
+		result := db.Model(&row).Where("remote_name = ? AND source_revision = '' AND published = ?", originalName, false).
+			Select("SourceRevision", "PublisherID", "RemoteName", "WorkspacePath", "UpstreamStore", "Targets").Updates(&row)
 		if result.Error != nil {
 			return nil, result.Error
 		}
 		if result.RowsAffected != 1 {
 			return nil, ErrMapInProgress
-		}
-	}
-	// A project feature remains read-only. Persist an owned alias before the
-	// first REST write so retries and WMS reads keep the same remote object.
-	if engine.EngineType == geo.Type && !row.Published && !strings.HasPrefix(row.RemoteName, geo.ManagedPrefix) {
-		c, err := geo.NewConnection(connection)
-		if err != nil {
-			return nil, ErrMapDefinition
-		}
-		var existing json.RawMessage
-		err = c.ReadJSON(ctx, c.StorePath()+"/featuretypes/"+row.MapName+".json", &existing)
-		if errors.Is(err, geo.ErrNotFound) {
-			id := uuid.New()
-			layer := geo.ManagedPrefix + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(id[:]))
-			result := db.Model(&row).Where("remote_name = ? AND published = ?", row.RemoteName, false).Update("remote_name", layer)
-			if result.Error != nil {
-				return nil, result.Error
-			}
-			if result.RowsAffected != 1 {
-				return nil, ErrMapInProgress
-			}
-			row.RemoteName = layer
-		} else if err != nil {
-			return nil, errors.Join(ErrMapUnavailable, geoserver.ErrLayerRead, err)
 		}
 	}
 	publication, err := s.publication(ctx, &row, engine)
