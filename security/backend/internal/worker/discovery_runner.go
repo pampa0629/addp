@@ -27,59 +27,41 @@ func NewDiscoveryRunner(discoveries *service.DiscoveryService, workerID string) 
 func (r *DiscoveryRunner) ActiveCount() int { return int(r.active.Load()) }
 
 func (r *DiscoveryRunner) Run(ctx context.Context, canClaim func() bool) {
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-	for {
-		worked := false
-		if canClaim == nil || canClaim() {
-			if count, err := r.discoveries.RecoverExpired(ctx, 100); err != nil {
-				if ctx.Err() == nil {
-					log.Printf("Security discovery recovery failed: %v", err)
-				}
-			} else if count > 0 {
-				log.Printf("Recovered %d expired Security discovery executions", count)
-			}
-			worked = r.processNext(ctx)
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		if worked {
-			continue
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
+	commonexecution.RunClaimLoop(ctx, r.workerID, 1, 2*time.Second, canClaim, r.claimNext)
 }
 
-func (r *DiscoveryRunner) processNext(ctx context.Context) bool {
+func (r *DiscoveryRunner) claimNext(ctx context.Context, _ string) (func(), error) {
+	count, recoveryErr := r.discoveries.RecoverExpired(ctx, 100)
+	if recoveryErr != nil && ctx.Err() == nil {
+		log.Printf("Security discovery recovery failed: %v", recoveryErr)
+	} else if count > 0 {
+		log.Printf("Recovered %d expired Security discovery executions", count)
+	}
 	item, lease, err := r.discoveries.ClaimNext(ctx, r.workerID, 2*time.Minute)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Printf("Security discovery claim failed: %v", err)
 		}
-		return false
+		return nil, err
 	}
 	if item == nil || lease == nil {
-		return false
+		return nil, recoveryErr
 	}
-	r.active.Add(1)
-	defer r.active.Add(-1)
-	execCtx, cancel := context.WithCancel(commonexecution.ContextWithLease(ctx, *lease))
-	done := make(chan error, 1)
-	go r.heartbeat(execCtx, cancel, *lease, done)
-	execErr := r.discoveries.Execute(execCtx, item, *lease)
-	cancel()
-	heartbeatErr := <-done
-	if heartbeatErr != nil {
-		log.Printf("Security discovery lease lost for execution %s: %v", item.ExecutionID, heartbeatErr)
-	} else if execErr != nil {
-		log.Printf("Security discovery execution %s failed: %v", item.ExecutionID, execErr)
-	}
-	return true
+	return func() {
+		r.active.Add(1)
+		defer r.active.Add(-1)
+		execCtx, cancel := context.WithCancel(commonexecution.ContextWithLease(ctx, *lease))
+		done := make(chan error, 1)
+		go r.heartbeat(execCtx, cancel, *lease, done)
+		execErr := r.discoveries.Execute(execCtx, item, *lease)
+		cancel()
+		heartbeatErr := <-done
+		if heartbeatErr != nil {
+			log.Printf("Security discovery lease lost for execution %s: %v", item.ExecutionID, heartbeatErr)
+		} else if execErr != nil {
+			log.Printf("Security discovery execution %s failed: %v", item.ExecutionID, execErr)
+		}
+	}, recoveryErr
 }
 
 func (r *DiscoveryRunner) heartbeat(ctx context.Context, cancel context.CancelFunc, lease commonexecution.Lease, done chan<- error) {

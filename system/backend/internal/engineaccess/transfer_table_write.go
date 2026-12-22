@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"time"
@@ -22,6 +23,8 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm/clause"
 )
+
+var ErrTransferClaimDenied = fmt.Errorf("transfer execution authorization denied: %w", commonapi.ErrForbidden)
 
 type transferTableObserver interface {
 	ObserveTransferTable(context.Context, int64, plugin.EngineCatalogPath, string) (int64, string, string, error)
@@ -52,8 +55,14 @@ func (s *Service) writeTag(tenant int64, source userProvenance, req client.Trans
 }
 
 func (run transferExecution) mode(req client.TransferTableWriteRequest, kind string, cfg transferTableConfig) (string, error) {
-	if run.ExecutionBoundary != execution.ExecutionBoundaryBounded || req.Attempt <= 0 || run.Attempt != req.Attempt || req.LeaseToken == "" || subtle.ConstantTimeCompare([]byte(run.LeaseToken), []byte(req.LeaseToken)) != 1 ||
-		run.LeaseExpiresAt == nil || cfg.Target.Representation != "native" || !validWritePath(kind, req.Target) || len(req.Target.Segments) != 3 {
+	if req.Preflight {
+		if !run.revalidatesActor(cfg) || req.Attempt != 0 || req.LeaseToken != "" || req.Original != nil || req.ObservationTag != "" {
+			return "", commonapi.ErrForbidden
+		}
+	} else if req.Attempt <= 0 || run.Attempt != req.Attempt || req.LeaseToken == "" || subtle.ConstantTimeCompare([]byte(run.LeaseToken), []byte(req.LeaseToken)) != 1 || run.LeaseExpiresAt == nil {
+		return "", commonapi.ErrForbidden
+	}
+	if run.ExecutionBoundary != execution.ExecutionBoundaryBounded || cfg.Target.Representation != "native" || !validWritePath(kind, req.Target) || len(req.Target.Segments) != 3 {
 		return "", commonapi.ErrForbidden
 	}
 	parent, err := resourcetree.ParseURI(cfg.Target.Parent)
@@ -128,7 +137,12 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 	read := func(r *Repository, lock bool) (transferExecution, error) {
 		var run transferExecution
 		q := r.db.WithContext(ctx).Table((execution.TaskExecution{}).TableName()).Select("trigger_type,execution_authorization_id,source,parent_execution_id,actor_principal_id,actor_tenant_membership_id,issued_authorization_version,execution_boundary,execution_config,attempt,lease_token,lease_expires_at,authorization_expires_at").
-			Where("tenant_id=? AND execution_id=? AND module='transfer' AND task_type=? AND source_task_id IS NOT NULL AND status='running'", actor.TenantID, req.ExecutionID, execution.TaskTypeSync)
+			Where("tenant_id=? AND execution_id=? AND module='transfer' AND task_type=? AND source_task_id IS NOT NULL", actor.TenantID, req.ExecutionID, execution.TaskTypeSync)
+		if req.Preflight {
+			q = q.Where("status='pending' AND source='transfer' AND parent_execution_id IS NULL AND attempt=0 AND progress=0 AND started_at IS NULL AND completed_at IS NULL AND execution_time_ms IS NULL AND lease_token IS NULL AND lease_owner IS NULL AND lease_expires_at IS NULL")
+		} else {
+			q = q.Where("status='running'")
+		}
 		if lock {
 			q = q.Clauses(clause.Locking{Strength: "SHARE"})
 		}
@@ -154,6 +168,10 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 	var cfg transferTableConfig
 	if json.Unmarshal([]byte(pre.ExecutionConfig), &cfg) != nil {
 		return nil, commonapi.ErrForbidden
+	}
+	denied := commonapi.ErrForbidden
+	if req.Preflight {
+		denied = ErrTransferClaimDenied
 	}
 	var readScope *sourceReadRequest
 	qualify := func(probe bool) error {
@@ -224,15 +242,15 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 					}
 				}
 				if !found {
-					return commonapi.ErrForbidden
+					return denied
 				}
 			}
 			if !until.After(now) || origin.checkIdentity(now) != nil || !origin.principal.CanAuthenticate() {
-				return commonapi.ErrForbidden
+				return denied
 			}
 			current := origin.principal.AuthorizationVersion
 			if current != source.AuthorizationVersion && (current < source.AuthorizationVersion || !run.revalidatesActor(cfg)) {
-				return commonapi.ErrForbidden
+				return denied
 			}
 			if !probe {
 				if readScope != nil {
@@ -248,7 +266,7 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 						return err
 					}
 					if !observation.Covered {
-						return commonapi.ErrForbidden
+						return denied
 					}
 					clip(observation.ExpiresAt)
 				}
@@ -266,7 +284,7 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 					}
 				}
 				if err := selectTransferWrites(plan, req.Original, scope, table, &until); err != nil {
-					return err
+					return denied
 				}
 				result.ObservedAt, err = tx.wallClock(ctx)
 				if err != nil {
@@ -276,7 +294,7 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 					return commonapi.ErrForbidden
 				}
 				result.ExpiresAt = until
-				if req.Original == nil {
+				if !req.Preflight && req.Original == nil {
 					principal, scope := iam.PrincipalTypeUser, iam.ContextTypeTenant
 					if err := iam.NewAuditWriter(tx.identity()).Write(ctx, iam.AuditEvent{
 						Metadata:  iam.AuditMetadata{PrincipalID: &source.PrincipalID, PrincipalType: &principal, TenantID: &actor.TenantID, ContextType: &scope},
@@ -329,6 +347,10 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 	}
 	if err := qualify(false); err != nil {
 		return nil, err
+	}
+	if req.Preflight {
+		// No write plan, continuation tag or credential before a real attempt.
+		return &client.TransferWriteDecision{ObservedAt: result.ObservedAt, ExpiresAt: result.ExpiresAt}, nil
 	}
 	result.ObservationTag, err = s.writeTag(actor.TenantID, source, req, *plan)
 	if err != nil {

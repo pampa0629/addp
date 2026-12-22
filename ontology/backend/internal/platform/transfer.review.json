@@ -34,11 +34,11 @@
       "kind": "implementation",
       "path": "transfer/backend/internal/service/task_service.go",
       "anchor": "Status:       models.TaskStatusIdle,",
-      "commit": "c931e78b85527361103030ba171f0394209967bc",
-      "sha256": "beea327ff58dd3778f3ecd40d6289985c9c8f738edfe2b2d9d2561db2d517e16",
+      "commit": "5f572b6a4d24aed97e6f7816bc7c11b8e997f325",
+      "sha256": "8da7484902a335a0238bf5e73161a2e80be4541464af7ef803c55e4659a12e4b",
       "use": {
-        "zh-cn": "普通任务拒绝专用 object_source，保存为 idle。业务 Kafka 启动、恢复和回放另核当前主题读取权，创建不授予读取权。数据库 CDC 仍核逐表审批和源表 Grant。",
-        "en": "Regular creation rejects reserved object_source and saves idle. Business Kafka start, resume and replay check current topic access separately. Creation grants no read access. Database CDC retains per-table approvals and source grants."
+        "zh-cn": "普通任务拒绝专用 object_source，保存为 idle。创建不授予表写权，启动前的首次保护同步和领取时的授权检查各自独立。业务 Kafka 启动、恢复和回放另核当前主题读取权，创建不授予读取权。数据库 CDC 仍核逐表审批和源表 Grant。",
+        "en": "Regular creation rejects reserved object_source and saves idle. Creation grants no table write access. Initial protection sync before start and authorization at claim are separate checks. Business Kafka start, resume and replay check current topic access separately. Creation grants no read access. Database CDC retains per-table approvals and source grants."
       }
     },
     {
@@ -411,11 +411,11 @@
       "kind": "normative",
       "path": "docs/spec/addp智能体Tool开放规范.md",
       "anchor": "同批 Tool 按模型返回顺序进入唯一 Runtime 调用路径",
-      "commit": "a4005807a565ce1d685698310256ba68b606c79a",
-      "sha256": "834165b1cf48a8d194c8666fd8bed3b13ab94093ce36e30a32a1fbe568f0c17c",
+      "commit": "18f064fa7f61a710cf75bc22f37844a1f80f6639",
+      "sha256": "6dbed124fdb5b9a20a51d78bb0592e780f494f4629f48046b33c25a6d96ed77b",
       "use": {
-        "zh-cn": "复核data.search在原委托ToolCall内消费续查；Transfer创建、审批、读取契约及权限不变。",
-        "en": "Reviewed search continuation within the original delegated ToolCall; Transfer creation, approval and read contracts and permissions remain unchanged."
+        "zh-cn": "复核新草稿搜索、构建、显式预检与澄清的选择顺序。暂停或失败后不得调用同批后续工具。",
+        "en": "Verify search, draft, explicit precheck and clarification precedence. A pause or failure blocks subsequent calls in the batch."
       }
     },
     {
@@ -593,8 +593,8 @@
       "kind": "normative",
       "path": "docs/spec/addp智能体交互协议规范.md",
       "anchor": "Transfer 参数来源只接受三种受信任输入",
-      "commit": "21fe66cb9ff53b972d42bb9af00b0b4a8f36832f",
-      "sha256": "084138d8d5b1c0a4bc87f0562bd0481a42dd3d4ca161f56d709c67d9a5d3a5af",
+      "commit": "18f064fa7f61a710cf75bc22f37844a1f80f6639",
+      "sha256": "f9683f5c35e6d86ed9e9685cfccf3241494ad4a419c02fdc1ca274b04101f0cb",
       "use": {
         "zh-cn": "源候选确认和参数绑定后仅按正式同源路径构建。历史解释、重试和进程恢复均不增加写权限。",
         "en": "Build with formal same-source paths after selection and binding. History, retry and process recovery grant no additional write access."

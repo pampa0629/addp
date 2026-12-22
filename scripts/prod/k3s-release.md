@@ -130,7 +130,9 @@ kubectl -n "$SITE_NAMESPACE" get "pdb/$BACKEND"
 
 参与调度的节点须已加载本次发布的原生镜像，集群须提供资源指标 API。Deployment 名、容器名和 Pod 标签 `app.kubernetes.io/name` 均使用该 Worker 的服务名。先用 `kubectl top nodes` 和 `kubectl top pods` 核对指标与可调度容量。空库先完成 System 引导、模块声明发布和对应 Backend 初始化，再启动 Worker；Backend Ready 后确认 Worker 已登记并持续上报。各进程使用独立身份，按 System 登记资格和本模块执行租约领取任务。
 
-滚动时新 Pod 连续 Ready 50 秒后才计入可用，留出 System 登记和多次心跳的时间。无业务就绪探针的 Worker 仍须单独核对进程资格和任务领取。启用 HPA 前检查选择器命中的旧 Pod，已结束且缺少资源请求的记录也可能导致控制器报 `FailedGetResourceMetric`。遇到此错误先按事件核实 Pod 名称、UID、终态和资源请求，再按现场保留策略处理。观察两个副本的空闲用量之和是否低于单副本的 CPU 和内存目标，持续高于任一目标时会保留多个副本。
+伸缩补丁和本版 Worker 镜像一起部署。补丁设置 `ADDP_WORKER_READINESS=1`，使用容器内的 sh、stat 和 date 检查本进程的 `/tmp/addp-worker-claim-ready`。保持 /tmp 可写且仅属于当前容器，不能挂载共享卷或跨重启保留标记。旧镜像不会生成标记，回退时同时恢复旧 Pod 模板。Compose 和独立进程默认不开启。
+
+Worker 取得 System 登记资格且至少完成一次成功的领取查询后才就绪，空队列也算查询成功。登记丢失、领取出错、停止时撤销就绪。未满载且超过 15 秒或三倍轮询间隔（取较大值）没有新的成功查询时也撤销就绪。全部槽位工作期间无需额外查库，仍检查登记。进程每秒评估、每 5 秒刷新标记，探针每 3 秒检查一次，标记达到 15 秒失效。探针不授予领取资格，不用它重启进程。新 Pod 连续 Ready 50 秒后才计入可用，升级仍须核实实际任务结果和租约接管。启用 HPA 前检查选择器命中的旧 Pod，已结束且缺少资源请求的记录也可能导致控制器报 `FailedGetResourceMetric`。遇到此错误先按事件核实 Pod 名称、UID、终态和资源请求，再按现场保留策略处理。观察两个副本的空闲用量之和是否低于单副本的 CPU 和内存目标，持续高于任一目标时会保留多个副本。
 
 在发布包目录执行，以下示例为 Transfer 的有界 Worker：
 

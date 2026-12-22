@@ -9,9 +9,14 @@ import (
 	"github.com/addp/common/engine/plugin"
 )
 
-// TransferTableWriteRequest carries only the current lease and the resolved target.
+// TransferClaimDeniedCode distinguishes an explicit denial of the frozen task
+// from an unavailable provider or a refusal of the calling machine.
+const TransferClaimDeniedCode = "transfer_execution_authorization_denied"
+
+// TransferTableWriteRequest checks either a pending candidate or a live lease.
 // System derives the actor and the operations from the immutable execution.
 type TransferTableWriteRequest struct {
+	Preflight      bool                     `json:"preflight,omitempty"`
 	ExecutionID    string                   `json:"execution_id"`
 	Attempt        int                      `json:"attempt"`
 	LeaseToken     string                   `json:"lease_token"`
