@@ -272,26 +272,46 @@ func (s *MapService) mapServerPublication(ctx context.Context, row *models.MapSe
 		return nil, err
 	}
 	binding := fmt.Sprintf("mapserver:%x", sha256.Sum256([]byte(c.Base+"\x00"+database.String())))
+	// Keep the technical connection and the approved spatial projection
+	// together. Existing Mapfiles have only the connection digest.
+	bindSource := func(ctx context.Context) (mapserver.Source, error) {
+		item, err := s.meta.GetItemByIDForTenant(ctx, row.TenantID, row.SourceItemID)
+		if err != nil {
+			return mapserver.Source{}, ErrMapUnavailable
+		}
+		if item == nil || item.TenantID != row.TenantID || item.ID != row.SourceItemID || item.EngineID != source.ID ||
+			item.ItemType != "table" || item.FullName != schema+"."+table {
+			return mapserver.Source{}, ErrMapDefinition
+		}
+		spatial := datatype.SpatialInfoFromPayload(commonjson.Section(item.Attributes, "capabilities.spatial"))
+		facts := datatype.TableInfoFromPayload(commonjson.Section(item.Attributes, "type_info.table"), table)
+		result, err := mapserver.SpatialSource(schema, table, spatial, facts)
+		if err != nil {
+			return mapserver.Source{}, err
+		}
+		if initial || row.SourceRevision != "" {
+			signature, err := outputHash(result.Key, result.Geometry, result.Kind, result.SRID, result.EPSG)
+			if err != nil {
+				return mapserver.Source{}, ErrMapDefinition
+			}
+			if initial {
+				row.UpstreamStore = binding + ":" + signature
+			} else if row.UpstreamStore != binding+":"+signature {
+				return mapserver.Source{}, ErrMapDefinition
+			}
+		}
+		return result, nil
+	}
 	if initial {
-		row.UpstreamStore = binding
-	} else if row.UpstreamStore != binding {
+		_, err := bindSource(ctx)
+		return nil, err
+	}
+	if (row.SourceRevision == "" && row.UpstreamStore != binding) || (row.SourceRevision != "" && !strings.HasPrefix(row.UpstreamStore, binding+":")) {
 		return nil, ErrMapDefinition
 	}
 	return mapserver.Publication{
 		Directory: s.mapServer.Directory, Alias: row.RemoteName, DatabaseURL: database,
-		BindSource: func(ctx context.Context) (mapserver.Source, error) {
-			item, err := s.meta.GetItemByIDForTenant(ctx, row.TenantID, row.SourceItemID)
-			if err != nil {
-				return mapserver.Source{}, ErrMapUnavailable
-			}
-			if item == nil || item.TenantID != row.TenantID || item.ID != row.SourceItemID || item.EngineID != source.ID ||
-				item.ItemType != "table" || item.FullName != schema+"."+table {
-				return mapserver.Source{}, ErrMapDefinition
-			}
-			spatial := datatype.SpatialInfoFromPayload(commonjson.Section(item.Attributes, "capabilities.spatial"))
-			facts := datatype.TableInfoFromPayload(commonjson.Section(item.Attributes, "type_info.table"), table)
-			return mapserver.SpatialSource(schema, table, spatial, facts)
-		},
+		BindSource: bindSource,
 		EnsureRead: func(ctx context.Context, connection mapRuntime.Connection) error {
 			return s.tableRead(ctx, source, postgis.Delegation{ProvisionUser: connection.ProvisionUser, ProvisionPassword: connection.ProvisionPassword},
 				schema, table, connection.Reader)
@@ -300,6 +320,9 @@ func (s *MapService) mapServerPublication(ctx context.Context, row *models.MapSe
 }
 
 func (s *MapService) publication(ctx context.Context, row *models.MapService, engine *commonmodels.Engine) (mapPublication, error) {
+	if row.SourceRevision != "" && engine.EngineType != mapRuntime.Type {
+		return nil, ErrMapDenied
+	}
 	if engine.EngineType == supermap_iserver.Type {
 		if row.UpstreamStore != "" {
 			return nil, ErrMapDefinition
@@ -380,16 +403,30 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 		if err := s.bindPublication(ctx, &row, engine.EngineType, connection); err != nil {
 			return nil, err
 		}
+		row.RemoteName = "addp-" + strings.ReplaceAll(uuid.NewString(), "-", "")
+		row.PublisherID = actor
+		if engine.EngineType == mapRuntime.Type {
+			row.SourceRevision = uuid.NewString()
+		}
 	}
-	release, err := s.allowPublishSources(ctx, &row, credential)
+	var release func()
+	if row.SourceRevision != "" {
+		if engine.EngineType != mapRuntime.Type {
+			return nil, ErrMapDenied
+		}
+		if err := s.mapSource(ctx, &row, initial, credential); err != nil {
+			return nil, err
+		}
+		release, err = s.protectMapSources(ctx, &row)
+	} else {
+		release, err = s.allowPublishSources(ctx, &row, credential)
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer release()
 	if initial {
-		row.RemoteName = "addp-" + strings.ReplaceAll(uuid.NewString(), "-", "")
-		row.PublisherID = actor
-		result := db.Model(&row).Where("remote_name = ''").Select("PublisherID", "RemoteName", "WorkspacePath", "UpstreamStore", "Targets").Updates(&row)
+		result := db.Model(&row).Where("remote_name = ''").Select("SourceRevision", "PublisherID", "RemoteName", "WorkspacePath", "UpstreamStore", "Targets").Updates(&row)
 		if result.Error != nil {
 			return nil, result.Error
 		}
@@ -474,7 +511,8 @@ func (s *MapService) changePublication(ctx context.Context, actor uint, expected
 		if err := locked.checkMapManager(ctx, expected.TenantID, actor, &row); err != nil {
 			return err
 		}
-		if row.RemoteName != expected.RemoteName || row.Published != expected.Published || row.Offline != expected.Offline {
+		if row.RemoteName != expected.RemoteName || row.SourceRevision != expected.SourceRevision ||
+			row.Published != expected.Published || row.Offline != expected.Offline {
 			return ErrMapInProgress
 		}
 		if publish == nil {
@@ -484,6 +522,10 @@ func (s *MapService) changePublication(ctx context.Context, actor uint, expected
 			return tx.Model(&row).Update("offline", true).Error
 		}
 		if err := publish(); err != nil {
+			return err
+		}
+		// The remote probe may have outlived the bound service grant.
+		if err := locked.CheckMapDelivery(ctx, &row); err != nil {
 			return err
 		}
 		if row.Published {
@@ -512,12 +554,18 @@ func (s *MapService) Access(ctx context.Context, tenant, actor, membership uint,
 	if row.Offline {
 		return nil, nil, nil, nil, ErrMapOffline
 	}
-	check := client.ServiceMapRenderReadRequest{PublisherID: int64(row.PublisherID), Targets: row.Targets}
-	if err := s.system.WithTenantID(tenant).CheckServiceMapRenderRead(ctx, check); err != nil {
-		if errors.Is(err, client.ErrManagerPreviewReadDenied) {
-			return nil, nil, nil, nil, ErrMapDenied
+	if row.SourceRevision != "" {
+		if err := s.mapSource(ctx, &row, false, ""); err != nil {
+			return nil, nil, nil, nil, err
 		}
-		return nil, nil, nil, nil, ErrMapUnavailable
+	} else {
+		check := client.ServiceMapRenderReadRequest{PublisherID: int64(row.PublisherID), Targets: row.Targets}
+		if err := s.system.WithTenantID(tenant).CheckServiceMapRenderRead(ctx, check); err != nil {
+			if errors.Is(err, client.ErrManagerPreviewReadDenied) {
+				return nil, nil, nil, nil, ErrMapDenied
+			}
+			return nil, nil, nil, nil, ErrMapUnavailable
+		}
 	}
 	release, err := s.protectMapSources(ctx, &row)
 	if err != nil {

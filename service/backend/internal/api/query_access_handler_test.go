@@ -19,12 +19,16 @@ import (
 // decoding and response encoding use the same paths as the published endpoints.
 type item53Executor struct {
 	*service.QueryExecutorService
-	t *testing.T
+	t         *testing.T
+	sourceErr error
 }
 
 func (e item53Executor) ExecuteQuery(_ context.Context, q *models.QueryService, _ *models.QueryExecutionRequest) (*models.QueryExecutionResult, error) {
 	if snapshot := q.SourceSnapshot(); snapshot == nil || snapshot.Source == nil || snapshot.Source.ItemID != 53 {
 		e.t.Fatal("unexpected query source")
+	}
+	if e.sourceErr != nil {
+		return nil, e.sourceErr
 	}
 	return &models.QueryExecutionResult{Data: []map[string]any{{"id": 17, "geom": `{"type":"Point","coordinates":[120,35]}`}}, FeatureIDs: []string{"row17"}}, nil
 }
@@ -51,7 +55,7 @@ func TestQueryMemberAccessRoutes(t *testing.T) {
 	if err := db.Create(&models.ApplicationManager{TenantID: 7, ServiceType: "query", ServiceID: 1, MembershipID: 4}).Error; err != nil {
 		t.Fatal(err)
 	}
-	authority := mapAuthorityFixture(t, "supermap_iserver", nil, nil, nil)
+	authority := mapAuthorityFixture(t, "supermap_iserver", nil, nil, nil, nil)
 	defer authority.Close()
 	// Membership 6 is valid. Simulate a transfer while the member check is in flight.
 	system := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -70,7 +74,7 @@ func TestQueryMemberAccessRoutes(t *testing.T) {
 	h.SetQueryAccess(access)
 	ogc := NewOGCFeaturesHandler(queries, nil, "")
 	ogc.SetQueryAccess(access)
-	fixture := item53Executor{&service.QueryExecutorService{}, t}
+	fixture := &item53Executor{QueryExecutorService: &service.QueryExecutorService{}, t: t}
 	h.executorSvc, ogc.executorSvc = fixture, fixture
 	cfg := &config.Config{}
 	cfg.SystemServiceURL = system.URL
@@ -112,6 +116,12 @@ func TestQueryMemberAccessRoutes(t *testing.T) {
 		t.Fatal("member search failed")
 	}
 	const items = features + "/collections/private/items"
+	for denial, code := range map[error]int{service.ErrSourceDenied: 403, service.ErrSourceUnavailable: 503} {
+		fixture.sourceErr = denial
+		call("GET", items, "publisher", "", code)
+		call("POST", rest, "publisher", "{}", code)
+	}
+	fixture.sourceErr = nil
 	for _, allow := range []bool{false, true, false, true, false} {
 		if allow {
 			call("PUT", rule, owner, "", 204)

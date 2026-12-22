@@ -80,7 +80,18 @@ func TestEngineGrantRevocationHTTPContract(t *testing.T) {
 		grantPermission(permission)
 		engineDelegationTestRequest(t, grantTestRouter(t, &projection, unused), "POST", path, nil, 403)
 	}
+	const list = prefix + "service-sources?item_id=53"
+	revoke := prefix + "service-sources/" + id.String() + "/revoke"
+	grantPermission("system.engine_access_grant.read")
+	readOnly := grantTestRouter(t, &projection, unused)
+	engineDelegationTestRequest(t, readOnly, "GET", list, nil, 200)
+	engineDelegationTestRequest(t, readOnly, "GET", list+"&tenant_id=2", nil, 400)
+	engineDelegationTestRequest(t, readOnly, "POST", revoke, map[string]any{"reason": "withdraw"}, 403)
 	grantPermission("system.engine_access_grant.revoke")
+	writer := grantTestRouter(t, &projection, unused)
+	engineDelegationTestRequest(t, writer, "GET", list, nil, 403)
+	engineDelegationTestRequest(t, writer, "POST", revoke, map[string]any{"reason": "withdraw", "tenant_id": "2"}, 400)
+	engineDelegationTestRequest(t, writer, "POST", revoke, map[string]any{"reason": "withdraw"}, 204)
 	router := grantTestRouter(t, &projection, unused)
 	for _, body := range []any{nil, map[string]any{"reason": " "}, map[string]any{"reason": "withdraw", "tenant_id": "2"}, map[string]any{"reason": "withdraw", "operator": "2"}} {
 		engineDelegationTestRequest(t, router, "POST", path, body, 400)
@@ -157,4 +168,18 @@ func TestOwnCreateDirectoriesHTTPContract(t *testing.T) {
 	if response.Header().Get("Cache-Control") != "no-store" || response.Body.String() != "[]" || service.calls != 1 {
 		t.Fatal("not an uncached caller-only array")
 	}
+}
+
+func (grantServiceFunc) ListServiceSources(_ context.Context, actor engineaccess.Actor, engine int64, item uint) ([]engineaccess.ServiceSourceGrant, error) {
+	if actor.TenantID <= 0 || engine != 1 || item != 53 {
+		panic("unexpected grant listing")
+	}
+	return []engineaccess.ServiceSourceGrant{}, nil
+}
+
+func (grantServiceFunc) RevokeServiceSource(_ context.Context, actor engineaccess.Actor, engine int64, revision, reason string) error {
+	if _, err := uuid.Parse(revision); err != nil || actor.PrincipalID <= 0 || actor.TenantID <= 0 || engine != 1 || reason != "withdraw" {
+		panic("unexpected revocation")
+	}
+	return nil
 }

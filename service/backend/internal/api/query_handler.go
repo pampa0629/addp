@@ -60,12 +60,14 @@ func NewQueryServiceHandler(s *svc.QueryServiceService, executorSvc *svc.QueryEx
 
 // CreateService 创建新的查询服务
 // @Summary 创建查询服务 | Create query service
+// @Description PostgreSQL 原生单表创建时同步核实发布权限和来源读权，绑定服务版本。 | Native PostgreSQL tables require publish permission and source read access to bind the service revision.
 // @Tags QueryService
 // @Accept json
 // @Produce json
 // @Param request body models.CreateQueryServiceRequest true "创建请求 | Create request"
 // @Success 201 {object} models.QueryServiceDTO
-// @Failure 403 {object} map[string]string "角色资格或数据保护拒绝 | Role eligibility or data protection refusal"
+// @Failure 403 {object} map[string]string "发布、来源或数据保护拒绝 | Publication, source or data protection denied"
+// @Failure 503 {object} map[string]string "来源授权核验暂不可用 | Source authorization unavailable"
 // @Failure 409 {object} map[string]string "脱敏选择已变更或不适用 | Masking selection changed or unavailable"
 // @Failure 400 {object} map[string]string
 // @x-addp-auth-mode "permission"
@@ -661,6 +663,12 @@ func writeQueryExecutionError(c *gin.Context, err error) {
 }
 
 func queryExecutionErrorCode(err error) string {
+	if errors.Is(err, svc.ErrSourceDenied) {
+		return "service_source_denied"
+	}
+	if errors.Is(err, svc.ErrSourceUnavailable) {
+		return "service_source_unavailable"
+	}
 	// Provider-confirmed query failures remain query failures even when catalog
 	// resolution happened inside a protection gate.
 	var state interface{ SQLState() string }

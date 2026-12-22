@@ -63,10 +63,10 @@ func TestInstalledMapPublicationTakeover(t *testing.T) {
 		upstream.Config.Handler.ServeHTTP(w, r)
 	}))
 	defer proxy.Close()
-	var grant atomic.Bool
+	var personal atomic.Bool
 	var checks atomic.Int32
-	grant.Store(true)
-	system := mapAuthorityFixture(t, "supermap_iserver", plugin.ConnectionInfo{"base_url": proxy.URL + "/iserver", "user": "publisher", "password": "fixture", "publication_role": "private", "nfs_engine_id": "12", "workspace_root": "/readonly"}, &grant, &checks)
+	personal.Store(true)
+	system := mapAuthorityFixture(t, "supermap_iserver", plugin.ConnectionInfo{"base_url": proxy.URL + "/iserver", "user": "publisher", "password": "fixture", "publication_role": "private", "nfs_engine_id": "12", "workspace_root": "/readonly"}, nil, &personal, &checks)
 	defer system.Close()
 	peer := func(name string) (*service.MapService, *gorm.DB) {
 		db, err := bootstrap.OpenPlatformRuntime(database.Config{Host: os.Getenv("POSTGRES_HOST"), Port: os.Getenv("POSTGRES_PORT"), DBName: os.Getenv("POSTGRES_DB"), Schema: "service"}, "service", &gorm.Config{})
@@ -114,17 +114,19 @@ func TestInstalledMapPublicationTakeover(t *testing.T) {
 	if err := <-done; !errors.Is(err, service.ErrMapUnavailable) {
 		t.Fatalf("lost reply: %v", err)
 	}
-	if readErr != nil || binding.Published || binding.RemoteName == "" {
+	if readErr != nil || binding.Published || binding.RemoteName == "" || binding.SourceRevision != "" {
 		t.Fatalf("missing durable draft: %v", readErr)
 	}
 	if !errors.Is(conflict, service.ErrMapInProgress) || activations.Load() != 0 {
 		t.Fatalf("concurrent publish: err=%v enabled=%d", conflict, activations.Load())
 	}
-	grant.Store(false)
-	if _, err := publish(b); !errors.Is(err, service.ErrMapDenied) {
+	// iServer still checks the publisher on takeover, even with a durable alias.
+	personal.Store(false)
+	before := checks.Load()
+	if _, err := publish(b); !errors.Is(err, service.ErrMapDenied) || checks.Load() != before+1 {
 		t.Fatalf("revoked source: %v", err)
 	}
-	grant.Store(true)
+	personal.Store(true)
 	for _, replica := range []*service.MapService{b, a} {
 		row, err := publish(replica)
 		if err != nil || !row.Published || row.Offline || row.RemoteName != binding.RemoteName {

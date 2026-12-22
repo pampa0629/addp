@@ -24,6 +24,8 @@ type sourceReadEngineVersion struct {
 	Type string
 	// Capture the versioned, still-encrypted source row for a single authorized table operation.
 	captureTable func(*models.Engine)
+	// Only publication commits a derivative grant inside the authoritative snapshot.
+	publish func(*Repository, int64, *sourceReadRules, time.Time) error
 }
 
 func (r *Repository) observeSourceRules(ctx context.Context, credential, action string, targets []engineplugin.EngineCatalogPath, bindings []authorizationfacts.Binding, formats map[string]string, expectedTenantID int64, resolve func(*iam.AuthContextService) (*commonauth.AuthContext, error), qualify func(commonauth.AuthContext) error, expectedEngine *sourceReadEngineVersion) (*sourceReadRules, error) {
@@ -55,7 +57,8 @@ func (r *Repository) observePreparedSourceRules(ctx context.Context, action stri
 		begin = time.Now()
 	}
 	var result *sourceReadRules
-	err := r.readCommitted(ctx, func(tx *Repository) error {
+	publishing := expectedEngine != nil && expectedEngine.publish != nil
+	err := r.sourceSnapshot(ctx, !publishing, func(tx *Repository) error {
 		if lineage != nil {
 			lineage.final.transactionBegin = time.Since(begin)
 		}
@@ -168,6 +171,14 @@ func (r *Repository) observePreparedSourceRules(ctx context.Context, action stri
 				return commonapi.ErrForbidden
 			}
 			expectedEngine.captureTable(table)
+		}
+		if publishing {
+			if !observation.Covered || (observation.ExpiresAt != nil && !observation.ExpiresAt.After(now)) {
+				return commonapi.ErrForbidden
+			}
+			if err := expectedEngine.publish(tx, principalID, observation, now); err != nil {
+				return err
+			}
 		}
 		result = observation
 		return nil

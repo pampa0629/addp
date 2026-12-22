@@ -19,7 +19,18 @@ database=${dsn_without_query##*/}
 case "$SERVICE_POSTGRES_TEST_DSN" in postgres://*/*|postgresql://*/*) ;; *) echo "SERVICE_POSTGRES_TEST_DSN must use a PostgreSQL URL" >&2; exit 1 ;; esac
 case "$database" in *test*|*disposable*) ;; *) echo "SERVICE_POSTGRES_TEST_DSN must identify a disposable test database" >&2; exit 1 ;; esac
 
-source "$ROOT_DIR/scripts/infra/ports.sh"
+# A linked checkout can test its own sources against the Infra owner's verified mapping.
+infra_root="$ROOT_DIR"
+if [[ -n "${ADDP_TEST_INFRA_ROOT:-}" ]]; then
+  infra_root=$(cd "$ADDP_TEST_INFRA_ROOT" && pwd -P)
+  owner=$(git -C "$infra_root" rev-parse --path-format=absolute --git-common-dir)
+  current=$(git -C "$ROOT_DIR" rev-parse --path-format=absolute --git-common-dir)
+  [[ "$owner" == "$current" ]] && cmp -s "$ROOT_DIR/scripts/infra/ports.sh" "$infra_root/scripts/infra/ports.sh" || {
+    echo "Infra must belong to the same repository with the same PostgreSQL guards" >&2
+    exit 1
+  }
+fi
+source "$infra_root/scripts/infra/ports.sh"
 addp_infra_verify_test_postgres_dsn "$SERVICE_POSTGRES_TEST_DSN"
 
 cd "$ROOT_DIR/service/backend"
