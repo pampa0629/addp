@@ -34,7 +34,10 @@ Console 的 MongoDB 基础结构整形构建器只覆盖通用 `可选单次 $un
 
 bounded query source 执行前必须从同一 `PreparedQuery` 取得 Provider 证明的完整 `ReadSet`。有 `source.query.inputs[]` 时，Transfer 将其解析为 Engine Catalog leaf 集合并与 ReadSet 精确比对；无 `inputs` 时，查询必须精确只读取 source locator 所选 leaf。Transfer 不解析 SQL/MQL 文本自行推测资源，也不允许未验证的输入进入执行血缘。
 
-关系型 native table 的 Console 构建器只扩展 Transfer 的轻量 ETL 能力。源固定为用户已选择的单表，界面只提供字段投影和一层 `all|any` 参数化行过滤，目标字段命名与类型继续归后续 `field_mapping`。值过滤必须同时受 Meta 字段类型与 `compute.query.parameters.types` 约束；`bigint/decimal` 固定以十进制字符串通过 `string` capability 无损传递，不经过 JavaScript Number。Planner 在调用 Provider 前再次校验参数开关、语言与运行时值类型，并拒绝无法由 JSON Number 无损表达的大整数。构建器不提供 Join、多表输入、聚合、计算字段、别名、排序、Limit 或方言私有函数，也不提供高级 SQL 编辑入口。仅严格属于可逆子集的 SQL 可在 Transfer Console 中结构化编辑；其他合法只读 SQL 只读展示，复杂数据开发归 Develop。该界面只是标准 `source.query` 的受限编写方式，不保存第二份可视化 DSL，不建立第二条执行路线。
+关系型 native table 构建器只写标准 `source.query`，无独立 DSL 或执行链。
+
+- Console 限已选单表投影和一层 `all|any` 参数化过滤，命名与类型归 `field_mapping`。只可编辑严格可逆子集，其他合法只读 SQL 仅展示。Join、多表、聚合、计算字段、别名、排序、Limit、私有函数和高级 SQL 归 Develop。
+- 值须同时符合 Meta 类型和 `compute.query.parameters.types`。`bigint/decimal` 以 `string` 能力传十进制字符串，不经 JavaScript Number。Planner 调用 Provider 前复核参数开关、语言和值类型，拒绝 JSON Number 无法无损表示的大整数。
 
 bounded snapshot 可以在目标选择完成后启用“允许编排覆盖本次执行目标”。该能力与 source 是直接表、SQL 还是 MQL 无关；任务必须保存一个可直接执行的默认目标，并以 `target.override_policy=existing_table_append` 明确声明覆盖边界。默认目标和覆盖目标都必须是已存在原生表，`target.policy.apply_mode` 固定为 `append`。TaskProvider 将 `target_locator` 声明为带默认值的可选输入：未提供时写入任务默认目标，Orchestrator 可以用固定参数或显式上游稳定 ResourceLocator 输出覆盖本 execution，覆盖值不得写回任务定义。worker 使用通用 Engine capability 校验实际目标存在且字段映射的名称、顺序和类型一致，仅通过 table write session append，不执行删除、清空、建表或改表。Transfer 不得保存其他业务 owner 的 ID 或调用其 API 解析目标。
 
@@ -115,7 +118,7 @@ Kafka poll 会分批读取，但不因此成为 bounded；数据库 CDC 的 init
 
 矩阵之外的组合必须由 planner 明确拒绝，不能通过字段省略、兼容分支或运行时猜测放行。
 
-CDC 的源／目标能力与未支持项见[CDC 正式契约](../../docs/spec/tasks/Transfer数据库CDC.md#transfer-数据库-cdc-v1-契约postgresqlmysqloracle)；Oracle 目标 schema、字段与空间限制见[目标应用契约](../../docs/spec/tasks/Transfer数据库CDC.md#oracle-目标应用约束)。Oracle 目标支持仅适用于本表的数据库 CDC 组合，不扩展业务 Kafka 或 watermark 的目标范围；实际通过范围见[验证范围](#十一验证范围)，Oracle 专项仍须区分[标准入口缺口与未覆盖项](../README.md#oracle-cdc-专项入口缺口)。
+[CDC 正式契约](../../docs/spec/tasks/Transfer数据库CDC.md#transfer-数据库-cdc-v1-契约postgresqlmysqloracle)列出 CDC 源、目标与缺口。Oracle 目标只限表内 CDC 组合，不能外推至业务 Kafka 或 watermark。schema、字段与空间见[目标应用契约](../../docs/spec/tasks/CDC事件与源类型.md#oracle-目标应用约束)。对照[验证范围](#十一验证范围)和 Oracle [标准入口缺口与未覆盖项](../README.md#oracle-cdc-专项入口缺口)认定实测。
 
 ## 四、Bounded 执行语义
 
@@ -193,7 +196,7 @@ at-least-once delivery
   + Infra state CAS/fencing
 ```
 
-PostgreSQL、MySQL 和 Oracle 的 `PartitionedTableChangeApplyProvider` 在目标业务数据库内把业务行变化与 partition apply ledger 放入同一事务；CDC 各目标的 ledger 归属见[数据面与捕获约束](../../docs/spec/tasks/Transfer数据库CDC.md#数据面与捕获约束)，Oracle 写入能力与目标事务边界见[目标应用契约](../../docs/spec/tasks/Transfer数据库CDC.md#oracle-目标应用约束)。Provider 的重复批次跳过、position 单调推进和失效 worker 拒绝沿[共享提交契约](../../docs/spec/tasks/Transfer同步执行.md#共享目标提交与-infra-cas)及[分区账本应用](../../docs/spec/tasks/Transfer同步执行.md#目标应用身份与分区账本)。ADDP 不宣称跨系统的通用端到端 exactly-once。
+PostgreSQL、MySQL、Oracle 的 `PartitionedTableChangeApplyProvider` 在目标业务库同事务写业务行与分区 ledger。归属与 Oracle 限制见[数据面与捕获约束](../../docs/spec/tasks/Transfer数据库CDC.md#数据面与捕获约束)、[目标应用契约](../../docs/spec/tasks/CDC事件与源类型.md#oracle-目标应用约束)。重复批跳过、位点单调推进和失效 Worker 拒绝见[共享提交契约](../../docs/spec/tasks/Kafka连续消费与位点.md#共享目标提交与-infra-cas)、[分区账本应用](../../docs/spec/tasks/Kafka连续消费与位点.md#目标应用身份与分区账本)。无跨系统通用端到端 exactly-once 保证。
 
 ### 6.2 业务 Kafka
 
@@ -240,7 +243,7 @@ ArcGIS SDE 后续数据面不进入上述 Oracle Debezium/LogMiner 分支。唯�
 
 #### Oracle 源限制
 
-Oracle 普通字段沿 LogMiner 捕获，`MDSYS.SDO_GEOMETRY` 由同一 Oracle capture Provider 通过 generation-owned 镜像进入现有 connector/consumer，不建立第二套消费链路。空间事实冻结与校验见[Oracle Spatial 冻结事实与解码](../../docs/spec/tasks/Transfer数据库CDC.md#oracle-spatial-冻结事实与解码)，镜像编码与 DDL 保护见[镜像专题](../../docs/spec/tasks/Transfer数据库CDC.md#oracle-spatial-镜像与-ddl-保护)；内部传输列不代表开放普通业务 LOB，也不得作为旁路。
+普通字段走 LogMiner，`MDSYS.SDO_GEOMETRY` 经本代镜像进入同一 connector/consumer。见[Oracle Spatial 冻结事实与解码](../../docs/spec/tasks/CDC事件与源类型.md#oracle-spatial-冻结事实与解码)和[镜像专题](../../docs/spec/tasks/CDC事件与源类型.md#oracle-spatial-镜像与-ddl-保护)。内部列只供传输，禁止旁路，不开放普通 LOB。
 
 普通业务 LOB、JSON/XML 等不支持的源字段，必须在 capture plan 冻结、generation 与外部资源创建前拒绝；RAC 或 readiness 无法确认单实例的源，同样在 generation 和外部资源创建前拒绝。能力声明不替代[实际验收](#十一验证范围)，Oracle 专项缺口见[标准入口说明](../README.md#oracle-cdc-专项入口缺口)。
 
@@ -256,7 +259,7 @@ Pause 停止目标应用并结束当前 session；启动或 Resume 创建新 exe
 
 数据库 CDC 的 Pause 不暂停 connector。捕获仍会写入 Infra Kafka，主要风险是 backlog、磁盘和 retention；connector 或 Kafka 故障时还要分别观测 PostgreSQL WAL、MySQL binlog 或 Oracle redo/archive log 容量风险。捕获健康与源日志窗口的判读见[诊断章节](#捕获健康与源日志窗口)。
 
-数据库 CDC 的 Stop 是不可逆终态，已停止任务不能再次 Start/Resume；重新同步必须创建新任务和新目标表。资源所有权、源身份核验及 Provider 清理顺序统一见[停止确认与清理顺序](../../docs/spec/tasks/Transfer数据库CDC.md#停止确认与清理顺序)，目标业务数据、ledger、任务定义及执行／审计保留沿[保留对象与清理验收](../../docs/spec/tasks/Transfer数据库CDC.md#保留对象与清理验收)。Stop 状态或请求成功不代替实际停止、外部资源清理与恢复验收。
+CDC Stop 不可逆，禁止 Start/Resume，重同步须新建任务和目标表。按[停止确认与清理顺序](../../docs/spec/tasks/CDC审批与捕获生命周期.md#停止确认与清理顺序)核所有权和源身份，保留目标数据、ledger、任务定义与执行审计。状态与请求成功不能证明实停、清理或恢复，见[保留对象与清理验收](../../docs/spec/tasks/CDC审批与捕获生命周期.md#保留对象与清理验收)。
 
 #### 自动恢复与退避
 
@@ -278,33 +281,29 @@ Pause 停止目标应用并结束当前 session；启动或 Resume 创建新 exe
 
 ### 6.5 诊断与恢复窗口
 
-本节区分 Kafka 分区位置、数据库捕获健康、源日志恢复窗口与未提交事务压力；分区采样与健康口径见[采样诊断契约](../../docs/spec/tasks/Transfer同步执行.md#continuous-采样与健康诊断)，数据库捕获见[CDC 正式契约](../../docs/spec/tasks/Transfer数据库CDC.md#捕获线程与源连接健康)，公共样本范围见[诊断安全投影](../../docs/spec/tasks/Transfer同步执行.md#诊断样本与-capture-安全投影)。
+分区按[采样诊断契约](../../docs/spec/tasks/Kafka连续消费与位点.md#continuous-采样与健康诊断)判读，源端三项观测分列如下。
 
 阅读导航：[分区位置与 Kafka 恢复窗口](#分区位置与-kafka-恢复窗口)、[捕获健康与源日志窗口](#捕获健康与源日志窗口)、[安全投影与读取边界](#安全投影与读取边界)。
 
 #### 分区位置与 Kafka 恢复窗口
 
-continuous worker 的分区位置与目标已提交 `next_offset`、lag 计算统一见[位置事实](../../docs/spec/tasks/Transfer同步执行.md#分区位置与-lag-事实)；恢复余量、时间估算和 unknown 条件见[窗口估算](../../docs/spec/tasks/Transfer同步执行.md#恢复余量与未知时间估算)。retention 与 checkpoint 的不同判定分别见[retention 健康](../../docs/spec/tasks/Transfer同步执行.md#retention-健康判定与阈值)和[checkpoint 健康](../../docs/spec/tasks/Transfer同步执行.md#checkpoint-健康与真实提交时间)。
-
-`transfer.sync_states.position_committed_at` 单独保存真实 position commit 时间。
+按[位置事实](../../docs/spec/tasks/Kafka连续消费与位点.md#分区位置与-lag-事实)从目标已提交的 `next_offset` 计算 lag。余量、时间与 unknown 见[窗口估算](../../docs/spec/tasks/Kafka连续消费与位点.md#恢复余量与未知时间估算)。分辨[retention 健康](../../docs/spec/tasks/Kafka连续消费与位点.md#retention-健康判定与阈值)与[checkpoint 健康](../../docs/spec/tasks/Kafka连续消费与位点.md#checkpoint-健康与真实提交时间)，后者用 `transfer.sync_states.position_committed_at` 记录真实位点提交时间。
 
 采样间隔与阈值的管理入口见[配置说明](transfer-基本概念及配置说明.md#诊断与安全投影)。
 
 #### 捕获健康与源日志窗口
 
-判定与失败语义由 CDC 正式契约维护，本专题保留消费方需要的字段与使用边界：
-
 | 观测职责 | 字段或使用约束 | 权威正文 |
 | --- | --- | --- |
-| 捕获线程与源连通性 | `connector_status` 与 `source_status` 分开；使用 connector 实际源数据库凭据，Oracle 为独立 `cdc_user`，不以业务 schema-owner 或 System 普通 Engine 连通性缓存替代 | [健康聚合与冻结连接身份核验](../../docs/spec/tasks/Transfer数据库CDC.md#捕获线程与源连接健康) |
-| 源事务日志恢复窗口 | `source_recovery` 公开 capture position、最早可用 position、SCN headroom、最早日志时间形成的事实窗口秒数和可选 FRA 使用率；不替代 Infra Kafka retention | [恢复窗口状态与 FRA 边界](../../docs/spec/tasks/Transfer数据库CDC.md#源日志恢复窗口) |
-| 源端未提交事务压力 | `source_transactions` 公开活跃事务数、最老事务起始 SCN、由数据库计算的持续秒数和合计 Undo blocks/records；不替代 source health、恢复窗口或已提交事件 lag | [事务观测来源与失败边界](../../docs/spec/tasks/Transfer数据库CDC.md#源未提交事务压力) |
+| 捕获线程与源连通性 | `connector_status` 与 `source_status` 分开；使用 connector 实际源数据库凭据，Oracle 为独立 `cdc_user`，不以业务 schema-owner 或 System 普通 Engine 连通性缓存替代 | [健康聚合与冻结连接身份核验](../../docs/spec/tasks/CDC审批与捕获生命周期.md#捕获线程与源连接健康) |
+| 源事务日志恢复窗口 | `source_recovery` 公开 capture position、最早可用 position、SCN headroom、最早日志时间形成的事实窗口秒数和可选 FRA 使用率；不替代 Infra Kafka retention | [恢复窗口状态与 FRA 边界](../../docs/spec/tasks/CDC审批与捕获生命周期.md#源日志恢复窗口) |
+| 源端未提交事务压力 | `source_transactions` 公开活跃事务数、最老事务起始 SCN、由数据库计算的持续秒数和合计 Undo blocks/records；不替代 source health、恢复窗口或已提交事件 lag | [事务观测来源与失败边界](../../docs/spec/tasks/CDC审批与捕获生命周期.md#源未提交事务压力) |
 
 capture 是否 `running`、恢复窗口的 `healthy/critical/unknown`、FRA 空值以及事务零值／不可用分别按上述正文判断，不将 `unknown` 当作离线，也不以事务观测失败覆盖已成功的恢复窗口。Transfer 不内置长事务时长或 Undo 阈值，不据事务压力改变 capture 状态；公共投影及 Monitor 消费继续沿下节读取边界。
 
 #### 安全投影与读取边界
 
-公共采样对象、同一次样本中的唯一 `metadata.continuous.capture`、类型化字段与敏感信息排除统一见[诊断样本与 Capture 安全投影](../../docs/spec/tasks/Transfer同步执行.md#诊断样本与-capture-安全投影)。User、模块结果与 TaskProvider 的身份、读取范围及专业响应裁剪沿[专业读取契约](../../docs/spec/tasks/执行监控.md#transfer-专业执行读取与响应)；Monitor 只消费 Owner 公共投影，不直连 Kafka 或读取 Transfer 私表补判。
+公共采样对象、同一次样本中的唯一 `metadata.continuous.capture`、类型化字段与敏感信息排除统一见[诊断样本与 Capture 安全投影](../../docs/spec/tasks/Kafka连续消费与位点.md#诊断样本与-capture-安全投影)。User、模块结果与 TaskProvider 的身份、读取范围及专业响应裁剪沿[专业读取契约](../../docs/spec/tasks/执行监控.md#transfer-专业执行读取与响应)；Monitor 只消费 Owner 公共投影，不直连 Kafka 或读取 Transfer 私表补判。
 
 恢复前的位置核验统一见[生命周期](#64-生命周期)；诊断展示不替代恢复资格或实际恢复结果。完整链路与未覆盖项按[验证范围](#十一验证范围)认定。
 
@@ -322,9 +321,9 @@ Schema 变化决定目标能否继续应用；Meta scan 只重新识别目标事
   -> task 进入 blocked
 ```
 
-PostgreSQL/MySQL 原 capture generation 唯一可恢复的变化是用户人工确认的 additive migration，且仅限当前阻塞消息实际包含的新增 nullable、非主键、非 geometry 字段。服务端重新验证源事实，复用目标 Provider 幂等加列并追加 mapping revision。审批落库后，任务状态为 `status=idle, desired_state=paused`。用户显式 Resume 创建新 execution，从原 committed position 重放当前消息。Oracle 第一期的任何 schema drift 均不允许在原 generation 审批恢复。 [审批落库与显式恢复](../../docs/spec/tasks/Transfer数据库CDC.md#审批落库与显式恢复)
+仅 PostgreSQL/MySQL 可人工确认当前阻塞消息中的新增可空、非主键、非 geometry 字段。复核源事实、Provider 幂等加列并追加 mapping revision 后为 `status=idle, desired_state=paused`。用户 Resume 新建 execution，从原 committed position 重放。见[审批落库与显式恢复](../../docs/spec/tasks/CDC审批与捕获生命周期.md#审批落库与显式恢复)。
 
-字段删除、类型或主键变化、非 nullable/geometry 新增和协议变化不能在原 generation 恢复，只能 Stop 后创建新任务和新目标表。当前不提供自动 DDL。
+Oracle 全部漂移及其他不可审批变化（删除、改类型或主键、非可空或空间新增、协议变化）均须 Stop 后新建任务与目标表，无自动 DDL。
 
 Schema change 公共观测只通过触发阻塞的 execution metadata 投影。Monitor 不读取 `transfer.schema_change_requests` 等私有状态。
 
