@@ -137,6 +137,10 @@ make test-common-hdfs
 - [Apache Spark 文档](https://spark.apache.org/docs/latest/)
 - [Apache Sedona 文档](https://sedona.apache.org/)
 
+## Iceberg 读取
+
+[固定快照入口](query_openapi.json)只接受 Develop 的一次性引用和分页参数。明细按原生字段身份选择，聚合以租约中独立的统计项生成 Spark 列表达式，在完整过滤结果上执行一次全局聚合。两者的证明要求见[读取委托与保护](../../docs/spec/Security投影同步与出口执行.md#102-develop-当次原值结果与脱敏历史)。
+
 ## 同步查询与 JVM 方言构建
 
 现有8098服务以 `POST /api/v1/queries` 准备保留 Driver，返回来源引擎范围与表级读取集合；Develop 通过共享保护门禁后，以 `POST /api/v1/queries/{query_id}/execute` 执行同一计划一次，拒绝或结束时用 `DELETE /api/v1/queries/{query_id}` 释放。三个入口只接受同一租户 `addp-develop` 服务主体，计划绑定本次 execution 的 Spark 只读执行授权。集群与 PG/MySQL 源分别取得连接，查询后重新核对授权和连接，失效即丢弃结果。调用方不能提交连接信息；每次使用独立 Driver，准备、等待保护决定和取数共享最长120秒预算、至多10000行／4MiB结果、最多2个并发查询；等待到期自动清理。准备阶段不采集用户数据行；表级准入限于无继承／分区／RLS、字段类型属于内置目录的 PG heap 表，以及 MySQL InnoDB 基础表，View／外部表等未证明闭包的来源拒绝。未命中纳管数据才允许执行；命中或读取闭包未知保守拒绝。工作台暂不声明命名参数支持；取消能力仍不声明，远端Executor即时回收尚未验收。协议见 [query_openapi.json](query_openapi.json)。

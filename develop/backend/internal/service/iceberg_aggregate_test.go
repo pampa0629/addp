@@ -1,6 +1,9 @@
 package service
 
 import (
+	"context"
+	"encoding/json"
+	"github.com/addp/common/datatype"
 	"reflect"
 	"strings"
 	"testing"
@@ -15,7 +18,7 @@ import (
 
 const aggregateFrom = ` FROM "lake"."a.b"."events"`
 
-func TestIcebergAggregateFrozenButNotExecutable(t *testing.T) {
+func TestIcebergAggregateFrozenAndRestored(t *testing.T) {
 	for _, audience := range []string{"duckdb", "spark"} {
 		t.Run(audience, func(t *testing.T) {
 			sql := `SELECT count(*) AS "n", COUNT("reading") AS "observed", mIn("reading") AS "low", MAX("reading") AS "high", count("station") AS "sites", count("active") AS "flags", min("a.b") AS "a,b"` + aggregateFrom + ` WHERE "reading" >= 0 AND "active" = false AND "reading" < 30;`
@@ -66,14 +69,14 @@ func TestIcebergAggregateFrozenButNotExecutable(t *testing.T) {
 			}
 			item := &execution.TaskExecution{TaskType: execution.TaskTypeQuery, ExecutionConfig: commonmodels.JSONMap{"engine_id": 9, "federated_query_binding": binding, "content": commonmodels.JSONMap{"query": sql}}}
 			task := &models.DevTask{ExecutionConfig: models.DevTaskContent{"engine_id": 9}, Content: models.DevTaskContent{"query": sql}}
-			if restoreFederatedExecution(item, task) == nil || task.FederatedBinding != nil {
-				t.Fatal("aggregate replay enabled")
+			if restoreFederatedExecution(item, task) != nil || task.FederatedBinding == nil {
+				t.Fatal("valid aggregate could not be restored")
 			}
 			if history, err := frozenResultTable(item); err == nil || history != nil {
 				t.Fatal("aggregate delivered")
 			}
-			if prepared, err := prepareIcebergQuery(sql, 10, binding, &federatedquery.ExecutionBinding{Audience: audience}); err == nil || prepared != nil {
-				t.Fatal("aggregate prepared")
+			if prepared, err := prepareIcebergQuery(sql, 10, binding, &federatedquery.ExecutionBinding{Audience: audience}); err != nil || prepared == nil {
+				t.Fatal("valid aggregate could not prepare")
 			}
 			if _, err := validateIcebergRead("SELECT *"+aggregateFrom, "duckdb", table); err == nil {
 				t.Fatal("aggregate became wildcard")
@@ -116,5 +119,104 @@ func TestIcebergAggregateRejectsUnsafeShapes(t *testing.T) {
 	source.IcebergFields = nil
 	if _, err = stmt.freeze(source, 6); plugin.QueryErrorCodeOf(err) != plugin.QueryErrorCodeIcebergMetadataIncomplete {
 		t.Fatalf("COUNT(*) without full schema: %v", err)
+	}
+}
+
+func TestAggregateSinglePageAndHistory(t *testing.T) {
+	const sql = `SELECT COUNT(*) AS "n", COUNT("reading") AS "valid", MIN("reading") AS "lo", MAX("reading") AS "hi" FROM "lake"."a.b"."events" WHERE "active" = false`
+	stmt, err := parseIcebergStatement(sql, "duckdb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, err := stmt.freeze(icebergFilterSource(), 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{strings.Replace(sql, "MIN", "MAX", 1), strings.Replace(sql, "false", "true", 1), strings.Replace(sql, "valid", "other", 1), strings.Split(sql, " WHERE")[0]} {
+		if _, err := validateIcebergRead(bad, "duckdb", table); err == nil {
+			t.Fatal("replayed changed SQL")
+		}
+	}
+	id := 12
+	run := func(mutate func(*client.IcebergPage)) (*icebergQuery, *plugin.QueryResult, error) {
+		q := &icebergQuery{table: table, limit: 50}
+		q.read = func(_ context.Context, version *plugin.IcebergReadVersion, offset, limit int) (*client.IcebergPage, error) {
+			if offset != 0 || limit != 1 || version != nil {
+				t.Fatal("paginated aggregate")
+			}
+			row := map[string]any{"n": "7", "valid": "5", "lo": "-9223372036854775808", "hi": "9007199254740995"}
+			page := &client.IcebergPage{TableUUID: table.TableUUID, Version: plugin.IcebergReadVersion{SnapshotID: 777, MetadataLocation: "s3://test/metadata"},
+				AppliedGroups:   []client.IcebergAppliedGroup{{FieldID: 14, Ops: []string{"eq"}}},
+				AppliedMeasures: []client.IcebergAppliedMeasure{{Op: "count_rows", Alias: "n"}, {Op: "count_value", FieldID: &id, Alias: "valid"}, {Op: "min", FieldID: &id, Alias: "lo"}, {Op: "max", FieldID: &id, Alias: "hi"}},
+				Query:           plugin.QueryResult{Columns: []string{"n", "valid", "lo", "hi"}, Rows: []map[string]any{row}}}
+			for _, m := range table.Aggregate.Measures {
+				page.Query.Fields = append(page.Query.Fields, m.Output())
+			}
+			mutate(page)
+			return page, nil
+		}
+		result, err := q.Execute(t.Context())
+		return q, result, err
+	}
+	for name, change := range map[string]func(*client.IcebergPage){
+		"extra page":      func(p *client.IcebergPage) { p.HasMore = true },
+		"extra value":     func(p *client.IcebergPage) { p.Query.Rows[0]["private"] = "hidden" },
+		"missing receipt": func(p *client.IcebergPage) { p.AppliedMeasures = nil },
+		"missing filter":  func(p *client.IcebergPage) { p.AppliedGroups = nil },
+		"reordered": func(p *client.IcebergPage) {
+			p.AppliedMeasures[0], p.AppliedMeasures[1] = p.AppliedMeasures[1], p.AppliedMeasures[0]
+		},
+		"missing row":        func(p *client.IcebergPage) { p.Query.Rows = nil },
+		"invalid snapshot":   func(p *client.IcebergPage) { p.Version.SnapshotID = 0 },
+		"wrong uuid":         func(p *client.IcebergPage) { p.TableUUID = "changed" },
+		"nullable count":     func(p *client.IcebergPage) { p.Query.Fields[0].Nullable = true },
+		"native":             func(p *client.IcebergPage) { p.Query.Fields[1].Iceberg = &datatype.IcebergFieldIdentity{FieldID: 12} },
+		"overflow":           func(p *client.IcebergPage) { p.Query.Rows[0]["hi"] = "9223372036854775808" },
+		"float":              func(p *client.IcebergPage) { p.Query.Rows[0]["hi"] = float64(7) },
+		"negative":           func(p *client.IcebergPage) { p.Query.Rows[0]["valid"] = "-1" },
+		"more values":        func(p *client.IcebergPage) { p.Query.Rows[0]["valid"] = "8" },
+		"empty with extrema": func(p *client.IcebergPage) { p.Query.Rows[0]["valid"] = "0" },
+		"reversed":           func(p *client.IcebergPage) { p.Query.Rows[0]["lo"] = "9007199254740996" },
+	} {
+		if q, result, err := run(change); err == nil || result != nil || q.receipt != nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+	for _, empty := range []bool{false, true} {
+		q, result, err := run(func(p *client.IcebergPage) {
+			if empty {
+				p.Query.Rows[0] = map[string]any{"n": "0", "valid": "0", "lo": nil, "hi": nil}
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		preview, _, err := (&DevExecutor{}).queryResult(20, result.Columns, result.Fields, result.Rows, 1, SQLExecutionEffectRead, "table", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		preview["iceberg_receipt"] = q.receipt
+		metadata := queryExecutionMetadata(preview)
+		if _, ok := preview["iceberg_receipt"]; ok {
+			t.Fatal("receipt exposed")
+		}
+		encoded, err := json.Marshal(metadata)
+		var stored commonmodels.JSONMap
+		if err != nil || json.Unmarshal(encoded, &stored) != nil || !validStoredAggregate(table, stored["iceberg_receipt"], stored["result"]) {
+			t.Fatal("lost aggregate history")
+		}
+		binding := &models.FederatedQueryBinding{SchemaVersion: federatedBindingSchema, Audience: "duckdb", SelectedEngineID: 9, RuntimeEngineID: 9, SourceEngineIDs: []uint{11}, Iceberg: table}
+		item := &execution.TaskExecution{TaskType: execution.TaskTypeQuery, Metadata: stored, ExecutionConfig: commonmodels.JSONMap{"engine_id": 9, "federated_query_binding": binding, "content": commonmodels.JSONMap{"query": sql}}}
+		if _, err := frozenResultTable(item); err != nil {
+			t.Fatal(err)
+		}
+		q.receipt.Measures[1].FieldID = nil
+		if validStoredAggregate(table, q.receipt, preview) {
+			t.Fatal("stale receipt")
+		}
+		delete(stored, "iceberg_receipt")
+		if _, err := frozenResultTable(item); err == nil {
+			t.Fatal("missing stored receipt")
+		}
 	}
 }

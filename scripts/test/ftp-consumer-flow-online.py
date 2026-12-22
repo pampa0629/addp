@@ -1213,12 +1213,17 @@ def scan_scope(client, engine_id, directories, depth, timeout):
     require(depth in {'basic', 'deep'} and directories and all(isinstance(value, str) and
             all(part and part not in {'.', '..'} for part in value.split('/')) for value in directories),
             'FTP scan must use explicit account-relative directory scopes')
-    created = client.request('POST', '/api/v1/meta/scan/run/manual', (201,),
-        {'engine_id': engine_id, 'catalog_paths': directories, 'scan_depth': depth,
-         'trigger_type': 'manual', 'force': True}).payload
+    return _run_scan(client, engine_id, depth, timeout, catalog_paths=directories)
+
+
+def _run_scan(client, engine_id, depth, timeout, *, catalog_paths):
+    body = dict(engine_id=engine_id, scan_depth=depth, trigger_type='manual', force=True)
+    if catalog_paths is not None:
+        body['catalog_paths'] = catalog_paths
+    created = client.request('POST', '/api/v1/meta/scan/run/manual', (201,), body).payload
     identifier = created.get('execution_id')
     require(isinstance(identifier, str) and str(uuid.UUID(identifier)) == identifier,
-            'FTP scoped scan requires its actual execution identity')
+            'FTP scan requires its actual execution identity')
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         current = client.request('GET', f'/api/v1/meta/executions/{identifier}', (200,)).payload
@@ -1227,9 +1232,9 @@ def scan_scope(client, engine_id, directories, depth, timeout):
             require(current.get('scan_context', {}).get('scan_depth') == depth,
                     'FTP scan completed with a different depth')
             return identifier
-        require(current.get('status') in {'pending', 'running'}, 'FTP scoped scan failed')
+        require(current.get('status') in {'pending', 'running'}, 'FTP scan failed')
         time.sleep(1)
-    raise SuiteError('FTP scoped scan did not complete within its existing budget')
+    raise SuiteError('FTP scan did not complete within its existing budget')
 
 
 def verify_old_grant_composition(client, authorization, report, source, timeout):
@@ -1849,13 +1854,16 @@ def verify_ftp_table_grants(client, tenant, engine, timeout):
     report = dict(engine_id=engine, tenant_id=tenant, principal_id=recipient, samples=[])
     nodes = ModelSourceAuthorization(issuer, client, report, source_type='ftp',
                                      issuer_permissions=REGISTRATION.SOURCE_INITIALIZER_PERMISSIONS)
-    fixture = Path(SUPPORT.required_environment('ADDP_FTP_ADMISSION_DIR'))
+    require(model_source_type() == 'ftp', 'FTP table Grants require the isolated FTP source')
+    fixture = owned_ftp_fixture()
     samples = json.loads((fixture / 'ftp-samples.json').read_text())
     require(sorted(s['format'] for s in samples) == ['csv', 'json', 'parquet'] and
             all(Path(s['full_name']).parent == Path('examples') for s in samples),
             'expected the three direct FTP table seeds')
     API.wait_manager_read_boundary(client, engine, time.monotonic() + min(timeout, 120), target_visible=False)
-    report['scan'] = scan_scope(client, engine, ['examples'], 'deep', timeout)
+    # Only the owned account inventory can establish absence of ancestor lake
+    # markers. MLST 550 outside a scoped scan is not proof of absence.
+    report['scan'] = _run_scan(client, engine, 'deep', timeout, catalog_paths=None)
     script = Path(__file__).resolve().parents[2] / 'business/ftp/admission.py'
 
     def transfers(name):
@@ -1906,6 +1914,7 @@ def verify_ftp_table_grants(client, tenant, engine, timeout):
         items = client.request('GET', f'/api/v1/meta/engines/{engine}/items', (200,)).payload
         for sample in report['samples']:
             item, = [row for row in items if row['full_name'] == sample['full_name']]
+            validate_item(item, sample)
             sample['locator'] = file_locator(engine, item)
         check('exact', True)
     finally:
@@ -1927,8 +1936,7 @@ def verify_ftp_table_grants(client, tenant, engine, timeout):
     root = dict(scope, segments=scope['segments'][:1])
     report['root'] = dict(scope=root)
     csv, = [sample for sample in report['samples'] if sample['format'] == 'csv']
-    require(model_source_type() == 'ftp', 'FTP table Grants require the isolated FTP source')
-    data = owned_ftp_fixture() / 'data'
+    data = fixture / 'data'
     try:
         metadata = nodes.node_grant(root, action='metadata_read', recursive=True, seconds=None)
         report['root']['metadata_id'] = metadata['request_id']

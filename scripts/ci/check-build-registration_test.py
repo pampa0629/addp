@@ -1060,6 +1060,60 @@ class MonolithSiteTest(unittest.TestCase):
             with patch.dict(info["mounts"][0], Name="other"), self.assertRaisesRegex(SystemExit, "具名卷"):
                 site.connect_mounts(stack)
 
+    def test_connect_heap_transition_pins_volumes_and_records_only_its_replacement(self):
+        from contextlib import chdir
+        site = self.site
+        old, new = "-Xms512m -Xmx512m", "-Xms512m -Xmx1024m"
+        custom = {"HEAP_OPTS": "-Xms128m -Xmx2g"}
+        self.assertFalse(site.adapt_connect_heap(custom))
+        self.assertEqual(custom["HEAP_OPTS"], "-Xms128m -Xmx2g")
+        self.assertFalse(site.adapt_connect_heap({}))
+        for anonymous in (True, False):
+            with self.subTest(anonymous=anonymous), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+                site.STATE.mkdir()
+                marker = site.STATE / "upgrade-pending"
+                marker.write_text('{"backup":"keep"}')
+                env = {"HEAP_OPTS": old}
+                stack = {"services": {"kafka-connect": {"environment": env, "volumes": []}}, "volumes": {}}
+                mounts = dict(zip(site.CONNECT_PATHS, [c * 64 for c in "abc"]))
+                actual = {"container": "before", "mounts": mounts, "anonymous": anonymous}
+                record = Path("connect.json")
+                record.write_text(json.dumps(actual))
+                Path("SHA256SUMS").write_text(f"{site.digest(record)}  connect.json\n")
+                self.assertTrue(site.adapt_connect_heap(env))
+                self.assertEqual(env["HEAP_OPTS"], new)
+                self.assertFalse(site.adapt_connect_heap(env))
+
+                def create(*args):
+                    self.assertEqual(args[-5:], ("up", "--no-start", "--no-deps", "--force-recreate", "kafka-connect"))
+                    model = json.loads(Path(args[args.index("-f") + 1]).read_text())
+                    service = model["services"]["kafka-connect"]
+                    self.assertEqual(service["environment"], env)
+                    if anonymous:
+                        self.assertEqual({m["target"]: model["volumes"][m["source"]]["name"]
+                                          for m in service["volumes"]}, mounts)
+                        self.assertTrue(all(v["external"] for v in model["volumes"].values()))
+                    else:
+                        self.assertEqual(model, stack)
+                    actual["container"] = "after" if env["HEAP_OPTS"] == new else "restored"
+
+                with patch.object(site, "output", side_effect=lambda *args: "HEAP_OPTS=" + (new if args[-1] == "after" else old)), \
+                        patch.object(site, "connect_mounts", side_effect=lambda _: dict(actual)), \
+                        patch.object(site, "run", side_effect=create):
+                    with patch.object(site, "output", return_value="HEAP_OPTS=-Xmx2g"), self.assertRaisesRegex(SystemExit, "堆参数"):
+                        site.replace_connect(Path("."), stack)
+                    self.assertEqual(actual["container"], "before")
+                    site.replace_connect(Path("."), stack)
+                    self.assertEqual(stack["volumes"], {})
+                    self.assertEqual(site.check_connect_backup(Path("."), stack), "after")
+                    for change in ({"container": "foreign"}, {"mounts": {}}, {"anonymous": not anonymous}):
+                        with patch.dict(actual, change), self.assertRaisesRegex(SystemExit, "挂载"):
+                            site.check_connect_backup(Path("."), stack)
+                    env["HEAP_OPTS"] = old
+                    site.replace_connect(Path("."), stack)
+                    self.assertEqual(site.check_connect_backup(Path("."), stack), "restored")
+                    self.assertEqual(json.loads(marker.read_text())["backup"], "keep")
+
     def test_restore_keeps_only_pinned_connect_and_verifies_all_volume_roots(self):
         site = self.site
         stack = {"name": "test", "x-addp-components": ["cdc"], "services": {"postgres": {"image": "pg"}}}
@@ -1826,7 +1880,7 @@ class BuildRegistrationTest(unittest.TestCase):
         )
         self._write(
             ".github/workflows/platform-ci.yml",
-            "jobs:\n  platform-consistency:\n    steps:\n"
+            "jobs:\n  platform-consistency:\n    needs: platform-build-scope\n    if: always() && !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.platform-build-scope.result != 'success' || needs.platform-build-scope.outputs.platform_covered != 'true')\n    steps:\n"
             "      - uses: actions/checkout@sha\n"
             "        with:\n          fetch-depth: ${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 2 || 0 }}\n          persist-credentials: false\n"
             "      - id: changed-whitespace\n        run: python3 scripts/test/changed-gate.py --platform-ci\n"
@@ -1848,6 +1902,7 @@ class BuildRegistrationTest(unittest.TestCase):
             "        run: make test-format-documentation\n"
             "  platform-build-scope:\n"
             "    outputs:\n"
+            "      platform_covered: ${{ steps.scope.outputs.platform_checks == 'full' && steps.images.outputs.platform_plan == format('online:{0}', steps.scope.outputs.online_targets) && steps.scope.outputs.format_docs == '' && steps.image_control.outputs.only == 'false' && steps.images.outputs.platform_covered == 'true' }}\n"
             "      scope: ${{ steps.scope.outputs.scope }}\n"
             "      images: ${{ steps.images.outputs.services }}\n"
             "      go_workspace: ${{ steps.go_workspace.outputs.go }}\n"
@@ -2414,7 +2469,15 @@ python3() {
         for control in ("if: false", "continue-on-error: true", "needs: execution-online-ci-runner"):
             with self.subTest(control=control):
                 workflow.write_text(original.replace(job, job + f"    {control}\n"))
-                self.assertIn("Platform CI must run independently without masking failures",
+                self.assertIn("Platform consistency may only skip verified main pushes",
+                              MODULE.validate_registration(self.repository))
+
+        for guard in ("github.event_name != 'push' || ", "needs.platform-build-scope.result != 'success' || ",
+                      "steps.images.outputs.platform_plan == format('online:{0}', steps.scope.outputs.online_targets) && ", "steps.scope.outputs.format_docs == '' && "):
+            with self.subTest(guard=guard):
+                self.assertIn(guard, original)
+                workflow.write_text(original.replace(guard, ""))
+                self.assertIn("Platform consistency may only skip verified main pushes",
                               MODULE.validate_registration(self.repository))
 
     def test_platform_cannot_keep_lifecycle_while_omitting_online_checks(self) -> None:

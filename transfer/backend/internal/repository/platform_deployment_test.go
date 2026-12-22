@@ -35,7 +35,7 @@ func TestInstalledTransferStorage(t *testing.T) {
 	})
 	ctx := context.Background()
 	checkStoredDeadLetter(t, db)
-	bounded, _, err := NewTaskRepository(db).ClaimNextBoundedExecution(ctx, "fixture-worker", time.Minute)
+	bounded, _, err := NewTaskRepository(db).ClaimNextBoundedExecution(ctx, "fixture-worker", time.Minute, &BoundedCursor{}, allowFixtureClaim)
 	if err != nil || bounded != nil {
 		t.Fatalf("empty bounded queue: %+v %v", bounded, err)
 	}

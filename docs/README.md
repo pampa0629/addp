@@ -82,6 +82,7 @@
 ### 目录、语义与应用
 
 - [ADDP 企业资源目录能力专题](plan/ADDP企业资源目录能力专题.md) · [当前能力边界](plan/ADDP企业资源目录能力专题.md#二当前能力边界) · [未决设计与剩余工作](plan/ADDP企业资源目录能力专题.md#三剩余工作) · [验收与维护方式](plan/ADDP企业资源目录能力专题.md#四验收与维护方式)
+- [Asset 数据产品生命周期与授权（待评审）](plan/Asset数据产品生命周期与授权.md) · [下架与退出](plan/Asset数据产品生命周期与授权.md#普通下架退出与紧急处置) · [实施顺序与验收](plan/Asset数据产品生命周期与授权.md#实施顺序与验收)
 - [ADDP Ontology 后续设计与验收](plan/ADDP%20Ontology最小设计契约.md) · [Graph 与 Agent 后续方向](plan/ADDP%20Ontology最小设计契约.md#graph-与-agent-后续能力方向) · [当前边界与验收缺口](plan/ADDP%20Ontology最小设计契约.md#一当前边界与待办) · [待确认的 Graph 职责迁移](plan/ADDP%20Ontology最小设计契约.md#五graph-职责迁移待确认) · [正式场景](spec/testing/scenarios/平台观测与语义生命周期.md#ontology-revision-lifecycle)
 - [Outdoor 数据治理与语义闭环后续事项](plan/Outdoor业务数据治理推进方案.md)
 - [ADDP 智能体能力开放后续事项](plan/ADDP智能体能力开放体系专题.md)

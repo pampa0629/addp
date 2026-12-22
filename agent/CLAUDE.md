@@ -1,341 +1,142 @@
 # Agent 模块
 
-## 当前状态（2026-11-08）
-
-本节是当前实施与验收状态入口；下文有日期的失败、等待重启和待讨论记录属于当时切片，不覆盖本节。正式行为边界以模块设计共识及平台规范为准，不以验收日志定义另一条实现路线。
-
-| 能力 | 当前证据 | 尚未覆盖 |
-| --- | --- | --- |
-| DeerFlow 内核、会话组织、设置／偏好、文字草稿移交 | 已实施，沿既有 Agent 离线及前端门禁验证；设置复用 Console 配置页，偏好按浏览器 User/Tenant 隔离 | 不宣称跨设备同步或长期记忆 |
-| 正文增量、取消保留、历史草稿固定说明与受限字段解释 | 已实施；会话55完成自然指代、bounded 与授权区分、混合字段、取消及刷新保留的本地真实切片 | 不等于 Hosted 或所有模型措辞质量通过 |
-| Transfer 新草稿构建与参数绑定 | Agent 只提交用户业务选择，Transfer 编译；Runtime 按正式来源精确绑定参数，多候选先确认 | 不推导预检 unknown 为可执行或授权通过 |
-| 短输入与刷新恢复（会话 62） | 会话62：真实模型、正式 Agent API 和 Owner 链路完成，4候选先选源、16映射、构建与预检同参；服务端消息／回放／参数恢复一致，用户截图补齐页面可见性 | 该轮没有创建、运行、样本或扫描调用；截图与 API 证据分别记录 |
-| 修改字段范围与旧稿保留 | 会话62新增独立Run：16字段改为仅 `_id`／`groups`，重新取证、构建并同参预检；原源／目标／行粒度／策略不变，旧消息、原参数、报告和回放不变；随后自然指代旧稿仅执行 `draft.inspect` 并恢复原16字段快照 | API／真实模型／Owner与回放核对通过；独立IAB已补齐旧16／新2历史卡片可见及刷新恢复，两行字段前后精确相同、unknown保留；仅证明修订60历史稿恢复，不代表修订61新模型成功 |
-| 修订61激活与重启后复验 | 正式Tenant能力API返回create61／start7／get5；一次有界第二场景在同一Run完成源确认、重新取证、Owner构建与同参预检，两次Context和checkpoint均为61及相同digest，30项API／原件核对通过；独立页面刷新已核准新Run、新2字段卡片、unknown及12个已结束步骤，业务／Grant原件不变 | 正式预检仍unknown。首轮503失败及全部原件保留，本次成功仅证明当前路径可用，不声称网络根因已修复或长期稳定，也不代表业务执行或整套CI通过 |
-| 模型稳定性与长会话 | 历史11场景各3轮，33/33真实模型受控事实回归通过；当前实现还包含摘要积压的单次输入上限及连续水位推进，PostgreSQL 门禁已登记真实双连接的旧结果拒绝和水位续接回归 | 真实摘要模型的语义保真仍需单独复验；当前模型场景登记14项，应核对现有报告的输入与场景覆盖，复用仍有效的结果；固定事实不等于真实Owner、完整CI或Hosted |
-| 修订 64 的单引擎限定与集合确认 | 会话 66 仅指定 MongoDB 类型，自动限定到引擎 11，等待用户在 4 个集合候选中确认，原 Run 同参完成草稿与预检 | 本地真实验收覆盖单引擎，预检状态为 `unknown` |
-| 普通账号的集合可见性 | `0bf30113a` 重启后，Manager 对原反例返回 0 条，已有授权的 GeoTIFF 仍可命中 | 开发租户暂无具备必要工具权限的普通账号，Agent 候选确认未复验。两条全租户关键词查询各进行 44 批串行授权核验 |
-| PostgreSQL 连接池修复 | `34f05edc4` 的 PostgreSQL 15 集成、Agent 离线评测和平台一致性作业均通过 | 回归覆盖事务开始前替换已终止的空闲连接 |
-| 长会话消息窗口与引用定位 | 本批已替换全量消息返回：默认20条、签名续读、旧消息附近窗口和独立全会话轻量索引；待答计数不依赖已加载正文。现有 Agent 离线、前端和 PostgreSQL 标准入口自动发现新增回归 | 本地门禁与重启后的真实页面验收分别记录；文字查找和导出只覆盖已加载消息 |
-
-### 本会话后续范围
-
-2026-11-07 用户确认将共享检索链路的后续性能排查交给“数据权限-性能优化”会话（`01a03925-3e49-7bd3-a80b-9dc8e71651e0`）。交接已发送，原件与限制列在 `/tmp/addp-agent-search-performance-handoff-20261107.md`，本文件保留历史验收。Agent 会话回到模块自身的上下文、交互、运行恢复及模型回归。
-
-| 优先顺序 | 剩余工作 | 当前事实与验收重点 |
-| --- | --- | --- |
-| 1 | 长会话消息分批加载与历史定位收尾 | 已按交互协议5.2实现有界正文、稳定续读及全会话引用投影，覆盖加载更早消息、刷新、旧引用定位、全会话待答与流式去重。完成本批来源复核及发布后，由用户重启，再做真实只读会话复验。 |
-| 2 | 摘要语义及当前模型回归覆盖 | 用真实 general-chat 摘要验证目标切换、旧稿自然指代和取消正文排除，再验证 reasoning 消费同一摘要；精确参数继续读取正式草稿。已有积压、预算与 PostgreSQL 水位并发逻辑复用，按当前14场景登记核对现有有效报告，仅补缺口。 |
-| 3 | 普通身份的 Agent 端到端补验 | Manager 页面已验证结果可见性；Agent 的真实委托、候选确认和同 Run 恢复仍需具备既有工具读取权的普通身份。现有单引擎环境可先验证，真实多引擎验收等待对应环境。新增授权需另行确认。 |
-| 4 | 进程异常退出后的运行状态收敛 | 当前断连／取消有请求内收尾，取消信号保存在进程内；启动流程未发现处理中断运行的收敛入口。先以隔离只读场景复现硬退出后的状态，再讨论如何识别失效调用、展示部分正文和显式恢复。实施前须确认进程归属及重试边界。 |
-
-<a id="2026-11-04-历史验收"></a>
-<a id="2026-11-06-单引擎验收与连接池-ci"></a>
-<a id="2026-11-06-普通账号集合可见性补验"></a>
-<a id="2026-11-07-长会话历史读取本地门禁"></a>
-
-### 会话与可见性证据
-
-- **长会话**。消息续读与公开锚点须保留定位、取消和迟到响应隔离。`3a3ced423` 的 Console Job `128433137639` 暴露旧全量响应与导航契约问题。来源审查漂移和冻结预算修正后，完整模块仍在公共 T0 的三个 MySQL 夹具断言停止。独立 Agent 离线、146 项单测、45 项受控浏览器、构建、PG 和 Ontology 专项各自认定。
-- **普通账号**。Manager 对反例不可见、对已授权 GeoTIFF 可见。44 批串行裁决中主要时间花在 Meta 事实读取，客户端与服务端差值不能直接归因为网络。Manager、System IAM PG、Go 和平台作业通过，整体 CI 取消。账号缺 `ontology.semantic.read` 和 `system.engine.read`，没有发起新的 Agent Run。
-- **真实交互**。会话 62 的修改与刷新、会话 66 的单引擎限定只能按[状态表](#当前状态2026-11-08)中的场景认定。模型稳定性、普通账号端到端及进程异常恢复仍需单独验证。
-
-[原始会话、首败与门禁](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/agent/CLAUDE.md#L38-L118)
-
-## 当前实现边界
-
-2026-11-04 新 Transfer 草稿对多源候选采用 Runtime 暂停：正式搜索返回多个 locator 即保存当前候选集合并生成持久资源选择，搜索与构建同批时先搜索；恢复后构建源须匹配该集合中唯一的用户确认，未确认或改选重新澄清，不把 observed 当作 confirmed。用户完整配置与历史原稿保留原参数绑定路线。默认字段选择只提交 path/target，类型与可空性由 Transfer 按正式事实推导；显式用户转换继续经原契约预检，不静默覆盖。已有 Agent eval 自动发现新候选与恢复回归，标准 Tool、Interaction、权限和公共 API 路线不变。
-
-该实现切片的 `make test-agent-eval`、`make test-transfer-backend` 通过；真实模型受控事实回归最终 8/8 通过，默认映射场景拒绝无请求的类型/约束覆盖。首轮模型失败因旧夹具搜索响应使用 items，已改为正式 results，失败报告保留。正式共享 Tool 对真实 Outdoor.Persons 的独立 Owner 验证返回 16 个映射，5 个原 TEXT[] 反证字段默认改为 JSON，unsupported 为零，报告仍为 unknown；没有创建或运行。随后已重启并完成会话62及恢复切片，见当前状态。旧证据 `/tmp/addp-r60-{agent-eval-current.log,transfer-t1.log,model.json,model-recheck.json,owner-acceptance.json}`。完整 Agent 模块共享 T0 的既有 OpenSSL 失败未在该切片修复或算作通过。
-
-2026-11-04，用户确认 Transfer 参数来源由 Runtime 确定性绑定。正式构建步骤、已绑定历史草稿和当前用户明确附带的唯一完整 JSON 配置是三个合法来源。检查点仅保存 `parameter_source` 身份/摘要及输入歧义标志；构建原结果保存在原步骤事实中。恢复按同 User/Tenant/Session/Run 读取步骤、消息或原生澄清回答，不从格式化回复、摘要、最近记录或模型复述重建。预检和复核核对完整参数后使用原来源，名称、描述、可选批大小有无、字段顺序及查询全文都受约束。多个/损坏/不完整 JSON 先澄清，构建失败和同批后续检查不得换路；拒绝也有完整开始/结果审计。旧历史原参数路径保留。
-
-
-2026-11-04，新 MongoDB → PostgreSQL bounded snapshot 草稿由 `transfer.task.draft.build` 编译。Skill 工具声明和平台创建修订 58 起指向该入口，LLM 提交已确认资源、行粒度、字段及写入选择，原样使用返回 `arguments` 进入既有预检和复核。查询编码与类型映射移交 Transfer，删除本切片手拼配置及 Copilot 构建指导；历史绑定原稿继续精确复核。共享 SDK 与 ToolExecutor 用同一 Owner API，四项权限和委托规则见 Tool 规范。离线 Agent eval 与共享 SDK 门禁通过；重启后的真实新路径由会话62切片补验，不外推业务执行。
-
-
-Agent 模块是 ADDP 平台的**自然语言交互入口**，用户通过对话方式完成数据管理、分析和发布操作。
-
 ## 模块概述
 
-- **后端**: Python 3.12 + FastAPI + 进程内 DeerFlow Harness（唯一执行内核）
-- **前端**: Vue 3 + Element Plus
-- **交互协议**: AG-UI + A2UI `addp.catalog/v1`
-- **端口**: Backend 8190（开发）| Frontend 5186（开发）
-- **数据库**: PostgreSQL `agent` schema
+Agent 是 ADDP 的自然语言入口，负责会话、路由、澄清、运行审计和结果展示。后端用 Python 3.12、FastAPI 和进程内 DeerFlow Harness，前端用 Vue 3 与 Element Plus。业务模块（Owner）持有业务结果、授权与审批，Copilot 负责结构化生成。
 
-平台级 Tool、交互和评测契约分别以 `docs/spec/addp智能体Tool开放规范.md`、`docs/spec/addp智能体交互协议规范.md`、`docs/spec/addp智能体评测规范.md` 为事实源；本文只记录 Agent 模块实现和运行约束。
-
-当前时序见 `docs/当前实现的时序图分析.md`；旧的自研 LangGraph 领域专家设计已删除，不作为另一条实现路线。真实模型回归使用 `make test-agent-model`：生产路由、Skill、Harness 和 Inference，工具事实受控且写调用预先阻断。场景复用现有评测契约，报告不含正文或参数；它不替代真实 Owner / 浏览器验收或正式发布评测基线。默认 Agent CI 只自动执行该 Runner 的确定性单测，在线模型须显式执行，完整边界见评测规范 2.3。
-
-2026-11-03 确认的历史说明职责：`inspect` 在原路由中声明 `draft_explanation` 主题和精确字段，Runtime 固定解释原预检状态、策略、执行结束条件及授权区别；关键主题不调用正文模型。混合问题仅将选中的历史字段／映射或查询片段交给无工具正文流，删除完整 request + snapshot 的旧输入路径。引用仍由模型选择并经身份校验，不按首项兜底；未知／非法范围失败关闭。沿用原卡片、流式及取消规则，不新建权限、持久化或公共协议。模型报告升级 `addp.agent-model-regression/v2` 并区分 Runtime 与模型正文；真实上下文和人工语义复核独立于结构化通过。测试与来源审查沿原标准入口自动发现，受影响冻结来源由 Ontology owner 前向复核。
-
-平台语义选择：`platform_routed=true` 的任务领域先识别是否需查询目录，再用 `platform.capabilities.list` 读取 Ontology 已激活定义，LLM 根据概念/条件/效果选择 capability，Runtime 核验 owner、Skill 与 Tool 白名单后才进入领域 Harness。不接受模型直接选择该 Skill，不从空目录选择首项，目录失败终止相关 run；普通对话及其他 Skill 不依赖 Ontology。Transfer 的创建、运行审批和执行观察分别消费独立能力；多步目标先选必要操作，不把创建当运行或为运行重建任务。`tests/test_platform_routing.py` 用短业务输入验证消费与拒绝边界，是脚本化模型 T1，不宣称真实 LLM 或 T4 已验收。
-
-Transfer 运行确认留在 Agent 页面，复用共享 `ApprovalRequest` 卡片及 Owner Interaction。浏览器以当前 User 身份直接向 Transfer 保存批准／拒绝；Agent 后端只在同步恢复请求中读取 Owner 状态。Runtime 重读启动本体，核对原审批引用、任务、配置指纹及本体身份，正式批准恢复先持久化消费本地确认，再经同一 Tool Adapter 启动一次，不经模型决定或收尾。已消费的审批只查询原执行，拒绝或语义变化不启动；失败／结果不明不自动重试。正式 Owner 返回 expired 且身份和指纹核验通过时完成原 Interaction，Runtime 固定显示“审批已过期，未启动”并结束本次等待；拒绝／过期的无执行收尾不因本体修订变化重新要求复核。刷新后不保留决策按钮，不按客户端时钟判定，不自动续期、重新申请或运行。流程不授予用户权限，创建确认也不成为运行批准；具体协议以 Tool 与本体规范为准。`tests/test_transfer_run_runtime.py` 覆盖真实 Harness／Manifest／SDK 的受控链路，前端浏览器用例验证手动点击、保持当前 Agent 页面和刷新恢复；两者不代替真实身份、Worker 与 Business 数据的 T4 验收。
-
-Transfer 创建条件以运行时 `platform.capability.context` 返回的定义为准，`agents/platform_conditions.py` 只实现有限条件适配，不读取代码 JSON 或复制另一套条件清单。每次具有创建 Tool 的 Harness 调用（包括澄清恢复），Runtime 先通过白名单内的正式 Tool 读取当前能力并保存调用审计与检查点；没有正式创建确认时再交给模型，正式确认恢复由 Runtime 重读精确草稿、刷新源结构与目标父节点并重新预检，匹配指纹后沿同一创建 Tool 推进；读取失败终止，不依赖模型记住刷新。模型后续主动刷新也先清空旧上下文，失败不能沿用旧结果。正式 ResourceFacts 刷新替换原结构快照，不保留新响应缺失的旧字段。完整配置复核通过 Runtime 私有 `request_clarification` 的 `transfer_create_review` 完成，指纹绑定确切参数、本体修订/摘要与 owner 事实；变化后重新确认。创建前消费确认，checkpoint 经 AG-UI 消费者事务提交并内部回执后才调用 owner；提交失败或回执前取消不调用 owner，已经发出的调用不承诺撤销。仍只创建 idle/stopped 任务，不执行。详见设计契约 1.13；脚本化门禁覆盖条件、复核绑定和提交屏障，不代替真实对话验收。
-
-Transfer 创建的正式只读预检由 Runtime 在最终复核前及创建前自动通过白名单 `transfer.task.config.check` 执行，使用唯一 Manifest Adapter/SDK，记录同一 Run 的审计。unsupported 阻止创建，unknown 的未检查项与运行要求由固定本地化提示展示并绑定知情确认；supported 不保证执行成功。报告绑定完整 Tool 参数与当前能力/结构事实；仅排除报告自然前进的 observed_at 及其 binding_hash，其他事实变化要求重新确认。失败先清除旧报告、终止当前运行，不吞成 unknown。运行报告保存在受限 checkpoint，不进入平台静态本体图。Copilot 仍只通过可选的 `transfer.draft.generate` 提供草稿，不承担预检、确认或创建职责。
-
-自动预检的 unsupported 报告拒绝复核与创建，同时将 owner 的检查范围、未检查项、运行要求及完整字段诊断作为受限反馈交给当前模型，供解释或修正草稿；不只返回条件错误码，也不传主体及绑定哈希。业务含义变化仍须澄清，新参数重新预检和复核。预检服务失败与无效响应保持终止，不当作可修正的定义拒绝。
-
-Transfer 的行粒度和字段保留范围分开处理：不展开数组不授权删除数组字段。用户要求“检查配置，只给草稿”时，Skill 在参数完整后调用既有正式预检 Tool，Runtime 固定展示结果并结束，不进入创建复核；没有要求检查的普通草稿不自称已预检。该交互指导不声称确定性解析自然语言，最终创建条件与用户复核仍保持原契约。
-
-Transfer 决定失败反馈按交互协议的封闭 HTTP 状态／错误码对本地化：仅识别 `409 + approval_request_mismatch` 与 `410 + approval_expired`，其余保留通用失败，不裸显 Owner 正文。反馈处理不额外发起状态检查、resume、业务重试、新审批或启动，也不改变原卡状态；共享客户端既有 401 认证刷新语义保持。受控前端验证与 Task55 原始拒绝码现场缺口分别记录；本次不重放或操作真实旧审批。
-
-## 历史实施记录：原参数创建（修订 21）
-
-2026-10-14 本地真实会话 32 验证修订 21：简短只读请求经源集合、行粒度及目标澄清，21 个步骤和一次正式预检生成 16 条映射、unknown/35 条诊断。随后“按刚才草稿的原参数创建任务，不运行”确切选择原引用，每次 Harness 恢复重新执行私有 `draft.inspect`；全部四次创建阶段预检参数与原稿深相等，名称、描述、目标、映射和缺省 batch_size 均未漂移。创建阶段前两次复核因当前源事实、目标父节点事实缺失被拒绝，模型补齐后取得正式复核；用户授权的知情确认后，模型又提交同身份复核，两次 Interaction 身份精确相等，`prepare_review` 再次清空本 Run 的确认，进入重复确认。创建验收未通过：没有 `transfer.task.create` 或执行/扫描/查询/样本 Tool，对应目标任务定义为零。不是旧草稿确认被继承，也没有证据指向本体读取或 Provider 故障；问题是确认恢复仍让模型决定是否重新复核。Runtime 是否应在已确认参数仍有效时推进正式创建，属于下一项待讨论的职责收口，未实施旁路或继续反复确认。证据在仓库外 `/tmp/addp-agent-r21-live.3isaFB`，核对脚本退出 0 仅证明上述本地切片，不是 Hosted T4 或创建成功。
-
-同轮核对包含依赖修正的 Platform CI `38393346356` 已全部通过，Release/T2 `38393346397` 也为 success；不把 CI 通过混作真实对话验收。Console 主入口出现 active Pinia 初始化错误、页面空白，刷新后仍未恢复；独立 `http://localhost:5186/` 重定向至统一 `/module-ui/agent/` 后可用并完成上述联调。未修改 Console、共享前端或启动脚本，不宣称空白根因已修复；未重启或更改权限。
-
-2026-10-13 CI 依赖纠正：修订 21 的实现与本体语义未变，但先前按共享工作区运行 Ontology `tidy`，将未提交 Common 授权事实文件引出的 9 项间接依赖及 129 条校验记录提交到 `main`。CI `38379543401` 的 Go Job 在 Ontology `tidy -diff` 拒绝这些已提交源码未使用的记录；这是本会话的依赖同步处理错误，不是 Provider 修复引入了新契约。已按 `65de8a829` 已提交源码的受控快照收敛依赖，标准 `make test-go` 的 22 个模块及 `make test-go-dependency-policy` 通过。首次快照验证因验证环境的全局 Git 变量干扰临时 Git 夹具失败，改用普通临时仓库后通过，未修改测试断言。该证据不包含共享工作区未提交 Common 文件；相关 owner 后续提交共享源码时须同次同步消费方依赖。没有重启、业务数据操作或新平台修订；本次未重跑真实数据库 T2 或对话 T4，现有 Go workspace 与 Ontology T2 CI 继续承接验证。
-
-2026-10-13 原参数创建已按用户确认的职责契约实现，并冻结为平台 Transfer 修订 21（实现 `1c07a4282`）。唯一路由动作 `draft_action` 区分纯解释和原参数创建，删除 `inspect_draft`；创建候选只来自同用户、租户、会话的受信任草稿引用。检查点仅保存 `draft_ref`，每次确认恢复都重新读取并核验原参数，不保存第二份参数、不导入旧报告、资源事实或确认。绑定原稿时私有复核只提交 Tool 身份，Runtime 用原参数执行预检及复核；正式创建在 Schema 验证、审计和同一 Adapter 前绑定原参数，模型不能改写名称、描述、目标、映射或补可选默认值。当前能力读取、资源事实、两次正式预检、unknown 知情确认、确认消费和提交屏障保持原路径，不放宽权限或支持范围。需要改配置仍走明确修改流程，不在绑定创建内悄悄改参。
-
-本轮 `make test-agent-eval`、`make test-agent-frontend`（69 项单测、7 项受控浏览器及构建）、`make test-platform-review`、`make test-go-dependency-policy`、`make test-ontology-postgres` 和 `make test-ontology-falkor` 通过。回归覆盖原参数复核、模型漂移、恢复重读、引用损坏、歧义、未确认、当前权限拒绝、缺少资源事实及 unsupported 阻止创建；真实 Harness/Manifest/SDK 的受控 HTTP 夹具不创建个人业务任务。Ontology 同步 Common 已引入的 MinIO 间接依赖，版本沿用规约；已提交 Parquet 读取说明经审查属该 native-table 切片之外，只更新来源冻结。完整 Agent 模块门禁首次在公共 T0 因 Meta 权限常量未定义失败；该常量生成后串行复跑越过编译，最终因 System/Meta 新 authorization-facts 接口被 Swagger 覆盖检查判为 stale 而失败，后续 owner 阶段未执行。Ontology 整套模块尝试在公共 Spark 启动夹具 15 秒超时处失败，后续 Agent 串行复跑同项通过，未放宽超时或宣称修复偶发原因；专项通过不替代整套通过。`make test-changed` 因其他 owner 的 T2 连接配置缺失执行前阻断。修订 21 的真实部署创建验收和 Hosted T4 未运行；本轮未运行 Transfer、创建目标表或写入 Outdoor 数据。待公共 Swagger 登记完成并重跑门禁后，由用户重启 Agent/Ontology，再验证原参数创建。
+- 修改运行逻辑先看[模块设计共识](docs/agent模块设计共识.md)和[请求时序](docs/当前实现的时序图分析.md)。
+- 修改接口或组件先看[交互协议](../docs/spec/addp智能体交互协议规范.md)和 [Tool 开放规范](../docs/spec/addp智能体Tool开放规范.md)。
+- 验证与排查见[门禁选择](#验证入口)、[已验范围](#当前状态2026-11-08)和[待补验项](#本会话后续范围)。
 
 ## 目录结构
 
-2026-10-29 Linux Platform CI 在 `68ab3c56d` 的 Agent offline Job 中暴露同批调度竞态（原始 Job `123280566027`）：搜索 `invalid_owner_response` 后仍有资源枚举。互斥锁只保证不并发，不能保证模型顺序；本地自然调度通过不能覆盖该 CI 失败。受控倒序到达使五类搜索错误均稳定复现同一严格断言失败。实现 `01435b155` 用请求内前序完成屏障替换独立互斥锁，同批按模型顺序进入同一调用路径，失败、暂停或取消阻断排队调用；不改变错误分类、权限或 Owner API。新增成功顺序、取消阻断和重复身份执行前拒绝回归，`make test-agent-eval` 通过。平台来源同步至修订 37，准确纳入 Runtime、调度测试和 Tool 规范，`make test-platform-review` 通过；自然 Linux CI 结果另行回交，不以本地专项冒充远程通过。本轮未重跑既有 PG/FalkorDB 或前端验收，未重启、启动 Hosted 或执行真实业务 Tool。
-
-2026-10-29 按用户确认的职责调整，正式 Transfer 创建确认恢复由 Runtime 确定性推进。普通创建确认在同一 Run、同一协议调用内核对复核参数、唯一自动预检及确认指纹后，建立既有 AgentDraftRef；已绑定原稿沿用原引用，检查点不复制参数。恢复重读精确参数及当前本体、源结构和目标父节点，再经原创建条件、预检、确认消费与持久屏障调用同一 Adapter；没有模型决定是否再次复核或生成成功收尾。稳定事实变化重新确认同参数，条件失败和结果不明终止，不自动重试。`make test-agent-eval` 已通过，受控 HTTP/推理夹具覆盖 SQL 身份与步骤关联、零模型创建、变化后重新确认、取消及失败边界；来源冻结为平台修订 36（实现 `68c687a49`，冻结 `b9e326955`）。`make test-agent-frontend`（69 项单测、9 项受控浏览器及构建）、`make test-module MODULE=ontology GO_ONLY=1`、串行 `make test-ontology-postgres` → `make test-ontology-falkor` 通过；1581 项 Common/Ontology/Agent/Skill 输入摘要在两次集成门禁前后相同，测试 Schema 及专属图容器、网络、卷清理通过，证据 `/tmp/addp-agent-confirmation-validation.iqwtFg`。`make test-module MODULE=agent` 首次因漏同步固定修订断言失败，更新为 36 后来源检查通过；随后整套在公共 T0 的 `module-gate_test.py` 两项 Common PostgreSQL 夹具测试失败（`requires the real lifecycle matrix test`），后续 Agent 阶段未运行，已回交执行体系主责；独立专项通过不替代整套通过。既有 Agent/Ontology 路径与 CI 登记覆盖本轮，没有新增接口、权限、迁移或 CI Job。未重启服务、运行 Transfer 或写入业务数据，真实模型和 Hosted T4 未验收。
-
-正式 Transfer 配置预检的固定报告由 Runtime 从已验证 owner 响应产生 `TransferConfigCheckReport` Presentation，显式草稿检查与自动检查共用路径。只投影状态、检查时间、范围和完整诊断，不带主体、绑定哈希或业务数据，不发 action。消息 parts 与安全回放保存同一快照；历史报告不代表当前权限或执行成功。LLM 只解释/修正，服务失败不能生成 unknown 卡片。共享实现与 Transfer 向导共用，现有 Agent eval、共享组件、Agent/Transfer 浏览器与构建门禁覆盖；本次非破坏性 Catalog 扩充不改变既有 props、创建条件或权限。
-
-显式正式预检返回有效三态报告后，由 Runtime 展示固定报告、精确草稿和双语固定完成提示，结束本轮，不再请求模型收尾；同批只保留首个已装配的检查，先于澄清和其他工具。输入错误可修参，服务、权限及无效响应失败仍终止，不伪造 unknown；自动创建预检仍提供完整诊断并沿原复核路径继续。事实概要从原参数直接展示，不新增摘要副本或推测行粒度、物理类型和任务状态；完整引用、映射和参数可展开。后续解释使用既有草稿引用，不复制确认或授权。实时消息、持久 parts 和安全回放按事件顺序组织，不过滤或改写已有文字。生产 Harness 回归核对三态终态、同批隔离、双语提示及自动预检不受影响，真实模型验收仍须重启后进行。
-
-2026-10-13 此调整已冻结为平台 Transfer 修订 20。新增测试先复现旧实现继续调用模型和未过滤同批调用的问题，修复后三态、双语、批次隔离、错误修参、失败和取消回归通过；自动复核及创建前预检保持原路径。完整 `make test-module MODULE=agent`、专项 eval/前端/来源审查与 Ontology PG/FalkorDB 联动门禁通过，前端 69 项单测、7 项受控浏览器及构建通过。共享工作区 `make test-changed` 因其他 owner 的测试连接配置缺失而执行前阻断，不计为通过。新实现的真实模型会话与 Hosted T4 未运行；需用户重启 Agent/Ontology 后另行验证，不以旧会话 30 或受控测试冒充新实现真实验收。
-
-2026-10-13 用户重启后的新会话 31 实际消费修订 20：简短只读请求经三次澄清，选择 Persons、一文档一行并保留全部顶层字段、独立验收目标及 replace。首轮 21 个正式步骤以一次配置预检结束，生成 16 条映射（5 条 array、6 条 json）和 unknown/35 条诊断；正文精确为 Runtime 固定完成提示，没有模型追加收尾。该轮使用可选 `transfer.draft.generate` 辅助构造参数，不代表创建。追问新 Run 仅执行私有 `draft.inspect`，不读取当前平台或业务资源。持久步骤、两轮卡片及安全事件核对原参数、摘要引用、映射和报告投影一致，均无创建复核或创建/执行/样本/查询/扫描 Tool，独立目标对应任务定义数为零。刷新恢复验收未通过：Agent 前端日志出现 Node/Vite 终端输入 `read EIO` 后退出，实际配置的 5186 不再监听，Console `/module-ui/agent/sessions/31` 返回 500；新浏览器页同样空白。未修改启动脚本或擅自重启，已请用户重启 Agent 后仅补验刷新恢复。此记录只证明本地首轮和历史引用切片，不是 Hosted T4、运行成功或整体交互验收通过。
-
-同日用户再次重启 Agent 后，仅刷新原会话 31 补验：模块加载恢复，DOM 中两轮完整参数、同一草稿引用及卡片/文本顺序与原审计证据一致。按同一用户、租户、会话限定的刷新前后只读数据库证据逐字相同，仍只有原草稿和历史解释两个 Run、一次正式预检、零对应任务定义，没有新业务操作。仓库外本地证据核对脚本退出 0，固定收尾、历史引用、消息/安全回放及刷新恢复切片通过；不宣称前端 `read EIO` 根因已修复、配置可以运行或 Hosted T4 已通过。本轮仅补验和记录，未修改运行实现、权限或启动脚本。
-
-同日会话 31 继续输入“按刚才草稿创建任务，不运行”，新创建 Run 重新读取平台能力及当前资源事实，并自动预检、停在正式 unknown 创建复核；没有直接创建。对比同参步骤输入，业务 config 与原稿一致，但模型改写 name/description、增加 batch_size=500。未点击确认；要求恢复原稿后，模型又把任务名恢复与目标表改名混淆，进入多余澄清，创建验收未通过。源码追踪确认 `_load_agent_history` 仅加载文字，领域 TaskContext 只有文字摘要及当前 checkpoint；精确 `draft_reader` 只在 `inspect_draft` 分支消费，非解释路线拒绝 draft_ref。当前创建链路没有恢复原参数，不能把重新取证当作精确复用原稿。限定审计确认无 `transfer.task.create`、运行/扫描/查询/样本 Tool，对应目标任务定义仍为零；保留待澄清状态、不补写配置、不绕过确认。将既有草稿引用作为明确选定的创建候选输入、而非旧授权，需要先确认职责契约再实现；本条只记录缺口，不声称方案已批准或创建成功。
-
-正式预检步骤完成并持久化后，Runtime 从其精确输入与同参报告生成 `AgentDraftRef` 和只读 `TransferDraftSnapshot`，复用共享表格／JSON 展示。新 Run 纯解释已有草稿时，路由只选同用户／租户／会话近期受信任目录中的引用，由私有 Runtime `draft.inspect` 读取历史输入；不装配业务 Tool 或进入领域 Harness，不复制旧确认、checkpoint 或授权。缺失、损坏、参数摘要不符及越界引用失败关闭。候选生成／修改／创建仍走原平台语义、Skill 和 owner 路径。本轮后端 SQL 隔离测试使用内存 SQLite，仅属 T1；前端由既有 Agent Vitest、浏览器及构建门禁自动发现，不声称真实模型或 Hosted T4 已通过。
-
-2026-10-13 用户重启后，会话 29 的简短草稿请求消费本体修订 18，完成源集合、行粒度与目标澄清后仅正式预检一次。固定配置为 16 条映射（11 条 json），报告为 unknown、35 条诊断；后续“解释刚才草稿里数组和对象的保存方式”创建新 Run，仅执行 Runtime `draft.inspect`，无新资源读取、预检或业务 Tool。两轮的完整参数、摘要引用、映射和六项报告投影与原步骤证据一致，消息 parts／安全事件及浏览器刷新恢复一致；未进入创建复核或创建／执行／样本读取／扫描流程。该本地真实联调通过草稿事实引用与历史解释，不等于 Hosted T4、配置可运行或回复简洁性验收：首轮仍重复字段清单、未检查项和运行要求，短答收敛未通过。
-
-2026-10-13 再次重启后的会话 30，Run `8737635c-633f-4d52-909d-3e346f1474e8` 实际消费修订 19，沿同一 Run 完成三次业务澄清、20 个受限步骤和一次正式预检。用户选择一文档一行并整体保留顶层数组/对象；本轮配置为 16 条映射（5 条 array、6 条 json），报告仍为 unknown、35 条诊断，不把目标定义支持等同于源实际类型或逐值转换已核验。历史解释的新 Run `2c75dc4f-0270-4218-a4f4-993732eedcb1` 仅执行 Runtime `draft.inspect`。两轮原参数、摘要引用、映射和六项报告投影一致；首轮持久 parts/安全事件/刷新 DOM 均为报告→草稿→文字，历史解释为固定提示→草稿→报告→解释，完整文字保留。没有创建复核、创建/运行/样本/查询/扫描 Tool，对独立目标名称核对的任务定义数为零。当前环境 `make test-agent-eval` 验证生产 Skill 组合确实进入 Harness，且正文按请求读取、SDK 原样传递 system_prompt；不记录真实提示词全文，也不将此受控证据当作上游模型遵从证明。自由模型仍重复源/目标/策略和范围，默认关键解释未通过；另将 `career.topn` 称为顶层数组，属于澄清文案的层级表述错误。固定事实展示通过不等于整体交互验收通过，后续收尾职责变更需先讨论，不继续仅靠提示词修补。
-
-```
-agent/
-├── authorization/
-│   └── permissions.yaml  # Agent owner Permission Manifest
-├── backend/
-│   ├── agents/          # Agent 核心逻辑与结构化内部事件
-│   ├── protocol/        # AG-UI / A2UI 协议适配
-│   ├── services/        # Interaction 等领域服务
-│   ├── tools/           # LangChain Tool Adapter
-│   ├── models/          # SQLAlchemy 数据模型
-│   ├── api/             # FastAPI 路由
-│   ├── middleware/      # 认证中间件
-│   ├── config.py        # 配置加载
-│   ├── database.py      # 数据库连接
-│   ├── main.py          # 应用入口
-│   └── requirements.txt
-└── frontend/
-    ├── src/
-    │   ├── views/       # ChatView.vue, Login.vue
-    │   ├── store/       # auth.js
-    │   ├── api/         # index.js
-    │   └── router/      # index.js
-    ├── package.json
-    └── vite.config.js
-```
+| 入口 | 修改范围 |
+| --- | --- |
+| [main.py](backend/main.py)、[config.py](backend/config.py)、[database.py](backend/database.py) | 启动、配置与数据库校验，依赖见 [requirements.txt](backend/requirements.txt) |
+| [api](backend/api/)、[middleware](backend/middleware/)、[protocol](backend/protocol/) | FastAPI、认证、AG-UI 与 A2UI 适配 |
+| [agents](backend/agents/)、[graph/factory.py](backend/graph/factory.py)、[tools](backend/tools/) | 路由、条件与参数绑定、Harness 装配、Tool Adapter |
+| [services](backend/services/)、[models](backend/models/) | 会话、消息、AgentRun、Interaction、历史与持久化 |
+| [frontend/src](frontend/src/) | `views` 页面，`agent` 协议消费，`store` 身份，`api` 请求，`router` 公开路由 |
 
 ## 快速启动
 
-```bash
-# 独立启动 Agent 模块
-bash scripts/dev/start.sh -agent
-
-# 重启 Agent 后端
-bash scripts/dev/restart.sh -agent
-
-# 前端测试与构建
-cd agent/frontend && npm test && npm run build
-```
-
-本次 Harness 升级需要全新 Agent/Copilot venv，不能在保留旧 LangChain 0.3 依赖的环境中直接升级 Core。先通过标准停止脚本停止服务，将这两个 venv 移到仓库外备份，再由标准启动脚本安装完整声明。AI 不自行停止或重启用户服务。
-
-## API 接口
-
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| GET | /health/live | 进程存活检查 |
-| GET | /health/ready | 模块就绪检查 |
-| GET | /api/v1/agent/sessions | 按标题与归档状态分页查询，置顶优先 |
-| GET | /api/v1/agent/skills | 从正式注册表发现 Skill 方法 |
-| POST | /api/v1/agent/sessions | 创建会话 |
-| GET | /api/v1/agent/sessions/:id | 会话详情 |
-| PATCH | /api/v1/agent/sessions/:id | 按版本重命名、置顶、归档或恢复 |
-| DELETE | /api/v1/agent/sessions/:id | JSON body 携带 version 删除会话 |
-| GET | /api/v1/agent/sessions/:id/runs | 当前用户与租户的会话运行分页 |
-| GET | /api/v1/agent/sessions/:id/messages | 有界消息续读，或按 anchor_message_id 定位附近正文 |
-| GET | /api/v1/agent/sessions/:id/workspace | 全会话目标、待答数量和唯一澄清身份 |
-| GET | /api/v1/agent/sessions/:id/message-index | 成果、资源、待答的轻量索引续读 |
-| POST | /api/v1/agent/chat | 运行智能体（AG-UI SSE） |
-| GET | /api/v1/agent/runs/:id | 查询 AgentRun、语义检查点和步骤审计 |
-| GET | /api/v1/agent/runs/:id/events?after=:sequence | 按 sequence 回放安全 AG-UI 事件（SSE） |
-| POST | /api/v1/agent/runs/:id/cancel | 取消 Agent Runtime 和 pending Interaction |
-| POST | /api/v1/agent/runs/:id/retry | 重试失败 AgentRun（AG-UI SSE） |
-| GET | /api/v1/agent/settings/inference-bindings/:scenario_code | 读取 Agent 推理场景绑定 |
-| PUT | /api/v1/agent/settings/inference-bindings/:scenario_code | 更新 Agent 推理场景绑定 |
-
-## IAM Permission 所有权
-
-Agent 是以下 Permission 的唯一 owner：
-
-- `agent.session.*`
-- `agent.run.*`
-- `agent.configuration.*`
-
-机器可读事实源是 [authorization/permissions.yaml](authorization/permissions.yaml)。该 Manifest 由 `common/authorization` 在构建/发布期统一发现、校验和聚合，Agent 服务启动时的 Module Registry 注册和心跳只描述服务可用性，不向 System 动态注册 Permission。
-
-路由与 Permission 语义映射固定如下：
-
-- Session 列表、详情和消息历史使用 `agent.session.read`，创建和删除分别使用 `agent.session.create/delete`；标题、置顶、归档与恢复使用 `agent.session.update`，Skill 目录使用 `agent.session.read`。
-- `/chat` 是单一 AG-UI Operation，新建和 Interaction resume 统一按 all-of 校验 `agent.run.create + agent.run.execute`；独立的失败重试路由只继续已有 AgentRun，校验 `agent.run.execute`。
-- AgentRun 详情和事件回放使用 `agent.run.read`，取消使用 `agent.run.cancel`。
-
-Session 和 AgentRun 当前都只允许所有者访问。Role Permission 只提供功能 Allow 候选，不取代 owner 对 `user_id + tenant_id` 归属的最终资源判断。
-
-`delegable` 当前统一保守为 `false`。Agent 调用其他 owner Tool 时使用对方 owner 的 Tool Scope 和短期 Delegated Access Token，不把 `agent.run.*` 当作业务 Tool 权限。
-
-## 数据库 Schema
-
-```sql
-agent.schema_migrations -- Agent 自有 SQL 版本、文件名与 SHA-256
-agent.startup_schema_revision -- 与平台启动协议一致的提交版本
-agent.sessions    -- 会话 version、pinned、archived、增量历史摘要和水位
-agent.messages    -- 对话历史（AG-UI message id + 有序 parts）
-agent.runs        -- AgentRun 生命周期、checkpoint、运行/上下文指标与错误归因
-agent.run_steps   -- Tool / Runtime 步骤审计、紧凑事实投影与错误归因
-agent.run_events  -- 可按 sequence 安全回放的 AG-UI 事件投影
-agent.interactions -- 服务端持久澄清与 owner approval 投影
-agent.skill_usage -- Skill 使用统计
-agent.inference_scenario_bindings -- Agent 场景到 Inference Model Profile 的平台默认和 Tenant 覆盖
-```
-
-阶段 5 的 Agent 评测场景唯一目录为仓库根 `evals/agent-scenarios/`，统一使用 `addp.agent-scenario/v1`。离线门禁通过脚本化 Runtime 决策和受控 owner 响应消费真实结构化事件，不调用真实 LLM；定向在线层消费同一契约，凭据和环境私有 ID 不进入 fixture。
-
-定向在线评测唯一入口为 `evals/agent-scenarios/online_runner.py`，只经过生产 `ToolExecutor` 验证真实委托和 Owner API，不调用 LLM。User Access Token 只通过正式 `addp` OAuth 登录和 OS Keychain 中的 Refresh Token 刷新获得，不接受环境变量或命令参数注入；workflow 输入和证据 JSON 必须放在 ADDP 仓库外。示例：
-
-```bash
-python evals/agent-scenarios/online_runner.py \
-  --output /tmp/addp-read-only-evidence.json \
-  read-only --query railway \
-  --locator 'addp://engine/8/path/public/railway?type=table&item_id=60'
-```
-
-审批场景依次运行 `approval-request`、在 Develop Owner 页面明确批准或拒绝，再运行 `approval-resume` 或 `approval-rejection`；Runner 不自动决定审批。
-
-统一评测门禁唯一入口为 `evals/agent-scenarios/gate.py`。默认运行全部场景契约、Agent 评测与持久化测试、common-python 全量测试和 Agent 前端测试；`--require-online` 额外要求三个黄金场景的仓库外在线证据，并重新使用场景 `evaluate_trace` 校验。报告 Schema 固定为 `addp.agent-evaluation-gate/v2`，报告输出也必须位于仓库外。v2 记录 Git revision、脏工作区标志、场景契约摘要、在线证据摘要和检查耗时，但不得记录证据路径、approval/AgentRun 标识或 trace；历史归档由外部发布流程负责。
-
-```bash
-python evals/agent-scenarios/gate.py --output /tmp/addp-agent-evaluation-gate.json
-```
-
-仓库离线标准入口为 `make test-agent-eval`；根 `make test` 已包含该门禁。人工发布验收统一使用 `make test-release RELEASE_SUITE=agent-evaluation`，并显式提供 `ADDP_AGENT_READ_ONLY_EVIDENCE`、`ADDP_AGENT_APPROVAL_EVIDENCE`、`ADDP_AGENT_REJECTION_EVIDENCE` 三份仓库外证据；T5 分发器再调用 Agent owner 内部门禁并生成统一发布报告。在线证据固定 24 小时有效，未来时间只容忍 5 分钟时钟偏差。
-
-两份已归档 v2 报告使用 `make compare-agent-eval` 只读比较，并显式提供 `ADDP_AGENT_EVAL_BASELINE`、`ADDP_AGENT_EVAL_CURRENT`。比较结果 Schema 为 `addp.agent-evaluation-comparison/v1`；场景/检查删除、passed 状态退化或当前报告失败才返回回归，契约摘要变化和检查耗时差值只用于审查，不设置阈值。比较不重跑门禁、不读取在线证据，也不保存输入路径或证据摘要。
-
-正式发布基线比较使用 `make compare-agent-eval-release`。baseline 和 current 必须都是显式指定的仓库外 `online_required + passed + worktree_dirty=false` 报告，且普通回归比较通过；否则结果为 `regressed|blocked` 并返回非零。dirty 或 offline 报告仍可用于普通开发比较，但不能成为正式 baseline。归档对象和 baseline 指针由外部发布系统持有，比较器不扫描目录、不选择最新文件、不自动更新 baseline，也不重新按当前时间判定历史在线证据过期。
-
-阶段 5 已封板。当前评测协议固定为 `addp.agent-scenario/v1`、`addp.agent-online-evidence/v1`、`addp.agent-evaluation-gate/v2` 和 `addp.agent-evaluation-comparison/v1`；A2UI 继续使用 `addp.catalog/v1`。破坏性修改必须升级版本并删除旧解析路径。`GraphView`、趋势 UI/阈值、外部归档自动化、MCP Adapter 和多智能体委派只有在专题文档规定的真实场景或外部系统条件满足后才能重新启动。
-
-评测 Schema、门禁、比较和正式发布资格的完整规则见 `docs/spec/addp智能体评测规范.md`；本文不另设评测契约。
-
-`messages` 不再使用 `result_type + result_data`。表现内容通过 `presentation_ref` 引用 A2UI Surface，澄清状态通过 `interaction_ref` 引用 `agent.interactions`。
-
-澄清恢复时，`content` 保留模型需要的受限上下文，`parts` 只展示服务端确认的选项名称；消息历史从当前用户/Tenant 的 Interaction 重建同一展示，不把候选事实和复核指纹作为聊天正文输出。共享 `ClarificationChoice` 默认折叠围栏代码块，完整创建参数可展开查看，确认值和 Runtime 校验不变。
-
-唯一 pending 澄清下，聊天框文字通过同一 `/chat` 的 `resume` 与 `payload={"text":...}` 恢复原 AgentRun，不新建 Run。文字上限 2000 字符；唯一精确匹配采用服务端持久选项，否则仅作为补充要求。复核文字不产生批准并使旧复核失效，owner approval 不接受文字。多 pending 澄清不得猜测回答对象。详见交互协议规范 5.1。
-
-`make test-agent-frontend` 包含独立临时端口的 T3 浏览器回归，加载正式聊天页面、AG-UI 客户端和共享 A2UI 组件，以受控 HTTP/SSE 夹具验证短输入、刷新后的文字 resume、配置复核和取消，以及多 pending 不猜测、失败保留输入。后端 `make test-agent-eval` 覆盖真实 Harness、Interaction 服务和 Run 恢复的受控模型链路，验证同一身份和取消后创建条件拒绝；数据库与 owner 是夹具，不计为真实跨模块 T4。CI 的 Agent 前端矩阵安装 Chromium 并保留失败证据，不复用个人服务或登录态。
-
-对话工作区采用模块设计共识的三批契约：个人会话组织、运行/成果索引、可见计划。归档不停止已接纳运行；新消息、恢复和重试先核对未归档。计划复用 Harness TodoListMiddleware，最多 12 条、每条 300 字符，模型报告的计划进度不代表业务成功；最新投影由安全事件恢复，保留唯一语义检查点路线。平台部署入口调用 Agent 的 `python -m prepare_database`。PG 和 MySQL 的迁移分别在 `backend/migrations/` 与 `backend/migrations_mysql/`，部署和启动均逐文件核对已登记的文件名和 SHA-256。普通启动只读核验版本及历史。两库验收使用 `make test-agent-platform-database`。验证入口为 `make test-module MODULE=agent`，新增 PostgreSQL 变量及事务回滚边界见 Infra 测试库规范。
-
-## 工作区交互
-
-会话栏使用两行主操作与底部设置入口：点击“智能体”回能力首页，筛选菜单包含未归档／已归档及刷新；管理配置复用 Console `/configuration/agent`，按已有 `agent.configuration.read` 显示。个人使用偏好仅在本浏览器按 User/Tenant 隔离保存，不管理模型凭据。默认折叠正文计划和技术摘要，侧栏保留完整计划；会话支持已加载文字查找、跳转最新、文字／代码复制、Markdown 导出、成果分类和正式历史引用定位。
-
-“另开会话”只把用户选定文字放入可编辑草稿，有未发送输入时确认替换，发送前不创建会话或运行；Console 内复用既有单次 NavigationDraft 移交，以精确路由与身份绑定、4 KiB／60 秒限额跨 iframe 重载保留文字，不截断、不另建存储；独立模块仅使用组件内草稿。不继承原 Interaction、批准、草稿引用、预检或资源事实。会话信息的首次请求与历史资源引用均从已有消息投影，不建立长期记忆。新 Run 的 `forwardedProps.replyDetail` 只接受 standard/concise/detailed，存入既有 checkpoint 的 `reply_detail` 后沿同一 Run 恢复，不能由 resume 覆盖；表达偏好不更改用户原文、工具权限或正式报告。完整边界见模块设计共识与智能体交互协议规范。
-
-现有 `make test-agent-frontend` 自动发现新增单测与隔离浏览器用例，验证布局、配置入口权限、账号／租户偏好隔离、发送快捷键及 IME、复制／导出安全投影和另开会话不重放状态；`make test-agent-eval` 自动发现回复偏好 DTO、Run 快照及真实 Harness 回归。公开请求描述随 FastAPI OpenAPI 同步。没有新测试依赖、构建入口或 CI Job；不得将受控浏览器门禁记为个人环境真实模型验收。
-
-## 协议约束
-
-- `/api/v1/agent/chat` 请求体使用标准 AG-UI `RunAgentInput`。
-- 响应为 `text/event-stream`，事件使用 AG-UI 编码。
-- A2UI 通过 AG-UI Activity 传输，当前 Catalog 为 `addp.catalog/v1`。
-- `request_clarification` 是 Agent Runtime 私有的暂停控制能力，不属于平台 Tool Manifest；触发后必须创建持久 Interaction，并以 AG-UI interrupt 和 A2UI `ClarificationChoice` 返回。
-- `workflow.run` 返回 `approval_required` 时，Agent 只保存 Develop approval ID、open URL、请求指纹和摘要，以 A2UI `ApprovalRequest` 暂停当前 AgentRun。客户端只能打开 Owner 页面或提交 `{action:"check"}`；Agent 必须使用原始 User Access Token 查询 Develop，只有 `approved|consumed` 才恢复同一 AgentRun。
-- `workflow.run` 的完整 workflow payload 不得写入 `agent.interactions`、`agent.run_steps` 或 checkpoint。首次 Tool step 只保存引擎 ID、任务数和是否存在 engine-specific 配置；恢复调用只保存 approval ID 与请求指纹。
-- 工作流引擎澄清选项必须来自当前 run 的 `engine.list`；资源澄清 locator 必须来自当前 run 的 `data.search`、`resource.ancestors.get`、`resource.children.list`、`resource.facts.get` 或 `data.preview`。目录 Tool 只投影父节点及直接子节点身份，正式资源事实只保存受限 Schema 和查询信息；具体投影边界以交互协议规范为准。Runtime 使用 owner Tool 事实重建选项，未经观察的候选返回 `clarification_option_not_observed`，不得创建 Interaction。
-- AgentRun 跨初始 AG-UI 调用和 Interaction resume 调用存在；恢复身份只使用 Interaction 的 `agent_run_id`，不得按新的协议 `runId` 创建第二个 AgentRun。
-- Interaction resume 必须沿用该 AgentRun 已记录的 Skill，不重新交给路由模型选择，避免批准后偏离原 Tool 白名单或退化为直接回复。
-- 断线重连按 `agent.run_events` 的 run 内 sequence 回放；事件不保存通用 Tool 参数事件或原始结果。正式预检参数仅通过有界只读 `TransferDraftSnapshot` Presentation 保存展示投影，完整边界见交互协议规范 3.4；不复制主体、权限或批准。取消只停止内置 Agent Runtime 和 pending Interaction，不取消 owner execution；失败重试在同一 AgentRun 中追加新的协议调用事件。
-- `agent.run_events` 的 SSE 使用标准 `id` 字段承载 run 内 sequence；客户端用 `after` 回放未处理的安全事件。
-- AgentCheckpoint 只保存 owner Tool 紧凑事实和用户已确认选择，不保存模型隐藏推理、框架私有内存、完整样本行或大 Tool 结果。
-- 持久化总量门禁固定为：单个 replayable run event 512 KiB、单条 message parts 2 MiB、AgentCheckpoint 256 KiB、单个 step facts 128 KiB；超限直接拒绝，不截取 JSON 前缀或转存旁路字段。
-- `run_steps.output_summary` 只保存状态、计数、类型和结果字节数等受限摘要；即使 Tool 结果被截断为非 JSON，也不得回退保存原文前缀。可复用 owner 事实写入 `run_steps.facts` 和 run checkpoint。
-- Runtime 上下文从最新消息向前分配：最近 20 条、单条 6000 字符、消息总计 24000 字符、历史摘要 2000 字符。摘要以 `sessions.summary_message_id` 增量推进，不重复压缩全部历史。
-- `runs.metrics` 只保存可由 step/event 验证的结构指标，`runs.context_metrics` 只保存预算事实；Provider 没有返回时不估算 token usage。
-- Agent 只通过 ADDP Inference Runtime 调用模型。`reasoning` 场景用于路由、Tool Calling 和 ReAct，`general-chat` 用于会话摘要；同一 AgentRun 内的 reasoning Profile 首次解析后固定复用。
-- 场景按“Tenant 显式绑定 > 平台默认绑定 > inference_scenario_not_configured”解析，不回退环境变量、任意 Profile 或另一个场景。
-- Agent 不保存或读取 Provider、endpoint、上游模型名和 API Key；这些事实只属于 Inference。
-- 错误归因使用 `error_source=client|runtime|tool|owner|protocol`、稳定 `error_code` 和最多 1000 字符的受限 `error_message`；不保留 `error_type` 兼容字段。
-- `data.search` 的非输入参数错误由平台边界确定性终止 run；同批后续 Tool 不执行，也不再请求模型决定重试或换发现路径。内部 `run_failed` 事件映射为既有 AG-UI `RUN_ERROR`，持久状态为 `failed`，公开失败消息保存到会话历史。`manager_search_isolated` 保持 owner 归因；不修改 Manager 保护状态。成功零召回和输入 Schema 错误仍按 Skill 正常处理。
-- ResultRef 由 Tool Manifest 声明驱动；当前 execution 引用只保存 `schema + owner_module + kind + execution:<id>`，不得复制 owner execution 状态或结果。locator 候选没有单一结果身份时不得创建 ResultRef。
-- Workflow DAG 只能在 `workflow.validate` 返回 `valid=true` 后生成 A2UI Presentation；draft 未校验或校验失败均不得展示为可用 DAG。
-- 不保留 `0:`、`dag:` 或 Vercel AI SDK 兼容流。
-- 前端只渲染 Catalog 中注册的组件。
-
-## 共享能力
-
-- ADDP API Client 统一来自 `common-python/addp_common/client`。
-- Agent 通过 `common-python/addp_common/auth.resolve_authorization_context()` 消费 System AuthContext，不保存 `JWT_SECRET` 或私有 JWT 解析逻辑。
-- 原始 User Access Token 只进入 Agent Runtime 和 System 委托签发接口；每次平台 Tool 使用当前 AgentRun UUID 与 LangChain `tool_call_id` 换取短期 Delegated Access Token，owner Client 不接收原始 Token。
-- A2UI Vue Renderer 位于 `common-frontend/agent-ui`。
-- 平台级 Skill 唯一目录为仓库根目录 `skills/`，Agent 从 `agents/addp.yaml` 装配 Tool Manifest 中的稳定 Tool。
-- Agent Tool Provider 是 `common-python` `ToolExecutor` 的 LangChain 薄 Adapter，不直接调用模块 API Client。
-
-## 前端公开路由
-
-- 模块内聊天首页为 `/`，会话为 `/sessions/:session_id`；Console 公开 URL 分别为 `/agent`、`/agent/sessions/:session_id`。
-- 当前会话由 path 参数唯一驱动。点击和创建会话使用 `push`，`/agent` 为能力首页，不自动选择列表第一条；删除当前会话后使用 `replace` 返回首页。详情独立读取，不受列表分页或筛选影响。
-- `/agent` 旧模块内前缀不再接受；无效或无权访问的会话 ID 保留错误上下文，不得静默切换到其他会话。
+仓库根目录用 `bash scripts/dev/start.sh -agent` 启动，获准重启时用 `bash scripts/dev/restart.sh -agent`。范围与依赖准备见[开发脚本](../scripts/dev/README.md)。若开发环境仍有 LangChain 0.3，先按标准入口停受影响服务，将 Agent、Copilot 的旧 venv 移到仓库外备份，再按完整依赖重建，禁止原地只升级 Core。文档变更无需启停。
 
 ## 配置项
 
-在根 `.env` 文件中配置：
+根环境配置提供独立的 `AGENT_SERVICE_CLIENT_SECRET`，通过 System Runtime Descriptor 发现 Inference。`AGENT_BACKEND_PORT` 和 `AGENT_FE_PORT` 的开发首选值为 8190、5186，实际端口查启动输出与 `.dev-state/ports.env`，公开入口按[端口规范](../docs/spec/addp端口分配.md)及部署配置确定。
 
-```env
-# Agent Service Principal；Inference Runtime 由 System Runtime Descriptor 发现
-AGENT_SERVICE_CLIENT_SECRET=replace-with-unique-agent-secret-32bytes
+## API 接口
 
-# Agent 端口
-AGENT_BACKEND_PORT=8190
-AGENT_FE_PORT=5186
-```
+`GET /health/live` 检查进程，`GET /health/ready` 检查模块就绪。下表省略 `/api/v1/agent`，参数和响应以 [OpenAPI](backend/openapi.json) 为准。
+
+| 方法与相对路径 | 用途 | 所需权限 |
+| --- | --- | --- |
+| GET `/skills`、`/sessions`、`/sessions/:id` | Skill 目录、会话分页和详情 | `agent.session.read` |
+| GET `/sessions/:id/messages`、`/sessions/:id/workspace`、`/sessions/:id/message-index` | 按游标或 `anchor_message_id` 读正文，读全会话目标与待答身份，续读轻量索引 | `agent.session.read` |
+| POST `/sessions` | 创建会话 | `agent.session.create` |
+| PATCH、DELETE `/sessions/:id` | 重命名、置顶、归档、恢复或删除，JSON 请求体带 `version` | 分别为 `agent.session.update`、`agent.session.delete` |
+| POST `/chat` | 新目标或 Interaction resume，使用同一 AG-UI 流 | 同时要求 `agent.run.create` 和 `agent.run.execute` |
+| GET `/sessions/:id/runs`、`/runs/:id`、`/runs/:id/events?after=:sequence` | 运行分页、详情与步骤、安全事件回放 | `agent.run.read` |
+| POST `/runs/:id/cancel`、`/runs/:id/retry` | 取消或显式重试已有运行 | 分别为 `agent.run.cancel`、`agent.run.execute` |
+| GET、PUT `/settings/inference-bindings/:scenario_code` | 按平台或租户上下文读取、更新场景绑定 | 分别为 `agent.configuration.read`、`agent.configuration.update` |
+
+## IAM Permission 所有权
+
+Agent 独占 [authorization/permissions.yaml](authorization/permissions.yaml) 中的 `agent.session.*`、`agent.run.*` 和 `agent.configuration.*`。`common/authorization` 在构建发布期聚合，Module Registry 注册与心跳只报告可用性。各项均为 `delegable=false`。会话和运行还须匹配当前 `user_id + tenant_id`，角色 Allow 不替代归属检查。调用业务 Tool 另按[访问身份](docs/agent模块设计共识.md#六认证)校验。
+
+## 数据库 Schema
+
+平台部署调用 Agent 的 [`python -m prepare_database`](backend/prepare_database.py)，分别使用 [PostgreSQL](backend/migrations/) 和 [MySQL](backend/migrations_mysql/) 连续版本 SQL。Agent 自管 `schema_migrations` 与 `startup_schema_revision`，System 不代建。部署逐项校验已应用的版本、文件名和 SHA-256，再执行增量。普通启动只读核对版本及完整历史，缺号、漂移、版本不符均阻断启动。
+
+[迁移实现](backend/services/schema.py)经[平台准备入口](../common-python/addp_common/infra/schema.py)串行执行。PostgreSQL 使用事务级 advisory lock，事务失败时 DDL 与登记一起回滚。MySQL 使用连接级锁，DDL 可隐式提交，基线每份 SQL 仅含一条可重放建表语句，全部成功后才一起登记历史和完成版本。业务表见[持久状态](docs/agent模块设计共识.md#三持久状态)。
+
+## 前端公开路由
+
+模块内 `/`、`/sessions/:session_id` 对应 Console `/agent`、`/agent/sessions/:session_id`。首页固定展示能力目录，模块内不接收旧 `/agent` 前缀。选择或新建会话用 `push`，删除当前会话用 `replace` 返回首页。按 path 独立取详情，不依赖列表分页、搜索或排序。无效或无权 ID 保留错误，不自动选首条。
+
+## 工作区交互
+
+[会话组织与计划](docs/agent模块设计共识.md#对话工作区三批实施契约)规定归档与接纳顺序，[操作与草稿移交](docs/agent模块设计共识.md#工作区体验增强三批实施)规定偏好和跨页面传递。长会话按[消息窗口与索引](../docs/spec/addp智能体交互协议规范.md#52-长会话消息读取与索引)读取，查找和导出只覆盖已加载文字，全会话待答与成果定位独立于该窗口。
+
+## 协议约束
+
+- `POST /api/v1/agent/chat` 接收 `RunAgentInput`，以 `text/event-stream` 返回 AG-UI，Activity 承载 A2UI `addp.catalog/v1`。组件准入见[Catalog](../docs/spec/addp智能体交互协议规范.md#72-当前组件)，不保留私有流前缀。
+- 恢复和回放沿用同一 AgentRun。分别遵循[文字回答澄清](../docs/spec/addp智能体交互协议规范.md#51-用文字回答当前澄清)、[安全持久化与回放](../docs/spec/addp智能体交互协议规范.md#42-安全持久化与回放)和[取消与重试](../docs/spec/addp智能体交互协议规范.md#43-取消与重试)。取消 Agent 不撤销 Owner 执行。
+- Transfer [参数来源与确认](docs/agent模块设计共识.md#transfer-参数来源职责)区分草稿、预检、创建和运行。检查或创建成功均不授予执行权限。
+
+## 共享能力
+
+平台 [Skill](../docs/skills/addp-Skill规范.md) 只从仓库根 `skills/` 加载。业务调用经 [ToolExecutor](../docs/spec/addp智能体Tool开放规范.md#41-toolexecutor) 与共享 Python 客户端，前端复用[共享认证、Renderer 和领域组件](docs/agent模块设计共识.md#四前端边界)。不引入私有 SDK、Token 解析器或第二套执行循环。
 
 ## 日志
 
-- 后端日志: `logs/agent-backend.log`
-- 后端错误: `logs/agent-backend-stderr.log`
-- 前端日志: `logs/agent-frontend.log`
-- LLM 和 Tool 调用日志只记录消息类型、数量、字节数、工具名、参数键、错误类型和 token 用量等元信息；不得记录用户提示词、模型正文、Tool 参数值或 Tool 结果正文，也不提供恢复全文日志的兼容开关。
+开发日志见 `logs/agent-backend.log`、`logs/agent-backend-stderr.log`、`logs/agent-frontend.log`。模型和工具只记类型、数量、字节数、工具名、参数键、错误类别及实际返回的 token 用量。提示词、模型正文、参数值和结果正文禁止入日志，不提供全文开关。
+
+## 验证入口
+
+场景统一放在 [evals/agent-scenarios](../evals/agent-scenarios/)。协议版本、报告字段和回归判定见[评测规范](../docs/spec/addp智能体评测规范.md)。涉及 Transfer 冻结来源时须逐项审查、向前修订并执行 `make test-platform-review`，不得改写已发布记录。
+
+| 要验证的行为 | 标准入口与边界 |
+| --- | --- |
+| 模块、后端与前端 | `make test-module MODULE=agent` 检查模块。[离线门禁](../docs/spec/addp智能体评测规范.md#52-离线门禁)分开运行 `make test-agent-eval`（脚本决策、真实 Harness、受控 Owner 及共享 Python 测试）和 `make test-agent-frontend`（单测、独立端口 Chromium、构建）。受控 HTTP/SSE 不复用个人登录态，CI 留失败证据 |
+| 存储 | `make test-agent-postgres` 覆盖升级、版本冲突、租户隔离、连接失效及摘要水位，退出回滚测试事务。`make test-agent-platform-database` 用独占 PG/MySQL 验证部署、启动与读写 |
+| 模型与真实委托 | [`make test-agent-model`](../docs/spec/addp智能体评测规范.md#23-真实模型回归)须显式运行，使用生产 Inference、受控工具事实并阻断写操作，默认 CI 只测 Runner。[定向在线](../docs/spec/addp智能体评测规范.md#22-定向在线层)用 `online_runner.py` 验证真实委托与 Owner，不调 LLM。经正式 OAuth 登录和系统钥匙串刷新，禁止注入 Token，审批由用户在 Develop 决定 |
+| 发布与比较 | [`make test-release RELEASE_SUITE=agent-evaluation`](../docs/spec/addp智能体评测规范.md#53-发布门禁)要求仓库外只读、批准和拒绝三份在线证据。`make compare-agent-eval` 只读比较，`make compare-agent-eval-release` 另验[正式基线资格](../docs/spec/addp智能体评测规范.md#八正式发布评测基线)。工作流输入、证据、报告和归档留在仓库外 |
+
+<a id="当前状态2026-11-08"></a>
+
+## 当前实现边界
+
+[路由测试](backend/tests/test_platform_routing.py)使用脚本模型，[启动恢复测试](backend/tests/test_runs.py)使用受控运行记录，[Transfer 审批测试](backend/tests/test_transfer_run_runtime.py)配合浏览器夹具验证决定、停留原页和刷新恢复，尚不能证明真实身份、Worker 或业务数据链路。前端回归还应覆盖归档禁用、输入法与快捷键、偏好隔离、失败保留输入、文字导出和草稿移交不重放。
+
+下表只认定所列版本、身份与步骤。真实页面、模型、受控回归和 CI 分开计，均不能据此认定 Hosted T4 或实际写入成功。
+
+<a id="2026-11-04-历史验收"></a>
+<a id="2026-11-06-单引擎验收与连接池-ci"></a>
+
+### 会话与可见性证据
+
+| 范围 | 核实结果与限制 |
+| --- | --- |
+| 会话 55 | 本机实测自然指代、`bounded` 与授权的区分、混合字段解释、取消后部分正文及刷新保留。不能外推到所有模型措辞 |
+| 修订 60，MongoDB → PostgreSQL | 搜索夹具从 `items` 修正为 `results` 后真实模型受控事实 8/8。独立 Owner 核验 Outdoor.Persons 共 16 项映射，5 个原 `TEXT[]` 反例默认映射 JSON，`unsupported` 为零仍是 `unknown`。Agent eval 和 Transfer T1 通过，公共 T0 OpenSSL 失败未解决 |
+| 会话 62 | 真实模型、API 与 Owner 先由用户从 4 个候选中确认源，再构建并同参预检 16 项。新 Run 仅保留 `_id`、`groups`，源、目标、粒度与策略不变。自然指代旧稿只调 `draft.inspect`。服务端消息、回放和原稿一致，截图及独立浏览器刷新分别核准旧 16／新 2 卡片和 `unknown`。未创建、运行、读样本或扫描 |
+| 修订 61 | Tenant 返回 create 61、start 7、get 5。首轮 503，重启后第二场景同 Run 确认、取证、构建及同参预检，两次 Context 与 checkpoint 修订、摘要相同。30 项核对通过，页面刷新见新两字段卡片、`unknown` 和 12 个已结束步骤，业务与 Grant 原件未变。503 根因及长期稳定性未证实 |
+| 修订 64，会话 66 | 仅指定 MongoDB 类型，限定到引擎 11，用户从 4 个集合中确认，原 Run 同参预检 `unknown`。仅验单引擎 |
+| PostgreSQL | `34f05edc4` 的 PG 15 集成、离线评测与平台一致性通过。仅证明事务前可换掉失效空闲连接 |
+
+<a id="2026-11-06-普通账号集合可见性补验"></a>
+
+**普通账号**　`0bf30113a` 下 Manager 查原反例返回零条，授权 GeoTIFF 仍命中。44 批串行裁决主要耗时在 Meta 事实读取，客户端与服务端差值不能直接归因于网络。专项通过，整轮 CI 取消。普通账号缺 `ontology.semantic.read`、`system.engine.read`，未进入 Agent Run。
+
+<a id="2026-11-07-长会话历史读取本地门禁"></a>
+
+**长会话**　`3a3ced423` 的 Console Job `128433137639` 暴露全量消息和导航问题。来源与预算修正后，模块仍停在公共 T0 的三个 MySQL 夹具断言。独立离线评测、146 项单测、45 项受控浏览器、构建、PG 和 Ontology 专项通过。详见[原始会话、首败与门禁](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/agent/CLAUDE.md#L38-L118)。
+
+<a id="历史实施记录原参数创建修订-21"></a>
+
+### 原参数创建与同批调度
+
+| 问题 | 结论与证据 |
+| --- | --- |
+| 原稿保真 | 修订 18／19 的会话 29／30 仅预检与解释，16 项映射、`unknown`、35 条诊断，卡片与回放一致。模型仍重复说明并误称 `career.topn` 为顶层数组。修订 20 会话 31 已用单次预检固定收尾，Vite `read EIO` 后刷新 500，重启仅补验原页恢复。另发创建请求改写名称、描述并补 `batch_size=500`，又混淆任务名与目标表名。未确认，零定义 |
+| 重复确认 | 修订 21 `1c07a4282`，会话 32 四次创建预检均与原稿相同，前两次因缺源和目标父节点事实拒绝复核，补齐后获确认。模型重复提交同身份复核，`prepare_review` 清空确认，未调用创建，目标零定义。无依据归因于 Provider。Console 的 Pinia 空白仍未定位 |
+| 确认后推进 | 修订 36 `68c687a49`、冻结 `b9e326955`。受控链路验证确认后零模型调用、变更重审、失败与取消。离线、前端 69 项单测及 9 项浏览器、构建、Ontology 与 PG/FalkorDB 专项通过，测试 Schema 和专属图容器、网络、卷清理通过。修订断言修正后整套仍停在两项 Common PG 夹具，未实测创建 |
+| 同批乱序 | `68ab3c56d` 的 Linux Job `123280566027` 遇 `invalid_owner_response` 后仍枚举资源。倒序到达复现五类错误，修订 37 `01435b155` 改为等待前序完成。离线及来源审查通过，未据此认定自然 CI 复验 |
+| 独立门禁 | 修订 21 混入未提交源码的间接依赖导致 `38379543401` 的 `tidy -diff` 失败，`65de8a829` 后 Platform `38393346356`、Release/T2 `38393346397` 通过。前端 69 项单测、7 项浏览器及构建、离线、来源、依赖、PG/FalkorDB 专项通过。另有 Meta 权限常量缺失后 Swagger 过期、Spark 夹具 15 秒超时、T2 配置缺失阻断，不能合计为整套通过 |
+
+[原始创建与调度记录](https://github.com/pampa0629/addp/blob/095cbe64fe8eeccb4980c45b7e4d7eafb327e5ab/agent/CLAUDE.md#L87-L121)保留逐轮证据位置。
+
+<a id="本会话后续范围"></a>
+
+### 待补验与延期项
+
+1. 按[已验范围](#当前状态2026-11-08)补真实只读长会话的续读、刷新、旧引用定位、全局待答、流式去重、取消与迟到响应隔离。隔离硬退出另验[遗留运行处置](docs/agent模块设计共识.md#进程内执行内核)，包括部分正文、等待状态和禁止自动重试。
+2. 历史 11 场景各三轮 33/33 仅覆盖固定事实。按[现行场景](../docs/spec/addp智能体评测规范.md#32-当前场景)复核报告，补真实 `general-chat` 摘要交给 `reasoning` 后的目标切换、否定约束、取消正文排除与旧稿自然指代。
+3. 用已有读取权的普通身份验证真实委托、候选确认与同 Run 恢复，多引擎另验。不扩大权限。Task 55 的原始拒绝码仍缺现场证据，不重放旧审批。
+4. `GraphView`、趋势展示与阈值、自动归档、MCP Adapter 和多智能体委派按[延期条件](../docs/plan/ADDP智能体能力开放体系专题.md#二延期事项与启动条件)决定是否启用。
 
 ## 相关文档
 
-- `docs/spec/addp智能体Tool开放规范.md`
-- `docs/spec/addp智能体交互协议规范.md`
-- `docs/spec/addp智能体评测规范.md`
-- `docs/skills/addp-Skill规范.md`
-- `docs/spec/addp OAuth授权规范.md`
-- `agent/docs/agent模块设计共识.md`
-- `docs/plan/ADDP智能体能力开放体系专题.md`
+[设计共识与依赖](docs/agent模块设计共识.md#七相关文档) · [OAuth 授权](../docs/spec/addp%20OAuth授权规范.md) · [智能体能力开放后续事项](../docs/plan/ADDP智能体能力开放体系专题.md)

@@ -254,6 +254,8 @@ jobs:
           status: ${{ job.status }}
 
   platform-consistency:
+    needs: platform-build-scope
+    if: always() && !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.platform-build-scope.result != 'success' || needs.platform-build-scope.outputs.platform_covered != 'true')
     name: Platform consistency
     runs-on: ubuntu-24.04
     # Include cold Swagger environments, the full gate and post-job cleanup.
@@ -476,6 +478,7 @@ jobs:
         run: |
           case "$SELECTOR_SUITE" in
             module-test|change-test|selector-tests|frontend-registration) make test-frontend-ci-registration ;;
+            iam-service) make test-local-ci-runner test-system-iam-runner test-release-runner test-t2-ci-registration test-workflow-security ;;
             online) make test-frontend-ci-registration test-online-registration-unit ;;
             module-source|change-source)
               make test-frontend-ci-registration
@@ -656,6 +659,7 @@ jobs:
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
       images: ${{ steps.images.outputs.services }}
+      platform_covered: ${{ steps.scope.outputs.platform_checks == 'full' && steps.images.outputs.platform_plan == format('online:{0}', steps.scope.outputs.online_targets) && steps.scope.outputs.format_docs == '' && steps.image_control.outputs.only == 'false' && steps.images.outputs.platform_covered == 'true' }}
       image_plan: ${{ steps.images.outputs.plan }}
       image_control: ${{ steps.image_control.outputs.only }}
       frontend_scope: ${{ steps.selection.outputs.frontend_scope }}
