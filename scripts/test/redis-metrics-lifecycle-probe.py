@@ -79,6 +79,12 @@ def probe(scope,service,provider,docker,root,tls):
         assert peer.image()==saved['image'], 'peer build replaced installed image identity'
         manager.container_source().installed_image(saved['image'])
         body=ready(port,ctx)
+        for metric in ('connect_started_timestamp_seconds', 'connect_seconds', 'ping_seconds'):
+            matches = re.findall(r'^addp_redis_source_' + metric + r' (\S+)$', body, re.M)
+            if scope == 'infra':
+                assert len(matches) == 1 and float(matches[0]) > 0, metric
+            else:
+                assert not matches, metric
         if discovered()!={'state':'available','endpoint':f'https://127.0.0.1:{port}/metrics','container_id':factory().identity,'started_at':factory().facts['started_at']}:raise AssertionError('actual Redis source discovery failed')
         if password in body or os.environ['BUSINESS_REDIS_ADMIN_PASSWORD'] in body or 'run_id' in body:raise AssertionError('secret or raw identity escaped metrics')
         epoch=re.search(r'counter_epoch="([0-9a-f]{64})"',body)

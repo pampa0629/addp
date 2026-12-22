@@ -15,6 +15,9 @@ func TestSourceHTTPFixedProjectionAndCurrentFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	fail := false
+	snapshot.connectionStart = time.UnixMilli(1797920000123)
+	snapshot.connectDuration = 14 * time.Millisecond
+	snapshot.pingDuration = 895 * time.Microsecond
 	handler := Handler(func(context.Context) (Snapshot, error) {
 		if fail {
 			return Snapshot{}, errors.New("private-upstream-content")
@@ -25,6 +28,15 @@ func TestSourceHTTPFixedProjectionAndCurrentFailure(t *testing.T) {
 	handler.ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "addp_redis_memory_allocated_bytes 1000") || !strings.Contains(w.Body.String(), "9007199254740993") || strings.Contains(w.Body.String(), snapshot.RunID) || strings.Contains(w.Body.String(), "private") {
 		t.Fatal("fixed source projection changed or leaked metadata")
+	}
+	for _, sample := range []string{
+		"addp_redis_source_connect_started_timestamp_seconds 1797920000.123\n",
+		"addp_redis_source_connect_seconds 0.014000000\n",
+		"addp_redis_source_ping_seconds 0.000895000\n",
+	} {
+		if strings.Count(w.Body.String(), sample) != 1 {
+			t.Fatal("missing or duplicate timing", sample)
+		}
 	}
 	fail = true
 	w = httptest.NewRecorder()
