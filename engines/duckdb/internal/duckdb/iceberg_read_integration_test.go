@@ -172,7 +172,7 @@ func TestIcebergSnapshotReads(t *testing.T) {
 				t.Fatal("invalid aggregate lease")
 			}
 			page, err := ReadIcebergPage(ctx, &agg, 0, 1, options)
-			if err != nil || page.HasMore || page.Version != agg.Version || !agg.Filter.MatchesApplied(page.AppliedGroups) || !agg.Aggregate.MatchesApplied(page.AppliedMeasures) || len(page.Query.Rows) != 1 || !slices.Equal(page.Query.Columns, []string{"n", "observed", "lo", "hi"}) {
+			if err != nil || page.HasMore || page.Version != agg.Version || !agg.Filter.MatchesApplied(page.AppliedGroups) || !agg.Aggregate.MatchesApplied(page.AppliedKeys, page.AppliedMeasures) || len(page.Query.Rows) != 1 || !slices.Equal(page.Query.Columns, []string{"n", "observed", "lo", "hi"}) {
 				t.Fatalf("aggregate %s: %v", key, err)
 			}
 			for i, f := range page.Query.Fields {
@@ -181,6 +181,62 @@ func TestIcebergSnapshotReads(t *testing.T) {
 				}
 			}
 		}
+		t.Run("ordered group keys", func(t *testing.T) {
+			base := int64(9007199254740991)
+			pairs := [][]any{{"high", "A", base + 1}, {"high", nil, nil}, {"low", "B", base + 2}, {nil, "C", base + 3}, {nil, "E", base + 4}, {nil, "F", base + 5}, {nil, "G", base}}
+			var multi, integers [][]any
+			for _, pair := range pairs {
+				value := pair[2]
+				n := int64(1)
+				if value == nil {
+					n = 0
+				}
+				multi = append(multi, []any{pair[0], pair[1], int64(1), n, value, value})
+			}
+			for i := base; i <= base+5; i++ {
+				integers = append(integers, []any{i, int64(1), int64(1), i, i})
+			}
+			integers = append(integers, []any{nil, int64(1), int64(0), nil, nil})
+			for key, want := range map[string][][]any{
+				"single": {{"high", int64(2), int64(1), base + 1, base + 1}, {"low", int64(1), int64(1), base + 2, base + 2}, {nil, int64(4), int64(4), base, base + 5}},
+				"multi":  multi, "and": multi[2:4], "empty": {}, "integer": integers,
+				"large": {{"large", nil, int64(10001), int64(10001), int64(0), int64(10000)}}, "overflow": nil,
+			} {
+				var grouped client.IcebergRuntimeRead
+				raw, err := os.ReadFile(filepath.Join(filepath.Dir(source), "group_"+key+"-lease.json"))
+				if err != nil || json.Unmarshal(raw, &grouped) != nil || grouped.Aggregate == nil || len(grouped.Aggregate.Keys) == 0 {
+					t.Fatal("missing grouped lease", key)
+				}
+				page, err := ReadIcebergPage(ctx, &grouped, 0, grouped.GroupLimit, options)
+				if key == "overflow" {
+					if page != nil || !errors.Is(err, client.ErrIcebergReadChanged) {
+						t.Fatal("partial group result", err)
+					}
+					continue
+				}
+				if err != nil || page.HasMore || page.Version != grouped.Version || !grouped.Filter.MatchesApplied(page.AppliedGroups) || !grouped.Aggregate.MatchesApplied(page.AppliedKeys, page.AppliedMeasures) || len(page.Query.Rows) != len(want) {
+					t.Fatalf("group %s: %v", key, err)
+				}
+				var names []string
+				for i, k := range grouped.Aggregate.Keys {
+					f := page.Query.Fields[i]
+					if f.Iceberg == nil || f.Iceberg.FieldID != k.FieldID || f.Nullable != k.Nullable || f.Type != k.Type {
+						t.Fatal("wrong key identity", key)
+					}
+					names = append(names, k.Name)
+				}
+				if !slices.Equal(page.Query.Columns, append(names, "n", "observed", "lo", "hi")) {
+					t.Fatal("wrong grouped columns", key)
+				}
+				for i, row := range want {
+					for j, name := range page.Query.Columns {
+						if got, ok := page.Query.Rows[i][name]; !ok || got != row[j] {
+							t.Fatalf("%s row %d field %s got %v want %v", key, i, name, got, row[j])
+						}
+					}
+				}
+			}
+		})
 		for version, want := range map[plugin.IcebergReadVersion]int64{read.Version: 1, emptyRead.Version: 0, {SnapshotID: versions.First, MetadataLocation: versions.FirstMetadata}: 2} {
 			counted := *read
 			counted.Version = version

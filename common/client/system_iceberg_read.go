@@ -199,6 +199,7 @@ func (c *SystemServiceClient) icebergReadPost(ctx context.Context, tenant uint, 
 // IcebergPageRequest does not accept SQL, catalog configuration, credentials or object paths.
 type IcebergPageRequest struct {
 	// Local response expectation only. The sealed lease selects the operation.
+	ExpectGrouping  bool `json:"-"`
 	ExpectAggregate bool `json:"-"`
 	IcebergReadReference
 	Offset int `json:"offset"`
@@ -214,6 +215,9 @@ type IcebergAppliedGroup struct {
 
 // A valid group consumes a distinct positive native Iceberg field ID.
 const IcebergMaxFilterGroups = 1<<31 - 1
+
+// Keys and WHERE groups each require distinct positive native IDs.
+const IcebergMaxGroupKeys = 1<<31 - 1
 
 func (f *IcebergFilter) MatchesApplied(groups []IcebergAppliedGroup) bool {
 	if f == nil {
@@ -237,6 +241,7 @@ func (f *IcebergFilter) MatchesApplied(groups []IcebergAppliedGroup) bool {
 }
 
 type IcebergPage struct {
+	AppliedKeys     []int                     `json:"applied_keys,omitempty"`
 	AppliedMeasures []IcebergAppliedMeasure   `json:"applied_measures,omitempty"`
 	AppliedGroups   []IcebergAppliedGroup     `json:"applied_groups,omitempty"`
 	TableUUID       string                    `json:"table_uuid"`
@@ -294,7 +299,8 @@ func (c *SystemServiceClient) FetchIcebergPage(ctx context.Context, tenant uint,
 	}
 	if request.ExpectAggregate {
 		obj, err := jsonmap.DecodeObjectStrict(raw, 16<<20, 32)
-		if err != nil || obj["has_more"] != false || obj["applied_measures"] == nil {
+		_, hasKeys := obj["applied_keys"]
+		if err != nil || hasKeys != request.ExpectGrouping || obj["has_more"] != false || obj["applied_measures"] == nil {
 			return nil, ErrIcebergReadChanged
 		}
 	}
@@ -305,7 +311,7 @@ func (c *SystemServiceClient) FetchIcebergPage(ctx context.Context, tenant uint,
 	if decoder.Decode(&page) != nil || decoder.Decode(new(any)) != io.EOF || page.TableUUID == "" || page.Version.MetadataLocation == "" || len(page.Query.Rows) > request.Limit || len(page.Query.Fields) != len(page.Query.Columns) {
 		return nil, ErrManagerPreviewReadUnavailable
 	}
-	if request.ExpectAggregate != (page.AppliedMeasures != nil) {
+	if request.ExpectGrouping != (page.AppliedKeys != nil) || request.ExpectAggregate != (page.AppliedMeasures != nil) {
 		return nil, ErrIcebergReadChanged
 	}
 	return &page, nil

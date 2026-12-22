@@ -110,9 +110,16 @@ type IcebergAppliedMeasure struct {
 	Alias   string `json:"alias"`
 }
 
-func (a IcebergAggregate) MatchesApplied(applied []IcebergAppliedMeasure) bool {
-	// A measures-only receipt cannot prove grouping.
-	if a.Keys != nil || len(applied) == 0 || len(applied) != len(a.Measures) {
+func (a IcebergAggregate) MatchesApplied(keys []int, applied []IcebergAppliedMeasure) bool {
+	if (a.Keys == nil) != (keys == nil) || len(keys) != len(a.Keys) || keys != nil && len(keys) == 0 {
+		return false
+	}
+	for i, key := range a.Keys {
+		if keys[i] != key.FieldID {
+			return false
+		}
+	}
+	if len(applied) == 0 || len(applied) != len(a.Measures) {
 		return false
 	}
 	for i, m := range a.Measures {

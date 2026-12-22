@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
@@ -9,13 +10,14 @@ import (
 	"testing"
 
 	"github.com/addp/common/client"
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/execution"
 	commonmodels "github.com/addp/common/models"
 	"github.com/addp/develop/backend/internal/models"
 )
 
-func TestIcebergGroupingFreezesAllRolesBeforeAdmission(t *testing.T) {
+func TestIcebergGroupingFreezesAllRoles(t *testing.T) {
 	for _, audience := range []string{"duckdb", "spark"} {
 		t.Run(audience, func(t *testing.T) {
 			sql := `SELECT "active", "a.b", COUNT(*) AS "n", MIN("reading") AS "lo", MAX("a.b") AS "hi"` + aggregateFrom + ` WHERE "a.b" >= 0 AND "station" = 'GROUP BY ''station''' GROUP BY "active","a.b";`
@@ -66,18 +68,11 @@ func TestIcebergGroupingFreezesAllRolesBeforeAdmission(t *testing.T) {
 			if history, err := frozenResultTable(item); history != nil || err == nil {
 				t.Fatal("grouped result escaped historical gate")
 			}
-			if restoreFederatedExecution(item, task) == nil {
-				t.Fatal("restored disabled grouping")
+			if err := restoreFederatedExecution(item, task); err != nil {
+				t.Fatal(err)
 			}
-			if _, err := validateIcebergRead(sql, audience, table); !errors.Is(err, errIcebergQueryUnsupported) {
-				t.Fatal("grouping enabled before engine support")
-			}
-			q := icebergQuery{table: table, read: func(context.Context, *plugin.IcebergReadVersion, int, int) (*client.IcebergPage, error) {
-				t.Fatal("grouping reached runtime")
-				return nil, nil
-			}}
-			if result, err := q.Execute(t.Context()); result != nil || !errors.Is(err, errIcebergQueryUnsupported) {
-				t.Fatal("grouping executed as global aggregate")
+			if _, err := validateIcebergRead(sql, audience, table); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
@@ -112,6 +107,114 @@ func TestIcebergGroupingGrammar(t *testing.T) {
 		}
 		if !errors.Is(err, errIcebergQueryUnsupported) {
 			t.Errorf("unexpected grouping acceptance: %s (%v)", sql, err)
+		}
+	}
+}
+
+func TestIcebergGroupPageAndHistory(t *testing.T) {
+	const sql = `SELECT "station","reading",COUNT(*) AS "n",MAX("reading") AS "hi"` + aggregateFrom + ` WHERE "active" = false GROUP BY "station","reading"`
+	stmt, err := parseIcebergStatement(sql, "duckdb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, err := stmt.freeze(icebergFilterSource(), 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := 12
+	run := func(change func(*client.IcebergPage)) (*icebergQuery, *plugin.QueryResult, error) {
+		q := &icebergQuery{table: table, limit: 4}
+		q.read = func(_ context.Context, _ *plugin.IcebergReadVersion, offset, limit int) (*client.IcebergPage, error) {
+			if offset != 0 || limit != 4 {
+				t.Fatal("wrong group cap")
+			}
+			page := &client.IcebergPage{TableUUID: table.TableUUID, Version: plugin.IcebergReadVersion{SnapshotID: 9, MetadataLocation: "sample"},
+				AppliedKeys: []int{11, 12}, AppliedMeasures: []client.IcebergAppliedMeasure{{Op: "count_rows", Alias: "n"}, {Op: "max", FieldID: &id, Alias: "hi"}},
+				AppliedGroups: []client.IcebergAppliedGroup{{FieldID: 14, Ops: []string{"eq"}}}}
+			for _, k := range table.Aggregate.Keys {
+				page.Query.Fields = append(page.Query.Fields, datatype.FieldInfo{Name: k.Name, Type: k.Type, Nullable: k.Nullable, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: k.TableUUID, FieldID: k.FieldID}})
+			}
+			for _, m := range table.Aggregate.Measures {
+				page.Query.Fields = append(page.Query.Fields, m.Output())
+			}
+			page.Query.Columns = []string{"station", "reading", "n", "hi"}
+			for _, v := range []any{"-10", "2", "9007199254740993", nil} {
+				page.Query.Rows = append(page.Query.Rows, map[string]any{"station": "站", "reading": v, "n": "2", "hi": v})
+			}
+			change(page)
+			return page, nil
+		}
+		result, err := q.Execute(t.Context())
+		return q, result, err
+	}
+	for name, change := range map[string]func(*client.IcebergPage){
+		"empty missing keys": func(p *client.IcebergPage) { p.AppliedKeys = nil; p.Query.Rows = []map[string]any{} },
+		"wrong order":        func(p *client.IcebergPage) { slices.Reverse(p.AppliedKeys) },
+		"duplicate":          func(p *client.IcebergPage) { p.AppliedKeys[1] = 11 },
+		"extra":              func(p *client.IcebergPage) { p.AppliedKeys = append(p.AppliedKeys, 14) },
+		"missing":            func(p *client.IcebergPage) { p.AppliedKeys = p.AppliedKeys[:1] },
+		"lost filter":        func(p *client.IcebergPage) { p.AppliedGroups = nil },
+		"wrong identity":     func(p *client.IcebergPage) { p.Query.Fields[1].Iceberg.FieldID++ },
+		"not sorted":         func(p *client.IcebergPage) { slices.Reverse(p.Query.Rows) },
+		"same tuple":         func(p *client.IcebergPage) { p.Query.Rows[1] = p.Query.Rows[0] },
+		"null required":      func(p *client.IcebergPage) { p.Query.Rows[0]["station"] = nil },
+		"empty group":        func(p *client.IcebergPage) { p.Query.Rows[2]["n"] = "0" },
+		"float key":          func(p *client.IcebergPage) { p.Query.Rows[2]["reading"] = float64(3) },
+		"partial":            func(p *client.IcebergPage) { p.HasMore = true },
+		"too many": func(p *client.IcebergPage) {
+			p.Query.Rows = append(p.Query.Rows, map[string]any{"station": "站点", "reading": nil, "n": "1", "hi": nil})
+		},
+	} {
+		if q, r, err := run(change); !errors.Is(err, client.ErrIcebergReadChanged) || r != nil || q.receipt != nil {
+			t.Fatal(name, err)
+		}
+	}
+	for _, empty := range []bool{false, true} {
+		q, r, err := run(func(p *client.IcebergPage) {
+			if empty {
+				p.Query.Rows = []map[string]any{}
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		preview, _, err := (&DevExecutor{}).queryResult(4, r.Columns, r.Fields, r.Rows, 0, SQLExecutionEffectRead, "table", nil)
+		if err != nil || !validStoredAggregate(table, q.receipt, preview) {
+			t.Fatal("lost grouped history", err)
+		}
+		q.receipt.Keys[1] = 11
+		if validStoredAggregate(table, q.receipt, preview) {
+			t.Fatal("replayed wrong keys")
+		}
+		q.receipt.Keys[1] = 12
+		delete(preview, "rows_count")
+		if validStoredAggregate(table, q.receipt, preview) {
+			t.Fatal("missing group count")
+		}
+	}
+}
+
+func TestIcebergGroupKeyOrder(t *testing.T) {
+	for _, tc := range []struct {
+		kind   datatype.FieldType
+		values []any
+	}{
+		{datatype.FieldTypeInt, []any{json.Number("-20"), json.Number("0"), json.Number("10"), nil}},
+		{datatype.FieldTypeBool, []any{false, true, nil}},
+		{datatype.FieldTypeString, []any{"", "A", "a", "站", nil}},
+	} {
+		field := datatype.IcebergReadField{Type: tc.kind, Nullable: true}
+		for i, raw := range tc.values {
+			a, ok := groupValue(field, raw)
+			if !ok {
+				t.Fatal(tc.kind)
+			}
+			for j, v := range tc.values {
+				b, _ := groupValue(field, v)
+				if (compareGroupKey(field, a, b) < 0) != (i < j) {
+					t.Fatal(tc.kind, i, j)
+				}
+			}
 		}
 	}
 }

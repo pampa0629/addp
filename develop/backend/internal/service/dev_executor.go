@@ -890,9 +890,15 @@ func (e *DevExecutor) executeSQL(ctx context.Context, devTask *models.DevTask, e
 		if runtimeEngineID == nil {
 			return nil, nil, fmt.Errorf("联邦查询 Runtime Engine 无效")
 		}
+		// Detail reads prefetch one extra row. Grouped reads must fit
+		// completely and the runtime performs the overflow probe itself.
+		limit := devTask.QueryResultLimit + 1
+		if binding := devTask.FederatedBinding; binding != nil && binding.Iceberg != nil && binding.Iceberg.Aggregate != nil && binding.Iceberg.Aggregate.Keys != nil {
+			limit = devTask.QueryResultLimit
+		}
 		federatedResult, executeErr := e.federatedQuery.ExecuteQuery(
 			ctx, uint(tenantID), devTask.FederatedBinding, parsedExecutionID, authorization.AuthorizationID,
-			sqlContent, devTask.Timeout, (devTask.QueryResultLimit + 1), "",
+			sqlContent, devTask.Timeout, limit, "",
 		)
 		if executeErr != nil {
 			return nil, nil, fmt.Errorf("联邦查询执行失败: %w", executeErr)

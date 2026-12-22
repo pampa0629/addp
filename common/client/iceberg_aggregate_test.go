@@ -56,12 +56,12 @@ func TestIcebergAggregatePinnedArguments(t *testing.T) {
 		}
 	}
 	receipts := []IcebergAppliedMeasure{{Op: "count_rows", Alias: "n"}, {Op: "min", FieldID: &field.FieldID, Alias: "low"}, {Op: "max", FieldID: &field.FieldID, Alias: "high"}}
-	if !plan.MatchesApplied(receipts) || plan.MatchesApplied(receipts[:2]) {
+	if !plan.MatchesApplied(nil, receipts) || plan.MatchesApplied(nil, receipts[:2]) {
 		t.Fatal("wrong measure coverage")
 	}
 	for _, bad := range []IcebergAppliedMeasure{{Op: "min", Alias: "high", FieldID: &field.FieldID}, {Op: "max", Alias: "low", FieldID: &field.FieldID}, {Op: "max", Alias: "high", FieldID: &reused.FieldID}, {Op: "max", Alias: "high"}} {
 		receipts[2] = bad
-		if plan.MatchesApplied(receipts) {
+		if plan.MatchesApplied(nil, receipts) {
 			t.Fatal("changed measure accepted")
 		}
 	}
@@ -95,7 +95,7 @@ func TestIcebergGroupKeysCannotDowngradeToGlobal(t *testing.T) {
 		}
 	}
 	a.Keys = IcebergGroupKeys{g, f}
-	if a.MatchesApplied([]IcebergAppliedMeasure{{Op: "count_rows", Alias: "n"}}) {
+	if a.MatchesApplied(nil, []IcebergAppliedMeasure{{Op: "count_rows", Alias: "n"}}) {
 		t.Fatal("measure receipt proved grouping")
 	}
 	pinned, ok := a.Resolve(id, intent.SourceFields)

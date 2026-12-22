@@ -182,10 +182,6 @@ func (s *FederatedQueryService) FreezeBinding(ctx context.Context, tenantID, sel
 		if err != nil {
 			return nil, err
 		}
-		// Keep grouping disabled until both runtimes prove ordered group receipts.
-		if stmt.keys != nil {
-			return nil, errIcebergQueryUnsupported
-		}
 		names := stmt.names
 		if names[0] != federatedquery.SanitizeIdentifier(native.Name) {
 			return nil, plugin.NewQueryError(plugin.QueryErrorCodeSourceReferenceUnavailable, nil)

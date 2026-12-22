@@ -203,6 +203,10 @@ Console 在 DataItem 4 验全列，追加后原游标读 20＋20＋1 行，新�
 
 **Gateway 纳管和例外。** DataItem 11，表 UUID `fe535eca-fcbc-4a22-8f6f-b0502f50185a`。`field_security.develop.aggregate` 中无条件行计数均为 1，DuckDB 执行 `1fff23f4-5d60-4de3-8d9f-b1a082eb5835`，Spark 执行 `716b4a69-950d-4c15-8f88-4d1ad6b0e3d8`，应用 `app-20261222053455-0012`。纳管后重提行计数，以及持有效原值例外、仅在第二个条件引用受保护的 mobile 时，双端共四次均在准备阶段以 `protection_operation_unsupported` 拒绝，租约为零。对纳管前的计数在纳管后和最终撤权后各回读一次，双端合计四次历史 200 且省略结果，四次当次 403。此时仍纳管，单独撤权的证据见 DataItem 8。执行中撤权由 Develop 定向测试覆盖。
 
+### Develop 原生分组聚合
+
+`make test-common-iceberg-rest` 使用独占 Polaris 与 MinIO。DuckDB 与 Spark 对相同快照按 quality 得 3 组，按 quality、station 得 7 组，组合隐藏条件后为 2 组，空集保留列结构和回执但无行。覆盖 NULL 键和全 NULL 统计参数、超出 JavaScript 安全整数范围的 bigint、跨至少两个文件的单组 10,001 行和上限 2 时拒绝交付 3 组。Develop 模块测试另验漏键、乱序、重复元组、失配版本、错误计数、交付前撤权和历史回执。完整部署结果单列。
+
 ### 本机 Console 双引擎聚合复验
 
 2026-12-22 北京时间，[#833](https://github.com/pampa0629/addp/pull/833) 和 [#844](https://github.com/pampa0629/addp/pull/844) 随 [#862](https://github.com/pampa0629/addp/pull/862) 合入。17:53:41 和 17:59:09 两次核对 Gateway、System、Meta、Develop 及 DuckDB 均运行 `d2905fe0812dbcd83338799d4f8c55d21aaecc72`。Spark Workflow 报 healthy，进程工作目录为共享主线的 `engines/spark-workflow`，源码与该提交一致，健康接口不返回 SHA。

@@ -16,7 +16,7 @@ import (
 	"github.com/addp/develop/backend/internal/models"
 )
 
-var errIcebergQueryUnsupported = plugin.NewQueryError(plugin.QueryErrorCodeIcebergQueryUnsupported, errors.New("Iceberg queries require a single table, direct fields or named COUNT/MIN/MAX aggregates, and optional AND-connected source conditions; LIMIT applies only to details"))
+var errIcebergQueryUnsupported = plugin.NewQueryError(plugin.QueryErrorCodeIcebergQueryUnsupported, errors.New("Iceberg queries require a single table, direct fields or named COUNT/MIN/MAX aggregates with optional ordered GROUP BY keys, and optional AND-connected source conditions; LIMIT applies only to details"))
 
 // Match the whole statement before deriving its sole read target.
 const icebergQuotedIdentifier = "\"(?:[^\"]|\"\")+\"|`(?:[^`]|``)+`"
@@ -133,9 +133,6 @@ func validateIcebergRead(sql, audience string, table *models.IcebergQueryTable) 
 	if err != nil {
 		return 0, err
 	}
-	if stmt.keys != nil {
-		return 0, errIcebergQueryUnsupported
-	}
 	return stmt.validateFrozen(table)
 }
 
@@ -241,17 +238,21 @@ func (q *icebergQuery) Execute(ctx context.Context) (*plugin.QueryResult, error)
 	}
 	q.read = nil
 	if q.table.Aggregate != nil {
+		size := 1
 		if q.table.Aggregate.Keys != nil {
-			return nil, errIcebergQueryUnsupported
+			size = min(q.limit, client.IcebergMaxGroupRows)
+			if size < 1 {
+				return nil, client.ErrIcebergReadChanged
+			}
 		}
-		page, err := read(ctx, nil, 0, 1)
+		page, err := read(ctx, nil, 0, size)
 		if err != nil {
 			return nil, err
 		}
-		if page == nil || page.HasMore || page.Version.MetadataLocation == "" || !acceptsAggregate(q.table.Aggregate, page.Query) {
+		if page == nil || page.HasMore || len(page.Query.Rows) > size || page.Version.MetadataLocation == "" || !acceptsAggregate(q.table.Aggregate, page.Query) {
 			return nil, client.ErrIcebergReadChanged
 		}
-		receipt := &icebergAggregateReceipt{TableUUID: page.TableUUID, SnapshotID: page.Version.SnapshotID, Measures: page.AppliedMeasures, Groups: page.AppliedGroups}
+		receipt := &icebergAggregateReceipt{Keys: page.AppliedKeys, TableUUID: page.TableUUID, SnapshotID: page.Version.SnapshotID, Measures: page.AppliedMeasures, Groups: page.AppliedGroups}
 		if !receipt.matches(q.table) {
 			return nil, client.ErrIcebergReadChanged
 		}
@@ -266,7 +267,7 @@ func (q *icebergQuery) Execute(ctx context.Context) (*plugin.QueryResult, error)
 		if err != nil {
 			return nil, err
 		}
-		if page == nil || page.AppliedMeasures != nil || !q.table.Filter.MatchesApplied(page.AppliedGroups) || !q.accepts(page.Query) || page.TableUUID != q.table.TableUUID || (version != nil && *version != page.Version) || len(page.Query.Rows) > size || (page.HasMore && len(page.Query.Rows) != size) {
+		if page == nil || page.AppliedKeys != nil || page.AppliedMeasures != nil || !q.table.Filter.MatchesApplied(page.AppliedGroups) || !q.accepts(page.Query) || page.TableUUID != q.table.TableUUID || (version != nil && *version != page.Version) || len(page.Query.Rows) > size || (page.HasMore && len(page.Query.Rows) != size) {
 			return nil, client.ErrIcebergReadChanged
 		}
 		if version == nil {

@@ -90,11 +90,15 @@ func (s *FederatedQueryService) executePreparedFederation(
 			request := *intent
 			request.ExecutionID, request.RuntimeEngineID, request.Version, request.Develop = req.ExecutionID, actor.ID, version, &proof
 			request.Protection = client.IcebergProtection{ItemFingerprint: target.ResourceIdentity, State: client.IcebergUnmanaged}
+			grouped := request.Aggregate != nil && request.Aggregate.Keys != nil
+			if grouped {
+				request.GroupLimit = size
+			}
 			ref, err := system.IssueIcebergRead(ctx, tenantID, request)
 			if err != nil {
 				return nil, err
 			}
-			return system.FetchIcebergPage(ctx, tenantID, actor, client.IcebergPageRequest{ExpectAggregate: request.Aggregate != nil, IcebergReadReference: *ref, Offset: offset, Limit: size})
+			return system.FetchIcebergPage(ctx, tenantID, actor, client.IcebergPageRequest{ExpectGrouping: grouped, ExpectAggregate: request.Aggregate != nil, IcebergReadReference: *ref, Offset: offset, Limit: size})
 		}
 	}
 	executeCtx, cancel := context.WithDeadline(ctx, decision.ExpiresAt)
