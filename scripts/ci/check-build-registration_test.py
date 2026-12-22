@@ -566,11 +566,17 @@ class MonolithSiteTest(unittest.TestCase):
                     for name in (*site.INFRA, *site.INDEPENDENT, *aliases, "monolith", "nginx",
                                  *site.COMPONENTS["cdc"])}
         services["monolith"]["networks"] = {"site": {"aliases": aliases}}
+        connect_env = services["kafka-connect"]["environment"]
         services["kafka-connect"]["extra_hosts"] = ["host.docker.internal:host-gateway"]
         for name, file in [("redpanda-init", "init-redpanda.sh"), ("kafka-connect", "cdc-jolokia-access.xml")]:
             services[name]["volumes"] = [{"type": "bind", "read_only": True,
                                          "source": str(Path("scripts/infra", file).resolve()), "target": "/config"}]
         with patch.object(sys, "path", [str(SCRIPT.parents[2]), *sys.path]):
+            connect_env["HEAP_OPTS"] = "-Xms256m -Xmx1536m"
+            custom = site.render(services, {}, "fresh", 28000, ("cdc",))
+            self.assertEqual(custom["services"]["kafka-connect"]["environment"]["HEAP_OPTS"],
+                             "-Xms256m -Xmx1536m")
+            connect_env["HEAP_OPTS"] = "-Xms512m -Xmx512m"
             for groups in ((), ("ai",), ("raster",), ("cdc",), ("ai", "raster", "cdc")):
                 stack = site.render(services, {}, "fresh", 28000, groups)
                 app = stack["services"]
@@ -582,7 +588,9 @@ class MonolithSiteTest(unittest.TestCase):
                             self.assertEqual(set(app[name]["networks"]), {"isolated"})
                 self.assertEqual("tmpfs" in app["nginx"], "ai" not in groups)
                 if "cdc" in groups:
+                    self.assertEqual(connect_env["HEAP_OPTS"], "-Xms512m -Xmx512m")
                     self.assertIn("platform-broker", app["redpanda"]["networks"]["isolated"]["aliases"])
+                    self.assertEqual(app["kafka-connect"]["environment"]["HEAP_OPTS"], "-Xms512m -Xmx1024m")
                     self.assertNotIn("extra_hosts", app["kafka-connect"])
                     for name in ("kafka-connect", "redpanda-init"):
                         self.assertEqual(app[name]["volumes"], services[name]["volumes"])

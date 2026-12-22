@@ -172,7 +172,7 @@ export DOCKER_HOST=unix:///var/run/docker.sock
 
 - `ai` 增加 Inference、Copilot 和 Agent 三个后端，沿用平台的数据库准备和模块声明发布流程。没有选择时，站点屏蔽 Agent 和 Inference 静态入口。模型部署和场景绑定仍由部署方完成。
 - `raster` 增加栅格镶嵌服务。两种后端形态的 Manager 都通过站点内网使用该服务。
-- `cdc` 增加单节点 Redpanda 和 Kafka Connect。初次启用时执行一次 Redpanda 初始化。只提供站点内的消息和连接器基础设施，不自动接入外部源库或创建同步任务。
+- `cdc` 增加单节点 Redpanda 和 Kafka Connect。初次启用时执行一次 Redpanda 初始化。单体站点新装或增装 CDC 时，Kafka Connect 使用 512 MiB 初始堆和 1 GiB 最大堆，给冷启动插件扫描留出空间。其他自定义堆参数保持原值。升级已有 CDC 站点会沿用原运行配置。只提供站点内的消息和连接器基础设施，不自动接入外部源库或创建同步任务。
 
 在解包目录执行。先设定独占、无容器和数据卷的本地 Linux Docker 引擎的 `DOCKER_HOST=unix://...` 并取消 `DOCKER_CONTEXT`。安装方式与 `--platform-admin-mode standard|simple` 独立，租户管理员沿用原有授权。
 

@@ -502,7 +502,11 @@ def render(services, images, project, port, components):
         app["nginx"]["tmpfs"] = [f"/srv/ui/module-ui/{name}:ro" for name in ("agent", "inference")]
     if "cdc" in components:
         app["redpanda"]["networks"]["isolated"]["aliases"].append("platform-broker")
-        app["kafka-connect"].pop("extra_hosts", None)
+        connect = app["kafka-connect"]
+        connect.pop("extra_hosts", None)
+        # Debezium plugin discovery can exhaust the shared 512 MiB heap on cold start.
+        if connect["environment"].get("HEAP_OPTS") == "-Xms512m -Xmx512m":
+            connect["environment"]["HEAP_OPTS"] = "-Xms512m -Xmx1024m"
     for name in ("postgres", "redis", "redpanda-init", "kafka-connect"):
         if name not in app:
             continue
