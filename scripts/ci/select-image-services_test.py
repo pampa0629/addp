@@ -819,10 +819,10 @@ class SelectImageServicesTest(unittest.TestCase):
         with patch.object(MODULE.runpy, "run_path", return_value=selector):
             for change in ({"forced": True}, {"after": before}, {"ref": "refs/heads/other"}):
                 event_path.write_text(json.dumps(event | change))
-                self.assertFalse(MODULE.platform_pr_coverage(self.repository, env, [], None))
+                self.assertFalse(MODULE.platform_pr_coverage(self.repository, env, [], None, deferred=False))
             event_path.write_text(json.dumps(event))
             for change in ({"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_EVENT": "pull_request"}, {"GH_TOKEN": ""}):
-                self.assertFalse(MODULE.platform_pr_coverage(self.repository, env | change, [], before))
+                self.assertFalse(MODULE.platform_pr_coverage(self.repository, env | change, [], before, deferred=False))
             expected = {"go": "url/go-tests", "document_workflow": "url/document-workflow-tests"}
             expected["production_owner"] = "url/" + registration
             expected["geopython_workflow"] = "url/" + geo
@@ -830,9 +830,9 @@ class SelectImageServicesTest(unittest.TestCase):
                             python_common_python="url/common-python-tests")
             expected.update({owner + "_go": f"url/{owner}-go-ci-runner" for owner in owners})
             self.assertEqual(expected | {"connect": "url/" + connect},
-                             MODULE.platform_pr_coverage(self.repository, env, [], None))
+                             MODULE.platform_pr_coverage(self.repository, env, [], None, deferred=False))
             for outcome in (None, "skipped", "failure"):
-                self.assertEqual(expected, MODULE.platform_pr_coverage(self.repository, env, [], None))
+                self.assertEqual(expected, MODULE.platform_pr_coverage(self.repository, env, [], None, deferred=False))
         for name, lines in samples.items():
             for index, line in enumerate(lines):
                 with self.subTest(job=name, missing=line):
@@ -876,9 +876,18 @@ class SelectImageServicesTest(unittest.TestCase):
         module = "scripts/ci/select-module-gate.py"
         module_test = "scripts/ci/select-module-gate_test.py"
         spec = "docs/spec/testing/CI与交付规范.md"
-        module_source = ("def select_mysql_cases(repository, environment): return []\n"
-                         "def scoped_selector_tree(source, path, consumer): return None\n"
-                         "def same_tree_pr_jobs(): return []\n")
+        module_source = """\
+def select_mysql_cases(repository, environment): return []
+def scoped_selector_tree(source, path, consumer): return None
+def record_release_pr_coverage(): return []
+def same_tree_pr_jobs():
+    for candidates in runs:
+        jobs = candidates
+        def execution(job):
+            return job if job["conclusion"] == "success" else None
+        if job_id in {"platform-consistency"}:
+            check_identity()
+"""
         self._write(module, module_source)
         self._write(module_test, "# initial")
         self._write(spec, "initial")
@@ -916,12 +925,16 @@ class SelectImageServicesTest(unittest.TestCase):
         selector = runpy.run_path(str(SCRIPT.with_name("select-module-gate.py")))
 
         def check(earlier=previous_plan, latest=current_plan, missing=None, selected=cumulative, anchor=base,
-                  revision=head, partial=None, forced=False, carrier=None):
+                  revision=head, partial=None, forced=False, carrier=None, active=None):
             event.write_text(json.dumps(dict(ref=env["GITHUB_REF"], before=revision if carrier else previous,
                                              after=carrier or revision, forced=forced)))
 
             def jobs(repository, inputs, workflow, gates):
                 sha = inputs["ADDP_CI_HEAD"]
+                if active:
+                    self.assertEqual(sha, revision)  # No borrowing from earlier PRs.
+                    if "Product binary build" not in gates:
+                        return
                 if sha in (missing, carrier) or sha not in (revision, previous):
                     return
                 plan = latest if sha == revision else earlier
@@ -946,18 +959,45 @@ class SelectImageServicesTest(unittest.TestCase):
             selector["same_tree_pr_jobs"] = jobs
             with (patch.object(MODULE.runpy, "run_path", return_value=selector),
                   patch.object(MODULE, "registered_services", return_value=self.registrations)):
-                return MODULE.platform_pr_coverage(self.repository, env | {"ADDP_CI_HEAD": carrier or revision},
-                                                   selected, anchor)
+                inputs = env | {"ADDP_CI_HEAD": carrier or revision}
+                if active is None:
+                    return MODULE.platform_pr_coverage(self.repository, inputs, selected, anchor, deferred=False)
+                output = self.repository / ".git" / "output"
+                output.write_text("")
+                args = MODULE.argparse.Namespace(repository=self.repository, changed_path=[], image_control_scope=False)
+                inputs.update(GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY="addp/test", GITHUB_RUN_ID="123")
+                with (patch.dict(os.environ, inputs, clear=True),
+                      patch.object(MODULE, "parse_args", return_value=args),
+                      patch.object(MODULE, "main_image_activity", return_value=(anchor, active)),
+                      patch("builtins.print", wraps=print) as printed):
+                    self.assertEqual(0, MODULE.main())
+                pending = printed.call_args.args[0]
+                plan = pending.split(",") if pending else []
+                self.assertEqual("plan=" + MODULE.image_plan(plan, plan == cumulative) + "\n", output.read_text())
+                return pending
 
         self.assertEqual({"images": previous + " + " + head}, check())
-        for sha in (previous, head):
-            self.assertFalse(check(missing=sha))
-            self.assertFalse(check(partial=sha))
-        self.assertFalse(check(latest=["console"]))  # Meta changed again after the first PR.
-        self.assertFalse(check(earlier=previous_plan[:-1]))
+        # A missing/partial older plan cannot clear Jupyter. Only the newest
+        # complete PR can clear Meta (changed twice) and Console.
+        for change in (dict(missing=previous), dict(partial=previous), dict(earlier=previous_plan[:-1])):
+            with self.subTest(change=change):
+                self.assertEqual("jupyter-engine", check(active=[], **change))
+        for change in (dict(missing=head), dict(partial=head), dict(latest=["console"]), dict(forced=True)):
+            with self.subTest(change=change):
+                self.assertEqual(",".join(cumulative), check(active=[], **change))
         self.assertFalse(check(selected=cumulative + ["gateway"]))
         self.assertFalse(check(anchor=None))
         self.assertFalse(check(anchor=previous))
+        # Jupyter is still running. Meta changed again and must be covered
+        # together with Console by the new PR, even if the earlier PR passed.
+        marker = MODULE.PRODUCT_IMAGE_PLAN_STEP + MODULE.image_plan(previous_plan, True)
+        running = [(previous, dict(id=42, steps=[dict(name=marker, conclusion="success")]))]
+        self.assertEqual("", check(active=running))
+        for change in (dict(missing=head), dict(partial=head), dict(forced=True),
+                       dict(latest=current_plan[::-1]), dict(latest=["console"]), dict(latest=cumulative)):
+            with self.subTest(change=change):
+                self.assertEqual(",".join(current_plan), check(active=running, **change))
+
         other = merge(previous, "toolchain", ["console/frontend/input", ".node-version"])
         self.assertFalse(check(revision=other))
 
@@ -995,7 +1035,7 @@ class SelectImageServicesTest(unittest.TestCase):
         self.assertFalse(check(**proof, partial=previous))
         self.assertFalse(check(**proof, forced=True))
         for index, mutation in enumerate((
-            mysql.replace("same_tree_pr_jobs(): return []", "same_tree_pr_jobs(): return [1]"),
+            mysql.replace("jobs = candidates", "jobs = []"),
             mysql.replace("repository, environment", "repository, environment=None"),
             mysql + "def select_mysql_cases(): pass\n",
             mysql + "invalid syntax\n",
@@ -1005,6 +1045,49 @@ class SelectImageServicesTest(unittest.TestCase):
         for index, extra in enumerate(("scripts/build/compile.sh", registration_test)):
             mixed = maintain(previous, f"mysql-mixed-{index}", mysql, module, (extra,))
             self.assertFalse(check(revision=mixed, missing=mixed, selected=previous_plan))
+
+        # #904 after two overlapping product plans. Compare the same shared
+        # reader before and after the Release-only additions.
+        filters = """\
+        monitor = {name for name, (gate, _, _) in gates.items()
+                   if gate in {"monitor-metrics", "monitor-metrics-cases"}}
+        if monitor - {job["name"] for job in jobs}:
+            jobs = [job for job in jobs if job["name"] not in monitor]
+"""
+        release = module_source.replace("        jobs = candidates\n", "        jobs = candidates\n" + filters)
+        release = release.replace("            return job", """\
+            if job["name"] in monitor or gates[job["name"]][0] in {
+                    "common-postgres", "catalog-postgres", "develop-postgres", "common-elasticsearch"}:
+                return None
+            return job""").replace('{"platform-consistency"}', '{"platform-consistency", "monitor-metrics"}')
+        release = release.replace("record_release_pr_coverage(): return []",
+                                  "record_release_pr_coverage(): return monitor_pr_gates({})") + textwrap.dedent("""\
+            def monitor_pr_gates(workflow): return {}
+            def normal_main_push(env): return True
+            def database_pr_gates(workflow): return {}
+        """)
+        carrier = maintain(head, "release", release, module, (module_test, spec))
+        self.assertEqual({"images": previous + " + " + head}, check(carrier=carrier))
+        for sha in (previous, head):
+            self.assertFalse(check(carrier=carrier, missing=sha))
+            self.assertFalse(check(carrier=carrier, partial=sha))
+        self.assertFalse(check(carrier=carrier, latest=["console"]))
+        self.assertFalse(check(carrier=carrier, forced=True))
+        for i, mutation in enumerate((
+            release.replace('job["conclusion"] == "success"', 'job["conclusion"] != "failure"'),
+            release.replace('"common-elasticsearch"', '"product-build"'),
+            release.replace('"monitor-metrics-cases"', '"product-build"'),
+            release.replace('"platform-consistency"', '"product-build"'),
+            release.replace("jobs = candidates", "jobs = monitor_pr_gates({})"),
+            release.replace("def normal_main_push", "@cache\ndef normal_main_push"),
+            release.replace("database_pr_gates(workflow)", "database_pr_gates(workflow=read_jobs())"),
+            release + "def monitor_pr_gates(workflow): return {}\n",
+        )):
+            self.assertNotEqual(release, mutation)
+            unsafe = maintain(head, f"unsafe-release-{i}", mutation, module, (module_test, spec))
+            self.assertFalse(check(carrier=unsafe))
+        mixed = maintain(head, "release-mixed", release, module, (module_test, spec, "Makefile"))
+        self.assertFalse(check(carrier=mixed))
 
         start = source.index("    head =", source.index("def platform_pr_coverage("))
         evidence = source[:start] + "    coverage_hint = None\n" + source[start:]
