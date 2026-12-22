@@ -25551,3 +25551,77 @@ def test_building_roof_sections_require_complete_support_in_one_window(tmp_path)
         assert result['candidates'].empty and result['review'].roof_reason.tolist() == ['missing_support']
         args['instances_b'] = left['instances_b']
         assert len(building_roof_sections(roofs, **args)['candidates']) == 3
+
+
+def _roof_elevations(tmp_path, *, shift=0, unit='m'):
+    y, x = (np.indices((48, 320)) + .5) * .5
+    heights = np.full_like(x, 12.)
+    v = y - 12
+    heights[x < 32] = (14 - .25 * abs(v))[x < 32]
+    for start, curve in [(32, 14 - .025 * v**2), (64, 14 - .10 * (abs(v) - 5)**2)]:
+        use = (x >= start) & (x < start + 32)
+        heights[use] = curve[use]
+    heights[(x > 100) & (x < 108) & (y > 4) & (y < 12)] = 9
+    heights[(x > 114) & (x < 122) & (y > 12) & (y < 20)] = 16
+    heights[(x > 128) & (y < 12)] = -9999
+    paths = {}
+    for name, pixels in [('dsm', heights), ('dtm', np.full_like(x, -2.))]:
+        path = tmp_path / (name + '.tif')
+        ds = gdal.GetDriverByName('GTiff').Create(str(path), 320, 48, 1, gdal.GDT_Float32)
+        crs = osr.SpatialReference()
+        crs.ImportFromEPSG(32650)
+        ds.SetSpatialRef(crs)
+        ds.SetGeoTransform((500000 + (shift if name == 'dtm' else 0), .5, 0, 2500024, 0, -.5))
+        band = ds.GetRasterBand(1)
+        band.SetUnitType(unit)
+        band.SetNoDataValue(-9999)
+        band.WriteArray(pixels)
+        ds = None
+        paths[name] = path
+    roofs = [shapely.box(500000+i, 2500002, 500030+i, 2500022) for i in range(0, 160, 32)]
+    roofs[1] = shapely.MultiPolygon([roofs[1]])
+    return gpd.GeoDataFrame(geometry=roofs, crs=32650, index=[2, 2, 3, 8, 9]), _roof_load(paths)
+
+
+def test_building_roof_profile_then_levels_preserves_order_ground_and_review(tmp_path):
+    from workflow_engine import _execute_workflow_operator
+
+    with raster_workspace():
+        frame, grids = _roof_elevations(tmp_path)
+        fitted = _execute_workflow_operator('building_roof_profile', dict(input_gdf=frame, **grids))['__ports__']
+        profiles = fitted['result']
+        assert profiles.roof_kind.tolist() == ['gable', 'arch', 'twin', 'keep', 'keep']
+        assert fitted['review'].roof_row.tolist() == [3, 4]
+        final = _execute_workflow_operator('building_roof_levels', dict(input_gdf=profiles, **grids))['__ports__']
+        result = final['result']
+        assert result.roof_kind.tolist() == ['gable', 'arch', 'twin', 'levels', 'keep']
+        assert result.roof_row.tolist() == list(range(5)) and result.geometry.equals(frame.geometry)
+        assert result.iloc[:3].equals(profiles.iloc[:3])
+        assert (result.roof_fit_mae.iloc[:4] < .001).all()
+        assert final['review'].roof_reason.tolist() == ['coverage']
+        assert final['review'].geometry.equals(frame.geometry.iloc[-1:])
+        spec = json.loads(result.roof_spec.iloc[3].removeprefix('v1:'))
+        assert spec['ground'] == -2 and spec['main'] == 14
+        assert sorted(h for h, _ in spec['parts']) == [11, 18]
+        assert not any(col.startswith('roof_') for col in frame)
+        with pytest.raises(FusionInputError):
+            _execute_workflow_operator('building_roof_levels', dict(input_gdf=profiles.iloc[::-1], **grids))
+
+
+@pytest.mark.parametrize('change', ['grid', 'units', 'crs', 'repeat', 'fields', 'foreign'])
+def test_building_roof_profile_requires_local_matching_elevation_pair(tmp_path, change):
+    from operators.building_roofs import building_roof_profile
+
+    with raster_workspace():
+        frame, grids = _roof_elevations(tmp_path, shift=int(change == 'grid'), unit='ft' if change == 'units' else 'm')
+        if change == 'repeat':
+            grids['dtm'] = grids['dsm']
+        if change == 'foreign':
+            grids['dsm'] = 'local.tif'
+        if change == 'crs':
+            frame = frame.to_crs(32651)
+        if change == 'fields':
+            frame = frame.assign(roof_kind='keep')
+        with pytest.raises(FusionInputError) as err:
+            building_roof_profile(frame, **grids)
+        assert err.value.code == ('schema' if change == 'fields' else 'elevation_grid')
