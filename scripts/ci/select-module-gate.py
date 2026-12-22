@@ -2364,8 +2364,20 @@ SYSTEM_IAM_CATALOGS = frozenset(
 )
 
 
+# The independent archive receiver starts this fixture from its PostgreSQL test.
+# Neither file is compiled into cmd/server or the Redis and MySQL test packages.
+AUDIT_RECEIVER_TESTS = frozenset({
+    "system/backend/internal/auditarchive/receiver_postgres_test.go",
+    "system/backend/internal/auditarchive/testdata/start-audit-source.sh",
+})
+AUDIT_TEST_DOC = "system/docs/tables/audit_logs表.md"
+
+
 @lru_cache(maxsize=256)
 def private_backend_go(repository: Path, base: str, head: str, path: str) -> bool:
+    if path in AUDIT_RECEIVER_TESTS or path == AUDIT_TEST_DOC:
+        return all(frontend_literal_consumers(repository, ref, [Path(path).name]) == set()
+                   for ref in (base, head))
     # The grant catalog SQL is embedded in Go. Keep direct UI fixture reads
     # (including deleted inputs) and fall back to registration on grep errors.
     if re.fullmatch(r"system/backend/internal/migration/(?:catalog_test\.go|mysql_source_grant_catalog/[^/]+\.sql)", path):
@@ -3035,6 +3047,10 @@ def select_mysql_cases(repository: Path, environment: dict[str, str]) -> list[st
         return cases
 
     files = release_changed_paths(changed_gate, repository, base, head)
+    if environment.get("ADDP_CI_EVENT") != "push" or environment.get("ADDP_CI_BEFORE") == base:
+        files = [path for path in files if path not in AUDIT_RECEIVER_TESTS or any(
+            path in declared for declared in inputs.values()
+        )]
     if any(path.startswith(".github/actions/ci-gate-summary/") for path in files) or (
         RELEASE_WORKFLOW in files and not release_job_unchanged(
             workflow_snapshots(repository, base, head, RELEASE_WORKFLOW), gate, execution_inputs=True,
@@ -3367,6 +3383,24 @@ def select_module(
         files = [path for path in files if not only_adds_unrelated_engine_messages(
             repository, diff_base, head, path, runtime_engine_messages or (),
         )]
+    # Keep the System owner (the archive gate) and explicit declarations. Only
+    # Redis's broad System directory registrations reach Common for this fixture.
+    if release_selection and (environment.get("ADDP_CI_EVENT") != "push"
+                              or environment.get("ADDP_CI_BEFORE") == base):
+        if t2_gate in {"system-iam-postgres", "system-cleanup"}:
+            files = [path for path in files if (path not in AUDIT_RECEIVER_TESTS and path != AUDIT_TEST_DOC)
+                     or changed_gate.MODULE_GATE.gate_input_covers(inputs, path)]
+        if module_name == "common" and t2_gate in {None, "common-redis", "common-redis-core"} and (
+            AUDIT_RECEIVER_TESTS.intersection(files)
+        ):
+            declarations = snapshot["declarations"] if snapshot else changed_gate.declared_gate_inputs(registry.scripts)
+            direct = tuple(item for script, (_, paths) in declarations.items()
+                           if script.startswith("scripts/test/common-") for item in paths
+                           if item != "system/backend/internal/" or script not in {
+                               "scripts/test/common-redis-gate.sh", "scripts/test/common-redis-core-gate.sh",
+                           })
+            files = [path for path in files if path not in AUDIT_RECEIVER_TESTS
+                     or changed_gate.MODULE_GATE.gate_input_covers(direct, path)]
     if t2_execution_inputs and t2_gate in EXECUTION_TEST_PACKAGES:
         files = [path for path in files if suite_input(path, EXECUTION_TEST_PACKAGES[t2_gate])]
     if any(changed_gate.MODULE_GATE.gate_input_covers(inputs, path) for path in files):

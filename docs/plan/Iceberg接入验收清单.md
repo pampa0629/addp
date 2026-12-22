@@ -25,7 +25,7 @@
 | 仅保留 Iceberg 元数据授权 | 目录与结构可见，Manager 和 Develop 拒绝内容读取 | 同轮实测原游标和新预览均为 403，两种新查询均因权限不足失败，未请求临时存储凭据 |
 | 撤销用户 Grant | 后续分页和新执行重新核验用户授权。存储临时凭据只在授权的服务端执行中使用 | System PG 真会话核三条路径的授权前后、重建和撤销。Manager 每页复查，Develop 交付前撤权丢弃结果。见[正式联验](Iceberg逻辑表读取与撤权.md#完整部署浏览器联验)。 |
 | 读取期间字段结构变化 | 冻结字段与 Meta 或当前 Catalog 不一致时停止委托。补齐深扫，纳管字段按需复核 | [System 读取范围核验](Iceberg来源与字段保护.md#system-读取范围核验)覆盖表、列、保护事实和引用兑换，按列执行待联验 |
-| Develop 分组统计 | [单键和复合键](Iceberg分组聚合安全设计.md)沿用整表保护规则，隐藏过滤列同样核验，组数超限拒绝整批 | [双引擎实库、Hosted 首败及复验](Iceberg来源与字段保护.md#develop-原生分组聚合)覆盖逐键核验、撤权与纳管后回读 |
+| Develop 分组统计 | [单键和复合键](Iceberg分组聚合安全设计.md)沿用整表保护规则，隐藏过滤列同样核验，组数超限拒绝整批 | [双引擎实库、Hosted 首败及复验](Iceberg来源与字段保护.md#develop-原生分组聚合)覆盖逐键核验、撤权与纳管后回读。[本机 Console 五组对照和十次历史回读](Iceberg来源与字段保护.md#本机-console-分组复验) |
 | Develop 对 Iceberg 表统计 | 允许无分组 COUNT、整数 MIN 和 MAX，可组合 WHERE。每项必须有带引号的 AS 别名，不能附加 LIMIT。已纳管表即使仅计行也拒绝 | [实库与 Hosted](Iceberg来源与字段保护.md#develop-双引擎原生聚合)和[本机 Console 五组聚合与撤权](Iceberg来源与字段保护.md#本机-console-双引擎聚合复验) |
 | Develop 整数 SUM、AVG | 仅完成内部解析、字段绑定和委托，产品入口及 Decimal 输入关闭 | [固定快照实库原型与拒绝测试](Iceberg来源与字段保护.md#整数求和与平均值原型)，未做产品联验 |
 | Develop 希望做筛选、投影或跨表 JOIN | 允许单表全列或带引号的顶层字段，可用 AS 指定带引号的别名，可附带 LIMIT。DuckDB 使用双引号，Spark 使用反引号。支持 [WHERE](Iceberg来源与字段保护.md#develop-双引擎条件过滤) 比较、同字段整数区间和空值判断，多字段条件只用[平铺 AND](Iceberg来源与字段保护.md#develop-多字段-and-联验) 连接。计算表达式、JOIN、OFFSET 和多表查询继续拒绝 | [直接字段投影][doc1]核对运行时输出和原生身份。语法拒绝返回 `422 iceberg_query_unsupported`，不申请存储租约 |
