@@ -270,6 +270,30 @@ class ChangedGateTest(unittest.TestCase):
                         after.replace(go, "\t@go build ./cmd/online-test-fixture\n", 1)):
             self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(variant)))
 
+    def test_shared_online_plan_preserves_non_duplicate_tests_and_build_inputs(self):
+        core = "test-online-core-runner"
+        shared = "test-online-shared-unit"
+        fixture = "\t@python3 -m unittest scripts/test/online-security-owner-fixture_test.py\n"
+        kept = "\t@python3 -m unittest scripts/test/redis-consumer-flow-online_test.py\n"
+        prefix = "build:\n\t@true\n" + core + ": test-security-online-runner"
+        base = self.commit_makefile(prefix + "\n" + kept + fixture +
+                                    "\t@python3 -m unittest scripts/test/online-preflight_test.py\n")
+        after = prefix + " " + shared + "\n" + kept + "\n.PHONY: " + shared + "\n" + shared + ":\n" + fixture
+        self.assertEqual(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(after)), {core, shared})
+        for unsafe in (after.replace("build:", "build: " + core), after.replace("true", "false"),
+                       after.replace(fixture, ""), after.replace("security-owner", "other"),
+                       after.replace("test-security-online-runner", "test-unknown"), after + "export FLAGS=1\n"):
+            self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(unsafe)))
+
+    def test_full_online_retains_the_shared_suites_once(self):
+        for target in ("test-online-runner", "test-online-core-runner"):
+            plan = subprocess.check_output(["make", "--no-print-directory", "-n", target],
+                                           cwd=SCRIPT.parents[2], text=True)
+            for name in ("online-preflight", "online-hosted-public-origin-gate", "compose-public-origin-online",
+                         "online-hosted-metric-gate", "online-security-owner-fixture", "changed-gate",
+                         "manager-orc-online", "quality-dynamic-binding-online", "redis-consumer-flow-online"):
+                self.assertEqual(plan.count(f"scripts/test/{name}_test.py"), 1, (target, name))
+
     def test_extracting_identical_raster_tests_preserves_both_consumers_only(self):
         shared = "test-raster-contour-fixture-unit"
         tests = "scripts/test/contour_test.py scripts/test/fixture_test.py"
@@ -1158,10 +1182,33 @@ class ChangedGateTest(unittest.TestCase):
             for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
                 with self.subTest(paths=paths, event=event):
                     narrow = expected and event in ("pull_request", "push")
-                    targets = "test-online-core-runner"
-                    if execution in paths:
-                        targets += " test-raster-workflow-online-runner"
-                    self.assertEqual(selection(base, event), targets if narrow else "")
+                    targets = selection(base, event)
+                    if not narrow or query not in paths:
+                        self.assertEqual(targets, "test-online-core-runner" if narrow else "")
+                        continue
+                    goals = targets.split()
+                    self.assertIn("test-hdfs-online-runner", goals)
+                    self.assertIn("test-security-online-runner", goals)
+                    for goal in ("test-raster-workflow-online-runner", "test-vector-topology-online-runner",
+                                 "test-workflow-runtime-health-online-runner", "test-vector-pmtiles-online-runner"):
+                        self.assertEqual(goal in goals, execution in paths)
+                    plan = subprocess.check_output(
+                        ["make", "--no-print-directory", "-n", "test-dev-lifecycle", *goals, "-j1"],
+                        cwd=SCRIPT.parents[2], text=True)
+                    for command in ("go test -v ./cmd/online-test-fixture",
+                                    "-run 'RasterHostedSourcePreparation' -count=1",
+                                    "online-security-owner-fixture_test.py", "online-preflight_test.py",
+                                    "online-hosted-metric-gate_test.py", "compose-public-origin-online_test.py",
+                                    "online-hosted-public-origin-gate_test.py", "scripts/test/online-gate_test.py",
+                                    "check-online-ci-registration_test.py", "online-engine-registration_test.py",
+                                    "security-mysql-owner-protection-online_test.py",
+                                    "transfer-relational-sql-etl-online_test.py"):
+                        self.assertEqual(plan.count(command), 1, command)
+                    for command in ("scripts/test/changed-gate_test.py", "manager-orc-online_test.py",
+                                    "quality-dynamic-binding-online_test.py", "-run Metrics -count=1",
+                                    "redis-consumer-flow-online_test.py"):
+                        self.assertNotIn(command, plan)
+                    self.assertNotIn("-run 'RasterHostedSourcePreparation/", plan)
         base = git("rev-parse", "HEAD")
         git("rm", "-q", service)
         git("commit", "-qm", "delete")
