@@ -172,7 +172,7 @@ export DOCKER_HOST=unix:///var/run/docker.sock
 
 - `ai` 增加 Inference、Copilot 和 Agent 三个后端，沿用平台的数据库准备和模块声明发布流程。没有选择时，站点屏蔽 Agent 和 Inference 静态入口。模型部署和场景绑定仍由部署方完成。
 - `raster` 增加栅格镶嵌服务。两种后端形态的 Manager 都通过站点内网使用该服务。
-- `cdc` 增加单节点 Redpanda 和 Kafka Connect。初次启用时执行一次 Redpanda 初始化。只提供站点内的消息和连接器基础设施，不自动接入外部源库或创建同步任务。
+- `cdc` 增加单节点 Redpanda 和 Kafka Connect。初次启用时执行一次 Redpanda 初始化。单体站点新装或增装 CDC 时，Kafka Connect 使用 512 MiB 初始堆和 1 GiB 最大堆，给冷启动插件扫描留出空间。其他自定义堆参数保持原值。升级已有 CDC 站点会沿用原运行配置。只提供站点内的消息和连接器基础设施，不自动接入外部源库或创建同步任务。
 
 在解包目录执行。先设定独占、无容器和数据卷的本地 Linux Docker 引擎的 `DOCKER_HOST=unix://...` 并取消 `DOCKER_CONTEXT`。安装方式与 `--platform-admin-mode standard|simple` 独立，租户管理员沿用原有授权。
 
@@ -290,14 +290,14 @@ addp --base-url "$url" auth login --device
 
 升级沿用平台 Redis 数据卷，重建平台 Redis 容器，保留 `manager_search` 专用账号、原独立密码及 `manager:search:*` 键范围。单体和本站点的微服务都使用平台 Redis 地址。旧实例只存放五分钟内的混合搜索续查进度，停机即失效，用户需重新发起检索。个人搜索历史保存在 Manager 数据库中。升级失败后按下文恢复，旧站点启动时会重新创建独立临时缓存。恢复后同样需要重新检索。
 
-以下示例假设现有目录名为 `site`，请将 `release` 设为新版解包目录名。使用原部署用户、原独占 Docker 引擎和可信的新版发行包，按上文校验外层摘要并在 `site` 同级解包，避免覆盖旧文件。安排维护窗口，停止接收任务、等在途任务完成并关闭 Notebook 会话。按各扩展自己的流程备份数据，只停止已安装的扩展。
+以下示例假设现有目录名为 `site`，请将 `release` 设为新版解包目录名。使用原部署用户、原独占 Docker 引擎和可信的新版发行包，按上文校验外层摘要并在 `site` 同级解包，避免覆盖旧文件。安排维护窗口，停止接收任务、等在途任务完成并关闭 Notebook 会话。按各扩展自己的流程备份数据，只停止已安装的扩展。使用 Business 作为 CDC 源库时，先暂停同步并确认写入已停稳，再停止站点，最后停止 Business。这样 Connect 退出时仍能访问源库和 Redpanda。
 
 ```bash
 cd site
 ./addp extension jupyter stop
 ./addp extension geopython stop
-./addp extension business stop
 ./addp stop
+./addp extension business stop
 cd "../$release"
 ./addp version --verify
 ./addp upgrade --site ../site --check
