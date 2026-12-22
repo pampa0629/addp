@@ -199,6 +199,7 @@ class Fixture(trino.Probe):
         catalog.mkdir()
         (catalog / "dor.properties").write_text(
             f"connector.name=mysql\nconnection-url={self.url.replace('trust.p12', 'trust0.p12')}\n"
+            "mysql.auto-reconnect=false\nmysql.connection-timeout=1s\n"
             f"connection-user=reader\nconnection-password={self.reader}\n")
 
     def check_tls(self):
@@ -411,9 +412,11 @@ def snapshots(worker, candidate):
     start = time.monotonic()
     qid, rows = worker.query(f"SELECT id FROM {route.read_text()}.business.customers LIMIT 1", "JDBC_ERROR")
     assert not rows
-    print(qid, "candidate offline, rejected in", round(time.monotonic() - start, 2), "s", flush=True)
+    elapsed = time.monotonic() - start
+    print(qid, "candidate offline, rejected in", round(elapsed, 2), "s", flush=True)
     publish("dor")
     read(1, "rollback")
+    assert elapsed < 5, f"offline feedback took {elapsed:.2f}s"
 
 
 def main():
