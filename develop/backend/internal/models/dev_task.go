@@ -68,6 +68,8 @@ type DevTask struct {
 // FederatedQueryBinding belongs to an execution snapshot, never a task definition.
 // It holds field identities and typed conditions. Credentials stay in System.
 type IcebergQueryTable struct {
+	Aggregate          *client.IcebergAggregate    `json:"aggregate,omitempty"`
+	SourceFields       []datatype.IcebergReadField `json:"source_fields,omitempty"`
 	Filter             *client.IcebergFilter       `json:"filter,omitempty"`
 	Target             plugin.EngineCatalogPath    `json:"target"`
 	TableUUID          string                      `json:"table_uuid"`

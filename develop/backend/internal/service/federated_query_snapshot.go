@@ -48,16 +48,27 @@ func validateFederatedBinding(binding *models.FederatedQueryBinding, selectedID 
 		if err != nil || id == uuid.Nil || id.String() != table.TableUUID || table.Alias == "" || table.EngineVersion <= 0 || len(binding.SourceEngineIDs) != 1 || binding.SourceEngineIDs[0] != table.Target.EngineID || !authorizationfacts.IsIcebergTarget(table.Target) {
 			return errFederatedBindingInvalid
 		}
+		if table.Aggregate != nil {
+			if table.Fields != nil || table.ExplicitProjection || !table.Aggregate.Valid(table.TableUUID, table.SourceFields) {
+				return errFederatedBindingInvalid
+			}
+		} else if table.SourceFields != nil {
+			return errFederatedBindingInvalid
+		}
 		if (table.Fields != nil || table.ExplicitProjection) && !datatype.ValidIcebergFields(table.TableUUID, table.Fields, table.ExplicitProjection) {
 			return errFederatedBindingInvalid
 		}
 		if f := table.Filter; f != nil {
-			if len(table.Fields) == 0 || !f.Valid(table.TableUUID) {
+			fields := table.Fields
+			if table.Aggregate != nil {
+				fields = table.SourceFields
+			}
+			if len(fields) == 0 || !f.Valid(table.TableUUID) {
 				return errFederatedBindingInvalid
 			}
 			for _, group := range f.Groups {
 				found := false
-				for _, out := range table.Fields {
+				for _, out := range fields {
 					if strings.EqualFold(out.Alias, group.Field.Name) {
 						return errFederatedBindingInvalid
 					}
@@ -102,6 +113,18 @@ func cloneFederatedBinding(binding *models.FederatedQueryBinding) *models.Federa
 		native := *table
 		native.Target.Segments = slices.Clone(table.Target.Segments)
 		native.Fields = slices.Clone(table.Fields)
+		native.SourceFields = slices.Clone(table.SourceFields)
+		if table.Aggregate != nil {
+			a := *table.Aggregate
+			a.Measures = slices.Clone(a.Measures)
+			for i, m := range a.Measures {
+				if m.Field != nil {
+					f := *m.Field
+					a.Measures[i].Field = &f
+				}
+			}
+			native.Aggregate = &a
+		}
 		if table.Filter != nil {
 			f := *table.Filter
 			f.Groups = slices.Clone(f.Groups)

@@ -36,7 +36,7 @@ type icebergTestDecision struct {
 
 func (d *icebergTestDecision) AuthorizeIcebergRead(_ context.Context, _ int64, owner, runtime string, req client.IcebergReadIntent) (time.Time, error) {
 	d.calls++
-	if !d.denied && owner == "addp-develop" && (runtime == "addp-spark" || runtime == "addp-duckdb" && req.ExplicitProjection) && req.Develop != nil && req.Develop.ExecutionID == req.ExecutionID {
+	if !d.denied && owner == "addp-develop" && (runtime == "addp-spark" || runtime == "addp-duckdb" && (req.ExplicitProjection || req.Aggregate != nil)) && req.Develop != nil && req.Develop.ExecutionID == req.ExecutionID {
 		return d.deadline, nil
 	}
 	if d.denied || owner != "addp-manager" || runtime != "addp-duckdb" || req.UserCredential != "private-original-credential" {
@@ -181,6 +181,45 @@ func TestIcebergReadHandoff(t *testing.T) {
 			t.Fatalf("isolated Polaris redemption failed: %v", err)
 		}
 		deny(tenant, "addp-duckdb", ref)
+		t.Run("aggregate handoff", func(t *testing.T) {
+			req := intent
+			req.UserCredential = ""
+			req.Develop = &client.DevelopQueryReadRequest{ExecutionID: req.ExecutionID}
+			req.SourceFields, req.FieldSelection = intent.FieldSelection, nil
+			field := req.SourceFields[0]
+			req.Aggregate = &client.IcebergAggregate{Measures: []client.IcebergMeasure{{Op: "count_rows", Alias: "n"}, {Op: "count_value", Field: &field, Alias: "observed"}}}
+			req.Filter = &client.IcebergFilter{Groups: []client.IcebergFilterGroup{{Field: field, Terms: []client.IcebergTerm{{Op: "not_null"}}}}}
+			issueAggregate := func() client.IcebergReadRedemption {
+				r, err := broker.Issue(t.Context(), tenant, "addp-develop", req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return client.IcebergReadRedemption{IcebergReadReference: *r, OwnerClientID: "addp-develop", SupportsAggregation: true, MaxFilterGroups: 1}
+			}
+			old := issueAggregate()
+			old.SupportsAggregation = false
+			old.SupportsFieldSelection = true
+			deny(tenant, "addp-duckdb", old)
+			limited := issueAggregate()
+			limited.MaxFilterGroups = 0
+			deny(tenant, "addp-duckdb", limited)
+			revoked := issueAggregate()
+			decision.denied = true
+			deny(tenant, "addp-duckdb", revoked)
+			decision.denied = false
+			ref := issueAggregate()
+			deny(tenant+1, "addp-duckdb", ref)
+			deny(tenant, "addp-spark", ref)
+			req.Aggregate.Measures[0].Alias = "tampered"
+			req.Filter.Groups[0].Terms[0].Op = "is_null"
+			read, err := broker.Redeem(t.Context(), tenant, "addp-duckdb", ref)
+			if err != nil || read.FieldSelection != nil || read.ExplicitProjection || read.TableUUID != tableID || read.Aggregate == nil || len(read.Aggregate.Measures) != 2 ||
+				read.Aggregate.Measures[0] != (client.IcebergMeasure{Op: "count_rows", Alias: "n"}) || read.Aggregate.Measures[1].Op != "count_value" || *read.Aggregate.Measures[1].Field != field ||
+				read.Filter.Groups[0].Terms[0].Op != "not_null" {
+				t.Fatalf("aggregate lease lost its sealed shape: %v", err)
+			}
+			deny(tenant, "addp-duckdb", ref)
+		})
 		duckLease := func(projected client.IcebergReadIntent, capacity uint) *client.IcebergRuntimeRead {
 			t.Helper()
 			projected.RuntimeEngineID, projected.UserCredential, projected.Version = runtime.ID, "", nil
