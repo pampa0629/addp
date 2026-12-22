@@ -51,23 +51,9 @@ func (s *Service) writeTag(tenant int64, source userProvenance, req client.Trans
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
 }
 
-func (run transferExecution) mode(req client.TransferTableWriteRequest, kind string) (string, error) {
-	var cfg struct {
-		Target struct {
-			Parent               string `json:"parent_locator"`
-			Name, Representation string
-			Override             string `json:"override_policy"`
-			Policy               struct {
-				Mode string `json:"apply_mode"`
-			}
-		}
-		Load struct {
-			Mode   string
-			Change *struct{ Type string } `json:"change_detection"`
-		}
-	}
+func (run transferExecution) mode(req client.TransferTableWriteRequest, kind string, cfg transferTableConfig) (string, error) {
 	if run.ExecutionBoundary != execution.ExecutionBoundaryBounded || req.Attempt <= 0 || run.Attempt != req.Attempt || req.LeaseToken == "" || subtle.ConstantTimeCompare([]byte(run.LeaseToken), []byte(req.LeaseToken)) != 1 ||
-		run.LeaseExpiresAt == nil || json.Unmarshal([]byte(run.ExecutionConfig), &cfg) != nil || cfg.Target.Representation != "native" || !validWritePath(kind, req.Target) || len(req.Target.Segments) != 3 {
+		run.LeaseExpiresAt == nil || cfg.Target.Representation != "native" || !validWritePath(kind, req.Target) || len(req.Target.Segments) != 3 {
 		return "", commonapi.ErrForbidden
 	}
 	parent, err := resourcetree.ParseURI(cfg.Target.Parent)
@@ -141,7 +127,7 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 	}
 	read := func(r *Repository, lock bool) (transferExecution, error) {
 		var run transferExecution
-		q := r.db.WithContext(ctx).Table((execution.TaskExecution{}).TableName()).Select("source,parent_execution_id,actor_principal_id,actor_tenant_membership_id,issued_authorization_version,execution_boundary,execution_config,attempt,lease_token,lease_expires_at,authorization_expires_at").
+		q := r.db.WithContext(ctx).Table((execution.TaskExecution{}).TableName()).Select("trigger_type,execution_authorization_id,source,parent_execution_id,actor_principal_id,actor_tenant_membership_id,issued_authorization_version,execution_boundary,execution_config,attempt,lease_token,lease_expires_at,authorization_expires_at").
 			Where("tenant_id=? AND execution_id=? AND module='transfer' AND task_type=? AND source_task_id IS NOT NULL AND status='running'", actor.TenantID, req.ExecutionID, execution.TaskTypeSync)
 		if lock {
 			q = q.Clauses(clause.Locking{Strength: "SHARE"})
@@ -165,6 +151,10 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 	if !source.valid() {
 		return nil, commonapi.ErrForbidden
 	}
+	var cfg transferTableConfig
+	if json.Unmarshal([]byte(pre.ExecutionConfig), &cfg) != nil {
+		return nil, commonapi.ErrForbidden
+	}
 	var readScope *sourceReadRequest
 	qualify := func(probe bool) error {
 		var serviceUntil time.Time
@@ -184,8 +174,8 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 			if err != nil {
 				return err
 			}
-			mode, err := run.mode(req, e.EngineType)
-			if err != nil || run.ActorPrincipalID != source.PrincipalID || run.ActorTenantMembershipID != source.MembershipID || run.IssuedAuthorizationVersion != source.AuthorizationVersion || run.ExecutionConfig != pre.ExecutionConfig || run.Source != pre.Source || run.ParentExecutionID != pre.ParentExecutionID {
+			mode, err := run.mode(req, e.EngineType, cfg)
+			if err != nil || run.ActorPrincipalID != source.PrincipalID || run.ActorTenantMembershipID != source.MembershipID || run.IssuedAuthorizationVersion != source.AuthorizationVersion || run.ExecutionConfig != pre.ExecutionConfig || run.TriggerType != pre.TriggerType || run.Source != pre.Source || run.ParentExecutionID != pre.ParentExecutionID {
 				return commonapi.ErrForbidden
 			}
 			if run.Source == execution.ModuleOrchestrator && mode == "existing" {
@@ -221,18 +211,34 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 			if err != nil {
 				return err
 			}
-			found := false
-			for _, row := range rows {
-				if hasCurrentTenantPermission([]iam.RoleAssignmentPermissionProjection{row}, actor.TenantID, "transfer.task.execute", now) {
-					clip(row.ValidUntil)
-					found = true
+			required := []string{"transfer.task.execute"}
+			if run.Source == execution.ModuleTransfer && run.TriggerType == execution.TriggerTypeScheduled {
+				required = append(required, "system.execution_authorization.create")
+			}
+			for _, permission := range required {
+				found := false
+				for _, row := range rows {
+					if hasCurrentTenantPermission([]iam.RoleAssignmentPermissionProjection{row}, actor.TenantID, permission, now) {
+						clip(row.ValidUntil)
+						found = true
+					}
+				}
+				if !found {
+					return commonapi.ErrForbidden
 				}
 			}
-			if !found || !until.After(now) || origin.check(now) != nil {
+			if !until.After(now) || origin.checkIdentity(now) != nil || !origin.principal.CanAuthenticate() {
+				return commonapi.ErrForbidden
+			}
+			current := origin.principal.AuthorizationVersion
+			if current != source.AuthorizationVersion && (current < source.AuthorizationVersion || !run.revalidatesActor(cfg)) {
 				return commonapi.ErrForbidden
 			}
 			if !probe {
 				if readScope != nil {
+					// Use the locked version only for the live Grant query. The tag
+					// and persisted execution still bind the original actor version.
+					readScope.Source.AuthorizationVersion = current
 					paths, batch, err := readScope.encode()
 					if err != nil {
 						return err
@@ -314,9 +320,12 @@ func (s *Service) CheckTransferTableWrite(ctx context.Context, actor Actor, req 
 	if (plan.OriginalDigest == "" && plan.Boundary != "") || (plan.OriginalDigest != "" && (!authorizationfacts.ValidItemFingerprint(plan.Boundary) || !authorizationfacts.ValidItemFingerprint(plan.OriginalDigest))) {
 		return nil, commonapi.ErrForbidden
 	}
-	readScope, err = s.transferAppendRead(ctx, actor.TenantID, source, pre)
-	if err != nil {
-		return nil, err
+	if pre.Source == execution.ModuleTransfer && cfg.Source.Representation == "native" ||
+		pre.Source == execution.ModuleOrchestrator && cfg.applicable() {
+		readScope, err = s.transferTableRead(ctx, actor.TenantID, source, cfg)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := qualify(false); err != nil {
 		return nil, err
