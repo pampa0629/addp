@@ -238,6 +238,15 @@ Console 在 DataItem 4 验全列，追加后原游标读 20＋20＋1 行，新�
 
 **撤权后交付。** 08:32:53 System 返回 200，仅撤销本轮请求，当前授权恢复为 0。原样重提第二组，DuckDB `c7a38650-b63e-4913-80e6-65b7e6987913` 和 Spark `8bf9fe97-d15b-49f1-8b4a-b14b8cbb436a` 轮询 HTTP 200，执行均为 `failed`，阶段 `authorization`，原因 `permission_denied`，无 `metadata.result`。逐条打开十条原成功执行，历史详情均为 200，保留原编号和 success，省略结果且不含预览行，页面显示“暂无执行结果”。本轮验证重新请求的交付，不保证清除已显示的内容。历史页未调用原执行的 `/result`，该接口的 403 及跨页测试范围见[双引擎联验](#develop-多字段-and-联验)。
 
+**联邦来源别名复验。** 2026-12-22 北京时间，[#808](https://github.com/pampa0629/addp/pull/808) 随 [#824](https://github.com/pampa0629/addp/pull/824) 合入，Gateway、System、Develop 就绪版本均为 `cf5ed6381e903504b7a4319ae3aaa92c0af168ec`。本机 Console 用开发管理员账号复验上表第一组 SQL。DuckDB 用双引号，Spark 用反引号。表路径为 `science.projection_sample`，两次对照只改变路径前的来源名。
+
+| 引擎 | 填显示名 `Iceberg Local Polaris` 后点击执行 | 改为 `Iceberg_Local_Polaris` 后自动预检 |
+| --- | --- | --- |
+| DuckDB（18） | 14:28:48，400，`68959b29-2ba0-4179-b71d-f9848e9ace8f` | 14:29:38，200，`36247cac-eb95-4465-b9e2-3aa08c9c6559` |
+| Business Spark（4） | 14:29:10，400，`4c5b4835-c00e-4bde-ab8d-29b2a4db316d` | 14:29:21，200，`2b27d6c3-ea4f-42c4-bc49-e25051770ae1` |
+
+表中记录 Gateway 的 `POST /api/v1/develop/query-preflight` 状态码和请求 ID。显示名均返回 `source_reference_unavailable`，编辑器与失败诊断均提示使用 SQL 别名，并指引双击左侧资源树中的目标表插入保留大小写的完整表名。正确别名均返回 `allowed=true`。从首次点击执行至最后一次预检，浏览器未发出 `POST /api/v1/develop/executions`。本轮未改授权，未读取表内容，未直接调用执行提交接口。上文首次提交的 500 保留为修复前记录。
+
 ### Meta 命名空间快捷扫描复验
 
 2026-12-11 本机独立 Console／Meta 前端经 Gateway、Meta Worker 扫 Business MinIO（Iceberg Local Polaris 引擎 45）。原 `science` 行只交名称，`a9874993-923f-4553-bc53-fbbbfa98fc86` 缺类型定位失败。修复后行操作与「选择资源扫描」共用 Engine Catalog 适配器与手动入口，确认框显示实际范围。
