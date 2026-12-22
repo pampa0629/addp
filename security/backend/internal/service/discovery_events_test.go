@@ -193,13 +193,21 @@ func discoveryExecutionEventCases(t *testing.T, open func(*testing.T) *gorm.DB) 
 	})
 	t.Run("recovery_event_failure_rolls_back_terminal", func(t *testing.T) {
 		db := open(t)
-		seedDiscoveryEventExecution(t, db, 1)
 		svc := NewDiscoveryService(db, nil)
+		seedDiscoveryEventExecution(t, db, 2)
+		first, _ := claimDiscoveryEventExecution(t, svc)
+		seedDiscoveryEventExecution(t, db, 1)
 		item, _ := claimDiscoveryEventExecution(t, svc)
+		if err := db.Model(first).Update("lease_expires_at", time.Now().UTC().Add(-2*time.Minute)).Error; err != nil {
+			t.Fatal(err)
+		}
 		expireDiscoveryEventLease(t, db, item.ExecutionID)
 		rejectDiscoveryEvents(t, db)
-		if _, err := svc.RecoverExpired(t.Context(), 100); err == nil {
-			t.Fatal("recovery ignored failed event storage")
+		if count, err := svc.RecoverExpired(t.Context(), 100); err == nil || count != 0 {
+			t.Fatalf("failed recovery reported %d committed tasks: %v", count, err)
+		}
+		if row := storedDiscoveryEventExecution(t, db, first.ExecutionID); row.Status != execution.ExecutionStatusRunning || row.LeaseToken == nil || *row.LeaseToken != *first.LeaseToken {
+			t.Fatal("batch rollback lost first lease")
 		}
 		if row := storedDiscoveryEventExecution(t, db, item.ExecutionID); row.Status != execution.ExecutionStatusRunning || row.CompletedAt != nil {
 			t.Fatal("failed recovery event committed terminal state")

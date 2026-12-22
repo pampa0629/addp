@@ -106,7 +106,10 @@ func (s *DiscoveryService) RecoverExpired(ctx context.Context, limit int) (int, 
 		}
 		return nil
 	})
-	return recovered, err
+	if err != nil {
+		return 0, err
+	}
+	return recovered, nil
 }
 
 func (s *DiscoveryService) Execute(ctx context.Context, item *commonexecution.TaskExecution, lease commonexecution.Lease) error {

@@ -876,7 +876,9 @@ async function openMapAccess(page, access, overrides = {}) {
   }
   await page.route('**/api/v1/service/maps', route => route.fulfill({ json: { data: [service] } }))
   await page.route('**/api/v1/service/serving-engines?service_type=map', route => route.fulfill({ json: { data: [] } }))
-  await page.route('**/api/v1/meta/items/53', route => route.fulfill({ status: 403, json: {} }))
+  await page.route('**/api/v1/meta/items/53', route => route.fulfill(access === 'sources'
+    ? { json: { id: 53, engine_id: 2, engine_name: 'Business', full_name: 'public.points' } }
+    : { status: 403, json: {} }))
   await page.goto(standaloneURL + '?access=' + access + '#/maps/1')
   await expect(page.getByRole('heading', { name: service.title })).toBeVisible()
 }
@@ -1121,4 +1123,65 @@ test('MapServer 53 owner delegates management and transfers without making a cal
   await page.locator('.el-popconfirm').getByRole('button', { name: '移交负责人' }).click()
   await expect(page.getByRole('heading', { name: '地图服务', exact: true })).toBeVisible()
   expect(changes).toEqual(['managers', 'owner'])
+})
+
+const sourceRevision = '68d7a5a0-32c8-43fc-bb12-2f5aee8e687c'
+for (const kind of ['map', 'query']) test(kind + ' service source grants check the bound revision only on demand', async ({ page }) => {
+  const record = { engine_id: 2, item_id: 53, service_id: kind === 'map' ? 1 : 41, service_type: kind,
+    revision: sourceRevision, issued_at: '2026-01-01T00:00:00Z', issuer_id: '31' }
+  let reads = 0
+  await page.route('**/api/v1/system/engines/2/access_grants/service-sources?item_id=53', route => {
+    expect(route.request().method()).toBe('GET')
+    reads++
+    if (reads === 3) return route.fulfill({ status: 403, json: {} })
+    return route.fulfill({ json: [
+      { ...record, revision: sourceRevision.replace('68d7', '78d7') },
+      { ...record, service_type: kind === 'map' ? 'query' : 'map', revision: sourceRevision.replace('68d7', '88d7') },
+      ...(reads === 1 || reads === 4 ? [{ ...record, revoked_at: '2026-02-01T00:00:00Z' }] : [])
+    ] })
+  })
+  if (kind === 'map') {
+    await openMapAccess(page, 'sources', { source_revision: sourceRevision })
+  } else {
+    await page.route('**/api/v1/system/engine-catalog/engines', route => route.fulfill({ json: [] }))
+    await page.route('**/api/v1/service/query/41', route => route.fulfill({ json: {
+      id: 41, created_by: 3, can_manage: true, service_owner: true, title: 'My query', service_name: 'my_query',
+      status: 'active', config_type: 'table', source_revision: sourceRevision, engine_id: 2,
+      schema_name: 'public', table_name: 'points', data_config: { source_snapshot: { source: { item_id: 53 } } },
+      named_parameters: [], protocols: {}, endpoints: {}
+    } }))
+    await page.route('**/api/v1/service/application-access/query/41', route => route.fulfill({ json: {
+      owner: true, can_manage: true, applications: []
+    } }))
+    await page.goto(standaloneURL + '?access=sources#/query-services/41')
+  }
+  const configuration = page.getByRole('tab', { name: '来源与配置' })
+  await expect(configuration).toBeVisible()
+  expect(reads).toBe(0)
+  await configuration.click()
+  const grant = page.getByTestId('service-source-grant')
+  await expect(grant).toContainText(sourceRevision)
+  await expect(grant).toContainText('已撤销')
+  const refresh = grant.getByRole('button', { name: '刷新' })
+  await refresh.click()
+  await expect(grant).toContainText('暂时无法核对授权记录')
+  await refresh.click()
+  await expect(grant).toContainText('无权查看授权记录')
+  const openAuthorization = grant.getByRole('button', { name: '前往数据授权' })
+  await expect(openAuthorization).toHaveCount(0)
+  await refresh.click()
+  await expect(openAuthorization).toBeVisible()
+  expect(reads).toBe(4)
+  await page.route('**/system/engines/2?tab=data-authorization', route => route.fulfill({ contentType: 'text/html', body: '<main>Data authorization</main>' }))
+  await openAuthorization.click()
+  await expect(page).toHaveURL(/\/system\/engines\/2\?tab=data-authorization$/)
+})
+
+test('service source grants keep the binding visible to managers without grant read permission', async ({ page }) => {
+  await openMapAccess(page, 'members', { source_revision: sourceRevision })
+  await page.getByRole('tab', { name: '来源与配置' }).click()
+  const grant = page.getByTestId('service-source-grant')
+  await expect(grant).toContainText(sourceRevision)
+  await expect(grant).toContainText('无权查看授权记录')
+  await expect(grant.getByRole('button')).toHaveCount(0)
 })

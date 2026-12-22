@@ -1676,8 +1676,8 @@ jobs:
         working-directory: security/frontend
         run: npm ci
 
-      - name: Configure Console and Manager Ubuntu archive
-        if: matrix.module == 'console' || matrix.module == 'manager'
+      - name: Configure Console, Develop and Manager Ubuntu archive
+        if: matrix.module == 'console' || matrix.module == 'develop' || matrix.module == 'manager'
         run: |
           set -euo pipefail
           test -f /etc/apt/apt-mirrors.txt

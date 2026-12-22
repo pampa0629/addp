@@ -1,5 +1,21 @@
 {
   "service": {
+    "sourceGrant": {
+      "open": "前往数据授权",
+      "revision": "授权版本",
+      "issued": "已签发",
+      "expired": "已到期",
+      "revoked": "已撤销",
+      "expires": "有效期至",
+      "title": "服务来源授权",
+      "unbound": "此版本未绑定独立来源授权。",
+      "status": "授权记录",
+      "restricted": "无权查看授权记录",
+      "unknown": "暂时无法核对授权记录",
+      "loading": "正在核对",
+      "untilRevoked": "直至撤销",
+      "hint": "在数据引擎的「数据授权 → 服务来源授权」中查询数据项 {id}。撤销后，此版本将无法读取来源或恢复。实际读取时仍会核验数据保护和来源状态。"
+    },
     "management": {
       "overview": "概览",
       "configuration": "来源与配置",

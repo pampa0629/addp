@@ -1139,11 +1139,12 @@ def frontend_workflow_unchanged(repository: Path, base: str, head: str, *, skip_
     if not before or not after:
         return False
     # Compare the complete matrix after removing only the archive preparation
-    # that cannot run for this module. Keep both owners and all shared changes.
+    # that cannot run for this module. Keep all owners and all shared changes.
     if skip_archive:
         guards = {
             "Configure Console Ubuntu archive": "matrix.module == 'console'",
             "Configure Console and Manager Ubuntu archive": "matrix.module == 'console' || matrix.module == 'manager'",
+            "Configure Console, Develop and Manager Ubuntu archive": "matrix.module == 'console' || matrix.module == 'develop' || matrix.module == 'manager'",
         }
         for snapshot in (before, after):
             steps = snapshot.get("jobs", {}).get("frontend-deterministic", {}).get("steps", [])
@@ -1638,8 +1639,10 @@ if selector_path in files:
                 node.args.kwonlyargs.clear()
                 node.args.kw_defaults.clear()
         for call in ast.walk(function):
-            if (isinstance(call, ast.Call) and ast.unparse(call) ==
-                    "frontend_workflow_unchanged(repository, base, head, skip_archive=module_name not in {'console', 'manager'})"):
+            if isinstance(call, ast.Call) and ast.unparse(call) in {
+                "frontend_workflow_unchanged(repository, base, head, skip_archive=module_name not in {'console', 'manager'})",
+                "frontend_workflow_unchanged(repository, base, head, skip_archive=module_name not in {'console', 'develop', 'manager'})",
+            }:
                 call.keywords.clear()
         # Checkout comparison is covered by preflight. Keep YAML parsing,
         # the single-revision evidence path and any other callers visible.
@@ -3294,7 +3297,7 @@ def select_module(
         if not playwright and PLAYWRIGHT_INSTALLER in files:
             files.remove(PLAYWRIGHT_INSTALLER)
         if PLATFORM_WORKFLOW in files and (
-            frontend_workflow_unchanged(repository, base, head, skip_archive=module_name not in {"console", "manager"})
+            frontend_workflow_unchanged(repository, base, head, skip_archive=module_name not in {"console", "develop", "manager"})
             or not playwright and platform_browser_shell_only(repository, base, head)
         ):
             files.remove(PLATFORM_WORKFLOW)

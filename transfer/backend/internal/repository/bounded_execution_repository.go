@@ -218,7 +218,7 @@ func (r *TaskRepository) FailExpiredBoundedExecutions(ctx context.Context, limit
 					"message": "transfer bounded execution lease expired; inspect the target state before retrying",
 				},
 			}
-			if err := commonExecution.FailExpired(ctx, tx, lease, fields); err != nil {
+			if err := commonExecution.FailExpiredWithEvent(ctx, tx, lease, fields); err != nil {
 				return err
 			}
 			if item.SourceTaskID != nil && !isReplayExecution(&item) {
@@ -250,7 +250,10 @@ func (r *TaskRepository) FailExpiredBoundedExecutions(ctx context.Context, limit
 		}
 		return nil
 	})
-	return count, err
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
 func failAbandonedSourcePreparations(ctx context.Context, tx *gorm.DB, limit int) (int, error) {

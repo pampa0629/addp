@@ -252,7 +252,7 @@ test('authorization actions share one row and resource tree precisely filters cu
   await page.goto('/engines/2?tab=data-authorization')
   const toolbar = page.getByTestId('authorization-workspace-toolbar')
   await expect.poll(async () => {
-    const positions = await Promise.all(['新增授权', '当前授权', '全部授权记录'].map(name => toolbar.locator('.el-radio-button__inner').filter({ hasText: name }).boundingBox()))
+    const positions = await Promise.all(['新增授权', '当前授权', '全部授权记录', '服务来源授权'].map(name => toolbar.locator('.el-radio-button__inner').filter({ hasText: name }).boundingBox()))
     return Math.max(...positions.map(box => box.y + box.height / 2)) - Math.min(...positions.map(box => box.y + box.height / 2))
   }).toBeLessThan(3)
   await selectAccountFilter(page)
@@ -2114,5 +2114,111 @@ test('table grants distinguish failed scope inspection from an empty result with
   await expect(result).toContainText('未匹配有效')
   const query = new URL(reads.find(url => url.includes('effective_write=true'))).searchParams
   expect(JSON.parse(query.get('catalog_path'))).toEqual(schemaPath)
+  expect(writes).toEqual([])
+})
+
+test('service source grants revoke only the confirmed revision and preserve the other service', async ({ page }) => {
+  const { writes } = await fixture(page, { allowed: [...permissions, 'system.engine_access_grant.revoke', 'service.definition.read', 'meta.catalog.read'] })
+  const revision = '68d7a5a0-32c8-43fc-bb12-2f5aee8e687c'
+  const fingerprint = createHash('sha256').update('2:outdoor.activities').digest('hex')
+  const base = { engine_id: 2, item_id: 53, source_name: 'outdoor.activities', item_fingerprint: fingerprint,
+    service_id: 13, revision, issuer_id: '31', issued_at: '2026-01-01T00:00:00Z', service_type: 'map' }
+  const endpoint = '**/api/v1/system/engines/2/access_grants/service-sources'
+  const requests = []
+  await page.route('**/api/v1/meta/items/by-catalog-path?**', route => {
+    expect(new URL(route.request().url()).searchParams.get('catalog_path')).toBe('outdoor.activities')
+    return route.fulfill({ json: { engine_id: 2, id: 53, fingerprint } })
+  })
+  await page.route(endpoint + '?item_id=53', route => route.fulfill({ json: [
+    base, { ...base, revoked_at: null, reason: null, revoked_by: null, revision: revision.replace('68d7', '78d7'), service_type: 'query' },
+    { ...base, revoked_at: null, reason: null, revoked_by: null, revision: revision.replace('68d7', '88d7'), expires_at: '2026-01-02T00:00:00Z' }
+  ] }))
+  await page.route('**/api/v1/service/management/map/13', route => route.fulfill({ json: { initial_principal: '32' } }))
+  await page.route(endpoint + '/' + revision + '/revoke', route => {
+    requests.push([route.request().method(), route.request().postDataJSON()])
+    Object.assign(base, { revoked_at: '2026-01-02T00:00:00Z', revoked_by: '3', reason: '原版本停用' })
+    return route.fulfill({ status: 204 })
+  })
+  await page.goto('/engines/2?tab=data-authorization')
+  await page.getByTestId('service-source-tab').click()
+  const panel = page.getByTestId('service-sources')
+  await panel.locator('.resource-tree-select__toggle').click()
+  const tree = page.locator('.resource-tree-select__panel')
+  await tree.getByRole('treeitem', { name: 'outdoor', exact: true }).locator('.el-tree-node__expand-icon').first().click()
+  await tree.getByRole('treeitem', { name: 'activities', exact: true }).click()
+  const first = panel.locator('tbody tr').filter({ hasText: revision }).first()
+  await expect(first).toContainText('地图服务')
+  await first.getByText('查看当前负责人').click()
+  await expect(first).toContainText('账号 ID 32')
+  await expect(panel.getByText('已到期')).toBeVisible()
+  await first.getByText('撤销', { exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '撤销来源授权' })
+  await expect(dialog).toContainText(revision)
+  const confirm = dialog.getByRole('button', { name: '撤销来源授权' })
+  await expect(confirm).toBeDisabled()
+  await dialog.locator('textarea').fill(' 原版本停用 ')
+  await confirm.click()
+  await expect(first).toContainText('已撤销')
+  await expect(panel.getByText('已签发', { exact: true })).toHaveCount(1)
+  await expect(panel.locator('tbody tr').filter({ hasText: '查询服务' })).toContainText('已签发')
+  await expect(first).toContainText('原版本停用')
+  await expect(first.getByRole('button', { name: '撤销', exact: true })).toHaveCount(0)
+  expect(requests).toEqual([['POST', { reason: '原版本停用' }]])
+  expect(writes).toEqual([])
+})
+
+test('service source grants ignore stale item responses and require separate revocation permission', async ({ page }) => {
+  await fixture(page)
+  let finish, received
+  const pending = new Promise(resolve => { finish = resolve })
+  const started = new Promise(resolve => { received = resolve })
+  await page.route('**/api/v1/system/engines/2/access_grants/service-sources?**', async route => {
+    const id = Number(new URL(route.request().url()).searchParams.get('item_id'))
+    if (id === 53) { received(); await pending }
+    return route.fulfill({ json: [{ engine_id: 2, item_id: id, service_type: 'map', service_id: id, issuer_id: '31',
+      revision: '68d7a5a0-32c8-43fc-bb12-2f5aee8e687c', issued_at: '2026-01-01T00:00:00Z', source_name: 'table_' + id }] })
+  })
+  await page.goto('/engines/2?tab=data-authorization')
+  await page.getByTestId('service-source-tab').click()
+  const panel = page.getByTestId('service-sources')
+  const item = panel.getByTestId('service-source-item')
+  await item.fill('53'); await item.press('Enter')
+  await started
+  await item.fill('54'); await item.press('Enter')
+  await expect(panel).toContainText('table_54')
+  const done = page.waitForResponse(r => r.url().endsWith('service-sources?item_id=53'))
+  finish()
+  await (await done).finished()
+  await expect(panel).not.toContainText('table_53')
+  await expect(panel.getByRole('button', { name: '撤销', exact: true })).toHaveCount(0)
+})
+
+test('NFS service source grants reject a mismatched workspace identity before listing revisions', async ({ page }) => {
+  const { writes } = await fixture(page, { allowed: [...permissions, 'meta.catalog.read'], sourceType: 'nfs', ftp: 'smwu' })
+  const fingerprint = createHash('sha256').update('2:Models/model.smwu').digest('hex')
+  let match = false
+  const reads = []
+  await page.route('**/api/v1/meta/items/by-catalog-path?**', route => {
+    expect(new URL(route.request().url()).searchParams.get('catalog_path')).toBe('Models/model.smwu')
+    return route.fulfill({ json: { id: 49580, engine_id: 2, fingerprint: match ? fingerprint : 'a'.repeat(64) } })
+  })
+  await page.route('**/api/v1/system/engines/2/access_grants/service-sources?**', route => {
+    reads.push(new URL(route.request().url()).search)
+    return route.fulfill({ json: [] })
+  })
+  await page.goto('/engines/2?tab=data-authorization')
+  await page.getByTestId('service-source-tab').click()
+  const panel = page.getByTestId('service-sources')
+  await expect(panel).toContainText('SMWU 工作空间')
+  await panel.locator('.resource-tree-select__toggle').click()
+  const tree = page.locator('.resource-tree-select__panel')
+  await tree.getByRole('treeitem', { name: 'Models', exact: true }).locator('.el-tree-node__expand-icon').first().click()
+  await tree.getByRole('treeitem', { name: 'model.smwu', exact: true }).click()
+  await expect(panel).toContainText('无法核对所选数据项')
+  expect(reads).toEqual([])
+  match = true
+  await panel.getByRole('button', { name: '查询', exact: true }).click()
+  await expect(panel).toContainText('此数据项没有服务来源授权记录')
+  expect(reads).toEqual(['?item_id=49580'])
   expect(writes).toEqual([])
 })

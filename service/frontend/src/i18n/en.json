@@ -1,5 +1,21 @@
 {
   "service": {
+    "sourceGrant": {
+      "open": "Open data authorization",
+      "revision": "Grant revision",
+      "issued": "Issued",
+      "expired": "Expired",
+      "revoked": "Revoked",
+      "expires": "Expires",
+      "title": "Service source grant",
+      "unbound": "This version has no independent source grant.",
+      "status": "Grant record",
+      "restricted": "No access to grant records",
+      "unknown": "Could not verify the grant record",
+      "loading": "Checking",
+      "untilRevoked": "Until revoked",
+      "hint": "Look up item {id} under Data authorization → Service source grants on the data engine. Revocation blocks reads and reactivation for this version. Source and protection checks still apply on each read."
+    },
     "management": {
       "overview": "Overview",
       "configuration": "Source and configuration",
