@@ -55,11 +55,13 @@ fi
 while IFS= read -r -d '' changed_path; do
   for registered_pattern in "$@"; do
     if [[ "$changed_path" == $registered_pattern ]]; then
-      # Service installs System cmd/server, never the standalone Online test command.
+      # Service builds System cmd/server without the Online command or audit receiver tests.
       # Keep explicit registrations and check every other path in a mixed change.
       if [[ "${ADDP_CI_RELEASE_WORKFLOW_JOB:-}" == service-postgres &&
             "$registered_pattern" == 'system/backend/*' &&
-            "$changed_path" == system/backend/cmd/online-test-fixture/main.go &&
+            ( "$changed_path" == system/backend/cmd/online-test-fixture/main.go ||
+              "$changed_path" == system/backend/internal/auditarchive/receiver_postgres_test.go ||
+              "$changed_path" == system/backend/internal/auditarchive/testdata/start-audit-source.sh ) &&
             ( "$event_name" != push || "$diff_base" == "${ADDP_CI_BEFORE:-}" ) ]]; then
         continue
       fi

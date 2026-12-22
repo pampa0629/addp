@@ -192,6 +192,7 @@ Platform 构建与测试选路分别选择 Go 全仓、模块 T1、Connect、生
 
 必需作业以 `needs.selection.result` 核实选路成功，其他作业按消费的输出和文件选择。`CLI product gate (macOS Keychain)` 实际装包，`System IAM gate (PostgreSQL 15)` 实跑数据库。发布标签等两项完整结果并归档 CLI wheel，仅非发布且明确不适用可跳过。IAM、发布工作流或审计脚本命中安全审计时，失败阻断必需状态。
 
+- **独立审计**　接收器 PostgreSQL 测试、其 `testdata/start-audit-source.sh` 和 `audit_logs` 表说明保留 System 后端选路与审计实库。基线有效的 PR、push 和定时差异不因这三项单独启动 IAM、Cleanup、Common PG、Redis、MySQL、Service PG 或无引用的 System 前端。启动脚本仅供测试，不构成产品镜像输入。直接登记、混合业务输入和强制全量照常验证。
 - **IAM**　仅改 IAM 的 PostgreSQL service 仍验 IAM 实库与工作流安全。若只改该容器选项（可附本规范），Platform 核文档、预检、选路、本地 CI、IAM、Release、T2 登记与安全审计。只有反复重建 Schema 的一次性服务可用上限 2 GiB 的 `tmpfs`。崩溃恢复须独立持久卷，核持久化设置、重启后数据和卷身份。IAM 与原生数据库安装、校验及恢复均受原 30 分钟限制。
 - **跨模块**　按服务、Compose、迁移及门禁脚本选路，Hosted-only 与 Owner 自管按声明隔离。后台排除前端专属路径，跨界经 `ADDP_T2_INPUT_FILES` 回接。IAM 编译并验证 Workbench／Portal 登录授权，Monitor Trace 读取 Console 夹具。System Cleanup PG 登记 Hosted 唯一观察器、支持文件与机器契约，改名同步消费者。Trace、Monitor 数据库与 MinIO 观测不消费 CSV 插件实现和测试，CSV 保留 Go、格式、导入导出和实际实库消费者。
 - **专项来源**　Transfer CDC、Spark/HDFS、Iceberg 分验各自脚本、夹具与权限清单，保留 Spark 分布式消费、对象存储发布及 Iceberg 申请人与审核人。Catalog／Manager 搜索、Neo4j、FalkorDB 各验插件、协议与服务。RustFS 覆盖原生 Provider、持久化、Notebook 和实际后端。数据库与存储各自保留版本、Compose、凭据、卷与清理要求。
