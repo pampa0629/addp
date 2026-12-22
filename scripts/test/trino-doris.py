@@ -1,5 +1,6 @@
 """Local-only Trino Worker experiment. Never targets a registered Doris instance."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from importlib import import_module
 import argparse
 import json
@@ -20,7 +21,7 @@ ACCOUNT = "'reader'@'%'"
 LIMIT_HEAP = """
 set -e
 sed -i 's/-Xmx8192m/-Xmx1024m/g; s/-Xms8192m/-Xms256m/g' /opt/apache-doris/fe/conf/fe.conf
-echo 'mem_limit = 1G' >> /opt/apache-doris/be/conf/be.conf
+printf '\\nmem_limit = 3G\\nmax_sys_mem_available_low_water_mark_bytes = 268435456\\nstorage_page_cache_limit = 128M\\n' >> /opt/apache-doris/be/conf/be.conf
 """
 BOOT = """
 set -e
@@ -158,14 +159,15 @@ class Fixture(trino.Probe):
             raise RuntimeError("stop the worker before maintenance")
         return self.source(statement, user="root", password=self.maintainer)
 
-    def start_source(self, *, snapshot=None):
+    def start_source(self, *, snapshot=None, seed=None):
         certificates(self.directory, self.project)
-        memory = "3200m" if snapshot else "6g"
+        limited = snapshot or seed
+        memory = "4608m" if seed else ("3200m" if limited else "6g")
         run("run", "-d", "--pull=never", "--name", self.project,
             "-v", f"{self.directory}/ca.p12:/tls/ca.p12:ro", "-v", f"{self.directory}/ca.crt:/tls/ca.crt:ro",
             "-v", f"{self.directory}/server.p12:/tls/server.p12:ro", "--label", self.owner,
-            f"--cpus={2 if snapshot else 4}", f"--memory={memory}", f"--memory-swap={memory}", "--network", self.project, "--hostname", "doris",
-            "-e", "BUILD_TYPE=production", "--entrypoint", "bash", DORIS, "-c", (LIMIT_HEAP if snapshot else "") + BOOT)
+            f"--cpus={2 if limited else 4}", f"--memory={memory}", f"--memory-swap={memory}", "--network", self.project, "--hostname", "doris",
+            "-e", "BUILD_TYPE=production", "--entrypoint", "bash", DORIS, "-c", (LIMIT_HEAP if limited else "") + BOOT)
 
         def bootstrap(q):
             return self.source(q, user="root", password="")
@@ -179,8 +181,16 @@ class Fixture(trino.Probe):
                     and float(fields[14].split()[0]) > 0)
 
         self.wait(ready, "single Doris backend with capacity and initial tablets", 180, interval=2)
+        if limited:
+            config = json.loads(run("exec", self.project, "curl", "-fsS", "http://127.0.0.1:8040/api/show_config"))
+            settings = {row[0]: row[2] for row in config}
+            assert settings["mem_limit"] == "3G"
+            assert settings["storage_page_cache_limit"] == "128M"
+            assert settings["max_sys_mem_available_low_water_mark_bytes"] == "268435456"
         bootstrap("CREATE DATABASE business")
-        if snapshot:
+        if seed:
+            seed(bootstrap)
+        elif snapshot:
             seed_snapshot(bootstrap, snapshot)
         else:
             for name, marker in (("customers", 1), ("other", 2)):
@@ -199,6 +209,7 @@ class Fixture(trino.Probe):
         catalog.mkdir()
         (catalog / "dor.properties").write_text(
             f"connector.name=mysql\nconnection-url={self.url.replace('trust.p12', 'trust0.p12')}\n"
+            "mysql.auto-reconnect=false\nmysql.connection-timeout=1s\n"
             f"connection-user=reader\nconnection-password={self.reader}\n")
 
     def check_tls(self):
@@ -240,6 +251,9 @@ class Fixture(trino.Probe):
                           "-X", method, *([] if statement is None else ["-d", statement]), uri, check=False)
         if response.returncode:
             raise OSError("Trino HTTP unavailable")
+        if method == "DELETE":
+            assert not response.stdout
+            return
         return json.loads(response.stdout)
 
     def verify(self, marker=None, error=None):
@@ -411,37 +425,270 @@ def snapshots(worker, candidate):
     start = time.monotonic()
     qid, rows = worker.query(f"SELECT id FROM {route.read_text()}.business.customers LIMIT 1", "JDBC_ERROR")
     assert not rows
-    print(qid, "candidate offline, rejected in", round(time.monotonic() - start, 2), "s", flush=True)
+    elapsed = time.monotonic() - start
+    print(qid, "candidate offline, rejected in", round(elapsed, 2), "s", flush=True)
     publish("dor")
     read(1, "rollback")
+    assert elapsed < 5, f"offline feedback took {elapsed:.2f}s"
+
+
+# Use a paused writer and fixed ranges. Only these synthetic, non-null numeric/hex
+# fields can be passed as raw TSV. This is not a general backup format.
+CHUNK = 262_144
+LARGE = 10 * ROWS
+
+
+def scale_table(sql):
+    ranges = ", ".join(f'PARTITION p{i} VALUES LESS THAN ("{(i + 1) * LARGE // PARTS + 1}")'
+                       for i in range(PARTS))
+    sql(f"""CREATE TABLE business.customers (id BIGINT NOT NULL, rev BIGINT NOT NULL, payload VARCHAR(64) NOT NULL)
+            UNIQUE KEY(id) PARTITION BY RANGE(id) ({ranges})
+            DISTRIBUTED BY HASH(id) BUCKETS 2 PROPERTIES("replication_num"="1","storage_medium"="HDD",
+            "enable_unique_key_merge_on_write"="true")""")
+
+
+def export_chunks(fixture, folder, size):
+    start = time.monotonic()
+    for offset in range(0, size, CHUNK):
+        path = folder / f"{offset}.tsv"
+        lower = offset + int(size == LARGE)
+        query = (f"SELECT id,rev,payload FROM business.customers WHERE id >= {lower} "
+                 f"AND id < {lower + CHUNK} ORDER BY id;")
+        with path.open("wb") as out:
+            subprocess.run(["docker", "exec", "-i", fixture.project, "bash", "-ec",
+                            "read -r MYSQL_PWD; export MYSQL_PWD; exec mysql -h127.0.0.1 -P9030 "
+                            "--ssl-mode=VERIFY_IDENTITY --ssl-ca=/tls/ca.crt --quick -BNr -ureader"],
+                           input=(fixture.reader + "\n" + query + "\n").encode(), stdout=out, check=True, timeout=90)
+    print("exported", size, sum(p.stat().st_size for p in folder.glob("*.tsv")),
+          "bytes", round(time.monotonic() - start, 2), "s", flush=True)
+
+
+def build_versions(source, folders):
+    source.start_source(seed=scale_table)
+    start = time.monotonic()
+    for i in range(LARGE // CHUNK):
+        source.maintenance(f"""INSERT INTO business.customers
+            SELECT number + {i * CHUNK}, 1, sha2(cast(number + {i * CHUNK} as string),256)
+            FROM numbers("number"="{CHUNK}")""")
+        if (i + 1) * CHUNK == ROWS:
+            export_chunks(source, folders[0], ROWS)
+    source.maintenance("DELETE FROM business.customers WHERE id=0")
+    source.maintenance("UPDATE business.customers SET rev=2, payload=repeat('z',64) WHERE id=1")
+    source.maintenance(f"INSERT INTO business.customers VALUES({LARGE},3,repeat('y',64))")
+    assert source.source("SELECT count(*),min(id),max(id),sum(rev) FROM business.customers") == f"{LARGE}\t1\t{LARGE}\t{LARGE + 3}"
+    print("source changes verified", round(time.monotonic() - start, 2), "s", flush=True)
+    export_chunks(source, folders[1], LARGE)
+
+
+def load_chunks(fixture, folder, size):
+    start = time.monotonic()
+    # Send to the local BE only. No external listener, redirects or persisted credentials.
+    for offset in range(0, size, CHUNK):
+        with (folder / f"{offset}.tsv").open("rb") as data:
+            result = subprocess.run(["docker", "exec", "-i", fixture.project, "bash", "-ec",
+                                     """read -r password
+exec curl -fsS --max-time 75 -K /dev/fd/3 -T - -H 'Expect: 100-continue' -H 'strict_mode: true' \
+http://127.0.0.1:8040/api/business/customers/_stream_load 3<<<"user=root:$password" """],
+                                    input=(fixture.maintainer + "\n").encode() + data.read(),
+                                    capture_output=True, check=True, timeout=90)
+        stats = json.loads(result.stdout)
+        assert stats["Status"] == "Success", (offset, stats["Status"], stats.get("Message"))
+        assert stats["NumberLoadedRows"] == stats["NumberTotalRows"] == CHUNK
+        assert stats["NumberFilteredRows"] == stats["NumberUnselectedRows"] == 0
+    print("loaded", size, round(time.monotonic() - start, 2), "s", flush=True)
+
+
+def cgroup(container):
+    data = run("exec", container, "cat", "/sys/fs/cgroup/memory.current",
+               "/sys/fs/cgroup/memory.peak", "/sys/fs/cgroup/memory.events").splitlines()
+    assert "oom_kill 0" in data
+    return dict(current=round(int(data[0]) / 1048576, 1), peak=round(int(data[1]) / 1048576, 1))
+
+
+@contextmanager
+def memory_samples(fixture):
+    # Sample anonymous memory independently of file cache, once per quarter second.
+    with ThreadPoolExecutor(2) as pool:
+        def monitor(container):
+            values = subprocess.run(["docker", "exec", container, "bash", "-ec",
+                         'while [ ! -f /tmp/end-memory ]; do read -r name bytes < /sys/fs/cgroup/memory.stat; '
+                         'test "$name" = anon; echo "$bytes"; sleep 0.25; done'],
+                         capture_output=True, text=True, timeout=600, check=True).stdout
+            samples = list(map(int, values.splitlines()))
+            return dict(anon_peak_mib=round(max(samples) / 1048576, 1), samples=len(samples))
+        pending = {c: pool.submit(monitor, c) for c in (fixture.worker, fixture.project)}
+        try:
+            yield
+        finally:
+            for c in pending:
+                run("exec", c, "touch", "/tmp/end-memory")
+        for c, future in pending.items():
+            print("worker" if c == fixture.worker else "doris", future.result(), flush=True)
+
+
+# Keep each result well below the default Doris workload group limit.
+SCAN_ROWS = 2 * ROWS
+
+
+def scale_scan(fixture, size, label):
+    updated = int(size == LARGE)
+    columns = "count(*), min(id), max(id), sum(id), sum(rev), sum(length(to_utf8(payload)))"
+    if label == "verify":
+        # Check payload and revision for every row independently of the stream loader.
+        columns += f""", count_if(rev <> CASE WHEN id=1 AND {updated}=1 THEN 2 WHEN id={LARGE} THEN 3 ELSE 1 END
+                       OR payload <> CASE WHEN id=1 AND {updated}=1 THEN rpad('z',64,'z')
+                       WHEN id={LARGE} THEN rpad('y',64,'y')
+                       ELSE lower(to_hex(sha256(to_utf8(cast(id AS varchar))))) END)"""
+    queries = []
+    pages = total_ns = 0
+    start = time.monotonic()
+    for offset in range(0, size, SCAN_ROWS):
+        count = min(size - offset, SCAN_ROWS)
+        first = offset + updated
+        last = first + count - 1
+        revisions = count + updated * (int(first == 1) + 2 * int(last == LARGE))
+        expected = [count, first, last, (first + last) * count // 2, revisions, 64 * count]
+        if label == "verify":
+            expected.append(0)
+        qid, rows = fixture.query(f"SELECT {columns} FROM dor.business.customers WHERE id BETWEEN {first} AND {last}")
+        assert rows == [expected], (qid, rows)
+        sample = run("exec", fixture.worker, "cat", f"/tmp/scan-{qid}")
+        positions, batch_pages, batch_first, elapsed = map(int, sample.split())
+        assert positions == count and batch_pages > 1 and 0 < batch_first <= elapsed
+        if not queries:
+            first_ns = batch_first
+        queries.append(qid)
+        pages += batch_pages
+        total_ns += elapsed
+    wall = time.monotonic() - start
+    print(json.dumps(dict(test=label, queries=queries, rows=size, pages=pages, first_ms=round(first_ns / 1e6),
+                          scan_ms=round(total_ns / 1e6), wall_ms=round(wall * 1000),
+                          rows_per_sec=round(size * 1e9 / total_ns),
+                          worker_mib=cgroup(fixture.worker), doris_mib=cgroup(fixture.project))),
+          flush=True)
+
+
+def check_source_reads(fixture, size):
+    # Check actual range pushdown, including the cold verification scan.
+    def scans():
+        lines = run("exec", fixture.project, "grep", "-F", "User=reader|", "/opt/apache-doris/fe/log/fe.audit.log")
+        # Slow queries also emit a [slow_query] copy with the same QueryId.
+        records = [dict(field.split("=", 1) for field in line.split("|") if "=" in field)
+                   for line in lines.splitlines() if " [query] " in line and " FROM `business`.`customers`" in line]
+        return records if len(records) >= 4 * batches else None
+
+    batches = (size + SCAN_ROWS - 1) // SCAN_ROWS
+    records = fixture.wait(scans, "Doris scan audit")
+    assert len(records) == len({r["QueryId"] for r in records}) == 4 * batches
+    for i, record in enumerate(records):
+        count = min(size - (i % batches) * SCAN_ROWS, SCAN_ROWS)
+        assert record["State"] == "EOF" and int(record["ScanRows"]) == int(record["ReturnRows"]) == count
+    peaks = [int(r["peakMemoryBytes"]) for r in records]
+    assert min(peaks) > 0
+    print("Doris scans", len(records), "max query MiB", round(max(peaks) / 1048576, 1), flush=True)
+
+
+def replica(fixture, folder, size):
+    start = time.monotonic()
+    fixture.start_source(seed=scale_table)
+    load_chunks(fixture, folder, size)
+    first = int(size == LARGE)
+    assert fixture.source("SELECT count(*),min(id),max(id) FROM business.customers") == (
+        f"{size}\t{first}\t{first + size - 1}")
+    fixture.seal()
+    approval = fixture.approval()
+    assert len(approval[2].split(",")) == PARTS
+    storage = run("exec", fixture.project, "du", "-sk", "/opt/apache-doris/be/storage/data").split()[0]
+    print("sealed", size, round(time.monotonic() - start, 2), "s", storage, "KiB", flush=True)
+    fixture.start_worker(approval)
+    print("ready", size, "worker MiB", cgroup(fixture.worker),
+          "doris MiB", cgroup(fixture.project), flush=True)
+    with memory_samples(fixture):
+        scale_scan(fixture, size, "verify")
+        for i in range(3):
+            scale_scan(fixture, size, f"repeat_{i + 1}")
+    check_source_reads(fixture, size)
+    if size == LARGE:
+        cancel_read(fixture)
+
+
+def cancel_read(fixture):
+    def sessions():
+        # Doris 2.1 returns CurrentConnected before Id. Prefix with our ID to
+        # preserve the first row's empty leading field when stripping the output.
+        own, *rows = fixture.source("SELECT connection_id(); SHOW PROCESSLIST").splitlines()
+        ids = {row.split("\t")[1] for row in rows}
+        assert own in ids and all(value.isdigit() for value in ids)
+        return ids - {own}
+
+    state = fixture.start(f"SELECT id, rev, payload FROM dor.business.customers WHERE id BETWEEN 1 AND {SCAN_ROWS}")
+    qid = state["id"]
+    for _ in range(30):
+        assert state.get("nextUri") and not state.get("error"), qid
+        if state.get("data"):
+            break
+        state = fixture.http(state["nextUri"])
+    else:
+        raise AssertionError("no scan progress before cancellation")
+    active = sessions() & sessions()
+    assert active, "no persistent Doris session during scan"
+    start = time.monotonic()
+    fixture.http(state["nextUri"], "DELETE")
+    assert fixture.wait(lambda: fixture.coordinator_status(qid), "cancel") == "USER_CANCELED"
+    fixture.wait(lambda: active.isdisjoint(sessions()), "Doris session release", 45)
+    print(qid, "canceled after", len(state["data"]), "rows delivered, released in",
+          round(time.monotonic() - start, 2), "s", flush=True)
+    _, rows = fixture.query("SELECT rev FROM dor.business.customers WHERE id=1")
+    assert rows == [[2]]
+    print("read after cancellation passed", flush=True)
+
+
+@contextmanager
+def managed(path):
+    path.mkdir(exist_ok=True)
+    fixture = Fixture(path)
+    run("network", "create", "--internal", "--label", fixture.owner, fixture.project)
+    try:
+        yield fixture
+    finally:
+        fixture.cleanup()
+
+
+def scale(path):
+    folders = [path / "old", path / "new"]
+    for folder in folders:
+        folder.mkdir()
+    with managed(path / "source") as source:
+        build_versions(source, folders)
+    for size, folder in zip((ROWS, LARGE), folders):
+        (folder / "worker.jar").hardlink_to(path / "worker.jar")
+        with managed(folder) as fixture:
+            replica(fixture, folder, size)
 
 
 def main():
     if not __debug__:
         raise RuntimeError("assertions required")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--snapshots", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--snapshots", action="store_true")
+    modes.add_argument("--scale", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="trino-doris-") as directory:
         path = Path(directory).resolve()
         compile_worker(path)
-        fixture = Fixture(path)
-        run("network", "create", "--internal", "--label", fixture.owner, fixture.project)
-        try:
+        if args.scale:
+            scale(path)
+            return
+        with managed(path) as fixture:
             if args.snapshots:
-                directory = path / "candidate"
-                directory.mkdir()
-                candidate = Fixture(directory)
-                run("network", "create", "--internal", "--label", candidate.owner, candidate.project)
-                try:
-                    snapshots(fixture, candidate)
-                finally:
-                    fixture.stop_worker()
-                    candidate.cleanup()
+                with managed(path / "candidate") as candidate:
+                    try:
+                        snapshots(fixture, candidate)
+                    finally:
+                        fixture.stop_worker()
             else:
                 fixture.test()
-        finally:
-            fixture.cleanup()
 
 
 if __name__ == "__main__":
