@@ -3011,6 +3011,9 @@ class SelectModuleGateTest(unittest.TestCase):
             ("docs/acceptance.md", False),
             ("service/backend/internal/service/map_service.go", True),
             ("system/backend/cmd/online-test-fixture/main.go", False),
+            ("system/backend/internal/auditarchive/receiver_postgres_test.go", False),
+            ("system/backend/internal/auditarchive/testdata/start-audit-source.sh", False),
+            ("system/backend/internal/auditarchive/receiver.go", True),
             ("system/backend/cmd/server/main.go", True),
             ("system/backend/internal/migration/sql/map_publish.up.sql", True),
             ("common/infra/bootstrap/startup.go", True),
@@ -3123,6 +3126,56 @@ class SelectModuleGateTest(unittest.TestCase):
         mixed = self.commit("system/backend/internal/iam/catalog.go") | {"ADDP_CI_RELEASE_SELECTION": "true"}
         self.assertTrue(MODULE.select_module(self.repository, "system", mixed)[0])
         self.assertTrue(MODULE.select_module(self.repository, "common", mixed, t2_gate="common-broad")[0])
+
+    def test_audit_receiver_fixtures_keep_the_archive_and_direct_consumers(self):
+        self.write("system/backend/go.mod", "module github.com/addp/system\n")
+        for gate in ("system-iam-postgres", "system-cleanup", "system-audit-archive",
+                     "common-redis", "common-redis-core", "common-mysql-data-protection"):
+            script = f"scripts/test/{gate}-gate.sh"
+            self.write(script, (SCRIPT.parents[2] / script).read_text())
+        self.base = self.commit_files(self.repository)
+        root = "system/backend/internal/auditarchive/"
+        fixture = root + "testdata/start-audit-source.sh"
+        self.write(fixture)
+        self.write(root + "receiver_postgres_test.go")
+        self.write("system/docs/tables/audit_logs表.md")
+        event = self.commit("scripts/test/system-audit-archive-gate.sh",
+                            (self.repository / "scripts/test/system-audit-archive-gate.sh").read_text() + "\n")
+
+        def selected(env, owner, gate=None):
+            return MODULE.select_module(self.repository, owner, env | {"ADDP_CI_RELEASE_SELECTION": "true"},
+                                        t2_gate=gate, t2_execution_inputs=owner == "common" and bool(gate))[0]
+
+        def check(env):
+            self.assertTrue(selected(env, "system"))
+            self.assertTrue(selected(env, "system", "system-audit-archive"))
+            for gate in ("system-iam-postgres", "system-cleanup"):
+                self.assertFalse(selected(env, "system", gate))
+            for gate in (None, "common-redis", "common-redis-core"):
+                self.assertFalse(selected(env, "common", gate))
+            self.assertEqual([], MODULE.select_mysql_cases(self.repository, env))
+            self.assertFalse(MODULE.select_module(self.repository, "system", env, frontend=True)[0])
+
+        for env in (event, event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base},
+                    event | {"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base}):
+            check(env)
+        for env in ({"ADDP_CI_FORCE": "true"}, {"ADDP_CI_EVENT": "schedule"},
+                    {"ADDP_CI_EVENT": "workflow_dispatch"}):
+            self.assertTrue(selected(env, "system", "system-iam-postgres"))
+            self.assertTrue(MODULE.select_mysql_cases(self.repository, env))
+
+        mixed = self.commit(root + "receiver.go")
+        self.assertTrue(selected(mixed, "system", "system-iam-postgres"))
+        self.assertTrue(selected(mixed, "system", "system-cleanup"))
+        self.assertTrue(selected(mixed, "common", "common-redis"))
+        self.assertTrue(MODULE.select_mysql_cases(self.repository, mixed))
+        self.assertTrue(MODULE.select_module(self.repository, "system", mixed, frontend=True)[0])
+        for runner in ("system-iam-postgres", "common-extra"):
+            self.write(f"scripts/test/{runner}-gate.sh", f"# ADDP_T2_INPUT_FILES={fixture}\n")
+        self.base = self.commit_files(self.repository)
+        direct = self.commit(fixture, "updated")
+        self.assertTrue(selected(direct, "system", "system-iam-postgres"))
+        self.assertTrue(selected(direct, "common"))
 
     def test_release_cleanup_uses_its_registered_inputs_without_selecting_all_system_jobs(self) -> None:
         self.commit("system/backend/go.mod", "module example.com/system\n")

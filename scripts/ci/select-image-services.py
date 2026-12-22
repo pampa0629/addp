@@ -113,6 +113,8 @@ def registered_services(repository: Path) -> list[tuple[str, str]]:
 def test_only_path(repository: Path, path: str) -> bool:
     if re.fullmatch(r"(?:[^/]+/frontend/(?:tests|e2e)|common-frontend/[^/]+/tests|common-python/tests)/.+", path):
         return True
+    if path == "system/backend/internal/auditarchive/testdata/start-audit-source.sh":
+        return True
     if not path.endswith("_test.go"):
         return False
     if path.startswith(("common/", "gateway/", "engines/duckdb/")):

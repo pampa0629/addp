@@ -115,6 +115,7 @@ class SelectImageServicesTest(unittest.TestCase):
             "meta/frontend/tests/table.test.js",
             "common-frontend/basic/tests/authSessionLogout.test.mjs",
             "common-python/tests/test_auth.py",
+            "system/backend/internal/auditarchive/testdata/start-audit-source.sh",
             "common/execution/cleanup_postgres_test.go",
             "meta/backend/internal/service/cleanup_service_test.go",
             "gateway/internal/router/router_test.go",
