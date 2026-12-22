@@ -313,6 +313,8 @@ func (h *IAMOAuthHandler) DecideDeviceAuthorization(c *gin.Context) {
 // @x-addp-auth-mode "public"
 // @Router       /oauth/token [post]
 func (h *IAMOAuthHandler) Token(c *gin.Context) {
+	timing := iamoauth.TokenTimingFrom(c.Request.Context())
+	timing.EndGate(false)
 	clientID := c.Request.FormValue("client_id")
 	grantType := c.Request.FormValue("grant_type")
 	scope := c.Request.FormValue("scope")
@@ -330,7 +332,9 @@ func (h *IAMOAuthHandler) Token(c *gin.Context) {
 		},
 	}))
 	request := c.Request.WithContext(auditContext)
+	start := time.Now()
 	requester, err := h.provider.OAuth2.NewAccessRequest(auditContext, request, iamoauth.NewIAMSession())
+	timing.AccessRequest(start, err)
 	if err != nil {
 		markCommittedTransactionAudit(c, auditContext)
 		if !middleware.OAuthSecurityAuditWasPersisted(c) {
@@ -364,7 +368,9 @@ func (h *IAMOAuthHandler) Token(c *gin.Context) {
 			return
 		}
 	}
+	start = time.Now()
 	response, err := h.provider.OAuth2.NewAccessResponse(responseContext, requester)
+	timing.AccessResponse(start, err)
 	if err != nil {
 		if serviceCredentialTransaction {
 			_ = h.provider.Storage.Rollback(responseContext)

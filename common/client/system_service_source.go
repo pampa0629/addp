@@ -8,15 +8,18 @@ import (
 	"github.com/addp/common/engine/plugin"
 )
 
-// ServiceSource identifies one frozen output and exactly one managed native table.
+// ServiceSource identifies one frozen output and its managed table or workspace.
 // Revision is assigned by Service and is not a bearer capability.
 type ServiceSource struct {
-	Revision       string                   `json:"revision"`
-	ServiceType    string                   `json:"service_type"`
-	ServiceID      uint                     `json:"service_id"`
-	ItemID         uint                     `json:"item_id"`
-	Target         plugin.EngineCatalogPath `json:"target"`
-	DefinitionHash string                   `json:"definition_hash"`
+	Revision        string                   `json:"revision"`
+	ServiceType     string                   `json:"service_type"`
+	ServiceID       uint                     `json:"service_id"`
+	ItemID          uint                     `json:"item_id"`
+	Target          plugin.EngineCatalogPath `json:"target"`
+	WorkspaceSHA256 string                   `json:"workspace_sha256,omitempty"`
+	// Dependencies is the sorted set of UDB DataItems for a SMWU target.
+	Dependencies   []plugin.EngineCatalogPath `json:"dependencies,omitempty"`
+	DefinitionHash string                     `json:"definition_hash"`
 }
 
 type ServiceSourcePublication struct {

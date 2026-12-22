@@ -8,7 +8,7 @@
 
 | 日期 | 使用范围 | 精确版本 | 结论 |
 | --- | --- | --- | --- |
-| 2026-12-22 | Server 源码与 DocReader | [v0.9.1](https://github.com/Tencent/WeKnora/releases/tag/v0.9.1) · [71c32af9273482e0dad013d0e3bea2f4d719516c](https://github.com/Tencent/WeKnora/tree/71c32af9273482e0dad013d0e3bea2f4d719516c) · ADDP 修订 1 | 同一归档，沿用上游 go.mod、go.sum 和 docreader/uv.lock。仅编译相关包，未构建完整 Server。 |
+| 2026-12-22 | Server 源码与 DocReader | [v0.9.1](https://github.com/Tencent/WeKnora/releases/tag/v0.9.1) · [71c32af9273482e0dad013d0e3bea2f4d719516c](https://github.com/Tencent/WeKnora/tree/71c32af9273482e0dad013d0e3bea2f4d719516c) · ADDP 修订 2 | 同一归档，沿用上游 go.mod、go.sum 和 docreader/uv.lock。仅编译相关包，未构建完整 Server。 |
 | 2026-12-22 | 官方 Go SDK 对照测试 | `github.com/Tencent/WeKnora/client` · `v0.0.0-20261124065734-71c32af92734` | 同标签版本的 HybridSearchDetailed 丢失 source_locators。 |
 | 2026-12-22 | 官方 Go SDK 候选测试 | [291ca9f57b02317636063ce4cb7bcaf701b6af20](https://github.com/Tencent/WeKnora/commit/291ca9f57b02317636063ce4cb7bcaf701b6af20) · `v0.0.0-20261222033810-291ca9f57b02` | 包含[定位修复](https://github.com/Tencent/WeKnora/pull/5763)，模拟 HTTP 响应保留页码和坐标。未引入 ADDP 运行依赖。 |
 
@@ -26,6 +26,18 @@
 这个入口没有对象写入、删除、URL 抓取或索引发布接口。只验证小型文本 PDF、DOCX，整份原件会进入内存。拒绝解析器返回的图片附件、未解析的内联图片载荷和音频。未覆盖扫描件、复杂版式、任意大文件或解析器内部临时文件管理。样本能定位不代表所有分块都有坐标。
 
 如果上游提供等效的只读来源接口，可保留独立回归样本、移除本地实现。替换前需验证无原件写入、解绑不删原件、授权与版本检查、分块及引用定位均满足接入计划。
+
+## 修订 2 的增量
+
+2026-12-22 仍使用相同的 v0.9.1 归档。重新比对 6,441 个上游普通文件，内容均未修改。修订 1 的两个文件及摘要保持不变。当前总计新增 3 个文件。
+
+| 位置 | 改动与用途 | 升级复验与移除条件 |
+| --- | --- | --- |
+| [internal/addpsource/pilot_test.go](overlay/internal/addpsource/pilot_test.go) | 唯一新增的上游侧文件。通过私有 Unix socket 向测试进程要求复核、读取合成 PDF，调用原 Parse，并传回带定位的分块。仅在 go test 中编译。 | 检查来源回调、摘要拒绝、分块的 JSON 字段和定位。正式内部解析接口可提供同等能力时，移除此适配并让双用户测试直连该接口。 |
+| [verify_reader.py](verify_reader.py) | ADDP 侧复用同一临时 DocReader 及 PDF 生成器。增加仅供原型使用的启动方式。 | 单独验证 PDF 和 DOCX，再跑[双用户场景](../pilot/README.md)。 |
+| [Knowledge 原型](../pilot/) | 在 ADDP 侧保存关联和索引生效状态，调用共享 Inference 客户端、查询与清理 Meilisearch。 | 不向 WeKnora 注入数据库、对象存储凭据或用户授权。升级依赖与复验条件见原型记录。 |
+
+修订 2 未修改上游 Go SDK、Server 路由、DocReader 服务实现、依赖或迁移。临时测试通道不用于产品通信。
 
 ## 重建与复验
 
@@ -46,7 +58,7 @@ docreader/.venv/bin/python "$kit/verify_reader.py"
 go test -mod=readonly -count=1 ./internal/sourceloc ./internal/infrastructure/chunker
 ```
 
-2026-12-22 macOS arm64，Go 1.26.11、Python 3.12.7。离线 5 项通过，覆盖重建与已有目录、上游同名冲突、提交不符、损坏归档、未登记差异。按上述 URL 二次下载的归档逐字节一致。比对重建目录与归档，6,441 个上游普通文件内容不变，新增 2 个登记文件。定制包及上述两个上游包通过。真实 gRPC ReadStream 在随机回环端口解析合成 PDF 和中文 DOCX，分别验证第 1 页边框、结构对齐后的第 1 段。单跑定制包会跳过 DocReader，用 verify_reader.py 复验时须看到两个格式均 PASS。原件与授权为替身。平台通用测试不执行这组需上游源码的专项。
+修订 1 的原始记录（2026-12-22 macOS arm64，Go 1.26.11、Python 3.12.7）。离线 5 项通过，覆盖重建与已有目录、上游同名冲突、提交不符、损坏归档、未登记差异。按上述 URL 二次下载的归档逐字节一致。比对重建目录与归档，6,441 个上游普通文件内容不变，新增 2 个登记文件。定制包及上述两个上游包通过。真实 gRPC ReadStream 在随机回环端口解析合成 PDF 和中文 DOCX，分别验证第 1 页边框、结构对齐后的第 1 段。单跑定制包会跳过 DocReader，用 verify_reader.py 复验时须看到两个格式均 PASS。原件与授权为替身。平台通用测试不执行这组需上游源码的专项。
 
 ## 后续升级
 

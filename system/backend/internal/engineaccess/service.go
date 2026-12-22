@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/nfs"
 	"github.com/addp/common/production"
 	authorization "github.com/addp/system/internal/authorization"
 	"github.com/addp/system/internal/iam"
@@ -58,6 +60,7 @@ type Service struct {
 	productionRegistry       *production.Registry
 	productionIdentification ProductionIdentificationReader
 	metaScanFacts            MetaScanFactsReader
+	workspaceRevision        func(context.Context, plugin.ConnectionInfo, plugin.EngineCatalogPath, string, bool) (string, error)
 	executionEngineSnapshot  func(*models.Engine) (*models.Engine, error)
 }
 
@@ -69,7 +72,7 @@ func (s *Service) WithExecutionEngineSnapshot(decode func(*models.Engine) (*mode
 }
 
 func NewService(repository *Repository, catalogEligible func(*models.Engine) bool) *Service {
-	return &Service{repository: repository, catalogEligible: catalogEligible}
+	return &Service{repository: repository, catalogEligible: catalogEligible, workspaceRevision: nfs.VerifiedFileRevision}
 }
 func (s *Service) List(ctx context.Context, tenantID, engineID int64, page, size int) ([]View, int64, error) {
 	if tenantID <= 0 || engineID <= 0 || page <= 0 || size <= 0 || size > 100 {

@@ -9,12 +9,17 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/addp/common/logger"
+	"github.com/addp/common/middleware/logging"
 	requestidmiddleware "github.com/addp/common/middleware/requestid"
 	"github.com/addp/system/internal/iam"
+	iamoauth "github.com/addp/system/internal/iam/oauth"
 	"github.com/gin-gonic/gin"
 )
+
+const tokenFailureAuditAttemptedKey = "system.oauth.token.failure_audit_attempted"
 
 type IAMOAuthAuditWriter interface {
 	Write(context.Context, iam.AuditEvent) error
@@ -37,7 +42,18 @@ func NewIAMOAuthFailureAuditMiddleware(writer IAMOAuthAuditWriter) (gin.HandlerF
 			return
 		}
 		facts := captureIAMOAuthAuditFacts(c)
+		var timing *iamoauth.TokenTiming
+		if c.Request.Method == http.MethodPost && c.FullPath() == "/api/v1/system/oauth/token" {
+			ctx, t := iamoauth.ObserveToken(c.Request.Context())
+			timing = t
+			c.Request = c.Request.WithContext(ctx)
+			defer func() {
+				logging.SetCompletionDiagnostics(c, t.Diagnostics(ctx, OAuthSecurityAuditWasPersisted(c)))
+			}()
+			timing.StartGate()
+		}
 		c.Next()
+		timing.EndGate(true)
 		if OAuthSecurityAuditWasPersisted(c) {
 			return
 		}
@@ -62,7 +78,21 @@ func NewIAMOAuthFailureAuditMiddleware(writer IAMOAuthAuditWriter) (gin.HandlerF
 			EntityID:   audit.Event,
 			Details:    iamOAuthAuditDetails(audit),
 		}
-		if err := writer.Write(c.Request.Context(), event); err != nil {
+		ctx := c.Request.Context()
+		if timing != nil {
+			// The handler has already completed. Only the failure audit may
+			// outlive cancellation, never issuance, authorization or commit.
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			defer timing.FailureAudit(time.Now())
+			c.Set(tokenFailureAuditAttemptedKey, true)
+		}
+		if err := writer.Write(ctx, event); err != nil {
+			if timing != nil {
+				logger.L().Error("写入 IAM OAuth 失败审计失败", "event", event.EventName, "request_id", requestidmiddleware.FromGinContext(c))
+				return
+			}
 			logger.L().Error("写入 IAM OAuth 失败审计失败", "event", event.EventName, "error", err)
 			return
 		}

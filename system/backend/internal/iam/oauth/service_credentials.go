@@ -21,17 +21,22 @@ func (s *Storage) ServiceCredentialResponseLifespan(ctx context.Context, request
 		!requester.GetGrantTypes().ExactOne(string(fosite.GrantTypeClientCredentials)) {
 		return 0, fosite.ErrInvalidRequest
 	}
+	start := time.Now()
 	var now time.Time
 	db := s.dbFromContext(ctx)
 	clock := "clock_timestamp()"
 	if db.Dialector.Name() == "mysql" {
 		clock = "CURRENT_TIMESTAMP(6)"
 	}
-	if err := db.Raw("SELECT " + clock).Scan(&now).Error; err != nil {
+	err := db.Raw("SELECT " + clock).Scan(&now).Error
+	if err != nil {
+		TokenTimingFrom(ctx).record("lifespan_clock", start, true)
 		return 0, fosite.ErrTemporarilyUnavailable
 	}
 	remaining := requester.GetSession().GetExpiresAt(fosite.AccessToken).Sub(now)
-	if remaining < time.Second || remaining > serviceAccessTokenLifespan {
+	invalid := remaining < time.Second || remaining > serviceAccessTokenLifespan
+	TokenTimingFrom(ctx).record("lifespan_clock", start, invalid)
+	if invalid {
 		return 0, fosite.ErrTemporarilyUnavailable
 	}
 	return remaining, nil
@@ -69,7 +74,10 @@ func (s *Storage) PopulateServiceCredentialSession(
 	if !ok || client.servicePrincipalID == nil || *client.servicePrincipalID <= 0 {
 		return fosite.ErrInvalidGrant
 	}
-	if _, err := iam.NewRepository(db).LockPrincipal(ctx, *client.servicePrincipalID); err != nil {
+	start := time.Now()
+	_, err := iam.NewRepository(db).LockPrincipal(ctx, *client.servicePrincipalID)
+	TokenTimingFrom(ctx).record("principal_lock", start, err != nil)
+	if err != nil {
 		return repositoryErrorToFosite(err)
 	}
 	issuedAt := issuanceTimeExpression(db)
@@ -82,6 +90,7 @@ func (s *Storage) PopulateServiceCredentialSession(
 		serviceGrant = "oauth_client.grant_types = JSON_ARRAY('client_credentials')"
 		serviceRole = `JSON_CONTAINS(role.allowed_principal_types, '"service_principal"')`
 	}
+	start = time.Now()
 	switch {
 	case contextTypeValue == "" && tenantIDValue != "":
 		tenantID, err := strconv.ParseInt(tenantIDValue, 10, 64)
@@ -148,7 +157,9 @@ func (s *Storage) PopulateServiceCredentialSession(
 	default:
 		return fosite.ErrInvalidRequest
 	}
-	if result.Error != nil || result.RowsAffected != 1 || row.PrincipalID != *client.servicePrincipalID {
+	denied := result.Error != nil || result.RowsAffected != 1 || row.PrincipalID != *client.servicePrincipalID
+	TokenTimingFrom(ctx).record("service_eligibility", start, denied)
+	if denied {
 		return fosite.ErrInvalidGrant
 	}
 
