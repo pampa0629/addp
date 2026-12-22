@@ -126,6 +126,42 @@ class ChangedGateTest(unittest.TestCase):
         MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_BEFORE": "0" * 40})
         self.assertIn("platform_checks=full", output.read_text())
 
+    def test_platform_ownership_checks_run_first_without_changing_product_inputs(self):
+        current = (SCRIPT.parents[2] / "Makefile").read_text()
+        header = "test-platform-checks:\n"
+        guards = "\t@$(MAKE) test-execution-fixtures\n\t@$(MAKE) test-projection-store-ownership\n"
+        self.assertIn(header + guards, current)
+        self.assertEqual(current.count(guards), 1)
+        later = "\t@$(MAKE) test-authorization\n"
+        old = current.replace(header + guards, header).replace(later, guards + later, 1)
+        base = self.commit_makefile(old)
+        head = self.commit_makefile(current)
+        self.assertEqual({"test-platform-checks"}, MODULE.scoped_make_changes(self.repository, base, head))
+        output = self.repository / ".git" / "scope"
+        inputs = ["Makefile", "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py"]
+        def targets(event, files, revision):
+            output.write_text("")
+            with patch.object(MODULE, "changed_files_between", return_value=files):
+                MODULE.select_platform_scope(self.repository, {
+                    "ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base, "ADDP_CI_HEAD": revision,
+                    "ADDP_CI_EVENT": event, "GITHUB_OUTPUT": str(output), "GITHUB_REF": "refs/pull/1/head",
+                })
+            fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual("full", fields["platform_checks"])
+            return set(fields.get("online_targets", "").split())
+
+        for event in ("pull_request", "push"):
+            self.assertEqual({"test-online-registration-unit", "test-online-dispatcher-unit",
+                              "test-redis-core-online-runner", "test-notebook-storage-online-runner",
+                              "test-workflow-runtime-health-online-runner"}, targets(event, inputs, head))
+            self.assertFalse(targets(event, inputs + ["system/backend/main.go"], head))
+        altered = current.replace("$${PLATFORM_ONLINE_TARGETS:-test-online-runner}", "test-online-runner")
+        self.assertFalse(targets("pull_request", inputs, self.commit_makefile(altered)))
+        for extra in (current.replace("ADDP_PLATFORM_PREPARED", "OTHER_FLAG"),
+                      current + "SHELL := /bin/false\n", current.replace(guards, ""),
+                      current.replace(guards, guards * 2), current + header + "\t@true\n"):
+            self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(extra)))
+
     def test_platform_recipes_follow_consuming_targets(self):
         before = (self.repository / "Makefile").read_text() + (
             "test-platform-checks:\n\t@$(MAKE) test-dev-lifecycle test-online-runner -j1\n"
@@ -869,6 +905,8 @@ class ChangedGateTest(unittest.TestCase):
         ]
         for suite, expected in (("module-test", frontend), ("change-test", frontend), ("selector-tests", frontend),
                                 ("frontend-registration", frontend),
+                                ("iam-service", ["make test-local-ci-runner test-system-iam-runner test-release-runner "
+                                                 "test-t2-ci-registration test-workflow-security"]),
                                 ("module-source", shared + ["python3 scripts/ci/check-t2-ci-registration.py --repository ."]),
                                 ("change-source", shared + owners),
                                 ("online", ["make test-frontend-ci-registration test-online-registration-unit"]),
@@ -983,6 +1021,36 @@ class ChangedGateTest(unittest.TestCase):
                     self.assertEqual(fields["platform_checks"], "full")
                     expected = skip and event in ("pull_request", "push")
                     self.assertEqual(fields.get("format_docs"), "unaffected" if expected else None)
+
+    def test_only_iam_postgres_service_options_use_release_checks(self):
+        path = ".github/workflows/release-and-t2-gates.yml"
+        target = self.repository / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        source = (SCRIPT.parents[2] / path).read_text()
+
+        def commit(content):
+            target.write_text(content)
+            subprocess.run(["git", "add", path], cwd=self.repository, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                            "commit", "-qm", "workflow"], cwd=self.repository, check=True)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+
+        base = commit(source)
+        output = self.repository / ".git" / "scope"
+        options = source.replace("--tmpfs /var/lib/postgresql/data:rw,size=2g", "--tmpfs /var/lib/postgresql/data:rw,size=1g")
+        self.assertNotEqual(source, options)
+        for content, expected in ((options, "selector"),
+                                  (options.replace("make test-system-iam-postgres", "make test-system-iam-postgres -n"), "full"),
+                                  (options.replace("timeout-minutes: 30", "timeout-minutes: 31"), "full")):
+            head = commit(content)
+            for event in ("pull_request", "push"):
+                output.write_text("")
+                MODULE.select_platform_scope(self.repository, dict(
+                    ADDP_CI_EVENT=event, ADDP_CI_BEFORE=base, ADDP_CI_PR_BASE=base, ADDP_CI_HEAD=head,
+                    GITHUB_OUTPUT=str(output)))
+                fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(fields["platform_checks"], expected)
+                self.assertEqual(fields.get("selector_suite"), "iam-service" if expected == "selector" else None)
 
     def test_format_documentation_keeps_workflow_setup_changes(self):
         path = ".github/workflows/platform-ci.yml"
@@ -1271,6 +1339,7 @@ class ChangedGateTest(unittest.TestCase):
              owners | {"test-manager-online-runner", "test-tidb-online-runner"}),
             (tables + ["scripts/test/manager-avro-online.py"], set()),
             (tables + ["manager/backend/main.go"], set()),
+            (build + ["scripts/ci/select-image-services.py", "scripts/ci/select-image-services_test.py"], owners),
             (build, owners), (build + ["scripts/test/redis-core-http-online_test.py"], owners),
             (build + ["scripts/ci/select-module-gate.py", "scripts/ci/select-module-gate_test.py",
                       "scripts/test/platform_test_scope.py"], owners),

@@ -1653,6 +1653,8 @@ test-platform-preflight:
 
 # Run lifecycle and Online checks in one Make invocation so shared prerequisites run once.
 test-platform-checks:
+	@$(MAKE) test-execution-fixtures
+	@$(MAKE) test-projection-store-ownership
 	@$(MAKE) test-common-frontend
 	@[ "$${PLATFORM_FORMAT_DOCS:-}" = unaffected ] || $(MAKE) test-format-documentation
 	@$(MAKE) test-infra-minio-cache
@@ -1688,8 +1690,6 @@ test-platform-checks:
 	@python3 scripts/test/module-gate_test.py
 	@$(MAKE) test-engine-plugin-registration
 	@$(MAKE) test-engine-startup-isolation
-	@$(MAKE) test-execution-fixtures
-	@$(MAKE) test-projection-store-ownership
 	@$(MAKE) test-authorization
 
 .PHONY: test-platform-review

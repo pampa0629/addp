@@ -689,7 +689,7 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
 
         def verified(inputs, targets):
             for job, record, logs, url in selector["same_tree_pr_jobs"](repository, inputs, "platform-ci.yml", targets):
-                if record["job"] == "connect-cdc-authorization" and record.get("gate_outcome") != "success":
+                if record["job"] in {"connect-cdc-authorization", "platform-consistency"} and record.get("gate_outcome") != "success":
                     continue
                 if (record.get("workflow") == workflow["name"] and record.get("failure_stage") is None
                         and record.get("gate_outcome") in (None, "success")):
@@ -699,6 +699,10 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
         for name, steps, logs, url in verified(evidence, gates):
             if name == "product-build":
                 product = steps, logs, url
+            if name == "platform-consistency" and (
+                    re.findall(r"(?m)^\S+Z   BASE_REF: ([^\r\n]*)\r?$", logs) != [before]
+                    or re.findall(r"(?m)^\S+Z   ADDP_PLATFORM_REVIEW_BASE: ([^\r\n]*)\r?$", logs) != [before]):
+                continue
             for key in verified_platform_outputs(repository, name, steps, logs, services):
                 coverage[key] = url
         if "images" in coverage:
@@ -786,7 +790,7 @@ GO_STEPS = {
 
 def platform_pr_gates(workflow: dict, services: list[str]) -> dict[str, tuple[str, str, set[str]]]:
     gates = {}
-    names = [*RUNTIME_SUITES, "geopython-workflow-tests", *PYTHON_GATES, "go-tests", "system-go-ci-runner", "develop-go-ci-runner",
+    names = [*RUNTIME_SUITES, "platform-consistency", "geopython-workflow-tests", *PYTHON_GATES, "go-tests", "system-go-ci-runner", "develop-go-ci-runner",
              "transfer-go-ci-runner", "connect-cdc-authorization", "production-owner-registration"]
     if services and image_workflow_inputs(workflow):
         names.append("product-build")
@@ -800,7 +804,16 @@ def platform_pr_gates(workflow: dict, services: list[str]) -> dict[str, tuple[st
         required = {step["name"] for step in steps}
         if len(required) != len(steps):
             continue
-        if name == "geopython-workflow-tests":
+        if name == "platform-consistency":
+            full = "steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'"
+            required = {step["name"] for step in steps if step.get("if") == full}
+            if len(required) != 9 or "Run platform consistency gate" not in required:
+                continue
+            required.update({"Check out repository", "Check whitespace and select platform checks",
+                             "Select image-only CI scope", "Run platform consistency preflight",
+                             "Fetch historical sources for platform checks", "Require the selected platform checks",
+                             "Summarize platform consistency gate"})
+        elif name == "geopython-workflow-tests":
             # Only the scope selector may read the event. The PR and push
             # receive different base fields but must compare the same parents.
             if len(steps) != 11:
@@ -957,6 +970,18 @@ def verified_platform_outputs(repository: Path, name: str, steps: list[dict], lo
         versions = re.findall(r"(?m)^toolchain go(\d+\.\d+\.\d+)$", go_mod)
     if len(versions) != 1 or re.findall(r"(?m)^\S+Z go version go(\S+) linux/amd64\r?$", logs) != versions:
         return []
+    if name == "platform-consistency":
+        # A full PR with a narrowed Online plan is not proof of an unrestricted push.
+        fields = {"ADDP_PLATFORM_PREPARED": ["true"],
+                  "PLATFORM_CHECKS": ["full"], "CHECKS": ["full"], "IMAGE_ONLY": ["false", "false"],
+                  "PLATFORM_ONLINE_TARGETS": ["", ""], "PLATFORM_FORMAT_DOCS": [""]}
+        node = (repository / ".node-version").read_text().strip()
+        if (commands == ["check-node-runtime test-node-runtime test-dev-environment", "test-platform-checks"]
+                and re.findall(r"(?m)^\S+Z node: v(\d+)\.\d+\.\d+\r?$", logs) == [node] * 3
+                and all(re.findall(rf"(?m)^\S+Z   {key}: ([^\r\n]*)\r?$", logs) == values
+                        for key, values in fields.items())):
+            return ["platform_consistency"]
+        return []
     if owner:
         node = (repository / ".node-version").read_text().strip()
         if (commands == [f"test-module MODULE={owner} GO_ONLY=1"]
@@ -1037,6 +1062,13 @@ def main() -> int:
         coverage = platform_pr_coverage(
             repository, os.environ, services if image_base and remaining == services else [], image_base,
         )
+        if source := coverage.pop("platform_consistency", None):
+            with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+                print("platform_covered=true", file=output)
+            print(f"Full Platform consistency evidence: {source}", file=sys.stderr)
+            if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+                with Path(summary).open("a") as stream:
+                    print(f"- Full Platform consistency evidence: {source}", file=stream)
         if source := coverage.pop("images", None):
             remaining = []
             print(f"Product images: reused successful same-tree PR job {source}", file=sys.stderr)
