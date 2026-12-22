@@ -36,7 +36,7 @@ def _execute_operator(operator, params):
         if str(schemas.get(name, {}).get('type', '')).lower() != 'geodataframe' or isinstance(value, gpd.GeoDataFrame):
             continue
         input_error = None
-        if operator in ('building_fusion', 'building_supplement', 'building_split', 'building_roof_sections', 'building_elevation_align', 'building_roof_profile', 'building_roof_levels'):
+        if operator in ('building_fusion', 'building_supplement', 'building_split', 'building_roof_sections', 'building_elevation_align', 'building_roof_profile', 'building_roof_levels', 'building_roof_parts'):
             input_error = lambda _message: FusionInputError()
         elif name == 'input_gdf':
             if operator == 'building_regularize':
@@ -104,7 +104,7 @@ def _project(value):
 
 
 def _execute_workflow_operator(operator, params):
-    if operator in ('building_elevation_align', 'building_roof_profile', 'building_roof_levels'):
+    if operator in ('building_elevation_align', 'building_roof_profile', 'building_roof_levels', 'building_roof_parts'):
         if 'input_gdf' not in params:
             raise FusionInputError()
         if not {'dsm', 'dtm'} <= params.keys():

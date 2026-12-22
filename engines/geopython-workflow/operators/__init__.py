@@ -19,6 +19,7 @@ from .geometric_operators import (
 from .building_fusion import building_fusion, OPERATORS as FUSION_OPERATORS
 from .building_split import OPERATORS as SPLIT_OPERATORS
 from .building_elevation_align import OPERATORS as ELEVATION_ALIGN_OPERATORS
+from .building_roof_parts import OPERATORS as ROOF_PART_OPERATORS
 from .building_roofs import OPERATORS as ROOF_OPERATORS
 from .building_roof_sections import OPERATORS as ROOF_SECTION_OPERATORS
 from .building_regularize import building_regularize, OPERATORS as BUILDING_OPERATORS
@@ -74,6 +75,7 @@ for ops_dict in [
     ROOF_SECTION_OPERATORS,
     ELEVATION_ALIGN_OPERATORS,
     ROOF_OPERATORS,
+    ROOF_PART_OPERATORS,
     SPATIAL_OPERATORS,
     PROPERTIES_OPERATORS,
     FORMAT_OPERATORS,

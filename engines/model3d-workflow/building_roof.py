@@ -7,6 +7,7 @@ import math
 import numpy as np
 import shapely as sh
 
+from building_facade import TILES
 from building_texture import _building_frame, building_arrays, MAX_BYTES
 from glb_validation import read_glb, validate_glb_chunks
 from scene_polygons import read_polygons
@@ -122,8 +123,8 @@ def _levels(poly, spec, origin):
         yield part, main, False
 
 
-def _array_xy(value):
-    _require(isinstance(value, list) and len(value) == 4)
+def _array_xy(value, count=4):
+    _require(isinstance(value, list) and len(value) == count)
     for pair in value:
         _require(
             isinstance(pair, list)
@@ -133,7 +134,39 @@ def _array_xy(value):
     return np.array(value, dtype=float)
 
 
-def _mesh(poly, spec, kind, origin, panels, atlas):
+_REVIEW_KINDS = ('wings', 'tiers')
+
+
+def _surfaces(poly, spec, kind, origin):
+    """Validate complete coverage in the same float32 frame as the extruded mesh."""
+    values = spec.get('surfaces')
+    _require(isinstance(values, list) and 2 <= len(values) <= 12)
+    patches = []
+    count = 0
+    for item in values:
+        _require(isinstance(item, list) and len(item) == 2)
+        height = _number(item[0])
+        ring = item[1]
+        _require(0 < height <= 1100 and isinstance(ring, list) and len(ring) >= 3)
+        count += len(ring)
+        _require(count <= 256)
+        xy = (_array_xy(ring, len(ring)) - origin).astype('<f4').astype(float)
+        patch = sh.Polygon(xy)
+        _require(len(set(map(tuple, xy))) == len(xy) and patch.is_valid and patch.area > 1)
+        _require(all(patch.relate_pattern(q, 'F********') for q, _, _ in patches))
+        patches.append((patch, height, False))
+    levels = {z for _, z, _ in patches}
+    _require(sh.union_all([q for q, _, _ in patches]).equals(poly))
+    if kind == 'wings':
+        _require(len(patches) == 2 and len(levels) == 1 and patches[0][0].disjoint(patches[1][0]))
+    else:
+        upper = sh.union_all([q for q, z, _ in patches if z > min(levels)])
+        _require(len(levels) == 3 and upper.geom_type == 'MultiPolygon' and len(upper.geoms) == 2
+                 and upper.geoms[0].disjoint(upper.geoms[1]))
+    return patches
+
+
+def _mesh(poly, spec, kind, origin, panels, atlas, facade):
     points, roof, floor, walls, texture = [], [], [], [], []
     links = defaultdict(list)
 
@@ -152,8 +185,17 @@ def _mesh(poly, spec, kind, origin, panels, atlas):
             links[tuple(sorted([a[0], b[0]]))].append((a, b))
 
     inferred = False
-    if kind == 'levels':
-        for surface, height, expanded in _levels(poly, spec, origin):
+    flat = kind == 'levels' or kind in _REVIEW_KINDS
+    if flat:
+        if kind in _REVIEW_KINDS:
+            surfaces = _surfaces(poly, spec, kind, origin)
+            _require(isinstance(facade, dict))
+            bay = _number(facade.get('bay_width_m'))
+            storey = _number(facade.get('floor_height_m'))
+            _require(1 <= bay <= 12 and 1 <= storey <= 12)
+        else:
+            surfaces = _levels(poly, spec, origin)
+        for surface, height, expanded in surfaces:
             inferred |= expanded
             # Quantize before triangulation. A sliver between an inferred
             # platform edge and a wall can flip winding at GLB precision.
@@ -182,16 +224,18 @@ def _mesh(poly, spec, kind, origin, panels, atlas):
     # reaching the facade never produces a hanging edge.
     levels = sorted({point[1] for point in points})
     _require(len(levels) >= 2 and levels[0] == 0)
-    if kind != 'levels':
+    if not flat:
         levels = [0.0, levels[1] - 0.13]
         _require(levels[1] > 0)
     for segments in links.values():
         _require(len(segments) <= 2)
         (a, h), (b, k) = max(segments, key=lambda pair: pair[0][1])
         _require(0 < h <= 1100 and 0 < k <= 1100)
-        if len(segments) == 2 and kind != 'levels':
+        if len(segments) == 2 and not flat:
             continue
         low = min(edge[0][1] for edge in segments) if len(segments) == 2 else 0.0
+        if low == h:
+            continue
         # Recover the same facade bay coordinates even when a wall is subdivided.
         delta = np.array([a, b])[:, None, :] - starts
         t = (delta * directions).sum(axis=2) / lengths
@@ -211,11 +255,18 @@ def _mesh(poly, spec, kind, origin, panels, atlas):
             ]
             # Keep window courses horizontal below the eaves. Narrow returns,
             # gables and vertical risers retain the existing plain material.
-            if len(segments) == 2 or error[i] > 0.002 or (kind != 'levels' and base > 0):
+            if kind == 'tiers' and len(segments) == 2 and math.dist(a, b) >= bay * .6:
+                # New exposed walls above the connector use the existing building atlas.
+                cols = max(1, round(math.dist(a, b) / bay))
+                rows = max(1, round((h - low) / storey))
+                for point, side in zip(vertices, [0, 1, 1, 0, 1, 0]):
+                    texture.append([cols * side / TILES, rows * (h - point[1]) / (h - low) / TILES])
+                walls.extend(vertices)
+            elif len(segments) == 2 or error[i] > 0.002 or (not flat and base > 0):
                 solid(vertices)
             else:
                 uv = atlas[i]
-                span = h if kind == 'levels' else levels[1]
+                span = h if flat else levels[1]
                 for point, side in zip(vertices, [0, 1, 1, 0, 1, 0]):
                     texture.append(
                         [
@@ -299,6 +350,7 @@ def reconstruct(model, path):
     for image in doc['images']:
         _require(not users[image['bufferView']])
     stats = Counter()
+    review_rows = []
     used = set()
     for i, (feature, shape, node, mesh) in enumerate(zip(features, shapes, doc['nodes'], doc['meshes'])):
         properties = feature.get('properties')
@@ -309,7 +361,7 @@ def reconstruct(model, path):
             and properties['roof_row'] == i == meta.get('feature_index')
         )
         kind = properties.get('roof_kind')
-        _require(kind in ('keep', 'gable', 'arch', 'twin', 'levels'))
+        _require(kind in ('keep', 'gable', 'arch', 'twin', 'levels', *_REVIEW_KINDS))
         stats[kind] += 1
         primitives = mesh['primitives']
         _require(len(primitives) in (2, 3))
@@ -344,8 +396,13 @@ def reconstruct(model, path):
         if kind == 'keep':
             continue
         _require(
-            len(primitives) == 3 and len(shape.geoms) == 1 and not shape.geoms[0].interiors and len(xy) <= 256
+            len(primitives) == 3 and len(shape.geoms) == (2 if kind == 'wings' else 1)
+            and all(not part.interiors for part in shape.geoms) and len(xy) <= 256
         )
+        if kind in _REVIEW_KINDS:
+            _require(properties.get('roof_reason') == 'review_only' and properties.get('parts_reason') == kind)
+            meta['review_only'] = True
+            review_rows.append(i)
         for ids in [{p}, {idx, ri}, {uv}, {wp}, {wu}]:
             _require(all(users[doc['accessors'][j]['bufferView']] == ids for j in ids))
         value = properties.get('roof_spec')
@@ -361,7 +418,8 @@ def reconstruct(model, path):
         atlas = _attribute(doc, binary, wu, 2).reshape(-1, 6, 2)
         _require(0 < len(panels) == len(atlas) <= len(xy))
         points, floor, roof, walls, texture, inferred = _mesh(
-            sh.Polygon(xy), spec, kind, frame['origin_m'], panels, atlas
+            shape if kind in _REVIEW_KINDS else sh.Polygon(xy),
+            spec, kind, frame['origin_m'], panels, atlas, frame['facade']
         )
         original_uv = _attribute(doc, binary, uv, 2)[::2]
         basis = np.c_[xy, np.ones(len(xy))]
@@ -384,4 +442,8 @@ def reconstruct(model, path):
         )
     doc['buffers'][0]['byteLength'] = len(binary)
     frame['roof_reconstruction'] = dict(stats)
-    return doc, bytes(binary), dict(**frame, building_count=count, reconstructed_count=count - stats['keep'])
+    checked = count - stats['keep']
+    return doc, bytes(binary), dict(
+        **frame, building_count=count, reconstructed_count=checked,
+        closed_mesh_count=checked, review_rows=review_rows,
+    )

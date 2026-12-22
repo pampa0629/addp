@@ -25637,6 +25637,11 @@ def _alignment_grids(tmp_path, *, step=.5, nodata=False, raised=True, half_width
     terrain = np.zeros_like(x)
     if nodata:
         terrain[int(8 / step), int(12 / step)] = -9999
+    return _elevation_grid_pair(tmp_path, surface, terrain, step)
+
+
+def _elevation_grid_pair(tmp_path, surface, terrain, step):
+    n = len(surface)
     paths = {}
     for name, pixels in [('dsm', surface), ('dtm', terrain)]:
         path = tmp_path / (name + '.tif')
@@ -25729,3 +25734,76 @@ def test_building_elevation_align_rejects_sparse_high_platform(tmp_path):
         result = building_elevation_align(frame, **_alignment_grids(tmp_path, step=1.))['result']
         assert result.align_after.iloc[0] == 1
         assert result.align_reason.iloc[0] == 'levels' and result.geometry.equals(frame.geometry)
+
+
+def _parts_case(tmp_path, kind, step=.5):
+    n = round(48 / step)
+    y, x = (np.indices((n, n)) + .5) * step
+    zone = (x > 8) & (x < 40) & (y > 16) & (y < 32)
+    tower = zone & ((x < 20) | (x > 28))
+    surface = np.where(tower, 30., 0.)
+    if kind == 'tiers':
+        surface[zone & ~tower] = 19
+        surface[tower & (y < 20)] = 35
+    if kind == 'no_pair':
+        surface[zone] = 30
+    if kind == 'unbalanced':
+        surface[tower & (x > 32)] = 0
+    if kind == 'incomplete':
+        surface[round(22 / step), round(12 / step)] = -9999
+    if kind == 'unstable':
+        surface[zone & ~tower] = 19  # Two connected high zones with no third level.
+    if kind == 'coverage':
+        surface[:] = -9999
+    grids = _elevation_grid_pair(tmp_path, surface, np.zeros_like(surface), step)
+    neighbor = shapely.box(500009, 2500019, 500011, 2500021) if kind == 'neighbor' else shapely.box(
+        500001, 2500002, 500005, 2500005
+    )
+    frame = gpd.GeoDataFrame({'label': ['a', 'b']}, index=[7, 7], crs=32650, geometry=[
+        shapely.box(500006, 2500016, 500042, 2500032), neighbor,
+    ]).rename_geometry('footprint')
+    return frame.assign(roof_row=[0, 1], roof_kind=['keep', 'levels'], roof_spec=['', 'unchanged'],
+                        roof_reason='coverage', roof_points=0, roof_base_mae=None, roof_fit_mae=None), grids
+
+
+@pytest.mark.parametrize('step', [.25, .5, 1.])
+@pytest.mark.parametrize('kind', ['wings', 'tiers'])
+def test_building_roof_parts_can_only_change_review_geometry_and_preserves_parent(tmp_path, kind, step):
+    from workflow_engine import _execute_workflow_operator
+
+    with raster_workspace():
+        frame, grids = _parts_case(tmp_path, kind, step)
+        ports = _execute_workflow_operator('building_roof_parts', dict(input_gdf=frame, **grids))['__ports__']
+        result, review = ports['result'], ports['review']
+        assert result[frame.columns].equals(frame)
+        assert result.parts_reason.iloc[0] == kind
+        assert result.parts_support.iloc[0] == pytest.approx((384 if kind == 'wings' else 512) / 576)
+        assert result.parts_points.iloc[0] == 576 / step**2
+        assert result.parts_fit_mae.iloc[0] < result.parts_base_mae.iloc[0]
+        assert .9 <= result.parts_iou.iloc[0] <= 1
+        assert review.roof_reason.iloc[0] == 'review_only'
+        assert review.geometry.name == 'footprint' and review.crs == frame.crs
+        assert review.roof_row.tolist() == [0, 1] and review.index.tolist() == [7, 7]
+        assert review.roof_kind.tolist() == [kind, 'levels'] and review.roof_spec.iloc[1] == 'unchanged'
+        spec = json.loads(review.roof_spec.iloc[0][3:])
+        assert {z for z, _ in spec['surfaces']} == ({30} if kind == 'wings' else {19, 30, 35})
+        assert shapely.union_all([shapely.Polygon(r) for _, r in spec['surfaces']]).equals(review.geometry.iloc[0])
+        if kind == 'wings':
+            assert review.parts_gap_m.iloc[0] == pytest.approx(8)
+            assert len(review.geometry.iloc[0].geoms) == 2
+        assert not any(col.startswith('parts_') for col in frame)
+
+
+@pytest.mark.parametrize('reason', ['no_pair', 'incomplete', 'unbalanced', 'neighbor', 'unstable', 'coverage'])
+def test_building_roof_parts_rejects_inconclusive_or_conflicting_evidence(tmp_path, reason):
+    from operators.building_roof_parts import building_roof_parts
+
+    with raster_workspace():
+        frame, grids = _parts_case(tmp_path, reason)
+        ports = building_roof_parts(frame, **grids)
+        assert ports['result'].parts_reason.iloc[0] == reason
+        assert ports['review'].equals(ports['result'])
+        for bad in (frame.iloc[::-1], frame.assign(parts_points=0), frame.assign(roof_row=[False, True]),
+                    frame.drop(columns='roof_spec'), frame.assign(roof_kind='tiers')):
+            with pytest.raises(FusionInputError):
+                building_roof_parts(bad, **grids)
