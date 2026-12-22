@@ -57,7 +57,7 @@ Workflow 管触发、选路、Runner、工具链、独占 Service、标准入口
 
 同一租户分开创建行存、列存和行列混存的四分区表，读回建表定义，在节点间执行相同写入、回滚和提交，校验精确小数聚合、排序分页及点查，随后只在本次独占租户执行一次 `ALTER SYSTEM MAJOR FREEZE`。要求新冻结版本高于写入后的基准、已完成版本追平且无错误。合并完成及故障选主后分别读回复核。该用例验证表定义和可见结果，不据此推断实际扫描路径或性能。
 
-全库验收使用同提交、同架构的 `full` 正式发布制品，固定 `ADDP_INFRA_DATABASE_PROVIDER=oceanbase`，在独占环境执行 `ADDP_TEST_OCEANBASE_SYSTEM_HTTP=all-owners make test-platform-oceanbase-cluster`。从 `dist/compose-release/manifest.json` 核对产品提交、选型与不可变镜像 ID。Common 和 System 先执行空库及中断续办，复用这两库，其他 20 库必须为空。按正式入口顺序经 ODP 调用 Go 和 Python 安装命令两次，Agent 和 Copilot 分别用仅有运行凭据的进程验证空库拒启、首次安装后写入、重复安装后读回。两轮均通过 ODP 用运行账号逐库确认版本非零、无 pending，建表须被拒绝（1142）。从三节点比对版本、列、索引、触发器和存储过程，前后无漂移。仅在独占 Agent 库复用原迁移摘要篡改与恢复测试，分别验证启动和安装拒绝错误历史。随后对 11 个模块逐项执行已有的 14 个 TestInstalled 业务用例，使用 ODP 运行身份，拒绝缺失、跳过及失败。结果记入 domain-results.txt，预编译模式按用例名提供对应的 .test 文件。再沿 System/Gateway 实际 HTTP 验收。此模式不代表其余服务已启动，不替代模块业务或全量重启。固定制品需在验收前按正式发布流程准备；容器只使用隔离网络及本地已加载镜像。
+全库验收使用同提交、同架构的 `full` 正式发布制品，固定 `ADDP_INFRA_DATABASE_PROVIDER=oceanbase`，在独占环境执行 `ADDP_TEST_OCEANBASE_SYSTEM_HTTP=all-owners make test-platform-oceanbase-cluster`。从 `dist/compose-release/manifest.json` 核对产品提交、选型与不可变镜像 ID。Common 和 System 先执行空库及中断续办，复用这两库，其他 20 库必须为空。按正式入口顺序经 ODP 调用 Go 和 Python 安装命令两次，Agent 和 Copilot 分别用仅有运行凭据的进程验证空库拒启、首次安装后写入、重复安装后读回。两轮均通过 ODP 用运行账号逐库确认版本非零、无 pending，建表须被拒绝（1142）。从三节点比对版本、列、索引、触发器（含所属表、执行顺序和定义者）和存储过程，前后无漂移。仅在独占 Agent 库复用原迁移摘要篡改与恢复测试，分别验证启动和安装拒绝错误历史。随后对 11 个模块逐项执行已有的 15 个 `TestInstalled` 业务用例，使用 ODP 运行身份，拒绝缺失、跳过及失败。Service 分别核对服务目录和周期任务接管，`TestInstalledPeriodicTakeover` 要求两个实例能看到同一笔受保护读取，持锁连接断开后另一实例从已提交进度接管，旧写入者不能覆盖结果。结果记入 `domain-results.txt`，预编译模式按用例名提供对应的 `.test` 文件。再沿 System/Gateway 实际 HTTP 验收。此模式不代表其余服务已启动，不替代模块业务或全量重启。固定制品需在验收前按正式发布流程准备；容器只使用隔离网络及本地已加载镜像。
 
 `make test-platform-oceanbase-cluster` 使用现有固定 OceanBase CE 4.4.2 LTS 镜像，以 obshell 在同一 Docker 内部网络初始化三区三节点。每个 OBServer 配置 12 GiB 内存上限，每区分配一个 5 GiB 租户单元。各节点均一次性创建，客户端在对应节点内连接回环地址，不发布宿主端口。独占 MySQL 兼容租户验证表分区和全局唯一索引的实际副本、不同节点之间的读写、停止索引日志流主节点后的重新选主及跨节点读回。证据写入输出指定的私有临时目录，清理按本轮资源 ID 和标签核验。本门禁覆盖平台数据库候选能力，产品安装、模块迁移与真实业务流程沿各自入口验收。
 
@@ -97,7 +97,7 @@ System 主体授权锁阶段只安装 `principals` 和主体锁相关 DDL。固�
 
 主体锁通过后，门禁撤销该阶段的账号并重建本轮空 `system` 库。部署账号渲染并安装租户角色撤权所需的前置 DDL，录入独占夹具。`system-iam-tenant-revocation.log` 记录正式撤权 owner 的超权拒绝、降回只读后续办、跨节点撤权与回滚。门禁还要求 OAuth 读取与撤权、OAuth 陈旧授权快照拒绝、租户初始化与管理员保护、成员与主体生命周期四个子例分别通过。
 
-正式数据库安装阶段使用同一 System 安装与版本核验实现，每种模式重新创建本轮空 `system` 库并使用独立的部署与运行账号。`system-installation-clean.log` 保存首装与重复准备。`system-installation-resume.log` 保存 IAM 修订提交因受控错误中断、运行账号拒绝待安装修订、OAuth 种子事务回滚以及续办与重复准备。两种模式核对完成修订及运行账号不能建表。System HTTP 启动和整站业务沿各自验收入口验证。
+正式数据库安装阶段使用同一 System 安装与版本核验实现，每种模式重新创建本轮空 `system` 库并使用独立的部署与运行账号。`system-installation-clean.log` 保存首装与重复准备。`system-installation-resume.log` 保存 IAM 修订提交因受控错误中断、运行账号拒绝待安装修订、OAuth 种子事务回滚以及续办与重复准备。续办时还在源授权修订提交前中断，要求运行账号因该修订未完成而拒绝启动，并从新旧动作约束共存的状态恢复。两种模式核对完成修订、旧约束退役、创建人来源与动作的完整复合唯一索引、写入审批权限未默认绑定角色及运行账号不能建表。System HTTP 启动和整站业务沿各自验收入口验证。
 
 原生物理恢复是显式可选的独占三节点演练，见[备份恢复与搜索迁移](../../../scripts/infra/docs/备份恢复与搜索迁移.md#oceanbase-独占三节点原生恢复演练)。普通 PR 只验证编排、错误拒绝和归属清理。实库必须单列实际产品提交、制品、三节点证据和清理结果。
 

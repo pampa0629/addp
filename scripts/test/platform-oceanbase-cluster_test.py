@@ -163,9 +163,13 @@ runtime_sql() {
     def test_all_owners_use_the_production_order_and_reject_partial_installation(self):
         cases = ENTRY.read_text().split("installed_cases=(", 1)[1].split(")", 1)[0]
         planned = [line.strip().strip("'").split() for line in cases.splitlines() if line.strip()]
-        self.assertEqual(len(planned), 14)
+        self.assertEqual(len(planned), 15)
+        self.assertCountEqual([(pkg, probe) for module, pkg, probe in planned if module == "service"], [
+            ("repository", "TestInstalledServiceCatalog"),
+            ("service", "TestInstalledPeriodicTakeover"),
+        ])
         for module, pkg, probe in planned:
-            files = (ROOT / module / "backend/internal" / pkg).glob("*deployment_test.go")
+            files = (ROOT / module / "backend/internal" / pkg).glob("*_test.go")
             self.assertTrue(any(f"func {probe}(" in source.read_text() for source in files), probe)
         stage = ENTRY.read_text().split("    stage=all-owners\n", 1)[1].split("\n  fi\n\n  stage=system-http", 1)[0]
         stubs = r"""
@@ -176,7 +180,8 @@ label=owned http_user_suffix=@addp_platform#addp_disposable http_sql_port=2883
 sql() {
     case "${6:-}" in
         -e)
-            [[ $7 == *collation_name* && $7 == *sub_part* && $7 == *information_schema.routines* ]] || return 16
+            [[ $7 == *collation_name* && $7 == *sub_part* && $7 == *information_schema.routines* &&
+               $7 == *event_object_table* && $7 == *action_order,definer,action_statement* ]] || return 16
             if [[ $fault == drift && $1 == 2 && $5 == meta && $pass == repeat ]]; then printf 'revision\t1\t0\nchanged\n'; return; fi
             printf 'revision\t1\t0\ncolumn\nindex\n' ;;
         *) if [[ $# == 3 ]]; then cat >>"$work/grants"; elif [[ $fault == occupied ]]; then echo 1; else echo 0; fi ;;
@@ -190,6 +195,10 @@ docker() {
             [[ "$ADDP_DATABASE_RUNTIME_PASSWORD" == "$system_runtime_password" && "$*" != *ADDP_DATABASE_DEPLOY* ]] || return 15
             [[ "$*" == *"ADDP_TEST_$(echo "$module" | tr 'a-z' 'A-Z')_DEPLOYMENT=1"* &&
                "$*" == *"$probe.test:/run/domain-test:ro"* && "$*" == *"-test.run ^$probe$"* ]] || return 15
+            if [[ "$probe" == TestInstalledPeriodicTakeover && "$fault" == missing_takeover ]]; then
+                echo "--- PASS: TestInstalledServiceCatalog (0.51s)"
+                return 0
+            fi
             if [[ "$probe" == TestInstalledTransferApproval ]]; then
                 case "$fault" in
                     skipped) echo "    --- SKIP: $probe/subcase (0.01s)" ;;
@@ -234,13 +243,18 @@ docker() {
             "meta inference workbench manager security orchestrator monitor standard model service asset "
             "catalog graph ontology develop quality transfer agent copilot").split()]
         for fault in ("pass", "missing", "occupied", "pending", "empty", "drift", "command", "read",
-                      "unprepared", "history", "overgrant", "wrong-error", "absent", "skipped", "nonzero"):
+                      "unprepared", "history", "overgrant", "wrong-error", "absent", "skipped", "nonzero",
+                      "missing_takeover"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as work:
                 selected = services[:-1] if fault == "missing" else services
                 (Path(work) / "owner-images.tsv").write_text("".join(f"{s}\tsha256:{i:064x}\n" for i, s in enumerate(selected)))
                 result = subprocess.run(["bash", "-euo", "pipefail", "-c", stubs + stage, "_", ROOT, work, fault],
                                         capture_output=True, text=True, timeout=40)
                 self.assertEqual(result.returncode == 0, fault == "pass", result.stderr)
+                if fault == "missing_takeover":
+                    results = (Path(work) / "domain-results.txt").read_text().splitlines()
+                    self.assertIn("TestInstalledServiceCatalog PASS", results)
+                    self.assertIn("TestInstalledPeriodicTakeover FAIL", results)
                 if fault == "pass":
                     actual = (Path(work) / "domain-results.txt").read_text().splitlines()
                     self.assertEqual(actual, [f"{probe} PASS" for _, _, probe in planned])
