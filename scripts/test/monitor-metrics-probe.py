@@ -1731,20 +1731,30 @@ def diskstats_snapshot():
             for fields in (line.split() for line in text.splitlines())}
 
 
+def cpu_pressure_seconds():
+    text = compose('exec', '-T', 'metrics-source', 'cat', '/proc/pressure/cpu')
+    match = re.search(r'^some .* total=([0-9]+)$', text, re.M)
+    assert match, 'missing CPU PSI some total in the independent kernel view'
+    return int(match[1]) / 1_000_000
+
+
 for namespace in ('pid', 'mnt', 'net'):
     path = '/proc/self/ns/' + namespace
     assert compose('exec', '-T', 'metrics-source', 'readlink', path) != compose(
         'exec', '-T', 'node-exporter', 'readlink', path), 'source shares fixture ' + namespace
 before_disks = diskstats_snapshot()
+before_pressure = cpu_pressure_seconds()
 raw = get(node_base + '/metrics', source_context).decode()
+after_pressure = cpu_pressure_seconds()
 after_disks = diskstats_snapshot()
 collectors = dict(re.findall(r'^node_scrape_collector_success\{collector="([^"]+)"\} (\S+)$', raw, re.M))
-assert set(collectors) == {'cpu', 'meminfo', 'loadavg', 'diskstats', 'stat', 'schedstat', 'uname', 'time'}, collectors
+assert set(collectors) == {'cpu', 'meminfo', 'loadavg', 'diskstats', 'stat', 'pressure', 'uname', 'time'}, collectors
 assert all(value == '1' for value in collectors.values()), collectors
-for field in ('waiting_seconds_total', 'running_seconds_total', 'timeslices_total'):
-    values = re.findall(r'^node_schedstat_' + field + r'\{cpu="([^"]+)"\} (\S+)$', raw, re.M)
-    assert len(dict(values)) == len(values) == engine['NCPU'], (field, values)
-    assert all(math.isfinite(float(value)) and float(value) >= 0 for _, value in values), field
+pressure_metric = 'node_pressure_cpu_waiting_seconds_total'
+pressure_values = re.findall(r'^' + pressure_metric + r' (\S+)$', raw, re.M)
+assert len(pressure_values) == 1, pressure_values
+# The exporter converts microseconds to seconds with two divisions.
+assert before_pressure - 1e-6 <= float(pressure_values[0]) <= after_pressure + 1e-6, pressure_values
 assert not re.search(r'^node_(?:filesystem_|network_|netstat_)', raw, re.M)
 # ProcDiskstats fields: completions, sectors (512 B), elapsed ticks (ms), busy ticks.
 disk_fields = {'node_disk_reads_completed_total': (0, 1), 'node_disk_read_bytes_total': (2, 512),
@@ -1804,10 +1814,9 @@ def limited_samples():
     selector = '{job="addp_nodes",addp_node_id="' + projection[0]['labels']['addp_node_id'] + '"}'
     return (job_is_up('addp_nodes', '1') and len(query('node_memory_MemTotal_bytes' + selector)) == 1
             and bool(query('node_disk_written_bytes_total' + selector))
-            and len(query('node_schedstat_waiting_seconds_total' + selector)) == len(cores)
-            and len(query('node_schedstat_timeslices_total' + selector)) == len(cores)
+            and len(query(pressure_metric + selector)) == 1
             and not query('node_filesystem_size_bytes' + selector))
-eventually(limited_samples, 'limited VM disk and scheduler metrics enter the sole HTTP SD job without filesystem samples')
+eventually(limited_samples, 'limited VM disk and CPU pressure metrics enter the sole HTTP SD job without filesystem samples')
 query_env.update(MONITOR_PROMETHEUS_URL=base, ADDP_METRICS_QUERY_NODE_ID=projection[0]['labels']['addp_node_id'],
                  ADDP_METRICS_QUERY_INSTANCE=node_instance, ADDP_METRICS_QUERY_RESTRICTED_VM='1')
 subprocess.run(['go', 'test', './internal/resourcequery', '-run',
@@ -1822,6 +1831,8 @@ restarted_at = time.time()
 compose('start', 'node-exporter')
 assert port('node-exporter', 9100) == os.environ['ADDP_NODE_METRICS_PUBLISH_PORT'], 'limited source changed its explicit published port'
 eventually(lambda: limited_samples() and
+           bool(query('timestamp(' + pressure_metric + '{job="addp_nodes",addp_node_id="' +
+                      projection[0]['labels']['addp_node_id'] + '"}) >= ' + str(restarted_at))) and
            float(query('timestamp(node_memory_MemTotal_bytes{job="addp_nodes",addp_node_id="' +
                        projection[0]['labels']['addp_node_id'] + '"})')[0]['value'][1]) >= restarted_at and
            all(float(row['value'][1]) >= restarted_at for row in query(
