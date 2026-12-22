@@ -395,50 +395,124 @@ class FakeSourceIssuer:
 
 class FTPConsumerTest(unittest.TestCase):
     def test_ftp_tables_recheck_original_locators_after_withdrawal_and_expiry(self):
-        for fault in ('none', 'expired transfer', 'wrong bytes', 'never expired', 'leaked preview'):
+        for fault in ('none', 'expired transfer', 'wrong bytes', 'never expired', 'leaked preview',
+                      'metadata rows', 'future bytes', 'future transferred', 'root still active'):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as root:
                 client = FakeClient()
+                data = Path(root) / 'data'
+                data.mkdir()
                 (Path(root)/'ftp-samples.json').write_text(json.dumps(client.samples))
-                exact, nodes = unittest.mock.Mock(), unittest.mock.Mock()
+                exact = unittest.mock.Mock()
                 exact.grant.return_value = dict(request_id='exact', boundary_hash='a'*64)
                 exact.cleanup.return_value = dict(grants_revoked=True)
-                nodes.node_grant.side_effect = lambda *a, **kw: dict(request_id='directory',
-                    expires_at=(M.datetime.now(M.timezone.utc)+M.timedelta(seconds=30)).isoformat())
-                nodes.grants = ['directory'] if fault == 'never expired' else []
+                issuer = FakeSourceIssuer({})
+                grants, expired, urls = [], [], []
                 original = client.request
-                urls = []
+                issue = issuer.request
+                transfers = 0
+
+                def authorization(method, path, expected, body=None):
+                    if path.endswith('/auth/context'):
+                        result = issue(method, path, expected)
+                        result.payload['authorization']['role_assignments'][0]['permissions'] = sorted(
+                            M.REGISTRATION.SOURCE_INITIALIZER_PERMISSIONS)
+                        return result
+                    if path.endswith('/access_grants'):
+                        self.assertFalse(issuer.grants)
+                        row = dict(body, engine_id='17', operator_principal_id=issuer.principal,
+                                   approval_mode='independent', revocation=None)
+                        grants.append(row)
+                        issuer.grants[row['request_id']] = row
+                        return SimpleNamespace(payload=row)
+                    if '/access_grants/history?' in path:
+                        return SimpleNamespace(payload=dict(data=expired, total=len(expired)))
+                    return issue(method, path, expected, body)
+
+                def expire(seconds):
+                    row, = issuer.grants.values()
+                    if fault == 'never expired' or fault == 'root still active' and len(grants) == 4:
+                        return
+                    self.assertEqual(row['expiry_mode'], 'at_time')
+                    expired.append(issuer.grants.pop(row['request_id']))
+
+                def scan(consumer, engine, directories, depth, timeout):
+                    if directories == ['examples']:
+                        return 'scan'
+                    self.assertEqual(len(grants), 3)
+                    self.assertIn(grants[2]['request_id'], issuer.grants)
+                    path, = data.glob('engine-*/*.json')
+                    self.assertEqual((directories, depth), ([path.parent.name], 'deep'))
+                    self.assertEqual(json.loads(path.read_bytes()), M.SEED.ROWS)
+                    name = str(path.relative_to(data))
+                    client.items.append(dict(client.items[1], id=999, full_name=name,
+                                             fingerprint=hashlib.sha256(f'17:{name}'.encode()).hexdigest()))
+                    return 'future-scan'
+
                 def request(method, url, statuses, *a, **kw):
+                    nonlocal transfers
                     if '/api/v1/manager/' in url:
                         urls.append((url, statuses))
-                    if statuses == (404,) or statuses == (403,):
+                    future = 'item_id%3D999' in url
+                    if statuses in ((404,), (403,)):
+                        if ((fault == 'expired transfer' and len(expired) == 1 and len(grants) == 1)
+                                or (fault == 'future transferred' and future and len(grants) == 3)):
+                            transfers += 1
                         return SimpleNamespace(payload={'data': {}} if fault == 'leaked preview' else {'error':'hidden'})
+                    if '/preview?' in url and len(grants) == 2:
+                        return SimpleNamespace(payload=dict(preview_type='metadata_only', data=dict(
+                            mode='metadata_only', columns=[], rows=[{}] if fault == 'metadata rows' else [], total=None)))
+                    if '/downloads/file?' in url:
+                        transfers += 1
+                        if future:
+                            raw = next(data.glob('engine-*/*.json')).read_bytes()
+                            return SimpleNamespace(payload=raw[::-1] if fault == 'future bytes' else raw)
                     return original(method, url, statuses, *a, **kw)
+
+                issuer.request = authorization
                 client.request = request
                 client.bad_download = fault == 'wrong bytes'
-                counts = [b'0', b'1']*3 + [b'1', b'1']*3 + [b'1', b'2']*3 + [b'2', b'2']*3
-                if fault == 'expired transfer':
-                    counts[-1] = b'3'
                 with patch.object(M.SUPPORT, 'required_environment', return_value=root), \
-                     patch.object(M.SUPPORT, 'GatewayClient'), patch.object(M, 'scan_scope', return_value='scan'), \
-                     patch.object(M.API, 'wait_manager_read_boundary'), patch.object(M, 'source_read_control'), \
+                     patch.object(M.SUPPORT, 'GatewayClient', return_value=issuer), patch.object(M, 'scan_scope', scan), \
+                     patch.object(M.API, 'wait_manager_read_boundary'), patch.object(M, 'source_read_control') as control, \
                      patch.object(M.REGISTRATION, 'ExactFileMetadataGrants', return_value=exact), \
-                     patch.object(M, 'ModelSourceAuthorization', return_value=nodes), patch.object(M.time, 'sleep'), \
-                     patch.object(M.subprocess, 'check_output', side_effect=counts):
+                     patch.object(M, 'owned_ftp_fixture', return_value=Path(root)), patch.object(M.time, 'sleep', expire), \
+                     patch.object(M.subprocess, 'check_output', side_effect=lambda *a, **kw: str(transfers).encode()):
                     if fault == 'none':
                         result = M.verify_ftp_table_grants(client, 2, 17, 60)
                         self.assertTrue(result['cleanup']['directory_expired_without_revocation'])
-                        self.assertEqual(exact.grant.call_count, 3)
-                        self.assertEqual(len(urls), 24)
+                        self.assertTrue(result['cleanup']['root_expired_without_revocation'])
+                        self.assertEqual(exact.grant.call_count, 4)
+                        self.assertEqual(len(urls), 64)
+                        self.assertEqual(exact.observe.call_count, 32)
                         for i in range(6):
-                            self.assertEqual(len({u for u, _ in urls[i::6]}), 1)
-                            self.assertEqual([s for _, s in urls[i::6]], [(200,), (403 if i%2 else 404,)]*2)
-                        nodes._retire_expired_node_grants.assert_called_once()
+                            self.assertEqual(len({u for u, _ in urls[i:24:6]}), 1)
+                            self.assertEqual([s for _, s in urls[i:24:6]], [(200,), (403 if i%2 else 404,)]*2)
+                        self.assertEqual([row['action'] for row in grants], ['read','metadata_read','read','read'])
+                        self.assertFalse(grants[0]['node_recursive'])
+                        for row in grants[1:]:
+                            self.assertTrue(row['node_recursive'])
+                            self.assertEqual(row['catalog_path']['segments'], [dict(term='root', kind='root', name='')])
+                        self.assertEqual(expired, [grants[0], grants[3]])
+                        self.assertEqual(result['future']['scan'], 'future-scan')
+                        for sample in result['samples'] + [result['future']]:
+                            expected = [200, 200 if sample['format'] == 'csv' else 403, 200, 403]
+                            self.assertEqual([sample[k]['download'] for k in
+                                ('root_read','root_revoked','root_timed','root_expired')], expected)
+                            phases = [key for key in ('exact', 'revoked', 'directory', 'expired', 'root_metadata',
+                                      'root_read', 'root_revoked', 'independent_revoked', 'root_timed', 'root_expired')
+                                      if key in sample]
+                            self.assertEqual([call.args[-1] for call in control.call_args_list if call.args[2] is sample],
+                                             [sample[k]['download'] for k in phases])
+                            self.assertEqual([(call.kwargs['phase'], call.args[1]) for call in exact.observe.call_args_list
+                                              if call.args[0] == M.file_target(17, sample['full_name'])],
+                                             [(k, sample[k]['preview'] == 200) for k in phases])
+                        self.assertEqual(len({u for u, _ in urls if 'item_id%3D999' in u}), 2)
                     else:
                         with self.assertRaises(M.SuiteError):
                             M.verify_ftp_table_grants(client, 2, 17, 60)
-                    exact.cleanup.assert_called_once()
-                    if nodes.node_grant.called:
-                        nodes.cleanup.assert_called_once()
+                    exact.cleanup.assert_called()
+                    self.assertFalse(issuer.grants)
+                    self.assertFalse(list(data.iterdir()))
 
     def test_future_glb_requires_new_bytes_source_events_and_failure_cleanup(self):
         good = (Path(__file__).resolve().parents[2] / 'business/fixtures/manager/addp_online_model_fixture.glb').read_bytes()
