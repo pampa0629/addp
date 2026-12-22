@@ -1515,8 +1515,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             # Test-plan maintenance often includes the isolated tests it owns.
             # Keep the full platform gate and add their original Online owners.
             scope_rules = runpy.run_path(str(Path(__file__).with_name("platform_test_scope.py")))
-            owners = {**scope_rules["ONLINE_OWNERS"],
-                      **dict.fromkeys(scope_rules["MANAGER_TABLE_TESTS"], "test-manager-online-runner")}
+            manager_tests = (*scope_rules["MANAGER_TABLE_TESTS"], "scripts/test/online-manager-nfs-fixture_test.py")
+            owners = {**scope_rules["ONLINE_OWNERS"], **dict.fromkeys(manager_tests, "test-manager-online-runner")}
             if isolated := controls & owners.keys():
                 if not modified_only():
                     return []

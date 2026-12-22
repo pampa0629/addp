@@ -1116,6 +1116,7 @@ class ChangedGateTest(unittest.TestCase):
         group = ("python3", "-m", "unittest", *tables)
         recipe = makefile.split("\ntest-manager-online-runner:", 1)[1].split("\n\n", 1)[0]
         self.assertIn("\t@" + " ".join(group), recipe.splitlines())
+        self.assertIn("scripts/test/online-manager-nfs-fixture_test.py", recipe.split())
         for changed in ([tables[1]], list(tables)):
             plan = scope["plan"](root, changed, "HEAD", "HEAD")
             self.assertEqual(plan[-1], group)
@@ -1217,6 +1218,8 @@ class ChangedGateTest(unittest.TestCase):
                      "test-quality-online-runner"}
         for paths, expected in (
             (tables, owners | {"test-manager-online-runner"}),
+            (tables + ["scripts/test/online-manager-nfs-fixture_test.py"], owners | {"test-manager-online-runner"}),
+            (tables + ["business/scripts/online-manager-nfs-fixture.sh"], set()),
             (tables + ["scripts/test/manager-orc-online_test.py", "scripts/test/tidb-node-read-online_test.py"],
              owners | {"test-manager-online-runner", "test-tidb-online-runner"}),
             (tables + ["scripts/test/manager-avro-online.py"], set()),
