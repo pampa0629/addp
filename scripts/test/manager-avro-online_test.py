@@ -1,4 +1,5 @@
 import base64
+from functools import lru_cache
 import hashlib
 import importlib
 import json
@@ -224,6 +225,14 @@ class AvroSceneTest(unittest.TestCase):
         self.assertEqual(client.assert_body['config']['source']['format'], 'avro')
 
     def test_failures_cannot_pass_and_always_clean_owned_sources_and_tasks(self):
+        # Only the immutable OCF bytes are identical across faults. Keep fresh
+        # metadata, downloads, tasks and cleanup state for each scene. The
+        # independent repeatability and success tests use the real encoders.
+        for name in ('source_bytes', 'nested_source_bytes', 'enum_source_bytes',
+                     'map_source_bytes', 'fixed_source_bytes'):
+            encode = lru_cache(maxsize=len(FIXTURE.CODECS))(getattr(FIXTURE, name))
+            self.enterContext(patch.object(FIXTURE, name, encode))
+
         for failure in ('seed', 'page', 'download', 'transfer', 'physical', 'ticks', 'browser', 'cleanup', 'nested-meta', 'nested-private-facts', 'nested-page', 'nested-transfer', 'nested-reason', 'nested-count', 'nested-browser', 'nested-output', 'runtime-refusal', 'legacy-error', 'missing-count', 'enum-meta', 'enum-page', 'enum-browser', 'enum-output', 'map-meta', 'map-page', 'map-browser', 'map-output', 'fixed-meta', 'fixed-page', 'fixed-browser', 'fixed-bytes', 'fixed-output'):
             with self.subTest(failure=failure):
                 client, actions, report = self.run_scene(failure)

@@ -1041,10 +1041,11 @@ class ChangedGateTest(unittest.TestCase):
         module = "scripts/ci/select-module-gate_test.py"
         manager = "scripts/test/manager-postgres-gate_test.py"
         online = "scripts/test/online-elasticsearch-consumer-fixture_test.py"
+        table = "scripts/test/manager-avro-online_test.py"
         shared = "scripts/test/online-hosted-hdfs-gate_test.py"
         with (self.repository / "Makefile").open("a") as stream:
             stream.write("test-alias-frontend:\n\t@true\ntest-manager-postgres:\n\t@true\n")
-        for path in (module, manager, online, shared):
+        for path in (module, manager, online, shared, table):
             (self.repository / path).parent.mkdir(parents=True, exist_ok=True)
             (self.repository / path).write_text("# baseline\n")
         (self.repository / "scripts/test/manager-postgres-gate.sh").write_text(
@@ -1080,10 +1081,20 @@ class ChangedGateTest(unittest.TestCase):
         self.assertNotIn("make test-platform", plan)
         self.assertNotIn("test-online-runner", plan)
         self.assertNotIn("test-agent-eval", plan)
+        (self.repository / table).write_text("# table failure scenes\n")
+        git("commit", "-qam", "table")
+        for event in ("pull_request", "push"):
+            self.assertEqual(check(event), "test-files")
+        self.assertEqual(check("schedule"), "full")
+        self.assertEqual(check("push", "0" * 40), "full")
         (self.repository / online).write_text("# independent online tests\n")
         git("commit", "-qam", "online")
         self.assertEqual(check(), "test-files")
-        self.assertIn("test-elasticsearch-online-runner", subprocess.check_output(local, text=True))
+        plan = subprocess.check_output(local, text=True)
+        for command in ("test-elasticsearch-online-runner", "test-online-registration-unit",
+                        "test-online-dispatcher-unit", "test-manager-online-syntax", table):
+            self.assertEqual(plan.count(command), 1, plan)
+        self.assertNotIn("test-manager-online-runner", plan)
         (self.repository / shared).write_text("# imported by several suites\n")
         git("commit", "-qam", "shared fixture")
         self.assertEqual(check(), "full")
@@ -1097,6 +1108,22 @@ class ChangedGateTest(unittest.TestCase):
         scope = runpy.run_path(str(SCRIPT.with_name("platform_test_scope.py")))
         root = SCRIPT.parents[2]
         makefile = (root / "Makefile").read_text()
+        tables = scope["MANAGER_TABLE_TESTS"]
+        self.assertEqual(len(tables), 4)
+        for path in tables:
+            self.assertTrue((root / path).is_file(), path)
+            self.assertEqual(makefile.count(path), 1)
+        group = ("python3", "-m", "unittest", *tables)
+        recipe = makefile.split("\ntest-manager-online-runner:", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("\t@" + " ".join(group), recipe.splitlines())
+        for changed in ([tables[1]], list(tables)):
+            plan = scope["plan"](root, changed, "HEAD", "HEAD")
+            self.assertEqual(plan[-1], group)
+            self.assertEqual(plan[-2], ("make", "-j1", "test-manager-online-syntax",
+                                        "test-online-registration-unit", "test-online-dispatcher-unit"))
+            for extra in ("scripts/test/manager-avro-online.py", "business/scripts/online-avro-fixture.py",
+                          "scripts/test/online-table-fixture-support.py", "manager/backend/main.go"):
+                self.assertEqual(scope["plan"](root, [*changed, extra], "HEAD", "HEAD"), [])
         paths = list(scope["ONLINE_OWNERS"])
         for path, target in scope["ONLINE_OWNERS"].items():
             self.assertTrue((root / path).is_file(), path)
@@ -1179,6 +1206,9 @@ class ChangedGateTest(unittest.TestCase):
                           "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
                           "scripts/test/prepare-platform-sources.py"]
         online = shared + ["scripts/ci/check-online-ci-registration.py"]
+        tables = ["scripts/test/platform_test_scope.py", "scripts/test/changed-gate.py",
+                  "scripts/test/changed-gate_test.py", "scripts/test/manager-avro-online_test.py",
+                  "docs/spec/testing/CI与交付规范.md"]
         owners = {"test-online-registration-unit", "test-online-dispatcher-unit", "test-redis-core-online-runner",
                   "test-notebook-storage-online-runner", "test-workflow-runtime-health-online-runner"}
         consumers = {"test-execution-retention-online-runner", "test-execution-events-pagination-runner",
@@ -1186,6 +1216,11 @@ class ChangedGateTest(unittest.TestCase):
                      "test-raster-image-export-online-runner", "test-manager-sgm-local-runner",
                      "test-quality-online-runner"}
         for paths, expected in (
+            (tables, owners | {"test-manager-online-runner"}),
+            (tables + ["scripts/test/manager-orc-online_test.py", "scripts/test/tidb-node-read-online_test.py"],
+             owners | {"test-manager-online-runner", "test-tidb-online-runner"}),
+            (tables + ["scripts/test/manager-avro-online.py"], set()),
+            (tables + ["manager/backend/main.go"], set()),
             (build, owners), (build + ["scripts/test/redis-core-http-online_test.py"], owners),
             (build + ["scripts/ci/select-module-gate.py", "scripts/ci/select-module-gate_test.py",
                       "scripts/test/platform_test_scope.py"], owners),

@@ -1511,6 +1511,17 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             if scoped_make_changes(repository, base, head) != {*extra, "test-raster-contour-fixture-unit"}:
                 return []
             controls.remove("Makefile")
+        elif "scripts/test/platform_test_scope.py" in controls:
+            # Test-plan maintenance often includes the isolated tests it owns.
+            # Keep the full platform gate and add their original Online owners.
+            scope_rules = runpy.run_path(str(Path(__file__).with_name("platform_test_scope.py")))
+            owners = {**scope_rules["ONLINE_OWNERS"],
+                      **dict.fromkeys(scope_rules["MANAGER_TABLE_TESTS"], "test-manager-online-runner")}
+            if isolated := controls & owners.keys():
+                if not modified_only():
+                    return []
+                extra = sorted({owners[path] for path in isolated})
+                controls -= isolated
         if not (controls or extra) or not controls <= {
             ".github/workflows/platform-ci.yml",
             # Review and topology run unconditionally in the full gate.
