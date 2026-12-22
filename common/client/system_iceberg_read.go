@@ -14,6 +14,7 @@ import (
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/httptrace"
+	"github.com/addp/common/jsonmap"
 	"github.com/addp/common/models"
 	"github.com/addp/common/query/plan"
 )
@@ -183,6 +184,8 @@ func (c *SystemServiceClient) icebergReadPost(ctx context.Context, tenant uint, 
 
 // IcebergPageRequest does not accept SQL, catalog configuration, credentials or object paths.
 type IcebergPageRequest struct {
+	// Local response expectation only. The sealed lease selects the operation.
+	ExpectAggregate bool `json:"-"`
 	IcebergReadReference
 	Offset int `json:"offset"`
 	Limit  int `json:"limit"`
@@ -220,11 +223,12 @@ func (f *IcebergFilter) MatchesApplied(groups []IcebergAppliedGroup) bool {
 }
 
 type IcebergPage struct {
-	AppliedGroups []IcebergAppliedGroup     `json:"applied_groups,omitempty"`
-	TableUUID     string                    `json:"table_uuid"`
-	Version       plugin.IcebergReadVersion `json:"version"`
-	Query         plugin.QueryResult        `json:"query"`
-	HasMore       bool                      `json:"has_more"`
+	AppliedMeasures []IcebergAppliedMeasure   `json:"applied_measures,omitempty"`
+	AppliedGroups   []IcebergAppliedGroup     `json:"applied_groups,omitempty"`
+	TableUUID       string                    `json:"table_uuid"`
+	Version         plugin.IcebergReadVersion `json:"version"`
+	Query           plugin.QueryResult        `json:"query"`
+	HasMore         bool                      `json:"has_more"`
 }
 
 // FetchIcebergPage forwards only the short-lived reference to a registered runtime.
@@ -274,12 +278,21 @@ func (c *SystemServiceClient) FetchIcebergPage(ctx context.Context, tenant uint,
 	if err != nil || len(raw) > 16<<20 {
 		return nil, ErrManagerPreviewReadUnavailable
 	}
+	if request.ExpectAggregate {
+		obj, err := jsonmap.DecodeObjectStrict(raw, 16<<20, 32)
+		if err != nil || obj["has_more"] != false || obj["applied_measures"] == nil {
+			return nil, ErrIcebergReadChanged
+		}
+	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	decoder.DisallowUnknownFields()
 	var page IcebergPage
 	if decoder.Decode(&page) != nil || decoder.Decode(new(any)) != io.EOF || page.TableUUID == "" || page.Version.MetadataLocation == "" || len(page.Query.Rows) > request.Limit || len(page.Query.Fields) != len(page.Query.Columns) {
 		return nil, ErrManagerPreviewReadUnavailable
+	}
+	if request.ExpectAggregate != (page.AppliedMeasures != nil) {
+		return nil, ErrIcebergReadChanged
 	}
 	return &page, nil
 }

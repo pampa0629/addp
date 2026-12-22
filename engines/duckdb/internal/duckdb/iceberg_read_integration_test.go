@@ -157,6 +157,40 @@ func TestIcebergSnapshotReads(t *testing.T) {
 	}
 	emptyRead := *read
 	emptyRead.Version = plugin.IcebergReadVersion{MetadataLocation: empty.Metadata, SnapshotID: -1}
+	t.Run("native aggregates", func(t *testing.T) {
+		options := FederatedSessionOptions{MemoryLimit: "256MB", Threads: 2}
+		for key, want := range map[string][]any{
+			"and":   {int64(2), int64(2), int64(9007199254740993), int64(9007199254740994)},
+			"all":   {int64(7), int64(6), int64(9007199254740991), int64(9007199254740996)},
+			"null":  {int64(1), int64(0), nil, nil},
+			"empty": {int64(0), int64(0), nil, nil},
+		} {
+			var agg client.IcebergRuntimeRead
+			raw, err := os.ReadFile(filepath.Join(filepath.Dir(source), "aggregate_"+key+"-lease.json"))
+			if err != nil || json.Unmarshal(raw, &agg) != nil || agg.Aggregate == nil {
+				t.Fatal("invalid aggregate lease")
+			}
+			page, err := ReadIcebergPage(ctx, &agg, 0, 1, options)
+			if err != nil || page.HasMore || page.Version != agg.Version || !agg.Filter.MatchesApplied(page.AppliedGroups) || !agg.Aggregate.MatchesApplied(page.AppliedMeasures) || len(page.Query.Rows) != 1 || !slices.Equal(page.Query.Columns, []string{"n", "observed", "lo", "hi"}) {
+				t.Fatalf("aggregate %s: %v", key, err)
+			}
+			for i, f := range page.Query.Fields {
+				if f.Type != datatype.FieldTypeBigInt || f.Nullable != (i >= 2) || f.Iceberg != nil || page.Query.Rows[0][f.Name] != want[i] {
+					t.Fatalf("aggregate %s field %d: %T %v", key, i, page.Query.Rows[0][f.Name], page.Query.Rows[0][f.Name])
+				}
+			}
+		}
+		for version, want := range map[plugin.IcebergReadVersion]int64{read.Version: 1, emptyRead.Version: 0, {SnapshotID: versions.First, MetadataLocation: versions.FirstMetadata}: 2} {
+			counted := *read
+			counted.Version = version
+			counted.FieldSelection = nil
+			counted.Aggregate = &client.IcebergAggregate{Measures: []client.IcebergMeasure{{Op: "count_rows", Alias: "n"}}}
+			page, err := ReadIcebergPage(ctx, &counted, 0, 1, options)
+			if err != nil || page.Query.Rows[0]["n"] != want {
+				t.Fatalf("snapshot count expected %d, got %v %v", want, page, err)
+			}
+		}
+	})
 	emptyPage, err := ReadIcebergPage(ctx, &emptyRead, 0, 1, FederatedSessionOptions{MemoryLimit: "256MB", Threads: 2})
 	if err != nil || len(emptyPage.Query.Rows) != 0 || emptyPage.HasMore || emptyPage.Version != emptyRead.Version {
 		t.Fatalf("empty table: %v", err)

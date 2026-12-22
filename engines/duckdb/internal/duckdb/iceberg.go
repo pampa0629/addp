@@ -40,7 +40,11 @@ func ReadIcebergPage(ctx context.Context, lease *client.IcebergRuntimeRead, offs
 	if lease == nil || limit < 1 || limit > 2000 || offset < 0 {
 		return nil, errors.New("invalid Iceberg page")
 	}
-	if !datatype.ValidIcebergFields(lease.TableUUID, lease.FieldSelection, lease.ExplicitProjection) {
+	if lease.Aggregate != nil {
+		if offset != 0 || limit != 1 || lease.FieldSelection != nil || lease.ExplicitProjection {
+			return nil, client.ErrIcebergReadChanged
+		}
+	} else if !datatype.ValidIcebergFields(lease.TableUUID, lease.FieldSelection, lease.ExplicitProjection) {
 		return nil, client.ErrIcebergReadChanged
 	}
 	// DuckDB 1.4.5 with one scan thread drops surviving rows when the same
@@ -74,7 +78,14 @@ func ReadIcebergPage(ctx context.Context, lease *client.IcebergRuntimeRead, offs
 	if err != nil {
 		return nil, client.ErrIcebergReadChanged
 	}
-	projection, expected, err := icebergProjection(lease, fields)
+	var projection string
+	var expected []datatype.FieldInfo
+	var measures []client.IcebergAppliedMeasure
+	if lease.Aggregate != nil {
+		projection, expected, measures, err = icebergAggregate(lease, fields)
+	} else {
+		projection, expected, err = icebergProjection(lease, fields)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -85,18 +96,65 @@ func ReadIcebergPage(ctx context.Context, lease *client.IcebergRuntimeRead, offs
 		return nil, err
 	}
 	args := append([]any{location}, params...)
-	result, err := ExecuteQuery(ctx, conn, "SELECT "+projection+" FROM iceberg_scan(?) AS src"+where+" ORDER BY ALL ASC NULLS LAST LIMIT ? OFFSET ?", append(args, limit+1, offset)...)
+	statement := "SELECT " + projection + " FROM iceberg_scan(?) AS src" + where
+	if lease.Aggregate == nil {
+		statement += " ORDER BY ALL ASC NULLS LAST LIMIT ? OFFSET ?"
+		args = append(args, limit+1, offset)
+	}
+	result, err := ExecuteQuery(ctx, conn, statement, args...)
 	if err != nil {
 		return nil, errors.New("could not read the authorized Iceberg snapshot")
 	}
 	if err := bindIcebergFields(result, expected); err != nil {
 		return nil, err
 	}
-	page := &client.IcebergPage{AppliedGroups: applied, TableUUID: lease.TableUUID, Version: lease.Version, HasMore: len(result.Rows) > limit, Query: plugin.QueryResult{Columns: result.Columns, Fields: result.Fields, Rows: result.Rows}}
+	if lease.Aggregate != nil && len(result.Rows) != 1 {
+		return nil, client.ErrIcebergReadChanged
+	}
+	page := &client.IcebergPage{AppliedMeasures: measures, AppliedGroups: applied, TableUUID: lease.TableUUID, Version: lease.Version, HasMore: len(result.Rows) > limit, Query: plugin.QueryResult{Columns: result.Columns, Fields: result.Fields, Rows: result.Rows}}
 	if page.HasMore {
 		page.Query.Rows = page.Query.Rows[:limit]
 	}
 	return page, nil
+}
+
+func icebergAggregate(lease *client.IcebergRuntimeRead, pinned []datatype.FieldInfo) (string, []datatype.FieldInfo, []client.IcebergAppliedMeasure, error) {
+	source, ok := datatype.FreezeIcebergFields(lease.TableUUID, pinned)
+	if !ok {
+		return "", nil, nil, client.ErrIcebergReadChanged
+	}
+	plan, ok := lease.Aggregate.Resolve(lease.TableUUID, source)
+	if !ok {
+		return "", nil, nil, client.ErrIcebergReadChanged
+	}
+	quote := query.ForDialect("duckdb").QuoteIdentifier
+	var columns []string
+	var expected []datatype.FieldInfo
+	var applied []client.IcebergAppliedMeasure
+	for _, m := range plan.Measures {
+		receipt := client.IcebergAppliedMeasure{Alias: m.Alias}
+		var expr string
+		if m.Field == nil {
+			expr, receipt.Op = "COUNT(*)", "count_rows"
+		} else {
+			col := "src." + quote(m.Field.Name)
+			receipt.FieldID = &m.Field.FieldID
+			switch m.Op {
+			case "count_value":
+				expr, receipt.Op = "COUNT("+col+")", "count_value"
+			case "min":
+				expr, receipt.Op = "MIN("+col+")", "min"
+			case "max":
+				expr, receipt.Op = "MAX("+col+")", "max"
+			default:
+				return "", nil, nil, client.ErrIcebergReadChanged
+			}
+		}
+		columns = append(columns, expr+" AS "+quote(m.Alias))
+		expected = append(expected, m.Output())
+		applied = append(applied, receipt)
+	}
+	return strings.Join(columns, ", "), expected, applied, nil
 }
 
 // Bind the identifiers in SQL to the pinned file's native IDs. For historical

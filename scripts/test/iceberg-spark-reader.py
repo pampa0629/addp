@@ -48,6 +48,27 @@ if sys.argv[1:] == ["verify-runtime"]:
                 assert result["query"]["columns"] == ["metric", "site"]
                 assert result["has_more"] == (offset == 0)
                 assert result["query"]["rows"] == expected[2:4][offset:offset + 1]
+        measures = [{"op": "count_rows", "alias": "n"}] + [
+            {"op": op, "alias": alias, "field_id": 4}
+            for op, alias in (("count_value", "observed"), ("min", "lo"), ("max", "hi"))]
+        for key, counts, groups in (
+                ("and", ["2", "2", "9007199254740993", "9007199254740994"], [other, interval]),
+                ("all", ["7", "6", "9007199254740991", "9007199254740996"], None),
+                ("null", ["1", "0", None, None], [{"field_id": 4, "ops": ["is_null"]}]),
+                ("empty", ["0", "0", None, None], [{"field_id": 4, "ops": ["eq"]}])):
+            aggregate = leases["aggregate_" + key]
+            result = snapshot_page(spark, aggregate, 0, 1)
+            assert result["applied_measures"] == measures and result.get("applied_groups") == groups
+            assert not result["has_more"] and result["version"] == lease["version"]
+            query = result["query"]
+            assert query["columns"] == ["n", "observed", "lo", "hi"]
+            assert query["rows"] == [dict(zip(query["columns"], counts))]
+            assert [f["nullable"] for f in query["fields"]] == [False, False, True, True]
+            assert all(f["type"] == "bigint" and "iceberg" not in f for f in query["fields"])
+        for key, count in (("current", "1"), ("first", "2"), ("empty", "0")):
+            counted = dict(leases[key], field_selection=None, aggregate={"measures": measures[:1]})
+            assert snapshot_page(spark, counted, 0, 1)["query"]["rows"] == [{"n": count}]
+        print("Verified Spark native aggregates, snapshot deletes and empty inputs", flush=True)
         filtered = leases["filtered"]
         group, = filtered["filter"]["groups"]
         wrong_field = dict(group["field"], field_id=3)
