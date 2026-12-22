@@ -8,6 +8,8 @@ import (
 
 	commonapi "github.com/addp/common/api"
 	platformmysql "github.com/addp/common/infra/database/mysql"
+	"github.com/addp/common/logger"
+	"github.com/addp/common/middleware/requestid"
 	"github.com/addp/system/internal/iam"
 	"github.com/addp/system/internal/models"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -56,11 +58,52 @@ func (r *Repository) sourceSnapshot(ctx context.Context, readOnly bool, read fun
 	if _, ok := r.db.Statement.ConnPool.(gorm.TxCommitter); ok {
 		return errFulfillmentBinding
 	}
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	pool, _ := r.db.DB()
+	var before sql.DBStats
+	if pool != nil {
+		before = pool.Stats()
+	}
+	var entered, leaving time.Time
+	var readErr error
+	started := time.Now()
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		entered = time.Now()
 		// IAM's nested credential reads share this snapshot. A savepoint has
 		// no rollback work here and OceanBase rejects it in a read-only transaction.
-		return read(NewRepository(tx.Session(&gorm.Session{DisableNestedTransaction: true})))
+		readErr = read(NewRepository(tx.Session(&gorm.Session{DisableNestedTransaction: true})))
+		leaving = time.Now()
+		return readErr
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: readOnly})
+	finished := time.Now()
+	if finished.Sub(started) >= 100*time.Millisecond || err != nil && readErr == nil {
+		// Keep domain denials on the normal path. The final phase may include
+		// driver cleanup; a failed commit does not prove a rollback.
+		result := "commit"
+		switch {
+		case entered.IsZero():
+			result = "begin_error"
+			entered, leaving = finished, finished
+		case readErr != nil:
+			result = "rollback_requested"
+		case err != nil:
+			result = "commit_error"
+		}
+		fields := []any{"event", "engineaccess.source_snapshot", "request_id", requestid.FromContext(ctx),
+			"read_only", readOnly, "result", result, "started_unix_ms", started.UnixMilli(),
+			"elapsed_ms", float64(finished.Sub(started)) / float64(time.Millisecond),
+			"begin_ms", float64(entered.Sub(started)) / float64(time.Millisecond),
+			"body_ms", float64(leaving.Sub(entered)) / float64(time.Millisecond),
+			"finish_ms", float64(finished.Sub(leaving)) / float64(time.Millisecond),
+			"pool_stats_available", pool != nil}
+		if pool != nil {
+			after := pool.Stats()
+			fields = append(fields, "pool_in_use", after.InUse, "pool_max_open", after.MaxOpenConnections,
+				"pool_wait_count_delta", after.WaitCount-before.WaitCount,
+				"pool_wait_duration_delta_ms", float64(after.WaitDuration-before.WaitDuration)/float64(time.Millisecond))
+		}
+		logger.L().InfoContext(ctx, "Source authorization transaction", fields...)
+	}
+	return err
 }
 
 func (r *Repository) wallClockSQL() string {

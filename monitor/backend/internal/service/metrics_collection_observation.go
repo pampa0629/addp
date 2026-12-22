@@ -25,32 +25,38 @@ type CollectionHealthObservation struct {
 
 func (s *ResourceObservationService) CollectionHealth(ctx context.Context, principal string) (CollectionHealthObservation, error) {
 	var result CollectionHealthObservation
+	err := s.readCollection(ctx, principal, func(ctx context.Context, at time.Time, cfg ResourceQueryPolicyResponse) error {
+		health, err := s.collectionHealth.CollectionHealth(ctx, at, cfg.Budget)
+		if err == nil {
+			result = CollectionHealthObservation{MetricsCollectionHealth: health, TargetLimit: s.policy.ExternalTargetLimit(), QueriedAt: at}
+		}
+		return err
+	})
+	return result, err
+}
+
+func (s *ResourceObservationService) readCollection(ctx context.Context, principal string, read func(context.Context, time.Time, ResourceQueryPolicyResponse) error) error {
 	if s == nil || s.collectionHealth == nil || s.policy == nil {
-		return result, metricsdiscovery.ErrUnconfigured
+		return metricsdiscovery.ErrUnconfigured
 	}
 	if !s.enabled {
-		return result, metricsdiscovery.ErrDisabled
+		return metricsdiscovery.ErrDisabled
 	}
 	ctx, cancel := context.WithTimeout(ctx, metricsdiscovery.Timeout)
 	defer cancel()
 	release, err := s.limiter.Acquire(principal, resourcequery.DefaultBudget())
 	if err != nil {
-		return result, err
+		return err
 	}
 	defer release()
 	cfg, err := s.Policy(ctx)
 	if err != nil {
-		return result, err
+		return err
 	}
 	if err := s.limiter.Check(principal, cfg.Budget); err != nil {
-		return result, err
+		return err
 	}
 	ctx, budgetCancel := context.WithTimeout(ctx, time.Duration(cfg.TimeoutSeconds)*time.Second)
 	defer budgetCancel()
-	at := s.now().UTC().Truncate(time.Second)
-	health, err := s.collectionHealth.CollectionHealth(ctx, at, cfg.Budget)
-	if err != nil {
-		return result, err
-	}
-	return CollectionHealthObservation{MetricsCollectionHealth: health, TargetLimit: s.policy.ExternalTargetLimit(), QueriedAt: at}, nil
+	return read(ctx, s.now().UTC().Truncate(time.Second), cfg)
 }

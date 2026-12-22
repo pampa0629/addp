@@ -3,7 +3,7 @@ import { validResourceDimensions } from './nodeResources.js'
 import { isTargetUUID } from './monitoringTargets.js'
 
 export const platformAlertCategories = Object.freeze([
-  'log_pipeline', 'resource', 'http_quality', 'process_resource', 'service_availability', 'credential_expiry'
+  'log_pipeline', 'resource', 'http_quality', 'process_resource', 'service_availability', 'credential_expiry', 'collection_health'
 ])
 
 const alertTimeBound = value => {

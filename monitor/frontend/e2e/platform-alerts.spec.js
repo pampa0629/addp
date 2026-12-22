@@ -609,3 +609,20 @@ test('credential expiry category keeps the HighGo deadline evidence accessible',
   await expect(evidence).toContainText('数据库采样时间')
   await expect(evidence).toContainText('48 小时')
 })
+
+test('collection health keeps the job, timeout signal and recovery window visible', async ({ page }) => {
+  const state = await fixture(page, {
+    path: '/platform-alerts?category=collection_health',
+    entries: [{
+      id: 52, version: 1, category: 'collection_health', subject_kind: 'scrape_job', subject_id: 'addp_nodes',
+      name: '指标抓取持续超时', signal: 'scrape_timeout', severity: 'warning', status: 'open',
+      opened_at: '2026-12-22T07:21:23Z'
+    }]
+  })
+  await expect.poll(() => state.requests.find(r => r.path.endsWith('/alerts'))?.query.category).toBe('collection_health')
+  const row = page.getByTestId('pipeline-incidents').getByRole('row').filter({ hasText: 'addp_nodes' })
+  await expect(row).toContainText('采集健康')
+  await expect(row).toContainText('抓取失败且耗时达到 5 秒')
+  await row.getByRole('button', { name: '触发依据' }).click()
+  await expect(page.getByRole('dialog').getByTestId('resource-alert-evidence')).toContainText('异常持续 90 秒后预警，健康持续 30 秒后恢复')
+})

@@ -1417,6 +1417,11 @@
         "recovery_percent": "容量恢复阈值（%）"
       },
       "signals": {
+        "target_excluded": "已启用来源解析或准入失败",
+        "discovery_failed": "发现请求失败",
+        "target_samples_missing": "缺少新鲜采样",
+        "scrape_timeout": "抓取失败且耗时达到 5 秒",
+        "scrape_failed": "抓取失败且未达到超时判定条件",
         "password_expiry": "瀚高口令到期",
         "observation_missing": "观测器失联",
         "log_api": "日志查询入口不可用",
@@ -1451,12 +1456,14 @@
         "http_quality": "HTTP 接口质量",
         "process_resource": "服务实例资源",
         "service_availability": "服务组失联",
+        "collection_health": "采集健康",
         "credential_expiry": "凭据到期"
       },
       "refresh": "刷新",
       "active": "未恢复",
       "allStatuses": "全部状态",
       "denied": "无权查看平台告警或通知",
+      "collectionWindow": "每 15 秒检查一次。异常持续 90 秒后预警，健康持续 30 秒后恢复。查询中断时保留现有事件。请在资源总览核对发现和采集状态。",
       "credentialExpiry": {
         "expiresAt": "口令到期时间",
         "sampledAt": "数据库采样时间",

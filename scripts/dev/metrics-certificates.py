@@ -507,14 +507,23 @@ def report(root, issues, updated):
     lines = [*issues, *('reload-required ' + name for name in updated)]
     status = '\n'.join(lines) + '\n' if lines else 'ok\n'
     private['atomic'](path, status, 0o600, previous=previous)
-    if not lines or previous == status or sys.platform != 'darwin':
+    if (not lines and previous is None) or previous == status or sys.platform != 'darwin':
         return
     message = '采集证书已更新，请安排重新加载' if updated else '采集证书临近到期或检查失败'
-    if any(line.startswith(('activation-failed','reload-required')) for line in lines):
+    if not lines:
+        message = '本次采集证书检查已恢复正常'
+    elif any(line.startswith(('failed ', 'invalid-source ', 'expired ')) for line in lines):
+        message = '采集证书维护失败，请核对异常来源'
+    elif any(line.startswith(('activation-failed', 'reload-required')) for line in lines):
         message = '采集证书尚未生效，请核对对应来源'
-    subprocess.run(['/usr/bin/osascript', '-e',
-                    f'display notification "{message}，详见 metrics-certificates.status" with title "ADDP 本机监控"'],
-                   timeout=5, check=True, capture_output=True)
+    try:
+        subprocess.run(['/usr/bin/osascript', '-e',
+                        f'display notification "{message}，详见 metrics-certificates.status" with title "ADDP 本机监控"'],
+                       timeout=5, check=True, capture_output=True)
+    except (OSError, subprocess.SubprocessError):
+        # Retain the diagnosis, but do not deduplicate a delivery that failed.
+        private['atomic'](path, 'notification-failed\n' + status, 0o600, previous=status)
+        raise
 
 
 def main():
@@ -541,7 +550,7 @@ def main():
         with private['locked'](root):
             try:
                 issues, updated = maintain(root)
-            except (ValueError, OSError, KeyError, IndexError, subprocess.SubprocessError):
+            except (ValueError, OSError, KeyError, IndexError, RuntimeError, subprocess.SubprocessError):
                 issues, updated = ['failed local certificate maintenance',*inspect(root,False)[0]], []
             if args.notify:
                 report(root, issues, [])

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -278,5 +279,61 @@ func TestSourceSanitizesUpstreamErrorAndHonorsWholeReadCancellation(t *testing.T
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// This loopback peer accepts only the four existing commands. It exercises
+// go-redis's actual handshake and the OnConnect boundary without a live target.
+func TestSourceTimesOnlyTheExistingInfraPing(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	password := strings.Repeat("x", 32)
+	done := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			done <- err
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		info := fixture()
+		for _, step := range []struct {
+			args     []string
+			response string
+		}{
+			{[]string{"hello", "3", "auth", "addp_infra_observer", password}, "%0\r\n"},
+			{[]string{"ping"}, "+PONG\r\n"},
+			{[]string{"info", "server", "clients", "memory", "persistence", "stats", "errorstats"}, fmt.Sprintf("$%d\r\n%s\r\n", len(info), info)},
+			{[]string{"info", "server"}, fmt.Sprintf("$%d\r\n%s\r\n", len(info), info)},
+		} {
+			wire := fmt.Sprintf("*%d\r\n", len(step.args))
+			for _, arg := range step.args {
+				wire += fmt.Sprintf("$%d\r\n%s\r\n", len(arg), arg)
+			}
+			got := make([]byte, len(wire))
+			if _, err := io.ReadFull(conn, got); err != nil || string(got) != wire {
+				done <- errors.New("unexpected observation protocol")
+				return
+			}
+			if _, err := io.WriteString(conn, step.response); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	s, err := Read(t.Context(), Target{Address: netip.MustParseAddrPort(listener.Addr().String()), Scope: "infra", Password: password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if s.connectionStart.IsZero() || s.connectDuration <= 0 || s.pingDuration <= 0 || s.connectionStart.Add(s.connectDuration+s.pingDuration).After(s.SampledAt) {
+		t.Fatal("invalid connection and PING timing")
 	}
 }

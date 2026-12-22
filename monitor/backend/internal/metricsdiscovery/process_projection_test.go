@@ -76,6 +76,9 @@ func TestProcessProjectionRejectsUnprotectedTransportAndDuplicatePhysicalSource(
 		groups, err := projector.Project(context.Background(), nil)
 		server.Close()
 		if auth == tls.NoClientCert {
+			if got := projector.LastAdmission(); got.Candidates != 1 || got.Admitted != 0 || got.At.IsZero() {
+				t.Fatal(got)
+			}
 			if err != nil || len(groups) != 0 {
 				t.Fatalf("unprotected source published: %+v %v", groups, err)
 			}

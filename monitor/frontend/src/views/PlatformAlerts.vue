@@ -45,7 +45,7 @@
         <el-table-column :label="t('monitor.platformAlerts.alertName')" min-width="200" show-overflow-tooltip><template #default="{ row }">{{ row.name || t('monitor.platformAlerts.nameMissing') }}</template></el-table-column>
         <el-table-column :label="t('monitor.platformAlerts.signal')" min-width="180"><template #default="{ row }">{{ row.category === 'service_availability' ? t('monitor.availability.title') : row.category === 'process_resource' ? processSignal(row) : row.category === 'http_quality' ? httpSignal(row) : signalLabel(row.signal) }}</template></el-table-column>
         <el-table-column :label="t('monitor.platformAlerts.subject')" min-width="220" show-overflow-tooltip><template #default="{ row }"><span :title="row.subject_id">{{ availabilitySubject(row) || processSubject(row) || hosts[resourceAlertHostID(row)]?.display_name || row.subject_id }}</span></template></el-table-column>
-        <el-table-column :label="t('monitor.platformAlerts.details')" width="130"><template #default="{ row }"><el-button v-if="resourceAlertHostID(row) || ['http_quality','process_resource','service_availability','credential_expiry'].includes(row.category)" size="small" @click="selectedIncident = row">{{ t('monitor.platformAlerts.openEvidence') }}</el-button></template></el-table-column>
+        <el-table-column :label="t('monitor.platformAlerts.details')" width="130"><template #default="{ row }"><el-button v-if="resourceAlertHostID(row) || ['http_quality','process_resource','service_availability','credential_expiry','collection_health'].includes(row.category)" size="small" @click="selectedIncident = row">{{ t('monitor.platformAlerts.openEvidence') }}</el-button></template></el-table-column>
         <el-table-column :label="t('monitor.platformAlerts.severity')" width="100"><template #default="{ row }"><el-tag :type="row.severity === 'critical' ? 'danger' : 'warning'">{{ t(`monitor.platformAlerts.severities.${row.severity}`) }}</el-tag></template></el-table-column>
         <el-table-column :label="t('monitor.platformAlerts.status')" width="130"><template #default="{ row }">{{ t(`monitor.platformAlerts.statuses.${row.status}`) }}</template></el-table-column>
         <el-table-column :label="t('monitor.platformAlerts.openedAt')" min-width="160"><template #default="{ row }">{{ date(row.opened_at) }}</template></el-table-column>
@@ -111,7 +111,8 @@
         <h3 class="alert-subject">{{ availabilitySubject(selectedIncident) || processSubject(selectedIncident) || hosts[selectedIncident.subject_id]?.display_name || selectedIncident.subject_id }}</h3>
         <p>{{ selectedIncident.category === 'service_availability' ? t('monitor.availability.title') : selectedIncident.category === 'process_resource' ? processSignal(selectedIncident) : selectedIncident.category === 'http_quality' ? httpSignal(selectedIncident) : signalLabel(selectedIncident.signal) }}</p>
         <p v-if="resourceAlertHostID(selectedIncident) && canReadHosts && !hosts[selectedIncident.subject_id]">{{ t('monitor.platformAlerts.evidence.hostUnavailable') }}</p>
-        <template v-if="selectedEvidence">
+        <p v-if="selectedIncident.category === 'collection_health'">{{ t('monitor.platformAlerts.collectionWindow') }}</p>
+        <template v-else-if="selectedEvidence">
           <p>{{ t('monitor.platformAlerts.evidence.frozen') }}</p>
           <el-descriptions :column="1" border>
             <el-descriptions-item :label="t('monitor.resourceRules.trigger')">{{ t('monitor.platformAlerts.evidence.above', { percent: number(selectedEvidence.policy.trigger_percent), duration: duration(selectedEvidence.policy.trigger_seconds) }) }}</el-descriptions-item>

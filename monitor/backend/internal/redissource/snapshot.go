@@ -25,10 +25,13 @@ var (
 // Snapshot contains only fixed numeric statistics and private runtime identity.
 // Neither Snapshot nor RunID is a browser DTO or an arbitrary metric-label map.
 type Snapshot struct {
-	scope     string
-	RunID     string
-	SampledAt time.Time
-	Values    map[string]uint64
+	scope           string
+	RunID           string
+	SampledAt       time.Time
+	Values          map[string]uint64
+	connectionStart time.Time
+	connectDuration time.Duration
+	pingDuration    time.Duration
 }
 
 // ObserverACL returns the complete ACL SETUSER arguments owned by deployment.

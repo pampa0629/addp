@@ -107,6 +107,28 @@ class MetricsCertificatesTest(unittest.TestCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             certs.report(self.root, [], [])
             self.assertEqual(path.read_text(), "ok\n")
+            certs.report(self.root, [], [])
+            self.assertEqual(notify.call_count, 2)
+            self.assertIn("恢复正常", str(notify.call_args))
+
+    def test_failed_notification_can_be_delivered_on_next_maintenance(self):
+        status = self.root / 'metrics-certificates.status'
+        with patch.object(certs.sys, 'platform', 'darwin'), patch.object(certs.subprocess, 'run') as notify:
+            certs.report(self.root, [], [])
+            notify.assert_not_called()
+            issues = ['invalid-source process-meta/server.crt']
+            notify.side_effect = OSError('unavailable')
+            with self.assertRaises(OSError):
+                certs.report(self.root, issues, [])
+            self.assertEqual(status.read_text(), 'notification-failed\n' + issues[0] + '\n')
+            self.assertEqual(status.stat().st_mode & 0o777, 0o600)
+            notify.side_effect = None
+            certs.report(self.root, issues, [])
+            certs.report(self.root, issues, [])
+            self.assertEqual(notify.call_count, 2)
+            self.assertIn('维护失败', str(notify.call_args))
+            self.assertNotIn('process-meta', str(notify.call_args))
+            self.assertEqual(status.read_text(), issues[0] + '\n')
 
     def test_untrusted_ca_and_short_issuer_are_rejected(self):
         leaf = self.leaf.read_bytes()
