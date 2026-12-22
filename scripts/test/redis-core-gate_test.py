@@ -77,7 +77,8 @@ set -eu
 test "$ADDP_REDIS_CORE_T2" = 1
 if [[ "$1" == --prepare-core-images ]]; then
     if [[ "${PROBE_PULL_FAIL:-}" == 1 ]]; then exit 43; fi
-    echo "prepare:${2:-all}"
+    echo "prepare:${2:-all}" >&2
+    echo ecr
     exit 0
 fi
 test "$ADDP_REDIS_CORE_IMAGES_READY" = 1
@@ -92,6 +93,7 @@ elif [[ "$1" == --valkey ]]; then
     echo valkey
 else
     test "$ADDP_REDIS_CORE_SOURCE_T2" = 1
+    test "$ADDP_REDIS_INFRA_PREPARED_SOURCE" = ecr
     test "$#" = 2
     echo redis
 fi
@@ -99,17 +101,17 @@ fi
             env = dict(os.environ, ADDP_SYSTEM_POSTGRES_TEST_DSN="fixture-only")
             env.pop("ADDP_REDIS_CORE_T2", None)
             env.pop("ADDP_REDIS_CORE_SOURCE_T2", None)
-            run = subprocess.run(["bash", str(gate)], env=env, capture_output=True, text=True)
-            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            run = subprocess.run(["bash", str(gate)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout)
             self.assertEqual(run.stdout.splitlines(), ["prepare:all", "cutover", "valkey", "redis"])
             cutover = subprocess.run(["bash", str(gate), "--cutover-only"],
                                      env={k: v for k, v in env.items() if k != "ADDP_SYSTEM_POSTGRES_TEST_DSN"},
-                                     capture_output=True, text=True)
-            self.assertEqual(cutover.returncode, 0, cutover.stdout + cutover.stderr)
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            self.assertEqual(cutover.returncode, 0, cutover.stdout)
             self.assertEqual(cutover.stdout.splitlines(), ["prepare:--cutover-only", "cutover"])
             failed = subprocess.run(["bash", str(gate)], env={**env, "PROBE_CUTOVER_FAIL": "1"},
-                                    capture_output=True, text=True)
-            self.assertEqual(failed.returncode, 42, failed.stdout + failed.stderr)
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            self.assertEqual(failed.returncode, 42, failed.stdout)
             self.assertEqual(failed.stdout.splitlines(), ["prepare:all"])
             unavailable = subprocess.run(["bash", str(gate)], env={**env, "PROBE_PULL_FAIL": "1"},
                                          capture_output=True, text=True)
@@ -244,6 +246,94 @@ exit 99
                         self.assertEqual(rest.pop(0), "pull --policy missing valkey")
                     self.assertEqual(rest, [] if expected else [
                         "pull --policy missing redis-infra", "pull --policy missing redis-core-source"])
+
+    def test_core_redis_uses_same_pinned_source_for_pull_and_start(self):
+        with tempfile.TemporaryDirectory(prefix="redis-infra-source-") as directory:
+            work = Path(directory)
+            scripts = work / "scripts/test"
+            scripts.mkdir(parents=True)
+            for name in ("common-redis-core-gate.sh", "redis-owned-fixture.sh", "t2-pull-image.sh",
+                         "docker-compose.redis-t2.yml"):
+                (scripts / name).write_bytes((ROOT / "scripts/test" / name).read_bytes())
+            (scripts / "common-redis-core-contract.sh").write_text('echo "contract $*" >> "$CALLS"\n')
+            # Do not run the source PG probe or a real Docker client in this offline test.
+            tools = {
+                "python3": 'if [[ "$1" == -m ]]; then echo pg-probe >> "$CALLS"; else echo fixture; fi',
+                "sleep": 'echo "sleep $1" >> "$CALLS"',
+                "docker": r"""
+[[ "$1" == compose ]] || exit 0
+source=ecr
+while (( $# )); do
+    case "$1" in
+        -f)
+            if [[ "$2" == - ]]; then
+                source=hub
+                ref=$(awk '/image:/ {print $2}')
+            else
+                ref=$(awk '/^  redis-infra:/ {found=1} found && /image:/ {print $2; exit}' "$2")
+            fi
+            shift 2 ;;
+        config)
+            [[ "$*" == 'config --images redis-infra' ]] || exit 91
+            if [[ "$BAD" == "$source" ]]; then ref="${ref%?}X"; fi
+            echo "$ref"; exit 0 ;;
+        pull|up)
+            echo "$source $*" >> "$CALLS"
+            if [[ "$*" == 'pull --policy missing redis-infra' ]]; then
+                if [[ "$source" == ecr && -n "$FIRST" ]]; then echo "$FIRST" >&2; exit 43; fi
+                if [[ "$source" == hub ]]; then exit "$SECOND"; fi
+            fi
+            exit 0 ;;
+        exec) echo valkey_version:8.1.9; exit 0 ;;
+        port|ps|down) exit 0 ;;
+        *) shift ;;
+    esac
+done
+exit 92
+""",
+            }
+            for name, body in tools.items():
+                (work / name).write_text("#!/bin/bash\nset -eu\n" + body + "\n")
+                (work / name).chmod(0o755)
+            calls = work / "calls"
+            limited = (" redis-infra Pulling \n redis-infra Error toomanyrequests: Data limit exceeded\n"
+                       "Error response from daemon: toomanyrequests: Data limit exceeded")
+            for first, bad, second, expected in (
+                ("", "", 0, 0), (limited, "", 0, 0), ("toomanyrequests: Rate exceeded", "", 0, 0),
+                (limited, "", 44, 44), (limited, "ecr", 0, 1), (limited, "hub", 0, 1),
+                ("digest mismatch", "", 0, 43), (limited + "\ndigest mismatch", "", 0, 43), ("unauthorized: denied", "", 0, 43),
+                ("toomanyrequests: unknown", "", 0, 43),
+            ):
+                with self.subTest(first=first, bad=bad, second=second):
+                    calls.write_text("")
+                    env = dict(PATH=directory + os.pathsep + os.environ["PATH"], CALLS=str(calls),
+                               FIRST=first, SECOND=str(second), BAD=bad, ADDP_SYSTEM_POSTGRES_TEST_DSN="fixture-only")
+                    run = subprocess.run(["bash", str(scripts / "common-redis-core-gate.sh")],
+                                         env=env, capture_output=True, text=True, timeout=10)
+                    self.assertEqual(run.returncode, expected, run.stdout + run.stderr)
+                    self.assertIn(first, run.stderr)
+                    events = calls.read_text().splitlines()
+                    self.assertEqual(events[:3], [f"ecr pull --policy missing {s}"
+                                                   for s in ("redis-cutover", "valkey", "redis-infra")])
+                    rest = events[3:]
+                    if first and expected != 43:
+                        self.assertRegex(rest.pop(0), r"^sleep ([5-9]|1[0-4])$")
+                        if not bad:
+                            self.assertEqual(rest.pop(0), "hub pull --policy missing redis-infra")
+                    if expected:
+                        self.assertEqual(rest, [])
+                        continue
+                    source = "hub" if first else "ecr"
+                    self.assertEqual(rest, [
+                        "ecr pull --policy missing redis-core-source",
+                        "ecr up --pull never -d --wait --wait-timeout 120 redis-cutover valkey",
+                        "contract --cutover",
+                        "ecr up --pull never -d --wait --wait-timeout 120 valkey",
+                        "contract --client-only",
+                        f"{source} up --pull never -d --wait --wait-timeout 120 redis-infra",
+                        "ecr up --pull never -d redis-core-source",
+                        "pg-probe", "contract ",
+                    ])
 
     def test_missing_pg_configuration_fails_before_docker(self):
         env=dict(os.environ);env.pop("ADDP_SYSTEM_POSTGRES_TEST_DSN",None)
