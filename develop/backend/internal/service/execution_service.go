@@ -33,6 +33,7 @@ func NewExecutionService(executor *DevExecutor, queue *repository.ExecutionRepos
 	if err != nil {
 		return nil, err
 	}
+	queue.SetQueryAdmission(query.admitQuery)
 	executor.executionQueue = queue
 	executor.fileExecutions = files
 	return &ExecutionService{executor: executor, queue: queue, query: query, privateFiles: newPrivateFileWorkflowExecutor(files, executor.workflowEngine, instanceID)}, nil

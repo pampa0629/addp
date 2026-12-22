@@ -61,6 +61,12 @@ func (c *SystemServiceClient) boundedAuthorizationJSON(ctx context.Context, meth
 			code = "execution_authorization_conflict"
 		}
 		var apiError *SystemAPIError
+		if req, ok := request.(ExecutionEngineAccessRequest); ok && req.DevelopAdmission != nil && status == http.StatusForbidden {
+			// A generic proxy, middleware or unrecognized denial is not a business decision.
+			if !errors.As(err, &apiError) || apiError.ErrorCode != "permission_denied" && apiError.ErrorCode != "execution_authorization_unavailable" {
+				code = "admission_unavailable"
+			}
+		}
 		if errors.As(err, &apiError) && apiError.ErrorCode == "execution_authorization_unavailable" {
 			code = apiError.ErrorCode
 		}

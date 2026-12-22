@@ -2,6 +2,7 @@ package repository
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -224,7 +225,12 @@ func seedExecutionEvent(t *testing.T, db *gorm.DB, taskType string) (*ExecutionR
 	if err := db.Create(item).Error; err != nil {
 		t.Fatal(err)
 	}
-	return NewExecutionRepository(db), item, task
+	repo := NewExecutionRepository(db)
+	repo.SetQueryAdmission(func(context.Context, *commonExecution.TaskExecution) (*time.Time, error) {
+		deadline := time.Now().Add(time.Minute)
+		return &deadline, nil
+	})
+	return repo, item, task
 }
 
 func claimExecutionEvent(t *testing.T, repo *ExecutionRepository, taskType string) (*commonExecution.TaskExecution, *commonExecution.Lease) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
 	commonExecution "github.com/addp/common/execution"
@@ -17,7 +18,11 @@ import (
 // ExecutionRepository owns the single durable queue for bounded Develop tasks.
 // Owner state and closed events commit with the same fenced transaction.
 type ExecutionRepository struct {
-	db *gorm.DB
+	db             *gorm.DB
+	queryAdmission QueryAdmission
+	cursorMu       sync.Mutex
+	afterID        int64
+	afterTime      time.Time
 }
 
 var executionTaskTypes = []string{commonExecution.TaskTypeQuery, commonExecution.TaskTypeWorkflow, commonExecution.TaskTypeScript}
@@ -82,6 +87,16 @@ func (r *ExecutionRepository) ClaimNext(
 	}
 	var execution *commonExecution.TaskExecution
 	var lease *commonExecution.Lease
+	var candidate *commonExecution.TaskExecution
+	var deadline *time.Time
+	var rejected bool
+	if taskType == commonExecution.TaskTypeQuery {
+		var err error
+		candidate, deadline, rejected, err = r.nextQuery(ctx, excludedEngineIDs)
+		if err != nil || candidate == nil {
+			return nil, nil, err
+		}
+	}
 	var stage *httptrace.ExecutionStage
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if taskType != commonExecution.TaskTypeQuery && len(excludedEngineIDs) != 0 {
@@ -108,10 +123,15 @@ func (r *ExecutionRepository) ClaimNext(
 			)`)
 		}
 		var err error
-		execution, lease, err = commonExecution.ClaimNext(ctx, claimDB, commonExecution.ClaimOptions{
+		options := commonExecution.ClaimOptions{
 			Module: commonExecution.ModuleDevelop, TaskType: taskType,
 			WorkerID: workerID, LeaseDuration: leaseDuration,
-		})
+		}
+		if candidate != nil {
+			execution, lease, err = claimAdmittedQuery(ctx, tx, options, candidate, deadline, rejected)
+		} else {
+			execution, lease, err = commonExecution.ClaimNext(ctx, claimDB, options)
+		}
 		if err != nil || execution == nil {
 			return err
 		}
@@ -183,7 +203,15 @@ func (r *ExecutionRepository) FailClaimed(
 }
 
 func (r *ExecutionRepository) Renew(ctx context.Context, lease commonExecution.Lease, duration time.Duration) error {
-	return commonExecution.RenewLease(ctx, r.scoped(), lease, duration)
+	var item commonExecution.TaskExecution
+	if err := r.scoped().WithContext(ctx).Where("execution_id=? AND tenant_id=? AND attempt=? AND lease_token=? AND lease_owner=? AND status='running'", lease.ExecutionID, lease.TenantID, lease.Attempt, lease.Token, lease.Owner).Take(&item).Error; err != nil {
+		return err
+	}
+	deadline, err := r.admit(ctx, &item)
+	if err != nil {
+		return err
+	}
+	return commonExecution.RenewLeaseBefore(ctx, r.scoped(), lease, duration, deadline)
 }
 
 func (r *ExecutionRepository) AttemptIsTerminal(ctx context.Context, lease commonExecution.Lease) (bool, error) {

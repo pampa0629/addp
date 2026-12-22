@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/addp/common/client"
 	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/engine/plugin"
 	commonExecution "github.com/addp/common/execution"
@@ -182,6 +183,7 @@ func (s *QueryExecutionService) persistedAuthorization(
 		effects = []SQLExecutionEffect{effect}
 	}
 	return &IssuedSQLExecutionAuthorization{
+		standaloneSQL:   devTask.GetQueryType() == "sql" && devTask.FederatedBinding == nil && execution.ParentExecutionID == nil,
 		AuthorizationID: *execution.ExecutionAuthorizationID, Effects: effects, EngineIDs: engineIDs,
 		ActorPrincipalID: *execution.ActorPrincipalID, ActorTenantMembershipID: *execution.ActorTenantMembershipID,
 		IssuedAuthorizationVersion: *execution.IssuedAuthorizationVersion,
@@ -601,4 +603,40 @@ func mapValue(value interface{}) (map[string]interface{}, bool) {
 func positiveInt(value interface{}) (int, bool) {
 	parsed, ok := positiveInt64(value)
 	return int(parsed), ok && int64(int(parsed)) == parsed
+}
+
+// Only standalone SQL has a sealed engine EA before claim. Parent-derived
+// queries bind their EA later, and federated queries have their own scope.
+func (s *QueryExecutionService) admitQuery(ctx context.Context, item *commonExecution.TaskExecution) (*time.Time, error) {
+	task, err := devQueryTaskFromExecution(item)
+	if err != nil {
+		return nil, client.ErrDevelopQueryDenied
+	}
+	if task.GetQueryType() != "sql" || task.FederatedBinding != nil {
+		return nil, nil
+	}
+	raw, _ := task.Content["query"].(string)
+	effect, err := ClassifySQLExecutionEffect(raw)
+	if err != nil {
+		return nil, client.ErrDevelopQueryDenied
+	}
+	if effect != SQLExecutionEffectRead && effect != SQLExecutionEffectWrite {
+		return nil, nil
+	}
+	if item.ExecutionAuthorizationID == nil || *item.ExecutionAuthorizationID <= 0 || item.TenantID <= 0 || item.AuthorizationExpiresAt == nil || !item.AuthorizationExpiresAt.After(time.Now()) {
+		return nil, client.ErrDevelopQueryDenied
+	}
+	system := s.executor.sqlEngine.systemService
+	if system == nil {
+		return nil, fmt.Errorf("System admission unavailable")
+	}
+	proof := &client.DevelopQueryAdmission{Attempt: item.Attempt}
+	if item.LeaseToken != nil {
+		proof.LeaseToken = *item.LeaseToken
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	return system.WithTenantID(uint(item.TenantID)).CheckDevelopQueryAdmission(ctx, strconv.FormatInt(*item.ExecutionAuthorizationID, 10), client.ExecutionEngineAccessRequest{
+		ExecutionID: item.ExecutionID, EngineID: strconv.FormatUint(uint64(*task.GetEngineID()), 10), RequiredEffects: []string{string(effect)}, DevelopAdmission: proof,
+	})
 }
