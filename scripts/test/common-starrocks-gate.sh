@@ -35,11 +35,21 @@ for required in PreparedReadPrecisionAndLeastPrivilege ValidatedStatementAndNati
         exit 1
     }
 done
-(cd "$ROOT_DIR/common" && GOWORK=off go test ./engine/plugins/starrocks -run '^TestIntegrationProvider' -count=1 -v) 2>&1 | tee "$ARTIFACT_DIR/provider.log"
-! grep -q -- '--- SKIP:' "$ARTIFACT_DIR/provider.log"
-for required in CatalogAndBatch PreparedQueryAndNativeResultTypes GuardedReadSession; do
-    grep -q -- "--- PASS: TestIntegrationProvider${required} " "$ARTIFACT_DIR/provider.log" || exit 1
-done
+verify_provider() {
+    local log=$1 pattern=$2
+    shift 2
+    (cd "$ROOT_DIR/common" && GOWORK=off go test ./engine/plugins/starrocks -run "$pattern" -count=1 -v) 2>&1 | tee "$log"
+    if grep -q -- '--- SKIP:' "$log"; then exit 1; fi
+    for required in "$@"; do
+        grep -q -- "--- PASS: TestIntegration${required} " "$log" || exit 1
+    done
+}
+providers=(ProviderCatalogAndBatch ProviderPreparedQueryAndNativeResultTypes ProviderGuardedReadSession)
+SYSTEM_STARROCKS_PROBE_CA_FILE='' verify_provider "$ARTIFACT_DIR/provider.log" '^TestIntegrationProvider' "${providers[@]}"
+python3 "$ROOT_DIR/business/starrocks/admission.py" tls
+SYSTEM_STARROCKS_PROBE_CA_FILE="$ADDP_STARROCKS_ADMISSION_DIR/cert" verify_provider \
+    "$ARTIFACT_DIR/provider-tls.log" '^TestIntegration(Provider|TLS)' "${providers[@]}" \
+    TLSGrantTarget TLSRejectsUntrustedConnections TLSRepeatedCatalogLookup
 python3 "$ROOT_DIR/business/starrocks/admission.py" persistence
 (cd "$ROOT_DIR" && python3 - <<'AUDIT'
 from importlib import import_module

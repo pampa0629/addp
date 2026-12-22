@@ -2,10 +2,13 @@ package starrocks
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"math/big"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
+	mysql "github.com/go-sql-driver/mysql"
 )
 
 func integrationInfo(t *testing.T) plugin.ConnectionInfo {
@@ -36,9 +40,18 @@ func integrationInfo(t *testing.T) plugin.ConnectionInfo {
 	t.Cleanup(func() { _ = plugin.ClosePool(71) })
 	return plugin.ConnectionInfo{"host": value.Host, "port": value.Port, "database": "addp_acceptance", "user": "fixture_reader", "password": value.Password}
 }
+func integrationPlugin(t *testing.T) *Plugin {
+	t.Helper()
+	registered, err := plugin.Get("starrocks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return registered.(*Plugin)
+}
+
 func TestIntegrationProviderCatalogAndBatch(t *testing.T) {
 	info := integrationInfo(t)
-	p := &Plugin{}
+	p := integrationPlugin(t)
 	ctx := t.Context()
 	probe, err := p.ProbeConnection(ctx, info)
 	if err != nil || !certifiedVersion.MatchString(probe.ServerVersion) {
@@ -121,7 +134,7 @@ func assertExactRows(t *testing.T, rows []map[string]interface{}) {
 }
 func TestIntegrationProviderPreparedQueryAndNativeResultTypes(t *testing.T) {
 	info := integrationInfo(t)
-	p := &Plugin{}
+	p := integrationPlugin(t)
 	ctx := context.Background()
 	prepared, err := p.PrepareQuery(ctx, info, plugin.QueryRequest{EngineID: 71, Language: "sql", Query: "SELECT name,id,amount,optional_text FROM source WHERE id>=:id ORDER BY id", Options: plugin.QueryOptions{ReadOnly: true, Parameters: map[string]interface{}{"id": int64(2)}}})
 	if err != nil {
@@ -170,8 +183,9 @@ func TestIntegrationProviderPreparedQueryAndNativeResultTypes(t *testing.T) {
 
 func TestIntegrationProviderGuardedReadSession(t *testing.T) {
 	info := integrationInfo(t)
-	p := &Plugin{}
-	ctx := t.Context()
+	p := integrationPlugin(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	for _, allowed := range []bool{true, false} {
 		prepared, err := p.PrepareQuery(ctx, info, plugin.QueryRequest{
 			EngineID: 71, Language: "sql", Query: "SELECT name, amount FROM addp_acceptance.source WHERE id = :id",
@@ -216,16 +230,10 @@ func TestIntegrationProviderGuardedReadSession(t *testing.T) {
 // Run in the existing forced-TLS fixture, independently of the non-TLS gate.
 func TestIntegrationTLSGrantTarget(t *testing.T) {
 	info := integrationInfo(t)
-	p, err := NewWithProbeCA(filepath.Join(os.Getenv("ADDP_STARROCKS_ADMISSION_DIR"), "cert"))
-	if err != nil {
-		t.Fatal(err)
+	p := integrationPlugin(t)
+	if err := ValidateDeploymentTLS(); err != nil || p.tlsConfig == "" {
+		t.Fatalf("deployment CA required: %v", err)
 	}
-	original, err := plugin.Get(p.Type())
-	if err != nil {
-		t.Fatal(err)
-	}
-	plugin.Register(p)
-	t.Cleanup(func() { plugin.Register(original) })
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	if _, err := p.ProbeConnection(ctx, info); err != nil {
@@ -237,5 +245,60 @@ func TestIntegrationTLSGrantTarget(t *testing.T) {
 		if err != nil || entry == nil || entry.Role != plugin.EngineCatalogRoleLeaf || !reflect.DeepEqual(entry.Path, path) {
 			t.Fatalf("TLS grant target lookup: %v, %v", entry, err)
 		}
+	}
+}
+
+func TestIntegrationTLSRejectsUntrustedConnections(t *testing.T) {
+	info := integrationInfo(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	t.Setenv("SYSTEM_STARROCKS_PROBE_CA_FILE", "")
+	var serverErr *mysql.MySQLError
+	if err := (&Plugin{}).TestConnection(ctx, info); !errors.As(err, &serverErr) || serverErr.Number != 5205 {
+		t.Fatalf("expected FE to reject plaintext: %v", err)
+	}
+	server := httptest.NewTLSServer(nil)
+	defer server.Close()
+	other := filepath.Join(t.TempDir(), "wrong.pem")
+	if err := os.WriteFile(other, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SYSTEM_STARROCKS_PROBE_CA_FILE", other)
+	var unknown x509.UnknownAuthorityError
+	if err := (&Plugin{}).TestConnection(ctx, info); !errors.As(err, &unknown) {
+		t.Fatalf("wrong CA: %v", err)
+	}
+}
+
+func TestIntegrationTLSRepeatedCatalogLookup(t *testing.T) {
+	info := integrationInfo(t)
+	p := integrationPlugin(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	prepared, err := p.PrepareQuery(ctx, info, plugin.QueryRequest{
+		EngineID: 71, Language: "sql", Query: "SELECT a.id FROM source a JOIN source b ON a.id=b.id ORDER BY a.id",
+		Options: plugin.QueryOptions{ReadOnly: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	session, err := p.OpenGuardedQueryReadSession(ctx, prepared, func(_ context.Context, actual *plugin.QueryReadSet) error {
+		calls++
+		if len(actual.Paths) != 1 || actual.Paths[0].StringPath() != "addp_acceptance/source" {
+			t.Fatalf("unexpected read set: %+v", actual)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close(ctx)
+	batch, err := session.ReadBatch(ctx, 3)
+	if err != nil || calls != 1 || len(batch.Rows) != 2 || fmt.Sprint(batch.Rows[0]["id"]) != "2" || fmt.Sprint(batch.Rows[1]["id"]) != "9007199254740993" {
+		t.Fatalf("self join: callbacks=%d batch=%v err=%v", calls, batch, err)
+	}
+	if err := session.Close(ctx); err != nil {
+		t.Fatal(err)
 	}
 }

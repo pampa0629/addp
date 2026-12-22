@@ -4888,7 +4888,7 @@ def raster_update(input_raster, update_raster):
     indices, update_indices = _data_indices(dataset), _data_indices(update)
     if len(indices) != len(update_indices):
         raise ValueError('Raster update inputs must have the same data band count')
-    output = _numeric_output(dataset, len(indices))
+    output = _numeric_output(dataset, len(indices), tile_options=_band_copy_tile_options())
     for destination_index, (base_index, update_index) in enumerate(zip(indices, update_indices), 1):
         destination = output.GetRasterBand(destination_index)
         for x, y, arrays, masks in _blocks(dataset, [base_index]):

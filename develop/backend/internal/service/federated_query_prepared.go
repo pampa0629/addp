@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/addp/common/client"
 	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/logger"
 	"github.com/addp/common/models"
 	"github.com/addp/develop/backend/internal/protection"
 )
@@ -45,11 +47,16 @@ func (s *FederatedQueryService) executePreparedFederation(
 		id := strconv.FormatUint(uint64(path.EngineID), 10)
 		observation.SourceVersions[id] = versions[path.EngineID]
 	}
-	if native, ok := prepared.(*trinoQuery); ok {
-		observation.TrinoSources = native.sourceBindings
+	nativeTrino, isTrino := prepared.(*trinoQuery)
+	if isTrino {
+		observation.TrinoSources = nativeTrino.sourceBindings
 	}
-	observe := func() (*client.DevelopQueryReadObservation, error) {
+	observe := func(phase string) (*client.DevelopQueryReadObservation, error) {
+		start := time.Now()
 		decision, err := observeSQLSourceRead(ctx, s.systemClient, tenantID, observation)
+		if isTrino {
+			logger.L().InfoContext(ctx, "trino.authorization", "execution_id", req.ExecutionID, "phase", phase, "duration_ms", time.Since(start).Milliseconds(), "success", err == nil)
+		}
 		switch {
 		case errors.Is(err, client.ErrDevelopQueryReadDenied):
 			err = plugin.NewQueryError("develop.query.source_read_denied", err)
@@ -58,7 +65,7 @@ func (s *FederatedQueryService) executePreparedFederation(
 		}
 		return decision, err
 	}
-	decision, err := observe()
+	decision, err := observe("before_read")
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +112,7 @@ func (s *FederatedQueryService) executePreparedFederation(
 			return nil, err
 		}
 	}
-	if _, err := observe(); err != nil {
+	if _, err := observe("before_delivery"); err != nil {
 		return nil, err
 	}
 	return result, nil
