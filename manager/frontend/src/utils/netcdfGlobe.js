@@ -228,12 +228,14 @@ export function renderGlobeSlice({ globe, selection, values, valid, lastRow }, r
   const context = canvas.getContext('2d')
   const pixels = context.createImageData(width, height)
   const paint = palettePixel(pixels.data, palette, limit)
+  // Convert each source cell once. NaN keeps every pixel using a masked neighbour transparent.
+  const samples = values.map((row, y) => row.map((cell, x) => valid[y][x] ? Number(cell) : NaN))
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       let value = 0
       for (const [row, rowWeight] of rasterRows[y]) {
         for (const [column, columnWeight] of rasterColumns[x]) {
-          value += valid[row][column] ? Number(values[row][column]) * rowWeight * columnWeight : NaN
+          value += samples[row][column] * rowWeight * columnWeight
         }
       }
       if (!Number.isFinite(value)) continue

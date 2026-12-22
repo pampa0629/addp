@@ -157,19 +157,19 @@ var _ plugin.GuardedQueryReadSessionProvider = (*DorisPlugin)(nil)
 
 func (p *DorisPlugin) OpenGuardedQueryReadSession(ctx context.Context, prepared plugin.PreparedQuery, authorize plugin.QueryReadAuthorizer) (plugin.GuardedQueryReadSession, error) {
 	return shared.OpenGuardedMySQLCompatibleStatementReadSession(
-		ctx, p, p.BuildDSN, plugin.SQLResultFieldMapper(dorisCatalogFieldType), prepared, authorize, p.resolveSessionSources,
+		ctx, p, p.queryProvenance(), plugin.SQLResultFieldMapper(dorisCatalogFieldType), prepared, authorize, p.verifySessionCatalog,
 	)
 }
 
-func (p *DorisPlugin) resolveSessionSources(ctx context.Context, conn *sql.Conn, request plugin.QueryRequest) (*plugin.QueryReadSet, error) {
+func (p *DorisPlugin) verifySessionCatalog(ctx context.Context, conn *sql.Conn) error {
 	var catalog string
 	if err := conn.QueryRowContext(ctx, "SELECT CURRENT_CATALOG()").Scan(&catalog); err != nil {
-		return nil, fmt.Errorf("%w: read Doris execution catalog: %w", plugin.ErrQueryReadSetUnresolved, err)
+		return fmt.Errorf("%w: read Doris execution catalog: %w", plugin.ErrQueryReadSetUnresolved, err)
 	}
 	if catalog != "internal" {
-		return nil, plugin.ErrQueryReadSetUnresolved
+		return plugin.ErrQueryReadSetUnresolved
 	}
-	return p.queryProvenance().ResolveSessionReadSet(ctx, conn, request)
+	return nil
 }
 
 func (p *DorisPlugin) SQLDialect() string {

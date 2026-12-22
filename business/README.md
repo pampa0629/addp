@@ -166,7 +166,11 @@ Hosted 场景由隔离夹具用同一 Business 镜像启动一个独立 Worker�
 
 独立 `-starrocks` profile，不进入 `-all`。使用 Compose 唯一固定的官方 3.5.21 ARM64／amd64 镜像，保留原生单机 FE／BE 和 director；SQL、FE HTTP、BE HTTP 仅绑定回环9031、8031、8041，端口可显式配置，冲突直接失败。`starrocks_fe_data` 与 `starrocks_be_data` 持久卷、固定 hostname 保证重建时不丢失引擎身份。Business 不登记 System 引擎。
 
-启用 FE 强制 TLS 时，将私钥及证书链打包为 `ssl_keystore.p12`，同一私有目录放置 `password` 文件（密钥和库使用同一口令，24 至 128 位字母、数字、下划线或短横线）。在 `business/.env` 设置 `STARROCKS_FE_TLS_DIR` 为该目录的绝对路径。标准启动脚本以只读方式挂载。先在 ADDP 根目录 `.env` 设置 `SYSTEM_STARROCKS_PROBE_CA_FILE` 为受信任的 PEM 文件并换载 System。该项使 System 的 StarRocks 探测和签发单表读取权限时的实时目录校验使用相同的 TLS 信任根，强制验证登记主机名。该配置仅作用于 System，不会自动为 Meta 扫描、Manager 预览、Develop 原生直连或 Transfer 批量读取启用 TLS。另行核实其他客户端已启用 TLS，再执行 `bash business/scripts/restart.sh -starrocks`，核对明文拒绝和 TLS 查询。Trino JDBC 使用自己的批准和信任库。
+启用 FE 强制 TLS 时，将私钥及证书链打包为 `ssl_keystore.p12`，同一私有目录放置 `password` 文件（密钥和库使用同一口令，24 至 128 位字母、数字、下划线或短横线）。在 `business/.env` 设置 `STARROCKS_FE_TLS_DIR` 为该目录的绝对路径。标准启动脚本以只读方式挂载。
+
+在 ADDP 根目录 `.env` 设置 `SYSTEM_STARROCKS_PROBE_CA_FILE` 为受信任 PEM 文件的绝对路径。System 探测和授权核验、Develop 原生查询、Meta 扫描、Manager 预览、Transfer 批量读取共用这个部署配置。各进程的 StarRocks 原生插件对全部登记的 FE 校验证书链和主机名，失败时禁止回退明文。留空时沿用明文连接。容器化部署须向各服务和 Worker 显式注入该变量并只读挂载 PEM，客户端无需 FE 私钥。System 启动时加载，其他进程首次使用时加载，变更后需换载相应进程。
+
+先核实各客户端都能使用 TLS，再执行 `bash business/scripts/restart.sh -starrocks` 启用强制 TLS，核对明文拒绝和 TLS 查询。Trino JDBC 独立使用部署批准、证书指纹和信任库。
 
 在 `business/.env` 分别填写至少12字符且不同的 `STARROCKS_PASSWORD`（原生 root）和 `STARROCKS_APP_PASSWORD`，普通账号 `STARROCKS_USER` 默认 `business_reader`。通过 `bash business/scripts/start.sh -starrocks` 启动，`stop.sh -starrocks` 停止，`restart.sh -starrocks` 重建应用配置但保留卷。初始化先启动官方 FE，设置首次管理员密码，再启用使用该密码的官方 director 注册 BE，避免空密码与原生初始化检查竞态；不替换 FE／BE 运行实现。
 

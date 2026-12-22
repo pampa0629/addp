@@ -898,6 +898,19 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                 return None
         if consumer == "owner-go":
             return tree
+        if consumer == "selector-suite":
+            # Only the nested Online plan is private. Compare its signature,
+            # call site, full-scope guard and output handling verbatim.
+            for scope in tree.body:
+                if not isinstance(scope, ast.FunctionDef) or scope.name != "select_platform_scope":
+                    continue
+                plans = [n for n in scope.body if isinstance(n, ast.FunctionDef)
+                         and n.name == "platform_online_targets"]
+                if len(plans) == 1 and not plans[0].decorator_list:
+                    if any(isinstance(n, (ast.Global, ast.Nonlocal, ast.Yield, ast.YieldFrom))
+                           for n in ast.walk(plans[0])):
+                        return None
+                    plans[0].body = [ast.Pass()]
     if path == "scripts/ci/select-image-services.py":
         # Release invokes --image-control-scope and imports registered_services
         # through release-images.py. Only Platform looks up prior PR jobs.
@@ -1321,11 +1334,14 @@ if selector_path in files:
                         and isinstance(check.ops[0], ast.In) and isinstance(check.comparators[0], ast.Set)):
                     continue
                 targets = check.comparators[0]
-                extracted = {"test-raster-contour-fixture-unit", "test-raster-online-runner",
-                             "test-vector-topology-online-runner"}
-                if extracted <= {item.value for item in targets.elts if isinstance(item, ast.Constant)}:
-                    targets.elts = [item for item in targets.elts
-                                    if not (isinstance(item, ast.Constant) and item.value in extracted)]
+                for extracted in (
+                    {"test-raster-contour-fixture-unit", "test-raster-online-runner",
+                     "test-vector-topology-online-runner"},
+                    {"test-online-core-runner", "test-online-shared-unit"},
+                ):
+                    if extracted <= {item.value for item in targets.elts if isinstance(item, ast.Constant)}:
+                        targets.elts = [item for item in targets.elts
+                                        if not (isinstance(item, ast.Constant) and item.value in extracted)]
         # Compare the previous two-selector form with the three-selector form.
         # Do not mask additions of business paths or changes to the filters.
         for node in tree.body:
@@ -1793,6 +1809,7 @@ def release_reads_make_changes(gate, repository: Path, base: str, head: str, fil
     if not changes or not ({"test-online-core-runner", "test-online-go-fixture-unit",
                             "test-online-engine-registration-unit", "test-raster-source-permissions-unit"} <= changes or all(
         target in {"test-platform-checks", "test-platform-preflight", "test-python-ci-registration",
+                   "test-online-core-runner", "test-online-shared-unit",
                    "test-raster-contour-fixture-unit", "test-raster-online-runner", "test-vector-topology-online-runner"}
         or re.fullmatch(r"test-raster-[a-z0-9-]+-preparation", target) for target in changes
     )):
@@ -2215,9 +2232,17 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
         )
         skip_registration = internal or changed_gate.documentation_only(files) or changed_gate.book_only(files)
         if not skip_registration and environment.get("ADDP_CI_FORCE", "false").lower() != "true":
-            if changed_gate.raster_fixture_only(repository, base, head, original):
+            # A Python implementation or test can also be a frontend fixture.
+            # Require ordinary edits and check both revisions before skipping registration.
+            raster_compute = bool(original) and set(original) <= {
+                "engines/geopython-workflow/operators/raster_compute.py",
+                "engines/geopython-workflow/test_raster_compute.py",
+            } and not subprocess.check_output(
+                ["git", "diff", "--summary", "--no-renames", base, head], cwd=repository,
+            )
+            if raster_compute or changed_gate.raster_fixture_only(repository, base, head, original):
                 skip_registration = all(
-                    frontend_literal_consumers(repository, revision, [Path(original[0]).stem]) == set()
+                    frontend_literal_consumers(repository, revision, [Path(path).stem for path in original]) == set()
                     for revision in (base, head)
                 )
             else:
@@ -2334,7 +2359,37 @@ def console_frontend_inputs(repository: Path, base: str, head: str, files: list[
     if not specs:
         return files
     names = sorted({Path(path).stem for path in specs})
-    for revision in (merge_base(repository, base, head), head):
+    ancestor = merge_base(repository, base, head)
+    # A support file can also be loaded by Online, Console or a platform
+    # script. Only omit it together with all its local Playwright callers.
+    helpers = set(files) - specs
+    helper = next(iter(helpers)) if len(helpers) == 1 else ""
+    if (re.fullmatch(r"manager/frontend/e2e/[\w-]+-support\.js", helper)
+            and all(path.startswith("manager/frontend/e2e/") for path in specs)):
+        changes = subprocess.check_output(
+            ["git", "diff", "--raw", "-z", "--no-renames", ancestor, head, "--", *files],
+            cwd=repository, text=True,
+        ).split("\0")[:-1]
+        if set(changes[1::2]) != set(files) or not all(
+            row.startswith((":000000 100644 ", ":100644 100644 ")) for row in changes[::2]
+        ):
+            return files
+        for revision in (ancestor, head):
+            refs = subprocess.run(
+                ["git", "grep", "-l", "-z", "-F", "-e", Path(helper).stem, revision, "--"],
+                cwd=repository, capture_output=True, text=True,
+            )
+            callers = {ref.partition(":")[2] for ref in refs.stdout.split("\0") if ref}
+            if refs.returncode not in (0, 1) or not callers <= specs or (revision == head and not callers):
+                return files
+            external = subprocess.run(
+                ["git", "grep", "-q", "-F", *(arg for name in names for arg in ("-e", name)), revision, "--"],
+                cwd=repository,
+            )
+            if external.returncode != 1:
+                return files
+        return []
+    for revision in (ancestor, head):
         if frontend_literal_consumers(repository, revision, names) != set():
             return files
     return [path for path in files if path not in specs]
@@ -2527,6 +2582,54 @@ def select_mysql_cases(repository: Path, environment: dict[str, str]) -> list[st
     ):
         return list(inputs)
     selected = set()
+    # These standalone MySQL suites compile only Common, Gateway and
+    # Inference. Other suites load builtins (including through test imports).
+    plugin_inputs = {path for path in files if path in {
+        "common/engine/plugins/starrocks/plugin.go", "common/engine/plugins/doris/plugin.go",
+        "common/engine/plugins/shared/mysql_compatible_query_read_session.go",
+        "common/engine/plugins/shared/mysql_compatible_query_read_set.go",
+    }}
+    if plugin_inputs and not (environment.get("ADDP_CI_EVENT") == "push"
+                              and not environment.get("ADDP_CI_BEFORE", "").strip("0")):
+        groups = {"platform-inference-install", "platform-projection-store",
+                  "platform-cleanup-results", "platform-database"}
+        roots = {"inference/backend/cmd/server"}.union(*(MYSQL_TEST_PACKAGES[k] for k in groups))
+        # Union both revisions and all build tags. Follow production imports
+        # transitively, but go test compiles test files only in the named roots.
+        revisions = (merge_base(repository, base, head), head)
+        refs = subprocess.run([
+            "git", "grep", "-z", "-o", "-E", "github[.]com/addp/[[:alnum:]_./-]+",
+            *revisions, "--", "common/*.go", "gateway/*.go", "inference/backend/*.go",
+        ], cwd=repository, capture_output=True, text=True)
+        if refs.returncode not in (0, 1):
+            raise SelectionError("cannot determine MySQL plugin consumers")
+        imports = {}
+        observed = set()
+        for row in refs.stdout.splitlines():
+            filename, reference = row.split("\0")
+            revision, _, path = filename.partition(":")
+            owner = path.rpartition("/")[0]
+            if path.endswith("_test.go") and owner not in roots:
+                continue
+            observed.add((revision, owner))
+            dependency = reference.removeprefix("github.com/addp/")
+            if dependency.startswith("inference/"):
+                dependency = "inference/backend/" + dependency.removeprefix("inference/")
+            imports.setdefault(owner, set()).add(dependency)
+        pending = roots.copy()
+        seen = set()
+        while pending:
+            package = pending.pop()
+            if package.startswith("common/engine/plugins/") or not package.startswith(
+                ("common/", "gateway/", "inference/backend/")
+            ):
+                break
+            seen.add(package)
+            pending.update(imports.get(package, set()) - seen)
+        else:
+            if all((rev, root) in observed for rev in revisions for root in roots):
+                selected.update(inputs.keys() - groups)
+                files = [path for path in files if path not in plugin_inputs]
     # Only these cases build projectionstore, directly or via Manager and
     # the protection owners. Do not discard any other path in a mixed change.
     projection = {path for path in files if not path.endswith("_test.go") and

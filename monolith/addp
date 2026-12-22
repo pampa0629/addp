@@ -11,6 +11,7 @@ ADDP 单体管理入口
   ./addp [menu]                         终端运维菜单，非交互无参数显示帮助
   ./addp version [--json] [--verify]    查询发行版本，可选整包校验
   ./addp preflight [--profile <类型>]    只读检查首次安装条件，参数见 preflight --help
+  ./addp review-writes --help          停机前只读核对 Transfer 目标写入授权
   ./addp upgrade --site <旧站点> [--check]  从新版目录预检或升级已停止的站点
   ./addp restore --backup <目录> [--check]  恢复本次失败升级前的站点和平台卷
   ./addp wizard                         交互式安装
@@ -40,7 +41,7 @@ if [[ "$command" == "start" ]]; then
     command=monolith
 fi
 case "$command" in
-    menu|version|preflight|upgrade|restore|wizard|install|add|monolith|microservices|stop|status|diagnose|extension|iam-prepare|iam-apply)
+    menu|version|preflight|review-writes|upgrade|restore|wizard|install|add|monolith|microservices|stop|status|diagnose|extension|iam-prepare|iam-apply)
         exec python3 monolith/deployment.py "$command" "$@"
         ;;
     *)

@@ -208,6 +208,8 @@ Trino 模板与即时查询共用来源诊断。来源 JDBC 账号被拒绝、�
 
 Trino 即时查询在创建执行前，若协调器明确报告等待结束时活跃 Worker 为零，则提交接口返回 HTTP 503 和 `trino_no_available_worker`。工作台在原结果面板显示本地化提示。协调器原始错误只在内部用于识别情况。
 
+排查 Trino 联查耗时可在 Develop 日志中查 `trino.statement`。来源冻结（`freeze`）在创建执行前，按可用的请求追踪 ID 定位。执行前复验（`validate`）和查询（`execute`）按 `execution_id` 定位。各阶段收到标准格式的 `trino_query_id` 时，可用它对照协调器的等待和运行时间。`duration_ms` 计入协议往返、分页和回调核对，不能再叠加协调器耗时。`trino.authorization` 单列读取前（`before_read`）和交付前（`before_delivery`）的核权时间。`success` 仅表示本阶段成功，交付结果以最终执行状态为准。这两类事件均不记录 SQL、结果、凭据或错误正文。
+
 ### 固定目标写入契约
 
 固定目标 `target_locator`、`write_mode=overwrite|append`、同 Engine 与单表事务边界统一见[跨模块任务契约](../docs/spec/tasks/模块任务契约.md#跨模块任务边界)。关系结果写入只允许 Orchestrator 父执行调用保存的 `query` 任务，入口限制见[Develop 开发任务](../docs/spec/tasks/模块任务契约.md#develop-开发任务)。

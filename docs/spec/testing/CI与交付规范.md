@@ -126,6 +126,8 @@ Monitor Trace、MinIO 观测和 Monitor 数据库入口不消费 CSV 插件实�
 
 总预算含准备、测试、构建和清理。Context／HTTP 夹具隔离，Vite 仅服务源码，端口、缓存与证据归标准入口。禁止删例、放宽期限或增重试。Monitor 20／30 分钟取消、Console 三次 20 分钟超时（`40254270886`、`40254922673`、`40255039253`）维持原判。
 
+Common MySQL 对 StarRocks、Doris 的 `plugin.go` 和共享的 `mysql_compatible_query_read_session.go`、`mysql_compatible_query_read_set.go`，按基线与待测树的 Go 导入关系复核 Inference 安装、投影存储、清理结果、平台数据库四组。只有入口齐全且均不直接或间接导入引擎插件时，才排除这四个文件对上述组的触发。其余路径仍逐项取并集。Model 指标、数据保护、System 和插件自身实库门禁保留。缺有效基线、未知依赖或新增插件引用时保留原覆盖，读取错误中止选路。
+
 Common MySQL 对 `common/dataprotection/projectionstore/` 直属 Go 实现核对基线和待测树中的导入关系。仅有已知消费者时，保留执行生命周期、Owner 投影存储、Manager 存储与搜索、数据保护四组验证，其他改动按原登记取并集。新增消费路径或无法确认范围时保留完整检查，读取失败中止选路。仅修改 MySQL 选择函数内部时，由选择器专项验证，公共函数、命令分派和新增调用仍参与影响判断。
 
 模块或变更选择器与镜像选择器一同维护，且前端矩阵和平台范围判定未变时，执行完整选择器专项，含镜像选择测试。混入业务文件仍按原规则选择。
@@ -149,13 +151,21 @@ Execution online 在主线单次合并推送命中后，申请 Runner 前核对�
 
 等高线夹具和 Hosted 模拟测试从栅格、矢量拓扑两个入口提取到共享依赖时，只有逐字还原原命令及其余 Makefile 后才按两个测试入口选路。Release 检查工作流中所有 Make 入口的依赖，Common Python、Agent 离线评测和 Copilot 分别检查自身目标的依赖。未引用这些目标的作业不因这次提取启动。显式登记的输入、混合变更中的其他文件和无法识别的命令仍按原规则验证。
 
-完整 Platform 在 PR 和主线推送中，若差异仅涉及 Service 周期维护或注册服务，或仅涉及 System 引擎授权与建表人来源，且配套文件在选路登记范围内，Online 执行 `test-online-core-runner`。保留授权、迁移、System 完整 Go 夹具、公开入口、分发与登记，只省去独立的栅格和矢量分区统计场景。混合范围、删除、文件类型变化、无基线、定时和手工运行保留完整入口。共享 Go 夹具、引擎登记和栅格权限父测试在同一次 Make 调用内各执行一次，独立场景仍验证自身权限。
+仅修改 `select_platform_scope` 内部的 Online 目标选择函数体时，PR 和主线推送执行选择器回归及消费端登记。函数签名、调用条件、参数或结果输出变化仍按完整平台检查处理。
+
+完整 Platform 在 PR 和主线推送中，对以下三类独立改动执行 `test-online-core-runner`，配套文件须在选路登记范围内。
+
+- Service 周期维护或注册服务。
+- System 引擎授权与建表人来源。
+- Develop 联邦查询、查询处理与预检仅执行上述核心入口的相关子目标。保留数据库和 HDFS 消费、授权、执行、调度及共享夹具，复用平台预检已经执行的变更选路测试。若同时改动共用的 `execution_handler.go`，追加运行时健康、矢量切片与拓扑、栅格工作流提交和分支血缘。单独改动执行入口仍走完整 Online。
+
+保留授权、迁移、System 完整 Go 夹具、公开入口、分发与登记。完整和专项入口均通过 Security 依赖复用公开入口、指标与 Online 预检，独立调用完整入口仍执行选路回归。混合范围、删除、文件类型变化、无基线、定时和手工运行保留完整入口。共享 Go 夹具、引擎登记和栅格权限父测试在同一次 Make 调用内各执行一次，独立场景仍验证自身权限。
 
 Online聚合只沿Make依赖图串行复用分发／选择／栅格血缘观察／等高线夹具与 Hosted 模拟测试／登记，同进程共享目标执行一次、独立Owner仍完整可达；禁跨运行结果缓存、环境分支跳过或重复实现。登记负例先验有效基线再移除普通依赖边，`.PHONY`／`.NOTPARALLEL` 不是执行依赖；原JavaScript语法预检仍为首个串行依赖，保持失败阶段。独立Job／聚合各按原期限与重试语义。Online 登记在同一进程内按完整源码内容复用 Make 依赖和 Python 引用候选解析。每次校验重新读取文件内容和工作树清单，并按所属文件位置解析候选，保留变更后重新校验的能力。
 
 GeoPython使用现有公开 `ubuntu-24.04` 四CPU Runner（[规格](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)），不升规格或预算。完整pytest收集集合与串行相同、每例执行一次，NetCDF前置子集仍独立；pytest-xdist只为测试依赖，Worker独立临时目录／动态端口，无共享可变文件或产品服务。`--max-worker-restart=0` 禁崩溃重启，失败／不完整均阻断，不放宽资源／像元／耗时／清理；产品Gunicorn仍单Worker，本地优化与Linux完整Job证据分开。
 
-PR 或主线推送仅修改 GeoPython 栅格信息、裁剪、镶嵌、对齐的实现、已登记的分块辅助函数及配套用例时，Platform 在预检后验证栅格工作流和容量契约。共享辅助函数有多个调用者，独立 GeoPython 仍执行 NetCDF 和完整 GDAL 回归。公开签名、注册、共享夹具或其他文件变化走完整平台检查。
+PR 或主线推送仅修改 GeoPython 栅格信息、裁剪、镶嵌、对齐、波段堆叠、选带或局部更新（`raster_update`）的函数体、已登记的分块及临时压缩辅助函数和配套用例时，Platform 在预检后验证栅格工作流和容量契约。共享辅助函数有多个调用者，独立 GeoPython 仍执行 NetCDF 和完整 GDAL 回归。公开签名、注册、共享夹具或其他文件变化不适用此专项。仅原地修改 `raster_compute.py` 及其测试文件中的一项或两项，且基线与待测树均无前端直接引用时，跳过独立前端登记。
 
 PR 或主线推送仅修改已有的 `engines/geopython-workflow/test_online_raster_fixture.py` 时，Platform 保留预检与 Online 登记，GDAL 运行该文件及导入其夹具的 `test_raster_image_export.py`。Execution 按 Make 依赖运行实际读取者，无法确认时执行完整入口。前端无直接引用时免登记。GeoPython 根目录测试仅在确认 Dockerfile 未复制时排除镜像构建，累计范围内的运行时代码仍须构建。混合改动、增删、无有效基线、定时及手工触发保留原有平台与 GDAL 验证范围。
 
@@ -176,6 +186,7 @@ PR、主线推送与本地 `make test-changed` 对仅修改已有模块选路单
 - Execution online、生产者登记、Common Python、Agent 和 Copilot 在同一 Platform 选路作业内按各自输入选择。Release/T2 工作流文件自身不触发 Common Python、Agent 离线评估和 Copilot 后端测试。各自的 Platform 步骤、共享准备和混合改动中的代码仍按依赖选路。Copilot 的 PostgreSQL service 随其作业选择。Runtime 作业分别使用共享选择步骤的独立输出。Spark 确定性测试读取 Spark Runtime 和 Common Python，SuperMap 协议测试读取自身 C++ 源码和无 SDK 的 SGM 准入测试输入。其他引擎的改动各走自身门禁。有基线的定时与 PR、推送共用输入规则，无基线和手工全量保留全部 Runtime。选择器失败或缺少合法布尔值时，上游作业失败。纯说明文档仍走文档 T0。
 
 - Release/T2 的后台选择排除前端专属路径。实际跨界消费沿 gate 的 `ADDP_T2_INPUT_FILES` 回接：System IAM 编译并验证 Workbench／Portal 浏览器登录和授权，Monitor Trace 使用 Console 取证夹具。RustFS 按原生 Provider、持久化、Notebook 和各后端消费入口验证。共享引擎审批初始化的行为由共享前端单测及授权浏览器门禁验证。混合变更对各路径分别判断，保留实际影响。
+- Manager 本地浏览器测试与单个同目录 `*-support.js` 一起新增或修改时，若变更前后的引用均限于本次改动的本地测试，保留完整 Manager 前端与平台前端契约检查。Console、Online 或其他脚本有引用，文件删除、模式变化或引用不明时，保留原检查。
 - Manager 读保护的内部登记模型、读取生命周期和 PostgreSQL 集成用例由后端与实库验证。前端直接读取这些输入、公开方法签名或响应契约变化时仍选 Manager 前端，混合改动逐项选路。
 - 通用及专用前端作业仍选中共享前端源码的真实消费模块。前端作业不根据实库夹具登记扩散。Common 下的 Go 源码和测试按 Go 模块依赖选择后端验证。前端矩阵不沿 Go 依赖扩散，混合改动仍按其余输入选择。Develop 浏览器实际读取 Common TOML 翻译，用于核对受保护规则的拒绝提示。现有 Go workspace、产品构建和插件登记验证编译、装配与插件元数据。
 - Apache Kafka 原实库门禁按部署、Kafka 和 Transfer DLQ 的登记输入选路。它只编译对应包及其依赖，其他插件包和通用插件组的变更由原 Go 与插件登记检查验证。公共 Go 协议、依赖锁及 Kafka 运行配置仍触发真实 Broker 门禁。Spark 两项原生门禁同样按已登记的 Doris、Spark 及对象存储插件依赖选择。

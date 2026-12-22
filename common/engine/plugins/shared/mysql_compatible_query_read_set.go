@@ -24,6 +24,8 @@ type MySQLCompatibleQueryProvenance struct {
 	DescribeFacts     func(context.Context, plugin.ConnectionInfo, plugin.EngineCatalogPath, plugin.EngineCatalogFactsOptions) (*plugin.EngineCatalogFacts, error)
 	// Native table engine admitted by the owner (for example InnoDB or StarRocks).
 	TableEngine string
+	// Retain the bound metadata statement until all reads on this connection finish.
+	KeepCatalogStatement bool
 	// Extra native value operations and the server products/versions that own them.
 	NativeValueFunctions map[string]func(version, product string) bool
 }
@@ -50,7 +52,8 @@ type mysqlCompatibleQueryConnection interface {
 }
 
 type mysqlCompatibleDatabaseReadCatalog struct {
-	db mysqlCompatibleQueryConnection
+	db     mysqlCompatibleQueryConnection
+	lookup *sql.Stmt
 }
 
 // ResolveReadSet resolves every base table read by a supported SELECT.
@@ -86,13 +89,26 @@ func (p MySQLCompatibleQueryProvenance) ResolveReadSet(
 	if err := p.checkNativeValueFunctions(ctx, db, nativeFunctions); err != nil {
 		return nil, err
 	}
-	return p.resolveReadSet(ctx, req, defaultDatabase, references, &mysqlCompatibleDatabaseReadCatalog{db: db})
+	catalog := &mysqlCompatibleDatabaseReadCatalog{db: db}
+	if p.KeepCatalogStatement && len(references) > 1 {
+		catalog.lookup, err = db.PrepareContext(ctx, relationLookupSQL)
+		if err != nil {
+			return nil, fmt.Errorf("%w: prepare catalog lookup: %w", plugin.ErrQueryReadSetUnresolved, err)
+		}
+		defer catalog.lookup.Close()
+	}
+	return p.resolveReadSet(ctx, req, defaultDatabase, references, catalog)
 }
 
 // ResolveSessionReadSet resolves a prepared query against its actual
 // execution session. The provider is responsible for the table identity
 // boundary and the authorization check before opening the cursor.
 func (p MySQLCompatibleQueryProvenance) ResolveSessionReadSet(ctx context.Context, conn mysqlCompatibleQueryConnection, req plugin.QueryRequest) (*plugin.QueryReadSet, error) {
+	return p.resolveSessionReadSet(ctx, &mysqlCompatibleDatabaseReadCatalog{db: conn}, req)
+}
+
+func (p MySQLCompatibleQueryProvenance) resolveSessionReadSet(ctx context.Context, catalog *mysqlCompatibleDatabaseReadCatalog, req plugin.QueryRequest) (*plugin.QueryReadSet, error) {
+	conn := catalog.db
 	if strings.Contains(req.Query, "/*+") {
 		return nil, p.readSetError("statement-level optimizer hints are not supported in a bound read")
 	}
@@ -114,7 +130,7 @@ func (p MySQLCompatibleQueryProvenance) ResolveSessionReadSet(ctx context.Contex
 	if err := p.checkNativeValueFunctions(ctx, conn, nativeFunctions); err != nil {
 		return nil, err
 	}
-	return p.resolveReadSet(ctx, req, database.String, references, &mysqlCompatibleDatabaseReadCatalog{db: conn})
+	return p.resolveReadSet(ctx, req, database.String, references, catalog)
 }
 
 // CheckTransactionTables compares the actual base tables to the prepared read set
@@ -261,16 +277,24 @@ func (p MySQLCompatibleQueryProvenance) resolveReadSet(
 	return readSet, nil
 }
 
-func (c *mysqlCompatibleDatabaseReadCatalog) ResolveRelation(ctx context.Context, reference mysqlCompatibleRelationReference) (mysqlCompatibleResolvedRelation, error) {
-	if c == nil || c.db == nil {
-		return mysqlCompatibleResolvedRelation{}, fmt.Errorf("catalog connection is required")
-	}
-	rows, err := c.db.QueryContext(ctx, `
+const relationLookupSQL = `
 		SELECT table_schema, table_name, table_type, COALESCE(engine, '')
 		FROM information_schema.tables
 		WHERE table_schema = ? AND table_name = ?
 		  AND table_type IN ('BASE TABLE', 'VIEW')
-	`, reference.Database, reference.Name)
+	`
+
+func (c *mysqlCompatibleDatabaseReadCatalog) ResolveRelation(ctx context.Context, reference mysqlCompatibleRelationReference) (mysqlCompatibleResolvedRelation, error) {
+	if c == nil || c.db == nil {
+		return mysqlCompatibleResolvedRelation{}, fmt.Errorf("catalog connection is required")
+	}
+	var rows *sql.Rows
+	var err error
+	if c.lookup != nil {
+		rows, err = c.lookup.QueryContext(ctx, reference.Database, reference.Name)
+	} else {
+		rows, err = c.db.QueryContext(ctx, relationLookupSQL, reference.Database, reference.Name)
+	}
 	if err != nil {
 		return mysqlCompatibleResolvedRelation{}, err
 	}

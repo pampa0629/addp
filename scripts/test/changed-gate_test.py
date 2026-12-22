@@ -270,6 +270,30 @@ class ChangedGateTest(unittest.TestCase):
                         after.replace(go, "\t@go build ./cmd/online-test-fixture\n", 1)):
             self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(variant)))
 
+    def test_shared_online_plan_preserves_non_duplicate_tests_and_build_inputs(self):
+        core = "test-online-core-runner"
+        shared = "test-online-shared-unit"
+        fixture = "\t@python3 -m unittest scripts/test/online-security-owner-fixture_test.py\n"
+        kept = "\t@python3 -m unittest scripts/test/redis-consumer-flow-online_test.py\n"
+        prefix = "build:\n\t@true\n" + core + ": test-security-online-runner"
+        base = self.commit_makefile(prefix + "\n" + kept + fixture +
+                                    "\t@python3 -m unittest scripts/test/online-preflight_test.py\n")
+        after = prefix + " " + shared + "\n" + kept + "\n.PHONY: " + shared + "\n" + shared + ":\n" + fixture
+        self.assertEqual(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(after)), {core, shared})
+        for unsafe in (after.replace("build:", "build: " + core), after.replace("true", "false"),
+                       after.replace(fixture, ""), after.replace("security-owner", "other"),
+                       after.replace("test-security-online-runner", "test-unknown"), after + "export FLAGS=1\n"):
+            self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(unsafe)))
+
+    def test_full_online_retains_the_shared_suites_once(self):
+        for target in ("test-online-runner", "test-online-core-runner"):
+            plan = subprocess.check_output(["make", "--no-print-directory", "-n", target],
+                                           cwd=SCRIPT.parents[2], text=True)
+            for name in ("online-preflight", "online-hosted-public-origin-gate", "compose-public-origin-online",
+                         "online-hosted-metric-gate", "online-security-owner-fixture", "changed-gate",
+                         "manager-orc-online", "quality-dynamic-binding-online", "redis-consumer-flow-online"):
+                self.assertEqual(plan.count(f"scripts/test/{name}_test.py"), 1, (target, name))
+
     def test_extracting_identical_raster_tests_preserves_both_consumers_only(self):
         shared = "test-raster-contour-fixture-unit"
         tests = "scripts/test/contour_test.py scripts/test/fixture_test.py"
@@ -1111,7 +1135,7 @@ class ChangedGateTest(unittest.TestCase):
                       ".github/workflows/platform-ci.yml", "manager/backend/main.go"):
             self.assertEqual(scope["plan"](root, paths + [extra], "HEAD", "HEAD"), [])
 
-    def test_online_core_keeps_full_platform_for_service_and_grants(self):
+    def test_online_targets_preserve_full_platform_and_shared_execution(self):
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
                                             *args], cwd=self.repository, text=True).strip()
@@ -1119,6 +1143,9 @@ class ChangedGateTest(unittest.TestCase):
         output = self.repository / ".git" / "scope"
         service = "service/backend/internal/service/periodic.go"
         grants = "system/backend/internal/engineaccess/source_grant.go"
+        query = "develop/backend/internal/service/federated_query_service.go"
+        execution = "develop/backend/internal/api/execution_handler.go"
+
         def selection(base, event):
             output.write_text("")
             MODULE.select_platform_scope(self.repository, {
@@ -1132,6 +1159,13 @@ class ChangedGateTest(unittest.TestCase):
             ([service, "service/backend/internal/repository/tables.mysql.sql", "scripts/test/module-platform-deployment.sh"], True),
             ([grants, "system/backend/internal/migration/sql/000359_table_creator_grants.up.sql",
               "system/backend/docs/swagger.yaml", "system/frontend/src/i18n/en.json"], True),
+            ([query, "develop/backend/internal/api/query_handler_test.go"], True),
+            ([query, execution, "develop/backend/docs/swagger.yaml", "develop/backend/i18n/locales/zh-cn.toml",
+              "develop/frontend/src/views/QueryEditor.vue", "develop/frontend/e2e/query-workbench.spec.mjs"], True),
+            ([execution], False),
+            ([query, "develop/backend/internal/service/workflow_service.go"], False),
+            ([query, execution, "scripts/test/raster-workflow-online.py"], False),
+            ([query, service], False),
             ([grants, service], False),
             ([service, "scripts/test/online-raster-lineage_test.py"], False),
             ([grants, "system/backend/cmd/online-test-fixture/main.go"], False),
@@ -1148,7 +1182,33 @@ class ChangedGateTest(unittest.TestCase):
             for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
                 with self.subTest(paths=paths, event=event):
                     narrow = expected and event in ("pull_request", "push")
-                    self.assertEqual(selection(base, event), "test-online-core-runner" if narrow else "")
+                    targets = selection(base, event)
+                    if not narrow or query not in paths:
+                        self.assertEqual(targets, "test-online-core-runner" if narrow else "")
+                        continue
+                    goals = targets.split()
+                    self.assertIn("test-hdfs-online-runner", goals)
+                    self.assertIn("test-security-online-runner", goals)
+                    for goal in ("test-raster-workflow-online-runner", "test-vector-topology-online-runner",
+                                 "test-workflow-runtime-health-online-runner", "test-vector-pmtiles-online-runner"):
+                        self.assertEqual(goal in goals, execution in paths)
+                    plan = subprocess.check_output(
+                        ["make", "--no-print-directory", "-n", "test-dev-lifecycle", *goals, "-j1"],
+                        cwd=SCRIPT.parents[2], text=True)
+                    for command in ("go test -v ./cmd/online-test-fixture",
+                                    "-run 'RasterHostedSourcePreparation' -count=1",
+                                    "online-security-owner-fixture_test.py", "online-preflight_test.py",
+                                    "online-hosted-metric-gate_test.py", "compose-public-origin-online_test.py",
+                                    "online-hosted-public-origin-gate_test.py", "scripts/test/online-gate_test.py",
+                                    "check-online-ci-registration_test.py", "online-engine-registration_test.py",
+                                    "security-mysql-owner-protection-online_test.py",
+                                    "transfer-relational-sql-etl-online_test.py"):
+                        self.assertEqual(plan.count(command), 1, command)
+                    for command in ("scripts/test/changed-gate_test.py", "manager-orc-online_test.py",
+                                    "quality-dynamic-binding-online_test.py", "-run Metrics -count=1",
+                                    "redis-consumer-flow-online_test.py"):
+                        self.assertNotIn(command, plan)
+                    self.assertNotIn("-run 'RasterHostedSourcePreparation/", plan)
         base = git("rev-parse", "HEAD")
         git("rm", "-q", service)
         git("commit", "-qm", "delete")
@@ -1240,9 +1300,17 @@ class ChangedGateTest(unittest.TestCase):
         doc = "docs/plan/Iceberg接入验收清单.md"
         code = "def _focal_moments(x): return x\n"
         focal = "def _focal_kernel_sum(x): return x+1\ndef _focal_moments(x): return _focal_kernel_sum(x)\n"
-        grid = "".join(f"def raster_{name}(x): return x\n" for name in ("info", "clip", "mosaic", "align"))
+        grid = "".join(f"def raster_{name}(x): return x\n"
+                       for name in ("info", "clip", "mosaic", "align", "stack", "select_bands", "update"))
+        grid += "def _align_tile_options(): return ()\n"
         tiles = ("_BAND_TILE_OPTIONS = ('COMPRESS=DEFLATE',)\ndef _warp(x): return x\n"
                  + grid.replace("clip(x): return x", "clip(x): return _warp(x)"))
+        bands = (grid.replace("_align_tile_options", "_band_copy_tile_options")
+                 .replace("stack(x): return x", "stack(x): return _copy_data_bands(x)")
+                 .replace("select_bands(x): return x", "select_bands(x): return _copy_data_bands(x)")
+                 .replace("align(x): return x", "align(x): return _band_copy_tile_options()")
+                 + "def _copy_data_bands(x): return x\n")
+        updated = bands.replace("update(x): return x", "update(x): return _band_copy_tile_options()")
         code += grid
         focal += grid
         roles = ('var icebergApplicantPermissions = []string{\n\t"meta.read",\n}\n'
@@ -1254,6 +1322,15 @@ class ChangedGateTest(unittest.TestCase):
         raster = {source: focal, tests: "def test_focal(): pass\n"}
         out = self.repository / ".git" / "scope"
         for changes, expected in (
+            ({source: code.replace(grid, updated), tests: "def test_update(): pass\n"}, "raster-grid"),
+            ({source: code.replace(grid, updated.replace("update(x)", "update(x, mask)"))}, ""),
+            ({source: code.replace(grid, updated), "other.py": "pass\n"}, ""),
+            ({source: code.replace(grid, bands),
+              tests: "@pytest.mark.parametrize('i', [1, 2])\ndef test_stack(i): pass\n"}, "raster-grid"),
+            ({source: code.replace(grid, bands.replace("stack(x)", "stack(x, y)"))}, ""),
+            ({source: code.replace(grid, bands.replace("def raster_select_bands", "@register\ndef raster_select_bands"))}, ""),
+            ({source: code.replace(grid, bands), tests: "@pytest.fixture\ndef test_shared(): pass\n"}, ""),
+            ({source: code.replace(grid, bands) + "register(raster_stack)\n"}, ""),
             ({source: code.replace(grid, tiles), tests: "def test_tiles(): pass\n"}, "raster-grid"),
             ({source: code.replace(grid, tiles.replace("clip(x)", "clip(x, crs)"))}, ""),
             ({source: code.replace(grid, tiles.replace("('COMPRESS=DEFLATE',)", "options()"))}, ""),
@@ -1536,6 +1613,34 @@ class ChangedGateTest(unittest.TestCase):
                 output.write_text("")
                 MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": event})
                 self.assertEqual(f"scope=full\nbase={base}\nplatform_checks={expected}\n", output.read_text())
+
+    def test_manager_browser_helper_keeps_shared_and_unknown_platform_inputs(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        def add(path, text):
+            target = self.repository / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+            git("add", path)
+            git("commit", "-qm", path)
+
+        base = git("rev-parse", "HEAD")
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "scope"
+            env = {"ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base, "ADDP_CI_HEAD": "HEAD", "GITHUB_OUTPUT": str(output)}
+            for path, text, scope in (
+                ("manager/frontend/e2e/tree-support.js", "export const value = 1", "full"),
+                ("manager/frontend/e2e/tree.spec.js", "import './tree-support.js'", "frontend"),
+                ("manager/frontend/e2e/other.spec.js", "import './tree-support.js'", "frontend"),
+                ("manager/backend/main.go", "package main", "full"),
+            ):
+                add(path, text)
+                for event in ("pull_request", "push"):
+                    output.write_text("")
+                    MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": event})
+                    self.assertIn(f"platform_checks={scope}", output.read_text().splitlines(), (path, event))
 
     def test_frontend_platform_scope_excludes_online_discovery_and_mixed_inputs(self):
         approval = ["common-frontend/basic/src/utils/engineApprovalInitialization.mjs",

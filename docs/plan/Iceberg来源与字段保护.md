@@ -218,6 +218,26 @@ Console 在 DataItem 4 验全列，追加后原游标读 20＋20＋1 行，新�
 
 本轮区间只引用一个源字段，未验证[多字段 AND](Iceberg条件过滤安全设计.md#多字段-and-安全设计)。
 
+### 本机 Console 多字段 AND 复验
+
+2026-12-22 北京时间，沿用[三列样表](#本机-console-双引擎直接投影复验)和 Console 当前租户开发管理员账号。Gateway、System、Meta 及 DuckDB 回显 `e6ef34d7c1`，Develop、Manager 回显后续提交 `401810f4d5`。两版均含 [#775](https://github.com/pampa0629/addp/pull/775)，Iceberg 专项文件无差异。Spark 健康响应为 healthy，未回显提交。普通用户独立验证见[MinIO Hosted](#develop-多字段-and-联验)。
+
+1. System 的 Meta 授权事实返回 `science/projection_sample`，基础识别 complete，有序字段摘要非空，表 UUID 为 `4dba380d-9013-42c9-b3ff-3efa16589c96`。获权后 Develop 资源树返回 `addp://engine/45/path/science/projection_sample?type=table&item_id=49765`，未重扫或改表。
+2. System 初始当前授权 0 条。08:28:12 仅向本人签发精确数据项 read，HTTP 201，请求 `de8f705a-0d92-4f38-ab19-7512cdb59a16`，到期 09:00。指纹及边界哈希与授权前一致。
+3. 首次 DuckDB 对照误把引擎显示名 `Iceberg Local Polaris` 用作 SQL 首段。预检 200，提交 500，提示“联邦查询必须引用至少一个当前可用的源引擎”。该次未取得执行结果，未计入下表。按[过滤设计示例](Iceberg条件过滤安全设计.md#多字段-and-安全设计)改用 `Iceberg_Local_Polaris` 后，DuckDB 和 Business Spark 各执行五次，均由 Console 工作台经 Gateway 返回成功。下表省略引号和表路径，均用 LIMIT 3。
+
+| 输出及条件 | 两端工作台和响应 | DuckDB 执行 | Spark 执行 |
+| --- | --- | --- | --- |
+| station、reading、quality，station IS NOT NULL AND quality IS NOT NULL | (A, 10, good)、(B, 20, fair)、(C, NULL, unknown) | `23531770-6093-4e6d-afc4-111700f92d3a` | `9189f34a-6727-4593-a6b7-3b7aa256bf3a` |
+| station AS site，reading >= 10 AND quality <> 'good' AND reading < 30 | 仅 B | `1ec1e79b-f45d-4223-9db5-0dd378159fdb` | `70ba70e1-4043-4a55-8a32-fc5cebb0a2a1` |
+| station AS site，quality = 'unknown' AND reading IS NULL | 仅 C | `ee7b3b61-109c-460a-8758-79bac850b71a` | `8bb3aa9b-c4ff-4c5b-9448-9b1d625b6c0b` |
+| station AS site，reading >= 20 AND quality = 'good' | 0 行，显示“执行成功，但无数据” | `e522dd58-9940-4d67-bcce-d0538086af95` | `421fea09-34dd-4048-8baf-d27bed68f05b` |
+| reading、station，quality IS NOT NULL AND station IS NOT NULL | (10, A)、(20, B)、(NULL, C) | `18d28ddc-9bd6-48d5-b880-ea8a28db9cca` | `6554b6eb-aa39-4d9c-8e67-f9180d40c7b4` |
+
+十次结果均核对执行号、表 UUID、输出列序、原生 ID 和行键。对照列 ID 依次为 1、2、3，末组为 2、1。仅输出 site 时，响应只含原生 ID 1，未交付两个隐藏列。空集仍有 site 结构，预览为 `[]`。空集用例的两个条件单独看各有命中，交集为空。
+
+**撤权后交付。** 08:32:53 System 返回 200，仅撤销本轮请求，当前授权恢复为 0。原样重提第二组，DuckDB `c7a38650-b63e-4913-80e6-65b7e6987913` 和 Spark `8bf9fe97-d15b-49f1-8b4a-b14b8cbb436a` 轮询 HTTP 200，执行均为 `failed`，阶段 `authorization`，原因 `permission_denied`，无 `metadata.result`。逐条打开十条原成功执行，历史详情均为 200，保留原编号和 success，省略结果且不含预览行，页面显示“暂无执行结果”。本轮验证重新请求的交付，不保证清除已显示的内容。历史页未调用原执行的 `/result`，该接口的 403 及跨页测试范围见[双引擎联验](#develop-多字段-and-联验)。
+
 ### Meta 命名空间快捷扫描复验
 
 2026-12-11 本机独立 Console／Meta 前端经 Gateway、Meta Worker 扫 Business MinIO（Iceberg Local Polaris 引擎 45）。原 `science` 行只交名称，`a9874993-923f-4553-bc53-fbbbfa98fc86` 缺类型定位失败。修复后行操作与「选择资源扫描」共用 Engine Catalog 适配器与手动入口，确认框显示实际范围。

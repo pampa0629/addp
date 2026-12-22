@@ -139,6 +139,30 @@ class SelectModuleGateTest(unittest.TestCase):
             "GITHUB_REF": "refs/pull/1/head",
         }
 
+    def test_raster_compute_registration_preserves_frontend_references(self):
+        source = "engines/geopython-workflow/operators/raster_compute.py"
+        tests = "engines/geopython-workflow/test_raster_compute.py"
+        self.write(tests, "def test_stack(): pass\n")
+        self.base = self.commit(source, "def raster_stack(x): return x\n")["ADDP_CI_HEAD"]
+        self.write(tests, "def test_stack(): assert True\n")
+        event = self.commit(source, "def raster_stack(x): return x.copy()\n")
+        out = self.repository / ".git" / "selection"
+
+        def check(env, expected="standard"):
+            out.write_text("")
+            MODULE.select_owner_go_runners(self.repository, env | {"GITHUB_OUTPUT": str(out)})
+            self.assertIn(f"frontend_scope={expected}", out.read_text().splitlines())
+
+        check(event, "backend-only")
+        check(event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}, "backend-only")
+        check(event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": "0" * 40})
+        check(event | {"ADDP_CI_FORCE": "true"})
+        check(self.commit("other/frontend/tests/import.js", "read('raster_compute.py')\n"))
+        self.base = self.head
+        check(self.commit(source, "def raster_stack(x): return tuple(x)\n"))
+        (self.repository / source).unlink()
+        check(event | {"ADDP_CI_HEAD": self.commit_files(self.repository)})
+
     def test_raster_fixture_only_checks_online_and_native_consumers(self):
         path = "engines/geopython-workflow/test_online_raster_fixture.py"
         self.write(MODULE.MODULE_SELECTOR, SCRIPT.read_text())
@@ -288,6 +312,16 @@ class SelectModuleGateTest(unittest.TestCase):
             event = self.commit(MODULE.MODULE_SELECTOR, variant)
             self.assertEqual(expected, MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
             self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(event))[0])
+
+    def test_release_isolates_only_the_shared_online_pair(self):
+        source = SCRIPT.read_text()
+        line = '                   "test-online-core-runner", "test-online-shared-unit",'
+        self.assertEqual(source.count(line), 1)
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source.replace(line, ""))["ADDP_CI_HEAD"]
+        for replacement, selected in ((line, False), ('"test-online-core-runner",', True),
+                                      (line.replace("test-online-shared-unit", "test-sample-postgres"), True)):
+            event = self.commit(MODULE.MODULE_SELECTOR, source.replace(line, replacement))
+            self.assertEqual(MODULE.select_module(self.repository, "sample", self.prepare_release(event))[0], selected)
 
     def test_release_make_allowlist_does_not_hide_product_inputs(self):
         source = SCRIPT.read_text()
@@ -2023,6 +2057,17 @@ class SelectModuleGateTest(unittest.TestCase):
 
         self.commit("docs/spec/testing/CI与交付规范.md")
         self.commit("scripts/ci/select-module-gate_test.py")
+        marker = "def platform_online_targets(files: list[str]) -> list[str]:"
+        edit = source.replace(marker, marker + "\n        return ['test-online-registration-unit']")
+        self.assertNotEqual(edit, source)
+        event = self.commit(path, edit)
+        check(event, "selector")
+        check(event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}, "selector")
+        check(event | {"ADDP_CI_EVENT": "schedule"}, "full")
+        check(self.commit(path, edit.replace("platform_online_targets(files)", "platform_online_targets([])")), "full")
+        check(self.commit(path, edit.replace(marker, marker.replace("-> list[str]", "-> tuple[str]"))), "full")
+        check(self.commit(path, edit.replace('platform_checks == "full" and (targets :=',
+                                             'platform_checks != "full" and (targets :=')), "full")
         for flag in ("go_workspace", "runtime_jobs"):
             name = f"select_{flag}"
             marker = f"def {name}(repository: Path, environment: dict[str, str]) -> None:"
@@ -3279,6 +3324,47 @@ class SelectModuleGateTest(unittest.TestCase):
             (self.repository / consumer).unlink()
             self.assertEqual(all_cases, set(MODULE.select_mysql_cases(self.repository, self.push(store))))
 
+    def test_mysql_plugin_inputs_follow_both_trees(self):
+        script = "scripts/test/common-mysql-data-protection-gate.sh"
+        self.write(script, (SCRIPT.parents[2] / script).read_text())
+        independent = {"platform-inference-install", "platform-projection-store",
+                       "platform-cleanup-results", "platform-database"}
+        roots = {"inference/backend/cmd/server"}.union(*(MODULE.MYSQL_TEST_PACKAGES[k] for k in independent))
+        for root in roots:
+            self.write(root + "/entry.go", 'import "github.com/addp/common/client"\n')
+        plugin = "common/engine/plugins/shared/mysql_compatible_query_read_set.go"
+        self.write("common/client/client.go", 'import "github.com/addp/common/engine/plugin"\n')
+        self.base = self.commit(plugin, "package shared")["ADDP_CI_HEAD"]
+        self.write("system/backend/internal/config/config.go")
+        self.write("common/engine/plugins/doris/plugin.go")
+        self.write("common/engine/plugins/starrocks/plugin.go")
+        event = self.commit(plugin, "package shared // session")
+        full = set(MODULE.MYSQL_TEST_PACKAGES)
+        for env in (event, event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base},
+                    event | {"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base}):
+            self.assertEqual(full - independent, set(MODULE.select_mysql_cases(self.repository, env)))
+        for extra in ({"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_FORCE": "true"},
+                      {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": "0" * 40}):
+            self.assertEqual(full, set(MODULE.select_mysql_cases(self.repository, event | extra)))
+        self.write("common/cleanup/result_mysql_test.go")
+        mixed = self.commit("inference/backend/internal/repository/db.go")
+        self.assertEqual(full - {"platform-projection-store", "platform-database"},
+                         set(MODULE.select_mysql_cases(self.repository, mixed)))
+        self.assertEqual(full, set(MODULE.select_mysql_cases(self.repository, self.commit("common/schema/table.go"))))
+        # An indirect import can be added or removed outside the plugin diff.
+        bridge = "common/client/client.go"
+        self.base = self.head
+        self.write(bridge, 'import _ "github.com/addp/common/engine/plugins/builtin/all"\n')
+        with_import = self.commit(plugin, "package shared // new")
+        self.assertEqual(full, set(MODULE.select_mysql_cases(self.repository, with_import)))
+        self.base = self.head
+        self.assertEqual(full, set(MODULE.select_mysql_cases(self.repository, self.commit(plugin, "package shared"))))
+        self.write(bridge, 'import "github.com/addp/common/engine/plugin"\n')
+        self.base = self.commit_files(self.repository)
+        self.write("common/cleanup/special_test.go", 'import "github.com/addp/common/engine/plugins/shared"\n')
+        self.base = self.commit_files(self.repository)
+        self.assertEqual(full, set(MODULE.select_mysql_cases(self.repository, self.commit(plugin, "package shared // test"))))
+
     def test_mysql_selector_body_is_private_to_its_command(self):
         source = SCRIPT.read_text()
         self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
@@ -4043,6 +4129,40 @@ class SelectModuleGateTest(unittest.TestCase):
         self.base = self.commit(reference, "import '../../../system/frontend/e2e/module-runtime-logs.e2e'")["ADDP_CI_HEAD"]
         used = self.commit("system/frontend/e2e/module-runtime-logs.e2e.js", "updated")
         self.assertTrue(MODULE.select_module(self.repository, "console", used, frontend=True)[0])
+
+    def test_manager_browser_helper_requires_only_local_spec_consumers(self):
+        root = "manager/frontend/e2e/"
+        helper = root + "tree-support.js"
+        spec = root + "tree.spec.js"
+        for owner in ("manager", "console"):
+            self.write(f"{owner}/frontend/package.json", "{}")
+        self.base = self.commit("docs/browser.md")["ADDP_CI_HEAD"]
+        self.write(helper, "export const shared = true")
+        event = self.commit(spec, "import './tree-support.js'")
+        self.assertTrue(MODULE.select_module(self.repository, "manager", event, frontend=True)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "console", event, frontend=True)[0])
+        self.assertTrue(MODULE.console_frontend_inputs(self.repository, self.base, self.head, [helper]))
+        for path in ("console/frontend/e2e/online/chart.spec.js", "scripts/test/runner.py",
+                     "manager/frontend/src/main.js", root + "online/chart.spec.js"):
+            self.write(path, "tree-support")
+            used = self.commit_files(self.repository)
+            self.assertTrue(MODULE.console_frontend_inputs(self.repository, self.base, used, [helper, spec]), path)
+            (self.repository / path).unlink()
+            clean = self.commit_files(self.repository)
+            self.assertTrue(MODULE.console_frontend_inputs(self.repository, used, clean, [helper, spec]), path)
+
+        for path in ("scripts/test/reader.py", root + "second.spec.js"):
+            self.write(path, "tree.spec" if path.endswith(".py") else "tree-support")
+            used = self.commit_files(self.repository)
+            self.assertTrue(MODULE.console_frontend_inputs(self.repository, self.base, used, [helper, spec]))
+            (self.repository / path).unlink()
+            self.commit_files(self.repository)
+        (self.repository / helper).chmod(0o755)
+        executable = self.commit_files(self.repository)
+        self.assertTrue(MODULE.console_frontend_inputs(self.repository, self.base, executable, [helper, spec]))
+        (self.repository / helper).unlink()
+        deleted = self.commit(spec, "updated")["ADDP_CI_HEAD"]
+        self.assertTrue(MODULE.console_frontend_inputs(self.repository, event["ADDP_CI_HEAD"], deleted, [helper, spec]))
 
     def test_engine_approval_helper_selects_current_and_former_frontend_consumers(self) -> None:
         source = MODULE.ENGINE_APPROVAL_SOURCE

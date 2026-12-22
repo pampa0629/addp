@@ -180,6 +180,47 @@ GRANT SELECT ON VIEW addp_acceptance.visible_view TO USER fixture_reader;
     print('STARROCKS_ADMISSION_READY architecture=' + architecture, flush=True)
 
 
+def enable_tls():
+    """Upgrade only the disposable protocol fixture, preserving its reader and data."""
+    path = directory()
+    state = json.loads((path / 'state.json').read_text())
+    name = state['name']
+    if 'business_name' in state or not owned('container', name, state):
+        raise RuntimeError('owned native StarRocks fixture required')
+    run('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+        '-subj', '/CN=host.docker.internal', '-addext', 'subjectAltName=DNS:host.docker.internal,IP:127.0.0.1',
+        '-keyout', 'key', '-out', 'cert', '-config', os.devnull, cwd=path, timeout=20)
+    run('openssl', 'pkcs12', '-export', '-in', 'cert', '-inkey', 'key', '-out', 'fe.p12',
+        '-passout', 'pass:fixture-only', cwd=path, timeout=20)
+    run("docker", "cp", str(path / "fe.p12"), name + ":/tmp/fe.p12")
+    run("docker", "exec", "-i", name, "sh", "-c", "cat >> /data/deploy/starrocks/fe/conf/fe.conf", input="""
+ssl_keystore_location = /tmp/fe.p12
+ssl_keystore_password = fixture-only
+ssl_key_password = fixture-only
+ssl_force_secure_transport = true
+""")
+    run("docker", "restart", name, timeout=90)
+    deadline = time.monotonic() + 100
+    while time.monotonic() < deadline:
+        try:
+            if '9007199254740993' in sql(name, 'SELECT id FROM addp_acceptance.source'):
+                break
+        except RuntimeError:
+            pass
+        time.sleep(1)
+    else:
+        raise RuntimeError('StarRocks TLS readiness deadline exceeded')
+    # Docker can reassign the published port on restart.
+    mapping = owned('container', name, state)['NetworkSettings']['Ports']['9030/tcp']
+    if len(mapping) != 1 or mapping[0]['HostIp'] != '127.0.0.1':
+        raise RuntimeError('random loopback-only SQL binding required')
+    descriptor = path / 'connection.json'
+    connection = json.loads(descriptor.read_text())
+    connection['port'] = int(mapping[0]['HostPort'])
+    descriptor.write_text(json.dumps(connection))
+    return connection
+
+
 def stop():
     path = directory()
     file = path / 'state.json'
@@ -349,7 +390,7 @@ def business_failure_evidence(log, state):
 if __name__ == '__main__':
     import sys
     try:
-        {'start': start, 'stop': stop, 'persistence': persistence}[sys.argv[1]]()
+        {'start': start, 'tls': enable_tls, 'stop': stop, 'persistence': persistence}[sys.argv[1]]()
     except (RuntimeError, OSError, ValueError, KeyError, IndexError) as error:
         print(str(error), file=sys.stderr)
         raise SystemExit(1)

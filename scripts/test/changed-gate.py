@@ -301,6 +301,37 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
         rest = header.sub(strip, source)
         return rest, blocks
 
+    # Extract a literal unittest list from the Online aggregate. No other
+    # rule, variable, prerequisite or shell command may change.
+    shared = "test-online-shared-unit"
+    if shared not in before and after.count(shared) == 3:
+        old_rest, old = online_plan(before)
+        new_rest, new = online_plan(after)
+        core = "test-online-core-runner"
+        declaration = f".PHONY: {shared}\n"
+        if (new_rest.replace("\n" + declaration, "", 1) == old_rest and declaration in new_rest
+                and set(new) == set(old) | {shared} and core in old
+                and all(new[k] == old[k] for k in old if k != core)
+                and new[core].splitlines()[0] == old[core].splitlines()[0] + " " + shared
+                and new[shared].splitlines()[0] == shared + ":"):
+            def modules(block: str) -> set[str] | None:
+                lines = block.splitlines()[1:]
+                if not all(re.fullmatch(r"\t@python3 -m unittest(?: scripts/test/[a-z0-9-]+_test\.py)+", line)
+                           for line in lines):
+                    return None
+                return {item for line in lines for item in line.split()[3:]}
+
+            before_tests, kept, moved = modules(old[core]), modules(new[core]), modules(new[shared])
+            # The protected deployment and Execution prerequisites already
+            # run the public-origin pair, metrics and preflight.
+            duplicates = {f"scripts/test/{name}_test.py" for name in (
+                "compose-public-origin-online", "online-hosted-public-origin-gate",
+                "online-hosted-metric-gate", "online-preflight",
+            )}
+            if (before_tests and kept and moved and not kept & moved
+                    and (kept | moved) == before_tests - duplicates):
+                return frozenset({core, shared})
+
     units = {"test-online-core-runner", "test-online-go-fixture-unit",
              "test-online-engine-registration-unit", "test-raster-source-permissions-unit"}
     if all(f"\n{name}:" in after and f"\n{name}:" not in before for name in units):
@@ -1270,9 +1301,10 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
 
     def online_contracts(changed: set[str]) -> str:
         if source in changed and changed <= {source, cases} and modified_only() and raster_body_only(
-            changed, {"raster_info", "raster_clip", "raster_mosaic", "raster_align"},
+            changed, {"raster_info", "raster_clip", "raster_mosaic", "raster_align",
+                      "raster_stack", "raster_select_bands", "raster_update"},
             {"_warp_dataset", "_warp", "_raster_extent", "_clip_outside", "_mosaic_masked_source",
-             "_numeric_output", "_copy_data_bands", "_align_tile_options"}, grid=True,
+             "_numeric_output", "_copy_data_bands", "_align_tile_options", "_band_copy_tile_options"}, grid=True,
         ):
             return "raster-grid"
         if raster_fixture_only(repository, base, head, files):
@@ -1422,6 +1454,11 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 if any(path.endswith(".md") for path in files):
                     validate_documentation(repository, base, files)
                 platform_checks = "test-files"
+            elif (files and all(path.startswith("manager/frontend/e2e/") for path in files)
+                  and any(path.endswith("-support.js") for path in files)):
+                selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+                if not selector["console_frontend_inputs"](repository, base, head, files):
+                    platform_checks = "frontend"
             elif frontend_platform_only(files):
                 platform_checks = "frontend"
     else:
@@ -1449,11 +1486,22 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         # Only narrow the Online part of the full platform gate. Never turn a
         # changed filename into a Make argument. Empty output means full coverage.
         # Keep the complete System fixture, dispatcher, registration and public
-        # origin checks. Only the separate raster scenario group is unrelated.
+        # origin checks. Develop also shares execution submission with raster workflows.
         service = (r"service/backend/internal/(?:service/(?:periodic|registered_service_service)"
                    r"|repository/registered_service_repository)(?:_test)?\.go")
         grants = r"system/backend/internal/(?:engineaccess/[a-z0-9_]+|service/table_write_target(?:_test)?)\.go"
+        query = (r"develop/backend/internal/(?:api/query_handler"
+                 r"|service/(?:federated_query_service|query_preflight_service))(?:_test)?\.go")
+        execution_handler = "develop/backend/internal/api/execution_handler.go"
         for owner, related in (
+            (query, (
+                re.escape(execution_handler),
+                r"develop/backend/internal/api/federated_sample_query_test\.go",
+                r"develop/backend/docs/(?:docs\.go|swagger\.json|swagger\.yaml)",
+                r"develop/backend/i18n/locales/(?:en|zh-cn)\.toml",
+                r"develop/frontend/(?:src/views/QueryEditor\.vue|e2e/query-workbench\.spec\.mjs)",
+                r"develop/CLAUDE\.md",
+            )),
             (service, (
                 r"scripts/test/module-platform-deployment\.sh",
                 r"service/backend/cmd/app/main\.go",
@@ -1479,7 +1527,28 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 if (sorted(changes[1::2]) == sorted(files)
                         and all(re.fullmatch(r":(?:000000|100644) 100644 [0-9a-f]+ [0-9a-f]+ [AM]", entry)
                                 for entry in changes[::2])):
-                    return ["test-online-core-runner"]
+                    if owner != query:
+                        return ["test-online-core-runner"]
+                    # The full preflight already ran changed-gate. Keep the execution
+                    # goal explicit so its Go parent covers the raster subtests once.
+                    targets = [
+                        "test-online-registration-unit", "test-online-dispatcher-unit",
+                        "test-online-go-fixture-unit", "test-execution-online-ci-runner",
+                        "test-security-online-runner", "test-online-shared-unit",
+                        "test-iceberg-online-runner", "test-notebook-storage-online-runner",
+                        "test-opengauss-online-runner", "test-execution-retention-online-runner",
+                        "test-execution-events-pagination-runner", "test-sql-pool-online-runner",
+                        "test-starrocks-online-runner", "test-common-gaussdb-unit",
+                        "test-highgo-online-runner", "test-pg-authorization-online-runner",
+                        "test-transfer-online-runner", "test-elasticsearch-online-runner",
+                        "test-orchestrator-online-runner", "test-hdfs-online-runner",
+                    ]
+                    if execution_handler in files:
+                        targets.extend([
+                            "test-workflow-runtime-health-online-runner", "test-vector-pmtiles-online-runner",
+                            "test-vector-topology-online-runner", "test-raster-workflow-online-runner",
+                        ])
+                    return targets
                 return []
         controls = set(files) - {"docs/spec/testing/CI与交付规范.md"}
         registration = "scripts/ci/check-online-ci-registration.py"

@@ -763,6 +763,18 @@ for (const denied of [false, true]) test(`restores all nine globe windows atomic
     }
     await route.fallback()
   })
+  // Record the first draw before any resize can hide an incorrectly sized frame.
+  await page.addInitScript(() => {
+    const clear = WebGL2RenderingContext.prototype.clear
+    WebGL2RenderingContext.prototype.clear = function (...args) {
+      const viewport = this.canvas.closest?.('.netcdf-globe .viewport')
+      if (viewport && !window.firstGlobeDraw) {
+        window.firstGlobeDraw = [this.canvas.clientWidth, this.canvas.clientHeight,
+          viewport.clientWidth, viewport.clientHeight]
+      }
+      return clear.apply(this, args)
+    }
+  })
   const point = page.getByTestId('netcdf-globe-point')
   try {
     await page.reload()
@@ -787,6 +799,12 @@ for (const denied of [false, true]) test(`restores all nine globe windows atomic
   await expect(host.locator('.section-marker')).toHaveCount(2)
   expect(requests).toHaveLength(1)
   expect(fixture.lastPoint).toMatchObject({ x: 225, y: 120, indices: [44] })
+
+  await expect.poll(() => page.evaluate(() => window.firstGlobeDraw)).toBeDefined()
+  const [width, height, expectedWidth, expectedHeight] = await page.evaluate(() => window.firstGlobeDraw)
+  expect(width).toBeGreaterThan(0)
+  expect(height).toBeGreaterThan(0)
+  expect([width, height]).toEqual([expectedWidth, expectedHeight])
 
   // Separate Vue updates in one browser frame should only redraw this globe once.
   const draws = await host.evaluate(async element => {
