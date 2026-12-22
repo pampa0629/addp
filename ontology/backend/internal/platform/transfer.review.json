@@ -34,8 +34,8 @@
       "kind": "implementation",
       "path": "transfer/backend/internal/service/task_service.go",
       "anchor": "Status:       models.TaskStatusIdle,",
-      "commit": "c931e78b85527361103030ba171f0394209967bc",
-      "sha256": "beea327ff58dd3778f3ecd40d6289985c9c8f738edfe2b2d9d2561db2d517e16",
+      "commit": "6bc08eb49898e2d673a151d0f91f67a2e71f39e9",
+      "sha256": "5d78bf260e3a61d5bcfdb2ea65081c8f841c8d8469bf62b7bc8dade599fa2a4c",
       "use": {
         "zh-cn": "普通任务拒绝专用 object_source，保存为 idle。业务 Kafka 启动、恢复和回放另核当前主题读取权，创建不授予读取权。数据库 CDC 仍核逐表审批和源表 Grant。",
         "en": "Regular creation rejects reserved object_source and saves idle. Business Kafka start, resume and replay check current topic access separately. Creation grants no read access. Database CDC retains per-table approvals and source grants."
