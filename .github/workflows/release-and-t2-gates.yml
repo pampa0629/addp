@@ -1033,7 +1033,9 @@ jobs:
           POSTGRES_DB: addp_iam_test
         ports:
           - 5432:5432
+        # Only the disposable IAM database uses tmpfs. Crash recovery owns a separate volume.
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw,size=2g
           --health-cmd "pg_isready -U addp_ci -d addp_iam_test"
           --health-interval 5s
           --health-timeout 5s

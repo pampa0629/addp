@@ -924,6 +924,42 @@ class SelectModuleGateTest(unittest.TestCase):
             self.assertTrue(MODULE.select_module(self.repository, "agent", env)[0])
             self.assertFalse(MODULE.select_module(self.repository, "common", env)[0])
 
+    def test_iam_service_change_keeps_required_gate_without_sibling_databases(self):
+        root = SCRIPT.parents[2]
+        path = MODULE.RELEASE_WORKFLOW
+        source = (root / path).read_text()
+        self.write("system/backend/go.mod", "module example.com/system\n")
+        for gate in ("system-iam-postgres", "system-cleanup", "common-starrocks"):
+            script = f"scripts/test/{gate}-gate.sh"
+            self.write(script, (root / script).read_text())
+        self.base = self.commit(path, source)["ADDP_CI_HEAD"]
+        service = "          POSTGRES_DB: addp_iam_test"
+        edited = source.replace(service, service + "\n          TZ: UTC", 1)
+        self.assertNotEqual(edited, source)
+        event = self.commit(path, edited)
+        for kind in ("pull_request", "push", "schedule"):
+            env = self.prepare_release(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                                                "ADDP_CI_SCHEDULE_BASE": self.base})
+            with self.subTest(event=kind):
+                self.assertTrue(MODULE.select_module(self.repository, "system", env, t2_gate="system-iam-postgres")[0])
+                self.assertFalse(MODULE.select_module(self.repository, "system", env)[0])
+                self.assertFalse(MODULE.select_module(self.repository, "system", env, t2_gate="system-cleanup")[0])
+                self.assertFalse(MODULE.select_module(self.repository, "agent", env)[0])
+                self.assertFalse(MODULE.select_module(self.repository, "common", env, t2_gate="common-starrocks",
+                                                      t2_inputs_only=True)[0])
+        full = self.prepare_release(event | {"ADDP_CI_EVENT": "schedule"})
+        self.assertTrue(MODULE.select_module(self.repository, "agent", full)[0])
+        for ref in ("needs.selection.outputs.agent", "needs.selection.result_extra",
+                    "needs.selection.result[inputs.gate]", "needs.other.result"):
+            with self.subTest(reference=ref):
+                changed = edited.replace("needs.selection.result }}", ref + " }}")
+                env = self.prepare_release(self.commit(path, changed))
+                self.assertTrue(MODULE.select_module(self.repository, "agent", env)[0])
+        self.write(path, edited)
+        mixed = self.prepare_release(self.commit("agent/backend/handler.py"))
+        self.assertTrue(MODULE.select_module(self.repository, "agent", mixed)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "system", mixed, t2_gate="system-iam-postgres")[0])
+
     def test_release_audit_is_independent_of_other_gate_inputs(self):
         selection = {
             "outputs": {
