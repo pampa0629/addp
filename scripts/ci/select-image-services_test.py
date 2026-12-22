@@ -820,10 +820,10 @@ class SelectImageServicesTest(unittest.TestCase):
         with patch.object(MODULE.runpy, "run_path", return_value=selector):
             for change in ({"forced": True}, {"after": before}, {"ref": "refs/heads/other"}):
                 event_path.write_text(json.dumps(event | change))
-                self.assertFalse(MODULE.platform_pr_coverage(self.repository, env, [], None, deferred=False))
+                self.assertFalse(MODULE.platform_pr_coverage(self.repository, env, [], None, deferred=False, active=[]))
             event_path.write_text(json.dumps(event))
             for change in ({"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_EVENT": "pull_request"}, {"GH_TOKEN": ""}):
-                self.assertFalse(MODULE.platform_pr_coverage(self.repository, env | change, [], before, deferred=False))
+                self.assertFalse(MODULE.platform_pr_coverage(self.repository, env | change, [], before, deferred=False, active=[]))
             expected = {"go": "url/go-tests", "document_workflow": "url/document-workflow-tests"}
             expected["production_owner"] = "url/" + registration
             expected["geopython_workflow"] = "url/" + geo
@@ -831,9 +831,9 @@ class SelectImageServicesTest(unittest.TestCase):
                             python_common_python="url/common-python-tests")
             expected.update({owner + "_go": f"url/{owner}-go-ci-runner" for owner in owners})
             self.assertEqual(expected | {"connect": "url/" + connect},
-                             MODULE.platform_pr_coverage(self.repository, env, [], None, deferred=False))
+                             MODULE.platform_pr_coverage(self.repository, env, [], None, deferred=False, active=[]))
             for outcome in (None, "skipped", "failure"):
-                self.assertEqual(expected, MODULE.platform_pr_coverage(self.repository, env, [], None, deferred=False))
+                self.assertEqual(expected, MODULE.platform_pr_coverage(self.repository, env, [], None, deferred=False, active=[]))
         for name, lines in samples.items():
             for index, line in enumerate(lines):
                 with self.subTest(job=name, missing=line):
@@ -926,12 +926,16 @@ def same_tree_pr_jobs():
         selector = runpy.run_path(str(SCRIPT.with_name("select-module-gate.py")))
 
         def check(earlier=previous_plan, latest=current_plan, missing=None, selected=cumulative, anchor=base,
-                  revision=head, partial=None, forced=False, carrier=None, active=None):
+                  revision=head, partial=None, forced=False, carrier=None, active=None, schedule=None, schedule_base=base):
             event.write_text(json.dumps(dict(ref=env["GITHUB_REF"], before=revision if carrier else previous,
                                              after=carrier or revision, forced=forced)))
 
             def jobs(repository, inputs, workflow, gates):
                 sha = inputs["ADDP_CI_HEAD"]
+                if schedule is not None:
+                    self.assertEqual(set(gates), {"Product binary build"})
+                    self.assertEqual(inputs["ADDP_CI_EVENT"], "push")
+                    self.assertEqual(inputs["ADDP_CI_BEFORE"], previous)
                 if active:
                     self.assertEqual(sha, revision)  # No borrowing from earlier PRs.
                     if "Product binary build" not in gates:
@@ -962,12 +966,18 @@ def same_tree_pr_jobs():
                   patch.object(MODULE, "registered_services", return_value=self.registrations)):
                 inputs = env | {"ADDP_CI_HEAD": carrier or revision}
                 if active is None:
-                    return MODULE.platform_pr_coverage(self.repository, inputs, selected, anchor, deferred=False)
+                    return MODULE.platform_pr_coverage(self.repository, inputs, selected, anchor, deferred=False, active=[])
                 output = self.repository / ".git" / "output"
                 output.write_text("")
                 args = MODULE.argparse.Namespace(repository=self.repository, changed_path=[], image_control_scope=False)
                 inputs.update(GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY="addp/test", GITHUB_RUN_ID="123")
+                if schedule is not None:
+                    inputs.update(ADDP_CI_EVENT="schedule", GITHUB_EVENT_NAME="schedule",
+                                  GITHUB_JOB="platform-build-scope", GITHUB_SHA=revision)
+                    inputs.pop("GITHUB_EVENT_PATH")
+                    selector["release_schedule_base"] = lambda *_: schedule_base
                 with (patch.dict(os.environ, inputs, clear=True),
+                      patch.object(MODULE, "workflow_data", return_value={"workflow_runs": [schedule]}),
                       patch.object(MODULE, "parse_args", return_value=args),
                       patch.object(MODULE, "main_image_activity", return_value=(anchor, active)),
                       patch("builtins.print", wraps=print) as printed):
@@ -998,6 +1008,27 @@ def same_tree_pr_jobs():
                        dict(latest=current_plan[::-1]), dict(latest=["console"]), dict(latest=cumulative)):
             with self.subTest(change=change):
                 self.assertEqual(",".join(current_plan), check(active=running, **change))
+
+        # #943: the PR verified the latest change, a same-SHA push is still
+        # building only the ordered remainder when the schedule starts.
+        push = dict(event="push", id=100, run_attempt=2, path=MODULE.PLATFORM_WORKFLOW,
+                    head_sha=head, head_branch="main", head_repository={"full_name": "addp/test"},
+                    status="in_progress")
+        pending = dict(id=44, run_id=100, run_attempt=2, head_sha=head, runner_id=3, labels=["ubuntu-24.04"],
+                       steps=[dict(name=MODULE.PRODUCT_IMAGE_PLAN_STEP + MODULE.image_plan(["jupyter-engine"], False),
+                                   conclusion="success")])
+        scheduled = dict(active=[(head, pending)], schedule=push)
+        self.assertEqual("", check(**scheduled))
+        for change in (dict(missing=head), dict(partial=head), dict(latest=current_plan[::-1]),
+                       dict(schedule_base=""), dict(active=[]), dict(active=[(previous, pending)]),
+                       dict(active=[(head, pending)] * 2), dict(active=[(head, pending | {"runner_id": 0})]),
+                       dict(active=[(head, pending | {"steps": [dict(name=MODULE.PRODUCT_IMAGE_PLAN_STEP
+                                  + MODULE.image_plan(["console"], False), conclusion="success")]})]),
+                       *(dict(schedule=push | invalid) for invalid in (
+                           dict(status="completed"), dict(event="workflow_dispatch"), dict(head_sha=previous),
+                           dict(id=101), dict(run_attempt=3), dict(head_repository={"full_name": "other/test"})))):
+            with self.subTest(change=change):
+                self.assertEqual(",".join(cumulative), check(**(scheduled | change)))
 
         other = merge(previous, "toolchain", ["console/frontend/input", ".node-version"])
         self.assertFalse(check(revision=other))
