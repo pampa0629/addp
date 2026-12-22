@@ -1417,6 +1417,11 @@
         "recovery_percent": "Capacity recovery threshold (%)"
       },
       "signals": {
+        "target_excluded": "Enabled source failed resolution or admission",
+        "discovery_failed": "Discovery request failed",
+        "target_samples_missing": "Missing fresh samples",
+        "scrape_timeout": "Failed scrape lasting at least 5 seconds",
+        "scrape_failed": "Failed scrape without timeout evidence",
         "password_expiry": "HighGo password expiry",
         "observation_missing": "Observer missing",
         "log_api": "Log API unavailable",
@@ -1451,12 +1456,14 @@
         "http_quality": "HTTP quality",
         "process_resource": "Service instance resources",
         "service_availability": "Service availability",
+        "collection_health": "Collection health",
         "credential_expiry": "Credential expiry"
       },
       "refresh": "Refresh",
       "active": "Active",
       "allStatuses": "All statuses",
       "denied": "No access to platform alerts or notifications",
+      "collectionWindow": "Checked every 15 seconds. Alerts open after 90 seconds of continuous failure and resolve after 30 seconds of healthy observations. Interrupted queries keep incidents open. Check discovery and collection in Resource overview.",
       "credentialExpiry": {
         "expiresAt": "Password expiry time",
         "sampledAt": "Database sample time",

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -114,7 +115,22 @@ func CheckReservations(targets []NodeTarget, targetLimit int) error {
 	return nil
 }
 
+// AdmissionSummary contains no endpoint or identity. Only a successful
+// projection can distinguish a rejected candidate from a failed snapshot.
+type AdmissionSummary struct {
+	At                   time.Time
+	Candidates, Admitted int
+}
+
+func (p *NodeProjector) LastAdmission() AdmissionSummary {
+	if last := p.last.Load(); last != nil {
+		return *last
+	}
+	return AdmissionSummary{}
+}
+
 type NodeProjector struct {
+	last       atomic.Pointer[AdmissionSummary]
 	enabled    bool
 	policy     *SourcePolicy
 	identities IdentityReader
@@ -411,6 +427,7 @@ func (p *NodeProjector) Project(ctx context.Context, targets []NodeTarget) ([]Ta
 	if ctx.Err() != nil || snapshot.ObservedAt.Before(p.now().UTC().Add(-Timeout)) {
 		return nil, ErrIdentityUnavailable
 	}
+	p.last.Store(&AdmissionSummary{At: p.now().UTC(), Candidates: len(declared), Admitted: len(admitted)})
 	return admitted, nil
 }
 
