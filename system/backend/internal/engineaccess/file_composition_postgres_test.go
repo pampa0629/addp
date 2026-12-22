@@ -449,6 +449,18 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 							if (err == nil) != want || (want && !expires.After(time.Now())) {
 								t.Fatalf("Develop %s want %v, got %v", runtime, want, err)
 							}
+							aggregate := intent
+							aggregate.SourceFields, aggregate.FieldSelection = intent.FieldSelection, nil
+							aggregate.Aggregate = &client.IcebergAggregate{Measures: []client.IcebergMeasure{
+								{Op: "count_rows", Alias: "n"}, {Op: "max", Field: &aggregate.SourceFields[1], Alias: "high"},
+							}}
+							aggregate.Filter = &client.IcebergFilter{Groups: []client.IcebergFilterGroup{
+								{Field: aggregate.SourceFields[0], Terms: []client.IcebergTerm{{Op: "not_null"}}},
+							}}
+							until, err := service.AuthorizeIcebergRead(ctx, tenantID, "addp-develop", runtime, aggregate)
+							if (err == nil) != want || want && !until.After(time.Now()) {
+								t.Fatalf("Develop aggregate %s want %v, got %v", runtime, want, err)
+							}
 						}
 					}
 					read(false)
