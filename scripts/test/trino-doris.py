@@ -1,5 +1,6 @@
 """Local-only Trino Worker experiment. Never targets a registered Doris instance."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from importlib import import_module
 import argparse
 import json
@@ -7,6 +8,7 @@ import os
 from pathlib import Path
 import secrets
 import subprocess
+from threading import Barrier, Event
 import tempfile
 import time
 
@@ -20,7 +22,7 @@ ACCOUNT = "'reader'@'%'"
 LIMIT_HEAP = """
 set -e
 sed -i 's/-Xmx8192m/-Xmx1024m/g; s/-Xms8192m/-Xms256m/g' /opt/apache-doris/fe/conf/fe.conf
-echo 'mem_limit = 1G' >> /opt/apache-doris/be/conf/be.conf
+printf '\\nmem_limit = 3G\\nmax_sys_mem_available_low_water_mark_bytes = 268435456\\nstorage_page_cache_limit = 128M\\n' >> /opt/apache-doris/be/conf/be.conf
 """
 BOOT = """
 set -e
@@ -90,9 +92,11 @@ def compile_worker(path):
     private final String queryId;
     private long started;
     private long firstPage;
+    private long readStart;
     private int pages;"""),
         ("ordinary = new OrdinaryRelations(handle);", "queryId = session.getQueryId(); ordinary = new OrdinaryRelations(handle);"),
         ("ordinary.check(connection);", "started = nanoTime(); ordinary.check(connection);"),
+        ("return statement.executeQuery();", "readStart = nanoTime(); return statement.executeQuery();"),
         ("pageBuilder.reset();", """pageBuilder.reset();
         if (page.getPositionCount() > 0 && ++pages == 1) {
             firstPage = nanoTime() - started;
@@ -102,6 +106,10 @@ def compile_worker(path):
                 java.nio.file.Files.writeString(java.nio.file.Path.of("/tmp/scan-" + queryId),
                         completedPositions + " " + pages + " " + firstPage + " " + (nanoTime() - started),
                         java.nio.file.StandardOpenOption.CREATE_NEW);
+                if (System.getenv("WIDE_TIMINGS") != null) {
+                    java.nio.file.Files.writeString(java.nio.file.Path.of("/tmp/read-" + queryId),
+                            readStart + " " + nanoTime(), java.nio.file.StandardOpenOption.CREATE_NEW);
+                }
             }
             catch (java.io.IOException e) {
                 throw new java.io.UncheckedIOException(e);
@@ -158,14 +166,15 @@ class Fixture(trino.Probe):
             raise RuntimeError("stop the worker before maintenance")
         return self.source(statement, user="root", password=self.maintainer)
 
-    def start_source(self, *, snapshot=None):
+    def start_source(self, *, snapshot=None, seed=None, compact=False):
         certificates(self.directory, self.project)
-        memory = "3200m" if snapshot else "6g"
+        limited = snapshot or seed
+        memory = "2304m" if compact else ("4608m" if seed else ("3200m" if limited else "6g"))
         run("run", "-d", "--pull=never", "--name", self.project,
             "-v", f"{self.directory}/ca.p12:/tls/ca.p12:ro", "-v", f"{self.directory}/ca.crt:/tls/ca.crt:ro",
             "-v", f"{self.directory}/server.p12:/tls/server.p12:ro", "--label", self.owner,
-            f"--cpus={2 if snapshot else 4}", f"--memory={memory}", f"--memory-swap={memory}", "--network", self.project, "--hostname", "doris",
-            "-e", "BUILD_TYPE=production", "--entrypoint", "bash", DORIS, "-c", (LIMIT_HEAP if snapshot else "") + BOOT)
+            f"--cpus={2 if limited else 4}", f"--memory={memory}", f"--memory-swap={memory}", "--network", self.project, "--hostname", "doris",
+            "-e", "BUILD_TYPE=production", "--entrypoint", "bash", DORIS, "-c", (LIMIT_HEAP if limited else "") + BOOT)
 
         def bootstrap(q):
             return self.source(q, user="root", password="")
@@ -179,8 +188,16 @@ class Fixture(trino.Probe):
                     and float(fields[14].split()[0]) > 0)
 
         self.wait(ready, "single Doris backend with capacity and initial tablets", 180, interval=2)
+        if limited:
+            config = json.loads(run("exec", self.project, "curl", "-fsS", "http://127.0.0.1:8040/api/show_config"))
+            settings = {row[0]: row[2] for row in config}
+            assert settings["mem_limit"] == "3G"
+            assert settings["storage_page_cache_limit"] == "128M"
+            assert settings["max_sys_mem_available_low_water_mark_bytes"] == "268435456"
         bootstrap("CREATE DATABASE business")
-        if snapshot:
+        if seed:
+            seed(bootstrap)
+        elif snapshot:
             seed_snapshot(bootstrap, snapshot)
         else:
             for name, marker in (("customers", 1), ("other", 2)):
@@ -199,6 +216,7 @@ class Fixture(trino.Probe):
         catalog.mkdir()
         (catalog / "dor.properties").write_text(
             f"connector.name=mysql\nconnection-url={self.url.replace('trust.p12', 'trust0.p12')}\n"
+            "mysql.auto-reconnect=false\nmysql.connection-timeout=1s\n"
             f"connection-user=reader\nconnection-password={self.reader}\n")
 
     def check_tls(self):
@@ -219,14 +237,15 @@ class Fixture(trino.Probe):
         assert ids and all(item.isdigit() for item in ids) and len(set(ids)) == len(ids)
         return fe, cluster, ",".join(ids)
 
-    def start_worker(self, approval, *, additional=()):
-        options = []
+    def start_worker(self, approval, *, additional=(), timings=False, compact=False):
+        memory = "3g" if compact else "4g"
+        options = ["-e", "WIDE_TIMINGS=1"] if timings else []
         for index, (source, (fe, cluster, partitions)) in enumerate([(self, approval), *additional]):
             options.extend(["-e", f"FIXTURE_{index}={source.project}|{fe}|{cluster}|{partitions}",
                             "-v", f"{source.directory}/ca-trust.p12:/tmp/trust{index}.p12:ro"])
         options.extend(["-e", f"HOLD_HOST={self.project}"])
         run("run", "-d", "--pull=never", "--network", self.project, "--name", self.worker, "--label", self.owner,
-            "--cpus=3", "--memory=4g", "--memory-swap=4g", *options, "-v", f"{self.directory}/worker.jar:/usr/lib/trino/plugin/mysql/{JAR}:ro",
+            "--cpus=3", f"--memory={memory}", f"--memory-swap={memory}", *options, "-v", f"{self.directory}/worker.jar:/usr/lib/trino/plugin/mysql/{JAR}:ro",
             "-v", f"{self.directory}/catalog:/etc/trino/catalog:ro", trino.TRINO)
         for source, _ in additional:
             run("network", "connect", source.project, self.worker)
@@ -240,6 +259,9 @@ class Fixture(trino.Probe):
                           "-X", method, *([] if statement is None else ["-d", statement]), uri, check=False)
         if response.returncode:
             raise OSError("Trino HTTP unavailable")
+        if method == "DELETE":
+            assert not response.stdout
+            return
         return json.loads(response.stdout)
 
     def verify(self, marker=None, error=None):
@@ -359,6 +381,18 @@ def scan(worker, catalog, version, label):
     return result
 
 
+def add_catalog(worker, candidate):
+    catalog = worker.directory / "catalog"
+    settings = (candidate.directory / "catalog/dor.properties").read_text()
+    (catalog / "updated.properties").write_text(settings.replace("trust0.p12", "trust1.p12"))
+
+
+def publish_catalog(route, name):
+    pending = route.with_suffix(".next")
+    pending.write_text(name)
+    pending.replace(route)
+
+
 def snapshots(worker, candidate):
     for version, fixture in enumerate((worker, candidate), 1):
         start = time.monotonic()
@@ -367,16 +401,12 @@ def snapshots(worker, candidate):
         print("sealed", version, round(time.monotonic() - start, 2), "s", flush=True)
     old, new = worker.approval(), candidate.approval()
     assert old[:2] != new[:2] and len(old[2].split(",")) == 1 and len(new[2].split(",")) == PARTS
-    catalog = worker.directory / "catalog"
-    settings = (candidate.directory / "catalog/dor.properties").read_text()
-    (catalog / "updated.properties").write_text(settings.replace("trust0.p12", "trust1.p12"))
+    add_catalog(worker, candidate)
     # A single local publisher. Resolve once per request, never once per partition.
     route = worker.directory / "active"
 
     def publish(name):
-        pending = route.with_suffix(".next")
-        pending.write_text(name)
-        pending.replace(route)
+        publish_catalog(route, name)
 
     def read(version, label):
         return scan(worker, route.read_text(), version, label)
@@ -411,37 +441,504 @@ def snapshots(worker, candidate):
     start = time.monotonic()
     qid, rows = worker.query(f"SELECT id FROM {route.read_text()}.business.customers LIMIT 1", "JDBC_ERROR")
     assert not rows
-    print(qid, "candidate offline, rejected in", round(time.monotonic() - start, 2), "s", flush=True)
+    elapsed = time.monotonic() - start
+    print(qid, "candidate offline, rejected in", round(elapsed, 2), "s", flush=True)
     publish("dor")
     read(1, "rollback")
+    assert elapsed < 5, f"offline feedback took {elapsed:.2f}s"
+
+
+# Use a paused writer and fixed ranges. Only these synthetic, non-null numeric/hex
+# fields can be passed as raw TSV. This is not a general backup format.
+CHUNK = 262_144
+LARGE = 10 * ROWS
+
+
+def scale_table(sql):
+    ranges = ", ".join(f'PARTITION p{i} VALUES LESS THAN ("{(i + 1) * LARGE // PARTS + 1}")'
+                       for i in range(PARTS))
+    sql(f"""CREATE TABLE business.customers (id BIGINT NOT NULL, rev BIGINT NOT NULL, payload VARCHAR(64) NOT NULL)
+            UNIQUE KEY(id) PARTITION BY RANGE(id) ({ranges})
+            DISTRIBUTED BY HASH(id) BUCKETS 2 PROPERTIES("replication_num"="1","storage_medium"="HDD",
+            "enable_unique_key_merge_on_write"="true")""")
+
+
+def export_chunks(fixture, folder, size):
+    start = time.monotonic()
+    for offset in range(0, size, CHUNK):
+        path = folder / f"{offset}.tsv"
+        lower = offset + int(size == LARGE)
+        query = (f"SELECT id,rev,payload FROM business.customers WHERE id >= {lower} "
+                 f"AND id < {lower + CHUNK} ORDER BY id;")
+        with path.open("wb") as out:
+            subprocess.run(["docker", "exec", "-i", fixture.project, "bash", "-ec",
+                            "read -r MYSQL_PWD; export MYSQL_PWD; exec mysql -h127.0.0.1 -P9030 "
+                            "--ssl-mode=VERIFY_IDENTITY --ssl-ca=/tls/ca.crt --quick -BNr -ureader"],
+                           input=(fixture.reader + "\n" + query + "\n").encode(), stdout=out, check=True, timeout=90)
+    print("exported", size, sum(p.stat().st_size for p in folder.glob("*.tsv")),
+          "bytes", round(time.monotonic() - start, 2), "s", flush=True)
+
+
+def build_versions(source, folders):
+    source.start_source(seed=scale_table)
+    start = time.monotonic()
+    for i in range(LARGE // CHUNK):
+        source.maintenance(f"""INSERT INTO business.customers
+            SELECT number + {i * CHUNK}, 1, sha2(cast(number + {i * CHUNK} as string),256)
+            FROM numbers("number"="{CHUNK}")""")
+        if (i + 1) * CHUNK == ROWS:
+            export_chunks(source, folders[0], ROWS)
+    source.maintenance("DELETE FROM business.customers WHERE id=0")
+    source.maintenance("UPDATE business.customers SET rev=2, payload=repeat('z',64) WHERE id=1")
+    source.maintenance(f"INSERT INTO business.customers VALUES({LARGE},3,repeat('y',64))")
+    assert source.source("SELECT count(*),min(id),max(id),sum(rev) FROM business.customers") == f"{LARGE}\t1\t{LARGE}\t{LARGE + 3}"
+    print("source changes verified", round(time.monotonic() - start, 2), "s", flush=True)
+    export_chunks(source, folders[1], LARGE)
+
+
+def load_chunks(fixture, folder, size):
+    start = time.monotonic()
+    # Send to the local BE only. No external listener, redirects or persisted credentials.
+    for offset in range(0, size, CHUNK):
+        with (folder / f"{offset}.tsv").open("rb") as data:
+            result = subprocess.run(["docker", "exec", "-i", fixture.project, "bash", "-ec",
+                                     """read -r password
+exec curl -fsS --max-time 75 -K /dev/fd/3 -T - -H 'Expect: 100-continue' -H 'strict_mode: true' \
+http://127.0.0.1:8040/api/business/customers/_stream_load 3<<<"user=root:$password" """],
+                                    input=(fixture.maintainer + "\n").encode() + data.read(),
+                                    capture_output=True, check=True, timeout=90)
+        stats = json.loads(result.stdout)
+        assert stats["Status"] == "Success", (offset, stats["Status"], stats.get("Message"))
+        assert stats["NumberLoadedRows"] == stats["NumberTotalRows"] == CHUNK
+        assert stats["NumberFilteredRows"] == stats["NumberUnselectedRows"] == 0
+    print("loaded", size, round(time.monotonic() - start, 2), "s", flush=True)
+
+
+def cgroup(container):
+    data = run("exec", container, "cat", "/sys/fs/cgroup/memory.current",
+               "/sys/fs/cgroup/memory.peak", "/sys/fs/cgroup/memory.events").splitlines()
+    assert "oom_kill 0" in data
+    return dict(current=round(int(data[0]) / 1048576, 1), peak=round(int(data[1]) / 1048576, 1))
+
+
+@contextmanager
+def memory_samples(fixture, tag="end-memory"):
+    # Sample anonymous memory independently of file cache, once per quarter second.
+    with ThreadPoolExecutor(2) as pool:
+        def monitor(container):
+            values = subprocess.run(["docker", "exec", container, "bash", "-ec",
+                         f'while [ ! -f /tmp/{tag} ]; do read -r name bytes < /sys/fs/cgroup/memory.stat; '
+                         'test "$name" = anon; echo "$bytes"; sleep 0.25; done'],
+                         capture_output=True, text=True, timeout=600, check=True).stdout
+            samples = list(map(int, values.splitlines()))
+            return dict(anon_peak_mib=round(max(samples) / 1048576, 1), samples=len(samples))
+        pending = {c: pool.submit(monitor, c) for c in (fixture.worker, fixture.project)}
+        try:
+            yield
+        finally:
+            for c in pending:
+                run("exec", c, "touch", f"/tmp/{tag}")
+        for c, future in pending.items():
+            print("worker" if c == fixture.worker else "doris", future.result(), flush=True)
+
+
+# Keep each result well below the default Doris workload group limit.
+SCAN_ROWS = 2 * ROWS
+
+
+def scale_scan(fixture, size, label):
+    updated = int(size == LARGE)
+    columns = "count(*), min(id), max(id), sum(id), sum(rev), sum(length(to_utf8(payload)))"
+    if label == "verify":
+        # Check payload and revision for every row independently of the stream loader.
+        columns += f""", count_if(rev <> CASE WHEN id=1 AND {updated}=1 THEN 2 WHEN id={LARGE} THEN 3 ELSE 1 END
+                       OR payload <> CASE WHEN id=1 AND {updated}=1 THEN rpad('z',64,'z')
+                       WHEN id={LARGE} THEN rpad('y',64,'y')
+                       ELSE lower(to_hex(sha256(to_utf8(cast(id AS varchar))))) END)"""
+    queries = []
+    pages = total_ns = 0
+    start = time.monotonic()
+    for offset in range(0, size, SCAN_ROWS):
+        count = min(size - offset, SCAN_ROWS)
+        first = offset + updated
+        last = first + count - 1
+        revisions = count + updated * (int(first == 1) + 2 * int(last == LARGE))
+        expected = [count, first, last, (first + last) * count // 2, revisions, 64 * count]
+        if label == "verify":
+            expected.append(0)
+        qid, rows = fixture.query(f"SELECT {columns} FROM dor.business.customers WHERE id BETWEEN {first} AND {last}")
+        assert rows == [expected], (qid, rows)
+        sample = run("exec", fixture.worker, "cat", f"/tmp/scan-{qid}")
+        positions, batch_pages, batch_first, elapsed = map(int, sample.split())
+        assert positions == count and batch_pages > 1 and 0 < batch_first <= elapsed
+        if not queries:
+            first_ns = batch_first
+        queries.append(qid)
+        pages += batch_pages
+        total_ns += elapsed
+    wall = time.monotonic() - start
+    print(json.dumps(dict(test=label, queries=queries, rows=size, pages=pages, first_ms=round(first_ns / 1e6),
+                          scan_ms=round(total_ns / 1e6), wall_ms=round(wall * 1000),
+                          rows_per_sec=round(size * 1e9 / total_ns),
+                          worker_mib=cgroup(fixture.worker), doris_mib=cgroup(fixture.project))),
+          flush=True)
+
+
+def check_source_reads(fixture, size):
+    # Check actual range pushdown, including the cold verification scan.
+    def scans():
+        lines = run("exec", fixture.project, "grep", "-F", "User=reader|", "/opt/apache-doris/fe/log/fe.audit.log")
+        # Slow queries also emit a [slow_query] copy with the same QueryId.
+        records = [dict(field.split("=", 1) for field in line.split("|") if "=" in field)
+                   for line in lines.splitlines() if " [query] " in line and " FROM `business`.`customers`" in line]
+        return records if len(records) >= 4 * batches else None
+
+    batches = (size + SCAN_ROWS - 1) // SCAN_ROWS
+    records = fixture.wait(scans, "Doris scan audit")
+    assert len(records) == len({r["QueryId"] for r in records}) == 4 * batches
+    for i, record in enumerate(records):
+        count = min(size - (i % batches) * SCAN_ROWS, SCAN_ROWS)
+        assert record["State"] == "EOF" and int(record["ScanRows"]) == int(record["ReturnRows"]) == count
+    peaks = [int(r["peakMemoryBytes"]) for r in records]
+    assert min(peaks) > 0
+    print("Doris scans", len(records), "max query MiB", round(max(peaks) / 1048576, 1), flush=True)
+
+
+def replica(fixture, folder, size):
+    start = time.monotonic()
+    fixture.start_source(seed=scale_table)
+    load_chunks(fixture, folder, size)
+    first = int(size == LARGE)
+    assert fixture.source("SELECT count(*),min(id),max(id) FROM business.customers") == (
+        f"{size}\t{first}\t{first + size - 1}")
+    fixture.seal()
+    approval = fixture.approval()
+    assert len(approval[2].split(",")) == PARTS
+    storage = run("exec", fixture.project, "du", "-sk", "/opt/apache-doris/be/storage/data").split()[0]
+    print("sealed", size, round(time.monotonic() - start, 2), "s", storage, "KiB", flush=True)
+    fixture.start_worker(approval)
+    print("ready", size, "worker MiB", cgroup(fixture.worker),
+          "doris MiB", cgroup(fixture.project), flush=True)
+    with memory_samples(fixture):
+        scale_scan(fixture, size, "verify")
+        for i in range(3):
+            scale_scan(fixture, size, f"repeat_{i + 1}")
+    check_source_reads(fixture, size)
+    if size == LARGE:
+        cancel_read(fixture)
+
+
+def cancel_read(fixture):
+    def sessions():
+        # Doris 2.1 returns CurrentConnected before Id. Prefix with our ID to
+        # preserve the first row's empty leading field when stripping the output.
+        own, *rows = fixture.source("SELECT connection_id(); SHOW PROCESSLIST").splitlines()
+        ids = {row.split("\t")[1] for row in rows}
+        assert own in ids and all(value.isdigit() for value in ids)
+        return ids - {own}
+
+    state = fixture.start(f"SELECT id, rev, payload FROM dor.business.customers WHERE id BETWEEN 1 AND {SCAN_ROWS}")
+    qid = state["id"]
+    for _ in range(30):
+        assert state.get("nextUri") and not state.get("error"), qid
+        if state.get("data"):
+            break
+        state = fixture.http(state["nextUri"])
+    else:
+        raise AssertionError("no scan progress before cancellation")
+    active = sessions() & sessions()
+    assert active, "no persistent Doris session during scan"
+    start = time.monotonic()
+    fixture.http(state["nextUri"], "DELETE")
+    assert fixture.wait(lambda: fixture.coordinator_status(qid), "cancel") == "USER_CANCELED"
+    fixture.wait(lambda: active.isdisjoint(sessions()), "Doris session release", 45)
+    print(qid, "canceled after", len(state["data"]), "rows delivered, released in",
+          round(time.monotonic() - start, 2), "s", flush=True)
+    _, rows = fixture.query("SELECT rev FROM dor.business.customers WHERE id=1")
+    assert rows == [[2]]
+    print("read after cancellation passed", flush=True)
+
+
+@contextmanager
+def managed(path):
+    path.mkdir(exist_ok=True)
+    fixture = Fixture(path)
+    run("network", "create", "--internal", "--label", fixture.owner, fixture.project)
+    try:
+        yield fixture
+    finally:
+        fixture.cleanup()
+
+
+def scale(path):
+    folders = [path / "old", path / "new"]
+    for folder in folders:
+        folder.mkdir()
+    with managed(path / "source") as source:
+        build_versions(source, folders)
+    for size, folder in zip((ROWS, LARGE), folders):
+        (folder / "worker.jar").hardlink_to(path / "worker.jar")
+        with managed(folder) as fixture:
+            replica(fixture, folder, size)
+
+
+WIDE_ROWS = 4096
+WIDTH = 32
+
+
+def wide_table(sql):
+    extra = ", ".join(f"v{i} VARCHAR(64) NOT NULL" for i in range(WIDTH))
+    sql(f"""CREATE TABLE business.customers (
+        id BIGINT NOT NULL, body STRING NOT NULL, doc JSON NOT NULL,
+        amount DECIMAL(18,4), event_time DATETIME NOT NULL, {extra})
+        DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 4
+        PROPERTIES("replication_num"="1","storage_medium"="HDD")""")
+    cells = ", ".join(f"sha2(cast(number + {i} as string),256)" for i in range(WIDTH))
+    sql(f"""INSERT INTO business.customers SELECT number,
+        repeat(sha2(cast(number as string),256),if(number % 128=0,4096,256)),
+        cast(concat('{{"key":',cast(number as string),'}}') as JSON),
+        if(number % 4=0,NULL,cast(number as decimal(18,4)) + 0.1234),
+        '2026-12-22 12:34:56', {cells} FROM numbers("number"="{WIDE_ROWS}")""")
+    assert sql("SELECT count(*), max(length(body)) FROM business.customers") == f"{WIDE_ROWS}\t262144"
+
+
+def wide_query(first, count):
+    digest = "lower(to_hex(sha256(to_utf8(cast(id + {} AS varchar)))))"
+    checks = [f"v{i} <> {digest.format(i)}" for i in range(WIDTH)]
+    checks.extend([
+        f"body <> array_join(repeat({digest.format(0)},if(id % 128 = 0,4096,256)), '')",
+        "CAST(json_extract_scalar(doc, '$.key') AS bigint) IS DISTINCT FROM id",
+        "amount IS DISTINCT FROM if(id % 4 = 0, NULL, id + DECIMAL '0.1234')",
+        "event_time <> TIMESTAMP '2026-12-22 12:34:56'",
+    ])
+    return f"""SELECT count(*), count(DISTINCT id), min(id), max(id),
+                      sum(length(to_utf8(body))), count_if({' OR '.join(checks)})
+               FROM dor.business.customers WHERE id BETWEEN {first} AND {first + count - 1}"""
+
+
+def wide_audit(fixture, expected, concurrency, block):
+    def complete():
+        data = run("exec", fixture.project, "grep", "-F", "User=reader|", "/opt/apache-doris/fe/log/fe.audit.log")
+        rows = [line for line in data.splitlines()
+                if " [query] " in line and " FROM `business`.`customers`" in line]
+        return rows if len(rows) >= expected else None
+
+    rows = fixture.wait(complete, "wide scan audit")
+    records = [dict(field.split("=", 1) for field in line.split("|") if "=" in field) for line in rows]
+    assert len(records) == len({r["QueryId"] for r in records}) == expected
+    for record in records[-concurrency:]:
+        assert record["State"] == "EOF" and int(record["ReturnRows"]) == block
+        assert int(record["ScanRows"]) == block and int(record["peakMemoryBytes"]) > 0
+    return dict(query_peak_mib=round(max(int(r["peakMemoryBytes"])
+                for r in records[-concurrency:]) / 1048576, 2))
+
+
+def wide_run(fixture):
+    columns = fixture.query('SHOW COLUMNS FROM dor.business.customers')[1]
+    print(columns[:5],flush=True)
+    assert len(columns) == WIDTH + 5 and [c[1] for c in columns[2:5]] == ["json", "decimal(18,4)", "timestamp(0)"]
+    # Keep work per query constant. Eight requests project at most 318 MiB
+    # of body and v0..v31 combined, accounting for the oversized rows.
+    block = WIDE_ROWS // 2
+    physical = 0
+    _, warm = fixture.query(wide_query(0, block))
+    assert warm == [[block, block, 0, block - 1, block * 18304, 0]]
+    physical += 1
+    for concurrency in (1, 2, 4, 8):
+        with memory_samples(fixture, f"end-{concurrency}"):
+            for trial in range(3):
+                barrier = Barrier(concurrency)
+                def read(i):
+                    first = (i % 2) * block
+                    sql = wide_query(first, block)
+                    barrier.wait(timeout=15)
+                    start = time.monotonic()
+                    qid, rows = fixture.query(sql)
+                    end = time.monotonic()
+                    expected = [block, block, first, first + block - 1, block * 18304, 0]
+                    assert rows == [expected], (qid, rows)
+                    sample = run("exec", fixture.worker, "cat", f"/tmp/scan-{qid}")
+                    positions, pages, _, _ = map(int, sample.split())
+                    assert positions == block and pages > 1
+                    return qid, start, end, pages
+
+                with ThreadPoolExecutor(concurrency) as pool:
+                    results = list(pool.map(read, range(concurrency)))
+                physical += concurrency
+                audit = wide_audit(fixture, physical, concurrency, block)
+                files = [f"/tmp/read-{result[0]}" for result in results]
+                stamps = run("exec", fixture.worker, "sh", "-ec", 'for f do cat "$f"; echo; done', "sh", *files)
+                spans = [tuple(map(int, line.split())) for line in stamps.splitlines()]
+                assert len(spans) == concurrency and all(a < b for a, b in spans)
+                overlap = max(sum(a <= t < b for a, b in spans) for t, _ in spans)
+                print(json.dumps(dict(**audit, read_overlap=overlap, concurrency=concurrency, trial=trial, batch=block,
+                      queries=[r[0] for r in results], pages=sum(r[3] for r in results),
+                      wave_ms=round((max(r[2] for r in results)-min(r[1] for r in results))*1000),
+                      latency_ms=[round((r[2]-r[1])*1000) for r in results],
+                      worker_mib=cgroup(fixture.worker), doris_mib=cgroup(fixture.project))), flush=True)
+
+
+def wide(fixture):
+    fixture.start_source(seed=wide_table)
+    catalog = fixture.directory / 'catalog/dor.properties'
+    with catalog.open("a") as out:
+        out.write("mysql.jdbc.use-information-schema=false\njdbc-types-mapped-to-varchar=STRING,TEXT,LONGTEXT,MEDIUMTEXT\n")
+    fixture.seal()
+    fixture.start_worker(fixture.approval(), timings=True)
+    wide_run(fixture)
+
+
+LIVE_ROWS = 512
+
+
+def live_table(sql):
+    sql("""CREATE TABLE business.customers (id BIGINT NOT NULL, rev BIGINT NOT NULL, marker BIGINT NOT NULL)
+           UNIQUE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 2
+           PROPERTIES("replication_num"="1","storage_medium"="HDD","enable_unique_key_merge_on_write"="true")""")
+
+
+def live(source, old, new):
+    # One writer replaces every row in one statement. The marker range shifts
+    # with each generation so that both the previous and new contents are checked.
+    for fixture in (source, old, new):
+        fixture.start_source(seed=live_table, compact=True)
+        print("ready", fixture.project, cgroup(fixture.project), flush=True)
+
+    def write():
+        version = 0
+        while not stopped.is_set():
+            version += 1
+            source.maintenance(f"""INSERT INTO business.customers SELECT number, {version},
+                            number + {version} * {LIVE_ROWS} FROM numbers("number"="{LIVE_ROWS}")""")
+            commits.append(version)
+            stopped.wait(0.3)
+
+    def advance(previous):
+        if writer.done():
+            writer.result()
+        return len(commits) > previous
+
+    def capture(where=""):
+        return [tuple(map(int, row.split("\t"))) for row in
+                source.source(f"SELECT id,rev,marker FROM business.customers {where} ORDER BY id").splitlines()]
+
+    def valid(rows):
+        if len(rows) != LIVE_ROWS:
+            return False
+        version = rows[0][1]
+        return version > 0 and all(row == (i, version, i + version * LIVE_ROWS) for i, row in enumerate(rows))
+
+    def build(target, rows):
+        if not valid(rows):
+            return None
+        for start in range(0, LIVE_ROWS, 128):
+            values = ",".join(f"({i},{v},{m})" for i, v, m in rows[start:start + 128])
+            target.maintenance("INSERT INTO business.customers VALUES " + values)
+        actual = [tuple(map(int, row.split("\t"))) for row in
+                  target.source("SELECT id,rev,marker FROM business.customers ORDER BY id").splitlines()]
+        assert actual == rows
+        target.seal()
+        return rows[0][1]
+
+    def read(version, label, catalog=None):
+        name = catalog or route.read_text()
+        qid, rows = old.query(f"SELECT id,rev,marker FROM {name}.business.customers ORDER BY id")
+        assert valid([tuple(row) for row in rows]) and rows[0][1] == version
+        print(label, qid, name, version, "writer", len(commits), flush=True)
+
+    def exercise():
+        source.wait(lambda: advance(0), "first commit", 40)
+        start = len(commits)
+        before = build(old, capture())
+        assert before
+        publish("dor")
+        source.wait(lambda: advance(start), "write during old build", 30)
+        # Negative control. Read the two halves across a committed change.
+        first = capture(f"WHERE id < {LIVE_ROWS // 2}")
+        source.wait(lambda: advance(first[0][1]), "next generation", 30)
+        second = capture(f"WHERE id >= {LIVE_ROWS // 2}")
+        assert first[0][1] < second[0][1]
+        assert build(new, first + second) is None and build(new, first) is None
+        assert new.source("SELECT count(*) FROM business.customers") == "0" and route.read_text() == "dor"
+        print("mixed and partial copies rejected", first[0][1], second[0][1], flush=True)
+        start = len(commits)
+        after = build(new, capture())
+        assert after > before
+        assert advance(start), "no source progress while rebuilding"
+        print("sealed", before, after, "writer", len(commits), flush=True)
+        old_id, new_id = old.approval(), new.approval()
+        assert old_id[:2] != new_id[:2]
+        add_catalog(old, new)
+        old.start_worker(old_id, additional=[(new, new_id)], compact=True)
+        read(before, "old")
+        read(after, "preflight", "updated")
+        start = len(commits)
+
+        def switch():
+            publish("updated")
+            read(after, "switched")
+
+        old.paused(switch, read=lambda: read(before, "old_in_flight"))
+        read(after, "new")
+        assert advance(start)
+        start = len(commits)
+        run("kill", new.project)
+        assert run("wait", new.project) == "137"
+        qid, failed = old.query(f"SELECT id FROM {route.read_text()}.business.customers LIMIT 1", "JDBC_ERROR")
+        assert not failed
+        print("failed closed", qid, flush=True)
+        publish("dor")
+        read(before, "rollback")
+        assert advance(start)
+        print("source commits", len(commits), flush=True)
+
+    route = old.directory / "active"
+
+    def publish(name):
+        publish_catalog(route, name)
+
+    stopped = Event()
+    commits = []
+    with ThreadPoolExecutor(1) as pool:
+        writer = pool.submit(write)
+        try:
+            exercise()
+        finally:
+            stopped.set()
+            writer.result()
+            old.stop_worker()
 
 
 def main():
     if not __debug__:
         raise RuntimeError("assertions required")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--snapshots", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--snapshots", action="store_true")
+    modes.add_argument("--live", action="store_true")
+    modes.add_argument("--wide", action="store_true")
+    modes.add_argument("--scale", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="trino-doris-") as directory:
         path = Path(directory).resolve()
         compile_worker(path)
-        fixture = Fixture(path)
-        run("network", "create", "--internal", "--label", fixture.owner, fixture.project)
-        try:
-            if args.snapshots:
-                directory = path / "candidate"
-                directory.mkdir()
-                candidate = Fixture(directory)
-                run("network", "create", "--internal", "--label", candidate.owner, candidate.project)
-                try:
-                    snapshots(fixture, candidate)
-                finally:
-                    fixture.stop_worker()
-                    candidate.cleanup()
+        if args.scale:
+            scale(path)
+            return
+        with managed(path) as fixture:
+            if args.live:
+                with managed(path / "writer") as source, managed(path / "candidate") as candidate:
+                    live(source, fixture, candidate)
+            elif args.wide:
+                wide(fixture)
+            elif args.snapshots:
+                with managed(path / "candidate") as candidate:
+                    try:
+                        snapshots(fixture, candidate)
+                    finally:
+                        fixture.stop_worker()
             else:
                 fixture.test()
-        finally:
-            fixture.cleanup()
 
 
 if __name__ == "__main__":
