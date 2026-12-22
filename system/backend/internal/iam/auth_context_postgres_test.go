@@ -156,24 +156,39 @@ func TestAuthContextServiceAgainstPostgres(t *testing.T) {
 			timings = append(timings, timing)
 		})
 		originalPool := repository.db.Statement.ConnPool
+		// Count actual reads rather than matching the generated SQL text.
+		reads := 0
+		const counter = "iam:test-auth-context-reads"
+		if err := db.Callback().Row().Before("gorm:row").Register(counter, func(*gorm.DB) { reads++ }); err != nil {
+			t.Fatal(err)
+		}
 		resolved, err := authContextService.ResolveFirstPartyAccessToken(observed, session.AccessToken)
+		if removeErr := db.Callback().Row().Remove(counter); removeErr != nil {
+			t.Fatal(removeErr)
+		}
 		if err != nil {
 			logCredentialValidationBoundaries(t, err)
 			t.Fatalf("resolve tenant AuthContext: %v", err)
 		}
+		if reads != 3 {
+			t.Fatalf("tenant context executed %d reads, want credential, organization and role permissions", reads)
+		}
 		if repository.db.Statement.ConnPool != originalPool {
 			t.Fatal("query observation changed the repository connection pool")
 		}
-		if len(timings) != 1 || len(timings[0].Group()) != 12 {
-			t.Fatalf("expected seven stages and five query timings, got %v", timings)
+		if len(timings) != 1 || len(timings[0].Group()) != 11 {
+			t.Fatalf("expected six stages and five query timings, got %v", timings)
 		}
-		stageNS := make(map[string]int64, 12)
+		stageNS := make(map[string]int64, 11)
 		for _, stage := range timings[0].Group() {
 			if stage.Value.Kind() != slog.KindInt64 || stage.Value.Int64() < 0 ||
 				(stage.Key == "session_snapshot" && stage.Value.Int64() == 0) {
 				t.Fatalf("invalid stage duration: %v", stage)
 			}
 			stageNS[stage.Key] = stage.Value.Int64()
+		}
+		if stageNS["organization"] <= 0 {
+			t.Fatal("missing organization query timing")
 		}
 		server, wall := stageNS["session_snapshot_server_to_row"], stageNS["session_snapshot_query_wall"]
 		before, first, after := stageNS["session_snapshot_before_query"], stageNS["session_snapshot_to_first_row"], stageNS["session_snapshot_after_first_row"]
@@ -297,6 +312,50 @@ func TestAuthContextServiceAgainstPostgres(t *testing.T) {
 			"develop",
 			[]string{"workflow.run"},
 		)
+		t.Run("organization uses one snapshot and next read observes revocation", func(t *testing.T) {
+			member := membershipA.Membership.ID
+			leaf := insertDepartment(t, db, tenantA.ID, &childDepartmentID, "leaf")
+			if err := db.Exec(`INSERT INTO system.department_memberships
+				(tenant_id, department_id, tenant_membership_id, membership_type, relation_role)
+				VALUES (?, ?, ?, 'additional', 'leader')`, tenantA.ID, leaf, member).Error; err != nil {
+				t.Fatal(err)
+			}
+			otherGroup := insertProjectGroup(t, db, tenantA.ID, "second")
+			otherID := insertProjectGroupMembership(t, db, tenantA.ID, otherGroup, member)
+			depts, groups, err := repository.ListEffectiveOrganizationMemberships(ctx, member, tenantB.ID)
+			if err != nil || len(depts) != 0 || len(groups) != 0 {
+				t.Fatalf("foreign tenant returned memberships or error: %v", err)
+			}
+			err = repository.ReadOnlyRepeatableReadTransaction(ctx, func(tx *Repository) error {
+				for read := 0; read < 2; read++ {
+					depts, groups, err := tx.ListEffectiveOrganizationMemberships(ctx, member, tenantA.ID)
+					if err != nil {
+						return err
+					}
+					if len(depts) != 2 || depts[0].DepartmentID != childDepartmentID ||
+						depts[1].DepartmentID != leaf || depts[1].RelationRole != "leader" ||
+						!reflect.DeepEqual(depts[1].AncestorIDs, []int64{rootDepartmentID, childDepartmentID}) ||
+						len(groups) != 2 || groups[0].MembershipID != projectMembershipID || groups[1].MembershipID != otherID {
+						t.Fatal("organization projection multiplied, dropped or reordered memberships")
+					}
+					if read == 0 {
+						// Commit on another connection while the original snapshot remains open.
+						if err := db.Exec(`UPDATE system.project_group_memberships SET status='ended', ended_at=NOW()
+							WHERE id = ?`, otherID).Error; err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			depts, groups, err = repository.ListEffectiveOrganizationMemberships(ctx, member, tenantA.ID)
+			if err != nil || len(depts) != 2 || len(groups) != 1 || groups[0].MembershipID != projectMembershipID {
+				t.Fatalf("fresh read did not observe only the revoked membership disappearing: %v", err)
+			}
+		})
 	})
 
 	t.Run("role validity uses an inclusive start and exclusive expiry without removing other roles", func(t *testing.T) {

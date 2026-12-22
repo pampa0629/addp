@@ -65,8 +65,7 @@ func recordAuthContextTiming(ctx context.Context, stages map[string]time.Duratio
 	fields := []slog.Attr{
 		slog.Int64("transaction_begin", stages["transaction_begin"].Nanoseconds()),
 		slog.Int64("session_snapshot", stages["credential_snapshot"].Nanoseconds()),
-		slog.Int64("departments", stages["departments"].Nanoseconds()),
-		slog.Int64("project_groups", stages["project_groups"].Nanoseconds()),
+		slog.Int64("organization", stages["organization"].Nanoseconds()),
 		slog.Int64("role_permissions", stages["role_permissions"].Nanoseconds()),
 		slog.Int64("projection", stages["projection"].Nanoseconds()),
 		slog.Int64("transaction_commit", stages["transaction_commit"].Nanoseconds()),
