@@ -78,6 +78,39 @@ func TestDecodePostgreSQLDebeziumRecordRejectsProtocolEventsWithoutAdvancing(t *
 	}
 }
 
+func TestMySQLSnapshotMarkers(t *testing.T) {
+	for _, tc := range []struct {
+		op, marker, server string
+		valid              bool
+	}{
+		{"r", "first", "0", true},
+		{"r", "true", "0", true},
+		{"r", "last", "0", true},
+		{"r", "first", "1", false},
+		{"r", "false", "0", false},
+		{"r", "other", "0", false},
+		{"c", "first", "1", false},
+	} {
+		value := mysqlDebeziumEnvelope(tc.op, `null`, `{"id":1,"name":"order"}`, "business", "orders")
+		value = strings.NewReplacer(
+			`"snapshot":"last"`, `"snapshot":"`+tc.marker+`"`,
+			`"snapshot":"false"`, `"snapshot":"`+tc.marker+`"`,
+			`"server_id":0`, `"server_id":`+tc.server,
+		).Replace(value)
+		event, err := decodeMySQLDebeziumRecord(plugin.ChangeRecord{Key: []byte(`{"id":1}`), Value: []byte(value)}, mysqlCDCAdapterPlan())
+		if tc.valid {
+			if err != nil || event.Operation != changeEventOperationSnapshot || event.Row["id"] != int64(1) {
+				t.Errorf("%+v: snapshot = %#v, error = %v", tc, event, err)
+			}
+			continue
+		}
+		var drift *SchemaChangeError
+		if !errors.As(err, &drift) || drift.Scope != "Debezium source" {
+			t.Errorf("%+v: expected source drift, got %v", tc, err)
+		}
+	}
+}
+
 func TestDecodeMySQLDebeziumRecordNormalizesAndValidatesExactSource(t *testing.T) {
 	plan := mysqlCDCAdapterPlan()
 	event, err := decodeMySQLDebeziumRecord(plugin.ChangeRecord{
