@@ -39,6 +39,12 @@ func TestNativeCoordinatorCallback(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 70*time.Second)
 	defer cancel()
+	if err := c.WarmValidation(ctx); err != nil {
+		t.Fatalf("constant validation: %v", err)
+	}
+	if _, err := c.Prepare(ctx, "SELECT 1", nil, 1); err == nil {
+		t.Fatal("unproven user query admitted after warmup")
+	}
 	const query = "SELECT p.id,p.amount,m.label FROM pg_source.public.orders p JOIN mysql_source.addp_test.customers m ON p.customer_id=m.id ORDER BY p.id"
 	catalogs := []string{"pg_source", "mysql_source"}
 	want := Reads{

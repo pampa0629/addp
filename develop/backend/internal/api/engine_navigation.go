@@ -86,7 +86,7 @@ func (h *EngineHandler) ListSourceEngines(c *gin.Context) {
 		return
 	}
 	ctx, tenantID := c.Request.Context(), tenantIDValue(c)
-	selectSource, err := h.federated.SourceSelector(ctx, tenantID, uint(targetID))
+	selectSource, warm, err := h.federated.SourceSelector(ctx, tenantID, uint(targetID))
 	if err != nil {
 		writeEngineVisibilityError(c, err)
 		return
@@ -115,4 +115,7 @@ func (h *EngineHandler) ListSourceEngines(c *gin.Context) {
 		result = append(result, QuerySourceEngine{EngineRuntimeDescriptor: source, CatalogName: names[source.ID]})
 	}
 	c.JSON(http.StatusOK, result)
+	if warm != nil && len(result) > 0 && ctx.Err() == nil {
+		warm()
+	}
 }
