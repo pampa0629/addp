@@ -1966,7 +1966,8 @@ const docTemplatemonitor = `{
                             "http_quality",
                             "process_resource",
                             "service_availability",
-                            "credential_expiry"
+                            "credential_expiry",
+                            "collection_health"
                         ],
                         "type": "string",
                         "description": "类别 | Category",
@@ -10492,7 +10493,8 @@ const docTemplatemonitor = `{
                             "http_quality",
                             "process_resource",
                             "service_availability",
-                            "credential_expiry"
+                            "credential_expiry",
+                            "collection_health"
                         ]
                     }
                 },

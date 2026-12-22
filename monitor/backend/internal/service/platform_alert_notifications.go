@@ -40,7 +40,7 @@ func NewPlatformAlertService(db *gorm.DB, key []byte, allowPrivate bool, webhook
 }
 
 type PlatformAlertDestinationInput struct {
-	Categories []string `json:"categories" binding:"required" enums:"log_pipeline,resource,http_quality,process_resource,service_availability,credential_expiry"`
+	Categories []string `json:"categories" binding:"required" enums:"log_pipeline,resource,http_quality,process_resource,service_availability,credential_expiry,collection_health"`
 	Version    uint64   `json:"version"`
 	Name       string   `json:"name" binding:"required"`
 	Channel    string   `json:"channel" binding:"required" enums:"webhook,email,wecom"`
@@ -55,7 +55,7 @@ func (n *PlatformAlertService) validate(ctx context.Context, input PlatformAlert
 	if d.Name == "" || len(d.Name) > 100 {
 		return d, ErrLogInvalid
 	}
-	if len(input.Categories) < 1 || len(input.Categories) > 5 {
+	if len(input.Categories) < 1 || len(input.Categories) > len(platformAlertCategories) {
 		return d, ErrLogInvalid
 	}
 	for _, category := range input.Categories {
@@ -263,6 +263,9 @@ func (n *PlatformAlertService) RecordTx(tx *gorm.DB, event models.PlatformAlertE
 		return err
 	}
 	payload := map[string]any{"schema": "addp.platform-log-alert/v1", "event_id": event.ID, "event_type": event.Type, "incident_id": incident.ID, "node": incident.SubjectID, "signal": logSignalName(incident.Signal), "instance_id": incident.InstanceID, "severity": incident.Severity, "occurred_at": now}
+	if incident.Category == models.PlatformAlertCategoryCollection {
+		payload = map[string]any{"schema": "addp.platform-collection-alert/v1", "event_id": event.ID, "event_type": event.Type, "incident_id": incident.ID, "category": incident.Category, "subject_kind": incident.SubjectKind, "subject_id": incident.SubjectID, "signal": incident.Signal, "severity": incident.Severity, "occurred_at": now}
+	}
 	if incident.Category == models.PlatformAlertCategoryResource {
 		payload = map[string]any{"schema": "addp.platform-resource-alert/v1", "event_id": event.ID, "event_type": event.Type, "incident_id": incident.ID, "category": incident.Category, "subject_kind": incident.SubjectKind, "subject_id": incident.SubjectID, "signal": incident.Signal, "severity": incident.Severity, "occurred_at": now}
 	}
@@ -378,6 +381,9 @@ func (n *PlatformAlertService) send(ctx context.Context, d models.PlatformAlertD
 	}
 	if message.Schema == "addp.platform-http-alert/v1" {
 		subject = "ADDP platform HTTP quality alert"
+	}
+	if message.Schema == "addp.platform-collection-alert/v1" {
+		subject = "ADDP metrics collection health alert"
 	}
 	if message.Schema == "addp.platform-credential-expiry-alert/v1" {
 		subject = "ADDP HighGo credential expiry alert"

@@ -39,8 +39,18 @@ func createPlatformAlertConfiguration(db *gorm.DB, record any) error {
 	return err
 }
 
+var platformAlertCategories = [...]string{
+	models.PlatformAlertCategoryCollection,
+	models.PlatformAlertCategoryLog,
+	models.PlatformAlertCategoryResource,
+	models.PlatformAlertCategoryHTTP,
+	models.PlatformAlertCategoryProcess,
+	models.PlatformAlertCategoryAvailability,
+	models.PlatformAlertCategoryCredentialExpiry,
+}
+
 func validPlatformAlertCategory(category string) bool {
-	return category == models.PlatformAlertCategoryLog || category == models.PlatformAlertCategoryResource || category == models.PlatformAlertCategoryHTTP || category == models.PlatformAlertCategoryProcess || category == models.PlatformAlertCategoryAvailability || category == models.PlatformAlertCategoryCredentialExpiry
+	return stringListContains(platformAlertCategories[:], category)
 }
 
 type PlatformAlertView struct {
@@ -144,17 +154,26 @@ func (s *PlatformAlertService) Incidents(ctx context.Context, filter PlatformAle
 		}
 		// User input is a literal substring, including %, _ and backslashes.
 		ruleNameSQL := "POSITION(LOWER(?) IN LOWER(" + ruleName + ")) > 0"
-		logSignals := []string{}
-		for _, signal := range platformLogNameSignals {
-			if strings.Contains(strings.ToLower(platformLogAlertName(signal, filter.Language)), strings.ToLower(filter.Search)) {
-				logSignals = append(logSignals, signal)
+		names := s.db.Where(ruleNameSQL, filter.Search)
+		for _, group := range []struct {
+			category string
+			signals  []string
+		}{
+			{models.PlatformAlertCategoryLog, platformLogNameSignals},
+			{models.PlatformAlertCategoryCollection, collectionSignals[:]},
+		} {
+			var matches []string
+			for _, signal := range group.signals {
+				name := platformAlertName(models.PlatformAlertIncident{Category: group.category, Signal: signal}, filter.Language)
+				if strings.Contains(strings.ToLower(name), strings.ToLower(filter.Search)) {
+					matches = append(matches, signal)
+				}
+			}
+			if len(matches) > 0 {
+				names = names.Or("category=? AND "+signalPrefix+" IN ?", group.category, matches)
 			}
 		}
-		if len(logSignals) == 0 {
-			q = q.Where(ruleNameSQL, filter.Search)
-		} else {
-			q = q.Where("("+ruleNameSQL+" OR (category=? AND "+signalPrefix+" IN ?))", filter.Search, models.PlatformAlertCategoryLog, logSignals)
-		}
+		q = q.Where(names)
 	}
 	if err := q.Count(&result.Total).Error; err != nil {
 		return result, err
@@ -227,6 +246,10 @@ func platformLogAlertName(signal, lang string) string {
 
 func platformAlertName(row models.PlatformAlertIncident, lang string) string {
 	switch row.Category {
+	case models.PlatformAlertCategoryCollection:
+		if stringListContains(collectionSignals[:], row.Signal) {
+			return commoni18n.ForLanguage(lang, "monitor.platform_alert.name."+row.Signal)
+		}
 	case models.PlatformAlertCategoryCredentialExpiry:
 		if row.CredentialExpiryEvidence != nil {
 			return row.CredentialExpiryEvidence.RuleName

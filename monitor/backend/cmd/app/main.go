@@ -145,6 +145,8 @@ func Run(parent context.Context) error {
 	// 设置路由
 	lifecycleController := modulelifecycle.NewBusiness("monitor", commonClient.ModuleRuntimeRoleBackend)
 	traceService := service.NewTraceService(systemServiceClient, tracequery.FromEnvironment())
+	monitoringTargets := service.NewMonitoringTargetService(repository.NewMonitoringTargetRepository(db, cfg.MetricsTargetLimit), systemServiceClient, systemServiceClient, cfg.MetricsEnabled, cfg.MetricsPolicy).
+		WithAutomaticCollection(automaticCollection, cfg.MetricsQueryClient)
 	router := api.SetupRouter(
 		queryService,
 		statisticsService,
@@ -160,12 +162,12 @@ func Run(parent context.Context) error {
 		lifecycleController,
 		logPipeline, platformAlerts,
 		runtimeHealthService,
-		service.NewMonitoringTargetService(repository.NewMonitoringTargetRepository(db, cfg.MetricsTargetLimit), systemServiceClient, systemServiceClient, cfg.MetricsEnabled, cfg.MetricsPolicy).
-			WithAutomaticCollection(automaticCollection, cfg.MetricsQueryClient),
+		monitoringTargets,
 		resourceObservations, resourceRules, httpRules,
 		traceService, processRules, availabilityRules)
 
 	evaluators := service.PeriodicEvaluators{Tenant: *alertService, Logs: *logPipeline, Resources: *resourceRules, HTTP: *httpRules, Processes: *processRules, Availability: *availabilityRules}
+	evaluators.Collection = service.CollectionEvaluator{Targets: monitoringTargets, Observations: resourceObservations, Source: cfg.MetricsQueryClient, Alerts: platformAlerts}
 	if os.Getenv("MONITOR_HIGHGO_PASSWORD_EXPIRY_ENABLED") == "true" {
 		evaluators.HighGoCredentialExpiry = service.NewHighGoCredentialExpiryEvaluator(platformAlerts, cfg.MetricsQueryClient)
 	}
