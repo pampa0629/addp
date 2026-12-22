@@ -25,7 +25,7 @@
 | 自包含 NFS TIFF | `format=tiff/layout=single/data_type=media`，唯一必需主 `image` ref 指向精确 file 叶子。可与已识别 GeoPackage 同读，也可单独作为上述精确新建 GeoPackage 或全 COG 的外部来源，每次最多两份。 |
 | MinIO GeoJSON | `format=geojson/layout=single/data_type=table`，唯一必需主 `data` ref 与 object DataItem 完全一致。可与已识别 GeoPackage 组合为只读 DAG。 |
 
-basic 已确认的 GeoPackage 单项身份独立于 deep 完整性观察。实际读取核源稳定性、事务文件与格式安全，失败只影响本次消费；发布前须提交、关闭写入器，再无覆盖交付，不修复事务文件。[GeoPackage 单文件完整性观察](../addp元数据扫描机制规范.md#geopackage-单文件完整性观察) · [Develop 受控输入与执行](../workflow/Develop资源与执行.md#受控文件输入与执行私有意图)。
+basic 已确认的 GeoPackage 单项身份独立于 deep 完整性观察。实际读取核源稳定性、事务文件与格式安全，失败只影响本次消费；发布前须提交、关闭写入器，再无覆盖交付，不修复事务文件。[GeoPackage 单文件完整性观察](../扫描深度与授权事实.md#geopackage-单文件完整性观察) · [Develop 受控输入与执行](../workflow/工作流执行输入与受控文件.md#受控文件输入与执行私有意图)。
 
 ### Intent、封存与领取
 

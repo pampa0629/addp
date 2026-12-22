@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -11,9 +12,11 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -28,6 +31,11 @@ func TestIndependentAuditReceiverAgainstPostgres(t *testing.T) {
 	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" {
 		t.Fatal("exclusive Hosted fixture required")
 	}
+	listener, endpoint, deployment := startNativeAuditSource(t, func(address string) ([]byte, error) {
+		start := exec.CommandContext(t.Context(), "bash", "testdata/start-audit-source.sh", address)
+		start.Stderr = os.Stderr
+		return start.Output()
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	makeStore := func(user, key string) *S3Store {
@@ -206,7 +214,7 @@ func TestIndependentAuditReceiverAgainstPostgres(t *testing.T) {
 	}
 	t.Log("B protected complete batches before HTTP confirmation; lost confirmation and receiver restart reused the same exact receipt without duplicate events; body 365 days and root/receipts 20 calendar years were read back, extension succeeded and deletion/shortening/foreign-source writes were denied")
 
-	testNativeAuditQueue(t, ctx, writer, reader)
+	testNativeAuditQueue(t, ctx, writer, reader, listener, endpoint, deployment)
 
 	// Privileged shadow creation must invalidate pinned evidence.
 	v, e := exact(ctx, admin, accessReceiptKey(testSourceID, 1))
@@ -226,10 +234,64 @@ func TestIndependentAuditReceiverAgainstPostgres(t *testing.T) {
 	t.Log("real shadow receipt invalidated B verification; Loki was absent throughout and was not an acknowledgement dependency")
 }
 
-func testNativeAuditQueue(t *testing.T, ctx context.Context, writer, reader Store) {
+func startNativeAuditSource(t *testing.T, start func(string) ([]byte, error)) (net.Listener, string, string) {
+	t.Helper()
+	// Keep the same socket through fixture startup and TLS serving. Rebinding a
+	// previously selected port after Docker startup races other loopback users.
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	out, err := start(listener.Addr().String())
+	if err != nil {
+		t.Fatalf("start native audit source: %v", err)
+	}
+	endpoint, deployment, ok := strings.Cut(strings.TrimSpace(string(out)), " ")
+	if !ok || deployment == "" {
+		t.Fatal("missing audit source endpoint or deployment")
+	}
+	return listener, endpoint, deployment
+}
+
+func TestNativeAuditSourceCannotClaimReceiverPort(t *testing.T) {
+	// A competing bind must fail while the source starts. A connection made
+	// before ServeTLS starts must still reach the original listener.
+	listener, endpoint, deployment := startNativeAuditSource(t, func(address string) ([]byte, error) {
+		if other, err := net.Listen("tcp4", address); err == nil {
+			other.Close()
+			t.Fatal("source stole the receiver address")
+		} else if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatal(err)
+		}
+		client, err := net.DialTimeout("tcp4", address, 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		_, err = client.Write([]byte("A"))
+		return []byte("127.0.0.1:9000 fixture\n"), err
+	})
+	if endpoint != "127.0.0.1:9000" || deployment != "fixture" {
+		t.Fatal("source identity lost")
+	}
+	if err := listener.(*net.TCPListener).SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var data [1]byte
+	if _, err := io.ReadFull(conn, data[:]); err != nil || data[0] != 'A' {
+		t.Fatal("receiver did not retain the pending connection", err)
+	}
+}
+
+func testNativeAuditQueue(t *testing.T, ctx context.Context, writer, reader Store, listener net.Listener, endpoint, deployment string) {
 	t.Helper()
 	source := "aa1744e2-4fbe-45fb-aa91-2a65e26195a1"
-	deployment := os.Getenv("ADDP_AUDIT_A_TEST_DEPLOYMENT")
 	root, e := InitReceiver(ctx, writer, source, deployment)
 	if e != nil {
 		t.Fatal(e)
@@ -239,10 +301,6 @@ func testNativeAuditQueue(t *testing.T, ctx context.Context, writer, reader Stor
 		t.Fatal(e)
 	}
 	cert, e := tls.LoadX509KeyPair(os.Getenv("ADDP_AUDIT_RECEIVER_TEST_CERT"), os.Getenv("ADDP_AUDIT_RECEIVER_TEST_KEY"))
-	if e != nil {
-		t.Fatal(e)
-	}
-	listener, e := net.Listen("tcp", os.Getenv("ADDP_AUDIT_RECEIVER_TEST_ADDRESS"))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -277,7 +335,7 @@ func testNativeAuditQueue(t *testing.T, ctx context.Context, writer, reader Stor
 	done := make(chan error, 1)
 	go func() { done <- server.ServeTLS(listener, "", "") }()
 	defer func() { _ = server.Close(); <-done }()
-	a, e := minio.New(os.Getenv("ADDP_AUDIT_A_TEST_ENDPOINT"), &minio.Options{Region: "us-east-1", MaxRetries: 1, Secure: false, Creds: credentials.NewStaticV4("owned-source-root", "owned-source-test-secret", "")})
+	a, e := minio.New(endpoint, &minio.Options{Region: "us-east-1", MaxRetries: 1, Secure: false, Creds: credentials.NewStaticV4("owned-source-root", "owned-source-test-secret", "")})
 	if e != nil {
 		t.Fatal(e)
 	}

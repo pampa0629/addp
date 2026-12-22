@@ -5,6 +5,7 @@ import (
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
 	"strings"
+	"time"
 
 	commonapi "github.com/addp/common/api"
 	shared "github.com/addp/common/authorization"
@@ -64,6 +65,7 @@ func (s *Service) checkMetaVisibility(ctx context.Context, credential string, re
 	if err != nil {
 		return nil, err
 	}
+	started := time.Now()
 	seenEngines := map[uint]bool{}
 	for _, target := range request.Targets {
 		if seenEngines[target.EngineID] {
@@ -73,6 +75,9 @@ func (s *Service) checkMetaVisibility(ctx context.Context, credential string, re
 			return nil, err
 		}
 		seenEngines[target.EngineID] = true
+	}
+	if timing != nil {
+		timing.actionCheck = time.Since(started)
 	}
 	paths, _, err := encodeSourceReadTargets(request.Targets)
 	if err != nil {
@@ -85,7 +90,11 @@ func (s *Service) checkMetaVisibility(ctx context.Context, credential string, re
 	bindings := []authorizationfacts.Binding{}
 	positions := []int{}
 	wholeReadHashes := make(map[string]string)
+	started = time.Now()
 	resolved, err := s.resolveMetadataBindingsWithIndexVersion(ctx, tenant, paths, nil, nil, wholeReadHashes, nil)
+	if timing != nil {
+		timing.binding = time.Since(started)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -103,6 +112,8 @@ func (s *Service) checkMetaVisibility(ctx context.Context, credential string, re
 	}
 	if timing != nil {
 		timing.activeAuth = &timing.final
+		started = time.Now()
+		defer func() { timing.observation = time.Since(started) }()
 	}
 	if len(knownPaths) == 0 {
 		currentTenant, err := s.repository.resolveSourceCredentialTenant(ctx, resolve, qualify)

@@ -18,7 +18,7 @@
 | Trace 与日志 | Go／Agent／Copilot 同步 HTTP 与指定短阶段已接入，第十本机窗口通过，未保留 Link 目标仍为 404。正式 Runner／Hosted、真实 72 小时、其他 Runtime、continuous、Python 异步及 SQL Span 待验。[Trace 证据][monitor-trace] |
 | 暂缓 | 健康评分、热度和泄漏诊断先定口径；受控运维须另验授权与审计。 |
 
-[告警入口与筛选](../spec/addp平台运行观测规范.md#71-领域入口与权限)及[平台展示规范][monitor-presentation]统一维护操作。个人页面及受控请求状态分别认定。
+[告警入口与筛选](../spec/平台告警与通知.md#71-领域入口与权限)及[平台展示规范][monitor-presentation]统一维护操作。个人页面及受控请求状态分别认定。
 
 ## 二、后续开发顺序
 
@@ -29,13 +29,13 @@
 
 ### CDC 任务与运行资源监控
 
-Tenant 跟踪 Transfer 任务、捕获代次及授权执行，Platform 跟踪 Connect／Debezium、Redpanda 当前运行段。Infra PostgreSQL 通用资源归引擎监控。[组件发现](../spec/observability/主机与采集发现.md#cdc-基础设施组件的自动发现) · [Transfer CDC 契约](../spec/tasks/Transfer数据库CDC.md)
+Tenant 跟踪 Transfer 任务、捕获代次及授权执行，Platform 跟踪 Connect／Debezium、Redpanda 当前运行段。Infra PostgreSQL 通用资源归引擎监控。[组件发现](../spec/observability/部署侧来源发现.md#cdc-基础设施组件的自动发现) · [Transfer CDC 契约](../spec/tasks/Transfer数据库CDC.md)
 
 | 已验与待验 | 最小证据 |
 | --- | --- |
 | 任务页面 | `88416bf8a` [Hosted 43357940010](https://github.com/pampa0629/addp/actions/runs/43357940010) 三阶段真实页面，积压 0→3→0。[原链路](../spec/testing/evidence/Monitor执行监控与留存历史证据.md#2026-11-13-basic-与-deep-串接及-cdc-hosted-闭环) · [页面与清理](../spec/testing/evidence/Monitor执行监控与留存历史证据.md#2026-11-13-cdc-任务卡片的-hosted-三阶段断言) |
 | PostgreSQL 告警 | `668187692` [Hosted 43610830710](https://github.com/pampa0629/addp/actions/runs/43610830710) 验源槽／缓冲范围、捕获失败、消费停滞、活动延迟和可选积压。[分项证据](../spec/testing/evidence/Monitor告警与规则历史证据.md#可选积压告警与后继-cdc-完整-hosted-通过2026-11-15) |
-| 七天历史 | schema 15 已启用，本机 task61 核六个分钟点。`c63888fba` [Hosted 43668756347](../spec/testing/evidence/Monitor执行监控与留存历史证据.md#七天-cdc-任务历史的真实-hosted-断言通过2026-11-15)验分钟记录，`419548d39` [Hosted 43675672486](../spec/testing/evidence/Monitor执行监控与留存历史证据.md#cdc-历史图表同轮实故障-hosted-通过2026-11-15)验图表、缺样与 API 一致。个人 Chrome、自然留存及容量待验。[历史契约](../spec/tasks/Transfer数据库CDC.md#cdc-任务指标历史2026-11-15-已确认) |
+| 七天历史 | schema 15 已启用，本机 task61 核六个分钟点。`c63888fba` [Hosted 43668756347](../spec/testing/evidence/Monitor执行监控与留存历史证据.md#七天-cdc-任务历史的真实-hosted-断言通过2026-11-15)验分钟记录，`419548d39` [Hosted 43675672486](../spec/testing/evidence/Monitor执行监控与留存历史证据.md#cdc-历史图表同轮实故障-hosted-通过2026-11-15)验图表、缺样与 API 一致。个人 Chrome、自然留存及容量待验。[历史契约](../spec/tasks/CDC审批与捕获生命周期.md#cdc-任务指标历史2026-11-15-已确认) |
 | 重建与页面告警 | `7e583307e` [Hosted 43895444567](../spec/testing/evidence/Monitor告警与规则历史证据.md#cdc-evaluator-rebuild-hosted-20261117) 核重建／暂停及恢复新窗口；`b8593c1e7` [Hosted 44007380675](../spec/testing/evidence/Monitor告警与规则历史证据.md#cdc-tenant-alert-ui-hosted-20261117) 核三条性能规则；`755d24f32` [Hosted 44033277901](../spec/testing/evidence/Monitor告警与规则历史证据.md#cdc-risk-alert-ui-hosted-20261117) 核三类风险。失败、通知和清理各循原记录。 |
 | 专业覆盖缺口 | MySQL binlog／GTID、Oracle SCN／保留、共享组件持续告警、长期容量和 T5 另验。 |
 
@@ -68,13 +68,13 @@ Tenant 跟踪 Transfer 任务、捕获代次及授权执行，Platform 跟踪 Co
 | 来源与操作 | 已确认的边界、证据与待办 |
 | --- | --- |
 | <a id="已确认的自带部署自动接入方向"></a>自带部署登记 | Platform 登记实际部署，System 裁决主机及有效时间，Monitor 消费授权投影。当前显式绑定一台纳管主机。容器重建只换来源，变更主机或扩大纳管须确认。一个部署可能承载多个租户 Engine，租户关联、用量归属、集群和云服务仍待开放。已登记的引擎种类见下列契约。`b3dcae5a3` T4 限单容器 PostgreSQL。[登记与发现](../spec/observability/主机与采集发现.md#44-平台引擎部署登记) · [自动接入 T4](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#infra与business-postgresql-自动接入) · [正式场景](../spec/testing/scenarios/平台观测与语义生命周期.md#自管引擎部署的自动接入) |
-| <a id="minio-专业监控首期2026-11-02-已确认分阶段实施"></a>MinIO | Infra、Business 各用 `admin:Prometheus`，17 项固定查询只展示有效样本。双源 T2、关联 PG、受控确认页 T3 和个人 Safari 有记录；全指标、正式身份页面及七天趋势待验。[权限与指标](../spec/observability/主机与采集发现.md#minio-专业观测首期边界2026-11-02-已确认) · [历史证据](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#minio-source-history) |
-| <a id="redis-专业指标实施状态"></a>Redis 来源 | 两域单机 Redis 7 沿最小 ACL、mTLS 读取 22 项固定指标。合法缺项留空，当前样本与历史趋势各自取证。[契约](../spec/observability/主机与采集发现.md#redis-专业观测首期边界2026-11-01-确认分阶段实施) · [实源与页面](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#redis-source-history) |
+| <a id="minio-专业监控首期2026-11-02-已确认分阶段实施"></a>MinIO | Infra、Business 各用 `admin:Prometheus`，17 项固定查询只展示有效样本。双源 T2、关联 PG、受控确认页 T3 和个人 Safari 有记录；全指标、正式身份页面及七天趋势待验。[权限与指标](../spec/observability/引擎专业采集来源.md#minio-专业观测首期边界2026-11-02-已确认) · [历史证据](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#minio-source-history) |
+| <a id="redis-专业指标实施状态"></a>Redis 来源 | 两域单机 Redis 7 沿最小 ACL、mTLS 读取 22 项固定指标。合法缺项留空，当前样本与历史趋势各自取证。[契约](../spec/observability/引擎专业采集来源.md#redis-专业观测首期边界2026-11-01-确认分阶段实施) · [实源与页面](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#redis-source-history) |
 | <a id="redis-正式全链路验收2026-11-01-已确认本地验证"></a>Redis 正式身份 | `redis-engine-admission` 首轮采样超时，业务清理失败，外层零残留。修复后本地回归通过，正式页面、Business 停采恢复与 Infra 持续采集仍待复验。[场景](../spec/testing/scenarios/平台观测与语义生命周期.md#redis-自管接入专业观测与页面) · [首败与修复](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#redis-hosted-首轮失败与验收脚本修复2026-11-07) |
-| <a id="postgresql-专业指标实施状态"></a>PostgreSQL 来源 | 两域使用独立最小账号、数据库侧固定汇总及配对来源；部署者应用后核实际采样。[数据库侧授权](../spec/observability/主机与采集发现.md#46-postgresql-数据库侧汇总读取边界) · [配对来源](../spec/observability/主机与采集发现.md#47-postgresql-受保护的固定指标来源) |
+| <a id="postgresql-专业指标实施状态"></a>PostgreSQL 来源 | 两域使用独立最小账号、数据库侧固定汇总及配对来源；部署者应用后核实际采样。[数据库侧授权](../spec/observability/主机与采集发现.md#46-postgresql-数据库侧汇总读取边界) · [配对来源](../spec/observability/引擎专业采集来源.md#47-postgresql-受保护的固定指标来源) |
 | <a id="后续自动接入的最小身份投影已确认"></a>身份与查询 | 分别核后台身份、管理写权限与当前 User 查询权限，普通 DTO 隐去私有端点。[身份与权限](../spec/addp平台运行观测规范.md#三对象与模块边界) · [部署侧发现](../spec/observability/主机与采集发现.md#45-部署侧自动发现来源) |
 | <a id="postgresql-专业发现查询与展示方案"></a>PostgreSQL 查询 | `b08f2331d` 正式 T4 与 `5d91fa31c` Linux 来源 T2 各限当轮。趋势限当前容器运行段；跨段保留与拼接待定，后加主机导航、自然七天留存与生产 T5 待验。[正式场景](../spec/testing/scenarios/平台观测与语义生命周期.md#postgresql-专业观测与页面) · [专业 T4](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#postgresql-专业观测正式-hosted-验收) · [来源 T2](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#postgresql-专业来源固定版本-linux-t2-复核2026-10-24) |
-| <a id="postgresql-来源恢复首期范围已确认"></a>PostgreSQL 恢复 | 只恢复安装证明匹配的原容器。账号、权限、证书或容器漂移须显式重新应用。独占双域已验；Desktop 曾挂载失败，Lima／本机复验未确认共享目录根因或无人值守恢复。[恢复契约](../spec/observability/主机与采集发现.md#47-postgresql-受保护的固定指标来源) · [恢复证据](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#完整开发启动的-postgresql-来源恢复2026-11-01) · [目录取证](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#pg-directory-history) |
+| <a id="postgresql-来源恢复首期范围已确认"></a>PostgreSQL 恢复 | 只恢复安装证明匹配的原容器。账号、权限、证书或容器漂移须显式重新应用。独占双域已验；Desktop 曾挂载失败，Lima／本机复验未确认共享目录根因或无人值守恢复。[恢复契约](../spec/observability/引擎专业采集来源.md#47-postgresql-受保护的固定指标来源) · [恢复证据](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#完整开发启动的-postgresql-来源恢复2026-11-01) · [目录取证](../spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#pg-directory-history) |
 
 ## TCP 当前连接数
 
@@ -82,7 +82,7 @@ Tenant 跟踪 Transfer 任务、捕获代次及授权执行，Platform 跟踪 Co
 
 ## 服务实例配额与容器利用率（部署侧证明方式已确认）
 
-首期限一实例一独立 Linux 容器，进程 CPU／RSS、容器用量与硬上界分别展示。开发使用原生进程，macOS 缺容器配额分母。Go 并行度和软内存限制也不能充当容器硬上界。[指标目录][monitor-catalog] · [读取与预算](../spec/addp平台运行观测规范.md#62-资源查询与预算)
+首期限一实例一独立 Linux 容器，进程 CPU／RSS、容器用量与硬上界分别展示。开发使用原生进程，macOS 缺容器配额分母。Go 并行度和软内存限制也不能充当容器硬上界。[指标目录][monitor-catalog] · [读取与预算](../spec/运行指标与资源查询.md#62-资源查询与预算)
 
 ### 已确定：部署侧提供容器关联与完整限制层级
 
@@ -90,7 +90,7 @@ Tenant 跟踪 Transfer 任务、捕获代次及授权执行，Platform 跟踪 Co
 
 ## 服务同用途副本失联告警：已确认目标与部署事实来源
 
-首期覆盖 Meta／Transfer／Quality 正式 Worker，Security Worker 待接。首次运行确认、未知状态、计划停用及恢复沿 [7.1.1](../spec/addp平台运行观测规范.md#711-服务组失联规则)；停止前发布失败阻止停止，启动声明失败按可选观测隔离。[部署预期](../spec/observability/主机与采集发现.md#48-服务部署预期与分组租约观测) · [启停屏障证据](../spec/testing/evidence/Monitor实例与服务发现历史证据.md#2026-10-25-标准启停接通服务组预期与停止前发布屏障)
+首期覆盖 Meta／Transfer／Quality 正式 Worker，Security Worker 待接。首次运行确认、未知状态、计划停用及恢复沿 [7.1.1](../spec/平台告警与通知.md#711-服务组失联规则)；停止前发布失败阻止停止，启动声明失败按可选观测隔离。[部署预期](../spec/observability/主机与采集发现.md#48-服务部署预期与分组租约观测) · [启停屏障证据](../spec/testing/evidence/Monitor实例与服务发现历史证据.md#2026-10-25-标准启停接通服务组预期与停止前发布屏障)
 
 个人 Safari 只验保存、持久重读及在线评估；当次临时规则仍启用，早期显示差异根因未定。[告警证据](../spec/testing/evidence/Monitor告警与规则历史证据.md#服务组失联)
 
@@ -104,19 +104,19 @@ Tenant 跟踪 Transfer 任务、捕获代次及授权执行，Platform 跟踪 Co
 
 ## 文件系统容量告警首期
 
-行内查看沿当前读取权限，创建须有效挂载且默认停用，取消、明确拒绝或换身份清除草稿。[正式规则](../spec/addp平台运行观测规范.md#文件系统容量规则)
+行内查看沿当前读取权限，创建须有效挂载且默认停用，取消、明确拒绝或换身份清除草稿。[正式规则](../spec/平台告警与通知.md#文件系统容量规则)
 
 固定 `7ebf98370` 复验受控前端缺样断言，原失败保留。实链 T2 用受控源及真实 Prometheus／SQL／签名 HTTP 核触发、缺样保留和同事件恢复；真实 Collector、原生压力、正式身份及 Safari 真实挂载交互待验。[告警证据](../spec/testing/evidence/Monitor告警与规则历史证据.md#文件系统容量)
 
 ## 磁盘与卷容量首期
 
-默认关闭，仅展示即时逐设备 IEC 容量；映射卷与底层盘分别展示，整机／集群总量、使用率、趋势和告警未纳入。原生 Linux 取受控宿主，Desktop 限归属已证的 VM；只读来源、原子帧与超限拒绝沿[正式规则](../spec/addp平台运行观测规范.md#磁盘与卷容量)。
+默认关闭，仅展示即时逐设备 IEC 容量；映射卷与底层盘分别展示，整机／集群总量、使用率、趋势和告警未纳入。原生 Linux 取受控宿主，Desktop 限归属已证的 VM；只读来源、原子帧与超限拒绝沿[正式规则](../spec/运行指标与资源查询.md#磁盘与卷容量)。
 
 Desktop VM 来源 T2 和 Console 受控 T3 已验，专项 25 场景及独立构建通过。旧 Console 完整门禁的端口清理失败仍未关闭。原生 Linux、Safari、正式身份 Hosted 与 Monitor 长回归待验；正式窗口只读当次节点及同一 Console 页，须独立 Prometheus 与零残留，不造盘、挂卸载或加压。[容量证据](../spec/testing/evidence/Monitor节点与主机资源历史证据.md#容量状态)
 
 [monitor-admission]: ../spec/observability/主机与采集发现.md#42-管理员确认的部署清单接入
-[monitor-catalog]: ../spec/addp平台运行观测规范.md#61-固定指标目录
-[monitor-presentation]: ../spec/addp平台运行观测规范.md#63-趋势时段比较与总览
+[monitor-catalog]: ../spec/运行指标与资源查询.md#61-固定指标目录
+[monitor-presentation]: ../spec/运行指标与资源查询.md#63-趋势时段比较与总览
 
 [monitor-summary]: ../spec/testing/evidence/Monitor综合验收历史证据.md
 [monitor-host]: ../spec/testing/evidence/Monitor节点与主机资源历史证据.md

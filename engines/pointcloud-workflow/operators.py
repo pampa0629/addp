@@ -271,7 +271,10 @@ def point_cloud_to_copc(
             "elapsed_ms": elapsed_ms,
         }
     finally:
-        shutil.rmtree(temp_dir, ignore_errors=True)
+        try:
+            reporter.close()
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 
@@ -569,6 +572,12 @@ class _ProgressReporter:
         self.interval_seconds = _progress_interval_seconds(env)
         self.last_emit_at = 0.0
         self.last_progress = 0
+        self._tokens: SyncOAuthServiceTokenSource | None = None
+
+    def close(self) -> None:
+        if self._tokens is not None:
+            self._tokens.close()
+            self._tokens = None
 
     def emit(
         self,
@@ -598,42 +607,48 @@ class _ProgressReporter:
         }
         if metadata:
             payload["metadata"] = metadata
-        _post_progress(self.callback, payload)
+        self._post_progress(payload)
 
-
-def _post_progress(callback: dict[str, Any], payload: dict[str, Any]) -> None:
-    endpoint = _text(callback.get("endpoint"))
-    tenant_id = callback.get("tenant_id")
-    attempt = callback.get("attempt")
-    lease_token = _text(callback.get("lease_token"))
-    if (
-        not endpoint
-        or not isinstance(tenant_id, int)
-        or isinstance(tenant_id, bool)
-        or tenant_id <= 0
-        or not isinstance(attempt, int)
-        or isinstance(attempt, bool)
-        or attempt <= 0
-        or not lease_token
-    ):
-        return
-    token_source = SyncOAuthServiceTokenSource(
-        os.environ.get("SYSTEM_URL", "http://localhost:8180"),
-        "addp-pointcloud",
-        os.environ.get("POINTCLOUD_WORKFLOW_SERVICE_CLIENT_SECRET", ""),
-    )
-    body_payload = dict(payload)
-    body_payload["attempt"] = attempt
-    body_payload["lease_token"] = lease_token
-    body = json.dumps(body_payload).encode("utf-8")
-    req = urlrequest.Request(endpoint, data=body, method="POST")
-    req.add_header("Content-Type", "application/json")
-    req.add_header("Authorization", f"Bearer {token_source.token(tenant_id)}")
-    try:
-        with urlrequest.urlopen(req, timeout=5) as response:
-            response.read()
-    except (OSError, urlerror.URLError, urlerror.HTTPError):
-        return
+    def _post_progress(self, payload: dict[str, Any]) -> None:
+        endpoint = _text(self.callback.get("endpoint"))
+        tenant_id = self.callback.get("tenant_id")
+        attempt = self.callback.get("attempt")
+        lease_token = _text(self.callback.get("lease_token"))
+        if (
+            not endpoint
+            or not isinstance(tenant_id, int)
+            or isinstance(tenant_id, bool)
+            or tenant_id <= 0
+            or not isinstance(attempt, int)
+            or isinstance(attempt, bool)
+            or attempt <= 0
+            or not lease_token
+        ):
+            return
+        if self._tokens is None:
+            self._tokens = SyncOAuthServiceTokenSource(
+                os.environ.get("SYSTEM_URL", "http://localhost:8180"),
+                "addp-pointcloud",
+                os.environ.get("POINTCLOUD_WORKFLOW_SERVICE_CLIENT_SECRET", ""),
+            )
+        body_payload = dict(payload)
+        body_payload["attempt"] = attempt
+        body_payload["lease_token"] = lease_token
+        body = json.dumps(body_payload).encode("utf-8")
+        req = urlrequest.Request(endpoint, data=body, method="POST")
+        req.add_header("Content-Type", "application/json")
+        token = self._tokens.token(tenant_id)
+        req.add_header("Authorization", f"Bearer {token}")
+        try:
+            with urlrequest.urlopen(req, timeout=5) as response:
+                response.read()
+        except urlerror.HTTPError as exc:
+            # Refresh on the next event only. Never replay a progress POST.
+            if exc.code == 401:
+                self._tokens.invalidate(tenant_id, token)
+            exc.close()
+        except OSError:
+            return
 
 
 def _progress_interval_seconds(env: dict[str, str] | None = None) -> float:

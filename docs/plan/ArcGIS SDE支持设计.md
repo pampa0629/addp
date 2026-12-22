@@ -121,7 +121,7 @@ ObjectID 由目标 geodatabase 的受支持方式分配，源 ID 仅可显式映
 
 ### 7.4 目标幂等
 
-后续 continuous target 复用 `PartitionedTableChangeApplyProvider`。业务 DML 与 ADDP-owned apply ledger 必须同一 Oracle transaction，ledger 位于 ADDP 普通 schema，由 fencing 拒绝失效 Worker。无法证明原子提交的组合保持关闭。[目标提交契约](../spec/tasks/Transfer同步执行.md#共享目标提交与-infra-cas)
+后续 continuous target 复用 `PartitionedTableChangeApplyProvider`。业务 DML 与 ADDP-owned apply ledger 必须同一 Oracle transaction，ledger 位于 ADDP 普通 schema，由 fencing 拒绝失效 Worker。无法证明原子提交的组合保持关闭。[目标提交契约](../spec/tasks/Kafka连续消费与位点.md#共享目标提交与-infra-cas)
 
 ## 八、Traditional Versioning 逻辑变化源
 

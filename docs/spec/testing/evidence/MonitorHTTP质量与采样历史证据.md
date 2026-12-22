@@ -4,7 +4,7 @@
 
 结论绑定记录中的固定源码与层级，不表示当前 HEAD 已重跑；已通过的 SDK／Linux T2 不替代正式产品页面、Hosted 或容量验收。
 
-现行要求见[HTTP 接口质量规范](../../addp平台运行观测规范.md#64-http-接口质量分阶段接入)及[正式产品本机隔离验收](../../addp平台运行观测规范.md#正式-python-后端与接口质量页面的本机隔离验收)。
+现行要求见[HTTP 接口质量规范](../../运行指标与资源查询.md#64-http-接口质量分阶段接入)及[正式产品本机隔离验收](../../addp平台运行观测规范.md#正式-python-后端与接口质量页面的本机隔离验收)。
 
 [来源与公共 mTLS](#http-history-sources) · [采样与编译协调](#http-history-sampling) · [Linux 关键证据](#http-history-ci-polls) · [正式产品与待办](#http-history-product-windows) · [停源历史趋势](#停源实例-http-历史趋势首期)
 

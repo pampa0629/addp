@@ -8,7 +8,7 @@
 | TPI／TRI | [TPI](#dem-地形位置指数tpi独立-hosted-验收) · [TRI](#dem-地形崎岖度tri独立-hosted-验收) · [受控血缘](#填挖方与tpi受控血缘取证修复) · [期望缓存](#tpi验收计时与本轮独立期望值缓存) |
 | 粗糙度 | [矩阵、独立参考与固定结果](#dem-地形粗糙度独立-hosted-验收) |
 
-平均／剖面／切向沿[曲率共同边界](#平均剖面与切向曲率共同验收边界)。平面／TPI／TRI 与填挖方沿[DEM 四专项边界](Manager与空间成果.md#dem-专项共同验收边界)，粗糙度沿[独立专项边界](Manager与空间成果.md#本组独立专项的核验与证据边界)。Native、Hosted 与离线复核分记。
+平均／剖面／切向沿[曲率共同边界](#平均剖面与切向曲率共同验收边界)。平面／TPI／TRI 与填挖方沿[DEM 四专项边界](水文与地形成果验收.md#dem-专项共同验收边界)，粗糙度沿[独立专项边界](Manager与空间成果.md#本组独立专项的核验与证据边界)。Native、Hosted 与离线复核分记。
 
 四种曲率的 Hosted 归档缺 COG 原字节，像元核验以当轮在线报告为证。TPI／TRI／粗糙度归档成果 COG，源 TIFF 未归档，离线参考按固定夹具重建。旧超时和原生崩溃按原证据认定。[原生稳定性待办](../../../plan/栅格算子体系后续专题.md#原生稳定性)
 
@@ -61,7 +61,7 @@
 
 ### DEM 平面曲率独立 Hosted 验收
 
-`raster-plan-curvature-persistence`，`make test-raster-plan-curvature-online-runner`、`make test-geopython-workflow` 及输入选择／手工 workflow。[DEM 四专项边界](Manager与空间成果.md#dem-专项共同验收边界)
+`raster-plan-curvature-persistence`，`make test-raster-plan-curvature-online-runner`、`make test-geopython-workflow` 及输入选择／手工 workflow。[DEM 四专项边界](水文与地形成果验收.md#dem-专项共同验收边界)
 
 15 链含三组单位、填洼／重分类、平地／非平地驻点／全无效／无完整邻域／小图、实存 `8z+64`、默认／显式 mean／profile／tangential。核凹凸、鞍面、倾斜、圆等高线、可表示极小梯度及部分透明。13 类／26 次拒绝沿剖面领域条件，双语命中 curvature。
 
@@ -73,7 +73,7 @@
 
 ### DEM 地形位置指数（TPI）独立 Hosted 验收
 
-`raster-tpi-persistence`。[DEM 四专项边界](Manager与空间成果.md#dem-专项共同验收边界)
+`raster-tpi-persistence`。[DEM 四专项边界](水文与地形成果验收.md#dem-专项共同验收边界)
 
 **TPI／TRI／粗糙度共用回读。** 各 13 COG、13 类／26 次双语拒绝，TPI 缓存复验、TRI、粗糙度各 39 调用／429 全检。逐终态按各节重读 519×515 网格／CRS、Float64／NaN／metre、全像元／mask、三级 nearest 和布局。按各节核原件、清单及三方大小，拒额外项、软链、改动或静默修复。源／旧成果保持，准备与清理计入 600 秒。只读证据限当轮，精度／重点原件按各专项，极限归 Native。
 
@@ -91,7 +91,7 @@
 
 `make test-raster-cut-fill-online-runner`、`make test-raster-tpi-online-runner`、`make test-python-ci-registration`、`make test-geopython-workflow` 核泄露、缺内部证据／错端口、错身份／DAG、容器替换、取证或归档篡改的拒绝。
 
-`1a0b3bb27d7ada93404fff7b76fd677d83800122` 的[Linux Job122636163645](https://github.com/pampa0629/addp/actions/runs/40633847309/job/122636163645) 全量 7858 过。后续 a26 两次 Hosted 的非 Markdown 输入相同，证据见[填挖方](Manager与空间成果.md#双dem填挖方统计独立-hosted-验收)／[TPI](#dem-地形位置指数tpi独立-hosted-验收)。整树 SHA、HEAD、其他 Job 及旧 double-free 根因各自认定。
+`1a0b3bb27d7ada93404fff7b76fd677d83800122` 的[Linux Job122636163645](https://github.com/pampa0629/addp/actions/runs/40633847309/job/122636163645) 全量 7858 过。后续 a26 两次 Hosted 的非 Markdown 输入相同，证据见[填挖方](水文与地形成果验收.md#双dem填挖方统计独立-hosted-验收)／[TPI](#dem-地形位置指数tpi独立-hosted-验收)。整树 SHA、HEAD、其他 Job 及旧 double-free 根因各自认定。
 
 #### TPI验收计时与本轮独立期望值缓存
 
@@ -102,7 +102,7 @@
 
 ### DEM 地形崎岖度（TRI）独立 Hosted 验收
 
-`raster-tri-persistence`。[DEM 四专项边界](Manager与空间成果.md#dem-专项共同验收边界)
+`raster-tri-persistence`。[DEM 四专项边界](水文与地形成果验收.md#dem-专项共同验收边界)
 
 与 TPI 共用凸凹／平地／倾斜／鞍面、三组单位、填洼／重分类及全无效／无完整九点。另核 Int64／UInt64 大基值微差、第二波段跨块、NoData／mask／alpha／非有限、零及非负。独立 2500 位 Decimal 核 Riley 平方和开方，拒一 ULP。按共用回读核内外血缘／Meta／Monitor，只读限本轮容器／User／Tenant／execution。期望绑 Run／夹具／源 hash，禁缓存成果。
 

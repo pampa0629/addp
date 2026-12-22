@@ -189,7 +189,7 @@ source poll、target apply、position commit 分别限时，正常总时长不�
 - Meta 提交失败不得中断 CDC/Kafka 数据面，失败状态由后续 runtime session 重试或由用户手动刷新。
 - claim TTL 统一使用[部署配置](../configuration/Kafka与Capture部署.md#meta-补扫-claim-租期) `TRANSFER_META_SCAN_CLAIM_TTL`，并且必须大于 Meta client 的 HTTP 超时。
 
-这里是 task 级首次扫描 claim；request 级结构审批补扫的接管入口与失败终态另见[审批补扫 claim](Transfer数据库CDC.md#审批补扫-claim-接管与失败)，不得互换恢复规则。
+这里是 task 级首次扫描 claim；request 级结构审批补扫的接管入口与失败终态另见[审批补扫 claim](CDC审批与捕获生命周期.md#审批补扫-claim-接管与失败)，不得互换恢复规则。
 
 #### 结构变更与非触发事件
 
@@ -223,6 +223,6 @@ Meta API 提交失败的反馈与仓储／fencing 错误的不同处理见[持�
 [doc3]: 连续同步告警与投递.md#租户告警通知与渠道投递
 [doc4]: 连续同步告警与投递.md#continuous-观测信号告警与过程事件分工
 [doc5]: ../api/健康与平台控制面.md#transfer-后台工作资格试点
-[doc6]: Transfer数据库CDC.md#恢复与不可逆停止
+[doc6]: CDC审批与捕获生命周期.md#恢复与不可逆停止
 [doc7]: ../../../transfer/docs/tables/tasks表.md#用户任务定义与控制
 [doc8]: 执行监控.md#transfer-专业执行读取与响应

@@ -47,7 +47,7 @@ Worker 离线期间在 PostgreSQL 更新、删除和新增各一行，核对 Kaf
 
 ### CDC 指标、历史与页面
 
-快照绑定任务、generation、当前 execution 及原生事实。仅公开安全类型化字段与布尔断言，对象名、LSN、Jolokia、SQL 留在进程内。[字段与缺样契约](../../tasks/Transfer数据库CDC.md#捕获资源与生命周期)
+快照绑定任务、generation、当前 execution 及原生事实。仅公开安全类型化字段与布尔断言，对象名、LSN、Jolokia、SQL 留在进程内。[字段与缺样契约](../../tasks/CDC审批与捕获生命周期.md#捕获资源与生命周期)
 
 | 场景 | 断言 |
 | --- | --- |
@@ -60,7 +60,7 @@ Worker 离线期间在 PostgreSQL 更新、删除和新增各一行，核对 Kaf
 
 ### 实故障告警与通知
 
-限本轮 Hosted 且归属已证的 Tenant／task／generation／容器。User 仅增告警读／确认、Webhook 目标 CRUD 与投递读。[捕获失败](../../tasks/Transfer同步执行.md#cdc-捕获持续失败告警2026-11-14-已确认) · [不可恢复风险](../../tasks/Transfer同步执行.md#cdc-任务不可恢复风险告警2026-11-13-已确认) · [性能规则](../../tasks/Transfer同步执行.md#cdc-任务持续性能告警2026-11-14-已确认) · [Webhook](../../tasks/Transfer同步执行.md#租户告警通知与渠道投递)
+限本轮 Hosted 且归属已证的 Tenant／task／generation／容器。User 仅增告警读／确认、Webhook 目标 CRUD 与投递读。[捕获失败](../../tasks/连续同步告警与投递.md#cdc-捕获持续失败告警2026-11-14-已确认) · [不可恢复风险](../../tasks/连续同步告警与投递.md#cdc-任务不可恢复风险告警2026-11-13-已确认) · [性能规则](../../tasks/连续同步告警与投递.md#cdc-任务持续性能告警2026-11-14-已确认) · [Webhook](../../tasks/连续同步告警与投递.md#租户告警通知与渠道投递)
 
 | 场景 | 必须证明 |
 | --- | --- |

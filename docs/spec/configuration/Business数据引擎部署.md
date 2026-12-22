@@ -6,7 +6,7 @@
 
 标准 `business/scripts/start.sh -postgres` 在容器启动前，将仓库模板 `business/postgres/pg_hba.conf` 准备为仓库外的受管运行文件，数据库只读挂载整个认证目录。可选部署输入 `ADDP_POSTGRES_AUTH_STATE_DIR` 指定绝对、当前用户私有的状态根目录；为空时使用 `~/.local/state/addp/<工作区路径摘要>/postgres-auth`。`ADDP_BUSINESS_POSTGRES_AUTH_DIR` 仅由启动入口派生，不放入 `.env`；直接 Compose 启动缺少准备结果时拒绝挂载，不回退到仓库模板。首次切换在标准启动时重建 PostgreSQL 容器，保留原数据卷；不由 Monitor 或 Web 请求重启数据库。
 
-首次复制保持模板规则，后续保留通过校验的 Business 采集账号首部块。模板版本更新只在运行文件未漂移时应用；未知 owner、链接、权限异常或中断更新均拒绝覆盖。认证文件准备本身不安装采集角色、不保存密码、不重载运行数据库，也不等同于已启用专业采集。文件锁、原子替换及真实重载验证边界见[平台运行观测规范 4.7](../addp平台运行观测规范.md#47-postgresql-受保护的固定指标来源)。
+首次复制保持模板规则，后续保留通过校验的 Business 采集账号首部块。模板版本更新只在运行文件未漂移时应用；未知 owner、链接、权限异常或中断更新均拒绝覆盖。认证文件准备本身不安装采集角色、不保存密码、不重载运行数据库，也不等同于已启用专业采集。文件锁、原子替换及真实重载验证边界见[平台运行观测规范 4.7](../observability/引擎专业采集来源.md#47-postgresql-受保护的固定指标来源)。
 
 Business 的独立采集选择由同一 `business/.env` 中 `ADDP_POSTGRES_METRICS_ENABLED=false` 管理。明确启用并提供 TLS、监听与可选私有状态目录后，标准 PostgreSQL 启动会接续安装账号、重载认证及启动来源，标准停止先关闭来源与 Login；不读业务表、不向租户分配整体用量。具体输入、故障隔离及首次切换见[Monitor与运行观测](Monitor与运行观测.md#postgresql-独立来源部署选择)。
 
@@ -101,4 +101,4 @@ Business FTP 通过独立 `-ftp` profile 启动，不加入 `-all`。Compose 固
 
 日常 `start.sh -spark` 只启动 Standalone Master 和 Worker，不启动 Thrift Server，不创建固定 SQL 视图或业务表。保留 `SPARK_MASTER_PORT`（默认7077）和 `SPARK_MASTER_UI`（默认18088），删除 `SPARK_THRIFT_PORT`；已有环境文件中的旧变量不再发布 SQL 端口。启动就绪以 Master 原生 `/json/` 返回 `status=ALIVE` 且至少一个在线 Worker 为准，超时明确失败，不能用首页可访问或示例查询成功替代。
 
-System 登记填写 `host`、实际 Master `port`（默认7077）和独立 `web_ui_url`（本机默认 `http://localhost:18088`），不登记 Thrift、数据库命名空间或内置 Runtime 的 HTTP 地址；运行时和登记契约按[引擎体系](../../concepts/addp引擎体系图.md#spark-集群与内置运行时边界)统一迁移。Business 不访问 System API，不改写已有引擎登记，也不删除历史 Meta 数据项；旧登记与任务先盘点、显式调整。部署变更不代表查询工作台联邦接口已经完成，正式启用仍须核对插件、授权、Runtime 和页面验收。
+System 登记填写 `host`、实际 Master `port`（默认7077）和独立 `web_ui_url`（本机默认 `http://localhost:18088`），不登记 Thrift、数据库命名空间或内置 Runtime 的 HTTP 地址；运行时和登记契约按[引擎体系](../../concepts/引擎模块消费关系.md#spark-集群与内置运行时边界)统一迁移。Business 不访问 System API，不改写已有引擎登记，也不删除历史 Meta 数据项；旧登记与任务先盘点、显式调整。部署变更不代表查询工作台联邦接口已经完成，正式启用仍须核对插件、授权、Runtime 和页面验收。

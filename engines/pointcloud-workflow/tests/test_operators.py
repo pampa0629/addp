@@ -4,6 +4,7 @@ import struct
 import math
 from pathlib import Path
 
+import httpx
 import pytest
 
 
@@ -144,7 +145,8 @@ def test_conversion_uses_v1_plan_and_publishes_to_mounted_target(tmp_path, opera
         assert "readers.text" in captured["command"]
 
 
-def test_progress_callback_is_separate_from_access_plan(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rejection", [None, 401, 403, 429])
+def test_progress_callback_is_separate_from_access_plan(tmp_path, monkeypatch, rejection):
     source = tmp_path / "source.las"
     source.write_bytes(las_header())
     target = tmp_path / "source.copc.laz"
@@ -153,15 +155,28 @@ def test_progress_callback_is_separate_from_access_plan(tmp_path, monkeypatch):
     pdal.chmod(0o755)
     posted = []
 
-    class FakeTokenSource:
+    issued = []
+    closed = []
+
+    def issue(request):
+        assert request.method == "POST"
+        assert str(request.url) == "http://system:8180/api/v1/system/oauth/token"
+        assert b"tenant_id=7" in request.content.split(b"&")
+        issued.append(request.url.path)
+        return httpx.Response(200, json={
+            "access_token": f"addp_at_pointcloud{len(issued)}", "token_type": "Bearer", "expires_in": 300,
+        })
+
+    class TrackedTokenSource(operators.SyncOAuthServiceTokenSource):
         def __init__(self, system_url, client_id, client_secret):
             assert system_url == "http://system:8180"
             assert client_id == "addp-pointcloud"
-            assert client_secret == "pointcloud-secret"
+            assert client_secret == "x" * 32
+            super().__init__(system_url, client_id, client_secret, transport=httpx.MockTransport(issue))
 
-        def token(self, tenant_id):
-            assert tenant_id == 7
-            return "addp_at_pointcloud"
+        def close(self):
+            super().close()
+            closed.append(True)
 
     class FakeHTTPResponse:
         def __enter__(self):
@@ -179,6 +194,8 @@ def test_progress_callback_is_separate_from_access_plan(tmp_path, monkeypatch):
             "headers": dict(req.header_items()),
             "url": req.full_url,
         })
+        if len(posted) == 1 and rejection:
+            raise operators.urlerror.HTTPError(req.full_url, rejection, "rejected", {}, None)
         return FakeHTTPResponse()
 
     def fake_runner(command, timeout_seconds):
@@ -186,9 +203,9 @@ def test_progress_callback_is_separate_from_access_plan(tmp_path, monkeypatch):
         return CommandResult(returncode=0, stdout="translated")
 
     monkeypatch.setattr(operators.urlrequest, "urlopen", fake_urlopen)
-    monkeypatch.setattr(operators, "SyncOAuthServiceTokenSource", FakeTokenSource)
+    monkeypatch.setattr(operators, "SyncOAuthServiceTokenSource", TrackedTokenSource)
     monkeypatch.setenv("SYSTEM_URL", "http://system:8180")
-    monkeypatch.setenv("POINTCLOUD_WORKFLOW_SERVICE_CLIENT_SECRET", "pointcloud-secret")
+    monkeypatch.setenv("POINTCLOUD_WORKFLOW_SERVICE_CLIENT_SECRET", "x" * 32)
     invoke_operator(
         "las_to_copc",
         {
@@ -207,14 +224,46 @@ def test_progress_callback_is_separate_from_access_plan(tmp_path, monkeypatch):
     assert [(item["payload"]["phase"], item["payload"]["event"]) for item in posted] == [
         ("prepare", "started"), ("convert", "started"), ("publish", "started"), ("publish", "completed"),
     ]
+    assert len(issued) == (2 if rejection == 401 else 1)
+    assert closed == [True]
     assert {item["url"] for item in posted} == {
         "http://manager/api/v1/manager/executions/exec-1/events"
     }
-    assert all(item["headers"].get("Authorization") == "Bearer addp_at_pointcloud" for item in posted)
+    first = "Bearer addp_at_pointcloud1"
+    following = "Bearer addp_at_pointcloud2" if rejection == 401 else first
+    assert [item["headers"].get("Authorization") for item in posted] == [first] + [following] * 3
     assert all("X-internal-api-key" not in item["headers"] for item in posted)
     assert all("X-tenant-id" not in item["headers"] for item in posted)
     assert all(item["payload"]["attempt"] == 2 for item in posted)
     assert all(item["payload"]["lease_token"] == "lease-token" for item in posted)
+
+
+def test_progress_source_closed_on_issuance_failure(tmp_path, monkeypatch):
+    source = tmp_path / "source.las"
+    source.write_bytes(las_header())
+    closed = []
+
+    class UnavailableTokens:
+        def __init__(self, *args):
+            pass
+
+        def token(self, tenant_id):
+            raise RuntimeError("unavailable")
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setenv("POINTCLOUD_WORKFLOW_SERVICE_CLIENT_SECRET", "x" * 32)
+    monkeypatch.setattr(operators, "SyncOAuthServiceTokenSource", UnavailableTokens)
+    with pytest.raises(RuntimeError, match="unavailable"):
+        invoke_operator("las_to_copc", {
+            "access_plan": mounted_plan(source, tmp_path / "target.copc.laz", "las"),
+            "progress_callback": {
+                "endpoint": "http://manager/events", "tenant_id": 7,
+                "attempt": 2, "lease_token": "lease-token",
+            },
+        })
+    assert closed == [True]
 
 
 def test_container_runtime_rewrites_localhost_object_store_endpoints_before_stage_and_publish(tmp_path, monkeypatch):
