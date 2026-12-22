@@ -19,7 +19,8 @@ import (
 // Only the shared execution record can identify the original user. The worker
 // proves its current lease, never a permission of its own on the topic.
 type transferExecution struct {
-	Source, ParentExecutionID                                             string
+	ExecutionAuthorizationID                                              *int64
+	TriggerType, Source, ParentExecutionID                                string
 	ActorPrincipalID, ActorTenantMembershipID, IssuedAuthorizationVersion int64
 	ExecutionConfig, Metadata, ExecutionBoundary                          string
 	Attempt                                                               int

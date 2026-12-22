@@ -3674,7 +3674,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "仅 Transfer 根据当前执行租约重核原用户的目标表写入权限。 | Only Transfer may check the original user's table write access for the current execution lease.",
+                "description": "仅 Transfer 可按当前执行租约复核原用户的目标表写权。普通原生表任务同时核验全部源表读权。 | Only Transfer may recheck the original user's target write access under the current execution lease. Bounded native table transfers also require read access to every source table.",
                 "consumes": [
                     "application/json"
                 ],
