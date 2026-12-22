@@ -480,6 +480,25 @@ class SamplePointsWorkflowTest(unittest.TestCase):
                 self.assertFalse(client.executions)
                 self.assertTrue(all(grant['revocation'] is not None for grant in client.grants.values()))
 
+    def test_publication_checkpoints_preserve_each_transition_and_reject_nonfinite_values(self):
+        client = Client()
+        with patch.object(m.raster, 'GatewayClient', return_value=client.issuer):
+            publication = m.SamplingFilePublication(
+                self.env, client, 2, 33, 3, self.root, lambda: 600, lambda: 50, m.fixture)
+        path = self.root / 'raster-sample-points-publication.json'
+        for state in (None, False, True, None):
+            pending = [] if state is None else [{'request_id': '采样', 'confirmed': state}]
+            publication.pending(pending)
+            snapshot = path.read_bytes()
+            self.assertEqual(json.loads(snapshot)['pending'], pending)
+            self.assertEqual(json.loads(snapshot), json.loads(m.encoded(publication.evidence)))
+            self.assertEqual(snapshot.count(b'\n'), 1)
+            self.assertTrue(snapshot.endswith(b'\n'))
+        for value in (float('nan'), float('inf'), -float('inf')):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                publication.pending([{'invalid': value}])
+            self.assertEqual(path.read_bytes(), snapshot)
+
     def test_initial_scan_inventory_rejects_extra_scans_for_either_actor(self):
         for inventory in ('preparation_scans', 'scans'):
             with self.subTest(inventory=inventory), tempfile.TemporaryDirectory() as directory:
