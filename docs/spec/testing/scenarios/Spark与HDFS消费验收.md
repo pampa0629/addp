@@ -29,9 +29,9 @@
 | 整引擎 `metadata_read` | 四项可见，Manager 仅返回元数据，Spark 读取被拒 |
 | `samples` 递归读取 | 签发后 Business 向自有 NameNode 新增 `samples/nested/later.csv`，再扫一次。三项直属和新增项可读，混入根文件被拒 |
 | `samples` 直属读取 | 仅三项直属可读，嵌套及根文件不可见，混入嵌套文件被拒 |
-| 整引擎限时读取 | 五项均可读。等待自然到期，先核拒读及 System 观察时间，再验证已过期响应和零撤销记录 |
+| 整引擎限时读取 | 签发后在新目录创建 `after-root/later.csv` 并独立扫描。Manager 六项可读，Spark 分别以原根文件和新增文件执行。等待自然到期，先核拒读及 System 观察时间，再验证已过期响应和零撤销记录 |
 
-前三笔分别精确撤销。每次失效后 Meta 列表为空，Manager 原定位返回 404，同一工作流重提须返回授权阶段的 `permission_denied`，无结果、输出或新 Spark Application。网络异常、通用失败和超时不计拒读。三次成功执行各核八节点、三格式每份 20 行合计 2100、Runtime 和 Worker。留存 `hdfs-node-grants.json` 的十次独立执行、两次扫描和授权回执。失败时按本轮私有记录清理，退出核当前授权为零、Driver 退出及夹具销毁。
+前三笔分别精确撤销。每次失效后 Meta 列表为空，Manager 原定位返回 404，同一工作流重提须返回授权阶段的 `permission_denied`，无结果、输出或新 Spark Application。网络异常、通用失败和超时不计拒读。四次成功执行各核八节点、三格式每份 20 行合计 2100、Runtime 和 Worker。留存 `hdfs-node-grants.json` 的十二次独立执行、三次扫描和授权回执。失败时按本轮私有记录清理，退出核当前授权为零、Driver 退出及夹具销毁。
 
 ### 默认完整场景
 

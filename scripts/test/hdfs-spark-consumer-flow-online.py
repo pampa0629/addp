@@ -759,6 +759,7 @@ def capture_first_minio(consumer, publication):
 NODE_JOURNAL = 'hdfs-node-access.json'
 NODE_PROBE = 'hdfs-node-probe.json'
 NESTED = 'samples/nested/later.csv'
+NODE_FILES = dict(FILES, nested=NESTED, future='after-root/later.csv')
 # A single current relation per phase. No exact Grant can mask a missing match.
 NODE_RULES = {
     'metadata': (1, True, 'metadata_read'),
@@ -827,6 +828,8 @@ def close_node(grants, base, state, *, cleanup=False):
 
 def check_node_files(client, engine, phase, locators):
     files = FILES if phase in ('metadata', 'metadata_revoked') else dict(FILES, nested=NESTED)
+    if phase in ('engine', 'engine_expired'):
+        files = NODE_FILES
     visible = {'metadata': set(FILES), 'recursive': set(files) - {'original'},
                'direct': set(FILES) - {'original'}, 'engine': set(files)}.get(phase, set())
     items = support._array(client.request('GET', f'/api/v1/meta/engines/{engine}/items', (200,)).payload, 'HDFS items')
@@ -897,6 +900,8 @@ def probe_node_access(client):
     executions = [node_workflow(client, state, source, phase in ('recursive', 'direct', 'engine'))]
     if phase in ('direct', 'recursive'):
         executions.append(node_workflow(client, state, 'nested' if phase == 'direct' else 'original', False))
+    if mode == 'engine':
+        executions.append(node_workflow(client, state, 'future', phase == 'engine'))
     write_private(NODE_PROBE, dict(state, previews=previews, executions=executions))
     return 0
 
@@ -920,7 +925,7 @@ def node_scenario(grants, base, state, deadline):
             raise SuiteError('HDFS probe ownership changed')
         report['locators'] = result['locators']
         for key, preview in result['previews'].items():
-            target = grants.target(engine, NESTED if key == 'nested' else FILES[key], 'hdfs')
+            target = grants.target(engine, NODE_FILES[key], 'hdfs')
             grants.observe(target, preview['status'] == 200)
             grants.observe_current_read(target, preview['rows'] > 0)
         report['phases'][phase] = dict(previews=result['previews'], executions=result['executions'])
@@ -943,12 +948,14 @@ def node_scenario(grants, base, state, deadline):
         write_private(NODE_JOURNAL, state)
         report['grants'][phase] = rule
         current_node(grants, base, rule)
-        if phase == 'recursive':
-            subprocess.run(['bash', 'business/scripts/online-hdfs-spark-fixture.sh', 'seed-future'],
+        if phase in ('recursive', 'engine'):
+            seed = 'seed-future' if phase == 'recursive' else 'seed-engine-future'
+            subprocess.run(['bash', 'business/scripts/online-hdfs-spark-fixture.sh', seed],
                            check=True, env=ordinary_environment(), timeout=min(60, deadline - time.monotonic()))
-            report['future_scan'] = support.wait_for_scan(client, engine, deadline)
-            if report['initial_scan'] == report['future_scan']:
+            scan = support.wait_for_scan(client, engine, deadline)
+            if scan in (report['initial_scan'], report.get('future_scan')):
                 raise SuiteError('new HDFS sample requires a new scan')
+            report['future_scan' if phase == 'recursive' else 'engine_future_scan'] = scan
         probe(phase)
         current_node(grants, base, rule)
         if phase == 'engine':
@@ -978,7 +985,7 @@ def node_scenario(grants, base, state, deadline):
         elif (row.get('revocation') or {}).get('request_id') != rule['request_id']:
             raise SuiteError('missing HDFS revocation history')
     ids = [e['execution_id'] for p in report['phases'].values() for e in p['executions']]
-    if len(ids) != 10 or len(set(ids)) != len(ids) or time.monotonic() >= deadline:
+    if len(ids) != 12 or len(set(ids)) != len(ids) or time.monotonic() >= deadline:
         raise SuiteError('expected independent HDFS executions within budget')
     report.update(runtime_cleanup=SPARK.runtime_cleanup_evidence('hdfs-spark-consumer-flow', 'addp-hdfs-online-runtime'),
                   current_count=0, revoked=3, expired=1, result='passed')

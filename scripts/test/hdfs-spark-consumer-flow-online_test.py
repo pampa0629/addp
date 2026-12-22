@@ -735,8 +735,9 @@ class NodeGrantTest(unittest.TestCase):
         def probe(command, env, **unused):
             self.assertNotIn('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN', env)
             self.assertNotIn('ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', env)
-            if command[-1] == 'seed-future':
-                events.append('seed')
+            if command[-1] in ('seed-future', 'seed-engine-future'):
+                self.assertEqual(len(current), 1)
+                events.append(command[-1])
                 return
             self.assertEqual(command[-1], '--probe-node-access')
             events.append(MODULE.read_private(MODULE.NODE_PROBE)['phase'])
@@ -750,14 +751,14 @@ class NodeGrantTest(unittest.TestCase):
         def compute(client, probe, source, allowed):
             self.assertEqual(allowed, bool(current) and current[0]['action'] == 'read'
                              and (source == 'csv' or (source == 'nested' and len(history) == 2)
-                                  or (source == 'original' and len(history) == 4)))
+                                  or (source in ('original', 'future') and len(history) == 4)))
             return dict(execution_id=str(uuid.uuid4()))
 
         grants.authorizer.request.side_effect = request
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=root,
                 ADDP_ONLINE_ARTIFACT_DIR=root, ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN='issuer',
                 ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN='provisioner'), patch.object(MODULE, 'source_identity', return_value=identity), \
-                patch.object(MODULE.support, 'wait_for_scan', side_effect=['first', 'later']), \
+                patch.object(MODULE.support, 'wait_for_scan', side_effect=['first', 'later', 'after-root']), \
                 patch.object(MODULE.subprocess, 'run', side_effect=probe), patch.object(MODULE, 'check_node_files', side_effect=check), \
                 patch.object(MODULE, 'node_workflow', side_effect=compute), patch.object(MODULE.time, 'sleep', side_effect=lambda _: current.clear()), \
                 patch.object(MODULE.SPARK, 'runtime_cleanup_evidence', return_value={}), patch('builtins.print') as output:
@@ -765,19 +766,20 @@ class NodeGrantTest(unittest.TestCase):
             report = json.loads(Path(root, 'hdfs-node-grants.json').read_text())
             self.assertEqual(report, json.loads(output.call_args.args[0]))
             self.assertIsNone(MODULE.read_private(MODULE.NODE_JOURNAL)['pending'])
-        self.assertEqual(events, ['grant', 'metadata', 'metadata_revoked', 'grant', 'seed', 'recursive',
-                                  'recursive_revoked', 'grant', 'direct', 'direct_revoked', 'grant', 'engine', 'engine_expired'])
+        self.assertEqual(events, ['grant', 'metadata', 'metadata_revoked', 'grant', 'seed-future', 'recursive',
+                                  'recursive_revoked', 'grant', 'direct', 'direct_revoked', 'grant', 'seed-engine-future', 'engine', 'engine_expired'])
+        self.assertEqual(report['engine_future_scan'], 'after-root')
         self.assertEqual([(r['action'], len(r['catalog_path']['segments']), r['node_recursive']) for r in history],
                          [('metadata_read', 1, True), ('read', 2, True), ('read', 2, False), ('read', 1, True)])
         self.assertEqual((report['revoked'], report['expired'], report['current_count']), (3, 1, 0))
 
     def test_exact_locator_hidden_and_visible_content_matrix(self):
         client = Mock()
-        files = dict(MODULE.FILES, nested=MODULE.NESTED)
+        files = dict(MODULE.FILES, nested=MODULE.NESTED, future='after-root/later.csv')
         items = {k: dict(id=i, full_name=v, item_type='file', node_id=1, fingerprint='valid') for i, (k, v) in enumerate(files.items(), 1)}
         locators = {}
         rows = [dict(id=i, amount=i*10, region='west' if i % 2 else 'east') for i in range(1, 21)]
-        for phase, keys in [('metadata', set(MODULE.FILES)), ('recursive', set(files)-{'original'}),
+        for phase, keys in [('metadata', set(MODULE.FILES)), ('recursive', set(files)-{'original', 'future'}),
                             ('direct', {'csv', 'json', 'parquet'}), ('engine', set(files)), ('engine_expired', set())]:
             def request(method, path, statuses):
                 if path.endswith('/items'):
@@ -793,7 +795,7 @@ class NodeGrantTest(unittest.TestCase):
             client.request.side_effect = request
             evidence = MODULE.check_node_files(client, 17, phase, locators)
             self.assertEqual({k for k, v in evidence.items() if v['rows']}, set() if phase == 'metadata' else keys)
-        self.assertEqual(len(locators), 5)
+        self.assertEqual(len(locators), 6)
         keys.add('nested')
         with self.assertRaises(MODULE.SuiteError):
             MODULE.check_node_files(client, 17, 'engine_expired', locators)

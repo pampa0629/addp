@@ -96,6 +96,9 @@ case "$1" in
     if [[ "$*" == *'--entrypoint mc '* ]]; then
       [ -f "$state" ] && [ -n "$MC_HOST_fixture" ] || exit 1
       case "$*" in
+        *' mb fixture/addp-later') touch "$state.bucket" ;;
+        *' pipe fixture/addp-later/tables/node-future.csv') [ -f "$state.bucket" ] || exit 1
+          cat > "$state.later" ;;
         *' pipe fixture/'*) cat > "$state.orders" ;;
         *' cat fixture/'*) cat "$state.orders"
           [ "${ADDP_TEST_RUSTFS_CONTENT_DRIFT:-0}" != 1 ] || printf 'unexpected-byte' ;;
@@ -315,8 +318,18 @@ esac
         self.assertNotIn(engine['connection_info']['secret_key'], self.log.read_text())
         saved = Path(str(self.rustfs_state) + '.orders')
         self.assertEqual(saved.read_bytes(), (self.root / 'transfer/backend/internal/planner/testdata/rustfs-orders/orders.parquet').read_bytes())
+        self.assertEqual(self.run_fixture('rustfs-root-seed').returncode, 0)
+        self.assertEqual(Path(str(self.rustfs_state)+'.later').read_bytes(), b'id,name\n38,root-future\n')
+        self.assertEqual(saved.read_bytes(), (self.root / 'transfer/backend/internal/planner/testdata/rustfs-orders/orders.parquet').read_bytes())
         self.assertEqual(self.run_fixture('stop').returncode, 0)
         self.assertFalse(self.rustfs_state.exists())
+
+    def test_root_seed_refuses_foreign_rustfs(self):
+        self.rustfs_state.write_text('foreign-owner')
+        result = self.run_fixture('rustfs-root-seed')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('ownership mismatch', result.stderr)
+        self.assertFalse(Path(str(self.rustfs_state)+'.bucket').exists())
 
     def test_rustfs_fixture_rejects_changed_object_and_cleans_partial_startup(self):
         started = self.run_fixture('start', ADDP_TEST_RUSTFS_CONTENT_DRIFT='1')

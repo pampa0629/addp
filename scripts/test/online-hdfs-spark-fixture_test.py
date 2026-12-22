@@ -118,16 +118,18 @@ with patch('socket.socket', probe), patch('urllib.request.urlopen', side_effect=
     def test_future_seed_requires_owned_namenode_and_dedicated_case(self):
         flags = dict(ADDP_ONLINE_HDFS_CASE='hdfs-node-grants')
         node = self.state / 'addp-hdfs-online-namenode'
-        node.write_text('foreign')
-        self.assertNotEqual(self.run_fixture('seed-future', **flags).returncode, 0)
-        node.write_text('hdfs-spark-consumer-flow')
-        self.assertNotEqual(self.run_fixture('seed-future', ADDP_ONLINE_HDFS_CASE='full').returncode, 0)
-        result = self.run_fixture('seed-future', **flags)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        for action in ('seed-future', 'seed-engine-future'):
+            node.write_text('foreign')
+            self.assertNotEqual(self.run_fixture(action, **flags).returncode, 0)
+            node.write_text('hdfs-spark-consumer-flow')
+            self.assertNotEqual(self.run_fixture(action, ADDP_ONLINE_HDFS_CASE='full').returncode, 0)
+            result = self.run_fixture(action, **flags)
+            self.assertEqual(result.returncode, 0, result.stderr)
         calls = [json.loads(line) for line in self.trace.read_text().splitlines()]
         writes = [a for a in calls if a[0] == 'exec']
-        self.assertEqual(len(writes), 1)
-        self.assertIn('dfs -cp /addp/samples/orders.csv /addp/samples/nested/later.csv', writes[0][-1])
+        self.assertEqual([a[-1] for a in writes], ['seed-future', 'seed-engine-future'])
+        self.assertIn('dfs -cp /addp/samples/orders.csv /addp/samples/nested/later.csv', writes[0][-3])
+        self.assertIn('dfs -cp /addp/samples/orders.csv /addp/after-root/later.csv', writes[1][-3])
 
     def test_shared_images_samples_host_network_and_distinct_owner_only_descriptors(self):
         result = self.run_fixture('start')
