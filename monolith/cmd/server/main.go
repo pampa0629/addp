@@ -82,7 +82,7 @@ func modules() map[string]func(context.Context) error {
 		"quality":      quality.Run,
 		"service":      service.Run,
 		"standard":     standard.Run,
-		"transfer":     transfer.Run,
+		"transfer":     transfer.RunMonolith,
 		"workbench":    workbench.Run,
 	}
 }

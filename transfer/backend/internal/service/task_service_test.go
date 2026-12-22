@@ -13,6 +13,7 @@ import (
 	"github.com/addp/common/authorization/authtest"
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/dataprotection"
 	engineplugin "github.com/addp/common/engine/plugin"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/execution/executiontest"
@@ -1192,5 +1193,68 @@ func TestStartRejectsUnverifiedOriginBeforeCaptureOrExecutionWrite(t *testing.T)
 	var count int64
 	if err := db.Model(&commonExecution.TaskExecution{}).Count(&count).Error; err != nil || count != 0 {
 		t.Fatalf("invalid source created executions: %d %v", count, err)
+	}
+}
+
+func TestBoundedFirstRunWaitsBeforeClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		initial, after   bool
+		readErr, waitErr error
+		wait, ok         bool
+	}{
+		{name: "already ready", initial: true, ok: true},
+		{name: "first sync", after: true, wait: true, ok: true},
+		{name: "completed but not initialized", wait: true},
+		{name: "deadline", waitErr: context.DeadlineExceeded, wait: true},
+		{name: "checkpoint unavailable", readErr: errors.New("read failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newTransferTaskServiceTestDB(t)
+			s := NewTaskService(db, nil, nil)
+			task, err := s.CreateTask(context.Background(), &models.CreateTaskRequest{
+				Name: "first", TaskType: commonExecution.TaskTypeSync, Config: validOverridableTargetTransferTaskConfig(),
+			}, 7, 9)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reads, waits := 0, 0
+			s.SetBoundedProtectionSync(func(ctx context.Context, tenant int64) (bool, error) {
+				if tenant != 7 {
+					t.Fatal(tenant)
+				}
+				reads++
+				if reads == 1 {
+					return tc.initial, tc.readErr
+				}
+				return tc.after, nil
+			}, func(ctx context.Context, tenant int64) error {
+				waits++
+				deadline, ok := ctx.Deadline()
+				if tenant != 7 || !ok || time.Until(deadline) > 3*time.Second {
+					t.Fatal("missing tenant or deadline")
+				}
+				var count int64
+				if err := db.Model(&commonExecution.TaskExecution{}).Count(&count).Error; err != nil || count != 0 {
+					t.Fatalf("execution before sync: %v %d", err, count)
+				}
+				return tc.waitErr
+			})
+			ex, err := s.StartTask(transferTestUserOrigin(), task.ID, 7, 9)
+			if tc.ok && (err != nil || ex == nil) || !tc.ok && (!errors.Is(err, dataprotection.ErrNotReady) || ex != nil) {
+				t.Fatalf("execution %v error %v", ex, err)
+			}
+			wantReads := 1
+			if tc.wait && tc.waitErr == nil {
+				wantReads++
+			}
+			if reads != wantReads || (waits == 1) != tc.wait || waits > 1 {
+				t.Fatalf("reads %d waits %d", reads, waits)
+			}
+			var count int64
+			if err := db.Model(&commonExecution.TaskExecution{}).Count(&count).Error; err != nil || count > 1 || (count == 1) != tc.ok {
+				t.Fatalf("persisted %d err %v", count, err)
+			}
+		})
 	}
 }

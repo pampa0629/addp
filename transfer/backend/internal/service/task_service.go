@@ -65,6 +65,8 @@ func (s *TaskService) SetTopicReadChecker(check func(context.Context, string, pl
 
 // TaskService 任务服务
 type TaskService struct {
+	boundedProtectionSync func(context.Context, int64) error
+
 	checkTopicRead      func(context.Context, string, plugin.EngineCatalogPath) error
 	cdcSourceAuthorize  func(context.Context, uint, uint, commonClient.CDCCaptureSourceRequest) (*commonClient.CDCCaptureSourceConnection, error)
 	cdcApprovalScope    CDCTargetScopeReader
@@ -88,6 +90,38 @@ type TaskService struct {
 	metaClient          *commonClient.MetaClient
 	exportSource        ExportExecutionSourceResolver
 	logger              *slog.Logger
+}
+
+// SetBoundedProtectionSync lets the monolith join the owner runner before
+// enqueueing. Never hold a claim or an acknowledgement barrier across the wait.
+func (s *TaskService) SetBoundedProtectionSync(initialized func(context.Context, int64) (bool, error), wait func(context.Context, int64) error) {
+	s.boundedProtectionSync = func(ctx context.Context, tenant int64) error {
+		ready, err := initialized(ctx, tenant)
+		if err != nil {
+			return dataprotection.ErrNotReady
+		}
+		if ready {
+			return nil
+		}
+		waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		if err := wait(waitCtx, tenant); err != nil {
+			return dataprotection.ErrNotReady
+		}
+		// WaitForTenant also returns after a failed sync. The persisted
+		// checkpoint is authoritative, including for an empty initial feed.
+		if ready, err := initialized(waitCtx, tenant); err != nil || !ready || waitCtx.Err() != nil {
+			return dataprotection.ErrNotReady
+		}
+		return nil
+	}
+}
+
+func (s *TaskService) prepareBoundedProtection(ctx context.Context, tenant uint) error {
+	if s.boundedProtectionSync == nil {
+		return nil
+	}
+	return s.boundedProtectionSync(ctx, int64(tenant))
 }
 
 func (s *TaskService) SetExportExecutionSourceResolver(resolver ExportExecutionSourceResolver) {
@@ -667,6 +701,9 @@ func (s *TaskService) CreateAdHocExecution(
 	} else if req.ExecutionAuthorization != nil {
 		return nil, dataprotection.ErrRoleOptionUnavailable
 	}
+	if err := s.prepareBoundedProtection(ctx, tenantID); err != nil {
+		return nil, err
+	}
 	if err := s.executionService.taskExecutionRepo.Create(ctx, record); err != nil {
 		return nil, fmt.Errorf("create ad-hoc transfer execution: %w", err)
 	}
@@ -718,6 +755,9 @@ func (s *TaskService) ReplayTask(ctx context.Context, id, tenantID, userID uint,
 		return nil, err
 	}
 	if err := s.authorizeTopic(ctx, task.Config); err != nil {
+		return nil, err
+	}
+	if err := s.prepareBoundedProtection(ctx, task.TenantID); err != nil {
 		return nil, err
 	}
 	preparation, err := s.executionEngine.PrepareReplayExecution(ctx, task.TenantID, task.Config, ReplayExecutionRequest{
@@ -843,6 +883,11 @@ func (s *TaskService) startTaskWithContext(
 	}
 	if parentExecutionID == nil {
 		if err := commonExecution.ApplyUserOrigin(ctx, executionRecord); err != nil {
+			return nil, err
+		}
+	}
+	if boundary == commonExecution.ExecutionBoundaryBounded {
+		if err := s.prepareBoundedProtection(ctx, task.TenantID); err != nil {
 			return nil, err
 		}
 	}
