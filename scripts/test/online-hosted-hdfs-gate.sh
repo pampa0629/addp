@@ -11,11 +11,17 @@ RUNTIME_CONTAINER=addp-hdfs-online-runtime
 RUNTIME_IMAGE=localhost:5001/addp-spark-workflow-engine:online-hdfs
 HOSTED_FIXTURE_IMAGES=("$RUNTIME_IMAGE" localhost:5001/python:3.11-slim-bookworm localhost:5001/eclipse-temurin:11-jre-jammy)
 HOSTED_SPARK_REGISTRY=addp-hdfs-online-registry
+export ADDP_ONLINE_HDFS_CASE="${ADDP_ONLINE_HDFS_CASE:-full}"
+case "$ADDP_ONLINE_HDFS_CASE" in
+  full) engines=(hdfs spark spark-b postgres minio mysql doris); cleanup_action=--cleanup-data-access ;;
+  hdfs-node-grants) engines=(hdfs spark); cleanup_action=--cleanup-node-access ;;
+  *) echo 'Unknown Hosted HDFS case' >&2; exit 2 ;;
+esac
 data_access_preparation_started=0
 before_online_application_stop() {
-  # Revoke precise Grants while System/Meta and the domain stores still run.
+  # Close owned Grants while System/Meta and the domain stores still run.
   [ "$data_access_preparation_started" -eq 1 ] || return 0
-  run_logged bash -c 'source "$1"; python3 scripts/test/hdfs-spark-consumer-flow-online.py --cleanup-data-access' _ "$IDENTITY_ENV"
+  run_logged bash -c 'source "$1"; python3 scripts/test/hdfs-spark-consumer-flow-online.py "$2"' _ "$IDENTITY_ENV" "$cleanup_action"
 }
 stop_online_fixture() {
   local status=0 image
@@ -38,10 +44,12 @@ application_owned=1
 hosted_start_native_modules -security -meta -manager -develop
 start_online_spark_image_registry
 start_online_spark_runtime online-hdfs hdfs
-run_logged npm --prefix console/frontend exec -- playwright install --with-deps chromium
+if [ "$ADDP_ONLINE_HDFS_CASE" = full ]; then
+  run_logged npm --prefix console/frontend exec -- playwright install --with-deps chromium
+fi
 run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite hdfs-spark-consumer-flow --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
 source "$IDENTITY_ENV"
-for engine in hdfs spark spark-b postgres minio mysql doris; do
+for engine in "${engines[@]}"; do
   run_logged python3 scripts/test/online-engine-registration.py \
     --descriptor "$ADDP_ONLINE_SECRET_DIR/$engine-engine.json" --output "$ENGINE_RESULT_ENV"
   source "$ENGINE_RESULT_ENV"
@@ -62,6 +70,8 @@ for engine in hdfs spark spark-b postgres minio mysql doris; do
   fi
 done
 data_access_preparation_started=1
-run_logged python3 scripts/test/hdfs-spark-consumer-flow-online.py --prepare-data-access
-unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN
+if [ "$ADDP_ONLINE_HDFS_CASE" = full ]; then
+  run_logged python3 scripts/test/hdfs-spark-consumer-flow-online.py --prepare-data-access
+  unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN
+fi
 run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"

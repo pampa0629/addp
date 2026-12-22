@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"gorm.io/driver/postgres"
 	"net/http"
 	"net/http/httptest"
@@ -357,7 +358,7 @@ func testWorkflowCommittedEffects(t *testing.T, dsn string) {
 				db.Model(&commonExecution.TaskExecution{}).Where("execution_id = ?", item.ExecutionID).Update("lease_expires_at", time.Now().Add(-time.Minute))
 			}
 			svc := &ExecutionService{queue: queue, executor: &DevExecutor{}}
-			err = svc.completeWorkflowExecution(t.Context(), claimed, *lease, task, commonModels.JSONMap{"status": "failed", "logs": []plugin.WorkflowExecutionLog{{Timestamp: "2026-11-17T08:00:00Z", Level: "ERROR", Event: "workflow_failed"}}}, outputs, "later node failed", false)
+			err = svc.completeWorkflowExecution(t.Context(), claimed, *lease, task, commonModels.JSONMap{"status": "failed", "logs": []plugin.WorkflowExecutionLog{{Timestamp: "2026-11-17T08:00:00Z", Level: "ERROR", Event: "workflow_failed"}}}, outputs, fmt.Errorf("later node failed"), false)
 			var stored commonExecution.TaskExecution
 			db.Where("execution_id = ?", item.ExecutionID).First(&stored)
 			if scenario == "lease_lost" {
@@ -390,5 +391,22 @@ func testWorkflowCommittedEffects(t *testing.T, dsn string) {
 				t.Fatal("terminal lost committed output or original failure")
 			}
 		})
+	}
+}
+
+func TestWorkflowSourceDenialRequiresSystemCheck(t *testing.T) {
+	cause := fmt.Errorf("private path: %w", errWorkflowSourceDenied)
+	details := workflowErrorDetails("workflow", "execution_failed", cause, nil, nil)
+	d, ok := details["diagnostic"].(*commonExecution.FailureDiagnostic)
+	if !ok || d.Stage != "authorization" || d.Reason != "permission_denied" || details["code"] != "develop.workflow.execution_failed" || len(details) != 2 {
+		t.Fatalf("unexpected source diagnostic: %+v", details)
+	}
+	for _, other := range []error{fmt.Errorf("%s", cause), commonClient.ErrDevelopQueryReadDenied, commonClient.ErrDevelopQueryReadUnavailable} {
+		if workflowErrorDetails("workflow", "execution_failed", other, nil, nil)["diagnostic"] != nil {
+			t.Fatalf("unexpected source denial for %v", other)
+		}
+	}
+	if workflowErrorDetails("workflow", "execution_timeout", cause, nil, nil)["diagnostic"] != nil {
+		t.Fatal("timeout must not count as denial")
 	}
 }

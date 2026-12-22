@@ -2,6 +2,7 @@
 """HDFS System -> Meta -> Manager -> formal Develop/Spark -> real Console."""
 from __future__ import annotations
 import argparse
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
 import math
@@ -124,6 +125,14 @@ def worker_evidence(engine_id, before):
         raise SuiteError(str(error)) from error
 
 
+def online_runtime(client):
+    runtimes = support._array(client.request('GET', '/api/v1/develop/workflow-engines', (200,)).payload, 'runtimes')
+    selected = [runtime for runtime in runtimes if runtime.get('engine_type') == 'spark_workflow' and runtime.get('connection_status') == 'online']
+    if len(selected) != 1:
+        raise SuiteError('exactly one online self-registered Spark Workflow Runtime is required')
+    return support.positive_int(selected[0]['id'], 'Runtime')
+
+
 def run(client, tenant_id, engine_id, cluster_id, timeout, source_scan_id, expected_runtime_id, physical=worker_evidence):
     if engine_id == cluster_id:
         raise SuiteError('HDFS source and Spark cluster must be distinct Engines')
@@ -137,11 +146,7 @@ def run(client, tenant_id, engine_id, cluster_id, timeout, source_scan_id, expec
         SPARK.require_compute_cluster(cluster_id, engines, clusters)
     except ValueError as error:
         raise SuiteError(str(error)) from error
-    runtimes = support._array(client.request('GET', '/api/v1/develop/workflow-engines', (200,)).payload, 'runtimes')
-    selected = [runtime for runtime in runtimes if runtime.get('engine_type') == 'spark_workflow' and runtime.get('connection_status') == 'online']
-    if len(selected) != 1:
-        raise SuiteError('exactly one online self-registered Spark Workflow Runtime is required')
-    runtime_id = support.positive_int(selected[0]['id'], 'Runtime')
+    runtime_id = online_runtime(client)
     if runtime_id != expected_runtime_id:
         raise SuiteError('prepared Runtime identity changed before consumption')
     deadline = time.monotonic() + timeout
@@ -206,7 +211,7 @@ def minio_result_item_path(execution_id):
     return f'result/results/hdfs_totals/hdfs_totals__{execution_code}__n09'
 
 
-def submit_and_wait(client, definition, runtime_id, cluster_id, deadline):
+def submit_and_wait(client, definition, runtime_id, cluster_id, deadline, *, denied=False):
     started = support._object(client.request('POST', '/api/v1/develop/executions', (200,), {
         'dev_type': 'workflow', 'trigger_type': 'manual', 'timeout': 300,
         'content': {'workflow_definition': definition},
@@ -218,7 +223,7 @@ def submit_and_wait(client, definition, runtime_id, cluster_id, deadline):
     while time.monotonic() < deadline:
         execution = support._object(client.request('GET', '/api/v1/develop/executions/' + urllib.parse.quote(identifier), (200,)).payload, 'persisted execution')
         if execution.get('status') in support.TERMINAL_STATUSES:
-            if execution.get('status') != 'success':
+            if not denied and execution.get('status') != 'success':
                 raise SuiteError('persisted workflow failed: ' + str(support.execution_failure_diagnostics(execution)))
             return identifier, execution
         time.sleep(1)
@@ -589,14 +594,18 @@ def read_private(name):
     return value
 
 
-def preparation_identity(client):
+def source_identity(client):
     require = support.required_environment
     tenant = support.positive_int(require('ADDP_ONLINE_TEST_TENANT_ID'), 'Tenant')
     return {'run_id': require('ADDP_ONLINE_TEST_RUN_ID'), 'tenant_id': tenant,
             'principal_id': validate_identity(client, tenant),
             'engine_id': support.positive_int(require('ADDP_ONLINE_HDFS_ENGINE_ID'), 'HDFS'),
-            'cluster_id': support.positive_int(require('ADDP_ONLINE_SPARK_ENGINE_ID'), 'Spark'),
-            'minio_engine_id': support.positive_int(require('ADDP_ONLINE_MINIO_ENGINE_ID'), 'MinIO')}
+            'cluster_id': support.positive_int(require('ADDP_ONLINE_SPARK_ENGINE_ID'), 'Spark')}
+
+
+def preparation_identity(client):
+    return dict(source_identity(client), minio_engine_id=support.positive_int(
+        support.required_environment('ADDP_ONLINE_MINIO_ENGINE_ID'), 'MinIO'))
 
 
 def validate_metadata_journal(journal, identity):
@@ -721,13 +730,18 @@ def observe_first_minio(client):
     return 0
 
 
+def ordinary_environment():
+    environment = dict(os.environ)
+    for key in ('ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'):
+        environment.pop(key, None)
+    return environment
+
+
 def capture_first_minio(consumer, publication):
     started = time.monotonic()
     identity = preparation_identity(consumer)
     write_private('hdfs-first-minio.json', dict(identity, publication=publication), new=True)
-    environment = dict(os.environ)
-    for key in ('ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'):
-        environment.pop(key, None)
+    environment = ordinary_environment()
     remaining = publication['remaining_seconds'] - (time.monotonic() - started)
     if remaining <= 0:
         raise SuiteError('first-result baseline exhausted the original publication budget')
@@ -742,13 +756,277 @@ def capture_first_minio(consumer, publication):
         raise SuiteError('first-result baseline exhausted the original publication budget')
 
 
+NODE_JOURNAL = 'hdfs-node-access.json'
+NODE_PROBE = 'hdfs-node-probe.json'
+NESTED = 'samples/nested/later.csv'
+# A single current relation per phase. No exact Grant can mask a missing match.
+NODE_RULES = {
+    'metadata': (1, True, 'metadata_read'),
+    'recursive': (2, True, 'read'),
+    'direct': (2, False, 'read'),
+    'engine': (1, True, 'read'),
+}
+
+
+def node_scope(engine, phase, recipient):
+    depth, recursive, action = NODE_RULES[phase]
+    path = REGISTRATION.ExactFileMetadataGrants.target(engine, FILES['csv'], 'hdfs')
+    path['segments'] = path['segments'][:depth]
+    return dict(catalog_path=path, node_recursive=recursive, action=action,
+                recipient_type='user', recipient_id=recipient,
+                expiry_mode='at_time' if phase == 'engine' else 'until_revoked')
+
+
+def current_node(grants, base, rule=None):
+    page = grants.authorizer.request('GET', base, (200,)).payload
+    count = int(rule is not None)
+    if page.get('total') != count or len(page['data']) != count:
+        raise SuiteError('unexpected current HDFS Grant count')
+    if rule:
+        row, = page['data']
+        if (any(row.get(k) != v for k, v in rule.items() if k != 'expires_at')
+                or row.get('node_recursive') is not rule['node_recursive']
+                or row.get('grant_count') != 1 or row.get('item_fingerprint')):
+            raise SuiteError('expected only the current HDFS node rule')
+
+
+def check_node_receipt(grants, rule, receipt):
+    if (any(receipt.get(k) != v for k, v in rule.items() if k != 'expires_at')
+            or receipt.get('node_recursive') is not rule['node_recursive']
+            or receipt.get('engine_id') != str(rule['catalog_path']['engine_id'])
+            or receipt.get('operator_principal_id') != grants.operator or receipt.get('approval_mode') != 'independent'
+            or any(receipt.get(k) for k in ('item_fingerprint', 'boundary_hash', 'file_composition', 'scope', 'metadata_target'))
+            or (datetime.fromisoformat(receipt['expires_at'].replace('Z', '+00:00')) != datetime.fromisoformat(rule['expires_at'])
+                if 'expires_at' in rule else receipt.get('expires_at') is not None)):
+        raise SuiteError('HDFS node Grant scope, subject or lifetime changed')
+
+
+def close_node(grants, base, state, *, cleanup=False):
+    entry = state['pending']
+    if entry:
+        rule = entry['rule']
+        command = rule['request_id']
+        phase = entry['phase']
+        if (phase not in NODE_RULES or str(uuid.UUID(command)) != command or type(entry['confirmed']) is not bool
+                or {k: v for k, v in rule.items() if k not in ('request_id', 'expires_at')}
+                != node_scope(state['engine_id'], phase, grants.recipient)):
+            raise SuiteError('invalid HDFS cleanup scope')
+        statuses = [409] if phase == 'engine' else [200]
+        if cleanup:
+            statuses += [200] if entry['confirmed'] else [200, 404]
+        reply = grants.authorizer.request('POST', base + '/' + command + '/revoke', tuple(statuses),
+                                          {'reason': 'Close disposable HDFS node test'})
+        if reply.status == 200 and (reply.payload.get('request_id') != command or reply.payload.get('revoked_request_ids') != [command]):
+            raise SuiteError('unexpected HDFS revocation receipt')
+        if reply.status == 409 and reply.payload.get('error_code') != 'engine_access_grant_expired':
+            raise SuiteError('expected natural HDFS Grant expiry')
+        state['pending'] = None
+        write_private(NODE_JOURNAL, state)
+    current_node(grants, base)
+
+
+def check_node_files(client, engine, phase, locators):
+    files = FILES if phase in ('metadata', 'metadata_revoked') else dict(FILES, nested=NESTED)
+    visible = {'metadata': set(FILES), 'recursive': set(files) - {'original'},
+               'direct': set(FILES) - {'original'}, 'engine': set(files)}.get(phase, set())
+    items = support._array(client.request('GET', f'/api/v1/meta/engines/{engine}/items', (200,)).payload, 'HDFS items')
+    if sorted(item['full_name'] for item in items) != sorted(files[key] for key in visible):
+        raise SuiteError('HDFS listing differs from the single node scope')
+    evidence = {}
+    for key, name in files.items():
+        if key in visible:
+            item = support.find_item(client, engine, name, 'file')
+            uri = locator(engine, item)
+            if locators.setdefault(key, uri) != uri:
+                raise SuiteError('HDFS item identity changed on rescan')
+        uri = locators[key]
+        if key in visible and phase != 'metadata':
+            _, rows = support.preview_rows(client, uri)
+            validate_rows(rows)
+            evidence[key] = dict(status=200, rows=len(rows), amount=2100)
+            continue
+        query = urllib.parse.urlencode(dict(locator=uri, page=1, page_size=100))
+        status = 200 if key in visible else 404
+        body = client.request('GET', '/api/v1/manager/preview?' + query, (status,)).payload
+        if status == 200:
+            data = support._object(body.get('data'), 'metadata preview')
+            if (body.get('preview_type') != 'metadata_only' or data.get('mode') != 'metadata_only'
+                    or not data.get('item_meta') or data.get('object') is not None or data.get('rows') or data.get('columns')):
+                raise SuiteError('metadata-only HDFS Grant exposed content')
+        elif not body.get('error') or set(body) - {'error', 'error_code'} or body.get('error_code') == 'security_protection_required':
+            raise SuiteError('hidden HDFS source did not return a safe denial')
+        evidence[key] = dict(status=status, rows=0)
+    return evidence
+
+
+def node_workflow(client, state, csv, allowed):
+    inputs = dict(state['locators'], csv=state['locators'][csv])
+    master = 'http://127.0.0.1:18080'
+    before = SPARK.application_ids(SPARK.application_snapshot(master))
+    cluster = state['cluster_id']
+    identifier, execution = submit_and_wait(client, workflow(inputs), state['runtime_id'], cluster, state['deadline'], denied=not allowed)
+    if execution.get('execution_id') != identifier:
+        raise SuiteError('HDFS execution identity mismatch')
+    if allowed:
+        final = validate_result(execution)
+        runtime = execution['metadata']['result']['runtime_execution_id']
+        return dict(execution_id=identifier, csv=csv, final_result=final, runtime_execution_id=runtime,
+                    worker=worker_evidence(cluster, before), runtime_status=runtime_status_evidence(runtime, final))
+    details = execution.get('error_details') or {}
+    diagnostic = details.get('diagnostic') or {}
+    metadata = execution.get('metadata') or {}
+    if (execution.get('status') != 'failed' or details.get('code') != 'develop.workflow.execution_failed'
+            or diagnostic.get('schema_version') != 'addp.execution-failure/v3'
+            or diagnostic.get('stage') != 'authorization' or diagnostic.get('reason') != 'permission_denied'
+            or metadata.get('result') is not None or metadata.get('runtime_execution_id') or metadata.get('outputs')
+            or execution.get('outputs') or execution.get('rows_affected')
+            or SPARK.application_ids(SPARK.application_snapshot(master)) != before):
+        raise SuiteError(f'HDFS execution {identifier} did not prove a pre-dispatch source denial')
+    return dict(execution_id=identifier, csv=csv, diagnostic=diagnostic, new_applications=0)
+
+
+def probe_node_access(client):
+    state = read_private(NODE_PROBE)
+    identity = source_identity(client)
+    if any(state.get(k) != v for k, v in identity.items()):
+        raise SuiteError('foreign HDFS node probe')
+    phase = state['phase']
+    previews = check_node_files(client, state['engine_id'], phase, state['locators'])
+    mode = phase.split('_')[0]
+    source = dict(metadata='csv', direct='csv', recursive='nested', engine='original')[mode]
+    executions = [node_workflow(client, state, source, phase in ('recursive', 'direct', 'engine'))]
+    if phase in ('direct', 'recursive'):
+        executions.append(node_workflow(client, state, 'nested' if phase == 'direct' else 'original', False))
+    write_private(NODE_PROBE, dict(state, previews=previews, executions=executions))
+    return 0
+
+
+def node_scenario(grants, base, state, deadline):
+    engine = state['engine_id']
+    client = grants.consumer
+    report = dict(state, phases={}, locators={}, grants={})
+    artifact = Path(support.required_environment('ADDP_ONLINE_ARTIFACT_DIR'), 'hdfs-node-grants.json')
+
+    def record():
+        artifact.write_text(json.dumps(report, indent=2, ensure_ascii=False))
+
+    def probe(phase):
+        request = dict(state, phase=phase, deadline=deadline, locators=dict(report['locators']))
+        write_private(NODE_PROBE, request)
+        subprocess.run([sys.executable, str(Path(__file__).resolve()), '--probe-node-access'],
+                       env=ordinary_environment(), check=True, timeout=deadline - time.monotonic())
+        result = read_private(NODE_PROBE)
+        if any(result.get(k) != v for k, v in request.items() if k != 'locators'):
+            raise SuiteError('HDFS probe ownership changed')
+        report['locators'] = result['locators']
+        for key, preview in result['previews'].items():
+            target = grants.target(engine, NESTED if key == 'nested' else FILES[key], 'hdfs')
+            grants.observe(target, preview['status'] == 200)
+            grants.observe_current_read(target, preview['rows'] > 0)
+        report['phases'][phase] = dict(previews=result['previews'], executions=result['executions'])
+        record()
+
+    report['initial_scan'] = support.wait_for_scan(client, engine, deadline)
+    for phase in NODE_RULES:
+        current_node(grants, base)
+        rule = dict(node_scope(engine, phase, grants.recipient), request_id=str(uuid.uuid4()))
+        if phase == 'engine':
+            expires = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=120)
+            rule['expires_at'] = expires.isoformat()
+        state['pending'] = dict(phase=phase, rule=rule, confirmed=False)
+        write_private(NODE_JOURNAL, state)
+        receipt = grants.authorizer.request('POST', base, (201,), dict(rule, reason='Disposable HDFS node acceptance')).payload
+        check_node_receipt(grants, rule, receipt)
+        if receipt.get('revocation') is not None:
+            raise SuiteError('HDFS Grant was already withdrawn')
+        state['pending']['confirmed'] = True
+        write_private(NODE_JOURNAL, state)
+        report['grants'][phase] = rule
+        current_node(grants, base, rule)
+        if phase == 'recursive':
+            subprocess.run(['bash', 'business/scripts/online-hdfs-spark-fixture.sh', 'seed-future'],
+                           check=True, env=ordinary_environment(), timeout=min(60, deadline - time.monotonic()))
+            report['future_scan'] = support.wait_for_scan(client, engine, deadline)
+            if report['initial_scan'] == report['future_scan']:
+                raise SuiteError('new HDFS sample requires a new scan')
+        probe(phase)
+        current_node(grants, base, rule)
+        if phase == 'engine':
+            delay = (expires - datetime.now(timezone.utc)).total_seconds() + 1
+            if delay <= 0 or time.monotonic() + delay >= deadline:
+                raise SuiteError('natural expiry is outside HDFS budget')
+            time.sleep(delay)
+            current_node(grants, base)
+            probe('engine_expired')
+            observed = grants.observe(grants.target(engine, FILES['original'], 'hdfs'), False)
+            if datetime.fromisoformat(observed['observed_at'].replace('Z', '+00:00')) < expires:
+                raise SuiteError('System has not confirmed HDFS expiry')
+            report['expiry_observed_at'] = observed['observed_at']
+        close_node(grants, base, state)
+        if phase != 'engine':
+            probe(phase + '_revoked')
+    history = grants.authorizer.request('GET', base + '/history', (200,)).payload
+    rows = {row['request_id']: row for row in history['data']}
+    if history['total'] != len(NODE_RULES) or len(rows) != len(NODE_RULES):
+        raise SuiteError('unexpected HDFS Grant history')
+    for phase, rule in report['grants'].items():
+        row = rows[rule['request_id']]
+        check_node_receipt(grants, rule, row)
+        if phase == 'engine':
+            if row.get('revocation') is not None:
+                raise SuiteError('natural expiry must not have a revocation')
+        elif (row.get('revocation') or {}).get('request_id') != rule['request_id']:
+            raise SuiteError('missing HDFS revocation history')
+    ids = [e['execution_id'] for p in report['phases'].values() for e in p['executions']]
+    if len(ids) != 10 or len(set(ids)) != len(ids) or time.monotonic() >= deadline:
+        raise SuiteError('expected independent HDFS executions within budget')
+    report.update(runtime_cleanup=SPARK.runtime_cleanup_evidence('hdfs-spark-consumer-flow', 'addp-hdfs-online-runtime'),
+                  current_count=0, revoked=3, expired=1, result='passed')
+    record()
+    print(json.dumps(report, ensure_ascii=False))
+
+
+def node_access(cleanup):
+    REGISTRATION.require_external_environment(os.environ)
+    require = support.required_environment
+    if (require('ADDP_ONLINE_HOSTED') != '1' or require('ONLINE_SUITE_INPUT') != 'hdfs-spark-consumer-flow'
+            or require('ADDP_ONLINE_TEST') != '1' or require('ADDP_ONLINE_HDFS_CASE') != 'hdfs-node-grants'):
+        raise SuiteError('requires the disposable HDFS node scenario')
+    client = support.GatewayClient(require('GATEWAY_URL'), require('ADDP_ONLINE_TEST_USER_ACCESS_TOKEN'), 30)
+    authorizer = support.GatewayClient(require('GATEWAY_URL'), require('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'), 30)
+    identity = source_identity(client)
+    grants = REGISTRATION.ExactFileMetadataGrants(authorizer, client, identity['tenant_id'], scan_preparation=True)
+    identity['operator'] = grants.operator
+    base = f"/api/v1/system/engines/{identity['engine_id']}/access_grants"
+    if cleanup:
+        try:
+            state = read_private(NODE_JOURNAL)
+        except FileNotFoundError:
+            current_node(grants, base)
+            return 0
+        if any(state.get(k) != v for k, v in identity.items()):
+            raise SuiteError('foreign HDFS node checkpoint')
+        close_node(grants, base, state, cleanup=True)
+        return 0
+    state = dict(identity, runtime_id=online_runtime(client), pending=None)
+    write_private(NODE_JOURNAL, state, new=True)
+    node_scenario(grants, base, state, time.monotonic() + float(require('ADDP_ONLINE_TEST_TIMEOUT_SECONDS')))
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser()
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument('--prepare-data-access', action='store_true')
     actions.add_argument('--cleanup-data-access', action='store_true')
     actions.add_argument('--observe-first-minio', action='store_true')
+    actions.add_argument('--cleanup-node-access', action='store_true')
+    actions.add_argument('--probe-node-access', action='store_true')
     arguments = parser.parse_args()
+    if arguments.cleanup_node_access or (not arguments.probe_node_access and os.environ.get('ADDP_ONLINE_HDFS_CASE') == 'hdfs-node-grants'):
+        if arguments.prepare_data_access or arguments.cleanup_data_access or arguments.observe_first_minio:
+            raise SuiteError('node scenario cannot prepare exact Grants')
+        return node_access(arguments.cleanup_node_access)
     if arguments.cleanup_data_access:
         if os.environ.get('ADDP_ONLINE_HOSTED') != '1' or os.environ.get('GITHUB_ACTIONS') != 'true':
             raise SuiteError('table cleanup requires the disposable Hosted profile')
@@ -766,11 +1044,7 @@ def main():
         consumer = support.GatewayClient(require('GATEWAY_URL'), require('ADDP_ONLINE_TEST_USER_ACCESS_TOKEN'), 30)
         principal = validate_identity(consumer, tenant_id)
         authorizer = support.GatewayClient(require('GATEWAY_URL'), require('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'), 30)
-        runtimes = support._array(consumer.request('GET', '/api/v1/develop/workflow-engines', (200,)).payload, 'runtimes')
-        selected = [runtime for runtime in runtimes if runtime.get('engine_type') == 'spark_workflow' and runtime.get('connection_status') == 'online']
-        if len(selected) != 1:
-            raise SuiteError('table preparation requires exactly one online Spark Runtime')
-        runtime = support.positive_int(selected[0]['id'], 'Runtime')
+        runtime = online_runtime(consumer)
         cluster = support.positive_int(require('ADDP_ONLINE_SPARK_ENGINE_ID'), 'Spark')
         timeout = float(os.environ.get('ADDP_ONLINE_TEST_TIMEOUT_SECONDS', '900'))
         prepared, metadata_grants = prepare_file_metadata(consumer, authorizer, tenant_id, principal, runtime, cluster, timeout)
@@ -806,6 +1080,10 @@ def main():
     require = support.required_environment
     timeout = float(os.environ.get('ADDP_ONLINE_TEST_TIMEOUT_SECONDS', '900'))
     client = support.GatewayClient(require('GATEWAY_URL'), require('ADDP_ONLINE_TEST_USER_ACCESS_TOKEN'), min(timeout, 30))
+    if arguments.probe_node_access:
+        if require('ADDP_ONLINE_HDFS_CASE') != 'hdfs-node-grants' or require('GITHUB_ACTIONS') != 'true':
+            raise SuiteError('node probe requires its Hosted case')
+        return probe_node_access(client)
     if arguments.observe_first_minio:
         return observe_first_minio(client)
     try:

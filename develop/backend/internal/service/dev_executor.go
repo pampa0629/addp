@@ -561,28 +561,28 @@ func (e *DevExecutor) executeWorkflow(
 	executionID string,
 	tenantID int,
 	authorization *IssuedWorkflowExecutionAuthorization,
-) (commonModels.JSONMap, commonModels.JSONMap, string) {
+) (commonModels.JSONMap, commonModels.JSONMap, error) {
 	log.Printf("🔵 [DevExecutor] executeWorkflow 开始: execution_id=%s", executionID)
 
 	// 验证执行配置
 	if devTask.ExecutionConfig == nil || len(devTask.ExecutionConfig) == 0 {
-		return nil, nil, "工作流缺少执行配置，请配置工作流引擎"
+		return nil, nil, fmt.Errorf("工作流缺少执行配置，请配置工作流引擎")
 	}
 
 	// 解析工作流定义
 	workflowDef, ok := devTask.Content["workflow_definition"].(map[string]interface{})
 	if !ok {
-		return nil, nil, "无效的工作流定义"
+		return nil, nil, fmt.Errorf("无效的工作流定义")
 	}
 	if err := ValidateWorkflowDefinition(workflowDef); err != nil {
-		return nil, nil, err.Error()
+		return nil, nil, err
 	}
 	if authorization == nil {
-		return nil, nil, "异步工作流执行缺少 Execution Authorization"
+		return nil, nil, fmt.Errorf("异步工作流执行缺少 Execution Authorization")
 	}
 
 	if err := e.updateExecutionStatus(ctx, executionID, tenantID, commonExecution.ExecutionStatusRunning, 30, "执行工作流"); err != nil {
-		return nil, nil, err.Error()
+		return nil, nil, err
 	}
 
 	// 解析输入数据（可选）
@@ -604,7 +604,7 @@ func (e *DevExecutor) executeWorkflow(
 	// 调用工作流引擎
 	parsedExecutionID, err := uuid.Parse(executionID)
 	if err != nil {
-		return nil, nil, "工作流执行 ID 无效"
+		return nil, nil, fmt.Errorf("工作流执行 ID 无效")
 	}
 	resp, err := e.workflowEngine.ExecuteWorkflow(
 		execCtx, uint(tenantID), parsedExecutionID, workflowDef, inputData, configStr, authorization,
@@ -612,14 +612,14 @@ func (e *DevExecutor) executeWorkflow(
 	if err != nil {
 		log.Printf("❌ [DevExecutor] 工作流引擎调用失败: execution_id=%s err=%v", executionID, err)
 		if resp == nil {
-			return nil, nil, fmt.Sprintf("工作流执行失败: %v", err)
+			return nil, nil, fmt.Errorf("工作流执行失败: %w", err)
 		}
 	}
 
 	if err == nil {
 		log.Printf("🔵 [DevExecutor] 工作流引擎返回成功: execution_id=%s", executionID)
 		if err := e.updateExecutionStatus(ctx, executionID, tenantID, commonExecution.ExecutionStatusRunning, 90, "工作流执行成功"); err != nil {
-			return nil, nil, err.Error()
+			return nil, nil, err
 		}
 	}
 
@@ -652,9 +652,9 @@ func (e *DevExecutor) executeWorkflow(
 
 	log.Printf("🔵 [DevExecutor] executeWorkflow 结束: execution_id=%s", executionID)
 	if err != nil {
-		return result, outputs, fmt.Sprintf("工作流执行失败: %v", err)
+		return result, outputs, fmt.Errorf("工作流执行失败: %w", err)
 	}
-	return result, outputs, ""
+	return result, outputs, nil
 }
 
 const workflowExecutionResultPreviewLimitBytes = 64 * 1024

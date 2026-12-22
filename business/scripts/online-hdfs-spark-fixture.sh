@@ -10,7 +10,17 @@ fail() { echo "Online HDFS fixture failed: $*" >&2; exit 1; }
   [ "${ADDP_ONLINE_HOST:-}" = 1 ] && [ "${ADDP_ONLINE_HOSTED:-}" = 1 ] &&
   [ "${ADDP_ONLINE_OWNER_MANAGED:-0}" != 1 ] &&
   [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] || fail 'requires GitHub Hosted Linux x86_64'
-[ "$#" -eq 1 ] || fail 'usage: start|stop'
+[ "$#" -eq 1 ] || fail 'usage: start|seed-future|stop'
+if [ "$1" = seed-future ]; then
+  [ "${ADDP_ONLINE_HDFS_CASE:-}" = hdfs-node-grants ] || fail 'requires the HDFS node scenario'
+  container=addp-hdfs-online-namenode
+  [ "$(docker container inspect --format "{{index .Config.Labels \"$LABEL\"}}" "$container")" = "$SUITE" ] || fail 'foreign NameNode'
+  docker exec --env HADOOP_USER_NAME=root "$container" bash -euc '
+    /opt/hadoop/bin/hdfs dfs -mkdir /addp/samples/nested
+    /opt/hadoop/bin/hdfs dfs -cp /addp/samples/orders.csv /addp/samples/nested/later.csv
+    /opt/hadoop/bin/hdfs dfs -chmod 444 /addp/samples/nested/later.csv'
+  exit 0
+fi
 stop() {
   local container remaining volume volumes='' status=0
   for container in "${CONTAINERS[@]}"; do

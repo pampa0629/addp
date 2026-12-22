@@ -435,7 +435,7 @@ func TestExecuteWorkflowRejectsInvalidWorkflowDefinitionBeforeRuntime(t *testing
 	if outputs != nil {
 		t.Fatalf("outputs = %#v, want nil", outputs)
 	}
-	if !strings.Contains(errorMessage, "depends_on") {
+	if errorMessage == nil || !strings.Contains(errorMessage.Error(), "depends_on") {
 		t.Fatalf("errorMessage = %q, want depends_on validation error", errorMessage)
 	}
 }
