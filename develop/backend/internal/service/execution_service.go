@@ -77,7 +77,7 @@ func (s *ExecutionService) Execute(ctx context.Context, item *commonExecution.Ta
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(task.Timeout)*time.Second)
 	defer cancel()
 	var result, outputs commonModels.JSONMap
-	var message string
+	var workflowErr error
 	switch item.TaskType {
 	case commonExecution.TaskTypeWorkflow:
 		authorization, err := s.workflowAuthorization(runCtx, item, lease, task)
@@ -94,22 +94,22 @@ func (s *ExecutionService) Execute(ctx context.Context, item *commonExecution.Ta
 			item.Metadata["runtime_execution_id"] = runtimeID
 			return nil
 		}))
-		result, outputs, message = s.executor.executeWorkflow(runCtx, task, item.ExecutionID, item.TenantID, authorization)
-		if message == "" && item.Source == commonExecution.ModuleOrchestrator && repository.ValidSemanticSource(item) {
+		result, outputs, workflowErr = s.executor.executeWorkflow(runCtx, task, item.ExecutionID, item.TenantID, authorization)
+		if workflowErr == nil && item.Source == commonExecution.ModuleOrchestrator && repository.ValidSemanticSource(item) {
 			runs, _ := result["meta_scan_runs"].([]map[string]any)
 			if err := s.executor.waitSemanticScan(runCtx, item, runs); err != nil {
 				// The file is already committed. Preserve its locator and lineage on failure.
-				message = err.Error()
+				workflowErr = err
 			}
 		}
 	case commonExecution.TaskTypeScript:
 		// Notebook dispatch remains fail-closed until its queued execution permit is confirmed.
 		return s.fail(ctx, item, lease, startedAt, "authorization_unavailable", fmt.Errorf("Notebook queued execution permit is unavailable"))
 	}
-	return s.completeWorkflowExecution(ctx, item, lease, task, result, outputs, message, runCtx.Err() == context.DeadlineExceeded)
+	return s.completeWorkflowExecution(ctx, item, lease, task, result, outputs, workflowErr, runCtx.Err() == context.DeadlineExceeded)
 }
 
-func (s *ExecutionService) completeWorkflowExecution(ctx context.Context, item *commonExecution.TaskExecution, lease commonExecution.Lease, task *models.DevTask, result, outputs commonModels.JSONMap, message string, timedOut bool) error {
+func (s *ExecutionService) completeWorkflowExecution(ctx context.Context, item *commonExecution.TaskExecution, lease commonExecution.Lease, task *models.DevTask, result, outputs commonModels.JSONMap, workflowErr error, timedOut bool) error {
 	metadata := queryExecutionMetadata(result)
 	for key, value := range item.Metadata {
 		metadata[key] = value
@@ -119,14 +119,14 @@ func (s *ExecutionService) completeWorkflowExecution(ctx context.Context, item *
 	}
 	status := commonExecution.ExecutionStatusSuccess
 	fields := terminalQueryFields(metadata, nil)
-	if message != "" {
+	if workflowErr != nil {
 		status = commonExecution.ExecutionStatusFailed
 		suffix := "execution_failed"
 		if timedOut {
 			status = commonExecution.ExecutionStatusTimeout
 			suffix = "execution_timeout"
 		}
-		fields["error_details"] = executionFailureDetails(item.TaskType, suffix, message, result, workflowDefinition(task))
+		fields["error_details"] = workflowErrorDetails(item.TaskType, suffix, workflowErr, result, workflowDefinition(task))
 	}
 	// Outputs have already been restricted to confirmed publication units. A
 	// later node's failure does not roll back an earlier independent commit.
@@ -140,6 +140,14 @@ func (s *ExecutionService) completeWorkflowExecution(ctx context.Context, item *
 		s.executor.notifyExecutionLineage(ctx, uint(item.TenantID), item.ExecutionID)
 	}
 	return nil
+}
+
+func workflowErrorDetails(taskType, suffix string, cause error, result, definition map[string]interface{}) commonModels.JSONMap {
+	if taskType == commonExecution.TaskTypeWorkflow && suffix == "execution_failed" && errors.Is(cause, errWorkflowSourceDenied) {
+		return commonModels.JSONMap{"code": "develop.workflow.execution_failed",
+			"diagnostic": commonExecution.NewFailureDiagnostic("authorization", "permission_denied")}
+	}
+	return executionFailureDetails(taskType, suffix, cause.Error(), result, definition)
 }
 
 func (s *ExecutionService) fail(ctx context.Context, item *commonExecution.TaskExecution, lease commonExecution.Lease, startedAt time.Time, suffix string, cause error) error {

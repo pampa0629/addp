@@ -194,7 +194,8 @@ def test_classic_native_slice_works_without_unrelated_operators(tmp_path, monkey
     # would load the unrelated table and geometry operators on every read.
     path = tmp_path / "source.nc"
     classic_fixture(path)
-    (tmp_path / "pandas.py").write_text("raise ImportError('not part of NetCDF slicing')\n")
+    for name in ("pandas", "numpy"):
+        (tmp_path / f"{name}.py").write_text("raise ImportError('not part of NetCDF slicing')\n")
     monkeypatch.setenv("PYTHONPATH", str(tmp_path) + os.pathsep + os.environ.get("PYTHONPATH", ""))
     result = netcdf.OPERATORS["netcdf.read_slice"]["function"](
         access_plan=source_plan(path, "netcdf"),
@@ -203,6 +204,19 @@ def test_classic_native_slice_works_without_unrelated_operators(tmp_path, monkey
     )
     assert result["values"] == [["12"]]
     assert result["valid"] == [[True]]
+
+
+@pytest.mark.parametrize("raw", [None, bytes(7), bytes(9)])
+def test_netcdf_rejects_incomplete_or_oversized_native_buffer(tmp_path, monkeypatch, raw):
+    from osgeo import gdal
+
+    path = tmp_path / "source.nc"
+    classic_fixture(path)
+    plan = source_plan(path, "netcdf")
+    version = netcdf.inspect(plan)["format_info"]["source_version"]
+    monkeypatch.setattr(gdal.MDArray, "Read", lambda *args, **kwargs: raw)
+    with pytest.raises(ValueError, match="incomplete NetCDF numeric storage"):
+        netcdf.read_slice(plan, version, dict(variable="/temperature", indices=[1], x=0, y=0, width=2, height=1))
 
 
 @pytest.mark.parametrize('version',[1,2,5])

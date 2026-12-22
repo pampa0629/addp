@@ -129,7 +129,11 @@ class SamplingFilePublication:
         self.write()
 
     def write(self):
-        (self.directory/f'{self.fixture.PREFIX}-publication.json').write_bytes(encoded(self.evidence))
+        # Rewrite the complete checkpoint on every grant and revocation. Avoid
+        # re-indenting the growing history, leaving immutable archives unchanged.
+        snapshot = json.dumps(self.evidence, sort_keys=True, ensure_ascii=False,
+                              allow_nan=False, separators=(',', ':'))
+        (self.directory / f'{self.fixture.PREFIX}-publication.json').write_bytes((snapshot + '\n').encode())
 
     def pending(self, rows):
         self.evidence['pending'] = rows

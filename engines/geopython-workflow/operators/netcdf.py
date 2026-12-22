@@ -6,12 +6,12 @@ import json
 import math
 import os
 from pathlib import Path
+import struct
 import sys
 import tempfile
 from contextlib import contextmanager
 
-import numpy as np
-from osgeo import gdal, gdal_array, osr
+from osgeo import gdal, osr
 from addp_common.workflow_access import require_source_plan, stage_source_file
 
 # The isolated child executes this file directly. Importing the operators
@@ -100,10 +100,33 @@ def _source(access_plan, source_version=None):
                 dataset = None
 
 
-def _numeric_text(value):
-    if isinstance(value, (int, np.integer)):
-        return str(int(value))
-    number = float(value)
+# GDAL returns native-endian buffers. Keep integer samples in their original
+# width, including unsigned 64-bit values that cannot round-trip via double.
+_NUMERIC_FORMATS = {
+    "Byte": "B", "Int8": "b", "UInt16": "H", "Int16": "h",
+    "UInt32": "I", "Int32": "i", "UInt64": "Q", "Int64": "q",
+    "Float16": "e", "Float32": "f", "Float64": "d",
+}
+
+
+def _unpack(raw, kind, count):
+    code = _NUMERIC_FORMATS.get(kind)
+    if code is None:
+        raise ValueError("unsupported NetCDF numeric type")
+    if raw is None or len(raw) != count * struct.calcsize("=" + code):
+        raise ValueError("incomplete NetCDF numeric storage")
+    return struct.unpack(f"={count}{code}", raw)
+
+
+def _read_numeric(array, starts, counts, strides=None):
+    kind = array.GetDataType()
+    raw = array.Read(array_start_idx=starts, count=counts, array_step=strides, buffer_datatype=kind)
+    return _unpack(raw, _type_name(kind), math.prod(counts))
+
+
+def _numeric_text(number):
+    if isinstance(number, int):
+        return str(number)
     if math.isnan(number):
         return "NaN"
     if math.isinf(number):
@@ -128,15 +151,8 @@ def _attributes(owner, selected=None):
         if kind.GetClass() == gdal.GEDTC_STRING:
             values = attribute.ReadAsStringArray()
         elif kind.GetClass() == gdal.GEDTC_NUMERIC:
-            native = kind.GetNumericDataType()
-            numeric_type = gdal_array.GDALTypeCodeToNumericTypeCode(native)
-            if numeric_type is None or gdal.DataTypeIsComplex(native):
-                raise ValueError("unsupported NetCDF numeric attribute type")
-            dtype = np.dtype(numeric_type)
-            raw = attribute.ReadAsRaw()
-            if raw is None or len(raw) != attribute.GetTotalElementsCount() * dtype.itemsize:
-                raise ValueError("incomplete NetCDF numeric attribute storage")
-            values = [_numeric_text(v) for v in np.frombuffer(raw, dtype=dtype)]
+            raw = _unpack(attribute.ReadAsRaw(), _type_name(kind), attribute.GetTotalElementsCount())
+            values = [_numeric_text(v) for v in raw]
         else:
             raise ValueError("NetCDF compound attribute types are unsupported")
         result[attribute.GetName()] = {"type": _type_name(kind), "values": list(values)}
@@ -156,13 +172,11 @@ def _valid_mask(values, attributes):
         attribute = attributes.get(name)
         if attribute is None:
             return []
-        native = gdal.GetDataTypeByName(attribute["type"])
-        numeric_type = gdal_array.GDALTypeCodeToNumericTypeCode(native)
+        code = _NUMERIC_FORMATS.get(attribute["type"])
         text = attribute["values"]
-        if (numeric_type is None or gdal.DataTypeIsComplex(native) or not text
-                or (count is not None and len(text) != count)):
+        if code is None or not text or (count is not None and len(text) != count):
             raise ValueError(f"NetCDF mask has an invalid {name} declaration")
-        convert = int if np.issubdtype(numeric_type, np.integer) else float
+        convert = float if code in "efd" else int
         return [convert(value) for value in text]
 
     missing = set(numbers("_FillValue", 1) + numbers("missing_value"))
@@ -176,13 +190,13 @@ def _valid_mask(values, attributes):
         raise ValueError("NetCDF mask bounds cannot be NaN")
     if low and high and low[0] > high[0]:
         raise ValueError("NetCDF mask bounds are reversed")
-    return np.array([
+    return [
         not (isinstance(value, float) and math.isnan(value))
         and value not in missing
         and (not low or value >= low[0])
         and (not high or value <= high[0])
-        for value in values.reshape(-1).tolist()
-    ], dtype=bool).reshape(values.shape)
+        for value in values
+    ]
 
 
 def _description(array, light=False):
@@ -233,6 +247,22 @@ def _attribute_text(description, name):
     return values[0].strip() if len(values) == 1 and isinstance(values[0], str) else ""
 
 
+def _axis_values(axis, attributes):
+    kind = axis.GetDataType()
+    if kind.GetClass() != gdal.GEDTC_NUMERIC or _type_name(kind) not in _NUMERIC_FORMATS:
+        return None
+    size = axis.GetDimensions()[0].GetSize()
+    if not 2 <= size <= MAX_CELLS:
+        return None
+    try:
+        raw = _read_numeric(axis, [0], [size])
+        if not all(map(math.isfinite, raw)) or not all(_valid_mask(raw, attributes)):
+            return None
+    except ValueError:
+        return None
+    return list(map(float, raw))
+
+
 def _coordinate_role(group, variable):
     """Classify a bound 1-D coordinate; keep coordinates in the current Runtime request."""
     units = _attribute_text(variable, "units").lower()
@@ -257,21 +287,15 @@ def _coordinate_role(group, variable):
     if not 2 <= int(variable["dimensions"][0]["size"]) <= MAX_CELLS or any(k in attrs for k in ("scale_factor", "add_offset", "_Unsigned", "formula_terms")):
         return "index", False, None
     coord = group.OpenMDArrayFromFullname(variable["name"])
-    raw = coord.ReadAsArray()
-    if raw is None or raw.dtype.kind not in "iuf" or not np.all(np.isfinite(raw)):
+    values = _axis_values(coord, attrs)
+    if values is None:
         return "index", False, None
-    try:
-        if not np.all(_valid_mask(raw, attrs)):
-            return "index", False, None
-    except ValueError:
+    steps = [b - a for a, b in zip(values, values[1:])]
+    if not (all(s > 0 for s in steps) or all(s < 0 for s in steps)):
         return "index", False, None
-    values = raw.astype(np.float64)
-    steps = np.diff(values)
-    if not (np.all(steps > 0) or np.all(steps < 0)):
-        return "index", False, None
-    low, high = float(values.min()), float(values.max())
-    step = abs(float(steps[0]))
-    regular = bool(np.allclose(steps, steps[0], atol=1e-7, rtol=0))
+    low, high = min(values), max(values)
+    step = abs(steps[0])
+    regular = all(math.isclose(s, steps[0], abs_tol=1e-7, rel_tol=0) for s in steps)
     if role == "latitude":
         if low < -90 or high > 90:
             return "index", False, None
@@ -283,8 +307,8 @@ def _coordinate_role(group, variable):
         global_axis = regular and math.isclose(high - low + step, 360)
     else:
         if not units.startswith("k"):
-            values = values * 0.001
-        global_axis = float(values.min()) >= 0 and float(values.max()) < 6371
+            values = [v * 0.001 for v in values]
+        global_axis = min(values) >= 0 and max(values) < 6371
     return role, global_axis, values
 
 
@@ -457,7 +481,7 @@ def _read_window(selection, version, group, array, description, dimensions, size
             raise SliceSelectionError("NetCDF sampling requires two integer strides")
         strides[row] = _integer(requested[0], "row stride", 1, sizes[row] - 1)
         strides[col] = _integer(requested[1], "column stride", 1, sizes[col] - 1)
-        globe = {role: coordinates[dimensions[roles.index(role)].GetFullName()][2].tolist()
+        globe = {role: coordinates[dimensions[roles.index(role)].GetFullName()][2]
                  for role in ("depth", "latitude", "longitude")}
         globe["batch_supported"] = True
     fixed = [i for i in range(len(sizes)) if i not in (row, col)]
@@ -473,10 +497,10 @@ def _read_window(selection, version, group, array, description, dimensions, size
     height = _integer(selection["height"], "height", 1, min(MAX_SIDE, (sizes[row] - 1 - y) // strides[row] + 1))
     starts[row], starts[col] = y, x
     counts[row], counts[col] = height, width
-    values = array.ReadAsArray(array_start_idx=starts, count=counts, array_step=strides)
-    if values is None or values.size != width * height:
-        raise ValueError("NetCDF returned an incomplete slice")
-    values = np.moveaxis(values.reshape(counts), (row, col), (0, 1)).reshape(height, width)
+    # Fixed dimensions have count one. The last varying GDAL axis is fastest.
+    values = _read_numeric(array, starts, counts, strides)
+    if row > col:
+        values = [v for i in range(height) for v in values[i::height]]
     spatial = _spatial(group, array, dimensions, x, y, width, height) if globe is None and (row, col) == (len(sizes) - 2, len(sizes) - 1) else None
     return _slice_result(selection, version, description, values, spatial, globe)
 
@@ -508,23 +532,24 @@ def _read_curtain(array, sizes, profile, curtain):
                        _integer(pair[1], "curtain longitude index", 0, sizes[x] - 1)))
 
     first_layer = min(layers)
-    offsets = np.asarray(layers) - first_layer
+    offsets = [layer - first_layer for layer in layers]
     starts, counts = [0, 0, 0], [1, 1, 1]
     starts[z], counts[z] = first_layer, max(layers) - first_layer + 1
     profiles = {}
     for latitude, longitude in dict.fromkeys(points):
         starts[y], starts[x] = latitude, longitude
-        values = array.ReadAsArray(array_start_idx=starts, count=counts)
-        if values is None or values.size != counts[z]:
-            raise ValueError("NetCDF returned an incomplete curtain column")
-        profiles[(latitude, longitude)] = values.reshape(-1)[offsets]
-    return np.column_stack([profiles[point] for point in points])
+        column = _read_numeric(array, starts, counts)
+        profiles[(latitude, longitude)] = [column[offset] for offset in offsets]
+    return [profiles[point][i] for i in range(len(layers)) for point in points]
 
 
 def _slice_result(selection, version, description, values, spatial=None, globe=None):
+    width = len(selection["curtain"]["columns"]) if "curtain" in selection else selection["width"]
     mask = _valid_mask(values, description["attributes"])
+    rows = range(0, len(values), width)
     return {"schema_version": SLICE_SCHEMA, "format": "netcdf", "source_version": version, "selection": selection,
-            "variable": description, "values": [[_numeric_text(v) for v in row] for row in values], "valid": mask.tolist(),
+            "variable": description, "values": [[_numeric_text(v) for v in values[i:i + width]] for i in rows],
+            "valid": [mask[i:i + width] for i in rows],
             "value_mode": "raw_storage", "spatial": spatial,
             **({"globe": globe} if globe is not None else {})}
 
@@ -568,17 +593,12 @@ def _spatial(group, array, dimensions, x, y, width, height):
                 expected_units = {"degrees_east", "degree_east", "degrees_E", "degree_E"} if dimension.GetType() == "HORIZONTAL_X" else {"degrees_north", "degree_north", "degrees_N", "degree_N"}
             if len(unit) != 1 or unit[0] not in expected_units or any(k in axis_attrs for k in ("scale_factor", "add_offset", "_Unsigned")):
                 return None
-            raw = axis.ReadAsArray()
-            if raw is None or not np.issubdtype(raw.dtype, np.number):
+            values = _axis_values(axis, axis_attrs)
+            if values is None:
                 return None
-            try:
-                if not np.all(_valid_mask(raw, axis_attrs)):
-                    return None
-            except ValueError:
-                return None
-            values = np.asarray(raw, dtype=np.float64).reshape(-1)
             step = values[1] - values[0]
-            if not np.all(np.isfinite(values)) or not math.isfinite(step) or step == 0 or not np.array_equal(values, values[0] + step * np.arange(values.size)):
+            if (not math.isfinite(step) or step == 0 or
+                    any(v != values[0] + step * i for i, v in enumerate(values))):
                 return None
             coordinates.append((float(values[0]), float(step)))
         if dimensions[-2].GetType() != "HORIZONTAL_Y" or dimensions[-1].GetType() != "HORIZONTAL_X":

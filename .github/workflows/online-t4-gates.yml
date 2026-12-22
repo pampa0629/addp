@@ -316,7 +316,7 @@ on:
         required: false
         type: string
       native_case:
-        description: Explicit cleanup-native-effects case; mysql-target / cdc-target-inflight / pg-source-grant-expiry / pg-source-system-outage / pg-source-grant-revocation / infra-broker-providers / infra-broker-graceful-stop / infra-broker-dlq / kafka-topic-grants for transfer-continuous-events; manager-preview-load / manager-preview-load-max4 / manager-preview-load-crossover for sql-pool-consumer-flow
+        description: Explicit cleanup-native-effects case; mysql-target / cdc-target-inflight / pg-source-grant-expiry / pg-source-system-outage / pg-source-grant-revocation / infra-broker-providers / infra-broker-graceful-stop / infra-broker-dlq / kafka-topic-grants for transfer-continuous-events; manager-preview-load / manager-preview-load-max4 / manager-preview-load-crossover for sql-pool-consumer-flow; hdfs-node-grants for hdfs-spark-consumer-flow
         required: false
         type: string
       graph_case:
@@ -10055,12 +10055,14 @@ jobs:
 
       - name: Validate Hosted HDFS readiness
         env:
+          ADDP_ONLINE_HDFS_CASE: ${{ inputs.native_case || 'full' }}
           ADDP_ONLINE_ARTIFACT_DIR: ${{ runner.temp }}/addp-online-${{ github.run_id }}
           ADDP_ONLINE_SECRET_DIR: ${{ runner.temp }}/addp-online-secret-${{ github.run_id }}
         run: bash scripts/test/online-hosted-hdfs-gate.sh --check-only
 
       - name: Run Hosted HDFS Online gate
         env:
+          ADDP_ONLINE_HDFS_CASE: ${{ inputs.native_case || 'full' }}
           ADDP_ONLINE_ARTIFACT_DIR: ${{ runner.temp }}/addp-online-${{ github.run_id }}
           ADDP_ONLINE_SECRET_DIR: ${{ runner.temp }}/addp-online-secret-${{ github.run_id }}
         run: bash scripts/test/online-hosted-hdfs-gate.sh

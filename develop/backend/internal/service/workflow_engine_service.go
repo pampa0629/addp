@@ -105,6 +105,9 @@ func (r *workflowEngineAccessResolver) addSourceRead(target plugin.EngineCatalog
 	return nil
 }
 
+// Only a denial at the System read check can establish this diagnostic.
+var errWorkflowSourceDenied = fmt.Errorf("workflow source: %w", commonClient.ErrDevelopQueryReadDenied)
+
 func (r *workflowEngineAccessResolver) checkSourceReads(ctx context.Context) error {
 	if len(r.sourceReads) == 0 {
 		return nil
@@ -118,11 +121,18 @@ func (r *workflowEngineAccessResolver) checkSourceReads(ctx context.Context) err
 		if engine == nil || engine.ID != id || (engine.EngineType != "hdfs" && engine.EngineType != "elasticsearch") {
 			return commonClient.ErrDevelopQueryReadDenied
 		}
-		_, err := r.systemService.WithTenantID(r.tenantID).CheckDevelopQueryRead(ctx, commonClient.DevelopQueryReadRequest{
+		request := commonClient.DevelopQueryReadRequest{
 			AuthorizationID: strconv.FormatInt(r.authorization.AuthorizationID, 10), ExecutionID: lease.ExecutionID,
 			EngineID: strconv.FormatUint(uint64(id), 10), EngineVersion: strconv.FormatInt(engine.Version, 10),
 			Attempt: lease.Attempt, LeaseToken: lease.Token, ReadSet: set,
-		})
+		}
+		if request.Validate() != nil {
+			return commonClient.ErrDevelopQueryReadDenied
+		}
+		_, err := r.systemService.WithTenantID(r.tenantID).CheckDevelopQueryRead(ctx, request)
+		if err == commonClient.ErrDevelopQueryReadDenied {
+			return errWorkflowSourceDenied
+		}
 		if err != nil {
 			return err
 		}

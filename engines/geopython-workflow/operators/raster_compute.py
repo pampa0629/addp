@@ -3364,7 +3364,9 @@ def raster_band_math(input_raster, expression):
     dataset = _open(input_raster)
     indices, calculate = _expression(expression, dataset.RasterCount)
     path = _path()
-    output = gdal.GetDriverByName('GTiff').Create(str(path), dataset.RasterXSize, dataset.RasterYSize, 1, gdal.GDT_Float64, ['TILED=YES', 'COMPRESS=DEFLATE'])
+    output = gdal.GetDriverByName('GTiff').Create(
+        str(path), dataset.RasterXSize, dataset.RasterYSize, 1, gdal.GDT_Float64,
+        ['TILED=YES', *_band_copy_tile_options()])
     if dataset.GetGeoTransform(can_return_null=True):
         output.SetGeoTransform(dataset.GetGeoTransform())
     output.SetProjection(dataset.GetProjection())
@@ -4677,9 +4679,19 @@ def raster_thin(input_raster, band, foreground_value):
             output_path.unlink(missing_ok=True)
 
 
-def _aggregate_totals(cells, size, method):
-    """Align exact block sums to a common binary scale, even across source tiles."""
+def _aggregate_totals(cells, size, method, *, bounded_integer):
+    """Accumulate exactly across source tiles and round only the final result."""
     counts = np.zeros(size, dtype=np.int64)
+    if bounded_integer:
+        totals = np.zeros(size)
+        for groups, values in cells:
+            np.add.at(totals, groups, values)
+            np.add.at(counts, groups, 1)
+        totals[counts == 0] = np.nan
+        if method == 'mean':
+            np.divide(totals, counts, out=totals, where=counts != 0)
+        return totals
+
     totals = np.zeros(size, dtype=object)
     shift = 0
     for groups, values in cells:
@@ -4711,13 +4723,20 @@ def raster_aggregate(input_raster, factors, method):
     indices = _data_indices(dataset)
     width = (dataset.RasterXSize + factor_x - 1) // factor_x
     height = (dataset.RasterYSize + factor_y - 1) // factor_y
-    output = _numeric_output(dataset, len(indices), size=(width, height))
+    capacity = min(factor_x, dataset.RasterXSize) * min(factor_y, dataset.RasterYSize)
+    output = _numeric_output(dataset, len(indices), size=(width, height), tile_options=_band_copy_tile_options())
     transform = dataset.GetGeoTransform(can_return_null=True)
     if transform is not None:
         output.SetGeoTransform((transform[0], transform[1] * factor_x, transform[2] * factor_y,
                                 transform[3], transform[4] * factor_x, transform[5] * factor_y))
     for destination_index, index in enumerate(indices, 1):
         destination = output.GetRasterBand(destination_index)
+        # Even if every pixel has the same sign, every partial sum and count
+        # must fit in the exact integer range of Float64. Bound by the real grid.
+        dtype = dataset.GetRasterBand(index).DataType
+        bounded = (dtype in (gdal.GDT_Byte, gdal.GDT_Int8, gdal.GDT_UInt16, gdal.GDT_Int16,
+                             gdal.GDT_UInt32, gdal.GDT_Int32)
+                   and capacity * (1 << gdal.GetDataTypeSize(dtype)) <= 2**53)
         for oy in range(0, height, 512):
             for ox in range(0, width, 512):
                 columns, rows = min(512, width - ox), min(512, height - oy)
@@ -4740,7 +4759,7 @@ def raster_aggregate(input_raster, factors, method):
                         reduce.at(reduced, groups, values)
                     reduced[~np.isfinite(reduced)] = np.nan
                 else:
-                    reduced = _aggregate_totals(cells(), rows * columns, method)
+                    reduced = _aggregate_totals(cells(), rows * columns, method, bounded_integer=bounded)
                 destination.WriteRaster(ox, oy, columns, rows, reduced.tobytes(), buf_type=gdal.GDT_Float64)
     destination = None
     output.FlushCache()
@@ -4797,7 +4816,7 @@ def raster_reclassify(input_raster, rules, band=1, unmatched='nodata'):
     selected = _band(dataset, band)
     if selected.GetColorInterpretation() == gdal.GCI_AlphaBand:
         raise ValueError('Alpha is coverage, not a classification data band')
-    output = _numeric_output(dataset, 1)
+    output = _numeric_output(dataset, 1, tile_options=_band_copy_tile_options())
     destination = output.GetRasterBand(1)
     for x, y, arrays, masks in _blocks(dataset, [band]):
         source, valid = arrays[0], masks[0]
@@ -4806,8 +4825,7 @@ def raster_reclassify(input_raster, rules, band=1, unmatched='nodata'):
         positions = np.maximum(indices, 0)
         matched = (indices >= 0) & ((values < upper[positions]) |
                                     (inclusive[positions] & (values == upper[positions])))
-        classified = values.copy() if unmatched == 'keep' else np.full(values.shape, np.nan)
-        classified[matched] = classes[positions[matched]]
+        classified = np.where(matched, classes[positions], values if unmatched == 'keep' else np.nan)
         result = np.full(source.shape, np.nan)
         result[valid] = classified
         destination.WriteRaster(x, y, result.shape[1], result.shape[0], result.tobytes(),

@@ -123,6 +123,13 @@ class HostedHDFSGateTest(unittest.TestCase):
         ''')
         self.host._write_repository_script('scripts/test/hdfs-spark-consumer-flow-online.py', '''
             import os, sys
+            if sys.argv[1:] == ['--cleanup-node-access']:
+                assert os.environ['ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'] == 'source-token'
+                assert os.environ['ADDP_ONLINE_HDFS_CASE'] == 'hdfs-node-grants'
+                with open(os.environ['ADDP_TEST_GATE_TRACE'], 'a') as trace:
+                    assert 'application-stop' not in open(os.environ['ADDP_TEST_GATE_TRACE']).read()
+                    trace.write('node-cleanup\\n')
+                sys.exit(0)
             if sys.argv[1:] == ['--cleanup-data-access']:
                 assert os.environ['ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'] == 'source-token'
                 with open(os.environ['ADDP_TEST_GATE_TRACE'], 'a') as trace:
@@ -146,6 +153,12 @@ class HostedHDFSGateTest(unittest.TestCase):
             if [ "$1" = build-images ]; then
               [ "${ADDP_TEST_BUILD_FAIL:-0}" != 1 ] || exit 1
               touch "${ADDP_TEST_GATE_TRACE}.image"
+              exit 0
+            fi
+            if [ "$ADDP_ONLINE_HDFS_CASE" = hdfs-node-grants ]; then
+              [ "$ADDP_ONLINE_HDFS_ENGINE_ID" = 17 ] && [ "$ADDP_ONLINE_SPARK_ENGINE_ID" = 18 ] &&
+                [ "$ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN" = source-token ] &&
+                [ -z "${ADDP_ONLINE_MINIO_ENGINE_ID:-}" ] && [ "${ADDP_TEST_SUITE_FAIL:-0}" != 1 ] || exit 1
               exit 0
             fi
             [ "$ADDP_ONLINE_HDFS_ENGINE_ID" = 17 ] && [ "$ADDP_ONLINE_SPARK_ENGINE_ID" = 18 ] &&
@@ -224,6 +237,25 @@ class HostedHDFSGateTest(unittest.TestCase):
         summary = (self.host.artifacts / 'summary.txt').read_text()
         self.assertIn('result=passed', summary)
         self.assertIn('infra_cleanup=zero_residuals', summary)
+
+    def test_node_case_has_its_own_cleanup_and_never_prepares_exact_grants(self):
+        self.assertNotEqual(self.run_gate(ADDP_ONLINE_HDFS_CASE='unknown').returncode, 0)
+        self.assertFalse(self.host.trace.exists())
+        result = self.run_gate(ADDP_ONLINE_HDFS_CASE='hdfs-node-grants')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        trace = self.host.trace.read_text()
+        self.assertEqual(trace.count('engine-register'), 2)
+        self.assertNotIn('source-grant', trace)
+        self.assertNotIn('playwright install', trace)
+        self.assertIn('make:test-online ONLINE_SUITE=hdfs-spark-consumer-flow', trace)
+        self.assertEqual(trace.count('node-cleanup'), 1)
+        self.assertFalse(self.host.secrets.exists())
+
+    def test_failed_node_case_still_closes_access_before_stop(self):
+        result = self.run_gate(ADDP_ONLINE_HDFS_CASE='hdfs-node-grants', ADDP_TEST_SUITE_FAIL='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('node-cleanup', self.host.trace.read_text())
+        self.assertIn('cleanup=passed', (self.host.artifacts / 'summary.txt').read_text())
 
     def test_protection_initialization_failure_prevents_engine_and_scene_execution(self):
         result = self.run_gate(ADDP_TEST_PROTECTION_WAIT_FAIL='1')
