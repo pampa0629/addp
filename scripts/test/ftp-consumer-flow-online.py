@@ -1861,13 +1861,15 @@ def verify_ftp_table_grants(client, tenant, engine, timeout):
     def transfers(name):
         return int(subprocess.check_output([sys.executable, str(script), 'count-downloads', name], timeout=35))
 
-    def check(phase, allowed):
-        for sample in report['samples']:
+    def check(phase, allowed, targets=None, *, metadata_only=False):
+        visible = allowed or metadata_only
+        for sample in report['samples'] if targets is None else targets:
             name = sample['full_name']
             before = transfers(name)
+            exact.observe(file_target(engine, name, 'ftp'), visible, phase=phase)
             source_read_control(client, engine, sample, 200 if allowed else 403)
             query = urlencode({'locator': sample['locator']})
-            preview = client.request('GET', '/api/v1/manager/preview?' + query, (200,) if allowed else (404,)).payload
+            preview = client.request('GET', '/api/v1/manager/preview?' + query, (200,) if visible else (404,)).payload
             download = client.request('GET', '/api/v1/manager/downloads/file?' + query,
                                       (200,) if allowed else (403,), raw_response=allowed).payload
             count = transfers(name) - before
@@ -1876,10 +1878,25 @@ def verify_ftp_table_grants(client, tenant, engine, timeout):
                 require(count > 0 and len(download) == sample['size'] and
                         hashlib.sha256(download).hexdigest() == sample['sha256'], 'FTP granted bytes changed')
             else:
+                if metadata_only:
+                    data = preview.get('data', {})
+                    require(preview.get('preview_type') == data.get('mode') == 'metadata_only' and
+                            data.get('rows') == data.get('columns') == [] and data.get('total') is None and
+                            data.get('object') is None, 'FTP metadata Grant exposed content')
+                denied = (download,) if metadata_only else (preview, download)
                 require(count == 0 and all(isinstance(body, dict) and body.get('error') and
                         set(body) <= {'error', 'error_code'} and body.get('error_code') != 'security_protection_required'
-                        for body in (preview, download)), 'FTP denied content or transfer evidence invalid')
-            sample[phase] = dict(preview=200 if allowed else 404, download=200 if allowed else 403, transfers=count)
+                        for body in denied), 'FTP denied content or transfer evidence invalid')
+            sample[phase] = dict(metadata_visible=visible, source_read=200 if allowed else 403,
+                                 preview=200 if visible else 404,
+                                 download=200 if allowed else 403, transfers=count)
+
+    def wait_expired(grant):
+        remaining = (datetime.fromisoformat(grant['expires_at'].replace('Z', '+00:00')) - datetime.now(timezone.utc)).total_seconds()
+        require(0 < remaining <= 30, 'FTP node expiry window missed')
+        time.sleep(remaining + 0.2)
+        nodes._retire_expired_node_grants()
+        require(not nodes.grants, 'FTP node grant did not naturally expire')
 
     try:
         for sample in samples:
@@ -1900,16 +1917,69 @@ def verify_ftp_table_grants(client, tenant, engine, timeout):
         grant = nodes.node_grant(scope, action='read', recursive=False, seconds=30)
         report['directory'] = dict(request_id=grant['request_id'], expires_at=grant['expires_at'], scope=scope)
         check('directory', True)
-        remaining = (datetime.fromisoformat(grant['expires_at'].replace('Z', '+00:00')) - datetime.now(timezone.utc)).total_seconds()
-        require(0 < remaining <= 30, 'FTP directory expiry window missed')
-        time.sleep(remaining + 0.2)
-        nodes._retire_expired_node_grants()
-        require(not nodes.grants, 'FTP directory grant did not naturally expire')
+        wait_expired(grant)
         check('expired', False)
     finally:
         nodes.cleanup()
     API.wait_manager_read_boundary(client, engine, time.monotonic() + min(timeout, 120), target_visible=False)
     report['cleanup']['directory_expired_without_revocation'] = True
+
+    root = dict(scope, segments=scope['segments'][:1])
+    report['root'] = dict(scope=root)
+    csv, = [sample for sample in report['samples'] if sample['format'] == 'csv']
+    require(model_source_type() == 'ftp', 'FTP table Grants require the isolated FTP source')
+    data = owned_ftp_fixture() / 'data'
+    try:
+        metadata = nodes.node_grant(root, action='metadata_read', recursive=True, seconds=None)
+        report['root']['metadata_id'] = metadata['request_id']
+        check('root_metadata', False, metadata_only=True)
+        nodes.revoke(metadata['request_id'])
+
+        # Preserve one independent read across root withdrawal. The other files
+        # and the file created later must rely exclusively on this recursive rule.
+        survivor = exact.grant(engine, csv['full_name'], 'ftp', action='read', data_type='table',
+                               format_name='csv', layout='single')
+        read = nodes.node_grant(root, action='read', recursive=True, seconds=None)
+        report['root'].update(read_id=read['request_id'], independent_csv_id=survivor['request_id'])
+        check('root_read', True)
+        with tempfile.TemporaryDirectory(dir=data, prefix='engine-') as directory:
+            parent = Path(directory)
+            parent.chmod(0o755)
+            path = parent / '新增 %.json'
+            content = (json.dumps(SEED.ROWS, ensure_ascii=False) + '\n').encode()
+            path.write_bytes(content)
+            path.chmod(0o644)
+            future = dict(full_name=str(path.relative_to(data)), format='json', size=len(content),
+                          sha256=hashlib.sha256(content).hexdigest())
+            future['scan'] = scan_scope(client, engine, [parent.name], 'deep', timeout)
+            items = client.request('GET', f'/api/v1/meta/engines/{engine}/items', (200,)).payload
+            item, = [row for row in items if row['full_name'] == future['full_name']]
+            validate_item(item, future)
+            require(item.get('fingerprint') == hashlib.sha256(f"{engine}:{future['full_name']}".encode()).hexdigest()
+                    and type(item.get('id')) is int and item['id'] > 0, 'FTP future file identity mismatch')
+            future.update(item_id=item['id'], locator=file_locator(engine, item))
+            report['future'] = future
+            check('root_read', True, [future])
+            targets = report['samples'] + [future]
+            nodes.revoke(read['request_id'])
+            check('root_revoked', False, [s for s in targets if s is not csv])
+            check('root_revoked', True, [csv])
+            report['cleanup']['independent_csv'] = exact.cleanup()
+            check('independent_revoked', False, [csv])
+
+            timed = nodes.node_grant(root, action='read', recursive=True, seconds=30)
+            report['root'].update(timed_id=timed['request_id'], expires_at=timed['expires_at'])
+            check('root_timed', True, targets)
+            wait_expired(timed)
+            check('root_expired', False, targets)
+        require(not parent.exists(), 'FTP future fixture was not removed')
+        report['cleanup'].update(root_expired_without_revocation=True, future_removed=True)
+    finally:
+        try:
+            nodes.cleanup()
+        finally:
+            exact.cleanup()
+    API.wait_manager_read_boundary(client, engine, time.monotonic() + min(timeout, 120), target_visible=False)
     return report
 
 

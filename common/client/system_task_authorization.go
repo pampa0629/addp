@@ -11,24 +11,28 @@ import (
 	"github.com/google/uuid"
 )
 
+var ErrTaskAuthorizationRevoked = errors.New("System revoked scheduled task authorization")
+
 type TaskAuthorizationSubjectRequest struct {
-	OwnerModule    string `json:"owner_module"`
-	TaskType       string `json:"task_type"`
-	TaskRef        string `json:"task_ref"`
-	DefinitionHash string `json:"definition_hash"`
+	AuthorizedAt   *time.Time `json:"authorized_at,omitempty"`
+	OwnerModule    string     `json:"owner_module"`
+	TaskType       string     `json:"task_type"`
+	TaskRef        string     `json:"task_ref"`
+	DefinitionHash string     `json:"definition_hash"`
 }
 
 type TaskAuthorizationSubject struct {
-	ID                   string    `json:"id"`
-	OwnerModule          string    `json:"owner_module"`
-	TaskType             string    `json:"task_type"`
-	TaskRef              string    `json:"task_ref"`
-	DefinitionHash       string    `json:"definition_hash"`
-	TenantID             string    `json:"tenant_id"`
-	PrincipalID          string    `json:"principal_id"`
-	TenantMembershipID   string    `json:"tenant_membership_id"`
-	AuthorizationVersion string    `json:"authorization_version"`
-	AuthorizedAt         time.Time `json:"authorized_at"`
+	ID                            string    `json:"id"`
+	OwnerModule                   string    `json:"owner_module"`
+	TaskType                      string    `json:"task_type"`
+	TaskRef                       string    `json:"task_ref"`
+	DefinitionHash                string    `json:"definition_hash"`
+	TenantID                      string    `json:"tenant_id"`
+	PrincipalID                   string    `json:"principal_id"`
+	TenantMembershipID            string    `json:"tenant_membership_id"`
+	AuthorizationVersion          string    `json:"authorization_version"`
+	ExecutionAuthorizationVersion string    `json:"execution_authorization_version,omitempty"`
+	AuthorizedAt                  time.Time `json:"authorized_at"`
 }
 
 func (c *SystemExecutionAuthorizationClient) AuthorizeTaskSubject(
@@ -65,7 +69,19 @@ func (c *SystemServiceClient) ResolveTaskAuthorizationSubject(
 	var response TaskAuthorizationSubject
 	path := fmt.Sprintf("/api/v1/system/runtime/task-authorization-subjects/%s/resolve", subjectID)
 	if err := c.taskAuthorizationTransport().doTenantJSON(ctx, http.MethodPost, path, request, &response); err != nil {
+		// A failed machine token request never establishes user revocation.
+		var apiErr *SystemAPIError
+		if errors.As(err, &apiErr) && apiErr.Method == http.MethodPost && apiErr.Path == path && apiErr.StatusCode == http.StatusForbidden && apiErr.ErrorCode == "task_authorization_revoked" {
+			return nil, ErrTaskAuthorizationRevoked
+		}
 		return nil, err
+	}
+	if request.OwnerModule == "transfer" {
+		current, err := parseCanonicalPositiveID(response.ExecutionAuthorizationVersion)
+		saved, savedErr := parseCanonicalPositiveID(response.AuthorizationVersion)
+		if err != nil || savedErr != nil || current < saved {
+			return nil, errors.New("System task authorization returned an invalid execution version")
+		}
 	}
 	if response.ID != subjectID {
 		return nil, errors.New("System task authorization returned a mismatched subject")

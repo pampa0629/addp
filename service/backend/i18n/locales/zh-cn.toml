@@ -178,3 +178,9 @@ other = "地图服务已停用。"
 
 [service.map.draft]
 other = "草稿尚未发布，无法停用。"
+
+[service.err.source_denied]
+other = "服务来源读取授权无效或当前账号无权发布此来源。"
+
+[service.err.source_unavailable]
+other = "暂时无法核实服务来源读取授权。"

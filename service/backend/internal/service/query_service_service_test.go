@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -105,6 +106,8 @@ func TestCreateServiceRemovesRecordWhenLineagePublicationFails(t *testing.T) {
 	db := openQueryServiceCreateTestDB(t)
 	metaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/api/v1/system/engines/9":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 9, "engine_type": "mysql"})
 		case "/api/v1/meta/items/33":
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(commonModels.MetaItem{
@@ -131,7 +134,7 @@ func TestCreateServiceRemovesRecordWhenLineagePublicationFails(t *testing.T) {
 	metaClient := commonClient.NewMetaClient(metaServer.URL, commonClient.ServiceTokenProviderFunc(func(context.Context, uint) (string, error) {
 		return "test-token", nil
 	}))
-	svc := NewQueryServiceService(repository.NewQueryServiceRepository(db), nil, metaClient, "")
+	svc := NewQueryServiceService(repository.NewQueryServiceRepository(db), commonClient.NewSystemClient(metaServer.URL, &recordingQueryServiceTokenProvider{}), metaClient, "")
 	engineID := uint(9)
 	_, err := svc.CreateService(context.Background(), &serviceModels.CreateQueryServiceRequest{
 		ServiceName: "lineage_failure", Title: "Lineage failure", ConfigType: "table", EngineID: &engineID,
@@ -141,8 +144,8 @@ func TestCreateServiceRemovesRecordWhenLineagePublicationFails(t *testing.T) {
 			"filterable_fields": []string{"name"},
 		},
 	}, 7, 11)
-	if err == nil {
-		t.Fatal("CreateService(context.Background(), ) error = nil, want lineage publication failure")
+	if err == nil || !strings.Contains(err.Error(), "record service lineage publication failed") {
+		t.Fatalf("expected lineage publication failure, got %v", err)
 	}
 	var count int64
 	if err := db.Model(&serviceModels.QueryService{}).Where("service_name = ?", "lineage_failure").Count(&count).Error; err != nil {
@@ -163,6 +166,7 @@ func openQueryServiceCreateTestDB(t *testing.T) *gorm.DB {
 		t.Fatal(err)
 	}
 	if err := db.Exec(`CREATE TABLE service.query_services (
+        source_revision TEXT NOT NULL DEFAULT '',
         version INTEGER NOT NULL DEFAULT 1,
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		tenant_id INTEGER NOT NULL,

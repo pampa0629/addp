@@ -126,6 +126,7 @@ func (s *QueryServiceService) CreateService(ctx context.Context, req *models.Cre
 	}
 
 	// 6. 构建并冻结依赖快照。
+	sourceGrant := false
 	var snapshot *models.QueryServiceDependencySnapshot
 	if req.ConfigType == "table" {
 		engineID := tableRef.EngineID
@@ -140,8 +141,21 @@ func (s *QueryServiceService) CreateService(ctx context.Context, req *models.Cre
 		if err != nil {
 			return nil, fmt.Errorf("get meta item %d failed: %w", tableRef.ItemID, err)
 		}
-		if item.ID != tableRef.ItemID || item.EngineID != tableRef.EngineID {
+		if item == nil || item.ID != tableRef.ItemID || item.EngineID != tableRef.EngineID {
 			return nil, errors.New("meta item identity does not match data_config.locator")
+		}
+		if s.systemClient == nil {
+			return nil, ErrSourceUnavailable
+		}
+		engine, err := s.systemClient.GetEngineForTenant(ctx, tenantID, tableRef.EngineID)
+		if err != nil || engine == nil || engine.ID != tableRef.EngineID || engine.EngineType == "" {
+			return nil, ErrSourceUnavailable
+		}
+		if engine.EngineType == "postgresql" {
+			if item.TenantID != tenantID || item.ItemType != "table" || item.Name != req.TableName || item.FullName != req.SchemaName+"."+req.TableName {
+				return nil, ErrSourceDenied
+			}
+			sourceGrant = true
 		}
 		snapshot, err = buildTableDependencySnapshot(item, time.Now())
 		if err != nil {
@@ -237,7 +251,12 @@ func (s *QueryServiceService) CreateService(ctx context.Context, req *models.Cre
 	}
 
 	// 10. 保存到数据库
-	if err := s.repo.Create(service); err != nil {
+	if sourceGrant {
+		err = s.repo.CreatePublication(ctx, service, func() error { return s.bindQuerySource(ctx, service, "") })
+	} else {
+		err = s.repo.Create(service)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("create service failed: %w", err)
 	}
 	if err := s.recordLineagePublication(context.Background(), service); err != nil {
@@ -789,6 +808,14 @@ func (s *QueryServiceService) UpdateService(ctx context.Context, id, tenantID ui
 		return nil, ErrInvalidStructuredQuery
 	}
 	item, err := s.repo.UpdateVersioned(ctx, id, tenantID, req.Version, func(item *models.QueryService) error {
+		var before client.ServiceSource
+		if item.SourceRevision != "" && !onlyDeactivatesQueryService(req) {
+			var err error
+			before, err = querySource(item)
+			if err != nil {
+				return err
+			}
+		}
 		if req.NamedParameterDefaults != nil {
 			definitions, err := queryServiceUpdatedParameterDefaults(item, req.NamedParameterDefaults)
 			if err != nil {
@@ -849,6 +876,9 @@ func (s *QueryServiceService) UpdateService(ctx context.Context, id, tenantID ui
 			if err := ValidateQueryConsumerContract(item); err != nil {
 				return fmt.Errorf("cannot activate query service: %w", err)
 			}
+		}
+		if before.Revision != "" {
+			return s.bindQuerySource(ctx, item, before.DefinitionHash)
 		}
 		return nil
 	})
@@ -925,6 +955,14 @@ func (s *QueryServiceService) RefreshSourceSnapshot(ctx context.Context, id, ten
 		updates["protocols"] = protocols
 	}
 	updated, err := s.repo.UpdateVersioned(ctx, id, tenantID, version, func(item *models.QueryService) error {
+		var previous string
+		if item.SourceRevision != "" {
+			before, err := querySource(item)
+			if err != nil {
+				return err
+			}
+			previous = before.DefinitionHash
+		}
 		item.DataConfig = dataConfig
 		if protocols, ok := updates["protocols"].(models.JSONB); ok {
 			item.Protocols = protocols
@@ -933,7 +971,12 @@ func (s *QueryServiceService) RefreshSourceSnapshot(ctx context.Context, id, ten
 			return err
 		}
 		if item.Status == "active" && item.IsRESTAPIEnabled() {
-			return ValidateQueryConsumerContract(item)
+			if err := ValidateQueryConsumerContract(item); err != nil {
+				return err
+			}
+		}
+		if previous != "" {
+			return s.bindQuerySource(ctx, item, previous)
 		}
 		return nil
 	})
@@ -957,6 +1000,11 @@ func (s *QueryServiceService) currentTableDependencySnapshot(ctx context.Context
 	item, err := s.metaClient.WithTenantID(tenantID).GetItemByID(ctx, published.Source.ItemID)
 	if err != nil {
 		return nil, fmt.Errorf("get current Meta item %d failed: %w", published.Source.ItemID, err)
+	}
+	if service.SourceRevision != "" && (item == nil || item.ID != published.Source.ItemID || item.TenantID != tenantID ||
+		item.EngineID != service.GetEngineID() || item.ItemType != "table" || item.Name != service.TargetTable ||
+		item.FullName != service.SchemaName+"."+service.TargetTable || item.Fingerprint != published.Source.ItemFingerprint) {
+		return nil, ErrSourceDenied
 	}
 	current, err := buildTableDependencySnapshot(item, time.Now())
 	if err != nil {
@@ -997,6 +1045,7 @@ func (s *QueryServiceService) recordLineagePublication(ctx context.Context, serv
 // convertToDTO 将服务模型转换为 DTO
 func (s *QueryServiceService) convertToDTO(service *models.QueryService) *models.QueryServiceDTO {
 	dto := &models.QueryServiceDTO{
+		SourceRevision: service.SourceRevision,
 		Version:        service.Version,
 		ServiceVersion: QueryServiceVersion(service),
 		ID:             service.ID,

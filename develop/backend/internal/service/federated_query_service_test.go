@@ -19,6 +19,7 @@ import (
 
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/dbbridge"
+	"github.com/addp/common/engine/plugin"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/common/resourcetree"
 	"github.com/addp/develop/backend/internal/trino"
@@ -37,6 +38,7 @@ func TestFederatedQueryServiceResolvesOnlyReferencedSupportedSources(t *testing.
 	duckDBCapabilities := capabilitiesFor("duckdb")
 	postgresCapabilities := capabilitiesFor("postgresql")
 	mysqlCapabilities := capabilitiesFor("mysql")
+	icebergCapabilities := capabilitiesFor("iceberg_rest")
 	minioCapabilities := capabilitiesFor("minio")
 	neo4jCapabilities := capabilitiesFor("neo4j")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -55,10 +57,11 @@ func TestFederatedQueryServiceResolvesOnlyReferencedSupportedSources(t *testing.
 				"data": []commonModels.EngineRuntimeDescriptor{
 					{ID: 12, Name: "Business PostgreSQL", EngineType: "postgresql", LifecycleState: commonModels.EngineLifecycleActive, ConnectionStatus: commonModels.EngineConnectionOnline, Capabilities: postgresCapabilities},
 					{ID: 13, Name: "Business MySQL", EngineType: "mysql", LifecycleState: commonModels.EngineLifecycleActive, ConnectionStatus: commonModels.EngineConnectionOnline, Capabilities: mysqlCapabilities},
+					{ID: 45, Name: "Iceberg Local Polaris", EngineType: "iceberg_rest", LifecycleState: commonModels.EngineLifecycleActive, ConnectionStatus: commonModels.EngineConnectionOnline, Capabilities: icebergCapabilities},
 					{ID: 14, Name: "Business MinIO", EngineType: "minio", LifecycleState: "disabled", ConnectionStatus: commonModels.EngineConnectionOnline, Capabilities: minioCapabilities},
 					{ID: 15, Name: "Business Neo4j", EngineType: "neo4j", LifecycleState: commonModels.EngineLifecycleActive, ConnectionStatus: commonModels.EngineConnectionOnline, Capabilities: neo4jCapabilities},
 				},
-				"total": 4, "page": 1, "page_size": 100,
+				"total": 5, "page": 1, "page_size": 100,
 			})
 		default:
 			http.NotFound(w, request)
@@ -67,6 +70,24 @@ func TestFederatedQueryServiceResolvesOnlyReferencedSupportedSources(t *testing.
 	defer server.Close()
 	systemClient := commonClient.NewSystemServiceClient(server.URL, staticServiceTokenSource("addp_at_service"), server.Client())
 	svc := NewFederatedQueryService(systemClient, nil)
+
+	sqlEngine := &SQLEngineService{systemService: systemClient}
+	mixed := `SELECT * FROM "Iceberg_Local_Polaris"."science"."t" JOIN Business_MySQL.db.people p ON true`
+	if _, err := sqlEngine.AnalyzePreparedQuery(t.Context(), 7, 90, "sql", mixed, "", nil, nil, true); plugin.QueryErrorCodeOf(err) != plugin.QueryErrorCodeIcebergQueryUnsupported {
+		t.Fatalf("mixed Iceberg read must not become a service outage: %v", err)
+	}
+	for _, query := range []string{`SELECT * FROM "Iceberg Local Polaris"."science"."t"`, `SELECT * FROM "unknown"."t" /* Business_MySQL.t */`} {
+		_, preflight := sqlEngine.AnalyzePreparedQuery(t.Context(), 7, 90, "sql", query, "", nil, nil, true)
+		_, submit := svc.FreezeBinding(t.Context(), 7, 90, query)
+		for _, err := range []error{preflight, submit} {
+			if plugin.QueryErrorCodeOf(err) != plugin.QueryErrorCodeSourceReferenceUnavailable {
+				t.Errorf("expected unavailable reference for %s, got %v", query, err)
+			}
+		}
+	}
+	if _, err := sqlEngine.AnalyzePreparedQuery(t.Context(), 7, 90, "sql", `SELECT * FROM "Iceberg_Local_Polaris"."science"."t"`, "", nil, nil, true); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := svc.SampleQuery(t.Context(), 7, 90, nil, &TrinoSampleJoin{}); !errors.Is(err, ErrSampleQueryResourceInvalid) {
 		t.Fatalf("non-Trino join error = %v", err)
@@ -80,6 +101,9 @@ func TestFederatedQueryServiceResolvesOnlyReferencedSupportedSources(t *testing.
 	}
 	if !reflect.DeepEqual(ids, []uint{12, 13}) {
 		t.Fatalf("engine IDs = %#v, want [12 13]", ids)
+	}
+	if _, err := svc.FreezeBinding(t.Context(), 7, 90, `SELECT COUNT(*) AS "n" FROM "Business_PostgreSQL"."public"."cities"`); err != nil {
+		t.Fatal("ordinary federation must retain aggregate support", err)
 	}
 	frozen, err := svc.FreezeBinding(context.Background(), 7, 90, "SELECT t.id FROM Business_PostgreSQL.public.cities AS t JOIN Business_MySQL.sales.orders AS o ON o.id = t.id")
 	if err != nil || frozen.SelectedEngineID != 90 || frozen.RuntimeEngineID != 90 || frozen.Audience != "duckdb" || !reflect.DeepEqual(frozen.SourceEngineIDs, []uint{12, 13}) {

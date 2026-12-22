@@ -49,6 +49,10 @@ func (r *Repository) identity() *iam.Repository { return iam.NewRepository(r.db)
 // Observations own a read-only transaction. A caller's write transaction must
 // never expose its own uncommitted authorization facts through this boundary.
 func (r *Repository) readCommitted(ctx context.Context, read func(*Repository) error) error {
+	return r.sourceSnapshot(ctx, true, read)
+}
+
+func (r *Repository) sourceSnapshot(ctx context.Context, readOnly bool, read func(*Repository) error) error {
 	if _, ok := r.db.Statement.ConnPool.(gorm.TxCommitter); ok {
 		return errFulfillmentBinding
 	}
@@ -56,7 +60,7 @@ func (r *Repository) readCommitted(ctx context.Context, read func(*Repository) e
 		// IAM's nested credential reads share this snapshot. A savepoint has
 		// no rollback work here and OceanBase rejects it in a read-only transaction.
 		return read(NewRepository(tx.Session(&gorm.Session{DisableNestedTransaction: true})))
-	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: readOnly})
 }
 
 func (r *Repository) wallClockSQL() string {

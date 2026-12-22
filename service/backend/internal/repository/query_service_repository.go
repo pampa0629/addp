@@ -89,6 +89,23 @@ func (r *QueryServiceRepository) Create(service *models.QueryService) error {
 	return r.db.Create(service).Error
 }
 
+// CreatePublication assigns the stable ID before authorization, without
+// making an unbound active definition visible to concurrent readers.
+func (r *QueryServiceRepository) CreatePublication(ctx context.Context, q *models.QueryService, issue func() error) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(q).Error; err != nil {
+			return err
+		}
+		if err := issue(); err != nil {
+			return err
+		}
+		if q.SourceRevision == "" {
+			return commonapi.ErrForbidden
+		}
+		return tx.Model(q).UpdateColumn("source_revision", q.SourceRevision).Error
+	})
+}
+
 // GetByID 根据 ID 获取服务
 func (r *QueryServiceRepository) GetByID(id uint) (*models.QueryService, error) {
 	var service models.QueryService

@@ -178,3 +178,9 @@ other = "The map service is offline."
 
 [service.map.draft]
 other = "Publish the draft before taking it offline."
+
+[service.err.source_denied]
+other = "The service source grant is invalid or you cannot publish this source."
+
+[service.err.source_unavailable]
+other = "Service source authorization could not be verified."

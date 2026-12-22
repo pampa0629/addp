@@ -122,8 +122,8 @@ func (s *FederatedQueryService) ReferencedEngineIDs(
 	return binding.SourceEngineIDs, nil
 }
 
-func (s *FederatedQueryService) referencedSources(ctx context.Context, tenantID, runtimeEngineID uint, query string, provider plugin.FederatedQueryRuntimeProvider) ([]uint, *commonModels.EngineRuntimeDescriptor, error) {
-	descriptors, err := s.systemClient.WithTenantID(tenantID).ListEngineRuntimeDescriptors(ctx)
+func referencedSources(ctx context.Context, system *commonClient.SystemServiceClient, tenantID, runtimeEngineID uint, query string, provider plugin.FederatedQueryRuntimeProvider) ([]uint, *commonModels.EngineRuntimeDescriptor, error) {
+	descriptors, err := system.WithTenantID(tenantID).ListEngineRuntimeDescriptors(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("获取源引擎列表失败: %w", err)
 	}
@@ -139,14 +139,21 @@ func (s *FederatedQueryService) referencedSources(ctx context.Context, tenantID,
 	}
 	ids := provider.ResolveSourceEngineIDs(query, candidates)
 	if len(ids) == 0 {
-		return nil, nil, fmt.Errorf("联邦查询必须引用至少一个当前可用的源引擎")
+		return nil, nil, plugin.NewQueryError(plugin.QueryErrorCodeSourceReferenceUnavailable, nil)
 	}
 	for i := range descriptors {
 		if descriptors[i].EngineType == "iceberg_rest" && slices.Contains(ids, descriptors[i].ID) {
 			if len(ids) != 1 {
-				return nil, nil, plugin.ErrQueryReadSetUnresolved
+				return nil, nil, errIcebergQueryUnsupported
 			}
-			return ids, &descriptors[i], nil
+			// Discovery folds case, but Iceberg requires the exact quoted catalog.
+			alias := federatedquery.SanitizeIdentifier(descriptors[i].Name)
+			for _, parts := range federatedquery.QualifiedReferences(query) {
+				if parts[0] == alias {
+					return ids, &descriptors[i], nil
+				}
+			}
+			return nil, nil, plugin.NewQueryError(plugin.QueryErrorCodeSourceReferenceUnavailable, nil)
 		}
 	}
 	return ids, nil, nil
@@ -161,7 +168,7 @@ func (s *FederatedQueryService) FreezeBinding(ctx context.Context, tenantID, sel
 	if binding.Audience == commonExecution.AudienceTrino {
 		return s.freezeTrinoBinding(ctx, tenantID, binding.Target, query)
 	}
-	sources, native, err := s.referencedSources(ctx, tenantID, selectedID, query, provider)
+	sources, native, err := referencedSources(ctx, s.systemClient, tenantID, selectedID, query, provider)
 	if err != nil {
 		return nil, err
 	}
@@ -171,9 +178,12 @@ func (s *FederatedQueryService) FreezeBinding(ctx context.Context, tenantID, sel
 		if err != nil {
 			return nil, err
 		}
+		if stmt.measures != nil {
+			return nil, errIcebergQueryUnsupported
+		}
 		names := stmt.names
 		if names[0] != federatedquery.SanitizeIdentifier(native.Name) {
-			return nil, plugin.ErrQueryReadSetUnresolved
+			return nil, plugin.NewQueryError(plugin.QueryErrorCodeSourceReferenceUnavailable, nil)
 		}
 		descriptor, err := s.systemClient.WithTenantID(tenantID).GetEngineRuntimeDescriptor(ctx, native.ID)
 		if err != nil {

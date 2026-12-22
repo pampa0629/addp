@@ -59,6 +59,56 @@ func TestIcebergReadRequiresExactFieldsAndProtection(t *testing.T) {
 		bad.Filter = &client.IcebergFilter{Groups: groups}
 		check(bad, ErrAuthorizationBoundaryChanged, path)
 	}
+	t.Run("aggregate dependencies", func(t *testing.T) {
+		a := filtered
+		a.ExplicitProjection = false
+		a.FieldSelection = nil
+		a.Filter = nil
+		a.Aggregate = &client.IcebergAggregate{Measures: []client.IcebergMeasure{{Op: "count_rows", Alias: "n"}}}
+		check(a, nil, path)
+		for _, state := range []string{"", "pending", dataprotection.ProjectionStateActive} {
+			protected := a
+			protected.Protection.State = state
+			check(protected, ErrAuthorizationBoundaryChanged, path)
+		}
+		expired := a
+		past := time.Now().Add(-time.Minute)
+		expired.Protection.ExpiresAt = &past
+		check(expired, commonapi.ErrForbidden, path)
+		missing := a
+		missing.SourceFields = nil
+		check(missing, ErrAuthorizationBoundaryChanged, path)
+		a.Filter = filtered.Filter
+		arg := second.Field
+		a.Aggregate.Measures = append(a.Aggregate.Measures, client.IcebergMeasure{Op: "min", Field: &arg, Alias: "lo"}, client.IcebergMeasure{Op: "max", Field: &arg, Alias: "hi"})
+		check(a, nil, path)
+		for _, change := range []func(*datatype.IcebergReadField){
+			func(f *datatype.IcebergReadField) { f.TableUUID = uuid.NewString() },
+			func(f *datatype.IcebergReadField) { f.FieldID++ },
+			func(f *datatype.IcebergReadField) { f.Name = "other" },
+			func(f *datatype.IcebergReadField) { f.Nullable = !f.Nullable },
+			func(f *datatype.IcebergReadField) { f.Type = datatype.FieldTypeInt },
+		} {
+			bad := arg
+			change(&bad)
+			a.Aggregate.Measures[2].Field = &bad
+			check(a, ErrAuthorizationBoundaryChanged, path)
+			a.Aggregate.Measures[2].Field = &arg
+			hidden := filter
+			change(&hidden.Field)
+			a.Filter = &client.IcebergFilter{Groups: []client.IcebergFilterGroup{second, hidden}}
+			check(a, ErrAuthorizationBoundaryChanged, path)
+			a.Filter = filtered.Filter
+		}
+		mixed := a
+		mixed.FieldSelection = req.FieldSelection
+		check(mixed, ErrAuthorizationBoundaryChanged, path)
+		mixed = a
+		mixed.ExplicitProjection = true
+		check(mixed, ErrAuthorizationBoundaryChanged, path)
+		a.Develop = nil
+		check(a, ErrAuthorizationBoundaryChanged, path)
+	})
 	filtered.ExplicitProjection = false
 	filtered.SourceFields = nil
 	filtered.FieldSelection = req.FieldSelection
