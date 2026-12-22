@@ -53,15 +53,10 @@ def _grid_pair(crs, dsm, dtm):
     return surface, terrain
 
 
-def _samples(pair, polygon):
-    if polygon.geom_type != 'Polygon' or polygon.interiors or len(polygon.exterior.coords) > 257:
-        return None
-    inner = polygon.buffer(-0.8)
-    if inner.is_empty:
-        return None
+def _sample_window(pair, bounds):
     ds = pair[0]
     x0, step, _, y0, _, _ = ds.GetGeoTransform()
-    left, bottom, right, top = inner.bounds
+    left, bottom, right, top = bounds
     x, y = int(np.floor((left - x0) / step)), int(np.floor((y0 - top) / step))
     end_x, end_y = int(np.ceil((right - x0) / step)), int(np.ceil((y0 - bottom) / step))
     w, h = end_x - x, end_y - y
@@ -69,8 +64,7 @@ def _samples(pair, polygon):
         return None
     rows, cols = np.indices((h, w))
     east, north = x0 + (x + cols + 0.5) * step, y0 - (y + rows + 0.5) * step
-    inside = sh.contains_xy(inner, east, north)
-    valid = inside.copy()
+    valid = np.ones((h, w), dtype=bool)
     bands = []
     for grid in pair:
         values = np.empty_like(east)
@@ -80,6 +74,21 @@ def _samples(pair, polygon):
             valid[region] &= masks[0]
             values[region] = arrays[0]
         bands.append(values)
+    return east, north, valid, bands, step
+
+
+def _samples(pair, polygon):
+    if polygon.geom_type != 'Polygon' or polygon.interiors or len(polygon.exterior.coords) > 257:
+        return None
+    inner = polygon.buffer(-0.8)
+    if inner.is_empty:
+        return None
+    window = _sample_window(pair, inner.bounds)
+    if window is None:
+        return None
+    east, north, valid, bands, step = window
+    inside = sh.contains_xy(inner, east, north)
+    valid &= inside
     if valid.sum() < 100 or valid.sum() < 0.95 * inside.sum():
         return None
     surface, terrain = (band[valid] for band in bands)
@@ -403,7 +412,11 @@ def building_roof_levels(input_gdf, dsm, dtm):
     return _run(input_gdf, dsm, dtm, _levels)
 
 
-def _register(func, title, overview):
+def _register(
+    func, title, overview, *,
+    result='原序建筑及屋面参数，未通过者保留原模型',
+    review='保留原模型的建筑与复核原因',
+):
     inputs = {'input_gdf': '同一 UTM 分区内的建筑面', 'dsm': '地表高程（米）', 'dtm': '同基准地面高程（米）'}
     meta = OperatorMetadata(
         name=func.__name__,
@@ -426,10 +439,10 @@ def _register(func, title, overview):
         ],
         output_ports=[
             OutputPort(
-                name='result', type='geodataframe', description='原序建筑及屋面参数，未通过者保留原模型'
+                name='result', type='geodataframe', description=result
             ),
             OutputPort(
-                name='review', type='geodataframe', description='保留原模型的建筑与复核原因', is_default=False
+                name='review', type='geodataframe', description=review, is_default=False
             ),
         ],
         notes=['同网格、北向、单波段正方形像元，分辨率 0.25 至 1 米。使用前核实垂直基准和单位。'],
