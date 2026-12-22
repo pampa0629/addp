@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import secrets
 import subprocess
-from threading import Barrier
+from threading import Barrier, Event
 import tempfile
 import time
 
@@ -166,10 +166,10 @@ class Fixture(trino.Probe):
             raise RuntimeError("stop the worker before maintenance")
         return self.source(statement, user="root", password=self.maintainer)
 
-    def start_source(self, *, snapshot=None, seed=None):
+    def start_source(self, *, snapshot=None, seed=None, compact=False):
         certificates(self.directory, self.project)
         limited = snapshot or seed
-        memory = "4608m" if seed else ("3200m" if limited else "6g")
+        memory = "2304m" if compact else ("4608m" if seed else ("3200m" if limited else "6g"))
         run("run", "-d", "--pull=never", "--name", self.project,
             "-v", f"{self.directory}/ca.p12:/tls/ca.p12:ro", "-v", f"{self.directory}/ca.crt:/tls/ca.crt:ro",
             "-v", f"{self.directory}/server.p12:/tls/server.p12:ro", "--label", self.owner,
@@ -237,14 +237,15 @@ class Fixture(trino.Probe):
         assert ids and all(item.isdigit() for item in ids) and len(set(ids)) == len(ids)
         return fe, cluster, ",".join(ids)
 
-    def start_worker(self, approval, *, additional=(), timings=False):
+    def start_worker(self, approval, *, additional=(), timings=False, compact=False):
+        memory = "3g" if compact else "4g"
         options = ["-e", "WIDE_TIMINGS=1"] if timings else []
         for index, (source, (fe, cluster, partitions)) in enumerate([(self, approval), *additional]):
             options.extend(["-e", f"FIXTURE_{index}={source.project}|{fe}|{cluster}|{partitions}",
                             "-v", f"{source.directory}/ca-trust.p12:/tmp/trust{index}.p12:ro"])
         options.extend(["-e", f"HOLD_HOST={self.project}"])
         run("run", "-d", "--pull=never", "--network", self.project, "--name", self.worker, "--label", self.owner,
-            "--cpus=3", "--memory=4g", "--memory-swap=4g", *options, "-v", f"{self.directory}/worker.jar:/usr/lib/trino/plugin/mysql/{JAR}:ro",
+            "--cpus=3", f"--memory={memory}", f"--memory-swap={memory}", *options, "-v", f"{self.directory}/worker.jar:/usr/lib/trino/plugin/mysql/{JAR}:ro",
             "-v", f"{self.directory}/catalog:/etc/trino/catalog:ro", trino.TRINO)
         for source, _ in additional:
             run("network", "connect", source.project, self.worker)
@@ -380,6 +381,18 @@ def scan(worker, catalog, version, label):
     return result
 
 
+def add_catalog(worker, candidate):
+    catalog = worker.directory / "catalog"
+    settings = (candidate.directory / "catalog/dor.properties").read_text()
+    (catalog / "updated.properties").write_text(settings.replace("trust0.p12", "trust1.p12"))
+
+
+def publish_catalog(route, name):
+    pending = route.with_suffix(".next")
+    pending.write_text(name)
+    pending.replace(route)
+
+
 def snapshots(worker, candidate):
     for version, fixture in enumerate((worker, candidate), 1):
         start = time.monotonic()
@@ -388,16 +401,12 @@ def snapshots(worker, candidate):
         print("sealed", version, round(time.monotonic() - start, 2), "s", flush=True)
     old, new = worker.approval(), candidate.approval()
     assert old[:2] != new[:2] and len(old[2].split(",")) == 1 and len(new[2].split(",")) == PARTS
-    catalog = worker.directory / "catalog"
-    settings = (candidate.directory / "catalog/dor.properties").read_text()
-    (catalog / "updated.properties").write_text(settings.replace("trust0.p12", "trust1.p12"))
+    add_catalog(worker, candidate)
     # A single local publisher. Resolve once per request, never once per partition.
     route = worker.directory / "active"
 
     def publish(name):
-        pending = route.with_suffix(".next")
-        pending.write_text(name)
-        pending.replace(route)
+        publish_catalog(route, name)
 
     def read(version, label):
         return scan(worker, route.read_text(), version, label)
@@ -779,12 +788,134 @@ def wide(fixture):
     wide_run(fixture)
 
 
+LIVE_ROWS = 512
+
+
+def live_table(sql):
+    sql("""CREATE TABLE business.customers (id BIGINT NOT NULL, rev BIGINT NOT NULL, marker BIGINT NOT NULL)
+           UNIQUE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 2
+           PROPERTIES("replication_num"="1","storage_medium"="HDD","enable_unique_key_merge_on_write"="true")""")
+
+
+def live(source, old, new):
+    # One writer replaces every row in one statement. The marker range shifts
+    # with each generation so that both the previous and new contents are checked.
+    for fixture in (source, old, new):
+        fixture.start_source(seed=live_table, compact=True)
+        print("ready", fixture.project, cgroup(fixture.project), flush=True)
+
+    def write():
+        version = 0
+        while not stopped.is_set():
+            version += 1
+            source.maintenance(f"""INSERT INTO business.customers SELECT number, {version},
+                            number + {version} * {LIVE_ROWS} FROM numbers("number"="{LIVE_ROWS}")""")
+            commits.append(version)
+            stopped.wait(0.3)
+
+    def advance(previous):
+        if writer.done():
+            writer.result()
+        return len(commits) > previous
+
+    def capture(where=""):
+        return [tuple(map(int, row.split("\t"))) for row in
+                source.source(f"SELECT id,rev,marker FROM business.customers {where} ORDER BY id").splitlines()]
+
+    def valid(rows):
+        if len(rows) != LIVE_ROWS:
+            return False
+        version = rows[0][1]
+        return version > 0 and all(row == (i, version, i + version * LIVE_ROWS) for i, row in enumerate(rows))
+
+    def build(target, rows):
+        if not valid(rows):
+            return None
+        for start in range(0, LIVE_ROWS, 128):
+            values = ",".join(f"({i},{v},{m})" for i, v, m in rows[start:start + 128])
+            target.maintenance("INSERT INTO business.customers VALUES " + values)
+        actual = [tuple(map(int, row.split("\t"))) for row in
+                  target.source("SELECT id,rev,marker FROM business.customers ORDER BY id").splitlines()]
+        assert actual == rows
+        target.seal()
+        return rows[0][1]
+
+    def read(version, label, catalog=None):
+        name = catalog or route.read_text()
+        qid, rows = old.query(f"SELECT id,rev,marker FROM {name}.business.customers ORDER BY id")
+        assert valid([tuple(row) for row in rows]) and rows[0][1] == version
+        print(label, qid, name, version, "writer", len(commits), flush=True)
+
+    def exercise():
+        source.wait(lambda: advance(0), "first commit", 40)
+        start = len(commits)
+        before = build(old, capture())
+        assert before
+        publish("dor")
+        source.wait(lambda: advance(start), "write during old build", 30)
+        # Negative control. Read the two halves across a committed change.
+        first = capture(f"WHERE id < {LIVE_ROWS // 2}")
+        source.wait(lambda: advance(first[0][1]), "next generation", 30)
+        second = capture(f"WHERE id >= {LIVE_ROWS // 2}")
+        assert first[0][1] < second[0][1]
+        assert build(new, first + second) is None and build(new, first) is None
+        assert new.source("SELECT count(*) FROM business.customers") == "0" and route.read_text() == "dor"
+        print("mixed and partial copies rejected", first[0][1], second[0][1], flush=True)
+        start = len(commits)
+        after = build(new, capture())
+        assert after > before
+        assert advance(start), "no source progress while rebuilding"
+        print("sealed", before, after, "writer", len(commits), flush=True)
+        old_id, new_id = old.approval(), new.approval()
+        assert old_id[:2] != new_id[:2]
+        add_catalog(old, new)
+        old.start_worker(old_id, additional=[(new, new_id)], compact=True)
+        read(before, "old")
+        read(after, "preflight", "updated")
+        start = len(commits)
+
+        def switch():
+            publish("updated")
+            read(after, "switched")
+
+        old.paused(switch, read=lambda: read(before, "old_in_flight"))
+        read(after, "new")
+        assert advance(start)
+        start = len(commits)
+        run("kill", new.project)
+        assert run("wait", new.project) == "137"
+        qid, failed = old.query(f"SELECT id FROM {route.read_text()}.business.customers LIMIT 1", "JDBC_ERROR")
+        assert not failed
+        print("failed closed", qid, flush=True)
+        publish("dor")
+        read(before, "rollback")
+        assert advance(start)
+        print("source commits", len(commits), flush=True)
+
+    route = old.directory / "active"
+
+    def publish(name):
+        publish_catalog(route, name)
+
+    stopped = Event()
+    commits = []
+    with ThreadPoolExecutor(1) as pool:
+        writer = pool.submit(write)
+        try:
+            exercise()
+        finally:
+            stopped.set()
+            writer.result()
+            old.stop_worker()
+
+
 def main():
     if not __debug__:
         raise RuntimeError("assertions required")
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--snapshots", action="store_true")
+    modes.add_argument("--live", action="store_true")
     modes.add_argument("--wide", action="store_true")
     modes.add_argument("--scale", action="store_true")
     args = parser.parse_args()
@@ -795,7 +926,10 @@ def main():
             scale(path)
             return
         with managed(path) as fixture:
-            if args.wide:
+            if args.live:
+                with managed(path / "writer") as source, managed(path / "candidate") as candidate:
+                    live(source, fixture, candidate)
+            elif args.wide:
                 wide(fixture)
             elif args.snapshots:
                 with managed(path / "candidate") as candidate:
