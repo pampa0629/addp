@@ -41,7 +41,13 @@ func additionalConversionDiscovery(t *testing.T, engineType, operator string) *O
 	}
 	discovery.listWorkflowOperators = func(context.Context, *commonModels.Engine) ([]commonModels.OperatorDescriptor, error) {
 		parameters := []commonModels.ParameterDescriptor{{Name: "access_plan", Type: "object", Required: true}}
-		if operator == "scene_compose" {
+		if operator == "terrain_model" {
+			parameters = append(parameters, commonModels.ParameterDescriptor{Name: "dtm_access_plan", Type: "object", Required: true})
+		} else if operator == "building_ground" || operator == "tree_ground" || operator == "road_drape" {
+			parameters = append(parameters, commonModels.ParameterDescriptor{Name: "terrain_access_plan", Type: "object", Required: true})
+		} else if operator == "building_roof_reconstruct" {
+			parameters = append(parameters, commonModels.ParameterDescriptor{Name: "roof_access_plan", Type: "object", Required: true})
+		} else if operator == "scene_compose" {
 			parameters = append(parameters, commonModels.ParameterDescriptor{Name: "layer_access_plan", Type: "object", Required: true})
 		} else if operator == "building_texture" {
 			parameters = append(parameters, commonModels.ParameterDescriptor{Name: "image_access_plan", Type: "object", Required: true})
@@ -226,7 +232,10 @@ func TestConversionOptionLocalizationDoesNotMutateRegistry(t *testing.T) {
 		{"model3d_workflow", "vehicle_model", "vehicle_style", "示意车型", "Illustrative vehicle style"},
 		{"model3d_workflow", "building_facade", "facade_style", "示意立面样式", "Illustrative facade style"},
 		{"model3d_workflow", "building_facade", "bay_width_m", "参考开间宽度（米）", "Reference bay width (m)"},
+		{"model3d_workflow", "terrain_model", "dtm_resource", "地面高程（DTM）", "Ground elevation (DTM)"},
+		{"model3d_workflow", "building_ground", "terrain_resource", "地形模型", "Terrain model"},
 		{"model3d_workflow", "scene_compose", "layer_resource", "待合成图层", "Layer to add"},
+		{"model3d_workflow", "building_roof_reconstruct", "roof_resource", "屋面重建数据", "Roof reconstruction data"},
 		{"model3d_workflow", "building_texture", "image_resource", "屋顶影像", "Roof imagery"},
 		{"model3d_workflow", "building_extrude", "height_field", "高度字段", "Height field"},
 		{"model3d_workflow", "building_extrude", "facade_style_field", "立面样式字段", "Facade style field"},
@@ -386,6 +395,11 @@ func (g *textureReadGate) BeginCatalogPath(_ context.Context, _ uint, _ plugin.E
 }
 
 func TestModelBindsAndAuthorizesBothActualInputs(t *testing.T) {
+	t.Run("terrain_model", func(t *testing.T) { testModelInputs(t, "terrain_model", "dtm", "tif", "glb") })
+	for _, op := range []string{"building_ground", "tree_ground", "road_drape"} {
+		t.Run(op, func(t *testing.T) { testModelInputs(t, op, "terrain", "glb", "tif") })
+	}
+	t.Run("building_roof_reconstruct", func(t *testing.T) { testModelInputs(t, "building_roof_reconstruct", "roof", "geojson", "tif") })
 	t.Run("building_texture", func(t *testing.T) { testModelInputs(t, "building_texture", "image", "tif", "glb") })
 	t.Run("scene_compose", func(t *testing.T) { testModelInputs(t, "scene_compose", "layer", "glb", "tif") })
 }

@@ -422,3 +422,163 @@ def test_aerial_rejects_unreferenced_or_non_rgb_rasters(buildings):
         with pytest.raises(ValueError):
             invoke_operator("aerial_model", {"access_plan": file_plan(src, model, "tiff", "glb")})
         assert not model.exists()
+
+
+def roof_inputs(buildings, kind):
+    path, model, _ = buildings
+    data = json.loads(path.read_text())
+    data["features"][0]["geometry"] = {"type": "Polygon", "coordinates": [square(500000, 2500000, 10)]}
+    if kind in ("tiers", "wings"):
+        def strip(x0, x1):
+            return [[500000+x, 2500000+y] for x, y in [(x0, 0), (x1, 0), (x1, 10), (x0, 10)]]
+
+        left, right = strip(0, 4), strip(6, 10)
+        data["features"][0]["properties"].update(parts_reason=kind, roof_reason="review_only")
+        if kind == "wings":
+            data["features"][0]["geometry"] = {
+                "type": "MultiPolygon", "coordinates": [[left + left[:1]], [right + right[:1]]]
+            }
+    path.write_text(json.dumps(data))
+    source, texture = texture_inputs(buildings)
+    invoke_operator("building_texture", texture)
+    facade = model.with_name("facade.glb")
+    invoke_operator("building_facade", {"access_plan": file_plan(source, facade, "glb", "glb")})
+    spec = dict(epsg=32650, ground=22)
+    if kind == "tiers":
+        spec.update(surfaces=[[12, left], [7, strip(4, 6)], [15, right]])
+    elif kind == "wings":
+        spec.update(surfaces=[[12, left], [12, right]])
+    elif kind == "levels":
+        spec.update(main=10, parts=[
+            [7, square(500000.8, 2500002, 3)[:-1]], [14, square(500005, 2500005, 3)[:-1]],
+        ])
+    else:
+        spec.update(axis=[1, 0], slope=0, sections=[[0, 8], [.5, 11], [1, 8]])
+    data["features"][0]["properties"].update(roof_row=0, roof_kind=kind, roof_spec="v1:" + json.dumps(spec))
+    data["features"][1]["properties"].update(roof_row=1, roof_kind="keep", roof_spec="")
+    path.write_text(json.dumps(data))
+    target = model.with_name("rebuilt.glb")
+    other = file_plan(path, target, "geojson", "glb")
+    del other["target"]
+    return facade, target, {"access_plan": file_plan(facade, target, "glb", "glb"), "roof_access_plan": other}
+
+
+@pytest.mark.parametrize("kind,heights", [("gable", {8, 11}), ("levels", {7, 10, 14}),
+                                        ("tiers", {7, 12, 15}), ("wings", {12})])
+def test_roof_reconstruction_closes_mesh_preserves_atlas_and_review(buildings, kind, heights):
+    facade, target, params = roof_inputs(buildings, kind)
+    initial, source = read_glb(facade)
+    facts = invoke_operator("building_roof_reconstruct", params)["conversion"]
+    assert facts["reconstructed_count"] == 1 and facts["roof_reconstruction"] == {kind: 1, "keep": 1}
+    doc, chunks = read_glb(target)
+    assert facts["closed_mesh_count"] == 1
+    review = kind in ("tiers", "wings")
+    assert facts["review_rows"] == ([0] if review else [])
+    assert doc["nodes"][0]["extras"].get("review_only", False) is review
+    assert doc["nodes"][1] == initial["nodes"][1]
+    assert doc["meshes"] == initial["meshes"]
+    assert doc["nodes"][0]["extras"]["height_m"] == max(heights)
+    assert doc["materials"] == initial["materials"]
+    assert chunks[1][1].startswith(source[1][1])
+    for image in doc["images"]:
+        i = image["bufferView"]
+        assert doc["bufferViews"][i] == initial["bufferViews"][i]
+
+    def read(index, dtype, cols):
+        ac = doc["accessors"][index]
+        start = doc["bufferViews"][ac["bufferView"]]["byteOffset"] + ac.get("byteOffset", 0)
+        return np.frombuffer(chunks[1][1], dtype, ac["count"] * cols, start).reshape(-1, cols)
+
+    floor, roof, wall = doc["meshes"][0]["primitives"]
+    positions = read(roof["attributes"]["POSITION"], "<f4", 3)
+    uv = read(roof["attributes"]["TEXCOORD_0"], "<f4", 2)
+    np.testing.assert_allclose(uv * [40, 32], positions[:, [0, 2]] + [20.5, 15], atol=1e-5)
+    top = positions[read(roof["indices"], "<u4", 1).ravel()]
+    assert set(top[:, 1]) == heights
+    if kind == "levels":
+        assert top[top[:, 1] == 7, 0].min() == positions[:, 0].min()
+    bottom = positions[read(floor["indices"], "<u4", 1).ravel()]
+    walls = read(wall["attributes"]["POSITION"], "<f4", 3)
+    if kind == "tiers":
+        # The two inner step walls get textured above the connector.
+        faces = walls.reshape(-1, 3, 3)
+        for x, expected_height in [(-6.5, 12), (-4.5, 15)]:
+            inner = faces[np.isclose(faces[:, :, 0], x).all(axis=1)]
+            assert len(inner) == (2 if x == -6.5 else 4)
+            assert inner[:, :, 1].min() == 7 and inner[:, :, 1].max() == expected_height
+    if kind == "wings":
+        assert np.all((top[:, 0] <= -6.5) | (top[:, 0] >= -4.5))
+    triangles = np.concatenate([top, bottom, walls]).reshape(-1, 3, 3)
+    edges = Counter((tuple(a), tuple(b)) for tri in triangles for a, b in zip(tri, np.roll(tri, 1, axis=0)))
+    assert all(a != b and edges[b, a] == n == 1 for (a, b), n in edges.items())
+    with pytest.raises(WorkflowTargetExistsError):
+        invoke_operator("building_roof_reconstruct", params)
+
+
+@pytest.mark.parametrize("bad", ["order", "footprint", "projection", "nan", "overlap", "untyped", "readonly"])
+def test_roof_reconstruction_rejects_mismatch_before_publication(buildings, bad):
+    from addp_common.workflow_access import WorkflowAccessError
+    _, target, params = roof_inputs(buildings, "levels")
+    path = buildings[0]
+    data = json.loads(path.read_text())
+    props = data["features"][0]["properties"]
+    spec = json.loads(props["roof_spec"][3:])
+    if bad == "order":
+        props["roof_row"] = 1
+    elif bad == "footprint":
+        data["features"][0]["geometry"]["coordinates"] = [square(500000, 2500000, 9)]
+    elif bad == "projection":
+        spec["epsg"] = 32651
+    elif bad == "nan":
+        spec["main"] = float("nan")
+    elif bad == "overlap":
+        spec["parts"].append(spec["parts"][0])
+    elif bad == "untyped":
+        params["roof_access_plan"]["source"]["format"] = "glb"
+    else:
+        params["roof_access_plan"]["target"] = params["access_plan"]["target"]
+    props["roof_spec"] = "v1:" + json.dumps(spec)
+    path.write_text(json.dumps(data))
+    error = {"readonly": WorkflowAccessError, "untyped": ConverterError}.get(bad, ValueError)
+    with pytest.raises(error):
+        invoke_operator("building_roof_reconstruct", params)
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("bad", ["missing", "reason", "gap", "overlap", "outside", "height", "connected",
+                                 "crossed", "non_numeric", "too_many", "unequal_wings"])
+def test_roof_rejects_ambiguous_review_surfaces(buildings, bad):
+    _, target, params = roof_inputs(buildings, "wings" if bad == "unequal_wings" else "tiers")
+    path = buildings[0]
+    data = json.loads(path.read_text())
+    props = data["features"][0]["properties"]
+    spec = json.loads(props["roof_spec"][3:])
+    parts = spec["surfaces"]
+    if bad == "missing":
+        del props["roof_reason"]
+    elif bad == "reason":
+        props["parts_reason"] = "no_pair"
+    elif bad == "gap":
+        parts[1][1][0][0] += .1
+    elif bad == "overlap":
+        parts[1][1][0][0] -= .1
+    elif bad == "outside":
+        parts[0][1][0][0] -= .1
+    elif bad == "height":
+        parts[0][0] = float("nan")
+    elif bad == "connected":
+        parts[0][0] = 5
+    elif bad == "crossed":
+        ring = parts[0][1]
+        ring[0], ring[1] = ring[1], ring[0]
+    elif bad == "non_numeric":
+        parts[0][1][0][0] = True
+    elif bad == "too_many":
+        parts[0][1] *= 65
+    else:
+        parts[0][0] += 1
+    props["roof_spec"] = "v1:" + json.dumps(spec)
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError):
+        invoke_operator("building_roof_reconstruct", params)
+    assert not target.exists()
