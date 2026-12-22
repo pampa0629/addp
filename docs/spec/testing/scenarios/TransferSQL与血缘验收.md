@@ -28,7 +28,9 @@ Console 选源，固定 SQL 用基础构造器投影及两参数过滤，写 PG 
 
 ### RustFS 单对象导入
 
-准备者 deep 扫 `addp-demo/tables/订单.parquet`、签精确读 Grant，独立检查者走正式只读预检。普通 User 手动一次 bounded snapshot，核 PG 新表及 Manager 预览 9 列／20 行／金额 33,880.00，物理日期为 `DATE`。核同 execution 初始读 Grant、旁观拒绝和源／目标撤权后拒绝。
+准备者深扫 `addp-demo/tables/订单.parquet`。先只签 `tables` 直属前缀读取，新增 CSV、Parquet 及 `tables-other` 同名文件，验证原件和直属新增可读、兄弟前缀拒读。撤销后复验原定位拒读。随后只签 45 秒整引擎读取，签发后在新桶 `addp-later` 写入同键不同内容的 CSV 并单独扫描。普通用户经 Manager 读取两桶五项，逐项核原件字节及新增 GetObject。等自然到期，核过期历史无撤销，原定位全部 403，拒读期间 GetObject 不增加。记录在 `rustfs-node-read.json`。
+
+准备者再对原订单签精确读 Grant，独立检查者走正式只读预检。普通 User 手动一次 bounded snapshot，核 PG 新表及 Manager 预览 9 列／20 行／金额 33,880.00，物理日期为 `DATE`。核同 execution 初始读 Grant、旁观拒绝和源／目标撤权后拒绝。
 
 断言与撤权核齐即写 `rustfs-orders.json`（`addp.transfer-rustfs-orders/v1`），绑源码／Run／身份、扫描／任务／执行／Grant 及数据摘要／结果。后续失败仍上传，设施清理看作业汇总。
 

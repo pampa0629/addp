@@ -33,22 +33,46 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
         csv = 'addp-demo/tables/node-future.csv'
         parquet = 'addp-demo/tables/node-future.parquet'
         sibling = 'addp-demo/tables-other/node-future.parquet'
-        ids = {csv: 4, parquet: 5, ONLINE.RUSTFS_ORDERS_SOURCE: 6, sibling: 7}
-        for case in ('pass', 'no source event', 'extra denied GET', 'sibling GET', 'unknown issue', 'wrong bytes'):
+        future = 'addp-later/tables/node-future.csv'
+        ids = {csv: 4, parquet: 5, ONLINE.RUSTFS_ORDERS_SOURCE: 6, sibling: 7, future: 8}
+        for case in ('pass', 'no source event', 'extra denied GET', 'sibling GET', 'unknown issue', 'wrong bytes',
+                     'wrong bucket bytes', 'expired GET', 'withdrawn', 'unknown root', 'wrong root', 'active', 'stale scan'):
             with self.subTest(case=case):
                 issuer, client = Mock(), Mock()
                 revoked, source_reads = False, 0
-                denied = []
-                def issue(method, url, statuses, body):
+                denied, seeds, issued = [], [], []
+                elapsed = False
+
+                def elapse(seconds):
+                    nonlocal elapsed
+                    self.assertTrue(0 < seconds <= 45.2)
+                    elapsed = True
+
+                def issue(method, url, statuses, body=None):
                     nonlocal revoked
+                    if '/history?' in url:
+                        self.assertTrue(elapsed)
+                        self.assertIn('state=expired', url)
+                        if case == 'active':
+                            return SimpleNamespace(payload=dict(data=[], total=0))
+                        history = dict(issued[-1], revocation={} if case == 'withdrawn' else None)
+                        return SimpleNamespace(payload=dict(data=[history], total=1))
                     if url.endswith('/revoke'):
+                        self.assertTrue(url.endswith('/' + issued[-1]['request_id'] + '/revoke'))
                         revoked = True
-                        return SimpleNamespace(payload={})
-                    self.assertEqual(body['catalog_path']['segments'], target['segments'][:-1])
-                    self.assertFalse(body['node_recursive'])
-                    if case == 'unknown issue':
+                        return SimpleNamespace(status=200, payload={})
+                    is_root = bool(issued)
+                    self.assertEqual(revoked, is_root)
+                    revoked = False
+                    self.assertEqual(body['catalog_path']['segments'], target['segments'][:1 if is_root else -1])
+                    self.assertIs(body['node_recursive'], is_root)
+                    self.assertEqual(body['expiry_mode'], 'at_time' if is_root else 'until_revoked')
+                    issued.append(dict(body, operator_principal_id='21', engine_id='17', approval_mode='independent'))
+                    if case == ('unknown root' if is_root else 'unknown issue'):
                         raise ONLINE.SuiteError('unknown issue outcome')
-                    return SimpleNamespace(payload=dict(body, operator_principal_id='21', engine_id='17'))
+                    if case == 'wrong root' and is_root:
+                        return SimpleNamespace(payload=dict(issued[-1], node_recursive=False))
+                    return SimpleNamespace(payload=issued[-1])
                 issuer.request.side_effect = issue
                 def consume(method, url, statuses, *args, **kwargs):
                     nonlocal source_reads
@@ -59,36 +83,51 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
                     path = query['storage_ref'][0]
                     self.assertEqual(ONLINE.urllib.parse.unquote(query['locator'][0]),
                                      f'addp://engine/17/path/{path}?type=object&item_id={ids[path]}')
-                    if revoked or path == sibling:
+                    if revoked or elapsed or (path == sibling and len(issued) == 1):
                         self.assertEqual(statuses, (403,))
                         denied.append(path)
-                        if (case == 'extra denied GET' and revoked) or (case == 'sibling GET' and path == sibling):
+                        if ((case == 'extra denied GET' and revoked) or (case == 'sibling GET' and path == sibling)
+                                or (case == 'expired GET' and elapsed and path == future)):
                             source_reads += 1
                         return SimpleNamespace(payload={'error':'denied'})
                     self.assertEqual(statuses, (200,))
                     if case != 'no source event' or path != parquet:
                         source_reads += 1
                     data = b'id,name\n37,node-future\n' if path == csv else parquet_bytes
+                    if path == future:
+                        data = b'wrong' if case == 'wrong bucket bytes' else b'id,name\n38,root-future\n'
                     return SimpleNamespace(payload=b'wrong' if case == 'wrong bytes' and path == parquet else data)
                 client.request.side_effect = consume
                 def physical(command, **kwargs):
+                    if command[-1].endswith('-seed'):
+                        self.assertFalse(revoked)
+                        self.assertEqual(len(issued), len(seeds)+1)
+                        seeds.append(command[-1])
                     return SimpleNamespace(returncode=0, stdout=str(source_reads) if command[-1]=='rustfs-node-gets' else '')
                 with patch.object(ONLINE.subprocess, 'run', side_effect=physical), \
-                     patch.object(ONLINE, 'wait_for_scan', return_value='scan') as scan, \
+                     patch.object(ONLINE.time, 'sleep', side_effect=elapse), \
+                     patch.object(ONLINE, 'wait_for_scan', side_effect=['scan', 'scan' if case == 'stale scan' else 'later']) as scan, \
                      patch.object(ONLINE, 'find_item', side_effect=lambda c,e,p,k: {'id':ids[p]}), \
                      patch.object(ONLINE, 'read_scanned_fixture_item', return_value={'id':ids[sibling]}) as outside:
                     if case == 'pass':
                         result = ONLINE.verify_rustfs_node_read(client,issuer,repo,2,17,target,'21','33',30)
                         self.assertEqual((result['allowed_source_gets'],result['denied_source_gets']), (1,0))
                         self.assertEqual(set(result['reads']), {csv, parquet, ONLINE.RUSTFS_ORDERS_SOURCE})
-                        self.assertCountEqual(denied, ids)
+                        self.assertEqual(seeds, ['rustfs-node-seed','rustfs-root-seed'])
+                        self.assertCountEqual(denied, list(ids) + [sibling, csv, parquet, ONLINE.RUSTFS_ORDERS_SOURCE])
+                        self.assertEqual(set(result['after_revocation']), set(result['reads']))
+                        self.assertEqual(set(result['engine_read']['reads']), set(ids))
+                        self.assertEqual(set(result['engine_read']['after_expiry']), set(ids))
+                        self.assertTrue(result['engine_read']['expired_without_revocation'])
+                        self.assertEqual(scan.call_args_list[1].kwargs['targets'], [f'addp://engine/17/path/{future}?type=object'])
                         outside.assert_called_once_with(2,17,'scan',sibling)
-                        self.assertEqual(scan.call_args.kwargs['targets'],
+                        self.assertEqual(scan.call_args_list[0].kwargs['targets'],
                                          [f'addp://engine/17/path/{p}?type=object' for p in (csv,parquet,sibling)])
                     else:
                         with self.assertRaises(ONLINE.SuiteError):
                             ONLINE.verify_rustfs_node_read(client,issuer,repo,2,17,target,'21','33',30)
-                self.assertEqual(sum(c.args[1].endswith('/revoke') for c in issuer.request.call_args_list),1)
+                self.assertEqual(sum(c.args[1].endswith('/revoke') for c in issuer.request.call_args_list),
+                                 len(issued) - int(case in ('pass','expired GET')))
 
     def test_rustfs_order_source_uses_system_boundary_and_meta_format_separately(self):
         target = {"version": "catalog.path/v1", "engine_id": 3, "segments": [

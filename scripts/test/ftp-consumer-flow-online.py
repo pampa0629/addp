@@ -1937,6 +1937,28 @@ def verify_ftp_table_grants(client, tenant, engine, timeout):
     report['root'] = dict(scope=root)
     csv, = [sample for sample in report['samples'] if sample['format'] == 'csv']
     data = fixture / 'data'
+
+    def seed_json(path, indent=None):
+        path.parent.mkdir(mode=0o755, exist_ok=True)
+        path.parent.chmod(0o755)
+        content = (json.dumps(SEED.ROWS, ensure_ascii=False, indent=indent) + '\n').encode()
+        path.write_bytes(content)
+        path.chmod(0o644)
+        return dict(full_name=str(path.relative_to(data)), format='json', size=len(content),
+                    sha256=hashlib.sha256(content).hexdigest())
+
+    def scan_new(directory, targets):
+        scan = scan_scope(client, engine, [str(directory.relative_to(data))], 'deep', timeout)
+        items = client.request('GET', f'/api/v1/meta/engines/{engine}/items', (200,)).payload
+        for sample in targets:
+            name = sample['full_name']
+            item, = [row for row in items if row['full_name'] == name]
+            validate_item(item, sample)
+            require(item.get('fingerprint') == hashlib.sha256(f"{engine}:{name}".encode()).hexdigest()
+                    and type(item.get('id')) is int and item['id'] > 0, 'FTP future file identity mismatch')
+            sample.update(scan=scan, item_id=item['id'], locator=file_locator(engine, item))
+        return scan
+
     try:
         metadata = nodes.node_grant(root, action='metadata_read', recursive=True, seconds=None)
         report['root']['metadata_id'] = metadata['request_id']
@@ -1952,23 +1974,15 @@ def verify_ftp_table_grants(client, tenant, engine, timeout):
         check('root_read', True)
         with tempfile.TemporaryDirectory(dir=data, prefix='engine-') as directory:
             parent = Path(directory)
-            parent.chmod(0o755)
-            path = parent / '新增 %.json'
-            content = (json.dumps(SEED.ROWS, ensure_ascii=False) + '\n').encode()
-            path.write_bytes(content)
-            path.chmod(0o644)
-            future = dict(full_name=str(path.relative_to(data)), format='json', size=len(content),
-                          sha256=hashlib.sha256(content).hexdigest())
-            future['scan'] = scan_scope(client, engine, [parent.name], 'deep', timeout)
-            items = client.request('GET', f'/api/v1/meta/engines/{engine}/items', (200,)).payload
-            item, = [row for row in items if row['full_name'] == future['full_name']]
-            validate_item(item, future)
-            require(item.get('fingerprint') == hashlib.sha256(f"{engine}:{future['full_name']}".encode()).hexdigest()
-                    and type(item.get('id')) is int and item['id'] > 0, 'FTP future file identity mismatch')
-            future.update(item_id=item['id'], locator=file_locator(engine, item))
+            future = seed_json(parent / '新增 %.json')
+            direct = seed_json(parent / 'tables/orders.json', 1)
+            sibling = seed_json(parent / 'tables-other/orders.json', 2)
+            added = [future, direct, sibling]
+            scan = scan_new(parent, added)
+            require(scan != report['scan'], 'FTP new directory reused initial scan')
             report['future'] = future
-            check('root_read', True, [future])
-            targets = report['samples'] + [future]
+            check('root_read', True, added)
+            targets = report['samples'] + added
             nodes.revoke(read['request_id'])
             check('root_revoked', False, [s for s in targets if s is not csv])
             check('root_revoked', True, [csv])
@@ -1980,6 +1994,27 @@ def verify_ftp_table_grants(client, tenant, engine, timeout):
             check('root_timed', True, targets)
             wait_expired(timed)
             check('root_expired', False, targets)
+
+            # No other Grant remains. Reuse the sibling locator proven readable above.
+            directory_scope = file_target(engine, direct['full_name'], 'ftp')
+            directory_scope['segments'].pop()
+            recursive = nodes.node_grant(directory_scope, action='read', recursive=True, seconds=None)
+            nested = seed_json(parent / 'tables/sub/orders.json', 3)
+            nested_scan = scan_new(parent / 'tables', [nested])
+            require(nested_scan not in (report['scan'], scan) and len({s['item_id'] for s in added + [nested]}) == 4,
+                    'FTP nested sample requires an independent scan and identity')
+            check('recursive', True, [direct, nested])
+            check('recursive', False, [sibling])
+            nodes.revoke(recursive['request_id'])
+            check('recursive_revoked', False, [direct, nested, sibling])
+
+            shallow = nodes.node_grant(directory_scope, action='read', recursive=False, seconds=None)
+            check('direct', True, [direct])
+            check('direct', False, [nested, sibling])
+            nodes.revoke(shallow['request_id'])
+            check('direct_revoked', False, [direct, nested, sibling])
+            report['directory_boundary'] = dict(scope=directory_scope, recursive_id=recursive['request_id'],
+                                                direct_id=shallow['request_id'], direct=direct, nested=nested, sibling=sibling)
         require(not parent.exists(), 'FTP future fixture was not removed')
         report['cleanup'].update(root_expired_without_revocation=True, future_removed=True)
     finally:

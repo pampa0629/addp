@@ -412,7 +412,8 @@ class FTPConsumerTest(unittest.TestCase):
 
     def test_ftp_tables_recheck_original_locators_after_withdrawal_and_expiry(self):
         for fault in ('none', 'inventory failed', 'expired transfer', 'wrong bytes', 'never expired', 'leaked preview',
-                      'metadata rows', 'future bytes', 'future transferred', 'root still active'):
+                      'metadata rows', 'future bytes', 'future transferred', 'root still active',
+                      'nested transferred', 'sibling transferred', 'reused scan', 'duplicate identity'):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as root:
                 client = FakeClient()
                 data = Path(root) / 'data'
@@ -460,21 +461,31 @@ class FTPConsumerTest(unittest.TestCase):
                         self.assertFalse(grants)
                         exact.grant.assert_not_called()
                         return
-                    self.assertEqual(len(grants), 3)
-                    self.assertIn(grants[2]['request_id'], issuer.grants)
-                    path, = data.glob('engine-*/*.json')
-                    self.assertEqual(body, dict(expected, catalog_paths=[path.parent.name]))
-                    self.assertEqual(json.loads(path.read_bytes()), M.SEED.ROWS)
-                    name = str(path.relative_to(data))
-                    client.items.append(dict(client.items[1], id=999, full_name=name,
-                                             fingerprint=hashlib.sha256(f'17:{name}'.encode()).hexdigest()))
+                    parent, = data.glob('engine-*')
+                    nested = len(scans) == 2
+                    self.assertEqual(len(grants), 5 if nested else 3)
+                    self.assertIn(grants[-1]['request_id'], issuer.grants)
+                    scope = parent / 'tables' if nested else parent
+                    self.assertEqual(body, dict(expected, catalog_paths=[str(scope.relative_to(data))]))
+                    paths = [parent / name for name in ('新增 %.json', 'tables/orders.json', 'tables-other/orders.json')]
+                    if nested:
+                        paths.append(parent / 'tables/sub/orders.json')
+                    self.assertCountEqual(parent.rglob('*.json'), paths)
+                    for key, path in enumerate(paths, 999):
+                        if nested and key != 1002:
+                            continue
+                        self.assertEqual(json.loads(path.read_bytes()), M.SEED.ROWS)
+                        name = str(path.relative_to(data))
+                        item_id = 999 if nested and fault == 'duplicate identity' else key
+                        client.items.append(dict(client.items[1], id=item_id, full_name=name,
+                                                 fingerprint=hashlib.sha256(f'17:{name}'.encode()).hexdigest()))
 
                 def request(method, url, statuses, *a, **kw):
                     nonlocal transfers
                     if url == '/api/v1/meta/scan/run/manual':
                         self.assertEqual((method, statuses), ('POST', (201,)))
                         start_scan(*a)
-                        scans.append(str(M.uuid.uuid4()))
+                        scans.append(scans[-1] if fault == 'reused scan' and len(scans) == 2 else str(M.uuid.uuid4()))
                         return SimpleNamespace(payload=dict(execution_id=scans[-1]))
                     if url.startswith('/api/v1/meta/executions/'):
                         self.assertEqual((method, url), ('GET', '/api/v1/meta/executions/' + scans[-1]))
@@ -486,7 +497,9 @@ class FTPConsumerTest(unittest.TestCase):
                     future = 'item_id%3D999' in url
                     if statuses in ((404,), (403,)):
                         if ((fault == 'expired transfer' and len(expired) == 1 and len(grants) == 1)
-                                or (fault == 'future transferred' and future and len(grants) == 3)):
+                                or (fault == 'future transferred' and future and len(grants) == 3)
+                                or (fault == 'nested transferred' and 'item_id%3D1002' in url and len(grants) == 6)
+                                or (fault == 'sibling transferred' and 'item_id%3D1001' in url and len(grants) == 5)):
                             transfers += 1
                         return SimpleNamespace(payload={'data': {}} if fault == 'leaked preview' else {'error':'hidden'})
                     if '/preview?' in url and len(grants) == 2:
@@ -494,8 +507,9 @@ class FTPConsumerTest(unittest.TestCase):
                             mode='metadata_only', columns=[], rows=[{}] if fault == 'metadata rows' else [], total=None)))
                     if '/downloads/file?' in url:
                         transfers += 1
-                        if future:
-                            raw = next(data.glob('engine-*/*.json')).read_bytes()
+                        if 'engine-' in url:
+                            uri = parse_qs(urlsplit(url).query)['locator'][0]
+                            raw = (data / unquote(urlsplit(uri).path).split('/path/')[1]).read_bytes()
                             return SimpleNamespace(payload=raw[::-1] if fault == 'future bytes' else raw)
                     return original(method, url, statuses, *a, **kw)
 
@@ -513,18 +527,27 @@ class FTPConsumerTest(unittest.TestCase):
                         self.assertTrue(result['cleanup']['directory_expired_without_revocation'])
                         self.assertTrue(result['cleanup']['root_expired_without_revocation'])
                         self.assertEqual(exact.grant.call_count, 4)
-                        self.assertEqual(len(urls), 64)
-                        self.assertEqual(exact.observe.call_count, 32)
+                        self.assertEqual(len(urls), 104)
+                        self.assertEqual(exact.observe.call_count, 52)
                         for i in range(6):
                             self.assertEqual(len({u for u, _ in urls[i:24:6]}), 1)
                             self.assertEqual([s for _, s in urls[i:24:6]], [(200,), (403 if i%2 else 404,)]*2)
-                        self.assertEqual([row['action'] for row in grants], ['read','metadata_read','read','read'])
+                        self.assertEqual([row['action'] for row in grants], ['read','metadata_read','read','read','read','read'])
                         self.assertFalse(grants[0]['node_recursive'])
-                        for row in grants[1:]:
+                        for row in grants[1:4]:
                             self.assertTrue(row['node_recursive'])
                             self.assertEqual(row['catalog_path']['segments'], [dict(term='root', kind='root', name='')])
                         self.assertEqual(expired, [grants[0], grants[3]])
-                        self.assertEqual(scans, [result['scan'], result['future']['scan']])
+                        boundary = result['directory_boundary']
+                        self.assertEqual(scans, [result['scan'], result['future']['scan'], boundary['nested']['scan']])
+                        self.assertEqual([row['node_recursive'] for row in grants[4:]], [True, False])
+                        for row in grants[4:]:
+                            self.assertEqual(row['catalog_path'], boundary['scope'])
+                            self.assertEqual(row['catalog_path']['segments'][-1]['name'], 'tables')
+                        for key, expected in [('direct', [200,403,200,403]), ('nested', [200,403,403,403]),
+                                              ('sibling', [403,403,403,403])]:
+                            self.assertEqual([boundary[key][phase]['download'] for phase in
+                                              ('recursive','recursive_revoked','direct','direct_revoked')], expected)
                         for sample in result['samples'] + [result['future']]:
                             expected = [200, 200 if sample['format'] == 'csv' else 403, 200, 403]
                             self.assertEqual([sample[k]['download'] for k in

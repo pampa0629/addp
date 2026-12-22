@@ -1197,6 +1197,14 @@ def verify_rustfs_node_read(client, initializer, repository, tenant, engine, cur
                 or int(fixture("rustfs-node-gets")) != before):
             raise SuiteError("denied RustFS stream did not stop before GetObject")
 
+    def verify_read(path, url, expected):
+        before = int(fixture("rustfs-node-gets"))
+        data = client.request("GET", url, (200,), raw_response=True).payload
+        delta = int(fixture("rustfs-node-gets")) - before
+        if data != expected or delta <= 0:
+            raise SuiteError("RustFS source bytes or GetObject count differ for " + path)
+        return dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest(), source_gets=delta)
+
     issued = revoked = False
     try:
         receipt = initializer.request("POST", grants, (201,), body).payload
@@ -1216,27 +1224,75 @@ def verify_rustfs_node_read(client, initializer, repository, tenant, engine, cur
         for path, expected in ((csv, b"id,name\n37,node-future\n"), (parquet, parquet_bytes),
                                (RUSTFS_ORDERS_SOURCE, parquet_bytes)):
             urls[path] = stream_url(path, find_item(client, engine, path, "object"))
-            before = int(fixture("rustfs-node-gets"))
-            data = client.request("GET", urls[path], (200,), raw_response=True).payload
-            delta = int(fixture("rustfs-node-gets")) - before
-            if data != expected or delta <= 0:
-                raise SuiteError("RustFS source bytes or GetObject count differ for " + path)
-            reads[path] = dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest(), source_gets=delta)
-
+            reads[path] = verify_read(path, urls[path], expected)
         outside = read_scanned_fixture_item(tenant, engine, scan, sibling)
         verify_denied(stream_url(sibling, outside))
         initializer.request("POST", grants + "/" + grant_id + "/revoke", (200,), {"reason":"End prefix read"})
         revoked = True
         for url in urls.values():
             verify_denied(url)
-        return dict(engine_id=engine, principal_id=recipient, grant=grant_id, scope=scope, scan=scan,
-                    allowed_source_gets=reads[csv]["source_gets"], denied_source_gets=0, bytes=reads[csv]["bytes"],
-                    reads=reads, outside_scope=dict(path=sibling, status=403, source_gets=0),
-                    after_revocation={path: dict(status=403, source_gets=0) for path in urls})
     finally:
         if not revoked:
             initializer.request("POST", grants + "/" + grant_id + "/revoke", (200,) if issued else (200,404),
                                 {"reason":"Clean up disposable RustFS prefix Grant"})
+
+    future = "addp-later/tables/node-future.csv"
+    expires = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=45)
+    root = dict(body, request_id=str(uuid.uuid4()), catalog_path=dict(scope, segments=scope["segments"][:1]),
+                node_recursive=True, expiry_mode="at_time", expires_at=expires.isoformat(),
+                reason="Disposable RustFS read across buckets")
+    issued = expired = False
+
+    def check_root(row):
+        if (any(row.get(key) != root[key] for key in
+                ("request_id", "catalog_path", "action", "recipient_type", "recipient_id", "expiry_mode"))
+                or row.get("node_recursive") is not True or row.get("operator_principal_id") != actor
+                or row.get("engine_id") != str(engine) or row.get("approval_mode") != "independent"
+                or row.get("revocation") is not None or row.get("item_fingerprint") or row.get("boundary_hash")
+                or not row.get("expires_at") or datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00")) != expires):
+            raise SuiteError("RustFS engine rule changed its scope or lifetime")
+
+    try:
+        receipt = initializer.request("POST", grants, (201,), root).payload
+        issued = True
+        check_root(receipt)
+        fixture("rustfs-root-seed")
+        later = wait_for_scan(initializer, engine, time.monotonic() + timeout,
+                              targets=[f"addp://engine/{engine}/path/{future}?type=object"])
+        if later == scan:
+            raise SuiteError("RustFS new bucket requires a separate scan")
+        urls[sibling] = stream_url(sibling, outside)
+        urls[future] = stream_url(future, find_item(client, engine, future, "object"))
+        root_reads = {}
+        for path, url in urls.items():
+            expected = {csv: b"id,name\n37,node-future\n", future: b"id,name\n38,root-future\n"}.get(path, parquet_bytes)
+            root_reads[path] = verify_read(path, url, expected)
+        remaining = (expires - datetime.now(timezone.utc)).total_seconds()
+        if not 0 < remaining <= 45:
+            raise SuiteError("RustFS root reads missed the expiry window")
+        time.sleep(remaining + 0.2)
+        query = urllib.parse.urlencode(dict(recipient_type="user", recipient_id=recipient, state="expired", page_size=100))
+        history = initializer.request("GET", grants + "/history?" + query, (200,)).payload
+        if history.get("total") != 1 or len(history.get("data", [])) != 1:
+            raise SuiteError("expected exactly one expired RustFS Grant")
+        check_root(history["data"][0])
+        expired = True
+        for url in urls.values():
+            verify_denied(url)
+        engine_read = dict(request_id=root["request_id"], scope=root["catalog_path"], expires_at=root["expires_at"],
+                           scan=later, reads=root_reads, expired_without_revocation=True,
+                           after_expiry={path: dict(status=403, source_gets=0) for path in urls})
+    finally:
+        if not expired:
+            cleanup = initializer.request("POST", grants + "/" + root["request_id"] + "/revoke",
+                                          (200, 409) if issued else (200, 404, 409),
+                                          {"reason":"Clean up disposable RustFS engine Grant"})
+            if cleanup.status == 409 and cleanup.payload.get("error_code") != "engine_access_grant_expired":
+                raise SuiteError("unexpected RustFS Grant cleanup conflict")
+    return dict(engine_id=engine, principal_id=recipient, grant=grant_id, scope=scope, scan=scan,
+                allowed_source_gets=reads[csv]["source_gets"], denied_source_gets=0, bytes=reads[csv]["bytes"],
+                reads=reads, outside_scope=dict(path=sibling, status=403, source_gets=0),
+                after_revocation={path: dict(status=403, source_gets=0) for path in reads}, engine_read=engine_read)
 
 
 def run_rustfs_orders(client, checker, initializer, outsider, identity, repository, source_engine,

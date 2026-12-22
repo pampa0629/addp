@@ -28,6 +28,88 @@ class ENVIHostedCaseTest(unittest.TestCase):
         proof=kwargs['evidence'];proof.update(result='passed',cleanup=dict(zero_current_source_rules=True))
         return proof
 
+    def test_nfs_scope_uses_owned_files_and_requires_exact_html_even_under_recursive_read(self):
+        for fault in (None, 'html-leak', 'neighbor-leak', 'corrupt', 'stale'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                now = [1000.]
+                report, active, items = {}, {}, []
+                issuer = mock.Mock()
+                issuer.request.side_effect = lambda *args: SimpleNamespace(payload=dict(total=len(active), data=list(active)))
+                auth = mock.Mock(engine_id=14, issuer=issuer, base='/system', recipient='42')
+                def issue(target, *, action, recursive, seconds):
+                    from datetime import datetime, timezone
+                    key = str(len(report['commands']))
+                    path = '/'.join(seg['name'] for seg in target['segments'][1:])
+                    deadline = now[0] + seconds if seconds else None
+                    active[key] = (path, action, recursive, deadline)
+                    return dict(request_id=key, expires_at=datetime.fromtimestamp(deadline, timezone.utc).isoformat() if deadline else None)
+                def exact(model):
+                    self.assertEqual(model['composition'], [dict(path=model['full_name'], role='main', primary=True, required=True)])
+                    active['html'] = (model['full_name'], 'exact', False, None)
+                    return dict(request_id='html')
+                auth.node_grant.side_effect = issue
+                auth.grant.side_effect = exact
+                auth.revoke.side_effect = active.pop
+                auth.cleanup.side_effect = active.clear
+                def scan(actor, engine, deadline, *, scope):
+                    self.assertIs(actor, issuer)
+                    parent, = scope['catalog_paths']
+                    for file in sorted((root / parent).rglob('*')):
+                        if file.suffix in {'.img', '.html'}:
+                            name = file.relative_to(root).as_posix()
+                            items.append(dict(full_name=name, item_type='file', id=len(items)+1,
+                                fingerprint=hashlib.sha256(f'{engine}:{name}'.encode()).hexdigest()))
+                    self.assertEqual(len(items), 4)
+                    return 'scan-id'
+                def request(method, path, statuses):
+                    if path.startswith('/api/v1/meta/engines/'):
+                        return SimpleNamespace(payload=items)
+                    if path.startswith('/api/v1/meta/items/'):
+                        self.assertEqual(statuses, (404,))
+                        self.assertTrue(all(d and d <= now[0] for _, _, _, d in active.values()))
+                        return
+                    locator = parse_qs(urlparse(path).query)['locator'][0]
+                    name = urlparse(locator).path.split('/path/')[1]
+                    target = root / name
+                    allowed = False
+                    for folder, action, recursive, deadline in active.values():
+                        if action == 'exact':
+                            allowed |= name == folder
+                        if action != 'read' or (deadline and now[0] >= deadline and fault != 'stale'):
+                            continue
+                        covered = name.startswith(folder + '/') if recursive else name.rsplit('/', 1)[0] == folder
+                        if fault == 'neighbor-leak' and recursive:
+                            covered = name.startswith(folder)
+                        allowed |= covered and (target.suffix == '.img' or fault == 'html-leak')
+                    self.assertEqual(statuses, (200,) if allowed else (403,))
+                    if not allowed:
+                        return SimpleNamespace(payload={'error': 'denied'})
+                    if target.suffix == '.html':
+                        return SimpleNamespace(raw=target.read_bytes())
+                    buf = io.BytesIO()
+                    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+                        z.writestr(target.name, target.read_bytes())
+                        header = target.with_suffix('.HDR')
+                        z.writestr(header.name, header.read_bytes() if fault != 'corrupt' else b'bad')
+                    return SimpleNamespace(raw=buf.getvalue())
+                def run():
+                    CASE.verify_nfs_node_scope(SimpleNamespace(request=request), auth, OWNER, {}, 90,
+                        evidence=report, clock=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0]+seconds))
+                with mock.patch.object(CASE.REFRESH, 'owned_nfs_root', return_value=root), mock.patch.object(OWNER, 'wait_for_meta_scan', scan):
+                    if fault:
+                        with self.assertRaises(OWNER.SuiteError if fault == 'corrupt' else AssertionError):
+                            run()
+                        self.assertNotEqual(report['result'], 'passed')
+                    else:
+                        run()
+                        self.assertEqual(report['result'], 'passed')
+                        self.assertEqual(len(report['downloads']), 34)
+                        self.assertEqual([r['phase'] for r in report['downloads'] if r['status']==200 and '.html?' in r['locator']], ['exact'])
+                self.assertFalse(active)
+                self.assertEqual(list(root.iterdir()), [])
+                self.assertEqual(report['cleanup'], dict(zero_current_source_rules=True, fixture_removed=True))
+
     def test_expired_minio_node_cleanup_requires_database_history(self):
         original=dict(request_id='owned',catalog_path={'engine_id':12},node_recursive=False,recipient_type='user',
             recipient_id='33',action='read',expiry_mode='at_time',expires_at='2000-01-01T00:00:00Z',
@@ -643,11 +725,12 @@ class ENVIHostedCaseTest(unittest.TestCase):
             self.assertIs(environment,env)
             evidence.update(result='passed',cleanup='zero_current_source_rules_and_active_executions')
             events.append(('scoped-refresh',))
-        with mock.patch.object(CASE.GRANTS,'ModelSourceAuthorization',Authorization),mock.patch.object(CASE,'verify_minio_root_workspace',side_effect=self.complete_workspace_stage),mock.patch.object(CASE.MEDIA,'run_browser',browser),mock.patch.object(CASE,'verify_minio_engine_root',side_effect=self.complete_root_stage),mock.patch.object(CASE,'verify_minio_node_scope',return_value={}),mock.patch.object(CASE.REFRESH,'run_nfs_refresh',side_effect=refresh):
+        with mock.patch.object(CASE.GRANTS,'ModelSourceAuthorization',Authorization),mock.patch.object(CASE,'verify_minio_root_workspace',side_effect=self.complete_workspace_stage),mock.patch.object(CASE.MEDIA,'run_browser',browser),mock.patch.object(CASE,'verify_minio_engine_root',side_effect=self.complete_root_stage),mock.patch.object(CASE,'verify_minio_node_scope',return_value={}),mock.patch.object(CASE.REFRESH,'run_nfs_refresh',side_effect=refresh),mock.patch.object(CASE,'verify_nfs_node_scope',side_effect=lambda *args,**kwargs: kwargs['evidence'].update(result='passed')) as nodes:
             if browser_failure:
                 with self.assertRaisesRegex(RuntimeError,'owned browser failure'):CASE.run(Path('/repo'),env,owner,physical_runner=physical)
                 report=json.loads(Path(directory,'manager-envi.json').read_text())
             else:report=CASE.run(Path('/repo'),env,owner,physical_runner=physical)
+        nodes.assert_called_once()
         self.assertEqual(active,{});self.assertEqual(len(receipts),20)
         self.assertEqual(sum(e[0]=='scoped-refresh' for e in events),1)
         self.assertEqual(report['nfs_scoped_refresh']['cleanup'],'zero_current_source_rules_and_active_executions')

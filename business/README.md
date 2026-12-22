@@ -22,44 +22,44 @@ bash business/scripts/restart.sh -rustfs
 
 按 [Business 部署](docker-compose.yml) 的独立存储实例统计。SuperMap SDX+ 与普通 PostgreSQL 分列，Polaris 按 Iceberg REST Catalog 计一项。Kafka 的 Redpanda 实例、HDFS 与 TiDB 的多个进程各计一项。Spark、Trino、DuckDB 属于消费入口。
 
-截至 2026-12-18，26 项中有 22 项接入内容读取的精确 DataItem 和递归根授权，其中 20 项还有可授权的中间节点。依据为 [DataItem 边界](../common/dataitem/authorizationfacts/facts.go)、[节点模型](../common/dataitem/authorizationfacts/node_identity.go)和 [System 节点回归](../system/backend/internal/engineaccess/node_grant_postgres_test.go)。这里只统计 `read`。元数据可见、字段脱敏、新建权限都不能证明具备内容读取权。
+截至 2026-12-22，26 项中有 23 项接入内容读取的精确 DataItem 和递归根授权，其中 20 项还有可授权的中间节点。依据为 [DataItem 边界](../common/dataitem/authorizationfacts/facts.go)、[节点模型](../common/dataitem/authorizationfacts/node_identity.go)和 [System 节点回归](../system/backend/internal/engineaccess/node_grant_postgres_test.go)。这里只统计 `read`。元数据可见、字段脱敏、新建权限都不能证明具备内容读取权。
 
-前三个授权列表示可裁决范围。整引擎仅覆盖本引擎中已登记、能证明当前身份且允许继承的项，包括后来新增的项。表中“无此层”表示插件根下直接挂 DataItem。“用例”表示已核对验收脚本，“待核”表示本次未取得对应的完整消费证据。实测仅限所列版本、入口及场景。链接指向历史作业，不能代替后续变更的回归。
+前三个授权列表示可裁决范围。整引擎仅覆盖已登记、能证明当前身份且允许继承的项，包括后来新增的项。“无此层”表示根下直接挂 DataItem。撤权和到期两列记录已有消费证据的授权层级，“根”指整引擎，“待核”指尚无可确认的对应结果。每项仅计所列版本、格式和入口，代码用例与本机验证单列。历史作业不证明后续改动已通过。
 
-| 存储 | 精确 DataItem | 中间节点 | 整引擎 | 消费验证及缺口 |
-| --- | --- | --- | --- | --- |
-| PostgreSQL | 普通表 | schema | 支持 | [普通用户 Hosted](https://github.com/pampa0629/addp/actions/runs/43585448120/job/132418853964) 84 项及两段浏览器检查通过，含根授权新增、撤根保留独立项、自然到期。[Transfer 撤权](https://github.com/pampa0629/addp/actions/runs/47665176674/job/146131412550)另验 |
-| SuperMap SDX+ for PostgreSQL | 矢量、网络主项 | schema | 支持 | 本机持证隔离 `5d83215bc`，Manager 预览弧段及专属结点、新增点线、跨 schema、撤权和到期均通过。专属结点不单独授权，独立业务表另外核权 |
-| GaussDB | 普通表 | schema | 支持 | [Manager 和 Develop 实测](https://github.com/pampa0629/addp/actions/runs/46351546060/job/141626015565)，节点新表、越界 JOIN、撤权为 1／0／0。根到期待核 |
-| HighGo | 普通表 | schema | 支持 | [Develop 逐表](https://github.com/pampa0629/addp/actions/runs/46159748007/job/141024213010) 1／0／0 通过，待补跨服务节点和根生命周期 |
-| openGauss | 普通表 | schema | 支持 | [Develop 节点及根](https://github.com/pampa0629/addp/actions/runs/46808831455/job/143213594615) 8 个执行 ID，含已有、新增、越界、撤权、到期，精确项回归通过 |
-| Oracle | 普通表 | schema | 支持 | [Develop 完整验收](https://github.com/pampa0629/addp/actions/runs/47047240122/job/144049980075) 12 个执行 ID，含 MDSYS 转换、schema 和根授权，撤权及到期通过 |
-| 达梦 DM8 | 普通表 | schema | 支持 | [本机 ARM64 Docker](../docs/spec/testing/scenarios/关系型引擎消费验收.md) 11 次 Develop 执行通过，持证 Runner 正式验收待办 |
-| MySQL | 普通表 | database | 支持 | [Develop 节点实测](https://github.com/pampa0629/addp/actions/runs/45680884129/job/139440812977) 1／1／0／0／0。根新增库和到期待核 |
-| TiDB | 普通表 | database | 支持 | [Develop 节点及 Transfer 复验](https://github.com/pampa0629/addp/actions/runs/45916232864/job/140236018873)通过，保留[原 Transfer 首败](https://github.com/pampa0629/addp/actions/runs/45855009510/job/140030982570)。根到期待核 |
-| OceanBase | MySQL 模式普通表 | database | 支持 | [节点五项和 5／2／0 消费](https://github.com/pampa0629/addp/actions/runs/45985596821/job/140460286309)通过。根到期待核 |
-| StarRocks | default_catalog 内部普通表 | database | 支持 | [Develop 节点及根](https://github.com/pampa0629/addp/actions/runs/46827923511/job/143277532136) 8 个执行 ID，4 次获权各 1 次业务读取，4 次拒绝均为 0 |
-| Doris | internal 内部普通表 | database | 支持 | [Develop 逐表、节点及根](https://github.com/pampa0629/addp/actions/runs/46849778011/job/143351225543) 11 个执行 ID，含撤权和到期，源端审计通过 |
-| ClickHouse | 本地普通 MergeTree | database | 支持 | [Develop 逐表、节点及根](https://github.com/pampa0629/addp/actions/runs/46912836814/job/143572656568) 11 个执行 ID，5 次获权各 1 次业务读取，6 次拒绝均为 0 |
-| MongoDB | collection | database | 支持 | [Transfer 精确集合及 Manager 预览用例](../scripts/test/transfer-relational-sql-etl-online.py)，节点新增、同名越界、根到期待补跨服务验收 |
-| NFS | 已接入格式的文件或整项 | 目录 | 支持 | [Manager 根授权](https://github.com/pampa0629/addp/actions/runs/43653084890/job/132625614596)含新增 FileGDB、撤根保留独立项、到期拒读。KML、KMZ、NetCDF 内容限精确项，目录仅提供导航 |
-| FTP | 已核定的模型及依赖 | 目录 | 支持 | [Manager 目录下载](https://github.com/pampa0629/addp/actions/runs/45536401041/job/138943956037) 8 种模型及[新增 GLB](https://github.com/pampa0629/addp/actions/runs/45530754236/job/138925166036)撤权后零传输。未计 CSV、JSON、Parquet 原件，根到期待核 |
-| MinIO | 已核定对象、整项 Parquet | bucket、prefix | 支持 | [Manager 与授权页面](https://github.com/pampa0629/addp/actions/runs/43699538246/job/132767438552)节点、根及撤权通过。多分片 Parquet 整表另验 |
-| RustFS | 已核定对象及组成 | bucket、prefix | 支持 | [Manager 与 Transfer 用例](../scripts/test/transfer-relational-sql-etl-online.py)含 prefix 新增、同级拒读和撤权。根到期待核，不沿用 MinIO 整表结论 |
-| HDFS | CSV、JSON、Parquet 单文件 | 目录 | 支持 | [Manager 和 Spark 实测](https://github.com/pampa0629/addp/actions/runs/49762888625/job/153301982687)含成果预览、撤权及清理。待补目录和根的跨服务生命周期 |
-| Polaris / Iceberg REST | 逻辑表 UUID | namespace 直属或递归 | 支持 | [Manager、DuckDB、Spark 实测](https://github.com/pampa0629/addp/actions/runs/49456014305/job/152241108900)含撤权、到期、底层对象隔离和清理 |
-| Elasticsearch | 普通索引 | 无此层 | 支持 | [Manager、Develop、Spark 实测](https://github.com/pampa0629/addp/actions/runs/50082773934/job/154407756660)。Manager 与 Develop 核已有及新增索引、撤权和到期，排除隐藏、系统索引和别名 |
-| Redis | 连接指定逻辑库的唯一 keyspace | 无此层 | 支持 | [Manager 列表、游标与详情](../manager/backend/internal/api/preview_redis_source_test.go)和两种平台库的授权回归已核。[普通用户精确读取与撤权用例](../scripts/test/redis-consumer-flow-online.py)待 Hosted，根授权与自然到期待补跨服务验证 |
-| KingbaseES | 未确认 | 未接入 | 未接入 | 待持证 Linux x86_64 实库先验普通表与 JOIN，不能从 PG 协议推定 |
-| Neo4j | graph 仅元数据边界 | database 未接入 | 未接入 | 图样本和查询的来源集合待核 |
-| FalkorDB | graph 仅元数据边界 | 无此层 | 未接入 | 待核独立业务图的样本和查询，不引用 Infra 图服务结果 |
-| Kafka | topic 仅元数据边界 | 无此层 | 未接入 | 待核消息预览及实际消费范围 |
+| 存储 | 精确 DataItem | 中间节点 | 整引擎 | 撤权后拒读 | 自然到期拒读 | 消费验证及缺口 |
+| --- | --- | --- | --- | --- | --- | --- |
+| PostgreSQL | 普通表 | schema | 支持 | 单项、根 | 根 | [普通用户 Hosted](https://github.com/pampa0629/addp/actions/runs/43585448120/job/132418853964) 84 项及两段浏览器检查通过，含根授权新增、撤根保留独立项、自然到期。[Transfer 撤权](https://github.com/pampa0629/addp/actions/runs/47665176674/job/146131412550)另验 |
+| SuperMap SDX+ for PostgreSQL | 矢量、网络主项 | schema | 支持 | 本机通过 | 本机通过 | 本机持证隔离 `5d83215bc`，Manager 预览弧段及专属结点、新增点线、跨 schema、撤权和到期均通过。专属结点不单独授权，独立业务表另外核权 |
+| GaussDB | 普通表 | schema | 支持 | 节点 | 待核 | [Manager 和 Develop 实测](https://github.com/pampa0629/addp/actions/runs/46351546060/job/141626015565)，节点新表、越界 JOIN、撤权为 1／0／0。根到期待核 |
+| HighGo | 普通表 | schema | 支持 | 单项 | 待核 | [Develop 逐表](https://github.com/pampa0629/addp/actions/runs/46159748007/job/141024213010) 1／0／0 通过，待补跨服务节点和根生命周期 |
+| openGauss | 普通表 | schema | 支持 | 节点 | 根 | [Develop 节点及根](https://github.com/pampa0629/addp/actions/runs/46808831455/job/143213594615) 8 个执行 ID，含已有、新增、越界、撤权、到期，精确项回归通过 |
+| Oracle | 普通表 | schema | 支持 | 节点 | 根 | [Develop 完整验收](https://github.com/pampa0629/addp/actions/runs/47047240122/job/144049980075) 12 个执行 ID，含 MDSYS 转换、schema 和根授权，撤权及到期通过 |
+| 达梦 DM8 | 普通表 | schema | 支持 | 单项、节点（本机） | 根（本机） | [本机 ARM64 Docker](../docs/spec/testing/scenarios/关系型引擎消费验收.md) 11 次 Develop 执行通过，持证 Runner 正式验收待办 |
+| MySQL | 普通表 | database | 支持 | 节点 | 待核 | [Develop 节点实测](https://github.com/pampa0629/addp/actions/runs/45680884129/job/139440812977) 1／1／0／0／0。根新增库和到期待核 |
+| TiDB | 普通表 | database | 支持 | 节点 | 待核 | [Develop 节点及 Transfer 复验](https://github.com/pampa0629/addp/actions/runs/45916232864/job/140236018873)通过，保留[原 Transfer 首败](https://github.com/pampa0629/addp/actions/runs/45855009510/job/140030982570)。根到期待核 |
+| OceanBase | MySQL 模式普通表 | database | 支持 | 节点 | 待核 | [节点五项和 5／2／0 消费](https://github.com/pampa0629/addp/actions/runs/45985596821/job/140460286309)通过。根到期待核 |
+| StarRocks | default_catalog 内部普通表 | database | 支持 | 节点 | 根 | [Develop 节点及根](https://github.com/pampa0629/addp/actions/runs/46827923511/job/143277532136) 8 个执行 ID，4 次获权各 1 次业务读取，4 次拒绝均为 0 |
+| Doris | internal 内部普通表 | database | 支持 | 单项、节点 | 根 | [Develop 逐表、节点及根](https://github.com/pampa0629/addp/actions/runs/46849778011/job/143351225543) 11 个执行 ID，含撤权和到期，源端审计通过 |
+| ClickHouse | 本地普通 MergeTree | database | 支持 | 单项、节点 | 根 | [Develop 逐表、节点及根](https://github.com/pampa0629/addp/actions/runs/46912836814/job/143572656568) 11 个执行 ID，5 次获权各 1 次业务读取，6 次拒绝均为 0 |
+| MongoDB | collection | database | 支持 | 待核 | 待核 | [Transfer 精确集合及 Manager 预览用例](../scripts/test/transfer-relational-sql-etl-online.py)，节点新增、同名越界、根到期待补跨服务验收 |
+| NFS | 已接入格式的文件或整项 | 目录 | 支持 | 单项、根 | 根 | [Manager 根授权](https://github.com/pampa0629/addp/actions/runs/43653084890/job/132625614596)含新增 FileGDB、撤根保留独立项、到期拒读。KML、KMZ、NetCDF、HTML [限单项读取](../common/dataitem/authorizationfacts/file_composition.go)，ENVI 目录与 HTML 单项对照待 Hosted |
+| FTP | CSV、JSON、Parquet、模型等 | 目录 | 支持 | 单项、节点、根 | 节点、根 | [Manager 目录下载](https://github.com/pampa0629/addp/actions/runs/45536401041/job/138943956037) 8 种模型及[新增 GLB](https://github.com/pampa0629/addp/actions/runs/45530754236/job/138925166036)撤权后零传输。[表文件](https://github.com/pampa0629/addp/actions/runs/51030147702/job/157551813284)三格式预览、下载、新增 JSON、撤根保留独立 CSV 通过。保留[表根识别首败](https://github.com/pampa0629/addp/actions/runs/50988989000/job/157414771392) |
+| MinIO | 已核定对象、整项 Parquet | bucket、prefix | 支持 | 单项、节点、根 | 节点、根 | [Manager 与授权页面](https://github.com/pampa0629/addp/actions/runs/43699538246/job/132767438552)前缀、桶、根及新增桶 ZIP 下载通过，撤根保留独立项。[Parquet 整表](https://github.com/pampa0629/addp/actions/runs/51046333569/job/157606977612)追加分片可读，邻项需另授，撤权后原分页 403 |
+| RustFS | 已核定对象及组成 | bucket、prefix | 支持 | 待核 | 待核 | [Manager 与 Transfer 用例](../scripts/test/transfer-relational-sql-etl-online.py)覆盖 prefix 新增、兄弟前缀拒读、跨桶与根到期，待 Hosted。[RustFS 支撑的 Iceberg](https://github.com/pampa0629/addp/actions/runs/48702865084/job/149706566817)逻辑表撤权通过，不能计作对象授权 |
+| HDFS | CSV、JSON、Parquet 单文件 | 目录 | 支持 | 单项、节点 | 根 | [Manager 和 Spark 实测](https://github.com/pampa0629/addp/actions/runs/49762888625/job/153301982687)含成果预览、撤权及清理。[目录与根](https://github.com/pampa0629/addp/actions/runs/51030158535/job/157551863627)直属、递归新增、整引擎读已有文件，3 次计算成功、7 次调度前拒绝。根签发后新增待验 |
+| Polaris / Iceberg REST | 逻辑表 UUID | namespace 直属或递归 | 支持 | 单项、节点 | 根 | [Manager、DuckDB、Spark 实测](https://github.com/pampa0629/addp/actions/runs/49456014305/job/152241108900)含撤权、到期、底层对象隔离和清理。[导航与原游标复验](https://github.com/pampa0629/addp/actions/runs/50084659731/job/154414362583)覆盖直属、递归、新表及根到期 |
+| Elasticsearch | 普通索引 | 无此层 | 支持 | 根 | 根 | [Manager、Develop、Spark 实测](https://github.com/pampa0629/addp/actions/runs/50082773934/job/154407756660)。Manager 与 Develop 核已有及新增索引、撤权和到期，排除隐藏、系统索引和别名 |
+| Redis | 连接指定逻辑库的唯一 keyspace | 无此层 | 支持 | 单项 | 待核 | [Manager 实测](https://github.com/pampa0629/addp/actions/runs/50576407542/job/156059677381) 9 个样本，撤权后列表、游标、详情拒读及元数据隐藏。整引擎待验 |
+| KingbaseES | 未确认 | 未接入 | 未接入 | — | — | 待持证 Linux x86_64 实库先验普通表与 JOIN，不能从 PG 协议推定 |
+| Neo4j | graph 仅元数据边界 | database 未接入 | 未接入 | — | — | 图样本和查询的来源集合待核 |
+| FalkorDB | graph 仅元数据边界 | 无此层 | 未接入 | — | — | 待核独立业务图的样本和查询，不引用 Infra 图服务结果 |
+| Kafka | 业务 topic | 无此层 | 支持 | 单项 | 根 | [Manager 与 Transfer 实测](https://github.com/pampa0629/addp/actions/runs/50576490442/job/156059937229)含新增 topic、消息预览、持续消费、断点回放和失权后拒绝恢复 |
 
-补验优先顺序如下。
+文件与对象优先补验以下边界。先查固定版本的作业和工件，复用相同输入的有效证据。
 
-1. 先核已有内容消费的入口。MongoDB 和 Redis 补跨服务授权与撤权实测。Kafka、Neo4j、FalkorDB 先逐项确认[元数据边界](../common/dataitem/authorizationfacts/metadata_boundary.go)与业务内容的分界，再接入精确读取和继承。
-2. 优先补 HighGo、HDFS 及 MySQL 系列缺少的整引擎或节点场景，再逐格式对账文件与对象入口。先找固定版本原件，已覆盖的场景不重复派发。KingbaseES 待持证环境就绪后单列办理。
-3. 用隔离账号分别核已有项、授权后新增项、范围外拒绝、撤权、自然到期和清理。拒绝时独立观察源端业务读取。SQL 的[逐表及节点用例](../scripts/test/readonly-sql-consumer-flow-online.py)与[数据库节点五项](../scripts/test/database-node-read-online.py)分别计证。五项依次为已有表、新增表、库外同名表、无权 JOIN、撤权重跑。
+1. [FTP](../docs/spec/testing/scenarios/文件来源与模型消费验收.md) 对照直属、递归和同名前缀的兄弟目录。[HDFS](../docs/spec/testing/scenarios/Spark与HDFS消费验收.md) 在签发整引擎授权后另建目录和文件。[RustFS](../docs/spec/testing/scenarios/TransferSQL与血缘验收.md) 验新增桶与到期后的源端读取。三项新增断言均待 Hosted。
+2. [NFS](../docs/spec/testing/scenarios/Manager文件与预览.md) 补 ENVI 目录继承、自然到期和同目录 HTML 限单项读取对照，待 Hosted。MinIO 已核多分片 Parquet 整表，不能推定成员可单独读取或 RustFS 同样通过。历史 [NFS、MinIO 消费记录](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md)按原场景保留。
+3. 其次补 MongoDB、Redis 和 HighGo，再核 GaussDB、MySQL、TiDB、OceanBase 根授权的新增和到期。[逐表及节点用例](../scripts/test/readonly-sql-consumer-flow-online.py)与[数据库节点五项](../scripts/test/database-node-read-online.py)分别计证。五项依次为已有表、新增表、库外同名表、无权 JOIN、撤权重跑。KingbaseES 需持证环境，图引擎先确认[元数据边界](../common/dataitem/authorizationfacts/metadata_boundary.go)与实际内容读取范围。
 
 [节点签发与持续读取](../docs/spec/authorization/直接授权与业务交接.md)复用插件模型。Business MySQL、TiDB、OceanBase（MySQL 模式）、StarRocks、Doris 和 ClickHouse 的 database 节点使用 Catalog 的 `term=database, kind=namespace`。平台库只保存与校验路径形态，System 在签发前按引擎插件目录模型和 Meta 节点事实核对。接入验收应在两个 database 建同名普通表，仅给其中一个 database 授权，并在授权后新建一张表。分别核对可读、同名表拒绝和撤权；整引擎授权另用递归根节点验收。
 
