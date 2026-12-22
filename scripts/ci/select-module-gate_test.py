@@ -4085,6 +4085,40 @@ class SelectModuleGateTest(unittest.TestCase):
         used = self.commit("system/frontend/e2e/module-runtime-logs.e2e.js", "updated")
         self.assertTrue(MODULE.select_module(self.repository, "console", used, frontend=True)[0])
 
+    def test_manager_browser_helper_requires_only_local_spec_consumers(self):
+        root = "manager/frontend/e2e/"
+        helper = root + "tree-support.js"
+        spec = root + "tree.spec.js"
+        for owner in ("manager", "console"):
+            self.write(f"{owner}/frontend/package.json", "{}")
+        self.base = self.commit("docs/browser.md")["ADDP_CI_HEAD"]
+        self.write(helper, "export const shared = true")
+        event = self.commit(spec, "import './tree-support.js'")
+        self.assertTrue(MODULE.select_module(self.repository, "manager", event, frontend=True)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "console", event, frontend=True)[0])
+        self.assertTrue(MODULE.console_frontend_inputs(self.repository, self.base, self.head, [helper]))
+        for path in ("console/frontend/e2e/online/chart.spec.js", "scripts/test/runner.py",
+                     "manager/frontend/src/main.js", root + "online/chart.spec.js"):
+            self.write(path, "tree-support")
+            used = self.commit_files(self.repository)
+            self.assertTrue(MODULE.console_frontend_inputs(self.repository, self.base, used, [helper, spec]), path)
+            (self.repository / path).unlink()
+            clean = self.commit_files(self.repository)
+            self.assertTrue(MODULE.console_frontend_inputs(self.repository, used, clean, [helper, spec]), path)
+
+        for path in ("scripts/test/reader.py", root + "second.spec.js"):
+            self.write(path, "tree.spec" if path.endswith(".py") else "tree-support")
+            used = self.commit_files(self.repository)
+            self.assertTrue(MODULE.console_frontend_inputs(self.repository, self.base, used, [helper, spec]))
+            (self.repository / path).unlink()
+            self.commit_files(self.repository)
+        (self.repository / helper).chmod(0o755)
+        executable = self.commit_files(self.repository)
+        self.assertTrue(MODULE.console_frontend_inputs(self.repository, self.base, executable, [helper, spec]))
+        (self.repository / helper).unlink()
+        deleted = self.commit(spec, "updated")["ADDP_CI_HEAD"]
+        self.assertTrue(MODULE.console_frontend_inputs(self.repository, event["ADDP_CI_HEAD"], deleted, [helper, spec]))
+
     def test_engine_approval_helper_selects_current_and_former_frontend_consumers(self) -> None:
         source = MODULE.ENGINE_APPROVAL_SOURCE
         helper = "export function readApproval() { return true }\n"
