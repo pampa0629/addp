@@ -203,6 +203,26 @@ Console 在 DataItem 4 验全列，追加后原游标读 20＋20＋1 行，新�
 
 **Gateway 纳管和例外。** DataItem 11，表 UUID `fe535eca-fcbc-4a22-8f6f-b0502f50185a`。`field_security.develop.aggregate` 中无条件行计数均为 1，DuckDB 执行 `1fff23f4-5d60-4de3-8d9f-b1a082eb5835`，Spark 执行 `716b4a69-950d-4c15-8f88-4d1ad6b0e3d8`，应用 `app-20261222053455-0012`。纳管后重提行计数，以及持有效原值例外、仅在第二个条件引用受保护的 mobile 时，双端共四次均在准备阶段以 `protection_operation_unsupported` 拒绝，租约为零。对纳管前的计数在纳管后和最终撤权后各回读一次，双端合计四次历史 200 且省略结果，四次当次 403。此时仍纳管，单独撤权的证据见 DataItem 8。执行中撤权由 Develop 定向测试覆盖。
 
+### 本机 Console 双引擎聚合复验
+
+2026-12-22 北京时间，[#833](https://github.com/pampa0629/addp/pull/833) 和 [#844](https://github.com/pampa0629/addp/pull/844) 随 [#862](https://github.com/pampa0629/addp/pull/862) 合入。17:53:41 和 17:59:09 两次核对 Gateway、System、Meta、Develop 及 DuckDB 均运行 `d2905fe0812dbcd83338799d4f8c55d21aaecc72`。Spark Workflow 报 healthy，进程工作目录为共享主线的 `engines/spark-workflow`，源码与该提交一致，健康接口不返回 SHA。
+
+1. **Meta。** 复用[原三列样表](#本机-console-双引擎直接投影复验)，未重扫、改表或写入数据。System 取得的 Meta 事实为引擎 45、`science/projection_sample`、表 UUID `4dba380d-9013-42c9-b3ff-3efa16589c96`，基础识别 complete，字段摘要非空。获权后 Develop 资源树返回 `addp://engine/45/path/science/projection_sample?type=table&item_id=49765`。
+2. **System。** 初始当前授权 0 条。17:55:20 仅向当前租户开发管理员本人签发该精确数据项的 read，HTTP 201，授权请求 `937c7403-bd75-4b99-9bcd-7034981a4483`，到期 18:25。指纹、边界哈希与授权前事实一致，当前授权 1 条。
+3. **Develop。** Console 工作台经 Gateway 分别选择 DuckDB 联邦查询 Runtime（18）和 Business Spark（4）。对 `Iceberg_Local_Polaris.science.projection_sample` 执行相同的五组查询，分别用双引号和反引号引用标识符。以下省略引号，按 `COUNT(*) AS n`、`COUNT(reading) AS observed`、`MIN(reading) AS low`、`MAX(reading) AS high` 排列。
+
+| WHERE 条件 | 两端结果 | DuckDB 执行 | Spark 执行 |
+| --- | --- | --- | --- |
+| 无 | 3，2，10，20 | `cd76db27-31b4-4bfd-a940-db2bf4ce94b8` | `e6f0bcf6-fb8f-4e3c-964b-60786ac0ef2a` |
+| `quality <> 'fair' AND station IS NOT NULL` | 2，1，10，10 | `c8a02beb-f487-4c5e-92ed-16c83be6c0f8` | `bc9d0635-b94b-4f85-a82d-b0ed2dae4022` |
+| `reading >= 10 AND quality <> 'good' AND reading < 30` | 1，1，20，20 | `3ca20330-e778-4414-8253-fddbe81cf8f3` | `be32dcf6-1b0e-4cc1-9489-c7baa427feaf` |
+| `quality = 'unknown' AND reading IS NULL` | 1，0，NULL，NULL | `cb2b49ff-f282-4700-8ca9-4134e6482429` | `6e67f192-1857-4d8e-88d4-e065badea4ff` |
+| `reading >= 20 AND quality = 'good'` | 0，0，NULL，NULL | `b41ab5bf-9bcb-46c2-be51-b3afc9bd1b3d` | `0d01453c-973c-4d1b-88fd-8c0e2f3cbab2` |
+
+十次执行均为 success，页面与响应一致，返回一行、四列、未截断。两个计数是不可空 bigint，传输为十进制文本。极值为可空 int。四个派生列不带原生 ID，响应不含内部回执或隐藏字段。全 NULL 与空集的行计数分别为 1 和 0。
+
+**撤权后交付。** 17:58:16 仅撤销本轮授权，HTTP 200，当前授权恢复 0 条。原样重提第二组，DuckDB `a7d67896-05fc-4e4f-ba74-f8b055ee868a` 和 Spark `fcc3d2e8-8fdc-48be-a167-765fe665acea` 均在轮询 HTTP 200 时读到 failed，阶段 `authorization`，代码 `develop.query.source_read_denied`，原因 `permission_denied`，无 `metadata.result`。逐条打开上表十个执行的历史详情，HTTP 200，原执行号及 success 保留，均无结果、预览行或内部回执，页面显示“暂无执行结果”。本机验证新请求与历史详情。撤权后原执行的当次 `/result` 返回 403 由[固定 Hosted](#develop-双引擎原生聚合)验证。
+
 ### 本机 Console 双引擎直接投影复验
 
 本机两轮均用 Console 当前租户开发管理员，Gateway、System、Meta、Manager、Develop 就绪及 DuckDB 健康回显各轮基线，Business Spark 仅 healthy、无 Git 提交。2026-12-20 投影版 `5d1f192254`。
