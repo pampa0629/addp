@@ -572,13 +572,14 @@ def check_source_reads(fixture, size):
     # Check actual range pushdown, including the cold verification scan.
     def scans():
         lines = run("exec", fixture.project, "grep", "-F", "User=reader|", "/opt/apache-doris/fe/log/fe.audit.log")
+        # Slow queries also emit a [slow_query] copy with the same QueryId.
         records = [dict(field.split("=", 1) for field in line.split("|") if "=" in field)
-                   for line in lines.splitlines() if " FROM `business`.`customers`" in line]
+                   for line in lines.splitlines() if " [query] " in line and " FROM `business`.`customers`" in line]
         return records if len(records) >= 4 * batches else None
 
     batches = (size + SCAN_ROWS - 1) // SCAN_ROWS
     records = fixture.wait(scans, "Doris scan audit")
-    assert len(records) == 4 * batches
+    assert len(records) == len({r["QueryId"] for r in records}) == 4 * batches
     for i, record in enumerate(records):
         count = min(size - (i % batches) * SCAN_ROWS, SCAN_ROWS)
         assert record["State"] == "EOF" and int(record["ScanRows"]) == int(record["ReturnRows"]) == count
