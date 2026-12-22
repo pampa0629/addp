@@ -70,6 +70,60 @@ class Model3DAssetDownloadTests(unittest.TestCase):
 
 
 class Model3DLinuxImagesTest(unittest.TestCase):
+    def test_freetype_cache_and_official_archive_fallback(self):
+        converter = ROOT / 'engines/model3d-workflow/docker/converter'
+        docker = (converter / 'Dockerfile').read_text()
+        self.assertIn('sh /tmp/prepare-freetype.sh && cargo build --locked', docker)
+        script = (converter / 'prepare-freetype.sh').read_text()
+        digest = 'fccfaa15eb79a105981bf634df34ac9ddf1c53550ec0b334903a1b21f9f8bf5eb2b3f9476e554afa112a0fca58ec85ab212d674dfd853670efec876bacbe8a53'
+        self.assertIn('sha=' + digest, script)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = root / 'downloads'
+            cache.mkdir()
+            archive = cache / 'freetype-freetype-VER-2-13-3.tar.gz'
+            log = root / 'calls'
+            probe = root / 'prepare.sh'
+            probe.write_text(script.replace(digest, hashlib.sha512(b'pinned').hexdigest()))
+            curl = root / 'curl'
+            curl.write_text("""#!/bin/sh
+set -eu
+while [ "$1" != -o ]; do shift; done
+file=$2
+url=$5
+echo "$url" >> "$VCPKG_ROOT/calls"
+case "$url" in
+    https://gitlab.freedesktop.org/freetype/freetype/-/archive/VER-2-13-3/freetype-VER-2-13-3.tar.gz) status=$FIRST ;;
+    https://gitlab.freedesktop.org/api/v4/projects/freetype%2Ffreetype/repository/archive.tar.gz\\?sha=VER-2-13-3) status=$SECOND ;;
+    *) exit 2 ;;
+esac
+printf '%s' "$BODY" > "$file"
+printf '%s' "$status"
+""")
+            curl.chmod(0o700)
+            for first, second, body, calls, ok in [
+                ('200', '', 'pinned', 1, True), ('403', '200', 'pinned', 2, True),
+                ('404', '200', 'pinned', 2, True), ('403', '404', 'pinned', 2, False),
+                ('429', '', 'pinned', 1, False), ('200', '200', 'bad', 1, False),
+                ('404', '200', 'bad', 2, False),
+            ]:
+                with self.subTest(first=first, second=second, body=body):
+                    log.write_text('')
+                    archive.unlink(missing_ok=True)
+                    env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", VCPKG_ROOT=str(root),
+                               FIRST=first, SECOND=second, BODY=body)
+                    def run():
+                        return subprocess.run(['sh', str(probe)], env=env, capture_output=True)
+                    result = run()
+                    self.assertEqual(result.returncode == 0, ok, result.stderr)
+                    self.assertEqual(list(cache.iterdir()), [archive] if ok else [])
+                    if ok:
+                        self.assertEqual(archive.read_bytes(), b'pinned')
+                        self.assertEqual(run().returncode, 0)
+                        archive.write_bytes(b'corrupt')
+                        self.assertNotEqual(run().returncode, 0)
+                    self.assertEqual(len(log.read_text().splitlines()), calls)
+
     def test_vcpkg_preserves_its_port_url_list_and_verified_download_cache(self):
         source = (ROOT / 'engines/model3d-workflow/docker/converter/Dockerfile').read_text()
         self.assertIn('ENV X_VCPKG_ASSET_SOURCES=clear', source)
