@@ -8,6 +8,7 @@ import (
 	"time"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/authorization"
 	"github.com/addp/common/client"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/dataitem/authorizationfacts/factstest"
@@ -51,6 +52,7 @@ func exerciseTransferDestinations(t *testing.T, db *gorm.DB, s *Service, actor A
 	read := insert
 	binding := factstest.Binding(second)
 	read.RequestID, read.Action, read.ItemFingerprint, read.BoundaryHash = uuid.New(), "read", binding.ItemFingerprint, binding.BoundaryHash
+	read.ExpiryMode, read.ExpiresAt = authorization.SharingExpiryAtTime, testFulfillmentExpiry(time.Now().Add(20*time.Second))
 	read.CatalogPath, err = json.Marshal(second)
 	if err != nil {
 		t.Fatal(err)
@@ -215,8 +217,38 @@ func exerciseTransferDestinations(t *testing.T, db *gorm.DB, s *Service, actor A
 				if tc.name == "default" {
 					name := pgx.Identifier{dst.Segments[1].Name, dst.Segments[2].Name}.Sanitize()
 					checkRollback := openRevocableInsert(t, db, s, actor, req, decision, name, 3)
+					// The same two-input query also runs independently. Its
+					// persisted version predates a principal-wide change.
+					frozen := u.AuthorizationVersion - 1
+					standalone := execution.TaskExecution{
+						ExecutionID: uuid.NewString(), TenantID: lease.TenantID, Module: execution.ModuleTransfer, TaskType: execution.TaskTypeSync,
+						Source: execution.ModuleTransfer, SourceTaskID: run.SourceTaskID, TriggerType: execution.TriggerTypeScheduled,
+						TriggeredBy: &by, ActorPrincipalID: &u.PrincipalID, ActorTenantMembershipID: &u.TenantMembershipID, IssuedAuthorizationVersion: &frozen,
+						Status: "running", ExecutionBoundary: "bounded", Attempt: 1, LeaseToken: &lease.Token, LeaseOwner: &owner, LeaseExpiresAt: &until,
+						ExecutionConfig: run.ExecutionConfig,
+					}
+					save(&standalone)
+					direct := req
+					direct.ExecutionID, direct.Original, direct.ObservationTag = standalone.ExecutionID, nil, ""
+					allowed, err := s.CheckTransferTableWrite(ctx, actor, direct)
+					if err != nil {
+						t.Fatal("scheduled after unrelated version change", err)
+					}
+					if !allowed.ExpiresAt.Equal(*read.ExpiresAt) {
+						t.Fatalf("decision deadline %v must follow second input expiry %v", allowed.ExpiresAt, read.ExpiresAt)
+					}
+					renewal := direct
+					renewal.Original, renewal.ObservationTag = &allowed.Plan, allowed.ObservationTag
+					if _, err := s.CheckTransferTableWrite(ctx, actor, renewal); err != nil {
+						t.Fatal("scheduled renewal", err)
+					}
 					revoke(read.RequestID)
 					checkRollback()
+					for _, check := range []client.TransferTableWriteRequest{direct, renewal} {
+						if got, err := s.CheckTransferTableWrite(ctx, actor, check); got != nil || !errors.Is(err, commonapi.ErrForbidden) {
+							t.Fatal("scheduled after second input withdrawn", err)
+						}
+					}
 				} else {
 					revoke(insert.RequestID)
 				}

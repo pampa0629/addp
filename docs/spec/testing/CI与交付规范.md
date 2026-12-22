@@ -187,6 +187,7 @@ PR、主线推送与本地 `make test-changed` 对仅修改已有模块选路单
 - 前端矩阵和 Runtime 仅在根 Makefile 有变更时调用测试目标解析器。仅调整该解析器的函数体或其专用正则时，由选路测试验证。混合改动继续按实际文件和当前 Make 目标依赖选择，共享设置或无法确定影响范围的 Makefile 改动保留完整检查。
 - Execution online、生产者登记、Common Python、Agent 和 Copilot 在同一 Platform 选路作业内按各自输入选择。Release/T2 工作流文件自身不触发 Common Python、Agent 离线评估和 Copilot 后端测试。各自的 Platform 步骤、共享准备和混合改动中的代码仍按依赖选路。Copilot 的 PostgreSQL service 随其作业选择。Runtime 作业分别使用共享选择步骤的独立输出。Spark 确定性测试读取 Spark Runtime 和 Common Python，SuperMap 协议测试读取自身 C++ 源码和无 SDK 的 SGM 准入测试输入。其他引擎的改动各走自身门禁。有基线的定时与 PR、推送共用输入规则，无基线和手工全量保留全部 Runtime。选择器失败或缺少合法布尔值时，上游作业失败。纯说明文档仍走文档 T0。
 
+- Release/T2 的必需作业读取 `needs.selection.result` 核实选路成功。仅调整 IAM 作业的 PostgreSQL 服务时，保留 IAM 实库和工作流安全审计。其他作业按各自消费的选路输出与实际文件选择。共享选路、直接依赖或无法识别的引用变化仍保留相应验证。
 - Release/T2 的后台选择排除前端专属路径。实际跨界消费沿 gate 的 `ADDP_T2_INPUT_FILES` 回接：System IAM 编译并验证 Workbench／Portal 浏览器登录和授权，Monitor Trace 使用 Console 取证夹具。RustFS 按原生 Provider、持久化、Notebook 和各后端消费入口验证。共享引擎审批初始化的行为由共享前端单测及授权浏览器门禁验证。混合变更对各路径分别判断，保留实际影响。
 - Manager 本地浏览器测试与单个同目录 `*-support.js` 一起新增或修改时，若变更前后的引用均限于本次改动的本地测试，保留完整 Manager 前端与平台前端契约检查。Console、Online 或其他脚本有引用，文件删除、模式变化或引用不明时，保留原检查。
 - Manager 读保护的内部登记模型、读取生命周期和 PostgreSQL 集成用例由后端与实库验证。前端直接读取这些输入、公开方法签名或响应契约变化时仍选 Manager 前端，混合改动逐项选路。
@@ -203,6 +204,8 @@ PR、主线推送与本地 `make test-changed` 对仅修改已有模块选路单
 - 效率按 PR 就绪到相关门禁通过的排队与执行时间、Runner 实跑分钟、重复申请次数，以及通过到合入的时长评估。
 
 `CLI product gate (macOS Keychain)` 和 `System IAM gate (PostgreSQL 15)` 分别以实际装包、PostgreSQL 作业提供必需状态。发布标签须等两项完整结果，CLI 另归档 wheel。仅非发布轮次明确不适用时可跳过。IAM、发布工作流或审计脚本命中 `make test-workflow-security` 时，失败阻断必需状态。
+
+System IAM 仅将反复重建 Schema 的一次性 PostgreSQL 服务数据目录挂载到上限 2 GiB 的 `tmpfs`。崩溃恢复测试仍使用独立持久卷，核验持久化设置、重启后数据及卷身份。IAM 实库和原生数据库安装、校验和恢复均须在原 30 分钟内通过。
 
 <a id="workflow-的职责与变更闭包"></a>[Workflow 变更闭包](CI作业选择与专项预算.md#workflow-的职责与变更闭包) · <a id="辅助-macos-定时巡检"></a>[macOS 巡检](CI作业选择与专项预算.md#辅助-macos-定时巡检) · <a id="oceanbase-平台库候选三节点实库门禁"></a>[OceanBase 三节点实库门禁](CI作业选择与专项预算.md#oceanbase-平台库候选三节点实库门禁)
 

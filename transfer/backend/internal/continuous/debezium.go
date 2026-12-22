@@ -338,7 +338,7 @@ func validateMySQLDebeziumSource(raw json.RawMessage, expected *planner.Database
 		return incompatibleSchemaField("Debezium source", "snapshot")
 	}
 	if op == "r" {
-		if numbers["server_id"] != 0 || (snapshot != "true" && snapshot != "last") {
+		if numbers["server_id"] != 0 || (snapshot != "first" && snapshot != "true" && snapshot != "last") {
 			return incompatibleSchemaField("Debezium source", "snapshot")
 		}
 	} else if numbers["server_id"] == 0 || snapshot != "false" {

@@ -36,6 +36,15 @@ import (
 
 // Run serves the module until cancellation or startup failure.
 func Run(parent context.Context) error {
+	return run(parent, false)
+}
+
+// RunMonolith coordinates initial protection sync before the independent worker can claim work.
+func RunMonolith(parent context.Context) error {
+	return run(parent, true)
+}
+
+func run(parent context.Context, monolith bool) error {
 	runtimeContext, stopRuntime := context.WithCancel(parent)
 	defer stopRuntime()
 
@@ -71,10 +80,11 @@ func Run(parent context.Context) error {
 	engineDescriptor := transferprotection.EngineDescriptorLookup(systemRuntimeClient)
 	protectionGate := transferprotection.NewGate(protectionStore, engineDescriptor)
 	securityClient := commonClient.NewSecurityClient(cfg.SecurityServiceURL, serviceTokenSource, nil)
-	projectionstore.NewRunner(
+	projectionRunner := projectionstore.NewRunner(
 		protectionStore, securityClient, systemRuntimeClient, 30*time.Second,
 		transferprotection.NewExecutionBarrier(db, protectionGate),
-	).Start(runtimeContext)
+	)
+	projectionRunner.Start(runtimeContext)
 
 	// 初始化 Repository 层
 	taskExecutionRepo := commonExecution.NewTaskExecutionRepository(db) // 统一执行记录仓库
@@ -113,6 +123,9 @@ func Run(parent context.Context) error {
 		AssertTargetAbsent: continuous.NewReplayTargetAbsenceValidator(nil),
 	}))
 	taskService := service.NewTaskService(db, executionEngineService, cfg)
+	if monolith {
+		taskService.SetBoundedProtectionSync(protectionStore.Initialized, projectionRunner.WaitForTenant)
+	}
 	taskService.SetTaskSubjectAuthorizer(commonClient.NewSystemExecutionAuthorizationClient(cfg.SystemServiceURL, nil))
 	taskService.SetEngineDescriptorLookup(engineDescriptor)
 	taskService.SetTopicReadChecker(systemRuntimeClient.CheckTransferTopicRead)
