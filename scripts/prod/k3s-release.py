@@ -198,6 +198,16 @@ def write_worker_profiles(release, directory):
             continue
         labels = {"app.kubernetes.io/name": worker}
         container = {"name": worker, "resources": {"requests": {"cpu": "250m", "memory": "256Mi"}}}
+        # The worker renews this container-local file only after an eligible poll.
+        # A stalled reporter or a backwards clock change must fail closed.
+        container["env"] = [{"name": "ADDP_WORKER_READINESS", "value": "1"}]
+        container["readinessProbe"] = {
+            "exec": {"command": ["sh", "-ec",
+                'f=/tmp/addp-worker-claim-ready; test -f "$f" && test ! -L "$f" || exit 1; '
+                'stamp=$(stat -c %Y "$f"); age=$(( $(date +%s) - stamp )); '
+                'test "$age" -ge 0 && test "$age" -lt 15']},
+            "periodSeconds": 3, "timeoutSeconds": 2, "failureThreshold": 1,
+        }
         # Clear an earlier hard spread's minDomains when applying the strategic patch.
         spread = {"topologyKey": "kubernetes.io/hostname", "maxSkew": 1, "minDomains": None,
                   "whenUnsatisfiable": "ScheduleAnyway", "matchLabelKeys": ["pod-template-hash"],
