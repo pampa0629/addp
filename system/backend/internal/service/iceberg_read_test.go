@@ -230,6 +230,7 @@ func TestIcebergReadHandoff(t *testing.T) {
 				t.Fatal(err)
 			}
 			redeem := client.IcebergReadRedemption{IcebergReadReference: *ref, OwnerClientID: "addp-develop", SupportsAggregation: true, MaxGroupKeys: client.IcebergMaxGroupKeys, SupportsFieldSelection: capacity > 0 || projected.Filter != nil, MaxFilterGroups: capacity}
+			redeem.IntegerStats = client.IcebergIntegerStatsV1
 			if capacity == 0 || projected.Filter != nil && uint(len(projected.Filter.Groups)) > capacity {
 				deny(tenant, "addp-duckdb", redeem)
 				return nil
@@ -274,6 +275,7 @@ func TestIcebergReadHandoff(t *testing.T) {
 				t.Fatal(err)
 			}
 			redeem := client.IcebergReadRedemption{IcebergReadReference: *reference, OwnerClientID: "addp-develop", SupportsAggregation: true, MaxGroupKeys: client.IcebergMaxGroupKeys, SupportsFieldSelection: true, MaxFilterGroups: client.IcebergMaxFilterGroups}
+			redeem.IntegerStats = client.IcebergIntegerStatsV1
 			deny(tenant, "addp-duckdb", redeem)
 			read, err := broker.Redeem(t.Context(), tenant, "addp-spark", redeem)
 			if err != nil || read.TargetEngineID != "13" || read.TargetVersion != "5" || read.TableUUID != intent.TableUUID || (version != nil && read.Version != *version) {
@@ -288,6 +290,7 @@ func TestIcebergReadHandoff(t *testing.T) {
 			var empty struct{ Metadata string }
 			var first struct {
 				ProjectionUUID  string                    `json:"projection_uuid"`
+				StatsVersion    plugin.IcebergReadVersion `json:"stats_version"`
 				LargeVersion    plugin.IcebergReadVersion `json:"large_version"`
 				RenamedMetadata string                    `json:"renamed_metadata"`
 				Metadata        string                    `json:"first_metadata"`
@@ -431,6 +434,34 @@ func TestIcebergReadHandoff(t *testing.T) {
 				key := "group_" + tc.name
 				leases[key] = sparkLease(version)
 				writeRead(filepath.Join(filepath.Dir(file), key+"-lease.json"), duckLease(intent, client.IcebergMaxFilterGroups))
+			}
+			intent.Aggregate = &client.IcebergAggregate{
+				IntegerStats: client.IcebergIntegerStatsV1,
+				Keys:         client.IcebergGroupKeys{station},
+				Measures:     []client.IcebergMeasure{{Op: "sum", Field: &reading, Alias: "total"}, {Op: "avg", Field: &reading, Alias: "mean"}},
+			}
+			intent.GroupLimit, intent.Filter, intent.Version = 12, nil, &first.StatsVersion
+			t.Run("integer stats capability", func(t *testing.T) {
+				for _, rule := range []string{"", "unknown", client.IcebergIntegerStatsV1} {
+					ref, err := broker.Issue(t.Context(), tenant, "addp-develop", intent)
+					if err != nil {
+						t.Fatal(err)
+					}
+					redemption := client.IcebergReadRedemption{IcebergReadReference: *ref, OwnerClientID: "addp-develop", SupportsAggregation: true, MaxGroupKeys: 1, IntegerStats: rule}
+					decision.denied = rule == client.IcebergIntegerStatsV1
+					deny(tenant, "addp-spark", redemption)
+					decision.denied = false
+					redemption.IntegerStats = client.IcebergIntegerStatsV1
+					deny(tenant, "addp-spark", redemption)
+				}
+			})
+			for key, version := range map[string]*plugin.IcebergReadVersion{"stats": &first.StatsVersion, "stats_large": &first.LargeVersion} {
+				leases[key] = sparkLease(version)
+				duck := duckLease(intent, client.IcebergMaxFilterGroups)
+				if duck.Version != *version || !reflect.DeepEqual(duck.Aggregate, intent.Aggregate) || !reflect.DeepEqual(leases[key].Aggregate, intent.Aggregate) {
+					t.Fatal("numeric contract or version changed")
+				}
+				writeRead(filepath.Join(filepath.Dir(file), key+"-lease.json"), duck)
 			}
 			intent = detail
 			writeRead(filepath.Join(filepath.Dir(file), "spark-lease.json"), leases)

@@ -23282,6 +23282,9 @@ const docTemplatesystem = `{
         "client.IcebergAggregate": {
             "type": "object",
             "properties": {
+                "integer_stats": {
+                    "type": "string"
+                },
                 "keys": {
                     "type": "array",
                     "items": {
@@ -23336,7 +23339,9 @@ const docTemplatesystem = `{
                         "count_rows",
                         "count_value",
                         "min",
-                        "max"
+                        "max",
+                        "sum",
+                        "avg"
                     ]
                 }
             }
@@ -23423,6 +23428,9 @@ const docTemplatesystem = `{
             "type": "object",
             "properties": {
                 "execution_id": {
+                    "type": "string"
+                },
+                "integer_stats": {
                     "type": "string"
                 },
                 "max_filter_groups": {

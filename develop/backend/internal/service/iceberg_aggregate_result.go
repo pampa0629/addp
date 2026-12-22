@@ -25,7 +25,8 @@ type icebergAggregateReceipt struct {
 }
 
 func (r icebergAggregateReceipt) matches(table *models.IcebergQueryTable) bool {
-	return r.TableUUID == table.TableUUID && (r.SnapshotID > 0 || r.SnapshotID == -1) &&
+	// Current and historical receipts cannot attest exact numeric execution yet.
+	return table.Aggregate.IntegerStats == "" && r.TableUUID == table.TableUUID && (r.SnapshotID > 0 || r.SnapshotID == -1) &&
 		table.Aggregate.MatchesApplied(r.Keys, r.Measures) && table.Filter.MatchesApplied(r.Groups)
 }
 

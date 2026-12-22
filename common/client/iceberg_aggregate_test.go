@@ -107,3 +107,38 @@ func TestIcebergGroupKeysCannotDowngradeToGlobal(t *testing.T) {
 		t.Fatal("aliased or shared keys")
 	}
 }
+
+func TestIntegerStatsRequireVersionAndExactSource(t *testing.T) {
+	f := datatype.IcebergReadField{TableUUID: "tbl", FieldID: 1, Name: "n", Type: datatype.FieldTypeBigInt}
+	source := []datatype.IcebergReadField{f}
+	a := IcebergAggregate{IntegerStats: IcebergIntegerStatsV1, Measures: []IcebergMeasure{{Op: "sum", Field: &f, Alias: "s"}, {Op: "avg", Field: &f, Alias: "a"}}}
+	if !a.Valid("tbl", source) {
+		t.Fatal("integer stats rejected")
+	}
+	for i, m := range a.Measures {
+		got := m.Output()
+		if got.Name != m.Alias || got.Type != datatype.FieldTypeDecimal || !got.Nullable || got.Iceberg != nil || got.Precision != 38 || got.Scale != i*18 {
+			t.Fatal("wrong derived schema", got)
+		}
+	}
+	for _, typ := range []datatype.FieldType{datatype.FieldTypeDecimal, datatype.FieldTypeFloat, datatype.FieldTypeDouble, datatype.FieldTypeBool, datatype.FieldTypeString} {
+		bad := f
+		bad.Type = typ
+		if (IcebergAggregate{IntegerStats: IcebergIntegerStatsV1, Measures: []IcebergMeasure{{Op: "avg", Field: &bad, Alias: "a"}}}).Valid("tbl", []datatype.IcebergReadField{bad}) {
+			t.Fatal("accepted", typ)
+		}
+	}
+	unknown := datatype.IcebergReadField{TableUUID: "tbl", FieldID: 2, Name: "hidden", Type: datatype.FieldTypeDecimal}
+	if a.Valid("tbl", append(source, unknown)) {
+		t.Fatal("unbound precision")
+	}
+	a.IntegerStats = "unknown"
+	if a.Valid("tbl", source) {
+		t.Fatal("unknown numeric rule")
+	}
+	a.IntegerStats = IcebergIntegerStatsV1
+	a.Measures = []IcebergMeasure{{Op: "count_rows", Alias: "nrows"}}
+	if a.Valid("tbl", source) {
+		t.Fatal("unexpected numeric rule")
+	}
+}

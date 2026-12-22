@@ -12,7 +12,7 @@ type icebergMeasure struct {
 	op, name, alias string
 }
 
-var icebergMeasurePattern = regexp.MustCompile(`(?i)^(count|min|max)\s*\(\s*(\*|` + icebergQuotedIdentifier + `)\s*\)\s+as\s+(` + icebergQuotedIdentifier + `)\s*(,|$)`)
+var icebergMeasurePattern = regexp.MustCompile(`(?i)^(count|min|max|sum|avg)\s*\(\s*(\*|` + icebergQuotedIdentifier + `)\s*\)\s+as\s+(` + icebergQuotedIdentifier + `)\s*(,|$)`)
 
 func parseIcebergMeasures(text, quote string) ([]icebergMeasure, error) {
 	var items []icebergMeasure
@@ -67,6 +67,9 @@ func (s *icebergStatement) bindAggregate(id string, fields []datatype.IcebergRea
 				return nil, errIcebergQueryUnsupported
 			}
 			m.Field = &f
+		}
+		if m.IsIntegerStat() {
+			a.IntegerStats = client.IcebergIntegerStatsV1
 		}
 		a.Measures[i] = m
 	}
