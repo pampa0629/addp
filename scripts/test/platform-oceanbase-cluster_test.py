@@ -163,9 +163,13 @@ runtime_sql() {
     def test_all_owners_use_the_production_order_and_reject_partial_installation(self):
         cases = ENTRY.read_text().split("installed_cases=(", 1)[1].split(")", 1)[0]
         planned = [line.strip().strip("'").split() for line in cases.splitlines() if line.strip()]
-        self.assertEqual(len(planned), 14)
+        self.assertEqual(len(planned), 15)
+        self.assertCountEqual([(pkg, probe) for module, pkg, probe in planned if module == "service"], [
+            ("repository", "TestInstalledServiceCatalog"),
+            ("service", "TestInstalledPeriodicTakeover"),
+        ])
         for module, pkg, probe in planned:
-            files = (ROOT / module / "backend/internal" / pkg).glob("*deployment_test.go")
+            files = (ROOT / module / "backend/internal" / pkg).glob("*_test.go")
             self.assertTrue(any(f"func {probe}(" in source.read_text() for source in files), probe)
         stage = ENTRY.read_text().split("    stage=all-owners\n", 1)[1].split("\n  fi\n\n  stage=system-http", 1)[0]
         stubs = r"""
@@ -176,7 +180,8 @@ label=owned http_user_suffix=@addp_platform#addp_disposable http_sql_port=2883
 sql() {
     case "${6:-}" in
         -e)
-            [[ $7 == *collation_name* && $7 == *sub_part* && $7 == *information_schema.routines* ]] || return 16
+            [[ $7 == *collation_name* && $7 == *sub_part* && $7 == *information_schema.routines* &&
+               $7 == *event_object_table* && $7 == *action_order,definer,action_statement* ]] || return 16
             if [[ $fault == drift && $1 == 2 && $5 == meta && $pass == repeat ]]; then printf 'revision\t1\t0\nchanged\n'; return; fi
             printf 'revision\t1\t0\ncolumn\nindex\n' ;;
         *) if [[ $# == 3 ]]; then cat >>"$work/grants"; elif [[ $fault == occupied ]]; then echo 1; else echo 0; fi ;;
@@ -190,6 +195,10 @@ docker() {
             [[ "$ADDP_DATABASE_RUNTIME_PASSWORD" == "$system_runtime_password" && "$*" != *ADDP_DATABASE_DEPLOY* ]] || return 15
             [[ "$*" == *"ADDP_TEST_$(echo "$module" | tr 'a-z' 'A-Z')_DEPLOYMENT=1"* &&
                "$*" == *"$probe.test:/run/domain-test:ro"* && "$*" == *"-test.run ^$probe$"* ]] || return 15
+            if [[ "$probe" == TestInstalledPeriodicTakeover && "$fault" == missing_takeover ]]; then
+                echo "--- PASS: TestInstalledServiceCatalog (0.51s)"
+                return 0
+            fi
             if [[ "$probe" == TestInstalledTransferApproval ]]; then
                 case "$fault" in
                     skipped) echo "    --- SKIP: $probe/subcase (0.01s)" ;;
@@ -234,13 +243,18 @@ docker() {
             "meta inference workbench manager security orchestrator monitor standard model service asset "
             "catalog graph ontology develop quality transfer agent copilot").split()]
         for fault in ("pass", "missing", "occupied", "pending", "empty", "drift", "command", "read",
-                      "unprepared", "history", "overgrant", "wrong-error", "absent", "skipped", "nonzero"):
+                      "unprepared", "history", "overgrant", "wrong-error", "absent", "skipped", "nonzero",
+                      "missing_takeover"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as work:
                 selected = services[:-1] if fault == "missing" else services
                 (Path(work) / "owner-images.tsv").write_text("".join(f"{s}\tsha256:{i:064x}\n" for i, s in enumerate(selected)))
                 result = subprocess.run(["bash", "-euo", "pipefail", "-c", stubs + stage, "_", ROOT, work, fault],
                                         capture_output=True, text=True, timeout=40)
                 self.assertEqual(result.returncode == 0, fault == "pass", result.stderr)
+                if fault == "missing_takeover":
+                    results = (Path(work) / "domain-results.txt").read_text().splitlines()
+                    self.assertIn("TestInstalledServiceCatalog PASS", results)
+                    self.assertIn("TestInstalledPeriodicTakeover FAIL", results)
                 if fault == "pass":
                     actual = (Path(work) / "domain-results.txt").read_text().splitlines()
                     self.assertEqual(actual, [f"{probe} PASS" for _, _, probe in planned])
@@ -1223,7 +1237,8 @@ sql() {
     case "${5:-}" in
         *information_schema.tables*) echo "$existing" ;;
         *meta.startup_schema_revision*) printf '%s\\t1\\t0\\n' meta meta_scan_catalog meta_scan_changes meta_scan_tasks ;;
-        *) cat >"$work/sql.txt" ;;
+        *DBA_OB_TABLEGROUP_TABLES*) test -s "$work/prepared-sql" ;;
+        *) if [[ -e "$work/prepared" ]]; then cat >"$work/prepared-sql"; else cat >"$work/sql.txt"; fi ;;
     esac
 }
 docker() {
@@ -1232,13 +1247,22 @@ docker() {
     touch "$work/prepared"
 }
 """
-        for existing in ("0", "1"):
-            with self.subTest(existing=existing), tempfile.TemporaryDirectory() as directory:
+        for existing, layout in (("0", ""), ("0", "baseline"), ("0", "grouped"), ("1", "grouped")):
+            with self.subTest(existing=existing, layout=layout), tempfile.TemporaryDirectory() as directory:
                 work = Path(directory)
                 run = subprocess.run(["bash", "-euo", "pipefail", "-c", stubs + stage, "meta", work],
-                                     env=dict(os.environ, existing=existing), text=True, capture_output=True, timeout=8)
+                                     env=dict(os.environ, existing=existing, meta_layout=layout),
+                                     text=True, capture_output=True, timeout=8)
                 self.assertEqual(run.returncode == 0, existing == "0", run.stderr)
                 self.assertEqual((work / "prepared").exists(), existing == "0")
+                ddl = work / "prepared-sql"
+                if existing == "0" and layout == "grouped":
+                    tables = ("meta_item", "authorization_basis_revisions", "data_item_changes", "catalog_feed_position")
+                    self.assertEqual(ddl.read_text().splitlines(), ["CREATE TABLEGROUP addp_meta_inventory SHARDING = 'NONE';"]
+                                     + [f"ALTER TABLE meta.{table} TABLEGROUP = 'addp_meta_inventory';" for table in tables]
+                                     + ["CALL DBMS_BALANCE.TRIGGER_PARTITION_BALANCE();"])
+                else:
+                    self.assertFalse(ddl.exists())
                 sql = (work / "sql.txt").read_text()
                 self.assertIn("GRANT REFERENCES ON system.engines TO 'installer'@'192.0.2.10';", sql)
                 self.assertIn("GRANT SELECT, INSERT, UPDATE, DELETE ON meta.* TO 'addp_meta_runtime'@'192.0.2.10';", sql)
@@ -1286,6 +1310,81 @@ docker() {
                            "ADDP_TEST_META_READER=192.0.2.3", "ADDP_MYSQL_PORT=2881",
                            "ADDP_DATABASE_RUNTIME_USER=meta_runtime@addp_platform", "ADDP_TEST_CATALOG_FEED=1"):
                 self.assertIn(option, command)
+
+    def test_meta_inventory_layout_requires_stable_replicas_and_complete_final_transactions(self):
+        stage = ENTRY.read_text().split('docker stop --time 10 "$meta_worker" "$meta_http" >/dev/null\n', 1)[1]
+        stage = stage.split("  else\n  verify_http()", 1)[0]
+        stub = r"""
+work=$1 root=$2 credentials=$1 meta_layout=$3 change=$4 http_mode=meta-scan tenant=1002
+nodes=(first second third)
+addresses=(a b c)
+observer_home=/acceptance
+meta_user=addp_meta_runtime
+sys_sql() {
+  [[ "$3" == *'TENANT_ID=1002'* ]]
+  cat "$work/replicas"
+  if [[ -e "$work/calls" && "$change" == drift ]]; then echo moved; fi
+}
+sql() {
+  [[ "$2" == root@addp_platform && "$5" == *'GV$OB_SQL_AUDIT'* && "$5" != *QUERY_SQL* ]]
+  cat "$work/audit"
+}
+docker() {
+  if [[ "$1" == exec ]]; then
+    echo "$*" >"$work/calls"
+    for i in 0 1; do
+      echo "scope=$i rows=1601 batches=3 barrier_included_before_wait=1ms tenant_wait=2ms first_update=1s first_return_to_commit_response=1.1s total=2.103s"
+    done
+    echo '--- PASS: TestCatalogFeedConcurrentAppend/inventory (1s)'
+    echo '--- PASS: TestCatalogFeedConcurrentAppend (2s)'
+  fi
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "meta.env").touch()
+            (work / "meta-scan.json").write_text(json.dumps(dict(sha="a" * 40, result="passed")))
+            (work / "servers.tsv").write_text("a\tz1\tACTIVE\nb\tz2\tACTIVE\nc\tz3\tACTIVE\n")
+            tables = ["meta_item", "authorization_basis_revisions", "data_item_changes", "catalog_feed_position"]
+            names = tables + ["uq_meta_item_fingerprint", "idx_meta_item_node", "idx_meta_item_engine_tenant",
+                              "idx_data_item_changes_source", "uq_catalog_feed_seq"]
+            (work / "meta-group.tsv").write_text("".join(t + "\tNONE\n" for t in tables))
+            def placements(leaders):
+                return "".join(f"{name}\t{tablet}\t{leaders[tablet]}\tz{zone}\t{ip}\t"
+                               f"{'LEADER' if leaders[tablet] == zone else 'FOLLOWER'}\tFULL\n"
+                               for tablet, name in enumerate(names) for zone, ip in enumerate("abc", 1))
+            together = placements([3] * 9)
+            apart = placements([3, 1, 2, 2, 3, 3, 3, 2, 2])
+            audit = ("1\tb\told\tsql\t9\t700\t90\t0\t0\t800\tUPDATE\n"
+                     "2\tc\tseed\tinsert\t10\t800\t5\t0\t0\t100\tINSERT\n")
+            for i, ip in enumerate("ccaa"):
+                audit += f"{i+3}\t{ip}\tt{i}\tsql\t{11+i//2}\t900\t{10+i}\t0\t0\t800\tUPDATE\n"
+            def run(layout, replicas, data=audit, drift=""):
+                (work / "calls").unlink(missing_ok=True)
+                (work / "replicas").write_text(replicas)
+                (work / "audit").write_text(data)
+                return subprocess.run(["bash", "-euc", stub + stage, "_", tmp, ROOT, layout, drift],
+                                      capture_output=True, text=True, timeout=8)
+            for layout, rows in (("baseline", apart), ("grouped", together)):
+                result = run(layout, rows)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("ADDP_MYSQL_HOST=c -e ADDP_TEST_META_PEER=a -e ADDP_TEST_META_READER=b",
+                              (work / "calls").read_text())
+                report = json.loads((work / "meta-layout.json").read_text())
+                self.assertEqual(report["layout"], layout)
+                self.assertEqual([w["rpc_per_full_batch"] for w in report["writers"]], [[10, 11], [12, 13]])
+            self.assertNotEqual(run("baseline", together).returncode, 0)
+            observer = import_module("scripts.test.platform-oceanbase-meta-scan")
+            (work / "meta-layout-before.tsv").write_text(placements([3] * 8 + [2]))
+            with self.assertRaises(SystemExit) as pending:
+                observer.inventory_hosts(work, "grouped")
+            self.assertEqual(pending.exception.code, 3)
+            self.assertNotEqual(run("grouped", together.replace("FULL", "LOGONLY", 1)).returncode, 0)
+            self.assertNotEqual(run("grouped", together, drift="drift").returncode, 0)
+            for bad in (audit.rsplit("\n", 2)[0], audit.replace("t3", "t2"), audit.replace("\t12\t900", "\t11\t900", 1),
+                        audit.replace("t2\tsql", "t2\tother"), audit.replace("\t0\t800", "\t1\t800"),
+                        audit.replace("\t13\t0", "\tNULL\t0"), audit.replace("\ta\tt3", "\tb\tt3")):
+                self.assertNotEqual(run("grouped", together, bad).returncode, 0)
 
     def test_worker_fault_rechecks_task_leader_and_preserves_processes(self):
         stage = ENTRY.read_text().split("      stage=meta-worker-placement\n", 1)[1]

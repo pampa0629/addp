@@ -45,21 +45,28 @@ def lease_fields(lease):
     return selection
 
 
-def _projection(metadata, lease):
+def _native_schema(metadata, lease):
     snapshot = metadata.currentSnapshot()
     version = lease['version']
     if (metadata.formatVersion() != 2 or metadata.uuid() != lease['table_uuid']
             or metadata.metadataFileLocation() != version['metadata_location']
             or ('-1' if snapshot is None else str(snapshot.snapshotId())) != version['snapshot_id']):
         raise ValueError('Iceberg table or snapshot changed')
-    selection = lease_fields(lease)
-    explicit = lease.get('explicit_projection', False)
     by_id, by_name = {}, {}
     for source in metadata.schema().columns():
         field_id, name = source.fieldId(), _name(source.name())
         if field_id <= 0 or field_id in by_id or name in by_name:
             raise ValueError('ambiguous Iceberg schema')
         by_id[field_id], by_name[name] = source, field_id
+    if not by_id:
+        raise ValueError('missing Iceberg schema')
+    return by_id, by_name
+
+
+def _projection(metadata, lease):
+    by_id, by_name = _native_schema(metadata, lease)
+    selection = lease_fields(lease)
+    explicit = lease.get('explicit_projection', False)
     if not explicit and list(by_id) != [field['field_id'] for field in selection]:
         raise ValueError('Iceberg schema changed')
     projection = []
@@ -163,6 +170,64 @@ def _pinned_frame(spark, iceberg, ops):
     return DataFrame(sql.Dataset.ofRows(spark._jsparkSession, relation), spark)
 
 
+def lease_measures(lease):
+    plan = lease['aggregate']
+    if (lease.get('field_selection') is not None or lease.get('explicit_projection', False) is not False
+            or not isinstance(plan, dict) or set(plan) != {'measures'}
+            or not isinstance(plan['measures'], list) or not plan['measures']):
+        raise ValueError('invalid Iceberg aggregate')
+    aliases, args = set(), {}
+    for m in plan['measures']:
+        alias = _name(m['alias']).casefold()
+        if alias in aliases:
+            raise ValueError('ambiguous aggregate alias')
+        aliases.add(alias)
+        if m['op'] == 'count_rows' and set(m) == {'op', 'alias'}:
+            continue
+        if set(m) != {'op', 'field', 'alias'}:
+            raise ValueError('invalid aggregate argument')
+        field = m['field']
+        if ('alias' in field or m['op'] not in ('min', 'max', 'count_value')
+                or field['type'] not in ('int', 'bigint') and not (
+                    m['op'] == 'count_value' and field['type'] in ('bool', 'string'))
+                or args.setdefault(field['field_id'], field) != field):
+            raise ValueError('invalid aggregate function or field')
+    return plan['measures'], list(args.values())
+
+
+def _aggregate_page(frame, metadata, lease, column):
+    from pyspark.sql import functions as F
+    from query_driver import result_schema, result_value
+
+    measures, args = lease_measures(lease)
+    _, native = _native_schema(metadata, lease)
+    names = {name.casefold() for name in native}
+    resolved = _projection(metadata, dict(lease, explicit_projection=True, field_selection=args)) if args else []
+    sources = {f['field_id']: source for source, _, f in resolved}
+    expressions, receipts = [], []
+    for measure in measures:
+        alias = measure['alias']
+        if alias.lower().casefold() in names:
+            raise ValueError('aggregate shadows native field')
+        if measure['op'] == 'count_rows':
+            expr, receipt = F.count(F.lit(1)), {'op': 'count_rows'}
+        else:
+            field_id = measure['field']['field_id']
+            func = {'count_value': F.count, 'min': F.min, 'max': F.max}[measure['op']]
+            expr = func(column(sources[field_id]))
+            receipt = {'op': 'count_value' if func is F.count else func.__name__, 'field_id': field_id}
+        expressions.append(expr.alias(alias))
+        receipts.append(dict(receipt, alias=alias))
+    result = frame.agg(*expressions)
+    columns, fields = result_schema(result.schema)
+    rows = result.collect()
+    if len(rows) != 1 or columns != [m['alias'] for m in measures]:
+        raise ValueError('unexpected aggregate result')
+    values = {field['name']: result_value(field, rows[0][i]) for i, field in enumerate(fields)}
+    return {'applied_measures': receipts, 'has_more': False,
+            'query': {'fields': fields, 'columns': columns, 'rows': [values]}}
+
+
 def snapshot_page(spark, lease, offset, limit):
     from pyspark.sql.functions import col
     from query_driver import result_schema, result_value
@@ -176,7 +241,11 @@ def snapshot_page(spark, lease, offset, limit):
     try:
         ops = iceberg.StaticTableOperations(lease['version']['metadata_location'], io)
         metadata = ops.current()
-        projection = _projection(metadata, lease)
+        if 'aggregate' in lease:
+            if offset != 0 or limit != 1:
+                raise ValueError('invalid aggregate page')
+        else:
+            projection = _projection(metadata, lease)
         frame = _pinned_frame(spark, iceberg, ops)
 
         def column(name):
@@ -185,6 +254,11 @@ def snapshot_page(spark, lease, offset, limit):
         applied = []
         if 'filter' in lease:
             frame, applied = _filtered_frame(frame, metadata, lease, column)
+
+        if 'aggregate' in lease:
+            return {'table_uuid': lease['table_uuid'], 'version': lease['version'],
+                    **({'applied_groups': applied} if applied else {}),
+                    **_aggregate_page(frame, metadata, lease, column)}
 
         # Select before sorting or collecting. Both column references and
         # aliases are literal identifiers, never SQL or nested-field expressions.

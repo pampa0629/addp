@@ -617,6 +617,26 @@ class SelectImageServicesTest(unittest.TestCase):
             with self.subTest(step=step["name"], change=change), patch.dict(step, change):
                 self.assertNotIn(job["name"], MODULE.platform_pr_gates(workflow, []))
 
+    def test_platform_consistency_requires_complete_plan(self):
+        self._write("common/go.mod", "go 1.24.2\n")
+        self._write(".node-version", "24\n")
+        lines = ["  PLATFORM_CHECKS: full", "  CHECKS: full", "  ADDP_PLATFORM_PREPARED: true",
+                 "  IMAGE_ONLY: false", "  IMAGE_ONLY: false", "  PLATFORM_FORMAT_DOCS: ",
+                 "  PLATFORM_ONLINE_TARGETS: ", "  PLATFORM_ONLINE_TARGETS: ",
+                 "go version go1.24.2 linux/amd64", *(["node: v24.22.3"] * 3),
+                 "##[group]Run make check-node-runtime test-node-runtime test-dev-environment",
+                 "##[group]Run make test-platform-checks"]
+
+        def verified(rows):
+            logs = "".join("2026-12-22T07:00:00Z " + row + "\n" for row in rows)
+            return MODULE.verified_platform_outputs(self.repository, "platform-consistency", [], logs, [])
+
+        self.assertEqual(verified(lines), ["platform_consistency"])
+        for index in range(len(lines)):
+            self.assertFalse(verified(lines[:index] + lines[index+1:]))
+        for field in ("PLATFORM_ONLINE_TARGETS", "PLATFORM_FORMAT_DOCS"):
+            self.assertFalse(verified([row + "partial" if field in row else row for row in lines]))
+
     def test_platform_coverage_needs_real_main_merge_and_complete_suites(self):
         before = self.init_history()
         workflow = (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
@@ -719,7 +739,7 @@ class SelectImageServicesTest(unittest.TestCase):
         def jobs(repository, evidence, workflow_name, gates):
             self.assertEqual(before, evidence["ADDP_CI_BEFORE"])
             self.assertEqual("platform-ci.yml", workflow_name)
-            self.assertEqual(set(MODULE.RUNTIME_SUITES) | {"go-tests"} | set(samples), {g[0] for g in gates.values()})
+            self.assertEqual(set(MODULE.RUNTIME_SUITES) | {"go-tests", "platform-consistency"} | set(samples), {g[0] for g in gates.values()})
             for name, title, required in gates.values():
                 steps = [{"name": step, "conclusion": "success"} for step in required]
                 record = dict(workflow="Platform CI", job=name)
