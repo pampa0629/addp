@@ -33,7 +33,7 @@
 
 `owner_module`／`owner_ref` 表达定义绑定的外部对象，不是 execution 的触发来源 `source`，也不表示把任务所有权移交该模块；二者沿上述正式规范区分。
 
-当前定时入队会将触发时间写入 `last_run_at`，终态回写又使用完成时间，详见[到期调度](../../backend/internal/service/scan_task_scheduler_due.go)与[摘要字段生成](../../backend/internal/scantask/task_execution.go)。因此它不是统一的开始／完成时间或耗时统计基准；应读取对应 execution 的 `created_at`、`started_at`、`completed_at`。本文如实记录现行写入，不修改实现或重算历史。
+`last_run_at` 在[到期调度](../../backend/internal/service/scan_task_scheduler_due.go)写触发时间，[摘要字段生成](../../backend/internal/scantask/task_execution.go)又写完成时间。统计改读 execution 的 `created_at`、`started_at`、`completed_at`。
 
 ## 执行记录
 
@@ -45,7 +45,7 @@
 - `trigger_type = manual` 或 `scheduled`
 - `execution_config` 保存本次执行的 engine、scope、depth、force、planned_run_at 等私有运行参数，不直接返回给用户或 Monitor
 
-具体执行与源读取沿[集中采集权限和范围核验](../../../docs/spec/addp元数据扫描机制规范.md#集中采集权限与两种范围语义)；逐任务批准已退役，实现状态与未完成目标由该规范统一维护。存量 PG 调度关闭、Owner 取消与定义／历史保留见[迁移说明](../../../system/docs/IAM数据模型与迁移规范.md#meta-逐任务采集批准退役)，不能仅凭本表或迁移源码认定目标数据库已经升级。保存定义、存在 execution 或启用调度都不代表已读取源或已执行成功。专业历史与安全 DTO 沿[Meta 读取契约](../../../docs/spec/tasks/执行监控.md#meta-专业执行读取与响应)，定义删除不抹去 Common 已有执行事实。
+执行和源读取按[集中采集权限和范围核验](../../../docs/spec/扫描选择与冻结计划.md#集中采集权限与两种范围语义)另核，保存、启用或入队不证明成功。逐任务批准已退役，旧 PG 调度关闭、Owner 取消及历史保留见[迁移说明](../../../system/docs/IAM数据模型与迁移规范.md#meta-逐任务采集批准退役)，实际升级另验。历史与 DTO 见[Meta 读取契约](../../../docs/spec/tasks/执行监控.md#meta-专业执行读取与响应)，删定义不抹去 Common 执行事实。
 
 验证入口与分层范围见[模块开发与验证](../../CLAUDE.md#开发与验证)，固定版本、失败与未覆盖项见[历史证据](../../../docs/spec/testing/evidence/资源读取与预览历史证据.md#meta-专业扫描读取--t4)；源码字段或迁移文件存在不等于当前数据库已执行、真实 Worker 链路已验收。
 

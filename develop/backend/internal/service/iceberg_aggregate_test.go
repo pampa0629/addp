@@ -89,7 +89,9 @@ func TestIcebergAggregateRejectsUnsafeShapes(t *testing.T) {
 	for _, list := range []string{
 		`COUNT(*)`, `COUNT(*) n`, `COUNT(*) AS n`, `COUNT() AS "n"`, `COUNT(1) AS "n"`, `MAX(*) AS "hi"`,
 		`COUNT(DISTINCT "station") AS "n"`, `COUNT("day") AS "d"`, `MIN("station") AS "name"`, `MAX("active") AS "ok"`,
-		`MIN("reading"+1) AS "low"`, `MAX(MIN("reading")) AS "value"`, `SUM("reading") AS "s"`, `COUNT(*) AS "n",`,
+		`MIN("reading"+1) AS "low"`, `MAX(MIN("reading")) AS "value"`, `SUM("station") AS "s"`, `COUNT(*) AS "n",`,
+		`AVG(*) AS "a"`, `SUM(*) AS "s"`, `AVG("active") AS "a"`, `AVG("reading")`,
+		`AVG(DISTINCT "reading") AS "a"`, `SUM("reading"+1) AS "s"`, `AVG("reading") AS "station"`,
 		`COUNT(*) AS "n", "station"`, `"station", COUNT(*) AS "n"`, `COUNT(*) AS "n", COUNT(*) AS "N"`,
 		`COUNT(*) AS "Station"`, `COUNT(*) AS " "`, `MIN("missing") AS "lo"`, "MAX(\x60reading\x60) AS \"n\"",
 	} {
@@ -218,5 +220,75 @@ func TestAggregateSinglePageAndHistory(t *testing.T) {
 		if _, err := frozenResultTable(item); err == nil {
 			t.Fatal("missing stored receipt")
 		}
+	}
+}
+
+func TestIntegerStatsFreezeButStayClosed(t *testing.T) {
+	for _, audience := range []string{"duckdb", "spark"} {
+		t.Run(audience, func(t *testing.T) {
+			sql := `SELECT "active","a.b", COUNT(*) AS "n", sUm("reading") AS "total", AVG("reading") AS "mean", AVG("a.b") AS "m"` + aggregateFrom + ` WHERE "a.b" >= 0 AND "station" = 'A' GROUP BY "active","a.b"`
+			if audience == "spark" {
+				sql = strings.ReplaceAll(sql, `"`, "\x60")
+			}
+			stmt, err := parseIcebergStatement(sql, audience)
+			if err != nil {
+				t.Fatal(err)
+			}
+			table, err := stmt.freeze(icebergFilterSource(), 6)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := table.SourceFields
+			want := client.IcebergAggregate{IntegerStats: client.IcebergIntegerStatsV1, Keys: client.IcebergGroupKeys{f[3], f[2]}, Measures: []client.IcebergMeasure{
+				{Op: "count_rows", Alias: "n"}, {Op: "sum", Field: &f[1], Alias: "total"}, {Op: "avg", Field: &f[1], Alias: "mean"}, {Op: "avg", Field: &f[2], Alias: "m"},
+			}}
+			if !reflect.DeepEqual(table.Aggregate, &want) || len(table.Filter.Groups) != 2 || table.Filter.Groups[0].Field != f[2] || table.Filter.Groups[1].Field != f[0] {
+				t.Fatal("lost ordered dependencies")
+			}
+			binding := &models.FederatedQueryBinding{SchemaVersion: federatedBindingSchema, Audience: audience, SelectedEngineID: 9, RuntimeEngineID: 9, SourceEngineIDs: []uint{11}, Iceberg: table}
+			decoded, err := decodeFederatedBinding(binding, 9)
+			if err != nil || !reflect.DeepEqual(binding, decoded) {
+				t.Fatal("lost numeric rule", err)
+			}
+			if _, err := stmt.validateFrozen(decoded.Iceberg); err != nil {
+				t.Fatal(err)
+			}
+			for i, mutate := range []func(*models.IcebergQueryTable){
+				func(q *models.IcebergQueryTable) { q.Aggregate.IntegerStats = "" },
+				func(q *models.IcebergQueryTable) { q.Aggregate.Measures[1].Field.FieldID++ },
+				func(q *models.IcebergQueryTable) { q.Aggregate.Measures[2].Field.Nullable = false },
+				func(q *models.IcebergQueryTable) { q.Aggregate.Measures[2].Op = "sum" },
+				func(q *models.IcebergQueryTable) { q.Aggregate.Keys[0].FieldID++ },
+				func(q *models.IcebergQueryTable) { q.Filter.Groups[1].Field.FieldID++ },
+				func(q *models.IcebergQueryTable) { q.TableUUID = "changed" },
+			} {
+				clone := cloneFederatedBinding(binding)
+				mutate(clone.Iceberg)
+				if _, err := stmt.validateFrozen(clone.Iceberg); err == nil {
+					t.Fatalf("accepted changed binding %d", i)
+				}
+			}
+			q := &icebergQuery{table: table, limit: 10, read: func(context.Context, *plugin.IcebergReadVersion, int, int) (*client.IcebergPage, error) {
+				t.Fatal("numeric prototype requested a runtime lease")
+				return nil, nil
+			}}
+			if result, err := q.Execute(t.Context()); result != nil || err != errIcebergQueryUnsupported {
+				t.Fatal("numeric delivery open", err)
+			}
+			if _, err := parseEnabledIcebergStatement(sql, audience); err != errIcebergQueryUnsupported {
+				t.Fatal("submission open", err)
+			}
+			if _, err := validateIcebergRead(sql, audience, table); err != errIcebergQueryUnsupported {
+				t.Fatal("execution open", err)
+			}
+			item := &execution.TaskExecution{TaskType: execution.TaskTypeQuery, ExecutionConfig: commonmodels.JSONMap{"engine_id": 9, "federated_query_binding": binding, "content": commonmodels.JSONMap{"query": sql}}}
+			task := &models.DevTask{ExecutionConfig: models.DevTaskContent{"engine_id": 9}, Content: models.DevTaskContent{"query": sql}}
+			if err := restoreFederatedExecution(item, task); err == nil {
+				t.Fatal("restored unsupported numeric plan")
+			}
+			if history, err := frozenResultTable(item); history != nil || err == nil {
+				t.Fatal("numeric result escaped history gate")
+			}
+		})
 	}
 }

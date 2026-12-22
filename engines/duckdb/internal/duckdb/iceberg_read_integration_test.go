@@ -157,6 +157,9 @@ func TestIcebergSnapshotReads(t *testing.T) {
 	}
 	emptyRead := *read
 	emptyRead.Version = plugin.IcebergReadVersion{MetadataLocation: empty.Metadata, SnapshotID: -1}
+	t.Run("integer stats prototype", func(t *testing.T) {
+		testIcebergIntegerStats(t, ctx, filepath.Dir(source))
+	})
 	t.Run("native aggregates", func(t *testing.T) {
 		options := FederatedSessionOptions{MemoryLimit: "256MB", Threads: 2}
 		for key, want := range map[string][]any{

@@ -2,7 +2,10 @@
 
 本目录包含 ADDP 生产环境部署和管理脚本。
 
-升级包含 Manager 的现有站点时，在现场私有配置中保留原有密钥，并补齐两项独立值。用 `openssl rand -base64 32` 生成 `MANAGER_TABLE_CURSOR_KEY`，仅交给同一部署的 Manager Backend 副本。用 `openssl rand -hex 32` 生成 `MANAGER_SEARCH_REDIS_PASSWORD`，仅交给 Manager Backend 和平台共享缓存的 ACL 初始化。首次安装由 `scripts/prod/setup-env.sh` 生成。游标密钥轮换后从第一页重新浏览。独立进程按相同变量配置。
+首次安装由 `scripts/prod/setup-env.sh` 生成 Manager 独立密钥。升级保留现场私有配置，只补缺项，独立进程沿用同名变量。
+
+- `MANAGER_TABLE_CURSOR_KEY` 用 `openssl rand -base64 32`，仅同部署 Backend 副本共享，轮换后从首页重读。
+- `MANAGER_SEARCH_REDIS_PASSWORD` 用 `openssl rand -hex 32`，仅发给 Backend 和平台共享缓存 ACL 初始化。
 
 从独立搜索 Redis 升级时，安排共享缓存维护窗口，保留原有 Redis 或 Valkey 数据卷与持久化配置。先更新[共享缓存 ACL](../../docs/spec/configuration/部署环境与密钥.md)，确认 `manager_search` 可用，再统一切换 Manager 各副本并移除旧搜索地址和端口配置。首次切换需重新搜索，无需搬迁五分钟进度。验证新搜索、跨副本续页和平台限流与扫描锁后，核实旧服务归属，按站点流程单独下线 `addp-manager-search-redis`。不要批量清理孤立容器或卷。回退时先恢复旧版本的独立服务、凭据和端点，再回退 Manager。
 
@@ -40,7 +43,7 @@ cd /path/to/addp
 
 ### 发布准备与镜像边界
 
-在固定源码检出中执行 `bash scripts/prod/deploy.sh <版本> --skip-deploy`，准备全部所选镜像及不可变发布目录；完整部署使用同一命令省略 `--skip-deploy`。准备阶段复用标准编译和镜像构建入口，将外部镜像与所选指标来源制品纳入清单，完成后原子切换 `dist/compose-release`。清单同时绑定 Registry digest 与镜像配置 ID；生产启动缺少本地镜像时只按 digest 拉取，核对配置 ID 后按该 ID 运行，缺少制品时失败；现场构建与自动识别 Kubernetes、Swarm 的旧发布路径删除。开发构建仍由开发入口和标准构建脚本管理。
+在固定源码执行 `bash scripts/prod/deploy.sh <版本> --skip-deploy` 准备所选镜像和不可变目录，完整部署去掉 `--skip-deploy`。标准构建将外部镜像与所选指标来源制品纳入清单，再原子切换 `dist/compose-release`。缺本地镜像仅按 Registry digest 拉取，核配置 ID 后按 ID 运行，制品不足即失败。禁止现场构建或自动识别 Kubernetes、Swarm。开发构建走开发入口。
 
 发布目录包含源提交、目标架构、所选 Runtime 与观测能力、Compose 输入摘要及镜像覆盖文件，随部署文件一起交付。部署配置和 Secret 由目标环境准备，清单不保存密码或令牌。切换版本时显式准备并选择新发布，已有版本目录保留供核查；持久数据恢复仍遵循各 owner 的迁移与恢复规则。
 
@@ -222,7 +225,7 @@ Docker 的格式及部署前提见[官方 Stack 部署说明](https://docs.docke
 | `ADDP_INFRA_SEARCH_PROVIDER` | `meilisearch` | `elasticsearch` |
 | `ADDP_INFRA_MESSAGE_PROVIDER` | `redpanda` | `kafka` |
 
-1. **固定制品。** 交付产品完整提交、Linux 目标架构、归档 SHA-256 及包内的 `dist/compose-release/manifest.json`。清单绑定选型、Compose 输入和镜像身份。离线解包、检查包文件模式及加载镜像按[全量离线恢复验收](../../docs/spec/testing/T4-Online验收规范.md#正式离线包的全量恢复)执行；离线目标所需制品在断网前准备齐全。
+1. **固定制品。** 交付产品完整提交、Linux 目标架构、归档 SHA-256 及包内的 `dist/compose-release/manifest.json`。清单绑定选型、Compose 输入和镜像身份。离线解包、检查包文件模式及加载镜像按[全量离线恢复验收](../../docs/spec/testing/Standard空目标恢复验收.md#正式离线包的全量恢复)执行；离线目标所需制品在断网前准备齐全。
 2. **准备站点。** 选择 OceanBase 时先按部署规范准备三副本租户、ODP、逻辑库、命名时区和独立离线 IAM 引导身份。选择 MySQL 或 Elasticsearch 时，分别交付站点独占的外置实例和固定镜像制品。MySQL 配置平台库、部署身份和运行身份；Elasticsearch 配置 Manager、Catalog、Asset 各自的索引和受限账号。RustFS 确认实际逻辑桶绑定。站点 `.env`、凭据和备份分别按其安全交付渠道提供。具体变量见[部署环境与密钥](../../docs/spec/configuration/部署环境与密钥.md)。
 3. **按生命周期启动和验证。** 空数据库安装及带迁移升级使用 `scripts/prod/start.sh --prepare-databases` 并单独注入数据库部署身份；普通启动使用无部署身份的 `scripts/prod/start.sh`。启动入口在创建 Infra 前检查实际选型、架构和固定镜像。完成后执行 `scripts/prod/health-check.sh`，并由普通租户从实际 Gateway 入口核对一条业务读写。全量五备选已验场景及其边界见[验收记录](../../docs/spec/testing/T4-Online验收规范.md#full-部署同时选择五项备选-infra)。
 

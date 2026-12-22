@@ -47,7 +47,11 @@
 
 Transfer 执行记录使用统一表 `common.task_executions`。Transfer API 会将统一执行记录投影为模块 DTO。
 
-可复用同步配置使用 `transfer.transfer_tasks`；Manager 数据导出、Develop 查询完整结果导出等一次性动作通过 `POST /api/v1/transfer/executions` 直接创建 bounded `sync` ad-hoc execution，`source_task_id` 为空。该入口不创建临时任务定义，调用方只持有统一 `execution_id`。模块 Runtime 使用 `GET /api/v1/transfer/executions/{execution_id}/result` 回查自己创建的一次性 execution；Transfer 从 Service Client 身份再次推导来源模块并与 execution `source` 精确匹配，其他来源一律按不存在处理。请求使用强类型 source / target / fields 契约，Transfer 在内部生成唯一 planner 配置并继续使用相同 worker、checkpoint、保护和输出主链路。查询 source 可在 `query.inputs[]` 提交本次执行已经解析完成的关系输入 `{name, locator}`；Transfer 只接受与 source locator 同 Engine 的标准 ResourceLocator，并使用这些输入生成完整执行血缘，不解析查询文本反推资源。Develop 的 CSV 查询导出必须按参数名稳定排序提交全部有效关系输入，并把冻结结果的有序列名提交为同名 `field_mapping` 投影；`target_type=unknown` 表示保留 Provider 返回值且不做类型转换，不能用有界预览样本猜测类型。
+可复用配置存 `transfer.transfer_tasks`。Manager 导出、Develop 完整查询导出等一次性操作共用 bounded `sync` Worker、checkpoint、保护与输出链路。
+
+- **创建**　`POST /api/v1/transfer/executions` 以强类型 source / target / fields 生成唯一 planner 配置。`source_task_id` 为空，调用方只存 `execution_id`，不建临时任务。
+- **回读**　模块 Runtime 用 `GET /api/v1/transfer/executions/{execution_id}/result`。Transfer 由 Service Client 重新推导模块并精确匹配 `source`，其他来源按不存在处理。
+- **查询血缘**　`query.inputs[]` 提交已解析关系 `{name, locator}`，仅收同源 Engine 的标准 ResourceLocator，核验后生成完整血缘，不从查询文本反推。Develop CSV 导出按参数名稳定排序传全部有效输入，按冻结列序做同名 `field_mapping`。`target_type=unknown` 保留 Provider 原值，禁止据预览猜类型。
 
 下表区分保存的执行事实与专业 HTTP 响应；公开字段以[Transfer 专业读取与响应](../../docs/spec/tasks/执行监控.md#transfer-专业执行读取与响应)为准，原始 checkpoint 和旧 `logs` 不作为专业响应字段返回。
 
@@ -484,11 +488,11 @@ Kafka Provider 通过 `ChangeStreamReaderProvider` 返回原始 ChangeRecord 和
 
 ### 目标应用与提交顺序
 
-目标必须声明原子、单调且覆盖任务所需 operation 的 `PartitionedTableChangeApplyProvider`；各路线的目标范围见[支持矩阵](transfer-任务语义与同步模式.md#三当前支持矩阵)。每个 task 的 `apply_identity` 由服务端生成且不可修改。目标变更与 partition `next_offset` 的原子提交见[共享提交契约](../../docs/spec/tasks/Transfer同步执行.md#共享目标提交与-infra-cas)，分区拆批及同键保留最高 offset 见[分区账本与应用](../../docs/spec/tasks/Transfer同步执行.md#目标应用身份与分区账本)，交付保证见[运行语义](transfer-任务语义与同步模式.md#61-交付保证)，普通 `TableUpsertProvider`、Infra state CAS 或 runtime lease 不能替代目标侧原子应用。
+目标须在[支持矩阵](transfer-任务语义与同步模式.md#三当前支持矩阵)内，声明原子、单调且覆盖所需操作的 `PartitionedTableChangeApplyProvider`。服务端生成不可变的 `apply_identity`。按[分区账本与应用](../../docs/spec/tasks/Kafka连续消费与位点.md#目标应用身份与分区账本)逐分区拆批，同键取最高 offset，目标变更与 `next_offset` 同事务提交，再做 Infra CAS。崩溃重放与 fencing 见[共享提交契约](../../docs/spec/tasks/Kafka连续消费与位点.md#共享目标提交与-infra-cas)。普通 `TableUpsertProvider`、CAS 或租约均不能替代目标原子应用，见[运行语义](transfer-任务语义与同步模式.md#61-交付保证)。
 
-各目标 ledger 的表名与归属以[CDC 正式契约](../../docs/spec/tasks/Transfer数据库CDC.md#transfer-数据库-cdc-v1-契约postgresqlmysqloracle)为准：PostgreSQL ledger 位于业务目标库；MySQL 使用同一目标数据库的 InnoDB 私有表，不跨库；Oracle CDC 的 schema 与 ledger 身份限制见[目标身份契约](../../docs/spec/tasks/Transfer数据库CDC.md#oracle-目标-schema-与-ledger-身份)。同名 ledger 结构不符合唯一规范时直接失败，不保留兼容路径。
+[CDC 正式契约](../../docs/spec/tasks/Transfer数据库CDC.md#transfer-数据库-cdc-v1-契约postgresqlmysqloracle)规定 ledger 表名及归属。PostgreSQL 建在业务目标库，MySQL 用目标库内 InnoDB 私表，Oracle 另核[目标身份契约](../../docs/spec/tasks/CDC事件与源类型.md#oracle-目标-schema-与-ledger-身份)。同名表结构不符即失败。
 
-分区主状态、目标提交后的 Infra CAS、崩溃重放和 fencing 边界统一沿上述共享提交契约；显式初始位置、consumer auto commit 禁用及恢复前的窗口复核见[起点与恢复契约](../../docs/spec/tasks/Transfer同步执行.md#显式起点与恢复窗口)。
+按[起点与恢复契约](../../docs/spec/tasks/Kafka连续消费与位点.md#显式起点与恢复窗口)显式选起点、禁用 consumer auto commit，恢复前复核窗口。
 
 ### 当前能力与界面
 
@@ -510,13 +514,13 @@ Console Wizard 已支持业务 Kafka 以及 PostgreSQL/MySQL/Oracle CDC 配置�
 
 resume 的新 execution 与位置核验见[用户运行控制](transfer-任务语义与同步模式.md#用户运行控制)；完整恢复条件以[continuous 正式契约](../../docs/spec/tasks/Transfer同步执行.md#transfer-continuous-sync-v1-契约)为准。committed `next_offset` 必须落在当前 partition 的 `[earliest_offset,latest_offset]` 内；retention 已清除该位置或位置高于 latest 时均明确失败，不能自动重置到 earliest/latest，须人工处理。
 
-PostgreSQL/MySQL/Oracle 目标锁等待必须响应 context 取消，并回滚未完成的业务行与目标 ledger 事务；Oracle 使用 `FOR UPDATE NOWAIT` 有界重试，约束见[目标锁等待与事务回滚](../../docs/spec/tasks/Transfer数据库CDC.md#oracle-目标锁等待与事务回滚)。
+PostgreSQL/MySQL/Oracle 目标锁等待必须响应 context 取消，并回滚未完成的业务行与目标 ledger 事务；Oracle 使用 `FOR UPDATE NOWAIT` 有界重试，约束见[目标锁等待与事务回滚](../../docs/spec/tasks/CDC事件与源类型.md#oracle-目标锁等待与事务回滚)。
 
 任务级 Pause/Stop 与标准 execution cancel 的能力、权限和未支持范围统一见[停止与取消契约](../../docs/spec/tasks/Transfer同步执行.md#任务级-pausestop-与标准取消)。已有控制请求返回不代替真实中断、回滚或清理验收。
 
 ### 诊断与安全投影
 
-diagnostics 采样间隔、degraded/critical retention 阈值和 checkpoint 停滞阈值由 Transfer 配置管理页面“连续任务策略”统一维护，不进入任务 JSON；归属、生效时机与合法值校验见[运行观测配置](../../docs/spec/configuration/执行与模块策略.md#transfer-配置归属与生效)及[阈值校验](../../docs/spec/configuration/执行与模块策略.md#transfer-运行阈值校验)。指标计算、unknown 条件与真实 position commit 口径见[采样与健康诊断](../../docs/spec/tasks/Transfer同步执行.md#continuous-采样与健康诊断)，捕获健康与源日志窗口见[诊断专题](transfer-任务语义与同步模式.md#捕获健康与源日志窗口)。
+在 Transfer「连续任务策略」配置采样间隔、retention 的 degraded／critical 阈值及 checkpoint 停滞阈值，不写入任务 JSON。生效与合法值见[运行观测配置](../../docs/spec/configuration/执行与模块策略.md#transfer-配置归属与生效)、[阈值校验](../../docs/spec/configuration/执行与模块策略.md#transfer-运行阈值校验)。计算、unknown 与真实提交见[采样与健康诊断](../../docs/spec/tasks/Kafka连续消费与位点.md#continuous-采样与健康诊断)，捕获与源日志窗口见[诊断专题](transfer-任务语义与同步模式.md#捕获健康与源日志窗口)。
 
 诊断结果写入 `common.task_executions.metadata.continuous.diagnostics`；Monitor 只读取 execution metadata，不直连业务 Kafka 或 Transfer 私有状态表。允许公开的字段与敏感信息排除统一见[安全投影与读取边界](transfer-任务语义与同步模式.md#安全投影与读取边界)。
 
@@ -554,7 +558,7 @@ PostgreSQL/MySQL/Oracle 单表
 
 ### CDC 目标应用与位点
 
-第一版只支持有稳定主键的单表。Debezium `op=r` 作为 snapshot upsert，`op=c|u` 作为 upsert，`op=d` 使用 record key 做物理 delete；目标固定为 `apply_mode=upsert_delete`，可选择声明完整原子应用能力的 PostgreSQL、MySQL 或 Oracle。目标必须是不存在的新表，由 bootstrap 创建；不清空或接管已有目标表。Oracle CDC 目标的字段、精度、空间维度与原子应用约束以[Oracle 目标应用契约](../../docs/spec/tasks/Transfer数据库CDC.md#oracle-目标应用约束)为准，不保留兼容映射或旁路。捕获位点由 Kafka Connect 管理，Transfer 只在 `transfer.sync_states` 保存目标已应用的 Infra Kafka `next_offset`，两类位点不能互相代替。
+仅支持稳定主键单表。Debezium `op=r` 做快照 upsert，`op=c|u` 做 upsert，`op=d` 按 record key 物理删除。`apply_mode=upsert_delete`，由 bootstrap 在具备完整原子应用能力的 PostgreSQL、MySQL 或 Oracle 新建目标表，拒绝清空或接管已有表。字段、精度和空间限制见[Oracle 目标应用契约](../../docs/spec/tasks/CDC事件与源类型.md#oracle-目标应用约束)，禁止旁路映射。Kafka Connect 管捕获位点，`transfer.sync_states` 只存目标已应用的 Infra Kafka `next_offset`。
 
 ### 源类型与空间捕获
 
@@ -562,21 +566,21 @@ PostgreSQL/MySQL/Oracle 单表
 
 #### PostgreSQL CDC
 
-PostgreSQL CDC 在创建 capture 前核对完整源表字段和真实类型。支持类型、Decimal／时间编码、精度及拒绝条件统一见[PostgreSQL 源字段与编码](../../docs/spec/tasks/Transfer数据库CDC.md#postgresql-源字段与编码)；`time` 和无时区 `timestamp` 仅允许精度 `0..3`，不能静默截断。
+PostgreSQL CDC 在创建 capture 前核对完整源表字段和真实类型。支持类型、Decimal／时间编码、精度及拒绝条件统一见[PostgreSQL 源字段与编码](../../docs/spec/tasks/CDC事件与源类型.md#postgresql-源字段与编码)；`time` 和无时区 `timestamp` 仅允许精度 `0..3`，不能静默截断。
 
-PostGIS 必须固定 OGC type、正 SRID 和 XY/XYZ 维度，geometry 不能作为主键，也不做坐标转换。源空间事实冻结、目标列派生以及 WKB/EWKB 解析与一致性校验见[空间事实与解码](../../docs/spec/tasks/Transfer数据库CDC.md#postgresql-空间事实与解码)，跨引擎表示与 native 直通限制见[空间编码边界](../../docs/spec/tasks/Transfer数据库CDC.md#跨引擎空间编码边界)；`wkb` 属性可能承载带 SRID 的 EWKB，不能仅凭属性名选择解码器。
+PostGIS 必须固定 OGC type、正 SRID 和 XY/XYZ 维度，geometry 不能作为主键，也不做坐标转换。源空间事实冻结、目标列派生以及 WKB/EWKB 解析与一致性校验见[空间事实与解码](../../docs/spec/tasks/CDC事件与源类型.md#postgresql-空间事实与解码)，跨引擎表示与 native 直通限制见[空间编码边界](../../docs/spec/tasks/CDC事件与源类型.md#跨引擎空间编码边界)；`wkb` 属性可能承载带 SRID 的 EWKB，不能仅凭属性名选择解码器。
 
 #### MySQL CDC
 
-MySQL CDC 固定支持 MySQL 8.0、有稳定非空主键的单表、`log_bin=ON`、`binlog_format=ROW`、`binlog_row_image=FULL` 和非零 server id。v1 接受有符号整数、字符/文本、Decimal、浮点、毫秒精度日期时间、JSON 和 binary/BLOB；拒绝 unsigned、`TINYINT(1)`/BOOL、BIT、ENUM/SET、YEAR、空间类型、超过毫秒的时间精度和 zero date。任务级 connector server id 与内部 topic 的生成、保留策略及清理统一见[资源所有权与登记](../../docs/spec/tasks/Transfer数据库CDC.md#捕获资源所有权与登记)和[停止清理顺序](../../docs/spec/tasks/Transfer数据库CDC.md#停止确认与清理顺序)。
+MySQL CDC 固定支持 MySQL 8.0、有稳定非空主键的单表、`log_bin=ON`、`binlog_format=ROW`、`binlog_row_image=FULL` 和非零 server id。v1 接受有符号整数、字符/文本、Decimal、浮点、毫秒精度日期时间、JSON 和 binary/BLOB；拒绝 unsigned、`TINYINT(1)`/BOOL、BIT、ENUM/SET、YEAR、空间类型、超过毫秒的时间精度和 zero date。任务级 connector server id 与内部 topic 的生成、保留策略及清理统一见[资源所有权与登记](../../docs/spec/tasks/CDC审批与捕获生命周期.md#捕获资源所有权与登记)和[停止清理顺序](../../docs/spec/tasks/CDC审批与捕获生命周期.md#停止确认与清理顺序)。
 
 #### Oracle CDC
 
-Oracle CDC 固定支持有稳定非空主键的普通单表，并要求独立 `cdc_database_name`、`cdc_user`、`cdc_password`、ARCHIVELOG、FORCE LOGGING、minimal supplemental logging 以及源表 `SUPPLEMENTAL LOG DATA (ALL) COLUMNS`。源类型与编码以[Oracle 源字段与捕获前提](../../docs/spec/tasks/Transfer数据库CDC.md#oracle-源字段与捕获前提)为准，源端拒绝条件见[Oracle 源限制](transfer-任务语义与同步模式.md#oracle-源限制)。Oracle 原生 `BOOLEAN` 虽可被 Debezium 初始快照读取，但 Debezium 3.6 LogMiner 不能稳定交付包含该列的流式 DML，因此和普通 LOB/binary、JSON/XML、超过毫秒精度的 timestamp 一样在创建 capture 前拒绝，不能以快照成功推断增量可用。
+普通单表须有稳定非空主键、独立 `cdc_database_name`、`cdc_user`、`cdc_password`，开启 ARCHIVELOG、FORCE LOGGING、minimal supplemental logging 和表级 `SUPPLEMENTAL LOG DATA (ALL) COLUMNS`。详见[Oracle 源字段与捕获前提](../../docs/spec/tasks/CDC事件与源类型.md#oracle-源字段与捕获前提)、[Oracle 源限制](transfer-任务语义与同步模式.md#oracle-源限制)。创建 capture 前拒绝普通 LOB/binary、JSON/XML、超毫秒 timestamp 和原生 `BOOLEAN`。后者虽可读初始快照，Debezium 3.6 LogMiner 无法稳定交付流式 DML。
 
-Oracle Spatial 复用同一 connector/consumer 主路径；源 schema-owner、镜像与触发器准备、XY/XYZ 内部编码和 DDL guard 统一见[Oracle Spatial 镜像与 DDL 保护](../../docs/spec/tasks/Transfer数据库CDC.md#oracle-spatial-镜像与-ddl-保护)。空间事实从 Oracle Catalog Facts 冻结，adapter 严格校验 base64 WKB 或 GeoJSON 的 SRID、拓扑和 XY/XYZ 维度，统一输出标准 EWKB；内部镜像列不等于开放用户 LOB CDC。
+Oracle Spatial 复用同一 connector/consumer 主路径；源 schema-owner、镜像与触发器准备、XY/XYZ 内部编码和 DDL guard 统一见[Oracle Spatial 镜像与 DDL 保护](../../docs/spec/tasks/CDC事件与源类型.md#oracle-spatial-镜像与-ddl-保护)。空间事实从 Oracle Catalog Facts 冻结，adapter 严格校验 base64 WKB 或 GeoJSON 的 SRID、拓扑和 XY/XYZ 维度，统一输出标准 EWKB；内部镜像列不等于开放用户 LOB CDC。
 
-运行期间源表 `ALTER|DROP|RENAME` 须先 Stop 并完成资源清理。共享表级日志与 generation-owned 对象的区别、身份核验和清理失败处理分别见[资源所有权与登记](../../docs/spec/tasks/Transfer数据库CDC.md#捕获资源所有权与登记)和[停止清理顺序](../../docs/spec/tasks/Transfer数据库CDC.md#停止确认与清理顺序)。
+运行期间源表 `ALTER|DROP|RENAME` 须先 Stop 并完成资源清理。共享表级日志与 generation-owned 对象的区别、身份核验和清理失败处理分别见[资源所有权与登记](../../docs/spec/tasks/CDC审批与捕获生命周期.md#捕获资源所有权与登记)和[停止清理顺序](../../docs/spec/tasks/CDC审批与捕获生命周期.md#停止确认与清理顺序)。
 
 ### Oracle 既有验证与验收边界
 
@@ -586,19 +590,20 @@ Oracle Spatial 复用同一 connector/consumer 主路径；源 schema-owner、�
 
 ### Schema drift 与审批恢复
 
-schema drift 的阻塞流程统一见[Schema 变化](transfer-任务语义与同步模式.md#七schema-变化)：execution 以 `schema_change_blocked` 结束并记录 missing/unexpected/incompatible diff，当前消息和 committed offset 不推进，任务进入 `status=blocked`，禁止直接启动、恢复或重试。connector 仍会继续采集，因此 backlog、Kafka retention 和磁盘风险继续存在。
+[Schema 变化](transfer-任务语义与同步模式.md#七schema-变化)阻塞时记录 missing/unexpected/incompatible diff，execution 以 `schema_change_blocked` 结束，当前消息与 committed offset 不推进。`status=blocked` 禁止启动、恢复和重试。connector 仍采集，须留意积压、Kafka retention 和磁盘。
 
-只有 PostgreSQL/MySQL 原 capture generation 中，当前阻塞消息实际包含、源表仍存在、允许 NULL、非主键且非 geometry 的新增字段可以人工审批。使用 `GET /task-definitions/:id/schema-change` 读取当前请求和复查建议；`POST /task-definitions/:id/schema-change/approve` 必须逐字段提交 `source`、`target`、`target_type` 和 `nullable=true`，完整覆盖本次新增字段。实时源复核、Provider 幂等加列及 mapping/revision 的事务规则统一见[CDC 正式契约](../../docs/spec/tasks/Transfer数据库CDC.md#transfer-数据库-cdc-v1-契约postgresqlmysqloracle)。审批后为 `status=idle, desired_state=paused`，不隐式恢复；用户显式 Resume 从原 committed offset 继续。Oracle 的任何 schema drift 及其他不可审批变化只能永久 Stop 后创建新任务和新目标表，具体范围见上述 Schema 变化专题。
+- `GET /task-definitions/:id/schema-change` 只读当前请求与复查建议。仅 PostgreSQL/MySQL 原代次允许审批阻塞消息中源表仍有的新增可空非主键、非 geometry 字段。Oracle 及其他不合条件的变化须永久 Stop 后新建任务与目标表。
+- `POST /task-definitions/:id/schema-change/approve` 逐项提交 `source`、`target`、`target_type`、`nullable=true`，覆盖全部新增字段。源复核、幂等加列与 mapping/revision 事务见[CDC 正式契约](../../docs/spec/tasks/Transfer数据库CDC.md#transfer-数据库-cdc-v1-契约postgresqlmysqloracle)。审批后为 `status=idle, desired_state=paused`，显式 Resume 才从原 committed offset 重放。
 
-审批后的 request 级 Meta 补扫 claim、CAS 接管和旧 token 拒绝统一见[审批补扫 claim 与失败边界](数据库架构.md#审批补扫-claim-与失败边界)及 CDC 正式契约；仅相同重复审批 POST 可接管过期 `running`，GET 始终只读。真实 Meta 调用失败为 `failed`，不由重复审批自动重试，可在 Meta 手动扫描；补扫失败不回滚已提交的 DDL/mapping revision。`TRANSFER_META_SCAN_CLAIM_TTL` 为部署配置，默认 2 分钟且必须大于 Meta client 的 HTTP 超时，不进入任务 JSON。扫描提交、扫描完成和恢复成功分别认定。 [审批补扫验证与验收边界](../../docs/spec/tasks/Transfer数据库CDC.md#审批补扫验证与验收边界)
+补扫按[审批补扫 claim 与失败边界](数据库架构.md#审批补扫-claim-与失败边界)执行。仅相同审批 POST 可 CAS 接管过期 `running`，旧 token 失效。Meta 调用 `failed` 不自动重试、不回滚 DDL/mapping revision，可在 Meta 手动扫描。部署项 `TRANSFER_META_SCAN_CLAIM_TTL` 默认 2 分钟，须大于 Meta client HTTP 超时，禁写任务 JSON。按[审批补扫验证与验收边界](../../docs/spec/tasks/CDC审批与捕获生命周期.md#审批补扫验证与验收边界)分验提交、完成与恢复。
 
 ### CDC 生命周期与清理
 
-CDC pause/resume 的捕获与位置边界统一见[用户运行控制](transfer-任务语义与同步模式.md#用户运行控制)和[暂停与保留窗口](../../docs/spec/tasks/Transfer数据库CDC.md#暂停与保留窗口)，不保证无限期暂停或无条件恢复。
+CDC pause/resume 的捕获与位置边界统一见[用户运行控制](transfer-任务语义与同步模式.md#用户运行控制)和[暂停与保留窗口](../../docs/spec/tasks/CDC审批与捕获生命周期.md#暂停与保留窗口)，不保证无限期暂停或无条件恢复。
 
-CDC stop 不可逆；服务端校验 `confirmed=true` 和与当前任务名称完全一致的 `confirmation_text`，Console 使用 danger 二次确认并要求输入任务名称。接口与普通业务 Kafka Stop 的区别、资源所有权、身份核验及清理顺序统一见[停止确认与清理顺序](../../docs/spec/tasks/Transfer数据库CDC.md#停止确认与清理顺序)。
+CDC stop 不可逆；服务端校验 `confirmed=true` 和与当前任务名称完全一致的 `confirmation_text`，Console 使用 danger 二次确认并要求输入任务名称。接口与普通业务 Kafka Stop 的区别、资源所有权、身份核验及清理顺序统一见[停止确认与清理顺序](../../docs/spec/tasks/CDC审批与捕获生命周期.md#停止确认与清理顺序)。
 
-`desired_state=stopped` 也用于新任务；永久终态、首次启动与 `cleanup_failed` 的重试限制见[恢复资格与终态判定](../../docs/spec/tasks/Transfer数据库CDC.md#恢复资格与终态判定)，保留对象与实际停止、资源清理的认定见[清理验收边界](../../docs/spec/tasks/Transfer数据库CDC.md#保留对象与清理验收)。状态保存或清理请求返回不代替实际验收。
+`desired_state=stopped` 也用于新任务；永久终态、首次启动与 `cleanup_failed` 的重试限制见[恢复资格与终态判定](../../docs/spec/tasks/CDC审批与捕获生命周期.md#恢复资格与终态判定)，保留对象与实际停止、资源清理的认定见[清理验收边界](../../docs/spec/tasks/CDC审批与捕获生命周期.md#保留对象与清理验收)。状态保存或清理请求返回不代替实际验收。
 
 ### CDC 未支持项与运行事实
 
@@ -641,7 +646,7 @@ bounded 首次新建 PG 成果沿[自动 deep 串接契约](../../docs/spec/task
 
 - bounded execution 在成功写入后扫描一次。
 - 普通业务 Kafka continuous execution 不等待任务结束；目标 Provider 首次成功建立目标结构后，按 task `apply_identity` 提交一次目标表的精确扫描。
-- 数据库 CDC 以初始快照完成通知所在 offset 的成功提交为触发条件；事件、身份与 `skip` 语义见[CDC 通知契约](../../docs/spec/tasks/Transfer数据库CDC.md#事件归一化与快照完成判定)，空源表、精确范围与 claim／失败恢复沿[Meta 扫描时机](transfer-任务语义与同步模式.md#八meta-scan-时机)。
+- 数据库 CDC 以初始快照完成通知所在 offset 的成功提交为触发条件；事件、身份与 `skip` 语义见[CDC 通知契约](../../docs/spec/tasks/CDC事件与源类型.md#事件归一化与快照完成判定)，空源表、精确范围与 claim／失败恢复沿[Meta 扫描时机](transfer-任务语义与同步模式.md#八meta-scan-时机)。
 - continuous 首次扫描的防重复提交、失败接管与 TTL 要求统一见[首次扫描 claim 契约](../../docs/spec/tasks/Transfer同步执行.md#首次扫描-claim-与失败接管)。
 - 目标 schema 经正式审批发生变化后再次扫描；普通 DML、单条事件和单个 batch 不扫描。持续变化的行数等统计由低频计划扫描或手动刷新维护。
 
@@ -661,7 +666,6 @@ Transfer 只提交本次实际写出的目标边界；encoded/raw content 目标
 Transfer 不直接写目标 Meta attributes。
 
 ## 只读草稿构建
-
 
  Transfer 将用户的业务选择编成任务参数。内置 Agent 和外部 Harness 都通过同一 Manifest、ToolExecutor 和 SDK 经 Gateway 调用 Transfer。用户可以只说“把 MongoDB 的 Outdoor 同步到 PostgreSQL 的 outdoor”。有多个集合时，智能体先展示当前用户可见的候选。选定集合之后，再确认一行代表什么、保留哪些字段、目标表名及写入方式。用户无需编写查询或任务 JSON。
 
@@ -695,4 +699,8 @@ Transfer 不直接写目标 Meta attributes。
 
 **输出及错误。** 成功体只有 `arguments`，内容直接符合与 `transfer.task.config.check` 和 `transfer.task.create` 共用的 `transfer_task_input`。同一组选择及相同 owner 事实应得到相同参数。调用方原样传给预检，不从模型的文字总结重建。HTTP 400 表示输入结构不合法；422 表示已授权的选择无法构建（如字段无法解析或写入策略超出范围），返回稳定 `error_code` 与可安全展示的字段位置；这两类响应均无可提交参数。身份、资源不可见性及依赖故障沿 owner 的 401、403、404 或 5xx 语义处理，不泄露被隐藏的资源信息，不以空结构继续生成。
 
-**权限与效果。** 当前租户用户必须同时具备 `transfer.task.create`、`meta.catalog.read`、`system.engine.read`、`manager.data_item.read`。委托只接受唯一 audience `transfer` 和精确 scope `transfer.task.draft.build`。Transfer 用当前租户的 Service 令牌按源、目标引擎 ID 分别读取 System 单项运行时描述。System 校验租户可见性，Transfer 排除平台共享内置引擎，核对返回 ID 并要求引擎处于 active、online 状态。草稿阶段无需获取通用引擎详情或连接配置。Meta 客户端读取同 Tenant 源快照、祖先链及目标父节点，共享路径校验还原物理查询名称。跨 owner 控制面读取使用 Transfer 的 Service 身份，原主体资格在读取前核验，不转发委托令牌。该读取复用当前资源事实的引擎 Tenant 边界，不读取业务数据或证明业务行读取资格。构建只读已登记元数据和定义层能力，不打开业务读写会话、读取样本、运行查询、扫描或刷新元数据。返回结果仅表示可以表达该配置。预检仍独立核对当前事实并返回三态报告，用户复核绑定精确参数；启动仍消费 Transfer 持有的一次性运行审批。仅查看草稿到构建即结束。
+**草稿权限与效果**
+
+- 先核当前租户用户同时具备 `transfer.task.create`、`meta.catalog.read`、`system.engine.read`、`manager.data_item.read`。委托限唯一 audience `transfer` 和精确 scope `transfer.task.draft.build`。
+- 跨 Owner 只用 Transfer 的租户 Service 令牌，不转发委托。System 校验租户可见性，按源、目标 ID 分读单项 Runtime 描述。排除平台共享内置引擎，核 ID、active 和 online，无需引擎详情或连接配置。Meta 读同租户源快照、祖先链和目标父节点，经共享路径校验还原物理查询名。
+- 仅据登记元数据和定义层能力证明配置可表达，不证明行读取权。不开业务会话，不读样本、不执行查询、不扫描或刷新。仅查看到此结束。预检独立复核当前事实出三态报告，用户复核绑定精确参数，启动消费 Transfer 持有的一次性运行审批。

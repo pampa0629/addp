@@ -35,7 +35,7 @@ Standard 定义 Domain、Glossary、Element、MetricDefinition、CodeSet、Unit 
 
 数据元详情无论默认打开还是通过 `revision_id` 定位，均读取选中修订的精确详情。关联码值集的名称、编码、版次和状态来自该修订快照，不以可选候选反推历史引用；绑定快照缺失或身份不匹配时明确报错。只读状态不请求码值集候选，查看历史不额外要求 `standard.code_set.read`；可编辑草稿仍按类型与生效时间提供已发布候选，已绑定但不再可选的修订仅保留显示，不允许重新选入。选择其他候选后不显示旧快照的状态。
 
-Catalog 映射的修订冻结与历史读取以[StandardMapping 正式契约](../docs/spec/addp企业资源目录实现规范.md#standardmapping-展示与精确读取)为准；Standard 的两类机器批量入口、调用权限与验证边界统一见[数据字典边界](#数据字典边界)。
+Catalog 映射的修订冻结与历史读取以[StandardMapping 正式契约](../docs/spec/Catalog业务语义与责任.md#standardmapping-展示与精确读取)为准；Standard 的两类机器批量入口、调用权限与验证边界统一见[数据字典边界](#数据字典边界)。
 
 ### 辅助引用与权限隔离
 
@@ -102,7 +102,7 @@ Metric 的指标依赖与基准指标关系通过当前 User Token 读取 `GET /
 - 范围模型只保留 `scope_type + owner_domain_id`；启动迁移遇到历史 `domain_id` 时必须一次性回填归属和范围并删除旧列，即使新旧列曾同时存在，也不得保留双轨字段。
 - Element、CodeSet、MetricDefinition、Glossary、Document 的 Scope、归属域和修订生命周期统一；DimensionHierarchy 已整体迁入 Model。
 
-映射审核以[StandardMapping 契约](../docs/spec/addp企业资源目录实现规范.md#standardmapping-候选与审核)为准；规则、方案和执行归属沿[Quality 目标与边界](../docs/spec/addp数据质量规范.md#1-目标与边界)，目录中的质量结果展示沿[Quality 当前摘要动态关联](../docs/spec/addp企业资源目录实现规范.md#58-quality-当前摘要动态关联)。未验收的人工候选、审核、字典与认证版本证据仍沿[企业目录与标准映射剩余工作](../docs/plan/ADDP企业资源目录能力专题.md#31-企业目录与标准映射)维护，实际覆盖范围沿[Catalog 验证导航](../catalog/CLAUDE.md#验证导航)分别认定。
+映射审核以[StandardMapping 契约](../docs/spec/Catalog业务语义与责任.md#standardmapping-候选与审核)为准；规则、方案和执行归属沿[Quality 目标与边界](../docs/spec/addp数据质量规范.md#1-目标与边界)，目录中的质量结果展示沿[Quality 当前摘要动态关联](../docs/spec/Catalog来源同步与影响分析.md#58-quality-当前摘要动态关联)。未验收的人工候选、审核、字典与认证版本证据仍沿[企业目录与标准映射剩余工作](../docs/plan/ADDP企业资源目录能力专题.md#31-企业目录与标准映射)维护，实际覆盖范围沿[Catalog 验证导航](../catalog/CLAUDE.md#验证导航)分别认定。
 
 ### 文档文件生命周期
 
@@ -207,7 +207,6 @@ standard/
 ### `standard.domains` — 业务域（树形）
 
 业务域树与引用候选复用同一层级构建，按 `sort_order, id` 排列同级节点；引用解析和分页候选的 `domain_path` 是根到当前域的名称数组。候选在父域优先顺序上搜索和分页，完整路径不受分页边界影响。路径不持久化，损坏的父子关系不得静默提升为根节点。
-
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
@@ -567,7 +566,7 @@ POST /api/v1/standard/metrics/:id/revisions/:revision_id/withdraw
 
 ### 企业目录机器读取
 
-以下入口服务于五类标准的目录接入与最小摘要，不限于指标。均要求当前 `addp-catalog` Tenant Service 身份及 `standard.catalog.read`，与上述用户读取资格分别核验；来源版本、摘要与专业详情的分工统一见[五类专业资源变化与动态引用](../docs/spec/addp企业资源目录实现规范.md#55-standard-五类专业资源变化与动态引用)。
+五类标准接入与最小摘要均限当前 `addp-catalog` Tenant Service 和 `standard.catalog.read`。用户资格另核，版本与详情见[五类专业资源变化与动态引用](../docs/spec/Catalog来源同步与影响分析.md#55-standard-五类专业资源变化与动态引用)。
 
 ```
 GET /api/v1/standard/catalog-resources/changes
@@ -683,7 +682,7 @@ GET /api/v1/standard/cleanup-executions/:execution_id/result
 
 **被依赖**（其他模块调用 Standard 的 API）:
 - **Quality 模块**: 管理端按当前 User 读取数据元精确修订，规则导入与来源约束变化由 Quality 后端复核；执行只消费已冻结规则与目标，Worker 不回读 Standard。权限与只读投影沿[质量 API 与页面](../docs/spec/addp数据质量规范.md#6-api-与页面)，来源冻结沿[方案和规则](../docs/spec/addp数据质量规范.md#2-方案和规则)，执行快照与授权沿[执行与授权](../docs/spec/addp数据质量规范.md#4-执行与授权)。
-- **Catalog 模块**: 消费[五类标准变化与最小摘要](#企业目录机器读取)，通过[引用与修订机器接口](#标准引用与修订机器读取)支撑目录关联、StandardMapping 和[数据字典](#数据字典边界)。机器摘要与映射解析资格不替代当前 User 的专业详情、文件和关系读取资格；完整专业事实仍归 Standard，分工见[五类标准接入规范](../docs/spec/addp企业资源目录实现规范.md#55-standard-五类专业资源变化与动态引用)。
+- **Catalog**　通过[五类标准变化与最小摘要](#企业目录机器读取)和[引用与修订机器接口](#标准引用与修订机器读取)支持目录关联、StandardMapping 与[数据字典](#数据字典边界)。机器凭证不授予用户专业详情、文件或关系读取权，见[五类标准接入规范](../docs/spec/Catalog来源同步与影响分析.md#55-standard-五类专业资源变化与动态引用)。
 - **Model 模块**: 验证 domain_id、element_id / element_revision_id、metric_definition_revision_id；Mermaid 交换文档通过稳定 `domain_code / element_code` 精确解析当前 Tenant 运行时 ID；维度层级只校验 Model 本地事实
 
 模块 Bearer 请求经统一中间件解析 canonical AuthContext，各入口再核验 Context、Permission 与资源归属。`/measurement-categories`、`/units` 由 `unitContext` 明确接受 Platform User 或有效 Tenant Context，按 `standard.unit.*` 和资源归属限制读写；具体范围统一见[平台与租户单位维护](#平台与租户单位维护)，不将单位入口的上下文范围推广到其他 API。
@@ -760,7 +759,7 @@ draft → in_review → published → withdrawn
 
 ### 数据字典边界
 
-数据字典的组合、查询时态、同步导出和验收边界统一见[Catalog 联邦读模型](../docs/spec/addp企业资源目录实现规范.md#514-数据字典联邦读模型)。Standard 提供数据元及其固定码值集修订快照，不保存数据字典主资源或 Catalog 映射；Catalog 按已审核映射读取固定修订，不能按查询时点另选版本，也不能把 Meta 当前字段表述为历史物理结构。
+数据字典的组合、查询时态、同步导出和验收边界统一见[Catalog 联邦读模型](../docs/spec/Catalog来源同步与影响分析.md#514-数据字典联邦读模型)。Standard 提供数据元及其固定码值集修订快照，不保存数据字典主资源或 Catalog 映射；Catalog 按已审核映射读取固定修订，不能按查询时点另选版本，也不能把 Meta 当前字段表述为历史物理结构。
 
 机器批量入口分别遵循下表，两者均要求当前 Tenant Service 身份及 `standard.element.read`，不以 `standard.catalog.read` 或用户页面读取资格代替。
 
@@ -769,7 +768,7 @@ draft → in_review → published → withdrawn
 | `POST /runtime/element-revisions/resolve` | `element_ids + as_of`：按统一时点解析生效修订，供 Model 审批冻结；不从列表猜测版本 | `addp-model`、`addp-catalog` |
 | `POST /runtime/element-revisions/resolve-exact` | `revision_ids`：读取已固定的 `published` 或 `withdrawn` 历史发布修订与固定码值集快照，不按 `as_of` 重选 | 仅 `addp-catalog` |
 
-精确读取的批量范围、`found=false` 语义及候选必须选择已发布修订的规则，统一见[StandardMapping 展示与精确读取](../docs/spec/addp企业资源目录实现规范.md#standardmapping-展示与精确读取)；历史快照可读不代表可重新选择或发布，也不授予目录或源数据访问权。
+精确读取的批量范围、`found=false` 语义及候选必须选择已发布修订的规则，统一见[StandardMapping 展示与精确读取](../docs/spec/Catalog业务语义与责任.md#standardmapping-展示与精确读取)；历史快照可读不代表可重新选择或发布，也不授予目录或源数据访问权。
 
 现有[路由资格与参数测试](backend/internal/api/element_revision_resolution_handler_test.go)使用 SQLite 和受控 System AuthContext，覆盖两类调用方守卫、缺少权限／身份的拒绝、跨 Tenant／不存在结果及精确 ID 参数校验；不证明真实 OAuth、PostgreSQL 并发或 Catalog 联邦链路。执行入口与层级范围统一见[标准测试入口与范围](#标准测试入口与范围)。
 
@@ -788,7 +787,11 @@ draft → in_review → published → withdrawn
 
 Standard 的 `elements`、`units`、`code_sets` 等被其他 Schema（model、metadata 等）引用时，**没有数据库级外键约束**，通过应用层 HTTP 调用 Standard API 进行 ID 存在性验证。
 
-Model 可引用的 Domain、Element 和 Metric 使用独立 `lifecycle_state=active|deleting`。硬删除时 Standard 先写入删除协调记录并进入 `deleting`，再由删除协调流程串行锁定 Standard 资源行，调用 Model 冻结 `(tenant_id, resource_type, resource_id)` 屏障并权威扫描引用；有引用时必须先恢复 Model `open`，再恢复 Standard `active` 并返回 `409 standard_resource_referenced`；无引用时才硬删除资源，协调记录保留到 Model 屏障终止为 `deleted` 成功。资源行锁覆盖冻结、扫描和本地删除，用户重试与后台补偿复用同一协调记录；后台定期补偿 `deleting` 或资源已删除但终态未收敛的协调记录。普通 check-then-delete、自动清空 Model 引用、跨 Schema 查询和绕过屏障的强制删除都不是合法路径。
+Domain、Element、Metric 独立维护 `lifecycle_state=active|deleting`。硬删除先写协调记录、置 `deleting`，再串行锁住 Standard 资源行，冻结 Model `(tenant_id, resource_type, resource_id)` 屏障并扫描引用。
+
+- 有引用先恢复 Model `open`，再恢复 Standard `active`，返回 `409 standard_resource_referenced`。
+- 无引用在锁内删除，Model 确认 `deleted` 前保留协调记录。用户重试和定时补偿共用该记录，覆盖删除中和已删未收敛。
+- 禁止先查后删、自动清空引用、跨 Schema 查询或绕过屏障强删。
 
 ### 数据库约束与启动收敛
 
@@ -903,7 +906,7 @@ Standard 浏览器门禁使用独立的 Vite 依赖缓存，测试模式关闭 H
 
 ## 业务域总览与五类标准接入
 
-Standard 五类标准统一按稳定身份进入企业目录，专业定义和修订唯一归 Standard，Catalog 不维护可编辑名称/定义副本。来源接入与动态引用按[五类专业资源变化与动态引用](../docs/spec/addp企业资源目录实现规范.md#55-standard-五类专业资源变化与动态引用)执行。
+按[五类专业资源变化与动态引用](../docs/spec/Catalog来源同步与影响分析.md#55-standard-五类专业资源变化与动态引用)以稳定身份接入。定义和修订归 Standard，Catalog 不存可编辑名称或定义副本。
 
 [Catalog 业务域总览](../docs/spec/addp企业资源目录实现规范.md#44-业务域总览与资源浏览)独立于资源浏览；Catalog、Model、Standard 的域级标准引用只读接口使用各自本地事实，精确域、一跳、按目标去重并保留证据；当前 User 权限判定，不复制专业关系或改写冻结修订。
 

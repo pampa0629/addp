@@ -39,9 +39,9 @@ System 的 `spark` 引擎登记实际 Master 计算端点：
 | `port` | 必填 Master RPC 端口，表单默认7077 |
 | `web_ui_url` | 同一集群的 Master Web UI 地址；本机默认 `http://localhost:18088`，不从 RPC 端口推算 |
 
-测试连接读取 Web UI 原生 `/json/`，核对公布 Master URI、正常状态和非零在线 Worker，并检查配置的 RPC 端点可达；不运行计算应用，真实计算另行验收。Docker/NAT 下公布 URI 与宿主端点可不同，检测不会用公布地址替换已登记目标。首版仅支持未启用 Spark RPC 认证的 Standalone 开发集群。旧 `database`、`username`、`password` 和 `master_port` 不接受，旧登记须显式编辑，不自动兼容。Business 不改写 System 登记、不删除历史 Meta 项、不静默改绑任务。
+连接测试只核 Web UI `/json/` 的 Master URI、健康状态、非零在线 Worker 及已配 RPC 可达性，计算另验。Docker/NAT 下公布地址不替换登记端点。限未启用 Spark RPC 认证的 Standalone 开发集群。旧 `database`、`username`、`password`、`master_port` 须显式移除。Business 不改 System 登记、删历史 Meta 项或改绑任务。
 
-工作流继续通过 `execution_config.engine_specific.spark_cluster_id` 绑定一个实际集群，同一任务固定一个集群，不同任务可选不同集群。后端在执行前验证目标，再向 Runtime 传递可信集群与租户、执行授权。源数据身份与集群身份分开，不能用 Runtime ID 或集群 ID 代替 Source Engine ID。
+每任务用 `execution_config.engine_specific.spark_cluster_id` 固定一个集群，任务间可不同。后端执行前核目标，向 Runtime 传可信集群、租户和执行授权。禁止用 Runtime 或集群 ID 替代 Source Engine ID。
 
 查询工作台直接选择集群，由 Develop 从受信控制面解析内置 Runtime，冻结绑定并调用同一服务的 `addp.query-runtime/v1`。不新增独立 `spark-query` 服务。每次查询使用独立 Driver，不能依赖前一次查询留下的临时视图、缓存或会话设置。
 
@@ -52,4 +52,4 @@ System 的 `spark` 引擎登记实际 Master 计算端点：
 - Spark Workflow 的 Sedona 依赖由 [spark_dependencies.py](../spark_dependencies.py) 管理，算子、数据类型和发布保证见 [Runtime README](../README.md#存储接入与结果发布)。不能把 Workflow 的空间依赖等同于查询入口已开放空间能力。
 - 文件格式识别和三维格式能力归 Common 格式层及相应 Runtime，不由 Spark 集群登记推断。
 
-规范以 [引擎体系](../../../docs/concepts/addp引擎体系图.md#spark-集群与内置运行时边界)、[查询 Runtime 协议](../../../docs/spec/addp引擎插件接口规范.md)及[能力声明](../../../docs/spec/addp引擎能力声明规范.md)为准；本手册不把代码落地、底层集群运行和正式页面验收合并为同一证明。
+能力与验收分见[引擎体系](../../../docs/concepts/引擎模块消费关系.md#spark-集群与内置运行时边界)、[查询 Runtime 协议](../../../docs/spec/addp引擎插件接口规范.md)及[能力声明](../../../docs/spec/addp引擎能力声明规范.md)。集群运行和代码落地不能证明页面通过。

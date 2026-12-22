@@ -74,6 +74,7 @@ func main() {
 		AssertTargetAbsent: continuous.NewReplayTargetAbsenceValidator(nil),
 	}))
 	taskService := service.NewTaskService(db, executionEngineService, cfg)
+	taskService.SetMetaClient(metaClient)
 
 	hostname, _ := os.Hostname()
 	workerInstanceID := fmt.Sprintf("%s-%d-%s", hostname, os.Getpid(), uuid.NewString())

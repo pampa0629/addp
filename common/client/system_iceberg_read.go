@@ -119,10 +119,11 @@ type IcebergReadReference struct {
 
 type IcebergReadRedemption struct {
 	// MaxGroupKeys is zero for runtimes that only support global aggregation.
-	MaxGroupKeys           uint `json:"max_group_keys,omitempty"`
-	SupportsAggregation    bool `json:"supports_aggregation"`
-	MaxFilterGroups        uint `json:"max_filter_groups"`
-	SupportsFieldSelection bool `json:"supports_field_selection"`
+	MaxGroupKeys           uint   `json:"max_group_keys,omitempty"`
+	IntegerStats           string `json:"integer_stats,omitempty"`
+	SupportsAggregation    bool   `json:"supports_aggregation"`
+	MaxFilterGroups        uint   `json:"max_filter_groups"`
+	SupportsFieldSelection bool   `json:"supports_field_selection"`
 	IcebergReadReference
 	OwnerClientID string `json:"owner_client_id"`
 }

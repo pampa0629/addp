@@ -8,11 +8,11 @@
       "kind": "normative",
       "path": "transfer/docs/transfer-基本概念及配置说明.md",
       "anchor": "## 一、核心对象",
-      "commit": "e9b760dccd28c463f89423eda6a79fe23c9fce6f",
-      "sha256": "bab465686f5ec9645e21bc2329b9520d49c16b92108f4fb110c04be20d8e726a",
+      "commit": "9008765c7b06562d89734777a3719c830d9414f7",
+      "sha256": "ddf4c71521d3b1123c5c9667deb88372e19fc1a8713e769a31f3a1fd15fab59f",
       "use": {
-        "zh-cn": "明确按 MongoDB 的完整字段路径核对对象与单个已选数组下的字段。保留当前主体、资源身份、预检及创建条件。",
-        "en": "Verify complete MongoDB field paths for objects and one selected array. Preserve caller, resource identity, preflight and creation requirements."
+        "zh-cn": "核对一次性执行、草稿及 CDC 约束与专题入口。MongoDB 完整字段路径、单个已选数组、当前主体、资源、预检与创建条件不变。",
+        "en": "Reviewed one-off execution, draft and CDC references. MongoDB full field paths, one selected array, caller, resource identity, preflight and creation rules are unchanged."
       }
     },
     {
@@ -34,8 +34,8 @@
       "kind": "implementation",
       "path": "transfer/backend/internal/service/task_service.go",
       "anchor": "Status:       models.TaskStatusIdle,",
-      "commit": "5f572b6a4d24aed97e6f7816bc7c11b8e997f325",
-      "sha256": "8da7484902a335a0238bf5e73161a2e80be4541464af7ef803c55e4659a12e4b",
+      "commit": "3512b059599c1293fcae0daf25af13b381eb7e71",
+      "sha256": "894dfa75748fc124555333db9359a775ebcc469bf5dfbda69009614f891900a3",
       "use": {
         "zh-cn": "普通任务拒绝专用 object_source，保存为 idle。创建不授予表写权，启动前的首次保护同步和领取时的授权检查各自独立。业务 Kafka 启动、恢复和回放另核当前主题读取权，创建不授予读取权。数据库 CDC 仍核逐表审批和源表 Grant。",
         "en": "Regular creation rejects reserved object_source and saves idle. Creation grants no table write access. Initial protection sync before start and authorization at claim are separate checks. Business Kafka start, resume and replay check current topic access separately. Creation grants no read access. Database CDC retains per-table approvals and source grants."
@@ -125,11 +125,11 @@
       "kind": "normative",
       "path": "transfer/docs/transfer-任务语义与同步模式.md",
       "anchor": "## 三、当前支持矩阵",
-      "commit": "f484eb7b3e0608d1392435dc53b6badf1c21efda",
-      "sha256": "ca261cab2adc4cff8941dcb0794aa30a660788ce39d9dbbc7862344a4bca3c1c",
+      "commit": "9008765c7b06562d89734777a3719c830d9414f7",
+      "sha256": "f9247ce8ba00063d66c854f4537e1207f82f36d9afe27970b0e84197ecf00c5b",
       "use": {
-        "zh-cn": "复核后续能力清单迁入 docs/plan 的导航。任务支持矩阵、创建权限及 bounded snapshot 的 replace/append 规则沿用原修订。持续同步的 Kafka／Redpanda 部署共用原定义和授权。",
-        "en": "Reviewed the roadmap link moved to docs/plan. The support matrix, create permissions, and bounded snapshot replace/append rules are unchanged. Continuous Kafka and Redpanda deployments retain the same task definition and authorization."
+        "zh-cn": "复核构建器、分区提交、诊断和结构恢复的说明及引用。支持矩阵、创建权限、bounded snapshot 的 replace/append 和 Kafka／Redpanda 授权不变。",
+        "en": "Reviewed builder, partition commit, diagnostics and schema recovery references. The support matrix, create permissions, bounded snapshot replace/append and Kafka/Redpanda authorization are unchanged."
       }
     },
     {
