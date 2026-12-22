@@ -98,8 +98,25 @@ func (c *Coordinator) run(ctx context.Context, sql string, catalogs []string, ex
 	}
 	start := time.Now()
 	var id string
-	var result Result
-	facts, err := c.callback.statement(ctx, c.pin, c.deployment, catalogs, expected, func(key string) (queryID string, err error) {
+	var result *Result
+	if expected != nil {
+		result = &Result{}
+	}
+	facts, err := c.callback.statement(ctx, c.pin, c.deployment, catalogs, expected, c.submit(ctx, sql, limit, result, &id))
+	if c.OnStatement != nil {
+		c.OnStatement(ctx, StatementTiming{
+			Validation: expected == nil, QueryID: id, Elapsed: time.Since(start), Success: err == nil,
+		})
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return facts, result, nil
+}
+
+// submit binds one HTTP exchange to a single phase. Only business execution retains rows.
+func (c *Coordinator) submit(ctx context.Context, sql string, limit int, result *Result, observedID *string) func(string) (string, error) {
+	return func(key string) (queryID string, err error) {
 		next := c.endpoint.ResolveReference(&url.URL{Path: "/v1/statement"})
 		method := http.MethodPost
 		var body io.Reader = strings.NewReader(sql)
@@ -144,7 +161,7 @@ func (c *Coordinator) run(ctx context.Context, sql string, catalogs []string, ex
 				return "", errors.New("Trino statement did not complete")
 			}
 			if queryID == "" && nativeQueryID.MatchString(page.ID) {
-				id = page.ID
+				*observedID = page.ID
 			}
 			if page.Error != nil {
 				switch page.Error.ErrorName {
@@ -160,7 +177,7 @@ func (c *Coordinator) run(ctx context.Context, sql string, catalogs []string, ex
 				case "TYPE_MISMATCH":
 					return "", TypeMismatch
 				}
-				if expected == nil && page.Error.ErrorName == "TABLE_NOT_FOUND" {
+				if result == nil && page.Error.ErrorName == "TABLE_NOT_FOUND" {
 					return "", ErrSourceTableUnavailable
 				}
 				// Trino 484 ClusterSizeMonitor shares this error code with other
@@ -182,7 +199,7 @@ func (c *Coordinator) run(ctx context.Context, sql string, catalogs []string, ex
 				next = u
 			}
 			method, body = http.MethodGet, nil
-			if expected != nil {
+			if result != nil {
 				if len(result.Columns) == 0 {
 					result.Columns = page.Columns
 				}
@@ -197,16 +214,19 @@ func (c *Coordinator) run(ctx context.Context, sql string, catalogs []string, ex
 			}
 		}
 		return queryID, nil
-	})
-	if c.OnStatement != nil {
-		c.OnStatement(ctx, StatementTiming{
-			Validation: expected == nil, QueryID: id, Elapsed: time.Since(start), Success: err == nil,
-		})
 	}
-	if err != nil {
-		return nil, nil, err
-	}
-	return facts, &result, nil
+}
+
+// WarmValidation never accepts SQL or a catalog. Its short-lived capability
+// cannot authorize a catalog lookup or a table read, even on a faulty coordinator.
+func (c *Coordinator) WarmValidation(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	key, release := c.callback.register(ctx, c.pin, c.deployment.digest, func(op, _ string, _ Resource) bool { return op == "ExecuteQuery" })
+	defer release()
+	var id string
+	_, err := c.submit(ctx, "EXPLAIN (TYPE VALIDATE) SELECT 1", 0, nil, &id)(key)
+	return err
 }
 
 // ApprovedSources reports the exact source engines and catalog names in the deployment.

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	commonClient "github.com/addp/common/client"
@@ -27,6 +29,7 @@ type FederatedQueryService struct {
 	executeQuery   func(context.Context, uint, uint, uuid.UUID, int64, string, int, []uint) (*FederatedQueryResult, error)
 	trinoCallbacks *trino.Callbacks
 	trinoDirectory string
+	warmedTrino    sync.Map // approval digest only, never user or source visibility
 	protectionGate interface {
 		BeginUnresolvedRead(context.Context, uint) (func(), error)
 	}
@@ -360,36 +363,47 @@ func (s *FederatedQueryService) IsApprovedQueryTarget(ctx context.Context, tenan
 	return true
 }
 
-func (s *FederatedQueryService) SourceSelector(ctx context.Context, tenantID, targetID uint) (federatedquery.SourceSelector, error) {
+func (s *FederatedQueryService) SourceSelector(ctx context.Context, tenantID, targetID uint) (federatedquery.SourceSelector, func(), error) {
 	return s.sourceSelector(ctx, tenantID, targetID, false)
 }
 
-func (s *FederatedQueryService) sourceSelector(ctx context.Context, tenantID, targetID uint, trinoOnly bool) (federatedquery.SourceSelector, error) {
+func (s *FederatedQueryService) sourceSelector(ctx context.Context, tenantID, targetID uint, trinoOnly bool) (federatedquery.SourceSelector, func(), error) {
 	if s == nil || s.systemClient == nil {
-		return nil, plugin.ErrQueryReadSetUnresolved
+		return nil, nil, plugin.ErrQueryReadSetUnresolved
 	}
 	system := s.systemClient.WithTenantID(tenantID)
 	target, err := system.GetEngineRuntimeDescriptor(ctx, targetID)
 	if err != nil || target.ID != targetID || !engineselection.IsAvailableForComputeEntrypoint(target.AsEngine(), "query") {
-		return nil, plugin.ErrQueryReadSetUnresolved
+		return nil, nil, plugin.ErrQueryReadSetUnresolved
 	}
 	if trinoOnly && target.EngineType != commonExecution.AudienceTrino {
-		return nil, ErrSampleQueryResourceInvalid
+		return nil, nil, ErrSampleQueryResourceInvalid
 	}
 	caps, err := engineselection.ParseCapabilities(target.Capabilities)
 	if err != nil || caps == nil || caps.Compute == nil || caps.Compute.Query == nil ||
 		caps.Compute.Query.Federation == nil || !caps.Compute.Query.Federation.Supported {
-		return nil, plugin.ErrQueryReadSetUnresolved
+		return nil, nil, plugin.ErrQueryReadSetUnresolved
 	}
 	supported := caps.Compute.Query.Federation.SourceEngineTypes
+	var warm func()
 	var approved map[uint]trino.Source
 	if target.EngineType == commonExecution.AudienceTrino {
 		coordinator, err := s.approvedTrino(tenantID, target)
 		if err != nil {
-			return nil, plugin.ErrQueryReadSetUnresolved
+			return nil, nil, plugin.ErrQueryReadSetUnresolved
 		}
-		defer coordinator.Close()
 		approved = coordinator.ApprovedSources()
+		warm = func() {
+			if _, loaded := s.warmedTrino.LoadOrStore(coordinator.ApprovalDigest(), struct{}{}); loaded {
+				return
+			}
+			go func() {
+				defer coordinator.Close()
+				start := time.Now()
+				err := coordinator.WarmValidation(context.Background())
+				slog.Info("Trino validation warmup", "target_engine_id", targetID, "elapsed_ms", time.Since(start).Milliseconds(), "success", err == nil)
+			}()
+		}
 	}
 	return func(source *commonModels.EngineRuntimeDescriptor) (string, bool) {
 		if source.ID == target.ID || !engineselection.IsAvailableStorageEngine(source.AsEngine()) ||
@@ -412,7 +426,7 @@ func (s *FederatedQueryService) sourceSelector(ctx context.Context, tenantID, ta
 			source = current
 		}
 		return expected.Catalog, source.ConnectionVersion == expected.Version
-	}, nil
+	}, warm, nil
 }
 
 type TrinoSampleJoin struct {
@@ -424,7 +438,7 @@ type TrinoSampleJoin struct {
 }
 
 func (s *FederatedQueryService) SampleQuery(ctx context.Context, tenantID, targetID uint, locator *resourcetree.ResourceLocator, join *TrinoSampleJoin) (string, error) {
-	selectSource, err := s.sourceSelector(ctx, tenantID, targetID, join != nil)
+	selectSource, _, err := s.sourceSelector(ctx, tenantID, targetID, join != nil)
 	if err != nil {
 		return "", err
 	}

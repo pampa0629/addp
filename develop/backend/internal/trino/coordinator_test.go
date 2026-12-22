@@ -146,3 +146,39 @@ func TestStatementTimingSpansAllPages(t *testing.T) {
 		t.Fatalf("unexpected timings: %+v", timings)
 	}
 }
+
+func TestWarmValidationIsSourceFree(t *testing.T) {
+	cb := &Callbacks{}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			io.WriteString(w, `{"id":"warm","data":[[true]]}`)
+			return
+		}
+		sql, _ := io.ReadAll(r.Body)
+		key := strings.TrimPrefix(r.Header.Get("X-Trino-Extra-Credential"), "addp_phase=")
+		cb.mu.RLock()
+		p := cb.phases[key]
+		cb.mu.RUnlock()
+		var resource Resource
+		resource.Catalog.Name = "pg"
+		resource.Table.Catalog, resource.Table.Schema, resource.Table.Name, resource.Table.Columns = "pg", "public", "orders", []string{"id"}
+		if string(sql) != "EXPLAIN (TYPE VALIDATE) SELECT 1" || p == nil || !p.decide("ExecuteQuery", "", Resource{}) || p.decide("AccessCatalog", "warm", resource) || p.decide("SelectFromColumns", "warm", resource) {
+			t.Error("warmup exceeded fixed statement scope")
+		}
+		fmt.Fprintf(w, `{"id":"warm","nextUri":%q}`, "https://"+r.Host+"/warm")
+	}))
+	defer server.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	c, err := newCoordinator(server.URL, &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, cb, sha256.Sum256(server.Certificate().Raw), testDeployment(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.WarmValidation(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(cb.phases) != 0 {
+		t.Fatal("warmup phase survived completion")
+	}
+}

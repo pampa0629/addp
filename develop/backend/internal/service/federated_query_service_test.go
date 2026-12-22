@@ -15,7 +15,9 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/dbbridge"
@@ -97,7 +99,14 @@ func TestFederatedQueryServiceResolvesOnlyReferencedSupportedSources(t *testing.
 
 func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testing.T) {
 	// Only the coordinator registration is deployed. Discovery never contacts the SQL endpoint.
-	coordinator := httptest.NewTLSServer(http.NotFoundHandler())
+	var requests atomic.Int32
+	received := make(chan struct{}, 1)
+	coordinator := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			received <- struct{}{}
+		}
+		http.Error(w, "offline", http.StatusServiceUnavailable)
+	}))
 	defer coordinator.Close()
 	approval := t.TempDir()
 	dir := filepath.Join(approval, "coordinators", "7", "21", "1")
@@ -181,9 +190,12 @@ func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testi
 		}
 	}
 	target.Version, target.ConnectionVersion = 2, 1
-	selectSource, err := svc.SourceSelector(t.Context(), 7, target.ID)
+	selectSource, warm, err := svc.SourceSelector(t.Context(), 7, target.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if warm == nil {
+		t.Fatal("missing optional Trino warmup")
 	}
 	ch := makeDescriptor(14, "clickhouse", "Business ClickHouse", 5)
 	if name, ok := selectSource(&ch); !ok || name != "metrics_ch" {
@@ -204,7 +216,7 @@ func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testi
 	if _, ok := selectSource(&unknown); ok {
 		t.Fatal("an unbound PostgreSQL engine was included")
 	}
-	if _, err := svc.SourceSelector(t.Context(), 8, target.ID); err == nil {
+	if _, _, err := svc.SourceSelector(t.Context(), 8, target.ID); err == nil {
 		t.Fatal("another tenant could discover the approved sources")
 	}
 	left, _ := resourcetree.ParseURI("addp://engine/11/path/fake?type=table&item_id=7")
@@ -222,6 +234,26 @@ JOIN "customers_mysql"."business"."farmland" AS b
 LIMIT 100`
 	if err != nil || sql != want {
 		t.Fatalf("join = %q, error = %v", sql, err)
+	}
+	if requests.Load() != 0 {
+		t.Fatal("source discovery or template generation submitted a statement")
+	}
+	for range 10 {
+		warm()
+	}
+	select {
+	case <-received:
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing warmup")
+	}
+	_, other, err := svc.SourceSelector(t.Context(), 7, target.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other()
+	coordinator.Close()
+	if requests.Load() != 1 {
+		t.Fatalf("warmup requests: %d", requests.Load())
 	}
 }
 
