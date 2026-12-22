@@ -1104,10 +1104,10 @@ func assertMetadataTiming(t *testing.T, observed slog.Attr, group string, wantQu
 			t.Fatalf("invalid outer transaction timing in %s: %v", phase, fields[phase])
 		}
 		iamStages := metadataTimingFields(phaseFields["iam_ns"])
-		if len(iamStages) != 7 {
-			t.Fatalf("expected only the seven existing IAM phases in %s: %v", phase, iamStages)
+		if len(iamStages) != 6 {
+			t.Fatalf("expected only six IAM phases in %s: %v", phase, iamStages)
 		}
-		for _, stage := range []string{"session_snapshot", "role_permissions"} {
+		for _, stage := range []string{"session_snapshot", "organization", "role_permissions"} {
 			if duration := iamStages[stage].Int64(); duration <= 0 || duration >= wall {
 				t.Fatalf("invalid IAM phase %s in %s: %v", stage, phase, iamStages)
 			}

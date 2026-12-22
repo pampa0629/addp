@@ -306,11 +306,13 @@ func (r *Repository) GetDelegatedAccessTokenAuthSnapshot(
 	return &snapshot, nil
 }
 
-func (r *Repository) ListEffectiveDepartmentMemberships(
+// ListEffectiveOrganizationMemberships reads both membership sets in one
+// round trip. UNION ALL avoids multiplying each department path by every group.
+func (r *Repository) ListEffectiveOrganizationMemberships(
 	ctx context.Context,
 	tenantMembershipID int64,
 	tenantID int64,
-) ([]DepartmentMembershipProjection, error) {
+) ([]DepartmentMembershipProjection, []ProjectGroupMembershipProjection, error) {
 	rows, err := r.db.WithContext(ctx).Raw(`
 		WITH RECURSIVE direct_memberships AS (
 			SELECT
@@ -337,52 +339,19 @@ func (r *Repository) ListEffectiveDepartmentMemberships(
 			JOIN system.departments parent ON parent.id = ancestor.parent_id AND parent.tenant_id = ?
 		)
 		SELECT
+			0 AS is_project,
 			direct.membership_id,
-			direct.department_id,
+			direct.department_id AS target_id,
 			direct.membership_type,
 			direct.relation_role,
-			ancestor.ancestor_id
+			ancestor.ancestor_id,
+			ancestor.depth AS path_depth
 		FROM direct_memberships direct
 		LEFT JOIN ancestors ancestor ON ancestor.origin_id = direct.department_id
-		ORDER BY direct.department_id, direct.membership_id, ancestor.depth DESC
-	`, tenantMembershipID, tenantID, tenantID, tenantID).Rows()
-	if err != nil {
-		return nil, wrapRepositoryError(err)
-	}
-	defer rows.Close()
-	var memberships []DepartmentMembershipProjection
-	for rows.Next() {
-		var member DepartmentMembershipProjection
-		var ancestor sql.NullInt64
-		if err := rows.Scan(&member.MembershipID, &member.DepartmentID, &member.MembershipType, &member.RelationRole, &ancestor); err != nil {
-			return nil, wrapRepositoryError(err)
-		}
-		if len(memberships) == 0 || memberships[len(memberships)-1].MembershipID != member.MembershipID {
-			member.AncestorIDs = []int64{}
-			memberships = append(memberships, member)
-		}
-		if ancestor.Valid {
-			current := &memberships[len(memberships)-1]
-			current.AncestorIDs = append(current.AncestorIDs, ancestor.Int64)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, wrapRepositoryError(err)
-	}
-	return memberships, nil
-}
-
-func (r *Repository) ListEffectiveProjectGroupMemberships(
-	ctx context.Context,
-	tenantMembershipID int64,
-	tenantID int64,
-) ([]ProjectGroupMembershipProjection, error) {
-	var memberships []ProjectGroupMembershipProjection
-	err := r.db.WithContext(ctx).Raw(`
+		UNION ALL
 		SELECT
-			membership.id AS membership_id,
-			membership.project_group_id,
-			membership.relation_role
+			1, membership.id, membership.project_group_id, '',
+			membership.relation_role, NULL, NULL
 		FROM system.project_group_memberships membership
 		JOIN system.project_groups project_group
 		  ON project_group.id = membership.project_group_id
@@ -391,12 +360,43 @@ func (r *Repository) ListEffectiveProjectGroupMemberships(
 		  AND membership.tenant_id = ?
 		  AND membership.status = 'active'
 		  AND project_group.status = 'active'
-		ORDER BY membership.project_group_id ASC
-	`, tenantMembershipID, tenantID).Scan(&memberships).Error
+		ORDER BY is_project, target_id, membership_id, path_depth DESC
+	`, tenantMembershipID, tenantID, tenantID, tenantID, tenantMembershipID, tenantID).Rows()
 	if err != nil {
-		return nil, wrapRepositoryError(err)
+		return nil, nil, wrapRepositoryError(err)
 	}
-	return memberships, nil
+	defer rows.Close()
+	var departments []DepartmentMembershipProjection
+	var groups []ProjectGroupMembershipProjection
+	for rows.Next() {
+		var isProject bool
+		var membershipID, targetID int64
+		var membershipType, role string
+		var ancestor, depth sql.NullInt64
+		if err := rows.Scan(&isProject, &membershipID, &targetID, &membershipType, &role, &ancestor, &depth); err != nil {
+			return nil, nil, wrapRepositoryError(err)
+		}
+		if isProject {
+			groups = append(groups, ProjectGroupMembershipProjection{
+				MembershipID: membershipID, ProjectGroupID: targetID, RelationRole: role,
+			})
+			continue
+		}
+		if len(departments) == 0 || departments[len(departments)-1].MembershipID != membershipID {
+			departments = append(departments, DepartmentMembershipProjection{
+				MembershipID: membershipID, DepartmentID: targetID, MembershipType: membershipType,
+				RelationRole: role, AncestorIDs: []int64{},
+			})
+		}
+		if ancestor.Valid {
+			current := &departments[len(departments)-1]
+			current.AncestorIDs = append(current.AncestorIDs, ancestor.Int64)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, wrapRepositoryError(err)
+	}
+	return departments, groups, nil
 }
 
 func (r *Repository) ListEffectiveRoleAssignmentPermissions(
