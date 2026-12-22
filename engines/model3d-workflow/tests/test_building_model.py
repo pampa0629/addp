@@ -424,7 +424,7 @@ def test_aerial_rejects_unreferenced_or_non_rgb_rasters(buildings):
         assert not model.exists()
 
 
-def roof_inputs(buildings, kind):
+def roof_inputs(buildings, kind, facade_options=None):
     path, model, _ = buildings
     data = json.loads(path.read_text())
     data["features"][0]["geometry"] = {"type": "Polygon", "coordinates": [square(500000, 2500000, 10)]}
@@ -442,7 +442,9 @@ def roof_inputs(buildings, kind):
     source, texture = texture_inputs(buildings)
     invoke_operator("building_texture", texture)
     facade = model.with_name("facade.glb")
-    invoke_operator("building_facade", {"access_plan": file_plan(source, facade, "glb", "glb")})
+    invoke_operator("building_facade", {
+        "access_plan": file_plan(source, facade, "glb", "glb"), "options": facade_options or {},
+    })
     spec = dict(epsg=32650, ground=22)
     if kind == "tiers":
         spec.update(surfaces=[[12, left], [7, strip(4, 6)], [15, right]])
@@ -582,3 +584,35 @@ def test_roof_rejects_ambiguous_review_surfaces(buildings, bad):
     with pytest.raises(ValueError):
         invoke_operator("building_roof_reconstruct", params)
     assert not target.exists()
+
+
+@pytest.mark.parametrize('rise,storey,bay,textured', [
+    (7, 3.5, 3, True), (6.9, 3.5, 3, False), (7, 4, 3, False), (7, 3.5, 6, False),
+])
+def test_roof_podium_respects_storeys_and_bay_width(buildings, rise, storey, bay, textured):
+    _, target, params = roof_inputs(buildings, 'levels', dict(floor_height_m=storey, bay_width_m=bay))
+    path = buildings[0]
+    data = json.loads(path.read_text())
+    props = data['features'][0]['properties']
+    spec = json.loads(props['roof_spec'][3:])
+    spec['parts'] = [[10 + rise, square(500003, 2500003, 3)[:-1]]]
+    props['roof_spec'] = 'v1:' + json.dumps(spec)
+    path.write_text(json.dumps(data))
+    result = invoke_operator('building_roof_reconstruct', params)['conversion']
+    assert result['closed_mesh_count'] == 1
+    doc, chunks = read_glb(target)
+    wall = doc['meshes'][0]['primitives'][2]['attributes']
+
+    def attribute(name, width):
+        ac = doc['accessors'][wall[name]]
+        start = doc['bufferViews'][ac['bufferView']]['byteOffset'] + ac.get('byteOffset', 0)
+        return np.frombuffer(chunks[1][1], '<f4', ac['count'] * width, start).reshape(-1, 6, width)
+
+    panels = attribute('POSITION', 3)
+    upper = panels[:, :, 1].min(axis=1) >= 10
+    assert upper.sum() == (4 if textured else 0)
+    if textured:
+        from building_facade import TILES
+        uv = attribute('TEXCOORD_0', 2)[upper]
+        np.testing.assert_allclose(np.ptp(uv, axis=1) * TILES, [[1, 2]] * 4)
+        np.testing.assert_allclose(panels[upper, :, 1].max(axis=1), 10 + rise)

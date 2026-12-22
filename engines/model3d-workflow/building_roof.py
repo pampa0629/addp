@@ -187,12 +187,12 @@ def _mesh(poly, spec, kind, origin, panels, atlas, facade):
     inferred = False
     flat = kind == 'levels' or kind in _REVIEW_KINDS
     if flat:
+        _require(isinstance(facade, dict))
+        bay = _number(facade.get('bay_width_m'))
+        storey = _number(facade.get('floor_height_m'))
+        _require(1 <= bay <= 12 and 1 <= storey <= 12)
         if kind in _REVIEW_KINDS:
             surfaces = _surfaces(poly, spec, kind, origin)
-            _require(isinstance(facade, dict))
-            bay = _number(facade.get('bay_width_m'))
-            storey = _number(facade.get('floor_height_m'))
-            _require(1 <= bay <= 12 and 1 <= storey <= 12)
         else:
             surfaces = _levels(poly, spec, origin)
         for surface, height, expanded in surfaces:
@@ -243,6 +243,10 @@ def _mesh(poly, spec, kind, origin, panels, atlas, facade):
         error = np.linalg.norm(residual, axis=2).max(axis=0)
         i = error.argmin()
         cuts = [z for z in levels if low < z < min(h, k)]
+        # Evaluate the whole exposed wall, even when another roof level cuts it into strips.
+        facade_step = len(segments) == 2 and (
+            kind == 'tiers' or (kind == 'levels' and h - low >= 2 * storey)
+        ) and math.dist(a, b) >= bay * .6
         base = low
         for high_a, high_b in [*((z, z) for z in cuts), (h, k)]:
             vertices = [
@@ -253,10 +257,8 @@ def _mesh(poly, spec, kind, origin, panels, atlas, facade):
                 position(b, high_b),
                 position(a, high_a),
             ]
-            # Keep window courses horizontal below the eaves. Narrow returns,
-            # gables and vertical risers retain the existing plain material.
-            if kind == 'tiers' and len(segments) == 2 and math.dist(a, b) >= bay * .6:
-                # New exposed walls above the connector use the existing building atlas.
+            # Keep a continuous window grid across the exposed facade.
+            if facade_step:
                 cols = max(1, round(math.dist(a, b) / bay))
                 rows = max(1, round((h - low) / storey))
                 for point, side in zip(vertices, [0, 1, 1, 0, 1, 0]):
