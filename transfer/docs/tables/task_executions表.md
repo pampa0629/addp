@@ -117,14 +117,14 @@ continuous 恢复 metadata 中，本次恢复的审计事实与可变计数、ci
 
 ### 用户专业读取与重试
 
-第一方和普通 OAuth User 使用 `transfer.task.read` 读取；重试使用 `transfer.task.execute`，并独立复核当前执行资格。读取同时限定可信 Tenant、`module=transfer` 和 `task_type=sync`：有定义的历史（含已删除定义）按 Owner 任务范围读取，无定义的一次性执行仅发起 User 可读，无主体证据拒绝。列表、总数和统计适用同一范围；父执行可读不授予子执行读取权。
+第一方与普通 OAuth User 读须 `transfer.task.read`，重试须 `transfer.task.execute` 并复核执行资格。列表、总数和统计均限可信 Tenant、`module=transfer`、`task_type=sync`。定义历史含已删定义，按 Owner 任务范围读。一次性执行仅发起 User 可读，缺主体拒绝。父权限不传递给子执行。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/executions` | 查询租户下 Transfer 执行记录。 |
 | `GET` | `/executions/statistics` | 查询执行统计。 |
 | `GET` | `/executions/:execution_id` | 用户专业执行详情入口，按统一 `common.task_executions.execution_id` 查询。 |
-| `POST` | `/executions/:execution_id/retry` | 按统一 `common.task_executions.execution_id` 和 restartable 语义重试失败执行。该执行所属的 CDC 任务处于 `status=blocked` 时返回 `409 Conflict`。可审批的 additive 变更须先完成审批，再由用户显式 Resume 任务。 [审批落库与显式恢复](../../../docs/spec/tasks/Transfer数据库CDC.md#审批落库与显式恢复) |
+| `POST` | `/executions/:execution_id/retry` | 按统一 `common.task_executions.execution_id` 和 restartable 语义重试失败执行。该执行所属的 CDC 任务处于 `status=blocked` 时返回 `409 Conflict`。可审批的 additive 变更须先完成审批，再由用户显式 Resume 任务。 [审批落库与显式恢复](../../../docs/spec/tasks/CDC审批与捕获生命周期.md#审批落库与显式恢复) |
 | `GET` | `/executions/:execution_id/progress` | 按统一 `common.task_executions.execution_id` 查询执行进度。 |
 | `GET` | `/executions/:execution_id/events` | 按统一 `common.task_executions.execution_id` 查询安全过程事件。 |
 | `GET` | `/task-definitions/:id/executions` | 查询某个任务的执行记录。 |

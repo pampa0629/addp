@@ -110,7 +110,7 @@ T1 覆盖授权隔离、零任务副作用、完整配置／结构摘要及缺�
 
 ### 角色专用导出选择
 
-正式契约：[默认方式与角色可选方式](../docs/spec/addp数据安全与隐私保护实现规范.md#711-默认方式与角色可选方式)、[执行发起人的当前角色核验](../docs/spec/addp授权上下文规范.md#执行发起人的当前角色核验)、[Transfer export 动作](../docs/spec/addp数据安全与隐私保护实现规范.md#104-transfer-export-动作)。
+正式契约：[默认方式与角色可选方式](../docs/spec/addp数据安全与隐私保护实现规范.md#711-默认方式与角色可选方式)、[执行发起人的当前角色核验](../docs/spec/addp授权上下文规范.md#执行发起人的当前角色核验)、[Transfer export 动作](../docs/spec/Security投影同步与出口执行.md#104-transfer-export-动作)。
 
 当前第一方登录用户可在任务配置中一次选择并保存 `config.source.protection_choices`，空选择采用导出默认保护。复用共享 FieldMaskingChoices 与 Common 选项解析，候选与检查分别为 `GET /source-protection-options?source_locator=...` 和 `POST /source-protection-checks`，均按当前账号核验、沿用 transfer.task.execute，不接受用户／角色选择器。来源保护只读取 System Runtime Descriptor，不为判断字段保护获取连接凭据。
 
@@ -130,7 +130,8 @@ Worker 按实际 EA／execution／attempt／lease 逐批读取 System 当前角�
 
 ### 一次性执行与来源隔离
 
-- 一次性执行入口只允许已认证且具备不可委派 `transfer.execution.create` Permission 的模块 Service Client 调用，execution 的 `source` 必须由 `addp-<module>` Client ID 推导，调用方请求不得自报 `source_module`。同一模块使用不可委派 `transfer.execution.read` 回查自己创建的 execution，Transfer 必须再次按 Client ID 校验 `source`，不能借此读取其他模块或用户任务 execution。入口接受强类型 source / target / fields 契约，并在 Transfer 内转换为唯一 planner 配置；查询调用方必须把已解析的全部关系输入按稳定顺序写入 `source.query.inputs[]`。Transfer 不自行解析 SQL/MQL 反推资源，但必须使用同一 `PreparedQuery` 的 Provider `ReadSet` 验证调用方声明；未声明 `inputs` 的 Console 单源查询必须精确只读取所选 source leaf。通过验证的输入才能写入血缘。调用方不得创建临时 Transfer task，也不得保存 Transfer task ID。bounded worker 必须同时执行有任务定义和无任务定义的 `sync` execution，并只在 `source_task_id` 存在时更新任务摘要。
+- [一次性执行](docs/transfer-基本概念及配置说明.md#12-执行记录)仅限认证模块 Service Client，创建和回读分别需要不可委派的 `transfer.execution.create`、`transfer.execution.read`。两次都从 `addp-<module>` 推导 `source`，拒绝自报 `source_module`，不得读其他模块或用户任务。调用方只存执行 ID。
+- 查询按稳定顺序传完整 `source.query.inputs[]`，用同一 `PreparedQuery` 的 Provider `ReadSet` 核对后才写血缘。未声明 `inputs` 的 Console 查询只许读所选 leaf。bounded Worker 统一消费 `sync`，仅有 `source_task_id` 才更新任务摘要。
 
 - 服务代发导出必须按已认证 Client ID 推导 Manager／Develop owner，再从 System 活动模块注册信息解析 Backend 地址，使用 Transfer tenant Service Token 核验导出会话、预绑定 execution UUID、完整请求摘要和待执行状态。核验得到的用户只写入 `triggered_by`，不能写入执行授权 actor 字段。请求不接受自报用户或回调地址；无来源的机器执行不声明人类发起用户，不能为旧记录猜测归属。
 
@@ -187,11 +188,11 @@ Develop 完整当次工作流表格也走同一导出会话和 bounded `sync`：
 
 #### CDC 捕获与审批
 
-- `transfer.capture_resources` 保持 engine-neutral generation 主事实，provider 私有资源归对应一对一子表，不在 generic 主表恢复 provider 字段或使用伪资源占位；字段、ownership 与级联关系见[Capture 资源登记](docs/数据库架构.md#六cdc-capture-generation-与资源登记)，生成与清理身份沿[捕获资源所有权与登记](../docs/spec/tasks/Transfer数据库CDC.md#捕获资源所有权与登记)。任务只使用唯一 `DatabaseCDCTaskSpec`，provider 必须由 System Engine 解析，不能用配置形态推断；PostgreSQL/MySQL/Oracle 共用唯一 capture supervisor、continuous worker、API、capability 和 Console 路线。
-- 任务级源端槽／WAL 与 Debezium 事件捕获延迟沿[PostgreSQL 任务源端指标](../docs/spec/tasks/Transfer数据库CDC.md#postgresql-任务源端指标)，消息缓冲沿[任务消息缓冲持续观测](../docs/spec/tasks/Transfer数据库CDC.md#任务消息缓冲持续观测)；三者由 Capture 后台维护当前 generation 的独立有效期，不从运行资源汇总推断。源 SQL、定向 Jolokia、安全 DTO 与 CAS 持久化复用 `make test-transfer-backend`、`make test-transfer-postgres`，部署端口／白名单沿 `make test-dev-lifecycle` 和 `make test-monitor-metrics-config`，Monitor／Console 页面沿各自 CDC 浏览器门禁；这些检查不替代应用部署后的真实任务采样。
-- 数据库 CDC Pause 不停止 connector，风险观测沿[暂停与保留窗口](../docs/spec/tasks/Transfer数据库CDC.md#暂停与保留窗口)；Stop 不可逆，服务端确认、源身份核验与清理顺序沿[停止确认与清理顺序](../docs/spec/tasks/Transfer数据库CDC.md#停止确认与清理顺序)，永久终态和失败重试见[恢复资格与终态判定](../docs/spec/tasks/Transfer数据库CDC.md#恢复资格与终态判定)。业务数据与执行／审计保留、真实停止及清理证据统一见[保留对象与清理验收](../docs/spec/tasks/Transfer数据库CDC.md#保留对象与清理验收)，不以状态或请求成功替代验收。
+- `transfer.capture_resources` 仅存通用 generation 事实，私有资源归一对一子表，禁止占位，见[Capture 资源登记](docs/数据库架构.md#六cdc-capture-generation-与资源登记)和[捕获资源所有权与登记](../docs/spec/tasks/CDC审批与捕获生命周期.md#捕获资源所有权与登记)。三库共用 `DatabaseCDCTaskSpec`、capture supervisor、continuous worker、API、capability 与 Console。只按 System Engine 解析 Provider。
+- 任务级源端槽／WAL 与 Debezium 事件捕获延迟沿[PostgreSQL 任务源端指标](../docs/spec/tasks/CDC审批与捕获生命周期.md#postgresql-任务源端指标)，消息缓冲沿[任务消息缓冲持续观测](../docs/spec/tasks/CDC审批与捕获生命周期.md#任务消息缓冲持续观测)；三者由 Capture 后台维护当前 generation 的独立有效期，不从运行资源汇总推断。源 SQL、定向 Jolokia、安全 DTO 与 CAS 持久化复用 `make test-transfer-backend`、`make test-transfer-postgres`，部署端口／白名单沿 `make test-dev-lifecycle` 和 `make test-monitor-metrics-config`，Monitor／Console 页面沿各自 CDC 浏览器门禁；这些检查不替代应用部署后的真实任务采样。
+- CDC Pause 不停 connector，见[暂停与保留窗口](../docs/spec/tasks/CDC审批与捕获生命周期.md#暂停与保留窗口)。Stop 不可逆，须确认并核验源身份。[停止确认与清理顺序](../docs/spec/tasks/CDC审批与捕获生命周期.md#停止确认与清理顺序)、[恢复资格与终态判定](../docs/spec/tasks/CDC审批与捕获生命周期.md#恢复资格与终态判定)和[保留对象与清理验收](../docs/spec/tasks/CDC审批与捕获生命周期.md#保留对象与清理验收)分管清理、失败重试及业务数据与审计保留。须取实停与清理证据。
 - 数据库 CDC 固定使用 Debezium Connect 3.6.0.Final schemaless JSON，操作归一化、源类型与编码统一见[CDC 正式契约](../docs/spec/tasks/Transfer数据库CDC.md#transfer-数据库-cdc-v1-契约postgresqlmysqloracle)。Oracle Spatial 按冻结 XY/XYZ 维度使用 generation-owned WKB BLOB／GeoJSON CLOB，再由同一 adapter 输出 EWKB，内部载体不开放普通业务 LOB；详情见[Oracle CDC 配置](docs/transfer-基本概念及配置说明.md#oracle-cdc)。协议错误不推进 offset，schema drift 以 `schema_change_blocked` 阻塞，审批条件与显式恢复见[Schema drift 与审批恢复](docs/transfer-基本概念及配置说明.md#schema-drift-与审批恢复)。未支持项及增强规划见[当前限制](docs/transfer-基本概念及配置说明.md#cdc-未支持项与运行事实)与[后续能力清单](../docs/plan/transfer后续能力清单.md#三数据库-cdc)；源捕获维度不代表目标写入维度或真实验收通过，已有范围与缺口见[Oracle 验收边界](docs/transfer-基本概念及配置说明.md#oracle-既有验证与验收边界)和[专项入口说明](README.md#oracle-cdc-专项入口缺口)。
-- 审批补扫使用 request 级持久化 claim，接管、迟到结果拒绝及 `TRANSFER_META_SCAN_CLAIM_TTL` 与 HTTP 超时约束统一见[CDC 契约](../docs/spec/tasks/Transfer数据库CDC.md#审批补扫-claim-接管与失败)和[数据库 claim 边界](docs/数据库架构.md#审批补扫-claim-与失败边界)。GET 始终只读；真实 Meta API 提交失败为终态 `failed`，不自动重试，也不回滚已应用变更。审批权限与显式 Resume 沿[审批与恢复](docs/数据库架构.md#审批与显式恢复)，提交／完成的区别及安全 DTO 沿[公共观测与验收](docs/数据库架构.md#schema-change-公共观测与验收)。
+- 审批补扫按请求持久化 claim，见[CDC 契约](../docs/spec/tasks/CDC审批与捕获生命周期.md#审批补扫-claim-接管与失败)和[数据库 claim 边界](docs/数据库架构.md#审批补扫-claim-与失败边界)（接管、迟到结果、`TRANSFER_META_SCAN_CLAIM_TTL` 与 HTTP 超时）。GET 只读，Meta 提交 `failed` 后不重试、不回滚已应用变更。[审批与恢复](docs/数据库架构.md#审批与显式恢复)要求显式 Resume，[公共观测与验收](docs/数据库架构.md#schema-change-公共观测与验收)区分提交、完成及安全 DTO。
 
 #### 任务删除与物理清理
 
@@ -222,7 +223,7 @@ Console 基础构建器只编写同一 `source.query`，不保存第二份 DSL �
 
 bounded 字段血缘复用同次 Provider 证据与实际 field mapping；多来源查询的完整 `query.inputs` 必须匹配同一 `PreparedQuery` 的 `ReadSet`，Transfer 不解析 SQL/MQL。仅新成功执行产生字段事实，不按当前配置补造历史。多来源路径绑定、原始结构快照、字段值来源与行筛选的区别及 `derived/unavailable` 规则统一见[字段级契约](../docs/spec/addp数据血缘能力规范.md#61-字段级首期契约)。
 
-`export` 是受保护数据离开源 DataItem 的保护动作，任务类型仍为 `sync`。命中纳管来源的 `bounded + snapshot` Native TablePipeline 按精确 Locator 与当前源结构，在字段映射、类型转换、空间处理和 Writer 前执行保护，不按 `engine_type` 分叉；查询保护消费同一 `PreparedQuery` 的完整 ReadSet/OutputLineage。开放形态、查询证明子集与未接入形态的资源级失效关闭边界统一见[Transfer export 契约](../docs/spec/addp数据安全与隐私保护实现规范.md#104-transfer-export-动作)。MongoDB 原始记录须在保留 BSON 标量的对象上先保护、再编码 Canonical Extended JSON，不解析已编码的 EJSON；端点与类型保真格式见[动态记录原始导出](docs/transfer-基本概念及配置说明.md#32-动态记录原始导出)。
+`export` 是受保护数据离开源 DataItem 的保护动作，任务类型仍为 `sync`。命中纳管来源的 `bounded + snapshot` Native TablePipeline 按精确 Locator 与当前源结构，在字段映射、类型转换、空间处理和 Writer 前执行保护，不按 `engine_type` 分叉；查询保护消费同一 `PreparedQuery` 的完整 ReadSet/OutputLineage。开放形态、查询证明子集与未接入形态的资源级失效关闭边界统一见[Transfer export 契约](../docs/spec/Security投影同步与出口执行.md#104-transfer-export-动作)。MongoDB 原始记录须在保留 BSON 标量的对象上先保护、再编码 Canonical Extended JSON，不解析已编码的 EJSON；端点与类型保真格式见[动态记录原始导出](docs/transfer-基本概念及配置说明.md#32-动态记录原始导出)。
 
 专业读取权限与安全 DTO 沿[专业执行契约](../docs/spec/tasks/执行监控.md#transfer-专业执行读取与响应)；Provider 证明不等同真实写入、血缘采集或完整权限链路验收通过。
 
@@ -275,7 +276,7 @@ Transfer schema 仅由 Backend 迁移；模块级数据库锁、成功提交的�
 
 ## 开发与验证
 
-CDC 捕获资源名沿全局 `apply_identity`／generation 生成，源端同名资源须先核验所有权，具体见[捕获资源登记](../docs/spec/tasks/Transfer数据库CDC.md#捕获资源所有权与登记)。命名隔离／长度及预留 CAS 沿 `make test-module MODULE=transfer GO_ONLY=1`，真实 PostgreSQL publication 碰撞、同表陌生对象拒绝及拒绝后零修改沿 `make test-transfer-postgres` 的 Capture 专项；不以此代替真实 CDC 事件联验。
+CDC 捕获资源名沿全局 `apply_identity`／generation 生成，源端同名资源须先核验所有权，具体见[捕获资源登记](../docs/spec/tasks/CDC审批与捕获生命周期.md#捕获资源所有权与登记)。命名隔离／长度及预留 CAS 沿 `make test-module MODULE=transfer GO_ONLY=1`，真实 PostgreSQL publication 碰撞、同表陌生对象拒绝及拒绝后零修改沿 `make test-transfer-postgres` 的 Capture 专项；不以此代替真实 CDC 事件联验。
 
 ### 当前启动与测试入口
 
@@ -301,7 +302,7 @@ CDC 捕获资源名沿全局 `apply_identity`／generation 生成，源端同名
 
 | 历史证据专题 | 现行正文入口 | 需要分别认定的范围 |
 | --- | --- | --- |
-| <a id="cdc-任务源端指标个人环境联验2026-11-12"></a>[CDC 任务源端指标实测](../docs/spec/testing/evidence/Transfer执行与扫描验收.md#cdc-任务源端指标个人环境联验2026-11-12) | [任务源端指标](../docs/spec/tasks/Transfer数据库CDC.md#postgresql-任务源端指标)、[消息缓冲](../docs/spec/tasks/Transfer数据库CDC.md#任务消息缓冲持续观测) | 正式租户 API、源槽／WAL／Jolokia 独立对照、暂停恢复与自有资源清理；不代表隔离 T4 或真实浏览器。 |
+| <a id="cdc-任务源端指标个人环境联验2026-11-12"></a>[CDC 任务源端指标实测](../docs/spec/testing/evidence/Transfer执行与扫描验收.md#cdc-任务源端指标个人环境联验2026-11-12) | [任务源端指标](../docs/spec/tasks/CDC审批与捕获生命周期.md#postgresql-任务源端指标)、[消息缓冲](../docs/spec/tasks/CDC审批与捕获生命周期.md#任务消息缓冲持续观测) | 正式租户 API、源槽／WAL／Jolokia 独立对照、暂停恢复与自有资源清理；不代表隔离 T4 或真实浏览器。 |
 | <a id="continuous-过程事件与浏览器验收"></a>[continuous 过程事件与浏览器](../docs/spec/testing/evidence/Transfer执行与扫描验收.md#continuous-过程事件与浏览器验收) | [运行、提交与观测](#continuous-运行提交与观测)、[过程事件契约](../docs/spec/tasks/执行监控.md#通用执行读取与过程事件) | 事件数据面、真实浏览器、留存清理。 |
 | <a id="专业执行读取与响应收敛"></a>[专业执行读取与响应](../docs/spec/testing/evidence/Transfer执行与扫描验收.md#专业执行读取与响应收敛) | [专业响应规范](../docs/spec/tasks/执行监控.md#transfer-专业执行读取与响应) | HTTP／PostgreSQL 隔离、Hosted 专业字段及双用户浏览器范围。 |
 | <a id="sql-etl-与-bounded-写后扫描"></a>[SQL ETL 与 bounded 写后扫描](../docs/spec/testing/evidence/Transfer执行与扫描验收.md#sql-etl-与-bounded-写后扫描) | [查询源](#查询源与构建器)、[写后扫描](#写后扫描触发与范围) | 三轮执行／结构演进、bounded 精确扫描。 |

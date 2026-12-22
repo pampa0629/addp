@@ -8,7 +8,7 @@ Python 共享模块，为 ADDP 平台的 Python 后端提供统一客户端、�
 
 Agent/Copilot 的单进程 Backend 共用 `addp_common.httpmetrics.server.HTTPObservationMiddleware`，统一记录完整 HTTP 请求并结束可选 Trace；流式响应、认证／Ready 拒绝与异常均沿同一次生命周期处理。全量指标与 Trace 采样独立，原仅 Trace 的服务端入口已删除。启用私有指标端点后，Registry 发布正式 ModuleRegistration 的身份、启动时间，以及本进程累计 CPU 秒数与当前 RSS 字节数。
 
-受保护来源由 `addp_common.httpmetrics.start_optional(registration)` 在服务生命周期内启用，仅成功监听后发布私有 `process_metrics` 声明；退出关闭来源。开发使用现有逐启动单元计划，产品部署使用同一 SDK 输入与仓库外只读证书。权限、512 组合／4 MiB 边界及本地验证标准见[平台运行观测规范 6.4](../docs/spec/addp平台运行观测规范.md#64-http-接口质量分阶段接入)，不能将本批记作其他 Runtime 或正式身份已验收。
+受保护来源由 `addp_common.httpmetrics.start_optional(registration)` 在服务生命周期内启用，仅成功监听后发布私有 `process_metrics` 声明；退出关闭来源。开发使用现有逐启动单元计划，产品部署使用同一 SDK 输入与仓库外只读证书。权限、512 组合／4 MiB 边界及本地验证标准见[平台运行观测规范 6.4](../docs/spec/运行指标与资源查询.md#64-http-接口质量分阶段接入)，不能将本批记作其他 Runtime 或正式身份已验收。
 
 ## CLI 安装
 
@@ -145,7 +145,7 @@ SDK 只返回 Consumer Contract 类型和原始 Python records。pandas、GeoPan
 
 ## Notebook 会话能力
 
-使用前先由 Develop 创建隔离 Notebook Session；原生门面的职责、类型和实时目录规则见[引擎体系](../docs/concepts/addp引擎体系图.md#notebook-原生引擎门面)。普通用户没有来源 Grant 时仍可计算和保存，未获引擎管理读取资格时 `engines.list()` 返回空列表。PostgreSQL 的 `metadata_read` 或 `read` 可用于发现；每次打开 `head()`、`scan()` 或 `sql()` 时，全部实际来源都须有 `read`。任一来源无权时返回 `403 notebook_data_forbidden`。功能权限与撤权时点见[授权上下文规范 5.3](../docs/spec/addp授权上下文规范.md#53-notebook-会话授权)。以下示例需要已核实的输入：
+由 Develop 创建隔离 Notebook Session，门面与实时目录见[引擎体系](../docs/concepts/引擎模块消费关系.md#notebook-原生引擎门面)。缺来源 Grant 仍可计算和保存，缺引擎管理读取资格时 `engines.list()` 为空。PostgreSQL 发现需 `metadata_read` 或 `read`。每次打开 `head()`、`scan()`、`sql()` 必须对全部实际来源有 `read`，否则 `403 notebook_data_forbidden`。功能权限与撤权见[授权上下文规范 5.3](../docs/spec/addp授权上下文规范.md#53-notebook-会话授权)。示例须先核实输入。
 
 | 输入 | 来源与前提 |
 | --- | --- |
@@ -176,11 +176,11 @@ pg.tables(schema=schema_name)
 table = pg.table(schema=schema_name, name=table_name)
 ```
 
-`engines.client()` 按精确 `engine_type` 返回已注册的原生只读门面，类型以[客户端注册表](addp_common/notebook/engines.py)为准，并校验当前描述符的目录模型与能力；未知类型明确拒绝，不提供通用 fallback。引擎分组与尚未接通的映射见[SDK 注册状态](../docs/concepts/addp引擎体系图.md#原生表达与-sdk-注册状态)，目录可见不等于已有原生门面。
+`engines.client()` 按精确 `engine_type` 查[客户端注册表](addp_common/notebook/engines.py)，并核描述符目录模型与能力。仅返回已注册的原生只读门面，未知类型拒绝。目录可见但未接通的映射见[SDK 注册状态](../docs/concepts/引擎模块消费关系.md#原生表达与-sdk-注册状态)。
 
-也可以从 `pg.schemas()` 返回的 Schema 对象继续调用 `tables()` 或 `table(name)`；路径来源及其与 Provider 精确解析的分工见[单对象导航](../docs/concepts/addp引擎体系图.md#单对象导航与路径来源)。
+在 `pg.schemas()` 返回的 Schema 上可调用 `tables()` 或 `table(name)`。路径与 Provider 解析见[单对象导航](../docs/concepts/引擎模块消费关系.md#单对象导航与路径来源)。
 
-目录的路径缓存、当次授权复核和调用期限统一见[目录新鲜度与调用期限](../docs/concepts/addp引擎体系图.md#目录新鲜度与调用期限)；`engines.client(..., timeout=...)` 的目录方法预算，与下文 `pg.sql(..., timeout=...)` 的单次查询时限分别设置。目录失败按[错误映射与显式处理](../docs/concepts/addp引擎体系图.md#失败语义)判断，不将分页或可重试建议理解为 SDK 自动重试。
+[目录新鲜度与调用期限](../docs/concepts/引擎模块消费关系.md#目录新鲜度与调用期限)规定路径缓存和当次授权。目录 `engines.client(..., timeout=...)` 与单次 `pg.sql(..., timeout=...)` 独立计时。按[错误映射与显式处理](../docs/concepts/引擎模块消费关系.md#失败语义)处理失败，分页或可重试提示不触发自动重试。
 
 ### 读取与空间转换
 
@@ -207,7 +207,7 @@ spatial_frame = table.to_geopandas(
 
 `scan()` 是算法读取全部数据的主路径；`to_pandas()` 消费同一条 `scan()`，检查目录摘要中的大小估算（如有）和实际 Arrow 解码字节，超限时抛出 `NotebookMemoryLimitError`，不返回部分 DataFrame。`memory_limit` 不是 Kernel 进程 RSS 的硬上限，后续 Pandas／GeoPandas 构造仍会使用内存。
 
-PostgreSQL `to_geopandas()` 在上述边界内将受控扫描返回的 EWKB 列构造为 GeoDataFrame；当前检查列名存在并按传入的 `crs` 构造，不包含来源 CRS 查询、源 CRS 与传入值的一致性复核或坐标重投影步骤。调用方必须先核实几何列与源 CRS，不能因构造成功就认定坐标含义正确；列表摘要不替代字段／空间详情，分工统一见[列表摘要与详情事实](../docs/concepts/addp引擎体系图.md#列表摘要与详情事实)。生成流程的实时事实复核见[Notebook Copilot](../develop/CLAUDE.md#copilot-生成与插入)。
+PostgreSQL `to_geopandas()` 检查受控扫描返回的 EWKB 列名，按传入 `crs` 构造 GeoDataFrame，不查询或核对源 CRS、不重投影。调用方须先查字段与空间详情，见[列表摘要与详情事实](../docs/concepts/引擎模块消费关系.md#列表摘要与详情事实)。生成时实时复核见[Notebook Copilot](../develop/CLAUDE.md#copilot-生成与插入)。
 
 ### 有界 SQL 与访问边界
 

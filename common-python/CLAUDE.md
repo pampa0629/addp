@@ -35,11 +35,11 @@ common-python/
 └── common-python实施报告.md # 产品门禁断言与未覆盖边界
 ```
 
-客户端导出入口见 [`client/__init__.py`](addp_common/client/__init__.py)，包含 Service Consumer、Inference、Ontology、Transfer 等 SDK；服务令牌、模块实例登记和 Runtime 引擎登记分别见 [`service_token.py`](addp_common/client/service_token.py)、[`module_registry.py`](addp_common/client/module_registry.py) 和 [`runtime_registration.py`](addp_common/client/runtime_registration.py)。栅格策略客户端 [`raster_policy.py`](addp_common/client/raster_policy.py) 的访问身份限定为 Platform Service OAuth，不因位于共享库而扩大权限。
+[`client/__init__.py`](addp_common/client/__init__.py)导出 Service Consumer、Inference、Ontology、Transfer 等客户端。服务令牌、模块登记、Runtime 登记分别见[`service_token.py`](addp_common/client/service_token.py)、[`module_registry.py`](addp_common/client/module_registry.py)、[`runtime_registration.py`](addp_common/client/runtime_registration.py)。[`raster_policy.py`](addp_common/client/raster_policy.py)仅限 Platform Service OAuth。
 
 Tool 契约与执行映射分别定位到 [`manifest.json`](addp_common/tools/manifest.json) 和 [`executor.py`](addp_common/tools/executor.py)；目录导航不代表功能或运行验收通过，覆盖范围与结果认定见[验证](#验证)。
 
-Notebook 的[资源选择](README.md#发现与资源选择)、[读取与空间转换](README.md#读取与空间转换)及[SQL 与访问边界](README.md#有界-sql-与访问边界)在 README 维护，原生门面与唯一 Engine Catalog 契约的分工见[引擎体系](../docs/concepts/addp引擎体系图.md#notebook-原生引擎门面)。
+Notebook 按 README 的[资源选择](README.md#发现与资源选择)、[读取与空间转换](README.md#读取与空间转换)、[SQL 与访问边界](README.md#有界-sql-与访问边界)接入。门面与唯一 Engine Catalog 分工见[引擎体系](../docs/concepts/引擎模块消费关系.md#notebook-原生引擎门面)。
 
 ## 开发规则
 
@@ -85,4 +85,4 @@ Notebook 的[资源选择](README.md#发现与资源选择)、[读取与空间�
 
 ### 平台对象区域
 
-`addp_common.infra.objectstore` 的 Ref／Area 导入不加载 MinIO；启动处通过 bootstrap 一次绑定，SDK 实现及连接仅留在 minio 子模块。Jupyter 安装可选 `infra-minio`，业务 Notebook Facade 不获得 Infra 凭据。Go／Python 共享 `common/infra/objectstore/testdata/contract.json`，对应输入同时选择两种语言的门禁；真实跨语言验证由 `make test-develop-postgres` 的自有 MinIO 负责。
+`addp_common.infra.objectstore` 导入 Ref／Area 不加载 MinIO。启动时 bootstrap 绑定一次，SDK 与连接限 minio 子模块。Jupyter 可装 `infra-minio`，业务 Facade 无 Infra 凭据。`common/infra/objectstore/testdata/contract.json` 同选 Go／Python 门禁，跨语言实测用 `make test-develop-postgres` 自有 MinIO。

@@ -22,11 +22,15 @@
 
 `manager-internal-artifact-lineage` 使用 `scripts/test/online-hosted-manager-gate.sh` 管理 GitHub Hosted Ubuntu x86_64 临时部署：从零建立 Infra、最小权限登录身份与 Business MinIO Engine Instance，启动 System、Gateway、Meta、Manager、Monitor、Console 和 PointCloud、Document、Model3D Runtime；无需永久账号或自备 Runner。Business owner 确定性生成 LAS、带 PNG 贴图的 DAE/3DS，并发布已跟踪的 3 页 PPTX；不依赖本机被忽略的数据目录。
 
-suite 经同一次真实 Meta scan，通过 Manager owner 入口生成 COPC、PDF 和 GLB，核对 Manager/Monitor 的 `addp.lineage-facts/v1`、Range 读取、GLB 内嵌纹理与非空网格、Console 模型加载，以及 PPTX 翻页后引擎刷新不重复生成。结果和任务仅按本轮捕获 ID 经 Manager API 删除，预览偏好恢复原值；生命周期在所有退出路径销毁当次业务容器、网络、数据卷和 Infra，校验零残留。确定性测试和真实验收分别使用 `make test-online-runner` 与 `make test-online ONLINE_SUITE=manager-internal-artifact-lineage`；首次 Hosted T4 成功前只允许手工触发，不计为 T4 通过。
+同次 Meta 扫描后经 Manager 生成 COPC、PDF 和 GLB。核 Manager/Monitor `addp.lineage-facts/v1`、Range、GLB 内嵌纹理和非空网格、Console 加载、PPTX 翻页后引擎刷新不重复生成。按捕获 ID 经 Manager API 删除本轮结果与任务，恢复预览偏好。所有退出路径销毁本轮业务容器、网络、卷和 Infra，核零残留。
+
+`make test-online-runner` 验编排，`make test-online ONLINE_SUITE=manager-internal-artifact-lineage` 验真实部署。首次 Hosted T4 成功前只手工触发。
 
 ### 内容边界与组件收敛
 
-该 Hosted suite 同时覆盖 Meta 内容边界：使用 `business/scripts/online-content-boundary-fixture.py` 为 MinIO 与临时 NFS export 生成相同的两组 Shapefile、同名异类文件及范围外记录，分别从目录和显式 refs 入口执行 basic→deep→basic。`content-boundaries.json` 保存执行 ID、item ID/fingerprint、父节点与 refs，并验证再次 basic 保留深度事实、组件不重复登记及范围外记录不变。NFS fixture 由 `business/scripts/online-manager-nfs-fixture.sh` 独占管理，仅允许 GitHub Hosted Ubuntu，使用系统 `nfs-kernel-server` 并将只读 export 限于回环客户端；拒绝既有 export，失败也必须清理本轮 export、临时数据与服务。个人 macOS NFS 不在该脚本操作范围。确定性验证使用 `make test-manager-online-runner`。
+`business/scripts/online-content-boundary-fixture.py` 为 MinIO 和临时 NFS 各建相同的两组 Shapefile、同名异类文件与范围外记录。目录与显式 refs 分别跑 basic→deep→basic。`content-boundaries.json` 留执行 ID、item ID/fingerprint、父节点和 refs，复查深度事实保留、组件不重登、范围外不变。
+
+仅 GitHub Hosted Ubuntu 由 `business/scripts/online-manager-nfs-fixture.sh` 独占管理系统 `nfs-kernel-server`。拒绝已有 export，只读导出限回环，失败也清本轮 export、临时数据及服务。禁操作个人 macOS NFS。确定性入口为 `make test-manager-online-runner`。
 
 组件收敛沿用同一套件、权限和生命周期，覆盖上述四个空范围场景及 NFS／MinIO 各自的目录与 refs 既有记录场景。每个新范围先用精确 `targets` 登记十条独立 single；后续 basic→deep→basic 均使用 `force=false`，目录仅收敛被两组 Shapefile 认领的六条组件，refs 仅收敛指定组合的三条组件。校验退役详情 404、主项身份与父节点保留、范围外及未认领记录不变，`addp.content-boundaries/v2` 报告记录准备执行、被移除的 ID／fingerprint 和保留记录。共享生成器输出 41 个文件，既有 NFS、MinIO 清理路线不变；内容边界的标准门禁和 Hosted Job 覆盖上述八个场景，整体 suite 的结果仍单独认定。
 
@@ -106,7 +110,6 @@ Native oracle 自动发现于 `make test-geopython-workflow`，身份夹具与�
 
 新入口不登记夜间调度，结果只支持该工作负载和实际测量条件，不能直接改变默认资源策略。
 
-
 ### 独立持久化专项
 
 本节列出的五个专项，其身份、隔离部署、独立预算与清理要求统一见[独立持久化专项公共前提](../../docs/spec/testing/scenarios/Manager与空间成果.md#独立持久化专项公共前提)，各项独有断言见对应正式场景；Runner／Native 分层与专项命令统一见[验证入口](../../docs/spec/testing/scenarios/Manager与空间成果.md#独立持久化专项验证入口)。固定版本结果与未覆盖范围统一见[验收基线](../../docs/plan/栅格算子体系后续专题.md#二当前验收基线)；入口登记、早期准备和真实 Hosted 分别记账，不外推为当前 HEAD 通过。
@@ -115,7 +118,7 @@ Native oracle 自动发现于 `make test-geopython-workflow`，身份夹具与�
 
 `make test-online ONLINE_SUITE=raster-zonal-statistics-persistence` 验证整数栅格分区统计的四条完整 CSV 保存链、有限预览、严格物理／Meta 大小、自动扫描、血缘与两条非法参数失败清理。不新增 RasterArtifact；实现与证据边界见 [Manager 与空间成果](../../docs/spec/testing/scenarios/分区统计.md#raster-zonal-statistics-persistence)。
 
-`make test-online ONLINE_SUITE=vector-rasterize-persistence` 验证二维面矢量栅格化的三条 COG 链和非法字段失败清理。实现与证据边界见 [Manager 与空间成果](../../docs/spec/testing/scenarios/Manager与空间成果.md#vector-rasterize-persistence)。
+`make test-online ONLINE_SUITE=vector-rasterize-persistence` 验证二维面矢量栅格化的三条 COG 链和非法字段失败清理。实现与证据边界见 [Manager 与空间成果](../../docs/spec/testing/scenarios/栅格持久化与容量验收.md#vector-rasterize-persistence)。
 
 `make test-online ONLINE_SUITE=vector-zonal-statistics-persistence` 验证矢量分区统计的中心覆盖、全部触及＋自定义前缀、重分类→转面→统计三条 GeoPackage 保存链和非法波段／列冲突失败清理。严格核对完整几何／属性／字段类型／计数／统计／null、物理与 Meta 大小、扫描归属、当前执行全部实际输入血缘。仅登记入口不代表 T4 通过，实际结果按上述固定版本验收基线核对。场景要求见 [Manager 与空间成果](../../docs/spec/testing/scenarios/分区统计.md#vector-zonal-statistics-persistence)。
 
@@ -129,7 +132,7 @@ Native oracle 自动发现于 `make test-geopython-workflow`，身份夹具与�
 
 独立手工入口为 `make test-online ONLINE_SUITE=raster-nibble-capacity`，仅在专属 GitHub Hosted Linux x86_64 部署运行。[Hosted 生命周期脚本](../test/online-hosted-raster-nibble-capacity-gate.sh)统一管理准入、同源默认入口产品 Runtime、NFS 和资源限制，不在个人开发环境执行。
 
-Runner／Native 命令、聚合归属及隔离身份夹具 Go T1 见[容量验证入口](../../docs/spec/testing/scenarios/Manager与空间成果.md#分类蚕食容量的验证入口)。容量矩阵、资源观测、策略恢复和固定版本证据统一见[分类蚕食容量正式场景](../../docs/spec/testing/scenarios/Manager与空间成果.md#分类蚕食容量raster-nibble-capacity)；工作目录、NFS／部署及 Infra 的零残留清理是通过前提。确定性门禁不替代 Hosted 容量验收，结果不外推为 UI、任意影像或稳定吞吐认证，也不据此改变默认资源策略。
+Runner／Native 命令、聚合归属及隔离身份夹具 Go T1 见[容量验证入口](../../docs/spec/testing/scenarios/栅格持久化与容量验收.md#分类蚕食容量的验证入口)。容量矩阵、资源观测、策略恢复和固定版本证据统一见[分类蚕食容量正式场景](../../docs/spec/testing/scenarios/栅格持久化与容量验收.md#分类蚕食容量raster-nibble-capacity)；工作目录、NFS／部署及 Infra 的零残留清理是通过前提。确定性门禁不替代 Hosted 容量验收，结果不外推为 UI、任意影像或稳定吞吐认证，也不据此改变默认资源策略。
 
 ### D8 河网转矢量线
 

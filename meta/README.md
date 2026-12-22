@@ -6,7 +6,7 @@
 
 - **README.md** (本文件) - 快速入门和功能概览
 - **[CLAUDE.md](./CLAUDE.md)** - 详细技术文档，包含架构设计、开发指南、常见场景和调试方法；冻结计划分组导读见[人工来源与冻结计划](./CLAUDE.md#人工来源与冻结计划)
-- [目录条目与 Facts 消费规则](../docs/spec/addp元数据扫描机制规范.md#enginecatalogentry--enginecatalogfacts-消费规则)、[Facts 选项与扫描深度](../docs/spec/addp元数据扫描机制规范.md#facts-读取选项与扫描深度) - 摘要与详情、basic／deep、可选跳过及失败聚合
+- [目录条目与 Facts 消费规则](../docs/spec/扫描深度与授权事实.md#enginecatalogentry--enginecatalogfacts-消费规则)、[Facts 选项与扫描深度](../docs/spec/扫描深度与授权事实.md#facts-读取选项与扫描深度) - 摘要与详情、basic／deep、可选跳过及失败聚合
 - [资源查询与树投影](../docs/spec/addp元数据扫描机制规范.md#资源查询与树投影) - 节点聚合、Node／DataItem 身份、展开与用户可见范围
 
 ## 🎯 核心功能
@@ -40,9 +40,9 @@ bash scripts/dev/start.sh -meta
 
 ### 扫描任务
 
-`ScanTask` 是可复用定义，一次性手动扫描只创建 execution。定义创建使用 `POST /scan/tasks`，更新使用 `PUT /scan/tasks/:task_id`，分别要求 `meta.scan_task.create` 与 `meta.scan_task.update`；字段见[请求 DTO](backend/internal/models/dto.go)与[任务表](docs/tables/scan_tasks表.md)。集中采集的目标、实际支持范围与验收状态统一见[正式规范](../docs/spec/addp元数据扫描机制规范.md#集中采集权限与两种范围语义)，本入口不重复维护切换进度。保存定义不触发执行，也不证明实际源读取已放行。
+可复用 `ScanTask` 用 `POST /scan/tasks` 创建、`PUT /scan/tasks/:task_id` 更新，分别需要 `meta.scan_task.create`、`meta.scan_task.update`。字段见[请求 DTO](backend/internal/models/dto.go)与[任务表](docs/tables/scan_tasks表.md)，目标与验收见[正式规范](../docs/spec/扫描选择与冻结计划.md#集中采集权限与两种范围语义)。保存不触发执行或授权源读取。
 
-以下示例为当前 Tenant User 的一次性手动扫描，需要 `meta.scan_task.execute`，源读取仍受本人当前权限约束。`META_BASE_URL` 表示本次实际 Backend 地址（不含 API 前缀），`TOKEN` 为该用户凭据；将引擎 ID `1` 和 `public` 替换为已核对、获授权的实际目标。这里的 `catalog_paths` 明确选择该路径范围；单项或叶子目标使用完整 `targets`，不扩大为父目录，具体形状见[API 约束](../docs/spec/addp元数据扫描机制规范.md#api-约束)。
+一次性手动扫描只建 execution。当前 Tenant User 须有 `meta.scan_task.execute` 和实际源读取权。`META_BASE_URL` 填本次 Backend 地址（不含 API 前缀），`TOKEN` 用本人凭据。将 `1`、`public` 换成获授权目标。`catalog_paths` 选整段路径，单项或叶子按[API 约束](../docs/spec/addp元数据扫描机制规范.md#api-约束)填完整 `targets`，禁扩大至父目录。
 
 ```bash
 # 创建一次手动扫描执行
@@ -91,9 +91,9 @@ Meta 通过共享 detector／parser 识别和增强内容，格式范围与扩�
 
 - **[CLAUDE.md](./CLAUDE.md)** - 完整技术文档（架构、开发指南、常见场景）
 - [专业扫描读取契约](../docs/spec/tasks/执行监控.md#meta-专业执行读取与响应) - 任务历史、本人一次性执行、机器身份与安全投影
-- [计划事实访问身份](../docs/spec/addp元数据扫描机制规范.md#计划事实的访问身份与读取)、[响应与范围](../docs/spec/addp元数据扫描机制规范.md#计划事实响应与范围) - 固定服务身份、Permission 与严格事实读取
-- [冻结版本与摘要](../docs/spec/addp元数据扫描机制规范.md#计划冻结版本与摘要)、[任务一致性](../docs/spec/addp元数据扫描机制规范.md#计划执行与任务一致性)、[已提交成果新项证明](../docs/spec/addp元数据扫描机制规范.md#已提交成果的冻结与新项证明) - 冻结、失败与原目标约束
-- [事实与授权裁决](../docs/spec/addp元数据扫描机制规范.md#计划事实与授权裁决)、[计划事实验收边界](../docs/spec/addp元数据扫描机制规范.md#计划事实验证与验收边界) - 投影不等于 Allow，门禁与真实运行分别认定
+- [计划事实访问身份](../docs/spec/扫描选择与冻结计划.md#计划事实的访问身份与读取)、[响应与范围](../docs/spec/扫描选择与冻结计划.md#计划事实响应与范围) - 固定服务身份、Permission 与严格事实读取
+- [冻结版本与摘要](../docs/spec/扫描选择与冻结计划.md#计划冻结版本与摘要)、[任务一致性](../docs/spec/扫描选择与冻结计划.md#计划执行与任务一致性)、[已提交成果新项证明](../docs/spec/扫描选择与冻结计划.md#已提交成果的冻结与新项证明) - 冻结、失败与原目标约束
+- [事实与授权裁决](../docs/spec/扫描选择与冻结计划.md#计划事实与授权裁决)、[计划事实验收边界](../docs/spec/扫描选择与冻结计划.md#计划事实验证与验收边界) - 投影不等于 Allow，门禁与真实运行分别认定
 - [扫描读取门禁](../docs/spec/testing/Owner补充门禁.md#meta-扫描与结果归属门禁)、[历史验收证据](../docs/spec/testing/evidence/资源读取与预览历史证据.md#meta-专业扫描读取--t4) - 区分当前标准入口、固定版本结果及未覆盖范围
 - **[../docs/spec/addp元数据扫描机制规范.md](../docs/spec/addp元数据扫描机制规范.md)** - 扫描入口、ScanTask、Execution 和调度边界
 - **[../docs/spec/addp数据项探测器规范.md](../docs/spec/addp数据项探测器规范.md)** - data item 识别、refs 和 layout 规则

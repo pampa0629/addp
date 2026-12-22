@@ -79,11 +79,12 @@ Infra 日志和指标的启动选择、失败隔离及容器归属回归使用 `
 
 Monitor 使用独立查询客户端证书，私钥不挂载到中心；在标准 Infra 启动后核实中心所有权和实际 loopback 映射，再提供查询 origin 并启动 Monitor。
 
-当前身份、case 和实际可执行范围见[平台观测正式场景](../../docs/spec/testing/scenarios/平台观测与语义生命周期.md#platform-node-metrics)，资源查询契约与 Hosted 操作边界分别见[资源查询与预算](../../docs/spec/addp平台运行观测规范.md#62-资源查询与预算)和[Hosted 身份与操作范围](../../docs/spec/addp平台运行观测规范.md#92-hosted-身份与操作范围)。下列旧版结果按各自范围保留，不充当当前完整能力清单。
+按[平台观测正式场景](../../docs/spec/testing/scenarios/平台观测与语义生命周期.md#platform-node-metrics)选身份与 case，权限、预算和实操见[资源查询与预算](../../docs/spec/运行指标与资源查询.md#62-资源查询与预算)及[Hosted 身份与操作范围](../../docs/spec/addp平台运行观测规范.md#92-hosted-身份与操作范围)。下列历史结果仅限各自范围。
 
 ### 验证入口
 
-确定性门禁为 `make test-node-metrics-online-runner`，由 `make test-online-runner`、`make test-platform` 和既有 Platform CI 聚合；身份数据库验证进入 `bash scripts/test/system-iam-postgres-gate.sh --package online-fixture`。真实 T4 使用 `make test-online ONLINE_SUITE=platform-node-metrics`，在 `Online T4 gates` 手工选择同名 suite，首次真实通过前不加入 schedule。本地 macOS 不启动这套部署，也不以 T2 协议夹具替代 T4。
+- `make test-node-metrics-online-runner` 由 `make test-online-runner`、`make test-platform` 和 Platform CI 聚合。身份库另验 `bash scripts/test/system-iam-postgres-gate.sh --package online-fixture`。
+- 真实 T4 用 `make test-online ONLINE_SUITE=platform-node-metrics`，在 `Online T4 gates` 手选同名套件，首过前不定时运行。个人 macOS 不启动该部署，T2 夹具不计 T4。
 
 ### 节点指标固定版本证据
 

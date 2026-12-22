@@ -10,7 +10,7 @@
 
 普通预览的资源定位、授权后读取、数据保护与源版本边界归 [Manager HTTP Owner](../../manager/docs/数据预览与资源树实现规范.md#一定位)，共享地图的展示成功不替代这些校验。
 
-`GeoJSONResultRenderer` 的字段角色与 Consumer Descriptor 来源沿[结果组件与宿主边界](../docs/components/预览与结果展示.md#结果组件与宿主边界)，完整性沿[正式结果契约](../../docs/spec/addp数据服务消费与数据应用规范.md#87-结果完整性原则)。组件只接受单次完整且不超过 1000 行的结果，不拼接 cursor，也不承担批量空间计算。
+`GeoJSONResultRenderer` 按[结果组件与宿主边界](../docs/components/预览与结果展示.md#结果组件与宿主边界)解析 Descriptor 字段角色，按[正式结果契约](../../docs/spec/Workbench渲染与交互.md#87-结果完整性原则)只接单次完整结果（≤1000 行），不拼 cursor 或做批量空间计算。
 
 ## 真实几何与业务属性隔离
 
@@ -88,7 +88,7 @@ BD-09 尚未实现。
 
 ## 设备静态轨迹预览
 
-`StaticTrajectoryPreview` 为完整、有界点记录提供唯一的字段映射、严格校验和静态路线展示，业务模块通过 `loadTable(signal, selection)` 提供受控表格响应；共享组件不读取业务 API、Token 或 Router。输入完整性、2000 点上限、设备/时间/坐标规则以 [Manager 预览规范](../../manager/docs/数据预览与资源树实现规范.md#六设备静态轨迹预览) 为准。复用 MapContainer 的要素模式、CRS registry 和主题样式，不新增地图 renderer，也不将当前表格分页拼成轨迹。
+`StaticTrajectoryPreview` 统一映射、校验和展示静态路线。宿主用 `loadTable(signal, selection)` 提供完整点表，禁止拼页。设备、时间、坐标和 2000 点上限见[Manager 预览规范](../../manager/docs/数据预览与资源树实现规范.md#六设备静态轨迹预览)。复用 MapContainer 要素模式、CRS registry 与主题，不另建 renderer，不读业务 API、Token 或 Router。
 
 范围读取仍使用同一组件与回调，selection 字段、设备类型、时间编码与左闭右开区间统一见[设备与时间范围读取](../../manager/docs/数据预览与资源树实现规范.md#设备与时间范围读取)；共享组件校验服务端 `trajectory_scope` 完整性与回显，拒绝被忽略的筛选和迟到响应。
 

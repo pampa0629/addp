@@ -57,27 +57,27 @@ Go 后端与 Vue 3 / Element Plus / ECharts 前端沿平台技术栈。开发首
 - 主机选择和清单校验复用共享 HostNodeSelect；System `/host-admission` 独占 v2 主机接入，Monitor 只接受同一内存导航草稿并独立校验已有主机及来源，草稿不进入 URL 或客户端持久存储，未知创建结果阻止重复提交。
 - 服务与引擎监控的主机引用使用唯一 [loadHostReferences](frontend/src/utils/hostReferences.js)，仅解析当前有权读取的一页，去重且最多四并发；无权/失败只显示已有 ID，未绑定显示未关联，迟到结果不得保留。当前 System node_id 是唯一绑定事实，不用主机名、IP 或部署别名补造。服务与引擎名称链接复用同一 MonitoredHostLink 领域组件；引擎关联失效不回用历史声明的主机，跳转保留原页面地址供浏览器返回恢复。
 - 服务登记端点复用 Basic `getRegisteredEndpoint`，只显示 HTTP(S) 主机与端口；Worker 用途只读 System metadata.runtime_name，未知值只显示正式角色，不据此判断任务正在运行。
-- 主机、进程和总览复用 ChartRenderer 与共享格式化；刷新控件、调度和取消生命周期统一沿[可见页面自动刷新](../common-frontend/docs/components/页面状态与导航.md#可见页面自动刷新)、[请求隔离](../common-frontend/docs/components/页面状态与导航.md#请求取消与迟到响应隔离)。默认十五秒，允许间隔沿共享选项并由公开 URL 恢复；隐藏时取消，可见且允许刷新时重读。401/403/404 停止循环；失败清除相应旧值，不覆盖未提交筛选。列表的文本提交与刷新衔接统一见[自动筛选与已提交范围](../common-frontend/docs/components/页面状态与导航.md#自动筛选与已提交范围)，后台刷新不提交草稿。状态、单位、零值、缺样和历史窗口沿[正式展示口径](../docs/spec/addp平台运行观测规范.md#63-趋势时段比较与总览)，不由共享工具判断。
+- 主机、进程和总览复用 ChartRenderer 与共享格式化；刷新控件、调度和取消生命周期统一沿[可见页面自动刷新](../common-frontend/docs/components/页面状态与导航.md#可见页面自动刷新)、[请求隔离](../common-frontend/docs/components/页面状态与导航.md#请求取消与迟到响应隔离)。默认十五秒，允许间隔沿共享选项并由公开 URL 恢复；隐藏时取消，可见且允许刷新时重读。401/403/404 停止循环；失败清除相应旧值，不覆盖未提交筛选。列表的文本提交与刷新衔接统一见[自动筛选与已提交范围](../common-frontend/docs/components/页面状态与导航.md#自动筛选与已提交范围)，后台刷新不提交草稿。状态、单位、零值、缺样和历史窗口沿[正式展示口径](../docs/spec/运行指标与资源查询.md#63-趋势时段比较与总览)，不由共享工具判断。
 
 ## 运行观测与平台规则
 
 - 采集配置由非委托 Platform User 管理，引用节点始终交 System 当前裁决。主体/类别创建后只读，更新/删除执行 CAS；并发预算、端点预留、停用/删除不依赖来源健康的规则见正式规范。
 - `addp-prometheus` 仅以独立 Platform Service Access Token 读取原生 HTTP SD，不获目标管理或后台身份权限；成功空列表与失败分开，保存版本不是 Prometheus 生效回执。凭据、证书和 Secret 文件由各自部署/配置 owner 管理。
 - `scripts/infra/node-metrics.py` 是独立来源部署入口；原生 Linux 与 Desktop VM 身份分别确认。Desktop 当前七采集器含 diskstats，只表示 VM 内核块设备视图，不代表 Mac 本机或单容器，也不提供 filesystem/inode/netdev/netstat。 可选磁盘与卷容量由同一入口选择，唯一只读采样与 Textfile 发布协议见运行观测规范“磁盘与卷容量”；不增加主机容量求和、趋势、告警或 System 投影。
-- [固定指标、单位及采样窗口](../docs/spec/addp平台运行观测规范.md#61-固定指标目录)与[资源查询预算](../docs/spec/addp平台运行观测规范.md#62-资源查询与预算)统一由 [resourcequery](backend/internal/resourcequery/) 实现；前端和规则复用这一目录与公式，不另算同名指标或绕过现有 mTLS、预算及期限。
-- 主机列表、TOP5 和采集配置页共用同一批量查询内核，`resource_summaries` 显式提交 `node_ids` 与各自所需 `metrics`，不省略指标或逐行补查。列视图、默认分页、指标选择及整批预算沿[列表与总览契约](../docs/spec/addp平台运行观测规范.md#63-趋势时段比较与总览)，不因页面扩列扩大其他消费者读取。
-- `/engine-resources` 的固定目录、有效性与历史范围沿[规范 6.1—6.3](../docs/spec/addp平台运行观测规范.md#61-固定指标目录)。模块通过 System 当前 User 裁决并在查询后重核，私有发现投影不授予读取权；不增加手填目标或租户用量归算，失败不保留旧值。来源/查询实链专项沿 `make test-monitor-metrics MONITOR_METRICS_TEST_ARGS=--case=postgres-source`。
-- `/http-quality` 使用独立七项目录，统计及规则沿[HTTP 质量与规则契约](../docs/spec/addp平台运行观测规范.md#64-http-接口质量分阶段接入)；Go／Python 分别复用 Common `httpmetrics` 与 Common Python 唯一 ASGI 观测内核。统计读取与规则分别授权，当前 User 裁决不由后台投影代替，Tenant 发布服务质量归 Service。能力状态与缺口沿[能力表](../docs/plan/ADDP平台运行监控与可观测性设计.md#一当前实现与剩余工作)，固定版本、失败和清理见[HTTP 证据](../docs/spec/testing/evidence/MonitorHTTP质量与采样历史证据.md)；来源 T2 不替代完整正式 backend 登录／页面或正式身份 T4。
+- [固定指标、单位及采样窗口](../docs/spec/运行指标与资源查询.md#61-固定指标目录)与[资源查询预算](../docs/spec/运行指标与资源查询.md#62-资源查询与预算)统一由 [resourcequery](backend/internal/resourcequery/) 实现；前端和规则复用这一目录与公式，不另算同名指标或绕过现有 mTLS、预算及期限。
+- 主机列表、TOP5 和采集配置页共用同一批量查询内核，`resource_summaries` 显式提交 `node_ids` 与各自所需 `metrics`，不省略指标或逐行补查。列视图、默认分页、指标选择及整批预算沿[列表与总览契约](../docs/spec/运行指标与资源查询.md#63-趋势时段比较与总览)，不因页面扩列扩大其他消费者读取。
+- `/engine-resources` 的固定目录、有效性与历史范围沿[规范 6.1—6.3](../docs/spec/运行指标与资源查询.md#61-固定指标目录)。模块通过 System 当前 User 裁决并在查询后重核，私有发现投影不授予读取权；不增加手填目标或租户用量归算，失败不保留旧值。来源/查询实链专项沿 `make test-monitor-metrics MONITOR_METRICS_TEST_ARGS=--case=postgres-source`。
+- `/http-quality` 使用独立七项目录，统计及规则沿[HTTP 质量与规则契约](../docs/spec/运行指标与资源查询.md#64-http-接口质量分阶段接入)；Go／Python 分别复用 Common `httpmetrics` 与 Common Python 唯一 ASGI 观测内核。统计读取与规则分别授权，当前 User 裁决不由后台投影代替，Tenant 发布服务质量归 Service。能力状态与缺口沿[能力表](../docs/plan/ADDP平台运行监控与可观测性设计.md#一当前实现与剩余工作)，固定版本、失败和清理见[HTTP 证据](../docs/spec/testing/evidence/MonitorHTTP质量与采样历史证据.md)；来源 T2 不替代完整正式 backend 登录／页面或正式身份 T4。
 - 本地 HTTP 专项使用 `make test-monitor-metrics MONITOR_METRICS_TEST_ARGS=--case=http-quality`，复用专属指标链与规则/outbox 测试库，跳过 PostgreSQL 专业来源探针及后续主机回归；完整回归仍用默认入口。该分项不代表正式身份 T4。
 - `/traces` 的 scope、传播、采样预算及因果 Link 沿[Trace 与日志关联契约](../docs/spec/addp平台运行观测规范.md#65-分布式追踪与日志关联二期第一批)。Monitor 使用 `monitor.trace.read` 逐请求核验全部参与实例，关联日志另需 System 正文权限；Link 访问仍须当前实例授权且不递归。采样不能推算全量 QPS，策略由 Monitor 唯一拥有，不新增热编辑控制面。Python 同步 HTTP 复用 Common Python 唯一 ASGI/HTTPX 内核；同步 Trace 与全量 HTTP 质量分别验收，不外推至其他 Runtime、Python 异步或 SQL Span。
 - 资源查询策略是 Monitor 平台 CAS 单例，对新请求热生效；资源与规则后台只用最小身份投影，不保存管理员 Token。目标管理、用户观测读取和采集服务权限彼此独立。
-- 主机 CPU／内存、服务实例 CPU/RSS 和服务组失联分别沿[主机规则](../docs/spec/addp平台运行观测规范.md#72-主机-cpu-与内存规则)、[实例资源规则](../docs/spec/addp平台运行观测规范.md#服务实例-cpu-与-rss-超限规则)及[服务组失联规则](../docs/spec/addp平台运行观测规范.md#711-服务组失联规则)。参数、CAS、窗口和删除条件由各规则契约维护；停用、未知或缺样不伪造恢复，历史事件保留触发证据。
-- 完整挂载身份、阈值、恢复和编辑边界统一见[文件系统容量规则](../docs/spec/addp平台运行观测规范.md#文件系统容量规则)。存储只沿 [EnsureMonitorStore](backend/internal/service/store.go) 前向收敛，替换旧主机／指标唯一索引；新增维度不改写原标量规则及历史信号。真实链路专项沿既有 metrics 入口的 `filesystem-alerts`／`all` 和同一准备／来源／清理内核，现有 CI 分项覆盖；前置检查、SQL 或页面单项通过不代替实链闭环；不操作个人挂载或填充磁盘。
-- 挂载行“查看已有容量规则”和“创建容量告警”沿[同一挂载操作契约](../docs/spec/addp平台运行观测规范.md#文件系统容量规则)。查看复用原规则 GET／read 权限，独立于创建／修改权与当前有效采样；服务端在计数／分页前精确定位，非法条件不退回全量。创建、编辑只组合唯一 [ResourceAlertRuleEditor](frontend/src/components/ResourceAlertRuleEditor.vue)，沿模块导航与原权限；草稿仅在组件内，取消、身份或页面上下文变化时清空。
-- 平台日志、资源与 HTTP 事件复用唯一事务协调器／outbox；类别订阅、协议和重投沿[平台历史与通知契约](../docs/spec/addp平台运行观测规范.md#73-历史订阅与通知)及[HTTP 通知契约](../docs/spec/addp平台运行观测规范.md#64-http-接口质量分阶段接入)。旧目标不自动扩订，Webhook／SMTP／企业微信不跨协议兜底，人工重投保留原身份和历史时间。
+- 主机 CPU／内存、服务实例 CPU/RSS 和服务组失联分别沿[主机规则](../docs/spec/平台告警与通知.md#72-主机-cpu-与内存规则)、[实例资源规则](../docs/spec/平台告警与通知.md#服务实例-cpu-与-rss-超限规则)及[服务组失联规则](../docs/spec/平台告警与通知.md#711-服务组失联规则)。参数、CAS、窗口和删除条件由各规则契约维护；停用、未知或缺样不伪造恢复，历史事件保留触发证据。
+- 完整挂载身份、阈值、恢复和编辑边界统一见[文件系统容量规则](../docs/spec/平台告警与通知.md#文件系统容量规则)。存储只沿 [EnsureMonitorStore](backend/internal/service/store.go) 前向收敛，替换旧主机／指标唯一索引；新增维度不改写原标量规则及历史信号。真实链路专项沿既有 metrics 入口的 `filesystem-alerts`／`all` 和同一准备／来源／清理内核，现有 CI 分项覆盖；前置检查、SQL 或页面单项通过不代替实链闭环；不操作个人挂载或填充磁盘。
+- 挂载行“查看已有容量规则”和“创建容量告警”沿[同一挂载操作契约](../docs/spec/平台告警与通知.md#文件系统容量规则)。查看复用原规则 GET／read 权限，独立于创建／修改权与当前有效采样；服务端在计数／分页前精确定位，非法条件不退回全量。创建、编辑只组合唯一 [ResourceAlertRuleEditor](frontend/src/components/ResourceAlertRuleEditor.vue)，沿模块导航与原权限；草稿仅在组件内，取消、身份或页面上下文变化时清空。
+- 平台日志、资源与 HTTP 事件复用唯一事务协调器／outbox；类别订阅、协议和重投沿[平台历史与通知契约](../docs/spec/平台告警与通知.md#73-历史订阅与通知)及[HTTP 通知契约](../docs/spec/运行指标与资源查询.md#64-http-接口质量分阶段接入)。旧目标不自动扩订，Webhook／SMTP／企业微信不跨协议兜底，人工重投保留原身份和历史时间。
 - 平台日志观测只由独立 addp-log-observer 上报有界安全事实；Monitor 不读取接收器宿主文件或上传日志正文。平台操作审计归 System，进程日志、执行事件与审计保留各自事实源。
 
-服务实例详情的 `/platform/container_resource_observations?instance_ids=<单个当前实例>` 沿[容器采样与部署证明](../docs/spec/addp平台运行观测规范.md#61-固定指标目录)、[单实例查询契约](../docs/spec/addp平台运行观测规范.md#62-资源查询与预算)。进程与资源组分开展示，不改变批量摘要、告警或趋势目录；完成时重核投影，不复用过期／变化／共享边界的配额，响应不含私有身份，原生 Mac 无组样本。标准 `make test-monitor-metrics MONITOR_METRICS_TEST_ARGS=--case=cgroup-source` 只证明 SDK／mTLS／Prometheus 分项，共享夹具不计独立容器完整证明或 Hosted 通过。
+服务实例详情的 `/platform/container_resource_observations?instance_ids=<单个当前实例>` 沿[容器采样与部署证明](../docs/spec/运行指标与资源查询.md#61-固定指标目录)、[单实例查询契约](../docs/spec/运行指标与资源查询.md#62-资源查询与预算)。进程与资源组分开展示，不改变批量摘要、告警或趋势目录；完成时重核投影，不复用过期／变化／共享边界的配额，响应不含私有身份，原生 Mac 无组样本。标准 `make test-monitor-metrics MONITOR_METRICS_TEST_ARGS=--case=cgroup-source` 只证明 SDK／mTLS／Prometheus 分项，共享夹具不计独立容器完整证明或 Hosted 通过。
 
 ## 开发与验证
 
@@ -85,7 +85,7 @@ Go 后端与 Vue 3 / Element Plus / ECharts 前端沿平台技术栈。开发首
 
 配置与服务部署意图的确定性T1可单独使用 `make test-monitor-metrics-config`，不启动个人服务或实源；它不替代完整模块、来源T2或Hosted。
 
-Redis 专业采集由部署侧 `backend/internal/redissource` 提供。适用范围、账号权限、来源生命周期、查询授权和指标预算统一见[Redis 专业观测契约](../docs/spec/addp平台运行观测规范.md#redis-专业观测首期边界2026-11-01-确认分阶段实施)。
+Redis 专业采集由部署侧 `backend/internal/redissource` 提供。适用范围、账号权限、来源生命周期、查询授权和指标预算统一见[Redis 专业观测契约](../docs/spec/observability/引擎专业采集来源.md#redis-专业观测首期边界2026-11-01-确认分阶段实施)。
 
 - **T1 确定性回归**通过 `make test-monitor-redis-source-unit` 检查固定采样协议、账号命令白名单和生命周期逻辑。[采集与 ACL 回归记录](../docs/spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#redis-固定采集与最小-acl-基座2026-11-01)
 - **真实来源 T2** 通过 `make test-monitor-redis-source` 在独占 Infra／Business Redis 夹具中直接调用来源生命周期，验证采集账号、越权及停用拒绝、真实 mTLS 读取、基于 Docker 事实的只读发现、重启持久化、来源恢复及失败清理。Monitor 模块门禁和根串行集成自动发现该专项。固定 PromQL 另用受控样本回归。从 System 纳管到实际 HTTP SD、Prometheus 采样与正式身份页面的链路按 Hosted T4 场景验收。[实源与生命周期记录](../docs/spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#redis-账号持久化与来源生命周期2026-11-01) · [PromQL 回归记录](../docs/spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#redis-专业指标查询与页面2026-11-01)
@@ -94,7 +94,8 @@ Redis 专业采集由部署侧 `backend/internal/redissource` 提供。适用范
 - **本机 Business Redis Safari 复验**覆盖平台纳管、主机关联、Prometheus 实际采样及 AOF 开启时的当前值与近五分钟内存趋势。[Business Redis 平台接入与 Safari 复验证据](../docs/spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#business-redis-平台接入和-safari-复验2026-11-06)
 - **正式身份 Hosted T4** 沿 `platform-node-metrics` 的人工 `redis-engine-admission` [场景要求](../docs/spec/testing/scenarios/平台观测与语义生命周期.md#redis-自管接入专业观测与页面)验收。[已归档结果与未完成范围](../docs/spec/testing/evidence/Monitor采集来源与引擎指标历史证据.md#redis-hosted仍未完成)记录双域纳管、主机绑定和身份隔离后采样等待超时；业务 `cleanup=failed` 与 `infra_cleanup=zero_residuals` 分别认定。该轮专业页面、Business 停采恢复及 Infra 持续采集未执行，归档缺超时逐指标响应。验收器修复只有本地 runner 回归证据，尚无修复后的真实 Hosted 通过证据，不把本地通过或 Infra 清零计为正式链路和业务清理通过。
 
-持久化/真实指标分别沿 `make test-monitor-postgres`、`make test-monitor-metrics`，真实 HTTP Trace、Tempo 与日志关联沿 `make test-monitor-traces`；显式容量基线使用 `make test-monitor-traces MONITOR_TRACES_TEST_ARGS=--capacity`，负载、资源上限及外推判定沿运行观测规范 6.5（仅当次本地设施，不运行 Hosted），前端沿 `make test-monitor-frontend`，共享组件和真实 iframe 按影响扩散至 Common Frontend / Console。定位单个浏览器场景可传入 `MONITOR_FRONTEND_BROWSER_ARGS='--grep CDC'`，仍由标准隔离入口启动；筛选运行仅证明所选场景，默认及 CI 不传此参数以运行完整浏览器门禁。System IAM、运行日志及授权/Swagger 变化按规范扩散，不为文档整理重跑无关门禁。API 变更同时执行标准 Swagger 生成与路由覆盖检查。
+- 持久化、指标和 HTTP Trace／Tempo／日志关联分别用 `make test-monitor-postgres`、`make test-monitor-metrics`、`make test-monitor-traces`。容量基线显式用 `make test-monitor-traces MONITOR_TRACES_TEST_ARGS=--capacity`，按观测规范 6.5 限当次本地设施，不运行 Hosted。
+- `make test-monitor-frontend` 默认及 CI 跑完整隔离浏览器。`MONITOR_FRONTEND_BROWSER_ARGS='--grep CDC'` 仅证明命中场景。共享组件、iframe、System IAM 和运行日志按影响扩验。API 变更须生成 Swagger 并核路由覆盖。
 
 CDC 性能规则的持久化定向回归使用 `make test-monitor-postgres MONITOR_POSTGRES_TEST_ARGS=--case=cdc-performance`，沿同一测试库归属核验及拒绝跳过规则；无参数仍执行完整 Monitor PostgreSQL 门禁。Go T1 入口主动移除集成环境，不能作为此 T2 的替代。
 
