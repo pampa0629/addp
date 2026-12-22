@@ -942,6 +942,8 @@ onMounted(async () => {
   controls.minDistance = 1.3
   controls.maxDistance = 7
   controls.enablePan = false
+  // The first non-empty resize draws the latest scene at the actual viewport size.
+  let sized = false
   const draw = () => {
     renderFrame = undefined
     renderer.render(scene, camera)
@@ -949,7 +951,7 @@ onMounted(async () => {
   }
   render = () => {
     // Overview, sections and point can resolve in separate microtasks of one frame.
-    renderFrame ??= requestAnimationFrame(draw)
+    if (sized) renderFrame ??= requestAnimationFrame(draw)
   }
   controls.addEventListener('change', render)
   camera.position.copy(position(74, 28, 3.8))
@@ -958,6 +960,7 @@ onMounted(async () => {
   observer = new ResizeObserver(() => {
     const { clientWidth, clientHeight } = surface.value
     if (!clientWidth || !clientHeight) return
+    sized = true
     renderer.setSize(clientWidth, clientHeight)
     camera.aspect = clientWidth / clientHeight
     camera.updateProjectionMatrix()
