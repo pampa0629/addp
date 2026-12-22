@@ -5192,17 +5192,17 @@ def _proximity_grid_units(dataset):
     return _projected_orthogonal_grid_units(dataset, lambda: _proximity_error('grid'))
 
 
-def _proximity_rectangular_distances(identities, valid, x, y, transform, units):
-    """Project selected original sites to metres, without a rounded squared cost."""
-    ux, uy, vx, vy = map(Fraction, (transform[1], transform[4], transform[2], transform[5]))
-    factor = Fraction(units)
+def _proximity_rectangular_distances(identities, valid, x, y, axis_weights, scale_squared):
+    """Use the same exact orthogonal metric as site selection, then round once."""
+    numerator, denominator = scale_squared.as_integer_ratio()
+    column_weight, row_weight = (weight * numerator for weight in axis_weights)
+
     result = np.full(valid.shape, np.nan, dtype=np.float64)
     for row, column in zip(*np.nonzero(valid)):
         dr = y + int(row) - int(identities[row, column, 0])
         dc = x + int(column) - int(identities[row, column, 1])
-        dx, dy = dc*ux + dr*vx, dc*uy + dr*vy
-        result[row, column] = _sqrt_fraction((dx*dx + dy*dy)*factor*factor,
-                                            error=lambda: _proximity_error('numeric'))
+        squared = dc*dc*column_weight + dr*dr*row_weight
+        result[row, column] = _sqrt_ratio(squared, denominator, error=lambda: _proximity_error('numeric'))
     return result
 
 
@@ -5229,6 +5229,9 @@ def raster_proximity(input_raster, band, target_values):
     if not north_up or column_squared != row_squared:
         ratio = column_squared/row_squared
         axis_weights = (ratio.numerator, ratio.denominator)
+        # Orthogonal axes have no cross term. Each weight times this scale
+        # recovers its exact squared axis length in metres.
+        scale_squared = row_squared * Fraction(horizontal_metres)**2 / ratio.denominator
     selected = _band(dataset, band)
     ranges = {gdal.GDT_Byte: (0, 255), gdal.GDT_Int8: (-128, 127),
               gdal.GDT_UInt16: (0, 65535), gdal.GDT_Int16: (-32768, 32767),
@@ -5274,8 +5277,8 @@ def raster_proximity(input_raster, band, target_values):
                             if (np.any(identities[:, :, 0] < 0) or np.any(identities[:, :, 0] >= height)
                                     or np.any(identities[:, :, 1] < 0) or np.any(identities[:, :, 1] >= width)):
                                 raise RuntimeError('Invalid private nearest-site coordinate')
-                            distances = _proximity_rectangular_distances(identities, masks[0], x, y,
-                                                                      transform, horizontal_metres)
+                            distances = _proximity_rectangular_distances(
+                                identities, masks[0], x, y, axis_weights, scale_squared)
                         destination.WriteArray(distances, x, y)
             path = output.GetDescription()
             destination = None
