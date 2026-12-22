@@ -24015,7 +24015,8 @@ def _orthogonal_proximity_oracle(values,codes,valid,grid,units):
 
 @pytest.mark.parametrize('epsg',[3857,2222,2277])
 @pytest.mark.parametrize('shape',[(1,1),(1,9),(9,1),(5,7)])
-@pytest.mark.parametrize('grid',[(100.,3.,8.,200.,4.,-6.),(0.,0.,5.,0.,2.,0.),(0.,-2.,0.,0.,0.,5.),(0.,0.,-5.,0.,-2.,0.),(float(2**60),1.,2.,float(2**60),1.,-2.)])
+@pytest.mark.parametrize('grid',[(100.,3.,8.,200.,4.,-6.),(0.,0.,5.,0.,2.,0.),(0.,-2.,0.,0.,0.,5.),(0.,0.,-5.,0.,-2.,0.),(float(2**60),1.,2.,float(2**60),1.,-2.),
+                                 (100.,.31,1.27,200.,.31,-1.27)])
 def test_proximity_orthogonal_complete_world_affine_oracle_units_cog_and_input(tmp_path,epsg,shape,grid):
     values=np.full(shape,9,np.int16);values.flat[0]=0;values.flat[-1]=-3
     if values.size>3:values.flat[2]=-9999
