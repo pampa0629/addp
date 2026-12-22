@@ -263,6 +263,27 @@ func TestTrinoSourceFailureDoesNotExposeDriverDetail(t *testing.T) {
 	}
 }
 
+func TestSourceAliasErrorIsSafeAndActionable(t *testing.T) {
+	router := gin.New()
+	router.Use(commoni18n.I18nMiddleware())
+	router.GET("/", func(c *gin.Context) {
+		err := plugin.NewQueryError(plugin.QueryErrorCodeSourceReferenceUnavailable, fmt.Errorf("private query"))
+		if !writeSourceReferenceError(c, fmt.Errorf("freeze: %w", err)) {
+			t.Error("unhandled source error")
+		}
+	})
+	for lang, action := range map[string]string{"zh-cn": "SQL 别名", "en": "SQL alias"} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Accept-Language", lang)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		var body map[string]string
+		if json.Unmarshal(w.Body.Bytes(), &body) != nil || w.Code != 400 || body["error_code"] != "source_reference_unavailable" || !strings.Contains(body["error"], action) || strings.Contains(w.Body.String(), "private") {
+			t.Fatalf("%s: %d %v", lang, w.Code, body)
+		}
+	}
+}
+
 func TestIcebergPreparationErrorMessages(t *testing.T) {
 	for _, reason := range []plugin.QueryErrorCode{plugin.QueryErrorCodeIcebergQueryUnsupported, plugin.QueryErrorCodeIcebergMetadataIncomplete} {
 		router := gin.New()

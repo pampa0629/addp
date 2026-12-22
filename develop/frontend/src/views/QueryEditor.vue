@@ -150,7 +150,7 @@
           @select="rememberCatalogSelection"
           @node-dblclick="insertCatalogItemAtCursor"
         >
-          <template v-if="selectedTarget?.engine?.engine_type === 'trino'" #engine-suffix="{ engine }">
+          <template v-if="federatedQuery" #engine-suffix="{ engine }">
             <el-tag v-if="engine?.catalog_name" size="small" :title="engine.catalog_name" aria-hidden="true">{{ engine.catalog_name }}</el-tag>
           </template>
         </ResourceTreePicker>
@@ -469,7 +469,7 @@
         @select="rememberCatalogSelection"
         @node-dblclick="insertCatalogItemAtCursor"
       >
-        <template v-if="selectedTarget?.engine?.engine_type === 'trino'" #engine-suffix="{ engine }">
+        <template v-if="federatedQuery" #engine-suffix="{ engine }">
           <el-tag v-if="engine?.catalog_name" size="small" :title="engine.catalog_name" aria-hidden="true">{{ engine.catalog_name }}</el-tag>
         </template>
       </ResourceTreePicker>

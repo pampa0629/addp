@@ -13,6 +13,7 @@ import (
 	"time"
 
 	commonClient "github.com/addp/common/client"
+	"github.com/addp/common/dbbridge"
 	"github.com/addp/common/engine/plugin"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	"github.com/addp/common/models"
@@ -150,6 +151,49 @@ func TestConnectionUsesUserDerivedReadAuthorizationAndServiceTokenConsumption(t 
 	response := testConnectionRequestForTest(newAuthorizedQueryHandlerForTest(systemServer.URL), "addp_at_user")
 	if response.Code != http.StatusOK || issuedExecutionID == "" {
 		t.Fatalf("status = %d, execution = %q, body = %s", response.Code, issuedExecutionID, response.Body.String())
+	}
+}
+
+func TestFederatedPreflightRequiresSQLAlias(t *testing.T) {
+	caps, err := dbbridge.GenerateCapabilities("iceberg_rest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	storage := models.JSONString(caps)
+	for _, engine := range []string{"duckdb", "spark"} {
+		t.Run(engine, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/system/runtime/engine-descriptors/12":
+					json.NewEncoder(w).Encode(models.EngineRuntimeDescriptor{ID: 12, EngineType: engine, LifecycleState: "active"})
+				case "/api/v1/system/runtime/engine-descriptors":
+					source := models.EngineRuntimeDescriptor{ID: 45, Name: "Iceberg Local Polaris", EngineType: "iceberg_rest", Capabilities: &storage, LifecycleState: "active", ConnectionStatus: "online"}
+					json.NewEncoder(w).Encode(gin.H{"data": []models.EngineRuntimeDescriptor{source}, "total": 1, "page": 1, "page_size": 100})
+				default:
+					t.Errorf("unexpected preflight dependency %s", r.URL.Path)
+					w.WriteHeader(503)
+				}
+			}))
+			defer server.Close()
+			h := newAuthorizedQueryHandlerForTest(server.URL)
+			q := "\""
+			if engine == "spark" {
+				q = "\x60"
+			}
+			for name, status := range map[string]int{"Iceberg Local Polaris": 400, "iceberg_local_polaris": 400, "Iceberg_Local_Polaris": 200} {
+				sql := "SELECT * FROM " + q + name + q + "." + q + "science" + q + "." + q + "events" + q
+				body, _ := json.Marshal(gin.H{"query_type": "sql", "query": sql, "engine_id": 12})
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(http.MethodPost, "/query-preflight", bytes.NewReader(body))
+				c.Request.Header.Set("Content-Type", "application/json")
+				setTenantAuthContextWithPermissionsForTest(c, 7, 1, []string{developauthorization.PermissionDevelopDataReadExecute})
+				h.PreflightQuery(c)
+				if w.Code != status || status == 400 && (!bytes.Contains(w.Body.Bytes(), []byte("source_reference_unavailable")) || bytes.Contains(w.Body.Bytes(), []byte(name))) || status == 200 && !bytes.Contains(w.Body.Bytes(), []byte(`"allowed":true`)) {
+					t.Fatalf("source %q: %d %s", name, w.Code, w.Body)
+				}
+			}
+		})
 	}
 }
 

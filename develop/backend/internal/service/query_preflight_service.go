@@ -106,6 +106,13 @@ func (s *SQLEngineService) AnalyzePreparedQuery(
 			if analyzeErr != nil {
 				return invalidPreparedQueryAnalysis(language, analyzeErr)
 			}
+			// Match the same tenant-scoped catalog aliases as admission. This
+			// needs only masked descriptors, never table metadata or a lease.
+			if !queryAnalysisHasErrors(analysis) {
+				if _, _, err := referencedSources(ctx, s.systemService, tenantID, engineID, query, federated); err != nil {
+					return nil, err
+				}
+			}
 			return analysis, nil
 		}
 		return nil, fmt.Errorf("引擎 %s 不支持普通查询分析", descriptor.EngineType)
