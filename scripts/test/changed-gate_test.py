@@ -1111,7 +1111,7 @@ class ChangedGateTest(unittest.TestCase):
                       ".github/workflows/platform-ci.yml", "manager/backend/main.go"):
             self.assertEqual(scope["plan"](root, paths + [extra], "HEAD", "HEAD"), [])
 
-    def test_online_core_keeps_full_platform_for_service_and_grants(self):
+    def test_online_targets_preserve_full_platform_and_shared_execution(self):
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
                                             *args], cwd=self.repository, text=True).strip()
@@ -1119,6 +1119,9 @@ class ChangedGateTest(unittest.TestCase):
         output = self.repository / ".git" / "scope"
         service = "service/backend/internal/service/periodic.go"
         grants = "system/backend/internal/engineaccess/source_grant.go"
+        query = "develop/backend/internal/service/federated_query_service.go"
+        execution = "develop/backend/internal/api/execution_handler.go"
+
         def selection(base, event):
             output.write_text("")
             MODULE.select_platform_scope(self.repository, {
@@ -1132,6 +1135,13 @@ class ChangedGateTest(unittest.TestCase):
             ([service, "service/backend/internal/repository/tables.mysql.sql", "scripts/test/module-platform-deployment.sh"], True),
             ([grants, "system/backend/internal/migration/sql/000359_table_creator_grants.up.sql",
               "system/backend/docs/swagger.yaml", "system/frontend/src/i18n/en.json"], True),
+            ([query, "develop/backend/internal/api/query_handler_test.go"], True),
+            ([query, execution, "develop/backend/docs/swagger.yaml", "develop/backend/i18n/locales/zh-cn.toml",
+              "develop/frontend/src/views/QueryEditor.vue", "develop/frontend/e2e/query-workbench.spec.mjs"], True),
+            ([execution], False),
+            ([query, "develop/backend/internal/service/workflow_service.go"], False),
+            ([query, execution, "scripts/test/raster-workflow-online.py"], False),
+            ([query, service], False),
             ([grants, service], False),
             ([service, "scripts/test/online-raster-lineage_test.py"], False),
             ([grants, "system/backend/cmd/online-test-fixture/main.go"], False),
@@ -1148,7 +1158,10 @@ class ChangedGateTest(unittest.TestCase):
             for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
                 with self.subTest(paths=paths, event=event):
                     narrow = expected and event in ("pull_request", "push")
-                    self.assertEqual(selection(base, event), "test-online-core-runner" if narrow else "")
+                    targets = "test-online-core-runner"
+                    if execution in paths:
+                        targets += " test-raster-workflow-online-runner"
+                    self.assertEqual(selection(base, event), targets if narrow else "")
         base = git("rev-parse", "HEAD")
         git("rm", "-q", service)
         git("commit", "-qm", "delete")

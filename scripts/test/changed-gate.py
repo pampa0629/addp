@@ -1455,11 +1455,22 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         # Only narrow the Online part of the full platform gate. Never turn a
         # changed filename into a Make argument. Empty output means full coverage.
         # Keep the complete System fixture, dispatcher, registration and public
-        # origin checks. Only the separate raster scenario group is unrelated.
+        # origin checks. Develop also shares execution submission with raster workflows.
         service = (r"service/backend/internal/(?:service/(?:periodic|registered_service_service)"
                    r"|repository/registered_service_repository)(?:_test)?\.go")
         grants = r"system/backend/internal/(?:engineaccess/[a-z0-9_]+|service/table_write_target(?:_test)?)\.go"
+        query = (r"develop/backend/internal/(?:api/query_handler"
+                 r"|service/(?:federated_query_service|query_preflight_service))(?:_test)?\.go")
+        execution_handler = "develop/backend/internal/api/execution_handler.go"
         for owner, related in (
+            (query, (
+                re.escape(execution_handler),
+                r"develop/backend/internal/api/federated_sample_query_test\.go",
+                r"develop/backend/docs/(?:docs\.go|swagger\.json|swagger\.yaml)",
+                r"develop/backend/i18n/locales/(?:en|zh-cn)\.toml",
+                r"develop/frontend/(?:src/views/QueryEditor\.vue|e2e/query-workbench\.spec\.mjs)",
+                r"develop/CLAUDE\.md",
+            )),
             (service, (
                 r"scripts/test/module-platform-deployment\.sh",
                 r"service/backend/cmd/app/main\.go",
@@ -1485,7 +1496,10 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 if (sorted(changes[1::2]) == sorted(files)
                         and all(re.fullmatch(r":(?:000000|100644) 100644 [0-9a-f]+ [0-9a-f]+ [AM]", entry)
                                 for entry in changes[::2])):
-                    return ["test-online-core-runner"]
+                    targets = ["test-online-core-runner"]
+                    if execution_handler in files:
+                        targets.append("test-raster-workflow-online-runner")
+                    return targets
                 return []
         controls = set(files) - {"docs/spec/testing/CI与交付规范.md"}
         registration = "scripts/ci/check-online-ci-registration.py"
