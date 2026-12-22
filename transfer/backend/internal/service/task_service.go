@@ -155,7 +155,7 @@ func NewTaskService(
 	executionEngine TaskExecutionEngine,
 	cfg *config.Config,
 ) *TaskService {
-	service := &TaskService{
+	return &TaskService{
 		db:               db,
 		taskRepo:         repository.NewTaskRepository(db),
 		deadLetterRepo:   repository.NewDeadLetterRepository(db),
@@ -164,15 +164,11 @@ func NewTaskService(
 		cfg:              cfg,
 		logger:           logger.With("component", "task_service"),
 	}
-	if cfg != nil && strings.TrimSpace(cfg.MetaServiceURL) != "" && strings.TrimSpace(cfg.ServiceClientSecret) != "" {
-		tokenSource, err := commonClient.NewOAuthServiceTokenSource(cfg.SystemServiceURL, "addp-transfer", cfg.ServiceClientSecret, nil)
-		if err == nil {
-			service.metaClient = commonClient.NewMetaClient(cfg.MetaServiceURL, tokenSource)
-		} else {
-			service.logger.Error("Service Token Source 初始化失败", "error", err)
-		}
-	}
-	return service
+}
+
+// SetMetaClient shares the process's tenant-scoped token provider.
+func (s *TaskService) SetMetaClient(meta *commonClient.MetaClient) {
+	s.metaClient = meta
 }
 
 // ListDeadLetters 返回认证租户下 owner task 的安全 DLQ 控制索引。

@@ -132,6 +132,7 @@ func run(parent context.Context, monolith bool) error {
 	taskService.SetCDCTargetApprovalScope(systemRuntimeClient)
 	taskService.SetEngineResolver(planner.NewSystemEngineResolver(systemClient))
 	metaFacts := commonClient.NewMetaClient(cfg.MetaServiceURL, serviceTokenSource)
+	taskService.SetMetaClient(metaFacts)
 	taskService.SetTaskConfigChecker(service.NewTaskConfigCheckService(engineDescriptor, metaFacts))
 	taskService.SetTaskConfigDrafter(service.NewTaskConfigDraftService(engineDescriptor, metaFacts))
 	taskService.SetObjectAuthorizationIssuer(commonClient.NewSystemExecutionAuthorizationClient(cfg.SystemServiceURL, nil))

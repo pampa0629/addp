@@ -19,6 +19,7 @@ import (
 
 	"github.com/addp/common/authorization"
 	"github.com/addp/common/authorization/authtest"
+	commonclient "github.com/addp/common/client"
 	engineplugin "github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/kafka"
 	mysqlplugin "github.com/addp/common/engine/plugins/mysql"
@@ -220,7 +221,12 @@ func runIntegrationPostgreSQLCDCDataPlaneViaPublicAPIFullLifecycle(t *testing.T,
 		MetaScanClaimTTL: 2 * time.Minute,
 	}
 	taskConfig.SystemServiceURL = systemServer.URL
+	tokens, err := commonclient.NewOAuthServiceTokenSource(taskConfig.SystemServiceURL, "addp-transfer", taskConfig.ServiceClientSecret, systemServer.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
 	taskService := service.NewTaskService(infraDB, nil, taskConfig)
+	taskService.SetMetaClient(commonclient.NewMetaClient(taskConfig.MetaServiceURL, tokens))
 	taskService.SetEngineDescriptorLookup(enginetest.Descriptors(resolver))
 	taskService.SetEngineResolver(resolver)
 	taskService.SetExecutionService(executionService)
