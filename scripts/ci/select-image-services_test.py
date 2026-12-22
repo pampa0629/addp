@@ -807,6 +807,12 @@ class SelectImageServicesTest(unittest.TestCase):
         image = "scripts/ci/select-image-services.py"
         source = SCRIPT.read_text()
         self._write(image, source)
+        site = "monolith/deployment.py"
+        companions = ("scripts/ci/check-build-registration_test.py", "docs/guide/addp部署和开发步骤.md")
+        transition = "def runtime_transition(root, old): return old\ndef package(): pass\n"
+        self._write(site, transition)
+        for path in companions:
+            self._write(path, "initial")
         base = self.commit(MODULE.PLATFORM_WORKFLOW, (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text())
 
         def git(*args):
@@ -838,7 +844,7 @@ class SelectImageServicesTest(unittest.TestCase):
 
             def jobs(repository, inputs, workflow, gates):
                 sha = inputs["ADDP_CI_HEAD"]
-                if sha in (missing, carrier):
+                if sha in (missing, carrier) or sha not in (revision, previous):
                     return
                 plan = latest if sha == revision else earlier
                 if sha == previous:
@@ -940,6 +946,32 @@ class SelectImageServicesTest(unittest.TestCase):
             self.assertNotEqual(evidence, mutation)
             other = maintain(previous, f"unsafe-evidence-{index}", mutation)
             self.assertFalse(check(revision=other, missing=other, selected=previous_plan))
+
+        # #792 -> #794 (evidence only) -> #795 (site transition). Only
+        # the first PR built images. Check each intervening merge separately.
+        updated = transition.replace("return old", "return None")
+        site_change = maintain(changed, "site-transition", updated, site, companions)
+        chain = dict(proof, carrier=site_change)
+        self.assertEqual({"images": previous}, check(**chain))
+        for change in (dict(partial=previous), dict(earlier=previous_plan[:-1]),
+                       dict(selected=previous_plan[::-1]), dict(anchor=previous), dict(forced=True)):
+            with self.subTest(change=change):
+                self.assertFalse(check(**(chain | change)))
+        for index, (code, extra) in enumerate((
+            (updated.replace("package(): pass", "package(): return 1"), ()),
+            (updated.replace("root, old", "root, old=None"), ()),
+            (updated, ("Makefile",)),
+            (updated, ("meta/backend/input",)),
+        )):
+            unsafe = maintain(changed, f"site-mixed-{index}", code, site, extra)
+            self.assertFalse(check(**proof, carrier=unsafe))
+        for index, unsafe in enumerate((
+            maintain(previous, "unrelated-body", evidence + "other = 1\n"),
+            maintain(previous, "mixed-body", evidence, image, ("Makefile",)),
+            maintain(changed, "third-merge", evidence + "# comment\n"),
+        )):
+            after = maintain(unsafe, f"site-after-{index}", updated, site)
+            self.assertFalse(check(revision=unsafe, missing=unsafe, carrier=after, selected=previous_plan), index)
 
         # A narrative merge has no image job of its own. The preceding
         # verified plan must cover the entire unchanged list, including Jupyter.
