@@ -1240,9 +1240,16 @@ class ChangedGateTest(unittest.TestCase):
         doc = "docs/plan/Iceberg接入验收清单.md"
         code = "def _focal_moments(x): return x\n"
         focal = "def _focal_kernel_sum(x): return x+1\ndef _focal_moments(x): return _focal_kernel_sum(x)\n"
-        grid = "".join(f"def raster_{name}(x): return x\n" for name in ("info", "clip", "mosaic", "align"))
+        grid = "".join(f"def raster_{name}(x): return x\n"
+                       for name in ("info", "clip", "mosaic", "align", "stack", "select_bands"))
+        grid += "def _align_tile_options(): return ()\n"
         tiles = ("_BAND_TILE_OPTIONS = ('COMPRESS=DEFLATE',)\ndef _warp(x): return x\n"
                  + grid.replace("clip(x): return x", "clip(x): return _warp(x)"))
+        bands = (grid.replace("_align_tile_options", "_band_copy_tile_options")
+                 .replace("stack(x): return x", "stack(x): return _copy_data_bands(x)")
+                 .replace("select_bands(x): return x", "select_bands(x): return _copy_data_bands(x)")
+                 .replace("align(x): return x", "align(x): return _band_copy_tile_options()")
+                 + "def _copy_data_bands(x): return x\n")
         code += grid
         focal += grid
         roles = ('var icebergApplicantPermissions = []string{\n\t"meta.read",\n}\n'
@@ -1254,6 +1261,12 @@ class ChangedGateTest(unittest.TestCase):
         raster = {source: focal, tests: "def test_focal(): pass\n"}
         out = self.repository / ".git" / "scope"
         for changes, expected in (
+            ({source: code.replace(grid, bands),
+              tests: "@pytest.mark.parametrize('i', [1, 2])\ndef test_stack(i): pass\n"}, "raster-grid"),
+            ({source: code.replace(grid, bands.replace("stack(x)", "stack(x, y)"))}, ""),
+            ({source: code.replace(grid, bands.replace("def raster_select_bands", "@register\ndef raster_select_bands"))}, ""),
+            ({source: code.replace(grid, bands), tests: "@pytest.fixture\ndef test_shared(): pass\n"}, ""),
+            ({source: code.replace(grid, bands) + "register(raster_stack)\n"}, ""),
             ({source: code.replace(grid, tiles), tests: "def test_tiles(): pass\n"}, "raster-grid"),
             ({source: code.replace(grid, tiles.replace("clip(x)", "clip(x, crs)"))}, ""),
             ({source: code.replace(grid, tiles.replace("('COMPRESS=DEFLATE',)", "options()"))}, ""),
