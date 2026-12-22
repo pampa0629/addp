@@ -220,6 +220,20 @@ python3 monolith/deployment.py status
 
 站点内的 Worker 和已选组件随站点启停，切换后端形态时保持运行，不新增宿主端口。站点仅提供隔离内网和回环 HTTP 入口。启动后检查服务就绪、Gateway 业务接口和所选组件的实际功能。计算引擎和 Business 按需独立安装。完整观测需另外配置专用证书和受控的 HTTPS 入口。
 
+#### 按租户诊断 CDC
+
+在安装了正式 `addp-common` 的可信管理终端进入解包目录。使用有 `transfer.task.read` 权限的租户用户，通过正式 CLI 登录目标站点，核对当前租户。地址使用 HTTPS 或本机回环 HTTP。
+
+```bash
+url=https://addp.example.org
+addp --base-url "$url" auth login --device
+./addp diagnose-cdc --base-url "$url" --tenant 2 --observe 20
+```
+
+命令只读当前租户可见的持续 CDC 任务。JSON 按任务 ID 分列捕获和消费状态。先看 `capture`，例如 `task_not_running` 表示 Connect 内部任务未运行，`source_offline` 表示探测源库离线。再看 `consumption`、已提交位点和积压量。暂停消费时捕获仍应健康，`position_lost` 表示位点已丢失，须按原任务恢复规则处理。
+
+默认只查一次。指定 `--observe`（0 至 120 秒）时，如有运行中积压，再读取一次。仅比较同一代次、时间递增且有效期衔接的样本。`no_progress` 只表示本窗口内有积压而已提交位点未前进。缺样、过期、重复样本或代次变化时无法确认进度。命令不读消息正文、不操作连接器、不恢复消费。需复核或查询失败返回非零。空列表只表示当前可见范围内没有匹配任务。验证目标数据仍须核对实际业务记录。
+
 #### 导出脱敏诊断包
 
 已安装站点可从菜单选择“导出脱敏诊断包”，也可在站点目录执行下列命令。只在本地生成文件，不上传，不重启服务。需要查看服务状态时仍可单独运行 `./addp diagnose --json`。
@@ -314,7 +328,7 @@ cd ../site
 
 升级沿用原绝对路径和站点状态，新解包目录移到 `site`，旧版文件及自放在旧目录中的其他文件移到备份的 `release/`。沿用原数据库与 IAM，执行模块迁移和声明发布后以单体形态启动。无需重新初始化管理员。核对原账号、租户、业务记录和组件选择，按需用 `./addp extension <名称> start` 启动已安装的扩展。
 
-**使用 Business MySQL 作为 CDC 源时**，升级完成后先保持同步任务暂停。执行 `./addp extension business start`，确认业务库就绪，再检查 Transfer 的捕获状态。Connect 容器健康时，内部任务仍可能因启动早于 MySQL、无法解析源库地址而失败。若已确认是该时序问题，在维护窗口内保持 Business 运行，停稳其他任务后依次执行 `./addp stop`、`./addp start --check`、`./addp start`。这会短暂中断整个平台。确认原捕获代次运行正常、消费位点未变后再恢复同步，核对积压变更和后续新增数据。不要删除连接器、清空卷或重置位点。
+**使用 Business MySQL 作为 CDC 源时**，升级完成后先保持同步任务暂停。执行 `./addp extension business start`，确认业务库就绪，再检查 Transfer 的捕获状态。Connect 容器健康时，内部任务仍可能因启动早于 MySQL、无法解析源库地址而失败。先用 `diagnose-cdc` 复核捕获和位点。若已确认是该时序问题且捕获仍未恢复，在维护窗口内保持 Business 运行，停稳其他任务后依次执行 `./addp stop`、`./addp start --check`、`./addp start`。这会短暂中断整个平台。确认原捕获代次运行正常、消费位点未变后再恢复同步，核对积压变更和后续新增数据。不要删除连接器、清空卷或重置位点。
 
 #### 恢复未完成的单体升级
 

@@ -771,6 +771,67 @@ class MonolithSiteTest(unittest.TestCase):
         client.get.side_effect = [first, dict(page, page=2, total=101, items=[dict(task, id=101, config={})])]
         self.assertEqual(len(asyncio.run(site.review_transfer_writes(client, "1", "2"))["tasks"]), 101)
 
+    def test_cdc_diagnostic_distinguishes_capture_consumption_and_stale_samples(self):
+        import asyncio
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import AsyncMock
+        site = self.site
+        now = datetime.now(timezone.utc)
+        times = dict(sampled_at=(now - timedelta(seconds=2)).isoformat(),
+                     expires_at=(now + timedelta(seconds=25)).isoformat())
+        sample = dict(times, status="available", recovery_state="available", earliest_offset="1",
+                      latest_offset="11", committed_offset="9", lag_offsets="2")
+        health = dict(times, state="healthy")
+        capture = dict(generation=1, status="running", connector_status="RUNNING", source_status="ONLINE",
+                       health_observation=health, buffer_observation=sample)
+        task = dict(id=7, tenant_id=2, desired_state="running", capture=capture, config="private")
+        def snapshot(**changes):
+            return site.cdc_task_health(dict(task, capture=dict(capture, **changes)), now)
+
+        self.assertEqual(snapshot()["capture"], "healthy")
+        self.assertEqual(snapshot(source_status="OFFLINE")["capture"], "source_offline")
+        for reason in ("connector_not_running", "task_not_running", "source_disconnected", "private"):
+            result = snapshot(health_observation=dict(times, state="failed", reason=reason))
+            self.assertEqual(result["capture"], reason if reason != "private" else "failed")
+            self.assertEqual(result["consumption"], "backlog")
+        for change in (dict(lag_offsets="1"), dict(committed_offset="11.0"), dict(earliest_offset="10"),
+                       dict(expires_at=now.isoformat()), dict(sampled_at="invalid"), dict(status="unavailable")):
+            self.assertEqual(snapshot(buffer_observation=dict(sample, **change))["consumption"], "unknown")
+        self.assertEqual(snapshot(buffer_observation=dict(sample, recovery_state="lost"))["consumption"], "position_lost")
+        self.assertEqual(snapshot(health_observation=dict(health, expires_at=now.isoformat()))["capture"], "unknown")
+        self.assertEqual(snapshot(buffer_observation=dict(sample, lag_offsets="0", latest_offset="9"))["consumption"], "caught_up")
+        self.assertEqual(site.cdc_task_health(dict(task, status="blocked"), now)["consumption"], "blocked")
+        self.assertEqual(site.cdc_task_health(dict(task, desired_state="stopped", capture=None), now)["capture"], "inactive")
+
+        client = AsyncMock()
+        def page(row):
+            return dict(page=1, page_size=100, total=1, items=[row])
+
+        for buffer, review in ((sample, False), (None, True)):
+            client.get.return_value = page(dict(task, desired_state="paused", capture=dict(capture, buffer_observation=buffer)))
+            report = asyncio.run(site.diagnose_cdc(client, "2", 20))
+            self.assertEqual(report["needs_review"], review)
+            self.assertEqual(report["tasks"][0]["consumption"], "paused")
+            self.assertNotIn("private", json.dumps(report))
+        self.assertEqual(client.get.await_count, 2)
+        client.get.assert_awaited_with("/api/v1/transfer/task-definitions", params={
+            "runtime_boundary": "continuous", "change_detection": "cdc", "page": 1, "page_size": 100})
+        client.get.return_value = page(dict(task, tenant_id=3))
+        with self.assertRaises(ValueError):
+            asyncio.run(site.diagnose_cdc(client, "2", 0))
+
+        newer = dict(sample, sampled_at=now.isoformat())
+        for buf, generation, expected in ((sample, 1, "unknown"), (newer, 2, "unknown"), (newer, 1, "no_progress"),
+                                          (dict(newer, committed_offset="8", lag_offsets="3"), 1, "unknown"),
+                                          (dict(newer, committed_offset="10", lag_offsets="1"), 1, "progressing")):
+            updated = dict(capture, generation=generation, buffer_observation=buf)
+            client.get.side_effect = [page(task), page(dict(task, capture=updated))]
+            with patch.object(site.asyncio, "sleep", new_callable=AsyncMock) as wait:
+                report = asyncio.run(site.diagnose_cdc(client, "2", 20))
+                wait.assert_awaited_once_with(20)
+            self.assertEqual(report["tasks"][0]["consumption"], expected)
+            self.assertEqual(report["needs_review"], expected != "progressing")
+
     def test_review_uses_current_cli_tenant_without_injecting_secrets(self):
         import asyncio
         import contextlib
@@ -810,13 +871,21 @@ class MonolithSiteTest(unittest.TestCase):
             refresh.assert_not_called()
             with self.assertRaisesRegex(SystemExit, "指定租户"):
                 asyncio.run(self.site.review_writes(args))
+            with self.assertRaisesRegex(SystemExit, "指定租户"):
+                asyncio.run(self.site.tenant_diagnostic(args, self.site.diagnose_cdc, 0))
             get.assert_not_called()
             resolve.return_value.tenant_id = 2
             asyncio.run(self.site.review_writes(args))
             refresh.assert_awaited_with("https://example.org")
             resolve.assert_awaited_with("https://example.org", refresh.return_value)
             self.assertEqual(json.loads(out.getvalue())["tasks"], [])
+            out.seek(0)
+            out.truncate()
+            asyncio.run(self.site.tenant_diagnostic(args, self.site.diagnose_cdc, 0))
+            self.assertEqual(json.loads(out.getvalue()), {"tasks": [], "tenant_id": "2", "needs_review": False})
             get.side_effect = OSError("private-access-material")
+            with self.assertRaisesRegex(SystemExit, "核对未完成"):
+                asyncio.run(self.site.tenant_diagnostic(args, self.site.diagnose_cdc, 0))
             with self.assertRaisesRegex(SystemExit, "核对未完成") as err:
                 asyncio.run(self.site.review_writes(args))
             self.assertNotIn(refresh.return_value, str(err.exception) + out.getvalue())
