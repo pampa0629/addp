@@ -45,7 +45,7 @@ type icebergReadProof struct {
 
 var ErrIcebergReadUnavailable = errors.New("Iceberg read delegation is unavailable")
 
-const icebergReadPurpose = "system.iceberg-read/v4"
+const icebergReadPurpose = "system.iceberg-read/v5"
 
 func icebergReadKey(tenant uint, runtime, execution string, ref string) string {
 	return fmt.Sprintf("system:iceberg-read:%d:%s:%s:%x", tenant, runtime, execution, sha256.Sum256([]byte(ref)))
@@ -133,7 +133,8 @@ func (s *IcebergReadService) Redeem(ctx context.Context, tenant uint, runtime st
 	}
 	req := proof.Intent
 	// Check grouping and WHERE independently before contacting the Catalog.
-	if req.Aggregate != nil && (!ref.SupportsAggregation || uint(len(req.Aggregate.Keys)) > ref.MaxGroupKeys) {
+	if req.Aggregate != nil && (!ref.SupportsAggregation || uint(len(req.Aggregate.Keys)) > ref.MaxGroupKeys ||
+		req.Aggregate.IntegerStats != "" && req.Aggregate.IntegerStats != ref.IntegerStats) {
 		return nil, commonapi.ErrForbidden
 	}
 	if req.Filter != nil && (len(req.Filter.Groups) == 0 || uint(len(req.Filter.Groups)) > ref.MaxFilterGroups) {

@@ -52,6 +52,21 @@ type icebergStatement struct {
 	limit       int
 }
 
+// Keep submission, resume and history closed until both runtimes and
+// delivery validate the exact numeric contract end to end.
+func parseEnabledIcebergStatement(query, audience string) (*icebergStatement, error) {
+	stmt, err := parseIcebergStatement(query, audience)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range stmt.measures {
+		if (client.IcebergMeasure{Op: item.op}).IsIntegerStat() {
+			return nil, errIcebergQueryUnsupported
+		}
+	}
+	return stmt, nil
+}
+
 func parseIcebergStatement(query, audience string) (*icebergStatement, error) {
 	match := icebergSelect.FindStringSubmatch(query)
 	if match == nil {
@@ -129,7 +144,7 @@ func parseIcebergStatement(query, audience string) (*icebergStatement, error) {
 // Bind SQL to the exact frozen selection. Legacy executions with a projected
 // statement but no selection marker may have produced all columns.
 func validateIcebergRead(sql, audience string, table *models.IcebergQueryTable) (int, error) {
-	stmt, err := parseIcebergStatement(sql, audience)
+	stmt, err := parseEnabledIcebergStatement(sql, audience)
 	if err != nil {
 		return 0, err
 	}
@@ -238,6 +253,9 @@ func (q *icebergQuery) Execute(ctx context.Context) (*plugin.QueryResult, error)
 	}
 	q.read = nil
 	if q.table.Aggregate != nil {
+		if q.table.Aggregate.IntegerStats != "" {
+			return nil, errIcebergQueryUnsupported
+		}
 		size := 1
 		if q.table.Aggregate.Keys != nil {
 			size = min(q.limit, client.IcebergMaxGroupRows)

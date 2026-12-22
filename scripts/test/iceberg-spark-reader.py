@@ -5,6 +5,109 @@ import sys
 from pathlib import Path
 from pyspark.sql import SparkSession
 
+
+def add_manifest_rows(bound, n):
+    if type(n) is not int or not 0 <= n <= 2**63 - 1 - bound:
+        raise ValueError("unproven input size")
+    return bound + n
+
+
+def integer_mean(total, n, bound):
+    from decimal import Decimal
+
+    if not 0 <= n <= bound or (total is None) != (n == 0):
+        raise ValueError("inconsistent non-null count")
+    if n == 0:
+        return None
+    if not isinstance(total, Decimal) or not total.is_finite() or total.as_tuple().exponent != 0:
+        raise ValueError("inexact sum")
+    s = int(total)
+    if not -(2**63)*n <= s <= (2**63-1)*n:
+        raise ValueError("integer accumulator out of range")
+    q, r = divmod(abs(s) * 10**18, n)
+    if 2*r >= n:
+        q += 1
+    whole, fraction = divmod(q, 10**18)
+    sign = "-" if s < 0 and q else ""
+    return f"{sign}{whole}.{fraction:018d}"
+
+
+def verify_integer_stats(spark, leases):
+    # Prototype only. No runtime advertises this numerical contract.
+    from decimal import Decimal
+    from iceberg_driver import _pinned_frame, _projection
+    from py4j.protocol import Py4JJavaError
+    from pyspark.sql import functions as F
+
+    assert add_manifest_rows(2**63-2, 1) == 2**63-1
+    for n in (None, -1, 1):
+        try:
+            add_manifest_rows(2**63-1, n)
+        except ValueError:
+            continue
+        raise AssertionError("accepted invalid manifest count")
+    for value, count in [(None, 1), (Decimal(1), 0), (Decimal(2**63), 1),
+                         (Decimal(-(2**63)-1), 1), (Decimal(10**38), 2**63-1)]:
+        try:
+            integer_mean(value, count, 2**63-1)
+        except ValueError:
+            continue
+        raise AssertionError("accepted invalid accumulator")
+    session = spark.newSession()
+    session.conf.set("spark.sql.ansi.enabled", "true")
+    assert session.conf.get("spark.sql.ansi.enabled") == "true"
+    # Force a real overflow separately from the proven integer range.
+    try:
+        session.sql("""SELECT SUM(CAST(x AS DECIMAL(38,0))) FROM VALUES
+            ('99999999999999999999999999999999999999'),('1') AS t(x)""").collect()
+    except Py4JJavaError as exc:
+        if "SparkArithmeticException: [NUMERIC_VALUE_OUT_OF_RANGE] " + str(10**38) not in str(exc):
+            raise
+    else:
+        raise AssertionError("ANSI accepted decimal overflow")
+    iceberg = session._jvm.org.apache.iceberg
+    for key, expected_bound, expected in (
+            ("stats_large", 10001, {"large": ("50005000", "5000.000000000000000000")}),
+            ("stats", 1048587, {
+                "positive": ("1", "0.000001907348632813"), "negative": ("-1", "-0.000001907348632813"),
+                "wide": ("9223372036854775808", "4611686018427387904.000000000000000000"),
+                "low": ("-9223372036854775809", "-4611686018427387904.500000000000000000"),
+                "cancel": ("0", "0.000000000000000000"), "third": ("-1", "-0.333333333333333333"),
+                "missing": (None, None)})):
+        lease = leases[key]
+        io = iceberg.aws.s3.S3FileIO()
+        try:
+            scheme = "https://" if lease["tls"] else "http://"
+            io.initialize({"client.region": lease["region"], "s3.endpoint": scheme + lease["endpoint"],
+                           "s3.path-style-access": "true", "s3.access-key-id": lease["access_key"],
+                           "s3.secret-access-key": lease["secret_key"], "s3.session-token": lease["session_token"]})
+            ops = iceberg.StaticTableOperations(lease["version"]["metadata_location"], io)
+            metadata = ops.current()
+            plan = lease["aggregate"]
+            assert plan["integer_stats"] == "integer-stats/v1" and "filter" not in lease
+            total, mean = plan["measures"]
+            assert (total["op"], mean["op"]) == ("sum", "avg") and total["field"] == mean["field"]
+            assert total["field"]["type"] == "bigint"
+            selection = plan["keys"] + [total["field"]]
+            resolved = _projection(metadata, dict(lease, explicit_projection=True, field_selection=selection))
+            assert [source for source, _, _ in resolved] == ["station", "reading"]
+            bound = 0
+            for manifest in metadata.currentSnapshot().dataManifests(io):
+                for n in (manifest.addedRowsCount(), manifest.existingRowsCount()):
+                    bound = add_manifest_rows(bound, n)
+            assert bound == expected_bound
+            frame = _pinned_frame(session, iceberg, ops)
+            result = frame.groupBy("station").agg(F.sum(F.col("reading").cast("decimal(38,0)")), F.count("reading"))
+            assert result.schema[1].dataType.simpleString() == "decimal(38,0)"
+            for station, value, n in result.collect():
+                assert expected.pop(station) == (None if value is None else str(value), integer_mean(value, n, bound))
+                bound -= n
+            assert not expected
+        finally:
+            io.close()
+    print("Verified Spark integer stats prototype on two pinned snapshots", flush=True)
+
+
 if sys.argv[1:] == ["verify-runtime"]:
     from iceberg_driver import snapshot_page
     leases = json.loads(Path("/tmp/lease.json").read_text())
@@ -14,6 +117,7 @@ if sys.argv[1:] == ["verify-runtime"]:
              .config("spark.rpc.netty.dispatcher.numThreads", "2")
              .config("spark.ui.enabled", "false").getOrCreate())
     try:
+        verify_integer_stats(spark, leases)
         page = snapshot_page(spark, leases["current"], 0, 1)
         assert page["query"]["rows"] == [{"name": "A"}] and not page["has_more"]
         assert snapshot_page(spark, leases["current"], 1, 1)["query"]["rows"] == []
@@ -162,6 +266,21 @@ assert spark.sql("SELECT count(*) FROM lake.science.projections.files").first()[
 large = spark._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(
     spark._jsparkSession, "lake.science.projections").operations().current()
 large_version = {"snapshot_id": str(large.currentSnapshot().snapshotId()), "metadata_location": large.metadataFileLocation()}
+# Half a unit in the 18th decimal place on both sides of zero, plus
+# overflow of a signed 64-bit accumulator and a nonterminating quotient.
+spark.sql("""INSERT OVERWRITE lake.science.projections
+    SELECT IF(id < 524288, 'positive', 'negative'), NULL, NULL,
+           CASE id WHEN 0 THEN 1L WHEN 524288 THEN -1L ELSE 0L END
+      FROM range(1048576)
+    UNION ALL SELECT station, NULL, NULL, reading FROM VALUES
+      ('wide',9223372036854775807L), ('wide',1L), ('wide',NULL),
+      ('low',-9223372036854775808L), ('low',-1L),
+      ('third',-1L), ('third',0L), ('third',0L),
+      ('cancel',9007199254740993L), ('cancel',-9007199254740993L), ('missing',NULL)
+      AS t(station,reading)""")
+stats = spark._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(
+    spark._jsparkSession, "lake.science.projections").operations().current()
+stats_version = {"snapshot_id": str(stats.currentSnapshot().snapshotId()), "metadata_location": stats.metadataFileLocation()}
 spark.sql("""INSERT OVERWRITE lake.science.projections SELECT /*+ COALESCE(1) */ * FROM VALUES
              ('C',NULL,'hidden-C',9007199254740994L), (NULL,'high','hidden-D',NULL), ('B','low','hidden-B',9007199254740993L),
              ('E',NULL,NULL,9007199254740995L), ('F',NULL,'hidden-F',9007199254740996L),
@@ -203,7 +322,7 @@ assert values("name") == ["A"]
 assert sorted(rows(f"SELECT DISTINCT content FROM {table}.delete_files")) == [1, 2]
 assert values("station", f"VERSION AS OF {first}") == ["A", "B"]
 native.refresh()
-receipt = {"large_version": large_version, "projection_uuid": projection_uuid, "first_metadata": first_metadata, "renamed_metadata": renamed_metadata, "first": first, "last": native.currentSnapshot().snapshotId(),
+receipt = {"stats_version": stats_version, "large_version": large_version, "projection_uuid": projection_uuid, "first_metadata": first_metadata, "renamed_metadata": renamed_metadata, "first": first, "last": native.currentSnapshot().snapshotId(),
            "metadata": native.operations().current().metadataFileLocation()}
 print("ADDP_ICEBERG_READ_RECEIPT=" + json.dumps(receipt), flush=True)
 print("Verified Spark read of renamed field, position/equality deletes and original snapshot")

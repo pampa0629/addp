@@ -11,10 +11,15 @@ import (
 	"golang.org/x/text/cases"
 )
 
+// IcebergIntegerStatsV1 requires a pinned row bound, exact decimal(38,0) sums
+// and a single half-away-from-zero rounding to 18 places for averages.
+const IcebergIntegerStatsV1 = "integer-stats/v1"
+
 // A non-nil aggregate replaces detail output. COUNT(*) has no source column.
 type IcebergAggregate struct {
-	Keys     IcebergGroupKeys `json:"keys,omitzero"`
-	Measures []IcebergMeasure `json:"measures"`
+	IntegerStats string           `json:"integer_stats,omitempty"`
+	Keys         IcebergGroupKeys `json:"keys,omitzero"`
+	Measures     []IcebergMeasure `json:"measures"`
 }
 
 // IcebergGroupKeys distinguishes omitted keys (global aggregation) from a
@@ -36,10 +41,12 @@ func (k *IcebergGroupKeys) UnmarshalJSON(data []byte) error {
 }
 
 type IcebergMeasure struct {
-	Op    string                     `json:"op" enums:"count_rows,count_value,min,max"`
+	Op    string                     `json:"op" enums:"count_rows,count_value,min,max,sum,avg"`
 	Field *datatype.IcebergReadField `json:"field,omitempty"`
 	Alias string                     `json:"alias"`
 }
+
+func (m IcebergMeasure) IsIntegerStat() bool { return m.Op == "sum" || m.Op == "avg" }
 
 // Valid binds each argument to the full ordered source, including hidden
 // columns. No derived output may impersonate a native column.
@@ -47,10 +54,18 @@ func (a IcebergAggregate) Valid(tableUUID string, source []datatype.IcebergReadF
 	if len(a.Measures) == 0 || !datatype.ValidIcebergFields(tableUUID, source, false) {
 		return false
 	}
+	integerStats := slices.ContainsFunc(a.Measures, IcebergMeasure.IsIntegerStat)
+	if integerStats && a.IntegerStats != IcebergIntegerStatsV1 || !integerStats && a.IntegerStats != "" {
+		return false
+	}
 	byID := make(map[int]datatype.IcebergReadField, len(source))
 	fold := cases.Fold()
 	used := make(map[string]bool, len(source))
 	for _, f := range source {
+		// Frozen fields cannot yet attest decimal precision and scale.
+		if integerStats && f.Type == datatype.FieldTypeDecimal {
+			return false
+		}
 		byID[f.FieldID] = f
 		used[fold.String(f.Name)] = true
 	}
@@ -88,7 +103,7 @@ func (a IcebergAggregate) Valid(tableUUID string, source []datatype.IcebergReadF
 		}
 		switch f.Type {
 		case datatype.FieldTypeInt, datatype.FieldTypeBigInt:
-			if m.Op != "min" && m.Op != "max" && m.Op != "count_value" {
+			if !m.IsIntegerStat() && m.Op != "min" && m.Op != "max" && m.Op != "count_value" {
 				return false
 			}
 		case datatype.FieldTypeString, datatype.FieldTypeBool:
@@ -173,7 +188,12 @@ func (a IcebergAggregate) Resolve(id string, source []datatype.IcebergReadField)
 
 func (m IcebergMeasure) Output() datatype.FieldInfo {
 	field := datatype.FieldInfo{Name: m.Alias, Type: datatype.FieldTypeBigInt}
-	if m.Op == "min" || m.Op == "max" {
+	if m.IsIntegerStat() {
+		field.Type, field.Precision, field.Nullable = datatype.FieldTypeDecimal, 38, true
+		if m.Op == "avg" {
+			field.Scale = 18
+		}
+	} else if m.Op == "min" || m.Op == "max" {
 		field.Type = m.Field.Type
 		field.Nullable = true
 	}
