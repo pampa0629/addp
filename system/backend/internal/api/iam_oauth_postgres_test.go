@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,10 +17,14 @@ import (
 	"time"
 
 	commonauth "github.com/addp/common/authorization"
+	applog "github.com/addp/common/logger"
 	sharedauth "github.com/addp/common/middleware/auth"
+	"github.com/addp/common/middleware/logging"
+	"github.com/addp/common/middleware/requestid"
 	secretcipher "github.com/addp/common/secretcipher"
 	"github.com/addp/system/internal/iam"
 	iamoauth "github.com/addp/system/internal/iam/oauth"
+	"github.com/addp/system/internal/middleware"
 
 	"github.com/addp/system/internal/migration"
 	"github.com/addp/system/internal/models"
@@ -144,8 +149,87 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 	}
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	router.Use(runtime.OAuthFailureAudit)
+	var completion bytes.Buffer
+	applog.Init(applog.Options{Writer: &completion})
+	t.Cleanup(func() { applog.Init(applog.Options{}) })
+	tokenDiagnostics := func(t *testing.T, response *httptest.ResponseRecorder) map[string]any {
+		t.Helper()
+		for _, line := range bytes.Split(completion.Bytes(), []byte("\n")) {
+			var event struct {
+				Msg         string `json:"msg"`
+				ID          string `json:"request_id"`
+				Diagnostics struct {
+					Token map[string]any `json:"oauth_token"`
+				} `json:"diagnostics"`
+			}
+			if json.Unmarshal(line, &event) == nil && event.Msg == "http.request.completed" && event.ID != "" && event.ID == response.Header().Get(requestid.RequestIDHeader) && event.Diagnostics.Token != nil {
+				if bytes.Contains(line, []byte(secrets["addp-manager"])) || bytes.Contains(line, []byte("addp-manager")) || bytes.Contains(line, []byte("addp_at_")) || strings.Contains(response.Body.String(), "diagnostics") {
+					t.Fatal("token diagnostics boundary violated")
+				}
+				return event.Diagnostics.Token
+			}
+		}
+		t.Fatal("missing correlated token diagnostics")
+		return nil
+	}
+	router.Use(logging.LoggingMiddleware(), requestid.RequestIDMiddleware(), middleware.LoggerMiddleware(iam.NewAuditWriter(iam.NewRepository(db))), runtime.OAuthFailureAudit)
 	router.POST("/api/v1/system/oauth/token", runtime.OAuthHandler.Token)
+
+	t.Run("invalid_client_does_not_begin_issuance", func(t *testing.T) {
+		response := performIAMOAuthClientCredentialsRequest(t, router, "invalid-client-secret", tenantID)
+		diag := tokenDiagnostics(t, response)
+		if response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), "invalid_client") || diag["client_secret_compare_ns"] == nil || diag["transaction_begin_ns"] != nil || diag["audit_persisted"] != true || diag["failed_stage"] != "access_request" {
+			t.Fatalf("invalid secret status=%d stage=%q", response.Code, diag["failed_stage"])
+		}
+	})
+	t.Run("canceled_token_rolls_back_and_audits_once", func(t *testing.T) {
+		counts := func() [3]int64 {
+			var out [3]int64
+			if err := db.Raw(`SELECT (SELECT count(*) FROM system.access_tokens),
+                (SELECT count(*) FROM system.refresh_token_families),
+                (SELECT count(*) FROM system.audit_logs WHERE event_name='oauth.token.issued')`).Row().Scan(&out[0], &out[1], &out[2]); err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		before := counts()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		const hook = "test:cancel_after_token_insert"
+		inserted := false
+		if err := db.Callback().Create().After("gorm:create").Register(hook, func(tx *gorm.DB) {
+			if _, ok := tx.Statement.Dest.(*iam.AccessToken); ok && tx.Error == nil && tx.RowsAffected == 1 {
+				inserted = true
+				cancel()
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Callback().Create().Remove(hook) })
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			router.ServeHTTP(w, r.WithContext(ctx))
+		})
+		response := performIAMOAuthClientCredentialsRequest(t, handler, secrets["addp-manager"], tenantID)
+		if !inserted || response.Code != http.StatusServiceUnavailable || strings.Contains(response.Body.String(), "access_token") {
+			t.Fatalf("inserted=%v status=%d", inserted, response.Code)
+		}
+		diag := tokenDiagnostics(t, response)
+		if diag["request_canceled"] != true || diag["audit_persisted"] != true || diag["failed_stage"] != "lifespan_clock" || diag["failure_audit_ns"] == nil || diag["transaction_rollback_ns"] == nil || diag["transaction_commit_ns"] != nil {
+			t.Fatalf("unexpected rollback diagnostics for stage %q, canceled=%t persisted=%t", diag["failed_stage"], diag["request_canceled"], diag["audit_persisted"])
+		}
+		if after := counts(); after != before {
+			t.Fatalf("canceled issue persisted state: %v -> %v", before, after)
+		}
+		var total, failed int
+		if err := db.Raw(`SELECT count(*), count(*) FILTER (WHERE event_name='oauth.token.failed'
+            AND http_status=503 AND details->>'grant_type'='client_credentials' AND context_type IS NULL)
+            FROM system.audit_logs WHERE request_id=?`, response.Header().Get(requestid.RequestIDHeader)).Row().Scan(&total, &failed); err != nil {
+			t.Fatal(err)
+		}
+		if total != 1 || failed != 1 {
+			t.Fatalf("canceled token audits total=%d failed=%d", total, failed)
+		}
+	})
 
 	t.Run("continuous worker receives only the CDC target connection authority", func(t *testing.T) {
 		const worker = "addp-transfer-continuous-worker"
@@ -271,6 +355,16 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 		t.Fatalf("wrong tenant token status = %d body=%s", wrongTenantResponse.Code, wrongTenantResponse.Body.String())
 	}
 	tokenResponse := performIAMOAuthClientCredentialsRequest(t, router, secrets["addp-manager"], tenantID)
+	diag := tokenDiagnostics(t, tokenResponse)
+	if diag["request_canceled"] != false || diag["audit_persisted"] != true || diag["failed_stage"] != nil || diag["failure_audit_ns"] != nil || diag["transaction_rollback_ns"] != nil {
+		t.Fatal("unexpected success diagnostics")
+	}
+	for _, key := range strings.Fields("access_request client_lookup client_secret_compare transaction_begin principal_lock service_eligibility access_response family_lookup issuance_clock family_lock family_insert audit_identity token_insert lifespan_clock transaction_audit transaction_commit") {
+		if n, ok := diag[key+"_ns"].(float64); !ok || n < 0 {
+			t.Errorf("missing or invalid stage %s", key)
+		}
+	}
+	t.Logf("service token timings (ns) lookup=%.0f compare=%.0f lock=%.0f insert=%.0f audit=%.0f", diag["client_lookup_ns"], diag["client_secret_compare_ns"], diag["principal_lock_ns"], diag["token_insert_ns"], diag["transaction_audit_ns"])
 	if tokenResponse.Code != http.StatusOK {
 		t.Fatalf("client credentials token status = %d body=%s", tokenResponse.Code, tokenResponse.Body.String())
 	}
