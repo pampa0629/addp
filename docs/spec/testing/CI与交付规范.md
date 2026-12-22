@@ -79,6 +79,8 @@ Push 按 `before...sha`。GitHub PR 验证合成树时，以本次合成提交�
 
 Manager Hosted Infra MinIO 缓存只接受精确命中。缓存键绑定 Linux amd64、缓存脚本、解析后的 MinIO 镜像、Compose 构建定义、Dockerfile、专用 ignore 文件以及被放行源码的 Git 跟踪文件和执行权限。新 Runner 必须热验 Compose 构建、Dockerfile RUN 和 Server/mc 二进制摘要。缺热验、归档损坏或构建失败均阻断，部署前删除转移归档。
 
+Execution 的本地 Trace 测试只调用 Trace 登记校验时，Manager 登记函数中列出的 ORC、Avro、Feather 和分隔文本场景单测由 Platform 验证。直接读取这些文件、执行登记脚本、其他调用者导入登记脚本或 Trace 新增校验调用时，仍按实际依赖选中。TIFF 授权测试继续由 Execution 直接覆盖。
+
 Execution 引用 Online 分派器时，`compose-public-origin` 的 Hosted 命令声明不代表执行该观察器。独立读取、导入或直接执行观察器仍触发 Execution。Platform 通过 `test-online-runner` 保留公开入口登记和 `test-protection-deployment-runner`，Hosted 场景沿原入口执行。
 
 固定 Redis HTTP 夹具、Notebook 存储编排及其 Go 探针、Online 全量登记由 Platform consistency 的 `make test-online-runner` 执行一次。它们的源码、测试和构建输入仍走 PR／push 的完整平台检查，定时和手工运行也执行。独立 Execution online 作业继续检查 Graph/Cleanup 与相关观察器和分发，使用同一 Make 入口与 10 分钟预算。全量计划先检查语法，再在同一 Runner 内并行执行独立的本地 Trace 测试（含 Develop 导航只读校验）和其余检查。两路均须成功，原目标中的栅格权限父测试及末尾安全检查保留。专项计划或依赖关系无法确认时沿用单次 Make 调用。在有比较基线的 PR、主线推送和定时检查中，`manager/docs/` 下的 Markdown 仅在该入口或其依赖实际读取时触发此作业。其他变更文件独立判断。两个作业分别报告实际结论。任一受影响作业失败或取消时，沿该作业继续核验。

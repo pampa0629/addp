@@ -98,8 +98,14 @@ def execution_command_inputs(repository: Path, commands: str, source_files: set[
     pending = [(path, path.endswith((".py", ".sh"))) for path in re.findall(r"[\w.-]+(?:/[\w.*-]+)+", commands)]
     pending += [(value.replace(".", "/") + ".py", True) for value in re.findall(r"scripts(?:\.[\w-]+)+", commands)]
     parsed = set()
-    while pending:
-        relative, execute = pending.pop()
+    trace_pending = False
+    while pending or trace_pending:
+        trace_import = not pending
+        if trace_import:
+            relative, execute = ONLINE_REGISTRATION, True
+            trace_pending = False
+        else:
+            relative, execute = pending.pop()
         path = repository / relative
         if not path.is_file() and relative not in source_files:
             continue
@@ -109,6 +115,15 @@ def execution_command_inputs(repository: Path, commands: str, source_files: set[
         parsed.add(relative)
         source = path.read_text()
         if relative == ONLINE_REGISTRATION:
+            # Trace imports its own validator. A direct command or another
+            # importer must still see the entire Manager registration.
+            if trace_import:
+                source = re.sub(
+                    r"(?ms)^def validate_manager_internal_artifact_lineage_profile\(.*?(?=^def |\Z)",
+                    lambda body: re.sub(r"scripts/test/manager-(?:orc|avro|feather|delimited)-online_test\.py\b",
+                                        "", body[0]),
+                    source,
+                )
             # The trace tests import this file for their focused validator.
             # Selector path lists and the Platform public-origin validator are not fixture reads.
             source = re.sub(
@@ -145,6 +160,14 @@ def execution_command_inputs(repository: Path, commands: str, source_files: set[
             if imported and candidate == "spark_dependencies.py":
                 values.append("engines/spark-workflow/" + candidate)
             for value in values:
+                if (value == ONLINE_REGISTRATION and imported and value in source_files
+                        and relative == "scripts/ci/check-execution-trace-local-registration_test.py"
+                        and set(re.findall(r"\bm\.(\w+)", source)) == {
+                            "validate_local_execution_trace_profile", "RegistrationError"}
+                        and "validate_manager_internal_artifact_lineage_profile" not in source):
+                    # Visit ordinary imports first so they always take precedence.
+                    trace_pending = True
+                    continue
                 if value in source_files and (value not in inputs or imported and value not in parsed):
                     pending.append((value, imported))
     return inputs
