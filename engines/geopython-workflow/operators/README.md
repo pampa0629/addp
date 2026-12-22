@@ -321,7 +321,7 @@ SPI只有`raster_spi`一个入口：显式m2汇流面积与degree/percent坡度�
 
 [建筑候选融合](../../../docs/spec/workflow/矢量算子契约.md#建筑候选融合) `building_fusion` 从两至三组实例面中选两组核对分界。可开启[双尺度覆盖复核](../../../docs/spec/workflow/矢量算子契约.md#双尺度覆盖复核)查看各组及共同覆盖比例。[建筑补漏](../../../docs/spec/workflow/矢量算子契约.md#建筑补漏) `building_supplement` 保留基准建筑，从已核对分界并完成影像复核的候选中择优补入不重叠的建筑。两步均单独输出待复核面。
 
-[高程屋面重建](../../../docs/spec/workflow/建筑处理与矢量叠加.md#高程屋面重建) 使用同网格的 DSM 和 DTM。估高前可选 `building_elevation_align` 修正轮廓，`review` 保留全部原面与判定依据。`building_roof_profile` 识别双坡、单拱和双拱，`building_roof_levels` 识别低平台和突出部。两步可串接，保存完整的 `result` 供 Model3D 使用。可再接 `building_roof_parts` 评估双高区与低连接面，默认保留原轮廓，另存完整的 `review` 供对照建模。
+[高程屋面重建](../../../docs/spec/workflow/建筑处理与矢量叠加.md#高程屋面重建) 使用同网格的 DSM 和 DTM。估高前可选 `building_elevation_align` 修正轮廓，`review` 保留全部原面与判定依据。`building_roof_profile` 识别双坡、单拱和双拱，`building_roof_levels` 识别低平台和突出部。两步可串接，保存完整的 `result` 供 Model3D 使用。可再接 `building_roof_parts` 评估双高区、低连接面、疑似内院与裙房，默认保留原轮廓，另存完整的 `review` 供对照建模。
 
 [屋顶分段候选](../../../docs/spec/workflow/矢量算子契约.md#屋顶分段候选) `building_roof_sections` 用两组错位航片、实例和语义掩膜提取待核子面。默认分析长矩形，连接可选的 `reference_parts` 时仅核对完整拼合原面的两个参考子面之间的直线共墙。`candidates` 送影像复核，`review` 保留未分段原面。
 

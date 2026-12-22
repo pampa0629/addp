@@ -123,7 +123,9 @@ DTM 须为北向上、PixelIsArea、与底图同一 WGS84 UTM 投影的单波段
 
 若接入 `building_roof_parts`，默认用完整 `result`。对照建模时将完整 `review` 另存为 `parts_review`，拉伸的 `model.source_resource.locator` 和屋面重建的 `model.roof_resource.locator` 同时改绑 `{{heights.outputs.parts_review.resource.locator}}`，立面模型继续由同一条拉伸链生成。两个分支使用不同目标文件名。
 
-`wings` 和 `tiers` 仅接受复核标记和类型一致的候选。分区在模型精度下须无重叠、无缺口地覆盖对应轮廓。两翼保留一个节点，连接面以上的宽墙按原窗格宽度和层高复用示意纹理。节点标记 `review_only=true`。`conversion.review_rows` 列出复核行号，`closed_mesh_count` 只统计此次重建并通过闭合检查的网格。
+`wings`、`tiers`、`courtyard` 和 `podium` 仅接受 `roof_reason=review_only` 且 `parts_reason` 与 `roof_kind` 一致的候选。分区在模型精度下须无重叠、无缺口地覆盖对应轮廓。两翼保留一个节点，连接面以上的宽墙按原窗格宽度和层高复用示意纹理。节点标记 `review_only=true`。`conversion.review_rows` 列出复核行号，`closed_mesh_count` 只统计此次重建并通过闭合检查的网格。
+
+[疑似内院与裙房](../../docs/spec/workflow/建筑处理与矢量叠加.md#疑似内院与裙房复核) 都保留原建筑编号。`courtyard` 要求单面恰有一个内环，按 `roof_spec.main` 拉伸，保留贯通开口和内壁。`podium` 要求无孔单面，`main` 为裙房高度，`parts` 中恰有一个高出 4 至 8 米的主体。两种高度都相对于同一地面基准。默认和复核分支须各自从拉伸到重建使用同一份完整图层，不能混用。
 
 ## 格式转换
 

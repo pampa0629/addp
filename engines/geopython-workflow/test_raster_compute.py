@@ -26050,3 +26050,91 @@ def test_building_roof_parts_requires_measured_continuity_and_distinct_towers(tm
         else:
             assert ports['result'].parts_reason.iloc[0] == ('unstable' if case in ('close', 'equal') else 'incomplete')
             assert ports['review'].equals(ports['result'])
+
+
+def _inset_roofs(tmp_path, case, step):
+    n = round(48 / step)
+    y, x = (np.indices((n, n)) + .5) * step
+    exterior = (x > 6) & (x < 42) & (y > 12) & (y < 36)
+    patch = (abs(x - 24) < 10) & (abs(y - 24) < 8)
+    if case in ('courtyard', 'open', 'missing', 'multiple'):
+        z = np.where(exterior, 26., 0.)
+        z[(abs(x - 24) < 4) & (abs(y - 24) < 4)] = 2
+        if case == 'open':
+            z[(abs(x - 24) < 1) & (y < 24)] = 2
+        if case == 'missing':
+            z[n//2, n//2] = -9999
+        if case == 'multiple':
+            z[(abs(x - 13) < 2) & (abs(y - 24) < 2)] = 1
+    else:
+        z = np.where(exterior, 9., 0.)
+        z[patch] = {'equipment': 11., 'excess': 23.}.get(case, 16.)
+        if case == 'slope':
+            z[exterior] = 7 + x[exterior] * .25
+    grids = _elevation_grid_pair(tmp_path, z, np.zeros_like(z), step)
+    a = shapely.box(500006, 2500012, 500042, 2500036)
+    b = shapely.box(500001, 2500002, 500004, 2500004)
+    if case == 'neighbor':
+        b = shapely.box(500009, 2500014, 500012, 2500016)
+    frame = gpd.GeoDataFrame({'label': ['target', 'other']}, index=[5, 5], crs=32650,
+                             geometry=[a, b]).rename_geometry('outline')
+    return frame.assign(roof_row=[0, 1], roof_kind='keep', roof_spec='', roof_reason='coverage',
+                        roof_points=0, roof_base_mae=None, roof_fit_mae=None), grids
+
+
+@pytest.mark.parametrize('step', [.25, .5, 1.])
+@pytest.mark.parametrize('case', ['courtyard', 'podium'])
+def test_building_roof_parts_detects_inset_without_identity_hint(tmp_path, step, case):
+    from workflow_engine import _execute_workflow_operator
+
+    with raster_workspace():
+        frame, grids = _inset_roofs(tmp_path, case, step)
+        ports = _execute_workflow_operator('building_roof_parts', dict(input_gdf=frame, **grids))['__ports__']
+        result, review = ports['result'], ports['review']
+        assert result[frame.columns].equals(frame)
+        assert review.geometry.name == 'outline' and review.index.tolist() == [5, 5]
+        assert review.roof_kind.tolist() == [case, 'keep'] and review.roof_row.tolist() == [0, 1]
+        assert review.roof_reason.iloc[0] == 'review_only'
+        row = review.iloc[0]
+        assert row.parts_reason == case and row.parts_iou >= .9 and row.parts_patch_iou >= .9
+        assert row.parts_fit_mae <= .8 * row.parts_base_mae
+        spec = json.loads(row.roof_spec[3:])
+        assert spec['epsg'] == 32650 and spec['ground'] == 0
+        if case == 'courtyard':
+            assert spec['main'] == 26 and len(row.outline.interiors) == 1
+            assert shapely.Polygon(row.outline.interiors[0]).area == pytest.approx(64)
+        else:
+            assert spec['main'] == 9 and row.outline.equals(frame.geometry.iloc[0])
+            (height, ring), = spec['parts']
+            assert height == 16 and shapely.Polygon(ring).area == pytest.approx(320)
+
+
+@pytest.mark.parametrize('case', ['open', 'missing', 'multiple', 'equipment', 'excess', 'slope', 'neighbor'])
+def test_building_roof_parts_does_not_promote_ambiguous_insets(tmp_path, case):
+    from operators.building_roof_parts import building_roof_parts
+
+    with raster_workspace():
+        frame, grids = _inset_roofs(tmp_path, case, .5)
+        ports = building_roof_parts(frame, **grids)
+        assert ports['result'].equals(ports['review'])
+        assert ports['result'][frame.columns].equals(frame)
+        if case == 'neighbor':
+            assert ports['result'].parts_reason.iloc[0] == 'neighbor'
+
+
+@pytest.mark.parametrize('case', ['empty', 'narrow', 'exterior'])
+def test_building_roof_parts_cannot_use_a_gap_as_a_podium(tmp_path, case):
+    from operators.building_roof_parts import building_roof_parts
+
+    with raster_workspace():
+        frame, grids = _inset_roofs(tmp_path, 'podium', .5)
+        if case == 'narrow':
+            footprint = shapely.box(500006, 2500012, 500042, 2500014)
+        else:
+            hole = shapely.box(500009, 2500014, 500009.1, 2500014.1) if case == 'empty' else shapely.box(
+                500008, 2500014, 500011, 2500018)
+            footprint = frame.geometry.iloc[0].difference(hole)
+        frame.iloc[0, frame.columns.get_loc('outline')] = footprint
+        ports = building_roof_parts(frame, **grids)
+        assert ports['review'].equals(ports['result'])
+        assert ports['review'].geometry.iloc[0].equals(footprint)
