@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import secrets
 import subprocess
+from threading import Barrier
 import tempfile
 import time
 
@@ -91,9 +92,11 @@ def compile_worker(path):
     private final String queryId;
     private long started;
     private long firstPage;
+    private long readStart;
     private int pages;"""),
         ("ordinary = new OrdinaryRelations(handle);", "queryId = session.getQueryId(); ordinary = new OrdinaryRelations(handle);"),
         ("ordinary.check(connection);", "started = nanoTime(); ordinary.check(connection);"),
+        ("return statement.executeQuery();", "readStart = nanoTime(); return statement.executeQuery();"),
         ("pageBuilder.reset();", """pageBuilder.reset();
         if (page.getPositionCount() > 0 && ++pages == 1) {
             firstPage = nanoTime() - started;
@@ -103,6 +106,10 @@ def compile_worker(path):
                 java.nio.file.Files.writeString(java.nio.file.Path.of("/tmp/scan-" + queryId),
                         completedPositions + " " + pages + " " + firstPage + " " + (nanoTime() - started),
                         java.nio.file.StandardOpenOption.CREATE_NEW);
+                if (System.getenv("WIDE_TIMINGS") != null) {
+                    java.nio.file.Files.writeString(java.nio.file.Path.of("/tmp/read-" + queryId),
+                            readStart + " " + nanoTime(), java.nio.file.StandardOpenOption.CREATE_NEW);
+                }
             }
             catch (java.io.IOException e) {
                 throw new java.io.UncheckedIOException(e);
@@ -230,8 +237,8 @@ class Fixture(trino.Probe):
         assert ids and all(item.isdigit() for item in ids) and len(set(ids)) == len(ids)
         return fe, cluster, ",".join(ids)
 
-    def start_worker(self, approval, *, additional=()):
-        options = []
+    def start_worker(self, approval, *, additional=(), timings=False):
+        options = ["-e", "WIDE_TIMINGS=1"] if timings else []
         for index, (source, (fe, cluster, partitions)) in enumerate([(self, approval), *additional]):
             options.extend(["-e", f"FIXTURE_{index}={source.project}|{fe}|{cluster}|{partitions}",
                             "-v", f"{source.directory}/ca-trust.p12:/tmp/trust{index}.p12:ro"])
@@ -506,12 +513,12 @@ def cgroup(container):
 
 
 @contextmanager
-def memory_samples(fixture):
+def memory_samples(fixture, tag="end-memory"):
     # Sample anonymous memory independently of file cache, once per quarter second.
     with ThreadPoolExecutor(2) as pool:
         def monitor(container):
             values = subprocess.run(["docker", "exec", container, "bash", "-ec",
-                         'while [ ! -f /tmp/end-memory ]; do read -r name bytes < /sys/fs/cgroup/memory.stat; '
+                         f'while [ ! -f /tmp/{tag} ]; do read -r name bytes < /sys/fs/cgroup/memory.stat; '
                          'test "$name" = anon; echo "$bytes"; sleep 0.25; done'],
                          capture_output=True, text=True, timeout=600, check=True).stdout
             samples = list(map(int, values.splitlines()))
@@ -521,7 +528,7 @@ def memory_samples(fixture):
             yield
         finally:
             for c in pending:
-                run("exec", c, "touch", "/tmp/end-memory")
+                run("exec", c, "touch", f"/tmp/{tag}")
         for c, future in pending.items():
             print("worker" if c == fixture.worker else "doris", future.result(), flush=True)
 
@@ -666,12 +673,119 @@ def scale(path):
             replica(fixture, folder, size)
 
 
+WIDE_ROWS = 4096
+WIDTH = 32
+
+
+def wide_table(sql):
+    extra = ", ".join(f"v{i} VARCHAR(64) NOT NULL" for i in range(WIDTH))
+    sql(f"""CREATE TABLE business.customers (
+        id BIGINT NOT NULL, body STRING NOT NULL, doc JSON NOT NULL,
+        amount DECIMAL(18,4), event_time DATETIME NOT NULL, {extra})
+        DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 4
+        PROPERTIES("replication_num"="1","storage_medium"="HDD")""")
+    cells = ", ".join(f"sha2(cast(number + {i} as string),256)" for i in range(WIDTH))
+    sql(f"""INSERT INTO business.customers SELECT number,
+        repeat(sha2(cast(number as string),256),if(number % 128=0,4096,256)),
+        cast(concat('{{"key":',cast(number as string),'}}') as JSON),
+        if(number % 4=0,NULL,cast(number as decimal(18,4)) + 0.1234),
+        '2026-12-22 12:34:56', {cells} FROM numbers("number"="{WIDE_ROWS}")""")
+    assert sql("SELECT count(*), max(length(body)) FROM business.customers") == f"{WIDE_ROWS}\t262144"
+
+
+def wide_query(first, count):
+    digest = "lower(to_hex(sha256(to_utf8(cast(id + {} AS varchar)))))"
+    checks = [f"v{i} <> {digest.format(i)}" for i in range(WIDTH)]
+    checks.extend([
+        f"body <> array_join(repeat({digest.format(0)},if(id % 128 = 0,4096,256)), '')",
+        "CAST(json_extract_scalar(doc, '$.key') AS bigint) IS DISTINCT FROM id",
+        "amount IS DISTINCT FROM if(id % 4 = 0, NULL, id + DECIMAL '0.1234')",
+        "event_time <> TIMESTAMP '2026-12-22 12:34:56'",
+    ])
+    return f"""SELECT count(*), count(DISTINCT id), min(id), max(id),
+                      sum(length(to_utf8(body))), count_if({' OR '.join(checks)})
+               FROM dor.business.customers WHERE id BETWEEN {first} AND {first + count - 1}"""
+
+
+def wide_audit(fixture, expected, concurrency, block):
+    def complete():
+        data = run("exec", fixture.project, "grep", "-F", "User=reader|", "/opt/apache-doris/fe/log/fe.audit.log")
+        rows = [line for line in data.splitlines()
+                if " [query] " in line and " FROM `business`.`customers`" in line]
+        return rows if len(rows) >= expected else None
+
+    rows = fixture.wait(complete, "wide scan audit")
+    records = [dict(field.split("=", 1) for field in line.split("|") if "=" in field) for line in rows]
+    assert len(records) == len({r["QueryId"] for r in records}) == expected
+    for record in records[-concurrency:]:
+        assert record["State"] == "EOF" and int(record["ReturnRows"]) == block
+        assert int(record["ScanRows"]) == block and int(record["peakMemoryBytes"]) > 0
+    return dict(query_peak_mib=round(max(int(r["peakMemoryBytes"])
+                for r in records[-concurrency:]) / 1048576, 2))
+
+
+def wide_run(fixture):
+    columns = fixture.query('SHOW COLUMNS FROM dor.business.customers')[1]
+    print(columns[:5],flush=True)
+    assert len(columns) == WIDTH + 5 and [c[1] for c in columns[2:5]] == ["json", "decimal(18,4)", "timestamp(0)"]
+    # Keep work per query constant. Eight requests project at most 318 MiB
+    # of body and v0..v31 combined, accounting for the oversized rows.
+    block = WIDE_ROWS // 2
+    physical = 0
+    _, warm = fixture.query(wide_query(0, block))
+    assert warm == [[block, block, 0, block - 1, block * 18304, 0]]
+    physical += 1
+    for concurrency in (1, 2, 4, 8):
+        with memory_samples(fixture, f"end-{concurrency}"):
+            for trial in range(3):
+                barrier = Barrier(concurrency)
+                def read(i):
+                    first = (i % 2) * block
+                    sql = wide_query(first, block)
+                    barrier.wait(timeout=15)
+                    start = time.monotonic()
+                    qid, rows = fixture.query(sql)
+                    end = time.monotonic()
+                    expected = [block, block, first, first + block - 1, block * 18304, 0]
+                    assert rows == [expected], (qid, rows)
+                    sample = run("exec", fixture.worker, "cat", f"/tmp/scan-{qid}")
+                    positions, pages, _, _ = map(int, sample.split())
+                    assert positions == block and pages > 1
+                    return qid, start, end, pages
+
+                with ThreadPoolExecutor(concurrency) as pool:
+                    results = list(pool.map(read, range(concurrency)))
+                physical += concurrency
+                audit = wide_audit(fixture, physical, concurrency, block)
+                files = [f"/tmp/read-{result[0]}" for result in results]
+                stamps = run("exec", fixture.worker, "sh", "-ec", 'for f do cat "$f"; echo; done', "sh", *files)
+                spans = [tuple(map(int, line.split())) for line in stamps.splitlines()]
+                assert len(spans) == concurrency and all(a < b for a, b in spans)
+                overlap = max(sum(a <= t < b for a, b in spans) for t, _ in spans)
+                print(json.dumps(dict(**audit, read_overlap=overlap, concurrency=concurrency, trial=trial, batch=block,
+                      queries=[r[0] for r in results], pages=sum(r[3] for r in results),
+                      wave_ms=round((max(r[2] for r in results)-min(r[1] for r in results))*1000),
+                      latency_ms=[round((r[2]-r[1])*1000) for r in results],
+                      worker_mib=cgroup(fixture.worker), doris_mib=cgroup(fixture.project))), flush=True)
+
+
+def wide(fixture):
+    fixture.start_source(seed=wide_table)
+    catalog = fixture.directory / 'catalog/dor.properties'
+    with catalog.open("a") as out:
+        out.write("mysql.jdbc.use-information-schema=false\njdbc-types-mapped-to-varchar=STRING,TEXT,LONGTEXT,MEDIUMTEXT\n")
+    fixture.seal()
+    fixture.start_worker(fixture.approval(), timings=True)
+    wide_run(fixture)
+
+
 def main():
     if not __debug__:
         raise RuntimeError("assertions required")
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--snapshots", action="store_true")
+    modes.add_argument("--wide", action="store_true")
     modes.add_argument("--scale", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="trino-doris-") as directory:
@@ -681,7 +795,9 @@ def main():
             scale(path)
             return
         with managed(path) as fixture:
-            if args.snapshots:
+            if args.wide:
+                wide(fixture)
+            elif args.snapshots:
                 with managed(path / "candidate") as candidate:
                     try:
                         snapshots(fixture, candidate)
