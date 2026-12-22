@@ -24,6 +24,8 @@ class FusionInputError(ValueError):
             'repeat': ('请分别传入不同的输入图层。', 'Use distinct input layers.'),
             'schema': ('请核对输入的几何列、复核字段和分数，避免与输出字段重名。',
                        'Check geometry columns, review fields, scores and reserved output fields.'),
+            'elevation_grid': ('请提供与建筑同一 UTM 投影、同网格的单波段米制 DSM 和 DTM。',
+                               'Supply single-band metric DSM and DTM rasters on the same grid and UTM CRS as the buildings.'),
             'roof_grid': ('每个窗口须传入同网格的航片和两份分割栅格。',
                           'Supply an image and two segmentation rasters on the same grid per window.'),
             'roof_bands': ('请使用原始 RGB 字节航片、Int32 实例编号和 0/1 字节前景掩膜。',
