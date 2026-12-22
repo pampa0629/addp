@@ -28,7 +28,7 @@ func TestTransferRecoveryNeverReplaysBoundedWrite(t *testing.T) {
 	if _, _, err := repo.ClaimExecution(ctx, task.ID, task.TenantID, &item, ""); err != nil {
 		t.Fatal(err)
 	}
-	claimed, lease, err := repo.ClaimNextBoundedExecution(ctx, "first", time.Minute)
+	claimed, lease, err := repo.ClaimNextBoundedExecution(ctx, "first", time.Minute, &BoundedCursor{}, allowFixtureClaim)
 	if err != nil || claimed == nil || lease == nil || lease.ExecutionID != item.ExecutionID {
 		t.Fatalf("claim: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestTransferRecoveryNeverReplaysBoundedWrite(t *testing.T) {
 		} else if row.Status != "running" || owner.Status != models.TaskStatusRunning || row.LeaseToken == nil || *row.LeaseToken != lease.Token {
 			t.Fatal("failed recovery changed the expired attempt")
 		}
-		if next, fence, err := repo.ClaimNextBoundedExecution(ctx, "second", time.Minute); err != nil || next != nil || fence != nil {
+		if next, fence, err := repo.ClaimNextBoundedExecution(ctx, "second", time.Minute, &BoundedCursor{}, allowFixtureClaim); err != nil || next != nil || fence != nil {
 			t.Fatalf("ambiguous write was offered again: %v", err)
 		}
 	}

@@ -659,7 +659,7 @@ jobs:
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
       images: ${{ steps.images.outputs.services }}
-      platform_covered: ${{ steps.scope.outputs.platform_checks == 'full' && steps.scope.outputs.online_targets == '' && steps.scope.outputs.format_docs == '' && steps.image_control.outputs.only == 'false' && steps.images.outputs.platform_covered == 'true' }}
+      platform_covered: ${{ steps.scope.outputs.platform_checks == 'full' && steps.images.outputs.platform_plan == format('online:{0}', steps.scope.outputs.online_targets) && steps.scope.outputs.format_docs == '' && steps.image_control.outputs.only == 'false' && steps.images.outputs.platform_covered == 'true' }}
       image_plan: ${{ steps.images.outputs.plan }}
       image_control: ${{ steps.image_control.outputs.only }}
       frontend_scope: ${{ steps.selection.outputs.frontend_scope }}

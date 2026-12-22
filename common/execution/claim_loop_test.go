@@ -18,12 +18,12 @@ func TestClaimLoopIdleAndRegistration(t *testing.T) {
 	execution.RunClaimLoop(ctx, "idle", 10, interval, func() bool {
 		checks++
 		return checks != 2
-	}, func(context.Context, string) func() {
+	}, func(context.Context, string) (func(), error) {
 		attempts = append(attempts, time.Now())
 		if len(attempts) == 3 {
 			cancel()
 		}
-		return nil
+		return nil, nil
 	})
 	if len(attempts) != 3 || checks != 4 || attempts[1].Sub(attempts[0]) < 2*interval || attempts[2].Sub(attempts[1]) < interval {
 		t.Fatalf("expected a single poll per interval and one blocked by registration, checks=%d attempts=%v", checks, attempts)
@@ -39,7 +39,7 @@ func TestClaimLoopFillsAndReusesOnlyFreeSlots(t *testing.T) {
 	var claims, finished atomic.Int32
 	go func() {
 		defer close(done)
-		execution.RunClaimLoop(ctx, "scan", 3, time.Hour, func() bool { return true }, func(ctx context.Context, id string) func() {
+		execution.RunClaimLoop(ctx, "scan", 3, time.Hour, func() bool { return true }, func(ctx context.Context, id string) (func(), error) {
 			claims.Add(1)
 			return func() {
 				defer finished.Add(1)
@@ -53,7 +53,7 @@ func TestClaimLoopFillsAndReusesOnlyFreeSlots(t *testing.T) {
 					}
 				}
 				<-ctx.Done()
-			}
+			}, nil
 		})
 	}()
 	next := func() string {
@@ -100,9 +100,9 @@ func TestClaimLoopRechecksEligibilityBeforeFilling(t *testing.T) {
 		}
 		cancel()
 		return false
-	}, func(ctx context.Context, id string) func() {
+	}, func(ctx context.Context, id string) (func(), error) {
 		claims++
-		return func() { <-ctx.Done(); ran.Store(true) }
+		return func() { <-ctx.Done(); ran.Store(true) }, nil
 	})
 	if checks != 2 || claims != 1 || !ran.Load() {
 		t.Fatalf("checks=%d claims=%d ran=%v", checks, claims, ran.Load())
