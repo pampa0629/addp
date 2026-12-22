@@ -1422,6 +1422,11 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 if any(path.endswith(".md") for path in files):
                     validate_documentation(repository, base, files)
                 platform_checks = "test-files"
+            elif (files and all(path.startswith("manager/frontend/e2e/") for path in files)
+                  and any(path.endswith("-support.js") for path in files)):
+                selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+                if not selector["console_frontend_inputs"](repository, base, head, files):
+                    platform_checks = "frontend"
             elif frontend_platform_only(files):
                 platform_checks = "frontend"
     else:
