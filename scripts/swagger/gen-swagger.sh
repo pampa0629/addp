@@ -15,7 +15,7 @@ cd "${ROOT_DIR}"
 
 # 所有支持发布检查 API 文档的后端模块
 GO_MODULES=(system manager meta transfer orchestrator develop service monitor standard model quality security portal graph asset inference catalog workbench ontology)
-FASTAPI_MODULES=(agent copilot)
+FASTAPI_MODULES=(agent copilot knowledge)
 ALL_MODULES=("${GO_MODULES[@]}" "${FASTAPI_MODULES[@]}")
 
 # 查找 swag 可执行文件

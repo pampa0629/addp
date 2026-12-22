@@ -15,8 +15,9 @@ import (
 const GeneratedOwnerConstantsReportSchemaVersion = "addp.generated_owner_constants/v1"
 
 var pythonPermissionOwners = map[string]struct{}{
-	"agent":   {},
-	"copilot": {},
+	"knowledge": {},
+	"agent":     {},
+	"copilot":   {},
 }
 
 type GeneratedOwnerConstantFile struct {

@@ -98,3 +98,22 @@ func TestAIWorkflowCredentialIsOptionalAndIndependent(t *testing.T) {
 		}
 	}
 }
+
+func TestKnowledgeRuntimeUsesIndependentOptionalCredential(t *testing.T) {
+	const client = "addp-knowledge"
+	if !slices.Contains(builtinTenantRuntimeServiceClientIDs, client) || !slices.Contains(builtinServiceClientIDs, client) {
+		t.Fatal("knowledge runtime identity missing")
+	}
+	secrets := map[string]string{}
+	for i, id := range builtinServiceClientIDs {
+		secrets[id] = fmt.Sprintf("%032d", i+1)
+	}
+	secrets[client] = ""
+	if err := validateBuiltinServiceSecrets(secrets); err != nil {
+		t.Fatal(err)
+	}
+	secrets[client] = secrets["addp-manager"]
+	if validateBuiltinServiceSecrets(secrets) == nil {
+		t.Fatal("manager credentials accepted for knowledge")
+	}
+}

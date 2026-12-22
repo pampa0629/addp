@@ -112,6 +112,7 @@ class ModuleGateTest(unittest.TestCase):
             ("raster-mosaic-runtime-tests", "raster_mosaic_runtime", "runtimes", "--runtime-jobs"),
             ("agent-offline-evaluation", "agent", "agent", "--module agent"),
             ("copilot-tests", "copilot", "copilot", "--module copilot"),
+            ("knowledge-tests", "knowledge", "knowledge", "--module knowledge"),
         ):
             with self.subTest(job=job_id):
                 job = jobs[job_id]
@@ -122,7 +123,7 @@ class ModuleGateTest(unittest.TestCase):
                 step = re.search(rf"(?ms)^        id: {producer}\n.*?(?=^      - name:|\Z)", selection)
                 self.assertIsNotNone(step)
                 self.assertIn(command, step[0])
-                if output in ("agent", "copilot"):
+                if output in ("agent", "copilot", "knowledge"):
                     self.assertIn('ADDP_CI_BACKEND_SELECTION: "true"', step[0])
                 if output == "copilot":
                     self.assertIn("      postgres:", job)

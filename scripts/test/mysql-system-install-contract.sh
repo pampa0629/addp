@@ -87,10 +87,11 @@ test -s "$work/schema-before"
 schema_commands > "$work/schema-after"
 diff -u "$work/schema-before" "$work/schema-after"
 disabled_clients=$(admin <<<"SELECT COUNT(*) FROM oauth_clients WHERE client_type='confidential' AND status='disabled' AND client_secret_hash IS NULL")
-if [[ "$disabled_clients" != 56 ]]; then
-    printf 'Expected 56 disabled confidential clients without secrets, found %s\n' "$disabled_clients" >&2
+if [[ "$disabled_clients" != 57 ]]; then
+    printf 'Expected 57 disabled confidential clients without secrets, found %s\n' "$disabled_clients" >&2
     exit 1
 fi
+test "$(admin <<<"SELECT COUNT(*) FROM oauth_clients c WHERE c.client_id='addp-knowledge' AND c.status='disabled' AND c.client_secret_hash IS NULL AND NOT EXISTS (SELECT 1 FROM role_assignments a WHERE a.principal_id=c.service_principal_id AND a.scope_type='platform')")" = 1
 # v44 adds one disabled client and one platform registration assignment.
 # v45 binds tenant roles separately and must not expand platform authority.
 ai_registration=$(admin <<'SQL'

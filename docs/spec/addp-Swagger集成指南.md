@@ -33,7 +33,7 @@ bash scripts/swagger/check-route-coverage.sh all
 
 `restart.sh -<module>` 和 `restart.sh -all` 也会生成并检查文档，失败时不得继续编译和启动；它们不能替代开发者补全注解。覆盖检查结果：0 为通过，1 为已执行比较但不一致，2 为检查无法执行，例如缺少入口、路由或文档、Python 环境缺失、应用导入或 OpenAPI 导出失败。非零都应阻断，不提供告警降级或跳过检查的开关。
 
-FastAPI 生成与比较均使用所属模块唯一的 `backend/venv/bin/python`，不回退到系统 Python。仅导入真实应用并读取 `app.openapi()`，不进入 lifespan、不启动服务或连接运行中的 ADDP。平台 CI 先通过现有 `prepare-python-gate` action 准备 Agent、Copilot 各自的环境。
+FastAPI 生成与比较均使用所属模块唯一的 `backend/venv/bin/python`，不回退到系统 Python。仅导入真实应用并读取 `app.openapi()`，不进入 lifespan、不启动服务或连接运行中的 ADDP。平台 CI 先通过现有 `prepare-python-gate` action 准备 Agent、Copilot、Knowledge 各自的环境。
 
 根 `make test-swagger` 执行检查脚本回归和全模块覆盖比较，`make test-authorization` 调用同一入口，并验证授权契约。门禁范围按[测试与验收规范](addp测试与验收规范.md)选择，不能用 Swagger UI 可访问代替检查通过。
 
@@ -192,7 +192,7 @@ go run ./authorization/cmd/manifest --coverage-report --repository-root ..
 
 ## Python 模块（FastAPI）
 
-FastAPI 模块（Agent、Copilot）由框架提供：
+FastAPI 模块（Agent、Copilot、Knowledge）由框架提供：
 
 - Swagger UI：`/docs`
 - ReDoc：`/redoc`
@@ -200,7 +200,7 @@ FastAPI 模块（Agent、Copilot）由框架提供：
 
 新增、删除、修改 FastAPI 路由时，必须同步端点描述、请求/响应模型、认证声明和 `openapi_extra`，并通过标准脚本重新导出、提交 `backend/openapi.json`；覆盖检查使用实时 `app.openapi()` 比较该投影。Console API 文档中心使用 OpenAPI JSON，不另建接口清单。
 
-开发重启必须在停止所选 Agent/Copilot 后，复用生命周期唯一依赖指纹与安装锁同步环境，再导入应用生成和校验 OpenAPI；不能以已有 venv 或少量可导入包推定完整。全量重启准备两个 Backend，局部只准备所选 Backend。独立文档生成／覆盖检查只使用 Owner venv，不隐式安装依赖，不改写活动服务环境；依赖准备与失败边界见[生命周期规范](addp开发服务生命周期与构建身份规范.md#python-依赖同步)。
+Knowledge 尚未纳入开发重启，需单独准备其环境。开发重启必须在停止所选 Agent/Copilot 后，复用生命周期唯一依赖指纹与安装锁同步环境，再导入应用生成和校验 OpenAPI；不能以已有 venv 或少量可导入包推定完整。全量重启准备两个 Backend，局部只准备所选 Backend。独立文档生成／覆盖检查只使用 Owner venv，不隐式安装依赖，不改写活动服务环境；依赖准备与失败边界见[生命周期规范](addp开发服务生命周期与构建身份规范.md#python-依赖同步)。
 
 ## 常见问题
 

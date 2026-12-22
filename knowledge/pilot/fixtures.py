@@ -10,7 +10,6 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg
-from flow import SCHEMA
 from minio import Minio
 from search import SearchIndex
 
@@ -19,15 +18,29 @@ from search import SearchIndex
 def database(pg_bin):
     with tempfile.TemporaryDirectory(dir="/tmp") as folder:
         data = Path(folder, "data")
-        subprocess.run([pg_bin / "initdb", "-D", data, "-A", "trust", "-E", "UTF8",
-                        "--locale=C", "--no-sync"], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(
+            [pg_bin / "initdb", "-D", data, "-A", "trust", "-E", "UTF8", "--locale=C", "--no-sync"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
         ctl = [pg_bin / "pg_ctl", "-D", data, "-w"]
-        subprocess.run([*ctl, "-l", Path(folder, "pg.log"), "-o",
-                        f"-c listen_addresses='' -c unix_socket_directories={folder} -p 35973", "start"],
-                       check=True)
+        subprocess.run(
+            [
+                *ctl,
+                "-l",
+                Path(folder, "pg.log"),
+                "-o",
+                f"-c listen_addresses='' -c unix_socket_directories={folder} -p 35973",
+                "start",
+            ],
+            check=True,
+        )
         try:
             with psycopg.connect(host=folder, port=35973, dbname="postgres", autocommit=True) as db:
-                db.execute(SCHEMA)
+                db.execute((Path(__file__).resolve().parents[1] / "backend/schema.sql").read_text())
+                db.execute(
+                    "INSERT INTO library(tenant,id,name,owner_membership) OVERRIDING SYSTEM VALUE VALUES (1,7,'A',101),(1,8,'B',101)"
+                )
                 yield db
         finally:
             subprocess.run([*ctl, "-m", "fast", "stop"], check=True)
@@ -43,8 +56,9 @@ def local_server(binary, args, **settings):
         data = Path(folder, "data")
         data.mkdir()
         command = [binary, *(arg.format(address=address, data=data) for arg in args)]
-        with subprocess.Popen(command, cwd=folder, env=env, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL) as process:
+        with subprocess.Popen(
+            command, cwd=folder, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        ) as process:
             try:
                 for _ in range(300):
                     if process.poll() is not None:
@@ -69,8 +83,13 @@ def local_server(binary, args, **settings):
 @contextmanager
 def storage(binary):
     key, secret = secrets.token_hex(8), secrets.token_hex(18)
-    with local_server(binary, ["server", "--address", "{address}", "{data}"],
-                      RUSTFS_ACCESS_KEY=key, RUSTFS_SECRET_KEY=secret, RUSTFS_CONSOLE_ENABLE="false") as address:
+    with local_server(
+        binary,
+        ["server", "--address", "{address}", "{data}"],
+        RUSTFS_ACCESS_KEY=key,
+        RUSTFS_SECRET_KEY=secret,
+        RUSTFS_CONSOLE_ENABLE="false",
+    ) as address:
         s3 = Minio(address, access_key=key, secret_key=secret, secure=False, region="us-east-1")
         s3.make_bucket("business")
         yield s3
@@ -82,8 +101,13 @@ def docreader(source):
     with (
         tempfile.TemporaryDirectory() as folder,
         open(Path(folder, "docreader.log"), "w") as log,
-        subprocess.Popen([source / "docreader/.venv/bin/python", "-u", script, "--pilot"],
-                         cwd=source, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT) as server,
+        subprocess.Popen(
+            [source / "docreader/.venv/bin/python", "-u", script, "--pilot"],
+            cwd=source,
+            stdin=subprocess.PIPE,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        ) as server,
     ):
         try:
             for _ in range(1800):
@@ -108,13 +132,29 @@ async def setup_search(address, master, dimension):
     endpoint = "http://" + address
     admin = SearchIndex(endpoint, master, dimension)
     try:
-        await admin.submit("PATCH", "/settings", {
-            "filterableAttributes": ["tenant", "library", "engine", "item", "generation"],
-            "searchableAttributes": ["text"],
-            "embedders": {"pdf": {"source": "userProvided", "dimensions": dimension}}})
-        key = (await admin.client.post("/keys", json={
-            "actions": ["search", "documents.add", "documents.delete", "tasks.get"],
-            "indexes": ["knowledge_pdf"], "expiresAt": None})).raise_for_status().json()["key"]
+        await admin.submit(
+            "PATCH",
+            "/settings",
+            {
+                "filterableAttributes": ["tenant", "library", "engine", "item", "generation"],
+                "searchableAttributes": ["text"],
+                "embedders": {"pdf": {"source": "userProvided", "dimensions": dimension}},
+            },
+        )
+        key = (
+            (
+                await admin.client.post(
+                    "/keys",
+                    json={
+                        "actions": ["search", "documents.add", "documents.delete", "tasks.get"],
+                        "indexes": ["knowledge_pdf"],
+                        "expiresAt": None,
+                    },
+                )
+            )
+            .raise_for_status()
+            .json()["key"]
+        )
         return SearchIndex(endpoint, key, dimension)
     finally:
         await admin.client.aclose()
