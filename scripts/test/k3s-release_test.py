@@ -4,6 +4,10 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import os
+import subprocess
+import sys
+import time
 import tarfile
 import tempfile
 import unittest
@@ -179,6 +183,34 @@ class K3sReleaseTest(unittest.TestCase):
                 self.assertEqual(pdb["spec"], {"minAvailable": 1,
                                                "selector": {"matchLabels": {"app.kubernetes.io/name": name}}})
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "probe uses Linux container tools")
+    def test_worker_probe_checks_container_local_marker_age(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            release = self.pair()
+            release["images"]["platform/quality-worker"] = release["images"]["platform/gateway"]
+            RELEASE.write_worker_profiles(release, directory)
+            spec = json.loads((directory / "k3s-quality-worker-deployment-patch.json").read_text())["spec"]
+            container, = spec["template"]["spec"]["containers"]
+            command = container["readinessProbe"]["exec"]["command"]
+            command[-1] = command[-1].replace("/tmp/addp-worker-claim-ready", "./ready")
+            marker = directory / "ready"
+
+            def ready():
+                return subprocess.run(command, cwd=directory, check=False).returncode == 0
+
+            self.assertFalse(ready())
+            marker.touch()
+            self.assertTrue(ready())
+            for age in (15, -60):
+                stamp = int(time.time()) - age
+                os.utime(marker, (stamp, stamp))
+                self.assertFalse(ready())
+            marker.unlink()
+            (directory / "other").touch()
+            marker.symlink_to("other")
+            self.assertFalse(ready())
+
     def test_worker_profiles_match_only_shipped_bounded_deployments(self):
         workers = ("meta-worker", "quality-worker", "security-worker", "transfer-bounded-worker")
         for worker in workers:
@@ -201,6 +233,11 @@ class K3sReleaseTest(unittest.TestCase):
                 spread, = pod["topologySpreadConstraints"]
                 self.assertEqual(hpa["spec"]["scaleTargetRef"]["name"], worker)
                 self.assertEqual(container["name"], worker)
+                self.assertIn({"name": "ADDP_WORKER_READINESS", "value": "1"}, container["env"])
+                probe = container["readinessProbe"]
+                self.assertEqual(probe["failureThreshold"], 1)
+                self.assertNotIn("livenessProbe", container)
+                self.assertIn("/tmp/addp-worker-claim-ready", probe["exec"]["command"][-1])
                 self.assertEqual(hpa["metadata"]["name"], budget["metadata"]["name"])
                 self.assertEqual(budget["metadata"]["name"], worker)
                 self.assertEqual((hpa["spec"]["minReplicas"], hpa["spec"]["maxReplicas"]), (1, 6))

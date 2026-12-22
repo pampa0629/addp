@@ -124,7 +124,7 @@ func run(parent context.Context, monolith bool) error {
 	}))
 	taskService := service.NewTaskService(db, executionEngineService, cfg)
 	if monolith {
-		taskService.SetBoundedProtectionSync(protectionStore.Initialized, projectionRunner.WaitForTenant)
+		taskService.SetInitialProtectionSync(protectionStore.Initialized, projectionRunner.WaitForTenant)
 	}
 	taskService.SetTaskSubjectAuthorizer(commonClient.NewSystemExecutionAuthorizationClient(cfg.SystemServiceURL, nil))
 	taskService.SetEngineDescriptorLookup(engineDescriptor)
