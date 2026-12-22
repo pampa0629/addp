@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
 	commonExecution "github.com/addp/common/execution"
@@ -53,12 +54,67 @@ func (s *ScanExecutionService) ClaimNextBoundedExecution(ctx context.Context, wo
 			}
 			return fmt.Errorf("meta task %d summary no longer matches execution %s", taskID, execution.ExecutionID)
 		}
-		return commonExecution.UpdateWithLease(ctx, tx, *lease, nil)
+		var fields map[string]any
+		if recoverableBasicScan(execution) && (execution.Attempt == 1 || beforeDispatch(execution, execution.Attempt-1)) {
+			execution.Metadata = commonModels.JSONMap{scanAdmissionKey: strconv.Itoa(lease.Attempt)}
+			fields = map[string]any{"metadata": execution.Metadata}
+		}
+		return commonExecution.UpdateWithLease(ctx, tx, *lease, fields)
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 	return execution, lease, nil
+}
+
+// This is positive evidence for one attempt, never inferred from a lack of
+// progress. Workers predating this protocol cannot create a matching marker.
+const scanAdmissionKey = "scan_before_dispatch_attempt"
+
+func recoverableBasicScan(run *commonExecution.TaskExecution) bool {
+	cfg := run.ExecutionConfig
+	digest, _ := cfg["task_definition_digest"].(string)
+	if run.Source != commonExecution.ModuleMeta || run.SourceTaskID == nil || run.ParentExecutionID != nil ||
+		run.ExecutionAuthorizationID != nil || run.Progress != 0 || digest == "" ||
+		cfg["engine_type"] != "postgresql" || cfg["scan_depth"] != "basic" {
+		return false
+	}
+	for _, k := range []string{"initial_production_receipt", "production_basic_execution_id", "upload_receipt", "refresh_scope"} {
+		if _, exists := cfg[k]; exists {
+			return false
+		}
+	}
+	for k := range run.Metadata {
+		if k != commonExecution.ObservabilityKey && k != scanAdmissionKey {
+			return false
+		}
+	}
+	return true
+}
+
+func beforeDispatch(run *commonExecution.TaskExecution, attempt int) bool {
+	return attempt > 0 && run.Metadata[scanAdmissionKey] == strconv.Itoa(attempt)
+}
+
+// Retire the marker under the active lease before the first source operation.
+// A concurrently recorded cancellation must survive this transition.
+func (s *ScanExecutionService) beginScan(ctx context.Context, run *commonExecution.TaskExecution, lease commonExecution.Lease) error {
+	fields := scantask.RunningExecutionFields()
+	if !beforeDispatch(run, lease.Attempt) {
+		return commonExecution.UpdateWithLease(ctx, s.db, lease, fields)
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		current, err := commonExecution.LockActiveLease(ctx, tx, lease)
+		if err != nil {
+			return err
+		}
+		if !beforeDispatch(current, lease.Attempt) {
+			return fmt.Errorf("scan admission already consumed")
+		}
+		delete(current.Metadata, scanAdmissionKey)
+		fields["metadata"] = current.Metadata
+		return commonExecution.UpdateWithLease(ctx, tx, lease, fields)
+	})
 }
 
 func (s *ScanExecutionService) FailExpiredBoundedExecutions(ctx context.Context, now time.Time, limit int) (int, error) {
@@ -81,6 +137,17 @@ func (s *ScanExecutionService) FailExpiredBoundedExecutions(ctx context.Context,
 			lease, err := commonExecution.LeaseFromExecution(item)
 			if err != nil {
 				return err
+			}
+			if item.Attempt < item.MaxAttempts && recoverableBasicScan(&item) && beforeDispatch(&item, item.Attempt) {
+				if err := commonExecution.RetryExpired(ctx, tx, lease, "采集前租约过期，等待重新领取"); err != nil {
+					return err
+				}
+				if err := updateScanTaskSummary(tx, &item, commonExecution.ExecutionStatusPending, now); err != nil {
+					return err
+				}
+				// The same execution still owns its deduplication lock.
+				count++
+				continue
 			}
 			fields := map[string]interface{}{
 				"current_step": "执行租约已过期，需要显式重试",

@@ -70,6 +70,11 @@ func (s *ScanExecutionService) cancelPGCollection(ctx context.Context, tenantID 
 			}
 		}
 		if run.Status == execution.ExecutionStatusPending {
+			if beforeDispatch(&run, run.Attempt) {
+				// Previously leased: keep cancellation intent for the next
+				// worker's pre-read check, never pretend it was unstarted.
+				return nil
+			}
 			if run.Attempt != 0 {
 				return commonapi.ErrConflict
 			}

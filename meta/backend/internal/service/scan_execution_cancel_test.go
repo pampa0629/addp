@@ -73,7 +73,7 @@ func exerciseScanCancellation(t *testing.T, db *gorm.DB) {
 					t.Fatalf("claim %v %v", claimed, err)
 				}
 				s.BindBoundedLease(run.ExecutionID, *lease)
-				defer s.UnbindBoundedLease(run.ExecutionID)
+				defer s.UnbindBoundedLease(*lease)
 				run = claimed
 				s.SetCollectionAuthorizationClient(collectionClientFunc(func(_ context.Context, _ uint, r execution.MetaCollectionAccessRequest) (*execution.MetaCollectionAccessObservation, error) {
 					checks++
