@@ -22,17 +22,23 @@ type IAMTaskAuthorizationSubjectRequest struct {
 	DefinitionHash string `json:"definition_hash"`
 }
 
+type IAMResolveTaskSubjectRequest struct {
+	IAMTaskAuthorizationSubjectRequest
+	AuthorizedAt *time.Time `json:"authorized_at,omitempty"`
+}
+
 type IAMTaskAuthorizationSubjectResponse struct {
-	ID                   string    `json:"id"`
-	OwnerModule          string    `json:"owner_module"`
-	TaskType             string    `json:"task_type"`
-	TaskRef              string    `json:"task_ref"`
-	DefinitionHash       string    `json:"definition_hash"`
-	TenantID             string    `json:"tenant_id"`
-	PrincipalID          string    `json:"principal_id"`
-	TenantMembershipID   string    `json:"tenant_membership_id"`
-	AuthorizationVersion string    `json:"authorization_version"`
-	AuthorizedAt         time.Time `json:"authorized_at"`
+	ID                            string    `json:"id"`
+	OwnerModule                   string    `json:"owner_module"`
+	TaskType                      string    `json:"task_type"`
+	TaskRef                       string    `json:"task_ref"`
+	DefinitionHash                string    `json:"definition_hash"`
+	TenantID                      string    `json:"tenant_id"`
+	PrincipalID                   string    `json:"principal_id"`
+	TenantMembershipID            string    `json:"tenant_membership_id"`
+	AuthorizationVersion          string    `json:"authorization_version"`
+	ExecutionAuthorizationVersion string    `json:"execution_authorization_version,omitempty"`
+	AuthorizedAt                  time.Time `json:"authorized_at"`
 }
 
 type taskAuthorizationSubjectService interface {
@@ -68,7 +74,8 @@ func NewIAMTaskAuthorizationSubjectHandler(service taskAuthorizationSubjectServi
 // @x-addp-conditional-permissions ["orchestrator.workflow.execute","transfer.task.execute"]
 // @Router       /auth/task-authorization-subjects [post]
 func (h *IAMTaskAuthorizationSubjectHandler) Authorize(c *gin.Context) {
-	request, taskRef, ok := bindTaskAuthorizationSubjectRequest(c)
+	var request IAMTaskAuthorizationSubjectRequest
+	taskRef, ok := bindTaskAuthorizationSubjectRequest(c, &request, &request.TaskRef)
 	if !ok {
 		return
 	}
@@ -121,13 +128,13 @@ func (h *IAMTaskAuthorizationSubjectHandler) Authorize(c *gin.Context) {
 
 // Resolve godoc
 // @Summary      解析定时任务授权主体 | Resolve a scheduled task authorization subject
-// @Description  仅对应 owner 的 addp-orchestrator 或 addp-transfer Tenant Service Principal 可解析与当前定义哈希匹配且仍有效的任务授权主体 | Only the matching owner addp-orchestrator or addp-transfer tenant service principal may resolve a still-valid task subject matching the current definition hash
+// @Description  限对应模块解析原任务。Transfer 须提供原授权时间 authorized_at，同时返回保存版本和本次执行版本，原主体失去调度资格返回 403 task_authorization_revoked。 | Only the owning module may resolve the bound task. Transfer requires the original authorized_at and returns saved and current execution versions. Loss of the original actor's eligibility returns 403 task_authorization_revoked.
 // @Tags         Runtime 执行授权 | Runtime Execution Authorization
 // @Accept       json
 // @Produce      json
 // @Security     BearerAuth
 // @Param        id path string true "任务授权主体 ID | Task authorization subject ID"
-// @Param        request body IAMTaskAuthorizationSubjectRequest true "任务定义身份 | Task definition identity"
+// @Param        request body IAMResolveTaskSubjectRequest true "任务定义身份 | Task definition identity"
 // @Success      200 {object} IAMTaskAuthorizationSubjectResponse
 // @Failure      400 {object} IAMErrorResponse
 // @Failure      401 {object} IAMErrorResponse
@@ -141,7 +148,8 @@ func (h *IAMTaskAuthorizationSubjectHandler) Resolve(c *gin.Context) {
 		respondExecutionAuthorizationError(c, fmt.Errorf("%w: invalid task authorization subject ID", commonapi.ErrBadRequest))
 		return
 	}
-	request, taskRef, ok := bindTaskAuthorizationSubjectRequest(c)
+	var request IAMResolveTaskSubjectRequest
+	taskRef, ok := bindTaskAuthorizationSubjectRequest(c, &request, &request.TaskRef)
 	if !ok {
 		return
 	}
@@ -159,7 +167,7 @@ func (h *IAMTaskAuthorizationSubjectHandler) Resolve(c *gin.Context) {
 		return
 	}
 	result, err := h.service.Resolve(c.Request.Context(), iam.ResolveTaskSubjectInput{
-		SubjectID: subjectID, OwnerModule: request.OwnerModule, TaskType: request.TaskType,
+		SubjectID: subjectID, AuthorizedAt: request.AuthorizedAt, OwnerModule: request.OwnerModule, TaskType: request.TaskType,
 		TaskRef: taskRef, DefinitionHash: request.DefinitionHash, TenantID: int64(tenantID),
 		ServicePrincipalID: int64(principalID), ServiceClientID: *authContext.Client.ClientID,
 		Audit: iamAuditMetadataWithStatus(c, http.StatusOK),
@@ -171,22 +179,21 @@ func (h *IAMTaskAuthorizationSubjectHandler) Resolve(c *gin.Context) {
 	c.JSON(http.StatusOK, mapTaskAuthorizationSubject(result))
 }
 
-func bindTaskAuthorizationSubjectRequest(c *gin.Context) (IAMTaskAuthorizationSubjectRequest, uuid.UUID, bool) {
-	var request IAMTaskAuthorizationSubjectRequest
-	if err := commonapi.BindOptionalJSONStrict(c, &request); err != nil {
+func bindTaskAuthorizationSubjectRequest(c *gin.Context, request any, ref *string) (uuid.UUID, bool) {
+	if err := commonapi.BindOptionalJSONStrict(c, request); err != nil {
 		respondExecutionAuthorizationError(c, fmt.Errorf("%w: invalid task authorization subject request", commonapi.ErrBadRequest))
-		return request, uuid.Nil, false
+		return uuid.Nil, false
 	}
-	taskRef, err := uuid.Parse(request.TaskRef)
-	if err != nil || taskRef == uuid.Nil || taskRef.String() != request.TaskRef {
+	taskRef, err := uuid.Parse(*ref)
+	if err != nil || taskRef == uuid.Nil || taskRef.String() != *ref {
 		respondExecutionAuthorizationError(c, fmt.Errorf("%w: invalid task authorization task_ref", commonapi.ErrBadRequest))
-		return request, uuid.Nil, false
+		return uuid.Nil, false
 	}
-	return request, taskRef, true
+	return taskRef, true
 }
 
 func mapTaskAuthorizationSubject(subject *iam.ResolvedTaskAuthorizationSubject) IAMTaskAuthorizationSubjectResponse {
-	return IAMTaskAuthorizationSubjectResponse{
+	result := IAMTaskAuthorizationSubjectResponse{
 		ID: strconv.FormatInt(subject.ID, 10), OwnerModule: subject.OwnerModule,
 		TaskType: subject.TaskType, TaskRef: subject.TaskRef.String(), DefinitionHash: subject.DefinitionHash,
 		TenantID: strconv.FormatInt(subject.TenantID, 10), PrincipalID: strconv.FormatInt(subject.PrincipalID, 10),
@@ -194,4 +201,8 @@ func mapTaskAuthorizationSubject(subject *iam.ResolvedTaskAuthorizationSubject) 
 		AuthorizationVersion: strconv.FormatInt(subject.AuthorizationVersion, 10),
 		AuthorizedAt:         subject.AuthorizedAt.UTC(),
 	}
+	if subject.ExecutionAuthorizationVersion > 0 {
+		result.ExecutionAuthorizationVersion = strconv.FormatInt(subject.ExecutionAuthorizationVersion, 10)
+	}
+	return result
 }
