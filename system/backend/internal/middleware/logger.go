@@ -35,6 +35,13 @@ func SuppressRoutineHeartbeatAudit(c *gin.Context) {
 	c.Set(routineHeartbeatAuditSuppressedKey, true)
 }
 
+const requestAuditTimingKey = "system.request_audit_timing"
+
+// ObserveRequestAudit reports only the synchronous audit write for this request.
+func ObserveRequestAudit(c *gin.Context, observe func(time.Duration)) {
+	c.Set(requestAuditTimingKey, observe)
+}
+
 func LoggerMiddleware(writer RequestAuditWriter) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if strings.Contains(c.Request.URL.Path, "/internal/") || (c.Request.Method == "GET" && !isRuntimeLogRead(c)) {
@@ -57,7 +64,16 @@ func LoggerMiddleware(writer RequestAuditWriter) gin.HandlerFunc {
 		}
 
 		event := requestAuditEvent(c, requestID, time.Since(startedAt))
-		if err := writer.Write(c.Request.Context(), event); err != nil {
+		observer, _ := c.Get(requestAuditTimingKey)
+		var before time.Time
+		if observer != nil {
+			before = time.Now()
+		}
+		err := writer.Write(c.Request.Context(), event)
+		if report, ok := observer.(func(time.Duration)); ok {
+			report(time.Since(before))
+		}
+		if err != nil {
 			logger.L().Error("写入请求审计事件失败", "error", err, "event", event.EventName, "request_id", requestID)
 		}
 	}

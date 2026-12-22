@@ -549,3 +549,63 @@ func TestDevelopNavigationUsesOnlyItsExistingFunctionAndOrdinaryUser(t *testing.
 		})
 	}
 }
+
+func TestNavigationAndMetaQueryCompletionDiagnostics(t *testing.T) {
+	var logs bytes.Buffer
+	logger.Init(logger.Options{Writer: &logs})
+	t.Cleanup(func() { logger.Init(logger.Options{}) })
+	target := plugin.TabularItemPath(12, "schema", "public", "private_query_fixture")
+	query, _ := json.Marshal(authorization.SourceMetadataCheckRequest{Targets: []plugin.EngineCatalogPath{target}})
+	navigation, _ := json.Marshal(authorization.SourceNavigationCheckRequest{Targets: []plugin.EngineCatalogPath{plugin.ObjectRootPath(12)}})
+	for _, tc := range []struct {
+		path, group, permission string
+		body                    []byte
+	}{
+		{"meta-query", "meta_query", engineaccess.MetaCatalogReadPermission, query},
+		{"manager-navigation", "manager_navigation", engineaccess.ManagerPreviewReadPermission, navigation},
+	} {
+		for _, allowed := range []bool{false, true} {
+			t.Run(tc.path, func(t *testing.T) {
+				current := sourceReadCheckAuth()
+				current.Authorization.RoleAssignments[0].Permissions = []string{tc.permission}
+				if !allowed {
+					current.Authorization.RoleAssignments = []authorization.RoleAssignment{}
+				}
+				auth, err := middleware.NewIAMAuthenticationMiddleware(iamActorResolver{authContext: &current})
+				if err != nil {
+					t.Fatal(err)
+				}
+				guard, err := middleware.NewIAMCredentialGuard(middleware.IAMTokenTypeFirstPartyAccess, middleware.IAMTokenTypeOAuthAccess)
+				if err != nil {
+					t.Fatal(err)
+				}
+				router := modulelifecycle.NewRouter()
+				writer := &capturingServiceAuditWriter{}
+				router.Use(middleware.LoggerMiddleware(writer))
+				if err := RegisterEngineAccessMetadataCheckRoutes(router.Group("/api/v1/system"), &IAMRuntime{Authentication: auth, UserAccessCredential: guard}, &EngineAccessMetadataCheckHandler{service: &metadataCheckFixture{}}); err != nil {
+					t.Fatal(err)
+				}
+				req := httptest.NewRequest("POST", "/api/v1/system/engine-access/metadata-checks/"+tc.path, bytes.NewReader(tc.body))
+				req.Header.Set("Authorization", "Bearer addp_at_test")
+				resp := httptest.NewRecorder()
+				logs.Reset()
+				router.ServeHTTP(resp, req)
+				if (allowed && resp.Code != 200) || (!allowed && resp.Code != 403) {
+					t.Fatalf("unexpected status %d", resp.Code)
+				}
+				entry := runtimelog.Normalize(runtimelog.Options{Module: "system", Role: "backend", InstanceID: "fixture"}, "stdout", logs.Bytes(), 1, false)
+				var event struct {
+					ID          string                      `json:"request_id"`
+					Diagnostics map[string]map[string]int64 `json:"diagnostics"`
+				}
+				if json.Unmarshal([]byte(entry.Message), &event) != nil || event.ID == "" || event.ID != resp.Header().Get("X-Request-ID") || len(event.Diagnostics) != 1 || writer.event.EventName != "http.request.completed" {
+					t.Fatal("diagnostics missing or audit displaced")
+				}
+				d := event.Diagnostics[tc.group]
+				if _, ok := d["request_audit_ns"]; !ok || d["request_audit_ns"] < 0 || d["rule_query_count"] != 0 || strings.Contains(entry.Message, "addp_at_test") || strings.Contains(entry.Message, "private_query_fixture") || strings.Contains(resp.Body.String(), "request_audit_ns") {
+					t.Fatal("unsafe or missing diagnostic fields")
+				}
+			})
+		}
+	}
+}
