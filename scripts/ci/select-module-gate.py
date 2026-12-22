@@ -168,6 +168,10 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                             "job_status": "success"}
                 if record.get("selected") is not True or any(record.get(key) != value for key, value in expected.items()):
                     continue
+                if job_id in {"system-iam-postgres-verification", "common-mysql-data-protection", "platform-consistency"}:
+                    if (job.get("run_id") != run_id or job.get("run_attempt") != source_attempt
+                            or job.get("head_sha") != parents[1] or record.get("failure_stage") is not None):
+                        continue
                 tested_sha = record.get("workflow_sha", "")
                 checked_out = re.findall(r"(?m)^\S+Z \[command\][^\r\n]*\bgit log -1 --format=%H\r?\n\S+Z ([a-f0-9]{40})\r?$", logs)
                 if checked_out != [tested_sha]:
@@ -211,13 +215,91 @@ def release_gate_steps(repository: Path, head: str, *, for_pr: bool) -> dict[str
     return gates
 
 
+def database_pr_gates(workflow: dict, environment: dict[str, str]) -> dict:
+    """Only a normal push of the exact merge can inherit database checks."""
+    try:
+        event = json.loads(Path(environment["GITHUB_EVENT_PATH"]).read_text())
+        if (event["ref"] != "refs/heads/main" or event["forced"] is not False
+                or event["before"] != environment["ADDP_CI_BEFORE"] or event["after"] != environment["ADDP_CI_HEAD"]):
+            return {}
+    except (KeyError, OSError, ValueError, TypeError):
+        return {}
+    gates = {}
+    for gate, service in (("system-iam-postgres", "postgres"), ("common-mysql-data-protection", "mysql")):
+        job_id = gate + "-verification" if service == "postgres" else gate
+        job = workflow["jobs"].get(job_id, {})
+        steps = job.get("steps", [])
+        if (not independent_job_inputs(workflow, gate) or "strategy" in job or job.get("continue-on-error")
+                or job.get("runs-on") != "ubuntu-24.04" or set(job.get("services", {})) != {service}
+                or not steps or any(not t.get("name") or t.get("continue-on-error") for t in steps)
+                or len({t["name"] for t in steps}) != len(steps)):
+            continue
+        required = {t["name"] for t in steps if service == "postgres" or t.get("if", "always()") == "always()"}
+        gates[job["name"]] = (job_id, job["name"], required | {"Initialize containers", "Stop containers"})
+    return gates
+
+
+def verified_database_cases(repository: Path, workflow: dict, job: dict, record: dict, logs: str) -> list[str]:
+    iam = record["job"] == "system-iam-postgres-verification"
+    service = "postgres" if iam else "mysql"
+    spec = workflow["jobs"][record["job"]]
+    image = spec["services"][service].get("image", "")
+    module = (repository / ("system/backend/go.mod" if iam else "common/go.mod")).read_text()
+    versions = re.findall(r"(?m)^toolchain go(\S+)$", module) or re.findall(r"(?m)^go (\S+)$", module)
+    if (record.get("workflow") != workflow["name"] or record.get("gate_outcome") != ("success" if iam else None)
+            or not re.fullmatch(service + r":[\d.]+@sha256:[a-f0-9]{64}", image)
+            or not re.search(r"(?m)^\S+Z ##\[command\]\S*/docker pull " + re.escape(image) + r"\r?$", logs)
+            or f"Z {service} service is healthy." not in logs or len(versions) != 1
+            or re.findall(r"(?m)^\S+Z go version go(\S+) linux/amd64\r?$", logs) != versions):
+        return []
+    commands = re.findall(r"(?m)^\S+Z ##\[group\]Run (make [^\r\n]+)\r?$", logs)
+    if iam:
+        node = (repository / ".node-version").read_text().strip()
+        if (commands == ["make test-system-iam-postgres", "make test-dev-platform-database"]
+                and re.findall(r"(?m)^\S+Z node: v(\d+)\.\d+\.\d+\r?$", logs) == [node]
+                and re.findall(r"(?m)^\S+Z Successfully set up CPython \((\d+\.\d+)\.\d+\)\r?$", logs) == ["3.12"]
+                and "Z Verified native preparation, read-only repeat, missing checksum rejection and explicit recovery." in logs
+                and "Z System IAM PostgreSQL completed successfully." in logs):
+            return ["system-iam-postgres"]
+        return []
+
+    # Bind every conditional step to its registered case, including skipped ones.
+    results = {step["name"]: step["conclusion"] for step in job["steps"]}
+    if len(results) != len(job["steps"]):
+        return []
+    registered, passed, expected = [], [], []
+    for step in spec["steps"]:
+        if step.get("if", "always()") == "always()":
+            continue
+        match = re.fullmatch(r"contains\(fromJSON\(needs.selection.outputs.mysql_cases\), '([\w-]+)'\)", step["if"])
+        status = results.get(step["name"])
+        if not match or status not in ("success", "skipped"):
+            return []
+        registered.append(match[1])
+        if status == "success":
+            passed.append(match[1])
+            expected.append(step.get("run"))
+    return passed if registered == list(MYSQL_TEST_PACKAGES) and commands == expected else []
+
+
 def record_release_pr_coverage(repository: Path, environment: dict[str, str]) -> None:
     if environment.get("ADDP_CI_EVENT") != "push" or environment.get("GITHUB_REF") != "refs/heads/main":
         return
-    gates = release_gate_steps(repository, environment["ADDP_CI_HEAD"], for_pr=True)
+    head = environment["ADDP_CI_HEAD"]
+    gates = release_gate_steps(repository, head, for_pr=True)
+    workflow = workflow_snapshots(repository, head, head, RELEASE_WORKFLOW)[0]
+    databases = database_pr_gates(workflow, environment) if workflow else {}
     with Path(environment["GITHUB_ENV"]).open("a") as output:
-        for job, record, _, url in same_tree_pr_jobs(repository, environment, "release-and-t2-gates.yml", gates):
+        for job, record, logs, url in same_tree_pr_jobs(repository, environment, "release-and-t2-gates.yml", gates | databases):
             gate = record["job"]
+            if job["name"] in databases:
+                cases = verified_database_cases(repository, workflow, job, record, logs)
+                if not cases:
+                    continue
+                if gate == "common-mysql-data-protection":
+                    print(f"ADDP_CI_PR_mysql_cases={','.join(cases)}", file=output)
+                else:
+                    gate = "system-iam-postgres"
             print(f"ADDP_CI_PR_{gate.replace('-', '_')}={url}", file=output)
 
 
@@ -729,9 +811,10 @@ def changed_platform_outputs(old: dict, new: dict) -> set[str] | None:
     previous, current = dict(old), dict(new)
     steps, updates = previous.pop("steps", []), current.pop("steps", [])
     outputs, revised = previous.pop("outputs", {}), current.pop("outputs", {})
-    if previous != current or len(steps) != len(updates) or outputs.keys() != revised.keys():
+    if (previous != current or len(steps) != len(updates)
+            or (outputs.keys() ^ revised.keys()) - {"platform_covered"}):
         return None
-    changed = {key for key in outputs if outputs[key] != revised[key]}
+    changed = {key for key in outputs.keys() | revised.keys() if outputs.get(key) != revised.get(key)}
     for left, right in zip(steps, updates):
         if left == right:
             continue
@@ -1406,23 +1489,36 @@ if selector_path in files:
                 paths = node.value.args[0]
                 paths.elts = [x for x in paths.elts if not (isinstance(x, ast.Constant) and x.value in ignored)]
 
-        # Preflight tests the Console-only classifier. Keep its caller, signature
-        # and all other uses visible unless this is the isolated owner filter.
-        console_filter = ast.parse(
-            "if module_name == 'console':\n"
-            "    files = console_frontend_inputs(repository, base, head, files)"
-        ).body[0]
+        # Preflight owns these private frontend classifiers. Keep changed
+        # callers, signatures, decorators and any other references visible.
+        for helper, condition in (
+            ("console_frontend_inputs", "module_name == 'console'"),
+            ("diagnostic_frontend_inputs", "SHARED_FRONTEND_CATALOGS.issubset(files) and "
+             "(environment.get('ADDP_CI_EVENT') == 'pull_request' or "
+             "environment.get('ADDP_CI_EVENT') == 'push' and environment.get('ADDP_CI_BEFORE', '').strip('0'))"),
+        ):
+            call = ast.parse(f"if {condition}:\n    files = {helper}(repository, base, head, files)").body[0]
+            for node in list(tree.body):
+                if isinstance(node, ast.FunctionDef) and node.name == helper:
+                    if (node.decorator_list or ast.unparse(node.args) !=
+                            "repository: Path, base: str, head: str, files: list[str]" or not node.returns
+                            or ast.unparse(node.returns) != "list[str]"):
+                        return None
+                    tree.body.remove(node)
+                    for block in function.body:
+                        if isinstance(block, ast.If) and ast.unparse(block.test) == "frontend" and not block.orelse:
+                            block.body = [stmt for stmt in block.body if ast.dump(stmt) != ast.dump(call)]
+            if any(isinstance(ref, ast.Name) and ref.id == helper for ref in ast.walk(tree)):
+                return None
+
         for node in list(tree.body):
-            if isinstance(node, ast.FunctionDef) and node.name == "console_frontend_inputs":
-                if (node.decorator_list or ast.unparse(node.args) !=
-                        "repository: Path, base: str, head: str, files: list[str]" or not node.returns
-                        or ast.unparse(node.returns) != "list[str]"):
+            if isinstance(node, ast.FunctionDef) and node.name == "diagnostic_consumers":
+                if ([ast.unparse(d) for d in node.decorator_list] != ["lru_cache(maxsize=32)"]
+                        or ast.unparse(node.args) != "repository: Path, base: str, head: str, includes_test: bool"
+                        or not node.returns or ast.unparse(node.returns) != "frozenset[str]"):
                     return None
                 tree.body.remove(node)
-                for block in function.body:
-                    if isinstance(block, ast.If) and ast.unparse(block.test) == "frontend" and not block.orelse:
-                        block.body = [stmt for stmt in block.body if ast.dump(stmt) != ast.dump(console_filter)]
-        if any(isinstance(ref, ast.Name) and ref.id == "console_frontend_inputs" for ref in ast.walk(tree)):
+        if any(isinstance(ref, ast.Name) and ref.id == "diagnostic_consumers" for ref in ast.walk(tree)):
             return None
 
         def self_filter(statement: ast.stmt) -> bool:
@@ -1516,7 +1612,8 @@ if selector_path in files:
         # Coverage only supplies evidence to an already selected gate. Keep
         # the decision to use it, the event guards and the business inputs.
         if consumer not in {"frontend", "without-pr-evidence"}:
-            evidence_helpers = {"release_gate_steps", "record_release_pr_coverage", "schedule_push_coverage"}
+            evidence_helpers = {"database_pr_gates", "verified_database_cases", "release_gate_steps",
+                                "record_release_pr_coverage", "schedule_push_coverage"}
             # These two helpers are private to evidence collection. Preserve
             # signatures, decorators and any new reference from input selection.
             readers = {"same_tree_pr_jobs", "actions_api"}
@@ -1580,6 +1677,10 @@ if selector_path in files:
         # Go, Execution and frontend input selection do not read PR results.
         # Keep dispatch, shared helpers and any new references in the comparison.
         for node in tree.body:
+            # The workflow comparison itself runs on this diff. Do not expand
+            # every matrix just because its output comparison implementation changed.
+            if isinstance(node, ast.FunctionDef) and node.name == "changed_platform_outputs":
+                node.body = [ast.Pass()]
             # The private Go classifier is tested in preflight. Business paths
             # still go through the current classifier individually.
             if isinstance(node, ast.FunctionDef) and node.name in {
@@ -1597,7 +1698,8 @@ if selector_path in files:
                 tree.body.remove(node)
         if any(isinstance(ref, ast.Name) and ref.id == "release_reads_make_changes" for ref in ast.walk(tree)):
             return None
-        evidence = {"release_gate_steps", "record_release_pr_coverage", "same_tree_pr_jobs", "actions_api", "release_api",
+        evidence = {"database_pr_gates", "verified_database_cases", "release_gate_steps", "record_release_pr_coverage",
+                    "same_tree_pr_jobs", "actions_api", "release_api",
                     "schedule_push_coverage", "record_push_coverage"}
         if consumer == "frontend":
             evidence.update({"spark_pr_job", "select_owner_go_runners"})
@@ -1633,7 +1735,7 @@ if selector_path in files:
                for n in ast.walk(tree)):
             return None
         # Plain module selection runs neither the Go owner command nor a Release job comparator.
-        releases = {"independent_job_inputs", "release_job_unchanged", "release_gate_steps"}
+        releases = {"independent_job_inputs", "release_job_unchanged", "release_gate_steps", "database_pr_gates"}
         other_nodes = [node for node in tree.body
                        if not isinstance(node, ast.FunctionDef) or node.name not in releases]
         if any(isinstance(node, ast.Name) and node.id == "independent_job_inputs"
@@ -2353,6 +2455,84 @@ def frontend_literal_consumers(
     return consumers
 
 
+def diagnostic_frontend_inputs(repository: Path, base: str, head: str, files: list[str]) -> list[str]:
+    """Narrow only paired plain-text changes to existing execution diagnostics."""
+    shared = {path for path in files if path.startswith("common-frontend/")}
+    test = "common-frontend/basic/tests/executionFailure.test.mjs"
+    if shared - SHARED_FRONTEND_CATALOGS - {test}:
+        return files
+    owners = diagnostic_consumers(repository, merge_base(repository, base, head), head, test in shared)
+    if not owners:
+        return files
+    return [path for path in files if path not in shared] + [f"{owner}/frontend/" for owner in sorted(owners)]
+
+
+@lru_cache(maxsize=32)
+def diagnostic_consumers(repository: Path, base: str, head: str, includes_test: bool) -> frozenset[str]:
+    test = "common-frontend/basic/tests/executionFailure.test.mjs"
+    paths = sorted(SHARED_FRONTEND_CATALOGS) + ([test] if includes_test else [])
+    # Reject additions, removals and type/mode changes, including symlinks.
+    raw = subprocess.check_output(
+        ["git", "diff", "--raw", "-z", "--no-renames", base, head, "--", *paths],
+        cwd=repository, text=True,
+    ).split("\0")[:-1]
+    if set(raw[1::2]) != set(paths) or not all(row.startswith(":100644 100644 ") for row in raw[::2]):
+        return frozenset()
+    edits = set()
+    for path in sorted(SHARED_FRONTEND_CATALOGS):
+        try:
+            before, after = (
+                json.loads(subprocess.check_output(
+                    ["git", "show", f"{revision}:{path}"], cwd=repository, stderr=subprocess.PIPE,
+                ), object_pairs_hook=unique_json_object)
+                for revision in (base, head)
+            )
+            changed = set()
+            for group in ("reasons", "actions"):
+                old = before["common"]["executionFailure"][group]
+                new = after["common"]["executionFailure"][group]
+                if not isinstance(old, dict) or not isinstance(new, dict) or old.keys() != new.keys():
+                    return frozenset()
+                for key, value in old.items():
+                    if not isinstance(value, str) or not isinstance(new[key], str):
+                        return frozenset()
+                    if value != new[key]:
+                        if (not re.fullmatch(r"[a-z][a-z0-9_]*", key) or not new[key].strip()
+                                or any(char in value + new[key] for char in "{}@|%")):
+                            return frozenset()
+                        changed.add((group, key))
+                        new[key] = value
+            if not changed or json.dumps(before, sort_keys=True) != json.dumps(after, sort_keys=True):
+                return frozenset()
+            edits.add(frozenset(changed))
+        except (ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+            return frozenset()
+    if len(edits) != 1:
+        return frozenset()
+    # Include direct catalog fixtures and the components wrapping the
+    # diagnostic presenter. Unknown shared wrappers invalidate the shortcut.
+    markers = [
+        "executionFailure", "ExecutionFailure", "execution-failure", "ExecutionResultPage", "execution-result-page",
+        "ExecutionSteps", "execution-steps", "ProductionHealth", "production-health", "ProductionImpact",
+        "production-impact", "common-frontend/basic/src/i18n/", "failureReasons",
+        *sorted({key for _, key in edits.pop()}),
+    ]
+    known = ("common-frontend/basic/src/index.js", "common-frontend/basic/src/utils/executionFailure.mjs",
+             "common-frontend/basic/src/components/ExecutionFailure.vue",
+             "common-frontend/basic/src/components/ExecutionResultPage.vue",
+             "common-frontend/basic/src/components/ExecutionSteps.vue",
+             "common-frontend/basic/src/components/ProductionHealth.vue",
+             "common-frontend/basic/src/components/ProductionImpact.vue",
+             "common-frontend/basic/tests/", "common-frontend/docs/", *SHARED_FRONTEND_CATALOGS)
+    owners = set()
+    for revision in (base, head):
+        refs = frontend_literal_consumers(repository, revision, markers, exclude=known)
+        if not refs:
+            return frozenset()
+        owners.update(refs)
+    return frozenset(owners | {"console"})
+
+
 def console_frontend_inputs(repository: Path, base: str, head: str, files: list[str]) -> list[str]:
     """Console mounts owner pages and imports fixtures, not standalone browser tests."""
     specs = {path for path in files if re.fullmatch(
@@ -2576,13 +2756,26 @@ def select_mysql_cases(repository: Path, environment: dict[str, str]) -> list[st
     base, head = selection_range(changed_gate, repository, environment)
     if not base:
         return list(inputs)
+    def uncovered(cases: list[str]) -> list[str]:
+        if (cases and environment.get("ADDP_CI_EVENT") == "push" and environment.get("GITHUB_REF") == "refs/heads/main"
+                and environment.get("ADDP_CI_BEFORE") == base and environment.get("ADDP_CI_FORCE") != "true"
+                and environment.get("ADDP_CI_PR_mysql_cases") == ",".join(cases)
+                and (url := environment.get("ADDP_CI_PR_common_mysql_data_protection"))):
+            message = f"MySQL {','.join(cases)}: reused successful same-tree PR job {url}"
+            print(message)
+            if summary := environment.get("GITHUB_STEP_SUMMARY"):
+                with Path(summary).open("a") as stream:
+                    print(f"- {message}", file=stream)
+            return []
+        return cases
+
     files = release_changed_paths(changed_gate, repository, base, head)
     if any(path.startswith(".github/actions/ci-gate-summary/") for path in files) or (
         RELEASE_WORKFLOW in files and not release_job_unchanged(
             workflow_snapshots(repository, base, head, RELEASE_WORKFLOW), gate, execution_inputs=True,
         )
     ):
-        return list(inputs)
+        return uncovered(list(inputs))
     selected = set()
     # These standalone MySQL suites compile only Common, Gateway and
     # Inference. Other suites load builtins (including through test imports).
@@ -2665,15 +2858,15 @@ def select_mysql_cases(repository: Path, environment: dict[str, str]) -> list[st
     if "Makefile" in files:
         changes = changed_gate.scoped_make_changes(repository, base, head)
         if not changes:
-            return list(inputs)
+            return uncovered(list(inputs))
         if changed_gate.make_targets_read_changes(repository, (f"test-{gate}",), changes):
             selected.update(inputs.keys() - {"model-mysql"})
         if changed_gate.make_targets_read_changes(repository, ("test-model-mysql",), changes):
             selected.add("model-mysql")
-    return [case for case, paths in inputs.items() if case in selected or any(
+    return uncovered([case for case, paths in inputs.items() if case in selected or any(
         suite_input(path, MYSQL_TEST_PACKAGES[case]) and changed_gate.MODULE_GATE.gate_input_covers(paths, path)
         for path in files
-    )]
+    )])
 
 
 class FrontendMatrixInputs:
@@ -2806,6 +2999,11 @@ def select_module(
                 and (environment["ADDP_CI_EVENT"] != "push" or environment.get("ADDP_CI_BEFORE", "").strip("0"))
                 and changed_gate.redis_browser_only(repository, base, head, original)):
             return False, "Redis browser spec runs only in Online"
+        if SHARED_FRONTEND_CATALOGS.issubset(files) and (
+            environment.get("ADDP_CI_EVENT") == "pull_request"
+            or environment.get("ADDP_CI_EVENT") == "push" and environment.get("ADDP_CI_BEFORE", "").strip("0")
+        ):
+            files = diagnostic_frontend_inputs(repository, base, head, files)
         if module_name == "console":
             files = console_frontend_inputs(repository, base, head, files)
         if FRONTEND_REGISTRATION in files and scoped_selector_unchanged(

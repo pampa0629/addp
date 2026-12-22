@@ -469,8 +469,6 @@ def validate_registration(repository: Path) -> list[str]:
             platform_workflow,
         )
         consistency_job = consistency_match.group("job") if consistency_match else ""
-        if re.search(r"(?m)^    (?:if|needs|continue-on-error):", consistency_job):
-            errors.append("Platform CI must run independently without masking failures")
         consistency_steps = re.split(r"(?m)^      - ", consistency_job)[1:]
         if not checks_merge_parents(consistency_steps):
             errors.append("Platform consistency must fetch both PR merge parents and full history for other events")
@@ -646,6 +644,12 @@ def validate_registration(repository: Path) -> list[str]:
             platform_workflow,
         )
         scope_job = scope_match.group("job") if scope_match else ""
+        controls = re.findall(r"(?m)^    (?:if|needs|continue-on-error):.*$", consistency_job)
+        reuse_guard = "    if: always() && !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.platform-build-scope.result != 'success' || needs.platform-build-scope.outputs.platform_covered != 'true')"
+        evidence = "      platform_covered: ${{ steps.scope.outputs.platform_checks == 'full' && steps.scope.outputs.online_targets == '' && steps.scope.outputs.format_docs == '' && steps.image_control.outputs.only == 'false' && steps.images.outputs.platform_covered == 'true' }}"
+        if (controls != ["    needs: platform-build-scope", reuse_guard]
+                or [line for line in scope_job.splitlines() if line.startswith("      platform_covered:")] != [evidence]):
+            errors.append("Platform consistency may only skip verified main pushes")
         if not checks_merge_parents(re.split(r"(?m)^      - ", scope_job)[1:]):
             errors.append("Platform selection must fetch both PR merge parents and full history for other events")
         scope_expected = (
