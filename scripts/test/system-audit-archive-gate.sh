@@ -13,10 +13,10 @@ OWNER=$(python3 -c 'import uuid; print(uuid.uuid4())')
 IMAGE="addp-audit-archive-minio:$OWNER"
 PG_ID=""
 S3_ID=""
-A_ID=""
 cleanup() {
-    local status=$? identity
+    local status=$? identity A_ID=""
     trap - EXIT INT TERM
+    if [ -s "$WORK_DIR/source.cid" ]; then A_ID=$(cat "$WORK_DIR/source.cid"); fi
     for identity in "$PG_ID" "$S3_ID" "$A_ID"; do
         [ -n "$identity" ] || continue
         if [ "$(docker inspect -f '{{index .Config.Labels "addp.test.audit-archive"}}' "$identity")" != "$OWNER" ]; then
@@ -133,35 +133,9 @@ for identity in access-writer access-reader; do
     docker exec -i "$S3_ID" mc admin policy create owned "$identity-policy" /dev/stdin < "$WORK_DIR/$identity.json" >/dev/null
     docker exec "$S3_ID" mc admin policy attach owned "$identity-policy" --user "$identity" >/dev/null
 done
-# A is a separate, owned source. It uses its unmodified native disk webhook
-# queue; B cannot generate recursive audit events back into this queue.
-read -r A_PORT RECEIVER_PORT < <(python3 - <<'PYPORT'
-import socket
-sockets=[socket.socket(),socket.socket()]
-for s in sockets:s.bind(('127.0.0.1',0))
-print(*(s.getsockname()[1] for s in sockets))
-for s in sockets:s.close()
-PYPORT
-)
-A_ID=$(docker run -d --label "addp.test.audit-archive=$OWNER" --network host --tmpfs /data:rw --tmpfs /queue:rw --memory 512m \
-    -v "$WORK_DIR/certs:/root/.minio/certs/CAs:ro" \
-    -e MINIO_ROOT_USER=owned-source-root -e MINIO_ROOT_PASSWORD=owned-source-test-secret \
-    -e MINIO_AUDIT_WEBHOOK_ENABLE=on -e "MINIO_AUDIT_WEBHOOK_ENDPOINT=https://127.0.0.1:$RECEIVER_PORT/api/v1/internal/audit-receipts" \
-    -e 'MINIO_AUDIT_WEBHOOK_AUTH_TOKEN=Bearer owned-fixture-receiver-token-32-characters' \
-    -e MINIO_AUDIT_WEBHOOK_QUEUE_DIR=/queue -e MINIO_AUDIT_WEBHOOK_QUEUE_SIZE=10000 \
-    -e MINIO_AUDIT_WEBHOOK_MAX_RETRY=0 -e MINIO_AUDIT_WEBHOOK_RETRY_INTERVAL=100ms \
-    -e MINIO_AUDIT_WEBHOOK_HTTP_TIMEOUT=2s -e MINIO_AUDIT_WEBHOOK_BATCH_SIZE=1 \
-    "$IMAGE" server --address "127.0.0.1:$A_PORT" --console-address 127.0.0.1:0 /data)
-for iteration in $(seq 1 60); do
-    if docker exec "$A_ID" curl -fsS "http://127.0.0.1:$A_PORT/minio/health/ready" >/dev/null 2>&1; then break; fi
-    [ "$iteration" -lt 60 ] || { echo "Owned audit source not ready" >&2; exit 1; }
-    sleep 1
-done
-docker exec "$A_ID" mc alias set owned-source "http://127.0.0.1:$A_PORT" owned-source-root owned-source-test-secret >/dev/null
-A_DEPLOYMENT=$(docker exec "$A_ID" mc admin info --json owned-source | python3 -c 'import json,sys; p=json.load(sys.stdin); d=p["info"]["deploymentID"]; assert d; print(d)')
-export ADDP_AUDIT_A_TEST_ENDPOINT="127.0.0.1:$A_PORT"
-export ADDP_AUDIT_A_TEST_DEPLOYMENT="$A_DEPLOYMENT"
-export ADDP_AUDIT_RECEIVER_TEST_ADDRESS="127.0.0.1:$RECEIVER_PORT"
+# The Go test starts A only after binding its webhook receiver.
+export ADDP_AUDIT_TEST_DIR="$WORK_DIR"
+export ADDP_AUDIT_TEST_OWNER="$OWNER"
 export ADDP_AUDIT_RECEIVER_TEST_CERT="$WORK_DIR/certs/receiver.crt"
 export ADDP_AUDIT_RECEIVER_TEST_KEY="$WORK_DIR/receiver-key.pem"
 PG_PORT=$(docker port "$PG_ID" 5432/tcp | sed -n 's/^127\.0\.0\.1://p')
