@@ -1406,23 +1406,36 @@ if selector_path in files:
                 paths = node.value.args[0]
                 paths.elts = [x for x in paths.elts if not (isinstance(x, ast.Constant) and x.value in ignored)]
 
-        # Preflight tests the Console-only classifier. Keep its caller, signature
-        # and all other uses visible unless this is the isolated owner filter.
-        console_filter = ast.parse(
-            "if module_name == 'console':\n"
-            "    files = console_frontend_inputs(repository, base, head, files)"
-        ).body[0]
+        # Preflight owns these private frontend classifiers. Keep changed
+        # callers, signatures, decorators and any other references visible.
+        for helper, condition in (
+            ("console_frontend_inputs", "module_name == 'console'"),
+            ("diagnostic_frontend_inputs", "SHARED_FRONTEND_CATALOGS.issubset(files) and "
+             "(environment.get('ADDP_CI_EVENT') == 'pull_request' or "
+             "environment.get('ADDP_CI_EVENT') == 'push' and environment.get('ADDP_CI_BEFORE', '').strip('0'))"),
+        ):
+            call = ast.parse(f"if {condition}:\n    files = {helper}(repository, base, head, files)").body[0]
+            for node in list(tree.body):
+                if isinstance(node, ast.FunctionDef) and node.name == helper:
+                    if (node.decorator_list or ast.unparse(node.args) !=
+                            "repository: Path, base: str, head: str, files: list[str]" or not node.returns
+                            or ast.unparse(node.returns) != "list[str]"):
+                        return None
+                    tree.body.remove(node)
+                    for block in function.body:
+                        if isinstance(block, ast.If) and ast.unparse(block.test) == "frontend" and not block.orelse:
+                            block.body = [stmt for stmt in block.body if ast.dump(stmt) != ast.dump(call)]
+            if any(isinstance(ref, ast.Name) and ref.id == helper for ref in ast.walk(tree)):
+                return None
+
         for node in list(tree.body):
-            if isinstance(node, ast.FunctionDef) and node.name == "console_frontend_inputs":
-                if (node.decorator_list or ast.unparse(node.args) !=
-                        "repository: Path, base: str, head: str, files: list[str]" or not node.returns
-                        or ast.unparse(node.returns) != "list[str]"):
+            if isinstance(node, ast.FunctionDef) and node.name == "diagnostic_consumers":
+                if ([ast.unparse(d) for d in node.decorator_list] != ["lru_cache(maxsize=32)"]
+                        or ast.unparse(node.args) != "repository: Path, base: str, head: str, includes_test: bool"
+                        or not node.returns or ast.unparse(node.returns) != "frozenset[str]"):
                     return None
                 tree.body.remove(node)
-                for block in function.body:
-                    if isinstance(block, ast.If) and ast.unparse(block.test) == "frontend" and not block.orelse:
-                        block.body = [stmt for stmt in block.body if ast.dump(stmt) != ast.dump(console_filter)]
-        if any(isinstance(ref, ast.Name) and ref.id == "console_frontend_inputs" for ref in ast.walk(tree)):
+        if any(isinstance(ref, ast.Name) and ref.id == "diagnostic_consumers" for ref in ast.walk(tree)):
             return None
 
         def self_filter(statement: ast.stmt) -> bool:
@@ -2353,6 +2366,84 @@ def frontend_literal_consumers(
     return consumers
 
 
+def diagnostic_frontend_inputs(repository: Path, base: str, head: str, files: list[str]) -> list[str]:
+    """Narrow only paired plain-text changes to existing execution diagnostics."""
+    shared = {path for path in files if path.startswith("common-frontend/")}
+    test = "common-frontend/basic/tests/executionFailure.test.mjs"
+    if shared - SHARED_FRONTEND_CATALOGS - {test}:
+        return files
+    owners = diagnostic_consumers(repository, merge_base(repository, base, head), head, test in shared)
+    if not owners:
+        return files
+    return [path for path in files if path not in shared] + [f"{owner}/frontend/" for owner in sorted(owners)]
+
+
+@lru_cache(maxsize=32)
+def diagnostic_consumers(repository: Path, base: str, head: str, includes_test: bool) -> frozenset[str]:
+    test = "common-frontend/basic/tests/executionFailure.test.mjs"
+    paths = sorted(SHARED_FRONTEND_CATALOGS) + ([test] if includes_test else [])
+    # Reject additions, removals and type/mode changes, including symlinks.
+    raw = subprocess.check_output(
+        ["git", "diff", "--raw", "-z", "--no-renames", base, head, "--", *paths],
+        cwd=repository, text=True,
+    ).split("\0")[:-1]
+    if set(raw[1::2]) != set(paths) or not all(row.startswith(":100644 100644 ") for row in raw[::2]):
+        return frozenset()
+    edits = set()
+    for path in sorted(SHARED_FRONTEND_CATALOGS):
+        try:
+            before, after = (
+                json.loads(subprocess.check_output(
+                    ["git", "show", f"{revision}:{path}"], cwd=repository, stderr=subprocess.PIPE,
+                ), object_pairs_hook=unique_json_object)
+                for revision in (base, head)
+            )
+            changed = set()
+            for group in ("reasons", "actions"):
+                old = before["common"]["executionFailure"][group]
+                new = after["common"]["executionFailure"][group]
+                if not isinstance(old, dict) or not isinstance(new, dict) or old.keys() != new.keys():
+                    return frozenset()
+                for key, value in old.items():
+                    if not isinstance(value, str) or not isinstance(new[key], str):
+                        return frozenset()
+                    if value != new[key]:
+                        if (not re.fullmatch(r"[a-z][a-z0-9_]*", key) or not new[key].strip()
+                                or any(char in value + new[key] for char in "{}@|%")):
+                            return frozenset()
+                        changed.add((group, key))
+                        new[key] = value
+            if not changed or json.dumps(before, sort_keys=True) != json.dumps(after, sort_keys=True):
+                return frozenset()
+            edits.add(frozenset(changed))
+        except (ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+            return frozenset()
+    if len(edits) != 1:
+        return frozenset()
+    # Include direct catalog fixtures and the components wrapping the
+    # diagnostic presenter. Unknown shared wrappers invalidate the shortcut.
+    markers = [
+        "executionFailure", "ExecutionFailure", "execution-failure", "ExecutionResultPage", "execution-result-page",
+        "ExecutionSteps", "execution-steps", "ProductionHealth", "production-health", "ProductionImpact",
+        "production-impact", "common-frontend/basic/src/i18n/", "failureReasons",
+        *sorted({key for _, key in edits.pop()}),
+    ]
+    known = ("common-frontend/basic/src/index.js", "common-frontend/basic/src/utils/executionFailure.mjs",
+             "common-frontend/basic/src/components/ExecutionFailure.vue",
+             "common-frontend/basic/src/components/ExecutionResultPage.vue",
+             "common-frontend/basic/src/components/ExecutionSteps.vue",
+             "common-frontend/basic/src/components/ProductionHealth.vue",
+             "common-frontend/basic/src/components/ProductionImpact.vue",
+             "common-frontend/basic/tests/", "common-frontend/docs/", *SHARED_FRONTEND_CATALOGS)
+    owners = set()
+    for revision in (base, head):
+        refs = frontend_literal_consumers(repository, revision, markers, exclude=known)
+        if not refs:
+            return frozenset()
+        owners.update(refs)
+    return frozenset(owners | {"console"})
+
+
 def console_frontend_inputs(repository: Path, base: str, head: str, files: list[str]) -> list[str]:
     """Console mounts owner pages and imports fixtures, not standalone browser tests."""
     specs = {path for path in files if re.fullmatch(
@@ -2806,6 +2897,11 @@ def select_module(
                 and (environment["ADDP_CI_EVENT"] != "push" or environment.get("ADDP_CI_BEFORE", "").strip("0"))
                 and changed_gate.redis_browser_only(repository, base, head, original)):
             return False, "Redis browser spec runs only in Online"
+        if SHARED_FRONTEND_CATALOGS.issubset(files) and (
+            environment.get("ADDP_CI_EVENT") == "pull_request"
+            or environment.get("ADDP_CI_EVENT") == "push" and environment.get("ADDP_CI_BEFORE", "").strip("0")
+        ):
+            files = diagnostic_frontend_inputs(repository, base, head, files)
         if module_name == "console":
             files = console_frontend_inputs(repository, base, head, files)
         if FRONTEND_REGISTRATION in files and scoped_selector_unchanged(
