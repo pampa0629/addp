@@ -2215,9 +2215,17 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
         )
         skip_registration = internal or changed_gate.documentation_only(files) or changed_gate.book_only(files)
         if not skip_registration and environment.get("ADDP_CI_FORCE", "false").lower() != "true":
-            if changed_gate.raster_fixture_only(repository, base, head, original):
+            # A Python implementation or test can also be a frontend fixture.
+            # Require ordinary edits and check both revisions before skipping registration.
+            raster_compute = bool(original) and set(original) <= {
+                "engines/geopython-workflow/operators/raster_compute.py",
+                "engines/geopython-workflow/test_raster_compute.py",
+            } and not subprocess.check_output(
+                ["git", "diff", "--summary", "--no-renames", base, head], cwd=repository,
+            )
+            if raster_compute or changed_gate.raster_fixture_only(repository, base, head, original):
                 skip_registration = all(
-                    frontend_literal_consumers(repository, revision, [Path(original[0]).stem]) == set()
+                    frontend_literal_consumers(repository, revision, [Path(path).stem for path in original]) == set()
                     for revision in (base, head)
                 )
             else:

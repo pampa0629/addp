@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -40,6 +41,9 @@ type Coordinator struct {
 	callback   *Callbacks
 	pin        [sha256.Size]byte
 	deployment *Deployment
+	// OnStatement is installed before the coordinator is used. It observes
+	// a completed protocol exchange, never SQL, page contents or errors.
+	OnStatement func(context.Context, StatementTiming)
 }
 
 func newCoordinator(endpoint string, config *tls.Config, callback *Callbacks, pin [sha256.Size]byte, deployment *Deployment) (*Coordinator, error) {
@@ -73,6 +77,16 @@ type Result struct {
 	Rows    [][]json.RawMessage
 }
 
+type StatementTiming struct {
+	Validation bool
+	QueryID    string
+	Elapsed    time.Duration
+	Success    bool
+}
+
+// Only correlate standard coordinator-generated IDs. Never log arbitrary page text.
+var nativeQueryID = regexp.MustCompile(`^[0-9]{8}_[0-9]{6}_[0-9]{5,8}_[a-z0-9]{5}$`)
+
 // run prepares with EXPLAIN VALIDATE (expected == nil), or executes exactly the
 // submitted SQL against its frozen read set. Both phases consume the terminal page.
 func (c *Coordinator) run(ctx context.Context, sql string, catalogs []string, expected Reads, limit int) (Reads, *Result, error) {
@@ -82,6 +96,8 @@ func (c *Coordinator) run(ctx context.Context, sql string, catalogs []string, ex
 	if expected == nil {
 		sql = "EXPLAIN (TYPE VALIDATE) " + sql
 	}
+	start := time.Now()
+	var id string
 	var result Result
 	facts, err := c.callback.statement(ctx, c.pin, c.deployment, catalogs, expected, func(key string) (queryID string, err error) {
 		next := c.endpoint.ResolveReference(&url.URL{Path: "/v1/statement"})
@@ -126,6 +142,9 @@ func (c *Coordinator) run(ctx context.Context, sql string, catalogs []string, ex
 			resp.Body.Close()
 			if err != nil || page.ID == "" || queryID != "" && queryID != page.ID {
 				return "", errors.New("Trino statement did not complete")
+			}
+			if queryID == "" && nativeQueryID.MatchString(page.ID) {
+				id = page.ID
 			}
 			if page.Error != nil {
 				switch page.Error.ErrorName {
@@ -179,6 +198,11 @@ func (c *Coordinator) run(ctx context.Context, sql string, catalogs []string, ex
 		}
 		return queryID, nil
 	})
+	if c.OnStatement != nil {
+		c.OnStatement(ctx, StatementTiming{
+			Validation: expected == nil, QueryID: id, Elapsed: time.Since(start), Success: err == nil,
+		})
+	}
 	if err != nil {
 		return nil, nil, err
 	}

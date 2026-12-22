@@ -139,6 +139,30 @@ class SelectModuleGateTest(unittest.TestCase):
             "GITHUB_REF": "refs/pull/1/head",
         }
 
+    def test_raster_compute_registration_preserves_frontend_references(self):
+        source = "engines/geopython-workflow/operators/raster_compute.py"
+        tests = "engines/geopython-workflow/test_raster_compute.py"
+        self.write(tests, "def test_stack(): pass\n")
+        self.base = self.commit(source, "def raster_stack(x): return x\n")["ADDP_CI_HEAD"]
+        self.write(tests, "def test_stack(): assert True\n")
+        event = self.commit(source, "def raster_stack(x): return x.copy()\n")
+        out = self.repository / ".git" / "selection"
+
+        def check(env, expected="standard"):
+            out.write_text("")
+            MODULE.select_owner_go_runners(self.repository, env | {"GITHUB_OUTPUT": str(out)})
+            self.assertIn(f"frontend_scope={expected}", out.read_text().splitlines())
+
+        check(event, "backend-only")
+        check(event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}, "backend-only")
+        check(event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": "0" * 40})
+        check(event | {"ADDP_CI_FORCE": "true"})
+        check(self.commit("other/frontend/tests/import.js", "read('raster_compute.py')\n"))
+        self.base = self.head
+        check(self.commit(source, "def raster_stack(x): return tuple(x)\n"))
+        (self.repository / source).unlink()
+        check(event | {"ADDP_CI_HEAD": self.commit_files(self.repository)})
+
     def test_raster_fixture_only_checks_online_and_native_consumers(self):
         path = "engines/geopython-workflow/test_online_raster_fixture.py"
         self.write(MODULE.MODULE_SELECTOR, SCRIPT.read_text())

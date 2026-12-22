@@ -39,13 +39,13 @@ func OpenGuardedMySQLCompatibleQueryReadSession(
 func OpenGuardedMySQLCompatibleStatementReadSession(
 	ctx context.Context,
 	provider plugin.ControlledReadOnlySQLProvider,
-	buildDSN func(plugin.ConnectionInfo) (string, error),
+	provenance MySQLCompatibleQueryProvenance,
 	mapField func(*sql.ColumnType) datatype.FieldInfo,
 	prepared plugin.PreparedQuery,
 	authorize plugin.QueryReadAuthorizer,
-	bindSources func(context.Context, *sql.Conn, plugin.QueryRequest) (*plugin.QueryReadSet, error),
+	verifyCatalog func(context.Context, *sql.Conn) error,
 ) (plugin.GuardedQueryReadSession, error) {
-	if authorize == nil || provider.ControlledReadOnlySQLBoundary() != plugin.ControlledReadOnlySQLBoundaryValidatedStatement {
+	if authorize == nil || verifyCatalog == nil || provenance.BuildDSN == nil || provider.ControlledReadOnlySQLBoundary() != plugin.ControlledReadOnlySQLBoundaryValidatedStatement {
 		return nil, plugin.ErrQueryReadSetUnresolved
 	}
 	expected, err := prepared.ReadSet(ctx)
@@ -66,7 +66,7 @@ func OpenGuardedMySQLCompatibleStatementReadSession(
 	if err := binding.ValidateSingleStatementExecution(); err != nil {
 		return nil, err
 	}
-	dsn, err := buildDSN(binding.ConnectionInfo)
+	dsn, err := provenance.BuildDSN(binding.ConnectionInfo)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +86,18 @@ func OpenGuardedMySQLCompatibleStatementReadSession(
 	if err != nil {
 		return nil, err
 	}
-	actual, err := bindSources(sessionCtx, s.conn, request)
+	if err := verifyCatalog(sessionCtx, s.conn); err != nil {
+		return nil, err
+	}
+	// StarRocks FE 3.5.21 can stall after COM_STMT_CLOSE on a TLS socket.
+	// Keep server-side binding on this same connection through cursor close.
+	if provenance.KeepCatalogStatement {
+		s.catalogStmt, err = s.conn.PrepareContext(sessionCtx, relationLookupSQL)
+		if err != nil {
+			return nil, fmt.Errorf("%w: prepare catalog lookup: %w", plugin.ErrQueryReadSetUnresolved, err)
+		}
+	}
+	actual, err := provenance.resolveSessionReadSet(sessionCtx, &mysqlCompatibleDatabaseReadCatalog{db: s.conn, lookup: s.catalogStmt}, request)
 	if err != nil {
 		return nil, err
 	}
@@ -236,18 +247,19 @@ func (s *mysqlCompatibleQueryReadSession) openCursor(ctx context.Context, conn m
 }
 
 type mysqlCompatibleQueryReadSession struct {
-	db        interface{ Close() error }
-	tx        *sql.Tx
-	conn      *sql.Conn
-	readSet   *plugin.QueryReadSet
-	rows      *sql.Rows
-	binding   *plugin.SQLPreparedReadSession
-	fields    []datatype.FieldInfo
-	offset    int64
-	cancel    context.CancelFunc
-	exhausted bool
-	closed    bool
-	decode    func(datatype.FieldInfo, any) (any, error)
+	db          interface{ Close() error }
+	tx          *sql.Tx
+	conn        *sql.Conn
+	catalogStmt *sql.Stmt
+	readSet     *plugin.QueryReadSet
+	rows        *sql.Rows
+	binding     *plugin.SQLPreparedReadSession
+	fields      []datatype.FieldInfo
+	offset      int64
+	cancel      context.CancelFunc
+	exhausted   bool
+	closed      bool
+	decode      func(datatype.FieldInfo, any) (any, error)
 }
 
 type guardedMySQLCompatibleQueryReadSession struct {
@@ -326,6 +338,9 @@ func (s *mysqlCompatibleQueryReadSession) Close(context.Context) error {
 		if err := s.rows.Close(); !errors.Is(err, context.Canceled) {
 			result = err
 		}
+	}
+	if s.catalogStmt != nil {
+		result = errors.Join(result, s.catalogStmt.Close())
 	}
 	if s.tx != nil {
 		if err := s.tx.Rollback(); !errors.Is(err, sql.ErrTxDone) {
