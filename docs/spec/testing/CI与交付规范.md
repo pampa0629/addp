@@ -126,6 +126,8 @@ Monitor Trace、MinIO 观测和 Monitor 数据库入口不消费 CSV 插件实�
 
 总预算含准备、测试、构建和清理。Context／HTTP 夹具隔离，Vite 仅服务源码，端口、缓存与证据归标准入口。禁止删例、放宽期限或增重试。Monitor 20／30 分钟取消、Console 三次 20 分钟超时（`40254270886`、`40254922673`、`40255039253`）维持原判。
 
+Common MySQL 对 StarRocks、Doris 的 `plugin.go` 和共享的 `mysql_compatible_query_read_session.go`、`mysql_compatible_query_read_set.go`，按基线与待测树的 Go 导入关系复核 Inference 安装、投影存储、清理结果、平台数据库四组。只有入口齐全且均不直接或间接导入引擎插件时，才排除这四个文件对上述组的触发。其余路径仍逐项取并集。Model 指标、数据保护、System 和插件自身实库门禁保留。缺有效基线、未知依赖或新增插件引用时保留原覆盖，读取错误中止选路。
+
 Common MySQL 对 `common/dataprotection/projectionstore/` 直属 Go 实现核对基线和待测树中的导入关系。仅有已知消费者时，保留执行生命周期、Owner 投影存储、Manager 存储与搜索、数据保护四组验证，其他改动按原登记取并集。新增消费路径或无法确认范围时保留完整检查，读取失败中止选路。仅修改 MySQL 选择函数内部时，由选择器专项验证，公共函数、命令分派和新增调用仍参与影响判断。
 
 模块或变更选择器与镜像选择器一同维护，且前端矩阵和平台范围判定未变时，执行完整选择器专项，含镜像选择测试。混入业务文件仍按原规则选择。
