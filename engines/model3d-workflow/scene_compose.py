@@ -93,6 +93,15 @@ def _positions(doc, binary, part):
     return points
 
 
+def _indexed_faces(doc, binary, part):
+    attr = doc['accessors'][part['indices']]
+    view = doc['bufferViews'][attr['bufferView']]
+    if attr['componentType'] != 5125 or view.get('byteStride', 4) != 4:
+        raise ValueError("Expected packed uint32 triangle indices")
+    offset = view.get('byteOffset', 0) + attr.get('byteOffset', 0)
+    return np.frombuffer(binary, '<u4', attr['count'], offset).reshape(-1, 3)
+
+
 def _road_tops(doc, binary, root):
     """Read only the horizontal top faces of road_model solids, including both translations."""
     if root.keys() - {'name', 'extras', 'children', 'translation'}:
@@ -106,12 +115,7 @@ def _road_tops(doc, binary, root):
         if len(parts) != 1 or 'indices' not in parts[0]:
             raise ValueError("Expected an indexed road solid")
         part = parts[0]
-        attr = doc['accessors'][part['indices']]
-        view = doc['bufferViews'][attr['bufferView']]
-        if attr['componentType'] != 5125 or view.get('byteStride', 4) != 4:
-            raise ValueError("Expected packed uint32 road indices")
-        offset = view.get('byteOffset', 0) + attr.get('byteOffset', 0)
-        indices = np.frombuffer(binary, '<u4', attr['count'], offset).reshape(-1, 3)
+        indices = _indexed_faces(doc, binary, part)
         points = _positions(doc, binary, part)
         top = np.all(points[:, 1][indices] == points[:, 1].max(), axis=1)
         if not top.any():
@@ -242,6 +246,8 @@ def compose(base_path, layer_path):
     ground = [n for n in roots if n.get('name') == 'Aerial']
     item_ids = layer['scenes'][0]['nodes']
     drape = kind == 'Vehicles' and bool(ground) and 'datum_offset_m' not in source
+    if not drape and frame.get('terrain_id') != source.get('terrain_id'):
+        raise ValueError("Layers must use the same terrain")
     if kind == 'Roads' and ('Vehicles' in names or 'Vehicles' in frame.get('layers', [])):
         raise ValueError("Place roads before vehicles")
     if not drape and ('datum_offset_m' in frame) != ('datum_offset_m' in source):

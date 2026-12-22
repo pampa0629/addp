@@ -41,8 +41,13 @@ def build_scene(path: Path):
         texture = io.BytesIO()
         image.save(texture, "JPEG", quality=92, subsampling=0)
     frame = dict(layer="Aerial", layers=["Aerial"], crs=f"EPSG:{utm}", origin_m=origin.tolist(), axes="east,up,south")
-    doc = dict(asset=dict(version="2.0", generator="ADDP Model3D aerial_model"), scene=0,
-               scenes=[dict(nodes=[0], extras=frame)], nodes=[dict(name="Aerial", mesh=0)],
+    doc, binary = textured_surface(frame, positions, uv, texture.getvalue(), "aerial_model")
+    return doc, binary, dict(**frame, image_crs=f"EPSG:{epsg}", triangle_count=len(ids)//3)
+
+
+def textured_surface(frame, positions, uv, jpeg, operator):
+    doc = dict(asset=dict(version="2.0", generator=f"ADDP Model3D {operator}"), scene=0,
+               scenes=[dict(nodes=[0], extras=frame)], nodes=[dict(name=frame["layer"], mesh=0)],
                meshes=[dict(primitives=[dict(attributes=dict(POSITION=0, TEXCOORD_0=1), material=0)])],
                materials=[dict(pbrMetallicRoughness=dict(baseColorTexture=dict(index=0), metallicFactor=0))],
                textures=[dict(source=0, sampler=0)], samplers=[dict(wrapS=33071, wrapT=33071)],
@@ -52,9 +57,9 @@ def build_scene(path: Path):
                                      type="VEC3" if idx == 0 else "VEC2",
                                      min=array.min(0).tolist(), max=array.max(0).tolist()))
     binary = bytearray()
-    for chunk in (positions.tobytes(), uv.tobytes(), texture.getvalue()):
+    for chunk in (positions.tobytes(), uv.tobytes(), jpeg):
         doc["bufferViews"].append(dict(buffer=0, byteOffset=len(binary), byteLength=len(chunk)))
         binary.extend(chunk)
     binary.extend(b'\0' * (-len(binary) % 4))
     doc["buffers"] = [dict(byteLength=len(binary))]
-    return doc, bytes(binary), dict(**frame, image_crs=f"EPSG:{epsg}", triangle_count=len(ids)//3)
+    return doc, bytes(binary)

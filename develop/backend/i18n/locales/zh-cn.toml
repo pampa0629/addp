@@ -389,6 +389,24 @@ other = "待合成图层"
 [develop.workflow.parameters.layer_resource.description]
 other = "选择与底图同一 UTM 投影的带定位 GLB。地形就绪后再添加车辆。"
 
+[develop.workflow.parameters.dtm_resource.label]
+other = "地面高程（DTM）"
+
+[develop.workflow.parameters.dtm_resource.description]
+other = "选择与底图同一 UTM 分区、完整覆盖底图的米制单文件 GeoTIFF。"
+
+[develop.workflow.parameters.terrain_resource.label]
+other = "地形模型"
+
+[develop.workflow.parameters.terrain_resource.description]
+other = "选择 terrain_model 生成的原始带纹理地形 GLB，须在场景合成之前。"
+
+[develop.workflow.parameters.roof_resource.label]
+other = "屋面重建数据"
+
+[develop.workflow.parameters.roof_resource.description]
+other = "选择同一批建筑的屋面曲线拟合或高程分层结果，格式为单文件 GeoJSON。"
+
 [develop.workflow.parameters.image_resource.label]
 other = "屋顶影像"
 

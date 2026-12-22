@@ -8,6 +8,21 @@
 
 在 Develop 选择「影像平面底图」、源文件和未占用的挂载目标。Orchestrator 可按次绑定 `source_resource.locator`。场景根节点为 Aerial，原点取投影后包围盒中心，高程为零。地面按约 400 米以内的网格分片，三角网顶点及纹理坐标共用像元角点索引。使用 `scene_compose` 依次追加图层。平面不表示实测地形。
 
+## 共享地形与贴地
+
+平面流程可继续直接合成。需要起伏地形时，先用 `aerial_model` 生成底图，再在 Develop 选择下表算子。四项均限 workflow，每份输入限 64 MiB 单文件，输出只在已授权挂载目录下新建 GLB。主输入绑定 `source_resource.locator`。第二输入单独选择或由 Orchestrator 按下表绑定。未绑定时沿用已保存的默认值。Develop 独立核验两个实际来源、目标和数据保护，保留两条输入血缘。第二份访问计划只读。
+
+| 算子 | 主输入 | 第二输入 | 处理 |
+|---|---|---|---|
+| 航片地形建模 `terrain_model` | 平面底图 GLB | `dtm_resource.locator`，地面高程 GeoTIFF | 保留影像与纹理坐标，按约 2.5 米间距细分，双线性采样，细分辨率时在一米范围内做局部平均。 |
+| 建筑贴地 `building_ground` | 拉伸、屋顶贴图、立面或屋面重建 GLB | `terrain_resource.locator`，独立地形 GLB | 按底面边界每隔至多 25 厘米采样。保留重建的 `terrain_m`，其余取地面中位数，延伸基脚至最低采样点下方至少 18 厘米。最低屋面顶点不高于外沿最高地面时，节点名列入 `conversion.review` 供复核。 |
+| 道路贴地 `road_drape` | `road_model` 的道路实体 GLB | 同上 | 取实体顶面并集，在地形每个三角面内裁切、插值并映射航片，抬高 4 厘米。仅保留可见路面，`clipped_area_m2` 记录裁去的面积，不推断桥隧。 |
+| 树木贴地 `tree_ground` | `tree_model` 的树木 GLB | 同上 | 树干底环最低地面以下 8 厘米放置，保持竖直。 |
+
+DTM 须为北向上、PixelIsArea、与底图同一 WGS84 UTM 投影的单波段原始米值，最多 16,777,216 像素，支持浮点和整数高程。须完整覆盖底图，采样涉及无效值、NoData 或地形超过 20 万个三角面时停止。DTM 和拟合屋面必须使用同一垂直基准，算子无法从单张影像判定高程基准或区分 DSM 与 DTM。地形以采样中位数为 `datum_offset_m`，保留真实高差。
+
+假设地形步骤名为 `terrain`，内部任务为 `model`，三项贴地任务均绑定 `terrain_resource.locator = {{terrain.outputs.model.resource.locator}}`。以同一地形为首个 `scene_compose` 的底图，依次合入贴地建筑、道路、树木和原车辆模型，再用 `glb_to_html` 导出。已贴地图层携带由网格、原点、投影与高程偏移确定的 `terrain_id`，合成时不得与其他地形或未贴地的相对层混用。建筑边界和树根超出范围时失败。车轮仍按实际地形与路面就高采样。
+
 ## 树木实例建模
 
 `tree_model` 仅用于 workflow。输入为 GeoJSON 树冠候选面，输出带程序化树干和树冠的定位 GLB。`height_field` 可读取上游高度估计结果，指定后每个要素须有有效树高。没有指定字段时使用 `height_m`（默认 6 米）。缺少置信度时写入 `height_confidence=low`。树干半径 `trunk_radius_m` 默认为 0.12 米，分段数 `segments` 为 6 至 16，默认 8。树种和真实立面纹理不会从单幅正射影像推断，模型包属于 Infra 私有运行时资产。
@@ -90,6 +105,25 @@
 两个尺寸参数的范围均为 1 至 12 米。每种模板的外墙和内院墙共用一张内嵌 PNG，通过每段独立的纹理坐标控制重复次数。保留模型几何、地理定位、高度和已有屋顶贴图。变换过的模型、已生成立面的模型或全部墙段过窄时不发布。
 
 场景 `extras.facade` 记录 `source=procedural`、样式和参考尺寸，有贴图的节点以 `extras.facade_rows` 记录示意窗格排数，结果 `conversion.facade_walls` 记录已贴图墙段数。窗格、配色和层间带只用于展示，无法据此推断真实楼层、建筑用途或立面材质。
+
+## 建筑屋面重建
+
+`building_roof_reconstruct` 仅用于 workflow。在 Develop 选择「三维建模 → 建筑 → 建筑屋面重建」。输入须为依次经过 `building_extrude → building_texture → building_facade` 的建筑 GLB（最多 64 MiB）以及 [GeoPython 高程屋面重建](../../docs/spec/workflow/建筑处理与矢量叠加.md#高程屋面重建) 的完整投影 GeoJSON（最多 16 MiB）。先在上游统一筛选体块，拉伸时不要额外过滤。尚未合成其他图层或重建过的原始立面模型才能用于此步。
+
+例如在估高工作流 `heights` 中，将同一批建筑面同时交给拉伸的输入保存节点和曲线拟合节点。分层的 `result` 由 `roof_result` 保存，`review` 单独保存。Orchestrator 中新增步骤 `rebuild`，依赖 `facade` 和 `heights`。若两项建模任务内的节点均名为 `model`，按已登记的资源输出绑定。
+
+| 运行参数 | 上游引用 |
+|---|---|
+| `model.source_resource.locator` | `{{facade.outputs.model.resource.locator}}` |
+| `model.roof_resource.locator` | `{{heights.outputs.roof_result.resource.locator}}` |
+
+未绑定的输入沿用各自默认值。Develop 独立检查两份实际输入的读授权、数据保护及目标目录写授权，派发主 `access_plan` 和只读 `roof_access_plan`，记录两条输入血缘。只允许在挂载目录新建 GLB。后续 `scene_compose` 可将 `{{rebuild.outputs.model.resource.locator}}` 绑定到图层输入，最后用 `glb_to_html` 导出。
+
+重建逐行核对分区、原点、编号及轮廓顶点。错位、缺行、无效参数或网格未闭合时整批停止发布。`keep` 保留原几何和材质，全部保留时仍可新建结果。新面复用屋顶影像与立面纹理，山墙、普通分层的台阶竖面和原窄墙使用素色。低平台距外缘不足 1.12 米时可推断延至外墙，节点 `inferred_platform_edges` 标识实际延伸。节点记录 `previous_height_m`、`height_m`（最高点相对地面）、`terrain_m` 和 `roof_profile`。结果 `conversion.roof_reconstruction` 按类型计数，`reconstructed_count` 只计重建的建筑。输出仍采用局部水平底面。
+
+若接入 `building_roof_parts`，默认用完整 `result`。对照建模时将完整 `review` 另存为 `parts_review`，拉伸的 `model.source_resource.locator` 和屋面重建的 `model.roof_resource.locator` 同时改绑 `{{heights.outputs.parts_review.resource.locator}}`，立面模型继续由同一条拉伸链生成。两个分支使用不同目标文件名。
+
+`wings` 和 `tiers` 仅接受复核标记和类型一致的候选。分区在模型精度下须无重叠、无缺口地覆盖对应轮廓。两翼保留一个节点，连接面以上的宽墙按原窗格宽度和层高复用示意纹理。节点标记 `review_only=true`。`conversion.review_rows` 列出复核行号，`closed_mesh_count` 只统计此次重建并通过闭合检查的网格。
 
 ## 格式转换
 
