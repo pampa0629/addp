@@ -42,6 +42,7 @@ type pairAuthorization struct {
 	sync.Mutex
 	issued               map[string]client.IssuedExecutionAuthorization
 	reads                map[string]int
+	admitted             string
 	deny                 bool
 	parent, child, lease string
 	refused              int
@@ -60,7 +61,7 @@ func (a *pairAuthorization) system(t *testing.T) *httptest.Server {
 		t.Fatal(err)
 	}
 	capabilities := common.JSONString(caps)
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return authtest.NewExecutionServiceServer(t, "7", "addp-develop", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a.Lock()
 		defer a.Unlock()
 		w.Header().Set("Content-Type", "application/json")
@@ -76,7 +77,7 @@ func (a *pairAuthorization) system(t *testing.T) *httptest.Server {
 				return
 			}
 			if strings.Contains(path, "/runtime/") {
-				if r.Header.Get("Authorization") != "Bearer tenant-token" || req.ParentExecutionID == "" || req.ParentExecutionID != a.parent || req.ExecutionID != a.child || req.Attempt != 1 || req.LeaseToken != a.lease || req.Accesses[0].EngineID != "8" {
+				if r.Header.Get("Authorization") != "Bearer "+releaseServiceToken || req.ParentExecutionID == "" || req.ParentExecutionID != a.parent || req.ExecutionID != a.child || req.Attempt != 1 || req.LeaseToken != a.lease || req.Accesses[0].EngineID != "8" {
 					t.Error("invalid production authorization lineage")
 					w.WriteHeader(403)
 					return
@@ -99,9 +100,30 @@ func (a *pairAuthorization) system(t *testing.T) *httptest.Server {
 			var req client.ExecutionEngineAccessRequest
 			id := strings.Split(path, "/")[5]
 			issued, ok := a.issued[id]
-			if !ok || r.Header.Get("Authorization") != "Bearer tenant-token" || json.NewDecoder(r.Body).Decode(&req) != nil || issued.ExecutionID != req.ExecutionID || req.EngineID != issued.Accesses[0].EngineID || strings.Join(req.RequiredEffects, ",") != "read" || a.deny {
+			if !ok || r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer "+releaseServiceToken || json.NewDecoder(r.Body).Decode(&req) != nil || req.DevelopWrite != nil || issued.ExecutionID != req.ExecutionID || req.EngineID != issued.Accesses[0].EngineID || strings.Join(req.RequiredEffects, ",") != "read" || a.deny {
 				t.Error("unapproved engine read")
 				w.WriteHeader(403)
+				return
+			}
+			if proof := req.DevelopAdmission; proof != nil {
+				if req.DevelopRead != nil || proof.Attempt != 0 || proof.LeaseToken != "" || a.admitted != "" {
+					t.Error("unexpected query admission proof")
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				a.admitted = req.ExecutionID
+				now := time.Now().UTC()
+				json.NewEncoder(w).Encode(client.ExecutionEngineAccess{
+					AuthorizationID: id, ExecutionID: req.ExecutionID, EngineID: req.EngineID,
+					Effects: req.RequiredEffects, Audience: "develop", ExpiresAt: issued.ExpiresAt,
+					DevelopAdmission: &client.DevelopQueryReadObservation{ObservedAt: now, ExpiresAt: now.Add(30 * time.Second)},
+				})
+				return
+			}
+			if req.ExecutionID != a.child || (a.parent == "") != (req.DevelopRead != nil) ||
+				req.DevelopRead != nil && (req.DevelopRead.Attempt != 1 || req.DevelopRead.LeaseToken != a.lease) {
+				t.Error("engine read outside the claimed query lease")
+				w.WriteHeader(http.StatusForbidden)
 				return
 			}
 			a.reads[req.ExecutionID]++
@@ -110,7 +132,7 @@ func (a *pairAuthorization) system(t *testing.T) *httptest.Server {
 			json.NewEncoder(w).Encode(client.ExecutionEngineAccess{AuthorizationID: id, ExecutionID: req.ExecutionID, EngineID: req.EngineID, Effects: req.RequiredEffects, Audience: "develop", ExpiresAt: issued.ExpiresAt, Engine: engine})
 		case path == "/api/v1/system/engine-access/read-observations/develop-query":
 			var req client.DevelopQueryReadRequest
-			if json.NewDecoder(r.Body).Decode(&req) != nil || req.Validate() != nil || req.LeaseToken != a.lease || req.Attempt != 1 || req.ExecutionID != a.child || req.EngineVersion != "1" || len(req.ReadSet.Paths) != 0 || a.deny || r.Header.Get("Authorization") != "Bearer tenant-token" {
+			if json.NewDecoder(r.Body).Decode(&req) != nil || req.Validate() != nil || req.LeaseToken != a.lease || req.Attempt != 1 || req.ExecutionID != a.child || req.EngineVersion != "1" || len(req.ReadSet.Paths) != 0 || a.deny || r.Header.Get("Authorization") != "Bearer "+releaseServiceToken {
 				t.Error("invalid read observation")
 				w.WriteHeader(403)
 				return
@@ -128,7 +150,7 @@ func (a *pairAuthorization) system(t *testing.T) *httptest.Server {
 			t.Errorf("unexpected System request %s", path)
 			w.WriteHeader(404)
 		}
-	}))
+	}), releaseServiceToken)
 }
 
 func TestProductionPairAgainstPostgres(t *testing.T) {
@@ -196,7 +218,7 @@ func runProductionPair(t *testing.T, peer, kind string) {
 		"Bearer addp_at_orchestrator": {ClientID: "addp-orchestrator", Permissions: []string{"develop.task_provider.execute", "develop.task_provider.read"}},
 	})
 	defer identity.Close()
-	systemClient := client.NewSystemServiceClient(system.URL, staticDevelopServiceTokens("tenant-token"), system.Client())
+	systemClient := client.NewSystemServiceClient(system.URL, staticDevelopServiceTokens(releaseServiceToken), system.Client())
 	svc := service.NewDevTaskService(tasks, systemClient)
 	if flow != nil {
 		svc.SetOperatorDiscovery(service.NewOperatorDiscoveryService(systemClient))
@@ -261,9 +283,14 @@ func runProductionPair(t *testing.T, peer, kind string) {
 			t.Fatal("wrong engine binding")
 		}
 		auth.Lock()
+		admitted := auth.admitted
+		auth.admitted = ""
 		auth.observations = 0
 		auth.deny, auth.parent, auth.child, auth.lease = denied, parent, id, lease.Token
 		auth.Unlock()
+		if parent == "" && admitted != id || parent != "" && admitted != "" {
+			t.Fatal("standalone admission did not match the claimed query")
+		}
 		must(worker.Execute(execution.ContextWithLease(ctx, *lease), item, *lease))
 		row, err := executions.GetByExecutionID(ctx, id, 7)
 		must(err)
