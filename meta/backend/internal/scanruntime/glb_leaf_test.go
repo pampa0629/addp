@@ -1,10 +1,12 @@
 package scanruntime
 
 import (
+	"errors"
 	"io"
 	"log/slog"
 	"testing"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/engine/plugin"
 	commonJSON "github.com/addp/common/jsonmap"
 	commonModels "github.com/addp/common/models"
@@ -27,6 +29,7 @@ func TestExactFileGLBComposition(t *testing.T) {
 			}
 			pluginRegisterForTest(t, p)
 			valid := scanRuntimeTestGLB([]byte(`{"asset":{"version":"2.0"},"scenes":[{}]}`))
+			glass := scanRuntimeTestGLB([]byte(`{"asset":{"version":"2.0"},"extensionsUsed":["KHR_materials_transmission","KHR_materials_volume"],"materials":[{"extensions":{"KHR_materials_transmission":{"transmissionFactor":1},"KHR_materials_volume":{"thicknessFactor":0.22}}}]}`))
 			external := scanRuntimeTestGLB([]byte(`{"asset":{"version":"2.0"},"images":[{"uri":"neighbor.png"}]}`))
 			var id uint
 			for _, tc := range []struct {
@@ -36,9 +39,12 @@ func TestExactFileGLBComposition(t *testing.T) {
 				restricted bool
 			}{
 				{"deep", valid, true, false},
+				{"deep", glass, true, false},
 				{"basic", external, false, false},
 				{"basic", valid, true, false},
 				{"basic", valid, false, true},
+				{"basic", glass, true, false},
+				{"deep", glass, false, true},
 			} {
 				p.data = tc.raw
 				file := progressFile(primary)
@@ -50,6 +56,12 @@ func TestExactFileGLBComposition(t *testing.T) {
 				}
 				ctx := scanresource.WithCommittedContentTargets(t.Context(), []plugin.EngineCatalogPath{target})
 				result, err := runtime.ScanLeaf(ctx, engine, 1, file, tc.depth, true)
+				if tc.restricted && tc.depth == "deep" {
+					if !errors.Is(err, commonapi.ErrForbidden) || result.Items != 0 || p.ranges != before || p.sequential != streams || p.lists != 0 {
+						t.Fatalf("restricted deep leaf: %+v, %v; ranges=%d streams=%d lists=%d", result, err, p.ranges-before, p.sequential-streams, p.lists)
+					}
+					continue
+				}
 				if err != nil || result.Items != 1 || result.CatalogNodes != 0 {
 					t.Fatalf("%s leaf: %+v, %v", tc.depth, result, err)
 				}
