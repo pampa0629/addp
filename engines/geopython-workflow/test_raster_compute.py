@@ -20296,6 +20296,52 @@ def test_region_group_cross_blocks_global_anchors_cog_and_bounded_native_reads(t
     assert len(reads)==515*2 and source.read_bytes()==before
 
 
+@pytest.mark.parametrize('connectivity', [4, 8])
+@pytest.mark.parametrize('fallback', [False, True])
+def test_region_group_checkerboard_gaps_and_donors_across_tiles(tmp_path, monkeypatch, connectivity, fallback):
+    import operators.raster_compute as c
+
+    rows, cols = np.indices((131, 517))
+    high = 2**53 - 1
+    values = high - (rows + cols) % 2
+    # A blank row separates the islands. Runs meet across both output tile edges.
+    valid = ((rows >= 123) | (rows == 0)) & ((cols + rows * 3) % 29 != 0)
+    valid[126:, 509:] = True
+    values[126:, 509:511] = values[126:, 513:] = 0
+    values[129, 509:] = 0
+    values[128, 511] = -high
+    path = create_raster(tmp_path / 'checker.tif', np.where(valid, values, -9999),
+                         (100, 2, .5, 200, .25, -3), 'EPSG:3857')
+    before = path.read_bytes()
+    expected, _ = _region_group_oracle(values, valid, connectivity)
+    sieved = _sieve_oracle(values, valid, 3, connectivity, protected=[-high])
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        prior = set(source.workspace.rglob('*'))
+        with monkeypatch.context() as patch:
+            if fallback:
+                original = gdal.Driver.GetMetadataItem
+                patch.setattr(gdal.Driver, 'GetMetadataItem', lambda driver, key, *args:
+                              None if key == gdal.DMD_CREATIONOPTIONLIST else original(driver, key, *args))
+            result = c.raster_region_group(source, 1, connectivity)
+        filtered = c.raster_sieve(source, 1, 3, connectivity, protected_values=[-high])
+        assert set(source.workspace.rglob('*')) == prior | {result.path, filtered.path}
+        target = tmp_path / 'checker.cog.tif'
+        artifact = raster_save(result, target_plan(target), profile='cog', blocksize=128)
+        assert artifact['size_bytes'] == target.stat().st_size > 0
+        assert validate_cog(raster_load(source_plan(target)))['valid']
+        for output, reference in ((result.path, expected), (target, expected), (filtered.path, sieved)):
+            ds = gdal.Open(str(output))
+            if output == target or (output == result.path and fallback):
+                assert ds.GetMetadataItem('COMPRESSION', 'IMAGE_STRUCTURE') == 'DEFLATE'
+            band = ds.GetRasterBand(1)
+            np.testing.assert_array_equal(read_band_values(band), reference)
+            np.testing.assert_array_equal(read_band_values(band.GetMaskBand()), valid * 255)
+            band = ds = None
+    assert not source.workspace.exists()
+    assert path.read_bytes() == before
+
+
 @pytest.mark.parametrize('dtype,code,nodata',[(gdal.GDT_Int64,-(2**53-1),-2**63),(gdal.GDT_UInt64,2**53-1,2**64-1)])
 def test_region_group_native64_nodata_and_valid_safe_classes(tmp_path,dtype,code,nodata):
     import operators.raster_compute as c
