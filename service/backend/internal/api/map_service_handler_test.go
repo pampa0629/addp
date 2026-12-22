@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -74,7 +75,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		t.Fatal(err)
 	}
 	var upstream *httptest.Server
-	var publicGeoServer, publicMapServer atomic.Bool
+	var publicGeoServer, publicMapServer, revokeOnRender, grant atomic.Bool
 	var tableRead atomic.Int32
 	var mapServerConfig service.MapServerConfig
 	var reboundGeoServer, layerCreated, blockedGeoServerLayer, activated atomic.Bool
@@ -82,14 +83,18 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		upstream = newMapGeoServerFixture(t, raster.Bytes(), bounds, geographic, &publicGeoServer, &reboundGeoServer, &layerCreated, &blockedGeoServerLayer, &activated, nativeLayer)
 	} else if useMapServer {
 		mapServerConfig.Directory = t.TempDir()
-		upstream = newMapServerFixture(t, mapServerConfig.Directory, bounds, geographic, &publicMapServer)
+		upstream = newMapServerFixture(t, mapServerConfig.Directory, bounds, geographic, &publicMapServer, func() {
+			if revokeOnRender.Swap(false) {
+				grant.Store(false)
+			}
+		})
 	} else {
 		upstream = newMapIServerFixture(t, raster.Bytes(), srs, bbox, bounds, geographic)
 	}
 	defer upstream.Close()
 	db := tileProtocolTestDB(t)
 	db.Config.TranslateError = true
-	if err := db.Exec(`CREATE TABLE service.map_services (id INTEGER PRIMARY KEY, tenant_id INTEGER, name TEXT UNIQUE, title TEXT,
+	if err := db.Exec(`CREATE TABLE service.map_services (source_revision TEXT DEFAULT '', id INTEGER PRIMARY KEY, tenant_id INTEGER, name TEXT UNIQUE, title TEXT,
 		serving_engine_id INTEGER, source_item_id INTEGER, map_name TEXT, created_by INTEGER DEFAULT 0, owner_membership_id INTEGER DEFAULT 0, publisher_id INTEGER, remote_name TEXT DEFAULT '',
 		workspace_path TEXT DEFAULT '', targets JSON, published BOOLEAN DEFAULT FALSE, offline BOOLEAN NOT NULL DEFAULT FALSE, upstream_store TEXT NOT NULL DEFAULT '')`).Error; err != nil {
 		t.Fatal(err)
@@ -109,7 +114,8 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	var grant atomic.Bool
+	var personal atomic.Bool
+	personal.Store(true)
 	grant.Store(true)
 	var checked atomic.Int32
 	connection := plugin.ConnectionInfo{"base_url": upstream.URL + "/iserver", "user": "publisher", "password": "fixture", "publication_role": "private", "nfs_engine_id": "12", "workspace_root": "/readonly"}
@@ -121,7 +127,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		connection = plugin.ConnectionInfo{"base_url": upstream.URL, "token": mapServerToken,
 			"source_engine_id": "12", "reader": "reader", "provision_user": "delegate", "provision_password": "private-delegation-fixture"}
 	}
-	system := mapAuthorityFixture(t, engineType, connection, &grant, &checked)
+	system := mapAuthorityFixture(t, engineType, connection, &grant, &personal, &checked)
 	defer system.Close()
 	tenantClient := client.NewSystemServiceClient(system.URL, apiRoleTestTokens{}, system.Client())
 	meta := client.NewMetaClient(system.URL, apiRoleTestTokens{})
@@ -202,9 +208,9 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		checked.Store(0)
 	}
 	if useMapServer {
-		grant.Store(false)
+		personal.Store(false)
 		call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 403)
-		grant.Store(true)
+		personal.Store(true)
 		publicMapServer.Store(true)
 		call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 503)
 		publicMapServer.Store(false)
@@ -236,7 +242,11 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	call("GET", endpoint+query, publisherToken, "", 403)
 	grant.Store(true)
 	after := call("GET", endpoint+query, publisherToken, "", 200).Body.Bytes()
-	if (!useMapServer && !bytes.Equal(before, raster.Bytes())) || !bytes.Equal(after, before) || checked.Load() != 5 {
+	expectedChecks := int32(5)
+	if useMapServer {
+		expectedChecks += 3 // check again before delivering the capabilities and both PNGs
+	}
+	if (!useMapServer && !bytes.Equal(before, raster.Bytes())) || !bytes.Equal(after, before) || checked.Load() != expectedChecks {
 		t.Fatal("stable WMS address did not recheck current grants")
 	}
 	call("GET", endpoint+strings.Replace(query, "LAYERS=map", "LAYERS=0.1", 1), publisherToken, "", 400)
@@ -268,7 +278,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	if result := call("GET", "/api/v1/service/maps/1/access-grants", publisherToken, "", 200); !strings.Contains(result.Body.String(), `"display_name":"Map User"`) {
 		t.Fatal("missing granted member identity")
 	}
-	if result := call("GET", "/api/v1/service/maps", "addp_at_other_publisher", "", 200).Body.String(); !strings.Contains(result, `"can_manage":false`) || strings.Contains(result, "source_item_id") || strings.Contains(result, "serving_engine_id") {
+	if result := call("GET", "/api/v1/service/maps", "addp_at_other_publisher", "", 200).Body.String(); !strings.Contains(result, `"can_manage":false`) || strings.Contains(result, "source_revision") || strings.Contains(result, "source_item_id") || strings.Contains(result, "serving_engine_id") {
 		t.Fatalf("unsafe member projection: %s", result)
 	}
 	if result := call("GET", "/api/v1/service/maps", publisherToken, "", 200).Body.String(); !strings.Contains(result, `"can_manage":true`) || !strings.Contains(result, "source_item_id") {
@@ -359,6 +369,21 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	call("POST", offlineEndpoint, "addp_at_other_publisher", "", 403)
 	const managed = "/api/v1/service/management/map/1/managers/4"
 	call("PUT", managed, publisherToken, "", 204)
+	if useMapServer {
+		personal.Store(false)
+		revokeOnRender.Store(true)
+		denied := call("GET", endpoint+query, publisherToken, "", 403)
+		if denied.Header().Get("Content-Type") == "image/png" || grant.Load() {
+			t.Fatal("render delivered after grant withdrawal")
+		}
+		grant.Store(true)
+		call("GET", endpoint+query, publisherToken, "", 200)
+		call("POST", offlineEndpoint, "addp_at_other_publisher", "", 200)
+		call("GET", endpoint+query, publisherToken, "", 503)
+		call("POST", "/api/v1/service/maps/1/publish", "addp_at_other_publisher", "", 200)
+		call("GET", endpoint+query, publisherToken, "", 200)
+		personal.Store(true)
+	}
 	call("GET", endpoint+query, "addp_at_other_publisher", "", 200)
 	call("GET", "/wms/separate-map"+query, "addp_at_other_publisher", "", 403)
 	call("GET", "/api/v1/service/maps/1/access-grants", "addp_at_other_publisher", "", 200)
@@ -391,7 +416,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		call("GET", endpoint+query, publisherToken, "", 503)
 		reboundGeoServer.Store(false)
 	}
-	if useMapServer && tableRead.Load() != 2 {
+	if useMapServer && tableRead.Load() != 3 {
 		t.Fatalf("expected initial and resumed read checks, got %d", tableRead.Load())
 	}
 	if !bytes.Equal(before, restored) {
@@ -405,9 +430,10 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	call("POST", offlineEndpoint, "addp_at_other_publisher", "", 200)
 }
 
-func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.ConnectionInfo, grant *atomic.Bool, checked *atomic.Int32) *httptest.Server {
+func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.ConnectionInfo, grant, personal *atomic.Bool, checked *atomic.Int32) *httptest.Server {
 	t.Helper()
 	var applicationGranted atomic.Bool
+	var issued client.ServiceSource
 	spatialTable := engineType != "supermap_iserver"
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -514,7 +540,36 @@ func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.Conn
 				return
 			}
 			w.WriteHeader(204)
+		case "/api/v1/system/engine-access/read-checks/service-source-publication", "/api/v1/system/engine-access/read-checks/service-source":
+			if engineType != "mapserver" || r.Header.Get("Authorization") != "Bearer addp_at_owner" {
+				t.Error("unexpected grant client")
+			}
+			checked.Add(1)
+			if strings.HasSuffix(r.URL.Path, "-publication") {
+				var req client.ServiceSourcePublication
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.UserCredential != "addp_at_publisher" || req.Source.ItemID != 53 || req.Source.ServiceID != 1 || req.Source.ServiceType != "map" || req.Source.Target.EngineID != 12 || req.Source.Target.StringPath() != "public/test_points" || req.Source.Revision == "" || issued.Revision != "" {
+					t.Error("wrong or repeated issue")
+				}
+				if !personal.Load() {
+					w.WriteHeader(403)
+					return
+				}
+				issued = req.Source
+			} else {
+				var source client.ServiceSource
+				if err := json.NewDecoder(r.Body).Decode(&source); err != nil || !reflect.DeepEqual(source, issued) {
+					t.Error("changed publication")
+				}
+				if !grant.Load() {
+					w.WriteHeader(403)
+					return
+				}
+			}
+			write(map[string]time.Time{"observed_at": time.Now()})
 		case "/api/v1/system/engine-access/read-checks/service-map-publish", "/api/v1/system/engine-access/read-checks/service-map-render":
+			if engineType == "mapserver" {
+				t.Error("personal fallback for bound service")
+			}
 			var input client.ServiceMapRenderReadRequest
 			decodeErr := json.NewDecoder(r.Body).Decode(&input)
 			var validTargets bool
@@ -546,7 +601,7 @@ func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.Conn
 	}))
 }
 
-func newMapServerFixture(t *testing.T, directory, bounds, geographic string, public *atomic.Bool) *httptest.Server {
+func newMapServerFixture(t *testing.T, directory, bounds, geographic string, public *atomic.Bool, onRender func()) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+mapServerToken {
@@ -585,6 +640,7 @@ func newMapServerFixture(t *testing.T, directory, bounds, geographic string, pub
 		case "GetCapabilities":
 			fmt.Fprintf(w, `<WMT_MS_Capabilities><Capability><Layer><Layer><Name>%s</Name><SRS>EPSG:4326</SRS><BoundingBox SRS="EPSG:4326" %s/>%s</Layer></Layer></Capability></WMT_MS_Capabilities>`, alias, bounds, geographic)
 		case "GetMap":
+			onRender()
 			width, _ := strconv.Atoi(r.URL.Query().Get("WIDTH"))
 			height, _ := strconv.Atoi(r.URL.Query().Get("HEIGHT"))
 			if r.URL.Query().Get("LAYERS") != alias || width <= 0 || height <= 0 {

@@ -210,3 +210,11 @@ func TestIndependentGrantHTTPContract(t *testing.T) {
 func (independentGrantTestService) MyCreateDirectories(context.Context, string) ([]engineaccess.CreateDirectoryCandidate, error) {
 	panic("unexpected candidate query")
 }
+
+func (independentGrantTestService) ListServiceSources(context.Context, engineaccess.Actor, int64, uint) ([]engineaccess.ServiceSourceGrant, error) {
+	panic("unexpected source request")
+}
+
+func (independentGrantTestService) RevokeServiceSource(context.Context, engineaccess.Actor, int64, string, string) error {
+	panic("unexpected source request")
+}

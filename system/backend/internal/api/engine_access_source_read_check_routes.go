@@ -27,6 +27,8 @@ type sourceReadCheckService interface {
 	CheckManagerPGRead(context.Context, int64, client.ManagerPGReadCheckRequest, bool) (*engineaccess.SourceReadCheck, error)
 	CheckManagerParquetRead(context.Context, int64, client.ManagerParquetReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 	CheckServiceMapPublishRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
+	CheckServiceSource(context.Context, int64, client.ServiceSource) (*engineaccess.SourceReadCheck, error)
+	IssueServiceSource(context.Context, int64, client.ServiceSourcePublication) (*engineaccess.SourceReadCheck, error)
 	CheckServiceMapRenderRead(context.Context, int64, client.ServiceMapRenderReadRequest) (*engineaccess.SourceReadCheck, error)
 	CheckServiceMapRecipient(context.Context, int64, int64) error
 	ServiceMembers(context.Context, int64, client.ServiceMemberLookup) ([]client.ServiceMember, error)
@@ -124,6 +126,8 @@ func RegisterEngineAccessSourceReadCheckRoutes(api *gin.RouterGroup, runtime *IA
 		return err
 	}
 	routes.POST("/service-map-render", runtime.Authentication, runtime.ServiceCredential, service, mapClient, mapPermission, handler.CheckServiceMapRender)
+	routes.POST("/service-source-publication", runtime.Authentication, runtime.ServiceCredential, service, mapClient, mapPermission, handler.IssueServiceSource)
+	routes.POST("/service-source", runtime.Authentication, runtime.ServiceCredential, service, mapClient, mapPermission, handler.CheckServiceSource)
 	routes.POST("/service-members", runtime.Authentication, runtime.ServiceCredential, service, mapClient, mapPermission, handler.ServiceMembers)
 	routes.GET("/service-map-recipient/:membership_id", runtime.Authentication, runtime.ServiceCredential, service, mapClient, mapPermission, handler.CheckServiceMapRecipient)
 	mapPublishPermission, err := middleware.NewIAMPermissionGuard(engineaccess.ServiceMapPublishPermission)
@@ -515,4 +519,70 @@ func (h *EngineAccessSourceReadCheckHandler) CheckTransferTableWrite(c *gin.Cont
 		return
 	}
 	c.JSON(http.StatusOK, result)
+}
+
+// CheckServiceSource godoc
+// @Summary 核验服务版本的来源读取权 | Check a service revision source grant
+// @Tags 源数据读取检查 | Source Data Read Checks
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param request body client.ServiceSource true "服务版本与受管来源 | Service revision and managed source"
+// @Success 200 {object} engineaccess.SourceReadCheck
+// @Failure 400,401,403,409,500,503 {object} IAMErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.service_map_access.execute"]
+// @Router /engine-access/read-checks/service-source [post]
+func (h *EngineAccessSourceReadCheckHandler) CheckServiceSource(c *gin.Context) {
+	var request client.ServiceSource
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 512<<10)
+	if c.Request.URL.RawQuery != "" || commonapi.BindOptionalJSONStrict(c, &request) != nil {
+		respondIAMError(c, commonapi.ErrBadRequest)
+		return
+	}
+	_, tenant, _, err := iamTenantActor(c)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	check, err := h.service.CheckServiceSource(c.Request.Context(), int64(tenant), request)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, check)
+}
+
+// IssueServiceSource godoc
+// @Summary 按发布人当前资格办理来源读取授权 | Issue a source grant at publication
+// @Tags 源数据读取检查 | Source Data Read Checks
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param request body client.ServiceSourcePublication true "服务版本与受管来源 | Service revision and managed source"
+// @Success 200 {object} engineaccess.SourceReadCheck
+// @Failure 400,401,403,409,500,503 {object} IAMErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.service_map_access.execute"]
+// @Router /engine-access/read-checks/service-source-publication [post]
+func (h *EngineAccessSourceReadCheckHandler) IssueServiceSource(c *gin.Context) {
+	var request client.ServiceSourcePublication
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 512<<10)
+	if c.Request.URL.RawQuery != "" || commonapi.BindOptionalJSONStrict(c, &request) != nil {
+		respondIAMError(c, commonapi.ErrBadRequest)
+		return
+	}
+	_, tenant, _, err := iamTenantActor(c)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	check, err := h.service.IssueServiceSource(c.Request.Context(), int64(tenant), request)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, check)
 }
