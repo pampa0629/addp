@@ -333,6 +333,14 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 			t.Fatalf("aggregate did not freeze without reads: binding=%v err=%v", f, err)
 		}
 	}
+	for _, sql := range []string{
+		`SELECT "id", COUNT(*) AS "n" FROM "lake"."a.b"."events" GROUP BY "id"`,
+		`SELECT "id","hidden",MAX("id") AS "hi" FROM "lake"."a.b"."events" WHERE "id">0 GROUP BY "id","hidden"`,
+	} {
+		if f, err := service.FreezeBinding(t.Context(), 7, 9, sql); f != nil || !errors.Is(err, errIcebergQueryUnsupported) || checks+issues+pages != 0 {
+			t.Fatalf("grouping escaped admission: binding=%v err=%v", f, err)
+		}
+	}
 	for _, condition := range []string{`"id" > 0 AND "hidden" IS NULL AND "id" > 1`, `"id" > 0 OR true`, `"unknown" = 'secret'`} {
 		sql := `SELECT * FROM "lake"."a.b"."events" WHERE ` + condition
 		if f, err := service.FreezeBinding(t.Context(), 7, 9, sql); f != nil || !errors.Is(err, errIcebergQueryUnsupported) || checks+issues+pages != 0 {

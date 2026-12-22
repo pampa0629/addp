@@ -218,6 +218,9 @@ func currentIcebergSelection(ctx context.Context, tenant uint, system *client.Sy
 	}
 	intent := &client.IcebergReadIntent{Filter: filter, TableUUID: table.TableUUID, EngineVersion: table.EngineVersion, Target: table.Target}
 	if table.Aggregate != nil {
+		if table.Aggregate.Keys != nil && !slices.Equal(fields, table.SourceFields) {
+			return nil, client.ErrIcebergReadChanged
+		}
 		intent.Aggregate, ok = table.Aggregate.Resolve(table.TableUUID, fields)
 		if !ok {
 			return nil, client.ErrIcebergReadChanged

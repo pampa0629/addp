@@ -52,6 +52,13 @@ func (s *icebergStatement) bindAggregate(id string, fields []datatype.IcebergRea
 		byName[f.Name] = f
 	}
 	a := &client.IcebergAggregate{Measures: make([]client.IcebergMeasure, len(s.measures))}
+	for _, name := range s.keys {
+		f, ok := byName[name]
+		if !ok {
+			return nil, errIcebergQueryUnsupported
+		}
+		a.Keys = append(a.Keys, f)
+	}
 	for i, item := range s.measures {
 		m := client.IcebergMeasure{Op: item.op, Alias: item.alias}
 		if item.op != "count_rows" {

@@ -41,7 +41,7 @@ func ReadIcebergPage(ctx context.Context, lease *client.IcebergRuntimeRead, offs
 		return nil, errors.New("invalid Iceberg page")
 	}
 	if lease.Aggregate != nil {
-		if offset != 0 || limit != 1 || lease.FieldSelection != nil || lease.ExplicitProjection {
+		if lease.Aggregate.Keys != nil || offset != 0 || limit != 1 || lease.FieldSelection != nil || lease.ExplicitProjection {
 			return nil, client.ErrIcebergReadChanged
 		}
 	} else if !datatype.ValidIcebergFields(lease.TableUUID, lease.FieldSelection, lease.ExplicitProjection) {

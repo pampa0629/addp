@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -353,6 +354,44 @@ func TestIcebergReadHandoff(t *testing.T) {
 				{Op: "count_rows", Alias: "n"}, {Op: "count_value", Field: &reading, Alias: "observed"},
 				{Op: "min", Field: &reading, Alias: "lo"}, {Op: "max", Field: &reading, Alias: "hi"},
 			}}
+			// Test a grouping-capable redeemer without enabling either SQL driver.
+			t.Run("sealed grouping scope", func(t *testing.T) {
+				grouped := intent
+				grouped.Version = &leases["projection"].Version
+				grouped.GroupLimit = 37
+				plan := *intent.Aggregate
+				plan.Keys = client.IcebergGroupKeys{intent.SourceFields[1], intent.SourceFields[0]}
+				grouped.Aggregate = &plan
+				issue := func(keys, filters uint) client.IcebergReadRedemption {
+					t.Helper()
+					ref, err := broker.Issue(t.Context(), tenant, "addp-develop", grouped)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return client.IcebergReadRedemption{IcebergReadReference: *ref, OwnerClientID: "addp-develop", SupportsAggregation: true, MaxGroupKeys: keys, MaxFilterGroups: filters}
+				}
+				deny(tenant, "addp-spark", issue(0, 2))
+				deny(tenant, "addp-spark", issue(1, 2))
+				deny(tenant, "addp-spark", issue(2, 1))
+				noAggregation := issue(2, 2)
+				noAggregation.SupportsAggregation = false
+				deny(tenant, "addp-spark", noAggregation)
+				revoked := issue(2, 2)
+				decision.denied = true
+				deny(tenant, "addp-spark", revoked)
+				decision.denied = false
+				ref := issue(2, 2)
+				deny(tenant+1, "addp-spark", ref)
+				deny(tenant, "addp-duckdb", ref)
+				grouped.GroupLimit = 100
+				grouped.Aggregate = nil
+				grouped.Filter = nil
+				read, err := broker.Redeem(t.Context(), tenant, "addp-spark", ref)
+				if err != nil || read.GroupLimit != 37 || read.Version != *grouped.Version || read.FieldSelection != nil || !reflect.DeepEqual(read.Aggregate, &plan) || !reflect.DeepEqual(read.Filter, intent.Filter) {
+					t.Fatalf("lost frozen grouping, measures, filters or snapshot: %v", err)
+				}
+				deny(tenant, "addp-spark", ref)
+			})
 			for _, key := range []string{"aggregate_and", "aggregate_all", "aggregate_large", "aggregate_null", "aggregate_empty"} {
 				version := &leases["projection"].Version
 				switch key {
