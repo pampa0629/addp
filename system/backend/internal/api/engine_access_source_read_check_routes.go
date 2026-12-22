@@ -486,7 +486,7 @@ func (h *EngineAccessSourceReadCheckHandler) ServiceMembers(c *gin.Context) {
 
 // CheckTransferTableWrite godoc
 // @Summary 核验普通任务目标表写入权 | Check bounded table write access
-// @Description 仅 Transfer 根据当前执行租约重核原用户的目标表写入权限。 | Only Transfer may check the original user's table write access for the current execution lease.
+// @Description 仅 Transfer 可按当前执行租约复核原用户的目标表写权。普通原生表任务同时核验全部源表读权。 | Only Transfer may recheck the original user's target write access under the current execution lease. Bounded native table transfers also require read access to every source table.
 // @Tags 目标表写入检查 | Table Write Checks
 // @Accept json
 // @Produce json
