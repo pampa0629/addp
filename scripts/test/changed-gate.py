@@ -1339,6 +1339,14 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
              "_numeric_output", "_copy_data_bands", "_align_tile_options", "_band_copy_tile_options"}, grid=True,
         ):
             return "raster-grid"
+        # Sieve and region grouping share component labels. Both boundary
+        # cleaning rounds consume the same expansion. Keep the full GDAL job.
+        if source in changed and changed <= {source, cases} and modified_only() and raster_body_only(
+            changed, {"raster_sieve", "raster_region_group", "raster_boundary_clean",
+                      "_classification_components", "_sieve_donors", "_boundary_clean_round"},
+            {"_boundary_expand"},
+        ):
+            return "raster-classification"
         if raster_fixture_only(repository, base, head, files):
             return "raster-fixture"
         if redis_browser_only(repository, base, head, files):
