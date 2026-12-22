@@ -43,7 +43,7 @@ def test_health_requires_complete_catalog(client, monkeypatch, ifc_available, ex
     assert data["status"] == status
     assert data["service"] == "model3d-workflow-engine"
     assert data["version"] == "1.0.0"
-    assert data["operators_count"] == 21
+    assert data["operators_count"] == 22
     assert "conversion_ready" not in data
     assert data["dependencies"]["ifcconvert"]["available"] == ifc_available
 
@@ -53,7 +53,7 @@ def test_get_operators(client):
     assert response.status_code == 200
     data = response.get_json()
     assert data["status"] == "success"
-    assert data["count"] == 21
+    assert data["count"] == 22
     assert_operator_metadata_contract(data["operators"], expected_engine_type="model3d_workflow")
 
 
@@ -257,7 +257,7 @@ def test_script_entry_defers_registration_until_listener(monkeypatch):
     run.assert_called_once()
 
 
-@pytest.mark.parametrize("name", ["building_extrude", "building_texture", "building_facade", "vehicle_model", "scene_compose", "glb_to_html"])
+@pytest.mark.parametrize("name", ["building_extrude", "building_texture", "building_facade", "building_roof_reconstruct", "vehicle_model", "scene_compose", "glb_to_html"])
 def test_scene_requires_workflow_and_write_effect(client, name):
     denied = client.post(f"/api/operators/{name}/invoke", json={"params": {}})
     assert denied.status_code == 403
@@ -274,6 +274,10 @@ def test_vehicle_operator_language_and_category(client):
     response = client.get("/api/operators", query_string={"category": "3D modeling"},
                           headers={"Accept-Language": "en"})
     vehicle = next(op for op in response.get_json()["operators"] if op["id"] == "vehicle_model")
+    roof = next(op for op in response.get_json()["operators"] if op["id"] == "building_roof_reconstruct")
+    assert roof["display_name"] == "Building roof reconstruction"
+    assert roof["category_path"] == ["3D modeling", "Buildings"]
+    assert [p["name"] for p in roof["parameters"]] == ["access_plan", "roof_access_plan"]
     assert vehicle["display_name"] == "Vehicle instance modeling"
     assert vehicle["category_path"] == ["3D modeling", "Vehicles"]
 
