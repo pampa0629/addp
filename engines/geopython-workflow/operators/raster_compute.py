@@ -4585,7 +4585,15 @@ def _thin_subiteration(values, phase):
     immutable global snapshot, so decisions never see same-phase deletions.
     """
     cells = values == 1  # NaN halo outside the image is background.
-    nw, n, ne, w, center, e, sw, s, se = _boundary_neighbours(cells)
+    # Only foreground centers can change. Keep one cell of the same snapshot
+    # around their bounding box, including neighbours owned by adjacent blocks.
+    core = cells[1:-1, 1:-1]
+    rows = np.flatnonzero(core.any(axis=1))
+    if not rows.size:
+        return core.astype(np.uint8), False
+    cols = np.flatnonzero(core.any(axis=0))
+    window = cells[rows[0]:rows[-1] + 3, cols[0]:cols[-1] + 3]
+    nw, n, ne, w, center, e, sw, s, se = _boundary_neighbours(window)
     neighbours = (e, ne, n, nw, w, sw, s, se)
     transitions = np.zeros(center.shape, dtype=np.uint8)
     pairs_a = np.zeros(center.shape, dtype=np.uint8)
@@ -4597,7 +4605,8 @@ def _thin_subiteration(values, phase):
     count = np.minimum(pairs_a, pairs_b)
     protected = ((ne | n | ~se) & e) if phase == 0 else ((sw | s | ~nw) & w)
     remove = center & (transitions == 1) & (count >= 2) & (count <= 3) & ~protected
-    return (center & ~remove).astype(np.uint8), bool(remove.any())
+    center[remove] = False  # View of the private boolean copy, after all decisions.
+    return core.astype(np.uint8), bool(remove.any())
 
 
 def raster_thin(input_raster, band, foreground_value):
@@ -4629,10 +4638,11 @@ def raster_thin(input_raster, band, foreground_value):
     output_path = None
     completed = False
     try:
+        tile_options = _band_copy_tile_options()
         paths = [_path(), _path()]
         destination = gdal.GetDriverByName('GTiff').Create(
             str(paths[0]), dataset.RasterXSize, dataset.RasterYSize, 1,
-            gdal.GDT_Byte, ['TILED=YES', 'COMPRESS=DEFLATE'])
+            gdal.GDT_Byte, ['TILED=YES', *tile_options])
         target = destination.GetRasterBand(1)
         for x, y, arrays, masks in _blocks(dataset, [band], native=True):
             target.WriteArray((masks[0] & (arrays[0] == foreground_value)).astype(np.uint8), x, y)
@@ -4645,9 +4655,10 @@ def raster_thin(input_raster, band, foreground_value):
                 snapshot = gdal.Open(str(paths[0]))
                 destination = gdal.GetDriverByName('GTiff').Create(
                     str(paths[1]), dataset.RasterXSize, dataset.RasterYSize, 1,
-                    gdal.GDT_Byte, ['TILED=YES', 'COMPRESS=DEFLATE'])
+                    gdal.GDT_Byte, ['TILED=YES', *tile_options])
                 target = destination.GetRasterBand(1)
-                for x, y, values in _cell_neighbourhood_blocks(snapshot, 1):
+                for x, y, array, valid, padding in _neighbourhood_windows(snapshot, 1, native=True):
+                    values = np.pad(np.where(valid, array, 0), padding)
                     result, removed = _thin_subiteration(values, phase)
                     changed |= removed
                     target.WriteArray(result, x, y)
@@ -4658,7 +4669,7 @@ def raster_thin(input_raster, band, foreground_value):
             if not changed:
                 break
         snapshot = gdal.Open(str(paths[0]))
-        output = _numeric_output(dataset, 1)
+        output = _numeric_output(dataset, 1, tile_options=tile_options)
         output_path = Path(output.GetDescription())
         target = output.GetRasterBand(1)
         for x, y, arrays, masks in _blocks(dataset, [band]):

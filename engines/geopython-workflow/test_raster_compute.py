@@ -7422,6 +7422,60 @@ def test_raster_thin_all_neighbourhoods_and_phase_order():
             assert not compute._thin_subiteration(values,phase)[1]
 
 
+@pytest.mark.parametrize('phase', [0, 1])
+@pytest.mark.parametrize('origin', [None, (0, 0), (12, 17), (26, 35)])
+def test_raster_thin_sparse_core_keeps_halo_and_snapshot(phase, origin):
+    import operators.raster_compute as compute
+
+    # Foreground outside the core alone must never seed a deletion inside it.
+    values = np.zeros((31, 41), dtype=np.uint8)
+    values[[0, -1], :] = 1
+    values[:, [0, -1]] = 1
+    if origin is not None:
+        y, x = origin
+        values[y+1:y+4, x+1:x+5] = 1
+    values.flags.writeable = False
+    expected = values[1:-1, 1:-1].copy()
+    offsets = ((0,1),(-1,1),(-1,0),(-1,-1),(0,-1),(1,-1),(1,0),(1,1))
+    for y, x in np.argwhere(expected):
+        bits = [bool(values[y+1+dy, x+1+dx]) for dy, dx in offsets]
+        if _thin_scalar_delete(bits, phase):
+            expected[y, x] = 0
+    actual, removed = compute._thin_subiteration(values, phase)
+    np.testing.assert_array_equal(actual, expected)
+    assert actual.dtype == np.uint8
+    assert removed == bool(np.any(expected != values[1:-1, 1:-1]))
+
+
+def test_raster_thin_snapshot_compression_fallback_and_valid_zero(tmp_path, monkeypatch):
+    import operators.raster_compute as compute
+
+    values = np.full((17, 519), 2**53 - 1, dtype=np.int64)
+    values[3:13, 497:516] = 0
+    values[6:10, 501:512] = -9999
+    valid = values != -9999
+    expected = _thin_oracle(values, valid, 0)
+    path = create_raster(tmp_path / 'ring.tif', values)
+    before = path.read_bytes()
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        prior = set(source.workspace.iterdir())
+        with monkeypatch.context() as patch:
+            original = gdal.Driver.GetMetadataItem
+            patch.setattr(gdal.Driver, 'GetMetadataItem', lambda driver, key, *args:
+                          None if key == gdal.DMD_CREATIONOPTIONLIST else original(driver, key, *args))
+            result = compute.raster_thin(source, 1, 0)
+        assert set(source.workspace.iterdir()) == prior | {result.path}
+        ds = gdal.Open(str(result.path))
+        assert ds.GetMetadataItem('COMPRESSION', 'IMAGE_STRUCTURE') == 'DEFLATE'
+        band = ds.GetRasterBand(1)
+        np.testing.assert_array_equal(read_band_values(band), expected)
+        np.testing.assert_array_equal(read_band_values(band.GetMaskBand()), valid * 255)
+        band = ds = None
+    assert not source.workspace.exists()
+    assert path.read_bytes() == before
+
+
 def test_raster_thin_published_guo_hall_golden_and_idempotence(tmp_path):
     import operators.raster_compute as compute
     # The published scikit-image Guo–Hall example fixes orientation and phase order.
