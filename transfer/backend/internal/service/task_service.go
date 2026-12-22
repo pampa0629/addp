@@ -65,7 +65,7 @@ func (s *TaskService) SetTopicReadChecker(check func(context.Context, string, pl
 
 // TaskService 任务服务
 type TaskService struct {
-	boundedProtectionSync func(context.Context, int64) error
+	initialProtectionSync func(context.Context, int64) error
 
 	checkTopicRead      func(context.Context, string, plugin.EngineCatalogPath) error
 	cdcSourceAuthorize  func(context.Context, uint, uint, commonClient.CDCCaptureSourceRequest) (*commonClient.CDCCaptureSourceConnection, error)
@@ -92,10 +92,10 @@ type TaskService struct {
 	logger              *slog.Logger
 }
 
-// SetBoundedProtectionSync lets the monolith join the owner runner before
+// SetInitialProtectionSync lets the monolith join the owner runner before
 // enqueueing. Never hold a claim or an acknowledgement barrier across the wait.
-func (s *TaskService) SetBoundedProtectionSync(initialized func(context.Context, int64) (bool, error), wait func(context.Context, int64) error) {
-	s.boundedProtectionSync = func(ctx context.Context, tenant int64) error {
+func (s *TaskService) SetInitialProtectionSync(initialized func(context.Context, int64) (bool, error), wait func(context.Context, int64) error) {
+	s.initialProtectionSync = func(ctx context.Context, tenant int64) error {
 		ready, err := initialized(ctx, tenant)
 		if err != nil {
 			return dataprotection.ErrNotReady
@@ -117,11 +117,11 @@ func (s *TaskService) SetBoundedProtectionSync(initialized func(context.Context,
 	}
 }
 
-func (s *TaskService) prepareBoundedProtection(ctx context.Context, tenant uint) error {
-	if s.boundedProtectionSync == nil {
+func (s *TaskService) prepareInitialProtection(ctx context.Context, tenant uint) error {
+	if s.initialProtectionSync == nil {
 		return nil
 	}
-	return s.boundedProtectionSync(ctx, int64(tenant))
+	return s.initialProtectionSync(ctx, int64(tenant))
 }
 
 func (s *TaskService) SetExportExecutionSourceResolver(resolver ExportExecutionSourceResolver) {
@@ -701,7 +701,7 @@ func (s *TaskService) CreateAdHocExecution(
 	} else if req.ExecutionAuthorization != nil {
 		return nil, dataprotection.ErrRoleOptionUnavailable
 	}
-	if err := s.prepareBoundedProtection(ctx, tenantID); err != nil {
+	if err := s.prepareInitialProtection(ctx, tenantID); err != nil {
 		return nil, err
 	}
 	if err := s.executionService.taskExecutionRepo.Create(ctx, record); err != nil {
@@ -757,7 +757,7 @@ func (s *TaskService) ReplayTask(ctx context.Context, id, tenantID, userID uint,
 	if err := s.authorizeTopic(ctx, task.Config); err != nil {
 		return nil, err
 	}
-	if err := s.prepareBoundedProtection(ctx, task.TenantID); err != nil {
+	if err := s.prepareInitialProtection(ctx, task.TenantID); err != nil {
 		return nil, err
 	}
 	preparation, err := s.executionEngine.PrepareReplayExecution(ctx, task.TenantID, task.Config, ReplayExecutionRequest{
@@ -887,7 +887,7 @@ func (s *TaskService) startTaskWithContext(
 		}
 	}
 	if boundary == commonExecution.ExecutionBoundaryBounded {
-		if err := s.prepareBoundedProtection(ctx, task.TenantID); err != nil {
+		if err := s.prepareInitialProtection(ctx, task.TenantID); err != nil {
 			return nil, err
 		}
 	}
@@ -936,6 +936,12 @@ func (s *TaskService) startTaskWithContext(
 				return nil, err
 			}
 			ctx = repository.WithCDCStartAdmission(ctx, admission)
+		}
+		// Wait only after admission, before creating capture resources or an execution.
+		if err := s.prepareInitialProtection(ctx, task.TenantID); err != nil {
+			return nil, err
+		}
+		if isDatabaseCDC {
 			if err := s.ensureDatabaseCDCCapture(ctx, task); err != nil {
 				return nil, err
 			}
