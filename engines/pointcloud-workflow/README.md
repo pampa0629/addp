@@ -46,6 +46,8 @@ HTTP 仅监听 `127.0.0.1` 与已分配的 `POINTCLOUD_WORKFLOW_PORT`，按原�
 
 `POINTCLOUD_COPC_THREADS` 默认 4，限制为 `1..8`；进度回调间隔 `POINTCLOUD_PROGRESS_INTERVAL_SECONDS` 默认 5 秒，限制为 `1..60`。运行时专属 PDAL 绝对路径由开发入口注入。
 
+同一次转换的进度回调按租户复用机器 Token，转换结束或失败时关闭客户端。收到 401 时只清除被拒的 Token，下一条进度事件再申请。403 和 429 不触发刷新。每条进度事件只提交一次。
+
 ## 产品部署
 
 [Local](../../scripts/local/start.sh) 与 [Prod](../../scripts/prod/start.sh) 通过根 [docker-compose.runtimes.yml](../../docker-compose.runtimes.yml) 启动 `pointcloud-workflow-engine`。完整步骤见[部署指南](../../docs/guide/addp部署和开发步骤.md)。
