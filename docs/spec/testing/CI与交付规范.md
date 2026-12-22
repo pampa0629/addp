@@ -77,7 +77,7 @@ Manager Hosted 的 Infra MinIO 缓存仅按 Infra 输入精确命中。键绑定
 | Platform consistency | 60 | 含冷 Swagger 准备、`make test-platform` 所选范围和退出清理。 |
 
 - **浏览器**　隔离 Context 与 HTTP 夹具，Vite 仅服务源码，标准入口管理端口、缓存和证据。不得删例、放宽时限或增加重试。Monitor 20／30 分钟取消、Console 20 分钟超时（`40254270886`、`40254922673`、`40255039253`）保留原判。
-- **系统依赖**　Platform、Release/T2 直接使用 APT 或经 Playwright 安装 Chromium（含 IAM 的 Workbench）时默认只读 Runner 的 `ubuntu.sources`。仅已选 Console、Manager 可在一次性 Runner 核对 `mirror+file` 后将镜像列表指向 `https://archive.ubuntu.com/ubuntu/`。保留套件、组件、密钥、签名校验和完整 `playwright install --with-deps chromium`。更新或安装失败即停，清理临时 APT 配置。
+- **系统依赖**　Platform、Release/T2 直接使用 APT 或经 Playwright 安装 Chromium（含 IAM 的 Workbench）时默认只读 Runner 的 `ubuntu.sources`。仅已选 Console、Develop、Manager 可在一次性 Runner 核对 `mirror+file` 后将镜像列表指向 `https://archive.ubuntu.com/ubuntu/`。保留套件、组件、密钥、签名校验和完整 `playwright install --with-deps chromium`。更新或安装失败即停，清理临时 APT 配置。
 - **GeoPython**　NetCDF 前置子集独立执行。完整 pytest 与串行收集集合一致，每例一次。pytest-xdist 仅作测试依赖，独立临时目录与动态端口，不共享可变文件或产品服务。`--max-worker-restart=0`，失败或收集、执行不完整即阻断。资源、像元、耗时及清理要求不变。产品 Gunicorn 仍单 Worker，本地结果与 Linux 完整 Job 分列。
 
 #### 主线复用 PR 证据

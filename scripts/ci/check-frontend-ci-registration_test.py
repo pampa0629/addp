@@ -818,16 +818,17 @@ class BrowserArchiveTest(unittest.TestCase):
 
     def script(self) -> str:
         step = next(step for step in re.split(r"(?m)^      - ", self.job())
-                    if step.startswith("name: Configure Console and Manager Ubuntu archive\n"))
+                    if step.startswith("name: Configure Console, Develop and Manager Ubuntu archive\n"))
         return textwrap.dedent(step.split("        run: |\n", 1)[1])
 
-    def test_preserves_full_installation_and_console_manager_scope(self) -> None:
+    def test_preserves_full_installation_and_console_develop_manager_scope(self) -> None:
         self.assertEqual([], MODULE.validate_browser_archive([self.job()]))
         for before, after in (
-            ("name: Configure Console and Manager Ubuntu archive", "name: Unregistered archive choice"),
+            ("name: Configure Console, Develop and Manager Ubuntu archive", "name: Unregistered archive choice"),
+            (" || matrix.module == 'develop'", ""),
             (" || matrix.module == 'manager'", ""),
             ("matrix.module == 'console' || ", ""),
-            ("matrix.module == 'console' || matrix.module == 'manager'", "matrix.playwright == true"),
+            ("matrix.module == 'console' || matrix.module == 'develop' || matrix.module == 'manager'", "matrix.playwright == true"),
             ("https://archive.ubuntu.com/ubuntu/", "http://azure.archive.ubuntu.com/ubuntu/"),
             ("test -f /etc/apt/apt-mirrors.txt", "true"),
             ("grep -Fxq 'URIs: mirror+file:/etc/apt/apt-mirrors.txt'", "echo"),

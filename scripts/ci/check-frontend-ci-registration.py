@@ -332,19 +332,19 @@ def validate_frontend_matrix_routing(jobs: list[str]) -> list[str]:
 
 
 def validate_browser_archive(jobs: list[str]) -> list[str]:
-    """Only the two long browser gates use the Canonical archive."""
+    """Only the three long browser gates use the Canonical archive."""
     errors = []
     for job in jobs:
         if not job.startswith("  frontend-deterministic:"):
             continue
         steps = re.split(r"(?m)^      - ", job)
-        configured = [step for step in steps if step.startswith("name: Configure Console and Manager Ubuntu archive\n")]
+        configured = [step for step in steps if step.startswith("name: Configure Console, Develop and Manager Ubuntu archive\n")]
         if len(configured) != 1:
-            errors.append("console/manager: exactly one scoped Ubuntu archive preparation step is required")
+            errors.append("console/develop/manager: exactly one scoped Ubuntu archive preparation step is required")
             continue
         step = configured[0]
-        if "        if: matrix.module == 'console' || matrix.module == 'manager'" not in step.splitlines():
-            errors.append("Ubuntu archive preparation must select only Console and Manager")
+        if "        if: matrix.module == 'console' || matrix.module == 'develop' || matrix.module == 'manager'" not in step.splitlines():
+            errors.append("Ubuntu archive preparation must select only Console, Develop and Manager")
         required = (
             "set -euo pipefail",
             "test -f /etc/apt/apt-mirrors.txt",
@@ -352,10 +352,10 @@ def validate_browser_archive(jobs: list[str]) -> list[str]:
             "printf '%s\\n' 'https://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt",
         )
         if any(command not in step for command in required):
-            errors.append("console/manager: verify the runner mirror contract and use the Canonical HTTPS archive")
+            errors.append("console/develop/manager: verify the runner mirror contract and use the Canonical HTTPS archive")
         installs = [item for item in steps if re.search(r"(?m)^        run: npx playwright install --with-deps chromium$", item)]
         if len(installs) != 1 or steps.index(step) >= steps.index(installs[0]):
-            errors.append("console/manager: archive preparation must precede the unchanged full Chromium dependency installation")
+            errors.append("console/develop/manager: archive preparation must precede the unchanged full Chromium dependency installation")
     return errors
 
 
