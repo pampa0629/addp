@@ -326,15 +326,6 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 			expires = user.Token.ExpiresAt
 		}
 	} else {
-		lease, _ := uuid.Parse(request.LeaseToken)
-		if (a.SourceExecutionAttempt == nil) != (a.SourceExecutionLeaseToken == nil) || a.SourceExecutionAttempt != nil && (*a.SourceExecutionAttempt != request.Attempt || *a.SourceExecutionLeaseToken != lease) {
-			return nil, ErrExecutionAuthorizationUnavailable
-		}
-		var claim struct {
-			LeaseExpiresAt       time.Time
-			ParentLeaseExpiresAt *time.Time
-			ParentExecutionID    *uuid.UUID
-		}
 		taskTypes := []string{execution.TaskTypeQuery}
 		if request.WorkflowFileRead() {
 			taskTypes = []string{execution.TaskTypeWorkflow}
@@ -344,23 +335,44 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 				taskTypes = append(taskTypes, execution.TaskTypeQuery)
 			}
 		}
-		query := r.db.WithContext(ctx).Table("common.task_executions e").Select("e.lease_expires_at, e.parent_execution_id, p.lease_expires_at AS parent_lease_expires_at").
-			Joins("LEFT JOIN common.task_executions p ON p.execution_id=e.parent_execution_id AND p.tenant_id=e.tenant_id").
-			Where("e.execution_id=? AND e.execution_authorization_id=? AND e.tenant_id=? AND e.module='develop' AND e.task_type IN ? AND e.status='running' AND e.attempt=? AND e.lease_token=? AND e.lease_expires_at>? AND e.actor_principal_id=? AND e.actor_tenant_membership_id=? AND e.issued_authorization_version=?", a.ExecutionID, a.ID, a.TenantID, taskTypes, request.Attempt, lease, now, a.ActorPrincipalID, a.TenantMembershipID, a.IssuedAuthorizationVersion).
-			Where("e.parent_execution_id IS NULL OR (p.module='orchestrator' AND p.status='running' AND p.lease_expires_at>? AND p.actor_principal_id=? AND p.actor_tenant_membership_id=? AND p.issued_authorization_version=?)", now, a.ActorPrincipalID, a.TenantMembershipID, a.IssuedAuthorizationVersion).Scan(&claim)
-		if query.Error != nil || query.RowsAffected != 1 || a.SourceExecutionAttempt != nil && claim.ParentExecutionID == nil {
-			return nil, ErrExecutionAuthorizationUnavailable
+		deadline, err := r.DevelopClaimDeadline(ctx, a, request.Attempt, request.LeaseToken, taskTypes, now)
+		if err != nil {
+			return nil, err
 		}
-		if claim.LeaseExpiresAt.Before(expires) {
-			expires = claim.LeaseExpiresAt
+		if deadline.Before(expires) {
+			expires = deadline
 		}
-		if claim.ParentLeaseExpiresAt != nil && claim.ParentLeaseExpiresAt.Before(expires) {
-			expires = *claim.ParentLeaseExpiresAt
-		}
-
 	}
 	if !expires.After(now) {
 		return nil, ErrExecutionAuthorizationUnavailable
 	}
 	return &qualifiedDevelopQueryRead{ExecutionAuthorization: a, expiresAt: expires, versionChanges: versionChanges}, nil
+}
+
+// DevelopClaimDeadline bounds a read or write by both the current attempt
+// and its orchestrator parent when present.
+func (r *Repository) DevelopClaimDeadline(ctx context.Context, a *ExecutionAuthorization, attempt int, token string, taskTypes []string, now time.Time) (time.Time, error) {
+	lease, err := uuid.Parse(token)
+	if err != nil || lease == uuid.Nil || attempt <= 0 || a == nil {
+		return time.Time{}, ErrExecutionAuthorizationUnavailable
+	}
+	if (a.SourceExecutionAttempt == nil) != (a.SourceExecutionLeaseToken == nil) || a.SourceExecutionAttempt != nil && (*a.SourceExecutionAttempt != attempt || *a.SourceExecutionLeaseToken != lease) {
+		return time.Time{}, ErrExecutionAuthorizationUnavailable
+	}
+	var claim struct {
+		LeaseExpiresAt       time.Time
+		ParentLeaseExpiresAt *time.Time
+		ParentExecutionID    *uuid.UUID
+	}
+	query := r.db.WithContext(ctx).Table("common.task_executions e").Select("e.lease_expires_at, e.parent_execution_id, p.lease_expires_at AS parent_lease_expires_at").
+		Joins("LEFT JOIN common.task_executions p ON p.execution_id=e.parent_execution_id AND p.tenant_id=e.tenant_id").
+		Where("e.execution_id=? AND e.execution_authorization_id=? AND e.tenant_id=? AND e.module='develop' AND e.task_type IN ? AND e.status='running' AND e.attempt=? AND e.lease_token=? AND e.lease_expires_at>? AND e.actor_principal_id=? AND e.actor_tenant_membership_id=? AND e.issued_authorization_version=?", a.ExecutionID, a.ID, a.TenantID, taskTypes, attempt, lease, now, a.ActorPrincipalID, a.TenantMembershipID, a.IssuedAuthorizationVersion).
+		Where("e.parent_execution_id IS NULL OR (p.module='orchestrator' AND p.status='running' AND p.lease_expires_at>? AND p.actor_principal_id=? AND p.actor_tenant_membership_id=? AND p.issued_authorization_version=?)", now, a.ActorPrincipalID, a.TenantMembershipID, a.IssuedAuthorizationVersion).Scan(&claim)
+	if query.Error != nil || query.RowsAffected != 1 || a.SourceExecutionAttempt != nil && claim.ParentExecutionID == nil {
+		return time.Time{}, ErrExecutionAuthorizationUnavailable
+	}
+	if claim.ParentLeaseExpiresAt != nil && claim.ParentLeaseExpiresAt.Before(claim.LeaseExpiresAt) {
+		return *claim.ParentLeaseExpiresAt, nil
+	}
+	return claim.LeaseExpiresAt, nil
 }

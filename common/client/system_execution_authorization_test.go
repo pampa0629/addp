@@ -143,3 +143,42 @@ func TestSystemExecutionAuthorizationClientsUseRequestScopedUserAndServiceBearer
 		t.Fatalf("GetExecutionEngineAccess() response=%#v error=%v", access, err)
 	}
 }
+
+func TestDevelopWriteRecheckRequiresOriginalGrantWithoutEngine(t *testing.T) {
+	for _, tc := range []string{"ok", "changed", "leaked", "missing"} {
+		t.Run(tc, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/system/oauth/token" {
+					_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "addp_at_develop_service", "token_type": "Bearer", "expires_in": 300, "scope": "addp.api"})
+					return
+				}
+				var req ExecutionEngineAccessRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.DevelopWrite == nil || req.DevelopWrite.Attempt != 2 || req.DevelopWrite.GrantID != "original" {
+					t.Error("missing write proof")
+					w.WriteHeader(400)
+					return
+				}
+				resp := ExecutionEngineAccess{AuthorizationID: "91", ExecutionID: req.ExecutionID, Audience: "develop", EngineID: "12", Effects: []string{"write"}, ExpiresAt: time.Now().Add(time.Minute), DevelopWrite: &DevelopSQLWriteDecision{GrantID: "original"}}
+				switch tc {
+				case "changed":
+					resp.DevelopWrite.GrantID = "other"
+				case "leaked":
+					resp.Engine = &models.Engine{ID: 12}
+				case "missing":
+					resp.DevelopWrite = nil
+				}
+				_ = json.NewEncoder(w).Encode(resp)
+			}))
+			defer server.Close()
+			source, err := NewOAuthServiceTokenSource(server.URL, "addp-develop", testServiceClientSecret, server.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := NewSystemServiceClient(server.URL, source, server.Client()).WithTenantID(5)
+			_, err = c.GetExecutionEngineAccess(t.Context(), "91", ExecutionEngineAccessRequest{ExecutionID: "9a21ab1a-2900-42a5-ae91-821339b3fcdd", EngineID: "12", RequiredEffects: []string{"write"}, DevelopWrite: &DevelopSQLWriteRequest{Attempt: 2, LeaseToken: "efb9e051-a079-4f6b-9f4e-4d9c83c34b98", GrantID: "original"}})
+			if (err == nil) != (tc == "ok") {
+				t.Fatal(err)
+			}
+		})
+	}
+}

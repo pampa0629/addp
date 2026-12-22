@@ -61,21 +61,42 @@ type IssuedExecutionAuthorization struct {
 	SourceDefinitionVersion    *string                      `json:"source_definition_version,omitempty"`
 }
 
+// DevelopSQLWriteRequest identifies the running attempt. The target and
+// operation come from the persisted execution, never the caller.
+type DevelopSQLWriteRequest struct {
+	Attempt    int    `json:"attempt"`
+	LeaseToken string `json:"lease_token"`
+	GrantID    string `json:"grant_id,omitempty"`
+}
+
+type DevelopSQLWriteDecision struct {
+	Namespace     string    `json:"namespace"`
+	Table         string    `json:"table"`
+	Action        string    `json:"action"`
+	EngineVersion int64     `json:"engine_version"`
+	Digest        string    `json:"digest"`
+	GrantID       string    `json:"grant_id"`
+	ObservedAt    time.Time `json:"observed_at"`
+	ExpiresAt     time.Time `json:"expires_at"`
+}
+
 type ExecutionEngineAccessRequest struct {
-	ExecutionID     string   `json:"execution_id"`
-	EngineID        string   `json:"engine_id"`
-	RequiredEffects []string `json:"required_effects"`
+	DevelopWrite    *DevelopSQLWriteRequest `json:"develop_write,omitempty"`
+	ExecutionID     string                  `json:"execution_id"`
+	EngineID        string                  `json:"engine_id"`
+	RequiredEffects []string                `json:"required_effects"`
 }
 
 type ExecutionEngineAccess struct {
-	RuntimeRegistrar string         `json:"runtime_registrar,omitempty"`
-	AuthorizationID  string         `json:"authorization_id"`
-	ExecutionID      string         `json:"execution_id"`
-	Audience         string         `json:"audience"`
-	EngineID         string         `json:"engine_id"`
-	Effects          []string       `json:"effects"`
-	ExpiresAt        time.Time      `json:"expires_at"`
-	Engine           *models.Engine `json:"engine"`
+	DevelopWrite     *DevelopSQLWriteDecision `json:"develop_write,omitempty"`
+	RuntimeRegistrar string                   `json:"runtime_registrar,omitempty"`
+	AuthorizationID  string                   `json:"authorization_id"`
+	ExecutionID      string                   `json:"execution_id"`
+	Audience         string                   `json:"audience"`
+	EngineID         string                   `json:"engine_id"`
+	Effects          []string                 `json:"effects"`
+	ExpiresAt        time.Time                `json:"expires_at"`
+	Engine           *models.Engine           `json:"engine"`
 }
 
 // TaskExecutionAuthorizationFields converts a validated System response into
@@ -172,9 +193,13 @@ func (c *SystemServiceClient) GetExecutionEngineAccess(
 	if err := c.doTenantJSON(ctx, http.MethodPost, path, request, &response); err != nil {
 		return nil, err
 	}
+	verifyOnly := request.DevelopWrite != nil && request.DevelopWrite.GrantID != ""
+	validEngine := response.Engine != nil && response.Engine.ID > 0 && strconv.FormatUint(uint64(response.Engine.ID), 10) == request.EngineID
+	if verifyOnly {
+		validEngine = response.Engine == nil && response.DevelopWrite != nil && response.DevelopWrite.GrantID == request.DevelopWrite.GrantID
+	}
 	if response.AuthorizationID != authorizationID || response.ExecutionID != request.ExecutionID ||
-		response.EngineID != request.EngineID || response.Engine == nil || response.Engine.ID == 0 ||
-		strconv.FormatUint(uint64(response.Engine.ID), 10) != request.EngineID || !response.ExpiresAt.After(time.Now().UTC()) ||
+		response.EngineID != request.EngineID || !validEngine || !response.ExpiresAt.After(time.Now().UTC()) ||
 		!sameStringSet(response.Effects, request.RequiredEffects) {
 		return nil, errors.New("System execution engine access returned an invalid response")
 	}

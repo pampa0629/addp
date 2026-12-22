@@ -81,8 +81,9 @@ func (service *fakeExecutionAuthorizationService) AuthorizeEngineAccess(
 	service.consumeInput = input
 	return &iam.AuthorizedExecutionEngineAccess{
 		AuthorizationID: input.AuthorizationID, ExecutionID: input.ExecutionID,
-		Audience: "develop", EngineID: input.EngineID, Effects: []string{"read"},
-		TenantID: input.TenantID, ExpiresAt: time.Now().UTC().Add(time.Minute),
+		Audience: "develop", EngineID: input.EngineID, Effects: input.RequiredEffects,
+		DevelopSQLWrite: len(input.RequiredEffects) == 1 && input.RequiredEffects[0] == "write",
+		TenantID:        input.TenantID, ExpiresAt: time.Now().UTC().Add(time.Minute),
 	}, nil
 }
 
@@ -130,6 +131,12 @@ func TestIAMExecutionAuthorizationHandlerUsesUserAndServiceActors(t *testing.T) 
 		response.Engine.ConnectionInfo["password"] != "plain" {
 		t.Fatalf("consume response=%#v error=%v", response, err)
 	}
+	denied := performIAMJSONRequest(t, router, http.MethodPost, "/api/v1/system/execution-authorizations/91/engine-accesses", map[string]any{
+		"execution_id": executionID, "engine_id": "12", "required_effects": []string{"write"},
+	}, nil)
+	if denied.Code != http.StatusForbidden {
+		t.Fatalf("unproven write status=%d", denied.Code)
+	}
 }
 
 func TestIAMExecutionAuthorizationHandlerParsesCurrentLeaseBoundary(t *testing.T) {
@@ -139,7 +146,7 @@ func TestIAMExecutionAuthorizationHandlerParsesCurrentLeaseBoundary(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler.transfer = &engineaccess.Service{}
+	handler.engineAccess = &engineaccess.Service{}
 	router := gin.New()
 	router.Use(func(c *gin.Context) {
 		if err := sharedauth.SetAuthContextForGin(c, testIAMServiceActorContext("tenant", "addp-transfer")); err != nil {

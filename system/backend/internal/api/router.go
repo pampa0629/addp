@@ -146,7 +146,7 @@ func SetupRouter(db *gorm.DB, cfg *config.Config, redisClient *redis.Client, mod
 		panic(err)
 	}
 	authorizationFactsService := engineaccess.NewService(engineaccess.NewRepository(db), nil)
-	executionAuthorizationHandler.transfer = fulfillmentService
+	executionAuthorizationHandler.engineAccess = fulfillmentService
 	engineHandler.cdcSourceAuth = fulfillmentService
 	var metaFacts engineaccess.AuthorizationFactsReader
 	var metaBasis engineaccess.AuthorizationBasisRevisionReader

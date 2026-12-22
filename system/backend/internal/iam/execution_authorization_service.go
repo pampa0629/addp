@@ -131,13 +131,17 @@ type AuthorizeExecutionEngineAccessInput struct {
 }
 
 type AuthorizedExecutionEngineAccess struct {
-	AuthorizationID int64
-	ExecutionID     uuid.UUID
-	Audience        string
-	EngineID        int64
-	Effects         []string
-	TenantID        int64
-	ExpiresAt       time.Time
+	ActorPrincipalID           int64
+	TenantMembershipID         int64
+	IssuedAuthorizationVersion int64
+	DevelopSQLWrite            bool
+	AuthorizationID            int64
+	ExecutionID                uuid.UUID
+	Audience                   string
+	EngineID                   int64
+	Effects                    []string
+	TenantID                   int64
+	ExpiresAt                  time.Time
 }
 
 type ExecutionAuthorizationService struct {
@@ -628,7 +632,22 @@ func (s *ExecutionAuthorizationService) AuthorizeEngineAccess(
 		}); err != nil {
 			return err
 		}
+		// A workflow output may also have a write-only engine scope. Only a
+		// persisted workflow is exempt from the ordinary query proof. Never
+		// infer a workflow from the absence of a lease in the request.
+		developWrite := authorization.Audience == commonExecution.AudienceDevelop && len(access.Effects) == 1 && access.Effects[0] == "write" && authorization.SourceNotebookSessionAuthorizationID == nil
+		if developWrite {
+			var workflow bool
+			if err := tx.db.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM common.task_executions
+   WHERE tenant_id=? AND module='develop' AND task_type='workflow' AND execution_id=? AND execution_authorization_id=? AND status='running')`,
+				input.TenantID, input.ExecutionID.String(), authorization.ID).Scan(&workflow).Error; err != nil {
+				return err
+			}
+			developWrite = !workflow
+		}
 		authorized = &AuthorizedExecutionEngineAccess{
+			ActorPrincipalID: authorization.ActorPrincipalID, TenantMembershipID: authorization.TenantMembershipID, IssuedAuthorizationVersion: authorization.IssuedAuthorizationVersion,
+			DevelopSQLWrite: developWrite,
 			AuthorizationID: authorization.ID, ExecutionID: authorization.ExecutionID,
 			Audience: authorization.Audience, EngineID: input.EngineID,
 			Effects: append([]string(nil), requiredEffects...), TenantID: input.TenantID,
