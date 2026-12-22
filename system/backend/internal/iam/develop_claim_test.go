@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/addp/common/execution"
+	"github.com/addp/common/execution/executiontest"
 	"github.com/google/uuid"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -20,21 +21,27 @@ func TestDevelopClaimParentBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	pool.SetMaxOpenConns(1)
+	if err := executiontest.EnsureSQLiteStore(db); err != nil {
+		t.Fatal(err)
+	}
 	exec := func(q string, args ...any) {
 		t.Helper()
 		if err := db.Exec(q, args...).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
-	exec("ATTACH DATABASE ':memory:' AS common")
-	exec(`CREATE TABLE common.task_executions (execution_id text, parent_execution_id text, tenant_id integer, module text, task_type text, status text, execution_authorization_id integer, attempt integer, lease_token text, lease_expires_at datetime, actor_principal_id integer, actor_tenant_membership_id integer, issued_authorization_version integer)`)
 	now := time.Now().UTC().Truncate(time.Second)
 	token, parent, child := uuid.New(), uuid.New(), uuid.New()
 	attempt := 2
 	a := &ExecutionAuthorization{ID: 11, ExecutionID: child, TenantID: 1, ActorPrincipalID: 4, TenantMembershipID: 5, IssuedAuthorizationVersion: 6, SourceExecutionAttempt: &attempt, SourceExecutionLeaseToken: &token}
-	exec("INSERT INTO common.task_executions VALUES (?,NULL,1,'orchestrator','workflow','running',10,1,NULL,?,4,5,6)", parent, now.Add(time.Second))
-	exec("INSERT INTO common.task_executions VALUES (?,?,1,'develop','query','running',11,2,?,?,4,5,6)", child, parent, token, now.Add(time.Minute))
+	const insert = `INSERT INTO common.task_executions (
+ execution_id, parent_execution_id, tenant_id, module, task_type, status,
+ execution_authorization_id, attempt, lease_token, lease_expires_at,
+ actor_principal_id, actor_tenant_membership_id, issued_authorization_version,
+ trigger_type, created_at, updated_at
+ ) VALUES (?,?,1,?,?,'running',?,?,?,?,4,5,6,'manual',?,?)`
+	exec(insert, parent, nil, "orchestrator", "workflow", 10, 1, nil, now.Add(time.Second), now, now)
+	exec(insert, child, parent, "develop", "query", 11, 2, token, now.Add(time.Minute), now, now)
 	check := func(at time.Time, want time.Time) {
 		t.Helper()
 		got, err := NewRepository(db).DevelopClaimDeadline(t.Context(), a, attempt, token.String(), []string{execution.TaskTypeQuery}, at)
