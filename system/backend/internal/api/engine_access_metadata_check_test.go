@@ -373,6 +373,9 @@ func TestManagerSearchRequiresExplicitObservationFields(t *testing.T) {
 }
 
 func TestManagerObjectPreviewCheckHasPreviewQualificationOnly(t *testing.T) {
+	var logs bytes.Buffer
+	logger.Init(logger.Options{Writer: &logs})
+	t.Cleanup(func() { logger.Init(logger.Options{}) })
 	target := plugin.FileItemPath(14, "images/private.tif")
 	for _, tc := range []struct {
 		name, audience, scope, permission string
@@ -415,7 +418,7 @@ func TestManagerObjectPreviewCheckHasPreviewQualificationOnly(t *testing.T) {
 				t.Fatal(err)
 			}
 			fixture := &metadataCheckFixture{wrongTarget: tc.wrong}
-			router := gin.New()
+			router := modulelifecycle.NewRouter()
 			if err := RegisterEngineAccessMetadataCheckRoutes(router.Group("/api/v1/system"), &IAMRuntime{Authentication: auth, UserAccessCredential: credential}, &EngineAccessMetadataCheckHandler{service: fixture}); err != nil {
 				t.Fatal(err)
 			}
@@ -427,7 +430,19 @@ func TestManagerObjectPreviewCheckHasPreviewQualificationOnly(t *testing.T) {
 			req := httptest.NewRequest("POST", "/api/v1/system/engine-access/metadata-checks/manager-object-preview", bytes.NewReader(body))
 			req.Header.Set("Authorization", "Bearer "+token)
 			response := httptest.NewRecorder()
+			logs.Reset()
 			router.ServeHTTP(response, req)
+			var completion struct {
+				RequestID   string                    `json:"request_id"`
+				Diagnostics map[string]map[string]any `json:"diagnostics"`
+			}
+			entry := runtimelog.Normalize(runtimelog.Options{Module: "system", Role: "backend", InstanceID: "fixture"}, "stdout", logs.Bytes(), 1, false)
+			if json.Unmarshal([]byte(entry.Message), &completion) != nil || completion.RequestID == "" || completion.RequestID != response.Header().Get("X-Request-ID") || len(completion.Diagnostics) != 1 || completion.Diagnostics["manager_object_preview"] == nil {
+				t.Fatal("missing request-local preview diagnostics")
+			}
+			if bytes.Contains(response.Body.Bytes(), []byte("manager_object_preview")) || strings.Contains(entry.Message, token) || strings.Contains(entry.Message, "private.tif") {
+				t.Fatal("diagnostics exposed request data or leaked into response")
+			}
 			if response.Code != tc.status {
 				t.Fatalf("status=%d want=%d body=%s", response.Code, tc.status, response.Body.String())
 			}
