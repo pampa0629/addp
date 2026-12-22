@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/authorization/authtest"
 	"github.com/addp/common/models"
 )
 
@@ -147,7 +148,7 @@ func TestSystemExecutionAuthorizationClientsUseRequestScopedUserAndServiceBearer
 func TestDevelopWriteRecheckRequiresOriginalGrantWithoutEngine(t *testing.T) {
 	for _, tc := range []string{"ok", "changed", "leaked", "missing"} {
 		t.Run(tc, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := authtest.NewExecutionServiceServer(t, "5", "addp-develop", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/v1/system/oauth/token" {
 					_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "addp_at_develop_service", "token_type": "Bearer", "expires_in": 300, "scope": "addp.api"})
 					return
@@ -168,7 +169,7 @@ func TestDevelopWriteRecheckRequiresOriginalGrantWithoutEngine(t *testing.T) {
 					resp.DevelopWrite = nil
 				}
 				_ = json.NewEncoder(w).Encode(resp)
-			}))
+			}), "addp_at_develop_service")
 			defer server.Close()
 			source, err := NewOAuthServiceTokenSource(server.URL, "addp-develop", testServiceClientSecret, server.Client())
 			if err != nil {

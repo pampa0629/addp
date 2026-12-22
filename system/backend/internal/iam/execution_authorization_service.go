@@ -119,6 +119,8 @@ type ExecutionEngineAccessScope struct {
 }
 
 type AuthorizeExecutionEngineAccessInput struct {
+	DevelopSQLProof    bool
+	DevelopPending     bool
 	TransferCheck      TransferTableCheck
 	AuthorizationID    int64
 	ExecutionID        uuid.UUID
@@ -574,7 +576,11 @@ func (s *ExecutionAuthorizationService) AuthorizeEngineAccess(
 			if err != nil {
 				return err
 			}
-			principal, membership, now, err = lockAndValidateExecutionSource(ctx, tx, authorization)
+			if input.DevelopSQLProof && authorization.Audience == commonExecution.AudienceDevelop && authorization.SourceType == executionAuthorizationSourceUser && len(requiredEffects) == 1 {
+				principal, membership, now, err = tx.lockDevelopSQLActor(ctx, authorization, input.EngineID, requiredEffects[0], input.DevelopPending)
+			} else {
+				principal, membership, now, err = lockAndValidateExecutionSource(ctx, tx, authorization)
+			}
 			if err != nil {
 				return err
 			}

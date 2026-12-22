@@ -137,10 +137,23 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 	if err != nil {
 		return nil, err
 	}
-	if principal.PrincipalType != PrincipalTypeUser || principal.Status != PrincipalStatusActive || principal.AuthorizationVersion != a.IssuedAuthorizationVersion ||
+	if principal.PrincipalType != PrincipalTypeUser || principal.Status != PrincipalStatusActive || principal.AuthorizationVersion < a.IssuedAuthorizationVersion ||
 		membership.PrincipalID != principal.ID || membership.TenantID != a.TenantID || membership.Status != TenantMembershipStatusActive ||
 		membership.ExpiresAt != nil && !membership.ExpiresAt.After(now) || tenant.Status != TenantStatusActive || !a.ExpiresAt.After(now) {
 		return nil, ErrExecutionAuthorizationUnavailable
+	}
+	if principal.AuthorizationVersion != a.IssuedAuthorizationVersion {
+		engineID, _ := strconv.ParseInt(request.EngineID, 10, 64)
+		if engineID <= 0 || request.Attempt <= 0 || len(request.SourceVersions) > 0 {
+			return nil, ErrExecutionAuthorizationUnavailable
+		}
+		eligible, err := r.standaloneSQL(ctx, a, engineID, "read", false, now)
+		if err != nil {
+			return nil, err
+		}
+		if !eligible {
+			return nil, ErrExecutionAuthorizationUnavailable
+		}
 	}
 	permissions, err := r.ListEffectiveRoleAssignmentPermissions(ctx, principal.ID, principal.PrincipalType, ContextTypeTenant, &membership.TenantID, &membership.ID, now)
 	if err != nil {

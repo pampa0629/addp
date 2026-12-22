@@ -87,6 +87,7 @@ type SQLResult struct {
 }
 
 type IssuedSQLExecutionAuthorization struct {
+	standaloneSQL              bool
 	AuthorizationID            int64
 	Effects                    []SQLExecutionEffect
 	EngineIDs                  []uint
@@ -572,6 +573,14 @@ func (s *SQLEngineService) executionAccess(ctx context.Context, tenantID uint, e
 		!authorization.ExpiresAt.After(time.Now().UTC()) {
 		return nil, fmt.Errorf("执行授权无效或已过期")
 	}
+	var read *commonClient.DevelopQueryAdmission
+	if authorization.standaloneSQL && len(authorization.Effects) == 1 && authorization.Effects[0] == SQLExecutionEffectRead {
+		lease, ok := commonExecution.LeaseFromContext(ctx)
+		if !ok || lease.TenantID != int(tenantID) || lease.ExecutionID != executionID.String() {
+			return nil, commonClient.ErrDevelopQueryReadDenied
+		}
+		read = &commonClient.DevelopQueryAdmission{Attempt: lease.Attempt, LeaseToken: lease.Token}
+	}
 	access, err := s.systemService.WithTenantID(tenantID).GetExecutionEngineAccess(
 		ctx,
 		strconv.FormatInt(authorization.AuthorizationID, 10),
@@ -580,6 +589,7 @@ func (s *SQLEngineService) executionAccess(ctx context.Context, tenantID uint, e
 			EngineID:        strconv.FormatUint(uint64(engineID), 10),
 			RequiredEffects: formatSQLExecutionEffects(authorization.Effects),
 			DevelopWrite:    proof,
+			DevelopRead:     read,
 		},
 	)
 	if err != nil {

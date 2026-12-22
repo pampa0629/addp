@@ -7568,7 +7568,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "仅对应租户和受众的机器主体可获取连接。Develop 普通 SQL 写入须核验当前租约和目标授权，携带原授权编号复核时只返回裁决。 | Only the matching tenant runtime may obtain a connection. Develop SQL writes require a live lease and target grant. Rechecks with the original grant ID only return a decision.",
+                "description": "Develop 普通 SQL 领取和续租仅返回准入期限，不下发连接。仅对应租户和受众的机器主体可获取连接。Develop 普通 SQL 写入须核验当前租约和目标授权，携带原授权编号复核时只返回裁决。 | Develop SQL admission returns only the decision lifetime. Only the matching tenant runtime may obtain a connection. Develop SQL writes require a live lease and target grant. Rechecks with the original grant ID only return a decision.",
                 "consumes": [
                     "application/json"
                 ],
@@ -23139,6 +23139,17 @@ const docTemplatesystem = `{
                 }
             }
         },
+        "client.DevelopQueryAdmission": {
+            "type": "object",
+            "properties": {
+                "attempt": {
+                    "type": "integer"
+                },
+                "lease_token": {
+                    "type": "string"
+                }
+            }
+        },
         "client.DevelopQueryReadObservation": {
             "type": "object",
             "properties": {
@@ -29713,6 +29724,12 @@ const docTemplatesystem = `{
         "internal_api.IAMExecutionEngineAccessRequest": {
             "type": "object",
             "properties": {
+                "develop_admission": {
+                    "$ref": "#/definitions/client.DevelopQueryAdmission"
+                },
+                "develop_read": {
+                    "$ref": "#/definitions/client.DevelopQueryAdmission"
+                },
                 "develop_write": {
                     "$ref": "#/definitions/client.DevelopSQLWriteRequest"
                 },
@@ -29738,6 +29755,9 @@ const docTemplatesystem = `{
                 },
                 "authorization_id": {
                     "type": "string"
+                },
+                "develop_admission": {
+                    "$ref": "#/definitions/client.DevelopQueryReadObservation"
                 },
                 "develop_write": {
                     "$ref": "#/definitions/client.DevelopSQLWriteDecision"

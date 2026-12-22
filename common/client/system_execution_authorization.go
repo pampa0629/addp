@@ -80,23 +80,32 @@ type DevelopSQLWriteDecision struct {
 	ExpiresAt     time.Time `json:"expires_at"`
 }
 
+// Attempt zero identifies an unstarted query. A heartbeat must identify its live lease.
+type DevelopQueryAdmission struct {
+	Attempt    int    `json:"attempt"`
+	LeaseToken string `json:"lease_token,omitempty"`
+}
+
 type ExecutionEngineAccessRequest struct {
-	DevelopWrite    *DevelopSQLWriteRequest `json:"develop_write,omitempty"`
-	ExecutionID     string                  `json:"execution_id"`
-	EngineID        string                  `json:"engine_id"`
-	RequiredEffects []string                `json:"required_effects"`
+	DevelopRead      *DevelopQueryAdmission  `json:"develop_read,omitempty"`
+	DevelopAdmission *DevelopQueryAdmission  `json:"develop_admission,omitempty"`
+	DevelopWrite     *DevelopSQLWriteRequest `json:"develop_write,omitempty"`
+	ExecutionID      string                  `json:"execution_id"`
+	EngineID         string                  `json:"engine_id"`
+	RequiredEffects  []string                `json:"required_effects"`
 }
 
 type ExecutionEngineAccess struct {
-	DevelopWrite     *DevelopSQLWriteDecision `json:"develop_write,omitempty"`
-	RuntimeRegistrar string                   `json:"runtime_registrar,omitempty"`
-	AuthorizationID  string                   `json:"authorization_id"`
-	ExecutionID      string                   `json:"execution_id"`
-	Audience         string                   `json:"audience"`
-	EngineID         string                   `json:"engine_id"`
-	Effects          []string                 `json:"effects"`
-	ExpiresAt        time.Time                `json:"expires_at"`
-	Engine           *models.Engine           `json:"engine"`
+	DevelopAdmission *DevelopQueryReadObservation `json:"develop_admission,omitempty"`
+	DevelopWrite     *DevelopSQLWriteDecision     `json:"develop_write,omitempty"`
+	RuntimeRegistrar string                       `json:"runtime_registrar,omitempty"`
+	AuthorizationID  string                       `json:"authorization_id"`
+	ExecutionID      string                       `json:"execution_id"`
+	Audience         string                       `json:"audience"`
+	EngineID         string                       `json:"engine_id"`
+	Effects          []string                     `json:"effects"`
+	ExpiresAt        time.Time                    `json:"expires_at"`
+	Engine           *models.Engine               `json:"engine"`
 }
 
 // TaskExecutionAuthorizationFields converts a validated System response into
@@ -190,7 +199,23 @@ func (c *SystemServiceClient) GetExecutionEngineAccess(
 	}
 	var response ExecutionEngineAccess
 	path := fmt.Sprintf("/api/v1/system/execution-authorizations/%s/engine-accesses", authorizationID)
-	if err := c.doTenantJSON(ctx, http.MethodPost, path, request, &response); err != nil {
+	if request.DevelopAdmission != nil {
+		return nil, errors.New("use decision-only query admission")
+	}
+	var err error
+	if request.DevelopRead != nil || request.DevelopWrite != nil {
+		if c == nil || c.tenantID == nil || c.tenantTokens == nil {
+			return nil, errors.New("missing Develop tenant")
+		}
+		token, e := c.executionServiceCredential(ctx, "addp-develop")
+		if e != nil {
+			return nil, e
+		}
+		err = c.executionAuthorizationJSON(ctx, path, token, request, &response, http.StatusOK)
+	} else {
+		err = c.doTenantJSON(ctx, http.MethodPost, path, request, &response)
+	}
+	if err != nil {
 		return nil, err
 	}
 	verifyOnly := request.DevelopWrite != nil && request.DevelopWrite.GrantID != ""
@@ -369,3 +394,35 @@ func parseCanonicalPositiveID(value string) (int64, error) {
 	}
 	return parsed, nil
 }
+
+// CheckDevelopQueryAdmission never requests a connection. Only a denial of
+// the verified business request can permanently close a queued execution.
+func (c *SystemServiceClient) CheckDevelopQueryAdmission(ctx context.Context, id string, req ExecutionEngineAccessRequest) (*time.Time, error) {
+	if c == nil || c.tenantID == nil || c.tenantTokens == nil || req.DevelopAdmission == nil || req.DevelopWrite != nil || req.DevelopRead != nil {
+		return nil, errors.New("missing Develop admission context")
+	}
+	if _, err := parseCanonicalPositiveID(id); err != nil {
+		return nil, err
+	}
+	token, err := c.executionServiceCredential(ctx, "addp-develop")
+	if err != nil {
+		return nil, err
+	}
+	var response ExecutionEngineAccess
+	path := "/api/v1/system/execution-authorizations/" + id + "/engine-accesses"
+	if err = c.executionAuthorizationJSON(ctx, path, token, req, &response, http.StatusOK); err != nil {
+		code, _ := SystemAPIErrorCode(err)
+		if status, _ := SystemAPIStatusCode(err); status == http.StatusForbidden && (code == "permission_denied" || code == "execution_authorization_unavailable") {
+			return nil, ErrDevelopQueryDenied
+		}
+		return nil, err
+	}
+	o := response.DevelopAdmission
+	now := time.Now().UTC()
+	if response.AuthorizationID != id || response.Audience != execution.AudienceDevelop || response.ExecutionID != req.ExecutionID || response.EngineID != req.EngineID || !sameStringSet(response.Effects, req.RequiredEffects) || response.Engine != nil || response.DevelopWrite != nil || o == nil || o.ObservedAt.IsZero() || !o.ExpiresAt.After(o.ObservedAt) || o.ExpiresAt.Sub(o.ObservedAt) > 30*time.Second || !o.ExpiresAt.After(now) || o.ExpiresAt.After(response.ExpiresAt) {
+		return nil, errors.New("invalid Develop query admission")
+	}
+	return &o.ExpiresAt, nil
+}
+
+var ErrDevelopQueryDenied = errors.New("Develop query authorization denied")

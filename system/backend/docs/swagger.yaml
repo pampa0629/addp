@@ -1086,6 +1086,13 @@ definitions:
       source:
         $ref: '#/definitions/plugin.EngineCatalogPath'
     type: object
+  client.DevelopQueryAdmission:
+    properties:
+      attempt:
+        type: integer
+      lease_token:
+        type: string
+    type: object
   client.DevelopQueryReadObservation:
     properties:
       expires_at:
@@ -5493,6 +5500,10 @@ definitions:
     type: object
   internal_api.IAMExecutionEngineAccessRequest:
     properties:
+      develop_admission:
+        $ref: '#/definitions/client.DevelopQueryAdmission'
+      develop_read:
+        $ref: '#/definitions/client.DevelopQueryAdmission'
       develop_write:
         $ref: '#/definitions/client.DevelopSQLWriteRequest'
       engine_id:
@@ -5510,6 +5521,8 @@ definitions:
         type: string
       authorization_id:
         type: string
+      develop_admission:
+        $ref: '#/definitions/client.DevelopQueryReadObservation'
       develop_write:
         $ref: '#/definitions/client.DevelopSQLWriteDecision'
       effects:
@@ -12935,10 +12948,11 @@ paths:
     post:
       consumes:
       - application/json
-      description: 仅对应租户和受众的机器主体可获取连接。Develop 普通 SQL 写入须核验当前租约和目标授权，携带原授权编号复核时只返回裁决。
-        | Only the matching tenant runtime may obtain a connection. Develop SQL writes
-        require a live lease and target grant. Rechecks with the original grant ID
-        only return a decision.
+      description: Develop 普通 SQL 领取和续租仅返回准入期限，不下发连接。仅对应租户和受众的机器主体可获取连接。Develop 普通
+        SQL 写入须核验当前租约和目标授权，携带原授权编号复核时只返回裁决。 | Develop SQL admission returns only the
+        decision lifetime. Only the matching tenant runtime may obtain a connection.
+        Develop SQL writes require a live lease and target grant. Rechecks with the
+        original grant ID only return a decision.
       parameters:
       - description: 执行授权 ID | Execution authorization ID
         in: path

@@ -72,22 +72,25 @@ type IAMExecutionAuthorizationResponse struct {
 }
 
 type IAMExecutionEngineAccessRequest struct {
-	DevelopWrite    *client.DevelopSQLWriteRequest `json:"develop_write,omitempty"`
-	ExecutionID     string                         `json:"execution_id"`
-	EngineID        string                         `json:"engine_id"`
-	RequiredEffects []string                       `json:"required_effects"`
+	DevelopRead      *client.DevelopQueryAdmission  `json:"develop_read,omitempty"`
+	DevelopAdmission *client.DevelopQueryAdmission  `json:"develop_admission,omitempty"`
+	DevelopWrite     *client.DevelopSQLWriteRequest `json:"develop_write,omitempty"`
+	ExecutionID      string                         `json:"execution_id"`
+	EngineID         string                         `json:"engine_id"`
+	RequiredEffects  []string                       `json:"required_effects"`
 }
 
 type IAMExecutionEngineAccessResponse struct {
-	DevelopWrite     *client.DevelopSQLWriteDecision `json:"develop_write,omitempty"`
-	RuntimeRegistrar string                          `json:"runtime_registrar,omitempty"`
-	AuthorizationID  string                          `json:"authorization_id"`
-	ExecutionID      string                          `json:"execution_id"`
-	Audience         string                          `json:"audience"`
-	EngineID         string                          `json:"engine_id"`
-	Effects          []string                        `json:"effects"`
-	ExpiresAt        time.Time                       `json:"expires_at"`
-	Engine           *models.Engine                  `json:"engine"`
+	DevelopAdmission *client.DevelopQueryReadObservation `json:"develop_admission,omitempty"`
+	DevelopWrite     *client.DevelopSQLWriteDecision     `json:"develop_write,omitempty"`
+	RuntimeRegistrar string                              `json:"runtime_registrar,omitempty"`
+	AuthorizationID  string                              `json:"authorization_id"`
+	ExecutionID      string                              `json:"execution_id"`
+	Audience         string                              `json:"audience"`
+	EngineID         string                              `json:"engine_id"`
+	Effects          []string                            `json:"effects"`
+	ExpiresAt        time.Time                           `json:"expires_at"`
+	Engine           *models.Engine                      `json:"engine"`
 }
 
 type iamExecutionAuthorizationService interface {
@@ -341,7 +344,7 @@ func parseExecutionLeaseBoundary(attempt int, rawLeaseToken string) (int, uuid.U
 
 // AuthorizeEngineAccess godoc
 // @Summary      消费执行授权并获取引擎访问 | Consume execution authorization for engine access
-// @Description  仅对应租户和受众的机器主体可获取连接。Develop 普通 SQL 写入须核验当前租约和目标授权，携带原授权编号复核时只返回裁决。 | Only the matching tenant runtime may obtain a connection. Develop SQL writes require a live lease and target grant. Rechecks with the original grant ID only return a decision.
+// @Description  Develop 普通 SQL 领取和续租仅返回准入期限，不下发连接。仅对应租户和受众的机器主体可获取连接。Develop 普通 SQL 写入须核验当前租约和目标授权，携带原授权编号复核时只返回裁决。 | Develop SQL admission returns only the decision lifetime. Only the matching tenant runtime may obtain a connection. Develop SQL writes require a live lease and target grant. Rechecks with the original grant ID only return a decision.
 // @Tags         Runtime 执行授权 | Runtime Execution Authorization
 // @Accept       json
 // @Produce      json
@@ -395,7 +398,13 @@ func (h *IAMExecutionAuthorizationHandler) AuthorizeEngineAccess(c *gin.Context)
 	if !ok {
 		return
 	}
+	if request.DevelopRead != nil && (request.DevelopRead.Attempt <= 0 || request.DevelopWrite != nil || request.DevelopAdmission != nil || len(request.RequiredEffects) != 1 || request.RequiredEffects[0] != "read") || request.DevelopWrite != nil && request.DevelopAdmission != nil {
+		respondExecutionAuthorizationError(c, commonapi.ErrBadRequest)
+		return
+	}
 	authorized, err := h.service.AuthorizeEngineAccess(c.Request.Context(), iam.AuthorizeExecutionEngineAccessInput{
+		DevelopSQLProof: request.DevelopAdmission != nil || request.DevelopRead != nil || request.DevelopWrite != nil,
+		DevelopPending:  request.DevelopAdmission != nil && request.DevelopAdmission.Attempt == 0,
 		TransferCheck:   check,
 		AuthorizationID: int64(authorizationID), ExecutionID: executionID,
 		EngineID: int64(engineID), RequiredEffects: append([]string(nil), request.RequiredEffects...),
@@ -409,6 +418,30 @@ func (h *IAMExecutionAuthorizationHandler) AuthorizeEngineAccess(c *gin.Context)
 	response := IAMExecutionEngineAccessResponse{
 		AuthorizationID: strconv.FormatInt(authorized.AuthorizationID, 10), ExecutionID: authorized.ExecutionID.String(), Audience: authorized.Audience,
 		EngineID: strconv.FormatInt(authorized.EngineID, 10), Effects: authorized.Effects, ExpiresAt: authorized.ExpiresAt.UTC(),
+	}
+	proof := request.DevelopAdmission
+	if request.DevelopRead != nil {
+		proof = request.DevelopRead
+	}
+	if proof != nil {
+		actor, ok := sourceServiceActor(c, "addp-develop")
+		if !ok {
+			return
+		}
+		observation, err := h.engineAccess.CheckDevelopQueryAdmission(c.Request.Context(), actor.Actor, authorized, proof)
+		if err != nil {
+			respondExecutionAuthorizationError(c, err)
+			return
+		}
+		if request.DevelopAdmission != nil {
+			response.DevelopAdmission = observation
+			c.JSON(http.StatusOK, response)
+			return
+		}
+		if !observation.ExpiresAt.After(time.Now()) {
+			respondExecutionAuthorizationError(c, commonapi.ErrForbidden)
+			return
+		}
 	}
 	if authorized.DevelopSQLWrite || request.DevelopWrite != nil {
 		actor, ok := sourceServiceActor(c, "addp-develop")

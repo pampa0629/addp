@@ -47,6 +47,13 @@ func (s *Service) checkDevelopQueryRead(ctx context.Context, tenantID int64, req
 				now, err := repository.wallClock(ctx)
 				return &client.DevelopQueryReadObservation{ObservedAt: now}, err
 			}
+			// qualifyDevelopQueryRead has checked the original EA against this
+			// same repeatable-read snapshot. Rules require its current principal version.
+			principal, err := repository.identity().GetPrincipal(ctx, current.ActorPrincipalID)
+			if err != nil {
+				return nil, err
+			}
+			read.Source.AuthorizationVersion = principal.AuthorizationVersion
 			paths, batch, err := read.encode()
 			if err != nil {
 				return nil, err
