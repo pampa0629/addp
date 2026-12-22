@@ -1,6 +1,9 @@
 package client
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 
@@ -10,7 +13,26 @@ import (
 
 // A non-nil aggregate replaces detail output. COUNT(*) has no source column.
 type IcebergAggregate struct {
+	Keys     IcebergGroupKeys `json:"keys,omitzero"`
 	Measures []IcebergMeasure `json:"measures"`
+}
+
+// IcebergGroupKeys distinguishes omitted keys (global aggregation) from a
+// malformed grouped plan. Neither [] nor null can drop the grouping scope.
+type IcebergGroupKeys []datatype.IcebergReadField
+
+func (k *IcebergGroupKeys) UnmarshalJSON(data []byte) error {
+	var fields []datatype.IcebergReadField
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&fields); err != nil {
+		return err
+	}
+	if len(fields) == 0 {
+		return errors.New("expected nonempty Iceberg group keys")
+	}
+	*k = fields
+	return nil
 }
 
 type IcebergMeasure struct {
@@ -31,6 +53,19 @@ func (a IcebergAggregate) Valid(tableUUID string, source []datatype.IcebergReadF
 	for _, f := range source {
 		byID[f.FieldID] = f
 		used[fold.String(f.Name)] = true
+	}
+	if a.Keys != nil && !datatype.ValidIcebergFields(tableUUID, a.Keys, false) {
+		return false
+	}
+	for _, key := range a.Keys {
+		if byID[key.FieldID] != key {
+			return false
+		}
+		switch key.Type {
+		case datatype.FieldTypeInt, datatype.FieldTypeBigInt, datatype.FieldTypeString, datatype.FieldTypeBool:
+		default:
+			return false
+		}
 	}
 	for _, m := range a.Measures {
 		name := fold.String(m.Alias)
@@ -75,7 +110,15 @@ type IcebergAppliedMeasure struct {
 	Alias   string `json:"alias"`
 }
 
-func (a IcebergAggregate) MatchesApplied(applied []IcebergAppliedMeasure) bool {
+func (a IcebergAggregate) MatchesApplied(keys []int, applied []IcebergAppliedMeasure) bool {
+	if (a.Keys == nil) != (keys == nil) || len(keys) != len(a.Keys) || keys != nil && len(keys) == 0 {
+		return false
+	}
+	for i, key := range a.Keys {
+		if keys[i] != key.FieldID {
+			return false
+		}
+	}
 	if len(applied) == 0 || len(applied) != len(a.Measures) {
 		return false
 	}
@@ -92,6 +135,7 @@ func (a IcebergAggregate) MatchesApplied(applied []IcebergAppliedMeasure) bool {
 // Resolve binds repeated arguments once, without coalescing operations.
 // Never resolve a reused name to a different native ID.
 func (a IcebergAggregate) Resolve(id string, source []datatype.IcebergReadField) (*IcebergAggregate, bool) {
+	a.Keys = slices.Clone(a.Keys)
 	indexes := map[int]int{}
 	var args []datatype.IcebergReadField
 	for _, m := range a.Measures {

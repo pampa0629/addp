@@ -20,7 +20,7 @@ from flask import jsonify, request
 import httpx
 import requests
 
-from iceberg_driver import lease_fields, lease_measures
+from iceberg_driver import lease_fields, lease_keys, lease_measures
 from query_guard import MAX_QUERY_BYTES
 from query_messages import MESSAGES, message
 from query_process import QueryDriverError, PreparedDriver, run_driver
@@ -260,6 +260,8 @@ def _iceberg_result(result, lease, limit):
     expected_keys = {'query', 'has_more', 'table_uuid', 'version'}
     if 'aggregate' in lease:
         expected_keys.add('applied_measures')
+        if 'keys' in lease['aggregate']:
+            expected_keys.add('applied_keys')
     if 'filter' in lease:
         expected_keys.add('applied_groups')
     if (not isinstance(result, dict) or set(result) != expected_keys
@@ -281,10 +283,21 @@ def _iceberg_result(result, lease, limit):
     if 'aggregate' in lease:
         measures, _ = lease_measures(lease)
         receipts = result['applied_measures']
-        if (limit != 1 or result['has_more'] or len(query['rows']) != 1 or not isinstance(receipts, list)
-                or len(receipts) != len(measures) or len(fields) != len(measures)):
+        keys = lease_keys(lease, limit)
+        if (result['has_more'] or not keys and len(query['rows']) != 1 or not isinstance(receipts, list)
+                or len(receipts) != len(measures) or len(fields) != len(keys) + len(measures)):
             invalid()
-        for field, receipt, measure in zip(fields, receipts, measures):
+        if keys:
+            ids = result['applied_keys']
+            if ids != [k['field_id'] for k in keys] or any(type(i) is not int for i in ids):
+                invalid()
+            for field, key in zip(fields, keys):
+                identity = field.get('iceberg')
+                if (identity != {'field_id': key['field_id'], 'table_uuid': lease['table_uuid']}
+                        or type(identity['field_id']) is not int
+                        or any(field[k] != key[k] for k in ('name', 'type', 'nullable'))):
+                    invalid()
+        for field, receipt, measure in zip(fields[len(keys):], receipts, measures):
             expected = {'op': measure['op'], 'alias': measure['alias']}
             if 'field' in measure:
                 expected['field_id'] = measure['field']['field_id']

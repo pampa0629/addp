@@ -1,7 +1,7 @@
 services:
   node-exporter:
     # Keep the shared command and native Linux collector set unchanged.
-    entrypoint: ["/bin/node_exporter", "--collector.schedstat"]
+    entrypoint: ["/bin/node_exporter", "--collector.pressure"]
     ports:
       - target: 9100
         published: "${ADDP_NODE_METRICS_PUBLISH_PORT:-9100}"

@@ -50,7 +50,23 @@ func (s *ExecutionAuthorizationService) ResolveSubjectRoles(ctx context.Context,
 		if (a.SourceExecutionAttempt == nil) != (a.SourceExecutionLeaseToken == nil) || (a.SourceExecutionAttempt != nil && (*a.SourceExecutionAttempt != in.Attempt || *a.SourceExecutionLeaseToken != in.LeaseToken)) {
 			return ErrExecutionAuthorizationUnavailable
 		}
-		principal, membership, now, err := lockAndValidateExecutionActor(ctx, tx, a.ActorPrincipalID, a.TenantMembershipID, a.TenantID, a.IssuedAuthorizationVersion)
+		var principal *Principal
+		var membership *TenantMembership
+		var now time.Time
+		if owner == "develop" && a.Audience == "develop" && a.SourceExecutionAttempt == nil {
+			principal, membership, now, err = tx.lockDevelopSQLActor(ctx, a, 0, "read", false)
+			if err == nil && principal.AuthorizationVersion != a.IssuedAuthorizationVersion {
+				perms, e := tx.ListEffectiveRoleAssignmentPermissions(ctx, principal.ID, principal.PrincipalType, ContextTypeTenant, &a.TenantID, &a.TenantMembershipID, now)
+				if e != nil {
+					return e
+				}
+				if !executionPermissionsForPlan(perms, a.Audience, []string{"read"}, false) {
+					return ErrExecutionAuthorizationPermissionDenied
+				}
+			}
+		} else {
+			principal, membership, now, err = lockAndValidateExecutionActor(ctx, tx, a.ActorPrincipalID, a.TenantMembershipID, a.TenantID, a.IssuedAuthorizationVersion)
+		}
 		if err != nil {
 			return err
 		}

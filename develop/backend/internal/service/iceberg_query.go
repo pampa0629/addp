@@ -16,13 +16,20 @@ import (
 	"github.com/addp/develop/backend/internal/models"
 )
 
-var errIcebergQueryUnsupported = plugin.NewQueryError(plugin.QueryErrorCodeIcebergQueryUnsupported, errors.New("Iceberg queries require a single table, direct fields or named COUNT/MIN/MAX aggregates, and optional AND-connected source conditions; LIMIT applies only to details"))
+var errIcebergQueryUnsupported = plugin.NewQueryError(plugin.QueryErrorCodeIcebergQueryUnsupported, errors.New("Iceberg queries require a single table, direct fields or named COUNT/MIN/MAX aggregates with optional ordered GROUP BY keys, and optional AND-connected source conditions; LIMIT applies only to details"))
 
 // Match the whole statement before deriving its sole read target.
 const icebergQuotedIdentifier = "\"(?:[^\"]|\"\")+\"|`(?:[^`]|``)+`"
 
+const icebergQuotedPart = `(?:` + icebergQuotedIdentifier + `)`
+
 var icebergIdentifier = regexp.MustCompile(icebergQuotedIdentifier)
-var icebergSelect = regexp.MustCompile(`(?is)^\s*select\s+(.+?)\s+from\s+((?:` + icebergQuotedIdentifier + `)(?:\s*\.\s*(?:` + icebergQuotedIdentifier + `)){2,})(?:\s+where\s+(.+?))?(?:\s+limit\s+([0-9]+))?\s*;?\s*$`)
+
+var icebergSelect = regexp.MustCompile(`(?is)^\s*select\s+(.+?)\s+from\s+` +
+	`(` + icebergQuotedPart + `(?:\s*\.\s*` + icebergQuotedPart + `){2,})` +
+	`(?:\s+where\s+(.+?))?` +
+	`(?:\s+group\s+by\s+(` + icebergQuotedPart + `(?:\s*,\s*` + icebergQuotedPart + `)*))?` +
+	`(?:\s+limit\s+([0-9]+))?\s*;?\s*$`)
 
 type icebergProjection struct {
 	Name  string
@@ -39,6 +46,7 @@ func unquoteIceberg(token, quote string) string {
 type icebergStatement struct {
 	names       []string
 	projections []icebergProjection
+	keys        []string
 	measures    []icebergMeasure
 	filter      []icebergConditionGroup
 	limit       int
@@ -65,10 +73,25 @@ func parseIcebergStatement(query, audience string) (*icebergStatement, error) {
 	var projections []icebergProjection
 	var measures []icebergMeasure
 	text := strings.TrimSpace(match[1])
-	if icebergMeasurePattern.MatchString(text) {
+	// Group keys must be the exact, unaliased SELECT prefix. Quoted
+	// identifiers can themselves contain commas and SQL keywords.
+	var keys []string
+	if match[4] != "" {
+		seen := make(map[string]bool)
+		for _, token := range icebergIdentifier.FindAllString(match[4], -1) {
+			part := icebergColumn.FindStringSubmatch(text)
+			if part == nil || token[:1] != quote || part[1] != token || part[2] != "" || part[3] != "," || seen[token] {
+				return nil, errIcebergQueryUnsupported
+			}
+			seen[token] = true
+			keys = append(keys, unquoteIceberg(token, quote))
+			text = strings.TrimSpace(text[len(part[0]):])
+		}
+	}
+	if keys != nil || icebergMeasurePattern.MatchString(text) {
 		var err error
 		measures, err = parseIcebergMeasures(text, quote)
-		if err != nil || match[4] != "" {
+		if err != nil || match[5] != "" {
 			return nil, errIcebergQueryUnsupported
 		}
 	} else if text != "*" {
@@ -89,9 +112,9 @@ func parseIcebergStatement(query, audience string) (*icebergStatement, error) {
 		}
 	}
 	limit := -1
-	if match[4] != "" {
+	if match[5] != "" {
 		var err error
-		limit, err = strconv.Atoi(match[4])
+		limit, err = strconv.Atoi(match[5])
 		if err != nil {
 			return nil, errIcebergQueryUnsupported
 		}
@@ -100,7 +123,7 @@ func parseIcebergStatement(query, audience string) (*icebergStatement, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &icebergStatement{names: names, projections: projections, measures: measures, filter: filter, limit: limit}, nil
+	return &icebergStatement{names: names, projections: projections, keys: keys, measures: measures, filter: filter, limit: limit}, nil
 }
 
 // Bind SQL to the exact frozen selection. Legacy executions with a projected
@@ -110,6 +133,10 @@ func validateIcebergRead(sql, audience string, table *models.IcebergQueryTable) 
 	if err != nil {
 		return 0, err
 	}
+	return stmt.validateFrozen(table)
+}
+
+func (stmt *icebergStatement) validateFrozen(table *models.IcebergQueryTable) (int, error) {
 	if stmt.measures != nil || table.Aggregate != nil {
 		expected, err := stmt.bindAggregate(table.TableUUID, table.SourceFields)
 		if err != nil || table.Fields != nil || table.ExplicitProjection || !reflect.DeepEqual(expected, table.Aggregate) {
@@ -211,14 +238,21 @@ func (q *icebergQuery) Execute(ctx context.Context) (*plugin.QueryResult, error)
 	}
 	q.read = nil
 	if q.table.Aggregate != nil {
-		page, err := read(ctx, nil, 0, 1)
+		size := 1
+		if q.table.Aggregate.Keys != nil {
+			size = min(q.limit, client.IcebergMaxGroupRows)
+			if size < 1 {
+				return nil, client.ErrIcebergReadChanged
+			}
+		}
+		page, err := read(ctx, nil, 0, size)
 		if err != nil {
 			return nil, err
 		}
-		if page == nil || page.HasMore || page.Version.MetadataLocation == "" || !acceptsAggregate(q.table.Aggregate, page.Query) {
+		if page == nil || page.HasMore || len(page.Query.Rows) > size || page.Version.MetadataLocation == "" || !acceptsAggregate(q.table.Aggregate, page.Query) {
 			return nil, client.ErrIcebergReadChanged
 		}
-		receipt := &icebergAggregateReceipt{TableUUID: page.TableUUID, SnapshotID: page.Version.SnapshotID, Measures: page.AppliedMeasures, Groups: page.AppliedGroups}
+		receipt := &icebergAggregateReceipt{Keys: page.AppliedKeys, TableUUID: page.TableUUID, SnapshotID: page.Version.SnapshotID, Measures: page.AppliedMeasures, Groups: page.AppliedGroups}
 		if !receipt.matches(q.table) {
 			return nil, client.ErrIcebergReadChanged
 		}
@@ -233,7 +267,7 @@ func (q *icebergQuery) Execute(ctx context.Context) (*plugin.QueryResult, error)
 		if err != nil {
 			return nil, err
 		}
-		if page == nil || page.AppliedMeasures != nil || !q.table.Filter.MatchesApplied(page.AppliedGroups) || !q.accepts(page.Query) || page.TableUUID != q.table.TableUUID || (version != nil && *version != page.Version) || len(page.Query.Rows) > size || (page.HasMore && len(page.Query.Rows) != size) {
+		if page == nil || page.AppliedKeys != nil || page.AppliedMeasures != nil || !q.table.Filter.MatchesApplied(page.AppliedGroups) || !q.accepts(page.Query) || page.TableUUID != q.table.TableUUID || (version != nil && *version != page.Version) || len(page.Query.Rows) > size || (page.HasMore && len(page.Query.Rows) != size) {
 			return nil, client.ErrIcebergReadChanged
 		}
 		if version == nil {

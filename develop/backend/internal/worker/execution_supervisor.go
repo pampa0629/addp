@@ -258,7 +258,11 @@ func queryExecutionEngineID(execution *commonExecution.TaskExecution) (uint, boo
 func (s *ExecutionSupervisor) processClaimed(ctx context.Context, execution *commonExecution.TaskExecution, lease commonExecution.Lease) {
 	execCtx, cancel := context.WithCancel(commonExecution.ContextWithLease(ctx, lease))
 	heartbeatDone := make(chan error, 1)
-	go s.heartbeat(execCtx, cancel, lease, heartbeatDone)
+	interval := s.config.HeartbeatInterval
+	if execution.TaskType == commonExecution.TaskTypeQuery && execution.Source == commonExecution.ModuleDevelop && execution.ParentExecutionID == nil && execution.ExecutionConfig["federated_query_binding"] == nil && interval > 10*time.Second {
+		interval = 10 * time.Second
+	}
+	go s.heartbeat(execCtx, cancel, lease, interval, heartbeatDone)
 	runErr := s.service.Execute(execCtx, execution, lease)
 
 	terminal, terminalErr := s.queue.AttemptIsTerminal(context.Background(), lease)
@@ -281,8 +285,8 @@ func (s *ExecutionSupervisor) processClaimed(ctx context.Context, execution *com
 	}
 }
 
-func (s *ExecutionSupervisor) heartbeat(ctx context.Context, cancel context.CancelFunc, lease commonExecution.Lease, done chan<- error) {
-	ticker := time.NewTicker(s.config.HeartbeatInterval)
+func (s *ExecutionSupervisor) heartbeat(ctx context.Context, cancel context.CancelFunc, lease commonExecution.Lease, interval time.Duration, done chan<- error) {
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {

@@ -82,32 +82,50 @@ func TestIcebergReadRequiresExactFieldsAndProtection(t *testing.T) {
 		arg := second.Field
 		a.Aggregate.Measures = append(a.Aggregate.Measures, client.IcebergMeasure{Op: "min", Field: &arg, Alias: "lo"}, client.IcebergMeasure{Op: "max", Field: &arg, Alias: "hi"})
 		check(a, nil, path)
-		for _, change := range []func(*datatype.IcebergReadField){
-			func(f *datatype.IcebergReadField) { f.TableUUID = uuid.NewString() },
-			func(f *datatype.IcebergReadField) { f.FieldID++ },
-			func(f *datatype.IcebergReadField) { f.Name = "other" },
-			func(f *datatype.IcebergReadField) { f.Nullable = !f.Nullable },
-			func(f *datatype.IcebergReadField) { f.Type = datatype.FieldTypeInt },
-		} {
-			bad := arg
-			change(&bad)
-			a.Aggregate.Measures[2].Field = &bad
-			check(a, ErrAuthorizationBoundaryChanged, path)
-			a.Aggregate.Measures[2].Field = &arg
-			hidden := filter
-			change(&hidden.Field)
-			a.Filter = &client.IcebergFilter{Groups: []client.IcebergFilterGroup{second, hidden}}
-			check(a, ErrAuthorizationBoundaryChanged, path)
-			a.Filter = filtered.Filter
+		for _, keys := range []client.IcebergGroupKeys{nil, {second.Field}, {filter.Field, second.Field}} {
+			a.Aggregate.Keys = keys
+			if keys != nil {
+				a.GroupLimit = 10
+				check(a, nil, path)
+				for _, state := range []string{"", "pending", dataprotection.ProjectionStateActive} {
+					protected := a
+					protected.Protection.State = state
+					check(protected, ErrAuthorizationBoundaryChanged, path)
+				}
+			}
+			for _, change := range []func(*datatype.IcebergReadField){
+				func(f *datatype.IcebergReadField) { f.TableUUID = uuid.NewString() },
+				func(f *datatype.IcebergReadField) { f.FieldID++ },
+				func(f *datatype.IcebergReadField) { f.Name = "other" },
+				func(f *datatype.IcebergReadField) { f.Nullable = !f.Nullable },
+				func(f *datatype.IcebergReadField) { f.Type = datatype.FieldTypeInt },
+			} {
+				bad := arg
+				change(&bad)
+				if n := len(keys); n > 0 {
+					a.Aggregate.Keys[n-1] = bad
+					check(a, ErrAuthorizationBoundaryChanged, path)
+					a.Aggregate.Keys[n-1] = arg
+				}
+				a.Aggregate.Measures[2].Field = &bad
+				check(a, ErrAuthorizationBoundaryChanged, path)
+				a.Aggregate.Measures[2].Field = &arg
+				hidden := filter
+				change(&hidden.Field)
+				a.Filter = &client.IcebergFilter{Groups: []client.IcebergFilterGroup{second, hidden}}
+				check(a, ErrAuthorizationBoundaryChanged, path)
+				a.Filter = filtered.Filter
+			}
+			mixed := a
+			mixed.FieldSelection = req.FieldSelection
+			check(mixed, ErrAuthorizationBoundaryChanged, path)
+			mixed = a
+			mixed.ExplicitProjection = true
+			check(mixed, ErrAuthorizationBoundaryChanged, path)
+			missingOwner := a
+			missingOwner.Develop = nil
+			check(missingOwner, ErrAuthorizationBoundaryChanged, path)
 		}
-		mixed := a
-		mixed.FieldSelection = req.FieldSelection
-		check(mixed, ErrAuthorizationBoundaryChanged, path)
-		mixed = a
-		mixed.ExplicitProjection = true
-		check(mixed, ErrAuthorizationBoundaryChanged, path)
-		a.Develop = nil
-		check(a, ErrAuthorizationBoundaryChanged, path)
 	})
 	filtered.ExplicitProjection = false
 	filtered.SourceFields = nil

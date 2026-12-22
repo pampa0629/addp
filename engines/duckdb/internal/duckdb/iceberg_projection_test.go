@@ -81,6 +81,11 @@ func TestIcebergReadRequiresSelectionBeforeStorage(t *testing.T) {
 	if page != nil || !errors.Is(err, client.ErrIcebergReadChanged) {
 		t.Fatalf("missing fields reached storage: %v", err)
 	}
+	read.Aggregate = &client.IcebergAggregate{Keys: client.IcebergGroupKeys{{TableUUID: read.TableUUID, FieldID: 1, Name: "station", Type: datatype.FieldTypeString}}, Measures: []client.IcebergMeasure{{Op: "count_rows", Alias: "n"}}}
+	read.GroupLimit = 10
+	if page, err := ReadIcebergPage(t.Context(), read, 0, 1, FederatedSessionOptions{}); page != nil || !errors.Is(err, client.ErrIcebergReadChanged) {
+		t.Fatalf("grouped lease treated as global aggregation: %v", err)
+	}
 }
 
 func TestIcebergProjectionRejectsDrift(t *testing.T) {

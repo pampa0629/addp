@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -228,7 +229,7 @@ func TestIcebergReadHandoff(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			redeem := client.IcebergReadRedemption{IcebergReadReference: *ref, OwnerClientID: "addp-develop", SupportsAggregation: true, SupportsFieldSelection: capacity > 0 || projected.Filter != nil, MaxFilterGroups: capacity}
+			redeem := client.IcebergReadRedemption{IcebergReadReference: *ref, OwnerClientID: "addp-develop", SupportsAggregation: true, MaxGroupKeys: client.IcebergMaxGroupKeys, SupportsFieldSelection: capacity > 0 || projected.Filter != nil, MaxFilterGroups: capacity}
 			if capacity == 0 || projected.Filter != nil && uint(len(projected.Filter.Groups)) > capacity {
 				deny(tenant, "addp-duckdb", redeem)
 				return nil
@@ -272,7 +273,7 @@ func TestIcebergReadHandoff(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			redeem := client.IcebergReadRedemption{IcebergReadReference: *reference, OwnerClientID: "addp-develop", SupportsAggregation: true, SupportsFieldSelection: true, MaxFilterGroups: client.IcebergMaxFilterGroups}
+			redeem := client.IcebergReadRedemption{IcebergReadReference: *reference, OwnerClientID: "addp-develop", SupportsAggregation: true, MaxGroupKeys: client.IcebergMaxGroupKeys, SupportsFieldSelection: true, MaxFilterGroups: client.IcebergMaxFilterGroups}
 			deny(tenant, "addp-duckdb", redeem)
 			read, err := broker.Redeem(t.Context(), tenant, "addp-spark", redeem)
 			if err != nil || read.TargetEngineID != "13" || read.TargetVersion != "5" || read.TableUUID != intent.TableUUID || (version != nil && read.Version != *version) {
@@ -353,6 +354,44 @@ func TestIcebergReadHandoff(t *testing.T) {
 				{Op: "count_rows", Alias: "n"}, {Op: "count_value", Field: &reading, Alias: "observed"},
 				{Op: "min", Field: &reading, Alias: "lo"}, {Op: "max", Field: &reading, Alias: "hi"},
 			}}
+			// Exercise independent capacities before handing the same scope to both drivers.
+			t.Run("sealed grouping scope", func(t *testing.T) {
+				grouped := intent
+				grouped.Version = &leases["projection"].Version
+				grouped.GroupLimit = 37
+				plan := *intent.Aggregate
+				plan.Keys = client.IcebergGroupKeys{intent.SourceFields[1], intent.SourceFields[0]}
+				grouped.Aggregate = &plan
+				issue := func(keys, filters uint) client.IcebergReadRedemption {
+					t.Helper()
+					ref, err := broker.Issue(t.Context(), tenant, "addp-develop", grouped)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return client.IcebergReadRedemption{IcebergReadReference: *ref, OwnerClientID: "addp-develop", SupportsAggregation: true, MaxGroupKeys: keys, MaxFilterGroups: filters}
+				}
+				deny(tenant, "addp-spark", issue(0, 2))
+				deny(tenant, "addp-spark", issue(1, 2))
+				deny(tenant, "addp-spark", issue(2, 1))
+				noAggregation := issue(2, 2)
+				noAggregation.SupportsAggregation = false
+				deny(tenant, "addp-spark", noAggregation)
+				revoked := issue(2, 2)
+				decision.denied = true
+				deny(tenant, "addp-spark", revoked)
+				decision.denied = false
+				ref := issue(2, 2)
+				deny(tenant+1, "addp-spark", ref)
+				deny(tenant, "addp-duckdb", ref)
+				grouped.GroupLimit = 100
+				grouped.Aggregate = nil
+				grouped.Filter = nil
+				read, err := broker.Redeem(t.Context(), tenant, "addp-spark", ref)
+				if err != nil || read.GroupLimit != 37 || read.Version != *grouped.Version || read.FieldSelection != nil || !reflect.DeepEqual(read.Aggregate, &plan) || !reflect.DeepEqual(read.Filter, intent.Filter) {
+					t.Fatalf("lost frozen grouping, measures, filters or snapshot: %v", err)
+				}
+				deny(tenant, "addp-spark", ref)
+			})
 			for _, key := range []string{"aggregate_and", "aggregate_all", "aggregate_large", "aggregate_null", "aggregate_empty"} {
 				version := &leases["projection"].Version
 				switch key {
@@ -365,6 +404,31 @@ func TestIcebergReadHandoff(t *testing.T) {
 				case "aggregate_empty":
 					intent.Filter = &client.IcebergFilter{Groups: []client.IcebergFilterGroup{{Field: reading, Terms: []client.IcebergTerm{{Op: "eq", Value: &plan.Literal{Type: datatype.FieldTypeBigInt, Text: "0"}}}}}}
 				}
+				leases[key] = sparkLease(version)
+				writeRead(filepath.Join(filepath.Dir(file), key+"-lease.json"), duckLease(intent, client.IcebergMaxFilterGroups))
+			}
+			station, quality := intent.SourceFields[0], intent.SourceFields[1]
+			for _, tc := range []struct {
+				name   string
+				keys   client.IcebergGroupKeys
+				limit  int
+				prior  bool
+				filter *client.IcebergFilter
+			}{
+				{"single", client.IcebergGroupKeys{quality}, 3, false, nil},
+				{"overflow", client.IcebergGroupKeys{quality}, 2, false, nil},
+				{"multi", client.IcebergGroupKeys{quality, station}, 7, false, nil},
+				{"and", client.IcebergGroupKeys{quality, station}, 2, false, detail.Filter},
+				{"empty", client.IcebergGroupKeys{quality, station}, 1, false, intent.Filter},
+				{"large", client.IcebergGroupKeys{station, quality}, 1, true, nil},
+				{"integer", client.IcebergGroupKeys{reading}, 7, false, nil},
+			} {
+				version := &leases["projection"].Version
+				if tc.prior {
+					version = &first.LargeVersion
+				}
+				intent.Aggregate.Keys, intent.GroupLimit, intent.Filter = tc.keys, tc.limit, tc.filter
+				key := "group_" + tc.name
 				leases[key] = sparkLease(version)
 				writeRead(filepath.Join(filepath.Dir(file), key+"-lease.json"), duckLease(intent, client.IcebergMaxFilterGroups))
 			}

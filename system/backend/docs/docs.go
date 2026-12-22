@@ -1862,7 +1862,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Manager 或 Develop 提交原操作证明、冻结的字段选择、Develop 的有序 AND 过滤组或统计项及源结构和本地保护事实。System 核对当前 Grant、Meta 表 UUID 和有序字段身份。 | System verifies the original operation, current Grant, Meta table UUID and ordered source schema against the owner’s frozen selection, ordered Develop filter groups, aggregate measures and protection facts.",
+                "description": "Manager 或 Develop 提交原操作证明、冻结的字段选择、Develop 的有序 AND 过滤组、分组键、组数上限或统计项及源结构和本地保护事实。System 核对当前 Grant、Meta 表 UUID 和有序字段身份。 | System verifies the original operation, current Grant, Meta table UUID and ordered source schema against the owner’s frozen selection, ordered Develop filter groups, grouping keys, group limit, aggregate measures and protection facts.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1935,7 +1935,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时复核原权限、字段及保护事实，服务端核对 Catalog 当前结构。显式选列或聚合需要运行时声明对应能力，过滤组总数不得超过运行时声明的上限。 | Only the nominated runtime may redeem after a fresh authorization, protection and field check against Meta and the live Catalog. Require support for the requested projection or aggregation and sufficient capacity for every filter group.",
+                "description": "仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时复核原权限、字段及保护事实，服务端核对 Catalog 当前结构。显式选列或聚合需要运行时声明对应能力，过滤组数和分组键数分别不得超过运行时声明的上限。 | Only the nominated runtime may redeem after a fresh authorization, protection and field check against Meta and the live Catalog. Require support for the requested projection or aggregation and independent capacity for all filter groups and grouping keys.",
                 "consumes": [
                     "application/json"
                 ],
@@ -7568,7 +7568,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "仅匹配 audience 的 Tenant Runtime Service Principal 可消费执行授权并取得同 Tenant 的明文引擎连接 | Only the tenant runtime service principal matching the audience may consume the authorization and receive same-tenant plaintext engine connection details",
+                "description": "Develop 普通 SQL 领取和续租仅返回准入期限，不下发连接。仅对应租户和受众的机器主体可获取连接。Develop 普通 SQL 写入须核验当前租约和目标授权，携带原授权编号复核时只返回裁决。 | Develop SQL admission returns only the decision lifetime. Only the matching tenant runtime may obtain a connection. Develop SQL writes require a live lease and target grant. Rechecks with the original grant ID only return a decision.",
                 "consumes": [
                     "application/json"
                 ],
@@ -7624,6 +7624,12 @@ const docTemplatesystem = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "$ref": "#/definitions/internal_api.IAMErrorResponse"
                         }
@@ -23133,6 +23139,17 @@ const docTemplatesystem = `{
                 }
             }
         },
+        "client.DevelopQueryAdmission": {
+            "type": "object",
+            "properties": {
+                "attempt": {
+                    "type": "integer"
+                },
+                "lease_token": {
+                    "type": "string"
+                }
+            }
+        },
         "client.DevelopQueryReadObservation": {
             "type": "object",
             "properties": {
@@ -23188,6 +23205,49 @@ const docTemplatesystem = `{
                 }
             }
         },
+        "client.DevelopSQLWriteDecision": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "digest": {
+                    "type": "string"
+                },
+                "engine_version": {
+                    "type": "integer"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "grant_id": {
+                    "type": "string"
+                },
+                "namespace": {
+                    "type": "string"
+                },
+                "observed_at": {
+                    "type": "string"
+                },
+                "table": {
+                    "type": "string"
+                }
+            }
+        },
+        "client.DevelopSQLWriteRequest": {
+            "type": "object",
+            "properties": {
+                "attempt": {
+                    "type": "integer"
+                },
+                "grant_id": {
+                    "type": "string"
+                },
+                "lease_token": {
+                    "type": "string"
+                }
+            }
+        },
         "client.ExecutionEngineAccessScope": {
             "type": "object",
             "properties": {
@@ -23222,6 +23282,12 @@ const docTemplatesystem = `{
         "client.IcebergAggregate": {
             "type": "object",
             "properties": {
+                "keys": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/datatype.IcebergReadField"
+                    }
+                },
                 "measures": {
                     "type": "array",
                     "items": {
@@ -23323,6 +23389,9 @@ const docTemplatesystem = `{
                 "filter": {
                     "$ref": "#/definitions/client.IcebergFilter"
                 },
+                "group_limit": {
+                    "type": "integer"
+                },
                 "protection": {
                     "$ref": "#/definitions/client.IcebergProtection"
                 },
@@ -23357,6 +23426,10 @@ const docTemplatesystem = `{
                     "type": "string"
                 },
                 "max_filter_groups": {
+                    "type": "integer"
+                },
+                "max_group_keys": {
+                    "description": "MaxGroupKeys is zero for runtimes that only support global aggregation.",
                     "type": "integer"
                 },
                 "owner_client_id": {
@@ -23413,6 +23486,9 @@ const docTemplatesystem = `{
                 },
                 "filter": {
                     "$ref": "#/definitions/client.IcebergFilter"
+                },
+                "group_limit": {
+                    "type": "integer"
                 },
                 "location": {
                     "type": "string"
@@ -29667,6 +29743,15 @@ const docTemplatesystem = `{
         "internal_api.IAMExecutionEngineAccessRequest": {
             "type": "object",
             "properties": {
+                "develop_admission": {
+                    "$ref": "#/definitions/client.DevelopQueryAdmission"
+                },
+                "develop_read": {
+                    "$ref": "#/definitions/client.DevelopQueryAdmission"
+                },
+                "develop_write": {
+                    "$ref": "#/definitions/client.DevelopSQLWriteRequest"
+                },
                 "engine_id": {
                     "type": "string"
                 },
@@ -29689,6 +29774,12 @@ const docTemplatesystem = `{
                 },
                 "authorization_id": {
                     "type": "string"
+                },
+                "develop_admission": {
+                    "$ref": "#/definitions/client.DevelopQueryReadObservation"
+                },
+                "develop_write": {
+                    "$ref": "#/definitions/client.DevelopSQLWriteDecision"
                 },
                 "effects": {
                     "type": "array",

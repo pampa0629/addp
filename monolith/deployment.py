@@ -1971,12 +1971,12 @@ async def observed_writes(client, principal, path):
     return found
 
 
-async def review_transfer_writes(client, tenant, principal):
+async def transfer_tasks(client, tenant, filters):
     tasks = {}
     page, total = 1, None
     while True:
         data = await client.get("/api/v1/transfer/task-definitions", params={
-            "runtime_boundary": "bounded", "page": page, "page_size": 100})
+            **filters, "page": page, "page_size": 100})
         if total is None:
             total = data["total"]
         items = data["items"]
@@ -1987,12 +1987,18 @@ async def review_transfer_writes(client, tenant, principal):
             key = task["id"]
             if type(key) is not int or key <= 0 or key in tasks or str(task["tenant_id"]) != tenant:
                 raise ValueError
-            tasks[key] = task["config"]
+            tasks[key] = task
         if len(tasks) == total:
             break
         page += 1
+    return tasks
+
+
+async def review_transfer_writes(client, tenant, principal):
+    tasks = await transfer_tasks(client, tenant, {"runtime_boundary": "bounded"})
     results = []
-    for key, config in tasks.items():
+    for key, task in tasks.items():
+        config = task["config"]
         item = {"task_id": key, "status": "unknown"}
         results.append(item)
         try:
@@ -2017,13 +2023,104 @@ async def review_transfer_writes(client, tenant, principal):
             "tasks": results, "needs_review": any(r["status"] != "covered" for r in results)}
 
 
+def cdc_offsets(sample):
+    keys = ("earliest_offset", "latest_offset", "committed_offset", "lag_offsets")
+    values = [sample[key] for key in keys]
+    if not all(isinstance(v, str) and re.fullmatch("0|[1-9][0-9]{0,18}", v) for v in values):
+        raise ValueError
+    start, end, pos, lag = map(int, values)
+    if not start <= pos <= end < 2**63 or lag != end - pos:
+        raise ValueError
+    return pos, lag
+
+
+def cdc_task_health(task, now):
+    result = {"task_id": task["id"], "capture": "unknown", "consumption": "unknown"}
+    capture = task.get("capture")
+    desired = task.get("desired_state")
+    if desired == "stopped" and (capture is None or isinstance(capture, dict) and capture.get("status") == "stopped"):
+        return {**result, "capture": "inactive", "consumption": "stopped"}
+    if desired == "paused":
+        result["consumption"] = "paused"
+    if task.get("status") == "blocked" or task.get("cdc_buffer_loss"):
+        result["consumption"] = "blocked"
+    if not isinstance(capture, dict) or type(capture.get("generation")) is not int or capture["generation"] <= 0:
+        return result
+    result["generation"] = capture["generation"]
+
+    def fresh(value):
+        return (isinstance(value, dict) and datetime.fromisoformat(value["sampled_at"]) <= now
+                < datetime.fromisoformat(value["expires_at"]))
+
+    try:
+        health = capture.get("health_observation")
+        if fresh(health):
+            if health["state"] == "failed":
+                reason = health.get("reason")
+                result["capture"] = reason if reason in (
+                    "connector_not_running", "task_not_running", "source_disconnected") else "failed"
+            elif capture.get("source_status") == "OFFLINE":
+                result["capture"] = "source_offline"
+            elif (capture.get("status") == "running" and health["state"] == "healthy"
+                  and capture.get("source_status") == "ONLINE" and capture.get("connector_status") == "RUNNING"):
+                result["capture"] = "healthy"
+        buffer = capture.get("buffer_observation")
+        if not fresh(buffer) or buffer["status"] != "available":
+            return result
+        if buffer["recovery_state"] == "lost":
+            result["consumption"] = "position_lost"
+        elif buffer["recovery_state"] == "available":
+            pos, lag = cdc_offsets(buffer)
+            result.update(committed_offset=str(pos), lag_offsets=str(lag),
+                          sampled_at=buffer["sampled_at"], expires_at=buffer["expires_at"])
+            if desired == "running" and result["consumption"] != "blocked":
+                result["consumption"] = "backlog" if lag else "caught_up"
+    except (KeyError, TypeError, ValueError):
+        pass  # Missing or malformed observations cannot establish health.
+    return result
+
+
+async def diagnose_cdc(client, tenant, observe):
+    async def sample():
+        tasks = await transfer_tasks(client, tenant, {"runtime_boundary": "continuous", "change_detection": "cdc"})
+        now = datetime.now(timezone.utc)
+        return {key: cdc_task_health(task, now) for key, task in tasks.items()}
+
+    rows = await sample()
+    if observe and any(row["consumption"] == "backlog" for row in rows.values()):
+        await asyncio.sleep(observe)
+        previous, rows = rows, await sample()
+        for key, row in rows.items():
+            prior = previous.get(key)
+            if not prior or prior["consumption"] != "backlog" or row["consumption"] != "backlog":
+                continue
+            start = datetime.fromisoformat(prior["sampled_at"])
+            end = datetime.fromisoformat(row["sampled_at"])
+            if (prior["generation"] != row["generation"] or not start < end <= datetime.fromisoformat(prior["expires_at"])
+                    or int(row["committed_offset"]) < int(prior["committed_offset"])):
+                row["consumption"] = "unknown"
+            elif row["committed_offset"] == prior["committed_offset"]:
+                row["consumption"] = "no_progress"
+            else:
+                row["consumption"] = "progressing"
+    return {"tenant_id": tenant, "tasks": list(rows.values()), "needs_review": any(
+        r["capture"] not in ("healthy", "inactive") or (r["consumption"] == "paused" and "committed_offset" not in r)
+        or r["consumption"] not in (
+            "paused", "stopped", "caught_up", "progressing") for r in rows.values())}
+
+
 async def review_writes(args):
+    require(re.fullmatch("[1-9][0-9]*", args.principal), "请指定正整数执行人 ID")
+    return await tenant_diagnostic(args, review_transfer_writes, args.principal)
+
+
+async def tenant_diagnostic(args, check, parameter):
     addr = urlsplit(args.base_url)
     if (args.base_url.strip() != args.base_url or addr.scheme not in ("https", "http") or not addr.hostname or addr.path not in ("", "/")
             or addr.username is not None or addr.query or addr.fragment
             or addr.scheme == "http" and addr.hostname not in ("127.0.0.1", "localhost", "::1")
-            or not all(re.fullmatch("[1-9][0-9]*", v) for v in (args.tenant, args.principal))):
-        raise SystemExit("请指定可信 HTTPS 或回环 HTTP 站点根地址、租户及执行人正整数 ID")
+            or not re.fullmatch("[1-9][0-9]*", args.tenant)):
+        raise SystemExit("请指定可信 HTTPS 或回环 HTTP 站点根地址、租户正整数 ID")
     try:
         from addp_common.auth import resolve_authorization_context
         from addp_common.client import BaseClient
@@ -2046,7 +2143,7 @@ async def review_writes(args):
         require(context.context_type == "tenant" and context.principal_type == "user"
                 and str(context.tenant_id) == args.tenant, "请先登录指定租户的用户会话")
         async with Reader(base_url=url, user_token=token) as client:
-            report = await review_transfer_writes(client, args.tenant, args.principal)
+            report = await check(client, args.tenant, parameter)
     except Exception:
         raise SystemExit("核对未完成，请检查 CLI 登录、任务读取权限、站点状态和分页结果") from None
     print(json.dumps(report, separators=(",", ":")))
@@ -2061,6 +2158,10 @@ def main():
     review.add_argument("--base-url", required=True, help="已登录 ADDP CLI 的可信站点根地址")
     review.add_argument("--tenant", required=True, help="当前租户 ID")
     review.add_argument("--principal", required=True, help="拟执行任务的用户 Principal ID")
+    cdc = commands.add_parser("diagnose-cdc", help="按当前租户只读检查 CDC 捕获和消费进度")
+    cdc.add_argument("--base-url", required=True, help="已登录 ADDP CLI 的可信站点根地址")
+    cdc.add_argument("--tenant", required=True, help="当前租户 ID")
+    cdc.add_argument("--observe", type=int, default=0, help="有积压时再次采样前等待的秒数，默认只读一次")
     upgrade = commands.add_parser("upgrade", help="从新版目录升级已停止的站点")
     upgrade.add_argument("--site", type=Path, required=True, help="原站点目录，与新版位于同一父目录")
     upgrade.add_argument("--check", action="store_true", help="仅检查，不导入、备份或修改站点")
@@ -2109,6 +2210,9 @@ def main():
     if args.command == "wizard":
         require(sys.stdin.isatty() and sys.stdout.isatty(), "安装向导需要交互式终端，自动部署请使用 install。")
     require(sys.version_info >= (3, 11), "需要 Python 3.11 或更高版本")
+    if args.command == "diagnose-cdc":
+        require(0 <= args.observe <= 120, "观测间隔应在 0 到 120 秒之间")
+        return asyncio.run(tenant_diagnostic(args, diagnose_cdc, args.observe))
     if args.command == "review-writes":
         return asyncio.run(review_writes(args))
     if args.command == "version" and not STATE.exists():

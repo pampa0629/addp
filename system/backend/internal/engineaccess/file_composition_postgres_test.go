@@ -462,9 +462,15 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 							aggregate.Filter = &client.IcebergFilter{Groups: []client.IcebergFilterGroup{
 								{Field: aggregate.SourceFields[0], Terms: []client.IcebergTerm{{Op: "not_null"}}},
 							}}
-							until, err := service.AuthorizeIcebergRead(ctx, tenantID, "addp-develop", runtime, aggregate)
-							if (err == nil) != want || want && !until.After(time.Now()) {
-								t.Fatalf("Develop aggregate %s want %v, got %v", runtime, want, err)
+							for _, keys := range []client.IcebergGroupKeys{nil, {aggregate.SourceFields[1]}, {aggregate.SourceFields[1], aggregate.SourceFields[0]}} {
+								aggregate.Aggregate.Keys = keys
+								if keys != nil {
+									aggregate.GroupLimit = 10
+								}
+								until, err := service.AuthorizeIcebergRead(ctx, tenantID, "addp-develop", runtime, aggregate)
+								if (err == nil) != want || want && !until.After(time.Now()) {
+									t.Fatalf("Develop aggregate %s with %d keys want %v, got %v", runtime, len(keys), want, err)
+								}
 							}
 						}
 					}

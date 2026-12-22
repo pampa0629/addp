@@ -17,6 +17,7 @@ func TestExecutionRepositoryRejectsForeignLeasesAndReceipts(t *testing.T) {
 			item := &commonExecution.TaskExecution{TenantID: 7, ExecutionID: uuid.NewString(), Module: "develop", TaskType: "workflow", Status: "pending", ExecutionBoundary: "bounded", TriggerType: "manual", CreatedAt: time.Now(), UpdatedAt: time.Now(), ExecutionConfig: commonModels.JSONMap{}}
 			if kind == "query_receipt" {
 				item.TaskType = "query"
+				item.Source = commonExecution.ModuleDevelop
 			}
 			if err := db.Create(item).Error; err != nil {
 				t.Fatal(err)

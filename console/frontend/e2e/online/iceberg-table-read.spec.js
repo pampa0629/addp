@@ -500,24 +500,41 @@ async function observeNodeGrants(page, api, duck, spark, sample, dir, checkpoint
 
   async function checkAggregates(record, probes) {
     record.aggregate = { item_id: record.directory.item_id, table_uuid: record.table_uuid }
-    for (const [kind, values] of [
-      ['all', ['21', '20', '1', '21']], ['and', ['2', '2', '11', '14']], ['empty', ['0', '0', null, null]]
+    record.grouping = { item_id: record.directory.item_id, table_uuid: record.table_uuid }
+    const good = 'good AND checked'
+    const pair = ['quality', 'station']
+    for (const [kind, keys, rows] of [
+      ['all', [], [['21', '20', '1', '21']]],
+      ['and', [], [['2', '2', '11', '14']]],
+      ['empty', [], [['0', '0', null, null]]],
+      ['single', ['quality'], [[good, '19', '18', '1', '21'], ['skip', '1', '1', '10', '10'], [null, '1', '1', '13', '13']]],
+      ['multi', pair, [[good, 'nested-11', '1', '1', '11', '11'],
+        [good, 'nested-14', '1', '1', '14', '14'], [null, 'nested-13', '1', '1', '13', '13']]],
+      ['empty', pair, []]
     ]) {
-      fixtureCommand('before-aggregate-' + kind)
-      const group = record.aggregate[kind] = {}
+      fixtureCommand((keys.length ? 'before-group-' : 'before-aggregate-') + kind)
+      const suite = keys.length ? record.grouping : record.aggregate
+      const group = suite[kind] = {}
       for (const [key, tab, label, engine, quote] of [
         ['duckdb', duck, sample.duck_name, sample.duck, '"'],
         ['spark', spark, 'IcebergSpark', sample.cluster, '`']
       ]) {
         const col = name => quote + name + quote
-        const columns = ['total', 'observed', 'lo', 'hi']
-        const expected = Object.fromEntries(columns.map((name, i) => [name, values[i]]))
+        const measures = ['total', 'observed', 'lo', 'hi']
+        const columns = [...keys, ...measures]
+        const expected = rows.map(row => Object.fromEntries(columns.map((name, i) => [name, row[i]])))
+        const native = keys.map(name => ({ table_uuid: record.table_uuid, field_id: name === 'quality' ? 3 : 1 }))
         const source = ['IcebergLake', ...nested.split('/')].map(col).join('.')
         const reading = col('reading')
         const list = ['COUNT(*)', 'COUNT(' + reading + ')', 'MIN(' + reading + ')', 'MAX(' + reading + ')']
-        const where = kind === 'all' ? '' : ' WHERE ' + reading + ' >= 10 AND ' + col('quality') +
+        let where = kind === 'all' || kind === 'single' ? '' : ' WHERE ' + reading + ' >= 10 AND ' + col('quality') +
           " = 'good AND checked' AND " + reading + (kind === 'and' ? ' < 15' : ' < 11')
-        const sql = 'SELECT ' + list.map((op, i) => op + ' AS ' + col(columns[i])).join(', ') + ' FROM ' + source + where
+        if (kind === 'multi') {
+          where = ' WHERE ' + reading + ' >= 11 AND ' + reading + ' < 15'
+        }
+        const select = [...keys.map(col), ...list.map((op, i) => op + ' AS ' + col(measures[i]))]
+        const sql = 'SELECT ' + select.join(', ') + ' FROM ' + source + where +
+          (keys.length ? ' GROUP BY ' + keys.map(col).join(', ') : '')
         const before = count()
         await openQuery(tab, label, sql)
         const { reply, result } = await runWorkbenchQuery(tab, engine, sql)
@@ -534,15 +551,20 @@ async function observeNodeGrants(page, api, duck, spark, sample, dir, checkpoint
           const data = view.metadata.result
           expect(data.columns).toEqual(columns)
           expect(data.fields.map(f => f.name)).toEqual(columns)
-          expect(data.fields.every(f => f.type === 'bigint' && !('iceberg' in f))).toBe(true)
-          expect(data.fields.map(f => f.nullable)).toEqual([false, false, true, true])
-          expect(data.rows_count).toBe(1)
+          expect(data.fields.slice(0, keys.length).map(f => f.iceberg)).toEqual(native)
+          expect(data.fields.slice(keys.length).every(f => f.type === 'bigint' && !('iceberg' in f))).toBe(true)
+          expect(data.fields.map(f => f.nullable)).toEqual([...keys.map(() => true), false, false, true, true])
+          expect(data.rows_count).toBe(expected.length)
           expect(data.truncated).toBe(false)
-          expect(data.summary.preview_rows).toEqual([expected])
+          expect(data.summary.preview_rows).toEqual(expected)
         }
-        await expect(frame(tab).locator('.query-result').getByRole('cell', { name: values[0], exact: true }).first()).toBeVisible()
-        const entry = group[key] = { execution, leases: count() - before, columns, current: expected,
-          history: history.metadata.result.summary.preview_rows[0] }
+        if (rows.length) {
+          await expect(frame(tab).locator('.query-result').getByRole('cell', { name: rows[0][0], exact: true }).first()).toBeVisible()
+        }
+        const entry = group[key] = { execution, leases: count() - before, columns,
+          current: keys.length ? result.metadata.result.summary.preview_rows : expected[0],
+          history: keys.length ? history.metadata.result.summary.preview_rows : history.metadata.result.summary.preview_rows[0] }
+        if (keys.length) entry.keys = native
         expect(entry.leases).toBe(1)
         probes.push({ entry, tab, engine, sql, label })
         checkpoint(evidence)
@@ -599,6 +621,7 @@ async function observeNodeGrants(page, api, duck, spark, sample, dir, checkpoint
   }
   recursive.conjunction.result = 'passed'
   recursive.aggregate.result = 'passed'
+  recursive.grouping.result = 'passed'
   await checkHidden(recursive, branch.locator)
   await probe(recursive, 'revoked', nested, null, true)
 

@@ -24,6 +24,8 @@ import (
 	"gorm.io/gorm"
 )
 
+const releaseServiceToken = "addp_at_develop_pair"
+
 func TestTaskReleaseLifecycle(t *testing.T) {
 	db := newNotebookHandlerTestDB(t)
 	if err := db.AutoMigrate(&models.DevTaskRevision{}, &models.TaskRelease{}); err != nil {
@@ -213,7 +215,7 @@ func releaseTaskFixture(t *testing.T, db *gorm.DB, system *httptest.Server, tena
 	t.Helper()
 	tasks := repository.NewDevTaskRepository(db)
 	executions := execution.NewTaskExecutionRepository(db)
-	systemClient := client.NewSystemServiceClient(system.URL, staticDevelopServiceTokens("tenant-token"), system.Client())
+	systemClient := client.NewSystemServiceClient(system.URL, staticDevelopServiceTokens(releaseServiceToken), system.Client())
 	svc := service.NewDevTaskService(tasks, systemClient)
 	sql := service.NewSQLEngineService(&config.Config{}, systemClient, client.NewSystemExecutionAuthorizationClient(system.URL, system.Client()))
 	var meta *client.MetaClient
@@ -222,7 +224,7 @@ func releaseTaskFixture(t *testing.T, db *gorm.DB, system *httptest.Server, tena
 	permissions := []string{"develop.data_read.execute", "develop.task.execute", "develop.task.read", "develop.task.update"}
 	if task.DevType == "workflow" {
 		workflow = service.NewWorkflowEngineService(systemClient)
-		meta = client.NewMetaClient(system.URL, staticDevelopServiceTokens("tenant-token"))
+		meta = client.NewMetaClient(system.URL, staticDevelopServiceTokens(releaseServiceToken))
 		workflow.SetProtectionGate(gate)
 		workflow.SetMetaClient(meta)
 		discovery = service.NewOperatorDiscoveryService(systemClient)

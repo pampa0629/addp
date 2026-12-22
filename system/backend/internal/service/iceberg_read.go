@@ -45,7 +45,7 @@ type icebergReadProof struct {
 
 var ErrIcebergReadUnavailable = errors.New("Iceberg read delegation is unavailable")
 
-const icebergReadPurpose = "system.iceberg-read/v3"
+const icebergReadPurpose = "system.iceberg-read/v4"
 
 func icebergReadKey(tenant uint, runtime, execution string, ref string) string {
 	return fmt.Sprintf("system:iceberg-read:%d:%s:%s:%x", tenant, runtime, execution, sha256.Sum256([]byte(ref)))
@@ -132,9 +132,15 @@ func (s *IcebergReadService) Redeem(ctx context.Context, tenant uint, runtime st
 		return nil, commonapi.ErrForbidden
 	}
 	req := proof.Intent
-	// Never deliver an aggregate to a runtime that would treat it as a wildcard.
-	if (req.Aggregate != nil && !ref.SupportsAggregation) || (req.ExplicitProjection && !ref.SupportsFieldSelection) || (req.Filter != nil && (len(req.Filter.Groups) == 0 || uint(len(req.Filter.Groups)) > ref.MaxFilterGroups)) ||
-		((req.Aggregate != nil || req.ExplicitProjection || req.Filter != nil) && (proof.Owner != "addp-develop" || req.Develop == nil)) {
+	// Check grouping and WHERE independently before contacting the Catalog.
+	if req.Aggregate != nil && (!ref.SupportsAggregation || uint(len(req.Aggregate.Keys)) > ref.MaxGroupKeys) {
+		return nil, commonapi.ErrForbidden
+	}
+	if req.Filter != nil && (len(req.Filter.Groups) == 0 || uint(len(req.Filter.Groups)) > ref.MaxFilterGroups) {
+		return nil, commonapi.ErrForbidden
+	}
+	if req.ExplicitProjection && !ref.SupportsFieldSelection ||
+		(req.Aggregate != nil || req.ExplicitProjection || req.Filter != nil) && (proof.Owner != "addp-develop" || req.Develop == nil) {
 		return nil, commonapi.ErrForbidden
 	}
 	currentRuntime, currentVersion, err := s.runtime(tenant, req.RuntimeEngineID)
@@ -196,7 +202,7 @@ func (s *IcebergReadService) Redeem(ctx context.Context, tenant uint, runtime st
 	if region == "" {
 		region = "us-east-1"
 	}
-	read := &client.IcebergRuntimeRead{Aggregate: req.Aggregate, Filter: req.Filter, FieldSelection: req.FieldSelection, ExplicitProjection: req.ExplicitProjection, TableUUID: req.TableUUID, Version: lease.Version, Location: lease.Table.Metadata.Location, Endpoint: endpoint, Region: region, TLS: tls, ExpiresAt: expiry, AccessKey: access, SecretKey: key, SessionToken: token}
+	read := &client.IcebergRuntimeRead{Aggregate: req.Aggregate, GroupLimit: req.GroupLimit, Filter: req.Filter, FieldSelection: req.FieldSelection, ExplicitProjection: req.ExplicitProjection, TableUUID: req.TableUUID, Version: lease.Version, Location: lease.Table.Metadata.Location, Endpoint: endpoint, Region: region, TLS: tls, ExpiresAt: expiry, AccessKey: access, SecretKey: key, SessionToken: token}
 	if runtime == "addp-spark" {
 		read.TargetVersion = req.Develop.EngineVersion
 		read.TargetEngineID = req.Develop.EngineID
