@@ -142,10 +142,12 @@ func (deviceAuthorizationRow) TableName() string {
 }
 
 func (s *Storage) GetClient(ctx context.Context, id string) (fosite.Client, error) {
+	start := time.Now()
 	var row oauthClientRow
 	err := s.dbFromContext(ctx).
 		Where("client_id = ? AND status = 'active'", id).
 		Take(&row).Error
+	TokenTimingFrom(ctx).record("client_lookup", start, err != nil)
 	if err != nil {
 		return nil, toFositeStorageError(err)
 	}
@@ -169,7 +171,10 @@ func (s *Storage) GetClient(ctx context.Context, id string) (fosite.Client, erro
 func (s *Storage) databaseNow(ctx context.Context) (time.Time, error) {
 	var now time.Time
 	db := s.dbFromContext(ctx)
-	if err := db.Raw("SELECT " + issuanceTimeExpression(db)).Scan(&now).Error; err != nil {
+	start := time.Now()
+	err := db.Raw("SELECT " + issuanceTimeExpression(db)).Scan(&now).Error
+	TokenTimingFrom(ctx).record("issuance_clock", start, err != nil)
+	if err != nil {
 		return time.Time{}, toFositeStorageError(err)
 	}
 	return now.UTC(), nil

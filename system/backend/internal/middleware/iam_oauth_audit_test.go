@@ -1,24 +1,35 @@
 package middleware
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/addp/common/logger"
+	"github.com/addp/common/middleware/logging"
+	"github.com/addp/common/middleware/requestid"
 	"github.com/addp/system/internal/iam"
 	"github.com/gin-gonic/gin"
 )
 
 type recordingIAMOAuthAuditWriter struct {
-	events []iam.AuditEvent
-	ctx    context.Context
+	events  []iam.AuditEvent
+	ctx     context.Context
+	onWrite func(context.Context) error
 }
 
 func (writer *recordingIAMOAuthAuditWriter) Write(ctx context.Context, event iam.AuditEvent) error {
 	writer.ctx = ctx
 	writer.events = append(writer.events, event)
+	if writer.onWrite != nil {
+		return writer.onWrite(ctx)
+	}
 	return nil
 }
 
@@ -103,5 +114,73 @@ func TestIAMOAuthFailureAuditMiddlewareSkipsCommittedTransactionAudit(t *testing
 func TestIAMOAuthFailureAuditMiddlewareRejectsNilWriter(t *testing.T) {
 	if _, err := NewIAMOAuthFailureAuditMiddleware(nil); err == nil {
 		t.Fatal("NewIAMOAuthFailureAuditMiddleware(nil) succeeded")
+	}
+}
+
+func TestOAuthTokenFailureAuditCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		cancelBefore, writeFails bool
+	}{
+		{"cancel_before_audit", true, false},
+		{"cancel_during_audit", false, false},
+		{"uncertain_write_not_repeated", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger.Init(logger.Options{Writer: &logs})
+			t.Cleanup(func() { logger.Init(logger.Options{}) })
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			writer := &recordingIAMOAuthAuditWriter{onWrite: func(auditCtx context.Context) error {
+				cancel()
+				deadline, ok := auditCtx.Deadline()
+				if auditCtx.Err() != nil || !ok || time.Until(deadline) <= 0 || time.Until(deadline) > 2*time.Second || requestid.FromContext(auditCtx) == "" {
+					t.Fatal("audit must retain the request ID and use its own bounded context")
+				}
+				if tc.writeFails {
+					return errors.New("private-storage-marker")
+				}
+				return nil
+			}}
+			audit, err := NewIAMOAuthFailureAuditMiddleware(writer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			router := gin.New()
+			router.Use(logging.LoggingMiddleware(), requestid.RequestIDMiddleware(), LoggerMiddleware(writer), audit)
+			router.POST("/api/v1/system/oauth/token", OAuthPublicRateLimitMiddleware(nil, 1), func(c *gin.Context) {
+				t.Fatal("rate limiter unavailable but issuance reached")
+			})
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/system/oauth/token?code=private-query-marker", strings.NewReader("grant_type=client_credentials&client_secret=private-form-marker"))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Authorization", "Bearer private-auth-marker")
+			if tc.cancelBefore {
+				cancel()
+			}
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, req)
+			if response.Code != 503 || len(writer.events) != 1 || writer.events[0].EventName != "oauth.rate_limit.unavailable" || requestid.FromContext(writer.ctx) != response.Header().Get(requestid.RequestIDHeader) {
+				t.Fatalf("status=%d audit attempts=%d", response.Code, len(writer.events))
+			}
+			if strings.Contains(logs.String(), "private-") || strings.Contains(response.Body.String(), "diagnostics") {
+				t.Fatal("unsafe token diagnostics")
+			}
+			var event struct {
+				Msg         string `json:"msg"`
+				ID          string `json:"request_id"`
+				Diagnostics struct {
+					Token map[string]any `json:"oauth_token"`
+				} `json:"diagnostics"`
+			}
+			lines := bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n"))
+			if err := json.Unmarshal(lines[len(lines)-1], &event); err != nil || event.Msg != "http.request.completed" || event.ID != requestid.FromContext(writer.ctx) {
+				t.Fatal("missing request completion")
+			}
+			d := event.Diagnostics.Token
+			if d["failed_stage"] != "rate_limit" || d["rate_limit_ns"] == nil || d["access_request_ns"] != nil || d["failure_audit_ns"] == nil || d["request_canceled"] != true || d["audit_persisted"] != !tc.writeFails {
+				t.Fatal("unexpected token failure diagnostics")
+			}
+		})
 	}
 }

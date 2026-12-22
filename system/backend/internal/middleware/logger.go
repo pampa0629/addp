@@ -52,7 +52,8 @@ func LoggerMiddleware(writer RequestAuditWriter) gin.HandlerFunc {
 		if suppressed, ok := c.Get(routineHeartbeatAuditSuppressedKey); ok && suppressed == true {
 			return
 		}
-		if writer == nil || (IsOAuthSecurityPath(c.Request.URL.Path) && OAuthSecurityAuditWasPersisted(c)) {
+		// Do not repeat a token failure write with an uncertain commit outcome.
+		if writer == nil || c.GetBool(tokenFailureAuditAttemptedKey) || (IsOAuthSecurityPath(c.Request.URL.Path) && OAuthSecurityAuditWasPersisted(c)) {
 			return
 		}
 
