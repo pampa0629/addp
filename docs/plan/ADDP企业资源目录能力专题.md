@@ -46,6 +46,23 @@ PG 普通单表已有直接签发、接收方读取、Deny／收权和同参恢�
 - [ ] **Manager／Security 真实故障。** 隔离验证「接收后响应丢失＋进程退出」，须找回同一任务，提交次数保持，历史不足或有冲突时继续隔离。HTTP 夹具和 PostgreSQL T2 各按原层级记证。多 Backend／HA 回执与恢复另验。[投影变化流与 Owner 确认](../spec/addp数据安全与隐私保护实现规范.md#九投影变化流与-owner-确认)
 - [ ] **搜索消费。** Manager／Catalog／Asset 分别验当前租户、可见性、上架与保护负例。Asset 单独推进投递可靠性和精确分页，保留索引估计总数与权威过滤后不足一页的边界。[Asset 搜索读取](../../asset/CLAUDE.md#api-与数据)
 
+#### Catalog 存量索引只读遍历（待决策）
+
+[现行核查](../spec/addp企业资源目录实现规范.md#九搜索投影)遇到同组超过搜索窗口且筛选字段完全相同的文档时，会停止并保留错误。仅按数据库已有 ID 逐条查会漏掉多余文档。建议让部署方按次提供 Catalog 专用的短期读取凭据，沿用 `audit-search <tenant-id>`，不增加用户入口。
+
+**授权边界。** [Meilisearch API Key](https://www.meilisearch.com/docs/reference/api/keys/create-api-key) 只授予 `documents.get`，索引必须精确匹配本部署的 `CATALOG_SEARCH_INDEX`。这把 Key 能读取该索引内所有租户的目录投影，含来源标识和责任名称。单租户限制由受控命令执行，不能把 Key 交给租户用户。若要求引擎凭据本身只能读一个租户，暂缓此方案。目录核查不授予源数据读取权。
+
+| 环节 | 拟采用的做法 |
+| --- | --- |
+| 准备 | 部署方按批准的环境、索引、租户和时段签发，逐次使用新 UID，校验索引、动作和到期时间。管理凭据留在部署侧。[运行 Key 初始化脚本](../../scripts/infra/meilisearch-owner-keys.py)对 Catalog 和 Asset 共用动作清单并校验已有 Key，保持原样。 |
+| 交付 | 本机仅向一次性核查进程提供受限临时文件，容器仅向独立核查任务只读挂载。核查进程不接收搜索写入 Key 或主密钥。不得写入常驻服务环境、共享 `search.env`、命令行、日志或报告。数据库沿用现有运行账号及只读事务，账号本身仍有运行权限。 |
+| 读取 | [命令入口](../../catalog/backend/cmd/server/main.go)单独构造只读客户端。用现有 Go SDK 的 `GetDocumentsWithContext` 调用 [documents/fetch](https://www.meilisearch.com/docs/reference/api/documents/list-documents-with-post)，每页强制同一租户过滤，仅取投影字段，按实际返回数推进 offset。校验页位置、总数、租户和唯一 ID，复用[差异计算](../../catalog/backend/internal/service/search_audit.go)。结束再核总数，保留并发写入时复核的要求。 |
+| 切换与退出 | 真实隔离验证通过且交付入口就绪后，用文档遍历替换 Meilisearch 核查的搜索分组逻辑。缺凭据、过期、撤销或读取不完整均失败退出，不改用运行 Key，不出部分报告。部署方在结束或异常中止后撤销本次 UID，核对撤销结果并清理临时文件。撤销无法确认时记录未完成状态和到期时间。 |
+
+Elasticsearch 已按 ID 使用 `search_after`，本次不改其读取方式与凭据。两种引擎的用户搜索、索引设置和后台写入均保持现状。
+
+**验收条件。** 复用[双引擎隔离门禁](../../scripts/test/common-elasticsearch-gate.sh)。在 Meilisearch 以 1,001 条同筛选值文档和另一租户干扰数据验证跨窗口完整性，分别核对缺失、过期、多余和已有任务计数。验证核查 Key 不能写文档、改设置、管理密钥或读取其他索引，原运行 Key 权限不变。覆盖中途撤销、到期、重复 ID、页数或总量异常、清理失败。比较万条数据的请求数、耗时和内存，再决定是否切换。公开接口文档和 SDK 模拟响应不能替代实库验收。共享环境签发和真实租户核查另行授权。
+
 ### 3.4 相关消费链路
 
 - [ ] **Agent／Ontology。** 搜索零召回已解除。“先建任务、不要运行”仍待真实创建。保留早期 `platform_condition_unsatisfied:platform_context` 与后续同参恢复重复复核的失败，所引记录无实际创建。由 Agent／Ontology 维护运行与验收。[原参数创建](../../agent/CLAUDE.md#历史实施记录原参数创建修订-21) · [Ontology 后续设计](ADDP%20Ontology最小设计契约.md)
