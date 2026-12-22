@@ -1489,6 +1489,69 @@ class SelectModuleGateTest(unittest.TestCase):
         changed.select_platform_scope(self.repository, mixed | {"GITHUB_OUTPUT": str(output)})
         self.assertIn("platform_checks=full", output.read_text().splitlines())
 
+    def test_database_coverage_requires_actual_iam_recovery_and_exact_mysql_plan(self):
+        source = SCRIPT.parents[2]
+        head = self.commit(MODULE.RELEASE_WORKFLOW, (source / MODULE.RELEASE_WORKFLOW).read_text())["ADDP_CI_HEAD"]
+        workflow = MODULE.workflow_snapshots(self.repository, head, head, MODULE.RELEASE_WORKFLOW)[0]
+        event = self.repository / "event.json"
+        env = dict(GITHUB_EVENT_PATH=str(event), ADDP_CI_HEAD=head, ADDP_CI_BEFORE=self.base,
+                   ADDP_CI_EVENT="push", GITHUB_REF="refs/heads/main", GITHUB_OUTPUT=str(self.repository / "output"))
+        payload = dict(ref=env["GITHUB_REF"], forced=False, before=self.base, after=head)
+        for mutation in (dict(forced=True), dict(before="wrong"), dict(after="wrong"), dict(ref="refs/tags/v1")):
+            event.write_text(json.dumps(payload | mutation))
+            self.assertFalse(MODULE.database_pr_gates(workflow, env))
+        event.write_text(json.dumps(payload))
+        gates = MODULE.database_pr_gates(workflow, env)
+        self.assertEqual(len(gates), 2)
+        stamp = "2026-12-22T07:00:00Z "
+        for job_id, title, required in gates.values():
+            iam = job_id.startswith("system-")
+            service = "postgres" if iam else "mysql"
+            job = workflow["jobs"][job_id]
+            steps = [{"name": t["name"], "conclusion": "success" if t["name"] in required else "skipped"}
+                     for t in job["steps"]]
+            record = dict(job=job_id, workflow=workflow["name"], gate_outcome="success" if iam else None)
+            lines = ["##[command]/usr/bin/docker pull " + job["services"][service]["image"],
+                     f"{service} service is healthy.", "go version go" + ("1.24.7" if iam else "1.24.2") + " linux/amd64"]
+            if iam:
+                self.assertIn("Require verification evidence", required)
+                self.assertIn("Verify native database preparation and explicit checksum recovery", required)
+                lines += ["node: v24.22.3", "Successfully set up CPython (3.12.16)",
+                          "##[group]Run make test-system-iam-postgres", "##[group]Run make test-dev-platform-database",
+                          "Verified native preparation, read-only repeat, missing checksum rejection and explicit recovery.",
+                          "System IAM PostgreSQL completed successfully."]
+            else:
+                steps[-2]["conclusion"] = "success"
+                lines += ["##[group]Run make test-model-mysql"]
+
+            def verify(rows):
+                return MODULE.verified_database_cases(source, workflow, dict(steps=steps), record,
+                                                     "".join(stamp + row + "\n" for row in rows))
+
+            self.assertEqual(verify(lines), ["system-iam-postgres"] if iam else ["model-mysql"])
+            for index in range(len(lines)):
+                self.assertFalse(verify(lines[:index] + lines[index+1:]))
+            if not iam:
+                steps[-2]["conclusion"] = "skipped"
+                self.assertFalse(verify(lines))
+                steps[-2]["conclusion"] = "cancelled"
+                self.assertFalse(verify(lines))
+
+        script = "scripts/test/common-mysql-data-protection-gate.sh"
+        self.base = self.commit(script, (source / script).read_text())["ADDP_CI_HEAD"]
+        event = self.commit("model/backend/internal/service/metric_test.go")
+        env = event | dict(ADDP_CI_BEFORE=self.base, GITHUB_REF="refs/heads/main", ADDP_CI_EVENT="push",
+                           ADDP_CI_PR_common_mysql_data_protection="url", ADDP_CI_PR_mysql_cases="model-mysql")
+        self.assertEqual(MODULE.select_mysql_cases(self.repository, env), [])
+        for change in (dict(ADDP_CI_EVENT="pull_request"), dict(ADDP_CI_PR_mysql_cases="data-protection"),
+                       dict(ADDP_CI_PR_common_mysql_data_protection="")):
+            self.assertEqual(MODULE.select_mysql_cases(self.repository, env | change), ["model-mysql"])
+        self.assertEqual(set(MODULE.select_mysql_cases(self.repository, env | dict(ADDP_CI_FORCE="true"))),
+                         set(MODULE.MYSQL_TEST_PACKAGES))
+        env["ADDP_CI_HEAD"] = self.commit("common/schema/schema_test.go")["ADDP_CI_HEAD"]
+        self.assertEqual(MODULE.select_mysql_cases(self.repository, env),
+                         ["platform-execution", "platform-database", "model-mysql"])
+
     def test_release_pr_coverage_requires_same_tree_and_complete_job_evidence(self) -> None:
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
