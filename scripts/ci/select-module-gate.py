@@ -738,6 +738,7 @@ RELEASE_WORKFLOW = ".github/workflows/release-and-t2-gates.yml"
 PLATFORM_WORKFLOW = ".github/workflows/platform-ci.yml"
 PLATFORM_PYTHON_JOBS = {
     "common-python": "common-python-tests", "agent": "agent-offline-evaluation", "copilot": "copilot-tests",
+    "knowledge": "knowledge-tests",
 }
 CHANGE_SELECTOR = "scripts/test/changed-gate.py"
 FRONTEND_REGISTRATION = "scripts/ci/check-frontend-ci-registration.py"
@@ -1076,7 +1077,7 @@ def changed_platform_outputs(old: dict, new: dict) -> set[str] | None:
                     and "steps.selection.outputs.connect" not in json.dumps(steps + updates)):
                 changed.add("connect")
                 continue
-        if producer not in {"runtimes", "go_workspace", "execution_online", "common_python", "agent", "copilot"}:
+        if producer not in {"runtimes", "go_workspace", "execution_online", "common_python", "agent", "copilot", "knowledge"}:
             return None
         # Only plain selector invocations are isolated. Shell blocks, shared
         # environment writes or forwarding an output to another step are not.

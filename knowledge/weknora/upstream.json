@@ -3,10 +3,11 @@
   "tag": "v0.9.1",
   "commit": "71c32af9273482e0dad013d0e3bea2f4d719516c",
   "archive_sha256": "183b0538d895b85906da030b8b62a93bd884cd1967d10bcb38020b549b3bc5cd",
-  "revision": 2,
+  "revision": 3,
   "additions": {
+    "cmd/addp-reader/main.go": "ec756f0a6367a862c75db25578ac88b55a75e64ef13ad608ec5ca4db3eb14085",
+    "cmd/addp-reader/main_test.go": "5e97bcb330eaf9300a2b4b5b291b102da98c8f374c19bedda3b9a35f31494f7d",
     "internal/addpsource/parse.go": "230c4d85973afddede721a5ff85c4c0b4014b08d35c16f7b94481678a7f04c1a",
-    "internal/addpsource/parse_test.go": "849119850c642095b57af629083bae76c2caaf2a5282fdabc4f1f36f0f3e968a",
-    "internal/addpsource/pilot_test.go": "9cdab5f77bd83d1ea46af97e27bd48e8f4c46a6c4a5d69e6c9809887a0c38b65"
+    "internal/addpsource/parse_test.go": "849119850c642095b57af629083bae76c2caaf2a5282fdabc4f1f36f0f3e968a"
   }
 }

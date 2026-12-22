@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
@@ -294,6 +294,7 @@ class InferenceClient:
         tenant_id: int,
         model_profile_id: str,
         inputs: list[EmbeddingInput],
+        before_send: Callable[[], Awaitable[None]] | None = None,
     ) -> EmbeddingResponse:
         payload = {
             "schema_version": SCHEMA_VERSION,
@@ -301,7 +302,7 @@ class InferenceClient:
             "model_profile_id": self._profile_id(model_profile_id),
             "inputs": [item.model_dump(exclude_defaults=True) for item in inputs],
         }
-        response = await self._post("/api/v1/inference/internal/embeddings", tenant_id, payload)
+        response = await self._post("/api/v1/inference/internal/embeddings", tenant_id, payload, before_send=before_send)
         return EmbeddingResponse.model_validate(response)
 
     async def rerank(
@@ -325,7 +326,10 @@ class InferenceClient:
         response = await self._post("/api/v1/inference/internal/rerank", tenant_id, payload)
         return RerankResponse.model_validate(response)
 
-    async def _post(self, path: str, tenant_id: int, payload: dict[str, object]) -> object:
+    async def _post(
+        self, path: str, tenant_id: int, payload: dict[str, object], *,
+        before_send: Callable[[], Awaitable[None]] | None = None,
+    ) -> object:
         tenant_id = self._tenant_id(tenant_id)
         for attempt in range(2):
             token = await self._token_source.token(tenant_id)
@@ -338,6 +342,9 @@ class InferenceClient:
                 raise InferenceError("inference_runtime_unauthorized")
             except httpx.HTTPError as exc:
                 raise InferenceError("inference_runtime_unavailable") from exc
+            # Discovery or a 401 retry may outlive the source permission.
+            if before_send is not None:
+                await before_send()
             try:
                 response = await self._client.post(
                     runtime_url + path,

@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -19,6 +20,7 @@ import (
 	"github.com/addp/system/internal/repository"
 	"github.com/addp/system/internal/service"
 	"github.com/addp/system/internal/testsupport"
+	"github.com/lib/pq"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -5750,12 +5752,15 @@ func assertIAMCatalogSeed(t *testing.T, db *sql.DB) {
 		}
 		expected[key] = "disabled"
 	}
-	var ownerCount int
-	if err := db.QueryRow(`SELECT count(DISTINCT owner_module) FROM system.permissions`).Scan(&ownerCount); err != nil {
+	var owners []string
+	if err := db.QueryRow(`SELECT array_agg(DISTINCT owner_module) FROM system.permissions`).Scan(pq.Array(&owners)); err != nil {
 		t.Fatal(err)
 	}
-	if ownerCount != 20 {
-		t.Fatalf("seeded Permission owners=%d, want 20", ownerCount)
+	wantOwners := commonauth.StablePermissionOwnerModules()
+	slices.Sort(owners)
+	slices.Sort(wantOwners)
+	if !slices.Equal(owners, wantOwners) {
+		t.Fatalf("seeded Permission owners=%v, want %v", owners, wantOwners)
 	}
 	rows, err := db.Query(`SELECT permission_key,status FROM system.permissions WHERE owner_module='system' ORDER BY permission_key`)
 	if err != nil {

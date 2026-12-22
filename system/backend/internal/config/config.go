@@ -146,6 +146,7 @@ func Load() *Config {
 			"addp-asset":                      getEnv("ASSET_SERVICE_CLIENT_SECRET", ""),
 			"addp-catalog":                    getEnv("CATALOG_SERVICE_CLIENT_SECRET", ""),
 			"addp-workbench":                  getEnv("WORKBENCH_SERVICE_CLIENT_SECRET", ""),
+			"addp-knowledge":                  getEnv("KNOWLEDGE_SERVICE_CLIENT_SECRET", ""),
 			"addp-copilot":                    getEnv("COPILOT_SERVICE_CLIENT_SECRET", ""),
 			"addp-develop":                    getEnv("DEVELOP_SERVICE_CLIENT_SECRET", ""),
 			"addp-jupyter":                    getEnv("JUPYTER_METRICS_SERVICE_CLIENT_SECRET", ""),

@@ -46,8 +46,8 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		t.Fatalf("LoadRepositoryAuthorizationCatalog() error = %v", err)
 	}
 	descriptors := report.Permissions
-	if len(descriptors) != 580 {
-		t.Fatalf("descriptor count = %d, want 580", len(descriptors))
+	if len(descriptors) != 583 {
+		t.Fatalf("descriptor count = %d, want 583", len(descriptors))
 	}
 	for _, descriptor := range descriptors {
 		if strings.HasPrefix(descriptor.Key, "system.infra_configuration.") &&
@@ -224,8 +224,18 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.inference_runtime", []string{"service_principal"})
 	assertRepositoryRoleScopes(t, roles, "tenant.inference_runtime", []string{"tenant"})
 	assertRepositoryRolePermissions(t, roles, "tenant.inference_runtime", []string{"develop.detection_execution.read", "develop.semantic_execution.read"})
-	if len(roles) != 84 {
-		t.Fatalf("role count = %d, want 84", len(roles))
+	assertRepositoryRolePrincipalTypes(t, roles, "tenant.knowledge_runtime", []string{"service_principal"})
+	assertRepositoryRoleScopes(t, roles, "tenant.knowledge_runtime", []string{"tenant"})
+	assertRepositoryRolePermissions(t, roles, "tenant.knowledge_runtime", []string{"inference.runtime.execute", "system.engine_descriptor.read"})
+	for _, role := range roles {
+		for _, key := range role.Permissions {
+			if strings.HasPrefix(key, "knowledge.") {
+				t.Fatalf("library access granted by default to %s", role.Key)
+			}
+		}
+	}
+	if len(roles) != 85 {
+		t.Fatalf("role count = %d, want 85", len(roles))
 	}
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.engine_management_reader", []string{"user"})
 	assertRepositoryRoleScopes(t, roles, "tenant.engine_management_reader", []string{"tenant"})

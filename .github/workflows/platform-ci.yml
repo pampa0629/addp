@@ -401,6 +401,17 @@ jobs:
           requirements-file: copilot/backend/requirements.txt
           editable-install: ./common-python[dev,inference-langchain]
 
+      - name: Prepare Knowledge Swagger environment
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
+        uses: ./.github/actions/prepare-python-gate
+        with:
+          venv-path: knowledge/backend/venv
+          cache-dependency-path: |
+            knowledge/backend/requirements.txt
+            common-python/pyproject.toml
+          requirements-file: knowledge/backend/requirements.txt
+          python-version: "3.12"
+
       - name: Prepare Console topology discovery dependencies
         if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
         uses: ./.github/actions/prepare-frontend-gate
@@ -690,6 +701,7 @@ jobs:
       spark_workflow: ${{ steps.runtimes.outputs.spark_workflow }}
       agent: ${{ steps.agent.outputs.run }}
       copilot: ${{ steps.copilot.outputs.run }}
+      knowledge: ${{ steps.knowledge.outputs.run }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -848,6 +860,16 @@ jobs:
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module copilot
 
+      - name: Select Knowledge backend gate
+        id: knowledge
+        env:
+          ADDP_CI_BACKEND_SELECTION: "true"
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module knowledge
+
       - name: Require complete test selections
         env:
           SELECTION_STEPS: ${{ toJSON(steps) }}
@@ -865,6 +887,7 @@ jobs:
               "common_python": ("run",),
               "agent": ("run",),
               "copilot": ("run",),
+              "knowledge": ("run",),
               "runtimes": ("ai_workflow", "document_workflow", "jupyter", "geopython_workflow",
                            "math_workflow", "model3d_workflow", "pointcloud_workflow", "raster_mosaic_runtime",
                            "spark_workflow", "supermap_workflow"),
@@ -1579,6 +1602,56 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: Copilot backend tests
+          selected: "true"
+          status: ${{ job.status }}
+
+  knowledge-tests:
+    name: Knowledge backend tests
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.knowledge == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:15@sha256:74e110c41804365e3915fcc09d5e7a1eff50161aaa94d5da0e58e0cd75ae509c
+        env:
+          POSTGRES_USER: addp_ci
+          POSTGRES_PASSWORD: addp_ci_password
+          POSTGRES_DB: addp_knowledge_disposable
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U addp_ci -d addp_knowledge_disposable"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare Knowledge test environment
+        uses: ./.github/actions/prepare-python-gate
+        with:
+          venv-path: knowledge/backend/venv
+          cache-dependency-path: |
+            knowledge/backend/requirements.txt
+            common-python/pyproject.toml
+          requirements-file: knowledge/backend/requirements.txt
+          python-version: "3.12"
+
+      - name: Run Knowledge backend tests
+        env:
+          KNOWLEDGE_POSTGRES_TEST_DSN: postgres://addp_ci:addp_ci_password@127.0.0.1:5432/addp_knowledge_disposable?sslmode=disable
+        run: make test-knowledge
+
+      - name: Summarize Knowledge backend gate
+        if: always()
+        uses: ./.github/actions/ci-gate-summary
+        with:
+          gate: Knowledge backend tests
           selected: "true"
           status: ${{ job.status }}
 

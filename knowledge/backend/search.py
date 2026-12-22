@@ -1,4 +1,5 @@
 """Meilisearch transport scoped to a single Knowledge-owned index."""
+
 import asyncio
 
 import httpx
@@ -7,7 +8,8 @@ import httpx
 class SearchIndex:
     def __init__(self, endpoint, key, dimensions):
         self.client = httpx.AsyncClient(
-            base_url=endpoint, headers={"Authorization": "Bearer " + key}, trust_env=False, timeout=15)
+            base_url=endpoint, headers={"Authorization": "Bearer " + key}, trust_env=False, timeout=15
+        )
         self.dimensions = dimensions
         self.path = "/indexes/knowledge_pdf"
 
@@ -23,19 +25,41 @@ class SearchIndex:
                 await asyncio.sleep(0.05)
 
     async def write(self, doc, generation, parts, vectors):
-        await self.submit("POST", "/documents", [
-            {"id": f"{generation.hex}_{i}", "tenant": doc.tenant, "library": doc.library,
-             "engine": doc.engine, "item": doc.item, "generation": generation.hex,
-             "text": part["text"], "_vectors": {"pdf": vector}}
-            for i, (part, vector) in enumerate(zip(parts, vectors, strict=True))])
+        await self.submit(
+            "POST",
+            "/documents",
+            [
+                {
+                    "id": f"{generation.hex}_{i}",
+                    "tenant": doc.tenant,
+                    "library": doc.library,
+                    "engine": doc.engine,
+                    "item": doc.item,
+                    "generation": generation.hex,
+                    "text": part["text"],
+                    "_vectors": {"pdf": vector},
+                }
+                for i, (part, vector) in enumerate(zip(parts, vectors, strict=True))
+            ],
+        )
 
     async def search(self, doc, generation, query, vector):
         # All interpolated values have been checked as positive integers or database UUIDs.
-        scoped = (f'tenant = {doc.tenant} AND library = {doc.library} AND engine = {doc.engine} '
-                  f'AND item = {doc.item} AND generation = "{generation.hex}"')
-        response = await self.client.post(self.path + "/search", json={
-            "q": query, "vector": vector, "hybrid": {"semanticRatio": 0.65, "embedder": "pdf"},
-            "filter": scoped, "attributesToRetrieve": ["id"], "limit": 5})
+        scoped = (
+            f"tenant = {doc.tenant} AND library = {doc.library} AND engine = {doc.engine} "
+            f'AND item = {doc.item} AND generation = "{generation.hex}"'
+        )
+        response = await self.client.post(
+            self.path + "/search",
+            json={
+                "q": query,
+                "vector": vector,
+                "hybrid": {"semanticRatio": 0.65, "embedder": "pdf"},
+                "filter": scoped,
+                "attributesToRetrieve": ["id"],
+                "limit": 5,
+            },
+        )
         return [row["id"] for row in response.raise_for_status().json()["hits"]]
 
     async def remove(self, generation):

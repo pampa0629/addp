@@ -1,0 +1,278 @@
+"""Knowledge PDF index and citation service. No public API, grants or storage credentials."""
+
+from dataclasses import dataclass
+from hashlib import sha256
+from math import isfinite
+from typing import Literal, NamedTuple, Protocol
+from uuid import UUID, uuid4
+
+from addp_common.auth import AuthorizationContext
+from addp_common.client.inference import EmbeddingInput, InferenceClient
+from psycopg.types.json import Jsonb
+
+
+@dataclass(frozen=True)
+class Document:
+    tenant: int
+    library: int
+    engine: int
+    item: int
+
+    @property
+    def key(self):
+        return self.tenant, self.library, self.engine, self.item
+
+
+@dataclass(frozen=True)
+class Citation:
+    document: Document
+    generation: UUID
+    part: int
+
+
+@dataclass(frozen=True)
+class Hit:
+    citation: Citation
+    text: str
+    page: int
+    bbox: tuple[float, ...]
+
+
+class Active(NamedTuple):
+    generation: UUID
+    digest: str
+    profile: str
+    version: int
+    deployment: str
+
+
+class Access(Protocol):
+    """Bound to one request. No cached decisions, delegated reads or service fallback."""
+
+    user: AuthorizationContext
+
+    async def require_library(self, doc: Document, operation: Literal["index", "read"]) -> None: ...
+
+    async def current_digest(self, doc: Document, operation: Literal["index", "read"]) -> str:
+        """Recheck action, current content grant and protection, or raise PermissionError."""
+        ...
+
+    async def read(self, doc: Document, operation="read") -> bytes:
+        """Check current user at storage access and return only the exact PDF."""
+        ...
+
+    async def require_unlink(self, doc: Document) -> None:
+        """Check library management independently of content access."""
+        ...
+
+
+def require_user(access: Access, doc: Document):
+    user = access.user
+    if (
+        user.principal_type != "user"
+        or user.context_type != "tenant"
+        or user.token_type != "first_party_access_token"
+        or user.tenant_id != doc.tenant
+        or user.principal_id <= 0
+        or any(type(v) is not int or v <= 0 for v in doc.key)
+    ):
+        raise PermissionError("unavailable document")
+
+
+MATCH = "tenant=%s AND library=%s AND engine=%s AND item=%s"
+
+
+class Knowledge:
+    def __init__(self, db, parser, inference: InferenceClient, profile: str, index):
+        self.db, self.parser, self.inference = db, parser, inference
+        self.profile, self.index = profile, index
+        if not db.autocommit:
+            raise ValueError("publication and withdrawal must be independently committed")
+
+    async def _active(self, doc):
+        row = await (
+            await self.db.execute(
+                f"SELECT generation,digest,profile,model_version,deployment FROM pdf_generation "
+                f"WHERE {MATCH} AND state='active'",
+                doc.key,
+            )
+        ).fetchone()
+        return Active(*row) if row else None
+
+    async def _parts(self, access, doc, active):
+        # Load plaintext only after live checks, even for an existing citation.
+        await self._require(access, doc, active.generation, active.digest, "active")
+        row = await (
+            await self.db.execute(
+                f"SELECT parts FROM pdf_generation WHERE {MATCH} AND generation=%s AND state='active'",
+                (*doc.key, active.generation),
+            )
+        ).fetchone()
+        if not row:
+            raise PermissionError("inactive generation")
+        return row[0]
+
+    async def _require(self, access, doc, generation, digest, state):
+        action = "index" if state == "building" else "read"
+        if await access.current_digest(doc, action) != digest:
+            raise PermissionError("source changed")
+        if not await (
+            await self.db.execute(
+                f"SELECT 1 FROM pdf_generation WHERE {MATCH} AND generation=%s AND state=%s",
+                (*doc.key, generation, state),
+            )
+        ).fetchone():
+            raise PermissionError("inactive document")
+
+    async def _vectors(self, doc, texts, check):
+        response = await self.inference.embed(
+            tenant_id=doc.tenant,
+            model_profile_id=self.profile,
+            before_send=check,
+            inputs=[EmbeddingInput(modality="text", text=text) for text in texts],
+        )
+        if (
+            response.dimension != self.index.dimensions
+            or len(response.vectors) != len(texts)
+            or not response.deployment_id
+            or response.profile_version <= 0
+            or any(
+                len(v) != response.dimension or not all(map(isfinite, v)) or not any(v)
+                for v in response.vectors
+            )
+        ):
+            raise ValueError("inconsistent embeddings")
+        return response
+
+    async def link(self, access: Access, doc: Document, *, replacing: UUID | None = None) -> UUID:
+        require_user(access, doc)
+        digest = await access.current_digest(doc, "index")
+        generation = uuid4()
+        async with self.db.transaction():
+            if replacing is not None:
+                old = await self.db.execute(
+                    f"UPDATE pdf_generation SET state='retired',parts=NULL "
+                    f"WHERE {MATCH} AND generation=%s AND state='active'",
+                    (*doc.key, replacing),
+                )
+                if old.rowcount != 1:
+                    raise PermissionError("stale replacement")
+            await self.db.execute(
+                "INSERT INTO pdf_generation (tenant,library,engine,item,generation,digest,state,profile) "
+                "VALUES (%s,%s,%s,%s,%s,%s,'building',%s)",
+                (*doc.key, generation, digest, self.profile),
+            )
+
+        async def check():
+            await self._require(access, doc, generation, digest, "building")
+
+        try:
+            parts = await self.parser(check, lambda: access.read(doc, "index"), digest)
+            if not parts:
+                raise ValueError("empty document")
+            for part in parts:
+                loc = part["location"]
+                if (
+                    not part["text"].strip()
+                    or loc["type"] != "pdf"
+                    or loc["source_hash"] != digest
+                    or type(loc["page"]) is not int
+                    or loc["page"] < 1
+                    or len(loc["bbox"]) != 4
+                    or not 0 <= loc["bbox"][0] < loc["bbox"][2] <= 1
+                    or not 0 <= loc["bbox"][1] < loc["bbox"][3] <= 1
+                ):
+                    raise ValueError("unbound PDF citation")
+            await check()
+            model = await self._vectors(doc, [p["text"] for p in parts], check)
+            await check()
+            await self.index.write(doc, generation, parts, model.vectors)
+            await check()
+            result = await self.db.execute(
+                "UPDATE pdf_generation SET state='active',model_version=%s,deployment=%s,parts=%s "
+                "WHERE generation=%s AND state='building'",
+                (model.profile_version, model.deployment_id, Jsonb(parts), generation),
+            )
+            if not result.rowcount:
+                raise PermissionError("superseded publication")
+        finally:
+            # Retired writers can still have pending index tasks. Keep their receipt until they return.
+            await self.db.execute(
+                "UPDATE pdf_generation SET writer_open=false, "
+                "state=CASE WHEN state='building' THEN 'retired' ELSE state END "
+                "WHERE generation=%s",
+                (generation,),
+            )
+        return generation
+
+    async def search(self, access: Access, doc: Document, query: str) -> list[Hit]:
+        require_user(access, doc)
+        await access.require_library(doc, "read")
+        row = await self._active(doc)
+        if not row:
+            return []
+        generation, digest, profile, version, deployment = row
+        try:
+            await self._require(access, doc, generation, digest, "active")
+        except PermissionError:
+            return []
+        if profile != self.profile:
+            raise ValueError("reindex after profile change")
+        model = await self._vectors(
+            doc, [query], lambda: self._require(access, doc, generation, digest, "active")
+        )
+        if (model.profile_version, model.deployment_id) != (version, deployment):
+            raise ValueError("reindex after model change")
+        await self._require(access, doc, generation, digest, "active")
+        ids = await self.index.search(doc, generation, query, model.vectors[0])
+        # Search only contributes ranked IDs. Source text and positions come from the active generation.
+        parts = await self._parts(access, doc, row)
+        allowed = {f"{generation.hex}_{i}": i for i in range(len(parts))}
+        hits = []
+        for candidate in ids:
+            if candidate not in allowed:
+                raise PermissionError("unexpected index candidate")
+            i = allowed[candidate]
+            part = parts[i]
+            loc = part["location"]
+            hits.append(Hit(Citation(doc, generation, i), part["text"], loc["page"], tuple(loc["bbox"])))
+        await self._require(access, doc, generation, digest, "active")
+        return hits
+
+    async def open(self, access: Access, citation: Citation):
+        doc = citation.document
+        require_user(access, doc)
+        await access.require_library(doc, "read")
+        row = await self._active(doc)
+        if not row or row.generation != citation.generation:
+            raise PermissionError("inactive citation")
+        parts = await self._parts(access, doc, row)
+        if type(citation.part) is not int or not 0 <= citation.part < len(parts):
+            raise PermissionError("unknown part")
+        data = await access.read(doc)
+        if sha256(data).hexdigest() != row.digest:
+            raise PermissionError("source changed")
+        await self._require(access, doc, row.generation, row.digest, "active")
+        return data, parts[citation.part]["location"]
+
+    async def unlink(self, access: Access, doc: Document, generation: UUID):
+        require_user(access, doc)
+        await access.require_unlink(doc)
+        await self.db.execute(
+            f"UPDATE pdf_generation SET state='retired',parts=NULL WHERE {MATCH} AND generation=%s",
+            (*doc.key, generation),
+        )
+
+    async def collect(self, doc: Document):
+        retired = await (
+            await self.db.execute(
+                "SELECT generation FROM pdf_generation "
+                f"WHERE {MATCH} AND state='retired' AND NOT writer_open",
+                doc.key,
+            )
+        ).fetchall()
+        for (generation,) in retired:
+            await self.index.remove(generation)
+            await self.db.execute(
+                "DELETE FROM pdf_generation WHERE generation=%s AND state='retired'", (generation,)
+            )
