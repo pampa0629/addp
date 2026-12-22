@@ -88,8 +88,11 @@ class Model3DLinuxImagesTest(unittest.TestCase):
             curl = root / 'curl'
             curl.write_text("""#!/bin/sh
 set -eu
+test "$1 $2 $3 $4 $5 $6" = '-sSL --proto =https --proto-redir =https --max-time'
+if test -s "$VCPKG_ROOT/calls"; then test "$7" = "$EXPECTED_TIMEOUT"; else test "$7" = 90; fi
 while [ "$1" != -o ]; do shift; done
 file=$2
+test "$4" = '%{http_code}:%header{retry-after}'
 url=$5
 echo "$url" >> "$VCPKG_ROOT/calls"
 case "$url" in
@@ -101,17 +104,27 @@ printf '%s' "$BODY" > "$file"
 printf '%s' "$status"
 """)
             curl.chmod(0o700)
+            sleep = root / 'sleep'
+            sleep.write_text('#!/bin/sh\necho "$1" >> "$VCPKG_ROOT/waits"\n')
+            sleep.chmod(0o700)
+            waits = root / 'waits'
             for first, second, body, calls, ok in [
                 ('200', '', 'pinned', 1, True), ('403', '200', 'pinned', 2, True),
                 ('404', '200', 'pinned', 2, True), ('403', '404', 'pinned', 2, False),
-                ('429', '', 'pinned', 1, False), ('200', '200', 'bad', 1, False),
+                ('429:', '200:', 'pinned', 2, True), ('429:12', '200:', 'pinned', 2, True),
+                ('429:90', '', 'pinned', 1, False), ('429:invalid', '', 'pinned', 1, False),
+                ('429:', '429:', 'pinned', 2, False), ('429:', '200:', 'bad', 2, False),
+                ('403', '429:', 'pinned', 2, False), ('500', '', 'pinned', 1, False),
+                ('200', '200', 'bad', 1, False),
                 ('404', '200', 'bad', 2, False),
             ]:
                 with self.subTest(first=first, second=second, body=body):
                     log.write_text('')
+                    waits.write_text('')
                     archive.unlink(missing_ok=True)
                     env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", VCPKG_ROOT=str(root),
-                               FIRST=first, SECOND=second, BODY=body)
+                               FIRST=first, SECOND=second, BODY=body,
+                               EXPECTED_TIMEOUT='78' if first == '429:12' else '90')
                     def run():
                         return subprocess.run(['sh', str(probe)], env=env, capture_output=True)
                     result = run()
@@ -123,6 +136,9 @@ printf '%s' "$status"
                         archive.write_bytes(b'corrupt')
                         self.assertNotEqual(run().returncode, 0)
                     self.assertEqual(len(log.read_text().splitlines()), calls)
+                    self.assertEqual(waits.read_text().splitlines(), ['12'] if first == '429:12' else [])
+                    if first.startswith('429'):
+                        self.assertIn(b'FreeType archive HTTP 429', result.stderr)
 
     def test_vcpkg_preserves_its_port_url_list_and_verified_download_cache(self):
         source = (ROOT / 'engines/model3d-workflow/docker/converter/Dockerfile').read_text()

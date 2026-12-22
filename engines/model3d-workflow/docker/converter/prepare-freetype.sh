@@ -15,15 +15,32 @@ fi
 
 tmp=$(mktemp "$file.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
+timeout=90
 fetch() {
-    curl -sSL --proto '=https' --proto-redir '=https' --max-time 90 -o "$tmp" -w '%{http_code}' "$1"
+    curl -sSL --proto '=https' --proto-redir '=https' --max-time "$timeout" -o "$tmp" -w '%{http_code}:%header{retry-after}' "$1"
 }
 base=https://gitlab.freedesktop.org
-status=$(fetch "$base/freetype/freetype/-/archive/VER-2-13-3/freetype-VER-2-13-3.tar.gz")
+response=$(fetch "$base/freetype/freetype/-/archive/VER-2-13-3/freetype-VER-2-13-3.tar.gz")
+status=${response%%:*}
+if [ "$status" = 429 ]; then
+    # Charge any requested wait to the second request. Never retry early.
+    wait_for=${response#*:}
+    case "$wait_for" in
+        '') ;;
+        [1-9]|[1-8][0-9])
+            echo "FreeType archive HTTP 429, waiting ${wait_for}s" >&2
+            sleep "$wait_for"
+            timeout=$((timeout - wait_for))
+            ;;
+        0) ;;
+        *) echo 'FreeType archive HTTP 429, Retry-After unsupported or outside budget' >&2; exit 1 ;;
+    esac
+fi
 case "$status" in
-    403|404)
+    403|404|429)
         echo "FreeType archive HTTP $status, checking the same tag via the project API" >&2
-        status=$(fetch "$base/api/v4/projects/freetype%2Ffreetype/repository/archive.tar.gz?sha=VER-2-13-3")
+        response=$(fetch "$base/api/v4/projects/freetype%2Ffreetype/repository/archive.tar.gz?sha=VER-2-13-3")
+        status=${response%%:*}
         ;;
 esac
 if [ "$status" != 200 ]; then
