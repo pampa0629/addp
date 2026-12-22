@@ -277,7 +277,7 @@ func (h *ExecutionHandler) ExecuteDevTask(c *gin.Context) {
 	)
 
 	if err != nil {
-		if writeExecutionAuthorizationError(c, err) {
+		if writeExecutionAuthorizationError(c, err) || writeSourceReferenceError(c, err) {
 			return
 		}
 		var parameterDefinitionsError *service.QueryParameterDefinitionsError
@@ -310,7 +310,7 @@ func (h *ExecutionHandler) ExecuteDevTask(c *gin.Context) {
 // @Param body body models.CreateExecutionSwaggerRequest true "执行请求 | Execution request"
 // @Success 200 {object} models.ExecutionStartedResponse "执行已启动 | Execution started"
 // @Success 202 {object} models.ApprovalRequiredResponse "需要在 Develop 完成审批 | Develop approval required"
-// @Failure 400 {object} WorkflowParametersErrorResponse "请求或公开参数无效；委托审批请求错误使用 ToolApprovalErrorResponse | Invalid request or public parameters; delegated approval request errors use ToolApprovalErrorResponse"
+// @Failure 400 {object} WorkflowParametersErrorResponse "请求或公开参数无效，联邦来源别名不匹配返回 source_reference_unavailable，委托审批请求错误使用 ToolApprovalErrorResponse | Invalid request or public parameters, unavailable federated SQL alias (source_reference_unavailable), or delegated approval error (ToolApprovalErrorResponse)"
 // @Failure 403 {object} models.ToolApprovalErrorResponse "审批身份无效 | Invalid approval identity"
 // @Failure 409 {object} models.ToolApprovalErrorResponse "审批状态冲突 | Approval state conflict"
 // @Failure 410 {object} models.ToolApprovalErrorResponse "审批已过期 | Approval expired"
@@ -408,7 +408,7 @@ func (h *ExecutionHandler) ExecuteContent(c *gin.Context) {
 		req.QueryConfirmationToken,
 	)
 	if err != nil {
-		if writeExecutionAuthorizationError(c, err) {
+		if writeExecutionAuthorizationError(c, err) || writeSourceReferenceError(c, err) {
 			return
 		}
 		if writeWorkflowParametersError(c, err) {
@@ -656,6 +656,7 @@ func writeExecutionAuthorizationError(c *gin.Context, err error) bool {
 // @Tags Execution
 // @Param execution_id path string true "执行ID（UUID）| Execution ID (UUID)"
 // @Success 200 {object} map[string]string "重试已启动 | Retry started"
+// @Failure 400 {object} models.ErrorResponse "联邦来源别名不匹配 | Unavailable federated SQL alias"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["develop.task.execute"]
 // @x-addp-conditional-permissions ["develop.data_read.execute","develop.data_write.execute","develop.data_ddl.execute","develop.data_external_effect.execute","develop.notebook.execute"]
@@ -685,7 +686,7 @@ func (h *ExecutionHandler) RetryExecution(c *gin.Context) {
 			releaseError(c, err)
 			return
 		}
-		if writeExecutionAuthorizationError(c, err) {
+		if writeExecutionAuthorizationError(c, err) || writeSourceReferenceError(c, err) {
 			return
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -853,6 +854,9 @@ func (h *ExecutionHandler) ProviderExecuteDevTask(c *gin.Context) {
 		taskType,
 	)
 	if err != nil {
+		if writeSourceReferenceError(c, err) {
+			return
+		}
 		var parameterError *service.ExecutionParametersError
 		if errors.As(err, &parameterError) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, developi18n.MsgExecutionParametersInvalid), "error_code": "invalid_execution_parameters"})
