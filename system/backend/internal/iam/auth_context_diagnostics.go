@@ -112,7 +112,10 @@ func (s *AuthContextService) logSlowAuthContextResolution(ctx context.Context, s
 		fields = append(fields, "request_id", id)
 	}
 	if available {
-		fields = append(fields, "pool_open", after.OpenConnections, "pool_in_use", after.InUse,
+		fields = append(fields, "pool_open_before", before.OpenConnections, "pool_idle_before", before.Idle,
+			"pool_max_idle_closed_delta", after.MaxIdleClosed-before.MaxIdleClosed,
+			"pool_max_idle_time_closed_delta", after.MaxIdleTimeClosed-before.MaxIdleTimeClosed,
+			"pool_open", after.OpenConnections, "pool_in_use", after.InUse,
 			"pool_idle", after.Idle, "pool_max_open", after.MaxOpenConnections,
 			"pool_wait_count_total", after.WaitCount,
 			"pool_wait_duration_total_ms", float64(after.WaitDuration)/float64(time.Millisecond),
