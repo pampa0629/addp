@@ -2059,7 +2059,9 @@ def main():
     case = os.environ.get('ADDP_ONLINE_FTP_CASE', 'full')
     if case == 'table-grants':
         report = verify_ftp_table_grants(client, tenant, engine, timeout)
-        (root_artifacts/'ftp-table-grants.json').write_text(json.dumps(report, ensure_ascii=False))
+        encoded = json.dumps(report, ensure_ascii=False)
+        (root_artifacts / 'ftp-table-grants.json').write_text(encoded)
+        print(encoded)
         return 0
     if case in {'node-glb', 'node-models'}:
         verify = verify_ftp_future_glb if case == 'node-glb' else verify_ftp_node_models
