@@ -4225,18 +4225,23 @@ def _classification_components(dataset, band, connectivity, labels, *, error):
     padding = 1 if connectivity == 8 else 0
     width = dataset.RasterXSize
     for row, (values, valid) in enumerate(_classification_rows(dataset, band, error=error)):
-        # False sentinels split invalid pixels as well as adjacent differing classes.
-        starts = np.flatnonzero(valid & np.r_[True, ~valid[:-1] | (values[1:] != values[:-1])])
-        ends = np.flatnonzero(valid & np.r_[~valid[1:] | (values[1:] != values[:-1]), True])
+        # Each run gets the next global ID in scan order, before any unions.
+        same = valid[:-1] & valid[1:] & (values[:-1] == values[1:])
+        starts, ends = valid.copy(), valid.copy()
+        starts[1:] &= ~same
+        ends[:-1] &= ~same
+        # Count starts directly into the mapped row. Gaps keep label zero.
+        line = np.asarray(labels[row])
+        np.cumsum(starts, dtype=np.int64, out=line)
+        line += len(parents) - 1
+        line[~valid] = 0
         current = []
-        labels[row] = 0
         position = 0
-        for start, end in zip(starts.tolist(), ends.tolist()):
+        for start, end in zip(np.flatnonzero(starts).tolist(), np.flatnonzero(ends).tolist()):
             value = int(values[start])
             identifier = len(parents)
             parents.append(identifier); sizes.append(end - start + 1)
             classes.append(value); anchors.append(row * width + start)
-            labels[row, start:end + 1] = identifier
             while position < len(previous) and previous[position][1] < start - padding:
                 position += 1
             other = position
@@ -4429,13 +4434,13 @@ def raster_region_group(input_raster, band, connectivity):
     try:
         with _classification_labels(dataset, band, connectivity, error=_region_group_error) as (labels, roots, _, _, anchors):
             numbers = _region_group_numbers(roots, anchors)
-            output = _numeric_output(dataset, 1)
+            output = _numeric_output(dataset, 1, tile_options=_band_copy_tile_options())
             output_path = Path(output.GetDescription())
             destination = output.GetRasterBand(1)
-            for row in range(dataset.RasterYSize):
+            for row in range(0, dataset.RasterYSize, 128):
                 for x in range(0, dataset.RasterXSize, 512):
-                    result = numbers[roots[np.asarray(labels[row, x:x+512])]]
-                    destination.WriteArray(result.reshape(1, -1), x, row)
+                    result = numbers[roots[np.asarray(labels[row:row + 128, x:x + 512])]]
+                    destination.WriteArray(result, x, row)
             destination = None
             output.FlushCache()
             output = None
