@@ -3,6 +3,7 @@ package engineaccess
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -92,6 +93,7 @@ func exerciseTransferWriteLease(t *testing.T, db *gorm.DB, s *Service, actor Act
 		t.Fatal(err)
 	}
 	u := receipt.UserOrigin
+	src := receipt.SourceReadSet.Paths[0]
 	path := receipt.Target
 	ns, table := path.Segments[1].Name, path.Segments[2].Name
 	if ns != "production" || !strings.HasPrefix(table, "new_") {
@@ -126,7 +128,9 @@ func exerciseTransferWriteLease(t *testing.T, db *gorm.DB, s *Service, actor Act
 		TenantID: int(actor.TenantID), ExecutionID: req.ExecutionID, Module: execution.ModuleTransfer, TaskType: execution.TaskTypeSync, Source: execution.ModuleTransfer, SourceTaskID: execution.NewSourceTaskIDFromUint(1),
 		Status: "running", TriggerType: "manual", ExecutionBoundary: "bounded", Attempt: 1, LeaseToken: &req.LeaseToken, LeaseExpiresAt: &until,
 		ActorPrincipalID: &u.PrincipalID, ActorTenantMembershipID: &u.TenantMembershipID, IssuedAuthorizationVersion: &u.AuthorizationVersion,
-		ExecutionConfig: models.JSONMap{"target": map[string]any{"representation": "native", "name": path.Segments[2].Name, "parent_locator": fmt.Sprintf("addp://engine/%d/path/%s?type=schema", path.EngineID, path.Segments[1].Name), "policy": map[string]any{"apply_mode": "append"}}, "load": map[string]any{"mode": "snapshot"}},
+		ExecutionConfig: models.JSONMap{
+			"source": map[string]any{"representation": "native", "locator": fmt.Sprintf("addp://engine/%d/path/%s/%s?type=table", src.EngineID, src.Segments[1].Name, src.Segments[2].Name)},
+			"target": map[string]any{"representation": "native", "name": path.Segments[2].Name, "parent_locator": fmt.Sprintf("addp://engine/%d/path/%s?type=schema", path.EngineID, path.Segments[1].Name), "policy": map[string]any{"apply_mode": "append"}}, "load": map[string]any{"mode": "snapshot"}},
 	}
 	if err := db.Create(&run).Error; err != nil {
 		t.Fatal(err)
@@ -211,6 +215,37 @@ func openRevocableInsert(t *testing.T, db *gorm.DB, s *Service, actor Actor, req
 		var n int
 		if err := db.Raw("SELECT count(*) FROM " + name).Row().Scan(&n); err != nil || n != 0 {
 			t.Fatal("revoked write committed", n, err)
+		}
+	}
+}
+
+func TestTransferStandaloneActorRevalidation(t *testing.T) {
+	var cfg transferTableConfig
+	cfg.Source.Representation = "native"
+	ordinary := transferExecution{Source: execution.ModuleTransfer, TriggerType: execution.TriggerTypeManual}
+	if !ordinary.revalidatesActor(cfg) {
+		t.Fatal("manual transfer must recheck current grants")
+	}
+	ordinary.TriggerType = execution.TriggerTypeScheduled
+	if !ordinary.revalidatesActor(cfg) {
+		t.Fatal("scheduled transfer must recheck current grants")
+	}
+	id, until := int64(42), time.Now().Add(time.Hour)
+	for name, mutate := range map[string]func(*transferExecution, *transferTableConfig){
+		"parent":                  func(r *transferExecution, _ *transferTableConfig) { r.ParentExecutionID = uuid.NewString() },
+		"orchestration":           func(r *transferExecution, _ *transferTableConfig) { r.Source = execution.ModuleOrchestrator },
+		"event":                   func(r *transferExecution, _ *transferTableConfig) { r.TriggerType = execution.TriggerTypeEvent },
+		"execution authorization": func(r *transferExecution, _ *transferTableConfig) { r.ExecutionAuthorizationID = &id },
+		"authorization deadline":  func(r *transferExecution, _ *transferTableConfig) { r.AuthorizationExpiresAt = &until },
+		"protected": func(_ *transferExecution, c *transferTableConfig) {
+			c.Source.Protection = []json.RawMessage{json.RawMessage("{}")}
+		},
+		"encoded": func(_ *transferExecution, c *transferTableConfig) { c.Source.Representation = "encoded" },
+	} {
+		run, plan := ordinary, cfg
+		mutate(&run, &plan)
+		if run.revalidatesActor(plan) {
+			t.Errorf("%s must remain version-bound", name)
 		}
 	}
 }

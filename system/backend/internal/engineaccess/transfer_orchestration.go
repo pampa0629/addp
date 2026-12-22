@@ -16,7 +16,7 @@ import (
 	"github.com/google/uuid"
 )
 
-type transferAppendConfig struct {
+type transferTableConfig struct {
 	Source struct {
 		Locator, Representation string
 		Query                   *struct{ Inputs []struct{ Locator string } }
@@ -26,10 +26,17 @@ type transferAppendConfig struct {
 		Parent               string `json:"parent_locator"`
 		Name, Representation string
 		Override             string `json:"override_policy"`
+		Policy               struct {
+			Mode string `json:"apply_mode"`
+		}
+	}
+	Load struct {
+		Mode   string
+		Change *struct{ Type string } `json:"change_detection"`
 	}
 }
 
-func (cfg transferAppendConfig) applicable() bool {
+func (cfg transferTableConfig) applicable() bool {
 	return cfg.Target.Override == "existing_table_append" && cfg.Target.Representation == "native" && cfg.Source.Representation == "native" && len(cfg.Source.Protection) == 0
 }
 
@@ -64,7 +71,7 @@ func (s *Service) TransferTableCheck(actor Actor) iam.TransferTableCheck {
 		if err != nil {
 			return false, mapError(err)
 		}
-		var cfg transferAppendConfig
+		var cfg transferTableConfig
 		if json.Unmarshal([]byte(run.ExecutionConfig), &cfg) != nil {
 			return false, commonapi.ErrForbidden
 		}
@@ -110,19 +117,19 @@ func (s *Service) TransferTableCheck(actor Actor) iam.TransferTableCheck {
 	}
 }
 
-// Resolve owner facts outside the IAM transaction. Both the initial decision
-// and every renewal use the same frozen source set with current read Grants.
-func (s *Service) transferAppendRead(ctx context.Context, tenant int64, user userProvenance, run transferExecution) (*sourceReadRequest, error) {
-	if run.Source != execution.ModuleOrchestrator {
-		return nil, nil
-	}
-	var cfg transferAppendConfig
-	if json.Unmarshal([]byte(run.ExecutionConfig), &cfg) != nil {
-		return nil, commonapi.ErrForbidden
-	}
-	if !cfg.applicable() {
-		return nil, nil
-	}
+// Only a standalone table run whose complete read and write scopes are
+// rechecked can continue across a principal-wide version change. A parent
+// execution or execution authorization remains pinned to its issued version.
+func (run transferExecution) revalidatesActor(cfg transferTableConfig) bool {
+	return run.Source == execution.ModuleTransfer && run.ParentExecutionID == "" &&
+		(run.TriggerType == execution.TriggerTypeManual || run.TriggerType == execution.TriggerTypeScheduled) &&
+		run.ExecutionAuthorizationID == nil && run.AuthorizationExpiresAt == nil &&
+		cfg.Source.Representation == "native" && len(cfg.Source.Protection) == 0
+}
+
+// Resolve owner facts outside the IAM transaction, using the frozen source
+// set for both the initial decision and every renewal.
+func (s *Service) transferTableRead(ctx context.Context, tenant int64, user userProvenance, cfg transferTableConfig) (*sourceReadRequest, error) {
 	src, err := resourcetree.ParseURI(cfg.Source.Locator)
 	if err != nil || src.EngineID == 0 {
 		return nil, commonapi.ErrForbidden
