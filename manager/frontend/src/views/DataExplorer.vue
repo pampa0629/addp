@@ -83,7 +83,7 @@
           :selected-child-name="store.selectedChildName"
           :selected-ref-path="store.selectedRefPath"
           :selected-nested-child-path="store.selectedNestedChildPath"
-          :loading="store.previewLoading || store.childPreviewLoading"
+          :loading="itemPreviewPending"
           @page-change="handlePageChange"
           @child-change="handleChildChange"
           @tab-change="handleTabChange"
@@ -203,6 +203,13 @@ const selectedPreviewNode = computed(() => {
     label: store.selectedNode.label
   }
 })
+
+// 定位或切换路由时，选中项会先于 loadPreview 生效。等预览返回 item_meta 后再判断是否需要补查。
+const itemPreviewPending = computed(() =>
+  store.previewLoading || store.childPreviewLoading ||
+  (activeTab.value === 'preview' && !store.previewData && !store.previewError &&
+    !!parseLocatorSafe(store.selectedLocator)?.itemId)
+)
 
 const selectedEngine = computed(() => {
   if (!store.selectedLocator) return null
