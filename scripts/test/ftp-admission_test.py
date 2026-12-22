@@ -21,6 +21,21 @@ import seed
 
 
 class FTPAdmissionTests(unittest.TestCase):
+    def test_table_inventory_is_separate_from_physical_name_probes(self):
+        for case in ('table-grants', 'full', 'node-glb', 'node-models'):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory, \
+                 patch.dict(os.environ, ADDP_ONLINE_FTP_CASE=case):
+                root = Path(directory)
+                data = root / 'data'
+                admission.seed_files(root, data)
+                self.assertEqual({p.suffix for p in (data / 'examples').iterdir()}, {'.csv', '.json', '.parquet'})
+                if case == 'table-grants':
+                    self.assertEqual(list(data.iterdir()), [data / 'examples'])
+                    self.assertFalse((root / 'ftp-model-samples.json').exists())
+                else:
+                    self.assertTrue((root / 'ftp-model-samples.json').is_file())
+                    self.assertEqual((data / 'models/ whitespace / TEST.PNG ').read_bytes(), b' TEST.PNG ')
+
     def test_private_configuration_preserves_identity_and_certificate(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / 'ftp/config'

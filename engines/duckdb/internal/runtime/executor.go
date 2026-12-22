@@ -178,7 +178,7 @@ func (e *Executor) ReadIcebergPage(ctx context.Context, tenant uint, owner strin
 	}
 	ctx, cancel := context.WithTimeout(ctx, e.defaultTimeout)
 	defer cancel()
-	lease, err := e.system.RedeemIcebergRead(ctx, tenant, commonclient.IcebergReadRedemption{MaxFilterGroups: commonclient.IcebergMaxFilterGroups, IcebergReadReference: request.IcebergReadReference, OwnerClientID: owner})
+	lease, err := e.system.RedeemIcebergRead(ctx, tenant, commonclient.IcebergReadRedemption{SupportsAggregation: true, MaxFilterGroups: commonclient.IcebergMaxFilterGroups, IcebergReadReference: request.IcebergReadReference, OwnerClientID: owner})
 	if err != nil {
 		return nil, err
 	}

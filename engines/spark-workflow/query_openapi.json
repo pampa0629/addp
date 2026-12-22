@@ -357,7 +357,7 @@
         },
         "responses": {
           "200": {
-            "description": "Only authorized fields in lease order, including native field identities on empty pages | 仅返回租约顺序内的获准字段，空页也保留原生字段身份",
+            "description": "明细页保留原生字段身份。聚合只接受 offset 0 和 limit 1，返回单行派生字段和统计回执，has_more 为 false。 | Detail pages preserve native identities. Aggregates require offset 0 and limit 1 and return one derived row with measure receipts and has_more false.",
             "content": {
               "application/json": {
                 "schema": {
@@ -390,6 +390,48 @@
                     },
                     "has_more": {
                       "type": "boolean"
+                    },
+                    "applied_groups": {
+                      "description": "按源字段首次出现顺序回报过滤组 | Applied filter groups in first-reference order",
+                      "type": "array",
+                      "minItems": 1,
+                      "items": {
+                        "type": "object",
+                        "required": ["field_id", "ops"],
+                        "additionalProperties": false,
+                        "properties": {
+                          "field_id": {"type": "integer", "minimum": 1},
+                          "ops": {"type": "array", "minItems": 1, "maxItems": 2, "items": {"type": "string", "enum": ["eq", "ne", "lt", "le", "gt", "ge", "is_null", "not_null"]}}
+                        }
+                      }
+                    },
+                    "applied_measures": {
+                      "description": "仅聚合返回，按输出顺序，行计数无参数 | Aggregates only, in output order. Row counts have no argument.",
+                      "type": "array",
+                      "minItems": 1,
+                      "items": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["op", "alias"],
+                            "properties": {
+                              "op": {"type": "string", "enum": ["count_rows"]},
+                              "alias": {"type": "string", "minLength": 1}
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["op", "alias", "field_id"],
+                            "properties": {
+                              "op": {"type": "string", "enum": ["count_value", "min", "max"]},
+                              "alias": {"type": "string", "minLength": 1},
+                              "field_id": {"type": "integer", "minimum": 1}
+                            }
+                          }
+                        ]
+                      }
                     },
                     "query": {
                       "$ref": "#/components/schemas/QueryResult"

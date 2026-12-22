@@ -81,21 +81,20 @@ func (s *FederatedQueryService) executePreparedFederation(
 		if err != nil {
 			return nil, err
 		}
-		source, selection, filter, err := currentIcebergSelection(ctx, tenantID, s.systemClient, s.catalog, native.table)
+		intent, err := currentIcebergSelection(ctx, tenantID, s.systemClient, s.catalog, native.table)
 		if err != nil {
 			return nil, err
 		}
 		native.read = func(ctx context.Context, version *plugin.IcebergReadVersion, offset, size int) (*client.IcebergPage, error) {
 			system := s.systemClient.WithTenantID(tenantID)
-			ref, err := system.IssueIcebergRead(ctx, tenantID, client.IcebergReadIntent{
-				ExecutionID: req.ExecutionID, RuntimeEngineID: actor.ID, EngineVersion: native.table.EngineVersion,
-				Target: native.table.Target, TableUUID: native.table.TableUUID, Version: version, Develop: &proof,
-				Filter: filter, SourceFields: source, FieldSelection: selection, ExplicitProjection: native.table.ExplicitProjection, Protection: client.IcebergProtection{ItemFingerprint: target.ResourceIdentity, State: client.IcebergUnmanaged},
-			})
+			request := *intent
+			request.ExecutionID, request.RuntimeEngineID, request.Version, request.Develop = req.ExecutionID, actor.ID, version, &proof
+			request.Protection = client.IcebergProtection{ItemFingerprint: target.ResourceIdentity, State: client.IcebergUnmanaged}
+			ref, err := system.IssueIcebergRead(ctx, tenantID, request)
 			if err != nil {
 				return nil, err
 			}
-			return system.FetchIcebergPage(ctx, tenantID, actor, client.IcebergPageRequest{IcebergReadReference: *ref, Offset: offset, Limit: size})
+			return system.FetchIcebergPage(ctx, tenantID, actor, client.IcebergPageRequest{ExpectAggregate: request.Aggregate != nil, IcebergReadReference: *ref, Offset: offset, Limit: size})
 		}
 	}
 	executeCtx, cancel := context.WithDeadline(ctx, decision.ExpiresAt)
@@ -107,8 +106,8 @@ func (s *FederatedQueryService) executePreparedFederation(
 	if err != nil {
 		return nil, err
 	}
-	if native, ok := prepared.(*icebergQuery); ok && native.table.Filter != nil {
-		if _, _, _, err := currentIcebergSelection(ctx, tenantID, s.systemClient, s.catalog, native.table); err != nil {
+	if native, ok := prepared.(*icebergQuery); ok && (native.table.Filter != nil || native.table.Aggregate != nil) {
+		if _, err := currentIcebergSelection(ctx, tenantID, s.systemClient, s.catalog, native.table); err != nil {
 			return nil, err
 		}
 	}

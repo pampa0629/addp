@@ -52,6 +52,12 @@ func TestIntegrationProviderCatalogFactsAndContent(t *testing.T) {
 			if err != nil || len(roots) != 3 {
 				t.Fatal("account root directories differ", err)
 			}
+			// MLST 550 alone cannot distinguish a missing marker from denied access.
+			for _, marker := range []string{plugin.DeltaLogDirectory, plugin.HudiMetadataDirectory} {
+				if present, err := p.HasDirectoryMarker(t.Context(), info, plugin.FileDirectoryPath(99, marker)); err == nil || present {
+					t.Fatalf("expected indeterminate marker %s, got present=%v err=%v", marker, present, err)
+				}
+			}
 			var examples plugin.EngineCatalogPath
 			for _, entry := range roots {
 				if entry.Role != plugin.EngineCatalogRoleBranch || entry.Storage.Path != entry.Name {
