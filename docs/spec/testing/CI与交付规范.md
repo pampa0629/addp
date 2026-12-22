@@ -177,6 +177,8 @@ PR 或主线推送仅修改 GeoPython 栅格信息、裁剪、镶嵌、对齐、
 
 PR 或主线推送仅修改已有的 `engines/geopython-workflow/test_online_raster_fixture.py` 时，Platform 保留预检与 Online 登记，GDAL 运行该文件及导入其夹具的 `test_raster_image_export.py`。Execution 按 Make 依赖运行实际读取者，无法确认时执行完整入口。前端无直接引用时免登记。GeoPython 根目录测试仅在确认 Dockerfile 未复制时排除镜像构建，累计范围内的运行时代码仍须构建。混合改动、增删、无有效基线、定时及手工触发保留原有平台与 GDAL 验证范围。
 
+**栅格分类算法**　PR 或主线推送仅修改栅格小斑块筛除、连通斑块编号和边界清理的算法体、登记的分类辅助函数及配套用例时，Platform 在预检后用一次 Make 验证工作流、连通编号、普通与保护及面积筛除、单轮与双轮边界清理。保留完整 GDAL 回归。函数签名、注册、共享夹具或其他文件变化不适用此专项。
+
 ### 按作业输入选路
 
 Job 输出一行 `ADDP_CI_GATE_RESULT ` JSON，记录 workflow、事件、workflow SHA、run、attempt、Job、gate。`selected` 为选择，`job_status` 为摘要当时状态，`gate_outcome` 为实际门禁，`failure_stage` 为已识别阶段。Platform consistency 与通用前端矩阵接入步骤及失败阶段，未知值为 JSON `null`。最终状态、步骤时间与无摘要取消查 Actions API；T4 产品 SHA 查场景报告。
