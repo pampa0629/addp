@@ -89,7 +89,7 @@ func (s *ScanExecutionService) FailExpiredBoundedExecutions(ctx context.Context,
 					"message": "meta scan execution lease expired; inspect partial metadata before retrying",
 				},
 			}
-			if err := commonExecution.FailExpired(ctx, tx, lease, fields); err != nil {
+			if err := commonExecution.FailExpiredWithEvent(ctx, tx, lease, fields); err != nil {
 				return err
 			}
 			if err := updateScanTaskSummary(tx, &item, commonExecution.ExecutionStatusFailed, now); err != nil {
