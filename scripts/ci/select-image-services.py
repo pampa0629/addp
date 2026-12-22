@@ -569,25 +569,42 @@ def parse_args() -> argparse.Namespace:
 
 
 def platform_pr_coverage(repository: Path, environment: dict[str, str], services: list[str],
-                         image_base: str | None, *, deferred: bool) -> dict[str, str]:
+                         image_base: str | None, *, deferred: bool, active: list[tuple[str, dict]]) -> dict[str, str]:
     """Verify the current merge first. Only images can use the preceding PR plans."""
-    if (environment.get("ADDP_CI_EVENT") != "push" or environment.get("GITHUB_REF") != "refs/heads/main"
+    if (environment.get("ADDP_CI_EVENT") not in ("push", "schedule") or environment.get("GITHUB_REF") != "refs/heads/main"
             or not environment.get("GH_TOKEN") or not environment.get("GITHUB_ENV")
             or environment.get("ADDP_CI_REPORT_IMAGE_PLAN") != "true"):
         return {}
     head = environment["ADDP_CI_HEAD"]
+    scheduled = environment["ADDP_CI_EVENT"] == "schedule"
     coverage = {}
     try:
-        event = json.loads(Path(environment["GITHUB_EVENT_PATH"]).read_text())
-        if (event["ref"] != environment["GITHUB_REF"] or event["after"] != head
-                or event["forced"] is not False or not re.fullmatch("[a-f0-9]{40}", event["before"])):
-            return {}
+        if scheduled:
+            # Only pair a running partial push with its own merge PR. No lookback
+            # through earlier merges, unrelated jobs or already deferred plans.
+            candidates = [job for sha, job in active if sha == head
+                          and successful_image_plan(job["steps"]).startswith("partial ")]
+            if (not services or not image_base or deferred or len(candidates) != 1
+                    or environment.get("GITHUB_EVENT_NAME") != "schedule"
+                    or environment.get("GITHUB_JOB") != "platform-build-scope"
+                    or environment.get("GITHUB_SHA") != head or not re.fullmatch("[0-9a-f]{40}", head)):
+                return {}
+            parents = subprocess.check_output(
+                ["git", "show", "-s", "--format=%P", head], cwd=repository, text=True,
+            ).split()
+            if len(parents) != 2:
+                return {}
+            before = parents[0]
+        else:
+            event = json.loads(Path(environment["GITHUB_EVENT_PATH"]).read_text())
+            if (event["ref"] != environment["GITHUB_REF"] or event["after"] != head
+                    or event["forced"] is not False or not re.fullmatch("[a-f0-9]{40}", event["before"])):
+                return {}
+            before = event["before"]
         selector = runpy.run_path(str(Path(__file__).with_name("select-module-gate.py")))
         workflow = selector["workflow_snapshots"](repository, head, head, PLATFORM_WORKFLOW)[0]
         if not workflow:
             return {}
-        before = event["before"]
-
         image_selector = "scripts/ci/select-image-services.py"
         module_selector = "scripts/ci/select-module-gate.py"
 
@@ -755,7 +772,31 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
         # The conditional Jupyter step belongs to the actual plan. Check it
         # against that plan below, including when it ran only on the prior PR.
         gates = platform_pr_gates(workflow, current or services)
-        evidence = dict(environment, ADDP_CI_BEFORE=event["before"], ADDP_CI_GH_TOKEN=environment["GH_TOKEN"])
+        evidence = dict(environment, ADDP_CI_BEFORE=before, ADDP_CI_GH_TOKEN=environment["GH_TOKEN"])
+        if scheduled:
+            if not current or not set(current) < set(services):
+                return {}
+            pending = [service for service in services if service not in current]
+            running = candidates[0]
+            if (successful_image_plan(running["steps"]) != image_plan(pending, complete=False)
+                    or running["head_sha"] != head or running["labels"] != ["ubuntu-24.04"]
+                    or running["runner_id"] <= 0 or not environment.get("GITHUB_RUN_ID")
+                    or not environment.get("GITHUB_REPOSITORY")
+                    or not selector["release_schedule_base"](repository, environment, "platform-ci.yml")):
+                return {}
+            repo = environment["GITHUB_REPOSITORY"]
+            runs = workflow_data(f"repos/{repo}/actions/workflows/platform-ci.yml/runs"
+                                 f"?branch=main&event=push&head_sha={head}&per_page=1")["workflow_runs"]
+            if len(runs) != 1:
+                return {}
+            push = runs[0]
+            if (push["event"] != "push" or push["head_branch"] != "main" or push["head_sha"] != head
+                    or push["head_repository"]["full_name"] != repo or push["path"] != PLATFORM_WORKFLOW
+                    or push["status"] != "in_progress" or push["id"] != running["run_id"]
+                    or push["run_attempt"] != running["run_attempt"]):
+                return {}
+            evidence["ADDP_CI_EVENT"] = push["event"]
+            gates = {title: spec for title, spec in gates.items() if spec[0] == "product-build"}
 
         def verified(inputs, targets):
             for job, record, logs, url in selector["same_tree_pr_jobs"](repository, inputs, "platform-ci.yml", targets):
@@ -769,6 +810,8 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
         for name, steps, logs, url in verified(evidence, gates):
             if name == "product-build":
                 product = steps, logs, url
+            if scheduled:
+                continue
             if name == "platform-consistency" and (
                     re.findall(r"(?m)^\S+Z   BASE_REF: ([^\r\n]*)\r?$", logs) != [before]
                     or re.findall(r"(?m)^\S+Z   ADDP_PLATFORM_REVIEW_BASE: ([^\r\n]*)\r?$", logs) != [before]):
@@ -781,6 +824,8 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
                     coverage[key] = url
         if deferred or "images" in coverage:
             return coverage
+        if scheduled and not product:
+            return {}
 
         # Two lookups at most: two complete plans, or one complete plan
         # behind a verified evidence-only edit and a neutral merge.
@@ -816,6 +861,10 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
             # A complete current PR plan stands on its own, even when the
             # cumulative baseline predates the previous PR. Keep the rest due.
             if not lookup and urls and set(current) < set(services):
+                if scheduled:
+                    # Never export the pending build as successful PR evidence.
+                    return {"image_delta": url, "image_services": ",".join(current),
+                            "deferred_job": str(int(running["id"]))}
                 coverage["image_delta"] = url
                 coverage["image_services"] = ",".join(current)
             current = []
@@ -1149,7 +1198,8 @@ def main() -> int:
         # This step runs before Go, Python and Runtime selection. Only publish verified
         # job URLs. A skipped build never advances the cumulative main baseline.
         coverage = platform_pr_coverage(
-            repository, os.environ, remaining if image_base else [], image_base, deferred=remaining != services,
+            repository, os.environ, remaining if image_base else [], image_base,
+            deferred=remaining != services, active=active,
         )
         if source := coverage.pop("platform_consistency", None):
             with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
@@ -1168,6 +1218,9 @@ def main() -> int:
             covered = set(verified.split(","))
             remaining = [name for name in remaining if name not in covered]
             scope = f"Product images ({verified})"
+            if job := coverage.pop("deferred_job", None):
+                print(f"Product images deferred to running partial job {job}: {','.join(remaining)}", file=sys.stderr)
+                remaining = []
         if source:
             print(f"{scope}: reused successful same-tree PR job {source}", file=sys.stderr)
             if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
