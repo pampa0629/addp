@@ -390,7 +390,7 @@ func (f *sourceReadCheckFixture) ServiceMembers(_ context.Context, tenant int64,
 
 func TestServiceMapReadRequiresQualifiedTenantService(t *testing.T) {
 	const routes = "/api/v1/system/engine-access/read-checks/"
-	for _, action := range []string{"render", "check", "search"} {
+	for _, action := range []string{"render", "check", "search", "service-source", "service-source-publication"} {
 		for _, scenario := range []string{"allowed", "human", "other-client", "no-permission", "source-denied"} {
 			t.Run(action+"/"+scenario, func(t *testing.T) {
 				current := sourceReadCheckAuth()
@@ -414,6 +414,12 @@ func TestServiceMapReadRequiresQualifiedTenantService(t *testing.T) {
 				method := "GET"
 				if action == "search" {
 					method, route, body, expected = "POST", routes+"service-members", `{"search":"Map"}`, http.StatusOK
+				}
+				if action == "service-source" || action == "service-source-publication" {
+					method, route, expected, body = "POST", routes+action, http.StatusOK, `{"service_id":53}`
+					if action == "service-source-publication" {
+						body = `{"source":{"service_id":53},"user_credential":"fixture"}`
+					}
 				}
 				if action == "render" {
 					method = "POST"
@@ -506,4 +512,19 @@ func TestIAMConsumerAdministrationRejectsServiceGrants(t *testing.T) {
 func (f *sourceReadCheckFixture) CheckTransferTableWrite(ctx context.Context, actor engineaccess.Actor, request client.TransferTableWriteRequest) (*client.TransferWriteDecision, error) {
 	f.calls++
 	return &client.TransferWriteDecision{}, f.err
+}
+
+func (f *sourceReadCheckFixture) CheckServiceSource(_ context.Context, tenant int64, src client.ServiceSource) (*engineaccess.SourceReadCheck, error) {
+	if tenant <= 0 || src.ServiceID != 53 {
+		return nil, commonapi.ErrBadRequest
+	}
+	f.calls++
+	return &engineaccess.SourceReadCheck{ObservedAt: time.Now()}, f.err
+}
+
+func (f *sourceReadCheckFixture) IssueServiceSource(ctx context.Context, tenant int64, req client.ServiceSourcePublication) (*engineaccess.SourceReadCheck, error) {
+	if req.UserCredential != "fixture" {
+		return nil, commonapi.ErrBadRequest
+	}
+	return f.CheckServiceSource(ctx, tenant, req.Source)
 }

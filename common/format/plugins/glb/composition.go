@@ -25,10 +25,12 @@ const (
 	glbBINChunkType      = 0x004E4942
 )
 
-// This material extension only references resources already declared by the
-// core glTF document. URI fields remain rejected by readCompositionJSON.
+// These material extensions reference only core glTF textures. URI fields
+// remain rejected everywhere by readCompositionJSON.
 var supportedCompositionExtensions = map[string]struct{}{
-	"KHR_materials_clearcoat": {},
+	"KHR_materials_clearcoat":    {},
+	"KHR_materials_transmission": {},
+	"KHR_materials_volume":       {},
 }
 
 var _ format.Model3DCompositionProvider = (*Plugin)(nil)
@@ -217,25 +219,31 @@ func validateCompositionResources(doc map[string]any, binLength int64) (int64, e
 	if minimum, exists := asset["minVersion"]; exists && minimum != "2.0" {
 		return 0, fmt.Errorf("unsupported GLB composition minimum asset version")
 	}
+	var used map[string]bool
 	for _, name := range []string{"extensionsUsed", "extensionsRequired"} {
 		if declarations, exists := doc[name]; exists {
 			array, ok := declarations.([]any)
 			if !ok {
 				return 0, fmt.Errorf("invalid GLB composition %s", name)
 			}
+			seen := make(map[string]bool)
 			for _, declaration := range array {
 				extension, ok := declaration.(string)
-				if !ok {
+				if !ok || seen[extension] {
 					return 0, fmt.Errorf("invalid GLB composition %s declaration", name)
 				}
 				if _, supported := supportedCompositionExtensions[extension]; !supported {
 					return 0, fmt.Errorf("unsupported GLB composition extension %q", extension)
 				}
+				if name == "extensionsRequired" && !used[extension] {
+					return 0, fmt.Errorf("undeclared required GLB extension %q", extension)
+				}
+				seen[extension] = true
+			}
+			if name == "extensionsUsed" {
+				used = seen
 			}
 		}
-	}
-	if err := validateCompositionExtensions(doc); err != nil {
-		return 0, err
 	}
 	buffers, err := compositionEntries(doc, "buffers")
 	if err != nil {
@@ -247,6 +255,13 @@ func validateCompositionResources(doc map[string]any, binLength int64) (int64, e
 	}
 	images, err := compositionEntries(doc, "images")
 	if err != nil {
+		return 0, err
+	}
+	textures, err := compositionEntries(doc, "textures")
+	if err != nil {
+		return 0, err
+	}
+	if err := validateCompositionExtensions(doc, used, textures, len(images)); err != nil {
 		return 0, err
 	}
 	if binLength == 0 {
@@ -291,36 +306,124 @@ func validateCompositionResources(doc map[string]any, binLength int64) (int64, e
 	return length, nil
 }
 
-func validateCompositionExtensions(value any) error {
-	switch current := value.(type) {
-	case map[string]any:
-		for name, child := range current {
-			if name == "extensions" {
-				declarations, ok := child.(map[string]any)
-				if !ok {
-					return fmt.Errorf("invalid GLB composition extensions")
+// Only root materials may carry the supported extensions. Still walk extras
+// and nested objects so an unsupported extension cannot hide in a payload.
+func validateCompositionExtensions(doc map[string]any, used map[string]bool, textures []map[string]any, images int) error {
+	type location int
+	const (
+		nested location = iota
+		root
+		material
+	)
+	var visit func(any, location) error
+	visit = func(value any, at location) error {
+		switch current := value.(type) {
+		case map[string]any:
+			for name, child := range current {
+				if at == root && name == "materials" {
+					materials, err := compositionEntries(doc, "materials")
+					if err != nil {
+						return err
+					}
+					for _, m := range materials {
+						if err := visit(m, material); err != nil {
+							return err
+						}
+					}
+					continue
 				}
-				for extension, payload := range declarations {
-					if _, supported := supportedCompositionExtensions[extension]; !supported {
-						return fmt.Errorf("unsupported GLB composition extension %q", extension)
+				if name == "extensions" {
+					declarations, ok := child.(map[string]any)
+					if !ok {
+						return fmt.Errorf("invalid GLB composition extensions")
 					}
-					if _, ok := payload.(map[string]any); !ok {
-						return fmt.Errorf("invalid GLB composition extension %q payload", extension)
+					for extension, raw := range declarations {
+						payload, ok := raw.(map[string]any)
+						if at != material || !used[extension] || !ok {
+							return fmt.Errorf("invalid GLB material extension %q", extension)
+						}
+						if err := validateMaterialPayload(extension, payload, textures, images); err != nil {
+							return err
+						}
 					}
+				}
+				if err := visit(child, nested); err != nil {
+					return err
 				}
 			}
-			if err := validateCompositionExtensions(child); err != nil {
-				return err
+		case []any:
+			for _, child := range current {
+				if err := visit(child, nested); err != nil {
+					return err
+				}
 			}
 		}
-	case []any:
-		for _, child := range current {
-			if err := validateCompositionExtensions(child); err != nil {
-				return err
+		return nil
+	}
+	return visit(doc, root)
+}
+
+func validateMaterialPayload(extension string, payload map[string]any, textures []map[string]any, images int) error {
+	for name, value := range payload {
+		if name == "extras" || name == "extensions" {
+			continue
+		}
+		valid := false
+		switch extension {
+		case "KHR_materials_transmission":
+			switch name {
+			case "transmissionFactor":
+				valid = materialUnit(value)
+			case "transmissionTexture":
+				valid = embeddedTexture(value, textures, images)
 			}
+		case "KHR_materials_volume":
+			switch name {
+			case "thicknessTexture":
+				valid = embeddedTexture(value, textures, images)
+			case "thicknessFactor", "attenuationDistance":
+				n, ok := value.(json.Number)
+				v, err := n.Float64()
+				valid = ok && err == nil && (v > 0 || v == 0 && name == "thicknessFactor")
+			case "attenuationColor":
+				rgb, ok := value.([]any)
+				valid = ok && len(rgb) == 3 && materialUnit(rgb[0]) && materialUnit(rgb[1]) && materialUnit(rgb[2])
+			}
+		case "KHR_materials_clearcoat":
+			switch name {
+			case "clearcoatFactor", "clearcoatRoughnessFactor":
+				valid = materialUnit(value)
+			case "clearcoatTexture", "clearcoatRoughnessTexture", "clearcoatNormalTexture":
+				valid = embeddedTexture(value, textures, images)
+			}
+		}
+		if !valid {
+			return fmt.Errorf("invalid GLB %s field %q", extension, name)
 		}
 	}
 	return nil
+}
+
+func materialUnit(value any) bool {
+	n, ok := value.(json.Number)
+	v, err := n.Float64()
+	return ok && err == nil && v >= 0 && v <= 1
+}
+
+// All images and their bufferViews are checked against the BIN below.
+func embeddedTexture(value any, textures []map[string]any, images int) bool {
+	info, ok := value.(map[string]any)
+	index, valid := compositionInteger(info["index"])
+	if !ok || !valid || index >= int64(len(textures)) {
+		return false
+	}
+	if coord, exists := info["texCoord"]; exists {
+		if _, ok := compositionInteger(coord); !ok {
+			return false
+		}
+	}
+	source, valid := compositionInteger(textures[index]["source"])
+	return valid && source < int64(images)
 }
 
 func compositionEntries(doc map[string]any, name string) ([]map[string]any, error) {

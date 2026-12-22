@@ -5135,6 +5135,40 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                 test.write_text(code)
                 self.assertIn(missing, CHECK.execution_runner_ci_inputs(self.repository))
 
+    def test_execution_trace_does_not_read_manager_table_registration(self):
+        tables = {f"scripts/test/manager-{kind}-online_test.py"
+                  for kind in ("orc", "avro", "feather", "delimited")}
+        inputs = CHECK.execution_runner_ci_inputs(self.source)
+        self.assertFalse(tables & inputs, tables & inputs)
+        self.assertTrue({CHECK.ONLINE_REGISTRATION, "scripts/ci/check-execution-trace-local-registration_test.py",
+                         "scripts/test/manager-tiff-metadata-grant-online_test.py",
+                         "scripts/test/execution-navigation-local_test.mjs"} <= inputs)
+        registration = self.repository / CHECK.ONLINE_REGISTRATION
+        registration.parent.mkdir(parents=True)
+        registration.write_text(SCRIPT.read_text())
+        trace = "scripts/ci/check-execution-trace-local-registration_test.py"
+        reader = self.repository / trace
+        shutil.copy2(self.source / trace, reader)
+        make = self.repository / "Makefile"
+        make.write_text(f"test-execution-online-ci-runner:\n\t@python3 {trace}\n")
+        (self.repository / "scripts/test").mkdir()
+        for path in tables:
+            (self.repository / path).touch()
+        self.assertFalse(tables & CHECK.execution_runner_ci_inputs(self.repository))
+        with reader.open("a") as stream:
+            stream.write("Path('scripts/test/manager-avro-online_test.py').read_text()\n")
+        with registration.open("a") as stream:
+            stream.write("\ndef another_reader():\n    return Path('scripts/test/manager-orc-online_test.py').read_text()\n")
+        self.assertEqual(tables & CHECK.execution_runner_ci_inputs(self.repository),
+                         {"scripts/test/manager-avro-online_test.py", "scripts/test/manager-orc-online_test.py"})
+        with reader.open("a") as stream:
+            stream.write("m.validate_manager_internal_artifact_lineage_profile(root, registered)\n")
+        self.assertTrue(tables <= CHECK.execution_runner_ci_inputs(self.repository))
+        shutil.copy2(self.source / trace, reader)
+        with make.open("a") as stream:
+            stream.write("\t@python3 scripts/ci/check-online-ci-registration.py\n")
+        self.assertTrue(tables <= CHECK.execution_runner_ci_inputs(self.repository))
+
     def test_execution_distinguishes_public_origin_dispatch_from_a_real_source_read(self):
         observer = "scripts/test/compose-public-origin-online.py"
         self.assertNotIn(observer, CHECK.execution_runner_ci_inputs(self.source))

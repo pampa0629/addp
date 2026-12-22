@@ -10,9 +10,10 @@ import (
 
 // QueryService 查询服务模型
 type QueryService struct {
-	AccessOnly bool  `gorm:"->;-:migration" json:"-"`
-	ID         uint  `gorm:"primarykey" json:"id"`
-	Version    int64 `gorm:"type:bigint;not null;default:1;check:chk_query_service_version,version > 0" json:"version"`
+	SourceRevision string `gorm:"size:36;not null;default:''" json:"source_revision,omitempty"`
+	AccessOnly     bool   `gorm:"->;-:migration" json:"-"`
+	ID             uint   `gorm:"primarykey" json:"id"`
+	Version        int64  `gorm:"type:bigint;not null;default:1;check:chk_query_service_version,version > 0" json:"version"`
 
 	// 基本信息
 	TenantID    uint                `gorm:"not null;index:idx_query_services_tenant" json:"tenant_id"`
@@ -360,6 +361,7 @@ type UpdateQueryServiceRequest struct {
 
 // QueryServiceDTO 查询服务 DTO
 type QueryServiceDTO struct {
+	SourceRevision string `json:"source_revision,omitempty"`
 	CanManage      bool   `json:"can_manage"`
 	Version        int64  `json:"version"`
 	ServiceVersion string `json:"service_version"`

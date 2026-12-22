@@ -20,9 +20,9 @@ import (
 // commands and PostgreSQL expiry; Meta owns the fixture's formal TIFF boundary.
 func exerciseObjectPreviewVisibility(t *testing.T, db *gorm.DB, service *Service, ctx context.Context, actor Actor, reader userProvenance, credential string, target plugin.EngineCatalogPath, facts authorizationfacts.AuthorizationFacts) {
 	t.Helper()
-	request := shared.SourceMetadataCheckRequest{Targets: []plugin.EngineCatalogPath{target}}
-	check := func(visible, readable bool) {
+	checkTarget := func(t *testing.T, target plugin.EngineCatalogPath, facts authorizationfacts.AuthorizationFacts, visible, readable bool) {
 		t.Helper()
+		request := shared.SourceMetadataCheckRequest{Targets: []plugin.EngineCatalogPath{target}}
 		result, err := service.CheckManagerObjectPreview(ctx, credential, request)
 		if err != nil || !result.Matches(request) || result.Targets[0].Visible != visible || result.Targets[0].ContentReadable != readable {
 			t.Fatalf("object visibility want=%v/%v result=%+v err=%v", visible, readable, result, err)
@@ -37,10 +37,19 @@ func exerciseObjectPreviewVisibility(t *testing.T, db *gorm.DB, service *Service
 				req.ExpectedSource = &client.ManagerFileExpectedSource{EngineVersion: strconv.FormatInt(engine.Version, 10), FileComposition: *facts.Boundary.FileComposition}
 			}
 			got, err := service.ObserveCurrentSourceRead(authenticatedManagerReadRequest(ctx, service, credential), credential, req)
-			if readable && (got == nil || err != nil) || !readable && (got != nil || !errors.Is(err, commonapi.ErrForbidden)) {
+			denial := commonapi.ErrForbidden
+			if facts.Boundary.MetadataTarget != nil && facts.SingleFileRead == nil {
+				// A metadata-only boundary cannot prove the current file, even with a root Grant.
+				denial = ErrAuthorizationBoundaryChanged
+			}
+			if readable && (got == nil || err != nil) || !readable && (got != nil || !errors.Is(err, denial)) {
 				t.Fatalf("file read want=%v, got=%+v err=%v", readable, got, err)
 			}
 		}
+	}
+	check := func(visible, readable bool) {
+		t.Helper()
+		checkTarget(t, target, facts, visible, readable)
 	}
 	check(false, false)
 	command := CreateIndependentGrantInput{Actor: actor, EngineID: int64(target.EngineID), RequestID: uuid.New(), CatalogPath: target, ItemFingerprint: facts.ItemFingerprint, ExpectedBoundaryHash: *facts.BoundaryHash, RecipientType: "user", RecipientID: reader.PrincipalID, Action: shared.SourceAccessMetadataRead, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "Object metadata visibility fixture"}
@@ -109,7 +118,103 @@ func exerciseObjectPreviewVisibility(t *testing.T, db *gorm.DB, service *Service
 		}
 		check(false, false)
 	}
+	if facts.SingleFileRead != nil && facts.SingleFileRead.FileComposition.Format == "csv" {
+		t.Run("FTP engine root", func(t *testing.T) {
+			exerciseFTPReadRoot(t, db, service, ctx, read, credential, facts, checkTarget)
+		})
+	}
 	t.Log("object preview: no Grant, metadata/read, independent revocation, post-Meta withdrawal and both natural expiries passed with unchanged User credential")
+}
+
+// Use the same User credential and source checks as the exact-file lifecycle.
+// Only the Meta fixture gains an item after the recursive Grant was issued.
+func exerciseFTPReadRoot(t *testing.T, db *gorm.DB, service *Service, ctx context.Context, exact CreateIndependentGrantInput, credential string, first authorizationfacts.AuthorizationFacts, check func(*testing.T, plugin.EngineCatalogPath, authorizationfacts.AuthorizationFacts, bool, bool)) {
+	t.Helper()
+	originalFacts, originalNodes := service.authorizationFacts, service.nodeIdentities
+	t.Cleanup(func() { service.WithAuthorizationFactsReader(originalFacts).WithNodeIdentityReader(originalNodes) })
+	root := plugin.FileRootPath(exact.CatalogPath.EngineID)
+	service.WithNodeIdentityReader(nodeIdentityReaderFunc(func(_ context.Context, tenant uint, q authorizationfacts.NodeIdentityQuery) (*authorizationfacts.NodeIdentity, error) {
+		if int64(tenant) != exact.Actor.TenantID || q.Target.EngineID != root.EngineID || !plugin.IsEngineCatalogRootPath(q.Target) {
+			t.Fatal("unexpected FTP root identity query")
+		}
+		return &authorizationfacts.NodeIdentity{TenantID: tenant, Target: q.Target, Exists: true}, nil
+	}))
+	navigate := func(visible bool) {
+		t.Helper()
+		q := shared.SourceNavigationCheckRequest{Targets: []plugin.EngineCatalogPath{root}}
+		got, err := service.CheckManagerNavigation(ctx, credential, q)
+		if err != nil || !got.MatchesNavigation(q) || got.Targets[0].Visible != visible {
+			t.Fatalf("FTP root navigation want %t: %+v %v", visible, got, err)
+		}
+	}
+	issue := func(action string, recursive bool, expires *time.Time) uuid.UUID {
+		t.Helper()
+		cmd := CreateIndependentGrantInput{Actor: exact.Actor, EngineID: exact.EngineID, RequestID: uuid.New(), CatalogPath: root, NodeRecursive: &recursive, RecipientType: exact.RecipientType, RecipientID: exact.RecipientID, Action: action, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "FTP root coverage"}
+		if expires != nil {
+			cmd.ExpiryMode, cmd.ExpiresAt = shared.SharingExpiryAtTime, expires
+		}
+		g, err := service.CreateIndependentGrant(ctx, cmd)
+		if err != nil || g == nil || g.NodeRecursive == nil || *g.NodeRecursive != recursive || g.ItemFingerprint != "" || expires != nil && (g.ExpiresAt == nil || !g.ExpiresAt.Equal(*expires)) {
+			t.Fatalf("FTP root Grant: %+v %v", g, err)
+		}
+		return g.RequestID
+	}
+	revoke := func(id uuid.UUID) {
+		t.Helper()
+		if _, err := service.RevokeGrant(ctx, RevokeGrantInput{Actor: exact.Actor, EngineID: exact.EngineID, RequestID: id, Reason: "Withdraw FTP fixture"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	navigate(false)
+	direct := issue("read", false, nil)
+	check(t, exact.CatalogPath, first, false, false)
+	revoke(direct)
+	meta := issue("metadata_read", true, nil)
+	navigate(true)
+	check(t, exact.CatalogPath, first, true, false)
+	revoke(meta)
+	read := issue("read", true, nil)
+	check(t, exact.CatalogPath, first, true, true)
+	later := plugin.FileItemPath(root.EngineID, "other/nested/新增 %.json")
+	future := hdfsSingleFileFacts(t, later, "json")
+	service.WithAuthorizationFactsReader(bindingFactsReaderFunc(func(_ context.Context, tenant uint, fp string) (*authorizationfacts.AuthorizationFacts, error) {
+		if int64(tenant) != exact.Actor.TenantID || fp != first.ItemFingerprint && fp != future.ItemFingerprint {
+			t.Fatal("unexpected FTP facts query")
+		}
+		if fp == future.ItemFingerprint {
+			return future, nil
+		}
+		return &first, nil
+	}))
+	check(t, later, *future, true, true)
+	proof := future.SingleFileRead
+	future.SingleFileRead = nil
+	check(t, later, *future, true, false)
+	future.SingleFileRead = proof
+	exact.RequestID = uuid.New()
+	independent, err := service.CreateIndependentGrant(ctx, exact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoke(read)
+	navigate(true)
+	check(t, exact.CatalogPath, first, true, true)
+	check(t, later, *future, false, false)
+	revoke(independent.RequestID)
+	navigate(false)
+	now, err := service.repository.wallClock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiry := now.Add(4 * time.Second)
+	timed := issue("read", true, &expiry)
+	check(t, later, *future, true, true)
+	waitForSourceGrantExpiry(t, ctx, db, expiry)
+	check(t, later, *future, false, false)
+	navigate(false)
+	if _, err := service.RevokeGrant(ctx, RevokeGrantInput{Actor: exact.Actor, EngineID: exact.EngineID, RequestID: timed, Reason: "Verify FTP expiry"}); !errors.Is(err, ErrGrantRevocationExpired) {
+		t.Fatalf("FTP root did not expire naturally: %v", err)
+	}
 }
 
 type objectPreviewFactsObserver struct {

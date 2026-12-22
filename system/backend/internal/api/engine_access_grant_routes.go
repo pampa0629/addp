@@ -39,6 +39,8 @@ func RegisterEngineAccessGrantRoutes(api *gin.RouterGroup, runtime *IAMRuntime, 
 	routes.POST("", create, handler.Create)
 	routes.GET("", read, handler.List)
 	routes.GET("/history", read, handler.History)
+	routes.GET("/service-sources", read, handler.ServiceSources)
+	routes.POST("/service-sources/:revision/revoke", revoke, handler.RevokeServiceSource)
 	routes.POST("/:request_id/revoke", revoke, handler.Revoke)
 	return nil
 }

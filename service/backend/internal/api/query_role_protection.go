@@ -73,6 +73,10 @@ func writeQueryProtectionError(c *gin.Context, err error) bool {
 		return false
 	}
 	switch {
+	case errors.Is(err, svc.ErrSourceDenied):
+		c.JSON(http.StatusForbidden, gin.H{"error": commoni18n.T(c, servicei18n.MsgSourceDenied), "error_code": queryExecutionErrorCode(err)})
+	case errors.Is(err, svc.ErrSourceUnavailable):
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": commoni18n.T(c, servicei18n.MsgSourceUnavailable), "error_code": queryExecutionErrorCode(err)})
 	case errors.Is(err, dataprotection.ErrRoleOptionIneligible):
 		c.JSON(http.StatusForbidden, gin.H{"error": commoni18n.T(c, servicei18n.MsgProtectionRolesUnavailable), "error_code": "query_protection_roles_unavailable"})
 	case errors.Is(err, dataprotection.ErrRoleOptionUnavailable):

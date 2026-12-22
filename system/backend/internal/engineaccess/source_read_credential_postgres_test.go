@@ -3,7 +3,11 @@ package engineaccess
 import (
 	"context"
 	"errors"
+	"github.com/addp/common/dbbridge"
+	_ "github.com/addp/common/engine/plugins/postgresql"
+	"github.com/jackc/pgx/v5"
 	"log/slog"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -117,6 +121,107 @@ func exerciseSourceReadCredentials(t *testing.T, db *gorm.DB, path engineplugin.
 			revoke(t, sourceGrant)
 			check(commonapi.ErrForbidden)
 			render(commonapi.ErrForbidden)
+		})
+
+		run("item 53 publication outlives personal read but not service withdrawal", func(t *testing.T, ctx context.Context) {
+			publisher, _ := newUser(t, time.Hour)
+			deadline := time.Now().UTC().Add(30 * time.Minute).Truncate(time.Microsecond)
+			grantID := grant(t, "user", publisher.PrincipalID, &deadline)
+			role, err := roles.CreateRole(ctx, iam.CreateTenantRoleInput{TenantID: tenantID, RoleKey: "custom.source_publisher", Name: "Dedicated source publisher", PermissionKeys: []string{ServiceMapPublishPermission}, ActorPrincipalID: adminID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = roles.CreateAssignments(ctx, iam.CreateTenantRoleAssignmentsInput{TenantID: tenantID, MembershipID: publisher.MembershipID, RoleIDs: []int64{role.ID}, ActorPrincipalID: adminID, Reason: "Publish only fixture services"}); err != nil {
+				t.Fatal(err)
+			}
+			session, _ := issue(ctx, t, publisher, time.Minute)
+			cfg, err := pgx.ParseConfig(os.Getenv("ADDP_SYSTEM_POSTGRES_TEST_DSN"))
+			if err != nil {
+				t.Fatal("invalid test DSN")
+			}
+			if path.StringPath() != "public/fixture" {
+				t.Fatal("unexpected disposable path")
+			}
+			if err = db.Exec("CREATE TABLE public.fixture(id bigint primary key)").Error; err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := db.Exec("DROP TABLE public.fixture").Error; err != nil {
+					t.Error(err)
+				}
+			}()
+			defer dbbridge.ClosePool(path.EngineID)
+			service := NewService(repo, nil).WithAuthorizationFactsReader(testMetaFacts{paths: []engineplugin.EngineCatalogPath{path}}).WithExecutionEngineSnapshot(func(e *models.Engine) (*models.Engine, error) {
+				copy := *e
+				copy.ConnectionInfo = models.ConnectionInfo{"host": cfg.Host, "port": int(cfg.Port), "user": cfg.User, "password": cfg.Password, "database": cfg.Database, "sslmode": "disable"}
+				return &copy, nil
+			})
+			q := client.ServiceSource{Revision: uuid.NewString(), ServiceType: "query", ServiceID: 11, ItemID: 53, Target: path, DefinitionHash: strings.Repeat("a", 64)}
+			m := q
+			m.ServiceType = "map"
+			m.Revision = uuid.NewString()
+			publish := func(source client.ServiceSource) error {
+				_, err := service.IssueServiceSource(ctx, tenantID, client.ServiceSourcePublication{Source: source, UserCredential: session.AccessToken})
+				return err
+			}
+			check := func(source client.ServiceSource, want error) {
+				t.Helper()
+				result, err := service.CheckServiceSource(ctx, tenantID, source)
+				if !errors.Is(err, want) || (result == nil) != (want != nil) {
+					t.Fatalf("%s grant: %v, want %v", source.ServiceType, err, want)
+				}
+			}
+			for _, src := range []client.ServiceSource{q, m} {
+				if err := publish(src); err != nil {
+					t.Fatal(err)
+				}
+				check(src, nil)
+			}
+			changed := q
+			changed.DefinitionHash = strings.Repeat("b", 64)
+			check(changed, commonapi.ErrForbidden)
+			changed = q
+			changed.ServiceType = "map"
+			check(changed, commonapi.ErrForbidden)
+			changed = q
+			changed.ServiceID++
+			check(changed, commonapi.ErrForbidden)
+			changed = q
+			changed.ItemID++
+			check(changed, commonapi.ErrForbidden)
+			revoke(t, grantID)
+			check(q, nil)
+			check(m, nil)
+			changed = q
+			changed.Revision = uuid.NewString()
+			if err := publish(changed); !errors.Is(err, commonapi.ErrForbidden) {
+				t.Fatalf("publisher with withdrawn read: %v", err)
+			}
+			rows, err := service.ListServiceSources(ctx, actor, int64(path.EngineID), 53)
+			if err != nil || len(rows) != 2 {
+				t.Fatalf("sources %d: %v", len(rows), err)
+			}
+			for _, row := range rows {
+				if row.ExpiresAt == nil || row.ExpiresAt.After(deadline) || row.IssuerID != publisher.PrincipalID {
+					t.Fatal("service grant broadened the original deadline or lost issuer")
+				}
+			}
+			if err := service.RevokeServiceSource(ctx, actor, int64(path.EngineID), q.Revision, "End only query"); err != nil {
+				t.Fatal(err)
+			}
+			check(q, commonapi.ErrForbidden)
+			check(m, nil)
+			if err = db.Exec("INSERT INTO public.fixture VALUES(53)").Error; err != nil {
+				t.Fatal(err)
+			}
+			check(m, nil)
+			if err = db.Exec("DROP TABLE public.fixture; CREATE TABLE public.fixture(id bigint primary key)").Error; err != nil {
+				t.Fatal(err)
+			}
+			check(m, commonapi.ErrForbidden)
+			if err = service.RevokeServiceSource(ctx, actor, int64(path.EngineID), m.Revision, "End map"); err != nil {
+				t.Fatal(err)
+			}
 		})
 
 		run("CDC capture rechecks original source Grant", func(t *testing.T, ctx context.Context) {

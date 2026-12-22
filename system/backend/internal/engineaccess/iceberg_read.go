@@ -36,7 +36,7 @@ func (s *Service) AuthorizeIcebergRead(ctx context.Context, tenantID int64, owne
 		}
 		return observation.ExpiresAt, nil
 	}
-	if owner != "addp-manager" || runtime != "addp-duckdb" || req.UserCredential == "" || req.Develop != nil {
+	if req.Aggregate != nil || owner != "addp-manager" || runtime != "addp-duckdb" || req.UserCredential == "" || req.Develop != nil {
 		return time.Time{}, commonapi.ErrForbidden
 	}
 	var deadline time.Time

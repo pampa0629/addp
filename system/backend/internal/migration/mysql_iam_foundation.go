@@ -100,7 +100,7 @@ func MigrateMySQLEngineDelegations(db *gorm.DB) error {
 }
 
 const mysqlSourceGrantCatalogOwner = "system_source_grant_catalog"
-const mysqlSourceGrantCatalogVersion = 20
+const mysqlSourceGrantCatalogVersion = 21
 
 //go:embed mysql_source_grant_relation_v19.sql
 var mysqlGrantRelationV19 string

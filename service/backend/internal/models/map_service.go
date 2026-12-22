@@ -17,9 +17,10 @@ type MapDefinition struct {
 // MapService retains the provisioned identity before activating the WMS. A retry
 // uses the same objects and the same approved source targets.
 type MapService struct {
-	CanManage         bool `gorm:"->;-:migration" json:"can_manage"`
-	ID                uint `gorm:"primaryKey" json:"id"`
-	TenantID          uint `gorm:"not null;index" json:"-"`
+	SourceRevision    string `gorm:"size:36;not null;default:''" json:"source_revision,omitempty"`
+	CanManage         bool   `gorm:"->;-:migration" json:"can_manage"`
+	ID                uint   `gorm:"primaryKey" json:"id"`
+	TenantID          uint   `gorm:"not null;index" json:"-"`
 	MapDefinition     `gorm:"embedded"`
 	CreatedBy         uint                       `gorm:"not null;default:0" json:"-"`
 	OwnerMembershipID uint                       `gorm:"not null;default:0" json:"-"`

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"sort"
 	"strings"
@@ -85,5 +86,55 @@ func TestTaskSubjectAuthorizeUsesStrictOwnerPermissionAndVerifiedUser(t *testing
 				t.Fatal("rejected request reached service")
 			}
 		})
+	}
+}
+
+type scheduleResolveService struct {
+	fakeTaskSubjectService
+	resolveInput iam.ResolveTaskSubjectInput
+	err          error
+}
+
+func (s *scheduleResolveService) Resolve(_ context.Context, input iam.ResolveTaskSubjectInput) (*iam.ResolvedTaskAuthorizationSubject, error) {
+	s.resolveInput = input
+	if s.err != nil {
+		return nil, s.err
+	}
+	return &iam.ResolvedTaskAuthorizationSubject{AuthorizationVersion: 3, ExecutionAuthorizationVersion: 5}, nil
+}
+
+func TestTransferScheduleResolveSeparatesRevocationFromServiceDenial(t *testing.T) {
+	fake := &scheduleResolveService{}
+	handler, _ := NewIAMTaskAuthorizationSubjectHandler(fake)
+	router := gin.New()
+	router.POST("/subject/:id", func(c *gin.Context) {
+		if err := sharedauth.SetAuthContextForGin(c, testIAMServiceActorContext("tenant", "addp-transfer")); err != nil {
+			t.Fatal(err)
+		}
+	}, handler.Resolve)
+	authorizedAt := time.Now().UTC().Truncate(time.Microsecond)
+	body := map[string]any{"owner_module": "transfer", "task_type": "sync", "task_ref": uuid.NewString(), "definition_hash": strings.Repeat("a", 64), "authorized_at": authorizedAt}
+	for _, tc := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{nil, 200, ""},
+		{iam.ErrTaskAuthorizationRevoked, 403, "task_authorization_revoked"},
+		{iam.ErrExecutionAuthorizationPermissionDenied, 403, "permission_denied"},
+		{iam.ErrExecutionAuthorizationUnavailable, 403, "execution_authorization_unavailable"},
+	} {
+		fake.err = tc.err
+		res := performIAMJSONRequest(t, router, http.MethodPost, "/subject/81", body, nil)
+		var data map[string]any
+		if err := json.Unmarshal(res.Body.Bytes(), &data); err != nil || res.Code != tc.status || fake.resolveInput.AuthorizedAt == nil || !fake.resolveInput.AuthorizedAt.Equal(authorizedAt) || fake.resolveInput.TenantID != 3 || fake.resolveInput.ServiceClientID != "addp-transfer" {
+			t.Fatalf("resolve %v: %d %s", tc.err, res.Code, res.Body)
+		}
+		if tc.err != nil && data["error_code"] != tc.code {
+			t.Fatalf("error for %v: %s", tc.err, res.Body)
+		}
+		if tc.err == nil && (data["authorization_version"] != "3" || data["execution_authorization_version"] != "5") {
+			t.Fatalf("versions: %s", res.Body)
+		}
 	}
 }

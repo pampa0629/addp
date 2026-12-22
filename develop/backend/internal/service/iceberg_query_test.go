@@ -315,6 +315,11 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 		{Name: "id", Type: datatype.FieldTypeBigInt, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: tableUUID, FieldID: 1}},
 		{Name: "hidden", Type: datatype.FieldTypeString, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: tableUUID, FieldID: 2}},
 	})
+	for _, sql := range []string{`SELECT COUNT(*) AS "n" FROM "lake"."a.b"."events"`, `SELECT MIN("id") AS "lo", MAX("id") AS "hi" FROM "lake"."a.b"."events" WHERE "hidden" IS NULL`} {
+		if f, err := service.FreezeBinding(t.Context(), 7, 9, sql); f != nil || !errors.Is(err, errIcebergQueryUnsupported) || checks+issues+pages != 0 {
+			t.Fatalf("aggregate admitted before runtime support: binding=%v err=%v", f, err)
+		}
+	}
 	for _, condition := range []string{`"id" > 0 AND "hidden" IS NULL AND "id" > 1`, `"id" > 0 OR true`, `"unknown" = 'secret'`} {
 		sql := `SELECT * FROM "lake"."a.b"."events" WHERE ` + condition
 		if f, err := service.FreezeBinding(t.Context(), 7, 9, sql); f != nil || !errors.Is(err, errIcebergQueryUnsupported) || checks+issues+pages != 0 {

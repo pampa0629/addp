@@ -74,6 +74,13 @@ func (s *icebergStatement) freeze(table *federatedquery.TableRef, version int64)
 		Target: target, TableUUID: table.TableUUID, EngineVersion: version,
 		Alias: s.names[0], Fields: fields, ExplicitProjection: len(s.projections) != 0,
 	}
+	if s.measures != nil {
+		read.Aggregate, err = s.bindAggregate(table.TableUUID, fields)
+		if err != nil {
+			return nil, err
+		}
+		read.SourceFields, read.Fields = fields, nil
+	}
 	if len(s.filter) == 0 {
 		return read, nil
 	}

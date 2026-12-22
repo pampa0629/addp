@@ -3834,6 +3834,7 @@ const docTemplateservice = `{
                         "BearerAuth": []
                     }
                 ],
+                "description": "PostgreSQL 原生单表创建时同步核实发布权限和来源读权，绑定服务版本。 | Native PostgreSQL tables require publish permission and source read access to bind the service revision.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3872,7 +3873,7 @@ const docTemplateservice = `{
                         }
                     },
                     "403": {
-                        "description": "角色资格或数据保护拒绝 | Role eligibility or data protection refusal",
+                        "description": "发布、来源或数据保护拒绝 | Publication, source or data protection denied",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -3882,6 +3883,15 @@ const docTemplateservice = `{
                     },
                     "409": {
                         "description": "脱敏选择已变更或不适用 | Masking selection changed or unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "来源授权核验暂不可用 | Source authorization unavailable",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -8752,6 +8762,9 @@ const docTemplateservice = `{
                 "service_version": {
                     "type": "string"
                 },
+                "source_revision": {
+                    "type": "string"
+                },
                 "sql_query": {
                     "description": "SQL配置",
                     "type": "string"
@@ -9960,6 +9973,9 @@ const docTemplateservice = `{
                 },
                 "source_item_id": {
                     "type": "integer"
+                },
+                "source_revision": {
+                    "type": "string"
                 },
                 "title": {
                     "type": "string",

@@ -51,6 +51,7 @@ func (h mapServiceHandler) List(c *gin.Context) {
 	data := make([]mapServiceDTO, 0, len(items))
 	for _, item := range items {
 		if !item.CanManage {
+			item.SourceRevision = ""
 			item.SourceItemID = 0
 			item.ServingEngineID = 0
 		}
@@ -204,6 +205,10 @@ func (h mapServiceHandler) WMS(c *gin.Context) {
 			mapError(c, err)
 			return
 		}
+		if err := h.maps.CheckMapDelivery(ctx, row); err != nil {
+			mapError(c, err)
+			return
+		}
 		c.Data(http.StatusOK, "application/vnd.ogc.wms_xml", mapCapabilities(row.Title, h.maps.URL(row.Name), capabilities))
 		return
 	}
@@ -214,6 +219,10 @@ func (h mapServiceHandler) WMS(c *gin.Context) {
 	}
 	image, err := publication.GetMap(ctx, conn, view)
 	if err != nil {
+		mapError(c, err)
+		return
+	}
+	if err := h.maps.CheckMapDelivery(ctx, row); err != nil {
 		mapError(c, err)
 		return
 	}

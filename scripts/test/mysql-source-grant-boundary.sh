@@ -81,7 +81,7 @@ SQL
 for attempt in 1 2; do
     "$work/system-server" prepare-database system > "$work/v19-replay.sql"
     test ! -s "$work/v19-replay.sql"
-    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 20
+    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 21
     test "$(admin <<<"SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema='system' AND trigger_name='source_grant_html_item_target'")" = 1
     test "$(admin <<<"SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_schema='system' AND table_name='engine_access_grants' AND constraint_name='ck_creator_write_action'")" = 1
 done
@@ -224,7 +224,7 @@ for revision in 4 5 6 7 8 9 10 12 13 14 15 16 17; do
     done
     test "$result" = 0
     test "$(admin <<<"$guard_count")" = 0
-    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 20
+    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 21
     "$work/system-server" prepare-database system > "$work/node-replay.sql"
     test ! -s "$work/node-replay.sql"
 done

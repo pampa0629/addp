@@ -1862,7 +1862,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Manager 或 Develop 提交原操作证明、冻结的字段选择、Develop 的有序 AND 过滤组及源结构和本地保护事实。System 核对当前 Grant、Meta 表 UUID 和有序字段身份。 | System verifies the original operation, current Grant, Meta table UUID and ordered source schema against the owner’s frozen selection, ordered Develop filter groups and protection facts.",
+                "description": "Manager 或 Develop 提交原操作证明、冻结的字段选择、Develop 的有序 AND 过滤组或统计项及源结构和本地保护事实。System 核对当前 Grant、Meta 表 UUID 和有序字段身份。 | System verifies the original operation, current Grant, Meta table UUID and ordered source schema against the owner’s frozen selection, ordered Develop filter groups, aggregate measures and protection facts.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1935,7 +1935,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时复核原权限、字段及保护事实，服务端核对 Catalog 当前结构。显式选列需要运行时支持，过滤组总数不得超过运行时声明的上限。 | Only the nominated runtime may redeem after a fresh authorization, protection and field check against Meta and the live Catalog. Require projection support and sufficient capacity for every filter group.",
+                "description": "仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时复核原权限、字段及保护事实，服务端核对 Catalog 当前结构。显式选列或聚合需要运行时声明对应能力，过滤组总数不得超过运行时声明的上限。 | Only the nominated runtime may redeem after a fresh authorization, protection and field check against Meta and the live Catalog. Require support for the requested projection or aggregation and sufficient capacity for every filter group.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3249,6 +3249,162 @@ const docTemplatesystem = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.service_map_access.execute"
+                ]
+            }
+        },
+        "/engine-access/read-checks/service-source": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "源数据读取检查 | Source Data Read Checks"
+                ],
+                "summary": "核验服务版本的来源读取权 | Check a service revision source grant",
+                "parameters": [
+                    {
+                        "description": "服务版本与受管来源 | Service revision and managed source",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/client.ServiceSource"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_engineaccess.SourceReadCheck"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.service_map_access.execute"
+                ]
+            }
+        },
+        "/engine-access/read-checks/service-source-publication": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "源数据读取检查 | Source Data Read Checks"
+                ],
+                "summary": "按发布人当前资格办理来源读取授权 | Issue a source grant at publication",
+                "parameters": [
+                    {
+                        "description": "服务版本与受管来源 | Service revision and managed source",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/client.ServiceSourcePublication"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_engineaccess.SourceReadCheck"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "$ref": "#/definitions/internal_api.IAMErrorResponse"
                         }
@@ -4985,6 +5141,181 @@ const docTemplatesystem = `{
                 "x-addp-auth-mode": "permission",
                 "x-addp-required-permissions": [
                     "system.engine_access_grant.read"
+                ]
+            }
+        },
+        "/engines/{id}/access_grants/service-sources": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "源数据授权 | Source Data Grants"
+                ],
+                "summary": "查看数据项的服务来源授权 | List service grants for a managed table",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "引擎 ID | Engine ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "数据项 ID | DataItem ID",
+                        "name": "item_id",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/github_com_addp_system_internal_engineaccess.ServiceSourceGrant"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.engine_access_grant.read"
+                ]
+            }
+        },
+        "/engines/{id}/access_grants/service-sources/{revision}/revoke": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "源数据授权 | Source Data Grants"
+                ],
+                "summary": "只撤销指定服务版本的来源读取授权 | Revoke only one service revision source grant",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "引擎 ID | Engine ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "发布版本 | Publication revision",
+                        "name": "revision",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "撤销原因 | Revocation reason",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.RevokeEngineAccessGrantRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "已撤销 | Revoked"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.engine_access_grant.revoke"
                 ]
             }
         },
@@ -16163,7 +16494,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "仅对应 owner 的 addp-orchestrator 或 addp-transfer Tenant Service Principal 可解析与当前定义哈希匹配且仍有效的任务授权主体 | Only the matching owner addp-orchestrator or addp-transfer tenant service principal may resolve a still-valid task subject matching the current definition hash",
+                "description": "限对应模块解析原任务。Transfer 须提供原授权时间 authorized_at，同时返回保存版本和本次执行版本，原主体失去调度资格返回 403 task_authorization_revoked。 | Only the owning module may resolve the bound task. Transfer requires the original authorized_at and returns saved and current execution versions. Loss of the original actor's eligibility returns 403 task_authorization_revoked.",
                 "consumes": [
                     "application/json"
                 ],
@@ -16188,7 +16519,7 @@ const docTemplatesystem = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/internal_api.IAMTaskAuthorizationSubjectRequest"
+                            "$ref": "#/definitions/internal_api.IAMResolveTaskSubjectRequest"
                         }
                     }
                 ],
@@ -22888,6 +23219,17 @@ const docTemplatesystem = `{
                 }
             }
         },
+        "client.IcebergAggregate": {
+            "type": "object",
+            "properties": {
+                "measures": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/client.IcebergMeasure"
+                    }
+                }
+            }
+        },
         "client.IcebergFilter": {
             "type": "object",
             "properties": {
@@ -22910,6 +23252,26 @@ const docTemplatesystem = `{
                     "items": {
                         "$ref": "#/definitions/client.IcebergTerm"
                     }
+                }
+            }
+        },
+        "client.IcebergMeasure": {
+            "type": "object",
+            "properties": {
+                "alias": {
+                    "type": "string"
+                },
+                "field": {
+                    "$ref": "#/definitions/datatype.IcebergReadField"
+                },
+                "op": {
+                    "type": "string",
+                    "enum": [
+                        "count_rows",
+                        "count_value",
+                        "min",
+                        "max"
+                    ]
                 }
             }
         },
@@ -22937,6 +23299,9 @@ const docTemplatesystem = `{
         "client.IcebergReadIntent": {
             "type": "object",
             "properties": {
+                "aggregate": {
+                    "$ref": "#/definitions/client.IcebergAggregate"
+                },
                 "develop": {
                     "$ref": "#/definitions/client.DevelopQueryReadRequest"
                 },
@@ -22965,7 +23330,7 @@ const docTemplatesystem = `{
                     "type": "integer"
                 },
                 "source_fields": {
-                    "description": "SourceFields proves membership against Meta's full digest for a direct selection.\nIt never goes to the runtime.",
+                    "description": "SourceFields proves membership against Meta's full digest for a direct selection or aggregation.\nIt never goes to the runtime.",
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/datatype.IcebergReadField"
@@ -23000,6 +23365,9 @@ const docTemplatesystem = `{
                 "reference": {
                     "type": "string"
                 },
+                "supports_aggregation": {
+                    "type": "boolean"
+                },
                 "supports_field_selection": {
                     "type": "boolean"
                 }
@@ -23021,6 +23389,9 @@ const docTemplatesystem = `{
             "properties": {
                 "access_key": {
                     "type": "string"
+                },
+                "aggregate": {
+                    "$ref": "#/definitions/client.IcebergAggregate"
                 },
                 "authorization_id": {
                     "type": "string"
@@ -23369,6 +23740,40 @@ const docTemplatesystem = `{
                     }
                 },
                 "search": {
+                    "type": "string"
+                }
+            }
+        },
+        "client.ServiceSource": {
+            "type": "object",
+            "properties": {
+                "definition_hash": {
+                    "type": "string"
+                },
+                "item_id": {
+                    "type": "integer"
+                },
+                "revision": {
+                    "type": "string"
+                },
+                "service_id": {
+                    "type": "integer"
+                },
+                "service_type": {
+                    "type": "string"
+                },
+                "target": {
+                    "$ref": "#/definitions/plugin.EngineCatalogPath"
+                }
+            }
+        },
+        "client.ServiceSourcePublication": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "$ref": "#/definitions/client.ServiceSource"
+                },
+                "user_credential": {
                     "type": "string"
                 }
             }
@@ -24771,6 +25176,52 @@ const docTemplatesystem = `{
                     "items": {
                         "type": "string"
                     }
+                }
+            }
+        },
+        "github_com_addp_system_internal_engineaccess.ServiceSourceGrant": {
+            "type": "object",
+            "properties": {
+                "engine_id": {
+                    "type": "integer"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "issued_at": {
+                    "type": "string"
+                },
+                "issuer_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "item_fingerprint": {
+                    "type": "string"
+                },
+                "item_id": {
+                    "type": "integer"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "revision": {
+                    "type": "string"
+                },
+                "revoked_at": {
+                    "type": "string"
+                },
+                "revoked_by": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "service_id": {
+                    "type": "integer"
+                },
+                "service_type": {
+                    "type": "string"
+                },
+                "source_name": {
+                    "type": "string"
                 }
             }
         },
@@ -30056,6 +30507,26 @@ const docTemplatesystem = `{
                 }
             }
         },
+        "internal_api.IAMResolveTaskSubjectRequest": {
+            "type": "object",
+            "properties": {
+                "authorized_at": {
+                    "type": "string"
+                },
+                "definition_hash": {
+                    "type": "string"
+                },
+                "owner_module": {
+                    "type": "string"
+                },
+                "task_ref": {
+                    "type": "string"
+                },
+                "task_type": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_api.IAMReviewAdministratorChangeRequest": {
             "type": "object",
             "properties": {
@@ -30282,6 +30753,9 @@ const docTemplatesystem = `{
                     "type": "string"
                 },
                 "definition_hash": {
+                    "type": "string"
+                },
+                "execution_authorization_version": {
                     "type": "string"
                 },
                 "id": {

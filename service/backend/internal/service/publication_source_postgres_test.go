@@ -1,0 +1,166 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/addp/common/authorization/authtest"
+	"github.com/addp/common/client"
+	"github.com/addp/common/engine/plugin"
+	commonmodels "github.com/addp/common/models"
+	"github.com/addp/service/internal/models"
+	"github.com/addp/service/internal/repository"
+)
+
+// Meta and System HTTP are controlled. Exercise the actual PostgreSQL query
+// provider after the publication round-trip and through both protocol adapters.
+func exerciseQuerySource(t *testing.T, schema string, conn plugin.ConnectionInfo) {
+	db := openQueryServiceCreateTestDB(t)
+	if err := db.AutoMigrate(&models.ServiceManager{}); err != nil {
+		t.Fatal(err)
+	}
+	var personal, allowed, revokeDuringRead atomic.Bool
+	var issued client.ServiceSource
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/meta/items/53":
+			_ = json.NewEncoder(w).Encode(commonmodels.MetaItem{ID: 53, EngineID: 91, TenantID: 7, ItemType: "table", Name: "source53", FullName: schema + ".source53", Fingerprint: commonmodels.GenerateItemFingerprint(91, schema+".source53"), Attributes: map[string]any{
+				"type_info": map[string]any{"table": map[string]any{
+					"fields":      []map[string]any{{"name": "id", "type": "bigint", "native_type": "int8", "nullable": false, "primary_key": true}, {"name": "geom", "type": "geometry", "native_type": "geometry"}},
+					"primary_key": []string{"id"},
+				}},
+				"capabilities": map[string]any{"spatial": map[string]any{
+					"primary_geometry_column": "geom", "geometry_columns": []map[string]any{{"name": "geom", "geometry_type": "Point", "srid": 4326, "crs_ref": "EPSG:4326"}},
+				}},
+			}})
+		case "/api/v1/meta/lineage/services":
+			w.WriteHeader(204)
+		case "/api/v1/system/engines/91":
+			tenant := uint(7)
+			_ = json.NewEncoder(w).Encode(commonmodels.Engine{ID: 91, TenantID: &tenant, EngineType: "postgresql", ConnectionInfo: commonmodels.ConnectionInfo(conn)})
+		case "/api/v1/system/engine-access/read-checks/service-source-publication":
+			attempts.Add(1)
+			var req client.ServiceSourcePublication
+			if json.NewDecoder(r.Body).Decode(&req) != nil || req.UserCredential != "addp_at_fixture_publisher" || req.Source.ServiceType != "query" || req.Source.ItemID != 53 || req.Source.Target.StringPath() != schema+"/source53" || req.Source.ServiceID == 0 || req.Source.Revision == "" {
+				t.Error("incorrect issue request")
+			}
+			if !personal.Load() {
+				w.WriteHeader(403)
+				return
+			}
+			issued = req.Source
+			allowed.Store(true)
+			_ = json.NewEncoder(w).Encode(map[string]time.Time{"observed_at": time.Now()})
+		case "/api/v1/system/engine-access/read-checks/service-source":
+			var src client.ServiceSource
+			if json.NewDecoder(r.Body).Decode(&src) != nil || !reflect.DeepEqual(src, issued) || !allowed.Load() {
+				w.WriteHeader(403)
+				return
+			}
+			if revokeDuringRead.Swap(false) {
+				allowed.Store(false)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]time.Time{"observed_at": time.Now()})
+		default:
+			t.Errorf("unexpected source route %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	tokens := querySampleTokenSource{}
+	lookup := client.NewSystemClient(server.URL, tokens)
+	exec := NewQueryExecutorService(lookup, client.NewSystemServiceClient(server.URL, tokens, server.Client()), []byte(strings.Repeat("k", 32)))
+	exec.SetProtectionGate(&analyticalExecutionGate{})
+	repo := repository.NewQueryServiceRepository(db)
+	svc := NewQueryServiceService(repo, lookup, client.NewMetaClient(server.URL, tokens), "")
+	svc.SetRoleProtection(exec)
+	publisher := WithQueryProtectionUser(t.Context(), authtest.NewTenantUserAuthContext("7", "11", []string{"service.definition.publish"}), "addp_at_fixture_publisher")
+	publish := func() (*models.QueryServiceDTO, error) {
+		return svc.CreateService(publisher, &models.CreateQueryServiceRequest{ServiceName: "fixture-53", Title: "Service", ConfigType: "table", DataConfig: map[string]any{"locator": "addp://engine/91/path/" + schema + "/source53?type=table&item_id=53", "default_fields": []string{"id", "geom"}}}, 7, 11)
+	}
+	if _, err := publish(); !errors.Is(err, ErrSourceDenied) {
+		t.Fatalf("publish without read: %v", err)
+	}
+	personal.Store(true)
+	dto, err := publish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	personal.Store(false)
+	if err := db.Create(&models.ServiceManager{TenantID: 7, ServiceType: "query", ServiceID: dto.ID, MembershipID: 23}).Error; err != nil {
+		t.Fatal(err)
+	}
+	manager := repository.WithActor(t.Context(), models.ServiceActor{Tenant: 7, Principal: 99, Membership: 23})
+	change := func(status string, want error) {
+		t.Helper()
+		next, err := svc.UpdateService(manager, dto.ID, 7, &models.UpdateQueryServiceRequest{Version: dto.Version, Status: &status})
+		if !errors.Is(err, want) {
+			t.Fatalf("status %s: %v want %v", status, err, want)
+		}
+		if err == nil {
+			if next.SourceRevision != issued.Revision || next.Status != status {
+				t.Fatal("revision changed on management operation")
+			}
+			dto = next
+		}
+	}
+	check := func(want error) {
+		t.Helper()
+		row, err := repo.GetByIDAndTenant(dto.ID, 7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !row.IsRESTAPIEnabled() || !row.IsOGCFeaturesEnabled() || row.PublicAccess {
+			t.Fatal("expected private REST and OGC")
+		}
+		for protocol, run := range []func(context.Context, *models.QueryService, *models.QueryExecutionRequest) (*models.QueryExecutionResult, error){exec.ExecuteQuery, exec.ExecuteOGCQuery} {
+			out, err := run(t.Context(), row, &models.QueryExecutionRequest{Select: []string{"id", "geom"}, Page: models.QueryPageRequest{Limit: 1}})
+			if !errors.Is(err, want) || want == nil && (out == nil || len(out.Data) != 1 || len(out.Data[0]) != 2 || out.Data[0]["id"] == nil || out.Data[0]["geom"] == nil) || want != nil && out != nil {
+				t.Fatalf("query: %v, want %v", err, want)
+			}
+			if want == nil && protocol == 1 {
+				raw, err := exec.FormatAsGeoJSON(out, row)
+				if err != nil || !strings.Contains(string(raw), `"coordinates":[120,35]`) {
+					t.Fatalf("missing expected point in OGC output: %v", err)
+				}
+			}
+		}
+	}
+	check(nil)
+	// The manager has no bearer for issuing a replacement. Refreshing the
+	// same contract and changing the output are distinct operations.
+	refreshed, err := svc.RefreshSourceSnapshot(manager, dto.ID, 7, dto.Version)
+	if err != nil || refreshed.SourceRevision != issued.Revision {
+		t.Fatalf("unchanged refresh: %v", err)
+	}
+	dto = refreshed
+	more := dto.MaxFeatures + 1
+	if _, err := svc.UpdateService(manager, dto.ID, 7, &models.UpdateQueryServiceRequest{Version: dto.Version, MaxFeatures: &more}); !errors.Is(err, ErrSourceDenied) {
+		t.Fatalf("manager broadened publication: %v", err)
+	}
+	change("inactive", nil)
+	change("active", nil)
+	check(nil)
+	revokeDuringRead.Store(true)
+	check(ErrSourceDenied)
+	if allowed.Load() {
+		t.Fatal("source was not withdrawn during execution")
+	}
+	personal.Store(true)
+	check(ErrSourceDenied)
+	change("inactive", nil)
+	change("active", ErrSourceDenied)
+	if attempts.Load() != 2 {
+		t.Fatal("resume attempted to issue a grant")
+	}
+}

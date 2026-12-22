@@ -704,13 +704,17 @@ func lockAndValidateExecutionActor(
 	if err != nil {
 		return nil, nil, time.Time{}, err
 	}
-	if principal.PrincipalType != PrincipalTypeUser || principal.Status != PrincipalStatusActive ||
-		principal.AuthorizationVersion != authorizationVersion || membership.PrincipalID != principal.ID ||
-		membership.TenantID != tenantID || membership.Status != TenantMembershipStatusActive ||
-		(membership.ExpiresAt != nil && !membership.ExpiresAt.After(now)) || tenant.Status != TenantStatusActive {
+	if principal.AuthorizationVersion != authorizationVersion || !activeExecutionActor(principal, membership, tenant, now) {
 		return nil, nil, time.Time{}, ErrExecutionAuthorizationUnavailable
 	}
 	return principal, membership, now.UTC(), nil
+}
+
+func activeExecutionActor(principal *Principal, membership *TenantMembership, tenant *Tenant, now time.Time) bool {
+	return principal.PrincipalType == PrincipalTypeUser && principal.Status == PrincipalStatusActive &&
+		membership.PrincipalID == principal.ID && membership.TenantID == tenant.ID &&
+		membership.Status == TenantMembershipStatusActive && tenant.Status == TenantStatusActive &&
+		(membership.ExpiresAt == nil || membership.ExpiresAt.After(now))
 }
 
 func normalizeExecutionAuthorizationRequest(
