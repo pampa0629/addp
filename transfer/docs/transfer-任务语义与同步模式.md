@@ -145,9 +145,7 @@ watermark 有两种明确配置，不建立平行的变化识别类型：
 
 读取必须按完整游标位置稳定排序。PostgreSQL、MySQL、MySQL 模式 OceanBase、openGauss 和 TiDB 源都由声明 `bounded_watermark_read` 的 Provider 冻结上界；MySQL、OceanBase 与 TiDB 源限定为目录报告为 InnoDB-compatible 的基表，OceanBase、openGauss 与 TiDB 当前只支持非空间表。
 
-目标必须按稳定键幂等 upsert。只有目标明确返回批次提交成功后，Transfer 才能用 state version 和 fencing token 对 `transfer.sync_states` 执行 CAS。在当前执行租约有效时，主位点和执行检查点在同一平台事务中提交。若此时收到取消，仍限时确认已提交的这一批，停止后续读写，执行保留失败或取消结果。
-
-用户重试按当前操作人的身份重新核验权限，从已确认的主位点之后续读。目标提交结果未知、进程中断或平台确认失败时，可能再次应用未确认批次。稳定键保证目标行幂等，外部触发器等副作用仍可能重复。
+目标必须按稳定键幂等 upsert。只有目标批次成功提交后，Transfer 才能通过 state version 和 fencing token 对 `transfer.sync_states` 执行 CAS，推进 `watermark/v1` committed position。
 
 watermark 支持 execution 间 resume，但不能发现物理删除。单字段模式不会重新读取游标值未变化的已有记录，因此已有记录更新不在保证范围内；复合模式要求源表的新增和更新都可靠推进 watermark。时间回拨、未更新 watermark 和当前未开放的只读副本延迟不在保证范围内。
 
