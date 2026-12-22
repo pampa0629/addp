@@ -94,6 +94,9 @@ class IcebergHostedTest(unittest.TestCase):
             runner.probe_develop(security, user, sample, direct={}, exception_filter=True, conjunction=True)
             self.assertIn('WHERE "telephone" IS NOT NULL AND "mobile" IS NOT NULL', calls[-2][1])
             self.assertIn('WHERE `telephone` IS NOT NULL AND `mobile` IS NOT NULL', calls[-1][1])
+            runner.probe_develop(security, user, sample, direct={}, exception_filter=True, grouped=True)
+            self.assertIn('WHERE "mobile" IS NOT NULL GROUP BY "telephone"', calls[-2][1])
+            self.assertIn('WHERE `mobile` IS NOT NULL GROUP BY `telephone`', calls[-1][1])
             runner.probe_develop(security, user, sample, direct={}, exception_filter=True, conjunction=True, aggregate=True)
             self.assertIn('COUNT(*) AS "total"', calls[-2][1])
             self.assertIn('COUNT(*) AS `total`', calls[-1][1])
@@ -410,6 +413,8 @@ class IcebergHostedTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_ARTIFACT_DIR=directory,
                                                                    ADDP_ONLINE_SECRET_DIR=directory, ADDP_ONLINE_ICEBERG_STORAGE="minio"):
             runner.write("parquet-scan.json", {"iceberg_data_items": 1})
+            for kind, prior in (("empty", "multi"), ("multi", "single"), ("single", "empty")):
+                runner.write(f"spark-before-group-{kind}.json", {"id": prior, "apps": [prior]})
             runner.write("spark-before-aggregate-empty.json", {"id": "bounded", "apps": ["bounded"]})
             runner.write("spark-before-aggregate-and.json", {"id": "all", "apps": ["all"]})
             runner.write("spark-before-aggregate-all.json", {"id": "conjunction", "apps": ["conjunction"]})
@@ -418,7 +423,7 @@ class IcebergHostedTest(unittest.TestCase):
             runner.write("spark-before-filter.json", {"id": "append", "apps": ["baseline", "append"]})
             runner.write("spark-baseline.json", {"id": "baseline", "apps": ["baseline"]})
             evidence = Path(directory, "iceberg-browser.json")
-            evidence.write_text(json.dumps({"spark": {"rows": 41}, "next_page_http": 403,
+            evidence.write_text(json.dumps({"result": "passed", "spark": {"rows": 41}, "next_page_http": 403,
                                             "warehouse_binding": {"conflict_http": 409, "edit_conflict": {"result": "passed"}},
                                             "metadata_only": {"result": "passed"},
                                             "append": {"result": "passed", "spark": {"rows": 61}},
@@ -427,6 +432,8 @@ class IcebergHostedTest(unittest.TestCase):
                                             "snapshot_lifecycle": {"result": "passed"},
                                             "node_grants": {"result": "passed", "recursive": {"nested": {"spark": {"rows": 1}},
                                                                                            "table_uuid": "table", "directory": {"item_id": 9},
+                                                                                           "grouping": {"result": "passed", "item_id": 9, "table_uuid": "table",
+                                                                                                        **{k: {"spark": {}} for k in ("single", "multi", "empty")}},
                                                                                            "aggregate": {"result": "passed", "item_id": 9, "table_uuid": "table",
                                                                                                          **{k: {"spark": {}} for k in ("all", "and", "empty")}},
                                                                                            "conjunction": {"result": "passed", "spark": {"rows": 2}}}},
@@ -442,13 +449,23 @@ class IcebergHostedTest(unittest.TestCase):
                 self.assertEqual(Path(env["ADDP_ONLINE_ICEBERG_BROWSER_DIR"]), runner.browser_directory())
                 print("1 passed")
 
+            def security(fields):
+                checkpoint = json.loads(evidence.read_text())
+                self.assertEqual(checkpoint["result"], "incomplete")
+                self.assertEqual(checkpoint["field_security"]["result"], "incomplete")
+                groups = checkpoint["node_grants"]["recursive"]["grouping"]
+                self.assertEqual([groups[k]["spark"]["application_id"] for k in ("single", "multi", "empty")],
+                                 ["single", "multi", app["id"]])
+                fields.update(result="passed")
+
             with patch.object(sys, "argv", ["runner", "browser"]), patch.object(os, "umask"), \
                     patch.object(runner.subprocess, "run", side_effect=browser), \
-                    patch.object(runner, "exercise_field_security", side_effect=lambda r: r.update(result="passed")), \
+                    patch.object(runner, "exercise_field_security", side_effect=security), \
                     patch.object(spark, "application_snapshot", side_effect=[{}, {"completedapps": [app]}]), \
                     patch.object(sys, "stdout", new_callable=io.StringIO) as output:
                 runner.main()
             report = dispatcher._parse_stage_report("scenario", output.getvalue())
+            self.assertEqual(report["result"], "passed")
             self.assertEqual(report, json.loads(evidence.read_text()))
             self.assertEqual(report["spark"], {"rows": 41, "application_id": "baseline"})
             self.assertEqual(report["append"]["spark"], {"rows": 61, "application_id": "append"})
@@ -457,7 +474,10 @@ class IcebergHostedTest(unittest.TestCase):
             self.assertEqual(report["node_grants"]["recursive"]["conjunction"]["spark"], {"rows": 2, "application_id": "conjunction"})
             aggregate = report["node_grants"]["recursive"]["aggregate"]
             self.assertEqual([aggregate[k]["spark"]["application_id"] for k in ("all", "and", "empty")],
-                             ["all", "bounded", app["id"]])
+                             ["all", "bounded", "empty"])
+            grouping = report["node_grants"]["recursive"]["grouping"]
+            self.assertEqual([grouping[k]["spark"]["application_id"] for k in ("single", "multi", "empty")],
+                             ["single", "multi", app["id"]])
             self.assertEqual(report["field_security"], {"result": "passed", "via": "gateway"})
             self.assertEqual(report["parquet_scan"], {"iceberg_data_items": 1})
 

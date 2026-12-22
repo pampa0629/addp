@@ -41,7 +41,8 @@ func ReadIcebergPage(ctx context.Context, lease *client.IcebergRuntimeRead, offs
 		return nil, errors.New("invalid Iceberg page")
 	}
 	if lease.Aggregate != nil {
-		if offset != 0 || limit != 1 || lease.FieldSelection != nil || lease.ExplicitProjection {
+		if offset != 0 || (lease.Aggregate.Keys == nil && (limit != 1 || lease.GroupLimit != 0)) ||
+			(lease.Aggregate.Keys != nil && (limit != lease.GroupLimit || len(lease.Aggregate.Keys) == 0)) || lease.FieldSelection != nil || lease.ExplicitProjection {
 			return nil, client.ErrIcebergReadChanged
 		}
 	} else if !datatype.ValidIcebergFields(lease.TableUUID, lease.FieldSelection, lease.ExplicitProjection) {
@@ -81,8 +82,23 @@ func ReadIcebergPage(ctx context.Context, lease *client.IcebergRuntimeRead, offs
 	var projection string
 	var expected []datatype.FieldInfo
 	var measures []client.IcebergAppliedMeasure
+	var keys []int
+	var groupBy []string
 	if lease.Aggregate != nil {
 		projection, expected, measures, err = icebergAggregate(lease, fields)
+		if err == nil && lease.Aggregate.Keys != nil {
+			// Resolve verified every key against the pinned schema. Compile the
+			// SELECT prefix, grouping clause and ordered receipt together.
+			quote := query.ForDialect("duckdb").QuoteIdentifier
+			var keyFields []datatype.FieldInfo
+			for _, key := range lease.Aggregate.Keys {
+				groupBy = append(groupBy, "src."+quote(key.Name))
+				keys = append(keys, key.FieldID)
+				keyFields = append(keyFields, datatype.FieldInfo{Name: key.Name, Type: key.Type, Nullable: key.Nullable, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: key.TableUUID, FieldID: key.FieldID}})
+			}
+			projection = strings.Join(groupBy, ", ") + ", " + projection
+			expected = append(keyFields, expected...)
+		}
 	} else {
 		projection, expected, err = icebergProjection(lease, fields)
 	}
@@ -97,7 +113,10 @@ func ReadIcebergPage(ctx context.Context, lease *client.IcebergRuntimeRead, offs
 	}
 	args := append([]any{location}, params...)
 	statement := "SELECT " + projection + " FROM iceberg_scan(?) AS src" + where
-	if lease.Aggregate == nil {
+	if len(groupBy) > 0 {
+		statement += " GROUP BY " + strings.Join(groupBy, ", ") + " ORDER BY " + strings.Join(groupBy, " ASC NULLS LAST, ") + " ASC NULLS LAST LIMIT ?"
+		args = append(args, limit+1)
+	} else if lease.Aggregate == nil {
 		statement += " ORDER BY ALL ASC NULLS LAST LIMIT ? OFFSET ?"
 		args = append(args, limit+1, offset)
 	}
@@ -108,10 +127,10 @@ func ReadIcebergPage(ctx context.Context, lease *client.IcebergRuntimeRead, offs
 	if err := bindIcebergFields(result, expected); err != nil {
 		return nil, err
 	}
-	if lease.Aggregate != nil && len(result.Rows) != 1 {
+	if lease.Aggregate != nil && (len(result.Rows) > limit || keys == nil && len(result.Rows) != 1) {
 		return nil, client.ErrIcebergReadChanged
 	}
-	page := &client.IcebergPage{AppliedMeasures: measures, AppliedGroups: applied, TableUUID: lease.TableUUID, Version: lease.Version, HasMore: len(result.Rows) > limit, Query: plugin.QueryResult{Columns: result.Columns, Fields: result.Fields, Rows: result.Rows}}
+	page := &client.IcebergPage{AppliedKeys: keys, AppliedMeasures: measures, AppliedGroups: applied, TableUUID: lease.TableUUID, Version: lease.Version, HasMore: len(result.Rows) > limit, Query: plugin.QueryResult{Columns: result.Columns, Fields: result.Fields, Rows: result.Rows}}
 	if page.HasMore {
 		page.Query.Rows = page.Query.Rows[:limit]
 	}

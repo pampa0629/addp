@@ -43,6 +43,11 @@ before_online_application_stop() {
     (source "$IDENTITY_ENV"; python3 -m scripts.test.iceberg-table-read-online cleanup)
 }
 source "$ROOT_DIR/scripts/utils/hosted-online.sh"
+# MinIO runs the Security lifecycle after the browser suite. Leave the
+# browser's 900 s cap intact and budget another 600 s for that second phase.
+if [[ "$storage" == minio ]]; then
+  export ADDP_ONLINE_TEST_TIMEOUT_SECONDS=1500
+fi
 export ADDP_OBSERVABILITY_LOGS_ENABLED=false
 export CONSOLE_URL=http://127.0.0.1:5170 SECURITY_URL=http://127.0.0.1:8194
 export SPARK_WORKFLOW_SHARED_HOST=127.0.0.1

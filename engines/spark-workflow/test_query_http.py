@@ -246,6 +246,17 @@ class QueryHTTPTest(unittest.TestCase):
         page = dict(query=query, table_uuid='bound', version=lease['version'], has_more=False,
                     applied_measures=[count, receipt])
         self.assertEqual(query_http._iceberg_result(page, lease, 1), page)
+        second = dict(source, name='y', field_id=7)
+        grouped = dict(lease, group_limit=2, aggregate=dict(lease['aggregate'], keys=[second, source]))
+        prefix = [dict(name=k['name'], type=k['type'], nullable=False,
+                       iceberg=dict(table_uuid='bound', field_id=k['field_id'])) for k in (second, source)]
+        empty = dict(page, applied_keys=[7, 9], query=dict(columns=['y', 'x', 'n', 'lo'], fields=prefix+fields, rows=[]))
+        self.assertEqual(query_http._iceberg_result(empty, grouped, 2), empty)
+        for ids in ([], None, [7], [9, 7], [7, 7], [7, 9, 8], [7, 9.0]):
+            with self.assertRaises(query_http.QueryRequestError):
+                query_http._iceberg_result(dict(empty, applied_keys=ids), grouped, 2)
+        with self.assertRaises(query_http.QueryRequestError):
+            query_http._iceberg_result(dict(page, applied_keys=[7]), lease, 1)
         for bad in (dict(page, has_more=True), dict(page, applied_measures=[count]),
                     dict(page, applied_measures=[receipt, count]),
                     dict(page, applied_measures=[count, dict(receipt, field_id=8)]),

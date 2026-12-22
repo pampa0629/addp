@@ -203,6 +203,26 @@ Console 在 DataItem 4 验全列，追加后原游标读 20＋20＋1 行，新�
 
 **Gateway 纳管和例外。** DataItem 11，表 UUID `fe535eca-fcbc-4a22-8f6f-b0502f50185a`。`field_security.develop.aggregate` 中无条件行计数均为 1，DuckDB 执行 `1fff23f4-5d60-4de3-8d9f-b1a082eb5835`，Spark 执行 `716b4a69-950d-4c15-8f88-4d1ad6b0e3d8`，应用 `app-20261222053455-0012`。纳管后重提行计数，以及持有效原值例外、仅在第二个条件引用受保护的 mobile 时，双端共四次均在准备阶段以 `protection_operation_unsupported` 拒绝，租约为零。对纳管前的计数在纳管后和最终撤权后各回读一次，双端合计四次历史 200 且省略结果，四次当次 403。此时仍纳管，单独撤权的证据见 DataItem 8。执行中撤权由 Develop 定向测试覆盖。
 
+### Develop 原生分组聚合
+
+`make test-common-iceberg-rest` 使用独占 Polaris 与 MinIO。DuckDB 与 Spark 对相同快照按 quality 得 3 组，按 quality、station 得 7 组，组合隐藏条件后为 2 组，空集保留列结构和回执但无行。覆盖 NULL 键和全 NULL 统计参数、超出 JavaScript 安全整数范围的 bigint、跨至少两个文件的单组 10,001 行和上限 2 时拒绝交付 3 组。Develop 模块测试另验漏键、乱序、重复元组、失配版本、错误计数、交付前撤权和历史回执。
+
+**首次 Hosted 的证据边界。** [Run 51035888782，Job 157571483558](https://github.com/pampa0629/addp/actions/runs/51035888782/job/157571483558) 固定在 `d7b19e3a9266b0f442598de50ebe99755c5a0212`。日志第 9500 行报告 Online 场景总超时。[工件 17540828664](https://github.com/pampa0629/addp/actions/runs/51035888782/artifacts/17540828664) 的 SHA-256 为 `5bca36c77c3d49c71baa1e257f5dd68dcd32afa2ad7da4b51de91ffa7036d386`，三个文件 CRC 通过。DataItem 8 的六次分组当次、历史及撤权拒绝均有浏览器记录，缺 Spark 应用编号及 Security 阶段回执。整轮失败，清理通过且无基础设施残留。修复仅将 MinIO 浏览器和后续 Security 共享的场景总时限从 900 秒调至 1500 秒，在进入 Security 前写入应用编号并标记未完成。浏览器、单次查询、Job 和 RustFS 的时限不变。
+
+**MinIO Hosted 复验。** 2026-12-22 北京时间，[#889](https://github.com/pampa0629/addp/pull/889) 的 [Run 51046333569，Job 157606977612](https://github.com/pampa0629/addp/actions/runs/51046333569/job/157606977612) 第一次执行成功。源码、工作流和浏览器回执固定在 `8952302b8885e3d3be6f49df00a025c4a2b884f0`。[工件 17546476898](https://github.com/pampa0629/addp/actions/runs/51046333569/artifacts/17546476898) 为 10,731 字节，SHA-256 为 `40ab10a28f9758c060075e847de02eaa88abf3808d3051bbf62626f385c06fce`，三个文件 CRC 通过。`summary.txt` 记录 `result=passed`、`cleanup=passed` 和 `infra_cleanup=zero_residuals`。
+
+**Console 经 Gateway。** Meta 登记 `science/nested/observations` 为 DataItem 8，UUID 为 `3d02fe27-953d-4ca2-aa67-ef9e88585ce7`。普通用户凭 System 递归 read 在 Manager 预览 20＋1 行。`iceberg-browser.json` 的 `node_grants.recursive.grouping` 中，双引擎六次执行各用一份租约。当次和历史的列序、原生键身份及每行值一致。单键 quality 的字段 ID 为 3，复合键 quality、station 的 ID 依次为 3、1。四个派生列依次为行数、reading 非空数、最小值和最大值。
+
+| 分组及结果 | DuckDB 执行 | Spark 执行及应用 |
+| --- | --- | --- |
+| 单键。`good AND checked` 得 19、18、1、21，`skip` 得 1、1、10、10，NULL 得 1、1、13、13 | `6b34ca0f-c0f6-4544-8692-b63a7fa70cd4` | `4a500cc4-6d6a-40ac-843f-2344f4be03b3`，`app-20261222121638-0008` |
+| 复合键，reading 在 [11, 15) 内。前两组为 `good AND checked` 下的 nested-11、nested-14，末组为 NULL 下的 nested-13。每组一行，最小值和最大值相等，按顺序为 11、14、13 | `fed84ed2-6bcf-4d20-8157-c3962b90b111` | `5107e8a2-eac1-4875-b558-3e93d6c01ca0`，`app-20261222121703-0009` |
+| 复合键，reading 在 [10, 11) 内且 quality 等于 `good AND checked`。保留六列，零行 | `f61c4d52-8591-4218-a023-3ed8e4272215` | `939846b0-4041-4069-9fee-2584a39eb388`，`app-20261222121728-0010` |
+
+撤销 `02e09081-a90a-45bc-bc6b-643d34c5000e` 返回 200，System 复核与 Manager 原游标下一页均为 403。六次历史仅保留成功审计，原执行 `/result` 均为 403。六次重提均在 HTTP 200 的执行轮询中得到 `permission_denied`，新增租约为零。跨文件合组和超限整批拒绝由上方独占实库覆盖。
+
+**Security 经 Gateway。** DataItem 11，UUID 为 `0d37dc09-5948-48fb-8c04-68d645604db6`。纳管前按 phone 分组，两端各一组、计数 1，Spark 应用为 `app-20261222122218-0015`。纳管后重提，以及持有效个人原值例外、按 telephone 分组且仅在过滤条件使用 mobile 时，两端共四次均以 `protection_operation_unsupported` 拒绝，未申请租约。对纳管前的两次执行，在纳管后和最终撤权后共回读八次，四次历史 200 且无结果，四次当次 403，均无原值。此表撤权时仍在纳管，单独撤权见上表。
+
 ### 本机 Console 双引擎聚合复验
 
 2026-12-22 北京时间，[#833](https://github.com/pampa0629/addp/pull/833) 和 [#844](https://github.com/pampa0629/addp/pull/844) 随 [#862](https://github.com/pampa0629/addp/pull/862) 合入。17:53:41 和 17:59:09 两次核对 Gateway、System、Meta、Develop 及 DuckDB 均运行 `d2905fe0812dbcd83338799d4f8c55d21aaecc72`。Spark Workflow 报 healthy，进程工作目录为共享主线的 `engines/spark-workflow`，源码与该提交一致，健康接口不返回 SHA。

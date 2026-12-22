@@ -170,10 +170,24 @@ def _pinned_frame(spark, iceberg, ops):
     return DataFrame(sql.Dataset.ofRows(spark._jsparkSession, relation), spark)
 
 
+def lease_keys(lease, limit):
+    plan = lease['aggregate']
+    if 'keys' not in plan:
+        if limit != 1 or 'group_limit' in lease:
+            raise ValueError('invalid global aggregate page')
+        return []
+    if type(lease.get('group_limit')) is not int or limit != lease['group_limit'] or not 1 <= limit <= 2000:
+        raise ValueError('invalid Iceberg group limit')
+    keys = lease_fields(dict(lease, field_selection=plan['keys'], explicit_projection=False))
+    if any('alias' in key or key['type'] not in ('string', 'int', 'bigint', 'bool') for key in keys):
+        raise ValueError('invalid Iceberg group key')
+    return keys
+
+
 def lease_measures(lease):
     plan = lease['aggregate']
     if (lease.get('field_selection') is not None or lease.get('explicit_projection', False) is not False
-            or not isinstance(plan, dict) or set(plan) != {'measures'}
+            or not isinstance(plan, dict) or set(plan) not in ({'measures'}, {'measures', 'keys'})
             or not isinstance(plan['measures'], list) or not plan['measures']):
         raise ValueError('invalid Iceberg aggregate')
     aliases, args = set(), {}
@@ -195,7 +209,7 @@ def lease_measures(lease):
     return plan['measures'], list(args.values())
 
 
-def _aggregate_page(frame, metadata, lease, column):
+def _aggregate_page(frame, metadata, lease, column, keys):
     from pyspark.sql import functions as F
     from query_driver import result_schema, result_value
 
@@ -218,14 +232,32 @@ def _aggregate_page(frame, metadata, lease, column):
             receipt = {'op': 'count_value' if func is F.count else func.__name__, 'field_id': field_id}
         expressions.append(expr.alias(alias))
         receipts.append(dict(receipt, alias=alias))
-    result = frame.agg(*expressions)
+    key_columns, key_ids = [], []
+    if keys:
+        for name, _, field in _projection(metadata, dict(lease, explicit_projection=True, field_selection=keys)):
+            if name != field['name']:
+                raise ValueError('Iceberg grouping column changed')
+            key_columns.append(column(name))
+            key_ids.append(field['field_id'])
+        result = frame.groupBy(*key_columns).agg(*expressions)
+        # Limit the final sorted groups, never the source rows.
+        result = result.orderBy(*(c.asc_nulls_last() for c in key_columns)).limit(lease['group_limit'] + 1)
+    else:
+        result = frame.agg(*expressions)
     columns, fields = result_schema(result.schema)
+    if columns != [k['name'] for k in keys] + [m['alias'] for m in measures]:
+        raise ValueError('unexpected aggregate columns')
+    for field, key in zip(fields, keys):
+        if field['type'] != key['type']:
+            raise ValueError('unexpected grouping column type')
+        field.update(nullable=key['nullable'], iceberg={'table_uuid': lease['table_uuid'], 'field_id': key['field_id']})
     rows = result.collect()
-    if len(rows) != 1 or columns != [m['alias'] for m in measures]:
-        raise ValueError('unexpected aggregate result')
-    values = {field['name']: result_value(field, rows[0][i]) for i, field in enumerate(fields)}
+    if (not keys and len(rows) != 1) or (keys and len(rows) > lease['group_limit']):
+        raise ValueError('unexpected aggregate row count')
+    values = [{field['name']: result_value(field, row[i]) for i, field in enumerate(fields)} for row in rows]
     return {'applied_measures': receipts, 'has_more': False,
-            'query': {'fields': fields, 'columns': columns, 'rows': [values]}}
+            **({'applied_keys': key_ids} if keys else {}),
+            'query': {'fields': fields, 'columns': columns, 'rows': values}}
 
 
 def snapshot_page(spark, lease, offset, limit):
@@ -242,7 +274,8 @@ def snapshot_page(spark, lease, offset, limit):
         ops = iceberg.StaticTableOperations(lease['version']['metadata_location'], io)
         metadata = ops.current()
         if 'aggregate' in lease:
-            if offset != 0 or limit != 1:
+            keys = lease_keys(lease, limit)
+            if offset != 0:
                 raise ValueError('invalid aggregate page')
         else:
             projection = _projection(metadata, lease)
@@ -258,7 +291,7 @@ def snapshot_page(spark, lease, offset, limit):
         if 'aggregate' in lease:
             return {'table_uuid': lease['table_uuid'], 'version': lease['version'],
                     **({'applied_groups': applied} if applied else {}),
-                    **_aggregate_page(frame, metadata, lease, column)}
+                    **_aggregate_page(frame, metadata, lease, column, keys)}
 
         # Select before sorting or collecting. Both column references and
         # aliases are literal identifiers, never SQL or nested-field expressions.
