@@ -1463,6 +1463,28 @@ definitions:
       search:
         type: string
     type: object
+  client.ServiceSource:
+    properties:
+      definition_hash:
+        type: string
+      item_id:
+        type: integer
+      revision:
+        type: string
+      service_id:
+        type: integer
+      service_type:
+        type: string
+      target:
+        $ref: '#/definitions/plugin.EngineCatalogPath'
+    type: object
+  client.ServiceSourcePublication:
+    properties:
+      source:
+        $ref: '#/definitions/client.ServiceSource'
+      user_credential:
+        type: string
+    type: object
   client.TransferFieldConnection:
     properties:
       connection_info:
@@ -2394,6 +2416,37 @@ definitions:
         items:
           type: string
         type: array
+    type: object
+  github_com_addp_system_internal_engineaccess.ServiceSourceGrant:
+    properties:
+      engine_id:
+        type: integer
+      expires_at:
+        type: string
+      issued_at:
+        type: string
+      issuer_id:
+        example: "0"
+        type: string
+      item_fingerprint:
+        type: string
+      item_id:
+        type: integer
+      reason:
+        type: string
+      revision:
+        type: string
+      revoked_at:
+        type: string
+      revoked_by:
+        example: "0"
+        type: string
+      service_id:
+        type: integer
+      service_type:
+        type: string
+      source_name:
+        type: string
     type: object
   github_com_addp_system_internal_engineaccess.SourceGrantInspection:
     properties:
@@ -9950,6 +10003,106 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - system.service_map_access.execute
+  /engine-access/read-checks/service-source:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 服务版本与受管来源 | Service revision and managed source
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/client.ServiceSource'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_engineaccess.SourceReadCheck'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 核验服务版本的来源读取权 | Check a service revision source grant
+      tags:
+      - 源数据读取检查 | Source Data Read Checks
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.service_map_access.execute
+  /engine-access/read-checks/service-source-publication:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 服务版本与受管来源 | Service revision and managed source
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/client.ServiceSourcePublication'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_engineaccess.SourceReadCheck'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 按发布人当前资格办理来源读取授权 | Issue a source grant at publication
+      tags:
+      - 源数据读取检查 | Source Data Read Checks
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.service_map_access.execute
   /engine-access/read-checks/transfer-field-recommendation:
     post:
       consumes:
@@ -11186,6 +11339,120 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - system.engine_access_grant.read
+  /engines/{id}/access_grants/service-sources:
+    get:
+      parameters:
+      - description: 引擎 ID | Engine ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 数据项 ID | DataItem ID
+        in: query
+        name: item_id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/github_com_addp_system_internal_engineaccess.ServiceSourceGrant'
+            type: array
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查看数据项的服务来源授权 | List service grants for a managed table
+      tags:
+      - 源数据授权 | Source Data Grants
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.engine_access_grant.read
+  /engines/{id}/access_grants/service-sources/{revision}/revoke:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 引擎 ID | Engine ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 发布版本 | Publication revision
+        in: path
+        name: revision
+        required: true
+        type: string
+      - description: 撤销原因 | Revocation reason
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api.RevokeEngineAccessGrantRequest'
+      responses:
+        "204":
+          description: 已撤销 | Revoked
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 只撤销指定服务版本的来源读取授权 | Revoke only one service revision source grant
+      tags:
+      - 源数据授权 | Source Data Grants
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.engine_access_grant.revoke
   /engines/{id}/access_handling_scope:
     get:
       description: 当前 Tenant User 需独立办理 Permission 和有效引擎管理委派，等待锁后重新检查资格与到期；只返回当次观察，不授予读取、业务确认、委派、受理或

@@ -36,6 +36,8 @@ const (
 	MsgSnapshotRefreshFailed         = "service.err.snapshot_refresh_failed"
 	MsgSQLOutputContractFailed       = "service.err.sql_output_contract_failed"
 	MsgAuthenticationRequired        = "service.err.authentication_required"
+	MsgSourceDenied                  = "service.err.source_denied"
+	MsgSourceUnavailable             = "service.err.source_unavailable"
 	MsgQuerySampleForbidden          = "service.err.query_sample_forbidden"
 	MsgQuerySampleUnavailable        = "service.err.query_sample_unavailable"
 	MsgQuerySampleFailed             = "service.err.query_sample_failed"
