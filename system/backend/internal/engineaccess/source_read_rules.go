@@ -246,17 +246,17 @@ func (r *Repository) queryCurrentSourceRules(ctx context.Context, request source
 		timing.queryCount++
 		timing.started = time.Now()
 	}
-	lineage := lineageTiming(ctx)
+	diagnostics := metadataTiming(ctx)
 	var started time.Time
-	if lineage != nil {
-		lineage.ruleQueries++
+	if diagnostics != nil {
+		diagnostics.ruleQueries++
 		started = time.Now()
 	}
 	err = r.db.WithContext(ctx).Raw(query, request.TenantID,
 		request.Source.PrincipalID, request.Source.MembershipID, request.Source.AuthorizationVersion,
 		string(batch), request.NodeFirst).Scan(&rows).Error
-	if lineage != nil {
-		lineage.ruleSQL += time.Since(started)
+	if diagnostics != nil {
+		diagnostics.ruleSQL += time.Since(started)
 	}
 	if err != nil {
 		return nil, err

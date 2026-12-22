@@ -20,15 +20,23 @@ for (const locale of ['zh-cn', 'en']) {
     let releasePreview
     const previewPending = new Promise(resolve => { releasePreview = resolve })
     await installBackend(page, locale, 200, '', previewPending)
+    const metadataReads = []
+    await page.route('**/api/v1/meta/items/8', route => {
+      metadataReads.push(route.request().url())
+      return json(route, { id: 8, item_type: 'table', full_name: 'example.first' })
+    })
     await page.goto(`/data-explorer?locator=${encodeURIComponent(itemLocator('first'))}`)
     const loading = page.getByTestId('preview-loading')
     try {
       await expect(loading).toHaveText(locale === 'zh-cn' ? '加载中...' : 'Loading...')
+      expect(metadataReads).toEqual([])
       await expect(page.getByText(locale === 'zh-cn' ? '暂无可预览数据' : 'No preview data available', { exact: true })).toHaveCount(0)
     } finally {
       releasePreview()
     }
     await expect(loading).toHaveCount(0)
+    // This response has no item_meta. Fetch it once after the preview settles.
+    await expect.poll(() => metadataReads.length).toBe(1)
     await expect(page.locator('.preview-panel .el-table__empty-text')).toBeVisible()
   })
 

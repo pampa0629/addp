@@ -38,3 +38,24 @@ func TestIntegrationMetricsCollectionHealthSource(t *testing.T) {
 		t.Fatal("unexpected collection health")
 	}
 }
+
+func TestCollectionPulseRejectsIncompleteAndInconsistentSnapshots(t *testing.T) {
+	at := time.Unix(1800000000, 0)
+	values := map[string]float64{"sampled_at": 1799999999.125, "refreshes": 20, "failures": 2, "timeout": 1, "discovered": 4, "online": 2, "failed": 1}
+	got, err := parseCollectionPulse(values, at)
+	if err != nil || got.Discovered-got.Online-got.Failed != 1 || got.TimedOut != 1 || got.SampledAt.Nanosecond() != 125000000 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	for key, bad := range map[string]float64{"sampled_at": 1799999983, "refreshes": 1, "timeout": 2, "online": 4, "failed": 1.1} {
+		original := values[key]
+		values[key] = bad
+		if _, err := parseCollectionPulse(values, at); err == nil {
+			t.Fatal("accepted", key)
+		}
+		delete(values, key)
+		if _, err := parseCollectionPulse(values, at); err == nil {
+			t.Fatal("missing", key)
+		}
+		values[key] = original
+	}
+}

@@ -28,6 +28,11 @@ func Handler(read func(context.Context) (Snapshot, error)) http.Handler {
 		epoch := sha256.Sum256([]byte(snapshot.RunID))
 		generation := hex.EncodeToString(epoch[:])
 		fmt.Fprintf(&w, "addp_redis_observed_at_seconds %d\n", snapshot.SampledAt.Unix())
+		if !snapshot.connectionStart.IsZero() {
+			fmt.Fprintf(&w, "addp_redis_source_connect_started_timestamp_seconds %.3f\n", float64(snapshot.connectionStart.UnixMilli())/1000)
+			fmt.Fprintf(&w, "addp_redis_source_connect_seconds %.9f\n", snapshot.connectDuration.Seconds())
+			fmt.Fprintf(&w, "addp_redis_source_ping_seconds %.9f\n", snapshot.pingDuration.Seconds())
+		}
 		for _, name := range names {
 			definition, ok := exportedMetrics[name]
 			if !ok {

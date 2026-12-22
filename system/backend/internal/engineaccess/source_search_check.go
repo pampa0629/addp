@@ -73,6 +73,10 @@ func (s *Service) checkSourceVisibilityTargets(ctx context.Context, credential s
 	if timing != nil {
 		timing.metadataBinding = time.Since(started)
 	}
+	preview := metadataTiming(ctx)
+	if preview != nil {
+		preview.binding = time.Since(started)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -112,6 +116,11 @@ func (s *Service) checkSourceVisibilityTargets(ctx context.Context, credential s
 		contentPositions[i] = len(rules)
 		paths = append(paths, path)
 		rules = append(rules, sourceRuleTarget{Binding: binding, Action: shared.SourceAccessRead, NativeObjectFormat: formats[binding.ItemFingerprint]})
+	}
+	if preview != nil {
+		preview.activeAuth = &preview.final
+		observedAt := time.Now()
+		defer func() { preview.observation = time.Since(observedAt) }()
 	}
 	if len(rules) == 0 {
 		if timing != nil {
@@ -173,11 +182,20 @@ func (s *Service) CheckManagerObjectPreview(ctx context.Context, credential stri
 	resolve := func(auth *iam.AuthContextService) (*shared.AuthContext, error) {
 		return resolveSearchCredential(ctx, auth, credential)
 	}
+	preview := metadataTiming(ctx)
+	if preview != nil {
+		preview.activeAuth = &preview.preMeta
+	}
 	tenant, err := s.repository.resolveSourceCredentialTenant(ctx, resolve, qualifyManagerPreviewRead)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.repository.checkSourceAccessAction(ctx, tenant, int64(request.Targets[0].EngineID), shared.SourceAccessMetadataRead); err != nil {
+	started := time.Now()
+	err = s.repository.checkSourceAccessAction(ctx, tenant, int64(request.Targets[0].EngineID), shared.SourceAccessMetadataRead)
+	if preview != nil {
+		preview.actionCheck = time.Since(started)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return s.checkSourceVisibilityTargets(ctx, credential, tenant, request, qualifyManagerPreviewRead, false)

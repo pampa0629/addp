@@ -229,3 +229,18 @@ other = "接收器新增丢弃或写入失败"
 
 [monitor.platform_alert.name.source_early_cleaning]
 other = "源文件提前清理风险"
+
+[monitor.platform_alert.name.discovery_failed]
+other = "指标目标发现持续失败"
+
+[monitor.platform_alert.name.target_samples_missing]
+other = "已发现目标持续缺样"
+
+[monitor.platform_alert.name.scrape_timeout]
+other = "指标抓取持续超时"
+
+[monitor.platform_alert.name.scrape_failed]
+other = "指标抓取持续失败"
+
+[monitor.platform_alert.name.target_excluded]
+other = "采集目标持续被排除"

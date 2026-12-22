@@ -153,6 +153,14 @@ func wecomPlatformAlertPayload(raw, deliveryID string) (any, error) {
 		}
 		e := event.Evidence
 		content = fmt.Sprintf("**ADDP 服务组：%s**\n> 规则：%s\n> 模块：%s\n> 角色／用途：%s / %s\n> 在线副本：%d\n> 事件发生时间（UTC）：%s\n> 告警 ID：%d\n> 事件 ID：%s", label, wecomText(e.RuleName), wecomText(e.ModuleName), wecomText(e.Role), wecomText(e.RuntimeName), e.OnlineReplicas, event.OccurredAt.UTC().Format(time.RFC3339Nano), event.IncidentID, wecomText(event.EventID))
+	} else if event.Schema == "addp.platform-collection-alert/v1" && event.EventID != "" && event.IncidentID != 0 && !event.OccurredAt.IsZero() {
+		label := map[string]string{"opened": "采集健康预警", "resolved": "采集健康恢复"}[event.EventType]
+		facts := PlatformAlertEvaluation{Category: models.PlatformAlertCategoryCollection, SubjectKind: event.SubjectKind, SubjectID: event.SubjectID, Signal: event.Signal, Severity: event.Severity, Verdict: PlatformAlertRisk}
+		if label == "" || !facts.valid() {
+			return nil, ErrLogInvalid
+		}
+		name := platformAlertName(models.PlatformAlertIncident{Category: facts.Category, Signal: event.Signal}, "zh-CN")
+		content = fmt.Sprintf("**ADDP %s**\n> 采集任务：%s\n> 信号：%s\n> 时间：%s\n> 事件：%d", label, collectionJob, wecomText(name), event.OccurredAt.UTC().Format(time.RFC3339Nano), event.IncidentID)
 	} else if event.Schema == "addp.platform-credential-expiry-alert/v1" && event.SubjectKind == models.PlatformAlertSubjectHighGoRole && event.EventID != "" && event.IncidentID != 0 && !event.OccurredAt.IsZero() {
 		label := map[string]string{"opened": "口令到期预警", "resolved": "口令到期预警恢复"}[event.EventType]
 		var saved struct {

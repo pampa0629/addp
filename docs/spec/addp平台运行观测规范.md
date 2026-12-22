@@ -117,7 +117,7 @@ flowchart LR
 | 环境 | 当前支持与边界 |
 | --- | --- |
 | 原生 Linux 主机 | 内核 5.12+，host 网络／PID 和只读宿主挂载；按真实挂载、设备及网卡展示完整主机指标。 |
-| Docker Desktop Linux VM | 单独登记为承载 Business／Infra 的 virtual 主机。仅启用 cpu、meminfo、loadavg、diskstats、stat、uname、time；关闭 filesystem、netdev、netstat。磁盘统计仅代表 VM 内核设备。 |
+| Docker Desktop Linux VM | 单独登记为承载 Business／Infra 的 virtual 主机。仅启用 cpu、meminfo、loadavg、diskstats、stat、schedstat、uname、time；关闭 filesystem、netdev、netstat。磁盘统计仅代表 VM 内核设备。 |
 | 原生 macOS 服务 | 观察自身 Go 进程 CPU、当前 RSS 和时长，不绑定到 Desktop VM 冒充其进程 |
 | 自身 cgroup 采样 | Linux Common SDK 显式选择 `cgroup_v2=true` 后已接入自身组原始量及内核身份；仅有组样本不证明独立容器或配额，见 [6.1][doc3] |
 | 单实例资源组观测 | 已接通部署证明关联、System 投影及 Monitor 单实例即时查询／页面；利用率仍须完整、新鲜且匹配的限制层级证明，见 [6.1][doc3]、[6.2](运行指标与资源查询.md#62-资源查询与预算) |

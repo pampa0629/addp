@@ -1739,8 +1739,12 @@ before_disks = diskstats_snapshot()
 raw = get(node_base + '/metrics', source_context).decode()
 after_disks = diskstats_snapshot()
 collectors = dict(re.findall(r'^node_scrape_collector_success\{collector="([^"]+)"\} (\S+)$', raw, re.M))
-assert set(collectors) == {'cpu', 'meminfo', 'loadavg', 'diskstats', 'stat', 'uname', 'time'}, collectors
+assert set(collectors) == {'cpu', 'meminfo', 'loadavg', 'diskstats', 'stat', 'schedstat', 'uname', 'time'}, collectors
 assert all(value == '1' for value in collectors.values()), collectors
+for field in ('waiting_seconds_total', 'running_seconds_total', 'timeslices_total'):
+    values = re.findall(r'^node_schedstat_' + field + r'\{cpu="([^"]+)"\} (\S+)$', raw, re.M)
+    assert len(dict(values)) == len(values) == engine['NCPU'], (field, values)
+    assert all(math.isfinite(float(value)) and float(value) >= 0 for _, value in values), field
 assert not re.search(r'^node_(?:filesystem_|network_|netstat_)', raw, re.M)
 # ProcDiskstats fields: completions, sectors (512 B), elapsed ticks (ms), busy ticks.
 disk_fields = {'node_disk_reads_completed_total': (0, 1), 'node_disk_read_bytes_total': (2, 512),
@@ -1800,8 +1804,10 @@ def limited_samples():
     selector = '{job="addp_nodes",addp_node_id="' + projection[0]['labels']['addp_node_id'] + '"}'
     return (job_is_up('addp_nodes', '1') and len(query('node_memory_MemTotal_bytes' + selector)) == 1
             and bool(query('node_disk_written_bytes_total' + selector))
+            and len(query('node_schedstat_waiting_seconds_total' + selector)) == len(cores)
+            and len(query('node_schedstat_timeslices_total' + selector)) == len(cores)
             and not query('node_filesystem_size_bytes' + selector))
-eventually(limited_samples, 'limited VM disk metrics enter the sole HTTP SD job without filesystem samples')
+eventually(limited_samples, 'limited VM disk and scheduler metrics enter the sole HTTP SD job without filesystem samples')
 query_env.update(MONITOR_PROMETHEUS_URL=base, ADDP_METRICS_QUERY_NODE_ID=projection[0]['labels']['addp_node_id'],
                  ADDP_METRICS_QUERY_INSTANCE=node_instance, ADDP_METRICS_QUERY_RESTRICTED_VM='1')
 subprocess.run(['go', 'test', './internal/resourcequery', '-run',

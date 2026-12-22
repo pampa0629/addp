@@ -1659,6 +1659,7 @@ definitions:
           - process_resource
           - service_availability
           - credential_expiry
+          - collection_health
           type: string
         type: array
       channel:
@@ -4659,6 +4660,7 @@ paths:
         - process_resource
         - service_availability
         - credential_expiry
+        - collection_health
         in: query
         name: category
         type: string

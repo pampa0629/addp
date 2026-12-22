@@ -319,6 +319,11 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 				if err != nil || session == nil {
 					t.Fatal("real User session missing", err)
 				}
+				if kind == "nfs" && format == "netcdf" {
+					t.Run("object preview diagnostics", func(t *testing.T) {
+						exercisePreviewDiagnostics(t, ctx, service, session.AccessToken, primary)
+					})
+				}
 				if kind == "nfs" && format == "tiff" {
 					path := plugin.FileDirectoryPath(engine.ID, "models")
 					service.WithNodeIdentityReader(nodeIdentityReaderFunc(func(_ context.Context, tenant uint, q authorizationfacts.NodeIdentityQuery) (*authorizationfacts.NodeIdentity, error) {
