@@ -9903,6 +9903,21 @@ def test_d8_watershed_random_forest_complete_walk_oracle(tmp_path,seed):
     assert [p.read_bytes() for p in paths]==before
 
 
+@pytest.mark.parametrize('operator', ['_d8_watershed', '_d8_subcatchments'])
+def test_d8_watershed_adjacent_large_ids_and_unselected_zero(operator):
+    import operators.raster_compute as compute
+
+    high = 2**53 - 1
+    directions = np.array([[1., 1., 0., np.nan, 1., 1., 0., np.nan]])
+    points = np.array([[np.nan, -0., high - 1, 0., np.nan, -0., high, 0.]])[:, ::-1]
+    points.flags.writeable = False
+    expected = np.array([[high, high, 0., np.nan, high - 1, high - 1, 0., np.nan]])
+    actual = getattr(compute, operator)(directions, points)
+    assert actual.dtype == np.float64
+    np.testing.assert_array_equal(actual, expected)
+    assert not np.signbit(actual[actual == 0]).any()
+
+
 def test_d8_watershed_intermediate_points_share_final_outlet_without_overlap():
     import operators.raster_compute as compute
     directions=np.full((3,5),np.nan);directions[0,0]=2;directions[1,1]=2;directions[2,:]=[1,1,1,1,0]

@@ -6618,20 +6618,22 @@ def _d8_point_catchments(directions, points, error, *, reject_nested):
         raise error('empty')
     if np.unique(selected).size != selected.size:
         raise error('duplicate')
-    labels = np.zeros(directions.size, dtype=np.int64)
-    original = points.ravel()
-    for cell in order[::-1]:
-        target = int(downstream[cell])
-        inherited = labels[target] if target >= 0 else 0
-        if original[cell] > 0:
+    # Validated IDs are exact in Float64. Propagate directly in the output buffer.
+    labels = np.full(directions.size, np.nan)
+    ids = memoryview(labels)
+    original = memoryview(points.ravel())
+    targets = memoryview(downstream)
+    for cell in memoryview(order)[::-1]:
+        target = targets[cell]
+        inherited = ids[target] if target >= 0 else 0.0
+        point = original[cell]
+        if point > 0:
             if reject_nested and inherited != 0:
                 raise error('nested')
-            labels[cell] = int(original[cell])
+            ids[cell] = point
         else:
-            labels[cell] = inherited
-    result = labels.reshape(directions.shape).astype(np.float64)
-    result[~valid] = np.nan
-    return result
+            ids[cell] = inherited
+    return labels.reshape(directions.shape)
 
 
 def _d8_watershed(directions, points):
