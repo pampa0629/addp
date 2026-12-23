@@ -992,7 +992,7 @@ def validate_manager_import_browser(report, run_id, identity, stage, proof=None)
     return report
 
 
-def run_manager_import(client, engine_id, identity, timeout, owned_ids, outsider):
+def run_manager_import(client, engine_id, identity, timeout, owned_ids, outsider, authorizer):
     browser_upload = run_manager_import_browser(engine_id, identity, owned_ids)
     submitted = browser_upload["submission"]
     task_id = positive_int(submitted.get("transfer_task_id"), "import task id")
@@ -1037,12 +1037,15 @@ def run_manager_import(client, engine_id, identity, timeout, owned_ids, outsider
         raise SuiteError("Manager import lost its exact source locator")
     for user in (client, outsider):
         user.request("POST", "/api/v1/meta/inspect", (403,), {"locator": source})
-    denied_execution = verify_import_private_access(outsider, task_id, identity, timeout)
+    denials = verify_import_private_access(outsider, task_id, identity, timeout, authorizer, engine_id)
+    if identifier in (denials["target"]["execution_id"], denials["source"]["execution_id"]):
+        raise SuiteError("private import reused the upload execution")
 
     proof = {"transfer_task_id": task_id, "transfer_execution_id": identifier,
             "meta_basic_scan_execution_id": basic_id, "meta_scan_execution_id": deep_id, "target_item_id": item["id"],
             "records_read": 2, "records_written": 2, "current_user_origin_verified": True,
-            "automatic_scan_verified": True, "user_inspect_rejected": True, "non_uploader_rejected": True, "rejected_execution_id": denied_execution}
+            "automatic_scan_verified": True, "user_inspect_rejected": True, "non_uploader_rejected": True,
+            "private_access": denials, "rejected_execution_id": denials["source"]["execution_id"]}
     proof["browser"] = {"upload": browser_upload, "rejection": run_manager_import_browser(engine_id, identity, owned_ids, proof)}
     return proof
 
@@ -1523,7 +1526,7 @@ def run_manager_import_with_grant(client, engine_id, identity, timeout, owned_id
     revoked_id = None
     scenario_failed = False
     try:
-        report = run_manager_import(client, engine_id, identity, timeout, owned_ids, outsider)
+        report = run_manager_import(client, engine_id, identity, timeout, owned_ids, outsider, authorizer)
         execution_id = report["transfer_execution_id"]
         grant, path = import_grant_history(authorizer, engine_id, identity, execution_id)
         facts = REGISTRATION.read_exact_record_authorization_facts(authorizer, path)
@@ -1695,29 +1698,93 @@ def record_manager_import_receipt(repository, artifact_dir, run_id, identity, en
     path.write_text(json.dumps(receipt, sort_keys=True) + "\n")
 
 
-def verify_import_private_access(outsider, task_id, owner_identity, timeout):
-    identity = validate_user_identity(outsider, int(owner_identity["tenant_id"]))
-    if identity["principal_id"] == owner_identity["principal_id"]:
+def import_denial_facts(tenant, principal, task_id, identifier):
+    """The public DTO omits the write-check error. Compare it inside the disposable DB only."""
+    hosted = import_module("scripts.test.execution-online-support")
+    tenant, principal, task_id = map(hosted.positive, (tenant, principal, task_id))
+    identifier = hosted.identifier(identifier)
+    query = f"""SELECT json_build_object(
+        'write_denied', e.error_details->>'message' =
+            'bounded write authorization: tenant API POST /api/v1/system/engine-access/write-checks/transfer-table returned HTTP 403',
+        'source_denied', e.error_details->>'message' =
+            'transfer source protection preparation failed: private import source verification failed',
+        'writes', (SELECT coalesce(json_agg(a.details->'grants'), '[]'::json) FROM system.audit_logs a
+            WHERE a.tenant_id=e.tenant_id AND a.principal_id=e.actor_principal_id
+              AND a.event_name='system.transfer_table_write.authorized' AND a.result='succeeded'
+              AND a.entity_type='transfer_execution' AND a.entity_id=e.execution_id
+              AND a.details->>'mode'='replace' AND a.details->>'attempt'=e.attempt::text))
+        FROM common.task_executions e WHERE e.tenant_id={tenant} AND e.actor_principal_id={principal}
+          AND e.module='transfer' AND e.source_task_id='{task_id}' AND e.execution_id='{identifier}'
+          AND e.status='failed' AND e.attempt=1 AND NOT EXISTS (
+              SELECT 1 FROM common.task_executions child WHERE child.tenant_id=e.tenant_id
+              AND child.parent_execution_id=e.execution_id AND child.module='meta')"""
+    return hosted.OwnedDeployment().read(query)
+
+
+def verify_import_private_access(outsider, task_id, owner_identity, timeout, authorizer, engine_id):
+    tenant = positive_int(owner_identity["tenant_id"], "import tenant")
+    identity = validate_user_identity(outsider, tenant)
+    peer = identity["principal_id"]
+    if peer == owner_identity["principal_id"]:
         raise SuiteError("import private-source proof requires a distinct User")
-    return verify_unreadable_source_execution(outsider, task_id, timeout, expected_code="data_protection_required")
+    proof = {"task_id": task_id, "principal_id": peer, "tenant_id": tenant, "result": "incomplete"}
+    artifact = Path(required_environment("ADDP_ONLINE_ARTIFACT_DIR")) / "manager-import-denials.json"
+
+    def check(stage, grants):
+        evidence = proof[stage] = {}
+        result = denied_execution(outsider, task_id, timeout, evidence=evidence)
+        identifier = result["execution_id"]
+        code = result.get("error_details", {}).get("code")
+        if (result.get("task_id") != task_id or result.get("bytes_read") != 0 or result.get("bytes_written") != 0
+                or code != ("data_protection_required" if grants else None)):
+            raise SuiteError(f"unexpected private import {stage} refusal")
+        facts = import_denial_facts(tenant, int(peer), task_id, identifier)
+        if facts != dict(write_denied=not grants, source_denied=bool(grants), writes=[grants] if grants else []):
+            raise SuiteError(f"private import {stage} refusal did not match the execution and write audit")
+        proof[stage]["verified"] = True
+
+    try:
+        check("target", {})
+        with disposable_target_writes(authorizer, outsider, tenant, engine_id, peer) as writes:
+            proof["temporary_writes"] = writes
+            check("source", writes["grants"])
+            if proof["target"]["execution_id"] == proof["source"]["execution_id"]:
+                raise SuiteError("private import reused the target refusal")
+        proof["result"] = "passed"
+        return proof
+    finally:
+        artifact.write_text(json.dumps(proof, sort_keys=True) + "\n")
 
 
-def verify_unreadable_source_execution(client, task_id, timeout, *, expected_code="transfer_execution_authorization_denied"):
+def verify_unreadable_source_execution(client, task_id, timeout):
+    result = denied_execution(client, task_id, timeout)
+    if result.get("error_details", {}).get("code") != "transfer_execution_authorization_denied":
+        raise SuiteError("native source did not prove a claim denial")
+    return result["execution_id"]
+
+
+def denied_execution(client, task_id, timeout, *, evidence=None):
     started = _object(client.request("POST", f"/api/v1/transfer/task-definitions/{task_id}/start", (200,)).payload, "denied source execution")
     identifier = started.get("execution_id")
     if not isinstance(identifier, str) or str(uuid.UUID(identifier)) != identifier:
         raise SuiteError("denied source admission lost its execution UUID")
+    if evidence is not None:
+        evidence["execution_id"] = identifier
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         result = _object(client.request("GET", f"/api/v1/transfer/executions/{identifier}", (200,)).payload, "denied source execution")
         assert_transfer_execution_projection(result)
         if result.get("status") in SUPPORT.TERMINAL_STATUSES:
+            if evidence is not None:
+                evidence.update(status=result["status"], code=result.get("error_details", {}).get("code"),
+                                metadata_scan="metadata_scan" in result.get("metadata", {}))
+                for key in ("records_read", "records_written", "bytes_read", "bytes_written"):
+                    evidence[key] = result.get(key)
             if (result.get("execution_id") != identifier or result.get("status") != "failed"
-                    or result.get("error_details", {}).get("code") != expected_code
                     or result.get("records_read") != 0 or result.get("records_written") != 0
                     or "metadata_scan" in result.get("metadata", {})):
                 raise SuiteError("unreadable source was not rejected before reading and writing")
-            return identifier
+            return result
         time.sleep(1)
     raise SuiteError("denied source execution did not fail before timeout")
 
