@@ -174,7 +174,7 @@ func exerciseWriteIdentity(t *testing.T, kind, term, namespace string, info mode
 	}
 	var denied = errors.New("revoked before commit")
 	allow := func(context.Context) error { return nil }
-	w := &plugin.BoundedWrite{Target: path, OriginalDigest: digest, Mode: "replace", Recheck: allow}
+	w := &plugin.BoundedWrite{Target: path, Version: e.Version, OriginalDigest: digest, Mode: "replace", Recheck: allow}
 	ctx := plugin.WithBoundedWrite(t.Context(), w)
 	def := plugin.TableTargetPrepareOptions{Definition: plugin.TableWriteOptions{Fields: opts.Fields}, RecreateExisting: true}
 	if _, err := provider.PrepareTableTarget(ctx, conn, path, def); err == nil {

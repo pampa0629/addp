@@ -53,6 +53,10 @@ func TestIntegrationPostgresSharedSQLPool(t *testing.T) {
 		if err != nil || result.Disposition != plugin.TableTargetReused || native.Stats().Idle != 1 {
 			t.Fatalf("reuse: %+v err=%v stats=%+v", result, err, native.Stats())
 		}
+		write.Version = 0
+		if _, err := provider.PrepareTableTarget(ctx, settings, path, opts); !errors.Is(err, plugin.ErrBoundedTargetChanged) {
+			t.Fatalf("missing target version: %v", err)
+		}
 		write.Version = 1
 		if _, err := provider.PrepareTableTarget(ctx, settings, path, opts); !errors.Is(err, plugin.ErrStalePoolConfiguration) {
 			t.Fatalf("stale target: %v", err)
