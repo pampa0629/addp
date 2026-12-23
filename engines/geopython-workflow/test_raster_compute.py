@@ -8471,6 +8471,21 @@ def test_d8_consumers_effective_mask_nodata_alpha_nonfinite_and_valid_zero(tmp_p
         np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray()!=0,np.isfinite(expected));ds=None
 
 
+def test_d8_accumulation_confluence_waits_for_all_donors_and_checks_cycles_first(monkeypatch):
+    import operators.raster_compute as compute
+    # Seven donors flow to the centre, then east to the only outlet.
+    directions = np.array([[2., 4., 8.], [1., 1., 0.], [128., 64., 32.]])
+    np.testing.assert_array_equal(compute._d8_accumulation(directions),
+                                  [[0, 0, 0], [0, 7, 8], [0, 0, 0]])
+    monkeypatch.setattr(compute, '_D8_MAX_EXACT_COUNT', 6)
+    with raster_error_language('en'), pytest.raises(ValueError, match='exact integer limit'):
+        compute._d8_accumulation(directions)
+    # An independent cycle must still be rejected before count propagation.
+    mixed = np.vstack((directions, [1., 16., np.nan]))
+    with raster_error_language('en'), pytest.raises(ValueError, match='direction cycle'):
+        compute._d8_accumulation(mixed)
+
+
 def test_d8_accumulation_exact_count_limit_and_overflow_fail_closed(monkeypatch):
     import operators.raster_compute as compute
     assert compute._D8_MAX_EXACT_COUNT==2**53-1

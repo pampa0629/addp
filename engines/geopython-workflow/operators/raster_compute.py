@@ -6127,15 +6127,19 @@ def _d8_graph(directions, error, *, target_errors=('target', 'target')):
 def _d8_topological_order(valid, downstream, indegree, error):
     order = np.empty(np.count_nonzero(valid), dtype=np.int64)
     ready = deque(map(int, np.flatnonzero(valid.ravel() & (indegree == 0))))
+    # Native integer views keep the FIFO order without boxing each edge as a NumPy scalar.
+    cells = memoryview(order)
+    targets = memoryview(downstream)
+    pending = memoryview(indegree)
     visited = 0
     while ready:
         cell = ready.popleft()
-        order[visited] = cell
+        cells[visited] = cell
         visited += 1
-        target = int(downstream[cell])
+        target = targets[cell]
         if target >= 0:
-            indegree[target] -= 1
-            if indegree[target] == 0:
+            pending[target] -= 1
+            if pending[target] == 0:
                 ready.append(target)
     if visited != order.size:
         raise error('cycle')
@@ -6147,15 +6151,17 @@ def _d8_accumulation(directions):
     valid, downstream, indegree = _d8_graph(directions, _d8_acc_error)
     order = _d8_topological_order(valid, downstream, indegree, _d8_acc_error)
     counts = np.zeros(directions.size, dtype=np.int64)
-    for cell in order:
-        target = int(downstream[cell])
+    totals = memoryview(counts)
+    targets = memoryview(downstream)
+    for cell in memoryview(order):
+        target = targets[cell]
         if target < 0:
             continue
         # Python integer addition avoids overflow before the exact-output guard.
-        count = int(counts[target]) + int(counts[cell]) + 1
+        count = totals[target] + totals[cell] + 1
         if count > _D8_MAX_EXACT_COUNT:
             raise _d8_acc_error('overflow')
-        counts[target] = count
+        totals[target] = count
     result = counts.reshape(directions.shape).astype(np.float64)
     result[~valid] = np.nan
     return result
