@@ -39,6 +39,7 @@ Job 输出一行 `ADDP_CI_GATE_RESULT ` 加 JSON，含 workflow、事件、workf
 | --- | --- |
 | 指定文件 | 工作流设计、栅格与矢量算子、资源目录、元数据、安全、观测及[数据类型与格式能力规范](../addp数据类型与格式能力规范.md)按路径登记。内置格式 `docs/spec/builtin-formats/` 与技术栈不套用格式规范快检。**本篇须与《CI作业选择与专项预算》同改才可纳入快检**。 |
 | 协作与叙述文档 | 根及湖南、国能项目 `AGENTS.md`，根及已登记一级目录 `CLAUDE.md`（含 scripts、Workbench）不按目录触发 Execution 或实库。叙述性 Markdown 限 `docs/plan/`、`docs/spec/testing/scenarios/`、`docs/spec/testing/evidence/`。`docs/books/` 走书稿入口。 |
+| 模块说明 | `scripts/test/changed-gate.py` 的 `REVIEWED_MODULE_DOCS` 登记 Develop、Standard 协作说明及 Manager 预览、Infra 指标、System IAM 规范。仅与同表或 `MODULE_DOCUMENTATION` 文件一起变更时，免按目录选前端、实库和全仓 Go。混入代码或未知路径时保留原有目录判断。Execution 始终按 Make 读取关系核对这些文件，Go 测试夹具与显式 T2 输入独立选路。命中平台冻结来源时保留完整平台验证。 |
 | `orchestrator/docs/参数化模板说明.md` | 单改或与 `docs/plan/` 同改走 T0，不按目录触发 Orchestrator、Quality、前端登记或 Execution。保留 T2 登记和直接消费检查。 |
 | `business/README.md` | 纯说明另跑 `make test-business-readme`，也是 `test-business-config` 的前置。PR 与 push 共用路径登记和 Runtime 排除规则。 |
 | `docs/guide/addp部署和开发步骤.md` | 单改或只与已登记的 `docs/` Markdown 同改，PR、push 和本地另跑 `make test-dev-environment` 核实先 `make dev-doctor` 再启 Infra，并用单体解包测试核对内嵌手册命令和链接。 |
