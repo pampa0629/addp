@@ -2,12 +2,14 @@
 """Deliver a frozen ADDP release to a mixed-architecture offline K3s cluster."""
 
 import argparse
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import ssl
 import subprocess
 import tarfile
 import tempfile
@@ -273,6 +275,7 @@ def export_bundle(release, output, preferred_node=None):
         (bundle / "release.json").write_text(json_text(release))
         (bundle / "architecture").write_text(arch + "\n")
         script = Path(__file__).resolve()
+        shutil.copy2(script.with_name("k3s-worker-metrics.py"), bundle)
         shutil.copy2(script, bundle / script.name)
         shutil.copy2(script.with_suffix(".md"), bundle / "README.md")
         write_worker_profiles(release, bundle, preferred_node)
@@ -452,6 +455,102 @@ def render_business(workloads, directory, bindings, namespace):
     return workloads
 
 
+WORKER_QUEUES = {
+    "meta-worker": ("meta", "scan", """NOT EXISTS (
+       SELECT 1 FROM common.task_executions basic
+       WHERE basic.execution_id = (q.execution_config->>'production_basic_execution_id')
+         AND basic.tenant_id = q.tenant_id AND basic.module = 'meta'
+         AND basic.task_type = 'scan' AND basic.status IN ('pending', 'running'))"""),
+    "quality-worker": ("quality", "quality_plan", """(
+       (q.source = 'quality' AND q.execution_authorization_id IS NOT NULL)
+       OR q.source = 'orchestrator')"""),
+    "security-worker": ("security", "sensitive_data_discovery", "q.source = 'security'"),
+    "transfer-bounded-worker": ("transfer", "sync", """(
+       ((q.execution_config->'object_source') IS NULL AND
+        (q.source <> 'manager' OR q.source_task_id IS NOT NULL OR (q.execution_config->'filegdb_source') IS NULL))
+       OR (q.execution_authorization_id IS NOT NULL AND q.authorization_expires_at IS NOT NULL))"""),
+}
+
+
+def backlog_query(worker):
+    # Count candidates only. Locks, final admission and leases remain with the owner.
+    module, task_type, eligible = WORKER_QUEUES[worker]
+    view = worker.removesuffix("-worker").replace("-", "_") + "_pending"
+    return f"""CREATE VIEW worker_metrics.{view} AS
+SELECT count(*) AS addp_worker_pending
+FROM common.task_executions q
+WHERE q.execution_boundary = 'bounded' AND q.status = 'pending'
+  AND q.module = '{module}' AND q.task_type = '{task_type}'
+  AND {eligible};
+"""
+
+
+def with_backlog(profile, worker, target):
+    """Add a namespaced external metric to the shipped HPA without replacing resource metrics."""
+    if worker not in WORKER_QUEUES or type(target) is not int or not 1 <= target <= 2147483647:
+        raise ValueError("Expected a bounded worker and a positive per-replica integer target")
+    hpa, pdb = profile["items"]
+    spec = hpa["spec"]
+    if (profile.get("kind") != "List" or hpa.get("apiVersion") != "autoscaling/v2"
+            or hpa.get("kind") != "HorizontalPodAutoscaler" or pdb.get("kind") != "PodDisruptionBudget"
+            or hpa["metadata"]["name"] != worker or pdb["metadata"]["name"] != worker
+            or spec["scaleTargetRef"] != {"apiVersion": "apps/v1", "kind": "Deployment", "name": worker}):
+        raise ValueError("Mismatched worker autoscaling profile")
+    metrics = spec["metrics"]
+    if (len(metrics) != 2 or any(m["type"] != "ContainerResource"
+            or m["containerResource"]["container"] != worker for m in metrics)
+            or {m["containerResource"]["name"] for m in metrics} != {"cpu", "memory"}):
+        raise ValueError("Expected original worker CPU and memory metrics")
+    metrics.append({"type": "External", "external": {
+        "metric": {"name": "addp_worker_pending", "selector": {"matchLabels": {"worker": worker}}},
+        "target": {"type": "AverageValue", "averageValue": str(target)},
+    }})
+    return profile
+
+
+def worker_metrics(release, namespace, ca):
+    """Prepare namespaced objects separately from the cluster-wide, create-only registration."""
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", namespace):
+        raise ValueError("Expected a namespace name")
+    ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cadata=ca)
+    name = "addp-worker-metrics"
+    meta = {"name": name, "namespace": namespace}
+    labels = {"app.kubernetes.io/name": name}
+    script = Path(__file__).with_name("k3s-worker-metrics.py").read_text()
+    config = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "data": {"adapter.py": script}}
+    container = {
+        "name": name, "image": PLACEHOLDER + "infra/postgres", "command": ["python3", "-B", "/app/adapter.py"],
+        "env": [{"name": "PGSERVICEFILE", "value": "/etc/backlog/pg_service.conf"}],
+        "securityContext": {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True,
+                            "capabilities": {"drop": ["ALL"]}},
+        "volumeMounts": [{"name": "app", "mountPath": "/app", "readOnly": True},
+                         {"name": "config", "mountPath": "/etc/backlog", "readOnly": True}],
+        "readinessProbe": {"tcpSocket": {"port": 8443}},
+        "resources": {"requests": {"cpu": "25m", "memory": "32Mi"}, "limits": {"cpu": "250m", "memory": "180Mi"}},
+    }
+    pod = {
+        "automountServiceAccountToken": False, "containers": [container],
+        "securityContext": {"runAsNonRoot": True, "runAsUser": 65534, "fsGroup": 65534,
+                            "seccompProfile": {"type": "RuntimeDefault"}},
+        "volumes": [{"name": "app", "configMap": {"name": name}},
+                    {"name": "config", "secret": {"secretName": name, "defaultMode": 0o440}}],
+    }
+    template = {"metadata": {"labels": labels, "annotations": {
+        "addp.io/adapter-sha256": hashlib.sha256(script.encode()).hexdigest()}}, "spec": pod}
+    deployment = {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": meta,
+                  "spec": {"replicas": 1, "selector": {"matchLabels": labels}, "template": template}}
+    service = {"apiVersion": "v1", "kind": "Service", "metadata": meta,
+               "spec": {"selector": labels, "ports": [{"port": 443, "targetPort": 8443}]}}
+    api = {
+        "apiVersion": "apiregistration.k8s.io/v1", "kind": "APIService",
+        "metadata": {"name": "v1beta1.external.metrics.k8s.io"},
+        "spec": {"group": "external.metrics.k8s.io", "version": "v1beta1",
+                 "groupPriorityMinimum": 100, "versionPriority": 100,
+                 "caBundle": base64.b64encode(ca.encode()).decode(), "service": {**meta, "port": 443}},
+    }
+    return render(release, {"apiVersion": "v1", "kind": "List", "items": [config, deployment, service]}), api
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
@@ -473,9 +572,35 @@ def main():
     business.add_argument("--verified", required=True, type=Path)
     business.add_argument("--bindings", required=True, type=Path)
     business.add_argument("--namespace", required=True)
+    provider = actions.add_parser("worker-metrics", help="Render a PostgreSQL queue adapter and API registration")
+    provider.add_argument("--bundle", required=True, type=Path)
+    provider.add_argument("--namespace", required=True)
+    provider.add_argument("--ca", required=True, type=Path)
+    provider.add_argument("--output", required=True, type=Path)
+    backlog = actions.add_parser("worker-backlog", help="Prepare queue-aware HPA from a frozen worker profile")
+    backlog.add_argument("--bundle", required=True, type=Path)
+    backlog.add_argument("--worker", required=True, choices=WORKER_QUEUES)
+    backlog.add_argument("--pending-per-replica", required=True, type=int)
+    backlog.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     try:
-        if args.action == "render-business":
+        if args.action == "worker-metrics":
+            release = read_release(args.bundle / "release.json")
+            objects, api = worker_metrics(release, args.namespace, args.ca.read_text())
+            args.output.mkdir(mode=0o700)
+            (args.output / "adapter.json").write_text(json_text(objects))
+            (args.output / "registration.json").write_text(json_text(api))
+        elif args.action == "worker-backlog":
+            worker = args.worker
+            release = read_release(args.bundle / "release.json")
+            if "platform/" + worker not in release["images"]:
+                raise ValueError(f"Worker absent from release: {worker}")
+            profile = read_json(args.bundle / f"k3s-{worker}-autoscaling.json")
+            result = with_backlog(profile, worker, args.pending_per_replica)
+            args.output.mkdir(mode=0o700)
+            (args.output / "pending.sql").write_text(backlog_query(worker))
+            (args.output / "autoscaling.json").write_text(json_text(result))
+        elif args.action == "render-business":
             print(json_text(render_business(read_json(args.workloads), args.verified,
                                             read_json(args.bindings), args.namespace)), end="")
         elif args.action == "pair":
