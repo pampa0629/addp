@@ -50,11 +50,32 @@ func TestSegmentBindsTenantAndRejectsRedirect(t *testing.T) {
 		json.NewEncoder(w).Encode(ci.SegmentResponse{SessionID: strings.Repeat("a", 43), Width: 1, Height: 1})
 	}))
 	defer upstream.Close()
+	rt, _, id := segmentFixture(t, tenant, upstream.URL)
+	ctx := t.Context()
+	req := ci.SegmentRequest{SchemaVersion: ci.SchemaVersion, TenantID: tenant, Scope: strings.Repeat("0", 64), ModelProfileID: id, Action: "prepare", Image: "YWJj"}
+	if _, err := rt.Segment(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if scope == req.Scope {
+		t.Fatal("unbound upstream scope")
+	}
+	req.TenantID++
+	if _, err := rt.Segment(ctx, req); err == nil || calls != 1 {
+		t.Fatal("other tenant reached model")
+	}
+	req.TenantID = tenant
+	if _, err := rt.Segment(ctx, req); err == nil || calls != 2 {
+		t.Fatal("redirect accepted")
+	}
+}
+
+func segmentFixture(t *testing.T, tenant uint, endpoint string) (*Runtime, *ControlPlane, string) {
+	t.Helper()
 	store := newTestStore(t)
 	control := NewControlPlane(store, testEncryptionKey)
 	actor := Actor{ContextType: "tenant", PrincipalID: 1, TenantID: tenant}
 	ctx := context.Background()
-	p, err := control.CreateProvider(ctx, actor, ProviderInput{Name: "local", ScopeType: "tenant", AdapterType: AdapterLocalSegment, Endpoint: upstream.URL})
+	p, err := control.CreateProvider(ctx, actor, ProviderInput{Name: "local", ScopeType: "tenant", AdapterType: AdapterLocalSegment, Endpoint: endpoint})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,19 +91,5 @@ func TestSegmentBindsTenantAndRejectsRedirect(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt := NewRuntime(store, testEncryptionKey)
-	req := ci.SegmentRequest{SchemaVersion: ci.SchemaVersion, TenantID: tenant, Scope: strings.Repeat("0", 64), ModelProfileID: profile.ID, Action: "prepare", Image: "YWJj"}
-	if _, err = rt.Segment(ctx, req); err != nil {
-		t.Fatal(err)
-	}
-	if scope == req.Scope {
-		t.Fatal("unbound upstream scope")
-	}
-	req.TenantID++
-	if _, err = rt.Segment(ctx, req); err == nil || calls != 1 {
-		t.Fatal("other tenant reached model")
-	}
-	req.TenantID = tenant
-	if _, err = rt.Segment(ctx, req); err == nil || calls != 2 {
-		t.Fatal("redirect accepted")
-	}
+	return rt, control, profile.ID
 }

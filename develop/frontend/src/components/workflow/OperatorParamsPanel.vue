@@ -231,6 +231,9 @@
                     link type="primary" @click="emit('refresh-profiles')">
                     {{ t('develop.semantic.refresh') }}
                   </el-button>
+                  <div v-if="operator === 'prompt_segment'" class="field-hint">
+                    {{ t('develop.semantic.promptHint') }}
+                  </div>
                   <div v-if="operator === 'oriented_object_detect'" class="field-hint">
                     {{ t('develop.semantic.detectionHint') }}
                   </div>
@@ -241,6 +244,10 @@
                     {{ t('develop.semantic.reviewHint') }}
                   </div>
                 </template>
+                <el-select v-else-if="semanticCatalog && param.name === 'target'" v-model="formData.target">
+                  <el-option v-for="target in promptTargets" :key="target" :value="target"
+                    :label="t(`develop.semantic.targets.${target}`)" />
+                </el-select>
                 <el-select v-else-if="semanticCatalog && param.name === 'scale'"
                   v-model="formData.scale">
                   <el-option v-for="scale in semanticScales" :key="scale" :value="scale" :label="`${scale}×`" />
@@ -343,7 +350,7 @@
 
 <script setup>
 import { ref, watch, computed, nextTick, onBeforeUnmount } from 'vue'
-import { profileField, semanticScales, semanticSelection } from './useSemanticWorkflow'
+import { profileField, promptTargets, semanticScales, semanticSelection } from './useSemanticWorkflow'
 import { useI18n } from 'vue-i18n'
 import { QuestionFilled, InfoFilled, ArrowUp, ArrowDown, Delete } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
@@ -483,7 +490,7 @@ const effectiveParameters = computed(() => {
   })
 
   if (props.semanticCatalog) {
-    return params.map(param => ['model_profile_id', 'scale', 'threshold', 'multi_view'].includes(param.name)
+    return params.map(param => ['model_profile_id', 'target', 'scale', 'threshold', 'multi_view'].includes(param.name)
       ? { ...param, display_name: t(`develop.semantic.${profileField(props.operator, param.name)}`) } : param)
   }
   return params

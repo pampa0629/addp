@@ -21,7 +21,7 @@ from addp_common.client.runtime_registration import (
 from addp_common.httptrace.client import trace_sync_transport
 from addp_common.workflow_runtime import WorkflowValidationError, validate_workflow_def
 from detection import Box, DetectionModel
-from segmentation import InstanceSpec, Model
+from segmentation import InstanceSpec, Model, PromptModel, PROMPT_TARGETS
 from workflow import Execution, operators, workflow_shape
 
 CLIENT_ID = "addp-ai-workflow"
@@ -107,7 +107,7 @@ class Host:
 
         register_after_listener(lambda: retry_runtime_registration(attempt, "ai_workflow", LOG), self.port)
 
-    def require_develop(self, request, tenant, detection=False):
+    def require_develop(self, request, tenant, operation="semantic"):
         parts = request.headers.get("Authorization", "").split()
         if len(parts) != 2 or parts[0] != "Bearer" or type(tenant) is not int or tenant < 1:
             raise PermissionError
@@ -126,7 +126,7 @@ class Host:
                 or identity.principal_type != "service_principal"
                 or identity.client_id != "addp-develop" or identity.context_type != "tenant"
                 or identity.tenant_id != tenant or "addp.api" not in identity.audiences
-                or ("inference.detection_profile.read" if detection else "inference.semantic_profile.read") not in identity.permissions):
+                or f"inference.{operation}_profile.read" not in identity.permissions):
             raise PermissionError
 
     def call(self, tenant, url, body=None, *, limit=4096):
@@ -160,8 +160,11 @@ class Host:
         detection = binding.get("detection", False) if isinstance(binding, dict) else False
         if type(detection) is not bool:
             raise PermissionError
-        self.require_develop(request, tenant, detection)
-        operation = "detection" if detection else "semantic"
+        target = binding.get("prompt_target", "") if isinstance(binding, dict) else ""
+        if target != "" and (target not in PROMPT_TARGETS or detection):
+            raise PermissionError
+        operation = "prompt" if target else "detection" if detection else "semantic"
+        self.require_develop(request, tenant, operation)
         auth = runtime.get("execution_authorization")
         if (set(runtime) != {"tenant_id", "execution_authorization", "semantic_execution"}
                 or not isinstance(binding, dict) or not isinstance(auth, dict)
@@ -183,11 +186,13 @@ class Host:
         if type(instance) is not bool:
             raise PermissionError
         try:
-            by_op, op, save = workflow_shape(tasks, instance, detection)
+            by_op, op, save = workflow_shape(tasks, instance, detection, bool(target))
         except WorkflowValidationError:
             raise PermissionError from None
         params = {key: task["params"] for key, task in by_op.items()}
         segment = params[op]
+        if target and segment.get("target") != target:
+            raise PermissionError
         profile = binding.get("profile")
         if (not isinstance(profile, dict) or profile.get("schema_version") != "addp.inference/v1"
                 or not profile.get("model_profile_id") or segment.get("model_profile_id") != profile["model_profile_id"]):
@@ -199,6 +204,12 @@ class Host:
 
         def model_info(response):
             try:
+                if target:
+                    if response["target"] != target:
+                        raise Unavailable
+                    model = PromptModel(profile["model_profile_id"], profile["profile_version"], profile["deployment_id"], target)
+                    model.validate()
+                    return model
                 info = response["model"]
                 if info["height"] != info["width"] or ("instance" in info) != instance:
                     raise Unavailable
@@ -233,6 +244,12 @@ class Host:
                     if not isinstance(response["boxes"], list) or len(response["boxes"]) > 4096:
                         raise Unavailable
                     return model_info(response), [Box(**box) for box in response["boxes"]]
+                if target:
+                    raw = base64.b64decode(response["mask"], validate=True)
+                    values = np.frombuffer(raw, dtype=np.uint8).reshape(size, size)
+                    if values.max() > 1:
+                        raise Unavailable
+                    return model_info(response), values.astype(np.float32)
                 data = base64.b64decode(response["scores"], validate=True)
                 shape = (2, size, size) if instance else (size, size)
                 scores = np.frombuffer(data, dtype="<f4").reshape(shape)

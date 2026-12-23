@@ -11,11 +11,22 @@ import (
 
 const OperationOrientedDetection = "oriented_detection"
 
+const OperationPromptSegment = "prompt_segment"
+
+func ValidPromptTarget(s string) bool {
+	switch s {
+	case "building", "road", "tree", "car":
+		return true
+	}
+	return false
+}
+
 const OperationSemanticSegment = "semantic_segment"
 
 // SemanticExecution is the Develop-owned binding for one leased attempt.
 // The binding identifies the execution but never grants access on its own.
 type SemanticExecution struct {
+	PromptTarget      string                 `json:"prompt_target,omitempty"`
 	Detection         bool                   `json:"detection,omitempty"`
 	Instance          bool                   `json:"instance,omitempty"`
 	DispatchSHA256    string                 `json:"dispatch_sha256"`
@@ -32,7 +43,7 @@ func (e SemanticExecution) Valid() bool {
 	id, err := uuid.Parse(e.ExecutionID)
 	p := e.Profile
 	digest, digestErr := hex.DecodeString(e.DispatchSHA256)
-	return !(e.Detection && e.Instance) && digestErr == nil && len(digest) == sha256.Size && e.DispatchSHA256 == strings.ToLower(e.DispatchSHA256) &&
+	return (e.PromptTarget == "" || !e.Detection && !e.Instance && ValidPromptTarget(e.PromptTarget)) && !(e.Detection && e.Instance) && digestErr == nil && len(digest) == sha256.Size && e.DispatchSHA256 == strings.ToLower(e.DispatchSHA256) &&
 		err == nil && id != uuid.Nil && id.String() == e.ExecutionID && e.TenantID > 0 && e.AuthorizationID > 0 && e.Attempt > 0 && e.EngineID > 0 && e.ConnectionVersion > 0 &&
 		p.SchemaVersion == SchemaVersion && p.ProfileVersion > 0 && p.Dimension == 0 && strings.TrimSpace(p.ModelProfileID) != "" && strings.TrimSpace(p.DeploymentID) != ""
 }

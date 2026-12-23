@@ -46,6 +46,10 @@ func (s *Runtime) Segment(ctx context.Context, req ci.SegmentRequest) (*ci.Segme
 	if r.provider.AdapterType != AdapterLocalSegment || !localSegmentEndpoint(r.provider.Endpoint) || r.credential == "" {
 		return nil, ErrUnsupported
 	}
+	return s.invokeSegment(ctx, r, req)
+}
+
+func (s *Runtime) invokeSegment(ctx context.Context, r *resolvedModel, req ci.SegmentRequest) (*ci.SegmentResponse, error) {
 	scope := sha256.Sum256([]byte(fmt.Sprintf("%d/%s/%d/%s/%s", req.TenantID, r.profile.ID, r.profile.Version, r.deployment.ID, req.Scope)))
 	body := map[string]any{"action": req.Action, "model": r.deployment.UpstreamModel, "scope": fmt.Sprintf("%x", scope), "session_id": req.SessionID, "image": req.Image, "prompt": req.Prompt}
 	local := *s

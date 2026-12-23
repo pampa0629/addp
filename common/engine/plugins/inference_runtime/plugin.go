@@ -65,6 +65,8 @@ func (p *Plugin) ResolveProfile(ctx context.Context, connInfo plugin.ConnectionI
 	path := "/api/v1/inference/internal/profiles/resolve"
 	if req.Operation == commoninference.OperationOrientedDetection {
 		path = "/api/v1/inference/internal/detection/profiles/resolve"
+	} else if req.Operation == commoninference.OperationPromptSegment {
+		path = "/api/v1/inference/internal/prompt/profiles/resolve"
 	} else if req.Operation == commoninference.OperationSemanticSegment {
 		path = "/api/v1/inference/internal/semantic/profiles/resolve"
 	}

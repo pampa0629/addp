@@ -15,12 +15,13 @@ import (
 
 type semanticReaderTest struct {
 	calls     int
+	target    string
 	detection bool
 }
 
 func (r *semanticReaderTest) Read(ctx context.Context, tenant uint, id string) (inference.SemanticExecution, error) {
 	r.calls++
-	return inference.SemanticExecution{Detection: r.detection, TenantID: tenant, ExecutionID: id}, nil
+	return inference.SemanticExecution{PromptTarget: r.target, Detection: r.detection, TenantID: tenant, ExecutionID: id}, nil
 }
 func TestSemanticOwnerRoute(t *testing.T) {
 	auth := authtest.NewTenantServiceAuthContextServer(t, "7", map[string]authtest.TenantServiceIdentity{
@@ -53,6 +54,7 @@ func TestSemanticOwnerRoute(t *testing.T) {
 
 func TestDetectionOwnerRoute(t *testing.T) {
 	auth := authtest.NewTenantServiceAuthContextServer(t, "7", map[string]authtest.TenantServiceIdentity{
+		"Bearer batch":     {ClientID: "addp-inference", Permissions: []string{"develop.prompt_execution.read"}},
 		"Bearer detection": {ClientID: "addp-inference", Permissions: []string{"develop.detection_execution.read"}},
 		"Bearer wrong":     {ClientID: "addp-ai-workflow", Permissions: []string{"develop.detection_execution.read"}},
 		"Bearer segment":   {ClientID: "addp-inference", Permissions: []string{"develop.semantic_execution.read"}},
@@ -64,6 +66,20 @@ func TestDetectionOwnerRoute(t *testing.T) {
 	reader := &semanticReaderTest{}
 	registerSemanticExecutionRoutes(api, reader)
 	path := "/api/v1/develop/runtime/detection-executions/" + uuid.NewString()
+	batch := strings.Replace(path, "detection-", "prompt-", 1)
+	for _, tc := range []struct {
+		token, path, target string
+		code                int
+	}{
+		{"batch", batch, "tree", 200}, {"batch", batch, "", 404}, {"segment", batch, "tree", 403}, {"detection", batch, "tree", 403},
+		{"batch", path, "tree", 403}, {"segment", strings.Replace(batch, "prompt-", "semantic-", 1), "tree", 404},
+	} {
+		reader.target = tc.target
+		if w := performDevelopCatalogRequest(router, http.MethodGet, tc.path, tc.token, ""); w.Code != tc.code {
+			t.Fatal(tc, w.Code)
+		}
+	}
+	reader.target = ""
 	for _, tc := range []struct {
 		token     string
 		detection bool

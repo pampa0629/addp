@@ -148,6 +148,18 @@ Manager 只消费已发布资源和场景，不重算模型、重绑版本或保
 
 检测框/类别/置信度的坐标系、阈值、类别标签和输出上限由场景固定。错误输入、超预算、模型未发现和结果截断必须明确失败，不把空检测当执行失败，也不把 HTTP 200 当物理结果通过。
 
+### 批量地物分割
+
+`GET /api/v1/inference/prompt-profile-labels` 仅向持有 `inference.model_label.read` 的租户身份返回可用档案的 `id`、`name`。要求档案、部署、服务连接均启用且租户可用，适配器为 `local_image_segmentation`，已配置凭据，端点为本机回环，部署为 `sam3`、`segmentation/image`。目录不触发推理，不证明上游当前健康。Manager 的交互式 `/internal/segment` 仍独立鉴权。
+
+| 租户服务 | 专用权限 | 允许的操作 |
+|---|---|---|
+| Develop | `inference.prompt_profile.read` | 通过 Inference 的 `/internal/prompt/profiles/resolve` 解析 `prompt_segment/image`，冻结模型、类别与当次派发摘要。 |
+| AI Workflow | `inference.prompt_segment.execute` | 经 System 的 `/runtime/prompt-inference` 发现 Inference，调用 `/internal/prompt/check` 和 `/internal/prompt/window`。 |
+| Inference | `develop.prompt_execution.read` | 通过 Develop 的 `/runtime/prompt-executions/{execution_id}` 核对同租户当前尝试、租约、执行授权和冻结内容。 |
+
+[地物类别](workflow/智能计算工作流.md#按地物类别分割)随 `prompt_target` 回查，禁止与实例或检测混用。检查只返回类别。窗口请求另带 1024 × 1024 RGB 字节，返回类别和 Base64 编码的逐行 0/1 字节掩膜。Inference 独占准备、提示和释放，在提示前与返回前重新核验运行、档案、部署和服务连接。上游每窗最多返回 64 个掩膜，达到上限时需留意密集目标漏检。会话不向调用方暴露。越界、非二值、尺寸不符、已撤权或释放失败的窗口不得发布。验证应分别记录本机模型、回环协议和平台完整派发的证据。
+
 ### 本机交互式影像分割
 
 本机交互只证明当前身份、已准备 Runtime、可信输入和一次会话内结果。它不替代 Hosted 页面、公开 HTTPS、撤权清理或多租户隔离。

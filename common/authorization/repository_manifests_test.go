@@ -46,8 +46,8 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		t.Fatalf("LoadRepositoryAuthorizationCatalog() error = %v", err)
 	}
 	descriptors := report.Permissions
-	if len(descriptors) != 583 {
-		t.Fatalf("descriptor count = %d, want 583", len(descriptors))
+	if len(descriptors) != 586 {
+		t.Fatalf("descriptor count = %d, want 586", len(descriptors))
 	}
 	for _, descriptor := range descriptors {
 		if strings.HasPrefix(descriptor.Key, "system.infra_configuration.") &&
@@ -220,10 +220,10 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 	assertRepositoryRolePermissions(t, roles, "platform.ai_workflow_runtime", []string{"system.runtime_registry.update"})
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.ai_workflow_runtime", []string{"service_principal"})
 	assertRepositoryRoleScopes(t, roles, "tenant.ai_workflow_runtime", []string{"tenant"})
-	assertRepositoryRolePermissions(t, roles, "tenant.ai_workflow_runtime", []string{"inference.oriented_detection.execute", "inference.semantic_segment.execute"})
+	assertRepositoryRolePermissions(t, roles, "tenant.ai_workflow_runtime", []string{"inference.oriented_detection.execute", "inference.prompt_segment.execute", "inference.semantic_segment.execute"})
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.inference_runtime", []string{"service_principal"})
 	assertRepositoryRoleScopes(t, roles, "tenant.inference_runtime", []string{"tenant"})
-	assertRepositoryRolePermissions(t, roles, "tenant.inference_runtime", []string{"develop.detection_execution.read", "develop.semantic_execution.read"})
+	assertRepositoryRolePermissions(t, roles, "tenant.inference_runtime", []string{"develop.detection_execution.read", "develop.prompt_execution.read", "develop.semantic_execution.read"})
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.knowledge_runtime", []string{"service_principal"})
 	assertRepositoryRoleScopes(t, roles, "tenant.knowledge_runtime", []string{"tenant"})
 	assertRepositoryRolePermissions(t, roles, "tenant.knowledge_runtime", []string{"inference.runtime.execute", "system.engine_descriptor.read"})
@@ -587,6 +587,7 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 	assertRepositoryRolePermissions(t, roles, "tenant.develop_runtime", []string{
 		"audit.tenant_event.create",
 		"inference.detection_profile.read",
+		"inference.prompt_profile.read",
 		"inference.semantic_profile.read",
 		"meta.catalog.read",
 		"meta.lineage.create",

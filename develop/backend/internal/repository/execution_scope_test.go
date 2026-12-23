@@ -71,6 +71,12 @@ func TestExecutionRepositoryRejectsForeignLeasesAndReceipts(t *testing.T) {
 }
 
 func TestSemanticAttemptFrozenAcrossRuntimeReceipt(t *testing.T) {
+	for _, target := range []string{"", "road"} {
+		t.Run("target="+target, func(t *testing.T) { checkFrozenAttempt(t, target) })
+	}
+}
+
+func checkFrozenAttempt(t *testing.T, target string) {
 	db := newQueryExecutionTestDB(t)
 	auth := int64(17)
 	item := &commonExecution.TaskExecution{TenantID: 7, ExecutionID: uuid.NewString(), ExecutionAuthorizationID: &auth, Source: "develop", Module: "develop", TaskType: "workflow", Status: "pending", ExecutionBoundary: "bounded", TriggerType: "manual", CreatedAt: time.Now(), UpdatedAt: time.Now(), ExecutionConfig: commonModels.JSONMap{}}
@@ -82,7 +88,7 @@ func TestSemanticAttemptFrozenAcrossRuntimeReceipt(t *testing.T) {
 	if err != nil || lease == nil {
 		t.Fatal(err)
 	}
-	b := inference.SemanticExecution{DispatchSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", TenantID: 7, ExecutionID: item.ExecutionID, AuthorizationID: auth, Attempt: lease.Attempt, EngineID: 3, ConnectionVersion: 7, Profile: inference.ResolveProfileResponse{SchemaVersion: inference.SchemaVersion, ModelProfileID: "building", ProfileVersion: 1, DeploymentID: "cpu"}}
+	b := inference.SemanticExecution{PromptTarget: target, DispatchSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", TenantID: 7, ExecutionID: item.ExecutionID, AuthorizationID: auth, Attempt: lease.Attempt, EngineID: 3, ConnectionVersion: 7, Profile: inference.ResolveProfileResponse{SchemaVersion: inference.SchemaVersion, ModelProfileID: "building", ProfileVersion: 1, DeploymentID: "cpu"}}
 	wrong := b
 	wrong.TenantID++
 	if repo.FreezeSemantic(t.Context(), *lease, wrong) == nil {

@@ -53,7 +53,7 @@ func TestModelLabelRouteEnforcesNarrowTenantPermission(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, statement := range []string{
-		`CREATE TABLE inference.provider_connections (id TEXT PRIMARY KEY, scope_type TEXT, tenant_id INTEGER, allow_all_tenants INTEGER, status TEXT, adapter_type TEXT, endpoint TEXT, created_at DATETIME)`,
+		`CREATE TABLE inference.provider_connections (id TEXT PRIMARY KEY, scope_type TEXT, tenant_id INTEGER, allow_all_tenants INTEGER, status TEXT, adapter_type TEXT, endpoint TEXT, credential_ciphertext TEXT, created_at DATETIME)`,
 		`CREATE TABLE inference.model_deployments (id TEXT PRIMARY KEY, provider_connection_id TEXT, upstream_model TEXT, operations TEXT, modalities TEXT, status TEXT, verified_cpu TEXT, created_at DATETIME)`,
 		`CREATE TABLE inference.model_profiles (id TEXT PRIMARY KEY, name TEXT, scope_type TEXT, tenant_id INTEGER, model_deployment_id TEXT, status TEXT, created_at DATETIME)`,
 		`INSERT INTO inference.provider_connections (id, scope_type, tenant_id, allow_all_tenants) VALUES ('provider-7', 'tenant', 7, 0), ('provider-8', 'tenant', 8, 0)`,
@@ -83,6 +83,7 @@ func TestModelLabelRouteEnforcesNarrowTenantPermission(t *testing.T) {
 		want                      int
 	}{
 		{"unauthenticated", http.MethodGet, "/api/v1/inference/model-labels", "", http.StatusUnauthorized},
+		{"batch labels require label read", http.MethodGet, "/api/v1/inference/prompt-profile-labels", "provider-read", http.StatusForbidden},
 		{"semantic labels require label read", http.MethodGet, "/api/v1/inference/semantic-profile-labels", "provider-read", http.StatusForbidden},
 		{"zero permission", http.MethodGet, "/api/v1/inference/model-labels", "no-permission", http.StatusForbidden},
 		{"management read cannot replace label read", http.MethodGet, "/api/v1/inference/model-labels", "provider-read", http.StatusForbidden},
@@ -142,10 +143,26 @@ func TestModelLabelRouteEnforcesNarrowTenantPermission(t *testing.T) {
 			t.Fatalf("unexpected compatibility projection %d %s", semantic.Code, semantic.Body)
 		}
 	}
+	for _, statement := range []string{
+		`UPDATE inference.provider_connections SET adapter_type='local_image_segmentation',status='active',endpoint='http://127.0.0.1:8888',credential_ciphertext='fixture' WHERE id IN ('provider-7','provider-8')`,
+		`UPDATE inference.model_deployments SET operations='["segmentation"]',modalities='["image"]',status='active',upstream_model='sam3' WHERE id IN ('deployment-7','deployment-8')`,
+		`UPDATE inference.model_profiles SET status='active' WHERE id IN ('profile-7','profile-8')`,
+	} {
+		if err := db.Exec(statement).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	batch := request(http.MethodGet, "/api/v1/inference/prompt-profile-labels", "labels-only")
+	if batch.Code != 200 || batch.Header().Get("Cache-Control") != "no-store" || batch.Body.String() != `[{"id":"profile-7","name":"visible"}]` {
+		t.Fatal(batch.Code, batch.Body)
+	}
 }
 
 func TestSemanticServiceSeparation(t *testing.T) {
 	auth := authtest.NewTenantServiceAuthContextServer(t, "7", map[string]authtest.TenantServiceIdentity{
+		"Bearer batch":            {ClientID: "addp-ai-workflow", Permissions: []string{"inference.prompt_segment.execute"}},
+		"Bearer batch-reader":     {ClientID: "addp-develop", Permissions: []string{"inference.prompt_profile.read"}},
+		"Bearer manager":          {ClientID: "addp-manager", Permissions: []string{"inference.prompt_segment.execute"}},
 		"Bearer detector":         {ClientID: "addp-ai-workflow", Permissions: []string{"inference.oriented_detection.execute"}},
 		"Bearer detection-reader": {ClientID: "addp-develop", Permissions: []string{"inference.detection_profile.read"}},
 		"Bearer wrong-client":     {ClientID: "addp-manager", Permissions: []string{"inference.oriented_detection.execute"}},
@@ -160,6 +177,18 @@ func TestSemanticServiceSeparation(t *testing.T) {
 		token, path, body string
 		want              int
 	}{
+		{"workflow", "prompt/check", "{}", 403},
+		{"detector", "prompt/window", "{}", 403},
+		{"manager", "prompt/window", "{}", 403},
+		{"batch", "segment", "{}", 403},
+		{"batch", "semantic/check", "{}", 403},
+		{"batch", "detection/check", "{}", 403},
+		{"batch", "prompt/check", `{"tenant_id":"8"}`, 403},
+		{"batch", "prompt/check", `{"tenant_id":"7"}`, 400},
+		{"batch", "prompt/window", `{"execution":{"tenant_id":"7"},"prompt":"tree"}`, 400},
+		{"generic", "profiles/resolve", `{"tenant_id":7,"operation":"prompt_segment"}`, 400},
+		{"develop", "prompt/profiles/resolve", "{}", 403},
+		{"batch-reader", "prompt/profiles/resolve", `{"tenant_id":7,"operation":"segmentation","modality":"image"}`, 400},
 		{"workflow", "detection/check", "{}", 403},
 		{"detector", "semantic/window", "{}", 403},
 		{"detector", "detection/check", `{"tenant_id":"8"}`, 403},

@@ -159,9 +159,19 @@ func (s *Runtime) ResolveProfile(ctx context.Context, req commoninference.Resolv
 		strings.TrimSpace(req.ModelProfileID) == "" || strings.TrimSpace(req.Operation) == "" || strings.TrimSpace(req.Modality) == "" {
 		return nil, ErrInvalidRequest
 	}
-	resolved, err := s.resolve(ctx, req.TenantID, req.ModelProfileID, req.Operation, req.Modality)
+	operation := req.Operation
+	if operation == commoninference.OperationPromptSegment {
+		if req.Modality != commoninference.ModalityImage {
+			return nil, ErrInvalidRequest
+		}
+		operation = commoninference.OperationSegmentation
+	}
+	resolved, err := s.resolve(ctx, req.TenantID, req.ModelProfileID, operation, req.Modality)
 	if err != nil {
 		return nil, err
+	}
+	if req.Operation == commoninference.OperationPromptSegment && !promptProvider(resolved.provider, resolved.deployment) {
+		return nil, ErrProfileUnavailable
 	}
 	return &commoninference.ResolveProfileResponse{
 		SchemaVersion: commoninference.SchemaVersion, ModelProfileID: resolved.profile.ID,

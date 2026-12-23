@@ -10,7 +10,7 @@ from addp_common.workflow_access import SCHEMA_VERSION
 from addp_common.workflow_runtime import WorkflowExecutionError, WorkflowValidationError
 from workflow_operator_contract import assert_operator_metadata_contract
 from api_server import create_app
-from segmentation import InstanceSpec, predict_grid
+from segmentation import InstanceSpec, PromptModel, predict_grid
 from workflow import Execution, Model, Pipeline
 
 gdal.UseExceptions()
@@ -334,9 +334,9 @@ def test_api_catalog_dispatch_and_status(tmp_path):
     for lang in ("zh-cn", "en"):
         items = client.get("/api/operators", headers={"Accept-Language": lang}).json["operators"]
         assert_operator_metadata_contract(items, expected_engine_type="ai_workflow")
-        assert {op["id"] for op in items} == {"raster_load", "semantic_segment", "instance_segment", "raster_save",
+        assert {op["id"] for op in items} == {"raster_load", "semantic_segment", "prompt_segment", "instance_segment", "raster_save",
                                               "candidate_load", "building_review", "candidate_save", "oriented_object_detect"}
-        assert len(items) == 8 and all(op["execution_modes"] == ["workflow"] for op in items)
+        assert len(items) == 9 and all(op["execution_modes"] == ["workflow"] for op in items)
     assert client.post("/api/operators/semantic_segment/invoke").status_code == 403
     assert client.post("/api/operators/instance_segment/invoke").status_code == 403
     assert client.post("/api/workflow", json=body).status_code == 403
@@ -368,3 +368,29 @@ def test_api_catalog_dispatch_and_status(tmp_path):
     assert response.json["status"] == "success"
     assert response.json["result"]["window_count"] == 8
     assert str(tmp_path) not in response.text
+
+
+@pytest.mark.parametrize("scale", [2, 4])
+def test_prompt_preserves_discrete_cells_on_odd_grid(tmp_path, scale):
+    src, dst = tmp_path / "in.tif", tmp_path / "out.tif"
+    image(src, 37, 19)
+    model = PromptModel("profile", 1, "sam3", "car")
+    w, h = (37+scale-1)//scale, (19+scale-1)//scale
+    cells = (np.indices((h, w)).sum(axis=0) % 3 == 1).astype(np.uint8)
+
+    def predict(expected, rgb):
+        tile = np.zeros((1024, 1024), dtype=np.float32)
+        tile[96:96+h, 96:96+w] = cells
+        return expected, tile
+
+    execution, body = plans(src, dst, model, predict, scale=scale)
+    task = body["workflow_def"]["tasks"][1]
+    task["operator"] = "prompt_segment"
+    task["params"]["target"] = "car"
+    result = Pipeline(execution, body["runtime"]).execute(body["workflow_def"])
+    assert result.final_result["target"] == "car" and "digest" not in result.final_result
+    expected = cells[((np.arange(19)+.5)*h/19).astype(int)[:, None], ((np.arange(37)+.5)*w/37).astype(int)]
+    expected[9, 18] = 255
+    output = gdal.Open(str(dst))
+    assert output.GetGeoTransform() == TRANSFORM
+    np.testing.assert_array_equal(output.ReadAsArray(), expected)

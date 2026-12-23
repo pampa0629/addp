@@ -510,8 +510,8 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 		clientID, role string
 		permissions    []string
 	}{
-		{aiClient, "tenant.ai_workflow_runtime", []string{"inference.oriented_detection.execute", "inference.semantic_segment.execute"}},
-		{"addp-inference", "tenant.inference_runtime", []string{"develop.detection_execution.read", "develop.semantic_execution.read"}},
+		{aiClient, "tenant.ai_workflow_runtime", []string{"inference.oriented_detection.execute", "inference.prompt_segment.execute", "inference.semantic_segment.execute"}},
+		{"addp-inference", "tenant.inference_runtime", []string{"develop.detection_execution.read", "develop.prompt_execution.read", "develop.semantic_execution.read"}},
 	} {
 		if err := db.Exec(`INSERT INTO system.tenant_memberships
 				(tenant_id,principal_id,status,source_type,joined_at,created_by_principal_id)

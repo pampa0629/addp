@@ -19,7 +19,7 @@ from addp_common.workflow_runtime import (
 )
 from building_review import review
 from detection import Box, DetectionModel, detect
-from segmentation import Model, open_rgb, segment, valid_threshold
+from segmentation import PROMPT_TARGETS, Model, PromptModel, open_rgb, segment, valid_threshold
 
 gdal.UseExceptions()
 
@@ -48,6 +48,9 @@ def operators(language="zh-cn"):
                   required=False, default=1, min=1, max=4),
             param("threshold", "float", threshold, required=False),
         ]
+        if key == "prompt_segment":
+            fields[1]["description"] = tr("批量分割档案", "Batch segmentation profile")
+            fields[3] = param("target", "string", tr("地物类别", "Target class"), enum=list(PROMPT_TARGETS))
         if key == "oriented_object_detect":
             fields[1]["description"] = tr("旋转目标检测档案", "Oriented detection profile")
             fields[3]["description"] = tr("最低分数，不低于模型阈值", "Minimum score, at least the model threshold")
@@ -66,6 +69,7 @@ def operators(language="zh-cn"):
             param("access_plan", "object", tr("单文件源读取计划", "Single-file read plan")),
         ], "raster"),
         segmentation("semantic_segment", tr("影像语义分割", "Semantic segmentation")),
+        segmentation("prompt_segment", tr("按地物类别分割", "Segment by land cover class")),
         segmentation("instance_segment", tr("影像实例分割", "Instance segmentation")),
         segmentation("oriented_object_detect", tr("旋转目标检测", "Oriented object detection")),
         spec("candidate_load", tr("读取候选面 GeoJSON", "Read candidate GeoJSON"), "read", [
@@ -88,22 +92,26 @@ class Execution:
     """Produced by the trusted dispatcher, never deserialized from a workflow."""
     tenant_id: int
     authorization_id: int
-    model: Model | DetectionModel
+    model: Model | DetectionModel | PromptModel
     source_plan: dict
     target_plan: dict
     check: Callable[[], None]
-    predict: Callable[[Model | DetectionModel, bytes], tuple[Model | DetectionModel, np.ndarray | list[Box]]]
+    predict: Callable[[Model | DetectionModel | PromptModel, bytes], tuple[Model | DetectionModel | PromptModel, np.ndarray | list[Box]]]
     scale: int = 1
     threshold: float | None = None
     candidate_plan: dict | None = None
     multi_view: bool = False
 
 
-def workflow_shape(tasks, instance, detection=False):
+def workflow_shape(tasks, instance, detection=False, prompt=False):
     by_op = {task["operator"]: task for task in tasks}
     op, save = ("instance_segment" if instance else "semantic_segment"), "raster_save"
     expected = {"raster_load"}
-    if detection:
+    if prompt:
+        if instance or detection:
+            raise WorkflowValidationError("incompatible inference modes")
+        op = "prompt_segment"
+    elif detection:
         if instance:
             raise WorkflowValidationError("incompatible inference modes")
         op, save = "oriented_object_detect", "candidate_save"
@@ -122,7 +130,8 @@ def validate(definition, runtime, execution):
                                      operator_effects={key: spec["effects"] for key, spec in specs.items()})
     tasks = validate_workflow_def(definition, operator_ids=specs)
     detecting = isinstance(execution.model, DetectionModel)
-    by_op, segment_op, save_op = workflow_shape(tasks, not detecting and execution.model.instance, detecting)
+    by_op, segment_op, save_op = workflow_shape(
+        tasks, not detecting and execution.model.instance, detecting, isinstance(execution.model, PromptModel))
     vector = save_op == "candidate_save"
     reviewing = segment_op == "building_review"
     if reviewing and execution.model.label != "building":
@@ -144,6 +153,8 @@ def validate(definition, runtime, execution):
         if ref not in ({"$ref": parent["id"]}, {"$ref": parent["id"], "port": "result"}):
             raise WorkflowValidationError("incorrect source connection")
     params = infer["params"]
+    if segment_op == "prompt_segment" and params["target"] != execution.model.label:
+        raise PermissionError
     scale = params.get("scale", 1)
     multi_view = params.get("multi_view", False)
     if (type(multi_view) is not bool or type(scale) is not int or scale not in (1, 2, 4)
@@ -207,7 +218,7 @@ class Pipeline:
                 return source
             if name == "candidate_load":
                 return stage_source_file(ctx.candidate_plan, folder / "candidates", max_bytes=16 << 20)
-            if name in ("semantic_segment", "instance_segment", "building_review", "oriented_object_detect"):
+            if name in ("semantic_segment", "prompt_segment", "instance_segment", "building_review", "oriented_object_detect"):
                 scale = params.get("scale", 1)
                 threshold = params.get("threshold", model.threshold)
                 args = folder, model, scale, threshold, ctx.predict, self.check
@@ -223,9 +234,13 @@ class Pipeline:
                         facts.update(multi_view=True, scales=[scale, 2*scale], rotations=[0, 90, 180, 270])
                     facts.update(nodata=-1 if model.instance else 255)
                 facts.update(model_profile_id=model.profile_id, profile_version=model.profile_version,
-                             deployment_id=model.deployment_id, digest=model.digest,
+                             deployment_id=model.deployment_id,
                              scale=scale, threshold=threshold, window_count=count, window_size=model.width,
-                             step=model.step, device="cpu")
+                             step=model.step)
+                if isinstance(model, PromptModel):
+                    facts.update(target=model.label)
+                else:
+                    facts.update(device="cpu", digest=model.digest)
                 if isinstance(model, Model):
                     facts.update(label=model.label)
                 if isinstance(model, Model) and model.instance:
