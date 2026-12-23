@@ -4268,7 +4268,7 @@ class OnlineCIRegistrationTest(unittest.TestCase):
             (self.repository/'scripts/test/manager-envi-online.py','nonrecursive_future_and_sibling_isolation','ENVI'),
             (self.repository/'scripts/test/manager-envi-online.py','future_objects_removed','ENVI'),
             (self.repository/'scripts/test/manager-envi-online.py','initializer_permissions_verified','ENVI'),
-            (self.repository/'scripts/test/manager-envi-online.py',"scan_client=issuer if storage=='nfs' else client",'ENVI'),
+            (self.repository/'scripts/test/manager-envi-online.py',"owner.wait_for_meta_scan(issuer,engine,time.monotonic()+timeout,scope=",'ENVI'),
             (self.repository/'scripts/test/manager-envi-online.py','source_scans','ENVI'),
             (img_browser,'enviContentMetadata','ENVI'),
             (hosted, 'manager-case.json', 'acceptance case'),
