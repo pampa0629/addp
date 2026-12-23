@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"math"
+	"math/big"
 	"reflect"
 	"strconv"
 	"strings"
@@ -25,13 +27,14 @@ type icebergAggregateReceipt struct {
 }
 
 func (r icebergAggregateReceipt) matches(table *models.IcebergQueryTable) bool {
-	// Current and historical receipts cannot attest exact numeric execution yet.
-	return table.Aggregate.IntegerStats == "" && r.TableUUID == table.TableUUID && (r.SnapshotID > 0 || r.SnapshotID == -1) &&
+	return r.TableUUID == table.TableUUID && (r.SnapshotID > 0 || r.SnapshotID == -1) &&
 		table.Aggregate.MatchesApplied(r.Keys, r.Measures) && table.Filter.MatchesApplied(r.Groups)
 }
 
 type aggregateValue struct {
 	n    int64
+	text string
+	kind datatype.FieldType
 	null bool
 }
 
@@ -150,7 +153,15 @@ func validAggregateRow(plan *client.IcebergAggregate, row map[string]any) bool {
 	for _, m := range plan.Measures {
 		field := m.Output()
 		raw, found := row[field.Name]
-		v, ok := aggregateInteger(field, raw)
+		var v aggregateValue
+		var ok bool
+		if m.IsIntegerStat() {
+			v.kind, v.null = m.Field.Type, raw == nil
+			v.text, ok = raw.(string)
+			ok = ok || v.null
+		} else {
+			v, ok = aggregateInteger(field, raw)
+		}
 		if !found || !ok {
 			return false
 		}
@@ -180,10 +191,55 @@ func validAggregateRow(plan *client.IcebergAggregate, row map[string]any) bool {
 		if hasLo && hasHi && (lo.null != hi.null || lo.n > hi.n) {
 			return false
 		}
-		for _, op := range []string{"min", "max"} {
-			if v, ok := ops[op]; ok && (hasCount && (count.n == 0) != v.null || hasRows && rows.n == 0 && !v.null) {
-				return false
+		var seen, null bool
+		for _, op := range []string{"min", "max", "sum", "avg"} {
+			if v, ok := ops[op]; ok {
+				if seen && null != v.null || hasCount && (count.n == 0) != v.null || hasRows && rows.n == 0 && !v.null {
+					return false
+				}
+				seen, null = true, v.null
 			}
+		}
+		if !null && !validIntegerStats(ops, rows, hasRows) {
+			return false
+		}
+	}
+	return true
+}
+
+// Only cross-check statistics the user selected. Never request extra
+// statistics for verification or persist the runtime's intermediate values.
+func validIntegerStats(ops map[string]aggregateValue, rows aggregateValue, hasRows bool) bool {
+	count, counted := ops["count_value"]
+	limit := int64(math.MaxInt64)
+	if counted {
+		limit = count.n
+	} else if hasRows {
+		limit = rows.n
+	}
+	within := func(value *big.Int, factor int64) bool {
+		if lo, ok := ops["min"]; ok && value.Cmp(new(big.Int).Mul(big.NewInt(lo.n), big.NewInt(factor))) < 0 {
+			return false
+		}
+		if hi, ok := ops["max"]; ok && value.Cmp(new(big.Int).Mul(big.NewInt(hi.n), big.NewInt(factor))) > 0 {
+			return false
+		}
+		return true
+	}
+	var total *big.Int
+	if sum, ok := ops["sum"]; ok {
+		total, ok = client.IcebergCoefficient(sum.text, 0)
+		if !ok || !client.IcebergIntegerRange(sum.kind, total, limit) || counted && !within(total, count.n) {
+			return false
+		}
+	}
+	if avg, ok := ops["avg"]; ok {
+		scaled, ok := client.IcebergCoefficient(avg.text, 18)
+		if !ok || !client.IcebergIntegerRange(avg.kind, scaled, 1e18) || !within(scaled, 1e18) {
+			return false
+		}
+		if counted && total != nil && client.IcebergIntegerMean(total, count.n) != avg.text {
+			return false
 		}
 	}
 	return true

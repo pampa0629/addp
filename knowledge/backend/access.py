@@ -127,6 +127,8 @@ class RequestAccess:
 
     async def _source(self, doc, operation):
         await self.require_library(doc, operation)
+        if not self.settings.manager_url:
+            raise RuntimeError("No protected PDF source configured")
         async with MetaClient(self.settings.meta_url, user_token=self._token) as meta:
             item = await meta.get(f"/api/v1/meta/items/{doc.item}")
         target = pdf_target(doc, item)

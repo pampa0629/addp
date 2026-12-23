@@ -504,12 +504,12 @@ async function observeNodeGrants(page, api, duck, spark, sample, dir, checkpoint
     const good = 'good AND checked'
     const pair = ['quality', 'station']
     for (const [kind, keys, rows] of [
-      ['all', [], [['21', '20', '1', '21']]],
-      ['and', [], [['2', '2', '11', '14']]],
-      ['empty', [], [['0', '0', null, null]]],
-      ['single', ['quality'], [[good, '19', '18', '1', '21'], ['skip', '1', '1', '10', '10'], [null, '1', '1', '13', '13']]],
-      ['multi', pair, [[good, 'nested-11', '1', '1', '11', '11'],
-        [good, 'nested-14', '1', '1', '14', '14'], [null, 'nested-13', '1', '1', '13', '13']]],
+      ['all', [], [['21', '20', '1', '21', '219', '10.950000000000000000']]],
+      ['and', [], [['2', '2', '11', '14', '25', '12.500000000000000000']]],
+      ['empty', [], [['0', '0', null, null, null, null]]],
+      ['single', ['quality'], [[good, '19', '18', '1', '21', '196', '10.888888888888888889'], ['skip', '1', '1', '10', '10', '10', '10.000000000000000000'], [null, '1', '1', '13', '13', '13', '13.000000000000000000']]],
+      ['multi', pair, [[good, 'nested-11', '1', '1', '11', '11', '11', '11.000000000000000000'],
+        [good, 'nested-14', '1', '1', '14', '14', '14', '14.000000000000000000'], [null, 'nested-13', '1', '1', '13', '13', '13', '13.000000000000000000']]],
       ['empty', pair, []]
     ]) {
       fixtureCommand((keys.length ? 'before-group-' : 'before-aggregate-') + kind)
@@ -520,13 +520,14 @@ async function observeNodeGrants(page, api, duck, spark, sample, dir, checkpoint
         ['spark', spark, 'IcebergSpark', sample.cluster, '`']
       ]) {
         const col = name => quote + name + quote
-        const measures = ['total', 'observed', 'lo', 'hi']
+        const measures = ['total', 'observed', 'lo', 'hi', 'sum_reading', 'mean_reading']
         const columns = [...keys, ...measures]
         const expected = rows.map(row => Object.fromEntries(columns.map((name, i) => [name, row[i]])))
         const native = keys.map(name => ({ table_uuid: record.table_uuid, field_id: name === 'quality' ? 3 : 1 }))
         const source = ['IcebergLake', ...nested.split('/')].map(col).join('.')
         const reading = col('reading')
-        const list = ['COUNT(*)', 'COUNT(' + reading + ')', 'MIN(' + reading + ')', 'MAX(' + reading + ')']
+        const list = ['COUNT(*)', 'COUNT(' + reading + ')', 'MIN(' + reading + ')', 'MAX(' + reading + ')',
+          'SUM(' + reading + ')', 'AVG(' + reading + ')']
         let where = kind === 'all' || kind === 'single' ? '' : ' WHERE ' + reading + ' >= 10 AND ' + col('quality') +
           " = 'good AND checked' AND " + reading + (kind === 'and' ? ' < 15' : ' < 11')
         if (kind === 'multi') {
@@ -552,8 +553,13 @@ async function observeNodeGrants(page, api, duck, spark, sample, dir, checkpoint
           expect(data.columns).toEqual(columns)
           expect(data.fields.map(f => f.name)).toEqual(columns)
           expect(data.fields.slice(0, keys.length).map(f => f.iceberg)).toEqual(native)
-          expect(data.fields.slice(keys.length).every(f => f.type === 'bigint' && !('iceberg' in f))).toBe(true)
-          expect(data.fields.map(f => f.nullable)).toEqual([...keys.map(() => true), false, false, true, true])
+          const derived = data.fields.slice(keys.length)
+          expect(derived.every(f => !('iceberg' in f))).toBe(true)
+          expect(derived.slice(0, 4).every(f => f.type === 'bigint')).toBe(true)
+          expect(derived.slice(4).map(f => [f.type, f.precision, f.scale ?? 0])).toEqual([
+            ['decimal', 38, 0], ['decimal', 38, 18]
+          ])
+          expect(data.fields.map(f => f.nullable)).toEqual([...keys.map(() => true), false, false, true, true, true, true])
           expect(data.rows_count).toBe(expected.length)
           expect(data.truncated).toBe(false)
           expect(data.summary.preview_rows).toEqual(expected)

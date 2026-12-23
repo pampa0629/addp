@@ -2,126 +2,16 @@ package duckdb
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
-	"math/big"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
+	"reflect"
 	"testing"
 
 	"github.com/addp/common/client"
-	"github.com/addp/common/datatype"
-	"github.com/addp/common/engine/plugins/icebergrest"
 )
-
-// Prototype only. The deployed driver never advertises integer_stats.
-func snapshotUpper(ctx context.Context, conn *sql.Conn, lease *client.IcebergRuntimeRead) (int64, error) {
-	bad := errors.New("unproven integer aggregate input")
-	var metadata []byte
-	location := lease.Version.MetadataLocation
-	if strings.ContainsAny(location, "*?[") || conn.QueryRowContext(ctx, "SELECT content FROM read_blob(?)", location).Scan(&metadata) != nil {
-		return 0, bad
-	}
-	fields, err := icebergrest.PinnedFields(metadata, lease.TableUUID, lease.Version.SnapshotID)
-	if err != nil {
-		return 0, bad
-	}
-	source, ok := datatype.FreezeIcebergFields(lease.TableUUID, fields)
-	if !ok || len(source) != 4 || source[0].Name != "station" || source[3].Name != "reading" ||
-		source[3].Type != datatype.FieldTypeBigInt || lease.Filter != nil || !lease.Aggregate.Valid(lease.TableUUID, source) ||
-		!slices.Equal(lease.Aggregate.Keys, source[:1]) || len(lease.Aggregate.Measures) != 2 {
-		return 0, bad
-	}
-	for i, op := range []string{"sum", "avg"} {
-		m := lease.Aggregate.Measures[i]
-		if m.Op != op || *m.Field != source[3] {
-			return 0, bad
-		}
-	}
-	var doc struct {
-		Snapshots []struct {
-			ID   int64  `json:"snapshot-id"`
-			List string `json:"manifest-list"`
-		} `json:"snapshots"`
-	}
-	if json.Unmarshal(metadata, &doc) != nil {
-		return 0, bad
-	}
-	var list string
-	for _, snapshot := range doc.Snapshots {
-		if snapshot.ID == lease.Version.SnapshotID {
-			if list != "" || snapshot.List == "" {
-				return 0, bad
-			}
-			list = snapshot.List
-		}
-	}
-	if !strings.HasPrefix(list, lease.Location+"/metadata/") || strings.ContainsAny(list, "*?[") || strings.Contains(list, "..") {
-		return 0, bad
-	}
-	// Iceberg v2 data manifests count ADDED + EXISTING rows before deletes.
-	rows, err := conn.QueryContext(ctx, "SELECT content, added_rows_count, existing_rows_count FROM read_avro(?)", list)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	var bound int64
-	for rows.Next() {
-		var content int
-		var added, existing int64
-		if rows.Scan(&content, &added, &existing) != nil || (content != 0 && content != 1) {
-			return 0, bad
-		}
-		if content == 0 {
-			for _, n := range []int64{added, existing} {
-				bound, ok = addManifestRows(bound, n)
-				if !ok {
-					return 0, bad
-				}
-			}
-		}
-	}
-	return bound, rows.Err()
-}
-
-func addManifestRows(bound, n int64) (int64, bool) {
-	if n < 0 || n > math.MaxInt64-bound {
-		return 0, false
-	}
-	return bound + n, true
-}
-
-func integerMean(sum sql.NullString, n, bound int64) (string, bool) {
-	if n < 0 || n > bound || (n > 0) != sum.Valid {
-		return "", false
-	}
-	if n == 0 {
-		return "", true
-	}
-	s, ok := new(big.Int).SetString(sum.String, 10)
-	count := big.NewInt(n)
-	if !ok || s.String() != sum.String || s.Cmp(new(big.Int).Mul(count, big.NewInt(math.MinInt64))) < 0 ||
-		s.Cmp(new(big.Int).Mul(count, big.NewInt(math.MaxInt64))) > 0 {
-		return "", false
-	}
-	unit := big.NewInt(1e18)
-	q, r := new(big.Int), new(big.Int)
-	q.QuoRem(q.Mul(q.Abs(s), unit), count, r)
-	if r.Lsh(r, 1).Cmp(count) >= 0 {
-		q.Add(q, big.NewInt(1))
-	}
-	sign := ""
-	if s.Sign() < 0 && q.Sign() != 0 {
-		sign = "-"
-	}
-	q.QuoRem(q, unit, r)
-	return fmt.Sprintf("%s%s.%018d", sign, q, r.Int64()), true
-}
 
 func testIcebergIntegerStats(t *testing.T, ctx context.Context, dir string) {
 	if n, ok := addManifestRows(math.MaxInt64-1, 1); !ok || n != math.MaxInt64 {
@@ -130,19 +20,6 @@ func testIcebergIntegerStats(t *testing.T, ctx context.Context, dir string) {
 	for _, n := range []int64{-1, 1} {
 		if _, ok := addManifestRows(math.MaxInt64, n); ok {
 			t.Fatal("accepted invalid manifest count")
-		}
-	}
-	for _, bad := range []struct {
-		sum sql.NullString
-		n   int64
-	}{
-		{sql.NullString{}, 1}, {sql.NullString{String: "1", Valid: true}, 0},
-		{sql.NullString{String: "9223372036854775808", Valid: true}, 1},
-		{sql.NullString{String: "-9223372036854775809", Valid: true}, 1},
-		{sql.NullString{String: "100000000000000000000000000000000000000", Valid: true}, math.MaxInt64},
-	} {
-		if _, ok := integerMean(bad.sum, bad.n, math.MaxInt64); ok {
-			t.Fatal("accepted invalid accumulator")
 		}
 	}
 	for _, tc := range []struct {
@@ -176,47 +53,78 @@ func testIcebergIntegerStats(t *testing.T, ctx context.Context, dir string) {
 			if err := mountIcebergReadLease(ctx, conn, &lease); err != nil {
 				t.Fatal(err)
 			}
-			// Force a 39-digit coefficient separately from the integer fixture.
-			// DuckDB 1.4.5 can return this even for a DECIMAL(38,0) sum.
+			var metadata []byte
+			if err := conn.QueryRowContext(ctx, "SELECT content FROM read_blob(?)", lease.Version.MetadataLocation).Scan(&metadata); err != nil {
+				t.Fatal(err)
+			}
+			if bound, err := snapshotUpper(ctx, conn, &lease, metadata); err != nil || bound != tc.upper {
+				t.Fatalf("bound %d: %v", bound, err)
+			}
 			if tc.name == "stats" {
-				var overflow sql.NullString
-				err := conn.QueryRowContext(ctx, `SELECT CAST(SUM(CAST(x AS DECIMAL(38,0))) AS VARCHAR)
-					FROM (VALUES ('99999999999999999999999999999999999999'),('1')) t(x)`).Scan(&overflow)
+				overflow, err := ExecuteQuery(ctx, conn, `SELECT struct_pack(total := SUM(CAST(x AS DECIMAL(38,0))), n := COUNT(x)) AS total
+					FROM (VALUES ('99999999999999999999999999999999999999'),('1')) t(x)`)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, ok := integerMean(overflow, 2, 2); ok {
+				plan := *lease.Aggregate
+				plan.Keys = nil
+				plan.Measures = plan.Measures[:1]
+				if finishIntegerStats(overflow, &plan, 2) == nil {
 					t.Fatal("accepted decimal overflow")
 				}
 			}
-			bound, err := snapshotUpper(ctx, conn, &lease)
-			if err != nil || bound != tc.upper {
-				t.Fatalf("snapshot upper %d: %v", bound, err)
+			page, err := ReadIcebergPage(ctx, &lease, 0, lease.GroupLimit, FederatedSessionOptions{MemoryLimit: "256MB", Threads: 2})
+			if err != nil || page.Version != lease.Version || page.HasMore || !lease.Aggregate.MatchesApplied(page.AppliedKeys, page.AppliedMeasures) {
+				t.Fatal("integer page", err)
 			}
-			rows, err := conn.QueryContext(ctx, `SELECT station, CAST(SUM(CAST(reading AS DECIMAL(38,0))) AS VARCHAR), COUNT(reading)
-				FROM iceberg_scan(?) GROUP BY station`, lease.Version.MetadataLocation)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var key string
-				var total sql.NullString
-				var n int64
-				if err := rows.Scan(&key, &total, &n); err != nil {
-					t.Fatal(err)
-				}
-				mean, valid := integerMean(total, n, bound)
+			for _, row := range page.Query.Rows {
+				key := row["station"].(string)
 				want, found := tc.want[key]
-				if !valid || !found || [2]string{total.String, mean} != want {
-					t.Fatalf("unexpected stats for %q", key)
+				if !found || len(row) != 3 {
+					t.Fatal("unexpected group or leaked intermediate")
 				}
-				bound -= n
+				for i, name := range []string{"total", "mean"} {
+					if want[i] == "" && row[name] != nil || want[i] != "" && row[name] != want[i] {
+						t.Fatalf("wrong %s for %s", name, key)
+					}
+				}
 				delete(tc.want, key)
 			}
-			if rows.Err() != nil || len(tc.want) != 0 {
-				t.Fatal("incomplete aggregate", rows.Err())
+			if len(tc.want) != 0 {
+				t.Fatal("missing groups")
 			}
 		})
+	}
+
+	for key, want := range map[string][][]any{
+		"aggregate_and":   {{"18014398509481987", "9007199254740993.500000000000000000", int64(2)}},
+		"aggregate_empty": {{nil, nil, int64(0)}}, "aggregate_null": {{nil, nil, int64(0)}},
+		"group_and":   {{"low", "B", "9007199254740993", "9007199254740993.000000000000000000", int64(1)}, {nil, "C", "9007199254740994", "9007199254740994.000000000000000000", int64(1)}},
+		"group_empty": {}, "group_overflow": nil,
+	} {
+		var lease client.IcebergRuntimeRead
+		raw, err := os.ReadFile(filepath.Join(dir, "numeric_"+key+"-lease.json"))
+		if err != nil || json.Unmarshal(raw, &lease) != nil || lease.Aggregate == nil {
+			t.Fatal("missing mixed lease", key)
+		}
+		page, err := ReadIcebergPage(ctx, &lease, 0, max(lease.GroupLimit, 1), FederatedSessionOptions{MemoryLimit: "256MB", Threads: 2})
+		if want == nil {
+			if page != nil || !errors.Is(err, client.ErrIcebergReadChanged) {
+				t.Fatal("partial numeric groups")
+			}
+			continue
+		}
+		if err != nil || page.HasMore || !lease.Aggregate.MatchesApplied(page.AppliedKeys, page.AppliedMeasures) || !lease.Filter.MatchesApplied(page.AppliedGroups) || len(page.Query.Rows) != len(want) {
+			t.Fatal("mixed page", key, err)
+		}
+		for i, row := range page.Query.Rows {
+			got := make([]any, len(page.Query.Columns))
+			for j, col := range page.Query.Columns {
+				got[j] = row[col]
+			}
+			if len(row) != len(got) || !reflect.DeepEqual(got, want[i]) {
+				t.Fatal("unexpected numeric row", key, i)
+			}
+		}
 	}
 }

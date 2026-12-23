@@ -463,6 +463,14 @@ func TestIcebergReadHandoff(t *testing.T) {
 				}
 				writeRead(filepath.Join(filepath.Dir(file), key+"-lease.json"), duck)
 			}
+			// Mixed statistics keep the same ordered aggregate and hidden filter proofs.
+			intent.Aggregate.Measures = append(intent.Aggregate.Measures, client.IcebergMeasure{Op: "count_value", Field: &reading, Alias: "observed"})
+			for _, key := range []string{"aggregate_and", "aggregate_empty", "aggregate_null", "group_and", "group_empty", "group_overflow"} {
+				old := leases[key]
+				intent.Aggregate.Keys, intent.GroupLimit, intent.Filter = old.Aggregate.Keys, old.GroupLimit, old.Filter
+				leases["numeric_"+key] = sparkLease(&old.Version)
+				writeRead(filepath.Join(filepath.Dir(file), "numeric_"+key+"-lease.json"), duckLease(intent, client.IcebergMaxFilterGroups))
+			}
 			intent = detail
 			writeRead(filepath.Join(filepath.Dir(file), "spark-lease.json"), leases)
 			expected, err := json.Marshal(intent.Filter)

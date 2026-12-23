@@ -184,10 +184,51 @@ def lease_keys(lease, limit):
     return keys
 
 
+INTEGER_STATS = "integer-stats/v1"
+
+
+def add_manifest_rows(bound, n):
+    if type(n) is not int or not 0 <= n <= 2**63 - 1 - bound:
+        raise ValueError("unproven input size")
+    return bound + n
+
+
+def integer_mean(total, n, bound, kind):
+    from decimal import Decimal
+
+    if type(n) is not int or not 0 <= n <= bound or (total is None) != (n == 0):
+        raise ValueError("inconsistent non-null count")
+    if n == 0:
+        return None
+    if not isinstance(total, Decimal) or not total.is_finite() or total.as_tuple().exponent != 0:
+        raise ValueError("inexact sum")
+    s = int(total)
+    half = {'int': 2**31, 'bigint': 2**63}[kind]
+    if not -half*n <= s <= (half-1)*n:
+        raise ValueError("integer accumulator out of range")
+    q, r = divmod(abs(s) * 10**18, n)
+    if 2*r >= n:
+        q += 1
+    whole, fraction = divmod(q, 10**18)
+    sign = "-" if s < 0 and q else ""
+    return f"{sign}{whole}.{fraction:018d}"
+
+
+def snapshot_upper(metadata, io):
+    snapshot = metadata.currentSnapshot()
+    if snapshot is None:
+        return 0
+    bound = 0
+    for manifest in snapshot.dataManifests(io):
+        for n in (manifest.addedRowsCount(), manifest.existingRowsCount()):
+            bound = add_manifest_rows(bound, n)
+    return bound
+
+
 def lease_measures(lease):
     plan = lease['aggregate']
     if (lease.get('field_selection') is not None or lease.get('explicit_projection', False) is not False
-            or not isinstance(plan, dict) or set(plan) not in ({'measures'}, {'measures', 'keys'})
+            or not isinstance(plan, dict) or (set(plan) - {'integer_stats'}) not in ({'measures'}, {'measures', 'keys'})
             or not isinstance(plan['measures'], list) or not plan['measures']):
         raise ValueError('invalid Iceberg aggregate')
     aliases, args = set(), {}
@@ -201,20 +242,27 @@ def lease_measures(lease):
         if set(m) != {'op', 'field', 'alias'}:
             raise ValueError('invalid aggregate argument')
         field = m['field']
-        if ('alias' in field or m['op'] not in ('min', 'max', 'count_value')
+        if ('alias' in field or m['op'] not in ('min', 'max', 'count_value', 'sum', 'avg')
                 or field['type'] not in ('int', 'bigint') and not (
                     m['op'] == 'count_value' and field['type'] in ('bool', 'string'))
                 or args.setdefault(field['field_id'], field) != field):
             raise ValueError('invalid aggregate function or field')
+    if any(m['op'] in ('sum', 'avg') for m in plan['measures']):
+        if plan.get('integer_stats') != INTEGER_STATS:
+            raise ValueError('unsupported integer stats rule')
+    elif 'integer_stats' in plan:
+        raise ValueError('unexpected integer stats rule')
     return plan['measures'], list(args.values())
 
 
-def _aggregate_page(frame, metadata, lease, column, keys):
+def _aggregate_page(frame, metadata, lease, column, keys, bound):
     from pyspark.sql import functions as F
     from query_driver import result_schema, result_value
 
     measures, args = lease_measures(lease)
-    _, native = _native_schema(metadata, lease)
+    physical, native = _native_schema(metadata, lease)
+    if bound is not None and any(f.type().typeId().name() == 'DECIMAL' for f in physical.values()):
+        raise ValueError('unbound decimal precision')
     names = {name.casefold() for name in native}
     resolved = _projection(metadata, dict(lease, explicit_projection=True, field_selection=args)) if args else []
     sources = {f['field_id']: source for source, _, f in resolved}
@@ -227,9 +275,14 @@ def _aggregate_page(frame, metadata, lease, column, keys):
             expr, receipt = F.count(F.lit(1)), {'op': 'count_rows'}
         else:
             field_id = measure['field']['field_id']
-            func = {'count_value': F.count, 'min': F.min, 'max': F.max}[measure['op']]
-            expr = func(column(sources[field_id]))
-            receipt = {'op': 'count_value' if func is F.count else func.__name__, 'field_id': field_id}
+            op = measure['op']
+            source = column(sources[field_id])
+            receipt = {'op': op, 'field_id': field_id}
+            if op in ('sum', 'avg'):
+                expr = F.struct(F.sum(source.cast('decimal(38,0)')).alias('total'), F.count(source).alias('n'))
+                receipt['integer_stats'] = INTEGER_STATS
+            else:
+                expr = {'count_value': F.count, 'min': F.min, 'max': F.max}[op](source)
         expressions.append(expr.alias(alias))
         receipts.append(dict(receipt, alias=alias))
     key_columns, key_ids = [], []
@@ -251,10 +304,32 @@ def _aggregate_page(frame, metadata, lease, column, keys):
         if field['type'] != key['type']:
             raise ValueError('unexpected grouping column type')
         field.update(nullable=key['nullable'], iceberg={'table_uuid': lease['table_uuid'], 'field_id': key['field_id']})
+    numeric = {}
+    for i, m in enumerate(measures, len(keys)):
+        if m['op'] in ('sum', 'avg'):
+            if result.schema[i].dataType.simpleString() != 'struct<total:decimal(38,0),n:bigint>':
+                raise ValueError('unexpected accumulator type')
+            scale = 18 if m['op'] == 'avg' else 0
+            fields[i] = dict(name=m['alias'], type='decimal', precision=38, scale=scale,
+                             ordinal_position=i+1, nullable=True, native_type=f'decimal(38,{scale})')
+            numeric[i] = bound
     rows = result.collect()
     if (not keys and len(rows) != 1) or (keys and len(rows) > lease['group_limit']):
         raise ValueError('unexpected aggregate row count')
-    values = [{field['name']: result_value(field, row[i]) for i, field in enumerate(fields)} for row in rows]
+    values = []
+    for row in rows:
+        output = {}
+        for i, field in enumerate(fields):
+            if i in numeric:
+                total, count = row[i]
+                measure = measures[i-len(keys)]
+                mean = integer_mean(total, count, numeric[i], measure['field']['type'])
+                numeric[i] -= count
+                value = mean if measure['op'] == 'avg' or total is None else str(int(total))
+            else:
+                value = result_value(field, row[i])
+            output[field['name']] = value
+        values.append(output)
     return {'applied_measures': receipts, 'has_more': False,
             **({'applied_keys': key_ids} if keys else {}),
             'query': {'fields': fields, 'columns': columns, 'rows': values}}
@@ -273,7 +348,16 @@ def snapshot_page(spark, lease, offset, limit):
     try:
         ops = iceberg.StaticTableOperations(lease['version']['metadata_location'], io)
         metadata = ops.current()
+        bound = None
         if 'aggregate' in lease:
+            lease_measures(lease)
+            if 'integer_stats' in lease['aggregate']:
+                _native_schema(metadata, lease)
+                bound = snapshot_upper(metadata, io)
+                spark = spark.newSession()
+                spark.conf.set('spark.sql.ansi.enabled', 'true')
+                if spark.conf.get('spark.sql.ansi.enabled') != 'true':
+                    raise ValueError('ANSI arithmetic required')
             keys = lease_keys(lease, limit)
             if offset != 0:
                 raise ValueError('invalid aggregate page')
@@ -291,7 +375,7 @@ def snapshot_page(spark, lease, offset, limit):
         if 'aggregate' in lease:
             return {'table_uuid': lease['table_uuid'], 'version': lease['version'],
                     **({'applied_groups': applied} if applied else {}),
-                    **_aggregate_page(frame, metadata, lease, column, keys)}
+                    **_aggregate_page(frame, metadata, lease, column, keys, bound)}
 
         # Select before sorting or collecting. Both column references and
         # aliases are literal identifiers, never SQL or nested-field expressions.

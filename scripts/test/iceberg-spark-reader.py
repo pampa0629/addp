@@ -6,38 +6,10 @@ from pathlib import Path
 from pyspark.sql import SparkSession
 
 
-def add_manifest_rows(bound, n):
-    if type(n) is not int or not 0 <= n <= 2**63 - 1 - bound:
-        raise ValueError("unproven input size")
-    return bound + n
-
-
-def integer_mean(total, n, bound):
-    from decimal import Decimal
-
-    if not 0 <= n <= bound or (total is None) != (n == 0):
-        raise ValueError("inconsistent non-null count")
-    if n == 0:
-        return None
-    if not isinstance(total, Decimal) or not total.is_finite() or total.as_tuple().exponent != 0:
-        raise ValueError("inexact sum")
-    s = int(total)
-    if not -(2**63)*n <= s <= (2**63-1)*n:
-        raise ValueError("integer accumulator out of range")
-    q, r = divmod(abs(s) * 10**18, n)
-    if 2*r >= n:
-        q += 1
-    whole, fraction = divmod(q, 10**18)
-    sign = "-" if s < 0 and q else ""
-    return f"{sign}{whole}.{fraction:018d}"
-
-
 def verify_integer_stats(spark, leases):
-    # Prototype only. No runtime advertises this numerical contract.
     from decimal import Decimal
-    from iceberg_driver import _pinned_frame, _projection
+    from iceberg_driver import add_manifest_rows, integer_mean, snapshot_page, snapshot_upper
     from py4j.protocol import Py4JJavaError
-    from pyspark.sql import functions as F
 
     assert add_manifest_rows(2**63-2, 1) == 2**63-1
     for n in (None, -1, 1):
@@ -49,7 +21,7 @@ def verify_integer_stats(spark, leases):
     for value, count in [(None, 1), (Decimal(1), 0), (Decimal(2**63), 1),
                          (Decimal(-(2**63)-1), 1), (Decimal(10**38), 2**63-1)]:
         try:
-            integer_mean(value, count, 2**63-1)
+            integer_mean(value, count, 2**63-1, "bigint")
         except ValueError:
             continue
         raise AssertionError("accepted invalid accumulator")
@@ -83,29 +55,39 @@ def verify_integer_stats(spark, leases):
                            "s3.secret-access-key": lease["secret_key"], "s3.session-token": lease["session_token"]})
             ops = iceberg.StaticTableOperations(lease["version"]["metadata_location"], io)
             metadata = ops.current()
-            plan = lease["aggregate"]
-            assert plan["integer_stats"] == "integer-stats/v1" and "filter" not in lease
-            total, mean = plan["measures"]
-            assert (total["op"], mean["op"]) == ("sum", "avg") and total["field"] == mean["field"]
-            assert total["field"]["type"] == "bigint"
-            selection = plan["keys"] + [total["field"]]
-            resolved = _projection(metadata, dict(lease, explicit_projection=True, field_selection=selection))
-            assert [source for source, _, _ in resolved] == ["station", "reading"]
-            bound = 0
-            for manifest in metadata.currentSnapshot().dataManifests(io):
-                for n in (manifest.addedRowsCount(), manifest.existingRowsCount()):
-                    bound = add_manifest_rows(bound, n)
-            assert bound == expected_bound
-            frame = _pinned_frame(session, iceberg, ops)
-            result = frame.groupBy("station").agg(F.sum(F.col("reading").cast("decimal(38,0)")), F.count("reading"))
-            assert result.schema[1].dataType.simpleString() == "decimal(38,0)"
-            for station, value, n in result.collect():
-                assert expected.pop(station) == (None if value is None else str(value), integer_mean(value, n, bound))
-                bound -= n
-            assert not expected
+            assert snapshot_upper(metadata, io) == expected_bound
         finally:
             io.close()
-    print("Verified Spark integer stats prototype on two pinned snapshots", flush=True)
+        page = snapshot_page(spark,lease,0,lease["group_limit"])
+        assert page["version"] == lease["version"] and page["applied_keys"] == [1] and not page["has_more"]
+        assert page["applied_measures"] == [
+            dict(op=op, field_id=4, alias=alias, integer_stats="integer-stats/v1")
+            for op,alias in (("sum","total"),("avg","mean"))]
+        assert page["query"]["columns"] == ["station","total","mean"]
+        for row in page["query"]["rows"]:
+            assert len(row) == 3 and expected.pop(row["station"]) == (row["total"],row["mean"])
+        assert not expected
+    for key, expected in (
+            ("aggregate_and", [["18014398509481987", "9007199254740993.500000000000000000", "2"]]),
+            ("aggregate_empty", [[None, None, "0"]]), ("aggregate_null", [[None, None, "0"]]),
+            ("group_and", [["low", "B", "9007199254740993", "9007199254740993.000000000000000000", "1"],
+                           [None, "C", "9007199254740994", "9007199254740994.000000000000000000", "1"]]),
+            ("group_empty", [])):
+        lease = leases["numeric_" + key]
+        page = snapshot_page(spark, lease, 0, lease.get("group_limit", 1))
+        assert [x["op"] for x in page["applied_measures"]] == ["sum", "avg", "count_value"]
+        assert page.get("applied_keys", []) == [f["field_id"] for f in lease["aggregate"].get("keys", [])]
+        assert [g["field_id"] for g in page["applied_groups"]] == [g["field"]["field_id"] for g in lease["filter"]["groups"]]
+        query = page["query"]
+        assert query["columns"][-3:] == ["total", "mean", "observed"]
+        assert query["rows"] == [dict(zip(query["columns"], row)) for row in expected], key
+    try:
+        snapshot_page(spark, leases["numeric_group_overflow"], 0, 2)
+    except ValueError as exc:
+        assert "aggregate row count" in str(exc)
+    else:
+        raise AssertionError("partial numeric groups")
+    print("Verified Spark integer stats on pinned snapshots, composite filters, empty and overflow", flush=True)
 
 
 if sys.argv[1:] == ["verify-runtime"]:

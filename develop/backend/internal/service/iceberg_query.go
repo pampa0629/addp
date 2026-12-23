@@ -16,7 +16,7 @@ import (
 	"github.com/addp/develop/backend/internal/models"
 )
 
-var errIcebergQueryUnsupported = plugin.NewQueryError(plugin.QueryErrorCodeIcebergQueryUnsupported, errors.New("Iceberg queries require a single table, direct fields or named COUNT/MIN/MAX aggregates with optional ordered GROUP BY keys, and optional AND-connected source conditions; LIMIT applies only to details"))
+var errIcebergQueryUnsupported = plugin.NewQueryError(plugin.QueryErrorCodeIcebergQueryUnsupported, errors.New("Iceberg queries require a single table, direct fields or named COUNT/MIN/MAX/SUM/AVG aggregates with optional ordered GROUP BY keys, and optional AND-connected source conditions; LIMIT applies only to details"))
 
 // Match the whole statement before deriving its sole read target.
 const icebergQuotedIdentifier = "\"(?:[^\"]|\"\")+\"|`(?:[^`]|``)+`"
@@ -50,21 +50,6 @@ type icebergStatement struct {
 	measures    []icebergMeasure
 	filter      []icebergConditionGroup
 	limit       int
-}
-
-// Keep submission, resume and history closed until both runtimes and
-// delivery validate the exact numeric contract end to end.
-func parseEnabledIcebergStatement(query, audience string) (*icebergStatement, error) {
-	stmt, err := parseIcebergStatement(query, audience)
-	if err != nil {
-		return nil, err
-	}
-	for _, item := range stmt.measures {
-		if (client.IcebergMeasure{Op: item.op}).IsIntegerStat() {
-			return nil, errIcebergQueryUnsupported
-		}
-	}
-	return stmt, nil
 }
 
 func parseIcebergStatement(query, audience string) (*icebergStatement, error) {
@@ -144,7 +129,7 @@ func parseIcebergStatement(query, audience string) (*icebergStatement, error) {
 // Bind SQL to the exact frozen selection. Legacy executions with a projected
 // statement but no selection marker may have produced all columns.
 func validateIcebergRead(sql, audience string, table *models.IcebergQueryTable) (int, error) {
-	stmt, err := parseEnabledIcebergStatement(sql, audience)
+	stmt, err := parseIcebergStatement(sql, audience)
 	if err != nil {
 		return 0, err
 	}
@@ -253,9 +238,6 @@ func (q *icebergQuery) Execute(ctx context.Context) (*plugin.QueryResult, error)
 	}
 	q.read = nil
 	if q.table.Aggregate != nil {
-		if q.table.Aggregate.IntegerStats != "" {
-			return nil, errIcebergQueryUnsupported
-		}
 		size := 1
 		if q.table.Aggregate.Keys != nil {
 			size = min(q.limit, client.IcebergMaxGroupRows)

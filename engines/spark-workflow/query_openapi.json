@@ -430,6 +430,17 @@
                           {
                             "type": "object",
                             "additionalProperties": false,
+                            "properties": {
+                              "op": {"type": "string", "enum": ["sum", "avg"]},
+                              "alias": {"type": "string", "minLength": 1},
+                              "field_id": {"type": "integer", "minimum": 1},
+                              "integer_stats": {"type": "string", "enum": ["integer-stats/v1"]}
+                            },
+                            "required": ["op", "alias", "field_id", "integer_stats"]
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
                             "required": ["op", "alias", "field_id"],
                             "properties": {
                               "op": {"type": "string", "enum": ["count_value", "min", "max"]},

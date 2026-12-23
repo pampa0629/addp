@@ -33,6 +33,6 @@ func configureRuntimePool(db *gorm.DB) error {
 	}
 	// Overlapping IAM lookups otherwise reconnect on each burst. Keep the
 	// shared one-minute idle timeout and the existing active connection limit.
-	pool.SetMaxIdleConns(8)
+	pool.SetMaxIdleConns(16)
 	return nil
 }

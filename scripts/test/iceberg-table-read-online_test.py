@@ -100,6 +100,8 @@ class IcebergHostedTest(unittest.TestCase):
             runner.probe_develop(security, user, sample, direct={}, exception_filter=True, conjunction=True, aggregate=True)
             self.assertIn('COUNT(*) AS "total"', calls[-2][1])
             self.assertIn('COUNT(*) AS `total`', calls[-1][1])
+            self.assertIn('SUM("reading") AS "s", AVG("reading") AS "a"', calls[-2][1])
+            self.assertIn('SUM(`reading`) AS `s`, AVG(`reading`) AS `a`', calls[-1][1])
             self.assertNotIn("LIMIT", calls[-1][1])
             for wrong in (dict(denial, execution_id="other"), dict(denial, status="success"),
                           dict(denial, metadata={"result": {}}), dict(denial, payload="13711112222"),
@@ -173,10 +175,10 @@ class IcebergHostedTest(unittest.TestCase):
                     runner.observe_field_projections(user, sample)
 
     def test_evolution_requires_the_expected_native_ids_and_snapshot(self):
-        base = dict(table_uuid="same", schema_id=1, snapshot_id="12", fields={"phone": 1, "telephone": 2})
-        rename = dict(base, schema_id=2, fields={"mobile": 1, "telephone": 2})
-        recreated = dict(rename, schema_id=4, snapshot_id="13", fields={"mobile": 3, "telephone": 2})
-        swap = dict(recreated, schema_id=7, fields={"telephone": 3, "mobile": 2})
+        base = dict(table_uuid="same", schema_id=1, snapshot_id="12", fields={"phone": 1, "telephone": 2, "reading": 3})
+        rename = dict(base, schema_id=2, fields={"mobile": 1, "telephone": 2, "reading": 3})
+        recreated = dict(rename, schema_id=4, snapshot_id="13", fields={"mobile": 4, "telephone": 2, "reading": 3})
+        swap = dict(recreated, schema_id=7, fields={"telephone": 4, "mobile": 2, "reading": 3})
         with patch.object(runner, "write_iceberg_fixture"), patch.object(runner, "polaris_lifecycle"), \
                 patch.object(runner, "read") as read:
             for phase, prior, live, bad in (
@@ -186,7 +188,7 @@ class IcebergHostedTest(unittest.TestCase):
             ):
                 read.return_value = live
                 self.assertEqual(runner.catalog_fields(phase, prior), live)
-                for read.return_value in (bad, dict(live, table_uuid="other")):
+                for read.return_value in (bad, dict(live, table_uuid="other"), dict(live, fields=dict(live["fields"], reading=5))):
                     with self.assertRaises(RuntimeError):
                         runner.catalog_fields(phase, prior)
 

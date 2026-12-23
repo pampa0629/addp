@@ -25,6 +25,8 @@ class SearchIndex:
                 await asyncio.sleep(0.05)
 
     async def write(self, doc, generation, parts, vectors):
+        if vectors is not None and len(vectors) != len(parts):
+            raise ValueError("missing document vectors")
         await self.submit(
             "POST",
             "/documents",
@@ -37,9 +39,11 @@ class SearchIndex:
                     "item": doc.item,
                     "generation": generation.hex,
                     "text": part["text"],
-                    "_vectors": {"pdf": vector},
+                    # userProvided requires an explicit opt-out, including on documents
+                    # indexed before the embedder is configured.
+                    "_vectors": {"pdf": vectors[i] if vectors is not None else None},
                 }
-                for i, (part, vector) in enumerate(zip(parts, vectors, strict=True))
+                for i, part in enumerate(parts)
             ],
         )
 
@@ -49,17 +53,10 @@ class SearchIndex:
             f"tenant = {doc.tenant} AND library = {doc.library} AND engine = {doc.engine} "
             f'AND item = {doc.item} AND generation = "{generation.hex}"'
         )
-        response = await self.client.post(
-            self.path + "/search",
-            json={
-                "q": query,
-                "vector": vector,
-                "hybrid": {"semanticRatio": 0.65, "embedder": "pdf"},
-                "filter": scoped,
-                "attributesToRetrieve": ["id"],
-                "limit": 5,
-            },
-        )
+        body = {"q": query, "filter": scoped, "attributesToRetrieve": ["id"], "limit": 5}
+        if vector is not None:
+            body.update(vector=vector, hybrid={"semanticRatio": 0.65, "embedder": "pdf"})
+        response = await self.client.post(self.path + "/search", json=body)
         return [row["id"] for row in response.raise_for_status().json()["hits"]]
 
     async def remove(self, generation):
