@@ -17,13 +17,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 import httpx
 import psycopg
-import torch
 from addp_common.auth import AuthorizationContext
 from addp_common.client.inference import SCHEMA_VERSION, InferenceClient
 from fixtures import database, docreader, local_server, setup_search, storage
 from flow import Document, Knowledge
 from reader import read_pdf
-from transformers import AutoModel, AutoTokenizer
+from search import SearchIndex
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "weknora"))
 from verify_reader import sample_pdf
@@ -97,6 +96,8 @@ class LocalModel:
     """Test discovery and service identity with real, offline transformer inference."""
 
     def __init__(self, model):
+        from transformers import AutoModel, AutoTokenizer
+
         self.tokenizer = AutoTokenizer.from_pretrained(model, local_files_only=True)
         self.model = AutoModel.from_pretrained(model, local_files_only=True).eval()
         self.calls = 0
@@ -146,6 +147,8 @@ class LocalModel:
             truncation=True,
             max_length=128,
         )
+        import torch
+
         with torch.inference_mode():
             hidden = self.model(**tokens).last_hidden_state
             mask = tokens["attention_mask"].unsqueeze(-1)
@@ -358,8 +361,49 @@ def pilot_reader(source, port):
     )
 
 
+async def exercise_keyword(kb, source, admin):
+    test = unittest.TestCase()
+    alice, bob = Session(source, 101), Session(source, 102)
+    data = sample_pdf()
+    source.put(data)
+    generation = await kb.link(alice, DOC)
+    test.assertEqual(await kb.search(bob, DOC, "Friday"), [])
+    source.readers.add(102)
+    hits = await kb.search(bob, DOC, "Friday")
+    test.assertEqual(len(hits), 1)
+    hit = hits[0]
+    test.assertEqual(hit.page, 1)
+    test.assertIn("Friday", hit.text)
+    test.assertEqual(await kb.search(bob, DOC, "Monday"), [])
+    test.assertEqual((await kb.open(bob, hit.citation))[0], data)
+    print("PASS 01  PDF → DocReader → keyword-only Meilisearch → page 1 and original bytes")
+    # Enabling a userProvided embedder must not require vectors for existing
+    # keyword-only documents, or for new ones after inference is turned off.
+    await admin.submit("PATCH", "/settings", {"embedders": {"pdf": {"source": "userProvided", "dimensions": 2}}})
+    test.assertEqual(await kb.search(bob, DOC, "Friday"), hits)
+    old = generation
+    generation = await kb.link(alice, DOC, replacing=old)
+    await kb.collect(DOC)
+    test.assertEqual(await kb.index.search(DOC, old, "Friday", None), [])
+    hit = (await kb.search(bob, DOC, "Friday"))[0]
+    test.assertEqual(hit.citation.generation, generation)
+    print("PASS 02  text-only generations before and after enabling the embedder")
+    source.readers.remove(102)
+    with test.assertRaises(PermissionError):
+        await kb.open(bob, hit.citation)
+    source.protected = True
+    test.assertEqual(await kb.search(alice, DOC, "Friday"), [])
+    with test.assertRaises(PermissionError):
+        await kb.open(alice, hit.citation)
+    await kb.unlink(alice, DOC, generation)
+    await kb.collect(DOC)
+    test.assertEqual(await kb.index.search(DOC, generation, "Friday", None), [])
+    test.assertEqual(source.original(), data)
+    print("PASS 03  revocation, protection, index cleanup and original preservation")
+
+
 async def run(args):
-    model = LocalModel(args.model)
+    model = LocalModel(args.model) if args.model else None
     key = secrets.token_hex(24)
     with (
         database(args.pg_bin) as db,
@@ -369,20 +413,28 @@ async def run(args):
             args.meili, ["--http-addr", "{address}", "--no-analytics"], MEILI_MASTER_KEY=key
         ) as address,
     ):
-        index = await setup_search(address, key, model.model.config.hidden_size)
+        index = await setup_search(address, key, model.model.config.hidden_size if model else 0)
         async with (
             await psycopg.AsyncConnection.connect(db.info.dsn, autocommit=True) as conn,
             index.client,
-            InferenceClient(
-                "https://system.invalid", model, transport=httpx.MockTransport(model.transport)
-            ) as inference,
         ):
-            kb = Knowledge(conn, partial(read_pdf, *pilot_reader(args.source, port)), inference, MODEL, index)
-            await exercise(kb, SourceFixture(s3), model)
+            reader = partial(read_pdf, *pilot_reader(args.source, port))
+            if model is None:
+                admin = SearchIndex("http://" + address, key, 0)
+                async with admin.client:
+                    await exercise_keyword(Knowledge(conn, reader, None, "", index), SourceFixture(s3), admin)
+                return
+            async with InferenceClient(
+                "https://system.invalid", model, transport=httpx.MockTransport(model.transport)
+            ) as inference:
+                await exercise(Knowledge(conn, reader, inference, MODEL, index), SourceFixture(s3), model)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("source", "pg-bin", "rustfs", "meili", "model"):
+    for name in ("source", "pg-bin", "rustfs", "meili"):
         parser.add_argument("--" + name, type=lambda p: Path(p).resolve(strict=True), required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--model", type=lambda p: Path(p).resolve(strict=True))
+    mode.add_argument("--keyword-only", action="store_true")
     asyncio.run(run(parser.parse_args()))

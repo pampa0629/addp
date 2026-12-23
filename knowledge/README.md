@@ -1,8 +1,8 @@
 # Knowledge 知识库后端
 
-首版处理已由 Meta 扫描的 RustFS 单对象文本 PDF。一个请求处理一个库中的一份文档。原件留在 Business，Knowledge 保存关联、生效版本和分块，Meilisearch 保存派生文本与向量。**分块可能覆盖全文**，数据库、搜索索引、备份和模型输入都需要按来源敏感度管理。
+首版处理已由 Meta 扫描的 RustFS 单对象文本 PDF。一个请求处理一个库中的一份文档。原件留在 Business，Knowledge 保存关联、生效版本和分块，Meilisearch 保存派生文本，启用 Inference 后还可保存向量。**分块可能覆盖全文**，数据库、搜索索引、备份和模型输入都需要按来源敏感度管理。
 
-本目录提供独立 FastAPI 应用、[OpenAPI](backend/openapi.json)、[WeKnora 版本与定制记录](weknora/README.md)和[隔离验证](pilot/README.md)。尚未接入 Gateway、Console、镜像或整套启动脚本。没有自动刷新、全库搜索、问答、OCR 或直接上传入口。
+本目录提供独立 FastAPI 应用、[OpenAPI](backend/openapi.json)、[WeKnora 版本与定制记录](weknora/README.md)和[隔离验证](pilot/README.md)。尚未接入 Gateway、Console、镜像或整套启动脚本。支持按关键词检索单份文档，不需要模型。没有文档目录接口、自动刷新、全库搜索、问答、OCR 或直接上传入口。
 
 ## 调用
 
@@ -10,6 +10,7 @@
 
 | 方法与相对路径 | 输入和结果 |
 | --- | --- |
+| GET 前缀本身 | 按编号降序返回本人创建和已加入的库。传 `page` 和 `page_size`，默认第 1 页、20 条，上限 100 条。返回 `data`、`total`、`page`、`page_size` 和 `total_pages`，每个库仅含字符串 id 和名称 name。 |
 | POST 前缀本身 | `{"name":"水利资料"}`，返回库编号和名称。记录返回的 id。 |
 | PUT、DELETE `/{library}/readers/{membership}` | 加入、移除使用者。使用 System 当前租户成员关系编号。 |
 | POST D | 关联并构建，返回 generation UUID。保存该值用于刷新和解绑。 |
@@ -18,19 +19,25 @@
 | GET G/citations/{part} | 重新核验并返回完整 PDF，使用检索返回的页码和位置定位。 |
 | DELETE G | 仅撤出该关联的指定版本。清理失败可对同一版本重试。 |
 
-建库、使用和维护分别需要 `knowledge.library.create`、`knowledge.library.read`、`knowledge.library.update`。建库者当前成员关系是唯一维护者，使用者必须是建库者或显式加入的成员。添加成员还要有 `iam.tenant_membership.read`，且 System 返回同租户有效普通用户。首版无维护权转移和列表接口。未给既有角色默认授予三项权限。
+建库、使用和维护分别需要 `knowledge.library.create`、`knowledge.library.read`、`knowledge.library.update`。建库者当前成员关系是唯一维护者，使用者必须是建库者或显式加入的成员。添加成员还要有 `iam.tenant_membership.read`，且 System 返回同租户有效普通用户。列库需要使用权限，成员移除后不再列出该库。首版无维护权转移。未给既有角色默认授予三项权限。
 
-[RequestAccess](backend/access.py) 通过 System 核验用户及当前权限。原用户需要 Meta 的 `meta.catalog.read`、Manager 的 `manager.data_item.read` 和 `manager.content.read`，还须有实际源内容权。Meta 提供结构与定位，Manager 的 storage-stream 核实当前 System 授权、Security 保护投影和确切主对象。Knowledge 不持有业务存储密钥，不直接读取 Security 内部表。缺少依据或受保护时停止。
+[RequestAccess](backend/access.py) 通过 System 核验用户及当前权限。使用当前 PDF 通道时，原用户需要 Meta 的 `meta.catalog.read`、Manager 的 `manager.data_item.read` 和 `manager.content.read`，还须有实际源内容权。Meta 提供结构与定位，Manager 的 storage-stream 核实当前 System 授权、Security 保护投影和确切主对象。Knowledge 不持有业务存储密钥，不直接读取 Security 内部表。缺少依据或受保护时停止。
 
 ## 独立安装条件
 
 仅在获准的隔离环境准备以下资源。服务不自行建库、开通身份、配置模型或修改搜索设置。
 
 1. 在 Infra PostgreSQL 实例预置独立逻辑库与角色。安装角色在空库一次性执行 [schema.sql](backend/schema.sql)。运行角色只需要相应 schema 的 USAGE、三张表的读写与自增序列使用权。连接串由 `KNOWLEDGE_DSN` 注入，限定私有搜索路径。
-2. 在 Infra Meilisearch 预建专用 `knowledge_pdf` 索引，主键 id，搜索字段 text，过滤字段 tenant、library、engine、item、generation，向量器 pdf 使用 userProvided，维度与模型一致。按[测试配置](pilot/fixtures.py)只授予该索引的 search、documents.add、documents.delete、tasks.get。设置 `MEILISEARCH_URL` 和 `KNOWLEDGE_SEARCH_KEY`，不传主密钥。
-3. 设置 `SYSTEM_URL`、`META_URL`、`MANAGER_URL`。System PostgreSQL 迁移 361 或 MySQL IAM 版本 50 登记默认禁用的 addp-knowledge。按既有凭据流程为 System 和 Knowledge 安全注入同一 `KNOWLEDGE_SERVICE_CLIENT_SECRET`。租户运行角色只有 system.engine_descriptor.read 和 inference.runtime.execute。后者覆盖通用推理执行，当前只调用 embeddings。确认部署允许处理样本文本，设置 `KNOWLEDGE_MODEL_PROFILE` 与正整数 `KNOWLEDGE_DIMENSIONS`。
-4. 依[修订记录](weknora/README.md#重建与复验)重建源码，交付构建从该树编译 `./cmd/addp-reader`。将可执行文件绝对路径写入 `KNOWLEDGE_READER`。仅在受控本机回环地址运行同版本 DocReader，设置 `KNOWLEDGE_DOCREADER_PORT`，启用 gRPC 认证时配置匹配的 `GRPC_AUTH_TOKEN`。本机调用未启用 TLS。解析子进程仅通过私有 Unix socket 取得本次授权的字节与摘要。
+2. 在 Infra Meilisearch 预建专用 `knowledge_pdf` 索引，主键 id，搜索字段 text，过滤字段 tenant、library、engine、item、generation。只有启用混合检索时才配置向量器 pdf，使用 userProvided，维度与模型一致。按[测试配置](pilot/fixtures.py)只授予该索引的 search、documents.add、documents.delete、tasks.get。设置 `MEILISEARCH_URL` 和 `KNOWLEDGE_SEARCH_KEY`，不传主密钥。
+3. 设置 `SYSTEM_URL`、`META_URL`。默认不配置 `KNOWLEDGE_MODEL_PROFILE`、`KNOWLEDGE_DIMENSIONS` 和 `KNOWLEDGE_SERVICE_CLIENT_SECRET`，此时不会申请推理服务令牌、发现模型或提交向量。
+4. 未设置 `MANAGER_URL` 时可建库、列库、管理成员及解绑。当前尚无独立受保护的原件读取通道，依赖取件的操作返回 503，已有索引也不能绕过核验。需要复验现有 PDF 通道时才设置 `MANAGER_URL`，并依[修订记录](weknora/README.md#重建与复验)重建源码，从该树编译 `./cmd/addp-reader`。将可执行文件绝对路径写入 `KNOWLEDGE_READER`。仅在受控本机回环地址运行同版本 DocReader，设置 `KNOWLEDGE_DOCREADER_PORT`，启用 gRPC 认证时配置匹配的 `GRPC_AUTH_TOKEN`。本机调用未启用 TLS。解析子进程仅通过私有 Unix socket 取得本次授权的字节与摘要。
 5. 在 backend 下为 Python 3.12 准备 venv，使用该环境从本目录安装 requirements.txt。ASGI 入口为 `main:app`，须启用 lifespan。接口只供受控内网联调。
+
+### 启用混合检索
+
+System PostgreSQL 迁移 361 或 MySQL IAM 版本 50 登记默认禁用的 addp-knowledge。按既有凭据流程为 System 和 Knowledge 安全注入同一 `KNOWLEDGE_SERVICE_CLIENT_SECRET`。租户运行角色只有 system.engine_descriptor.read 和 inference.runtime.execute。后者覆盖通用推理执行，当前只调用 embeddings。确认部署允许处理样本文本，设置 `KNOWLEDGE_MODEL_PROFILE` 和正整数 `KNOWLEDGE_DIMENSIONS`。
+
+纯文本版本使用空档案名，模型版本和部署为空。索引中的 `_vectors.pdf` 明确写 null，使得启用 userProvided 向量器前后的纯文本版本都可用。启用 Inference 后原有纯文本版本仍走关键词检索，手动刷新后才生成向量。关闭推理配置后已有混合版本可按关键词检索，不自动删除向量。已配置模型但推理失败、模型不匹配时仍然报错。
 
 ## 验证与恢复边界
 

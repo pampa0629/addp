@@ -42,8 +42,8 @@ class Active(NamedTuple):
     generation: UUID
     digest: str
     profile: str
-    version: int
-    deployment: str
+    version: int | None
+    deployment: str | None
 
 
 class Access(Protocol):
@@ -83,9 +83,11 @@ MATCH = "tenant=%s AND library=%s AND engine=%s AND item=%s"
 
 
 class Knowledge:
-    def __init__(self, db, parser, inference: InferenceClient, profile: str, index):
+    def __init__(self, db, parser, inference: InferenceClient | None, profile: str, index):
         self.db, self.parser, self.inference = db, parser, inference
         self.profile, self.index = profile, index
+        if bool(profile) != (inference is not None):
+            raise ValueError("inconsistent inference configuration")
         if not db.autocommit:
             raise ValueError("publication and withdrawal must be independently committed")
 
@@ -183,15 +185,22 @@ class Knowledge:
                     or not 0 <= loc["bbox"][1] < loc["bbox"][3] <= 1
                 ):
                     raise ValueError("unbound PDF citation")
+            model = None
+            if self.inference is not None:
+                await check()
+                model = await self._vectors(doc, [p["text"] for p in parts], check)
             await check()
-            model = await self._vectors(doc, [p["text"] for p in parts], check)
-            await check()
-            await self.index.write(doc, generation, parts, model.vectors)
+            await self.index.write(doc, generation, parts, model.vectors if model else None)
             await check()
             result = await self.db.execute(
                 "UPDATE pdf_generation SET state='active',model_version=%s,deployment=%s,parts=%s "
                 "WHERE generation=%s AND state='building'",
-                (model.profile_version, model.deployment_id, Jsonb(parts), generation),
+                (
+                    model.profile_version if model else None,
+                    model.deployment_id if model else None,
+                    Jsonb(parts),
+                    generation,
+                ),
             )
             if not result.rowcount:
                 raise PermissionError("superseded publication")
@@ -216,15 +225,19 @@ class Knowledge:
             await self._require(access, doc, generation, digest, "active")
         except PermissionError:
             return []
-        if profile != self.profile:
-            raise ValueError("reindex after profile change")
-        model = await self._vectors(
-            doc, [query], lambda: self._require(access, doc, generation, digest, "active")
-        )
-        if (model.profile_version, model.deployment_id) != (version, deployment):
-            raise ValueError("reindex after model change")
-        await self._require(access, doc, generation, digest, "active")
-        ids = await self.index.search(doc, generation, query, model.vectors[0])
+        # Text is available in both index formats. Never mix incompatible embedding spaces.
+        vector = None
+        if profile and self.inference is not None:
+            if profile != self.profile:
+                raise ValueError("reindex after profile change")
+            model = await self._vectors(
+                doc, [query], lambda: self._require(access, doc, generation, digest, "active")
+            )
+            if (model.profile_version, model.deployment_id) != (version, deployment):
+                raise ValueError("reindex after model change")
+            vector = model.vectors[0]
+            await self._require(access, doc, generation, digest, "active")
+        ids = await self.index.search(doc, generation, query, vector)
         # Search only contributes ranked IDs. Source text and positions come from the active generation.
         parts = await self._parts(access, doc, row)
         allowed = {f"{generation.hex}_{i}": i for i in range(len(parts))}
