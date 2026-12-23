@@ -1350,10 +1350,18 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                         "if reviewed:\n    owner_files = [path for path in owner_files if path not in reviewed]",
                     }]
                     for stmt in node.body:
-                        if (isinstance(stmt, ast.Assign) and ast.unparse(stmt) ==
+                        if not (isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.SetComp)):
+                            continue
+                        # The template guide guard has its own comparison below.
+                        # Keep it intact on both sides of an ownership change.
+                        for prefix in ("", "path != ORCHESTRATOR_TEMPLATE_GUIDE and "):
+                            expected = ast.parse(
                                 "roots = {path.split('/', 1)[0] for path in files if "
-                                "path != ORCHESTRATOR_TEMPLATE_GUIDE and path not in reviewed and ('/' in path)}"):
-                            stmt.value.generators[0].ifs[0].values.pop(1)
+                                f"{prefix}path not in reviewed and '/' in path}}"
+                            ).body[0]
+                            if ast.dump(stmt) == ast.dump(expected):
+                                stmt.value.generators[0].ifs[0] = ast.parse(prefix + "'/' in path", mode="eval").body
+                                break
                 if node.name == "main":
                     for block in node.body:
                         if isinstance(block, ast.Try):
