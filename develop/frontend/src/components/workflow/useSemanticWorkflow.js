@@ -45,18 +45,31 @@ export function semanticSelection(catalog, operator, id) {
   return { choices, selected, problem, status }
 }
 
-export function segmentationTemplate(operator) {
+const continuations = {
+  resume_detection: 'oriented_object_detect',
+  resume_prompt: 'prompt_segment',
+  resume_semantic: 'semantic_segment',
+  resume_instance: 'instance_segment'
+}
+
+export function segmentationTemplate(template) {
+  const resume = Object.hasOwn(continuations, template)
+  const operator = resume ? continuations[template] : template
   const review = operator === 'building_review'
   const segmentId = `${operator}_1`
   const vector = review || operator === 'oriented_object_detect'
   const save = vector ? 'candidate_save' : 'raster_save'
-  const loaders = review ? ['raster_load', 'candidate_load'] : ['raster_load']
+  const loaders = ['raster_load']
+  if (review || resume) loaders.push(vector ? 'candidate_load' : 'partition_load')
   const refTo = id => ({ $ref: id, port: 'result' })
   return { tasks: [
     ...loaders.map(name => ({ id: `${name}_1`, operator: name, depends_on: [], params: {} })),
     {
       id: segmentId, operator, depends_on: loaders.map(name => `${name}_1`),
-      params: { image: refTo('raster_load_1'), ...(operator === 'prompt_segment' ? { target: 'building' } : {}), ...(review ? { candidates: refTo('candidate_load_1') } : {}), scale: 1 }
+      params: { image: refTo('raster_load_1'), ...(operator === 'prompt_segment' ? { target: 'building' } : {}), scale: 1,
+        ...(review || (resume && vector) ? { candidates: refTo('candidate_load_1') } : {}),
+        ...(resume && !vector ? { previous: refTo('partition_load_1') } : {}),
+        ...(resume ? { partition_count: 2, partition_index: 2 } : {}) }
     },
     {
       id: `${save}_1`, operator: save, depends_on: [segmentId],
@@ -72,7 +85,14 @@ export function useSemanticWorkflow(engine, operators, workflow, resetValidation
   const templates = computed(() => {
     if (!enabled.value || workflow.value.tasks.length) return []
     const available = name => operators.value.some(op => op.name === name && op.engine_type === 'ai_workflow')
-    return segmentationOperators.filter(op => segmentationTemplate(op).tasks.every(task => available(task.operator)))
+    const choices = [...segmentationOperators]
+    for (const [template, operator] of Object.entries(continuations)) {
+      const op = operators.value.find(item => item.engine_type === 'ai_workflow' && item.name === operator)
+      const port = operator === 'oriented_object_detect' ? 'candidates' : 'previous'
+      if (['partition_count', 'partition_index', port].every(name =>
+        op?.public_parameters?.some(p => p.name === name))) choices.push(template)
+    }
+    return choices.filter(op => segmentationTemplate(op).tasks.every(task => available(task.operator)))
   })
   const canRead = computed(() => auth.hasPermission('inference.model_label.read'))
   const tenant = computed(() => auth.authContext?.context?.tenant_id)
@@ -140,6 +160,18 @@ export function useSemanticWorkflow(engine, operators, workflow, resetValidation
         const { problem } = semanticSelection(catalog.value, operator, params.model_profile_id)
         if (problem) issue('model_profile_id', problem)
       }
+      if (operator !== 'building_review') {
+        const { partition_count: count, partition_index: part } = params
+        const candidates = operator === 'oriented_object_detect' ? params.candidates : params.previous
+        if (count !== undefined || part !== undefined || candidates !== undefined) {
+          if (!Number.isInteger(count) || count < 2 || count > 64) issue('partition_count', 'invalidCount')
+          if (!Number.isInteger(part) || part < 1 || part > count || (part > 1) !== Boolean(candidates)) {
+            issue('partition_index', 'invalidPart')
+          }
+        }
+      }
+      if (params.window_m !== undefined && (operator !== 'oriented_object_detect' || params.scale !== undefined ||
+          !Number.isFinite(params.window_m) || params.window_m < 1)) issue('window_m', 'invalidWindow')
       if (params.scale !== undefined && !semanticScales.includes(params.scale)) issue('scale', 'invalidScale')
       if (params.threshold !== undefined && !(typeof params.threshold === 'number' && params.threshold > 0 && params.threshold < 1)) {
         issue('threshold', 'invalidThreshold')

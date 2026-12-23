@@ -125,6 +125,8 @@ const (
 	MsgCandidateSourceDescription             = "develop.candidate.source_description"
 	MsgCandidateTargetLabel                   = "develop.candidate.target_label"
 	MsgCandidateTargetDescription             = "develop.candidate.target_description"
+	MsgPartitionSourceLabel                   = "develop.semantic.partition_label"
+	MsgPartitionSourceDescription             = "develop.semantic.partition_description"
 	MsgSemanticSourceLabel                    = "develop.semantic.source_label"
 	MsgSemanticSourceDescription              = "develop.semantic.source_description"
 	MsgSemanticTargetLabel                    = "develop.semantic.target_label"

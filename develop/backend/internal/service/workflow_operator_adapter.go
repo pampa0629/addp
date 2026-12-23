@@ -59,6 +59,7 @@ type workflowAccessPlanSpec struct {
 var workflowOperatorAdapterSpecs = map[string]map[string]workflowOperatorAdapterSpec{
 	"ai_workflow": {
 		"raster_load":    semanticRasterAdapter("raster_load"),
+		"partition_load": semanticRasterAdapter("partition_load"),
 		"raster_save":    semanticRasterAdapter("raster_save"),
 		"candidate_load": candidateAdapter("candidate_load"),
 		"candidate_save": candidateAdapter("candidate_save"),
@@ -112,7 +113,7 @@ func workflowVectorTileAdapterSpec() workflowOperatorAdapterSpec {
 // Raster IO uses the same access-plan adapter, with source/target independently optional.
 func semanticRasterAdapter(id string) workflowOperatorAdapterSpec {
 	spec := workflowRasterAdapterSpec(id)
-	if id == "raster_load" {
+	if id == "raster_load" || id == "partition_load" {
 		spec.AccessPlan.SingleFile = true
 		spec.AccessPlan.SourceFormats = []string{"tiff"}
 	} else {
@@ -126,6 +127,9 @@ func semanticRasterAdapter(id string) workflowOperatorAdapterSpec {
 		switch p.Name {
 		case "source_resource":
 			p.DisplayName, p.Description = developi18n.MsgSemanticSourceLabel, developi18n.MsgSemanticSourceDescription
+			if id == "partition_load" {
+				p.DisplayName, p.Description = developi18n.MsgPartitionSourceLabel, developi18n.MsgPartitionSourceDescription
+			}
 			p.UIConfig["file_formats"] = spec.AccessPlan.SourceFormats
 		case "target_resource":
 			p.DisplayName, p.Description = developi18n.MsgSemanticTargetLabel, developi18n.MsgSemanticTargetDescription
@@ -179,7 +183,7 @@ func workflowRasterAdapterSpec(id string) workflowOperatorAdapterSpec {
 			parameter.UIConfig["target_name_extension"] = ".tif"
 		}
 	}
-	if id == "raster_load" {
+	if id == "raster_load" || id == "partition_load" {
 		spec.AccessPlan.TargetKind = ""
 		spec.PublicParameters = spec.PublicParameters[:2]
 	} else if id == "raster_save" || id == "raster_save_tiles" {
