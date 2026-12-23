@@ -66,6 +66,59 @@ def actions_api(endpoint: str, environment: dict[str, str]) -> str:
                                    stderr=subprocess.DEVNULL, timeout=8)
 
 
+def automatic_pr(repository: Path, env: dict[str, str]) -> tuple[int, str, str] | None:
+    """Only the original run of a same-repository main PR, on its actual merge ref."""
+    if (env.get("ADDP_CI_EVENT") != "pull_request" or env.get("GITHUB_EVENT_NAME") != "pull_request"
+            or env.get("GITHUB_RUN_ATTEMPT") != "1" or not env.get("ADDP_CI_GH_TOKEN")
+            or env.get("ADDP_CI_FORCE", "").lower() == "true"):
+        return None
+    event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())
+    pr, number = event["pull_request"], event["number"]
+    repo, sha = env["GITHUB_REPOSITORY"], env["GITHUB_SHA"]
+    if (event["action"] not in {"opened", "synchronize", "reopened"} or type(number) is not int or number < 1
+            or pr["base"]["ref"] != "main" or pr["base"]["repo"]["full_name"] != repo
+            or pr["head"]["repo"]["full_name"] != repo or env["GITHUB_REF"] != f"refs/pull/{number}/merge"
+            or not re.fullmatch("[0-9a-f]{40}", sha) or env["ADDP_CI_HEAD"] != sha):
+        return None
+    parents = subprocess.check_output(["git", "show", "-s", "--format=%P", sha], cwd=repository, text=True).split()
+    if len(parents) == 2 and parents[1] == pr["head"]["sha"]:
+        return number, parents[0], parents[1]
+    return None
+
+
+def superseding_run(repository: Path, env: dict[str, str], workflow: str) -> str:
+    """Only defer optional fan-out. Never cancel jobs or report a successful check."""
+    try:
+        identity = automatic_pr(repository, env)
+        if not identity:
+            return ""
+        number, _, original = identity
+        repo = env["GITHUB_REPOSITORY"]
+        root = f"repos/{repo}"
+        ref = f"refs/pull/{number}/head"
+        current = json.loads(actions_api(f"{root}/git/ref/pull/{number}/head", env))
+        head = current["object"]["sha"]
+        if (current["ref"] != ref or current["object"]["type"] != "commit"
+                or not re.fullmatch("[0-9a-f]{40}", head) or head == original):
+            return ""
+        url = f"{root}/actions/workflows/{workflow}/runs?event=pull_request&head_sha={head}&per_page=1"
+        newer = json.loads(actions_api(url, env))["workflow_runs"][0]
+        if (newer["event"] != "pull_request" or newer["path"] != f".github/workflows/{workflow}"
+                or newer["head_repository"]["full_name"] != repo or newer["head_sha"] != head
+                or newer["run_attempt"] != 1 or newer["run_number"] <= int(env["GITHUB_RUN_NUMBER"])
+                or newer["status"] not in ("queued", "in_progress") or newer["conclusion"] is not None
+                or len(newer["pull_requests"]) != 1 or newer["pull_requests"][0]["number"] != number
+                or newer["pull_requests"][0]["head"]["sha"] != head
+                or newer["pull_requests"][0]["base"]["ref"] != "main"):
+            return ""
+        comparison = json.loads(actions_api(f"{root}/compare/{original}...{head}?per_page=1", env))
+        if comparison["status"] == "ahead" and comparison["merge_base_commit"]["sha"] == original:
+            return f"https://github.com/{repo}/actions/runs/{int(newer['id'])}"
+    except (IndexError, AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        print(f"PR queue check unavailable ({type(error).__name__}), keeping selected jobs.", file=sys.stderr)
+    return ""
+
+
 def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: str,
                       gates: dict[str, tuple[str, str, set[str]]]):
     """Match job titles to workflow IDs, summary names and all required steps in one PR run."""
@@ -82,6 +135,12 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
     if len(parents) != 2 or parents[0] != before:
         return
     tree = subprocess.check_output(["git", "rev-parse", f"{head}^{{tree}}"], cwd=repository, text=True).strip()
+    yield from verified_pr_jobs(environment, workflow, gates, parents, tree)
+
+
+def verified_pr_jobs(environment, workflow, gates, parents, tree, *, batch=False):
+    """Check the source run against a locally established tree and both parents."""
+    repository_name = environment["GITHUB_REPOSITORY"]
     root = f"repos/{repository_name}"
     runs_url = f"{root}/actions/workflows/{workflow}/runs?event=pull_request&head_sha={parents[1]}&per_page=1"
     stage = "runs"
@@ -91,6 +150,12 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                     or (run.get("head_repository") or {}).get("full_name") != repository_name):
                 continue
             run_id, attempt = run["id"], run["run_attempt"]
+            if batch and (workflow != "platform-ci.yml" or run["path"] != PLATFORM_WORKFLOW
+                          or run["status"] != "completed" or run["conclusion"] != "success" or attempt != 1
+                          or len(run["pull_requests"]) != 1 or run["pull_requests"][0]["base"]["ref"] != "main"
+                          or run["pull_requests"][0]["base"]["sha"] != parents[0]
+                          or run["pull_requests"][0]["head"]["sha"] != parents[1]):
+                continue
 
             def successful_jobs(number):
                 url = f"{root}/actions/runs/{run_id}/attempts/{number}/jobs?per_page=100"
@@ -181,12 +246,14 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                             "job_status": "success"}
                 if record.get("selected") is not True or any(record.get(key) != value for key, value in expected.items()):
                     continue
-                if job["name"] in current_only or job_id in {
+                if batch or job["name"] in current_only or job_id in {
                         "system-iam-postgres-verification", "common-mysql-data-protection", "platform-consistency"}:
                     if (job.get("run_id") != run_id or job.get("run_attempt") != source_attempt
                             or job.get("head_sha") != parents[1] or record.get("failure_stage") is not None):
                         continue
                 tested_sha = record.get("workflow_sha", "")
+                if not re.fullmatch("[0-9a-f]{40}", tested_sha):
+                    continue
                 checked_out = re.findall(r"(?m)^\S+Z \[command\][^\r\n]*\bgit log -1 --format=%H\r?\n\S+Z ([a-f0-9]{40})\r?$", logs)
                 if checked_out != [tested_sha]:
                     continue
@@ -380,7 +447,7 @@ def provider_pr_gates(workflow: dict) -> dict:
     jobs = workflow["jobs"]
     for gate in ("common-postgres", "develop-postgres", "catalog-postgres", "common-elasticsearch",
                  "asset-postgres", "quality-postgres", "transfer-postgres", "model-postgres",
-                 "standard-postgres", "monitor-postgres", "orchestrator-postgres"):
+                 "standard-postgres", "monitor-postgres", "orchestrator-postgres", "service-postgres"):
         job = jobs.get(gate, {})
         steps = job.get("steps", [])
         search = gate == "common-elasticsearch"
@@ -412,6 +479,14 @@ def provider_pr_gates(workflow: dict) -> dict:
                     selector += " --t2-gate monitor-postgres"
                 selection = jobs["selection"]
                 others = json.dumps({key: value for key, value in jobs.items() if key != gate})
+                if module == "service":
+                    sources = [s for s in selection["steps"] if s.get("id") == module]
+                    if (len(sources) != 1 or sources[0].get("env", {}).get("ADDP_CI_RELEASE_WORKFLOW_JOB") != gate
+                            or not sources[0].get("run", "").startswith("[4,")
+                            or not json.loads(sources[0]["run"])[1].startswith(
+                                'bash scripts/ci/select-gate-by-paths.sh "Service PostgreSQL" ')):
+                        continue
+                    selector = sources[0]["run"]
                 if (re.search(rf"needs\.selection\.outputs\.{module}\b|needs(?:\[|\.selection\[|\.selection\.outputs(?!\.))", others)
                         or selection["outputs"].get(module) != "${{ steps." + module + ".outputs.run }}"
                         or [s.get("run") for s in selection["steps"] if s.get("id") == module]
@@ -483,13 +558,14 @@ def verified_provider_cases(repository: Path, workflow: dict, job: dict, record:
 
     owner = "graph" if module == "common" else module
     image = spec["services"]["postgres"].get("image", "")
-    prefix = "postgis/postgis:" if module in {"common", "monitor", "orchestrator"} else "postgres:"
+    prefix = "postgis/postgis:" if module in {"common", "monitor", "orchestrator", "service"} else "postgres:"
     # Some owners have a separate MySQL business gate before the two
     # installation checks. Keep each assertion in its own command's log.
     def mysql(case):
         return f"make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-{owner}-{case}'"
 
     extra = {
+        "service": ("repository", ["TestConsumerCatalogAgainstMySQL"]),
         "model": ("repository", ["TestModelRepositoryReadsAgainstMySQL"]),
         "standard": ("repository", ["TestStandardKeywordSearchAgainstMySQL", "TestElementPublicationAgainstMySQL"]),
         "monitor": ("runtime", ["TestMonitorRuntimeMetricsAgainstMySQL", "TestMonitorNotificationLeasesAgainstMySQL"]),
@@ -512,6 +588,7 @@ def verified_provider_cases(repository: Path, workflow: dict, job: dict, record:
                             f"make test-{gate}"]):
         return []
     installed = {"graph": ["GraphOntology"], "develop": ["DevelopTask"],
+                 "service": ["ServiceCatalog", "PeriodicTakeover", "MapPublicationTakeover"],
                  "asset": ["AssetCategories"], "quality": ["QualityStorage"],
                  "model": ["ModelEntity"], "monitor": ["ActiveAlertUniqueness"],
                  "standard": ["ElementPublication", "MetricDependencyTransactions"], "orchestrator": [],
@@ -554,6 +631,20 @@ def verified_provider_cases(repository: Path, workflow: dict, job: dict, record:
                  "TestIntegrationPostgresQualityPlanReferences", "TestIntegrationPostgresExecutionReliability",
                  "TestIntegrationPostgresSupervisorProcess", "TestIntegrationPostgresSupervisorAbruptExit",
                  "TestIntegrationOrchestrationExecutionTraceTransactions"]
+    elif module == "service":
+        # Match the entire Test...AgainstPostgres list, including future additions.
+        try:
+            script = (repository / "scripts/test/service-postgres-gate.sh").read_text()
+        except (OSError, UnicodeError):
+            return []
+        groups = re.findall(r" -run '\^\((Test\w+(?:\|Test\w+)*)\)\$' -count=1 -v", script)
+        if len(groups) != 1:
+            return []
+        tests = groups[0].split("|")
+        if (not {"TestServiceExecuteProtectionAgainstPostgres", "TestSQLRoleSelectionAgainstPostgres",
+                 "TestQueryServiceConsumerContractMigrationAgainstPostgres"} <= set(tests)
+                or sorted(re.findall(r"(?m)^\S+Z --- PASS: (Test\w+) ", logs)) != sorted(tests)):
+            return []
     elif module == "asset":
         tests = [f"Test{name}AgainstPostgres" for name in (
             "AssetSchemaMigration", "GrantFulfillmentClaim", "AssetPublicationDuringConcurrentEdit",
@@ -604,6 +695,11 @@ def provider_pr_evidence(args: argparse.Namespace, environment: dict[str, str]) 
 
 
 def record_release_pr_coverage(repository: Path, environment: dict[str, str]) -> None:
+    if environment.get("ADDP_CI_EVENT") == "pull_request":
+        if url := superseding_run(repository, environment, "release-and-t2-gates.yml"):
+            with Path(environment["GITHUB_ENV"]).open("a") as output:
+                print(f"ADDP_CI_NEWER_RELEASE={url}", file=output)
+        return
     if environment.get("ADDP_CI_EVENT") != "push" or environment.get("GITHUB_REF") != "refs/heads/main":
         return
     head = environment["ADDP_CI_HEAD"]
@@ -2077,9 +2173,9 @@ if selector_path in files:
                                 "provider_pr_gates", "verified_search_cases", "verified_provider_cases", "provider_pr_evidence",
                                 "database_pr_gates", "verified_database_cases", "release_gate_steps",
                                 "record_release_pr_coverage", "schedule_push_coverage"}
-            # These two helpers are private to evidence collection. Preserve
+            # These helpers are private to evidence collection. Preserve
             # signatures, decorators and any new reference from input selection.
-            readers = {"same_tree_pr_jobs", "actions_api"}
+            readers = {"same_tree_pr_jobs", "verified_pr_jobs", "automatic_pr", "superseding_run", "actions_api"}
             for node in tree.body:
                 if isinstance(node, ast.FunctionDef) and node.name in readers:
                     node.body = [ast.Pass()]
@@ -2164,7 +2260,7 @@ if selector_path in files:
         evidence = {"normal_main_push", "monitor_pr_gates", "verified_monitor_job",
                     "provider_pr_gates", "verified_search_cases", "verified_provider_cases", "provider_pr_evidence",
                     "database_pr_gates", "verified_database_cases", "release_gate_steps", "record_release_pr_coverage",
-                    "same_tree_pr_jobs", "actions_api", "release_api",
+                    "same_tree_pr_jobs", "verified_pr_jobs", "automatic_pr", "superseding_run", "actions_api", "release_api",
                     "schedule_push_coverage", "record_push_coverage"}
         if consumer == "frontend":
             evidence.update({"spark_pr_job", "select_owner_go_runners"})
@@ -3778,6 +3874,18 @@ def main() -> int:
                                          t2_case=args.t2_case,
                                          runtime_engine_messages=None if args.runtime_engine_messages is None else
                                          tuple(args.runtime_engine_messages))
+        if (selected and args.t2_gate == "monitor-metrics" and not args.t2_case
+                and environment.get("ADDP_CI_EVENT") == "pull_request"
+                and environment.get("ADDP_CI_RELEASE_SELECTION") == "true"
+                and environment.get("GITHUB_RUN_ATTEMPT") == "1"
+                and environment.get("ADDP_CI_FORCE", "").lower() != "true"
+                and (newer := environment.get("ADDP_CI_NEWER_RELEASE"))
+                and re.fullmatch(r"https://github.com/" + re.escape(environment["GITHUB_REPOSITORY"])
+                                 + r"/actions/runs/[1-9][0-9]*", newer)):
+            selected, reason = False, f"superseded before matrix expansion by {newer}"
+            if summary := environment.get("GITHUB_STEP_SUMMARY"):
+                with Path(summary).open("a") as stream:
+                    print(f"- Monitor metrics: {reason}", file=stream)
         if selected and (proof := provider_pr_evidence(args, environment)):
             selected, reason = False, proof
         if selected and args.t2_gate and not args.t2_case:

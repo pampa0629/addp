@@ -31,6 +31,10 @@ Job 输出一行 `ADDP_CI_GATE_RESULT ` 加 JSON，含 workflow、事件、workf
 
 **排队与替换。** 仅自动 PR 首轮的前端登记按 PR 分组、矩阵按 PR 与模块分组，新作业取消同组旧作业。未选模块不触发替换。重跑、推送、定时和手工派发按运行 ID 隔离。工作流整体和其余路径门禁禁用并发分组，关闭运行中取消仍可能替换排队作业。
 
+同仓自动 PR 首轮在展开前端和 Monitor 指标矩阵前核对当前 PR 头。只有当前头是本轮头的后继，同一 PR、同一工作流已产生编号更大的首轮，且仍在排队或运行，旧轮才省去对应矩阵并记录新轮链接。新轮按完整差异重新选路。节点恢复、目录发布、前端登记、CLI 和 IAM 各自判断。分叉、查询失败、重跑或强制执行均保留原检查。
+
+**合批复用。** 仅对从实际基线连续合入 2～5 个原头、检出树与承载头相同的自动 PR，试行复用 Service 非浏览器前端。只有一项合入改动涉及该前端，且原头与合树之间的差异全部可证明不影响测试和构建时才采用。核对工作流公共配置和矩阵作业、Service、Console、共享前端、依赖锁、Node 和 Make 入口。确认原 PR 唯一主线基线、检出树和双亲，核首轮成功、实际安装、完整测试无跳过、构建与摘要，记录原作业链接。证据不完整、未知路径或多项共同修改时照常执行。合批复用不向主线传递为同树实跑结果。
+
 #### 文档选路
 
 `make test-changed` 和 Platform consistency 共用 `documentation_only`。文档 T0 只查 Git 空白、相对链接、Markdown 锚点与 Actions 引用格式。PR、push 和有基线的定时轮次仅命中已登记文档或书稿时免前端登记 Runner。Execution 直接读取、Runtime、实库与累计镜像仍独立选路。
@@ -94,7 +98,8 @@ Manager Hosted 的 Infra MinIO 缓存仅按 Infra 输入精确命中。键绑定
 - MySQL 核对固定镜像、准备、清理和逐项 Make 命令。主线重算用例，与同一个 PR 作业实际通过的有序清单完全一致才复用。
 - Monitor 指标在 PR 和正常主线合并中，若剔除已隔离插件后仅 `common/client`、`common/dataitem/authorizationfacts` 包内的 Go 文件影响 Monitor，且未命中显式登记输入，只运行编译 `internal/service` 的 HTTP 质量、进程告警、主机资源、文件系统告警。连续提交和合批均按当前完整差异判断。其他指标输入、手动和定时仍按原范围执行。
 - Monitor 主线按本次重算的四项或九项整体复用。每项核实 Go 版本、实际 Make 命令、场景参数和成功摘要，HTTP 还须有预算通过、输入未变、清理完成及报告上传证据。同一轮所需场景和汇总全部通过才跳过这组，缺项、取消、跨轮拼接或矩阵不明时按原选路执行。节点恢复和目录发布保留独立选路与实测。
-- Common、Develop、Catalog、Asset、Quality、Transfer、Model、Standard、Monitor、Orchestrator 的 PostgreSQL 完整作业须核实工具链、固定服务镜像、容器准备与清理。逐库核对 MySQL 和 PostgreSQL 安装命令、两次启动的结构摘要一致、安装断言及后续模块实测。Common 完整结果须含 Graph 双库安装及 SDX 用例，单独 SDX 不能覆盖完整作业。Asset 核迁移、授权履约、分类与并发发布，Quality 核历史保留、授权沿袭与 Orchestrator 方案引用，Transfer 核审批、导出保护、写前脱敏与读取隔离。只复用本轮完整成功作业，不拼接不同轮次或抵扣其他模块。
+- Common、Develop、Catalog、Asset、Quality、Transfer、Model、Standard、Monitor、Orchestrator、Service 的 PostgreSQL 完整作业须核实工具链、固定服务镜像、容器准备与清理。逐库核对 MySQL 和 PostgreSQL 安装命令、两次启动的结构摘要一致、安装断言及后续模块实测。Common 完整结果须含 Graph 双库安装及 SDX 用例，单独 SDX 不能覆盖完整作业。Asset 核迁移、授权履约、分类与并发发布，Quality 核历史保留、授权沿袭与 Orchestrator 方案引用，Transfer 核审批、导出保护、写前脱敏与读取隔离。只复用本轮完整成功作业，不拼接不同轮次或抵扣其他模块。
+  - Service 另核 MySQL 消费目录、两库的目录和接管断言，以及 PostgreSQL 门禁脚本声明的全部用例，含执行保护、角色选择与消费契约迁移。只抵扣独立 Service PostgreSQL 作业。
   - Model、Standard、Monitor 另核前置 MySQL 业务用例，再分别核授权与物化、对象存储切换、完整监控与通知。Monitor 的 PostgreSQL 证据不能抵扣指标、Trace 或 Redis。Orchestrator 在 MySQL 安装步骤中核执行可靠性，在 PostgreSQL 核迁移、调度、进程异常退出和追踪事务。
 - 搜索按实际命令和成功步骤区分完整与专项。逐项核对 Elasticsearch、Meilisearch、权限隔离及零残留。完整作业还须有 Asset 和分布式 Spark 结果，可覆盖已验证的 Catalog 和 Manager。专项只覆盖实际通过的模块。
 - Platform consistency 等待已有的构建选路，仅当双方均为完整平台、比较基线一致、格式文档均未收窄，且预检、历史来源、环境准备、正文和汇总均通过时，才核对 Online 范围。PR 历史来源准备和正文的两份有序目标清单必须一致，与主线本次选路逐项相同才免申请 Runner。全量只匹配全量，缺记录、重复目标或顺序不同均执行本次检查。选路失败仍执行平台检查，保留上游失败状态。

@@ -139,8 +139,8 @@ jobs:
           ADDP_CI_FORCED: ${{ github.event.forced }}
         run: python3 scripts/ci/select-module-gate.py --prepare-release-inputs
 
-      - name: Check same-tree PR evidence for independent Release gates
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.image_control.outputs.only != 'true'
+      - name: Check Release queue and same-tree PR evidence
+        if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.run_attempt == 1)) && steps.image_control.outputs.only != 'true'
         env:
           ADDP_CI_GH_TOKEN: ${{ github.token }}
           ADDP_CI_EVENT: ${{ github.event_name }}

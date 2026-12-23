@@ -91,13 +91,75 @@ def system_browser_entry(repository: Path, inputs, selector: dict, entry: dict) 
             "target": f"{entry['target']} SYSTEM_FRONTEND_BROWSER_ARGS={spec}"}
 
 
+def batch_service_source(repository: Path, environment: dict[str, str], selector: dict):
+    """Find one original head in a first-parent batch with identical Service UI inputs."""
+    identity = selector["automatic_pr"](repository, environment)
+    if not identity:
+        return None
+    _, base, head = identity
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repository, text=True, stderr=subprocess.DEVNULL).rstrip("\n")
+
+    if git("rev-parse", head + "^{tree}") != git("rev-parse", environment["ADDP_CI_HEAD"] + "^{tree}"):
+        return None
+    merges = git("rev-list", "--parents", "--first-parent", "--max-count=6", f"{base}..{head}").splitlines()
+    chain = [line.split() for line in merges]
+    if not 2 <= len(chain) <= 5 or any(len(c) != 3 for c in chain) or chain[-1][1] != base:
+        return None
+    # The Service navigation suite also reads Console configuration and translations.
+    # Allow only known unrelated paths. Unknown files, renames and lock changes rerun.
+    ancestors = set(git("rev-list", "--first-parent", "--max-count=32", base).splitlines())
+    sources = [original for merged, first, original in chain
+               if git("diff", "--name-only", first, merged, "--", "service/frontend")]
+    if len(sources) != 1:
+        return None
+    original = sources[0]
+    changes = git("diff", "--no-renames", "--name-only", "-z", original, head).split("\0")
+    if any(path and path != ".github/workflows/platform-ci.yml" and not path.startswith((
+            "docs/", "common/dataitem/", "system/backend/", "develop/frontend/",
+            "engines/geopython-workflow/", "monolith/", "scripts/ci/", "scripts/prod/", "scripts/test/",
+    )) for path in changes):
+        return None
+    snapshots = selector["workflow_snapshots"](repository, original, head, ".github/workflows/platform-ci.yml")
+    if not all(snapshots):
+        return None
+    for workflow in snapshots:
+        jobs = workflow.pop("jobs")
+        workflow["matrix"] = jobs["frontend-deterministic"]
+    if snapshots[0] != snapshots[1]:
+        return None
+    # Require a base on main's own first-parent chain, already merged into
+    # the source head. A conflicted or different synthetic tree cannot qualify.
+    # An original may include a sibling PR also merged by main. Only its
+    # unique mainline base can be the tested PR checkout's first parent.
+    bases = ancestors.intersection(git("merge-base", "--all", base, original).splitlines())
+    if len(bases) == 1:
+        source_base = bases.pop()
+        if git("diff", "--name-only", source_base, original, "--", "service/frontend"):
+            return [source_base, original], git("rev-parse", original + "^{tree}")
+    return None
+
+
 def reused_frontends(repository: Path, environment: dict[str, str], selected: list[dict], selector: dict) -> dict[str, str]:
     if environment.get("ADDP_CI_EVENT") == "schedule" and environment.get("ADDP_CI_SCHEDULE_BASE"):
         return {entry["module"]: source for entry in selected
                 if (source := environment.get("ADDP_CI_PUSH_" + entry["module"].replace("-", "_")
                                              + ("_browser" if entry.get("playwright") else "")))}
-    if not selected or environment.get("ADDP_CI_EVENT") != "push":
+    batch = environment.get("ADDP_CI_EVENT") == "pull_request"
+    if not selected or (not batch and environment.get("ADDP_CI_EVENT") != "push"):
         return {}
+    if batch:
+        selected = [e for e in selected if e == {"module": "service", "name": "Service", "target": "test-service-frontend"}]
+        if not selected:
+            return {}
+        try:
+            source = batch_service_source(repository, environment, selector)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
+            print(f"Batch input comparison unavailable ({type(error).__name__}), running frontend.")
+            return {}
+        if not source:
+            return {}
     browser_args = {
         "agent": "", "console": "", "inference": "", "manager": "", "monitor": "", "quality": "", "system": "",
         "model": "", "ontology": "", "portal": "", "security": "", "standard": "", "transfer": "", "workbench": "",
@@ -118,8 +180,20 @@ def reused_frontends(repository: Path, environment: dict[str, str], selected: li
         return {}
     node = (repository / ".node-version").read_text().strip()
     reused = {}
-    for job, record, logs, url in selector["same_tree_pr_jobs"](
-            repository, environment, "platform-ci.yml", gates):
+    if batch:
+        gates["Service frontend (test, build)"][2].update({"Check out repository", "Summarize Service frontend gate"})
+        evidence = selector["verified_pr_jobs"](environment, "platform-ci.yml", gates, *source, batch=True)
+    else:
+        evidence = selector["same_tree_pr_jobs"](repository, environment, "platform-ci.yml", gates)
+    for job, record, logs, url in evidence:
+        if batch:
+            total = re.findall(r"(?m)^\S+Z ℹ tests ([1-9]\d*)\r?$", logs)
+            if (record.get("workflow") != "Platform CI" or len(total) != 1
+                    or total != re.findall(r"(?m)^\S+Z ℹ pass (\d+)\r?$", logs)
+                    or any(re.findall(rf"(?m)^\S+Z ℹ {key} (\d+)\r?$", logs) != ["0"]
+                           for key in ("fail", "cancelled", "skipped", "todo"))
+                    or not re.search(r"(?m)^\S+Z > vite build\r?$", logs)):
+                continue
         entry = candidates[job["name"]]
         if entry.get("playwright"):
             # Each approved browser gate runs one Playwright suite before build.
@@ -166,8 +240,15 @@ def select_frontend_matrix(repository: Path, environment: dict[str, str]) -> Non
             selected.append(entry)
         else:
             skipped.append(module)
+    if selected and (newer := selector["superseding_run"](repository, environment, "platform-ci.yml")):
+        print(f"Frontend matrix superseded before expansion by {newer}")
+        if summary := environment.get("GITHUB_STEP_SUMMARY"):
+            with Path(summary).open("a") as stream:
+                print(f"- Frontend matrix superseded before expansion by {newer}", file=stream)
+        selected = []
     reused = reused_frontends(repository, environment, selected, selector)
-    source_kind = "main push" if environment.get("ADDP_CI_EVENT") == "schedule" else "same-tree PR"
+    source_kind = {"schedule": "main push", "pull_request": "batch source PR"}.get(
+        environment.get("ADDP_CI_EVENT"), "same-tree PR")
     for module, url in reused.items():
         print(f"{module} frontend reused successful {source_kind} job {url}", flush=True)
     selected = [entry for entry in selected if entry["module"] not in reused]

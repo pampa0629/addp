@@ -798,7 +798,7 @@ class SelectModuleGateTest(unittest.TestCase):
         release = event | {"ADDP_CI_RELEASE_SELECTION": "true"}
         self.assertFalse(MODULE.select_module(self.repository, "sample", release)[0])
         self.assertTrue(MODULE.select_module(self.repository, "sample", release | {"ADDP_CI_EVENT": "workflow_dispatch"})[0])
-        for helper in ("same_tree_pr_jobs", "actions_api"):
+        for helper in ("same_tree_pr_jobs", "verified_pr_jobs", "automatic_pr", "superseding_run", "actions_api"):
             ref = self.commit(path, edited + f"\nshared = {helper}\n")
             self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(ref))[0])
         self.commit(path, edited)
@@ -1490,6 +1490,61 @@ class SelectModuleGateTest(unittest.TestCase):
         with patch.object(MODULE, "actions_api", side_effect=OSError()):
             MODULE.record_push_coverage(self.repository, env, "platform-ci.yml")
 
+    def test_queued_pr_defers_only_to_newer_same_pr_and_workflow(self):
+        head = self.commit("monitor/backend/main.go")["ADDP_CI_HEAD"]
+        merge = subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+            "commit-tree", "HEAD^{tree}", "-p", self.base, "-p", head, "-m", "merge"],
+            cwd=self.repository, text=True).strip()
+        event, output = self.repository / "pr.json", self.repository / "env"
+        repo = {"full_name": "example/test"}
+        pr = dict(head=dict(repo=repo, sha=head), base=dict(repo=repo, ref="main"))
+        event.write_text(json.dumps(dict(action="synchronize", number=7, pull_request=pr)))
+        env = dict(ADDP_CI_GH_TOKEN="fixture", GITHUB_REPOSITORY=repo["full_name"], GITHUB_REF="refs/pull/7/merge",
+                   GITHUB_EVENT_NAME="pull_request", ADDP_CI_EVENT="pull_request", GITHUB_RUN_ATTEMPT="1",
+                   GITHUB_RUN_NUMBER="20", ADDP_CI_HEAD=merge, GITHUB_SHA=merge, GITHUB_EVENT_PATH=str(event),
+                   ADDP_CI_RELEASE_SELECTION="true", GITHUB_ENV=str(output))
+        latest = "b"*40
+        ref = dict(ref="refs/pull/7/head", object=dict(type="commit", sha=latest))
+        successors = dict(id=33, head_sha=latest, head_repository=repo, path=MODULE.RELEASE_WORKFLOW,
+                          run_number=21, event="pull_request", run_attempt=1, status="queued", conclusion=None,
+                          pull_requests=[dict(number=7, head=dict(sha=latest), base=dict(ref="main"))])
+        compare = dict(status="ahead", merge_base_commit={"sha": head})
+
+        def check(**changes):
+            replies = [json.dumps(ref), json.dumps({"workflow_runs": [successors]}), json.dumps(compare)]
+            with patch.object(MODULE, "actions_api", side_effect=replies):
+                return MODULE.superseding_run(self.repository, env | changes, "release-and-t2-gates.yml")
+
+        self.assertEqual(check(), "https://github.com/example/test/actions/runs/33")
+        for updates in (dict(GITHUB_RUN_ATTEMPT="2"), dict(ADDP_CI_FORCE="true"), dict(GITHUB_REF="refs/heads/main"),
+                        dict(ADDP_CI_EVENT="push"), dict(ADDP_CI_EVENT="schedule"), dict(ADDP_CI_GH_TOKEN="")):
+            self.assertFalse(check(**updates))
+        for change in (dict(status="completed", conclusion="failure"), dict(status="cancelled"), dict(run_number=20),
+                       dict(run_attempt=2), dict(head_repository=None), dict(pull_requests=[]),
+                       dict(pull_requests=[dict(number=8)]), dict(path=MODULE.PLATFORM_WORKFLOW)):
+            with patch.dict(successors, change):
+                self.assertFalse(check())
+        with patch.dict(compare, status="diverged"):
+            self.assertFalse(check())
+        with patch.dict(ref["object"], sha=head):
+            self.assertFalse(check())
+        with patch.object(MODULE, "actions_api", side_effect=OSError):
+            MODULE.record_release_pr_coverage(self.repository, env)
+            self.assertFalse(output.exists())
+        with patch.object(MODULE, "superseding_run", return_value=check()):
+            MODULE.record_release_pr_coverage(self.repository, env)
+        key, value = output.read_text().strip().split("=")
+        for case, gate, expected in ((None, "monitor-metrics", False), ("node-recovery", "monitor-metrics", True),
+                                     ("directory-publication", "monitor-metrics", True), (None, "system-iam-postgres", True)):
+            args = [str(SCRIPT), "--repository", str(self.repository), "--module", gate.split("-")[0], "--t2-gate", gate]
+            if case:
+                args.extend(["--t2-case", case])
+            output.write_text("")
+            with patch.dict(os.environ, env | {key: value, "GITHUB_OUTPUT": str(output)}, clear=True), patch.object(
+                    sys, "argv", args), patch.object(MODULE, "select_module", return_value=(True, "hit")):
+                self.assertEqual(MODULE.main(), 0)
+            self.assertEqual(output.read_text().strip(), f"run={str(expected).lower()}")
+
     def test_pr_log_download_keeps_credentials_and_redirects_private(self) -> None:
         endpoint = "repos/addp/test/actions/jobs/900/logs"
         env = {"ADDP_CI_GH_TOKEN": "test-credential"}
@@ -1726,8 +1781,17 @@ class SelectModuleGateTest(unittest.TestCase):
         source = SCRIPT.parents[2]
         workflow = MODULE.workflow_snapshots(source, "HEAD", "HEAD", MODULE.RELEASE_WORKFLOW)[0]
         gates = MODULE.provider_pr_gates(workflow)
-        self.assertEqual(len(gates), 12)
+        self.assertEqual(len(gates), 13)
+        script = "scripts/test/service-postgres-gate.sh"
+        self.write(script, (source / script).read_text())
         for module, owner, installed, direct in (
+            ("service", "service", ["ServiceCatalog", "PeriodicTakeover", "MapPublicationTakeover"],
+             ["Test" + name + "AgainstPostgres" for name in (
+                 "PostGISTableRead", "SQLOutputContractNullability", "TileServiceGlobalName",
+                 "ServiceExecuteProtection", "ServiceRoleChoice", "AnalyticalPublicationMigration",
+                 "CatalogQueryServiceChangeFeed", "ConsumerCatalog", "MetricSourcePublication",
+                 "AnalyticalQueryExecution", "SQLRoleSelection", "QueryServiceConsumerContractMigration",
+                 "QueryServiceMetricReferences", "QueryServiceVersion")]),
             ("monitor", "monitor", ["ActiveAlertUniqueness"], ["TestIntegrationPostgres" + name for name in (
                 "ExecutionRuntimeMetricsRetryAndRecovery", "ExecutionTraceOwnerRead", "AlertRuleLifecycleAndRoutedOutbox",
                 "PlatformLogSubscriptionsRejectEscalation", "WebhookDeliveryClaimAndDispatch")]),
@@ -1772,6 +1836,7 @@ class SelectModuleGateTest(unittest.TestCase):
                 lines = [f"##[command]/usr/bin/docker pull {image}", "postgres service is healthy.",
                          "go version go1.24.7 linux/amd64"]
                 extra = {
+                    "service": ["TestConsumerCatalogAgainstMySQL"],
                     "model": ["TestModelRepositoryReadsAgainstMySQL"],
                     "monitor": ["TestMonitorRuntimeMetricsAgainstMySQL", "TestMonitorNotificationLeasesAgainstMySQL"],
                     "standard": ["TestStandardKeywordSearchAgainstMySQL", "TestElementPublicationAgainstMySQL"],
@@ -3160,6 +3225,13 @@ class SelectModuleGateTest(unittest.TestCase):
         for event in ("schedule", "workflow_dispatch"):
             events.append((event, {**events[0][1], "ADDP_CI_EVENT": event}, True))
 
+        proof = dict(GITHUB_REPOSITORY="example/test", GITHUB_REF="refs/heads/main",
+                     ADDP_CI_PR_provider_service="https://github.com/example/test/actions/runs/12/job/33")
+        events.extend([("verified Service only", mixed | proof, False),
+                       ("different repository", mixed | proof | {"GITHUB_REPOSITORY": "other/repo"}, True),
+                       ("forced", mixed | proof | {"ADDP_CI_FORCE": "true"}, True),
+                       ("no PR override", mixed | proof | {"ADDP_CI_EVENT": "pull_request",
+                                                           "ADDP_CI_PR_BASE": mixed["ADDP_CI_BEFORE"]}, True)])
         for path, event, selected in events:
             with self.subTest(path=path, event=event["ADDP_CI_EVENT"]):
                 output.write_text("", encoding="utf-8")
