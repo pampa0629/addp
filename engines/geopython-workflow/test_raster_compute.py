@@ -8761,6 +8761,18 @@ def test_d8_flow_length_long_single_path_without_recursion():
 
 
 
+def test_d8_flow_length_preserves_directional_rounding_at_a_turn():
+    import operators.raster_compute as compute
+    # One long eastward step, then two short southward steps. The two
+    # unit steps combine only when traversing backwards from the outlet.
+    directions = np.array([[1., 4.], [np.nan, 4.], [np.nan, 0.]])
+    width = 2.**53
+    downstream = compute._d8_flow_length(directions, width, 1.)
+    upstream = compute._d8_upstream_flow_length(directions, width, 1.)
+    np.testing.assert_array_equal(downstream, [[width + 2., 2.], [np.nan, 1.], [np.nan, 0.]])
+    np.testing.assert_array_equal(upstream, [[0., width], [np.nan, width], [np.nan, width]])
+
+
 def test_d8_flow_length_long_irrational_diagonal_route():
     import operators.raster_compute as compute
     width=8193;directions=np.full((2,width),np.nan);cols=np.arange(width);rows=cols%2
