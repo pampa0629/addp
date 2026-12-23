@@ -255,7 +255,7 @@ jobs:
 
   platform-consistency:
     needs: platform-build-scope
-    if: always() && !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.platform-build-scope.result != 'success' || needs.platform-build-scope.outputs.platform_covered != 'true')
+    if: always() && !cancelled() && (needs.platform-build-scope.result != 'success' || (needs.platform-build-scope.outputs.documentation_checked != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.platform-build-scope.outputs.platform_covered != 'true')))
     name: Platform consistency
     runs-on: ubuntu-24.04
     # Include cold Swagger environments, the full gate and post-job cleanup.
@@ -676,6 +676,7 @@ jobs:
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
       images: ${{ steps.images.outputs.services }}
+      documentation_checked: ${{ steps.scope.outcome == 'success' && steps.scope.outputs.scope == 'documentation' && steps.scope.outputs.platform_checks == 'documentation' && steps.scope.outputs.base != '' && steps.scope.outputs.documentation_checked == 'true' }}
       platform_covered: ${{ steps.scope.outputs.platform_checks == 'full' && steps.images.outputs.platform_plan == format('online:{0}', steps.scope.outputs.online_targets) && steps.scope.outputs.format_docs == '' && steps.image_control.outputs.only == 'false' && steps.images.outputs.platform_covered == 'true' }}
       image_plan: ${{ steps.images.outputs.plan }}
       image_control: ${{ steps.image_control.outputs.only }}

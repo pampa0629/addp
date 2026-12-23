@@ -2066,7 +2066,7 @@ class BuildRegistrationTest(unittest.TestCase):
         )
         self._write(
             ".github/workflows/platform-ci.yml",
-            "jobs:\n  platform-consistency:\n    needs: platform-build-scope\n    if: always() && !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.platform-build-scope.result != 'success' || needs.platform-build-scope.outputs.platform_covered != 'true')\n    steps:\n"
+            "jobs:\n  platform-consistency:\n    needs: platform-build-scope\n    if: always() && !cancelled() && (needs.platform-build-scope.result != 'success' || (needs.platform-build-scope.outputs.documentation_checked != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.platform-build-scope.outputs.platform_covered != 'true')))\n    steps:\n"
             "      - uses: actions/checkout@sha\n"
             "        with:\n          fetch-depth: ${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 2 || 0 }}\n          persist-credentials: false\n"
             "      - id: changed-whitespace\n        run: python3 scripts/test/changed-gate.py --platform-ci\n"
@@ -2088,6 +2088,7 @@ class BuildRegistrationTest(unittest.TestCase):
             "        run: make test-format-documentation\n"
             "  platform-build-scope:\n"
             "    outputs:\n"
+            "      documentation_checked: ${{ steps.scope.outcome == 'success' && steps.scope.outputs.scope == 'documentation' && steps.scope.outputs.platform_checks == 'documentation' && steps.scope.outputs.base != '' && steps.scope.outputs.documentation_checked == 'true' }}\n"
             "      platform_covered: ${{ steps.scope.outputs.platform_checks == 'full' && steps.images.outputs.platform_plan == format('online:{0}', steps.scope.outputs.online_targets) && steps.scope.outputs.format_docs == '' && steps.image_control.outputs.only == 'false' && steps.images.outputs.platform_covered == 'true' }}\n"
             "      scope: ${{ steps.scope.outputs.scope }}\n"
             "      images: ${{ steps.images.outputs.services }}\n"
@@ -2657,15 +2658,18 @@ python3() {
         for control in ("if: false", "continue-on-error: true", "needs: execution-online-ci-runner"):
             with self.subTest(control=control):
                 workflow.write_text(original.replace(job, job + f"    {control}\n"))
-                self.assertIn("Platform consistency may only skip verified main pushes",
+                self.assertIn("Platform consistency may only skip verified documentation or covered main pushes",
                               MODULE.validate_registration(self.repository))
 
-        for guard in ("github.event_name != 'push' || ", "needs.platform-build-scope.result != 'success' || ",
+        for guard in ("needs.platform-build-scope.outputs.documentation_checked != 'true' && ",
+                      "steps.scope.outcome == 'success' && ", "steps.scope.outputs.base != '' && ",
+                      "steps.scope.outputs.platform_checks == 'documentation' && ",
+                      "steps.scope.outputs.documentation_checked == 'true'", "github.event_name != 'push' || ", "needs.platform-build-scope.result != 'success' || ",
                       "steps.images.outputs.platform_plan == format('online:{0}', steps.scope.outputs.online_targets) && ", "steps.scope.outputs.format_docs == '' && "):
             with self.subTest(guard=guard):
                 self.assertIn(guard, original)
                 workflow.write_text(original.replace(guard, ""))
-                self.assertIn("Platform consistency may only skip verified main pushes",
+                self.assertIn("Platform consistency may only skip verified documentation or covered main pushes",
                               MODULE.validate_registration(self.repository))
 
     def test_platform_cannot_keep_lifecycle_while_omitting_online_checks(self) -> None:

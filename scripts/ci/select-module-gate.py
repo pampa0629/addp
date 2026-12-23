@@ -146,7 +146,8 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                 if not copied(job):
                     return job, attempt, job_log(job)
                 if job["name"] in monitor or gates[job["name"]][0] in {
-                        "common-postgres", "catalog-postgres", "develop-postgres", "common-elasticsearch"}:
+                        "common-postgres", "catalog-postgres", "develop-postgres", "common-elasticsearch",
+                        "asset-postgres", "quality-postgres", "transfer-postgres"}:
                     return None  # Require this attempt for provider and matrix evidence.
                 source = previous.get(job["name"])
                 if (not source or source.get("run_attempt") != attempt - 1 or not source.get("id")
@@ -178,7 +179,8 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                     continue
                 if job_id in {"system-iam-postgres-verification", "common-mysql-data-protection", "platform-consistency",
                               "monitor-metrics", "monitor-metrics-cases", "common-postgres", "catalog-postgres",
-                              "develop-postgres", "common-elasticsearch"}:
+                              "develop-postgres", "common-elasticsearch",
+                              "asset-postgres", "quality-postgres", "transfer-postgres"}:
                     if (job.get("run_id") != run_id or job.get("run_attempt") != source_attempt
                             or job.get("head_sha") != parents[1] or record.get("failure_stage") is not None):
                         continue
@@ -368,7 +370,8 @@ def provider_pr_gates(workflow: dict) -> dict:
     """Index actual jobs, not the module names shared with unrelated gates."""
     gates = {}
     jobs = workflow["jobs"]
-    for gate in ("common-postgres", "develop-postgres", "catalog-postgres", "common-elasticsearch"):
+    for gate in ("common-postgres", "develop-postgres", "catalog-postgres", "common-elasticsearch",
+                 "asset-postgres", "quality-postgres", "transfer-postgres"):
         job = jobs.get(gate, {})
         steps = job.get("steps", [])
         search = gate == "common-elasticsearch"
@@ -393,6 +396,15 @@ def provider_pr_gates(workflow: dict) -> dict:
             condition = f"needs.selection.outputs.{module} == 'true'"
             if module == "common":
                 condition += " || needs.selection.outputs.sdx_catalog == 'true'"
+            if module in {"asset", "quality", "transfer"}:
+                # Reusing this output must never suppress a second job sharing the module.
+                selection = jobs["selection"]
+                others = json.dumps({key: value for key, value in jobs.items() if key != gate})
+                if (re.search(rf"needs\.selection\.outputs\.{module}\b|needs(?:\[|\.selection\[|\.selection\.outputs(?!\.))", others)
+                        or selection["outputs"].get(module) != "${{ steps." + module + ".outputs.run }}"
+                        or [s.get("run") for s in selection["steps"] if s.get("id") == module]
+                        != [f"python3 scripts/ci/select-module-gate.py --module {module}"]):
+                    continue
             if job.get("if") != condition or set(job.get("services", {})) != {"postgres"}:
                 continue
             gates[job["name"]] = (gate, job["name"], required | {"Initialize containers", "Stop containers"})
@@ -468,6 +480,8 @@ def verified_provider_cases(repository: Path, workflow: dict, job: dict, record:
                             f"make test-{gate}"]):
         return []
     installed = {"graph": ["GraphOntology"], "develop": ["DevelopTask"],
+                 "asset": ["AssetCategories"], "quality": ["QualityStorage"],
+                 "transfer": ["TransferStorage", "TransferApproval"],
                  "catalog": ["CatalogFulfillment", "CatalogSharingDecision"]}
     for engine, section in zip(("mysql", "postgres"), parts[2:5:2]):
         cycles = re.findall(rf"(?m)^\S+Z {engine}: runtime cycle (\d+) exited normally; Common and {owner} schema SHA-256 ([0-9a-f]{{64}})\r?$", section)
@@ -483,8 +497,22 @@ def verified_provider_cases(repository: Path, workflow: dict, job: dict, record:
                  "TestIntegrationPostgresPartitionedTableChangeApplyIsMonotonic"]
     elif module == "develop":
         tests = ["TestProductionPairAgainstPostgres/" + case for case in ("query", "workflow", "workflow-write")]
-    else:
+    elif module == "catalog":
         tests = ["TestPostgresFulfillmentProtectsCurationAndSyncCheckpoint"]
+    elif module == "asset":
+        tests = [f"Test{name}AgainstPostgres" for name in (
+            "AssetSchemaMigration", "GrantFulfillmentClaim", "AssetPublicationDuringConcurrentEdit",
+            "ApplicationConcurrency", "DashboardStats", "AssetKeywordSearchCurrentFacts", "CategoryServiceSubtree")]
+    elif module == "quality":
+        tests = ["TestIntegrationPostgres" + name for name in (
+            "QualityPlanMigration", "AcceptanceMigrationPreservesManualHistory", "QualityExecutionEvents",
+            "PlanCopiesParentAuthorizationLineage", "QualityPlanReferences")]
+    elif module == "transfer":
+        tests = ["TestIntegrationPostgres" + name for name in (
+            "ExportArtifactProtection", "BoundedExportMasksBeforeTargetWrite", "InitialAuthorizationContinuation",
+            "RunApprovalAtomicity", "TransferExecutionReadIsolation", "ProductionReceiptRead")]
+    else:
+        return []
     if not all(f"--- PASS: {test} " in logs for test in tests):
         return []
     return ["common", "sdx_catalog"] if module == "common" else [module]
@@ -499,6 +527,9 @@ def provider_pr_evidence(args: argparse.Namespace, environment: dict[str, str]) 
         ("common", None, None): "common",
         ("catalog", None, None): "catalog",
         ("develop", None, None): "develop",
+        ("asset", None, None): "asset",
+        ("quality", None, None): "quality",
+        ("transfer", None, None): "transfer",
         ("common", "common-postgres", "sdx-catalog"): "sdx_catalog",
         ("common", "common-elasticsearch", None): "elasticsearch",
         ("common", "common-elasticsearch", "platform-catalog"): "catalog_search",
@@ -1061,7 +1092,7 @@ def changed_platform_outputs(old: dict, new: dict) -> set[str] | None:
     steps, updates = previous.pop("steps", []), current.pop("steps", [])
     outputs, revised = previous.pop("outputs", {}), current.pop("outputs", {})
     if (previous != current or len(steps) != len(updates)
-            or (outputs.keys() ^ revised.keys()) - {"platform_covered"}):
+            or (outputs.keys() ^ revised.keys()) - {"platform_covered", "documentation_checked"}):
         return None
     changed = {key for key in outputs.keys() | revised.keys() if outputs.get(key) != revised.get(key)}
     for left, right in zip(steps, updates):
