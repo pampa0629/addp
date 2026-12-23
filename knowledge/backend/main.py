@@ -11,8 +11,10 @@ from uuid import UUID
 import httpx
 import psycopg
 from access import RequestAccess, authenticate
+from addp_common import live_response
 from addp_common.client.inference import InferenceClient, InferenceError
 from addp_common.client.service_token import OAuthServiceTokenSource, ServiceTokenError
+from addp_common.httpmetrics.server import HTTPObservationMiddleware
 from authorization_permissions_generated import (
     KNOWLEDGE_LIBRARY_CREATE,
     KNOWLEDGE_LIBRARY_READ,
@@ -26,6 +28,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from flow import Citation, Document, Knowledge
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from reader import read_pdf
+from registry import readiness, registered
 from search import SearchIndex
 
 
@@ -64,8 +67,10 @@ class Settings:
 @asynccontextmanager
 async def lifespan(app):
     config = Settings.load()
+    backend_port = os.getenv("KNOWLEDGE_BACKEND_PORT")
     if (
-        (config.profile and (config.dimensions <= 0 or not config.secret))
+        ((config.profile or backend_port is not None) and not config.secret)
+        or (config.profile and config.dimensions <= 0)
         or (not config.profile and config.dimensions != 0)
         or not config.search_key
         or not config.dsn
@@ -96,16 +101,36 @@ async def lifespan(app):
         app.state.index = SearchIndex(config.search_url, config.search_key, config.dimensions)
         await stack.enter_async_context(app.state.index.client)
         app.state.inference = None
-        if config.profile:
+        if config.profile or backend_port is not None:
             tokens = await stack.enter_async_context(
                 OAuthServiceTokenSource(config.system_url, "addp-knowledge", config.secret)
             )
+        if config.profile:
             app.state.inference = await stack.enter_async_context(InferenceClient(config.system_url, tokens))
+        if backend_port is not None:
+            await stack.enter_async_context(registered(app, config, tokens, int(backend_port)))
         yield
 
 
 app = FastAPI(title="ADDP 知识库 | Knowledge", version="1.0", lifespan=lifespan)
+app.add_middleware(HTTPObservationMiddleware, module="knowledge")
 bearer = HTTPBearer(auto_error=False)
+
+
+@app.get("/health/live", summary="存活检查 | Liveness check", openapi_extra={"x-addp-auth-mode": "public"})
+async def health_live():
+    return live_response("knowledge")
+
+
+@app.get(
+    "/health/ready",
+    summary="就绪检查 | Readiness check",
+    responses={503: {"description": "未就绪 | Not ready"}},
+    openapi_extra={"x-addp-auth-mode": "public"},
+)
+async def health_ready():
+    payload, ready = readiness(app)
+    return JSONResponse(payload, status_code=200 if ready else 503)
 
 
 class Unauthorized(Exception):
