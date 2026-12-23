@@ -43,6 +43,54 @@ class MonolithSiteTest(unittest.TestCase):
             self.assertTrue((SCRIPT.parents[2] / name).is_file(), name)
             self.assertFalse(set(Path(name).parts) & {".env", ".dev-state", "state"})
 
+    def test_admin_kit_is_separate_and_rejects_drift_before_creating_venv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wheels = Path(tmp) / "input"
+            wheels.mkdir()
+            kit = Path(tmp) / "offline admin"
+            cli = wheels / "addp_common-1.2.3-py3-none-any.whl"
+            cli.write_bytes(b"sample")
+            dep = wheels / "dependency-1-py3-none-any.whl"
+            dep.write_bytes(b"dependency")
+            checksum = cli.with_suffix(".whl.sha256")
+            checksum.write_text(f"{'0'*64}  {cli.name}\n")
+            with self.assertRaisesRegex(SystemExit, "摘要"):
+                self.site.prepare_admin(wheels, kit)
+            self.assertFalse(kit.exists())
+            checksum.write_text(f"{self.site.digest(cli)}  {cli.name}\n")
+            (wheels / "state").write_text("not packaged")
+            self.site.prepare_admin(wheels, kit)
+            self.assertEqual({p.name for p in kit.iterdir()}, {"addp", "deployment.py", "wheels", "SHA256SUMS"})
+            self.assertEqual({p.name for p in (kit / "wheels").iterdir()}, {cli.name, dep.name})
+            with self.assertRaises(FileExistsError):
+                self.site.prepare_admin(wheels, kit)
+
+            def command(*args):
+                return subprocess.run([kit / "addp", *args], text=True, capture_output=True, cwd=tmp)
+
+            self.assertIn("install-admin", command("--help").stdout)
+            for args in [("cli", "--version"), ("diagnose-cdc",), ("review-writes",), ("start",)]:
+                self.assertEqual(command(*args).returncode, 2)
+            with patch.object(self.site, "run", side_effect=subprocess.CalledProcessError(1, ["python"])) as run:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.site.install_admin(kit)
+                run.assert_called_once()
+                self.assertFalse((kit / "venv").exists())
+            with patch.object(self.site, "run") as run:
+                self.site.install_admin(kit)
+                install = run.call_args_list[1]
+                self.assertIn("--no-index", install.args)
+                self.assertIn("--no-deps", install.args)
+                self.assertEqual(install.kwargs["env"]["PIP_CONFIG_FILE"], os.devnull)
+                with self.assertRaises(FileExistsError):
+                    self.site.install_admin(kit)
+            (kit / "venv").rmdir()
+            (kit / "wheels" / dep.name).write_bytes(b"changed")
+            self.assertIn("校验失败", command("install-admin").stderr)
+            (kit / "wheels" / dep.name).unlink()
+            self.assertIn("清单不匹配", command("install-admin").stderr)
+            self.assertFalse((kit / "venv").exists())
+
     def test_release_unpacked_commands_and_optional_extensions(self):
         from contextlib import chdir
         from unittest.mock import patch

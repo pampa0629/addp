@@ -2270,9 +2270,64 @@ async def tenant_diagnostic(args, check, parameter, **options):
         raise SystemExit(1)
 
 
+def prepare_admin(wheel_dir, target):
+    """Make a small management kit on a trusted, connected build host."""
+    wheels = sorted(wheel_dir.glob("*.whl"))
+    cli = [f for f in wheels if f.name.startswith("addp_common-")]
+    require(len(cli) == 1 and re.fullmatch(r"addp_common-\d+\.\d+\.\d+-py3-none-any\.whl", cli[0].name),
+            "需要单一正式 addp-common wheel")
+    check = cli[0].with_suffix(".whl.sha256")
+    require(checksums(check) == {cli[0].name: digest(cli[0])}, "正式 CLI 摘要不匹配")
+    require(all(f.is_file() and not f.is_symlink() and re.fullmatch(r"[\w.+-]+\.whl", f.name, re.ASCII)
+                for f in wheels), "wheel 目录中有无效文件")
+    target.mkdir(mode=0o700)
+    (target / "wheels").mkdir()
+    for wheel in wheels:
+        shutil.copyfile(wheel, target / "wheels" / wheel.name)
+    shutil.copyfile(__file__, target / "deployment.py")
+    shutil.copyfile(Path(__file__).with_name("addp"), target / "addp")
+    (target / "addp").chmod(0o755)
+    files = ["addp", "deployment.py", *("wheels/" + f.name for f in wheels)]
+    (target / "SHA256SUMS").write_text("".join(f"{digest(target / f)}  {f}\n" for f in files))
+
+
+def install_admin(root):
+    """Install only wheels from a verified kit, without a package index or user pip config."""
+    sums = checksums(root / "SHA256SUMS")
+    wheels = sorted((root / "wheels").iterdir())
+    filenames = {"addp", "deployment.py", *("wheels/" + f.name for f in wheels)}
+    require(set(sums) == filenames and sum(f.name.startswith("addp_common-") for f in wheels) == 1,
+            "管理包文件清单不匹配")
+    require(all(f.suffix == ".whl" for f in wheels) and not (root / "wheels").is_symlink(),
+            "离线依赖只允许 wheel")
+    for name in sorted(filenames):
+        f = root / name
+        require(f.is_file() and not f.is_symlink() and digest(f) == sums[name], f"管理包文件校验失败 {name}")
+    env = root / "venv"
+    env.mkdir(mode=0o700)
+    try:
+        run(sys.executable, "-I", "-m", "venv", str(env))
+        python = str(env / "bin/python")
+        pip = [python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check"]
+        clean = {"PATH": os.defpath, "PIP_CONFIG_FILE": os.devnull}
+        run(*pip, "install", "--no-index", "--only-binary=:all:", "--no-cache-dir",
+            "--no-deps", *map(str, wheels), env=clean)
+        run(*pip, "check", env=clean)
+        run(python, "-I", "-c", "from addp_common.auth import resolve_authorization_context; "
+            "from addp_common.client import BaseClient; from addp_common.oauth import refresh_access_token")
+        run(str(env / "bin/addp"), "--version")
+    except BaseException:
+        shutil.rmtree(env)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    admin = commands.add_parser("package-admin", help="从已验真的正式 CLI 和离线依赖生成独立管理包")
+    admin.add_argument("--wheels", type=Path, required=True)
+    admin.add_argument("--output", type=Path, required=True)
+    commands.add_parser("install-admin", help="在独立管理包中离线安装 CLI")
     review = commands.add_parser("review-writes", help="停机前检查指定人员对 Transfer 已有关系表目标的写入授权")
     review.add_argument("--base-url", required=True, help="已登录 ADDP CLI 的可信站点根地址")
     review.add_argument("--tenant", required=True, help="当前租户 ID")
@@ -2331,6 +2386,10 @@ def main():
     if args.command == "wizard":
         require(sys.stdin.isatty() and sys.stdout.isatty(), "安装向导需要交互式终端，自动部署请使用 install。")
     require(sys.version_info >= (3, 11), "需要 Python 3.11 或更高版本")
+    if args.command == "package-admin":
+        return prepare_admin(args.wheels, args.output)
+    if args.command == "install-admin":
+        return install_admin(Path(__file__).resolve().parent)
     if args.command == "diagnose-cdc":
         require(0 <= args.observe <= 120, "观测间隔应在 0 到 120 秒之间")
         return asyncio.run(tenant_diagnostic(args, diagnose_cdc, args.observe, check_resume=args.check_resume))
