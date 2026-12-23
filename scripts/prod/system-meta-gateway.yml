@@ -134,6 +134,10 @@ services:
     extends: {file: ../../docker-compose.yml, service: graph-frontend}
     profiles: [module-graph]
     container_name: !reset null
+  knowledge-frontend:
+    extends: {file: ../../docker-compose.yml, service: knowledge-frontend}
+    profiles: [module-knowledge]
+    container_name: !reset null
   ontology-backend:
     extends: {file: ../../docker-compose.yml, service: ontology-backend}
     profiles: [module-ontology]
