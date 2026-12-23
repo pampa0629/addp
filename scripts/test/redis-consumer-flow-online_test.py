@@ -1,4 +1,5 @@
 import copy
+from contextlib import nullcontext
 import hashlib
 import importlib.util
 import json
@@ -7,7 +8,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 spec = importlib.util.spec_from_file_location('redis_online_target', Path(__file__).with_name('redis-consumer-flow-online.py'))
@@ -139,6 +140,59 @@ class RedisConsumerContractTest(unittest.TestCase):
                     if case != 'metadata_only':
                         self.assertEqual(json.loads(state.read_text())['grants'], [])
                         self.assertTrue(json.loads(Path(directory, 'redis-cleanup.json').read_text())['content_read_denied'])
+
+    def test_root_reuses_live_cursor_and_denies_old_and_new_keys_on_both_endings(self):
+        for fault in ('', 'stale', 'wrong_value', 'no_cursor', 'leak', 'protection'):
+            with self.subTest(fault=fault):
+                client = FakeClient()
+                original = client.request
+                allowed, denied = [], []
+                def request(method, url, statuses, body=None):
+                    if statuses == (403,):
+                        self.assertIn(url, allowed)
+                        denied.append(url)
+                        payload = {'error': 'denied'}
+                        if fault == 'leak':
+                            payload['data'] = 1
+                        if fault == 'protection':
+                            payload['error_code'] = 'security_protection_required'
+                        return SimpleNamespace(payload=payload)
+                    allowed.append(url)
+                    result = original(method, url, statuses)
+                    query = parse_qs(urlsplit(url).query)
+                    if 'page_size' in query and fault != 'no_cursor':
+                        dataset = result.payload['data']['keyspace']
+                        if 'key_cursor' not in query:
+                            dataset.update(complete=False, next_cursor='37', keys=dataset['keys'][:1])
+                        else:
+                            self.assertEqual(query['key_cursor'], ['37'])
+                            dataset['keys'] = dataset['keys'][1:]
+                    return result
+                def seed(*args, **kwargs):
+                    if fault != 'stale':
+                        client.samples.append(dict(sample='future', key='k:YWRkcDpzYW1wbGU6ZnV0dXJl',
+                            native_type='string', value=MODULE.bytes_value('other-root' if fault == 'wrong_value' else 'after-root'),
+                            length=10))
+                client.request = request
+                grants = Mock(consumer=client)
+                grants.target = MODULE.REGISTRATION.ExactRecordGrants.target
+                with patch.object(MODULE.subprocess, 'run', side_effect=seed) as fixture, patch.object(
+                        MODULE.REGISTRATION, 'sole_node_read', side_effect=[nullcontext({}), nullcontext({})]) as scope:
+                    if fault:
+                        with self.assertRaises(MODULE.SuiteError):
+                            MODULE.verify_redis_root(grants, 17, 1)
+                        continue
+                    proof = MODULE.verify_redis_root(grants, 17, 1)
+                    self.assertEqual([c.args[1] for c in grants.observe.call_args_list], [False, True, False, True, False])
+                    self.assertEqual([c.kwargs['lifetime'] for c in scope.call_args_list], [None, 30])
+                    for c in scope.call_args_list:
+                        self.assertTrue(c.kwargs['recursive'])
+                        self.assertEqual(c.args[1]['segments'], [dict(kind='server', term='server', name='')])
+                    fixture.assert_called_once()
+                    self.assertEqual(len(denied), 8)
+                    self.assertEqual(denied[:4], denied[4:])
+                    self.assertIn('key_cursor=37', denied[1])
+                    self.assertEqual(proof['expiry']['verified_keys'], 10)
 
     def test_key_list_must_include_native_value_samples(self):
         client = FakeClient()

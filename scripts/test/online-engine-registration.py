@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import argparse
 import base64
-from datetime import datetime, timezone
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 import hashlib
 import re
 import json
@@ -13,6 +14,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -139,7 +141,7 @@ def read_exact_record_authorization_facts(authorizer, path):
     return facts
 
 
-def source_grant_participants(authorizer, consumer, tenant_id, *, scan_preparation=False, approval_preparation=False, cdc_target_approval=False):
+def source_grant_participants(authorizer, consumer, tenant_id, *, scan_preparation=False, approval_preparation=False, cdc_target_approval=False, table_write_preparation=False):
     """Verify separate tenant Users; preparation confers no consumer authority."""
     if type(tenant_id) is not int or tenant_id <= 1:
         raise RegistrationError('source Grant preparation requires a disposable nondefault Tenant')
@@ -165,7 +167,9 @@ def source_grant_participants(authorizer, consumer, tenant_id, *, scan_preparati
         expected_permissions = expected_permissions | {'system.develop_file_create_approval.create'}
     if cdc_target_approval:
         expected_permissions = expected_permissions | {'transfer.cdc_target.approve'}
-    if (type(scan_preparation) is not bool or type(approval_preparation) is not bool or type(cdc_target_approval) is not bool or initializer_id == recipient_id or permissions != expected_permissions
+    if table_write_preparation:
+        expected_permissions = expected_permissions | {'system.engine_access_grant.approve'}
+    if (type(table_write_preparation) is not bool or type(scan_preparation) is not bool or type(approval_preparation) is not bool or type(cdc_target_approval) is not bool or initializer_id == recipient_id or permissions != expected_permissions
         or not any(role.get('role_key') == SOURCE_INITIALIZER_ROLE for role in roles)):
         raise RegistrationError('source initializer must be separate and have the exact formal engine authorization administrator permissions')
     return initializer_id, recipient_id
@@ -173,9 +177,9 @@ def source_grant_participants(authorizer, consumer, tenant_id, *, scan_preparati
 
 class _ExactGrantLifecycle:
     """Shared formal identity, visibility observations and precise revocation."""
-    def __init__(self, authorizer, consumer, tenant_id, *, on_change=None, on_evidence=None, scan_preparation=False, approval_preparation=False, cdc_target_approval=False):
+    def __init__(self, authorizer, consumer, tenant_id, *, on_change=None, on_evidence=None, scan_preparation=False, approval_preparation=False, cdc_target_approval=False, table_write_preparation=False):
         self.phase = 'participants'
-        self.operator, self.recipient = source_grant_participants(authorizer, consumer, tenant_id, scan_preparation=scan_preparation, approval_preparation=approval_preparation, cdc_target_approval=cdc_target_approval)
+        self.operator, self.recipient = source_grant_participants(authorizer, consumer, tenant_id, scan_preparation=scan_preparation, approval_preparation=approval_preparation, cdc_target_approval=cdc_target_approval, table_write_preparation=table_write_preparation)
         self.authorizer, self.consumer = authorizer, consumer
         self.pending = []
         self.on_change = on_change
@@ -575,6 +579,84 @@ def approve_geopackage_save(authorizer, execution_id, tenant_id, actor_id, targe
     return receipt
 
 
+def manager_source_denied(payload):
+    return (isinstance(payload, dict) and set(payload) <= {'error', 'error_code'}
+            and bool(payload.get('error')) and payload.get('error_code') != 'security_protection_required')
+
+
+@contextmanager
+def sole_node_read(grants, scope, *, recursive, lifetime=None):
+    """Exercise one rule on an otherwise empty disposable engine, including its real end state."""
+    engine = scope['engine_id']
+    route = f'/api/v1/system/engines/{engine}/access_grants'
+    request = grants.authorizer.request
+    command = str(uuid.uuid4())
+    rule = dict(request_id=command, catalog_path=scope, node_recursive=recursive, action='read',
+                recipient_type='user', recipient_id=grants.recipient, expiry_mode='until_revoked')
+    expires = None
+
+    def check(row, *, current=False):
+        actual = row.get('expires_at')
+        if actual:
+            actual = datetime.fromisoformat(actual.replace('Z', '+00:00'))
+        if (any(row.get(key) != value for key, value in rule.items())
+                or row.get('node_recursive') is not recursive or actual != expires
+                or row.get('approval_mode') != 'independent' or row.get('item_fingerprint')
+                or any(row.get(k) for k in ('boundary_hash', 'file_composition', 'scope', 'metadata_target', 'revocation'))
+                or (current and row.get('grant_count') != 1)
+                or (not current and (row.get('operator_principal_id') != grants.operator
+                                     or row.get('engine_id') != str(engine)))):
+            raise RegistrationError('unexpected node Grant scope, identity or lifetime')
+
+    def relations(active=False):
+        page = request('GET', route, (200,)).payload
+        if page.get('total') != int(active) or len(page['data']) != int(active):
+            raise RegistrationError('unexpected current Grant count on disposable engine')
+        if active:
+            check(page['data'][0], current=True)
+
+    relations()
+    if lifetime is not None:
+        expires = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=lifetime)
+        rule.update(expiry_mode='at_time')
+    body = dict(rule, reason='Disposable Online record node read')
+    if expires:
+        body['expires_at'] = expires.isoformat()
+    evidence = dict(rule, operator=grants.operator, expires_at=body.get('expires_at'))
+    issued = expired = False
+    try:
+        receipt = request('POST', route, (201,), body).payload
+        issued = True
+        check(receipt)
+        relations(True)
+        yield evidence
+        if expires:
+            remaining = (expires - datetime.now(timezone.utc)).total_seconds()
+            if not 0 < remaining <= lifetime:
+                raise RegistrationError('node reads missed their active window')
+            time.sleep(remaining + 0.25)
+            query = urllib.parse.urlencode(dict(state='expired', recipient_type='user',
+                                                recipient_id=grants.recipient, page_size=100))
+            history = request('GET', route + '/history?' + query, (200,)).payload
+            if history.get('total') != 1 or len(history['data']) != 1:
+                raise RegistrationError('expected one naturally expired node Grant')
+            check(history['data'][0])
+            expired = True
+            evidence['expired_without_revocation'] = True
+    finally:
+        if not expired:
+            statuses = (200,) + ((409,) if expires else ()) + (() if issued else (404,))
+            reply = request('POST', f'{route}/{command}/revoke', statuses,
+                            {'reason': 'End disposable Online node read'})
+            if reply.status == 200:
+                if reply.payload.get('request_id') != command or reply.payload.get('revoked_request_ids') != [command]:
+                    raise RegistrationError('wrong node Grant withdrawn')
+                evidence['revoked'] = True
+            if reply.status == 409 and reply.payload.get('error_code') != 'engine_access_grant_expired':
+                raise RegistrationError('unexpected node Grant cleanup conflict')
+        relations()
+
+
 class ExactRecordGrants(_ExactGrantLifecycle):
     """Exact formal table, collection, index, topic or keyspace grants with an explicit action."""
     def __init__(self, authorizer, consumer, tenant_id, *, action, **options):
@@ -728,7 +810,7 @@ def verify_native_preview_metadata_only(authorizer, consumer, tenant_id, engine_
         grants.cleanup()
 
 
-def initialize_exact_record_read_grants(authorizer, consumer, tenant_id, targets, *, item_term="table", scan_preparation=False, cdc_target_approval=False, observe_manager_read=True, catalog_items=None, on_pending=None, expires_at=None):
+def initialize_exact_record_read_grants(authorizer, consumer, tenant_id, targets, *, item_term="table", scan_preparation=False, cdc_target_approval=False, table_write_preparation=False, observe_manager_read=True, catalog_items=None, on_pending=None, expires_at=None):
     """Prepare precise reads with separate Users and the formal System command."""
     if not isinstance(tenant_id, int) or tenant_id <= 1 or not targets or len(targets) > 200:
         raise RegistrationError('source Grant preparation requires a nondefault Tenant and exact record datasets')
@@ -738,7 +820,7 @@ def initialize_exact_record_read_grants(authorizer, consumer, tenant_id, targets
         if (not isinstance(engine_id, int) or engine_id <= 0 or namespace_term not in (('database',) if item_term == 'collection' else ('schema', 'database'))
             or not isinstance(namespace, str) or not namespace or not isinstance(table, str) or not table):
             raise RegistrationError('source Grant preparation requires an exact ordinary record target')
-    _, recipient_id = source_grant_participants(authorizer, consumer, tenant_id, scan_preparation=scan_preparation, cdc_target_approval=cdc_target_approval)
+    _, recipient_id = source_grant_participants(authorizer, consumer, tenant_id, scan_preparation=scan_preparation, cdc_target_approval=cdc_target_approval, table_write_preparation=table_write_preparation)
     receipts = []
     for engine_id, namespace_term, namespace, table in targets:
         body = {

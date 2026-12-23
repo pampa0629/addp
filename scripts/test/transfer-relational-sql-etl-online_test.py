@@ -462,7 +462,7 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
                 else:
                     with self.assertRaises(ONLINE.SuiteError):
                         ONLINE.verify_upload_visibility(client, initializer, identity, 9, items)
-                create.assert_called_once_with(initializer, client, 2, scan_preparation=True)
+                create.assert_called_once_with(initializer, client, 2, scan_preparation=True, table_write_preparation=True)
                 self.assertEqual([call.args for call in grants.grant.call_args_list],
                                  [(9, "transfer-upload/upload-check.csv", "minio"), (9, "transfer-upload/points.shp", "minio")])
                 self.assertEqual([call.kwargs["layout"] for call in grants.grant.call_args_list], ["single", "multi"])
@@ -943,6 +943,59 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
         with patch.object(ONLINE, "validate_user_identity", return_value={"principal_id": "31"}), self.assertRaisesRegex(ONLINE.SuiteError, "distinct User"):
             ONLINE.verify_import_private_access(client, 42, {"principal_id": "31", "tenant_id": "7"}, 30)
 
+    def test_disposable_target_writes_bind_schema_and_clean_on_partial_issuance(self):
+        for fault in (None, "lost", "wrong_user", "wider_scope", "bad_revoke", "interrupted"):
+            with self.subTest(fault=fault), patch.dict(os.environ, ONLINE_SUITE="transfer-relational-sql-etl"), patch.object(
+                    ONLINE, "import_module") as guard, patch.object(ONLINE.REGISTRATION, "source_grant_participants",
+                    return_value=("9", "7")):
+                commands, revoked = {}, []
+                def request(method, url, expected, body):
+                    self.assertEqual(method, "POST")
+                    if url.endswith("/revoke"):
+                        identifier = url.split("/")[-2]
+                        revoked.append(identifier)
+                        return SimpleNamespace(status=200, payload=dict(request_id=identifier,
+                            revoked_request_ids=[] if fault == "bad_revoke" else [identifier]))
+                    self.assertEqual(url, "/api/v1/system/engines/3/access_grants")
+                    self.assertEqual(body["recipient_id"], "7")
+                    self.assertTrue(body["node_recursive"])
+                    self.assertEqual(body["catalog_path"]["segments"], [
+                        dict(term="server", kind="server", name=""), dict(term="schema", kind="namespace", name="public")])
+                    self.assertEqual(body.get("confirm_drop_grant", False), body["action"] == "drop")
+                    commands[body["action"]] = body["request_id"]
+                    if fault == "lost" and body["action"] == "insert":
+                        raise ONLINE.SuiteError("response lost")
+                    row = dict(body, engine_id="3", operator_principal_id="9", approval_mode="independent")
+                    if fault == "wrong_user":
+                        row["recipient_id"] = "8"
+                    if fault == "wider_scope":
+                        row["catalog_path"] = dict(body["catalog_path"], segments=body["catalog_path"]["segments"][:1])
+                    return SimpleNamespace(payload=row)
+                issuer = Mock()
+                issuer.request.side_effect = request
+                with self.assertRaises(ONLINE.SuiteError) if fault else nullcontext():
+                    with ONLINE.disposable_target_writes(issuer, Mock(), 2, 3, "7") as receipt:
+                        self.assertEqual(list(commands), ["create", "insert", "drop"])
+                        self.assertFalse(revoked)
+                        if fault == "interrupted":
+                            raise ONLINE.SuiteError("interrupted")
+                guard.return_value.deployment_secret.assert_called_once()
+                self.assertEqual(revoked, list(reversed(commands.values())))
+                if fault is None:
+                    self.assertEqual(receipt["revoked"], revoked)
+
+    def test_native_source_denial_requires_the_unstarted_authorization_code(self):
+        identifier = str(uuid.uuid4())
+        client = Mock()
+        for code in ("transfer_execution_authorization_denied", "data_protection_required", "execution_failed"):
+            result = dict(execution_id=identifier, status="failed", records_read=0, records_written=0, error_details=dict(code=code))
+            client.request.side_effect = [SimpleNamespace(payload=dict(execution_id=identifier)), SimpleNamespace(payload=result)]
+            if code == "transfer_execution_authorization_denied":
+                self.assertEqual(ONLINE.verify_unreadable_source_execution(client, 9, 30), identifier)
+            else:
+                with self.assertRaises(ONLINE.SuiteError):
+                    ONLINE.verify_unreadable_source_execution(client, 9, 30)
+
     def test_private_import_grant_history_reads_the_paginated_data(self):
         identity, proof = self.import_browser_proof()
         execution_id = proof["transfer_execution_id"]
@@ -958,6 +1011,15 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
         payload = {"data": [grant], "total": 1, "page": 1, "page_size": 100, "total_pages": 1}
         authorizer.request.return_value.payload = payload
         self.assertEqual(ONLINE.import_grant_history(authorizer, 8, identity, execution_id), (grant, path))
+        grant["request_id"] = str(uuid.uuid4())
+        for action in ("insert", "update", "delete", "overwrite", "alter_schema", "drop"):
+            payload["data"].append(dict(grant, action=action, approval_mode="table_creator",
+                                        request_id=str(uuid.uuid4()), creator_origin_id=grant["request_id"]))
+        payload["total"] = 7
+        self.assertEqual(ONLINE.import_grant_history(authorizer, 8, identity, execution_id), (grant, path))
+        payload["data"][1]["creator_origin_id"] = str(uuid.uuid4())
+        with self.assertRaisesRegex(ONLINE.SuiteError, "unexpected creator"):
+            ONLINE.import_grant_history(authorizer, 8, identity, execution_id)
         payload.update(data=[], total=0, total_pages=0)
         self.assertEqual(ONLINE.import_grant_history(authorizer, 8, identity, execution_id), (None, path))
         payload.update(data=[grant], total=2, total_pages=1)
@@ -1626,6 +1688,7 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
             owned = stack.enter_context(patch.object(ONLINE, "suite_task_ids", side_effect=[[], [10, 11]]))
             stack.enter_context(patch.object(ONLINE, "wait_for_scan"))
             stack.enter_context(patch.object(ONLINE.REGISTRATION, "initialize_exact_record_read_grants"))
+            writes = stack.enter_context(patch.object(ONLINE, "disposable_target_writes", return_value=nullcontext({"grants": ["fixture"]})))
             stack.enter_context(patch.object(ONLINE, "run_rustfs_orders", return_value=rustfs_proof))
             stack.enter_context(patch.object(ONLINE.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=source_commit + "\n")))
             stack.enter_context(patch.object(ONLINE, "run_binary_roundtrip"))
@@ -1724,6 +1787,7 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
             stack.enter_context(patch.object(ONLINE, "run_wide_lineage", return_value={"node_count": 1500, "edge_count": 1000}))
             stack.enter_context(patch.object(ONLINE, "cleanup_definitions"))
             stack.enter_context(patch.object(ONLINE, "run_write_failures", return_value={"clickhouse": {"engine_id": 9}}))
+            writes = stack.enter_context(patch.object(ONLINE, "disposable_target_writes", return_value=nullcontext({"grants": ["fixture"]})))
             stack.enter_context(patch.object(ONLINE, "run_rustfs_orders", return_value={"rows": 20}))
             binary = stack.enter_context(patch.object(ONLINE, "run_binary_roundtrip", side_effect=binary_roundtrip))
             stack.enter_context(patch.object(ONLINE, "run_browser", return_value={}))
@@ -1736,9 +1800,11 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
             stack.enter_context(patch.object(ONLINE, "cleanup_tasks"))
             stack.enter_context(patch.object(ONLINE.sys, "stdout", output))
             self.assertEqual(ONLINE.main(), 0)
+        writes.assert_called_once_with(client, client, 42, 3, "33")
+        self.assertEqual(json.loads(output.getvalue())["target_writes"], {"grants": ["fixture"]})
         self.assertEqual(mongodb.call_args.args[:5], (client, 4, 3, mongo_source, pg_source))
         access.assert_called_once_with(client, client, 42, 4, 180.0)
-        prepare.assert_called_once_with(client, client, 42, [(3, "schema", "public", ONLINE.SOURCE_TABLE)], scan_preparation=True)
+        prepare.assert_called_once_with(client, client, 42, [(3, "schema", "public", ONLINE.SOURCE_TABLE)], scan_preparation=True, table_write_preparation=True)
         self.assertEqual(binary.call_args.args[5:7], (3, pg_source))
         trace.assert_called_once()
         report = json.loads(output.getvalue())
@@ -2033,7 +2099,8 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
                         ONLINE, "read_scanned_fixture_item", return_value=source) as scanned, patch.object(
                         ONLINE.REGISTRATION, "read_exact_record_authorization_facts",
                         return_value={"item_fingerprint": source["fingerprint"]}) as facts, patch.object(
-                        ONLINE, "verify_unreadable_source_execution", return_value=rejected) as denied, patch(
+                        ONLINE, "verify_unreadable_source_execution", return_value=rejected) as denied, patch.object(
+                        ONLINE, "verify_mongodb_nodes", return_value={}) as nodes, patch(
                         "sys.stderr", new_callable=io.StringIO) as stderr:
                     def run():
                         with ONLINE.mongodb_source_access(issuer, client, 2, 4, 30) as state:
@@ -2054,6 +2121,7 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
                     if failure is None:
                         run()
                         denied.assert_called_once_with(client, 7, 30)
+                        nodes.assert_called_once()
                     else:
                         message = {"scenario": "later scenario failed", "issuance": "issuance response lost", "target-issuance": "ODS issuance response lost",
                                    "identity": "MongoDB source Grant and visible DataItem identity differ",
@@ -2061,7 +2129,7 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
                                    "cleanup": "primary scenario failed"}[failure]
                         with self.assertRaisesRegex(ONLINE.SuiteError, message):
                             run()
-                    factory.assert_called_once_with(issuer, client, 2, action="read", scan_preparation=True)
+                    factory.assert_called_once_with(issuer, client, 2, action="read", scan_preparation=True, table_write_preparation=True)
                     hosted.return_value.deployment_secret.assert_called_once()
                     self.assertEqual(scan.call_args.args[:2], (issuer, 4))
                     self.assertEqual(scan.call_args.kwargs["targets"], ["addp://engine/4/path/transfer_fixture/activities?type=collection"])
@@ -2096,6 +2164,50 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
                         self.assertEqual(proof["result"], "passed" if failure is None else "incomplete")
                 if failure == "issuance":
                     denied.assert_not_called()
+
+    def test_mongodb_database_and_root_use_distinct_scanned_documents(self):
+        from urllib.parse import parse_qs, urlsplit
+        for fault in ("", "wrong_db", "stale_scan", "reused_execution", "leak"):
+            with self.subTest(fault=fault):
+                items = {name: dict(id=index, full_name=name, item_type="collection", engine_id=4, fingerprint=str(index))
+                         for index, name in enumerate(ONLINE.MONGODB_DOCUMENTS, 1)}
+                grants = Mock()
+                grants.target = ONLINE.REGISTRATION.ExactRecordGrants.target
+                def request(method, path, statuses):
+                    query = parse_qs(urlsplit(path).query)
+                    if "catalog_path" in query:
+                        return SimpleNamespace(payload=items[query["catalog_path"][0]] if statuses == (200,) else {})
+                    if statuses == (403,):
+                        return SimpleNamespace(payload={"error": "denied", "data": ["leak"]} if fault == "leak" else {"error": "denied"})
+                    value = query["locator"][0]
+                    name = next(name for name, row in items.items() if ONLINE.SUPPORT.build_item_locator(4, row) == value)
+                    if fault == "wrong_db" and name == "transfer_neighbor.later":
+                        name = "transfer_fixture.later"
+                    rows = [{"_id": key, "status": status} for key, status in ONLINE.MONGODB_DOCUMENTS[name].items()]
+                    return SimpleNamespace(payload=dict(preview_type="table", data=dict(rows=rows)))
+                grants.consumer.request.side_effect = request
+                proof = dict(scan_execution_id="first", rejected_execution_id="earlier", successful_execution_ids=["a", "b"])
+                with patch.object(ONLINE, "wait_for_scan", side_effect=["second", "first" if fault == "stale_scan" else "third", "last"]), patch.object(
+                        ONLINE, "read_scanned_fixture_item", side_effect=lambda t,e,s,n: items[n]), patch.object(
+                        ONLINE.REGISTRATION, "sole_node_read", side_effect=[nullcontext({}), nullcontext({})]) as scope, patch.object(
+                        ONLINE.subprocess, "run") as fixture, patch.object(ONLINE, "verify_unreadable_source_execution",
+                        return_value="earlier" if fault == "reused_execution" else "expired"):
+                    def run():
+                        return ONLINE.verify_mongodb_nodes(grants, 2, 4, items[ONLINE.MONGODB_SOURCE], 30, proof, 7)
+                    if fault:
+                        with self.assertRaises(ONLINE.SuiteError):
+                            run()
+                        continue
+                    evidence = run()
+                    self.assertEqual([c.args[0][-1] for c in fixture.call_args_list], ["mongodb-node-seed", "mongodb-root-seed"])
+                    self.assertEqual([(len(c.args[1]["segments"]), c.kwargs["recursive"]) for c in scope.call_args_list],
+                                     [(2, False), (1, True)])
+                    direct, whole = evidence["database"], evidence["engine"]
+                    self.assertEqual(direct["after_insert"]["transfer_neighbor.activities"]["status"], 403)
+                    self.assertEqual(direct["after_insert"]["transfer_fixture.later"]["rows"], 1)
+                    self.assertEqual([r["status"] for r in direct["after_revoke"].values()], [403]*3)
+                    self.assertEqual([r["status"] for r in whole["after_insert"].values()], [200]*4)
+                    self.assertEqual([r["status"] for r in whole["after_expiry"].values()], [403]*4)
 
     def test_mongodb_read_observation_uses_system_for_grant_and_revoke(self):
         grants = ONLINE.TransferScenarioReadGrants.__new__(ONLINE.TransferScenarioReadGrants)
