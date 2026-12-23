@@ -6271,15 +6271,18 @@ def _d8_weighted_accumulation(directions, weights):
     if np.any(weights[valid] < 0):
         raise _d8_weighted_error('negative')
     sums = np.zeros(directions.size, dtype=np.float64)
-    original = weights.ravel()
-    for cell in order:
-        target = int(downstream[cell])
+    # Both Float64 views yield Python floats. Keep the two additions in FIFO order.
+    totals = memoryview(sums)
+    original = memoryview(weights.ravel())
+    targets = memoryview(downstream)
+    for cell in memoryview(order):
+        target = targets[cell]
         if target < 0:
             continue
-        value = float(sums[target]) + float(sums[cell]) + float(original[cell])
+        value = totals[target] + totals[cell] + original[cell]
         if not math.isfinite(value):
             raise _d8_weighted_error('overflow')
-        sums[target] = value
+        totals[target] = value
     result = sums.reshape(directions.shape)
     result[~valid] = np.nan
     return result

@@ -9531,6 +9531,16 @@ def test_d8_weighted_chain_no_total_minus_self_cancellation(weights):
     np.testing.assert_array_equal(actual,np.array([[0.,weights[0],weights[0]+weights[1]]]))
 
 
+def test_d8_weighted_confluence_preserves_float_addition_order():
+    import operators.raster_compute as compute
+    # The southwest donor reaches the outlet before the two-cell tributary.
+    # (2**53 + 1) + 1 rounds twice, unlike 2**53 + (1 + 1).
+    directions = np.array([[1., 4.], [1., 0.]])
+    weights = np.array([[1., 1.], [2.**53, 17.]])
+    actual = compute._d8_weighted_accumulation(directions, weights)
+    np.testing.assert_array_equal(actual, [[0., 1.], [0., 2.**53]])
+
+
 def test_d8_weighted_cross_blocks_holes_all_invalid_and_real_cog(tmp_path):
     import operators.raster_compute as compute
     directions=np.full((515,519),np.nan);directions[508:]=1;directions[508:,-1]=0
