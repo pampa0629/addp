@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -25,6 +26,14 @@ SPEC.loader.exec_module(MODULE)
 class ChangedGateTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        # On macOS use the same developer Git directly for the fixture suite.
+        if sys.platform == "darwin" and shutil.which("git") == "/usr/bin/git":
+            git = Path(subprocess.check_output(["/usr/bin/xcrun", "--find", "git"], text=True).strip())
+            if git.is_file():
+                tools = cls.enterClassContext(tempfile.TemporaryDirectory())
+                (Path(tools) / "git").symlink_to(git)
+                cls.enterClassContext(patch.dict(os.environ, PATH=tools + os.pathsep + os.environ["PATH"]))
+
         seed = tempfile.TemporaryDirectory()
         cls.addClassCleanup(seed.cleanup)
         cls.seed = Path(seed.name)
@@ -73,6 +82,31 @@ class ChangedGateTest(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.repository = Path(work.name).resolve() / "repo"
         shutil.copytree(self.seed, self.repository)
+
+        # Many cases exercise PR, push and schedule against one checkout.
+        # Reuse the selector module within one test, never the selected paths.
+        selector = SCRIPT.resolve().parents[1] / "ci/select-module-gate.py"
+        source = namespace = None
+
+        def load(path):
+            nonlocal source, namespace
+            if Path(path).resolve() != selector:
+                return runpy.run_path(path)
+            current = selector.read_bytes()
+            if current != source:
+                namespace = runpy.run_path(path)
+                source = current
+            return namespace.copy()
+
+        self.enterContext(patch.object(MODULE, "runpy", SimpleNamespace(run_path=load)))
+
+    def test_selector_fixture_reuses_source_but_not_mutated_namespace(self):
+        path = SCRIPT.resolve().parents[1] / "ci/select-module-gate.py"
+        with patch.object(runpy, "run_path", wraps=runpy.run_path) as load:
+            first = MODULE.runpy.run_path(path)
+            first.pop("select_module")
+            self.assertIn("select_module", MODULE.runpy.run_path(path))
+            load.assert_called_once()
 
     def commit_makefile(self, source):
         (self.repository / "Makefile").write_text(source)
@@ -1411,6 +1445,59 @@ class ChangedGateTest(unittest.TestCase):
                       ".github/workflows/platform-ci.yml", "manager/backend/main.go"):
             self.assertEqual(scope["plan"](root, paths + [extra], "HEAD", "HEAD"), [])
 
+    def platform_fields(self, base, head, event="pull_request"):
+        output = self.repository / ".git" / "scope"
+        output.write_text("")
+        MODULE.select_platform_scope(self.repository, {
+            "ADDP_CI_EVENT": event, "ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base,
+            "ADDP_CI_HEAD": head, "GITHUB_OUTPUT": str(output)})
+        return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+    def test_knowledge_search_body_keeps_independent_backend_gate(self):
+        flow = "knowledge/backend/flow.py"
+        tests = "knowledge/backend/tests/test_backend.py"
+        doc = "docs/plan/Knowledge知识库接入.md"
+        original = "class Knowledge:\n    async def search(self, ids): return ids\n    def other(self): pass\n"
+        edit = original.replace("return ids", "return ids or ()")
+        self.commit_document(flow, original)
+        self.commit_document(tests, "pass\n")
+        base = self.commit_document(doc, "# Knowledge\n")
+        self.commit_document(tests, "def test_search(): pass\n")
+        self.commit_document(doc, "# Knowledge search\n")
+        head = self.commit_document(flow, edit)
+        for event in ("pull_request", "push"):
+            self.assertEqual(self.platform_fields(base, head, event)["platform_checks"], "preflight")
+        for event in ("schedule", "workflow_dispatch"):
+            self.assertEqual(self.platform_fields(base, head, event)["platform_checks"], "full")
+        self.assertEqual(self.platform_fields("0" * 40, head, "push")["platform_checks"], "full")
+        for unsafe in (edit.replace("self, ids", "self, ids, query"), edit.replace("pass", "return False"),
+                       edit.replace("return ids", "yield ids"), "class Knowledge: pass\n", "invalid !\n"):
+            head = self.commit_document(flow, unsafe)
+            self.assertEqual(self.platform_fields(base, head)["platform_checks"], "full")
+        self.commit_document(flow, edit)
+        head = self.commit_document("knowledge/backend/main.py", "pass\n")
+        self.assertEqual(self.platform_fields(base, head)["platform_checks"], "full")
+
+    def test_redis_readiness_excludes_only_unlinked_format_check(self):
+        redis = "common/modulelifecycle/redis.go"
+        use = 'import "github.com/addp/common/modulelifecycle"\n'
+        self.commit_document("common/middleware/logging/logging_test.go", use)
+        base = self.commit_document(redis, "package modulelifecycle\n")
+        self.commit_document("common/modulelifecycle/redis_batch_test.go", "package modulelifecycle\n")
+        head = self.commit_document(redis, "package modulelifecycle\n// batch\n")
+        for event in ("pull_request", "push"):
+            fields = self.platform_fields(base, head, event)
+            self.assertEqual(fields["platform_checks"], "full")
+            self.assertEqual(fields["format_docs"], "unaffected")
+        self.assertNotIn("format_docs", self.platform_fields(base, head, "schedule"))
+        for path in ("common/format/builtin/builtin_test.go", "common/engine/reader.go"):
+            base = self.commit_document(path, use)
+            head = self.commit_document(redis, "// " + path + "\n")
+            self.assertNotIn("format_docs", self.platform_fields(base, head))
+            self.commit_document(path, "package other\n")
+        head = self.commit_document("Makefile", "all:\n")
+        self.assertNotIn("format_docs", self.platform_fields(base, head))
+
     def test_online_targets_preserve_full_platform_and_shared_execution(self):
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
@@ -1511,7 +1598,16 @@ class ChangedGateTest(unittest.TestCase):
                      "test-catalog-browser-local-runner", "test-sql-pool-online-runner", "test-highgo-online-runner",
                      "test-raster-image-export-online-runner", "test-manager-sgm-local-runner",
                      "test-quality-online-runner"}
+        selectors = ["scripts/ci/select-module-gate.py", "scripts/ci/select-module-gate_test.py",
+                     "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
+                     "docs/spec/testing/CI与交付规范.md"]
         for paths, expected in (
+            (selectors, {"test-online-registration-unit", "test-online-dispatcher-unit"}),
+            (selectors + ["scripts/test/redis-core-http-online_test.py"], owners),
+            (selectors + [".github/workflows/platform-ci.yml"], owners),
+            (selectors + ["scripts/ci/check-online-ci-registration.py"], owners | consumers),
+            (selectors + ["develop/backend/internal/api/notebook.go"], set()),
+            (selectors + ["scripts/test/unknown.py"], set()),
             (tables, owners | {"test-manager-online-runner"}),
             (tables + ["scripts/test/online-manager-nfs-fixture_test.py"], owners | {"test-manager-online-runner"}),
             (tables + ["business/scripts/online-manager-nfs-fixture.sh"], set()),

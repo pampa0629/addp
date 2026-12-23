@@ -55,7 +55,7 @@ PR 和 push 的普通 Markdown 由 Platform 选路作业在首次检出时执行
 
 ### 独立作业与构建登记
 
-独立 Job 按各自选路结果并行。`make test-platform` 依次执行以下两步。
+独立 Job 按各自选路结果并行。选路回归逐例隔离 Git 仓库。单例内可复用源码未变的选择器，源码变化后重新加载。前端比较按仓库、固定提交和消费者复用语法树摘要，分支引用每次重新解析。`make test-platform` 依次执行以下两步。
 
 1. `make test-platform-preflight` 只需 Git、Bash、Make、Python。核 Python、选路与构建登记，覆盖连续相关提交、共享依赖、无关文档、重命名、错误基线和失败或取消。`make test-main-publication` 在临时 Git 仓库和远端验证显式续办、基线变化、命令失败与锁竞争。
 2. 完整 `make test-platform-checks` 仅在同作业完整预检成功后复用变更选路回归。Online 与拓扑容量共用分发、引擎登记和 Go 夹具，独立入口保留各自依赖。正文先核执行存储测试夹具和保护投影表归属，再用根 Node 版本执行可独立运行的 `make test-common-frontend`，失败即停。随后核 Go、Swagger、登记、构建与已选夹具。仅在该目标内移动前两项检查时，保留同批 CI 改动所需的 Online 范围。[专项](#按作业输入选路)只证明实际执行的子集。
@@ -159,13 +159,17 @@ Manager Hosted 的 Infra MinIO 缓存仅按 Infra 输入精确命中。键绑定
 | 独立输入 | 保留验证 |
 | --- | --- |
 | 外部表格格式契约、读取器及对应说明 | 仅 PR 可在预检后只跑 `make test-format-documentation`，Go 全仓、产品构建和实库另选。模块接入、权限、迁移、共享依赖或 CI 编排同改走完整平台。 |
-| 完整平台中的格式校验 | 以 `GOWORK=off` 编译 Common 并读取规范。仅 CI 与测试脚本、计划或测试规范、模块后端 Go 文件和已登记的历史对象准备可省此项。Common、格式规范、Makefile、Go 环境及本地默认保留。 |
+| 完整平台中的格式校验 | 以 `GOWORK=off` 编译 Common 并读取规范。仅 CI 与测试脚本、计划或测试规范、模块后端 Go 文件和已登记的历史对象准备可省此项。Common 默认保留。仅 Redis 就绪实现、对应单测与两份健康及指标说明同改时，确认前后版本均无 Common 生产代码或 builtin 测试引用 modulelifecycle 才可省此项。格式规范、Makefile、Go 环境及本地保留。 |
+| Knowledge 检索 | PR 和主线推送仅改 `Knowledge.search` 异步方法体，可附现有后端单测和接入计划。保留预检、文档检查与独立 Knowledge PostgreSQL 及撤权验证。签名、装饰器、其他方法或入口变化恢复完整平台。 |
+| 选路维护 | 共享前端直属单测的精确分支由选择器专项和前端登记覆盖。Release 单独识别容量测试目标的登记变化，仍核 Make 调用关系，实库脚本、直接输入及未知目标照常选路。 |
 | K3s Lima 观察脚本、单测或 `scripts/prod/k3s-release.md` | 含本地 `make test-changed`，查空白、文档链接、Python 与构建登记，跑 `make test-k3s-release`。 |
 | [已登记独立单测](../../../scripts/test/platform_test_scope.py) | 含本地，保留空白、Python 登记、镜像脚本语法和构建登记。模块选路单测加前端登记，Manager PostgreSQL 加模拟测试、T2 登记及独立实库选路。Online 共用一次登记与分发器，按文件选 Elasticsearch、Meta 扫描、Orchestrator、OceanBase 或 TiDB 确定性目标。 |
 | Manager ORC、Avro、Feather 或分隔文本场景单测 | 语法检查及四文件测试组。Avro 仅在同一故障测试内按编码器与 codec 复用不可变字节。元数据、任务和清理逐场景独立，成功、重复编码及真实运行独立。 |
 | 选择器本身 | 模块或变更选择器与镜像选择器同改，前端矩阵与平台范围判定不变时跑完整选择器专项（含镜像）。仅改 `select_platform_scope` 内 Online 目标选择函数体跑选择器与消费端登记，签名、调用条件、参数或输出变化走完整平台。 |
 
-镜像选择器及测试与已登记 CI 控制文件同改时，完整平台内的 Online 按控制文件的直接依赖选路。专项计划脚本与已登记独立单测或 Manager NFS 模拟测试同改时，保留完整平台，并在 Online 控制脚本目标上追加对应模块完整入口。Execution 沿 Make 保留所有实际消费者，不能覆盖全部输入时执行完整入口。
+模块选路回归在双核及以上用两个独立进程，每个进程完成一例再领取下一例。单核或指定用例仍串行。进程失败或执行总数不符均报错。
+
+仅改模块或变更选择器及其测试（可附本规范）且进入完整平台时，Online 保留登记和分派验证。混入工作流、历史来源准备、业务或夹具变更时沿用对应目标或完整验证。镜像选择器及测试与已登记 CI 控制文件同改时，完整平台内的 Online 按控制文件的直接依赖选路。专项计划脚本与已登记独立单测或 Manager NFS 模拟测试同改时，保留完整平台，并在 Online 控制脚本目标上追加对应模块完整入口。Execution 沿 Make 保留所有实际消费者，不能覆盖全部输入时执行完整入口。
 
 **文档选路维护。** 前端矩阵、Runtime、独立 Python 和 Release 模块选择共用变更脚本的文档归属判定。仅调整已核实的 Markdown 清单和对应目录归属时，由平台预检验证选路，保留平台正文、冻结来源和 Go 直接读取检查。实际业务路径和显式登记输入仍独立选中。非文档路径、未识别的过滤逻辑或新增共享调用保留原范围。固定提交可复用选择器源码，移动引用先解析到当前提交。
 
