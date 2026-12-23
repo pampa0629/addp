@@ -24,6 +24,7 @@ var builtinServiceClientIDs = []string{
 	"addp-catalog",
 	"addp-workbench",
 	"addp-copilot",
+	"addp-knowledge",
 	"addp-develop",
 	"addp-jupyter",
 	"addp-supermap",
@@ -60,6 +61,7 @@ var builtinTenantRuntimeServiceClientIDs = []string{
 	"addp-asset",
 	"addp-catalog",
 	"addp-copilot",
+	"addp-knowledge",
 	"addp-develop",
 	"addp-document",
 	"addp-duckdb",
@@ -83,7 +85,7 @@ var builtinTenantRuntimeServiceClientIDs = []string{
 
 func optionalServiceCredential(clientID string) bool {
 	switch clientID {
-	case "addp-ai-workflow", "addp-system", "addp-log-observer", "addp-prometheus", "addp-supermap", "addp-jupyter", "addp-transfer-continuous-worker":
+	case "addp-knowledge", "addp-ai-workflow", "addp-system", "addp-log-observer", "addp-prometheus", "addp-supermap", "addp-jupyter", "addp-transfer-continuous-worker":
 		return true
 	}
 	return false

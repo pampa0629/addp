@@ -57,7 +57,30 @@ var mysqlIAMDetectionV46 []byte
 //go:embed mysql_iam_v49.json
 var mysqlIAMTableWriteV49 []byte
 
+//go:embed mysql_iam_v50.json
+var mysqlIAMKnowledgeV50 []byte
+
 func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
+	if err := installMySQLIAMCatalogThrough49(tx, from); err != nil || from >= 50 {
+		return err
+	}
+	if err := installMySQLCatalogRevision(tx, mysqlIAMKnowledgeV50); err != nil {
+		return err
+	}
+	if err := tx.Exec(`INSERT INTO tenant_memberships (tenant_id,principal_id,status,source_type,joined_at,created_by_principal_id)
+SELECT t.id,s.id,'active','bootstrap',t.initialized_at,t.initialized_by_principal_id
+FROM tenants t JOIN service_principals s ON s.name='addp-knowledge' AND s.owner_scope='platform'
+WHERE t.initialized_at IS NOT NULL ORDER BY t.id`).Error; err != nil {
+		return err
+	}
+	return tx.Exec(`INSERT INTO role_assignments (principal_id,role_id,scope_type,tenant_id,status,valid_from,source_type,grant_reason)
+SELECT s.id,r.id,'tenant',t.id,'active',t.initialized_at,'bootstrap','built-in service runtime'
+FROM tenants t JOIN service_principals s ON s.name='addp-knowledge' AND s.owner_scope='platform'
+JOIN roles r ON r.role_key='tenant.knowledge_runtime' AND r.tenant_id IS NULL
+WHERE t.initialized_at IS NOT NULL ORDER BY t.id`).Error
+}
+
+func installMySQLIAMCatalogThrough49(tx *gorm.DB, from int64) error {
 	if err := installMySQLIAMCatalogThrough48(tx, from); err != nil || from >= 49 {
 		return err
 	}

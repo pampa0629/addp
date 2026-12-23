@@ -1907,6 +1907,10 @@
         "name": "Tenant Access Administrator",
         "description": "Manages tenant members, invitations, roles, and assignments; excludes infrastructure and business permissions."
       },
+      "knowledge_runtime": {
+        "name": "Knowledge runtime",
+        "description": "Allows Knowledge to discover inference engines and invoke inference within a tenant."
+      },
       "agent_runtime": {
         "name": "Agent Execution Runtime",
         "description": "Lets Agent invoke inference capabilities and read engine descriptors within a tenant."

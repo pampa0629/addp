@@ -687,3 +687,23 @@ other = "授予或撤销本人创建的查询服务成员调用权。"
 other = "维护服务应用授权"
 [permissions.system.service_application_access.execute.description]
 other = "仅供 Service 按具体服务读取和修改本租户的应用调用权。"
+
+[permissions.knowledge.library.create.name]
+other = "创建知识库"
+[permissions.knowledge.library.create.description]
+other = "创建当前租户的知识库。"
+
+[permissions.knowledge.library.read.name]
+other = "使用知识库"
+[permissions.knowledge.library.read.description]
+other = "在获准使用的知识库中检索并回看有原件读取权的内容。"
+
+[permissions.knowledge.library.update.name]
+other = "维护知识库"
+[permissions.knowledge.library.update.description]
+other = "在获准维护的知识库中关联、刷新和移除文档。"
+
+[roles.tenant.knowledge_runtime.name]
+other = "知识库运行服务"
+[roles.tenant.knowledge_runtime.description]
+other = "仅允许知识库在租户内发现推理引擎并调用推理服务。"

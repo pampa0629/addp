@@ -345,7 +345,7 @@ func TestMySQLIAMFoundation(t *testing.T) {
 			t.Fatal("new tenant is not initialized")
 		}
 		// Compare with the published roles, independently of the tenant bootstrap list.
-		runtimes := assertMySQLTenantRuntimes(t, db, tenant.ID, mysqlIAMTenantCatalogV15, mysqlIAMTransferCDCWorkerV38, mysqlIAMSemanticV45)
+		runtimes := assertMySQLTenantRuntimes(t, db, tenant.ID, mysqlIAMTenantCatalogV15, mysqlIAMTransferCDCWorkerV38, mysqlIAMSemanticV45, mysqlIAMKnowledgeV50)
 		var admins, assignments, members, audits int
 		if err := db.Raw(`SELECT COUNT(CASE WHEN r.role_key='tenant.administrator' AND a.principal_id=103 THEN 1 END),
 			COUNT(*),
@@ -985,10 +985,10 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 			t.Fatalf("early write approval: %d %v", n, err)
 		}
 		for range 2 {
-			if err := MigrateMySQLIAMFoundation(db); err != nil {
+			if err := migrateSystemMySQL(db, mysqlIAMFoundationOwner, 49, "mysql_iam", installMySQLIAMCatalogThrough49); err != nil {
 				t.Fatal(err)
 			}
-			if err := RequireMySQLIAMFoundation(db); err != nil {
+			if err := schema.RequireMySQL(db, mysqlIAMFoundationOwner, 49); err != nil {
 				t.Fatal(err)
 			}
 			var bindings int
@@ -1000,6 +1000,22 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 			if err := db.Raw(`SELECT COUNT(*),MIN(r.role_key) FROM role_permissions rp JOIN roles r ON r.id=rp.role_id
           JOIN permissions p ON p.id=rp.permission_id WHERE p.permission_key='service.query_access.update'`).Row().Scan(&n, &role); err != nil || n != 1 || role != "tenant.service_publisher" {
 				t.Fatalf("lost publisher binding: %d %q %v", n, role, err)
+			}
+		}
+	})
+	t.Run("revision 49 to 50 grants knowledge runtime no source access", func(t *testing.T) {
+		for range 2 {
+			if err := MigrateMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+			if err := RequireMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+			assertMySQLTenantRuntimes(t, db, tenantID, mysqlIAMTransferCDCWorkerV38, mysqlIAMSemanticV45, mysqlIAMKnowledgeV50)
+			var count int
+			if err := db.Raw(`SELECT COUNT(*) FROM permissions p JOIN role_permissions rp ON rp.permission_id=p.id
+ WHERE p.owner_module='knowledge'`).Row().Scan(&count); err != nil || count != 0 {
+				t.Fatalf("unexpected Knowledge user grants: %d %v", count, err)
 			}
 		}
 	})

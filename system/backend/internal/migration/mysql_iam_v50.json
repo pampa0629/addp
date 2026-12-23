@@ -1,0 +1,71 @@
+{
+  "permissions": [
+    {
+      "key": "knowledge.library.create",
+      "owner_module": "knowledge",
+      "action": "create",
+      "risk_level": "medium",
+      "allowed_scope_types": [
+        "tenant"
+      ],
+      "tenant_customizable": true,
+      "delegable": false,
+      "status": "active",
+      "name_i18n_key": "permissions.knowledge.library.create.name",
+      "description_i18n_key": "permissions.knowledge.library.create.description"
+    },
+    {
+      "key": "knowledge.library.read",
+      "owner_module": "knowledge",
+      "action": "read",
+      "risk_level": "low",
+      "allowed_scope_types": [
+        "tenant"
+      ],
+      "tenant_customizable": true,
+      "delegable": false,
+      "status": "active",
+      "name_i18n_key": "permissions.knowledge.library.read.name",
+      "description_i18n_key": "permissions.knowledge.library.read.description"
+    },
+    {
+      "key": "knowledge.library.update",
+      "owner_module": "knowledge",
+      "action": "update",
+      "risk_level": "high",
+      "allowed_scope_types": [
+        "tenant"
+      ],
+      "tenant_customizable": true,
+      "delegable": false,
+      "status": "active",
+      "name_i18n_key": "permissions.knowledge.library.update.name",
+      "description_i18n_key": "permissions.knowledge.library.update.description"
+    }
+  ],
+  "roles": [
+    {
+      "key": "tenant.knowledge_runtime",
+      "role_type": "tenant_builtin",
+      "name_i18n_key": "roles.tenant.knowledge_runtime.name",
+      "description_i18n_key": "roles.tenant.knowledge_runtime.description",
+      "allowed_scope_types": [
+        "tenant"
+      ],
+      "allowed_principal_types": [
+        "service_principal"
+      ],
+      "permissions": [
+        "inference.runtime.execute",
+        "system.engine_descriptor.read"
+      ]
+    }
+  ],
+  "services": [
+    {
+      "id": "addp-knowledge",
+      "display_name": "ADDP Knowledge runtime",
+      "description": "ADDP Knowledge runtime"
+    }
+  ]
+}

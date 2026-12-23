@@ -396,8 +396,9 @@ class SelectModuleGateTest(unittest.TestCase):
         shared = "test-raster-contour-fixture-unit"
         self.write(MODULE.RELEASE_WORKFLOW, "    run: make test-sample-postgres\n")
         self.write("common-python/pyproject.toml", "[project]\nname='common-python'\n")
+        self.write("knowledge/backend/requirements.txt", "PyYAML\n")
         self.write("copilot/backend/requirements.txt", "PyYAML\n")
-        targets = "test-sample-postgres:\ntest-agent-eval:\ntest-common-python:\ntest-copilot:\n"
+        targets = "test-sample-postgres:\ntest-agent-eval:\ntest-common-python:\ntest-copilot:\ntest-knowledge:\n"
         before = targets
         after = targets + f".PHONY: {shared}\n{shared}:\n\t@python3 -m unittest scripts/test/contour_test.py\n\n"
         for owner in ("test-raster-online-runner", "test-vector-topology-online-runner"):
@@ -798,6 +799,7 @@ class SelectModuleGateTest(unittest.TestCase):
     def test_browser_setup_only_keeps_playwright_and_iam_consumers(self):
         root = SCRIPT.parents[2]
         self.write("common-python/pyproject.toml", "[project]\nname='common-python'\n")
+        self.write("knowledge/backend/requirements.txt", "PyYAML\n")
         self.write("copilot/backend/requirements.txt", "PyYAML\n")
         self.write("system/backend/go.mod", "module example.com/system\n")
         self.write("system/backend/service.go", "package service\n")
@@ -3850,9 +3852,13 @@ class SelectModuleGateTest(unittest.TestCase):
         unbased = event | {"ADDP_CI_EVENT": "schedule"}
         self.assertEqual(set(MODULE.PLATFORM_PYTHON_JOBS), self.selected_platform_python(unbased))
         self.assertEqual({"copilot"}, self.selected_platform_python(self.commit("copilot/backend/worker.py")))
+        previous = self.head
+        knowledge = self.commit("knowledge/backend/flow.py") | {"ADDP_CI_PR_BASE": previous}
+        self.assertEqual({"knowledge"}, self.selected_platform_python(knowledge))
 
     def test_platform_python_ignores_shell_path_output_but_keeps_shared_inputs(self):
         self.commit("common-python/pyproject.toml", "[project]\nname='common-python'\n")
+        self.commit("knowledge/backend/requirements.txt", "PyYAML\n")
         self.base = self.commit("copilot/backend/requirements.txt", "PyYAML\n")["ADDP_CI_HEAD"]
         source = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
         cli = source.replace("if args.runtime_paths:", "if args.runtime_paths:\n            print('paths')")
@@ -3867,6 +3873,7 @@ class SelectModuleGateTest(unittest.TestCase):
 
     def test_platform_python_ignores_image_evidence_only(self):
         self.commit("common-python/pyproject.toml", "[project]\nname='common-python'\n")
+        self.commit("knowledge/backend/requirements.txt", "PyYAML\n")
         self.commit("copilot/backend/requirements.txt", "PyYAML\n")
         image = "scripts/ci/select-image-services.py"
         original = (SCRIPT.parents[2] / image).read_text()
@@ -3897,8 +3904,9 @@ class SelectModuleGateTest(unittest.TestCase):
 
     def test_platform_python_reuses_only_matching_main_push_evidence(self):
         self.write("common-python/pyproject.toml", "[project]\nname='common-python'\n")
+        self.write("knowledge/backend/requirements.txt", "PyYAML\n")
         self.write("copilot/backend/requirements.txt", "PyYAML\n")
-        self.base = self.commit("Makefile", "test-agent-eval:\n\t@true\ntest-copilot:\n\t@true\ntest-common-python:\n\t@true\n")["ADDP_CI_HEAD"]
+        self.base = self.commit("Makefile", "test-agent-eval:\n\t@true\ntest-copilot:\n\t@true\ntest-knowledge:\n\t@true\ntest-common-python:\n\t@true\n")["ADDP_CI_HEAD"]
         for module, path in (("agent", "agent/backend/service.py"), ("copilot", "copilot/backend/service.py"),
                              ("common-python", "common-python/addp/utils.py")):
             with self.subTest(module=module):
@@ -3918,6 +3926,7 @@ class SelectModuleGateTest(unittest.TestCase):
 
     def test_release_native_setup_is_not_a_platform_python_input(self):
         self.write("common-python/pyproject.toml", "[project]\nname='common-python'\n")
+        self.write("knowledge/backend/requirements.txt", "PyYAML\n")
         self.write("copilot/backend/requirements.txt", "PyYAML\n")
         root = SCRIPT.parents[2]
         platform = (root / MODULE.PLATFORM_WORKFLOW).read_text()

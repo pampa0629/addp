@@ -8,11 +8,11 @@
 | --- | --- | --- |
 | 主体和授权 | 用 ADDP `AuthorizationContext` 表示两个普通租户用户。测试替身独立提供当前内容读取、维护和保护结论。缺失或拒绝时停止。 | 正式 System 鉴权、Meta 身份、Security 裁决和 Knowledge 的调用权限。 |
 | Business 原件 | 独立 RustFS 中的一个 PDF。只有来源适配器持有对象存储凭据。上传样本时记录 SHA-256 与对象 ETag，读取时核对。 | 已注册业务引擎、原件变化通知、多组成文件、扫描件及其他存储类型。 |
-| 解析 | [WeKnora 修订 2](../weknora/README.md) 的 Go 只读入口、真实 DocReader gRPC、分块和页码坐标。用私有 Unix socket 传递测试指令、原件字节和分块，不把业务对象路径交给 WeKnora。 | 完整 Server、异步任务和正式 SDK 调用。Go 测试进程仅用于验证。 |
+| 解析 | [WeKnora 修订 3](../weknora/README.md) 的 Go 只读入口、真实 DocReader gRPC、分块和页码坐标。用私有 Unix socket 传递测试指令、原件字节和分块，不把业务对象路径交给 WeKnora。 | 完整 Server、异步任务和正式 SDK 调用。Go 测试进程只包装正式命令的同一 run 函数。 |
 | 向量 | 共享 `InferenceClient.embed` 发出正式请求。测试传输层模拟服务身份、System 发现和 Runtime 端点，调用真实本地多语言模型，通过注意力掩码平均池化和归一化生成 384 维向量。 | 真实 Inference 服务的档案、凭据、调度和重试期间的权限复核。模型效果和排名质量不在此样本的结论内。 |
 | 检索与回看 | 临时 PostgreSQL 保存版本与分块，Meilisearch 用独立索引和限权密钥做混合查询。搜索只取分块 ID，交付内容与引用读取当前生效版本。 | 全库搜索、排序与续查，以及正式 Manager 预览联调。 |
 
-[flow.py](flow.py) 用租户、知识库、引擎和数据项标识关联。索引写入前后核对源内容权、摘要和本次构建标识。更新时指定要替换的版本，过期的替换或删除请求不能影响新版。模型档案或部署不一致须重建。引用只携带数据项身份、版本和分块序号，不授予读取权。
+[flow.py](../backend/flow.py) 用租户、知识库、引擎和数据项标识关联。索引写入前后核对源内容权、摘要和本次构建标识。更新时指定要替换的版本，过期的替换或删除请求不能影响新版。模型档案或部署不一致须重建。引用只携带数据项身份、版本和分块序号，不授予读取权。
 
 PostgreSQL 中同一关联至多有一个构建中或已生效的版本。新版本构建期间暂不提供旧版，失败时保持不可读。解绑先撤出当前版本并清空正文，随后按版本清理索引。写入中的版本在写入者返回后才可回收。单次清理失败会保留待清理记录。此处未实现进程崩溃后识别失联写入者或处理远端写入结果未知的恢复流程。
 
@@ -61,4 +61,4 @@ export GOWORK=off GOTOOLCHAIN=go1.26.11 HF_HUB_OFFLINE=1
 GOWORK=off go test ./internal/api -count=1 -run '^TestRustFSStreamChecksExactCurrentObjectBeforeStorageIO$/pdf$|^TestObjectPreviewVisibilityAndFinalRecheck$/rustfs/pdf$'
 ```
 
-[正式接入的下一步](../../docs/plan/Knowledge知识库接入.md#从隔离验证到正式接入)需要按原始数据权限复核每个使用环节，不能沿用这里的测试授权、临时表或测试通道。
+[正式接入的下一步](../../docs/plan/Knowledge知识库接入.md#从隔离验证到正式接入)需要按原始数据权限复核每个使用环节，不能沿用这里的测试授权、临时库或测试启动方式。

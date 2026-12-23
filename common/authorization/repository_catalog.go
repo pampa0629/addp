@@ -18,6 +18,7 @@ var stablePermissionOwnerModules = []string{
 	"develop",
 	"graph",
 	"inference",
+	"knowledge",
 	"manager",
 	"meta",
 	"model",
