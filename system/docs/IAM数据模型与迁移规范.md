@@ -476,6 +476,8 @@ Console 公开路由与 System standalone 路由使用同一模块内 path 和 q
 
 ### 具体迁移约束
 
+- PostgreSQL 000363 与 MySQL IAM 52 为原有 `addp-knowledge` 追加平台服务角色 `platform.knowledge_runtime`，仅含 `system.runtime_registry.update`，只登记本模块、续租和注销。保留原运行凭据状态与租户推理角色。独立部署客户端 `addp-knowledge-publisher` 仅绑定 `platform.module_publisher`，默认禁用且无密钥，不加入租户。两者均不获得来源读取权或知识库用户权限。
+
 - 标准成员清单能力退出后，迁移 `000140` 停用其六项 Permission、删除全部 Role 关联并撤销受影响会话，并撤销 `tenant.standard_runtime` 的人员目录读取授权。Catalog 的组织引用继续只允许 `addp-catalog` 调用，由 Catalog 专用解析方法处理。
 - Quality 域引用权限的已执行 `000149` 保持原始摘要；后续域读取授权与服务身份刷新使用 `000150`。回归测试须从原始 149 已执行状态升级，校验历史摘要保持不变及重复启动幂等，不能只验证空库迁移。
 - `000193_resource_observation_read.up.sql` 发布资源观测权限：`monitor.resource_observation.read` 仅允许 Platform、不可委托及租户定制，产品目录只授予 `platform.system_administrator`；内置角色 Manifest 116 同步。迁移推进受影响主体授权版本并撤销旧 Refresh Token Family，不扩大三员其他角色、Prometheus 采集身份或 Tenant Runtime 角色。预算配置沿用 Monitor 已有模块级平台配置 Permission。

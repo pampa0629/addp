@@ -1865,6 +1865,10 @@
   },
   "roles": {
     "platform": {
+      "knowledge_runtime": {
+        "name": "Knowledge platform runtime",
+        "description": "Only allows Knowledge to register its own service, send heartbeats and deregister instances."
+      },
       "ai_workflow_runtime": {
         "name": "AI Workflow Platform Runtime",
         "description": "Lets AI Workflow register its workflow engine and update its status on the platform."

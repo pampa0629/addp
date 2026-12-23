@@ -65,7 +65,37 @@ var mysqlIAMKnowledgeV50 []byte
 //go:embed mysql_iam_v51.json
 var mysqlIAMPromptV51 []byte
 
+//go:embed mysql_iam_v52.json
+var mysqlIAMKnowledgeRegistryV52 []byte
+
 func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
+	if err := installMySQLIAMCatalogThrough51(tx, from); err != nil || from >= 52 {
+		return err
+	}
+	if err := installMySQLCatalogRevision(tx, mysqlIAMKnowledgeRegistryV52); err != nil {
+		return err
+	}
+	// The runtime already exists in v50 and the publisher role in v14.
+	for _, binding := range [][3]string{
+		{"addp-knowledge", "platform.knowledge_runtime", "built-in Knowledge registry runtime"},
+		{"addp-knowledge-publisher", "platform.module_publisher", "Publish this module declaration"},
+	} {
+		// Use VALUES so OceanBase assignment triggers can lock their own tables.
+		var principalID, roleID int64
+		if err := tx.Raw(`SELECT s.id,r.id FROM service_principals s
+            JOIN roles r ON r.role_key=? AND r.tenant_id IS NULL AND r.status='active'
+            WHERE s.name=? AND s.owner_scope='platform'`, binding[1], binding[0]).Row().Scan(&principalID, &roleID); err != nil {
+			return fmt.Errorf("resolve %s: %w", binding[0], err)
+		}
+		if err := tx.Exec(`INSERT INTO role_assignments (principal_id,role_id,scope_type,source_type,grant_reason)
+            VALUES (?,?,'platform','bootstrap',?)`, principalID, roleID, binding[2]).Error; err != nil {
+			return fmt.Errorf("assign %s: %w", binding[0], err)
+		}
+	}
+	return nil
+}
+
+func installMySQLIAMCatalogThrough51(tx *gorm.DB, from int64) error {
 	if err := installMySQLIAMCatalogThrough50(tx, from); err != nil || from >= 51 {
 		return err
 	}
