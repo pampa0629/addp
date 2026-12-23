@@ -90,6 +90,57 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 		t.Fatalf("apply IAM migrations: %v", err)
 	}
 
+	t.Run("request_audit_single_insert_and_outer_rollback", func(t *testing.T) {
+		const hook = "test:observe_request_audit"
+		var standalone, transactional int
+		if err := db.Callback().Create().Before("gorm:create").Register(hook, func(tx *gorm.DB) {
+			if _, ok := tx.Statement.Dest.(*iam.AuditLog); ok {
+				if tx.Statement.ConnPool == sqlDB {
+					standalone++
+				} else {
+					transactional++
+				}
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Callback().Create().Remove(hook) })
+		repo := iam.NewRepository(db)
+		r := gin.New()
+		r.Use(requestid.RequestIDMiddleware(), middleware.LoggerMiddleware(iam.NewAuditWriter(repo)))
+		r.POST("/api/v1/system/oauth/token", func(c *gin.Context) { c.AbortWithStatus(http.StatusServiceUnavailable) })
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/system/oauth/token", nil))
+		id := rec.Header().Get(requestid.RequestIDHeader)
+		if id == "" || rec.Code != http.StatusServiceUnavailable || standalone != 1 {
+			t.Fatalf("early rejection status=%d standalone inserts=%d", rec.Code, standalone)
+		}
+		var event iam.AuditLog
+		if err := db.Where("request_id = ?", id).First(&event).Error; err != nil || event.EventName != "oauth.token.failed" || event.HTTPStatus == nil || *event.HTTPStatus != 503 {
+			t.Fatalf("expected failed token audit: %v", err)
+		}
+		event.ID = 0
+		rollback := errors.New("abort outer transaction")
+		err := repo.Transaction(ctx, func(tx *iam.Repository) error {
+			if err := tx.CreateAuditLog(ctx, &event); err != nil {
+				return err
+			}
+			return rollback
+		})
+		if !errors.Is(err, rollback) || transactional != 1 {
+			t.Fatalf("transactional inserts=%d err=%v", transactional, err)
+		}
+		event.ID = 0
+		event.HTTPStatus = nil // invalid partial HTTP metadata
+		if err := repo.CreateAuditLog(ctx, &event); err == nil {
+			t.Fatal("audit constraint failure not reported")
+		}
+		var count int64
+		if err := db.Model(&iam.AuditLog{}).Where("request_id = ?", id).Count(&count).Error; err != nil || count != 1 {
+			t.Fatalf("persisted audits=%d err=%v", count, err)
+		}
+	})
+
 	secrets := testBuiltinServiceClientSecrets("initial")
 	const aiClient = "addp-ai-workflow"
 	secrets[aiClient] = "workflow-0123456789abcdef0123456789abcdef"
