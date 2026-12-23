@@ -133,7 +133,7 @@
             </el-tooltip>
           </div>
           <div class="toolbar-actions">
-            <el-button v-if="canEditNotebook" size="small" :loading="sessionLoading" @click="openNotebookSession(currentNotebook, { force: true })">
+            <el-button v-if="canEditNotebook" size="small" :loading="sessionLoading" @click="reopenNotebook">
               <el-icon><Refresh /></el-icon> {{ t('develop.notebook.reloadEditor') }}
             </el-button>
             <el-button
@@ -171,7 +171,7 @@
           />
           <el-result v-else-if="sessionError" icon="error" :title="t('develop.notebook.editorUnavailable')" :sub-title="sessionError">
             <template #extra>
-              <el-button type="primary" @click="openNotebookSession(currentNotebook, { force: true })">
+              <el-button type="primary" @click="reopenNotebook">
                 {{ t('develop.notebook.retryEditor') }}
               </el-button>
             </template>
@@ -725,13 +725,10 @@ const confirmCreate = async () => {
   creating.value = true
   try {
     const response = await notebookAPI.createNotebook({ ...createForm.value, name: createForm.value.name.trim() })
-    createDialogVisible.value = false
     await loadNotebooks()
     const task = response.dev_task
     if (task?.id) {
-      await selectNotebook(task, { updateRoute: false })
       await navigateDevelopTaskEditor(router, 'script', task.id, { history: 'replace' })
-      await openNotebookSession(task)
     }
     ElMessage.success(t('develop.notebook.createSuccess'))
   } catch (error) {
@@ -792,27 +789,22 @@ const loadNotebooks = async () => {
   }
 }
 
-// 选择 Notebook
-const selectNotebook = async (notebook, options = {}) => {
-  if (String(currentNotebook.value?.id || '') !== String(notebook.id)) await closeNotebookSession()
-  currentNotebook.value = notebook
-  if (options.updateRoute !== false) {
-    await navigateDevelopTaskEditor(router, 'script', notebook.id)
-  }
-  await openNotebookSession(notebook)
-}
+// 只由已提交的路由打开会话，避免新建、上传和路由监听各自创建。
+const selectNotebook = notebook => navigateDevelopTaskEditor(router, 'script', notebook.id)
 
 const selectNotebookByID = async (id) => {
   if (!id) return
 
   const existing = notebooks.value.find(item => String(item.id) === String(id))
   if (existing) {
-    await selectNotebook(existing, { updateRoute: false })
+    currentNotebook.value = existing
+    await openNotebookSession(existing)
     return
   }
 
   try {
     const task = await getDevTask(id)
+    if (!isCurrentTask(id)) return
     if (task.dev_type !== 'script') {
       ElMessage.warning(t('develop.notebook.taskNotScript'))
       return
@@ -898,9 +890,7 @@ const confirmUpload = async () => {
     await loadNotebooks()
     const uploadedTask = response.dev_task
     if (uploadedTask?.id) {
-      await selectNotebook(uploadedTask, { updateRoute: false })
       await navigateDevelopTaskEditor(router, 'script', uploadedTask.id, { history: 'replace' })
-      await openNotebookSession(uploadedTask)
     }
   } catch (error) {
     console.error('上传失败:', error)
@@ -1099,7 +1089,7 @@ const closeNotebookSession = async () => {
   try {
     await notebookAPI.closeSession(active.task_id, active.id)
   } catch (error) {
-    if (error.response?.status !== 404) console.error('关闭 Notebook 会话失败:', error)
+    console.error('关闭 Notebook 会话失败:', error)
   }
 }
 
@@ -1214,16 +1204,26 @@ const insertCopilotCell = async () => {
   }
 }
 
+let leaving = false
+const isCurrentTask = id => !leaving && route.path === '/notebook' && developTaskIDFromRoute(route) === String(id)
+
 const openNotebookSession = async (notebook, options = {}) => {
   if (!canEditNotebook.value) return
   if (!notebook?.id || sessionLoading.value) return
-  if (notebookSession.value?.task_id === notebook.id && !options.force) return
-  if (options.force) await closeNotebookSession()
+  if (!options.force && String(notebookSession.value?.task_id) === String(notebook.id)) return
   sessionLoading.value = true
   sessionError.value = ''
   try {
-    notebookSession.value = await notebookAPI.createSession(notebook.id)
+    if (options.force) await closeNotebookSession()
+    if (!isCurrentTask(notebook.id)) return
+    const session = await notebookAPI.createSession(notebook.id)
+    if (!isCurrentTask(notebook.id)) {
+      await notebookAPI.closeSession(notebook.id, session.id)
+      return
+    }
+    notebookSession.value = session
   } catch (error) {
+    if (!isCurrentTask(notebook.id)) return
     notebookSession.value = null
     sessionError.value = error.response?.data?.error || t('develop.notebook.openEditorFailed')
   } finally {
@@ -1253,12 +1253,26 @@ const notebookRuntimeBindingLabel = (notebook) => {
   return `${notebookEngineLabel(notebook)} / ${kernel}`
 }
 
-const notebookTaskRouteReady = ref(false)
-let applyingNotebookTaskRoute = false
+let routeReady = false
+let routeWork = Promise.resolve()
+
+// 串行关闭和打开。等待上一项期间若又发生导航，直接处理最新目标。
+function queueNotebookRoute() {
+  const target = route.fullPath
+  routeWork = routeWork.then(() => {
+    if (!leaving && route.path === '/notebook' && route.fullPath === target) return applyNotebookTaskRoute()
+  })
+}
+
+function reopenNotebook() {
+  const notebook = currentNotebook.value
+  if (sessionLoading.value || !notebook) return
+  routeWork = routeWork.then(() => {
+    if (isCurrentTask(notebook.id)) return openNotebookSession(notebook, { force: true })
+  })
+}
 
 async function applyNotebookTaskRoute() {
-  if (applyingNotebookTaskRoute) return
-  applyingNotebookTaskRoute = true
   try {
     const taskId = developTaskIDFromRoute(route)
     const action = String(route.query.action || '')
@@ -1267,11 +1281,17 @@ async function applyNotebookTaskRoute() {
       : buildDevelopTaskPageLocation('script')
     if (route.fullPath !== router.resolve(canonicalLocation).fullPath) {
       await navigateDevelopTaskEditor(router, 'script', taskId, { history: 'replace' })
+      return
     }
 
     if (taskId) {
+      createDialogVisible.value = false
       uploadDialogVisible.value = false
-      if (String(currentNotebook.value?.id || '') !== taskId) await selectNotebookByID(taskId)
+      if (String(currentNotebook.value?.id || '') !== taskId) {
+        await closeNotebookSession()
+        currentNotebook.value = null
+        if (isCurrentTask(taskId)) await selectNotebookByID(taskId)
+      }
     } else if (action === 'create') {
       await closeNotebookSession()
       currentNotebook.value = null
@@ -1284,23 +1304,38 @@ async function applyNotebookTaskRoute() {
     }
   } catch (error) {
     ElMessage.error(error.response?.data?.error || t('develop.notebook.loadTaskFailed'))
-  } finally {
-    applyingNotebookTaskRoute = false
   }
 }
 
+function leaveNotebook() {
+  leaving = true
+  void closeNotebookSession()
+}
+
+function restoreNotebook(event) {
+  if (!event.persisted) return
+  leaving = false
+  currentNotebook.value = null
+  if (routeReady) queueNotebookRoute()
+}
+
 onMounted(async () => {
+  // Console 替换整个 iframe 时不会触发 Vue 的卸载钩子。
+  window.addEventListener('pagehide', leaveNotebook)
+  window.addEventListener('pageshow', restoreNotebook)
   await Promise.all([loadNotebookEngines(), loadNotebooks()])
-  await applyNotebookTaskRoute()
-  notebookTaskRouteReady.value = true
+  routeReady = true
+  queueNotebookRoute()
 })
 
 watch(() => route.fullPath, () => {
-  if (notebookTaskRouteReady.value) applyNotebookTaskRoute()
+  if (routeReady) queueNotebookRoute()
 })
 
 onBeforeUnmount(() => {
-  closeNotebookSession()
+  window.removeEventListener('pagehide', leaveNotebook)
+  window.removeEventListener('pageshow', restoreNotebook)
+  leaveNotebook()
 })
 </script>
 
