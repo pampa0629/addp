@@ -244,6 +244,32 @@ func TestAuthContextServiceAgainstPostgres(t *testing.T) {
 		}
 		assertDelegatedAuthContext(t, delegatedContext, resolved, "addp-web", "develop", []string{"workflow.run"})
 
+		// Exercise the optional server interval on real rows without making
+		// this gate depend on contention or a minimum wall-clock latency.
+		err = repository.ReadOnlyRepeatableReadTransaction(ctx, func(tx *Repository) error {
+			tx.observeSlowBegin = true
+			for _, read := range []struct {
+				token string
+				get   func(context.Context, string) (*SessionCredentialAuthSnapshot, error)
+			}{
+				{session.AccessToken, tx.GetAccessTokenAuthSnapshot},
+				{managerTicket, tx.GetResourceAccessTicketAuthSnapshot},
+				{delegatedToken, tx.GetDelegatedAccessTokenAuthSnapshot},
+			} {
+				snap, err := read.get(ctx, hashOpaqueToken(read.token))
+				if err != nil {
+					return err
+				}
+				if !snap.queryTiming.beginToSnapshotUS.Valid || snap.queryTiming.beginToSnapshotUS.Int64 < 0 || snap.DatabaseTime.IsZero() {
+					t.Fatal("missing server interval or credential validation clock")
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
 		rotated, err := tokenService.RotateBrowserRefreshToken(ctx, RotateBrowserRefreshTokenInput{
 			RefreshToken: session.RefreshToken,
 			Audit:        AuditMetadata{RequestID: stringPointer("auth-context-token-rotated")},

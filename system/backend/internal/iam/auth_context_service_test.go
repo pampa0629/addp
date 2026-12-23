@@ -204,11 +204,18 @@ func TestSnapshotClockSQL(t *testing.T) {
 				"ticket":    repo.GetResourceAccessTicketAuthSnapshot,
 				"delegated": repo.GetDelegatedAccessTokenAuthSnapshot,
 			} {
-				query = ""
-				_, _ = read(t.Context(), "fixture")
-				if !strings.Contains(query, tc.clock+" AS database_time") {
-					t.Errorf("%s snapshot missing %s", name, tc.clock)
+				for _, slow := range []bool{false, true} {
+					query = ""
+					repo.observeSlowBegin = slow
+					_, _ = read(t.Context(), "fixture")
+					if strings.Contains(query, "begin_to_snapshot_us") != (slow && tc.dialect.Name() == "postgres") {
+						t.Errorf("%s slow=%t unexpected server interval", name, slow)
+					}
+					if !strings.Contains(query, tc.clock+" AS database_time") {
+						t.Errorf("%s slow=%t snapshot missing %s", name, slow, tc.clock)
+					}
 				}
+				repo.observeSlowBegin = false
 			}
 			at := time.Date(2026, 12, 31, 15, 59, 59, 999999000, time.UTC)
 			_, _ = repo.ListEffectiveRoleAssignmentPermissions(t.Context(), 1, PrincipalTypeUser, ContextTypePlatform, nil, nil, at)
