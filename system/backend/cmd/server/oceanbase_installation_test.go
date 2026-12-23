@@ -368,9 +368,9 @@ func verifyOceanBaseSimpleAdmin(t *testing.T, deploy, runtime *gorm.DB) {
 	})
 }
 
-// Use separate pools so the account race cannot be serialized by one connection.
-// The clean installation (including its simple admin) is discarded after this test.
-func checkIdentityIntegrity(t *testing.T, platformID int64, tokens *iam.TokenFamilyService) {
+func oceanBaseIAMNodes(t *testing.T) [3]*gorm.DB {
+	t.Helper()
+	initialHost := os.Getenv("ADDP_MYSQL_HOST")
 	hosts := strings.Split(os.Getenv("ADDP_TEST_OCEANBASE_IAM_HOSTS"), ",")
 	if len(hosts) != 3 {
 		t.Fatal("require three IAM nodes")
@@ -398,6 +398,14 @@ func checkIdentityIntegrity(t *testing.T, platformID int64, tokens *iam.TokenFam
 		}
 		nodes[i] = db
 	}
+	t.Setenv("ADDP_MYSQL_HOST", initialHost)
+	return nodes
+}
+
+// Use separate pools so the account race cannot be serialized by one connection.
+// The clean installation (including its simple admin) is discarded after this test.
+func checkIdentityIntegrity(t *testing.T, platformID int64, tokens *iam.TokenFamilyService) {
+	nodes := oceanBaseIAMNodes(t)
 	ctx := t.Context()
 	read := nodes[2]
 	counts := func() [4]int {
@@ -757,4 +765,167 @@ func verifyRegistryRestrict(t *testing.T, runtime *gorm.DB) {
 	if err := tx.Rollback(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestOceanBaseIAM49Upgrade consumes the two tenants and the administrator
+// created by the previous release, before the disposable schema is dropped.
+func TestOceanBaseIAM49Upgrade(t *testing.T) {
+	if os.Getenv("ADDP_TEST_OCEANBASE_SYSTEM_INSTALL") != "upgrade" {
+		t.Skip("requires the completed OceanBase v49 installation fixture")
+	}
+	deploy, err := platformmysql.OpenInstallation("system")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := deploy.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	if !database.IsOceanBase(deploy) {
+		t.Fatal("expected OceanBase installer")
+	}
+	nodes := oceanBaseIAMNodes(t)
+	revision := func(db *gorm.DB, want, pending int) {
+		t.Helper()
+		var v, p int
+		if err := db.Raw("SELECT version,pending_version FROM startup_schema_revision WHERE owner='system_iam_foundation'").Row().Scan(&v, &p); err != nil || v != want || p != pending {
+			t.Fatalf("IAM revision %d/%d, expected %d/%d: %v", v, p, want, pending, err)
+		}
+	}
+	type admin struct {
+		Code                                               string
+		Tenant, Principal, Membership, Assignment, Version int64
+	}
+	admins := func(db *gorm.DB) []admin {
+		t.Helper()
+		var rows []admin
+		if err := db.Raw(`SELECT t.code,t.id AS tenant,p.id AS principal,m.id AS membership,a.id AS assignment,p.authorization_version AS version
+ FROM tenants t JOIN tenant_memberships m ON m.tenant_id=t.id AND m.status='active'
+ JOIN principals p ON p.id=m.principal_id AND p.status='active' AND p.principal_type='user'
+ JOIN role_assignments a ON a.tenant_id=t.id AND a.principal_id=p.id AND a.status='active'
+ JOIN roles r ON r.id=a.role_id AND r.role_key='tenant.administrator' AND r.status='active'
+ WHERE t.initialized_at IS NOT NULL ORDER BY t.code`).Scan(&rows).Error; err != nil || len(rows) != 2 || rows[0].Code != "identity-a" || rows[1].Code != "identity-b" || rows[0].Tenant == rows[1].Tenant {
+			t.Fatalf("unexpected original tenant administrators: %v %v", rows, err)
+		}
+		return rows
+	}
+	noKnowledge := func(db *gorm.DB) {
+		t.Helper()
+		var found int
+		if err := db.Raw(`SELECT
+ (SELECT COUNT(*) FROM service_principals WHERE name='addp-knowledge')+
+ (SELECT COUNT(*) FROM oauth_clients WHERE client_id='addp-knowledge')+
+ (SELECT COUNT(*) FROM roles WHERE role_key='tenant.knowledge_runtime')+
+ (SELECT COUNT(*) FROM permissions WHERE owner_module='knowledge')`).Row().Scan(&found); err != nil || found != 0 {
+			t.Fatalf("unexpected Knowledge catalog rows: %d %v", found, err)
+		}
+	}
+	revision(nodes[0], 49, 0)
+	original := admins(nodes[0])
+	noKnowledge(nodes[0])
+	if err := deploy.Exec(`CREATE TRIGGER addp_test_interrupt_iam_upgrade BEFORE UPDATE ON startup_schema_revision FOR EACH ROW
+ BEGIN
+ IF NEW.owner='system_iam_foundation' AND NEW.version=50 AND NEW.pending_version=0 THEN
+ SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test interrupted IAM upgrade';
+ END IF;
+ END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareDatabase("system", io.Discard, false); err == nil || !strings.Contains(err.Error(), "test interrupted IAM upgrade") {
+		t.Fatalf("missing IAM completion interruption: %v", err)
+	}
+	for _, db := range nodes {
+		revision(db, 49, 50)
+		noKnowledge(db)
+		if !slices.Equal(original, admins(db)) {
+			t.Fatal("interrupted upgrade changed tenant administrators")
+		}
+		if err := migration.CheckMySQLSystemStartup(db); err == nil || !strings.Contains(err.Error(), "system_iam_foundation has unfinished MySQL migration to version 50") {
+			t.Fatalf("runtime must refuse incomplete IAM upgrade: %v", err)
+		}
+	}
+	t.Log("IAM 49/0 -> 49/50: all three nodes rejected startup, no Knowledge rows, administrators unchanged")
+	if err := deploy.Exec("DROP TRIGGER addp_test_interrupt_iam_upgrade").Error; err != nil {
+		t.Fatal(err)
+	}
+	var stable []knowledgeBinding
+	for pass := 1; pass <= 2; pass++ {
+		if err := prepareDatabase("system", io.Discard, false); err != nil {
+			t.Fatal(err)
+		}
+		for _, db := range nodes {
+			revision(db, 50, 0)
+			if err := migration.CheckMySQLSystemStartup(db); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(original, admins(db)) {
+				t.Fatal("IAM upgrade changed tenant administrators")
+			}
+			bindings := checkKnowledgeRuntime(t, db, []int64{original[0].Tenant, original[1].Tenant})
+			if stable == nil {
+				stable = bindings
+			}
+			if !slices.Equal(stable, bindings) {
+				t.Fatal("Knowledge identity or binding changed across nodes or repeat installation")
+			}
+		}
+		t.Logf("IAM 50/0 pass %d: three nodes, two existing tenants, restricted Knowledge role, disabled client, no default library grants", pass)
+	}
+}
+
+type knowledgeBinding struct{ Tenant, Principal, Membership, Assignment int64 }
+
+func checkKnowledgeRuntime(t *testing.T, db *gorm.DB, tenants []int64) []knowledgeBinding {
+	t.Helper()
+	var permissions []string
+	if err := db.Raw(`SELECT permission_key FROM permissions WHERE owner_module='knowledge' AND status='active' ORDER BY permission_key`).Scan(&permissions).Error; err != nil || !slices.Equal(permissions, []string{"knowledge.library.create", "knowledge.library.read", "knowledge.library.update"}) {
+		t.Fatalf("unexpected Knowledge library permissions: %v %v", permissions, err)
+	}
+	var grants int
+	if err := db.Raw(`SELECT COUNT(*) FROM role_permissions rp JOIN permissions p ON p.id=rp.permission_id WHERE p.owner_module='knowledge'`).Row().Scan(&grants); err != nil || grants != 0 {
+		t.Fatalf("unexpected library grants: %d %v", grants, err)
+	}
+	var bindings []knowledgeBinding
+	if err := db.Raw(`SELECT t.id AS tenant, s.id AS principal, m.id AS membership,a.id AS assignment
+ FROM service_principals s JOIN principals p ON p.id=s.id AND p.status='active'
+ JOIN oauth_clients c ON c.service_principal_id=s.id AND c.client_id='addp-knowledge' AND c.status='disabled' AND c.client_secret_hash IS NULL
+ JOIN tenant_memberships m ON m.principal_id=s.id AND m.status='active' AND m.source_type='bootstrap'
+ JOIN tenants t ON t.id=m.tenant_id AND t.initialized_at=m.joined_at AND t.initialized_by_principal_id=m.created_by_principal_id
+ JOIN role_assignments a ON a.principal_id=s.id AND a.tenant_id=t.id AND a.scope_type='tenant' AND a.status='active'
+ JOIN roles r ON r.id=a.role_id AND r.tenant_id IS NULL AND r.role_type='tenant_builtin' AND r.role_key='tenant.knowledge_runtime'
+ WHERE s.name='addp-knowledge' AND s.owner_scope='platform' AND a.source_type='bootstrap' AND a.valid_until IS NULL
+ AND a.valid_from=t.initialized_at ORDER BY t.code`).Scan(&bindings).Error; err != nil || len(bindings) != len(tenants) {
+		t.Fatalf("unexpected Knowledge bindings: %v %v", bindings, err)
+	}
+	repo := iam.NewRepository(db)
+	for i, b := range bindings {
+		if b.Tenant != tenants[i] || b.Principal != bindings[0].Principal {
+			t.Fatal("incorrect tenant or service identity")
+		}
+		rows, err := repo.ListEffectiveRoleAssignmentPermissions(t.Context(), b.Principal, iam.PrincipalTypeServicePrincipal, iam.ContextTypeTenant, &b.Tenant, &b.Membership, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys []string
+		for _, row := range rows {
+			if row.AssignmentID != b.Assignment || row.RoleKey != "tenant.knowledge_runtime" {
+				t.Fatal("unrelated Knowledge assignment")
+			}
+			keys = append(keys, row.PermissionKey)
+		}
+		slices.Sort(keys)
+		if !slices.Equal(keys, []string{"inference.runtime.execute", "system.engine_descriptor.read"}) {
+			t.Fatalf("unexpected Knowledge role permissions: %v", keys)
+		}
+	}
+	var total int
+	if err := db.Raw("SELECT COUNT(*) FROM role_assignments WHERE principal_id=?", bindings[0].Principal).Row().Scan(&total); err != nil || total != len(tenants) {
+		t.Fatalf("unexpected Knowledge assignments: %d %v", total, err)
+	}
+	var denied *mysqldriver.MySQLError
+	if err := db.Exec("UPDATE role_assignments SET status=status WHERE id=?", bindings[0].Assignment).Error; !errors.As(err, &denied) || denied.Number != 1142 {
+		t.Fatalf("expected restricted runtime write denial: %v", err)
+	}
+	return bindings
 }

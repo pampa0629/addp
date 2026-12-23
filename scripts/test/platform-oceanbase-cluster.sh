@@ -8,6 +8,16 @@ if [[ -n "${ADDP_TEST_OCEANBASE_HARNESS_ROOT:-}" ]]; then
   root=$(cd "$ADDP_TEST_OCEANBASE_HARNESS_ROOT" && pwd)
 fi
 cd "$root"
+iam49=${ADDP_TEST_OCEANBASE_IAM49_DIR:-}
+if [[ -n "$iam49" ]]; then
+  iam49=$(cd "$iam49" && pwd -P)
+  previous_commit=$(git -C "$iam49" rev-parse HEAD)
+  changes=$(git -C "$iam49" status --porcelain -- common system/backend)
+  if [[ -n "${ADDP_TEST_OCEANBASE_PRECOMPILED_DIR:-}" || "$previous_commit" != d2905fe0812dbcd83338799d4f8c55d21aaecc72 || -n "$changes" ]]; then
+    echo "IAM upgrade requires the clean v49 source and source builds" >&2
+    exit 2
+  fi
+fi
 meta_layout=${ADDP_TEST_OCEANBASE_META_LAYOUT:-}
 case "$meta_layout:${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-}" in
   :*|baseline:meta-scan|grouped:meta-scan) ;;
@@ -226,6 +236,14 @@ else
     docker rm -v "$iam_builder" >/dev/null
     iam_builder=
   }
+  if [[ -n "$iam49" ]]; then
+    stage=compile-iam49
+    root="$iam49" compile_gate system system-iam49-build.log ./cmd/server
+    mv "$work/server.test" "$work/server49.test"
+    binaries+=(server49.test)
+    printf '%s\n' "$previous_commit" >"$work/iam49-source.txt"
+    stage=compile-iam
+  fi
   compile_gate system system-iam-build.log ./internal/iam ./internal/migration ./cmd/server ./internal/engineaccess
   if [[ "$http_mode" == manager-search ]]; then
     stage=compile-manager
@@ -700,7 +718,22 @@ DROP USER 'addp_tenant_deploy'@'${addresses[0]}';
 DROP USER 'addp_tenant_runtime'@'${addresses[0]}';
 SQL
 docker cp "$work/server.test" "${nodes[0]}:$observer_home/oceanbase-system-server.test"
-for mode in clean resume; do
+run_installation() {
+  local mode=$1 binary=$2 test_name=$3 log=$4
+  ADDP_DATABASE_DEPLOY_PASSWORD="$installer_password" ADDP_DATABASE_RUNTIME_PASSWORD="$system_runtime_password" docker exec \
+    -e "ADDP_TEST_OCEANBASE_IAM_HOSTS=${iam_hosts%,}" -e "ADDP_TEST_OCEANBASE_SYSTEM_INSTALL=$mode" -e TZ=Asia/Shanghai -e ADDP_INFRA_DATABASE_PROVIDER=oceanbase \
+    -e "ADDP_MYSQL_HOST=${addresses[0]}" -e ADDP_MYSQL_PORT=2881 -e ADDP_MYSQL_SSLMODE=disable \
+    -e "ADDP_DATABASE_DEPLOY_USER=$installer_user@addp_platform" -e ADDP_DATABASE_DEPLOY_PASSWORD \
+    -e "ADDP_DATABASE_RUNTIME_USER=$runtime_user@addp_platform" -e ADDP_DATABASE_RUNTIME_PASSWORD \
+    "${nodes[0]}" "$observer_home/oceanbase-system-$binary.test" \
+    -test.run "^$test_name\$" -test.v -test.timeout 240s >"$work/system-installation-$log.log" 2>&1
+}
+install_modes=(clean resume)
+if [[ -n "${iam49:-}" ]]; then
+  docker cp "$work/server49.test" "${nodes[0]}:$observer_home/oceanbase-system-v49.test"
+  install_modes=(upgrade clean resume)
+fi
+for mode in "${install_modes[@]}"; do
   installer_user="addp_system_${mode}_deploy"
   runtime_user="addp_system_${mode}_runtime"
   installer_password=$(openssl rand -hex 20)
@@ -714,19 +747,21 @@ CREATE USER '$runtime_user'@'${addresses[0]}' IDENTIFIED BY '$system_runtime_pas
 GRANT SELECT, INSERT, UPDATE, DELETE ON common.* TO '$runtime_user'@'${addresses[0]}';
 GRANT SELECT ON system.* TO '$runtime_user'@'${addresses[0]}';
 SQL
-  ADDP_DATABASE_DEPLOY_PASSWORD="$installer_password" ADDP_DATABASE_RUNTIME_PASSWORD="$system_runtime_password" docker exec \
-    -e "ADDP_TEST_OCEANBASE_IAM_HOSTS=${iam_hosts%,}" -e "ADDP_TEST_OCEANBASE_SYSTEM_INSTALL=$mode" -e TZ=Asia/Shanghai -e ADDP_INFRA_DATABASE_PROVIDER=oceanbase \
-    -e "ADDP_MYSQL_HOST=${addresses[0]}" -e ADDP_MYSQL_PORT=2881 -e ADDP_MYSQL_SSLMODE=disable \
-    -e "ADDP_DATABASE_DEPLOY_USER=$installer_user@addp_platform" -e ADDP_DATABASE_DEPLOY_PASSWORD \
-    -e "ADDP_DATABASE_RUNTIME_USER=$runtime_user@addp_platform" -e ADDP_DATABASE_RUNTIME_PASSWORD \
-    "${nodes[0]}" "$observer_home/oceanbase-system-server.test" \
-    -test.run '^TestOceanBaseSystemInstallation$' -test.v -test.timeout 240s >"$work/system-installation-$mode.log" 2>&1
+  if [[ "$mode" == upgrade ]]; then
+    run_installation clean v49 TestOceanBaseSystemInstallation upgrade
+  else
+    run_installation "$mode" server TestOceanBaseSystemInstallation "$mode"
+  fi
   grep -F -- '--- PASS: TestOceanBaseSystemInstallation ' "$work/system-installation-$mode.log"
   grep -F -- '--- PASS: TestOceanBaseSystemInstallation/registry_restrict ' "$work/system-installation-$mode.log"
   grep -F -- '--- PASS: TestOceanBaseSystemInstallation/registry_queries ' "$work/system-installation-$mode.log"
-  if [[ "$mode" == clean ]]; then
-    grep -F -- '--- PASS: TestOceanBaseSystemInstallation/simple_platform_administrator ' "$work/system-installation-clean.log"
-    grep -F -- '--- PASS: TestOceanBaseSystemInstallation/simple_platform_administrator/identity_integrity ' "$work/system-installation-clean.log"
+  if [[ "$mode" != resume ]]; then
+    grep -F -- '--- PASS: TestOceanBaseSystemInstallation/simple_platform_administrator ' "$work/system-installation-$mode.log"
+    grep -F -- '--- PASS: TestOceanBaseSystemInstallation/simple_platform_administrator/identity_integrity ' "$work/system-installation-$mode.log"
+    if [[ "$mode" == upgrade ]]; then
+      run_installation upgrade server TestOceanBaseIAM49Upgrade iam50
+      grep -F -- '--- PASS: TestOceanBaseIAM49Upgrade ' "$work/system-installation-iam50.log"
+    fi
     sql 0 root@addp_platform '' >>"$work/system-installation-reset.log" 2>&1 <<SQL
 DROP DATABASE system;
 DROP USER '$installer_user'@'${addresses[0]}';
