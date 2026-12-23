@@ -642,6 +642,39 @@ class ChangedGateTest(unittest.TestCase):
                         "commit", "-qm", "fixture"], cwd=self.repository, check=True)
         return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
 
+    def test_selector_checks_plain_markdown_before_reporting_coverage(self):
+        output = self.repository / ".git/choices"
+        document = "docs/plan/Iceberg来源与字段保护.md"
+        base = self.commit_document("docs/index.md", "# Contents\n")
+        head = self.commit_document(document, "[index](../index.md#contents)\n")
+
+        def select(**changes):
+            output.write_text("")
+            env = {"ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": base, "ADDP_CI_HEAD": head,
+                   "ADDP_CI_BEFORE": base, "GITHUB_OUTPUT": str(output), "GITHUB_JOB": "platform-build-scope"}
+            MODULE.select_platform_scope(self.repository, env | changes)
+            return "documentation_checked=true" in output.read_text().splitlines()
+
+        self.assertTrue(select())
+        self.assertTrue(select(ADDP_CI_EVENT="push"))
+        self.assertFalse(select(GITHUB_JOB="platform-consistency"))
+        self.assertFalse(select(ADDP_CI_EVENT="push", ADDP_CI_BEFORE="0"*40))
+        self.assertFalse(select(ADDP_CI_EVENT="schedule"))
+        for body, error in (("[broken](../index.md#unknown)\n", MODULE.MODULE_GATE.ModuleGateError),
+                            ("bad whitespace  \n", subprocess.CalledProcessError)):
+            head = self.commit_document(document, body)
+            with self.assertRaises(error):
+                select()
+            self.assertNotIn("documentation_checked=true", output.read_text())
+        head = self.commit_document(document, "valid\n")
+        head = self.commit_document("sample/backend/source.go", "package sample\n")
+        self.assertFalse(select())
+        for path in (*MODULE.DOCUMENTATION_GATES, "docs/books/sample/intro.md"):
+            base = head
+            head = self.commit_document(path, "# Guide\n")
+            self.assertFalse(select())
+            self.assertIn("scope=documentation", output.read_text())
+
     def test_reviewed_docs_respect_frozen_sources_and_go_fixture_reads(self):
         guide = "scripts/infra/docs/指标中心与来源.md"
         review = "ontology/backend/internal/platform/sample.review.json"
@@ -658,9 +691,10 @@ class ChangedGateTest(unittest.TestCase):
                 env = {"ADDP_CI_EVENT": event, "ADDP_CI_HEAD": head, "ADDP_CI_PR_BASE": base,
                        "ADDP_CI_BEFORE": base, "GITHUB_OUTPUT": str(output)}
                 output.write_text("")
-                MODULE.select_platform_scope(self.repository, env)
+                MODULE.select_platform_scope(self.repository, env | {"GITHUB_JOB": "platform-build-scope"})
                 MODULE.select_go_workspace(self.repository, env)
                 lines = output.read_text().splitlines()
+                self.assertEqual("documentation_checked=true" in lines, not frozen)
                 self.assertIn("scope=full" if frozen else "scope=documentation", lines)
                 self.assertIn("go=true" if frozen else "go=false", lines)
 

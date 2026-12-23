@@ -1726,14 +1726,37 @@ class SelectModuleGateTest(unittest.TestCase):
         source = SCRIPT.parents[2]
         workflow = MODULE.workflow_snapshots(source, "HEAD", "HEAD", MODULE.RELEASE_WORKFLOW)[0]
         gates = MODULE.provider_pr_gates(workflow)
-        self.assertEqual(len(gates), 5)
+        self.assertEqual(len(gates), 12)
         for module, owner, installed, direct in (
+            ("monitor", "monitor", ["ActiveAlertUniqueness"], ["TestIntegrationPostgres" + name for name in (
+                "ExecutionRuntimeMetricsRetryAndRecovery", "ExecutionTraceOwnerRead", "AlertRuleLifecycleAndRoutedOutbox",
+                "PlatformLogSubscriptionsRejectEscalation", "WebhookDeliveryClaimAndDispatch")]),
+            ("standard", "standard", ["ElementPublication", "MetricDependencyTransactions"], [
+                "TestStandardAreaAgainstMinIO", "TestDatabaseStartupAgainstPostgres", "TestMigrateAgainstPostgres",
+                "TestPostgresStandardReferenceDeletionRestoresAfterForeignKeyFailure",
+                "TestDocumentFileLifecycleAgainstPostgresAndS3", "TestStandardObjectstoreCutoverAgainstPostgres"]),
+            ("model", "model", ["ModelEntity"], ["TestExecutionAuthorizationFactsMigrationAgainstPostgres",
+                "TestPostgresModelDatabaseStartup", "TestPostgresDomainStandardReferencesKeepFrozenEvidenceAndTenantBoundary",
+                "TestPostgresMaterializationExecutionLifecycle", "TestPostgresPhysicalCleanupDeletesOnlyTargetTenantAtomically"]),
+            ("orchestrator", "orchestrator", [], ["TestIntegration" + name for name in (
+                "ApplySQLMigrationsDropsLegacyStepOrchestrations", "PostgresQualityPlanReferences",
+                "PostgresExecutionReliability", "PostgresSupervisorProcess", "PostgresSupervisorAbruptExit",
+                "OrchestrationExecutionTraceTransactions")]),
             ("common", "graph", ["GraphOntology"], ["TestIntegrationPostgresCatalogPreciseReadOnlySDXDatasets",
                 "TestIntegrationPostgresSharedSQLPool", "TestIntegrationPostgresPartitionedTableChangeApplyIsMonotonic"]),
             ("develop", "develop", ["DevelopTask"], ["TestProductionPairAgainstPostgres/" + case
                                                      for case in ("query", "workflow", "workflow-write")]),
             ("catalog", "catalog", ["CatalogFulfillment", "CatalogSharingDecision"],
              ["TestPostgresFulfillmentProtectsCurationAndSyncCheckpoint"]),
+            ("asset", "asset", ["AssetCategories"], [f"Test{name}AgainstPostgres" for name in (
+                "AssetSchemaMigration", "ApplicationConcurrency", "DashboardStats", "AssetKeywordSearchCurrentFacts",
+                "GrantFulfillmentClaim", "AssetPublicationDuringConcurrentEdit", "CategoryServiceSubtree")]),
+            ("quality", "quality", ["QualityStorage"], ["TestIntegrationPostgres" + name for name in (
+                "QualityPlanMigration", "AcceptanceMigrationPreservesManualHistory", "QualityExecutionEvents",
+                "PlanCopiesParentAuthorizationLineage", "QualityPlanReferences")]),
+            ("transfer", "transfer", ["TransferStorage", "TransferApproval"], ["TestIntegrationPostgres" + name for name in (
+                "ExportArtifactProtection", "BoundedExportMasksBeforeTargetWrite", "InitialAuthorizationContinuation",
+                "RunApprovalAtomicity", "TransferExecutionReadIsolation", "ProductionReceiptRead")]),
         ):
             with self.subTest(module=module):
                 gate = module + "-postgres"
@@ -1748,15 +1771,29 @@ class SelectModuleGateTest(unittest.TestCase):
                 image = spec["services"]["postgres"]["image"]
                 lines = [f"##[command]/usr/bin/docker pull {image}", "postgres service is healthy.",
                          "go version go1.24.7 linux/amd64"]
+                extra = {
+                    "model": ["TestModelRepositoryReadsAgainstMySQL"],
+                    "monitor": ["TestMonitorRuntimeMetricsAgainstMySQL", "TestMonitorNotificationLeasesAgainstMySQL"],
+                    "standard": ["TestStandardKeywordSearchAgainstMySQL", "TestElementPublicationAgainstMySQL"],
+                }
+                install = "execution" if module == "orchestrator" else "install"
+                if module in extra:
+                    case = "runtime" if module == "monitor" else "repository"
+                    lines.append(f"##[group]Run make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-{owner}-{case}'")
+                    lines.extend(f"--- PASS: {name} (0.2s)" for name in extra[module])
                 for engine, command in (
-                    ("mysql", f"make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-{owner}-install'"),
+                    ("mysql", f"make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-{owner}-{install}'"),
                     ("postgres", f'bash scripts/test/module-platform-deployment.sh "$PLATFORM_CI_PG_ID" {owner}'),
                 ):
                     lines.append("##[group]Run " + command)
                     lines.extend(f"{engine}: runtime cycle {n} exited normally; Common and {owner} schema SHA-256 {'a'*64}"
                                  for n in (1, 2))
                     lines.extend(f"--- PASS: TestInstalled{name} (0.2s)" for name in installed)
+                    if module == "orchestrator" and engine == "mysql":
+                        lines.append("--- PASS: TestMySQLOrchestratorExecutionReliability (0.2s)")
                 lines.append(f"##[group]Run make test-{gate}")
+                if module == "monitor":
+                    lines.append("Monitor PostgreSQL case: all")
                 if module == "common":
                     lines.append("  COMMON_POSTGRES_TEST_ARGS: ")
                 lines.extend(f"--- PASS: {name} (0.2s)" for name in direct)
@@ -1767,11 +1804,24 @@ class SelectModuleGateTest(unittest.TestCase):
 
                 self.assertEqual(verify(logs), ["common", "sdx_catalog"] if module == "common" else [module])
                 for marker in (image, "go1.24.7", "postgres service is healthy", "mysql: runtime cycle 2",
-                               "postgres: runtime cycle 1", "a"*64, "TestInstalled" + installed[-1],
+                               "postgres: runtime cycle 1", "a"*64, "TestInstalled" + installed[-1] if installed else "TestMySQLOrchestratorExecutionReliability",
                                "--local-disposable", direct[-1]):
                     self.assertEqual(verify(logs.replace(marker, "b"*64, 1)), [], marker)
                 if module == "common":
                     self.assertFalse(verify(logs.replace("ARGS: ", "ARGS: --test sdx-catalog")))
+                if module in extra:
+                    for name in extra[module]:
+                        # A pass in the following installation step cannot replace the MySQL business test.
+                        self.assertFalse(verify(logs.replace(name, "Other") + f"2026-12-22T12:00:01Z --- PASS: {name} (0.1s)\n"))
+                if module == "monitor":
+                    self.assertFalse(verify(logs.replace("case: all", "case: cdc-performance")))
+                if module in {*extra, "orchestrator"}:
+                    self.assertFalse(verify(logs + "2026-12-22T12:00:01Z --- SKIP: TestCase (0.2s)\n"))
+                if module in {"asset", "quality", "transfer", *extra, "orchestrator"}:
+                    self.assertFalse(verify(logs.replace("make test-" + gate, "make test-" + gate + " FILTER=one")))
+                    self.assertFalse(verify(logs.replace(direct[0], "OtherTest")))
+                    duplicate = workflow["jobs"] | {"another": {"if": spec["if"]}}
+                    self.assertNotIn(spec["name"], MODULE.provider_pr_gates({"jobs": duplicate}))
 
     def test_search_pr_reuse_separates_full_and_provider_only_results(self):
         names = ["Run Elasticsearch and distributed Spark contracts", "Run Catalog search providers",
@@ -1820,9 +1870,12 @@ class SelectModuleGateTest(unittest.TestCase):
         payload = dict(ref=env["GITHUB_REF"], before=self.base, after=env["ADDP_CI_HEAD"], forced=False)
         event.write_text(json.dumps(payload))
 
-        def selected(case="platform-catalog", **changes):
-            argv = [str(SCRIPT), "--repository", str(self.repository), "--module", "common",
-                    "--t2-gate", "common-elasticsearch", "--t2-execution-inputs"]
+        def selected(case="platform-catalog", module="common", gate=None, **changes):
+            argv = [str(SCRIPT), "--repository", str(self.repository), "--module", module]
+            if gate:
+                argv += ["--t2-gate", gate]
+            if module == "common":
+                argv += ["--t2-gate", "common-elasticsearch", "--t2-execution-inputs"]
             if case:
                 argv += ["--t2-case", case]
             output.write_text("")
@@ -1832,6 +1885,16 @@ class SelectModuleGateTest(unittest.TestCase):
             return output.read_text().strip()
 
         self.assertEqual(selected(), "run=false")
+        monitor = {"ADDP_CI_PR_provider_monitor": "https://example.com/job"}
+        self.assertEqual(selected(None, "monitor", "monitor-postgres", **monitor), "run=false")
+        for gate in (None, "monitor-traces", "monitor-metrics", "monitor-redis-source"):
+            self.assertEqual(selected(None, "monitor", gate, **monitor), "run=true")
+        for module in ("asset", "quality", "transfer", "model", "standard", "orchestrator"):
+            evidence = {"ADDP_CI_PR_provider_" + module: "https://example.com/job"}
+            self.assertEqual(selected(None, module), "run=true")
+            self.assertEqual(selected(None, module, **evidence), "run=false")
+            self.assertEqual(selected(None, module, ADDP_CI_EVENT="schedule", **evidence), "run=true")
+            self.assertEqual(selected(None, module, ADDP_CI_FORCE="true", **evidence), "run=true")
         for case in (None, "platform-manager"):
             self.assertEqual(selected(case), "run=true")
         for kind in ("pull_request", "workflow_dispatch", "schedule"):
