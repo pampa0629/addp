@@ -748,6 +748,7 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertTrue(MODULE.select_module(self.repository, "sample", mixed)[0])
         self.assertFalse(MODULE.select_module(self.repository, "other", mixed)[0])
         for edit in (updated.replace("return registrations", "return []", 1),
+                     updated.replace("return registrations", "return added_frontend_image", 1),
                      updated.replace("if args.image_control_scope:", "if not args.image_control_scope:"),
                      updated.replace("return registrations", "return GO_STEPS", 1),
                      updated.replace(marker, "    os = None\n" + marker, 1),
@@ -755,6 +756,11 @@ class SelectModuleGateTest(unittest.TestCase):
                      updated + "\nshared = True\n", updated + "\ninvalid !"):
             event = self.commit(image, edit) | {"ADDP_CI_RELEASE_SELECTION": "true"}
             self.assertTrue(MODULE.select_module(self.repository, "other", event)[0])
+
+        plan = original.replace("if len(candidates) != 1:", "if not candidates:", 1)
+        self.assertNotEqual(plan, original)
+        event = self.commit(image, plan) | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertFalse(MODULE.select_module(self.repository, "other", event)[0])
 
     def test_release_reads_each_fixed_selector_revision_once(self):
         path = MODULE.MODULE_SELECTOR
@@ -1342,6 +1348,69 @@ class SelectModuleGateTest(unittest.TestCase):
         output.write_text("")
         changed.select_runtime_jobs(self.repository, event | {"GITHUB_OUTPUT": str(output)})
         self.assertIn("math_workflow=true", output.read_text())
+
+    def test_frontend_registration_and_monitor_dispatch_keep_direct_consumers(self):
+        # A frontend entry in the aggregate does not change the Go or engine commands.
+        target = "test-sample-frontend"
+        marker = ".PHONY: test-other-frontend\n"
+        before = ("test-module: check-node-runtime\n\t@true\n\n" + marker +
+                  "test-other-frontend: check-node-runtime\n\t@true\n\n"
+                  "test: check-node-runtime test-go \\\n\ttest-other-frontend ## all\n")
+        block = (f".PHONY: {target}\n{target}: check-node-runtime ## frontend\n"
+                 "\t@cd sample/frontend && npm test\n\t@cd sample/frontend && npm run test:e2e\n"
+                 "\t@cd sample/frontend && npm run build\n\n")
+        after = before.replace(marker, block + marker).replace(" ## all", f" {target} ## all")
+        owners = {"system", "develop", "transfer"}
+        for owner in owners:
+            self.write(f"{owner}/backend/go.mod", f"module example.com/{owner}\n")
+        self.write("sample/frontend/package.json", "{}\n")
+        source = SCRIPT.read_text()
+        old = source[:source.index("def monitor_service_only(")] + source[source.index("def prepare_release_inputs("):]
+        old = old.replace("and monitor_service_only(repository, gate, snapshot)", "and False")
+        self.write(MODULE.MODULE_SELECTOR, old.replace("superseded before matrix expansion", "prior run"))
+        self.base = self.commit("Makefile", before)["ADDP_CI_HEAD"]
+        self.write(MODULE.MODULE_SELECTOR, source)
+        event = self.commit("Makefile", after)
+        gate = MODULE.load_changed_gate(self.repository)
+
+        def selected(selector, env):
+            output = self.repository / ".git" / "selected"
+            output.write_text("")
+            selector(self.repository, env | {"GITHUB_OUTPUT": str(output)})
+            return {s.split("=")[0] for s in output.read_text().splitlines() if s.endswith("=true")}
+
+        self.assertTrue(MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+        self.assertFalse(selected(gate.select_runtime_jobs, event))
+        self.assertFalse(selected(MODULE.select_owner_go_runners, event))
+        self.write("scripts/dev/ports.sh")
+        self.write("engines/model3d-workflow/docker/converter/Dockerfile")
+        mixed = self.commit("system/backend/migration.go")
+        for kind in ("pull_request", "push", "schedule"):
+            env = mixed | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertEqual({"system"}, selected(MODULE.select_owner_go_runners, env))
+            self.assertEqual({"model3d_workflow", "pointcloud_workflow"}, selected(gate.select_runtime_jobs, env))
+        for unsafe in (after + "SHELL := /bin/false\n", after.replace("npm test", "npm start"),
+                       after.replace("test-go ", "test-platform "), after.replace("sample/frontend", "other/frontend")):
+            env = self.commit("Makefile", unsafe)
+            self.assertEqual(RUNTIME_JOBS, selected(gate.select_runtime_jobs, env))
+            self.assertEqual(owners, selected(MODULE.select_owner_go_runners, env))
+        for caller in ("test-module:test\n", "test-module:\n\t@$(MAKE) -s test\n"):
+            base = self.commit("Makefile", before + caller)["ADDP_CI_HEAD"]
+            head = self.commit("Makefile", after + caller)["ADDP_CI_HEAD"]
+            self.assertFalse(gate.scoped_make_changes(self.repository, base, head))
+
+    def test_go_dispatch_keeps_shared_bindings_and_entry_changes(self):
+        source = SCRIPT.read_text()
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
+        for old, new in (("if args.owner_go_runners:", "if args.owner_go_runners and repository:"),
+                         ("if args.mysql_cases:", "if monitor_service_only and args.mysql_cases:"),
+                         ("if args.release_paths:", "os = None\n        if args.release_paths:"),
+                         ("if args.release_paths:", "yield\n        if args.release_paths:")):
+            event = self.commit(MODULE.MODULE_SELECTOR, source.replace(old, new))
+            self.assertFalse(MODULE.scoped_selector_unchanged(
+                self.repository, self.base, event["ADDP_CI_HEAD"], MODULE.MODULE_SELECTOR,
+                consumer="without-pr-evidence"))
 
     def test_owner_go_runners_use_go_inputs_and_consumed_fixtures(self) -> None:
         owners = ("system", "develop", "transfer")

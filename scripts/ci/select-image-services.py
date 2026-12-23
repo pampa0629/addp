@@ -516,6 +516,41 @@ def makefile_changes_outside_image_build(repository: Path, base: str, head: str)
     )
 
 
+def added_frontend_image(repository: Path, base: str, head: str, paths: set[str]) -> bool:
+    """The new Dockerfile already selects its image. Prove no other build input changed in the script."""
+    script = "scripts/build/build-images.sh"
+    candidates = [path for path in paths if re.fullmatch(r"[a-z][a-z0-9-]*/frontend/Dockerfile", path)]
+    if len(candidates) != 1:
+        return False
+    dockerfile = candidates[0]
+    module = dockerfile.split("/")[0]
+    name, directory = f"{module}-frontend", f"{module}/frontend"
+    bases = subprocess.check_output(
+        ["git", "merge-base", "--all", base, head], cwd=repository, text=True,
+    ).splitlines()
+    if len(bases) != 1:
+        return False
+    delta = subprocess.check_output(
+        ["git", "diff", "--raw", "--no-renames", "-z", bases[0], head, "--", script, dockerfile],
+        cwd=repository, text=True,
+    ).split("\0")
+    if len(delta) != 5:
+        return False
+    modes = {path: row.split()[:2] for row, path in zip(delta[::2], delta[1::2])}
+    if modes != {script: [":100755", "100755"], dockerfile: [":000000", "100644"]}:
+        return False
+    before, after = (subprocess.check_output(["git", "show", f"{rev}:{script}"], cwd=repository)
+                     for rev in (bases[0], head))
+    line = f'        "{name}:{directory}"\n'.encode()
+    arrays = re.findall(rb'(?m)^    local services=\(\n((?:        "[a-z0-9-]+:[a-z0-9/-]+"\n)+)    \)$', after)
+    # Historical plans can be evaluated with a newer checkout. Require
+    # the same unique registration in the actual plan as in the delta.
+    return (len(arrays) == 1 and line in arrays[0] and after.count(line) == 1
+            and name.encode() not in before and directory.encode() not in before
+            and after.replace(line, b"", 1) == before
+            and [d for n, d in registered_services(repository) if n == name] == [directory])
+
+
 def changed_image_paths(repository: Path, base: str, head: str) -> set[str]:
     result = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...{head}", "--"],
@@ -533,6 +568,8 @@ def changed_image_paths(repository: Path, base: str, head: str) -> set[str]:
             paths.remove(PLATFORM_WORKFLOW)
     if "Makefile" in paths and makefile_changes_outside_image_build(repository, base, head):
         paths.remove("Makefile")
+    if "scripts/build/build-images.sh" in paths and added_frontend_image(repository, base, head, paths):
+        paths.remove("scripts/build/build-images.sh")
     return paths
 
 
