@@ -29,14 +29,16 @@ func (e *TableTransferExecutor) observeFieldLineage(ctx context.Context, plan Ta
 	} else if plan.Source.Kind != TableEndpointNative || strings.TrimSpace(plan.Source.Query) != "" || e.SourceCatalogFacts == nil {
 		return nil
 	}
-	target, err := e.TargetCatalogFacts.DescribeEngineCatalogFacts(ctx, plan.Target.ConnInfo, plan.Target.Path, plugin.EngineCatalogFactsOptions{})
+	targetCtx := plugin.WithPoolEngineVersion(ctx, plan.Target.Path.EngineID, plan.Target.EngineVersion)
+	target, err := e.TargetCatalogFacts.DescribeEngineCatalogFacts(targetCtx, plan.Target.ConnInfo, plan.Target.Path, plugin.EngineCatalogFactsOptions{})
 	if err != nil || target == nil || target.Table == nil {
 		return nil
 	}
 	if isQuery {
 		return buildQueryTableFieldLineage(query.lineage, plan.Source.QueryInputs, target.Table.Fields, read, written, plan.Transforms, derived)
 	}
-	source, err := e.SourceCatalogFacts.DescribeEngineCatalogFacts(ctx, plan.Source.ConnInfo, plan.Source.Path, plugin.EngineCatalogFactsOptions{})
+	sourceCtx := plugin.WithPoolEngineVersion(ctx, plan.Source.Path.EngineID, plan.Source.EngineVersion)
+	source, err := e.SourceCatalogFacts.DescribeEngineCatalogFacts(sourceCtx, plan.Source.ConnInfo, plan.Source.Path, plugin.EngineCatalogFactsOptions{})
 	if err != nil || source == nil || source.Table == nil {
 		return nil
 	}

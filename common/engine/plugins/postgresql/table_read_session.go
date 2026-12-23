@@ -44,12 +44,16 @@ type postgresTableSessionConnection interface {
 	Close() error
 }
 
-func (p *PostgreSQLPlugin) borrowReadConnection(ctx context.Context, info plugin.ConnectionInfo, engineID uint, version int64) (*plugin.SQLReadConnection, error) {
+func (p *PostgreSQLPlugin) registeredDB(info plugin.ConnectionInfo, engineID uint, version int64) (*sql.DB, error) {
 	pool, err := plugin.GetOrCreatePoolFromFactory(&plugin.Engine{ID: engineID, EngineType: p.Type(), Version: version, ConnectionInfo: info}, nil)
 	if err != nil {
 		return nil, err
 	}
-	db, err := pool.DB()
+	return pool.DB()
+}
+
+func (p *PostgreSQLPlugin) borrowReadConnection(ctx context.Context, info plugin.ConnectionInfo, engineID uint, version int64) (*plugin.SQLReadConnection, error) {
+	db, err := p.registeredDB(info, engineID, version)
 	if err != nil {
 		return nil, err
 	}
