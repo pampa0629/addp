@@ -238,8 +238,8 @@ class Knowledge:
             vector = model.vectors[0]
             await self._require(access, doc, generation, digest, "active")
         ids = await self.index.search(doc, generation, query, vector)
-        # Search only contributes ranked IDs. Source text and positions come from the active generation.
-        parts = await self._parts(access, doc, row)
+        # No candidates need plaintext. Keep the final source and generation check even on a miss.
+        parts = await self._parts(access, doc, row) if ids else ()
         allowed = {f"{generation.hex}_{i}": i for i in range(len(parts))}
         hits = []
         for candidate in ids:

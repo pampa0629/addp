@@ -1,6 +1,6 @@
 # Knowledge 知识库接入
 
-[Knowledge 独立后端](../../knowledge/README.md)已实现建库、列出本人创建或已加入的库，以及单份 PDF 的同步关联、刷新、检索、回看与解绑。已完成 [WeKnora 固定版本与只读解析](../../knowledge/weknora/README.md)及[双用户 PDF 隔离验证](../../knowledge/pilot/README.md)。[工作区](../../knowledge/README.md#工作区)已接入 Console，浏览器使用隔离接口验证。尚未通过 Gateway 与真实后端联调或部署到共享平台。
+[Knowledge 独立后端](../../knowledge/README.md)已实现建库、列出本人创建或已加入的库，以及单份 PDF 的同步关联、刷新、检索、回看与解绑。已完成 [WeKnora 固定版本与只读解析](../../knowledge/weknora/README.md)及[双用户 PDF 隔离验证](../../knowledge/pilot/README.md)。[工作区](../../knowledge/README.md#工作区)已在[隔离浏览器联调](#隔离浏览器联调)中通过 Gateway 访问 Knowledge 后端。尚未部署到共享平台。
 
 ## 模块和数据归属
 
@@ -22,6 +22,16 @@
 1. **原件与权限。** 建索引及使用规则见[数据项与组成授权](../spec/authorization/数据项与组成授权.md)。[本机跨服务验证](#本机跨服务验证)已覆盖单份 PDF 的来源授权与撤权。下一步需确定普通维护者如何选择同租户成员，验证真实扫描和 Security 同步，并评估反复读取原件的成本。未经授权不使用业务文件或共享服务。
 2. **索引与模型。** 复用 [Inference](../spec/addp%20AI推理接口规范.md) 做向量化。WeKnora 在该基线没有原生 Meilisearch 驱动。Knowledge 已用独立 Meilisearch 验证按版本写入、混合检索和删除。还要验证实际部署、模型切换和重建。多文档检索另按[集合检索鉴权与续查](../spec/authorization/集合检索鉴权与续查.md)验证授权候选、续查、排序和计数，空授权集合不能扩大查询范围。
 3. **部署与恢复。** 优先在同一 Infra PostgreSQL 实例使用独立逻辑库、独立角色。保留 pgvector 路线，暂不引入 ParadeDB。待有时空检索样本后再比较 PostgreSQL 与 Meilisearch。上线前补齐来源全局失效清理、失联写入回收、未知任务状态处理和恢复验证，核实升级、索引重建、内部服务隔离与凭据边界。下表的上游数据库实验不属于首版安装步骤。
+
+## 隔离浏览器联调
+
+2026-12-23 以 ADDP `22894b8e28310aef2b0c51a7a84816d6678816d0` 为基线。Playwright Chromium 访问 Console 和 Knowledge 的构建产物。临时 Go 测试进程以 `go test -overlay` 装配 System、Gateway 等处理函数。System 运行 IAM 迁移，发布身份登记声明，Knowledge 用独立运行身份注册。Gateway 在注册前返回 503，发现实例后拒绝匿名请求，正常关闭后撤下路由并恢复 503。两轮均使用临时账号与独占 PostgreSQL，不启用 Inference。
+
+- **库管理。** 无 Manager，仅授予建库和使用权限。同一账号通过密码、MFA 和租户选择进入 Console，创建三个库，刷新后和独立入口均可读回。数据库中三条记录属于同一租户和成员，无文档版本。该账号登录第二个租户，列表为空，直接检索首个租户的文档返回 403。
+- **文档。** 另用有维护权和来源读权的普通账号，在 Console 经 Meta 目录选取 RustFS 的合成 PDF。使用 [WeKnora v0.9.1 修订 3](../../knowledge/weknora/README.md)、DocReader 和纯关键词 Meilisearch。关联 201，Monday 无命中，Friday 命中第 1 页。回看响应与 588 字节原件逐字节一致，页面定位到第 1 页。刷新 200，旧引用 403。System 撤销原件读权后再回看，新引用也返回 403，页面清空片段和预览。维护者解绑 204，版本表和检索结果均为空，RustFS 仍只有一份原件且内容不变。
+- **范围。** 真实 Knowledge 请求经 Gateway 发现和转发。静态文件与 Meta HTTP 入口由测试进程转发，Meta 预置单对象数据项，Manager 预置空保护投影并负责取件。未验证真实扫描、Security 下发、无 Manager 读取、浏览器 PDF 像素渲染、整套开发启动或 Hosted。临时进程、测试数据已回收。
+
+基线的文档流程经 Manager 完整读取原件 28 次。Meilisearch 不返回候选编号时，[检索](../../knowledge/backend/flow.py)仍会加载全部分块并在加载前读取原件核对摘要。本次在无候选时跳过分块读取，保留查询前和交付前的来源与生效版本核验。[后端回归](../../knowledge/backend/tests/test_backend.py)覆盖无候选和检索中撤权。同一流程复测共 27 次，关联和刷新各 8 次，两次命中各 3 次，回看 3 次，无命中由 3 次减为 2 次。以下保留优化前的独立实测记录。
 
 ## 无模型接口验证
 
