@@ -5515,11 +5515,22 @@ test-comment:
 
     def test_platform_owns_the_expensive_shared_checks_once(self):
         root = SCRIPT.parents[2]
-        platform, execution = (
-            subprocess.run(["make", "--no-print-directory", "-n", target],
-                           cwd=root, check=True, capture_output=True, text=True, timeout=60).stdout
-            for target in ("test-platform-checks", "test-execution-online-ci-runner")
-        )
+
+        def plan(target, *options):
+            return subprocess.run(["make", "--no-print-directory", "-n", target, *options],
+                                  cwd=root, check=True, capture_output=True, text=True, timeout=60).stdout
+
+        # The enclosing job may have selected a subset. Probe the default
+        # recipe and the scoped recipe separately, without changing the job.
+        platform = plan("test-platform-checks", "PLATFORM_ONLINE_TARGETS=")
+        execution = plan("test-execution-online-ci-runner")
+        scoped = plan("test-platform-checks",
+                      "PLATFORM_ONLINE_TARGETS=test-online-registration-unit test-online-dispatcher-unit")
+        self.assertEqual(scoped.count("unittest scripts/test/online-gate_test.py"), 1)
+        self.assertEqual(scoped.count("unittest scripts/ci/check-online-ci-registration_test.py"), 1)
+        for command in ("redis-core-http-online_test.py", "develop-notebook-storage-online_test.py",
+                        "TestNotebookCatalogCapabilityProbeRequiresBoundedRequest", "-run WorkflowRuntimeHealth"):
+            self.assertNotIn(command, scoped)
         for command in (
             "unittest scripts/test/redis-core-http-online_test.py",
             "unittest scripts/test/develop-notebook-storage-online_test.py",
