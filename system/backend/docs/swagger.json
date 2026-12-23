@@ -24069,7 +24069,30 @@
                 "port": {
                     "type": "integer"
                 },
+                "replica": {
+                    "$ref": "#/definitions/client.TrinoDorisReplica"
+                },
                 "user": {
+                    "type": "string"
+                }
+            }
+        },
+        "client.TrinoDorisReplica": {
+            "type": "object",
+            "properties": {
+                "engine_id": {
+                    "type": "string"
+                },
+                "host": {
+                    "type": "string"
+                },
+                "port": {
+                    "type": "integer"
+                },
+                "user": {
+                    "type": "string"
+                },
+                "version": {
                     "type": "string"
                 }
             }

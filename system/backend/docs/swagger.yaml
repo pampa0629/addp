@@ -1671,7 +1671,22 @@ definitions:
         type: string
       port:
         type: integer
+      replica:
+        $ref: '#/definitions/client.TrinoDorisReplica'
       user:
+        type: string
+    type: object
+  client.TrinoDorisReplica:
+    properties:
+      engine_id:
+        type: string
+      host:
+        type: string
+      port:
+        type: integer
+      user:
+        type: string
+      version:
         type: string
     type: object
   configuration.ManagementDeclaration:

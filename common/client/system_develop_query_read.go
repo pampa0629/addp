@@ -14,14 +14,25 @@ import (
 	"github.com/google/uuid"
 )
 
+// TrinoDorisReplica identifies the sealed read endpoint. It shares the source
+// database name but never contributes a grant path or an execution scope.
+type TrinoDorisReplica struct {
+	EngineID string `json:"engine_id"`
+	Version  string `json:"version"`
+	Host     string `json:"host"`
+	Port     uint16 `json:"port"`
+	User     string `json:"user"`
+}
+
 // TrinoCatalogSource contains only the routing facts from the verified deployment.
 type TrinoCatalogSource struct {
-	Catalog    string `json:"catalog"`
-	EngineType string `json:"engine_type"`
-	Host       string `json:"host"`
-	Port       uint16 `json:"port"`
-	Database   string `json:"database"`
-	User       string `json:"user"`
+	Replica    *TrinoDorisReplica `json:"replica,omitempty"`
+	Catalog    string             `json:"catalog"`
+	EngineType string             `json:"engine_type"`
+	Host       string             `json:"host"`
+	Port       uint16             `json:"port"`
+	Database   string             `json:"database"`
+	User       string             `json:"user"`
 }
 
 // DevelopQueryReadRequest carries Provider facts, never a caller-selected
@@ -132,8 +143,23 @@ func (r DevelopQueryReadRequest) Validate() error {
 			return invalid
 		}
 		catalogs := make(map[string]bool, len(r.TrinoSources))
+		replicas := make(map[string]bool)
 		for id, source := range r.TrinoSources {
-			if !referenced[id] || r.SourceVersions[id] == "" || (source.EngineType != "postgresql" && source.EngineType != "mysql" && source.EngineType != "clickhouse" && source.EngineType != "starrocks") ||
+			replica := source.Replica
+			if (source.EngineType == "doris") != (replica != nil) {
+				return invalid
+			}
+			if replica != nil {
+				if !positiveID(replica.EngineID) || !positiveID(replica.Version) ||
+					replica.EngineID == r.EngineID || referenced[replica.EngineID] || replicas[replica.EngineID] ||
+					replica.Host == "" || replica.Port == 0 || replica.User == "" ||
+					(strings.EqualFold(replica.Host, source.Host) && replica.Port == source.Port) ||
+					strings.EqualFold(replica.User, "root") || strings.EqualFold(replica.User, "admin") {
+					return invalid
+				}
+				replicas[replica.EngineID] = true
+			}
+			if !referenced[id] || r.SourceVersions[id] == "" || (source.EngineType != "postgresql" && source.EngineType != "mysql" && source.EngineType != "clickhouse" && source.EngineType != "starrocks" && source.EngineType != "doris") ||
 				source.Catalog == "" || catalogs[source.Catalog] || source.Host == "" || source.Database == "" || source.User == "" || source.Port == 0 {
 				return invalid
 			}
