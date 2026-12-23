@@ -1,6 +1,6 @@
 # Knowledge 知识库接入
 
-[Knowledge 独立后端](../../knowledge/README.md)已实现建库、列出本人创建或已加入的库，以及单份 PDF 的同步关联、刷新、检索、回看与解绑。已完成 [WeKnora 固定版本与只读解析](../../knowledge/weknora/README.md)及[双用户 PDF 隔离验证](../../knowledge/pilot/README.md)。尚未部署到共享平台，未接入网关或用户界面。
+[Knowledge 独立后端](../../knowledge/README.md)已实现建库、列出本人创建或已加入的库，以及单份 PDF 的同步关联、刷新、检索、回看与解绑。已完成 [WeKnora 固定版本与只读解析](../../knowledge/weknora/README.md)及[双用户 PDF 隔离验证](../../knowledge/pilot/README.md)。[工作区](../../knowledge/README.md#工作区)已接入 Console，浏览器使用隔离接口验证。尚未通过 Gateway 与真实后端联调或部署到共享平台。
 
 ## 模块和数据归属
 

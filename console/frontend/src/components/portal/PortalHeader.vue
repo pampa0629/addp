@@ -131,7 +131,7 @@ const MODULE_ICONS = {
   transfer: Upload, meta: Box, manager: DataAnalysis, standard: Reading,
   modeling: Grid, quality: CircleCheck, develop: Edit, service: Link,
   orchestrator: Operation, monitor: DataAnalysis, asset: Folder,
-  agent: ChatDotRound, graph: Share, system: Setting,
+  agent: ChatDotRound, knowledge: Reading, graph: Share, system: Setting,
 }
 
 function moduleIcon(module) {

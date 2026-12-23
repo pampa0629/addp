@@ -1224,6 +1224,7 @@ main() {
         "standard-frontend:standard/frontend"
         "catalog-frontend:catalog/frontend"
         "workbench-frontend:workbench/frontend"
+        "knowledge-frontend:knowledge/frontend"
         "ontology-frontend:ontology/frontend"
         "agent-frontend:agent/frontend"
         "model-frontend:model/frontend"

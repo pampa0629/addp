@@ -1151,6 +1151,13 @@ services:
       - quality-backend
     restart: unless-stopped
 
+  knowledge-frontend:
+    image: ${REGISTRY:-localhost:5001}/addp-knowledge-frontend:${IMAGE_TAG:-latest}
+    container_name: knowledge-frontend
+    networks:
+      - addp-network
+    restart: unless-stopped
+
   ontology-frontend:
     image: ${REGISTRY:-localhost:5001}/addp-ontology-frontend:${IMAGE_TAG:-latest}
     container_name: ontology-frontend
@@ -1629,6 +1636,7 @@ services:
       - graph-frontend
       - inference-frontend
       - workbench-frontend
+      - knowledge-frontend
       - ontology-frontend
     restart: unless-stopped
     healthcheck:

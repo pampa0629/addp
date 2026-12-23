@@ -1,8 +1,19 @@
-# Knowledge 知识库后端
+# Knowledge 知识库
 
 首版处理已由 Meta 扫描的 RustFS 单对象文本 PDF。一个请求处理一个库中的一份文档。原件留在 Business，Knowledge 保存关联、生效版本和分块，Meilisearch 保存派生文本，启用 Inference 后还可保存向量。**分块可能覆盖全文**，数据库、搜索索引、备份和模型输入都需要按来源敏感度管理。
 
-本目录提供独立 FastAPI 应用、[OpenAPI](backend/openapi.json)、[WeKnora 版本与定制记录](weknora/README.md)和[隔离验证](pilot/README.md)。尚未接入 Gateway、Console、镜像或整套启动脚本。支持按关键词检索单份文档，不需要模型。没有文档目录接口、自动刷新、全库搜索、问答、OCR 或直接上传入口。
+本目录提供独立 FastAPI 应用、[OpenAPI](backend/openapi.json)、[WeKnora 版本与定制记录](weknora/README.md)和[隔离验证](pilot/README.md)。[前端](frontend/)已登记到 Console、开发启动及 Compose 静态镜像。后端尚未接入 Gateway 和整套启动脚本。支持按关键词检索单份文档，不需要模型。没有文档目录接口、自动刷新、全库搜索、问答、OCR 或直接上传入口。
+
+## 工作区
+
+Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge/libraries`。开发入口 `-knowledge` 准备公共依赖并启动前端，首选端口 5193，以本次端口分配为准。界面通过同源 `/api/v1` 请求，未部署后端时会提示不可用，不切换到演示数据。
+
+完整 Compose 发布包含 `knowledge-frontend`。按模块发布时，在 `system-meta-gateway` 范围的 `ADDP_DEPLOYMENT_MODULES` 中选择 `knowledge` 只增加这个静态前端，不启动 Knowledge 后端或初始化其数据库。
+
+- 租户内具有使用或创建权限的账号可进入。仅有创建权限时不请求库列表。有使用权限时可分页查看本人创建或已经加入的库。
+- 选库后，使用 Meta 目录选择 RustFS 上已扫描的单对象 PDF。知道文档已有索引时可直接检索，命中后按页回看。具备维护权限时显示维护操作，后端还会检查本人是否为该库维护者。
+- 关联成功或检索命中后才能获得版本编号，进而刷新或解除关联。切库、刷新列表、重新选择文档会清除页面暂存的版本、片段及引用。未命中且无当前版本时，暂不能从界面维护旧索引。
+- 运行 `make test-knowledge-frontend` 验证页面、权限和构建。浏览器测试使用隔离端口和模拟接口，不读取业务存储，也不验证真实 PDF 的渲染。
 
 ## 调用
 

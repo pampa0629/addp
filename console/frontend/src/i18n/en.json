@@ -446,6 +446,10 @@
         "label": "AI Agent",
         "desc": "Natural language interaction, data management, intelligent analysis"
       },
+      "knowledge": {
+        "label": "Knowledge",
+        "desc": "Manage libraries, search documents and open citations"
+      },
       "graph": {
         "label": "Knowledge Graph",
         "desc": "Ontology modeling, graph construction, graph exploration"

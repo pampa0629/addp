@@ -30,6 +30,28 @@ const menus = {
 }
 
 describe('Console navigation access filtering', () => {
+  it('uses one tenant-only rule for Knowledge navigation, search and the independent module', async () => {
+    vi.stubGlobal('window', { location: { origin: 'https://console.example' } })
+    try {
+      const { SIDEBAR_MENUS, buildModuleUrl } = await import('../src/config/portalConfig.js')
+      const { SEARCH_INDEX } = await import('../src/config/searchIndex.js')
+      const entry = SEARCH_INDEX.find(item => item.module === 'knowledge')
+      expect(entry.route).toBe('/knowledge/libraries')
+      expect(buildModuleUrl('knowledge', 'libraries')).toBe('https://console.example/module-ui/knowledge/libraries')
+      for (const [context, permissions, visible] of [
+        ['tenant', ['knowledge.library.read'], true],
+        ['tenant', ['knowledge.library.create'], true],
+        ['tenant', ['knowledge.library.update'], false],
+        ['tenant', ['meta.catalog.read'], false],
+        ['platform', ['knowledge.library.read'], false]
+      ]) {
+        const menu = filterSidebarMenus(SIDEBAR_MENUS, context, permissions).knowledge
+        expect(firstAccessibleModuleRoute(menu)).toBe(visible ? entry.route : '')
+        expect(matchesNavigationAccess(entry, context, permissions)).toBe(visible)
+      }
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('shows format plugins in both management contexts with the matching permission', async () => {
     vi.stubGlobal('window', { location: { protocol: 'http:', hostname: 'localhost', origin: 'http://localhost' } })
     try {
