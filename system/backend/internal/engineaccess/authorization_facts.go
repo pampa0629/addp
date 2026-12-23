@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/client"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
@@ -43,13 +44,17 @@ func (s *Service) readAuthorizationFacts(ctx context.Context, tenant uint, finge
 			unique = append(unique, fp)
 		}
 	}
+	// MetaClient validates the exact ordered batch before returning it. Only
+	// that concrete reader is trusted here: wrappers may change the result.
+	reader := s.authorizationFacts
+	_, validatedByClient := reader.(*client.MetaClient)
 	for chunk := range slices.Chunk(unique, authorizationfacts.MaxAuthorizationFactsQueryItems) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		query := authorizationfacts.AuthorizationFactsQuery{Fingerprints: chunk}
-		batch, err := s.authorizationFacts.ReadAuthorizationFacts(ctx, tenant, chunk)
-		if err != nil || batch.Validate(query) != nil {
+		batch, err := reader.ReadAuthorizationFacts(ctx, tenant, chunk)
+		if err != nil || batch == nil || (!validatedByClient && batch.Validate(query) != nil) {
 			return nil, ErrAuthorizationFactsUnavailable
 		}
 		for _, entry := range batch.Data {

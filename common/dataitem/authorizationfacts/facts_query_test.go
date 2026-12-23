@@ -53,3 +53,37 @@ func TestAuthorizationFactsBatchBindsEveryRequestedIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthorizationFactsEnvelopeStrictFields(t *testing.T) {
+	f := authorizationTestFacts(t)
+	fact, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp := fmt.Sprintf("%q", f.ItemFingerprint)
+	row := `{"facts":` + string(fact) + `,"item_fingerprint":` + fp + `}`
+	valid := `{"data":[` + row + `]}`
+	var batch AuthorizationFactsBatch
+	if err := json.Unmarshal([]byte(valid), &batch); err != nil || batch.Validate(AuthorizationFactsQuery{Fingerprints: []string{f.ItemFingerprint}}) != nil {
+		t.Fatal("valid reversed fields rejected", err)
+	}
+	for name, body := range map[string]string{
+		"case alias":            strings.Replace(valid, `"data"`, `"Data"`, 1),
+		"escaped duplicate":     strings.Replace(valid, `"facts":`, `"fa\u0063ts":null,"facts":`, 1),
+		"unknown batch field":   strings.Replace(valid, `"data":`, `"extra":null,"data":`, 1),
+		"missing explicit null": `{"data":[{"item_fingerprint":` + fp + `}]}`,
+		"missing identity":      `{"data":[{"facts":null}]}`,
+		"duplicate nested key":  strings.Replace(valid, `"layout":`, `"layout":"single","layout":`, 1),
+		"unknown nested key":    strings.Replace(valid, `"layout":`, `"unknown":null,"layout":`, 1),
+		"oversize row":          `{"data":[{"item_fingerprint":` + fp + `,"facts":` + strings.Repeat(" ", MaxAuthorizationFactsBytes+256) + `null}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if json.Unmarshal([]byte(body), &batch) == nil {
+				t.Fatal("malformed batch accepted")
+			}
+			if len(batch.Data) != 1 || batch.Data[0].Facts == nil || batch.Data[0].ItemFingerprint != f.ItemFingerprint {
+				t.Fatal("failed decode changed previous batch")
+			}
+		})
+	}
+}
