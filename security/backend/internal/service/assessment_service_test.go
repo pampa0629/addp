@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -410,6 +411,31 @@ func runPhoneDiscovery(t *testing.T, db *gorm.DB, created *models.ProtectionEnro
 		t.Fatal(err)
 	}
 	return findings.Data, nil
+}
+
+func TestIcebergDecimalRediscoveryRequiresReview(t *testing.T) {
+	f := datatype.IcebergReadField{TableUUID: "03c792ad-0641-4f86-9591-96412c90a35e", FieldID: 7, Name: "amount", Type: datatype.FieldTypeDecimal, Decimal: datatype.IcebergDecimal{Precision: 19, Scale: 2}}
+	component := dataprotection.Component{Key: "amount", ValueType: "decimal", Path: []dataprotection.PathSegment{{Name: "amount", Container: "scalar"}}}
+	fingerprint, err := dataprotection.ComponentSchemaFingerprint([]datatype.FieldInfo{f.SourceInfo()}, component)
+	if err != nil {
+		t.Fatal(err)
+	}
+	component.SchemaFingerprint = fingerprint
+	raw, err := json.Marshal(dataprotection.Projection{Rules: []dataprotection.Rule{{Action: managerPreviewAction, Component: component}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := models.ProtectionProjectionRecord{ProjectionPayload: string(raw)}
+	check := func() error { return checkIcebergRediscovery(previous, nil, []datatype.FieldInfo{f.SourceInfo()}) }
+	if err := check(); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []datatype.IcebergDecimal{{Precision: 20, Scale: 2}, {Precision: 19, Scale: 3}, {}} {
+		f.Decimal = d
+		if !errors.Is(check(), errIcebergPreviousFindingReview) {
+			t.Fatal("previous finding accepted", d)
+		}
+	}
 }
 
 func assertIcebergRediscoveryRequiresReview(t *testing.T, db *gorm.DB) {

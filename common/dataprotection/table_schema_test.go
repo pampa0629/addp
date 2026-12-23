@@ -128,3 +128,26 @@ func TestIcebergProtectionIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestIcebergDecimalProtectionIdentity(t *testing.T) {
+	f := datatype.IcebergReadField{TableUUID: "4dba380d-9013-42c9-b3ff-3efa16589c96", FieldID: 7, Name: "amount", Type: datatype.FieldTypeDecimal}
+	component := Component{Key: "amount", ValueType: "decimal", Path: []PathSegment{{Name: "amount", Container: "scalar"}}}
+	seen := map[string]bool{}
+	for _, d := range []datatype.IcebergDecimal{{Precision: 19}, {Precision: 20}, {Precision: 19, Scale: 1}} {
+		f.Decimal = d
+		fields := []datatype.FieldInfo{f.SourceInfo()}
+		snapshot, err := TableSchemaSnapshotHash(fields)
+		if err != nil || seen[snapshot] {
+			t.Fatal("snapshot did not bind precision", err)
+		}
+		fingerprint, err := ComponentSchemaFingerprint(fields, component)
+		if err != nil || seen[fingerprint] {
+			t.Fatal("field did not bind precision", err)
+		}
+		seen[snapshot], seen[fingerprint] = true, true
+		fields[0].Precision = 0
+		if _, err := TableSchemaSnapshotHash(fields); err == nil {
+			t.Fatal("accepted unverified legacy precision")
+		}
+	}
+}

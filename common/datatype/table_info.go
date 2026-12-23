@@ -41,12 +41,13 @@ type IcebergFieldIdentity struct {
 // IcebergReadField freezes one directly selected source column for one read.
 // Alias changes only the result label and never the authorization identity.
 type IcebergReadField struct {
-	TableUUID string    `json:"table_uuid"`
-	FieldID   int       `json:"field_id"`
-	Name      string    `json:"name"`
-	Type      FieldType `json:"type"`
-	Nullable  bool      `json:"nullable"`
-	Alias     string    `json:"alias,omitempty"`
+	TableUUID string         `json:"table_uuid"`
+	FieldID   int            `json:"field_id"`
+	Name      string         `json:"name"`
+	Type      FieldType      `json:"type"`
+	Nullable  bool           `json:"nullable"`
+	Alias     string         `json:"alias,omitempty"`
+	Decimal   IcebergDecimal `json:"decimal,omitzero"`
 }
 
 // FieldInfo describes a common field or property semantic model.

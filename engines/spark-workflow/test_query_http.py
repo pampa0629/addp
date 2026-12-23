@@ -284,6 +284,23 @@ class QueryHTTPTest(unittest.TestCase):
             with self.assertRaises(query_http.QueryRequestError):
                 query_http._iceberg_result(bad, lease, 1)
 
+    def test_iceberg_decimal_empty_page_requires_explicit_scale(self):
+        identity = dict(table_uuid='bound', field_id=8)
+        source = dict(identity, name='id', type='decimal', nullable=False, decimal=dict(precision=19, scale=0))
+        lease = dict(table_uuid='bound', version={'snapshot_id': '15'}, field_selection=[source])
+        field = dict(self.result['fields'][0], iceberg=identity, type='decimal', precision=19, scale=0,
+                     native_type='decimal(19,0)')
+        page = dict(query=dict(fields=[field], columns=['id'], rows=[]), has_more=False,
+                    table_uuid='bound', version=lease['version'])
+        self.assertEqual(query_http._iceberg_result(page, lease, 1), page)
+        for changed in (dict(precision=20), dict(scale=1), dict(scale=False), dict(scale=None)):
+            page['query']['fields'] = [dict(field, **changed)]
+            with self.assertRaises(query_http.QueryRequestError):
+                query_http._iceberg_result(page, lease, 1)
+        for bad in (None, {}, dict(precision=19), dict(precision=1, scale=2), dict(precision=19, scale=False)):
+            with self.assertRaises(ValueError):
+                query_http.lease_fields(dict(lease, field_selection=[dict(source, decimal=bad)]))
+
     def test_iceberg_checks_driver_output_against_the_lease_even_on_empty_pages(self):
         identity = {'table_uuid': 'bound', 'field_id': 8}
         field = dict(self.result['fields'][0], iceberg=identity)

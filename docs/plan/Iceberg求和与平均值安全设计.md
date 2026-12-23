@@ -1,6 +1,6 @@
 # Iceberg SUM 与 AVG 安全设计
 
-**已实现 int 和 bigint。** Decimal 输入仍关闭，下文涉及 Decimal 输入的内容仅为提案。两端以同一快照上的精确和与非空计数计算结果。以[委托与交付规范](../spec/Security投影同步与出口执行.md#102-develop-当次原值结果与脱敏历史)为准。
+**已实现 int 和 bigint。** Decimal 源列身份已绑定，Decimal 聚合仍限隔离实库原型。下文涉及 Decimal 聚合的产品行为为后续设计。两端以同一快照上的精确和与非空计数计算结果。以[委托与交付规范](../spec/Security投影同步与出口执行.md#102-develop-当次原值结果与脱敏历史)为准。
 
 ## 为什么要单独定义结果
 
@@ -31,7 +31,7 @@ Spark 3.5.0 的 [Sum](https://github.com/apache/spark/blob/v3.5.0/sql/catalyst/s
 | 输入 | SUM 输出 | AVG 输出 | 开放条件 |
 | --- | --- | --- | --- |
 | int、bigint | decimal(38,0) | decimal(38,18) | 两端同时通过精确整数累加和交付验证 |
-| decimal(p,s) | decimal(38,s) | decimal(38,18) | 待单独确认，1 ≤ p ≤ 19 且 0 ≤ s ≤ min(p,18)，所有参与方均能核验 p、s |
+| decimal(p,s) | decimal(38,s) | decimal(38,18) | 原型限 1 ≤ p ≤ 19 且 0 ≤ s ≤ min(p,18)，所有参与方均能核验 p、s |
 | 其余 | 拒绝整句 | 拒绝整句 | 不降精度，不转为 double |
 
 两个结果都可空，均为派生列，不带原生字段 ID。按[平台分析计划](../spec/providers/分析计划与编译.md)的舍入规则，AVG 保留 18 位小数，最近值，中点远离零。现有 [sum_decimal](../../common/query/plan/validate.go) 固定使用 decimal(38,18)，只能容纳 20 位整数。Iceberg SUM 建议保留源小数位以容纳大整数，不修改通用计划的语义。
@@ -48,10 +48,16 @@ Spark 3.5.0 的 [Sum](https://github.com/apache/spark/blob/v3.5.0/sql/catalyst/s
 
 ## 身份、委托与保护
 
-- **Meta 先提供事实。** [Iceberg REST 解析](../../common/engine/plugins/icebergrest/facts.go)保留 NativeType，但[冻结结构](../../common/datatype/iceberg_read.go)尚未绑定 p、s。[Iceberg 规范](https://iceberg.apache.org/spec/)允许最高 38 位。19 位是上述累加上界下的建议准入范围。Decimal 阶段须从同一 schema 解析精准的 p、s，纳入 Meta 有序摘要、Security 结构核验、System 签发和兑换、运行时物理 schema 及历史绑定。识别缺失与合法 s=0 必须可区分。涉及 Decimal 的旧绑定缺精度时不得猜测、自动补证或用新结构解释旧结果。精度扩大也要重新扫描和核实，原保护身份变化仍须管理员复核。
+- **Meta 先提供事实。** [Iceberg REST 解析](../../common/engine/plugins/icebergrest/facts.go)和[冻结结构](../../common/datatype/iceberg_read.go)按[出口规范](../spec/Security投影同步与出口执行.md#102-develop-当次原值结果与脱敏历史)绑定 p、s。字段身份允许 [Iceberg 规范](https://iceberg.apache.org/spec/)的 38 位上限。聚合另行限制为 19 位，以证明累加安全。
 - **角色不合并。** Develop 从原 SQL 冻结每个统计项、所有分组键和隐藏过滤字段，逐项匹配同一表 UUID、原生 ID、名称、类型、可空性与完整 source_fields。表重建、删后同名、交换、错列、摘要过期或事实不明均拒绝。复用同列不省略任何角色。首期新操作只准入不含 Decimal 的完整源结构，既有查询不受此项新增限制。
 - **System 只委托已授权操作。** 沿用当前 DataItem 的 read、租户、执行、引擎版本、指定受众、一次性短引用及固定 metadata 和快照。扩展 [Common 有序统计契约](../../common/client/iceberg_aggregate.go)，绑定操作、参数身份、别名和数值规则版本，输出类型从参数推导。新增精确计算能力核验，禁止仅凭 supports_aggregation 兑换。旧运行时、旧用途引用或缺失能力不得承接新操作。运行时按真实编译顺序回报 applied_keys、applied_groups、applied_measures 与规则版本，不回显值。保留已有 COUNT、MIN、MAX 的交付边界。
 - **Security 仍按整表判定。** 差分查询和单成员组可还原原值。Develop 只在已证实整表未纳管时读取，任一列受保护即拒绝整句，含隐藏过滤列和未引用列。个人原值例外不能放行。执行前已拒绝时新增租约为零。交付前、恢复和历史回读重新核验当前 Grant、表身份和保护事实。失权或纳管后只保留成功审计，历史详情省略结果，当次结果接口返回 403。不得把数值错误作为探测受保护数据的通道。
+
+## Decimal 第二阶段的交付条件
+
+1. 显式区分整数与 Decimal 运算能力。计划包含 Decimal 统计时，System 仅向声明对应规则版本的运行时兑换。两种类型混合时逐项核对操作、参数原生 ID、输入 p 和 s、输出 p 和 s、别名与序位，禁止复用整数回执表示 Decimal。任何一项超范围即拒绝整句。
+2. 以源列小数位决定 SUM 的小数位，不能从首行或数值文本推断。AVG 单次舍入。全 NULL 组、无分组空集和分组空集都必须能核对输出描述。历史回读与当次交付使用同一规则，旧记录无回执时不得回填。
+3. 精度演进按身份变化处理。分别验证 Meta 滞后、重扫后尚未复核、复核后旧执行回读、在途撤权和新增保护。重扫不能令冻结的旧结果重新具备交付资格。拒绝时不返回中间值，也不借助个人原值例外绕过整表限制。
 
 ## 开放前验收
 
