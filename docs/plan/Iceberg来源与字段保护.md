@@ -238,6 +238,23 @@ Develop 两种方言的冻结和恢复测试、System 对 Meta 身份事实的�
 
 双端实库通过后开放 Develop 整数入口。Common 和 Develop 后端测试覆盖冻结、恢复、缺失或错误的逐项数值回执、非法精度、同列平均值末位偏差、历史内容改写和个人例外拒绝。Decimal 输入保持关闭。
 
+**Hosted MinIO。** [#974](https://github.com/pampa0629/addp/pull/974) 的 [Run 51241201840，Job 158277840139](https://github.com/pampa0629/addp/actions/runs/51241201840/job/158277840139) 首次执行成功。源码、编排与浏览器回执固定 `739e773159639278bb802210c14a5fe497675bb3`。[官方 ZIP 17627147196](https://github.com/pampa0629/addp/actions/runs/51241201840/artifacts/17627147196) 11,057 字节，SHA-256 `837574cf3e06836a1a0e00d197906771cc72c3afc0ea161dead1786a60113bf2` 与 GitHub 一致，3 个文件 CRC 通过。`summary.txt` 的 result 和 cleanup 均为 passed，infra_cleanup 为 zero_residuals。
+
+**Console 和 Gateway。** Meta 登记的 `science/nested/observations` 为 DataItem 8，表 UUID `f2fb8d18-8839-4912-b5d0-06358ed33db0`。System 递归 Grant `f565f0b3-7293-4aa1-9051-caa1b309f882` 生效期间，浏览器在 Develop 各执行 6 条查询，每次仅有 1 次租约。`iceberg-browser.json` 的 `node_grants.recursive.aggregate` 和 `grouping` 可按下表查两端执行 ID、Spark 应用及回读。12 次当次与历史结果逐项一致，按样表独立重算和、非空数及 18 位平均值均吻合。
+
+| 回执路径 | 双端 SUM 和 AVG 实测 | Spark 应用 |
+| --- | --- | --- |
+| `aggregate.all` | 21 行，20 个非空值，`219`、`10.950000000000000000` | `app-20261223042310-0005` |
+| `aggregate.and` | 区间 [10, 15) 与隐藏质量条件命中 11、14，`25`、`12.500000000000000000` | `app-20261223042327-0006` |
+| `aggregate.empty` | 同一质量条件与 [10, 11) 无匹配，单行两个 NULL，计数均为 0 | `app-20261223042343-0007` |
+| `grouping.single` | 按 quality 分组，首组 18 个非空值，`196`、`10.888888888888888889`。skip 与 NULL 键组分别只有 10、13，平均值补足 18 位 | `app-20261223042401-0008` |
+| `grouping.multi` | quality、station 的原生 ID 依次为 3、1。区间 [11, 15) 得 3 组，和依次为 11、14、13，平均值等于各组唯一值，NULL 键在后 | `app-20261223042418-0009` |
+| `grouping.empty` | 零行，列名、精度和键身份仍完整 | `app-20261223042435-0010` |
+
+Grant 在到期前撤销，System 复核 403，Manager 原游标下一页 403。12 次历史详情保留成功审计并省略结果，12 次原执行结果均 403。另 12 次重新提交的结果接口均为 HTTP 200，执行状态失败，授权阶段 `permission_denied`。撤权后的回读和重提均未增加租约。
+
+**Gateway 独立纳管验证。** DataItem 11 的 `science/contacts`，表 UUID `ac6bb2d7-8596-4d92-9b0c-4c761c7bbaf3`，数值列 reading 原生 ID 为 3。`field_security.develop.aggregate` 的 DuckDB 执行 `2009a0d5-13f1-46bc-b2e7-e29e26f9a706` 和 Spark 执行 `dca4d68d-6c60-4dce-b944-c674fc63b55f` 在纳管前均返回 `9007199254740993` 和 `9007199254740993.000000000000000000`，历史保持精度。其他列纳管后重提及持个人例外使用隐藏条件时，双端共 4 次在准备阶段拒绝，`protection_operation_unsupported`，零租约。纳管后、最终撤权后对两端原执行共 8 次回读，4 次历史 200 无结果、4 次当次 403，均无原值。该表撤权时仍受保护，独立撤权结论取自 DataItem 8。
+
 ### Develop 原生分组聚合
 
 `make test-common-iceberg-rest` 使用独占 Polaris 与 MinIO。DuckDB 与 Spark 对相同快照按 quality 得 3 组，按 quality、station 得 7 组，组合隐藏条件后为 2 组，空集保留列结构和回执但无行。覆盖 NULL 键和全 NULL 统计参数、超出 JavaScript 安全整数范围的 bigint、跨至少两个文件的单组 10,001 行和上限 2 时拒绝交付 3 组。Develop 模块测试另验漏键、乱序、重复元组、失配版本、错误计数、交付前撤权和历史回执。
