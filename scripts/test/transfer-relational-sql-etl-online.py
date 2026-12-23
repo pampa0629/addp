@@ -2739,7 +2739,7 @@ def run_orchestrated_lineage(client, engine_id, tenant_id, mongodb, name, timeou
             old_hashes, old_fields = dict(stable_hashes), dict(expected_fields)
             historical_as_of = rounds[-1]["completed_at"]
             evolve_fixture()
-            evolution_scan = wait_for_scan(client, engine_id, time.monotonic() + timeout)
+            evolution_scan = wait_for_scan(client, engine_id, time.monotonic() + timeout, item_id=dwd_id)
             unproven_schema = verify_unproven_schema(client, dwd_id, old_hashes[dwd_id])
             evolved_hash = unproven_schema["schema_snapshot_hash"]
             before_write = verify_historical_schema(client, dwd_id, old_hashes, historical_as_of, old_fields, "stale")

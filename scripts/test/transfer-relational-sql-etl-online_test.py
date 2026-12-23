@@ -2599,7 +2599,17 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
         identifiers = {(key, str(round_id)): str(uuid.uuid5(uuid.NAMESPACE_URL, f"etl-{key}-{round_id}"))
                        for key in ("root", "ods", "dim", "dwd") for round_id in range(1, 4)}
         identities = {identifier: identity for identity, identifier in identifiers.items()}
+        scan_requests = []
         def request(method, path, status, body=None):
+            if path == "/api/v1/meta/scan/run/manual":
+                self.assertEqual((method, status, len(starts)), ("POST", (201,), 2))
+                self.assertEqual(body, {"engine_id": 3, "item_id": 24, "scan_depth": "deep",
+                                        "trigger_type": "manual", "force": True})
+                scan_requests.append(body)
+                return SimpleNamespace(payload={"execution_id": "schema-scan"})
+            if path == "/api/v1/meta/executions/schema-scan":
+                self.assertEqual((method, status), ("GET", (200,)))
+                return SimpleNamespace(payload={"status": "success"})
             if method == "GET":
                 if status == (404,):
                     self.assertIn("field_name=person_nickname", path)
@@ -2643,7 +2653,7 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
             proofs.append((field, expected))
             identities = {(edge[0], edge[1]) for edge in expected} | {(edge[2], edge[3]) for edge in expected}
             return {"nodes": [{"item_id": item, "field_name": name, "schema_snapshot_hash": hashes[item], "engine_id": 4 if item == 20 else 3} for item, name in identities]}
-        with patch.object(ONLINE, "find_item", side_effect=lambda client, engine, full_name, kind: items[full_name]), patch.object(ONLINE, "wait_owner_execution", side_effect=owner), patch.object(ONLINE, "wait_field_graph", side_effect=graph), patch.object(ONLINE, "wait_resource_chain") as resource, patch.object(ONLINE, "wait_for_scan", return_value="schema-scan") as scan, patch.object(ONLINE, "evolve_fixture") as evolve, patch.object(ONLINE, "verify_unproven_schema", return_value={"schema_snapshot_hash": "sha256:evolved", "field_graphs": {}}) as unproven, patch.object(ONLINE, "verify_historical_schema", return_value={}) as history:
+        with patch.object(ONLINE, "find_item", side_effect=lambda client, engine, full_name, kind: items[full_name]), patch.object(ONLINE, "wait_owner_execution", side_effect=owner), patch.object(ONLINE, "wait_field_graph", side_effect=graph), patch.object(ONLINE, "wait_resource_chain") as resource, patch.object(ONLINE, "evolve_fixture") as evolve, patch.object(ONLINE, "verify_unproven_schema", return_value={"schema_snapshot_hash": "sha256:evolved", "field_graphs": {}}) as unproven, patch.object(ONLINE, "verify_historical_schema", return_value={}) as history:
             dwd_access = {"item_id": 24}
             with self.assertRaisesRegex(ONLINE.SuiteError, "authorized DWD DataItem"):
                 ONLINE.run_orchestrated_lineage(SimpleNamespace(request=request), 3, 2, mongodb, "run-name", 30, paths, dwd_access={"item_id": 99})
@@ -2653,7 +2663,8 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
         self.assertEqual(starts, ["/api/v1/orchestrator/orchestrations/10/execute"] * 3)
         self.assertEqual(len(paths), 3)
         self.assertEqual(resource.call_count, 3)
-        scan.assert_called_once()
+        self.assertEqual(len(scan_requests), 1)
+        self.assertEqual(report["schema_evolution"]["scan_execution_id"], "schema-scan")
         evolve.assert_called_once_with()
         unproven.assert_called_once_with(unittest.mock.ANY, 24, "sha256:dwd")
         self.assertEqual([call.args[-1] for call in history.call_args_list], ["stale", "closed"])

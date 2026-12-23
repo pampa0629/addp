@@ -88,7 +88,7 @@ Business 按 ID 核 hex、字节长、空值、文本及 PG 可空 BYTEA。按�
 | 原生表／SQL | 字段改名、decimal 转换、同目标 replace 更新映射、两跳搬运。成功 execution 自动采集，精确字段／结构、direct／derived、旧边闭合且不串字段。可完整证明的单来源 SQL 记映射，opaque／unresolved／证据不全保持 unavailable，禁造同名来源。 |
 | Mongo→ODS | 原生只读集合经透明 MQL `$project` 六映射，冻结 `title.date`、`title.level`、`leader.personid`、`leader.userInfo.nickName`，别名只供后续映射。原任务两轮保目标 ID，仅最新执行边活跃，禁手扫／collect。独立核六列全行，实页跨引擎来源、日期／昵称切换。 |
 | 编排 ODS→DIM→DWD | 预建／扫空 DIM、DWD，同编排两轮 Transfer／DIM relation／DWD JOIN。每轮三子与父、Owner／任务绑定，日期三跳、昵称 direct、强度 derived。Develop 安全 DTO 只取资源／顶层 outputs／行数，operations／schema_snapshot 不从此取，字段 hash 取 Meta，URI 无选择器 item_id。独立核 DIM 3／DWD 2 行及全类型和值，父不造边、二轮不串首轮。 |
-| 真实结构演进 | DWD `person_nickname`→`person_display_name`、`activity_date` date→timestamp without time zone。正式扫描后、重写前四个当前图均 unavailable、只有根，旧字段 404。旧 hash＋第二轮父完成时刻的历史图保原字段、direct 日期及原证据，DWD 边第三轮前 stale、后 closed。第三次仅用当次子证据，新日期 derived，源／ODS／DIM hash 与 ID 保持。独立核新列、timestamp、全行，v5 保两代结构。 |
+| 真实结构演进 | DWD `person_nickname`→`person_display_name`、`activity_date` date→timestamp without time zone。原普通用户凭现有单表读取授权，仅按已核对的 DWD `item_id` 深度刷新。刷新后、重写前四个当前图均 unavailable、只有根，旧字段 404。旧 hash＋第二轮父完成时刻的历史图保原字段、direct 日期及原证据，DWD 边第三轮前 stale、后 closed。第三次仅用当次子证据，新日期 derived，源／ODS／DIM hash 与 ID 保持。独立核新列、timestamp、全行，v5 保两代结构。 |
 | 多来源 SQL | 原生源与已 replace 映射表提供两个 `query.inputs`，真实 CTE／JOIN／UNION ALL 出 4 行。各源独立冻结，多值来源精确 derived，纯 JOIN／筛选不出字段值边。三层结构、目标全值和列序一致。 |
 | 500 列宽表 | 2 行两跳，只初扫源，目标自动扫及采集 1500 节点／1000 活跃边，三表 hash、两次 execution。两目标各 500 非空 bigint，独立全行多重集合。整图不传 limit。四表内 fit 可读，宽概览无需同时读 500 行，字段聚焦至少 11px。 |
 
