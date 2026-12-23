@@ -232,6 +232,12 @@ Grant 有效时重提及交换列名前仅以获准原值的 `mobile`（ID 3）�
 
 Develop 两种方言的冻结和恢复测试、System 对 Meta 身份事实的核验、Security 本地投影拒绝测试独立执行。已纳管列作为统计参数、分组键、隐藏条件或未引用列时，个人例外均不能触发读取。没有经过 Console、Gateway 或 Hosted，尚未验证生产执行、数值回执和撤权后的历史回读。
 
+### 整数求和与平均值正式执行
+
+2026-12-23，本机 `make test-common-iceberg-rest` 在隔离 Polaris、MinIO 上通过。System 使用测试授权事实，按正式委托签发和兑换。DuckDB `ReadIcebergPage` 与 Spark `snapshot_page` 在两个固定快照上复核了[原型表格](#整数求和与平均值原型)的全部精确结果、行数上界和越界拒绝。另验同一参数复用、隐藏过滤、复合键、组数超限、空集和全 NULL。AND 过滤后两端均返回和 `18014398509481987`、平均值 `9007199254740993.500000000000000000`、非空数 2。全 NULL 和无分组空集均为 NULL、NULL、0，分组空集为零行。隔离卷和网络已清理。
+
+双端实库通过后开放 Develop 整数入口。Common 和 Develop 后端测试覆盖冻结、恢复、缺失或错误的逐项数值回执、非法精度、同列平均值末位偏差、历史内容改写和个人例外拒绝。Decimal 输入保持关闭。
+
 ### Develop 原生分组聚合
 
 `make test-common-iceberg-rest` 使用独占 Polaris 与 MinIO。DuckDB 与 Spark 对相同快照按 quality 得 3 组，按 quality、station 得 7 组，组合隐藏条件后为 2 组，空集保留列结构和回执但无行。覆盖 NULL 键和全 NULL 统计参数、超出 JavaScript 安全整数范围的 bigint、跨至少两个文件的单组 10,001 行和上限 2 时拒绝交付 3 组。Develop 模块测试另验漏键、乱序、重复元组、失配版本、错误计数、交付前撤权和历史回执。

@@ -120,9 +120,10 @@ func (a IcebergAggregate) Valid(tableUUID string, source []datatype.IcebergReadF
 // A row count has no field. Other operations report the native argument
 // actually compiled, independently of all derived output names.
 type IcebergAppliedMeasure struct {
-	Op      string `json:"op"`
-	FieldID *int   `json:"field_id,omitempty"`
-	Alias   string `json:"alias"`
+	IntegerStats string `json:"integer_stats,omitempty"`
+	Op           string `json:"op"`
+	FieldID      *int   `json:"field_id,omitempty"`
+	Alias        string `json:"alias"`
 }
 
 func (a IcebergAggregate) MatchesApplied(keys []int, applied []IcebergAppliedMeasure) bool {
@@ -139,6 +140,13 @@ func (a IcebergAggregate) MatchesApplied(keys []int, applied []IcebergAppliedMea
 	}
 	for i, m := range a.Measures {
 		got := applied[i]
+		if m.IsIntegerStat() {
+			if got.IntegerStats != IcebergIntegerStatsV1 || a.IntegerStats != IcebergIntegerStatsV1 {
+				return false
+			}
+		} else if got.IntegerStats != "" {
+			return false
+		}
 		if got.Op != m.Op || got.Alias != m.Alias || (got.FieldID == nil) != (m.Field == nil) ||
 			m.Field != nil && *got.FieldID != m.Field.FieldID {
 			return false

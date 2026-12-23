@@ -834,7 +834,7 @@ SECURITY = "/api/v1/security"
 FIELD_PERMISSIONS = {"manager.data_item.read", "meta.catalog.read", "security.protection_access_request.create",
                      "develop.task.read", "develop.task.execute", "develop.data_read.execute", "system.execution_authorization.create"}
 FIELD_SCOPES = (("manager", "preview"), ("develop", "query"))
-FIELD_VALUES = {"phone": "13812345678", "telephone": "13987654321"}
+FIELD_VALUES = {"phone": "13812345678", "telephone": "13987654321", "reading": "9007199254740993"}
 FIELD_EXECUTIONS = "/api/v1/develop/executions"
 REVIEW_PERMISSIONS = {"security.enrollment.create", "security.enrollment.read", "security.enrollment.update",
                       "security.finding.read", "security.finding.update", "security.assessment.update",
@@ -848,9 +848,10 @@ def catalog_fields(phase, prior):
     live = read(operation + ".json")
     fields = live["fields"]
     if phase == "initial":
-        check(set(fields) == {"phone", "telephone"} and len(set(fields.values())) == 2, "invalid contact schema")
+        check(set(fields) == set(FIELD_VALUES) and len(set(fields.values())) == 3, "invalid contact schema")
         return live
     old = prior["fields"]
+    check(fields["reading"] == old["reading"], "aggregate input changed identity")
     check(live["table_uuid"] == prior["table_uuid"] and live["schema_id"] != prior["schema_id"],
           "expected a new schema on the same table")
     if phase == "recreate":
@@ -860,7 +861,7 @@ def catalog_fields(phase, prior):
     else:
         expected = ({"mobile": old["phone"], "telephone": old["telephone"]} if phase == "rename"
                     else {"telephone": old["mobile"], "mobile": old["telephone"]})
-        check(fields == expected and live["snapshot_id"] == prior["snapshot_id"],
+        check(fields == dict(expected, reading=old["reading"]) and live["snapshot_id"] == prior["snapshot_id"],
               "rename or swap changed the row snapshot or lost field identity")
     return live
 
@@ -896,7 +897,7 @@ def protected_preview(user, locator, expected=None):
 def review_fields(security, reviewer, enrollment, names, previous):
     findings = security.list_pages(reviewer, SECURITY + "/findings?" +
                                    urlencode(dict(enrollment_id=enrollment["id"], snapshot_scope="current")))
-    check(sorted(f["component"]["key"] for f in findings) == sorted(names), "expected both detected fields")
+    check(sorted(f["component"]["key"] for f in findings) == sorted(set(names) - {"reading"}), "expected both detected fields")
     current = {}
     for finding in findings:
         key = finding["component"]["key"]
@@ -997,7 +998,8 @@ def probe_develop(security, applicant, sample, *, baseline=False, direct=None, e
         sql = f"SELECT {selection} FROM {relation}{condition} LIMIT {0 if empty and not filtered else 1}"
         if aggregate:
             quote = relation[0]
-            sql = f"SELECT COUNT(*) AS {quote}total{quote} FROM {relation}{condition}"
+            measures = 'COUNT(*) AS "total", SUM("reading") AS "s", AVG("reading") AS "a"'.replace('"', quote)
+            sql = f"SELECT {measures} FROM {relation}{condition}"
         if grouped:
             quote = relation[0]
             key = f"{quote}{'telephone' if exception_filter else 'phone'}{quote}"
@@ -1020,9 +1022,11 @@ def probe_develop(security, applicant, sample, *, baseline=False, direct=None, e
                 elif aggregate:
                     data = result["metadata"]["result"]
                     check(result["execution_id"] == execution and result["status"] == "success" and
-                          data["columns"] == ["total"] and data["summary"]["preview_rows"] == [{"total": "1"}],
-                          "unexpected unmanaged COUNT(*)")
-                    record[view] = {"total": "1"}
+                          data["columns"] == ["total", "s", "a"] and not data["truncated"] and
+                          data["summary"]["preview_rows"] == [{"total": "1", "s": "9007199254740993",
+                                                              "a": "9007199254740993.000000000000000000"}],
+                          "unexpected unmanaged exact aggregates")
+                    record[view] = data["summary"]["preview_rows"][0]
                 elif direct is not None:
                     record[view] = verify_direct_result(result, execution, direct, empty, filtered)
                 else:
@@ -1151,7 +1155,7 @@ def exercise_field_security(report):
     enrollment = acknowledged()
     assessments = review_fields(security, reviewer, enrollment, live["fields"], {})
     acknowledged()
-    masked = {"phone": "138****5678", "telephone": "139****4321"}
+    masked = {"phone": "138****5678", "telephone": "139****4321", "reading": FIELD_VALUES["reading"]}
     report.update(applicant=subject, reviewer=reviewer_id, item_id=item["id"], fingerprint=item["fingerprint"],
                   grant=grant, enrollment=created["id"], initial=dict(scan=scan, **live,
                   masked=protected_preview(applicant, locator, masked)))
@@ -1226,6 +1230,7 @@ def exercise_field_security(report):
         verify_both("superseded")
         query["reviewed"] = probe_develop(security, applicant, sample)
         query.update(old_exception="superseded", unexpired=True)
+        expected["reading"] = FIELD_VALUES["reading"]
         stage.update(old_exception="superseded", unexpired=True, masked=protected_preview(applicant, locator, expected),
                      revisions={k: v["current_revision"] for k, v in assessments.items()})
         masked = expected
