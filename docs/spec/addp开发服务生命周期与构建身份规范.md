@@ -18,7 +18,7 @@
 
 | 模式 | 执行时序 | Swagger 检查失败时 |
 | --- | --- | --- |
-| 全量 | `stop.sh` → Agent/Copilot 依赖准备 → 全部 Swagger 同步与覆盖检查 → `start.sh` | 服务已经停止，不进入后续启动。 |
+| 全量 | `stop.sh` → Agent/Copilot/Knowledge 依赖准备 → 全部 Swagger 同步与覆盖检查 → `start.sh` | 服务已经停止，不进入后续启动。 |
 | 局部 | 所选 Go 模块 Swagger 同步与覆盖检查（未选 Go 模块时跳过）→ `stop.sh -<模块名> ...` → 所选 Agent/Copilot 依赖准备及 OpenAPI 同步／覆盖检查 → `start.sh -<模块名> ...` | Go 预检失败保留现有服务；停止后的 Python 准备／OpenAPI 失败不启动所选服务。 |
 
 除表中 Go 预检外，停服前只做不改变环境的参数、配置与归属检查。完整 Runtime prepare（安装依赖、创建环境、准备原生工具、验证真实转换）在停服后执行。停止失败即中止，准备失败返回非零，不启动失败服务、也不恢复旧进程。已启动的其他服务可能仍在运行。
@@ -86,7 +86,7 @@ Agent/Copilot Backend，以及 Model3D、Spark Workflow、GeoPython Workflow、P
 - **指纹记录**：每个 venv 在 `.addp-dependency-fingerprint` 保存上次成功同步的输入与安装环境指纹。输入覆盖完整 `requirements.txt` 及其引用文件、显式声明的本地包构建声明与源码，排除本地包的虚拟环境、构建产物和缓存；环境覆盖 Python 解释器身份、已安装包版本、依赖元数据和 editable 来源。
 - **复用与失效**：只有指纹相同且 `pip check` 通过时才跳过安装；已有虚拟环境或少量模块可导入不能单独作为复用依据。无记录、输入变化、包缺失、包版本或来源变化、依赖检查失败时，在安装锁内重新检查，仍失效时安装完整 requirements 及调用方显式声明的 editable 本地包，避免并发调用重复安装。
 - **成功记录与失败处理**：仅在安装和 `pip check` 成功、输入在安装期间未变化后，原子写入新指纹。失败必须撤销本次同步记录并阻止启动。
-- **启动准备**　Agent/Copilot 共用 Backend 准备函数。重启按[时序表](#一生命周期互斥)在导入应用生成 OpenAPI 前同步依赖，随后 `start` 复用成功指纹。未选 Backend 不准备，普通 `start` 不改运行中 Backend 的环境。其他 Runtime 由 `start` 同步、预检导入和原生依赖。requirements 相对 editable 路径以对应 Runtime 目录解析。
+- **启动准备**　Agent、Copilot 和 Knowledge 共用 Backend 准备函数。Knowledge 仅在全量重启时为 OpenAPI 导入同步 Python 3.12 环境及本地包 `common-python`，不启动服务。重启按[时序表](#一生命周期互斥)在导入应用生成 OpenAPI 前同步依赖，随后 `start` 复用成功指纹。未选 Backend 不准备，普通 `start` 不改运行中 Backend 的环境。其他 Runtime 由 `start` 同步、预检导入和原生依赖。requirements 相对 editable 路径以对应 Runtime 目录解析。
 
 ### Runtime 补充约束
 
