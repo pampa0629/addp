@@ -201,7 +201,11 @@ TOTP 登记完成和 Browser step-up 都创建新的 AAL2 Token Family，再撤�
 
 租户 Role 管理列表必须保持单行可浏览：主列表只展示 Role 名称、标识、类型、适用对象、Permission 数量及模块摘要；Role 描述和完整 Permission 必须统一放在详情视图，Permission 按命名空间、资源与动作分组，不得用长描述或逗号拼接文本撑高整张表。角色定义首先按 `allowed_principal_types` 分为“用户账号角色”和“机器身份角色”，默认展示用户账号角色，并允许查看全部角色；分类不得依赖 Role Key 后缀或展示名称。列表支持名称或标识搜索和 Role 类型过滤；租户角色的范围固定为当前 Tenant，不提供 Scope 选择或过滤。
 
-Role Assignment 列表支持按 Membership 与 `principal_type=user|service_principal` 组合过滤，成员列必须显式展示成员类型；“当前账号”只通过 AuthContext 的 `tenant_membership_id` 识别，不按用户名、邮箱或展示名称猜测。持久 `status` 只表达 `active` / `revoked` 生命周期，读取接口使用数据库时间派生 `effective_state=scheduled|effective|expired|revoked`，默认只返回 `effective`。只有 `scheduled` 和 `effective` Assignment 可撤销；`expired` 只读，后端与数据库必须拒绝将其改写为 `revoked`。Role 选择器把兼容 Role 分为“可分配角色”和“已分配角色”，只以同一 Membership、同一 Scope 下的 `effective` Assignment 禁止重复选择，历史撤销或到期记录不得阻止重新分配。数据库对同一 Principal、Role 和 Scope 使用不重叠的半开授权区间 `[valid_from, valid_until)` 约束重复，不再以所有持久 `active` 记录共用一个唯一位置。
+Role Assignment 区分三个口径。
+
+- 列表按 Membership 与 `principal_type=user|service_principal` 组合过滤并显示类型。当前账号只认 AuthContext 的 `tenant_membership_id`。
+- `status` 只存 active／revoked，库时钟派生 `effective_state=scheduled|effective|expired|revoked`，默认仅 effective。只可撤销 scheduled 和 effective，后端与库均拒绝改写 expired。
+- 同 Membership、同 Scope 仅 effective 禁重复选择。选择器区分可分配和已分配，历史到期或撤销不挡重授。数据库对同 Principal、Role、Scope 约束 `[valid_from, valid_until)` 不重叠，不用 active 占唯一位。
 
 `role_assignments.grant_reason` 保存授予原因；手工创建必须非空。撤销时必须原子写入 `revoked_by_principal_id`、`revoked_at` 和非空 `revoked_reason`，撤销后的 Assignment 不可恢复或修改。授权详情由 `GET /api/v1/system/tenant/role_assignments/:id` 读取，返回授予与撤销操作者的可读 Principal 引用、完整时间和原因；已撤销记录还派生同一 Principal、Role、Scope 下的 `same_scope_active_assignment_id`，但不把重新授权持久化为旧 Assignment 的替代关系。授权生命周期详情沿用 `iam.tenant_role_assignment.read`，不扩大 Tenant 审计权限。
 
@@ -314,15 +318,17 @@ Refresh 采用轮换和重用检测。并发 Refresh、logout、context switch�
 
 ### 6.2b Manager 剖析源读取执行范围
 
-000192 在既有 `execution_authorizations` 增加 `source_read_scope` JSONB，而非另建授权实体。该范围仅用于 `audience=manager` 的普通 User 手工剖析，保存全配置 SHA-256 摘要和规范完整 ReadSet；它补充逐引擎只读范围，不与 `internal_task`、Notebook 来源或动态子执行来源共存。其他 audience 的历史记录保持空值，不补造来源，也不修改原授权。插入必须匹配已提交的精确 pending `common.task_executions` 身份、任务类型及 v6 配置，数据库保护范围不可变并拒绝其他引擎或效果。
+`000192` 在 `execution_authorizations` 增 JSONB `source_read_scope`，绑定全配置 SHA-256 与规范完整 ReadSet。该迁移只为 manager 普通用户手工剖析补充逐引擎只读范围，插入核精确已提交的 pending `common.task_executions` 记录、任务类型与 v6 配置。不可变，排斥其他引擎、效果、internal_task、Notebook 和动态子执行来源。其他 audience 历史留空。
 
-签发与消费在 IAM 事务中组合引擎访问控制领域的现行全来源规则，不保存 Grant 副本或缓存 Allow。消费还绑定当前 Manager Service Principal、Tenant Membership、机器消费 Permission、真实 running attempt／lease、授权引用及配置摘要；审计失败或等待跨过资格、授权或租约期限均回滚。000192 只向内置 `tenant.manager_runtime` 加入已有 `system.execution_authorization.execute`，与内置角色 Manifest 115 同步；由已有 Role Permission 触发器推进受影响机器主体的授权版本，迁移不再次手工推进，并撤销旧 Token Family。不增加用户角色授权、Assignment 或源 Grant。固定 HTTP 签发／消费接口已接入 System 路由，契约见授权上下文规范 5.2.2；签发不接收调用方声明的来源范围，消费只返回当次观察时刻。共享 wire 范围唯一归 `common/execution`，不是另一授权权威。Manager 实际采样接入仍须独立完成和验证。
+[签发与消费](../../docs/spec/addp授权上下文规范.md#522-manager-剖析执行授权)在 IAM 事务内核全部来源，不信调用方范围、不存 Grant 副本或缓存允许结果。消费另核 Manager 机器、成员、权限、运行 attempt／lease、授权引用与摘要，仅返观察时刻。审计失败或等锁跨过有效期回滚。`common/execution` 仅定义 wire，实际采样另验。
+
+Manifest 115 只给 `tenant.manager_runtime` 增已有 `system.execution_authorization.execute`。Role Permission 触发器推进机器授权版本，迁移不重复推进，撤销旧 Token Family，不增用户角色、Assignment 或源 Grant。
 
 ### 6.3 Notebook Session Authorization
 
-`notebook_session_authorizations` 保存由当前 Tenant User Access Token 派生、绑定唯一 Notebook Session 和 Task 的短期授权事实。它不是 Token，不保存 Token Hash、Engine 列表或连接信息，也不新增 AuthContext 类型；身份边界通过 User Principal、Tenant Membership、Token Family 和签发时 `authorization_version` 固定。它只允许实时 Catalog 发现，以及为每次 Notebook 只读查询/扫描派生独立 Execution Authorization。派生记录必须通过 `execution_authorizations.source_notebook_session_authorization_id` 保存唯一来源，并继承 Session 的身份、有效期和撤销边界。
+按[会话授权](../../docs/spec/addp授权上下文规范.md#53-notebook-会话授权)与[登录认证](../../docs/spec/addp登录认证的统一要求.md)，`notebook_session_authorizations` 从当前 Tenant User Access Token 派生，固定 Session、Task、Principal、Membership、Family 和 `authorization_version`。不新增令牌或 AuthContext，不存 Token Hash、引擎列表或连接。
 
-签发、消费、撤销必须使用版本化 SQL 表和事务审计。每次消费实时回查 Principal、Tenant、Membership、Token Family、授权版本和当前 Permission；Family 或 Session 撤销必须在同一事务联动撤销 Session Authorization 及其派生且仍有效的 Execution Authorization。标准 Engine Access 租约复核必须沿来源外键重复校验这条生命周期链。详细契约以 `docs/spec/addp授权上下文规范.md` 和 `docs/spec/addp登录认证的统一要求.md` 为准。
+仅供实时目录与逐次只读查询／扫描。派生执行以 `execution_authorizations.source_notebook_session_authorization_id` 绑定唯一来源，继承身份、期限与撤销。版本化 SQL 和事务审计覆盖签发、消费、撤销。每次消费和 Engine Access 租约复核沿外键重验主体、租户、成员、Family、版本和当前权限。撤销 Family 或 Session 时同事务撤销会话授权与有效派生授权。
 
 ## 七、Bootstrap、密码重置与灾难恢复
 
@@ -413,15 +419,14 @@ OAuth Client、Authorization Request、PKCE、Authorization Code、Device Author
 
 ### Meta PG basic 集中扫描
 
-集中扫描管理与数据读取分离。创建、修改、删除、手动执行、取消分别核验对应 `meta.scan_task.*` 功能权限和当前目标引擎管理范围；取消权限必须显式分配。System 使用当前 User 凭据在 `GET /engines/{id}/scan_{create|update|delete|execute|cancel}_scope` 返回本次管理范围观察，禁止机器代替人员或缓存权限。修改任务须分别核验旧、新引擎；不接受浏览器自报的主体作为依据。
+相对 `/api/v1/system`，按[集中采集权限](../../docs/spec/addp授权上下文规范.md#meta-集中采集权限与范围已确认)分开核验。两路均不签发 Grant，也不绕过 Security 或源读取校验。
 
-`POST /runtime/meta_collection_checks` 只接受 Meta Runtime 的独立机器 Permission `system.meta_collection.execute`，核验 PG basic 冻结计划、当前引擎版本和可用性、Common execution／lease 与取消意图。租户定时任务不依赖创建人当前角色；只支持 Meta 人员手动和自身定时触发，编排入口本期拒绝。所有路径相对 `/api/v1/system`。不签发数据 Grant，不取消 Security 或源读取执行边界。
+- `GET /engines/{id}/scan_{create|update|delete|execute|cancel}_scope` 按当前 User 核对应 `meta.scan_task.*` 与引擎管理范围。修改核新旧双方，取消显式赋权。禁用机器代查、缓存权限或浏览器自报身份。
+- `POST /runtime/meta_collection_checks` 限 `addp-meta` 的 `system.meta_collection.execute`。Worker 每次核服务、租户和权限，按[登录认证统一要求](../../docs/spec/addp登录认证的统一要求.md)处理令牌失效。核冻结计划、引擎版本和可用性、execution／lease 与取消意图。只接 Meta 手动或自身定时，不接编排，租户定时不依赖创建人当前角色。
 
-Meta Worker 每次调用采集检查前都要核对 `addp-meta` 服务身份、租户和采集权限。令牌失效时的只读复核和单次提交规则见[登录认证统一要求](../../docs/spec/addp登录认证的统一要求.md)。
+[Meta 逐任务采集批准退役](#meta-逐任务采集批准退役)。默认门禁也发现 `make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package engineaccess --test meta-collection"` 及 `--package migration --test meta-collection`。
 
-旧审批退出及 Meta 启动迁移的持久约束统一见[Meta 逐任务采集批准退役](#meta-逐任务采集批准退役)，不在管理端章节重复维护迁移规则。
-
-标准定向验证为 `make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package engineaccess --test meta-collection"` 与 `--package migration --test meta-collection`；默认门禁同样发现。固定 `152392de2` 的 PG basic 功能 Hosted T4 已验证手动重复、配置更新、自身定时、连接探测、在途取消及失败清理，见[后续功能证据](../../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#pg-后续功能闭环与完整负载缺口2026-11-12-归档复核)。它仍拒绝 deep；不外推创建人失权后的调度生命周期、其他引擎或当前源码完整 T4，旧审批验收不可替代。
+[功能与负载分轮](../../docs/spec/testing/scenarios/授权与共享.md)核对。`152392de2` 已验手动重复、更新、自身定时、连接探测、在途取消与失败清理，拒绝 deep，七档负载仍失败。`028fec3015` 完整负载通过，见[后续功能证据](../../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#pg-后续功能闭环与完整负载缺口2026-11-12-归档复核)。旧审批不替代新规则，未推及创建人失权后的调度、其他引擎或当前源码完整 T4。
 
 System IAM 管理端只按稳定业务大类提供五个左侧页面，不能把每个管理对象平铺为一个左侧入口，也不能继续把全部对象放入单个工作台：
 

@@ -107,9 +107,9 @@ bash business/scripts/restart.sh -trino
 
 对应的 `/etc/trino/catalog/orders_pg.properties` 使用 `jdbc:postgresql://host.docker.internal:5433/business`、`connection-user=trino_reader` 和专用账号的密码。密码只放在 catalog 配置中。为专用账号仅授予所需普通表的 SELECT（PostgreSQL 还需对应 schema 的 USAGE）。若登记用 `localhost` 或 `127.0.0.1`，部署方须先核对 Docker 宿主别名连到原宿主端口及同一实例，再填写 `host.docker.internal`；其他登记地址直接复用。`jdbc_host` 和 `jdbc_user` 均为必填，登记的 ID、版本、地址和账号继续供 System 核对授权。
 
-**ClickHouse 只接入满足[联邦读取条件](../docs/spec/providers/查询运行与联邦执行.md#联邦查询准备与保护读取计划)的专用实例。** 保留 System 登记的原生端口 `port`，通过该端口执行 `SELECT serverUUID()`，将结果写入该项的 `server_uuid`。另填不同的 HTTP 端口 `jdbc_port`。例如 `jdbc_port` 为 8123，目录配置使用 `connector.name=clickhouse` 和 `connection-url=jdbc:clickhouse://clickhouse:8123/default`。主机和数据库与清单一致，主机只用小写字母、数字、点和短横线，库名使用小写字母、数字和下划线且不能以数字开头。镜像启动和 Worker 读取时均通过 JDBC 核对实例 UUID。
+**ClickHouse** 限满足[联邦读取条件](../docs/spec/providers/查询运行与联邦执行.md#联邦查询准备与保护读取计划)的专用实例。用登记的原生 `port` 查 `SELECT serverUUID()` 填 `server_uuid`，另设不同的 HTTP `jdbc_port`。如 8123 用 `connector.name=clickhouse` 和 `connection-url=jdbc:clickhouse://clickhouse:8123/default`。主机、库与清单一致，分别限 `[a-z0-9.-]+`、`[a-z_][a-z0-9_]*`。启动和 Worker 实读均通过 JDBC 核 UUID。
 
-**StarRocks 只接入启用 FE TLS 的专用只读实例。** StarRocks 使用 MySQL 协议，来源清单中的 `engine_type` 仍填 `starrocks`，原生 `port` 填 FE 的 MySQL 端口（通常为 9030），目录配置使用 `connector.name=mysql` 和 `jdbc:mysql://<主机>:<端口>?sslMode=VERIFY_IDENTITY&trustCertificateKeyStoreUrl=file:/etc/trino/catalog/<catalog>.p12&trustCertificateKeyStorePassword=`。地址不带数据库路径，连接后按清单的 `database` 选库。清单另填 FE 叶证书 DER SHA-256 `server_certificate_sha256`，目录中放与 `catalog` 同名的 PKCS#12 信任库 `<catalog>.p12`，使用空密码并只包含批准的 FE 证书。JDBC URL 固定 `sslMode=VERIFY_IDENTITY`、该信任库路径和空密码。启动器先校验证书主机名及指纹，再用同一 URL 核对数据库和只读账号；表 ID、分片 ID 不作为实例身份。替换同名 StarRocks 实例或证书后，启动在任何业务表读取前失败。普通账号无法读取 `SHOW FRONTENDS` 时，不得用集群管理权限绕过这项校验。
+**StarRocks** 限专用只读 FE TLS。清单用 `engine_type=starrocks`，`port` 取 FE MySQL 端口（通常 9030），`server_certificate_sha256` 取 FE 叶证书 DER SHA-256。目录用 `connector.name=mysql`，空密码 `<catalog>.p12` 只信批准证书。JDBC 不带库路径，固定 `jdbc:mysql://<主机>:<端口>?sslMode=VERIFY_IDENTITY&trustCertificateKeyStoreUrl=file:/etc/trino/catalog/<catalog>.p12&trustCertificateKeyStorePassword=`，连接后按 `database` 选库。启动先核主机名与指纹，再用该 URL 核库和只读账号。同名替换或换证在读表前失败。表、分片 ID 不作实例身份，不能因 `SHOW FRONTENDS` 不可读而提权。
 
 仅支持由英文字母、数字、下划线组成且首字符非数字的库表名。按[联邦读取约束](../docs/spec/providers/查询运行与联邦执行.md#联邦查询准备与保护读取计划)核对专用账号、普通表和分片。不要为通过检查扩大已有权限。新增表和分片变化须核实后重启 Trino。Docker Desktop 可用支持 `pkcs12 -jdktrust` 的 OpenSSL 运行 `python3 -m scripts.test.trino-starrocks`，在临时实例验证 FE 强制 TLS、换表拒绝、撤权恢复和视图权限拒绝，结束时自动清理。
 
@@ -384,12 +384,15 @@ bash scripts/start.sh -dameng   # ARM64 Docker 官方介质
 
 ### CPU 架构自适应
 
-启动脚本按架构选 PostGIS 15／3.4，ARM64 用 `imresamu/postgis-arm64:15-3.4`，AMD64 用 `postgis/postgis:15-3.4`。以下专用引擎不使用第三方替代镜像。
+部署参数、凭据和架构准入见 [Business 引擎配置](../docs/spec/configuration/Business数据引擎部署.md#business-数据引擎部署参数)。PostGIS 15／3.4 在 ARM64 用 `imresamu/postgis-arm64:15-3.4`，AMD64 用 `postgis/postgis:15-3.4`。以下专用引擎只用官方介质。
 
-- **openGauss**　`scripts/lib/opengauss-official-media.sh` 固定 6.0.6 双架构官方 tar 地址及 SHA-256。Business／T2 只认发布认证的 Linux x86_64，加载 `opengauss:6.0.6`。MOT 要求有效 NUMA，macOS Docker Desktop 两种架构均会启动失败。本机巡检不启动，实库结果只认 Linux Job。
-- **KingbaseES**　`scripts/lib/kingbase-official-media.sh` 固定 V9R1C10 `V009R001C010B0004` 双架构官方 tar、MD5 和 ADDP SHA-256，按宿主 CPU 加载为中性镜像。独立无卷 profile 由 `scripts/kingbase.sh` 依次 create、注入 License、start。介质及 License 不进仓库、Compose、日志或归档。macOS ARM64 仅功能评估，90 天试用不作可重复门禁。正式 T5／T2／T4 仅 owner-managed Linux x86_64 正规授权，GitHub Hosted 不承担。
+| 引擎 | 本地与认证边界 |
+|---|---|
+| openGauss | `scripts/lib/opengauss-official-media.sh` 固定双架构 tar 和 SHA-256。Business／T2 只认认证 Linux x86_64 的 `opengauss:6.0.6`。MOT 需有效 NUMA，macOS Desktop 两架构均启动失败，本机巡检不启动 |
+| KingbaseES | `scripts/lib/kingbase-official-media.sh` 校验 V9R1C10 `V009R001C010B0004` 双架构 tar 的 MD5 和 ADDP SHA-256，按 CPU 加载中性镜像。`scripts/kingbase.sh` 先 create、注入 License 再 start。介质和许可禁入仓、Compose、日志和归档。macOS ARM64 及 90 天试用仅供评估，T5／T2／T4 限正规授权的自管 Linux x86_64，禁用 Hosted |
+| DM8 | 鲲鹏 920／麒麟 10 SP1 介质。Ubuntu ARM64 仅非认证 ABI 验证。内置试用 2027-07-07 到期，不能重建续期或作长期门禁。macOS 只登记，不做连接探测。T2／T4 从运行镜像提取校验驱动，在 Linux ARM64 Docker 内执行。禁上传、归档或重分发介质、驱动及镜像 |
 
-达梦 DM8 只使用 `dm8_20260708_HWarm920_kylin10_sp1_64.zip`，外层 ZIP SHA-256 为 `d6871147cd4a04e1595d9dedf9d05245c55b17bff2ae738dded37fe568df9824`，内层 ISO SHA-256 为 `2a8a4844527e901718a88b4c747d7fd44460bcb2a862956bba98146760b8423e`，同介质官方 Go 驱动 ZIP SHA-256 为 `96516ecd7c9ec3c405109b81135f2c9d87ed0631632e99cd2de0e06f03b1392e`。`bash scripts/start.sh -dameng` 仅接受 Docker Server `linux/arm64`，在本机从官方介质构建 `addp/dameng:dm8-20260708-arm64` 并启动无卷 `dameng` profile；不会上传、归档或重分发介质、驱动与镜像。该介质面向鲲鹏 920/麒麟 10 SP1，本机 Ubuntu ARM64 容器只属于非认证 ABI 技术验证；内置试用授权固定于 2027-07-07 到期，不能作为长期门禁或通过重建重置。System 可在 macOS 开发模式登记 `engine_type=dameng`，但宿主进程不执行连接测试；真实 Provider T2/T4 从运行中的 Business 镜像提取并校验官方驱动后，在 Linux ARM64 Docker 内执行。
+`dm8_20260708_HWarm920_kylin10_sp1_64.zip` 校验 SHA-256，外层 `d6871147cd4a04e1595d9dedf9d05245c55b17bff2ae738dded37fe568df9824`，内层 ISO `2a8a4844527e901718a88b4c747d7fd44460bcb2a862956bba98146760b8423e`，同介质 Go 驱动 ZIP `96516ecd7c9ec3c405109b81135f2c9d87ed0631632e99cd2de0e06f03b1392e`。
 
 ## 脚本说明
 
@@ -399,28 +402,27 @@ bash scripts/start.sh -dameng   # ARM64 Docker 官方介质
 bash scripts/start.sh
 ```
 
-**功能**：检查配置、检测架构、启动服务、验证健康状态、安装 PostGIS
-**特性**：幂等执行（可重复运行）
+启动检查配置、架构和健康，按服务幂等初始化。两个特例如下。
 
-`-supermap-postgresql` 启动的 `business-supermap-postgresql` 使用独立 volume 和原生 PostgreSQL 15 镜像。启动脚本会拒绝已安装 PostGIS 的实例；SuperMap `sm*` 系统表只能在 System 中通过 `SuperMap SDX+ for PostgreSQL` 高危启用入口，由 `supermap_workflow` 的 SDK 算子创建。
+- `-supermap-postgresql` 用独立卷的原生 PostgreSQL 15（`business-supermap-postgresql`），已有 PostGIS 则拒启。`sm*` 表只能从 System 的 SuperMap SDX+ for PostgreSQL 高危启用入口由 `supermap_workflow` SDK 创建。
+- MySQL ready 后 `mysql/init-cdc.sh` 每次将 `${MYSQL_CDC_USER:-addp_cdc}@%` 收敛至 Debezium 最小权限，含旧卷。CDC 用 `.env` 的 `MYSQL_CDC_USER`、`MYSQL_CDC_PASSWORD`，禁用 root。
 
-启用 MySQL 时，脚本还会在数据库 ready 后执行 `mysql/init-cdc.sh`。该脚本每次都创建或更新 `${MYSQL_CDC_USER:-addp_cdc}@%`，并将权限收敛为 Debezium 所需的最小权限集，因此已有数据卷也会生效。连接 MySQL CDC Engine 时使用 `.env` 中的 `MYSQL_CDC_USER` 和 `MYSQL_CDC_PASSWORD`，不要使用 root。
+**引擎登记**　以下各项在 `business/` 单独运行 `bash scripts/start.sh -<类型>`，按同名 `engine_type` 登记。介质与授权见 [CPU 架构自适应](#cpu-架构自适应)。均幂等准备探针。四表示例指 `customers`、`products`、`orders`、`order_items`。
 
-`bash scripts/start.sh -oceanbase` 启动官方 CE LTS 单机 `MODE=mini`（建议 2 CPU／8 GB，仅测试）。System 登记 `engine_type=oceanbase`、容器地址 `business-oceanbase:2881`、默认 `root@test`。纯 SQL 幂等初始化 `${OCEANBASE_DATABASE:-business}` 探针及 MySQL 同构的 customers、products、orders、order_items，覆盖主外键、唯一约束、索引、Decimal、JSON、布尔和微秒时间。
+| 类型 | 连接与样例 |
+|---|---|
+| `oceanbase` | 官方 CE LTS 单机 mini（建议 2 CPU／8 GB，仅测试），`business-oceanbase:2881`、`root@test`。SQL 初始化 `${OCEANBASE_DATABASE:-business}` 四表，含主外键、唯一约束、索引、Decimal、JSON、布尔及微秒时间 |
+| `tidb` | PingCAP 8.5.8 三组件，固定镜像与 digest 不可覆盖。`localhost:${TIDB_PORT:-4000}`／`business-tidb:4000`，默认 root 空密码。`${TIDB_DATABASE:-business}` 仅 customers、orders |
+| `opengauss` | `localhost:${OPENGAUSS_PORT:-5435}`／`business-opengauss:5432`，固定 gaussdb。`${OPENGAUSS_DATABASE:-business}` 四表含主外键、唯一约束、复合索引、Decimal、Boolean 和时间。禁按 PG 登记或推断 PostGIS、CDC 和扩展支持 |
+| `kingbase` | `bash scripts/start.sh -kingbase` 独立无卷 PG 模式，不进 -all。`127.0.0.1:${KINGBASE_PORT:-5436}`，`business/kingbase/init.sql` 初始化四表。私有 shell 注入 `KINGBASE_PASSWORD`、`ADDP_KINGBASE_LICENSE_FILE`、`ADDP_KINGBASE_LICENSE_SHA256`，可设 `KINGBASE_DATABASE`、`KINGBASE_USER`、`KINGBASE_PORT` |
+| `dameng` | `bash scripts/start.sh -dameng` 仅 linux/arm64 Docker Server 本地构建无卷 `addp/dameng:dm8-20260708-arm64`。`127.0.0.1:${DAMENG_PORT:-5236}`，固定 disposable 用户，`business/dameng/init.sql` 初始化 `ADDP_ENGINE_PROBE` 与 `ADDP_RELATIONAL_SAMPLE` |
 
-非空间 InnoDB 基表支持 bounded watermark 一致读取、安全建表、增加可空列、事务分批 insert、覆盖前精确删表和显式非空稳定键的事务幂等 upsert。排除空间、CDC 及 Oracle 模式。
+Kingbase 和达梦分别用 `bash scripts/kingbase.sh status`、`bash scripts/dameng.sh status`，`bash scripts/stop.sh -kingbase`／`bash scripts/stop.sh -dameng` 删当轮容器并核零残留。Kingbase 重启用 `bash scripts/restart.sh -kingbase`。达梦镜像和介质缓存另显式清理或由 T5 Owner 回收。
 
-Provider T2 仅用根 `make test-common-oceanbase`。连接本容器显式提供 `ADDP_TEST_OCEANBASE_HOST`、`ADDP_TEST_OCEANBASE_PORT`、`ADDP_TEST_OCEANBASE_USER`、`ADDP_TEST_OCEANBASE_PASSWORD`。门禁自建自删名称含 `disposable` 的库，用例只清本轮表，不碰固定样例。核连接、目录、字段与统计 Facts、BatchRead、命名参数样例、受控只读事务、watermark resume 及 prepare/session/delete/upsert。
+**Provider T2**　以下两项在仓库根执行。各自创建并删除名称含 `disposable` 的数据库，核实库目录、Facts、参数查询、BatchRead、bounded watermark 续读和 prepare／session／delete／upsert。
 
-`bash scripts/start.sh -tidb` 启动 PingCAP 官方 TiDB 8.5.8 三组件，并幂等初始化 `${TIDB_DATABASE:-business}`。样例包含连接探针及 `customers`、`orders` 普通关系表；System 中必须注册为 `engine_type=tidb`，宿主机连接 `localhost:${TIDB_PORT:-4000}`，容器网络连接 `business-tidb:4000`，默认账号 `root`、空密码。镜像在 Compose 中直接固定版本和 digest，不接受环境变量覆盖。首版只开放经真实 T2 验证的非空间目录、查询、bounded watermark 和普通表写入能力，不声明 MySQL replication、TiCDC、空间或分区变化应用。
-
-TiDB Provider 的唯一 T2 入口是仓库根 `make test-common-tidb`。门禁拥有独立的无卷三组件 Compose project，创建并删除名称含 `disposable` 的 database，覆盖真实目录/Facts、参数查询、BatchRead、Snapshot Isolation 下的 bounded watermark resume，以及 prepare/session/delete/upsert；成功、失败和中断均执行 `down --volumes --remove-orphans` 并验证容器零残留。同一 owner 脚本可在 Linux x86_64 GitHub Hosted 和 macOS Docker Desktop 执行。
-
-`bash scripts/start.sh -opengauss` 启动官方 openGauss 6.0.6 LTS 介质并幂等初始化 `${OPENGAUSS_DATABASE:-business}`。样例与 MySQL/OceanBase 的普通业务域一致，包含 `customers`、`products`、`orders`、`order_items` 和连接探针，覆盖主外键、唯一约束、复合索引、Decimal、Boolean 与时间字段。System 中必须注册为 `engine_type=opengauss`；宿主机连接 `localhost:${OPENGAUSS_PORT:-5435}`，容器网络连接 `business-opengauss:5432`，固定账号 `gaussdb`。不得登记为 PostgreSQL，也不得据 PG 兼容性宣称 PostGIS、CDC 或 PostgreSQL 扩展能力。
-
-`bash scripts/start.sh -kingbase` 在 owner-managed Linux x86_64 主机启动 `kingbase` Compose profile 下的无卷 KingbaseES PG 模式容器，并反复执行 `business/kingbase/init.sql` 收敛探针、`customers`、`products`、`orders` 与 `order_items` 样例。调用前必须从 owner-only 当前 shell 注入 `KINGBASE_PASSWORD`、`ADDP_KINGBASE_LICENSE_FILE` 与 `ADDP_KINGBASE_LICENSE_SHA256`；可选覆盖 `KINGBASE_DATABASE`、`KINGBASE_USER` 与 `KINGBASE_PORT`。该选项必须独立使用，且不属于 `-all`。System 中必须注册为 `engine_type=kingbase`，宿主机连接 `127.0.0.1:${KINGBASE_PORT:-5436}`。停止和重启分别使用 `bash scripts/stop.sh -kingbase`、`bash scripts/restart.sh -kingbase`；状态检查使用 `bash scripts/kingbase.sh status`。停止会删除本轮容器并验证零残留。
-
-`bash scripts/start.sh -dameng` 在 ARM64 Docker Server 上构建并启动 DM8 官方介质数据库，反复执行 `business/dameng/init.sql` 收敛 `ADDP_ENGINE_PROBE` 与 `ADDP_RELATIONAL_SAMPLE`。宿主机连接为 `127.0.0.1:${DAMENG_PORT:-5236}`，固定 disposable 测试用户由脚本创建；System 以 `engine_type=dameng` 登记该端点。停止使用 `bash scripts/stop.sh -dameng`，状态检查使用 `bash scripts/dameng.sh status`；停止会删除本轮容器并验证零残留，本地镜像与官方介质缓存由显式清理或 T5 owner 门禁回收。
+- `make test-common-oceanbase` 需显式传 `ADDP_TEST_OCEANBASE_HOST`、`ADDP_TEST_OCEANBASE_PORT`、`ADDP_TEST_OCEANBASE_USER`、`ADDP_TEST_OCEANBASE_PASSWORD`。核连接、字段统计、命名参数与受控只读事务，仅清当轮表，保留固定样例。限非空间 InnoDB 基表一致读、安全建表、增可空列、事务分批 insert、覆盖前精确删表及显式非空稳定键幂等 upsert。排除空间、CDC 与 Oracle 模式。
+- `make test-common-tidb` 在 Linux x86_64 Hosted 或 macOS Desktop 独占无卷三组件项目，用 Snapshot Isolation 验续读。正常、失败和中断均 `down --volumes --remove-orphans` 并核容器零残留。只认非空间目录、查询、有界水位和普通表写入，不含 MySQL replication、TiCDC、空间和分区变更应用。
 
 ### scripts/online-workbench-mysql-fixture.sh - Workbench T4 MySQL Fixture
 
@@ -520,7 +522,9 @@ cd business && bash scripts/start.sh -oracle
 
 ### Oracle CDC 测试源
 
-`bash scripts/start.sh -oracle` 会在数据库 ready 后执行 `oracle/init-cdc.sh`，幂等启用 `ARCHIVELOG`、force logging、minimal supplemental logging，并创建 `${ORACLE_CDC_USER:-C##ADDP_CDC}` LogMiner 专用 common user。`CUSTOMERS`、`CUSTOMER_LOCATIONS` 和 `SPATIAL_FEATURES` 由 `init.sql` 幂等启用 `SUPPLEMENTAL LOG DATA (ALL) COLUMNS`，分别作为普通字段、单一 Point 和混合二维几何族 CDC 样例。Oracle Engine 使用 schema owner 的 business 主账号做 Catalog/读取，并供 Transfer 创建 generation-owned Spatial WKB/GeoJSON 镜像表、行级触发器和 DDL guard；XYZ 场景使用 GeoJSON CLOB 保留 Z，Transfer 最终仍输出 EWKB。System 的 `connection_info` 另存 `cdc_database_name`、`cdc_user` 和加密的 `cdc_password`，LogMiner 不复用业务账号或 SYS。
+`bash scripts/start.sh -oracle` 待库就绪后幂等调用 `oracle/init-cdc.sh`，启用 ARCHIVELOG、force logging、minimal supplemental logging，创建 LogMiner common user `${ORACLE_CDC_USER:-C##ADDP_CDC}`。`init.sql` 幂等为 CUSTOMERS、CUSTOMER_LOCATIONS、SPATIAL_FEATURES（普通、Point、二维混合几何）启用 `SUPPLEMENTAL LOG DATA (ALL) COLUMNS`。
+
+schema owner 的 business 主账号负责目录、读取和 Transfer 按 generation 建 WKB／GeoJSON 镜像、行触发器、DDL guard。XYZ 通过 GeoJSON CLOB 保 Z，输出 EWKB。LogMiner 不复用主账号或 SYS，System `connection_info` 另存 `cdc_database_name`、`cdc_user` 和加密 `cdc_password`。
 
 启用 Redpanda 时，脚本会创建或轮换 `${BUSINESS_KAFKA_READER_USERNAME:-addp_transfer}` 的 SCRAM-SHA-256 密码，并只授予读取 Topic、消费组和描述集群所需权限。System 中统一注册为 `engine_type=kafka`，连接 `localhost:${BUSINESS_KAFKA_PORT:-29092}`；不要注册 `addp-redpanda` 的 Infra Kafka 地址。
 
