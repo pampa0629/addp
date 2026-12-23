@@ -7813,6 +7813,21 @@ def _fill_level_reachability_oracle(values):
     return result
 
 
+def test_dem_fill_depressions_row_order_and_exact_spill_levels():
+    import operators.raster_compute as compute
+    # Equal outlets retain the sign of the first row-major spill. A ridge
+    # separates the second basin, whose lowest exit is one ULP above 1.
+    spill = np.nextafter(1., 2.)
+    values = np.array([[9., -0., 9., spill, 9.],
+                       [0., -1., 9., 1.,    9.],
+                       [9.,  9., 9., 9.,    9.]], order='F')
+    expected = values.copy()
+    expected[1, 1] = -0.
+    expected[1, 3] = spill
+    compute._priority_flood(values)
+    np.testing.assert_array_equal(values.view(np.uint64), expected.view(np.uint64))
+
+
 @pytest.mark.parametrize('seed', range(15))
 def test_dem_fill_depressions_independent_minimax_oracle(tmp_path, seed):
     import operators.raster_compute as compute

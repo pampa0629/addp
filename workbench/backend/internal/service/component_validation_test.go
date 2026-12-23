@@ -477,3 +477,29 @@ func TestParameterDisplaySourcesValidateExplicitLookupContract(t *testing.T) {
 		t.Fatalf("display source did not roundtrip: %v", err)
 	}
 }
+
+func TestComponentCannotReuseFieldsAfterServiceScopeNarrows(t *testing.T) {
+	descriptor := testDescriptor(false)
+	component := models.ComponentConfiguration{
+		Name: "Orders", ServiceRef: &descriptor.Ref,
+		QueryTemplate: models.ComponentQueryTemplate{
+			Select: []string{"amount"}, PageLimit: 10, Format: "json",
+		},
+		RendererType: models.RendererTypeTable, RendererConfig: json.RawMessage(`{"columns":["amount"]}`),
+	}
+	descriptor.InputContract.Fields = descriptor.InputContract.Fields[1:]
+	descriptor.OutputContract.Fields = descriptor.OutputContract.Fields[1:]
+	descriptor.InputContract.Order.StableKey = []string{}
+	if err := validateComponentConfiguration(component, descriptor); err != nil {
+		t.Fatalf("a hidden pagination key must not prevent an allowed query: %v", err)
+	}
+	component.QueryTemplate.Select = []string{"amount", "id"}
+	if validateComponentConfiguration(component, descriptor) == nil {
+		t.Fatal("accepted a field missing from the current contract")
+	}
+	component.QueryTemplate.Select = []string{"amount"}
+	component.QueryTemplate.OrderBy = []models.QueryOrder{{Field: "id", Direction: "asc"}}
+	if validateComponentConfiguration(component, descriptor) == nil {
+		t.Fatal("accepted explicit sorting by the hidden key")
+	}
+}

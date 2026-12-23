@@ -193,10 +193,18 @@ async function openGlobeFixture(page, depth = [400, 400.010009765625], compare =
   return { selections, batches, shaderErrors, treeReads, get state() { return state }, get lastPoint() { return lastPoint } }
 }
 
-test('NetCDF preview uses attached item metadata on deep link and tree reselection', async ({ page }) => {
+test('NetCDF deep link and tree reselection reuse metadata without loading unrelated viewers', async ({ page }) => {
   const metadataReads = []
+  const unrelatedViewers = []
+  const deferred = new Set([
+    'GaussianSplatPreview.vue', 'Model3DPreview.vue', 'PointCloudPreview.vue',
+    'ThreeDTilesPreview.vue', 'S3MPreview.vue', 'LineageViewer.vue'
+  ])
   page.on('request', request => {
-    if (new URL(request.url()).pathname.endsWith('/meta/items/31')) metadataReads.push(request.url())
+    const path = new URL(request.url()).pathname
+    if (path.endsWith('/meta/items/31')) metadataReads.push(request.url())
+    const file = path.split('/').pop()
+    if (deferred.has(file)) unrelatedViewers.push(file)
   })
   await openGlobeFixture(page)
   const globe = page.getByRole('button', { name: '3D globe' })
@@ -209,6 +217,7 @@ test('NetCDF preview uses attached item metadata on deep link and tree reselecti
   await (await reread).finished()
   await expect(globe).toBeVisible()
   expect(metadataReads).toEqual([])
+  expect(unrelatedViewers).toEqual([])
 })
 
 for (const outcome of ['visible', 'hidden', 'revoked', 'switch', 'denied', 'stale']) {

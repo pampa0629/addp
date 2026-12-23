@@ -18,12 +18,14 @@ import {
   VideoPlay, WarningFilled, ZoomIn, ZoomOut
 } from '@element-plus/icons-vue'
 import App from './App.vue'
-import GaussianSplatPreview from '@/components/explorer/GaussianSplatPreview.vue'
-import Model3DPreview from '@/components/explorer/Model3DPreview.vue'
-import PointCloudPreview from '@/components/explorer/PointCloudPreview.vue'
-import ThreeDTilesPreview from '@/components/explorer/ThreeDTilesPreview.vue'
-import S3MPreview from '@/components/explorer/S3MPreview.vue'
 import CadPreview from '@/components/explorer/CadPreview.vue'
+import {
+  GaussianSplatPreview,
+  Model3DPreview,
+  PointCloudPreview,
+  ThreeDTilesPreview,
+  S3MPreview
+} from '@/plugins/previews/spatialComponents'
 import VectorTilePreview from '@/components/map/VectorTilePreview.vue'
 import { loadRuntimePlugins } from '@/plugins/previews/manifestLoader'
 import {
@@ -34,7 +36,8 @@ import {
   TablePreview, GeoJsonPreview,
   mapMessagesZhCn, mapMessagesEn, setMapConfigAPI
 } from '@common-ui-map'
-import { graphMessagesZhCn, graphMessagesEn } from '@addp/common-frontend/graph'
+import graphMessagesZhCn from '@addp/common-frontend/graph/i18n/zh-cn.json'
+import graphMessagesEn from '@addp/common-frontend/graph/i18n/en.json'
 import configAPI from '@/api/config'
 // 注入真实的地图配置 API，使 common-frontend/map 组件能获取到地图密钥
 setMapConfigAPI(configAPI)

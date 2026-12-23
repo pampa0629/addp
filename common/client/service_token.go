@@ -200,6 +200,11 @@ func (s *OAuthServiceTokenSource) token(ctx context.Context, cacheKey string, co
 		}
 		s.mu.Lock()
 		now := s.now().UTC()
+		// Version lookup and cache contention can outlive the caller.
+		if err := ctx.Err(); err != nil {
+			s.mu.Unlock()
+			return "", err
+		}
 		if cached, exists := s.cache[cacheKey]; exists && cached.version == version && cached.refreshAt.After(now) {
 			s.mu.Unlock()
 			return cached.value, nil
@@ -392,6 +397,11 @@ func (s *OAuthServiceTokenSource) exchange(ctx context.Context, cacheKey string,
 			advance = 45 + rand.IntN(30)
 		}
 		refreshAt = refreshAt.Add(-time.Duration(advance) * time.Second)
+	}
+	// A buffered HTTP response may win the transport cancellation race.
+	// Check at publication so live waiters cannot reuse a canceled result.
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	s.cache[cacheKey] = cachedServiceToken{value: payload.AccessToken, version: version, refreshAt: refreshAt}
 	return payload.AccessToken, nil

@@ -1,6 +1,7 @@
 package models
 
 import (
+	"slices"
 	"time"
 
 	"github.com/addp/common/dataitem"
@@ -146,7 +147,17 @@ func (q *QueryService) GetSpatialInfo() *datatype.SpatialInfo {
 	if snapshot == nil || snapshot.Spatial == nil {
 		return nil
 	}
-	return snapshot.Spatial.Clone()
+	spatial := snapshot.Spatial.Clone()
+	if _, restricted := q.DataConfig["allowed_fields"]; restricted {
+		allowed := q.GetAllowedFields()
+		if !slices.Contains(allowed, spatial.PrimaryGeometryName()) {
+			return nil
+		}
+		spatial.GeometryColumns = slices.DeleteFunc(spatial.GeometryColumns, func(g datatype.GeometryColumnInfo) bool {
+			return !slices.Contains(allowed, g.Name)
+		})
+	}
+	return spatial
 }
 
 // GetTableInfo 获取已发布表输出契约。
@@ -217,22 +228,36 @@ func (q *QueryService) GetStableKey() []string {
 	return result
 }
 
+// GetAllowedFields 仅存量未指定范围的定义使用已冻结的快照字段。
+func (q *QueryService) GetAllowedFields() []string {
+	if _, present := q.DataConfig["allowed_fields"]; present {
+		return q.fieldList("allowed_fields")
+	}
+	if table := q.GetTableInfo(); table != nil {
+		return table.FieldNames()
+	}
+	return nil
+}
+
+func (q *QueryService) fieldList(key string) []string {
+	if fields, ok := q.DataConfig[key].([]string); ok {
+		return slices.Clone(fields)
+	}
+	fields, _ := q.DataConfig[key].([]any)
+	names := make([]string, 0, len(fields))
+	for _, v := range fields {
+		name, ok := v.(string)
+		if !ok || name == "" {
+			return nil
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
 // GetDefaultFields 获取默认返回字段
 func (q *QueryService) GetDefaultFields() []string {
-	if q.DataConfig == nil {
-		return nil
-	}
-	fields, ok := q.DataConfig["default_fields"].([]interface{})
-	if !ok {
-		return nil
-	}
-	result := make([]string, 0, len(fields))
-	for _, f := range fields {
-		if str, ok := f.(string); ok {
-			result = append(result, str)
-		}
-	}
-	return result
+	return q.fieldList("default_fields")
 }
 
 // GetFilterableFields 获取可过滤字段
@@ -247,20 +272,7 @@ func (q *QueryService) GetFilterableFields() []string {
 		}
 		return nil
 	}
-	if q.DataConfig == nil {
-		return nil
-	}
-	fields, ok := q.DataConfig["filterable_fields"].([]interface{})
-	if !ok {
-		return nil
-	}
-	result := make([]string, 0, len(fields))
-	for _, f := range fields {
-		if str, ok := f.(string); ok {
-			result = append(result, str)
-		}
-	}
-	return result
+	return q.fieldList("filterable_fields")
 }
 
 // GetProtocolConfig 获取指定协议的配置

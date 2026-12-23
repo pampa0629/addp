@@ -5902,20 +5902,28 @@ def _dem_open_outlets(valid):
 
 def _priority_flood(values):
     """Eight-connected minimax flood, with every invalid boundary open (epsilon=0)."""
-    height, width = values.shape
+    width = values.shape[1]
     valid = np.isfinite(values)
-    visited = _dem_open_outlets(valid)
-    queue = [(float(values[row, col]), int(row), int(col)) for row, col in np.argwhere(visited)]
+    outlets = _dem_open_outlets(valid)
+    # Row-major indices retain the heap's (level, row, column) tie order.
+    flat = values.flat
+    queue = [(float(flat[i]), int(i)) for i in np.flatnonzero(outlets)]
     heapq.heapify(queue)
+    # An offset crossing a row boundary lands on an edge cell. Every edge
+    # cell is already an outlet or invalid, so none can ever be pending.
+    valid[outlets] = False
+    pending = memoryview(valid.ravel())
+    offsets = (-width-1, -width, -width+1, -1, 1, width-1, width, width+1)
+    size = len(flat)
     while queue:
-        level, row, col = heapq.heappop(queue)
-        for y in range(max(0, row-1), min(height, row+2)):
-            for x in range(max(0, col-1), min(width, col+2)):
-                if valid[y, x] and not visited[y, x]:
-                    visited[y, x] = True
-                    elevation = max(level, float(values[y, x]))
-                    values[y, x] = elevation
-                    heapq.heappush(queue, (elevation, y, x))
+        level, index = heapq.heappop(queue)
+        for offset in offsets:
+            target = index + offset
+            if 0 <= target < size and pending[target]:
+                pending[target] = False
+                elevation = max(level, float(flat[target]))
+                flat[target] = elevation
+                heapq.heappush(queue, (elevation, target))
 
 
 def raster_fill_depressions(input_raster, band, elevation_unit):

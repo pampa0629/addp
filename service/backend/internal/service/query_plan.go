@@ -64,7 +64,24 @@ func prepareQueryResult(service *models.QueryService, request *models.QueryExecu
 		}
 		fields[field.Name] = field
 	}
-	selected, err := selectedQueryFields(service, request.Select, fields, table.FieldNames())
+	allowed := service.GetAllowedFields()
+	if len(allowed) == 0 {
+		return nil, nil, nil, fmt.Errorf("%w: empty output scope", ErrInvalidStructuredQuery)
+	}
+	visible := make(map[string]datatype.FieldInfo, len(allowed))
+	for _, name := range allowed {
+		field, ok := fields[name]
+		if _, duplicate := visible[name]; !ok || duplicate {
+			return nil, nil, nil, fmt.Errorf("%w: invalid output scope", ErrInvalidStructuredQuery)
+		}
+		visible[name] = field
+	}
+	for _, name := range service.GetFilterableFields() {
+		if _, ok := visible[name]; !ok {
+			return nil, nil, nil, fmt.Errorf("%w: invalid filter scope", ErrInvalidStructuredQuery)
+		}
+	}
+	selected, err := selectedQueryFields(service, request.Select, visible, allowed)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -77,7 +94,7 @@ func prepareQueryResult(service *models.QueryService, request *models.QueryExecu
 			selected = append(selected, geometryColumn)
 		}
 	}
-	orderBy, err := effectiveQueryOrder(request.OrderBy, stableKey, fields)
+	orderBy, err := effectiveQueryOrder(request.OrderBy, stableKey, visible)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -625,6 +642,13 @@ func serviceDependencyVersion(service *models.QueryService) string {
 			return ""
 		}
 		payload := snapshot.DependencyHash + "\x00" + strings.Join(service.GetStableKey(), "\x00") + "\x00" + string(parameters)
+		if scope, ok := service.DataConfig["allowed_fields"]; ok {
+			encoded, err := json.Marshal(scope)
+			if err != nil {
+				return ""
+			}
+			payload += "\x00allowed_fields\x00" + string(encoded)
+		}
 		choices, err := service.ProtectionChoices()
 		if err != nil {
 			return ""

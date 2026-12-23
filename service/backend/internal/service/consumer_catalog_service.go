@@ -90,24 +90,40 @@ func BuildQueryConsumerDescriptor(service *models.QueryService, supportsContains
 		return nil, err
 	}
 	table := service.GetTableInfo()
+	allowed := service.GetAllowedFields()
+	visible := stringSet(allowed)
 	stableKey := service.GetStableKey()
+	// 复合键不完整时由执行层追加整个内部排序键，消费方不指定该排序。
+	for _, key := range stableKey {
+		if _, ok := visible[key]; !ok {
+			stableKey = nil
+			break
+		}
+	}
 
 	outputKind := models.ConsumerOutputKindTabular
 	spatialContract := consumerSpatialContract(service)
+	geometryColumn := ""
 	if spatialContract != nil {
 		outputKind = models.ConsumerOutputKindSpatialTabular
+		geometryColumn = spatialContract.PrimaryGeometryField
 	}
 	formats := consumerRESTFormats(service, spatialContract != nil)
 
 	filterable := stringSet(service.GetFilterableFields())
-	inputFields := make([]models.ConsumerQueryField, len(table.Fields))
-	outputFields := make([]models.ConsumerOutputField, len(table.Fields))
-	for index, field := range table.Fields {
+	inputFields := make([]models.ConsumerQueryField, len(allowed))
+	outputFields := make([]models.ConsumerOutputField, len(allowed))
+	fields := make(map[string]datatype.FieldInfo, len(table.Fields))
+	for _, field := range table.Fields {
+		fields[field.Name] = field
+	}
+	for index, name := range allowed {
+		field := fields[name]
 		_, canFilter := filterable[field.Name]
 		inputFields[index] = models.ConsumerQueryField{
 			Name: field.Name, Type: field.Type, ElementType: field.ElementType, Nullable: field.Nullable,
 			Selectable: true, Filterable: canFilter,
-			Operators: consumerFieldOperators(field, canFilter, service.GetGeometryColumn(), supportsContains),
+			Operators: consumerFieldOperators(field, canFilter, geometryColumn, supportsContains),
 			Sortable:  !field.Nullable && isStableOrderFieldType(field.Type),
 		}
 		outputFields[index] = models.ConsumerOutputField{
@@ -129,7 +145,7 @@ func BuildQueryConsumerDescriptor(service *models.QueryService, supportsContains
 	}
 	defaultSelection := service.GetDefaultFields()
 	if len(defaultSelection) == 0 {
-		defaultSelection = table.FieldNames()
+		defaultSelection = allowed
 	}
 	operation := models.ConsumerOperation{
 		Key: "query", Method: "POST", Path: "/api/query/" + service.ServiceName + "/query",
@@ -138,7 +154,7 @@ func BuildQueryConsumerDescriptor(service *models.QueryService, supportsContains
 	input := models.StructuredQueryInputContract{
 		Kind: "structured_query", NamedParameters: consumerNamedParameters(service.GetNamedParameters()), Fields: inputFields, DefaultSelection: append([]string(nil), defaultSelection...),
 		Filter:  models.ConsumerFilterContract{Combinators: []string{"and", "or", "not"}, MaxDepth: 16, MaxNodes: 256, MaxInValues: 1000},
-		Order:   models.ConsumerOrderContract{Directions: []string{"asc", "desc"}, StableKey: append([]string(nil), stableKey...)},
+		Order:   models.ConsumerOrderContract{Directions: []string{"asc", "desc"}, StableKey: append([]string{}, stableKey...)},
 		Page:    models.ConsumerPageContract{Kind: "cursor", DefaultLimit: defaultLimit, MaxLimit: maxLimit},
 		Formats: formats,
 		Intent: models.ConsumerQueryIntent{

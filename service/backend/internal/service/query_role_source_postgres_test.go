@@ -71,8 +71,8 @@ func TestSQLRoleSelectionAgainstPostgres(t *testing.T) {
 	}
 	t.Run("source grant for item 53", func(t *testing.T) {
 		if _, err := db.Exec(`CREATE EXTENSION IF NOT EXISTS postgis;
-          CREATE TABLE "` + schema + `".source53(id bigint PRIMARY KEY,geom geometry(Point,4326));
-          INSERT INTO "` + schema + `".source53 VALUES(1,ST_SetSRID(ST_Point(120,35),4326))`); err != nil {
+          CREATE TABLE "` + schema + `".source53(id bigint PRIMARY KEY,geom geometry(Point,4326),private_note text);
+          INSERT INTO "` + schema + `".source53 VALUES(1,ST_SetSRID(ST_Point(120,35),4326),'excluded-value')`); err != nil {
 			t.Fatal(err)
 		}
 		exerciseQuerySource(t, schema, conn)

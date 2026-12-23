@@ -60,6 +60,7 @@ func NewQueryServiceHandler(s *svc.QueryServiceService, executorSvc *svc.QueryEx
 
 // CreateService 创建新的查询服务
 // @Summary 创建查询服务 | Create query service
+// @Description 表和 SQL 服务的 data_config.allowed_fields 为非空输出清单，省略时冻结发布时的全部输出字段。默认字段和过滤字段必须在清单内。 | Table and SQL services use a nonempty data_config.allowed_fields list. Omission freezes all current fields. Defaults and filters must be subsets.
 // @Description PostgreSQL 原生单表创建时同步核实发布权限和来源读权，绑定服务版本。 | Native PostgreSQL tables require publish permission and source read access to bind the service revision.
 // @Tags QueryService
 // @Accept json
@@ -251,6 +252,7 @@ func (h *QueryServiceHandler) GetService(c *gin.Context) {
 
 // UpdateService 更新服务
 // @Summary 更新查询服务 | Update query service
+// @Description 原发布仅允许收窄 data_config.allowed_fields，省略保留当前范围。 | An existing publication may only narrow data_config.allowed_fields. Omission preserves its scope.
 // @Description 提交状态还需启用或停用权限。 | Status updates also require publish or offline permission.
 // @Description 仅提交版本和停用状态时保留失效脱敏选择并允许停用，重新启用或任何其他配置更新仍核验当前角色方式 | A version and inactive-status-only update preserves invalid masking choices and permits deactivation; reactivation and all other configuration updates verify current role methods
 // @Tags QueryService
@@ -452,6 +454,7 @@ func (h *QueryServiceHandler) RefreshSourceSnapshot(c *gin.Context) {
 // QueryData 查询服务数据
 // @Summary 执行查询服务 | Execute query service
 // @Description 保护门禁拒绝返回 403、data_protection_required 和按类型细分的本地化原因及处理建议，不返回原始错误或数据 | Protection refusals return 403, data_protection_required and a typed localized reason with a suggested action, without raw errors or data
+// @Description 选列、显式排序和过滤均受允许输出字段限制，导出和 API Key 调用遵循相同限制。 | The output allowlist applies to selection, explicit ordering and filtering, including exports and API Key calls.
 // @Description CSV 中缺失字段及空值输出为空单元格，保留实际字符串与非空标量 | CSV encodes missing and null fields as empty cells while preserving literal strings and non-null scalars
 // @Description require_untransformed 仅用于当前用户的私有 JSON 查询；要求 select、expected_service_id、expected_service_version 和 1 或 2 行首屏。unknown 不交付数据。 | require_untransformed is for private JSON reads by the current user. Requires select, expected_service_id, expected_service_version, and a first page of one or two rows. Unknown delivers no data.
 // @Tags QueryExecution

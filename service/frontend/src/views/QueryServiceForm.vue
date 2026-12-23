@@ -130,30 +130,6 @@
               <div class="help-text">{{ t('service.query.objectTableRuntimeHelp') }}</div>
             </el-form-item>
 
-            <!-- 字段配置（可选） -->
-            <el-divider content-position="left">字段配置（可选）</el-divider>
-
-            <el-form-item :label="t('service.query.defaultFieldsLabel')">
-              <el-input
-                v-model="defaultFieldsInput"
-                :placeholder="t('service.query.defaultFieldsPlaceholder')"
-                style="width: 100%"
-              />
-              <div class="help-text">
-                {{ t('service.query.defaultFieldsHelp') }}
-              </div>
-            </el-form-item>
-
-            <el-form-item :label="t('service.query.filterableFieldsLabel')">
-              <el-input
-                v-model="filterableFieldsInput"
-                :placeholder="t('service.query.filterableFieldsPlaceholder')"
-                style="width: 100%"
-              />
-              <div class="help-text">
-                {{ t('service.query.filterableFieldsHelp') }}
-              </div>
-            </el-form-item>
           </el-form>
         </el-card>
       </div>
@@ -219,16 +195,6 @@
 				<el-option v-for="field in filteredSQLStableKeyFields" :key="field.name" :label="field.name" :value="field.name" />
 			  </el-select>
 			  <div class="help-text">{{ t('service.query.stableKeyHelp') }}</div>
-			</el-form-item>
-
-			<el-form-item :label="t('service.query.defaultFieldsLabel')">
-			  <el-input v-model="defaultFieldsInput" :placeholder="t('service.query.defaultFieldsPlaceholder')" />
-			  <div class="help-text">{{ t('service.query.defaultFieldsHelp') }}</div>
-			</el-form-item>
-
-			<el-form-item :label="t('service.query.filterableFieldsLabel')">
-			  <el-input v-model="filterableFieldsInput" :placeholder="t('service.query.filterableFieldsPlaceholder')" />
-			  <div class="help-text">{{ t('service.query.filterableFieldsHelp') }}</div>
 			</el-form-item>
 
             <el-divider content-position="left">空间字段配置（可选）</el-divider>
@@ -378,6 +344,28 @@
                 {{ t('service.common.addKeyword') }}
               </el-button>
             </div>
+          </el-form-item>
+        </el-card>
+
+        <el-card v-if="form.config_type !== 'analytical'" :header="t('service.query.dividerFields')" style="margin-bottom: 20px">
+          <el-form-item :label="t('service.query.allowedFieldsLabel')" required>
+            <el-select v-model="allowedFields" multiple filterable clearable collapse-tags collapse-tags-tooltip :max-collapse-tags="5"
+              :placeholder="t('service.query.allowedRequired')" @change="trimFieldSelections">
+              <el-option v-for="name in fieldOptions" :key="name" :label="name" :value="name" />
+            </el-select>
+            <div class="help-text">{{ t(isEdit ? 'service.query.allowedEditHelp' : 'service.query.allowedHelp') }}</div>
+          </el-form-item>
+          <el-form-item :label="t('service.query.defaultFieldsLabel')">
+            <el-select v-model="defaultFieldsInput" multiple filterable clearable :placeholder="t('service.query.defaultFieldsPlaceholder')">
+              <el-option v-for="name in allowedFields" :key="name" :label="name" :value="name" />
+            </el-select>
+            <div class="help-text">{{ t('service.query.defaultFieldsHelp') }}</div>
+          </el-form-item>
+          <el-form-item :label="t('service.query.filterableFieldsLabel')">
+            <el-select v-model="filterableFieldsInput" multiple filterable clearable :placeholder="t('service.query.filterableFieldsPlaceholder')">
+              <el-option v-for="name in allowedFields" :key="name" :label="name" :value="name" />
+            </el-select>
+            <div class="help-text">{{ t('service.query.filterableFieldsHelp') }}</div>
           </el-form-item>
         </el-card>
 
@@ -546,7 +534,7 @@ const createForm = () => ({
   title: '',
   description: '',
   keywords: [],
-  public_access: true, // 默认公开访问
+  public_access: false,
   max_features: 1000
 })
 
@@ -615,8 +603,22 @@ const numericSQLNamedParameterTypes = new Set(['int', 'bigint', 'float', 'double
 
 // 字段配置输入
 const metricSource = ref(null)
-const defaultFieldsInput = ref('')
-const filterableFieldsInput = ref('')
+const fieldOptions = ref([])
+const allowedFields = ref([])
+const defaultFieldsInput = ref([])
+const filterableFieldsInput = ref([])
+const trimFieldSelections = () => {
+  const allowed = new Set(allowedFields.value)
+  defaultFieldsInput.value = defaultFieldsInput.value.filter(name => allowed.has(name))
+  filterableFieldsInput.value = filterableFieldsInput.value.filter(name => allowed.has(name))
+  if (!hasGeometryField.value) enableOgcFeatures.value = false
+}
+const loadOutputFields = (fields = [], config = {}) => {
+  fieldOptions.value = config.allowed_fields ?? fields.map(field => field.name)
+  allowedFields.value = [...fieldOptions.value]
+  defaultFieldsInput.value = [...(config.default_fields || [])]
+  filterableFieldsInput.value = [...(config.filterable_fields || [])]
+}
 
 // 协议启用状态
 const enableRestApi = ref(true) // REST API 默认启用，不可禁用
@@ -639,6 +641,7 @@ const captureDraft = () => {
     sqlGeometryColumn: sqlGeometryColumn.value,
     sqlSrid: sqlSrid.value,
     sqlGeometryType: sqlGeometryType.value,
+    allowedFields: allowedFields.value,
     defaultFields: defaultFieldsInput.value,
     filterableFields: filterableFieldsInput.value,
     metricSource: metricSource.value,
@@ -667,8 +670,7 @@ const resetDraft = () => {
   spatialMetadata.value = null
   sqlNamedParameters.value = []
   metricSource.value = null
-  defaultFieldsInput.value = ''
-  filterableFieldsInput.value = ''
+  loadOutputFields()
   enableOgcFeatures.value = false
   metricRestFormats.value = ['json']
   inputValue.value = ''
@@ -695,9 +697,9 @@ const rules = computed(() => ({
 const hasGeometryField = computed(() => {
   if (form.config_type === 'analytical') return false
   if (form.config_type === 'table') {
-    return spatialMetadata.value?.hasGeometry === true
+    return spatialMetadata.value?.hasGeometry === true && allowedFields.value.includes(spatialMetadata.value.geometryColumn)
   } else {
-    return sqlHasGeometry.value
+    return sqlHasGeometry.value && allowedFields.value.includes(sqlGeometryColumn.value)
   }
 })
 
@@ -733,7 +735,7 @@ const canProceed = computed(() => {
   } else if (currentStep.value === 1) {
     if (form.config_type === 'analytical') return !!metricSource.value
     if (form.config_type === 'table') {
-      return !!form.locator && (!tableUsesRuntime.value || (!!form.runtime_engine_id && selectedRuntimeAvailable.value))
+      return !!form.locator && fieldOptions.value.length > 0 && (!tableUsesRuntime.value || (!!form.runtime_engine_id && selectedRuntimeAvailable.value))
     } else {
 		return !!form.execution_engine_id && selectedExecutionEngineAvailable.value && !!form.sql_query && validSQLNamedParameters.value && !!sqlOutputContract.value?.table && sqlStableKey.value.length > 0
     }
@@ -795,7 +797,8 @@ const detectSQLOutputContract = async () => {
     })
 	if (!outputContractRequests.isCurrent(request, sqlOutputContractRequestKey())) return false
 
-		  sqlOutputContract.value = response
+      sqlOutputContract.value = response
+      loadOutputFields(response?.table?.fields || [])
 		  const outputNames = new Set((response?.table?.fields || []).map(field => field.name))
 		  sqlStableKey.value = sqlStableKey.value.filter(field => outputNames.has(field))
 		  if (sqlStableKey.value.length === 0 && Array.isArray(response?.table?.primary_key)) {
@@ -930,9 +933,18 @@ const handleEngineDropdownVisible = visible => {
   if (visible) loadStorageEngines()
 }
 
+// 切换来源时一并作废未完成的探测，避免旧字段进入新服务。
+watch(() => form.config_type, () => {
+  if (isEdit.value) return
+  resetSQLOutputContract()
+  handleTableSelection(null)
+}, { flush: 'sync' })
+
 // 方法：处理表选择（ResourceTreePicker 回调）
 const handleTableSelection = async (selection) => {
   tableMetadataRequests.invalidate()
+  loadOutputFields()
+  enableOgcFeatures.value = false
 
   if (!selection) {
     // 清空选择
@@ -968,6 +980,8 @@ const handleTableSelection = async (selection) => {
 
   if (!tableMetadataRequests.isCurrent(request, form.locator)) return
 
+  loadOutputFields(geometry.fields || [])
+  if (!fieldOptions.value.length) ElMessage.warning(t('service.query.noOutputFields'))
   // 如果检测到几何列，自动启用 OGC Features
   if (geometry.has_geometry) {
     spatialMetadata.value = {
@@ -977,7 +991,7 @@ const handleTableSelection = async (selection) => {
       geometryTypes: geometry.geometry_types || [],
       extent: geometry.extent
     }
-    enableOgcFeatures.value = true
+    enableOgcFeatures.value = hasGeometryField.value
     ElMessage.success(t('service.query.detectSpatialSuccess', { column: geometry.geometry_column, srid: geometry.srid }))
   } else {
     spatialMetadata.value = { hasGeometry: false }
@@ -1050,8 +1064,6 @@ const buildSQLOutputContract = () => {
 	return { ...(table ? { table } : {}), spatial }
 }
 
-const parseFieldInput = value => String(value || '').split(',').map(field => field.trim()).filter(Boolean)
-
 // 方法：提交表单
 const handleSubmit = async () => {
   if (versionConflict.value || submitting.value || loading.value) return
@@ -1061,6 +1073,10 @@ const handleSubmit = async () => {
   }
   if (form.config_type === 'sql' && !validSQLNamedParameters.value) {
     ElMessage.warning(t('service.query.namedParametersInvalid'))
+    return
+  }
+  if (form.config_type !== 'analytical' && !allowedFields.value.length && (!isEdit.value || fieldOptions.value.length)) {
+    ElMessage.warning(t('service.query.allowedRequired'))
     return
   }
   const version = editorVersion
@@ -1078,27 +1094,24 @@ const handleSubmit = async () => {
       max_features: form.max_features
     }
 
-    // Table 模式特有字段
+    if (form.config_type !== 'analytical') {
+      const dataConfig = {
+        protection_choices: JSON.parse(JSON.stringify(form.protection_choices)),
+        default_fields: [...defaultFieldsInput.value],
+        filterable_fields: [...filterableFieldsInput.value]
+      }
+      if (!isEdit.value || JSON.stringify(allowedFields.value) !== JSON.stringify(fieldOptions.value)) {
+        dataConfig.allowed_fields = [...allowedFields.value]
+      }
+      requestData.data_config = dataConfig
+    }
+
     if (form.config_type === 'table') {
       requestData.engine_id = form.engine_id
-      if (tableUsesRuntime.value) {
-        requestData.runtime_engine_id = form.runtime_engine_id
-      }
+      if (tableUsesRuntime.value) requestData.runtime_engine_id = form.runtime_engine_id
       requestData.schema_name = form.schema_name
       requestData.table_name = form.table_name
-
-      // 构建 data_config
-      const dataConfig = { protection_choices: JSON.parse(JSON.stringify(form.protection_choices)) }
-	  if (!isEdit.value && form.locator) {
-        dataConfig.locator = form.locator
-      }
-
-		  dataConfig.default_fields = parseFieldInput(defaultFieldsInput.value)
-		  dataConfig.filterable_fields = parseFieldInput(filterableFieldsInput.value)
-
-      if (Object.keys(dataConfig).length > 0) {
-        requestData.data_config = dataConfig
-      }
+      if (!isEdit.value && form.locator) requestData.data_config.locator = form.locator
     }
     // SQL 模式特有字段
     else if (form.config_type === 'sql') {
@@ -1116,16 +1129,10 @@ const handleSubmit = async () => {
 		  description: String(parameter.description || '').trim(),
 		  ...(!parameter.required ? { default: normalizeSQLNamedParameterValue(parameter) } : {})
 		}))
-		const dataConfig = { protection_choices: JSON.parse(JSON.stringify(form.protection_choices)) }
-		dataConfig.default_fields = parseFieldInput(defaultFieldsInput.value)
-		dataConfig.filterable_fields = parseFieldInput(filterableFieldsInput.value)
-
-		  if (!isEdit.value) {
-			const outputContract = buildSQLOutputContract()
-			requestData.output_contract = outputContract
-			dataConfig.stable_key = [...sqlStableKey.value]
-		  }
-		if (Object.keys(dataConfig).length > 0) requestData.data_config = dataConfig
+      if (!isEdit.value) {
+        requestData.output_contract = buildSQLOutputContract()
+        requestData.data_config.stable_key = [...sqlStableKey.value]
+      }
     }
 
     if (!isEdit.value && form.config_type === 'analytical') {
@@ -1135,7 +1142,7 @@ const handleSubmit = async () => {
     // 协议配置
     requestData.protocols = form.config_type === 'analytical' ? { rest_api: { enabled: true, formats: ['json'] } } : {
       rest_api: { enabled: true },
-      ogc_features: { enabled: enableOgcFeatures.value }
+      ogc_features: { enabled: enableOgcFeatures.value && hasGeometryField.value }
     }
 
     // 提交
@@ -1243,8 +1250,7 @@ watch(() => `${route.name}:${route.params.id || ''}`, async () => {
       })
 
 	  const snapshot = service.data_config?.source_snapshot
-	  defaultFieldsInput.value = (service.data_config?.default_fields || []).join(',')
-	  filterableFieldsInput.value = (service.data_config?.filterable_fields || []).join(',')
+      loadOutputFields(service.output_contract?.table?.fields || snapshot?.table?.fields || [], service.data_config || {})
 	  const spatial = snapshot?.spatial
 	  const columns = spatial?.geometry_columns || []
 	  const primary = columns.find(column => column.name === spatial?.primary_geometry_column) || (columns.length === 1 ? columns[0] : null)
