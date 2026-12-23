@@ -570,7 +570,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "按行返回二值掩膜，不返回交互会话。 | Returns a row-major binary mask without any interactive session.",
+                "description": "按行返回二值掩膜。building_instances 返回窗内编号及各编号的分数，背景为 0，编号从 1 开始。 | Returns a row-major binary mask. For building_instances returns one-based window IDs with corresponding scores and zero background.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3029,6 +3029,12 @@
                 "mask": {
                     "type": "string",
                     "format": "byte"
+                },
+                "scores": {
+                    "type": "array",
+                    "items": {
+                        "type": "number"
+                    }
                 },
                 "target": {
                     "type": "string"

@@ -34,7 +34,16 @@ func TestReadSemanticExecutionChecksOwnerAndTenant(t *testing.T) {
 	if got, err := c.ReadPromptExecution(t.Context(), 7, id); err != nil || got != binding {
 		t.Fatal(got, err)
 	}
-	for _, target := range []string{"", "car and road"} {
+	binding.PromptTarget = inference.PromptBuildingInstances
+	if got, err := c.ReadPromptExecution(t.Context(), 7, id); err != nil || got != binding {
+		t.Fatal(got, err)
+	}
+	binding.Instance = true
+	if _, err := c.ReadPromptExecution(t.Context(), 7, id); err == nil {
+		t.Fatal("prompt cannot claim the CPU instance operation")
+	}
+	binding.Instance = false
+	for _, target := range []string{"", "car and road", "tree_instances"} {
 		binding.PromptTarget = target
 		if _, err := c.ReadPromptExecution(t.Context(), 7, id); err == nil {
 			t.Fatal("invalid batch binding")

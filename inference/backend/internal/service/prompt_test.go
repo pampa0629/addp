@@ -17,9 +17,13 @@ import (
 )
 
 func TestPromptWindow(t *testing.T) {
-	for _, mode := range []string{"success", "revoked", "badPNG", "invalidGray", "wrongSize", "empty", "releaseFailure"} {
+	for _, mode := range []string{"success", "instances", "revoked", "badPNG", "invalidGray", "wrongSize", "empty", "releaseFailure"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
+			target, text := "tree", "tree"
+			if mode == "instances" {
+				target, text = ci.PromptBuildingInstances, "building"
+			}
 			owner := &testSemanticOwner{}
 			var actions []string
 			var scope string
@@ -59,7 +63,7 @@ func TestPromptWindow(t *testing.T) {
 						response.Width--
 					}
 				case "prompt":
-					if req.Prompt == nil || req.Prompt.Text != "tree" || req.Prompt.Labels != nil || req.Prompt.Points != nil {
+					if req.Prompt == nil || req.Prompt.Text != text || req.Prompt.Labels != nil || req.Prompt.Points != nil {
 						t.Error("wrong prompt")
 					}
 					if mode == "revoked" {
@@ -80,7 +84,12 @@ func TestPromptWindow(t *testing.T) {
 					}
 					if mode != "empty" {
 						response.Masks = append(response.Masks, m)
-						m.X--
+						if mode == "instances" {
+							m.X -= 2
+							m.Score = .65
+						} else {
+							m.X--
+						}
 						response.Masks = append(response.Masks, m)
 					}
 				case "release":
@@ -112,7 +121,7 @@ func TestPromptWindow(t *testing.T) {
 				t.Fatal(err)
 			}
 			rt.ConfigureSemanticExecutions(owner)
-			e := ci.SemanticExecution{PromptTarget: "tree", DispatchSHA256: strings.Repeat("a", 64), TenantID: 8, ExecutionID: uuid.NewString(), Attempt: 1, AuthorizationID: 10, EngineID: 5, ConnectionVersion: 2, Profile: *profile}
+			e := ci.SemanticExecution{PromptTarget: target, DispatchSHA256: strings.Repeat("a", 64), TenantID: 8, ExecutionID: uuid.NewString(), Attempt: 1, AuthorizationID: 10, EngineID: 5, ConnectionVersion: 2, Profile: *profile}
 			owner.binding = e
 			if result, err := rt.PromptWindow(ctx, e, nil); err != nil || result != nil {
 				t.Fatal(err)
@@ -144,13 +153,19 @@ func TestPromptWindow(t *testing.T) {
 			if strings.Join(actions, ",") != want {
 				t.Fatal(actions)
 			}
-			if mode == "success" || mode == "empty" {
+			if mode == "instances" {
+				expected := make([]byte, 1024*1024)
+				copy(expected[len(expected)-5:], []byte{1, 0, 2, 0, 2})
+				if err != nil || result == nil || !bytes.Equal(result.Mask, expected) || len(result.Scores) != 2 || result.Scores[0] != .65 || result.Scores[1] != .81 {
+					t.Fatal("wrong local IDs or scores", err)
+				}
+			} else if mode == "success" || mode == "empty" {
 				expected := make([]byte, 1024*1024)
 				if mode == "success" {
 					copy(expected[len(expected)-4:], []byte{1, 1, 1, 1})
 				}
-				if err != nil || !bytes.Equal(result, expected) {
-					t.Fatal(len(result), err)
+				if err != nil || result == nil || len(result.Scores) > 0 || !bytes.Equal(result.Mask, expected) {
+					t.Fatal("wrong binary mask", err)
 				}
 			} else if err == nil || result != nil {
 				t.Fatal("published invalid result")

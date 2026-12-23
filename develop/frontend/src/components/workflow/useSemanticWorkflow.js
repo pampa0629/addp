@@ -5,7 +5,9 @@ import { useAuthStore } from '@/store/auth'
 
 export const semanticScales = [1, 2, 4]
 
-export const promptTargets = ['building', 'road', 'tree', 'car']
+export function promptTargets(values) {
+  return ['building', 'building_instances', 'road', 'tree', 'car'].filter(key => values?.includes(key))
+}
 
 export const segmentationOperators = ['prompt_segment', 'semantic_segment', 'instance_segment', 'building_review', 'oriented_object_detect']
 
@@ -153,7 +155,9 @@ export function useSemanticWorkflow(engine, operators, workflow, resetValidation
         })
       }
       if (operator === 'prompt_segment') {
-        if (!promptTargets.includes(params.target)) issue('target', 'invalidTarget')
+        const op = operators.value.find(item => item.name === operator && item.engine_type === 'ai_workflow')
+        const field = op?.public_parameters?.find(p => p.name === 'target')
+        if (!promptTargets(field?.enum).includes(params.target)) issue('target', 'invalidTarget')
         if (!params.model_profile_id) issue('model_profile_id', 'choose')
       }
       if (params.model_profile_id) {

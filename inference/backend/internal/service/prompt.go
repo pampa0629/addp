@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/png"
 	"math"
+	"sort"
 	"time"
 
 	ci "github.com/addp/common/inference"
@@ -81,9 +82,15 @@ func (s *Runtime) promptBinding(ctx context.Context, e ci.SemanticExecution) (*r
 	return r, nil
 }
 
+type PromptRaster struct {
+	Mask []byte
+	// Entry i is the original confidence of local instance i+1, never a global ID.
+	Scores []float64
+}
+
 // PromptWindow owns the entire short-lived provider session. Callers can
 // supply pixels only. The target is taken from Develop's frozen attempt.
-func (s *Runtime) PromptWindow(ctx context.Context, e ci.SemanticExecution, w *modelpackage.Window) (mask []byte, err error) {
+func (s *Runtime) PromptWindow(ctx context.Context, e ci.SemanticExecution, w *modelpackage.Window) (raster *PromptRaster, err error) {
 	const n = 1024
 	if !e.Valid() || e.PromptTarget == "" || w != nil && (w.Width != n || w.Height != n || len(w.RGB) != 3*n*n) {
 		return nil, ErrInvalidRequest
@@ -115,7 +122,7 @@ func (s *Runtime) PromptWindow(ctx context.Context, e ci.SemanticExecution, w *m
 		req.Action = "release"
 		req.Prompt = nil
 		if _, releaseErr := s.invokeSegment(cleanup, r, req); releaseErr != nil && err == nil {
-			mask = nil
+			raster = nil
 			err = releaseErr
 		}
 	}()
@@ -136,7 +143,12 @@ func (s *Runtime) PromptWindow(ctx context.Context, e ci.SemanticExecution, w *m
 		return nil, err
 	}
 	req.Action = "prompt"
-	req.Prompt = &ci.SegmentPrompt{Text: e.PromptTarget}
+	target := e.PromptTarget
+	instances := target == ci.PromptBuildingInstances
+	if instances {
+		target = "building"
+	}
+	req.Prompt = &ci.SegmentPrompt{Text: target}
 	reply, err := s.invokeSegment(ctx, r, req)
 	if err != nil {
 		return nil, err
@@ -144,10 +156,22 @@ func (s *Runtime) PromptWindow(ctx context.Context, e ci.SemanticExecution, w *m
 	if reply.Width != n || reply.Height != n {
 		return nil, ErrUpstreamFailed
 	}
-	mask = make([]byte, n*n)
+
 	for _, m := range reply.Masks {
 		if m.Score < 0 || m.Score > 1 || math.IsNaN(m.Score) {
 			return nil, ErrUpstreamFailed
+		}
+	}
+	raster = &PromptRaster{Mask: make([]byte, n*n)}
+	if instances {
+		// Paint high confidence last. Equal scores retain the provider's order.
+		sort.SliceStable(reply.Masks, func(i, j int) bool { return reply.Masks[i].Score < reply.Masks[j].Score })
+	}
+	for i, m := range reply.Masks {
+		value := byte(1)
+		if instances {
+			value = byte(i + 1)
+			raster.Scores = append(raster.Scores, m.Score)
 		}
 		data, err := base64.StdEncoding.DecodeString(m.PNG)
 		if err != nil {
@@ -171,7 +195,7 @@ func (s *Runtime) PromptWindow(ctx context.Context, e ci.SemanticExecution, w *m
 					return nil, ErrUpstreamFailed
 				}
 				if v != 0 {
-					mask[(y+m.Y)*n+x+m.X] = 1
+					raster.Mask[(y+m.Y)*n+x+m.X] = value
 				}
 			}
 		}
@@ -179,5 +203,5 @@ func (s *Runtime) PromptWindow(ctx context.Context, e ci.SemanticExecution, w *m
 	if err = check(); err != nil {
 		return nil, err
 	}
-	return mask, nil
+	return raster, nil
 }

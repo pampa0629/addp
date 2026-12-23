@@ -154,3 +154,81 @@ def test_checkpoint_rejects_different_tenant_image_and_target(tmp_path):
         with pytest.raises(WorkflowExecutionError):
             runner.execute(definition)
         assert not out.exists()
+
+
+def test_building_ids_across_partition_seams(tmp_path):
+    src, prior, out = (tmp_path/f"{n}.tif" for n in ("source", "part", "final"))
+    image(src, 1001, 901)
+    model = PromptModel("profile", 1, "sam3", "building_instances")
+    calls = []
+
+    def predict(m, rgb):
+        i = len(calls) % 4
+        calls.append(i)
+        y, x = np.ogrid[:1024, :1024]
+        x = x + i % 2 * 832 - 96
+        y = y + i // 2 * 832 - 96
+        tile = np.zeros((1024, 1024), np.float32)
+        # Two touching buildings. The first spans all four windows, with different local IDs.
+        tile[(x >= 790) & (x < 860) & (y >= 800) & (y < 880)] = 64-i
+        tile[(x >= 860) & (x < 890) & (y >= 800) & (y < 880)] = i+1
+        # A masked source pixel cuts a one-pixel bridge in two.
+        tile[(x >= 450) & (x < 550) & (y == 450)] = 7
+        return m, tile
+
+    full = tmp_path/"whole.tif"
+    runner, dag = job(src, full, model, predict, scale=1)
+    runner.execute(dag)
+    runner, dag = job(src, prior, model, predict, Partition(1, 2), scale=1)
+    assert runner.execute(dag).final_result["complete"] is False
+    binary, dag = job(src, out, replace(model, label="building"), predict, Partition(2, 2), prior, scale=1)
+    with pytest.raises(WorkflowExecutionError):
+        binary.execute(dag)
+    assert calls == [0, 1, 2, 3, 0, 1] and not out.exists()
+    runner, dag = job(src, out, model, predict, Partition(2, 2), prior, scale=1)
+    result = runner.execute(dag).final_result
+    assert result["complete"] and result["nodata"] == -1 and result["window_count"] == 2
+    assert calls == [0, 1, 2, 3]*2 and out.read_bytes() == full.read_bytes()
+    ds = gdal.Open(str(out))
+    assert ds.GetRasterBand(1).DataType == gdal.GDT_Int32 and ds.GetRasterBand(1).GetNoDataValue() == -1
+    expected = np.zeros((901, 1001), np.int32)
+    expected[450, 450:500], expected[450, 500], expected[450, 501:550] = 1, -1, 2
+    expected[800:880, 790:860], expected[800:880, 860:890] = 3, 4
+    np.testing.assert_array_equal(ds.ReadAsArray(), expected)
+
+
+def test_building_seam_keeps_ambiguous_or_tiny_contacts_separate():
+    from segmentation import _seam_pairs
+    left = np.array([1]*60 + [2]*29 + [3]*30, np.uint8)
+    right = np.array([1]*30 + [2]*30 + [3]*29 + [4]*30, np.uint8)
+    assert list(_seam_pairs(left, right)) == [(3, 4)]
+
+
+def test_building_instances_empty_and_bad_windows(tmp_path):
+    src, dst = tmp_path/"image.tif", tmp_path/"out.tif"
+    image(src, 43, 19)
+    model = PromptModel("profile", 1, "sam3", "building_instances")
+    tile = np.zeros((1024, 1024), np.float32)
+    for invalid in (65, 1.5):
+        tile[96, 96] = invalid
+        runner, dag = job(src, dst, model, lambda m, _: (m, tile))
+        with pytest.raises(WorkflowExecutionError):
+            runner.execute(dag)
+        assert not dst.exists()
+    tile.fill(0)
+    runner, dag = job(src, dst, model, lambda m, _: (m, tile))
+    runner.execute(dag)
+    expected = np.zeros((19, 43), np.int32)
+    expected[9, 21] = -1
+    np.testing.assert_array_equal(gdal.Open(str(dst)).ReadAsArray(), expected)
+
+
+def test_building_instances_reject_oversized_grids_before_inference(tmp_path):
+    model = PromptModel("profile", 1, "sam3", "building_instances")
+    for width, height in [(2049, 2048), (129*832, 1)]:
+        src, dst = tmp_path/f"image{width}.tif", tmp_path/"out.tif"
+        image(src, width, height)
+        runner, dag = job(src, dst, model, lambda *_: pytest.fail("must not infer"), scale=1)
+        with pytest.raises(WorkflowExecutionError):
+            runner.execute(dag)
+        assert not dst.exists()

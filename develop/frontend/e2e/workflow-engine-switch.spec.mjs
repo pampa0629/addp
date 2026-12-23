@@ -1351,7 +1351,7 @@ async function setupSemanticDesigner(page, { resume = false, permitted = true, o
       .map(([id, title]) => op(id, title, [
         raster('image'), ...(id === 'building_review' ? [{ ...raster('candidates'), type: 'vector' }] : []),
         { name: 'model_profile_id', type: 'string', required: true },
-        { name: 'scale', type: 'integer', default: 1 }, id === 'prompt_segment' ? { name: 'target', type: 'string', required: true, enum: ['building', 'road', 'tree', 'car'] } : { name: 'threshold', type: 'float' },
+        { name: 'scale', type: 'integer', default: 1 }, id === 'prompt_segment' ? { name: 'target', type: 'string', required: true, enum: ['building', 'building_instances', 'road', 'tree', 'car'] } : { name: 'threshold', type: 'float' },
         ...(id === 'oriented_object_detect' ? [{ name: 'window_m', type: 'float', min: 1 }] : []),
         ...(id !== 'building_review' ? [
           { name: 'partition_count', type: 'integer' }, { name: 'partition_index', type: 'integer' },
@@ -1437,7 +1437,12 @@ for (const op of ['semantic_segment', 'prompt_segment', 'instance_segment']) {
   })
 }
 
-async function checkSegmentationWorkflow(page, operator, ground = false, part = 0) {
+test('AI Workflow keeps the SAM 3 building instance target through save and reload', async ({ page }) => {
+  await checkSegmentationWorkflow(page, 'prompt_segment', false, 0, true)
+})
+
+async function checkSegmentationWorkflow(page, operator, ground = false, part = 0, buildings = false) {
+  const promptChoice = buildings ? '建筑（分栋）' : '道路'
   const resume = part > 1
   await page.setViewportSize({ width: 1900, height: 1040 })
   const { backend, catalog, source, polygons, checkpoint, directory, chosen } = await setupSemanticDesigner(page, { operator, resume })
@@ -1522,8 +1527,9 @@ async function checkSegmentationWorkflow(page, operator, ground = false, part = 
     const target = page.locator('[data-param-name="target"]')
     await expect(target).toContainText('建筑')
     await target.locator('.el-select__wrapper').click()
-    await expect(page.getByRole('option')).toHaveText(['建筑', '道路', '树木', '汽车'])
-    await page.getByRole('option', { name: '道路', exact: true }).click()
+    await expect(page.getByRole('option')).toHaveText(['建筑', '建筑（分栋）', '道路', '树木', '汽车'])
+    await page.getByRole('option', { name: promptChoice, exact: true }).click()
+    if (buildings) await expect(profile).toContainText('保留 SAM 3 的建筑分界')
   } else {
     await threshold.fill('0.6345')
     await threshold.blur()
@@ -1554,7 +1560,7 @@ async function checkSegmentationWorkflow(page, operator, ground = false, part = 
   expect(load.params).toEqual({ locator: source.locator })
   expect(segment.operator).toBe(operator)
   expect(segment.depends_on).toEqual(withCandidates ? [load.id, tasks[1].id] : [load.id])
-  expect(segment.params).toEqual({ ...(multiple ? { multi_view: true } : {}), ...(part ? { partition_count: 3, partition_index: part } : {}), ...(withCandidates ? { [vector ? 'candidates' : 'previous']: { $ref: tasks[1].id, port: 'result' } } : {}), image: { $ref: load.id, port: 'result' }, model_profile_id: chosen.id, ...(ground ? { window_m: 64 } : { scale: 2 }), ...(prompt ? { target: 'road' } : { threshold: 0.6345 }) })
+  expect(segment.params).toEqual({ ...(multiple ? { multi_view: true } : {}), ...(part ? { partition_count: 3, partition_index: part } : {}), ...(withCandidates ? { [vector ? 'candidates' : 'previous']: { $ref: tasks[1].id, port: 'result' } } : {}), image: { $ref: load.id, port: 'result' }, model_profile_id: chosen.id, ...(ground ? { window_m: 64 } : { scale: 2 }), ...(prompt ? { target: buildings ? 'building_instances' : 'road' } : { threshold: 0.6345 }) })
   expect(save.depends_on).toEqual([segment.id])
   expect(save.params).toEqual({ [vector ? 'reviewed' : 'input_raster']: { $ref: segment.id, port: 'result' }, target_parent_locator: directory, target_name: filename, write_mode: 'create' })
   await page.reload()
@@ -1579,7 +1585,7 @@ async function checkSegmentationWorkflow(page, operator, ground = false, part = 
     await partNumber.blur()
   }
   if (multiple) await expect(multiView.getByRole('switch')).toBeChecked()
-  if (prompt) await expect(page.locator('[data-param-name="target"]')).toContainText('道路')
+  if (prompt) await expect(page.locator('[data-param-name="target"]')).toContainText(promptChoice)
   else await expect(threshold).toHaveValue('0.6345')
   await expect(page.locator('.workflow-output-target')).toContainText(filename)
   expect(JSON.stringify(backend.creates[0])).not.toContain(chosen.name)

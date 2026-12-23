@@ -232,7 +232,7 @@
                     {{ t('develop.semantic.refresh') }}
                   </el-button>
                   <div v-if="operator === 'prompt_segment'" class="field-hint">
-                    {{ t('develop.semantic.promptHint') }}
+                    {{ t(formData.target === 'building_instances' ? 'develop.semantic.buildingInstancesHint' : 'develop.semantic.promptHint') }}
                   </div>
                   <div v-if="operator === 'oriented_object_detect'" class="field-hint">
                     {{ t('develop.semantic.detectionHint') }}
@@ -245,7 +245,7 @@
                   </div>
                 </template>
                 <el-select v-else-if="semanticCatalog && param.name === 'target'" v-model="formData.target">
-                  <el-option v-for="target in promptTargets" :key="target" :value="target"
+                  <el-option v-for="target in promptTargets(param.enum)" :key="target" :value="target"
                     :label="t(`develop.semantic.targets.${target}`)" />
                 </el-select>
                 <template v-else-if="semanticCatalog && ['partition_count', 'partition_index'].includes(param.name)">

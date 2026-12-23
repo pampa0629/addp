@@ -44,7 +44,9 @@ class Model:
             raise ValueError("invalid semantic segmentation profile")
 
 
-PROMPT_TARGETS = ("building", "road", "tree", "car")
+BUILDING_INSTANCES = "building_instances"
+MAX_PROMPT_MASKS = 64
+PROMPT_TARGETS = ("building", BUILDING_INSTANCES, "road", "tree", "car")
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,10 @@ class PromptModel:
     step = 832
     threshold = .5
     instance = None
+
+    @property
+    def labeled(self):
+        return self.label == BUILDING_INSTANCES
 
     def validate(self):
         if (self.label not in PROMPT_TARGETS
@@ -184,10 +190,9 @@ def _decode(mask, seeds, spec):
     return mapping[labels]
 
 
-def _instances(source, folder, planes, threshold, spec, check):
+def _instances(source, folder, mask, decode, check):
     width, height = source.RasterXSize, source.RasterYSize
-    _, h, w = planes.shape
-    mask = planes[0] >= threshold
+    h, w = mask.shape
     masks = [source.GetRasterBand(i).GetMaskBand() for i in (1, 2, 3)]
 
     def blocks():
@@ -205,7 +210,7 @@ def _instances(source, folder, planes, threshold, spec, check):
     for _, _, xs, ys, invalid in blocks():
         iy, ix = np.nonzero(invalid)
         mask[ys[iy], xs[ix]] = False
-    labels = _decode(mask, planes[1], spec)
+    labels = decode(mask)
     output = folder / "instances.tif"
     ds = _grid(source, output, width, height, gdal.GDT_Int32)
     band = ds.GetRasterBand(1)
@@ -261,6 +266,54 @@ def _resume(previous, target, identity, completed, max_score, check):
         raise ValueError("segmentation partition checksum mismatch")
 
 
+def _seam_pairs(left, right):
+    """Match local IDs only with strict majority overlap in their shared strip."""
+    size = MAX_PROMPT_MASKS + 1
+    counts = np.bincount((left.astype(np.int32)*size + right).ravel(),
+                         minlength=size*size).reshape(size, size)
+    union = counts.sum(0) + counts.sum(1)[:, None] - counts
+    # Non-overlapping instance IDs imply at most one IoU > 1/2 per row or column.
+    a, b = np.nonzero((counts >= 30) & (2*counts > union))
+    foreground = (a > 0) & (b > 0)
+    return zip(a[foreground], b[foreground])
+
+
+def _stitch_buildings(atlas, model, w, h, check):
+    """Keep overlaps until the final partition. Number components after masking NoData."""
+    n, step = model.width, model.step
+    overlap = n - step
+    border = overlap // 2
+    columns = math.ceil(w / step)
+    parent = np.arange(columns * math.ceil(h / step) * MAX_PROMPT_MASKS + 1, dtype=np.int32)
+    output = np.zeros((h, w), dtype=np.int32)
+    band = atlas.GetRasterBand(1)
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for index, (x, y, dx, dy) in enumerate(_blocks(w, h, step)):
+        check()
+        u, v = x//step*n, y//step*n
+        tile = band.ReadAsArray(u, v, n, n)
+        offset = index * MAX_PROMPT_MASKS
+        if x:
+            left = band.ReadAsArray(u-overlap, v, overlap, n)
+            for a, b in _seam_pairs(left, tile[:, :overlap]):
+                parent[root(offset+b)] = root(offset-MAX_PROMPT_MASKS+a)
+        if y:
+            above = band.ReadAsArray(u, v-overlap, n, overlap)
+            for a, b in _seam_pairs(above, tile[:overlap]):
+                parent[root(offset+b)] = root(offset-columns*MAX_PROMPT_MASKS+a)
+        core = tile[border:border+dy, border:border+dx].astype(np.int32)
+        output[y:y+dy, x:x+dx] = np.where(core, core+offset, 0)
+    for i in range(1, len(parent)):
+        parent[i] = root(i)
+    return parent[output]
+
+
 def _run_grid(source, folder, model, scale, predict, check, regions, multi_view,
               partition=None, previous=None, tenant_id=None, threshold=None):
     model.validate()
@@ -268,7 +321,10 @@ def _run_grid(source, folder, model, scale, predict, check, regions, multi_view,
         raise ValueError("invalid working scale")
     width, height = source.RasterXSize, source.RasterYSize
     w, h = (width + scale - 1)//scale, (height + scale - 1)//scale
-    if model.instance and w*h > MAX_INSTANCE_PIXELS:
+    labeled = isinstance(model, PromptModel) and model.labeled
+    if labeled and regions is not None:
+        raise ValueError("building instances require a complete grid")
+    if (model.instance or labeled) and w*h > MAX_INSTANCE_PIXELS:
         raise ValueError("instance working grid too large")
     if multi_view and (not model.instance or regions is not None):
         raise ValueError("multiple views require a complete instance grid")
@@ -289,7 +345,15 @@ def _run_grid(source, folder, model, scale, predict, check, regions, multi_view,
     prompt = isinstance(model, PromptModel)
     path = folder / "probability.tif"
     scores = None
-    if not model.instance or partition:
+    max_score = 4 if multi_view else 1
+    if labeled:
+        # Store whole windows, including both sides of each seam. No model replay on resume.
+        if total * model.width**2 > 128 << 20:
+            raise ValueError("building window grid too large")
+        max_score = MAX_PROMPT_MASKS
+        scores = _grid(source, path, math.ceil(w/model.step)*model.width,
+                       math.ceil(h/model.step)*model.width, gdal.GDT_Byte)
+    elif not model.instance or partition:
         bands = 4 if multi_view else (2 if model.instance else 1)
         scores = _grid(source, path, w, h, gdal.GDT_Byte if prompt else gdal.GDT_Float32, bands)
     if partition:
@@ -297,7 +361,7 @@ def _run_grid(source, folder, model, scale, predict, check, regions, multi_view,
         algorithm = f"segmentation/v1/{model.width}/{model.step}"
         identity = partition.identity(source, tenant_id, model, scale, None, threshold, multi_view, algorithm)
         if previous is not None:
-            _resume(previous, scores, identity, partition.index-1, 4 if multi_view else 1, check)
+            _resume(previous, scores, identity, partition.index-1, max_score, check)
 
     # Instance directions can straddle a partition boundary. Persist unaveraged
     # sums in native order. The coarse planes occupy the top left of bands 3/4.
@@ -319,7 +383,7 @@ def _run_grid(source, folder, model, scale, predict, check, regions, multi_view,
     if partial:
         if model.instance:
             scores.WriteArray(planes)
-        checksum = _checkpoint_hash(scores, identity, partition.index, check, max_score=4 if multi_view else 1)
+        checksum = _checkpoint_hash(scores, identity, partition.index, check, max_score=max_score)
         scores.SetMetadataItem("ADDP_SEGMENT_ID", identity)
         scores.SetMetadataItem("ADDP_COMPLETED", str(partition.index))
         scores.SetMetadataItem("ADDP_CHECKSUM", checksum)
@@ -339,6 +403,8 @@ def _run_grid(source, folder, model, scale, predict, check, regions, multi_view,
         delta -= target[0]
         delta /= np.where(delta < 0, np.float32(3), np.float32(2))
         target[0] += delta
+    if labeled:
+        return _stitch_buildings(scores, model, w, h, check), count, summary
     if model.instance:
         return target, count, summary
     scores.FlushCache()
@@ -362,6 +428,7 @@ def _predict_scale(source, model, w, h, predict, check, regions, multi_view, tar
     border = (model.width - model.step)//2
     count = 0
     offset = 0
+    labeled = isinstance(model, PromptModel) and model.labeled
     for turns in range(4 if multi_view else 1):
         # A strided view puts the predicted core directly back in native order.
         if model.instance:
@@ -378,8 +445,14 @@ def _predict_scale(source, model, w, h, predict, check, regions, multi_view, tar
             actual, tile = predict(model, _window(work, x, y, model, turns))
             if (actual != model or not isinstance(tile, np.ndarray) or tile.dtype != np.float32
                     or tile.shape != shape
-                    or not np.isfinite(tile).all() or tile.min() < 0 or tile.max() > 1):
+                    or not np.isfinite(tile).all() or tile.min() < 0 or tile.max() > (MAX_PROMPT_MASKS if labeled else 1)):
                 raise ValueError("inconsistent inference result")
+            if labeled:
+                if not np.equal(tile, np.floor(tile)).all():
+                    raise ValueError("invalid building window labels")
+                target.GetRasterBand(1).WriteArray(tile, x//model.step*model.width, y//model.step*model.width)
+                count += 1
+                continue
             core = tile[..., border:border+dy, border:border+dx]
             if not model.instance:
                 if isinstance(model, PromptModel) and not np.all((core == 0) | (core == 1)):
@@ -401,9 +474,15 @@ def segment(source, folder, model, scale, threshold, predict, check, *, multi_vi
                                          partition, previous, tenant_id, threshold)
     if not summary.get("complete", True):
         return restored, count, summary
-    summary["nodata"] = -1 if model.instance else 255
+    if isinstance(model, PromptModel) and model.labeled:
+        from skimage.measure import label
+        summary["nodata"] = -1
+        return _instances(source, folder, restored, lambda ids: label(ids, connectivity=1), check), count, summary
     if model.instance:
-        return _instances(source, folder, restored, threshold, model.instance, check), count, summary
+        summary["nodata"] = -1
+        return _instances(source, folder, restored[0] >= threshold,
+                          lambda mask: _decode(mask, restored[1], model.instance), check), count, summary
+    summary["nodata"] = 255
     width, height = source.RasterXSize, source.RasterYSize
     output = folder / "classes.tif"
     classes = _grid(source, output, width, height, gdal.GDT_Byte)

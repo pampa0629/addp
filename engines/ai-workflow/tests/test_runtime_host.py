@@ -153,6 +153,10 @@ def fixture_services(state):
                 return jsonify(target=b["prompt_target"])
             pixels = np.frombuffer(base64.b64decode(body["rgb"]), dtype=np.uint8).reshape(1024,1024,3)
             state.windows += 1
+            if b["prompt_target"] == "building_instances":
+                ids = np.where(pixels[:, :, 0] >= 128, 2, 1).astype("uint8")
+                return jsonify(target=b["prompt_target"], scores=state.scores,
+                               mask=base64.b64encode(ids.tobytes()).decode())
             return jsonify(target=b["prompt_target"], mask=base64.b64encode((pixels[:,:,0] >= 128).tobytes()).decode())
         if b.get("detection"):
             model["targets"] = ["car"]
@@ -228,7 +232,7 @@ def test_host_dispatch_and_status(tmp_path, runtime):
     prompt = next(op for op in items if op["id"] == "prompt_segment")
     fields = {p["name"]: p for p in prompt["parameters"]}
     assert set(fields) == {"image", "model_profile_id", "scale", "target", "partition_count", "partition_index", "previous"}
-    assert fields["target"]["required"] and fields["target"]["enum"] == ["building", "road", "tree", "car"]
+    assert fields["target"]["required"] and fields["target"]["enum"] == ["building", "building_instances", "road", "tree", "car"]
     # The shared Go operator descriptor decodes enum into []string.
     params = {p["name"]: p for item in items for p in item["parameters"]}
     assert all(isinstance(v, str) for p in params.values() for v in p.get("enum", []))
@@ -505,3 +509,35 @@ def test_segmentation_resume_checks_both_dispatch_and_live_grant(tmp_path, runti
     expected = (rgb[0] >= 128).astype(np.uint8)
     expected[4, 10] = 255
     np.testing.assert_array_equal(gdal.Open(str(dst)).ReadAsArray(), expected)
+
+
+@pytest.mark.parametrize("scores", [[.6, .8], [.6], [0, 1.1]])
+def test_building_window_ids_require_matching_scores(tmp_path, runtime, scores):
+    state, client = runtime
+    src, dst = tmp_path / "img.tif", tmp_path / "buildings.tif"
+    rgb = image(src)
+    body = dispatch(src, dst, state.origin, prompt="building_instances")
+    state.scores = scores
+    state.binding = body["runtime"]["semantic_execution"]
+    auth = {"Authorization": "Bearer prompt"}
+    forged = json.loads(json.dumps(body))
+    forged["runtime"]["semantic_execution"]["prompt_target"] = "building"
+    assert client.post("/api/workflow", json=forged, headers=auth).status_code == 403
+    result = client.post("/api/workflow", json=body, headers=auth)
+    assert result.status_code == 202
+    path = "/api/executions/" + result.json()["execution_id"]
+    for _ in range(200):
+        status = client.get(path, headers=auth).json()
+        if status["status"] not in ("pending", "running"):
+            break
+        time.sleep(.025)
+    if scores != [.6, .8]:
+        assert status["status"] == "failed" and not dst.exists()
+        return
+    assert status["status"] == "success" and status["result"]["nodata"] == -1
+    from skimage.measure import label
+    expected = np.where(rgb[0] >= 128, 2, 1)
+    expected[9, 18] = 0
+    components = label(expected, connectivity=1)
+    components[9, 18] = -1
+    np.testing.assert_array_equal(gdal.Open(str(dst)).ReadAsArray(), components)

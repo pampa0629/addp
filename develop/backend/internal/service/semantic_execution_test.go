@@ -479,6 +479,20 @@ func TestSemanticLiveOwner(t *testing.T) {
 	}
 	params["target"] = "road"
 	deny(7)
+	params["target"] = inference.PromptBuildingInstances
+	req, err = segmentationFromDAG(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buildings, err := s.bindSemantic(ctx, resolver, &engine, req, def)
+	if err != nil || buildings.PromptTarget != inference.PromptBuildingInstances || buildings.Instance || buildings.Detection || buildings.DispatchSHA256 == batch.DispatchSHA256 {
+		t.Fatal(buildings, err)
+	}
+	if _, err := s.semantic.Read(ctx, 7, id.String()); err != nil {
+		t.Fatal(err)
+	}
+	params["target"] = "building"
+	deny(7)
 	delete(params, "target")
 	params["threshold"] = 0.7
 	configureDetection(nodes)
