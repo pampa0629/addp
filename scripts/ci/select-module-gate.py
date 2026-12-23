@@ -1279,6 +1279,103 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         if any(isinstance(n, ast.Name) and n.id in private for n in ast.walk(tree)):
             return None
         return tree
+    guide_paths = set()
+    if path == CHANGE_SELECTOR and consumer in {
+        "frontend-matrix", "frontend-paths", "runtime", "platform-python",
+        "release", "isolated_plugin_inputs", "t2_execution_inputs",
+    }:
+        # These commands never execute the platform/local documentation gate.
+        # Normalize just the reviewed Markdown ownership contract, not the
+        # underlying diff, declared inputs or the shared fallback. Go and the
+        # platform still compare their own fixture and frozen-source checks.
+        private = {"REVIEWED_MODULE_DOCS", "MODULE_GUIDE_PATHS", "MODULE_GUIDES", "GEOPYTHON_CATALOGUE",
+                   "guidance_document", "reviewed_module_docs", "requires_platform_review"}
+        # Capture the top-level guide list before removing its declaration.
+        normalized = []
+        ignored = private | {"reviewed", "json"}
+        for node in tree.body:
+            if isinstance(node, ast.Import) and ast.unparse(node) == "import json":
+                continue
+            if isinstance(node, ast.Assign) and len(node.targets) == 1:
+                key = ast.unparse(node.targets[0])
+                if key == "MODULE_GUIDES" and isinstance(node.value, ast.Set) and all(
+                    isinstance(x, ast.Constant) and isinstance(x.value, str)
+                    and re.fullmatch(r"[a-z][a-z0-9-]*", x.value) for x in node.value.elts
+                ):
+                    guide_paths.update(x.value + "/CLAUDE.md" for x in node.value.elts)
+                    continue
+                if key == "MODULE_GUIDE_PATHS" and ast.unparse(node.value) == (
+                    "frozenset((f'{name}/CLAUDE.md' for name in MODULE_GUIDES))"
+                ):
+                    continue
+                if key == "GEOPYTHON_CATALOGUE" and ast.unparse(node.value) == (
+                    "'engines/geopython-workflow/operators/README.md'"
+                ):
+                    continue
+                if (key == "REVIEWED_MODULE_DOCS" and isinstance(node.value, ast.Call)
+                        and ast.unparse(node.value.func) == "frozenset" and not node.value.keywords
+                        and len(node.value.args) == 1 and isinstance(node.value.args[0], ast.Set)
+                        and all(ast.unparse(x) in {"*MODULE_GUIDE_PATHS", "GEOPYTHON_CATALOGUE"}
+                                or isinstance(x, ast.Constant) and isinstance(x.value, str)
+                                and re.fullmatch(r"[a-z][a-z0-9-]*/(?:[^/]+/)*[^/]+\.md", x.value)
+                                for x in node.value.args[0].elts)):
+                    continue
+            if isinstance(node, ast.FunctionDef):
+                if node.name == "reviewed_module_docs":
+                    # Do not hide a broadened filter (e.g. dropping mixed code).
+                    if (node.decorator_list or ast.unparse(node.args) != "files: list[str]"
+                            or len(node.body) != 2 or not isinstance(node.body[0], ast.If)
+                            or node.body[0].orelse or ast.unparse(node.body[0].test) not in {
+                                "set(files) <= REVIEWED_MODULE_DOCS | MODULE_DOCUMENTATION",
+                                "all((path in REVIEWED_MODULE_DOCS or guidance_document(path) for path in files))",
+                            } or len(node.body[0].body) != 1 or ast.unparse(node.body[0].body[0]) !=
+                            "return set(files).intersection(REVIEWED_MODULE_DOCS)" or ast.unparse(node.body[1]) != "return set()"):
+                        return None
+                    continue
+                if node.name == "guidance_document":
+                    if (node.decorator_list or ast.unparse(node.args) != "path: str" or len(node.body) != 1
+                            or ast.unparse(node.body[0]) != (
+                                "return path in {'AGENTS.md', 'CLAUDE.md', 'docs/projects/hunan-bigdata/AGENTS.md', "
+                                "'docs/projects/guoneng/AGENTS.md'} or path in MODULE_DOCUMENTATION or path in "
+                                "MODULE_GUIDE_PATHS or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith('.md'))"
+                            )):
+                        return None
+                    continue
+                if (node.name == "requires_platform_review" and not node.decorator_list
+                        and not node.args.defaults and not node.args.kw_defaults):
+                    continue
+                if node.name == "affected_modules":
+                    node.body = [stmt for stmt in node.body if ast.unparse(stmt) not in {
+                        "reviewed = reviewed_module_docs(files)",
+                        "if reviewed:\n    owner_files = [path for path in owner_files if path not in reviewed]",
+                    }]
+                    for stmt in node.body:
+                        if (isinstance(stmt, ast.Assign) and ast.unparse(stmt) ==
+                                "roots = {path.split('/', 1)[0] for path in files if "
+                                "path != ORCHESTRATOR_TEMPLATE_GUIDE and path not in reviewed and ('/' in path)}"):
+                            stmt.value.generators[0].ifs[0].values.pop(1)
+                if node.name == "main":
+                    for block in node.body:
+                        if isinstance(block, ast.Try):
+                            for stmt in block.body:
+                                if (isinstance(stmt, ast.If) and not stmt.orelse and ast.unparse(stmt.test) ==
+                                        "build or (documentation_only(files) and (not requires_platform_review(repository, files)))"):
+                                    stmt.test.values[1] = stmt.test.values[1].values[0]
+                if node.name == "documentation_only":
+                    # Prior revisions kept this list local to documentation_only.
+                    for stmt in node.body:
+                        if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                                and ast.unparse(stmt.targets[0]) == "guides" and isinstance(stmt.value, ast.Set)):
+                            guide_paths.update(x.value + "/CLAUDE.md" for x in stmt.value.elts
+                                               if isinstance(x, ast.Constant) and isinstance(x.value, str)
+                                               and re.fullmatch(r"[a-z][a-z0-9-]*", x.value))
+                if node.name in {"select_go_workspace", "select_platform_scope", "documentation_only"}:
+                    normalized.append(node)
+                    continue
+            if any(isinstance(ref, ast.Name) and ref.id in ignored for ref in ast.walk(node)):
+                return None
+            normalized.append(node)
+        tree.body = normalized
     if path == CHANGE_SELECTOR:
         # Only test-changed reaches the local worktree scan. Keep any change to
         # the dispatch, the scan itself or shared consumer functions.
@@ -1318,8 +1415,10 @@ if DEPLOYMENT_GUIDE in files and not build:
 """).body[0]
                 for stmt in block.body:
                     if (isinstance(stmt, ast.If) and not stmt.orelse
-                            and ast.unparse(stmt.test) ==
-                            "build or (documentation_only(files) and (not requires_platform_review(repository, files)))"):
+                            and ast.unparse(stmt.test) in {
+                                "build or documentation_only(files)",
+                                "build or (documentation_only(files) and (not requires_platform_review(repository, files)))",
+                            }):
                         stmt.body = [step for step in stmt.body if ast.dump(step) != ast.dump(manual)]
         # Ignore only reviewed Markdown exclusions in directory ownership.
         # Declared T2 reads, mixed inputs and the actual matrix still use the new rules.
@@ -1366,12 +1465,6 @@ if DEPLOYMENT_GUIDE in files and not build:
         if consumer in {"release", "isolated_plugin_inputs", "t2_execution_inputs"}:
             # A literal module-guide exclusion only changes directory ownership.
             # Actual mixed paths still use the current rule and declared inputs.
-            guides = {item.value + "/CLAUDE.md" for fn in tree.body
-                      if isinstance(fn, ast.FunctionDef) and fn.name == "documentation_only"
-                      for stmt in fn.body if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
-                      and ast.unparse(stmt.targets[0]) == "guides" and isinstance(stmt.value, ast.Set)
-                      for item in stmt.value.elts if isinstance(item, ast.Constant)
-                      and isinstance(item.value, str) and re.fullmatch(r"[a-z][a-z0-9-]*", item.value)}
             for fn in tree.body:
                 if not isinstance(fn, ast.FunctionDef) or fn.name != "affected_modules":
                     continue
@@ -1393,7 +1486,7 @@ if DEPLOYMENT_GUIDE in files and not build:
                         if (isinstance(term, ast.Compare) and ast.unparse(term.left) == "path"
                                 and len(term.ops) == 1 and isinstance(term.ops[0], ast.NotIn)
                                 and isinstance(term.comparators[0], ast.Set)
-                                and all(isinstance(item, ast.Constant) and item.value in guides
+                                and all(isinstance(item, ast.Constant) and item.value in guide_paths
                                         for item in term.comparators[0].elts)):
                             terms.remove(term)
                             break
@@ -1713,11 +1806,13 @@ if selector_path in files:
                 return None
         # Source caching belongs only to the self-comparison. A new caller
         # outside this boundary makes the change a shared input again.
-        cache_helpers = {"_selector_source", "_selector_signature", "runtime_selector_changes"}
+        cache_helpers = {"_selector_source", "_selector_signature", "_frontend_inputs_equal", "runtime_selector_changes"}
         for node in list(tree.body):
             if isinstance(node, ast.FunctionDef) and node.name in cache_helpers:
                 tree.body.remove(node)
-            elif isinstance(node, ast.FunctionDef) and node.name == "scoped_selector_unchanged":
+            elif isinstance(node, ast.FunctionDef) and node.name in {
+                "scoped_selector_unchanged", "frontend_change_selector_unchanged",
+            }:
                 node.body = [ast.Pass()]
                 node.decorator_list = [d for d in node.decorator_list if ast.unparse(d) != "lru_cache(maxsize=16)"]
             elif any(isinstance(ref, ast.Name) and ref.id in cache_helpers for ref in ast.walk(node)):
@@ -1737,7 +1832,6 @@ if selector_path in files:
                     and isinstance(node.value, ast.Constant) and node.value.value == FRONTEND_REGISTRATION):
                 tree.body.remove(node)
             if isinstance(node, ast.FunctionDef) and node.name == "frontend_change_selector_unchanged":
-                node.body = [ast.Pass()]
                 if (len(node.args.kwonlyargs) == 1 and node.args.kwonlyargs[0].arg == "matrix"
                         and isinstance(node.args.kw_defaults[0], ast.Constant) and node.args.kw_defaults[0].value is False):
                     node.args.kwonlyargs.clear()
@@ -2274,18 +2368,26 @@ def release_changed_paths(changed_gate, repository: Path, base: str, head: str,
     return [path for path in files if path not in ignored]
 
 
-@lru_cache(maxsize=16)
 def frontend_change_selector_unchanged(repository: Path, base: str, head: str, *, matrix: bool = False) -> bool:
-    ancestor = merge_base(repository, base, head)
+    repository = repository.resolve()
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        head = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options", f"{head}^{{commit}}"],
+                                       cwd=repository, text=True).strip()
+    return _frontend_inputs_equal(repository, merge_base(repository, base, head), head, matrix)
+
+
+@lru_cache(maxsize=16)
+def _frontend_inputs_equal(repository: Path, ancestor: str, head: str, matrix: bool) -> bool:
     signatures = []
     for revision in (ancestor, head):
-        snapshot = subprocess.run(["git", "show", f"{revision}:{CHANGE_SELECTOR}"], cwd=repository, capture_output=True, text=True)
-        if snapshot.returncode:
+        try:
+            snapshot = _selector_source(repository, revision, CHANGE_SELECTOR)
+        except subprocess.CalledProcessError:
             return False
         # The Runtime and Go workspace commands do not run when the frontend selector
         # imports this module or calls the separate --ci-pr-base command.
-        source = snapshot.stdout.replace('ci.add_argument("--python-runtime-jobs", action="store_true")',
-                                         'ci.add_argument("--runtime-jobs", action="store_true")')
+        source = snapshot.replace('ci.add_argument("--python-runtime-jobs", action="store_true")',
+                                  'ci.add_argument("--runtime-jobs", action="store_true")')
         source = source.replace("if args.python_runtime_jobs:\n            select_python_runtime_jobs(",
                                 "if args.runtime_jobs:\n            select_runtime_jobs(")
         try:

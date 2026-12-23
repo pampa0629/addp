@@ -442,7 +442,8 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         (self.repository / ".node-version").write_text("24\n")
         env = {"ADDP_CI_EVENT": "push"}
         for module, args in (("agent", ""), ("console", ""), ("quality", ""), ("inference", ""), ("manager", ""),
-                             ("monitor", ""), ("system", ""),
+                             ("monitor", ""), ("system", ""), ("model", ""), ("ontology", ""), ("portal", ""),
+                             ("security", ""), ("standard", ""), ("transfer", ""), ("workbench", ""),
                              ("develop", " --config=playwright.config.mjs"),
                              ("orchestrator", " --grep-invert 'responsive orchestration dialog snapshots'")):
             lock = self.repository / module / "frontend/package-lock.json"
@@ -456,16 +457,17 @@ class FrontendCIRegistrationTest(unittest.TestCase):
                 f"##[group]Run make test-{module}-frontend", "> node ../../scripts/test/frontend-browser-gate.mjs" + args,
                 "Running 45 tests using 1 worker", "  45 passed (2.0m)", "> vite build"))
 
-            def reuse(text):
+            def reuse(text, **record):
                 def jobs(repo, environment, workflow, gates):
                     self.assertEqual(set(gates), {title})
                     self.assertEqual(gates[title][2], {f"Install Chromium for {name} Playwright tests",
                                                       f"Prepare {name} frontend environment", f"Run {name} frontend gate"})
-                    yield {"name": title}, {"gate_outcome": "success"}, text, "pr-source"
+                    yield {"name": title}, {"gate_outcome": "success", **record}, text, "pr-source"
                 return MODULE.reused_frontends(self.repository, env, [entry], {"same_tree_pr_jobs": jobs})
 
             with self.subTest(module=module):
                 self.assertEqual(reuse(logs), {module: "pr-source"})
+                self.assertEqual(reuse(logs, failure_stage="test"), {})
                 for marker in ("45 passed", "Running 45", "install --with-deps chromium", "vite build", "npm ci"):
                     self.assertEqual(reuse(logs.replace(marker, "44 passed")), {})
                 self.assertEqual(reuse(logs.replace(".mjs", ".mjs --grep subset")), {})

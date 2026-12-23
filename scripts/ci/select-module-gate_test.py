@@ -594,6 +594,47 @@ class SelectModuleGateTest(unittest.TestCase):
         check(self.commit("common/authorization/cmd/manifest/production_owners.go", "package main\n"),
               "true", "false", "true")
 
+    def test_reviewed_documents_keep_direct_gates_without_business_fanout(self):
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
+        doc = "manager/docs/数据预览与资源树实现规范.md"
+        revised = source.replace(doc, "manager/docs/selection.md", 1)
+        self.assertNotEqual(source, revised)
+        change = self.commit(path, revised)
+        gate = self.workflow_fixture()
+        with patch.object(subprocess, "run", wraps=subprocess.run) as calls:
+            for event in ("pull_request", "push", "schedule"):
+                env = change | {"ADDP_CI_EVENT": event, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+                self.assertFalse(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+                self.assertFalse(MODULE.select_module(
+                    self.repository, "sample", env | {"ADDP_CI_RELEASE_SELECTION": "true"})[0])
+            self.assertEqual(MODULE.runtime_selector_changes(self.repository, self.base, self.head), set())
+        reads = [cmd.args[0][2] for cmd in calls.call_args_list if cmd.args[0][:2] == ["git", "show"]
+                 and cmd.args[0][2].endswith(":" + path)]
+        self.assertCountEqual(reads, [rev + ":" + path for rev in (self.base, self.head)])
+        self.assertEqual([path], MODULE.release_changed_paths(gate, self.repository, self.base, self.head, (path,)))
+        self.assertFalse(gate.selector_checks_only(self.repository, self.base, self.head, [path]))
+        self.assertTrue(MODULE.frontend_change_selector_unchanged(self.repository, self.base, "HEAD", matrix=True))
+        for revised in (source.replace(doc, "manager/backend/api.go", 1),
+                        source.replace(doc, "manager/docs/selection.md"),
+                        source.replace("return set(files).intersection(REVIEWED_MODULE_DOCS)", "return set(files)"),
+                        source.replace("if reviewed:", "if not reviewed:"),
+                        source + "\ndef other(files): return reviewed_module_docs(files)\n"):
+            with self.subTest(change=revised[-40:]):
+                self.commit(path, revised)
+                self.assertFalse(MODULE.frontend_change_selector_unchanged(self.repository, self.base, "HEAD", matrix=True))
+                self.assertIn(path, MODULE.release_changed_paths(gate, self.repository, self.base, self.head))
+                self.assertIsNone(MODULE.runtime_selector_changes(self.repository, self.base, self.head))
+        self.write(path, source.replace(doc, "manager/docs/selection.md", 1))
+        self.write("engines/math-workflow/worker.py")
+        mixed = self.commit("other/frontend/src/App.vue")
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        output = self.repository / ".git/scope"
+        gate.select_runtime_jobs(self.repository, mixed | {"GITHUB_OUTPUT": str(output)})
+        self.assertEqual([line for line in output.read_text().splitlines() if line.endswith("=true")],
+                         ["math_workflow=true"])
+
     def test_template_guide_change_is_scoped_to_directory_ownership(self):
         path = MODULE.CHANGE_SELECTOR
         source = (self.repository / path).read_text()

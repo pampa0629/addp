@@ -98,7 +98,7 @@ Manager Hosted 的 Infra MinIO 缓存仅按 Infra 输入精确命中。键绑定
 | --- | --- |
 | Go workspace、模块、生产者 | 核 Go 版本。System、Develop、Transfer 分别验 `go.mod` 工具链、Node 主版本、`make test-module MODULE=<module> GO_ONLY=1` 全量及通过包。`make test-production-owner-registration` 须匹配登记的全部包。 |
 | Connect CDC | 独立于 Go 全仓，核 Go、Temurin 17 与 `make test-transfer-connect-management`，实测停采、越权恢复拒绝、原位点恢复和位点丢失拒绝。 |
-| 前端 | 按模块验 Node 主版本、锁定安装、Make 测试及构建。Asset、Catalog、Graph、Meta、Service 无浏览器。Agent、Console、Develop、Inference、Manager、Monitor、Orchestrator、Quality、System 还验 Chromium 安装、入口与参数，唯一一组 Playwright 实跑数须等于通过数。Develop 用指定配置，Orchestrator 保留路由排除，其余全量无筛选。 |
+| 前端 | 按模块验 Node 主版本、锁定安装、Make 测试及构建。Asset、Catalog、Graph、Meta、Service 无浏览器。Agent、Console、Develop、Inference、Manager、Model、Monitor、Ontology、Orchestrator、Portal、Quality、Security、Standard、System、Transfer、Workbench 还验 Chromium 安装、入口与参数，唯一一组 Playwright 实跑数须等于通过数。Develop 用指定配置，Orchestrator 保留路由排除，其余全量无筛选。 |
 | Common Python、Agent、Copilot | 分验 CPython 主次版本与完整命令。Common pytest 仅允许既有可选依赖跳过一项。Agent 须干净检出、报告版本匹配提交，场景契约、评估、持久化与 Common Python 均通过。Copilot 须 PostgreSQL 15 容器启动、健康、清理成功，连接独占测试库，pytest 无跳过。 |
 | Runtime | AI、Math、Model3D、Spark、SuperMap、Raster Mosaic、Document、PointCloud 各验完整作业，后两项另验原生测试。Jupyter 独立选路。 |
 | GeoPython | 同一完整 Job 先过 NetCDF 原生组合再过无筛选 GDAL，核 Python 版本、GDAL 与 Arrow 两种加载顺序及版本、两条 Make 命令各自的 pytest 结果。曲率、直方图、栅格夹具专项不抵扣。 |
@@ -154,6 +154,8 @@ Manager Hosted 的 Infra MinIO 缓存仅按 Infra 输入精确命中。键绑定
 | 选择器本身 | 模块或变更选择器与镜像选择器同改，前端矩阵与平台范围判定不变时跑完整选择器专项（含镜像）。仅改 `select_platform_scope` 内 Online 目标选择函数体跑选择器与消费端登记，签名、调用条件、参数或输出变化走完整平台。 |
 
 镜像选择器及测试与已登记 CI 控制文件同改时，完整平台内的 Online 按控制文件的直接依赖选路。专项计划脚本与已登记独立单测或 Manager NFS 模拟测试同改时，保留完整平台，并在 Online 控制脚本目标上追加对应模块完整入口。Execution 沿 Make 保留所有实际消费者，不能覆盖全部输入时执行完整入口。
+
+**文档选路维护。** 前端矩阵、Runtime、独立 Python 和 Release 模块选择共用变更脚本的文档归属判定。仅调整已核实的 Markdown 清单和对应目录归属时，由平台预检验证选路，保留平台正文、冻结来源和 Go 直接读取检查。实际业务路径和显式登记输入仍独立选中。非文档路径、未识别的过滤逻辑或新增共享调用保留原范围。固定提交可复用选择器源码，移动引用先解析到当前提交。
 
 **Make 依赖。** 前端矩阵和 Runtime 仅在根 Makefile 改动时解析测试目标，单改解析器函数体或专用正则走选路测试。等高线夹具及 Hosted 模拟测试抽为共享依赖，须能逐字还原命令和其余 Makefile 才限于栅格、矢量拓扑两个入口。Release 查工作流全部 Make 入口，Common Python、Agent、Copilot 分查各自目标。共享设置、未知命令或范围不明保留完整检查。
 
