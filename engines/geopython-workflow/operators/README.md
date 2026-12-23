@@ -28,13 +28,11 @@ GeoPython Workflow 的空间算子模块，采用模块化架构设计，底层�
 | 运行／等待额度与进程缓存 | [资源准入](../../../docs/spec/workflow/栅格算子契约.md#geopython-栅格资源准入)、[引擎资源配置](../../../docs/spec/addp栅格计算与成果契约规范.md#五引擎资源配置) |
 | 标准门禁、Native 与各项真实链路的验收范围 | [验收入口与有效结论](../../../docs/spec/addp栅格计算与成果契约规范.md#六验收入口与有效结论) |
 
-`raster_proximity`支持已知线性单位二维投影下的北向矩形与正交旋转像元，按完整仿射列／行轴的精确长度平方选择最近目标，点积精确为0且行列式为负，不设epsilon；同尺寸／完整网格／Float64／NaN／米制单位保持，目标0、无效不作障碍。原北向方形结果逐值保持；蚕食仍只允许北向方形。共享唯一精确下包络、32字节／像元私有预留及临时磁盘保护／COG／失败清理，不新增算子或参数；一般剪切、单轴镜像、测地和成本距离不在本扩展内。详细数值与准入见栅格算子契约。
+[邻近距离](../../../docs/spec/workflow/栅格采样统计与分类.md#邻近距离)与[坡度、坡向、晕渲](../../../docs/spec/workflow/DEM与水文算子.md#坡度坡向晕渲与等值线)要求已知线性单位的二维投影，北向矩形或严格正交旋转矩形。完整仿射两轴点积精确为零，行列式为负，不用 epsilon。保留北向结果、六项仿射、CRS 和 COG。
 
-`raster_slope`沿原入口支持北向矩形与保持北向轴手性的严格正交旋转矩形：完整仿射两轴点积精确为0、行列式为负，不设epsilon。Horn 3×3按实际轴长及CRS米制换算计算梯度模长；仅执行私有DEM使用等长北向计算网格，不重采样，COG保留原六项仿射及CRS。原北向像元结果、degree／percent、完整九点有效性和COG保存保持；等值线及D8的北向准入保持。Linux及独立Hosted分别验收，不由本地结果替代。
-
-`raster_aspect`复用坡度的严格正交网格准入与 Horn 3×3，按列轴、行轴实际长度换算后，将下坡方向转到投影坐标轴。输出投影网格北起顺时针的 [0,360) 角度，平地、边缘与任一无效邻点均为 NoData。保持原北向结果、六项仿射、CRS 及 COG 保存契约。
-
-`raster_hillshade`复用严格正交网格准入与 Horn 3×3。用户按投影网格北起顺时针指定光源，Runtime 按实际像元轴长计算并将光源方位换算到像元坐标。保留原北向灰度、平地和背光有效值、九点有效性、六项仿射、CRS 与 COG 保存。
+- `raster_proximity` 按轴长平方求唯一精确下包络，私有预留 32 字节／像元，核临时磁盘并清失败产物。同尺寸 Float64、米制、NaN，目标 0，无效格不作障碍。排除剪切、单轴镜像、测地和成本距离，蚕食限北向方形。
+- 地形三项共用完整有效 Horn 3×3 和实际轴长。`raster_slope` 换算米制梯度模长，输出 degree／percent，私有等长北向网格不重采样。`raster_aspect` 下坡方向按投影北顺时针 `[0,360)`，平地和边缘 NoData。`raster_hillshade` 将同基准光源转到像元坐标，平地和背光灰度有效。
+- 等值线及 D8 仍限北向。坡度 Linux 与独立 Hosted 另验，本机不替代。
 
 ### 本模块实现注意
 
@@ -100,9 +98,9 @@ D8汇流累积`raster_flow_accumulation_d8`仅有一个`measure=count/area`选�
 
 `raster_inspect`、`crs_to_projjson` 和 GDAL vector dataset 批协议算子仅供受控 direct 调用，不进入工作流面板计数。分类调整不改变算子身份、参数、端口和已有工作流定义；不增加第三级目录或前端名称映射。原像元计算拆为基础计算、分类处理、地形分析、水流分析、汇水分析和河网分析；转面／栅格化归格式转换，等值线归地形分析，河网转线归河网分析。
 
-D8流长只保留`raster_flow_length_d8`一个入口，必填`method=downstream`／`upstream_longest`分别计算下游／上游最长流长；原独立上游ID删除，旧DAG需显式改写，不保留兼容别名。两种模式的米制、中心步长、开放边界、无效覆盖和严格图校验保持。
+[D8 流长](../../../docs/spec/workflow/DEM与水文算子.md#流长)只用 `raster_flow_length_d8`，必填 `method`（`downstream`／`upstream_longest`）。旧上游 DAG 显式改写，无别名。两者共用中心步长、米制、开放边界、无效覆盖与严格图校验。
 
-“多距缓冲”（`batch_buffer`）把同一图层的多距离完整缓冲展开为一个图层，保留源属性和 CRS 并追加 `distance` 列，源列重名时报错；可直接接现有保存节点。删除“多图质心”（`batch_centroid`）的函数与入口，多个图层分别连接普通 `centroid`，旧 ID 不保留别名。普通缓冲和质心均已对单图层逐要素执行。“外包矩形”（`envelope`）为轴对齐包络。输入输出与验证边界见[多距缓冲与质心入口契约](../../../docs/spec/workflow/建筑处理与矢量叠加.md#多距缓冲与质心入口契约)。
+[普通与多距缓冲](#普通与多距缓冲统一)均处理单图层，可直接保存。多图层分别接 `centroid`，无 `batch_centroid` 别名。`envelope` 取轴对齐包络。见[多距缓冲与质心入口契约](../../../docs/spec/workflow/建筑处理与矢量叠加.md#多距缓冲与质心入口契约)。
 
 ## 融合几何
 
@@ -239,15 +237,15 @@ make test-geopython-workflow
 
 `raster_curvature`：DEM曲率，`method=mean/profile/tangential/plan`默认mean保留平均曲率；同一完整有效3×3九点等权二次曲面，凸正凹负，单位`1/metre`。profile沿最大坡降方向，tangential沿等高线切向计算法向曲率；plan为等高线水平投影的几何曲率；三种方向方法九点严格等高平地为0、其他零梯度点NoData；无完整邻域NoData。显式波段与高程单位，复用原COG主路径，详见平台栅格算子契约。
 
-`raster_tpi`计算完整有效3×3窗口的中心高程减周围8点等权均值，统一米制，合法零不排除；复用DEM准入、带halo分块、已有raster端口及COG保存。边缘与无效邻域为NaN；原生高差与抵消保留至最终Float64转换，溢出／非零下溢严格失败。详见[栅格算子契约](../../../docs/spec/workflow/栅格算子契约.md#dem-地形位置指数tpi)。
+[九点地形指标](../../../docs/spec/workflow/DEM与水文算子.md#三种九点地形指标的共用条件)共用 DEM 准入、带 halo 分块、原网格、raster 端口和 COG。3×3 完整有效，米制，水平平地为 0。TRI、粗糙度在倾斜平面通常为正。
 
-`raster_tri`提供固定3×3 Riley DEM地形崎岖度：中心与8邻居高差平方和开方、统一米制，完整九点有效才计算；水平平地合法0，倾斜平面通常为正。沿用DEM准入、带halo分块、原网格和COG保存，原始高差及平方和保留至最终开方舍入；范围和数值边界见[栅格算子契约](../../../docs/spec/workflow/栅格算子契约.md#dem-地形崎岖度tri)。
+| 算子 | 独立判据 |
+|---|---|
+| `raster_tpi`（[栅格算子契约](../../../docs/spec/workflow/栅格算子契约.md#dem-地形位置指数tpi)） | 中心减八邻等权均值，边缘与无效邻域 NaN。高差和抵消保留到 Float64，溢出或非零下溢失败 |
+| `raster_tri`（[栅格算子契约](../../../docs/spec/workflow/栅格算子契约.md#dem-地形崎岖度tri)） | Riley 高差平方和开方，保留原始高差与平方和至开方舍入 |
+| `raster_roughness`（[栅格算子契约](../../../docs/spec/workflow/栅格算子契约.md#dem-地形粗糙度roughness)） | 含中心的极差，保留原始 64 位高差并核 Float64 范围 |
 
-`raster_roughness`计算完整有效3×3九点的最大原始高程减最小原始高程，包含中心、统一米制。水平平地合法0、倾斜平面通常为正；保留原始64位高差及最终Float64范围校验，沿用DEM准入、带halo分块、原网格和COG保存。原TPI／TRI／曲率保持，详见[栅格算子契约](../../../docs/spec/workflow/栅格算子契约.md#dem-地形粗糙度roughness)。
-
-TWI只有`raster_twi`一个工作流入口：显式面积m2与degree/percent坡度两源，固定A/方形像元米制边长，零坡度NoData、非零无阈值；既有坡度与D8面积可直接连接，结果是潜在湿润倾向指标，不代表含水量。
-
-SPI只有`raster_spi`一个入口：显式m2汇流面积与degree/percent坡度，固定(A/米制方形像元边长)×tanβ，零坡度0，非零无阈值，输出metre；不取对数或表示实际侵蚀量，原TWI结果保持。
+`raster_twi` 和 `raster_spi` 各自只有一个入口。显式接 m² 汇流面积（可用 D8）和 degree／percent 坡度，以面积除方形像元米制边长，非零坡度无阈值。TWI 零坡度 NoData，只表潜在湿润倾向。SPI 再乘 tanβ，零坡度为 0，单位 metre，不取对数，不代表实际侵蚀量。
 
 ## 分类栅格
 

@@ -10,33 +10,26 @@ Model 是 Tenant 级数据架构与建模事实的 owner，管理业务实体、
 
 指标定义与指标实现必须分离：Standard MetricDefinitionRevision 只描述业务含义、统计口径、单位、非引擎可执行的语义表达，以及修订级指标语义依赖；依赖在草稿中引用指标定义稳定身份，发布时冻结为确定的已发布修订。Model MetricImplementation 同时保存 `metric_definition_id` 并冻结 `metric_definition_revision_id`，拥有粒度、事实来源、维度、连接、过滤和可执行表达式。同一指标定义可存在多个模型实现。FactMetricMapping 和 Standard Metric 的 `derivation_config` 是旧实现，迁移时直接删除，不保留并行路径。
 
-Model 负责已审批逻辑表的目标物理表创建、结构校验与显式删除；Develop 负责计算并写入已存在表，Quality 负责目标表数据校验，Orchestrator 负责依赖、调度和完整流程。建表不计算数据，数据刷新不依赖发布组或暂存批次。
+按[跨模块任务边界](../../docs/spec/tasks/模块任务契约.md#跨模块任务边界)分工。Model 只管理已审批逻辑表的物理结构，计算写入归 Develop，校验数据归 Quality，依赖与调度归 Orchestrator。
 
 ### 企业目录接入边界
 
-Model Entity 与 LogicalTable 是企业目录的专业资源来源。所有已持久化资源，包括 `draft`，都通过 Model owner-local 可恢复变化源自动建立 CatalogEntry；Catalog 不调用 Model 列表 API 轮询全表，也不向 Model 回写 CatalogEntry ID。
+[企业目录接入](../../docs/spec/Catalog来源同步与影响分析.md#54-model-专业资源变化与动态引用)覆盖所有已存 Entity 和 LogicalTable（含 draft）。PG 聚合根触发器在写事务追加 `model.catalog_resource_changes`，子项写须推进根版本，Service 不双写。Catalog 以 opaque cursor 增量拉取或从头重放，不轮询全表或回写 CatalogEntry ID。不可达只造成滞后，不相互阻断 Ready。
 
-Model 继续权威拥有完整 Entity、LogicalTable、属性、字段、物理目标配置、专业生命周期，以及 `domain_id`、`element_id + element_revision_id`、DimensionHierarchy、MetricImplementation 和建模关系。Catalog 只保存稳定来源引用与名称、编码、对象种类、专业状态等最小最后观察摘要；完整详情通过 Model 的 Catalog 专用批量解析接口动态读取。Catalog 投影不得用于恢复 Model，不得接受编辑，也不得被 Model 反向读取为专业事实。
-
-Model 的 Domain、ElementRevision、MetricDefinitionRevision 和模型关系是专业内生关系，不复制为 Catalog 人工语义关联。Catalog 可以将其展示为 owner 声明关系和搜索分面；修改仍使用 Model 唯一写路径。Catalog 自身继续拥有目录业务名称、补充说明、责任、治理、收藏、集合，以及实际字段/组件到标准修订的落标映射。
-
-Model 面向当前 User AuthContext 提供 `GET /entities/{id}/relations` 与 `GET /logical-tables/{id}/relations` 一跳专业关系图。Entity 路由同时要求 `model.entity.read` 与 `model.entity_relation.read`；LogicalTable 路由要求 `model.logical_model.read`。响应遵循 `addp.professional_relations/v1`，只读取 Model 权威表，不调用 Standard、Catalog 或其他 owner，不保存 CatalogEntry ID，也不把 owner 不可达提升为 Model Ready 条件。
-
-Model 变化捕获固定使用 Entity 与 LogicalTable 聚合根上的 PostgreSQL trigger，在业务写事务中追加 `model.catalog_resource_changes`。聚合子资源写入已经必须推进根版本，因此不得再在各 Service 添加 append 回调或双写。Catalog 以 opaque cursor 拉取并可从历史起点重放；Model 或 Catalog 暂时不可达只造成同步滞后，不参与对方 Ready。
+- Model 拥有属性、字段、物理目标、生命周期、`domain_id`、`element_id + element_revision_id`、DimensionHierarchy、MetricImplementation 和专业关系。Catalog 只留稳定引用和名称、编码、类型、状态摘要。详情动态批读，摘要不可编辑、回灌或恢复 Model。
+- 内生关系只作 Owner 展示与搜索分面，不转人工关联。目录业务名、说明、责任、治理、收藏、集合及字段／组件落标由 Catalog 维护。
+- 按[专业关系契约](../../docs/spec/Catalog来源同步与影响分析.md#510-model--standard-专业关系查询契约)只查本地权威表。`GET /entities/{id}/relations` 同时核当前 User 的 `model.entity.read`、`model.entity_relation.read`，`GET /logical-tables/{id}/relations` 核 `model.logical_model.read`。均返一跳 `addp.professional_relations/v1`。
 
 PostgreSQL 建表语句预览只读，不改变生命周期或创建物理资源。真实创建使用独立结构操作，不增加 LogicalTable 状态。
 
 ### 目标物理表建表
 
-Model 声明 `logical_table_materialization` TaskProvider；已持久化的 LogicalTable 是任务定义事实源，任务 ID 等于逻辑表 ID，不新增或复制建表配置。仅已审批且配置目标的逻辑表可执行。手动入口和 Orchestrator 入口复用同一执行服务，写入 `common.task_executions`；执行冻结逻辑表版本，运行时必须匹配该版本。成功输出 `execution_id + target_locator`。
+`logical_table_materialization` 直接用已审批且已配目标的 LogicalTable 作定义，任务 ID 即表 ID。无 MaterializationGroup／Batch、物化读上下文或 prepare／seal／publish，不暂存、封存或原子发布。
 
-建表使用公共 bounded execution 领取和租约协议。仅在当前 Backend 向 System 注册有效时领取新任务，事务提交前复核。失去注册时停止新领取，恢复后继续发现原队列，已领取的执行仍按原租约处理。先签发精确引擎 read+ddl 授权再领取，执行上限 45 秒、租约 90 秒。过期租约收敛失败，不自动重放；用户重试产生新 execution。后台退出停止领取并取消在途执行。任务版本改变、草稿或结构冲突明确失败；不自动 ALTER。任务发现和状态协议沿用 TaskProvider，人工查看执行记录使用 Monitor。
-
-Model 只负责由已审批 LogicalTable 创建或校验目标物理表，以及显式删除仍由该逻辑表管理的目标表；不拥有数据刷新、暂存批次、封存或原子发布组。删除 MaterializationGroup、MaterializationBatch、物化读上下文和 prepare/seal/publish TaskProvider，不保留兼容入口。
-
-`POST /logical-tables/{id}/materialized-target` 使用当前用户授权及逻辑表 `version`，返回 202 和统一执行标识。TaskProvider 执行入口仅接受 addp-orchestrator 与有效父 execution，二者调用同一服务，交由 Model Backend 内嵌执行方领取后在目标 PostgreSQL 事务中建表。目标不存在时创建；已存在时必须归属本逻辑表且结构完全一致，幂等成功并保留记录。结构不一致明确拒绝，不自动丢弃或替换表。结构升级需要单独明确设计，当前不猜测 ALTER 或破坏性重建。
-
-Model 的 LogicalTable 物理目标配置是目标占用的权威事实。保存时把父 ResourceLocator 规范化为仅含 Engine ID、业务路径和节点类型的 URI，剔除 Meta `node_id`；对所有已配置目标按规范化父定位符与目标表名建立跨 Tenant 唯一约束。重复目标在创建或修改逻辑表时返回明确冲突，不能等到建表时让先执行者胜出。清空配置、删除逻辑表或显式改配目标时，原占用才释放；改配不自动覆盖另一逻辑表的占用。数据库唯一约束兜住并发写入。
+- **目标占用**　保存时按父 locator（只留 Engine ID、业务路径、节点类型，去 Meta `node_id`）与表名建跨租户数据库唯一约束。新增和修改即拒冲突。清配置、删定义或显式改配才释放，不抢占。
+- **受理**　`POST /logical-tables/{id}/materialized-target` 核当前用户与 `version`，返 202 和执行标识。TaskProvider 仅收 `addp-orchestrator` 加有效父执行。共用 `common.task_executions` 冻结表版本，先签精确 read+ddl 再领取。
+- **领取**　Model Backend 内嵌执行方仅在 System 注册有效时领取，提交前复核。失注册停领，恢复续查原队列，在途沿原租约。执行 45 秒、租约 90 秒，过期失败不重放，人工重试新建 execution。退出停领并取消在途。发现和状态走 TaskProvider，人工查 Monitor。
+- **落库**　草稿、版本变化或结构冲突拒绝。目标 PG 事务内缺表才建，已有表必须归本逻辑表且结构完全一致，幂等保留记录。禁自动 ALTER、丢弃或替换，升级另议。成功给 `execution_id + target_locator`。
 
 PostgreSQL 表注释中的最小机器标记只是物理侧的创建凭据，不是 Model 归属的第二权威记录。Model 为每个逻辑表保存随机所有权令牌，建表时把令牌、结构指纹和创建 execution 写入标记；校验和删除必须同时匹配令牌及结构/目标确认，不再仅凭可复用的自增逻辑表 ID 判断归属。标记缺失、不匹配或物理结构漂移时拒绝操作，不自动接管、覆盖或删除表。Infra 记录丢失后，Business 表注释不能自行恢复 Model 定义；需要恢复 Model 备份，或按明确恢复流程重建目标。
 
@@ -48,13 +41,15 @@ Develop 查询任务通过 ResourceLocator 指定已存在的正式输出表；�
 
 ## 二、授权边界
 
-Model 资源当前全部属于 Tenant，不存在 Department 或 Project Group Resource Scope Binding。所有 `model.*` Permission 只允许 Tenant Scope。`tenant.data_architect` 是面向 User Principal 的完整 Model 管理角色；`tenant.graph_runtime` 只保留 Graph 导入所需的 Entity 和 EntityRelation 只读权限。
+`model.*` 仅 Tenant Scope，无部门或项目组资源绑定。跨模块按当前租户服务令牌核固定身份，不转存用户令牌或复用平台控制面角色。
 
-创建或校验目标表使用 `model.materialization.execute`；删除目标表使用 `model.materialized_target.delete`。两者均由用户身份派生目标引擎 read + ddl 授权。
-
-`model.catalog.read` 是不可由租户自定义的 Tenant Scope 机器权限，只授予 `tenant.catalog_runtime`，并由 Model 的变化流和 Catalog 批量解析路由同时校验固定 `addp-catalog` OAuth Client。该权限不授予用户读取 Model 管理 API，也不允许 Catalog 写入 Model。
-
-Model 在写入前校验 Standard 引用时，不转发或保存 User Access Token。`addp-model` 使用当前 Tenant 的 Service Access Token 和专用 `tenant.model_runtime`，目标上只读取 Standard 的 Domain、Element/ElementRevision 与 MetricDefinition/MetricDefinitionRevision，不再拥有 `standard.dimension_hierarchy.read`。Standard 协调被 Model 引用资源的删除时，`addp-standard` 使用当前 Tenant 的 Service Access Token 和专用 `tenant.standard_runtime`，该角色只包含 `model.standard_reference.update`。平台控制面的 Runtime Role 不参与 Tenant 业务引用校验或删除协调。
+| 主体 | 授权范围 |
+|---|---|
+| User | `tenant.data_architect` 完整管理。创建／校验目标要 `model.materialization.execute`，删除要 `model.materialized_target.delete`，均由用户派生目标引擎 read + ddl |
+| `tenant.graph_runtime` | 仅 Graph 导入所需 Entity、EntityRelation 读取 |
+| `addp-catalog` | 变化流和批量解析均核固定 Client 及 `tenant.catalog_runtime` 独占、不可定制的 `model.catalog.read`，不授管理读取或写入 |
+| `addp-model` | `tenant.model_runtime` 写前仅查 Standard Domain、Element／ElementRevision、MetricDefinition／MetricDefinitionRevision，无 `standard.dimension_hierarchy.read` |
+| `addp-standard` | `tenant.standard_runtime` 仅 `model.standard_reference.update`，协调删除 Model 所引用的资源 |
 
 Permission Guard 只判断候选能力，Repository 和 Service 仍必须对每个资源及其子资源执行 Tenant 隔离。任何父子写入、删除和关系创建都必须验证完整归属，不能只依赖请求中的全局 ID。
 
@@ -291,4 +286,4 @@ Service 的指标来源引用同样允许 `result_kind=details`，一个 Query S
 
 ## 业务域总览与五类标准接入
 
-2026-10-22 确认：Standard 五类标准统一按稳定身份进入企业目录，专业定义和修订唯一归 Standard，Catalog 不维护可编辑名称/定义副本。Catalog 业务域总览独立于资源浏览；Catalog、Model、Standard 的域级标准引用只读接口使用各自本地事实，精确域、一跳、按目标去重并保留证据；当前 User 权限判定，不复制专业关系或改写冻结修订。完整契约以 `docs/spec/addp企业资源目录实现规范.md` 4.4、5.5 节为准。
+[五类标准](../../docs/spec/Catalog来源同步与影响分析.md#55-standard-五类专业资源变化与动态引用)按稳定身份入目录，定义与修订归 Standard。[业务域总览](../../docs/spec/addp企业资源目录实现规范.md#44-业务域总览与资源浏览)与浏览独立，三方按当前 User、精确域、本地一跳事实去重并保留证据，不复制关系或改写冻结修订。

@@ -236,11 +236,14 @@ Develop 两种方言的冻结和恢复测试、System 对 Meta 身份事实的�
 
 `make test-common-iceberg-rest` 使用独占 Polaris 与 MinIO。DuckDB 与 Spark 对相同快照按 quality 得 3 组，按 quality、station 得 7 组，组合隐藏条件后为 2 组，空集保留列结构和回执但无行。覆盖 NULL 键和全 NULL 统计参数、超出 JavaScript 安全整数范围的 bigint、跨至少两个文件的单组 10,001 行和上限 2 时拒绝交付 3 组。Develop 模块测试另验漏键、乱序、重复元组、失配版本、错误计数、交付前撤权和历史回执。
 
-**首次 Hosted 的证据边界。** [Run 51035888782，Job 157571483558](https://github.com/pampa0629/addp/actions/runs/51035888782/job/157571483558) 固定在 `d7b19e3a9266b0f442598de50ebe99755c5a0212`。日志第 9500 行报告 Online 场景总超时。[工件 17540828664](https://github.com/pampa0629/addp/actions/runs/51035888782/artifacts/17540828664) 的 SHA-256 为 `5bca36c77c3d49c71baa1e257f5dd68dcd32afa2ad7da4b51de91ffa7036d386`，三个文件 CRC 通过。DataItem 8 的六次分组当次、历史及撤权拒绝均有浏览器记录，缺 Spark 应用编号及 Security 阶段回执。整轮失败，清理通过且无基础设施残留。修复仅将 MinIO 浏览器和后续 Security 共享的场景总时限从 900 秒调至 1500 秒，在进入 Security 前写入应用编号并标记未完成。浏览器、单次查询、Job 和 RustFS 的时限不变。
+| MinIO Hosted | 结论 | 工件（各 3 文件 CRC 通过） |
+|---|---|---|
+| [Run 51035888782，Job 157571483558](https://github.com/pampa0629/addp/actions/runs/51035888782/job/157571483558) · `d7b19e3a9266b0f442598de50ebe99755c5a0212` | 日志 9500 行报场景总超时。DataItem 8 六次分组、历史和撤权拒绝有浏览器记录，缺 Spark 应用号与 Security 回执。整轮失败，退出清理通过、Infra 零残留 | [工件 17540828664](https://github.com/pampa0629/addp/actions/runs/51035888782/artifacts/17540828664) · SHA-256 `5bca36c77c3d49c71baa1e257f5dd68dcd32afa2ad7da4b51de91ffa7036d386` |
+| [#889](https://github.com/pampa0629/addp/pull/889) · [Run 51046333569，Job 157606977612](https://github.com/pampa0629/addp/actions/runs/51046333569/job/157606977612) · `8952302b8885e3d3be6f49df00a025c4a2b884f0` | 第一次执行通过，源码、工作流和浏览器同版。`summary.txt` 结果及清理 passed，Infra zero_residuals | [工件 17546476898](https://github.com/pampa0629/addp/actions/runs/51046333569/artifacts/17546476898) · 10,731 字节 · SHA-256 `40ab10a28f9758c060075e847de02eaa88abf3808d3051bbf62626f385c06fce` |
 
-**MinIO Hosted 复验。** 2026-12-22 北京时间，[#889](https://github.com/pampa0629/addp/pull/889) 的 [Run 51046333569，Job 157606977612](https://github.com/pampa0629/addp/actions/runs/51046333569/job/157606977612) 第一次执行成功。源码、工作流和浏览器回执固定在 `8952302b8885e3d3be6f49df00a025c4a2b884f0`。[工件 17546476898](https://github.com/pampa0629/addp/actions/runs/51046333569/artifacts/17546476898) 为 10,731 字节，SHA-256 为 `40ab10a28f9758c060075e847de02eaa88abf3808d3051bbf62626f385c06fce`，三个文件 CRC 通过。`summary.txt` 记录 `result=passed`、`cleanup=passed` 和 `infra_cleanup=zero_residuals`。
+仅把 MinIO 浏览器与 Security 共用总时限从 900 秒调至 1500 秒，进入 Security 前记应用号和未完成标志。浏览器、单查询、Job 与 RustFS 时限不变。
 
-**Console 经 Gateway。** Meta 登记 `science/nested/observations` 为 DataItem 8，UUID 为 `3d02fe27-953d-4ca2-aa67-ef9e88585ce7`。普通用户凭 System 递归 read 在 Manager 预览 20＋1 行。`iceberg-browser.json` 的 `node_grants.recursive.grouping` 中，双引擎六次执行各用一份租约。当次和历史的列序、原生键身份及每行值一致。单键 quality 的字段 ID 为 3，复合键 quality、station 的 ID 依次为 3、1。四个派生列依次为行数、reading 非空数、最小值和最大值。
+复验经 Console／Gateway。Meta `science/nested/observations` 为 DataItem 8（`3d02fe27-953d-4ca2-aa67-ef9e88585ce7`），普通用户递归 read，Manager 预览 20＋1 行。`iceberg-browser.json` 的 `node_grants.recursive.grouping` 核两端各次一租约、当次与历史逐值同序。quality、station 原生 ID 为 3、1，派生列顺序为总数、reading 非空数、最小、最大。
 
 | 分组及结果 | DuckDB 执行 | Spark 执行及应用 |
 | --- | --- | --- |
@@ -254,23 +257,21 @@ Develop 两种方言的冻结和恢复测试、System 对 Meta 身份事实的�
 
 ### 本机 Console 分组复验
 
-2026-12-22 北京时间，[#885](https://github.com/pampa0629/addp/pull/885) 和 [#889](https://github.com/pampa0629/addp/pull/889) 随 [#898](https://github.com/pampa0629/addp/pull/898) 合入。22:53:26 和 23:04:18 核对 System、Meta、Develop、Gateway 均 ready，DuckDB 为 ok，提交均为 `e90cf6caa81af2949a4b4d1964ab24a9b4c1fe8e`。Spark Workflow 健康接口返回 healthy，未提供提交号。
+2026-12-22（北京时间），[#885](https://github.com/pampa0629/addp/pull/885)、[#889](https://github.com/pampa0629/addp/pull/889) 随 [#898](https://github.com/pampa0629/addp/pull/898) 合入。System、Meta、Develop、Gateway 及 DuckDB 22:53:26、23:04:18 均就绪并回显 `e90cf6caa81af2949a4b4d1964ab24a9b4c1fe8e`。沿[原三列样表](#本机-console-双引擎直接投影复验)的路径、指纹和 UUID 对照，未重扫、改表或补写，仅授管理员本人精确 read，未授节点。分组键后依次为 `COUNT(*) AS n`、`COUNT(reading) AS observed`、`MIN(reading) AS low`、`MAX(reading) AS high`。
 
-1. **Meta 登记。** 复用[原三列样表](#本机-console-双引擎直接投影复验) DataItem 49765。System 查询的 Meta 事实为引擎 45、`science/projection_sample`、UUID `4dba380d-9013-42c9-b3ff-3efa16589c96`，基础识别完整，有序字段摘要非空。本轮按路径、指纹和 UUID 核对，未重扫、改表或补写数据。
-2. **System 授权。** 初始当前授权为零。22:57:33 只向当前开发管理员本人签发样表的精确 read，HTTP 201，请求 `edd8d4df-cbe2-4bae-a5c0-3f910ab78f1c`，到期 23:27。指纹和边界哈希与授权前事实一致，授权后共一条。未授权所在节点。
-3. **Develop 查询。** 在 Console 工作台分别选 DuckDB 联邦查询 Runtime 和 Business Spark，经 Gateway 查询 `Iceberg_Local_Polaris.science.projection_sample`。DuckDB 用双引号，Spark 用反引号。按下表顺序输出分组键，随后是 `COUNT(*) AS n`、`COUNT(reading) AS observed`、`MIN(reading) AS low`、`MAX(reading) AS high`。表中省略 SQL 标识符引号。
+| 分组键和筛选 | 两端一致的结果 |
+| --- | --- |
+| quality | fair 得 1、1、20、20，good 得 1、1、10、10，unknown 得 1、0、NULL、NULL |
+| quality、station | 依次为 (fair, B)、(good, A)、(unknown, C)，统计值与上行对应 |
+| reading | 10、20、NULL 依次成组，NULL 组得 1、0、NULL、NULL |
+| quality，`station IS NOT NULL AND quality <> 'fair'` | 仅 good、unknown 两组，未输出 station |
+| quality、station，`reading >= 20 AND quality = 'good'` | 零行，页面显示执行成功但无数据，响应保留两个键的身份 |
 
-| 分组键和筛选 | 两端一致的结果 | DuckDB 执行 | Spark 执行 |
-| --- | --- | --- | --- |
-| quality | fair 得 1、1、20、20，good 得 1、1、10、10，unknown 得 1、0、NULL、NULL | `68668f75-5441-4bb6-8a2d-3aeb860b8bc7` | `0b0b1508-1649-4cb3-84bd-76ffab7bc35c` |
-| quality、station | 依次为 (fair, B)、(good, A)、(unknown, C)，统计值与上行对应 | `6479984d-32b4-4be6-bb58-37e530c5f6e6` | `f36ae157-9ed6-4436-840e-17dcff074063` |
-| reading | 10、20、NULL 依次成组，NULL 组得 1、0、NULL、NULL | `8d3118f2-c058-4b59-8146-549c00814859` | `6d0210f6-9750-4374-8231-db36a7facd14` |
-| quality，`station IS NOT NULL AND quality <> 'fair'` | 仅 good、unknown 两组，未输出 station | `6b470324-d312-4c8a-9d72-6666b33ac084` | `9f909725-8b67-4d52-9a08-68e45f51db74` |
-| quality、station，`reading >= 20 AND quality = 'good'` | 零行，页面显示执行成功但无数据，响应保留两个键的身份 | `5979674c-1dca-468e-afdb-8204b0ac388f` | `db592c10-4f44-4556-8955-b462bd98cfd5` |
+[两端逐例执行 UUID](https://github.com/pampa0629/addp/blob/8175b2e8038e0a1021811a098863f166a120dd60/docs/plan/Iceberg来源与字段保护.md#L263-L269)
 
 十次执行均成功且未截断。逐项对照页面和当次结果，键的表 UUID 一致，quality、station、reading 的原生 ID 分别为 3、1、2，复合键按 3、1 返回。两端的行序、值和 NULL 一致，未返回内部回执。原表三行的 quality 互异，跨文件合并同组的证据见[独占实库](#develop-原生分组聚合)。
 
-**撤权与历史。** 23:01:43 撤销本轮请求，HTTP 200，当前授权归零。原样重提第四组，DuckDB `13ca3c5d-0728-4613-afde-1e3cd189e192` 和 Spark `c12c484c-96fc-4ce0-89dd-1d2af62dfdfe` 均失败，原因为 `permission_denied`，无结果。经 Console 逐条打开上表十个历史执行，HTTP 200，执行号与成功状态保留，均无 `metadata.result`、预览行或内部回执，页面显示“暂无执行结果”。本轮验的是管理员本人重提和历史详情。普通用户原执行 `/result` 的 403 及零新增租约由[独立 Hosted](#develop-原生分组聚合)验证。
+撤后重提第四组，DuckDB `13ca3c5d-0728-4613-afde-1e3cd189e192`、Spark `c12c484c-96fc-4ce0-89dd-1d2af62dfdfe` 均 `permission_denied`，无结果。十条成功历史经 Console 返回 200，隐藏结果、预览与内部回执。仅验管理员重提和历史详情，普通用户原 `/result` 403 及零新增租约见[独立 Hosted](#develop-原生分组聚合)。
 
 ### 本机 Console 双引擎聚合复验
 
@@ -278,13 +279,15 @@ Develop 两种方言的冻结和恢复测试、System 对 Meta 身份事实的�
 
 沿[三列样表与授权对照](#本机-console-双引擎直接投影复验)，未写数据。两引擎各执行五组，按 `COUNT(*) AS n`、`COUNT(reading) AS observed`、`MIN(reading) AS low`、`MAX(reading) AS high` 排列。
 
-| WHERE 条件 | 两端结果 | DuckDB 执行 | Spark 执行 |
-| --- | --- | --- | --- |
-| 无 | 3，2，10，20 | `cd76db27-31b4-4bfd-a940-db2bf4ce94b8` | `e6f0bcf6-fb8f-4e3c-964b-60786ac0ef2a` |
-| `quality <> 'fair' AND station IS NOT NULL` | 2，1，10，10 | `c8a02beb-f487-4c5e-92ed-16c83be6c0f8` | `bc9d0635-b94b-4f85-a82d-b0ed2dae4022` |
-| `reading >= 10 AND quality <> 'good' AND reading < 30` | 1，1，20，20 | `3ca20330-e778-4414-8253-fddbe81cf8f3` | `be32dcf6-1b0e-4cc1-9489-c7baa427feaf` |
-| `quality = 'unknown' AND reading IS NULL` | 1，0，NULL，NULL | `cb2b49ff-f282-4700-8ca9-4134e6482429` | `6e67f192-1857-4d8e-88d4-e065badea4ff` |
-| `reading >= 20 AND quality = 'good'` | 0，0，NULL，NULL | `b41ab5bf-9bcb-46c2-be51-b3afc9bd1b3d` | `0d01453c-973c-4d1b-88fd-8c0e2f3cbab2` |
+| WHERE 条件 | 两端结果 |
+| --- | --- |
+| 无 | 3，2，10，20 |
+| `quality <> 'fair' AND station IS NOT NULL` | 2，1，10，10 |
+| `reading >= 10 AND quality <> 'good' AND reading < 30` | 1，1，20，20 |
+| `quality = 'unknown' AND reading IS NULL` | 1，0，NULL，NULL |
+| `reading >= 20 AND quality = 'good'` | 0，0，NULL，NULL |
+
+[两端逐例执行 UUID](https://github.com/pampa0629/addp/blob/8175b2e8038e0a1021811a098863f166a120dd60/docs/plan/Iceberg来源与字段保护.md#L281-L287)
 
 十次执行均为 success，页面与响应一致，返回一行、四列、未截断。两个计数是不可空 bigint，传输为十进制文本。极值为可空 int。四个派生列不带原生 ID，响应不含内部回执或隐藏字段。全 NULL 与空集的行计数分别为 1 和 0。
 
@@ -292,11 +295,11 @@ Develop 两种方言的冻结和恢复测试、System 对 Meta 身份事实的�
 
 ### 本机 Console 双引擎直接投影复验
 
-**四项本机复验共用样表**　Console 当前租户开发管理员经 Gateway 使用 Develop。DuckDB 联邦 Runtime 18 用双引号，Business Spark 4 用反引号，逐段引用 `Iceberg_Local_Polaris.science.projection_sample`、字段与别名。Spark 健康仅报 healthy，无提交号。普通用户隔离看各项 Hosted 证据。
+**五项本机复验共用样表**　Console 当前租户开发管理员经 Gateway 使用 Develop。DuckDB 联邦 Runtime 18 用双引号，Business Spark 4 用反引号，逐段引用 `Iceberg_Local_Polaris.science.projection_sample`、字段与别名。Spark 健康仅报 healthy，无提交号。普通用户隔离看各项 Hosted 证据。
 
 observations 仅 station 一列且已撤权。另建 Iceberg v2 表 `science.projection_sample`（UUID `4dba380d-9013-42c9-b3ff-3efa16589c96`、快照 `5367955351501751980`），保留三行合成样本。Polaris 原角色仅增该表 `TABLE_READ_PROPERTIES`、`TABLE_READ_DATA`。两份 Iceberg 1.10.2 JAR 校验复用。Spark REST 指标上报失败，快照和内容回读成功。
 
-Meta 仅深扫引擎 45 的样表，执行 `ea2d3e8d-0dce-4e70-a5b7-be09c77d2e70` 得三字段 DataItem 49765。System 核 UUID、字段摘要、指纹与边界哈希，每轮只向本人签发精确表 read 并仅撤该笔。投影后另三轮均未重扫或改表，基础识别 complete、字段摘要非空，获权后树返回 `addp://engine/45/path/science/projection_sample?type=table&item_id=49765`。
+Meta 仅深扫引擎 45 的样表，执行 `ea2d3e8d-0dce-4e70-a5b7-be09c77d2e70` 得三字段 DataItem 49765。System 核 UUID、字段摘要、指纹与边界哈希，每轮只向本人签发精确表 read 并仅撤该笔。投影后四轮均未重扫或改表，基础识别 complete、字段摘要非空，其中分组以外三轮获权后树返回 `addp://engine/45/path/science/projection_sample?type=table&item_id=49765`。
 
 | 本机项目 | 请求 ID | 北京时间签发／到期／撤销 |
 | --- | --- | --- |
@@ -304,17 +307,20 @@ Meta 仅深扫引擎 45 的样表，执行 `ea2d3e8d-0dce-4e70-a5b7-be09c77d2e70
 | 条件过滤 | `d3e2cb3c-f1cf-47a6-bccd-01df8736a72e` | 12-21 21:35:00／22:05／21:38:14 |
 | 多字段 AND | `de8f705a-0d92-4f38-ab19-7512cdb59a16` | 12-22 08:28:12／09:00／08:32:53 |
 | 聚合 | `937c7403-bd75-4b99-9bcd-7034981a4483` | 12-22 17:55:20／18:25／17:58:16 |
+| 分组 | `edd8d4df-cbe2-4bae-a5c0-3f910ab78f1c` | 12-22 22:57:33／23:27／23:01:43 |
 
-后三轮均核签发 201、撤销 200，当前授权 0 → 1 → 0，指纹和边界哈希不变。撤后重提均为轮询 HTTP 200、执行 `failed`、`permission_denied`，无 `metadata.result`。各轮十条成功历史均返回 200，保留原编号和 `success`，不交付结果，页面显示“暂无执行结果”。仅证明重新请求，不能推断清除已显示内容或原执行 `/result` 的响应。
+分组以外三轮重提轮询 HTTP 200。后四轮均核签发 201、撤销 200，当前授权 0 → 1 → 0，指纹和边界哈希不变。撤后重提均为执行 `failed`、`permission_denied`，无 `metadata.result`。各轮十条成功历史均返回 200，保留原编号和 `success`，不交付结果，页面显示“暂无执行结果”。仅证明重新请求，不能推断清除已显示内容或原执行 `/result` 的响应。
 
 **直接投影**　2026-12-20 版本 `5d1f192254`。投影与单字段过滤两轮 Gateway、System、Meta、Manager、Develop 就绪及 DuckDB 健康均回显各自基线。投影前三组 LIMIT 3、末组 LIMIT 0。页面和 Gateway `/result` 按执行 ID 对齐，8 次成功，逐次核 UUID、列序、原生 ID、行数及行键，无未选列。
 
-| 选择字段及结果 | 原生 ID | DuckDB 执行 | Spark 执行 |
-| --- | --- | --- | --- |
-| station，3 行 A、B、C | 1 | `bf58db49-dbff-40f6-8b57-eda1a0d4dea6` | `9497acaa-a98d-4361-873e-6bb7685f0264` |
-| reading、station，3 行，按列序对应 (10, A)、(20, B)、(NULL, C) | 2、1 | `607894b0-06d6-49de-b372-1b1d532543ca` | `d8141b7f-dd39-429b-990b-8b7685e5591c` |
-| quality AS rating，仅返回 rating，3 行 fair、good、unknown | 3 | `50a353d9-4a7b-4489-8232-19cd91bd516d` | `1f10375d-7d04-40fe-9c3c-ae3b31ffd759` |
-| quality AS rating、station AS site，零行 | 3、1 | `94ddc469-0f92-431e-8069-667cb38b91cd` | `75d61689-ae2a-4381-ada9-22d7d73bc87a` |
+| 选择字段及结果 | 原生 ID |
+| --- | --- |
+| station，3 行 A、B、C | 1 |
+| reading、station，3 行，按列序对应 (10, A)、(20, B)、(NULL, C) | 2、1 |
+| quality AS rating，仅返回 rating，3 行 fair、good、unknown | 3 |
+| quality AS rating、station AS site，零行 | 3、1 |
+
+[两端逐例执行 UUID](https://github.com/pampa0629/addp/blob/8175b2e8038e0a1021811a098863f166a120dd60/docs/plan/Iceberg来源与字段保护.md#L312-L317)
 
 **展示与排序。** 空结果的响应保留 rating、site 两列及原生身份，预览行为 `[]`。Console 显示“执行成功，但无数据”和 0 行，未展示空表表头。多列结果按行集合比对一致，Spark 将 NULL 行排在最前，DuckDB 排在最后。本轮无用户排序语句，不能据此承诺两引擎截取相同的前 N 行。
 
@@ -326,13 +332,15 @@ Meta 仅深扫引擎 45 的样表，执行 `ea2d3e8d-0dce-4e70-a5b7-be09c77d2e70
 
 2026-12-21（北京时间）换载 `8e91e0c92f3c8d9e46e4aeb11ce8fea39a1be5da`，沿[本机样表与授权对照](#本机-console-双引擎直接投影复验)，未保存任务。10 次成功，按执行号比对工作台、原查询与 Gateway 字段身份、行数、顺序及键集。下表略路径与引号。
 
-| 输出 | 条件与截取 | 两端实际结果 | DuckDB 执行 | Spark 执行 |
-| --- | --- | --- | --- | --- |
-| station AS site | reading IS NULL，LIMIT 3 | 仅 C | `ab63f05b-83bc-4ac5-9ee5-f7151518d61e` | `18c72f81-247d-4748-8bc2-61a9480651a0` |
-| station AS site | reading >= 10 AND reading < 20，LIMIT 3 | 仅 A | `6c9b6513-9c31-4e32-a985-f4c7122d7d55` | `99c9ca46-0fd9-430d-8b2e-f1209b71ce25` |
-| reading、station | station IS NOT NULL，LIMIT 3 | (10, A)、(20, B)、(NULL, C) | `1a23f52d-e3a5-4b4d-9d05-ed8f5d767263` | `9fdf8ef8-f8a9-49b0-af1b-f3a6cb8eba25` |
-| reading、station | station IS NOT NULL，LIMIT 1 | 仅 (10, A) | `5ab9906e-0c8b-4f5b-95bb-a23c36a6a3c3` | `422bd50e-d539-4d43-965a-7ca3dd90e8b1` |
-| station AS site | reading > 20，LIMIT 3 | 0 行，保留 site | `e4b3ac86-1cbf-4245-a6c0-7b80bd70a2cf` | `799a1ab8-d5f9-4489-b3f0-fd252f78c3b4` |
+| 输出 | 条件与截取 | 两端实际结果 |
+| --- | --- | --- |
+| station AS site | reading IS NULL，LIMIT 3 | 仅 C |
+| station AS site | reading >= 10 AND reading < 20，LIMIT 3 | 仅 A |
+| reading、station | station IS NOT NULL，LIMIT 3 | (10, A)、(20, B)、(NULL, C) |
+| reading、station | station IS NOT NULL，LIMIT 1 | 仅 (10, A) |
+| station AS site | reading > 20，LIMIT 3 | 0 行，保留 site |
+
+[两端逐例执行 UUID](https://github.com/pampa0629/addp/blob/8175b2e8038e0a1021811a098863f166a120dd60/docs/plan/Iceberg来源与字段保护.md#L329-L335)
 
 过滤列 reading 为 ID 2，site 仅保留 station 的 ID 1。空结果显示“执行成功，但无数据”，响应保留列身份与空数组。双列顺序 2、1，NULL 均排末尾。LIMIT 1 只验截取，工作台未设运行时页长或跨页，逐页见[独占实库](#develop-双引擎条件过滤)。
 
@@ -346,13 +354,15 @@ Meta 仅深扫引擎 45 的样表，执行 `ea2d3e8d-0dce-4e70-a5b7-be09c77d2e70
 
 首次 DuckDB 误用显示名 `Iceberg Local Polaris` 作 SQL 首段。预检 200，提交 500，提示“联邦查询必须引用至少一个当前可用的源引擎”，无结果，不计入表。按[过滤设计示例](Iceberg条件过滤安全设计.md#多字段-and-安全设计)改用 `Iceberg_Local_Polaris` 后两端各五次成功，均 LIMIT 3。下表略引号和表路径。
 
-| 输出及条件 | 两端工作台和响应 | DuckDB 执行 | Spark 执行 |
-| --- | --- | --- | --- |
-| station、reading、quality，station IS NOT NULL AND quality IS NOT NULL | (A, 10, good)、(B, 20, fair)、(C, NULL, unknown) | `23531770-6093-4e6d-afc4-111700f92d3a` | `9189f34a-6727-4593-a6b7-3b7aa256bf3a` |
-| station AS site，reading >= 10 AND quality <> 'good' AND reading < 30 | 仅 B | `1ec1e79b-f45d-4223-9db5-0dd378159fdb` | `70ba70e1-4043-4a55-8a32-fc5cebb0a2a1` |
-| station AS site，quality = 'unknown' AND reading IS NULL | 仅 C | `ee7b3b61-109c-460a-8758-79bac850b71a` | `8bb3aa9b-c4ff-4c5b-9448-9b1d625b6c0b` |
-| station AS site，reading >= 20 AND quality = 'good' | 0 行，显示“执行成功，但无数据” | `e522dd58-9940-4d67-bcce-d0538086af95` | `421fea09-34dd-4048-8baf-d27bed68f05b` |
-| reading、station，quality IS NOT NULL AND station IS NOT NULL | (10, A)、(20, B)、(NULL, C) | `18d28ddc-9bd6-48d5-b880-ea8a28db9cca` | `6554b6eb-aa39-4d9c-8e67-f9180d40c7b4` |
+| 输出及条件 | 两端工作台和响应 |
+| --- | --- |
+| station、reading、quality，station IS NOT NULL AND quality IS NOT NULL | (A, 10, good)、(B, 20, fair)、(C, NULL, unknown) |
+| station AS site，reading >= 10 AND quality <> 'good' AND reading < 30 | 仅 B |
+| station AS site，quality = 'unknown' AND reading IS NULL | 仅 C |
+| station AS site，reading >= 20 AND quality = 'good' | 0 行，显示“执行成功，但无数据” |
+| reading、station，quality IS NOT NULL AND station IS NOT NULL | (10, A)、(20, B)、(NULL, C) |
+
+[两端逐例执行 UUID](https://github.com/pampa0629/addp/blob/8175b2e8038e0a1021811a098863f166a120dd60/docs/plan/Iceberg来源与字段保护.md#L349-L355)
 
 十次结果均核对执行号、表 UUID、输出列序、原生 ID 和行键。对照列 ID 依次为 1、2、3，末组为 2、1。仅输出 site 时，响应只含原生 ID 1，未交付两个隐藏列。空集仍有 site 结构，预览为 `[]`。空集用例的两个条件单独看各有命中，交集为空。
 

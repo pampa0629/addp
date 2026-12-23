@@ -18,12 +18,11 @@
 
 ### Hosted 精确许可准备与清理
 
-2026-11-07 确认的六项许可仅限当次隔离 Hosted。普通消费 User 对 MongoDB `Outdoor.Persons` 和 MySQL `security_fixture.customers`、`security_fixture.bank_card_accounts` 各持独立 `metadata_read` 与 `read`。原七张 PG 表、角色、功能 Permission 和原值审批不变。`read` 不绕过脱敏，带 `read` 的成功不能证明仅元数据许可可搜字段名。
+2026-11-07 六项许可仅限当次隔离 Hosted。普通 User 对 MongoDB `Outdoor.Persons`、MySQL `security_fixture.customers` 和 `security_fixture.bank_card_accounts` 各独立授 `metadata_read`、`read`。不改七张 PG 表、角色、功能权限或原值审批。读仍受脱敏，不能据此推定仅元数据许可可搜字段名。
 
-- **签发**　独立准备账号按原权限 basic 识别两个引擎，从 System 取可信指纹和边界。先验三项元数据许可及精确 DataItem 可见，再逐项授读，同一用户的 Manager 固定检索裁决 `content_readable` 须由 false 转 true。禁止扩大目标、改授父节点或换主体。保留 v44 字段高亮、算法／重启和浏览器 v9 断言，名称命中不足。
-- **追踪**　每次写前将 `request_id`、动作、目标、身份与 Run 记入私有 `0600 security-record-grants.json`，含结果未知的请求。checkpoint 限同 Run、同主体、三目标各两动作，拒绝重复、错配、越界和丢失已签关系。消费端与浏览器不接收准备凭据。
-- **清理**　所有退出路径（含初始化失败和中断）在停应用前由独立子进程重载凭据。先撤读验不可读，再撤元数据验不可见。单项失败仍尝试其余目标和动作，总结果记失败。
-- **回执**　`security-record-grant-preparation.json` 与 `security-record-grant-cleanup.json` 用 `addp.security-record-grant-fixture/v2`，核两类各三项、pending 为空、`content_unreadable` 和 `metadata_hidden`。不兼容旧三项回执。该变更沿用领域 v44／浏览器 v9，保留两次 Hosted 失败，确定性门禁与 T4 分判。
+1. 准备账号按原权限 basic 识别两引擎，从 System 取可信指纹和边界。先验三项元数据许可与精确项可见，再逐项授读，同人 Manager 固定检索 `content_readable` 必须 false → true。不扩目标、授父或换人。领域 v44 字段高亮、算法／重启与浏览器 v9 仍必验，仅名称命中不足。
+2. 写前记 `0600 security-record-grants.json`（含未知结果），绑定 Run、身份、目标、动作与 `request_id`。checkpoint 限同轮同人三目标各两动作，拒绝重复、错配、越界或漏记。不下发准备凭据。
+3. 所有退出含初始化失败／中断均在停应用前由独立子进程重载凭据，先撤读验不可读，再撤元数据验不可见。逐项继续，任一失败全轮失败。`security-record-grant-preparation.json`、`security-record-grant-cleanup.json` 用 `addp.security-record-grant-fixture/v2` 核 3+3、pending 空及 `content_unreadable`、`metadata_hidden`，拒旧三项。保留两次 Hosted 失败，确定性门禁另判。
 
 ### 统一门禁与结果认定
 
@@ -242,7 +241,7 @@ Hosted `security-mysql-owner-protection` 报告 v23 的 `bank_card_metadata.deve
 
 ## 四出口逐原因矩阵
 
-领域报告 v25 起在既有 suite 内给出 `protection_reason_matrix`，固定七种原因 × Manager preview、Develop query、Service execute、Transfer export。每个单元格必须明确 `runtime` 或 `protocol_only`，不能把共享协议测试当作对应 HTTP 出口已运行；矩阵的 runtime 单元格只有该次请求及对应强断言通过后才能生成。Manager／Service 保留原有仅含本地化 error 与 error_code 的保护 403，原因由受控的纳管状态、固定 SQL、原规则和结构变化事实证明，不增加公开子原因或解析错误正文。Develop／Transfer 校验同一执行 UUID 的历史、精确诊断、拒绝无结果；Transfer 另校验零写入及目标逐值不变。
+领域报告 v25 起 `protection_reason_matrix` 固定七原因 × Manager preview／Develop query／Service execute／Transfer export。每格须实发且强断言通过才标 `runtime`，仅协议测试标 `protocol_only`。Manager／Service 403 只返本地化 error 和 error_code，依纳管状态、固定 SQL、原规则与结构变化判因，禁增公开子码或解析正文。Develop／Transfer 同 UUID 核历史、精确诊断和拒绝无结果。Transfer 还核零写、目标逐值不变。
 
 | 原因 | Manager | Develop | Service | Transfer |
 | --- | --- | --- | --- | --- |
@@ -254,13 +253,13 @@ Hosted `security-mysql-owner-protection` 报告 v23 的 `bank_card_metadata.deve
 | 结构不匹配 | 实际预览 | 实际查询 | 实际服务 | 实际传输 |
 | 操作不支持 | 协议层 | 实际 MySQL 查询 | 实际 MySQL SQL 服务 | 实际 PostgreSQL 查询源传输 |
 
-Transfer 的这两个 SQL 查询源拒绝复用套件已纳管的 PostgreSQL `spatial_algorithm_source.value_a` 合成字段，报告记录实际源 Locator 和引擎；它们不证明 MySQL 查询源已获支持。该矩阵最初使用的版本尚未声明MySQL `compute.query.read_session`，其配置校验400未计为保护拒绝；后续已实现的MySQL查询连续读取不改变这两项既有PostgreSQL拒绝探针的证据归属。MySQL 原生表的未就绪、结构不匹配、自然到期和正常脱敏搬运仍使用原有探针；不为验收扩大 Provider 能力、权限或源授权。
+Transfer 两项 SQL 拒绝取已纳管 PostgreSQL `spatial_algorithm_source.value_a`，记真实 Locator 和引擎。早期 MySQL 未声明 `compute.query.read_session` 时的配置 400 不计保护拒绝，后续连续读取也不改变两项 PG 证据归属。MySQL 原生表仍测未就绪、结构错配、自然到期和正常脱敏搬运，不扩能力、权限或源授权。
 
 `make test-common-postgres` 的 `TestProjectionStoreReasonMatrixAgainstPostgres` 核四 Owner 七原因的持久化、重开、拒绝与修订恢复，仅 T2。PreparedQuery 证明及编译拒绝只用受控夹具。矩阵限普通表／MongoDB 集合，协议格仍缺实际出口 T4。临时服务和任务逐 ID 删验，结构探针由原夹具 finally 恢复。
 
 未就绪探针的发现、空规则回执和清理前提统一见[v24 未就绪探针](#未就绪探针)，不另设自动发现窗口或修改产品状态。
 
-查询源拒绝语句必须符合实际原生方言：PostgreSQL 的字符串字面量过滤可以安全重写，不能因 MySQL 的保守限制而预期 PostgreSQL 拒绝。Transfer 的操作不支持探针使用直接字段的 `SELECT DISTINCT`（血缘直接、输出重写不支持）；计算输出探针使用 `CAST(value_a AS text)`（血缘派生），不依赖尚不能证明所有函数依赖的 SUBSTRING 重载。两者须经真实 PostgreSQL Provider／Transfer pipeline 的精确准备拒绝和目标不变回归，且保留字符串过滤合法对照必须只写脱敏值；不扩展 Provider 或函数可信范围。
+按原生方言经真实 PostgreSQL Provider／Transfer pipeline 核准备阶段精确拒绝和目标不变。直接字段 `SELECT DISTINCT` 验不支持输出重写，`CAST(value_a AS text)` 验派生血缘，避开依赖不明的 SUBSTRING 重载，不扩函数信任。PG 字符串字面量过滤可安全重写，仍须仅写脱敏值，不套用 MySQL 限制。
 
 ## 默认导出文件随保护规则变化失效
 
@@ -274,11 +273,15 @@ v33 使用已纳管 MySQL 银行卡五行表、普通治理账号和独立 Trans
 
 ### 旧会话失效与响应证据
 
-临时覆盖发布并由Transfer确认更高修订后，两个初始会话的状态和文件在中英文下均应409/export_protection_changed；撤销该覆盖并确认再次推进投影后，初始及全遮盖的四个旧会话仍全部拒绝，合计24次真实拒绝。随后新建两个默认导出成功，旧文件不能因恢复原规则而复活。所有创建、状态轮询、成功文件和拒绝响应须单一no-store，拒绝JSON无结果／附件且给出本地化重新导出建议。传输层仅记录Cache-Control、Content-Type、Content-Disposition和X-Request-ID，不收集Cookie、Token或其他凭据头；每个最终边界以owner、阶段、会话、动作、语言及唯一request ID标识，不能复用展示名称当作唯一键。最终矩阵严格42项，状态轮询另留缓存检查证据。
+每次等 Transfer 确认更高修订后，以中英文查状态、取文件。发布临时覆盖后拒绝两个初始会话，撤销后拒绝初始和全遮盖共四个旧会话，共 24 次 `409/export_protection_changed`。新建两个默认导出成功，旧文件仍不可取。
+
+创建、轮询、取件与拒绝均须单一 no-store。拒绝 JSON 无结果和附件，给出本地化重新导出建议。只记 Cache-Control、Content-Type、Content-Disposition 和 X-Request-ID。42 项最终矩阵按 owner、阶段、会话、动作、语言和唯一请求 ID 区分，不靠展示名。轮询另留缓存证据。
 
 ### 策略恢复、审计与未覆盖范围
 
-本轮策略变更必须绑定自己的Assessment、Transfer/export和唯一验收原因，采用当前版本的乐观并发控制；已有活动覆盖或并发他人变更时拒绝接管。失败、中断以及写请求结果不确定时均按真实读回的本次归属／修订恢复为revoked，不重放写请求、不覆盖他人修改。身份和功能资格、保护基线及原查询快照保持不变。成功保留6个导出会话、执行与策略修订审计及文件证据，随既有隔离Infra最终销毁，不新增清理接口或声称领域零残留包含这些保留审计；不得把物理清理报告与本轮实际保留范围混淆。此矩阵现已由文末v44／v9实际Hosted运行补证；确定性Runner门禁及此前本地Persons验收本身仍不能替代Hosted证据。
+以当前版本绑定本轮 Assessment、Transfer/export 与唯一原因，已有活动覆盖或并发变更拒绝接管。失败、中断或写入未知按读回的归属和修订恢复本轮覆盖至 revoked，不重放、不覆盖他人。身份、功能资格、保护基线与原查询快照不变。
+
+成功留 6 个会话、执行及策略修订审计、文件证据，随隔离 Infra 销毁。无新增清理接口，不计入领域零残留。[Hosted v44／v9](#v44v9-实际-hosted-证据2026-11-08) 实验范围独立于确定性 Runner 与本地 Persons。
 
 ## Transfer PostgreSQL 两表查询脱敏落盘
 
