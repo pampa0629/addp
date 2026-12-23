@@ -71,10 +71,23 @@ DOCUMENTATION_GATES = {
     DEPLOYMENT_GUIDE: "test-dev-environment",
 }
 ORCHESTRATOR_TEMPLATE_GUIDE = "orchestrator/docs/参数化模板说明.md"
+# Only reviewed module guides, never arbitrary Markdown or nested fixtures.
+MODULE_GUIDES = {
+    "agent", "asset", "business", "catalog", "common-frontend", "common-python", "console",
+    "copilot", "develop", "engines", "gateway", "graph", "inference", "manager", "meta",
+    "model", "monitor", "nginx", "ontology", "orchestrator", "portal", "quality", "scripts",
+    "security", "service", "standard", "transfer", "workbench",
+}
+MODULE_GUIDE_PATHS = frozenset(f"{name}/CLAUDE.md" for name in MODULE_GUIDES)
+GEOPYTHON_CATALOGUE = "engines/geopython-workflow/operators/README.md"
 # These files have no implicit module consumers. Keep them in the original
 # diff for declared T2 inputs, Go fixtures and Execution's command graph.
 REVIEWED_MODULE_DOCS = frozenset({
-    "develop/CLAUDE.md", "standard/CLAUDE.md",
+    *MODULE_GUIDE_PATHS,
+    GEOPYTHON_CATALOGUE,
+    "model/docs/model概念与数据约束规范.md",
+    "scripts/docs/Online数据保护.md",
+    "service/docs/testing/查询与要素协议.md",
     "manager/docs/数据预览与资源树实现规范.md",
     "scripts/infra/docs/指标中心与来源.md",
     "system/docs/IAM数据模型与迁移规范.md",
@@ -658,27 +671,25 @@ def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
         specifications.add(DEPLOYMENT_GUIDE)
     if len(files) == 1 and files[0] in DOCUMENTATION_GATES:
         return True
-    # Only reviewed module guides, never arbitrary Markdown or nested fixtures.
-    guides = {
-        "agent", "asset", "business", "catalog", "common-frontend", "common-python", "console",
-        "copilot", "develop", "engines", "gateway", "graph", "inference", "manager", "meta",
-        "model", "monitor", "nginx", "ontology", "orchestrator", "portal", "quality", "scripts",
-        "security", "service", "standard", "transfer", "workbench",
-    }
     return bool(files) and all(
-        path in {"AGENTS.md", "CLAUDE.md", "docs/projects/hunan-bigdata/AGENTS.md",
-                 "docs/projects/guoneng/AGENTS.md"} or path in MODULE_DOCUMENTATION
+        guidance_document(path)
         or path == ORCHESTRATOR_TEMPLATE_GUIDE
         or (standalone and (path in specifications or path in REVIEWED_MODULE_DOCS))
-        or (path.endswith("/CLAUDE.md") and path.rpartition("/")[0] in guides)
-        or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md"))
         for path in files
     )
 
 
+def guidance_document(path: str) -> bool:
+    return (path in {"AGENTS.md", "CLAUDE.md", "docs/projects/hunan-bigdata/AGENTS.md",
+                     "docs/projects/guoneng/AGENTS.md"}
+            or path in MODULE_DOCUMENTATION or path in MODULE_GUIDE_PATHS
+            or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md")))
+
+
 def reviewed_module_docs(files: list[str]) -> set[str]:
-    # Unknown documents and mixed code changes retain directory ownership.
-    if set(files) <= REVIEWED_MODULE_DOCS | MODULE_DOCUMENTATION:
+    # Narrow only directory ownership. A mixed or unknown batch keeps the
+    # original owners, and explicit readers always see the unfiltered diff.
+    if all(path in REVIEWED_MODULE_DOCS or guidance_document(path) for path in files):
         return set(files).intersection(REVIEWED_MODULE_DOCS)
     return set()
 
@@ -1091,7 +1102,11 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
                 fixtures = [path for path in files
                             if path in node_scripts or path in reviewed or path.startswith(("scripts/test/", "docs/spec/"))]
                 if fixtures:
-                    args = [argument for path in fixtures for argument in ("-e", Path(path).name)]
+                    # The operator catalogue shares a basename with unrelated module READMEs.
+                    names = {Path(path).name for path in fixtures if path != GEOPYTHON_CATALOGUE}
+                    if GEOPYTHON_CATALOGUE in fixtures:
+                        names.update({"operators/README.md", '"operators", "README.md"'})
+                    args = [argument for name in sorted(names) for argument in ("-e", name)]
                     reads = subprocess.run(
                         ["git", "grep", "-lF", *args, base, head, "--", "*_test.go"],
                         cwd=repository, capture_output=True, text=True,
@@ -1687,6 +1702,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
 
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"scope={scope}\nbase={base}\nplatform_checks={platform_checks}\n")
+        if platform_checks == "documentation" and GEOPYTHON_CATALOGUE in reviewed_module_docs(files):
+            output.write("geopython_suite=operator-metadata\n")
         # Keep the full gate unless the independent image-only check also agrees.
         image = "scripts/ci/select-image-services.py"
         if (base and platform_checks == "full" and image in files
@@ -1830,7 +1847,8 @@ def affected_modules(
         for path in owner_files
         if path != ORCHESTRATOR_TEMPLATE_GUIDE and "/" in path and path.split("/", 1)[0] in registered
     }
-    roots = {path.split("/", 1)[0] for path in files if path != ORCHESTRATOR_TEMPLATE_GUIDE and "/" in path}
+    roots = {path.split("/", 1)[0] for path in files
+             if path != ORCHESTRATOR_TEMPLATE_GUIDE and path not in reviewed and "/" in path}
     # The Develop workbench browser oracle reads the backend rejection catalog.
     if frontend_reads_backend_catalog:
         affected.add("develop")

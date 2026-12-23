@@ -39,7 +39,8 @@ Job 输出一行 `ADDP_CI_GATE_RESULT ` 加 JSON，含 workflow、事件、workf
 | --- | --- |
 | 指定文件 | 工作流设计、栅格与矢量算子、资源目录、元数据、安全、观测及[数据类型与格式能力规范](../addp数据类型与格式能力规范.md)按路径登记。内置格式 `docs/spec/builtin-formats/` 与技术栈不套用格式规范快检。**本篇须与《CI作业选择与专项预算》同改才可纳入快检**。 |
 | 协作与叙述文档 | 根及湖南、国能项目 `AGENTS.md`，根及已登记一级目录 `CLAUDE.md`（含 scripts、Workbench）不按目录触发 Execution 或实库。叙述性 Markdown 限 `docs/plan/`、`docs/spec/testing/scenarios/`、`docs/spec/testing/evidence/`。`docs/books/` 走书稿入口。 |
-| 模块说明 | `scripts/test/changed-gate.py` 的 `REVIEWED_MODULE_DOCS` 登记 Develop、Standard 协作说明及 Manager 预览、Infra 指标、System IAM 规范。仅与同表或 `MODULE_DOCUMENTATION` 文件一起变更时，免按目录选前端、实库和全仓 Go。混入代码或未知路径时保留原有目录判断。Execution 始终按 Make 读取关系核对这些文件，Go 测试夹具与显式 T2 输入独立选路。命中平台冻结来源时保留完整平台验证。 |
+| 模块说明 | `scripts/test/changed-gate.py` 逐文件识别已登记模块协作说明、专门规范和历史记录。整批均属已核实说明时，只移除目录推断的责任模块。保留原始差异供 Business 命令、Execution 的 Make 依赖、Go 夹具、显式 T2、Runtime 和产品镜像独立判断。混入代码或未知路径时保留原目录判断。命中冻结来源或缺少冻结清单时保留完整平台检查。 |
+| GeoPython 算子目录 | 上述说明批次含 `engines/geopython-workflow/operators/README.md` 时，PR 和 push 在 GDAL 环境跑 `test_operator_metadata`，保留直接 COPY 的产品镜像。专项不作完整回归证据。混入算法、其他未核实输入或无法确定基线时保留原有完整回归。 |
 | `orchestrator/docs/参数化模板说明.md` | 单改或与 `docs/plan/` 同改走 T0，不按目录触发 Orchestrator、Quality、前端登记或 Execution。保留 T2 登记和直接消费检查。 |
 | `business/README.md` | 纯说明另跑 `make test-business-readme`，也是 `test-business-config` 的前置。PR 与 push 共用路径登记和 Runtime 排除规则。 |
 | `docs/guide/addp部署和开发步骤.md` | 单改或只与已登记的 `docs/` Markdown 同改，PR、push 和本地另跑 `make test-dev-environment` 核实先 `make dev-doctor` 再启 Infra，并用单体解包测试核对内嵌手册命令和链接。 |
@@ -101,7 +102,7 @@ Manager Hosted 的 Infra MinIO 缓存仅按 Infra 输入精确命中。键绑定
 | 前端 | 按模块验 Node 主版本、锁定安装、Make 测试及构建。Asset、Catalog、Graph、Meta、Service 无浏览器。Agent、Console、Develop、Inference、Manager、Model、Monitor、Ontology、Orchestrator、Portal、Quality、Security、Standard、System、Transfer、Workbench 还验 Chromium 安装、入口与参数，唯一一组 Playwright 实跑数须等于通过数。Develop 用指定配置，Orchestrator 保留路由排除，其余全量无筛选。 |
 | Common Python、Agent、Copilot | 分验 CPython 主次版本与完整命令。Common pytest 仅允许既有可选依赖跳过一项。Agent 须干净检出、报告版本匹配提交，场景契约、评估、持久化与 Common Python 均通过。Copilot 须 PostgreSQL 15 容器启动、健康、清理成功，连接独占测试库，pytest 无跳过。 |
 | Runtime | AI、Math、Model3D、Spark、SuperMap、Raster Mosaic、Document、PointCloud 各验完整作业，后两项另验原生测试。Jupyter 独立选路。 |
-| GeoPython | 同一完整 Job 先过 NetCDF 原生组合再过无筛选 GDAL，核 Python 版本、GDAL 与 Arrow 两种加载顺序及版本、两条 Make 命令各自的 pytest 结果。曲率、直方图、栅格夹具专项不抵扣。 |
+| GeoPython | 同一完整 Job 先过 NetCDF 原生组合再过无筛选 GDAL，核 Python 版本、GDAL 与 Arrow 两种加载顺序及版本、两条 Make 命令各自的 pytest 结果。曲率、直方图、栅格夹具、算子目录专项不抵扣。 |
 | Execution online | 主线按原始差异重算完整 Make 命令，核比较基线、Node 主版本、Go 工具链与唯一实跑记录逐项同序。只复用整项，不拼接轮次、不以专项抵全量或其他专项，不缓存子目标或 Hosted 结果。 |
 | 其他 Release 实库 | 限[已登记的独立实库和对应准备、上传步骤](CI作业选择与专项预算.md#workflow-的职责与变更闭包)。 |
 

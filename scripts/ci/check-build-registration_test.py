@@ -2089,8 +2089,7 @@ class BuildRegistrationTest(unittest.TestCase):
             "          }\n"
             "  go-tests:\n"
             "    needs: platform-build-scope\n"
-            "    if: needs.platform-build-scope.outputs.scope == 'full' && "
-            "(needs.platform-build-scope.outputs.go_workspace == 'true' || needs.platform-build-scope.outputs.cdc_jvm == 'true')\n"
+            "    if: needs.platform-build-scope.outputs.go_workspace == 'true' || needs.platform-build-scope.outputs.cdc_jvm == 'true'\n"
             "    steps:\n"
             "      - name: Run all tracked Go module tests\n"
             "        if: needs.platform-build-scope.outputs.go_workspace == 'true'\n"
@@ -2440,6 +2439,9 @@ class BuildRegistrationTest(unittest.TestCase):
             ("      scope: ${{ steps.scope.outputs.scope }}", "      scope: full", source_error),
             ("            full|documentation) ;;", "            *) ;;", source_error),
             ("  platform-build-scope:\n", "  platform-build-scope:\n    continue-on-error: true\n", source_error),
+            ("    if: needs.platform-build-scope.outputs.go_workspace == 'true' || needs.platform-build-scope.outputs.cdc_jvm == 'true'",
+             "    if: needs.platform-build-scope.outputs.scope == 'full' && (needs.platform-build-scope.outputs.go_workspace == 'true' || needs.platform-build-scope.outputs.cdc_jvm == 'true')",
+             "Platform CI Go workspace must depend on successful input selection before running"),
             ("  go-tests:\n    needs: platform-build-scope\n", "  go-tests:\n",
              "Platform CI Go workspace must depend on successful input selection before running"),
             ("  product-build:\n    needs: platform-build-scope\n    if: needs.platform-build-scope.outputs.images != ''",
