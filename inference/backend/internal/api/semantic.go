@@ -158,8 +158,9 @@ func (h *Handler) runDetection(c *gin.Context, execution commoninference.Semanti
 }
 
 type PromptResponse struct {
-	Target string `json:"target"`
-	Mask   []byte `json:"mask,omitempty" swaggertype:"string" format:"byte"`
+	Scores []float64 `json:"scores,omitempty"`
+	Target string    `json:"target"`
+	Mask   []byte    `json:"mask,omitempty" swaggertype:"string" format:"byte"`
 }
 
 // ResolvePromptProfile godoc
@@ -196,7 +197,7 @@ func (h *Handler) PromptCheck(c *gin.Context) {
 
 // PromptWindow godoc
 // @Summary 按冻结类别分割授权窗口 | Segment an authorized window for the bound class
-// @Description 按行返回二值掩膜，不返回交互会话。 | Returns a row-major binary mask without any interactive session.
+// @Description 按行返回二值掩膜。building_instances 返回窗内编号及各编号的分数，背景为 0，编号从 1 开始。 | Returns a row-major binary mask. For building_instances returns one-based window IDs with corresponding scores and zero background.
 // @Tags Inference Runtime
 // @Accept json
 // @Produce json
@@ -217,8 +218,12 @@ func (h *Handler) runPrompt(c *gin.Context, execution commoninference.SemanticEx
 	if c.IsAborted() {
 		return
 	}
-	mask, err := h.runtime.PromptWindow(c.Request.Context(), execution, window)
-	respond(c, PromptResponse{Target: execution.PromptTarget, Mask: mask}, err)
+	raster, err := h.runtime.PromptWindow(c.Request.Context(), execution, window)
+	response := PromptResponse{Target: execution.PromptTarget}
+	if raster != nil {
+		response.Mask, response.Scores = raster.Mask, raster.Scores
+	}
+	respond(c, response, err)
 }
 
 func (h *Handler) resolveImageProfile(c *gin.Context, expected string) {

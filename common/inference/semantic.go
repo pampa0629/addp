@@ -13,9 +13,12 @@ const OperationOrientedDetection = "oriented_detection"
 
 const OperationPromptSegment = "prompt_segment"
 
+// PromptBuildingInstances selects a labeled output. The upstream prompt remains "building".
+const PromptBuildingInstances = "building_instances"
+
 func ValidPromptTarget(s string) bool {
 	switch s {
-	case "building", "road", "tree", "car":
+	case "building", PromptBuildingInstances, "road", "tree", "car":
 		return true
 	}
 	return false

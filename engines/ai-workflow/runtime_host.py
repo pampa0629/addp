@@ -21,8 +21,8 @@ from addp_common.client.runtime_registration import (
 from addp_common.httptrace.client import trace_sync_transport
 from addp_common.workflow_runtime import WorkflowValidationError, validate_workflow_def
 from detection import Box, DetectionModel
-from segmentation import InstanceSpec, Model, PromptModel, PROMPT_TARGETS
-from workflow import Execution, operators, workflow_shape
+from segmentation import MAX_PROMPT_MASKS, InstanceSpec, Model, PromptModel, PROMPT_TARGETS
+from workflow import Execution, inference_partition, operators, workflow_shape
 
 CLIENT_ID = "addp-ai-workflow"
 LOG = logging.getLogger(__name__)
@@ -247,7 +247,13 @@ class Host:
                 if target:
                     raw = base64.b64decode(response["mask"], validate=True)
                     values = np.frombuffer(raw, dtype=np.uint8).reshape(size, size)
-                    if values.max() > 1:
+                    if expected.labeled:
+                        scores = response.get("scores", [])
+                        if (not isinstance(scores, list) or len(scores) > MAX_PROMPT_MASKS
+                                or any(type(v) not in (int, float) or not 0 <= v <= 1 for v in scores)
+                                or values.max() > len(scores)):
+                            raise Unavailable
+                    elif values.max() > 1 or "scores" in response:
                         raise Unavailable
                     return model_info(response), values.astype(np.float32)
                 data = base64.b64decode(response["scores"], validate=True)
@@ -259,6 +265,8 @@ class Host:
 
         return Execution(tenant, auth["id"], model, params["raster_load"].get("access_plan"),
                          params[save].get("access_plan"), check, predict,
-                         multi_view=segment.get("multi_view", False),
+                         partition=inference_partition(segment),
+                         multi_view=segment.get("multi_view", False), window_m=segment.get("window_m"),
                          scale=segment.get("scale", 1), threshold=segment.get("threshold"),
+                         previous_plan=params.get("partition_load", {}).get("access_plan"),
                          candidate_plan=params.get("candidate_load", {}).get("access_plan"))

@@ -232,7 +232,7 @@
                     {{ t('develop.semantic.refresh') }}
                   </el-button>
                   <div v-if="operator === 'prompt_segment'" class="field-hint">
-                    {{ t('develop.semantic.promptHint') }}
+                    {{ t(formData.target === 'building_instances' ? 'develop.semantic.buildingInstancesHint' : 'develop.semantic.promptHint') }}
                   </div>
                   <div v-if="operator === 'oriented_object_detect'" class="field-hint">
                     {{ t('develop.semantic.detectionHint') }}
@@ -245,11 +245,23 @@
                   </div>
                 </template>
                 <el-select v-else-if="semanticCatalog && param.name === 'target'" v-model="formData.target">
-                  <el-option v-for="target in promptTargets" :key="target" :value="target"
+                  <el-option v-for="target in promptTargets(param.enum)" :key="target" :value="target"
                     :label="t(`develop.semantic.targets.${target}`)" />
                 </el-select>
+                <template v-else-if="semanticCatalog && ['partition_count', 'partition_index'].includes(param.name)">
+                  <el-input-number v-model="formData[param.name]" :controls="false" />
+                  <div class="field-hint">{{ t(param.name === 'partition_count' ? 'develop.semantic.countHint' : operator === 'oriented_object_detect' ? 'develop.semantic.partHint' : 'develop.semantic.segmentPartHint') }}</div>
+                </template>
+                <template v-else-if="semanticCatalog && param.name === 'window_m'">
+                  <el-input-number v-model="formData.window_m" :controls="false"
+                    :placeholder="t('develop.semantic.manualScale')" />
+                  <div class="field-hint">{{ t('develop.semantic.windowHint') }}</div>
+                </template>
+                <span v-else-if="semanticCatalog && param.name === 'scale' && formData.window_m != null">
+                  {{ t('develop.semantic.autoScale') }}
+                </span>
                 <el-select v-else-if="semanticCatalog && param.name === 'scale'"
-                  v-model="formData.scale">
+                  :model-value="formData.scale ?? 1" @update:model-value="formData.scale = $event">
                   <el-option v-for="scale in semanticScales" :key="scale" :value="scale" :label="`${scale}×`" />
                 </el-select>
                 <template v-else-if="semanticCatalog && param.name === 'multi_view'">
@@ -490,7 +502,7 @@ const effectiveParameters = computed(() => {
   })
 
   if (props.semanticCatalog) {
-    return params.map(param => ['model_profile_id', 'target', 'scale', 'threshold', 'multi_view'].includes(param.name)
+    return params.map(param => ['model_profile_id', 'target', 'scale', 'threshold', 'multi_view', 'window_m', 'partition_count', 'partition_index'].includes(param.name)
       ? { ...param, display_name: t(`develop.semantic.${profileField(props.operator, param.name)}`) } : param)
   }
   return params
@@ -872,6 +884,8 @@ const buildDraftParams = () => {
     }
 
     const paramName = param.name
+    if (props.semanticCatalog && props.operator === 'oriented_object_detect' &&
+        paramName === 'scale' && formData.value.window_m != null) return
     const paramValue = formData.value[paramName]
 
     // 如果有值，使用实际值；否则使用默认值

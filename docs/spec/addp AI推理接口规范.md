@@ -158,7 +158,9 @@ Manager 只消费已发布资源和场景，不重算模型、重绑版本或保
 | AI Workflow | `inference.prompt_segment.execute` | 经 System 的 `/runtime/prompt-inference` 发现 Inference，调用 `/internal/prompt/check` 和 `/internal/prompt/window`。 |
 | Inference | `develop.prompt_execution.read` | 通过 Develop 的 `/runtime/prompt-executions/{execution_id}` 核对同租户当前尝试、租约、执行授权和冻结内容。 |
 
-[地物类别](workflow/智能计算工作流.md#按地物类别分割)随 `prompt_target` 回查，禁止与实例或检测混用。检查只返回类别。窗口请求另带 1024 × 1024 RGB 字节，返回类别和 Base64 编码的逐行 0/1 字节掩膜。Inference 独占准备、提示和释放，在提示前与返回前重新核验运行、档案、部署和服务连接。上游每窗最多返回 64 个掩膜，达到上限时需留意密集目标漏检。会话不向调用方暴露。越界、非二值、尺寸不符、已撤权或释放失败的窗口不得发布。验证应分别记录本机模型、回环协议和平台完整派发的证据。
+[地物类别](workflow/智能计算工作流.md#按地物类别分割)随 `prompt_target` 回查，禁止与 CPU 实例分割或检测混用。检查只返回冻结的目标。窗口请求另带 1024 × 1024 RGB 字节，响应包含同一目标和 Base64 编码的逐行字节掩膜 `mask`。`building`、`road`、`tree`、`car` 返回 0/1。`building_instances` 与 `building` 使用同一上游提示 `building`，两者不得互换。分栋模式按置信度从低到高稳定排序，窗内编号从 1 开始，0 为背景，重叠像元归后写入的掩膜。`scores[i-1]` 是窗内编号 `i` 的原始分数，范围为 0 到 1，空窗省略此字段。窗内编号和分数只用于本次计算，不代表跨窗对象的置信度。
+
+Inference 独占准备、提示和释放，在提示前与返回前重新核验运行、档案、部署和服务连接。上游每窗最多返回 64 个掩膜，达到上限时需留意密集目标漏检。会话不向调用方暴露。越界、非二值、尺寸不符、已撤权或释放失败的窗口不得发布。验证应分别记录本机模型、回环协议和平台完整派发的证据。
 
 ### 本机交互式影像分割
 

@@ -854,7 +854,7 @@ other = "This task cannot currently execute. Review and correct its parameters o
 other = "Invalid workflow parameters. Review the node parameters"
 
 [develop.candidate.source_label]
-other = "Candidate buildings"
+other = "Candidate polygons"
 
 [develop.candidate.source_description]
 other = "Select a GeoJSON file containing candidate polygons and their attributes."
@@ -866,7 +866,13 @@ other = "Candidate output directory"
 other = "Create a .geojson file in a mounted directory with the detection or review results."
 
 [develop.semantic.workflow_invalid]
-other = "Connect the image reader to a segmentation operator and a raster writer. Save oriented detections as GeoJSON. For building review, connect both the image and candidate readers and save as GeoJSON. Select a model and a downsampling factor of 1, 2 or 4. Leave the threshold blank or enter a value strictly between 0 and 1."
+other = "Connect the image reader to a segmentation operator and a raster writer. Save oriented detections as GeoJSON. For partitioned detection, set the count and index and connect the previous candidates for detection or previous GeoTIFF checkpoint for segmentation from partition 2 onwards. For building review, connect both the image and candidate readers and save as GeoJSON. Select a model and a downsampling factor of 1, 2 or 4. Leave the threshold blank or enter a value strictly between 0 and 1."
+
+[develop.semantic.partition_label]
+other = "Previous segmentation checkpoint"
+
+[develop.semantic.partition_description]
+other = "Select the original checkpoint GeoTIFF saved by the previous partition. A final mask cannot be resumed."
 
 [develop.semantic.source_label]
 other = "Input image"

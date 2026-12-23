@@ -713,6 +713,10 @@ definitions:
       mask:
         format: byte
         type: string
+      scores:
+        items:
+          type: number
+        type: array
       target:
         type: string
     type: object
@@ -1103,8 +1107,9 @@ paths:
     post:
       consumes:
       - application/json
-      description: 按行返回二值掩膜，不返回交互会话。 | Returns a row-major binary mask without any
-        interactive session.
+      description: 按行返回二值掩膜。building_instances 返回窗内编号及各编号的分数，背景为 0，编号从 1 开始。 | Returns
+        a row-major binary mask. For building_instances returns one-based window IDs
+        with corresponding scores and zero background.
       parameters:
       - description: 请求 | Request
         in: body
