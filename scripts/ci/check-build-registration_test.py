@@ -434,6 +434,18 @@ class MonolithSiteTest(unittest.TestCase):
                 self.assertFalse(site.diagnosis(stack, rows)["ok"])
             probe.return_value = False
             self.assertFalse(site.diagnosis(stack, [service(k) for k in ("nginx", "postgres", "monolith")])["ok"])
+            probe.return_value = True
+            services.update({key: {"image": key} for key in ("redpanda", "kafka-connect")})
+            stack["x-addp-components"] = ["cdc"]
+            rows = [service(k) for k in ("nginx", "postgres", "monolith", "redpanda", "kafka-connect")]
+            self.assertEqual(site.diagnosis(stack, rows)["component_ok"], {"core": True, "cdc": True})
+            rows[-1]["health"] = "unhealthy"
+            degraded = site.diagnosis(stack, rows)
+            self.assertEqual(degraded["component_ok"], {"core": True, "cdc": False})
+            self.assertFalse(degraded["ok"])
+            rows[-1]["health"] = "healthy"
+            probe.return_value = False
+            self.assertEqual(site.diagnosis(stack, rows)["component_ok"], {"core": False, "cdc": True})
 
     def test_wizard_refuses_redirected_input_before_docker(self):
         import sys
@@ -505,6 +517,7 @@ class MonolithSiteTest(unittest.TestCase):
             self.assertTrue(report["upgrade_pending"])
             self.assertEqual(report["installed_extensions"], ["business"])
             self.assertFalse(report["site"]["ok"])
+            self.assertEqual(report["site"]["component_ok"], {"core": False})
             self.assertEqual(report["site"]["services"]["monolith"]["probes"],
                              [{"end": "2026-12-17T00:00:00+00:00", "exit": 1}])
             self.assertEqual(report["resources"]["usage"], {"monolith": {"cpu_pct": 115.1, "memory_pct": 3.2}})
@@ -771,6 +784,67 @@ class MonolithSiteTest(unittest.TestCase):
         client.get.side_effect = [first, dict(page, page=2, total=101, items=[dict(task, id=101, config={})])]
         self.assertEqual(len(asyncio.run(site.review_transfer_writes(client, "1", "2"))["tasks"]), 101)
 
+    def test_cdc_resume_checks_visible_engines_once_and_keeps_paused(self):
+        import asyncio
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import AsyncMock
+        now = datetime.now(timezone.utc)
+        times = dict(sampled_at=(now-timedelta(seconds=2)).isoformat(),
+                     expires_at=(now+timedelta(seconds=25)).isoformat())
+        capture = dict(generation=1, status="running", connector_status="RUNNING", source_status="ONLINE",
+                       health_observation=dict(times, state="healthy"),
+                       buffer_observation=dict(times, status="available", recovery_state="available",
+                                               earliest_offset="0", latest_offset="14", committed_offset="10", lag_offsets="4"))
+        config = dict(source=dict(locator="addp://engine/2/path/db/orders?type=table&item_id=3"),
+                      target=dict(parent_locator="addp://engine/3/path/public?type=schema&node_id=7"))
+        task = dict(id=1, tenant_id=8, status="idle", desired_state="paused", config=config, capture=capture)
+        source = dict(id=2, lifecycle_state="active", connection_status="online", name="sensitive")
+        target = dict(source, id=3)
+        def check(engines, *tasks):
+            client = AsyncMock()
+            client.get.side_effect = [dict(page=1, page_size=100, total=len(tasks), items=list(tasks)), engines]
+            result = asyncio.run(self.site.diagnose_cdc(client, "8", 0, check_resume=True))
+            self.assertNotIn("sensitive", json.dumps(result))
+            self.assertNotIn("addp://", json.dumps(result))
+            return result, client.get
+        report, get = check([source, target], task, dict(task, id=2))
+        self.assertEqual(report["paused_tasks"], 2)
+        self.assertEqual(get.await_count, 2)
+        get.assert_awaited_with("/api/v1/meta/engines", params={})
+        self.assertFalse(report["needs_review"])
+        for row in report["tasks"]:
+            self.assertEqual((row["consumption"], row["committed_offset"], row["resume_check"]),
+                             ("paused", "10", "passed"))
+        for engines, field, state in (
+                ([source, dict(target, connection_status="offline")], "target_engine", "offline"),
+                ([dict(source, connection_status="checking"), target], "source_engine", "checking"),
+                ([dict(source, lifecycle_state="deleting"), target], "source_engine", "unknown"),
+                ([source], "target_engine", "unknown"), ([source, target, target], "target_engine", "unknown"),
+                ([source, dict(target, id=True)], "target_engine", "unknown"),
+                ({"data": [source, target]}, "target_engine", "unknown"),
+                (RuntimeError("sensitive"), "target_engine", "unknown")):
+            result, _ = check(engines, task)
+            row = result["tasks"][0]
+            self.assertTrue(result["needs_review"])
+            self.assertEqual((row[field], row["capture"], row["resume_check"]), (state, "healthy", "blocked"))
+        for change in (dict(status="blocked"), dict(status="running"), dict(config=None),
+                       dict(config=dict(config, source={"locator": "addp://engine/2/path/bad?type=table"})),
+                       dict(cdc_buffer_loss={"generation": 1}),
+                       dict(capture=dict(capture, buffer_observation=None)),
+                       dict(capture=dict(capture, buffer_observation=dict(capture["buffer_observation"],
+                                                                         expires_at=now.isoformat()))),
+                       dict(capture=dict(capture, buffer_observation=dict(capture["buffer_observation"],
+                                                                         recovery_state="lost"))),
+                       dict(capture=dict(capture, source_status="OFFLINE"))):
+            result, _ = check([source, target], dict(task, **change))
+            self.assertEqual(result["tasks"][0]["resume_check"], "blocked")
+            self.assertTrue(result["needs_review"])
+        for tasks in ([], [dict(task, desired_state="stopped", capture=None)]):
+            report, get = check(None, *tasks)
+            self.assertEqual(report["paused_tasks"], 0)
+            self.assertTrue(report["needs_review"])
+            self.assertEqual(get.await_count, 1)
+
     def test_cdc_diagnostic_distinguishes_capture_consumption_and_stale_samples(self):
         import asyncio
         from datetime import datetime, timedelta, timezone
@@ -819,6 +893,12 @@ class MonolithSiteTest(unittest.TestCase):
         client.get.return_value = page(dict(task, tenant_id=3))
         with self.assertRaises(ValueError):
             asyncio.run(site.diagnose_cdc(client, "2", 0))
+
+        client.get.reset_mock()
+        client.get.return_value = page(dict(task, tenant_id=3, desired_state="paused"))
+        with self.assertRaises(ValueError):
+            asyncio.run(site.diagnose_cdc(client, "2", 0, check_resume=True))
+        client.get.assert_awaited_once()
 
         newer = dict(sample, sampled_at=now.isoformat())
         for buf, generation, expected in ((sample, 1, "unknown"), (newer, 2, "unknown"), (newer, 1, "no_progress"),
