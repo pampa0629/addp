@@ -1,3 +1,4 @@
+import argparse
 import copy
 import hashlib
 import importlib.util
@@ -256,6 +257,37 @@ class K3sReleaseTest(unittest.TestCase):
                 self.assertEqual(spread["labelSelector"], {"matchLabels": {"app.kubernetes.io/name": worker}})
                 self.assertEqual(spread["labelSelector"], budget["spec"]["selector"])
                 self.assertEqual(budget["spec"]["minAvailable"], 1)
+
+    def test_site_worker_locality_keeps_replica_ownership_and_eligibility(self):
+        release = self.pair()
+        workers = ("meta-worker", "quality-worker", "security-worker", "transfer-bounded-worker")
+        for name in (*workers, "transfer-continuous-worker", "quality-backend"):
+            release["images"]["platform/" + name] = release["images"]["platform/gateway"]
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            preferred = RELEASE.worker_hostname("db-local-02")
+            RELEASE.write_worker_profiles(release, directory, preferred)
+            self.assertEqual(len(list(directory.iterdir())), 2 * len(workers))
+            for worker in workers:
+                spec = json.loads((directory / f"k3s-{worker}-deployment-patch.json").read_text())["spec"]
+                self.assertNotIn("replicas", spec)
+                pod = spec["template"]["spec"]
+                self.assertNotIn("nodeSelector", pod)
+                self.assertNotIn("nodeName", pod)
+                self.assertEqual(pod["topologySpreadConstraints"], [
+                    {"topologyKey": "kubernetes.io/hostname", "$patch": "delete"}])
+                affinity = pod["affinity"]["nodeAffinity"]
+                self.assertNotIn("requiredDuringSchedulingIgnoredDuringExecution", affinity)
+                term, = affinity["preferredDuringSchedulingIgnoredDuringExecution"]
+                self.assertEqual(term["weight"], 100)
+                self.assertEqual(term["preference"]["matchExpressions"], [
+                    {"key": "kubernetes.io/hostname", "operator": "In", "values": [preferred]}])
+                hpa, pdb = json.loads((directory / f"k3s-{worker}-autoscaling.json").read_text())["items"]
+                self.assertEqual(hpa["spec"]["minReplicas"], 1)
+                self.assertEqual(pdb["spec"]["minAvailable"], 1)
+        for invalid in ("", "node1,node2", "a/b", "node-", "x" * 64):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                RELEASE.worker_hostname(invalid)
 
     def test_render_rejects_unfrozen_image_and_scheduler_bypass(self):
         release = self.pair()
