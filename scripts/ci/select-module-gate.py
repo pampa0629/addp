@@ -2068,7 +2068,8 @@ source_kind = {"schedule": "main push", "pull_request": "batch source PR"}.get(
                 return None
         # Source caching belongs only to the self-comparison. A new caller
         # outside this boundary makes the change a shared input again.
-        cache_helpers = {"_selector_source", "_selector_signature", "_frontend_inputs_equal", "runtime_selector_changes"}
+        cache_helpers = {"_selector_source", "_selector_signature", "_frontend_inputs_equal",
+                         "_frontend_input_signature", "runtime_selector_changes"}
         for node in list(tree.body):
             if isinstance(node, ast.FunctionDef) and node.name in cache_helpers:
                 tree.body.remove(node)
@@ -2701,68 +2702,69 @@ def frontend_change_selector_unchanged(repository: Path, base: str, head: str, *
     if not re.fullmatch(r"[0-9a-f]{40}", head):
         head = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options", f"{head}^{{commit}}"],
                                        cwd=repository, text=True).strip()
-    return _frontend_inputs_equal(repository, merge_base(repository, base, head), head, matrix)
+    ancestor = merge_base(repository, base, head)
+    try:
+        before = _frontend_input_signature(repository, ancestor, matrix)
+        return before is not None and before == _frontend_input_signature(repository, head, matrix)
+    except subprocess.CalledProcessError:
+        return False
 
 
 @lru_cache(maxsize=16)
-def _frontend_inputs_equal(repository: Path, ancestor: str, head: str, matrix: bool) -> bool:
-    signatures = []
-    for revision in (ancestor, head):
-        try:
-            snapshot = _selector_source(repository, revision, CHANGE_SELECTOR)
-        except subprocess.CalledProcessError:
-            return False
-        # The Runtime and Go workspace commands do not run when the frontend selector
-        # imports this module or calls the separate --ci-pr-base command.
-        source = snapshot.replace('ci.add_argument("--python-runtime-jobs", action="store_true")',
-                                  'ci.add_argument("--runtime-jobs", action="store_true")')
-        source = source.replace("if args.python_runtime_jobs:\n            select_python_runtime_jobs(",
-                                "if args.runtime_jobs:\n            select_runtime_jobs(")
-        try:
-            source_tree = scoped_selector_tree(source, CHANGE_SELECTOR,
-                                               "frontend-matrix" if matrix else "frontend-paths")
-        except SyntaxError:
-            return False
-        if source_tree is None:
-            return False
-        runtime_names = {"select_python_runtime_jobs", "select_runtime_jobs"}
-        main = next((node for node in source_tree.body if isinstance(node, ast.FunctionDef) and node.name == "main"), None)
-        for flag, names in (("runtime_jobs", runtime_names), ("go_workspace", {"select_go_workspace"}),
-                            ("platform_ci", {"select_platform_scope"})):
-            references = [node for node in ast.walk(source_tree) if isinstance(node, ast.Name) and node.id in names]
-            dispatch = next((node for node in ast.walk(main) if isinstance(node, ast.If)
-                             and ast.unparse(node.test) == f"args.{flag}"), None) if main else None
-            if len(references) != 1 or not dispatch or references[0] not in ast.walk(dispatch):
-                return False
-            for definition in source_tree.body:
-                if isinstance(definition, ast.FunctionDef) and definition.name in names:
-                    definition.name = f"select_{flag}"
-                    definition.body = []
+def _frontend_input_signature(repository: Path, revision: str, matrix: bool) -> str | None:
+    # Many comparisons share a parent. Cache only the immutable result for
+    # this revision and consumer, never the AST rewritten below.
+    snapshot = _selector_source(repository, revision, CHANGE_SELECTOR)
+    # The Runtime and Go workspace commands do not run when the frontend selector
+    # imports this module or calls the separate --ci-pr-base command.
+    source = snapshot.replace('ci.add_argument("--python-runtime-jobs", action="store_true")',
+                              'ci.add_argument("--runtime-jobs", action="store_true")')
+    source = source.replace("if args.python_runtime_jobs:\n            select_python_runtime_jobs(",
+                            "if args.runtime_jobs:\n            select_runtime_jobs(")
+    try:
+        source_tree = scoped_selector_tree(source, CHANGE_SELECTOR,
+                                           "frontend-matrix" if matrix else "frontend-paths")
+    except SyntaxError:
+        return None
+    if source_tree is None:
+        return None
+    runtime_names = {"select_python_runtime_jobs", "select_runtime_jobs"}
+    main = next((node for node in source_tree.body if isinstance(node, ast.FunctionDef) and node.name == "main"), None)
+    for flag, names in (("runtime_jobs", runtime_names), ("go_workspace", {"select_go_workspace"}),
+                        ("platform_ci", {"select_platform_scope"})):
+        references = [node for node in ast.walk(source_tree) if isinstance(node, ast.Name) and node.id in names]
+        dispatch = next((node for node in ast.walk(main) if isinstance(node, ast.If)
+                         and ast.unparse(node.test) == f"args.{flag}"), None) if main else None
+        if len(references) != 1 or not dispatch or references[0] not in ast.walk(dispatch):
+            return None
+        for definition in source_tree.body:
+            if isinstance(definition, ast.FunctionDef) and definition.name in names:
+                definition.name = f"select_{flag}"
+                definition.body = []
+    source_tree.body = [node for node in source_tree.body
+                        if not (isinstance(node, ast.FunctionDef) and node.name == "selector_checks_only")]
+    if any(isinstance(ref, ast.Name) and ref.id == "selector_checks_only" for ref in ast.walk(source_tree)):
+        return None
+    if matrix:
+        # The frontend caller checks the actual path list against Git
+        # before disregarding packaging-only changes.
+        packaging = {"standalone_package_only", "standalone_release_added", "module_paths_between"}
+        for node in source_tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name == "runtime_paths_between":
+                node.body = []
         source_tree.body = [node for node in source_tree.body
-                            if not (isinstance(node, ast.FunctionDef) and node.name == "selector_checks_only")]
-        if any(isinstance(ref, ast.Name) and ref.id == "selector_checks_only" for ref in ast.walk(source_tree)):
-            return False
-        if matrix:
-            # The frontend caller checks the actual path list against Git
-            # before disregarding packaging-only changes.
-            packaging = {"standalone_package_only", "standalone_release_added", "module_paths_between"}
-            for node in source_tree.body:
-                if isinstance(node, ast.FunctionDef) and node.name == "runtime_paths_between":
-                    node.body = []
-            source_tree.body = [node for node in source_tree.body
-                                if not (isinstance(node, ast.FunctionDef) and node.name in packaging)]
-            if main:
-                for block in main.body:
-                    if isinstance(block, ast.Try):
-                        block.body = [stmt for stmt in block.body if not (
-                            isinstance(stmt, ast.Assign) and ast.unparse(stmt) in {
-                                "build = build_registration_only(files)",
-                                "build = build_registration_only(files) or standalone_package_only(repository, files, args.base_ref or 'HEAD')",
-                            })]
-            if any(isinstance(ref, ast.Name) and ref.id in packaging for ref in ast.walk(source_tree)):
-                return False
-        signatures.append(ast.dump(source_tree, include_attributes=False))
-    return signatures[0] == signatures[1]
+                            if not (isinstance(node, ast.FunctionDef) and node.name in packaging)]
+        if main:
+            for block in main.body:
+                if isinstance(block, ast.Try):
+                    block.body = [stmt for stmt in block.body if not (
+                        isinstance(stmt, ast.Assign) and ast.unparse(stmt) in {
+                            "build = build_registration_only(files)",
+                            "build = build_registration_only(files) or standalone_package_only(repository, files, args.base_ref or 'HEAD')",
+                        })]
+        if any(isinstance(ref, ast.Name) and ref.id in packaging for ref in ast.walk(source_tree)):
+            return None
+    return ast.dump(source_tree, include_attributes=False)
 
 
 SHARED_FRONTEND_CATALOGS = frozenset(

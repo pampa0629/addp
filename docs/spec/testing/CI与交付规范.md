@@ -55,7 +55,7 @@ PR 和 push 的普通 Markdown 由 Platform 选路作业在首次检出时执行
 
 ### 独立作业与构建登记
 
-独立 Job 按各自选路结果并行。`make test-platform` 依次执行以下两步。
+独立 Job 按各自选路结果并行。选路回归逐例隔离 Git 仓库。单例内可复用源码未变的选择器，源码变化后重新加载。前端比较按仓库、固定提交和消费者复用语法树摘要，分支引用每次重新解析。`make test-platform` 依次执行以下两步。
 
 1. `make test-platform-preflight` 只需 Git、Bash、Make、Python。核 Python、选路与构建登记，覆盖连续相关提交、共享依赖、无关文档、重命名、错误基线和失败或取消。`make test-main-publication` 在临时 Git 仓库和远端验证显式续办、基线变化、命令失败与锁竞争。
 2. 完整 `make test-platform-checks` 仅在同作业完整预检成功后复用变更选路回归。Online 与拓扑容量共用分发、引擎登记和 Go 夹具，独立入口保留各自依赖。正文先核执行存储测试夹具和保护投影表归属，再用根 Node 版本执行可独立运行的 `make test-common-frontend`，失败即停。随后核 Go、Swagger、登记、构建与已选夹具。仅在该目标内移动前两项检查时，保留同批 CI 改动所需的 Online 范围。[专项](#按作业输入选路)只证明实际执行的子集。

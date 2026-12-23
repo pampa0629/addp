@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -25,6 +26,14 @@ SPEC.loader.exec_module(MODULE)
 class ChangedGateTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        # On macOS use the same developer Git directly for the fixture suite.
+        if sys.platform == "darwin" and shutil.which("git") == "/usr/bin/git":
+            git = Path(subprocess.check_output(["/usr/bin/xcrun", "--find", "git"], text=True).strip())
+            if git.is_file():
+                tools = cls.enterClassContext(tempfile.TemporaryDirectory())
+                (Path(tools) / "git").symlink_to(git)
+                cls.enterClassContext(patch.dict(os.environ, PATH=tools + os.pathsep + os.environ["PATH"]))
+
         seed = tempfile.TemporaryDirectory()
         cls.addClassCleanup(seed.cleanup)
         cls.seed = Path(seed.name)
@@ -73,6 +82,31 @@ class ChangedGateTest(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.repository = Path(work.name).resolve() / "repo"
         shutil.copytree(self.seed, self.repository)
+
+        # Many cases exercise PR, push and schedule against one checkout.
+        # Reuse the selector module within one test, never the selected paths.
+        selector = SCRIPT.resolve().parents[1] / "ci/select-module-gate.py"
+        source = namespace = None
+
+        def load(path):
+            nonlocal source, namespace
+            if Path(path).resolve() != selector:
+                return runpy.run_path(path)
+            current = selector.read_bytes()
+            if current != source:
+                namespace = runpy.run_path(path)
+                source = current
+            return namespace.copy()
+
+        self.enterContext(patch.object(MODULE, "runpy", SimpleNamespace(run_path=load)))
+
+    def test_selector_fixture_reuses_source_but_not_mutated_namespace(self):
+        path = SCRIPT.resolve().parents[1] / "ci/select-module-gate.py"
+        with patch.object(runpy, "run_path", wraps=runpy.run_path) as load:
+            first = MODULE.runpy.run_path(path)
+            first.pop("select_module")
+            self.assertIn("select_module", MODULE.runpy.run_path(path))
+            load.assert_called_once()
 
     def commit_makefile(self, source):
         (self.repository / "Makefile").write_text(source)
