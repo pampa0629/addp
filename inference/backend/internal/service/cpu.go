@@ -29,7 +29,7 @@ func (s *ControlPlane) ListDetectionProfileLabels(ctx context.Context, actor Act
 	return s.listImageProfiles(ctx, actor, OperationOrientedDetection)
 }
 
-func cpuOperation(d *models.ModelDeployment) string {
+func singleOperation(d *models.ModelDeployment) string {
 	ops, err := decodeStrings(d.Operations)
 	if err != nil || len(ops) != 1 {
 		return ""
@@ -37,18 +37,22 @@ func cpuOperation(d *models.ModelDeployment) string {
 	return ops[0]
 }
 
-func (s *ControlPlane) listImageProfiles(ctx context.Context, actor Actor, operation string) ([]SemanticProfileLabel, error) {
+func (s *ControlPlane) visibleImageProviders(ctx context.Context, actor Actor, adapter string) (map[string]*models.ProviderConnection, error) {
 	if validateActor(actor) != nil || actor.ContextType != models.ScopeTenant {
 		return nil, ErrForbidden
 	}
-	providers, err := s.store.ListProviders(ctx, models.ScopePlatform, 0)
+	scope := models.ScopePlatform
+	if adapter == AdapterLocalSegment {
+		scope = models.ScopeTenant
+	}
+	providers, err := s.store.ListProviders(ctx, scope, actor.TenantID)
 	if err != nil {
 		return nil, err
 	}
 	visible := make(map[string]*models.ProviderConnection)
 	for i := range providers {
 		p := &providers[i]
-		if p.AdapterType != AdapterLocalCPU || p.Status != models.StatusActive {
+		if p.AdapterType != adapter || p.Status != models.StatusActive {
 			continue
 		}
 		allowed, err := providerAllowedForTenant(ctx, s.store, p, actor.TenantID)
@@ -58,6 +62,14 @@ func (s *ControlPlane) listImageProfiles(ctx context.Context, actor Actor, opera
 		if allowed {
 			visible[p.ID] = p
 		}
+	}
+	return visible, nil
+}
+
+func (s *ControlPlane) listImageProfiles(ctx context.Context, actor Actor, operation string) ([]SemanticProfileLabel, error) {
+	visible, err := s.visibleImageProviders(ctx, actor, AdapterLocalCPU)
+	if err != nil {
+		return nil, err
 	}
 	labels := []SemanticProfileLabel{}
 	if len(visible) == 0 {
@@ -69,7 +81,7 @@ func (s *ControlPlane) listImageProfiles(ctx context.Context, actor Actor, opera
 	}
 	eligible := make(map[string]*models.CPUVerification)
 	for _, d := range deployments {
-		if provider := visible[d.ProviderConnectionID]; provider != nil && activeCPU(provider, &d) && cpuOperation(&d) == operation {
+		if provider := visible[d.ProviderConnectionID]; provider != nil && activeCPU(provider, &d) && singleOperation(&d) == operation {
 			verified := d.VerifiedCPU
 			if verified != nil && (verified.Digest != d.UpstreamModel || verified.OrientedDetection != (operation == OperationOrientedDetection)) {
 				verified = nil
@@ -140,7 +152,7 @@ func (s *Runtime) probeCPU(ctx context.Context, actor Actor, p *models.ProviderC
 	}
 	check := func(ctx context.Context) error {
 		current, err := s.store.GetDeployment(ctx, d.ID)
-		if err != nil || current.UpstreamModel != d.UpstreamModel || cpuOperation(current) != cpuOperation(d) {
+		if err != nil || current.UpstreamModel != d.UpstreamModel || singleOperation(current) != singleOperation(d) {
 			return ErrProfileUnavailable
 		}
 		provider, err := s.store.GetProvider(ctx, p.ID, false)
@@ -154,7 +166,7 @@ func (s *Runtime) probeCPU(ctx context.Context, actor Actor, p *models.ProviderC
 	}
 	result := &ProbeResponse{Reachable: true, ProviderConnectionID: p.ID, ModelDeploymentID: d.ID, AdapterType: p.AdapterType}
 	verified := models.CPUVerification{Digest: d.UpstreamModel}
-	if cpuOperation(d) == OperationOrientedDetection {
+	if singleOperation(d) == OperationOrientedDetection {
 		info, _, err := s.cpu.Detect(ctx, d.UpstreamModel, nil, check)
 		if err != nil {
 			return nil, cpuError(err)
@@ -186,6 +198,7 @@ func (s *Runtime) probeCPU(ctx context.Context, actor Actor, p *models.ProviderC
 }
 
 type SemanticExecutionReader interface {
+	ReadPromptExecution(context.Context, uint, string) (ci.SemanticExecution, error)
 	ReadDetectionExecution(context.Context, uint, string) (ci.SemanticExecution, error)
 	ReadSemanticExecution(context.Context, uint, string) (ci.SemanticExecution, error)
 }
@@ -238,7 +251,7 @@ func (s *Runtime) DetectionWindow(ctx context.Context, execution ci.SemanticExec
 }
 
 func (s *Runtime) windowCheck(ctx context.Context, execution ci.SemanticExecution, window *modelpackage.Window, operation string) (string, func(context.Context) error, error) {
-	if !execution.Valid() || execution.Detection != (operation == OperationOrientedDetection) || window != nil && (window.Width < 1 || window.Width > 1024 || window.Height != window.Width || len(window.RGB) != 3*window.Width*window.Height) {
+	if execution.PromptTarget != "" || !execution.Valid() || execution.Detection != (operation == OperationOrientedDetection) || window != nil && (window.Width < 1 || window.Width > 1024 || window.Height != window.Width || len(window.RGB) != 3*window.Width*window.Height) {
 		return "", nil, ErrInvalidRequest
 	}
 	if s.semanticExecutions == nil {

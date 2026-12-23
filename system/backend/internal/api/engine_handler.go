@@ -301,6 +301,23 @@ func (h *EngineHandler) DetectionInference(c *gin.Context) {
 	h.SemanticInference(c)
 }
 
+// PromptInference godoc
+// @Summary      获取批量分割推理服务地址 | Resolve the batch segmentation inference origin
+// @Description  仅限 AI Workflow 租户服务。只返回唯一可用的内置推理服务地址。 | Restricted to the AI Workflow tenant service. Returns only the unique active and online built-in Inference origin.
+// @Tags         运行时控制面 | Runtime Control Plane
+// @Produce      json
+// @Security     BearerAuth
+// @Success      200 {object} object{origin=string}
+// @Failure      401 {object} models.ErrorResponse
+// @Failure      403 {object} models.ErrorResponse
+// @Failure      503 {object} models.ErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["inference.prompt_segment.execute"]
+// @Router       /runtime/prompt-inference [get]
+func (h *EngineHandler) PromptInference(c *gin.Context) {
+	h.SemanticInference(c)
+}
+
 // SemanticInference godoc
 // @Summary      获取语义分割推理服务地址 | Resolve the semantic inference origin
 // @Description  仅限 AI Workflow 租户服务。只返回唯一可用的内置推理服务地址。 | Restricted to the AI Workflow tenant service. Returns only the unique active and online built-in Inference origin.

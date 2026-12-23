@@ -253,6 +253,13 @@ definitions:
     - name
     - scope_type
     type: object
+  github_com_addp_inference_internal_service.PromptProfileLabel:
+    properties:
+      id:
+        type: string
+      name:
+        type: string
+    type: object
   github_com_addp_inference_internal_service.ProviderInput:
     properties:
       adapter_type:
@@ -655,6 +662,8 @@ definitions:
         type: boolean
       profile:
         $ref: '#/definitions/inference.ResolveProfileResponse'
+      prompt_target:
+        type: string
       tenant_id:
         example: "0"
         type: string
@@ -698,6 +707,14 @@ definitions:
         type: array
       model:
         $ref: '#/definitions/github_com_addp_inference_internal_modelpackage.DetectionInfo'
+    type: object
+  internal_api.PromptResponse:
+    properties:
+      mask:
+        format: byte
+        type: string
+      target:
+        type: string
     type: object
   internal_api.SemanticResponse:
     properties:
@@ -998,6 +1015,134 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - inference.runtime.execute
+  /internal/prompt/check:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 请求 | Request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/inference.SemanticExecution'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api.PromptResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 核验批量分割执行与模型 | Check prompt execution and model
+      tags:
+      - Inference Runtime
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - inference.prompt_segment.execute
+  /internal/prompt/profiles/resolve:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 请求 | Request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/inference.ResolveProfileRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/inference.ResolveProfileResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 解析批量分割档案 | Resolve a batch segmentation profile
+      tags:
+      - Inference Runtime
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - inference.prompt_profile.read
+  /internal/prompt/window:
+    post:
+      consumes:
+      - application/json
+      description: 按行返回二值掩膜，不返回交互会话。 | Returns a row-major binary mask without any
+        interactive session.
+      parameters:
+      - description: 请求 | Request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api.SemanticWindowRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api.PromptResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 按冻结类别分割授权窗口 | Segment an authorized window for the bound class
+      tags:
+      - Inference Runtime
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - inference.prompt_segment.execute
   /internal/rerank:
     post:
       consumes:
@@ -1513,6 +1658,35 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - inference.profile.update
+  /prompt-profile-labels:
+    get:
+      description: 仅返回可见档案的名称及标识，不触发推理或授予执行权 | Returns visible profile IDs and names
+        without running models or granting execution.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/github_com_addp_inference_internal_service.PromptProfileLabel'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询可选批量分割模型档案 | List eligible batch segmentation profiles
+      tags:
+      - Inference Model
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - inference.model_label.read
   /provider-connections:
     get:
       parameters:

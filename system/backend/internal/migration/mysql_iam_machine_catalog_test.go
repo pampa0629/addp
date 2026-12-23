@@ -18,7 +18,7 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 	if err := json.Unmarshal(mysqlIAMMachineCatalogV14, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	for _, data := range [][]byte{mysqlIAMTenantCatalogV15, mysqlIAMAdministratorCatalogV16, mysqlIAMFunctionalRolesV17, mysqlIAMTransferCDCWorkerV38, mysqlIAMAIWorkflowV44, mysqlIAMSemanticV45, mysqlIAMDetectionV46, mysqlIAMTableWriteV49, mysqlIAMKnowledgeV50} {
+	for _, data := range [][]byte{mysqlIAMTenantCatalogV15, mysqlIAMAdministratorCatalogV16, mysqlIAMFunctionalRolesV17, mysqlIAMTransferCDCWorkerV38, mysqlIAMAIWorkflowV44, mysqlIAMSemanticV45, mysqlIAMDetectionV46, mysqlIAMTableWriteV49, mysqlIAMKnowledgeV50, mysqlIAMPromptV51} {
 		var tenantCatalog machineCatalog
 		if err := json.Unmarshal(data, &tenantCatalog); err != nil {
 			t.Fatal(err)
@@ -125,11 +125,11 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 		case "tenant.duckdb_runtime", "tenant.spark_runtime":
 			r.Permissions = append(r.Permissions, "system.iceberg_read.read")
 		case "tenant.ai_workflow_runtime":
-			r.Permissions = append(r.Permissions, "inference.oriented_detection.execute")
+			r.Permissions = append(r.Permissions, "inference.oriented_detection.execute", "inference.prompt_segment.execute")
 		case "tenant.inference_runtime":
-			r.Permissions = append(r.Permissions, "develop.detection_execution.read")
+			r.Permissions = append(r.Permissions, "develop.detection_execution.read", "develop.prompt_execution.read")
 		case "tenant.develop_runtime":
-			r.Permissions = append(r.Permissions, "inference.detection_profile.read", "inference.semantic_profile.read", "system.iceberg_read.create")
+			r.Permissions = append(r.Permissions, "inference.detection_profile.read", "inference.prompt_profile.read", "inference.semantic_profile.read", "system.iceberg_read.create")
 		case "tenant.manager_runtime":
 			r.Permissions = append(r.Permissions, "system.iceberg_read.create", "system.manager_parquet_content.execute")
 		case "tenant.service_publisher":

@@ -39,13 +39,13 @@ def identity(token):
                 authorization=dict(authorization_version="3", role_assignments=[dict(
                     assignment_id="13", role_key="tenant.develop_runtime",
                     scope=dict(type="tenant", tenant_id=tenant),
-                    permissions=["develop.task.read" if token == "missing" else "inference.detection_profile.read" if token == "detection" else "inference.semantic_profile.read"],
+                    permissions=["develop.task.read" if token == "missing" else "inference.prompt_profile.read" if token == "prompt" else "inference.detection_profile.read" if token == "detection" else "inference.semantic_profile.read"],
                     valid_from=issued, valid_until=None, source_type="bootstrap")]),
                 token=dict(type="service_access_token", issued_at=issued,
                            expires_at=issued if token == "expired" else "2099-01-01T00:00:00Z"))
 
 
-def dispatch(src, dst, origin, *, instance=False, polygons=None, multi_view=False, detection=False):
+def dispatch(src, dst, origin, *, instance=False, polygons=None, multi_view=False, detection=False, prompt=None):
     if polygons is None:
         _, body = plans(src, dst, MODEL, red)
     else:
@@ -58,6 +58,10 @@ def dispatch(src, dst, origin, *, instance=False, polygons=None, multi_view=Fals
         save["operator"] = "candidate_save"
         save["params"]["reviewed"] = save["params"].pop("input_raster")
         save["params"]["access_plan"]["target"]["format"] = "geojson"
+    if prompt:
+        task = body["workflow_def"]["tasks"][1]
+        task["operator"] = "prompt_segment"
+        task["params"]["target"] = prompt
     if multi_view:
         body["workflow_def"]["tasks"][1]["params"]["multi_view"] = True
     body["input_data"] = {}
@@ -67,6 +71,8 @@ def dispatch(src, dst, origin, *, instance=False, polygons=None, multi_view=Fals
                    dispatch_sha256=hashlib.sha256(origin.encode() + b"\n" + raw).hexdigest(),
                    profile=dict(schema_version="addp.inference/v1", model_profile_id=MODEL.profile_id,
                                 deployment_id=MODEL.deployment_id, profile_version=1, dimension=0))
+    if prompt:
+        binding["prompt_target"] = prompt
     if detection:
         binding["detection"] = True
     if instance:
@@ -81,7 +87,7 @@ def fixture_services(state):
     @app.get("/api/v1/system/auth/context")
     def context():
         token = request.headers.get("Authorization", "").removeprefix("Bearer ")
-        if token not in {"develop-fixture", "detection", "other", "other-tenant", "missing", "expired"}:
+        if token not in {"develop-fixture", "prompt", "detection", "other", "other-tenant", "missing", "expired"}:
             return "", 401
         return jsonify(identity(token))
 
@@ -102,6 +108,7 @@ def fixture_services(state):
         state.registration = payload
         return "", 202
 
+    @app.get("/api/v1/system/runtime/prompt-inference")
     @app.get("/api/v1/system/runtime/detection-inference")
     @app.get("/api/v1/system/runtime/semantic-inference")
     def discover():
@@ -110,6 +117,7 @@ def fixture_services(state):
             return "", 503
         return jsonify(origin=state.origin)
 
+    @app.post("/api/v1/inference/internal/prompt/<action>")
     @app.post("/api/v1/inference/internal/detection/<action>")
     @app.post("/api/v1/inference/internal/semantic/<action>")
     def inference(action):
@@ -126,6 +134,13 @@ def fixture_services(state):
         model = dict(digest=MODEL.digest, revision="fixture", label=MODEL.label, width=MODEL.width,
                      height=MODEL.width, step=MODEL.step, threshold=MODEL.threshold, reused=True)
         assert ("/detection/" in request.path) == b.get("detection", False)
+        if b.get("prompt_target"):
+            assert "/prompt/" in request.path
+            if action == "check":
+                return jsonify(target=b["prompt_target"])
+            pixels = np.frombuffer(base64.b64decode(body["rgb"]), dtype=np.uint8).reshape(1024,1024,3)
+            state.windows += 1
+            return jsonify(target=b["prompt_target"], mask=base64.b64encode((pixels[:,:,0] >= 128).tobytes()).decode())
         if b.get("detection"):
             model["targets"] = ["car"]
             if action == "check":
@@ -195,8 +210,12 @@ def test_host_dispatch_and_status(tmp_path, runtime):
     assert payload["connection_info"]["port"] == client.base_url.port
     items = client.get("/api/operators").json()["operators"]
     assert {op["id"] for op in items} == {"raster_load", "semantic_segment", "instance_segment", "raster_save",
-                                              "candidate_load", "building_review", "candidate_save", "oriented_object_detect"}
-    assert len(items) == 8
+                                              "candidate_load", "building_review", "candidate_save", "oriented_object_detect", "prompt_segment"}
+    assert len(items) == 9
+    prompt = next(op for op in items if op["id"] == "prompt_segment")
+    fields = {p["name"]: p for p in prompt["parameters"]}
+    assert set(fields) == {"image", "model_profile_id", "scale", "target"}
+    assert fields["target"]["required"] and fields["target"]["enum"] == ["building", "road", "tree", "car"]
     # The shared Go operator descriptor decodes enum into []string.
     params = {p["name"]: p for item in items for p in item["parameters"]}
     assert all(isinstance(v, str) for p in params.values() for v in p.get("enum", []))
@@ -362,5 +381,34 @@ def test_detection_service_and_vector_result(tmp_path, runtime):
     assert state.windows == 1 and status["result"]["targets"] == ["car"]
     feature, = json.loads(dst.read_text())["features"]
     assert feature["properties"]["label"] == "car" and feature["geometry"]["type"] == "Polygon"
+    state.revoked = True
+    assert client.get(path, headers=auth).status_code == 404
+
+
+def test_batch_segment_frozen_target_and_seams(tmp_path, runtime):
+    state, client = runtime
+    src, dst = tmp_path / "image.tif", tmp_path / "road.tif"
+    rgb = image(src, 941, 81)
+    body = dispatch(src, dst, state.origin, prompt="road")
+    state.binding = body["runtime"]["semantic_execution"]
+    auth = {"Authorization": "Bearer prompt"}
+    assert client.post("/api/workflow", json=body, headers=AUTH).status_code == 403
+    for invalid in ("building", "custom", ["road"]):
+        forged = json.loads(json.dumps(body))
+        forged["runtime"]["semantic_execution"]["prompt_target"] = invalid
+        assert client.post("/api/workflow", json=forged, headers=auth).status_code == 403
+    r = client.post("/api/workflow", json=body, headers=auth)
+    assert r.status_code == 202, r.text
+    path = "/api/executions/" + r.json()["execution_id"]
+    assert client.get(path, headers=AUTH).status_code == 404
+    for _ in range(200):
+        status = client.get(path, headers=auth).json()
+        if status["status"] not in ("pending", "running"):
+            break
+        time.sleep(.025)
+    assert status["status"] == "success" and state.windows == 2
+    expected = (rgb[0] >= 128).astype(np.uint8)
+    expected[40, 470] = 255
+    np.testing.assert_array_equal(gdal.Open(str(dst)).ReadAsArray(), expected)
     state.revoked = True
     assert client.get(path, headers=auth).status_code == 404

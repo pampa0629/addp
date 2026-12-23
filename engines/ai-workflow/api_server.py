@@ -8,6 +8,7 @@ from addp_common.workflow_runtime import ExecutionRegistry
 from addp_common.workflow_runtime.admission import AdmissionLimits, ExecutionAdmission, RuntimeBusy
 from addp_common.workflow_runtime.health import health_dependency, runtime_health
 from detection import DetectionModel
+from segmentation import PromptModel
 from workflow import Pipeline, operators, validate
 from runtime_host import Unavailable
 
@@ -70,11 +71,12 @@ def create_app(authorize, require_dispatcher):
             validate(definition, runtime, execution)
             # Develop bounds the live attempt. A multiview detector can take
             # longer than two minutes, but never outlive the authorization cap.
-            detection = isinstance(execution.model, DetectionModel)
-            timeout = 3600 if detection else 120
+            operation = ("prompt" if isinstance(execution.model, PromptModel) else
+                         "detection" if isinstance(execution.model, DetectionModel) else "semantic")
+            timeout = 120 if operation == "semantic" else 3600
             runner = Pipeline(execution, runtime, language(), start + timeout)
             snapshot = registry.submit(runner, definition, admission=admission, tenant_id=execution.tenant_id)
-            scopes[snapshot.execution_id] = (execution.tenant_id, execution.check, detection)
+            scopes[snapshot.execution_id] = (execution.tenant_id, execution.check, operation)
         except PermissionError:
             return failure("FORBIDDEN", 403)
         except ValueError:
@@ -90,8 +92,8 @@ def create_app(authorize, require_dispatcher):
         if scope is None:
             return failure("EXECUTION_NOT_FOUND", 404)
         try:
-            tenant, check, detection = scope
-            require_dispatcher(request, tenant, detection)
+            tenant, check, operation = scope
+            require_dispatcher(request, tenant, operation)
             check()
         except PermissionError:
             return failure("EXECUTION_NOT_FOUND", 404)

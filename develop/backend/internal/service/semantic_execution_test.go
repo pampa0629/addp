@@ -57,7 +57,10 @@ func semanticDiscovery(t *testing.T) *OperatorDiscoveryService {
 		save.Parameters = []models.ParameterDescriptor{{Name: "reviewed", Type: "vector", ParamType: "input", Required: true}, access}
 		detection := instance
 		detection.Name, detection.ID = "oriented_object_detect", "oriented_object_detect"
-		return append(ops, instance, detection, load, review, save), nil
+		prompt := ops[1]
+		prompt.Name, prompt.ID = "prompt_segment", "prompt_segment"
+		prompt.Parameters = append(prompt.Parameters[:3:3], models.ParameterDescriptor{Name: "target", Type: "string", Required: true})
+		return append(ops, instance, detection, load, review, save, prompt), nil
 	}
 	return discovery
 }
@@ -146,7 +149,7 @@ func configureDetection(nodes []map[string]any) {
 }
 
 func TestSemanticOrchestrationInputs(t *testing.T) {
-	for _, op := range []string{"semantic_segment", "instance_segment", "oriented_object_detect"} {
+	for _, op := range []string{"semantic_segment", "instance_segment", "oriented_object_detect", "prompt_segment"} {
 		t.Run(op, func(t *testing.T) { testOrchestrationInputs(t, op) })
 	}
 }
@@ -157,6 +160,11 @@ func testOrchestrationInputs(t *testing.T, op string) {
 	def := semanticDAG()
 	nodes, _ := workflowTasksFromInterface(def["tasks"])
 	nodes[1]["operator"] = op
+	if op == "prompt_segment" {
+		p := nodes[1]["params"].(map[string]any)
+		delete(p, "threshold")
+		p["target"] = "tree"
+	}
 	if op == "oriented_object_detect" || op == "instance_segment" {
 		nodes[1]["params"].(map[string]any)["multi_view"] = true
 	}
@@ -211,7 +219,7 @@ func testOrchestrationInputs(t *testing.T, op string) {
 		{"load": map[string]any{"source_resource": map[string]any{"locator": upstream, "engine_id": 3}}},
 		{"load": map[string]any{"locator": upstream}}, {"load": map[string]any{"access_plan": map[string]any{}}},
 		{"segment": map[string]any{"model_profile_id": "other"}}, {"segment": map[string]any{"threshold": 0.5}},
-		{"segment": map[string]any{"multi_view": false}},
+		{"segment": map[string]any{"multi_view": false}}, {"segment": map[string]any{"target": "road"}},
 		{"segment": map[string]any{"scale": 4}}, {"save": map[string]any{"write_mode": "replace"}},
 		{"save": map[string]any{"target_resource": map[string]any{"parent_locator": "addp://engine/4/path/results?type=directory", "name": "other.tif"}}},
 	} {
@@ -400,6 +408,33 @@ func TestSemanticLiveOwner(t *testing.T) {
 	if _, err := s.semantic.Read(ctx, 7, id.String()); err != nil {
 		t.Fatal(err)
 	}
+	nodes[1]["operator"] = "prompt_segment"
+	params := nodes[1]["params"].(map[string]any)
+	params["target"] = "tree"
+	if _, err := segmentationFromDAG(def); err == nil {
+		t.Fatal("threshold accepted")
+	}
+	delete(params, "threshold")
+	for _, bad := range []any{nil, "", "building or car", " car", []any{"road"}} {
+		params["target"] = bad
+		if _, err := segmentationFromDAG(def); err == nil {
+			t.Fatal(bad)
+		}
+	}
+	params["target"] = "tree"
+	q.operation = inference.OperationPromptSegment
+	req, err := segmentationFromDAG(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := s.bindSemantic(ctx, resolver, &engine, req, def)
+	if err != nil || batch.PromptTarget != "tree" || batch.Detection || batch.Instance {
+		t.Fatal(batch, err)
+	}
+	params["target"] = "road"
+	deny(7)
+	delete(params, "target")
+	params["threshold"] = 0.7
 	configureDetection(nodes)
 	deny(7)
 	q.operation = inference.OperationOrientedDetection

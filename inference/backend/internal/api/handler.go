@@ -91,6 +91,24 @@ func (h *Handler) ListDetectionProfileLabels(c *gin.Context) {
 	respond(c, labels, err)
 }
 
+// ListPromptProfileLabels godoc
+// @Summary 查询可选批量分割模型档案 | List eligible batch segmentation profiles
+// @Description 仅返回可见档案的名称及标识，不触发推理或授予执行权 | Returns visible profile IDs and names without running models or granting execution.
+// @Tags Inference Model
+// @Produce json
+// @Success 200 {array} service.PromptProfileLabel
+// @Failure 401 {object} commoninference.ErrorResponse
+// @Failure 403 {object} commoninference.ErrorResponse
+// @Security BearerAuth
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["inference.model_label.read"]
+// @Router /prompt-profile-labels [get]
+func (h *Handler) ListPromptProfileLabels(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	labels, err := h.control.ListPromptProfileLabels(c.Request.Context(), actor(c))
+	respond(c, labels, err)
+}
+
 // ListProviderTemplates godoc
 // @Summary 查询模型服务模板 | List provider templates
 // @Tags Inference Provider
@@ -534,7 +552,7 @@ func (h *Handler) ResolveProfile(c *gin.Context) {
 	if c.IsAborted() {
 		return
 	}
-	if input.Operation == commoninference.OperationSemanticSegment || input.Operation == commoninference.OperationOrientedDetection {
+	if input.Operation == commoninference.OperationSemanticSegment || input.Operation == commoninference.OperationOrientedDetection || input.Operation == commoninference.OperationPromptSegment {
 		invalidRequest(c)
 		return
 	}
