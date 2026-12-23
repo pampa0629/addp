@@ -6127,15 +6127,19 @@ def _d8_graph(directions, error, *, target_errors=('target', 'target')):
 def _d8_topological_order(valid, downstream, indegree, error):
     order = np.empty(np.count_nonzero(valid), dtype=np.int64)
     ready = deque(map(int, np.flatnonzero(valid.ravel() & (indegree == 0))))
+    # Native integer views keep the FIFO order without boxing each edge as a NumPy scalar.
+    cells = memoryview(order)
+    targets = memoryview(downstream)
+    pending = memoryview(indegree)
     visited = 0
     while ready:
         cell = ready.popleft()
-        order[visited] = cell
+        cells[visited] = cell
         visited += 1
-        target = int(downstream[cell])
+        target = targets[cell]
         if target >= 0:
-            indegree[target] -= 1
-            if indegree[target] == 0:
+            pending[target] -= 1
+            if pending[target] == 0:
                 ready.append(target)
     if visited != order.size:
         raise error('cycle')
@@ -6147,15 +6151,17 @@ def _d8_accumulation(directions):
     valid, downstream, indegree = _d8_graph(directions, _d8_acc_error)
     order = _d8_topological_order(valid, downstream, indegree, _d8_acc_error)
     counts = np.zeros(directions.size, dtype=np.int64)
-    for cell in order:
-        target = int(downstream[cell])
+    totals = memoryview(counts)
+    targets = memoryview(downstream)
+    for cell in memoryview(order):
+        target = targets[cell]
         if target < 0:
             continue
         # Python integer addition avoids overflow before the exact-output guard.
-        count = int(counts[target]) + int(counts[cell]) + 1
+        count = totals[target] + totals[cell] + 1
         if count > _D8_MAX_EXACT_COUNT:
             raise _d8_acc_error('overflow')
-        counts[target] = count
+        totals[target] = count
     result = counts.reshape(directions.shape).astype(np.float64)
     result[~valid] = np.nan
     return result
@@ -6283,15 +6289,18 @@ def _d8_weighted_accumulation(directions, weights):
     if np.any(weights[valid] < 0):
         raise _d8_weighted_error('negative')
     sums = np.zeros(directions.size, dtype=np.float64)
-    original = weights.ravel()
-    for cell in order:
-        target = int(downstream[cell])
+    # Both Float64 views yield Python floats. Keep the two additions in FIFO order.
+    totals = memoryview(sums)
+    original = memoryview(weights.ravel())
+    targets = memoryview(downstream)
+    for cell in memoryview(order):
+        target = targets[cell]
         if target < 0:
             continue
-        value = float(sums[target]) + float(sums[cell]) + float(original[cell])
+        value = totals[target] + totals[cell] + original[cell]
         if not math.isfinite(value):
             raise _d8_weighted_error('overflow')
-        sums[target] = value
+        totals[target] = value
     result = sums.reshape(directions.shape)
     result[~valid] = np.nan
     return result
@@ -6351,16 +6360,18 @@ def _d8_flow_length(directions, width_metres, height_metres):
         directions, _d8_length_error, target_errors=('outside', 'invalid'))
     order = _d8_topological_order(valid, downstream, indegree, _d8_length_error)
     values = np.full(directions.size, np.nan)
-    codes = directions.ravel()
-    for cell in order[::-1]:
-        target = int(downstream[cell])
+    lengths = memoryview(values)
+    targets = memoryview(downstream)
+    codes = memoryview(directions.ravel())
+    for cell in memoryview(order)[::-1]:
+        target = targets[cell]
         if target < 0:
-            values[cell] = 0.0
+            lengths[cell] = 0.0
             continue
-        length = steps[codes[cell]] + float(values[target])
+        length = steps[codes[cell]] + lengths[target]
         if not math.isfinite(length):
             raise _d8_length_error('overflow')
-        values[cell] = length
+        lengths[cell] = length
     return values.reshape(directions.shape)
 
 
@@ -6381,16 +6392,18 @@ def _d8_upstream_flow_length(directions, width_metres, height_metres):
     valid, downstream, indegree = _d8_graph(directions, _d8_upstream_length_error)
     order = _d8_topological_order(valid, downstream, indegree, _d8_upstream_length_error)
     values = np.zeros(directions.size, dtype=np.float64)
-    codes = directions.ravel()
-    for cell in order:
-        target = int(downstream[cell])
+    lengths = memoryview(values)
+    targets = memoryview(downstream)
+    codes = memoryview(directions.ravel())
+    for cell in memoryview(order):
+        target = targets[cell]
         if target < 0:
             continue
-        length = float(values[cell]) + steps[codes[cell]]
+        length = lengths[cell] + steps[codes[cell]]
         if not math.isfinite(length):
             raise _d8_upstream_length_error('overflow')
-        if length > values[target]:
-            values[target] = length
+        if length > lengths[target]:
+            lengths[target] = length
     result = values.reshape(directions.shape)
     result[~valid] = np.nan
     return result
@@ -6432,15 +6445,19 @@ def _d8_drainage_basins(directions):
     outlets = np.flatnonzero(directions.ravel() == 0)
     if outlets.size > _D8_MAX_EXACT_COUNT:
         raise _d8_basin_error('overflow')
-    labels = np.zeros(directions.size, dtype=np.int64)
+    # After full cycle validation every valid path must end at an outlet.
+    if outlets.size == 1:
+        return np.where(valid, 1.0, np.nan)
+    # The outlet bound guarantees exact IDs in the Float64 output itself.
+    labels = np.full(directions.size, np.nan)
     labels[outlets] = np.arange(1, outlets.size + 1, dtype=np.int64)
-    for cell in order[::-1]:
-        target = int(downstream[cell])
+    ids = memoryview(labels)
+    targets = memoryview(downstream)
+    for cell in memoryview(order)[::-1]:
+        target = targets[cell]
         if target >= 0:
-            labels[cell] = labels[target]
-    result = labels.reshape(directions.shape).astype(np.float64)
-    result[~valid] = np.nan
-    return result
+            ids[cell] = ids[target]
+    return labels.reshape(directions.shape)
 
 
 def raster_drainage_basins_d8(input_raster, band):
@@ -6601,20 +6618,22 @@ def _d8_point_catchments(directions, points, error, *, reject_nested):
         raise error('empty')
     if np.unique(selected).size != selected.size:
         raise error('duplicate')
-    labels = np.zeros(directions.size, dtype=np.int64)
-    original = points.ravel()
-    for cell in order[::-1]:
-        target = int(downstream[cell])
-        inherited = labels[target] if target >= 0 else 0
-        if original[cell] > 0:
+    # Validated IDs are exact in Float64. Propagate directly in the output buffer.
+    labels = np.full(directions.size, np.nan)
+    ids = memoryview(labels)
+    original = memoryview(points.ravel())
+    targets = memoryview(downstream)
+    for cell in memoryview(order)[::-1]:
+        target = targets[cell]
+        inherited = ids[target] if target >= 0 else 0.0
+        point = original[cell]
+        if point > 0:
             if reject_nested and inherited != 0:
                 raise error('nested')
-            labels[cell] = int(original[cell])
+            ids[cell] = point
         else:
-            labels[cell] = inherited
-    result = labels.reshape(directions.shape).astype(np.float64)
-    result[~valid] = np.nan
-    return result
+            ids[cell] = inherited
+    return labels.reshape(directions.shape)
 
 
 def _d8_watershed(directions, points):

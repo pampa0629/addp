@@ -8471,6 +8471,21 @@ def test_d8_consumers_effective_mask_nodata_alpha_nonfinite_and_valid_zero(tmp_p
         np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray()!=0,np.isfinite(expected));ds=None
 
 
+def test_d8_accumulation_confluence_waits_for_all_donors_and_checks_cycles_first(monkeypatch):
+    import operators.raster_compute as compute
+    # Seven donors flow to the centre, then east to the only outlet.
+    directions = np.array([[2., 4., 8.], [1., 1., 0.], [128., 64., 32.]])
+    np.testing.assert_array_equal(compute._d8_accumulation(directions),
+                                  [[0, 0, 0], [0, 7, 8], [0, 0, 0]])
+    monkeypatch.setattr(compute, '_D8_MAX_EXACT_COUNT', 6)
+    with raster_error_language('en'), pytest.raises(ValueError, match='exact integer limit'):
+        compute._d8_accumulation(directions)
+    # An independent cycle must still be rejected before count propagation.
+    mixed = np.vstack((directions, [1., 16., np.nan]))
+    with raster_error_language('en'), pytest.raises(ValueError, match='direction cycle'):
+        compute._d8_accumulation(mixed)
+
+
 def test_d8_accumulation_exact_count_limit_and_overflow_fail_closed(monkeypatch):
     import operators.raster_compute as compute
     assert compute._D8_MAX_EXACT_COUNT==2**53-1
@@ -8761,6 +8776,18 @@ def test_d8_flow_length_long_single_path_without_recursion():
 
 
 
+def test_d8_flow_length_preserves_directional_rounding_at_a_turn():
+    import operators.raster_compute as compute
+    # One long eastward step, then two short southward steps. The two
+    # unit steps combine only when traversing backwards from the outlet.
+    directions = np.array([[1., 4.], [np.nan, 4.], [np.nan, 0.]])
+    width = 2.**53
+    downstream = compute._d8_flow_length(directions, width, 1.)
+    upstream = compute._d8_upstream_flow_length(directions, width, 1.)
+    np.testing.assert_array_equal(downstream, [[width + 2., 2.], [np.nan, 1.], [np.nan, 0.]])
+    np.testing.assert_array_equal(upstream, [[0., width], [np.nan, width], [np.nan, width]])
+
+
 def test_d8_flow_length_long_irrational_diagonal_route():
     import operators.raster_compute as compute
     width=8193;directions=np.full((2,width),np.nan);cols=np.arange(width);rows=cols%2
@@ -8841,6 +8868,27 @@ def test_d8_drainage_basins_single_axes_adjacent_outlets_empty_and_hole(tmp_path
     with raster_workspace():
         result=compute.raster_drainage_basins_d8(raster_load(source_plan(path)),1);ds=gdal.Open(str(result.path))
         np.testing.assert_array_equal(read_band_values(ds.GetRasterBand(1)),_drainage_basins_walk_oracle(directions));ds=None
+
+
+def test_d8_drainage_basins_single_outlet_requires_whole_graph_validation():
+    import operators.raster_compute as compute
+    directions = np.array([[1., 0., np.nan], [128., 64., np.nan]])
+    np.testing.assert_array_equal(compute._d8_drainage_basins(directions),
+                                  [[1., 1., np.nan], [1., 1., np.nan]])
+    directions[1, :2] = [1., 16.]  # Independent cycle, still exactly one outlet.
+    with raster_error_language('en'), pytest.raises(ValueError, match='direction cycle'):
+        compute._d8_drainage_basins(directions)
+
+
+def test_d8_drainage_basins_many_small_basins_preserve_row_major_ids():
+    import operators.raster_compute as compute
+    directions = np.tile([1., 0., np.nan], (257, 257))
+    expected = np.arange(1, 257 * 257 + 1).reshape(257, 257)
+    actual = compute._d8_drainage_basins(directions)
+    assert actual.dtype == np.float64
+    np.testing.assert_array_equal(actual[:, 0::3], expected)
+    np.testing.assert_array_equal(actual[:, 1::3], expected)
+    assert np.isnan(actual[:, 2::3]).all()
 
 
 def test_d8_drainage_basins_exact_id_limit_before_float_conversion(monkeypatch):
@@ -9545,6 +9593,16 @@ def test_d8_weighted_chain_no_total_minus_self_cancellation(weights):
     np.testing.assert_array_equal(actual,np.array([[0.,weights[0],weights[0]+weights[1]]]))
 
 
+def test_d8_weighted_confluence_preserves_float_addition_order():
+    import operators.raster_compute as compute
+    # The southwest donor reaches the outlet before the two-cell tributary.
+    # (2**53 + 1) + 1 rounds twice, unlike 2**53 + (1 + 1).
+    directions = np.array([[1., 4.], [1., 0.]])
+    weights = np.array([[1., 1.], [2.**53, 17.]])
+    actual = compute._d8_weighted_accumulation(directions, weights)
+    np.testing.assert_array_equal(actual, [[0., 1.], [0., 2.**53]])
+
+
 def test_d8_weighted_cross_blocks_holes_all_invalid_and_real_cog(tmp_path):
     import operators.raster_compute as compute
     directions=np.full((515,519),np.nan);directions[508:]=1;directions[508:,-1]=0
@@ -9843,6 +9901,21 @@ def test_d8_watershed_random_forest_complete_walk_oracle(tmp_path,seed):
         for y,x in np.argwhere(points>0):assert actual[y,x]==points[y,x]
         assert set(actual[np.isfinite(actual)])<=set([0.,900.,7.,float(2**53-1),83.,2.]);ds=None
     assert [p.read_bytes() for p in paths]==before
+
+
+@pytest.mark.parametrize('operator', ['_d8_watershed', '_d8_subcatchments'])
+def test_d8_watershed_adjacent_large_ids_and_unselected_zero(operator):
+    import operators.raster_compute as compute
+
+    high = 2**53 - 1
+    directions = np.array([[1., 1., 0., np.nan, 1., 1., 0., np.nan]])
+    points = np.array([[np.nan, -0., high - 1, 0., np.nan, -0., high, 0.]])[:, ::-1]
+    points.flags.writeable = False
+    expected = np.array([[high, high, 0., np.nan, high - 1, high - 1, 0., np.nan]])
+    actual = getattr(compute, operator)(directions, points)
+    assert actual.dtype == np.float64
+    np.testing.assert_array_equal(actual, expected)
+    assert not np.signbit(actual[actual == 0]).any()
 
 
 def test_d8_watershed_intermediate_points_share_final_outlet_without_overlap():
