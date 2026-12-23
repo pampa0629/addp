@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/addp/common/engine/plugin"
@@ -19,32 +20,50 @@ func (p *PostgreSQLPlugin) PrepareTableTarget(ctx context.Context, connInfo plug
 	if err != nil {
 		return plugin.TableTargetPreparation{}, err
 	}
-	var db *sql.DB
 	if w := plugin.CurrentBoundedWrite(ctx); w != nil && p.identity == nil {
-		// Borrow only for registered, versioned preparation. The pool belongs to
-		// the engine manager; the write session still owns its COPY connection.
+		// Pin the registered connection through observation and DDL, then
+		// return it before opening the independently owned COPY session.
 		if path.EngineID == 0 || w.Version <= 0 || !w.Match(path, w.Version) {
 			return plugin.TableTargetPreparation{}, plugin.ErrBoundedTargetChanged
 		}
-		db, err = p.registeredDB(connInfo, path.EngineID, w.Version)
+		pool, err := p.registeredDB(connInfo, path.EngineID, w.Version)
 		if err != nil {
 			return plugin.TableTargetPreparation{}, fmt.Errorf("borrow postgresql target pool: %w", err)
 		}
-	} else {
-		dsn, err := p.BuildDSN(connInfo)
+		conn, err := plugin.AcquireSQLConnection(ctx, pool)
 		if err != nil {
-			return plugin.TableTargetPreparation{}, fmt.Errorf("build postgresql target dsn: %w", err)
+			return plugin.TableTargetPreparation{}, err
 		}
-		db, err = sql.Open(p.sqlDriverName(), dsn)
+		defer conn.Close()
+		result, err := p.prepareTableTarget(ctx, conn, path, opts, schema, table)
 		if err != nil {
-			return plugin.TableTargetPreparation{}, fmt.Errorf("open postgresql target connection: %w", err)
+			return result, plugin.SQLExecutionError(errors.Join(err, ctx.Err()))
 		}
-		defer db.Close()
+		return result, nil
 	}
+	dsn, err := p.BuildDSN(connInfo)
+	if err != nil {
+		return plugin.TableTargetPreparation{}, fmt.Errorf("build postgresql target dsn: %w", err)
+	}
+	db, err := sql.Open(p.sqlDriverName(), dsn)
+	if err != nil {
+		return plugin.TableTargetPreparation{}, fmt.Errorf("open postgresql target connection: %w", err)
+	}
+	defer db.Close()
+	return p.prepareTableTarget(ctx, db, path, opts, schema, table)
+}
+
+type postgresPreparationDB interface {
+	postgresCatalogQuerier
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
+}
+
+func (p *PostgreSQLPlugin) prepareTableTarget(ctx context.Context, db postgresPreparationDB, path plugin.EngineCatalogPath, opts plugin.TableTargetPrepareOptions, schema, table string) (plugin.TableTargetPreparation, error) {
 	// Catalog presence is not filtered by information_schema privileges. Absence
 	// is only an observation; the strict CREATE below must win the actual name.
 	var existed bool
-	err = db.QueryRowContext(ctx, `SELECT EXISTS (
+	err := db.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
 		WHERE n.nspname=$1 AND c.relname=$2
 	)`, schema, table).Scan(&existed)
@@ -75,7 +94,7 @@ func (p *PostgreSQLPlugin) PrepareTableTarget(ctx context.Context, connInfo plug
 	return result, err
 }
 
-func prepareObservedPostgresTableTarget(ctx context.Context, db *sql.DB, schema, table string, opts plugin.TableTargetPrepareOptions, existed bool) (plugin.TableTargetPreparation, error) {
+func prepareObservedPostgresTableTarget(ctx context.Context, db postgresPreparationDB, schema, table string, opts plugin.TableTargetPrepareOptions, existed bool) (plugin.TableTargetPreparation, error) {
 	disposition := plugin.TableTargetCreated
 	if existed {
 		disposition = plugin.TableTargetReused

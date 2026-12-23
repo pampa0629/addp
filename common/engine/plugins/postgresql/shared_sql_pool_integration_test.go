@@ -42,7 +42,8 @@ func TestIntegrationPostgresSharedSQLPool(t *testing.T) {
 		ctx := plugin.WithBoundedWrite(t.Context(), write)
 		waiting, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 		defer cancel()
-		if _, err := provider.PrepareTableTarget(waiting, settings, path, opts); !errors.Is(err, context.DeadlineExceeded) {
+		if _, err := provider.PrepareTableTarget(waiting, settings, path, opts); !errors.Is(err, context.DeadlineExceeded) ||
+			plugin.QueryErrorCodeOf(err) != plugin.QueryErrorCodeConnectionAcquisitionTimeout || native.Stats().WaitCount != 1 {
 			t.Fatalf("preparation bypassed occupied pool: %v", err)
 		}
 		if err := held.Close(); err != nil {
