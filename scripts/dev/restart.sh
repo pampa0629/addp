@@ -209,8 +209,9 @@ fi
 
 # 2. Swagger 是 Go 构建输入，先生成，再由 start.sh 统一校验产物指纹。
 if [ "$RESTART_ALL" = true ]; then
-  run_python_preparation addp_prepare_python_backend "$ROOT_DIR" agent
-  run_python_preparation addp_prepare_python_backend "$ROOT_DIR" copilot
+  for module in agent copilot knowledge; do
+    run_python_preparation addp_prepare_python_backend "$ROOT_DIR" "$module"
+  done
   echo "📄 重新生成所有模块 Swagger 文档..."
   run_swagger_generate all
   echo "🔎 校验所有模块 Swagger 路由覆盖..."

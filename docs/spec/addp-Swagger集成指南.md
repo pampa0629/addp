@@ -200,7 +200,7 @@ FastAPI 模块（Agent、Copilot、Knowledge）由框架提供：
 
 新增、删除、修改 FastAPI 路由时，必须同步端点描述、请求/响应模型、认证声明和 `openapi_extra`，并通过标准脚本重新导出、提交 `backend/openapi.json`；覆盖检查使用实时 `app.openapi()` 比较该投影。Console API 文档中心使用 OpenAPI JSON，不另建接口清单。
 
-Knowledge 尚未纳入开发重启，需单独准备其环境。开发重启必须在停止所选 Agent/Copilot 后，复用生命周期唯一依赖指纹与安装锁同步环境，再导入应用生成和校验 OpenAPI；不能以已有 venv 或少量可导入包推定完整。全量重启准备两个 Backend，局部只准备所选 Backend。独立文档生成／覆盖检查只使用 Owner venv，不隐式安装依赖，不改写活动服务环境；依赖准备与失败边界见[生命周期规范](addp开发服务生命周期与构建身份规范.md#python-依赖同步)。
+全量重启在停服后准备 Agent、Copilot 和 Knowledge 的环境，再生成和校验 OpenAPI。Knowledge 仅参与文档检查。局部重启只准备选中的 Python Backend。独立生成或检查文档时只使用模块已有的 venv，不隐式安装依赖。依赖指纹、安装锁和失败处理见[生命周期规范](addp开发服务生命周期与构建身份规范.md#python-依赖同步)。
 
 ## 常见问题
 
