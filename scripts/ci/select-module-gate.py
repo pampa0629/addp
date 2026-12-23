@@ -1366,10 +1366,9 @@ if DEPLOYMENT_GUIDE in files and not build:
         if consumer in {"release", "isolated_plugin_inputs", "t2_execution_inputs"}:
             # A literal module-guide exclusion only changes directory ownership.
             # Actual mixed paths still use the current rule and declared inputs.
-            guides = {item.value + "/CLAUDE.md" for fn in tree.body
-                      if isinstance(fn, ast.FunctionDef) and fn.name == "documentation_only"
-                      for stmt in fn.body if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
-                      and ast.unparse(stmt.targets[0]) == "guides" and isinstance(stmt.value, ast.Set)
+            guides = {item.value + "/CLAUDE.md" for stmt in tree.body
+                      if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                      and ast.unparse(stmt.targets[0]) == "MODULE_GUIDES" and isinstance(stmt.value, ast.Set)
                       for item in stmt.value.elts if isinstance(item, ast.Constant)
                       and isinstance(item.value, str) and re.fullmatch(r"[a-z][a-z0-9-]*", item.value)}
             for fn in tree.body:

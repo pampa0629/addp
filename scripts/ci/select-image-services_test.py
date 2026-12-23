@@ -634,15 +634,18 @@ class SelectImageServicesTest(unittest.TestCase):
             "Run curvature fixtures and algorithm regressions",
             "Run raster computation and operator metadata regressions",
             "Run raster fixture and image export regressions",
+            "Run GeoPython operator catalogue regressions",
         }, required)
         for step, change in (
             (steps[1], {"if": "github.event_name == 'pull_request'"}),
             (steps[2], {"if": "github.ref == 'refs/heads/main'"}),
             (steps[7], {"if": "always()"}),
             (steps[8], {"if": "always()"}),
-            (steps[9], {"env": {"PYTEST_ADDOPTS": "-k netcdf"}}),
-            (steps[9], {"run": steps[8]["run"]}),
-            (steps[9], {"continue-on-error": "true"}),
+            (steps[8], {"run": "true"}),
+            (steps[9], {"if": "always()"}),
+            (steps[10], {"env": {"PYTEST_ADDOPTS": "-k netcdf"}}),
+            (steps[10], {"run": steps[9]["run"]}),
+            (steps[10], {"continue-on-error": "true"}),
         ):
             with self.subTest(step=step["name"], change=change), patch.dict(step, change):
                 self.assertNotIn(job["name"], MODULE.platform_pr_gates(workflow, []))
@@ -803,6 +806,7 @@ class SelectImageServicesTest(unittest.TestCase):
             (geo, "scope: full", "scope: raster-curvature"),
             (geo, "scope: full", "scope: raster-histogram"),
             (geo, "scope: full", "scope: online-contracts"),
+            (geo, "scope: full", "scope: documentation"),
             (geo, "3.12.16", "3.11.18"),
             (geo, "GDAL: 3.8.4", "GDAL: 3.8.5"),
             (geo, "arrow-first", "gdal-first"),

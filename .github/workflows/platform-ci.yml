@@ -900,7 +900,7 @@ jobs:
   go-tests:
     name: Go workspace tests
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.scope == 'full' && (needs.platform-build-scope.outputs.go_workspace == 'true' || needs.platform-build-scope.outputs.cdc_jvm == 'true')
+    if: needs.platform-build-scope.outputs.go_workspace == 'true' || needs.platform-build-scope.outputs.cdc_jvm == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -1505,12 +1505,16 @@ jobs:
         if: steps.geo-scope.outputs.online_suite == 'raster-fixture'
         run: make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k "test_online_raster_fixture or test_raster_image_export" --tb=short'
 
+      - name: Run GeoPython operator catalogue regressions
+        if: steps.geo-scope.outputs.geopython_suite == 'operator-metadata'
+        run: make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k test_operator_metadata --tb=short'
+
       - name: Run NetCDF native composition regression
-        if: steps.geo-scope.outputs.platform_checks != 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram' && steps.geo-scope.outputs.online_suite != 'raster-fixture'
+        if: steps.geo-scope.outputs.platform_checks != 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram' && steps.geo-scope.outputs.online_suite != 'raster-fixture' && steps.geo-scope.outputs.geopython_suite != 'operator-metadata'
         run: make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'
 
       - name: Run GeoPython GDAL tests
-        if: steps.geo-scope.outputs.platform_checks != 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram' && steps.geo-scope.outputs.online_suite != 'raster-fixture'
+        if: steps.geo-scope.outputs.platform_checks != 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram' && steps.geo-scope.outputs.online_suite != 'raster-fixture' && steps.geo-scope.outputs.geopython_suite != 'operator-metadata'
         run: make test-geopython-workflow
 
       - name: Summarize GeoPython GDAL gate

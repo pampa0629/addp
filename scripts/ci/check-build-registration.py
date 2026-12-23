@@ -684,8 +684,7 @@ def validate_registration(repository: Path) -> list[str]:
             if len(matched) != 1 or f"        if: needs.platform-build-scope.outputs.{output} == 'true'" not in matched[0].splitlines():
                 errors.append(f"Platform CI {command} must run according to its own selection")
         for label, job, condition in (
-            ("Go workspace", go_job, "needs.platform-build-scope.outputs.scope == 'full' && "
-             "(needs.platform-build-scope.outputs.go_workspace == 'true' || needs.platform-build-scope.outputs.cdc_jvm == 'true')"),
+            ("Go workspace", go_job, "needs.platform-build-scope.outputs.go_workspace == 'true' || needs.platform-build-scope.outputs.cdc_jvm == 'true'"),
             ("product build", product_job, "needs.platform-build-scope.outputs.images != ''"),
         ):
             header = job.partition("    steps:\n")[0]

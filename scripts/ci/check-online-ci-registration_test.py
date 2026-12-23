@@ -5308,6 +5308,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                          "engines/geopython-workflow/test_raster_compute.py", "docs/spec/workflow/栅格算子契约.md",
                          "common/schema/execution_resources_test.go", "docs/books/unrelated.md", "docs/plan/unrelated.md",
                          "common/CLAUDE.md", "common/README.md", "scripts/CLAUDE.md", "manager/CLAUDE.md",
+                         "scripts/docs/Online数据保护.md", "engines/geopython-workflow/operators/README.md",
                          "common-frontend/basic/src/utils/engineApprovalInitialization.mjs",
                          "common-frontend/basic/tests/engineApprovalInitialization.test.mjs",
                          "system/frontend/e2e/engine-data-authorization.e2e.js",
@@ -5560,17 +5561,20 @@ test-comment:
         self.assertIn("run: python3 scripts/test/changed-gate.py --platform-ci", scope)
         self.assertNotIn("continue-on-error", block)
         commands = [step for step in steps if "run: make test-geopython-workflow" in step]
-        self.assertEqual(len(commands), 5)
+        self.assertEqual(len(commands), 6)
         full = ("!= 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram'"
-                " && steps.geo-scope.outputs.online_suite != 'raster-fixture'")
+                " && steps.geo-scope.outputs.online_suite != 'raster-fixture'"
+                " && steps.geo-scope.outputs.geopython_suite != 'operator-metadata'")
         for step, (condition, arguments) in zip(commands, (
             ("== 'raster-curvature'", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k curvature --tb=short'"),
             ("== 'raster-histogram'", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k \"test_raster_compute or test_operator_metadata\" --tb=short'"),
             ("== 'raster-fixture'", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k \"test_online_raster_fixture or test_raster_image_export\" --tb=short'"),
+            ("== 'operator-metadata'", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k test_operator_metadata --tb=short'"),
             (full, " GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'"),
             (full, ""),
         )):
-            field = "online_suite" if condition == "== 'raster-fixture'" else "platform_checks"
+            field = {"== 'raster-fixture'": "online_suite", "== 'operator-metadata'": "geopython_suite"}.get(
+                condition, "platform_checks")
             self.assertIn(f"        if: steps.geo-scope.outputs.{field} {condition}", step.splitlines())
             self.assertIn("        run: make test-geopython-workflow" + arguments, step.splitlines())
             self.assertLess(steps.index(scope), steps.index(step))

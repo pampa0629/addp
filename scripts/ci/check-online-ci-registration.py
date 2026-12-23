@@ -400,7 +400,7 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
     matches.extend(path for path in files if path.startswith(("scripts/test/fixtures/", "scripts/test/docker-compose.")))
     # Reviewed guidance is outside the broad directory triggers. Still check
     # explicit Make inputs, even when the entire diff is guidance.
-    guides = {path for path in files if path.endswith("/CLAUDE.md") and selection["documentation_only"]([path])}
+    guides = {path for path in files if path.endswith("/CLAUDE.md") and path in selection["MODULE_DOCUMENTATION"]}
     # The scan below follows the entire diff, including mixed and scheduled
     # changes. Only remove the directory match, never the actual Make input.
     guides.update(selection["REVIEWED_MODULE_DOCS"].intersection(files))
