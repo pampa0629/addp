@@ -33,3 +33,29 @@ func TestLoadConfigRejectsNonPositiveWorkerConcurrency(t *testing.T) {
 		t.Fatal("LoadConfig unexpectedly accepted zero QUALITY_WORKER_CONCURRENCY")
 	}
 }
+
+func TestWorkerLeaseIndependentOfCheckTimeout(t *testing.T) {
+	t.Setenv("QUALITY_CHECK_TIMEOUT", "")
+	t.Setenv("QUALITY_WORKER_LEASE_DURATION", "")
+	t.Setenv("QUALITY_WORKER_POLL_INTERVAL", "")
+	check := func(timeout, lease, poll time.Duration) {
+		t.Helper()
+		c, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.CheckTimeout != timeout || c.WorkerLease != lease || c.WorkerPoll != poll {
+			t.Fatalf("timeout, lease, poll = %v, %v, %v; want %v, %v, %v", c.CheckTimeout, c.WorkerLease, c.WorkerPoll, timeout, lease, poll)
+		}
+	}
+	check(30*time.Minute, 30*time.Second, 500*time.Millisecond)
+	t.Setenv("QUALITY_CHECK_TIMEOUT", "1h")
+	check(time.Hour, 30*time.Second, 500*time.Millisecond)
+	t.Setenv("QUALITY_WORKER_LEASE_DURATION", "2m")
+	t.Setenv("QUALITY_WORKER_POLL_INTERVAL", "1s")
+	check(time.Hour, 2*time.Minute, time.Second)
+	t.Setenv("QUALITY_WORKER_POLL_INTERVAL", "2m")
+	if _, err := LoadConfig(); err == nil {
+		t.Fatal("accepted a poll interval equal to the lease")
+	}
+}

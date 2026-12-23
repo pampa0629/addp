@@ -6,6 +6,7 @@ import (
 	"fmt"
 	commonClient "github.com/addp/common/client"
 	commonExecution "github.com/addp/common/execution"
+	"github.com/addp/quality/internal/config"
 	"github.com/addp/quality/internal/repository"
 	"github.com/google/uuid"
 	"log"
@@ -17,8 +18,6 @@ import (
 const (
 	qualityExecutionFailedCode = "quality.execution.failed"
 	qualityExecutionTimeout    = "quality.execution.timeout"
-	qualityWorkerLease         = 30 * time.Minute
-	qualityWorkerPoll          = 500 * time.Millisecond
 )
 
 type executionFailure struct {
@@ -56,7 +55,7 @@ type CheckExecutor struct {
 }
 
 func NewCheckExecutor(system *commonClient.SystemServiceClient, repo *repository.PlanRepository, concurrency int) *CheckExecutor {
-	return &CheckExecutor{systemClient: system, planRepo: repo, workerConcurrency: concurrency, workerLease: qualityWorkerLease, workerPoll: qualityWorkerPoll, workerID: "quality-" + uuid.NewString(), workerDone: make(chan struct{})}
+	return &CheckExecutor{systemClient: system, planRepo: repo, workerConcurrency: concurrency, workerLease: config.DefaultWorkerLease, workerPoll: config.DefaultWorkerPoll, workerID: "quality-" + uuid.NewString(), workerDone: make(chan struct{})}
 }
 func (e *CheckExecutor) WorkerID() string { return e.workerID }
 func (e *CheckExecutor) ActiveCount() int { return int(e.workerActive.Load()) }
