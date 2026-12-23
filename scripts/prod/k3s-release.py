@@ -191,7 +191,7 @@ def write_backend_profiles(release, directory):
         (directory / f"k3s-{name}-pdb.json").write_text(json_text(disruption_budget(name)))
 
 
-def write_worker_profiles(release, directory):
+def write_worker_profiles(release, directory, preferred_node=None):
     """Ship opt-in HPA, PDB and rollout settings only for delivered bounded Workers."""
     for worker in ("meta-worker", "transfer-bounded-worker", "quality-worker", "security-worker"):
         if "platform/" + worker not in release["images"]:
@@ -208,15 +208,28 @@ def write_worker_profiles(release, directory):
                 'test "$age" -ge 0 && test "$age" -lt 15']},
             "periodSeconds": 3, "timeoutSeconds": 2, "failureThreshold": 1,
         }
-        # Clear an earlier hard spread's minDomains when applying the strategic patch.
-        spread = {"topologyKey": "kubernetes.io/hostname", "maxSkew": 1, "minDomains": None,
-                  "whenUnsatisfiable": "ScheduleAnyway", "matchLabelKeys": ["pod-template-hash"],
-                  "labelSelector": {"matchLabels": labels}}
+        pod = {"containers": [container]}
+        hostname = "kubernetes.io/hostname"
+        if preferred_node is not None:
+            # Remove only our hostname spread rule on upgrade. A soft spread can
+            # otherwise outweigh the database-local node, even at weight 100.
+            pod["topologySpreadConstraints"] = [{"topologyKey": hostname, "$patch": "delete"}]
+            pod["affinity"] = {"nodeAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": [{
+                "weight": 100, "preference": {"matchExpressions": [
+                    {"key": hostname, "operator": "In", "values": [preferred_node]}]},
+            }]}}
+        else:
+            # Clear an earlier hard spread's minDomains when applying the strategic patch.
+            pod["topologySpreadConstraints"] = [{
+                "topologyKey": hostname, "maxSkew": 1, "minDomains": None,
+                "whenUnsatisfiable": "ScheduleAnyway", "matchLabelKeys": ["pod-template-hash"],
+                "labelSelector": {"matchLabels": labels},
+            }]
         patch = {"spec": {
             # Allow registration and heartbeats to overlap the old process before handoff.
             "minReadySeconds": 50,
             "strategy": {"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1}},
-            "template": {"spec": {"topologySpreadConstraints": [spread], "containers": [container]}},
+            "template": {"spec": pod},
         }}
         metrics = [{"type": "ContainerResource", "containerResource": {
             "name": resource, "container": worker,
@@ -234,7 +247,13 @@ def write_worker_profiles(release, directory):
             json_text({"apiVersion": "v1", "kind": "List", "items": [hpa, pdb]}))
 
 
-def export_bundle(release, output):
+def worker_hostname(value):
+    if not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9._-]{0,61}[a-zA-Z0-9])?", value):
+        raise argparse.ArgumentTypeError("Expected a single kubernetes.io/hostname label value")
+    return value
+
+
+def export_bundle(release, output, preferred_node=None):
     arch = native_arch()
     identities = images_for_arch(release, arch)
     inspect_docker_images({config: config for config in identities.values()}, arch)
@@ -256,7 +275,7 @@ def export_bundle(release, output):
         script = Path(__file__).resolve()
         shutil.copy2(script, bundle / script.name)
         shutil.copy2(script.with_suffix(".md"), bundle / "README.md")
-        write_worker_profiles(release, bundle)
+        write_worker_profiles(release, bundle, preferred_node)
         write_backend_profiles(release, bundle)
         with (bundle / "SHA256SUMS").open("x") as sums:
             for path in sorted(p for p in bundle.iterdir() if p.name != "SHA256SUMS"):
@@ -442,6 +461,8 @@ def main():
     pack_action = actions.add_parser("export")
     pack_action.add_argument("--release", required=True, type=Path)
     pack_action.add_argument("--output", required=True, type=Path)
+    pack_action.add_argument("--worker-preferred-node", type=worker_hostname,
+                             help="Prefer this hostname for bounded Workers instead of spreading across hosts")
     load_action = actions.add_parser("load-node")
     load_action.add_argument("--bundle", required=True, type=Path)
     render_action = actions.add_parser("render")
@@ -460,7 +481,7 @@ def main():
         elif args.action == "pair":
             print(json_text(pair(args.arm64, args.amd64)), end="")
         elif args.action == "export":
-            export_bundle(read_release(args.release), args.output.resolve())
+            export_bundle(read_release(args.release), args.output.resolve(), args.worker_preferred_node)
         elif args.action == "load-node":
             load_node(args.bundle)
         else:
