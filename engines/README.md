@@ -40,14 +40,14 @@ engines/
 
 ### AI Workflow 独立部署
 
-AI Workflow 提供 `raster_load → 识别 → raster_save`。中间节点可选 `semantic_segment`、`instance_segment` 或[按地物类别分割](../docs/spec/workflow/智能计算工作流.md#按地物类别分割)的 `prompt_segment`。[旋转目标检测](../docs/spec/workflow/智能计算工作流.md#旋转框处理)通过 `raster_load → oriented_object_detect → candidate_save` 输出 GeoJSON。也可同时读取影像和 GeoJSON 执行[建筑候选复核](../docs/spec/workflow/智能计算工作流.md#建筑候选复核)，输出逐面评分。由 Develop 负责手动执行与[编排派发](../docs/spec/workflow/Develop资源与执行.md#智能识别工作流)。Inference 管理的内网 CPU 模型包留在 Infra 私有区域。按地物类别分割由 Inference 调用已登记的本机 SAM 3 服务。AI Workflow 只接触本次执行的资源计划、模型信息和窗口结果。
+AI Workflow 提供 `raster_load → 识别 → raster_save`。中间节点可选 `semantic_segment`、`instance_segment` 或[按地物类别分割](../docs/spec/workflow/智能计算工作流.md#按地物类别分割)的 `prompt_segment`。[分割续算](../docs/spec/workflow/智能计算工作流.md#分割分区续算)还需通过 `partition_load` 读取上一区成果。[旋转目标检测](../docs/spec/workflow/智能计算工作流.md#旋转框处理)通过 `raster_load → oriented_object_detect → candidate_save` 输出 GeoJSON。也可同时读取影像和 GeoJSON 执行[建筑候选复核](../docs/spec/workflow/智能计算工作流.md#建筑候选复核)，输出逐面评分。由 Develop 负责手动执行与[编排派发](../docs/spec/workflow/Develop资源与执行.md#智能识别工作流)。Inference 管理的内网 CPU 模型包留在 Infra 私有区域。按地物类别分割由 Inference 调用已登记的本机 SAM 3 服务。AI Workflow 只接触本次执行的资源计划、模型信息和窗口结果。
 
 开发环境可使用[标准启停脚本](../scripts/dev/README.md)。先准备 Python 3.12、GDAL、PROJ 和 pkg-config 并按下文第 2 步配置服务身份。由 `scripts/dev/start.sh -ai-workflow` 准备独立环境并启动宿主，配置变更须让 System 加载同一份身份。局部启动不包括 Develop 或 Inference。以下为独立部署步骤。
 
 1. 在独立 Python 3.12 环境预装同版本的 `common-python`、`engines/ai-workflow/requirements.txt` 和与原生库版本匹配的 GDAL Python 绑定，准备本地 PROJ 数据。内网可预先从离线包安装。测试环境另装 `requirements-dev.txt`，在仓库根目录运行 `make test-ai-workflow AI_WORKFLOW_PYTHON=/绝对路径/venv/bin/python`。
 2. System、Develop、Inference 和 AI Workflow 使用支持[语义分割执行核验](<../docs/spec/addp AI推理接口规范.md#语义分割执行核验>)的配套版本。由部署方给 System 和宿主注入同一份独立的 `AI_WORKFLOW_SERVICE_CLIENT_SECRET`（至少 32 个字符），留空时宿主退出。给宿主设置 `SYSTEM_URL`（含协议和端口，默认 `http://localhost:8180`）。Inference 应登记所有调用方可达的稳定主机名。System 与 Develop 对本地地址的 `RESOURCE_LOCALHOST_ALIAS` 解析必须一致。
 3. 在 `engines/ai-workflow/` 用上述环境执行 `python runtime_server.py`。Gunicorn 使用单 Worker、四个 HTTP 线程，执行状态在进程内。默认 `WORKFLOW_BIND_HOST=127.0.0.1`、`PORT=8106`。跨主机时只在受控内网使用 `0.0.0.0`，并将 `RUNTIME_HOST`（默认 localhost）设为 System 与 Develop 可达的稳定地址。映射端口不同时用 `RUNTIME_PUBLIC_PORT` 指定登记端口。
-4. 确认 `/health` 健康、System 实例为 active 和 online，并通过 `/api/operators` 核对三个识别与复核算子和四个读写算子。任务还需要租户可用的模型档案、已授权的单文件 RGB GeoTIFF 和可新建文件的挂载目录。宿主须能使用计划中的挂载路径，目标目录须支持同目录硬链接，已有文件不会被覆盖。停止前先确认任务结束，停用时清除服务凭据并由 System 重新加载配置。
+4. 确认 `/health` 健康、System 实例为 active 和 online，并通过 `/api/operators` 核对五个识别与复核算子和五个读写算子。任务还需要租户可用的模型档案、已授权的单文件 RGB GeoTIFF 和可新建文件的挂载目录。宿主须能使用计划中的挂载路径，目标目录须支持同目录硬链接，已有文件不会被覆盖。停止前先确认任务结束，停用时清除服务凭据并由 System 重新加载配置。
 
 ### GeoPython 原生开发
 

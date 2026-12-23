@@ -45,17 +45,24 @@ def identity(token):
                            expires_at=issued if token == "expired" else "2099-01-01T00:00:00Z"))
 
 
-def dispatch(src, dst, origin, *, instance=False, polygons=None, multi_view=False, detection=False, prompt=None, window_m=None, partition=None):
+def dispatch(src, dst, origin, *, instance=False, polygons=None, multi_view=False, detection=False, prompt=None, window_m=None, partition=None, previous=None):
     if polygons is None:
         _, body = plans(src, dst, MODEL, red)
     else:
         _, body = review_plans(src, polygons, dst)
     if instance:
         body["workflow_def"]["tasks"][1]["operator"] = "instance_segment"
+    tasks = body["workflow_def"]["tasks"]
+    if partition:
+        tasks[1]["params"].update(partition_index=partition, partition_count=2)
+    if previous:
+        plan = json.loads(json.dumps(tasks[0]["params"]["access_plan"]))
+        plan["source"]["access"]["path"] = str(previous)
+        tasks.append(dict(id="prior", operator="partition_load", params=dict(access_plan=plan), depends_on=[]))
+        tasks[1]["params"]["previous"] = {"$ref": "prior"}
+        tasks[1]["depends_on"].append("prior")
     if detection:
-        _, step, save = body["workflow_def"]["tasks"][:3]
-        if partition:
-            step["params"].update(partition_index=partition, partition_count=2)
+        _, step, save = tasks[:3]
         step["operator"] = "oriented_object_detect"
         if window_m is not None:
             del step["params"]["scale"]
@@ -216,11 +223,11 @@ def test_host_dispatch_and_status(tmp_path, runtime):
     assert payload["connection_info"]["port"] == client.base_url.port
     items = client.get("/api/operators").json()["operators"]
     assert {op["id"] for op in items} == {"raster_load", "semantic_segment", "instance_segment", "raster_save",
-                                              "candidate_load", "building_review", "candidate_save", "oriented_object_detect", "prompt_segment"}
-    assert len(items) == 9
+                                              "partition_load", "candidate_load", "building_review", "candidate_save", "oriented_object_detect", "prompt_segment"}
+    assert len(items) == 10
     prompt = next(op for op in items if op["id"] == "prompt_segment")
     fields = {p["name"]: p for p in prompt["parameters"]}
-    assert set(fields) == {"image", "model_profile_id", "scale", "target"}
+    assert set(fields) == {"image", "model_profile_id", "scale", "target", "partition_count", "partition_index", "previous"}
     assert fields["target"]["required"] and fields["target"]["enum"] == ["building", "road", "tree", "car"]
     # The shared Go operator descriptor decodes enum into []string.
     params = {p["name"]: p for item in items for p in item["parameters"]}
@@ -457,3 +464,44 @@ def test_detection_checkpoint_dispatch(tmp_path, runtime):
         assert result["candidate_count" if index == 1 else "detection_count"] == index
         assert "geometry" not in json.dumps(status)
         previous = dst
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_segmentation_resume_checks_both_dispatch_and_live_grant(tmp_path, runtime, cancel):
+    state, client = runtime
+    src = tmp_path / "rgb.tif"
+    rgb = image(src, 20, 9)
+    previous = None
+    for index in (1, 2):
+        dst = tmp_path / f"step{index}.tif"
+        body = dispatch(src, dst, state.origin, partition=index, previous=previous)
+        state.binding = body["runtime"]["semantic_execution"]
+        if previous:
+            original = previous.read_bytes()
+            forged = json.loads(json.dumps(body))
+            forged["workflow_def"]["tasks"][-1]["params"]["access_plan"]["source"]["access"]["path"] = str(src)
+            assert client.post("/api/workflow", json=forged, headers=AUTH).status_code == 403
+            assert state.windows == 1 and not dst.exists()
+            state.cancel = cancel
+            state.denied = threading.Event()
+        r = client.post("/api/workflow", json=body, headers=AUTH)
+        assert r.status_code == 202, r.text
+        path = "/api/executions/" + r.json()["execution_id"]
+        if previous and cancel:
+            assert state.denied.wait(timeout=5) and state.revoked
+            assert client.get(path, headers=AUTH).status_code == 404
+            assert not dst.exists() and previous.read_bytes() == original
+            return
+        for _ in range(200):
+            status = client.get(path, headers=AUTH).json()
+            if status["status"] not in ("pending", "running"):
+                break
+            time.sleep(.02)
+        assert status["status"] == "success", status
+        assert status["result"]["complete"] == (index == 2)
+        assert status["result"]["window_count"] == 1 and state.windows == index
+        assert str(tmp_path) not in json.dumps(status)
+        previous = dst
+    expected = (rgb[0] >= 128).astype(np.uint8)
+    expected[4, 10] = 255
+    np.testing.assert_array_equal(gdal.Open(str(dst)).ReadAsArray(), expected)

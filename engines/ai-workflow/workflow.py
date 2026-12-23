@@ -18,7 +18,8 @@ from addp_common.workflow_runtime import (
     validate_execution_authorization, validate_workflow_def,
 )
 from building_review import review
-from detection import Box, DetectionModel, Partition, detect, ground_scale
+from detection import Box, DetectionModel, detect, ground_scale
+from partitions import Partition
 from segmentation import PROMPT_TARGETS, Model, PromptModel, open_rgb, segment, valid_threshold
 
 gdal.UseExceptions()
@@ -60,21 +61,27 @@ def operators(language="zh-cn"):
         if key in ("instance_segment", "oriented_object_detect"):
             fields.append(param("multi_view", "boolean", tr("多尺度、多方向", "Multiple scales and orientations"),
                                 required=False, default=False))
-        if key == "oriented_object_detect":
+        if key != "building_review":
             fields.extend([
                 param("partition_count", "integer", tr("分区总数", "Partition count"), required=False, min=2, max=64),
                 param("partition_index", "integer", tr("分区序号", "Partition index"), required=False, min=1, max=64),
-                param("candidates", "vector", tr("上一区累计候选", "Previous cumulative candidates"),
-                      required=False, param_type="input"),
             ])
+        if key == "oriented_object_detect":
+            fields.append(param("candidates", "vector", tr("上一区累计候选", "Previous cumulative candidates"),
+                                required=False, param_type="input"))
             return spec(key, title, "read", fields, "vector")
         if key == "building_review":
             fields.append(param("candidates", "vector", tr("候选面", "Candidate polygons"), param_type="input"))
             return spec(key, title, "read", fields, "vector")
+        fields.append(param("previous", "raster", tr("上一区分割状态", "Previous segmentation checkpoint"),
+                            required=False, param_type="input"))
         return spec(key, title, "read", fields, "raster")
 
     return [
         spec("raster_load", tr("读取 RGB GeoTIFF", "Read RGB GeoTIFF"), "read", [
+            param("access_plan", "object", tr("单文件源读取计划", "Single-file read plan")),
+        ], "raster"),
+        spec("partition_load", tr("读取分割续算文件", "Read segmentation checkpoint"), "read", [
             param("access_plan", "object", tr("单文件源读取计划", "Single-file read plan")),
         ], "raster"),
         segmentation("semantic_segment", tr("影像语义分割", "Semantic segmentation")),
@@ -112,9 +119,10 @@ class Execution:
     multi_view: bool = False
     window_m: float | None = None
     partition: Partition | None = None
+    previous_plan: dict | None = None
 
 
-def detection_partition(params):
+def inference_partition(params):
     if "partition_count" not in params and "partition_index" not in params:
         return None
     part = Partition(params.get("partition_index"), params.get("partition_count"))
@@ -137,17 +145,18 @@ def workflow_shape(tasks, instance, detection=False, prompt=False):
         if instance:
             raise WorkflowValidationError("incompatible inference modes")
         op, save = "oriented_object_detect", "candidate_save"
-        if op in by_op:
-            params = by_op[op]["params"]
-            part = detection_partition(params)
-            resume = part is not None and part.index > 1
-            if ("candidates" in params) != resume:
-                raise WorkflowValidationError("incorrect partition input")
-            if resume:
-                expected.add("candidate_load")
     elif "building_review" in by_op and not instance:
         expected.add("candidate_load")
         op, save = "building_review", "candidate_save"
+    if op in by_op and op != "building_review":
+        params = by_op[op]["params"]
+        part = inference_partition(params)
+        resume = part is not None and part.index > 1
+        port, loader = ("candidates", "candidate_load") if detection else ("previous", "partition_load")
+        if (port in params) != resume:
+            raise WorkflowValidationError("incorrect partition input")
+        if resume:
+            expected.add(loader)
     expected.update((op, save))
     if len(tasks) != len(expected) or set(by_op) != expected:
         raise WorkflowValidationError("invalid recognition workflow")
@@ -175,6 +184,8 @@ def validate(definition, runtime, execution):
     links = [(infer, "image", load), (save, "reviewed" if vector else "input_raster", infer)]
     if with_candidates:
         links.append((infer, "candidates", by_op["candidate_load"]))
+    if "partition_load" in by_op:
+        links.append((infer, "previous", by_op["partition_load"]))
     for task in tasks:
         if set(task["depends_on"]) != {p["id"] for child, _, p in links if child is task}:
             raise WorkflowValidationError("incorrect dependencies")
@@ -189,7 +200,7 @@ def validate(definition, runtime, execution):
     if "window_m" in params and ("scale" in params or type(window_m) not in (int, float)
                                   or not 1 <= window_m < float("inf")):
         raise WorkflowValidationError("invalid ground window")
-    if window_m != execution.window_m or detection_partition(params) != execution.partition:
+    if window_m != execution.window_m or inference_partition(params) != execution.partition:
         raise PermissionError
     scale = params.get("scale", 1)
     multi_view = params.get("multi_view", False)
@@ -202,6 +213,7 @@ def validate(definition, runtime, execution):
             or params["model_profile_id"] != execution.model.profile_id
             or load["params"]["access_plan"] != execution.source_plan
             or (by_op["candidate_load"]["params"]["access_plan"] if with_candidates else None) != execution.candidate_plan
+            or (by_op["partition_load"]["params"]["access_plan"] if "partition_load" in by_op else None) != execution.previous_plan
             or save["params"]["access_plan"] != execution.target_plan):
         raise PermissionError
     execution.model.validate()
@@ -211,6 +223,10 @@ def validate(definition, runtime, execution):
             candidate = require_source_plan(by_op["candidate_load"]["params"])["source"]
             if candidate["format"] != "geojson" or candidate.get("related_files"):
                 raise WorkflowValidationError("expected a single GeoJSON")
+        if "partition_load" in by_op:
+            previous = require_source_plan(by_op["partition_load"]["params"])["source"]
+            if previous["format"] != "tiff" or previous.get("related_files"):
+                raise WorkflowValidationError("expected one segmentation checkpoint")
         target = require_target_plan(save["params"])["target"]
     except WorkflowAccessError:
         raise WorkflowValidationError("invalid access plan") from None
@@ -252,6 +268,8 @@ class Pipeline:
                     raise ValueError("image too large")
                 facts.update(width=width, height=height)
                 return source
+            if name == "partition_load":
+                return stage_source_file(ctx.previous_plan, folder / "previous", max_bytes=512 << 20)
             if name == "candidate_load":
                 return stage_source_file(ctx.candidate_plan, folder / "candidates", max_bytes=16 << 20)
             if name in ("semantic_segment", "prompt_segment", "instance_segment", "building_review", "oriented_object_detect"):
@@ -270,10 +288,12 @@ class Pipeline:
                     output, count, summary = review(params["image"], params["candidates"], *args)
                     facts.update(summary)
                 else:
-                    output, count = segment(params["image"], *args, multi_view=ctx.multi_view)
+                    output, count, summary = segment(
+                        params["image"], *args, multi_view=ctx.multi_view, partition=ctx.partition,
+                        previous=params.get("previous"), tenant_id=ctx.tenant_id)
+                    facts.update(summary)
                     if ctx.multi_view:
                         facts.update(multi_view=True, scales=[scale, 2*scale], rotations=[0, 90, 180, 270])
-                    facts.update(nodata=-1 if model.instance else 255)
                 facts.update(model_profile_id=model.profile_id, profile_version=model.profile_version,
                              deployment_id=model.deployment_id,
                              scale=scale, threshold=threshold, window_count=count, window_size=model.width,

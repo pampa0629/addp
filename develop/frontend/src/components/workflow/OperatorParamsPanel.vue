@@ -250,7 +250,7 @@
                 </el-select>
                 <template v-else-if="semanticCatalog && ['partition_count', 'partition_index'].includes(param.name)">
                   <el-input-number v-model="formData[param.name]" :controls="false" />
-                  <div class="field-hint">{{ t(param.name === 'partition_count' ? 'develop.semantic.countHint' : 'develop.semantic.partHint') }}</div>
+                  <div class="field-hint">{{ t(param.name === 'partition_count' ? 'develop.semantic.countHint' : operator === 'oriented_object_detect' ? 'develop.semantic.partHint' : 'develop.semantic.segmentPartHint') }}</div>
                 </template>
                 <template v-else-if="semanticCatalog && param.name === 'window_m'">
                   <el-input-number v-model="formData.window_m" :controls="false"

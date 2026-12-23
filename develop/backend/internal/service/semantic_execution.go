@@ -130,7 +130,10 @@ func segmentationFromDAG(def map[string]any) (segmentationRequest, error) {
 	}
 	resume := false
 	if detection {
-		fields[segmentOp] = append(fields[segmentOp], "window_m", "partition_index", "partition_count")
+		fields[segmentOp] = append(fields[segmentOp], "window_m")
+	}
+	if !review {
+		fields[segmentOp] = append(fields[segmentOp], "partition_index", "partition_count")
 		params, _ := mapValue(byOp[segmentOp]["params"])
 		index, hasIndex := params["partition_index"]
 		count, hasCount := params["partition_count"]
@@ -148,11 +151,15 @@ func segmentationFromDAG(def map[string]any) (segmentationRequest, error) {
 	}
 	parents := map[string][]string{segmentOp: {"raster_load"}, saveOp: {segmentOp}}
 	sources := map[string]format.FormatType{"raster_load": format.FormatTIFF}
+	loader, port, sourceFormat := "candidate_load", "candidates", format.FormatGeoJSON
+	if resume && !detection {
+		loader, port, sourceFormat = "partition_load", "previous", format.FormatTIFF
+	}
 	if review || resume {
-		fields["candidate_load"] = []string{"locator"}
-		fields[segmentOp] = append(fields[segmentOp], "candidates")
-		parents[segmentOp] = append(parents[segmentOp], "candidate_load")
-		sources["candidate_load"] = format.FormatGeoJSON
+		fields[loader] = []string{"locator"}
+		fields[segmentOp] = append(fields[segmentOp], port)
+		parents[segmentOp] = append(parents[segmentOp], loader)
+		sources[loader] = sourceFormat
 	}
 	if len(byOp) != len(fields) {
 		return empty, errSemanticBinding
@@ -196,7 +203,7 @@ func segmentationFromDAG(def map[string]any) (segmentationRequest, error) {
 		stringParam(save, "target_parent_locator") == "" || stringParam(save, "target_name") == "" || save["write_mode"] != "create" {
 		return empty, errSemanticBinding
 	}
-	if (review || resume) && !ref(segment["candidates"], "candidate_load") || (review || detection) && !strings.HasSuffix(strings.ToLower(stringParam(save, "target_name")), ".geojson") {
+	if (review || resume) && !ref(segment[port], loader) || (review || detection) && !strings.HasSuffix(strings.ToLower(stringParam(save, "target_name")), ".geojson") {
 		return empty, errSemanticBinding
 	}
 	if v, ok := segment["window_m"]; ok {

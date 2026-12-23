@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 from osgeo import gdal, osr
 
-from detection import Box, DetectionModel, Partition, detect
+from detection import Box, DetectionModel, detect
+from partitions import Partition
 from segmentation import open_rgb
 from test_pipeline import image, TRANSFORM
 

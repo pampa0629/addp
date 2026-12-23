@@ -45,21 +45,30 @@ export function semanticSelection(catalog, operator, id) {
   return { choices, selected, problem, status }
 }
 
+const continuations = {
+  resume_detection: 'oriented_object_detect',
+  resume_prompt: 'prompt_segment',
+  resume_semantic: 'semantic_segment',
+  resume_instance: 'instance_segment'
+}
+
 export function segmentationTemplate(template) {
-  const resume = template === 'resume_detection'
-  const operator = resume ? 'oriented_object_detect' : template
+  const resume = Object.hasOwn(continuations, template)
+  const operator = resume ? continuations[template] : template
   const review = operator === 'building_review'
   const segmentId = `${operator}_1`
   const vector = review || operator === 'oriented_object_detect'
   const save = vector ? 'candidate_save' : 'raster_save'
-  const loaders = review || resume ? ['raster_load', 'candidate_load'] : ['raster_load']
+  const loaders = ['raster_load']
+  if (review || resume) loaders.push(vector ? 'candidate_load' : 'partition_load')
   const refTo = id => ({ $ref: id, port: 'result' })
   return { tasks: [
     ...loaders.map(name => ({ id: `${name}_1`, operator: name, depends_on: [], params: {} })),
     {
       id: segmentId, operator, depends_on: loaders.map(name => `${name}_1`),
       params: { image: refTo('raster_load_1'), ...(operator === 'prompt_segment' ? { target: 'building' } : {}), scale: 1,
-        ...(review || resume ? { candidates: refTo('candidate_load_1') } : {}),
+        ...(review || (resume && vector) ? { candidates: refTo('candidate_load_1') } : {}),
+        ...(resume && !vector ? { previous: refTo('partition_load_1') } : {}),
         ...(resume ? { partition_count: 2, partition_index: 2 } : {}) }
     },
     {
@@ -77,9 +86,12 @@ export function useSemanticWorkflow(engine, operators, workflow, resetValidation
     if (!enabled.value || workflow.value.tasks.length) return []
     const available = name => operators.value.some(op => op.name === name && op.engine_type === 'ai_workflow')
     const choices = [...segmentationOperators]
-    const detection = operators.value.find(op => op.engine_type === 'ai_workflow' && op.name === 'oriented_object_detect')
-    if (['partition_count', 'partition_index', 'candidates'].every(name =>
-      detection?.public_parameters?.some(p => p.name === name))) choices.push('resume_detection')
+    for (const [template, operator] of Object.entries(continuations)) {
+      const op = operators.value.find(item => item.engine_type === 'ai_workflow' && item.name === operator)
+      const port = operator === 'oriented_object_detect' ? 'candidates' : 'previous'
+      if (['partition_count', 'partition_index', port].every(name =>
+        op?.public_parameters?.some(p => p.name === name))) choices.push(template)
+    }
     return choices.filter(op => segmentationTemplate(op).tasks.every(task => available(task.operator)))
   })
   const canRead = computed(() => auth.hasPermission('inference.model_label.read'))
@@ -148,8 +160,9 @@ export function useSemanticWorkflow(engine, operators, workflow, resetValidation
         const { problem } = semanticSelection(catalog.value, operator, params.model_profile_id)
         if (problem) issue('model_profile_id', problem)
       }
-      if (operator === 'oriented_object_detect') {
-        const { partition_count: count, partition_index: part, candidates } = params
+      if (operator !== 'building_review') {
+        const { partition_count: count, partition_index: part } = params
+        const candidates = operator === 'oriented_object_detect' ? params.candidates : params.previous
         if (count !== undefined || part !== undefined || candidates !== undefined) {
           if (!Number.isInteger(count) || count < 2 || count > 64) issue('partition_count', 'invalidCount')
           if (!Number.isInteger(part) || part < 1 || part > count || (part > 1) !== Boolean(candidates)) {

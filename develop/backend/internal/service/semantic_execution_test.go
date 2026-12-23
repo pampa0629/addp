@@ -64,7 +64,17 @@ func semanticDiscovery(t *testing.T) *OperatorDiscoveryService {
 		prompt := ops[1]
 		prompt.Name, prompt.ID = "prompt_segment", "prompt_segment"
 		prompt.Parameters = append(prompt.Parameters[:3:3], models.ParameterDescriptor{Name: "target", Type: "string", Required: true})
-		return append(ops, instance, detection, load, review, save, prompt), nil
+		previous := ops[0]
+		previous.Name, previous.ID = "partition_load", "partition_load"
+		segment := func(op models.OperatorDescriptor) models.OperatorDescriptor {
+			op.Parameters = append(op.Parameters[:len(op.Parameters):len(op.Parameters)],
+				models.ParameterDescriptor{Name: "partition_count", Type: "integer"},
+				models.ParameterDescriptor{Name: "partition_index", Type: "integer"},
+				models.ParameterDescriptor{Name: "previous", Type: "raster", ParamType: "input"})
+			return op
+		}
+		ops[1] = segment(ops[1])
+		return append(ops, segment(instance), detection, load, review, save, segment(prompt), previous), nil
 	}
 	return discovery
 }
@@ -631,5 +641,67 @@ func checkCandidateBindings(t *testing.T, def map[string]any) {
 	nodes[1]["depends_on"] = []any{"load", "load"}
 	if _, err := segmentationFromDAG(def); err == nil {
 		t.Fatal("accepted missing polygon dependency")
+	}
+}
+
+func TestSegmentationPartitionInputs(t *testing.T) {
+	for _, op := range []string{"prompt_segment", "semantic_segment", "instance_segment"} {
+		t.Run(op, func(t *testing.T) {
+			d := semanticDiscovery(t)
+			def := semanticDAG()
+			nodes, _ := workflowTasksFromInterface(def["tasks"])
+			nodes[1]["operator"] = op
+			params := nodes[1]["params"].(map[string]any)
+			if op == "prompt_segment" {
+				delete(params, "threshold")
+				params["target"] = "road"
+			}
+			params["partition_count"], params["partition_index"] = 3, 1
+			if _, err := segmentationFromDAG(def); err != nil {
+				t.Fatal(err)
+			}
+			params["partition_index"] = 2
+			if _, err := segmentationFromDAG(def); err == nil {
+				t.Fatal("accepted missing prior")
+			}
+			params["previous"] = map[string]any{"$ref": "prior", "port": "result"}
+			nodes[1]["depends_on"] = []any{"load", "prior"}
+			prior := map[string]any{"id": "prior", "operator": "partition_load", "params": map[string]any{"locator": "addp://engine/3/path/previous.tif?type=file"}, "depends_on": []any{}}
+			def["tasks"] = append(def["tasks"].([]any), prior)
+			if res, err := d.ValidateWorkflowForTenant(t.Context(), 12, def, 7); err != nil || !res.Valid {
+				t.Fatal(err, res)
+			}
+			binding := func(uri string) map[string]any {
+				return map[string]any{"source_resource": map[string]any{"locator": uri}}
+			}
+			inputs := map[string]any{"load": binding("addp://engine/4/path/latest.tif?type=file"), "prior": binding("addp://engine/5/path/last.tif?type=file")}
+			got, err := d.resolveWorkflowExecutionParameters(t.Context(), 12, def, inputs, 7, true)
+			if err != nil || !reflect.DeepEqual(inputs, got.EffectiveParameters) {
+				t.Fatal(err, got)
+			}
+			task := &developmodels.DevTask{Content: developmodels.DevTaskContent{"workflow_definition": got.Workflow}, ExecutionConfig: developmodels.DevTaskContent{"engine_id": 12}}
+			plan, err := (&DevExecutor{operatorDiscovery: d}).buildWorkflowExecutionAuthorizationPlan(t.Context(), task, 7)
+			if err != nil || !plan.semantic || !reflect.DeepEqual(plan.engineEffects, map[uint][]string{1: {"write"}, 4: {"read"}, 5: {"read"}, 12: {"read", "write"}}) {
+				t.Fatal(err, plan)
+			}
+			for _, bad := range []map[string]any{
+				{"prior": binding("addp://engine/5/path/prior.geojson?type=file")},
+				{"segment": map[string]any{"partition_index": 1}},
+				{"prior": map[string]any{"access_plan": map[string]any{}}},
+			} {
+				if _, err := d.resolveWorkflowExecutionParameters(t.Context(), 12, def, bad, 7, true); err == nil {
+					t.Fatal("accepted", bad)
+				}
+			}
+			params["partition_index"] = 1
+			if _, err := segmentationFromDAG(def); err == nil {
+				t.Fatal("first part accepted prior")
+			}
+			params["partition_index"] = 2
+			params["previous"] = map[string]any{"$ref": "load"}
+			if _, err := segmentationFromDAG(def); err == nil {
+				t.Fatal("accepted RGB as previous")
+			}
+		})
 	}
 }

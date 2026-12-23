@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import hashlib
 import math
 import re
 from typing import Callable
@@ -96,8 +97,8 @@ def open_rgb(path: Path):
     return source
 
 
-def _grid(source, path, width, height, dtype):
-    ds = gdal.GetDriverByName("GTiff").Create(str(path), width, height, 1, dtype,
+def _grid(source, path, width, height, dtype, bands=1):
+    ds = gdal.GetDriverByName("GTiff").Create(str(path), width, height, bands, dtype,
                                              options=["TILED=YES", "COMPRESS=DEFLATE"])
     ds.SetSpatialRef(source.GetSpatialRef())
     a, b, c, d, e, f = source.GetGeoTransform()
@@ -133,10 +134,12 @@ def _window(ds, x, y, model, turns):
     return (np.rot90(rgb, turns) if turns else rgb).tobytes()
 
 
-def _blocks(width, height, step):
-    for y in range(0, height, step):
-        for x in range(0, width, step):
-            yield x, y, min(step, width-x), min(step, height-y)
+def _blocks(width, height, step, start=0, stop=None):
+    columns = math.ceil(width/step)
+    for i in range(start, columns * math.ceil(height/step) if stop is None else stop):
+        row, column = divmod(i, columns)
+        x, y = column * step, row * step
+        yield x, y, min(step, width-x), min(step, height-y)
 
 
 def _region_blocks(w, h, step, width, height, regions):
@@ -219,6 +222,47 @@ def _instances(source, folder, planes, threshold, spec, check):
 def predict_grid(source, folder: Path, model: Model | PromptModel, scale: int,
                  predict: Callable[[Model | PromptModel, bytes], tuple[Model | PromptModel, np.ndarray]], check: Callable[[], None], regions=None, *, multi_view=False):
     """Compute one bounded window at a time, with global pixel alignment at both resamplings."""
+    result, count, _ = _run_grid(source, folder, model, scale, predict, check, regions, multi_view)
+    return result, count
+
+
+def _checkpoint_hash(ds, identity, completed, check, *, max_score, destination=None):
+    """Hash logical cells in bounded chunks, independent of GeoTIFF compression."""
+    digest = hashlib.sha256(f"{identity}/{completed}".encode())
+    for i in range(1, ds.RasterCount + 1):
+        band = ds.GetRasterBand(i)
+        for n, (x, y, dx, dy) in enumerate(_blocks(ds.RasterXSize, ds.RasterYSize, 512)):
+            if n % 32 == 0:
+                check()
+            data = band.ReadAsArray(x, y, dx, dy)
+            if not np.isfinite(data).all() or data.min() < 0 or data.max() > max_score:
+                raise ValueError("invalid partition scores")
+            digest.update(data.astype(data.dtype.newbyteorder("<"), copy=False).tobytes())
+            if destination is not None:
+                destination.GetRasterBand(i).WriteArray(data, x, y)
+    return digest.hexdigest()
+
+
+def _resume(previous, target, identity, completed, max_score, check):
+    saved = gdal.OpenEx(str(previous), gdal.OF_RASTER | gdal.OF_READONLY, allowed_drivers=["GTiff"],
+                        open_options=["GEOREF_SOURCES=INTERNAL"])
+    if (saved is None or saved.GetFileList() != [str(previous)]
+            or saved.RasterXSize != target.RasterXSize or saved.RasterYSize != target.RasterYSize
+            or saved.RasterCount != target.RasterCount
+            or any(saved.GetRasterBand(i).DataType != target.GetRasterBand(i).DataType
+                   for i in range(1, target.RasterCount+1))
+            or saved.GetGeoTransform() != target.GetGeoTransform()
+            or saved.GetSpatialRef() is None or not saved.GetSpatialRef().IsSame(target.GetSpatialRef())
+            or saved.GetMetadataItem("ADDP_SEGMENT_ID") != identity
+            or saved.GetMetadataItem("ADDP_COMPLETED") != str(completed)):
+        raise ValueError("incorrect segmentation partition")
+    checksum = _checkpoint_hash(saved, identity, completed, check, max_score=max_score, destination=target)
+    if saved.GetMetadataItem("ADDP_CHECKSUM") != checksum:
+        raise ValueError("segmentation partition checksum mismatch")
+
+
+def _run_grid(source, folder, model, scale, predict, check, regions, multi_view,
+              partition=None, previous=None, tenant_id=None, threshold=None):
     model.validate()
     if type(scale) is not int or scale not in (1, 2, 4):
         raise ValueError("invalid working scale")
@@ -228,26 +272,85 @@ def predict_grid(source, folder: Path, model: Model | PromptModel, scale: int,
         raise ValueError("instance working grid too large")
     if multi_view and (not model.instance or regions is not None):
         raise ValueError("multiple views require a complete instance grid")
-    planes, count = _predict_scale(source, folder, model, w, h, predict, check, regions, multi_view)
+    if (previous is not None) != (partition is not None and partition.index > 1):
+        raise ValueError("incorrect segmentation input")
+    if partition and regions is not None:
+        raise ValueError("partitioned review is not supported")
+
+    def windows(cols, rows):
+        return math.ceil(cols/model.step) * math.ceil(rows/model.step) * (4 if multi_view else 1)
+
+    cw, ch = (w+1)//2, (h+1)//2
+    fine = windows(w, h)
+    total = fine + (windows(cw, ch) if multi_view else 0)
+    start, stop = partition.bounds(total) if partition else (0, total)
+    summary = partition.summary(total) if partition else {}
+    partial = stop < total
+    prompt = isinstance(model, PromptModel)
+    path = folder / "probability.tif"
+    scores = None
+    if not model.instance or partition:
+        bands = 4 if multi_view else (2 if model.instance else 1)
+        scores = _grid(source, path, w, h, gdal.GDT_Byte if prompt else gdal.GDT_Float32, bands)
+    if partition:
+        check()
+        algorithm = f"segmentation/v1/{model.width}/{model.step}"
+        identity = partition.identity(source, tenant_id, model, scale, None, threshold, multi_view, algorithm)
+        if previous is not None:
+            _resume(previous, scores, identity, partition.index-1, 4 if multi_view else 1, check)
+
+    # Instance directions can straddle a partition boundary. Persist unaveraged
+    # sums in native order. The coarse planes occupy the top left of bands 3/4.
+    if model.instance:
+        if previous is not None:
+            planes = scores.ReadAsArray()
+        else:
+            planes = np.zeros((4 if multi_view and partition else 2, h, w), np.float32)
+        target = planes[:2]
+    else:
+        target = scores
+    count = _predict_scale(source, model, w, h, predict, check, regions, multi_view, target, start, min(fine, stop))
+    if multi_view and stop > fine:
+        coarse = planes[2:, :ch, :cw] if partition else np.zeros((2, ch, cw), np.float32)
+        count += _predict_scale(source, model, cw, ch, predict, check, None, True, coarse,
+                                max(0, start-fine), stop-fine)
+    if partition and count != stop-start:
+        raise ValueError("incomplete segmentation partition")
+    if partial:
+        if model.instance:
+            scores.WriteArray(planes)
+        checksum = _checkpoint_hash(scores, identity, partition.index, check, max_score=4 if multi_view else 1)
+        scores.SetMetadataItem("ADDP_SEGMENT_ID", identity)
+        scores.SetMetadataItem("ADDP_COMPLETED", str(partition.index))
+        scores.SetMetadataItem("ADDP_CHECKSUM", checksum)
+        scores.FlushCache()
+        target = scores = None
+        if path.stat().st_size > 512 << 20:
+            raise ValueError("segmentation partition too large")
+        check()
+        return path, count, summary
     if multi_view:
         from scipy.ndimage import zoom
-
-        # Only the foreground benefits from the wider field of view. Coarse
-        # markers can collapse adjacent roofs into one watershed seed.
-        cw, ch = (w+1)//2, (h+1)//2
-        coarse, extra = _predict_scale(source, folder, model, cw, ch, predict, check, None, True)
         check()
-        # Small objects can disappear at the coarser scale. Let that view
-        # contribute half of an increase, but only a third of a decrease.
+        target *= .25
+        coarse *= .25
+        # Fuse only foreground. Coarse seeds can collapse adjacent buildings.
         delta = zoom(coarse[0], (h/ch, w/cw), order=1, grid_mode=True, mode="nearest")
-        delta -= planes[0]
+        delta -= target[0]
         delta /= np.where(delta < 0, np.float32(3), np.float32(2))
-        planes[0] += delta
-        count += extra
-    return planes, count
+        target[0] += delta
+    if model.instance:
+        return target, count, summary
+    scores.FlushCache()
+    # Restore the full extent exactly once, after the last partition.
+    restored = gdal.Translate("", scores, format="VRT", width=width, height=height,
+                              resampleAlg="nearest" if prompt else "bilinear") if (w, h) != (width, height) else scores
+    return restored, count, summary
 
 
-def _predict_scale(source, folder, model, w, h, predict, check, regions, multi_view):
+def _predict_scale(source, model, w, h, predict, check, regions, multi_view, target, start, stop):
+    if start >= stop:
+        return 0
     width, height = source.RasterXSize, source.RasterYSize
     # A VRT fixes the global source extent. Independently rounding source rectangles
     # per window shifts odd-sized grids and creates seams.
@@ -255,19 +358,21 @@ def _predict_scale(source, folder, model, w, h, predict, check, regions, multi_v
                           overviewLevel="NONE") if (w, h) != (width, height) else source
     shape = (model.width, model.width)
     if model.instance:
-        planes = np.empty((2, h, w), dtype=np.float32)
         shape = (2, *shape)
-    else:
-        scores = _grid(source, folder / "probability.tif", w, h, gdal.GDT_Float32)
     border = (model.width - model.step)//2
     count = 0
+    offset = 0
     for turns in range(4 if multi_view else 1):
         # A strided view puts the predicted core directly back in native order.
         if model.instance:
-            view = np.rot90(planes, turns, axes=(1, 2))
+            view = np.rot90(target, turns, axes=(1, 2))
         cols, rows = (h, w) if turns % 2 else (w, h)
-        blocks = (_blocks(cols, rows, model.step) if regions is None else
-                  _region_blocks(w, h, model.step, width, height, regions))
+        if regions is None:
+            size = math.ceil(cols/model.step) * math.ceil(rows/model.step)
+            blocks = _blocks(cols, rows, model.step, max(0, start-offset), min(size, stop-offset))
+            offset += size
+        else:
+            blocks = _region_blocks(w, h, model.step, width, height, regions)
         for x, y, dx, dy in blocks:
             check()
             actual, tile = predict(model, _window(work, x, y, model, turns))
@@ -277,30 +382,28 @@ def _predict_scale(source, folder, model, w, h, predict, check, regions, multi_v
                 raise ValueError("inconsistent inference result")
             core = tile[..., border:border+dy, border:border+dx]
             if not model.instance:
-                scores.GetRasterBand(1).WriteArray(core, x, y)
+                if isinstance(model, PromptModel) and not np.all((core == 0) | (core == 1)):
+                    raise ValueError("invalid prompt mask")
+                target.GetRasterBand(1).WriteArray(core, x, y)
             elif turns:
                 view[:, y:y+dy, x:x+dx] += core
             else:
                 view[:, y:y+dy, x:x+dx] = core
             count += 1
-    if model.instance:
-        if multi_view:
-            planes *= .25
-        return planes, count
-    scores.FlushCache()
-    # SAM masks are discrete labels. Interpolating them erodes small cars and narrow gaps.
-    resampling = "nearest" if isinstance(model, PromptModel) else "bilinear"
-    restored = gdal.Translate("", scores, format="VRT", width=width, height=height,
-                              resampleAlg=resampling) if (w, h) != (width, height) else scores
-    return restored, count
+    return count
 
 
-def segment(source, folder, model, scale, threshold, predict, check, *, multi_view=False):
+def segment(source, folder, model, scale, threshold, predict, check, *, multi_view=False,
+            partition=None, previous=None, tenant_id=None):
     if not valid_threshold(threshold):
         raise ValueError("invalid threshold")
-    restored, count = predict_grid(source, folder, model, scale, predict, check, multi_view=multi_view)
+    restored, count, summary = _run_grid(source, folder, model, scale, predict, check, None, multi_view,
+                                         partition, previous, tenant_id, threshold)
+    if not summary.get("complete", True):
+        return restored, count, summary
+    summary["nodata"] = -1 if model.instance else 255
     if model.instance:
-        return _instances(source, folder, restored, threshold, model.instance, check), count
+        return _instances(source, folder, restored, threshold, model.instance, check), count, summary
     width, height = source.RasterXSize, source.RasterYSize
     output = folder / "classes.tif"
     classes = _grid(source, output, width, height, gdal.GDT_Byte)
@@ -316,4 +419,4 @@ def segment(source, folder, model, scale, threshold, predict, check, *, multi_vi
         band.WriteArray(labels, x, y)
     classes.FlushCache()
     band = classes = restored = None
-    return output, count
+    return output, count, summary

@@ -222,7 +222,7 @@ func workflowNodeExecutionInputs(
 
 	for _, parameter := range operator.PublicParameters {
 		// The provider may bind only the saved loader's resource picker.
-		if operator.EngineType == "ai_workflow" && !(forOrchestration && (operator.ID == "raster_load" || operator.ID == "candidate_load") &&
+		if operator.EngineType == "ai_workflow" && !(forOrchestration && (operator.ID == "raster_load" || operator.ID == "candidate_load" || operator.ID == "partition_load") &&
 			parameter.Name == "source_resource" && parameter.ParamType == "ui" && parameter.UIType == "resource_tree_picker") {
 			continue
 		}

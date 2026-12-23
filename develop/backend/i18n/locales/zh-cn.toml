@@ -866,7 +866,13 @@ other = "候选面结果目录"
 other = "在挂载目录中新建 .geojson 文件，保存检测或复核结果。"
 
 [develop.semantic.workflow_invalid]
-other = "分割流程需要影像读取、分割和栅格保存节点。旋转目标检测保存为 GeoJSON。分区时填写总数和序号，从第二区起接上一区的候选面。建筑复核需要另接候选面读取节点，并保存为 GeoJSON。请选择模型和降采样倍率（1、2 或 4），阈值可留空或填写大于 0 且小于 1 的数值。"
+other = "分割流程需要影像读取、分割和栅格保存节点。旋转目标检测保存为 GeoJSON。分区时填写总数和序号，从第二区起，检测接上一区候选面，分割接上一区分割状态。建筑复核需要另接候选面读取节点，并保存为 GeoJSON。请选择模型和降采样倍率（1、2 或 4），阈值可留空或填写大于 0 且小于 1 的数值。"
+
+[develop.semantic.partition_label]
+other = "上一区分割状态"
+
+[develop.semantic.partition_description]
+other = "选择上一区保存的单文件 GeoTIFF，不能使用最终分类图。"
 
 [develop.semantic.source_label]
 other = "输入影像"

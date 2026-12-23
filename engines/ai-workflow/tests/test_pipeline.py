@@ -335,8 +335,8 @@ def test_api_catalog_dispatch_and_status(tmp_path):
         items = client.get("/api/operators", headers={"Accept-Language": lang}).json["operators"]
         assert_operator_metadata_contract(items, expected_engine_type="ai_workflow")
         assert {op["id"] for op in items} == {"raster_load", "semantic_segment", "prompt_segment", "instance_segment", "raster_save",
-                                              "candidate_load", "building_review", "candidate_save", "oriented_object_detect"}
-        assert len(items) == 9 and all(op["execution_modes"] == ["workflow"] for op in items)
+                                              "partition_load", "candidate_load", "building_review", "candidate_save", "oriented_object_detect"}
+        assert len(items) == 10 and all(op["execution_modes"] == ["workflow"] for op in items)
     assert client.post("/api/operators/semantic_segment/invoke").status_code == 403
     assert client.post("/api/operators/instance_segment/invoke").status_code == 403
     assert client.post("/api/workflow", json=body).status_code == 403

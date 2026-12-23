@@ -131,17 +131,6 @@ def ground_scale(source, window_pixels, target_m):
 
 
 @dataclass(frozen=True)
-class Partition:
-    index: int
-    count: int
-
-    def validate(self):
-        if (type(self.index) is not int or type(self.count) is not int
-                or not 2 <= self.count <= 64 or not 1 <= self.index <= self.count):
-            raise ValueError("invalid detection partition")
-
-
-@dataclass(frozen=True)
 class Grid:
     width: int
     height: int
@@ -238,16 +227,9 @@ def detect(source, folder, model, scale, threshold, predict, check, *, multi_vie
     rotations = 4 if multi_view else 1
     start, stop = 0, grids[-1].stop
     if partition is not None:
-        partition.validate()
-        if type(tenant_id) is not int or tenant_id < 1 or partition.count > stop:
-            raise ValueError("invalid partition context")
+        start, stop = partition.bounds(stop)
         check()
-        with open(source.GetDescription(), "rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        identity = hashlib.sha256(_encode(["detection/v1", tenant_id, digest, asdict(model), scale,
-                                           window_m, threshold, multi_view, partition.count])).hexdigest()
-        start = stop * (partition.index-1) // partition.count
-        stop = stop * partition.index // partition.count
+        identity = partition.identity(source, tenant_id, model, scale, window_m, threshold, multi_view, "detection/v1")
     if (previous is not None) != (start > 0):
         raise ValueError("incorrect partition input")
     crs = osr.SpatialReference()
@@ -306,8 +288,7 @@ def detect(source, folder, model, scale, threshold, predict, check, *, multi_vie
             accept(number, box)
     summary = {}
     if partition:
-        summary.update(partition_index=partition.index, partition_count=partition.count,
-                       total_windows=grids[-1].stop * rotations, complete=not partial)
+        summary.update(partition.summary(grids[-1].stop * rotations))
     if partial:
         data = _checkpoint(features, identity, partition.index)
         summary.update(candidate_count=len(features))
