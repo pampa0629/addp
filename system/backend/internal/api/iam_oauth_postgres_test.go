@@ -21,6 +21,7 @@ import (
 	sharedauth "github.com/addp/common/middleware/auth"
 	"github.com/addp/common/middleware/logging"
 	"github.com/addp/common/middleware/requestid"
+	"github.com/addp/common/runtimelog"
 	secretcipher "github.com/addp/common/secretcipher"
 	"github.com/addp/system/internal/iam"
 	iamoauth "github.com/addp/system/internal/iam/oauth"
@@ -159,12 +160,20 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 				Msg         string `json:"msg"`
 				ID          string `json:"request_id"`
 				Diagnostics struct {
-					Token map[string]any `json:"oauth_token"`
+					Token map[string]any `json:"oauth_issuance"`
 				} `json:"diagnostics"`
 			}
-			if json.Unmarshal(line, &event) == nil && event.Msg == "http.request.completed" && event.ID != "" && event.ID == response.Header().Get(requestid.RequestIDHeader) && event.Diagnostics.Token != nil {
+			entry := runtimelog.Normalize(runtimelog.Options{}, "stdout", line, 1, false)
+			if json.Unmarshal([]byte(entry.Message), &event) == nil && event.Msg == "http.request.completed" && event.ID != "" && event.ID == response.Header().Get(requestid.RequestIDHeader) && event.Diagnostics.Token != nil {
 				if bytes.Contains(line, []byte(secrets["addp-manager"])) || bytes.Contains(line, []byte("addp-manager")) || bytes.Contains(line, []byte("addp_at_")) || strings.Contains(response.Body.String(), "diagnostics") {
 					t.Fatal("token diagnostics boundary violated")
+				}
+				for key, value := range event.Diagnostics.Token {
+					if strings.HasSuffix(key, "_ns") {
+						if n, ok := value.(float64); !ok || n < 0 {
+							t.Fatalf("invalid captured duration %s", key)
+						}
+					}
 				}
 				return event.Diagnostics.Token
 			}
@@ -178,7 +187,7 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 	t.Run("invalid_client_does_not_begin_issuance", func(t *testing.T) {
 		response := performIAMOAuthClientCredentialsRequest(t, router, "invalid-client-secret", tenantID)
 		diag := tokenDiagnostics(t, response)
-		if response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), "invalid_client") || diag["client_secret_compare_ns"] == nil || diag["transaction_begin_ns"] != nil || diag["audit_persisted"] != true || diag["failed_stage"] != "access_request" {
+		if response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), "invalid_client") || diag["client_compare_ns"] == nil || diag["transaction_begin_ns"] != nil || diag["audit_persisted"] != true || diag["failed_stage"] != "access_request" {
 			t.Fatalf("invalid secret status=%d stage=%q", response.Code, diag["failed_stage"])
 		}
 	})
@@ -359,12 +368,12 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 	if diag["request_canceled"] != false || diag["audit_persisted"] != true || diag["failed_stage"] != nil || diag["failure_audit_ns"] != nil || diag["transaction_rollback_ns"] != nil {
 		t.Fatal("unexpected success diagnostics")
 	}
-	for _, key := range strings.Fields("access_request client_lookup client_secret_compare transaction_begin principal_lock service_eligibility access_response family_lookup issuance_clock family_lock family_insert audit_identity token_insert lifespan_clock transaction_audit transaction_commit") {
+	for _, key := range strings.Fields("access_request client_lookup client_compare transaction_begin principal_lock service_eligibility access_response family_lookup issuance_clock family_lock family_insert audit_identity access_insert lifespan_clock transaction_audit transaction_commit") {
 		if n, ok := diag[key+"_ns"].(float64); !ok || n < 0 {
 			t.Errorf("missing or invalid stage %s", key)
 		}
 	}
-	t.Logf("service token timings (ns) lookup=%.0f compare=%.0f lock=%.0f insert=%.0f audit=%.0f", diag["client_lookup_ns"], diag["client_secret_compare_ns"], diag["principal_lock_ns"], diag["token_insert_ns"], diag["transaction_audit_ns"])
+	t.Logf("service token timings (ns) lookup=%.0f compare=%.0f lock=%.0f insert=%.0f audit=%.0f", diag["client_lookup_ns"], diag["client_compare_ns"], diag["principal_lock_ns"], diag["access_insert_ns"], diag["transaction_audit_ns"])
 	if tokenResponse.Code != http.StatusOK {
 		t.Fatalf("client credentials token status = %d body=%s", tokenResponse.Code, tokenResponse.Body.String())
 	}

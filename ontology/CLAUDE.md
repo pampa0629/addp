@@ -115,25 +115,21 @@ System 的 `ontology` 内部执行授权固定绑定 semantic_projection、修�
 
 ### 标准门禁
 
-2026-10-14 本地会话 32 实际消费平台修订 21。草稿首轮正式预检一次；原参数创建按同用户/租户/会话引用恢复，创建阶段四次预检的精确参数均与原稿一致，未将运行参数或报告写入本体图。当前事实缺失先拒绝，补齐后正式复核；知情确认后模型又发起同身份复核，Agent 清除本 Run 确认并重新等待，零创建，真实创建切片未通过。该证据定位于 Agent 确认恢复调度职责，不表明本体读取或 Provider 故障；不新增本体修订或绕过确认，后续职责调整须先确认。包含依赖修正的 Platform CI `38393346356` 与 Release/T2 `38393346397` 已通过，不据此宣称对话或执行 T4 通过。
+**来源审查**　`make test-platform-review` 已纳入 `test-platform`。按[平台来源与编译](../docs/spec/addp本体定义与发布规范.md#六平台定义来源与编译)先提交来源，再审查成员、覆盖、隔离、锚点和 SHA-256，同步依据及发布修订。门禁比对工作区与固定 Git 提交。历史缺失、摘要错配、文件缺失、伪造摘要或旧格式均拒绝，不联网补取或批量刷新。Go T1 用临时 Git 夹具，CI 需完整历史，生产不依赖 Git。
 
-2026-10-13 CI 依赖纠正：之前 `11b2a7a26` 按包含未提交 Common 授权事实源码的工作区执行 Ontology `tidy`，错误地为已提交的 `main` 增加 9 项未使用的间接依赖和 129 条校验记录。`38379543401` 的 Go workspace Job 在 Ontology `tidy -diff` 失败；已在 `65de8a829` 已提交源码的受控快照复现并收敛，标准 `make test-go` 全部 22 个模块及依赖规约检查通过。Ontology 本身不因此增加 MinIO 或业务读取能力；本体修订、来源冻结、PG/FalkorDB 内容、接口和权限均未改变。受控快照只包含已提交源码；Common 授权事实 owner 后续提交其源码时须同次同步真实消费方的依赖，不能把工作区图与 CI 图混记。此次未重启、不执行业务操作，未重跑数据库 T2 或真实对话 T4；使用现有 Go workspace 和 Ontology T2 CI，无新增门禁或旁路。
+**Transfer 创建**　以[现行契约](../docs/spec/addp本体定义与发布规范.md#九transfer-创建条件与复核)为准。PG 保存不可变定义和来源，FalkorDB 投影同版依赖。运行草稿、报告及解释不写静态图。以下只说明旧修订的已验范围。
 
-平台 Transfer 修订 21 冻结 `1c07a4282` 的原参数创建职责：Agent 按身份恢复确切草稿输入，Runtime 绑定复核和正式 Adapter 参数，每次确认恢复重新读取；当前能力、资源事实、两次预检、知情确认和提交屏障仍独立核验。运行草稿和报告不写入静态本体，PG 权威与 FalkorDB 同版依赖投影职责不变；无新表、API、权限或 Provider 支持扩张。来源增加路由状态和检查点控制引用依据，原能力范围不变。另审查 `f6da6539d` 的 Parquet item-layout 读取说明，其属于 native-table 创建切片之外，仅更新规范来源冻结。
+| 修订 | 已验与缺口 |
+|---|---|
+| 20 · `a9b35fd89` | 显式有效三态只处理同批首个检查，双语展示后结束，不再调用模型。输入可修，失败和取消无完成提示，自动预检不变。旧实现回归先败后过，`make test-module MODULE=agent` 通过 |
+| 本机会话 31 | 卡片、unknown 不算通过和历史解释正确。刷新先因前端 `read EIO` 返回 500，重启后两轮卡片、参数、摘要、消息和审计一致，无新增 Run／预检／任务。未证 EIO 根因已修。按原稿创建时模型改名、描述、增 batch_size 并混淆目标表，未确认或创建 |
+| 21 · `1c07a4282` | Agent 按身份恢复原稿，Runtime 每次确认重读并绑定复核与 Adapter 参数。能力、资源、双预检、知情确认与提交屏障独立。`f6da6539d` 仅更新 Parquet item-layout 来源，不扩大原生表范围 |
+| 本机会话 32 | 同用户、租户、会话。草稿 1 次、创建 4 次正式预检参数一致。缺当前事实先拒绝，补齐后复核。确认后模型再次同身份复核，Agent 清除当次确认回到等待，零创建。问题在确认恢复调度，未证明本体或 Provider 故障 |
 
-2026-10-13 本轮 Agent eval、Agent 前端（69 项单测、7 项受控浏览器及构建）、平台来源审查、Go 依赖规约、Ontology PG 及独占 FalkorDB 联动门禁通过。PG/FalkorDB 包含本修订记录、真实图投影、发布激活和 owner 自动清理。Ontology `go.mod/go.sum` 同步 Common 已引入的 MinIO 间接依赖，版本符合规约，原 CI 自动发现覆盖，无新增 Job。完整 Agent 门禁首次因 Meta 权限常量未定义失败；生成后串行复跑越过编译，最终在 System/Meta 新 authorization-facts 接口的 Swagger 路由覆盖不一致处失败，后续 owner 阶段未执行。Ontology 整套尝试在公共 Spark 启动夹具 15 秒超时处失败，后续串行 Agent 公共检查同项通过；未改阈值或宣称偶发原因已修复，不能计整套 Ontology 通过。工作区 changed 门禁因其他 owner 的 T2 连接配置缺失执行前阻断。修订 21 真实部署创建验收与 Hosted T4 未运行，须公共 Swagger 登记完成并重跑后，由用户重启 Agent/Ontology 再验；本轮没有创建目标表、运行 Transfer 或写入 Outdoor 数据。
+**分层结果**　两版 `test-agent-eval`、`test-agent-frontend`（69 单元、7 受控浏览器及构建）、`test-platform-review`、`test-ontology-postgres` 与 `test-ontology-falkor` 分项通过，含真实投影、发布激活及自有资源清理。`make test-changed` 因其他 Owner 缺 T2 连接配置在执行前阻断。未运行 Transfer、写 Outdoor 或通过真实创建及 Hosted T4。
 
-平台 Transfer 修订 20 冻结 `a9b35fd89` 的显式检查终态与双语固定提示，以及生产 Harness 回归。显式有效三态报告展示后结束，不再调用模型；同批仅保留首个检查，避免其他工具副作用。输入错误可修参，失败与取消不生成完成提示。自动创建预检、诊断修正、创建确认和权限保持原路径。PG 仍拥有不可变定义与来源，FalkorDB 仍投影同版依赖；运行草稿、报告和解释不进入静态图。本轮不新增 API、表、权限、组件、依赖或 CI Job，现有 Agent eval/前端、平台来源审查及 Ontology PG/FalkorDB 自动发现覆盖；真实消费需重启后复验。
-
-2026-10-13 修订 20 的 `make test-module MODULE=agent` 完整通过；专项 `test-agent-eval`、`test-agent-frontend`（69 项单测、7 项浏览器及构建）、`test-platform-review`、`test-ontology-postgres` 和 `test-ontology-falkor` 通过。PG/FalkorDB 包含修订记录、真实投影与发布激活，并按 owner 门禁清理自有测试资源。新增终态回归先在旧实现失败，再在修复后通过；覆盖显式三态、同批隔离、输入修正、双语提示、失败及取消，原自动预检回归保持通过。工作区 `make test-changed` 扩散到其他 owner，因缺测试连接配置在执行前阻断，不计为通过；不接管其他 owner 环境。真实模型新会话与 Hosted T4 未运行，受控门禁不证明配置可运行。本轮不创建、运行或写入任何 Outdoor 业务数据。
-
-2026-10-13 用户重启后的会话 31 已真实消费修订 20，正式预检后固定卡片及 Runtime 完成提示正确展示；unknown 仍明确不是通过。历史解释只读原草稿引用，参数、映射、报告及持久消息/安全事件顺序一致，无创建或业务数据操作。刷新页面时 Agent 前端因终端输入 `read EIO` 退出，Console 模块入口 500，刷新恢复未通过，待用户重启后补验；不因此重建平台定义、投影或退回旧版本，也不把本地切片通过当作 Hosted T4 或可执行性结论。
-
-同日用户再次重启 Agent 后，原会话 31 的刷新恢复补验通过：原参数、摘要引用和两轮固定卡片顺序与持久审计及安全事件一致，刷新前后的限定数据库证据逐字未变，没有新增 Run、预检或任务定义。本地首轮/历史解释/刷新切片完成，不重建或重新发布本体、不更新平台修订；前端 EIO 根因修复、配置实际执行与 Hosted T4 均不在此通过范围。
-
-同日会话 31 的“按刚才草稿创建、不运行”切片未通过：当前能力/资源取证及自动 unknown 复核已执行，模型却改写任务名称/描述、补 batch_size，并在要求恢复时混淆任务名与目标表名。Agent 目前只在纯历史解释中读取精确草稿，创建路线仅消费文字摘要而重新生成参数；这是历史参数消费缺口，尚无证据表明平台本体读取或 Provider 预检故障。未确认或创建任务，未扩张本体条件、权限或执行支持。草稿作为候选参数、与授权重新验证分离的职责调整待确认，不通过静态本体复制运行草稿来处理此缺口。
-
-`make test-platform-review` 是不依赖外部服务的平台来源漂移门禁，已纳入 `test-platform`，因此其他 owner 的标准模块门禁同样检查已捕获文件 SHA-256 与锚点，并读取来源固定 Git 提交核对同一文件内容；缺失提交或摘要/锚点不符均拒绝，不联网补取或跳过。先提交来源代码，再冻结实际提交与摘要；旧提交配工作区新摘要不能通过。Git 只属于开发/CI 门禁，不进入生产编译、发布或消费路径。现有相关 CI checkout 均提供完整历史，原 Go T1 自动发现临时 Git 夹具对错误提交、文件缺失及伪造摘要的拒绝测试。Go T1 另核验完整成员绑定、覆盖状态、摘要绑定、来源隔离和拒绝旧格式；来源变化须审查后更新依据及新发布修订，不能盲目刷新摘要。现有 Go/PG/Falkor CI 自动发现覆盖新增测试，未增加运行依赖或另起 CI 路线。
+- 修订 21 完整 Agent 先缺 Meta 权限常量，生成后阻于 System／Meta authorization-facts Swagger 覆盖不一致，后续未执行。Ontology 整套阻于 Spark 夹具 15 秒超时，后续另一入口通过不证明根因或整套通过。真实复验需先补登记并重验。
+- `11b2a7a26` 混入未提交 Common 依赖，`38379543401` 失败于 Ontology `tidy -diff`。按 `65de8a829` 提交快照核正，`make test-go` 22 模块及依赖规约通过。依赖随真实消费者同步，不新增业务能力。Platform `38393346356` 和 Release/T2 `38393346397` 通过，不代替对话或执行验收。
 
 平台 Transfer 切片另用 `ADDP_SYSTEM_POSTGRES_TEST_DSN=<已核实端口的 addp_iam_test PostgreSQL URL> bash scripts/test/system-iam-postgres-gate.sh --package migration --test transfer-task-create` 精确验证迁移 181；默认 System IAM 门禁仍由 `AgainstPostgres$` 自动发现此测试，不将精确选择器视为全量通过。`make test-system-iam-runner` 验证选择器、默认发现和跨进程测试库互斥。
 
@@ -163,9 +159,12 @@ make test-go
 
 标准模块门禁自动发现 `backend/go.mod`、PostgreSQL T2 和门禁自管的 disposable Compose T2，先预检连接条件，再执行 T0、T1、T2；T1 明确排除数据库连接变量与图集成开关。两个 T2 均进入根 `test-integration` 串行聚合、CI 独立 Job 和本地巡检的同一发现路径。
 
-FalkorDB T2 固定 4.20.6 多架构镜像 digest，每轮独立 Compose Project、随机密码、动态回环端口、资源上限与非零服务端超时；不读取根 `.env`，不使用个人 Redis 或图实例。正常退出、失败和可捕获中断都删除自有容器/卷/网络并核验零残留。T2 覆盖投影往返/防覆盖/篡改检测/最大定义、参数转义与大整数、服务端读写超时/回滚、重复取消后的客户端关闭和服务端回收、并发结果隔离；同一门禁再连接 PG 验证发布、真实图构建、激活、失败保留旧版本及新 generation 重建恢复，使用可控授权夹具，不宣称正式 HTTP/IAM 端到端验收。PG owner 状态门禁另覆盖并发激活、ABA、授权失效、撤回、租约恢复、重建去重/祖先分叉拒绝、新主体授权、旧授权拒绝、审计回滚与 v1/v2 向前迁移。清理核对本轮修订及全部投影的 execution，不遗漏重建任务。服务端 TCP FIN 回收允许有界异步收敛，不以一次 CLIENT LIST 快照冒充泄漏判断。
+**图门禁**　FalkorDB 固定 4.20.6 多架构 digest，独立 Compose、随机密码、动态回环端口、资源上限与非零服务端超时。禁用根 `.env` 或个人实例。成功、失败与可捕获中断均清自有容器、卷、网络并核零残留。
 
-2026-10-16 图残留门禁补充确定性回归：[固定版本的图释放实现](https://github.com/FalkorDB/FalkorDB/blob/v4.20.6/src/graph/graphcontext.c)在 `GRAPH.DELETE` 同步移除图键后，异步删除关联 `telemetry{graph}` stream，不能将命令应答等同于全库已清空。两个受服务端预算限制的读查询保留图引用，旧清理在删图后实际报出两个 telemetry stream 残留；修复仅在原有 10 秒清理预算内观察本轮已删除图的精确 stream，最终仍要求 `DBSIZE=0`。图键、未知键、错误类型、命令失败及永久 stream 残留均拒绝，不重试删图、不手工删除真实 telemetry、不改变取消和回滚断言。串行完整 `make test-ontology-falkor`（配置自检、11 组图子例及其中 5 个反向场景、PG 发布联动）与 `GOFLAGS='-race -count=1' make test-module MODULE=ontology GO_ONLY=1` 通过；无新入口、CI Job、依赖或运行行为，不新增本体修订。完整入口曾在脚本夹具的 10 秒／5 秒等待处失败，后续原阈值串行自检通过；新增永久残留回归曾错误地只按 context 错误分类，已改为核对单调时钟截止与残留仍存在，socket 超时同样失败。不宣称脚本夹具超时根因、完整模块 T0/T3 或真实 T4 已验证。
+- 图 T2 验投影往返、防覆盖与篡改、最大定义、转义、大整数、超时回滚、重复取消后两端回收及并发隔离。TCP FIN 允许有界收敛，不能看一次 CLIENT LIST 就判泄漏。
+- 联动 PG 验发布、建图、激活、失败保旧与新 generation 重建。PG 另验并发激活、ABA、授权失效与撤回、租约恢复、重建去重、祖先分叉拒绝、新旧主体授权、审计回滚及 v1/v2 升级。清理含全部投影和重建 execution。授权夹具不证明正式 HTTP／IAM。
+- [固定版本的图释放实现](https://github.com/FalkorDB/FalkorDB/blob/v4.20.6/src/graph/graphcontext.c)中 `GRAPH.DELETE` 同步删图键、异步释放 `telemetry{graph}`。旧清理在两个有界读取仍持引用时报两条 stream 残留。仅在原 10 秒内观察本轮已删图的精确 stream，最终必须 `DBSIZE=0`。图键、未知键、类型错、命令失败和永久残留都拒绝。禁重删或手清。永久残留按单调时钟截止和实存判断，socket 超时也算失败。
+- 脚本夹具曾在 10／5 秒等待失败。原阈值串行 `make test-ontology-falkor`（自检、11 组图子例含 5 个反例、PG 联动）及 `GOFLAGS='-race -count=1' make test-module MODULE=ontology GO_ONLY=1` 通过。未证超时根因、完整模块 T0／T3 或真实 T4。
 
 本地只允许回环地址的 `addp_test`，CI 只允许 Job 独占的 `addp_ontology_test`。门禁拒绝清空已存在的 ontology schema；当次新建 schema 带随机 Run ID 所有权标记，正常退出、失败及可捕获中断都通过同一 owner 清理函数删除本轮 execution 与 schema 并检查残留，不清空 common。强制 SIGKILL 无法运行退出钩子；若残留，核对原 Run ID 后显式使用 `make test-ontology-postgres-cleanup ONTOLOGY_POSTGRES_CLEANUP_RUN_ID=<UUID>`，并提供安全测试 DSN。此入口只恢复指定轮次，复用同一清理函数及 advisory lock，标记不符或锁占用均拒绝；不能直接删除未知 schema，也不放宽正常门禁的拒绝规则。CLI 策略归平台 T0，真实标记和并发锁拒绝归原 PG T2/CI，无新增依赖。
 

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/addp/common/middleware/requestid"
+	"github.com/addp/common/runtimelog"
 )
 
 func TestSlowAuthContextDiagnosticThresholdAndSafeFields(t *testing.T) {
@@ -16,14 +17,15 @@ func TestSlowAuthContextDiagnosticThresholdAndSafeFields(t *testing.T) {
 	ctx := context.WithValue(t.Context(), requestid.RequestIDKey, "slow-auth-request")
 	before, available := service.authContextPoolStats()
 	start := time.Now()
-	stages := map[string]time.Duration{"transaction_begin": time.Millisecond, "credential_snapshot": 99 * time.Millisecond}
+	stages := map[string]time.Duration{"transaction_begin": time.Millisecond, "session_snapshot": 99 * time.Millisecond}
 	service.logSlowAuthContextResolution(ctx, start, start.Add(100*time.Millisecond-time.Nanosecond), stages, before, available)
 	if output.Len() != 0 {
 		t.Fatal("fast successful resolution produced slow diagnostics")
 	}
 	service.logSlowAuthContextResolution(ctx, start, start.Add(100*time.Millisecond), stages, before, available)
 	var record map[string]any
-	if err := json.Unmarshal(output.Bytes(), &record); err != nil {
+	entry := runtimelog.Normalize(runtimelog.Options{}, "stdout", output.Bytes(), 1, false)
+	if err := json.Unmarshal([]byte(entry.Message), &record); err != nil {
 		t.Fatal(err)
 	}
 	if record["event"] != "iam.auth_context.resolve_slow" || record["request_id"] != "slow-auth-request" ||
@@ -31,7 +33,7 @@ func TestSlowAuthContextDiagnosticThresholdAndSafeFields(t *testing.T) {
 		t.Fatalf("slow resolution attribution: %#v", record)
 	}
 	wall := record["stage_wall_ms"].(map[string]any)
-	if wall["transaction_begin"] != float64(1) || wall["credential_snapshot"] != float64(99) {
+	if wall["transaction_begin"] != float64(1) || wall["session_snapshot"] != float64(99) {
 		t.Fatalf("stage timings were not retained: %#v", wall)
 	}
 	allowed := map[string]bool{}

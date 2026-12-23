@@ -19,7 +19,7 @@
 
 ### 事实归属与质量规则
 
-Standard 定义 Domain、Glossary、Element、MetricDefinition、CodeSet、Unit 和标准来源文档等可复用业务语义，但不拥有这些语义与具体 DataItem、CatalogEntry 或 CatalogComponent 的应用关系。具体字段/组件到标准修订的映射只由 Catalog 保存；检查方案、规则来源快照、执行结果和问题只由 Quality 保存。Standard 不依赖 Meta 或 Catalog，不保存 `catalog_entry_id`、反向资源列表或质量执行事实。安全分类、安全等级、敏感类型和保护基线统一属于 Security，Standard 不保存第二份安全事实。
+Standard 只定义域、术语、数据元、指标、码集、单位及标准文档。字段／组件到修订的[应用映射](../docs/spec/Catalog业务语义与责任.md#standardmapping-展示与精确读取)归 Catalog，方案、规则快照、结果和问题归 Quality，分类、等级、敏感类型及保护基线归 Security。Standard 不依赖 Meta 或 Catalog，不存 `catalog_entry_id`、反向资源列表或上述事实副本。
 
 安全定义的现行对象与版本约束见[Security 业务对象](../docs/spec/addp数据安全与隐私保护实现规范.md#四security-业务对象)，变更及引用删除限制见[保护定义变化的影响传播](../docs/spec/addp数据安全与隐私保护实现规范.md#73-保护定义变化的影响传播)；旧 Standard 结构与 ID 的处理统一见[迁移与旧路径删除](../docs/spec/addp数据安全与隐私保护实现规范.md#十五迁移与旧路径删除)。
 
@@ -145,7 +145,7 @@ Schema 和文档文件逻辑区均为 `standard`。开发首选后端 `8110`（`
 
 ### `standard.glossary_element_mappings` — 术语与数据元映射
 
-关联绑定稳定身份，不绑定展示修订。`GET /glossaries/:id/elements` 返回完整关联列表 `GlossaryElementReference[]`，不分页、不按发布状态、生效区间或身份生命周期隐藏既有关系；同租户隔离仍在查询中校验。名称、版次和修订状态取当前生效修订，无当前生效修订时取最高版次；无修订时名称为稳定编码、修订字段为空。`is_effective` 独立表达所展示修订是否当前生效，不与 `status=published` 混同，也不代表身份生命周期。PUT 继续只接受同租户 active 身份，使用术语聚合版本整体替换；失效身份必须显式解除，不能靠 GET 隐藏。删除旧 `PublishedElementReference` 消费路径，但跨模块已发布标准解析仍使用原有发布投影，不放宽其规则。
+`GET /glossaries/:id/elements` 在同租户全量返回 `GlossaryElementReference[]`，关联稳定身份，不分页或按状态、区间、生命周期隐藏。显示当前生效修订，否则最高版次，无修订则显示稳定编码、修订字段为空。`is_effective` 与发布状态、身份生命周期分开。PUT 按术语聚合版本整体替换，只收同租户 active 身份，失效项须显式解除。禁回退 `PublishedElementReference`，跨模块发布投影的限制不变。
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
@@ -292,10 +292,10 @@ Schema 和文档文件逻辑区均为 `standard`。开发首选后端 `8110`（`
 
 #### 候选编码与输入契约
 
-- `domain` 范围文档提炼时，Standard 必须按 `owner_domain_id` 读取当前租户权威业务域编码并作为 `code_namespace` 传给 Copilot；业务域编码必须符合小写 `snake_case`，新候选的 `code` 以及枚举引用的 `code_set_code` 必须属于 `<code_namespace>_` 前缀。`tenant_common` 与 `platform` 文档不附加领域前缀。这是候选生成约束，不是正式标准稳定编码的业务域前缀约束。Standard 不自动转换不合规业务域编码，也不从文档名称猜测命名空间。
-- Standard 同时从该文档稳定身份的全部历史提炼中构造最多 200 条 `known_candidates`，每条只包含 `candidate_type + code + name + definition`。仅编码符合当前命名空间的历史候选可以进入提示，按类型与编码去重，并依次优先选择已正式化、已保留、待裁决、已驳回候选中的最近出现内容；该读取使用轻量身份投影，不加载证据原文或完整候选载荷。Copilot 对同一概念必须优先复用已知编码。该列表只是生成约束上下文，不是新的持久化事实，也不得用于模型相似度合并。Copilot 在返回前校验命名空间，Standard 在持久化边界再次校验；任一候选越界时整批拒绝，禁止静默丢弃越界项。
-- Copilot 与 Standard 共用唯一候选数据类型词汇。数据元候选的 `data_type` 只允许 `string|int|bigint|float|decimal|date|datetime|bool|json`，码值集候选只允许 `string|int|bigint`，术语和指标候选必须为 `null`；`identifier` 属于业务语义，`numeric`、`date_or_datetime` 等模糊上位提示不是合法标准数据类型。
-- 数据元候选的 `value_domain_kind` 只允许 `unrestricted|range|enumeration`，其他候选必须为 `null`。
+- **命名空间**　`domain` 文档按当前租户 `owner_domain_id` 取小写 snake_case 域编码传 `code_namespace`。候选 `code` 和枚举 `code_set_code` 必须以 `<code_namespace>_` 开头，禁猜测或自动转换。`tenant_common`、`platform` 无前缀，正式标准稳定编码不受该生成规则约束。Copilot 返回前和 Standard 落库前各验一次，越界整批拒绝。
+- **复用编码**　同一文档稳定身份的历史提炼取同命名空间最多 200 个 `known_candidates`。按类型和编码去重，优先正式化、保留、待裁决、驳回，同级取最近。只取 `candidate_type + code + name + definition`，不载证据和完整载荷。同概念优先复用编码，不另存或按相似度合并。
+- **统一类型**　数据元 `data_type` 限 `string|int|bigint|float|decimal|date|datetime|bool|json`，码集限 `string|int|bigint`，术语和指标为 null。`identifier` 属业务语义，拒绝 `numeric`、`date_or_datetime`。仅数据元 `value_domain_kind` 取 `unrestricted|range|enumeration`，其余为 null。
+
 - 枚举数据元候选必须通过 `code_set_code` 引用同一提炼批次中唯一的码值集候选；非枚举数据元以及其他候选不得携带该字段。
 - 候选引用只使用稳定编码，正式数据元修订仍由 Standard 按生效时点选择并冻结具体 `code_set_revision_id`。
 - Copilot 输出 Schema 先约束，Standard 在持久化前再次校验字段适用性和批次内引用闭包；历史提炼批次保持不可变，契约修正后通过新提炼批次表达新结果。
@@ -586,14 +586,7 @@ Measurement Category 是 Unit 聚合内子资源。DimensionHierarchy 与层级�
 
 ### 文档关联的多维设计
 
-文档关联与术语的数据元映射指向同租户、`lifecycle_state=active` 的数据元稳定身份，允许尚未发布的草稿；不得把身份存在性误用为“当前已发布修订存在性”。下游运行时解析和正式修订引用仍必须按各自发布契约校验。
-
-同一篇文档可同时关联：
-- 多个数据元（`document_element_mappings`）
-- 多个术语（`document_glossary_mappings`）
-- 多个指标（`document_metric_mappings`）
-
-每条关联记录 `reference_location`（在文档中的引用位置），便于溯源。读取权限、空态与加载失败统一见[关联文档读取](#关联文档读取)。
+文档与术语引用同租户 active 数据元稳定身份，可含未发布草稿，运行解析及正式引用另核发布条件。文档可多选数据元、术语及指标（`document_element_mappings`、`document_glossary_mappings`、`document_metric_mappings`），各记 `reference_location`。权限、空态与失败见[关联文档读取](#关联文档读取)。
 
 ### 无跨 Schema 外键
 
@@ -642,14 +635,16 @@ OceanBase 的 Standard 结构版本 4 使用模块内的 `catalog_revision_index
 
 ### 路由与修订定位
 
-- 模块内 Router 使用 `/domains`、`/glossaries`、`/elements`、`/code-sets`、`/metrics` 等无模块前缀路径；Console 公开 URL 统一加 `/standard` 前缀。
-- 术语、数据元、码集、指标和标准文档详情使用 `/:id` 表达对象身份；详情返回使用明确列表路由，不依赖 `router.back()`。
-- 列表进入详情和跨标准对象导航使用共享模块导航的默认 `push`；筛选同步、新建草稿定位等需要替换当前历史的操作显式指定 `replace`。
-- 业务导航统一调用 `frontend/src/utils/moduleNavigation.js`。
-- 数据元详情以 `revision_id` 唯一 query 定位确定修订；省略时选择草稿、当前生效修订、最新历史修订中的首个。修订内容、精确读取权限与失败边界沿[数据元修订与机器读取](#数据元修订与机器读取)。历史选择以 replace 同步 URL，刷新与同组件 query 切换恢复同一修订。跨模块入口共用 `common-frontend` 的 `buildStandardElementRevisionRoute`，owner 内导航共用其 location builder。
-- 术语详情同样以 `revision_id` 定位确定修订；省略时依次选择草稿、当前生效、最新历史修订。历史选择通过模块导航 replace，同一修订重复点击不替换本地输入；切换前使用共享未保存确认，取消时 URL 与表单均不变。精确读取失败显示错误，不回退其他修订；加载成功才建立新保存基线，过期响应不得覆盖新选择。详情保留术语列表筛选，返回列表移除 `revision_id`。新建草稿成功后进入该草稿 URL。
-- 码值集与指标详情也使用 `revision_id` 和共享 `getStandardRouteRevision` 读取确定修订，并监听同组件 query 切换；省略时沿[标准修订展示](#标准修订展示)选择默认内容。非法、缺失、不匹配或无权读取的修订报错，不替换为默认修订；页面清空当前修订并返回对应列表。
-- 标准文档详情目前只按对象 `id` 加载，进入或刷新时沿[标准修订展示](#标准修订展示)选择默认修订；历史行选择仅更新页内修订，不写入或消费 `revision_id` query，刷新后重新选择默认修订。列表进入详情及返回保留现有列表 query；文档文件仍按选中修订调用[文件 API](#标准文档)，页面可进入不等于文件读写、提炼或正式化已获授权或验收通过。
+模块 Router 省略 Console 公开前缀 `/standard`。业务导航用 `frontend/src/utils/moduleNavigation.js`，按[历史栈规则](../docs/spec/addp前端路由与可恢复状态规范.md#六浏览器历史语义)从列表进详情或跨对象用 push，筛选同步、历史修订和新草稿定位用 replace。详情 `/:id` 返回明确列表，不用 `router.back()`。
+
+前四类确定修订均用 `revision_id`，省略按[标准修订展示](#标准修订展示)选择。刷新和同组件参数切换恢复选择，读取失败不回退默认。
+
+| 对象 | 定位与失败处理 |
+|---|---|
+| 数据元 | 按[数据元修订与机器读取](#数据元修订与机器读取)核精确权限。跨模块用共享 `buildStandardElementRevisionRoute`，模块内用对应 location builder |
+| 术语 | 重选不覆写输入，切换须确认未保存变更，取消保留 URL 与表单。成功才设保存基线，迟到响应无效。新草稿成功定位该版，返回列表保留筛选、移除修订键 |
+| 码集、指标 | 共用 `getStandardRouteRevision`。指定版非法、不存在、不匹配或失权时提示、清空修订并返回对应列表 |
+| 文档 | 只按对象 ID。历史选择仅在页内，不读写修订 query，刷新按[标准修订展示](#标准修订展示)重选，进出保留列表 query。[文件 API](#标准文档)按选中修订核权，页面可达不证明读写、提炼或正式化 |
 
 ### 未保存保护与分区保存
 
@@ -663,8 +658,8 @@ OceanBase 的 Standard 结构版本 4 使用模块内的 `catalog_revision_index
 
 ### 术语关联保存与候选
 
-- 术语关联数据元保存仅提交关联身份集合；成功更新聚合版本并只重读关联列表，不调用整页加载、不覆盖治理或修订输入，也不重置其保存基线。关联写入与两种表单保存互斥；写入失败保留弹窗选择，写入成功但列表读取失败时明确提示已保存并提供只读刷新，不重发 PUT。切换详情关闭关联弹窗，过期保存、列表或候选搜索响应不得覆盖新页面。
-- 术语关联选择器以已有映射初始化已选项名称与编码，不依赖其出现在当前 50 条候选中；搜索替换结果或失败时保留已选项的展示信息。候选仅合并当前已选项与最新搜索结果，按数据元身份去重，不累计未选中的历史结果；取消后重新打开从已保存映射恢复，不保留取消的选择。名称仅用于显示，保存仍只提交身份集合，不增加逐项读取或新接口。
+- 关联与治理、修订保存互斥。只交身份集合，失败留选择。成功更新聚合版本，只重读关联，不动其他输入或基线。回读失败提示已保存，只读刷新，不重发 PUT。切换详情关闭弹窗，隔离迟到的提交、列表和候选响应。
+- 已选名称和编码取已存映射，无须进入当前 50 条。只合并已选与最新搜索，按身份去重。换结果或搜索失败保留已选展示，取消重开回到已存映射，不增逐项读取或接口。
 
 ## 开发迁移与验证
 
@@ -698,9 +693,9 @@ OceanBase 的 Standard 结构版本 4 使用模块内的 `catalog_revision_index
 
 ### 文本类型与责任字段迁移
 
-文本类型统一使用 `string`，界面显示“文本”，可选最大长度与格式约束；数据元类型选择统一采用“类型名称＋例如”两行选项，选中后显示取值范围或精度说明，使用同一个 `ElementDataTypeSelect` 组件覆盖新建和详情；不要求用户选择数据库存储类型。迁移将已有数据元修订的 `text` 类型编码原位规范化为 `string`，保留修订身份、状态和业务约束；这是类型词汇调整，不创建业务修订，受影响数据元的聚合版本推进一次。历史文档提炼批次保持不可变，旧类型候选须重新提炼后正式化。Standard 的五类标准稳定身份整体移除 `steward_id`，保留归属域、标签及审计操作人。
+`ElementDataTypeSelect` 在新建和详情统一展示类型、例子及选中后的范围或精度，不让用户选存储类型。“文本”用 `string`，长度和格式可选。已有修订原位规范化 `text`，保留身份、状态、约束，不新建修订，聚合版本推进一次。历史提炼批次不变，旧候选须重提炼。五类身份移除 `steward_id`，保留归属域、标签与审计人。
 
-文本类型与责任人收敛沿[Standard 标准测试入口](#标准测试入口与范围)选择相应层级；PostgreSQL 门禁覆盖字段删除、类型规范化、约束与历史快照保持及迁移幂等性。Model 对应使用 `make test-model-frontend`、Model Go 测试和 `make test-model-postgres`，Copilot 使用 `make test-copilot`。上述入口已登记到现有 CI 模块门禁。
+按[Standard 标准测试入口](#标准测试入口与范围)分层。PG 核删除、类型、约束、历史及幂等。Model 用 `make test-model-frontend`、Go 和 `make test-model-postgres`，Copilot 用 `make test-copilot`，均沿现有 CI。
 
 ### 浏览器与文档测试隔离
 
@@ -708,13 +703,10 @@ Standard 浏览器门禁使用独立的 Vite 依赖缓存，测试模式关闭 H
 
 #### 文档文件验证范围
 
-[存储服务单测](backend/internal/service/document_service_test.go)使用 SQLite 与受控对象存储验证草稿替换、文件大小拒绝及清理失败保留重试；不计为真实 MinIO 验收。
-
-文档文件 T2 沿[PostgreSQL／MinIO 标准入口](#标准测试入口与范围)执行，由[现有生命周期用例](backend/internal/service/document_service_integration_test.go)直接调用服务层：复用 Infra 的 MinIO Dockerfile 构建独立临时实例，验证真实上传、替换、下载、草稿删除，以及发布后撤回仍可按历史修订下载。测试对自身对象执行清理并验证空前缀，历史修订夹具随事务回滚；已提交草稿夹具使用独立数据库查询核对版本冲突后的原键、原字节和新对象补偿，并通过租户物理清理验证改绑后的删除；门禁在正常、失败及中断退出时仅销毁自己的 Compose 项目、临时卷与构建镜像，不操作现有 Infra / Business MinIO。
-
-该 T2 核对服务层下载字节，不证明真实 HTTP 身份与 Permission、资源票据、multipart 请求、响应头、代理传输或浏览器下载。真实入口验收还须核对认证、当前权限、客户端响应完整性和中断结果；HTTP 成功状态不能代替这些断言。
-
-`make test-standard-postgres STANDARD_POSTGRES_TEST_ARGS=--objectstore-cutover` 可用独占 PostgreSQL、MinIO 与 RustFS 仅验跨实现的原引用。Standard 向 MinIO 上传一次，验收客户端将物理对象按原键复制到 RustFS。重新装配的 Standard 从同库读取同一租户、文档及修订，核对字节、跨租户拒绝与旧源读回，再精确清理。常规 Standard PostgreSQL 门禁也执行这一用例。
+- [存储服务单测](backend/internal/service/document_service_test.go)用 SQLite 和受控存储验草稿替换、超限拒绝和清理失败重试，不证明真实 MinIO。
+- [PostgreSQL／MinIO 标准入口](#标准测试入口与范围)的[现有生命周期用例](backend/internal/service/document_service_integration_test.go)用 Infra Dockerfile 独立建 MinIO。服务层验上传、替换、下载、草稿删除和撤回后历史下载。历史夹具事务回滚，已提交草稿另查版本冲突后原键、原字节及新对象补偿，租户物理清理验改绑后删除。核空前缀，正常、失败和中断只销毁当次 Compose 项目、临时卷及镜像。
+- `make test-standard-postgres STANDARD_POSTGRES_TEST_ARGS=--objectstore-cutover` 也纳入常规门禁。独占 PG、MinIO、RustFS，只上传一次，由验收客户端同键复制。重装配后同库核原租户、文档、修订字节、跨租户拒绝和旧源回读，精确清理。
+- 真实 HTTP 另验身份、Permission、资源票据、multipart、响应头、代理、浏览器完整接收和中断。服务层字节或成功状态不能替代。
 
 ## 业务域总览与五类标准接入
 

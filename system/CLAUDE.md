@@ -33,7 +33,7 @@ System 负责以下平台能力。
 
 Graph 保护投影 Runtime（000218）：只向既有 `tenant.graph_runtime` 发布 `security.protection_projection.read/update`，向 `platform.graph_runtime` 发布 `platform.tenant.read` 以发现待同步租户；不新增用户授权或 Role Assignment，不调整源数据访问授权。绑定变更沿现有 IAM 触发器推进服务主体授权版本。验证使用 `make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package migration --test graph-protection-runtime"`，完整迁移门禁与既有 System CI 自动发现。
 
-PG basic 按[集中采集规范](../docs/spec/addp授权上下文规范.md#meta-集中采集权限与范围已确认)同时核当前 User 的采集权限与引擎管理范围。人员入口 `scan_create_scope / scan_update_scope / scan_delete_scope / scan_execute_scope / scan_cancel_scope` 分权，取消不自动赋权。Runtime 的 `system.meta_collection.execute` 仅核真实冻结计划、当前引擎与租约，不签 Grant。259 移除逐任务资格与角色绑定，保留通用审计及数据授权。`make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package engineaccess --test meta-collection"` 另选 `--package migration --test meta-collection` 验迁移。新规则 Hosted T4 未验，旧审批仅作[历史证据](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#meta-采集资格验收导读)。
+PG basic 按[集中采集规范](../docs/spec/addp授权上下文规范.md#meta-集中采集权限与范围已确认)分开核人员五项操作和 Runtime `system.meta_collection.execute` 的冻结计划，不签 Grant。259 退役逐任务资格与角色绑定，保留通用审计与数据授权。[人员／机器入口、专项与固定版本](docs/IAM数据模型与迁移规范.md#meta-pg-basic-集中扫描)区分功能验证和负载。旧审批仅作[历史证据](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#meta-采集资格验收导读)。
 
 注册人管理范围、元数据可见性与内容读取独立。PG basic 的证据不覆盖 deep、注册人初始范围和跨服务 T4。现行准入与撤销见[接入阶段与 Catalog 独立性](../docs/spec/addp授权上下文规范.md#552-接入阶段与-catalog-独立性)。
 
@@ -122,9 +122,9 @@ Develop 精确 GeoPackage 保存用途同时核发起人的既有 `develop.data_
 
 000288 的 Develop 最小回执读取权只授予 System／Meta Runtime；000289 让 Develop Runtime 进入唯一初始签发入口，NFS 文件完整组成沿同一 `task_production` Grant、读取和撤销链。实际来源版本与 ReadSet 同次冻结，签发逐项比对；后台核清历史不依赖 Meta 在线，不重算、重发发布或换号。规范与真实验收边界见[统一授权规范](../docs/spec/addp授权上下文规范.md#558-任务产出数据与初始使用权)。
 
-任务授权主体沿用唯一 `POST /auth/task-authorization-subjects` 和 Runtime resolve 入口，支持严格的 `orchestrator/orchestration → addp-orchestrator`、`transfer/sync → addp-transfer` 绑定。User 入口要求 `system.execution_authorization.create`，再按 owner/type 检查对应模块执行 Permission；System 在事务内重核当前 User、Membership、Tenant、授权版本与两项 Permission。000216 只放开上述二元组约束并向 `tenant.transfer_runtime` 增授不可委派的 `system.task_authorization.execute`，不授予普通 User，不创建 Assignment。resolve 拒绝记录安全审计；主体不包含 Token，也不授予引擎数据访问。Transfer 定义摘要和领取事务由 Transfer 拥有，System 不跨读其私表。确定性与 PostgreSQL 测试沿现有模块门禁及 `AgainstPostgres` 自动发现。
+[任务授权主体](../docs/spec/tasks/任务定义与授权.md#transfer-定时任务授权)只经 `POST /auth/task-authorization-subjects` 签发。事务重核 User、Membership、Tenant、授权版本、`system.execution_authorization.create` 和对应执行权。000216 仅放开`orchestrator/orchestration → addp-orchestrator` 和 `transfer/sync → addp-transfer`，向 `tenant.transfer_runtime` 增授不可委派的 `system.task_authorization.execute`，不授普通用户或建 Assignment。resolve 拒绝记安全审计。主体无 Token 和数据读权，Transfer 自管摘要及领取，不跨读私表。回归沿模块门禁与 `AgainstPostgres`。
 
-本人角色自查：`GET /api/v1/system/auth/subject-roles` 仅消费当前第一方 Tenant User Bearer，不接收主体、租户、角色筛选或正文，不增加功能权限或读取其他人角色的能力。复用执行角色核验的同一有效 Assignment 查询，包含没有功能权限的业务角色；AuthContext v1 仍只投影功能权限角色，不扩张认证协议。身份锁后与角色读取后复核当前 Token Family、Principal、Membership、授权版本及数据库墙钟，期限取令牌、Family、Membership 和返回角色的最早期限。响应 `no-store`；Common 客户端不缓存、不跟随重定向、不隐藏重试、不回退 Service 凭据，并与当前 AuthContext 精确比对主体、租户、成员和版本。异步执行仍必须走已有 execution/attempt/lease 绑定接口。真实 PostgreSQL 用例与 `execution-subject-roles` 标准 IAM 子组共入口执行，覆盖纯业务角色、授权版本、自然到期、登出与非本人凭据拒绝。
+[本人角色自查](../docs/spec/addp授权上下文规范.md#本人当前角色自查)与[异步执行核验](../docs/spec/addp授权上下文规范.md#执行发起人的当前角色核验)共用有效 Assignment 查询，含纯业务角色，不扩 AuthContext。`GET /api/v1/system/auth/subject-roles` 只接当前第一方 Tenant User Bearer，身份锁后与读后复核身份、版本及数据库时间。Common 核对主体、租户、成员与版本，禁缓存、重定向、隐藏重试或退回 Service。后者仍绑 execution／attempt／lease。IAM PostgreSQL `execution-subject-roles` 另验到期、登出和非本人拒绝。
 
 ### 安装与隔离验收夹具
 
@@ -169,25 +169,28 @@ ES Hosted T4 的 System-owned `cmd/online-test-fixture --suite elasticsearch-con
 
 ## 平台模块运行日志
 
-- 模块管理的服务实例页提供正文查询，日志链路页只提供来源健康、策略和活动事件数，通过带来源上下文的链接进入 Monitor `/platform-alerts`。确认、抑制、通知及失败重投仅由该 Monitor 页面提供。正文读取与来源诊断、告警管理权限独立，不由页面推断租户执行事实。
-- 服务实例资源观测使用既有实例身份和租约：迁移 000204 保存不可变私有 `process_metrics` 声明，只有 Common SDK 实际启动的来源随正式注册发布；普通 DTO 仅公开 `process_metrics_declared`。平台实例列表支持最多 100 个 `ids` 精确过滤，仍按当前 User 的 `platform.module.read` 裁决。专用后台投影可发送有效未绑定主机的进程来源，主机关系失效只移除关系，不伪造承载事实；Monitor 查询仍先执行用户实例授权读取。设计及分层验收见平台运行监控设计第 6 节。
-- Monitor 通知投递列表显示当前目标名称/版本、原事件类别/主体/类型/发生时间和告警当前状态。最终失败重投同时需要 `monitor.platform_alert_notification.read/update`；事件查看与处理使用 `monitor.platform_alert.read/update`，均限定非委托 Platform User。迁移 000209 只向既有平台系统管理员发布四项权限并停用旧日志通知键，不改变租户授权。
-- Monitor 主机资源规则的四项平台权限 `monitor.platform_resource_rule.read/create/update/delete` 由正式迁移 000211 发布，仅授予既有平台系统管理员；角色变更推进授权版本并撤销旧刷新族。创建/修改规则仍通过当前用户核验 System 主机，不把后台最小身份投影用于用户授权。
-- Monitor 重投确认包含历史恢复提示，提交仅带预期人工重投次数与目标版本，保持原投递身份；当前目标仍须订阅原事件类别。成功表示已重新入队，刷新当前页；冲突保留失败信息并要求刷新。累计、本轮和人工次数分别展示，不把累计领取次数解释为实际网络请求次数。
+System 管[单实例正文](#模块实例运行日志)与来源诊断，权限独立。日志链路页只看健康、策略与活动事件数，带来源跳到 Monitor `/platform-alerts` 处理告警、确认、抑制和通知，不推断租户执行。
+
+| 迁移 | System 负责的边界 |
+|---|---|
+| 000204 | Common SDK 实际启动后才随注册发布不可变私有 `process_metrics`。普通 DTO 仅 `process_metrics_declared`。`platform.module.read` 下列表最多精确筛 100 个 `ids`。后台可投影有效未绑进程，主机失效只移除关系。Monitor 另核用户实例读取权 |
+| 000209 | 仅向已有平台系统管理员发布 `monitor.platform_alert.read/update` 和 `monitor.platform_alert_notification.read/update`，限非委托 Platform User，停用旧日志通知键，不改租户授权 |
+| 000211 | 同一管理员范围发布 `monitor.platform_resource_rule.read/create/update/delete`。变更角色推进授权版本并撤销旧刷新族。创建／修改仍由当前用户核主机 |
+
+投递列表对照当前目标名称、版本与告警状态，保留原事件类别、主体、类型、时间。最终失败须兼有通知读写权，按[手动重投](../docs/spec/addp模块服务运行日志规范.md#74-手动重投)核原订阅和版本。成功仅代表重新入队，冲突保留错误并提示刷新。累计、本轮与人工重投分列，领取次数不代表实发次数。
 
 ## 模块实例运行日志
 
-System 平台的“模块管理 → 服务实例”提供已登记 UP/DOWN 实例的日志抽屉。独立 Permission `platform.module_log.read` 默认只授予平台系统管理员；租户、Runtime Service Principal 和仅有模块读取权限的用户不能读取正文。
+“模块管理 → 服务实例”对已登记 UP／DOWN 实例开放日志抽屉。`platform.module_log.read` 默认只给平台系统管理员，租户、Runtime、仅有模块读取权者均不可读。
 
-API 为 `GET /api/v1/system/platform/modules/{module_name}/instances/{instance_id}/logs`，参数 `from/to/level/keyword/limit/cursor`。固定实例、字面量关键字、有界时间窗口；每批默认 200 条，最多 1000 条且响应不超过 2 MiB。历史分页固定首批窗口，不提供虚构总数；游标绑定当前 Platform User 与筛选，30 分钟有效。正文按接收时间和精确 uint64 序号排序。同时间戳候选达到 Loki 1001 条单次安全限额时返回 422，不能悄悄跳过。抽屉提供更早、返回和回到最新，历史浏览暂停跟随，翻页失败保留当前批；筛选变化清除旧结果，迟到记录刷新补查。本次查询不是存储快照，末页不表示采集完整。System 只访问受控 Loki 查询代理，不接收客户端文件路径、LogQL 或远端地址。失败返回明确错误，采集完整性始终标为未知。
+- `GET /api/v1/system/platform/modules/{module_name}/instances/{instance_id}/logs` 按[授权与筛选](../docs/spec/addp模块服务运行日志规范.md#51-api-与授权)校验 `from/to/level/keyword/limit/cursor`，走受控 Loki 代理，拒收文件路径、LogQL 和远端地址。遵守[批量限额](../docs/spec/addp模块服务运行日志规范.md#32-默认限额)与[游标完整性](../docs/spec/addp模块服务运行日志规范.md#52-游标与边界完整性)，同时间戳饱和返回 422。末页不证明完整，迟到日志刷新补查。
+- [历史浏览](../docs/spec/addp模块服务运行日志规范.md#53-页面状态与交互)暂停跟随，翻页失败保留当前批，改筛选清旧值。`common/cmd/runtime-log` 在开发和容器启动时生成进程身份，重启换新身份，旧 DOWN 在集中保留期内仍可查。Alloy／Loki／MinIO 负责正文，不写 IAM 审计。
 
-正文由 Alloy/Loki/MinIO 保存，不写入 IAM 审计表。标准开发和容器启动通过 `common/cmd/runtime-log` 生成并传递进程身份。重启产生新身份，原有 DOWN 登记事实保留，便于查询集中保留期内的旧日志。尚未登记的进程使用可信来源目录提供日志入口，不虚构登记实例或启动失败状态。
-
-标准验证：`make test-module MODULE=system`（显式注入允许的 IAM 测试 DSN），`make test-system-runtime-log`。正文、来源及查询限制见 [模块服务运行日志规范](../docs/spec/addp模块服务运行日志规范.md)，设施运维见 [Infra 指南](../scripts/infra/README.md)。
+验证 `make test-module MODULE=system`（显式注入允许的 IAM 测试 DSN）、`make test-system-runtime-log`。见[模块服务运行日志规范](../docs/spec/addp模块服务运行日志规范.md)和[Infra 指南](../scripts/infra/README.md)。
 
 ### 未登记实例的运行日志
 
-System 唯一拥有 `module_log_sources` 保留目录。Infra `addp-log-observer` 使用独立 `system.module_log_source.create` Permission 与绑定节点上报有界元数据；Monitor 健康接收器列表不承载历史目录。Platform User 的 `platform.module_log.read` 同时用于目录和单实例正文。GET `/platform/module-log-sources` 排除当前登记关联；既有正文路由同时验证登记身份或保留来源，按可信节点筛选、绑定分页游标。未登记不是 DOWN 或启动失败，采集时间不代表业务启动时间。目录按最后来源观测加实际集中保留时长过期，不因重复扫描延长。数据库门禁新增 repository 分组，由 `scripts/test/system-iam-postgres-gate.sh --package repository` 运行，纳入既有 System IAM CI。
+System 独占 `module_log_sources`，按[可信来源目录](../docs/spec/addp模块服务运行日志规范.md#四可信来源目录)接收绑定节点 `addp-log-observer` 的有界上报（`system.module_log_source.create`）。Monitor 健康列表不代存。`GET /platform/module-log-sources` 排除已关联登记，目录与正文均核 `platform.module_log.read`。按登记或保留来源核可信节点并绑定游标。未登记不判 DOWN 或启动失败，采集时间不作业务启动时间。重复扫描不续期。IAM CI 沿 `scripts/test/system-iam-postgres-gate.sh --package repository` 验证。
 
 ## 资源观测的身份投影
 
@@ -202,7 +205,9 @@ System 唯一拥有 `module_log_sources` 保留目录。Infra `addp-log-observer
 
 平台指标发现身份（2026-10-05）：迁移 000191 发布独立 `addp-prometheus` Platform Service Principal，唯一权限 `monitor.metrics_discovery.read`，没有 Tenant Runtime 绑定。`PROMETHEUS_SERVICE_CLIENT_SECRET` 可选且不可与业务/日志观测凭据复用；指标选择关闭或凭据非法时只禁用该 Client，授权版本和旧 Token Family 随凭据关闭撤销，不阻断业务必需客户端。节点监测目标 CRUD 权限仅默认授予平台系统管理员，身份事实仍由 System 当前节点接口与观测投影各自裁决。精确 IAM/OAuth 回归通过既有 `test-system-iam-postgres` 选择，完整 CI 自动发现新增测试，设计见平台运行监控文档第 3.3、4.3 节；生产采集与 Prometheus 接线另行验收。
 
-平台引擎部署的标准单容器目录包含PostgreSQL／Redis／MinIO；复用原管理员确认、来源唯一性、CAS、审计和有效主机关联。迁移000261／000262只扩展类型／清单约束，不变更权限、角色或声明历史。唯一受管发现v2文件分别提供postgresql_metrics／redis_metrics／minio_metrics私有来源；同一解析内核核对当前数据库容器ID、启动时刻和来源键，只向既有Monitor身份投影，浏览器排除专业端点。来源缺失／过期／错配不改变已确认部署。列表可按engine_type=postgresql|redis|minio在计数和分页前精确筛选；Monitor专业查询按System当前User裁决的真实类型选择PG／Redis／MinIO固定目录，不能跨类型代用；本地专项与正式身份全链路验收分别记录。MinIO已接同一发现、确认、绑定及HTTP SD，17项专业查询及分组指标页已由Monitor实现，管理列表复用现有监控跳转；真实来源页面及正式身份全链路独立验收。正式约束见平台运行观测规范4.4—4.5及各引擎节。
+按[登记](../docs/spec/observability/主机与采集发现.md#44-平台引擎部署登记)及[发现](../docs/spec/observability/主机与采集发现.md#45-部署侧自动发现来源)核单容器。000261／000262 仅扩类型及清单约束，保留权限、角色与声明历史。v2 私有 `postgresql_metrics`、`redis_metrics`、`minio_metrics` 统一核当前容器 ID、启动时刻及来源键，仅投影给原 Monitor 身份。浏览器不见端点，来源失效不改已确认部署。
+
+`engine_type=postgresql|redis|minio` 在计数分页前精确过滤。Monitor 依 System 当前用户裁决类型选固定目录，不跨类型。MinIO 已接 HTTP SD、17 项专业查询与分组页，沿用管理列表跳转。本地专项、真实来源页面和正式身份全链路分别验收。
 
 ## 平台本体机器发布核验
 
@@ -288,13 +293,7 @@ System 前端 HMR 复用实际 HTTP 监听端口。浏览器测试经共享启�
 
 ### 认证流程
 
-1. 用户通过 `POST /api/v1/system/login` 登录，提交用户名和密码
-2. 后端验证凭证，创建 Refresh Token Family、opaque Access Token、Refresh Token 和 Owner Resource Access Ticket
-3. Access Token 只返回给 Browser AuthSession 内存；Refresh Token 和 Resource Ticket 只通过 HttpOnly Cookie 下发
-4. 普通 API 通过 `Authorization: Bearer <token>` 携带 Access Token
-5. 原生图片、媒体、下载和三维资源使用干净 URL，由浏览器携带 Owner Path Resource Ticket Cookie
-6. System `/auth/context` 解析 Token 并回查当前用户、租户状态，Owner 模块继续执行租户和资源权限校验
-7. Access Token 到期前通过 `POST /api/v1/system/refresh` 静默轮换；退出或 Refresh Token 重用时撤销整个 Family
+`POST /api/v1/system/login` 校验凭据后按[认证主路径](../docs/spec/addp登录认证的统一要求.md#一认证事实与唯一主路径)建立 Family。[浏览器凭据](../docs/spec/addp登录认证的统一要求.md#二浏览器令牌存储)分流，普通 API 用 AuthSession 内存中的 opaque Bearer，原生资源用 Owner Path Ticket Cookie，Refresh 和 Ticket 均为 HttpOnly。`/auth/context` 回查用户和租户，Owner 另核资源权限。`POST /api/v1/system/refresh` 轮换，退出或重用 Refresh Token 撤销整族。
 
 ### 数据库设计
 
@@ -380,19 +379,9 @@ System 前端 HMR 复用实际 HTTP 监听端口。浏览器测试经共享启�
 
 ### 密码安全
 
-1. **用户密码 Hash** (`system.local_accounts.password_hash`)
-   - 算法: **bcrypt** (cost factor 10)
-   - 不可逆哈希,自动加盐
-   - 验证: `CheckPassword(plaintext, hash)`
-
-2. **引擎连接敏感字段加密** (`system.engines.connection_info`)
-   - 字段由当前插件 `ConnectionSpec` 的 `sensitive=true` 唯一声明，`SensitiveFields()` 必须从中派生。
-   - AES-256-GCM 持久化处理、更新占位符、密钥加载与按调用路径返回的规则统一见[引擎连接安全](docs/tables/engines表.md#71-敏感字段加密)；声明与静态检查不替代持久化及接口验收。
-
-3. **API 消费凭据安全** (`system.api_consumer_credentials`)
-   - 存储：仅存 SHA256 hash，明文仅在创建时返回一次
-   - 验证：`GET /api/v1/system/runtime/api-consumer-credentials/validate` 只供持有 `iam.api_consumer_runtime.read` 的 Gateway 与 Service Platform Service Principal 调用
-   - 边界：凭据只用于发布的数据面 API，不能访问控制面 API
+- `system.local_accounts.password_hash` 用 bcrypt（自动盐，cost 10），`CheckPassword(plaintext, hash)` 比对。
+- `system.engines.connection_info` 按[引擎连接安全](docs/tables/engines表.md#71-敏感字段加密)处理 AES-256-GCM、占位符、加载密钥与分路径返回。`SensitiveFields()` 只从插件 `ConnectionSpec` 的 `sensitive=true` 派生，另验落库与接口。
+- `system.api_consumer_credentials` 仅存 SHA256，创建时一次返回明文。只用于已发布数据面。`GET /api/v1/system/runtime/api-consumer-credentials/validate` 限持 `iam.api_consumer_runtime.read` 的 Gateway／Service Platform Service Principal。
 
 ### 访问控制
 
@@ -456,31 +445,30 @@ System 前端 HMR 复用实际 HTTP 监听端口。浏览器测试经共享启�
 
 `GET /engines` 对 User 和 Service Principal 都返回脱敏列表。`GET /engines/:id` 对 User 返回脱敏连接信息；具有 `system.engine.read` 的 Tenant Service Principal 返回同 Tenant 的解密连接信息，跨 Tenant 返回 403。
 
-原生实例概况：详情按 `capabilities.instance_overview` 展示独立 Tab，打开或显式刷新时调用唯一 `GET /engines/:id/overview`。继承现有详情凭据、Tenant 与 `system.engine.read`，只使用已保存连接，不访问 Monitor、Meta/DataItem 内容或新账号；源端操作上限五秒，概况权限不足不改变连接在线状态。响应绑定 engine_id、配置 version 和查询完成时间，整数为精确字符串，逐项展示单位、范围、累计/当前/即时速率语义及权限不足/无统计；刷新失败清除旧值，身份、配置或组件离开后不接收旧响应，无轮询或自动重试。只读操作不持久化指标。范围、Provider 与 MinIO 容量准入边界以[能力声明规范](../docs/spec/addp引擎能力声明规范.md#原生实例概况)为准；连接检测与启动能力刷新沿既有主路径，不增加 INFO 或统计命令。初版 PG 当前数据库占用空间/连接/累计事务、Redis 逻辑 DB 键数及可选服务级 INFO、MinIO 账号桶数均不代表平台 DataItem 授权范围。
+**原生实例概况**　按[能力声明规范](../docs/spec/addp引擎能力声明规范.md#原生实例概况)的 `capabilities.instance_overview` 开 Tab。仅打开或主动刷新调用 `GET /engines/:id/overview`。当前租户凭据与 `system.engine.read`，只用已保存连接，源端限 5 秒。不查 Monitor 或内容，不存指标、不自动重试或轮询。失败清旧值，离页、身份或配置变化丢弃迟到响应。权限不足不改在线状态，连接检测与启动刷新不增加统计命令。
 
-实例概况验证沿现有标准入口：`make test-module MODULE=common GO_ONLY=1`、`make test-module MODULE=system GO_ONLY=1`、`make test-common-postgres COMMON_POSTGRES_TEST_ARGS='--test instance-overview'`、`make test-common-redis`、`make test-system-frontend SYSTEM_FRONTEND_BROWSER_ARGS='engine-instance-overview.e2e.js engine-configuration-note.e2e.js'` 和 System Swagger 生成/覆盖检查。PostgreSQL T2 使用已核实端口及允许的测试库；Redis 复用独占一次性服务和 ACL 身份，结束随标准入口清理；MinIO 使用真实 SDK 与带签名的 HTTP 协议夹具验证桶数，不把它称为真实 MinIO 服务 T2。既有模块、集成和前端 CI 自动发现本批测试，PG all 分组包含新增实库用例；以上不是个人账号或 Hosted T4 验收。Common 变更的本机运行验收仍须用户全量重启。
+响应绑定引擎、配置版本和完成时间。整数字符串精确显示，区分单位、范围、累计／当前／即时速率、缺统计与失权。PG 当前库空间、连接与累计事务，Redis 逻辑库键数和可选服务 INFO，MinIO 账号桶数均不表示 DataItem 授权范围。
 
-通用引擎详情提供“导出配置说明”，生成当前界面语言的 Markdown 文件。点击时沿既有详情接口重新读取已保存配置，继续由 `system.engine.read` 和当前 Tenant 边界裁决；不调用连接测试、源端目录或业务读取，不增加 API、权限、后台任务或持久化副本。连接字段严格依照同类型 `ConnectionSpec` 的声明顺序，只导出已保存的非敏感标量值；敏感字段、未声明字段、默认值推测及自由配置对象不进入文档。基本信息、配置版本、最近版本探测时刻与能力展示分别注明来源，能力声明不等于实际连通或产品认证；原始错误、扫描配置及授权记录不导出。未提供字段描述的类型不能导出，扩展 Runtime 不在首版入口范围。下载复用共享 `saveBlobDownload`。单元、真实浏览器文件保存及中英文回归由已有 `make test-system-frontend` 自动发现，CI 沿 System 前端 owner 路径运行；这些 T1/T3 证据不能替代真实后端或 Hosted T4 验收。
+**验证**　`make test-module MODULE=system GO_ONLY=1`、System Swagger 生成／覆盖、`make test-common-postgres COMMON_POSTGRES_TEST_ARGS='--test instance-overview'`（核端口与允许库）、`make test-common-redis`（独占临时服务和 ACL，随门禁清理）、`make test-system-frontend SYSTEM_FRONTEND_BROWSER_ARGS='engine-instance-overview.e2e.js engine-configuration-note.e2e.js'`。PG all 和对应 CI 自动发现。MinIO 仅 SDK 与签名 HTTP 夹具，未验真实服务 T2、个人账号或 Hosted T4。Common 本机换载另按全量重启授权执行。
 
-扩展引擎提供独立“停用”入口（含内置扩展引擎），只消费既有 `system.engine.update` 权限并提交观察到的 `version` 与 `lifecycle_state=disabled`；不开放名称、连接配置等登记字段编辑，不停止 Runtime 进程。版本冲突或请求结果不确定时保留确认框，禁止自动重试或补版本；操作者须显式重新读取并核对，再次确认。成功提示以列表及详情的只读读回均为停用为准，旧轮询先完成再读回，保留当前筛选。实际管理范围仍由后端校验。
+**配置说明**　通用引擎按当前语言重新读取同租户已保存详情（`system.engine.read`），用 `saveBlobDownload` 导出 Markdown。按同类 `ConnectionSpec` 顺序仅列已声明且非敏感的已存标量。注明基本信息、配置版本、版本探测时间和能力来源，声明不证明连通或认证。排除推测默认值、自由对象、原错、扫描配置及授权。无字段描述或扩展 Runtime 不开放。不探测、读业务、增接口、权限、任务或副本。`make test-system-frontend` 的单元、双语与浏览器保存限 T1／T3。
 
-引擎管理在完整可见清单上按名称、能力（存储／计算／服务发布）、来源（通用／扩展）、注册方式（全部／注册／内置）和生命周期（启用／停用／清理中／已删除）筛选。名称按包含匹配，忽略首尾空白和大小写。多选维度内取并集，维度间取交集，任一多选维度空选即无结果；能力以实例 `capabilities.storage/compute/serving` 声明是否存在为准，同一实例可同时匹配多类，不按引擎名称或注册分组猜测。默认选择全部能力、全部来源、全部注册方式及除已删除以外的生命周期。首次加载、手动刷新、既有状态轮询及操作成功后的刷新均读取完整清单，保留当前筛选；筛选变更回到第一页，刷新后按筛选结果收敛页码，总数取筛选结果长度。共享 API 的后台过滤能力继续服务其他消费者，本页只使用上述固定读取范围。
+**扩展停用**　含内置，仅用 `system.engine.update` 交观察到的 `version` 和 `lifecycle_state=disabled`。不改登记字段或停进程。冲突或结果不明保留确认框，禁自动重试或补版本，须重读再确认。等旧轮询结束，列表和详情均回读停用才提示成功，管理范围以后端为准。
+
+**列表**　完整可见清单本地筛选，名称去两端空白、忽略大小写作包含匹配。`capabilities.storage/compute/serving` 按存在性可多选，另选通用／扩展、注册／内置、启用／停用／清理中／已删除。维度内并、维度间交，空选无结果。默认仅排除已删除。首读、刷新、轮询与操作成功后均重读全表并保留条件。改筛选回首页，刷新按结果总数修正页码。后台过滤仍供其他调用者。
 
 ### Service Runtime（Service Access Token + 精确 Permission）
-- `POST /api/v1/system/runtime/modules` - Platform Service Principal 注册自身模块；
-- `POST /api/v1/system/runtime/modules/heartbeat` - Platform Service Principal 更新自身心跳；
-- `GET /api/v1/system/runtime/modules` - Gateway Platform Service Principal 查询模块注册表；
-- `GET /api/v1/system/runtime/modules/:module_name` - Gateway Platform Service Principal 查询模块详情；
-- `GET /api/v1/system/runtime/task-providers` - Platform Service Principal 读取模块定义中的 TaskProvider 声明及当前动态可用性；
-- `POST /api/v1/system/runtime/engines` - Workflow Runtime Platform Service Principal 注册自身内置 Runtime；
-- `GET /api/v1/system/runtime/api-consumer-credentials/validate` - Gateway 或 Service Platform Service Principal 验证 API Consumer Credential Hash；
-- `GET /api/v1/system/runtime/engine-descriptors` - Tenant Service Principal 列出当前 Tenant 可见的脱敏 Engine Runtime Descriptor；
-- `GET /api/v1/system/runtime/engine-descriptors/:id` - Tenant Service Principal 读取当前 Tenant 可见的单个脱敏 Engine Runtime Descriptor；
-- `POST /api/v1/system/tenant/audit/events` - Tenant Service Principal 追加当前 Tenant 审计事件。
+服务间统一 Bearer。模块名须匹配 `addp-<module>` OAuth Client，Principal、Context、Tenant 仅从 AuthContext 取。下表相对 `/api/v1/system`。
 
-Module Name 必须与 OAuth Client `addp-<module>` 一致；Principal、Context 和 Tenant 只从 AuthContext 获取。所有服务间调用统一使用上述 Bearer 路由。
+| 服务身份 | 路径与权限范围 |
+|---|---|
+| Platform | `POST /runtime/modules` 注册自身，`POST /runtime/modules/heartbeat` 更新自身心跳。`GET /runtime/task-providers` 查声明及动态可用性 |
+| Gateway Platform | `GET /runtime/modules` 查注册表，`GET /runtime/modules/:module_name` 查详情 |
+| Workflow Runtime Platform | `POST /runtime/engines` 注册自身内置 Runtime |
+| Gateway 或 Service 模块的 Platform 身份 | `GET /runtime/api-consumer-credentials/validate` 核消费方凭据 Hash |
+| Tenant | `GET /runtime/engine-descriptors`、`GET /runtime/engine-descriptors/:id` 只读本租户可见的脱敏描述。`POST /tenant/audit/events` 只追加本租户审计 |
 
-Engine Runtime Descriptor 不包含 `connection_info`。只有工作流或脚本 Runtime 可投影非密密的 `protocol/host/port`；数据引擎连接信息必须继续通过 Execution Authorization 或已明确授权的详情路由获取。
+描述不含 `connection_info`。仅工作流、脚本 Runtime 可投影非敏感 `protocol/host/port`。数据引擎连接须经执行授权或已授权详情。
 
 ### API 消费方（Tenant User + 精确 Permission）
 - `POST /api/v1/system/tenant/api-consumers` - 创建 API 消费方，应用调用权在对应服务详情管理
@@ -521,7 +509,7 @@ Cleanup“协调已关闭、模块未开始”的[安全展示细则](../docs/sp
 - 引擎对象唯一使用 `/engines/:id`；详情稳定子视图使用 `tab=connection|capabilities`，默认基础信息省略；独立授权窗口使用 `tab=data-authorization|delegations`，按对应权限显示数据授权或委托授权。通过同一对象路由的稳定子视图区分页面职责，不新增同一功能的双轨路由；刷新、关闭和无权限规范化继续使用共享导航桥。
 - 审计入口唯一使用 `/iam/security?tab=audit`，审计范围由当前 Platform 或 Tenant Context 决定，并支持 `module_name`、`principal_id`、`principal_type`、`entity_type`、`entity_id` 稳定筛选；资源回收不再跳转不存在的 `Logs` route。
 - 模块管理唯一使用 `/modules`；页面只对持有 `platform.module.read` 的 Platform User 显示，启停还要求 `platform.module.update`。
-- 服务实例使用 `tab=instances`，组合筛选、时间依据、时段及分页使用 `docs/spec/addp前端路由与可恢复状态规范.md` 中的唯一 query 契约；默认 UP 和登记时间依据省略，全部状态显式为 `status=all`。时间依据选择后立即查询，保留其余筛选和时段并回到第 1 页；重置恢复 UP、登记时间、全部时间和默认分页。筛选和分页由现有 System 导航桥 replace 到 Console 或 standalone URL，刷新、分享和历史导航从 URL 恢复；未应用输入不写入地址栏。时间控件、UTC 规范化、预设目录与每请求边界换算统一复用 Common Frontend 的 `RuntimeInstanceTimeFilter`／`runtimeInstanceTime`，不在 System 保留平行实现；日志页面继续复用同一预设目录。离线原因控件、枚举规范化及译名统一复用 Common Frontend 的 `RuntimeInstanceStopReasonSelect`／`runtimeInstanceStopReason`，概览、实例列表与日志诊断不保留旧词条或平行目录。System 前端门禁覆盖 standalone，Console 前端门禁加载真实 System 页面覆盖 iframe 同步与刷新。
+- `tab=instances` 复用[实例筛选与 URL 契约](../docs/spec/addp前端路由与可恢复状态规范.md#system-与-monitor-实例筛选)，仅提交态经导航桥 replace。时间依据立即查询并保留其余条件、回首页。共享 `RuntimeInstanceTimeFilter`／`runtimeInstanceTime` 处理 UTC、逐请求边界和日志共用预设。概览、实例和日志统一用 `RuntimeInstanceStopReasonSelect`／`runtimeInstanceStopReason` 的枚举与译名。System 验 standalone，Console 用真实 System 页面验 iframe 同步和刷新。
 - 使用离线判定时间查询时，列表将离线判定时间紧接运行状态展示，便于同时查看状态与故障时间；使用登记时间查询时仍可在实例诊断中查看离线判定时间。
 - 服务实例页沿用模块概览的 10 秒刷新间隔，重新读取当前已应用的组合条件与分页，更新心跳、租约及运行时长；后台刷新不显示整表加载遮罩。有请求进行中、文本防抖未结束、自定义时间范围不完整或浏览器页面隐藏时跳过后台刷新，旧响应不得覆盖新查询；离开服务实例页停止该页轮询。该行为由既有 `make test-system-frontend` 和 System 前端 CI Job 的浏览器回归覆盖。
 - 服务实例列表显示当前查询最后一次成功获取数据的本地时间，包括成功返回空列表的情况；该时间只表示列表获取时间，不代表实例心跳时间。刷新失败立即提示数据已过期；两个刷新周期（20 秒）没有成功更新时同样提示，保留同一查询的上次结果供查看。重试完成前保留失败及过期提示，只有当前查询成功响应才清除。切换筛选或分页、重置及未完成自定义时间范围时清除上一查询的结果和获取时间；旧响应不得更新获取时间。页面恢复可见时立即检查数据时效并尝试刷新。获取时间和过期状态不写入 URL。

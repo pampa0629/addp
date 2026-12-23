@@ -11,7 +11,9 @@ Meta 扫描 Engine Catalog，持久化 DataItem 技术事实，负责元数据�
 
 ## 用户资源树可见性
 
-资源树、节点、祖先链和树搜索统一通过当前 User 或现有 Meta Tool 的原始委托凭据向 System 核验 `metadata_read`／`read` 可见性；不由 Meta Runtime 身份替代用户。先取得完整候选的可见集合，再截取树深度、搜索数量并投影祖先。树仅输出身份和导航白名单，不复制原始 attributes、样本或源内容统计；不可见子树不进入数量。机器事实查询沿各自既有权限契约，不产生用户查看权。数据项／字段血缘复用当前 User 的固定 `meta.lineage.read` 核验入口，两端可见才遍历、计数，隐藏起点返回 404；用户图不返回服务节点，服务起点返回 403。跨引擎精确 DataItem 必须由完整持久父链与 System 引擎目录模型核验身份；元数据专用边界不能用于内容读取，完整 FileGDB 内容边界仍沿原 scope。Meta Tool 委托不扩大到血缘；其他消费端仍在统一改造中，不能将本地验证视为全部元数据结果隔离完成。
+- 树、节点、祖先和搜索用当前 User 或现有 Meta Tool 原委托向 System 核 `metadata_read`／`read`。先核完整候选再按深度和数量截取、投影祖先。只返身份与导航白名单，隐藏子树不计数，禁带原 attributes、样本或源内容统计。机器事实不代用户。
+- 数据项／字段血缘另核当前 User 的 `meta.lineage.read`，不收 Tool 委托。仅双端可见才遍历计数，隐藏起点 404，服务起点 403，用户图不含服务节点。
+- 跨引擎精确项用持久父链与 System 目录模型核身份。[元数据边界](../docs/spec/扫描深度与授权事实.md#元数据身份与授权事实接口)不授内容权，FileGDB 完整内容沿原 scope。其他消费端隔离未全部验完。
 
 PG 用户的通用数据项列表、按 ID／路径查询、字段详情及节点查询采用同一可见性裁决，不能保留绕过资源树的 Tenant 全量读取。结构查询投影只包含身份、字段结构、主键和声明坐标系，删除原始 attributes 中的内容、统计、备注及默认／生成表达式；数据内容及统计仍由对应读取出口核验当前读取权和 Security，不由结构查询返回。不可见目标与不存在目标使用相同 404；列表先过滤，祖先和节点只保留可见后代所需导航，并重新计算可见数量。Meta 内部及原有受保护机器事实消费保持各自契约。上述结构查询和统计已有本地 Meta Go T1 证据；跨服务 T4 未验证。
 
@@ -109,7 +111,15 @@ Meta 只负责把正式规范中的 data type、type info 和横切事实写入�
 
 `common/datatype` 只处理自身结构和 JSON payload 的相互转换，不承载 attributes 路径语义。Meta 或其他 MetaClient 消费方需要先取出 `type_info.*`、`capabilities.*` 等标准分区，再调用 `datatype.*FromPayload`；写入 attributes 时也由 `metaattr` 决定分区路径。
 
-已知 item 刷新深度必须从统一扫描范围传到运行时和唯一 processor。普通单项刷新 API 显式申请 deep；item selector 的 basic 对原生项只精确 ResolvePath 读取 catalog 低成本摘要，不 Describe、不采样、不列兄弟。已知文件的 basic 保留已登记组成与深度事实，不进行内容格式重探测、容器解析、正文或 hash；需要改变组成时仍须显式扫描必要目录或完整 refs。graph 的 branch-leaf 与 direct-leaf basic 同样只消费 catalog 身份与低成本摘要，不 Describe、不伪造 GraphInfo 或零计数，并保留已有 deep 结构；当前 Describe 均为 deep。上述深度规则不签发读取资格，item／graph 等入口也不在本期 PG 整引擎 basic 集中采集资格范围内，不能由该 T4 外推其源 I/O 授权已闭环。现有 Meta Go 自动发现覆盖深度与零内容读取反例，无新增门禁或 CI 路线。
+[扫描深度](../docs/spec/扫描深度与授权事实.md#basic--deep-边界)从范围直传唯一 processor。单项刷新显式 deep，basic selector 按下表限读。
+
+| 对象 | basic |
+|---|---|
+| 原生项 | 精确 ResolvePath 取低成本目录摘要，不 Describe、采样或列兄弟 |
+| 已知文件 | 保留组成与深度，不重探格式、解析容器、读正文或 hash。改组成另扫必要目录或完整 refs |
+| graph 两类叶子 | 仅目录身份和摘要，保留 deep 结构，不造 GraphInfo 或零计数。Describe 限 deep |
+
+Meta Go 验深度和零内容读取。深度不签发资格，PG 整引擎 basic 集中采集 T4 不覆盖 item／graph 的源 I/O 授权。
 
 ### metaattr 输入边界
 
@@ -127,9 +137,14 @@ Meta 只负责把正式规范中的 data type、type info 和横切事实写入�
 
 MinIO IFC/3DS/DAE 的模型组成在 basic 扫描建立，3DS/DAE 使用各自受限结构读取识别声明依赖，保持原生对象 typed path；不得要求先快显或先 deep 扫描才能生成授权事实。授权事实只投影已持久化且完整的主项与依赖，普通图片、目录、bucket/prefix 不因此获得模型授权资格。FTP/NFS 既有模型格式及路径规则保持不变。
 
-清单可确定的组合边界由既有 Manager Hosted T4 复验：NFS、MinIO 各覆盖目录与显式 refs 的 basic→deep→basic，断言 ID、fingerprint、父节点、组成、deep 事实保留及范围外 item 不变。Business owner 使用同一小型 Shapefile 生成器准备两种存储，临时 NFS export 仅允许 GitHub Hosted Linux，退出删除 export、数据目录及凭据；不得在个人环境启动该 fixture。确定性门禁为 `make test-manager-online-runner`，真实入口仍为 `make test-online ONLINE_SUITE=manager-internal-artifact-lineage`，报告为 `content-boundaries.json`。2026-10-15 已在提交 `935dabe02` 的 [Hosted T4 38660099411](https://github.com/pampa0629/addp/actions/runs/38660099411) 通过：四个场景共 12 次扫描均为 success，目录场景各保留两组 Shapefile 和两个独立文件，refs 场景各只登记指定组合；普通 User、构建身份与报告一致，退出清理通过且 Infra 零残留。
+**组合边界**　`make test-manager-online-runner` 验编排，`make test-online ONLINE_SUITE=manager-internal-artifact-lineage` 验真实链路。Business 为 NFS 和 MinIO 生成同份小型 Shapefile。临时 NFS export 只准 GitHub Hosted Linux，退出清 export、数据和凭据。两存储各按目录与完整 refs 跑 basic → deep → basic，核主项 ID、fingerprint、父节点、组成、deep 保留及范围外不变。
 
-同一 Hosted suite 另覆盖既有独立组件的收敛：在 NFS、MinIO 的新范围先用精确 leaf `targets` 登记十条 single，再以目录或完整 refs 运行不带 force 的 basic→deep→basic。目录场景删除六条被认领组件、保留两个 primary 和两个独立文件；refs 场景只删除指定组合的三条组件，另一个组合的四条独立记录及两个普通文件保持不变。退役组件详情须返回 404，primary 的 ID、fingerprint 与父节点保持原值，报告升级为 `addp.content-boundaries/v2`。2026-10-15，提交 `468df57af` 的 [Hosted 38676830266](https://github.com/pampa0629/addp/actions/runs/38676830266) 已通过本领域八个场景：独立报告为 passed，24 次边界扫描与四次收敛准备执行均有 Worker success 终态，共 18 条被认领组件通过清理及详情 404 断言；主项身份和未认领记录保留断言通过，五个服务构建提交一致。该次完整 suite 因后续 3DS 转换失败而为 failed，主报告未生成完整 suite_report，不能计为完整 T4 通过；退出清理 passed、Infra zero_residuals。旧四项完整 Hosted 通过证据仍以上一段运行记录为准。
+| 版本与报告 | 实际结果 |
+|---|---|
+| `935dabe02` [Hosted T4 38660099411](https://github.com/pampa0629/addp/actions/runs/38660099411) · `content-boundaries.json` | 普通用户与构建身份一致。4 场景 12 扫描成功，目录保留两组及两个独立文件，refs 只登指定组。完整通过 |
+| `468df57af` [Hosted 38676830266](https://github.com/pampa0629/addp/actions/runs/38676830266) · `addp.content-boundaries/v2` | 先以 leaf `targets` 登记 10 条 single，无 force 复扫。目录退役 6 项留 2 主项与 2 独立项，refs 退役 3 项且另组 4 项与 2 普通项不动。5 服务同版，8 场景 24 扫描和 4 次准备均 Worker success，18 项清理及详情 404 通过。后续 3DS 转换失败，缺完整 `suite_report`，仅独立报告通过 |
+
+两轮退出清理均通过，Infra 零残留。
 
 ### 主要扫描链路
 
@@ -215,7 +230,7 @@ FalkorDB 图属性结构来自每个节点形态或关系类型的最多 100 条
 - 扫描任务：`GET /scan/tasks`、`POST /scan/tasks`、`PUT /scan/tasks/:task_id`、`DELETE /scan/tasks/:task_id`、`POST /scan/tasks/:task_id/trigger`。
 - TaskProvider：`GET /task-provider/tasks`、`GET /task-provider/tasks/:task_type/:id`、`POST /task-provider/tasks/:task_type/:id/execute`、`GET /task-provider/executions/:execution_id`；整组路由只允许 `addp-orchestrator` Service Client，并使用 `meta.task_provider.read|execute`，不得复用用户扫描任务权限。
 - 引擎数据项：`GET /engines/:engine_id/items`。`branch` 过滤按显式结构根下的直接业务分支定位，根、分支及数据项均限定同 Tenant、同 Engine 和未删除状态；不保留把业务分支当作顶层节点的旧查询。
-- 授权资源事实：`POST /runtime/data-items/authorization-facts/query`（1—64 个精确指纹；缺失项显式 facts:null；故障整批失败，删除旧单项 GET），仅允许固定 `addp-system`、`addp-catalog` Tenant Service 及 `meta.authorization_facts.read`；调用方复用 `common/client.MetaClient.ReadAuthorizationFacts`，不另建 HTTP 或祖先链拼装路线。在只读快照中精确查询，不回源、扫描或写回。原生、文件组成与 whole 内容边界以及可靠身份的 `metadata_target` 复用同一 wire；后者不证明内容可读。DTO／摘要归轻量纯值包 `common/dataitem/authorizationfacts`，状态派生归 Meta，权限裁决仍归 System。契约与未完成范围见平台《元数据扫描机制规范》。
+- [授权事实](../docs/spec/扫描深度与授权事实.md#元数据身份与授权事实接口)　仅 `addp-system`、`addp-catalog` Tenant Service 加 `meta.authorization_facts.read`，经 `common/client.MetaClient.ReadAuthorizationFacts` 走 `POST /runtime/data-items/authorization-facts/query`。1–64 个精确指纹，同一只读快照，不回源、扫写或拼祖先。缺项 `facts:null`，故障整批失败。原生、组合、whole 和 `metadata_target` 共用 `common/dataitem/authorizationfacts`，Meta 派生状态，System 裁决。仅元数据不证明可读内容。
 - 树查询：`GET /engines/:engine_id/tree`、`GET /nodes/:node_id`、`GET /nodes/:node_id/children`、`GET /nodes/:node_id/items`、`GET /nodes/by-catalog-path`、`GET /items/by-catalog-path`。
 - `resource.children.list` Tool 复用 `GET /resource-tree/:engine_id/node` 返回父资源及直接子资源，并使用独立 Delegated Tool scope；不新增第二条 Catalog HTTP 路由。
 - 字段与空间信息：`GET /items/:item_id/fields`、`GET /items/:item_id/spatial`、`GET /items/:item_id`。
@@ -277,7 +292,10 @@ Develop 路径沿[产物自动扫描的执行归属](../docs/spec/tasks/生产�
 
 #### Transfer 首次产出与结构审批
 
-PG 成功产出限定基础识别的固定服务身份、回执权限、首次新建准入与精确目标统一见[初始使用权契约](../docs/spec/addp授权上下文规范.md#558-任务产出数据与初始使用权)，与普通运行中产物扫描的区别见[生产来源专题](../docs/spec/tasks/生产来源与产物扫描.md#首次-pg-成功产出补扫)。原目标及主体的私有冻结沿[冻结与投影契约](../docs/spec/扫描选择与冻结计划.md#已提交成果的冻结与新项证明)，不把来源或投影当作授权。Meta 统一使用 `/runtime/productions/:producer_owner/:execution_id/:result_id/basic-scan`：POST 仅已注册 owner 对应机器，GET 仅 System 和既有 `meta.task_provider.read`。创建时冻结完整最小回执、新逻辑候选与可选人员来源，扫描成功后核对真实 Meta 新项时间和全部组成；System 签发同时要求该新逻辑项事实及当前边界。当前组合登记 Transfer 与 Develop；Develop NFS 文件成果复用同一原 operation 回执及完整组成边界，不为算子另开扫描路径。真实跨模块验收独立留证。Meta 并发请求通过同租户原执行与成果锁恢复唯一子扫描；已排队或已结束扫描只恢复原状态，不复活失败执行。`TRANSFER_URL`、`DEVELOP_URL` 是既有部署地址，仅作运行时软依赖，不增加 Ready 前置；无正文、私有回执或凭据投影到响应。
+[初始使用权契约](../docs/spec/addp授权上下文规范.md#558-任务产出数据与初始使用权)与[生产来源专题](../docs/spec/tasks/生产来源与产物扫描.md#首次-pg-成功产出补扫)区分首次 PG 产出补扫和运行中扫描。[冻结与投影契约](../docs/spec/扫描选择与冻结计划.md#已提交成果的冻结与新项证明)只提供事实。`/runtime/productions/:producer_owner/:execution_id/:result_id/basic-scan` 的 POST 限注册 Owner 机器，GET 限 System 加 `meta.task_provider.read`。
+
+- Transfer、Develop（含 NFS 原 operation）共用入口。同租户原执行与成果锁下只建一次，冻结最小完整回执、新项候选和可选人员来源。重复请求恢复原状态，失败不复活。
+- 扫描成功核真实新项时间与完整组成，System 再核新逻辑项和当前边界。`TRANSFER_URL`、`DEVELOP_URL` 只作运行时软依赖，不阻断 Ready。禁返正文、私有回执和凭据。真实跨模块验收独立留证。
 
 Go T1 和 `make test-meta-postgres` 覆盖精确范围、归属、并发去重与恢复；`META_POSTGRES_TEST_ARGS="--test production"` 沿同一门禁验证多 owner／无人员来源、逻辑新项／已有项、组成完整性及原 Worker lease 的精确读取约束。PG 普通表的新建成果基础补扫、初始授权及实际读取／撤权的 Hosted T4 结果按[固定版本证据](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#pg-dataitem-源授权与-transfer-新成果初始授权--hosted-t4)认定。事实投影专项与完整链路分别验收，不外推其他产出入口、引擎或全部事实接口，标准分工见[专项验证入口](#专项验证入口)。
 
@@ -343,7 +361,7 @@ Backend／Worker 服务正文使用[模块实例运行日志](../scripts/infra/d
 
 权限、租户定时、枚举取消与存量迁移见[集中采集规范](../docs/spec/扫描选择与冻结计划.md#集中采集权限与两种范围语义)。Meta schema revision 4 关闭旧 PG 调度，由 Owner 取消旧执行，不自动运行。部署迁移与跨服务验收另核。
 
-确定性入口与 authorization-facts PostgreSQL 专项见[专项验证入口](#专项验证入口)，新规则真实运行要求见[PG basic 集中扫描场景](../docs/spec/testing/scenarios/授权与共享.md#pg-basic-集中扫描)。固定 `152392de2` 的 PG basic 功能 Hosted T4 已验证手动／定时、在途取消及失败清理，完整负载及后续源码范围分别见[归档复核](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#pg-后续功能闭环与完整负载缺口2026-11-12-归档复核)。旧 API／Worker、审批页、自然到期、定时及在途门禁的固定源码、失败、清理和未覆盖项统一见[历史采集资格验收导读](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#meta-采集资格验收导读)；旧版通过不计为新规则通过，后续成功也不改记早轮失败。
+确定性及 authorization-facts PostgreSQL 见[专项验证入口](#专项验证入口)，真实链路见[PG basic 集中扫描场景](../docs/spec/testing/scenarios/授权与共享.md#pg-basic-集中扫描)。`152392de2` 验手动／定时、在途取消及失败清理，七档负载失败。`028fec3015` 补齐完整负载，见[归档复核](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#pg-后续功能闭环与完整负载缺口2026-11-12-归档复核)。旧 API／Worker、审批页、自然到期、定时及在途证据见[历史采集资格验收导读](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#meta-采集资格验收导读)，不替代新规则或改记首败。
 
 ### 专项验证入口
 

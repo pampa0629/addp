@@ -106,7 +106,7 @@ Spark MinIO 保存固定普通 Parquet + create。Develop 以目标名称末段�
 
 ### TaskProvider 边界
 
-Develop 在模块定义中声明 TaskProvider 角色，发布 `query`、`workflow`、`script` 三种任务类型。算子工作流必须先在 Develop 中保存为 `dev_tasks.dev_type=workflow` 的任务定义，再以 `provider=develop, task_type=workflow, task_id=...` 被 Orchestrator 引用。Notebook 是 `script` 任务的当前实现形态和 UI 入口，不作为独立 `task_type`。当前 Develop 不具备 owner scheduler / `next_run_at` due claim 闭环，因此不声明定时能力，不保存或暴露 `schedule`、`enabled`、`next_run_at`。
+[Develop 任务契约](../docs/spec/tasks/模块任务契约.md#develop-开发任务)仅发布 `query`、`workflow` 和 `script`（Notebook）。Orchestrator 只能以 `provider=develop, task_type=workflow, task_id=…` 引用已存 `dev_tasks.dev_type=workflow`。无 Owner 到期领取闭环，不声明定时能力，不存或暴露 `schedule`、`enabled`、`next_run_at`。
 
 TaskProvider 任务详情必须有有效 `execution_contract`。人员编辑时若契约生成失败，返回原定义和临时 `execution_contract_error`，禁止空契约。前端提示并阻断执行，允许纠正后保存。预检与保存按[参数准入与可编辑读取](../docs/spec/workflow/Develop资源与执行.md#工作流参数准入与可编辑读取)拒绝非法值，不转换或丢弃。
 
@@ -115,7 +115,7 @@ TaskProvider 任务详情必须有有效 `execution_contract`。人员编辑时�
 - 所有类型的 `default` 可选。缺默认值进 `input_schema.required`，有则进 `input_defaults`。手动执行与 Orchestrator 仅交当次 `parameters` 覆盖，未传用保存值，不改定义。
 - 共享资源树 selection 展示引擎实例名、原生路径与本地化类型。按资源空间事实回填 geometry，单字段确定、多字段选择，禁自由输入。
 
-TaskProvider、执行状态回查和 Asset 发现属于服务间接口，统一只接受 Bearer Service Access Token 和 canonical AuthContext。TaskProvider 固定由 `addp-orchestrator` 调用，Asset 发现固定由 `addp-asset` 调用；两者还要校验各自精确 Permission。代表用户创建或继续执行任务时必须引用由原 User AuthContext 派生、绑定唯一 execution 的 Execution Authorization；内部调用不能凭 Service Principal 自身权限伪造 User、Tenant、`triggered_by` 或数据访问能力。旧 `/api/v1/develop/internal`、`X-Internal-API-Key` 和 `X-Tenant-ID` 已删除，不保留双轨。
+TaskProvider、执行回查和 Asset 发现仅收 Service Bearer 与 canonical AuthContext。分别核 `addp-orchestrator`／`addp-asset` 和精确 Permission。代表用户创建或继续执行另核[绑定原用户与唯一执行的授权](../docs/spec/tasks/模块任务契约.md#develop-执行监督与授权)，禁止机器身份自报 User、Tenant、`triggered_by` 或数据权。无 internal、API Key 或租户头旁路。
 
 ### 前端任务路由
 
@@ -255,19 +255,16 @@ Copilot ResourceFact 必须保留 Owner 提供的 `source_engine_type`、`full_n
 
 ### 执行授权与效果
 
-已提交私有文件成果的最小机器回执、真实必要来源和证据缺失规则见[生产来源规范](../docs/spec/tasks/生产来源与产物扫描.md#develop-产物自动扫描的执行归属)。读取入口只允许 System／Meta Tenant Service；首次发布或原操作核清确认提交时原子保存待办，现有 Supervisor 恢复周期沿统一协议办理 Meta 精确识别及 System 初始 Grant，不重算、不重发发布。实际读取 Engine 版本随 ReadSet 冻结，缺失历史不补造；授权不依赖 deep 或完整性标记，读取端和发布端仍执行各自必要的一致性检查；普通手工工作流入口仅接收 basic 已识别的单文件 GeoPackage 来源和可选唯一 `mode=fail` 的精确 GeoPackage 保存目标，临时内容与已保存任务复用原 Intent／EA／Scope；保存执行等待原单次批准，后台仅将当前 `ready` 激活领取，不开放混合来源、覆盖、追加、多目标或委托／父执行派生。真实跨模块验收继续保持独立确认边界。验证复用 Develop Go、Develop PostgreSQL、System `production-receipt-runtime` 迁移和授权清单标准门禁。
+**私有文件成果**　仅 System／Meta Tenant Service 可按[生产来源规范](../docs/spec/tasks/生产来源与产物扫描.md#develop-产物自动扫描的执行归属)读最小回执。首次发布或核清原操作已提交时原子记待办。Supervisor 恢复时续办 Meta 精确识别和 System 初始 Grant，不重算或重发。实际 Engine 版本随 ReadSet 冻结，不补造历史。授权不依赖 deep 或完整性标记，读写两端仍核一致性。
 
-- SQL、Workflow、Notebook 执行效果固定为 `read | write | ddl | external_effect`。
-- `develop.task.execute` / `develop.notebook.execute` 只允许使用执行功能，不自动授予任意数据效果。
-- 当前 User AuthContext、owner Resource Rule/Policy、Engine 归属和执行效果共同决定 Execution Authorization；Engine 创建人和 Runtime Service Principal 都不是授权来源。
-- 异步执行只保存 Execution Authorization ID、发起 Principal、Tenant Membership、签发授权版本和脱敏效果/资源摘要，不保存 User Token、Service Token、明文连接或 Workflow Access Plan。
-- 算子工作流的存储 Engine 绑定来自 `content` 中的标准 ResourceLocator（主要位于 `workflow_definition`），不是 `execution_config.engine_id` 的工作流运行时绑定。Engine 删除后任务定义和旧 Locator 保留；用户在 Develop 显式选择新存储 Engine 后，Develop 原子改写该旧 Engine 的全部 Locator，保留 path/type 并清除旧 Meta `node_id/item_id`。System 不跨模块回写任务，也不按名称自动匹配新旧 Engine。
-- DuckDB 联邦查询先从 SQL 中解析已注册的 Source Engine 引用，为本次 execution 一次性签发只读 Execution Authorization，再由独立 DuckDB Runtime 按 Engine 逐个消费执行期连接；当前联邦查询必须至少引用一个 Source Engine。普通引擎的可执行样例查询也必须先签发并消费单 Engine 的只读 Execution Authorization，再实时发现真实表。两条路径都不得用 `tenant.develop_runtime` 的通用 Engine 明文读取权限替代。
-- 联邦查询入队前冻结 `federated_query_binding` 私有执行快照（目标ID、Runtime ID、受众及源ID集合），同时覆盖 ad-hoc、保存任务和 Orchestrator 子执行。领取执行后按固定身份复核，不重新选择 Runtime 或解析同名源；计算集群的授权范围与真正的数据源分离。任务定义不保存此字段，缺失的旧联邦执行快照拒绝执行，不保留兼容派发。纯身份/序列化与 HTTP 边界由 Develop Go T1 自动发现，真实 JSONB 领取恢复沿既有 `make test-develop-postgres` 的 Trace 查询用例验证。
-- DuckDB 查询工作台的 `execution_config.engine_id` 始终保存平台共享 Runtime ID，数据源选择结果的 ResourceLocator 与 Copilot resource fact 始终保存真实 Source Engine ID。联邦 SQL 使用 Source Engine 名称的规范标识符作为首段；不得向 Meta 请求 DuckDB Runtime 的 resource-tree，也不得把 Source Engine ID 改写为 Runtime ID。
-- 查询样例只允许来自当前 Engine Instance 的实时 Engine Catalog 且必须指向确认有数据的 leaf；DuckDB 对象表还必须通过只读 Execution Authorization 取得执行期连接并真实读取成功，不能仅凭 Meta 条目存在就返回。Engine Catalog 发现失败、对象已失效、无数据或无法构造查询时返回明确错误，前后端都不得回退到 `SELECT 1`、版本查询或占位集合名。
-- 查询任务必须在 `content.target_locator` 保存所选资源的标准 ResourceLocator；模板生成、即时执行、异步任务重载都必须将其解析为同一 `EngineCatalogPath`。MongoDB Engine Instance 只绑定服务端点与认证主体，`connection_info.database` 仅作为工作台初始选择，数据库和集合授权以 MongoDB 用户 roles 为准。
-- 查询编辑器必须把样例返回的真实语言（如 `sql`、`mql`、`cypher`）原样带入执行和任务定义。非 SQL 查询不得进入 SQL 效果分类器；各 Query Runtime 必须在 `QueryOptions.ReadOnly=true` 时建立等价只读边界。
+普通手工工作流仅收 basic 已识别的单文件 GeoPackage，可选唯一精确 `mode=fail` GeoPackage 目标。临时内容与已存任务共用 Intent／EA／Scope，批准一次后只激活领取当前 `ready`。不支持混合来源、覆盖、追加、多目标、委托或父执行派生。Develop Go／PG、System `production-receipt-runtime` 迁移和授权清单分验，真实跨模块链路另验。
+
+- 按[执行授权](../docs/spec/addp授权上下文规范.md#52-计算执行授权)核当前 User、Owner 规则、Engine 归属和 `read / write / ddl / external_effect`。`develop.task.execute`、`develop.notebook.execute`、引擎创建人或 Runtime 身份均不授数据效果。异步只留授权 ID、Principal、Tenant Membership、签发版本和脱敏摘要，禁存令牌、明文连接及 Workflow Access Plan。
+- 工作流存储以 `content` 内 Locator 为准，`execution_config.engine_id` 只绑 Runtime。删除引擎保留定义与旧引用，用户重绑时原子改写该引擎全部 Locator，保留 path/type 并清旧 Meta `node_id/item_id`。System 不回写，不按名称匹配。
+- DuckDB 用共享 Runtime ID，SQL 首段用已注册来源的规范名称，Locator 与 Copilot 事实用真实源 ID。不查 Runtime 的 Meta 树。至少一源，一次签发只读授权，逐源消费。普通样例先消费单引擎只读授权再发现。禁借 `tenant.develop_runtime` 通用明文读取权。
+- 即时、已存及编排子执行入队前，私有 `federated_query_binding` 冻结目标／Runtime ID、受众与源 ID 集合。任务定义不存。领取按原身份复核，不重选、不按名重解，缺快照拒绝。Go T1 验身份、序列化和 HTTP，`make test-develop-postgres` Trace 查询验 JSONB 领取恢复。
+- 样例取实时 Engine Catalog 有数据的 leaf，DuckDB 对象表还须授权后实读。发现、对象、数据或构造失败明确报错，禁用 `SELECT 1`、版本或占位集合。`content.target_locator` 在生成、即时执行、重载时解析为同一 `EngineCatalogPath`。MongoDB 只绑端点和身份，`connection_info.database` 仅初选，库和集合看用户 roles。
+- 编辑器将实际语言（sql、mql、cypher 等）带入执行与定义。非 SQL 不用 SQL 分类器，Runtime 均落实 `QueryOptions.ReadOnly=true`。
 
 Notebook 的交互凭据、数据访问、文件与 Kernel 绑定、Copilot 及排队限制见[Notebook 专题](#notebook-会话与排队执行)。
 
@@ -281,43 +278,40 @@ Jupyter 只通过 Develop 受控会话使用数据访问能力，不直接返回
 
 Notebook 交互编辑只允许 `POST /notebooks/{id}/sessions` 创建的短期隔离会话。Develop 返回同源 `/notebook-sessions/{session_id}/...` 路径并设置仅限该路径的 HttpOnly 能力 Cookie；浏览器不得获得 Runtime 地址、Jupyter Token、Service Token 或 URL Token。Develop 在代理 HTTP/WebSocket 前校验会话、Tenant、User、Task 和到期时间；会话关闭、过期或 Develop 重启后 fail-closed。
 
-Notebook Kernel 获取当前可用查询 Engine 及其实时 Engine Catalog 时，只允许使用 Develop 为同一交互会话签发的短期 Notebook Kernel Capability Token 调用该 Session 的只读 Engine Runtime Descriptor 与 Engine Catalog 代理。Token 绑定 Session、Tenant、User、Task 与 TTL，Develop 只保存 Hash；Runtime 只注入隔离 Kernel process，不写入 Notebook、日志或公开会话响应。接口不得返回 `connection_info`，也不得把 Notebook Script Engine 或长期数据连接伪装成当前可用查询 Engine。
+[Notebook 会话](../common-python/README.md#notebook-会话能力)分两层授权。
 
-Develop 在创建 Session 的同步请求栈用当前 User Bearer 请求 System 签发授权，随后丢弃 Bearer，只在内存 Session 保存授权 ID。后续目录与查询／扫描的独立只读 Execution Authorization 派生，由 `addp-develop` 消费该 Session Authorization，不借用通用 `system.engine.read`；连接留在 Develop 受控 Runtime，不返回 Kernel。会话关闭或失效时按会话生命周期处理。表 Grant 单独撤销时，已获准的 PostgreSQL 读取可在原期限内完成；下一次打开读取时重新核验全部来源，复用同一 Kernel 或表对象也适用。
+- Kernel 以短期 Capability Token 访问本会话只读 Descriptor 和实时目录。绑定 Session、Tenant、User、Task 与 TTL，Develop 只存 Hash，Runtime 只注入隔离进程。禁写 Notebook、日志或公开响应，禁返 `connection_info`。Script Engine 和长期连接不充当查询引擎。
+- Develop 同步用当前 User Bearer 向 System 换取 Session Authorization 后丢弃 Bearer，内存仅留授权 ID，随会话失效。`addp-develop` 据此访问目录、逐次派生只读查询／扫描 EA，不借 `system.engine.read`。连接留在受控 Runtime。仅撤表 Grant 时已准入 PG 读取可在原期限内完成，再打开须重核全部来源，同 Kernel 或表对象也不例外。
 
 #### 数据访问与 Native Facade
 
-Notebook Native Engine Facade 只存在于 `common-python`，按具体 Engine 原生术语把 `schemas()`、`tables()`、`collections()` 等调用编译为统一 Engine Catalog 请求。Develop 不新增 PostgreSQL/MySQL/MongoDB/MinIO 专用目录 API，不自行拼接 `EngineCatalogPath`，不为未知引擎提供暴露内部 Engine Catalog 术语的 fallback。
+仅 common-python 将 `schemas()`、`tables()`、`collections()` 等原生调用编译为 Engine Catalog 请求。Develop 不加引擎专用端点、不拼 `EngineCatalogPath`，未知引擎不回退内部术语。
 
-Notebook 数据读取统一进入当前 Kernel Session 下的 `table-scans`、`record-scans`、`queries`、`graph-samples`、`graph-queries`、`content-reads`、`change-streams` 代理。Develop 每次派生独立只读 Execution Authorization，并按 `common` Provider 契约选择表游标、动态记录游标、图、内容、range 或 change stream；不得为具体引擎增加旁路端点。
-
-Notebook 数据源注入在接入同一 Execution Authorization 消费路径前必须 fail-closed。各读取方式与正式 Provider 的对应关系、Notebook 独有读取限制见[Facade 读取契约](../docs/concepts/引擎模块消费关系.md#读取契约与授权)，路径缓存与期限规则见[目录新鲜度](../docs/concepts/引擎模块消费关系.md#目录新鲜度与调用期限)。
+本会话 `table-scans`、`record-scans`、`queries`、`graph-samples`、`graph-queries`、`content-reads`、`change-streams` 按[Facade 读取契约](../docs/concepts/引擎模块消费关系.md#读取契约与授权)选择 Common Provider，路径与期限见[目录新鲜度](../docs/concepts/引擎模块消费关系.md#目录新鲜度与调用期限)。数据源注入未接同一 EA 消费路径前拒绝。
 
 #### 文件与运行时重绑
 
-新建空白 Notebook 与上传 Notebook 都创建同一种 `script` 任务和 `develop` 逻辑区域对象，进入同一交互 Session。Runtime 在会话创建时按任务绑定的 Notebook owner 路径装载文件；关闭／TTL 清理时原子保存回同一路径并终止 kernel/process，Runtime 顺序与隔离细节见[交互会话控制面](../engines/jupyter/README.md#4-交互会话控制面)。不恢复共享 Lab、直连 Runtime 或第二套 Notebook 实体。
-
-Notebook 任务允许用户显式重绑定原任务的 Script Engine 和 Kernel。重绑定只更新任务定义并影响后续执行；历史执行保留创建时的 `execution_config` 快照，不复制任务或 Notebook 文件，也不自动选择替代引擎。
+空白与上传均建 `script` 和 develop 区域对象，见[平台文件绑定](#notebook-平台文件绑定)。按[交互会话控制面](../engines/jupyter/README.md#4-交互会话控制面)从 Owner 路径装载，关闭／TTL 到期原子回存并终止 Kernel 进程。禁共享 Lab、直连或另建 Notebook 实体。显式重绑 Script Engine 和 Kernel 只改后续定义，不自动替换、不复制。历史沿用原 `execution_config`。
 
 #### Copilot 生成与插入
 
-Notebook Copilot 只允许通过 `/notebook-copilot-sessions/{session_id}/generate` 使用当前 Session Authorization。首次请求由 Copilot 理解输入角色和跨语言检索词，Develop 只在 Session 实时 Engine Catalog 内粗筛；所有推断数据源都必须展示给用户逐角色确认。确认后 Develop 重新验证路径并通过只读 Execution Authorization 获取 Engine Catalog facts，再调用 `notebook.draft.generate` 生成 Python。生成代码以受控表扫描后的 Pandas/GeoPandas 分析为唯一主路径，不生成 `engine.sql(...)` 查询；SQL 等查询语言生成属于查询工作台。最终 DataFrame 列名、图例和坐标轴等用户可见标签必须跟随用户请求语言，并在面积、距离等指标中标明单位。不得调用租户级 `data.search`、信任前端路径或把 Query Workbench 的单引擎范围套到 Notebook。
-
-Notebook Copilot 生成结果只允许通过同源 JupyterLab bridge 插入当前 Session 的新代码单元。Bridge 必须校验父窗口来源和 Session ID，不得执行单元、覆盖 `.ipynb` 文件或操作其他 Session。
+1. `/notebook-copilot-sessions/{session_id}/generate` 只用当前会话授权。Copilot 识别输入角色和跨语言关键词，Develop 限本会话实时目录粗筛。每个推断来源须逐角色确认，不用租户 `data.search` 或工作台单引擎限制。
+2. 服务端重核路径，以只读 EA 取目录事实，调用 `notebook.draft.generate`。仅生成受控表扫描后用 Pandas／GeoPandas 分析的 Python。列、图例和轴随请求语言，面积和距离注明单位。禁 `engine.sql(...)`，查询语言归查询工作台。
+3. 同源 JupyterLab bridge 核父窗口来源和 Session ID，只插入当前会话新代码单元，不执行、不覆盖文件、不跨会话。
 
 #### 排队执行与内容摘要
 
-类型声明仍为 `script`，Notebook 不是独立 task_type。当前领取后以 `develop.script.authorization_unavailable` 收敛失败，不调用 Jupyter Runtime；该码描述 Develop execution，并非 Runtime HTTP 拒绝。排队运行授权及撤权闭环尚待接入和独立验收，不能借用 Session、数据授权、历史提交人或 Service Token 放行，具体要求沿[执行监督与授权](../docs/spec/tasks/模块任务契约.md#develop-执行监督与授权)。
+按[执行监督与授权](../docs/spec/tasks/模块任务契约.md#develop-执行监督与授权)，`script` 领取后以 `develop.script.authorization_unavailable` 失败，尚未调用 Jupyter。排队授权与撤权待接入、待验。禁借会话、数据权、历史提交人或 Service Token 放行。
 
-提交时冻结的 SHA-256 只证明文件字节一致，不授予运行资格。Jupyter 已有实际下载字节校验，内容变化以 `notebook_content_changed` 拒绝并要求重新提交，不创建快照或自动重试；摘要缺失／非法、路径和 Kernel 限制见[Runtime 执行契约](../engines/jupyter/README.md#2-执行-notebook)。已有无头接口、健康探针或交互 Session 成功不等于排队派发可用；门禁职责见[Notebook 验证分工](#notebook-验证分工)，分版本结果见[历史证据](#历史证据)。
+提交 SHA-256 只绑定字节。[Runtime 执行契约](../engines/jupyter/README.md#2-执行-notebook)核实际下载，变化报 `notebook_content_changed`，须重交，不快照或重试。无头接口、健康和会话不证明派发。见[Notebook 验证分工](#notebook-验证分工)、[历史证据](#历史证据)。
 
 ### IAM Permission
 
-Develop 是 `develop.task.*`、`develop.notebook.*` 和 `develop.catalog.read` 的 Permission owner；定义只存在于 `authorization/permissions.yaml`，通过 `common/authorization` 发布期聚合，不在服务启动时动态注册。`develop.catalog.read` 不可委派、不可定制，只授予内置 `tenant.catalog_runtime`，且两个 Catalog owner 路由同时固定校验 `addp-catalog` Service Client。`develop.task.cancel` 是 IAM 目标目录能力，当前真实执行取消入口仍待路由覆盖阶段确认。
+`develop.task.*`、`develop.notebook.*`、`develop.catalog.read` 仅在 [Manifest](authorization/permissions.yaml) 定义，`common/authorization` 发布期聚合。目录两路由只认 `addp-catalog` 和内置 `tenant.catalog_runtime` 的不可委派、不可定制读取权。`develop.task.cancel` 仅目录能力，真实取消仍待核路由。
 
 ### 企业 Catalog 发布边界
 
-Develop 只对已持久化且可重复使用的 `dev_tasks.dev_type=query|workflow` 发布 owner-local 变化流和当前摘要动态解析，由 Catalog 建立 `development_artifact` 企业目录身份。`script` / Notebook、即时查询、`common.task_executions`、执行结果、Notebook Session 和 ToolApproval 均不发布为企业目录资源。
+按[开发成果契约](../docs/spec/Catalog来源同步与影响分析.md#57-develop-可复用开发成果变化与动态引用)，仅可复用的已存 `dev_tasks.dev_type=query|workflow` 发布本地变化流和当前摘要，Catalog 建 `development_artifact`。排除 Notebook、即时查询、执行及结果、会话和 ToolApproval。
 
 `develop.catalog_resource_changes` 只是可恢复的变化传输事实；Catalog 保存的名称、说明、任务类型、专业状态和必要 Engine ID 是最小已观察投影，不是 Develop 数据备份。`content`、查询文本、工作流 DAG、参数、物化输入、执行配置、Engine 绑定和执行契约始终只归 Develop，Catalog 当前详情通过 `/api/v1/develop/runtime/catalog-references/resolve` 动态解析。
 
@@ -484,7 +478,7 @@ GeoPython Workflow 的开发启动输出仍使用 `logs/geopython-workflow-engin
 
 ### 3. GeoPython Workflow 内存管理
 
-矢量与部分中间结果驻内存。按输入、几何复杂度、算子和并发控制读取范围，开发看宿主进程，产品看容器限制（[GeoPython 运行说明](../engines/geopython-workflow/docs/geopython-workflow容器管理指南.md)）。栅格运行、等待、租户额度和 GDAL 缓存见[资源策略](../docs/spec/configuration/System安全与引擎策略.md#栅格引擎资源策略)及[Runtime 准入契约](../docs/spec/workflow/栅格算子契约.md#geopython-栅格资源准入)。纯矢量不占栅格额度，GDAL 缓存不限 RSS，Develop [执行策略](../docs/spec/configuration/执行与模块策略.md#develop-并发热更新)另管领取。Spark 须[显式绑定通用引擎](#统一执行架构)，见[Spark 运行与架构说明](../engines/spark-workflow/README.md)。容量以实际运行、产物及清理为准，不能按固定行数、探针或单算子推算。
+矢量与部分中间结果驻内存，按输入、几何、算子和并发限读。[GeoPython 运行说明](../engines/geopython-workflow/docs/geopython-workflow容器管理指南.md)区分宿主与容器。[资源策略](../docs/spec/configuration/System安全与引擎策略.md#栅格引擎资源策略)和[Runtime 准入契约](../docs/spec/workflow/栅格算子契约.md#geopython-栅格资源准入)管栅格排队、额度和 GDAL 缓存，纯矢量不占栅格额度，缓存上限不限 RSS。[执行策略](../docs/spec/configuration/执行与模块策略.md#develop-并发热更新)另管领取。Spark 须[显式绑定通用引擎](#统一执行架构)，见[Spark 运行与架构说明](../engines/spark-workflow/README.md)。容量看实跑、产物和清理，不按行数、探针或单算子推算。
 
 ### 4. 与其他模块的交互
 

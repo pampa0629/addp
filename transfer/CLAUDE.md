@@ -63,7 +63,10 @@ transfer/
 
 Agent `transfer.task.create` 使用精确 `audience=transfer`／同名 Scope 与当前 Tenant 创建权限，只保存禁用、无调度和无自动扫描的 bounded snapshot native table 任务，初始持久字段为 `status=idle, desired_state=stopped`，其中 bounded 任务不消费 `desired_state`。Owner 再次校验，不继承运行授权、不创建 execution 或读写业务数据；该创建委托不得用于其他路由，也不增加角色权限。创建限制、不确定结果处理、Ontology 平台定义及资源 Owner 分工统一见[Transfer Tool 契约](../docs/spec/addp智能体Tool开放规范.md#47-平台-transfer-语义与创建)，不在 Transfer 保存第二份平台定义。
 
-`transfer.task.start` 的独立委托只进入原 start 路由，要求当前 Tenant 的 execute/read 权限交集；首次只保存 `transfer.run_approvals` 中的一次性审批，不创建 execution。用户在 Agent 卡片手动确认，浏览器直接以本人身份调用 Transfer 决定接口；Delegated／Service 不能代批。审批绑定用户、Membership、授权版本、AgentRun 和全部任务执行输入，配置变化拒绝；同一 task lock／事务消费批准并关联唯一执行，拒绝／过期／失败均不自动重试。首期只运行无调度、未启用、无自动扫描的 bounded/snapshot/native table，replace/append，不借用特殊角色保护方式；既有 System／Worker 的实际授权与 Security 校验保持。读取使用精确 `transfer.execution.get` 及原专业执行接口的受限投影，不能从受理推导完成，详见[运行契约](../docs/spec/addp智能体Tool开放规范.md#48-transfer-运行审批与执行读取)。
+按[运行契约](../docs/spec/addp智能体Tool开放规范.md#48-transfer-运行审批与执行读取)，`transfer.task.start` 委托仅走 start，核当前 Tenant execute 与 read 交集。首次只写 `transfer.run_approvals`，由本人在 Agent 卡片确认后浏览器直交 Transfer，禁 Delegated／Service 代批。
+
+- 绑定 User、Membership、授权版本、AgentRun 及全部输入。配置变化拒绝，同一任务锁和事务内消费批准并绑定唯一执行。拒绝、过期或失败不重试。
+- 限禁用、无调度且不自动扫描的 bounded snapshot 原生表 replace／append，不借角色特殊保护。System／Worker 和 Security 继续实核。`transfer.execution.get` 只读受限专业投影，受理不代表完成。
 
 运行审批的验证复用 `make test-module MODULE=transfer GO_ONLY=1` 与 `make test-transfer-postgres`；后者同次登记真实 PG 并发消费、唯一 pending 执行和发起人关联，不启动 Worker 或访问个人 Business 数据。若本门禁中断留下本轮夹具，可在同一标准入口显式传入 `ADDP_TRANSFER_TEST_RECOVER_EXECUTION=<确切 UUID>`；只恢复 `run_approval_<UUID>` 命名空间、无存活任务、无 attempt／租约／EA／过程事件且零读写的 orphan pending 执行，其他资源一律拒绝，不按时间或模糊前缀批量删除。
 
@@ -79,7 +82,9 @@ Transfer Permission 的精确目录与状态只由本模块 [Manifest](authoriza
 - TaskProvider 标准任务：独立 `/task-provider/` 端点与专用机器权限见[任务表 API](docs/tables/tasks表.md#taskprovider-机器发现与执行)；`task_type` 固定为 `sync`，不接受用户任务权限。
 - 用户任务定义：统一使用 `/task-definitions`，各动作与精确权限见[任务表 API](docs/tables/tasks表.md#用户任务定义与控制)。bounded pause/resume 只控制 owner schedule，不中断 active execution；continuous 的暂停、恢复和停止见[执行与恢复边界](docs/tables/tasks表.md#执行恢复与验收边界)。
 - 只读配置预检与角色保护选择：`POST /task-config-checks` 见[只读配置预检](#只读配置预检)；候选与选择检查见[角色专用导出选择](#角色专用导出选择)，两类入口的权限与读取范围分别核验。
-- 字段定义推荐：`POST /field-definition-recommendations` 要求当前 Tenant 的 `transfer.task.create`；Transfer 用当前租户的服务身份读取目标引擎的单项运行时描述，依据可用状态和 `limits.table_write.decimal` 判定目标能力。Transfer 按当前租户核对 Meta 已扫描的源表条目 ID、名称和完整目录路径，保留 Security 源保护检查。源引擎也只取脱敏描述。打开读取会话前，Transfer 向 System 专用连接接口提交原用户凭据、正式表路径和源引擎修订号；System 核验机器身份、同租户用户、源表读权及版本后才下发连接。交付推荐前，Transfer 再以原用户凭据核验同表的有效 `read` Grant。仅元数据可见不足以读取原值；期间撤权或过期时丢弃统计。两次核验均通过才交付按所选源 decimal 字段实际值计算的推荐，不属于仅使用 Meta 快照的配置预检。定义与确认规则见[field_mapping 配置](docs/transfer-基本概念及配置说明.md#五field_mapping-transform)。
+- `POST /field-definition-recommendations` 需当前 Tenant 的 `transfer.task.create`。同租户服务只取脱敏描述，按目标可用性和 `limits.table_write.decimal` 判能力。核 Meta 已扫源表 ID、名称、完整路径及 Security 保护。
+  - 开读前向 System 交原用户凭据、正式表路径与源引擎修订。机器、同租户用户、表读权及版本均通过才给连接。
+  - 按所选 decimal 字段实值统计，交付前以原凭据复核同表 `read`，撤权或到期丢弃统计。元数据可见及配置预检均不足，确认规则见[field_mapping 配置](docs/transfer-基本概念及配置说明.md#五field_mapping-transform)。
 - 数据库 CDC 结构变更：`GET /task-definitions/:id/schema-change` 查询当前请求，`POST /task-definitions/:id/schema-change/approve` 人工审批 additive migration；审批、显式恢复与失败边界见[审批与恢复](docs/数据库架构.md#审批与显式恢复)和[补扫 claim](docs/数据库架构.md#审批补扫-claim-与失败边界)。
 - 业务 Kafka DLQ 只读管理：`GET /task-definitions/:id/dead-letters`、`GET /task-definitions/:id/dead-letters/:identity`。`transfer.task.read` 下的来源隔离与 payload 安全见[公开查询专题](docs/数据库架构.md#dlq-公开查询与来源隔离)，后台可用性治理、失败语义及验收边界见[availability 专题](docs/数据库架构.md#availability-失败与验收边界)。
 - 字段映射随任务定义写入 `config.transforms[type=field_mapping]`，配置见[field_mapping 专题](docs/transfer-基本概念及配置说明.md#五field_mapping-transform)；当前路由不挂载独立 mappings 或 `/transforms` API。
@@ -120,7 +125,7 @@ Worker 按实际 EA／execution／attempt／lease 逐批读取 System 当前角�
 
 分版本验证记录见[角色资格到期与导出拒绝证据](../docs/spec/testing/evidence/Transfer执行与扫描验收.md#角色资格到期与导出拒绝证据)。
 
-2026-11-13候选归属核查：现有Step4请求序号已隔离来源切换、手动刷新、折叠以及不支持的来源／模式；旧成功、错误和finally不覆盖当前字段、提示或loading。新增[9项实际Vue调度单元](frontend/tests/maskingCandidateOwnership.test.mjs)及[中英文6项受控页面回归](frontend/e2e/masking-candidates.spec.js)，确认切换后旧选择保留为不可用项，只有主动移除才清除，不静默恢复默认。未改产品代码、角色、权限或后台执行。`make test-transfer-frontend`实际139项单元、75项浏览器及构建通过；`make test-frontend-ci-registration`27项／21个前端登记通过。四组仅在临时目录移除成功／错误／finally／折叠失效保护的变异均被单元拒绝，原产品9项全过，不能称为修复红绿。证据索引`/tmp/p145-transfer-candidates-independent/verification.json`，仅T0/T1/T3，不新增真实HTTP或Hosted结论。
+Step4 以请求序号隔离切源、手刷、折叠和不支持模式，迟到成功、错误及 finally 均无效。旧选择保留为不可用，手动移除才恢复默认。[9项实际Vue调度单元](frontend/tests/maskingCandidateOwnership.test.mjs)、[中英文6项受控页面回归](frontend/e2e/masking-candidates.spec.js)覆盖交互。四组变异被拒，原实现已过 9 项，不算修复红绿。`make test-transfer-frontend` 通过 139 单元、75 浏览器及构建，`make test-frontend-ci-registration` 通过 27 项／21 个登记。仅 T0／T1／T3，未增真实 HTTP 或 Hosted。
 
 ## 执行规则
 
@@ -174,11 +179,10 @@ Develop 完整当次工作流表格也走同一导出会话和 bounded `sync`：
 
 #### continuous 运行、提交与观测
 
-- 业务 Kafka 与数据库 CDC 复用唯一 continuous worker 主循环，不新增 CDC consumer；来源／目标能力及捕获拓扑沿[支持矩阵](docs/transfer-任务语义与同步模式.md#三当前支持矩阵)、[业务 Kafka](docs/transfer-任务语义与同步模式.md#62-业务-kafka)和[数据库 CDC](docs/transfer-任务语义与同步模式.md#63-数据库-cdc)。source 消费 `ChangeStreamReaderProvider`，ChangeRecord 到 ChangeEvent 的解码及 ChangeApplyWriter 归 Transfer runtime。
-- 业务 Kafka 注册为 System Engine，topic 使用 `type=topic` ResourceLocator；partition 只属于 runtime assignment/position/diagnostics。Infra Kafka 来自 ADDP 部署配置，不进入 System engines、资源树或用户任务 JSON。
-- 目标必须消费声明原子、单调及所需 operations 的 `PartitionedTableChangeApplyProvider`，先在目标库原子提交业务行与 partition ledger，再以 runtime fencing token + state version 做 Infra CAS；普通 `TableUpsertProvider` 不足以阻止失效 worker 写回。各目标 ledger 归属与类型限制沿[CDC 契约](../docs/spec/tasks/Transfer数据库CDC.md#transfer-数据库-cdc-v1-契约postgresqlmysqloracle)，Oracle CDC partitioned apply 不与 bounded table write session 共享 ledger 语义。崩溃重放由目标 ledger 吸收，不宣称跨系统 exactly-once，见[交付保证](docs/transfer-任务语义与同步模式.md#61-交付保证)。
-- continuous session 不进入 bounded claim 或 Asynq；单 task 的 owner lease／heartbeat／fencing 与 partition position 分离，见[运行时契约](docs/transfer-任务语义与同步模式.md#六continuous-运行时)。用户控制、新 execution、自动恢复及退避／circuit 审计沿[生命周期](docs/transfer-任务语义与同步模式.md#64-生命周期)。PostgreSQL/MySQL/Oracle 锁等待须响应 context 取消并回滚未完成业务写入及 ledger；Oracle `FOR UPDATE NOWAIT` 有界重试见[位置恢复与取消](docs/transfer-基本概念及配置说明.md#位置恢复与取消)。
-- Transfer 沿同一 `ChangeStreamReader` 采集并判定分区诊断，计算与健康口径见[诊断与恢复窗口](docs/transfer-任务语义与同步模式.md#65-诊断与恢复窗口)。Monitor 只消费公共 execution 安全投影，不直连业务 Kafka 或 Transfer 私表；权限、来源隔离与字段裁剪沿[专业执行规范](../docs/spec/tasks/执行监控.md#transfer-专业执行读取与响应)。能力、状态或诊断展示不证明实际提交、恢复、停止或权限链路通过。
+- [支持矩阵](docs/transfer-任务语义与同步模式.md#三当前支持矩阵)限定[业务 Kafka](docs/transfer-任务语义与同步模式.md#62-业务-kafka)与[数据库 CDC](docs/transfer-任务语义与同步模式.md#63-数据库-cdc)共用唯一 continuous worker。读取用 `ChangeStreamReaderProvider`，Transfer runtime 管 ChangeRecord 解码与 ChangeApplyWriter。业务 Kafka 为 System Engine，topic 用 `type=topic`，partition 仅作运行分配、位置和诊断。Infra Kafka 只取部署配置，不入登记、树或任务。
+- 按[CDC 契约](../docs/spec/tasks/Transfer数据库CDC.md#transfer-数据库-cdc-v1-契约postgresqlmysqloracle)核 `PartitionedTableChangeApplyProvider` 原子性、单调性及操作。目标业务行变更与 partition ledger 同事务，再凭 fencing token 和 state version 做 Infra CAS。普通 upsert 不防旧 Worker 回写，Oracle 不共用 bounded 写入语义。重放由 ledger 吸收，[交付保证](docs/transfer-任务语义与同步模式.md#61-交付保证)不承诺跨系统 exactly-once。
+- 按[运行时契约](docs/transfer-任务语义与同步模式.md#六continuous-运行时)分离 task 租约、心跳、fencing 与分区位置，不进 bounded claim 或 Asynq。控制、新执行、恢复与退避审计见[生命周期](docs/transfer-任务语义与同步模式.md#64-生命周期)。三库锁等待响应取消，未完成行与 ledger 一起回滚，Oracle `FOR UPDATE NOWAIT` 有界重试见[位置恢复与取消](docs/transfer-基本概念及配置说明.md#位置恢复与取消)。
+- Transfer 沿同一 `ChangeStreamReader` 判分区[诊断与恢复窗口](docs/transfer-任务语义与同步模式.md#65-诊断与恢复窗口)。Monitor 只读[专业执行规范](../docs/spec/tasks/执行监控.md#transfer-专业执行读取与响应)的安全投影，不直连 Kafka 或私表。展示不证明实际提交、恢复、停止或权限通过。
 
 #### 业务 Kafka DLQ 与 replay
 
@@ -191,7 +195,7 @@ Develop 完整当次工作流表格也走同一导出会话和 bounded `sync`：
 - `transfer.capture_resources` 仅存通用 generation 事实，私有资源归一对一子表，禁止占位，见[Capture 资源登记](docs/数据库架构.md#六cdc-capture-generation-与资源登记)和[捕获资源所有权与登记](../docs/spec/tasks/CDC审批与捕获生命周期.md#捕获资源所有权与登记)。三库共用 `DatabaseCDCTaskSpec`、capture supervisor、continuous worker、API、capability 与 Console。只按 System Engine 解析 Provider。
 - 任务级源端槽／WAL 与 Debezium 事件捕获延迟沿[PostgreSQL 任务源端指标](../docs/spec/tasks/CDC审批与捕获生命周期.md#postgresql-任务源端指标)，消息缓冲沿[任务消息缓冲持续观测](../docs/spec/tasks/CDC审批与捕获生命周期.md#任务消息缓冲持续观测)；三者由 Capture 后台维护当前 generation 的独立有效期，不从运行资源汇总推断。源 SQL、定向 Jolokia、安全 DTO 与 CAS 持久化复用 `make test-transfer-backend`、`make test-transfer-postgres`，部署端口／白名单沿 `make test-dev-lifecycle` 和 `make test-monitor-metrics-config`，Monitor／Console 页面沿各自 CDC 浏览器门禁；这些检查不替代应用部署后的真实任务采样。
 - CDC Pause 不停 connector，见[暂停与保留窗口](../docs/spec/tasks/CDC审批与捕获生命周期.md#暂停与保留窗口)。Stop 不可逆，须确认并核验源身份。[停止确认与清理顺序](../docs/spec/tasks/CDC审批与捕获生命周期.md#停止确认与清理顺序)、[恢复资格与终态判定](../docs/spec/tasks/CDC审批与捕获生命周期.md#恢复资格与终态判定)和[保留对象与清理验收](../docs/spec/tasks/CDC审批与捕获生命周期.md#保留对象与清理验收)分管清理、失败重试及业务数据与审计保留。须取实停与清理证据。
-- 数据库 CDC 固定使用 Debezium Connect 3.6.0.Final schemaless JSON，操作归一化、源类型与编码统一见[CDC 正式契约](../docs/spec/tasks/Transfer数据库CDC.md#transfer-数据库-cdc-v1-契约postgresqlmysqloracle)。Oracle Spatial 按冻结 XY/XYZ 维度使用 generation-owned WKB BLOB／GeoJSON CLOB，再由同一 adapter 输出 EWKB，内部载体不开放普通业务 LOB；详情见[Oracle CDC 配置](docs/transfer-基本概念及配置说明.md#oracle-cdc)。协议错误不推进 offset，schema drift 以 `schema_change_blocked` 阻塞，审批条件与显式恢复见[Schema drift 与审批恢复](docs/transfer-基本概念及配置说明.md#schema-drift-与审批恢复)。未支持项及增强规划见[当前限制](docs/transfer-基本概念及配置说明.md#cdc-未支持项与运行事实)与[后续能力清单](../docs/plan/transfer后续能力清单.md#三数据库-cdc)；源捕获维度不代表目标写入维度或真实验收通过，已有范围与缺口见[Oracle 验收边界](docs/transfer-基本概念及配置说明.md#oracle-既有验证与验收边界)和[专项入口说明](README.md#oracle-cdc-专项入口缺口)。
+- Debezium Connect 3.6.0.Final schemaless JSON 按[CDC 正式契约](../docs/spec/tasks/Transfer数据库CDC.md#transfer-数据库-cdc-v1-契约postgresqlmysqloracle)解码。[Oracle CDC 配置](docs/transfer-基本概念及配置说明.md#oracle-cdc)按冻结 XY/XYZ 从 generation 专属 WKB BLOB／GeoJSON CLOB 转 EWKB，不开放业务 LOB。协议错误不推进 offset，`schema_change_blocked` 沿[Schema drift 与审批恢复](docs/transfer-基本概念及配置说明.md#schema-drift-与审批恢复)。[当前限制](docs/transfer-基本概念及配置说明.md#cdc-未支持项与运行事实)和[后续能力清单](../docs/plan/transfer后续能力清单.md#三数据库-cdc)不外推目标维度或实测，见[Oracle 验收边界](docs/transfer-基本概念及配置说明.md#oracle-既有验证与验收边界)与[专项入口说明](README.md#oracle-cdc-专项入口缺口)。
 - 审批补扫按请求持久化 claim，见[CDC 契约](../docs/spec/tasks/CDC审批与捕获生命周期.md#审批补扫-claim-接管与失败)和[数据库 claim 边界](docs/数据库架构.md#审批补扫-claim-与失败边界)（接管、迟到结果、`TRANSFER_META_SCAN_CLAIM_TTL` 与 HTTP 超时）。GET 只读，Meta 提交 `failed` 后不重试、不回滚已应用变更。[审批与恢复](docs/数据库架构.md#审批与显式恢复)要求显式 Resume，[公共观测与验收](docs/数据库架构.md#schema-change-公共观测与验收)区分提交、完成及安全 DTO。
 
 #### 任务删除与物理清理
@@ -229,9 +233,10 @@ bounded 字段血缘复用同次 Provider 证据与实际 field mapping；多来
 
 ### bounded 失败诊断
 
-Transfer bounded 执行失败的诊断沿既有 `error_details.code` 输出：不可证明查询输出血缘的类型化 `plugin.ErrQueryOutputLineageUnresolved`（含逐层 `%w` 包装）在唯一完成事务中保存 `query_output_lineage_unresolved`。执行完成内部接口传递 error，不先转字符串再猜测原因；私有 message 仍仅用于内部诊断，专业响应继续通过 Common Observation 隐藏原始文本。Hosted 派生查询拒绝验收只匹配该稳定 code、failed 终态、本次执行身份、零写入与空目标前后事实，不消费已删除的 error_msg，也不把连接错误或同文案字符串当作保护拒绝。T1 覆盖类型化／包装／无关错误、当前租约下完成与专业响应隐藏文本；现有 Transfer PostgreSQL 读取隔离门禁复验诊断字段及权限，已有门禁登记承接，不新增数据库或测试入口。
+bounded 完成接口传原 error，唯一完成事务按类型和阶段写 `addp.execution-failure/v3`，专业详情与 Monitor 复用安全 `ExecutionFailure`，私有正文不出 Common Observation。
 
-Transfer bounded 保护失败在实际边界保留类型化准备／结果标记，唯一完成事务据此写入 `addp.execution-failure/v3` 的 `data_protection_required` 原因；血缘不可证明仍保留原稳定 `query_output_lineage_unresolved` 码，其他保护拒绝使用 `data_protection_required`。专业详情复用共享 ExecutionFailure，与 Monitor 消费同一安全诊断，不显示原始错误正文；Provider 类型化查询错误与 SQLSTATE 优先保留原查询失败性质，连接／普通读取错误不能仅凭相同文案误判为保护拒绝。现有 T1、Transfer 前端与 PostgreSQL 门禁、Security Hosted suite 自动发现承接，不新增入口或依赖。
+- `plugin.ErrQueryOutputLineageUnresolved`（含逐层 `%w`）写 `error_details.code=query_output_lineage_unresolved`。其他准备／结果保护拒绝用 `data_protection_required`，保留保护原因。Provider 查询错误与 SQLSTATE 优先，禁按连接或读取报错文案猜保护拒绝。
+- T1 验类型、包装、反例、租约下完成和脱敏。PG 读取隔离验字段与权限，前端与 Security Hosted 另验。派生查询 Hosted 只认本次执行、failed、准确血缘码、零写和目标前后为空，不读 `error_msg`。
 
 ### 生产来源与写后扫描
 
@@ -249,7 +254,9 @@ Manager 导入的创建/启动只在同步请求内转发 User 凭据。Manager 
 
 ### Cleanup 执行边界
 
-Cleanup 使用 Common 持久 Runner，System 预建子执行，Transfer 不消费旧 Redis Cleanup 请求。外部效果先持久登记准确目标并复核原用户授权，未知效果不重发；原运行体迟到停止证明只更新私有控制事实。专业结果、公共回执及最终任务变更同事务提交。`runtime_sessions`／`cleanup_operations` 不随普通任务私有状态删除而抹除，不自动开放曾发生外部清理的任务。首期 closed Tenant 与无可信 User 来源的清理继续阻断。标准验证为 `make test-module MODULE=transfer GO_ONLY=1`、`make test-transfer-postgres`，后者按包串行执行并包含 Cleanup Owner 原子性与 runtime fencing 场景；不据此声称真实 Kafka/CDC 或 Hosted 清理通过。
+System 预建子执行，由 [Common 持久 Runner](../docs/spec/addp-cleanup体系规范.md) 驱动，禁旧 Redis 请求。先登记精确外部目标再复核原用户，效果未知不重发，迟到停止证明仅改私有控制事实。专业结果、公共回执和最终任务变更同事务。保留 `runtime_sessions`／`cleanup_operations`，发生过外部清理不自动重开。closed Tenant 或无可信 User 来源阻断。
+
+`make test-module MODULE=transfer GO_ONLY=1` 和 `make test-transfer-postgres`（按包串行）验 Owner 原子性与 runtime fencing，不证明真实 Kafka／CDC 或 Hosted 清理。
 
 ## 前端公开路由
 
