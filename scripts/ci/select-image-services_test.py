@@ -356,6 +356,35 @@ class SelectImageServicesTest(unittest.TestCase):
                     changed = MODULE.changed_paths_from_git(self.repository, before)
                     self.assertEqual(expected, self._select(*changed))
 
+    def test_new_python_backend_test_keeps_only_product_inputs(self):
+        self.init_history()
+        original = (".PHONY: test test-copilot test-go\n" + MAKEFILE
+                    + "\nregistry-start:\n\t@./scripts/registry/start.sh\n"
+                    + "\ntest-jupyter-container:\n\t@bash scripts/test/jupyter-isolation.sh\n"
+                    + "\ntest: check-node-runtime test-copilot \\\n\ttest-go\n")
+        updated = original.replace(" test-copilot ", " test-copilot test-knowledge ").replace(
+            "\ntest:", "\ntest-knowledge: ## Knowledge\n"
+            "\t@cd knowledge/backend && venv/bin/python -m unittest discover -s tests -v\n\ntest:",
+        )
+        base = self.commit("Makefile", original)
+        added = self.commit("Makefile", updated)
+        self.assertEqual(set(), MODULE.changed_image_paths(self.repository, base, added))
+        mixed = self.commit("meta/backend/input", "change")
+        self.assertEqual(["meta-backend", "meta-worker"],
+                         self._select(*MODULE.changed_image_paths(self.repository, base, mixed)))
+        for unsafe in (updated.replace("cd knowledge/", "cd other/"),
+                       updated.replace(" -v\n", " -v\n\t@$(eval BUILD_ARGS := unsafe)\n"),
+                       updated.replace("test-copilot test-knowledge test-go", "test-copilot test-go"),
+                       updated.replace("check-node-runtime test-copilot", "test-go"),
+                       updated + "IMAGE_BUILD_ARGS := --debug\n"):
+            revision = self.commit("Makefile", unsafe)
+            self.assertIn("Makefile", MODULE.changed_image_paths(self.repository, base, revision))
+        for target in ("registry-start", "test-jupyter-container", "build-images"):
+            edge = f"\n{target}: test\n"
+            parent = self.commit("Makefile", original + edge)
+            child = self.commit("Makefile", updated + edge)
+            self.assertEqual({"Makefile"}, MODULE.changed_image_paths(self.repository, parent, child))
+
     def test_standalone_package_does_not_build_product_images(self):
         self.init_history()
         source = MAKEFILE + ("\npackage-monolith-site: package-monolith\n\t@python3 monolith/deployment.py package\n\n"

@@ -56,6 +56,8 @@ Job 输出一行 `ADDP_CI_GATE_RESULT ` 加 JSON，含 workflow、事件、workf
 
 `make build-images` 是产品镜像唯一调度入口，最多两路。按 Dockerfile、专用 ignore、构建上下文和打包目录选服务。版本、基础镜像、公共准备或输出变化选完整镜像组。前端按锁安装，根 Node 版本变化选全部前端镜像。入口负责基础镜像预热、日志隔离、失败汇总、中断进程与临时目录清理。
 
+新增独立 Python 后端单测时，移除该模块的固定 unittest 入口及其在 `.PHONY` 和 `test` 中各一次的登记后，根 Makefile 须与原文件逐字节一致。编译、镜像选择与构建、Node 检查、临时仓库及 Jupyter 隔离入口均须为独立直接命令，才可仅按其余变更选择镜像。模块测试和权限验证仍按实际输入执行。
+
 Manager Hosted 的 Infra MinIO 缓存仅按 Infra 输入精确命中。键绑定 Linux amd64、缓存脚本、解析后的镜像、Compose 构建定义、Dockerfile、专用 ignore、放行源码的 Git 跟踪文件和执行权限。新 Runner 须热验 Compose 构建、Dockerfile RUN 及 Server/mc 二进制摘要。缺热验、归档损坏或构建失败均阻断，部署前删除转移归档。
 
 <a id="frontend-deterministic-job-budget"></a>
