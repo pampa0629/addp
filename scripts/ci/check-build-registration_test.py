@@ -1118,12 +1118,17 @@ class MonolithSiteTest(unittest.TestCase):
         current = "0213b5fb7ef6e5916435193b88e91c85a647701cfd0c68c2872e5305bec5f504"
         inference = "b6241dcf5615d8472bf9a203f6685d4e2972f15054abc9337d390ce11bc37370"
         clarified = "c41d7afc6cff78190e4258bef2dd77cc6719ca8dd2f7efb77451ada8783317ac"
+        workers = "f3b6a93335ed982a8f8cae02e13595b08610e978fc5f334f92371057c5d3664c"
         for pair, expected in [((previous, current), "optional_defaults"), ((inference, previous), "inference"),
-                               ((previous, clarified), "optional_defaults"), ((current, clarified), "optional_defaults")]:
+                               ((previous, clarified), "optional_defaults"), ((current, clarified), "optional_defaults"),
+                               ((previous, workers), "optional_defaults"), ((current, workers), "optional_defaults"),
+                               ((clarified, workers), "optional_defaults"), ((workers, workers), None)]:
             with self.subTest(pair=pair), patch.object(site, "template_fingerprint", side_effect=pair):
                 self.assertEqual(site.runtime_transition(Path("old"), {}), expected)
         for pair in [(current, previous), (inference, current), (previous, "unknown"), (clarified, previous),
-                     (clarified, current), (inference, clarified), ("unknown", clarified), (current, "unknown")]:
+                     (clarified, current), (inference, clarified), ("unknown", clarified), (current, "unknown"),
+                     (inference, workers), ("unknown", workers), (workers, "unknown"),
+                     (workers, previous), (workers, current), (workers, clarified)]:
             with patch.object(site, "template_fingerprint", side_effect=pair), self.assertRaisesRegex(SystemExit, "未核准"):
                 site.runtime_transition(Path("old"), {})
 
