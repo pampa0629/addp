@@ -60,51 +60,58 @@ func (b *AuthorizationFactsBatch) Validate(q AuthorizationFactsQuery) error {
 	return nil
 }
 
-func decodeFactsObject(raw []byte, maxBytes int, value any, required ...string) error {
+// Decode only the envelope here. Each result and each non-null fact has its
+// own strict UnmarshalJSON, including the tighter depth limit on facts.
+func decodeFactsObject(raw []byte, maxBytes int, fields map[string]any) error {
 	if len(raw) > maxBytes || !utf8.Valid(raw) {
 		return errors.New("invalid authorization facts envelope size")
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
-	keys, err := authorizationJSONValue(d, 0, 24)
-	if err != nil {
-		return err
+	if token, err := d.Token(); err != nil || token != json.Delim('{') {
+		return errors.New("invalid authorization facts envelope")
+	}
+	for d.More() {
+		token, err := d.Token()
+		key, ok := token.(string)
+		if err != nil || !ok || fields[key] == nil {
+			return errors.New("unknown or duplicate authorization facts envelope field")
+		}
+		if err := d.Decode(fields[key]); err != nil {
+			return err
+		}
+		delete(fields, key)
+	}
+	if token, err := d.Token(); err != nil || token != json.Delim('}') || len(fields) != 0 {
+		return errors.New("incomplete authorization facts envelope")
 	}
 	if _, err := d.Token(); err != io.EOF {
 		return errors.New("trailing authorization facts envelope")
 	}
-	for _, key := range required {
-		if !keys[key] {
-			return errors.New("missing authorization facts envelope field")
-		}
-	}
-	d = json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	return d.Decode(value)
+	return nil
 }
 
 func (r *AuthorizationFactsResult) UnmarshalJSON(raw []byte) error {
-	type wire AuthorizationFactsResult
-	var value wire
-	if err := decodeFactsObject(raw, MaxAuthorizationFactsBytes+256, &value, "item_fingerprint", "facts"); err != nil {
+	var value AuthorizationFactsResult
+	if err := decodeFactsObject(raw, MaxAuthorizationFactsBytes+256, map[string]any{
+		"item_fingerprint": &value.ItemFingerprint, "facts": &value.Facts,
+	}); err != nil {
 		return err
 	}
 	if !ValidItemFingerprint(value.ItemFingerprint) {
 		return errors.New("invalid authorization facts result identity")
 	}
-	*r = AuthorizationFactsResult(value)
+	*r = value
 	return nil
 }
 
 func (b *AuthorizationFactsBatch) UnmarshalJSON(raw []byte) error {
-	type wire AuthorizationFactsBatch
-	var value wire
-	if err := decodeFactsObject(raw, MaxAuthorizationFactsBatchBytes, &value, "data"); err != nil {
+	var value AuthorizationFactsBatch
+	if err := decodeFactsObject(raw, MaxAuthorizationFactsBatchBytes, map[string]any{"data": &value.Data}); err != nil {
 		return err
 	}
 	if len(value.Data) == 0 || len(value.Data) > MaxAuthorizationFactsQueryItems {
 		return errors.New("invalid authorization facts result count")
 	}
-	*b = AuthorizationFactsBatch(value)
+	*b = value
 	return nil
 }
