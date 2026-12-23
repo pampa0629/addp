@@ -233,7 +233,7 @@ python3 monolith/deployment.py status
 |---|---|
 | 查模式与容器 | `./addp version` 记下版本和模式，`./addp status` 查容器。 |
 | 停机与恢复 | 暂停新任务，待在途结束后 `./addp stop`。单体用 `./addp start`，微服务用 `./addp microservices`。 |
-| 只读诊断 | `./addp diagnose`，加 `--json` 输出结构化结果。核引擎、网络归属、常驻容器和回环 `/health/ready`。停止、部分运行、形态冲突或未就绪返回非零。无探针只证进程状态。 |
+| 只读诊断 | `./addp diagnose`，加 `--json` 输出结构化结果。`component_ok.core` 汇总当前模式的核心服务和入口，已选 AI、栅格、CDC 分别报告常驻容器状态。核引擎、网络归属、常驻容器和回环 `/health/ready`。停止、部分运行、形态冲突或未就绪返回非零。无探针只证进程状态。 |
 
 Worker 和选装组件随站点启停，切换后端时保持运行，不增宿主端口。站点限隔离内网和回环 HTTP，完整观测另配专用证书与受控 HTTPS。就绪后另验 IAM 初始化、Gateway 业务接口、所选组件和外部数据链路。计算引擎及 Business 独立安装。
 
@@ -247,12 +247,28 @@ addp --base-url "$url" auth login --device
 ./addp diagnose-cdc --base-url "$url" --tenant 2 --observe 20
 ```
 
-只读当前租户可见的持续 CDC 任务，空列表仅限此范围。JSON 按任务 ID 分组。
+站点 CDC 组件正常仅说明 Redpanda 和 Connect 容器正常。租户诊断只读当前租户可见的持续 CDC 任务，空列表仅限此范围。JSON 按任务 ID 分组。
 
 1. 先查 `capture`。`task_not_running` 表示 Connect 内部任务未运行，`source_offline` 表示源库探测离线。暂停消费仍要求捕获健康。
 2. 再看 `consumption`、已提交位点和积压。`position_lost` 按原任务恢复规则处理。默认只查一次，`--observe`（0–120 秒）只对运行中积压再查一次。同代次、时间递增、有效期衔接才可比较。`no_progress` 仅指窗口内积压且未推进，缺样或不可比时进度未知。
 
 需复核或查询失败返回非零。不读消息正文、不操作连接器或恢复消费。目标数据另核业务记录。
+
+**恢复暂停的 CDC 消费前**，用同一租户会话执行下列只读检查。它与 `--observe` 分开使用。
+
+```bash
+./addp diagnose-cdc --base-url "$url" --tenant 2 --check-resume
+```
+
+仅当有可见的暂停任务时，命令才用现有 `meta.catalog.read` 权限读取一次 Meta 引擎列表。根据任务配置匹配源和目标，只输出两端的状态，不输出定位符、连接信息或引擎名称。普通诊断无需这项权限。
+
+| 结果 | 操作 |
+| --- | --- |
+| `resume_check=passed` | 任务已暂停且空闲，捕获健康，采样有效，提交位点仍在保留范围，源和目标引擎最近均报在线。核对代次、位点和业务窗口后再由授权用户恢复。 |
+| `resume_check=blocked` | 保持暂停。先查捕获和位点，再看 `source_engine`、`target_engine`。`offline` 时核对相应数据库及网络，`checking` 时等待探测完成，`unknown` 时核对目录可见性、任务配置和服务状态。 |
+| `resume_check=not_applicable` | 该任务未暂停。若 `paused_tasks=0`，请核对租户、可见范围和任务状态。 |
+
+无暂停任务、任一检查未通过或普通诊断仍需复核时返回非零。引擎状态取自平台最近一次探测，停启数据库后须等待探测更新。命令不直连业务库、不验证写入授权或源日志连续性，不调用恢复接口。实际恢复时仍由 Transfer 执行实时校验。
 
 #### 导出脱敏诊断包
 
@@ -268,7 +284,7 @@ gzip -dc addp-diagnose-xxxxxxxx.json.gz | python3 -m json.tool
 
 | 字段 | 排查方法 |
 | --- | --- |
-| `release`、`site.mode`、`site.components` | 核对版本、架构、制包提交、运行模式和已选组件。独立扩展只列已安装名称，运行状态另查。 |
+| `release`、`site.mode`、`site.components`、`site.component_ok` | 核对版本、架构、制包提交、运行模式、已选组件及其状态。独立扩展只列已安装名称，运行状态另查。 |
 | `site.bound`、`site.ready`、`site.services` | 先检查回环绑定和入口，再查异常容器、镜像是否相符、重启次数、退出码、内存不足标记和最近的探针结束时间与退出码。未配置探针时没有探针记录。 |
 | `resources` | 查看引擎核数和内存、站点及 Docker 数据盘剩余字节。两个路径可能共用磁盘，余量不可相加。`usage` 是运行中平台容器的瞬时 CPU 和内存百分比，CPU 可超过 100%。`missing_usage` 列出未采到的服务，缺失不能按零计算。 |
 | `upgrade_pending` | 为真时保持停机，按恢复章节处理本次升级。 |
@@ -348,7 +364,7 @@ CDC 冷备含 Redpanda 数据和 Kafka Connect 的 `/kafka/config`、`/kafka/dat
 
 升级沿用原绝对路径和站点状态，新解包目录移到 `site`，旧版文件及自放在旧目录中的其他文件移到备份的 `release/`。沿用原数据库与 IAM，执行模块迁移和声明发布后以单体形态启动。无需重新初始化管理员。核对原账号、租户、业务记录和组件选择，按需用 `./addp extension <名称> start` 启动已安装的扩展。
 
-**Business MySQL 源**　升级后保持同步暂停，运行 `./addp extension business start`。业务库就绪后用 `diagnose-cdc` 核 Transfer 捕获和位点。Connect 健康仍可能因早于 MySQL 启动而无法解析源库地址。仅确认该原因且未恢复时，在维护窗口保持 Business 运行、停稳其他任务，依次执行 `./addp stop`、`./addp start --check`、`./addp start`（整个平台短暂停机）。原代次正常且位点未变才恢复同步，核积压与新增数据。禁止删连接器、清卷或重置位点。
+**Business MySQL 源**　升级后保持同步暂停，运行 `./addp extension business start`。Connect 早于 MySQL 启动时，内部任务可能因解析源库地址失败或连接被拒而停止。单体模式下，源库恢复且原身份、授权和连接器配置等校验通过后，Transfer 可尝试重启失败的内部任务，消费仍暂停。用 `diagnose-cdc --check-resume` 核对捕获、位点和两端引擎。仅确认该原因且未恢复时，在维护窗口保持 Business 运行、停稳其他任务，依次执行 `./addp stop`、`./addp start --check`、`./addp start`（整个平台短暂停机）。原代次正常且位点未变才恢复同步，核积压与新增数据。禁止删连接器、清卷或重置位点。
 
 #### 恢复未完成的单体升级
 
