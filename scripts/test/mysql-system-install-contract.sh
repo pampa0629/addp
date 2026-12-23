@@ -129,7 +129,12 @@ if [[ "$cdc_worker" != 1 ]]; then
 fi
 printf 'MySQL IAM fresh install has %s disabled confidential clients, including the CDC continuous Worker with no platform role\n' "$disabled_clients"
 test "$(echo "SELECT COUNT(*) FROM oauth_clients WHERE client_id='addp-cli' AND status='active' AND client_type='public' AND service_principal_id IS NULL" | admin)" = 1
-test "$(echo "SELECT COUNT(*) FROM role_assignments WHERE scope_type='platform' AND source_type='bootstrap'" | admin)" = 54
+# v52 adds a platform role to the existing Knowledge runtime and a separate publisher.
+platform_bindings=$(admin <<<"SELECT COUNT(*) FROM role_assignments WHERE scope_type='platform' AND source_type='bootstrap'")
+if [[ "$platform_bindings" != 56 ]]; then
+    printf 'Expected 56 platform bootstrap assignments, found %s\n' "$platform_bindings" >&2
+    exit 1
+fi
 test "$(echo "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND definer='iam_installer@%'" | admin)" = "$expected"
 # Exercise the forward replacement from all deployed revisions.
 migration_dir="$(dirname "$0")/../../system/backend/internal/migration"
