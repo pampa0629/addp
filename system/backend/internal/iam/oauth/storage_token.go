@@ -67,7 +67,7 @@ func (s *Storage) CreateAccessTokenSession(
 		ExpiresAt: expiresAt.UTC(),
 		CreatedAt: now,
 	})
-	TokenTimingFrom(ctx).record("token_insert", start, err != nil)
+	TokenTimingFrom(ctx).record("access_insert", start, err != nil)
 	return toFositeStorageError(err)
 }
 

@@ -10,6 +10,7 @@ import (
 
 // TokenTiming belongs to one synchronous token exchange. Only fixed stage
 // names and elapsed times enter diagnostics, never protocol inputs or errors.
+// Runtime capture redacts entire groups and durations with sensitive key names.
 type TokenTiming struct {
 	elapsed   map[string]time.Duration
 	gateStart time.Time
@@ -63,7 +64,7 @@ func (t *TokenTiming) Diagnostics(ctx context.Context, persisted bool) slog.Attr
 	for key, elapsed := range t.elapsed {
 		fields = append(fields, slog.Int64(key+"_ns", elapsed.Nanoseconds()))
 	}
-	return slog.Attr{Key: "oauth_token", Value: slog.GroupValue(fields...)}
+	return slog.Attr{Key: "oauth_issuance", Value: slog.GroupValue(fields...)}
 }
 
 // Delegate to the configured Fosite hasher unchanged, including its cost.
@@ -73,6 +74,6 @@ func (h timedClientHasher) Compare(ctx context.Context, hash, data []byte) error
 	start := time.Now()
 	err := h.Hasher.Compare(ctx, hash, data)
 	// A rotated secret can still match after an initial failed comparison.
-	TokenTimingFrom(ctx).record("client_secret_compare", start, false)
+	TokenTimingFrom(ctx).record("client_compare", start, false)
 	return err
 }
