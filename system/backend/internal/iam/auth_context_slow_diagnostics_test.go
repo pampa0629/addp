@@ -18,11 +18,11 @@ func TestSlowAuthContextDiagnosticThresholdAndSafeFields(t *testing.T) {
 	before, available := service.authContextPoolStats()
 	start := time.Now()
 	stages := map[string]time.Duration{"transaction_begin": time.Millisecond, "session_snapshot": 99 * time.Millisecond}
-	service.logSlowAuthContextResolution(ctx, start, start.Add(100*time.Millisecond-time.Nanosecond), stages, before, available)
+	service.logSlowAuthContextResolution(ctx, start, start.Add(100*time.Millisecond-time.Nanosecond), stages, before, available, sql.NullInt64{})
 	if output.Len() != 0 {
 		t.Fatal("fast successful resolution produced slow diagnostics")
 	}
-	service.logSlowAuthContextResolution(ctx, start, start.Add(100*time.Millisecond), stages, before, available)
+	service.logSlowAuthContextResolution(ctx, start, start.Add(100*time.Millisecond), stages, before, available, sql.NullInt64{})
 	var record map[string]any
 	entry := runtimelog.Normalize(runtimelog.Options{}, "stdout", output.Bytes(), 1, false)
 	if err := json.Unmarshal([]byte(entry.Message), &record); err != nil {
@@ -70,7 +70,7 @@ func TestSlowAuthContextDiagnosticPoolWaitIsSharedWindowEvidence(t *testing.T) {
 	}
 	start := time.Now()
 	service.logSlowAuthContextResolution(t.Context(), start, start.Add(150*time.Millisecond),
-		map[string]time.Duration{"transaction_begin": 150 * time.Millisecond}, before, available)
+		map[string]time.Duration{"transaction_begin": 150 * time.Millisecond}, before, available, sql.NullInt64{})
 	var record map[string]any
 	if err := json.Unmarshal(output.Bytes(), &record); err != nil {
 		t.Fatal(err)
@@ -85,7 +85,7 @@ func TestSlowAuthContextDiagnosticUnavailableStatsAreNotZeroWait(t *testing.T) {
 	service, output := authContextDiagnosticFixture(t)
 	start := time.Now()
 	service.logSlowAuthContextResolution(t.Context(), start, start.Add(time.Second),
-		map[string]time.Duration{"projection": time.Second}, sql.DBStats{}, false)
+		map[string]time.Duration{"projection": time.Second}, sql.DBStats{}, false, sql.NullInt64{})
 	var record map[string]any
 	if err := json.Unmarshal(output.Bytes(), &record); err != nil {
 		t.Fatal(err)
@@ -113,7 +113,7 @@ func TestSlowAuthContextSeparatesIdleChurnFromWait(t *testing.T) {
 	before, available := service.authContextPoolStats()
 	pool.SetMaxIdleConns(0)
 	start := time.Now()
-	service.logSlowAuthContextResolution(t.Context(), start, start.Add(time.Second), nil, before, available)
+	service.logSlowAuthContextResolution(t.Context(), start, start.Add(time.Second), nil, before, available, sql.NullInt64{})
 	var record map[string]any
 	if err := json.Unmarshal(output.Bytes(), &record); err != nil {
 		t.Fatal(err)
@@ -122,5 +122,23 @@ func TestSlowAuthContextSeparatesIdleChurnFromWait(t *testing.T) {
 		record["pool_open"] != float64(0) || record["pool_max_idle_closed_delta"] != float64(1) ||
 		record["pool_max_idle_time_closed_delta"] != float64(0) || record["pool_wait_count_delta"] != float64(0) {
 		t.Fatalf("unexpected idle close or wait: %#v", record)
+	}
+}
+
+func TestSlowAuthContextServerInterval(t *testing.T) {
+	service, out := authContextDiagnosticFixture(t)
+	start := time.Now()
+	for _, us := range []int64{0, 123456, -1} {
+		out.Reset()
+		service.logSlowAuthContextResolution(t.Context(), start, start.Add(time.Second), map[string]time.Duration{"transaction_begin": time.Second}, sql.DBStats{}, false, sql.NullInt64{Int64: us, Valid: true})
+		var record map[string]any
+		entry := runtimelog.Normalize(runtimelog.Options{}, "stdout", out.Bytes(), 1, false)
+		if err := json.Unmarshal([]byte(entry.Message), &record); err != nil {
+			t.Fatal(err)
+		}
+		v, present := record["pg_begin_to_snapshot_ms"]
+		if present != (us >= 0) || present && v != float64(us)/1000 || record["elapsed_ms"] != float64(1000) {
+			t.Fatalf("server interval for %d us: %v", us, record)
+		}
 	}
 }

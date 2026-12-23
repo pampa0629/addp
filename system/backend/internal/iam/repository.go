@@ -19,7 +19,8 @@ import (
 )
 
 type Repository struct {
-	db *gorm.DB
+	db               *gorm.DB
+	observeSlowBegin bool
 }
 
 func NewRepository(db *gorm.DB) *Repository {

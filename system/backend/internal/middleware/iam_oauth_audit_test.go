@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/addp/common/runtimelog"
 	"github.com/addp/system/internal/iam"
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 )
 
 type recordingIAMOAuthAuditWriter struct {
@@ -180,8 +183,69 @@ func TestOAuthTokenFailureAuditCancellation(t *testing.T) {
 				t.Fatal("missing request completion")
 			}
 			d := event.Diagnostics.Token
-			if d["failed_stage"] != "rate_limit" || d["rate_limit_ns"] == nil || d["access_request_ns"] != nil || d["failure_audit_ns"] == nil || d["request_canceled"] != true || d["audit_persisted"] != !tc.writeFails {
+			if d["rate_limit_failure"] != "unavailable" || d["failed_stage"] != "rate_limit" || d["rate_limit_ns"] == nil || d["access_request_ns"] != nil || d["failure_audit_ns"] == nil || d["request_canceled"] != true || d["audit_persisted"] != !tc.writeFails {
 				t.Fatal("unexpected token failure diagnostics")
+			}
+		})
+	}
+}
+
+type failedGateScript struct {
+	redis.Scripter
+	failure error
+	calls   int
+}
+
+func (s *failedGateScript) EvalSha(ctx context.Context, _ string, _ []string, _ ...interface{}) *redis.Cmd {
+	s.calls++
+	cmd := redis.NewCmd(ctx)
+	cmd.SetErr(s.failure)
+	return cmd
+}
+
+func TestOAuthGateFailureCategory(t *testing.T) {
+	for _, tc := range []struct {
+		failure error
+		kind    string
+	}{
+		{context.Canceled, "canceled"},
+		{context.DeadlineExceeded, "deadline"},
+		{redis.ErrPoolTimeout, "pool_timeout"},
+		{&net.OpError{Op: "read", Net: "private-marker", Err: os.ErrDeadlineExceeded}, "read_timeout"},
+		{&net.OpError{Op: "dial", Err: errors.New("private-marker")}, "dial_error"},
+		{&net.OpError{Op: "private-marker", Err: os.ErrDeadlineExceeded}, "network_error"},
+		{redis.ErrCrossSlot, "redis_reply"},
+		{errors.New("private-marker"), "unavailable"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			var out bytes.Buffer
+			logger.Init(logger.Options{Writer: &out})
+			t.Cleanup(func() { logger.Init(logger.Options{}) })
+			writer := &recordingIAMOAuthAuditWriter{}
+			audit, err := NewIAMOAuthFailureAuditMiddleware(writer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			script := &failedGateScript{failure: tc.failure}
+			router := gin.New()
+			router.Use(logging.LoggingMiddleware(), requestid.RequestIDMiddleware(), LoggerMiddleware(writer), audit)
+			router.POST("/api/v1/system/oauth/token", OAuthPublicRateLimitMiddleware(script, 1), func(*gin.Context) { t.Fatal("issuance reached") })
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/system/oauth/token", nil))
+			if w.Code != 503 || w.Body.String() != `{"error":"temporarily_unavailable"}` || script.calls != 1 || len(writer.events) != 1 || writer.events[0].EventName != "oauth.rate_limit.unavailable" || strings.Contains(out.String(), "private-marker") {
+				t.Fatal("response, audit, retries or redaction changed")
+			}
+			lines := bytes.Split(bytes.TrimSpace(out.Bytes()), []byte("\n"))
+			rec := runtimelog.Normalize(runtimelog.Options{}, "stdout", lines[len(lines)-1], 1, false)
+			var event struct {
+				Diagnostics map[string]map[string]any `json:"diagnostics"`
+			}
+			if err := json.Unmarshal([]byte(rec.Message), &event); err != nil {
+				t.Fatal(err)
+			}
+			gate := event.Diagnostics["oauth_issuance"]
+			if gate["rate_limit_failure"] != tc.kind || gate["failed_stage"] != "rate_limit" || gate["audit_persisted"] != true || gate["access_request_ns"] != nil {
+				t.Fatalf("failure lost: %v", gate)
 			}
 		})
 	}
