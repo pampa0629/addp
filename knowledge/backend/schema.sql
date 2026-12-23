@@ -1,5 +1,4 @@
--- Install once in the private Knowledge database, using its owner role.
-BEGIN;
+-- Run this installation as the owner in one transaction, in an empty private schema.
 CREATE TABLE library (
     tenant bigint NOT NULL CHECK (tenant > 0),
     id bigint GENERATED ALWAYS AS IDENTITY,
@@ -23,4 +22,3 @@ CREATE TABLE pdf_generation (
 );
 CREATE UNIQUE INDEX one_current ON pdf_generation (tenant, library, engine, item)
     WHERE state <> 'retired';
-COMMIT;
