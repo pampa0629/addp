@@ -5991,23 +5991,35 @@ def _d8_directions(values, xsize, ysize):
         if not math.isfinite(distance) or distance <= 0:
             raise _d8_error('distance')
         steps.append((dy, dx, code, codes[-dy, -dx], Fraction(distance)))
+    # Binary64 denominators are powers of two. Scaling all steps by the largest
+    # gives exact integer costs for both slope comparisons and flat paths.
+    scale = max(step.denominator for *_, step in steps)
+    steps = [(dy, dx, code, reverse, int(step * scale))
+             for dy, dx, code, reverse, step in steps]
     queue = []
     for row, col in np.argwhere(valid):
         row, col = int(row), int(col)
-        elevation = Fraction(float(values[row, col]))
-        best = 0
+        elevation = float(values[row, col])
+        top, divisor = elevation.as_integer_ratio()
+        best_drop, best_run = 0, 1
         for dy, dx, code, _, distance in steps:
             y, x = row + dy, col + dx
-            if 0 <= y < height and 0 <= x < width and valid[y, x] and values[y, x] < values[row, col]:
-                slope = (elevation - Fraction(float(values[y, x]))) / distance
-                if slope > best:
-                    best = slope
+            if 0 <= y < height and 0 <= x < width and valid[y, x] and values[y, x] < elevation:
+                bottom, neighbour_divisor = float(values[y, x]).as_integer_ratio()
+                # The centre denominator is common to all eight slopes.
+                drop = top * neighbour_divisor - bottom * divisor
+                run = neighbour_divisor * distance
+                if drop * best_run > best_drop * run:
+                    best_drop, best_run = drop, run
                     directions[row, col] = code
-        if best == 0 and outlets[row, col]:
+        if not best_drop and outlets[row, col]:
             directions[row, col] = 0
-        if np.isfinite(directions[row, col]):
+        if best_drop or outlets[row, col]:
             distances[row * width + col] = 0
             queue.append((0, row, col))
+    # Every valid cell already drains downhill or is an open terminal.
+    if len(queue) == np.count_nonzero(valid):
+        return directions
     heapq.heapify(queue)
     while queue:
         cost, row, col = heapq.heappop(queue)
