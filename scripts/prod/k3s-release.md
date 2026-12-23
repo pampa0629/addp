@@ -124,6 +124,39 @@ kubectl -n "$SITE_NAMESPACE" get "pdb/$BACKEND"
 
 滚动时最多多起一个 Pod，新副本连续就绪 15 秒后计入可用，后续替换带钩子的 Pod 时预留 10 秒供路由摘除。首次启用时旧 Pod 仍沿用旧退出策略。确认两端均就绪、进程独立续租，按请求 ID 核对两端业务响应。出现回归时停止后续模块，按留存清单恢复原模板、副本数和策略，撤回本次新增的 PDB，复验入口。仅回退 ReplicaSet 无法恢复副本数与滚动策略。
 
+## PostgreSQL 队列积压指标（可选）
+
+适用于已启用资源伸缩的有界 Worker。默认清单仍只使用 CPU 和内存。以下操作在已校验 SHA256SUMS 的离线包目录执行，输出到新目录。先核实集群聚合层已开启、HPA 使用独立控制器身份，且 `kubectl get apiservice v1beta1.external.metrics.k8s.io --ignore-not-found` 成功并返回空。已有提供方时须由它提供同名指标，禁止覆盖注册。平台库非 PostgreSQL 时沿用资源清单。
+
+```bash
+WORKER=meta-worker
+python3 k3s-release.py worker-backlog --bundle . --worker "$WORKER" \
+  --pending-per-replica 8 --output "../queue-$WORKER"
+python3 k3s-release.py worker-metrics --bundle . --namespace "$METRICS_NAMESPACE" \
+  --ca "$SERVING_CA" --output ../queue-adapter
+```
+
+**计数与授权**　每种 Worker 分别生成一次。在对应站点平台库由部署身份创建 `worker_metrics` schema，执行各自的 `pending.sql`。为每条路由准备独立只读登录，只给该 schema 的 USAGE 和对应单行视图的 SELECT。复核不能直接查 `common.task_executions`。只统计站点内 bounded、pending 的候选执行，按模块、任务类型及各自领取条件区分。Meta 排除仍在等待基础扫描的任务，Transfer 排除持续同步，Security 只数本模块发现任务。运行中任务不计入积压。授权、锁和租约仍由 Worker 最终检查。同一队列仅分配给一个伸缩目标，避免重复计算。
+
+**适配器**　每集群部署一次。使用冻结的 `infra/postgres` 镜像，先在各目标架构核实有 Python 3.9+、psql 和站点发布标签。仅运行 Python 计数服务。选择受信任的独立命名空间，限制 Secret、工作负载和网络访问，仅允许聚合代理入站、所需的 DNS 与指定数据库出站。不授予 Kubernetes 读写权限。按站点密钥流程预置同命名空间的 `addp-worker-metrics` Secret，包含以下文件，不写入发布包。
+
+- `tls.crt`、`tls.key` 为服务证书链与私钥，DNS SAN 覆盖 `addp-worker-metrics.<指标命名空间>.svc`。参数 `SERVING_CA` 指向签发链的公开 PEM CA 文件。
+- `proxy-ca.crt`、`proxy-name` 取自 kube-system 的 `extension-apiserver-authentication` 中的 requestheader 客户端 CA 和已核准代理证书 CN。核实用户名头为 `X-Remote-User`。指标值只接受经代理认证的 `system:serviceaccount:kube-system:horizontal-pod-autoscaler`。
+- `routes.json` 例如 `{"site-a":{"meta-worker":"site-a-meta","security-worker":"site-a-security"}}`。键为 Worker 所在命名空间和精确服务名，值为 `pg_service.conf` 的独立服务段名。该文件逐段提供 host、port、dbname、user、password 和站点 TLS 设置。正式库使用 verify-full 和随 Secret 挂载的数据库 CA。更新 Secret 后滚动替换适配器并复核路由。
+
+```bash
+kubectl create -f ../queue-adapter/adapter.json
+kubectl -n "$METRICS_NAMESPACE" rollout status deployment/addp-worker-metrics
+kubectl create -f ../queue-adapter/registration.json
+kubectl wait --for=condition=Available apiservice/v1beta1.external.metrics.k8s.io --timeout=60s
+kubectl -n "$SITE_NAMESPACE" apply -f "../queue-$WORKER/autoscaling.json"
+kubectl -n "$SITE_NAMESPACE" describe "hpa/$WORKER"
+```
+
+**验收和回退**　核实三项指标都有值。积压使用 `addp_worker_pending{worker="<服务名>"}`，返回队列总数，HPA 的 AverageValue 目标为每副本待领取数。示例 8 需按任务耗时和并行度校准。三项建议取最大值，沿用 1～6 副本和 300 秒缩容稳定窗口。观察积压触发的 SuccessfulRescale、两个实例分别领取、每笔仅一次完成、清空后回落。计数查询超时或异常返回 503，不填零。指标不可用时其他有效指标仍可触发扩容，缩容会受阻。长任务另验退出与接管。
+
+回退时逐个重新应用包内 `k3s-$WORKER-autoscaling.json`，确认 HPA 已移除 External。确定无其他消费者且仍属本次部署后，先删除本次 registration，再删除 adapter，按站点流程收回专用凭据和视图。不要删除共享资源。
+
 ## 有界 Worker 资源伸缩
 
 发布包根据冻结的 platform 镜像清单，为 `meta-worker`、`transfer-bounded-worker`、`quality-worker`、`security-worker` 中实际交付的服务生成各自的伸缩清单。每个服务分别选择启用。continuous Worker 的在途同步会话需要另行验证 checkpoint、退避和恢复；此有界任务配置只用于上述四种 Worker。

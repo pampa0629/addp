@@ -18,6 +18,11 @@ SPEC = importlib.util.spec_from_file_location(
 )
 RELEASE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(RELEASE)
+METRICS_SPEC = importlib.util.spec_from_file_location(
+    "k3s_worker_metrics", Path(RELEASE.__file__).with_name("k3s-worker-metrics.py")
+)
+METRICS = importlib.util.module_from_spec(METRICS_SPEC)
+METRICS_SPEC.loader.exec_module(METRICS)
 
 
 def frozen(arch):
@@ -256,6 +261,137 @@ class K3sReleaseTest(unittest.TestCase):
                 self.assertEqual(spread["labelSelector"], {"matchLabels": {"app.kubernetes.io/name": worker}})
                 self.assertEqual(spread["labelSelector"], budget["spec"]["selector"])
                 self.assertEqual(budget["spec"]["minAvailable"], 1)
+
+    def test_backlog_profile_preserves_resources_and_uses_per_worker_average(self):
+        for worker in RELEASE.WORKER_QUEUES:
+            with self.subTest(worker=worker), tempfile.TemporaryDirectory() as temp:
+                directory = Path(temp)
+                release = self.pair()
+                release["images"]["platform/" + worker] = release["images"]["platform/gateway"]
+                release["id"] = RELEASE.release_id(release)
+                (directory / "release.json").write_text(json.dumps(release))
+                RELEASE.write_worker_profiles(release, directory)
+                path = directory / f"k3s-{worker}-autoscaling.json"
+                original = json.loads(path.read_text())
+                output = directory / "result"
+                command = [sys.executable, RELEASE.__file__, "worker-backlog", "--bundle", temp,
+                           "--worker", worker, "--pending-per-replica", "13", "--output", str(output)]
+                subprocess.run(command, check=True)
+                result = json.loads((output / "autoscaling.json").read_text())
+                metric = result["items"][0]["spec"]["metrics"].pop()
+                self.assertEqual(result, original)
+                self.assertEqual(metric, {"type": "External", "external": {
+                    "metric": {"name": METRICS.METRIC, "selector": {"matchLabels": {"worker": worker}}},
+                    "target": {"type": "AverageValue", "averageValue": "13"}}})
+                self.assertTrue((output / "pending.sql").read_text().startswith(
+                    f"CREATE VIEW worker_metrics.{METRICS.VIEWS[worker]} AS\n"))
+                self.assertEqual(json.loads(path.read_text()), original)
+                for target in (0, -1, True, 2**31):
+                    with self.assertRaises(ValueError):
+                        RELEASE.with_backlog(original, worker, target)
+                original["items"][0]["spec"]["metrics"].pop()
+                with self.assertRaises(ValueError):
+                    RELEASE.with_backlog(original, worker, 1)
+
+    def test_worker_metrics_reuses_frozen_image_and_separates_cluster_registration(self):
+        import base64
+        import ssl
+
+        from unittest.mock import patch
+
+        release = self.pair()
+        ca = "site-test-ca"
+        with patch.object(ssl, "create_default_context") as trust:
+            objects, registration = RELEASE.worker_metrics(release, "queue-observer", ca)
+            trust.assert_called_once_with(ssl.Purpose.SERVER_AUTH, cadata=ca)
+        config, deployment, service = objects["items"]
+        self.assertEqual(config["data"]["adapter.py"], Path(METRICS.__file__).read_text())
+        self.assertEqual(registration["spec"]["service"], {**service["metadata"], "port": 443})
+        self.assertEqual(base64.b64decode(registration["spec"]["caBundle"]).decode(), ca)
+        self.assertNotIn("insecureSkipTLSVerify", registration["spec"])
+        pod = deployment["spec"]["template"]["spec"]
+        self.assertFalse(pod["automountServiceAccountToken"])
+        container, = pod["containers"]
+        self.assertEqual(container["image"], RELEASE.image_ref(release, "infra/postgres"))
+        self.assertEqual(container["imagePullPolicy"], "Never")
+        self.assertEqual(pod["nodeSelector"][RELEASE.release_label(release)], "ready")
+        with self.assertRaises(ssl.SSLError):
+            RELEASE.worker_metrics(release, "queue-observer", "invalid")
+        del release["images"]["infra/postgres"]
+        with patch.object(ssl, "create_default_context"), self.assertRaisesRegex(ValueError, "not in this ADDP release"):
+            RELEASE.worker_metrics(release, "queue-observer", ca)
+
+    def test_pending_queries_filter_candidates(self):
+        import sqlite3
+        from contextlib import closing
+
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("ATTACH ':memory:' AS common")
+            db.execute("""CREATE TABLE common.task_executions(
+                module, task_type, source, status, execution_boundary, tenant_id, execution_id,
+                execution_config, execution_authorization_id, authorization_expires_at, source_task_id)""")
+
+            def add(module, kind, source=None, status="pending", boundary="bounded", tenant=1,
+                    execution_id="x", config=None, grant=None, expiry=None, task=None):
+                db.execute("INSERT INTO common.task_executions VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                           (module, kind, source or module, status, boundary, tenant, execution_id,
+                            json.dumps(config or {}), grant, expiry, task))
+
+            def count(worker):
+                select = RELEASE.backlog_query(worker).split(" AS\n", 1)[1]
+                return db.execute(select).fetchone()[0]
+
+            add("meta", "scan", execution_id="base", status="running")
+            for tenant in (1, 2):
+                add("meta", "scan", tenant=tenant, config={"production_basic_execution_id": "base"})
+            self.assertEqual(count("meta-worker"), 1)
+            db.execute("UPDATE common.task_executions SET status='success' WHERE execution_id='base'")
+            self.assertEqual(count("meta-worker"), 2)
+            add("transfer", "sync", boundary="continuous")
+            add("transfer", "sync", config={"object_source": {}})
+            add("transfer", "sync", config={"object_source": {}}, grant=1)
+            add("transfer", "sync", config={"object_source": {}}, grant=1, expiry=1)
+            add("transfer", "sync", source="manager", config={"filegdb_source": {}})
+            add("transfer", "sync", source="manager", config={"filegdb_source": {}}, task=1)
+            add("transfer", "sync")
+            self.assertEqual(count("transfer-bounded-worker"), 3)
+            add("quality", "quality_plan")
+            add("quality", "quality_plan", grant=1)
+            add("quality", "quality_plan", source="orchestrator")
+            self.assertEqual(count("quality-worker"), 2)
+            add("security", "sensitive_data_discovery")
+            add("security", "sensitive_data_discovery", source="other")
+            add("security", "sensitive_data_discovery", status="success")
+            self.assertEqual(count("security-worker"), 1)
+
+    def test_external_gauge_denies_cross_queue_and_never_invents_zero(self):
+        from unittest.mock import patch
+
+        routes = METRICS.validated_routes({"one": {"meta-worker": "meta-db"}})
+        url = METRICS.BASE + "/namespaces/one/" + METRICS.METRIC
+        users = [METRICS.CONTROLLER]
+        match = url + "?labelSelector=worker%3Dmeta-worker"
+        with patch.object(METRICS.subprocess, "check_output") as query:
+            for path, identities in [(match, None), (match, ["ordinary"]), (match, users * 2),
+                                     (match.replace("/one/", "/two/"), users), (url, users),
+                                     (match.replace("meta-worker", "security-worker"), users),
+                                     (match + "&labelSelector=worker%3Dmeta-worker", users)]:
+                self.assertIn(METRICS.response(path, identities, routes)[0], (403, 404))
+            query.assert_not_called()
+            query.return_value = "0\n"
+            code, data = METRICS.response(match, users, routes)
+            self.assertEqual(code, 200)
+            item, = data["items"]
+            self.assertEqual(item["value"], "0")
+            self.assertEqual(item["metricLabels"], {"worker": "meta-worker"})
+            self.assertEqual(query.call_args.kwargs["env"]["PGSERVICE"], "meta-db")
+            for result in ("", "-1", "0\n1"):
+                query.return_value = result
+                self.assertEqual(METRICS.response(match, users, routes)[0], 503)
+            query.side_effect = subprocess.TimeoutExpired("psql", 4)
+            self.assertEqual(METRICS.response(match, users, routes)[0], 503)
+        with self.assertRaises(ValueError):
+            METRICS.validated_routes({"one": {"meta-worker": "db"}, "two": {"meta-worker": "db"}})
 
     def test_render_rejects_unfrozen_image_and_scheduler_bypass(self):
         release = self.pair()
