@@ -645,11 +645,13 @@ def validate_registration(repository: Path) -> list[str]:
         )
         scope_job = scope_match.group("job") if scope_match else ""
         controls = re.findall(r"(?m)^    (?:if|needs|continue-on-error):.*$", consistency_job)
-        reuse_guard = "    if: always() && !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.platform-build-scope.result != 'success' || needs.platform-build-scope.outputs.platform_covered != 'true')"
+        reuse_guard = "    if: always() && !cancelled() && (needs.platform-build-scope.result != 'success' || (needs.platform-build-scope.outputs.documentation_checked != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.platform-build-scope.outputs.platform_covered != 'true')))"
+        docs = "      documentation_checked: ${{ steps.scope.outcome == 'success' && steps.scope.outputs.scope == 'documentation' && steps.scope.outputs.platform_checks == 'documentation' && steps.scope.outputs.base != '' && steps.scope.outputs.documentation_checked == 'true' }}"
         evidence = "      platform_covered: ${{ steps.scope.outputs.platform_checks == 'full' && steps.images.outputs.platform_plan == format('online:{0}', steps.scope.outputs.online_targets) && steps.scope.outputs.format_docs == '' && steps.image_control.outputs.only == 'false' && steps.images.outputs.platform_covered == 'true' }}"
         if (controls != ["    needs: platform-build-scope", reuse_guard]
+                or [line for line in scope_job.splitlines() if line.startswith("      documentation_checked:")] != [docs]
                 or [line for line in scope_job.splitlines() if line.startswith("      platform_covered:")] != [evidence]):
-            errors.append("Platform consistency may only skip verified main pushes")
+            errors.append("Platform consistency may only skip verified documentation or covered main pushes")
         if not checks_merge_parents(re.split(r"(?m)^      - ", scope_job)[1:]):
             errors.append("Platform selection must fetch both PR merge parents and full history for other events")
         scope_expected = (

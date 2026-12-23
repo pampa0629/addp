@@ -353,7 +353,7 @@ type UpdateQueryServiceRequest struct {
 	Version     int64    `json:"version" binding:"required,gt=0"`
 	Title       *string  `json:"title,omitempty"`
 	Description *string  `json:"description,omitempty"`
-	Keywords    []string `json:"keywords,omitempty"`
+	Keywords    []string `json:"keywords"`
 	// 仅修改已发布 SQL 可选参数的默认值，不更改参数声明 | Defaults of published optional SQL parameters only.
 	NamedParameterDefaults map[string]interface{} `json:"named_parameter_defaults,omitempty"`
 
@@ -373,11 +373,12 @@ type UpdateQueryServiceRequest struct {
 
 // QueryServiceDTO 查询服务 DTO
 type QueryServiceDTO struct {
-	SourceRevision string `json:"source_revision,omitempty"`
-	CanManage      bool   `json:"can_manage"`
-	Version        int64  `json:"version"`
-	ServiceVersion string `json:"service_version"`
-	ID             uint   `json:"id"`
+	Draft          *QueryDraftView `json:"draft,omitempty"`
+	SourceRevision string          `json:"source_revision,omitempty"`
+	CanManage      bool            `json:"can_manage"`
+	Version        int64           `json:"version"`
+	ServiceVersion string          `json:"service_version"`
+	ID             uint            `json:"id"`
 
 	TenantID    uint     `json:"tenant_id"`
 	ServiceName string   `json:"service_name"`

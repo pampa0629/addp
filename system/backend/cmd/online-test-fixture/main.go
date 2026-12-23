@@ -36,7 +36,7 @@ const pgAuthorizationWorkspaceRoleKey = "tenant.source_data_authorizer"
 const securityMaskingEligibilityRoleKey = "online.security_masking_eligible"
 
 var securityRoleReaderPermissions = []string{
-	"service.definition.read", "service.definition.create", "service.definition.update", "service.definition.delete",
+	"service.definition.read", "service.definition.create", "service.definition.update", "service.definition.publish", "service.definition.offline", "service.definition.delete",
 	"service.data_read.execute", "meta.catalog.read",
 }
 
@@ -309,7 +309,7 @@ var metricPermissions = []string{
 	"model.dw_layer.create", "model.logical_model.create", "model.logical_model.read", "model.logical_model.update",
 	"model.metric_implementation.create", "model.metric_implementation.read", "model.metric_implementation.update",
 	"model.metric_implementation.publish", "model.metric_implementation.offline",
-	"service.definition.create", "service.definition.read", "service.definition.update", "service.definition.delete",
+	"service.definition.create", "service.definition.read", "service.definition.update", "service.definition.publish", "service.definition.delete",
 	"service.data_read.execute", "system.execution_authorization.create",
 }
 
@@ -475,7 +475,7 @@ func suitePermissions(suite string) ([]string, error) {
 		return append(append([]string{}, rasterWorkflowPermissions...), "manager.derived_artifact.create", "manager.derived_artifact.read"), nil
 	case "security-mysql-owner-protection":
 		permissions := append(append([]string{}, consumerPermissions...), securityPermissions...)
-		return append(permissions, "manager.content.read", "manager.search.execute", "manager.derived_artifact.create", "manager.derived_artifact.read", "monitor.execution.read", "service.definition.update", "develop.data_write.execute", "transfer.task.update"), nil
+		return append(permissions, "manager.content.read", "manager.search.execute", "manager.derived_artifact.create", "manager.derived_artifact.read", "monitor.execution.read", "service.definition.update", "service.definition.publish", "service.definition.offline", "develop.data_write.execute", "transfer.task.update"), nil
 	case "security-plaintext-access":
 		return plaintextApplicantPermissions, nil
 	case "oceanbase-consumer-flow", "tidb-consumer-flow", "opengauss-consumer-flow", "kingbase-consumer-flow":

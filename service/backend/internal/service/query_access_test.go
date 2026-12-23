@@ -13,7 +13,7 @@ import (
 
 func TestQueryAccessAllowsGrantAndRevoke(t *testing.T) {
 	db := openQueryServiceCreateTestDB(t)
-	if err := db.AutoMigrate(&models.QueryAccessRule{}, &models.ApplicationManager{}, &models.ServiceManager{}); err != nil {
+	if err := db.AutoMigrate(&models.ApplicationManager{}, &models.ServiceManager{}); err != nil {
 		t.Fatal(err)
 	}
 	query := &models.QueryService{

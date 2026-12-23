@@ -255,6 +255,21 @@ Grant 在到期前撤销，System 复核 403，Manager 原游标下一页 403。
 
 **Gateway 独立纳管验证。** DataItem 11 的 `science/contacts`，表 UUID `ac6bb2d7-8596-4d92-9b0c-4c761c7bbaf3`，数值列 reading 原生 ID 为 3。`field_security.develop.aggregate` 的 DuckDB 执行 `2009a0d5-13f1-46bc-b2e7-e29e26f9a706` 和 Spark 执行 `dca4d68d-6c60-4dce-b944-c674fc63b55f` 在纳管前均返回 `9007199254740993` 和 `9007199254740993.000000000000000000`，历史保持精度。其他列纳管后重提及持个人例外使用隐藏条件时，双端共 4 次在准备阶段拒绝，`protection_operation_unsupported`，零租约。纳管后、最终撤权后对两端原执行共 8 次回读，4 次历史 200 无结果、4 次当次 403，均无原值。该表撤权时仍受保护，独立撤权结论取自 DataItem 8。
 
+### 本机 Console 整数 SUM 与 AVG 复验
+
+2026-12-23（北京时间），[#974](https://github.com/pampa0629/addp/pull/974) 随 [#984](https://github.com/pampa0629/addp/pull/984) 合入。15:43:15 和 15:58:43，Gateway、System、Meta、Develop、DuckDB 均就绪并回显 `444d62a946c07278ff969c9e5f29764c51f5e7bd`，Spark 健康接口不含提交号。沿用 Meta 已登记的[三列样表](#本机-console-双引擎直接投影复验) `science.projection_sample`（DataItem 49765），没有重扫或写表。System 初始无有效授权，仅给当前开发管理员签发该项精确 read，到期时间为 16:20。
+
+在 Console 的 Develop 查询工作台选择 DuckDB 联邦查询 Runtime 和 Business Spark。15:55:20 至 15:57:15 各执行四次。按 `COUNT(*)`、`COUNT(reading)`、`SUM(reading)`、`AVG(reading)` 的顺序读取页面。两端均成功，所有非空均值都显示 18 位小数。
+
+| 查询范围 | 双端页面结果 | DuckDB 执行 UUID | Spark 执行 UUID |
+| --- | --- | --- | --- |
+| 全表 | 3、2、30、`15.000000000000000000` | `ad2003fa-5814-4e8f-8bc0-d1767262d989` | `a914691d-993e-4845-b232-1a034acb5c86` |
+| `station IS NOT NULL AND quality <> 'fair'` | 2、1、10、`10.000000000000000000` | `0b7f6105-3f92-4ce7-8c70-c3bafbc7c4f4` | `0ba74a47-7a07-4ef9-be79-a66a4f2cdd46` |
+| `GROUP BY quality` | fair 得 1、1、20、20，good 得 1、1、10、10，unknown 得 1、0、NULL、NULL | `55b44992-b720-48da-90f8-70db042e70f7` | `10323446-f1fa-4f71-981c-c7a9e569de2f` |
+| `reading >= 20 AND quality = 'good'` | 空集返回一行，0、0、NULL、NULL | `cdad4880-4def-4163-9317-85ba7c96a45f` | `a218ada3-b26f-4d4a-bf91-529baff09cac` |
+
+到期前撤销唯一来源，同表同账号有效记录由 1 归零。重提第二行，Spark `daac5a0c-fbd6-4d78-9ced-c676461599af` 和 DuckDB `95440b06-d092-4be4-85f7-2b7d409f3149` 在核验执行授权时均报 `develop.query.source_read_denied`，加载 0 行。经 Console 逐一打开上述八条成功执行的历史详情，均保留“成功”并显示“暂无执行结果”。本轮只核页面，原结果接口 HTTP 状态及租约计数见[独立 Hosted](#整数求和与平均值正式执行)。
+
 ### Develop 原生分组聚合
 
 `make test-common-iceberg-rest` 使用独占 Polaris 与 MinIO。DuckDB 与 Spark 对相同快照按 quality 得 3 组，按 quality、station 得 7 组，组合隐藏条件后为 2 组，空集保留列结构和回执但无行。覆盖 NULL 键和全 NULL 统计参数、超出 JavaScript 安全整数范围的 bigint、跨至少两个文件的单组 10,001 行和上限 2 时拒绝交付 3 组。Develop 模块测试另验漏键、乱序、重复元组、失配版本、错误计数、交付前撤权和历史回执。

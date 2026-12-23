@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"strings"
 
@@ -203,6 +204,9 @@ func (r *QueryServiceRepository) Delete(ctx context.Context, id, tenantID uint, 
 		if version <= 0 || item.Version != version {
 			return commonapi.ErrConflict
 		}
+		if err := tx.Where("tenant_id=? AND query_service_id=?", tenantID, id).Delete(&models.QueryDraft{}).Error; err != nil {
+			return err
+		}
 		return tx.Delete(&item).Error
 	})
 }
@@ -264,6 +268,21 @@ func (r *QueryServiceRepository) ListLineagePublications(ctx context.Context, af
 
 // UpdateVersioned is the single management mutation path for the QueryService aggregate.
 func (r *QueryServiceRepository) UpdateVersioned(ctx context.Context, id, tenantID uint, version int64, change func(*models.QueryService) error) (*models.QueryService, error) {
+	return r.WithLockedQuery(ctx, id, tenantID, version, func(tx *gorm.DB, item *models.QueryService) error {
+		if err := change(item); err != nil {
+			return err
+		}
+		return PublishQuery(tx, item)
+	})
+}
+
+func PublishQuery(tx *gorm.DB, item *models.QueryService) error {
+	item.Version++
+	return tx.Model(item).Select("*").Updates(item).Error
+}
+
+// WithLockedQuery serializes draft operations and publication with grants and management changes.
+func (r *QueryServiceRepository) WithLockedQuery(ctx context.Context, id, tenantID uint, version int64, change func(*gorm.DB, *models.QueryService) error) (*models.QueryService, error) {
 	var item models.QueryService
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND tenant_id = ?", id, tenantID).First(&item).Error; err != nil {
@@ -281,11 +300,26 @@ func (r *QueryServiceRepository) UpdateVersioned(ctx context.Context, id, tenant
 		if version <= 0 || item.Version != version {
 			return commonapi.ErrConflict
 		}
-		if err := change(&item); err != nil {
-			return err
-		}
-		item.Version++
-		return tx.Model(&item).Select("*").Updates(&item).Error
+		return change(tx, &item)
 	})
 	return &item, err
+}
+
+func (r *QueryServiceRepository) Draft(ctx context.Context, tenant, id uint) (*models.QueryDraftView, error) {
+	return ReadDraft(r.db.WithContext(ctx), tenant, id)
+}
+func ReadDraft(tx *gorm.DB, tenant, id uint) (*models.QueryDraftView, error) {
+	var row models.QueryDraft
+	result := tx.Where("tenant_id=? AND query_service_id=?", tenant, id).Limit(1).Find(&row)
+	if result.Error != nil || result.RowsAffected == 0 {
+		return nil, result.Error
+	}
+	var view models.QueryDraftView
+	decoder := json.NewDecoder(strings.NewReader(row.Payload))
+	decoder.UseNumber()
+	if err := decoder.Decode(&view); err != nil {
+		return nil, err
+	}
+	view.Revision = row.Revision
+	return &view, nil
 }

@@ -100,12 +100,12 @@ test('initial async discovery cannot mark user input as saved; reverting restore
 })
 
 test('loaded edit is clean and save success clears dirty state before navigating', async () => {
-  const h = harness({ getService: async () => service(41), updateService: async () => ({ version: 3 }) }, { id: '41' })
+  const h = harness({ getService: async () => service(41), saveDraft: async () => ({ version: 2 }) }, { id: '41' })
   await h.mount()
   assert.equal(h.guard.isDirty(), false)
   h.state.form.title = 'Updated'
   await h.state.handleSubmit()
-  assert.equal(h.state.form.version, 3)
+  assert.equal(h.state.form.version, 2)
   assert.deepEqual(h.navigations, [{ path: '/query-services', dirty: false }])
 })
 
@@ -114,7 +114,7 @@ const roleService = id => ({ ...service(id), config_type: 'table', engine_id: 11
 
 test('role choice is loaded and saved once with the service, and explicit removal restores defaults', async () => {
   let saved
-  const h = harness({ getService: async () => roleService(41), updateService: async (_id, request) => { saved = request; return { version: 3 } } }, { id: '41' })
+  const h = harness({ getService: async () => roleService(41), saveDraft: async (_id, request) => { saved = request; return { version: 3 } } }, { id: '41' })
   await h.mount()
   assert.deepEqual(JSON.parse(JSON.stringify(h.state.form.protection_choices)), [roleChoice])
   assert.equal(h.guard.isDirty(), false)
@@ -130,7 +130,7 @@ test('role choice is loaded and saved once with the service, and explicit remova
 })
 
 test('unavailable candidates and failed saves retain saved role choices and the current version', async () => {
-  const h = harness({ getService: async () => roleService(41), getProtectionOptions: async () => { throw { response: { data: { error: 'current method unavailable' } } } }, updateService: async () => { throw { response: { data: { error_code: 'query_protection_choice_invalid', error: 'choice changed' } } } } }, { id: '41' })
+  const h = harness({ getService: async () => roleService(41), getProtectionOptions: async () => { throw { response: { data: { error: 'current method unavailable' } } } }, saveDraft: async () => { throw { response: { data: { error_code: 'query_protection_choice_invalid', error: 'choice changed' } } } } }, { id: '41' })
   await h.mount()
   await h.state.refreshMaskingOptions()
   assert.equal(h.state.maskingError.value, 'current method unavailable')
@@ -199,7 +199,7 @@ for (const conflict of [false, true]) {
 test('identity switching clears draft and ignores old loads and saves', async () => {
   let finishLoad, finishSave
   const h = harness({ getService: async id => id === '41' ? new Promise(resolve => { finishLoad = resolve }) : service(id),
-    updateService: () => new Promise(resolve => { finishSave = resolve }) }, { id: '41' })
+    saveDraft: () => new Promise(resolve => { finishSave = resolve }) }, { id: '41' })
   const mounted = h.mount()
   await h.switchTo(42)
   finishLoad(service(41))
@@ -280,7 +280,7 @@ test('SQL candidates bind the current SQL source and parameters while saved choi
       output_contract: { table: { fields: [{name:'id',type:'bigint'},{name:'phone_alias',type:'string'}],primary_key:['id'] } }, stable_key:['id'],
       data_config: { protection_choices: [structuredClone(roleChoice)] } }),
     getProtectionOptions: async source => { captured = source; return {fields:[]} },
-    updateService: async (_id,body) => { saved=body; return {id:41,version:3} }
+    saveDraft: async (_id,body) => { saved=body; return {id:41,version:3} }
   }, {id:'41'})
   await h.mount()
   await h.state.refreshMaskingOptions()
@@ -294,7 +294,7 @@ test('editing sends only optional defaults, preserves drafts on rejection and ne
   const writes=[]
   const definition={...service(41),sql_query:'SELECT id FROM sample WHERE id >= :minimum AND :subject IS NOT NULL',named_parameters:[{name:'minimum',type:'int',required:false,default:1},{name:'subject',type:'string',required:true}]}
   let reject=true
-  const h=harness({getService:async()=>definition,updateService:async(id,body)=>{writes.push(body);if(reject)throw {response:{data:{error:'invalid defaults'}}};return {...definition,version:3}}},{id:'41'})
+  const h=harness({getService:async()=>definition,saveDraft:async(id,body)=>{writes.push(body);if(reject)throw {response:{data:{error:'invalid defaults'}}};return {...definition,version:3}}},{id:'41'})
   await h.mount()
   assert.equal(h.state.validSQLNamedParameters.value,true,'required sample is not an editable published default')
   assert.equal(h.state.sqlNamedParameterValues().subject,null)
@@ -358,15 +358,16 @@ test('switching sources discards stale output fields and late table metadata', a
   h.unmount()
 })
 
-test('SQL editing keeps hidden source fields unavailable and never interprets clearing as all', async () => {
+test('SQL draft offers declared outputs but keeps the live selection and rejects empty output', async () => {
   const updates = []
   const h = harness({
     getService: async id => ({ ...service(id), data_config: { allowed_fields: ['name', 'category'] },
       output_contract: { table: { fields: [{ name: 'id' }, { name: 'name' }, { name: 'category' }] } } }),
-    updateService: async (_, data) => { updates.push(data); return { version: 3 } }
+    saveDraft: async (_, data) => { updates.push(data); return { version: 3 } }
   }, { id: '41' })
   await h.mount()
-  assert.deepEqual(h.state.fieldOptions.value, ['name', 'category'])
+  assert.deepEqual(h.state.fieldOptions.value, ['id', 'name', 'category'])
+  assert.deepEqual(h.state.allowedFields.value, ['name', 'category'])
   h.state.allowedFields.value = []
   await h.state.handleSubmit()
   assert.equal(updates.length, 0)

@@ -1262,3 +1262,54 @@ test('stale offline action reloads explicitly without retrying the write', async
   await expect(page.getByRole('button', { name: '恢复', exact: true })).toBeVisible()
   expect(calls).toBe(1)
 })
+
+test('query drafts keep the live definition and require fresh scope and audience confirmation', async ({ page }) => {
+  const query = {
+    id: 41, version: 7, can_manage: true, service_name: 'my_query', title: '原服务', status: 'active',
+    config_type: 'table', named_parameters: [], protocols: {}, endpoints: {},
+    data_config: { allowed_fields: ['id'] },
+    draft: { version: 7, revision: 'candidate', changes: { title: '新版本', public_access: true, data_config: { allowed_fields: ['id', 'name'] } } }
+  }
+  await page.route('**/api/v1/system/engine-catalog/engines', route => route.fulfill({ json: [] }))
+  await page.route('**/api/v1/service/application-access/query/41', route => route.fulfill({ json: { can_manage: true, applications: [] } }))
+  await page.route('**/api/v1/service/query/41', route => {
+    expect(route.request().method()).toBe('GET')
+    return route.fulfill({ json: query })
+  })
+  let reviews = 0
+  let writes = 0
+  await page.route('**/api/v1/service/query/41/draft/review', route => {
+    expect(route.request().postDataJSON()).toEqual({ version: 7, revision: 'candidate' })
+    return route.fulfill({ json: { expanded: true, members: 1, applications: 2, public: true, token: 'review-' + ++reviews } })
+  })
+  await page.route('**/api/v1/service/query/41/draft/publish', route => {
+    expect(route.request().postDataJSON()).toEqual({
+      version: 7, revision: 'candidate', token: 'review-' + reviews,
+      confirm_scope: true, confirm_members: true, confirm_applications: true, confirm_public: true
+    })
+    if (++writes === 1) return route.fulfill({ status: 409, json: { error_code: 'resource_version_conflict' } })
+    Object.assign(query, { version: 8, title: '新版本', draft: undefined })
+    return route.fulfill({ status: 204 })
+  })
+  await page.goto(standaloneURL + '?access=both#/query-services/41')
+  for (let i = 0; i < 2; i++) {
+    await expect(page.getByRole('heading', { name: '原服务' })).toBeVisible()
+    await page.getByRole('button', { name: '核对并发布' }).click()
+    const dialog = page.getByRole('dialog', { name: '核对并发布' })
+    const submit = dialog.getByRole('button', { name: '确认发布' })
+    await expect(dialog.getByText('id', { exact: true })).toBeVisible()
+    await expect(dialog.getByText('id, name', { exact: true })).toBeVisible()
+    const boxes = dialog.getByRole('checkbox')
+    await expect(boxes).toHaveCount(4)
+    for (const checkbox of await boxes.all()) {
+      await expect(checkbox).not.toBeChecked()
+      await expect(submit).toBeDisabled()
+      await checkbox.locator('xpath=ancestor::label').click()
+    }
+    await submit.click()
+    if (!i) await expect(page.getByText(/授权名单已变化/)).toBeVisible()
+  }
+  await expect(page.getByRole('heading', { name: '新版本' })).toBeVisible()
+  await expect(page.getByText('待发布草稿')).toHaveCount(0)
+  expect(writes).toBe(2)
+})

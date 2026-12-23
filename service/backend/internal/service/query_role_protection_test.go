@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/authorization"
 	"github.com/addp/common/authorization/authtest"
 	"github.com/addp/common/client"
@@ -99,11 +100,11 @@ func TestServiceChoiceSaveUsesCurrentUserAndRechecksRetainedChoices(t *testing.T
 	if err != nil || stored.Title != "permitted" || stored.Version != 2 {
 		t.Fatal("failed check changed definition", err)
 	}
-	if _, err := owner.RebindMetricSource(ctx, item.ID, 7, &models.RebindMetricSourceRequest{Version: 2, MetricSource: &models.MetricSourceRequest{ImplementationID: 3, RevisionID: 4}}); !errors.Is(err, dataprotection.ErrRoleOptionUnavailable) {
+	if _, err := owner.SaveDraft(ctx, item.ID, 7, models.QueryDraftView{Version: 2, Metric: &models.MetricSourceRequest{ImplementationID: 3, RevisionID: 4}}); !errors.Is(err, dataprotection.ErrRoleOptionUnavailable) {
 		t.Fatal("source switch silently discarded saved choices", err)
 	}
 	before := reads
-	if _, err := owner.UpdateService(ctx, item.ID, 7, &models.UpdateQueryServiceRequest{Version: 2, DataConfig: map[string]any{models.QueryProtectionChoicesKey: []any{}}}); err != nil {
+	if _, err := owner.SaveDraft(ctx, item.ID, 7, models.QueryDraftView{Version: 2, Changes: &models.UpdateQueryServiceRequest{Version: 2, DataConfig: map[string]any{models.QueryProtectionChoicesKey: []any{}}}}); err != nil {
 		t.Fatal(err)
 	}
 	if reads != before {
@@ -144,7 +145,7 @@ func TestServiceOnlyDeactivationPreservesUnavailableChoiceAndRequiresFreshVersio
 		"stop and empty config": {Version: 2, Status: &inactive, DataConfig: map[string]any{}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := owner.UpdateService(t.Context(), item.ID, 7, req); !errors.Is(err, dataprotection.ErrRoleOptionUnavailable) {
+			if _, err := owner.UpdateService(t.Context(), item.ID, 7, req); !(errors.Is(err, dataprotection.ErrRoleOptionUnavailable) && req.DataConfig == nil || errors.Is(err, commonapi.ErrBadRequest) && req.DataConfig != nil) {
 				t.Fatal("non-stop update bypassed qualification", err)
 			}
 		})
@@ -156,7 +157,7 @@ func TestServiceOnlyDeactivationPreservesUnavailableChoiceAndRequiresFreshVersio
 	if err != nil || stored.Status != "inactive" || stored.Version != 2 || stored.Title != item.Title {
 		t.Fatal("rejected update changed definition", err)
 	}
-	if _, err := owner.UpdateService(t.Context(), item.ID, 7, &models.UpdateQueryServiceRequest{Version: 2, DataConfig: map[string]any{models.QueryProtectionChoicesKey: []any{}}}); err != nil {
+	if _, err := owner.SaveDraft(t.Context(), item.ID, 7, models.QueryDraftView{Version: 2, Changes: &models.UpdateQueryServiceRequest{Version: 2, DataConfig: map[string]any{models.QueryProtectionChoicesKey: []any{}}}}); err != nil {
 		t.Fatal("explicit default restore failed", err)
 	}
 }

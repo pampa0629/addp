@@ -1702,6 +1702,13 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
 
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"scope={scope}\nbase={base}\nplatform_checks={platform_checks}\n")
+        # The selector has the same checkout and merge base as Platform consistency.
+        # Keep books and documentation with extra Make targets on the dedicated runner.
+        if (platform_checks == "documentation" and environment.get("GITHUB_JOB") == "platform-build-scope"
+                and environment["ADDP_CI_EVENT"] in {"pull_request", "push"}
+                and all(path.endswith(".md") and path not in DOCUMENTATION_GATES for path in files)):
+            validate_documentation(repository, base, files)
+            output.write("documentation_checked=true\n")
         if platform_checks == "documentation" and GEOPYTHON_CATALOGUE in reviewed_module_docs(files):
             output.write("geopython_suite=operator-metadata\n")
         # Keep the full gate unless the independent image-only check also agrees.

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/authorization/authtest"
 	"github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
@@ -32,6 +33,10 @@ func exerciseQuerySource(t *testing.T, schema string, conn plugin.ConnectionInfo
 	var attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if strings.HasPrefix(r.URL.Path, "/api/v1/system/service-applications/query/") {
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
 		switch r.URL.Path {
 		case "/api/v1/meta/items/53":
 			_ = json.NewEncoder(w).Encode(commonmodels.MetaItem{ID: 53, EngineID: 91, TenantID: 7, ItemType: "table", Name: "source53", FullName: schema + ".source53", Fingerprint: commonmodels.GenerateItemFingerprint(91, schema+".source53"), Attributes: map[string]any{
@@ -153,20 +158,51 @@ func exerciseQuerySource(t *testing.T, schema string, conn plugin.ConnectionInfo
 	}
 	dto = updated
 	check(nil)
-	if _, err := svc.UpdateService(publisher, dto.ID, 7, &models.UpdateQueryServiceRequest{Version: dto.Version, DataConfig: map[string]any{"allowed_fields": []string{"id", "geom", "private_note"}}}); err == nil || !strings.Contains(err.Error(), "cannot expand") {
+	if _, err := svc.UpdateService(publisher, dto.ID, 7, &models.UpdateQueryServiceRequest{Version: dto.Version, DataConfig: map[string]any{"allowed_fields": []string{"id", "geom", "private_note"}}}); !errors.Is(err, commonapi.ErrBadRequest) {
 		t.Fatalf("expanded live service: %v", err)
 	}
 	// The manager has no bearer for issuing a replacement. Refreshing the
 	// same contract and changing the output are distinct operations.
-	refreshed, err := svc.RefreshSourceSnapshot(manager, dto.ID, 7, dto.Version)
+	refreshed, err := publishTestDraft(t, svc, manager, dto.ID, 7, models.QueryDraftView{Version: dto.Version, Refresh: true})
 	if err != nil || refreshed.SourceRevision != issued.Revision {
 		t.Fatalf("unchanged refresh: %v", err)
 	}
 	dto = refreshed
 	more := dto.MaxFeatures + 1
-	if _, err := svc.UpdateService(manager, dto.ID, 7, &models.UpdateQueryServiceRequest{Version: dto.Version, MaxFeatures: &more}); !errors.Is(err, ErrSourceDenied) {
+	if _, err := publishTestEdit(t, svc, manager, dto.ID, 7, &models.UpdateQueryServiceRequest{Version: dto.Version, MaxFeatures: &more}); !errors.Is(err, ErrSourceDenied) {
 		t.Fatalf("manager broadened publication: %v", err)
 	}
+	// The failed replacement must leave both adapters and the former grant usable.
+	check(nil)
+	pending, err := svc.Draft(publisher, 7, dto.ID)
+	if err != nil || pending == nil {
+		t.Fatal("lost draft after source refusal", err)
+	}
+	ref := models.QueryDraftRequest{Version: dto.Version, Revision: pending.Revision}
+	review, err := svc.ReviewDraft(publisher, dto.ID, 7, ref, nil, DraftAuthority{})
+	if err != nil || !review.Expanded {
+		t.Fatal("increase not checked", err)
+	}
+	req := &models.PublishQueryDraftRequest{QueryDraftRequest: ref, Token: review.Token}
+	if _, err = svc.ReviewDraft(publisher, dto.ID, 7, ref, req, DraftAuthority{}); !errors.Is(err, commonapi.ErrForbidden) || attempts.Load() != 2 {
+		t.Fatalf("unconfirmed expansion touched source: %v", err)
+	}
+	req.ConfirmScope = true
+	if _, err = svc.ReviewDraft(publisher, dto.ID, 7, ref, req, DraftAuthority{}); !errors.Is(err, ErrSourceDenied) {
+		t.Fatalf("missing publisher read access: %v", err)
+	}
+	check(nil)
+	old := dto
+	personal.Store(true)
+	if _, err = svc.ReviewDraft(publisher, dto.ID, 7, ref, req, DraftAuthority{}); err != nil {
+		t.Fatal(err)
+	}
+	personal.Store(false)
+	dto, err = svc.GetService(dto.ID, 7)
+	if err != nil || dto.Version != old.Version+1 || dto.MaxFeatures != more || dto.SourceRevision == old.SourceRevision || !reflect.DeepEqual(dto.Endpoints, old.Endpoints) {
+		t.Fatalf("replacement at original endpoints: %v", err)
+	}
+	check(nil)
 	change("inactive", nil)
 	change("active", nil)
 	check(nil)
@@ -179,7 +215,7 @@ func exerciseQuerySource(t *testing.T, schema string, conn plugin.ConnectionInfo
 	check(ErrSourceDenied)
 	change("inactive", nil)
 	change("active", ErrSourceDenied)
-	if attempts.Load() != 2 {
+	if attempts.Load() != 4 {
 		t.Fatal("resume attempted to issue a grant")
 	}
 }

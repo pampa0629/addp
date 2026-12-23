@@ -103,12 +103,13 @@ func testMetricSourcePublicationAgainstPostgres(t *testing.T, migrated bool, eng
 	svc := NewQueryServiceService(repo, commonclient.NewSystemClient(owner.URL, tokens), nil, "")
 	modelOwner := commonclient.NewModelClient(owner.URL, tokens, owner.Client())
 	svc.SetModelClient(modelOwner)
+	svc.SetRoleProtection(&QueryExecutorService{systemService: emptyApplicationServer(t)})
 	list, _, err := svc.ListServices(7, 0, 100, models.QueryServiceListFilter{Actor: models.ServiceActor{Tenant: 7, Principal: 1, Membership: 2}})
 	if err != nil || len(list) != 1 || list[0].Version != originalVersion {
 		t.Fatalf("management list lost concurrency version: %v", err)
 	}
 	req := &models.RebindMetricSourceRequest{MetricSource: &models.MetricSourceRequest{ImplementationID: 3, RevisionID: 7}, Version: originalVersion}
-	if _, err := svc.RebindMetricSource(context.Background(), item.ID, 8, req); !errors.Is(err, commonapi.ErrNotFound) || calls != 0 {
+	if _, err := publishTestDraft(t, svc, context.Background(), item.ID, 8, models.QueryDraftView{Version: req.Version, Metric: req.MetricSource}); !errors.Is(err, commonapi.ErrNotFound) || calls != 0 {
 		t.Fatalf("cross-tenant request: calls=%d error=%v", calls, err)
 	}
 	// An unrelated saved edit must invalidate management concurrency even when
@@ -116,7 +117,7 @@ func testMetricSourcePublicationAgainstPostgres(t *testing.T, migrated bool, eng
 	if err := tx.Model(&models.QueryService{}).Where("id = ?", item.ID).Updates(map[string]interface{}{"title": "Edited before rebind", "version": gorm.Expr("version + 1")}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.RebindMetricSource(context.Background(), item.ID, 7, req); !errors.Is(err, commonapi.ErrConflict) {
+	if _, err := publishTestDraft(t, svc, context.Background(), item.ID, 7, models.QueryDraftView{Version: req.Version, Metric: req.MetricSource}); !errors.Is(err, commonapi.ErrConflict) {
 		t.Fatalf("concurrent definition edit accepted: %v", err)
 	}
 	list, _, err = svc.ListServices(7, 0, 100, models.QueryServiceListFilter{Actor: models.ServiceActor{Tenant: 7, Principal: 1, Membership: 2}})
@@ -124,7 +125,7 @@ func testMetricSourcePublicationAgainstPostgres(t *testing.T, migrated bool, eng
 		t.Fatalf("reload management definition: %v", err)
 	}
 	req.Version = list[0].Version
-	dto, err := svc.RebindMetricSource(context.Background(), item.ID, 7, req)
+	dto, err := publishTestDraft(t, svc, context.Background(), item.ID, 7, models.QueryDraftView{Version: req.Version, Metric: req.MetricSource})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +168,7 @@ func testMetricSourcePublicationAgainstPostgres(t *testing.T, migrated bool, eng
 		t.Fatal("signature drift accepted")
 	}
 	plan.ExecutionPlan.Plan.Output.StableKey = []string{"subject_id", "bucket"}
-	if _, err := svc.RebindMetricSource(context.Background(), item.ID, 7, req); !errors.Is(err, commonapi.ErrConflict) {
+	if _, err := publishTestDraft(t, svc, context.Background(), item.ID, 7, models.QueryDraftView{Version: req.Version, Metric: req.MetricSource}); !errors.Is(err, commonapi.ErrConflict) {
 		t.Fatalf("stale publication: %v", err)
 	}
 
@@ -179,7 +180,7 @@ func testMetricSourcePublicationAgainstPostgres(t *testing.T, migrated bool, eng
 	if err := executor.validateMetricSource(context.Background(), stored, input); err == nil {
 		t.Fatal("presentation drift accepted")
 	}
-	dto, err = svc.RebindMetricSource(context.Background(), item.ID, 7, req)
+	dto, err = publishTestDraft(t, svc, context.Background(), item.ID, 7, models.QueryDraftView{Version: req.Version, Metric: req.MetricSource})
 	if err != nil || dto.Version != oldVersion+1 {
 		t.Fatalf("metadata rebind version: %v", err)
 	}
@@ -187,13 +188,13 @@ func testMetricSourcePublicationAgainstPostgres(t *testing.T, migrated bool, eng
 	if err != nil || QueryServiceVersion(updated) == oldContractVersion {
 		t.Fatal("presentation did not change consumer version")
 	}
-	if _, err := svc.RebindMetricSource(context.Background(), item.ID, 7, req); !errors.Is(err, commonapi.ErrConflict) {
+	if _, err := publishTestDraft(t, svc, context.Background(), item.ID, 7, models.QueryDraftView{Version: req.Version, Metric: req.MetricSource}); !errors.Is(err, commonapi.ErrConflict) {
 		t.Fatalf("stale metadata rebind: %v", err)
 	}
 	// A failed validation inside the transaction must not replace any part of the publication.
 	req.Version = dto.Version
 	plan.ExecutionPlan.Plan.Output.StableKey = []string{"missing"}
-	if _, err := svc.RebindMetricSource(context.Background(), item.ID, 7, req); err == nil {
+	if _, err := publishTestDraft(t, svc, context.Background(), item.ID, 7, models.QueryDraftView{Version: req.Version, Metric: req.MetricSource}); err == nil {
 		t.Fatal("invalid output key published")
 	}
 	after, err := repo.GetByID(item.ID)

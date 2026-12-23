@@ -2726,13 +2726,24 @@ class ServiceRoleCursorClient:
                 if self.fault == "persisted_parameter_value" and self.service.get("named_parameters"):
                     self.service["named_parameters"][0]["default"] = 1
             return response(201, copy.deepcopy(self.service))
-        if path == "/api/v1/service/query/701":
+        if path == "/api/v1/service/query/701/draft/review":
+            assert body == {"version": self.service["version"], "revision": "candidate"}
+            return response(200, {"expanded": True, "public": False, "members": 0, "applications": 0, "token": "review"})
+        if path == "/api/v1/service/query/701/draft/publish":
+            assert body == {"version": self.service["version"], "revision": "candidate", "token": "review", "confirm_scope": True}
+            self.service.clear()
+            self.service.update(self.staged)
+            return response(204, {})
+        staging = path == "/api/v1/service/query/701/draft"
+        if staging or path == "/api/v1/service/query/701":
             if method == "DELETE":
                 if self.fault == "cleanup_service":
                     raise ONLINE.SuiteError("controlled Service cleanup failure")
                 self.deleted = True
                 return response(200, {"message": "deleted"})
             if method == "PUT":
+                assert staging == bool({"data_config", "named_parameter_defaults"} & body.keys())
+                previous = copy.deepcopy(self.service)
                 if body["version"] != self.service["version"]:
                     if self.fault == "string_stale_mutates": self.service["version"] += 1
                     result = response(409, {"error": "Service version conflict", "error_code": "resource_version_conflict"})
@@ -2792,6 +2803,11 @@ class ServiceRoleCursorClient:
                     assert set(body["data_config"]) == {"protection_choices"}, "published source facts are read-only"
                     self.service["data_config"].update(copy.deepcopy(body["data_config"]))
                     self.service["service_version"] = "chosen-version" if body["data_config"]["protection_choices"] else "default-version"
+            if staging:
+                self.staged = copy.deepcopy(self.service)
+                self.service.clear()
+                self.service.update(previous)
+                return response(200, dict(previous, draft={"revision": "candidate"}))
             result = copy.deepcopy(self.service)
             if self.fault == "silent_clear" and self.policy and self.policy["state"] == "revoked" and method == "GET":
                 result["data_config"]["protection_choices"] = []
@@ -3058,12 +3074,12 @@ class MembershipClient:
         backend.routed_events.append((self.token, method, path, copy.deepcopy(body)))
         identifier = None
         for service_id, service in backend.routed_services.items():
-            if path == f"/api/v1/service/query/{service_id}" or path == "/api/query/" + service["service_name"] + "/query":
+            if path.split("/draft", 1)[0] == f"/api/v1/service/query/{service_id}" or path == "/api/query/" + service["service_name"] + "/query":
                 identifier = service_id
                 backend.service = service
                 backend.deleted = service_id in backend.routed_deleted
                 break
-        routed = "/api/v1/service/query/701" if identifier is not None and path.startswith("/api/v1/service/query/") else path
+        routed = path.replace(f"/query/{identifier}", "/query/701", 1) if identifier is not None and path.startswith("/api/v1/service/query/") else path
         fault = getattr(backend, "member_fault", None) or getattr(backend, "expiry_fault", None)
         is_sql = bool(backend.service and backend.service.get("config_type") == "sql")
         if identifier == 702 and method == "DELETE" and fault == "sql_cleanup":
@@ -5538,11 +5554,21 @@ class GroupedRuntimeClient:
         if path=='/api/v1/service/sql/output-contract':return self.response(200,{'table':{'fields':[]}},expected)
         if path=='/api/v1/service/query' and method=='POST':
             self.service=dict(body,id=19,version=1,status='active');return self.response(201,self.service,expected)
+        if path=='/api/v1/service/query/19/draft':
+            assert body["version"] == self.service["version"]
+            self.pending = body["data_config"]
+            return self.response(200, dict(self.service, draft={"revision":"candidate"}),expected)
+        if path=='/api/v1/service/query/19/draft/review':
+            return self.response(200,dict(expanded=True,public=False,members=0,applications=0,token="review"),expected)
+        if path=='/api/v1/service/query/19/draft/publish':
+            assert body == dict(version=self.service["version"],revision="candidate",token="review",confirm_scope=True)
+            self.service['version']+=1
+            self.service['data_config'].update(self.pending)
+            return self.response(204,{},expected)
         if path=='/api/v1/service/query/19':
             if method=='GET':return self.response(200 if self.service else 404,self.service or {},expected)
             if method=='DELETE':self.service=None;self.cleanup.append('service');return self.response(200,{},expected)
-            self.service['version']+=1;self.service['data_config'].update(body['data_config'])
-            return self.response(200,self.service,expected)
+            raise AssertionError("live configuration write")
         if path.startswith('/api/query/'):
             chosen=self.service['data_config']['protection_choices']
             revoked=chosen and self.policies['service']['state']=='revoked'

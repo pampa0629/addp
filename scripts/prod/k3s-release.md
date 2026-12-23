@@ -19,6 +19,15 @@
    python3 scripts/prod/k3s-release.py export --release release.json --output /path/to/node-bundle
    ```
 
+**102 与 138 站点**　数据库位于 102，两端导出时都用下面的命令替换上面的 export 示例。先核实节点的 `kubernetes.io/hostname` 标签值。
+
+```bash
+python3 scripts/prod/k3s-release.py export --release release.json --output /path/to/node-bundle \
+  --worker-preferred-node addp-102
+```
+
+选项只影响随包交付的有界 Worker 补丁。首次创建 Deployment 时省略 `spec.replicas`，Kubernetes 默认启动一个副本。启用 HPA 后由它管理副本数，发布补丁不回写副本数。既有站点若曾显式管理副本数，先按站点流程移交字段所有权，避免升级时意外缩容。
+
 ## 现场导入与调度
 
 1. 每个 K3s Linux 节点收到对应架构的发布包。先按可信交付清单核对 `SHA256SUMS`，再运行以下命令。导入后核对每个镜像的配置摘要，成功才打印此发布的节点标签。由集群操作员用 `kubectl label node <节点名> <打印的标签>` 登记已验证的节点。扩容节点执行同样步骤。保留离线包用于缓存清理后的重新导入。
@@ -136,7 +145,18 @@ kubectl -n "$SITE_NAMESPACE" get "pdb/$BACKEND"
 
 **HPA**　先查选择器内旧 Pod。终态记录缺资源请求也可报 `FailedGetResourceMetric`。按事件核 Pod 名、UID、终态及资源请求，再依现场保留策略处理。两副本空闲用量之和持续高于单副本 CPU 或内存目标时会保留多副本。
 
-在发布包目录执行，以下示例为 Transfer 的有界 Worker：
+**节点偏好**　指定 `--worker-preferred-node` 后，首次启动、扩容和换版均以权重 100 优先调度到指定主机。补丁删除按 hostname 分散的规则，保留其他拓扑维度、必需亲和性和镜像选择器。节点资源不足时仍可调度到其他符合条件的节点。同机副本不能抵御整机故障。未指定时沿用按主机分散的模板。两种策略都不改变 HTTP Backend 或持续同步 Worker。
+
+先检查服务端预演。偏好列表会整体替换，若站点已有其他节点偏好、定制主机分布规则或固定节点约束，须先在站点模板中合并并核对。变更前保存原 Pod 模板，回退时恢复原模板，仅省略该参数无法清除已应用的偏好。
+
+在发布包目录，以 Transfer 有界 Worker 为例，先检查预演结果。
+
+```bash
+WORKER=transfer-bounded-worker
+kubectl -n "$SITE_NAMESPACE" patch deployment "$WORKER" --type strategic --patch-file "k3s-$WORKER-deployment-patch.json" --dry-run=server -o yaml
+```
+
+确认调度和资源约束后再应用。
 
 ```bash
 WORKER=transfer-bounded-worker
@@ -147,7 +167,7 @@ kubectl -n "$SITE_NAMESPACE" get "hpa/$WORKER" "pdb/$WORKER"
 kubectl -n "$SITE_NAMESPACE" get pods -l "app.kubernetes.io/name=$WORKER" -o wide
 ```
 
-示例配置在低负载时保留 1 个副本，可扩至 6 个。按 Worker 容器 CPU、内存相对资源请求的利用率伸缩，初始目标分别为 70% 和 80%。每个副本请求 250m CPU、256Mi 内存。现场按任务规模及容量调整副本上限。后续发布把相同资源请求、滚动升级和调度策略写入站点 Deployment 清单，副本数由 HPA 管理。可调度节点容量允许时优先分散到不同主机，单节点符合条件时仍可在该主机上扩容。滚动升级按 `pod-template-hash` 统计同版本副本，集群须支持拓扑分布的 `matchLabelKeys`。PDB 要求自愿驱逐时至少有一个 Pod 可用，只有一个副本时，计划驱逐前先增加可用副本。业务验收观察空闲时只有一个副本、负载触发扩容和回落，并核实多个进程均可领取任务、同一执行只有一个有效持有者，以及单 Pod 退出后的在途租约恢复。
+示例配置在低负载时保留 1 个副本，可扩至 6 个。按 Worker 容器 CPU、内存相对资源请求的利用率伸缩，初始目标分别为 70% 和 80%。每个副本请求 250m CPU、256Mi 内存。现场按任务规模及容量调整副本上限。后续发布把相同资源请求、滚动升级和调度策略写入站点 Deployment 清单，副本数由 HPA 管理。未指定节点偏好且可调度节点容量允许时优先分散到不同主机，单节点符合条件时仍可在该主机上扩容。分散模式下滚动升级按 `pod-template-hash` 统计同版本副本，集群须支持拓扑分布的 `matchLabelKeys`。PDB 要求自愿驱逐时至少有一个 Pod 可用，只有一个副本时，计划驱逐前先增加可用副本。业务验收观察空闲时只有一个副本、负载触发扩容和回落，并核实多个进程均可领取任务、同一执行只有一个有效持有者，以及单 Pod 退出后的在途租约恢复。
 
 Compose 可用 `docker compose up -d --scale meta-worker=2 meta-worker` 配置常驻副本；独立部署可由现场进程管理器运行多个 Worker 进程。两者的 CPU／内存自动伸缩需要现场编排器。单主机上的多个进程共享同一故障域。
 

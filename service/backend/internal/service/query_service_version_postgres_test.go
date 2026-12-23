@@ -66,6 +66,7 @@ func TestQueryServiceVersionAgainstPostgres(t *testing.T) {
 	}
 	repo := repository.NewQueryServiceRepository(tx)
 	svc := NewQueryServiceService(repo, nil, nil, "")
+	svc.SetRoleProtection(&QueryExecutorService{systemService: emptyApplicationServer(t)})
 	ctx := context.Background()
 	active, inactive := "active", "inactive"
 	dto, err := svc.UpdateService(ctx, item.ID, item.TenantID, &models.UpdateQueryServiceRequest{Version: 1, Status: &active})
@@ -89,8 +90,11 @@ func TestQueryServiceVersionAgainstPostgres(t *testing.T) {
 			_, e := svc.UpdateService(ctx, item.ID, item.TenantID, &models.UpdateQueryServiceRequest{Version: 1, Status: &inactive})
 			return e
 		},
-		"stale delete":  func() error { return svc.DeleteService(ctx, item.ID, item.TenantID, 1) },
-		"stale refresh": func() error { _, e := svc.RefreshSourceSnapshot(ctx, item.ID, item.TenantID, 1); return e },
+		"stale delete": func() error { return svc.DeleteService(ctx, item.ID, item.TenantID, 1) },
+		"stale refresh": func() error {
+			_, e := publishTestDraft(t, svc, ctx, item.ID, item.TenantID, models.QueryDraftView{Version: 1, Refresh: true})
+			return e
+		},
 	} {
 		if err := action(); !errors.Is(err, commonapi.ErrConflict) {
 			t.Fatalf("%s: %v", name, err)
@@ -107,7 +111,7 @@ func TestQueryServiceVersionAgainstPostgres(t *testing.T) {
 		if e := svc.DeleteService(ctx, item.ID, item.TenantID+1, version); !errors.Is(e, commonapi.ErrNotFound) {
 			t.Fatalf("tenant delete: %v", e)
 		}
-		if _, e := svc.RefreshSourceSnapshot(ctx, item.ID, item.TenantID+1, version); !errors.Is(e, commonapi.ErrNotFound) {
+		if _, e := publishTestDraft(t, svc, ctx, item.ID, item.TenantID+1, models.QueryDraftView{Version: version, Refresh: true}); !errors.Is(e, commonapi.ErrNotFound) {
 			t.Fatalf("tenant refresh: %v", e)
 		}
 	}
@@ -140,6 +144,7 @@ func TestQueryServiceVersionAgainstPostgres(t *testing.T) {
 	if _, e := repo.GetByID(item.ID); !errors.Is(e, commonapi.ErrNotFound) {
 		t.Fatalf("delete did not remove row: %v", e)
 	}
+	t.Run("draft_publication", func(t *testing.T) { exerciseDraft(t, tx) })
 	// Snapshot refresh uses the same version boundary, including races while Meta is read.
 	metaItem := &commonmodels.MetaItem{ID: 33, Name: "items", Fingerprint: "items-33", Attributes: map[string]interface{}{
 		"type_info": map[string]interface{}{"table": map[string]interface{}{
@@ -180,16 +185,16 @@ func TestQueryServiceVersionAgainstPostgres(t *testing.T) {
 	}))
 	defer owner.Close()
 	svc.metaClient = commonclient.NewMetaClient(owner.URL, commonclient.ServiceTokenProviderFunc(func(context.Context, uint) (string, error) { return "test-token", nil }))
-	refreshed, e := svc.RefreshSourceSnapshot(ctx, table.ID, table.TenantID, 1)
+	refreshed, e := publishTestDraft(t, svc, ctx, table.ID, table.TenantID, models.QueryDraftView{Version: 1, Refresh: true})
 	if e != nil || refreshed.Version != 2 {
 		t.Fatalf("snapshot refresh: %#v %v", refreshed, e)
 	}
 	race = true
-	if _, e = svc.RefreshSourceSnapshot(ctx, table.ID, table.TenantID, 2); !errors.Is(e, commonapi.ErrConflict) {
+	if _, e = publishTestDraft(t, svc, ctx, table.ID, table.TenantID, models.QueryDraftView{Version: 2, Refresh: true}); !errors.Is(e, commonapi.ErrConflict) {
 		t.Fatalf("snapshot race accepted: %v", e)
 	}
 	saved, _ := repo.GetByID(table.ID)
-	if saved.Version != 3 || saved.Title != "Concurrent edit" || reads != 2 {
+	if saved.Version != 3 || saved.Title != "Concurrent edit" || reads != 4 {
 		t.Fatal("snapshot refresh overwrote the concurrent edit")
 	}
 	t.Run("optional-defaults-persist-atomically", func(t *testing.T) {
@@ -210,7 +215,7 @@ func TestQueryServiceVersionAgainstPostgres(t *testing.T) {
 		}
 		oldVersion, beforeChanges := serviceDependencyVersion(before), changeCount()
 		for _, defaults := range []map[string]interface{}{{"minimum": nil}, {"minimum": "2"}, {"new": 2}, {"minimum": float64(3)}} {
-			if _, err := svc.UpdateService(ctx, q.ID, q.TenantID, &models.UpdateQueryServiceRequest{Version: 1, NamedParameterDefaults: defaults}); !errors.Is(err, ErrInvalidNamedParameterDefaults) {
+			if _, err := publishTestEdit(t, svc, ctx, q.ID, q.TenantID, &models.UpdateQueryServiceRequest{Version: 1, NamedParameterDefaults: defaults}); !errors.Is(err, ErrInvalidNamedParameterDefaults) {
 				t.Fatalf("invalid defaults: %v", err)
 			}
 			after, _ := repo.GetByID(q.ID)
@@ -218,7 +223,7 @@ func TestQueryServiceVersionAgainstPostgres(t *testing.T) {
 				t.Fatal("invalid default update mutated published state")
 			}
 		}
-		updated, err := svc.UpdateService(ctx, q.ID, q.TenantID, &models.UpdateQueryServiceRequest{Version: 1, NamedParameterDefaults: map[string]interface{}{"minimum": float64(2)}})
+		updated, err := publishTestEdit(t, svc, ctx, q.ID, q.TenantID, &models.UpdateQueryServiceRequest{Version: 1, NamedParameterDefaults: map[string]interface{}{"minimum": float64(2)}})
 		if err != nil || updated.Version != 2 || updated.NamedParameters[0].Default != float64(2) {
 			t.Fatalf("persisted default: %+v %v", updated, err)
 		}
@@ -228,7 +233,7 @@ func TestQueryServiceVersionAgainstPostgres(t *testing.T) {
 		}
 		intVersion, intChanges := serviceDependencyVersion(stored), changeCount()
 		for _, defaults := range []map[string]interface{}{{"minimum_code": nil}, {"minimum_code": float64(3)}, {"minimum_code": true}, {"minimum_code": ""}, {"minimum_code": "B"}, {"minimum": float64(1), "minimum_code": "B"}} {
-			if _, err := svc.UpdateService(ctx, q.ID, q.TenantID, &models.UpdateQueryServiceRequest{Version: 2, NamedParameterDefaults: defaults}); !errors.Is(err, ErrInvalidNamedParameterDefaults) {
+			if _, err := publishTestEdit(t, svc, ctx, q.ID, q.TenantID, &models.UpdateQueryServiceRequest{Version: 2, NamedParameterDefaults: defaults}); !errors.Is(err, ErrInvalidNamedParameterDefaults) {
 				t.Fatalf("invalid string default: %v", err)
 			}
 			after, _ := repo.GetByID(q.ID)
@@ -236,7 +241,7 @@ func TestQueryServiceVersionAgainstPostgres(t *testing.T) {
 				t.Fatal("invalid string default mutated published state or catalog changes")
 			}
 		}
-		stringUpdated, err := svc.UpdateService(ctx, q.ID, q.TenantID, &models.UpdateQueryServiceRequest{Version: 2, NamedParameterDefaults: map[string]interface{}{"minimum_code": "C"}})
+		stringUpdated, err := publishTestEdit(t, svc, ctx, q.ID, q.TenantID, &models.UpdateQueryServiceRequest{Version: 2, NamedParameterDefaults: map[string]interface{}{"minimum_code": "C"}})
 		if err != nil || stringUpdated.Version != 3 || stringUpdated.NamedParameters[0].Default != float64(2) || stringUpdated.NamedParameters[1].Default != "C" {
 			t.Fatalf("persisted string default: %+v %v", stringUpdated, err)
 		}
@@ -247,10 +252,10 @@ func TestQueryServiceVersionAgainstPostgres(t *testing.T) {
 			t.Fatal("string default changed immutable declarations or did not change dependency version", err)
 		}
 		stored = finalString
-		if _, err := svc.UpdateService(ctx, q.ID, q.TenantID, &models.UpdateQueryServiceRequest{Version: 1, NamedParameterDefaults: map[string]interface{}{"minimum": float64(3)}}); !errors.Is(err, commonapi.ErrConflict) {
+		if _, err := publishTestEdit(t, svc, ctx, q.ID, q.TenantID, &models.UpdateQueryServiceRequest{Version: 1, NamedParameterDefaults: map[string]interface{}{"minimum": float64(3)}}); !errors.Is(err, commonapi.ErrConflict) {
 			t.Fatalf("stale edit: %v", err)
 		}
-		if _, err := svc.UpdateService(ctx, q.ID, q.TenantID+1, &models.UpdateQueryServiceRequest{Version: 3, NamedParameterDefaults: map[string]interface{}{"minimum_code": "A"}}); !errors.Is(err, commonapi.ErrNotFound) {
+		if _, err := publishTestEdit(t, svc, ctx, q.ID, q.TenantID+1, &models.UpdateQueryServiceRequest{Version: 3, NamedParameterDefaults: map[string]interface{}{"minimum_code": "A"}}); !errors.Is(err, commonapi.ErrNotFound) {
 			t.Fatalf("foreign Tenant: %v", err)
 		}
 		final, _ := repo.GetByID(q.ID)
@@ -297,7 +302,7 @@ func TestQueryServiceVersionAgainstPostgres(t *testing.T) {
 		if current, err := repo.GetByID(q.ID); err != nil || current.Status != "inactive" || current.Version != q.Version+1 {
 			t.Fatalf("cleanup version did not advance exactly once: %v", err)
 		}
-		if _, err := svc.UpdateService(ctx, q.ID, q.TenantID, &models.UpdateQueryServiceRequest{Version: q.Version, Status: &active}); !errors.Is(err, commonapi.ErrConflict) {
+		if _, err := publishTestEdit(t, svc, ctx, q.ID, q.TenantID, &models.UpdateQueryServiceRequest{Version: q.Version, Status: &active}); !errors.Is(err, commonapi.ErrConflict) {
 			t.Fatalf("stale admin edit: %v", err)
 		}
 	})

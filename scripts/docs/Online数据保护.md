@@ -121,7 +121,7 @@ Hosted `security-mysql-owner-protection` 报告 v23 的 `bank_card_metadata.deve
 - SQL 只保存声明、发布默认值和选择，不回写调用值。分别断言无单一 Meta Source、SQL 与发布请求一致、`named_parameters` 与声明数组完全相等。无参数也须 DTO 原样给 `[]`，不接受缺失、null 或夹具补值。
 - 报告只存服务与字段身份、定义和策略修订、回执、HTTP 矩阵、独立结果摘要、游标 SHA256／长度及拒绝和恢复事实。不留参数值、源值、CSV 正文、完整游标或凭据。
 
-**方式撤销（v26）**　`service_role_cursor_revocation` 用已评估 MySQL 银行卡合成表和普通用户，仅本套件补 `service.definition.update`。本人角色自查及可选方式接口取资格与引用。临时策略限 `service/service_execute`，默认保留 1/1，角色全遮盖 0/0。不动角色成员、源或原值授权。
+**方式撤销（v26）**　`service_role_cursor_revocation` 用已评估 MySQL 银行卡合成表和普通用户，测试发布人按实际动作具备 `service.definition.update`、`service.definition.offline` 和 `service.definition.publish`。保护选择先保存到[查询草稿](../../service/docs/architecture/查询发布与执行.md#查询服务草稿与重新发布)，仅确认无成员和应用授权的私有测试服务。本人角色自查及可选方式接口取资格与引用。临时策略限 `service/service_execute`，默认保留 1/1，角色全遮盖 0/0。不动角色成员、源或原值授权。
 
 1. 发布私有原生表服务，JSON／CSV 共用 JSON 游标读 4+1 行，独立核五个唯一 ID、相邻字段、全星号、Unicode、null 和 CSV 空单元格。
 2. 撤策略后等同投影更高 revision、新发布 cursor 与 acknowledged。保留定义和失效选择，两格式旧游标与无游标均须 `409/query_protection_choice_invalid`，仅安全错误、无结果。
@@ -155,7 +155,7 @@ Hosted `security-mysql-owner-protection` 报告 v23 的 `bank_card_metadata.deve
 
 ### v38：发布默认值修订与旧游标拒绝
 
-恢复初始 CSV 后用[正式默认值修改入口](../../service/docs/architecture/查询发布与执行.md#已发布-sql-参数默认值修改)的版本 PUT 改 `minimum_id` 默认 1→2。后续默认修订共用规则为只持久化新默认并推进管理版本，SQL、来源、其他声明和空选择不变，查询不回写。旧版本游标省略或显式旧值，两格式共四次均报 400 参数错误，证明即使同值也受版本约束。
+恢复初始 CSV 后用[正式默认值修改入口](../../service/docs/architecture/查询发布与执行.md#已发布-sql-参数默认值修改)保存草稿、复核并发布，将 `minimum_id` 默认值从 1 改为 2。后续默认修订共用规则为只持久化新默认并推进管理版本，SQL、来源、其他声明和空选择不变，查询不回写。旧版本游标省略或显式旧值，两格式共四次均报 400 参数错误，证明即使同值也受版本约束。
 
 新查询省略与显式默认 2 均返 2–5 行，CSV 字节一致。显式旧值 1 仍可分页 1–5。核双别名默认保护、NULL、空单元格、依赖版本变化、角色事实与 Baseline。报告加 `published_default_revision`，资源数不变。反例含默认未持久化、版本不变、SQL 被改、旧游标放行。Runner 退出 0（41／80／198／185／376 项及登记 CLI），所属 171 项通过。
 

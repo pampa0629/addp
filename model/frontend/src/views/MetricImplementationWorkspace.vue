@@ -425,7 +425,7 @@
           ><el-input v-model="serviceName" /></el-form-item></el-form
       ><template #footer
         ><el-button type="primary" :loading="busy" :disabled="serviceVersionConflict" @click="publishService">{{
-          t('model.metric_workspace.service')
+          t(serviceMode === 'rebind' ? 'model.metric_workspace.save_service_draft' : 'model.metric_workspace.service')
         }}</el-button></template
       ></el-dialog
     >
