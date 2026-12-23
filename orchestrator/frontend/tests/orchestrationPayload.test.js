@@ -29,3 +29,17 @@ test('orchestration writes include only user-editable fields', () => {
     schedule: '0 2 * * *'
   })
 })
+
+test('only editable calendar fields are submitted, never batch or execution identities', () => {
+  const data = buildOrchestrationPayload({
+    business_period: 'day', business_timezone: 'Asia/Shanghai', schedule: '0 2 * * *',
+    business_batch: { id: 'forged' }, first_due_at: '2026-01-01T00:00:00Z'
+  })
+  assert.equal(data.business_period, 'day')
+  assert.equal(data.business_timezone, 'Asia/Shanghai')
+  assert.equal('business_batch' in data, false)
+  assert.equal('first_due_at' in data, false)
+  const cleared = buildOrchestrationPayload({ ...data, business_period: '' })
+  assert.equal('business_timezone' in cleared, false)
+  assert.equal('business_period' in cleared, false)
+})

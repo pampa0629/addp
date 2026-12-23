@@ -20,6 +20,7 @@ type ReleaseRef struct {
 }
 
 type ProductionPlan struct {
+	Batch   *BusinessBatch        `json:"batch,omitempty"`
 	Release ReleaseRef            `json:"release"`
 	Steps   map[string]ReleaseRef `json:"steps"`
 }

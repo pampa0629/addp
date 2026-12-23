@@ -104,6 +104,7 @@ func SetupRouter(
 
 		api.GET("/production-dependencies/:module/:id", permission(orchestratorauthorization.PermissionOrchestratorWorkflowRead), handler.Impacts)
 		api.GET("/orchestrations/:id/releases/:number/health", permission(orchestratorauthorization.PermissionOrchestratorWorkflowRead), handler.ReleaseHealth)
+		api.GET("/orchestrations/:id/releases/:number/batches", permission(orchestratorauthorization.PermissionOrchestratorWorkflowRead), handler.BatchHistory)
 		api.GET("/orchestrations/:id/versions", permission(orchestratorauthorization.PermissionOrchestratorWorkflowRead), handler.Versions)
 		api.GET("/orchestrations/:id/versions/:number", permission(orchestratorauthorization.PermissionOrchestratorWorkflowRead), handler.Version)
 		api.POST("/orchestrations/:id/release-upgrades", permission(

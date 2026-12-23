@@ -88,7 +88,7 @@ func readExecutionPlan(value models.JSONMap) (*executionPlan, error) {
 	}
 	if plan.Version == commonExecution.ProductionSchema {
 		plan.Production = frozen.Production
-		if frozen.Production == nil || !repository.ValidPins(plan.Steps, frozen.Production.Steps) {
+		if frozen.Production == nil || !frozen.Production.Batch.Valid() || !repository.ValidPins(plan.Steps, frozen.Production.Steps) {
 			return nil, commonExecution.ErrReleaseUnavailable
 		}
 	} else if _, ok := value["production"]; ok || plan.Version != executionPlanVersion {

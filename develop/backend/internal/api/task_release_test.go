@@ -188,7 +188,7 @@ func TestTaskReleaseLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	submit := func(params map[string]any) (string, error) {
-		return exec.ExecuteWithParamsFromParentExecution(ctx, 42, params, 7, "manual", "orchestrator", parent.ExecutionID, "query")
+		return exec.ExecuteWithParamsFromParentExecution(ctx, 42, params, 7, parent.TriggerType, "orchestrator", parent.ExecutionID, "query")
 	}
 	if _, err = submit(gin.H{"engine_id": 7}); err == nil {
 		t.Fatal("production accepted overrides")
@@ -203,6 +203,35 @@ func TestTaskReleaseLifecycle(t *testing.T) {
 	}
 	if _, err = submit(nil); err == nil {
 		t.Fatal("duplicate production dispatch")
+	}
+	batch, err := execution.BusinessInterval("day", "Asia/Shanghai", time.Date(2026, 1, 1, 17, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch.ID = uuid.NewString()
+	parent.ID = 0
+	parent.ExecutionID = uuid.NewString()
+	parent.TriggerType = execution.TriggerTypeScheduled
+	plan := parent.ExecutionConfig["production"].(execution.ProductionPlan)
+	plan.Batch = &batch
+	parent.ExecutionConfig["production"] = plan
+	if err = executions.Create(ctx, parent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = submit(gin.H{"business_batch": batch}); err == nil {
+		t.Fatal("accepted caller-supplied batch")
+	}
+	child, err = submit(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frozen, err = executions.GetByExecutionID(ctx, child, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inherited, ok := frozen.ExecutionConfig["business_batch"].(map[string]any)
+	if !ok || inherited["id"] != batch.ID || inherited["business_date"] != "2026-01-01" || calls.Load() != 6 {
+		t.Fatalf("batch not inherited: %v", inherited)
 	}
 }
 

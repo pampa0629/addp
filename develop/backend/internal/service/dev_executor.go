@@ -1656,7 +1656,7 @@ func (e *DevExecutor) ExecuteWithParamsFromParentExecution(
 		return "", fmt.Errorf("父执行授权主体不可用")
 	}
 
-	pin, err := commonExecution.ProductionStep(parent, "develop", expectedTaskType, itemID, normalizedTriggerType)
+	pin, _, err := commonExecution.ProductionStep(parent, "develop", expectedTaskType, itemID, normalizedTriggerType)
 	if err != nil {
 		return "", err
 	}
