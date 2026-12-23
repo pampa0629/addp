@@ -1174,6 +1174,7 @@ docker() {
         script = """
 work=$1
 result=$2
+iam49=${3:-}
 iam_hosts=192.0.2.10:2881,192.0.2.11:2881,192.0.2.12:2881,
 nodes=(first-observer second-observer third-observer)
 addresses=(192.0.2.10 192.0.2.11 192.0.2.12)
@@ -1186,6 +1187,10 @@ docker() {
     printf '%s\\n' "$*" >>"$work/docker.txt"
     if [[ "$1" = exec ]]; then
         test -n "$ADDP_DATABASE_DEPLOY_PASSWORD" && test -n "$ADDP_DATABASE_RUNTIME_PASSWORD"
+        if [[ "$*" == *"^TestOceanBaseIAM49Upgrade$"* ]]; then
+            if [[ "$result" == PASS ]]; then echo "--- PASS: TestOceanBaseIAM49Upgrade (0.01s)"; fi
+            return 0
+        fi
         for name in registry_restrict registry_queries simple_platform_administrator simple_platform_administrator/identity_integrity; do
             if [[ "$result" != "$name" ]]; then echo "--- PASS: TestOceanBaseSystemInstallation/$name (0.01s)"; fi
         done
@@ -1220,6 +1225,28 @@ docker() {
                     self.assertIn(f"GRANT SELECT ON system.* TO 'addp_system_{mode}_runtime'@'192.0.2.10';", sql)
                     for schema in ("common", "system"):
                         self.assertIn(f"GRANT ALL ON {schema}.* TO 'addp_system_{mode}_deploy'@'192.0.2.10' WITH GRANT OPTION;", sql)
+
+        for result in ("PASS", "missing_upgrade", "clean"):
+            with self.subTest(upgrade=result), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                run = subprocess.run(["bash", "-euo", "pipefail", "-c", script + stage, "install", work, result, "v49"],
+                                     text=True, capture_output=True)
+                self.assertEqual(run.returncode == 0, result == "PASS", run.stderr)
+                calls = [line for line in (work / "docker.txt").read_text().splitlines() if line.startswith("exec ")]
+                self.assertIn("oceanbase-system-v49.test", calls[0])
+                self.assertIn("ADDP_TEST_OCEANBASE_SYSTEM_INSTALL=clean ", calls[0])
+                if result == "clean":
+                    self.assertEqual(len(calls), 1)
+                    continue
+                self.assertIn("oceanbase-system-server.test", calls[1])
+                self.assertIn("^TestOceanBaseIAM49Upgrade$", calls[1])
+                self.assertIn("ADDP_TEST_OCEANBASE_SYSTEM_INSTALL=upgrade ", calls[1])
+                for call in calls[:2]:
+                    self.assertIn("ADDP_DATABASE_DEPLOY_USER=addp_system_upgrade_deploy@", call)
+                    self.assertIn("ADDP_DATABASE_RUNTIME_USER=addp_system_upgrade_runtime@", call)
+                databases = (work / "sql.txt").read_text().count("CREATE DATABASE system;")
+                self.assertEqual(databases, 3 if result == "PASS" else 1)
+                self.assertEqual(len(calls), 4 if result == "PASS" else 2)
 
     def test_meta_installation_uses_scoped_credentials_and_requires_an_empty_database(self):
         stage = ENTRY.read_text().split("    stage=meta-installation\n", 1)[1]

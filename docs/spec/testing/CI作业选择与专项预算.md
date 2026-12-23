@@ -85,6 +85,7 @@
 | --- | --- |
 | `system-iam-principal-locks.log` | 仅安装 `principals` 及主体锁 DDL。固定 Linux Go 镜像启用 CGO，从首节点以本库读写账号直连三节点。`TestOceanBasePrincipalAuthorizationLocks` 经正式仓储或触发器核并行读、撤权等待、无关主体写与提交后版本。 |
 | `system-iam-tenant-revocation.log` | 部署账号安装前置 DDL 和独占夹具。验正式撤权 Owner 超权拒绝、降只读后续办、跨节点撤权与回滚。OAuth 读与撤权、陈旧快照拒绝、租户初始化与管理员保护、成员与主体生命周期分别通过。`revocation_commit_recovery` 核三节点角色、主体版本、租户代次、重复撤权与最后管理员保护。 |
+| `system-installation-upgrade.log`、`system-installation-iam50.log` | 在源码构建模式设置 `ADDP_TEST_OCEANBASE_IAM49_DIR` 指向干净的 `d2905fe0812dbcd83338799d4f8c55d21aaecc72` 检出。用旧版本创建两个租户，以新版本在 IAM 完成修订前中断。三个节点均须拒绝 49/50，Knowledge 目录回滚。续办和重复安装后核 50/0、原管理员、禁用且无密钥的客户端、两项运行授权、无默认库授权及直写拒绝。随后重新建库跑 clean 和 resume。 |
 | `system-installation-clean.log` | 首装和重复准备，核身份生成列与摘要、并发创建、重复授权、事务回滚。 |
 | `system-installation-resume.log` | IAM 提交中断后拒待安装、OAuth 种子事务回滚、续办并重复准备。源授权修订提交前中断须拒启，从新旧动作约束共存状态恢复。 |
 
