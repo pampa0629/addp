@@ -408,6 +408,19 @@ func TestTableProgressCallbackStoresResumeAndCommitMarkers(t *testing.T) {
 	}
 
 	callback := engineService.tableProgressCallback(&task, uint(execution.ID))
+	// WriteBatch can succeed while the target COPY transaction is still open.
+	if err := callback(ctx, executor.TableProgressEvent{BatchIndex: 1, BatchRows: 2, RecordsRead: 2, RecordsWritten: 2}); err != nil {
+		t.Fatal(err)
+	}
+	var pending commonExecution.TaskExecution
+	if err := db.First(&pending, execution.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	batch, ok := pending.Metadata["checkpoint_state"].(map[string]any)
+	if !ok || batch["target_committed"] != false || batch["final"] != nil || batch["commit_marker"] != nil || pending.Metadata["checkpoint_offset"] != float64(2) {
+		t.Fatalf("unconfirmed batch checkpoint = %#v", batch)
+	}
+
 	err := callback(ctx, executor.TableProgressEvent{
 		BatchIndex:     1,
 		SourceOffset:   0,
@@ -440,8 +453,8 @@ func TestTableProgressCallbackStoresResumeAndCommitMarkers(t *testing.T) {
 	if !ok {
 		t.Fatalf("checkpoint_state = %#v, want map", stored.Metadata["checkpoint_state"])
 	}
-	if state["final"] != true {
-		t.Fatalf("checkpoint final = %#v, want true", state["final"])
+	if state["final"] != true || state["target_committed"] != true {
+		t.Fatalf("expected confirmed final checkpoint, got %#v", state)
 	}
 	resumeMarker, ok := state["resume_marker"].(map[string]interface{})
 	if !ok || resumeMarker["provider"] != "test.source" {
