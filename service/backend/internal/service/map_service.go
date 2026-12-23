@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/client"
 	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/datatype"
@@ -418,7 +419,7 @@ func (s *MapService) protectMapSources(ctx context.Context, row *models.MapServi
 	return release, nil
 }
 
-func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, credential string) (*models.MapService, error) {
+func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, version int64, credential string) (*models.MapService, error) {
 	var row models.MapService
 	db := s.db.WithContext(ctx)
 	if err := db.Where("tenant_id = ? AND id = ?", tenant, id).Take(&row).Error; err != nil {
@@ -426,6 +427,9 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 	}
 	if err := s.checkMapManager(ctx, tenant, actor, &row); err != nil {
 		return nil, err
+	}
+	if row.Version != version {
+		return nil, commonapi.ErrConflict
 	}
 	if row.Published && !row.Offline {
 		return &row, nil
@@ -455,11 +459,11 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 	bindWorkspaceGrant := engine.EngineType == supermap_iserver.Type && !row.Published && row.SourceRevision == ""
 	bindGeo := engine.EngineType == geo.Type && !row.Published && row.SourceRevision == ""
 	var release func()
-	if bindWorkspaceGrant {
-		// Hold protection before System verifies the workspace contents.
+	if bindWorkspaceGrant || initial && engine.EngineType == mapRuntime.Type {
+		// Check protection before requesting an independent source grant.
 		release, err = s.protectMapSources(ctx, &row)
 	} else if row.SourceRevision != "" {
-		if err := s.mapSource(ctx, &row, engine, initial, credential); err != nil {
+		if err := s.mapSource(ctx, &row, engine, false, ""); err != nil {
 			return nil, err
 		}
 		release, err = s.protectMapSources(ctx, &row)
@@ -485,18 +489,21 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 	if bindGeo || bindWorkspaceGrant {
 		row.PublisherID = actor
 		row.SourceRevision = uuid.NewString()
-		if err := s.mapSource(ctx, &row, engine, true, credential); err != nil {
-			return nil, err
-		}
 	}
 	if initial || bindGeo || bindWorkspaceGrant {
-		result := db.Model(&row).Where("remote_name = ? AND source_revision = '' AND published = ?", originalName, false).
-			Select("SourceRevision", "PublisherID", "RemoteName", "WorkspacePath", "UpstreamStore", "Targets").Updates(&row)
-		if result.Error != nil {
-			return nil, result.Error
-		}
-		if result.RowsAffected != 1 {
-			return nil, ErrMapInProgress
+		// Reserve only after rechecking the manager, version and unbound state.
+		// Retrying a failed activation reuses this binding and edit version.
+		_, err = s.withLockedMap(ctx, tenant, actor, id, version, func(tx *gorm.DB, current *models.MapService) error {
+			if current.RemoteName != originalName || current.SourceRevision != "" || current.Published {
+				return ErrMapInProgress
+			}
+			if err := s.mapSource(ctx, &row, engine, true, credential); err != nil {
+				return err
+			}
+			return tx.Model(current).Select("SourceRevision", "PublisherID", "RemoteName", "WorkspacePath", "UpstreamStore", "Targets").Updates(&row).Error
+		})
+		if err != nil {
+			return nil, err
 		}
 	}
 	publication, err := s.publication(ctx, &row, engine)
@@ -518,28 +525,58 @@ func (s *MapService) Publish(ctx context.Context, tenant, actor, id uint, creden
 	})
 }
 
-func (s *MapService) Offline(ctx context.Context, tenant, actor, id uint) (*models.MapService, error) {
+func (s *MapService) Offline(ctx context.Context, tenant, actor, id uint, version int64) (*models.MapService, error) {
 	var row models.MapService
 	if err := s.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenant, id).Take(&row).Error; err != nil {
 		return nil, err
 	}
-	if !row.Published {
-		return nil, ErrMapDraft
-	}
 	if err := s.checkMapManager(ctx, tenant, actor, &row); err != nil {
 		return nil, err
+	}
+	if row.Version != version {
+		return nil, commonapi.ErrConflict
+	}
+	if !row.Published {
+		return nil, ErrMapDraft
 	}
 	return s.changePublication(ctx, actor, row, nil)
 }
 
-// Serialize only this map's remote mutation and local state transition.
-// A nonblocking lock also prevents an offline request from reporting success
-// while a peer is still restoring the WMS.
-func (s *MapService) changePublication(ctx context.Context, actor uint, expected models.MapService, publish func() error) (*models.MapService, error) {
+// A title change must never provision an engine or renew a source grant.
+func (s *MapService) UpdateTitle(ctx context.Context, tenant, actor, id uint, version int64, title string) (*models.MapService, error) {
+	title = strings.TrimSpace(title)
+	if title == "" || len([]rune(title)) > 200 {
+		return nil, ErrMapDefinition
+	}
+	return s.updateMap(ctx, tenant, actor, id, version, func(row *models.MapService) (map[string]any, error) {
+		return map[string]any{"title": title}, nil
+	})
+}
+
+func (s *MapService) updateMap(ctx context.Context, tenant, actor, id uint, version int64, change func(*models.MapService) (map[string]any, error)) (*models.MapService, error) {
+	return s.withLockedMap(ctx, tenant, actor, id, version, func(tx *gorm.DB, row *models.MapService) error {
+		updates, err := change(row)
+		if err != nil || len(updates) == 0 {
+			return err
+		}
+		updates["version"] = version + 1
+		result := tx.Model(row).Where("tenant_id = ? AND version = ?", tenant, version).Updates(updates)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return commonapi.ErrConflict
+		}
+		return nil
+	})
+}
+
+// Hold the same nonblocking lock for management writes and remote activation.
+// A peer cannot report an offline success while a restore is in progress.
+func (s *MapService) withLockedMap(ctx context.Context, tenant, actor, id uint, version int64, change func(*gorm.DB, *models.MapService) error) (*models.MapService, error) {
 	var row models.MapService
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).
-			Where("tenant_id = ? AND id = ?", expected.TenantID, expected.ID).Take(&row).Error
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Where("tenant_id = ? AND id = ?", tenant, id).Take(&row).Error
 		if err != nil {
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "55P03" || platformmysql.IsNowaitConflict(tx, err) {
@@ -549,35 +586,41 @@ func (s *MapService) changePublication(ctx context.Context, actor uint, expected
 		}
 		locked := *s
 		locked.db = tx
-		if err := locked.checkMapManager(ctx, expected.TenantID, actor, &row); err != nil {
+		if err := locked.checkMapManager(ctx, tenant, actor, &row); err != nil {
 			return err
 		}
-		if row.RemoteName != expected.RemoteName || row.SourceRevision != expected.SourceRevision ||
-			row.Published != expected.Published || row.Offline != expected.Offline {
-			return ErrMapInProgress
+		if row.Version != version {
+			return commonapi.ErrConflict
 		}
-		if publish == nil {
-			if row.Offline {
-				return nil
-			}
-			return tx.Model(&row).Update("offline", true).Error
-		}
-		if err := publish(); err != nil {
-			return err
-		}
-		// The remote probe may have outlived the bound service grant.
-		if err := locked.CheckMapDelivery(ctx, &row); err != nil {
-			return err
-		}
-		if row.Published {
-			return tx.Model(&row).Update("offline", false).Error
-		}
-		return tx.Model(&row).Update("published", true).Error
+		return change(tx, &row)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &row, nil
+}
+
+func (s *MapService) changePublication(ctx context.Context, actor uint, expected models.MapService, publish func() error) (*models.MapService, error) {
+	return s.updateMap(ctx, expected.TenantID, actor, expected.ID, expected.Version, func(row *models.MapService) (map[string]any, error) {
+		if row.RemoteName != expected.RemoteName || row.SourceRevision != expected.SourceRevision ||
+			row.Published != expected.Published || row.Offline != expected.Offline {
+			return nil, ErrMapInProgress
+		}
+		if publish == nil {
+			if row.Offline {
+				return nil, nil
+			}
+			return map[string]any{"offline": true}, nil
+		}
+		if err := publish(); err != nil {
+			return nil, err
+		}
+		// The remote probe may have outlived the bound service grant.
+		if err := s.CheckMapDelivery(ctx, row); err != nil {
+			return nil, err
+		}
+		return map[string]any{"published": true, "offline": false}, nil
+	})
 }
 
 func (s *MapService) Access(ctx context.Context, tenant, actor, membership uint, consumer *client.APIConsumerCredentialValidationResponse, name string, canSelfCheck bool) (*models.MapService, mapPublication, plugin.ConnectionInfo, func(), error) {

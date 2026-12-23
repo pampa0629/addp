@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const SchemaVersion = 15
+const SchemaVersion = 16
 
 //go:embed tables.mysql.sql
 var mysqlTables string
@@ -68,6 +68,11 @@ func prepareMySQL(db *gorm.DB) error {
 	}
 	if db.Migrator().HasColumn("map_services", "workspace_item_id") {
 		if err := db.Exec("ALTER TABLE map_services RENAME COLUMN workspace_item_id TO source_item_id").Error; err != nil {
+			return err
+		}
+	}
+	if !db.Migrator().HasColumn("map_services", "version") {
+		if err := db.Exec("ALTER TABLE map_services ADD COLUMN version BIGINT NOT NULL DEFAULT 1 AFTER id, ADD CONSTRAINT chk_map_service_version CHECK (version > 0)").Error; err != nil {
 			return err
 		}
 	}

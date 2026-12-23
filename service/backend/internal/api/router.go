@@ -122,6 +122,7 @@ func SetupRouter(
 		maps := mapServiceHandler{mapServices}
 		api.GET("/maps", permission(serviceauthorization.PermissionServiceDefinitionRead), maps.List)
 		api.POST("/maps", permission(serviceauthorization.PermissionServiceDefinitionCreate), maps.Create)
+		api.PUT("/maps/:id/title", permission(serviceauthorization.PermissionServiceDefinitionUpdate), maps.UpdateTitle)
 		api.POST("/maps/:id/publish", permission(serviceauthorization.PermissionServiceDefinitionPublish), maps.Publish)
 		api.POST("/maps/:id/offline", permission(serviceauthorization.PermissionServiceDefinitionOffline), maps.Offline)
 		api.POST("/maps/:id/access-grants/member-search", permission(serviceauthorization.PermissionServiceMapAccessUpdate), maps.SearchMembers)
