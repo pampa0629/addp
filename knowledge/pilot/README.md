@@ -42,6 +42,12 @@ export GOWORK=off GOTOOLCHAIN=go1.26.11 HF_HUB_OFFLINE=1
 
 [fixtures.py](fixtures.py) 为每次验证生成私有目录和临时凭据。PostgreSQL 仅监听私有 Unix socket，使用 initdb 自带的 postgres 库。RustFS、Meilisearch、DocReader 仅使用随机回环端口，结束时回收进程和目录。检索密钥只允许访问 `knowledge_pdf` 索引的搜索、文档增删与任务查询。模型首次加载提示 position_ids 是额外的缓冲区，本次实际向量维度及后续检索均验证通过。
 
+## 无模型验证
+
+把上面命令的 `--model "${MINILM_SNAPSHOT:?}"` 换成 `--keyword-only`，可省去 runner 的 torch、transformers 和模型快照。两种模式须明确选择其一。解析器仍使用同一份 DocReader 环境。
+
+2026-12-23 在上述隔离环境分别复验。纯关键词模式未构造 Inference 客户端，首次建索引时未配置向量器。合成 PDF 实际解析后，未授权用户查不到正文，授权后 Friday 命中第 1 页、Monday 无命中，引用回看与原件逐字节一致。首次验证在已有纯文本的索引上启用 userProvided 向量器时收到 vector_embedding_error，漏写空向量标记也会导致后续纯文本写入失败。改为显式设置 `_vectors.pdf` 为 null 后复验，启用向量器前后的纯文本版本均可检索。撤权后旧引用拒绝，保护开启后检索与引用均不能交付。解绑清理后直接查 Meilisearch 无命中，原件不变。该流程使用测试来源适配器，未验证正式的跨模块授权与保护投影。
+
 ## 通过条件与结果
 
 2026-12-22 在上述隔离环境执行 [verify.py](verify.py)，退出码 0，八组均通过。

@@ -132,15 +132,13 @@ async def setup_search(address, master, dimension):
     endpoint = "http://" + address
     admin = SearchIndex(endpoint, master, dimension)
     try:
-        await admin.submit(
-            "PATCH",
-            "/settings",
-            {
-                "filterableAttributes": ["tenant", "library", "engine", "item", "generation"],
-                "searchableAttributes": ["text"],
-                "embedders": {"pdf": {"source": "userProvided", "dimensions": dimension}},
-            },
-        )
+        settings = {
+            "filterableAttributes": ["tenant", "library", "engine", "item", "generation"],
+            "searchableAttributes": ["text"],
+        }
+        if dimension:
+            settings["embedders"] = {"pdf": {"source": "userProvided", "dimensions": dimension}}
+        await admin.submit("PATCH", "/settings", settings)
         key = (
             (
                 await admin.client.post(

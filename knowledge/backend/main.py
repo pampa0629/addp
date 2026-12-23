@@ -1,7 +1,7 @@
 """Knowledge API. All source operations are synchronous with the originating request."""
 
 import os
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -19,6 +19,7 @@ from authorization_permissions_generated import (
     KNOWLEDGE_LIBRARY_UPDATE,
 )
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
+from fastapi import Query as QueryParam
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -48,52 +49,59 @@ class Settings:
         return cls(
             env["SYSTEM_URL"],
             env["META_URL"],
-            env["MANAGER_URL"],
+            env.get("MANAGER_URL", ""),
             env["KNOWLEDGE_DSN"],
-            env["KNOWLEDGE_MODEL_PROFILE"],
-            int(env["KNOWLEDGE_DIMENSIONS"]),
+            env.get("KNOWLEDGE_MODEL_PROFILE", "").strip(),
+            int(env.get("KNOWLEDGE_DIMENSIONS", "0")),
             env["MEILISEARCH_URL"],
             env["KNOWLEDGE_SEARCH_KEY"],
-            env["KNOWLEDGE_SERVICE_CLIENT_SECRET"],
-            env["KNOWLEDGE_READER"],
-            int(env["KNOWLEDGE_DOCREADER_PORT"]),
+            env.get("KNOWLEDGE_SERVICE_CLIENT_SECRET", ""),
+            env.get("KNOWLEDGE_READER", ""),
+            int(env.get("KNOWLEDGE_DOCREADER_PORT", "0")),
         )
 
 
 @asynccontextmanager
 async def lifespan(app):
     config = Settings.load()
-    binary = Path(config.reader)
     if (
-        not binary.is_absolute()
-        or not binary.is_file()
-        or not os.access(binary, os.X_OK)
-        or not 1 <= config.port <= 65535
-        or not config.profile
-        or config.dimensions <= 0
+        (config.profile and (config.dimensions <= 0 or not config.secret))
+        or (not config.profile and config.dimensions != 0)
         or not config.search_key
         or not config.dsn
     ):
         raise RuntimeError("missing Knowledge dependencies")
     app.state.settings = config
-    app.state.parser = partial(
-        read_pdf,
-        [str(binary)],
-        str(binary.parent),
-        {
-            "ADDP_DOCREADER_ADDRESS": f"127.0.0.1:{config.port}",
-            "GRPC_TLS_ENABLED": "false",
-            "GRPC_AUTH_TOKEN": os.getenv("GRPC_AUTH_TOKEN", ""),
-        },
-    )
-    tokens = OAuthServiceTokenSource(config.system_url, "addp-knowledge", config.secret)
-    try:
-        index = SearchIndex(config.search_url, config.search_key, config.dimensions)
-        async with index.client, InferenceClient(config.system_url, tokens) as inference:
-            app.state.index, app.state.inference = index, inference
-            yield
-    finally:
-        await tokens.close()
+    app.state.parser = None
+    if config.manager_url:
+        binary = Path(config.reader)
+        if (
+            not binary.is_absolute()
+            or not binary.is_file()
+            or not os.access(binary, os.X_OK)
+            or not 1 <= config.port <= 65535
+        ):
+            raise RuntimeError("missing PDF reader")
+        app.state.parser = partial(
+            read_pdf,
+            [str(binary)],
+            str(binary.parent),
+            {
+                "ADDP_DOCREADER_ADDRESS": f"127.0.0.1:{config.port}",
+                "GRPC_TLS_ENABLED": "false",
+                "GRPC_AUTH_TOKEN": os.getenv("GRPC_AUTH_TOKEN", ""),
+            },
+        )
+    async with AsyncExitStack() as stack:
+        app.state.index = SearchIndex(config.search_url, config.search_key, config.dimensions)
+        await stack.enter_async_context(app.state.index.client)
+        app.state.inference = None
+        if config.profile:
+            tokens = await stack.enter_async_context(
+                OAuthServiceTokenSource(config.system_url, "addp-knowledge", config.secret)
+            )
+            app.state.inference = await stack.enter_async_context(InferenceClient(config.system_url, tokens))
+        yield
 
 
 app = FastAPI(title="ADDP 知识库 | Knowledge", version="1.0", lifespan=lifespan)
@@ -171,6 +179,14 @@ class Library(BaseModel):
     name: str
 
 
+class LibraryPage(BaseModel):
+    data: list[Library]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
 class Query(Body):
     query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1024)]
 
@@ -226,6 +242,47 @@ source = "/{library}/engines/{engine}/items/{item}"
 
 def policy(*permissions):
     return {"x-addp-auth-mode": "permission", "x-addp-required-permissions": list(permissions)}
+
+
+@api.get(
+    "",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
+    summary="列出可用知识库 | List available libraries",
+    description="仅列出当前租户内本人创建或已加入的库，按编号降序。 | List owned or joined libraries in this tenant, newest ID first.",
+)
+async def libraries(
+    ctx: Current,
+    page: Annotated[int, QueryParam(ge=1, le=2**31 - 1)] = 1,
+    page_size: Annotated[int, QueryParam(ge=1, le=100)] = 20,
+) -> LibraryPage:
+    access = ctx.access
+    await access.require_permission(KNOWLEDGE_LIBRARY_READ)
+    member = access.user.tenant_membership_id
+    # Count and page the same membership snapshot, including when the requested page is empty.
+    rows = await (
+        await access.db.execute(
+            """
+            WITH visible AS (
+                SELECT l.id, l.name FROM library l
+                WHERE l.tenant=%s AND (l.owner_membership=%s OR EXISTS (
+                    SELECT 1 FROM library_member m
+                    WHERE m.tenant=l.tenant AND m.library=l.id AND m.membership=%s
+                ))
+            )
+            SELECT c.total, v.id, v.name FROM (SELECT count(*) AS total FROM visible) c
+            LEFT JOIN (SELECT * FROM visible ORDER BY id DESC LIMIT %s OFFSET %s) v ON true
+            ORDER BY v.id DESC""",
+            (access.user.tenant_id, member, member, page_size, (page - 1) * page_size),
+        )
+    ).fetchall()
+    total = rows[0][0]
+    return LibraryPage(
+        data=[Library(id=str(key), name=name) for _, key, name in rows if key is not None],
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=(total + page_size - 1) // page_size,
+    )
 
 
 @api.post(

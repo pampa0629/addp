@@ -113,6 +113,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.allowed = {1}
         self.data = b"%PDF-1.4\nFriday"
         self.sent = []
+        self.queries = []
         self.index = {}
         self.reads = 0
         self.unavailable = False
@@ -233,6 +234,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(200, json={"status": "succeeded"})
             data = json.loads(request.content)
             if path == "/indexes/knowledge_pdf/search":
+                self.queries.append(data)
                 self.assertEqual(data["attributesToRetrieve"], ["id"])
                 if self.revoke_on_search:
                     self.allowed.clear()
@@ -291,6 +293,112 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, status, (path, response.status_code))
         self.assertEqual(response.headers["cache-control"], "no-store")
         return response
+
+    async def test_visible_libraries_page_only_current_memberships(self):
+        empty = {"data": [], "total": 0, "page": 1, "page_size": 20, "total_pages": 0}
+        self.assertEqual((await self.call(2, "GET", BASE, 200)).json(), empty)
+        second = (await self.call(1, "POST", BASE, 201, json={"name": "第二库"})).json()
+        page = (await self.call(1, "GET", BASE + "?page_size=1", 200)).json()
+        self.assertEqual(page, {"data": [second], "total": 2, "page": 1, "page_size": 1, "total_pages": 2})
+        off_end = (await self.call(1, "GET", BASE + "?page=3&page_size=1", 200)).json()
+        self.assertEqual(off_end, dict(page, page=3, data=[]))
+        await self.call(1, "GET", BASE + "?page_size=101", 400)
+        await self.call(1, "PUT", self.library + "/readers/2", 204)
+        visible = (await self.call(2, "GET", BASE, 200)).json()
+        self.assertEqual(visible["data"], [{"id": self.library.split("/")[-1], "name": "测试库"}])
+        self.assertEqual(visible["total"], 1)
+        self.tenant = 2
+        for member in (1, 2):
+            self.assertEqual((await self.call(member, "GET", BASE, 200)).json(), empty)
+        self.tenant = 1
+        await self.call(1, "DELETE", self.library + "/readers/2", 204)
+        self.assertEqual((await self.call(2, "GET", BASE, 200)).json(), empty)
+        self.permissions[1].remove("knowledge.library.read")
+        await self.call(1, "GET", BASE, 403)
+        self.assertEqual(self.reads, 0)
+
+    async def classic(self, *, source=True):
+        for name in ("KNOWLEDGE_MODEL_PROFILE", "KNOWLEDGE_DIMENSIONS", "KNOWLEDGE_SERVICE_CLIENT_SECRET"):
+            os.environ.pop(name)
+        if not source:
+            os.environ.pop("MANAGER_URL")
+            os.environ.pop("KNOWLEDGE_READER")
+            os.environ.pop("KNOWLEDGE_DOCREADER_PORT")
+        with patch("main.OAuthServiceTokenSource", side_effect=AssertionError("unexpected service identity")):
+            await self.enterAsyncContext(app.router.lifespan_context(app))
+        self.assertIsNone(app.state.inference)
+        if source:
+            app.state.parser = self.parse
+        else:
+            self.assertIsNone(app.state.parser)
+
+    async def test_incomplete_model_settings_rejected(self):
+        for key in ("KNOWLEDGE_MODEL_PROFILE", "KNOWLEDGE_SERVICE_CLIENT_SECRET", "KNOWLEDGE_DIMENSIONS"):
+            with self.subTest(key=key), patch.dict(os.environ):
+                os.environ.pop(key)
+                with self.assertRaises(RuntimeError):
+                    async with app.router.lifespan_context(app):
+                        self.fail("incomplete model configuration accepted")
+
+    async def test_library_only_without_manager(self):
+        link = await self.call(1, "POST", self.path, 201)
+        generation = self.path + "/generations/" + link.json()["generation"]
+        reads = self.reads
+        await self.classic(source=False)
+        await self.call(1, "POST", BASE, 201, json={"name": "独立知识库"})
+        self.assertEqual((await self.call(1, "GET", BASE, 200)).json()["total"], 2)
+        await self.call(1, "POST", self.path, 503)
+        await self.call(1, "POST", self.path + "/search", 503, json={"query": "Friday"})
+        await self.call(1, "GET", generation + "/citations/0", 503)
+        await self.call(1, "DELETE", generation, 204)
+        self.assertFalse(self.index)
+        self.assertEqual(self.reads, reads)
+
+    async def test_keyword_index_search_citation_and_revoke(self):
+        await self.classic()
+        link = await self.call(1, "POST", self.path, 201)
+        generation = self.path + "/generations/" + link.json()["generation"]
+        self.assertEqual(next(iter(self.index.values()))["_vectors"], {"pdf": None})
+        query = {"query": "Friday"}
+        hits = (await self.call(1, "POST", self.path + "/search", 200, json=query)).json()
+        self.assertEqual(hits[0]["text"], "Friday")
+        self.assertEqual(hits[0]["generation"], link.json()["generation"])
+        self.assertEqual(set(self.queries[0]), {"q", "filter", "attributesToRetrieve", "limit"})
+        cite = generation + "/citations/0"
+        self.assertEqual((await self.call(1, "GET", cite, 200)).content, self.data)
+        self.revoke_on_search = True
+        await self.call(1, "POST", self.path + "/search", 403, json=query)
+        await self.call(1, "GET", cite, 403)
+        await self.call(1, "DELETE", generation, 204)
+        self.assertFalse(self.index)
+        self.assertFalse(self.sent)
+
+    async def test_mode_switch_does_not_mix_embedding_spaces(self):
+        await self.call(1, "POST", self.path, 201)
+        query = {"query": "Friday"}
+        await self.call(1, "POST", self.path + "/search", 200, json=query)
+        self.assertIn("hybrid", self.queries[-1])
+        self.assertIn("_vectors", next(iter(self.index.values())))
+        await self.classic()
+        hit = (await self.call(1, "POST", self.path + "/search", 200, json=query)).json()[0]
+        self.assertNotIn("vector", self.queries[-1])
+        self.assertEqual(hit["text"], "Friday")
+        self.assertEqual(len(self.sent), 2)
+
+    async def test_keyword_generation_remains_text_until_refresh(self):
+        with patch.dict(os.environ):
+            await self.classic()
+            link = await self.call(1, "POST", self.path, 201)
+        await self.enterAsyncContext(app.router.lifespan_context(app))
+        app.state.parser = self.parse
+        query = {"query": "Friday"}
+        await self.call(1, "POST", self.path + "/search", 200, json=query)
+        self.assertNotIn("hybrid", self.queries[-1])
+        self.assertFalse(self.sent)
+        await self.call(1, "POST", self.path + "/generations/" + link.json()["generation"] + "/refresh", 200)
+        await self.call(1, "POST", self.path + "/search", 200, json=query)
+        self.assertIn("hybrid", self.queries[-1])
+        self.assertEqual(len(self.sent), 2)
 
     async def test_membership_source_and_revocation(self):
         link = await self.call(1, "POST", self.path, 201)
