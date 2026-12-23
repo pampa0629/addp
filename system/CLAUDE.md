@@ -17,9 +17,10 @@ System 负责以下平台能力。
 - API 消费方（外部数据面 API 调用方登记、服务授权与 API 消费凭据管理）
 - 资源回收管理（跨模块评估和执行资源回收）
 - 模块注册与发现（供 Gateway 动态路由）
-- 平台节点台账：`/platform/host_nodes` 创建/分页读取/版本更新；独立 `platform.host_node.*`，Platform User、默认平台系统管理员。模块实例通过部署 `ADDP_HOST_NODE_ID` 声明，System 从真实 Client 校验节点允许集合；首次声明不可改挂，拒绝/撤销关联不影响登记与租约。节点基础不含 SSH 或采集；引擎部署另走独立登记与显式承载声明，见平台运行观测规范 4.1、4.4。
-- 平台引擎部署：`/platform/engine_deployments` 管理 Infra／Business PostgreSQL／Redis／MinIO 来源快照与明确的单主机承载声明；稳定部署 UUID 与租户 Engine 分开。独立平台权限、版本 CAS、数据库时间声明区间和审计同事务，不探测 SQL/Docker、不授予业务数据读取。System 前端“平台引擎部署”提供自动发现、批量确认及详情的最近来源展示；公开读取的只读scope从规范来源项目派生，原列表scope筛选在计数／分页前执行，供Monitor按Infra／Business展示混合类型卡片；不复制范围或增加权限。T2 精确入口 `make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package repository --test engine-deployments"`，权限迁移用同入口 `--package migration`，均由既有门禁自动发现。
-- PostgreSQL 专业观测沿唯一私有观测投影增加已纳管、主机关联有效的 Infra／Business 指标 HTTPS 端点与当前数据库容器 ID／启动时刻。部署发现 v2 的专业来源字段仅在该投影使用，不进入普通浏览器 DTO、管理员确认摘要或部署声明；后台身份不代替当前用户读取授权。
+- [主机台账](../docs/spec/observability/主机与采集发现.md#41-主机与服务绑定)　`/platform/host_nodes` 创建、分页读取和版本更新限 Platform User 与 `platform.host_node.*`（默认平台系统管理员）。按真实 Client 核 `ADDP_HOST_NODE_ID`，首次绑定后不可改挂，拒绝或撤销不影响登记与租约。台账不含 SSH 或采集。
+- [引擎部署](../docs/spec/observability/主机与采集发现.md#44-平台引擎部署登记)　`/platform/engine_deployments` 按独立平台权限登记 Infra／Business PostgreSQL、Redis、MinIO 来源及单主机承载，UUID 独立于租户 Engine。版本 CAS、数据库时间区间和审计同事务，不探测或授予数据权。前端支持发现、批量确认与最近来源。scope 从来源项目派生，计数分页前过滤，Monitor 据此分组。
+- [自动发现](../docs/spec/observability/主机与采集发现.md#45-部署侧自动发现来源)　PG v2 专业端点、当前容器 ID 与启动时刻仅在已纳管且主机关联有效的私有投影提供，禁入浏览器 DTO、确认摘要或部署声明。后台身份不代用户核权。T2 用 `make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package repository --test engine-deployments"`，权限迁移用同入口 `--package migration`，门禁自动发现。
+
 - TaskProvider 模块角色声明与动态发现（供 Orchestrator 查询调用）
 - 数据存储在 PostgreSQL 数据库（system schema）
 
@@ -32,11 +33,11 @@ System 负责以下平台能力。
 
 Graph 保护投影 Runtime（000218）：只向既有 `tenant.graph_runtime` 发布 `security.protection_projection.read/update`，向 `platform.graph_runtime` 发布 `platform.tenant.read` 以发现待同步租户；不新增用户授权或 Role Assignment，不调整源数据访问授权。绑定变更沿现有 IAM 触发器推进服务主体授权版本。验证使用 `make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package migration --test graph-protection-runtime"`，完整迁移门禁与既有 System CI 自动发现。
 
-当前已落地的 PG basic 集中扫描由当前采集功能权限与引擎管理范围共同控制，不再保存或消费逐任务采集批准。System 通过精确 `scan_create_scope / scan_update_scope / scan_delete_scope / scan_execute_scope / scan_cancel_scope` 人员入口核验当前 User；独立取消权限不自动分配。Meta Runtime 的 `system.meta_collection.execute` 只核验真实冻结计划、当前引擎和执行租约，不签发数据 Grant。旧审批页面、人员 API 与专用事实 DTO 已移除，259 迁移删除旧资格表和角色绑定；通用审计和数据授权不变。标准定向验证：`make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package engineaccess --test meta-collection"` 及 `--package migration --test meta-collection`。本次新规则的 Hosted T4 尚未验证；旧审批结果仅是[历史证据](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#meta-采集资格验收导读)。当前规则见[集中采集规范](../docs/spec/addp授权上下文规范.md#meta-集中采集权限与范围已确认)。
+PG basic 按[集中采集规范](../docs/spec/addp授权上下文规范.md#meta-集中采集权限与范围已确认)同时核当前 User 的采集权限与引擎管理范围。人员入口 `scan_create_scope / scan_update_scope / scan_delete_scope / scan_execute_scope / scan_cancel_scope` 分权，取消不自动赋权。Runtime 的 `system.meta_collection.execute` 仅核真实冻结计划、当前引擎与租约，不签 Grant。259 移除逐任务资格与角色绑定，保留通用审计及数据授权。`make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package engineaccess --test meta-collection"` 另选 `--package migration --test meta-collection` 验迁移。新规则 Hosted T4 未验，旧审批仅作[历史证据](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#meta-采集资格验收导读)。
 
 注册人管理范围、元数据可见性与内容读取独立。PG basic 的证据不覆盖 deep、注册人初始范围和跨服务 T4。现行准入与撤销见[接入阶段与 Catalog 独立性](../docs/spec/addp授权上下文规范.md#552-接入阶段与-catalog-独立性)。
 
-数据授权办理员统一角色：`tenant.source_data_authorizer` 组合直接 Grant 创建、Catalog 人类办理和必要候选读取。直接办理须当前功能 Permission 与引擎管理资格；Catalog 办理须有效业务依据，两者分别核验功能 Permission 与当前引擎管理资格。角色不授予业务批准、Deny、机器 execute 或数据内容读取。当前模板以 `system/authorization/builtin_roles.yaml` 为准。
+[数据授权办理员](authorization/builtin_roles.yaml) `tenant.source_data_authorizer` 含直接创建 Grant、Catalog 人工办理及必要候选读取。两入口分别核功能权限与当前引擎管理资格，Catalog 另核业务依据。角色不授予业务批准、机器执行或内容读取权，源 Deny [已退役](docs/IAM数据模型与迁移规范.md#源读取规则与退役迁移)。
 
 > IAM 概念与平台契约以 `docs/concepts/addp账号与权限体系图.md`、`docs/spec/addp授权上下文规范.md`、`docs/spec/addp权限与角色发布规范.md` 和 `docs/spec/addp OAuth授权规范.md` 为准；System 数据与协议实现以 `system/docs/IAM数据模型与迁移规范.md` 和 `system/docs/OAuth与Fosite实现说明.md` 为准。当前实现已切换为 Principal、Tenant Membership、Role/Permission、Token Family 和 `addp.auth_context/v1`，不得恢复旧账号分级或平行认证路径。
 
@@ -46,21 +47,27 @@ Standard 平台计量目录：000212 将既有 `standard.unit.*` Permission 扩�
 
 ### 源规则与受理
 
-> 源数据授权职责：System 的引擎访问控制领域唯一维护以 Meta DataItem 为目标的源数据规则；PG 普通表及 FTP IFC／3DS 精确文件组成的已验收范围、其他入口和格式的剩余边界统一见 `docs/spec/addp授权上下文规范.md` 第九节及其验收证据索引。System IAM 不接管所有业务对象 ACL，不建立可独立编辑的 Catalog 责任副本。Catalog 与 System 的办理入口应使用同一规则写路径；各访问模块执行同一权威规则。业务确认／办理分工、共享期限及责任移交以该规范 5.5 为准，不能把现有 Engine ID + read/write/ddl 执行范围视为表级授权已经实现。
+System 引擎访问控制唯一维护源规则，Catalog 办理与直接办理共用[规则写入路径](../docs/spec/authorization/直接授权与业务交接.md)。IAM 不复制 Catalog 责任或接管业务 ACL。各 Owner 复核实际来源，Engine 级 read/write/ddl 不证明表级授权。PG 普通表、FTP IFC／3DS 精确组成等按[分入口验收范围](../docs/spec/addp授权上下文规范.md#九实施范围与验证)认定。
 
-Manager 检索裁决 `POST /engine-access/metadata-checks/manager-search` 成功后，在既有 `http.request.completed` 日志中附加 `diagnostics.manager_search`，沿原请求 ID 关联。只记录非负整数计数和纳秒耗时。计数包括输入候选、证明为整目录布局的候选、引擎查询及生成的规则项。耗时覆盖路由认证与守卫、请求绑定、Meta 前凭据核验（`pre_meta_auth_ns`）、目录绑定、Meta 事实读取及校验、规则准备、规则观察、观察内凭据复核（`rule_recheck_auth_ns`）与规则查询、响应校验与写出。Meta 耗时包含在目录绑定内，规则查询和凭据复核包含在规则观察内，引擎查询耗时分布在目录绑定和规则准备中，汇总时不得重复计入。无可裁决项时仍记录现有凭据复核与观察耗时，规则查询计数和耗时为零。Meta 事实客户端另按同一请求累计成功调用次数，以及请求准备、HTTP 往返至响应头、响应体读取、严格 JSON 检查、强类型解码、事实边界校验和客户端总耗时；记录为 `meta_client_call_count`、`meta_client_prepare_ns`、`meta_client_http_ns`、`meta_client_read_ns`、`meta_client_json_ns`、`meta_client_decode_ns`、`meta_client_validate_ns`、`meta_client_total_ns`。HTTP 段包含既有服务身份令牌取得、Trace 和传输，不等于纯网络；客户端总耗时从入参校验通过后起算，包含其六个不重叠子段，以及响应关闭和控制流等余量，不能将子段与总量重复相加。客户端计时位于既有 `meta_facts_ns` 内，后者还含 System 去重、外层事实复核和归集；Meta 路由时间只用于关联，不直接从 HTTP 段推导纯传输时间。只对当前固定检索核验安装同步、上下文局部观察器，不记录响应或逐目标信息，不增加请求、重试或全局状态。诊断不收录关键词、资源路径、身份与引擎标识、凭据、规则正文或逐项裁决，不进入 HTTP 响应。诊断回归须检查运行日志采集器脱敏后的字段类型。裁决顺序、权限和事务边界见[授权上下文规范](../docs/spec/addp授权上下文规范.md)。
+**核权诊断**　按[授权上下文规范](../docs/spec/addp授权上下文规范.md)保留现有权限、事务、响应及失败语义。`POST /engine-access/metadata-checks/` 下的诊断写入 `http.request.completed` 的 `diagnostics`，按请求 ID、路由与时间关联。只记非负整数次数和纳秒，不记关键词、路径、身份、引擎 ID、凭据、规则正文或逐项目标与裁决，不入响应。回归核采集器脱敏后类型。
 
-Manager 对象预览与 Meta 血缘裁决复用同一套分段计时。`POST /engine-access/metadata-checks/manager-object-preview` 和 `POST /engine-access/metadata-checks/meta-lineage` 在原 `http.request.completed` 日志分别附加 `diagnostics.manager_object_preview` 和 `diagnostics.meta_lineage`。按请求 ID、路由和完成时间关联各次核权与事实查询。`route_auth`、`pre_meta_auth`、`final_auth` 分别记录入口认证、Meta 前凭据核验、Meta 后当前凭据重核。各阶段的 `iam_ns` 使用同一 IAM 计时，`transaction_begin`、`session_snapshot`、`role_permissions` 等为纳秒；后两段另有 `outer_transaction_begin_ns`，因为 IAM 在现有外层只读事务内运行。`meta_facts_ns` 含事实读取与 System 归集，`meta_client_http_ns` 是其子段，涵盖既有令牌获取及传输。`rule_sql_ns` 是最终规则 SQL 往返和扫描耗时，`rule_query_count` 为实际尝试次数；无可信目标时仍重核凭据，规则查询次数为零。未到达的认证阶段不输出；阶段内 IAM 投影失败时没有 `iam_ns`。仅记录请求内计数和耗时，沿现有权限、读事务、响应和错误契约。
+| 入口／日志字段 | 计量范围 |
+|---|---|
+| [manager-search](../docs/spec/authorization/集合检索鉴权与续查.md#候选鉴权与续查) · `manager_search` | 计候选、已证整目录、引擎查询和规则项。计时含路由守卫、绑定、`pre_meta_auth_ns`、目录绑定、规则准备与观察、校验和写出。引擎查询分布于绑定和准备，`rule_recheck_auth_ns` 在观察内。仅固定检索请求安装同步局部观察器，无额外调用、重试或全局状态 |
+| manager-object-preview · `manager_object_preview` | 读前、交付前分别核验。另计 `engine_action_ns`、`metadata_binding_ns` 及 `rule_observation_ns` |
+| meta-lineage · `meta_lineage`、精确路径 · `meta_query` | 沿身份分段核权。规则观察包含最终复核和规则查询，`rule_sql_ns` 计往返与扫描，`rule_query_count` 计实际尝试 |
+| 引擎导航 · `manager_navigation` | `initial_snapshot_ns`、`final_snapshot_ns` 各含事务、身份和 Grant 查询，无已证授权不取第二次快照。规则 SQL 按实际查询汇总，`node_resolve_ns` 和 `node_resolve_count` 单列，项绑定与事实按批累计 |
 
-对象预览另记引擎操作检查 `engine_action_ns`、事实绑定 `metadata_binding_ns` 和最终规则观察 `rule_observation_ns`。事实绑定包含 `meta_facts_ns`，成功的 Meta 客户端调用才计入 `meta_client_call_count` 和 `meta_client_http_ns`。规则观察包含最终身份复核及规则查询。入口认证用 `route_auth.iam_ns` 各子段，Meta 前与最终认证的 `wall_ns` 已包含各自外层事务开始与 IAM 子段。不要重复相加，也不要把墙钟耗时直接当作数据库 CPU 耗时。读前与交付前各自独立核验，未命中有效目标仍保留最终身份复核。
+- 预览、血缘、路径和导航沿 `route_auth`、`pre_meta_auth`、`final_auth` 记录入口、Meta 前后核验。`iam_ns` 细分 `transaction_begin`、`session_snapshot`、`role_permissions` 等。后两段 `wall_ns` 含外层只读事务 `outer_transaction_begin_ns` 和 IAM。未达阶段省略，投影失败无 `iam_ns`。无有效裁决项仍核凭据，规则查询为零。
+- 目录或事实绑定含 `meta_facts_ns`（System 去重、复核、归集及客户端）。仅成功调用累计 `meta_client_call_count` 和 `meta_client_http_ns`。检索的 `meta_client_total_ns` 从入参通过起，含 `meta_client_prepare_ns`、HTTP 至响应头、`meta_client_read_ns`、`meta_client_json_ns`、`meta_client_decode_ns`、`meta_client_validate_ns` 六段及关闭、控制流余量。
+- 总量与子段不累加。HTTP 含取令牌、Trace 与传输，不能扣 Meta 路由时间推算纯网络。`request_audit_ns` 为业务后同步审计。关联 Token 签发时分清回传、调度及 SQL，墙钟不能推算数据库 CPU。
 
-同一日志下，精确路径等元数据核权看 `diagnostics.meta_query`，Manager 引擎导航看 `diagnostics.manager_navigation`。两者沿用上述身份分段。`request_audit_ns` 单独记录通用请求审计的同步写入，位于业务处理之后。Meta 查询的 `rule_observation_ns` 含最终凭据复核和规则读取，无有效目标时仍复核，规则 SQL 次数为零。导航的 `initial_snapshot_ns` 和 `final_snapshot_ns` 各自包含事务、身份解析和 Grant 查询，`rule_sql_ns` 和 `rule_query_count` 汇总实际查询。没有已证明的授权时不执行第二次快照。`node_resolve_ns` 及 `node_resolve_count` 单列节点核验，数据项绑定及事实耗时按批次累计。按请求 ID、路由、时间窗口关联 Token 签发，回传和调度耗时不能直接归入 SQL。
+PG [任务产出初始授权](#引擎授权与委派)准备仅在只读快照核 Transfer 实际 ReadSet、源／目标版本、Meta 完整边界、当前 IAM、源规则和目标批准／办理／Grant 历史，不签发或冻结期限。未知来源、解除限制或空历史均不能证明首次新建，无跨库原对象保留要求。`make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package engineaccess --test production-sources"` 复用默认发现，各用例独立预算，不延长资格。
 
-PG 新成果初始授权的内部准备消费 Transfer 不可变实际 ReadSet，逐项核验来源／目标引擎版本及 Meta 完整边界；当前源规则、执行 IAM 和目标批准／办理／Grant／Deny 历史在同一只读快照观察，不签发或冻结期限，不把未知来源、已解除限制或空历史解释为首次新建证明。正式签发在准备之后沿唯一 Grant 写入链执行，只以已证明的新建提交为资格，不要求跨库保持原物理对象。标准验证为 `make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package engineaccess --test production-sources"`；新增 exercise 也由默认 engineaccess 门禁自动发现，使用独立操作预算，不延长已有测试的资格期限。
+[剖析结果读取](#认证)与[后台采样](../manager/docs/数据剖析规范.md#当前授权切换边界)分开。`iam.ManagerProfileAuthorizationService` 与 `engineaccess.VerifyExecutionSourceRead` 同事务核验，范围和值校验归 `common/execution`。000192 为 Execution Authorization 增不可变 `source_read_scope`，机器消费权仅补给内置 Manager Runtime。
 
-Manager 剖析结果的固定同步源检查 `POST /engine-access/read-checks/manager-profile-result` 只接受当前普通第一方／OAuth API User，核验固定 `manager.data_item.read` 与结果实际历史完整 ReadSet 的现行源规则；与预览共享只读快照底座，但不开放委托、Service 或 Resource Ticket。仅返回不可缓存的当次观察时刻，不授予剖析执行权限，不替代 Manager 本地 Security；缺失历史来源由 Manager 拒绝，不用当前视图依赖补造。
-
-Manager 正式剖析执行授权由 `iam.ManagerProfileAuthorizationService` 与同事务的 `engineaccess.VerifyExecutionSourceRead` 组合。000192 在既有 Execution Authorization 上加入不可变 `source_read_scope`，只接受精确 pending、普通 API User、单引擎只读的 `data-profile-config/v6`，冻结全配置摘要及完整 ReadSet；消费复核当前 Manager Runtime、真实 running claim、发起人功能及全部源规则，审计后再次检查到期。仅给内置 Manager Runtime 增加已有机器消费 Permission，不给用户或源资源补权。固定 HTTP 签发入口 `/auth/execution-authorizations/manager-profiles` 仅接受 execution UUID／有效期，核验两项 Manager 功能 Permission；消费入口 `/execution-authorizations/:id/manager-profile-accesses` 仅接受固定 `addp-manager` Tenant Service 和真实执行租约，返回不可缓存的当次观察时刻，不返回连接或访问租约。范围类型及纯值校验唯一归 `common/execution`，共享客户端不自动重试或跟随重定向。禁止通过 engine-accesses、Notebook 或服务定义绕过范围；Manager 生产采样仍未接通，继续明确拒绝无正式来源授权的剖析。
+- `POST /auth/execution-authorizations/manager-profiles` 仅收 execution UUID／有效期。普通 API User 须具两项 Manager 权限，精确绑定 pending、单引擎只读 `data-profile-config/v6`、全配置摘要与完整 ReadSet。
+- `POST /execution-authorizations/:id/manager-profile-accesses` 核 `addp-manager` Tenant Service、running claim、真实租约、发起人权限与全部源规则，审计后再查到期。仅返回不可缓存的观察时刻，无连接或访问租约。不自动重试、跟随重定向或借 engine-accesses、Notebook、服务定义绕过。
 
 > 正式受理归属：Catalog 管业务批准及当前责任核验，System 保存最小不可变正式受理回执，并沿唯一源 Grant 路径签发。新受理不读取直接授权许可，也不消费旧模式或批准要求版本；回执与同请求关闭、签发沿既有事务边界排序。原 5 分钟办理窗口不因重试刷新，责任变化前已受理的同次、同参办理可按原规则继续。PG 业务签发与读取在旧许可模型的固定 `c8977cecb` T4 中已验证（不代表 2026-10-31 简化后的版本），见验收索引；不推广到其他引擎或消费入口。
 
@@ -74,11 +81,13 @@ Manager 正式剖析执行授权由 `iam.ManagerProfileAuthorizationService` 与
 
 > 普通只读共享有效期：每次显式选择 `at_time`（未来绝对到期时间）或 `until_revoked`（无到期日期，直至撤销）；遗漏模式或矛盾参数拒绝，模式与日期均绑定不可变请求。自动办理窗口仍为原受理时间起 5 分钟；限时共享另受授权到期时间截断，长期有效不延长办理窗口。000172 在排他锁与同一事务内将历史有限期回执无损标为 `at_time`、补齐绑定并恢复不可变触发器，不创建 Grant 或改变历史时间。临时接入、管理委派和敏感操作规则不变。
 
-Meta 授权资源事实核对使用 `GET /api/v1/system/engines/:id/data-items/:fingerprint/authorization-facts`：当前 User 须同时具备 `system.engine_access_grant.read` 及本引擎管理资格。System 在 IAM 事务外以独立 `addp-system` Tenant Service 通过统一批量契约读取 Meta（单项查询提交一个指纹，元数据可见性每批最多64项；逐项保留身份／边界证明，依赖故障整批失败），返回后重核 User 资格及 Engine；只读、不签发 Grant。迁移 000205 仅向 `tenant.system_runtime` 增加 `meta.authorization_facts.read`，复用可选 `SYSTEM_SERVICE_CLIENT_SECRET`；缺失或依赖故障明确 503，不影响 Ready。当前实施和端到端验收聚焦 PG schema 普通表 single，批准与 Manager 的源规则核验绑定数据项指纹及边界摘要。共享协议与数据库身份约束可表达 MySQL database 普通单表及 MongoDB database 单集合，但不表示这些引擎的 Manager 实际读取已接入；不将协议或仓储测试通过解释为其他引擎的数据授权闭环。000207 清理已获准丢弃的旧源授权测试事实，不清 IAM、角色、委派或通用审计；Grant 匹配身份与摘要，Deny 仅按同 Tenant／Engine 的稳定身份持续约束。新请求必须提交预期边界摘要，服务端独立重核，历史恢复不自动重批或续期；共享协议和未完成范围见平台《元数据扫描机制规范》的“授权资源描述契约”。
+`GET /api/v1/system/engines/:id/data-items/:fingerprint/authorization-facts` 只读。前后核 User 的 `system.engine_access_grant.read`、管理资格和引擎。事务外用 `addp-system` Tenant Service 取 [Meta 授权事实](../docs/spec/扫描深度与授权事实.md#授权资源描述契约)，单查一个指纹，元数据可见性每批最多 64 项，逐项绑定身份和边界，依赖失败整批拒绝。000205 只给 `tenant.system_runtime` 增 `meta.authorization_facts.read`。缺 `SYSTEM_SERVICE_CLIENT_SECRET` 或依赖故障返回 503，不影响 Ready。
 
-正式 Runtime 首次受理（2026-10-03）：`POST /runtime/engine-access-fulfillments/:request_id/accept` 限定当前 `addp-catalog` Tenant Service 身份及 `.execute`。System 在本地锁外使用独立 `addp-system` Tenant Service OAuth 反查 Catalog 精确待核清依据，再按稳定 IAM 锁顺序核验原办理人、确认人、接收主体、独立办理权限／委派及有效业务依据；结果和审计原子提交。000180 仅给 `tenant.system_runtime` 最小 Catalog 依据读取权。可选 `SYSTEM_SERVICE_CLIENT_SECRET` 缺失不影响 Ready，只阻断新受理并返回明确 503；历史结果恢复和关闭不依赖它。移除配置停用 Client 并撤销原 Token Family，不借用其他模块凭据。受理回执本身不是 Grant 或实际读取许可；PG 的自动签发、Manager 真实读取、Deny 与收权另由 `pg-source-authorization` Hosted T4 验收，不把该结果推广到其他引擎或消费入口。
+000207 仅清已批准丢弃的旧源授权测试事实，保留 IAM、角色、委派与审计。签发核预期摘要和真实边界，历史恢复不重批或续期。PG schema 普通表 single 的证据不能外推 MySQL 单表、MongoDB 单集合或其他消费方。
 
-幂等 Grant 签发：`system.engine_access_grants` 是精确源规则的唯一不可变存储。`approval_mode` 仅记录 `catalog/independent/task_production` 签发来源，不是 DataItem 可切换的批准模式。Catalog 来源从 accepted 回执提取规则并核验原窗口，不读取直接许可；直接来源仅按独立 Grant 创建权限、当前引擎办理范围和完整 Meta 边界签发，不配置逐项许可。公开 `POST /api/v1/system/engines/:id/access_grants` 只在当前 User 具备 Grant 创建 Permission、引擎管理资格、有效接收方及完整 Meta 边界时签发，Grant 与审计原子提交。`GET` 同路径展示当前关系，`GET /access_grants/history` 查询历史；关系存在与否不替代实际读取裁决。原编号同参重试仅恢复原历史，不续期、不复活撤销、不因后续配置变化改写结果；不同新编号不得重复发放有效关系。读取与撤销只消费同一 Grant，不拼接受理回执或许可配置。
+`POST /runtime/engine-access-fulfillments/:request_id/accept` 仅限 `addp-catalog` Tenant Service 和对应 `.execute`。锁外由 `addp-system` OAuth 反查 Catalog 待核清依据（000180 最小读取权），锁内按 IAM 顺序核原办理人、确认人、接收方、权限、委派和业务依据，结果与审计原子提交。缺上述密钥阻断新受理，历史恢复和关闭仍可用。移除配置停 Client、撤 Token Family，不借用凭据。回执不授读权，PG 真实签发与读取另验 `pg-source-authorization`。
+
+`system.engine_access_grants` 是唯一不可变 Grant 存储。`approval_mode` 记 `catalog/independent/task_production` 来源，不可按项切换。Catalog 从 accepted 回执核原窗口。直接签发由当前 User 经 `POST /api/v1/system/engines/:id/access_grants` 核创建权、引擎管理资格、有效接收方与完整 Meta 边界，审计同事务。原编号同参只恢复历史，不续期或复活，新编号不得重复发放有效关系。查阅和撤销见[引擎管理](#引擎管理需认证)。
 
 直接授权按 Grant 创建权与当前引擎管理范围核验，保留 Catalog 业务批准。PG 支持混选精确 DataItem 与持续节点，递归逐节点指定，有重叠须提示。展开不隐式勾选，选择节点不枚举叶子。其他引擎沿原快照选择。精确身份与事实接口只用于选定目标和复核，不恢复逐项许可。
 
@@ -107,7 +116,7 @@ Develop 精确 GeoPackage 保存用途同时核发起人的既有 `develop.data_
 **[任务产出初始授权](../docs/spec/authorization/上传与任务产出初始授权.md#558-任务产出数据与初始使用权)**　沿源 Grant 表读取、撤销，来源 `task_production`。
 
 - 迁移 000225 将不可委派、不可自定义的 `system.engine_access_initial_grant.execute` 仅授予 `tenant.transfer_runtime`。已注册 Owner 的 Tenant Service 用 `GET/POST /runtime/initial_production_grants/:producer_owner/:execution_id/:result_id`，无请求体，不自报身份或目标。当前登记 Transfer 原生、Develop 私有文件回执适配器。
-- System 以自身 client 复核 Transfer v5 已提交产出（冻结实际源与目标引擎版本，不要求父任务成功）、完整实际 ReadSet、Meta 新项识别及当前 DataItem 边界。锁内复核当前人类来源、执行权限、源 Grant/Deny、期限及目标全部授权历史。成功与唯一 Grant、审计原子提交，拒绝仅存不可变终态，临时依赖故障安全返回 503 不落终态。人和机器分别留痕，不虚构人工审批。
+- System 以自身 client 复核 Transfer v5 已提交产出（冻结实际源与目标引擎版本，不要求父任务成功）、完整实际 ReadSet、Meta 新项识别及当前 DataItem 边界。锁内复核当前人类来源、执行权限、源 Grant、期限及目标全部授权历史。成功与唯一 Grant、审计原子提交，拒绝仅存不可变终态，临时依赖故障安全返回 503 不落终态。人和机器分别留痕，不虚构人工审批。
 - 迁移 000286 按租户、Owner、原执行和独立成果唯一约束终态与 Grant。历史 Transfer 单成果按执行 UUID 映射，保留签发与拒绝。回查不依赖 Meta 或原人资格，重放不续期、不恢复已撤权。
 - Transfer 续办、Meta 限定基础补扫已有 T1／PostgreSQL T2。[验收证据索引](../docs/spec/testing/验收证据索引.md)中 PG 普通表新建 Hosted T4 覆盖唯一签发、Manager 读取及源与成果分别撤权，未证实 Develop 文件、其他引擎、multi／whole 或新版跨模块链路。通用成果键与 v5 回执核 `make test-module MODULE=common GO_ONLY=1`、`make test-module MODULE=system GO_ONLY=1`、`make test-transfer-postgres`、`make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package migration --test production-results"` 和 `--package engineaccess --test production-sources`。
 
@@ -355,9 +364,8 @@ System 前端 HMR 复用实际 HTTP 监听端口。浏览器测试经共享启�
    - System API 组在[路由入口](backend/internal/api/router.go)声明，前缀为 `/api/v1/system`；契约同步、生成与覆盖检查统一遵循[Swagger 强制同步要求](../docs/spec/addp-Swagger集成指南.md#强制同步要求)。
 
 2. **数据库迁移**:
-   - 表归属、初始化顺序与失败处理统一见[System 迁移 Runner](docs/IAM数据模型与迁移规范.md#十system-统一迁移-runner)：IAM 及其约束依赖的基础资源表（含 `system.engines`）使用版本化 SQL，不进入 `AutoMigrate`；GORM 仅在迁移成功后初始化尚未迁入 Runner 的非基础业务表。失败不得以表存在性或默认数据兜底。
-   - 版本超前、checksum 不一致和 dirty 状态见[数据库迁移故障排查](../docs/guide/troubleshooting/数据库迁移.md#system-backend-因数据库迁移版本超前而启动超时)；75、113、130、240 号迁移的精确前置条件与允许修改范围见[定向恢复清单](docs/IAM数据模型与迁移规范.md#定向恢复)。
-   - 实际开发库恢复须由用户自行执行或取得本次明确授权，流程见[共同操作与验收边界](../docs/guide/troubleshooting/数据库迁移.md#定向恢复的共同操作)。构建、隔离测试与只读核对不等于已恢复，恢复成功也不等于后续迁移和业务验收通过。
+   - 按[System 迁移 Runner](docs/IAM数据模型与迁移规范.md#十system-统一迁移-runner)先执行 IAM 和依赖的基础表（含 `system.engines`）版本化 SQL，成功后才允许 GORM 初始化其余未迁业务表。失败禁用表存在性或默认数据兜底。
+   - 版本超前、checksum、dirty 见[数据库迁移故障排查](../docs/guide/troubleshooting/数据库迁移.md#system-backend-因数据库迁移版本超前而启动超时)，75、113、130、240 号的准入与可改范围见[定向恢复清单](docs/IAM数据模型与迁移规范.md#定向恢复)。实际开发库仅用户本人或当次明确获授权者按[共同操作与验收边界](../docs/guide/troubleshooting/数据库迁移.md#定向恢复的共同操作)操作。只读核查、构建或隔离测试不证明恢复，恢复也不证明升级及业务可用。
 
 3. **前端添加新页面**:
    - 页面、布局、Console iframe 与共享认证遵循[页面接入规范](../docs/spec/addp新模块开发指南.md#添加前端页面)。System 页面位于 `frontend/src/views/`，API 封装位于 `frontend/src/api/`；受保护页面沿用[现有路由与权限守卫](frontend/src/router/index.js)。
@@ -401,11 +409,11 @@ System 前端 HMR 复用实际 HTTP 监听端口。浏览器测试经共享启�
 - `POST /api/v1/system/refresh` - Token 刷新
 - `POST /api/v1/system/logout` - 撤销当前 Browser Token Family
 
-当前精确源数据规则观察的唯一底座是 `engineaccess` 私有仓储方法：非空完整目标集合在自有只读事务的一条 SQL 快照中核验当前主体及 Grant／Deny；无 Grant、有效 Deny、失效主体、停用引擎或缺失结果均不满足覆盖。不提供自报账号的裁决 API，不替代可信凭据、功能权限、执行范围或 Security 条件，也不代表 Manager／Develop 已贯通。
+**同步源规则观察**　按[读取裁决与查询绑定](../docs/spec/authorization/读取裁决与查询绑定.md#554-逻辑资源目标与执行约束)核当前 Tenant、主体、成员、授权版本、功能和完整来源。普通 User 的私有路径在自有只读 Repeatable Read 事务内用 `ResolveUserAccessToken` 解析凭据，`engineaccess` 同一 SQL 快照查 Grant，结束前以数据库墙钟复核到期。拒绝自报身份、外部 AuthContext、失效主体、停用引擎或缺项，不记录、保存或返回凭据。
 
-可信同步 User 消费组合复用 IAM `ResolveUserAccessToken`，在同一自有只读 Repeatable Read 事务中派生当前 Tenant、Principal、Membership 和授权版本，再调用唯一精确规则查询；不接受自报身份或外部 AuthContext。查询后按数据库墙钟复核 Token 自然到期，不保存、记录或返回凭据。该私有方法只覆盖真实身份与源规则，不授予 owner 功能／Client Scope、不替代 Execution／Security，不接收 Service、Resource Ticket 或 Delegated 凭据，不新增 HTTP 入口。
-
-正式同步检查首个入口为 `POST /engine-access/read-checks/manager-preview`：接收当前 Tenant 普通 User Bearer，或 IAM 核验的精确 `manager` audience、唯一 `data.preview` Scope 委托凭据，以及 1–200 个完整目标。固定复核 `manager.data_item.read`，分别核验 API Client 或固定 Tool 委托边界，再用同一快照观察全部源规则；任一未覆盖即 403，不公开逐条 Grant／Deny 或主体详情。委托凭据不进入私有普通 User 路径，也不获准调用其它 System API。成功只返回当次 `observed_at` 并禁止缓存，不是完整 Allow 或访问令牌。此入口不访问源端、Catalog 或 Security；Manager 的完整 Provider ReadSet、同一 PreparedQuery 实际执行及本地字段保护仍须单独贯通，不能用检查通过声称实际预览已放行。
+- `POST /engine-access/read-observations/current-source` 由 System 自取 Meta 事实。普通 User Bearer 或仅限 `audience=manager`、唯一 `data.preview` Scope 的委托凭据，核 `manager.data_item.read`、Client 或 Tool 边界及 1–200 个目标。委托独立核验，不扩展其他 API。
+- PG 普通表由 `addp-manager` 以同租户服务身份和 `system.manager_pg_read_check.execute` 交接原用户凭据与完整事实。`POST /engine-access/read-checks/manager-pg-preview` 允许上述预览委托。`POST /engine-access/read-checks/manager-pg-profile-result` 只收原普通第一方／OAuth API User，历史 ReadSet 缺失由 Manager 拒读，不以当前视图补造。
+- 未覆盖返回 403，不公开主体及逐项规则。成功只返回禁止缓存的 `observed_at`，无执行权。调用方仍负责真实 PreparedQuery、完整 ReadSet、Security 和交付复核。
 
 ### 授权上下文（需认证）
 - `GET /api/v1/system/auth/context` - 验证当前访问令牌，回查用户和租户状态，返回权威 AuthContext
@@ -444,8 +452,7 @@ System 前端 HMR 复用实际 HTTP 监听端口。浏览器测试经共享启�
 - `GET /api/v1/system/engines/:id/access_grants` - 按精确目标、接收方和动作聚合当前有效授权，合并存量重复并展示数量；不代表最终读取裁决。
 - `GET /api/v1/system/engines/:id/access_grants/history` - 使用同一读取权限查看所有签发、到期与撤销历史，不提供历史单份撤销入口。
 - `POST /api/v1/system/engines/:id/access_grants/:request_id/revoke` - 当前 Tenant User 的独立撤销 Permission 与管理资格共同核验，定位并原子收回整条关系的全部有效 Grant；停用引擎仍可撤销，不依赖 Catalog 在线，不收回其他个人／组织关系。原因必填，编号集合、历史及审计同事务追加，同参重试仅恢复原结果，不影响后来重新授予。
-- `POST /api/v1/system/engines/:id/access_denies` - 当前 Tenant User 的独立 `system.engine_access_deny.create` 与有效引擎管理委派共同核验，绑定精确叶子、当前有效 User／Department／Project Group 和 `read`。期限必须显式选择 `at_time` 或 `until_revoked`；编号同参重试只恢复不可变历史，不能续期。停用引擎仍允许限制，不连接源端或 Catalog；规则及高风险审计同事务，提交前复核资格和数据库墙钟。000185 不默认给任何角色赋权；PG Manager 读取与 System 授权工作区已接入该规则，其他引擎及消费入口仍须独立验证。
-- `POST /api/v1/system/engines/:id/access_denies/:deny_id/release` - 独立 `system.engine_access_deny.release` 与当前有效引擎管理委派共同核验，正文仅接受原因。000186 保存不可变解除事实及同事务高风险审计，不修改原 Deny 或 Grant。自然到期后首次解除返回 409、无新事实；到期前已解除的原参重试仍可恢复历史，但当前资格必须有效。停用引擎、失效接收主体及 Catalog 不可用均不阻断合格操作者解除；解除不等于自动允许访问。
+- 源 Deny 及解除入口已由 [000266 退役](docs/IAM数据模型与迁移规范.md#源读取规则与退役迁移)。`system.engine_access_deny.create` 和 `system.engine_access_deny.release` 仅在 [Manifest](authorization/permissions.yaml) 留禁用记录。按具体 Grant 来源撤销，另查当前有效覆盖。
 
 `GET /engines` 对 User 和 Service Principal 都返回脱敏列表。`GET /engines/:id` 对 User 返回脱敏连接信息；具有 `system.engine.read` 的 Tenant Service Principal 返回同 Tenant 的解密连接信息，跨 Tenant 返回 403。
 
@@ -520,14 +527,13 @@ Cleanup“协调已关闭、模块未开始”的[安全展示细则](../docs/sp
 - 服务实例列表显示当前查询最后一次成功获取数据的本地时间，包括成功返回空列表的情况；该时间只表示列表获取时间，不代表实例心跳时间。刷新失败立即提示数据已过期；两个刷新周期（20 秒）没有成功更新时同样提示，保留同一查询的上次结果供查看。重试完成前保留失败及过期提示，只有当前查询成功响应才清除。切换筛选或分页、重置及未完成自定义时间范围时清除上一查询的结果和获取时间；旧响应不得更新获取时间。页面恢复可见时立即检查数据时效并尝试刷新。获取时间和过期状态不写入 URL。
 - 同一实例的租约过期及恢复由确定性浏览器用例连续验证：全部状态列表自动从 UP 更新为 DOWN；已离线实例不出现在 UP 筛选中，恢复实例自动退出 DOWN 筛选；组合条件与 URL 保持不变。租约超时只说明失联，离线时不推断进程持续运行时长；相同进程续租恢复后继续按原启动时间计算。真实 System/Gateway 注册和恢复链路另由隔离部署中的 T4 `module-registry-recovery` 验证，不以受控 API 夹具替代。
 
-签发结果只读找回（2026-10-03）：`engineaccess.ResolveFulfillmentGrant` 经唯一 `resolveAcceptedGrant` 路径只观察已提交签发历史，原完整绑定匹配和当前 Runtime 资格均须通过；未找到不是关闭或授权许可。受理与签发历史共用自有只读事务边界，拒绝暴露调用事务自身未提交记录，不取仲裁锁，先结束历史读取再开始资格事务。签发入口复用此找回路径，但新签发仍在权威写事务内查重与重新核验。HTTP 查询未找到返回 `found=false` 且省略 `grant`；找到仅返回原编号和签发时刻，不能把历史当作执行侧当前访问裁决。
+`engineaccess.ResolveFulfillmentGrant` 经 `resolveAcceptedGrant` 按完整原绑定和当前 Runtime 资格找回已提交历史。与受理共用独立只读事务，不读调用方未提交记录、不取仲裁锁。先结束读取再验资格，新签发仍在写事务重核查重。未找到仅返 `found=false`，不表示关闭或许可。找到只返原编号与签发时刻。
 
-授权记录的接收方展示：稳定账号／组织编号仍是 Grant 绑定依据，页面通过当前 Tenant 的 IAM 读取接口解析名称，账号复用 `TenantMemberIdentity`，部门与项目组展示名称和编码。历史解析不限定为有效候选，不能把已停用账号误当作不存在；授予表单仍只接受当前有效候选。名称读取遵守独立成员／组织查询 Permission，缺少权限、查询失败或查无对象时明确提示并保留类型与编号供核对；不隐藏授权记录、不扩大读取权限。授权列表与撤销摘要复用同一展示，切换身份、租户、权限或引擎后清除旧名称。
+**授权工作区**　父级唯一状态控制常显的新增、当前（默认）与全部记录。未完批次保留原命令和逐表结果，禁止切换。取消清草稿返回列表，不写入。成功定位接收方，单表另定位表。
 
-授权列表使用当前与历史的唯一 GET 入口，接受 table_search、catalog_path、recipient_type、recipient_id。table_search 保留字面量子串规则；catalog_path 为最多 4096 字节的完整规范叶子 EngineCatalogPath JSON，必须属于当前引擎，与 table_search 互斥，按 jsonb 完整结构精确匹配。非法、重复及未知参数返回 400。当前授权选择具体用户时，自动按表展开其个人、当前有效部门和项目组来源；无具体用户时按直接接收方关系展示。两种表条件均在来源展开、计数和分页前执行，账号不存在或跨租户返回 404。授权历史包含全部签发、到期与撤销记录，接收方条件只匹配直接记录，不展开今天的组织成员关系。切换当前／历史保留条件，选项立即查询、表名防抖 300 毫秒；条件、身份和引擎变化隔离旧响应。名称继续遵守各类独立 IAM 读取权限。
-
-新增授权、当前授权、全部授权记录使用始终可见的同一互斥导航，由父工作区单一状态控制；新增视图不另设返回导航，未完成的签发批次禁止切换。完整记录仍使用既有 `/access_grants/history`，可选 `state=active|revoked|expired`，省略为全部；当前关系入口拒绝状态参数。状态与表及接收方在分页前共同筛选，以当次数据库墙钟判定，撤销优先于到期；有效记录不等于实际可读取。状态只在完整记录视图生效，往返切换保留其选择。数据表筛选使用一个搜索框，右侧内嵌树形下拉入口；下拉复用共享 ResourceTreePicker 与现有 System Engine Catalog 适配器选择普通表，立即按完整路径精确查询；修改文本切回模糊搜索，清空恢复全部表。切换当前／全部记录保留筛选条件；新增草稿取消后清除草稿，不提交写操作。树读取仍要求 engine_catalog.read 及引擎可用，无此能力时仍可文字查询授权，不依赖 Meta 或企业 Catalog，也不授予数据读取权。
-
-授权窗口默认展示当前授权，新增授权进入独立办理视图；账号核查不再是单独页面或 HTTP 入口。选择具体用户后，每张表显示源规则状态、批准来源和合并期限，展开查看各来源的接收方、期限及记录数量。源规则观察与实际读取复用唯一 SQL 谓词，在同一快照和时刻查询；inspection 不是实际访问 Allow，不读取源库、不授予权限，不暴露 Deny 正文，响应 no-store。撤销只针对展开后的具体来源；撤销个人来源不影响部门／项目组授权。无匹配结果只表示筛选没有当前来源。新增授权取消返回列表；成功按本次接收方、单表时按表定位；未完成批次保持原命令和逐表结果。T1 查询契约、T2 PostgreSQL 当前成员关系／拒绝优先／来源撤销／分页，T3 自动筛选和来源展开均由现有 System 标准门禁与 CI 覆盖，无新增入口。
-
-具体账号的当前授权同时保留 Deny-only 数据项，展开显示 `inspection.denies` 的最小摘要（规则编号、接收主体、期限），不返回建立原因、操作者或历史正文。个人账号暂时失效时仍保留其直接拒绝的解除锚点，但规则状态继续为 `source_unavailable`。页面“禁止读取”固定对选定账号及单个 DataItem，明确选择期限和原因，复用既有 `POST /access_denies`；已有个人拒绝不重复提交新命令。“解除禁止”针对具体来源，组织规则说明完整影响范围，复用 `POST /access_denies/:id/release`。两者分别依赖独立创建／解除 Permission，不扩展任何内置角色；结果未知时保留原编号、参数及到期时间供显式重试。解除不隐含新建、恢复或续期 Grant。测试沿用 System 前端与 engineaccess PostgreSQL 标准门禁。
+- 绑定稳定编号。当前租户 IAM 按独立读取权解析 `TenantMemberIdentity` 或组织名称和编码。历史含停用对象，新增只收有效候选。缺权、失败、查无时提示并保留类型、编号和记录。撤销摘要复用展示，身份、租户、权限或引擎变化清旧名称。
+- [当前与历史 GET](#引擎管理需认证) 共用 `recipient_type`、`recipient_id` 和互斥表条件。`table_search` 为字面子串，`catalog_path` 为当前引擎完整规范叶子 EngineCatalogPath JSON（≤4096 字节），按 jsonb 精确匹配。非法、重复或未知参数返回 400，账号不存在或跨租户返回 404。先筛再展开、计数和分页。
+- 当前选用户才展开本人、有效部门和项目组来源，列规则状态、批准来源、合并期限及各接收方期限和数量。inspection 与读取共用快照、时刻和 SQL 谓词，禁止缓存，不查源库或授予访问。无结果仅指无匹配来源。仅撤具体来源，保留其他关系。
+- 历史仅匹配直接接收方，可选 `state=active|revoked|expired`，缺省全部，当前接口拒绝此参数。按数据库墙钟判定，撤销优先。切换保留条件与历史状态。
+- 单搜索框内嵌 ResourceTreePicker，复用 System Engine Catalog。引擎可用且具 `engine_catalog.read` 才开放树，文字查询独立于树、Meta 与企业 Catalog。选择立即精确查询，编辑转模糊且防抖 300 ms，清空查全部。条件、身份与引擎变化隔离迟到响应。
+- 现有门禁分验 T1 查询契约、T2 PostgreSQL 成员关系／来源撤销／分页、T3 自动筛选与展开。

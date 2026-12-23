@@ -1,7 +1,5 @@
 # Standard 模块 CLAUDE.md
 
-本文件为 Claude Code 在 `standard/` 目录下工作时提供指导。
-
 ## 阅读导航
 
 | 阅读目的 | 现行正文 |
@@ -14,8 +12,6 @@
 | 迁移与文件生命周期 | [迁移与跨模块边界](#迁移与跨模块边界)、[数据库约束与启动收敛](#数据库约束与启动收敛)、[文档文件生命周期](#文档文件生命周期) |
 | 测试入口与证明范围 | [标准测试入口](#标准测试入口与范围)、[文档候选治理验证](#文档候选治理验证范围)、[文件生命周期验证](#文档文件验证范围) |
 | 企业目录接入 | [业务域总览与五类标准接入](#业务域总览与五类标准接入) |
-
-导航仅定位正文；权限、独有约束与已验收范围分别按所引章节认定。
 
 ## 边界与读取契约
 
@@ -61,27 +57,9 @@ Metric 的指标依赖与基准指标关系通过当前 User Token 读取 `GET /
 
 ## 模块概述
 
-**Standard 模块** 是 ADDP 平台的数据标准和治理中心，负责：
+Standard 维护业务域树、术语与别名、数据元规格和质量规则、码值集及码值项、度量类别与单位、指标业务口径和责任、标准文档及其证据。维度层级、公共／一致性维度与指标实现归 Model。`standard.dimension_hierarchies` 及其入口已移除，身份与修订见[当前数据库表结构](#当前数据库表结构)，旧实现清理见[启动迁移](#数据库约束与启动收敛)。
 
-- 业务域（Domain）树形组织管理
-- 业务术语（Glossary）：以稳定身份和不可变修订统一业务语言、别名、定义、生效区间与关联数据元
-- 数据元（Element）：数据标准的核心原子对象，定义数据规格和质量规则
-- 码值集（CodeSet）：系统/自定义码值集及码值项
-- 计量单位（Unit）：按度量类别组织的计量单位
-- 指标定义（MetricDefinition）：指标业务含义、统计口径、单位、责任归属和适用范围；不保存模型粒度、连接、过滤或可执行表达式
-- 标准文档（Document）：标准来源及其不可变文档修订、提取证据和审核关系
-
-维度层级、公共/一致性维度和指标实现统一属于 Model。`standard.dimension_hierarchies` 旧表、API、权限和前端路由已经删除；Standard 指标以稳定身份和不可变语义修订维护，具体字段见[当前数据库表结构](#当前数据库表结构)，旧实现字段由[启动迁移](#数据库约束与启动收敛)清理，不得据此继续扩展 Standard。
-
-**端口**:
-- 后端: `8110`（环境变量 `STANDARD_BACKEND_PORT`）
-- 前端: `5181`（开发环境）
-
-**数据库 Schema**: `standard`
-
-**外部存储**: MinIO（存储标准文档文件，逻辑区域为 `standard`）
-
-独立前端根路径在 AuthContext 加载后，按 Console 菜单顺序 `/domains`、`/glossaries`、`/elements`、`/code-sets`、`/units`、`/metrics`、`/documents` 选择第一个符合页面准入条件的地址；没有可访问页面时进入 `/forbidden`。登录后的默认返回地址为根路径。显式列表或详情地址继续只按自身权限判断，不改跳其他标准页面。
+Schema 和文档文件逻辑区均为 `standard`。开发首选后端 `8110`（`STANDARD_BACKEND_PORT`）、前端 `5181`，访问按[实际端口](../docs/spec/addp端口分配.md)。登录默认返回根路径，AuthContext 加载后按[前端路由](#前端路由)所列菜单顺序选择首个获准页面，无可用页进 `/forbidden`。显式路径独立核权，不转其他业务页。
 
 ## 标准规则与迁移约束
 
@@ -118,85 +96,15 @@ Metric 的指标依赖与基准指标关系通过当前 User Token 读取 `GET /
 
 以下仅列关键职责入口；表与接口契约分别见[当前数据库表结构](#当前数据库表结构)、[API 端点](#api-端点apiv1standard)，权限所有权见[IAM Permission 所有权](#iam-permission-所有权)。测试文件的存在不代表已执行通过，标准入口、分层覆盖与未覆盖范围见[标准测试入口与范围](#标准测试入口与范围)。
 
-```
-standard/
-├── authorization/
-│   └── permissions.yaml              # Standard owner Permission Manifest
-├── backend/
-│   ├── cmd/server/main.go             # 配置、迁移、依赖组装与服务入口
-│   ├── go.mod                         # github.com/addp/standard
-│   └── internal/
-│       ├── api/
-│       │   ├── router.go              # 路由与 Permission 中间件挂载
-│       │   ├── domain_handler.go
-│       │   ├── glossary_handler.go
-│       │   ├── element_handler.go
-│       │   ├── code_set_handler.go
-│       │   ├── unit_handler.go
-│       │   ├── metric_handler.go
-│       │   ├── document_handler.go
-│       │   ├── catalog_resource_handler.go             # 目录专业来源读取
-│       │   ├── domain_standard_reference_handler.go    # 域级标准引用
-│       │   └── element_revision_resolution_handler.go # 数据元修订批量解析
-│       ├── authorization/permissions_generated.go     # 由 Manifest 生成，不手工修改
-│       ├── candidate/semantic.go      # 候选语义指纹与族快照令牌
-│       ├── config/config.go
-│       ├── models/
-│       │   ├── domain.go
-│       │   ├── glossary.go            # 另含 StringArray、Int64Array
-│       │   ├── element.go             # 另含 JSONB
-│       │   ├── code_set.go
-│       │   ├── unit.go
-│       │   ├── metric.go
-│       │   ├── document.go
-│       │   ├── catalog_resource.go    # 目录来源投影
-│       │   └── professional_relation.go # 专业关系投影
-│       ├── repository/                # 持久化、事务与约束
-│       │   ├── schema.go              # 当前模块迁移入口
-│       │   ├── temporal_revision.go   # 生效区间与管理历史读取
-│       │   └── document_candidate_formalization_repository.go # 候选正式化事务
-│       └── service/                   # 业务校验与用例编排
-│           ├── document_service.go    # 文档、修订、提炼与候选处置
-│           ├── document_candidate_group_service.go # 候选聚合、族分页与裁决历史
-│           ├── element_revision_resolution_service.go # 数据元修订解析
-│           └── professional_relation_service.go       # 一跳专业关系读取
-└── frontend/
-    ├── src/
-    │   ├── api/
-    │   │   ├── standard.js            # Standard 业务 API 调用
-    │   │   ├── client.js              # 共享业务客户端接入与 Blob 错误处理
-    │   │   └── auth.js                # System 认证 API 适配
-    │   ├── router/index.js            # 页面路由与共享认证、准入接入
-    │   ├── store/auth.js              # 共享认证 Store 接入
-    │   ├── views/
-    │   │   ├── DomainList.vue
-    │   │   ├── GlossaryList.vue
-    │   │   ├── GlossaryDetail.vue
-    │   │   ├── ElementList.vue
-    │   │   ├── ElementDetail.vue
-    │   │   ├── CodeSetList.vue
-    │   │   ├── CodeSetDetail.vue
-    │   │   ├── UnitList.vue
-    │   │   ├── MetricList.vue
-    │   │   ├── MetricDetail.vue
-    │   │   ├── DocumentList.vue
-    │   │   ├── DocumentDetail.vue      # 文档修订、提炼与候选治理
-    │   │   └── Login.vue
-    │   ├── components/
-    │   │   ├── Layout.vue             # 模块布局与导航
-    │   │   ├── DocumentPanel.vue      # 通用文档关联面板
-    │   │   ├── DDLPreviewDialog.vue
-    │   │   ├── ElementDataTypeSelect.vue # 数据元类型选择
-    │   │   └── UnitSelect.vue          # 单位引用候选选择
-    │   ├── composables/
-    │   │   ├── useStandardPermissions.js # 页面动作 Permission 投影
-    │   │   └── useUnsavedChanges.js    # 未保存状态与离开确认
-    │   └── utils/
-    │       ├── standardRevision.js    # 管理展示与显式修订读取
-    │       └── moduleNavigation.js    # Console 模块导航适配
-    ├── tests/                         # 前端确定性测试
-    └── e2e/standard-smoke.spec.js      # 受控 API 浏览器场景
-```
+| 入口 | 职责 |
+|---|---|
+| [Manifest](authorization/permissions.yaml) → `backend/internal/authorization/permissions_generated.go` | 权限生成，不手改 |
+| [服务启动](backend/cmd/server/main.go) → [路由](backend/internal/api/router.go) | 配置、迁移、依赖与守卫。各资源按 `api → service → repository` 追踪，模型在 `models/`，共享数组和 JSONB 分见 glossary.go、element.go |
+| [迁移](backend/internal/repository/schema.go) · [时态读取](backend/internal/repository/temporal_revision.go) | 结构约束、生效区间与管理历史 |
+| [文档](backend/internal/service/document_service.go) · [语义指纹](backend/internal/candidate/semantic.go) · [候选族](backend/internal/service/document_candidate_group_service.go) · [正式化事务](backend/internal/repository/document_candidate_formalization_repository.go) | 修订、提炼、处置、族分页、快照与裁决历史 |
+| [目录来源](backend/internal/api/catalog_resource_handler.go) · [域引用](backend/internal/api/domain_standard_reference_handler.go) · [修订解析](backend/internal/service/element_revision_resolution_service.go) · [专业关系](backend/internal/service/professional_relation_service.go) | 机器投影及一跳读取 |
+| [前端路由](frontend/src/router/index.js) · [动作权限](frontend/src/composables/useStandardPermissions.js) · [离开确认](frontend/src/composables/useUnsavedChanges.js) | 列表和详情见 `frontend/src/views`。文档治理在 DocumentDetail.vue，关联、DDL、类型及单位选择在 `components/` |
+| [修订展示](frontend/src/utils/standardRevision.js) · [Console 导航](frontend/src/utils/moduleNavigation.js) | 数据请求与认证见[开发注意事项](#开发注意事项)，确定性用例见 `frontend/tests`，受控页面见[浏览器用例](frontend/e2e/standard-smoke.spec.js) |
 
 ## 当前数据库表结构
 
@@ -217,14 +125,7 @@ standard/
 
 ### `standard.glossaries` — 业务术语稳定身份
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| code | string | Tenant 内唯一且不可变的术语编码 |
-| scope_type | string | `platform` / `tenant_common` / `domain`；租户公开写接口只允许后两者 |
-| owner_domain_id | int64? | 归属业务域；仅 `scope_type=domain` 时必填 |
-| tags | StringArray | 标签 |
-| draft_revision_id | int64? | 当前唯一草稿或审核中修订指针 |
-| version | int64 | 稳定身份乐观锁版本，不是业务版次 |
+术语、数据元、码值集、指标和文档共用[稳定身份规则](#稳定身份与修订规则)。`code` 租户内同类唯一且不可改。`scope_type` 决定 `owner_domain_id`，租户写限 `tenant_common / domain`。`draft_revision_id` 为 nullable int64 工作修订指针，`version` 为 int64 并发版本。术语标签 `tags` 用 StringArray。
 
 读取聚合额外返回派生事实 `has_publication_history`。只有该值为 `false` 的从未发布术语才允许删除；Service/Repository 仍在同一事务内复核并删除身份及其草稿修订，存在 `published` 或 `withdrawn` 历史时返回 409。
 
@@ -252,15 +153,7 @@ standard/
 
 ### `standard.elements` — 数据元稳定身份
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| code | string | Tenant 内唯一且不可变的标准编码 |
-| scope_type | string | `platform` / `tenant_common` / `domain`；租户公开写接口只允许后两者 |
-| owner_domain_id | int64? | 归属业务域；仅 `scope_type=domain` 时必填 |
-| tags | StringArray | 标签 |
-| draft_revision_id | int64? | 当前唯一可编辑草稿 |
-| version | int64 | 资源并发版本，不是业务版次 |
-| lifecycle_state | string | `active` / `deleting` |
+沿用[稳定身份公共字段](#standardglossaries--业务术语稳定身份)及 `tags`。`lifecycle_state` 取 `active / deleting`。
 
 ### `standard.element_revisions` — 数据元修订
 
@@ -283,14 +176,7 @@ standard/
 
 ### `standard.code_sets` — 码值集稳定身份
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| code | string | Tenant 内唯一且不可变的标准编码 |
-| scope_type | string | `platform` / `tenant_common` / `domain`；Tenant 来源只能为后两者 |
-| owner_domain_id | int64? | 归属业务域；仅 `scope_type=domain` 时必填 |
-| origin | string | `platform` / `tenant`，只能由服务端决定 |
-| draft_revision_id | int64? | 当前唯一草稿 |
-| version | int64 | 资源并发版本 |
+沿用[稳定身份公共字段](#standardglossaries--业务术语稳定身份)。`origin=platform|tenant` 仅服务端设置，租户来源限租户共用或业务域。
 
 ### `standard.code_set_revisions` — 码值集修订
 
@@ -346,11 +232,11 @@ standard/
 
 ### `standard.metric_definitions` / `standard.metric_definition_revisions` — 指标定义
 
-指标定义使用“稳定身份 + 不可变修订”模型。稳定身份保存 `code`、`scope_type`、`owner_domain_id`、分类、标签和并发 `version`；修订保存 `metric_type`、名称、业务定义、统计口径、非引擎可执行的语义公式、单位、生效区间与统一发布状态。
+指标身份保存分类与标签，修订只描述语义公式与统计口径。
 
 `standard.metric_definition_revision_dependencies` 保存修订级语义依赖。草稿依赖 `dependency_definition_id`，发布时必须解析并冻结 `dependency_revision_id`；依赖类型与基数见[指标三种类型关系](#指标三种类型关系)。该表不保存模型表、字段、连接、过滤或可执行表达式。
 
-公开路径继续以稳定产品资源名 `/metrics` 表示 MetricDefinition；修订使用 `/metrics/:id/revisions`，审核动作统一为 `submit`、`return`、`publish`、`withdraw`。旧 `approve`、`deprecate` 路径和扁平字段不保留。
+公开资源 `/metrics` 沿[通用修订路由](#通用修订路径)，不接收旧扁平字段、approve 或 deprecate。
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
@@ -375,16 +261,7 @@ standard/
 
 ### `standard.documents` — 标准文档稳定身份
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| code | string | Tenant 内唯一且不可变的文档编码 |
-| scope_type | string | `platform` / `tenant_common` / `domain`；租户公开写接口只允许后两者 |
-| owner_domain_id | int64? | 归属业务域；仅 `scope_type=domain` 时必填 |
-| doc_type | string | `national` / `industry` / `internal` / `reference` |
-| source_org | string | 来源机构 |
-| draft_revision_id | int64? | 当前唯一草稿或审核中修订指针 |
-| version | int64 | 稳定身份乐观锁版本，不是文档业务版次 |
-| lifecycle_state | string | `active` / `deleting` |
+沿用[稳定身份公共字段](#standardglossaries--业务术语稳定身份)。另存 `doc_type=national|industry|internal|reference`、来源机构 `source_org` 和 `lifecycle_state=active|deleting`。
 
 ### `standard.document_revisions` — 标准文档修订
 
@@ -482,51 +359,28 @@ GET/POST /api/v1/standard/domains
 GET/PUT/DELETE /api/v1/standard/domains/:id
 ```
 
+### 通用修订路径
+以下五类资源使用相同的身份与修订路径。`{resource}` 为 `glossaries`、`elements`、`code-sets`、`metrics` 或 `documents`，相对 `/api/v1/standard`。
+
+| 路径 | 方法与用途 |
+|---|---|
+| `/{resource}` | GET 列表，POST 创建身份及 R1 草稿 |
+| `/{resource}/:id` | GET 详情，PUT 更新身份，DELETE 删除 |
+| `/{resource}/:id/revisions` | GET 列表，POST 新草稿 |
+| `/{resource}/:id/revisions/:revision_id` | GET 确定修订，PUT 编辑草稿 |
+| 上一路径追加 `/submit`、`/return`、`/publish` 或 `/withdraw` | POST 提交、退回、发布、撤回 |
+
 ### 业务术语
-```
-GET/POST /api/v1/standard/glossaries                 # 创建稳定身份时同时创建首个草稿
-GET /api/v1/standard/glossaries/standard_references # 域级标准引用，要求 standard.glossary.read
-GET/PUT/DELETE /api/v1/standard/glossaries/:id       # PUT 只更新适用范围、归属域和标签
-GET/POST /api/v1/standard/glossaries/:id/revisions
-GET/PUT /api/v1/standard/glossaries/:id/revisions/:revision_id
-POST /api/v1/standard/glossaries/:id/revisions/:revision_id/submit
-POST /api/v1/standard/glossaries/:id/revisions/:revision_id/return
-POST /api/v1/standard/glossaries/:id/revisions/:revision_id/publish
-POST /api/v1/standard/glossaries/:id/revisions/:revision_id/withdraw
-GET/PUT /api/v1/standard/glossaries/:id/elements      # 关联数据元稳定身份
-```
+
+术语 PUT 只改范围、归属域与标签。`GET /glossaries/standard_references` 需 `standard.glossary.read`，`GET/PUT /glossaries/:id/elements` 关联数据元稳定身份。
 
 ### 数据元
-```
-GET/POST /api/v1/standard/elements             # 创建稳定身份时同时创建首个草稿
-GET /api/v1/standard/elements/standard_references # 域级标准引用，要求 standard.element.read
-GET/PUT/DELETE /api/v1/standard/elements/:id   # PUT 只更新归属域和标签
-GET/POST /api/v1/standard/elements/:id/revisions
-GET/PUT /api/v1/standard/elements/:id/revisions/:revision_id
-POST /api/v1/standard/elements/:id/revisions/:revision_id/submit
-POST /api/v1/standard/elements/:id/revisions/:revision_id/return
-POST /api/v1/standard/elements/:id/revisions/:revision_id/publish
-POST /api/v1/standard/elements/:id/revisions/:revision_id/withdraw
-GET /api/v1/standard/elements/:id/quality-rules # 只返回当前发布修订的编译规则
-```
+`elements` 沿[通用路径](#通用修订路径)，身份 PUT 只改归属域及标签。`GET /elements/standard_references` 需 `standard.element.read`，`GET /elements/:id/quality-rules` 只返回当前发布修订的编译规则。
 
 机器批量修订解析另见[数据字典边界](#数据字典边界)，不复用上述用户详情读取资格。
 
 ### 码值集
-```
-GET/POST /api/v1/standard/code-sets
-GET/PUT/DELETE /api/v1/standard/code-sets/:id   # PUT 只更新归属域和标签
-GET/POST /api/v1/standard/code-sets/:id/revisions
-GET/PUT /api/v1/standard/code-sets/:id/revisions/:revision_id # GET 包含该修订的 items
-POST /api/v1/standard/code-sets/:id/revisions/:revision_id/submit
-POST /api/v1/standard/code-sets/:id/revisions/:revision_id/return
-POST /api/v1/standard/code-sets/:id/revisions/:revision_id/publish
-POST /api/v1/standard/code-sets/:id/revisions/:revision_id/withdraw
-POST /api/v1/standard/code-sets/:id/revisions/:revision_id/items
-PUT/DELETE /api/v1/standard/code-sets/:id/revisions/:revision_id/items/:item_id
-```
-
-码值项通过指定修订读取，新增、更新与删除均要求 `standard.code_set.update`。
+`code-sets` 沿[通用路径](#通用修订路径)，身份 PUT 只改归属域及标签。指定修订 GET 含 items，追加 `/items` 用 POST 新增，`/items/:item_id` 用 PUT／DELETE 修改或删除，均需 `standard.code_set.update`。
 
 ### 计量单位
 
@@ -547,17 +401,10 @@ GET/PUT/DELETE /api/v1/standard/units/:id
 GET/POST /api/v1/standard/metric-categories
 PUT/DELETE /api/v1/standard/metric-categories/:id
 
-GET/POST /api/v1/standard/metrics
 GET /api/v1/standard/metrics/standard_references
-GET/PUT/DELETE /api/v1/standard/metrics/:id
 GET /api/v1/standard/metrics/:id/relations
-GET/POST /api/v1/standard/metrics/:id/revisions
-GET/PUT /api/v1/standard/metrics/:id/revisions/:revision_id
 GET /api/v1/standard/metrics/:id/revisions/:revision_id/published-reference
-POST /api/v1/standard/metrics/:id/revisions/:revision_id/submit
-POST /api/v1/standard/metrics/:id/revisions/:revision_id/return
-POST /api/v1/standard/metrics/:id/revisions/:revision_id/publish
-POST /api/v1/standard/metrics/:id/revisions/:revision_id/withdraw
+
 ```
 
 稳定身份、修订号和依赖字段见[指标定义表说明](#standardmetric_definitions--standardmetric_definition_revisions--指标定义)；审核动作沿[修订状态流转](#业务术语数据元码值集指标定义与标准文档的修订状态流转)，关系图读取的权限与事实来源沿[指标关系读取](#指标关系读取)。域级标准引用沿[业务域总览契约](../docs/spec/addp企业资源目录实现规范.md#44-业务域总览与资源浏览)，不以关系图或机器摘要接口代替。
@@ -592,14 +439,8 @@ POST /api/v1/standard/runtime/element-revisions/resolve-exact
 
 ### 标准文档
 ```
-GET/POST /api/v1/standard/documents
-GET/PUT/DELETE /api/v1/standard/documents/:id # PUT 只更新适用范围、归属域、类型和来源机构
-GET/POST /api/v1/standard/documents/:id/revisions
-GET/PUT /api/v1/standard/documents/:id/revisions/:revision_id
-POST /api/v1/standard/documents/:id/revisions/:revision_id/submit
-POST /api/v1/standard/documents/:id/revisions/:revision_id/return
-POST /api/v1/standard/documents/:id/revisions/:revision_id/publish
-POST /api/v1/standard/documents/:id/revisions/:revision_id/withdraw
+# documents 共用上述身份与修订路径，身份 PUT 只改适用范围、归属域、类型和来源机构
+
 POST /api/v1/standard/documents/:id/revisions/:revision_id/file # 上传或替换草稿修订文件
 GET /api/v1/standard/documents/:id/revisions/:revision_id/file # 下载确定修订文件
 POST /api/v1/standard/documents/:id/revisions/:revision_id/extractions # Copilot 提炼，要求 standard.document_extraction.create
@@ -617,17 +458,7 @@ GET/PUT /api/v1/standard/documents/:id/mappings # 多维关联（数据元/术�
 
 ### 对象侧文档关联
 
-```
-GET/POST /api/v1/standard/glossaries/:id/documents
-POST /api/v1/standard/glossaries/:id/documents/link
-DELETE /api/v1/standard/glossaries/:id/documents/:doc_id
-GET/POST /api/v1/standard/elements/:id/documents
-POST /api/v1/standard/elements/:id/documents/link
-DELETE /api/v1/standard/elements/:id/documents/:doc_id
-GET/POST /api/v1/standard/metrics/:id/documents
-POST /api/v1/standard/metrics/:id/documents/link
-DELETE /api/v1/standard/metrics/:id/documents/:doc_id
-```
+仅 `glossaries`、`elements`、`metrics` 开放。相对 `/api/v1/standard/{resource}/:id/documents` 操作，关联已有文档追加 `/link`，解除追加 `/:doc_id`。
 
 下表的“对象”分别对应 `standard.glossary`、`standard.element`、`standard.metric`，所列权限均为 all-of：
 
@@ -718,34 +549,15 @@ Measurement Category 是 Unit 聚合内子资源。DimensionHierarchy 与层级�
 
 ### 指标三种类型关系
 
-```
-atomic（原子指标）
-  └─ 不包含语义依赖；物理来源由 Model MetricImplementation 定义
-
-derived（派生指标）
-  └─ 修订中必须且只能包含一个 base 依赖，发布时冻结其已发布修订
-
-composite（复合指标）
-  └─ 修订中包含一个或多个 component 依赖，发布时冻结各依赖修订
-```
-
-稳定身份、业务修订号、并发版本与依赖字段见[指标定义表说明](#standardmetric_definitions--standardmetric_definition_revisions--指标定义)；图中的依赖是 Standard 语义关系，不包含 Model 的物理执行实现。
+原子 `atomic` 无语义依赖，物理来源归 Model MetricImplementation。派生 `derived` 恰有一个 base，复合 `composite` 至少一个 component，发布时冻结各依赖的已发布修订。见[指标定义表说明](#standardmetric_definitions--standardmetric_definition_revisions--指标定义)。
 
 ### 业务术语、数据元、码值集、指标定义与标准文档的修订状态流转
 
-```
-draft → in_review → published → withdrawn
-   ↑         │
-   └─────────┘
-```
+`draft → in_review → published → withdrawn`。每身份至多一个草稿，仅此状态可改，退回仍是原草稿。发布后复制最新修订为新草稿。撤回保留历史，不增版。
 
-- `draft` 是唯一可编辑状态；提交审核后不可继续修改，退回时恢复为同一草稿。
-- `published` 表示审核通过，业务定义不可修改；后续变更从最新修订复制为下一草稿。
-- 当前生效修订不是持久化指针。Standard 按 `[effective_from, effective_to)` 和请求的 `as_of` 动态解析，未传 `as_of` 时使用服务端当前时间。
-- 同一稳定身份的已发布修订生效区间不得重叠。发布新修订时，服务端可以在同一事务中把前一条开放区间的 `effective_to` 收口到新修订的 `effective_from`；除此之外不得修改已发布定义。
-- `withdrawn` 用于撤回错误发布，不代表创建新版本；稳定身份仍保留历史。
-- 指标草稿修改和修订发布在 Standard 仓储的写入事务内按租户串行，锁从读取依赖到提交或回滚始终有效。PostgreSQL 使用事务级 advisory lock，MySQL 结构版本 2 由部署入口准备 Standard 自有的 `metric_dependency_locks`，运行时按当前租户主键获取 InnoDB 行锁。
-- 业务术语、数据元、码值集、指标定义与标准文档稳定身份各自最多持有一个草稿，可以有多个区间不重叠的已发布修订。
+以请求 `as_of`（缺省服务端当前时间）和 `[effective_from, effective_to)` 动态选版，不存当前指针。同身份可有多个不重叠发布区间。仅在发布事务内允许按新起点收口前一开放区间，其余定义不可改。
+
+指标改草稿与发布按租户串行，从读取依赖持锁到提交或回滚。PG 用事务 advisory lock，MySQL 结构 v2 由部署准备 `metric_dependency_locks`，按租户主键取 InnoDB 行锁。
 
 ### 值域与质量规则的单一事实源
 
