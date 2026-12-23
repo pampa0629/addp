@@ -46,7 +46,7 @@ func (p *Prepared) Tables() []BoundTable {
 	tables := make([]BoundTable, 0, len(p.reads))
 	for table, columns := range p.reads {
 		source := p.coordinator.deployment.sources[table.Catalog]
-		tables = append(tables, BoundTable{table, source, slices.Sorted(maps.Keys(columns))})
+		tables = append(tables, BoundTable{table, source.clone(), slices.Sorted(maps.Keys(columns))})
 	}
 	slices.SortFunc(tables, func(a, b BoundTable) int {
 		return cmp.Or(cmp.Compare(a.Source.EngineID, b.Source.EngineID), cmp.Compare(a.Table.Schema, b.Table.Schema), cmp.Compare(a.Table.Name, b.Table.Name))

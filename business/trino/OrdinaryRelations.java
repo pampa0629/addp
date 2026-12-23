@@ -48,6 +48,12 @@ final class OrdinaryRelations {
                 throw new SQLException("uncertified ordinary table");
             }
         }
+        else if (product.equals("MySQL") && StarRocksRead.dorisPrefix(connection) != null) {
+            try (var statement = connection.createStatement()) {
+                checking(statement);
+                DorisRead.check(statement, remote, StarRocksRead.dorisPrefix(connection));
+            }
+        }
         else if (product.equals("MySQL") && StarRocksRead.prefix(connection) != null) {
             try (var statement = connection.createStatement()) {
                 checking(statement);

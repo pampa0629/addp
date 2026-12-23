@@ -11,11 +11,27 @@ public final class StarRocksRead {
     private static final Pattern TRUST = Pattern.compile(
             ".*[?&]trustCertificateKeyStoreUrl=file:/etc/trino/catalog/([a-z][a-z0-9_]*)[.]p12&trustCertificateKeyStorePassword=");
 
+    static String dorisPrefix(Connection connection) throws SQLException {
+        var matcher = TRUST.matcher(connection.getMetaData().getURL());
+        if (!matcher.matches()) {
+            return null;
+        }
+        String prefix = "addp.doris." + matcher.group(1) + ".";
+        return System.getProperty(prefix + "database") == null ? null : prefix;
+    }
+
     private StarRocksRead() {}
 
     public static String prefix(Connection connection) throws SQLException {
         var matcher = TRUST.matcher(connection.getMetaData().getURL());
-        return matcher.matches() ? "addp.starrocks." + matcher.group(1) + "." : null;
+        if (!matcher.matches()) {
+            return null;
+        }
+        String catalog = matcher.group(1);
+        if (System.getProperty("addp.doris." + catalog + ".database") != null) {
+            return null;
+        }
+        return "addp.starrocks." + catalog + ".";
     }
 
     public static String tablets(String prefix, RemoteTableName remote) throws SQLException {

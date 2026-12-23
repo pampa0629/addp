@@ -142,7 +142,8 @@ func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testi
 		filepath.Join(dir, "coordinator.json"):   fmt.Appendf(nil, `{"endpoint":%q,"certificate_sha256":"%x"}`, coordinator.URL, sha256.Sum256(coordinator.Certificate().Raw)),
 		filepath.Join(dir, "sources.json"): []byte(`[
 			{"catalog":"orders_pg","engine_id":11,"version":2,"engine_type":"postgresql","host":"localhost","port":5432,"database":"db","user":"reader","jdbc_host":"host.docker.internal","jdbc_user":"trino_reader"},
-			{"catalog":"metrics_ch","engine_id":14,"version":5,"engine_type":"clickhouse","host":"ch","port":9000,"database":"db","user":"default","jdbc_host":"ch","jdbc_user":"reader","jdbc_port":8123,"server_uuid":"a4e36c91-0d1c-4ecc-babb-69c8b2c3aadb"},
+			{"catalog":"dor","engine_id":41,"version":1,"engine_type":"doris","host":"origin","port":9030,"database":"business","user":"owner","jdbc_host":"sealed","jdbc_user":"reader","server_certificate_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","replica":{"engine_id":42,"version":2,"host":"sealed","port":9030,"user":"reader","fe":"fe_1","cluster_id":10,"table":"customers","partitions":"1:2","sealed":true}},
+            {"catalog":"metrics_ch","engine_id":14,"version":5,"engine_type":"clickhouse","host":"ch","port":9000,"database":"db","user":"default","jdbc_host":"ch","jdbc_user":"reader","jdbc_port":8123,"server_uuid":"a4e36c91-0d1c-4ecc-babb-69c8b2c3aadb"},
 			{"catalog":"customers_mysql","engine_id":12,"version":3,"engine_type":"mysql","host":"mysql","port":3306,"database":"db","user":"reader","jdbc_host":"mysql","jdbc_user":"trino_reader"}
 		]`),
 	} {
@@ -165,6 +166,8 @@ func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testi
 	pg := makeDescriptor(11, "postgresql", "Business PostgreSQL", 2)
 	pg.Version += 10 // A capabilities refresh does not change the approved connection.
 	mysql := makeDescriptor(12, "mysql", "Business MySQL", 4)
+	primary := makeDescriptor(41, "doris", "Doris", 1)
+	replica := makeDescriptor(42, "doris", "Doris replica", 2)
 	target := makeDescriptor(21, "trino", "Business Trino", 1)
 	target.Version++ // Refreshed coordinator capabilities, original deployment.
 	host, port, err := net.SplitHostPort(coordinator.Listener.Addr().String())
@@ -186,6 +189,19 @@ func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testi
 			_ = json.NewEncoder(w).Encode(commonModels.MetaItemAncestors{
 				Item:      commonModels.MetaItem{ID: item, EngineID: engine, TenantID: 7, NodeID: 3, ItemType: "table", Name: name},
 				Ancestors: []commonModels.MetaNode{{ID: 3, EngineID: engine, TenantID: 7, NodeType: kind, Name: schema, FullName: schema}},
+			})
+		case "/api/v1/system/runtime/engine-descriptors/41":
+			_ = json.NewEncoder(w).Encode(primary)
+		case "/api/v1/system/runtime/engine-descriptors/42":
+			_ = json.NewEncoder(w).Encode(replica)
+		case "/api/v1/meta/items/9/ancestors", "/api/v1/meta/items/10/ancestors":
+			id, name := uint(9), "unpublished"
+			if r.URL.Path == "/api/v1/meta/items/10/ancestors" {
+				id, name = 10, "customers"
+			}
+			_ = json.NewEncoder(w).Encode(commonModels.MetaItemAncestors{
+				Item:      commonModels.MetaItem{ID: id, EngineID: 41, TenantID: 7, NodeID: 3, ItemType: "table", Name: name},
+				Ancestors: []commonModels.MetaNode{{ID: 3, EngineID: 41, TenantID: 7, NodeType: "database", Name: "business", FullName: "business"}},
 			})
 		case "/api/v1/system/runtime/engine-descriptors/21":
 			_ = json.NewEncoder(w).Encode(target)
@@ -220,6 +236,24 @@ func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testi
 	}
 	if warm == nil {
 		t.Fatal("missing optional Trino warmup")
+	}
+	if name, ok := selectSource(&primary); !ok || name != "dor" {
+		t.Fatalf("Doris source = %q, %t", name, ok)
+	}
+	if _, ok := selectSource(&replica); ok {
+		t.Fatal("replica appeared as an independent source")
+	}
+	unpublished, _ := resourcetree.ParseURI("addp://engine/41/path/fake?type=table&item_id=9")
+	published, _ := resourcetree.ParseURI("addp://engine/41/path/fake?type=table&item_id=10")
+	if sql, err := svc.SampleQuery(t.Context(), 7, target.ID, published, nil); err != nil || !strings.Contains(sql, `"dor"."business"."customers"`) {
+		t.Fatalf("published: %q %v", sql, err)
+	}
+	if sql, err := svc.SampleQuery(t.Context(), 7, target.ID, unpublished, nil); sql != "" || !errors.Is(err, ErrSampleQueryResourceInvalid) {
+		t.Fatalf("unpublished: %q %v", sql, err)
+	}
+	replica.ConnectionVersion++
+	if _, ok := selectSource(&primary); ok {
+		t.Fatal("stale replica accepted")
 	}
 	ch := makeDescriptor(14, "clickhouse", "Business ClickHouse", 5)
 	if name, ok := selectSource(&ch); !ok || name != "metrics_ch" {
@@ -293,5 +327,31 @@ func TestTrinoSampleJoinQuotesFieldsAndPreservesDirection(t *testing.T) {
 		if !strings.HasPrefix(sql, `SELECT a."x"" FROM y --" AS left_value`) || !strings.Contains(sql, `"cat"."s"."a""b"`) || !strings.Contains(sql, "ON "+condition+"\n") {
 			t.Fatal(sql)
 		}
+	}
+}
+
+func TestTrinoDorisOnlyOriginalInReadScope(t *testing.T) {
+	source := trino.Source{Catalog: "dor", EngineType: "doris", EngineID: 41, Version: 1, Host: "origin", Port: 9030, Database: "business", User: "owner",
+		Replica: &trino.DorisReplica{EngineID: 42, Version: 2, Host: "sealed", Port: 9030, User: "reader", Table: "customers"}}
+	tables := []trino.BoundTable{{Table: trino.Table{Catalog: "dor", Schema: "business", Name: "customers"}, Source: source}}
+	q, err := bindTrinoTables(tables, 21, 3, []uint{41})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := plugin.TabularItemPath(41, "database", "business", "customers")
+	if !reflect.DeepEqual(q.scope.EngineIDs, []uint{41}) || !reflect.DeepEqual(q.readSet.Paths, []plugin.EngineCatalogPath{expected}) ||
+		!reflect.DeepEqual(q.versions, map[uint]string{21: "3", 41: "1"}) {
+		t.Fatal("replica changed authority path or version")
+	}
+	request := commonClient.DevelopQueryReadRequest{EngineID: "21", EngineVersion: "3", SourceVersions: map[string]string{"41": "1"}, ReadSet: q.readSet,
+		TrinoSources: q.sourceBindings, AuthorizationID: "99", ExecutionID: "a4e36c91-0d1c-4ecc-babb-69c8b2c3aadb", SampleCredential: "addp_at_fixture"}
+	if err := request.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := request.TrinoSources["41"].Replica; got == nil || got.EngineID != "42" || got.Version != "2" || got.Host != "sealed" || got.User != "reader" {
+		t.Fatal("wrong physical binding")
+	}
+	if _, err := bindTrinoTables(tables, 21, 3, []uint{42}); !errors.Is(err, plugin.ErrQueryReadSetUnresolved) {
+		t.Fatal("accepted replica as a grant target")
 	}
 }

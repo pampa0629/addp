@@ -20,9 +20,12 @@ import static io.airlift.configuration.ConfigurationLoader.loadPropertiesFrom;
 // The launcher consumes the private snapshot checked here. The callback URI
 // identifies these exact System bindings even after a same-name redeployment.
 public final class StaticCatalogDeployment {
+    public record Replica(long engine_id, long version, String host, int port, String user,
+                          String fe, long cluster_id, String table, String partitions, boolean sealed) {}
+
     public record Source(String catalog, long engine_id, long version, String engine_type,
                          String host, int port, String database, String user, String jdbc_host, String jdbc_user,
-                         Integer jdbc_port, String server_uuid, String server_certificate_sha256) {}
+                         Integer jdbc_port, String server_uuid, String server_certificate_sha256, Replica replica) {}
 
     public static void main(String[] args) {
         try {
@@ -63,6 +66,10 @@ public final class StaticCatalogDeployment {
             }
             var connector = new Properties();
             connector.putAll(settings);
+            if (source.replica() != null) {
+                connector.setProperty("mysql.auto-reconnect", "false");
+                connector.setProperty("mysql.connection-timeout", "1s");
+            }
             connector.setProperty("aggregation-pushdown.enabled", "false");
             connector.setProperty("join-pushdown.enabled", "false");
             connector.setProperty("topn-pushdown.enabled", "false");
@@ -112,18 +119,49 @@ public final class StaticCatalogDeployment {
         var ids = new HashSet<Long>();
         var aliases = new HashSet<String>();
         for (Source source : sources) {
+            require("doris".equals(source.engine_type()) == (source.replica() != null), "invalid replica role");
+            if (source.replica() != null) {
+                Replica r = source.replica();
+                require(r.engine_id() > 0 && ids.add(r.engine_id()) && r.version() > 0 && r.sealed() &&
+                        r.host().matches("[a-zA-Z0-9.-]+") && r.port() > 0 && r.port() <= 65535 &&
+                        (!validJdbcHost(source.host(), r.host()) && !validJdbcHost(r.host(), source.host()) || source.port() != r.port()) &&
+                        r.user().matches("[a-zA-Z_][a-zA-Z_0-9]*") && r.user().equals(source.jdbc_user()) &&
+                        !Set.of("root","admin").contains(r.user().toLowerCase(java.util.Locale.ROOT)) &&
+                        r.fe().matches("[a-zA-Z0-9_-]+") && r.cluster_id() > 0 &&
+                        source.database().matches("[a-z_][a-z0-9_]*") && r.table().matches("[a-z_][a-z0-9_]*") &&
+                        validPartitions(r.partitions()), "invalid sealed Doris deployment");
+            }
             require(source.engine_id() > 0 && source.version() > 0 && ids.add(source.engine_id()) &&
                     source.catalog().matches("[a-z][a-z0-9_]*") && aliases.add(source.catalog()), "invalid source registration");
         }
         return sources;
     }
 
+    private static boolean validPartitions(String partitions) {
+        if (partitions == null || partitions.length() > 8192) {
+            return false;
+        }
+        long previous = 0;
+        for (String pair : partitions.split(",", -1)) {
+            if (!pair.matches("[1-9][0-9]*:[1-9][0-9]*")) {
+                return false;
+            }
+            int separator = pair.indexOf(':');
+            long id = Long.parseLong(pair.substring(0, separator));
+            if (id <= previous || Long.parseLong(pair.substring(separator + 1)) <= 0) {
+                return false;
+            }
+            previous = id;
+        }
+        return true;
+    }
+
     private static String validateCatalog(Source source, Map<String, String> settings) throws Exception {
         String kind = source.engine_type();
         String label = source.catalog() + ": ";
         boolean clickHouse = "clickhouse".equals(kind);
-        boolean starRocks = "starrocks".equals(kind);
-        boolean mysql = "mysql".equals(kind) || starRocks;
+        boolean pinned = "starrocks".equals(kind) || source.replica() != null;
+        boolean mysql = "mysql".equals(kind) || pinned;
         if (clickHouse) {
             require(source.jdbc_port() != null && source.jdbc_port() > 0 && source.jdbc_port() <= 65535 &&
                     source.jdbc_port() != source.port() && source.server_uuid() != null &&
@@ -133,14 +171,14 @@ public final class StaticCatalogDeployment {
                     source.database().matches("[a-z_][a-z0-9_]*") && source.jdbc_host().matches("[a-z0-9.-]+"),
                     label + "unverified connector configuration");
         }
-        else if (starRocks) {
+        else if (pinned) {
             require(source.jdbc_port() == null && source.server_uuid() == null &&
                     source.server_certificate_sha256() != null &&
                     source.server_certificate_sha256().matches("[a-fA-F0-9]{64}") &&
                     source.jdbc_host().matches("[a-z0-9.-]+"),
-                    label + "unverified StarRocks identity");
+                    label + "unverified FE identity");
             require(Files.isRegularFile(Path.of("/etc/trino/catalog", source.catalog() + ".p12")),
-                    label + "StarRocks truststore is missing");
+                    label + "FE truststore is missing");
         }
         else {
             require(source.jdbc_port() == null && source.server_uuid() == null && source.server_certificate_sha256() == null,
@@ -160,10 +198,11 @@ public final class StaticCatalogDeployment {
         // Both MySQL protocol sources select the database via setCatalog after login.
         String expectedPath = mysql ? "" : "/" + source.database();
         String query = uri.getRawQuery();
-        boolean validQuery = starRocks ? starRocksQuery(source.catalog()).equals(query)
+        boolean validQuery = pinned ? starRocksQuery(source.catalog()).equals(query)
                 : query == null || !clickHouse && (mysql ? "sslMode=VERIFY_IDENTITY" : "sslmode=verify-full").equals(query);
         require(uri.getHost() != null && uri.getHost().equalsIgnoreCase(source.jdbc_host()) &&
-                validJdbcHost(source.host(), source.jdbc_host()) && uri.getPort() == (clickHouse ? source.jdbc_port() : source.port()) &&
+                validJdbcHost(source.replica() == null ? source.host() : source.replica().host(), source.jdbc_host()) &&
+                uri.getPort() == (source.replica() != null ? source.replica().port() : clickHouse ? source.jdbc_port() : source.port()) &&
                 uri.getUserInfo() == null && uri.getFragment() == null && expectedPath.equals(uri.getRawPath()) &&
                 !source.database().matches(".*[/;%?#].*") && validQuery,
                 label + "catalog endpoint differs from registered source");
@@ -196,6 +235,10 @@ public final class StaticCatalogDeployment {
         }
         credentials.setProperty("connectTimeout", postgres ? "5" : "5000");
         credentials.setProperty("socketTimeout", postgres ? "5" : "5000");
+        if (source.replica() != null) {
+            credentials.setProperty("connectTimeout", "1000");
+            credentials.setProperty("autoReconnect", "false");
+        }
         if (clickHouse) {
             var driver = (java.sql.Driver) driverClass.getConstructor().newInstance();
             try (var connection = driver.connect(url, credentials);
@@ -221,6 +264,29 @@ public final class StaticCatalogDeployment {
                     account = normalizeMysqlAccount(account);
                 }
                 require(source.jdbc_user().equals(account), "source account identity differs");
+            }
+            if (source.replica() != null) {
+                Replica r = source.replica();
+                String key = "doris." + source.catalog() + ".";
+                bindings.setProperty(key + "database", source.database());
+                bindings.setProperty(key + "user", r.user());
+                bindings.setProperty(key + "table", r.table());
+                bindings.setProperty(key + "fe", r.fe());
+                bindings.setProperty(key + "cluster", Long.toString(r.cluster_id()));
+                bindings.setProperty(key + "partitions", r.partitions());
+                // The same verifier runs again on the actual worker connection.
+                var verifier = Class.forName("io.trino.plugin.jdbc.DorisRead");
+                try {
+                    verifier.getMethod("verify", java.sql.Connection.class, Properties.class, String.class)
+                            .invoke(null, connection, bindings, key);
+                }
+                catch (java.lang.reflect.InvocationTargetException failure) {
+                    String reason = failure.getCause().getMessage();
+                    if ("Doris FE changed".equals(reason) || "Doris snapshot changed".equals(reason)) {
+                        throw new BindingMismatch(reason);
+                    }
+                    throw new BindingMismatch("Doris snapshot identity differs");
+                }
             }
             if ("starrocks".equals(source.engine_type())) {
                 var tables = new java.util.ArrayList<String>();
@@ -272,7 +338,7 @@ public final class StaticCatalogDeployment {
     }
 
     private static void verifyServerCertificate(Source source, String url) throws Exception {
-        if (!"starrocks".equals(source.engine_type())) {
+        if (!"starrocks".equals(source.engine_type()) && source.replica() == null) {
             return;
         }
         var store = KeyStore.getInstance("PKCS12");
@@ -280,13 +346,19 @@ public final class StaticCatalogDeployment {
             store.load(input, new char[0]);
         }
         var aliases = store.aliases();
-        require(aliases.hasMoreElements(), source.catalog() + ": StarRocks truststore is empty");
+        require(aliases.hasMoreElements(), source.catalog() + ": FE truststore is empty");
         String alias = aliases.nextElement();
-        require(!aliases.hasMoreElements(), source.catalog() + ": StarRocks truststore must pin one FE certificate");
+        require(!aliases.hasMoreElements(), source.catalog() + ": FE truststore must pin one FE certificate");
         var certificate = store.getCertificate(alias);
-        require(certificate instanceof X509Certificate, source.catalog() + ": StarRocks truststore entry is not an X509 certificate");
+        require(certificate instanceof X509Certificate, source.catalog() + ": FE truststore entry is not an X509 certificate");
+        if (source.replica() != null) {
+            var fe = (X509Certificate) certificate;
+            require(fe.getSubjectX500Principal().equals(fe.getIssuerX500Principal()), "dedicated Doris FE certificate required");
+            fe.verify(fe.getPublicKey());
+            fe.checkValidity();
+        }
         String actual = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(certificate.getEncoded()));
-        require(actual.equalsIgnoreCase(source.server_certificate_sha256()), source.catalog() + ": StarRocks FE certificate differs");
+        require(actual.equalsIgnoreCase(source.server_certificate_sha256()), source.catalog() + ": FE certificate differs");
     }
 
     private static final class BindingMismatch extends Exception {

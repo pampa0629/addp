@@ -40,6 +40,7 @@ ROWS = [[-9007199254740993, "-200.987654321098765432", None],
 CH_SQL = ["clickhouse", "clickhouse-client", "--multiquery"]
 CH_QUERY = 'SELECT marker FROM ch_source."default".original ORDER BY id'
 ALLOWED = {
+    ("dor", "business", "customers"): {"id", "rev"},
     ("sr", "addp_acceptance", "source"): {"id"},
     ("ch_source", "default", "original"): {"id", "marker"},
     ("ch_source", "default", "indirect"): {"marker"},
@@ -505,7 +506,7 @@ class Probe:
             ("mysql_source", "addp_test", "parcels", frozenset({"id", "boundary", "marker", "payload"}), True))
         save_json(self.output / "spatial.json", {"query_id": spatial_id, "rows": spatial, "checks": spatial_checks})
 
-    def prepare_clickhouse(self):
+    def prepare_clickhouse(self, *, sealed_only=False):
         # Keep the ordinary multi-user instance as a negative control. Reopen
         # only the disposable volume with immutable users and no DDL grants.
         config = self.directory / "compose.json"
@@ -515,6 +516,8 @@ class Probe:
             "environment": {"CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT": "1"},
             "volumes": ["ch_data:/var/lib/clickhouse"],
         }
+        if sealed_only:
+            service.update(mem_limit="1024m", cpus=2)
         spec.setdefault("volumes", {})["ch_data"] = {}
         save_json(config, spec)
         subprocess.run(["docker", "compose", "-p", self.project, "-f", str(config),
@@ -568,6 +571,9 @@ class Probe:
             self.wait(lambda: self.ready(*CH_SQL, "--query", "SELECT 1"), "ClickHouse ACL", 60)
             assert self.sql(CH_SQL, "SELECT serverUUID()") == instance
 
+        if sealed_only:
+            load("SELECT, INSERT")
+            return
         load("SELECT, INSERT, CREATE TABLE, DROP TABLE")
         other = self.directory / "wrong-instance.json"
         for change, reason in [({"server_uuid": str(uuid.uuid4())}, "ClickHouse identity differs"),

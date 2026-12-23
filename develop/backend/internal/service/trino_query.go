@@ -156,19 +156,28 @@ type trinoQuery struct {
 }
 
 func newTrinoQuery(plan *trino.Prepared, targetID uint, targetVersion int64, sourceIDs []uint) (*trinoQuery, error) {
+	query, err := bindTrinoTables(plan.Tables(), targetID, targetVersion, sourceIDs)
+	if err != nil {
+		return nil, err
+	}
+	query.plan = plan
+	return query, nil
+}
+
+func bindTrinoTables(tables []trino.BoundTable, targetID uint, targetVersion int64, sourceIDs []uint) (*trinoQuery, error) {
 	query := &trinoQuery{
-		plan: plan, versions: map[uint]string{targetID: strconv.FormatInt(targetVersion, 10)},
-		models: make(map[uint]plugin.EngineCatalogModelSpec), sourceBindings: make(map[string]client.TrinoCatalogSource),
+		versions: map[uint]string{targetID: strconv.FormatInt(targetVersion, 10)},
+		models:   make(map[uint]plugin.EngineCatalogModelSpec), sourceBindings: make(map[string]client.TrinoCatalogSource),
 	}
 	var paths []plugin.EngineCatalogPath
 	var engines []uint
-	for _, item := range plan.Tables() {
+	for _, item := range tables {
 		source := item.Source
 		if !slices.Contains(sourceIDs, source.EngineID) {
 			return nil, plugin.ErrQueryReadSetUnresolved
 		}
 		term := "schema"
-		if source.EngineType == "mysql" || source.EngineType == "clickhouse" || source.EngineType == "starrocks" {
+		if source.EngineType == "mysql" || source.EngineType == "clickhouse" || source.EngineType == "starrocks" || source.EngineType == "doris" {
 			term = "database"
 		}
 		paths = append(paths, plugin.TabularItemPath(source.EngineID, term, item.Table.Schema, item.Table.Name))
@@ -178,9 +187,13 @@ func newTrinoQuery(plan *trino.Prepared, targetID uint, targetVersion int64, sou
 		engines = append(engines, source.EngineID)
 		query.versions[source.EngineID] = strconv.FormatInt(source.Version, 10)
 		query.models[source.EngineID] = plugin.TabularCatalogModel(term)
-		query.sourceBindings[strconv.FormatUint(uint64(source.EngineID), 10)] = client.TrinoCatalogSource{
+		binding := client.TrinoCatalogSource{
 			Catalog: source.Catalog, EngineType: source.EngineType, Host: source.Host, Port: source.Port, Database: source.Database, User: source.User,
 		}
+		if r := source.Replica; r != nil {
+			binding.Replica = &client.TrinoDorisReplica{EngineID: strconv.FormatUint(uint64(r.EngineID), 10), Version: strconv.FormatInt(r.Version, 10), Host: r.Host, Port: r.Port, User: r.User}
+		}
+		query.sourceBindings[strconv.FormatUint(uint64(source.EngineID), 10)] = binding
 	}
 	if len(engines) != len(sourceIDs) {
 		return nil, plugin.ErrQueryReadSetUnresolved

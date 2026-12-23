@@ -75,7 +75,7 @@ Infra 生命周期管理独立发现进程，Business 和开发启动幂等确�
 
 ## Trino 484 普通表只读连接器
 
-Trino 当前接受 PostgreSQL、MySQL、ClickHouse 和 StarRocks 来源。Doris 2.1.0 可在 Develop 中直连，但[同名换表实验](../docs/spec/testing/evidence/引擎与空间计算历史证据.md#doris-210-同名换表实验)中，读锁和分片限制都未能阻止读取替换视图。请勿将 Doris 登记为 MySQL 或 StarRocks 来接入 Trino。
+Trino 接受 PostgreSQL、MySQL、ClickHouse、StarRocks 和下述封存 Doris 副本。Doris 2.1.0 可在 Develop 中直连，但[同名换表实验](../docs/spec/testing/evidence/引擎与空间计算历史证据.md#doris-210-同名换表实验)中，读锁和分片限制都未能阻止读取替换视图。请勿将 Doris 登记为 MySQL 或 StarRocks 来接入 Trino。
 
 独立 `-trino` 用同一 Dockerfile、固定双架构镜像和自带 JDK 构建验收，见[引擎证据](../docs/spec/testing/evidence/引擎与空间计算历史证据.md)。PG 插件保留上游 [484 原始实现](https://github.com/trinodb/trino/blob/484/plugin/trino-postgresql/src/main/java/io/trino/plugin/postgresql/CollationAwareQueryBuilder.java) 许可证（源 SHA-256 `0535cf91a9756dde53b4d11103e41e1c7b54351c8e4fd2739d66198da7a4294a`），命名表读取统一 `FROM ONLY`，仅含普通表自身行。PG／MySQL 在实际 JDBC 连接核表并持有事务，取消时尝试中止等锁语句。聚合、连接、Top N 由 Trino 执行，关闭下推。部署需只读账号、静态 catalog、协调器 TLS 和 Develop 回调。
 
@@ -106,6 +106,18 @@ bash business/scripts/restart.sh -trino
 ```
 
 对应的 `/etc/trino/catalog/orders_pg.properties` 使用 `jdbc:postgresql://host.docker.internal:5433/business`、`connection-user=trino_reader` 和专用账号的密码。密码只放在 catalog 配置中。为专用账号仅授予所需普通表的 SELECT（PostgreSQL 还需对应 schema 的 USAGE）。若登记用 `localhost` 或 `127.0.0.1`，部署方须先核对 Docker 宿主别名连到原宿主端口及同一实例，再填写 `host.docker.internal`；其他登记地址直接复用。`jdbc_host` 和 `jdbc_user` 均为必填，登记的 ID、版本、地址和账号继续供 System 核对授权。
+
+**Doris 2.1.0 封存副本**　System 以原库和副本两条登记关联。每个原库在一份清单中只发布一个副本的一张同名普通表。外层 `engine_type=doris`，`engine_id`、`version`、`host`、`port`、`user` 填原库事实，`database` 为双方同名库。`jdbc_host` 和 `jdbc_user` 指向副本，采用下文 StarRocks 相同的 JDBC URL 格式、主机名验证及专用单证书信任库，端口使用副本登记端口。只使用该 FE 独有的自签名证书，`server_certificate_sha256` 填其 DER 指纹。禁止在可写实例上复用证书和私钥。
+
+以下为 `sources.json` 单项中的 `replica` 字段示例，所有数字均须从实际登记和发布记录取得。
+
+```json
+{"engine_id":42,"version":2,"host":"sealed","port":9030,"user":"reader","fe":"fe_1","cluster_id":120,"table":"customers","partitions":"10117:2,10121:3","sealed":true}
+```
+
+`version` 为副本的连接版本。`fe` 和 `cluster_id` 取 `frontends()` 的 Name 和 ClusterId。按分区 ID 数值升序将 `SHOW PARTITIONS` 的 PartitionId 和 VisibleVersion 以冒号组合，逗号分隔，最多 8192 字符。库表名限定小写 ASCII 字母、数字及下划线，首位不能为数字。按[封存和权限条件](../docs/spec/providers/查询运行与联邦执行.md#联邦查询准备与保护读取计划)完成部署核验后才能签发 `sealed=true`。任何身份、关联或分区版本变更均须重新核验两份清单，排空旧查询后切换。先保留旧版，失败时仅允许显式回退到仍完整封存且获批的版本。
+
+Docker Desktop 可用支持 `pkcs12 -jdktrust` 的 OpenSSL 3 运行 `python3 -m scripts.test.trino-doris-five`。先核准资源并缓存相应镜像。独立网络、临时数据库和合成数据用于验证正式 Trino 镜像的五源读取，策略服务只记录隔离测试列权限，不覆盖 Console、System 实际用户或共享部署。
 
 **ClickHouse** 限满足[联邦读取条件](../docs/spec/providers/查询运行与联邦执行.md#联邦查询准备与保护读取计划)的专用实例。用登记的原生 `port` 查 `SELECT serverUUID()` 填 `server_uuid`，另设不同的 HTTP `jdbc_port`。如 8123 用 `connector.name=clickhouse` 和 `connection-url=jdbc:clickhouse://clickhouse:8123/default`。主机、库与清单一致，分别限 `[a-z0-9.-]+`、`[a-z_][a-z0-9_]*`。启动和 Worker 实读均通过 JDBC 核 UUID。
 
