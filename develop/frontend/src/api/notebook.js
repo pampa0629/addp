@@ -1,4 +1,8 @@
+import { createAuthenticatedFetch } from '@common-ui'
+import { useAuthStore } from '../store/auth'
 import client from './client'
+
+const sessionFetch = createAuthenticatedFetch(useAuthStore, { moduleName: 'Develop' })
 
 /**
  * Notebook 开发 API
@@ -62,8 +66,12 @@ export const notebookAPI = {
     return client.post(`/develop/notebooks/${id}/sessions`)
   },
 
-  closeSession(id, sessionId) {
-    return client.delete(`/develop/notebooks/${id}/sessions/${sessionId}`)
+  async closeSession(id, sessionId) {
+    // pagehide 后 iframe 可能立即销毁，普通 XHR 会被浏览器取消。
+    const response = await sessionFetch(`/api/v1/develop/notebooks/${id}/sessions/${sessionId}`, {
+      method: 'DELETE', keepalive: true
+    })
+    if (!response.ok && response.status !== 404) throw new Error(`Notebook close HTTP ${response.status}`)
   },
 
   generateSessionCell(sessionId, payload) {

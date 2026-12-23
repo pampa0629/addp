@@ -18,6 +18,44 @@ const ALTERNATE_NOTEBOOK_ENGINE = {
   connection_status: 'online'
 }
 
+test('new notebook opens once and closes the active session on page exit', async ({ page }) => {
+  const events = []
+  await installMockBackend(page, { events })
+  await page.goto('/notebook')
+  await page.getByRole('button', { name: '新建', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '新建 Notebook' })
+  await dialog.getByRole('textbox').first().fill('scripts2')
+  await dialog.getByRole('button', { name: '新建并编辑' }).click()
+  await expect(page).toHaveURL(/notebook[?]action=edit&id=14$/)
+  await expect(page.locator('.notebook-frame')).toBeVisible()
+  await expect(dialog).toBeHidden()
+  expect(events).toEqual(['open'])
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')))
+  await expect.poll(() => events).toEqual(['open', 'close'])
+  await expect(page.locator('.notebook-frame')).toHaveCount(0)
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+  await expect(page.locator('.notebook-frame')).toBeVisible()
+  await expect.poll(() => events).toEqual(['open', 'close', 'open'])
+  await page.getByRole('button', { name: '重新打开', exact: true }).click()
+  await expect.poll(() => events).toEqual(['open', 'close', 'open', 'close', 'open'])
+})
+
+test('leaving a task during a slow open closes the late response', async ({ page }) => {
+  const events = []
+  let release
+  const pending = new Promise(resolve => { release = resolve })
+  await installMockBackend(page, { events, pending })
+  await page.goto('/notebook')
+  await page.locator('.notebook-item').first().click()
+  await expect.poll(() => events).toEqual(['open'])
+  await page.getByRole('button', { name: '新建', exact: true }).click()
+  await expect(page).toHaveURL(/notebook[?]action=create$/)
+  release()
+  await expect(page.getByRole('dialog', { name: '新建 Notebook' })).toBeVisible()
+  expect(events).toEqual(['open', 'close'])
+  await expect(page.locator('.notebook-frame')).toHaveCount(0)
+})
+
 test('the Notebook list heading uses the dark theme on first render', async ({ page }) => {
   await installMockBackend(page)
   await page.addInitScript(() => localStorage.setItem('theme-mode', 'dark'))
@@ -151,7 +189,7 @@ test.describe('窄屏布局', () => {
   })
 })
 
-async function installMockBackend(page, { boundEngineID = NOTEBOOK_ENGINE.id, bindingRequests = [] } = {}) {
+async function installMockBackend(page, { boundEngineID = NOTEBOOK_ENGINE.id, bindingRequests = [], events = [], pending } = {}) {
   let notebook = {
     id: NOTEBOOK_ID,
     tenant_id: 1,
@@ -195,7 +233,18 @@ async function installMockBackend(page, { boundEngineID = NOTEBOOK_ENGINE.id, bi
         kernels: [{ name: 'python312', display_name: 'Python 3.12', language: 'python' }]
       })
     }
+    if (path === `/api/v1/develop/notebooks/${NOTEBOOK_ID}/sessions` && request.method() === 'POST') {
+      events.push('open')
+      await pending
+      return fulfillJSON(route, { task_id: NOTEBOOK_ID, id: 'editor', url: 'about:blank' }, 201)
+    }
+    if (path === `/api/v1/develop/notebooks/${NOTEBOOK_ID}/sessions/editor` && request.method() === 'DELETE') {
+      expect(request.headers().authorization).toBe('Bearer develop-e2e-token')
+      events.push('close')
+      return route.fulfill({ status: 204 })
+    }
     if (path === '/api/v1/develop/notebooks') {
+      if (request.method() === 'POST') return fulfillJSON(route, { dev_task: notebook }, 201)
       return fulfillJSON(route, { items: [notebook], total: 1, page: 1, page_size: 20 })
     }
     if (path === `/api/v1/develop/task-definitions/${NOTEBOOK_ID}`) {
