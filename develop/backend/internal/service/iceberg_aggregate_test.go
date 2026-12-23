@@ -125,7 +125,7 @@ func TestIcebergAggregateRejectsUnsafeShapes(t *testing.T) {
 }
 
 func TestAggregateSinglePageAndHistory(t *testing.T) {
-	const sql = `SELECT COUNT(*) AS "n", COUNT("reading") AS "valid", MIN("reading") AS "lo", MAX("reading") AS "hi" FROM "lake"."a.b"."events" WHERE "active" = false`
+	const sql = `SELECT COUNT(*) AS "n", COUNT("reading") AS "valid", MIN("reading") AS "lo", MAX("reading") AS "hi", SUM("reading") AS "s", AVG("reading") AS "a" FROM "lake"."a.b"."events" WHERE "active" = false`
 	stmt, err := parseIcebergStatement(sql, "duckdb")
 	if err != nil {
 		t.Fatal(err)
@@ -146,11 +146,11 @@ func TestAggregateSinglePageAndHistory(t *testing.T) {
 			if offset != 0 || limit != 1 || version != nil {
 				t.Fatal("paginated aggregate")
 			}
-			row := map[string]any{"n": "7", "valid": "5", "lo": "-9223372036854775808", "hi": "9007199254740995"}
+			row := map[string]any{"n": "7", "valid": "5", "lo": "-9223372036854775808", "hi": "9007199254740995", "s": "-9223372036854775808", "a": "-1844674407370955161.600000000000000000"}
 			page := &client.IcebergPage{TableUUID: table.TableUUID, Version: plugin.IcebergReadVersion{SnapshotID: 777, MetadataLocation: "s3://test/metadata"},
 				AppliedGroups:   []client.IcebergAppliedGroup{{FieldID: 14, Ops: []string{"eq"}}},
-				AppliedMeasures: []client.IcebergAppliedMeasure{{Op: "count_rows", Alias: "n"}, {Op: "count_value", FieldID: &id, Alias: "valid"}, {Op: "min", FieldID: &id, Alias: "lo"}, {Op: "max", FieldID: &id, Alias: "hi"}},
-				Query:           plugin.QueryResult{Columns: []string{"n", "valid", "lo", "hi"}, Rows: []map[string]any{row}}}
+				AppliedMeasures: []client.IcebergAppliedMeasure{{Op: "count_rows", Alias: "n"}, {Op: "count_value", FieldID: &id, Alias: "valid"}, {Op: "min", FieldID: &id, Alias: "lo"}, {Op: "max", FieldID: &id, Alias: "hi"}, {Op: "sum", FieldID: &id, Alias: "s", IntegerStats: client.IcebergIntegerStatsV1}, {Op: "avg", FieldID: &id, Alias: "a", IntegerStats: client.IcebergIntegerStatsV1}},
+				Query:           plugin.QueryResult{Columns: []string{"n", "valid", "lo", "hi", "s", "a"}, Rows: []map[string]any{row}}}
 			for _, m := range table.Aggregate.Measures {
 				page.Query.Fields = append(page.Query.Fields, m.Output())
 			}
@@ -161,10 +161,20 @@ func TestAggregateSinglePageAndHistory(t *testing.T) {
 		return q, result, err
 	}
 	for name, change := range map[string]func(*client.IcebergPage){
-		"extra page":      func(p *client.IcebergPage) { p.HasMore = true },
-		"extra value":     func(p *client.IcebergPage) { p.Query.Rows[0]["private"] = "hidden" },
-		"missing receipt": func(p *client.IcebergPage) { p.AppliedMeasures = nil },
-		"missing filter":  func(p *client.IcebergPage) { p.AppliedGroups = nil },
+		"missing version":   func(p *client.IcebergPage) { p.AppliedMeasures[4].IntegerStats = "" },
+		"wrong version":     func(p *client.IcebergPage) { p.AppliedMeasures[5].IntegerStats = "integer-stats/v2" },
+		"extra version":     func(p *client.IcebergPage) { p.AppliedMeasures[0].IntegerStats = client.IcebergIntegerStatsV1 },
+		"scale":             func(p *client.IcebergPage) { p.Query.Fields[5].Scale = 17 },
+		"precision":         func(p *client.IcebergPage) { p.Query.Fields[4].Precision = 37 },
+		"bad mean":          func(p *client.IcebergPage) { p.Query.Rows[0]["a"] = "-1844674407370955161.600000000000000001" },
+		"inconsistent null": func(p *client.IcebergPage) { p.Query.Rows[0]["a"] = nil },
+		"sum float":         func(p *client.IcebergPage) { p.Query.Rows[0]["s"] = 1.0 },
+		"exponent":          func(p *client.IcebergPage) { p.Query.Rows[0]["s"] = "1e5" },
+		"negative zero":     func(p *client.IcebergPage) { p.Query.Rows[0]["s"] = "-0" },
+		"extra page":        func(p *client.IcebergPage) { p.HasMore = true },
+		"extra value":       func(p *client.IcebergPage) { p.Query.Rows[0]["private"] = "hidden" },
+		"missing receipt":   func(p *client.IcebergPage) { p.AppliedMeasures = nil },
+		"missing filter":    func(p *client.IcebergPage) { p.AppliedGroups = nil },
 		"reordered": func(p *client.IcebergPage) {
 			p.AppliedMeasures[0], p.AppliedMeasures[1] = p.AppliedMeasures[1], p.AppliedMeasures[0]
 		},
@@ -187,7 +197,7 @@ func TestAggregateSinglePageAndHistory(t *testing.T) {
 	for _, empty := range []bool{false, true} {
 		q, result, err := run(func(p *client.IcebergPage) {
 			if empty {
-				p.Query.Rows[0] = map[string]any{"n": "0", "valid": "0", "lo": nil, "hi": nil}
+				p.Query.Rows[0] = map[string]any{"n": "0", "valid": "0", "lo": nil, "hi": nil, "s": nil, "a": nil}
 			}
 		})
 		if err != nil {
@@ -212,6 +222,13 @@ func TestAggregateSinglePageAndHistory(t *testing.T) {
 		if _, err := frozenResultTable(item); err != nil {
 			t.Fatal(err)
 		}
+		storedRow := stored["result"].(map[string]any)["summary"].(map[string]any)["preview_rows"].([]any)[0].(map[string]any)
+		original := storedRow["a"]
+		storedRow["a"] = "0.000000000000000000"
+		if _, err := frozenResultTable(item); err == nil {
+			t.Fatal("accepted corrupt history")
+		}
+		storedRow["a"] = original
 		q.receipt.Measures[1].FieldID = nil
 		if validStoredAggregate(table, q.receipt, preview) {
 			t.Fatal("stale receipt")
@@ -223,7 +240,7 @@ func TestAggregateSinglePageAndHistory(t *testing.T) {
 	}
 }
 
-func TestIntegerStatsFreezeButStayClosed(t *testing.T) {
+func TestIntegerStatsFreezeRestoreAndRequireReceipt(t *testing.T) {
 	for _, audience := range []string{"duckdb", "spark"} {
 		t.Run(audience, func(t *testing.T) {
 			sql := `SELECT "active","a.b", COUNT(*) AS "n", sUm("reading") AS "total", AVG("reading") AS "mean", AVG("a.b") AS "m"` + aggregateFrom + ` WHERE "a.b" >= 0 AND "station" = 'A' GROUP BY "active","a.b"`
@@ -268,23 +285,13 @@ func TestIntegerStatsFreezeButStayClosed(t *testing.T) {
 					t.Fatalf("accepted changed binding %d", i)
 				}
 			}
-			q := &icebergQuery{table: table, limit: 10, read: func(context.Context, *plugin.IcebergReadVersion, int, int) (*client.IcebergPage, error) {
-				t.Fatal("numeric prototype requested a runtime lease")
-				return nil, nil
-			}}
-			if result, err := q.Execute(t.Context()); result != nil || err != errIcebergQueryUnsupported {
-				t.Fatal("numeric delivery open", err)
-			}
-			if _, err := parseEnabledIcebergStatement(sql, audience); err != errIcebergQueryUnsupported {
-				t.Fatal("submission open", err)
-			}
-			if _, err := validateIcebergRead(sql, audience, table); err != errIcebergQueryUnsupported {
-				t.Fatal("execution open", err)
+			if _, err := validateIcebergRead(sql, audience, table); err != nil {
+				t.Fatal(err)
 			}
 			item := &execution.TaskExecution{TaskType: execution.TaskTypeQuery, ExecutionConfig: commonmodels.JSONMap{"engine_id": 9, "federated_query_binding": binding, "content": commonmodels.JSONMap{"query": sql}}}
 			task := &models.DevTask{ExecutionConfig: models.DevTaskContent{"engine_id": 9}, Content: models.DevTaskContent{"query": sql}}
-			if err := restoreFederatedExecution(item, task); err == nil {
-				t.Fatal("restored unsupported numeric plan")
+			if err := restoreFederatedExecution(item, task); err != nil {
+				t.Fatal(err)
 			}
 			if history, err := frozenResultTable(item); history != nil || err == nil {
 				t.Fatal("numeric result escaped history gate")

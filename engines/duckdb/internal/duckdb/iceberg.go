@@ -79,6 +79,13 @@ func ReadIcebergPage(ctx context.Context, lease *client.IcebergRuntimeRead, offs
 	if err != nil {
 		return nil, client.ErrIcebergReadChanged
 	}
+	var bound int64
+	if lease.Aggregate != nil && lease.Aggregate.IntegerStats != "" {
+		bound, err = snapshotUpper(ctx, conn, lease, metadata)
+		if err != nil {
+			return nil, client.ErrIcebergReadChanged
+		}
+	}
 	var projection string
 	var expected []datatype.FieldInfo
 	var measures []client.IcebergAppliedMeasure
@@ -124,6 +131,11 @@ func ReadIcebergPage(ctx context.Context, lease *client.IcebergRuntimeRead, offs
 	if err != nil {
 		return nil, errors.New("could not read the authorized Iceberg snapshot")
 	}
+	if lease.Aggregate != nil && lease.Aggregate.IntegerStats != "" {
+		if err := finishIntegerStats(result, lease.Aggregate, bound); err != nil {
+			return nil, err
+		}
+	}
 	if err := bindIcebergFields(result, expected); err != nil {
 		return nil, err
 	}
@@ -159,6 +171,9 @@ func icebergAggregate(lease *client.IcebergRuntimeRead, pinned []datatype.FieldI
 			col := "src." + quote(m.Field.Name)
 			receipt.FieldID = &m.Field.FieldID
 			switch m.Op {
+			case "sum", "avg":
+				expr = "struct_pack(total := SUM(CAST(" + col + " AS DECIMAL(38,0))), n := COUNT(" + col + "))"
+				receipt.Op, receipt.IntegerStats = m.Op, client.IcebergIntegerStatsV1
 			case "count_value":
 				expr, receipt.Op = "COUNT("+col+")", "count_value"
 			case "min":

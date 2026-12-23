@@ -20,7 +20,7 @@ from flask import jsonify, request
 import httpx
 import requests
 
-from iceberg_driver import lease_fields, lease_keys, lease_measures
+from iceberg_driver import INTEGER_STATS, lease_fields, lease_keys, lease_measures
 from query_guard import MAX_QUERY_BYTES
 from query_messages import MESSAGES, message
 from query_process import QueryDriverError, PreparedDriver, run_driver
@@ -301,10 +301,17 @@ def _iceberg_result(result, lease, limit):
             expected = {'op': measure['op'], 'alias': measure['alias']}
             if 'field' in measure:
                 expected['field_id'] = measure['field']['field_id']
-            nullable = measure['op'] in ('min', 'max')
+            numeric = measure['op'] in ('sum', 'avg')
+            nullable = numeric or measure['op'] in ('min', 'max')
+            if numeric:
+                expected['integer_stats'] = INTEGER_STATS
+                scale = 18 if measure['op'] == 'avg' else 0
+                if field.get('precision') != 38 or type(field.get('scale')) is not int or field['scale'] != scale:
+                    invalid()
+            kind = 'decimal' if numeric else measure['field']['type'] if nullable else 'bigint'
             if (receipt != expected or type(receipt.get('field_id', 0)) is not int or 'iceberg' in field
                     or field['name'] != measure['alias'] or field['nullable'] != nullable
-                    or field['type'] != (measure['field']['type'] if nullable else 'bigint')):
+                    or field['type'] != kind):
                 invalid()
         return dict(result, query=query)
     selection = lease_fields(lease)

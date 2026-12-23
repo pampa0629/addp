@@ -178,7 +178,7 @@ func (s *FederatedQueryService) FreezeBinding(ctx context.Context, tenantID, sel
 	}
 	frozen := &models.FederatedQueryBinding{SchemaVersion: federatedBindingSchema, SelectedEngineID: selectedID, RuntimeEngineID: binding.Runtime.ID, Audience: binding.Audience, SourceEngineIDs: append([]uint(nil), sources...)}
 	if native != nil {
-		stmt, err := parseEnabledIcebergStatement(query, binding.Audience)
+		stmt, err := parseIcebergStatement(query, binding.Audience)
 		if err != nil {
 			return nil, err
 		}

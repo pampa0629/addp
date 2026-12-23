@@ -234,6 +234,24 @@ class QueryHTTPTest(unittest.TestCase):
             self.assertEqual(post(payload).status_code, 403)
             self.assertEqual(driver.call_count, 1)
 
+    def test_iceberg_integer_receipt_binds_rule_precision_scale_and_identity(self):
+        source = dict(table_uuid='bound', field_id=9, name='x', type='bigint', nullable=False)
+        avg = dict(op='avg', alias='mean')
+        lease = dict(table_uuid='bound', version={'snapshot_id': '15'},
+                     aggregate=dict(integer_stats='integer-stats/v1', measures=[dict(avg, field=source)]))
+        field = dict(name='mean', type='decimal', nullable=True, precision=38, scale=18)
+        query = dict(fields=[field], columns=['mean'], rows=[{'mean': '9007199254740993.000000000000000000'}])
+        receipt = dict(avg, field_id=9, integer_stats='integer-stats/v1')
+        page = dict(query=query, table_uuid='bound', version=lease['version'], has_more=False,
+                    applied_measures=[receipt])
+        self.assertEqual(query_http._iceberg_result(page, lease, 1), page)
+        for wrong in (dict(avg, field_id=9), dict(receipt, field_id=8), dict(receipt, integer_stats='v2')):
+            with self.assertRaises(query_http.QueryRequestError):
+                query_http._iceberg_result(dict(page, applied_measures=[wrong]), lease, 1)
+        for wrong in (dict(field, scale=0), dict(field, precision=37), dict(field, type='double')):
+            with self.assertRaises(query_http.QueryRequestError):
+                query_http._iceberg_result(dict(page, query=dict(query, fields=[wrong])), lease, 1)
+
     def test_iceberg_aggregate_requires_compiled_measures_and_one_derived_row(self):
         source = dict(table_uuid='bound', field_id=9, name='x', type='bigint', nullable=False)
         count = dict(op='count_rows', alias='n')
