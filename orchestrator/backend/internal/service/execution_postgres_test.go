@@ -62,7 +62,7 @@ func postgresReliabilityDB(t *testing.T) *gorm.DB {
 	if err := db.Exec("CREATE SCHEMA IF NOT EXISTS orchestrator").Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&models.Orchestration{}, &models.Revision{}, &models.Release{}, &repository.ReleaseDependency{}); err != nil {
+	if err := db.AutoMigrate(&models.Orchestration{}, &models.Revision{}, &models.Release{}, &models.BusinessBatch{}, &repository.ReleaseDependency{}); err != nil {
 		t.Fatal(err)
 	}
 	return db
@@ -236,10 +236,19 @@ func checkOrchestratorExecutionReliability(t *testing.T, db *gorm.DB) {
 	// migration can run with or without the schedule subtest.
 	ownerTest := t
 	t.Run("schedule_is_atomic_and_consumed_once", func(t *testing.T) {
-		due := time.Now().UTC().Add(-time.Minute)
-		next := time.Now().UTC().Add(time.Hour)
+		now := time.Date(2026, 3, 1, 1, 32, 0, 0, time.UTC)
+		due := now.Truncate(time.Hour).Add(-3 * time.Hour)
+		next := now.Truncate(time.Hour).Add(time.Hour)
 		subject := int64(29)
-		pin, revision, release := scheduleReleaseFixture(t, definition)
+		published := definition
+		published.BusinessPeriod, published.BusinessTimezone = "hour", "Asia/Shanghai"
+		pin, revision, release := scheduleReleaseFixture(t, published)
+		release.FirstDueAt = &due
+		ownerTest.Cleanup(func() {
+			if err := db.Where("tenant_id=? AND task_id=?", definition.TenantID, definition.ID).Delete(&models.BusinessBatch{}).Error; err != nil {
+				t.Error(err)
+			}
+		})
 		for _, row := range []any{&revision, &release} {
 			if err := db.Create(row).Error; err != nil {
 				t.Fatal(err)
@@ -260,12 +269,12 @@ func checkOrchestratorExecutionReliability(t *testing.T, db *gorm.DB) {
 			t.Fatal(err)
 		}
 		// Force admission failure after the due row is locked; the due time must roll back.
-		if _, err := s.CreateScheduled(ctx, &expected, time.Now().UTC(), &next, ExecutionActor{}); err == nil {
+		if _, err := s.CreateScheduled(ctx, &expected, now, ExecutionActor{}); err == nil {
 			t.Fatal("empty actor admitted")
 		}
 		invalidActor := actor
 		invalidActor.PrincipalID++
-		if _, err := s.CreateScheduled(ctx, &expected, time.Now().UTC(), &next, invalidActor); err == nil {
+		if _, err := s.CreateScheduled(ctx, &expected, now, invalidActor); err == nil {
 			t.Fatal("invalid actor admitted")
 		}
 		var unchanged models.Orchestration
@@ -276,7 +285,7 @@ func checkOrchestratorExecutionReliability(t *testing.T, db *gorm.DB) {
 		changed := expected
 		wrongHash := strings.Repeat("b", 64)
 		changed.AuthorizationDefinitionHash = &wrongHash
-		if _, err := s.CreateScheduled(ctx, &changed, time.Now().UTC(), &next, actor); err == nil {
+		if _, err := s.CreateScheduled(ctx, &changed, now, actor); err == nil {
 			t.Fatal("changed authorization admitted")
 		}
 		admitted := make(chan string, 8)
@@ -285,7 +294,7 @@ func checkOrchestratorExecutionReliability(t *testing.T, db *gorm.DB) {
 			group.Add(1)
 			go func() {
 				defer group.Done()
-				item, err := s.CreateScheduled(ctx, &expected, time.Now().UTC(), &next, actor)
+				item, err := s.CreateScheduled(ctx, &expected, now, actor)
 				if err != nil {
 					t.Error(err)
 					return
@@ -293,7 +302,7 @@ func checkOrchestratorExecutionReliability(t *testing.T, db *gorm.DB) {
 				if item != nil {
 					admitted <- item.ExecutionID
 					plan, err := readExecutionPlan(item.ExecutionConfig)
-					if err != nil || plan.Production == nil || plan.Production.Steps["first"] != pin || plan.Steps[0].Provider != "develop" || item.ExecutionConfig["schema_version"] != execution.ProductionSchema {
+					if err != nil || plan.Production == nil || plan.Production.Batch == nil || !plan.Production.Batch.Valid() || !plan.Production.Batch.PlannedAt.Equal(due) || plan.Production.Batch.Timezone != "Asia/Shanghai" || plan.Production.Steps["first"] != pin || plan.Steps[0].Provider != "develop" || item.ExecutionConfig["schema_version"] != execution.ProductionSchema {
 						t.Error("schedule missing snapshot")
 					}
 				}
@@ -327,13 +336,41 @@ func checkOrchestratorExecutionReliability(t *testing.T, db *gorm.DB) {
 		if stored.NextRunAt == nil || stored.NextRunAt.Sub(next) > time.Millisecond || next.Sub(*stored.NextRunAt) > time.Millisecond {
 			t.Fatal("schedule advancement not committed")
 		}
+		repo := repository.NewOrchestrationRepository(db)
+		visible := execution.WithReadScopes(ctx, []execution.ReadScope{{Module: "orchestrator", TenantID: int(definition.TenantID), PrincipalID: 9, Grants: []execution.ReadGrant{{TaskType: "orchestration", TaskHistory: true}}}})
+		page, err := repo.BatchHistory(visible, &stored, 1, nil, next)
+		if err != nil || len(page.Items) != 5 || page.Items[0].Status != "due" || page.Items[4].Status != "success" || page.Items[4].ExecutionID != executionID || !page.Items[4].Valid() {
+			t.Fatalf("batch history=%+v err=%v", page, err)
+		}
+		for _, slot := range page.Items[1:4] {
+			if slot.Status != "missed" || slot.ID != "" {
+				t.Fatal(slot)
+			}
+		}
+		if _, err = repo.BatchHistory(ctx, &stored, 1, nil, next); err == nil {
+			t.Fatal("missing execution scope accepted")
+		}
+		hidden, err := repo.BatchHistory(execution.WithReadScopes(ctx, nil), &stored, 1, nil, next)
+		if err != nil || len(hidden.Items) != 5 || hidden.Items[4].Status != "unavailable" || hidden.Items[4].ID != "" || hidden.Items[4].ExecutionID != "" {
+			t.Fatalf("hidden history=%+v err=%v", hidden, err)
+		}
+		// Re-presenting an already admitted interval must advance without creating a second run.
+		if err := db.Model(&stored).Update("next_run_at", due).Error; err != nil {
+			t.Fatal(err)
+		}
+		if duplicate, err := s.CreateScheduled(ctx, &expected, now, actor); err != nil || duplicate != nil {
+			t.Fatalf("interval replay=%v err=%v", duplicate, err)
+		}
+		if err := db.First(&stored, definition.ID).Error; err != nil || !stored.NextRunAt.Equal(next) {
+			t.Fatalf("duplicate stalled schedule %v", err)
+		}
 	})
 }
 
 func scheduleReleaseFixture(t *testing.T, definition models.Orchestration) (execution.ReleaseRef, models.Revision, models.Release) {
 	t.Helper()
 	pin := execution.ReleaseRef{Module: "develop", TaskType: "query", TaskID: 41, Number: 1, Revision: 1, Digest: strings.Repeat("b", 64)}
-	content := models.VersionContent{Definition: models.OrchestrationDefinitionRequest{Name: "released", Enabled: true, Schedule: "0 * * * *", Steps: models.Steps{{ID: "first", Name: "frozen", Provider: "develop", TaskType: "query", TaskID: 41}}}, Pins: map[string]execution.ReleaseRef{"first": pin}}
+	content := models.VersionContent{Definition: models.OrchestrationDefinitionRequest{Name: "released", Enabled: true, Schedule: "0 * * * *", BusinessPeriod: definition.BusinessPeriod, BusinessTimezone: definition.BusinessTimezone, Steps: models.Steps{{ID: "first", Name: "frozen", Provider: "develop", TaskType: "query", TaskID: 41}}}, Pins: map[string]execution.ReleaseRef{"first": pin}}
 	snapshot, hash, err := content.Encode()
 	if err != nil {
 		t.Fatal(err)

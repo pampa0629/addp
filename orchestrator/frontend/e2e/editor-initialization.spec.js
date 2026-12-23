@@ -255,7 +255,7 @@ test('production versions keep existing pins until explicitly upgraded', async (
       submitted = route.request().postDataJSON()
       return route.fulfill({ json: { version: 9 } })
     }
-    return route.fulfill({ json: { task, draft, latest: { s: { number: '3', revision: '2' } }, revisions: submitted ? [{ ...revision, number: 2, message: 'Upgrade' }] : [revision], releases: [{ ...revision, action: 'publish', revision: 1, number: 2 }] } })
+    return route.fulfill({ json: { task, draft, latest: { s: { number: '3', revision: '2' } }, revisions: submitted ? [{ ...revision, number: 2, message: 'Upgrade' }] : [revision], releases: [{ ...revision, action: 'publish', revision: 1, number: 2, first_due_at: '2026-03-01T00:00:00Z' }] } })
   })
   let withdrawn = false
   let baselineUnavailable = true
@@ -270,6 +270,19 @@ test('production versions keep existing pins until explicitly upgraded', async (
   await page.getByRole('button', { name: '版本与发布' }).click()
   const drawer = page.locator('.versions')
   await expect(drawer.getByText('已上线 #2')).toBeVisible()
+  const calendar = '**/orchestrator/orchestrations/11/releases/2/batches'
+  await page.route(calendar, route => route.fulfill({ json: { items: [
+    { planned_at: '2026-03-02T01:00:00Z', business_date: '2026-03-01', period: 'day', timezone: 'Asia/Shanghai',
+      start: '2026-02-28T16:00:00Z', end: '2026-03-01T16:00:00Z', status: 'missed' },
+    { planned_at: '2026-03-01T01:00:00Z', business_date: '2026-02-28', period: 'day', timezone: 'Asia/Shanghai',
+      start: '2026-02-27T16:00:00Z', end: '2026-02-28T16:00:00Z', status: 'unavailable' }
+  ] } }))
+  await drawer.getByRole('tab', { name: '发布记录' }).click()
+  await drawer.getByRole('button', { name: '业务批次' }).click()
+  await expect(drawer.getByText('漏跑', { exact: true })).toBeVisible()
+  await expect(drawer.getByText('已受理，执行记录不可见')).toBeVisible()
+  await expect(drawer.getByText('2026-03-01 · 日', { exact: false })).toBeVisible()
+  await drawer.getByRole('tab', { name: '草稿', exact: true }).click()
   await page.route('**/orchestrator/orchestrations/11/releases/2/health', route => route.fulfill({ json: {
     current: { number: 2, revision: 1, recent: [] }, previous: { number: 1, revision: 1, recent: [] }
   } }))

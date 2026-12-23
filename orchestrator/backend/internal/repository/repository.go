@@ -77,7 +77,17 @@ func (r *OrchestrationRepository) ListMissingNextRun(ctx context.Context) ([]mod
 	err := r.db.WithContext(ctx).
 		Omit("steps", "editor_layout").Where("enabled = ? AND schedule <> '' AND next_run_at IS NULL", true).
 		Find(&orchs).Error
-	return orchs, err
+	if err != nil {
+		return nil, err
+	}
+	for i := range orchs {
+		if orchs[i].ReleaseNumber > 0 {
+			if err := LoadProduction(r.db.WithContext(ctx), &orchs[i], orchs[i].ReleaseNumber, nil); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return orchs, nil
 }
 
 func (r *OrchestrationRepository) InitializeNextRunAt(ctx context.Context, task models.Orchestration, nextRunAt time.Time) error {
@@ -106,7 +116,7 @@ func (r *OrchestrationRepository) UpdateForTenant(orch *models.Orchestration) er
 	orch.Version++
 	result := r.db.Model(&models.Orchestration{}).
 		Where("id = ? AND tenant_id = ? AND version = ?", orch.ID, orch.TenantID, expected).
-		Select("name", "description", "steps", "editor_layout", "draft_enabled", "draft_schedule", "base_revision", "version", "updated_at").Updates(orch)
+		Select("name", "description", "steps", "editor_layout", "draft_enabled", "draft_schedule", "business_period", "business_timezone", "base_revision", "version", "updated_at").Updates(orch)
 	if result.Error != nil {
 		return result.Error
 	}

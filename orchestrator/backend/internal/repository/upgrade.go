@@ -138,6 +138,7 @@ func (r *OrchestrationRepository) PrepareUpgrade(ctx context.Context, o *models.
 		return nil, conflict
 	}
 	plan.Digest = digest
+	o.BusinessPeriod, o.BusinessTimezone = v.Definition.BusinessPeriod, v.Definition.BusinessTimezone
 	if cmd.RollingBack() {
 		if digest != previous.Digest {
 			return nil, ErrRollbackUnavailable

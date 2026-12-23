@@ -22,6 +22,8 @@ type Orchestration struct {
 	ReleaseNumber               int64                     `gorm:"not null;default:0" json:"release_number"`
 	Online                      bool                      `gorm:"not null;default:false" json:"online"`
 	DraftEnabled                bool                      `gorm:"not null;default:false" json:"enabled"`
+	BusinessPeriod              string                    `gorm:"size:8" json:"business_period,omitempty"`
+	BusinessTimezone            string                    `gorm:"size:64" json:"business_timezone,omitempty"`
 	DraftSchedule               string                    `gorm:"size:128" json:"schedule"`
 	Production                  *execution.ProductionPlan `gorm:"-" json:"-"`
 	ID                          uint                      `gorm:"primaryKey" json:"id"`
@@ -51,13 +53,15 @@ type Orchestration struct {
 
 // OrchestrationDefinitionRequest contains only user-editable orchestration fields.
 type OrchestrationDefinitionRequest struct {
-	Version      int64                `json:"version,omitempty"`
-	Name         string               `json:"name"`
-	Description  string               `json:"description"`
-	Steps        Steps                `json:"steps"`
-	EditorLayout commonModels.JSONMap `json:"editor_layout"` // 共享节点坐标 | Shared node positions
-	Enabled      bool                 `json:"enabled"`
-	Schedule     string               `json:"schedule"`
+	BusinessPeriod   string               `json:"business_period,omitempty" enums:"hour,day,month"`
+	BusinessTimezone string               `json:"business_timezone,omitempty"`
+	Version          int64                `json:"version,omitempty"`
+	Name             string               `json:"name"`
+	Description      string               `json:"description"`
+	Steps            Steps                `json:"steps"`
+	EditorLayout     commonModels.JSONMap `json:"editor_layout"` // 共享节点坐标 | Shared node positions
+	Enabled          bool                 `json:"enabled"`
+	Schedule         string               `json:"schedule"`
 }
 
 func (r OrchestrationDefinitionRequest) ApplyTo(orch *Orchestration) {
@@ -70,6 +74,7 @@ func (r OrchestrationDefinitionRequest) ApplyTo(orch *Orchestration) {
 	}
 	orch.Enabled = r.Enabled
 	orch.Schedule = r.Schedule
+	orch.BusinessPeriod, orch.BusinessTimezone = r.BusinessPeriod, r.BusinessTimezone
 }
 
 func (Orchestration) TableName() string {

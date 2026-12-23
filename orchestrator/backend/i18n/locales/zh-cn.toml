@@ -88,6 +88,9 @@ other = "引用的编排 {{.OrchestrationID}} 不存在"
 [orchestrator.error.orchestration_reference_validation_failed]
 other = "无法校验编排引用"
 
+[orchestrator.error.schedule_period_invalid]
+other = "请核对 IANA 业务时区及周期对应的调度时间。小时需固定分钟，日需固定时分，月需在每月一日固定时分运行。"
+
 [orchestrator.error.schedule_invalid]
 other = "调度表达式 {{.Expression}} 无效"
 

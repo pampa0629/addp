@@ -37,6 +37,14 @@ func ApplySQLMigrations(db *gorm.DB) error {
 				return err
 			}
 		}
+		if err := db.Raw("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='orchestrator' AND table_name='orchestrations' AND column_name='business_period'").Scan(&migrated).Error; err != nil {
+			return err
+		}
+		if migrated == 0 {
+			if err := db.Exec("ALTER TABLE orchestrator.orchestrations ADD COLUMN business_period VARCHAR(8), ADD COLUMN business_timezone VARCHAR(64)").Error; err != nil {
+				return err
+			}
+		}
 		return PrepareVersions(db)
 	}
 	return db.Transaction(func(tx *gorm.DB) error { return applySQLMigrations(tx) })
@@ -141,7 +149,7 @@ func recordMigration(db *gorm.DB, version string) error {
 // Only called inside the deployment schema revision. The predicate also makes
 // a MySQL deployment interrupted after an implicit DDL commit safe to repeat.
 func PrepareVersions(db *gorm.DB) error {
-	if err := db.AutoMigrate(&models.Revision{}, &models.Release{}, &ReleaseDependency{}); err != nil {
+	if err := db.AutoMigrate(&models.Revision{}, &models.Release{}, &models.BusinessBatch{}, &ReleaseDependency{}); err != nil {
 		return err
 	}
 	// SQLite qualifies the index rather than the table in an attached database.

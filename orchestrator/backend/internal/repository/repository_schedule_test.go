@@ -91,7 +91,7 @@ func newOrchestrationScheduleTestDB(t *testing.T) *gorm.DB {
 	}
 	if err := db.Exec(`
 		CREATE TABLE orchestrator.orchestrations (
- version INTEGER DEFAULT 1, base_revision INTEGER DEFAULT 0, release_number INTEGER DEFAULT 0, online BOOLEAN DEFAULT false, draft_enabled BOOLEAN DEFAULT false, draft_schedule TEXT,
+ version INTEGER DEFAULT 1, base_revision INTEGER DEFAULT 0, release_number INTEGER DEFAULT 0, online BOOLEAN DEFAULT false, draft_enabled BOOLEAN DEFAULT false, draft_schedule TEXT, business_period TEXT, business_timezone TEXT,
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			tenant_id INTEGER NOT NULL,
 			name TEXT NOT NULL,

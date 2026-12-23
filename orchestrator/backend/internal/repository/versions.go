@@ -113,6 +113,7 @@ func (r *OrchestrationRepository) SaveVersion(ctx context.Context, o *models.Orc
 				return err
 			}
 			d := v.Definition
+			locked.BusinessPeriod, locked.BusinessTimezone = d.BusinessPeriod, d.BusinessTimezone
 			locked.Name, locked.Description, locked.Steps, locked.EditorLayout = d.Name, d.Description, d.Steps, d.EditorLayout
 			locked.DraftEnabled, locked.DraftSchedule, locked.BaseRevision = d.Enabled, d.Schedule, cmd.Number
 			return NewOrchestrationRepository(tx).UpdateForTenant(&locked)
@@ -204,6 +205,10 @@ func LoadProduction(tx *gorm.DB, o *models.Orchestration, n int64, child *execut
 	if child != nil && *child != row.Ref() {
 		return conflict
 	}
+	if child == nil && o.Enabled && (o.Schedule != v.Definition.Schedule || !v.Definition.Enabled) {
+		return conflict
+	}
+	o.BusinessPeriod, o.BusinessTimezone = v.Definition.BusinessPeriod, v.Definition.BusinessTimezone
 	o.Name, o.Steps = v.Definition.Name, v.Definition.Steps
 	o.Production = &execution.ProductionPlan{Release: row.Ref(), Steps: v.Pins}
 	return nil
@@ -271,6 +276,7 @@ func (r *OrchestrationRepository) PrepareRelease(ctx context.Context, o *models.
 	if err != nil || !ValidPins(v.Definition.Steps, v.Pins) || cmd.Digest != row.Digest {
 		return row, conflict
 	}
+	o.BusinessPeriod, o.BusinessTimezone = v.Definition.BusinessPeriod, v.Definition.BusinessTimezone
 	o.Enabled, o.Schedule = v.Definition.Enabled, v.Definition.Schedule
 	if cmd.Action == "resume" && (!o.Enabled || o.Schedule == "") {
 		return row, conflict
@@ -358,6 +364,12 @@ func (r *OrchestrationRepository) activate(ctx context.Context, o *models.Orches
 			if heads[pin.Module][pin.TaskID].Latest != pin {
 				return conflict
 			}
+		}
+		if o.Enabled && o.BusinessPeriod != "" && !offline {
+			if o.NextRunAt == nil {
+				return conflict
+			}
+			row.FirstDueAt = o.NextRunAt
 		}
 		if err := tx.Create(&row).Error; err != nil {
 			return err

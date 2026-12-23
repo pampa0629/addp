@@ -5,6 +5,10 @@ export function buildOrchestrationPayload(source = {}) {
     steps: Array.isArray(source.steps) ? source.steps : [],
     editor_layout: source.editor_layout?.nodes ? { nodes: source.editor_layout.nodes } : {},
     enabled: source.enabled === true,
-    schedule: source.schedule || ''
+    schedule: source.schedule || '',
+    ...(source.business_period ? {
+      business_period: source.business_period,
+      business_timezone: source.business_timezone
+    } : {})
   }
 }

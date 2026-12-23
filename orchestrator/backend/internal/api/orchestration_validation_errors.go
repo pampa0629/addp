@@ -89,6 +89,9 @@ func localizeOrchestrationValidationError(c *gin.Context, err error) string {
 
 	var scheduleErr *service.ScheduleValidationError
 	if errors.As(err, &scheduleErr) {
+		if scheduleErr.Code == service.SchedulePeriodInvalid {
+			return commoni18n.T(c, "orchestrator.error.schedule_period_invalid")
+		}
 		return commoni18n.TWithData(c, orchestratori18n.MsgScheduleInvalid, map[string]interface{}{
 			"Expression": scheduleErr.Expression,
 		})

@@ -169,6 +169,15 @@
             :allow-custom-cron="true"
           />
         </el-form-item>
+        <el-form-item :label="periodText('label')">
+          <el-select v-model="scheduleDraft.business_period" @change="choosePeriod">
+            <el-option v-for="p in ['', 'hour', 'day', 'month']" :key="p" :value="p" :label="periodText(p || 'off')" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="scheduleDraft.business_period" :label="periodText('zone')">
+          <el-input v-model.trim="scheduleDraft.business_timezone" maxlength="64" placeholder="Asia/Shanghai" />
+          <span>{{ periodText(scheduleDraft.business_period + 'Hint') }}</span>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="scheduleDialogVisible = false">
@@ -276,6 +285,8 @@ const form = reactive({
   description: '',
   enabled: false,
   schedule: '',
+  business_period: '',
+  business_timezone: '',
   steps: [],
   editor_layout: {}
 })
@@ -290,7 +301,10 @@ const metadataDraft = reactive({
   description: ''
 })
 
+const periodText = key => t('orchestrator.period.' + key)
 const scheduleDraft = reactive({
+  business_period: '',
+  business_timezone: '',
   enabled: false,
   schedule: ''
 })
@@ -305,7 +319,8 @@ function positionsSignature() {
 }
 const hasUnsavedChanges = computed(() => loaded.value && (hasDefinitionChanges.value ||
   (metadataDialogVisible.value && (metadataDraft.name !== form.name || metadataDraft.description !== form.description)) ||
-  (scheduleDialogVisible.value && (scheduleDraft.enabled !== form.enabled || scheduleDraft.schedule !== form.schedule)) ||
+  (scheduleDialogVisible.value && (scheduleDraft.enabled !== form.enabled || scheduleDraft.schedule !== form.schedule ||
+    scheduleDraft.business_period !== form.business_period || scheduleDraft.business_timezone !== form.business_timezone)) ||
   (!layoutBaselinePending.value && positionsSignature() !== savedPositions.value)))
 useUnsavedChangesGuard({
   router,
@@ -341,7 +356,7 @@ watch(() => route.params.id, async id => {
   if (isEdit.value) {
     await loadOrchestration(id, generation)
   } else {
-    Object.assign(form, buildOrchestrationPayload())
+    Object.assign(form, { business_period: '', business_timezone: '' }, buildOrchestrationPayload())
     savedDefinition.value = definitionSignature()
     loaded.value = true
   }
@@ -352,7 +367,7 @@ async function loadOrchestration(id, generation) {
     const data = await orchestrationAPI.get(id)
     if (generation !== loadGeneration) return
     draftVersion = data.version
-    Object.assign(form, buildOrchestrationPayload(data))
+    Object.assign(form, { business_period: '', business_timezone: '' }, buildOrchestrationPayload(data))
     savedDefinition.value = definitionSignature()
     loaded.value = true
   } catch (error) {
@@ -426,10 +441,22 @@ async function confirmMetadataDialog() {
 function handleOpenScheduleDialog() {
   scheduleDraft.enabled = form.enabled
   scheduleDraft.schedule = form.schedule
+  scheduleDraft.business_period = form.business_period
+  scheduleDraft.business_timezone = form.business_timezone
   scheduleDialogVisible.value = true
 }
 
+function choosePeriod(value) {
+  scheduleDraft.business_timezone = value ? scheduleDraft.business_timezone || 'Asia/Shanghai' : ''
+}
+
 function confirmScheduleDialog() {
+  if (scheduleDraft.business_period && (!scheduleDraft.schedule || !scheduleDraft.business_timezone)) {
+    ElMessage.warning(periodText('required'))
+    return
+  }
+  form.business_period = scheduleDraft.business_period
+  form.business_timezone = scheduleDraft.business_timezone
   form.enabled = scheduleDraft.enabled
   form.schedule = scheduleDraft.schedule
   scheduleDialogVisible.value = false

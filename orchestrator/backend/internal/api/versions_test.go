@@ -32,7 +32,7 @@ func TestScheduleRequiresFreshSubjectForPublishedVersion(t *testing.T) {
 	must(repository.PrepareVersions(db))
 	must(execution.EnsureReleaseStore(db))
 	repo := repository.NewOrchestrationRepository(db)
-	task := models.Orchestration{TenantID: 7, Name: "daily", Steps: models.Steps{{ID: "read", Name: "read", Provider: "develop", TaskType: "query", TaskID: 5}}, DraftEnabled: true, DraftSchedule: "0 3 * * *"}
+	task := models.Orchestration{TenantID: 7, Name: "daily", Steps: models.Steps{{ID: "read", Name: "read", Provider: "develop", TaskType: "query", TaskID: 5}}, DraftEnabled: true, DraftSchedule: "0 3 * * *", BusinessPeriod: "day", BusinessTimezone: "Asia/Shanghai"}
 	must(repo.Create(&task))
 	must(execution.ChangeProduction(db, 7, execution.ReleaseRef{Module: "develop", TaskType: "query", TaskID: 5, Number: 1, Revision: 1, Digest: strings.Repeat("b", 64)}, false, nil, nil))
 	var calls atomic.Int32
@@ -81,9 +81,15 @@ func TestScheduleRequiresFreshSubjectForPublishedVersion(t *testing.T) {
 	if !task.Online || !task.Enabled || task.NextRunAt == nil || !task.NextRunAt.After(time.Now()) || task.AuthorizationRef == nil || *task.AuthorizationDefinitionHash != cmd.Digest {
 		t.Fatal("missing schedule")
 	}
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	must(err)
+	if task.NextRunAt.In(loc).Hour() != 3 {
+		t.Fatal("wrong release timezone")
+	}
 	first := *task.AuthorizationRef
 	change(cmd, 409)
 	task.DraftSchedule = "0 7 * * *"
+	task.BusinessTimezone = "UTC"
 	must(repo.UpdateForTenant(&task))
 	cmd.Version = task.Version
 	cmd.Action = "pause"
@@ -99,6 +105,18 @@ func TestScheduleRequiresFreshSubjectForPublishedVersion(t *testing.T) {
 		})
 		defer auth.Close()
 		router := SetupRouter(repo, nil, nil, auth.URL, nil, nil, nil, modulelifecycle.NewStandalone("orchestrator"))
+		for _, tc := range []struct {
+			token, path string
+			code        int
+		}{{"task", "1/batches", 403}, {"flow", "1/batches", 200}, {"flow", "1/batches?before=123", 400}, {"flow", "2/batches", 409}} {
+			req := httptest.NewRequest("GET", fmt.Sprintf("/api/v1/orchestrator/orchestrations/%d/releases/%s", task.ID, tc.path), nil)
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != tc.code {
+				t.Fatalf("batch history %s: status %d: %s", tc.path, w.Code, w.Body.String())
+			}
+		}
 		for _, tc := range []struct {
 			token, target string
 			status        int
@@ -130,6 +148,10 @@ func TestScheduleRequiresFreshSubjectForPublishedVersion(t *testing.T) {
 	if !task.Enabled || task.Schedule != "0 3 * * *" || task.DraftSchedule != "0 7 * * *" || task.AuthorizationRef == nil || *task.AuthorizationRef == first || calls.Load() != 3 {
 		t.Fatal("resume used draft or prior authorization")
 	}
+	if task.BusinessTimezone != "UTC" || task.NextRunAt.In(loc).Hour() != 3 {
+		t.Fatal("draft timezone changed production")
+	}
+	task.BusinessTimezone = "Asia/Shanghai"
 	task.DraftSchedule = task.Schedule
 	must(repo.UpdateForTenant(&task))
 	publishTarget := func(n int64) {

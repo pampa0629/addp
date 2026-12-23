@@ -4,6 +4,9 @@ import client from './client'
 export default {
   ...createOrchestrationAPI(client),
 
+  batches(id, number, before) {
+    return client.get(`/orchestrator/orchestrations/${id}/releases/${number}/batches`, { params: { before } })
+  },
   changeVersion(id, command) {
     return client.post(`/orchestrator/orchestrations/${id}/versions`, command)
   },
