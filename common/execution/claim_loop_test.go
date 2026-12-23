@@ -1,12 +1,10 @@
-package execution_test
+package execution
 
 import (
 	"context"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/addp/common/execution"
 )
 
 func TestClaimLoopIdleAndRegistration(t *testing.T) {
@@ -15,10 +13,10 @@ func TestClaimLoopIdleAndRegistration(t *testing.T) {
 	const interval = 20 * time.Millisecond
 	var attempts []time.Time
 	var checks int
-	execution.RunClaimLoop(ctx, "idle", 10, interval, func() bool {
+	RunClaimLoop(ctx, ctx, "idle", 10, interval, func() bool {
 		checks++
 		return checks != 2
-	}, func(context.Context, string) (func(), error) {
+	}, func(context.Context, string) (func(context.Context), error) {
 		attempts = append(attempts, time.Now())
 		if len(attempts) == 3 {
 			cancel()
@@ -39,9 +37,9 @@ func TestClaimLoopFillsAndReusesOnlyFreeSlots(t *testing.T) {
 	var claims, finished atomic.Int32
 	go func() {
 		defer close(done)
-		execution.RunClaimLoop(ctx, "scan", 3, time.Hour, func() bool { return true }, func(ctx context.Context, id string) (func(), error) {
+		RunClaimLoop(ctx, ctx, "scan", 3, time.Hour, func() bool { return true }, func(ctx context.Context, id string) (func(context.Context), error) {
 			claims.Add(1)
-			return func() {
+			return func(ctx context.Context) {
 				defer finished.Add(1)
 				started <- id
 				if id == "scan-2" {
@@ -93,18 +91,79 @@ func TestClaimLoopRechecksEligibilityBeforeFilling(t *testing.T) {
 	defer cancel()
 	checks, claims := 0, 0
 	var ran atomic.Bool
-	execution.RunClaimLoop(ctx, "quality", 4, time.Hour, func() bool {
+	RunClaimLoop(ctx, ctx, "quality", 4, time.Hour, func() bool {
 		checks++
 		if checks == 1 {
 			return true
 		}
 		cancel()
 		return false
-	}, func(ctx context.Context, id string) (func(), error) {
+	}, func(ctx context.Context, id string) (func(context.Context), error) {
 		claims++
-		return func() { <-ctx.Done(); ran.Store(true) }, nil
+		return func(ctx context.Context) { <-ctx.Done(); ran.Store(true) }, nil
 	})
 	if checks != 2 || claims != 1 || !ran.Load() {
 		t.Fatalf("checks=%d claims=%d ran=%v", checks, claims, ran.Load())
 	}
+}
+
+func TestDrainStopsOnFatalAndDeadline(t *testing.T) {
+	runtime, fatal := context.WithCancel(t.Context())
+	defer fatal()
+	claims, stop := context.WithCancel(runtime)
+	active, finish := drainContext(runtime, claims, time.Minute)
+	defer finish()
+	stop()
+	if active.Err() != nil {
+		t.Fatal("signal cancelled in-flight lease")
+	}
+	timeout, cancel := drainContext(runtime, claims, 10*time.Millisecond)
+	defer cancel()
+	select {
+	case <-timeout.Done():
+	case <-time.After(time.Second):
+		t.Fatal("drain did not expire")
+	}
+	fatal()
+	if active.Err() == nil {
+		t.Fatal("ignored fatal registration failure")
+	}
+}
+
+func TestClaimLoopDrainsLeaseCommittedDuringStop(t *testing.T) {
+	runtimeCtx, fatal := context.WithTimeout(t.Context(), 3*time.Second)
+	defer fatal()
+	claims, stop := context.WithCancel(runtimeCtx)
+	defer stop()
+	var calls int
+	var completed atomic.Bool
+	RunClaimLoop(runtimeCtx, claims, "drain", 2, time.Hour, func() bool { return true }, func(ctx context.Context, id string) (func(context.Context), error) {
+		calls++
+		// A commit can succeed just before the caller sees the signal.
+		stop()
+		if ctx.Err() == nil {
+			t.Error("claim retained its eligibility after shutdown")
+		}
+		return func(active context.Context) {
+			if active.Err() != nil {
+				t.Error("shutdown interrupted committed work")
+			}
+			completed.Store(true)
+		}, nil
+	})
+	if calls != 1 || !completed.Load() {
+		t.Fatalf("calls=%d completed=%v", calls, completed.Load())
+	}
+}
+
+func TestClaimLoopStopDuringEligibilityCheck(t *testing.T) {
+	claims, stop := context.WithCancel(t.Context())
+	defer stop()
+	RunClaimLoop(t.Context(), claims, "stop", 1, time.Hour, func() bool {
+		stop()
+		return true
+	}, func(context.Context, string) (func(context.Context), error) {
+		t.Fatal("claimed after stop")
+		return nil, nil
+	})
 }

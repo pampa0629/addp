@@ -26,11 +26,11 @@ func NewDiscoveryRunner(discoveries *service.DiscoveryService, workerID string) 
 
 func (r *DiscoveryRunner) ActiveCount() int { return int(r.active.Load()) }
 
-func (r *DiscoveryRunner) Run(ctx context.Context, canClaim func() bool) {
-	commonexecution.RunClaimLoop(ctx, r.workerID, 1, 2*time.Second, canClaim, r.claimNext)
+func (r *DiscoveryRunner) Run(runtimeCtx, ctx context.Context, canClaim func() bool) {
+	commonexecution.RunClaimLoop(runtimeCtx, ctx, r.workerID, 1, 2*time.Second, canClaim, r.claimNext)
 }
 
-func (r *DiscoveryRunner) claimNext(ctx context.Context, _ string) (func(), error) {
+func (r *DiscoveryRunner) claimNext(ctx context.Context, _ string) (func(context.Context), error) {
 	count, recoveryErr := r.discoveries.RecoverExpired(ctx, 100)
 	if recoveryErr != nil && ctx.Err() == nil {
 		log.Printf("Security discovery recovery failed: %v", recoveryErr)
@@ -47,10 +47,10 @@ func (r *DiscoveryRunner) claimNext(ctx context.Context, _ string) (func(), erro
 	if item == nil || lease == nil {
 		return nil, recoveryErr
 	}
-	return func() {
+	return func(active context.Context) {
 		r.active.Add(1)
 		defer r.active.Add(-1)
-		execCtx, cancel := context.WithCancel(commonexecution.ContextWithLease(ctx, *lease))
+		execCtx, cancel := context.WithCancel(commonexecution.ContextWithLease(active, *lease))
 		done := make(chan error, 1)
 		go r.heartbeat(execCtx, cancel, *lease, done)
 		execErr := r.discoveries.Execute(execCtx, item, *lease)

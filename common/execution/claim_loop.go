@@ -9,9 +9,13 @@ import (
 )
 
 // RunClaimLoop polls once per process when idle. claim returns work already
-// leased to the supplied slot, or nil with a distinct error when the poll failed. Only free slot
-// IDs travel through the channel; the database remains the sole task queue.
-func RunClaimLoop(ctx context.Context, workerID string, capacity int, interval time.Duration, canClaim func() bool, claim func(context.Context, string) (func(), error)) {
+// leased to the supplied slot, or nil with a distinct error when the poll failed.
+// ctx is the signal-aware child of runtimeCtx. Use it only for polling. Already
+// leased work receives a separate context for execution, renewal and completion.
+// A fatal runtime cancellation still interrupts both immediately.
+func RunClaimLoop(runtimeCtx, ctx context.Context, workerID string, capacity int, interval time.Duration, canClaim func() bool, claim func(context.Context, string) (func(context.Context), error)) {
+	workCtx, cancel := drainContext(runtimeCtx, ctx, 20*time.Second)
+	defer cancel()
 	var readiness *claimReadiness
 	if os.Getenv("ADDP_WORKER_READINESS") == "1" {
 		readiness = &claimReadiness{capacity: int32(capacity), staleAfter: max(15*time.Second, 3*interval)}
@@ -35,6 +39,9 @@ func RunClaimLoop(ctx context.Context, workerID string, capacity int, interval t
 				return
 			}
 			if canClaim != nil && canClaim() {
+				if ctx.Err() != nil {
+					return
+				}
 				run, err := claim(ctx, id)
 				if readiness != nil {
 					readiness.observed(time.Now(), err == nil)
@@ -46,7 +53,7 @@ func RunClaimLoop(ctx context.Context, workerID string, capacity int, interval t
 					active.Add(1)
 					go func() {
 						defer active.Done()
-						run()
+						run(workCtx)
 						if readiness != nil {
 							readiness.active.Add(-1)
 						}
@@ -65,4 +72,23 @@ func RunClaimLoop(ctx context.Context, workerID string, capacity int, interval t
 			}
 		}
 	}
+}
+
+func drainContext(runtimeCtx, claimCtx context.Context, grace time.Duration) (context.Context, context.CancelFunc) {
+	active, cancel := context.WithCancel(runtimeCtx)
+	go func() {
+		select {
+		case <-active.Done():
+			return
+		case <-claimCtx.Done():
+		}
+		timer := time.NewTimer(grace)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			cancel()
+		case <-active.Done():
+		}
+	}()
+	return active, cancel
 }

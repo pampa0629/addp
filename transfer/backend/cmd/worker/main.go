@@ -87,16 +87,18 @@ func main() {
 		log.Fatalf("Transfer bounded worker 配置无效: %v", err)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	runtimeCtx, cancelRuntime := context.WithCancel(context.Background())
+	defer cancelRuntime()
+	ctx, stop := signal.NotifyContext(runtimeCtx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	registrationDone := systemRuntimeClient.RegisterAndHeartbeat(ctx, &commonClient.ModuleRegistrationRequest{
+	registrationDone := systemRuntimeClient.RegisterAndHeartbeat(runtimeCtx, &commonClient.ModuleRegistrationRequest{
 		ModuleName: commonExecution.ModuleTransfer, InstanceID: buildinfo.ProcessInstanceID(),
 		Role: commonClient.ModuleRuntimeRoleWorker, Metadata: map[string]interface{}{
 			"runtime_name": commonExecution.TaskTypeSync,
 			"capacity":     cfg.BoundedWorkerConcurrency,
 		},
 	})
-	modulelifecycle.CancelRuntimeOnFatal(registrationDone, stop)
+	modulelifecycle.CancelRuntimeOnFatal(registrationDone, cancelRuntime)
 	reporter, err := commonRuntimeHealth.NewReporter(commonRuntimeHealth.NewRepository(db), commonRuntimeHealth.ReporterConfig{
 		InstanceID: workerInstanceID, Module: commonExecution.ModuleTransfer, Role: commonRuntimeHealth.RoleExecutionWorker,
 		RuntimeName: commonExecution.TaskTypeSync, Capacity: cfg.BoundedWorkerConcurrency,
@@ -106,7 +108,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("Transfer bounded worker 心跳配置无效: %v", err)
 	}
-	go reporter.Run(ctx)
+	reporterDone := make(chan struct{})
+	go func() {
+		defer close(reporterDone)
+		reporter.Run(runtimeCtx)
+	}()
 	continuation := service.NewProductionAuthorizationContinuation(executionService, systemRuntimeClient, metaClient)
 	continuationDone := make(chan struct{})
 	go func() {
@@ -114,8 +120,10 @@ func main() {
 		continuation.Run(ctx, registrationDone.IsRegistered, cfg.BoundedClaimInterval)
 	}()
 	logger.L().Info("transfer bounded worker started", "concurrency", cfg.BoundedWorkerConcurrency, "lease", cfg.BoundedLeaseDuration)
-	runner.Run(ctx, modulelifecycle.WorkerClaimGate(registrationDone.IsRegistered))
+	runner.Run(runtimeCtx, ctx, modulelifecycle.WorkerClaimGate(registrationDone.IsRegistered))
 	<-continuationDone
+	cancelRuntime()
+	<-reporterDone
 	<-registrationDone.Done()
 	logger.L().Info("transfer bounded worker stopped")
 }
