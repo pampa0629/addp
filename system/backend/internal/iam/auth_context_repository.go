@@ -410,8 +410,10 @@ func (r *Repository) ListEffectiveRoleAssignmentPermissions(
 ) ([]RoleAssignmentPermissionProjection, error) {
 	grouped := r.db.Dialector.Name() == "postgres"
 	keys := "permission.permission_key"
+	permissions := "system.permissions"
 	if grouped {
 		keys = "array_agg(permission.permission_key ORDER BY permission.permission_key) AS permission_keys"
+		permissions = "active_permissions"
 	}
 	principalAllowed := "? = ANY(role.allowed_principal_types)"
 	if r.db.Dialector.Name() == "mysql" {
@@ -430,14 +432,13 @@ func (r *Repository) ListEffectiveRoleAssignmentPermissions(
 		FROM system.role_assignments assignment
 		JOIN system.roles role ON role.id = assignment.role_id
 		JOIN system.role_permissions role_permission ON role_permission.role_id = role.id
-		JOIN system.permissions permission ON permission.id = role_permission.permission_id
+		JOIN ` + permissions + ` permission ON permission.id = role_permission.permission_id
 		WHERE assignment.principal_id = ?
 		  AND assignment.status = 'active'
 		  AND assignment.valid_from <= ?
 		  AND (assignment.valid_until IS NULL OR assignment.valid_until > ?)
 		  AND role.status = 'active'
 		  AND ` + principalAllowed + `
-		  AND permission.status = 'active'
 	`
 	arguments := []any{principalID, at, at, principalType}
 	if contextType == ContextTypePlatform {
@@ -455,6 +456,11 @@ func (r *Repository) ListEffectiveRoleAssignmentPermissions(
 	// Send the repeated assignment metadata once per assignment on PostgreSQL.
 	var rows []RoleAssignmentPermissionProjection
 	if grouped {
+		// Read the permission catalog once in this statement's snapshot.
+		// Otherwise large roles can trigger one primary-key lookup per binding.
+		query = `WITH active_permissions AS MATERIALIZED (
+			SELECT id, permission_key FROM system.permissions WHERE status = 'active'
+		)` + query
 		query += ` GROUP BY assignment.id, role.role_key ORDER BY role.role_key, assignment.id`
 		var groups []struct {
 			RoleAssignmentPermissionProjection `gorm:"embedded"`
@@ -480,7 +486,7 @@ func (r *Repository) ListEffectiveRoleAssignmentPermissions(
 		}
 		return rows, nil
 	}
-	query += ` ORDER BY role.role_key, assignment.id, permission.permission_key`
+	query += ` AND permission.status = 'active' ORDER BY role.role_key, assignment.id, permission.permission_key`
 	if err := r.db.WithContext(ctx).Raw(query, arguments...).Scan(&rows).Error; err != nil {
 		return nil, wrapRepositoryError(err)
 	}
