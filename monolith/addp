@@ -3,6 +3,23 @@ set -euo pipefail
 
 CDPATH= cd -- "$(dirname -- "$0")"
 
+if [[ -f deployment.py && -d wheels ]]; then
+    case "${1:-}" in
+        install-admin) exec python3 -I deployment.py "$@" ;;
+        cli|diagnose-cdc|review-writes)
+            [[ -x venv/bin/python ]] || { echo '请先执行 ./addp install-admin' >&2; exit 2; }
+            if [[ "$1" == cli ]]; then
+                shift
+                exec ./venv/bin/addp "$@"
+            fi
+            exec ./venv/bin/python -I deployment.py "$@"
+            ;;
+        ""|-h|--help) echo '用法  ./addp install-admin | cli [参数] | diagnose-cdc [参数] | review-writes [参数]' ;;
+        *) echo '独立管理包不支持该操作' >&2; exit 2 ;;
+    esac
+    exit 0
+fi
+
 usage() {
     cat <<'EOF'
 ADDP 单体管理入口

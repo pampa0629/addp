@@ -237,6 +237,37 @@ python3 monolith/deployment.py status
 
 Worker 和选装组件随站点启停，切换后端时保持运行，不增宿主端口。站点限隔离内网和回环 HTTP，完整观测另配专用证书与受控 HTTPS。就绪后另验 IAM 初始化、Gateway 业务接口、所选组件和外部数据链路。计算引擎及 Business 独立安装。
 
+#### 独立离线管理包
+
+可信管理终端可以单独安装管理包，执行正式 CLI 登录、CDC 诊断和写入授权核对。无需 Docker、站点凭据、AI 镜像或站点目录。原有已安装正式 CLI 的环境仍可按后文直接使用站点入口。
+
+**联网准备。** 在与管理终端相同的系统、架构和 Python 次版本上，按仓库 `common-python/README.md` 从 GitHub Release 获取官方 wheel 和同名 .sha256，完成摘要和 GitHub 构建证明验证。将这两个文件放在新的 wheels 目录。使用仓库根目录和可信的 Python 包源，以下命令只取二进制依赖。目录中的 wheel 会全部安装，勿混入无关文件。
+
+```bash
+python3 -m pip download --only-binary=:all: --dest wheels wheels/addp_common-*.whl
+python3 monolith/deployment.py package-admin --wheels wheels --output addp-admin
+tar -czf addp-admin.tar.gz addp-admin
+sha256sum addp-admin.tar.gz > addp-admin.tar.gz.sha256
+```
+
+**断网安装。** 用可信通道核实归档摘要，解到私有目录。管理终端需有 Python 3.11+、venv、ensurepip 和可用且已解锁的系统凭据存储。请在最终路径安装，已存在的 venv 不会被覆盖。安装只用包内文件，校验全部 wheel 后装入独立 venv。不要将已安装目录当作分发包。Linux Secret Service 的隔离验证不代表 CLI 正式发布平台支持范围有变化。
+
+```bash
+sha256sum -c addp-admin.tar.gz.sha256
+tar -xzpf addp-admin.tar.gz
+cd addp-admin
+./addp install-admin
+./addp cli --version
+url=https://addp.example.org
+./addp cli --base-url "$url" auth login --device
+./addp cli --base-url "$url" auth status
+./addp diagnose-cdc --base-url "$url" --tenant 2 --check-resume
+./addp review-writes --base-url "$url" --tenant 2 --principal 63
+./addp cli --base-url "$url" auth logout
+```
+
+将示例地址、租户和执行人换成实际值。按当前用户权限选择诊断命令。换用户前先退出。更新管理包时核验新包并解到新目录，保留旧目录直至新环境核验完成。管理包没有站点启停、升级或恢复入口。
+
 #### 按租户诊断 CDC
 
 在安装了正式 `addp-common` 的可信管理终端进入解包目录。使用有 `transfer.task.read` 权限的租户用户，通过正式 CLI 登录目标站点，核对当前租户。地址使用 HTTPS 或本机回环 HTTP。
