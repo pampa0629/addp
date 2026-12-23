@@ -306,3 +306,14 @@ func (r *EngineRepository) GetForCleanupConnection(ctx context.Context, id uint)
 	}
 	return &item, nil
 }
+
+// RegistrationTransaction commits the source and its replica together.
+func (r *EngineRepository) RegistrationTransaction(fn func(*EngineRepository) error) error {
+	return r.db.Transaction(func(tx *gorm.DB) error { return fn(NewEngineRepository(tx)) })
+}
+
+func (r *EngineRepository) LockTenantDoris(id, tenant uint) (*models.Engine, error) {
+	var engine models.Engine
+	err := r.db.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND tenant_id = ? AND engine_type = ? AND is_builtin = ? AND lifecycle_state = ?", id, tenant, "doris", false, models.EngineLifecycleActive).First(&engine).Error
+	return &engine, err
+}

@@ -17,17 +17,20 @@ import (
 	"gorm.io/gorm"
 )
 
+const slowAuthContextThreshold = 100 * time.Millisecond
+
 type authContextTimingKey struct{}
 type authContextStageTimingKey struct{}
 
 type sessionSnapshotQueryTiming struct {
-	wall           time.Duration
-	serverNS       int64
-	dispatch       time.Time
-	firstRow       time.Time
-	beforeDispatch time.Duration
-	toFirstRow     time.Duration
-	afterFirstRow  time.Duration
+	beginToSnapshotUS sql.NullInt64
+	wall              time.Duration
+	serverNS          int64
+	dispatch          time.Time
+	firstRow          time.Time
+	beforeDispatch    time.Duration
+	toFirstRow        time.Duration
+	afterFirstRow     time.Duration
 }
 
 // The existing pgx stdlib QueryContext preloads the first row before returning.
@@ -95,8 +98,8 @@ func (s *AuthContextService) authContextPoolStats() (sql.DBStats, bool) {
 // This diagnostic never affects a decision. Stage durations include scheduling
 // and database waits; pool deltas include all concurrent users of the same pool.
 func (s *AuthContextService) logSlowAuthContextResolution(ctx context.Context, started, finished time.Time,
-	stages map[string]time.Duration, before sql.DBStats, available bool) {
-	if finished.Sub(started) < 100*time.Millisecond {
+	stages map[string]time.Duration, before sql.DBStats, available bool, beginToSnapshotUS sql.NullInt64) {
+	if finished.Sub(started) < slowAuthContextThreshold {
 		return
 	}
 	wall := make(map[string]float64, len(stages))
@@ -108,6 +111,9 @@ func (s *AuthContextService) logSlowAuthContextResolution(ctx context.Context, s
 	fields := []any{"event", "iam.auth_context.resolve_slow",
 		"elapsed_ms", float64(finished.Sub(started)) / float64(time.Millisecond),
 		"stage_wall_ms", wall, "pool_stats_available", available}
+	if beginToSnapshotUS.Valid && beginToSnapshotUS.Int64 >= 0 {
+		fields = append(fields, "pg_begin_to_snapshot_ms", float64(beginToSnapshotUS.Int64)/1000)
+	}
 	if id := requestid.FromContext(ctx); id != "" {
 		fields = append(fields, "request_id", id)
 	}

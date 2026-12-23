@@ -1,9 +1,9 @@
 FROM trinodb/trino:484@sha256:0d22d9d4333a49dbb3194118d9a14e6726ed90f7eb76afdfe883df90a8b6ece1 AS compiler
-COPY MySqlPlugin.java CollationAwareQueryBuilder.java JdbcPageSource.java OrdinaryRelations.java StarRocksRead.java /tmp/
+COPY MySqlPlugin.java CollationAwareQueryBuilder.java JdbcPageSource.java OrdinaryRelations.java StarRocksRead.java DorisRead.java /tmp/
 COPY StaticCatalogDeployment.java /tmp/StaticCatalogDeployment.java
 RUN mkdir /tmp/classes && \
     javac --release 25 -proc:none -cp '/usr/lib/trino/plugin/postgresql/*:/usr/lib/trino/lib/*' \
-        -d /tmp/classes /tmp/CollationAwareQueryBuilder.java /tmp/JdbcPageSource.java /tmp/OrdinaryRelations.java /tmp/StarRocksRead.java && \
+        -d /tmp/classes /tmp/CollationAwareQueryBuilder.java /tmp/JdbcPageSource.java /tmp/OrdinaryRelations.java /tmp/StarRocksRead.java /tmp/DorisRead.java && \
     javac --release 25 -proc:none -cp '/usr/lib/trino/lib/*' -d /tmp/classes /tmp/StaticCatalogDeployment.java && \
     javac --release 25 -proc:none -cp '/tmp/classes:/usr/lib/trino/plugin/mysql/*:/usr/lib/trino/lib/*' \
         -d /tmp/classes /tmp/MySqlPlugin.java && \

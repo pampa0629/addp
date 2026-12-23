@@ -249,6 +249,7 @@ func (s *AuthContextService) resolveSessionCredential(
 	}
 	err := s.repository.ReadOnlyRepeatableReadTransaction(ctx, func(tx *Repository) error {
 		enterStage("session_snapshot")
+		tx.observeSlowBegin = stageDurations["transaction_begin"] >= slowAuthContextThreshold
 		snapshot, err := loadSnapshot(tx)
 		if err != nil {
 			return err
@@ -378,7 +379,7 @@ func (s *AuthContextService) resolveSessionCredential(
 	finished := time.Now()
 	stageDurations[stage] += finished.Sub(stageStartedAt)
 	recordAuthContextTiming(ctx, stageDurations, queryTiming)
-	s.logSlowAuthContextResolution(ctx, startedAt, finished, stageDurations, poolBefore, poolAvailable)
+	s.logSlowAuthContextResolution(ctx, startedAt, finished, stageDurations, poolBefore, poolAvailable, queryTiming.beginToSnapshotUS)
 	return authContext, nil
 }
 

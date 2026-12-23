@@ -27,6 +27,7 @@
 | 读取期间字段结构变化 | 冻结字段与 Meta 或当前 Catalog 不一致时停止委托。补齐深扫，纳管字段按需复核 | [System 读取范围核验](Iceberg来源与字段保护.md#system-读取范围核验)覆盖表、列、保护事实和引用兑换，按列执行待联验 |
 | Develop 分组统计 | [单键和复合键](Iceberg分组聚合安全设计.md)沿用整表保护规则，隐藏过滤列同样核验，组数超限拒绝整批 | [双引擎实库、Hosted 首败及复验](Iceberg来源与字段保护.md#develop-原生分组聚合)覆盖逐键核验、撤权与纳管后回读。[本机 Console 五组对照和十次历史回读](Iceberg来源与字段保护.md#本机-console-分组复验) |
 | Develop 对 Iceberg 表统计 | 允许无分组 COUNT、整数 MIN 和 MAX，可组合 WHERE。每项必须有带引号的 AS 别名，不能附加 LIMIT。已纳管表即使仅计行也拒绝 | [实库与 Hosted](Iceberg来源与字段保护.md#develop-双引擎原生聚合)和[本机 Console 五组聚合与撤权](Iceberg来源与字段保护.md#本机-console-双引擎聚合复验) |
+| Decimal 源列与聚合原型 | p、s 绑定字段身份，Decimal 聚合入口关闭 | [双引擎固定快照实库原型](Iceberg来源与字段保护.md#decimal-源列身份与聚合原型)，未做 Decimal 产品联验 |
 | Develop 整数 SUM、AVG | 支持 int、bigint 全局和分组聚合，十进制文本交付，Decimal 输入关闭 | [固定快照、Hosted 双端精度与撤权](Iceberg来源与字段保护.md#整数求和与平均值正式执行)通过，12 次原结果撤权后均为 403 |
 | Develop 希望做筛选、投影或跨表 JOIN | 允许单表全列或带引号的顶层字段，可用 AS 指定带引号的别名，可附带 LIMIT。DuckDB 使用双引号，Spark 使用反引号。支持 [WHERE](Iceberg来源与字段保护.md#develop-双引擎条件过滤) 比较、同字段整数区间和空值判断，多字段条件只用[平铺 AND](Iceberg来源与字段保护.md#develop-多字段-and-联验) 连接。计算表达式、JOIN、OFFSET 和多表查询继续拒绝 | [直接字段投影][doc1]核对运行时输出和原生身份。语法拒绝返回 `422 iceberg_query_unsupported`，不申请存储租约 |
 | DuckDB 只配置一个执行线程 | DuckDB 1.4.5 在同时存在位置删除和等值删除的实测快照中遗漏有效行。该配置下关闭 Iceberg 内容读取，管理员可配置至少两个线程 | 同表对照中，一个线程返回零行，两个和四个线程均正确返回一行 |

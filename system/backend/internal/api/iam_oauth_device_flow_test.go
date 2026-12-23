@@ -15,6 +15,7 @@ import (
 	"github.com/addp/system/internal/iam"
 	iamoauth "github.com/addp/system/internal/iam/oauth"
 	"github.com/gin-gonic/gin"
+	"github.com/ory/fosite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -117,6 +118,39 @@ func exerciseDeviceGrant(t *testing.T, db *gorm.DB, actor sharedauth.AuthContext
 			t.Fatalf("device poll %q created %d token families", want, families)
 		}
 	}
+	if db.Dialector.Name() == "mysql" {
+		// Model a request from an application clock ahead of the database.
+		ctx := t.Context()
+		var dbNow time.Time
+		if err := db.Raw("SELECT CURRENT_TIMESTAMP(6)").Scan(&dbNow).Error; err != nil {
+			t.Fatal(err)
+		}
+		req := fosite.NewDeviceRequest()
+		req.RequestedAt = dbNow.Add(250 * time.Millisecond)
+		req.Client = &iamoauth.Client{ID: "addp-cli"}
+		req.RequestedScope = fosite.Arguments{"addp.api"}
+		req.RequestedAudience = fosite.Arguments{"addp.api"}
+		session := iamoauth.NewIAMSession()
+		resp, err := provider.OAuth2.NewDeviceResponse(ctx, req, session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code := codes{Device: resp.GetDeviceCode(), User: resp.GetUserCode()}
+		poll(code, "slow_down")
+		var requested, created, last, next, expires time.Time
+		var interval int
+		if err := db.Raw(`SELECT requested_at,created_at,last_polled_at,next_poll_at,expires_at,poll_interval_seconds
+				FROM system.oauth_device_authorizations WHERE id=?`, req.GetID()).Row().Scan(&requested, &created, &last, &next, &expires, &interval); err != nil {
+			t.Fatal(err)
+		}
+		if requested.Before(dbNow) || !requested.Equal(created) || created.After(last) ||
+			interval != 10 || next.Sub(last) != 10*time.Second || !expires.Equal(session.GetExpiresAt(fosite.DeviceCode)) {
+			t.Fatal("invalid device time ordering, backoff or expiry")
+		}
+		decide(code, false)
+		poll(code, "access_denied")
+	}
+
 	approved, rejected, pending, expired := issue(), issue(), issue(), issue()
 	poll(pending, "slow_down")
 	decide(rejected, false)

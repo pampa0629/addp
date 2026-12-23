@@ -216,8 +216,8 @@ func icebergProjection(lease *client.IcebergRuntimeRead, pinned []datatype.Field
 			}
 		}
 		columns[i] = "src." + quote(field.Name) + " AS " + quote(label)
-		expected[i] = datatype.FieldInfo{Name: label, Type: field.Type, Nullable: field.Nullable,
-			Iceberg: &datatype.IcebergFieldIdentity{TableUUID: field.TableUUID, FieldID: field.FieldID}}
+		expected[i] = field.SourceInfo()
+		expected[i].Name = label
 	}
 	return strings.Join(columns, ", "), expected, nil
 }
@@ -232,6 +232,12 @@ func bindIcebergFields(result *QueryResult, expected []datatype.FieldInfo) error
 		column := &result.Fields[i]
 		if result.Columns[i] != field.Name || column.Name != field.Name || column.Type != field.Type {
 			return client.ErrIcebergReadChanged
+		}
+		if field.Iceberg != nil && field.Type == datatype.FieldTypeDecimal {
+			d, ok := column.IcebergDecimal()
+			if !ok || d.Precision != field.Precision || d.Scale != field.Scale {
+				return client.ErrIcebergReadChanged
+			}
 		}
 		column.Iceberg = field.Iceberg
 		column.Nullable = field.Nullable

@@ -12,9 +12,10 @@ import (
 // names and elapsed times enter diagnostics, never protocol inputs or errors.
 // Runtime capture redacts entire groups and durations with sensitive key names.
 type TokenTiming struct {
-	elapsed   map[string]time.Duration
-	gateStart time.Time
-	failed    string
+	elapsed     map[string]time.Duration
+	gateStart   time.Time
+	failed      string
+	gateFailure string
 }
 
 type tokenTimingKey struct{}
@@ -28,6 +29,8 @@ func TokenTimingFrom(ctx context.Context) *TokenTiming {
 	t, _ := ctx.Value(tokenTimingKey{}).(*TokenTiming)
 	return t
 }
+
+func (t *TokenTiming) RateLimitFailure(kind string) { t.gateFailure = kind }
 
 func (t *TokenTiming) StartGate() { t.gateStart = time.Now() }
 
@@ -60,6 +63,9 @@ func (t *TokenTiming) Diagnostics(ctx context.Context, persisted bool) slog.Attr
 	fields := []slog.Attr{slog.Bool("request_canceled", ctx.Err() != nil), slog.Bool("audit_persisted", persisted)}
 	if t.failed != "" {
 		fields = append(fields, slog.String("failed_stage", t.failed))
+	}
+	if t.gateFailure != "" {
+		fields = append(fields, slog.String("rate_limit_failure", t.gateFailure))
 	}
 	for key, elapsed := range t.elapsed {
 		fields = append(fields, slog.Int64(key+"_ns", elapsed.Nanoseconds()))

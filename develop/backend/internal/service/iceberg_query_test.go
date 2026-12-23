@@ -334,6 +334,50 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 	service := NewFederatedQueryService(client.NewSystemServiceClient(server.URL, tokens, server.Client()), client.NewMetaClient(server.URL, tokens))
 	schema := item.Attributes["type_info"].(map[string]any)["table"].(map[string]any)
 	saved := schema["fields"]
+	t.Run("decimal identity on restore and delivery", func(t *testing.T) {
+		defer func() { schema["fields"] = saved }()
+		f := datatype.IcebergReadField{TableUUID: tableUUID, FieldID: 1, Name: "amount", Type: datatype.FieldTypeDecimal, Decimal: datatype.IcebergDecimal{Precision: 19}}
+		schema["fields"] = datatype.FieldInfoPayload([]datatype.FieldInfo{f.SourceInfo()})
+		for _, op := range []string{"SUM", "AVG"} {
+			sql := `SELECT ` + op + `("amount") AS "total" FROM "lake"."a.b"."events"`
+			if binding, err := service.FreezeBinding(t.Context(), 7, 9, sql); binding != nil || err == nil {
+				t.Fatal("Decimal aggregation enabled", op)
+			}
+		}
+		for _, selectList := range []string{`"amount" AS "value"`, `COUNT(*) AS "n"`, "*"} {
+			schema["fields"] = datatype.FieldInfoPayload([]datatype.FieldInfo{f.SourceInfo()})
+			binding, err := service.FreezeBinding(t.Context(), 7, 9, `SELECT `+selectList+` FROM "lake"."a.b"."events"`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restored, err := decodeFederatedBinding(binding, 9)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resolve := func() error {
+				_, err := currentIcebergSelection(t.Context(), 7, service.systemClient, service.catalog, restored.Iceberg)
+				return err
+			}
+			if err := resolve(); err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range []datatype.IcebergDecimal{{Precision: 20}, {Precision: 19, Scale: 1}} {
+				changed := f
+				changed.Decimal = d
+				schema["fields"] = datatype.FieldInfoPayload([]datatype.FieldInfo{changed.SourceInfo()})
+				if !errors.Is(resolve(), client.ErrIcebergReadChanged) {
+					t.Fatal("restored against different decimal", selectList, d)
+				}
+			}
+			if selectList == "*" {
+				restored.Iceberg.Fields = nil
+				if !errors.Is(resolve(), client.ErrIcebergReadChanged) {
+					t.Fatal("unbound historical Decimal")
+				}
+			}
+		}
+	})
+
 	schema["fields"] = datatype.FieldInfoPayload([]datatype.FieldInfo{
 		{Name: "id", Type: datatype.FieldTypeBigInt, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: tableUUID, FieldID: 1}},
 		{Name: "hidden", Type: datatype.FieldTypeString, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: tableUUID, FieldID: 2}},
@@ -541,5 +585,21 @@ func TestProjectedIcebergPageRejectsAnyOutputDrift(t *testing.T) {
 				t.Fatalf("invalid output reached caller: %v", err)
 			}
 		})
+	}
+}
+
+func TestIcebergDecimalPageIdentity(t *testing.T) {
+	f := datatype.IcebergReadField{TableUUID: "t", FieldID: 1, Name: "amount", Type: datatype.FieldTypeDecimal, Decimal: datatype.IcebergDecimal{Precision: 19}}
+	q := icebergQuery{table: &models.IcebergQueryTable{TableUUID: "t", Fields: []datatype.IcebergReadField{f}}}
+	page := plugin.QueryResult{Columns: []string{"amount"}, Fields: []datatype.FieldInfo{f.SourceInfo()}}
+	if !q.accepts(page) {
+		t.Fatal("scale zero rejected")
+	}
+	for _, d := range []datatype.IcebergDecimal{{Precision: 20}, {Precision: 19, Scale: 1}, {}} {
+		f.Decimal = d
+		page.Fields[0] = f.SourceInfo()
+		if q.accepts(page) {
+			t.Fatal("changed empty Decimal page", d)
+		}
 	}
 }

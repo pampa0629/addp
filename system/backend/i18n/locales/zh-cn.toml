@@ -630,6 +630,9 @@ other = "无法确认 CDC 目标库的位点设施或指定表状态"
 [system.cdc_target.exists]
 other = "CDC 首次捕获要求目标表名尚未使用"
 
+[system.engine.doris_replica_invalid]
+other = "请核对 Doris 副本。请使用不同实例、同名数据库和专用只读账号。已有副本须启用且尚未关联其他原库。"
+
 [system.engine.iceberg_binding_management]
 other = "只有本租户的数据授权管理员可以配置 Iceberg warehouse 绑定。"
 

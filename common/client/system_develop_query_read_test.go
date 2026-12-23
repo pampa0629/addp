@@ -175,3 +175,34 @@ func TestDevelopIndexReadBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTrinoDorisRequiresSeparateReplica(t *testing.T) {
+	r := developQueryReadFixture(t)
+	r.EngineID = "88"
+	r.ReadSet, _ = plugin.NewQueryReadSet(plugin.TabularItemPath(12, "database", "business", "customers"))
+	r.SourceVersions = map[string]string{"12": "3"}
+	rep := TrinoDorisReplica{EngineID: "27", Version: "2", Host: "sealed", Port: 9030, User: "reader"}
+	source := TrinoCatalogSource{EngineType: "doris", Catalog: "doris_source", Host: "original", Port: 9030, Database: "business", User: "owner", Replica: &rep}
+	r.TrinoSources = map[string]TrinoCatalogSource{"12": source}
+	if err := r.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, mutate := range []func(*TrinoCatalogSource){
+		func(s *TrinoCatalogSource) { s.Replica = nil },
+		func(s *TrinoCatalogSource) { s.EngineType = "mysql" },
+		func(s *TrinoCatalogSource) { s.Replica.EngineID = "12" },
+		func(s *TrinoCatalogSource) { s.Replica.EngineID = "88" },
+		func(s *TrinoCatalogSource) { s.Replica.Host = "ORIGINAL" },
+		func(s *TrinoCatalogSource) { s.Replica.Version = "0" },
+		func(s *TrinoCatalogSource) { s.Replica.User = "root" },
+		func(s *TrinoCatalogSource) { s.Replica.Port = 0 },
+	} {
+		bad, copy := source, rep
+		bad.Replica = &copy
+		mutate(&bad)
+		r.TrinoSources["12"] = bad
+		if r.Validate() == nil {
+			t.Fatalf("invalid binding admitted: %+v", bad)
+		}
+	}
+}

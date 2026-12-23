@@ -12,6 +12,9 @@ import (
 )
 
 func (p *DorisPlugin) PrepareTableWrite(ctx context.Context, connInfo plugin.ConnectionInfo, path plugin.EngineCatalogPath, opts plugin.TableWriteOptions) error {
+	if IsReplica(connInfo) {
+		return ErrReadOnlyReplica
+	}
 	if err := p.CheckTableWriteDefinition(plugin.TableWriteDefinitionFromOptions(opts)).UnsupportedError(); err != nil {
 		return err
 	}
@@ -33,6 +36,9 @@ func (p *DorisPlugin) PrepareTableWrite(ctx context.Context, connInfo plugin.Con
 }
 
 func (p *DorisPlugin) DeleteResource(ctx context.Context, connInfo plugin.ConnectionInfo, path plugin.EngineCatalogPath) error {
+	if IsReplica(connInfo) {
+		return ErrReadOnlyReplica
+	}
 	database, table, err := dorisTablePathParts(path)
 	if err != nil {
 		return err

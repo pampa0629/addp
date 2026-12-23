@@ -382,10 +382,10 @@ func (s *FederatedQueryService) IsApprovedQueryTarget(ctx context.Context, tenan
 }
 
 func (s *FederatedQueryService) SourceSelector(ctx context.Context, tenantID, targetID uint) (federatedquery.SourceSelector, func(), error) {
-	return s.sourceSelector(ctx, tenantID, targetID, false)
+	return s.sourceSelector(ctx, tenantID, targetID, false, nil)
 }
 
-func (s *FederatedQueryService) sourceSelector(ctx context.Context, tenantID, targetID uint, trinoOnly bool) (federatedquery.SourceSelector, func(), error) {
+func (s *FederatedQueryService) sourceSelector(ctx context.Context, tenantID, targetID uint, trinoOnly bool, published map[uint]trino.Source) (federatedquery.SourceSelector, func(), error) {
 	if s == nil || s.systemClient == nil {
 		return nil, nil, plugin.ErrQueryReadSetUnresolved
 	}
@@ -411,6 +411,13 @@ func (s *FederatedQueryService) sourceSelector(ctx context.Context, tenantID, ta
 			return nil, nil, plugin.ErrQueryReadSetUnresolved
 		}
 		approved = coordinator.ApprovedSources()
+		if published != nil {
+			for id, source := range approved {
+				if source.Replica != nil {
+					published[id] = source
+				}
+			}
+		}
 		warm = func() {
 			if _, loaded := s.warmedTrino.LoadOrStore(coordinator.ApprovalDigest(), struct{}{}); loaded {
 				return
@@ -443,6 +450,13 @@ func (s *FederatedQueryService) sourceSelector(ctx context.Context, tenantID, ta
 			}
 			source = current
 		}
+		if r := expected.Replica; r != nil {
+			replica, err := system.GetEngineRuntimeDescriptor(ctx, r.EngineID)
+			if err != nil || replica.ID != r.EngineID || replica.EngineType != expected.EngineType ||
+				replica.ConnectionVersion != r.Version || !engineselection.IsAvailableStorageEngine(replica.AsEngine()) {
+				return "", false
+			}
+		}
 		return expected.Catalog, source.ConnectionVersion == expected.Version
 	}, warm, nil
 }
@@ -456,12 +470,18 @@ type TrinoSampleJoin struct {
 }
 
 func (s *FederatedQueryService) SampleQuery(ctx context.Context, tenantID, targetID uint, locator *resourcetree.ResourceLocator, join *TrinoSampleJoin) (string, error) {
-	selectSource, _, err := s.sourceSelector(ctx, tenantID, targetID, join != nil)
+	published := make(map[uint]trino.Source)
+	selectSource, _, err := s.sourceSelector(ctx, tenantID, targetID, join != nil, published)
 	if err != nil {
 		return "", err
 	}
 	resolve := func(item *resourcetree.ResourceLocator) ([]DataSource, error) {
 		sources, err := s.catalog.SourceForItem(ctx, tenantID, targetID, selectSource, item)
+		if err == nil {
+			if source, ok := published[item.EngineID]; ok && (source.Database != sources[0].Tables[0].Schema || source.Replica.Table != sources[0].Tables[0].Table) {
+				return nil, ErrSampleQueryResourceInvalid
+			}
+		}
 		if errors.Is(err, federatedquery.ErrSourceItemInvalid) {
 			return nil, ErrSampleQueryResourceInvalid
 		}

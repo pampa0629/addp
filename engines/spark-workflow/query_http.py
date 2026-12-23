@@ -322,6 +322,9 @@ def _iceberg_result(result, lease, limit):
         if (identity != {'table_uuid': lease['table_uuid'], 'field_id': expected['field_id']}
                 or type(identity['field_id']) is not int
                 or field['type'] != expected['type'] or field['nullable'] != expected['nullable']
+                or expected['type'] == 'decimal' and any(
+                    type(field.get(key)) is not int or field[key] != expected['decimal'][key]
+                    for key in ('precision', 'scale'))
                 or lease.get('explicit_projection') and field['name'] != (expected.get('alias') or expected['name'])):
             invalid()
     return dict(result, query=query)

@@ -18,7 +18,7 @@
 
 [定义与规范](glossary/引擎与资源.md)
 
-- 登记与连接　引擎 engine、RustFS 对象存储 RustFS、引擎实例概况 Engine Instance Overview、引擎注册展示分组 engine registration group、引擎连接版本 Engine Connection Version、引擎实例 Engine Instance、引擎实例原生产品版本 Engine Server Version
+- 登记与连接　引擎 engine、RustFS 对象存储 RustFS、引擎实例概况 Engine Instance Overview、引擎注册展示分组 engine registration group、引擎连接版本 Engine Connection Version、Doris 只读副本 Doris read-only replica、引擎实例 Engine Instance、引擎实例原生产品版本 Engine Server Version
 - 引擎状态与绑定　引擎生命周期状态 engine lifecycle state、引擎连通性观测 engine connectivity observation、引擎选择项 engine selection option、可用引擎候选 available engine candidate、存储引擎绑定 storage engine binding、任务绑定状态 task binding status、外部产物放弃 external artifact abandonment
 - 工作流与存储接入　工作流直接存储接入能力 Workflow storage access、工作流执行私有文件 Workflow private files、引擎运行时描述 Engine Runtime Descriptor、工作流运行时整体就绪 Workflow Runtime readiness
 - 文件系统与键空间　FTP 文件引擎 FTP Engine、显式 FTPS Explicit FTPS、SSH 文件传输协议 SFTP、HDFS 引擎 HDFS Engine、WebHDFS 接口 WebHDFS、键值存储引擎族 `key_value engine family`、键空间目录叶子 keyspace catalog leaf、键值数据类型 `key_value data type`

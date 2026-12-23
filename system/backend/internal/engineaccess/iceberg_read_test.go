@@ -36,6 +36,29 @@ func TestIcebergReadRequiresExactFieldsAndProtection(t *testing.T) {
 		}
 	}
 	check(req, nil, path)
+	t.Run("Decimal source and protection must agree", func(t *testing.T) {
+		original := facts.IcebergFieldDigest
+		defer func() { facts.IcebergFieldDigest = original }()
+		decimal := req
+		decimal.FieldSelection = slices.Clone(req.FieldSelection)
+		f := &decimal.FieldSelection[0]
+		f.Type, f.Decimal = datatype.FieldTypeDecimal, datatype.IcebergDecimal{Precision: 19}
+		facts.IcebergFieldDigest = datatype.IcebergFieldDigest(facts.TableUUID, decimal.FieldSelection)
+		hash, err := dataprotection.TableSchemaSnapshotHash([]datatype.FieldInfo{f.SourceInfo(), decimal.FieldSelection[1].SourceInfo()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		decimal.Protection.State, decimal.Protection.SourceSnapshotHash = dataprotection.ProjectionStateActive, hash
+		check(decimal, nil, path)
+		before := facts.IcebergFieldDigest
+		for _, d := range []datatype.IcebergDecimal{{Precision: 20}, {Precision: 19, Scale: 1}} {
+			f.Decimal = d
+			check(decimal, ErrAuthorizationBoundaryChanged, path)
+			facts.IcebergFieldDigest = datatype.IcebergFieldDigest(facts.TableUUID, decimal.FieldSelection)
+			check(decimal, commonapi.ErrForbidden, path)
+			facts.IcebergFieldDigest = before
+		}
+	})
 	direct := req
 	direct.Develop = &client.DevelopQueryReadRequest{}
 	direct.ExplicitProjection = true

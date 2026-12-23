@@ -148,6 +148,19 @@ func exerciseAuthorizationFacts(t *testing.T, db *gorm.DB) {
 		if replaced := saveFields(); replaced.IcebergFieldDigest == "" || replaced.IcebergFieldDigest == first.IcebergFieldDigest {
 			t.Fatal("same-name replacement retained field digest")
 		}
+		fields[0].Type, fields[0].NativeType = datatype.FieldTypeDecimal, "decimal(19,0)"
+		if saveFields().IcebergFieldDigest != "" {
+			t.Fatal("legacy precision produced digest")
+		}
+		fields[0].Precision = 19
+		original := saveFields().IcebergFieldDigest
+		fields[0].Precision, fields[0].NativeType = 20, "decimal(20,0)"
+		widened := saveFields().IcebergFieldDigest
+		fields[0].Scale, fields[0].NativeType = 1, "decimal(20,1)"
+		scaled := saveFields().IcebergFieldDigest
+		if original == "" || widened == "" || scaled == "" || original == widened || widened == scaled {
+			t.Fatal("Decimal identity drift retained field digest")
+		}
 		fields[0].Iceberg = nil
 		if incomplete := saveFields(); incomplete.IcebergFieldDigest != "" {
 			t.Fatal("missing ID produced digest")

@@ -52,9 +52,10 @@ if sys.argv[1] == "create":
 table = request("GET", tables + "/observations")
 metadata = table["metadata"]
 if sys.argv[1] == "projection-reader":
-    for privilege in ("TABLE_READ_PROPERTIES", "TABLE_READ_DATA"):
-        request("PUT", management + "/lake-fixture/catalog-roles/table_reader/grants", {
-            "type": "table", "namespace": ["science"], "tableName": "projections", "privilege": privilege})
+    for table in ("projections", "decimal_stats"):
+        for privilege in ("TABLE_READ_PROPERTIES", "TABLE_READ_DATA"):
+            request("PUT", management + "/lake-fixture/catalog-roles/table_reader/grants", {
+                "type": "table", "namespace": ["science"], "tableName": table, "privilege": privilege})
     sys.exit(0)
 if sys.argv[1] in ("fields-initial", "fields-rename", "fields-recreate", "fields-swap"):
     if sys.argv[1] == "fields-initial":

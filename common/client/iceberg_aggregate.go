@@ -62,7 +62,7 @@ func (a IcebergAggregate) Valid(tableUUID string, source []datatype.IcebergReadF
 	fold := cases.Fold()
 	used := make(map[string]bool, len(source))
 	for _, f := range source {
-		// Frozen fields cannot yet attest decimal precision and scale.
+		// integer-stats/v1 remains restricted to schemas without Decimal.
 		if integerStats && f.Type == datatype.FieldTypeDecimal {
 			return false
 		}
