@@ -1437,9 +1437,10 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                     plans[0].body = [ast.Pass()]
     if path == "scripts/ci/select-image-services.py":
         # Release invokes --image-control-scope and imports registered_services
-        # through release-images.py. Only Platform looks up prior PR jobs.
+        # through release-images.py. Only Platform plans images and looks up prior jobs.
         constants = {"RUNTIME_SUITES", "GO_STEPS", "PYTHON_GATES"}
-        private = {"platform_pr_coverage", "platform_pr_gates", "verified_platform_outputs"} | constants
+        private = {"platform_pr_coverage", "platform_pr_gates", "verified_platform_outputs",
+                   "added_frontend_image"} | constants
         mains = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"]
         if len(mains) != 1:
             return None
@@ -1453,6 +1454,14 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         if not independent_body(main, tail):
             return None
         for node in list(tree.body):
+            if isinstance(node, ast.FunctionDef) and node.name == "changed_image_paths":
+                # Retain the diff reader and any caller outside the exact
+                # registration filter, including the shared release registry.
+                registration = ast.parse("""
+if "scripts/build/build-images.sh" in paths and added_frontend_image(repository, base, head, paths):
+    paths.remove("scripts/build/build-images.sh")
+""").body[0]
+                node.body = [stmt for stmt in node.body if ast.dump(stmt) != ast.dump(registration)]
             if (isinstance(node, ast.FunctionDef) and node.name in private
                     and node.name not in constants):
                 if node.decorator_list or node.args.defaults or any(node.args.kw_defaults):
@@ -2233,6 +2242,24 @@ if selector_path in files:
             "not (frontend or release_selection or t2_gate) and module_name in PLATFORM_PYTHON_JOBS"
         )]
     if consumer in {"without-pr-evidence", "frontend"}:
+        if consumer == "without-pr-evidence":
+            # Compare the entire path to the Go dispatch. Release evidence
+            # and matrix expansion after its unconditional return cannot run.
+            main = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"), None)
+            dispatch = ast.parse("""
+if args.owner_go_runners:
+    select_owner_go_runners(repository, dict(os.environ))
+    return 0
+""").body[0]
+            guards = [(block, index) for block in main.body if isinstance(block, ast.Try)
+                      for index, stmt in enumerate(block.body) if isinstance(stmt, ast.If)
+                      and ast.dump(stmt) == ast.dump(dispatch)] if main else []
+            if len(guards) == 1:
+                block, index = guards[0]
+                tail = block.body[index + 1:]
+                del block.body[index + 1:]
+                if not independent_body(main, tail):
+                    return None
         # Go, Execution and frontend input selection do not read PR results.
         # Keep dispatch, shared helpers and any new references in the comparison.
         for node in tree.body:
@@ -2248,14 +2275,16 @@ if selector_path in files:
                 node.body = [ast.Pass()]
         # Frontend and Platform do not enter Release selection. Keep the
         # shared dispatcher and signatures, and reject new helper callers.
+        release_helpers = {"release_reads_make_changes", "monitor_service_only"}
         for node in list(tree.body):
             if not isinstance(node, ast.FunctionDef):
                 continue
             if node.name in {"prepare_release_inputs", "release_changed_paths"}:
                 node.body = [ast.Pass()]
-            elif node.name == "release_reads_make_changes" and not node.decorator_list:
+            elif (node.name in release_helpers and not node.decorator_list
+                  and not node.args.defaults and not any(node.args.kw_defaults)):
                 tree.body.remove(node)
-        if any(isinstance(ref, ast.Name) and ref.id == "release_reads_make_changes" for ref in ast.walk(tree)):
+        if any(isinstance(ref, ast.Name) and ref.id in release_helpers for ref in ast.walk(tree)):
             return None
         evidence = {"normal_main_push", "monitor_pr_gates", "verified_monitor_job",
                     "provider_pr_gates", "verified_search_cases", "verified_provider_cases", "provider_pr_evidence",

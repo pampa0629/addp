@@ -305,6 +305,31 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
     )
     if oceanbase_runner_added(before, after):
         return frozenset({OCEANBASE_VM, "test-platform-checks"})
+    # A new frontend is registered in its own block and in the top-level
+    # suite. Never classify edits to an existing recipe or a shared setting.
+    frontend = re.compile(
+        r"(?m)(?<=\n\n)^\.PHONY: test-([a-z][a-z0-9-]*)-frontend\n"
+        r"test-\1-frontend: check-node-runtime(?: ## [^\n$\\]*)?\n"
+        r"\t@cd \1/frontend && npm test\n"
+        r"(?:\t@cd \1/frontend && npm run test:e2e\n)?"
+        r"\t@cd \1/frontend && npm run build\n\n(?=\.PHONY: test-[a-z0-9-]+-frontend\n)"
+    )
+    for block in frontend.finditer(after):
+        target = f"test-{block[1]}-frontend"
+        if target in before or after.count(target) != 3:
+            continue
+        rest = after[:block.start()] + after[block.end():]
+        rest = re.sub(
+            r"(?m)(?<!\\\n)^(test: check-node-runtime(?: (?:\\\n\t)?test-[a-z0-9-]+)+) "
+            + re.escape(target) + r"(?= ## [^\n$\\]*$|$)", r"\1", rest, count=1,
+        )
+        # A prerequisite or recursive invocation of the aggregate would
+        # propagate this addition to another entry point.
+        if rest == before and not re.search(
+            r"(?m)^(?!\.PHONY:)(?:[^\t#\n][^#\n]*:|[^\n]*(?:\bmake|\$\(MAKE\)|\$\{MAKE\}))"
+            r"[^#\n]*(?<![\w-])test(?=[ \t;]|$)", before.replace("\\\n", " "),
+        ):
+            return frozenset({"test", target})
     # A platform-only reorder may cross the unchanged prepared-environment
     # shell block. Keep that block and all other Makefile bytes significant.
     def platform_order(source: str) -> tuple[str, list[str]] | None:

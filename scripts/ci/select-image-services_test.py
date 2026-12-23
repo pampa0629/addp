@@ -331,6 +331,40 @@ class SelectImageServicesTest(unittest.TestCase):
         subprocess.run(["git", "config", "user.name", "CI"], cwd=self.repository, check=True)
         return self.commit(".github/workflows/platform-ci.yml", "      - name: Verify selected product images\n")
 
+    def test_single_frontend_registration_keeps_new_image_and_other_inputs(self):
+        self.init_history()
+        script = "scripts/build/build-images.sh"
+        before = ('main() {\n    local services=(\n        "meta-backend:meta/backend"\n'
+                  '        "meta-worker:meta/backend"\n    )\n}\n')
+        entry = '        "sample-frontend:sample/frontend"\n'
+        after = before.replace("    )", entry + "    )")
+        self._write(script, before)
+        (self.repository / script).chmod(0o755)
+        base = self.commit(script, before)
+        self._write("sample/frontend/Dockerfile", "FROM scratch\n")
+        head = self.commit(script, after)
+        mixed = self.commit("meta/backend/main.go", "package main\n")
+        registrations = MODULE.registered_services(self.repository)
+        for event in ("pull_request", "push", "schedule"):
+            for revision, expected in ((head, ["sample-frontend"]),
+                                       (mixed, ["meta-backend", "meta-worker", "sample-frontend"])):
+                with self.subTest(event=event, head=revision), patch.dict(os.environ, {
+                    "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": revision, "ADDP_CI_PR_BASE": base,
+                }, clear=True):
+                    paths = MODULE.changed_paths_from_git(self.repository, base)
+                    self.assertEqual(expected, MODULE.select_services(self.repository, registrations, paths))
+        for unsafe in (after + "echo changed\n", after.replace(entry, entry * 2),
+                       after.replace("sample/frontend", "other/frontend"), before + entry):
+            revision = self.commit(script, unsafe)
+            self.assertIn(script, MODULE.changed_image_paths(self.repository, base, revision))
+        self.commit(script, before)
+        existing = self.commit(script, after)
+        self.assertIn(script, MODULE.changed_image_paths(self.repository, mixed, existing + "^"))
+        self.assertIn(script, MODULE.changed_image_paths(self.repository, existing + "^", existing))
+        (self.repository / script).chmod(0o644)
+        mode = self.commit(script, after)
+        self.assertIn(script, MODULE.changed_image_paths(self.repository, base, mode))
+
     def test_platform_test_recipes_do_not_expand_pr_push_or_scheduled_images(self):
         self.init_history()
         before = self.commit("Makefile", MAKEFILE)

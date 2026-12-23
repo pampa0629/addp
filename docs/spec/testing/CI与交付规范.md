@@ -64,6 +64,8 @@ PR 和 push 的普通 Markdown 由 Platform 选路作业在首次检出时执行
 
 `make build-images` 是产品镜像唯一调度入口，最多两路。按 Dockerfile、专用 ignore、构建上下文和打包目录选服务。版本、基础镜像、公共准备或输出变化选完整镜像组。前端按锁安装，根 Node 版本变化选全部前端镜像。入口负责基础镜像预热、日志隔离、失败汇总、中断进程与临时目录清理。
 
+新增单个前端 Dockerfile 且构建脚本只在服务数组内新增一条同模块登记时，由 Dockerfile 选中新镜像，其余输入照常叠加。要求基线唯一、文件模式符合约定、当前登记唯一且移除该行能逐字还原构建脚本。其他脚本改动仍全选。
+
 新增独立 Python 后端单测时，移除该模块的固定 unittest 入口及其在 `.PHONY` 和 `test` 中各一次的登记后，根 Makefile 须与原文件逐字节一致。编译、镜像选择与构建、Node 检查、临时仓库及 Jupyter 隔离入口均须为独立直接命令，才可仅按其余变更选择镜像。模块测试和权限验证仍按实际输入执行。
 
 Manager Hosted 的 Infra MinIO 缓存仅按 Infra 输入精确命中。键绑定 Linux amd64、缓存脚本、解析后的镜像、Compose 构建定义、Dockerfile、专用 ignore、放行源码的 Git 跟踪文件和执行权限。新 Runner 须热验 Compose 构建、Dockerfile RUN 及 Server/mc 二进制摘要。缺热验、归档损坏或构建失败均阻断，部署前删除转移归档。
@@ -168,6 +170,8 @@ Manager Hosted 的 Infra MinIO 缓存仅按 Infra 输入精确命中。键绑定
 **文档选路维护。** 前端矩阵、Runtime、独立 Python 和 Release 模块选择共用变更脚本的文档归属判定。仅调整已核实的 Markdown 清单和对应目录归属时，由平台预检验证选路，保留平台正文、冻结来源和 Go 直接读取检查。实际业务路径和显式登记输入仍独立选中。非文档路径、未识别的过滤逻辑或新增共享调用保留原范围。固定提交可复用选择器源码，移动引用先解析到当前提交。
 
 **Make 依赖。** 前端矩阵和 Runtime 仅在根 Makefile 改动时解析测试目标，单改解析器函数体或专用正则走选路测试。等高线夹具及 Hosted 模拟测试抽为共享依赖，须能逐字还原命令和其余 Makefile 才限于栅格、矢量拓扑两个入口。Release 查工作流全部 Make 入口，Common Python、Agent、Copilot 分查各自目标。共享设置、未知命令或范围不明保留完整检查。
+
+新增单个前端测试入口时，只有移除该模块的固定 npm 命令块和 `test` 末尾新增的依赖后能逐字还原 Makefile，且其他入口不调用 `test`，才按新增目标选择消费者。模块 Go 仍检查分派前的公共逻辑，成功返回之后的 Release 矩阵处理不触发模块 Go。混合变更按各自输入叠加。
 
 #### Execution 与 Online
 
