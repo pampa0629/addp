@@ -384,3 +384,88 @@ func TestUpdateWithEventUsesOneLockedAttemptAndFencesFinalWrite(t *testing.T) {
 		t.Fatalf("progress after rollback=%d err=%v", item.Progress, err)
 	}
 }
+
+func TestProgressBudgetRequiresCommittedTruncationAndSameLeaseDay(t *testing.T) {
+	db := newLeaseTestDB(t)
+	now := time.Date(2026, 12, 31, 23, 59, 50, 0, time.UTC)
+	db.NowFunc = func() time.Time { return now }
+	item := execution.TaskExecution{TenantID: 7, ExecutionID: "batch-budget", Module: "transfer", TaskType: "sync", Source: "transfer", Status: "pending", TriggerType: "manual", ExecutionBoundary: "bounded", Metadata: commonModels.JSONMap{"receipt": "keep"}}
+	if err := db.Create(&item).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, lease, err := execution.ClaimNext(t.Context(), db, execution.ClaimOptions{Module: item.Module, TaskType: item.TaskType, WorkerID: "owner", LeaseDuration: time.Minute})
+	if err != nil || lease == nil {
+		t.Fatalf("claim: %v", err)
+	}
+	ctx := execution.ContextWithLease(t.Context(), *lease)
+	seed := make([]execution.Event, execution.MaxDailyAttemptEvents-1)
+	for i := range seed {
+		seed[i] = execution.Event{ExecutionID: item.ExecutionID, TenantID: item.TenantID, Module: item.Module, TaskType: item.TaskType, Attempt: lease.Attempt, OccurredAt: now, Kind: "progress", Counters: commonModels.JSONMap{}}
+	}
+	if err := db.CreateInBatches(seed, 100).Error; err != nil {
+		t.Fatal(err)
+	}
+	counts := 0
+	if err := db.Callback().Query().After("gorm:query").Register("test:count-budget", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Model.(*execution.Event); ok {
+			counts++
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	write := func(c context.Context, tx *gorm.DB, n int64) error {
+		return execution.MergeProgressWithEvent(c, tx, *lease, execution.ProgressPatch{ID: item.ID, Module: item.Module, Metadata: commonModels.JSONMap{"checkpoint_offset": n}, Fields: map[string]any{"records_written": n}})
+	}
+	abort := errors.New("rollback outer")
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := write(ctx, tx, 1); err != nil {
+			return err
+		}
+		return abort
+	}); !errors.Is(err, abort) {
+		t.Fatal(err)
+	}
+	// A failed final update must not suppress the next truncation marker.
+	fail := true
+	if err := db.Callback().Update().Before("gorm:update").Register("test:fail-progress", func(tx *gorm.DB) {
+		if fail {
+			tx.AddError(abort)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(ctx, db, 2); !errors.Is(err, abort) {
+		t.Fatalf("rollback: %v", err)
+	}
+	fail = false
+	for n := int64(3); n <= 5; n++ {
+		if err := write(ctx, db, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if counts != 3 {
+		t.Fatalf("budget queries=%d, want two rollbacks and one committed truncation", counts)
+	}
+	if err := write(execution.WithReadScopes(ctx, nil), db, 6); !errors.Is(err, commonapi.ErrConflict) {
+		t.Fatalf("scope after cap: %v", err)
+	}
+	if err := write(execution.ContextWithLease(t.Context(), *lease), db, 7); err != nil || counts != 4 {
+		t.Fatalf("new context counts=%d err=%v", counts, err)
+	}
+	now = now.Add(15 * time.Second)
+	if err := write(ctx, db, 8); err != nil || counts != 5 {
+		t.Fatalf("new UTC day counts=%d err=%v", counts, err)
+	}
+	now = now.Add(time.Minute)
+	if err := write(ctx, db, 9); !errors.Is(err, commonapi.ErrConflict) {
+		t.Fatalf("expired: %v", err)
+	}
+	var events []execution.Event
+	if err := db.Order("id DESC").Limit(2).Find(&events).Error; err != nil || len(events) != 2 || events[0].Kind != "progress" || events[1].Kind != "truncated" {
+		t.Fatalf("last events=%v err=%v", events, err)
+	}
+	var got execution.TaskExecution
+	if err := db.First(&got, item.ID).Error; err != nil || got.RecordsWritten == nil || *got.RecordsWritten != 8 || got.Metadata["receipt"] != "keep" || fmt.Sprint(got.Metadata["checkpoint_offset"]) != "8" {
+		t.Fatalf("checkpoint mismatch: %v", err)
+	}
+}

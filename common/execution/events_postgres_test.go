@@ -166,6 +166,24 @@ func TestExecutionEventsAgainstPostgres(t *testing.T) {
 	if err := db.Where("execution_id = ?", item.ExecutionID).Order("id DESC").First(&last).Error; err != nil || last.Kind != "truncated" {
 		t.Fatalf("last=%#v err=%v", last, err)
 	}
+	// A saturated owner still persists checkpoints and must re-check its
+	// lease in the final UPDATE, even on subsequent batches.
+	progressCtx := ContextWithLease(t.Context(), *lease)
+	write := func(offset int64) error {
+		return MergeProgressWithEvent(progressCtx, db, *lease, ProgressPatch{
+			ID: item.ID, Module: item.Module,
+			Fields:   map[string]any{"records_written": offset},
+			Metadata: models.JSONMap{"checkpoint_offset": offset},
+		})
+	}
+	for _, offset := range []int64{10, 20} {
+		if err := write(offset); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Model(&Event{}).Where("execution_id = ?", item.ExecutionID).Count(&count).Error; err != nil || count != MaxDailyAttemptEvents {
+		t.Fatalf("progress cap count=%d err=%v", count, err)
+	}
 	repo := NewTaskExecutionRepository(db)
 	denied := WithReadScopes(t.Context(), []ReadScope{})
 	if _, err := repo.ListEvents(denied, item.ExecutionID, 7, 0, 100); !errors.Is(err, commonapi.ErrNotFound) {
@@ -186,6 +204,13 @@ func TestExecutionEventsAgainstPostgres(t *testing.T) {
 	// Expiry still denies a saturated writer: the cap cannot bypass fencing.
 	if err := db.Model(&TaskExecution{}).Where("id = ?", item.ID).Update("lease_expires_at", time.Now().Add(-time.Minute)).Error; err != nil {
 		t.Fatal(err)
+	}
+	if err := write(30); !errors.Is(err, commonapi.ErrConflict) {
+		t.Fatalf("expired progress=%v", err)
+	}
+	var saved TaskExecution
+	if err := db.First(&saved, item.ID).Error; err != nil || saved.RecordsWritten == nil || *saved.RecordsWritten != 20 || saved.Metadata["checkpoint_offset"] != float64(20) {
+		t.Fatalf("lost or stale progress after cap: %v", err)
 	}
 	if err := AppendBoundedEvent(t.Context(), db, *lease, EventInput{Kind: "progress"}); !errors.Is(err, commonapi.ErrConflict) {
 		t.Fatalf("expired append=%v", err)

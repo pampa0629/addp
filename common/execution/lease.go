@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	commonapi "github.com/addp/common/api"
@@ -18,16 +19,26 @@ import (
 
 type leaseContextKey struct{}
 
+// A lease context belongs to a single non-reusable attempt. Only an exhausted
+// budget is monotonic within a UTC day. Never cache a live lease or a partial count.
+type leaseContext struct {
+	lease     Lease
+	exhausted atomic.Pointer[exhaustedBudget]
+}
+
 func ContextWithLease(ctx context.Context, lease Lease) context.Context {
-	return context.WithValue(ctx, leaseContextKey{}, lease)
+	return context.WithValue(ctx, leaseContextKey{}, &leaseContext{lease: lease})
 }
 
 func LeaseFromContext(ctx context.Context) (Lease, bool) {
 	if ctx == nil {
 		return Lease{}, false
 	}
-	lease, ok := ctx.Value(leaseContextKey{}).(Lease)
-	return lease, ok
+	state, ok := ctx.Value(leaseContextKey{}).(*leaseContext)
+	if !ok {
+		return Lease{}, false
+	}
+	return state.lease, true
 }
 
 // ClaimOptions identifies one bounded execution queue. Owner repositories may
