@@ -9,6 +9,11 @@ import (
 	"github.com/addp/common/infra/database"
 )
 
+const (
+	DefaultWorkerLease = 30 * time.Second
+	DefaultWorkerPoll  = 500 * time.Millisecond
+)
+
 type Config struct {
 	commonConfig.BaseConfig
 
@@ -31,8 +36,8 @@ func LoadConfig() (*Config, error) {
 		DBSchema:          "quality",
 		CheckTimeout:      commonConfig.GetEnvDuration("QUALITY_CHECK_TIMEOUT", "30m"),
 		WorkerConcurrency: commonConfig.GetEnvInt("QUALITY_WORKER_CONCURRENCY", 4),
-		WorkerLease:       commonConfig.GetEnvDuration("QUALITY_WORKER_LEASE_DURATION", "30m"),
-		WorkerPoll:        commonConfig.GetEnvDuration("QUALITY_WORKER_POLL_INTERVAL", "500ms"),
+		WorkerLease:       commonConfig.GetEnvDuration("QUALITY_WORKER_LEASE_DURATION", DefaultWorkerLease.String()),
+		WorkerPoll:        commonConfig.GetEnvDuration("QUALITY_WORKER_POLL_INTERVAL", DefaultWorkerPoll.String()),
 
 		SystemURL:           commonConfig.GetEnv("SYSTEM_URL", "http://localhost:8180"),
 		StandardURL:         commonConfig.GetEnv("STANDARD_URL", "http://localhost:8110"),
