@@ -142,6 +142,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                 },
             )
         )
+        os.environ.pop("KNOWLEDGE_BACKEND_PORT", None)
         self.enterContext(
             patch.object(
                 httpx.AsyncHTTPTransport,

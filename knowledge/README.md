@@ -33,6 +33,14 @@
 4. 未设置 `MANAGER_URL` 时可建库、列库、管理成员及解绑。当前尚无独立受保护的原件读取通道，依赖取件的操作返回 503，已有索引也不能绕过核验。需要复验现有 PDF 通道时才设置 `MANAGER_URL`，并依[修订记录](weknora/README.md#重建与复验)重建源码，从该树编译 `./cmd/addp-reader`。将可执行文件绝对路径写入 `KNOWLEDGE_READER`。仅在受控本机回环地址运行同版本 DocReader，设置 `KNOWLEDGE_DOCREADER_PORT`，启用 gRPC 认证时配置匹配的 `GRPC_AUTH_TOKEN`。本机调用未启用 TLS。解析子进程仅通过私有 Unix socket 取得本次授权的字节与摘要。
 5. 在 backend 下为 Python 3.12 准备 venv，使用该环境从本目录安装 requirements.txt。ASGI 入口为 `main:app`，须启用 lifespan。接口只供受控内网联调。
 
+### 通过 System 注册
+
+默认不设置 `KNOWLEDGE_BACKEND_PORT`，独立 ASGI 联调不登记实例，`/health/live` 返回构建身份，`/health/ready` 返回 503。未配置模型也无需服务身份。
+
+在有明确部署授权的环境连接 Gateway 时，先完成 System 的 [Knowledge 身份迁移](../system/docs/IAM数据模型与迁移规范.md#具体迁移约束)，再由部署端使用 `addp-knowledge-publisher` 发布 [knowledge/module-declaration.json](module-declaration.json)。运行进程仅使用 `KNOWLEDGE_SERVICE_CLIENT_SECRET`，不接收发布密钥。将 `SERVICE_HOST` 设为 Gateway 可达的服务主机，`KNOWLEDGE_BACKEND_PORT` 与本进程实际监听端口一致。监听须包含本机回环。未启用混合检索时只请求平台令牌，不请求租户令牌。
+
+启动时先检查 Knowledge 私有表可读。HTTP 开始监听后才登记，运行中由公共客户端续租并在退出时注销。就绪响应中的本地状态与 `registration_state` 分开，只有注册成功且 System 存在有效租约、模块已启用时，Gateway 才能发现后端。就绪不证明来源、检索或模型可用。未接入整套启动时，不会自动开通服务或注入凭据。
+
 ### 启用混合检索
 
 System PostgreSQL 迁移 361 或 MySQL IAM 版本 50 登记默认禁用的 addp-knowledge。按既有凭据流程为 System 和 Knowledge 安全注入同一 `KNOWLEDGE_SERVICE_CLIENT_SECRET`。租户运行角色只有 system.engine_descriptor.read 和 inference.runtime.execute。后者覆盖通用推理执行，当前只调用 embeddings。确认部署允许处理样本文本，设置 `KNOWLEDGE_MODEL_PROFILE` 和正整数 `KNOWLEDGE_DIMENSIONS`。
