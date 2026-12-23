@@ -188,80 +188,6 @@ class K3sReleaseTest(unittest.TestCase):
                 self.assertEqual(pdb["spec"], {"minAvailable": 1,
                                                "selector": {"matchLabels": {"app.kubernetes.io/name": name}}})
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "probe uses Linux container tools")
-    def test_worker_probe_checks_container_local_marker_age(self):
-        with tempfile.TemporaryDirectory() as temp:
-            directory = Path(temp)
-            release = self.pair()
-            release["images"]["platform/quality-worker"] = release["images"]["platform/gateway"]
-            RELEASE.write_worker_profiles(release, directory)
-            spec = json.loads((directory / "k3s-quality-worker-deployment-patch.json").read_text())["spec"]
-            container, = spec["template"]["spec"]["containers"]
-            command = container["readinessProbe"]["exec"]["command"]
-            command[-1] = command[-1].replace("/tmp/addp-worker-claim-ready", "./ready")
-            marker = directory / "ready"
-
-            def ready():
-                return subprocess.run(command, cwd=directory, check=False).returncode == 0
-
-            self.assertFalse(ready())
-            marker.touch()
-            self.assertTrue(ready())
-            for age in (15, -60):
-                stamp = int(time.time()) - age
-                os.utime(marker, (stamp, stamp))
-                self.assertFalse(ready())
-            marker.unlink()
-            (directory / "other").touch()
-            marker.symlink_to("other")
-            self.assertFalse(ready())
-
-    def test_worker_profiles_match_only_shipped_bounded_deployments(self):
-        workers = ("meta-worker", "quality-worker", "security-worker", "transfer-bounded-worker")
-        for worker in workers:
-            with self.subTest(worker=worker), tempfile.TemporaryDirectory() as temp:
-                directory = Path(temp)
-                release = self.pair()
-                for name in (worker, "transfer-continuous-worker"):
-                    release["images"]["platform/" + name] = release["images"]["platform/gateway"]
-                RELEASE.write_worker_profiles(release, directory)
-                scaling = directory / f"k3s-{worker}-autoscaling.json"
-                rollout = directory / f"k3s-{worker}-deployment-patch.json"
-                self.assertEqual(set(directory.iterdir()), {scaling, rollout})
-                hpa, budget = json.loads(scaling.read_text())["items"]
-                spec = json.loads(rollout.read_text())["spec"]
-                self.assertEqual(spec["minReadySeconds"], 50)
-                self.assertNotIn("replicas", spec)
-                self.assertEqual(spec["strategy"]["rollingUpdate"], {"maxUnavailable": 0, "maxSurge": 1})
-                pod = spec["template"]["spec"]
-                container, = pod["containers"]
-                spread, = pod["topologySpreadConstraints"]
-                self.assertEqual(hpa["spec"]["scaleTargetRef"]["name"], worker)
-                self.assertEqual(container["name"], worker)
-                self.assertIn({"name": "ADDP_WORKER_READINESS", "value": "1"}, container["env"])
-                probe = container["readinessProbe"]
-                self.assertEqual(probe["failureThreshold"], 1)
-                self.assertNotIn("livenessProbe", container)
-                self.assertIn("/tmp/addp-worker-claim-ready", probe["exec"]["command"][-1])
-                self.assertEqual(hpa["metadata"]["name"], budget["metadata"]["name"])
-                self.assertEqual(budget["metadata"]["name"], worker)
-                self.assertEqual((hpa["spec"]["minReplicas"], hpa["spec"]["maxReplicas"]), (1, 6))
-                self.assertEqual(hpa["spec"]["behavior"]["scaleDown"]["stabilizationWindowSeconds"], 300)
-                metrics = [metric["containerResource"] for metric in hpa["spec"]["metrics"]]
-                self.assertEqual({m["name"]: m["target"]["averageUtilization"] for m in metrics},
-                                 {"cpu": 70, "memory": 80})
-                for metric in metrics:
-                    self.assertEqual(metric["container"], worker)
-                    self.assertIn(metric["name"], container["resources"]["requests"])
-                self.assertEqual(spread["topologyKey"], "kubernetes.io/hostname")
-                self.assertEqual(spread["maxSkew"], 1)
-                self.assertIsNone(spread["minDomains"])
-                self.assertEqual(spread["matchLabelKeys"], ["pod-template-hash"])
-                self.assertEqual(spread["whenUnsatisfiable"], "ScheduleAnyway")
-                self.assertEqual(spread["labelSelector"], {"matchLabels": {"app.kubernetes.io/name": worker}})
-                self.assertEqual(spread["labelSelector"], budget["spec"]["selector"])
-                self.assertEqual(budget["spec"]["minAvailable"], 1)
-
     def test_backlog_profile_preserves_resources_and_uses_per_worker_average(self):
         for worker in RELEASE.WORKER_QUEUES:
             with self.subTest(worker=worker), tempfile.TemporaryDirectory() as temp:
@@ -392,6 +318,80 @@ class K3sReleaseTest(unittest.TestCase):
             self.assertEqual(METRICS.response(match, users, routes)[0], 503)
         with self.assertRaises(ValueError):
             METRICS.validated_routes({"one": {"meta-worker": "db"}, "two": {"meta-worker": "db"}})
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "probe uses Linux container tools")
+    def test_worker_probe_checks_container_local_marker_age(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            release = self.pair()
+            release["images"]["platform/quality-worker"] = release["images"]["platform/gateway"]
+            RELEASE.write_worker_profiles(release, directory)
+            spec = json.loads((directory / "k3s-quality-worker-deployment-patch.json").read_text())["spec"]
+            container, = spec["template"]["spec"]["containers"]
+            command = container["readinessProbe"]["exec"]["command"]
+            command[-1] = command[-1].replace("/tmp/addp-worker-claim-ready", "./ready")
+            marker = directory / "ready"
+
+            def ready():
+                return subprocess.run(command, cwd=directory, check=False).returncode == 0
+
+            self.assertFalse(ready())
+            marker.touch()
+            self.assertTrue(ready())
+            for age in (15, -60):
+                stamp = int(time.time()) - age
+                os.utime(marker, (stamp, stamp))
+                self.assertFalse(ready())
+            marker.unlink()
+            (directory / "other").touch()
+            marker.symlink_to("other")
+            self.assertFalse(ready())
+
+    def test_worker_profiles_match_only_shipped_bounded_deployments(self):
+        workers = ("meta-worker", "quality-worker", "security-worker", "transfer-bounded-worker")
+        for worker in workers:
+            with self.subTest(worker=worker), tempfile.TemporaryDirectory() as temp:
+                directory = Path(temp)
+                release = self.pair()
+                for name in (worker, "transfer-continuous-worker"):
+                    release["images"]["platform/" + name] = release["images"]["platform/gateway"]
+                RELEASE.write_worker_profiles(release, directory)
+                scaling = directory / f"k3s-{worker}-autoscaling.json"
+                rollout = directory / f"k3s-{worker}-deployment-patch.json"
+                self.assertEqual(set(directory.iterdir()), {scaling, rollout})
+                hpa, budget = json.loads(scaling.read_text())["items"]
+                spec = json.loads(rollout.read_text())["spec"]
+                self.assertEqual(spec["minReadySeconds"], 50)
+                self.assertNotIn("replicas", spec)
+                self.assertEqual(spec["strategy"]["rollingUpdate"], {"maxUnavailable": 0, "maxSurge": 1})
+                pod = spec["template"]["spec"]
+                container, = pod["containers"]
+                spread, = pod["topologySpreadConstraints"]
+                self.assertEqual(hpa["spec"]["scaleTargetRef"]["name"], worker)
+                self.assertEqual(container["name"], worker)
+                self.assertIn({"name": "ADDP_WORKER_READINESS", "value": "1"}, container["env"])
+                probe = container["readinessProbe"]
+                self.assertEqual(probe["failureThreshold"], 1)
+                self.assertNotIn("livenessProbe", container)
+                self.assertIn("/tmp/addp-worker-claim-ready", probe["exec"]["command"][-1])
+                self.assertEqual(hpa["metadata"]["name"], budget["metadata"]["name"])
+                self.assertEqual(budget["metadata"]["name"], worker)
+                self.assertEqual((hpa["spec"]["minReplicas"], hpa["spec"]["maxReplicas"]), (1, 6))
+                self.assertEqual(hpa["spec"]["behavior"]["scaleDown"]["stabilizationWindowSeconds"], 300)
+                metrics = [metric["containerResource"] for metric in hpa["spec"]["metrics"]]
+                self.assertEqual({m["name"]: m["target"]["averageUtilization"] for m in metrics},
+                                 {"cpu": 70, "memory": 80})
+                for metric in metrics:
+                    self.assertEqual(metric["container"], worker)
+                    self.assertIn(metric["name"], container["resources"]["requests"])
+                self.assertEqual(spread["topologyKey"], "kubernetes.io/hostname")
+                self.assertEqual(spread["maxSkew"], 1)
+                self.assertIsNone(spread["minDomains"])
+                self.assertEqual(spread["matchLabelKeys"], ["pod-template-hash"])
+                self.assertEqual(spread["whenUnsatisfiable"], "ScheduleAnyway")
+                self.assertEqual(spread["labelSelector"], {"matchLabels": {"app.kubernetes.io/name": worker}})
+                self.assertEqual(spread["labelSelector"], budget["spec"]["selector"])
+                self.assertEqual(budget["spec"]["minAvailable"], 1)
 
     def test_render_rejects_unfrozen_image_and_scheduler_bypass(self):
         release = self.pair()

@@ -256,9 +256,9 @@ def export_bundle(release, output):
         (bundle / "release.json").write_text(json_text(release))
         (bundle / "architecture").write_text(arch + "\n")
         script = Path(__file__).resolve()
+        shutil.copy2(script.with_name("k3s-worker-metrics.py"), bundle)
         shutil.copy2(script, bundle / script.name)
         shutil.copy2(script.with_suffix(".md"), bundle / "README.md")
-        shutil.copy2(script.with_name("k3s-worker-metrics.py"), bundle)
         write_worker_profiles(release, bundle)
         write_backend_profiles(release, bundle)
         with (bundle / "SHA256SUMS").open("x") as sums:
