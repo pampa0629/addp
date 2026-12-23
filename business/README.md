@@ -117,6 +117,8 @@ bash business/scripts/restart.sh -trino
 
 `version` 为副本的连接版本。`fe` 和 `cluster_id` 取 `frontends()` 的 Name 和 ClusterId。按分区 ID 数值升序将 `SHOW PARTITIONS` 的 PartitionId 和 VisibleVersion 以冒号组合，逗号分隔，最多 8192 字符。库表名限定小写 ASCII 字母、数字及下划线，首位不能为数字。按[封存和权限条件](../docs/spec/providers/查询运行与联邦执行.md#联邦查询准备与保护读取计划)完成部署核验后才能签发 `sealed=true`。任何身份、关联或分区版本变更均须重新核验两份清单，排空旧查询后切换。先保留旧版，失败时仅允许显式回退到仍完整封存且获批的版本。
 
+Doris 目录使用驱动元数据读取 DATETIME，STRING、TEXT、LONGTEXT 和 MEDIUMTEXT 映射为无长度上限的 varchar。该设置只用于 Doris，实际批量仍需按行宽、并发和内存预算限制。
+
 Docker Desktop 可用支持 `pkcs12 -jdktrust` 的 OpenSSL 3 运行 `python3 -m scripts.test.trino-doris-five`。先核准资源并缓存相应镜像。独立网络、临时数据库和合成数据用于验证正式 Trino 镜像的五源读取，策略服务只记录隔离测试列权限，不覆盖 Console、System 实际用户或共享部署。
 
 **ClickHouse** 限满足[联邦读取条件](../docs/spec/providers/查询运行与联邦执行.md#联邦查询准备与保护读取计划)的专用实例。用登记的原生 `port` 查 `SELECT serverUUID()` 填 `server_uuid`，另设不同的 HTTP `jdbc_port`。如 8123 用 `connector.name=clickhouse` 和 `connection-url=jdbc:clickhouse://clickhouse:8123/default`。主机、库与清单一致，分别限 `[a-z0-9.-]+`、`[a-z_][a-z0-9_]*`。启动和 Worker 实读均通过 JDBC 核 UUID。

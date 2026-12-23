@@ -43,21 +43,21 @@ final class OrdinaryRelations {
         boolean postgres = product.equals("PostgreSQL");
         var remote = handle.getRequiredNamedRelation().getRemoteTableName();
         String name = remote.getTableName();
+        String pinned = product.equals("MySQL") ? StarRocksRead.pinnedPrefix(connection) : null;
         if (product.equalsIgnoreCase("ClickHouse")) {
             if (!fixedClickHouseTable(connection, remote.getCatalogName().orElseThrow(), name)) {
                 throw new SQLException("uncertified ordinary table");
             }
         }
-        else if (product.equals("MySQL") && StarRocksRead.dorisPrefix(connection) != null) {
+        else if (pinned != null) {
             try (var statement = connection.createStatement()) {
                 checking(statement);
-                DorisRead.check(statement, remote, StarRocksRead.dorisPrefix(connection));
-            }
-        }
-        else if (product.equals("MySQL") && StarRocksRead.prefix(connection) != null) {
-            try (var statement = connection.createStatement()) {
-                checking(statement);
-                StarRocksRead.check(statement, remote);
+                if (pinned.startsWith("addp.doris.")) {
+                    DorisRead.check(statement, remote, pinned);
+                }
+                else {
+                    StarRocksRead.check(statement, remote);
+                }
             }
         }
         else {

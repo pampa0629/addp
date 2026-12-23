@@ -12,10 +12,14 @@ trino = doris.trino
 
 
 def seed(sql):
-    sql("""CREATE TABLE business.customers (id BIGINT NOT NULL, rev BIGINT NOT NULL) DUPLICATE KEY(id)
+    sql("""CREATE TABLE business.customers (id BIGINT NOT NULL, rev BIGINT NOT NULL,
+           event_time DATETIME NOT NULL, body STRING NOT NULL) DUPLICATE KEY(id)
            PARTITION BY RANGE(id) (PARTITION p1 VALUES LESS THAN ("2"), PARTITION p2 VALUES LESS THAN ("100"))
            DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES("replication_num"="1","storage_medium"="HDD")""")
-    sql("INSERT INTO business.customers VALUES (1,76),(2,77)")
+    print("Doris single-byte repeat length", sql("SELECT length(repeat('x',262144))"))
+    sql("""INSERT INTO business.customers VALUES
+           (1,76,'2026-12-21 12:34:56','small'),(2,77,'2026-12-22 12:34:56',repeat(repeat('x',64),4096))""")
+    assert sql("SELECT length(body) FROM business.customers WHERE id=2") == "262144"
 
 
 def prepare(root, fixture):
@@ -90,19 +94,21 @@ def verify(probe, fixture, path):
         print(probe.compose("logs", "--tail", "10", "trino", capture_output=True).stdout)
         raise
     query_id, rows = probe.query("""
-        SELECT o.id, m.id, c.marker, s.id, d.rev FROM pg_source.public.orders o
+        SELECT o.id, m.id, c.marker, s.id, d.rev,
+               d.event_time = TIMESTAMP '2026-12-22 12:34:56', length(to_utf8(d.body))
+        FROM pg_source.public.orders o
         JOIN mysql_source.addp_test.customers m ON o.customer_id=m.id
         JOIN ch_source."default".original c ON c.id=m.id
         JOIN sr.addp_acceptance.source s ON s.id=c.id
         JOIN dor.business.customers d ON d.id=s.id
     """)
-    assert rows == [[-9007199254740993, 2, 102, 2, 77]], rows
+    assert rows == [[-9007199254740993, 2, 102, 2, 77, True, 262144]], rows
     probe.assert_reads(query_id,
         ("pg_source", "public", "orders", frozenset({"id", "customer_id"}), True),
         ("mysql_source", "addp_test", "customers", frozenset({"id"}), True),
         ("ch_source", "default", "original", frozenset({"id", "marker"}), True),
         ("sr", "addp_acceptance", "source", frozenset({"id"}), True),
-        ("dor", "business", "customers", frozenset({"id", "rev"}), True))
+        ("dor", "business", "customers", frozenset({"id", "rev", "event_time", "body"}), True))
     print("five sources", query_id, rows)
 
 

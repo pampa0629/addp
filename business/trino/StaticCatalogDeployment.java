@@ -69,6 +69,10 @@ public final class StaticCatalogDeployment {
             if (source.replica() != null) {
                 connector.setProperty("mysql.auto-reconnect", "false");
                 connector.setProperty("mysql.connection-timeout", "1s");
+                // Doris 2.1 reports no DATETIME column size via information_schema.
+                // Driver metadata reports a fixed 65535 limit for unbounded text.
+                connector.setProperty("mysql.jdbc.use-information-schema", "false");
+                connector.setProperty("jdbc-types-mapped-to-varchar", "STRING,TEXT,LONGTEXT,MEDIUMTEXT");
             }
             connector.setProperty("aggregation-pushdown.enabled", "false");
             connector.setProperty("join-pushdown.enabled", "false");
