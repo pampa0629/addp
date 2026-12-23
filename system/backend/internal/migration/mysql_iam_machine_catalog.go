@@ -4,8 +4,10 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	commonauth "github.com/addp/common/authorization"
+	"github.com/addp/common/infra/database"
 	"gorm.io/gorm"
 )
 
@@ -73,11 +75,38 @@ FROM tenants t JOIN service_principals s ON s.name='addp-knowledge' AND s.owner_
 WHERE t.initialized_at IS NOT NULL ORDER BY t.id`).Error; err != nil {
 		return err
 	}
-	return tx.Exec(`INSERT INTO role_assignments (principal_id,role_id,scope_type,tenant_id,status,valid_from,source_type,grant_reason)
-SELECT s.id,r.id,'tenant',t.id,'active',t.initialized_at,'bootstrap','built-in service runtime'
-FROM tenants t JOIN service_principals s ON s.name='addp-knowledge' AND s.owner_scope='platform'
+	const insert = `INSERT INTO role_assignments (principal_id,role_id,scope_type,tenant_id,status,valid_from,source_type,grant_reason) `
+	const source = ` FROM tenants t JOIN service_principals s ON s.name='addp-knowledge' AND s.owner_scope='platform'
 JOIN roles r ON r.role_key='tenant.knowledge_runtime' AND r.tenant_id IS NULL
-WHERE t.initialized_at IS NOT NULL ORDER BY t.id`).Error
+WHERE t.initialized_at IS NOT NULL`
+	if !database.IsOceanBase(tx) {
+		return tx.Exec(insert + `SELECT s.id,r.id,'tenant',t.id,'active',t.initialized_at,'bootstrap','built-in service runtime'` + source + " ORDER BY t.id").Error
+	}
+	// OceanBase rejects INSERT ... SELECT with 1442 when the assignment
+	// triggers lock the same table. Keep their conflict and validity checks
+	// on each VALUES insert, inside the migration completion transaction.
+	const pageSize = 256
+	var after int64
+	for {
+		var page []struct {
+			PrincipalID, RoleID, TenantID int64
+			InitializedAt                 time.Time
+		}
+		if err := tx.Raw(`SELECT s.id AS principal_id,r.id AS role_id,t.id AS tenant_id,t.initialized_at`+
+			source+" AND t.id > ? ORDER BY t.id LIMIT ?", after, pageSize).Scan(&page).Error; err != nil {
+			return err
+		}
+		for _, row := range page {
+			if err := tx.Exec(insert+`VALUES (?,?,'tenant',?,'active',?,'bootstrap','built-in service runtime')`,
+				row.PrincipalID, row.RoleID, row.TenantID, row.InitializedAt).Error; err != nil {
+				return fmt.Errorf("assign Knowledge runtime for tenant %d: %w", row.TenantID, err)
+			}
+		}
+		if len(page) < pageSize {
+			return nil
+		}
+		after = page[len(page)-1].TenantID
+	}
 }
 
 func installMySQLIAMCatalogThrough49(tx *gorm.DB, from int64) error {
