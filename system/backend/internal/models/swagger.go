@@ -34,6 +34,7 @@ type EngineConnectionTestResponse struct {
 
 // EngineResponse 引擎响应
 type EngineResponse struct {
+	DorisSourceID *uint `json:"doris_source_id,omitempty"` // 0 indicates an unbound read-only replica.
 	Engine
 	NodeGrantRoot    *plugin.EngineCatalogPath `json:"node_grant_root,omitempty"`
 	Capabilities     map[string]interface{}    `json:"capabilities,omitempty"`

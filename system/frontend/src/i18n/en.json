@@ -1191,6 +1191,18 @@
       "versionConflict": "Another administrator updated the policy; the latest version has been loaded"
     },
     "engine": {
+      "replica": {
+        "title": "Read-only replica for federated queries",
+        "none": "No new binding",
+        "new": "Register a new replica",
+        "existing": "Link an existing replica",
+        "standalone": "Register as an unbound replica",
+        "choose": "Choose an active replica for this database",
+        "empty": "No unbound replicas for this database",
+        "bound": "Read-only · source #{id}",
+        "unbound": "Read-only · unbound",
+        "notice": "Use a separate instance, the same database name and a dedicated read-only account. Registration does not copy data, grant access or publish to Trino."
+      },
       "mapServerFields": {
         "sourceEngine": "Bound ADDP PostgreSQL engine ID",
         "reader": "PostgreSQL read-only rendering account",

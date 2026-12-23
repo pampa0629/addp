@@ -3413,6 +3413,19 @@ definitions:
       service:
         type: string
     type: object
+  github_com_addp_system_internal_models.DorisReplicaRegistration:
+    properties:
+      connection_info:
+        $ref: '#/definitions/github_com_addp_system_internal_models.ConnectionInfo'
+      description:
+        type: string
+      engine_id:
+        type: integer
+      name:
+        type: string
+      version:
+        type: integer
+    type: object
   github_com_addp_system_internal_models.Engine:
     properties:
       capabilities:
@@ -3636,6 +3649,10 @@ definitions:
         $ref: '#/definitions/github_com_addp_system_internal_models.ConnectionInfo'
       description:
         type: string
+      doris_read_only:
+        type: boolean
+      doris_replica:
+        $ref: '#/definitions/github_com_addp_system_internal_models.DorisReplicaRegistration'
       engine_origin:
         description: 引擎来源：general/extension
         type: string
@@ -3938,6 +3955,9 @@ definitions:
         type: string
       description:
         type: string
+      doris_source_id:
+        description: 0 indicates an unbound read-only replica.
+        type: integer
       engine_origin:
         description: 引擎来源：general 或 extension
         type: string
@@ -4035,6 +4055,8 @@ definitions:
         $ref: '#/definitions/github_com_addp_system_internal_models.ConnectionInfo'
       description:
         type: string
+      doris_replica:
+        $ref: '#/definitions/github_com_addp_system_internal_models.DorisReplicaRegistration'
       lifecycle_state:
         type: string
       name:
@@ -10686,7 +10708,8 @@ paths:
         | Create a new engine connection; addp.workflow/v1 workflow extensions are
         probed before save
       parameters:
-      - description: 引擎信息 | Engine info
+      - description: 引擎信息，可选同时登记或关联 Doris 只读副本 | Engine with optional atomic Doris
+          replica registration or binding
         in: body
         name: request
         required: true
@@ -10709,8 +10732,8 @@ paths:
           schema:
             $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
         "403":
-          description: Iceberg 绑定需要租户数据授权管理权限 | Iceberg binding requires tenant data
-            authorization administration
+          description: Iceberg 和 Doris 绑定需要租户数据授权管理权限 | Iceberg and Doris bindings
+            require tenant data authorization administration
           schema:
             $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
         "409":
@@ -10825,7 +10848,8 @@ paths:
         name: id
         required: true
         type: integer
-      - description: 引擎更新信息 | Engine update info
+      - description: 更新引擎，可关联 Doris 只读副本 | Update engine with optional Doris replica
+          binding
         in: body
         name: request
         required: true
@@ -10843,8 +10867,8 @@ paths:
           schema:
             $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
         "403":
-          description: Iceberg 绑定需要租户数据授权管理权限 | Iceberg binding requires tenant data
-            authorization administration
+          description: Iceberg 和 Doris 绑定需要租户数据授权管理权限 | Iceberg and Doris bindings
+            require tenant data authorization administration
           schema:
             $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
         "404":
@@ -12157,8 +12181,8 @@ paths:
           schema:
             $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
         "403":
-          description: Iceberg 绑定需要租户数据授权管理权限 | Iceberg binding requires tenant data
-            authorization administration
+          description: Iceberg 和 Doris 绑定需要租户数据授权管理权限 | Iceberg and Doris bindings
+            require tenant data authorization administration
           schema:
             $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
         "404":

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/doris"
 	platformmysql "github.com/addp/common/infra/database/mysql"
 	"github.com/addp/common/logger"
 	"github.com/addp/common/middleware/requestid"
@@ -130,6 +132,10 @@ func (r *Repository) engine(ctx context.Context, tenantID, engineID int64, lock 
 	var engine models.Engine
 	if err := query.Take(&engine).Error; err != nil {
 		return nil, mapError(err)
+	}
+	// Replica access must be evaluated through the original engine.
+	if engine.EngineType == "doris" && doris.IsReplica(plugin.ConnectionInfo(engine.ConnectionInfo)) {
+		return nil, commonapi.ErrForbidden
 	}
 	return &engine, nil
 }

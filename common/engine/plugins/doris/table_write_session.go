@@ -22,6 +22,9 @@ const dorisTableWriteSessionMarkerProvider = "doris.table_write_session"
 const dorisTableWriteSessionMarkerPositionUnit = "session_commit"
 
 func (p *DorisPlugin) WriteBatch(ctx context.Context, connInfo plugin.ConnectionInfo, path plugin.EngineCatalogPath, batch *plugin.BatchData, opts plugin.BatchWriteOptions) error {
+	if IsReplica(connInfo) {
+		return ErrReadOnlyReplica
+	}
 	if batch == nil || len(batch.Rows) == 0 {
 		return nil
 	}
@@ -40,6 +43,9 @@ func (p *DorisPlugin) WriteBatch(ctx context.Context, connInfo plugin.Connection
 }
 
 func (p *DorisPlugin) OpenTableWriteSession(ctx context.Context, connInfo plugin.ConnectionInfo, path plugin.EngineCatalogPath, opts plugin.TableWriteSessionOptions) (plugin.TableWriteSession, error) {
+	if IsReplica(connInfo) {
+		return nil, ErrReadOnlyReplica
+	}
 	if err := resume.RejectUnsupported(opts.ResumeMarker, "doris.table_write_session"); err != nil {
 		return nil, err
 	}

@@ -421,3 +421,22 @@ func testReceiptVersions(set *plugin.QueryReadSet) []production.EngineVersion {
 	sort.Slice(versions, func(i, j int) bool { return versions[i].EngineID < versions[j].EngineID })
 	return versions
 }
+
+func TestDorisReplicaCannotBeIndependentGrantTarget(t *testing.T) {
+	db := productionBindingDB(t)
+	if err := db.Exec("ALTER TABLE system.engines ADD COLUMN connection_info TEXT").Error; err != nil {
+		t.Fatal(err)
+	}
+	r := &Repository{db: db}
+	for _, info := range []string{`{}`, `{"_doris_source_id":"0"}`, `{"_doris_source_id":"7"}`, `{"_doris_source_id":null}`} {
+		if err := db.Exec("UPDATE system.engines SET engine_type='doris',connection_info=? WHERE id=2", info).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, lock := range []bool{false, true} {
+			_, err := r.engine(context.Background(), 7, 2, lock)
+			if info == "{}" && err != nil || info != "{}" && !errors.Is(err, commonapi.ErrForbidden) {
+				t.Fatalf("engine %s lock=%v: %v", info, lock, err)
+			}
+		}
+	}
+}
