@@ -197,3 +197,68 @@ func TestMetadataBindingReadsEngineModelOncePerRequestWithoutCachingPermit(t *te
 		t.Fatal("a previous request's engine model or proof survived", err, reads)
 	}
 }
+
+func TestAuthorizationFactsClientValidationBoundary(t *testing.T) {
+	first := factstest.Single(plugin.TabularItemPath(2, "schema", "public", "first"))
+	second := factstest.Single(plugin.TabularItemPath(2, "schema", "public", "second"))
+	fps := []string{first.ItemFingerprint, second.ItemFingerprint}
+	for _, mode := range []string{"complete", "reordered", "missing", "mismatched", "wrapper_changed", "wrapper_nil"} {
+		t.Run(mode, func(t *testing.T) {
+			calls := 0
+			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer test-seven" {
+					t.Error("wrong owner request")
+				}
+				data := []authorizationfacts.AuthorizationFactsResult{
+					{ItemFingerprint: fps[0], Facts: &first},
+					{ItemFingerprint: fps[1]},
+				}
+				switch mode {
+				case "reordered":
+					data[0], data[1] = data[1], data[0]
+				case "missing":
+					data = data[:1]
+				case "mismatched":
+					data[0].Facts = &second
+				}
+				if err := json.NewEncoder(w).Encode(authorizationfacts.AuthorizationFactsBatch{Data: data}); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer owner.Close()
+			meta := client.NewMetaClient(owner.URL, client.ServiceTokenProviderFunc(func(_ context.Context, tenant uint) (string, error) {
+				if tenant != 7 {
+					t.Fatal("unexpected tenant")
+				}
+				return "test-seven", nil
+			}))
+			var reader AuthorizationFactsReader = meta
+			if mode == "wrapper_changed" || mode == "wrapper_nil" {
+				reader = metadataBatchReaderFunc(func(ctx context.Context, tenant uint, keys []string) (*authorizationfacts.AuthorizationFactsBatch, error) {
+					batch, err := meta.ReadAuthorizationFacts(ctx, tenant, keys)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if mode == "wrapper_nil" {
+						return nil, nil
+					}
+					batch.Data[0].Facts.BoundaryHash = nil
+					return batch, nil
+				})
+			}
+			svc := NewService(nil, nil).WithAuthorizationFactsReader(reader)
+			got, err := svc.readAuthorizationFacts(t.Context(), 7, fps)
+			if calls != 1 {
+				t.Fatalf("expected one owner query, got %d", calls)
+			}
+			if mode == "complete" {
+				if err != nil || len(got) != 2 || got[fps[0]] == nil || got[fps[1]] != nil {
+					t.Fatal("valid item or explicit absence lost", err)
+				}
+			} else if !errors.Is(err, ErrAuthorizationFactsUnavailable) || got != nil {
+				t.Fatal("invalid batch returned a partial result", err)
+			}
+		})
+	}
+}
