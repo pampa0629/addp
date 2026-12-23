@@ -1911,6 +1911,13 @@ definitions:
       type:
         type: string
     type: object
+  datatype.IcebergDecimal:
+    properties:
+      precision:
+        type: integer
+      scale:
+        type: integer
+    type: object
   datatype.IcebergFieldIdentity:
     properties:
       field_id:
@@ -1922,6 +1929,8 @@ definitions:
     properties:
       alias:
         type: string
+      decimal:
+        $ref: '#/definitions/datatype.IcebergDecimal'
       field_id:
         type: integer
       name:

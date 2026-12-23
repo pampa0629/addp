@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 
 	"github.com/addp/common/client"
 	"github.com/addp/common/dataprotection"
@@ -97,6 +98,10 @@ func (h *ExplorerHandler) icebergPreview(tenant uint, subject, credential, curso
 		}
 		if page.AppliedGroups != nil || page.TableUUID != current.TableUUID || (pinned != nil && *pinned != page.Version) {
 			return nil, preview.ErrTablePageCursor
+		}
+		returned, ok := datatype.FreezeIcebergFields(current.TableUUID, page.Query.Fields)
+		if !ok || !slices.Equal(fields, returned) {
+			return nil, icebergPreviewError(client.ErrIcebergReadChanged, proof)
 		}
 		result := &models.TablePreview{Mode: "table", Columns: page.Query.Columns, Fields: page.Query.Fields, Rows: page.Query.Rows, Sequential: true, HasMore: page.HasMore, Page: req.Page, PageSize: req.PageSize}
 		if result.HasMore {

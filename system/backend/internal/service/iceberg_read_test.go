@@ -289,6 +289,8 @@ func TestIcebergReadHandoff(t *testing.T) {
 		if file := os.Getenv("ADDP_ICEBERG_LEASE_FILE"); file != "" {
 			var empty struct{ Metadata string }
 			var first struct {
+				DecimalUUID     string                    `json:"decimal_uuid"`
+				DecimalVersion  plugin.IcebergReadVersion `json:"decimal_version"`
 				ProjectionUUID  string                    `json:"projection_uuid"`
 				StatsVersion    plugin.IcebergReadVersion `json:"stats_version"`
 				LargeVersion    plugin.IcebergReadVersion `json:"large_version"`
@@ -309,6 +311,45 @@ func TestIcebergReadHandoff(t *testing.T) {
 			leases["alias_first"] = sparkLease(&leases["first"].Version)
 			leases["alias_empty"] = sparkLease(&leases["empty"].Version)
 			leases["alias_renamed"] = sparkLease(&plugin.IcebergReadVersion{MetadataLocation: first.RenamedMetadata, SnapshotID: first.Snapshot})
+			aliasIntent := intent
+			intent.TableUUID = first.DecimalUUID
+			intent.Target.Segments = slices.Clone(intent.Target.Segments)
+			intent.Target.Segments[2].Name = "decimal_stats"
+			intent.Protection.ItemFingerprint, err = authorizationfacts.PrimaryCandidateFingerprint(intent.Target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			intent.FieldSelection = []datatype.IcebergReadField{{TableUUID: intent.TableUUID, FieldID: 1, Name: "kind", Type: datatype.FieldTypeString, Nullable: true}}
+			for i, column := range []struct {
+				name  string
+				scale int
+			}{{"amount", 2}, {"whole", 0}, {"tiny", 18}} {
+				intent.FieldSelection = append(intent.FieldSelection, datatype.IcebergReadField{
+					TableUUID: intent.TableUUID, FieldID: i + 2, Name: column.name, Type: datatype.FieldTypeDecimal, Nullable: true,
+					Decimal: datatype.IcebergDecimal{Precision: 19, Scale: column.scale},
+				})
+			}
+			intent.SourceFields = slices.Clone(intent.FieldSelection)
+			// Simulate Meta and Develop agreeing on an obsolete p or s. The live
+			// Catalog schema must independently block redemption before handoff.
+			for _, d := range []datatype.IcebergDecimal{{Precision: 18, Scale: 2}, {Precision: 19, Scale: 1}} {
+				stale := intent
+				stale.Version = &first.DecimalVersion
+				stale.SourceFields = slices.Clone(intent.SourceFields)
+				stale.SourceFields[1].Decimal = d
+				stale.FieldSelection = slices.Clone(stale.SourceFields)
+				ref, err := broker.Issue(t.Context(), tenant, "addp-develop", stale)
+				if err != nil {
+					t.Fatal(err)
+				}
+				redeem := client.IcebergReadRedemption{IcebergReadReference: *ref, OwnerClientID: "addp-develop", SupportsFieldSelection: true}
+				if read, err := broker.Redeem(t.Context(), tenant, "addp-spark", redeem); read != nil || !errors.Is(err, commonapi.ErrConflict) {
+					t.Fatalf("stale Decimal reached runtime: %v", err)
+				}
+			}
+			leases["decimal"] = sparkLease(&first.DecimalVersion)
+			writeRead(filepath.Join(filepath.Dir(file), "decimal-lease.json"), duckLease(intent, 1))
+			intent = aliasIntent
 			intent.TableUUID = first.ProjectionUUID
 			intent.Target.Segments = slices.Clone(intent.Target.Segments)
 			intent.Target.Segments[2].Name = "projections"

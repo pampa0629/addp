@@ -296,7 +296,8 @@ func (q *icebergQuery) accepts(result plugin.QueryResult) bool {
 			label = want.Alias
 		}
 		got := result.Fields[i]
-		if result.Columns[i] != label || got.Name != label || got.Iceberg == nil || got.Iceberg.TableUUID != q.table.TableUUID || got.Iceberg.FieldID != want.FieldID || got.Type != want.Type || got.Nullable != want.Nullable {
+		decimal, ok := got.IcebergDecimal()
+		if !ok || decimal != want.Decimal || result.Columns[i] != label || got.Name != label || got.Iceberg == nil || got.Iceberg.TableUUID != q.table.TableUUID || got.Iceberg.FieldID != want.FieldID || got.Type != want.Type || got.Nullable != want.Nullable {
 			return false
 		}
 	}

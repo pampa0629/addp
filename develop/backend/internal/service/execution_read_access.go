@@ -203,8 +203,12 @@ func currentIcebergSelection(ctx context.Context, tenant uint, system *client.Sy
 	}
 
 	if len(table.Fields) == 0 && !table.ExplicitProjection && table.Aggregate == nil {
+		// A historical wildcard has no binding from which to prove p and s.
+		if slices.ContainsFunc(current.IcebergFields, func(f datatype.FieldInfo) bool { return f.Type == datatype.FieldTypeDecimal }) {
+			return nil, client.ErrIcebergReadChanged
+		}
 		return nil, nil
-	} // Historical wildcard without field facts.
+	}
 	fields, ok := datatype.FreezeIcebergFields(table.TableUUID, current.IcebergFields)
 	if !ok {
 		return nil, client.ErrIcebergReadChanged
@@ -218,7 +222,8 @@ func currentIcebergSelection(ctx context.Context, tenant uint, system *client.Sy
 	}
 	intent := &client.IcebergReadIntent{Filter: filter, TableUUID: table.TableUUID, EngineVersion: table.EngineVersion, Target: table.Target}
 	if table.Aggregate != nil {
-		if table.Aggregate.Keys != nil && !slices.Equal(fields, table.SourceFields) {
+		hasDecimal := func(f datatype.IcebergReadField) bool { return f.Type == datatype.FieldTypeDecimal }
+		if (table.Aggregate.Keys != nil || slices.ContainsFunc(table.SourceFields, hasDecimal) || slices.ContainsFunc(fields, hasDecimal)) && !slices.Equal(fields, table.SourceFields) {
 			return nil, client.ErrIcebergReadChanged
 		}
 		intent.Aggregate, ok = table.Aggregate.Resolve(table.TableUUID, fields)

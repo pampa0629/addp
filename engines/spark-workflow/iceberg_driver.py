@@ -23,6 +23,16 @@ def _name(value):
     return value.lower()
 
 
+def _decimal_identity(field):
+    if field['type'] != 'decimal':
+        return 'decimal' not in field
+    pair = field.get('decimal')
+    if not isinstance(pair, dict) or set(pair) != {"precision", "scale"}:
+        return False
+    p, s = pair.get('precision'), pair.get('scale')
+    return type(p) is int and type(s) is int and 0 <= s <= p and 1 <= p <= 38
+
+
 def lease_fields(lease):
     selection = lease.get('field_selection')
     explicit = lease.get('explicit_projection', False)
@@ -37,7 +47,7 @@ def lease_fields(lease):
         if (not lease['table_uuid'] or field['table_uuid'] != lease['table_uuid']
                 or type(field_id) is not int or field_id <= 0 or field_id in ids
                 or type(field['nullable']) is not bool or field['type'] not in _FIELD_TYPES.values()
-                or name in names or output in outputs or alias and (not explicit or alias == field['name'])):
+                or not _decimal_identity(field) or name in names or output in outputs or alias and (not explicit or alias == field['name'])):
             raise ValueError('invalid Iceberg field selection')
         ids.add(field_id)
         names.add(name)
@@ -75,7 +85,9 @@ def _projection(metadata, lease):
         source = by_id.get(field_id)
         if (source is None or by_name.get(_name(field['name']), field_id) != field_id
                 or source.isOptional() != field['nullable']
-                or _FIELD_TYPES.get(source.type().typeId().name()) != field['type']):
+                or _FIELD_TYPES.get(source.type().typeId().name()) != field['type']
+                or field['type'] == 'decimal' and field['decimal'] != {
+                    'precision': source.type().precision(), 'scale': source.type().scale()}):
             raise ValueError('Iceberg field changed')
         output = (field.get('alias') or field['name']) if explicit else source.name()
         projection.append((source.name(), output, field))
@@ -262,7 +274,7 @@ def _aggregate_page(frame, metadata, lease, column, keys, bound):
     measures, args = lease_measures(lease)
     physical, native = _native_schema(metadata, lease)
     if bound is not None and any(f.type().typeId().name() == 'DECIMAL' for f in physical.values()):
-        raise ValueError('unbound decimal precision')
+        raise ValueError('integer statistics exclude Decimal schemas')
     names = {name.casefold() for name in native}
     resolved = _projection(metadata, dict(lease, explicit_projection=True, field_selection=args)) if args else []
     sources = {f['field_id']: source for source, _, f in resolved}

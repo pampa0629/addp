@@ -24427,6 +24427,17 @@ const docTemplatesystem = `{
                 }
             }
         },
+        "datatype.IcebergDecimal": {
+            "type": "object",
+            "properties": {
+                "precision": {
+                    "type": "integer"
+                },
+                "scale": {
+                    "type": "integer"
+                }
+            }
+        },
         "datatype.IcebergFieldIdentity": {
             "type": "object",
             "properties": {
@@ -24443,6 +24454,9 @@ const docTemplatesystem = `{
             "properties": {
                 "alias": {
                     "type": "string"
+                },
+                "decimal": {
+                    "$ref": "#/definitions/datatype.IcebergDecimal"
                 },
                 "field_id": {
                     "type": "integer"

@@ -25,6 +25,7 @@ type canonicalTableSchema struct {
 }
 
 type canonicalTableField struct {
+	Decimal     datatype.IcebergDecimal        `json:"decimal,omitzero"`
 	Path        []string                       `json:"path"`
 	Type        datatype.FieldType             `json:"type"`
 	ElementType datatype.FieldType             `json:"element_type,omitempty"`
@@ -187,6 +188,13 @@ func canonicalizeTableFields(fields []datatype.FieldInfo) ([]canonicalTableField
 		}
 		item := canonicalTableField{
 			Path: path, Type: field.Type, ElementType: field.ElementType, Nullable: field.Nullable, Iceberg: field.Iceberg,
+		}
+		if field.Iceberg != nil {
+			decimal, ok := field.IcebergDecimal()
+			if !ok {
+				return nil, nil, fmt.Errorf("%w: invalid Iceberg decimal", ErrSchemaMismatch)
+			}
+			item.Decimal = decimal
 		}
 		key := pathIdentity(path)
 		if _, exists := byPath[key]; exists {

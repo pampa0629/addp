@@ -15,8 +15,12 @@ func FreezeIcebergFields(tableUUID string, source []FieldInfo) ([]IcebergReadFie
 		if field.Iceberg == nil {
 			return nil, false
 		}
+		decimal, ok := field.IcebergDecimal()
+		if !ok {
+			return nil, false
+		}
 		fields = append(fields, IcebergReadField{TableUUID: field.Iceberg.TableUUID, FieldID: field.Iceberg.FieldID,
-			Name: field.Name, Type: field.Type, Nullable: field.Nullable})
+			Decimal: decimal, Name: field.Name, Type: field.Type, Nullable: field.Nullable})
 	}
 	if !ValidIcebergFields(tableUUID, fields, false) {
 		return nil, false
@@ -35,7 +39,7 @@ func ValidIcebergFields(tableUUID string, fields []IcebergReadField, explicit bo
 	outputs := make(map[string]bool, len(fields))
 	for _, field := range fields {
 		if field.TableUUID != tableUUID || field.FieldID <= 0 || ids[field.FieldID] || strings.TrimSpace(field.Name) == "" || strings.ContainsRune(field.Name, 0) || names[strings.ToLower(field.Name)] ||
-			!IsKnownFieldType(field.Type) || field.Type == FieldTypeUnknown {
+			!field.Decimal.validFor(field.Type) || !IsKnownFieldType(field.Type) || field.Type == FieldTypeUnknown {
 			return false
 		}
 		label := field.Name
@@ -83,7 +87,7 @@ func ResolveIcebergSelection(tableUUID string, source, selection []IcebergReadFi
 	resolved := make([]IcebergReadField, len(selection))
 	for i, want := range selection {
 		f, ok := byID[want.FieldID]
-		if !ok || (!explicit && source[i].FieldID != want.FieldID) || f.Type != want.Type || f.Nullable != want.Nullable {
+		if !ok || (!explicit && source[i].FieldID != want.FieldID) || f.Type != want.Type || f.Decimal != want.Decimal || f.Nullable != want.Nullable {
 			return nil, false
 		}
 		if id, exists := byName[strings.ToLower(want.Name)]; exists && id != want.FieldID {

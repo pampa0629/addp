@@ -180,8 +180,16 @@ func (t *Table) tableInfo(name string) (*datatype.TableInfo, error) {
 				}
 				typ = nested.Type
 			}
-			out.Fields = append(out.Fields, datatype.FieldInfo{Name: f.Name, NativeType: typ, Type: fieldType(typ), Nullable: !f.Required, Comment: f.Doc, OrdinalPosition: i + 1,
-				Iceberg: &datatype.IcebergFieldIdentity{TableUUID: m.UUID.String(), FieldID: f.ID}})
+			info := datatype.FieldInfo{Name: f.Name, NativeType: typ, Type: fieldType(typ), Nullable: !f.Required, Comment: f.Doc, OrdinalPosition: i + 1,
+				Iceberg: &datatype.IcebergFieldIdentity{TableUUID: m.UUID.String(), FieldID: f.ID}}
+			if info.Type == datatype.FieldTypeDecimal {
+				d, ok := datatype.ParseIcebergDecimal(typ)
+				if !ok {
+					return nil, errors.New("invalid Iceberg decimal")
+				}
+				info.Precision, info.Scale = d.Precision, d.Scale
+			}
+			out.Fields = append(out.Fields, info)
 		}
 		break
 	}

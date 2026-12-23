@@ -38,6 +38,7 @@ func TestIcebergPreviewPinsVersionAndRechecksEachPage(t *testing.T) {
 	issues, pages := 0, 0
 	denied := false
 	var applied []client.IcebergAppliedGroup
+	var drift bool
 	var port int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer manager-service" {
@@ -67,7 +68,11 @@ func TestIcebergPreviewPinsVersionAndRechecksEachPage(t *testing.T) {
 				t.Error("runtime received wrong page")
 			}
 			pages++
-			encode.Encode(client.IcebergPage{AppliedGroups: applied, TableUUID: table, Version: version, HasMore: true, Query: plugin.QueryResult{Rows: []map[string]any{{}}}})
+			field := intent.FieldSelection[0]
+			if drift {
+				field.Decimal.Precision++
+			}
+			encode.Encode(client.IcebergPage{AppliedGroups: applied, TableUUID: table, Version: version, HasMore: true, Query: plugin.QueryResult{Columns: []string{field.Name}, Fields: []datatype.FieldInfo{field.SourceInfo()}, Rows: []map[string]any{{field.Name: nil}}}})
 		default:
 			t.Error("unexpected endpoint", r.URL.Path)
 		}
@@ -121,5 +126,12 @@ func TestIcebergPreviewPinsVersionAndRechecksEachPage(t *testing.T) {
 	applied = []client.IcebergAppliedGroup{{FieldID: 9, Ops: []string{"not_null"}}}
 	if got, err := call("alice", second.NextPageCursor); got != nil || !errors.Is(err, preview.ErrTablePageCursor) || pages != 3 {
 		t.Fatal("Manager received an unrequested filter", err)
+	}
+	req.Page, pages, applied, projections = 1, 0, nil, nil
+	fields[0].Type, fields[0].Precision, fields[0].NativeType = datatype.FieldTypeDecimal, 19, "decimal(19,0)"
+	payload["fields"] = datatype.FieldInfoPayload(fields)
+	drift = true
+	if got, err := call("alice", ""); got != nil || !errors.Is(err, client.ErrIcebergReadChanged) {
+		t.Fatal("delivered changed Decimal precision", err)
 	}
 }
