@@ -117,3 +117,42 @@ def test_empty_revoke_and_rebind(tmp_path):
     path, _, summary = detect(ds, tmp_path, MODEL, 1, .25, lambda m, _: (m, []), lambda: None)
     assert summary["detection_count"] == 0
     assert json.loads(path.read_text()) == {"type": "FeatureCollection", "features": []}
+
+
+@pytest.mark.parametrize("degrees,expected", [(1.25e-6, 2), (2.55e-6, 1), (6e-7, 4)])
+def test_detection_ground_scale_geographic(tmp_path, degrees, expected):
+    from detection import ground_scale
+
+    path = tmp_path / "degrees.tif"
+    ds = gdal.GetDriverByName("GTiff").Create(str(path), 401, 387, 3)
+    crs = osr.SpatialReference()
+    crs.ImportFromEPSG(4326)
+    ds.SetSpatialRef(crs)
+    ds.SetGeoTransform((121, degrees, 0, 25, 0, -degrees))
+    ds = None
+    scale, metres = ground_scale(open_rgb(path), 224, 64)
+    assert scale == expected
+    assert metres == pytest.approx(degrees * 105750, rel=.01)
+
+
+@pytest.mark.parametrize("value", [True, None, "64", 0, .75, float("inf"), float("nan"), 64])
+def test_window_rejected_before_inference(tmp_path, value):
+    from test_pipeline import plans
+    from workflow import Pipeline, WorkflowValidationError
+
+    src, dst = tmp_path / "image.tif", tmp_path / "trees.geojson"
+    execution, body = plans(src, dst, MODEL, lambda *_: pytest.fail("unauthorized window"))
+    _, step, save = body["workflow_def"]["tasks"]
+    step["operator"], save["operator"] = "oriented_object_detect", "candidate_save"
+    step["params"]["window_m"] = value
+    save["params"]["reviewed"] = save["params"].pop("input_raster")
+    save["params"]["access_plan"]["target"]["format"] = "geojson"
+    if value != 64:
+        del step["params"]["scale"]
+    with pytest.raises(WorkflowValidationError):
+        Pipeline(execution, body["runtime"]).execute(body["workflow_def"])
+    step["params"].pop("scale", None)
+    step["params"]["window_m"] = 64
+    with pytest.raises(PermissionError):
+        Pipeline(execution, body["runtime"]).execute(body["workflow_def"])
+    assert not dst.exists()

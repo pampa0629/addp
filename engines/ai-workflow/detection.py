@@ -107,6 +107,28 @@ def _feature(box, points, transform, affine):
                 geometry=dict(type="Polygon", coordinates=[ring]))
 
 
+def ground_scale(source, window_pixels, target_m):
+    """Measure the central pixel in Earth-centred metres, including rotation and shear."""
+    centre = (source.RasterXSize / 2, source.RasterYSize / 2)
+    affine = source.GetGeoTransform()
+    earth = osr.SpatialReference()
+    earth.ImportFromEPSG(4978)
+    transform = osr.CoordinateTransformation(source.GetSpatialRef(), earth)
+
+    def point(dx, dy):
+        xy = gdal.ApplyGeoTransform(affine, centre[0] + dx, centre[1] + dy)
+        return np.asarray(transform.TransformPoint(*xy))
+
+    x = point(.5, 0) - point(-.5, 0)
+    y = point(0, .5) - point(0, -.5)
+    gsd = math.sqrt(float(np.linalg.norm(np.cross(x, y))))
+    if not math.isfinite(gsd) or gsd <= 0:
+        raise ValueError("invalid ground resolution")
+    base = window_pixels * gsd
+    scale = min((1, 2, 4), key=lambda n: abs(math.log(base * n) - math.log(target_m)))
+    return scale, gsd
+
+
 def _views(source, model, scale, multi_view, check):
     width, height = source.RasterXSize, source.RasterYSize
     for factor in ((1, .75, 1.25) if multi_view else (1,)):

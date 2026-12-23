@@ -1345,6 +1345,7 @@ async function setupSemanticDesigner(page, { permitted = true, operator = 'seman
         raster('image'), ...(id === 'building_review' ? [{ ...raster('candidates'), type: 'vector' }] : []),
         { name: 'model_profile_id', type: 'string', required: true },
         { name: 'scale', type: 'integer', default: 1 }, id === 'prompt_segment' ? { name: 'target', type: 'string', required: true, enum: ['building', 'road', 'tree', 'car'] } : { name: 'threshold', type: 'float' },
+        ...(id === 'oriented_object_detect' ? [{ name: 'window_m', type: 'float', min: 1 }] : []),
         ...(['instance_segment', 'oriented_object_detect'].includes(id) ? [{ name: 'multi_view', type: 'boolean', default: false }] : [])
       ])),
     ...(instanceAvailable ? [op('candidate_save', '新建候选面 GeoJSON', [
@@ -1403,7 +1404,11 @@ for (const operator of Object.keys(segmentationNodes)) {
   })
 }
 
-async function checkSegmentationWorkflow(page, operator) {
+test('AI Workflow saves and reopens detection with a ground window instead of fixed scale', async ({ page }) => {
+  await checkSegmentationWorkflow(page, 'oriented_object_detect', true)
+})
+
+async function checkSegmentationWorkflow(page, operator, ground = false) {
   await page.setViewportSize({ width: 1900, height: 1040 })
   const { backend, catalog, source, polygons, directory, chosen } = await setupSemanticDesigner(page, { operator })
   const review = operator === 'building_review'
@@ -1451,6 +1456,17 @@ async function checkSegmentationWorkflow(page, operator) {
   const scale = page.locator('[data-param-name="scale"]')
   await scale.locator('.el-select__wrapper').click()
   await page.getByRole('option', { name: '2×', exact: true }).click()
+  const groundField = page.locator('[data-param-name="window_m"] input')
+  if (ground) {
+    await groundField.fill('64')
+    await groundField.blur()
+    await expect(scale).toContainText('按地面范围自动选择')
+    await groundField.fill('')
+    await groundField.blur()
+    await expect(scale).toContainText('2×')
+    await groundField.fill('64')
+    await groundField.blur()
+  }
   const multiView = page.locator('[data-param-name="multi_view"]')
   if (multiple) {
     await expect(multiView).toContainText(detection ? '各推理四个方向' : '2× 和 4×')
@@ -1497,7 +1513,7 @@ async function checkSegmentationWorkflow(page, operator) {
   expect(load.params).toEqual({ locator: source.locator })
   expect(segment.operator).toBe(operator)
   expect(segment.depends_on).toEqual(review ? [load.id, tasks[1].id] : [load.id])
-  expect(segment.params).toEqual({ ...(multiple ? { multi_view: true } : {}), ...(review ? { candidates: { $ref: tasks[1].id, port: 'result' } } : {}), image: { $ref: load.id, port: 'result' }, model_profile_id: chosen.id, scale: 2, ...(prompt ? { target: 'road' } : { threshold: 0.6345 }) })
+  expect(segment.params).toEqual({ ...(multiple ? { multi_view: true } : {}), ...(review ? { candidates: { $ref: tasks[1].id, port: 'result' } } : {}), image: { $ref: load.id, port: 'result' }, model_profile_id: chosen.id, ...(ground ? { window_m: 64 } : { scale: 2 }), ...(prompt ? { target: 'road' } : { threshold: 0.6345 }) })
   expect(save.depends_on).toEqual([segment.id])
   expect(save.params).toEqual({ [vector ? 'reviewed' : 'input_raster']: { $ref: segment.id, port: 'result' }, target_parent_locator: directory, target_name: filename, write_mode: 'create' })
   await page.reload()
@@ -1506,7 +1522,10 @@ async function checkSegmentationWorkflow(page, operator) {
   if (review) await nextSemanticNode(page, '读取候选面 GeoJSON')
   await nextSemanticNode(page, segmentationNodes[operator])
   await expect(profile).toContainText(chosen.name)
-  await expect(scale).toContainText('2×')
+  if (ground) {
+    await expect(groundField).toHaveValue('64')
+    await expect(scale).toContainText('按地面范围自动选择')
+  } else await expect(scale).toContainText('2×')
   if (multiple) await expect(multiView.getByRole('switch')).toBeChecked()
   if (prompt) await expect(page.locator('[data-param-name="target"]')).toContainText('道路')
   else await expect(threshold).toHaveValue('0.6345')
