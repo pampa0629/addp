@@ -1908,6 +1908,24 @@ class ChangedGateTest(unittest.TestCase):
                     MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": event})
                     self.assertIn(f"platform_checks={scope}", output.read_text().splitlines(), (path, event))
 
+    def test_shared_frontend_unit_files_keep_common_suite_but_not_full_platform(self):
+        path = "common-frontend/basic/tests/taskOwnerUrl.test.mjs"
+        initial = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        base = self.commit_document(path, "before\n")
+        head = self.commit_document(path, "after\n")
+        output = self.repository / ".git" / "scope"
+        fixture = self.commit_document("common-frontend/basic/tests/fixtures/firstHeading.mjs", "fixture\n")
+        mixed = self.commit_document("system/backend/main.go", "package main\n")
+        for event in ("pull_request", "push"):
+            for start, end, scope in ((initial, base, "full"), (base, head, "frontend"),
+                                      (base, fixture, "full"), (head, mixed, "full")):
+                output.write_text("")
+                MODULE.select_platform_scope(self.repository, {
+                    "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": end, "ADDP_CI_PR_BASE": start,
+                    "ADDP_CI_BEFORE": start, "GITHUB_OUTPUT": str(output),
+                })
+                self.assertIn("platform_checks=" + scope, output.read_text().splitlines())
+
     def test_frontend_platform_scope_excludes_online_discovery_and_mixed_inputs(self):
         approval = ["common-frontend/basic/src/utils/engineApprovalInitialization.mjs",
                     "common-frontend/basic/tests/engineApprovalInitialization.test.mjs",

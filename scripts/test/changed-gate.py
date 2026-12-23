@@ -1572,6 +1572,14 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
                 if not selector["console_frontend_inputs"](repository, base, head, files):
                     platform_checks = "frontend"
+            elif (files and environment["ADDP_CI_EVENT"] in {"pull_request", "push"}
+                  and all(re.fullmatch(r"common-frontend/(basic|chart|map|graph)/tests/[A-Za-z0-9_-]+\.test\.mjs", path)
+                          for path in files)
+                  and all(row.startswith(":100644 100644 ") for row in git_paths(
+                      repository, ["diff", "--raw", "--no-renames", "-z", base, head, "--"])[::2])):
+                # These direct test files run in test-common-frontend. Subdirectories
+                # include cross-module browser fixtures and retain the full gate.
+                platform_checks = "frontend"
             elif frontend_platform_only(files):
                 platform_checks = "frontend"
     else:

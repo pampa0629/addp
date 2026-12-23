@@ -1328,6 +1328,20 @@ def frontend_workflow_unchanged(repository: Path, base: str, head: str, *, skip_
     before, after = workflow_snapshots(repository, base, head, PLATFORM_WORKFLOW)
     if not before or not after:
         return False
+    # Registration may read prior evidence on the first PR attempt. Compare
+    # every other input, including the command and the permissions.
+    push = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    first_pr = "github.event_name == 'pull_request' && github.run_attempt == 1"
+    for snapshot in (before, after):
+        steps = snapshot.get("jobs", {}).get("frontend-ci-registration", {}).get("steps", [])
+        for step in steps:
+            if (step.get("id") == "frontends"
+                    and step.get("run") == "python3 scripts/ci/check-frontend-ci-registration.py --select-matrix"
+                    and step.get("env", {}).get("ADDP_CI_GH_TOKEN") ==
+                    "${{ ((" + push + ") || (" + first_pr + ")) && github.token || '' }}"):
+                step["env"]["ADDP_CI_GH_TOKEN"] = "${{ " + push + " && github.token || '' }}"
+    if before == after:
+        return True
     # Compare the complete matrix after removing only the archive preparation
     # that cannot run for this module. Keep all owners and all shared changes.
     if skip_archive:
@@ -1838,6 +1852,18 @@ if selector_path in files:
         # The System-only argument is applied after selection. Registration
         # tests exercise the generated Make command, including full fallbacks.
         # Keep changes to discovery, the guard or other callers visible.
+        superseded = ast.parse("""
+if selected and (newer := selector["superseding_run"](repository, environment, "platform-ci.yml")):
+    print(f"Frontend matrix superseded before expansion by {newer}")
+    if summary := environment.get("GITHUB_STEP_SUMMARY"):
+        with Path(summary).open("a") as stream:
+            print(f"- Frontend matrix superseded before expansion by {newer}", file=stream)
+    selected = []
+""").body[0]
+        batch_label = ast.parse("""
+source_kind = {"schedule": "main push", "pull_request": "batch source PR"}.get(
+    environment.get("ADDP_CI_EVENT"), "same-tree PR")
+""").body[0]
         spec_guard = ast.parse(
             "if module == 'system' and entry.get('playwright'):\n"
             "    entry = system_browser_entry(repository, matrix_inputs, selector, entry)"
@@ -1884,10 +1910,21 @@ if selector_path in files:
                 return None
             if not isinstance(node, ast.FunctionDef):
                 continue
+            if node.name == "batch_service_source":
+                if (node.decorator_list or node.returns or ast.unparse(node.args) !=
+                        "repository: Path, environment: dict[str, str], selector: dict"):
+                    return None
+                tree.body.remove(node)
             if node.name == "reused_frontends":
                 node.body = [ast.Pass()]
             if node.name == "select_frontend_matrix":
-                node.body = [stmt for stmt in node.body if not (
+                # Only the exact stale-run guard immediately before evidence lookup.
+                for i, stmt in enumerate(node.body[:-1]):
+                    if (ast.dump(stmt) == ast.dump(superseded) and ast.unparse(node.body[i + 1]) ==
+                            "reused = reused_frontends(repository, environment, selected, selector)"):
+                        node.body.pop(i)
+                        break
+                node.body = [stmt for stmt in node.body if ast.dump(stmt) != ast.dump(batch_label) and not (
                     isinstance(stmt, ast.Assign) and ast.unparse(stmt.targets[0]) == "source_kind"
                     and isinstance(stmt.value, ast.IfExp))]
                 for loop in ast.walk(node):
@@ -1899,6 +1936,8 @@ if selector_path in files:
                             and all(isinstance(x, (ast.Constant, ast.FormattedValue, ast.Name, ast.Load, ast.JoinedStr))
                                     for x in ast.walk(call.args[0]))):
                         call.args[0] = ast.Constant("")
+        if any(isinstance(ref, ast.Name) and ref.id == "batch_service_source" for ref in ast.walk(tree)):
+            return None
         return tree
     change = path == CHANGE_SELECTOR
     target = "affected_modules" if change else "select_module"
@@ -2059,6 +2098,9 @@ if selector_path in files:
         # callers, signatures, decorators and any other references visible.
         for helper, condition in (
             ("console_frontend_inputs", "module_name == 'console'"),
+            ("registration_frontend_inputs", "not release_selection and "
+             "(environment.get('ADDP_CI_EVENT') == 'pull_request' or "
+             "environment.get('ADDP_CI_EVENT') == 'push' and environment.get('ADDP_CI_BEFORE', '').strip('0'))"),
             ("diagnostic_frontend_inputs", "SHARED_FRONTEND_CATALOGS.issubset(files) and "
              "(environment.get('ADDP_CI_EVENT') == 'pull_request' or "
              "environment.get('ADDP_CI_EVENT') == 'push' and environment.get('ADDP_CI_BEFORE', '').strip('0'))"),
@@ -2077,15 +2119,30 @@ if selector_path in files:
             if any(isinstance(ref, ast.Name) and ref.id == helper for ref in ast.walk(tree)):
                 return None
 
-        for node in list(tree.body):
-            if isinstance(node, ast.FunctionDef) and node.name == "diagnostic_consumers":
-                if ([ast.unparse(d) for d in node.decorator_list] != ["lru_cache(maxsize=32)"]
-                        or ast.unparse(node.args) != "repository: Path, base: str, head: str, includes_test: bool"
-                        or not node.returns or ast.unparse(node.returns) != "frozenset[str]"):
+        for helper, last in (("diagnostic_consumers", "includes_test: bool"),
+                             ("registration_consumers", "shared: tuple[str, ...]")):
+            result = "frozenset[str]" if helper == "diagnostic_consumers" else "frozenset[str] | None"
+            for node in list(tree.body):
+                if isinstance(node, ast.FunctionDef) and node.name == helper:
+                    if ([ast.unparse(d) for d in node.decorator_list] != ["lru_cache(maxsize=32)"]
+                            or ast.unparse(node.args) != f"repository: Path, base: str, head: str, {last}"
+                            or not node.returns or ast.unparse(node.returns) != result):
+                        return None
+                    tree.body.remove(node)
+            if any(isinstance(ref, ast.Name) and ref.id == helper for ref in ast.walk(tree)):
+                return None
+
+        # The route classifier is private to this exact frontend assignment.
+        route_reader = "added_authorization_route_consumers"
+        readers = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == route_reader]
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name == route_reader:
+                calls = [n for n in function.body if isinstance(n, ast.If)
+                         and ast.unparse(n.test) == "has_shared_route" and n.body and ast.unparse(n.body[0]) ==
+                         "route_owners = added_authorization_route_consumers(repository, diff_base, head)"]
+                if len(calls) != 1 or len(readers) != 1 or readers[0] not in ast.walk(calls[0].body[0]):
                     return None
-                tree.body.remove(node)
-        if any(isinstance(ref, ast.Name) and ref.id == "diagnostic_consumers" for ref in ast.walk(tree)):
-            return None
+                node.body = [ast.Pass()]
 
         def self_filter(statement: ast.stmt) -> bool:
             if not isinstance(statement, ast.If) or statement.orelse:
@@ -3093,6 +3150,123 @@ def frontend_literal_consumers(
     return consumers
 
 
+def registration_frontend_inputs(repository: Path, base: str, head: str, files: list[str]) -> list[str]:
+    shared = tuple(sorted(path for path in files if path.startswith("common-frontend/")))
+    if not shared:
+        return files
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        head = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options", f"{head}^{{commit}}"],
+                                       cwd=repository, text=True).strip()
+    owners = registration_consumers(repository, merge_base(repository, base, head), head, shared)
+    if owners is None:
+        return files
+    return [path for path in files if path not in shared] + [f"{owner}/frontend/" for owner in sorted(owners)]
+
+
+@lru_cache(maxsize=32)
+def registration_consumers(
+    repository: Path, base: str, head: str, shared: tuple[str, ...],
+) -> frozenset[str] | None:
+    """Recognize additive registrations only. Unknown shared readers retain the full matrix."""
+    root = "common-frontend/basic/"
+    ports = root + "src/utils/moduleFrontend.mjs"
+    origin = root + "src/utils/consoleOrigin.js"
+    changes = set(shared)
+    tests = {path for path in changes if re.fullmatch(
+        r"common-frontend/(basic|chart|map|graph)/tests/[A-Za-z0-9_-]+\.test\.mjs", path)}
+    if tests and changes != tests and not tests <= {
+        root + "tests/moduleFrontend.test.mjs", root + "tests/taskOwnerUrl.test.mjs", root + "tests/rolePresentation.test.mjs",
+    }:
+        return None
+    if changes - tests - {ports, origin, SHARED_ROUTE_ACCESS} - SHARED_FRONTEND_CATALOGS:
+        return None
+    raw = subprocess.check_output(
+        ["git", "diff", "--raw", "-z", "--no-renames", base, head, "--", *shared], cwd=repository, text=True,
+    ).split("\0")[:-1]
+    if set(raw[1::2]) != changes or not all(row.startswith(":100644 100644 ") for row in raw[::2]):
+        return None
+
+    def source(rev: str, path: str) -> str:
+        return subprocess.check_output(["git", "show", f"{rev}:{path}"], cwd=repository,
+                                       stderr=subprocess.PIPE, text=True)
+
+    owners = set()
+    markers = [Path(path).stem for path in tests]
+    known = ["common-frontend/docs/", "common-frontend/README.md", "common-frontend/CLAUDE.md",
+             root + "composables/AUTH_USAGE_GUIDE.md", root + "tests/moduleFrontend.test.mjs",
+             root + "tests/taskOwnerUrl.test.mjs", root + "tests/rolePresentation.test.mjs", *tests]
+    if SHARED_ROUTE_ACCESS in changes:
+        route = added_authorization_route_consumers(repository, base, head)
+        if not route:
+            return None
+        owners.update(route)
+    if changes & {ports, origin}:
+        if not {ports, origin} <= changes:
+            return None
+        old, new = (source(rev, ports) for rev in (base, head))
+        table = re.search(r"(?m)^const frontendPorts = \{\n((?:  [a-z0-9_:, ]+\n)+)\}$", old)
+        if not table or not re.fullmatch(r"\s*[a-z][a-z0-9_]*: \d+(?:,\s+[a-z][a-z0-9_]*: \d+)*\n", table[1]):
+            return None
+        pairs = re.findall(r"([a-z][a-z0-9_]*): (\d+)", table[1])
+        port = 5173 + len(pairs)
+        if [int(n) for _, n in pairs] != list(range(5173, port)) or len(dict(pairs)) != len(pairs):
+            return None
+        end = table.end(1) - 1
+        addition = re.fullmatch(re.escape(old[:end]) + rf", ([a-z][a-z0-9_]*): {port}" + re.escape(old[end:]), new)
+        if not addition or addition[1] in dict(pairs):
+            return None
+        owner = addition[1]
+        before, after = (source(rev, origin) for rev in (base, head))
+        bound = f"numericPort <= {port - 1}"
+        if before.count(bound) != 1 or after != before.replace(bound, f"numericPort <= {port}"):
+            return None
+        try:
+            vite = source(head, f"{owner}/frontend/vite.config.js")
+        except subprocess.CalledProcessError:
+            return None
+        if f"withModuleFrontend('{owner}'," not in vite or f"process.env.{owner.upper()}_FE_PORT || {port})" not in vite:
+            return None
+        owners.update({"console", owner})
+        markers.extend([str(port), "createModuleFrontendProxies", "resolveConsoleOrigin"])
+        known.extend([ports, origin, root + "src/utils/taskOwnerUrl.js", root + "src/composables/useUnsavedChangesGuard.js"])
+    if changes & SHARED_FRONTEND_CATALOGS:
+        if not SHARED_FRONTEND_CATALOGS <= changes:
+            return None
+        roles = set()
+        try:
+            for path in SHARED_FRONTEND_CATALOGS:
+                old, new = (json.loads(source(rev, path), object_pairs_hook=unique_json_object)
+                            for rev in (base, head))
+                platform = new["roles"]["platform"]
+                key, = platform.keys() - old["roles"]["platform"].keys()
+                text = platform.pop(key)
+                if (not re.fullmatch(r"[a-z][a-z0-9_]*_runtime", key) or not isinstance(text, dict)
+                        or text.keys() != {"name", "description"}
+                        or not all(isinstance(v, str) and v.strip() and not re.search(r"[{}@|]", v) for v in text.values())
+                        or json.dumps(old, sort_keys=True) != json.dumps(new, sort_keys=True)):
+                    return None
+                roles.add(key)
+            key, = roles
+            manifest = source(head, "system/authorization/builtin_roles.yaml")
+        except (ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError):
+            return None
+        if (f"  - key: platform.{key}\n    role_type: platform_builtin\n"
+                f"    name_i18n_key: roles.platform.{key}.name\n"
+                f"    description_i18n_key: roles.platform.{key}.description\n") not in manifest:
+            return None
+        owners.update({"console", "system"})
+        markers.extend([key, "rolePresentation", "resolveRoleName", "resolveRoleDescription", "role_key",
+                        "name_i18n_key", "description_i18n_key", "roles.${", "roles.platform"])
+        known.extend([*SHARED_FRONTEND_CATALOGS, root + "src/index.js", root + "src/utils/rolePresentation.mjs"])
+    if markers:
+        for rev in (base, head):
+            readers = frontend_literal_consumers(repository, rev, markers, exclude=tuple(known))
+            if readers is None:
+                return None
+            owners.update(readers)
+    return frozenset(owners)
+
+
 def diagnostic_frontend_inputs(repository: Path, base: str, head: str, files: list[str]) -> list[str]:
     """Narrow only paired plain-text changes to existing execution diagnostics."""
     shared = {path for path in files if path.startswith("common-frontend/")}
@@ -3262,6 +3436,11 @@ def added_authorization_route_consumers(repository: Path, base: str, head: str) 
     table = re.search(r"(?ms)^export const CONSOLE_ROUTE_ACCESS = \{\n.*?^\}", after)
     offset = sum(map(len, new[:index]))
     rule = re.fullmatch(rf"  '(/([a-z0-9-]+)/([a-z0-9-]+))': \[{ROUTE_RULE}(?:, {ROUTE_RULE})*\],\n", new[index])
+    if not rule and "const anyOf = (context, ...permissions) => ({ context, permissions })" in before.splitlines():
+        rule = re.fullmatch(
+            r"  '(/([a-z0-9-]+)/([a-z0-9-]+))': \[anyOf\('(?:tenant|platform)'(?:, '\2\.[a-z0-9_.-]+'){2,}\)\],\n",
+            new[index],
+        )
     if not table or not table.start() < offset < table.end() or not rule:
         return frozenset()
     route, owner, leaf = rule.groups()
@@ -3641,6 +3820,11 @@ def select_module(
                 and (environment["ADDP_CI_EVENT"] != "push" or environment.get("ADDP_CI_BEFORE", "").strip("0"))
                 and changed_gate.redis_browser_only(repository, base, head, original)):
             return False, "Redis browser spec runs only in Online"
+        if not release_selection and (
+            environment.get("ADDP_CI_EVENT") == "pull_request"
+            or environment.get("ADDP_CI_EVENT") == "push" and environment.get("ADDP_CI_BEFORE", "").strip("0")
+        ):
+            files = registration_frontend_inputs(repository, base, head, files)
         if SHARED_FRONTEND_CATALOGS.issubset(files) and (
             environment.get("ADDP_CI_EVENT") == "pull_request"
             or environment.get("ADDP_CI_EVENT") == "push" and environment.get("ADDP_CI_BEFORE", "").strip("0")
