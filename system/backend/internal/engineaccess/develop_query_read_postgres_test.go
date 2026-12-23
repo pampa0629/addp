@@ -338,7 +338,6 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 						}
 					}
 					verifyReplica(false)
-
 				}
 				check(true) // A proven empty source still needs the actual engine and EA.
 				check(false, first)
@@ -422,6 +421,10 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 		})
 		for _, target := range []string{"spark", "trino"} {
 			t.Run(target+" authorizes all actual sources and observes revocation", func(t *testing.T) {
+				// These scenarios do not share the native readers' ten sequential
+				// real-clock expiry waits. Keep the same deadline per federation.
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				defer cancel()
 				tenantID := uint(tenant)
 				cluster := models.Engine{Name: target + " query source fixture", EngineType: target, TenantID: &tenantID, Version: 2, LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{}, IdentityKey: models.JSONString(`{"host":"` + target + `-query-grant.invalid","port":7077}`)}
 				mysql := models.Engine{Name: target + " MySQL source fixture", EngineType: "mysql", TenantID: &tenantID, Version: 3, LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{"host": target + "-mysql-grant.invalid", "port": 3306, "database": "fixture", "user": "reader"}, IdentityKey: models.JSONString(`{"host":"` + target + `-mysql-grant.invalid","port":"3306","database":"fixture"}`)}
