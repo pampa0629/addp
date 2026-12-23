@@ -1,4 +1,5 @@
 """Verify target selection and converter smoke checks without changing Docker state."""
+import bz2
 import os
 import hashlib
 import importlib.util
@@ -70,6 +71,58 @@ class Model3DAssetDownloadTests(unittest.TestCase):
 
 
 class Model3DLinuxImagesTest(unittest.TestCase):
+    def test_fontconfig_only_publishes_original_vcpkg_bytes_before_cargo(self):
+        converter = ROOT / 'engines/model3d-workflow/docker/converter'
+        self.assertIn('python3 /tmp/prepare-fontconfig.py && sh /tmp/prepare-freetype.sh && cargo build --locked',
+                      (converter / 'Dockerfile').read_text())
+        spec = importlib.util.spec_from_file_location('fontconfig', converter / 'prepare-fontconfig.py')
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        self.assertEqual(helper.SHA512, '8e05cad63cd0c5ca15d1359e19a605912198fcc0ec6ecc11d5a0ef596d72e795cd8128e4d350716e63cbc01612c3807b1455b8153901333790316170c9ef8e75')
+        tar = b'original tar bytes'
+        packed = subprocess.check_output(['gzip', '-n', '-6', '-c'], input=tar)
+        wrapped = bz2.compress(tar)
+        helper.TAR_SHA512 = hashlib.sha512(tar).hexdigest()
+        helper.TAR_SIZE = len(tar)
+        helper.SHA512 = hashlib.sha512(packed).hexdigest()
+        run = subprocess.run
+
+        def simulate(cmd, **kwargs):
+            if cmd[0] == 'gzip':
+                return run(cmd, **kwargs)
+            self.assertEqual(cmd[:6], ['curl', '-fsSL', '--proto', '=https', '--proto-redir', '=https'])
+            self.assertEqual(cmd[-1], 'https://gitlab.freedesktop.org/fontconfig/fontconfig/-/archive/2.17.1/fontconfig-2.17.1.tar.gz')
+            Path(cmd[cmd.index('-o') + 1]).write_bytes(payload)
+
+        for payload in (packed, wrapped):
+            with tempfile.TemporaryDirectory() as directory, patch('subprocess.run', side_effect=simulate) as calls:
+                cache = Path(directory)
+                archive = cache / 'fontconfig-fontconfig-2.17.1.tar.gz'
+                helper.prepare(cache)
+                self.assertEqual(archive.read_bytes(), packed)
+                calls.reset_mock()
+                helper.prepare(cache)
+                archive.write_bytes(b'corrupt')
+                with self.assertRaises(ValueError):
+                    helper.prepare(cache)
+                calls.assert_not_called()
+
+        for payload in (b'wrong', b'x' * (helper.MAX_BYTES + 1), wrapped[:-1], wrapped + wrapped,
+                        wrapped + b'trailing', bz2.compress(tar + b'x'), bz2.compress(tar[:-1] + b'x')):
+            with self.subTest(size=len(payload)), tempfile.TemporaryDirectory() as directory, \
+                 patch('subprocess.run', side_effect=simulate) as calls:
+                with self.assertRaises((ValueError, OSError)):
+                    helper.prepare(Path(directory))
+                self.assertEqual(calls.call_count, 1)
+                self.assertEqual(list(Path(directory).iterdir()), [])
+
+        payload = wrapped
+        helper.SHA512 = '0' * 128
+        with tempfile.TemporaryDirectory() as directory, patch('subprocess.run', side_effect=simulate):
+            with self.assertRaisesRegex(ValueError, 'vcpkg SHA-512'):
+                helper.prepare(Path(directory))
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
     def test_freetype_cache_and_official_archive_fallback(self):
         converter = ROOT / 'engines/model3d-workflow/docker/converter'
         docker = (converter / 'Dockerfile').read_text()

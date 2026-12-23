@@ -219,6 +219,8 @@ Linux mesh 转换器固定使用 Assimp 5.4.3 源码归档（SHA-256 `66dfbaee28
 
 vcpkg baseline 保持上游固定版本。tinygltf `2.9.7` 通过其 overlay port 固定到发布提交 `488a70a3df62a4df1a736e9e56fb8836580c4888`，下载提交归档并执行 SHA-512 校验，替换 baseline 中已无法通过校验的 tag 归档；不关闭完整性检查，也不升级其他原生依赖。构建入口与 overlay 安装契约由 `make test-dev-lifecycle` 验证，完整 Linux amd64 编译及实际转换由 Hosted Manager T4 验收。
 
+Linux Converter 在 Cargo 编译前校验 Fontconfig 2.17.1 的 vcpkg 缓存。官方 GitLab 有时在 `.tar.gz` 地址返回 bzip2。仅在单个压缩流完整、无尾随内容，且未解包的 tar 长度和 SHA-512 与原锁定包内的 tar 完全相同时，才用 GNU `gzip -n -6` 恢复原封装。最终文件仍须通过固定 port 的 SHA-512 校验才能写入缓存。已有缓存校验失败直接停止，禁止把意外摘要加入允许列表。
+
 Linux Converter 在 Cargo 编译前校验 FreeType 2.13.3 的 vcpkg 下载缓存。空缓存从 FreeType 官方 GitLab 下载，归档入口返回 403、404 或 429 时只尝试一次同项目同标签的归档 API。遇 429 时，按 Retry-After 指定的秒数等待并从第二次请求的 90 秒预算扣除。未给出等待时间时直接转 API，格式无法识别或等待达到 90 秒则停止。两条路径均须匹配固定 port 的 SHA-512，校验失败直接终止。
 
 Linux 产品只链接和打包 Release 库。Converter 在固定 vcpkg 的 `x64-linux` 与 `arm64-linux` triplet 中显式设置 `VCPKG_BUILD_TYPE=release`，避免默认额外编译未使用的 Debug ports；保留原架构、静态链接、全部依赖版本和转换 smoke。此设置采用 [vcpkg 官方 triplet 契约](https://learn.microsoft.com/en-us/vcpkg/users/triplets#vcpkg_build_type)，不改变 macOS 原生工具包准备方式。`make test-dev-lifecycle` 执行实际 Dockerfile 配置片段并用 CMake 核对两种架构、链接策略和缺失 triplet 拒绝；完整新 Linux 镜像及 smoke 仍由已有 Product binary build 验证，不能以确定性测试代替，也不保证一次冷构建必然落在 Hosted 预算内。
