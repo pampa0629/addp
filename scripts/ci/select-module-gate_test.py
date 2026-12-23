@@ -4730,6 +4730,102 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertTrue(selected(mixed, runtime_engine_messages=("doris",)))
         self.assertTrue(selected({"ADDP_CI_EVENT": "schedule"}, runtime_engine_messages=("doris",)))
 
+    def test_additive_module_registration_selects_console_owner_and_readers(self):
+        root = "common-frontend/basic/"
+        ports, origin = (root + "src/utils/" + name for name in ("moduleFrontend.mjs", "consoleOrigin.js"))
+        test = root + "tests/moduleFrontend.test.mjs"
+        route = MODULE.SHARED_ROUTE_ACCESS
+        rules = ("const anyOf = (context, ...permissions) => ({ context, permissions })\n"
+                 "export const CONSOLE_ROUTE_ACCESS = {\n}\n")
+        self.write(route, rules)
+        self.write(test)
+        self.write(ports, "const frontendPorts = {\n  system: 5173\n}\n")
+        self.write("sample/frontend/package.json", '{"dependencies":{"@addp/common-frontend":"file:../../common-frontend"}}')
+        self.write("other/frontend/src/link.js", "resolveConsoleOrigin(location)")
+        self.base = self.commit(origin, "numericPort <= 5173")["ADDP_CI_HEAD"]
+        self.write("catalog/frontend/vite.config.js", "withModuleFrontend('catalog', process.env.CATALOG_FE_PORT || 5174)")
+        self.write("catalog/frontend/src/router/index.js", "{ path: '/items' },\n")
+        self.write(route, rules.replace("\n}\n", "\n  '/catalog/items': [anyOf('tenant', 'catalog.read', 'catalog.create')],\n}\n"))
+        self.write(test, "assert(5174)")
+        table = "const frontendPorts = {\n  system: 5173, catalog: 5174\n}\n"
+        self.write(ports, table)
+        env = self.commit(origin, "numericPort <= 5174")
+        for event in (env, env | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}):
+            for name in ("other", "sample"):
+                self.assertEqual(name == "other", MODULE.select_module(self.repository, name, event, frontend=True)[0])
+        paths = [origin, ports, route, test, "agent/frontend/src/App.vue"]
+        self.assertEqual(set(MODULE.registration_frontend_inputs(self.repository, self.base, self.head, paths)),
+                         {"console/frontend/", "catalog/frontend/", "other/frontend/", paths[-1]})
+        for extra in ({"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": "0" * 40},
+                      {"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base}):
+            self.assertTrue(MODULE.select_module(self.repository, "sample", env | extra, frontend=True)[0])
+        for path, value in ((ports, table.replace("5173", "5190")), (ports, table + "sideEffect()\n"),
+                            (origin, "numericPort <= 5175"), (root + "src/unexpected.js", "resolveConsoleOrigin()")):
+            self.write(ports, table)
+            self.write(origin, "numericPort <= 5174")
+            event = self.commit(path, value)
+            self.assertTrue(MODULE.select_module(self.repository, "sample", event, frontend=True)[0], path)
+
+    def test_shared_node_tests_preserve_references_and_shared_fixtures(self):
+        path = "common-frontend/basic/tests/sample.test.mjs"
+        self.write("sample/frontend/package.json", '{"dependencies":{"@addp/common-frontend":"file:../../common-frontend"}}')
+        self.write("other/frontend/src/fixture.js", "import 'sample.test.mjs'")
+        self.base = self.commit(path, "before")["ADDP_CI_HEAD"]
+        event = self.commit(path, "after")
+        self.assertFalse(MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+        mixed = self.commit("common-frontend/basic/tests/fixtures/helper.mjs")
+        self.assertTrue(MODULE.select_module(self.repository, "sample", mixed, frontend=True)[0])
+        source = SCRIPT.read_text()
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
+        for helper in ("registration_consumers", "registration_frontend_inputs", "added_authorization_route_consumers"):
+            env = self.commit(MODULE.MODULE_SELECTOR, source + f"\nextra = {helper}\n")
+            self.assertTrue(MODULE.select_module(self.repository, "sample", env, frontend=True)[0])
+
+    def test_runtime_role_translations_require_paired_plain_registered_addition(self):
+        en, zh = sorted(MODULE.SHARED_FRONTEND_CATALOGS)
+        self.write("sample/frontend/package.json", '{"dependencies":{"@addp/common-frontend":"file:../../common-frontend"}}')
+        self.write("other/frontend/src/login.js", "resolveRoleDescription()")
+        old = '{"roles":{"platform":{}}}'
+        new = '{"roles":{"platform":{"demo_runtime":{"name":"Demo","description":"Register"}}}}'
+        self.write(en, old)
+        self.base = self.commit(zh, old)["ADDP_CI_HEAD"]
+        def selected(event):
+            return MODULE.select_module(self.repository, "sample", event, frontend=True)[0]
+        self.assertTrue(selected(self.commit(en, new)))
+        self.assertTrue(selected(self.commit(zh, new)))
+        event = self.commit("system/authorization/builtin_roles.yaml",
+                            "  - key: platform.demo_runtime\n    role_type: platform_builtin\n"
+                            "    name_i18n_key: roles.platform.demo_runtime.name\n"
+                            "    description_i18n_key: roles.platform.demo_runtime.description\n")
+        self.assertFalse(selected(event))
+        self.assertTrue(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+        for bad in (new.replace("Demo", "{user}"), new.replace("demo_runtime", "other_runtime"),
+                    new.replace('"Demo"', '"Demo","name":"Duplicate"'), new.replace('"platform"', '"extra":1,"platform"')):
+            self.assertTrue(selected(self.commit(en, bad)))
+        self.write(en, new)
+        self.assertTrue(selected(self.commit("common-frontend/basic/src/roles.js", "resolveRoleName()")))
+
+    def test_frontend_batch_evidence_keeps_actual_matrix_changes(self):
+        source = (SCRIPT.parents[2] / MODULE.FRONTEND_REGISTRATION).read_text()
+        legacy = source[:source.index("def batch_service_source")] + source[source.index("def reused_frontends"):]
+        legacy = legacy[:legacy.index("    if selected and (newer :=")] + legacy[legacy.index("    reused = reused_frontends"):]
+        legacy = legacy[:legacy.index("    source_kind =")] + legacy[legacy.index("    for module, url in reused.items()"):]
+        self.base = self.commit(MODULE.FRONTEND_REGISTRATION, legacy)["ADDP_CI_HEAD"]
+        for version, expected in ((source, False), (source.replace("selected.append(entry)", "selected.clear()"), True),
+                                  (source.replace("if selected and (newer", "if True and (newer"), True),
+                                  (source + "\nextra = batch_service_source\n", True)):
+            env = self.commit(MODULE.FRONTEND_REGISTRATION, version)
+            self.assertEqual(expected, MODULE.select_module(self.repository, "sample", env, frontend=True)[0])
+        workflow = (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
+        push = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+        token = f"(({push}) || (github.event_name == 'pull_request' && github.run_attempt == 1))"
+        self.base = self.commit(MODULE.PLATFORM_WORKFLOW, workflow.replace(token, push))["ADDP_CI_HEAD"]
+        for version, expected in ((workflow, True), (workflow.replace(token, "true"), False),
+                                  (workflow.replace("--select-matrix", "--other"), False)):
+            self.commit(MODULE.PLATFORM_WORKFLOW, version)
+            self.assertEqual(expected, MODULE.frontend_workflow_unchanged(self.repository, self.base, self.head))
+
     def test_additive_authorization_route_only_selects_its_frontend_consumers(self) -> None:
         path = MODULE.SHARED_ROUTE_ACCESS
         before = (
