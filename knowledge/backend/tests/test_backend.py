@@ -1,0 +1,376 @@
+"""Exercise real HTTP handlers and owner tables against disposable PostgreSQL."""
+
+import json
+import os
+import secrets
+import unittest
+from hashlib import sha256
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+import httpx
+import psycopg
+from access import pdf_target
+from authorization_permissions_generated import PERMISSION_KEYS
+from flow import Document
+from main import app
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+
+BASE = "/api/v1/knowledge/libraries"
+PATH = "水利/库区 #1.pdf"
+
+
+def context(member, tenant, permissions):
+    start = "2026-01-01T00:00:00Z"
+    return {
+        "schema_version": "addp.auth_context/v1",
+        "principal": {"type": "user", "id": str(member + 10)},
+        "context": {"type": "tenant", "tenant_id": str(tenant), "tenant_membership_id": str(member)},
+        "authentication": {
+            "methods": ["password"],
+            "assurance_level": "aal1",
+            "authenticated_at": start,
+            "step_up_expires_at": None,
+        },
+        "client": {"client_id": None, "audiences": ["addp.api"], "scope_mode": "unrestricted", "scopes": []},
+        "organization": {"departments": [], "project_groups": []},
+        "authorization": {
+            "authorization_version": "3",
+            "role_assignments": [
+                {
+                    "assignment_id": "9",
+                    "role_key": "tenant.test",
+                    "scope": {"type": "tenant", "tenant_id": str(tenant)},
+                    "permissions": list(permissions),
+                    "source_type": "manual",
+                    "valid_from": start,
+                    "valid_until": None,
+                }
+            ],
+        },
+        "token": {
+            "type": "first_party_access_token",
+            "issued_at": start,
+            "expires_at": "2099-01-01T00:00:00Z",
+        },
+        "delegation": None,
+    }
+
+
+def item():
+    return {
+        "id": 7,
+        "tenant_id": 1,
+        "engine_id": 4,
+        "item_type": "object",
+        "full_name": PATH,
+        "attributes": {
+            "schema_version": 1,
+            "item": {"format": "pdf", "layout": "single", "data_type": "media"},
+        },
+    }
+
+
+class TestSource(unittest.TestCase):
+    def test_metadata_binds_exact_item_and_escapes_path(self):
+        doc = Document(1, 5, 4, 7)
+        target = pdf_target(doc, item())
+        self.assertEqual(target["storage_ref"], PATH)
+        self.assertEqual(
+            target["locator"],
+            "addp://engine/4/path/%E6%B0%B4%E5%88%A9/%E5%BA%93%E5%8C%BA%20%231.pdf?type=object&item_id=7",
+        )
+        for change in [
+            {"id": 8},
+            {"engine_id": 9},
+            {"tenant_id": 2},
+            {"tenant_id": True},
+            {"item_type": "file"},
+            {"full_name": "bucket/../sibling"},
+            {"attributes": {"item": {"layout": "multi", "format": "pdf"}}},
+        ]:
+            with self.subTest(change=change), self.assertRaises(PermissionError):
+                pdf_target(doc, item() | change)
+
+
+@unittest.skipUnless(os.getenv("KNOWLEDGE_POSTGRES_TEST_DSN"), "requires isolated Knowledge test database")
+class TestBackend(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.db = await psycopg.AsyncConnection.connect(
+            os.environ["KNOWLEDGE_POSTGRES_TEST_DSN"], autocommit=True
+        )
+        self.addAsyncCleanup(self.db.close)
+        schema = "kb_test_" + uuid4().hex
+        ident = sql.Identifier(schema)
+        await self.db.execute(sql.SQL("CREATE SCHEMA {}").format(ident))
+        self.addAsyncCleanup(self.db.execute, sql.SQL("DROP SCHEMA {} CASCADE").format(ident))
+        await self.db.execute(sql.SQL("SET search_path TO {}").format(ident))
+        await self.db.execute(Path("schema.sql").read_text())
+        self.permissions = {1: set(PERMISSION_KEYS) | {"iam.tenant_membership.read"}, 2: set(PERMISSION_KEYS)}
+        self.tenant = 1
+        self.allowed = {1}
+        self.data = b"%PDF-1.4\nFriday"
+        self.sent = []
+        self.index = {}
+        self.reads = 0
+        self.unavailable = False
+        self.revoke_on_retry = False
+        self.lose_maintenance = False
+        self.revoke_on_search = False
+        self.tokens = {f"Bearer addp_at_{secrets.token_hex(16)}": i for i in (1, 2)}
+        self.service_token = "addp_at_" + secrets.token_hex(16)
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                {
+                    "SYSTEM_URL": "https://system.invalid",
+                    "MANAGER_URL": "https://manager.invalid",
+                    "META_URL": "https://meta.invalid",
+                    "KNOWLEDGE_DSN": make_conninfo(
+                        os.environ["KNOWLEDGE_POSTGRES_TEST_DSN"], options="-csearch_path=" + schema
+                    ),
+                    "KNOWLEDGE_MODEL_PROFILE": "profile",
+                    "KNOWLEDGE_DIMENSIONS": "2",
+                    "MEILISEARCH_URL": "https://search.invalid",
+                    "KNOWLEDGE_SEARCH_KEY": secrets.token_hex(20),
+                    "KNOWLEDGE_SERVICE_CLIENT_SECRET": secrets.token_hex(24),
+                    "KNOWLEDGE_READER": str(Path("venv/bin/python").resolve()),
+                    "KNOWLEDGE_DOCREADER_PORT": "1",
+                },
+            )
+        )
+        self.enterContext(
+            patch.object(
+                httpx.AsyncHTTPTransport,
+                "handle_async_request",
+                new=httpx.MockTransport(self.remote).handle_async_request,
+            )
+        )
+        await self.enterAsyncContext(app.router.lifespan_context(app))
+        app.state.parser = self.parse
+        self.client = await self.enterAsyncContext(
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://knowledge.invalid")
+        )
+        response = await self.call(1, "POST", BASE, 201, json={"name": "测试库"})
+        self.library = BASE + "/" + response.json()["id"]
+        self.path = self.library + "/engines/4/items/7"
+
+    async def parse(self, check, read, digest):
+        await check()
+        data = await read()
+        self.assertEqual(sha256(data).hexdigest(), digest)
+        if self.lose_maintenance:
+            self.permissions[1].remove("knowledge.library.update")
+        return [
+            {
+                "text": data.splitlines()[-1].decode(),
+                "location": {"page": 1, "bbox": [0, 0, 1, 1], "source_hash": digest, "type": "pdf"},
+            }
+        ]
+
+    def remote(self, request):
+        path = request.url.path
+        host = request.url.host
+        auth = request.headers.get("authorization")
+        if path == "/api/v1/system/oauth/token":
+            import base64
+
+            self.assertEqual(host, "system.invalid")
+            self.assertTrue(base64.b64decode(auth.split(" ")[1]).startswith(b"addp-knowledge:"))
+            self.assertIn(b"tenant_id=1", request.content)
+            return httpx.Response(
+                200, json={"access_token": self.service_token, "token_type": "Bearer", "expires_in": 120}
+            )
+        if path == "/api/v1/system/runtime/engine-descriptors":
+            self.assertEqual(auth, "Bearer " + self.service_token)
+            return httpx.Response(
+                200,
+                json={
+                    "total": 1,
+                    "data": [
+                        {
+                            "engine_type": "inference_runtime",
+                            "is_builtin": True,
+                            "lifecycle_state": "active",
+                            "capabilities": {
+                                "schema_version": "engine.capabilities/v1",
+                                "compute": {
+                                    "inference": {"supported": True, "runtime_api": "addp.inference/v1"}
+                                },
+                            },
+                            "runtime_endpoint": {
+                                "protocol": "https",
+                                "host": "inference.invalid",
+                                "port": 443,
+                            },
+                        }
+                    ],
+                },
+            )
+        if host == "inference.invalid":
+            self.assertEqual(auth, "Bearer " + self.service_token)
+            self.assertEqual(path, "/api/v1/inference/internal/embeddings")
+            self.sent.append(json.loads(request.content)["inputs"][0]["text"])
+            if self.revoke_on_retry:
+                self.allowed.clear()
+                return httpx.Response(401)
+            return httpx.Response(
+                200,
+                json={
+                    "schema_version": "addp.inference/v1",
+                    "dimension": 2,
+                    "profile_version": 1,
+                    "deployment_id": "deploy",
+                    "vectors": [[1, 0]],
+                    "usage": {},
+                },
+            )
+        if host == "search.invalid":
+            self.assertEqual(auth, "Bearer " + os.environ["KNOWLEDGE_SEARCH_KEY"])
+            if path == "/tasks/1":
+                return httpx.Response(200, json={"status": "succeeded"})
+            data = json.loads(request.content)
+            if path == "/indexes/knowledge_pdf/search":
+                self.assertEqual(data["attributesToRetrieve"], ["id"])
+                if self.revoke_on_search:
+                    self.allowed.clear()
+                return httpx.Response(
+                    200,
+                    json={
+                        "hits": [
+                            {"id": key}
+                            for key in self.index
+                            if self.index[key]["generation"] in data["filter"]
+                        ]
+                    },
+                )
+            if path == "/indexes/knowledge_pdf/documents":
+                self.index.update({part["id"]: part for part in data})
+            elif path == "/indexes/knowledge_pdf/documents/delete":
+                self.index = {k: v for k, v in self.index.items() if v["generation"] not in data["filter"]}
+            else:
+                self.fail(path)
+            return httpx.Response(202, json={"taskUid": 1})
+        member = self.tokens[auth]
+        if (host, path) == ("system.invalid", "/api/v1/system/auth/context"):
+            return httpx.Response(200, json=context(member, self.tenant, self.permissions[member]))
+        if host == "system.invalid" and path.startswith("/api/v1/system/tenant/memberships/"):
+            self.assertEqual(member, 1)
+            if path.endswith("/2"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "2",
+                        "principal_type": "user",
+                        "principal_status": "active",
+                        "status": "active",
+                        "ended_at": None,
+                        "expires_at": None,
+                    },
+                )
+            return httpx.Response(404)
+        if (host, path) == ("meta.invalid", "/api/v1/meta/items/7"):
+            return httpx.Response(200, json=item())
+        if (host, path) == ("manager.invalid", "/api/v1/manager/engines"):
+            return httpx.Response(200, json={"data": [{"id": 4, "engine_type": "rustfs"}]})
+        if (host, path) == ("manager.invalid", "/api/v1/manager/storage-stream"):
+            self.assertEqual(request.url.params["storage_ref"], PATH)
+            if self.unavailable:
+                return httpx.Response(503)
+            if member not in self.allowed:
+                return httpx.Response(403)
+            self.reads += 1
+            return httpx.Response(200, content=self.data)
+        self.fail(path)
+
+    async def call(self, member, method, path, status, **kwargs):
+        token = next(k for k, v in self.tokens.items() if v == member)
+        response = await self.client.request(method, path, headers={"Authorization": token}, **kwargs)
+        self.assertEqual(response.status_code, status, (path, response.status_code))
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        return response
+
+    async def test_membership_source_and_revocation(self):
+        link = await self.call(1, "POST", self.path, 201)
+        generation = self.path + "/generations/" + link.json()["generation"]
+        cite = generation + "/citations/0"
+        query = {"query": "which day?"}
+        reads = self.reads
+        await self.call(2, "POST", self.path + "/search", 403, json=query)
+        await self.call(1, "PUT", self.library + "/readers/2", 204)
+        await self.call(2, "GET", cite, 403)
+        self.assertEqual(self.reads, reads)
+        self.allowed = {2}
+        await self.call(2, "POST", generation + "/refresh", 403)
+        await self.call(2, "DELETE", generation, 403)
+        self.assertEqual((await self.call(2, "GET", cite, 200)).content, self.data)
+        hit = (await self.call(2, "POST", self.path + "/search", 200, json=query)).json()[0]
+        self.assertEqual((hit["text"], hit["page"]), ("Friday", 1))
+        self.revoke_on_search = True
+        await self.call(2, "POST", self.path + "/search", 403, json=query)
+        await self.call(2, "GET", cite, 403)
+        self.allowed.add(2)
+        await self.call(1, "DELETE", self.library + "/readers/2", 204)
+        await self.call(2, "GET", cite, 403)
+        self.tenant = 2
+        await self.call(1, "GET", cite, 403)
+        self.tenant = 1
+        await self.call(1, "DELETE", generation, 204)
+        self.assertFalse(self.index)
+
+    async def test_membership_must_exist_and_be_visible_to_maintainer(self):
+        await self.call(1, "PUT", self.library + "/readers/999999", 403)
+        self.permissions[1].remove("iam.tenant_membership.read")
+        await self.call(1, "PUT", self.library + "/readers/2", 403)
+        self.assertEqual(
+            (await (await self.db.execute("SELECT count(*) FROM library_member")).fetchone())[0], 0
+        )
+
+    async def test_cleanup_retries_only_authorized_document(self):
+        link = await self.call(1, "POST", self.path, 201)
+        generation = self.path + "/generations/" + link.json()["generation"]
+        with patch.object(app.state.index, "remove", side_effect=TimeoutError):
+            await self.call(1, "DELETE", generation, 204)
+        self.assertTrue(self.index)
+        await self.call(2, "POST", self.path, 403)
+        await self.call(1, "DELETE", generation.replace("/items/7/", "/items/8/"), 204)
+        self.assertTrue(self.index)
+        await self.call(1, "GET", generation + "/citations/0", 403)
+        await self.call(1, "DELETE", generation, 204)
+        self.assertFalse(self.index)
+
+    async def test_retry_rechecks_before_second_model_request(self):
+        self.revoke_on_retry = True
+        await self.call(1, "POST", self.path, 403)
+        self.assertEqual(self.sent, ["Friday"])
+        self.assertFalse(self.index)
+
+    async def test_lost_maintenance_before_embedding(self):
+        self.lose_maintenance = True
+        await self.call(1, "POST", self.path, 403)
+        self.assertFalse(self.sent)
+        self.assertFalse(self.index)
+
+    async def test_refresh_only_current_generation(self):
+        link = await self.call(1, "POST", self.path, 201)
+        old = self.path + "/generations/" + link.json()["generation"]
+        self.unavailable = True
+        await self.call(1, "GET", old + "/citations/0", 503)
+        self.unavailable = False
+        self.data = b"%PDF-1.4\nMonday"
+        await self.call(1, "GET", old + "/citations/0", 403)
+        new = await self.call(1, "POST", old + "/refresh", 200)
+        await self.call(1, "DELETE", old, 204)
+        current = self.path + "/generations/" + new.json()["generation"]
+        self.assertEqual((await self.call(1, "GET", current + "/citations/0", 200)).content, self.data)
+        self.assertEqual(len(self.index), 1)
+
+    async def test_refuse_identity_and_permission_overrides(self):
+        self.assertEqual((await self.client.post(self.path)).status_code, 401)
+        await self.call(1, "POST", BASE, 400, json={"name": "x", "tenant_id": 2})
+        self.permissions[1] = {"meta.catalog.read"}
+        await self.call(1, "POST", self.path, 403)
+        await self.call(1, "POST", BASE, 403, json={"name": "forbidden"})
+        self.assertEqual(self.reads, 0)

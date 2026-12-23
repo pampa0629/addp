@@ -11,7 +11,7 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 cd "${ROOT_DIR}"
 
 GO_MODULES=(system manager meta transfer orchestrator develop service monitor standard model quality security portal graph asset inference catalog workbench ontology)
-FASTAPI_MODULES=(agent copilot)
+FASTAPI_MODULES=(agent copilot knowledge)
 ALL_MODULES=("${GO_MODULES[@]}" "${FASTAPI_MODULES[@]}")
 
 TARGETS=()

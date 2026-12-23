@@ -1907,6 +1907,10 @@
         "name": "租户组织与权限管理员",
         "description": "管理租户成员、邀请、角色与角色分配；不包含基础设施和业务权限。"
       },
+      "knowledge_runtime": {
+        "name": "知识库运行服务",
+        "description": "仅允许知识库在租户内发现推理引擎并调用推理服务。"
+      },
       "agent_runtime": {
         "name": "Agent 执行运行时",
         "description": "供 Agent 在租户范围内调用推理能力并读取引擎描述。"

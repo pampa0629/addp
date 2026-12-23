@@ -918,6 +918,7 @@ func testBuiltinServiceClientSecrets(prefix string) map[string]string {
 		"addp-ontology":                   prefix + "-ontology-0123456789abcdef0123456789abcdef",
 		"addp-develop":                    prefix + "-develop-0123456789abcdef0123456789abcdef",
 		"addp-ai-workflow":                "",
+		"addp-knowledge":                  "",
 		"addp-document":                   prefix + "-document-0123456789abcdef0123456789abcdef",
 		"addp-duckdb":                     prefix + "-duckdb-0123456789abcdef0123456789abcdef",
 		"addp-gateway":                    prefix + "-gateway-0123456789abcdef0123456789abcdef",

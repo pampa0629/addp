@@ -937,7 +937,7 @@ def platform_pr_gates(workflow: dict, services: list[str]) -> dict[str, tuple[st
         if name == "platform-consistency":
             full = "steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'"
             required = {step["name"] for step in steps if step.get("if") == full}
-            if len(required) != 9 or "Run platform consistency gate" not in required:
+            if len(required) != 10 or not {"Run platform consistency gate", "Prepare Knowledge Swagger environment"} <= required:
                 continue
             required.update({"Check out repository", "Check whitespace and select platform checks",
                              "Select image-only CI scope", "Run platform consistency preflight",

@@ -1,0 +1,28 @@
+schema_version: addp.permission_manifest/v1
+owner_module: knowledge
+manifest_version: 1
+permissions:
+  - key: knowledge.library.create
+    allowed_scope_types: [tenant]
+    risk_level: medium
+    tenant_customizable: true
+    delegable: false
+    status: active
+    name_i18n_key: permissions.knowledge.library.create.name
+    description_i18n_key: permissions.knowledge.library.create.description
+  - key: knowledge.library.read
+    allowed_scope_types: [tenant]
+    risk_level: low
+    tenant_customizable: true
+    delegable: false
+    status: active
+    name_i18n_key: permissions.knowledge.library.read.name
+    description_i18n_key: permissions.knowledge.library.read.description
+  - key: knowledge.library.update
+    allowed_scope_types: [tenant]
+    risk_level: high
+    tenant_customizable: true
+    delegable: false
+    status: active
+    name_i18n_key: permissions.knowledge.library.update.name
+    description_i18n_key: permissions.knowledge.library.update.description

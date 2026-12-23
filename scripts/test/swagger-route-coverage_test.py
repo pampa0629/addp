@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SwaggerRouteCoverageTest(unittest.TestCase):
+    fastapi_modules = ("agent", "copilot", "knowledge")
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="addp-swagger-check-")
         self.addCleanup(self.temporary.cleanup)
@@ -26,7 +28,7 @@ class SwaggerRouteCoverageTest(unittest.TestCase):
         for name in ("check-route-coverage.sh", "gen-swagger.sh", "verify-swagger.sh"):
             shutil.copy2(ROOT / "scripts/swagger" / name, self.scripts / name)
         self.schema = {"paths": {"/example": {"get": {"summary": "测试 | Test"}}}}
-        for module in ("agent", "copilot"):
+        for module in self.fastapi_modules:
             backend = self.root / module / "backend"
             (backend / "venv/bin").mkdir(parents=True)
             interpreter = backend / "venv/bin/python"
@@ -72,14 +74,14 @@ class SwaggerRouteCoverageTest(unittest.TestCase):
         return self.run_script("check-route-coverage.sh", *modules, legacy_overrides=legacy_overrides)
 
     def test_matching_projections_use_each_owner_runtime(self):
-        result = self.check("agent", "copilot")
+        result = self.check(*self.fastapi_modules)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.count("FastAPI OpenAPI 投影一致"), 2)
-        for module in ("agent", "copilot"):
+        self.assertEqual(result.stdout.count("FastAPI OpenAPI 投影一致"), len(self.fastapi_modules))
+        for module in self.fastapi_modules:
             self.assertEqual((self.root / module / "backend/selected-runtime").read_text(), module)
 
     def test_missing_owner_runtime_cannot_fall_back_or_warn(self):
-        for module in ("agent", "copilot"):
+        for module in self.fastapi_modules:
             with self.subTest(module=module):
                 (self.root / module / "backend/venv/bin/python").unlink()
                 result = self.check(module, legacy_overrides=True)
@@ -196,13 +198,13 @@ class SwaggerRouteCoverageTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_generation_and_check_share_owner_runtime_and_serialization(self):
-        for module in ("agent", "copilot"):
+        for module in self.fastapi_modules:
             self.document(module, {"paths": {}})
-        generated = self.run_script("gen-swagger.sh", "agent", "copilot")
+        generated = self.run_script("gen-swagger.sh", *self.fastapi_modules)
         self.assertEqual(generated.returncode, 0, generated.stdout + generated.stderr)
-        checked = self.check("agent", "copilot")
+        checked = self.check(*self.fastapi_modules)
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
-        for module in ("agent", "copilot"):
+        for module in self.fastapi_modules:
             document = (self.root / module / "backend/openapi.json").read_text()
             self.assertEqual(json.loads(document), self.schema)
             self.assertTrue(document.endswith("\n"))

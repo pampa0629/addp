@@ -1,0 +1,40 @@
+# Knowledge 知识库后端
+
+首版处理已由 Meta 扫描的 RustFS 单对象文本 PDF。一个请求处理一个库中的一份文档。原件留在 Business，Knowledge 保存关联、生效版本和分块，Meilisearch 保存派生文本与向量。**分块可能覆盖全文**，数据库、搜索索引、备份和模型输入都需要按来源敏感度管理。
+
+本目录提供独立 FastAPI 应用、[OpenAPI](backend/openapi.json)、[WeKnora 版本与定制记录](weknora/README.md)和[隔离验证](pilot/README.md)。尚未接入 Gateway、Console、镜像或整套启动脚本。没有自动刷新、全库搜索、问答、OCR 或直接上传入口。
+
+## 调用
+
+每次传递当前普通用户的第一方租户访问令牌，拒绝服务令牌及请求体指定租户。遵循[来源授权](../docs/spec/authorization/数据项与组成授权.md)。以 `/api/v1/knowledge/libraries` 为前缀。下表中的 D 代表 `/{library}/engines/{engine}/items/{item}`，G 代表 `D/generations/{generation}`。
+
+| 方法与相对路径 | 输入和结果 |
+| --- | --- |
+| POST 前缀本身 | `{"name":"水利资料"}`，返回库编号和名称。记录返回的 id。 |
+| PUT、DELETE `/{library}/readers/{membership}` | 加入、移除使用者。使用 System 当前租户成员关系编号。 |
+| POST D | 关联并构建，返回 generation UUID。保存该值用于刷新和解绑。 |
+| POST G/refresh | 替换指定生效版本，返回新 generation。旧版立即撤出，失败后须重新关联。 |
+| POST D/search | `{"query":"汛期起始时间"}`，最多返回五个片段及 generation、part、页码和归一化边框。 |
+| GET G/citations/{part} | 重新核验并返回完整 PDF，使用检索返回的页码和位置定位。 |
+| DELETE G | 仅撤出该关联的指定版本。清理失败可对同一版本重试。 |
+
+建库、使用和维护分别需要 `knowledge.library.create`、`knowledge.library.read`、`knowledge.library.update`。建库者当前成员关系是唯一维护者，使用者必须是建库者或显式加入的成员。添加成员还要有 `iam.tenant_membership.read`，且 System 返回同租户有效普通用户。首版无维护权转移和列表接口。未给既有角色默认授予三项权限。
+
+[RequestAccess](backend/access.py) 通过 System 核验用户及当前权限。原用户需要 Meta 的 `meta.catalog.read`、Manager 的 `manager.data_item.read` 和 `manager.content.read`，还须有实际源内容权。Meta 提供结构与定位，Manager 的 storage-stream 核实当前 System 授权、Security 保护投影和确切主对象。Knowledge 不持有业务存储密钥，不直接读取 Security 内部表。缺少依据或受保护时停止。
+
+## 独立安装条件
+
+仅在获准的隔离环境准备以下资源。服务不自行建库、开通身份、配置模型或修改搜索设置。
+
+1. 在 Infra PostgreSQL 实例预置独立逻辑库与角色。安装角色在空库一次性执行 [schema.sql](backend/schema.sql)。运行角色只需要相应 schema 的 USAGE、三张表的读写与自增序列使用权。连接串由 `KNOWLEDGE_DSN` 注入，限定私有搜索路径。
+2. 在 Infra Meilisearch 预建专用 `knowledge_pdf` 索引，主键 id，搜索字段 text，过滤字段 tenant、library、engine、item、generation，向量器 pdf 使用 userProvided，维度与模型一致。按[测试配置](pilot/fixtures.py)只授予该索引的 search、documents.add、documents.delete、tasks.get。设置 `MEILISEARCH_URL` 和 `KNOWLEDGE_SEARCH_KEY`，不传主密钥。
+3. 设置 `SYSTEM_URL`、`META_URL`、`MANAGER_URL`。System PostgreSQL 迁移 361 或 MySQL IAM 版本 50 登记默认禁用的 addp-knowledge。按既有凭据流程为 System 和 Knowledge 安全注入同一 `KNOWLEDGE_SERVICE_CLIENT_SECRET`。租户运行角色只有 system.engine_descriptor.read 和 inference.runtime.execute。后者覆盖通用推理执行，当前只调用 embeddings。确认部署允许处理样本文本，设置 `KNOWLEDGE_MODEL_PROFILE` 与正整数 `KNOWLEDGE_DIMENSIONS`。
+4. 依[修订记录](weknora/README.md#重建与复验)重建源码，交付构建从该树编译 `./cmd/addp-reader`。将可执行文件绝对路径写入 `KNOWLEDGE_READER`。仅在受控本机回环地址运行同版本 DocReader，设置 `KNOWLEDGE_DOCREADER_PORT`，启用 gRPC 认证时配置匹配的 `GRPC_AUTH_TOKEN`。本机调用未启用 TLS。解析子进程仅通过私有 Unix socket 取得本次授权的字节与摘要。
+5. 在 backend 下为 Python 3.12 准备 venv，使用该环境从本目录安装 requirements.txt。ASGI 入口为 `main:app`，须启用 lifespan。接口只供受控内网联调。
+
+## 验证与恢复边界
+
+- 根目录执行 `make test-knowledge`。提供独占测试 PostgreSQL 的 `KNOWLEDGE_POSTGRES_TEST_DSN` 时，每个用例建独立临时 schema，结束后清理。无 DSN 时只执行纯函数检查。HTTP 下游和解析使用替身。实际存储、解析、向量和检索另跑[隔离验证](pilot/README.md)。生成与检查接口用 `bash scripts/swagger/gen-swagger.sh knowledge` 和 `bash scripts/swagger/check-route-coverage.sh knowledge`。
+- 仅接受有明确长度、不超过 8 MiB 的 PDF。当前在关键操作前反复读取原件并核对 SHA-256，成本随原件大小增加。每个片段只返回第一个定位。多页跨段、复杂版式和大文件尚未验收。
+- [索引流程](backend/flow.py)只交付当前有效且来源匹配的版本。Meilisearch 只返回候选编号。模型档案、版本或部署变化需手动刷新。来源变更即使尚未清理也不能返回旧文。解绑或刷新先在 PostgreSQL 撤出旧版并清空分块，再按版本删除搜索文档。失败保留待清理记录，后续维护同一关联时重试。
+- 尚无来源全局失效通知、失联写入者回收和远端写入结果未知时的自动恢复。进程中断可能阻塞后续关联。上线前要验证停写、核对未完成任务、清理、重建及同一恢复点回退。不得以切回旧解析器代替数据恢复。真实平台验收范围见[接入计划](../docs/plan/Knowledge知识库接入.md)。

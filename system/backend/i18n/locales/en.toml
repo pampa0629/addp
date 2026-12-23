@@ -687,3 +687,23 @@ other = "Grant or revoke member access to query services you created."
 other = "Maintain application grants"
 [permissions.system.service_application_access.execute.description]
 other = "Allow Service to read and change application grants for a single service in this tenant."
+
+[permissions.knowledge.library.create.name]
+other = "Create knowledge bases"
+[permissions.knowledge.library.create.description]
+other = "Create knowledge bases in this tenant."
+
+[permissions.knowledge.library.read.name]
+other = "Use knowledge bases"
+[permissions.knowledge.library.read.description]
+other = "Search and open references to readable sources in permitted libraries."
+
+[permissions.knowledge.library.update.name]
+other = "Maintain knowledge bases"
+[permissions.knowledge.library.update.description]
+other = "Link, refresh and unlink documents in managed libraries."
+
+[roles.tenant.knowledge_runtime.name]
+other = "Knowledge runtime"
+[roles.tenant.knowledge_runtime.description]
+other = "Allows Knowledge to discover inference engines and invoke inference within a tenant."
