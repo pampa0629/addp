@@ -250,7 +250,9 @@ def verify_minio_node_scope(client, authorization, engine, bucket, spec, owner, 
         created=True
         require(physical('node-create')==dict(objects_created=6,sources_unchanged=True),'future source creation proof')
         for path in (bucket+'/envi',bucket+'/envi-neighbor'):
-            owner.wait_for_meta_scan(client,engine,time.monotonic()+timeout,scope={'catalog_paths':[path]})
+            execution=owner.wait_for_meta_scan(authorization.issuer,engine,time.monotonic()+timeout,scope={'catalog_paths':[path]})
+            require(isinstance(execution,str) and bool(execution),'MinIO future object scan execution required')
+            report.setdefault('source_scans',[]).append(dict(catalog_paths=[path],principal_id=authorization.operator,execution_id=execution))
         for name in names[1:]:visible(name)
         download(names[1],200);download(names[2],403);download(names[3],403)
         report['checks']['nonrecursive_future_and_sibling_isolation']=True
@@ -547,11 +549,10 @@ def run(repository,environment,owner,*,physical_runner=None,browser_runner=None)
             grants.append(grant)
             report['source_authorization'].update(operator_principal_id=grant.operator,recipient_principal_id=grant.recipient)
             report['source_authorization']['initializer_permissions_verified']=sorted(ENVI_INITIALIZER_PERMISSIONS)
-            scan_client=issuer if storage=='nfs' else client
             def scan_source(phase):
-                execution=owner.wait_for_meta_scan(scan_client,engine,time.monotonic()+timeout,scope={'catalog_paths':[prefix+'envi']})
+                execution=owner.wait_for_meta_scan(issuer,engine,time.monotonic()+timeout,scope={'catalog_paths':[prefix+'envi']})
                 require(isinstance(execution,str) and bool(execution),'ENVI source scan execution required')
-                report.setdefault('source_scans',[]).append(dict(storage=storage,engine_id=engine,phase=phase,catalog_paths=[prefix+'envi'],principal_id=grant.operator if storage=='nfs' else grant.recipient,execution_id=execution))
+                report.setdefault('source_scans',[]).append(dict(storage=storage,engine_id=engine,phase=phase,catalog_paths=[prefix+'envi'],principal_id=grant.operator,execution_id=execution))
             stage='scan';scan_source('initial')
             if storage=='minio':
                 stage='minio-root-workspace'
