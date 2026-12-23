@@ -318,12 +318,35 @@ fi
 # Build every repository-owned service before checking remotely published images.
 # Compose-generated image names are local build artifacts, never registry pulls.
 build_development_images "${CORE_SERVICES[@]}"
-# Images to check
+# Only retry a Hosted registry handshake. Never repeat preparation or service startup.
+pull_core_image() {
+  local image=$1 output status
+  if [[ "${ADDP_ONLINE_HOST:-0}" != 1 || "${ADDP_ONLINE_HOSTED:-0}" != 1 || -n "${ADDP_RELEASE_MANIFEST:-}" ]]; then
+    docker pull "$image"
+    return
+  fi
+  if output=$(docker pull "$image" 2>&1); then
+    printf '%s\n' "$output"
+    return 0
+  else
+    status=$?
+  fi
+  printf '%s\n' "$output" >&2
+  case "${output##*$'\n'}" in
+    *'Get "https://'*'/v2/": '*'Client.Timeout exceeded while awaiting headers)')
+      echo "Hosted registry response timed out. Retrying the same image once in 5s." >&2
+      sleep 5
+      docker pull "$image"
+      ;;
+    *) return "$status" ;;
+  esac
+}
+
 COMPOSE_IMAGES=$(compose config --images "${CORE_SERVICES[@]}")
 while IFS= read -r image; do
   if ! docker image inspect "$image" >/dev/null 2>&1; then
     echo -e "  ${BLUE}拉取镜像: $image${NC}"
-    docker pull "$image"
+    pull_core_image "$image"
   else
     echo -e "  ${GREEN}✓ $image 已存在${NC}"
   fi

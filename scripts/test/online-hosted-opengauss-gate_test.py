@@ -534,7 +534,7 @@ class OnlineHostedOpenGaussGateTest(unittest.TestCase):
 
         selection = script.index("BUILD_REPOSITORY_POSTGRES_IMAGE=true")
         build = script.index("docker build --file scripts/infra/Dockerfile.postgres")
-        image_checks = script.index("# Images to check")
+        image_checks = script.index('COMPOSE_IMAGES=$(compose config --images "${CORE_SERVICES[@]}")')
         self.assertLess(selection, build)
         self.assertLess(build, image_checks)
         self.assertNotIn("postgis/postgis:15-3.4", script)
