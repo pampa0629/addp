@@ -117,33 +117,6 @@
             </el-descriptions>
           </div>
 
-          <!-- 字段配置 -->
-          <div v-if="defaultFields || filterableFields" style="margin-top: 16px">
-            <el-divider content-position="left">{{ t('service.query.dividerFields') }}</el-divider>
-            <el-descriptions :column="1" border>
-              <el-descriptions-item v-if="defaultFields" :label="t('service.query.labelDefaultFields')">
-                <el-tag
-                  v-for="field in defaultFields"
-                  :key="field"
-                  size="small"
-                  style="margin-right: 5px"
-                >
-                  {{ field }}
-                </el-tag>
-              </el-descriptions-item>
-              <el-descriptions-item v-if="filterableFields" :label="t('service.query.labelFilterableFields')">
-                <el-tag
-                  v-for="field in filterableFields"
-                  :key="field"
-                  size="small"
-                  type="info"
-                  style="margin-right: 5px"
-                >
-                  {{ field }}
-                </el-tag>
-              </el-descriptions-item>
-            </el-descriptions>
-          </div>
         </div>
 
         <!-- SQL配置模式 -->
@@ -218,6 +191,22 @@
             </el-descriptions>
           </div>
         </div>
+      </el-card>
+
+      <el-card v-if="allowedFields.length" :header="t('service.query.dividerFields')">
+        <el-descriptions :column="1" border>
+          <el-descriptions-item :label="t('service.query.allowedFieldsLabel')">
+            <el-space wrap>
+              <el-tag v-for="name in allowedFields" :key="name" size="small">{{ name }}</el-tag>
+            </el-space>
+          </el-descriptions-item>
+          <el-descriptions-item :label="t('service.query.labelDefaultFields')">
+            {{ defaultFields?.length ? defaultFields.join(', ') : t('service.query.defaultFieldsPlaceholder') }}
+          </el-descriptions-item>
+          <el-descriptions-item :label="t('service.query.labelFilterableFields')">
+            {{ filterableFields?.length ? filterableFields.join(', ') : t('service.query.filterableFieldsPlaceholder') }}
+          </el-descriptions-item>
+        </el-descriptions>
       </el-card>
 
       <el-dialog v-model="rebindDialogOpen" :title="t('service.query.rebindMetricSource')" width="600px" :close-on-click-modal="false">
@@ -504,7 +493,17 @@ watch(
 )
 const metricBindingRequired = computed(() => service.value?.config_type === 'analytical' && !sourceSnapshot.value?.metric_source?.execution_plan?.package_hash)
 const queryUnavailable = computed(() => service.value?.status !== 'active' || metricBindingRequired.value || statusUpdating.value || versionConflict.value)
-const spatialInfo = computed(() => sourceSnapshot.value?.spatial || null)
+const allowedFields = computed(() => {
+  if (service.value?.config_type === 'analytical') return []
+  const table = service.value?.output_contract?.table || sourceSnapshot.value?.table
+  return service.value?.data_config?.allowed_fields ?? table?.fields?.map(field => field.name) ?? []
+})
+const spatialInfo = computed(() => {
+  const spatial = sourceSnapshot.value?.spatial
+  const primary = spatial?.primary_geometry_column || spatial?.geometry_columns?.[0]?.name
+  if (service.value?.data_config?.allowed_fields && !allowedFields.value.includes(primary)) return null
+  return spatial || null
+})
 const primaryGeometry = computed(() => {
   const columns = spatialInfo.value?.geometry_columns || []
   const primaryName = spatialInfo.value?.primary_geometry_column

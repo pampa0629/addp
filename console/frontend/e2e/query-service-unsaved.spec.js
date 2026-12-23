@@ -161,7 +161,7 @@ test('real query submission preserves input on failure and clears protection onl
   await expect(dialog(page)).toHaveCount(0)
   await expect(dialog(h.editor)).toHaveCount(0)
   expect(h.writes).toHaveLength(2)
-  expect(h.writes[1]).toMatchObject({ sql_query: draftSQL, engine_id: 1, data_config: { stable_key: ['id'] }, named_parameters: [{ name: 'category', type: 'string', required: true, description: 'Unsaved category description' }] })
+  expect(h.writes[1]).toMatchObject({ sql_query: draftSQL, engine_id: 1, public_access: false, data_config: { allowed_fields: ['id'], stable_key: ['id'] }, named_parameters: [{ name: 'category', type: 'string', required: true, description: 'Unsaved category description' }] })
   page.on('dialog', () => { throw new Error('Saved query editor must not block refresh') })
   await page.reload()
   await expect(page.frameLocator('iframe').getByRole('heading', { name: 'Query service detail' })).toBeVisible()

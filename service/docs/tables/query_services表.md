@@ -57,7 +57,7 @@
 
 - `protocols` 保存 REST Query、OGC Features 等协议设置；当前 Router 已挂载 REST Query 和 OGC API Features。WFS 共用查询内核是规范要求，不能据旧文档或协议开关宣称当前存在独立 WFS 路由。WMS、WMTS 与瓦片层也不属于本表的一组布尔开关。
 - 单次请求受 `max_features` 和请求限制共同约束；业务分页使用 cursor/keyset、稳定排序键和 `limit + 1`，默认不做精确全量计数。管理列表分页与业务查询游标是不同契约。
-- 查询字段、筛选和排序来自发布输出契约；analytical 可筛选字段从冻结计划输出派生，不保存 `filterable_fields` 副本。不存在通用“空筛选白名单就放开全部字段”的规则。
+- 表和 SQL 服务将[允许输出字段](../../../docs/spec/addp数据服务消费与数据应用规范.md#75-query-service-输入契约)保存在 `data_config.allowed_fields`。analytical 可筛选字段从冻结计划输出派生，不保存 `filterable_fields` 副本。不存在通用“空筛选白名单就放开全部字段”的规则。
 - SQL 标量参数按类型绑定；协议层与调用方不得拼接 SQL 片段。公开访问设置、当前 Tenant 和资源授权、源数据及 Security 保护边界分别校验，不以创建人、Engine ID 或协议开启替代授权。
 - 已纳管来源必须通过现有保护门禁；可配置或已保存服务不等于来源已经允许公开输出。空间查询性能需结合真实过滤、来源索引与执行计划验证，不给出按数据总量套用的固定性能阈值。
 

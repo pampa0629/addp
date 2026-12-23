@@ -36,7 +36,7 @@ func exerciseQuerySource(t *testing.T, schema string, conn plugin.ConnectionInfo
 		case "/api/v1/meta/items/53":
 			_ = json.NewEncoder(w).Encode(commonmodels.MetaItem{ID: 53, EngineID: 91, TenantID: 7, ItemType: "table", Name: "source53", FullName: schema + ".source53", Fingerprint: commonmodels.GenerateItemFingerprint(91, schema+".source53"), Attributes: map[string]any{
 				"type_info": map[string]any{"table": map[string]any{
-					"fields":      []map[string]any{{"name": "id", "type": "bigint", "native_type": "int8", "nullable": false, "primary_key": true}, {"name": "geom", "type": "geometry", "native_type": "geometry"}},
+					"fields":      []map[string]any{{"name": "id", "type": "bigint", "native_type": "int8", "nullable": false, "primary_key": true}, {"name": "geom", "type": "geometry", "native_type": "geometry"}, {"name": "private_note", "type": "string", "native_type": "text"}},
 					"primary_key": []string{"id"},
 				}},
 				"capabilities": map[string]any{"spatial": map[string]any{
@@ -86,7 +86,7 @@ func exerciseQuerySource(t *testing.T, schema string, conn plugin.ConnectionInfo
 	svc.SetRoleProtection(exec)
 	publisher := WithQueryProtectionUser(t.Context(), authtest.NewTenantUserAuthContext("7", "11", []string{"service.definition.publish"}), "addp_at_fixture_publisher")
 	publish := func() (*models.QueryServiceDTO, error) {
-		return svc.CreateService(publisher, &models.CreateQueryServiceRequest{ServiceName: "fixture-53", Title: "Service", ConfigType: "table", DataConfig: map[string]any{"locator": "addp://engine/91/path/" + schema + "/source53?type=table&item_id=53", "default_fields": []string{"id", "geom"}}}, 7, 11)
+		return svc.CreateService(publisher, &models.CreateQueryServiceRequest{ServiceName: "fixture-53", Title: "Service", ConfigType: "table", DataConfig: map[string]any{"locator": "addp://engine/91/path/" + schema + "/source53?type=table&item_id=53", "allowed_fields": []string{"id", "geom"}, "default_fields": []string{"id"}}}, 7, 11)
 	}
 	if _, err := publish(); !errors.Is(err, ErrSourceDenied) {
 		t.Fatalf("publish without read: %v", err)
@@ -124,7 +124,12 @@ func exerciseQuerySource(t *testing.T, schema string, conn plugin.ConnectionInfo
 			t.Fatal("expected private REST and OGC")
 		}
 		for protocol, run := range []func(context.Context, *models.QueryService, *models.QueryExecutionRequest) (*models.QueryExecutionResult, error){exec.ExecuteQuery, exec.ExecuteOGCQuery} {
-			out, err := run(t.Context(), row, &models.QueryExecutionRequest{Select: []string{"id", "geom"}, Page: models.QueryPageRequest{Limit: 1}})
+			if want == nil {
+				if denied, err := run(t.Context(), row, &models.QueryExecutionRequest{Select: []string{"private_note"}}); !errors.Is(err, ErrInvalidStructuredQuery) || denied != nil {
+					t.Fatalf("forbidden field protocol %d: %v", protocol, err)
+				}
+			}
+			out, err := run(t.Context(), row, &models.QueryExecutionRequest{Select: row.GetAllowedFields(), Page: models.QueryPageRequest{Limit: 1}})
 			if !errors.Is(err, want) || want == nil && (out == nil || len(out.Data) != 1 || len(out.Data[0]) != 2 || out.Data[0]["id"] == nil || out.Data[0]["geom"] == nil) || want != nil && out != nil {
 				t.Fatalf("query: %v, want %v", err, want)
 			}
@@ -137,6 +142,9 @@ func exerciseQuerySource(t *testing.T, schema string, conn plugin.ConnectionInfo
 		}
 	}
 	check(nil)
+	if _, err := svc.UpdateService(publisher, dto.ID, 7, &models.UpdateQueryServiceRequest{Version: dto.Version, DataConfig: map[string]any{"allowed_fields": []string{"id", "geom", "private_note"}}}); err == nil || !strings.Contains(err.Error(), "cannot expand") {
+		t.Fatalf("expanded live service: %v", err)
+	}
 	// The manager has no bearer for issuing a replacement. Refreshing the
 	// same contract and changing the output are distinct operations.
 	refreshed, err := svc.RefreshSourceSnapshot(manager, dto.ID, 7, dto.Version)

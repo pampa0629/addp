@@ -34,6 +34,9 @@ func (e item53Executor) ExecuteQuery(_ context.Context, q *models.QueryService, 
 }
 
 func (e item53Executor) ExecuteOGCQuery(ctx context.Context, q *models.QueryService, r *models.QueryExecutionRequest) (*models.QueryExecutionResult, error) {
+	if strings.Join(r.Select, ",") != "id,geom" {
+		e.t.Fatalf("unexpected OGC selection %v", r.Select)
+	}
 	return e.ExecuteQuery(ctx, q, r)
 }
 
@@ -42,14 +45,14 @@ func TestQueryMemberAccessRoutes(t *testing.T) {
 	if err := db.AutoMigrate(&models.QueryAccessRule{}, &models.ApplicationManager{}, &models.ServiceManager{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("CREATE TABLE service.query_services (id INTEGER PRIMARY KEY, tenant_id INTEGER, service_name TEXT, status TEXT, public_access BOOLEAN, created_at DATETIME, data_config BLOB, protocols BLOB, created_by INTEGER, owner_membership_id INTEGER DEFAULT 0)").Error; err != nil {
+	if err := db.Exec("CREATE TABLE service.query_services (id INTEGER PRIMARY KEY, tenant_id INTEGER, service_name TEXT, status TEXT, public_access BOOLEAN, config_type TEXT, engine_id INTEGER, table_name TEXT, created_at DATETIME, data_config BLOB, protocols BLOB, created_by INTEGER, owner_membership_id INTEGER DEFAULT 0)").Error; err != nil {
 		t.Fatal(err)
 	}
-	protocols := []byte(`{"rest_api":{"enabled":true,"formats":["json"]},"ogc_features":{"enabled":true}}`)
+	protocols := []byte(`{"rest_api":{"enabled":true,"formats":["json","csv"]},"ogc_features":{"enabled":true}}`)
 	if err := db.Exec("INSERT INTO service.query_services (id,tenant_id,service_name,status,public_access,protocols,created_by) VALUES (1,7,'private','active',0,?,1),(2,7,'other','active',0,?,1),(3,8,'foreign','active',0,?,1),(4,7,'public','active',1,?,1)", protocols, protocols, protocols, protocols).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("UPDATE service.query_services SET data_config=? WHERE id=1", []byte(`{"source_snapshot":{"source":{"item_id":53},"table":{"fields":[{"name":"id"},{"name":"geom"}]},"spatial":{"primary_geometry_column":"geom","geometry_columns":[{"name":"geom"}]}}}`)).Error; err != nil {
+	if err := db.Exec("UPDATE service.query_services SET config_type='table', engine_id=91, table_name='source53',data_config=? WHERE id=1", []byte(`{"allowed_fields":["id","geom"],"stable_key":["id"],"source_snapshot":{"dependency_hash":"test-53","source":{"item_id":53},"table":{"fields":[{"name":"id","type":"bigint"},{"name":"geom","type":"geometry"},{"name":"private_note","type":"string"}]},"spatial":{"primary_geometry_column":"geom","geometry_columns":[{"name":"geom"}]}}}`)).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&models.ApplicationManager{TenantID: 7, ServiceType: "query", ServiceID: 1, MembershipID: 4}).Error; err != nil {
@@ -59,6 +62,11 @@ func TestQueryMemberAccessRoutes(t *testing.T) {
 	defer authority.Close()
 	// Membership 6 is valid. Simulate a transfer while the member check is in flight.
 	system := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/system/engines/91" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":91,"tenant_id":7,"engine_type":"postgresql"}`))
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/service-map-recipient/6") {
 			if err := db.Exec("UPDATE service.query_services SET owner_membership_id=4 WHERE id=2").Error; err != nil {
 				t.Error(err)
@@ -101,6 +109,25 @@ func TestQueryMemberAccessRoutes(t *testing.T) {
 	const rule = grants + "/4"
 	const rest = "/api/query/private/query"
 	const features = "/ogc/features/private"
+	// A valid application grant reaches the real compiler. The excluded
+	// column must be refused before a database connection, even for export.
+	t.Run("API consumer output scope", func(t *testing.T) {
+		h.executorSvc = service.NewQueryExecutorService(client.NewSystemClient(system.URL, apiRoleTestTokens{}), tenantClient, []byte(strings.Repeat("k", 32)))
+		defer func() { h.executorSvc = fixture }()
+		for _, format := range []string{"json", "csv"} {
+			r := httptest.NewRequest("POST", rest, strings.NewReader(`{"select":["private_note"],"format":"`+format+`"}`))
+			r.Header.Set("X-API-Key", "addp_api_example")
+			r.Header.Set("Content-Type", "application/json")
+			if format == "csv" {
+				r.Header.Set(service.ConsumerQueryIntentHeader, "export")
+			}
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, r)
+			if w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_structured_query") || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("unexpected %s response: %d %s", format, w.Code, w.Body.String())
+			}
+		}
+	})
 	const owner = "publisher_no_execute"
 	const viewer = "viewer"
 	call("GET", features, "", "", 401)

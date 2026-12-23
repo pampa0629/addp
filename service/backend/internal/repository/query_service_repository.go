@@ -29,15 +29,18 @@ func (r *QueryServiceRepository) ListConsumerServices(filter models.ConsumerServ
 		query = query.Where("LOWER(title) LIKE LOWER(?) OR LOWER(description) LIKE LOWER(?)", pattern, pattern)
 	}
 	geometryColumn := "COALESCE(data_config #>> '{source_snapshot,spatial,primary_geometry_column}', '')"
+	// Workbench 的空间类型筛选和总数都必须以可输出的主几何列为准。
+	spatial := "(" + geometryColumn + " <> '' AND (data_config->'allowed_fields' IS NULL OR data_config->'allowed_fields' @> jsonb_build_array(" + geometryColumn + ")))"
 	if r.db.Dialector.Name() == "mysql" {
 		// MySQL preserves JSON null on extraction; the catalog treats it like a missing column.
 		geometryColumn = `COALESCE(JSON_UNQUOTE(NULLIF(JSON_EXTRACT(data_config, '$.source_snapshot.spatial.primary_geometry_column'), CAST('null' AS JSON))), '')`
+		spatial = "(" + geometryColumn + " <> '' AND (JSON_EXTRACT(data_config, '$.allowed_fields') IS NULL OR JSON_CONTAINS(data_config, JSON_QUOTE(" + geometryColumn + "), '$.allowed_fields')))"
 	}
 	switch filter.OutputKind {
 	case models.ConsumerOutputKindSpatialTabular:
-		query = query.Where(geometryColumn + " <> ''")
+		query = query.Where(spatial)
 	case models.ConsumerOutputKindTabular:
-		query = query.Where(geometryColumn + " = ''")
+		query = query.Where("NOT " + spatial)
 	}
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
