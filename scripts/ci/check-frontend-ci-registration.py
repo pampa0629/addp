@@ -99,7 +99,7 @@ def reused_frontends(repository: Path, environment: dict[str, str], selected: li
     if not selected or environment.get("ADDP_CI_EVENT") != "push":
         return {}
     browser_args = {
-        "agent": "", "console": "", "inference": "", "manager": "", "monitor": "", "quality": "", "system": "",
+        "agent": "", "console": "", "inference": "", "knowledge": "", "manager": "", "monitor": "", "quality": "", "system": "",
         "model": "", "ontology": "", "portal": "", "security": "", "standard": "", "transfer": "", "workbench": "",
         "develop": " --config=playwright.config.mjs",
         "orchestrator": " --grep-invert 'responsive orchestration dialog snapshots'",

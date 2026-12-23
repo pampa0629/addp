@@ -11,7 +11,7 @@ export function resolveConsoleOrigin(location, override = '', environment = impo
   const numericPort = Number.parseInt(port, 10)
   const registeredPorts = Object.values(parseDevPorts(environment?.VITE_ADDP_FRONTEND_PORTS))
   if (String(numericPort) === port &&
-      ((numericPort >= 5173 && numericPort <= 5192) || registeredPorts.includes(port))) {
+      ((numericPort >= 5173 && numericPort <= 5193) || registeredPorts.includes(port))) {
     return `${protocol}//${hostname}:${environment?.VITE_ADDP_CONSOLE_PORT || 5170}`
   }
   return location.origin

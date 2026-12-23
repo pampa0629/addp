@@ -86,6 +86,7 @@ export const SEARCH_INDEX = [
   { labelKey: 'console.menus.asset.applications',    module: 'asset', route: '/asset/applications',    keywords: ['申请', '审批', '授权', 'application', 'approval'] },
   { labelKey: 'console.menus.asset.dashboard',       module: 'asset', route: '/asset/dashboard',       keywords: ['资产看板', '运营', 'dashboard'] },
   // 知识图谱
+  { labelKey: 'console.modules.knowledge.label', module: 'knowledge', route: '/knowledge/libraries', keywords: ['知识库', '文档', 'knowledge', 'library', 'PDF'] },
   { labelKey: 'console.menus.graph.ontologies',       module: 'graph', route: '/graph/ontologies',        keywords: ['本体', '本体建模', 'ontology'] },
   { labelKey: 'console.menus.graph.graphs',            module: 'graph', route: '/graph/graphs',            keywords: ['知识图谱', '图谱', 'knowledge graph', 'graph'] },
   { labelKey: 'console.menus.graph.analysis',          module: 'graph', route: '/graph/analysis',          keywords: ['图算法', '图分析', 'graph algorithm', 'analysis'] },

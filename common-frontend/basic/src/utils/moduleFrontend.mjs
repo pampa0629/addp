@@ -6,7 +6,7 @@ const frontendPorts = {
   orchestrator: 5177, develop: 5178, monitor: 5179, service: 5180,
   standard: 5181, model: 5182, quality: 5183, asset: 5184,
   portal: 5185, agent: 5186, graph: 5187, inference: 5188,
-  catalog: 5189, workbench: 5190, security: 5191, ontology: 5192
+  catalog: 5189, workbench: 5190, security: 5191, ontology: 5192, knowledge: 5193
 }
 
 export function createModuleFrontendProxies(environment = process.env) {

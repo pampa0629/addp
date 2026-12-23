@@ -5,6 +5,7 @@ const platform = (...permissions) => ({ context: 'platform', permissions, permis
 const anyOf = (context, ...permissions) => ({ context, permissions })
 
 export const CONSOLE_ROUTE_ACCESS = {
+  '/knowledge/libraries': [anyOf('tenant', 'knowledge.library.read', 'knowledge.library.create')],
   '/ontology/ontologies': [tenant('ontology.revision.read')],
   '/ontology/platform/definitions': [platform('ontology.platform_definition.read')],
   '/transfer/tasks': [tenant('transfer.task.read')],

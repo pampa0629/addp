@@ -1,0 +1,164 @@
+<template>
+  <div class="panel">
+    <div class="row">
+      <div class="name">
+        <h3>{{ selection?.display.label || t('knowledge.pick') }}</h3>
+        <small v-if="selection">{{ selection.display.engine_name }} · {{ selection.display.path }}</small>
+      </div>
+      <el-button :icon="FolderOpened" :disabled="busy" @click="choose">{{ t('knowledge.choose') }}</el-button>
+    </div>
+    <p>{{ t('knowledge.hint') }}</p>
+    <el-dialog v-model="picking" destroy-on-close :title="t('knowledge.choose')" width="min(640px, 96vw)">
+      <el-form label-position="top">
+        <ResourceTreePicker v-model="draft" mode="item" :engine-filter="rustfs" :selectable-filter="pdf"
+          :engine-label="t('knowledge.engine')" :engine-placeholder="t('knowledge.engineHint')"
+          :title="t('knowledge.metadata')" :search-placeholder="t('knowledge.find')"
+          :search-empty-text="t('knowledge.noSource')" :show-selection-summary="false" tree-height="300px" />
+      </el-form>
+      <template #footer>
+        <el-button @click="picking = false">{{ t('knowledge.cancel') }}</el-button>
+        <el-button type="primary" :disabled="!draft" @click="select">{{ t('knowledge.select') }}</el-button>
+      </template>
+    </el-dialog>
+    <template v-if="selection">
+      <div class="row" v-if="canEdit">
+        <el-button v-if="!generation" :disabled="busy" @click="pending = 'link'">{{ t('knowledge.link') }}</el-button>
+        <template v-else>
+          <el-button :disabled="busy" @click="pending = 'refresh'">{{ t('knowledge.refresh') }}</el-button>
+          <el-button :disabled="busy" type="danger" plain @click="pending = 'unlink'">{{ t('knowledge.unlink') }}</el-button>
+        </template>
+      </div>
+      <form class="row search" @submit.prevent="search">
+        <el-input v-model="query" :placeholder="t('knowledge.query')" clearable maxlength="1024" :disabled="busy" />
+        <el-button native-type="submit" type="primary" :icon="Search" :disabled="busy || !query.trim()">{{ t('knowledge.search') }}</el-button>
+      </form>
+      <el-alert v-if="message" :type="failed ? 'error' : 'info'" :title="t('knowledge.' + message)" :closable="false" show-icon />
+      <el-progress v-if="busy" :percentage="100" :indeterminate="true" :show-text="false" />
+      <article v-for="hit in hits" :key="hit.part">
+        <div class="row">
+          <el-tag>{{ t('knowledge.page', { page: hit.page }) }}</el-tag>
+          <el-button type="primary" link :disabled="busy" @click="open(hit)">{{ t('knowledge.citation') }}</el-button>
+        </div>
+        <p>{{ hit.text }}</p>
+      </article>
+    </template>
+    <el-dialog v-if="pending && canEdit" :model-value="true" :title="t('knowledge.' + pending)"
+               width="min(460px, 94vw)" @close="pending = ''">
+      {{ t('knowledge.' + pending + 'Warning', { name: selection.display.label }) }}
+      <template #footer>
+        <el-button @click="pending = ''">{{ t('knowledge.cancel') }}</el-button>
+        <el-button type="primary" @click="confirm">{{ t('knowledge.' + pending) }}</el-button>
+      </template>
+    </el-dialog>
+    <el-dialog :model-value="!!pdfUrl" :title="t('knowledge.citation')" width="min(960px, 96vw)"
+               destroy-on-close @close="closePdf">
+      <iframe v-if="pdfUrl" :src="pdfUrl" :title="t('knowledge.citation')" />
+    </el-dialog>
+  </div>
+</template>
+
+<script setup>
+import { computed, ref, onBeforeUnmount } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { FolderOpened, Search } from '@element-plus/icons-vue'
+import { ResourceTreePicker, createLatestRequestScope } from '@common-ui'
+import { libraries } from '../api/libraries'
+import { documentPath } from '../document'
+import { useAuthStore } from '../store/auth'
+
+const props = defineProps({ library: { type: String, required: true } })
+const { t } = useI18n()
+const auth = useAuthStore()
+const canEdit = computed(() => auth.hasPermission('knowledge.library.update'))
+const scope = createLatestRequestScope()
+const draft = ref(null), selection = ref(null), picking = ref(false)
+const query = ref(''), message = ref(''), failed = ref(false), busy = ref(false)
+const hits = ref([]), pdfUrl = ref(''), generation = ref('')
+const rustfs = engine => engine.engine_type === 'rustfs'
+const pdf = (node, { locator }) => locator.type === 'object' && node.metadata?.format === 'pdf'
+function choose() {
+  draft.value = null
+  picking.value = true
+}
+function select() {
+  if (!draft.value) return
+  scope.invalidate()
+  closePdf()
+  selection.value = draft.value
+  query.value = message.value = generation.value = ''
+  hits.value = []
+  picking.value = false
+}
+function closePdf() {
+  if (pdfUrl.value) URL.revokeObjectURL(pdfUrl.value.split('#')[0])
+  pdfUrl.value = ''
+}
+async function run(action, work) {
+  if (!selection.value || busy.value) return
+  const ticket = scope.invalidate()
+  busy.value = true
+  message.value = ''
+  failed.value = false
+  closePdf()
+  if (action !== 'citation') hits.value = []
+  try {
+    const path = documentPath(props.library, selection.value.identity.locator)
+    const result = await scope.request(options => work(path, options))
+    if (!scope.current(ticket)) return
+    if (action === 'citation') {
+      if (result.blob.type !== 'application/pdf') throw new Error('invalid_pdf')
+      pdfUrl.value = URL.createObjectURL(result.blob) + '#page=' + result.page
+    } else if (action === 'search') {
+      hits.value = result
+      if (result.length) generation.value = result[0].generation
+      else message.value = 'noHits'
+    } else {
+      generation.value = result?.generation || ''
+      message.value = action === 'unlink' ? 'unlinked' : 'linked'
+    }
+  } catch (error) {
+    if (!scope.current(ticket)) return
+    hits.value = []
+    failed.value = true
+    const status = error.response?.status
+    message.value = status === 403 ? 'denied' : status === 409 ? 'conflict' : 'error'
+  } finally {
+    if (scope.current(ticket)) busy.value = false
+  }
+}
+const pending = ref('')
+async function confirm() {
+  const action = pending.value
+  pending.value = ''
+  if (!action || !canEdit.value) return
+  await run(action, (path, options) => {
+    const revision = path + '/generations/' + encodeURIComponent(generation.value)
+    if (action === 'unlink') return libraries.delete(revision, options)
+    return libraries.post(action === 'link' ? path : revision + '/refresh', null, { ...options, timeout: 120000 })
+  })
+}
+function search() {
+  if (!query.value.trim()) return
+  return run('search', (path, options) => libraries.post(path + '/search', { query: query.value.trim() }, options))
+}
+function open(hit) {
+  return run('citation', async (path, options) => ({
+    blob: await libraries.get(path + '/generations/' + encodeURIComponent(hit.generation) + '/citations/' + hit.part,
+      { ...options, responseType: 'blob' }),
+    page: hit.page
+  }))
+}
+onBeforeUnmount(() => { scope.dispose(); closePdf() })
+</script>
+<style scoped>
+.panel { border-top: 1px solid var(--addp-border-color); margin-top: 18px; padding-top: 20px; }
+.row { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.name { min-width: 0; flex: 1 1 210px; overflow-wrap: anywhere; }
+h3 { margin: 0; font-size: 16px; }
+small, p { color: var(--addp-text-secondary); }
+p { line-height: 1.7; font-size: 14px; }
+.search { margin: 18px 0; flex-wrap: nowrap; }
+article { margin-top: 14px; padding: 16px; border-radius: 8px; border: 1px solid var(--addp-border-color); }
+article p { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--addp-text-primary); margin-bottom: 0; }
+iframe { width: 100%; height: 68vh; border: 0; }
+</style>
