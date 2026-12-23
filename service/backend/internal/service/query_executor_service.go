@@ -260,7 +260,11 @@ func directSourceSQL(queryService *models.QueryService, engineType string) (stri
 	}
 	columns := make([]string, 0, len(outputContract.Fields))
 	seen := make(map[string]struct{}, len(outputContract.Fields))
+	needed := stringSet(append(queryService.GetAllowedFields(), queryService.GetStableKey()...))
 	for _, field := range outputContract.Fields {
+		if _, ok := needed[field.Name]; !ok {
+			continue
+		}
 		name := strings.TrimSpace(field.Name)
 		if name == "" {
 			return "", fmt.Errorf("query service output contract contains an empty field")
@@ -439,16 +443,22 @@ func (s *QueryExecutorService) finalizeResult(
 			return nil, err
 		}
 	}
+	// 保护策略可以进一步缩小结果。仅交付选中且保护后仍可见的列。
+	visible := visibleProtectedFields(plan.SelectedFields, result.Columns)
+	keep := stringSet(visible)
+	rows = result.Rows
 	for _, row := range rows {
-		for _, field := range plan.HiddenFields {
-			delete(row, field)
+		for name := range row {
+			if _, ok := keep[name]; !ok {
+				delete(row, name)
+			}
 		}
 	}
 	return &models.QueryExecutionResult{
 		Data:           rows,
 		Page:           models.QueryPageResult{Limit: plan.Limit, HasMore: hasMore, NextCursor: nextCursor},
 		ServiceVersion: plan.ServiceVersion,
-		Fields:         visibleProtectedFields(plan.SelectedFields, result.Columns), FeatureIDs: featureIDs,
+		Fields:         visible, FeatureIDs: featureIDs,
 	}, nil
 }
 

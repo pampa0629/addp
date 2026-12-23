@@ -66,8 +66,9 @@ test('query draft protects SQL, nested parameters, source and publishing inputs;
     () => { s.sqlNamedParameters.value[0].options[0].labels.en = 'First' },
     () => { s.sqlStableKey.value = ['id'] },
     () => { s.sqlGeometryColumn.value = 'shape' },
-    () => { s.defaultFieldsInput.value = 'id,title' },
-    () => { s.filterableFieldsInput.value = 'id' },
+    () => { s.allowedFields.value = ['id', 'title'] },
+    () => { s.defaultFieldsInput.value = ['id', 'title'] },
+    () => { s.filterableFieldsInput.value = ['id'] },
     () => { s.metricSource.value = { implementation_id: 3, revision_id: 4 } },
     () => { s.enableOgcFeatures.value = true },
     () => { s.inputValue.value = 'unfinished keyword' }
@@ -184,6 +185,7 @@ for (const conflict of [false, true]) {
     await h.mount()
     h.state.form.config_type = 'sql'
     h.state.form.sql_query = 'SELECT :count'
+    h.state.loadOutputFields([{ name: 'count' }])
     h.state.sqlNamedParameters.value = [{ name: 'count', value: 1 }]
     await h.state.handleSubmit()
     assert.equal(h.guard.isDirty(), true)
@@ -257,6 +259,7 @@ test('creation saves only the submitted snapshot and blocks duplicate requests',
     let finish, calls = 0
     const h = harness({ createService: () => { calls++; return new Promise(resolve => { finish = resolve }) } })
     await h.mount()
+    h.state.loadOutputFields([{ name: 'id' }])
     h.state.form.title = 'Submitted title'
     const saving = h.state.handleSubmit()
     await h.state.handleSubmit()
@@ -311,5 +314,64 @@ test('editing sends only optional defaults, preserves drafts on rejection and ne
   await h.state.handleSubmit()
   assert.equal(writes.length,2)
   assert.equal(h.guard.isDirty(),false)
+  h.unmount()
+})
+
+test('a new private table narrows output, defaults, filters and spatial delivery together', async () => {
+  const sent = []
+  const h = harness({ createService: async data => { sent.push(data); return { id: 41 } } }, {}, async () => ({
+    fields: ['gid', 'name', 'geom'].map(name => ({ name })), has_geometry: true, geometry_column: 'geom', srid: 4326
+  }))
+  await h.mount()
+  const s = h.state
+  await s.handleTableSelection({ path: ['public', 'source53'], identity: { engine_id: 1, locator: 'table-53' } })
+  assert.deepEqual(s.allowedFields.value, ['gid', 'name', 'geom'])
+  assert.equal(s.enableOgcFeatures.value, true)
+  s.defaultFieldsInput.value = ['name', 'geom']
+  s.filterableFieldsInput.value = ['gid']
+  s.allowedFields.value = ['name']
+  s.trimFieldSelections()
+  assert.equal(s.enableOgcFeatures.value, false)
+  await s.handleSubmit()
+  assert.equal(sent[0].public_access, false)
+  assert.deepEqual(sent[0].data_config.allowed_fields, ['name'])
+  assert.deepEqual(sent[0].data_config.default_fields, ['name'])
+  assert.deepEqual(sent[0].data_config.filterable_fields, [])
+  assert.equal(sent[0].protocols.ogc_features.enabled, false)
+  h.unmount()
+})
+
+test('switching sources discards stale output fields and late table metadata', async () => {
+  let finish
+  const h = harness({}, {}, () => new Promise(resolve => { finish = resolve }))
+  await h.mount()
+  const s = h.state
+  const pending = s.handleTableSelection({ path: ['public', 'source53'], identity: { engine_id: 1, locator: 'table-53' } })
+  s.form.config_type = 'sql'
+  s.loadOutputFields([{ name: 'sql_only' }])
+  finish({ fields: [{ name: 'table_only' }] })
+  await pending
+  assert.deepEqual(s.allowedFields.value, ['sql_only'])
+  s.form.config_type = 'table'
+  assert.equal(s.form.locator, '')
+  assert.deepEqual(s.allowedFields.value, [])
+  h.unmount()
+})
+
+test('SQL editing keeps hidden source fields unavailable and never interprets clearing as all', async () => {
+  const updates = []
+  const h = harness({
+    getService: async id => ({ ...service(id), data_config: { allowed_fields: ['name', 'category'] },
+      output_contract: { table: { fields: [{ name: 'id' }, { name: 'name' }, { name: 'category' }] } } }),
+    updateService: async (_, data) => { updates.push(data); return { version: 3 } }
+  }, { id: '41' })
+  await h.mount()
+  assert.deepEqual(h.state.fieldOptions.value, ['name', 'category'])
+  h.state.allowedFields.value = []
+  await h.state.handleSubmit()
+  assert.equal(updates.length, 0)
+  h.state.allowedFields.value = ['name']
+  await h.state.handleSubmit()
+  assert.deepEqual(updates[0].data_config.allowed_fields, ['name'])
   h.unmount()
 })

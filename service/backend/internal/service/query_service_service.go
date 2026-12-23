@@ -186,6 +186,9 @@ func (s *QueryServiceService) CreateService(ctx context.Context, req *models.Cre
 		if err := validateQueryFieldPolicy(dataConfig, snapshot.Table); err != nil {
 			return nil, err
 		}
+		if _, explicit := dataConfig["allowed_fields"]; !explicit {
+			dataConfig["allowed_fields"] = snapshot.Table.FieldNames()
+		}
 		dataConfig["stable_key"] = stableKey
 	}
 	snapshot.DependencyHash = queryServiceDependencyHash(snapshot)
@@ -206,7 +209,7 @@ func (s *QueryServiceService) CreateService(ctx context.Context, req *models.Cre
 	dataConfig[models.QueryServiceSourceSnapshotKey] = queryServiceSnapshotPayload(snapshot)
 
 	// 7. 构建协议配置
-	protocols := s.buildProtocolsConfig(req.Protocols, snapshot != nil && snapshot.Spatial != nil && snapshot.Spatial.PrimaryGeometryName() != "")
+	protocols := s.buildProtocolsConfig(req.Protocols, (&models.QueryService{DataConfig: dataConfig}).HasGeometry())
 
 	// 8. 设置默认值
 	maxFeatures := req.MaxFeatures
@@ -535,7 +538,10 @@ func queryServiceUserDataConfig(input map[string]interface{}, configType string)
 				return nil, err
 			}
 			result[key] = choices
-		case "default_fields", "filterable_fields":
+		case "allowed_fields", "default_fields", "filterable_fields":
+			if key == "allowed_fields" && configType == "analytical" {
+				return nil, errors.New("analytical fields are defined by the metric plan")
+			}
 			result[key] = value
 		case "locator":
 			if configType != "table" {
@@ -570,7 +576,10 @@ func queryServiceMutableDataConfig(input map[string]interface{}, configType stri
 				return nil, err
 			}
 			result[key] = choices
-		case "default_fields", "filterable_fields":
+		case "allowed_fields", "default_fields", "filterable_fields":
+			if key == "allowed_fields" && configType == "analytical" {
+				return nil, errors.New("analytical fields are defined by the metric plan")
+			}
 			result[key] = value
 		case "locator", "stable_key", models.QueryServiceSourceSnapshotKey, "geometry", "object_table":
 			return nil, fmt.Errorf("data_config.%s cannot be changed after publication", key)
@@ -684,7 +693,7 @@ func validateQueryFieldPolicy(dataConfig models.JSONB, table *datatype.TableInfo
 	for _, field := range table.Fields {
 		available[field.Name] = struct{}{}
 	}
-	for _, key := range []string{"default_fields", "filterable_fields"} {
+	for _, key := range []string{"allowed_fields", "default_fields", "filterable_fields"} {
 		value, exists := dataConfig[key]
 		if !exists {
 			continue
@@ -697,6 +706,12 @@ func validateQueryFieldPolicy(dataConfig models.JSONB, table *datatype.TableInfo
 			if _, exists := available[field]; !exists {
 				return fmt.Errorf("data_config.%s field %s is not present in output contract", key, field)
 			}
+		}
+		if key == "allowed_fields" {
+			if len(fields) == 0 {
+				return errors.New("data_config.allowed_fields cannot be empty")
+			}
+			available = stringSet(fields)
 		}
 		dataConfig[key] = fields
 	}
@@ -840,11 +855,17 @@ func (s *QueryServiceService) UpdateService(ctx context.Context, id, tenantID ui
 			if item.DataConfig == nil {
 				item.DataConfig = models.JSONB{}
 			}
+			previousFields := stringSet(item.GetAllowedFields())
 			for k, v := range mutableConfig {
 				item.DataConfig[k] = v
 			}
 			if err := validateQueryFieldPolicy(item.DataConfig, item.GetTableInfo()); err != nil {
 				return err
+			}
+			for _, name := range item.GetAllowedFields() {
+				if _, ok := previousFields[name]; !ok {
+					return errors.New("cannot expand allowed_fields on an existing publication")
+				}
 			}
 		}
 		if req.Protocols != nil {
@@ -854,9 +875,9 @@ func (s *QueryServiceService) UpdateService(ctx context.Context, id, tenantID ui
 			for k, v := range req.Protocols {
 				item.Protocols[k] = v
 			}
-			if !item.HasGeometry() {
-				item.Protocols["ogc_features"] = map[string]interface{}{"enabled": false, "version": "1.0"}
-			}
+		}
+		if (req.Protocols != nil || req.DataConfig != nil) && !item.HasGeometry() && item.Protocols != nil {
+			item.Protocols["ogc_features"] = map[string]interface{}{"enabled": false, "version": "1.0"}
 		}
 		if req.PublicAccess != nil {
 			item.PublicAccess = *req.PublicAccess
@@ -939,11 +960,15 @@ func (s *QueryServiceService) RefreshSourceSnapshot(ctx context.Context, id, ten
 	if dataConfig == nil {
 		dataConfig = models.JSONB{}
 	}
+	dataConfig["allowed_fields"] = service.GetAllowedFields()
+	if err := validateQueryFieldPolicy(dataConfig, current.Table); err != nil {
+		return nil, err
+	}
 	dataConfig["stable_key"] = stableKey
 	dataConfig[models.QueryServiceSourceSnapshotKey] = queryServiceSnapshotPayload(current)
 
 	updates := map[string]interface{}{"data_config": dataConfig}
-	if current.Spatial == nil || current.Spatial.PrimaryGeometryName() == "" {
+	if !service.HasGeometry() {
 		protocols := service.Protocols
 		if protocols == nil {
 			protocols = models.JSONB{}

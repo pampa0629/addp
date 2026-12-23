@@ -487,3 +487,81 @@ func TestContainsQueryBindsLiteralAndCursor(t *testing.T) {
 		t.Fatal("unsupported provider advertised")
 	}
 }
+
+func TestQueryAllowedOutputs(t *testing.T) {
+	t.Parallel()
+	q := consumerDescriptorTestService()
+	q.ConfigType = "table"
+	q.TargetTable = "source53"
+	legacyVersion := serviceDependencyVersion(q)
+	q.DataConfig["allowed_fields"] = []any{"value", "location"}
+	q.DataConfig["default_fields"] = []string{"value"}
+	if serviceDependencyVersion(q) == legacyVersion {
+		t.Fatal("old feature tokens must expire")
+	}
+	d, err := BuildQueryConsumerDescriptor(q, false)
+	if err != nil || len(d.InputContract.Fields) != 2 || d.OutputContract.Fields[0].Name != "value" || len(d.OutputContract.Fields) != 2 || len(d.InputContract.Order.StableKey) != 0 || !reflect.DeepEqual(d.InputContract.DefaultSelection, []string{"value"}) {
+		t.Fatalf("invalid Workbench descriptor: %#v, %v", d, err)
+	}
+	e := &QueryExecutorService{tokenCodec: newQueryTokenCodec([]byte("0123456789abcdef0123456789abcdef"))}
+	compile := func(req models.QueryExecutionRequest, protocol queryProtocol) (*compiledQueryPlan, error) {
+		return compileQueryPlan(q, &req, protocol, "postgresql", "SELECT id,value,location FROM source53", nil, nil, e.tokenCodec)
+	}
+	for _, req := range []models.QueryExecutionRequest{
+		{Select: []string{"id"}}, {Select: []string{"value", "id"}, Format: "csv"}, {OrderBy: []models.QueryOrder{{Field: "id", Direction: "asc"}}}, {Filter: &models.QueryFilter{Field: "id", Op: "eq", Value: 1}},
+	} {
+		if _, err := compile(req, queryProtocolREST); !errors.Is(err, ErrInvalidStructuredQuery) {
+			t.Fatalf("accepted excluded field %#v: %v", req, err)
+		}
+	}
+	plan, err := compile(models.QueryExecutionRequest{}, queryProtocolREST)
+	if err != nil || !reflect.DeepEqual(plan.SelectedFields, []string{"value"}) || !reflect.DeepEqual(plan.HiddenFields, []string{"id"}) {
+		t.Fatalf("plan %#v: %v", plan, err)
+	}
+	result, err := e.finalizeResult(q, plan, &plugin.QueryResult{Columns: []string{"id", "value", "extra"}, Rows: []map[string]any{{"id": int64(9), "value": 42, "extra": "secret"}}}, nil)
+	if err != nil || len(result.Data[0]) != 1 {
+		t.Fatalf("projection: %#v %v", result, err)
+	}
+	csv, err := e.FormatAsCSV(result)
+	if err != nil || string(csv) != "value\n42\n" {
+		t.Fatalf("unexpected csv %q %v", csv, err)
+	}
+	filter, err := e.DecodeFeatureID(q, result.FeatureIDs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ogc, err := compile(models.QueryExecutionRequest{Select: q.GetAllowedFields(), Format: "geojson", Filter: filter}, queryProtocolOGC)
+	if err != nil || !reflect.DeepEqual(ogc.SelectedFields, []string{"value", "location"}) {
+		t.Fatalf("feature lookup: %#v %v", ogc, err)
+	}
+	q.DataConfig["allowed_fields"] = []string{"value"}
+	q.DataConfig["filterable_fields"] = []string{"value"}
+	if _, err := e.DecodeFeatureID(q, result.FeatureIDs[0]); !errors.Is(err, ErrInvalidFeatureID) {
+		t.Fatalf("old ID accepted: %v", err)
+	}
+	if _, err := compile(models.QueryExecutionRequest{Format: "geojson"}, queryProtocolREST); !errors.Is(err, ErrInvalidStructuredQuery) {
+		t.Fatalf("implicit geometry: %v", err)
+	}
+	narrowed, err := BuildQueryConsumerDescriptor(q, false)
+	if err != nil || narrowed.OutputContract.Spatial != nil || narrowed.ContractFingerprint == d.ContractFingerprint {
+		t.Fatalf("narrowed contract: %#v %v", narrowed, err)
+	}
+	base, err := directSourceSQL(q, "postgresql")
+	if err != nil || strings.Contains(base, "location") {
+		t.Fatalf("excluded geometry in table projection: %q %v", base, err)
+	}
+}
+
+func TestAllowedOutputConfiguration(t *testing.T) {
+	table := testPublishedQueryService().GetTableInfo()
+	for _, bad := range []any{nil, []string{}, []any{"name", nil}, []string{"name", " name "}, []string{"missing"}, "name"} {
+		if validateQueryFieldPolicy(models.JSONB{"allowed_fields": bad}, table) == nil {
+			t.Fatalf("accepted %#v", bad)
+		}
+	}
+	for _, k := range []string{"default_fields", "filterable_fields"} {
+		if validateQueryFieldPolicy(models.JSONB{"allowed_fields": []string{"name"}, k: []string{"score"}}, table) == nil {
+			t.Fatal(k)
+		}
+	}
+}

@@ -214,6 +214,21 @@ func checkConsumerCatalog(t *testing.T, tx *gorm.DB) {
 	if detail, err := repo.GetConsumerServiceByID(7, fixtures[1].ID, models.ServiceActor{Tenant: 7, Principal: 1, Membership: 2}); err != nil || detail.ServiceName != "beta" {
 		t.Fatalf("consumer detail = %#v error=%v", detail, err)
 	}
+	for _, tc := range []struct {
+		fields  []string
+		spatial int64
+	}{{[]string{"name"}, 0}, {[]string{"location_other"}, 0}, {[]string{"name", "location"}, 1}} {
+		fixtures[1].DataConfig["allowed_fields"] = tc.fields
+		if err := tx.Model(&fixtures[1]).UpdateColumn("data_config", fixtures[1].DataConfig).Error; err != nil {
+			t.Fatal(err)
+		}
+		for kind, want := range map[string]int64{models.ConsumerOutputKindSpatialTabular: tc.spatial, models.ConsumerOutputKindTabular: 2 - tc.spatial} {
+			rows, total, err := repo.ListConsumerServices(models.ConsumerServiceListFilter{Actor: models.ServiceActor{Tenant: 7, Principal: 1, Membership: 2}, TenantID: 7, OutputKind: kind, Limit: 1})
+			if err != nil || total != want || len(rows) != int(min(want, 1)) {
+				t.Fatalf("fields=%v kind=%s total=%d rows=%d err=%v", tc.fields, kind, total, len(rows), err)
+			}
+		}
+	}
 }
 
 func consumerCatalogService(

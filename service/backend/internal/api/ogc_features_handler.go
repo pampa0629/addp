@@ -269,13 +269,13 @@ func (h *OGCFeaturesHandler) GetItems(c *gin.Context) {
 		}
 		limit = parsed
 	}
-	table := service.GetTableInfo()
-	if table == nil {
+	allowed := service.GetAllowedFields()
+	if len(allowed) == 0 {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": commoni18n.T(c, servicei18n.MsgQueryExecutionFailed)})
 		return
 	}
 	request := models.QueryExecutionRequest{
-		Select: table.FieldNames(), Format: "geojson",
+		Select: allowed, Format: "geojson",
 		Page: models.QueryPageRequest{Limit: limit, Cursor: strings.TrimSpace(c.Query("cursor"))},
 	}
 	if rawBBox := strings.TrimSpace(c.Query("bbox")); rawBBox != "" {
@@ -380,13 +380,13 @@ func (h *OGCFeaturesHandler) GetItem(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, servicei18n.MsgInvalidFeatureID)})
 		return
 	}
-	table := service.GetTableInfo()
-	if table == nil {
+	allowed := service.GetAllowedFields()
+	if len(allowed) == 0 {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": commoni18n.T(c, servicei18n.MsgQueryExecutionFailed)})
 		return
 	}
 	request := models.QueryExecutionRequest{
-		Select: table.FieldNames(), Filter: filter, Format: "geojson",
+		Select: allowed, Filter: filter, Format: "geojson",
 		Page: models.QueryPageRequest{Limit: 1},
 	}
 	result, err := h.executorSvc.ExecuteOGCQuery(queryProtectionContext(c), service, &request)
