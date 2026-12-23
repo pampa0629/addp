@@ -237,6 +237,37 @@ python3 monolith/deployment.py status
 
 Worker 和选装组件随站点启停，切换后端时保持运行，不增宿主端口。站点限隔离内网和回环 HTTP，完整观测另配专用证书与受控 HTTPS。就绪后另验 IAM 初始化、Gateway 业务接口、所选组件和外部数据链路。计算引擎及 Business 独立安装。
 
+#### 独立离线管理包
+
+可信管理终端可以单独安装管理包，执行正式 CLI 登录、CDC 诊断和写入授权核对。无需 Docker、站点凭据、AI 镜像或站点目录。原有已安装正式 CLI 的环境仍可按后文直接使用站点入口。
+
+**联网准备。** 在与管理终端相同的系统、架构和 Python 次版本上，按仓库 `common-python/README.md` 从 GitHub Release 获取官方 wheel 和同名 .sha256，完成摘要和 GitHub 构建证明验证。将这两个文件放在新的 wheels 目录。使用仓库根目录和可信的 Python 包源，以下命令只取二进制依赖。目录中的 wheel 会全部安装，勿混入无关文件。
+
+```bash
+python3 -m pip download --only-binary=:all: --dest wheels wheels/addp_common-*.whl
+python3 monolith/deployment.py package-admin --wheels wheels --output addp-admin
+tar -czf addp-admin.tar.gz addp-admin
+sha256sum addp-admin.tar.gz > addp-admin.tar.gz.sha256
+```
+
+**断网安装。** 用可信通道核实归档摘要，解到私有目录。管理终端需有 Python 3.11+、venv、ensurepip 和可用且已解锁的系统凭据存储。请在最终路径安装，已存在的 venv 不会被覆盖。安装只用包内文件，校验全部 wheel 后装入独立 venv。不要将已安装目录当作分发包。Linux Secret Service 的隔离验证不代表 CLI 正式发布平台支持范围有变化。
+
+```bash
+sha256sum -c addp-admin.tar.gz.sha256
+tar -xzpf addp-admin.tar.gz
+cd addp-admin
+./addp install-admin
+./addp cli --version
+url=https://addp.example.org
+./addp cli --base-url "$url" auth login --device
+./addp cli --base-url "$url" auth status
+./addp diagnose-cdc --base-url "$url" --tenant 2 --check-resume
+./addp review-writes --base-url "$url" --tenant 2 --principal 63
+./addp cli --base-url "$url" auth logout
+```
+
+将示例地址、租户和执行人换成实际值。按当前用户权限选择诊断命令。换用户前先退出。更新管理包时核验新包并解到新目录，保留旧目录直至新环境核验完成。管理包没有站点启停、升级或恢复入口。
+
 #### 按租户诊断 CDC
 
 在安装了正式 `addp-common` 的可信管理终端进入解包目录。使用有 `transfer.task.read` 权限的租户用户，通过正式 CLI 登录目标站点，核对当前租户。地址使用 HTTPS 或本机回环 HTTP。
@@ -331,6 +362,8 @@ addp --base-url "$url" auth login --device
 停机后的 `upgrade --check` 只核对部署条件，不访问业务接口，不代表授权已通过。
 
 **从 `487b686d9` 或 `15f4d8e5d` 的内置 PostgreSQL 站点升级。** `15f4d8e5d` 增加了外置数据库和 StarRocks 探测的可选设置，`209b3091c4` 仅更新了 StarRocks CA 的注释。除原有的 `487b686d9` 到 `15f4d8e5d` 路径外，这两个版本均可升级到采用上述新注释的模板，前提是目标发行包已声明对应来源。预检按方向核对模板的完整摘要，其他未经核准的差异即使只涉及注释也会被拒绝。升级保留原站点配置，不切换平台数据库，不叠加旧版 Inference 建桶步骤。
+
+**升级到 Worker 新默认值模板。** 从上述三种模板（含 `8175b2e803` 所用的注释更新版）升级时，仍须核对目标包声明的来源和模板完整摘要。升级沿用站点已生成的配置，保留 Quality Worker 的租约时长和各 Worker 原有的停机宽限。新装时 Quality Worker 默认租约为 30 秒，质量检查超时仍为 30 分钟。Meta、Transfer 有界任务、Quality 和 Security Worker 的停机宽限为 30 秒，Transfer 持续任务仍为 10 秒。
 
 **从 `76b9bc601` 的默认 MinIO 站点升级。** 仅当新版声明支持该来源且两侧部署模板符合已核对的版本时，升级会移除 System 与单体容器中的日志观察器凭据，保持独立 AI Workflow 禁用，并为已安装的 Inference 补充 Develop 地址。原站点的密码、管理员模式和组件选择保持不变。自定义存储绑定需单独适配。
 
