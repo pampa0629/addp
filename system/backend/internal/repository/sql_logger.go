@@ -42,10 +42,11 @@ func (l platformTrace) Trace(ctx context.Context, start time.Time, query func() 
 	if l.level == logger.Silent {
 		return
 	}
-	// System has always reported missing rows, unlike the shared polling logger.
+	// First-time registration and token issuance use an empty lookup to
+	// decide whether to insert. Only classify the trace; the caller still
+	// receives ErrRecordNotFound. Slow and Debug lookups remain observable.
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		commonlogger.L().ErrorContext(ctx, "数据库记录不存在", "component", "gorm", "source", filepath.Base(utils.FileWithLineNum()), "elapsed_ms", time.Since(start).Milliseconds())
-		return
+		err = nil
 	}
 	if err == nil && l.level < logger.Info && (l.level < logger.Warn || time.Since(start) <= 200*time.Millisecond) {
 		return

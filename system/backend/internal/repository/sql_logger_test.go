@@ -85,11 +85,24 @@ func TestPlatformSQLTrace(t *testing.T) {
 		}
 		out.Reset()
 	}
-	l.Trace(t.Context(), time.Now(), query, gorm.ErrRecordNotFound)
-	if !strings.Contains(out.String(), "数据库记录不存在") || strings.Contains(out.String(), marker) {
-		t.Fatal("missing row diagnostic changed")
+	// The first lookup during registration or OAuth issuance may legitimately
+	// have no row. A missing table above must still produce a real error.
+	type privateRow struct{ V string }
+	var row privateRow
+	lookup := func(db *gorm.DB) *gorm.DB {
+		return db.Table("private_rows").Where("v = ?", "private-canary-absent").Take(&row)
 	}
-	out.Reset()
+	if result := lookup(db); !errors.Is(result.Error, gorm.ErrRecordNotFound) || result.RowsAffected != 0 || out.Len() != 0 {
+		t.Fatal("expected an unlogged empty result with the original not-found error")
+	}
+	if result := lookup(db.Debug()); !errors.Is(result.Error, gorm.ErrRecordNotFound) {
+		t.Fatal("debug changed not-found result")
+	}
+	check("INFO", "SELECT", 0)
+	l.Trace(t.Context(), time.Now().Add(-time.Second), func() (string, int64) {
+		return "SELECT 'private-canary'", 0
+	}, gorm.ErrRecordNotFound)
+	check("WARN", "SELECT", 0)
 	l.Trace(t.Context(), time.Now(), func() (string, int64) { t.Fatal("fast query evaluated"); return "", 0 }, nil)
 	l.LogMode(logger.Silent).Trace(t.Context(), time.Now().Add(-time.Second), query, errors.New(marker))
 	if out.Len() != 0 {
