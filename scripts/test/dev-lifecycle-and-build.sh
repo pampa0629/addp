@@ -362,6 +362,28 @@ for flag in START_SYSTEM_BACKEND START_META_BACKEND START_META_WORKER START_GATE
 done
 '''
 env = dict(os.environ, ADDP_ONLINE_HOST='0', AI_WORKFLOW_SERVICE_CLIENT_SECRET='')
+knowledge_env = dict(env, ADDP_ONLINE_HOSTED='0', ADDP_DEV_KNOWLEDGE_ENABLED='true', KNOWLEDGE_DSN='private',
+                     KNOWLEDGE_SEARCH_KEY='index', KNOWLEDGE_SERVICE_CLIENT_SECRET='x'*32,
+                     KNOWLEDGE_READER='', KNOWLEDGE_DOCREADER_PORT='')
+for args, override, expected in [
+    (['-knowledge'], {}, 'true'), (['-all'], {}, 'true'), (['-asset'], {}, 'false'),
+    (['-knowledge'], {'ADDP_DEV_KNOWLEDGE_ENABLED': 'false'}, 'false'),
+    (['-knowledge'], {'KNOWLEDGE_SEARCH_KEY': ''}, None),
+    (['-knowledge'], {'KNOWLEDGE_SERVICE_CLIENT_SECRET': ''}, None),
+    (['-knowledge'], {'KNOWLEDGE_SERVICE_CLIENT_SECRET': 'x'*31}, None),
+    (['-knowledge'], {'KNOWLEDGE_SERVICE_CLIENT_SECRET': 'x'*73}, None),
+    (['-knowledge'], {'KNOWLEDGE_READER': sys.executable, 'KNOWLEDGE_DOCREADER_PORT': '9000'}, 'true'),
+    (['-knowledge'], {'KNOWLEDGE_READER': sys.executable, 'KNOWLEDGE_DOCREADER_PORT': '65536'}, None),
+]:
+    check = '\necho "$START_KNOWLEDGE_BACKEND $START_KNOWLEDGE_FRONTEND $START_MANAGER_BACKEND $START_INFERENCE_BACKEND"'
+    result = subprocess.run(['bash', '-c', script + check, '_', *args], env=dict(knowledge_env, **override),
+                            capture_output=True, text=True)
+    assert result.returncode == (1 if expected is None else 0), (args, result.stderr)
+    if expected:
+        flags = result.stdout.splitlines()[-1].split()
+        assert flags[0] == expected, (args, flags)
+        if args == ['-knowledge']:
+            assert flags[1:] == ['true', 'false', 'false'], flags
 for args, value, expected in [
     ([], '', 'false'), (['-all'], '  ', 'false'), (['-all'], 'x'*32, 'true'),
     (['-develop', '-inference'], 'x'*32, 'false'), (['-develop', '-ai-workflow'], 'x'*32, 'true'),
@@ -678,6 +700,8 @@ cases = [(name, args, failure) for name, args, failure in (
     ('runtime-union', ['-pointcloud-workflow', '-document-workflow'], ''),
     ('python-union', ['-copilot', '-agent', '-copilot'], ''),
     ('python-mixed', ['-system', '-copilot'], ''),
+    ('knowledge', ['-knowledge'], ''),
+    ('knowledge-missing', ['-knowledge'], 'knowledge-missing'),
     ('python-swagger-failure', ['-copilot'], 'swagger'),
     ('python-coverage-failure', ['-agent'], 'coverage'),
     ('swagger-failure', ['-all'], 'swagger'), ('swagger-failure-single', ['-system'], 'swagger'),
@@ -809,7 +833,8 @@ case "$FAIL_PHASE" in coverage) exit 1;; coverage-error) exit 2;; esac
     env = {k: v for k, v in os.environ.items() if not k.startswith('ADDP_LIFECYCLE_')}
     env.pop('TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET', None)
     env['ADDP_ONLINE_HOSTED'] = '1' if name == 'cdc-hosted-transfer' else '0'
-    env.update(ADDP_DATABASE_RUNTIME_USER='fixture-runtime', ADDP_DATABASE_RUNTIME_PASSWORD='fixture-password',
+    env.update(ADDP_DEV_KNOWLEDGE_ENABLED='true' if failure == 'knowledge-missing' else 'false', KNOWLEDGE_DSN='',
+               ADDP_DATABASE_RUNTIME_USER='fixture-runtime', ADDP_DATABASE_RUNTIME_PASSWORD='fixture-password',
                FIXTURE_SERVICE_CLIENT_SECRET='synthetic', ADDP_ONLINE_HOST='0', PATH=str(root / 'tools') + os.pathsep + env['PATH'], FIXTURE_ROOT=str(root),
                AI_WORKFLOW_SERVICE_CLIENT_SECRET={'ai-missing': '', 'ai-short': 'short-fixture'}.get(failure, 'x'*32),
                ADDP_ONLINE_TEST_USER_ACCESS_TOKEN='fixture', ADDP_TEST_MYSQL_DSN='fixture',
@@ -822,6 +847,9 @@ case "$FAIL_PHASE" in coverage) exit 1;; coverage-error) exit 2;; esac
     assert (result.returncode != 0) == bool(failure), (name, result.stdout + result.stderr)
     assert not (root / 'go-calls').exists(), 'restart must not clear the global Go cache'
     assert all(p.stat().st_mtime_ns == 1_600_000_000_000_000_000 for p in sources), 'source timestamps changed'
+    if failure == 'knowledge-missing':
+        assert 'KNOWLEDGE_DSN' in result.stderr and not (root / 'events').exists(), (name, result.stderr)
+        continue
     if failure in ('ai-missing', 'ai-short'):
         assert 'AI_WORKFLOW_SERVICE_CLIENT_SECRET' in result.stderr, (name, result.stderr)
         assert 'short-fixture' not in result.stdout + result.stderr
@@ -860,7 +888,7 @@ case "$FAIL_PHASE" in coverage) exit 1;; coverage-error) exit 2;; esac
     else:
         if swagger: docs(swagger)
         event(stop, 'stop')
-        py = [owner for owner in selected if owner in ('agent', 'copilot')]
+        py = [owner for owner in selected if owner in ('agent', 'copilot', 'knowledge')]
         for owner in py: backend(owner)
         if py: docs(' '.join(py))
     event('start ' + ('' if all_modules else ' '.join('-' + module for module in selected)))
@@ -1805,7 +1833,7 @@ assert source.index('✓ 后端就绪检查通过，选定 Worker 进程存活')
 rows = re.findall(r'"(\w+)\|(START_\w+)\|(\w+)\|([\w-]+)"', phase)
 assert sorted(name for name, *_ in rows) == sorted((
     'duckdb', 'geopython', 'math', 'model3d', 'pointcloud', 'document', 'ai',
-    'supermap', 'spark', 'jupyter', 'copilot', 'agent',
+    'supermap', 'spark', 'jupyter', 'copilot', 'agent', 'knowledge',
 ))
 assert {name for name, *_ in rows} == set(re.findall(r'^start_runtime_(\w+)\(\) \(', source, re.M))
 for mode in ('all', 'selected', 'none', 'failure'):
@@ -2787,7 +2815,7 @@ from pathlib import Path
 import json, os, re, shutil, subprocess, sys
 root, scratch = map(Path, sys.argv[1:])
 work = scratch/'python-build-identity'
-for module in ('agent', 'copilot'):
+for module in ('agent', 'copilot', 'knowledge'):
     backend = work/module/'backend'
     (backend/'venv/bin').mkdir(parents=True)
     (backend/'venv/bin/python').symlink_to(sys.executable)
@@ -2866,6 +2894,9 @@ for relative in ('agent/backend/__pycache__/cache.pyc','agent/backend/logs/proce
     path.parent.mkdir(parents=True,exist_ok=True)
     path.write_text('generated or secret')
 assert run()['ADDP_SOURCE_FINGERPRINT'] == before
+knowledge = run('knowledge')
+(work/'knowledge/backend/main.py').write_text('VALUE = 2')
+assert knowledge['ADDP_SOURCE_FINGERPRINT'] != run('knowledge')['ADDP_SOURCE_FINGERPRINT']
 copilot = run('copilot')
 assert copilot['ADDP_SOURCE_FINGERPRINT'] != run()['ADDP_SOURCE_FINGERPRINT']
 (work/'skills/fixture/SKILL.md').write_text('agent only changed')
@@ -2907,7 +2938,7 @@ from pathlib import Path
 import os, subprocess, sys
 root, scratch = map(Path, sys.argv[1:])
 source = (root/'scripts/dev/start.sh').read_text()
-for module in ('agent','copilot'):
+for module in ('agent','copilot','knowledge'):
     block = source.split('start_runtime_'+module+'() (',1)[1].split('\n)\n',1)[0]
     for running, failed in ((False,False),(False,True),(True,False)):
         work = scratch/f'identity-start-{module}-{running}-{failed}'
@@ -2922,7 +2953,9 @@ for module in ('agent','copilot'):
 YELLOW= GREEN= NC= RED=
 export ROOT_DIR="$1"; PROJECT_ROOT="$1"
 export PATH="$ROOT_DIR/mock-bin:$PATH"
-AGENT_BACKEND_PORT=8190; COPILOT_BACKEND_PORT=8087
+AGENT_BACKEND_PORT=8190; COPILOT_BACKEND_PORT=8087; KNOWLEDGE_BACKEND_PORT=8196
+wait_backend_ready() { [ "$1" = knowledge ] && [ "$3" = 8196 ]; }
+addp_dev_owned_listener() { [ "$1" = knowledge-backend ] && [ "$2" = 8196 ]; }
 cd "$ROOT_DIR"
 check_service_running() { [ "$RUNNING" = false ]; }
 addp_prepare_python_environment() { return 0; }
@@ -2934,11 +2967,13 @@ addp_prepare_python_build_identity() {
  export ADDP_BUILD_ID="formal-$2"
 }
 curl() { return 0; }
-'''+block+'\nwait\n'
+probe() (
+'''+block+'\nwait\n)\nprobe\n'
         result = subprocess.run(['bash','-c',harness,'_',str(work)],capture_output=True,text=True,
              env=dict(os.environ,RUNNING=str(running).lower(),FAILED=str(failed).lower()))
         events = (work/'events').read_text().splitlines() if (work/'events').exists() else []
-        expected = [] if running else ['deps','database','identity:'+module]+([] if failed else ['spawn:formal-'+module])
+        prepare = ['deps'] if module == 'knowledge' else ['deps', 'database']
+        expected = [] if running else prepare+['identity:'+module]+([] if failed else ['spawn:formal-'+module])
         assert events == expected, (module,running,failed,events,result.stdout,result.stderr)
         assert bool(result.returncode) == failed, (module,result.stdout,result.stderr)
 print('PASS: Python startup prepares identity after dependencies/database, refuses failure and leaves running processes untouched')

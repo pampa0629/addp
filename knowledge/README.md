@@ -2,7 +2,7 @@
 
 首版处理已由 Meta 扫描的 RustFS 单对象文本 PDF。一个请求处理一个库中的一份文档。原件留在 Business，Knowledge 保存关联、生效版本和分块，Meilisearch 保存派生文本，启用 Inference 后还可保存向量。**分块可能覆盖全文**，数据库、搜索索引、备份和模型输入都需要按来源敏感度管理。
 
-本目录提供独立 FastAPI 应用、[OpenAPI](backend/openapi.json)、[WeKnora 版本与定制记录](weknora/README.md)和[隔离验证](pilot/README.md)。[前端](frontend/)已登记到 Console、开发启动及 Compose 静态镜像。后端尚未接入 Gateway 和整套启动脚本。支持按关键词检索单份文档，不需要模型。没有文档目录接口、自动刷新、全库搜索、问答、OCR 或直接上传入口。
+本目录提供独立 FastAPI 应用、[OpenAPI](backend/openapi.json)、[WeKnora 版本与定制记录](weknora/README.md)和[隔离验证](pilot/README.md)。[前端](frontend/)已登记到 Console、开发启动及 Compose 静态镜像。本机开发可按需启动后端并通过 System 注册到 Gateway。支持按关键词检索单份文档，不需要模型。没有文档目录接口、自动刷新、全库搜索、问答、OCR 或直接上传入口。
 
 ## 工作区
 
@@ -44,13 +44,21 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 4. 未设置 `MANAGER_URL` 时可建库、列库、管理成员及解绑。当前尚无独立受保护的原件读取通道，依赖取件的操作返回 503，已有索引也不能绕过核验。需要复验现有 PDF 通道时才设置 `MANAGER_URL`，并依[修订记录](weknora/README.md#重建与复验)重建源码，从该树编译 `./cmd/addp-reader`。将可执行文件绝对路径写入 `KNOWLEDGE_READER`。仅在受控本机回环地址运行同版本 DocReader，设置 `KNOWLEDGE_DOCREADER_PORT`，启用 gRPC 认证时配置匹配的 `GRPC_AUTH_TOKEN`。本机调用未启用 TLS。解析子进程仅通过私有 Unix socket 取得本次授权的字节与摘要。
 5. 在 backend 下为 Python 3.12 准备 venv，使用该环境从本目录安装 requirements.txt。ASGI 入口为 `main:app`，须启用 lifespan。接口只供受控内网联调。
 
+### 本机开发启动
+
+默认仅启动前端。已获准的本地开发环境可在根 `.env` 设置 `ADDP_DEV_KNOWLEDGE_ENABLED=true`，并提供预置的 `KNOWLEDGE_DSN`、`KNOWLEDGE_SEARCH_KEY` 和独立的 `KNOWLEDGE_SERVICE_CLIENT_SECRET`（32 至 72 字节）。先按上文准备私有库和专用索引。脚本不初始化这两项资源。运行凭据与发布凭据分离，首次启用或轮换运行凭据需由负责联调的会话安排 System 重新加载。
+
+- `scripts/dev/start.sh -knowledge` 和全量启动按开关选择后端，复用开发环境声明发布流程。局部 `restart.sh -knowledge` 在停服前检查必要配置，停止后准备独立 Python 环境、同步 OpenAPI。后端仅监听本机回环，首选 8196，实际值见 `.dev-state/ports.env`。前后端均归 `stop.sh -knowledge` 管理。
+- 默认不启用 PDF 通道，也不启动 Manager 或 Inference。只有同时配置 `KNOWLEDGE_READER` 和 `KNOWLEDGE_DOCREADER_PORT` 才将开发环境的 Manager 地址传给 Knowledge。此时另需可用的 Manager 和 DocReader。无此通道时可建库、列库及管理成员，内容操作仍按上文限制。
+- 该开关仅用于本机开发。停用进程不等于撤销身份或删除索引。
+
 ### 通过 System 注册
 
-默认不设置 `KNOWLEDGE_BACKEND_PORT`，独立 ASGI 联调不登记实例，`/health/live` 返回构建身份，`/health/ready` 返回 503。未配置模型也无需服务身份。
+在开发脚本之外，未设置 `KNOWLEDGE_BACKEND_PORT` 的独立 ASGI 联调不登记实例，`/health/live` 返回构建身份，`/health/ready` 返回 503。未配置模型也无需服务身份。
 
 在有明确部署授权的环境连接 Gateway 时，先完成 System 的 [Knowledge 身份迁移](../system/docs/IAM数据模型与迁移规范.md#具体迁移约束)，再由部署端使用 `addp-knowledge-publisher` 发布 [knowledge/module-declaration.json](module-declaration.json)。运行进程仅使用 `KNOWLEDGE_SERVICE_CLIENT_SECRET`，不接收发布密钥。将 `SERVICE_HOST` 设为 Gateway 可达的服务主机，`KNOWLEDGE_BACKEND_PORT` 与本进程实际监听端口一致。监听须包含本机回环。未启用混合检索时只请求平台令牌，不请求租户令牌。
 
-启动时先检查 Knowledge 私有表可读。HTTP 开始监听后才登记，运行中由公共客户端续租并在退出时注销。就绪响应中的本地状态与 `registration_state` 分开，只有注册成功且 System 存在有效租约、模块已启用时，Gateway 才能发现后端。就绪不证明来源、检索或模型可用。未接入整套启动时，不会自动开通服务或注入凭据。
+启动时先检查 Knowledge 私有表可读。HTTP 开始监听后才登记，运行中由公共客户端续租并在退出时注销。就绪响应中的本地状态与 `registration_state` 分开，只有注册成功且 System 存在有效租约、模块已启用时，Gateway 才能发现后端。就绪不证明来源、检索或模型可用。
 
 ### 启用混合检索
 
