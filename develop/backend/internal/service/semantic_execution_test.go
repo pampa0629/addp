@@ -56,6 +56,10 @@ func semanticDiscovery(t *testing.T) *OperatorDiscoveryService {
 		save.Name, save.ID = "candidate_save", "candidate_save"
 		save.Parameters = []models.ParameterDescriptor{{Name: "reviewed", Type: "vector", ParamType: "input", Required: true}, access}
 		detection := instance
+		detection.Parameters = append(detection.Parameters, models.ParameterDescriptor{Name: "window_m", Type: "float"},
+			models.ParameterDescriptor{Name: "partition_index", Type: "integer"},
+			models.ParameterDescriptor{Name: "partition_count", Type: "integer"},
+			models.ParameterDescriptor{Name: "candidates", Type: "vector", ParamType: "input"})
 		detection.Name, detection.ID = "oriented_object_detect", "oriented_object_detect"
 		prompt := ops[1]
 		prompt.Name, prompt.ID = "prompt_segment", "prompt_segment"
@@ -148,6 +152,32 @@ func configureDetection(nodes []map[string]any) {
 	delete(save, "input_raster")
 }
 
+func TestDetectionGroundWindow(t *testing.T) {
+	def := semanticDAG()
+	nodes, _ := workflowTasksFromInterface(def["tasks"])
+	params := nodes[1]["params"].(map[string]any)
+	delete(params, "scale")
+	params["window_m"] = 64.0
+	if _, err := segmentationFromDAG(def); err == nil {
+		t.Fatal("accepted ground window on semantic segmentation")
+	}
+	configureDetection(nodes)
+	if _, err := segmentationFromDAG(def); err != nil {
+		t.Fatal(err)
+	}
+	params["scale"] = 1.0
+	if _, err := segmentationFromDAG(def); err == nil {
+		t.Fatal("accepted two sampling modes")
+	}
+	delete(params, "scale")
+	for _, value := range []any{nil, "64", true, 0.5, -1.0} {
+		params["window_m"] = value
+		if _, err := segmentationFromDAG(def); err == nil {
+			t.Fatalf("accepted window_m=%v", value)
+		}
+	}
+}
+
 func TestSemanticOrchestrationInputs(t *testing.T) {
 	for _, op := range []string{"semantic_segment", "instance_segment", "oriented_object_detect", "prompt_segment"} {
 		t.Run(op, func(t *testing.T) { testOrchestrationInputs(t, op) })
@@ -170,6 +200,9 @@ func testOrchestrationInputs(t *testing.T, op string) {
 	}
 	if op == "oriented_object_detect" {
 		configureDetection(nodes)
+		params := nodes[1]["params"].(map[string]any)
+		delete(params, "scale")
+		params["window_m"] = 64.0
 		req, err := segmentationFromDAG(def)
 		if err != nil || !req.detection || req.instance {
 			t.Fatal(req, err)
@@ -198,6 +231,9 @@ func testOrchestrationInputs(t *testing.T, op string) {
 		}
 		if op == "oriented_object_detect" || op == "instance_segment" {
 			resolved, _ := workflowTasksFromInterface(got.Workflow["tasks"])
+			if op == "oriented_object_detect" && resolved[1]["params"].(map[string]any)["window_m"] != 64.0 {
+				t.Fatal("saved ground window lost")
+			}
 			if resolved[1]["params"].(map[string]any)["multi_view"] != true {
 				t.Fatal("saved multi_view setting lost")
 			}
@@ -220,7 +256,7 @@ func testOrchestrationInputs(t *testing.T, op string) {
 		{"load": map[string]any{"locator": upstream}}, {"load": map[string]any{"access_plan": map[string]any{}}},
 		{"segment": map[string]any{"model_profile_id": "other"}}, {"segment": map[string]any{"threshold": 0.5}},
 		{"segment": map[string]any{"multi_view": false}}, {"segment": map[string]any{"target": "road"}},
-		{"segment": map[string]any{"scale": 4}}, {"save": map[string]any{"write_mode": "replace"}},
+		{"segment": map[string]any{"window_m": 32.0}}, {"segment": map[string]any{"scale": 4}}, {"save": map[string]any{"write_mode": "replace"}},
 		{"save": map[string]any{"target_resource": map[string]any{"parent_locator": "addp://engine/4/path/results?type=directory", "name": "other.tif"}}},
 	} {
 		if _, err := d.resolveWorkflowExecutionParameters(ctx, 12, def, params, 7, true); err == nil {
@@ -481,8 +517,58 @@ func reviewDAG() map[string]any {
 	return def
 }
 
+func TestDetectionPartitions(t *testing.T) {
+	def := semanticDAG()
+	nodes, _ := workflowTasksFromInterface(def["tasks"])
+	configureDetection(nodes)
+	params := nodes[1]["params"].(map[string]any)
+	params["partition_count"] = 2
+	for _, index := range []any{nil, true, 0, 1.5, "1", 2, 3} {
+		params["partition_index"] = index
+		if _, err := segmentationFromDAG(def); err == nil {
+			t.Fatalf("accepted index %v without previous candidates", index)
+		}
+	}
+	params["partition_index"] = 1
+	for _, count := range []any{nil, false, 1, 3.2, 65} {
+		params["partition_count"] = count
+		if _, err := segmentationFromDAG(def); err == nil {
+			t.Fatalf("accepted count %v", count)
+		}
+	}
+	params["partition_count"] = 3
+	if _, err := segmentationFromDAG(def); err != nil {
+		t.Fatal(err)
+	}
+	params["candidates"] = map[string]any{"$ref": "load"}
+	if _, err := segmentationFromDAG(def); err == nil {
+		t.Fatal("accepted extra candidates in first part")
+	}
+	def = reviewDAG()
+	nodes, _ = workflowTasksFromInterface(def["tasks"])
+	nodes[1]["operator"] = "oriented_object_detect"
+	params = nodes[1]["params"].(map[string]any)
+	params["partition_index"], params["partition_count"] = 1, 3
+	if _, err := segmentationFromDAG(def); err == nil {
+		t.Fatal("first partition accepted a candidate input")
+	}
+	params["partition_index"] = 2
+	for _, key := range []string{"partition_count", "partition_index"} {
+		if _, err := semanticDiscovery(t).resolveWorkflowExecutionParameters(t.Context(), 12, def,
+			map[string]any{"segment": map[string]any{key: 3}}, 7, true); err == nil {
+			t.Fatalf("accepted orchestration override of %s", key)
+		}
+	}
+	checkCandidateBindings(t, def)
+}
+
 func TestBuildingReviewBindings(t *testing.T) {
-	ctx, d, def := t.Context(), semanticDiscovery(t), reviewDAG()
+	checkCandidateBindings(t, reviewDAG())
+}
+
+func checkCandidateBindings(t *testing.T, def map[string]any) {
+	t.Helper()
+	ctx, d := t.Context(), semanticDiscovery(t)
 	result, err := d.ValidateWorkflowForTenant(ctx, 12, def, 7)
 	if err != nil || !result.Valid {
 		t.Fatal(result, err)
@@ -528,11 +614,17 @@ func TestBuildingReviewBindings(t *testing.T) {
 		{1, "endpoint", "other"}, {2, "target_name", "review.tif"}, {2, "write_mode", "replace"}, {2, "reviewed", map[string]any{"$ref": "polygons"}},
 		{3, "locator", "addp://engine/1/path/x.geojson?type=directory"}, {3, "locator", "addp://engine/1/path/x.tif?type=file"},
 	} {
-		dag := reviewDAG()
-		tasks, _ := workflowTasksFromInterface(dag["tasks"])
-		tasks[bad.index]["params"].(map[string]any)[bad.field] = bad.value
-		if _, err := segmentationFromDAG(dag); err == nil {
+		tasks, _ := workflowTasksFromInterface(def["tasks"])
+		params := tasks[bad.index]["params"].(map[string]any)
+		original, present := params[bad.field]
+		params[bad.field] = bad.value
+		if _, err := segmentationFromDAG(def); err == nil {
 			t.Errorf("accepted %v", bad)
+		}
+		if present {
+			params[bad.field] = original
+		} else {
+			delete(params, bad.field)
 		}
 	}
 	nodes, _ := workflowTasksFromInterface(def["tasks"])
