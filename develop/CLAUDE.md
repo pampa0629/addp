@@ -4,9 +4,9 @@ Develop 的任务、执行策略、私有文件、导出会话和保护投影由
 
 阅读导航：[关键架构](#关键架构)、[数据库文档](#数据库文档)、[开发场景](#常见开发场景)、[注意事项](#注意事项)、[开发与验证](#开发与验证)、[相关文档](#相关文档)。
 
-查询编辑器的 Monaco 配色读取已应用的共享主题 CSS 变量，经浏览器解析为十六进制后，通过 `defineTheme` 原位刷新背景、行号、选择区及补全/悬浮控件；不能把 Element Plus 的 RGB 变量直接交给仅接受十六进制的主题接口。不接受固定主题 prop，不复制 Console 主题协议或系统偏好监听。切换四主题或系统深浅偏好不得替换模型、查询内容、光标、视口及撤销历史，组件卸载时清理主题观察器。回归由现有 `make test-develop-frontend` 和 Develop Frontend CI 自动覆盖。
+**Monaco 主题**　从已应用 CSS 变量经浏览器解析十六进制色，`defineTheme` 原位更新背景、行号、选区、补全和悬浮控件。不直传 Element Plus RGB，不另建主题 prop、Console 协议或系统监听。四主题及系统深浅切换保留模型、文本、光标、视口和撤销历史，卸载清观察器。
 
-正式部署 `graph-protection` 的 Develop 四主题验收还必须检查真实编辑区、行号、补全菜单及其选中行配色，并确认打开/关闭补全后查询文本保留。已有浏览器报告增加必需事实 `theme_editor_colors=true` 和 `theme_completion_colors=true`；缺失、非布尔或失败值均拒绝，不以旧图结果画布配色证据代替编辑器验收。复用相同普通 User、合成图、正式构建/Nginx 和清理范围，未增加业务写入、账号或验收入口。最小确定性入口为 `make test-graph-online-runner`，真实结果由同一 Neo4j Hosted T4 单独记录。
+`make test-develop-frontend` 与 Frontend CI 验组件，`make test-graph-online-runner` 验报告。`graph-protection` 另以同一普通 User、合成图、正式构建和 Nginx 验四主题编辑区、行号、补全菜单和选中行，开关补全须保留文本。`theme_editor_colors`、`theme_completion_colors` 均须为布尔 true，旧画布证据不足。Neo4j Hosted T4 独立记录，沿用原清理范围。
 
 导出发起用户来源核验复用 `common/exportartifact`：派发前持久化 Transfer UUID 与完整请求摘要，`POST /runtime/export-sessions/{id}/execution-source` 仅允许 `addp-transfer` 持有 `develop.export_provenance.read` 核验有效待执行会话。只返回发起用户事实，不开放文件下载或数据权限。最小验证入口为 `make test-module MODULE=develop`；Common 变更按 `make test-changed` 扩散验证。
 
@@ -32,35 +32,11 @@ Spark Workflow 的加载资源选择器还支持 Elasticsearch `index` locator�
 
 ### 统一执行架构
 
-```
-前端请求（SQL/工作流/Notebook）
-  ↓
-DevExecutor（校验请求、冻结内容与授权事实，持久化 pending execution）
-  ↓
-ExecutionSupervisor（按类型额度领取、维护 lease；失联收敛失败，不自动重放）
-  ↓
-ExecutionService（持有效 lease 调用所属执行器）
-  ├─ 查询执行 → SQLEngineService / FederatedQueryService / GraphQueryProvider
-  │  ├─ 普通查询通过 System 获取单引擎执行期连接
-  │  ├─ 普通 SQL 使用 common/dbbridge 执行查询
-  │  ├─ DuckDB 联邦查询按 execution_config.engine_id 解析真实 Runtime Engine
-  │  ├─ 独立 DuckDB Runtime 消费授权并取得各 Source Engine 连接
-  │  └─ 返回服务端受限的表格或图结果预览
-  ├─ 工作流执行 → WorkflowEngineService
-  │  ├─ 解析工作流 JSON（DAG 结构）
-  │  ├─ 调用 GeoPython Workflow 运行时（矢量、表格与栅格算子）
-  │  ├─ 或调用 Spark Workflow 运行时（大数据空间计算，执行时绑定 Spark 通用引擎资源）
-  │  └─ 返回执行结果（GeoJSON/DataFrame）
-  └─ Notebook（script）→ 当前拒绝实际派发，记录 authorization_unavailable
-     ├─ 提交时已经冻结 Notebook 内容 SHA-256
-     ├─ NotebookExecutionService / Jupyter 已具备下载字节的 SHA-256 核验
-     └─ 待确认并接入可核验撤权的运行授权后，才能启用无头执行
-  ↓
-TaskExecutionRepository（统一执行记录持久化）
-  └─ common.task_executions 表（module=develop）
-```
+DevExecutor 校验请求、冻结内容与授权，TaskExecutionRepository 写 `common.task_executions`（`module=develop`、pending）。ExecutionSupervisor 按[Develop 执行策略](../docs/spec/configuration/执行与模块策略.md#develop-执行策略)分类型领取并维护 lease，ExecutionService 持租约派发。失联收敛失败，不自动重放，远端是否终止另核。见[执行监督与授权](../docs/spec/tasks/模块任务契约.md#develop-执行监督与授权)。
 
-Query、Workflow、Notebook 的每 Backend 额度、默认值、租户覆盖范围与热更新统一见[Develop 执行策略](../docs/spec/configuration/执行与模块策略.md#develop-执行策略)，唯一队列、额度隔离与失联处理见[执行监督与授权](../docs/spec/tasks/模块任务契约.md#develop-执行监督与授权)。持久队列和 lease 不等于远端强制停止：本地失联收敛失败后不自动重放，不能承诺远端程序已经停止。
+- Query 经 SQLEngineService、FederatedQueryService 或 GraphQueryProvider 返回有界表格／图。普通 SQL 用 System 执行期连接和 `common/dbbridge`。DuckDB 按 `execution_config.engine_id` 解析真实 Runtime，由独立 Runtime 消费授权取各源连接。
+- WorkflowEngineService 解析 DAG，GeoPython 跑矢量、表格与栅格，Spark Workflow 显式绑定 Spark 通用引擎。结果为 GeoJSON／DataFrame。
+- Notebook 提交冻结 SHA-256，当前领取后拒绝派发。见[排队执行与内容摘要](#排队执行与内容摘要)。
 
 FalkorDB 业务引擎复用现有 Cypher preflight、参数、Execution Authorization、PreparedGraphQuery、共享图结果与保护门禁，必须显式传递目标 graph locator；无需先创建 Graph 知识图谱实例。`make test-common-falkordb` 的独占真实引擎场景调用 DevExecutor 正式 query 分支，验证执行期连接、表格／图结果、类型化参数、写语句拒绝及受保护目标零结果。该 T2 不是登录／Gateway／浏览器 Hosted T4。支持版本与本地只读语法边界以引擎插件和技术栈规范为准。
 
@@ -108,9 +84,15 @@ Spark MinIO 保存固定普通 Parquet + create。Develop 以目标名称末段�
 
 画布导入或重开后，纯 `depends_on` 顺序边以虚线保留，保存时只写回依赖，不合成输入 `$ref` 或占用输入参数。实际数据连线继续使用现有输入端口主路径；保存、重开后的参数保真回归由 `make test-develop-frontend` 及既有 Develop Frontend CI 自动发现。
 
-Model3D 的 DAE、3DS、MAX 转 GLB，SuperMap 的 SGM 转 OSGB，以及 Document 的 PPTX 转 PDF 均通过显式 Adapter 接入。DAE、3DS、MAX 从所选主文件定位父目录并保留 entrypoint，以供运行时读取相邻资源；SGM 和 PPTX 使用单文件源。MAX 公开 `source_unit` 与 `texture_files`，PPTX 公开 `strip_embedded_media`；选项的名称和说明使用 Develop 国际化消息，算子发现按请求语言返回。输出只写用户选择的业务存储，复用现有授权、稳定输出与 Meta 扫描，不登记 Manager 私有快显结果，也不在单引擎工作流中隐式调用另一运行时。验证沿用 `make test-module MODULE=develop`，新增 Go 测试由现有 Go CI 自动发现，无新增依赖或门禁。
+显式 Adapter 按请求语言返回 Develop 国际化选项。输出只写所选业务存储，沿用授权、稳定输出与 Meta 扫描，不登记 Manager 私有快显或隐式跨 Runtime。
 
-`vector_to_pmtiles`（矢量切片）复用标准访问计划和业务产物主线，首版只接受已扫描的 Shapefile／GeoJSON 文件或对象。Develop 根据精确 Meta item 身份、格式、字段、范围及 SRID 派生内部 tile；用户只保存源和目标 locator、层级、图层名与显式属性数组。默认不带业务属性，拒绝几何列、未知／重复字段、无效层级、过期 item 身份和缺失空间事实。Runtime 的 access_plan、tile、options 不公开；保存重开继续复用结构化数组参数。验证沿 `make test-module MODULE=develop`、`make test-develop-frontend` 及既有 Develop Go／Frontend CI；GeoPython 原生 GDAL 与 Manager 调用契约另由各 owner 既有门禁覆盖，不新增 CI 路线。
+| 转换 | 公开输入与派生 |
+|---|---|
+| Model3D DAE／3DS／MAX → GLB | 由主文件定位父目录，保留 entrypoint 读相邻资源。MAX 另收 `source_unit`、`texture_files` |
+| SuperMap SGM → OSGB、Document PPTX → PDF | 单文件。PPTX 另收 `strip_embedded_media` |
+| `vector_to_pmtiles` | 仅已扫描的 Shapefile／GeoJSON 文件或对象。保存源／目标 locator、层级、图层名及显式属性数组，默认无属性，重开保留结构。按精确 Meta 身份、格式、字段、范围与 SRID 派生 tile。拒绝几何列、未知／重复字段、非法层级、过期身份或空间事实缺失。`access_plan`、tile、options 不公开 |
+
+复用 `make test-module MODULE=develop` 与 Go CI。切片另验 `make test-develop-frontend` 和前端 CI，原生 GDAL、Manager 调用由各 Owner 验证。
 
 参数面板中的公开 `array/object/json` 参数统一以 JSON 文本编辑，保存时还原结构化值；重新打开已保存节点必须保留数组和对象内容，不得显示 `[object Object]` 或将数组退化为逗号拼接的字符串。浏览器回归由既有 `make test-develop-frontend` 和 Frontend CI 自动发现。
 
@@ -118,11 +100,9 @@ Model3D 的 DAE、3DS、MAX 转 GLB，SuperMap 的 SGM 转 OSGB，以及 Documen
 
 ### 专业执行结果读取
 
-只读私有文件工作流的有界表格明细复用 `/executions/{execution_id}/result`；当前本人及来源 read Grant、数据保护逐次检查，最多 5 分钟进程内暂存，历史与 TaskProvider 仍只有摘要。执行详情页通过“查看当次明细”显式加载，复用共享表格、分页和截止清理，用户选择有限数值列求和；下载复用正式导出会话、Transfer JSON/CSV pipeline 和当前用户复核，文件交付不超过原明细截止；不提供客户端 CSV 旁路。边界与限额沿[Develop 资源与执行](../docs/spec/workflow/Develop资源与执行.md)，私有机器交付沿[HTTP 协议](../docs/spec/workflow/HTTP协议.md#工作流执行私有文件)。
-
-Monitor 的[通用安全诊断](../docs/spec/tasks/执行监控.md#执行详情与安全投影)与 Develop 本人专业结果分别授权。Develop 专业详情、轮询、列表、日志与查询导出只读取当前 User 本人的 execution；Tenant、Principal、Membership 和授权版本必须与持久来源事实一致。query/workflow 额外要求当前 `develop.data_read.execute`，script 要求 `develop.notebook.read`，入口仍要求 `develop.task.read`。旧记录无可信主体或授权变化后返回不可见，不回查当前任务定义猜测历史权限；不增加结果分享或重授权路径。新 Script execution 从已验证 AuthContext 保存来源事实。专业响应不暴露执行授权引用；列表不混入同租户其他人的配置及结果。
-
-TaskProvider 状态读取只接受 addp-orchestrator Service，限定 source=orchestrator 且父执行属于同 Tenant 的 Orchestrator。共享状态响应使用安全投影和稳定 outputs，不包含专业结果。标准验证使用 `make test-module MODULE=develop`；Common 变更另运行 `make test-go`，Swagger 生成与覆盖同步。真实认证/Gateway/Worker 联调属于 T4，未运行不能计为通过。
+- **本人读取**　详情、轮询、列表、日志和查询导出均核持久 Tenant、Principal、Membership、授权版本及 `develop.task.read`。query/workflow 另需 `develop.data_read.execute`，script 需 `develop.notebook.read`。新脚本从可信 AuthContext 留存身份。来源缺失或变更即不可见，不按当前任务反推、分享或重新授权。不露执行授权引用或他人结果。Monitor [通用安全诊断](../docs/spec/tasks/执行监控.md#执行详情与安全投影)单独授权。
+- **私有文件只读工作流**　详情显式从 `/executions/{execution_id}/result` 取当次有界表格，逐次核本人、read Grant 与保护，进程暂存最多 5 分钟。共享表格支持分页、有限数值列求和与到期清理。经正式导出会话和 Transfer JSON/CSV 交付，复核用户且不延长截止，不走客户端 CSV。历史与 TaskProvider 仅摘要。见[Develop 资源与执行](../docs/spec/workflow/Develop资源与执行.md)和[HTTP 协议](../docs/spec/workflow/HTTP协议.md#工作流执行私有文件)。
+- **服务状态**　[TaskProvider](#taskprovider-边界) 仅返回安全投影和稳定 outputs。核 `source=orchestrator` 及同租户 Orchestrator 父执行。`make test-module MODULE=develop` 验模块，涉及 Common 另跑 `make test-go`，同步 Swagger 生成和覆盖。真实认证、Gateway 和 Worker 另验 T4。
 
 ### TaskProvider 边界
 
@@ -151,15 +131,15 @@ Develop 前端不提供模块级执行列表。任务行“最近执行”按批
 
 ### 查询工作台与预检
 
-查询引擎与联邦存储来源的消费列表必须按当前 User 的有效 metadata_read／read 来源过滤，不能将 Tenant Service 读取的 Runtime Descriptor 直接交付为全部可见来源。Develop 通过统一 System Client 调用固定 `develop-navigation`（既有 `develop.task.read`），复用当前个人／组织来源、Meta身份边界及事实返回后的最终规则重核。`GET /engines` 按查询能力返回有权存储引擎及原纯计算 Runtime；`GET /source-engines?target_engine_id=…` 按所选联邦查询目标返回当前可见存储来源及其 catalog 名。Trino 来源须匹配部署批准的登记 ID 和连接版本，catalog 名取自同一份部署清单。两者均不可缓存；依赖失败不回退全量。能力与数据可见性分开，DuckDB等纯计算Runtime不因此取得来源权限。撤权／到期在下一次列表读取和实际数据检查生效，不设置页面定时；刷新后无权绑定不可操作，资源树、补全与迟到响应失效，查询文本及原任务定义不被改写。
+消费导航由 System Client 的 `develop-navigation` 核 `develop.task.read` 和当前 User 个人／组织 `metadata_read` 或 `read`，Meta 返回后重核。`GET /engines` 列可见查询引擎和纯计算 Runtime。`GET /source-engines?target_engine_id=…` 列可见存储及 catalog，Trino 按部署清单匹配登记 ID 与连接版本。两者禁缓存，失败不回退机器全量。撤权／到期在下次读取及实际核权生效。刷新使无权绑定、资源树、补全与旧响应失效，不定时改写文本或任务。
 
 工作台取得非空的可见 Trino 来源后，Develop 按批准摘要在本进程内最多异步预热一次。仅校验固定的 `EXPLAIN (TYPE VALIDATE) SELECT 1`，限时 3 秒，独立回调只准 ExecuteQuery，禁止访问 catalog 和表。预热失败不阻塞列表或重试，不复用用户凭据、授权、查询计划或结果。用户 SQL 仍须独立证明非空读取集。单独重启 Trino 而批准摘要未变时，已预热的 Develop 进程不会再次触发。
 
-查询工作台固定使用左侧 Meta 技术资源树、右侧编辑器与结果上下分栏。资源树直接消费 Meta resource-tree，不新增 Develop 私有 Engine Catalog API；native query engine 同时是 Runtime Engine 与 Source Engine，因此只展示当前 Engine 的原生路径；声明 `compute.query.federation.supported=true` 的共享 Runtime 不拥有可导航的 Engine Catalog，工作台必须按 `federation.source_engine_types` 过滤并展示当前 Tenant 的 Source Engine 资源树。查询语言、默认语言和结果类型从 `capabilities.compute.query` 读取。即时查询只调用 `POST /api/v1/develop/executions` 创建 `task_type=query`、`source_task_id=null` 的 execution，再按 execution ID 回查结果；不保留 `/develop/execute`。查询任务统一在 `/develop/tasks` 管理，不保留 `/develop/sql-tasks`。
+左侧直接用 Meta resource-tree，右侧上下分栏显示编辑器与结果。`capabilities.compute.query` 决定语言、默认值与结果类型。原生目标也是来源，只列本引擎路径。`compute.query.federation.supported=true` 的共享 Runtime 无自有目录，按 `federation.source_engine_types` 筛租户来源，不继承读权。即时查询按[查询示例](#场景-1执行-sql-查询)创建 `task_type=query` 执行，任务统一在 `/develop/tasks` 管理。
 
 查询编辑器的目录选择是来源上下文；声明联邦查询能力时，选中的 Source locator 只用于资源事实、模板和 Copilot，不得作为原生 `target_locator` 进入预检、即时执行或任务保存。`execution_config.engine_id` 仍绑定所选计算目标，Source 集合由后端解析并冻结；原生查询保留同引擎 `target_locator` 校验，关系参数查询也不携带该原生提示。前端统一使用同一能力驱动的投影，不能按 Spark 或 DuckDB 名称分支。
 
-查询工作台语句诊断统一消费 `POST /api/v1/develop/query-preflight` 返回的 Provider `QueryAnalysis`。前端不得按关键字、正则、通用分词或 Meta 样本字段自行诊断 SQL、MQL、Cypher；`schema_coverage` 为 `sampled` 或 `unknown` 时不得显示“字段不存在”。关系参数编辑态只由 Develop PostgreSQL AST 编译器校验已声明的裸关系参数名、CTE 和作用域结构，覆盖度固定为 `unknown`；执行期 locator 绑定后的真实语义仍由同一 Provider 计划验证。查询编辑器以唯一“查询参数”面板按定义顺序展示全部参数；面板只把裸 `name` 作为唯一参数名，不显示第二套“参数名称”“引用标识”或语言语法字段。`type=relation` 在界面中显示为“数据表”，其余类型显示对应值类型，不再建立“任务输入”“关系输入”“数据输入”“值参数”等平行入口；插入动作按当前查询语言和参数类型生成正确语法。
+`POST /api/v1/develop/query-preflight` 只展示 Provider `QueryAnalysis`，禁止用关键字、正则、分词或 Meta 样本自行诊断。`schema_coverage=sampled|unknown` 不报字段不存在。关系参数编辑期由 Develop PostgreSQL AST 核裸名声明、CTE 与作用域，覆盖度 unknown，执行时由同一 Provider 计划验 locator 绑定语义。唯一“查询参数”面板按定义排序，只显裸 `name`，`relation` 显示“数据表”，其余显值类型。按语言和类型插入。
 
 ES DSL 查询沿用普通 query 执行及 TaskProvider 契约主路径；`POST /query-preflight` 的请求校验与 Swagger 枚举必须包含 `sql`、`mql`、`cypher`、`es_dsl`，预检仍由当前 Engine Provider 判定只读子集。首版不声明参数能力，公共引用分析返回空引用集，空定义形成闭合空输入契约；任何非空参数定义或本次参数覆盖都拒绝，JSON 与受控只读子集仍由 ES Provider 校验。对应回归纳入 `make test-common-elasticsearch-unit` 和既有 Go workspace CI。
 
@@ -167,7 +147,7 @@ ES DSL 查询沿用普通 query 执行及 TaskProvider 契约主路径；`POST /
 
 #### 原生查询来源授权
 
-2026-11-18 已确认可信源库管理员边界，PG、GaussDB、MySQL 与 TiDB 须分别完成原生验证。业务来源包括用户 SQL 的表、JOIN、子查询和 CTE；管理员配置的索引由源库处理。查询引擎可见与具备 EA `read` 效果均不替代 DataItem 读取 Grant；手写、保存后执行和样例真实试读须按实际完整来源判权。Provider 对同一实际执行证明 ReadSet 和来源绑定，System 复用当前精确／节点／根 Grant 及 Meta 后的最终规则重核，Develop 负责源读取前、下一批及交付前接线，Security 独立保护内容。未知来源或绑定不可得时拒绝，不回退普通 Execute；拒绝／取消／到期释放本轮会话和临时结果，不自动重跑。具体边界与后续未接入范围见[逻辑资源目标与执行约束](../docs/spec/addp授权上下文规范.md#554-逻辑资源目标与执行约束)，不得将本段方案状态记为已通过产品验收。
+手写、任务与样例真实试读均按[原生来源绑定](../docs/spec/authorization/读取裁决与查询绑定.md#develop-原生查询的来源授权与执行绑定)核表、JOIN、子查询及 CTE。可信 DBA 的索引归源库。引擎可见或 EA `read` 不授 DataItem 权。Develop 在读前、续批和交付前接入 Provider 完整 ReadSet、System 最新规则与独立 Security。来源或绑定未知即拒绝，无普通 Execute 回退。拒绝、取消或到期清会话及临时结果，不重跑。PG、GaussDB、MySQL、TiDB 分验，覆盖范围见[逻辑资源目标与执行约束](../docs/spec/addp授权上下文规范.md#554-逻辑资源目标与执行约束)。
 
 #### 读取计划与保护范围
 
@@ -239,7 +219,7 @@ Query Execution Service 使用 PostgreSQL AST 验证关系作用域，只把与�
 
 ### 查询全量导出
 
-查询结果区必须区分有限预览与全部结果导出：预览只用于有界展示，不提供“下载预览”旁路；单 Engine 表格查询 execution 成功后，只有当前实例声明 compute.query.read_session 且支持该查询语言时才启用“导出全部结果”，不以预览是否截断为前提；缺少能力时禁用入口并提示暂不支持完整查询结果导出。后端创建前通过 System Runtime Descriptor 复核同一实例能力，缺少能力返回 422/query_export_unsupported，描述读取失败仍为 503，不先签发执行授权或创建导出会话。DuckDB 联邦查询在具备统一流式查询 Provider 前不得显示该入口。
+成功的单 Engine 表格 execution 仅在实例 `compute.query.read_session` 支持当前语言时开放全量导出，与截断无关。不下载预览，能力不足禁用并提示，DuckDB 联邦缺统一流式 Provider 时隐藏。创建会话或签 EA 前重查 System Runtime Descriptor，缺能力返 422／`query_export_unsupported`，读取失败返 503。
 
 `POST /api/v1/develop/executions/{execution_id}/exports` 使用成功 execution 的只读快照，通过 Common Transfer Client 创建无任务定义的 bounded `sync`。快照字段、全部关系输入的稳定排序、同计划 ReadSet 校验和流式读取统一见[查询导出契约](../docs/spec/tasks/模块任务契约.md#develop-开发任务)，不得重新解析 SQL 或只记录单个输入。
 
@@ -257,9 +237,17 @@ Backend 内嵌唯一监督器统一领取。execution 的创建入口、冻结�
 
 ### Copilot 范围与资源事实
 
-查询工作台 Copilot 只在当前选中的 Query Runtime 范围内生成候选查询语言。前端必须提交当前 Runtime `engine_id` 和 capability 声明的 `query_language`；已有具体 data item 选择时直接提交其 locator（联邦 Runtime 下 locator 保留 Source Engine ID），已有明确容器范围但尚未确定具体 data item 时通过 `resource_scope_locator` 提交 discovery scope，未选择范围时 Copilot 通过带该 Runtime `engine_id` 的共享 `data.search` 粗筛。范围枚举统一走 `resource.children.list → resource.facts.get`，全局发现统一走 `data.search → resource.ancestors.get → resource.facts.get`。同一输入角色存在多个候选时由用户确认一个。Copilot 不得扫描其他工作台 Runtime、拼接 locator、假定字段名或直接执行生成结果；生成的 `query` 和 `query_parameters[]` 必须作为同一查询草稿原子回填编辑器与参数面板，之后仍走同一 preflight 和 execution 主路径。
+只在所选 Runtime 提交 `engine_id` 及 capability 声明的 `query_language`。`resources[]` 只收有 `item_id`、Owner 能返回 `data_type` 与字段的项，禁止拼 locator、猜字段或跨 Runtime。每角色多候选由用户选一项。
 
-Copilot `resources[]` 只允许提交具有 `item_id`、可由 Owner `resource.facts.get` 返回平台 `data_type` 和字段事实的具体数据项。已选具体 MongoDB collection 且编辑器为空时，前端必须直接提交该 collection，不能用空 MQL 解析结果覆盖选择。MongoDB `database` 等容器节点可以作为查询执行范围和 discovery scope，但不是 AI 输入资源，不能提交到 `resources[]`。MongoDB 查询已有 MQL 时，前端从当前合法 command object 提取 `find/aggregate/count/distinct` 主 collection 和 `$lookup.from`、`$graphLookup.from`、`$unionWith` 引用，在该 database 资源树节点下逐一匹配具体 collection locator，并以这些 collection 的 `ResourceFact` 调用 Copilot；数据库执行范围仍只保存在 Develop 的 `target_locator` 中。只选 database 且编辑器为空时以 `resources=[] + resource_scope_locator=<database locator>` 调用共享范围发现，由 Copilot 通过 Owner Tool 枚举并返回当前 database 的具体 collection 候选，用户确认后再提交。已有 MQL 的 collection 引用不存在、跨出当前 database 或不唯一时直接要求用户澄清，不退回范围枚举或模糊发现，也不保留 `resources=[] + current_query` 的无字段事实旁路。
+| 当前选择 | 取事实路径 |
+|---|---|
+| 已选数据项 | 直接交 locator，联邦保留 Source Engine ID |
+| 容器 | 传 `resource_scope_locator`，由 `resource.children.list → resource.facts.get` 枚举。容器不进 `resources[]` |
+| 无范围 | 限当前 Runtime 的 `data.search → resource.ancestors.get → resource.facts.get` |
+
+MongoDB database 执行范围只存 `target_locator`。编辑器为空时优先已选 collection。只选库则以空资源和库范围发现候选供确认。已有合法 MQL 时提取 `find/aggregate/count/distinct` 主集合及 `$lookup.from`、`$graphLookup.from`、`$unionWith`，逐一匹配本库 locator 并交 ResourceFact。缺失、跨库或歧义须澄清，禁止模糊回退或空资源带查询绕过。
+
+生成的 `query` 和 `query_parameters[]` 原子回填草稿，再走统一预检与执行，禁止直接执行。
 
 查询工作台必须用统一澄清弹窗消费 Copilot 的结构化 `clarifications[]`。资源确认与计算规则、统计对象、时间范围、聚合维度、实体匹配、字段映射、去重/空值/分母规则等语义澄清使用同一交互框架；前端只按 `control` 渲染并提交 `clarification_answers`，不得识别“重叠度”等业务措辞或自行决定计算口径。用户取消澄清不能改写编辑器；回答后保留原问题、资源、语言和当前查询继续生成。Toast 只用于网络、权限、模块不可用和非法响应等系统错误，不能承载可恢复的用户澄清。
 
@@ -419,19 +407,13 @@ Develop 执行记录归 `common.task_executions`，不维护私有执行表。�
 
 参数定义与本次覆盖见[参数契约](../docs/spec/tasks/TaskProvider接口.md#标准响应体)，超时和预览上限沿[执行快照](../docs/spec/configuration/执行与模块策略.md#develop-执行快照与部署边界)。创建响应只用于取得本次 execution UUID；随后按读取目的选择入口：
 
-```bash
-# 工作台：读取当次结果，重新核对当前身份、保护和有效期
-curl -H "Authorization: Bearer <token>" \
-  "http://localhost:8185/api/v1/develop/executions/<execution_id>/result"
+相对 `/api/v1/develop/executions` 使用当前 User Bearer 读取。
 
-# 历史专业详情：读取默认保护的持久预览与诊断
-curl -H "Authorization: Bearer <token>" \
-  "http://localhost:8185/api/v1/develop/executions/<execution_id>"
-
-# 本人查询执行列表；Develop 专业列表使用 dev_type 过滤
-curl -H "Authorization: Bearer <token>" \
-  "http://localhost:8185/api/v1/develop/executions?dev_type=query&page=1&page_size=20"
-```
+| GET | 结果 |
+|---|---|
+| `/{execution_id}/result` | 当次结果，复核当前身份、保护和期限 |
+| `/{execution_id}` | 历史默认保护预览与诊断 |
+| `?dev_type=query&page=1&page_size=20` | 按类型分页的本人列表 |
 
 当次结果与历史的保护和暂存规则见[结果交付契约](#实时结果历史与日志)，完整结果另走[全量导出](#查询全量导出)，不把列表摘要或历史预览当作当次原值。页面操作与公开入口见[查询指南](frontend/docs/SQL任务功能说明.md#操作步骤)；真实授权、完整结果、清理及 HTTPS 覆盖按[验收索引](#开发与验证)认定。
 
@@ -492,12 +474,7 @@ GeoPython Workflow 的开发启动输出仍使用 `logs/geopython-workflow-engin
 
 ### 1. SQL 注入防护
 
-Develop 不再把“数据库连接账号可以做什么”视为用户授权。执行前必须由服务端解析语句并汇总 `read | write | ddl | external_effect`，再校验当前 User 的 Execution Authorization：
-
-- `read` 使用数据库只读事务或等价只读访问能力；仅做字符串前缀判断不构成安全边界。
-- `write` 只允许显式具有写效果授权的执行，并保留影响行数和目标摘要。
-- `ddl` 单独授权和审计，不包含在普通数据工程写入权限中。
-- 不支持可靠效果分类的语句或引擎默认拒绝，不回退到“按连接账号权限执行”。
+按[执行授权与效果](#执行授权与效果)在服务端汇总全部效果，无法可靠分类即拒绝。读须只读事务或等价限制，写须显式授权并保留影响行数及目标摘要，DDL 独立授权并审计。禁止仅查前缀或沿用连接账号权限。
 
 ### 2. 工作流版本管理
 
@@ -507,11 +484,7 @@ Develop 不再把“数据库连接账号可以做什么”视为用户授权。
 
 ### 3. GeoPython Workflow 内存管理
 
-GeoPython 的矢量数据与部分中间结果在进程内存中处理；资源成本随输入规模、几何复杂度、算子及实际并发变化。原生开发按宿主进程环境评估，产品容器按实际部署限制评估，环境与部署入口见[GeoPython 运行说明](../engines/geopython-workflow/docs/geopython-workflow容器管理指南.md)。
-
-栅格调用的进程共享运行／等待额度、Tenant 额度和 GDAL 块缓存统一见[资源策略](../docs/spec/configuration/System安全与引擎策略.md#栅格引擎资源策略)及[Runtime 准入契约](../docs/spec/workflow/栅格算子契约.md#geopython-栅格资源准入)。GDAL 块缓存不是进程 RSS 上限，资源建议不保证所有算子内存安全；纯矢量工作流不计入栅格额度。Develop 的 Workflow 领取并发另由[执行策略](../docs/spec/configuration/执行与模块策略.md#develop-并发热更新)管理，不把 Backend 槽位当作 Runtime 内存配额。
-
-按实际输入与资源约束选择运行时，控制读取范围和中间结果规模。选择 Spark Workflow 时，仍须在执行时显式绑定已登记的 Spark 通用引擎资源，见[Spark 运行与架构说明](../engines/spark-workflow/README.md)。配置保存、健康探针或单个算子通过不代表容量验收完成；实际运行、产物与清理按对应标准门禁分别认定，不据固定行数承诺安全容量。
+矢量与部分中间结果驻内存。按输入、几何复杂度、算子和并发控制读取范围，开发看宿主进程，产品看容器限制（[GeoPython 运行说明](../engines/geopython-workflow/docs/geopython-workflow容器管理指南.md)）。栅格运行、等待、租户额度和 GDAL 缓存见[资源策略](../docs/spec/configuration/System安全与引擎策略.md#栅格引擎资源策略)及[Runtime 准入契约](../docs/spec/workflow/栅格算子契约.md#geopython-栅格资源准入)。纯矢量不占栅格额度，GDAL 缓存不限 RSS，Develop [执行策略](../docs/spec/configuration/执行与模块策略.md#develop-并发热更新)另管领取。Spark 须[显式绑定通用引擎](#统一执行架构)，见[Spark 运行与架构说明](../engines/spark-workflow/README.md)。容量以实际运行、产物及清理为准，不能按固定行数、探针或单算子推算。
 
 ### 4. 与其他模块的交互
 
@@ -521,13 +494,7 @@ GeoPython 的矢量数据与部分中间结果在进程内存中处理；资源�
 
 ### 5. 执行记录清理
 
-过程事件、执行概览和专业结果分别按[留存契约](../docs/spec/tasks/执行监控.md#概览保留与清理契约)维护：通用过程事件已有 30 天物理清理；180 天是概览按完整父子执行树保留的目标，当前[候选评估](../docs/spec/tasks/执行监控.md#第一期只读候选评估)只读，概览物理删除尚未实施。事件过期、时间候选或测试部署销毁均不授予概览删除许可。
-
-`common.task_executions` 同一行还承载 Develop 工作流专业结果等领域事实，不能把 180 天直接套为专业结果期限或据此删行。Owner 释放条件、领域引用、待消费义务和未知时整树保留以正式契约为准；执行或整树保留也不扩大本人专业结果和 Monitor 的逐执行读取权限。
-
-标准入口、固定版本、失败与修复、清理结果和未覆盖项统一见[Monitor 留存验收索引](../monitor/docs/Monitor模块架构说明.md#执行留存与验收)与[分版本历史证据](../docs/spec/testing/evidence/Monitor执行监控与留存历史证据.md)，不拼接旧版本为当前 HEAD 或生产验收通过。
-
-如果需要清理旧开发任务，需单独确认任务保留策略后再处理 `develop.dev_tasks`。
+按[留存契约](../docs/spec/tasks/执行监控.md#概览保留与清理契约)物理清理 30 天过程事件。180 天整树概览仍仅做[候选评估](../docs/spec/tasks/执行监控.md#第一期只读候选评估)，未实现物理删除。`common.task_executions` 同行含专业事实，须核 Owner 释放、领域引用和待消费义务，未知则保留整树。留存不扩大本人或 Monitor 读权。`develop.dev_tasks` 另确认保留策略。固定版本、失败及未覆盖项见[Monitor 留存验收索引](../monitor/docs/Monitor模块架构说明.md#执行留存与验收)和[分版本历史证据](../docs/spec/testing/evidence/Monitor执行监控与留存历史证据.md)。
 
 ## 典型开发工作流
 
@@ -545,20 +512,7 @@ Swagger 预检、生命周期锁、停止失败不得继续准备或启动、进
 
 ### 添加新算子到工作流编辑器
 
-Runtime 和 Adapter 的职责及派生规则见[算子发现服务](#算子发现服务)。先完成相关 owner 的标准验证；需要应用修改时，由用户按[显式 Runtime 启停说明](../scripts/docs/启动脚本使用指南.md#显式启动-runtime)操作，Runtime 与 Develop 分别按变更范围选择，不由算子发现请求自动重启。
-
-```bash
-# 1. 在对应 Workflow Runtime 中添加算子实现和 Runtime Operator Spec
-# 2. 确认 /api/operators 的 parameters[] 只包含真实运行时参数
-# 3. 如果算子需要 locator 或目标资源选择，在 Develop Adapter Spec registry 中注册 Public Operator Spec 和派生规则
-# 4. 需要运行验证时，由用户重启对应 Workflow Runtime；修改 Develop adapter registry 时再重启 Develop
-
-# 5. 前端按工作流引擎实例调用算子发现 API 获取新算子
-curl -H "Authorization: Bearer <token>" \
-  http://localhost:8185/api/v1/develop/workflow-engines/{workflow_engine_id}/operators
-
-# 6. 校验响应同时包含纯 runtime parameters 和 Develop 聚合的 public_parameters
-```
+按[算子发现服务](#算子发现服务)实现 Runtime Operator Spec，`/api/operators` 的 `parameters[]` 只含真实运行参数。需要资源选择时在 Develop Adapter registry 注册 Public Operator Spec 与派生规则。各 Owner 验证后按[显式 Runtime 启停说明](../scripts/docs/启动脚本使用指南.md#显式启动-runtime)按需重启变更方。发现请求不触发重启。沿[场景 2](#场景-2创建算子工作流)按实例核对 `parameters` 与 `public_parameters`。
 
 ## 开发与验证
 
@@ -577,23 +531,19 @@ curl -H "Authorization: Bearer <token>" \
 | Jupyter Runtime | [Runtime 验证](../engines/jupyter/README.md#验证)维护标准命令、身份／摘要／隔离会话用例与替身边界。 |
 | Common Python Facade | [共享库标准验证](../common-python/README.md#开发与验证)运行全量 SDK 回归；[Notebook 用例](../common-python/tests/test_notebook_engines.py)覆盖注入能力、精确引擎注册、原生目录与分页、单方法 deadline 及有界读取；不以 mock HTTP 或受控时钟结果证明真实 Owner 授权、跨模块取消传播或实际延迟。目录错误的调用者处理方式统一见[失败语义](../docs/concepts/引擎模块消费关系.md#失败语义)，SDK 当前类型范围见[注册状态](../docs/concepts/引擎模块消费关系.md#原生表达与-sdk-注册状态)。 |
 
-上述分项与镜像检查不能替代真实 System → Develop → Runtime 会话、同源代理、文件保存、撤权／到期和公开 HTTPS 的实际验收，也不证明排队运行授权闭环。历史门禁数量、失败、修复和清理只认下节记录的版本与场景；未执行或未覆盖项不计为通过。
+分项与镜像检查不证明真实 System → Develop → Runtime 会话、同源代理、文件保存、撤权／到期、公开 HTTPS 或排队授权闭环。
 
 ### 历史证据
 
-历史记录按主题查阅：
+证据限原版本、身份与清理范围。旧契约、未执行、排队和分项结果不能外推至当前版本、完整 T4 或生产。
 
-| 历史主题 | 原记录与范围 |
-| --- | --- |
-| Query 事件接入、本地工具／时区失败与未重跑聚合 | [2026-10-13 本地验证原记录](../docs/spec/testing/evidence/引擎与空间计算历史证据.md#2026-10-13-query-事件接入本地验证) |
-| Query／Workflow 监督器、过程事件和 Notebook 排队缺口 | [2026-10-13 阶段记录及 10-15 状态核对](../docs/spec/testing/evidence/引擎与空间计算历史证据.md#2026-10-13-执行监督器第一期工作区验证尚未发布) |
-| 图查询工作台旧 v3 验收契约 | [原五 Permission 与浏览器覆盖要求](../docs/spec/testing/evidence/引擎与空间计算历史证据.md#develop-图查询工作台旧-v3-验收契约记录) |
-| 保护拒绝诊断、原值历史与角色资格／导出 | [Develop 查询保护历史记录](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#develop-查询保护与导出历史记录) |
-| 本机拒绝诊断 | [专题原记录](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#develop-保护拒绝诊断本机记录)；源码 `23754bafa`；本机观察与 CI 分项分别认定，聚合门禁超时保留，不计 Hosted T4。 |
-| 默认脱敏 Hosted v6 | [专题原记录](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#develop-默认脱敏-hosted-v6)；源码 `293fdafe2`，[Run 39041158723／Job 117420768709](https://github.com/pampa0629/addp/actions/runs/39041158723/job/117420768709)；到期／撤权后的历史与本机构建 `53be389c5` 的补充核验分开查阅。 |
-| 角色资格与导出 | [专题原记录](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#develop-角色资格与导出确定性及受控页面)；SQL／MQL 的确定性／受控页面证据；自然到期、409 和真实 T4 未覆盖边界见正文，未列源码／Job 不补推。 |
-
-各记录的源码或原工作区、失败与修复、清理及未覆盖项分别认定；旧契约、排队或分项结果不代表当前 HEAD、完整 T4 或生产验收通过。
+| 主题 | 证据与限制 |
+|---|---|
+| 事件与监督 | [2026-10-13 本地验证原记录](../docs/spec/testing/evidence/引擎与空间计算历史证据.md#2026-10-13-query-事件接入本地验证)含 Query 工具与时区失败，聚合未重跑。[2026-10-13 阶段记录及 10-15 状态核对](../docs/spec/testing/evidence/引擎与空间计算历史证据.md#2026-10-13-执行监督器第一期工作区验证尚未发布)含 Query／Workflow 监督和 Notebook 排队缺口 |
+| 图查询工作台 v3 | [原五 Permission 与浏览器覆盖要求](../docs/spec/testing/evidence/引擎与空间计算历史证据.md#develop-图查询工作台旧-v3-验收契约记录) |
+| [Develop 查询保护历史记录](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#develop-查询保护与导出历史记录) | 本机[专题原记录](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#develop-保护拒绝诊断本机记录) `23754bafa`，CI 聚合超时，不计 Hosted |
+| 默认脱敏 Hosted v6 | [专题原记录](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#develop-默认脱敏-hosted-v6) `293fdafe2`，[Run 39041158723／Job 117420768709](https://github.com/pampa0629/addp/actions/runs/39041158723/job/117420768709)。撤权、到期历史与本机 `53be389c5` 补验分列 |
+| 角色资格与导出 | [专题原记录](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#develop-角色资格与导出确定性及受控页面)仅 SQL／MQL 确定性与受控页面。自然到期、409 和真实 T4 缺口见原文 |
 
 ## 相关文档
 

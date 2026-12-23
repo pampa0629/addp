@@ -2,26 +2,28 @@
 
 System 负责 IAM 持久模型、事务和迁移。按[事实边界](#一事实边界)、[源授权办理](#源授权办理协调底座)、[迁移演进](#十二迁移演进)和[验证](#十三验证)查阅。
 
-租户功能权限收敛：Role Assignment 只支持 Platform / Tenant，租户角色与分配请求不接收组织范围字段。旧部门／项目组分配先保留完整审计再退役，不升格为租户授权；范围目录、AuthContext 与数据库约束同步收敛。部门、项目组、部门层级、账号与全部组织成员关系保持原事实，源数据 Grant 与 Catalog 业务授权不在此次 IAM 收敛中改写。
+Role Assignment 只支持 Platform／Tenant，租户角色及分配请求拒绝组织范围。先完整审计再退役旧部门／项目组分配，不升格为租户授权。范围目录、AuthContext 与库约束一致，组织、层级、账号、成员关系、源 Grant 和 Catalog 业务授权不变。
 
 ## PostgreSQL 与 MySQL 关系表写入
 
-PostgreSQL 358、MySQL IAM 49 与授权目录 19 沿用 `engine_access_grants` 和撤销记录。已有读取授权、NFS 目录新建和 CDC 专项批准不变。升级只登记租户可配置的 `system.engine_access_grant.approve`，不向内置角色、历史任务或已有授权对象补权。
+沿用 `engine_access_grants` 及撤销记录，不改变读取、NFS 新建或 CDC 批准。升级不补授权。范围、动作与证据见[关系表写入授权](../../docs/spec/authorization/关系表写入授权.md)。
 
-PostgreSQL 359 和 MySQL 授权目录 20 为 `engine_access_grants` 增加可空的 `creator_origin_id`。既有行保持空值，无历史补权。自动来源 `table_creator` 绑定同租户、引擎、目录路径、数据项、人员和成员关系的原任务产出授权。按原授权号和动作唯一，不能通过普通授权接口指定来源。
+| 迁移 | 数据与权限 |
+|---|---|
+| PostgreSQL 358、MySQL IAM 49／授权目录 19 | 登记租户可配置的 `system.engine_access_grant.approve`，不授内置角色 |
+| PostgreSQL 359、MySQL IAM 49／授权目录 20 | 新增 nullable `creator_origin_id`，历史留空。`table_creator` 按原产出授权号和动作唯一，绑定同租户、引擎、路径、项、人员与成员关系，普通 API 不可指定 |
+| MySQL 安装 | 用标准入口先装验新触发器再退旧。`persist_source_grant` v2→v3 与 System 配套，新增原授权号参数，普通签发传空，运行账号无直接写表权 |
 
-- MySQL 平台库沿用 IAM 49。授权目录由 19 升至 20，先安装新触发器，核验后再退役旧触发器。受限存储过程 `persist_source_grant` 从版本 2 升至 3，新增原授权号参数，普通授权传空值。运行账号仍无授权表直接写权限。升级按标准准备入口执行，存储过程及 System 需配套更新。
-- Transfer 普通任务支持在 PostgreSQL 或 MySQL 业务库[首次新建并提交原表](../../docs/spec/authorization/上传与任务产出初始授权.md#首次新建与真实提交)。System 在事务外核对同次提交摘要和实时物理身份，在原授权事务内复核业务主体、执行资格、来源、Meta 识别结果及引擎版本。仅首次、非重试且符合初始签发规则的产出可获六项长期维护权。初始读取的截止不变。签发、结果和审计一并提交或回滚，历史重放只读原结果。
-- 维护授权不含读取、同级新建或其他表。无提交摘要或已知对象被替换时不签维护权，临时无法核验按原待办续办。当前有效写权限按原表物理身份重新计算。未接入原表证明的引擎或生产者一律不凭名称补权。
-- 签发沿用 `POST /api/v1/system/engines/{id}/access_grants`，每个动作独立提交。除现有办理权限和引擎管理范围外，关系表写入还须具备上述批准权限。整引擎、指定 schema 或 MySQL database 使用递归节点。精确表提交 Meta 指纹和预期边界摘要，System 将核实后的边界与登记连接版本及当前原生表身份一起计算摘要。
-- 个人、部门及项目组均可获得「创建」（父范围新建、修改结构、删除整表）及「写入」（插入、更新、删除记录及覆盖）。创建涵盖范围内他人创建的表。仅 `drop` 动作要求显式提交 `confirm_drop_grant=true`，与授权动作一起审计，不能用来确认实际删表。历史授权按原动作生效。
-- 管理人员可在同路径 GET 传 `effective_write=true`、`recipient_type=user`、`recipient_id` 和 JSON `catalog_path`。按动作归并当前来源，`inspection.sources` 保留原接收方、路径、期限及撤销所需的 `request_id`。新建只在父范围查询。普通列表中的 `write_unverified` 仅显示规则，未核验目标。历史查询不接受 `effective_write`。
-- 精确表核验仅支持可识别的 PostgreSQL 普通持久表及 MySQL InnoDB 表。分别核对集群、库、命名空间和表 OID，或实例 UUID 和 InnoDB 表 ID。现有连接不能读取 `pg_control_system()` 或 `information_schema.innodb_tables`、名称无法精确对应或表已不存在时，返回无法核验，不替管理员扩大数据库权限。原生身份变化后需重新确认，父范围授权仍可独立匹配。
-- 用 `POST /api/v1/system/engines/{id}/access_grants/{request_id}/revoke` 撤销所选来源，再查当前剩余来源。无需连接已失联的目标库即可撤销。管理查询不发放凭据，也不替代执行前和提交前的授权核验。
+- **自动签发**　Transfer 普通任务[首次新建并提交原表](../../docs/spec/authorization/上传与任务产出初始授权.md#首次新建与真实提交)且非重试才可获六项[建表人维护权](../../docs/spec/authorization/关系表写入授权.md#建表人维护权)。事务外核提交摘要和原表身份，事务内复核主体、执行资格、来源、Meta 识别及引擎版本，授权、结果与审计同进退。历史只读，缺摘要或换表不签，暂不可核续办。只及原表，不含读或同级新建，原读期限不变。
+- **显式签发**　`POST /api/v1/system/engines/{id}/access_grants` 按动作核办理、管理及批准权。个人、部门、项目组可获创建或写入，递归父范围含他人建表。仅 `drop` 随授权审计 `confirm_drop_grant=true`，实际删表另核。精确项绑定 Meta 指纹、预期边界、登记连接版本与原生身份。
+- **原表复核**　PG 普通持久表核集群、库、命名空间与表 OID，MySQL InnoDB 核实例 UUID 与表 ID。读不到 `pg_control_system()`／`information_schema.innodb_tables`、名称不符或缺表即无法核验，不提权。身份变化重确认，父范围可独立匹配。
+- **核查与撤销**　同路径 GET 传 `effective_write=true`、`recipient_type=user`、`recipient_id` 和 JSON `catalog_path`。按动作合并，`inspection.sources` 留接收方、路径、期限与 `request_id`。新建只查父范围。`write_unverified` 仅列规则，历史拒绝该查询模式。`POST .../access_grants/{request_id}/revoke` 可离线撤指定来源，再查剩余。查询不发凭据，执行与提交前仍须复核。
 
 ## Develop 定时受控文件子执行（2026-11-17）
 
-新增前向迁移 `000302_develop_scheduled_file_inputs.up.sql`，替换同一 `guard_develop_file_authorization`，允许已有 Orchestrator 定时父执行派生只读文件子执行；根 Develop 仍仅手动。父子触发方式必须一致，仍绑定同租户真实 User／Membership／授权版本、原 running orchestration 的有效租约及原 pending／running 子执行。原 Scope、完整来源、固定预算和无覆盖保存约束不变；不发布 Permission、不绑定角色、不改 Grant、不补造历史来源，也不修改已应用迁移。签发及实际读取继续由 System 复核当前权限、源规则与冻结版本。标准验证复用 `develop-file-inputs` 前向升级及 `develop-file-authorization` 的真实 PostgreSQL 分组；Develop 原 Owner PostgreSQL 门禁验证入队及原父 claim 冻结。
+`000302_develop_scheduled_file_inputs.up.sql` 前向替换 `guard_develop_file_authorization`，仅允许定时 Orchestrator 派生同触发方式的只读子执行，根 Develop 限手动。绑定同租户 User、Membership、授权版本、原 running 父租约及原 pending／running 子执行。Scope、完整来源、预算、禁止覆盖和既有迁移不变。不发权限、不绑角色、不改 Grant、不补历史来源。
+
+System 在签发与实读时核当前权限、源规则和冻结版本。PG 用 `develop-file-inputs` 验升级，`develop-file-authorization` 验授权，Develop Owner PG 验入队与原父 claim 冻结。
 
 ## 持续节点 Grant 与源 Deny 退役（2026-11-02）
 
@@ -169,35 +171,25 @@ TOTP 登记完成和 Browser step-up 都创建新的 AAL2 Token Family，再撤�
 
 ### 4.1 组织管理聚合与公开 API
 
-Department、Project Group、Department Membership 和 Project Group Membership 都是可独立读取、具有独立生命周期的主资源，统一使用非空正整数 `version` 作为乐观并发版本。所有更新、停用、关闭和成员关系结束操作必须在同一事务中按 `tenant_id + id + version` 原子校验、写入并递增版本；版本冲突不得产生组织事实、授权版本或审计副作用。
+部门、项目组及两类成员关系均为独立资源。管理员创建组织时须填租户内同类唯一、不可改的 code。更新及生命周期操作在同一事务按 `tenant_id + id + version` 校验并递增正整数版本，冲突不落组织、授权版本或审计变化。组织状态与成员写入锁同一聚合根。
 
-Department 使用 `active` / `disabled` 生命周期。Department 是可被 Catalog 等 owner 软引用的稳定组织身份，不提供物理删除 API；停用后不允许建立新的成员关系或责任引用，既有历史仍可解析，允许管理员显式恢复。创建时管理员必须自行填写 code，界面明确提示必填且创建后不可修改；System 校验当前 Tenant 内 Department code 唯一。层级更新必须继续满足同 Tenant、无循环约束。部门结构变更必须持有当前 Tenant 的结构级事务锁，生命周期变更与成员关系写入必须锁定同一 Department 聚合根，避免并发创建循环或在停用过程中新增成员。
+| 组织 | 生命周期和结构 | 成员 |
+|---|---|---|
+| Department | `active / disabled`，稳定软引用，不物删。停用阻止新成员与责任引用，历史可解析，管理员可恢复。层级变更持租户结构事务锁，禁止跨租户和环 | `membership_type=primary/additional`，每 Membership 至多一个有效主部门。`relation_role=member/leader` |
+| Project Group | `active → closed` 不可逆，审计实际时间与原因，禁止新增或恢复成员，临时授权失效。描述可编，不嵌套或按计划日期授权 | `relation_role=member/leader/coordinator` |
 
-Project Group 创建即为 `active`，可以关闭为不可逆的 `closed`。关闭后不允许新增或恢复成员关系，既有临时授权按授权上下文规则失效；实际关闭时间和原因保存在审计事实中。创建时管理员必须自行填写 code，界面明确提示必填且创建后不可修改；System 校验当前 Tenant 内 Project Group code 唯一。描述在创建后按需编辑；项目组不保存计划起止时间，不以日期控制组织授权。第一阶段不支持嵌套。生命周期变更与成员关系写入必须锁定同一 Project Group 聚合根。
+只收当前租户 `principal_type=user` 的 `tenant_membership_id`，禁止机器或按 User ID 推算。成员、组织和 Membership 不可换绑，`active → ended` 后另建。
 
-Department Membership 的 `membership_type` 使用 `primary` / `additional`，`relation_role` 使用 `member` / `leader`；同一 Tenant Membership 最多一个有效主部门。Project Group Membership 的 `relation_role` 使用 `member` / `leader` / `coordinator`。两类组织成员关系都只接受 `principal_type=user` 的 Tenant Membership；Service Principal 是机器身份，不得加入 Department 或 Project Group。两类成员关系都使用 `active` / `ended`，`ended` 是历史终态；成员身份、所属组织和 Tenant Membership 创建后不可变，需要调整时必须结束旧关系并创建新关系。
+公开管理路由相对 `/api/v1/system/tenant`，`{org}` 取 `departments` 或 `project_groups`。限当前租户，不收 `tenant_id`，跨租户与不存在同返 404。写入用专用 DTO，回完整资源，生命周期动作必填 `version` 和非空 `reason`。
 
-公开管理 API 只存在于当前 Tenant Context，固定使用以下单一路由，不接受 `tenant_id`：
+| 路径 | 操作 |
+|---|---|
+| `/{org}`、`/{org}/:id` | GET 分页／POST 创建，GET 详情／PUT 全量更新 |
+| `/{org}/:id/{action}` | POST 部门 disable／restore，项目组 close |
+| `/{org}/:id/memberships` | GET 查询，POST 新增 |
+| `/{org}/:id/memberships/:membership_id` | PUT 组织角色，部门另改关系类型。POST 追加 `/close` 结束 |
 
-| Method | Path | 语义 |
-| --- | --- | --- |
-| GET / POST | `/api/v1/system/tenant/departments` | 分页查询或创建 Department |
-| GET / PUT | `/api/v1/system/tenant/departments/:id` | 读取或完整更新 Department |
-| POST | `/api/v1/system/tenant/departments/:id/disable` | 停用 Department |
-| POST | `/api/v1/system/tenant/departments/:id/restore` | 恢复 Department |
-| GET / POST | `/api/v1/system/tenant/departments/:id/memberships` | 查询或创建 Department Membership |
-| PUT | `/api/v1/system/tenant/departments/:id/memberships/:membership_id` | 更新成员关系类型和组织角色 |
-| POST | `/api/v1/system/tenant/departments/:id/memberships/:membership_id/close` | 结束 Department Membership |
-| GET / POST | `/api/v1/system/tenant/project_groups` | 分页查询或创建 Project Group |
-| GET / PUT | `/api/v1/system/tenant/project_groups/:id` | 读取或完整更新 Project Group |
-| POST | `/api/v1/system/tenant/project_groups/:id/close` | 关闭 Project Group |
-| GET / POST | `/api/v1/system/tenant/project_groups/:id/memberships` | 查询或创建 Project Group Membership |
-| PUT | `/api/v1/system/tenant/project_groups/:id/memberships/:membership_id` | 更新项目组内角色 |
-| POST | `/api/v1/system/tenant/project_groups/:id/memberships/:membership_id/close` | 结束 Project Group Membership |
-
-列表和详情只返回当前 Tenant 内对象，跨 Tenant ID 与不存在统一返回 `404`。成员创建只接受当前 Tenant 的 `tenant_membership_id`，不能由前端提交 User ID 猜测 Membership。所有写接口使用具体请求 DTO，并返回更新后的完整资源；生命周期动作必须携带 `version` 和非空 `reason`。
-
-`GET /api/v1/system/tenant/memberships` 支持 `search`、`status` 和 `principal_type=user|service_principal` 组合过滤。管理界面将 `principal_type` 呈现为“账号类型”，值显示为“用户账号”或“服务账号”，不得改名或新增平行协议字段。“角色管理 > 角色分配”固定查询 User Membership；“账号管理 > 租户服务账号”和“账号管理 > 平台运行账号”分别通过每行的 Membership 管理或查看 Service Principal 角色；Tenant 审计复用同一 Tenant Membership 选择控件并按“当前账号、用户账号、服务账号”分组。角色分配只允许从有效 Membership 创建授权，历史审计允许选择全部生命周期 Membership。
+`GET /memberships` 按 `search`、`status`、`principal_type=user|service_principal` 组合筛选。页面“账号类型”显示用户账号／服务账号，不另设字段。角色仅授有效成员，用户与两类机器分见[管理端](#十一管理端信息架构)。审计复用同控件，按当前账号、用户账号、服务账号分组，含历史状态。
 
 ## 五、Permission、Role 与高权限治理
 
@@ -381,59 +373,41 @@ OceanBase 的 `iam-bootstrap` 使用只注入离线命令的 `ADDP_DATABASE_BOOT
 
 简化模式复用此离线恢复入口、事务和审计。MySQL 方言的 DBA 临时恢复账号在引导状态及角色、用户表只需 SELECT。恢复尝试需 SELECT／INSERT／UPDATE。主体、Local Account、MFA Credential 和未消费挑战、上下文选择票据及 Token Family 需 SELECT／UPDATE，审计表需 SELECT／INSERT。按实际数据库版本授予行锁所需权限。各表的允许更新列由现有 IAM 状态转换约束限制。临时身份只供离线恢复使用，不注入 System Backend，也不授予 DDL、DELETE 或其他 Schema 的权限。
 
-无法形成符合目标角色矩阵的线上申请／复核组合时，使用离线 `iam-recovery prepare/apply`。恢复不删除或重建 Bootstrap 状态，不通过 SQL 直接替换 Hash，不开放 HTTP API。
+线上无法组成合规申请／复核时，仅用离线 `iam-recovery`。按明确 Principal 恢复当前三员持有人的密码和 TOTP，撤旧会话并审计。不动 Bootstrap、暂停状态或角色分配，不直接改 Hash 或开放 HTTP。Secret、密码、TOTP 密钥及验证码只交互采集，不进参数、环境、日志、审计或重试文件。
 
-恢复按明确的 Principal 身份重建当前三员持有人的密码和 TOTP，撤销旧会话并保留完整审计；不解除 Principal 暂停，不修改角色分配。Secret、密码、TOTP Secret 和验证码不得进入参数、环境变量、日志或审计详情。
+1. `prepare` 返非敏感 Attempt ID，确认丢失不猜最新记录。`apply <attempt-id>` 绑定原编号与 Secret，验证后、收集前显示编号。每次正式提交前生成并展示全新随机 Submission ID，不自动重发。
+2. 同事务替换凭据、撤销、完成 Attempt、清 Secret、写不可变回执。`iam.recovery.completed` 保存 `submission_id` 和人数，逐人审计 Principal、岗位和提交时授权版本。不存额外凭据指纹。
+3. 发出 COMMIT 后断连按未知处理，不能凭 ErrUnauthorized、超时、退出码或登录判定。用受控离线身份在可信权威写库执行 `status <attempt-id> <submission-id>`。编号不授权限，不消费 Secret、不改数据或追加审计。有界 READ COMMITTED 事务先取与 Apply 相同的恢复表排他锁，再读 Attempt 和审计。锁失败、连接异常、记录缺失、完成审计不全、复制延迟或主库历史不明均保持 unknown。
 
-离线恢复的提交确认与核清遵循以下唯一协议（本轮针对已取得恢复编号的 Apply；不以查询“最新一条”猜测 prepare 确认丢失的归属）：
+| 取锁后状态 | 处理 |
+|---|---|
+| completed | 编号相同为本次成功，否则他次成功，均禁止再写。历史不受后续改密、任免及版本变化影响，不保证现凭据可用 |
+| prepared 未过期 | 仅知此刻无已提交结果，原请求仍可能竞争。允许显式重试原 Attempt／Secret，重新采集并核人员、岗位、状态、版本及连续两个新鲜 TOTP，持锁再裁决。变化须重新确认 |
+| expired | 另行准备，不续期或恢复旧 Secret |
 
-- `prepare` 返回非敏感的 Attempt ID；`apply <attempt-id>` 必须绑定原编号和原 Secret。验证后、收集凭据前显示编号；每次正式提交生成新的随机 Submission ID，并在调用前显示，不能复用编号替换参数或自动重发写请求。
-- 完成回执复用不可变恢复 Attempt 及同事务审计：`iam.recovery.completed` 保存成功的 `submission_id` 和人数，逐人替换审计保存 Principal、岗位及提交时授权版本。完成状态、Secret 清空、全部凭据与撤销事实、回执在同一事务提交。不保存密码、验证码、TOTP Secret 或其额外指纹。
-- `status <attempt-id> <submission-id>` 只通过既有受控离线运维身份核清；编号不是权限，不开放 HTTP。核清不消费 Secret、不修改业务数据、不追加恢复审计。连接必须是可信权威写库；复制延迟、主库历史不明或分叉不作成功／失败推断。
-- 核清在有界短事务内使用 READ COMMITTED，先取得与 Apply 相同的恢复表排他锁，再读取 Attempt 与关联审计。等待原事务结束后才分类，不能把普通 MVCC 查询所见的 prepared 当作回滚证明。未能获取锁、连接错误、查无记录或完成审计不完整时保持 unknown。
-- completed 且提交编号匹配，表示该次提交的历史成功；编号不同表示其他提交成功。两者均禁止再次写入。该历史不证明凭据现在仍可使用，也不因后续正常改密、任免或版本变化而失效。
-- prepared 且未过期只表示观察时尚无已提交的恢复结果，允许操作者显式重试；不保证原调用已回滚或不会稍后竞争。重试仍绑定原 Attempt 和 Secret，重新核验人员、岗位分配、状态、授权版本及新鲜的连续两个 TOTP 证明，正式写入在同一恢复锁内再裁决。变化必须重新确认，不自动替换目标。过期只允许另行准备，不续期或恢复旧 Secret。
-- COMMIT 发出后连接错误统一按“结果可能未知、请按编号核清”处理，不将 ErrUnauthorized、超时、退出码或登录失败当作提交结果。不为重试缓存凭据文件；进程退出后重新交互收集。
-
-验收必须区分提交前断连与提交确认丢失：后者须观察 PostgreSQL 已产生 COMMIT 成功响应，再截断客户端确认，并用独立连接核对原回执、完整四人事实及再次提交拒绝；仅让驱动在成功 Commit 后返回伪造错误不计为网络确认丢失 T2。还须覆盖锁等待／超时、其他提交获胜、过期、目标变化及已完成历史不受后来身份变化影响。真实数据库验收仅使用 Hosted 独占 PostgreSQL，不触碰当前本地环境。
+T2 仅用 Hosted 独占 PostgreSQL。分验提交前断连及确认丢失。后者须见真实 COMMIT 成功响应再截断确认，独立核回执、完整四人事实和重提拒绝，驱动模拟不足。另验锁等待／超时、他次胜出、过期、目标变化及历史稳定。
 
 ## 八、OAuth 协议表
 
-OAuth Client、Authorization Request、PKCE、Authorization Code、Device Authorization 和 Token Family 等协议事实由同一个 Fosite Storage Adapter 访问。具体表映射、锁顺序和 Provider 组合见 `system/docs/OAuth与Fosite实现说明.md`。
+OAuth Client、Authorization Request、PKCE、Authorization Code、Device Authorization 与 Token Family 走同一 [Fosite Storage Adapter](OAuth与Fosite实现说明.md#五storage-adapter)。OIDC 字段仅预留。
 
-`oauth_clients` 同时保存 Platform 内置 Client 和 Tenant 外部 Client。`owner_scope` 固定为 `platform|tenant`，`owner_tenant_id` 只在 Tenant Client 上存在；`client_id`、管理归属、创建人和创建时间不可修改，`version` 用于所有管理写操作的乐观并发控制。Tenant Client 的协议字段固定为公共 Authorization Code + PKCE 与 Refresh Token，不配置 Secret 或 Service Principal；管理端只允许维护显示名称、redirect URI 和 `active|disabled` 生命周期。
+`oauth_clients` 的 `owner_scope=platform|tenant`，仅租户 Client 有 `owner_tenant_id`。`client_id`、归属、创建者和创建时间不可改，管理写校验 `version`。区分[外部 Public Client](../../docs/spec/addp%20OAuth授权规范.md#21-租户管理的外部-oauth-client)和[服务账号内部 Client](../../docs/spec/addp%20OAuth授权规范.md#22-租户服务账号的内部-oauth-client)。仅前者走 Authorization Code + PKCE 和 Refresh Token，不设 Secret 或 Service Principal。
 
-Tenant Client 管理 API 只使用当前 Tenant AuthContext 下的 `/api/v1/system/tenant/oauth_clients` 单一路由，不接受 `tenant_id`。停用 Client 必须在同一事务中递增版本、取消 pending Authorization Request、撤销全部有效 Token Family 并写入安全审计；恢复只允许后续重新授权，不恢复历史会话。读取或批准 Tenant Client 的 Authorization Request 时必须复核 AuthContext Tenant 与 Client owner Tenant 一致。
-
-OIDC 表字段是未来协议启用所需的受控预留，不表示 OIDC 已对外启用。
+`/api/v1/system/tenant/oauth_clients` 只按当前 Tenant 管理显示名、redirect URI 与 `active|disabled`，不收 `tenant_id`。读取／批准请求核租户归属。停用同事务增版本、取消 pending 请求、撤有效 Token Family 并审计，恢复须重新授权。
 
 ## 九、IAM 安全策略
 
-`iam_security_policy` 是 System IAM 的平台级单例安全策略，保存 Token、OAuth Device Flow、Tenant Invitation 和 OAuth 限流的普通数值策略。该表不保存 Pepper、MFA 加密密钥、Service Client Secret 或其他 Secret。
-
-策略使用 `version` 做乐观并发控制，使用 `applied_version` 表达当前 IAM Runtime 已装配的版本。System 启动时读取并校验唯一记录，然后将该版本标记为已应用；运行期间更新只产生新的待重启版本，不修改已装配 Runtime，也不读取环境变量 fallback。
-
-策略更新和 `iam.security_policy.updated` 安全审计必须在同一事务提交。只有 Platform Context 中持有 `iam.security_policy.read/update` 的 User 可以访问，由 `platform.security_administrator` 承担该职责。
+[平台单例策略](tables/iam_security_policy表.md#一定位)只存 Token、Device Flow、邀请和 OAuth 限流数值，不存 Pepper、MFA 密钥或 Client Secret。仅 Platform User 按 `iam.security_policy.read/update` 操作，由 `platform.security_administrator` 承担。更新 CAS `version` 与 `iam.security_policy.updated` 审计同事务。System 启动校验唯一记录后标记 `applied_version`，变更待重启，不回退环境变量。
 
 ## 十、System 统一迁移 Runner
 
-`system/backend/internal/migration/sql` 是 System schema 的唯一版本化结构事实源，不再只管理 IAM 表。IAM 约束可以引用 System-owned 的 Engine 等资源事实，因此被引用的基础资源表必须在首次引用它的 migration 之前创建。`system.engines` 由首个 System migration 创建，后续不得再由 GORM `AutoMigrate` 建表或补列。
+`system/backend/internal/migration/sql` 唯一维护 System 版本化结构，版本由 `internal/migration/catalog_test.go` 约束。基础资源须先于首次引用创建，首迁建 `system.engines`，禁止 GORM 补表或列。
 
-System 启动顺序固定为：
+1. 启动期单连接池连 PostgreSQL，校验嵌入版本连续及历史文件名、SHA-256。拒绝 dirty、超前版本与 legacy IAM schema。
+2. 取得 session advisory lock **后重读版本和 dirty**。逐版本独立事务前进。失败留 dirty 并阻断启动，处理见[通用规则](#通用规则)。
+3. 确认追平嵌入版本。仅 Runner 向 `system.schema_migration_checksums` 记新执行文件名与摘要。释放启动连接，再开 GORM 运行池与 HTTP。GORM 仅管理未迁入的非基础业务表。
 
-1. 使用启动期专用单连接池连接 PostgreSQL；
-2. 读取嵌入 migration 目录并校验版本连续性；
-3. 拒绝 dirty、数据库版本超前和 legacy IAM schema，并校验已执行 migration 的文件名和 SHA-256 摘要；
-4. 获取 PostgreSQL session advisory lock，在锁内重新读取版本和 dirty 状态；
-5. 按版本分别在事务中执行向前 migration；
-6. 确认数据库版本等于嵌入最新版本，并记录新执行 migration 的文件名和摘要；
-7. 释放启动期连接，打开 GORM 运行时连接并启动 HTTP 服务；GORM 只管理尚未迁入统一 runner 的非基础业务表，不得管理 `system.engines`。
-
-等待锁的实例必须在获得锁后重新读取版本。migration 失败会保留 dirty 状态并阻止 System 启动；处理规则见[通用规则](#通用规则)。
-
-已执行 migration 的摘要记录在 `system.schema_migration_checksums`，只由 Migration Runner 维护。当前版本由 `system/backend/internal/migration/sql` 和 `internal/migration/catalog_test.go` 共同约束；本文不固定抄写版本号。
-
-`000231`、`000232` 的索引约束与回归边界见[具体迁移约束](#具体迁移约束)。
+`000231`、`000232` 索引及回归见[具体迁移约束](#具体迁移约束)。
 
 ## 十一、管理端信息架构
 
@@ -503,7 +477,7 @@ Console 公开路由与 System standalone 路由使用同一模块内 path 和 q
 - `000194` 发布专职 `tenant.engine_access_delegation_administrator` 模板，只允许 Tenant Scope 的 User，并组合委派读取／创建／撤销、引擎管理读取与租户账号候选读取。角色 Manifest 117 同步；不改写旧角色、不新增任何 Assignment、不生成管理委派或数据 Grant。账号赋权仍走正常 IAM API 并执行原有授权版本与会话撤销规则。
 - 主机资源告警规则迁移 `000211_platform_resource_alert_rules` 新增 Monitor 的四项平台规则权限，仅绑定既有 `platform.system_administrator`；沿角色绑定触发器推进授权版本，并撤销该角色活动用户的旧刷新令牌族。保留 IAM 内核、其他角色、用户角色分配、租户权限和服务身份。专项命令与覆盖范围见[000211 专项验证](#000211-专项验证)。
 - DataItem 边界绑定切换时，经确认可丢弃的旧原生目标测试授权不自动转换为新 Grant；通过前向迁移清理相关源规则及依赖记录，重新核验 Meta 边界后显式授权。清理不扩大到 IAM 账号、角色、功能权限或引擎管理委派，也不删除通用审计历史。切换完成后，旧原生目标记录不能作为读取依据，不保留兼容放行路径。
-- `000229` 为现有不可变 `engine_access_grants` 增加 nullable `file_composition` 最小批准快照；原生表／集合行保持 NULL，文件行必须有严格完整组成，不回填或升级旧主文件许可。组成只取可信 Meta 事实，指纹仍是主项身份，源规则依同项／同边界摘要匹配 Grant、依同项身份匹配 Deny。原有 `(tenant_id,engine_id,item_fingerprint,boundary_hash)` 索引继续服务点查，不为组成快照建立独立 ACL 或无查询需求的 JSONB 索引。受管 FTP 模型结果使用同一次普通 User 裁决绑定 `expected_source` 完整组成和当前 Engine 版本，不依赖历史任务仍存在或终态 EA。正式接入及验证分片记录，迁移／共享类型存在不表示 FTP 真实内容链已验收。
+- `000229` 在不可变 `engine_access_grants` 增 nullable `file_composition`。原生表／集合为 NULL，文件必需完整 Meta 组成，不回填或升级旧许可。Grant 按主项指纹与边界匹配，复用 `(tenant_id,engine_id,item_fingerprint,boundary_hash)` 索引，不加组成 ACL 或 JSONB 索引。当时按同项身份匹配的 Deny 已由 [000266 退役](#源读取规则与退役迁移)。受管 FTP 模型用同一次普通 User 裁决绑定 `expected_source` 组成和当前引擎版本，不依赖历史任务或终态 EA。迁移与共享类型不证明真实 FTP 内容链。
 - `000230` 在既有唯一 `source_read_scope` 列中封闭表达 Manager 剖析或 FTP 模型 GLB 两种用途，二者互斥，不新增通用引擎许可。Manager 共用签发／消费内核核验当前 User、功能权限、精确 pending 或 running claim、期限和审计；用途各自核验完整冻结 Scope。GLB 的任务标识／版本来自 Manager 创建事务已冻结的统一执行事实，System 不跨读 Manager 私有任务表；同 UUID 的有限核清只返回原授权及原期限。消费在同一当前源规则核验中锁定原版本 FTP Engine，只解密该快照，不再查询另一个连接。新增前向约束保留剖析原 wire，不改角色、Assignment 或源规则；运行接线、负例门禁和真实 FTP T4 分别验收。
 - 应急会话撤销的 `000231` 已发布，保持文件与摘要不变。`000232` 只补充其申请和批准表的外键前导索引：已有按 Tenant／申请编号开头的复合索引继续服务列表和请求查询，单列外键的父记录关联检查另有有效的 B-tree 前导索引。升级不改申请、两人批准、执行回执、审计、角色、权限、授权版本或会话事实；沿同一 Runner 向前升级并验证重复运行，保留完整外键索引门禁。新增 `AgainstPostgres$` 回归由既有 `make test-system-iam-postgres` 自动发现，不增加入口或 Workflow，也不连接本地数据库。
 - `000281` 为 `000279` 创建的 GeoPackage 单次新建批准表补齐 `approver_principal_id` 和 `approver_membership_id` 两个外键的单列 B-tree 前导索引，支持 PostgreSQL 检查被引用记录。既有迁移及其摘要、批准数据和权限规则保持原样。由既有 System PostgreSQL IAM 门禁的完整迁移 Runner 校验所有外键索引。
@@ -549,6 +523,7 @@ Console 公开路由与 System standalone 路由使用同一模块内 path 和 q
 
 `000211` 专项验证使用 `make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package migration --test resource-alert-rules"`，覆盖新键作用域/绑定、其他目录与身份不变、授权版本、刷新撤销、重复执行及完整迁移 Runner。
 
-引擎生命周期操作员发布：`000255_engine_lifecycle_operator` 仅发布 Tenant Scope／User 的四权限内置角色 `tenant.engine_lifecycle_operator` 及产品权限绑定，不创建 Role Assignment，不改变 Permission 可自定义标记或既有主体授权。原生 Cleanup 临时 User 通过正式分配组合该模板和原有两项专业结果读取，保持精确六项。验证沿 `make test-authorization` 与 `make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package online-fixture"`，新 PostgreSQL 测试由既有 `AgainstPostgres` 自动发现承接。
+以下仅发布 Tenant／User 角色与绑定，不创建 Assignment、Grant、委派，不改变已有主体、会话或 Permission 可定制性。共验 `make test-authorization` 及 `make test-system-iam-postgres`，后者通过 `SYSTEM_IAM_POSTGRES_TEST_ARGS` 选组，自动发现 `AgainstPostgres`。
 
-引擎管理只读发布：`000299_engine_management_reader` 仅追加 Tenant Scope／User 的单权限内置角色 `tenant.engine_management_reader`，唯一产品绑定为 `system.engine.read`。不创建 Assignment、Grant 或委托，不修改既有身份、会话、角色和 Permission 可定制性。`make test-authorization`、`make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package migration --test engine-management-reader"` 与 `make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package online-fixture --test engine-management-reader"` 验证前向发布、零默认分配、精确组合及正式分配边界；新增 `AgainstPostgres` 测试由现有入口自动发现。
+- `000255_engine_lifecycle_operator` 发布 `tenant.engine_lifecycle_operator` 四权限，Cleanup 临时用户显式组合两项专业结果读取，共六项。验 `--package online-fixture`。
+- `000299_engine_management_reader` 发布 `tenant.engine_management_reader`，只绑 `system.engine.read`。分别以 `--package migration`、`--package online-fixture` 加 `--test engine-management-reader` 验前向发布、零默认分配、精确组合与正式分配。
