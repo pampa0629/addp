@@ -14,7 +14,7 @@ import (
 	"github.com/addp/common/engine/plugin"
 	engineselection "github.com/addp/common/engine/selection"
 	"github.com/addp/common/infra/database/dbtypes"
-	"github.com/addp/common/logger"
+
 	commonquery "github.com/addp/common/query"
 	"github.com/addp/common/resourcetree"
 	"github.com/addp/service/internal/models"
@@ -822,6 +822,9 @@ func (s *QueryServiceService) UpdateService(ctx context.Context, id, tenantID ui
 	if req == nil || req.Version <= 0 || tenantID == 0 {
 		return nil, ErrInvalidStructuredQuery
 	}
+	if req.DataConfig != nil || req.Protocols != nil || req.MaxFeatures != nil || req.PublicAccess != nil || req.NamedParameterDefaults != nil {
+		return nil, commonapi.ErrBadRequest
+	}
 	item, err := s.repo.UpdateVersioned(ctx, id, tenantID, req.Version, func(item *models.QueryService) error {
 		var before client.ServiceSource
 		if item.SourceRevision != "" && !onlyDeactivatesQueryService(req) {
@@ -831,62 +834,8 @@ func (s *QueryServiceService) UpdateService(ctx context.Context, id, tenantID ui
 				return err
 			}
 		}
-		if req.NamedParameterDefaults != nil {
-			definitions, err := queryServiceUpdatedParameterDefaults(item, req.NamedParameterDefaults)
-			if err != nil {
-				return err
-			}
-			item.NamedParameters = definitions
-		}
-		if req.Title != nil {
-			item.Title = *req.Title
-		}
-		if req.Description != nil {
-			item.Description = *req.Description
-		}
-		if req.Keywords != nil {
-			item.Keywords = dbtypes.StringArray(req.Keywords)
-		}
-		if req.DataConfig != nil {
-			mutableConfig, err := queryServiceMutableDataConfig(req.DataConfig, item.ConfigType)
-			if err != nil {
-				return err
-			}
-			if item.DataConfig == nil {
-				item.DataConfig = models.JSONB{}
-			}
-			previousFields := stringSet(item.GetAllowedFields())
-			for k, v := range mutableConfig {
-				item.DataConfig[k] = v
-			}
-			if err := validateQueryFieldPolicy(item.DataConfig, item.GetTableInfo()); err != nil {
-				return err
-			}
-			for _, name := range item.GetAllowedFields() {
-				if _, ok := previousFields[name]; !ok {
-					return errors.New("cannot expand allowed_fields on an existing publication")
-				}
-			}
-		}
-		if req.Protocols != nil {
-			if item.Protocols == nil {
-				item.Protocols = models.JSONB{}
-			}
-			for k, v := range req.Protocols {
-				item.Protocols[k] = v
-			}
-		}
-		if (req.Protocols != nil || req.DataConfig != nil) && !item.HasGeometry() && item.Protocols != nil {
-			item.Protocols["ogc_features"] = map[string]interface{}{"enabled": false, "version": "1.0"}
-		}
-		if req.PublicAccess != nil {
-			item.PublicAccess = *req.PublicAccess
-		}
-		if req.MaxFeatures != nil {
-			item.MaxFeatures = *req.MaxFeatures
-		}
-		if req.Status != nil {
-			item.Status = *req.Status
+		if err := applyQueryChanges(item, req); err != nil {
+			return err
 		}
 		if !onlyDeactivatesQueryService(req) {
 			if err := s.validateProtectionChoices(ctx, item); err != nil {
@@ -934,84 +883,6 @@ func (s *QueryServiceService) CheckSourceSnapshot(ctx context.Context, id, tenan
 		return nil, err
 	}
 	return queryServiceSnapshotDiff(service.ID, published, current), nil
-}
-
-// RefreshSourceSnapshot 用 Meta 当前事实替换表模式查询服务的依赖快照。
-func (s *QueryServiceService) RefreshSourceSnapshot(ctx context.Context, id, tenantID uint, version int64) (*models.QueryServiceDTO, error) {
-	service, err := s.repo.GetByIDAndTenant(id, tenantID)
-	if err != nil {
-		return nil, fmt.Errorf("get service failed: %w", err)
-	}
-	if version <= 0 || service.Version != version {
-		return nil, commonapi.ErrConflict
-	}
-	if !service.IsTableMode() {
-		return nil, errors.New("SQL mode uses an output contract snapshot and has no single Meta item to refresh")
-	}
-	current, err := s.currentTableDependencySnapshot(ctx, service, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	stableKey, err := publishedStableKey("table", service.DataConfig, current)
-	if err != nil {
-		return nil, fmt.Errorf("refresh stable key failed: %w", err)
-	}
-	dataConfig := service.DataConfig
-	if dataConfig == nil {
-		dataConfig = models.JSONB{}
-	}
-	dataConfig["allowed_fields"] = service.GetAllowedFields()
-	if err := validateQueryFieldPolicy(dataConfig, current.Table); err != nil {
-		return nil, err
-	}
-	dataConfig["stable_key"] = stableKey
-	dataConfig[models.QueryServiceSourceSnapshotKey] = queryServiceSnapshotPayload(current)
-
-	updates := map[string]interface{}{"data_config": dataConfig}
-	if !service.HasGeometry() {
-		protocols := service.Protocols
-		if protocols == nil {
-			protocols = models.JSONB{}
-		}
-		if ogc, ok := protocols["ogc_features"].(map[string]interface{}); ok {
-			ogc["enabled"] = false
-			protocols["ogc_features"] = ogc
-		}
-		updates["protocols"] = protocols
-	}
-	updated, err := s.repo.UpdateVersioned(ctx, id, tenantID, version, func(item *models.QueryService) error {
-		var previous string
-		if item.SourceRevision != "" {
-			before, err := querySource(item)
-			if err != nil {
-				return err
-			}
-			previous = before.DefinitionHash
-		}
-		item.DataConfig = dataConfig
-		if protocols, ok := updates["protocols"].(models.JSONB); ok {
-			item.Protocols = protocols
-		}
-		if err := s.validateProtectionChoices(ctx, item); err != nil {
-			return err
-		}
-		if item.Status == "active" && item.IsRESTAPIEnabled() {
-			if err := ValidateQueryConsumerContract(item); err != nil {
-				return err
-			}
-		}
-		if previous != "" {
-			return s.bindQuerySource(ctx, item, previous)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	if err := s.recordLineagePublication(context.Background(), updated); err != nil {
-		logger.L().Warn("Refreshed service lineage publication will be replayed", "service_id", updated.ID, "error", err)
-	}
-	return s.convertToDTO(updated), nil
 }
 
 func (s *QueryServiceService) currentTableDependencySnapshot(ctx context.Context, service *models.QueryService, tenantID uint) (*models.QueryServiceDependencySnapshot, error) {
@@ -1141,4 +1012,90 @@ func (s *QueryServiceService) buildEndpoints(service *models.QueryService) map[s
 	}
 
 	return endpoints
+}
+
+func applyQueryChanges(item *models.QueryService, req *models.UpdateQueryServiceRequest) error {
+	if req.NamedParameterDefaults != nil {
+		definitions, err := queryServiceUpdatedParameterDefaults(item, req.NamedParameterDefaults)
+		if err != nil {
+			return err
+		}
+		item.NamedParameters = definitions
+	}
+	if req.Title != nil {
+		item.Title = *req.Title
+	}
+	if req.Description != nil {
+		item.Description = *req.Description
+	}
+	if req.Keywords != nil {
+		item.Keywords = dbtypes.StringArray(req.Keywords)
+	}
+	if req.DataConfig != nil {
+		mutableConfig, err := queryServiceMutableDataConfig(req.DataConfig, item.ConfigType)
+		if err != nil {
+			return err
+		}
+		if item.DataConfig == nil {
+			item.DataConfig = models.JSONB{}
+		}
+
+		for k, v := range mutableConfig {
+			item.DataConfig[k] = v
+		}
+		if err := validateQueryFieldPolicy(item.DataConfig, item.GetTableInfo()); err != nil {
+			return err
+		}
+	}
+	if (req.Protocols != nil || req.DataConfig != nil) && !item.HasGeometry() && item.Protocols != nil {
+		item.Protocols["ogc_features"] = map[string]interface{}{"enabled": false, "version": "1.0"}
+	}
+	if req.PublicAccess != nil {
+		item.PublicAccess = *req.PublicAccess
+	}
+	if req.MaxFeatures != nil {
+		item.MaxFeatures = *req.MaxFeatures
+	}
+	if req.Status != nil {
+		item.Status = *req.Status
+	}
+	return nil
+}
+
+func (s *QueryServiceService) refreshCandidate(ctx context.Context, service *models.QueryService, tenantID uint) error {
+	if !service.IsTableMode() {
+		return errors.New("SQL mode uses an output contract snapshot and has no single Meta item to refresh")
+	}
+	current, err := s.currentTableDependencySnapshot(ctx, service, tenantID)
+	if err != nil {
+		return err
+	}
+	stableKey, err := publishedStableKey("table", service.DataConfig, current)
+	if err != nil {
+		return fmt.Errorf("refresh stable key failed: %w", err)
+	}
+	dataConfig := service.DataConfig
+	if dataConfig == nil {
+		dataConfig = models.JSONB{}
+	}
+	dataConfig["allowed_fields"] = service.GetAllowedFields()
+	if err := validateQueryFieldPolicy(dataConfig, current.Table); err != nil {
+		return err
+	}
+	dataConfig["stable_key"] = stableKey
+	dataConfig[models.QueryServiceSourceSnapshotKey] = queryServiceSnapshotPayload(current)
+
+	service.DataConfig = dataConfig
+	if !service.HasGeometry() {
+		protocols := service.Protocols
+		if protocols == nil {
+			protocols = models.JSONB{}
+		}
+		if ogc, ok := protocols["ogc_features"].(map[string]interface{}); ok {
+			ogc["enabled"] = false
+			protocols["ogc_features"] = ogc
+		}
+		service.Protocols = protocols
+	}
+	return nil
 }

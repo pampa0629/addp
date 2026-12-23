@@ -246,21 +246,25 @@ func (h *QueryServiceHandler) GetService(c *gin.Context) {
 		c.JSON(http.StatusOK, models.QueryServiceDTO{ID: result.ID, Title: result.Title, ServiceName: result.ServiceName, Status: result.Status})
 		return
 	}
+	result.Draft, err = h.svc.Draft(c.Request.Context(), result.TenantID, result.ID)
+	if err != nil {
+		c.Status(http.StatusServiceUnavailable)
+		return
+	}
 	result.ServiceOwner = serviceActor(c).Owns(tenantIDValue(c), result.OwnerMembershipID, result.CreatedBy)
 	c.JSON(http.StatusOK, result)
 }
 
 // UpdateService 更新服务
 // @Summary 更新查询服务 | Update query service
-// @Description 原发布仅允许收窄 data_config.allowed_fields，省略保留当前范围。 | An existing publication may only narrow data_config.allowed_fields. Omission preserves its scope.
+// @Description 仅更新标题、描述、关键词及启停状态，其他配置须保存草稿。 | Only title, description, keywords and status are accepted. Save other changes as a draft.
 // @Description 提交状态还需启用或停用权限。 | Status updates also require publish or offline permission.
 // @Description 仅提交版本和停用状态时保留失效脱敏选择并允许停用，重新启用或任何其他配置更新仍核验当前角色方式 | A version and inactive-status-only update preserves invalid masking choices and permits deactivation; reactivation and all other configuration updates verify current role methods
 // @Tags QueryService
 // @Accept json
 // @Produce json
 // @Param id path int true "服务ID | Service ID"
-// @Param request body models.UpdateQueryServiceRequest true "更新请求 | Update request"
-// @Description named_parameter_defaults 仅修改既有 SQL 可选参数默认值，其他参数声明和 SQL 不变。 | named_parameter_defaults changes only existing optional SQL defaults; declarations and SQL remain immutable.
+// @Param request body models.LiveQueryRequest true "更新请求 | Update request"
 // @Success 200 {object} models.QueryServiceDTO
 // @Failure 403 {object} map[string]string "角色资格或数据保护拒绝 | Role eligibility or data protection refusal"
 // @Failure 400 {object} map[string]string
@@ -278,7 +282,7 @@ func (h *QueryServiceHandler) UpdateService(c *gin.Context) {
 		return
 	}
 
-	var req models.UpdateQueryServiceRequest
+	var req models.LiveQueryRequest
 	if err := bindServiceDefinition(c, &req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body: " + err.Error()})
 		return
@@ -295,7 +299,7 @@ func (h *QueryServiceHandler) UpdateService(c *gin.Context) {
 			return
 		}
 	}
-	result, err := h.svc.UpdateService(queryProtectionContext(c), uint(id), tenantIDValue(c), &req)
+	result, err := h.svc.UpdateService(queryProtectionContext(c), uint(id), tenantIDValue(c), &models.UpdateQueryServiceRequest{Version: req.Version, Title: req.Title, Description: req.Description, Keywords: req.Keywords, Status: req.Status})
 	if err != nil {
 		if writeQueryParameterDefaultsError(c, err) {
 			return
@@ -403,13 +407,13 @@ func (h *QueryServiceHandler) CheckSourceSnapshot(c *gin.Context) {
 
 // RefreshSourceSnapshot 刷新查询服务依赖快照。
 // @Summary 刷新查询服务依赖快照 | Refresh query service dependency snapshot
-// @Description 用 Meta 当前事实替换表模式查询服务已发布快照 | Replace a table-mode query service snapshot with current Meta facts
+// @Description 将当前表结构存为草稿，发布后生效 | Stage current table metadata for publication
 // @Tags QueryService
 // @Accept json
 // @Produce json
 // @Param id path int true "服务ID | Service ID"
 // @Param request body models.QueryServiceVersionRequest true "当前资源版本 | Current resource version"
-// @Success 200 {object} models.QueryServiceDTO "刷新后的查询服务 | Refreshed query service"
+// @Success 200 {object} models.QueryServiceDTO "当前服务及待发布草稿 | Current service with draft"
 // @Failure 403 {object} map[string]string "角色资格或数据保护拒绝 | Role eligibility or data protection refusal"
 // @Failure 400 {object} map[string]string "请求错误 | Bad request"
 // @Failure 409 {object} map[string]string "资源版本冲突或脱敏选择已变更 | Resource version conflict or changed masking selection"
@@ -430,23 +434,7 @@ func (h *QueryServiceHandler) RefreshSourceSnapshot(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, servicei18n.MsgInvalidQueryRequest), "error_code": "invalid_query_request"})
 		return
 	}
-	result, err := h.svc.RefreshSourceSnapshot(queryProtectionContext(c), uint(id), tenantIDValue(c), req.Version)
-	if err != nil {
-		if writeQueryProtectionError(c, err) {
-			return
-		}
-		if writeServiceVersionConflict(c, err) {
-			return
-		}
-		status := http.StatusBadRequest
-		if errors.Is(err, commonapi.ErrNotFound) {
-			status = http.StatusNotFound
-		}
-		c.JSON(status, gin.H{"error": commoni18n.TWithDetail(c, servicei18n.MsgSnapshotRefreshFailed, err.Error())})
-		return
-	}
-	result.ServiceOwner = serviceActor(c).Owns(tenantIDValue(c), result.OwnerMembershipID, result.CreatedBy)
-	c.JSON(http.StatusOK, result)
+	h.saveDraft(c, uint(id), models.QueryDraftView{Version: req.Version, Refresh: true})
 }
 
 // ===== REST 查询 API =====
@@ -695,7 +683,7 @@ func queryExecutionErrorCode(err error) string {
 
 // RebindMetricSource 显式切换查询服务的指标来源修订。
 // @Summary 切换指标来源修订 | Rebind metric source revision
-// @Description 保留服务身份，校验资源 version 后原子替换计算契约并递增版本 | Preserve service identity and atomically replace the computation contract after checking and incrementing the resource version
+// @Description 将新的指标来源修订存为草稿，发布后生效 | Stage a metric revision for publication
 // @Tags QueryService
 // @Accept json
 // @Produce json
@@ -718,29 +706,7 @@ func (h *QueryServiceHandler) RebindMetricSource(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, servicei18n.MsgInvalidQueryRequest), "error_code": "invalid_metric_publication"})
 		return
 	}
-	result, err := h.svc.RebindMetricSource(queryProtectionContext(c), uint(id), tenantIDValue(c), &req)
-	if err != nil {
-		if writeQueryProtectionError(c, err) {
-			return
-		}
-		status, key, code := http.StatusInternalServerError, servicei18n.MsgMetricPublicationFailed, "metric_publication_failed"
-		if errors.Is(err, svc.ErrInvalidStructuredQuery) || errors.Is(err, svc.ErrInvalidConsumerContract) {
-			status, key, code = http.StatusBadRequest, servicei18n.MsgInvalidStructuredQuery, "invalid_metric_publication"
-		}
-		if errors.Is(err, commonapi.ErrNotFound) {
-			status, key, code = http.StatusNotFound, servicei18n.MsgServiceNotFound, "service_not_found"
-		}
-		if errors.Is(err, svc.ErrInvalidParameterOptions) {
-			status, key, code = http.StatusBadRequest, servicei18n.MsgInvalidParameterOptions, "invalid_metric_publication"
-		}
-		if errors.Is(err, commonapi.ErrConflict) {
-			status, key, code = http.StatusConflict, servicei18n.MsgQueryVersionConflict, "resource_version_conflict"
-		}
-		c.JSON(status, gin.H{"error": commoni18n.T(c, key), "error_code": code})
-		return
-	}
-	result.ServiceOwner = serviceActor(c).Owns(tenantIDValue(c), result.OwnerMembershipID, result.CreatedBy)
-	c.JSON(http.StatusOK, result)
+	h.saveDraft(c, uint(id), models.QueryDraftView{Version: req.Version, Metric: req.MetricSource})
 }
 
 // Publications accept owner references, never arbitrary plan or source overrides.
@@ -763,4 +729,178 @@ func writeServiceVersionConflict(c *gin.Context, err error) bool {
 	}
 	c.JSON(http.StatusConflict, gin.H{"error": commoni18n.T(c, servicei18n.MsgQueryVersionConflict), "error_code": "resource_version_conflict"})
 	return true
+}
+
+// SaveDraft 保存查询服务草稿。
+// @Summary 保存查询服务草稿 | Save query service draft
+// @Description 已有草稿须提交 draft_revision。仅编辑配置，不接受状态、服务名或来源快照。 | Supply draft_revision to replace a draft. Status, service name and source snapshots cannot be set.
+// @Tags QueryService
+// @Accept json
+// @Produce json
+// @Param id path int true "服务 ID | Service ID"
+// @Param request body models.SaveQueryDraftRequest true "草稿及版本 | Draft and version"
+// @Success 200 {object} models.QueryServiceDTO
+// @Failure 400 {object} map[string]string
+// @Failure 403 {object} map[string]string
+// @Failure 404 {object} map[string]string
+// @Failure 409 {object} map[string]string
+// @Failure 503 {object} map[string]string
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["service.definition.update"]
+// @Router /query/{id}/draft [put]
+// @Security BearerAuth
+func (h *QueryServiceHandler) SaveDraft(c *gin.Context) {
+	var req models.SaveQueryDraftRequest
+	id, ok := draftInput(c, &req)
+	if !ok {
+		return
+	}
+	h.saveDraft(c, id, models.QueryDraftView{Version: req.Version, Revision: req.DraftRevision, Changes: &req.UpdateQueryServiceRequest})
+}
+
+// DiscardDraft 丢弃查询服务草稿。
+// @Summary 丢弃查询服务草稿 | Discard query service draft
+// @Tags QueryService
+// @Accept json
+// @Produce json
+// @Param id path int true "服务 ID | Service ID"
+// @Param request body models.QueryDraftRequest true "草稿及版本 | Draft and version"
+// @Success 204 "成功 | Success"
+// @Failure 400 {object} map[string]string
+// @Failure 403 {object} map[string]string
+// @Failure 404 {object} map[string]string
+// @Failure 409 {object} map[string]string
+// @Failure 503 {object} map[string]string
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["service.definition.update"]
+// @Router /query/{id}/draft/discard [post]
+// @Security BearerAuth
+func (h *QueryServiceHandler) DiscardDraft(c *gin.Context) {
+	var req models.QueryDraftRequest
+	id, ok := draftInput(c, &req)
+	if !ok {
+		return
+	}
+	if err := h.svc.DiscardDraft(c.Request.Context(), id, tenantIDValue(c), req); err != nil {
+		draftError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// ReviewDraft 复核草稿的授权影响。
+// @Summary 复核草稿的授权影响 | Review draft access impact
+// @Tags QueryService
+// @Accept json
+// @Produce json
+// @Param id path int true "服务 ID | Service ID"
+// @Param request body models.QueryDraftRequest true "草稿及版本 | Draft and version"
+// @Success 200 {object} models.QueryDraftReview
+// @Failure 400 {object} map[string]string
+// @Failure 403 {object} map[string]string
+// @Failure 404 {object} map[string]string
+// @Failure 409 {object} map[string]string
+// @Failure 503 {object} map[string]string
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["service.definition.update", "service.definition.publish"]
+// @Router /query/{id}/draft/review [post]
+// @Security BearerAuth
+func (h *QueryServiceHandler) ReviewDraft(c *gin.Context) {
+	var req models.QueryDraftRequest
+	id, ok := draftInput(c, &req)
+	if !ok {
+		return
+	}
+	review, err := h.svc.ReviewDraft(queryProtectionContext(c), id, tenantIDValue(c), req, nil, svc.DraftAuthority{})
+	if err != nil {
+		draftError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, review)
+}
+
+// PublishDraft 确认授权范围并原址发布草稿。
+// @Summary 确认授权范围并原址发布草稿 | Confirm audience and publish in place
+// @Description 携带复核返回的 token。扩大范围须明确确认，保留成员和应用须有各自授权权限并分别确认，公开访问另行确认。 | Supply the review token. Confirm expansion and public access separately. Retaining each audience requires its own grant permission and confirmation.
+// @Tags QueryService
+// @Accept json
+// @Produce json
+// @Param id path int true "服务 ID | Service ID"
+// @Param request body models.PublishQueryDraftRequest true "草稿及版本 | Draft and version"
+// @Success 204 "成功 | Success"
+// @Failure 400 {object} map[string]string
+// @Failure 403 {object} map[string]string
+// @Failure 404 {object} map[string]string
+// @Failure 409 {object} map[string]string
+// @Failure 503 {object} map[string]string
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["service.definition.update", "service.definition.publish"]
+// @Router /query/{id}/draft/publish [post]
+// @Security BearerAuth
+func (h *QueryServiceHandler) PublishDraft(c *gin.Context) {
+	var req models.PublishQueryDraftRequest
+	id, ok := draftInput(c, &req)
+	if !ok {
+		return
+	}
+	facts, _ := commonauth.AuthContextFromGin(c)
+	auth := svc.DraftAuthority{Members: authorization.HasContextPermissions(facts, serviceauthorization.PermissionServiceQueryAccessUpdate), Applications: authorization.HasContextPermissions(facts, serviceauthorization.PermissionServiceApplicationAccessUpdate)}
+	if _, err := h.svc.ReviewDraft(queryProtectionContext(c), id, tenantIDValue(c), req.QueryDraftRequest, &req, auth); err != nil {
+		draftError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func draftInput(c *gin.Context, body any) (uint, bool) {
+	if _, _, ok := firstPartyUser(c); !ok {
+		c.Status(http.StatusForbidden)
+		return 0, false
+	}
+	id, err := commonapi.BindIDParam(c, "id")
+	if err != nil {
+		return 0, false
+	}
+	if bindServiceDefinition(c, body) != nil {
+		c.Status(http.StatusBadRequest)
+		return 0, false
+	}
+	return id, true
+}
+
+func draftError(c *gin.Context, err error) {
+	if writeQueryParameterDefaultsError(c, err) || writeQueryProtectionError(c, err) || writeServiceVersionConflict(c, err) {
+		return
+	}
+	switch {
+	case errors.Is(err, commonapi.ErrForbidden), errors.Is(err, svc.ErrSourceDenied):
+		c.Status(http.StatusForbidden)
+	case errors.Is(err, commonapi.ErrNotFound):
+		c.Status(http.StatusNotFound)
+	case errors.Is(err, svc.ErrSourceUnavailable):
+		c.Status(http.StatusServiceUnavailable)
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, servicei18n.MsgInvalidQueryRequest), "error_code": "invalid_query_request"})
+	}
+}
+
+func (h *QueryServiceHandler) saveDraft(c *gin.Context, id uint, d models.QueryDraftView) {
+	tenant, _, ok := firstPartyUser(c)
+	if !ok {
+		c.Status(http.StatusForbidden)
+		return
+	}
+	draft, err := h.svc.SaveDraft(queryProtectionContext(c), id, tenant, d)
+	if err != nil {
+		draftError(c, err)
+		return
+	}
+	result, err := h.svc.GetService(id, tenant)
+	if err != nil {
+		draftError(c, err)
+		return
+	}
+	result.Draft = draft
+	result.ServiceOwner = serviceActor(c).Owns(tenant, result.OwnerMembershipID, result.CreatedBy)
+	c.JSON(http.StatusOK, result)
 }

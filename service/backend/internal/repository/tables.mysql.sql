@@ -261,3 +261,11 @@ CREATE TABLE IF NOT EXISTS query_access_rules (
     revoked_at datetime(6) NULL,
     PRIMARY KEY (tenant_id, query_service_id, membership_id)
 );
+
+CREATE TABLE IF NOT EXISTS query_service_drafts (
+    tenant_id bigint NOT NULL,
+    query_service_id bigint NOT NULL,
+    revision varchar(36) NOT NULL,
+    payload longtext NOT NULL,
+    PRIMARY KEY (tenant_id, query_service_id)
+);

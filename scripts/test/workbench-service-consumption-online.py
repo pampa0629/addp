@@ -64,7 +64,7 @@ REQUIRED_PERMISSIONS = {
     "service.definition.create",
     "service.definition.delete",
     "service.definition.read",
-    "service.definition.update",
+    "service.definition.update", "service.definition.publish",
     "workbench.data_application.create",
     "workbench.data_application.delete",
     "workbench.data_application.read",
@@ -867,12 +867,14 @@ def run_suite(
             browser_evidence = browser_runner(service_id, application_id, original_fingerprint)
         else:
             current_service = _object(client.request("GET", f"/api/v1/service/query/{service_id}", (200,)).payload, "Query Service")
-            client.request(
-                "PUT",
-                f"/api/v1/service/query/{service_id}",
-                (200,),
-                {"version": current_service["version"], "data_config": {"default_fields": FIELDS[:-1], "filterable_fields": FILTERABLE_FIELDS}},
-            )
+            path = f"/api/v1/service/query/{service_id}/draft"
+            staged = client.request("PUT", path, (200,), {"version": current_service["version"],
+                "data_config": {"default_fields": FIELDS[:-1], "filterable_fields": FILTERABLE_FIELDS}}).payload
+            ref = {"version": current_service["version"], "revision": staged["draft"]["revision"]}
+            review = client.request("POST", path + "/review", (200,), ref).payload
+            if review.get("expanded") is not False or not review.get("token"):
+                raise SuiteError("changing the default projection unexpectedly expanded access")
+            client.request("POST", path + "/publish", (204,), {**ref, "token": review["token"]})
         changed = _object(client.request("GET", descriptor_path, (200,)).payload, "changed Consumer Descriptor")
         changed_fingerprint = validate_descriptor(changed, service_id)
         if changed_fingerprint == original_fingerprint:

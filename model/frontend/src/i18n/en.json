@@ -572,7 +572,8 @@
       "rebind_conflict": "The service has changed. Your selection is preserved. Reload the service before publishing.",
       "reload_service": "Reload service",
       "rebind_version_unavailable": "The service definition version is unavailable. Close and reopen this dialog, then select the service again.",
-      "rebind_warning": "Preserve the service identity and replace its calculation, parameters and output fields. Referencing applications must rebind and publish a new revision."
+      "save_service_draft": "Save service draft",
+      "rebind_warning": "Save a draft, then review and publish it in the query service details. The live service stays unchanged until then. Referencing applications must rebind and publish a new revision."
     }
   }
 }

@@ -4234,7 +4234,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "原发布仅允许收窄 data_config.allowed_fields，省略保留当前范围。 | An existing publication may only narrow data_config.allowed_fields. Omission preserves its scope.\n提交状态还需启用或停用权限。 | Status updates also require publish or offline permission.\n仅提交版本和停用状态时保留失效脱敏选择并允许停用，重新启用或任何其他配置更新仍核验当前角色方式 | A version and inactive-status-only update preserves invalid masking choices and permits deactivation; reactivation and all other configuration updates verify current role methods\nnamed_parameter_defaults 仅修改既有 SQL 可选参数默认值，其他参数声明和 SQL 不变。 | named_parameter_defaults changes only existing optional SQL defaults; declarations and SQL remain immutable.",
+                "description": "仅更新标题、描述、关键词及启停状态，其他配置须保存草稿。 | Only title, description, keywords and status are accepted. Save other changes as a draft.\n提交状态还需启用或停用权限。 | Status updates also require publish or offline permission.\n仅提交版本和停用状态时保留失效脱敏选择并允许停用，重新启用或任何其他配置更新仍核验当前角色方式 | A version and inactive-status-only update preserves invalid masking choices and permits deactivation; reactivation and all other configuration updates verify current role methods",
                 "consumes": [
                     "application/json"
                 ],
@@ -4259,7 +4259,7 @@
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "$ref": "#/definitions/github_com_addp_service_internal_models.UpdateQueryServiceRequest"
+                            "$ref": "#/definitions/github_com_addp_service_internal_models.LiveQueryRequest"
                         }
                     }
                 ],
@@ -4733,6 +4733,380 @@
                 ]
             }
         },
+        "/query/{id}/draft": {
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "已有草稿须提交 draft_revision。仅编辑配置，不接受状态、服务名或来源快照。 | Supply draft_revision to replace a draft. Status, service name and source snapshots cannot be set.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "QueryService"
+                ],
+                "summary": "保存查询服务草稿 | Save query service draft",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "服务 ID | Service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "草稿及版本 | Draft and version",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_service_internal_models.SaveQueryDraftRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_service_internal_models.QueryServiceDTO"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.definition.update"
+                ]
+            }
+        },
+        "/query/{id}/draft/discard": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "QueryService"
+                ],
+                "summary": "丢弃查询服务草稿 | Discard query service draft",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "服务 ID | Service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "草稿及版本 | Draft and version",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_service_internal_models.QueryDraftRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "成功 | Success"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.definition.update"
+                ]
+            }
+        },
+        "/query/{id}/draft/publish": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "携带复核返回的 token。扩大范围须明确确认，保留成员和应用须有各自授权权限并分别确认，公开访问另行确认。 | Supply the review token. Confirm expansion and public access separately. Retaining each audience requires its own grant permission and confirmation.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "QueryService"
+                ],
+                "summary": "确认授权范围并原址发布草稿 | Confirm audience and publish in place",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "服务 ID | Service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "草稿及版本 | Draft and version",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_service_internal_models.PublishQueryDraftRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "成功 | Success"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.definition.update",
+                    "service.definition.publish"
+                ]
+            }
+        },
+        "/query/{id}/draft/review": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "QueryService"
+                ],
+                "summary": "复核草稿的授权影响 | Review draft access impact",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "服务 ID | Service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "草稿及版本 | Draft and version",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_service_internal_models.QueryDraftRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_service_internal_models.QueryDraftReview"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.definition.update",
+                    "service.definition.publish"
+                ]
+            }
+        },
         "/query/{id}/execution-query": {
             "post": {
                 "security": [
@@ -4835,7 +5209,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "保留服务身份，校验资源 version 后原子替换计算契约并递增版本 | Preserve service identity and atomically replace the computation contract after checking and incrementing the resource version",
+                "description": "将新的指标来源修订存为草稿，发布后生效 | Stage a metric revision for publication",
                 "consumes": [
                     "application/json"
                 ],
@@ -4930,7 +5304,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "用 Meta 当前事实替换表模式查询服务已发布快照 | Replace a table-mode query service snapshot with current Meta facts",
+                "description": "将当前表结构存为草稿，发布后生效 | Stage current table metadata for publication",
                 "consumes": [
                     "application/json"
                 ],
@@ -4961,7 +5335,7 @@
                 ],
                 "responses": {
                     "200": {
-                        "description": "刷新后的查询服务 | Refreshed query service",
+                        "description": "当前服务及待发布草稿 | Current service with draft",
                         "schema": {
                             "$ref": "#/definitions/github_com_addp_service_internal_models.QueryServiceDTO"
                         }
@@ -8446,6 +8820,37 @@
                 }
             }
         },
+        "github_com_addp_service_internal_models.LiveQueryRequest": {
+            "type": "object",
+            "required": [
+                "version"
+            ],
+            "properties": {
+                "description": {
+                    "type": "string"
+                },
+                "keywords": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "active",
+                        "inactive",
+                        "error"
+                    ]
+                },
+                "title": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_addp_service_internal_models.MapDefinition": {
             "type": "object",
             "required": [
@@ -8553,6 +8958,95 @@
                 "type": {
                     "description": "string | integer | float | boolean",
                     "type": "string"
+                }
+            }
+        },
+        "github_com_addp_service_internal_models.PublishQueryDraftRequest": {
+            "type": "object",
+            "required": [
+                "revision",
+                "token",
+                "version"
+            ],
+            "properties": {
+                "confirm_applications": {
+                    "type": "boolean"
+                },
+                "confirm_members": {
+                    "type": "boolean"
+                },
+                "confirm_public": {
+                    "type": "boolean"
+                },
+                "confirm_scope": {
+                    "type": "boolean"
+                },
+                "revision": {
+                    "type": "string"
+                },
+                "token": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_service_internal_models.QueryDraftRequest": {
+            "type": "object",
+            "required": [
+                "revision",
+                "version"
+            ],
+            "properties": {
+                "revision": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_service_internal_models.QueryDraftReview": {
+            "type": "object",
+            "properties": {
+                "applications": {
+                    "type": "integer"
+                },
+                "expanded": {
+                    "type": "boolean"
+                },
+                "members": {
+                    "type": "integer"
+                },
+                "public": {
+                    "type": "boolean"
+                },
+                "token": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_addp_service_internal_models.QueryDraftView": {
+            "type": "object",
+            "properties": {
+                "changes": {
+                    "$ref": "#/definitions/github_com_addp_service_internal_models.UpdateQueryServiceRequest"
+                },
+                "dependency_hash": {
+                    "type": "string"
+                },
+                "metric_source": {
+                    "$ref": "#/definitions/github_com_addp_service_internal_models.MetricSourceRequest"
+                },
+                "refresh": {
+                    "type": "boolean"
+                },
+                "revision": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "integer"
                 }
             }
         },
@@ -8797,6 +9291,9 @@
                 },
                 "description": {
                     "type": "string"
+                },
+                "draft": {
+                    "$ref": "#/definitions/github_com_addp_service_internal_models.QueryDraftView"
                 },
                 "endpoints": {
                     "description": "服务端点",
@@ -9231,6 +9728,65 @@
                 },
                 "sql": {
                     "type": "string"
+                }
+            }
+        },
+        "github_com_addp_service_internal_models.SaveQueryDraftRequest": {
+            "type": "object",
+            "required": [
+                "version"
+            ],
+            "properties": {
+                "data_config": {
+                    "description": "数据配置更新",
+                    "type": "object",
+                    "additionalProperties": true
+                },
+                "description": {
+                    "type": "string"
+                },
+                "draft_revision": {
+                    "type": "string"
+                },
+                "keywords": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "max_features": {
+                    "type": "integer",
+                    "maximum": 10000,
+                    "minimum": 1
+                },
+                "named_parameter_defaults": {
+                    "description": "仅修改已发布 SQL 可选参数的默认值，不更改参数声明 | Defaults of published optional SQL parameters only.",
+                    "type": "object",
+                    "additionalProperties": true
+                },
+                "protocols": {
+                    "description": "协议配置更新",
+                    "type": "object",
+                    "additionalProperties": true
+                },
+                "public_access": {
+                    "description": "访问控制更新",
+                    "type": "boolean"
+                },
+                "status": {
+                    "description": "状态更新",
+                    "type": "string",
+                    "enum": [
+                        "active",
+                        "inactive",
+                        "error"
+                    ]
+                },
+                "title": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "integer"
                 }
             }
         },

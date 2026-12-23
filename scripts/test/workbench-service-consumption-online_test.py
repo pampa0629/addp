@@ -139,9 +139,16 @@ class FakeClient:
                 },
             )
         application_path = "/api/v1/workbench/data_applications/10000000-0000-0000-0000-000000000001"
-        if path == "/api/v1/service/query/23" and method == "PUT":
+        if path == "/api/v1/service/query/23/draft" and method == "PUT":
+            assert body["version"] == 1
+            return response(200, {"id": 23, "draft": {"revision": "candidate"}})
+        if path == "/api/v1/service/query/23/draft/review" and method == "POST":
+            assert body == {"version": 1, "revision": "candidate"}
+            return response(200, {"expanded": False, "token": "review"})
+        if path == "/api/v1/service/query/23/draft/publish" and method == "POST":
+            assert body == {"version": 1, "revision": "candidate", "token": "review"}
             self.contract_changed = True
-            return response(200, {"id": 23})
+            return response(204)
         if path == application_path:
             if method == "DELETE":
                 self.application_exists = False
