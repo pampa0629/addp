@@ -142,13 +142,17 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                     print(f"{workflow}: previous attempt unavailable ({type(error).__name__}), "
                           "running inherited gates.", file=sys.stderr)
 
+            # Only gates registered by this workflow participate. Derive the
+            # current-attempt policy once for both log retrieval and identity checks.
+            current_only = {name for name, (gate, _, _) in gates.items()
+                            if gate.endswith("-postgres") or gate in {
+                                "common-elasticsearch", "monitor-metrics", "monitor-metrics-cases"}}
+
             def execution(job):
                 if not copied(job):
                     return job, attempt, job_log(job)
-                if job["name"] in monitor or gates[job["name"]][0] in {
-                        "common-postgres", "catalog-postgres", "develop-postgres", "common-elasticsearch",
-                        "asset-postgres", "quality-postgres", "transfer-postgres"}:
-                    return None  # Require this attempt for provider and matrix evidence.
+                if job["name"] in current_only:
+                    return None
                 source = previous.get(job["name"])
                 if (not source or source.get("run_attempt") != attempt - 1 or not source.get("id")
                         or source["id"] == job["id"] or any(source.get(key) != job[key] for key in (
@@ -177,10 +181,8 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                             "job_status": "success"}
                 if record.get("selected") is not True or any(record.get(key) != value for key, value in expected.items()):
                     continue
-                if job_id in {"system-iam-postgres-verification", "common-mysql-data-protection", "platform-consistency",
-                              "monitor-metrics", "monitor-metrics-cases", "common-postgres", "catalog-postgres",
-                              "develop-postgres", "common-elasticsearch",
-                              "asset-postgres", "quality-postgres", "transfer-postgres"}:
+                if job["name"] in current_only or job_id in {
+                        "system-iam-postgres-verification", "common-mysql-data-protection", "platform-consistency"}:
                     if (job.get("run_id") != run_id or job.get("run_attempt") != source_attempt
                             or job.get("head_sha") != parents[1] or record.get("failure_stage") is not None):
                         continue
@@ -371,7 +373,8 @@ def provider_pr_gates(workflow: dict) -> dict:
     gates = {}
     jobs = workflow["jobs"]
     for gate in ("common-postgres", "develop-postgres", "catalog-postgres", "common-elasticsearch",
-                 "asset-postgres", "quality-postgres", "transfer-postgres"):
+                 "asset-postgres", "quality-postgres", "transfer-postgres", "model-postgres",
+                 "standard-postgres", "monitor-postgres", "orchestrator-postgres"):
         job = jobs.get(gate, {})
         steps = job.get("steps", [])
         search = gate == "common-elasticsearch"
@@ -396,14 +399,17 @@ def provider_pr_gates(workflow: dict) -> dict:
             condition = f"needs.selection.outputs.{module} == 'true'"
             if module == "common":
                 condition += " || needs.selection.outputs.sdx_catalog == 'true'"
-            if module in {"asset", "quality", "transfer"}:
+            if module not in {"common", "catalog", "develop"}:
                 # Reusing this output must never suppress a second job sharing the module.
+                selector = f"python3 scripts/ci/select-module-gate.py --module {module}"
+                if module == "monitor":
+                    selector += " --t2-gate monitor-postgres"
                 selection = jobs["selection"]
                 others = json.dumps({key: value for key, value in jobs.items() if key != gate})
                 if (re.search(rf"needs\.selection\.outputs\.{module}\b|needs(?:\[|\.selection\[|\.selection\.outputs(?!\.))", others)
                         or selection["outputs"].get(module) != "${{ steps." + module + ".outputs.run }}"
                         or [s.get("run") for s in selection["steps"] if s.get("id") == module]
-                        != [f"python3 scripts/ci/select-module-gate.py --module {module}"]):
+                        != [selector]):
                     continue
             if job.get("if") != condition or set(job.get("services", {})) != {"postgres"}:
                 continue
@@ -471,16 +477,38 @@ def verified_provider_cases(repository: Path, workflow: dict, job: dict, record:
 
     owner = "graph" if module == "common" else module
     image = spec["services"]["postgres"].get("image", "")
-    prefix = "postgis/postgis:" if module == "common" else "postgres:"
+    prefix = "postgis/postgis:" if module in {"common", "monitor", "orchestrator"} else "postgres:"
+    # Some owners have a separate MySQL business gate before the two
+    # installation checks. Keep each assertion in its own command's log.
+    def mysql(case):
+        return f"make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-{owner}-{case}'"
+
+    extra = {
+        "model": ("repository", ["TestModelRepositoryReadsAgainstMySQL"]),
+        "standard": ("repository", ["TestStandardKeywordSearchAgainstMySQL", "TestElementPublicationAgainstMySQL"]),
+        "monitor": ("runtime", ["TestMonitorRuntimeMetricsAgainstMySQL", "TestMonitorNotificationLeasesAgainstMySQL"]),
+    }
+    if module in {*extra, "orchestrator"} and re.search(r"(?m)^\S+Z\s+--- (?:FAIL|SKIP):", logs):
+        return []
+    if module in extra:
+        case, required = extra[module]
+        if (not commands or commands[0] != mysql(case)
+                or any(parts[2].count(f"Z --- PASS: {test} ") != 1 for test in required)):
+            return []
+        commands = commands[1:]
+        parts = parts[2:]
+    install = "execution" if module == "orchestrator" else "install"
     if (not re.fullmatch(prefix + r"[\d.-]+@sha256:[a-f0-9]{64}", image)
             or not re.search(r"(?m)^\S+Z ##\[command\]\S*/docker pull " + re.escape(image) + r"\r?$", logs)
             or "Z postgres service is healthy." not in logs
-            or commands != [f"make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-{owner}-install'",
+            or commands != [mysql(install),
                             f'bash scripts/test/module-platform-deployment.sh "$PLATFORM_CI_PG_ID" {owner}',
                             f"make test-{gate}"]):
         return []
     installed = {"graph": ["GraphOntology"], "develop": ["DevelopTask"],
                  "asset": ["AssetCategories"], "quality": ["QualityStorage"],
+                 "model": ["ModelEntity"], "monitor": ["ActiveAlertUniqueness"],
+                 "standard": ["ElementPublication", "MetricDependencyTransactions"], "orchestrator": [],
                  "transfer": ["TransferStorage", "TransferApproval"],
                  "catalog": ["CatalogFulfillment", "CatalogSharingDecision"]}
     for engine, section in zip(("mysql", "postgres"), parts[2:5:2]):
@@ -489,6 +517,8 @@ def verified_provider_cases(repository: Path, workflow: dict, job: dict, record:
             return []
         if any(section.count(f"Z --- PASS: TestInstalled{name} ") != 1 for name in installed[owner]):
             return []
+    if module == "orchestrator" and parts[2].count("Z --- PASS: TestMySQLOrchestratorExecutionReliability ") != 1:
+        return []
     logs = parts[-1]
     if module == "common":
         if re.findall(r"(?m)^\S+Z   COMMON_POSTGRES_TEST_ARGS: *([^\r\n]*)", logs) != [""]:
@@ -499,6 +529,25 @@ def verified_provider_cases(repository: Path, workflow: dict, job: dict, record:
         tests = ["TestProductionPairAgainstPostgres/" + case for case in ("query", "workflow", "workflow-write")]
     elif module == "catalog":
         tests = ["TestPostgresFulfillmentProtectsCurationAndSyncCheckpoint"]
+    elif module == "monitor":
+        if logs.count("Z Monitor PostgreSQL case: all\n") != 1:
+            return []
+        tests = ["TestIntegrationPostgres" + name for name in (
+            "ExecutionRuntimeMetricsRetryAndRecovery", "ExecutionTraceOwnerRead", "AlertRuleLifecycleAndRoutedOutbox",
+            "PlatformLogSubscriptionsRejectEscalation", "WebhookDeliveryClaimAndDispatch")]
+    elif module == "model":
+        tests = ["TestExecutionAuthorizationFactsMigrationAgainstPostgres", "TestPostgresModelDatabaseStartup",
+                 "TestPostgresDomainStandardReferencesKeepFrozenEvidenceAndTenantBoundary",
+                 "TestPostgresMaterializationExecutionLifecycle", "TestPostgresPhysicalCleanupDeletesOnlyTargetTenantAtomically"]
+    elif module == "standard":
+        tests = ["TestStandardAreaAgainstMinIO", "TestDatabaseStartupAgainstPostgres", "TestMigrateAgainstPostgres",
+                 "TestPostgresStandardReferenceDeletionRestoresAfterForeignKeyFailure",
+                 "TestDocumentFileLifecycleAgainstPostgresAndS3", "TestStandardObjectstoreCutoverAgainstPostgres"]
+    elif module == "orchestrator":
+        tests = ["TestIntegrationApplySQLMigrationsDropsLegacyStepOrchestrations",
+                 "TestIntegrationPostgresQualityPlanReferences", "TestIntegrationPostgresExecutionReliability",
+                 "TestIntegrationPostgresSupervisorProcess", "TestIntegrationPostgresSupervisorAbruptExit",
+                 "TestIntegrationOrchestrationExecutionTraceTransactions"]
     elif module == "asset":
         tests = [f"Test{name}AgainstPostgres" for name in (
             "AssetSchemaMigration", "GrantFulfillmentClaim", "AssetPublicationDuringConcurrentEdit",
@@ -530,6 +579,10 @@ def provider_pr_evidence(args: argparse.Namespace, environment: dict[str, str]) 
         ("asset", None, None): "asset",
         ("quality", None, None): "quality",
         ("transfer", None, None): "transfer",
+        ("model", None, None): "model",
+        ("standard", None, None): "standard",
+        ("orchestrator", None, None): "orchestrator",
+        ("monitor", "monitor-postgres", None): "monitor",
         ("common", "common-postgres", "sdx-catalog"): "sdx_catalog",
         ("common", "common-elasticsearch", None): "elasticsearch",
         ("common", "common-elasticsearch", "platform-catalog"): "catalog_search",
