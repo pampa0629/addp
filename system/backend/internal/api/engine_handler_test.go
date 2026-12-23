@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	commonauth "github.com/addp/common/authorization"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	engineplugin "github.com/addp/common/engine/plugin"
 	redisplugin "github.com/addp/common/engine/plugins/redis"
@@ -677,5 +679,59 @@ func TestSavedTrinoProbeRefreshesDeclarationButFormOverrideDoesNot(t *testing.T)
 		if got.Version != tc.version || got.ConnectionVersion != 1 || got.ConnectionStatus != tc.status {
 			t.Fatalf("after %s: version=%d connection=%d status=%s", tc.body, got.Version, got.ConnectionVersion, got.ConnectionStatus)
 		}
+	}
+}
+
+func TestDorisReplicaManagementScopes(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&models.Engine{}); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewEngineHandler(service.NewEngineService(repository.NewEngineRepository(db), []byte("addp-dev-encryption-key-2025!!!!"), nil))
+	request := func(method, path, body string, perms ...string) *httptest.ResponseRecorder {
+		t.Helper()
+		projection := testIAMActorContext("tenant")
+		projection.Authorization.RoleAssignments = []commonauth.RoleAssignment{{AssignmentID: "1", RoleKey: "custom.delegator", SourceType: "manual", ValidFrom: time.Now().Add(-time.Minute), Scope: commonauth.AssignmentScope{Type: "tenant", TenantID: projection.Context.TenantID}, Permissions: perms}}
+		router := gin.New()
+		router.Use(commoni18n.I18nMiddleware(), func(c *gin.Context) {
+			if err := sharedauth.SetAuthContextForGin(c, projection); err != nil {
+				t.Fatal(err)
+			}
+		})
+		router.POST("/engines", handler.Create)
+		router.PUT("/engines/:id", handler.Update)
+		router.GET("/engines", handler.List)
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	const create = "system.engine.create"
+	const update = "system.engine.update"
+	const manage = "system.engine_access_delegation.create"
+	const payload = `{"name":"primary","engine_type":"doris","connection_info":{"host":"source","database":"business","user":"normal"},"doris_replica":{"name":"copy","connection_info":{"host":"target","database":"business","user":"reader","password":"test-secret"}}}`
+	if got := request("POST", "/engines", payload, create); got.Code != 403 {
+		t.Fatalf("missing binding permission %d", got.Code)
+	}
+	if got := request("POST", "/engines", payload, create, manage); got.Code != 201 {
+		t.Fatalf("registration %d", got.Code)
+	}
+	if got := request("POST", "/engines", payload, create, manage); got.Code != 200 {
+		t.Fatalf("replay %d", got.Code)
+	}
+	got := request("GET", "/engines", "", "system.engine.read")
+	var rows []engineResponse
+	if got.Code != 200 || strings.Contains(got.Body.String(), "test-secret") || strings.Contains(got.Body.String(), "_doris_source_id") || json.Unmarshal(got.Body.Bytes(), &rows) != nil || len(rows) != 2 || rows[0].DorisSourceID != nil || rows[1].DorisSourceID == nil || *rows[1].DorisSourceID != rows[0].ID {
+		t.Fatal("incorrect public binding or credential projection")
+	}
+	if got := request("PUT", "/engines/"+strconv.Itoa(int(rows[0].ID)), `{"version":1,"doris_replica":{"name":"another","connection_info":{}}}`, update, manage); got.Code != 403 {
+		t.Fatalf("missing create permission %d", got.Code)
+	}
+	if got := request("PUT", "/engines/"+strconv.Itoa(int(rows[1].ID)), `{"version":1,"connection_info":{"user":"other"}}`, update); got.Code != 403 {
+		t.Fatalf("missing binding management permission %d", got.Code)
 	}
 }

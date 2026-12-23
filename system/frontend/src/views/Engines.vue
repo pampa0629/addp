@@ -21,7 +21,14 @@
         <el-table-column prop="id" :label="t('system.engine.columns.id')" width="80" />
 
         <!-- 名称 -->
-        <el-table-column prop="name" :label="t('system.engine.columns.name')" min-width="150" />
+        <el-table-column prop="name" :label="t('system.engine.columns.name')" min-width="150">
+          <template #default="{ row }">
+            {{ row.name }}
+            <el-tag v-if="row.doris_source_id != null" type="info" size="small">
+              {{ replicaLabel(row) }}
+            </el-tag>
+          </template>
+        </el-table-column>
 
         <!-- 类型 -->
         <el-table-column prop="engine_type" :label="t('system.engine.columns.type')" width="150">
@@ -273,6 +280,27 @@
                 :title="t(scanPolicyLoadFailed ? 'system.engine.msg.scanPolicyLoadFailed' : 'system.engine.msg.scanPolicyUnavailable')" />
             </template>
           </StorageEngineForm>
+          <section v-if="form.engine_type === 'doris' && !isRestore" data-testid="doris-replica">
+            <el-divider content-position="left">{{ t('system.engine.replica.title') }}</el-divider>
+            <el-tag v-if="editingEngine?.doris_source_id != null">{{ replicaLabel(editingEngine) }}</el-tag>
+            <template v-else>
+              <el-tag v-for="item in associatedReplicas" :key="item.id">{{ item.name }} · #{{ item.id }}</el-tag>
+              <el-radio-group v-if="canBindReplica" v-model="replicaMode" :aria-label="t('system.engine.replica.title')">
+                <el-radio value="none">{{ t('system.engine.replica.none') }}</el-radio>
+                <el-radio v-if="authStore.hasPermission('system.engine.create')" value="new">{{ t('system.engine.replica.new') }}</el-radio>
+                <el-radio v-if="authStore.hasPermission('system.engine.update')" value="existing">{{ t('system.engine.replica.existing') }}</el-radio>
+                <el-radio v-if="!isEdit" value="standalone">{{ t('system.engine.replica.standalone') }}</el-radio>
+              </el-radio-group>
+              <el-select v-if="replicaMode === 'existing'" v-model="selectedReplica" filterable value-key="id"
+                :placeholder="t('system.engine.replica.choose')" :no-data-text="t('system.engine.replica.empty')">
+                <el-option v-for="item in eligibleReplicas" :key="item.id" :label="item.name + ' · #' + item.id" :value="item" />
+              </el-select>
+              <StorageEngineForm v-if="replicaMode === 'new'" ref="replicaFormRef" v-model="replicaForm"
+                :engine-type-descriptors="editableEngineTypeDescriptors" :show-type-selector="false" :show-active-switch="false" />
+            </template>
+            <el-alert v-if="replicaMode !== 'none' || editingEngine?.doris_source_id != null" type="info"
+              :closable="false" :title="t('system.engine.replica.notice')" />
+          </section>
 
           <el-form-item v-if="isEdit && !isRestore && isPostgisPublisher(form.engine_type)"
             :label="t('system.engine.postgisOnboarding.title')">
@@ -946,6 +974,27 @@ const form = ref({
   connection_info: {}
 })
 
+const replicaMode = ref('none')
+const replicaFormRef = ref(null)
+const replicaForm = ref({})
+const selectedReplica = ref(null)
+const canBindReplica = computed(() => authStore.hasPermission('system.engine_access_delegation.create'))
+const replicaLabel = row => row.doris_source_id
+  ? t('system.engine.replica.bound', { id: row.doris_source_id })
+  : t('system.engine.replica.unbound')
+const associatedReplicas = computed(() => editingEngine.value
+  ? allEngines.value.filter(e => String(e.doris_source_id) === String(editingEngine.value.id) && e.lifecycle_state !== 'deleted')
+  : [])
+const eligibleReplicas = computed(() => allEngines.value.filter(e =>
+  e.engine_type === 'doris' && e.doris_source_id === 0 && e.lifecycle_state === 'active' &&
+  e.connection_info?.database === form.value.connection_info?.database))
+const resetReplica = () => {
+  selectedReplica.value = null
+  replicaForm.value = { engine_type: 'doris', name: '', connection_info: { user: '', database: form.value.connection_info?.database || '' } }
+}
+watch(replicaMode, resetReplica, { flush: 'sync' })
+watch(() => form.value.engine_type, () => { replicaMode.value = 'none' })
+
 const ENGINE_SCAN_POLICY_CHANNEL = 'engine-scan-policy'
 
 const splitEngineAndScanPayload = (value) => {
@@ -965,7 +1014,8 @@ const canManageScanPolicy = type => authStore.hasPermission('meta.scan_task.upda
   (type === 'postgresql' || authStore.hasPermission('meta.scan_task.delete')) &&
   (!isEdit.value || authStore.hasPermission('meta.scan_task.read'))
 
-const canConfigureScanPolicy = computed(() => !isRestore.value &&
+const canConfigureScanPolicy = computed(() => !isRestore.value && replicaMode.value !== 'standalone' &&
+  editingEngine.value?.doris_source_id == null &&
   canManageScanPolicy(form.value.engine_type) && (!isEdit.value || scanPolicyLoaded.value))
 
 const normalizeScanConfig = (scanConfig) => {
@@ -997,7 +1047,7 @@ const requestConsoleEngineScanPolicy = (payload) => {
 const loadEngineScanConfig = async (engine) => {
   scanPolicyLoaded.value = false
   scanPolicyLoadFailed.value = false
-  if (!hasLiveEngineCatalogCapability(engine) || !canManageScanPolicy(engine.engine_type)) return null
+  if (engine.doris_source_id != null || !hasLiveEngineCatalogCapability(engine) || !canManageScanPolicy(engine.engine_type)) return null
   const engineId = engine.id
   try {
     const result = await requestConsoleEngineScanPolicy({
@@ -1319,7 +1369,7 @@ const getEngineTypeColor = (type) => {
 }
 
 const canEditEngine = (row) => {
-	return (row.engine_type !== 'iceberg_rest' || authStore.hasPermission('system.engine_access_delegation.create')) && authStore.hasPermission('system.engine.update') && !row.is_builtin && row.engine_origin === 'general' && !['deleting', 'deleted'].includes(row.lifecycle_state)
+	return ((row.engine_type !== 'iceberg_rest' && row.doris_source_id == null) || authStore.hasPermission('system.engine_access_delegation.create')) && authStore.hasPermission('system.engine.update') && !row.is_builtin && row.engine_origin === 'general' && !['deleting', 'deleted'].includes(row.lifecycle_state)
 }
 
 const warehouseStorageEngines = computed(() => allEngines.value.filter(engine =>
@@ -1928,6 +1978,23 @@ const submitForm = async () => {
 
   const { enginePayload, scanConfig } = splitEngineAndScanPayload(form.value)
   const submitData = { ...enginePayload }
+  if (form.value.engine_type === 'doris' && !isRestore.value && replicaMode.value !== 'none') {
+    if (!canBindReplica.value) return
+    if (replicaMode.value === 'standalone') submitData.doris_read_only = true
+    if (replicaMode.value === 'new') {
+      if (!await replicaFormRef.value?.validate()) return
+      const { name, description, connection_info } = replicaFormRef.value.formState
+      submitData.doris_replica = { name, description, connection_info }
+    }
+    if (replicaMode.value === 'existing') {
+      const selected = selectedReplica.value
+      if (!eligibleReplicas.value.some(item => item.id === selected?.id && item.version === selected.version)) {
+        ElMessage.warning(t('system.engine.replica.choose'))
+        return
+      }
+      submitData.doris_replica = { engine_id: Number(selected.id), version: selected.version }
+    }
+  }
   if (pendingPostgisDelegation.value) {
     const config = pendingPostgisDelegation.value
     if (!matchesPostgisDelegation(config)) {
@@ -2138,6 +2205,7 @@ watch(deletionDialogVisible, visible => { if (!visible) resetDeletionDialog() },
 onUnmounted(resetDeletionDialog)
 
 const availableAuthorizationTabs = computed(() => {
+  if (selectedEngine.value?.doris_source_id != null) return []
   const tabs = []
   if (['create', 'read', 'revoke'].some(action => authStore.hasPermission(`system.engine_access_grant.${action}`))) tabs.push('data-authorization')
   if (['read', 'create', 'revoke'].some(action => authStore.hasPermission(`system.engine_access_delegation.${action}`))) tabs.push('delegations')
@@ -2264,6 +2332,8 @@ const tableRowClassName = ({ row }) => {
 }
 
 const resetForm = () => {
+  replicaMode.value = 'none'
+  resetReplica()
 	isRestore.value = false
 	form.value = {
     engine_type: '',

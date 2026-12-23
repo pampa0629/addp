@@ -537,3 +537,60 @@ test('project iServer registration submits the dedicated account and role with i
     base_url: 'https://gis.example/iserver', user: 'map-publisher', password: 'fixture-only', publication_role: 'project-maps'
   }])
 })
+
+const doris = descriptor('doris', 'Apache Doris', 'tabular', 9030)
+doris.connection_spec.fields.push(
+  { key: 'database', label_key: 'storageEngine.database', input: 'text', required: true, identity: true },
+  { key: 'user', label_key: 'storageEngine.username', input: 'text', default: 'root', required: true }
+)
+const openDorisForm = async page => {
+  await page.getByRole('button', { name: '注册通用引擎', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '新建通用引擎' })
+  await dialog.locator('.el-form-item').filter({ hasText: /^名称/ }).getByRole('textbox').fill('Doris source')
+  await dialog.locator('.el-form-item').filter({ hasText: /^数据库名/ }).getByRole('textbox').fill('business')
+  return dialog
+}
+
+test('Doris 原库和副本只提交一次，切换模式清除副本草稿', async ({ page }) => {
+  const writes = await fixture(page, 'zh-cn', [doris], {}, ['system.engine_access_delegation.create'])
+  const dialog = await openDorisForm(page)
+  const name = dialog.locator('.el-form-item').filter({ hasText: /^名称/ }).getByRole('textbox')
+  const panel = dialog.getByTestId('doris-replica')
+  await panel.getByText('同时登记新副本').click()
+  await name.last().fill('discard')
+  await panel.getByText('不新增关联').click()
+  await panel.getByText('同时登记新副本').click()
+  await expect(name.last()).toHaveValue('')
+  await name.last().fill('Doris reader')
+  await expect(panel.locator('.el-form-item').filter({ hasText: /^数据库名/ }).getByRole('textbox')).toHaveValue('business')
+  await panel.locator('.el-form-item').filter({ hasText: /^用户名/ }).getByRole('textbox').fill('reader')
+  await panel.locator('.el-form-item').filter({ hasText: /^主机地址/ }).getByRole('textbox').fill('sealed-host')
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(dialog).not.toBeVisible()
+  expect(writes).toHaveLength(1)
+  expect(writes[0].body).toMatchObject({ name: 'Doris source', engine_type: 'doris',
+    doris_replica: { name: 'Doris reader', connection_info: { host: 'sealed-host', database: 'business', user: 'reader' } } })
+})
+
+test('Doris 关联已有副本只传 ID 和版本', async ({ page }) => {
+  const writes = await fixture(page, 'zh-cn', [doris], {
+    name: 'Pending', engine_type: 'doris', doris_source_id: 0, version: 4,
+    connection_info: { database: 'business', host: 'replica-host' }
+  }, ['system.engine_access_delegation.create'])
+  const dialog = await openDorisForm(page)
+  const panel = dialog.getByTestId('doris-replica')
+  await panel.getByText('关联已有副本').click()
+  await panel.locator('.el-select').click()
+  await page.getByRole('option', { name: 'Pending · #2' }).click()
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(dialog).not.toBeVisible()
+  expect(writes).toHaveLength(1)
+  expect(writes[0].body.doris_replica).toEqual({ engine_id: 2, version: 4 })
+})
+
+test('仅有引擎编辑权限时不提供副本绑定', async ({ page }) => {
+  await fixture(page, 'zh-cn', [doris])
+  const dialog = await openDorisForm(page)
+  await expect(dialog.getByText('同时登记新副本')).toHaveCount(0)
+  await expect(dialog.getByText('关联已有副本')).toHaveCount(0)
+})

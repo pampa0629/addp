@@ -9,6 +9,7 @@ import (
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/doris"
 	"github.com/addp/common/execution"
 	"github.com/addp/common/logger"
 	commonmodels "github.com/addp/common/models"
@@ -96,6 +97,36 @@ type qualifiedDevelopQueryRead struct {
 	*ExecutionAuthorization
 	expiresAt      time.Time
 	versionChanges []trinoSourceVersionChange
+}
+
+// A replica is looked up in the same IAM snapshot as the original. The
+// original alone must be present in the execution scope and the ReadSet.
+func (r *Repository) checkDorisReplica(ctx context.Context, tenantID int64, originalID string, source client.TrinoCatalogSource) (*trinoSourceVersionChange, error) {
+	binding := source.Replica
+	if binding == nil {
+		return nil, ErrExecutionAuthorizationPermissionDenied
+	}
+	id, err := strconv.ParseInt(binding.EngineID, 10, 64)
+	if err != nil {
+		return nil, ErrExecutionAuthorizationPermissionDenied
+	}
+	var replica commonmodels.Engine
+	err = r.db.WithContext(ctx).Table("system.engines").Select("connection_info", "connection_version").
+		Where("id=? AND tenant_id=? AND engine_type='doris' AND lifecycle_state='active' AND deleted_at IS NULL", id, tenantID).Take(&replica).Error
+	if err != nil {
+		return nil, ErrExecutionAuthorizationUnavailable
+	}
+	info := plugin.ConnectionInfo(replica.ConnectionInfo)
+	endpoint := plugin.ParseDriverConnInfo(info, (&doris.DorisPlugin{}).DefaultPort(), "")
+	if info[doris.ReplicaSourceKey] != originalID || endpoint.Database != source.Database ||
+		!strings.EqualFold(plugin.GetString(info, "host"), binding.Host) || endpoint.Port != int(binding.Port) ||
+		endpoint.User != binding.User || (strings.EqualFold(endpoint.Host, plugin.NormalizeHost(source.Host)) && endpoint.Port == int(source.Port)) {
+		return nil, ErrExecutionAuthorizationPermissionDenied
+	}
+	if strconv.FormatInt(replica.ConnectionVersion, 10) != binding.Version {
+		return &trinoSourceVersionChange{engineID: id, catalog: source.Catalog, approved: binding.Version, current: replica.ConnectionVersion}, nil
+	}
+	return nil, nil
 }
 
 func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64, request client.DevelopQueryReadRequest) (*qualifiedDevelopQueryRead, error) {
@@ -223,6 +254,18 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 				port != int(source.Port) || plugin.GetString(info, "database") != source.Database || plugin.GetString(info, "user") != source.User {
 				return nil, ErrExecutionAuthorizationPermissionDenied
 			}
+			if source.EngineType == "doris" {
+				if doris.IsReplica(info) {
+					return nil, ErrExecutionAuthorizationPermissionDenied
+				}
+				change, checkErr := r.checkDorisReplica(ctx, tenantID, id, source)
+				if checkErr != nil {
+					return nil, checkErr
+				}
+				if change != nil {
+					versionChanges = append(versionChanges, *change)
+				}
+			}
 			if strconv.FormatInt(registered.ConnectionVersion, 10) != version {
 				versionChanges = append(versionChanges, trinoSourceVersionChange{
 					engineID: engineID, catalog: source.Catalog, approved: version, current: registered.ConnectionVersion,
@@ -274,12 +317,12 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 				return nil, ErrExecutionAuthorizationPermissionDenied
 			}
 			namespaces[uint(engineID)] = plugin.EngineCatalogTermDatabase
-		case "starrocks":
+		case "starrocks", "doris":
 			if audience != execution.AudienceDevelop && audience != execution.AudienceTrino {
 				return nil, ErrExecutionAuthorizationPermissionDenied
 			}
 			namespaces[uint(engineID)] = plugin.EngineCatalogTermDatabase
-		case "gaussdb", "tidb", "oceanbase", "doris", "oracle", "highgo", "opengauss", "dameng":
+		case "gaussdb", "tidb", "oceanbase", "oracle", "highgo", "opengauss", "dameng":
 			if audience != execution.AudienceDevelop {
 				return nil, ErrExecutionAuthorizationPermissionDenied
 			}
@@ -292,7 +335,7 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 		}
 	}
 	for _, path := range request.ReadSet.Paths {
-		if source, ok := request.TrinoSources[strconv.FormatUint(uint64(path.EngineID), 10)]; ok && (source.EngineType == "mysql" || source.EngineType == "clickhouse" || source.EngineType == "starrocks") && path.Segments[1].Name != source.Database {
+		if source, ok := request.TrinoSources[strconv.FormatUint(uint64(path.EngineID), 10)]; ok && (source.EngineType == "mysql" || source.EngineType == "clickhouse" || source.EngineType == "starrocks" || source.EngineType == "doris") && path.Segments[1].Name != source.Database {
 			return nil, ErrExecutionAuthorizationPermissionDenied
 		}
 		if !request.IndexRead() && !request.WorkflowFileRead() && path.Segments[1].Term != namespaces[path.EngineID] {

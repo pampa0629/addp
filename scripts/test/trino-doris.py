@@ -48,7 +48,18 @@ def run(*args):
     return docker(*args).stdout.strip()
 
 
-def certificates(path, host):
+def certificates(path, host, *, pin_leaf=False):
+    if pin_leaf:
+        # Connector/J requires the sole trusted certificate to anchor the chain.
+        trino.openssl(path, "req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1",
+                      "-subj", "/CN=" + host, "-addext", f"subjectAltName=DNS:{host},IP:127.0.0.1",
+                      "-keyout", "server.key", "-out", "server.crt")
+        (path / "ca.crt").write_bytes((path / "server.crt").read_bytes())
+        trino.openssl(path, "pkcs12", "-export", "-jdktrust", "anyExtendedKeyUsage", "-in", "server.crt",
+                      "-out", "ca.p12", "-passout", "pass:fixture")
+        trino.openssl(path, "pkcs12", "-export", "-inkey", "server.key", "-in", "server.crt",
+                      "-out", "server.p12", "-passout", "pass:fixture")
+        return
     # Separate ephemeral CAs with the same subject. Only the expected CA signs the FE.
     for name in ("ca", "wrong"):
         trino.openssl(path, "req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1",
@@ -81,7 +92,7 @@ def compile_worker(path):
         }
         else """
     (path / "OrdinaryRelations.java").write_text(original.replace(anchor, branch + anchor))
-    for file in (src / "JdbcPageSource.java", src / "StarRocksRead.java", src / "test/OrdinaryReadObservation.java",
+    for file in (src / "JdbcPageSource.java", src / "StarRocksRead.java", src / "DorisRead.java", src / "test/OrdinaryReadObservation.java",
                  ROOT / "scripts/test/testdata/trino-doris/DorisObservation.java",
                  ROOT / "scripts/test/testdata/trino-doris/DorisTls.java"):
         (path / file.name).write_bytes(file.read_bytes())
@@ -166,8 +177,8 @@ class Fixture(trino.Probe):
             raise RuntimeError("stop the worker before maintenance")
         return self.source(statement, user="root", password=self.maintainer)
 
-    def start_source(self, *, snapshot=None, seed=None, compact=False):
-        certificates(self.directory, self.project)
+    def start_source(self, *, snapshot=None, seed=None, compact=False, pin_leaf=False):
+        certificates(self.directory, self.project, pin_leaf=pin_leaf)
         limited = snapshot or seed
         memory = "2304m" if compact else ("4608m" if seed else ("3200m" if limited else "6g"))
         run("run", "-d", "--pull=never", "--name", self.project,

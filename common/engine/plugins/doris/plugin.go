@@ -3,6 +3,7 @@ package doris
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/addp/common/datatype"
@@ -32,6 +33,26 @@ func dorisCatalogFieldType(nativeType string) datatype.FieldType {
 // DorisPlugin Apache Doris 数据库插件
 // Doris 兼容 MySQL 协议，使用 MySQL 驱动
 type DorisPlugin struct{}
+
+// ReplicaSourceKey is owned by System. Zero denotes an unbound replica.
+// Presence alone enforces read-only behavior even with a damaged reference.
+const ReplicaSourceKey = "_doris_source_id"
+
+func IsReplica(info plugin.ConnectionInfo) bool {
+	_, ok := info[ReplicaSourceKey]
+	return ok
+}
+
+var ErrReadOnlyReplica = errors.New("Doris replica is read-only")
+
+func (p *DorisPlugin) ResolveCapabilities(_ context.Context, info plugin.ConnectionInfo, base plugin.EngineCapabilities) (plugin.EngineCapabilities, error) {
+	if !IsReplica(info) {
+		return base, nil
+	}
+	caps := plugin.NewTabularCapabilities(p.Type(), "database", plugin.TabularCapabilityOptions{Constraints: true, TableReadSession: true})
+	caps.Compute = nil
+	return caps, nil
+}
 
 const (
 	dorisDecimalMaxPrecision = 38
@@ -141,6 +162,9 @@ func (p *DorisPlugin) GenerateSampleQuery(ctx context.Context, connInfo plugin.C
 }
 
 func (p *DorisPlugin) PrepareQuery(_ context.Context, connInfo plugin.ConnectionInfo, req plugin.QueryRequest) (plugin.PreparedQuery, error) {
+	if IsReplica(connInfo) {
+		return nil, ErrReadOnlyReplica
+	}
 	provenance := p.queryProvenance()
 	return plugin.PrepareSQLRuntimeQuery(p, connInfo, req, provenance.ResolveReadSet, provenance.ResolveOutputLineage)
 }
@@ -185,6 +209,9 @@ func (p *DorisPlugin) ControlledReadOnlySQLBoundary() plugin.ControlledReadOnlyS
 }
 
 func (p *DorisPlugin) ExecuteSQL(ctx context.Context, connInfo plugin.ConnectionInfo, sql string, opts plugin.QueryOptions) (*plugin.QueryResult, error) {
+	if IsReplica(connInfo) {
+		return nil, ErrReadOnlyReplica
+	}
 	if opts.ReadOnly {
 		return plugin.ExecuteSingleStatementReadOnlySQLWithConnectionPool(ctx, p, connInfo, sql, opts, plugin.SQLResultFieldMapper(dorisCatalogFieldType))
 	}

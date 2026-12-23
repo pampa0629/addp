@@ -37,6 +37,12 @@
 - `tenant_id=NULL` 只允许平台共享的内置计算或服务引擎实例。共享实例按调用归属使用当前 Tenant 的授权；实例登记不授予源数据访问权。ADDP 原生服务引擎首期与 Service 同进程部署，由 System 登记实例身份。项目采购和自建的服务引擎按 Tenant 登记。共享原生服务引擎由 Service 的平台运行身份登记，全局启停归平台运维。租户可以查看并使用该实例，只能通过本租户的 Service 管理入口停用自己有管理权的服务；租户管理接口拒绝改写共享原生实例。
 - `inference_runtime` Engine Instance 绑定一个确定的 Inference Runtime 服务端点，而不是一个在线厂商账号或模型端点。Provider Connection、Model Deployment 和 Model Profile 归 Inference owner，不进入 `system.engines`。
 
+### Doris 只读副本登记
+
+原库与副本均为独立的 Doris 实例。System 在注册原库或编辑已有原库时可同时登记新副本，或选择未绑定的已登记只读副本。一次事务只关联一项，后续可追加。由副本记录原库永久 ID。不可将普通实例直接改为副本，不允许级联、跨租户、同一连接或改绑。单独登记的副本可以暂不关联。关联管理要求租户数据授权管理权限以及相应引擎的创建或编辑权限。
+
+只读角色随实例保留，停用、恢复、连接编辑和能力刷新不改变角色。副本不作为普通执行目标，不分发给业务模块直接连接。登记使用单独的只读账号，部署方仍须单独验证物理身份、封存和实际权限。关联不复制数据、不签发授权、不批准 Trino 来源。原库失效时不可据此关系读取副本。
+
 ### 模块启动独立性
 
 - 零个 Engine Instance 是平台合法状态。System 及各业务模块 Backend、Worker 的启动和 readiness 不得依赖任何 Engine Instance 存在、active 或在线，内置 Engine Runtime 也不例外。
