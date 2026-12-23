@@ -322,6 +322,49 @@ class ChangedGateTest(unittest.TestCase):
                        after.replace("test-security-online-runner", "test-unknown"), after + "export FLAGS=1\n"):
             self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(unsafe)))
 
+    def test_capacity_sharing_keeps_non_platform_make_changes_visible(self):
+        capacity = "test-vector-topology-capacity-runner"
+        lifecycle = "test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner}"
+        plan = f"\t@$(MAKE) {lifecycle} -j1"
+        check = '\t@python3 scripts/ci/check-python-ci-registration.py --repository "$(CURDIR)"\n'
+        shared = " scripts/test/online-engine-registration_test.py scripts/test/online-gate_test.py"
+        tests = " scripts.ci.check-online-ci-registration_test.OnlineCIRegistrationTest.test_capacity_requires_full_scene"
+        old = (f"test-platform-checks:\n{plan}\n\t@$(MAKE) {capacity}\n\t@$(MAKE) test-t2-ci-registration\n\n"
+               f"{capacity}: ## capacity\n\t@python3 -m unittest{shared}{tests}\n"
+               "\t@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture\n" + check +
+               "test-online-dispatcher-unit:\ntest-online-engine-registration-unit:\ntest-online-go-fixture-unit:\n")
+        new = old.replace(f"\t@$(MAKE) {capacity}\n", "").replace(
+            plan, f"\t@$(MAKE) {capacity} {lifecycle} -j1 $(if $(filter success,$(PLATFORM_PREFLIGHT)),-o test-gate-selection-unit)")
+        new = new.replace(": ## capacity", ": test-online-dispatcher-unit test-online-engine-registration-unit"
+                          " test-online-go-fixture-unit ## capacity").replace(shared, "").replace(
+                              "\t@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture\n", "")
+        base = self.commit_makefile(old)
+        self.assertEqual(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(new)),
+                         {"test-platform-checks", capacity})
+        for unsafe in (new + "SHELL := /bin/false\n", new.replace("$(PLATFORM_PREFLIGHT)", "success"),
+                       new.replace(check, ""), new.replace(" test-online-go-fixture-unit ##", " ##")):
+            self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(unsafe)))
+
+    def test_platform_reuses_only_successful_selection_preflight(self):
+        root = SCRIPT.parents[2]
+        capacity = "test-vector-topology-capacity-runner"
+        def check_shared(plan):
+            for unit in ("online-gate", "online-engine-registration", "vector-topology-capacity"):
+                self.assertEqual(plan.count(f"scripts/test/{unit}_test.py"), 1, unit)
+            self.assertEqual(plan.splitlines().count("cd system/backend && GOWORK=off go test -v ./cmd/online-test-fixture"), 1)
+            self.assertIn("test_capacity_requires_full_scene_resource_profile_and_owner_regressions", plan)
+
+        standalone = subprocess.check_output(["make", "--no-print-directory", "-n", capacity], cwd=root, text=True)
+        check_shared(standalone)
+        for outcome in ("success", "", "skipped", "failure", "cancelled"):
+            with self.subTest(outcome=outcome):
+                plan = subprocess.check_output(
+                    ["make", "--no-print-directory", "-n", "test-platform-checks"], cwd=root, text=True,
+                    env={**os.environ, "PLATFORM_PREFLIGHT": outcome, "PLATFORM_ONLINE_TARGETS": "test-online-core-runner"})
+                self.assertEqual(plan.count("scripts/test/changed-gate_test.py"), int(outcome != "success"))
+                self.assertEqual(plan.count("scripts/ci/check-online-ci-registration_test.py"), 1)
+                check_shared(plan)
+
     def test_full_online_retains_the_shared_suites_once(self):
         for target in ("test-online-runner", "test-online-core-runner"):
             plan = subprocess.check_output(["make", "--no-print-directory", "-n", target],
@@ -1559,8 +1602,13 @@ class ChangedGateTest(unittest.TestCase):
             "raster_sieve", "raster_region_group", "raster_boundary_clean",
             "_classification_components", "_sieve_donors", "_boundary_clean_round",
         ))
-        code += grid + classification
-        focal += grid + classification
+        d8 = "".join(f"def _d8_{name}(x): return x\n" for name in (
+            "topological_order", "flow_length", "upstream_flow_length", "weighted_accumulation", "drainage_basins",
+        ))
+        code += grid + classification + d8
+        focal += grid + classification + d8
+        length = code.replace("flow_length(x): return x", "flow_length(x): return x+1")
+        weighted = code.replace("weighted_accumulation(x): return x", "weighted_accumulation(x): return x+1")
         labels = code.replace("_classification_components(x): return x", "_classification_components(x): return x+1")
         boundary = labels.replace("_boundary_clean_round(x): return x", "_boundary_clean_round(x): return _boundary_expand(x)")
         boundary += "def _boundary_expand(x): return x\n"
@@ -1573,6 +1621,14 @@ class ChangedGateTest(unittest.TestCase):
         raster = {source: focal, tests: "def test_focal(): pass\n"}
         out = self.repository / ".git" / "scope"
         for changes, expected in (
+            ({source: length, tests: "def test_length(): pass\n"}, "d8-length"),
+            ({source: weighted}, "d8-weighted"),
+            ({source: code.replace("drainage_basins(x): return x", "drainage_basins(x): return x+1")}, "d8-basins"),
+            ({source: weighted.replace("flow_length(x): return x", "flow_length(x): return x+1")}, ""),
+            ({source: length.replace("topological_order(x): return x", "topological_order(x): return x+1")}, ""),
+            ({source: weighted.replace("weighted_accumulation(x)", "weighted_accumulation(x, y)")}, ""),
+            ({source: length, tests: "def fixture(): pass\n"}, ""),
+            ({source: weighted, "other.py": "pass\n"}, ""),
             ({source: labels}, "raster-classification"),
             ({source: boundary, tests: "def test_boundary(): pass\n"}, "raster-classification"),
             ({source: labels.replace("raster_sieve(x)", "raster_sieve(x, mask)")}, ""),
@@ -1605,7 +1661,7 @@ class ChangedGateTest(unittest.TestCase):
         ):
             head = commit(changes)
             events = ["pull_request", "push"]
-            if expected in ("both", "raster-grid", "raster-classification"):
+            if expected in ("both", "raster-grid", "raster-classification", "d8-length", "d8-weighted", "d8-basins"):
                 events.extend(["schedule", "workflow_dispatch", "push-no-base"])
             for event in events:
                 with self.subTest(head=head, event=event):
@@ -1628,13 +1684,21 @@ class ChangedGateTest(unittest.TestCase):
         command = step.split("        run: |\n", 1)[1]
         stub = 'python3() { echo "$@"; return "$PY_CODE"; }\n'
         stub += 'make() { echo "$@"; return "$MAKE_CODE"; }\ngo() { echo "$@"; return "$GO_CODE"; }\n'
-        for suite in ("iceberg", "focal", "both", "raster-fixture", "raster-grid", "raster-classification", "", "unknown"):
+        for suite in ("iceberg", "focal", "both", "raster-fixture", "raster-grid", "raster-classification", "d8-length", "d8-weighted", "d8-basins", "", "unknown"):
             for py_code, make_code, go_code in ((0, 0, 0), (16, 0, 0), (0, 17, 0), (0, 0, 19)):
                 with self.subTest(suite=suite, py=py_code, make=make_code, go=go_code):
                     result = subprocess.run(["bash", "-e", "-c", stub + command], cwd=SCRIPT.parents[2],
                                             env={**os.environ, "SUITE": suite, "PY_CODE": str(py_code),
                                                  "MAKE_CODE": str(make_code),
                                                  "GO_CODE": str(go_code)}, text=True, capture_output=True)
+                    if suite in ("d8-length", "d8-weighted", "d8-basins"):
+                        self.assertEqual(result.returncode, make_code)
+                        names = {"d8-length": ("flow-length", "flow-length-upstream"),
+                                 "d8-weighted": ("flow-accumulation-weighted",),
+                                 "d8-basins": ("drainage-basins",)}[suite]
+                        self.assertEqual(result.stdout.split(), ["test-raster-workflow-online-runner",
+                            *(f"test-raster-{name}-d8-online-runner" for name in names)])
+                        continue
                     if suite == "raster-classification":
                         self.assertEqual(result.returncode, make_code)
                         self.assertEqual(result.stdout.split(), [

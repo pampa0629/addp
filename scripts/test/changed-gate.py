@@ -330,6 +330,28 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
             r"[^#\n]*(?<![\w-])test(?=[ \t;]|$)", before.replace("\\\n", " "),
         ):
             return frozenset({"test", target})
+    # Only fold the shared capacity prerequisites when the old calls can
+    # be reconstructed exactly. A change to the helpers or build still fans out.
+    capacity = "test-vector-topology-capacity-runner"
+    shared = "test-online-dispatcher-unit test-online-engine-registration-unit test-online-go-fixture-unit"
+    online = "test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner}"
+    reuse = " $(if $(filter success,$(PLATFORM_PREFLIGHT)),-o test-gate-selection-unit)"
+    current = f"\t@$(MAKE) {capacity} {online} -j1{reuse}\n"
+    if (after.count(current) == 1 and after.count(f"\n{capacity}: {shared} ##") == 1
+            and any(m[1] == "test-platform-checks" and current in m[2]
+                    and "\t@$(MAKE) test-t2-ci-registration\n" in m[2] for m in PLATFORM_TEST_RECIPES.finditer(after))
+            and all(after.count(f"\n{name}:") == 1 for name in (capacity, *shared.split()))):
+        original = after.replace(current, f"\t@$(MAKE) {online} -j1\n").replace(f"{capacity}: {shared} ##", f"{capacity}: ##")
+        original = original.replace("\t@$(MAKE) test-t2-ci-registration\n",
+                                    f"\t@$(MAKE) {capacity}\n\t@$(MAKE) test-t2-ci-registration\n", 1)
+        case = " scripts.ci.check-online-ci-registration_test.OnlineCIRegistrationTest.test_capacity_"
+        original = original.replace(case, " scripts/test/online-engine-registration_test.py"
+                                          " scripts/test/online-gate_test.py" + case, 1)
+        check = "\t@python3 scripts/ci/check-python-ci-registration.py"
+        original = original.replace(check, "\t@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture\n" + check, 1)
+        if original == before:
+            return frozenset({"test-platform-checks", capacity})
+
     # A platform-only reorder may cross the unchanged prepared-environment
     # shell block. Keep that block and all other Makefile bytes significant.
     def platform_order(source: str) -> tuple[str, list[str]] | None:
@@ -1331,6 +1353,13 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
     contract = "docs/spec/workflow/栅格算子契约.md"
     iceberg_doc = "docs/plan/Iceberg接入验收清单.md"
 
+    # Multiple contract families inspect the same two revisions. Never mutate
+    # parsed nodes shared by those comparisons or retain them across selections.
+    @lru_cache(maxsize=4)
+    def raster_tree(revision: str, path: str):
+        import ast
+        return ast.parse(subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=repository))
+
     def raster_body_only(changed: set[str], functions: set[str], helpers: set[str], *, grid: bool = False) -> bool:
         import ast
 
@@ -1338,7 +1367,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             return False
 
         def shared_code(revision: str, path: str) -> str:
-            tree = ast.parse(subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=repository))
+            from copy import copy
+            tree = copy(raster_tree(revision, path))
             shared = []
             names = set()
             for node in tree.body:
@@ -1364,6 +1394,7 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                         if node.name in helpers:
                             continue
                         # Keep the public signature and operator registration in the comparison.
+                        node = copy(node)
                         node.body = []
                 shared.append(node)
             tree.body = shared
@@ -1408,6 +1439,15 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
              "_numeric_output", "_copy_data_bands", "_align_tile_options", "_band_copy_tile_options"}, grid=True,
         ):
             return "raster-grid"
+        # The two length methods share one operator. The topological order
+        # also feeds basins, catchments and streams, so it must compare equal.
+        if source in changed and changed <= {source, cases} and modified_only():
+            if raster_body_only(changed, {"_d8_flow_length", "_d8_upstream_flow_length"}, set()):
+                return "d8-length"
+            if raster_body_only(changed, {"_d8_weighted_accumulation"}, set()):
+                return "d8-weighted"
+            if raster_body_only(changed, {"_d8_drainage_basins"}, set()):
+                return "d8-basins"
         # Sieve and region grouping share component labels. Both boundary
         # cleaning rounds consume the same expansion. Keep the full GDAL job.
         if source in changed and changed <= {source, cases} and modified_only() and raster_body_only(

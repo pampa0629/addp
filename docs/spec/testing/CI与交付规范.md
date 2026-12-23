@@ -58,7 +58,7 @@ PR 和 push 的普通 Markdown 由 Platform 选路作业在首次检出时执行
 独立 Job 按各自选路结果并行。`make test-platform` 依次执行以下两步。
 
 1. `make test-platform-preflight` 只需 Git、Bash、Make、Python。核 Python、选路与构建登记，覆盖连续相关提交、共享依赖、无关文档、重命名、错误基线和失败或取消。`make test-main-publication` 在临时 Git 仓库和远端验证显式续办、基线变化、命令失败与锁竞争。
-2. 完整 `make test-platform-checks` 先核执行存储测试夹具和保护投影表归属，再用根 Node 版本执行可独立运行的 `make test-common-frontend`，失败即停。随后核 Go、Swagger、登记、构建与已选夹具。仅在该目标内移动前两项检查时，保留同批 CI 改动所需的 Online 范围。[专项](#按作业输入选路)只证明实际执行的子集。
+2. 完整 `make test-platform-checks` 仅在同作业完整预检成功后复用变更选路回归。Online 与拓扑容量共用分发、引擎登记和 Go 夹具，独立入口保留各自依赖。正文先核执行存储测试夹具和保护投影表归属，再用根 Node 版本执行可独立运行的 `make test-common-frontend`，失败即停。随后核 Go、Swagger、登记、构建与已选夹具。仅在该目标内移动前两项检查时，保留同批 CI 改动所需的 Online 范围。[专项](#按作业输入选路)只证明实际执行的子集。
 
 `make test-workflow-security` 在临时 venv 用固定 zizmor 1.28.0（auditor／medium）离线扫描 `.github/workflows/release-and-t2-gates.yml`，禁止自定义配置及忽略项。安装、收集或扫描失败均阻断，退出清除环境。
 
@@ -195,6 +195,7 @@ Platform 构建与测试选路分别选择 Go 全仓、模块 T1、Connect、生
 - **Connect CDC**　核构建上下文、凭据准备、System 与 Transfer 后台、Common 和门禁输入。可定位的 Makefile 改动仅查 `test-transfer-connect-management` 及依赖。工作流输入与执行失败诊断的四个专用源码及测试由 Go 全仓与模块验证。仅 Connect 作业与上游输入均未变才排除工作流路径，仍核差异读取和 PR 基线。push 比较完整两端，起点缺失、全零或非祖先，以及定时、手工均完整验证。差异解析失败报错。
 - **Runtime**　有基线的定时沿用差异规则。Spark 查自身 Runtime 和 Common Python，SuperMap 查 C++ 与无 SDK 的 SGM 准入测试。Raster Mosaic GDAL 查 Manager 独立 Runtime、后端调用、原生准备、Python 环境与门禁配置，纯前端改动另验。
 - **GeoPython 算子**　仅改栅格信息、裁剪、镶嵌、对齐、波段堆叠、选带、局部更新（`raster_update`）函数体、登记的分块与临时压缩辅助函数及配套用例时，Platform 预检后查栅格工作流与容量契约。独立 GeoPython 仍跑 NetCDF 与完整 GDAL。公开签名、注册或共享夹具变化不可缩小。仅改 `raster_compute.py` 或其测试（可同时改），前后树无前端直接引用才免前端登记。
+- **D8 水文算法**　PR 和 push 仅改 D8 上下游流长、汇水分区或加权汇流的计算函数体及配套用例时，Platform 预检后查栅格工作流和对应 Online 契约。流长覆盖上下游两个方向，加权汇流保留来源权限子测试。共享拓扑排序、签名、夹具、混合改动及范围不明时保留完整平台。GeoPython GDAL 独立选路。
 - **GeoPython 夹具**　仅改 `engines/geopython-workflow/test_online_raster_fixture.py` 时保留预检、Online 登记，GDAL 跑该文件及导入它的 `test_raster_image_export.py`。Execution 验 Make 实际读取者，无前端直接引用免登记。根目录测试须确认 Dockerfile 未复制才排除镜像，累计范围内运行时代码仍构建。
 
 #### 前端

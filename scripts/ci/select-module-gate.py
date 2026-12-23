@@ -2560,7 +2560,7 @@ def release_reads_make_changes(gate, repository: Path, base: str, head: str, fil
     if not changes or not ({"test-online-core-runner", "test-online-go-fixture-unit",
                             "test-online-engine-registration-unit", "test-raster-source-permissions-unit"} <= changes or all(
         target in {"test-platform-checks", "test-platform-preflight", "test-python-ci-registration",
-                   "test-online-core-runner", "test-online-shared-unit",
+                   "test-online-core-runner", "test-online-shared-unit", "test-vector-topology-capacity-runner",
                    "test-raster-contour-fixture-unit", "test-raster-online-runner", "test-vector-topology-online-runner"}
         or re.fullmatch(r"test-raster-[a-z0-9-]+-preparation", target) for target in changes
     )):
