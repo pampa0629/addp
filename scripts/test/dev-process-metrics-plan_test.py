@@ -87,15 +87,62 @@ test "$OTHER_SERVICE_CLIENT_SECRET" = other-fixture
             self.assertEqual(prepare["directory"], runtime["directory"])
             self.assertEqual(runtime["pid"], int((root / ".dev-pids/duckdb.pid").read_text()))
 
+    def test_knowledge_runtime_launch_is_private_and_reader_is_optional(self):
+        source = (ROOT / "scripts/dev/start.sh").read_text()
+        start = source.index("start_runtime_knowledge() (")
+        launch = source[start:source.index("\n)\n", start) + 2]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / ".dev-bins").mkdir()
+            (root / ".dev-pids").mkdir()
+            (root / "knowledge/backend").mkdir(parents=True)
+            (root / "scripts").symlink_to(ROOT / "scripts")
+            receiver = root / ".dev-bins/addp-runtime-log"
+            receiver.write_text(f"#!{sys.executable}\n" + """
+import json, os, sys
+from pathlib import Path
+Path("receipt").write_text(json.dumps([sys.argv[1:], sorted(os.environ), os.environ["SERVICE_HOST"], os.getpid()]))
+""")
+            receiver.chmod(0o755)
+            command = r"""
+source "$SCRIPT_DIR/lifecycle-lock.sh"
+addp_clear_fixture_inputs
+check_service_running() { return 0; }
+addp_prepare_python_backend() { ! env | grep -Eq '^KNOWLEDGE_(DSN|SEARCH_KEY|SERVICE_CLIENT_SECRET)='; }
+addp_prepare_python_build_identity() { export ADDP_BUILD_ID=fixture; }
+wait_backend_ready() { wait "$2"; }
+addp_dev_owned_listener() { test "$1" = knowledge-backend && test "$2" = 18236; }
+""" + launch + "\nstart_runtime_knowledge\n"
+            for reader in (False, True):
+                env = dict(PATH=os.environ["PATH"], ROOT_DIR=folder, PROJECT_ROOT=folder, SCRIPT_DIR=str(root / "scripts/dev"),
+                           KNOWLEDGE_BACKEND_PORT="18236", KNOWLEDGE_DSN="private", KNOWLEDGE_SEARCH_KEY="search",
+                           KNOWLEDGE_SERVICE_CLIENT_SECRET="x"*32, MANAGER_URL="http://manager.invalid",
+                           GRPC_AUTH_TOKEN="fixture", SERVICE_HOST="other.invalid")
+                if reader:
+                    env.update(KNOWLEDGE_READER=sys.executable, KNOWLEDGE_DOCREADER_PORT="18080")
+                subprocess.run(["bash", "-ec", command], env=env, cwd=folder, check=True, capture_output=True)
+                args, keys, host, pid = json.loads((root / "knowledge/backend/receipt").read_text())
+                self.assertEqual(args[:6], ["launch", "--module", "knowledge", "--role", "backend", "--"])
+                self.assertEqual(args[6:10], ["./venv/bin/python", "-m", "uvicorn", "main:app"])
+                self.assertEqual(args[args.index("--host") + 1], host)
+                self.assertEqual(host, "127.0.0.1")
+                self.assertEqual(args[args.index("--port") + 1], env["KNOWLEDGE_BACKEND_PORT"])
+                self.assertEqual(pid, int((root / ".dev-pids/knowledge-backend.pid").read_text()))
+                self.assertTrue({"KNOWLEDGE_DSN", "KNOWLEDGE_SEARCH_KEY", "KNOWLEDGE_SERVICE_CLIENT_SECRET",
+                                 "ADDP_BUILD_ID"} <= set(keys))
+                for name in ("GRPC_AUTH_TOKEN", "MANAGER_URL", "KNOWLEDGE_READER"):
+                    self.assertEqual(name in keys, reader)
+
     def test_service_credentials_follow_exact_launch_unit(self):
         suffix = "_SERVICE_CLIENT_SECRET"
         declared = {line.split("=", 1)[0] for line in (ROOT / ".env.example").read_text().splitlines()
                     if line.split("=", 1)[0].endswith(suffix)}
+        declared.add("KNOWLEDGE_SERVICE_CLIENT_SECRET")
         system = declared - {"LOG_OBSERVER_SERVICE_CLIENT_SECRET"}
         units = {("system", "system", "backend"): system,
                  ("gateway", "gateway", "ingress"): {"GATEWAY" + suffix},
                  ("security-worker", "security", "worker"): {"SECURITY" + suffix}}
-        for module in ("agent asset catalog copilot develop graph inference manager meta model monitor "
+        for module in ("agent asset catalog copilot develop graph inference knowledge manager meta model monitor "
                        "ontology orchestrator portal quality security service standard transfer workbench").split():
             units[module, module, "backend"] = {module.upper() + suffix}
         for family in ("meta", "quality", "transfer-bounded", "transfer-continuous"):
@@ -105,7 +152,7 @@ test "$OTHER_SERVICE_CLIENT_SECRET" = other-fixture
                 if family == "transfer-continuous":
                     keys.add(CDC_SECRET_ENV)
                 units[f"{family}-worker-{replica}", module, "worker"] = keys
-        self.assertEqual(len(units), 31)
+        self.assertEqual(len(units), 32)
         for invalid in (("system", "system", "worker"), ("meta", "system", "backend"),
                         ("gateway", "gateway", "backend"), ("future", "future", "backend"),
                         ("transfer-continuous-worker-1", "meta", "worker"),
@@ -119,7 +166,10 @@ test "$OTHER_SERVICE_CLIENT_SECRET" = other-fixture
             private.chmod(0o600)
             env = {key: "fixture-" + key for key in declared | {"FUTURE" + suffix, "meta_service_client_secret"}}
             env.update(FIXTURE_INPUTS)
-            env.update(PROJECT_ROOT=root, SYSTEM_SERVICE_URL="http://example.invalid")
+            env.update(PROJECT_ROOT=root, SYSTEM_SERVICE_URL="http://example.invalid", SYSTEM_URL="http://system.invalid",
+                       KNOWLEDGE_DSN="private", KNOWLEDGE_SEARCH_KEY="index", KNOWLEDGE_PUBLISHER_SECRET="publisher",
+                       MEILISEARCH_MASTER_KEY="master", POSTGRES_PASSWORD="superuser", MINIO_ROOT_PASSWORD="object",
+                       ADDP_DATABASE_RUNTIME_PASSWORD="platform")
             for flags in (*LAUNCH_MODES, {"ADDP_ONLINE_HOSTED": "1"}):
                 hosted = flags.get("ADDP_ONLINE_HOSTED") == "1"
                 deployment_env = dict(env, **flags, ADDP_DEV_ENV_READY="foreign")
@@ -138,7 +188,15 @@ test "$OTHER_SERVICE_CLIENT_SECRET" = other-fixture
                             self.assertNotIn("ADDP_DEV_WORKER_UNIT", child)
                         else:
                             self.assertEqual(child["ADDP_DEV_ENV_READY"], "1")
-                        self.assertEqual(child["SYSTEM_SERVICE_URL"], env["SYSTEM_SERVICE_URL"])
+                        self.assertEqual(child["SYSTEM_URL"], env["SYSTEM_URL"])
+                        if binding == ("knowledge", "knowledge", "backend"):
+                            self.assertEqual(child["KNOWLEDGE_DSN"], "private")
+                            self.assertEqual(child["KNOWLEDGE_SEARCH_KEY"], "index")
+                            self.assertFalse({"KNOWLEDGE_PUBLISHER_SECRET", "MEILISEARCH_MASTER_KEY", "POSTGRES_PASSWORD",
+                                              "MINIO_ROOT_PASSWORD", "ADDP_DATABASE_RUNTIME_PASSWORD"} & child.keys())
+                        else:
+                            self.assertEqual(child["SYSTEM_SERVICE_URL"], env["SYSTEM_SERVICE_URL"])
+                            self.assertFalse({"KNOWLEDGE_DSN", "KNOWLEDGE_SEARCH_KEY"} & child.keys())
 
     def test_fixture_inputs_stop_at_business_launch_boundary(self):
         for script, end in (("start.sh", "meta_units=$("), ("restart.sh", 'source "${ROOT_DIR}/scripts/infra/ports.sh"')):

@@ -13,7 +13,7 @@ import httpx
 import psycopg
 from access import pdf_target
 from authorization_permissions_generated import PERMISSION_KEYS
-from flow import Document
+from flow import Document, Knowledge
 from main import app
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
@@ -373,6 +373,21 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         await self.call(1, "DELETE", generation, 204)
         self.assertFalse(self.index)
         self.assertFalse(self.sent)
+
+    async def test_empty_candidates_skip_plaintext_and_recheck_source(self):
+        await self.classic()
+        await self.call(1, "POST", self.path, 201)
+        self.index.clear()  # Active generation in PostgreSQL, no search candidates.
+        query = {"query": "Monday"}
+        before = self.reads
+        with patch.object(Knowledge, "_parts", autospec=True, side_effect=Knowledge._parts) as load_parts:
+            response = await self.call(1, "POST", self.path + "/search", 200, json=query)
+            self.assertEqual(response.json(), [])
+            self.assertEqual(self.reads - before, 2)
+            self.revoke_on_search = True
+            await self.call(1, "POST", self.path + "/search", 403, json=query)
+            load_parts.assert_not_called()
+        self.assertEqual(len(self.queries), 2)
 
     async def test_mode_switch_does_not_mix_embedding_spaces(self):
         await self.call(1, "POST", self.path, 201)

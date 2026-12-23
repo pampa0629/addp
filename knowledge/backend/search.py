@@ -5,23 +5,29 @@ import asyncio
 import httpx
 
 
+INDEX = "knowledge_pdf"
+
+
 class SearchIndex:
     def __init__(self, endpoint, key, dimensions):
         self.client = httpx.AsyncClient(
             base_url=endpoint, headers={"Authorization": "Bearer " + key}, trust_env=False, timeout=15
         )
         self.dimensions = dimensions
-        self.path = "/indexes/knowledge_pdf"
+        self.path = "/indexes/" + INDEX
 
     async def submit(self, method, suffix, body):
         task = (await self.client.request(method, self.path + suffix, json=body)).raise_for_status().json()
+        await self.wait(task["taskUid"])
+
+    async def wait(self, uid):
         async with asyncio.timeout(30):
             while True:
-                receipt = (await self.client.get(f"/tasks/{task['taskUid']}")).raise_for_status().json()
+                receipt = (await self.client.get(f"/tasks/{uid}")).raise_for_status().json()
                 if receipt["status"] == "succeeded":
                     return
                 if receipt["status"] not in ("enqueued", "processing"):
-                    raise RuntimeError(f"index task {task['taskUid']} failed")
+                    raise RuntimeError(f"index task {uid} failed")
                 await asyncio.sleep(0.05)
 
     async def write(self, doc, generation, parts, vectors):
