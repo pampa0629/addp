@@ -170,7 +170,7 @@ Transfer 复用 JSON TableReader、既有表格 pipeline 与 CSV Writer，读取
 
 ## 智能识别工作流
 
-Develop 手动执行和手动触发的 Orchestrator 子任务支持单源工作流 `raster_load → 识别 → raster_save`。识别节点只可选 `semantic_segment`、`instance_segment` 或 [`prompt_segment`](智能计算工作流.md#按地物类别分割) 之一。检测采用 `raster_load → oriented_object_detect → candidate_save`，按[旋转框处理](智能计算工作流.md#旋转框处理)保存候选面。另可选[建筑候选复核](智能计算工作流.md#建筑候选复核)，增加独立的 `candidate_load`，由 `building_review` 同时读取影像和候选面，最后接 `candidate_save`。运行时必须是 `addp-ai-workflow` 登记、在线、内置且无租户归属的 `ai_workflow`。只向核准端点发送当前租户 Develop 服务凭据，派发及状态查询禁止重定向。状态回执必须属于同一个运行时执行。
+Develop 手动执行和手动触发的 Orchestrator 子任务支持单源工作流 `raster_load → 识别 → raster_save`。识别节点只可选 `semantic_segment`、`instance_segment` 或 [`prompt_segment`](智能计算工作流.md#按地物类别分割) 之一。检测采用 `raster_load → oriented_object_detect → candidate_save`，按[旋转框处理](智能计算工作流.md#旋转框处理)保存候选面。[旋转检测分区续算](智能计算工作流.md#旋转检测分区续算)从第二区起还须连接独立的 `candidate_load`，接收上一区累计候选。另可选[建筑候选复核](智能计算工作流.md#建筑候选复核)，增加独立的 `candidate_load`，由 `building_review` 同时读取影像和候选面，最后接 `candidate_save`。运行时必须是 `addp-ai-workflow` 登记、在线、内置且无租户归属的 `ai_workflow`。只向核准端点发送当前租户 Develop 服务凭据，派发及状态查询禁止重定向。状态回执必须属于同一个运行时执行。
 
 设计器按运行时实际发现的读取、识别和保存算子组合提供空画布模板。实例模板要求模型包声明实例标记，预检时核实。仅当运行时为实例分割或旋转检测声明布尔参数 `multi_view` 时显示[多尺度、多方向开关](智能计算工作流.md#实例分割的多尺度多方向推理)，默认关闭。开关随任务保存，纳入派发摘要，Orchestrator 绑定上游影像时不得覆盖。选择模型使用 Inference 的[窄模型标签投影](<../addp AI推理接口规范.md#窄模型标签投影>)，需要租户权限 `inference.model_label.read`。
 

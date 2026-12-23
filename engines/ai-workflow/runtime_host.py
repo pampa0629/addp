@@ -22,7 +22,7 @@ from addp_common.httptrace.client import trace_sync_transport
 from addp_common.workflow_runtime import WorkflowValidationError, validate_workflow_def
 from detection import Box, DetectionModel
 from segmentation import InstanceSpec, Model, PromptModel, PROMPT_TARGETS
-from workflow import Execution, operators, workflow_shape
+from workflow import Execution, detection_partition, operators, workflow_shape
 
 CLIENT_ID = "addp-ai-workflow"
 LOG = logging.getLogger(__name__)
@@ -259,6 +259,7 @@ class Host:
 
         return Execution(tenant, auth["id"], model, params["raster_load"].get("access_plan"),
                          params[save].get("access_plan"), check, predict,
+                         partition=detection_partition(segment),
                          multi_view=segment.get("multi_view", False), window_m=segment.get("window_m"),
                          scale=segment.get("scale", 1), threshold=segment.get("threshold"),
                          candidate_plan=params.get("candidate_load", {}).get("access_plan"))
