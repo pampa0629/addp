@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import multiprocessing
 import os
 import runpy
 import shutil
@@ -14,7 +15,6 @@ import sys
 import tempfile
 import textwrap
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -81,9 +81,27 @@ class SelectModuleGateTest(unittest.TestCase):
         shutil.copytree(self.seed, self.repository)
         self.base = self.head = self.initial_head
 
+        # Only this test owns the imported modules. Keep fixed-revision Git
+        # caches warm across consumers, never the working tree or a decision.
+        original = MODULE.load_changed_gate
+        # Fixture edits can have equal length and fall in one timestamp tick.
+        self.enterContext(patch.object(sys, "dont_write_bytecode", True))
+        sources = gate = None
+
+        def load(repository):
+            nonlocal sources, gate
+            if repository != self.repository:
+                return original(repository)
+            current = tuple((repository / path).read_bytes() for path in
+                            (MODULE.CHANGE_SELECTOR, "scripts/test/module-gate.py"))
+            if sources != current:
+                gate = original(repository)
+                sources = current
+            return gate
+
+        self.enterContext(patch.object(MODULE, "load_changed_gate", load))
+
     def workflow_fixture(self):
-        # Several entry points in one test load the same fixture selector via runpy.
-        # Keep per-revision caches local to this test. Reload on any source edit.
         gate = MODULE.load_changed_gate(self.repository)
         script = self.repository / MODULE.MODULE_SELECTOR
         source = namespace = None
@@ -100,6 +118,20 @@ class SelectModuleGateTest(unittest.TestCase):
 
         gate.runpy = SimpleNamespace(run_path=load)
         return gate
+
+    def test_fixture_reloads_both_selection_modules(self):
+        gate = MODULE.load_changed_gate(self.repository)
+        self.assertIs(gate, MODULE.load_changed_gate(self.repository))
+        for path in (MODULE.CHANGE_SELECTOR, "scripts/test/module-gate.py"):
+            script = self.repository / path
+            original = script.read_text()
+            for version in (1, 2):
+                script.write_text(original + f"\nfixture_version = {version}\n")
+                updated = MODULE.load_changed_gate(self.repository)
+                self.assertIsNot(gate, updated)
+                owner = updated if path == MODULE.CHANGE_SELECTOR else updated.MODULE_GATE
+                self.assertEqual(owner.fixture_version, version)
+                gate = updated
 
     def test_yaml_fixture_reloads_changed_selector_source(self):
         self.write(MODULE.MODULE_SELECTOR, "value = 1\n")
@@ -322,6 +354,21 @@ class SelectModuleGateTest(unittest.TestCase):
                                       (line.replace("test-online-shared-unit", "test-sample-postgres"), True)):
             event = self.commit(MODULE.MODULE_SELECTOR, source.replace(line, replacement))
             self.assertEqual(MODULE.select_module(self.repository, "sample", self.prepare_release(event))[0], selected)
+
+    def test_release_isolates_capacity_recipe_but_not_monitor_inputs(self):
+        source = SCRIPT.read_text()
+        prefix, sep, helper = source.partition("def release_reads_make_changes(")
+        target = '"test-vector-topology-capacity-runner",'
+        before = prefix + sep + helper.replace(target, "", 1)
+        marker = '"test-online-core-runner", "test-online-shared-unit",'
+        after = before.replace(marker, marker + target, 1)
+        self.assertNotEqual(before, after)
+        self.base = self.commit(MODULE.MODULE_SELECTOR, before)["ADDP_CI_HEAD"]
+        event = self.commit(MODULE.MODULE_SELECTOR, after)
+        for env in (event, event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}):
+            self.assertFalse(MODULE.select_module(self.repository, "sample", self.prepare_release(env))[0])
+        event = self.commit(MODULE.MODULE_SELECTOR, after.replace(target, '"test-monitor-minio-observation",'))
+        self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(event))[0])
 
     def test_release_make_allowlist_does_not_hide_product_inputs(self):
         source = SCRIPT.read_text()
@@ -776,6 +823,22 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertIn(path, unchanged["release"])
         self.assertNotIn(path, unchanged["isolated_plugin_inputs"])
         self.assertIn(path, unchanged["t2_execution_inputs"])
+
+    def test_frontend_signature_reuses_parent_and_separates_consumers(self):
+        source = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
+        first = self.commit(MODULE.CHANGE_SELECTOR, source + "\n# same rules\n")["ADDP_CI_HEAD"]
+        compare = MODULE.frontend_change_selector_unchanged
+        with patch.object(MODULE, "scoped_selector_tree", wraps=MODULE.scoped_selector_tree) as parse:
+            self.assertTrue(compare(self.repository, self.base, "HEAD"))
+            self.assertTrue(compare(self.repository, self.base, first))
+            self.assertEqual(parse.call_count, 2)
+            self.commit(MODULE.CHANGE_SELECTOR, source + "\nshared_rule = True\n")
+            self.assertFalse(compare(self.repository, self.base, "HEAD"))
+            self.assertEqual(parse.call_count, 3)
+            self.assertTrue(compare(self.repository, self.base, first, matrix=True))
+            self.assertEqual(parse.call_count, 5)
+        self.commit(MODULE.CHANGE_SELECTOR, "broken !\n")
+        self.assertFalse(compare(self.repository, self.head, self.head))
 
     def test_selector_comparison_follows_moving_head(self):
         path = MODULE.MODULE_SELECTOR
@@ -2603,6 +2666,27 @@ class SelectModuleGateTest(unittest.TestCase):
 
         self.commit("docs/spec/testing/CI与交付规范.md")
         self.commit("scripts/ci/select-module-gate_test.py")
+        # Compare both insertion and removal against the registered unit-only branch.
+        fallback = "            elif frontend_platform_only(files):"
+        unit = r"""            elif (files and environment["ADDP_CI_EVENT"] in {"pull_request", "push"}
+                  and all(re.fullmatch(r"common-frontend/(basic|chart|map|graph)/tests/[A-Za-z0-9_-]+\.test\.mjs", path)
+                          for path in files)
+                  and all(row.startswith(":100644 100644 ") for row in git_paths(
+                      repository, ["diff", "--raw", "--no-renames", "-z", base, head, "--"])[::2])):
+                # These direct test files run in test-common-frontend. Subdirectories
+                # include cross-module browser fixtures and retain the full gate.
+                platform_checks = "frontend"
+"""
+        self.assertEqual(source.count(fallback), 1)
+        without = source.replace(unit, "")
+        with_unit = without.replace(fallback, unit + fallback)
+        event = self.commit(path, without if source == with_unit else with_unit)
+        check(event, "selector")
+        check(event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}, "selector")
+        check(event | {"ADDP_CI_EVENT": "schedule"}, "full")
+        for unsafe in (unit.replace('row.startswith(":100644 100644 ")', 'True'),
+                       unit.replace('platform_checks = "frontend"', 'platform_checks = "preflight"')):
+            check(self.commit(path, without.replace(fallback, unsafe + fallback)), "full")
         marker = "def platform_online_targets(files: list[str]) -> list[str]:"
         edit = source.replace(marker, marker + "\n        return ['test-online-registration-unit']")
         self.assertNotEqual(edit, source)
@@ -5058,13 +5142,25 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertTrue(MODULE.select_module(self.repository, "develop", event, frontend=True)[0])
 
 
-def run_group(names):
-    # Tests patch the process environment and imported modules. Each group
-    # needs its own interpreter and fixture repository.
-    return subprocess.run(
-        [sys.executable, str(Path(__file__).resolve()), *names],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-    )
+def run_group(names, cursor, counts, worker):
+    # Keep one unittest lifecycle per process so the Git seed is built once.
+    # Claim only the next case under the lock, never run tests while holding it.
+    class AssignedTests(unittest.TestSuite):
+        _cleanup = False  # The iterator owns no stored list of cases.
+
+        def __iter__(self):
+            while True:
+                with cursor.get_lock():
+                    index = cursor.value
+                    if index >= len(names):
+                        return
+                    cursor.value += 1
+                yield unittest.defaultTestLoader.loadTestsFromName(names[index], sys.modules[__name__])
+
+    result = unittest.TextTestRunner().run(AssignedTests())
+    counts[worker] = result.testsRun
+    if not result.wasSuccessful():
+        sys.exit(1)
 
 
 if __name__ == "__main__":
@@ -5074,9 +5170,13 @@ if __name__ == "__main__":
     names = [case.id().removeprefix("__main__.") for group in suite for case in group]
     if len(names) < 2:
         unittest.main()
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(run_group, (names[::2], names[1::2])))
-    for result in results:
-        sys.stderr.write(result.stdout)
-    if any(result.returncode for result in results):
+    context = multiprocessing.get_context("spawn")
+    cursor = context.Value("i", 0)
+    counts = context.Array("i", 2)
+    workers = [context.Process(target=run_group, args=(names, cursor, counts, i)) for i in range(2)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    if any(worker.exitcode != 0 for worker in workers) or sum(counts) != len(names):
         sys.exit(1)

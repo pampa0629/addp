@@ -1415,6 +1415,35 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         return not subprocess.check_output(
             ["git", "diff", "--summary", "--no-renames", base, head], cwd=repository)
 
+    def knowledge_search_only(changed: set[str]) -> bool:
+        # The independent Knowledge PostgreSQL job exercises search and revocation.
+        # Swagger imports main and flow, so retain all import-time code and signatures.
+        import ast
+
+        flow = "knowledge/backend/flow.py"
+        if (flow not in changed or not changed <= {
+            flow, "knowledge/backend/tests/test_backend.py", "docs/plan/Knowledge知识库接入.md",
+        } or not all(row.startswith(":100644 100644 ") for row in git_paths(
+            repository, ["diff", "--raw", "--no-renames", "-z", base, head, "--"])[::2])):
+            return False
+
+        def contract(revision: str) -> str:
+            tree = ast.parse(subprocess.check_output(["git", "show", f"{revision}:{flow}"], cwd=repository))
+            owner, = (node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Knowledge")
+            search, = (node for node in owner.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                       and node.name == "search")
+            if not isinstance(search, ast.AsyncFunctionDef):
+                raise ValueError("expected async Knowledge search")
+            if search.decorator_list or any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(search)):
+                raise ValueError("ambiguous Knowledge search")
+            search.body = []
+            return ast.dump(tree)
+
+        try:
+            return contract(base) == contract(head)
+        except (SyntaxError, ValueError):
+            return False
+
     def iam_database_options_only(changed: set[str]) -> bool:
         release = ".github/workflows/release-and-t2-gates.yml"
         if (release not in changed or not changed <= {release, "docs/spec/testing/CI与交付规范.md"}
@@ -1563,6 +1592,10 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 if changed & registry_docs:
                     validate_documentation(repository, base, sorted(changed & registry_docs))
                 platform_checks = "system"
+            elif knowledge_search_only(changed):
+                if docs := [path for path in files if path.endswith(".md")]:
+                    validate_documentation(repository, base, docs)
+                platform_checks = "preflight"
             elif changed == {"engines/spark-workflow/spark_dependencies.py"}:
                 # Connector loading is exercised by Spark workflow and its real
                 # storage integrations. Keep all independent selectors enabled.
@@ -1624,6 +1657,30 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 platform_checks = "frontend"
     else:
         subprocess.run(["git", "show", "--check", "--format=", head], cwd=repository, check=True)
+
+    def redis_readiness_only() -> bool:
+        # The format test compiles Common with GOWORK=off. Other packages'
+        # tests are not linked, but builtin tests and all transitive imports are.
+        redis = {"common/modulelifecycle/redis.go", "common/modulelifecycle/redis_test.go",
+                 "common/modulelifecycle/redis_batch_test.go"}
+        docs = {"docs/spec/api/健康与平台控制面.md", "scripts/infra/docs/指标中心与来源.md"}
+        if not redis.intersection(files) or not set(files) <= redis | docs:
+            return False
+        changes = git_paths(repository, ["diff", "--raw", "--no-renames", "-z", base, head, "--"])
+        if sorted(changes[1::2]) != sorted(files):
+            return False
+        for row, path in zip(changes[::2], changes[1::2]):
+            if not (row.startswith(":100644 100644 ") or
+                    path.endswith("_test.go") and row.startswith(":000000 100644 ")):
+                return False
+        imports = subprocess.run(
+            ["git", "grep", "-zlF", "github.com/addp/common/modulelifecycle", base, head, "--", "common/*.go"],
+            cwd=repository, capture_output=True, text=True, check=False)
+        if imports.returncode == 1:
+            return True
+        return imports.returncode == 0 and bool(imports.stdout) and all(
+            path.endswith("_test.go") and not path.partition(":")[2].startswith("common/format/builtin/")
+            for path in imports.stdout.split("\0") if path)
 
     def format_workflow_unchanged() -> bool:
         # Only the history preparation validated by build registration is
@@ -1712,6 +1769,14 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                     return targets
                 return []
         controls = set(files) - {"docs/spec/testing/CI与交付规范.md"}
+        # The Online registration reads both selectors. Its dispatcher is the
+        # other direct gate. None of the three product fixtures reads these files.
+        # Check the original paths before reducing Make or test-plan inputs.
+        if controls and controls <= {
+            "scripts/ci/select-module-gate.py", "scripts/ci/select-module-gate_test.py",
+            "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
+        }:
+            return ["test-online-registration-unit", "test-online-dispatcher-unit"]
         registration = "scripts/ci/check-online-ci-registration.py"
         identity = {"scripts/test/pinned_identity.py", "scripts/test/infra-object-storage-online_test.py"}
         extra = []
@@ -1793,14 +1858,13 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
             if selector["scoped_selector_unchanged"](repository, base, head, image):
                 output.write("selector_suite=image-evidence\n")
-        # TestFormatDocumentation builds Common with GOWORK=off and reads
-        # the format specifications. Keep unknown paths and all Common inputs.
         if (base and platform_checks == "full" and files
                 and environment["ADDP_CI_EVENT"] in {"pull_request", "push"}
-                and all(path.startswith(("scripts/ci/", "scripts/test/", "docs/plan/", "docs/spec/testing/"))
+                and (redis_readiness_only() or all(
+                    path.startswith(("scripts/ci/", "scripts/test/", "docs/plan/", "docs/spec/testing/"))
                         or (path == ".github/workflows/platform-ci.yml" and format_workflow_unchanged())
                         or re.fullmatch(r"(?!common/)[a-z][a-z0-9-]*/backend/.+\.go", path)
-                        for path in files)):
+                    for path in files))):
             output.write("format_docs=unaffected\n")
         if base and platform_checks == "full" and (targets := platform_online_targets(files)):
             output.write(f"online_targets={' '.join(targets)}\n")
