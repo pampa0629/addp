@@ -1411,6 +1411,59 @@ class ChangedGateTest(unittest.TestCase):
                       ".github/workflows/platform-ci.yml", "manager/backend/main.go"):
             self.assertEqual(scope["plan"](root, paths + [extra], "HEAD", "HEAD"), [])
 
+    def platform_fields(self, base, head, event="pull_request"):
+        output = self.repository / ".git" / "scope"
+        output.write_text("")
+        MODULE.select_platform_scope(self.repository, {
+            "ADDP_CI_EVENT": event, "ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base,
+            "ADDP_CI_HEAD": head, "GITHUB_OUTPUT": str(output)})
+        return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+    def test_knowledge_search_body_keeps_independent_backend_gate(self):
+        flow = "knowledge/backend/flow.py"
+        tests = "knowledge/backend/tests/test_backend.py"
+        doc = "docs/plan/Knowledge知识库接入.md"
+        original = "class Knowledge:\n    async def search(self, ids): return ids\n    def other(self): pass\n"
+        edit = original.replace("return ids", "return ids or ()")
+        self.commit_document(flow, original)
+        self.commit_document(tests, "pass\n")
+        base = self.commit_document(doc, "# Knowledge\n")
+        self.commit_document(tests, "def test_search(): pass\n")
+        self.commit_document(doc, "# Knowledge search\n")
+        head = self.commit_document(flow, edit)
+        for event in ("pull_request", "push"):
+            self.assertEqual(self.platform_fields(base, head, event)["platform_checks"], "preflight")
+        for event in ("schedule", "workflow_dispatch"):
+            self.assertEqual(self.platform_fields(base, head, event)["platform_checks"], "full")
+        self.assertEqual(self.platform_fields("0" * 40, head, "push")["platform_checks"], "full")
+        for unsafe in (edit.replace("self, ids", "self, ids, query"), edit.replace("pass", "return False"),
+                       edit.replace("return ids", "yield ids"), "class Knowledge: pass\n", "invalid !\n"):
+            head = self.commit_document(flow, unsafe)
+            self.assertEqual(self.platform_fields(base, head)["platform_checks"], "full")
+        self.commit_document(flow, edit)
+        head = self.commit_document("knowledge/backend/main.py", "pass\n")
+        self.assertEqual(self.platform_fields(base, head)["platform_checks"], "full")
+
+    def test_redis_readiness_excludes_only_unlinked_format_check(self):
+        redis = "common/modulelifecycle/redis.go"
+        use = 'import "github.com/addp/common/modulelifecycle"\n'
+        self.commit_document("common/middleware/logging/logging_test.go", use)
+        base = self.commit_document(redis, "package modulelifecycle\n")
+        self.commit_document("common/modulelifecycle/redis_batch_test.go", "package modulelifecycle\n")
+        head = self.commit_document(redis, "package modulelifecycle\n// batch\n")
+        for event in ("pull_request", "push"):
+            fields = self.platform_fields(base, head, event)
+            self.assertEqual(fields["platform_checks"], "full")
+            self.assertEqual(fields["format_docs"], "unaffected")
+        self.assertNotIn("format_docs", self.platform_fields(base, head, "schedule"))
+        for path in ("common/format/builtin/builtin_test.go", "common/engine/reader.go"):
+            base = self.commit_document(path, use)
+            head = self.commit_document(redis, "// " + path + "\n")
+            self.assertNotIn("format_docs", self.platform_fields(base, head))
+            self.commit_document(path, "package other\n")
+        head = self.commit_document("Makefile", "all:\n")
+        self.assertNotIn("format_docs", self.platform_fields(base, head))
+
     def test_online_targets_preserve_full_platform_and_shared_execution(self):
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",

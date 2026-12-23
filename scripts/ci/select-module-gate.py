@@ -1437,11 +1437,27 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         if consumer == "owner-go":
             return tree
         if consumer == "selector-suite":
-            # Only the nested Online plan is private. Compare its signature,
-            # call site, full-scope guard and output handling verbatim.
             for scope in tree.body:
                 if not isinstance(scope, ast.FunctionDef) or scope.name != "select_platform_scope":
                     continue
+                # The shared frontend unit-file branch only selects the existing
+                # frontend gate. Keep its predecessor, fallback and every output.
+                unit = ast.parse(r"""
+if (files and environment["ADDP_CI_EVENT"] in {"pull_request", "push"}
+    and all(re.fullmatch(r"common-frontend/(basic|chart|map|graph)/tests/[A-Za-z0-9_-]+\.test\.mjs", path)
+            for path in files)
+    and all(row.startswith(":100644 100644 ") for row in git_paths(
+        repository, ["diff", "--raw", "--no-renames", "-z", base, head, "--"])[::2])):
+    platform_checks = "frontend"
+elif frontend_platform_only(files):
+    platform_checks = "frontend"
+""").body[0]
+                for parent in ast.walk(scope):
+                    if (isinstance(parent, ast.If) and len(parent.orelse) == 1
+                            and ast.dump(parent.orelse[0]) == ast.dump(unit)):
+                        parent.orelse = unit.orelse
+                        break
+                # Compare the Online plan signature, caller and output verbatim.
                 plans = [n for n in scope.body if isinstance(n, ast.FunctionDef)
                          and n.name == "platform_online_targets"]
                 if len(plans) == 1 and not plans[0].decorator_list:
@@ -2027,6 +2043,7 @@ source_kind = {"schedule": "main push", "pull_request": "batch source PR"}.get(
                     {"test-raster-contour-fixture-unit", "test-raster-online-runner",
                      "test-vector-topology-online-runner"},
                     {"test-online-core-runner", "test-online-shared-unit"},
+                    {"test-vector-topology-capacity-runner"},
                 ):
                     if extracted <= {item.value for item in targets.elts if isinstance(item, ast.Constant)}:
                         targets.elts = [item for item in targets.elts
