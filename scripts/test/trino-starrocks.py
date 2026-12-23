@@ -11,7 +11,7 @@ from business.starrocks import admission as fixture
 trino = import_module("scripts.test.trino-admission")
 
 
-def verify(probe, path):
+def prepare(probe, path, *, test_go=True):
     fixture.start()
     name = json.loads((path / "state.json").read_text())["name"]
 
@@ -25,10 +25,11 @@ def verify(probe, path):
     trino.openssl(path, "pkcs12", "-export", "-jdktrust", "anyExtendedKeyUsage", "-in", "cert",
                   "-out", str(trust), "-passout", "pass:")
     trust.chmod(0o644)
-    subprocess.run(
-        ["go", "test", "./engine/plugins/starrocks", "-run", "^TestIntegrationTLSGrantTarget$", "-count=1", "-v"],
-        cwd=fixture.ROOT / "common", env=dict(os.environ, GOWORK="off", ADDP_STARROCKS_INTEGRATION="1",
-                                            SYSTEM_STARROCKS_PROBE_CA_FILE=str(path / "cert")), check=True)
+    if test_go:
+        subprocess.run(
+            ["go", "test", "./engine/plugins/starrocks", "-run", "^TestIntegrationTLSGrantTarget$", "-count=1", "-v"],
+            cwd=fixture.ROOT / "common", env=dict(os.environ, GOWORK="off", ADDP_STARROCKS_INTEGRATION="1",
+                                                SYSTEM_STARROCKS_PROBE_CA_FILE=str(path / "cert")), check=True)
     sql("""REVOKE SELECT ON VIEW addp_acceptance.visible_view FROM USER fixture_reader;
            REVOKE SELECT ON TABLE addp_acceptance.source FROM USER fixture_reader;
            GRANT SELECT ON ALL TABLES IN DATABASE addp_acceptance TO USER fixture_reader;
@@ -37,11 +38,16 @@ def verify(probe, path):
     source = dict(catalog="sr", engine_id=32, version=1, engine_type="starrocks", host="127.0.0.1", port=port,
                   database="addp_acceptance", user="fixture_reader", jdbc_host="host.docker.internal",
                   jdbc_user="fixture_reader", server_certificate_sha256=trino.certificate_fingerprint(path / "cert"))
-    trino.save_json(probe.directory / "sources.json", [source])
     (catalog / "sr.properties").write_text(
         f"connector.name=mysql\nconnection-url=jdbc:mysql://host.docker.internal:{port}?sslMode=VERIFY_IDENTITY"
         "&trustCertificateKeyStoreUrl=file:/etc/trino/catalog/sr.p12&trustCertificateKeyStorePassword=\n"
         f"connection-user=fixture_reader\nconnection-password={password}\n")
+    return source, sql
+
+
+def verify(probe, path):
+    source, sql = prepare(probe, path)
+    trino.save_json(probe.directory / "sources.json", [source])
     config = probe.directory / "compose.json"
     spec = json.loads(config.read_text())
     image = probe.project + ":business-trino-484"

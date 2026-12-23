@@ -56,6 +56,19 @@ func (s *Storage) CreateDeviceAuthSession(
 		return fosite.ErrInvalidRequest
 	}
 	requestedAt := request.GetRequestedAt().UTC()
+	db := s.dbFromContext(ctx)
+	var createdAt time.Time
+	if db.Dialector.Name() == "mysql" {
+		// Polls and decisions use the MySQL clock. A faster application clock
+		// would make the first poll predate the request. Keep the provider's expiry.
+		createdAt, err = s.databaseNow(ctx)
+		if err != nil {
+			return err
+		}
+		requestedAt = createdAt
+	} else {
+		createdAt = s.now()
+	}
 	row := &deviceAuthorizationRow{
 		ID:                  requestID,
 		DeviceCodeHash:      deviceCodeSignature,
@@ -68,9 +81,9 @@ func (s *Storage) CreateDeviceAuthSession(
 		NextPollAt:          requestedAt.Add(s.devicePollingInterval),
 		RequestedAt:         requestedAt,
 		ExpiresAt:           expiresAt.UTC(),
-		CreatedAt:           s.now(),
+		CreatedAt:           createdAt,
 	}
-	if err := s.dbFromContext(ctx).Create(row).Error; err != nil {
+	if err := db.Create(row).Error; err != nil {
 		if isUserCodeCollision(err) {
 			return fosite.ErrExistingUserCodeSignature
 		}

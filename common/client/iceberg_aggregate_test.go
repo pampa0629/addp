@@ -132,6 +132,16 @@ func TestIntegerStatsRequireVersionAndExactSource(t *testing.T) {
 	if a.Valid("tbl", append(source, unknown)) {
 		t.Fatal("unbound precision")
 	}
+	unknown.Decimal = datatype.IcebergDecimal{Precision: 19, Scale: 2}
+	if a.Valid("tbl", append(source, unknown)) {
+		t.Fatal("integer rule accepted Decimal schema")
+	}
+	for _, op := range []string{"sum", "avg"} {
+		plan := IcebergAggregate{IntegerStats: IcebergIntegerStatsV1, Measures: []IcebergMeasure{{Op: op, Field: &unknown, Alias: "amount"}}}
+		if plan.Valid("tbl", []datatype.IcebergReadField{unknown}) {
+			t.Fatal("decimal aggregate enabled", op)
+		}
+	}
 	a.IntegerStats = "unknown"
 	if a.Valid("tbl", source) {
 		t.Fatal("unknown numeric rule")

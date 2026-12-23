@@ -630,6 +630,9 @@ other = "CDC target check unavailable"
 [system.cdc_target.exists]
 other = "database CDC initial snapshot target table must not already exist"
 
+[system.engine.doris_replica_invalid]
+other = "Check the Doris replica. Use a separate instance of the same database and a dedicated read-only account. Existing replicas must be active and unbound."
+
 [system.engine.iceberg_binding_management]
 other = "Only tenant data authorization administrators can configure an Iceberg warehouse binding."
 

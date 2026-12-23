@@ -233,7 +233,7 @@ func (c *Coordinator) WarmValidation(ctx context.Context) error {
 func (c *Coordinator) ApprovedSources() map[uint]Source {
 	sources := make(map[uint]Source, len(c.deployment.sources))
 	for _, source := range c.deployment.sources {
-		sources[source.EngineID] = source
+		sources[source.EngineID] = source.clone()
 	}
 	return sources
 }

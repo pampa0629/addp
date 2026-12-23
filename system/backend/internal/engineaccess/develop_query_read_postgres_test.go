@@ -16,6 +16,7 @@ import (
 	"github.com/addp/common/client"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/doris"
 	"github.com/addp/common/engine/plugins/postgresql"
 	"github.com/addp/system/internal/iam"
 	"github.com/addp/system/internal/models"
@@ -272,6 +273,9 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 			t.Run(engineType+" "+namespace+" paths and current Grants", func(t *testing.T) {
 				tenantID := uint(tenant)
 				nativeEngine := models.Engine{Name: "Develop " + engineType + " source authorization fixture", EngineType: engineType, TenantID: &tenantID, Version: 1, LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{}, IdentityKey: models.JSONString(`{"host":"develop-` + engineType + `-grant.invalid","database":"fixture"}`)}
+				if engineType == "doris" {
+					nativeEngine.ConnectionInfo = models.ConnectionInfo{"host": "develop-doris-grant.invalid", "port": 9030, "user": "owner", "database": "fixture"}
+				}
 				if err := db.WithContext(ctx).Table("system.engines").Create(&nativeEngine).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -299,6 +303,42 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 						t.Fatalf("uncovered observation=%+v err=%v", observation, err)
 					}
 				}
+				var verifyReplica func(bool)
+				if engineType == "doris" {
+					sourceID := request.EngineID
+					replica := models.Engine{Name: "sealed Doris", EngineType: "doris", TenantID: &tenantID, Version: 1, LifecycleState: "active",
+						ConnectionInfo: models.ConnectionInfo{"host": "copy.invalid", "database": "fixture", "user": "reader", doris.ReplicaSourceKey: sourceID},
+						IdentityKey:    models.JSONString(`{"host":"copy.invalid","port":"9030","database":"fixture"}`)}
+					cluster := models.Engine{Name: "Doris Trino", EngineType: "trino", TenantID: &tenantID, Version: 1, LifecycleState: "active",
+						ConnectionInfo: models.ConnectionInfo{}, IdentityKey: models.JSONString(`{"host":"doris-trino.invalid","port":"8443"}`)}
+					for _, e := range []*models.Engine{&replica, &cluster} {
+						if err := db.WithContext(ctx).Table("system.engines").Create(e).Error; err != nil {
+							t.Fatal(err)
+						}
+					}
+					// There is intentionally no execution scope or grant for the replica.
+					issued, err := executions.Issue(ctx, iam.IssueExecutionAuthorizationInput{SourceAccessToken: token, Audience: "trino", ExecutionID: uuid.New(), Accesses: []iam.ExecutionEngineAccessScope{
+						{EngineID: int64(cluster.ID), Effects: []string{"read"}}, {EngineID: int64(nativeEngine.ID), Effects: []string{"read"}}},
+						ExpiresIn: time.Minute, Audit: iam.AuditMetadata{RequestID: &requestID}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					copy := client.TrinoDorisReplica{EngineID: strconv.Itoa(int(replica.ID)), Version: "1", Host: "copy.invalid", Port: 9030, User: "reader"}
+					trino := client.DevelopQueryReadRequest{AuthorizationID: strconv.FormatInt(issued.ID, 10), ExecutionID: issued.ExecutionID.String(), EngineID: strconv.Itoa(int(cluster.ID)), EngineVersion: "1", SampleCredential: token, SourceVersions: map[string]string{sourceID: "1"},
+						TrinoSources: map[string]client.TrinoCatalogSource{sourceID: {Catalog: "doris_source", EngineType: "doris", Host: "develop-doris-grant.invalid", Port: 9030, User: "owner", Database: "fixture", Replica: &copy}}}
+					trino.ReadSet, err = plugin.NewQueryReadSet(first)
+					if err != nil {
+						t.Fatal(err)
+					}
+					verifyReplica = func(want bool) {
+						t.Helper()
+						observation, err := service.CheckDevelopQueryRead(ctx, tenant, trino)
+						if want && (err != nil || observation == nil) || !want && (!errors.Is(err, commonapi.ErrForbidden) || observation != nil) {
+							t.Fatalf("Doris original permission want=%t got=%v err=%v", want, observation, err)
+						}
+					}
+					verifyReplica(false)
+				}
 				check(true) // A proven empty source still needs the actual engine and EA.
 				check(false, first)
 				binding := testReadBindings(first)[0]
@@ -311,6 +351,9 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 					t.Fatal(err)
 				}
 				check(true, first)
+				if verifyReplica != nil {
+					verifyReplica(true)
+				}
 				check(false, first, second)
 				check(false, plugin.TabularItemPath(nativeEngine.ID, otherNamespace, "fixture", "authorized"))
 				row := GrantRevocation{RequestID: grant.RequestID, RevokedByPrincipalID: actor.PrincipalID, RevokedByMembershipID: actor.MembershipID, Reason: "Withdraw native source fixture", RevokedRequestIDs: []uuid.UUID{grant.RequestID}}
@@ -318,6 +361,9 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 					t.Fatal(err)
 				}
 				check(false, first)
+				if verifyReplica != nil {
+					verifyReplica(false)
+				}
 				now, err := NewRepository(db).wallClock(ctx)
 				if err != nil {
 					t.Fatal(err)
@@ -332,7 +378,13 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 					t.Fatal(err)
 				}
 				check(true, first)
+				if verifyReplica != nil {
+					verifyReplica(true)
+				}
 				waitForSourceGrantExpiry(t, ctx, db, expiry)
+				if verifyReplica != nil {
+					verifyReplica(false)
+				}
 				check(false, first)
 			})
 		}
@@ -369,6 +421,10 @@ func exerciseDevelopQueryReadGrants(t *testing.T, db *gorm.DB, path plugin.Engin
 		})
 		for _, target := range []string{"spark", "trino"} {
 			t.Run(target+" authorizes all actual sources and observes revocation", func(t *testing.T) {
+				// These scenarios do not share the native readers' ten sequential
+				// real-clock expiry waits. Keep the same deadline per federation.
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				defer cancel()
 				tenantID := uint(tenant)
 				cluster := models.Engine{Name: target + " query source fixture", EngineType: target, TenantID: &tenantID, Version: 2, LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{}, IdentityKey: models.JSONString(`{"host":"` + target + `-query-grant.invalid","port":7077}`)}
 				mysql := models.Engine{Name: target + " MySQL source fixture", EngineType: "mysql", TenantID: &tenantID, Version: 3, LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{"host": target + "-mysql-grant.invalid", "port": 3306, "database": "fixture", "user": "reader"}, IdentityKey: models.JSONString(`{"host":"` + target + `-mysql-grant.invalid","port":"3306","database":"fixture"}`)}

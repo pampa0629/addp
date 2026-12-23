@@ -171,3 +171,46 @@ func TestStarRocksDeploymentRequiresPinnedFECertificate(t *testing.T) {
 		}
 	}
 }
+
+func TestDorisSealedReplica(t *testing.T) {
+	source := Source{Catalog: "dor", EngineType: "doris", EngineID: 41, Version: 1, Host: "primary", Port: 9030, Database: "business", User: "owner",
+		JDBCHost: "sealed", JDBCUser: "reader", ServerCertificateSHA256: fmt.Sprintf("%064x", 1),
+		Replica: &DorisReplica{EngineID: 42, Version: 2, Host: "sealed", Port: 9030, User: "reader", FE: "fe_1", ClusterID: 120, Table: "customers", Partitions: "1:2,3:4", Sealed: true}}
+	read := func(s Source) (*Deployment, error) {
+		b, err := json.Marshal([]Source{s})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ReadDeployment(b)
+	}
+	d, err := read(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := Table{"dor", "business", "customers"}
+	got, ok := d.Source(table)
+	if !ok || got.EngineID != 41 || *got.Replica != *source.Replica {
+		t.Fatal("lost replica binding")
+	}
+	got.Replica.Table = "altered"
+	if _, ok := d.Source(table); !ok {
+		t.Fatal("deployment is mutable")
+	}
+	for _, other := range []Table{{"dor", "business", "altered"}, {"dor", "other", "customers"}} {
+		if _, ok := d.Source(other); ok {
+			t.Fatal(other)
+		}
+	}
+	for i, change := range []func(*Source){
+		func(s *Source) { s.Replica = nil }, func(s *Source) { s.Replica.EngineID = s.EngineID }, func(s *Source) { s.EngineType = "starrocks" },
+		func(s *Source) { s.JDBCHost = s.Host }, func(s *Source) { s.Replica.Host = s.Host; s.JDBCHost = s.Host }, func(s *Source) { s.Replica.Sealed = false },
+		func(s *Source) { s.Replica.Version = 0 }, func(s *Source) { s.Replica.Partitions = "1:2,1:3" }, func(s *Source) { s.Replica.Partitions = "1:0" },
+		func(s *Source) { s.ServerCertificateSHA256 = "" }, func(s *Source) { s.Replica.User = "admin"; s.JDBCUser = "admin" },
+	} {
+		bad := source.clone()
+		change(&bad)
+		if _, err := read(bad); err == nil {
+			t.Errorf("accepted invalid binding %d", i)
+		}
+	}
+}

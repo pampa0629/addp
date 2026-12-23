@@ -2,14 +2,18 @@ package middleware
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	commonratelimit "github.com/addp/common/middleware/ratelimit"
+	iamoauth "github.com/addp/system/internal/iam/oauth"
 	"github.com/gin-gonic/gin"
 	redisv9 "github.com/redis/go-redis/v9"
 )
@@ -119,7 +123,10 @@ func newOAuthRateLimitMiddleware(client redisv9.Scripter, limit int64, keyGetter
 			c.JSON(http.StatusTooManyRequests, gin.H{"error": "temporarily_unavailable"})
 			c.Abort()
 		},
-		OnUnavailable: func(c *gin.Context, _ error) {
+		OnUnavailable: func(c *gin.Context, err error) {
+			if timing := iamoauth.TokenTimingFrom(c.Request.Context()); timing != nil {
+				timing.RateLimitFailure(rateLimitFailureKind(err))
+			}
 			SetOAuthSecurityAudit(c, rateLimitEvent(c, "unavailable"), "failed", oauthRequestClientID(c), c.PostForm("grant_type"), "", c.PostForm("scope"), "temporarily_unavailable")
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "temporarily_unavailable"})
 			c.Abort()
@@ -129,6 +136,37 @@ func newOAuthRateLimitMiddleware(client redisv9.Scripter, limit int64, keyGetter
 		panic(err)
 	}
 	return middleware
+}
+
+// Log a bounded category only. Network errors can contain addresses and
+// Redis replies can include command arguments. A timeout does not prove
+// the counter was untouched.
+func rateLimitFailureKind(err error) string {
+	var op *net.OpError
+	var reply redisv9.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline"
+	case errors.Is(err, redisv9.ErrPoolTimeout):
+		return "pool_timeout"
+	case errors.Is(err, redisv9.ErrClosed):
+		return "closed"
+	case errors.As(err, &op):
+		switch op.Op {
+		case "dial", "read", "write":
+			if op.Timeout() {
+				return op.Op + "_timeout"
+			}
+			return op.Op + "_error"
+		}
+		return "network_error"
+	case errors.As(err, &reply):
+		return "redis_reply"
+	default:
+		return "unavailable"
+	}
 }
 
 func oauthRequestClientID(c *gin.Context) string {

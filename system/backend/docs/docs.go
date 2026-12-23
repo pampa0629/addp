@@ -4115,7 +4115,7 @@ const docTemplatesystem = `{
                 "summary": "创建引擎 | Create engine",
                 "parameters": [
                     {
-                        "description": "引擎信息 | Engine info",
+                        "description": "引擎信息，可选同时登记或关联 Doris 只读副本 | Engine with optional atomic Doris replica registration or binding",
                         "name": "request",
                         "in": "body",
                         "required": true,
@@ -4144,7 +4144,7 @@ const docTemplatesystem = `{
                         }
                     },
                     "403": {
-                        "description": "Iceberg 绑定需要租户数据授权管理权限 | Iceberg binding requires tenant data authorization administration",
+                        "description": "Iceberg 和 Doris 绑定需要租户数据授权管理权限 | Iceberg and Doris bindings require tenant data authorization administration",
                         "schema": {
                             "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
                         }
@@ -4291,7 +4291,7 @@ const docTemplatesystem = `{
                         "required": true
                     },
                     {
-                        "description": "引擎更新信息 | Engine update info",
+                        "description": "更新引擎，可关联 Doris 只读副本 | Update engine with optional Doris replica binding",
                         "name": "request",
                         "in": "body",
                         "required": true,
@@ -4314,7 +4314,7 @@ const docTemplatesystem = `{
                         }
                     },
                     "403": {
-                        "description": "Iceberg 绑定需要租户数据授权管理权限 | Iceberg binding requires tenant data authorization administration",
+                        "description": "Iceberg 和 Doris 绑定需要租户数据授权管理权限 | Iceberg and Doris bindings require tenant data authorization administration",
                         "schema": {
                             "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
                         }
@@ -6286,7 +6286,7 @@ const docTemplatesystem = `{
                         }
                     },
                     "403": {
-                        "description": "Iceberg 绑定需要租户数据授权管理权限 | Iceberg binding requires tenant data authorization administration",
+                        "description": "Iceberg 和 Doris 绑定需要租户数据授权管理权限 | Iceberg and Doris bindings require tenant data authorization administration",
                         "schema": {
                             "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
                         }
@@ -24076,7 +24076,30 @@ const docTemplatesystem = `{
                 "port": {
                     "type": "integer"
                 },
+                "replica": {
+                    "$ref": "#/definitions/client.TrinoDorisReplica"
+                },
                 "user": {
+                    "type": "string"
+                }
+            }
+        },
+        "client.TrinoDorisReplica": {
+            "type": "object",
+            "properties": {
+                "engine_id": {
+                    "type": "string"
+                },
+                "host": {
+                    "type": "string"
+                },
+                "port": {
+                    "type": "integer"
+                },
+                "user": {
+                    "type": "string"
+                },
+                "version": {
                     "type": "string"
                 }
             }
@@ -24427,6 +24450,17 @@ const docTemplatesystem = `{
                 }
             }
         },
+        "datatype.IcebergDecimal": {
+            "type": "object",
+            "properties": {
+                "precision": {
+                    "type": "integer"
+                },
+                "scale": {
+                    "type": "integer"
+                }
+            }
+        },
         "datatype.IcebergFieldIdentity": {
             "type": "object",
             "properties": {
@@ -24443,6 +24477,9 @@ const docTemplatesystem = `{
             "properties": {
                 "alias": {
                     "type": "string"
+                },
+                "decimal": {
+                    "$ref": "#/definitions/datatype.IcebergDecimal"
                 },
                 "field_id": {
                     "type": "integer"
@@ -26645,6 +26682,26 @@ const docTemplatesystem = `{
                 }
             }
         },
+        "github_com_addp_system_internal_models.DorisReplicaRegistration": {
+            "type": "object",
+            "properties": {
+                "connection_info": {
+                    "$ref": "#/definitions/github_com_addp_system_internal_models.ConnectionInfo"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "engine_id": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_addp_system_internal_models.Engine": {
             "type": "object",
             "properties": {
@@ -26973,6 +27030,12 @@ const docTemplatesystem = `{
                 },
                 "description": {
                     "type": "string"
+                },
+                "doris_read_only": {
+                    "type": "boolean"
+                },
+                "doris_replica": {
+                    "$ref": "#/definitions/github_com_addp_system_internal_models.DorisReplicaRegistration"
                 },
                 "engine_origin": {
                     "description": "引擎来源：general/extension",
@@ -27421,6 +27484,10 @@ const docTemplatesystem = `{
                 "description": {
                     "type": "string"
                 },
+                "doris_source_id": {
+                    "description": "0 indicates an unbound read-only replica.",
+                    "type": "integer"
+                },
                 "engine_origin": {
                     "description": "引擎来源：general 或 extension",
                     "type": "string"
@@ -27561,6 +27628,9 @@ const docTemplatesystem = `{
                 },
                 "description": {
                     "type": "string"
+                },
+                "doris_replica": {
+                    "$ref": "#/definitions/github_com_addp_system_internal_models.DorisReplicaRegistration"
                 },
                 "lifecycle_state": {
                     "type": "string"

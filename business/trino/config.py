@@ -122,14 +122,16 @@ async def compare_registration(directory, approval_root, host, port, tenant_id, 
     check_catalogs(directory)
     sources = json.loads(manifest)
     problems = []
-    for source in sources:
+
+    async def compare(source, original_id=None):
         source_id = source["engine_id"]
         label = f"{source['catalog']}（来源引擎 {source_id}）"
         registered = await client.get_engine(source_id)
         identity = registered.get("connection_info") or {}
         kind = registered.get("engine_type")
-        registered_port = int(identity.get("port") or {"postgresql": 5432, "mysql": 3306, "clickhouse": 9000, "starrocks": 9030}.get(kind, 0))
+        registered_port = int(identity.get("port") or {"postgresql": 5432, "mysql": 3306, "clickhouse": 9000, "starrocks": 9030, "doris": 9030}.get(kind, 0))
         if (registered.get("id") != source_id or registered.get("lifecycle_state") != "active"
+                or registered.get("doris_source_id") != original_id
                 or kind != source["engine_type"]
                 or str(identity.get("host", "")).casefold() != source["host"].casefold()
                 or registered_port != source["port"]
@@ -141,6 +143,12 @@ async def compare_registration(directory, approval_root, host, port, tenant_id, 
                 problems.append(f"{label}：当前登记缺少有效连接版本")
             elif current != source["version"]:
                 problems.append(f"{label}：来源绑定过期，批准版本 {source['version']}，当前连接版本 {current}")
+
+    for source in sources:
+        await compare(source)
+        if source["engine_type"] == "doris":
+            await compare(dict(source["replica"], catalog=source["catalog"], database=source["database"],
+                               engine_type="doris"), source["engine_id"])
     if problems:
         raise PreflightError("\n".join(problems))
     return len(sources)

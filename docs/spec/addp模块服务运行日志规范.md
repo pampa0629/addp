@@ -36,7 +36,9 @@ Go/Python 应用统一向 stdout 输出 JSON，取消应用文件 Handler 与固
 
 共享 Go 日志初始化忽略 SIGPIPE，接收器退出不能直接终止业务，写入仍可能返回 EPIPE。EOF 后释放段文件；容器结束或 SIGKILL 前尚未刷新的输出不保证保留。
 
-Python HTTPX 的成功例行请求仅在 DEBUG 输出：范围限于 POST 模块心跳、POST OAuth 令牌获取和 GET 健康检查的 2xx。System 的成功心跳续租还按数据库结果区分正常续租和恢复：有效租约内的正常续租更新 `module_runtime_instances` 的心跳和租约统计，不逐条写入 `audit_logs`；已过期或已离线实例的恢复心跳仍保留 `http.request.completed`，失败、鉴权失败、注册、重注册和注销同样保留。失败、重定向、异常和业务请求不因该降噪规则隐藏。Uvicorn 的 error/access logger 传播到共享 JSON Handler，不另装文本 Handler；应用显式日志级别继续控制阈值，异常堆栈保持一个事件。System、Meta 和 Develop 的平台库 GORM 默认只记录错误和慢查询。Meta Backend、Meta Worker 与 Develop 共用脱敏日志器，跳过正常查无记录，超过 200 毫秒记录慢查询。显式对会话使用 GORM Debug 时记录成功 SQL 结构，仍过滤绑定值和错误原文。降噪在生产端执行，不回写历史或在查询层隐藏记录。
+Python HTTPX 的成功例行请求仅在 DEBUG 输出：范围限于 POST 模块心跳、POST OAuth 令牌获取和 GET 健康检查的 2xx。System 的成功心跳续租还按数据库结果区分正常续租和恢复：有效租约内的正常续租更新 `module_runtime_instances` 的心跳和租约统计，不逐条写入 `audit_logs`；已过期或已离线实例的恢复心跳仍保留 `http.request.completed`，失败、鉴权失败、注册、重注册和注销同样保留。失败、重定向、异常和业务请求不因该降噪规则隐藏。Uvicorn 的 error/access logger 传播到共享 JSON Handler，不另装文本 Handler；应用显式日志级别继续控制阈值，异常堆栈保持一个事件。
+
+System、Meta 和 Develop 的平台库 GORM 默认只记录错误和慢查询。System 平台库将查无记录按空结果记录，仍向业务方返回原错误。常规空结果不输出日志，慢查询和显式 Debug 仍可观察，数据库执行错误仍按 ERROR 记录。慢查询、执行失败及显式 Debug 的查询跟踪只记录操作类别、调用位置、耗时、行数和适用的安全错误类别。即使 GORM 在 Scan 内部已展开参数，也不输出 SQL 原文、绑定值或驱动错误原文。Meta Backend、Meta Worker 与 Develop 共用脱敏日志器，跳过正常查无记录，超过 200 毫秒记录慢查询。显式对会话使用 GORM Debug 时记录成功 SQL 结构，仍过滤绑定值和错误原文。降噪在生产端执行，不回写历史或在查询层隐藏记录。
 
 ### 2.3 字段与索引
 

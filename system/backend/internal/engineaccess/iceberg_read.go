@@ -124,7 +124,7 @@ func validIcebergProtection(req client.IcebergReadIntent, now time.Time) bool {
 		}
 		fields := make([]datatype.FieldInfo, len(req.FieldSelection))
 		for i, f := range req.FieldSelection {
-			fields[i] = datatype.FieldInfo{Name: f.Name, Type: f.Type, Nullable: f.Nullable, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: f.TableUUID, FieldID: f.FieldID}}
+			fields[i] = f.SourceInfo()
 		}
 		hash, err := dataprotection.TableSchemaSnapshotHash(fields)
 		return err == nil && hash == p.SourceSnapshotHash

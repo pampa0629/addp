@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -108,6 +109,16 @@ func (s *EngineService) Create(req *models.EngineCreateRequest, createdBy, tenan
 	if req == nil {
 		return nil, false, errors.New("无效的请求数据")
 	}
+	if req.DorisReplica != nil || req.DorisReadOnly {
+		return s.registerDoris(req, nil, 0, createdBy, tenantID)
+	}
+	return s.create(req, createdBy, tenantID, nil)
+}
+
+func (s *EngineService) create(req *models.EngineCreateRequest, createdBy, tenantID uint, source *uint) (*models.Engine, bool, error) {
+	if isDorisReplica(req.EngineType, req.ConnectionInfo) {
+		return nil, false, ErrDorisReplica
+	}
 	if strings.EqualFold(strings.TrimSpace(req.EngineType), nativeserving.Type) {
 		return nil, false, ErrResourceForbidden
 	}
@@ -124,6 +135,9 @@ func (s *EngineService) Create(req *models.EngineCreateRequest, createdBy, tenan
 	}
 	tenantPtr := &tenantID
 	if existing, err := s.repo.FindByIdentityKey(req.EngineType, tenantPtr, identityKey); err == nil {
+		if !matchesReplica(existing, source) {
+			return nil, false, ErrDorisReplica
+		}
 		return s.resolveRequestedRegistration(existing, req)
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, false, err
@@ -153,6 +167,9 @@ func (s *EngineService) Create(req *models.EngineCreateRequest, createdBy, tenan
 		ExternalArtifactPolicy: models.ExternalArtifactPolicyDelete,
 	}
 
+	if source != nil {
+		setReplicaSource(engine, *source)
+	}
 	// 设置引擎来源（如果提供）
 	if req.EngineOrigin != "" {
 		engine.EngineOrigin = req.EngineOrigin
@@ -170,6 +187,9 @@ func (s *EngineService) Create(req *models.EngineCreateRequest, createdBy, tenan
 	if err := s.repo.Create(engine); err != nil {
 		// 唯一索引解决并发注册竞争；输掉竞争的一方读取并返回永久实例。
 		if existing, findErr := s.repo.FindByIdentityKey(req.EngineType, tenantPtr, identityKey); findErr == nil {
+			if !matchesReplica(existing, source) {
+				return nil, false, ErrDorisReplica
+			}
 			return s.resolveRequestedRegistration(existing, req)
 		}
 		return nil, false, err
@@ -220,7 +240,7 @@ func (s *EngineService) CreateInternal(req *models.EngineCreateRequest, tenantID
 		return nil, errors.New("无效的请求数据")
 	}
 
-	if strings.EqualFold(strings.TrimSpace(req.EngineType), icebergrest.Type) || strings.EqualFold(strings.TrimSpace(req.EngineType), nativeserving.Type) || projectMapPublisher(req.EngineType) {
+	if req.DorisReplica != nil || req.DorisReadOnly || isDorisReplica(req.EngineType, req.ConnectionInfo) || strings.EqualFold(strings.TrimSpace(req.EngineType), icebergrest.Type) || strings.EqualFold(strings.TrimSpace(req.EngineType), nativeserving.Type) || projectMapPublisher(req.EngineType) {
 		return nil, ErrResourceForbidden
 	}
 	identityKey, err := buildConnectionIdentityKey(req.EngineType, req.ConnectionInfo)
@@ -517,6 +537,9 @@ func normalizeLifecycleStateFilter(values []string) ([]string, error) {
 }
 
 func (s *EngineService) Update(id, tenantID uint, req *models.EngineUpdateRequest) (*models.Engine, error) {
+	if req != nil && req.DorisReplica != nil {
+		return nil, ErrDorisReplica
+	}
 	if req == nil || req.Version < 1 {
 		return nil, ErrEngineVersionConflict
 	}
@@ -560,6 +583,9 @@ func (s *EngineService) Update(id, tenantID uint, req *models.EngineUpdateReques
 		engine.Name = *req.Name
 	}
 	if req.ConnectionInfo != nil {
+		if isDorisReplica(engine.EngineType, *req.ConnectionInfo) {
+			return nil, ErrDorisReplica
+		}
 		plainConnInfo, err := s.decryptStoredConnectionInfo(engine.EngineType, engine.ConnectionInfo)
 		if err != nil {
 			return nil, fmt.Errorf("解密连接信息失败: %w", err)
@@ -574,6 +600,9 @@ func (s *EngineService) Update(id, tenantID uint, req *models.EngineUpdateReques
 		addressKey, err := buildConnectionIdentityKey(engine.EngineType, mergedConnInfo)
 		if err != nil {
 			return nil, err
+		}
+		if IsDorisReplica(engine) && (validateReplicaAccount(mergedConnInfo) != nil || mergedConnInfo["database"] != engine.ConnectionInfo["database"]) {
+			return nil, ErrDorisReplica
 		}
 		sameAddress, err := sameConnectionIdentityKey(engine.IdentityKey, addressKey)
 		if err != nil {
@@ -914,6 +943,16 @@ func (s *EngineService) Restore(id, tenantID, actorID uint, req *models.EngineRe
 	if engine.IsBuiltin {
 		return nil, ErrBuiltinResourceImmutable
 	}
+	if isDorisReplica(engine.EngineType, req.ConnectionInfo) || (IsDorisReplica(engine) && req.ConnectionInfo == nil) {
+		return nil, ErrDorisReplica
+	}
+	reqCopy := *req
+	reqCopy.ConnectionInfo = maps.Clone(req.ConnectionInfo)
+	preserveReplica(engine.EngineType, engine.ConnectionInfo, reqCopy.ConnectionInfo)
+	req = &reqCopy
+	if IsDorisReplica(engine) && (validateReplicaAccount(req.ConnectionInfo) != nil || req.ConnectionInfo["database"] != engine.ConnectionInfo["database"]) {
+		return nil, ErrDorisReplica
+	}
 	if engine.LifecycleState != models.EngineLifecycleDeleted {
 		return nil, fmt.Errorf("%w: 只有 deleted 引擎可以恢复", ErrInvalidEngineLifecycle)
 	}
@@ -1054,6 +1093,7 @@ func (s *EngineService) ListInternal(engineType string, tenantID uint) ([]models
 		return nil, err
 	}
 
+	engines = slices.DeleteFunc(engines, func(e models.Engine) bool { return isDorisReplica(e.EngineType, e.ConnectionInfo) })
 	// 解密所有资源的敏感字段
 	for i := range engines {
 		decryptedConnInfo, err := s.decryptStoredConnectionInfo(engines[i].EngineType, engines[i].ConnectionInfo)
@@ -1093,6 +1133,9 @@ func (s *EngineService) GetByIDInternal(id uint) (*models.Engine, error) {
 		return nil, err
 	}
 
+	if isDorisReplica(engine.EngineType, engine.ConnectionInfo) {
+		return nil, ErrResourceForbidden
+	}
 	decryptedConnInfo, err := s.decryptStoredConnectionInfo(engine.EngineType, engine.ConnectionInfo)
 	if err != nil {
 		return nil, fmt.Errorf("解密连接信息失败: %w", err)
@@ -1103,8 +1146,12 @@ func (s *EngineService) GetByIDInternal(id uint) (*models.Engine, error) {
 	return &engineCopy, nil
 }
 
-// GetForConnection 返回带解密信息的资源，用于当前用户执行连接测试
+// GetForConnection excludes sealed replicas from ordinary credential consumers.
 func (s *EngineService) GetForConnection(id, tenantID uint) (*models.Engine, error) {
+	return s.connection(id, tenantID, false)
+}
+
+func (s *EngineService) connection(id, tenantID uint, probe bool) (*models.Engine, error) {
 	engine, err := s.repo.GetByID(id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1123,6 +1170,9 @@ func (s *EngineService) GetForConnection(id, tenantID uint) (*models.Engine, err
 		return nil, ErrEngineDeleted
 	}
 
+	if !probe && IsDorisReplica(engine) {
+		return nil, ErrResourceForbidden
+	}
 	decryptedConnInfo, err := s.decryptStoredConnectionInfo(engine.EngineType, engine.ConnectionInfo)
 	if err != nil {
 		return nil, fmt.Errorf("解密连接信息失败: %w", err)
@@ -1171,13 +1221,24 @@ func (s *EngineService) GetForExecution(id, tenantID uint) (*models.Engine, erro
 // BuildConnectionTestEngine 返回带解密连接信息的资源副本，并用可选的当前表单配置覆盖。
 // 用于编辑弹窗测试未保存的配置，同时复用已有资源的权限、类型与状态更新链路。
 func (s *EngineService) BuildConnectionTestEngine(id, tenantID uint, override *models.ConnectionInfo) (*models.Engine, error) {
-	engine, err := s.GetForConnection(id, tenantID)
+	engine, err := s.connection(id, tenantID, true)
 	if err != nil {
 		return nil, err
 	}
 
 	if override != nil {
 		mergedConnInfo := s.mergePlainConnectionInfo(engine.EngineType, engine.ConnectionInfo, *override)
+		if IsDorisReplica(engine) {
+			if validateReplicaAccount(mergedConnInfo) != nil {
+				return nil, ErrDorisReplica
+			}
+			before, _ := buildConnectionIdentityKey(engine.EngineType, engine.ConnectionInfo)
+			after, err := buildConnectionIdentityKey(engine.EngineType, mergedConnInfo)
+			same, compareErr := sameConnectionIdentityKey(before, after)
+			if err != nil || compareErr != nil || !same {
+				return nil, ErrDorisReplica
+			}
+		}
 		engine.ConnectionInfo = s.stripConnectionInfoMetaFields(mergedConnInfo)
 	}
 
@@ -1197,6 +1258,7 @@ func (s *EngineService) mergePlainConnectionInfo(engineType string, original, up
 		merged[k] = v
 	}
 
+	preserveReplica(engineType, original, merged)
 	// 再合并更新字段，对于敏感字段，需要判断是否仍为掩码占位
 	for k, v := range updated {
 		if s.isConnectionInfoMetaField(k) {
@@ -1406,6 +1468,7 @@ func (s *EngineService) sanitizeResource(engine *models.Engine) *models.Engine {
 
 	copyResource := *engine
 	copyResource.ConnectionInfo = s.maskSensitiveFields(engine.EngineType, engine.ConnectionInfo)
+	preserveReplica(engine.EngineType, engine.ConnectionInfo, copyResource.ConnectionInfo)
 	return &copyResource
 }
 
@@ -1647,7 +1710,7 @@ func (s *EngineService) refreshEngineCapabilities(engine *models.Engine, fullRef
 		if err != nil {
 			return err
 		}
-		if _, dynamic := provider.(engineplugin.InstanceCapabilitiesResolver); dynamic || provider.EngineOrigin() != "general" {
+		if _, dynamic := provider.(engineplugin.InstanceCapabilitiesResolver); (dynamic && engine.EngineType != "doris") || provider.EngineOrigin() != "general" {
 			return nil
 		}
 	}
@@ -1785,7 +1848,7 @@ func (s *EngineService) CreateEngine(engine *models.Engine) (*models.Engine, boo
 	if engine == nil {
 		return nil, false, errors.New("无效的引擎数据")
 	}
-	if strings.EqualFold(strings.TrimSpace(engine.EngineType), icebergrest.Type) || projectMapPublisher(engine.EngineType) {
+	if isDorisReplica(engine.EngineType, engine.ConnectionInfo) || strings.EqualFold(strings.TrimSpace(engine.EngineType), icebergrest.Type) || projectMapPublisher(engine.EngineType) {
 		return nil, false, ErrResourceForbidden
 	}
 	if strings.TrimSpace(engine.LifecycleState) == "" {
@@ -2220,7 +2283,7 @@ func (s *EngineService) GetForCleanupConnection(ctx context.Context, tx *gorm.DB
 	if err != nil {
 		return nil, err
 	}
-	if item.TenantID == nil || *item.TenantID != tenantID || item.IsBuiltin || projectMapPublisher(item.EngineType) {
+	if item.TenantID == nil || *item.TenantID != tenantID || item.IsBuiltin || isDorisReplica(item.EngineType, item.ConnectionInfo) || projectMapPublisher(item.EngineType) {
 		return nil, commonapi.ErrForbidden
 	}
 	if item.LifecycleState != models.EngineLifecycleDeleting || item.ExternalArtifactPolicy != models.ExternalArtifactPolicyDelete {

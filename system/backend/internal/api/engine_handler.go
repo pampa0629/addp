@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	engineplugin "github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/doris"
 	"github.com/addp/common/engine/plugins/icebergrest"
 	nativeserving "github.com/addp/common/engine/plugins/native_serving"
 	engineselection "github.com/addp/common/engine/selection"
@@ -31,6 +33,7 @@ import (
 )
 
 type engineResponse struct {
+	DorisSourceID *uint `json:"doris_source_id,omitempty"` // 0 indicates an unbound read-only replica.
 	models.Engine
 	NodeGrantRoot *engineplugin.EngineCatalogPath `json:"node_grant_root,omitempty"`
 	Capabilities  json.RawMessage                 `json:"capabilities,omitempty"`
@@ -89,11 +92,11 @@ func (h *EngineHandler) ListEngineTypes(c *gin.Context) {
 // @Accept       json
 // @Produce      json
 // @Security     BearerAuth
-// @Param        request body models.EngineCreateRequest true "引擎信息 | Engine info"
+// @Param        request body models.EngineCreateRequest true "引擎信息，可选同时登记或关联 Doris 只读副本 | Engine with optional atomic Doris replica registration or binding"
 // @Success      200 {object} models.EngineResponse "相同永久身份的幂等注册 | Idempotent registration of the same permanent identity"
 // @Success      201 {object} models.EngineResponse
 // @Failure      400 {object} models.ErrorResponse
-// @Failure      403 {object} models.ErrorResponse "Iceberg 绑定需要租户数据授权管理权限 | Iceberg binding requires tenant data authorization administration"
+// @Failure      403 {object} models.ErrorResponse "Iceberg 和 Doris 绑定需要租户数据授权管理权限 | Iceberg and Doris bindings require tenant data authorization administration"
 // @Failure      409 {object} models.ErrorResponse
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["system.engine.create"]
@@ -115,7 +118,11 @@ func (h *EngineHandler) Create(c *gin.Context) {
 		respondIAMError(c, err)
 		return
 	}
-	if strings.EqualFold(strings.TrimSpace(req.EngineType), icebergrest.Type) && !isWarehouseAdministrator(c, tenantID) {
+	if (req.DorisReadOnly || req.DorisReplica != nil) && (!isDataAuthorizationAdministrator(c, tenantID) || (req.DorisReplica != nil && req.DorisReplica.EngineID != 0 && !hasTenantEnginePermission(c, tenantID, authorization.PermissionSystemEngineUpdate))) {
+		h.respondWithResourceError(c, service.ErrResourceForbidden)
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(req.EngineType), icebergrest.Type) && !isDataAuthorizationAdministrator(c, tenantID) {
 		commonapi.RespondError(c, http.StatusForbidden, commoni18n.T(c, sysi18n.MsgIcebergBindingManagement))
 		return
 	}
@@ -207,7 +214,7 @@ func (h *EngineHandler) ListCatalogSelectors(c *gin.Context) {
 	}
 	selectors := make([]models.EngineCatalogSelector, 0, len(engines))
 	for _, engine := range engines {
-		if !hasLiveEngineCatalogCapability(&engine) {
+		if service.IsDorisReplica(&engine) || !hasLiveEngineCatalogCapability(&engine) {
 			continue
 		}
 		var capabilities json.RawMessage
@@ -482,10 +489,10 @@ func (h *EngineHandler) GetByID(c *gin.Context) {
 // @Produce      json
 // @Security     BearerAuth
 // @Param        id path int true "引擎ID | Engine ID"
-// @Param        request body models.EngineUpdateRequest true "引擎更新信息 | Engine update info"
+// @Param        request body models.EngineUpdateRequest true "更新引擎，可关联 Doris 只读副本 | Update engine with optional Doris replica binding"
 // @Success      200 {object} models.EngineResponse
 // @Failure      400 {object} models.ErrorResponse
-// @Failure      403 {object} models.ErrorResponse "Iceberg 绑定需要租户数据授权管理权限 | Iceberg binding requires tenant data authorization administration"
+// @Failure      403 {object} models.ErrorResponse "Iceberg 和 Doris 绑定需要租户数据授权管理权限 | Iceberg and Doris bindings require tenant data authorization administration"
 // @Failure      404 {object} models.ErrorResponse
 // @Failure      409 {object} models.ErrorResponse
 // @x-addp-auth-mode "permission"
@@ -503,15 +510,19 @@ func (h *EngineHandler) Update(c *gin.Context) {
 		return
 	}
 
-	_, tenantID, err := iamTenantUserActor(c)
+	actorID, tenantID, err := iamTenantUserActor(c)
 	if err != nil {
 		respondIAMError(c, err)
 		return
 	}
-	if req.ConnectionInfo != nil && !h.allowWarehouseConfiguration(c, id, tenantID) {
+	if req.ConnectionInfo != nil && !h.allowManagedConnection(c, id, tenantID) {
 		return
 	}
-	engine, err := h.engineService.Update(id, tenantID, &req)
+	if req.DorisReplica != nil && (!isDataAuthorizationAdministrator(c, tenantID) || (req.DorisReplica.EngineID == 0 && !hasTenantEnginePermission(c, tenantID, authorization.PermissionSystemEngineCreate))) {
+		h.respondWithResourceError(c, service.ErrResourceForbidden)
+		return
+	}
+	engine, err := h.engineService.UpdateWithReplica(id, tenantID, actorID, &req)
 	if err != nil {
 		h.respondWithResourceError(c, err)
 		return
@@ -689,7 +700,7 @@ func (h *EngineHandler) Delete(c *gin.Context) {
 // @Param        request body models.EngineRestoreRequest true "恢复信息 | Restore info"
 // @Success      200 {object} models.EngineResponse
 // @Failure      400 {object} models.ErrorResponse
-// @Failure      403 {object} models.ErrorResponse "Iceberg 绑定需要租户数据授权管理权限 | Iceberg binding requires tenant data authorization administration"
+// @Failure      403 {object} models.ErrorResponse "Iceberg 和 Doris 绑定需要租户数据授权管理权限 | Iceberg and Doris bindings require tenant data authorization administration"
 // @Failure      404 {object} models.ErrorResponse
 // @Failure      409 {object} models.ErrorResponse
 // @x-addp-auth-mode "permission"
@@ -710,7 +721,7 @@ func (h *EngineHandler) Restore(c *gin.Context) {
 		respondIAMError(c, err)
 		return
 	}
-	if !h.allowWarehouseConfiguration(c, id, tenantID) {
+	if !h.allowManagedConnection(c, id, tenantID) {
 		return
 	}
 	engine, err := h.engineService.Restore(id, tenantID, actorID, &req)
@@ -721,9 +732,12 @@ func (h *EngineHandler) Restore(c *gin.Context) {
 	commonapi.RespondSuccess(c, toEngineResponse(engine))
 }
 
-func isWarehouseAdministrator(c *gin.Context, tenant uint) bool {
+func isDataAuthorizationAdministrator(c *gin.Context, tenant uint) bool {
+	return hasTenantEnginePermission(c, tenant, authorization.PermissionSystemEngineAccessDelegationCreate)
+}
+func hasTenantEnginePermission(c *gin.Context, tenant uint, permission string) bool {
 	id := strconv.FormatUint(uint64(tenant), 10)
-	for _, scope := range commonauth.RolePermissionScopes(c, authorization.PermissionSystemEngineAccessDelegationCreate) {
+	for _, scope := range commonauth.RolePermissionScopes(c, permission) {
 		if scope.Type == "tenant" && scope.TenantID != nil && *scope.TenantID == id {
 			return true
 		}
@@ -733,13 +747,17 @@ func isWarehouseAdministrator(c *gin.Context, tenant uint) bool {
 
 // Changing a catalog binding changes which objects can be granted independently.
 // Use the existing tenant data-authorization administrator permission.
-func (h *EngineHandler) allowWarehouseConfiguration(c *gin.Context, id, tenant uint) bool {
-	if isWarehouseAdministrator(c, tenant) {
+func (h *EngineHandler) allowManagedConnection(c *gin.Context, id, tenant uint) bool {
+	if isDataAuthorizationAdministrator(c, tenant) {
 		return true
 	}
 	engine, err := h.engineService.GetByID(id, tenant)
 	if err != nil {
 		h.respondWithResourceError(c, err)
+		return false
+	}
+	if service.IsDorisReplica(engine) {
+		h.respondWithResourceError(c, service.ErrResourceForbidden)
 		return false
 	}
 	if engine.EngineType == icebergrest.Type {
@@ -753,6 +771,8 @@ func (h *EngineHandler) respondWithResourceError(c *gin.Context, err error) {
 	var overlap *repository.WarehouseOverlap
 	var grantConflict *engineaccess.WarehouseGrantConflict
 	switch {
+	case errors.Is(err, service.ErrDorisReplica):
+		commonapi.RespondError(c, http.StatusBadRequest, commoni18n.T(c, sysi18n.MsgDorisReplica))
 	case errors.As(err, &grantConflict):
 		commonapi.RespondError(c, http.StatusConflict, commoni18n.TWithData(c, sysi18n.MsgIcebergGrantConflict, map[string]interface{}{"Path": grantConflict.Path}))
 	case errors.As(err, &overlap):
@@ -840,7 +860,7 @@ func (h *EngineHandler) TestConnection(c *gin.Context) {
 		respondIAMError(c, err)
 		return
 	}
-	if override != nil && !h.allowWarehouseConfiguration(c, id, tenantID) {
+	if override != nil && !h.allowManagedConnection(c, id, tenantID) {
 		return
 	}
 	engine, err := h.engineService.BuildConnectionTestEngine(id, tenantID, override)
@@ -968,8 +988,15 @@ func toEngineResponse(engine *models.Engine) engineResponse {
 	if engineCopy.Capabilities != nil && *engineCopy.Capabilities != "" {
 		engineCopy.CapabilitiesView = service.BuildCapabilitiesView(engineCopy.Capabilities, engineCopy.EngineType)
 	}
-	response := engineResponse{Engine: engineCopy}
-	if root, ok := authorizationfacts.NavigationRoot(engine.EngineType, engine.ID); ok {
+	response := engineResponse{Engine: engineCopy, DorisSourceID: service.DorisSourceID(engine)}
+	if service.IsDorisReplica(engine) {
+		if response.DorisSourceID == nil {
+			response.DorisSourceID = new(uint)
+		}
+		response.ConnectionInfo = maps.Clone(engine.ConnectionInfo)
+		delete(response.ConnectionInfo, doris.ReplicaSourceKey)
+	}
+	if root, ok := authorizationfacts.NavigationRoot(engine.EngineType, engine.ID); ok && response.DorisSourceID == nil {
 		response.NodeGrantRoot = &root
 	}
 	if engine.Capabilities != nil && *engine.Capabilities != "" {

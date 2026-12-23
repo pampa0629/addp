@@ -42,12 +42,17 @@ class BusinessTrinoDeploymentTest(unittest.TestCase):
              "host": "clickhouse", "port": 9000, "database": "default", "user": "registered",
              "jdbc_host": "clickhouse", "jdbc_user": "reader", "jdbc_port": 8123,
              "server_uuid": "cb9ef261-3d80-4beb-87bd-4a245589d684"},
+            {"catalog": "dor", "engine_id": 41, "engine_type": "doris", "version": 1,
+             "host": "primary", "port": 9030, "database": "business", "user": "owner",
+             "replica": {"engine_id": 43, "version": 2, "host": "sealed", "port": 9030, "user": "reader"}},
         ]
         coordinator = {"endpoint": "https://localhost:8443", "certificate_sha256": CID}
         for failure, expected in (
             ("", ""),
             ("version", "pg_source（来源引擎 2）：来源绑定过期，批准版本 779，当前连接版本 787"),
             ("missing", "当前登记缺少有效连接版本"),
+            ("replica_version", "dor（来源引擎 43）：来源绑定过期"),
+            ("association", "dor（来源引擎 43）：当前登记的连接身份与批准来源不一致"),
             ("target_version", "Trino 当前登记缺少有效版本"),
             ("target_missing", "Trino 当前登记缺少有效连接版本"),
             ("target_changed", "找不到当前 Trino 连接版本的部署批准"),
@@ -79,6 +84,10 @@ class BusinessTrinoDeploymentTest(unittest.TestCase):
                         "version": source["version"] + 8, "connection_version": source["version"], "lifecycle_state": "active",
                         "connection_info": {key: source[key] for key in ("host", "database", "user")},
                     }
+                rows[43] = dict(id=43, engine_type="doris", lifecycle_state="active",
+                                connection_version=3 if failure == "replica_version" else 2,
+                                doris_source_id=0 if failure == "association" else 41,
+                                connection_info=dict(host="sealed", user="reader", database="business"))
                 if failure == "target_version":
                     del rows[42]["version"]
                 if failure == "target_missing":
@@ -99,11 +108,11 @@ class BusinessTrinoDeploymentTest(unittest.TestCase):
                             asyncio.run(check)
                         self.assertNotIn("private_database_name", str(error.exception))
                     else:
-                        self.assertEqual(asyncio.run(check), 3)
+                        self.assertEqual(asyncio.run(check), 4)
                     rejected_early = failure in ("bytes", "certificate") or failure.startswith("target_")
                     self.assertEqual(jdbc_check.call_count, 0 if rejected_early else 1)
                     self.assertEqual([call.args[0] for call in client.get_engine.await_args_list],
-                                     [42] if rejected_early else [42, 2, 3, 13])
+                                     [42] if rejected_early else [42, 2, 3, 13, 41, 43])
                 self.assertEqual([path.read_bytes() for path in files], before)
 
     def test_profile_publishes_only_approval_port_and_mounts_private_configuration_read_only(self):

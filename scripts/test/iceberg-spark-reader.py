@@ -6,6 +6,59 @@ from pathlib import Path
 from pyspark.sql import SparkSession
 
 
+def verify_decimal_stats(spark, lease):
+    from decimal import Decimal, localcontext, ROUND_HALF_UP
+    from iceberg_driver import _pinned_frame, _projection, snapshot_page, snapshot_upper
+    from pyspark.sql import functions as f
+
+    session = spark.newSession()
+    session.conf.set("spark.sql.ansi.enabled", "true")
+    assert session.conf.get("spark.sql.ansi.enabled") == "true"
+    page = snapshot_page(session, lease, 0, 6)
+    assert len(page["query"]["rows"]) == 5 and not page["has_more"]
+    iceberg = session._jvm.org.apache.iceberg
+    io = iceberg.aws.s3.S3FileIO()
+    io.initialize({"client.region": lease["region"], "s3.endpoint": "http://" + lease["endpoint"],
+                   "s3.path-style-access": "true", "s3.access-key-id": lease["access_key"],
+                   "s3.secret-access-key": lease["secret_key"], "s3.session-token": lease["session_token"]})
+    try:
+        ops = iceberg.StaticTableOperations(lease["version"]["metadata_location"], io)
+        assert snapshot_upper(ops.current(), io) == 5
+        for key, value in (("precision", 20), ("scale", 3)):
+            changed = list(lease["field_selection"])
+            changed[1] = dict(changed[1], decimal=dict(changed[1]["decimal"], **{key: value}))
+            try:
+                _projection(ops.current(), dict(lease, field_selection=changed))
+            except ValueError:
+                continue
+            raise AssertionError("accepted changed Decimal")
+        frame = _pinned_frame(session, iceberg, ops)
+        measures = []
+        for name, scale in (("amount", 2), ("whole", 0), ("tiny", 18)):
+            measures.extend([f.sum(f.col(name).cast(f"decimal(38,{scale})")), f.count(name)])
+        grouped = frame.groupBy("kind").agg(*measures)
+        assert [col.dataType.simpleString() for col in grouped.schema.fields[1::2]] == [
+            "decimal(38,2)", "decimal(38,0)", "decimal(38,18)"]
+        groups = grouped.collect()
+        assert len(groups) == 3
+        rows = {r[0]: r[1:] for r in groups}
+        assert set(rows) == {"plus", "minus", "nulls"} and rows["nulls"] == (None, 0) * 3
+        assert tuple(frame.where("kind = 'later'").agg(*measures).first()) == (None, 0) * 3
+        with localcontext() as ctx:
+            ctx.prec = 80
+            for key, sign in (("plus", 1), ("minus", -1)):
+                row = rows[key]
+                assert row[1::2] == (2, 2, 2)
+                assert row[::2] == tuple(sign * Decimal(x) for x in
+                                         ("2.03", "19999999999999999998", "1e-18"))
+                means = [(v / n).quantize(Decimal("1e-18"), rounding=ROUND_HALF_UP)
+                         for v, n in zip(row[::2], row[1::2])]
+                assert means == [sign * Decimal(x) for x in ("1.015", "9999999999999999999", "1e-18")]
+    finally:
+        io.close()
+    print("Verified Spark pinned Decimal prototype and precision identity", flush=True)
+
+
 def verify_integer_stats(spark, leases):
     from decimal import Decimal
     from iceberg_driver import add_manifest_rows, integer_mean, snapshot_page, snapshot_upper
@@ -100,6 +153,7 @@ if sys.argv[1:] == ["verify-runtime"]:
              .config("spark.ui.enabled", "false").getOrCreate())
     try:
         verify_integer_stats(spark, leases)
+        verify_decimal_stats(spark, leases["decimal"])
         page = snapshot_page(spark, leases["current"], 0, 1)
         assert page["query"]["rows"] == [{"name": "A"}] and not page["has_more"]
         assert snapshot_page(spark, leases["current"], 1, 1)["query"]["rows"] == []
@@ -304,7 +358,24 @@ assert values("name") == ["A"]
 assert sorted(rows(f"SELECT DISTINCT content FROM {table}.delete_files")) == [1, 2]
 assert values("station", f"VERSION AS OF {first}") == ["A", "B"]
 native.refresh()
-receipt = {"stats_version": stats_version, "large_version": large_version, "projection_uuid": projection_uuid, "first_metadata": first_metadata, "renamed_metadata": renamed_metadata, "first": first, "last": native.currentSnapshot().snapshotId(),
+# Test-only inputs. Neither runtime receives a Decimal aggregate intent.
+spark.sql("""CREATE TABLE lake.science.decimal_stats
+    (kind STRING, amount DECIMAL(19,2), whole DECIMAL(19,0), tiny DECIMAL(19,18))
+    USING iceberg TBLPROPERTIES ('format-version'='2')""")
+spark.sql("""INSERT INTO lake.science.decimal_stats VALUES
+    ('plus',1.01,9999999999999999999,0.000000000000000001),
+    ('minus',-1.01,-9999999999999999999,-0.000000000000000001),
+    ('nulls',NULL,NULL,NULL)""")
+spark.sql("""INSERT INTO lake.science.decimal_stats VALUES
+    ('plus',1.02,9999999999999999999,0),
+    ('minus',-1.02,-9999999999999999999,0)""")
+assert spark.sql("SELECT count(*) FROM lake.science.decimal_stats.files").first()[0] >= 2
+numeric = iceberg.spark.Spark3Util.loadIcebergTable(
+    spark._jsparkSession, "lake.science.decimal_stats").operations().current()
+decimal_version = {"snapshot_id": str(numeric.currentSnapshot().snapshotId()),
+                   "metadata_location": numeric.metadataFileLocation()}
+spark.sql("INSERT INTO lake.science.decimal_stats VALUES ('later',9,9,9)")
+receipt = {"decimal_version": decimal_version, "decimal_uuid": numeric.uuid(), "stats_version": stats_version, "large_version": large_version, "projection_uuid": projection_uuid, "first_metadata": first_metadata, "renamed_metadata": renamed_metadata, "first": first, "last": native.currentSnapshot().snapshotId(),
            "metadata": native.operations().current().metadataFileLocation()}
 print("ADDP_ICEBERG_READ_RECEIPT=" + json.dumps(receipt), flush=True)
 print("Verified Spark read of renamed field, position/equality deletes and original snapshot")

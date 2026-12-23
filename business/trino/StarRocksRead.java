@@ -13,9 +13,19 @@ public final class StarRocksRead {
 
     private StarRocksRead() {}
 
-    public static String prefix(Connection connection) throws SQLException {
+    static String pinnedPrefix(Connection connection) throws SQLException {
         var matcher = TRUST.matcher(connection.getMetaData().getURL());
-        return matcher.matches() ? "addp.starrocks." + matcher.group(1) + "." : null;
+        if (!matcher.matches()) {
+            return null;
+        }
+        String catalog = matcher.group(1);
+        String doris = "addp.doris." + catalog + ".";
+        return System.getProperty(doris + "database") != null ? doris : "addp.starrocks." + catalog + ".";
+    }
+
+    public static String prefix(Connection connection) throws SQLException {
+        String prefix = pinnedPrefix(connection);
+        return prefix != null && prefix.startsWith("addp.starrocks.") ? prefix : null;
     }
 
     public static String tablets(String prefix, RemoteTableName remote) throws SQLException {

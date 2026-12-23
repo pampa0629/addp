@@ -282,6 +282,14 @@ func TestPinnedFieldsRequireExactMetadata(t *testing.T) {
  "current-schema-id":1,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"phone","type":"string"}]},
  {"type":"struct","schema-id":1,"fields":[{"id":5,"name":"phone","type":"string"},{"id":3,"name":"station","type":"string"}]}],
  "default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}]}`
+	numeric := strings.Replace(raw, `"name":"station","type":"string"`, `"name":"station","type":"decimal(19, 2)"`, 1)
+	decimal, err := PinnedFields([]byte(numeric), table, 32)
+	if err != nil || len(decimal) != 2 || decimal[1].Precision != 19 || decimal[1].Scale != 2 {
+		t.Fatal("lost pinned Decimal", err)
+	}
+	if _, err := PinnedFields([]byte(strings.Replace(numeric, "decimal(19, 2)", "decimal(19)", 1)), table, 32); err == nil {
+		t.Fatal("accepted missing scale")
+	}
 	fields, err := PinnedFields([]byte(raw), table, 32)
 	if err != nil || len(fields) != 2 || fields[0].Iceberg == nil || fields[0].Iceberg.FieldID != 5 || fields[0].Iceberg.TableUUID != table {
 		t.Fatalf("pinned fields = %+v, %v", fields, err)

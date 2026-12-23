@@ -77,6 +77,28 @@ type RoleAssignmentPermissionProjection struct {
 	PermissionKey string
 }
 
+// Only the first snapshot of a slow transaction needs this server interval.
+// It excludes checkout, authentication and pgx reset, and includes the
+// BEGIN response and client scheduling until the snapshot reaches PostgreSQL.
+// It is not used for credential validity or added to the client stage times.
+func (r *Repository) beginObservationSQL() string {
+	if r.observeSlowBegin && r.db.Dialector.Name() == "postgres" {
+		return ", (EXTRACT(EPOCH FROM (statement_timestamp() - transaction_timestamp())) * 1000000)::bigint AS begin_to_snapshot_us"
+	}
+	return ""
+}
+
+type credentialSnapshotRow struct {
+	SessionCredentialAuthSnapshot
+	BeginToSnapshotUS sql.NullInt64
+	SnapshotServerNS  int64
+}
+
+func (row *credentialSnapshotRow) snapshot() *SessionCredentialAuthSnapshot {
+	row.queryTiming.beginToSnapshotUS = row.BeginToSnapshotUS
+	return &row.SessionCredentialAuthSnapshot
+}
+
 func (r *Repository) GetAccessTokenAuthSnapshot(
 	ctx context.Context,
 	tokenHash string,
@@ -102,10 +124,7 @@ func (r *Repository) getAccessTokenAuthSnapshot(
 	if lookupColumn != "token_hash" && lookupColumn != "id" {
 		return nil, commonapi.ErrBadRequest
 	}
-	var row struct {
-		SessionCredentialAuthSnapshot
-		SnapshotServerNS int64
-	}
+	var row credentialSnapshotRow
 	var started time.Time
 	databaseTime := r.statementTimeSQL()
 	timingColumn := ""
@@ -146,7 +165,7 @@ func (r *Repository) getAccessTokenAuthSnapshot(
 			membership.joined_at AS tenant_membership_joined_at,
 			membership.expires_at AS tenant_membership_expires_at,
 			tenant.status AS tenant_status,
-			` + databaseTime + ` AS database_time` + timingColumn + `
+			` + databaseTime + ` AS database_time` + timingColumn + r.beginObservationSQL() + `
 		FROM system.access_tokens access_token
 		JOIN system.refresh_token_families family ON family.id = access_token.family_id
 		JOIN system.principals principal ON principal.id = family.principal_id
@@ -178,7 +197,7 @@ func (r *Repository) getAccessTokenAuthSnapshot(
 	if result.RowsAffected != 1 {
 		return nil, commonapi.ErrNotFound
 	}
-	snapshot := &row.SessionCredentialAuthSnapshot
+	snapshot := row.snapshot()
 	if snapshot.FamilyContextType == ContextTypePlatform && snapshot.FamilyAuthType == "first_party" &&
 		snapshot.PrincipalType == PrincipalTypeUser && snapshot.FamilyAssuranceLevel == AssuranceLevelAAL1 {
 		allowed, err := r.platformUserAssuranceAllowed(ctx, snapshot.FamilyPrincipalID, snapshot.FamilyAssuranceLevel, snapshot.DatabaseTime)
@@ -194,7 +213,7 @@ func (r *Repository) GetResourceAccessTicketAuthSnapshot(
 	ctx context.Context,
 	tokenHash string,
 ) (*SessionCredentialAuthSnapshot, error) {
-	var snapshot SessionCredentialAuthSnapshot
+	var row credentialSnapshotRow
 	result := r.db.WithContext(ctx).Raw(`
 		SELECT
 			ticket.id AS credential_id,
@@ -227,28 +246,28 @@ func (r *Repository) GetResourceAccessTicketAuthSnapshot(
 			membership.joined_at AS tenant_membership_joined_at,
 			membership.expires_at AS tenant_membership_expires_at,
 			tenant.status AS tenant_status,
-			`+r.statementTimeSQL()+` AS database_time
+			`+r.statementTimeSQL()+` AS database_time`+r.beginObservationSQL()+`
 		FROM system.resource_access_tickets ticket
 		JOIN system.refresh_token_families family ON family.id = ticket.family_id
 		JOIN system.principals principal ON principal.id = family.principal_id
 		LEFT JOIN system.tenant_memberships membership ON membership.id = family.tenant_membership_id
 		LEFT JOIN system.tenants tenant ON tenant.id = membership.tenant_id
 		WHERE ticket.token_hash = ?
-	`, tokenHash).Scan(&snapshot)
+	`, tokenHash).Scan(&row)
 	if result.Error != nil {
 		return nil, wrapRepositoryError(result.Error)
 	}
 	if result.RowsAffected != 1 {
 		return nil, commonapi.ErrNotFound
 	}
-	return &snapshot, nil
+	return row.snapshot(), nil
 }
 
 func (r *Repository) GetDelegatedAccessTokenAuthSnapshot(
 	ctx context.Context,
 	tokenHash string,
 ) (*SessionCredentialAuthSnapshot, error) {
-	var snapshot SessionCredentialAuthSnapshot
+	var row credentialSnapshotRow
 	result := r.db.WithContext(ctx).Raw(`
 		SELECT
 			delegated.id AS credential_id,
@@ -288,7 +307,7 @@ func (r *Repository) GetDelegatedAccessTokenAuthSnapshot(
 			membership.joined_at AS tenant_membership_joined_at,
 			membership.expires_at AS tenant_membership_expires_at,
 			tenant.status AS tenant_status,
-			`+r.statementTimeSQL()+` AS database_time
+			`+r.statementTimeSQL()+` AS database_time`+r.beginObservationSQL()+`
 		FROM system.delegated_access_tokens delegated
 		JOIN system.access_tokens source ON source.id = delegated.source_access_token_id
 		JOIN system.refresh_token_families family ON family.id = source.family_id
@@ -296,14 +315,14 @@ func (r *Repository) GetDelegatedAccessTokenAuthSnapshot(
 		LEFT JOIN system.tenant_memberships membership ON membership.id = family.tenant_membership_id
 		LEFT JOIN system.tenants tenant ON tenant.id = membership.tenant_id
 		WHERE delegated.token_hash = ?
-	`, tokenHash).Scan(&snapshot)
+	`, tokenHash).Scan(&row)
 	if result.Error != nil {
 		return nil, wrapRepositoryError(result.Error)
 	}
 	if result.RowsAffected != 1 {
 		return nil, commonapi.ErrNotFound
 	}
-	return &snapshot, nil
+	return row.snapshot(), nil
 }
 
 // ListEffectiveOrganizationMemberships reads both membership sets in one
