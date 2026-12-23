@@ -681,6 +681,11 @@ test-catalog-postgres: ## 使用一次性 PostgreSQL 数据库运行 Catalog 约
 test-develop-postgres: ## 使用测试 PostgreSQL 数据库运行 Develop schema 与目录变化集成门禁
 	@bash scripts/test/develop-postgres-gate.sh $(DEVELOP_POSTGRES_TEST_ARGS)
 
+.PHONY: rebuild-deepforest
+DEEPFOREST_PYTHON ?= python3
+rebuild-deepforest: ## 从本地原件或固定上游复现 DeepForest 待审包
+	@"$(DEEPFOREST_PYTHON)" -I scripts/build/deepforest/rebuild.py $(DEEPFOREST_ARGS)
+
 .PHONY: test-inference-postgres
 test-inference-postgres: ## 在独占 PostgreSQL 验证 Inference 部署、受限启动和领域存储
 	@bash scripts/test/inference-postgres-gate.sh
@@ -1629,6 +1634,7 @@ test-go-dependency-policy: ## 验证 Go 依赖规约检查器并核对当前版�
 .PHONY: test-build-registration
 test-build-registration: ## 验证产品镜像构建登记与影响范围选择
 	@bash -n scripts/build/build-images.sh
+	@python3 scripts/build/deepforest/test_rebuild.py
 	@python3 scripts/ci/check-build-registration_test.py
 	@python3 scripts/ci/select-image-services_test.py
 	@python3 scripts/ci/check-build-registration.py --repository "$(CURDIR)"
