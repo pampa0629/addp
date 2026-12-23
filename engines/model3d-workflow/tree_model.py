@@ -80,28 +80,89 @@ def _mesh(cx, cy, radius, height, trunk_radius, segments, *, stretch=1., angle=0
     return vertices, faces, materials
 
 
+def _foliage(cx, cy, radius, height, trunk_radius, segments, stretch, angle, phase):
+    """Use one closed core with tapered limbs and overlapping, inclined leaf sprays."""
+    vertices, faces, groups = _mesh(cx, cy, .75 * radius, height, trunk_radius, segments,
+                                    stretch=stretch, angle=angle)
+    # The core samples the opaque centre. Sprays use the entire cutout.
+    uv = [(.5, .5)] * (2 * segments + 2)
+    for level in range(5):
+        for i in range(segments):
+            a = i * math.tau / segments
+            r = .13 if level % 2 else .24
+            uv.append((.5 + r * math.cos(a), .5 + r * math.sin(a)))
+
+    cos, sin = math.cos(angle), math.sin(angle)
+
+    def point(a, reach, z, across=0.):
+        u = (reach * math.cos(a) - across * math.sin(a)) * stretch
+        v = (reach * math.sin(a) + across * math.cos(a)) / stretch
+        return cx + u*cos - v*sin, z * height, -(cy + u*sin + v*cos)
+
+    # Each branch starts inside the trunk. Its narrow tip ends inside the crown.
+    for i in range(5):
+        a = phase + i * math.tau / 5
+        start = len(vertices)
+        for reach, z, width in [(0, .16 + .02*i, .42), (.48*radius, .46, .16)]:
+            for j in range(4):
+                t = j * math.pi / 2
+                vertices.append(point(a, reach + width*trunk_radius*math.cos(t), z,
+                                      width*trunk_radius*math.sin(t)))
+                uv.append((.5, .5))
+        for j in range(4):
+            lo, hi = start + j, start + (j+1) % 4
+            faces.extend(((lo, hi, hi+4), (lo, hi+4, lo+4)))
+            groups.extend((0, 0))
+
+    # Three staggered whorls. Keep the lowest leaves above the trunk base and
+    # the highest below the measured tip, even on narrow crowns.
+    for layer, (z, lower, upper) in enumerate(((.5, .41, 1.12), (.65, 1.02, .81), (.8, 1., .08))):
+        for i in range(segments):
+            a = phase + (i + .43 * layer) * math.tau / segments
+            mid = z + .045 * math.sin(3*a + layer)
+            width = radius * (.60 + .14*math.sin(5*a))
+            start = len(vertices)
+            for reach, offset, side in ((lower, -.14, -1), (lower, -.14, 1),
+                                        (upper, .14, 1), (upper, .14, -1)):
+                vertices.append(point(a, radius * (reach + .105 * math.cos(4*a + layer)),
+                                      mid + offset + .014 * side * math.sin(a), width * side))
+            uv.extend(((0., 1.), (1., 1.), (1., 0.), (0., 0.)))
+            faces.extend(((start, start+1, start+2), (start, start+2, start+3)))
+            groups.extend((1, 1))
+    return vertices, faces, groups, uv
+
+
 def build_scene(path: Path, options: dict):
     resolve_height, minimum, trunk_radius, segments = _settings(options)
     features, frame, local, areas = read_polygons(path)
     frame.update(layer="TreeCandidates", appearance="procedural", height_mode="attribute" if options.get("height_field") else "fixed")
     # These are illustrative, non-metallic materials shared by the whole layer.
-    palette = ((.18, .09, .04), (.055, .19, .061), (.115, .27, .078), (.077, .235, .106), (.15, .29, .064))
+    palette = ((.18, .09, .04), (.23, .46, .28), (.34, .57, .31), (.21, .51, .43), (.45, .58, .27))
     materials = [dict(name=f"canopy-{i}" if i else "trunk",
                       pbrMetallicRoughness=dict(baseColorFactor=[*color, 1], metallicFactor=0))
                  for i, color in enumerate(palette)]
+    for canopy in materials[1:]:
+        canopy.update(alphaMode="MASK", alphaCutoff=.45, doubleSided=True)
+        canopy["pbrMetallicRoughness"]["baseColorTexture"] = {"index": 0}
+    texture = Path(__file__).with_name("assets").joinpath("foliage.png").read_bytes()
     doc = dict(asset=dict(version="2.0", generator="ADDP Model3D tree_model"), scene=0,
                scenes=[dict(nodes=[], extras=frame)], nodes=[], meshes=[],
-               materials=materials, accessors=[], bufferViews=[])
-    binary = bytearray()
+               materials=materials, accessors=[], textures=[dict(source=0)],
+               images=[dict(bufferView=0, mimeType="image/png")],
+               bufferViews=[dict(buffer=0, byteOffset=0, byteLength=len(texture))])
+    binary = bytearray(texture)
+    binary.extend(bytes(-len(binary) % 4))
 
-    def accessor(values, *, index=False):
-        array = np.asarray(values, dtype='<u4' if index else '<f4').reshape(-1, 1 if index else 3)
+    def accessor(values, components=3):
+        index = components == 1
+        array = np.asarray(values, dtype='<u4' if index else '<f4').reshape(-1, components)
         view = len(doc['bufferViews'])
         doc['bufferViews'].append(dict(buffer=0, byteOffset=len(binary), byteLength=array.nbytes,
                                        target=34963 if index else 34962))
         binary.extend(array.tobytes())
         doc['accessors'].append(dict(bufferView=view, componentType=5125 if index else 5126, count=len(array),
-                                     type='SCALAR' if index else 'VEC3', min=array.min(0).tolist(), max=array.max(0).tolist()))
+                                     type='SCALAR' if index else f'VEC{components}',
+                                     min=array.min(0).tolist(), max=array.max(0).tolist()))
         return len(doc['accessors']) - 1
 
     east, north = frame["origin_m"]
@@ -116,17 +177,20 @@ def build_scene(path: Path, options: dict):
         center = shape.centroid
         radius = max(math.sqrt(float(area) / math.pi), trunk_radius * 2)
         stretch, angle = _crown_axes(shape)
-        vertices, faces, material_ids = _mesh(center.x, center.y, radius, height, trunk_radius, segments,
-                                             stretch=stretch, angle=angle)
-        shade = 1 + (round(east + center.x) + 3 * round(north + center.y)) % (len(materials) - 1)
+        seed = round(east + center.x) + 3 * round(north + center.y)
+        shade = 1 + seed % (len(materials) - 1)
+        vertices, faces, groups, uv = _foliage(center.x, center.y, radius, height, trunk_radius,
+                                               segments, stretch, angle, seed % 31 * math.tau / 31)
+        # Cross sections and spray counts are constant for the layer, so share
+        # indices and UVs without changing the ground operator's per-tree frame.
+        if count == 0:
+            texcoord = accessor(uv, 2)
+            indices = [accessor([f for f, g in zip(faces, groups) if g == part], 1) for part in (0, 1)]
         position = accessor(vertices)
-        primitives = []
-        for material_id in (0, 1):
-            group = [face for face, face_material in zip(faces, material_ids) if face_material == material_id]
-            if not group:
-                continue
-            primitives.append({"attributes": {"POSITION": position}, "indices": accessor(group, index=True),
-                               "material": shade if material_id else 0})
+        primitives = [
+            dict(attributes=dict(POSITION=position), indices=indices[0], material=0),
+            dict(attributes=dict(POSITION=position, TEXCOORD_0=texcoord), indices=indices[1], material=shade),
+        ]
         doc['meshes'].append({"name": f"TreeMesh-{i + 1}", "primitives": primitives})
         node = len(doc['nodes'])
         doc['nodes'].append(dict(name=f"Tree-{i + 1}", mesh=node, extras={
