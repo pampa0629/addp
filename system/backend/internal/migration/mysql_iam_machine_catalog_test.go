@@ -18,7 +18,7 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 	if err := json.Unmarshal(mysqlIAMMachineCatalogV14, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	for _, data := range [][]byte{mysqlIAMTenantCatalogV15, mysqlIAMAdministratorCatalogV16, mysqlIAMFunctionalRolesV17, mysqlIAMTransferCDCWorkerV38, mysqlIAMAIWorkflowV44, mysqlIAMSemanticV45, mysqlIAMDetectionV46, mysqlIAMTableWriteV49, mysqlIAMKnowledgeV50, mysqlIAMPromptV51} {
+	for _, data := range [][]byte{mysqlIAMTenantCatalogV15, mysqlIAMAdministratorCatalogV16, mysqlIAMFunctionalRolesV17, mysqlIAMTransferCDCWorkerV38, mysqlIAMAIWorkflowV44, mysqlIAMSemanticV45, mysqlIAMDetectionV46, mysqlIAMTableWriteV49, mysqlIAMKnowledgeV50, mysqlIAMPromptV51, mysqlIAMKnowledgeRegistryV52} {
 		var tenantCatalog machineCatalog
 		if err := json.Unmarshal(data, &tenantCatalog); err != nil {
 			t.Fatal(err)
@@ -30,6 +30,12 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 	assertInstalledPermissionDescriptors(t, db, catalog.Permissions)
 	expected := make(map[string]platformMachine)
 	for _, s := range catalog.Services {
+		switch s.ID {
+		case "addp-knowledge":
+			s.Role, s.Reason = "platform.knowledge_runtime", "built-in Knowledge registry runtime"
+		case "addp-knowledge-publisher":
+			s.Role, s.Reason = "platform.module_publisher", "Publish this module declaration"
+		}
 		expected[s.ID] = s
 	}
 	rows, err := db.Query(`SELECT c.client_id,c.display_name,c.client_type,c.status,c.token_endpoint_auth_method,

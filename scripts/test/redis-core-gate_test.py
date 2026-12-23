@@ -160,18 +160,25 @@ exit 1
                     run = subprocess.run(["bash", str(fixture), "true"], capture_output=True, text=True,
                                          env={**observation, "PULL_STATUS": str(status)})
                     self.assertEqual(run.returncode, status, run.stdout + run.stderr)
-                    self.assertEqual(run.stdout.splitlines(), ["pull --policy missing redis valkey"] + (
-                        [] if status else ["up --pull never -d --wait --wait-timeout 120 redis redis-infra valkey",
-                                           "Redis disposable containers, networks and volumes: zero residue"]))
+                    self.assertEqual(run.stderr.splitlines(), ["pull --policy missing redis"])
+                    self.assertEqual(run.stdout.splitlines(), [] if status else [
+                        "pull --policy missing valkey", "up --pull never -d --wait --wait-timeout 120 redis redis-infra valkey",
+                        "Redis disposable containers, networks and volumes: zero residue"])
 
     def test_single_service_pulls_retry_only_explicit_registry_limits(self):
         with tempfile.TemporaryDirectory(prefix="t2-pull-") as directory:
             work = Path(directory)
             for name, script in {
-                "docker": """#!/bin/bash
+                "docker": r"""#!/bin/bash
 while (( $# )); do
     case "$1" in
+        -f) image=$(awk '/^    image:/ {print $2;exit}' "$2"); shift ;;
+        config)
+            [[ "$*" == "config --images postgres" ]] || exit 98
+            if [[ "$image" == "$REJECT"/* ]]; then echo "$image-changed"; else echo "$image"; fi
+            exit 0 ;;
         pull)
+            if [[ "$4" == postgres ]]; then echo "$image" >> "$IMAGES"; fi
             echo "$*" >> "$CALLS"
             if [[ -n "$LIMIT_SERVICE" && "$4" != "$LIMIT_SERVICE" ]]; then exit 0; fi
             if [[ $(grep -Fxc "$*" "$CALLS") == 1 && -n "$FIRST" ]]; then
@@ -181,6 +188,7 @@ while (( $# )); do
             if [[ "$SECOND" != 0 ]]; then echo 'toomanyrequests: Rate exceeded' >&2; fi
             exit "$SECOND" ;;
         up)
+            if [[ "$*" == *" postgres" ]]; then echo "$image" >> "$IMAGES"; fi
             echo "$*" >> "$CALLS"
             echo 'toomanyrequests: Rate exceeded' >&2
             exit 45 ;;
@@ -200,6 +208,11 @@ exit 99
             env = {"PATH": directory + os.pathsep + os.environ["PATH"], "CALLS": str(calls)}
             rate = "toomanyrequests: Rate exceeded"
             data = "Error response from daemon: toomanyrequests: Data limit exceeded"
+            images = work / "images"
+            env["IMAGES"] = str(images)
+            pin = "15@sha256:74e110c41804365e3915fcc09d5e7a1eff50161aaa94d5da0e58e0cd75ae509c"
+            primary = "public.ecr.aws/docker/library/postgres:" + pin
+            hub = "docker.io/library/postgres:" + pin
             for service, entry, args in (
                 ("redis", "redis-owned-fixture.sh", ["false"]),
                 ("postgres", "inference-postgres-gate.sh", []),
@@ -211,10 +224,16 @@ exit 99
                 ):
                     with self.subTest(service=service, error=error, second=second):
                         calls.write_text("")
+                        images.write_text("")
                         run = subprocess.run(["bash", str(ROOT / "scripts/test" / entry), *args],
                                              env=dict(env, FIRST=error, SECOND=str(second)),
                                              capture_output=True, text=True, timeout=10)
                         self.assertEqual(run.returncode, status, run.stderr)
+                        if service == "postgres":
+                            expected = [primary] + ([hub] if retries else [])
+                            if status == 45:
+                                expected.append(expected[-1])
+                            self.assertEqual(images.read_text().splitlines(), expected)
                         events = calls.read_text().splitlines()
                         pull = "pull --policy missing " + service
                         self.assertEqual(events.pop(0), pull)
@@ -227,6 +246,22 @@ exit 99
                             self.assertEqual(events.pop(0), "up --pull never -d --wait " +
                                              ("--wait-timeout 120 redis" if service == "redis" else "postgres"))
                         self.assertEqual(events, ["down --volumes --remove-orphans"])
+
+            for error, reject, status in ((data, "public.ecr.aws", 1), (rate, "docker.io", 1),
+                                          (data + "\ndigest mismatch", "", 43)):
+                with self.subTest(reject=reject):
+                    calls.write_text("")
+                    images.write_text("")
+                    run = subprocess.run(["bash", str(ROOT / "scripts/test/inference-postgres-gate.sh")],
+                                         env=dict(env, FIRST=error, SECOND="0", REJECT=reject),
+                                         capture_output=True, text=True, timeout=10)
+                    self.assertEqual(run.returncode, status, run.stderr)
+                    self.assertIn(error, run.stderr)
+                    self.assertEqual(images.read_text().splitlines(), [primary])
+                    events = calls.read_text().splitlines()
+                    if reject:
+                        self.assertRegex(events.pop(1), r"^sleep ([5-9]|1[0-4])$")
+                    self.assertEqual(events, ["pull --policy missing postgres", "down --volumes --remove-orphans"])
 
             # Only the rate-limited image can be retried, even midway through core preparation.
             for error, second, expected in ((rate, 0, 0), (data, 44, 44), ("digest mismatch", 0, 43)):
@@ -268,18 +303,24 @@ while (( $# )); do
         -f)
             if [[ "$2" == - ]]; then
                 source=hub
-                ref=$(awk '/image:/ {print $2}')
+                overlay=$(cat)
+                ref=$(awk '/image:/ {print $2;exit}' <<< "$overlay")
+                if [[ -n "${OBSERVE:-}" ]]; then
+                    [[ $(grep -c "image: $ref" <<< "$overlay") == 2 ]] || exit 94
+                    grep -q '^  redis:$' <<< "$overlay" && grep -q '^  redis-infra:$' <<< "$overlay" || exit 95
+                fi
             else
                 ref=$(awk '/^  redis-infra:/ {found=1} found && /image:/ {print $2; exit}' "$2")
             fi
             shift 2 ;;
         config)
-            [[ "$*" == 'config --images redis-infra' ]] || exit 91
+            [[ "$*" == 'config --images redis-infra' || "$*" == 'config --images redis' ]] || exit 91
+            if [[ -n "${OBSERVE:-}" && "$3" == "${BAD_SERVICE:-}" ]]; then ref=unknown; fi
             if [[ "$BAD" == "$source" ]]; then ref="${ref%?}X"; fi
             echo "$ref"; exit 0 ;;
         pull|up)
             echo "$source $*" >> "$CALLS"
-            if [[ "$*" == 'pull --policy missing redis-infra' ]]; then
+            if [[ "$*" == "pull --policy missing ${OBSERVE:-redis-infra}" ]]; then
                 if [[ "$source" == ecr && -n "$FIRST" ]]; then echo "$FIRST" >&2; exit 43; fi
                 if [[ "$source" == hub ]]; then exit "$SECOND"; fi
             fi
@@ -334,6 +375,29 @@ exit 92
                         "ecr up --pull never -d redis-core-source",
                         "pg-probe", "contract ",
                     ])
+
+            for error, bad_service, second, expected in (
+                (limited, "", 0, 0), (limited, "", 44, 44), (limited, "redis", 0, 1),
+                (limited, "redis-infra", 0, 1), ("unauthorized: denied", "", 0, 43),
+            ):
+                with self.subTest(observation=error, bad_service=bad_service, second=second):
+                    calls.write_text("")
+                    env = dict(PATH=directory + os.pathsep + os.environ["PATH"], CALLS=str(calls), FIRST=error,
+                               SECOND=str(second), OBSERVE="redis", BAD="", BAD_SERVICE=bad_service,
+                               ADDP_REDIS_OBSERVATION_T2="1")
+                    run = subprocess.run(["bash", str(scripts / "redis-owned-fixture.sh"), "true"], env=env,
+                                         capture_output=True, text=True, timeout=10)
+                    self.assertEqual(run.returncode, expected, run.stderr)
+                    self.assertIn(error, run.stderr)
+                    events = calls.read_text().splitlines()
+                    self.assertEqual(events.pop(0), "ecr pull --policy missing redis")
+                    if error == limited:
+                        self.assertRegex(events.pop(0), r"^sleep ([5-9]|1[0-4])$")
+                        if not bad_service:
+                            self.assertEqual(events.pop(0), "hub pull --policy missing redis")
+                    self.assertEqual(events, [] if expected else [
+                        "hub pull --policy missing valkey",
+                        "hub up --pull never -d --wait --wait-timeout 120 redis redis-infra valkey"])
 
     def test_missing_pg_configuration_fails_before_docker(self):
         env=dict(os.environ);env.pop("ADDP_SYSTEM_POSTGRES_TEST_DSN",None)

@@ -5,6 +5,7 @@ const repositoryRoot = new URL('../../../', import.meta.url)
 const read = path => readFileSync(new URL(path, repositoryRoot), 'utf8')
 
 const consoleRoutes = {
+  knowledge: 'knowledge',
   ontology: 'ontology',
   system: 'system',
   manager: 'manager',

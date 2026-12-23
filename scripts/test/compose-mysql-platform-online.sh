@@ -196,7 +196,7 @@ case "$ADDP_MYSQL_ONLINE_SUITE" in
   develop-file) ADDP_DEPLOYMENT_MODULES=develop,security ;;
   quality-worker) ADDP_DEPLOYMENT_MODULES=quality,monitor; export TZ=UTC ;;
   all-modules)
-    ADDP_DEPLOYMENT_MODULES=agent,asset,catalog,copilot,develop,graph,inference,manager,model,monitor,ontology,orchestrator,portal,quality,security,service,standard,system,transfer,workbench
+    ADDP_DEPLOYMENT_MODULES=agent,asset,catalog,copilot,develop,graph,inference,knowledge,manager,model,monitor,ontology,orchestrator,portal,quality,security,service,standard,system,transfer,workbench
     export TZ=UTC POSTGRES_HOST=unavailable.invalid
     ;;
   full-alternative-logs|full-alternative-infra|full-release|full-cache-providers|full-elasticsearch-release|full-kafka-cdc-restart|full-system-diagnostic|standard-rustfs-restart|standard-rustfs-restore)
@@ -1308,7 +1308,8 @@ requested = os.environ["ADDP_DEPLOYMENT_MODULES"]
 requested_modules = requested.split(",") if requested else []
 manifest_modules = manifest["selection"].get("ADDP_DEPLOYMENT_MODULES")
 assert sorted(requested_modules) == (manifest_modules.split(",") if manifest_modules else []), "release modules differ from the Hosted selection"
-backends.extend(f"{module}-backend" for module in requested_modules if module not in {"portal", "system"})
+# Knowledge currently ships a static frontend only.
+backends.extend(f"{module}-backend" for module in requested_modules if module not in {"knowledge", "portal", "system"})
 if full:
     backends = [name for name in services if name == "gateway" or (name.endswith("-backend") and name != "portal-backend")]
 worker_runtimes = {

@@ -46,6 +46,7 @@ inference-frontend INFERENCE_FE_PORT 5188
 catalog-frontend CATALOG_FE_PORT 5189
 workbench-frontend WORKBENCH_FE_PORT 5190
 security-frontend SECURITY_FE_PORT 5191
+knowledge-frontend KNOWLEDGE_FE_PORT 5193
 ontology-frontend ONTOLOGY_FE_PORT 5192
 math-workflow-engine MATH_WORKFLOW_PORT 8089
 jupyter-api-server JUPYTER_API_PORT 8097

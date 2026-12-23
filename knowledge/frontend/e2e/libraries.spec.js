@@ -1,0 +1,142 @@
+import { test, expect } from '@playwright/test'
+
+const root = '/api/v1/knowledge/libraries'
+const source = root + '/9007199254740993/engines/4/items/7'
+const revision = '748b7c09-a521-4412-b21a-b3ecd4822f24'
+const generation = source + '/generations/' + revision
+const read = 'knowledge.library.read', create = 'knowledge.library.create', meta = 'meta.catalog.read'
+const button = (page, name) => page.getByRole('button', { name, exact: true })
+
+async function visit(page, permissions, lang = 'zh-cn') {
+  const state = { unexpected: [], calls: [], denied: false, down: false }
+  const context = { type: 'tenant', tenant_id: '3', tenant_membership_id: '23' }
+  const rows = [{ id: '2', name: '水利工程档案' }]
+  const locator = 'addp://engine/4/path/business/manual.pdf?type=object&item_id=7'
+  const tree = 'addp://engine/4/path/?type=root&node_id=2'
+  await page.addInitScript(value => localStorage.setItem('addp-lang', value), lang)
+  await page.route('**/api/v1/**', route => {
+    const req = route.request(), url = new URL(req.url()), path = url.pathname, method = req.method()
+    const reply = (json, status = 200) => route.fulfill({ json, status })
+    if (path === '/api/v1/system/refresh') return reply({ access_token: 'isolated-knowledge', expires_in: 300 })
+    if (path === '/api/v1/system/users/me') return reply({ id: '32', display_name: 'Fixture' })
+    if (path === '/api/v1/system/auth/context') return reply({ context, authorization: { role_assignments: [{ scope: context, permissions }] } })
+    if (req.headers().authorization !== 'Bearer isolated-knowledge') state.unexpected.push('missing authorization: ' + path)
+    state.calls.push(method + ' ' + path)
+    if (path === root && method === 'GET' && url.searchParams.get('page') === '1' && url.searchParams.get('page_size') === '10') {
+      return state.down ? reply({}, 503) : reply({ data: rows, page: 1, page_size: 10, total: rows.length, total_pages: 1 })
+    }
+    if (path === root && method === 'POST') {
+      rows.unshift({ id: '9007199254740993', name: req.postDataJSON().name })
+      return reply(rows[0], 201)
+    }
+    if (path === '/api/v1/meta/engines') return reply({ data: [
+      { id: 4, name: '业务文档', engine_type: 'rustfs', lifecycle_state: 'active', connection_status: 'online' }
+    ] })
+    if (['/api/v1/meta/resource-tree/4', '/api/v1/meta/resource-tree/4/node'].includes(path)) return reply({
+      id: tree, locator: tree, label: '业务文档', type: 'root', hasChildren: true, loaded: true, children: [
+        { id: locator, locator, type: 'object', label: 'manual.pdf', path: 'business/manual.pdf', metadata: { item_id: 7, format: 'pdf' }, children: [] }
+      ]
+    })
+    if (method === 'POST' && [source, generation + '/refresh'].includes(path)) return reply({ generation: revision })
+    if (method === 'POST' && path.endsWith('/items/7/search') && req.postDataJSON().query === '巡检') {
+      return reply([{ generation: revision, part: 0, page: 2, text: '汛期应增加巡检频次，发现渗漏及时记录水位并上报。' }])
+    }
+    if (method === 'GET' && path.endsWith('/citations/0')) {
+      if (state.denied) return reply({}, 403)
+      return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4\n%%EOF' })
+    }
+    if (method === 'DELETE' && path === generation) return route.fulfill({ status: 204 })
+    state.unexpected.push(method + ' ' + path)
+    return reply({}, 403)
+  })
+  await page.goto('/module-ui/knowledge/libraries')
+  return state
+}
+
+async function choose(page) {
+  await button(page, '选择文档').click()
+  await page.getByText('请选择存储引擎').click()
+  await page.getByRole('option', { name: /业务文档/ }).click()
+  await page.getByText('manual.pdf', { exact: true }).first().click()
+  await button(page, '选用文档').click()
+}
+
+async function confirm(page, action) {
+  await button(page, action).click()
+  await button(page.getByRole('dialog'), action).click()
+}
+
+test('maintainer creates, selects a Meta item, indexes, searches, opens, refreshes and unlinks', async ({ page }) => {
+  const state = await visit(page, [create, read, 'knowledge.library.update', meta])
+  await button(page, '新建知识库').click()
+  await page.getByRole('dialog').getByRole('textbox').fill(' 水库运行手册 ')
+  await button(page, '创建').click()
+  await expect(page.getByRole('heading', { name: '水库运行手册' })).toBeVisible()
+  await choose(page)
+  await confirm(page, '关联文档')
+  await expect(page.getByText(/索引已建立/)).toBeVisible()
+  await page.getByPlaceholder('输入文档中的关键词').fill(' 巡检 ')
+  await button(page, '检索').click()
+  await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
+  await button(page, '回看原文').click()
+  const frame = page.locator('iframe')
+  await expect(frame).toHaveAttribute('src', /^blob:.*#page=2$/)
+  const blob = (await frame.getAttribute('src')).split('#')[0]
+  await page.keyboard.press('Escape')
+  await expect(frame).toHaveCount(0)
+  expect(await page.evaluate(url => fetch(url).then(() => true, () => false), blob)).toBe(false)
+  await confirm(page, '刷新索引')
+  await expect(page.getByRole('article')).toHaveCount(0)
+  await confirm(page, '解除关联')
+  await expect(page.getByText(/原件保留/)).toBeVisible()
+  await button(page, '水利工程档案').click()
+  await expect(page.getByRole('heading', { name: '从元数据目录选择文档' })).toBeVisible()
+  await expect(page.getByText('manual.pdf')).toHaveCount(0)
+  await expect(button(page, '检索')).toHaveCount(0)
+  expect(state.calls.filter(call => call.includes('/engines/4/items/'))).toEqual([
+    'POST ' + source, 'POST ' + source + '/search', 'GET ' + generation + '/citations/0',
+    'POST ' + generation + '/refresh', 'DELETE ' + generation
+  ])
+  expect(state.unexpected).toEqual([])
+})
+
+test('reader cannot index and a denied citation discards prior passages', async ({ page }) => {
+  const state = await visit(page, [read, meta])
+  await choose(page)
+  await expect(button(page, '关联文档')).toHaveCount(0)
+  await page.getByPlaceholder('输入文档中的关键词').fill('巡检')
+  await button(page, '检索').click()
+  state.denied = true
+  await button(page, '回看原文').click()
+  await expect(page.getByText(/操作未获授权/)).toBeVisible()
+  await expect(page.locator('article, iframe')).toHaveCount(0)
+  expect(state.unexpected).toEqual([])
+})
+
+test('create-only user never fetches the library list', async ({ page }) => {
+  const state = await visit(page, [create], 'en')
+  await button(page, 'New library').click()
+  await page.getByRole('dialog').getByRole('textbox').fill('<b>example</b>')
+  await button(page, 'Create').click()
+  await expect(page.getByText(/Created “<b>example/)).toBeVisible()
+  expect(state.calls).toEqual(['POST ' + root])
+})
+
+test('no permission does not read libraries or metadata', async ({ page }) => {
+  const state = await visit(page, [])
+  await expect(page.getByText('无权访问此页面')).toBeVisible()
+  expect(state.calls).toEqual([])
+})
+
+test('list errors remove old rows and retry without Meta access', async ({ page }) => {
+  const state = await visit(page, [read])
+  await expect(page.getByText(/需要元数据目录读取权限/)).toBeVisible()
+  state.down = true
+  await button(page, '刷新列表').click()
+  await expect(page.getByText(/列表加载失败/)).toBeVisible()
+  await expect(page.getByText('水利工程档案')).toHaveCount(0)
+  state.down = false
+  await button(page, '刷新列表').click()
+  await expect(page.getByRole('heading', { name: '水利工程档案' })).toBeVisible()
+  expect(state.unexpected).toEqual([])
+})

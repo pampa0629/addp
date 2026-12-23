@@ -703,6 +703,11 @@ other = "Maintain knowledge bases"
 [permissions.knowledge.library.update.description]
 other = "Link, refresh and unlink documents in managed libraries."
 
+[roles.platform.knowledge_runtime.name]
+other = "Knowledge platform runtime"
+[roles.platform.knowledge_runtime.description]
+other = "Only allows Knowledge to register its own service, send heartbeats and deregister instances."
+
 [roles.tenant.knowledge_runtime.name]
 other = "Knowledge runtime"
 [roles.tenant.knowledge_runtime.description]

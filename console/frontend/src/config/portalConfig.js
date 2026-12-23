@@ -18,6 +18,7 @@ export const MODULE_GROUPS = [
   { key: 'asset',        label: 'console.groups.asset',       icon: Folder,       modules: ['catalog', 'asset'] },
   { key: 'portal',       label: 'console.groups.portal',      icon: Shop,         modules: [], isPortal: true },
   { key: 'agent',        label: 'console.groups.agent',       icon: ChatDotRound, modules: ['agent'] },
+  { key: 'knowledge', label: 'console.modules.knowledge.label', icon: Collection, modules: ['knowledge'] },
   { key: 'graph',        label: 'console.groups.graph',       icon: Share,        modules: ['graph'] },
   { key: 'api-docs',     label: 'console.groups.apiDocs',     icon: Memo,         modules: [], isApiDocs: true },
   { key: 'system',       label: 'console.groups.system',      icon: Setting,      modules: ['system'] },
@@ -47,6 +48,7 @@ export const ALL_HOME_CARDS = [
   { module: 'asset',        label: 'console.modules.asset.label',        icon: Folder,       cssVar: '--addp-module-asset',         desc: 'console.modules.asset.desc' },
   { module: 'system',       label: 'console.modules.system.label',       icon: Setting,      cssVar: '--addp-module-system',        desc: 'console.modules.system.desc' },
   { module: 'agent',        label: 'console.modules.agent.label',        icon: ChatDotRound, cssVar: '--addp-module-agent',         desc: 'console.modules.agent.desc' },
+  { module: 'knowledge', label: 'console.modules.knowledge.label', icon: Collection, cssVar: '--el-color-primary', desc: 'console.modules.knowledge.desc' },
   { module: 'graph',        label: 'console.modules.graph.label',        icon: Share,        cssVar: '--addp-module-graph',         desc: 'console.modules.graph.desc' },
 ]
 
@@ -74,6 +76,7 @@ export const MODULE_URLS = {
   catalog:      _url('catalog'),
   asset:        _url('asset'),
   agent:        _url('agent'),
+  knowledge:    _url('knowledge'),
   graph:        _url('graph'),
   inference:    _url('inference'),
 }
@@ -183,6 +186,7 @@ export const DEFAULT_ROUTES = {
   catalog:      '/catalog/entries',
   asset:        '/asset/assets',
   agent:        '/agent',
+  knowledge:    '/knowledge/libraries',
   graph:        '/graph/ontologies',
   inference:    '/inference/settings/models',
 }
@@ -347,6 +351,7 @@ export const SIDEBAR_MENUS = {
     flat: true,
     index: '/agent',
   },
+  knowledge: { label: 'console.modules.knowledge.label', icon: Collection, flat: true, index: '/knowledge/libraries' },
   graph: {
     label: 'console.menus.graph.label', icon: Share,
     items: [

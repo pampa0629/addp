@@ -798,7 +798,7 @@ class SelectModuleGateTest(unittest.TestCase):
         release = event | {"ADDP_CI_RELEASE_SELECTION": "true"}
         self.assertFalse(MODULE.select_module(self.repository, "sample", release)[0])
         self.assertTrue(MODULE.select_module(self.repository, "sample", release | {"ADDP_CI_EVENT": "workflow_dispatch"})[0])
-        for helper in ("same_tree_pr_jobs", "actions_api"):
+        for helper in ("same_tree_pr_jobs", "verified_pr_jobs", "automatic_pr", "superseding_run", "actions_api"):
             ref = self.commit(path, edited + f"\nshared = {helper}\n")
             self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(ref))[0])
         self.commit(path, edited)
@@ -1490,6 +1490,61 @@ class SelectModuleGateTest(unittest.TestCase):
         with patch.object(MODULE, "actions_api", side_effect=OSError()):
             MODULE.record_push_coverage(self.repository, env, "platform-ci.yml")
 
+    def test_queued_pr_defers_only_to_newer_same_pr_and_workflow(self):
+        head = self.commit("monitor/backend/main.go")["ADDP_CI_HEAD"]
+        merge = subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+            "commit-tree", "HEAD^{tree}", "-p", self.base, "-p", head, "-m", "merge"],
+            cwd=self.repository, text=True).strip()
+        event, output = self.repository / "pr.json", self.repository / "env"
+        repo = {"full_name": "example/test"}
+        pr = dict(head=dict(repo=repo, sha=head), base=dict(repo=repo, ref="main"))
+        event.write_text(json.dumps(dict(action="synchronize", number=7, pull_request=pr)))
+        env = dict(ADDP_CI_GH_TOKEN="fixture", GITHUB_REPOSITORY=repo["full_name"], GITHUB_REF="refs/pull/7/merge",
+                   GITHUB_EVENT_NAME="pull_request", ADDP_CI_EVENT="pull_request", GITHUB_RUN_ATTEMPT="1",
+                   GITHUB_RUN_NUMBER="20", ADDP_CI_HEAD=merge, GITHUB_SHA=merge, GITHUB_EVENT_PATH=str(event),
+                   ADDP_CI_RELEASE_SELECTION="true", GITHUB_ENV=str(output))
+        latest = "b"*40
+        ref = dict(ref="refs/pull/7/head", object=dict(type="commit", sha=latest))
+        successors = dict(id=33, head_sha=latest, head_repository=repo, path=MODULE.RELEASE_WORKFLOW,
+                          run_number=21, event="pull_request", run_attempt=1, status="queued", conclusion=None,
+                          pull_requests=[dict(number=7, head=dict(sha=latest), base=dict(ref="main"))])
+        compare = dict(status="ahead", merge_base_commit={"sha": head})
+
+        def check(**changes):
+            replies = [json.dumps(ref), json.dumps({"workflow_runs": [successors]}), json.dumps(compare)]
+            with patch.object(MODULE, "actions_api", side_effect=replies):
+                return MODULE.superseding_run(self.repository, env | changes, "release-and-t2-gates.yml")
+
+        self.assertEqual(check(), "https://github.com/example/test/actions/runs/33")
+        for updates in (dict(GITHUB_RUN_ATTEMPT="2"), dict(ADDP_CI_FORCE="true"), dict(GITHUB_REF="refs/heads/main"),
+                        dict(ADDP_CI_EVENT="push"), dict(ADDP_CI_EVENT="schedule"), dict(ADDP_CI_GH_TOKEN="")):
+            self.assertFalse(check(**updates))
+        for change in (dict(status="completed", conclusion="failure"), dict(status="cancelled"), dict(run_number=20),
+                       dict(run_attempt=2), dict(head_repository=None), dict(pull_requests=[]),
+                       dict(pull_requests=[dict(number=8)]), dict(path=MODULE.PLATFORM_WORKFLOW)):
+            with patch.dict(successors, change):
+                self.assertFalse(check())
+        with patch.dict(compare, status="diverged"):
+            self.assertFalse(check())
+        with patch.dict(ref["object"], sha=head):
+            self.assertFalse(check())
+        with patch.object(MODULE, "actions_api", side_effect=OSError):
+            MODULE.record_release_pr_coverage(self.repository, env)
+            self.assertFalse(output.exists())
+        with patch.object(MODULE, "superseding_run", return_value=check()):
+            MODULE.record_release_pr_coverage(self.repository, env)
+        key, value = output.read_text().strip().split("=")
+        for case, gate, expected in ((None, "monitor-metrics", False), ("node-recovery", "monitor-metrics", True),
+                                     ("directory-publication", "monitor-metrics", True), (None, "system-iam-postgres", True)):
+            args = [str(SCRIPT), "--repository", str(self.repository), "--module", gate.split("-")[0], "--t2-gate", gate]
+            if case:
+                args.extend(["--t2-case", case])
+            output.write_text("")
+            with patch.dict(os.environ, env | {key: value, "GITHUB_OUTPUT": str(output)}, clear=True), patch.object(
+                    sys, "argv", args), patch.object(MODULE, "select_module", return_value=(True, "hit")):
+                self.assertEqual(MODULE.main(), 0)
+            self.assertEqual(output.read_text().strip(), f"run={str(expected).lower()}")
+
     def test_pr_log_download_keeps_credentials_and_redirects_private(self) -> None:
         endpoint = "repos/addp/test/actions/jobs/900/logs"
         env = {"ADDP_CI_GH_TOKEN": "test-credential"}
@@ -1726,8 +1781,31 @@ class SelectModuleGateTest(unittest.TestCase):
         source = SCRIPT.parents[2]
         workflow = MODULE.workflow_snapshots(source, "HEAD", "HEAD", MODULE.RELEASE_WORKFLOW)[0]
         gates = MODULE.provider_pr_gates(workflow)
-        self.assertEqual(len(gates), 8)
+        self.assertEqual(len(gates), 13)
+        script = "scripts/test/service-postgres-gate.sh"
+        self.write(script, (source / script).read_text())
         for module, owner, installed, direct in (
+            ("service", "service", ["ServiceCatalog", "PeriodicTakeover", "MapPublicationTakeover"],
+             ["Test" + name + "AgainstPostgres" for name in (
+                 "PostGISTableRead", "SQLOutputContractNullability", "TileServiceGlobalName",
+                 "ServiceExecuteProtection", "ServiceRoleChoice", "AnalyticalPublicationMigration",
+                 "CatalogQueryServiceChangeFeed", "ConsumerCatalog", "MetricSourcePublication",
+                 "AnalyticalQueryExecution", "SQLRoleSelection", "QueryServiceConsumerContractMigration",
+                 "QueryServiceMetricReferences", "QueryServiceVersion")]),
+            ("monitor", "monitor", ["ActiveAlertUniqueness"], ["TestIntegrationPostgres" + name for name in (
+                "ExecutionRuntimeMetricsRetryAndRecovery", "ExecutionTraceOwnerRead", "AlertRuleLifecycleAndRoutedOutbox",
+                "PlatformLogSubscriptionsRejectEscalation", "WebhookDeliveryClaimAndDispatch")]),
+            ("standard", "standard", ["ElementPublication", "MetricDependencyTransactions"], [
+                "TestStandardAreaAgainstMinIO", "TestDatabaseStartupAgainstPostgres", "TestMigrateAgainstPostgres",
+                "TestPostgresStandardReferenceDeletionRestoresAfterForeignKeyFailure",
+                "TestDocumentFileLifecycleAgainstPostgresAndS3", "TestStandardObjectstoreCutoverAgainstPostgres"]),
+            ("model", "model", ["ModelEntity"], ["TestExecutionAuthorizationFactsMigrationAgainstPostgres",
+                "TestPostgresModelDatabaseStartup", "TestPostgresDomainStandardReferencesKeepFrozenEvidenceAndTenantBoundary",
+                "TestPostgresMaterializationExecutionLifecycle", "TestPostgresPhysicalCleanupDeletesOnlyTargetTenantAtomically"]),
+            ("orchestrator", "orchestrator", [], ["TestIntegration" + name for name in (
+                "ApplySQLMigrationsDropsLegacyStepOrchestrations", "PostgresQualityPlanReferences",
+                "PostgresExecutionReliability", "PostgresSupervisorProcess", "PostgresSupervisorAbruptExit",
+                "OrchestrationExecutionTraceTransactions")]),
             ("common", "graph", ["GraphOntology"], ["TestIntegrationPostgresCatalogPreciseReadOnlySDXDatasets",
                 "TestIntegrationPostgresSharedSQLPool", "TestIntegrationPostgresPartitionedTableChangeApplyIsMonotonic"]),
             ("develop", "develop", ["DevelopTask"], ["TestProductionPairAgainstPostgres/" + case
@@ -1757,15 +1835,30 @@ class SelectModuleGateTest(unittest.TestCase):
                 image = spec["services"]["postgres"]["image"]
                 lines = [f"##[command]/usr/bin/docker pull {image}", "postgres service is healthy.",
                          "go version go1.24.7 linux/amd64"]
+                extra = {
+                    "service": ["TestConsumerCatalogAgainstMySQL"],
+                    "model": ["TestModelRepositoryReadsAgainstMySQL"],
+                    "monitor": ["TestMonitorRuntimeMetricsAgainstMySQL", "TestMonitorNotificationLeasesAgainstMySQL"],
+                    "standard": ["TestStandardKeywordSearchAgainstMySQL", "TestElementPublicationAgainstMySQL"],
+                }
+                install = "execution" if module == "orchestrator" else "install"
+                if module in extra:
+                    case = "runtime" if module == "monitor" else "repository"
+                    lines.append(f"##[group]Run make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-{owner}-{case}'")
+                    lines.extend(f"--- PASS: {name} (0.2s)" for name in extra[module])
                 for engine, command in (
-                    ("mysql", f"make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-{owner}-install'"),
+                    ("mysql", f"make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-{owner}-{install}'"),
                     ("postgres", f'bash scripts/test/module-platform-deployment.sh "$PLATFORM_CI_PG_ID" {owner}'),
                 ):
                     lines.append("##[group]Run " + command)
                     lines.extend(f"{engine}: runtime cycle {n} exited normally; Common and {owner} schema SHA-256 {'a'*64}"
                                  for n in (1, 2))
                     lines.extend(f"--- PASS: TestInstalled{name} (0.2s)" for name in installed)
+                    if module == "orchestrator" and engine == "mysql":
+                        lines.append("--- PASS: TestMySQLOrchestratorExecutionReliability (0.2s)")
                 lines.append(f"##[group]Run make test-{gate}")
+                if module == "monitor":
+                    lines.append("Monitor PostgreSQL case: all")
                 if module == "common":
                     lines.append("  COMMON_POSTGRES_TEST_ARGS: ")
                 lines.extend(f"--- PASS: {name} (0.2s)" for name in direct)
@@ -1776,12 +1869,20 @@ class SelectModuleGateTest(unittest.TestCase):
 
                 self.assertEqual(verify(logs), ["common", "sdx_catalog"] if module == "common" else [module])
                 for marker in (image, "go1.24.7", "postgres service is healthy", "mysql: runtime cycle 2",
-                               "postgres: runtime cycle 1", "a"*64, "TestInstalled" + installed[-1],
+                               "postgres: runtime cycle 1", "a"*64, "TestInstalled" + installed[-1] if installed else "TestMySQLOrchestratorExecutionReliability",
                                "--local-disposable", direct[-1]):
                     self.assertEqual(verify(logs.replace(marker, "b"*64, 1)), [], marker)
                 if module == "common":
                     self.assertFalse(verify(logs.replace("ARGS: ", "ARGS: --test sdx-catalog")))
-                if module in {"asset", "quality", "transfer"}:
+                if module in extra:
+                    for name in extra[module]:
+                        # A pass in the following installation step cannot replace the MySQL business test.
+                        self.assertFalse(verify(logs.replace(name, "Other") + f"2026-12-22T12:00:01Z --- PASS: {name} (0.1s)\n"))
+                if module == "monitor":
+                    self.assertFalse(verify(logs.replace("case: all", "case: cdc-performance")))
+                if module in {*extra, "orchestrator"}:
+                    self.assertFalse(verify(logs + "2026-12-22T12:00:01Z --- SKIP: TestCase (0.2s)\n"))
+                if module in {"asset", "quality", "transfer", *extra, "orchestrator"}:
                     self.assertFalse(verify(logs.replace("make test-" + gate, "make test-" + gate + " FILTER=one")))
                     self.assertFalse(verify(logs.replace(direct[0], "OtherTest")))
                     duplicate = workflow["jobs"] | {"another": {"if": spec["if"]}}
@@ -1834,8 +1935,10 @@ class SelectModuleGateTest(unittest.TestCase):
         payload = dict(ref=env["GITHUB_REF"], before=self.base, after=env["ADDP_CI_HEAD"], forced=False)
         event.write_text(json.dumps(payload))
 
-        def selected(case="platform-catalog", module="common", **changes):
+        def selected(case="platform-catalog", module="common", gate=None, **changes):
             argv = [str(SCRIPT), "--repository", str(self.repository), "--module", module]
+            if gate:
+                argv += ["--t2-gate", gate]
             if module == "common":
                 argv += ["--t2-gate", "common-elasticsearch", "--t2-execution-inputs"]
             if case:
@@ -1847,7 +1950,11 @@ class SelectModuleGateTest(unittest.TestCase):
             return output.read_text().strip()
 
         self.assertEqual(selected(), "run=false")
-        for module in ("asset", "quality", "transfer"):
+        monitor = {"ADDP_CI_PR_provider_monitor": "https://example.com/job"}
+        self.assertEqual(selected(None, "monitor", "monitor-postgres", **monitor), "run=false")
+        for gate in (None, "monitor-traces", "monitor-metrics", "monitor-redis-source"):
+            self.assertEqual(selected(None, "monitor", gate, **monitor), "run=true")
+        for module in ("asset", "quality", "transfer", "model", "standard", "orchestrator"):
             evidence = {"ADDP_CI_PR_provider_" + module: "https://example.com/job"}
             self.assertEqual(selected(None, module), "run=true")
             self.assertEqual(selected(None, module, **evidence), "run=false")
@@ -1868,7 +1975,7 @@ class SelectModuleGateTest(unittest.TestCase):
         self.write("common/go.mod", "module example.com/common\ngo 1.24.2\n")
         head = self.commit(MODULE.RELEASE_WORKFLOW, (source / MODULE.RELEASE_WORKFLOW).read_text())["ADDP_CI_HEAD"]
         workflow = MODULE.workflow_snapshots(self.repository, head, head, MODULE.RELEASE_WORKFLOW)[0]
-        gates = MODULE.monitor_pr_gates(workflow)
+        gates = MODULE.monitor_pr_gates(workflow, service_only=False)
         self.assertEqual(len(gates), 10)
         title = "Monitor metrics infrastructure"
         self.assertNotIn(title + " (node-recovery)", gates)
@@ -1924,6 +2031,14 @@ class SelectModuleGateTest(unittest.TestCase):
 
         self.assertEqual(coverage(), "ADDP_CI_PR_monitor_metrics=https://github.com/addp/test/actions/runs/100/job/1\n")
         self.assertFalse(coverage(forced=True))
+        scoped = MODULE.monitor_pr_gates(workflow, service_only=True)
+        four = [job for job in jobs if job["name"] in scoped]
+        self.assertEqual(len(four), 5)  # four cases and the aggregate
+        self.assertFalse(coverage(four))
+        with patch.object(MODULE, "read_release_inputs", return_value={"monitor_service_only": True}):
+            self.assertEqual(coverage(four), "ADDP_CI_PR_monitor_metrics_service=https://github.com/addp/test/actions/runs/100/job/1\n")
+            for omitted in four:
+                self.assertFalse(coverage([job for job in four if job != omitted]))
         for missing in (jobs[1:], jobs[:-1], jobs + jobs[:1]):
             self.assertFalse(coverage(missing))
         for job, change in [(jobs[0], dict(conclusion="failure")), (jobs[-1], dict(conclusion="cancelled")),
@@ -1939,7 +2054,7 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.assertFalse(coverage())
         matrix = next(s for s in workflow["jobs"]["selection"]["steps"] if s.get("id") == "monitor_metrics_matrix")
         with patch.dict(matrix, run=matrix["run"].replace("cdc-native)", "cdc-native another)")):
-            self.assertFalse(MODULE.monitor_pr_gates(workflow))
+            self.assertFalse(MODULE.monitor_pr_gates(workflow, service_only=False))
 
     def test_release_pr_evidence_only_applies_to_selected_main_gate(self):
         self.commit("scripts/test/common-redis-core-gate.sh", "# ADDP_T2_INPUT_FILES=common/cache.go\n")
@@ -3110,6 +3225,13 @@ class SelectModuleGateTest(unittest.TestCase):
         for event in ("schedule", "workflow_dispatch"):
             events.append((event, {**events[0][1], "ADDP_CI_EVENT": event}, True))
 
+        proof = dict(GITHUB_REPOSITORY="example/test", GITHUB_REF="refs/heads/main",
+                     ADDP_CI_PR_provider_service="https://github.com/example/test/actions/runs/12/job/33")
+        events.extend([("verified Service only", mixed | proof, False),
+                       ("different repository", mixed | proof | {"GITHUB_REPOSITORY": "other/repo"}, True),
+                       ("forced", mixed | proof | {"ADDP_CI_FORCE": "true"}, True),
+                       ("no PR override", mixed | proof | {"ADDP_CI_EVENT": "pull_request",
+                                                           "ADDP_CI_PR_BASE": mixed["ADDP_CI_BEFORE"]}, True)])
         for path, event, selected in events:
             with self.subTest(path=path, event=event["ADDP_CI_EVENT"]):
                 output.write_text("", encoding="utf-8")
@@ -4352,6 +4474,52 @@ class SelectModuleGateTest(unittest.TestCase):
             self.repository, "common", kafka_compose, t2_gate="common-apache-kafka",
             isolated_plugin_inputs=True,
         )[0])
+
+    def test_monitor_service_dependency_across_pushes_and_combined_pr(self):
+        script = "scripts/test/monitor-metrics-gate.sh"
+        self.commit("monitor/backend/go.mod", "module example.com/monitor\nrequire github.com/addp/common v0.0.0\n")
+        base = self.commit(script, (SCRIPT.parents[2] / script).read_text())["ADDP_CI_HEAD"]
+
+        def service(event):
+            env = self.prepare_release(event)
+            self.assertTrue(MODULE.select_module(self.repository, "monitor", env, t2_gate="monitor-metrics",
+                                                 isolated_plugin_inputs=True)[0])
+            return env.get("ADDP_CI_MONITOR_SERVICE_ONLY") == "true"
+
+        def pr(path):
+            return self.push(path) | {"ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": base}
+
+        self.assertTrue(service(pr("common/client/system_develop_query_read.go")))
+        self.assertTrue(service(pr("common/engine/plugins/doris/plugin.go")))
+        self.assertTrue(service(pr("business/trino/OrdinaryRelations.java")))
+        self.assertTrue(service(pr("common/dataitem/authorizationfacts/facts_query.go")))
+        mixed = pr("system/backend/internal/engineaccess/authorization_facts.go")
+        self.assertTrue(service(mixed))
+        push = mixed | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": base, "ADDP_CI_PR_BASE": "",
+                        "GITHUB_REF": "refs/heads/main", "ADDP_CI_FORCED": "false"}
+        self.assertTrue(service(push))
+        self.assertFalse(service(push | {"ADDP_CI_FORCED": "true"}))
+        output = self.repository / ".git" / "output"
+        args = [str(SCRIPT), "--repository", str(self.repository), "--module", "monitor",
+                "--t2-gate", "monitor-metrics", "--isolated-plugin-inputs"]
+        prepared = self.prepare_release(push)
+        for key, expected in (("monitor_metrics_service", "false"), ("monitor_metrics", "true")):
+            output.write_text("")
+            with patch.dict(os.environ, prepared | {"GITHUB_OUTPUT": str(output),
+                                                      "ADDP_CI_PR_" + key: "verified"}, clear=True), patch.object(
+                    sys, "argv", args):
+                self.assertEqual(MODULE.main(), 0)
+            self.assertEqual(output.read_text(), f"run={expected}\n")
+        for event in ("schedule", "workflow_dispatch", "push"):
+            self.assertFalse(service(mixed | {"ADDP_CI_EVENT": event, "ADDP_CI_BEFORE": base,
+                                              "ADDP_CI_SCHEDULE_BASE": base}))
+        self.assertFalse(service(mixed | {"ADDP_CI_FORCE": "true"}))
+        for path in ("common/client/system_runtime_instances.go", "common/go.mod", "common/processmetrics/a.go",
+                     "monitor/backend/internal/service/alert.go", "scripts/test/monitor-metrics-probe.py",
+                     "common/unclassified/new.go"):
+            pair = self.push("common/dataitem/authorizationfacts/facts_query.go", path)["ADDP_CI_BEFORE"]
+            with self.subTest(path=path):
+                self.assertFalse(service(pr(path) | {"ADDP_CI_PR_BASE": pair}))
 
     def test_monitor_metrics_excludes_only_undeclared_plugins(self):
         script = "scripts/test/monitor-metrics-gate.sh"

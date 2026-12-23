@@ -703,6 +703,11 @@ other = "维护知识库"
 [permissions.knowledge.library.update.description]
 other = "在获准维护的知识库中关联、刷新和移除文档。"
 
+[roles.platform.knowledge_runtime.name]
+other = "知识库平台运行服务"
+[roles.platform.knowledge_runtime.description]
+other = "仅允许 Knowledge 注册自身服务、发送心跳和注销实例。"
+
 [roles.tenant.knowledge_runtime.name]
 other = "知识库运行服务"
 [roles.tenant.knowledge_runtime.description]

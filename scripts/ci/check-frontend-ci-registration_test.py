@@ -358,6 +358,95 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         path.rename(directory / "module-logs;exit.e2e.js")
         self.assertEqual(system(before, commit()), full)
 
+    def test_service_batch_requires_identical_inputs_and_full_source_run(self) -> None:
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        def commit(*parents):
+            git("add", ".")
+            return git("commit-tree", git("write-tree"), "-m", "batch", *[v for p in parents for v in ("-p", p)])
+
+        (self.repository / ".node-version").write_text("24\n")
+        frontend = self.repository / "service/frontend"
+        frontend.mkdir(parents=True)
+        (frontend / "package-lock.json").write_text("{}")
+        base = commit()
+        (frontend / "source.js").write_text("new")
+        source = commit(base)
+        first = commit(base, source)
+        (self.repository / "docs").mkdir()
+        (self.repository / "docs/input.md").write_text("docs")
+        tested = "a" * 40
+        repo = {"full_name": "example/test"}
+        event = self.repository / ".git/event"
+        selector = MODULE.runpy.run_path(str(SCRIPT.with_name("select-module-gate.py")))
+        entry = dict(module="service", name="Service", target="test-service-frontend")
+        record = dict(schema_version=1, event="pull_request", run_id="42", run_attempt="1", workflow="Platform CI",
+                      job="frontend-deterministic", gate="Service frontend", selected=True, job_status="success",
+                      workflow_sha=tested, gate_outcome="success")
+        logs = "\n".join("2026-12-22T12:00:00Z " + line for line in (
+            "[command]/usr/bin/git log -1 --format=%H", tested, "node: v24.1.1", "##[group]Run npm ci",
+            "##[group]Run make test-service-frontend", "ℹ tests 127", "ℹ pass 127", "ℹ fail 0", "ℹ cancelled 0",
+            "ℹ skipped 0", "ℹ todo 0", "> vite build", "ADDP_CI_GATE_RESULT " + json.dumps(record)))
+        run = dict(id=42, run_attempt=1, head_sha=source, event="pull_request", head_repository=repo,
+                   path=selector["PLATFORM_WORKFLOW"], status="completed", conclusion="success",
+                   pull_requests=[dict(base=dict(ref="main", sha=base), head=dict(sha=source))])
+        job = dict(id=99, name="Service frontend (test, build)", run_id=42, run_attempt=1, head_sha=source,
+                   status="completed", conclusion="success", runner_id=1, labels=["ubuntu-24.04"],
+                   steps=[dict(name=name, conclusion="success") for name in (
+                       "Check out repository", "Prepare Service frontend environment", "Run Service frontend gate",
+                       "Summarize Service frontend gate")])
+        checkout = dict(tree=dict(sha=git("rev-parse", source + "^{tree}")), parents=[dict(sha=base), dict(sha=source)])
+
+        def reuse(log=logs):
+            head = commit(first, commit(base))
+            sha = commit(base, head)
+            pr = dict(head=dict(repo=repo, sha=head), base=dict(repo=repo, ref="main", sha=base))
+            event.write_text(json.dumps(dict(action="opened", number=7, pull_request=pr)))
+            env = dict(ADDP_CI_EVENT="pull_request", GITHUB_EVENT_NAME="pull_request", GITHUB_RUN_ATTEMPT="1",
+                       GITHUB_REPOSITORY=repo["full_name"], GITHUB_REF="refs/pull/7/merge", GITHUB_SHA=sha,
+                       ADDP_CI_HEAD=sha, ADDP_CI_GH_TOKEN="fixture", GITHUB_EVENT_PATH=str(event))
+            def api(endpoint, environment):
+                if "/workflows/" in endpoint:
+                    self.assertIn("head_sha=" + source, endpoint)
+                    return json.dumps(dict(workflow_runs=[run]))
+                if "/attempts/" in endpoint:
+                    return json.dumps(dict(jobs=[job], total_count=1))
+                if endpoint.endswith("/logs"):
+                    return log
+                self.assertTrue(endpoint.endswith("/git/commits/" + tested))
+                return json.dumps(checkout)
+
+            with patch.dict(selector["verified_pr_jobs"].__globals__, actions_api=api):
+                return MODULE.reused_frontends(self.repository, env, [entry], selector)
+
+        self.assertEqual(reuse(), {"service": "https://github.com/example/test/actions/runs/42/job/99"})
+        for log in ("", logs.replace("pass 127", "pass 126"), logs.replace("skipped 0", "skipped 1"),
+                    logs.replace("vite build", "echo build")):
+            self.assertFalse(reuse(log))
+        with patch.dict(run, conclusion="cancelled"):
+            self.assertFalse(reuse())
+        with patch.dict(checkout, parents=list(reversed(checkout["parents"]))):
+            self.assertFalse(reuse())
+        with patch.dict(checkout, tree=dict(sha="b" * 40)):
+            self.assertFalse(reuse())
+        original = self.workflow.read_text()
+        self.workflow.write_text(original.replace("make ${{ matrix.target }}", "make other"))
+        self.assertFalse(reuse())
+        self.workflow.write_text(original)
+        for path in ("console/frontend/navigation.js", "common-frontend/lib.js", "unknown", "Makefile",
+                     "service/frontend/package-lock.json"):
+            target = self.repository / path
+            before = target.read_text() if target.exists() else None
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("changed")
+            self.assertFalse(reuse(), path)
+            if before is None:
+                target.unlink()
+            else:
+                target.write_text(before)
+
     def test_main_matrix_reuses_only_proven_deterministic_frontends(self) -> None:
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
@@ -557,6 +646,14 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         matrix, selected = output.read_text().splitlines()
         self.assertEqual("selected=true", selected)
         self.assertEqual(["model", "quality"], [entry["module"] for entry in json.loads(matrix.removeprefix("matrix="))["include"]])
+        selector = MODULE.runpy.run_path(str(SCRIPT.with_name("select-module-gate.py")))
+        newer = "https://github.com/example/test/actions/runs/321"
+        selector["superseding_run"] = lambda repo, env, workflow: newer if workflow == "platform-ci.yml" else ""
+        output.write_text("")
+        with patch.object(MODULE.runpy, "run_path", return_value=selector):
+            MODULE.select_frontend_matrix(self.repository, environment | {"ADDP_CI_PR_BASE": before_frontend})
+        self.assertEqual('matrix={"include":[]}\nselected=false\n', output.read_text())
+        self.assertIn("superseded before expansion by " + newer, summary.read_text())
         base = git("rev-parse", "HEAD")
         environment["ADDP_CI_PR_BASE"] = base
 
@@ -892,7 +989,7 @@ class IndependentFrontendJobsTest(unittest.TestCase):
         registration = next(job for job in self.jobs() if job.startswith("  frontend-ci-registration:"))
         step = next(step for step in registration.split("      - name: ") if "id: frontends" in step)
         self.assertIn("actions: read", registration)
-        self.assertIn("ADDP_CI_GH_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}", step)
+        self.assertIn("ADDP_CI_GH_TOKEN: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.run_attempt == 1)) && github.token || '' }}", step)
 
     def test_rejects_missing_or_duplicate_jobs(self) -> None:
         jobs = self.jobs()

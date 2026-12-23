@@ -61,7 +61,7 @@ test('all module resources and HMR are namespaced and proxy keeps the browser Ho
 })
 
 test('every module Vite config uses the single shared entry implementation', () => {
-  for (const name of ['system', 'manager', 'meta', 'transfer', 'orchestrator', 'develop', 'service', 'monitor', 'standard', 'model', 'quality', 'security', 'catalog', 'asset', 'agent', 'graph', 'inference', 'ontology', 'portal', 'workbench']) {
+  for (const name of ['system', 'manager', 'meta', 'transfer', 'orchestrator', 'develop', 'service', 'monitor', 'standard', 'model', 'quality', 'security', 'catalog', 'asset', 'agent', 'graph', 'inference', 'ontology', 'knowledge', 'portal', 'workbench']) {
     const source = readFileSync(new URL(`../../../${name}/frontend/vite.config.js`, import.meta.url), 'utf8')
     assert.match(source, new RegExp(`withModuleFrontend\\('${name}',`))
     assert.doesNotMatch(source, /base:\s*process\.env\.NODE_ENV/)

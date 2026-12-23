@@ -28,6 +28,7 @@ show_usage() {
   echo "  -security     启动 Security 模块 (公共依赖: System Backend + Gateway + Console)"
   echo "  -asset        启动 Asset 模块 (公共依赖: System Backend + Meta Backend/Worker + Gateway + Console)"
   echo "  -catalog      启动 Catalog 模块 (依赖: System Backend + Gateway + Console；Meta 为后台同步软依赖)"
+  echo "  -knowledge   Knowledge 知识库前端（公共依赖 System、Meta、Gateway、Console）"
   echo "  -ontology     启动 Ontology 模块 (依赖: System Backend + Gateway + Console + Infra FalkorDB)"
   echo "  -workbench    启动 Workbench 模块 (依赖: System Backend + Service Backend + Gateway + Console)"
   echo "  -portal       启动 Portal 模块 (公共依赖: System Backend + Meta Backend/Worker + Gateway + Console + Asset)"
@@ -122,6 +123,7 @@ export WORKBENCH_FE_PORT="${WORKBENCH_FE_PORT:-5190}"
 export SECURITY_BACKEND_PORT="${SECURITY_BACKEND_PORT:-8194}"
 export SECURITY_FE_PORT="${SECURITY_FE_PORT:-5191}"
 export ONTOLOGY_BACKEND_PORT="${ONTOLOGY_BACKEND_PORT:-8195}"
+export KNOWLEDGE_FE_PORT="${KNOWLEDGE_FE_PORT:-5193}"
 export ONTOLOGY_FE_PORT="${ONTOLOGY_FE_PORT:-5192}"
 
 # 自动生成服务 URL（基于 SERVICE_HOST + XXX_BACKEND_PORT）
@@ -239,7 +241,7 @@ for arg in "$@"; do
       START_ALL=true
       EXPLICIT_ALL=true
       ;;
-    -system|-manager|-meta|-transfer|-orchestrator|-develop|-service|-monitor|-copilot|-agent|-inference|-standard|-model|-quality|-security|-asset|-ontology|-catalog|-workbench|-portal|-graph|-geopython-workflow|-math-workflow|-model3d-workflow|-pointcloud-workflow|-document-workflow|-ai-workflow|-supermap-workflow|-spark-workflow|-jupyter|-duckdb|-gateway|-console)
+    -system|-manager|-meta|-transfer|-orchestrator|-develop|-service|-monitor|-copilot|-agent|-inference|-standard|-model|-quality|-security|-asset|-knowledge|-ontology|-catalog|-workbench|-portal|-graph|-geopython-workflow|-math-workflow|-model3d-workflow|-pointcloud-workflow|-document-workflow|-ai-workflow|-supermap-workflow|-spark-workflow|-jupyter|-duckdb|-gateway|-console)
       SELECTED_MODULE="${arg#-}"
       if [[ " ${SELECTED_MODULES[*]} " != *" $SELECTED_MODULE "* ]]; then
         SELECTED_MODULES+=("$SELECTED_MODULE")
@@ -330,6 +332,7 @@ START_ASSET_BACKEND=false
 START_ASSET_FRONTEND=false
 START_CATALOG_BACKEND=false
 START_ONTOLOGY_BACKEND=false
+START_KNOWLEDGE_FRONTEND=false
 START_ONTOLOGY_FRONTEND=false
 START_CATALOG_FRONTEND=false
 START_WORKBENCH_BACKEND=false
@@ -403,6 +406,7 @@ if [ "$START_ALL" = true ]; then
   START_ASSET_FRONTEND=true
   START_CATALOG_BACKEND=true
   START_ONTOLOGY_BACKEND=true
+  START_KNOWLEDGE_FRONTEND=true
   START_ONTOLOGY_FRONTEND=true
   START_CATALOG_FRONTEND=true
   START_WORKBENCH_BACKEND=true
@@ -516,6 +520,9 @@ else
     asset)
       START_ASSET_BACKEND=true
       START_ASSET_FRONTEND=true
+      ;;
+    knowledge)
+      START_KNOWLEDGE_FRONTEND=true
       ;;
     ontology)
       START_ONTOLOGY_BACKEND=true
@@ -2381,10 +2388,14 @@ ensure_node_modules() {
 # 并发启动所有前端服务（Bash 3.2 兼容）
 # ============================================================
 # 检查是否有任何前端需要启动
-if [ "$START_ONTOLOGY_FRONTEND" = true ] || [ "$START_CONSOLE" = true ] || [ "$START_SYSTEM_FRONTEND" = true ] || [ "$START_MANAGER_FRONTEND" = true ] || [ "$START_META_FRONTEND" = true ] || [ "$START_TRANSFER_FRONTEND" = true ] || [ "$START_ORCHESTRATOR_FRONTEND" = true ] || [ "$START_DEVELOP_FRONTEND" = true ] || [ "$START_SERVICE_FRONTEND" = true ] || [ "$START_MONITOR_FRONTEND" = true ] || [ "$START_STANDARD_FRONTEND" = true ] || [ "$START_MODEL_FRONTEND" = true ] || [ "$START_QUALITY_FRONTEND" = true ] || [ "$START_SECURITY_FRONTEND" = true ] || [ "$START_CATALOG_FRONTEND" = true ] || [ "$START_ASSET_FRONTEND" = true ] || [ "$START_PORTAL_FRONTEND" = true ] || [ "$START_AGENT_FRONTEND" = true ] || [ "$START_GRAPH_FRONTEND" = true ]; then
+if [ "$START_KNOWLEDGE_FRONTEND" = true ] || [ "$START_ONTOLOGY_FRONTEND" = true ] || [ "$START_CONSOLE" = true ] || [ "$START_SYSTEM_FRONTEND" = true ] || [ "$START_MANAGER_FRONTEND" = true ] || [ "$START_META_FRONTEND" = true ] || [ "$START_TRANSFER_FRONTEND" = true ] || [ "$START_ORCHESTRATOR_FRONTEND" = true ] || [ "$START_DEVELOP_FRONTEND" = true ] || [ "$START_SERVICE_FRONTEND" = true ] || [ "$START_MONITOR_FRONTEND" = true ] || [ "$START_STANDARD_FRONTEND" = true ] || [ "$START_MODEL_FRONTEND" = true ] || [ "$START_QUALITY_FRONTEND" = true ] || [ "$START_SECURITY_FRONTEND" = true ] || [ "$START_CATALOG_FRONTEND" = true ] || [ "$START_ASSET_FRONTEND" = true ] || [ "$START_PORTAL_FRONTEND" = true ] || [ "$START_AGENT_FRONTEND" = true ] || [ "$START_GRAPH_FRONTEND" = true ]; then
   # 动态构建前端配置（格式：名称:端口:目录）
   # 使用普通数组而非关联数组（兼容 Bash 3.2）
   FRONTEND_CONFIGS=()
+
+  if [ "$START_KNOWLEDGE_FRONTEND" = true ]; then
+    FRONTEND_CONFIGS+=("knowledge:${KNOWLEDGE_FE_PORT}:knowledge/frontend")
+  fi
 
   if [ "$START_ONTOLOGY_FRONTEND" = true ]; then
     FRONTEND_CONFIGS+=("ontology:${ONTOLOGY_FE_PORT}:ontology/frontend")

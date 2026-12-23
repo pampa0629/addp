@@ -754,16 +754,16 @@ if sys.argv[1] == "verify":
     def test_hosted_runtime_accepts_the_normalized_multi_module_manifest(self):
         entry = ROOT / "scripts/test/compose-mysql-platform-online.sh"
         check = entry.read_text().split("inspect_runtime() {\n", 1)[1].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
-        env = dict(ADDP_DEPLOYMENT_SCOPE="system-meta-gateway", ADDP_DEPLOYMENT_MODULES="quality,monitor",
+        env = dict(ADDP_DEPLOYMENT_SCOPE="system-meta-gateway", ADDP_DEPLOYMENT_MODULES="quality,monitor,knowledge",
                    ADDP_MYSQL_ONLINE_SUITE="quality-worker", ADDP_INFRA_DATABASE_PROVIDER="mysql",
                    ADDP_DEPLOYMENT_PROJECT="test-scoped", ADDP_DATABASE_RUNTIME_PASSWORD="fixture", ADDP_MYSQL_PRODUCT_COMMIT="fixture")
         settings = ["ADDP_INFRA_DATABASE_PROVIDER=mysql", "ADDP_MYSQL_HOST=mysql",
                     "ADDP_DATABASE_RUNTIME_USER=platform_runtime",
                     "ADDP_DATABASE_RUNTIME_PASSWORD=fixture", "TZ=UTC"]
-        names = ("system-backend", "meta-backend", "meta-worker", "gateway", "quality-backend", "quality-worker", "monitor-backend")
+        names = ("system-backend", "meta-backend", "meta-worker", "gateway", "quality-backend", "quality-worker", "monitor-backend", "knowledge-frontend")
         cache = ["REDIS_HOST=redis", "REDIS_PORT=6379"]
         containers = [dict(Config=dict(Labels={"com.docker.compose.service": name},
-                                       Env=settings + (cache if name in names[:4] else [])),
+                                       Env=[] if name == "knowledge-frontend" else settings + (cache if name in names[:4] else [])),
                            Image=IMAGE_ID, State=dict(Running=True)) for name in names]
         inspect_results = ["\n".join(names), json.dumps(containers)]
         manifest = dict(source_commit=env["ADDP_MYSQL_PRODUCT_COMMIT"], selection=release.selection(env),
@@ -1765,7 +1765,7 @@ class RuntimeSelectionTest(unittest.TestCase):
             ["bash", "-ec", 'export ADDP_DEPLOYMENT_SCOPE=' + selection + '\nesac\nprintf "%s" "$ADDP_DEPLOYMENT_MODULES"'],
             env=dict(os.environ, ADDP_MYSQL_ONLINE_SUITE="all-modules"), text=True,
         )
-        for provider, modules in (("mysql", ""), ("mysql", all_modules), ("oceanbase", all_modules), ("postgres", "system,workbench,orchestrator,monitor,standard,model,service,asset,portal,agent,copilot,catalog,graph,ontology,develop,quality,transfer")):
+        for provider, modules in (("mysql", ""), ("mysql", "knowledge"), ("mysql", all_modules), ("oceanbase", all_modules), ("postgres", "system,workbench,orchestrator,monitor,standard,model,service,asset,portal,agent,copilot,catalog,graph,ontology,develop,quality,transfer")):
             with self.subTest(provider=provider, modules=modules), tempfile.TemporaryDirectory() as temporary:
                 env = release.release_environment(dict(os.environ, ADDP_DEPLOYMENT_SCOPE="system-meta-gateway",
                     ADDP_DEPLOYMENT_NETWORK="test-net", ADDP_DEPLOYMENT_PROJECT="test-scoped", NGINX_PORT="8080",
@@ -1776,6 +1776,7 @@ class RuntimeSelectionTest(unittest.TestCase):
                 model = release.compose_model("platform", env)
                 expected = base | {f"{m}-{part}" for m in modules.split(",") if m for part in ("backend", "frontend")}
                 expected.discard("copilot-frontend")
+                expected.discard("knowledge-backend")
                 if "quality" in modules.split(","):
                     expected.add("quality-worker")
                 if "transfer" in modules.split(","):
@@ -1783,6 +1784,10 @@ class RuntimeSelectionTest(unittest.TestCase):
                 if "security" in modules.split(","):
                     expected.add("security-worker")
                 self.assertEqual(set(model), expected)
+                if "knowledge" in modules.split(","):
+                    frontend = model["knowledge-frontend"]
+                    self.assertEqual(frontend["image"], "registry.invalid/addp-knowledge-frontend:fixture")
+                    self.assertFalse(frontend.get("environment"))
                 if modules == all_modules:
                     full_env = release.release_environment(dict(env, ADDP_DEPLOYMENT_SCOPE="full", ADDP_DEPLOYMENT_MODULES="",
                                                                  ADDP_INFRA_DATABASE_PROVIDER="postgres"),
@@ -1794,7 +1799,7 @@ collect_database_schema() { printf '%s\n' "$1"; }
 printf 'system\ncommon\n'
 addp_prepare_selected_databases collect_database_schema "$1"
 """, "_", "\n".join(model)], cwd=ROOT, text=True).splitlines()
-                    expected_schemas = (set(all_modules.split(",")) | {"common", "meta", "gateway"}) - {"portal"}
+                    expected_schemas = (set(all_modules.split(",")) | {"common", "meta", "gateway"}) - {"knowledge", "portal"}
                     self.assertCountEqual(schemas, expected_schemas)
                     installed_services = {"gateway" if schema == "gateway" else f"{schema}-backend"
                                           for schema in schemas if schema != "common"}

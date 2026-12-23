@@ -74,6 +74,18 @@ while IFS= read -r -d '' changed_path; do
           break
         fi
       fi
+      # The Release reader verifies this service only on a normal main merge.
+      if [[ "$gate_name" == "Service PostgreSQL" && "${ADDP_CI_RELEASE_WORKFLOW_JOB:-}" == service-postgres &&
+            "${ADDP_CI_RELEASE_SELECTION:-}" == true && "$event_name" == push && "$output_key" == run &&
+            "${GITHUB_REF:-}" == refs/heads/main && "$diff_base" == "${ADDP_CI_BEFORE:-}" &&
+            -n "${GITHUB_REPOSITORY:-}" && "${ADDP_CI_PR_provider_service:-}" =~ ^"https://github.com/$GITHUB_REPOSITORY/actions/runs/"[0-9]+/job/[0-9]+$ ]]; then
+        echo "run=false" >> "$github_output"
+        echo "$gate_name gate: reused successful same-tree PR job $ADDP_CI_PR_provider_service"
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          echo "- Service PostgreSQL: $ADDP_CI_PR_provider_service" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        exit 0
+      fi
       # Only the Platform image selector publishes this verified PR job URL.
       if [[ "$gate_name" == "Production owner registration" && "$event_name" == "push" &&
             "${GITHUB_REF:-}" == refs/heads/main && "${ADDP_CI_RELEASE_SELECTION:-}" != true &&
