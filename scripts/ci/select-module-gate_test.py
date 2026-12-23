@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import multiprocessing
 import os
 import runpy
 import shutil
@@ -14,7 +15,6 @@ import sys
 import tempfile
 import textwrap
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -5058,13 +5058,25 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertTrue(MODULE.select_module(self.repository, "develop", event, frontend=True)[0])
 
 
-def run_group(names):
-    # Tests patch the process environment and imported modules. Each group
-    # needs its own interpreter and fixture repository.
-    return subprocess.run(
-        [sys.executable, str(Path(__file__).resolve()), *names],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-    )
+def run_group(names, cursor, counts, worker):
+    # Keep one unittest lifecycle per process so the Git seed is built once.
+    # Claim only the next case under the lock, never run tests while holding it.
+    class AssignedTests(unittest.TestSuite):
+        _cleanup = False  # The iterator owns no stored list of cases.
+
+        def __iter__(self):
+            while True:
+                with cursor.get_lock():
+                    index = cursor.value
+                    if index >= len(names):
+                        return
+                    cursor.value += 1
+                yield unittest.defaultTestLoader.loadTestsFromName(names[index], sys.modules[__name__])
+
+    result = unittest.TextTestRunner().run(AssignedTests())
+    counts[worker] = result.testsRun
+    if not result.wasSuccessful():
+        sys.exit(1)
 
 
 if __name__ == "__main__":
@@ -5074,9 +5086,13 @@ if __name__ == "__main__":
     names = [case.id().removeprefix("__main__.") for group in suite for case in group]
     if len(names) < 2:
         unittest.main()
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(run_group, (names[::2], names[1::2])))
-    for result in results:
-        sys.stderr.write(result.stdout)
-    if any(result.returncode for result in results):
+    context = multiprocessing.get_context("spawn")
+    cursor = context.Value("i", 0)
+    counts = context.Array("i", 2)
+    workers = [context.Process(target=run_group, args=(names, cursor, counts, i)) for i in range(2)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    if any(worker.exitcode != 0 for worker in workers) or sum(counts) != len(names):
         sys.exit(1)

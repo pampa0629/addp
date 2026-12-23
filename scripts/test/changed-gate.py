@@ -1672,6 +1672,14 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                     return targets
                 return []
         controls = set(files) - {"docs/spec/testing/CI与交付规范.md"}
+        # The Online registration reads both selectors. Its dispatcher is the
+        # other direct gate. None of the three product fixtures reads these files.
+        # Check the original paths before reducing Make or test-plan inputs.
+        if controls and controls <= {
+            "scripts/ci/select-module-gate.py", "scripts/ci/select-module-gate_test.py",
+            "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
+        }:
+            return ["test-online-registration-unit", "test-online-dispatcher-unit"]
         registration = "scripts/ci/check-online-ci-registration.py"
         identity = {"scripts/test/pinned_identity.py", "scripts/test/infra-object-storage-online_test.py"}
         extra = []

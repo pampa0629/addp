@@ -1468,7 +1468,16 @@ class ChangedGateTest(unittest.TestCase):
                      "test-catalog-browser-local-runner", "test-sql-pool-online-runner", "test-highgo-online-runner",
                      "test-raster-image-export-online-runner", "test-manager-sgm-local-runner",
                      "test-quality-online-runner"}
+        selectors = ["scripts/ci/select-module-gate.py", "scripts/ci/select-module-gate_test.py",
+                     "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
+                     "docs/spec/testing/CI与交付规范.md"]
         for paths, expected in (
+            (selectors, {"test-online-registration-unit", "test-online-dispatcher-unit"}),
+            (selectors + ["scripts/test/redis-core-http-online_test.py"], owners),
+            (selectors + [".github/workflows/platform-ci.yml"], owners),
+            (selectors + ["scripts/ci/check-online-ci-registration.py"], owners | consumers),
+            (selectors + ["develop/backend/internal/api/notebook.go"], set()),
+            (selectors + ["scripts/test/unknown.py"], set()),
             (tables, owners | {"test-manager-online-runner"}),
             (tables + ["scripts/test/online-manager-nfs-fixture_test.py"], owners | {"test-manager-online-runner"}),
             (tables + ["business/scripts/online-manager-nfs-fixture.sh"], set()),
