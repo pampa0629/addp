@@ -6432,15 +6432,19 @@ def _d8_drainage_basins(directions):
     outlets = np.flatnonzero(directions.ravel() == 0)
     if outlets.size > _D8_MAX_EXACT_COUNT:
         raise _d8_basin_error('overflow')
-    labels = np.zeros(directions.size, dtype=np.int64)
+    # After full cycle validation every valid path must end at an outlet.
+    if outlets.size == 1:
+        return np.where(valid, 1.0, np.nan)
+    # The outlet bound guarantees exact IDs in the Float64 output itself.
+    labels = np.full(directions.size, np.nan)
     labels[outlets] = np.arange(1, outlets.size + 1, dtype=np.int64)
-    for cell in order[::-1]:
-        target = int(downstream[cell])
+    ids = memoryview(labels)
+    targets = memoryview(downstream)
+    for cell in memoryview(order)[::-1]:
+        target = targets[cell]
         if target >= 0:
-            labels[cell] = labels[target]
-    result = labels.reshape(directions.shape).astype(np.float64)
-    result[~valid] = np.nan
-    return result
+            ids[cell] = ids[target]
+    return labels.reshape(directions.shape)
 
 
 def raster_drainage_basins_d8(input_raster, band):

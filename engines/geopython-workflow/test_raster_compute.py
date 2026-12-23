@@ -8843,6 +8843,27 @@ def test_d8_drainage_basins_single_axes_adjacent_outlets_empty_and_hole(tmp_path
         np.testing.assert_array_equal(read_band_values(ds.GetRasterBand(1)),_drainage_basins_walk_oracle(directions));ds=None
 
 
+def test_d8_drainage_basins_single_outlet_requires_whole_graph_validation():
+    import operators.raster_compute as compute
+    directions = np.array([[1., 0., np.nan], [128., 64., np.nan]])
+    np.testing.assert_array_equal(compute._d8_drainage_basins(directions),
+                                  [[1., 1., np.nan], [1., 1., np.nan]])
+    directions[1, :2] = [1., 16.]  # Independent cycle, still exactly one outlet.
+    with raster_error_language('en'), pytest.raises(ValueError, match='direction cycle'):
+        compute._d8_drainage_basins(directions)
+
+
+def test_d8_drainage_basins_many_small_basins_preserve_row_major_ids():
+    import operators.raster_compute as compute
+    directions = np.tile([1., 0., np.nan], (257, 257))
+    expected = np.arange(1, 257 * 257 + 1).reshape(257, 257)
+    actual = compute._d8_drainage_basins(directions)
+    assert actual.dtype == np.float64
+    np.testing.assert_array_equal(actual[:, 0::3], expected)
+    np.testing.assert_array_equal(actual[:, 1::3], expected)
+    assert np.isnan(actual[:, 2::3]).all()
+
+
 def test_d8_drainage_basins_exact_id_limit_before_float_conversion(monkeypatch):
     import operators.raster_compute as compute
     assert compute._D8_MAX_EXACT_COUNT==2**53-1
