@@ -488,7 +488,10 @@ func (s *EnrollmentService) Acknowledge(ctx context.Context, tenantID int64, con
 
 func (s *EnrollmentService) advanceEnrollmentStates(tx *gorm.DB, tenantID int64, now time.Time) error {
 	var enrollments []models.ProtectionEnrollment
-	if err := tx.Where("tenant_id = ? AND state IN ?", tenantID, []string{models.EnrollmentStateActivating, models.EnrollmentStateEnrolling, models.EnrollmentStateReleasing}).Find(&enrollments).Error; err != nil {
+	// Each conditional update holds its row until the acknowledgement commits.
+	// Match both startup reconciliation passes (tenant_id, enrollment ID).
+	if err := tx.Where("tenant_id = ? AND state IN ?", tenantID, []string{models.EnrollmentStateActivating, models.EnrollmentStateEnrolling, models.EnrollmentStateReleasing}).
+		Order("id ASC").Find(&enrollments).Error; err != nil {
 		return err
 	}
 	for _, enrollment := range enrollments {

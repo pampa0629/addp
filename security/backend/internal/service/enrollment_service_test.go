@@ -123,6 +123,57 @@ func assertEnrollmentSearchAndProjectionValidity(t *testing.T, db *gorm.DB) {
 	}
 }
 
+func TestEnrollmentAcknowledgementsFollowWorkerLockOrder(t *testing.T) {
+	assertEnrollmentLockOrder(t, openSecurityTestDB(t))
+}
+
+func assertEnrollmentLockOrder(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	const tenant = 387
+	now := time.Now().UTC()
+	svc := NewEnrollmentService(db, testEnrollmentIdentity)
+	// Insert in the opposite order to startup reconciliation. Each pending
+	// execution is inserted immediately after its enrollment row is updated.
+	const low = "00000000-0000-4000-8000-000000000001"
+	const high = "00000000-0000-4000-8000-000000000002"
+	for _, id := range []string{high, low} {
+		name := "demo.people_" + id[len(id)-1:]
+		row := models.ProtectionEnrollment{
+			ID: id, TenantID: tenant, TargetOwner: "meta", TargetType: "data_item",
+			TargetEngineID: 11, TargetFullName: name, TargetIdentity: testDataItemFingerprint(11, name),
+			TargetItemType: "table", State: models.EnrollmentStateActivating, Version: 1, CreatedBy: 11,
+		}
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, owner := range allRequiredProtectionOwners() {
+			if err := installEnrollmentOwnerProjection(db, row, owner, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, owner := range allRequiredProtectionOwners() {
+		changes, err := svc.ListChanges(t.Context(), tenant, owner, "", 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 2; i++ {
+			if err := svc.Acknowledge(t.Context(), tenant, owner, changes.NextCursor); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var ids []string
+	if err := db.Model(&commonexecution.TaskExecution{}).
+		Where("tenant_id = ? AND module = ? AND task_type = ?", tenant, commonexecution.ModuleSecurity, commonexecution.TaskTypeSensitiveDataDiscovery).
+		Order("id ASC").Pluck("source_task_id", &ids).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 2 || ids[0] != low || ids[1] != high {
+		t.Fatalf("discovery executions in enrollment update order = %v, want low then high exactly once", ids)
+	}
+}
+
 func TestEnrollmentRequiresEveryOwnerAcknowledgementBeforeEnrolling(t *testing.T) {
 	db := openSecurityTestDB(t)
 	svc := NewEnrollmentService(db, testEnrollmentIdentity)
