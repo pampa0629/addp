@@ -423,6 +423,51 @@ func TestAuthContextServiceAgainstPostgres(t *testing.T) {
 				}
 			})
 		}
+		t.Run("permission disablement is visible on the next snapshot", func(t *testing.T) {
+			key := expected[viewerID][0]
+			assertPermissions := func(repo *Repository, disabled bool) {
+				t.Helper()
+				rows, err := repo.ListEffectiveRoleAssignmentPermissions(ctx, user.PrincipalID, PrincipalTypeUser,
+					ContextTypeTenant, &tenant.ID, &membership.Membership.ID, validFrom)
+				if err != nil {
+					t.Fatal(err)
+				}
+				actual := make(map[int64][]string)
+				for _, row := range rows {
+					actual[row.AssignmentID] = append(actual[row.AssignmentID], row.PermissionKey)
+				}
+				want := make(map[int64][]string)
+				for id, keys := range expected {
+					for _, permission := range keys {
+						if !disabled || permission != key {
+							want[id] = append(want[id], permission)
+						}
+					}
+				}
+				if !reflect.DeepEqual(actual, want) {
+					t.Fatalf("disabled=%t: got %v, want %v", disabled, actual, want)
+				}
+			}
+			if err := repository.ReadOnlyRepeatableReadTransaction(ctx, func(snapshot *Repository) error {
+				assertPermissions(snapshot, false)
+				change := db.Exec("UPDATE system.permissions SET status='disabled' WHERE permission_key=? AND status='active'", key)
+				if change.Error != nil || change.RowsAffected != 1 {
+					t.Fatalf("disable permission: rows=%d err=%v", change.RowsAffected, change.Error)
+				}
+				defer func() {
+					restore := db.Exec("UPDATE system.permissions SET status='active' WHERE permission_key=?", key)
+					if restore.Error != nil || restore.RowsAffected != 1 {
+						t.Fatalf("restore permission: rows=%d err=%v", restore.RowsAffected, restore.Error)
+					}
+				}()
+				assertPermissions(snapshot, false)
+				assertPermissions(repository, true)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			assertPermissions(repository, false)
+		})
 	})
 
 	t.Run("platform projection is isolated and version mismatch is unauthorized", func(t *testing.T) {
