@@ -28,7 +28,7 @@ show_usage() {
   echo "  -security     启动 Security 模块 (公共依赖: System Backend + Gateway + Console)"
   echo "  -asset        启动 Asset 模块 (公共依赖: System Backend + Meta Backend/Worker + Gateway + Console)"
   echo "  -catalog      启动 Catalog 模块 (依赖: System Backend + Gateway + Console；Meta 为后台同步软依赖)"
-  echo "  -knowledge   Knowledge 知识库前端（公共依赖 System、Meta、Gateway、Console）"
+  echo "  -knowledge    Knowledge 知识库前端及已启用的后端（公共依赖 System、Meta、Gateway、Console）"
   echo "  -ontology     启动 Ontology 模块 (依赖: System Backend + Gateway + Console + Infra FalkorDB)"
   echo "  -workbench    启动 Workbench 模块 (依赖: System Backend + Service Backend + Gateway + Console)"
   echo "  -portal       启动 Portal 模块 (公共依赖: System Backend + Meta Backend/Worker + Gateway + Console + Asset)"
@@ -644,6 +644,8 @@ if [ "$START_ALL" = true ] || [ "$START_AI_WORKFLOW" = true ]; then
   START_AI_WORKFLOW=$(addp_select_ai_workflow "$START_ALL" "${SELECTED_MODULES[@]}") || exit 1
 fi
 
+START_KNOWLEDGE_BACKEND=$(addp_select_knowledge_backend "$START_ALL" "${SELECTED_MODULES[@]}") || exit 1
+
 source "${SCRIPT_DIR}/platform-database.sh"
 addp_dev_select_database || exit 1
 
@@ -1155,7 +1157,11 @@ if [ "$START_SYSTEM_BACKEND" = true ]; then
   if check_service_running "system" "$SYSTEM_PORT"; then
     build_service "system" "system/backend"
     addp_dev_prepare_database system || exit 1
-    python3 "${PROJECT_ROOT}/scripts/dev/process-metrics-launch.py" system system backend "${PROJECT_ROOT}/.dev-bins/addp-runtime-log" "${PROJECT_ROOT}/.dev-bins/addp-system" &
+    (
+      # System 单独重启也要保留已配置的运行身份，空凭据会撤销既有令牌。
+      if [ "${ADDP_DEV_KNOWLEDGE_ENABLED:-false}" = true ]; then export KNOWLEDGE_SERVICE_CLIENT_SECRET; fi
+      exec python3 "${PROJECT_ROOT}/scripts/dev/process-metrics-launch.py" system system backend "${PROJECT_ROOT}/.dev-bins/addp-runtime-log" "${PROJECT_ROOT}/.dev-bins/addp-system"
+    ) &
     SYSTEM_PID=$!
     echo $SYSTEM_PID > .dev-pids/system.pid
 
@@ -2245,6 +2251,32 @@ start_runtime_agent() (
   echo ""
 )
 
+start_runtime_knowledge() (
+  local pidfile="$ROOT_DIR/.dev-pids/knowledge-backend.pid" pid
+  if check_service_running knowledge-backend "$KNOWLEDGE_BACKEND_PORT"; then
+    addp_prepare_python_environment || exit 1
+    addp_prepare_python_backend "$ROOT_DIR" knowledge || exit 1
+    addp_prepare_python_build_identity "$ROOT_DIR" knowledge || exit 1
+    cd "$ROOT_DIR/knowledge/backend" || exit 1
+    # generate_service_urls 总会生成 Manager 地址。只有显式配置解析器才启用取件通道。
+    if [ -z "${KNOWLEDGE_READER:-}" ]; then unset MANAGER_URL GRPC_AUTH_TOKEN; fi
+    (
+      export SERVICE_HOST=127.0.0.1
+      export KNOWLEDGE_SERVICE_CLIENT_SECRET KNOWLEDGE_DSN KNOWLEDGE_SEARCH_KEY
+      exec python3 "${PROJECT_ROOT}/scripts/dev/process-metrics-launch.py" knowledge knowledge backend \
+        "${PROJECT_ROOT}/.dev-bins/addp-runtime-log" ./venv/bin/python -m uvicorn main:app \
+        --host 127.0.0.1 --port "$KNOWLEDGE_BACKEND_PORT" --lifespan on --no-access-log
+    ) &
+    pid=$!
+    echo "$pid" > "$pidfile"
+  else
+    pid=$(cat "$pidfile") || exit 1
+  fi
+  wait_backend_ready knowledge "$pid" "$KNOWLEDGE_BACKEND_PORT" "Knowledge Backend" || exit 1
+  addp_dev_owned_listener knowledge-backend "$KNOWLEDGE_BACKEND_PORT" || exit 1
+  echo "✓ Knowledge Backend 就绪 (PID: $pid, 端口: $KNOWLEDGE_BACKEND_PORT)"
+)
+
 # Runtime 启动阶段：Go 后端就绪后并行执行，完成后才进入 Gateway/前端。
 start_selected_runtimes() {
   local tasks=(
@@ -2260,6 +2292,7 @@ start_selected_runtimes() {
     "jupyter|START_JUPYTER|API_SERVER_PID|jupyter-api-server"
     "copilot|START_COPILOT_BACKEND|COPILOT_PID|copilot-backend"
     "agent|START_AGENT_BACKEND|AGENT_PID|agent-backend"
+    "knowledge|START_KNOWLEDGE_BACKEND|KNOWLEDGE_PID|knowledge-backend"
   )
   local task name flag pidvar pidfile
   local task_pids=()

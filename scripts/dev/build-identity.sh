@@ -4,7 +4,7 @@
 # 依赖同步后、真正启动前调用；不信任父进程继承的构建身份。
 addp_prepare_python_build_identity() {
   local project_root="$1" module="$2" dependency_fingerprint identity
-  case "$module" in agent|copilot) ;; *) echo "✗ 未知 Python Backend: $module" >&2; return 1;; esac
+  case "$module" in agent|copilot|knowledge) ;; *) echo "✗ 未知 Python Backend: $module" >&2; return 1;; esac
   dependency_fingerprint=$(addp_python_dependency_fingerprint "$project_root" "$project_root/$module/backend" "$project_root/common-python") || return 1
   identity=$("$project_root/$module/backend/venv/bin/python" - "$project_root" "$module" "$dependency_fingerprint" <<'PY'
 from datetime import datetime, timezone

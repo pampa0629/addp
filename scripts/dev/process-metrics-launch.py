@@ -28,7 +28,7 @@ CDC_SECRET_OWNERS = {
 # All launch modes share one module identity policy. System also provisions
 # the configured machine clients. The continuous worker key is handled below.
 BACKEND_MODULES = frozenset({
-    "agent", "asset", "catalog", "copilot", "develop", "graph", "inference",
+    "agent", "asset", "catalog", "copilot", "develop", "graph", "inference", "knowledge",
     "manager", "meta", "model", "monitor", "ontology", "orchestrator", "portal",
     "quality", "security", "service", "standard", "transfer", "workbench",
 })
@@ -149,9 +149,24 @@ def launch(argv, environment):
         print("Usage: process-metrics-launch.py UNIT MODULE ROLE RECEIVER PROGRAM [ARGS...]", file=sys.stderr)
         return 2
     unit, module, role, receiver, *program = argv
-    child = dict(environment)
+    if (unit, module, role) == ("knowledge", "knowledge", "backend"):
+        # This service uses a private DSN and index key. Never inherit platform or storage credentials.
+        inputs = {
+            "PATH", "HOME", "LANG", "TZ", "TMPDIR", "SERVICE_HOST", "SYSTEM_URL", "META_URL", "MANAGER_URL",
+            "MEILISEARCH_URL", "GRPC_AUTH_TOKEN", "KNOWLEDGE_DSN", "KNOWLEDGE_SEARCH_KEY",
+            "KNOWLEDGE_SERVICE_CLIENT_SECRET", "KNOWLEDGE_BACKEND_PORT", "KNOWLEDGE_MODEL_PROFILE",
+            "KNOWLEDGE_DIMENSIONS", "KNOWLEDGE_READER", "KNOWLEDGE_DOCREADER_PORT",
+            "ADDP_BUILD_ID", "ADDP_GIT_COMMIT", "ADDP_BUILT_AT", "ADDP_SOURCE_FINGERPRINT",
+            "ADDP_OBSERVABILITY_TRACES_ENABLED", "ADDP_TRACE_DEPLOYMENTS", PLAN_ENV, SDK_ENV,
+            "ADDP_ONLINE_HOST", "ADDP_ONLINE_HOSTED",
+        }
+        child = {k: v for k, v in environment.items() if k in inputs or k.startswith(("ADDP_RUNTIME_LOG_", "ADDP_HOST_NODE_"))}
+    else:
+        child = dict(environment)
+        child.pop("KNOWLEDGE_DSN", None)
+        child.pop("KNOWLEDGE_SEARCH_KEY", None)
     for key in fixture_keys(environment):
-        del child[key]
+        child.pop(key, None)
     if module not in ("system", "gateway", "manager", "meta"):
         child.pop("REDIS_PASSWORD", None)
         child.pop("REDIS_DB", None)

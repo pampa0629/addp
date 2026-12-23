@@ -19,7 +19,7 @@
 | 模式 | 执行时序 | Swagger 检查失败时 |
 | --- | --- | --- |
 | 全量 | `stop.sh` → Agent/Copilot/Knowledge 依赖准备 → 全部 Swagger 同步与覆盖检查 → `start.sh` | 服务已经停止，不进入后续启动。 |
-| 局部 | 所选 Go 模块 Swagger 同步与覆盖检查（未选 Go 模块时跳过）→ `stop.sh -<模块名> ...` → 所选 Agent/Copilot 依赖准备及 OpenAPI 同步／覆盖检查 → `start.sh -<模块名> ...` | Go 预检失败保留现有服务；停止后的 Python 准备／OpenAPI 失败不启动所选服务。 |
+| 局部 | 所选 Go 模块 Swagger 同步与覆盖检查（未选 Go 模块时跳过）→ `stop.sh -<模块名> ...` → 所选 Agent/Copilot/Knowledge 依赖准备及 OpenAPI 同步／覆盖检查 → `start.sh -<模块名> ...` | Go 预检失败保留现有服务；停止后的 Python 准备／OpenAPI 失败不启动所选服务。 |
 
 除表中 Go 预检外，停服前只做不改变环境的参数、配置与归属检查。完整 Runtime prepare（安装依赖、创建环境、准备原生工具、验证真实转换）在停服后执行。停止失败即中止，准备失败返回非零，不启动失败服务、也不恢复旧进程。已启动的其他服务可能仍在运行。
 
@@ -43,7 +43,7 @@ System 自身的注册、心跳和租约回收任务必须使用进程信号 Con
 
 共用 Backend 就绪等待沿既有 `MAX_WAIT=60` 秒总预算执行，连接、响应等待与重试间隔均计入同一次截止。单次请求的连接与总时限不得超过剩余时间；Ontology 原有单请求 5 秒上限仍取更小值。截止后到达的成功响应不算就绪，不能因端口接受连接但不返回响应而无限等待；超时仍沿当前进程状态发布既有失败原因，不扩展失败类型。
 
-Go 后端健康后，所选独立 Runtime、Copilot、Agent 各用独立子 shell 并行准备、启动和等待就绪，隔离工作目录及环境变量。安装锁与复用见[Python 依赖同步](#python-依赖同步)。父进程等全部结束，任一失败阻断 Gateway 和前端。成功摘要从 `.dev-pids` 取服务 PID 或容器标识，不能用启动任务 PID。
+Go 后端健康后，所选独立 Runtime、Copilot、Agent 和[已启用的 Knowledge 后端](../../knowledge/README.md#本机开发启动)各用独立子 shell 并行准备、启动和等待就绪，隔离工作目录及环境变量。安装锁与复用见[Python 依赖同步](#python-依赖同步)。父进程等全部结束，任一失败阻断 Gateway 和前端。成功摘要从 `.dev-pids` 取服务 PID 或容器标识，不能用启动任务 PID。
 
 ## 模块迁移与 Worker 启动顺序
 
@@ -79,14 +79,14 @@ Python Agent Backend 在自身事务中实现同一 PostgreSQL 协议（`addp.sc
 
 ### Python 依赖同步
 
-Agent/Copilot Backend，以及 Model3D、Spark Workflow、GeoPython Workflow、PointCloud Workflow、Document Workflow 和 Manager Raster Mosaic 的宿主机 Python Runtime 每次启动和重启必须共用同一依赖同步函数，并遵循以下规则：
+Agent/Copilot/Knowledge Backend，以及 Model3D、Spark Workflow、GeoPython Workflow、PointCloud Workflow、Document Workflow 和 Manager Raster Mosaic 的宿主机 Python Runtime 每次启动和重启必须共用同一依赖同步函数，并遵循以下规则：
 
 - **声明范围**：调用方显式传入需要 editable 安装的本地包目录，只有这些目录进入安装命令和输入指纹。Agent/Copilot 与前五个 Runtime 声明 `common-python`，Raster Mosaic 不声明该包。
 - **安装互斥**：依赖安装通过 `.dev-state/python-dependencies.lock` 文件锁互斥，避免多个 editable 安装同时改写 `common-python` 构建元数据。锁由操作系统在安装命令退出时释放，锁文件保留，不通过删除锁文件解锁。该锁只协调内部依赖安装，不替代工作区生命周期锁；Docker 构建具有独立上下文，不参与宿主机 Python 安装锁。
 - **指纹记录**：每个 venv 在 `.addp-dependency-fingerprint` 保存上次成功同步的输入与安装环境指纹。输入覆盖完整 `requirements.txt` 及其引用文件、显式声明的本地包构建声明与源码，排除本地包的虚拟环境、构建产物和缓存；环境覆盖 Python 解释器身份、已安装包版本、依赖元数据和 editable 来源。
 - **复用与失效**：只有指纹相同且 `pip check` 通过时才跳过安装；已有虚拟环境或少量模块可导入不能单独作为复用依据。无记录、输入变化、包缺失、包版本或来源变化、依赖检查失败时，在安装锁内重新检查，仍失效时安装完整 requirements 及调用方显式声明的 editable 本地包，避免并发调用重复安装。
 - **成功记录与失败处理**：仅在安装和 `pip check` 成功、输入在安装期间未变化后，原子写入新指纹。失败必须撤销本次同步记录并阻止启动。
-- **启动准备**　Agent、Copilot 和 Knowledge 共用 Backend 准备函数。Knowledge 仅在全量重启时为 OpenAPI 导入同步 Python 3.12 环境及本地包 `common-python`，不启动服务。重启按[时序表](#一生命周期互斥)在导入应用生成 OpenAPI 前同步依赖，随后 `start` 复用成功指纹。未选 Backend 不准备，普通 `start` 不改运行中 Backend 的环境。其他 Runtime 由 `start` 同步、预检导入和原生依赖。requirements 相对 editable 路径以对应 Runtime 目录解析。
+- **启动准备**　Agent、Copilot 和 Knowledge 共用 Backend 准备函数。Knowledge 在全量或选中该模块的局部重启时，为 OpenAPI 导入同步 Python 3.12 环境及本地包 `common-python`。是否启动后端另由本机开发配置决定。重启按[时序表](#一生命周期互斥)在导入应用生成 OpenAPI 前同步依赖，随后 `start` 复用成功指纹。未选 Backend 不准备，普通 `start` 不改运行中 Backend 的环境。其他 Runtime 由 `start` 同步、预检导入和原生依赖。requirements 相对 editable 路径以对应 Runtime 目录解析。
 
 ### Runtime 补充约束
 
@@ -125,7 +125,7 @@ Node 运行时统一沿根 `.node-version` 的稳定主版本，由 `scripts/uti
 
 ### Python Backend 身份
 
-Agent/Copilot 不生成可复用的编译产物。标准 `start.sh` 在依赖同步、数据库准备成功后，使用 `build-identity.sh` 为本次解释执行输入生成同名的四项身份，通过 `ADDP_BUILD_ID`、`ADDP_GIT_COMMIT`、`ADDP_SOURCE_FINGERPRINT`、`ADDP_BUILT_AT` 传给子进程；覆盖外部继承值，生成失败则不启动。已运行进程复用时不重新准备或改写身份。每次实际启动重新生成唯一 `build_id` 和 UTC RFC3339 `built_at`，`started_at` 仍由业务进程产生。
+Agent、Copilot 和 Knowledge 后端不生成可复用的编译产物。Knowledge 使用预置的私有库，由应用在登记前只读核验。标准 `start.sh` 在依赖同步和适用的数据库准备成功后，使用 `build-identity.sh` 为本次解释执行输入生成同名的四项身份，通过 `ADDP_BUILD_ID`、`ADDP_GIT_COMMIT`、`ADDP_SOURCE_FINGERPRINT`、`ADDP_BUILT_AT` 传给子进程；覆盖外部继承值，生成失败则不启动。已运行进程复用时不重新准备或改写身份。每次实际启动重新生成唯一 `build_id` 和 UTC RFC3339 `built_at`，`started_at` 仍由业务进程产生。
 
 指纹覆盖模块 Backend 文件（包括提示词和迁移）、`common-python`、完整依赖声明及其引用文件、实际解释器和已安装包元数据；Agent 还覆盖平台 `skills/`。依赖与环境部分复用标准 Python 依赖指纹。启动身份生成器、依赖准备及进程启动器也进入输入。模块和 Skill 遍历排除测试、虚拟环境、缓存、构建产物、日志、`.env` 和包安装生成的元数据目录；共享包与依赖部分遵循既有依赖同步指纹；运行配置和密钥不作为源码归档或身份输出。输入按相对工作区路径排序并对内容计算 SHA-256，环境部分保留依赖同步所识别的解释器及安装位置，因此指纹用于辨认实际部署输入，不承诺跨部署位置相同。
 
