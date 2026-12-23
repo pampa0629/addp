@@ -63,7 +63,7 @@ bash business/scripts/restart.sh -rustfs
 
 [节点签发与持续读取](../docs/spec/authorization/直接授权与业务交接.md)复用插件模型。Business MySQL、TiDB、OceanBase（MySQL 模式）、StarRocks、Doris 和 ClickHouse 的 database 节点使用 Catalog 的 `term=database, kind=namespace`。平台库只保存与校验路径形态，System 在签发前按引擎插件目录模型和 Meta 节点事实核对。接入验收应在两个 database 建同名普通表，仅给其中一个 database 授权，并在授权后新建一张表。分别核对可读、同名表拒绝和撤权；整引擎授权另用递归根节点验收。
 
-Develop 原生 SQL 优先核对各表的来源授权。MySQL、TiDB、OceanBase 的固定零行探测与业务读取分别记录，PG 协议读取还需观察承载用户查询的游标。余下原生入口按能力推进：HighGo 和 openGauss 通过 PG 协议的原生只读事务接入逐表核权，KingbaseES 可复用 PG 查询准备；StarRocks 与 Doris 通过受控只读连接逐表核权。OceanBase 工作台在普通只读事务逐表核权，源库 DBA 将改名、同名重建和表视图互换与查询错峰；跨服务验收核对每次执行的源端业务读取。Oracle 在只读事务中核对普通关系表和已验证的 MDSYS 空间查询来源。达梦原生普通表、schema 和递归根的 [ARM64 Docker 本机隔离跨服务技术验收](../docs/spec/testing/scenarios/关系型引擎消费验收.md)已通过，正式验收仍走持证 Runner。ClickHouse 通过受控只读连接逐表核对本地普通 MergeTree，沿同一 DataItem Grant 链路执行；SuperMap SDX+ 的 PostgreSQL 原生 SQL 与 SDX SDK 读取分别验收。统一口径见[授权上下文规范](../docs/spec/addp授权上下文规范.md)。
+Develop 按[原生逐表授权](../docs/spec/authorization/读取裁决与查询绑定.md#develop-原生查询的来源授权与执行绑定)核对每次执行的源端读取，通则见[授权上下文规范](../docs/spec/addp授权上下文规范.md)。MySQL、TiDB、OceanBase 分记零行探测和业务读取，PG 协议另查用户查询游标。HighGo、openGauss 用 PG 只读事务，KingbaseES 可复用 PG 准备。OceanBase 普通只读事务须与改名、同名重建和表视图互换错峰。StarRocks、Doris、ClickHouse 用受控只读连接，后者限本地 MergeTree。Oracle 限普通表与已验 MDSYS 查询。达梦[ARM64 Docker 本机隔离跨服务技术验收](../docs/spec/testing/scenarios/关系型引擎消费验收.md)仍待持证 Runner，SDX+ 的 SQL 与 SDK 分验。
 
 ## 部署来源清单
 
@@ -77,7 +77,7 @@ Infra 生命周期管理独立发现进程，Business 和开发启动幂等确�
 
 Trino 当前接受 PostgreSQL、MySQL、ClickHouse 和 StarRocks 来源。Doris 2.1.0 可在 Develop 中直连，但[同名换表实验](../docs/spec/testing/evidence/引擎与空间计算历史证据.md#doris-210-同名换表实验)中，读锁和分片限制都未能阻止读取替换视图。请勿将 Doris 登记为 MySQL 或 StarRocks 来接入 Trino。
 
-独立 `-trino` profile 由标准 Business 入口构建并启停。构建使用同一份固定摘要的双架构 Trino 镜像及其 JDK，替换 PostgreSQL 插件里的命名表读取方法。Java 文件基于上游 [484 原始实现](https://github.com/trinodb/trino/blob/484/plugin/trino-postgresql/src/main/java/io/trino/plugin/postgresql/CollationAwareQueryBuilder.java)，保留其许可证，源文件原始 SHA-256 为 `0535cf91a9756dde53b4d11103e41e1c7b54351c8e4fd2739d66198da7a4294a`。明细、聚合及联查统一使用 `FROM ONLY`，结果限 PostgreSQL 普通表自身的行。部署者须单独配置只读账号、静态 catalog、协调器 TLS 和 Develop 回调；当前验收范围见[引擎证据](../docs/spec/testing/evidence/引擎与空间计算历史证据.md)。同一 Dockerfile 由双架构隔离验收构建并取证。 PostgreSQL 和 MySQL 共用的 JDBC 读取组件会在实际读取连接中核验普通表并保持源端事务。取消联查也会尝试取消该连接上正在等锁的语句。部署关闭聚合、连接及 Top N 下推，Trino 直接完成相应计算。
+独立 `-trino` 用同一 Dockerfile、固定双架构镜像和自带 JDK 构建验收，见[引擎证据](../docs/spec/testing/evidence/引擎与空间计算历史证据.md)。PG 插件保留上游 [484 原始实现](https://github.com/trinodb/trino/blob/484/plugin/trino-postgresql/src/main/java/io/trino/plugin/postgresql/CollationAwareQueryBuilder.java) 许可证（源 SHA-256 `0535cf91a9756dde53b4d11103e41e1c7b54351c8e4fd2739d66198da7a4294a`），命名表读取统一 `FROM ONLY`，仅含普通表自身行。PG／MySQL 在实际 JDBC 连接核表并持有事务，取消时尝试中止等锁语句。聚合、连接、Top N 由 Trino 执行，关闭下推。部署需只读账号、静态 catalog、协调器 TLS 和 Develop 回调。
 
 空间查询直接使用字段名。PostgreSQL 的 PostGIS geometry 沿用原生映射，MySQL 的空间列由同一镜像中的 MySQL 连接器按 JDBC 类型映射为 Trino `Geometry`。读取时将 MySQL 的小端 SRID 和 WKB 组装为与 PostGIS 相同的 EWKB 输入，普通二进制列仍为 `varbinary`。例如同一投影坐标系内可使用 `ST_Intersects(r.geom, f.geometry)`。函数按平面坐标计算，联查前须确认坐标系与单位一致，连接器不重投影。原先手写的 MySQL 空间列 `substr` 和 WKB 解码应移除。
 
@@ -97,7 +97,7 @@ bash business/scripts/restart.sh -trino
 
 启动时将来源清单只读挂载到 `/etc/addp-trino/sources.json`，Develop 使用同一份清单。每项记录对应 System 引擎登记，以及部署方核准的 JDBC 主机和账号。
 
-在「系统管理 → 引擎管理 → Trino 引擎详情 → 联邦数据源」查看当前账号可见且与批准匹配的 **SQL 目录名**。部署方在 `TRINO_CONFIG_DIR/sources.json` 的 `catalog` 字段指定该名称，启动时加载 `TRINO_CONFIG_DIR/catalog/<目录名>.properties`。例如 `catalog` 填 `pg_source` 时，SQL 写作 `pg_source.public.orders`，配置文件名为 `pg_source.properties`。系统不会从引擎名称或类型推导目录名，引擎编辑页也不提供改名入口。目录名在同一份清单内须唯一，以小写英文字母开头，后续可用小写英文字母、数字和下划线。改名时须同步配置文件名和 Develop 批准清单，并更新引用旧目录名的 SQL。
+在「系统管理 → 引擎管理 → Trino 引擎详情 → 联邦数据源」查看可见且获批的 SQL 目录名。`TRINO_CONFIG_DIR/sources.json` 的 `catalog` 唯一，以小写字母开头，仅含小写字母、数字、下划线。`pg_source.public.orders` 对应 `catalog/pg_source.properties`。部署方改名须同步文件名、Develop 批准和 SQL，禁止按引擎名推导或在编辑页改名。
 
 `version` 填来源详情的 `connection_version`，协调器批准目录使用 Trino 自身的 `connection_version`。以下示例复用宿主机已登记的 PostgreSQL：
 
@@ -115,15 +115,18 @@ bash business/scripts/restart.sh -trino
 
 为 `jdbc_user` 固定 `readonly=1`，仅授予所需业务表和 `system` 库中 `tables`、`databases`、`columns`、`user_directories`、`grants`、`row_policies` 的 SELECT，须能完整核对全实例授权。服务期间禁止热更配置、切换实例或执行集群 DDL。普通可改表的 Business ClickHouse 保持原状，不能直接作为此类来源。
 
-镜像启动时逐项核对连接器、JDBC 主机、显式端口和专用账号。PostgreSQL 还核对 JDBC 地址中的数据库。MySQL 的 JDBC 地址连接服务，镜像以原登记库名选择数据库，Develop 在每次表读取回调中核对数据库名。实际登录得到的数据库须与登记一致，账号须与 `jdbc_user` 一致。核对成功的 catalog 配置复制到容器私有的内存目录，协调器从该目录加载，并在回调地址中携带清单摘要。名称、描述、能力刷新和连接池策略不影响来源批准。迁移时连接版本初始化为当时的登记版本，既有过期批准须重新核对。来源连接版本变化后，System 拒绝旧版本的查询授权观察，部署者应按当前登记更新清单并重新部署。只改 JDBC 目的地并保留原清单时，镜像拒绝启动。
+启动对照清单核对连接器、JDBC 主机、显式端口、实际数据库和 `jdbc_user`。PG 在 URL 指库，MySQL 连服务后选登记库，Develop 逐表回调核库。成功才把配置复制到容器私有内存，回调携清单摘要。单改 JDBC 目的地拒启。
 
-Develop 部署方在 `DEVELOP_TRINO_CALLBACK_TLS_DIR/coordinators/<租户ID>/<Trino引擎ID>/<连接版本>/` 下放置只读的 `sources.json` 和 `coordinator.json`。前者与对应 Business 镜像挂载的来源清单逐字节一致。后者记录 HTTPS 端点和协调器叶证书的 DER SHA-256，例如 `{"endpoint":"https://trino.internal:8443","certificate_sha256":"<64位十六进制指纹>"}`。部署者可用 `openssl x509 -in coordinator.crt -outform DER | openssl dgst -sha256` 计算指纹。Develop 使用回调目录中的 `client-ca.crt` 验证证书链，同时校验叶证书指纹。协调器连接变更或恢复登记后须由部署方重新批准。仅刷新能力、改名或改描述无需重批。普通引擎编辑者只能修改平台登记。
+部署方在 `DEVELOP_TRINO_CALLBACK_TLS_DIR/coordinators/<租户ID>/<Trino引擎ID>/<连接版本>/` 放两份只读文件。普通编辑者仅能改登记。
+
+- `sources.json` 须与 Business 挂载文件逐字节一致。迁移以当时登记版本初始化连接版本。来源连接变化后 System 拒绝旧版查询授权观察，核对并更新清单后重新部署。
+- `coordinator.json` 如 `{"endpoint":"https://trino.internal:8443","certificate_sha256":"<64位十六进制指纹>"}`。Develop 用 `client-ca.crt` 验链，并核对 `openssl x509 -in coordinator.crt -outform DER | openssl dgst -sha256` 所得叶证书指纹。协调器连接改变或恢复登记要重新批准，改名、描述、能力或连接池策略无需重批。
 
 **从登记版本目录升级。** 切换前核对 Trino 详情中的 `version` 和 `connection_version`。两者不同时，部署方须核对连接版本目录中的端点、叶证书和来源清单与当前批准一致。若该目录缺失或内容过期，先按当前连接核实并部署批准文件，再运行下方预检。系统不会复制、覆盖或回退查找其他版本的批准。
 
 同一 CA 下更换协调器叶证书时，由部署方更新 Business 的 `coordinator.p12` 和本地 `coordinator.json` 指纹，再用标准入口重启。待新证书就绪后，部署方在 Develop 原连接版本的目录原子替换 `coordinator.json`，保留端点和来源清单。旧批准仍在时，新查询会在提交阶段被拒绝。批准更新后，新提交自动读取新指纹，无需重启 Develop 或重新登记引擎。
 
-在 System 的通用计算引擎中选择 Trino，填写协调器的 HTTPS 主机和端口。部署方可在 ADDP 根目录的 `.env` 中设置 `SYSTEM_TRINO_PROBE_CA_FILE`，使用 System 可读的 PEM CA 文件（本机使用绝对路径，例如私有目录内的 `client-ca.crt`）。System 启动时加载该文件，仅用于 Trino 手动和周期探测。文件不可读或不包含可加载的证书时阻止 System 启动。留空使用系统 CA 信任库。登记成功后，由部署者按返回的引擎 ID 和连接版本放置批准文件，Develop 查询工作台随后展示该目标。左侧来源目录仅列批准清单内、连接版本仍匹配且当前用户有权查看的来源。
+System 按通用计算引擎 Trino 登记 HTTPS 主机、端口。System 启动从根 `.env` 的 `SYSTEM_TRINO_PROBE_CA_FILE` 加载 PEM（本机用可读绝对路径），只供手动和周期探测。留空用系统信任库，不可读或无有效证书则拒启。按返回的 ID、连接版本完成批准，Develop 才列出目标和版本匹配、用户可见的获批来源。
 
 工作台提示“Trino 来源登记已更新”时，部署方可按查询执行 ID 在 System 日志中查找 `Trino source binding is stale`。日志记录 `source_engine_id`、`catalog`、`approved_version` 和 `current_version`。核对来源登记和实际 JDBC 连接后再更新 Business 和 Develop 使用的同一份来源清单。使用标准入口重启使用该清单的 Trino 节点，再提交查询。当前表授权仍按原数据项生效。
 
@@ -135,11 +138,10 @@ Develop 部署方在 `DEVELOP_TRINO_CALLBACK_TLS_DIR/coordinators/<租户ID>/<Tr
    bash business/scripts/trino.sh check --engine-id 42 --approval-root /path/to/develop-trino-approval
    ```
 
-   预检通过 System 接口读取登记，核对两侧的协调器批准及来源清单是否逐字节一致，再在无网络的临时容器中检查 JDBC 配置。版本过期会报告 catalog、来源引擎 ID、批准版本和当前版本。若登记地址、数据库或账号变化，先核实实际来源，再由部署方确认批准。省略参数时只检查 Business 本地文件、协调器地址和 CA。
-
-2. **确认 Trino 服务就绪。** 用上文的标准 `start.sh -trino` 或 `restart.sh -trino`，等脚本输出 `Business Trino 484 已就绪`。启动时会实际核验 JDBC 登录和源端身份，并检查协调器的 HTTPS `/v1/info`。
-3. **确认 System 显示在线。** 打开「系统管理 → 引擎管理」，在同一条 Trino 登记上确认重启后的探测结果为「正常」（`online`）。可以等待下一轮周期探测。有引擎测试权限时，也可以使用该登记行的「测试」触发连接探测。
-4. **在 Develop 做两表联查。** 在查询工作台选择这条 Trino 登记，确认来源目录中能看到已批准的 PostgreSQL 和 MySQL catalog。使用原有读取权限，各选一张已授权的普通表，按目录显示的 catalog 名执行只读联查，核对实际行数和结果。
+   对照 System 登记和两侧批准原文，在离线临时容器核 JDBC。过期提示含 catalog、来源 ID 和新旧版本，地址、库或账号变化需部署方核实再批准。无参数只验 Business 本地文件、协调器地址与 CA。
+2. 标准启动或重启 `-trino` 核 JDBC 登录、源身份和 HTTPS `/v1/info`，等待 `Business Trino 484 已就绪`。
+3. 同一登记须有启动后的 `online` 结果，等待周期探测或由有测试权限者手动触发。
+4. Develop 用当前权限从获批 PG、MySQL 目录各选一张普通表联查，核对行数和内容。
 
    已准备本机两张样例表时，可用下列查询核对 3 行结果和 `301.25` 的金额合计。
 
@@ -160,9 +162,10 @@ Trino 脚本报就绪后，到 System 确认引擎在线之前，Develop 打开�
 
 若来源目录已打开、执行查询时才失败，使用查询执行 ID 排查该次联查的授权和回调。工作台明确提示“Trino 来源登记已更新”时，按上文的来源版本过期流程处理。
 
-页面验收使用 `Online T4 / trino-consumer-flow`，指定完整的源码提交，由所选分支包含该提交。隔离环境经标准脚本启动及重启协调器，核对 System 登记版本和 Develop 批准保持一致。普通用户在 Console 生成模板并执行 PostgreSQL、MySQL 双源联查。隔离场景轮换同一 CA 签发的协调器叶证书，核对旧批准拒绝、新批准恢复。另核对描述变更保留原批准，再轮换隔离 PostgreSQL 登记账号的密码，核对旧来源绑定时页面提示和源端零读取，以及批准新版本后的两表联查恢复。最后撤销其中一个测试来源，复验目录与查询拒绝，并清理临时授权和容器。
+按[原生准入证据](../docs/spec/testing/evidence/引擎与空间计算历史证据.md#trino-联邦查询原生准入)区分实测与待验。`Online T4 / trino-consumer-flow` 选分支包含的完整提交，用普通用户在 Console 生成模板、执行两表联查。
 
-Hosted 场景由隔离夹具用同一 Business 镜像启动一个独立 Worker，协调器关闭本地任务调度。Worker 只在夹具内部网络发现协调器，使用同一只读来源清单，回调证书私钥只挂载在协调器。验收按两库原生 SQL 日志的连接地址核对实际读取位置。停止 Worker 后，夹具在协调器容器内通过本地 JMX 核对活跃 Worker 数已从 1 降至 0，再从工作台提交同一联查，核对返回 503、提示无可用 Worker 且两库内容读取均为零。夹具将协调器的原生 Worker 等待预算设为 8 秒，页面需在 25 秒内显示失败。重启同一 Worker 并确认协调器的活跃 Worker 数恢复为 1 后，沿用同一登记、批准和表授权验证恢复。Business `-trino` 标准入口管理协调器；Hosted 夹具负责这个额外 Worker 的起停与清理。
+- 标准启停只管协调器。重启后核登记和批准版本。更换同 CA 叶证书须旧批准拒绝、新批准恢复。仅改描述仍有效。轮换隔离 PG 登记密码后核旧绑定提示、源端零读取和重批恢复。
+- Hosted 夹具用同镜像、内网和只读清单独立管理 Worker，协调器禁本地调度且独占回调私钥。以两库 SQL 日志的连接地址验读取位置。停 Worker 后用协调器本地 JMX 确认 1→0。等待预算 8 秒，页面须在 25 秒内提示无 Worker、返回 503，两库零内容读取。重启至 1 后凭原登记、批准和表授权复验。最后撤一来源，验目录与查询拒绝，清理临时授权和容器。
 
 ### Doris 只读副本隔离实验
 
@@ -206,7 +209,7 @@ Hosted 场景由隔离夹具用同一 Business 镜像启动一个独立 Worker�
 
 首次空卷创建 `business.source` 的有序复合主键、bigint、Decimal(38,18)、中文、NULL／空串和尾随空格样例，并授予普通账号该库表的 SELECT。启动只补缺失样例，不覆盖已有行、不自动轮换密码；原生数据存在但没有 ADDP 管理员标记时拒绝初始化，密码错误时拒绝就绪，不删除卷。平台登记使用普通账号。
 
-`starrocks/init.sql` 还在同一 `business` 库创建三张业务示范表：`customers`（5个湖南城市客户）、`products`（6项物联网设备／空间数据／分析服务）、`orders`（10笔订单）。可用于目录扫描、中文预览、日期／布尔／Decimal 类型查看、按城市／商品分类／订单状态聚合及三表关联；10笔订单金额合计39179.40，包含已取消和待付款订单，不能当作已实现收入。客户邮箱使用保留的 `.invalid` 示例域名。全部样例按固定主键执行 `WHERE NOT EXISTS`，已有记录和用户修改保留，缺失样例下次标准启动时补齐；普通 reader 沿现有 `business` 库 SELECT 授权可读取。对已运行实例，需要用户执行 `bash business/scripts/restart.sh -starrocks` 后重新扫描；不需要重启 ADDP。
+`starrocks/init.sql` 在 `business` 按固定主键 `WHERE NOT EXISTS` 补缺，不改已有行。`customers` 含 5 位湖南客户（邮箱域 `.invalid`），`products` 含 6 项设备／数据／服务，`orders` 10 笔合计 39179.40，含取消及待付。reader 沿用库 SELECT 权，可验中文、日期、布尔、Decimal、聚合与三表关联。已有实例运行 `bash business/scripts/restart.sh -starrocks` 后重扫即可。
 
 示例查询：
 
@@ -243,11 +246,10 @@ bash business/scripts/stop.sh -gaussdb
 bash business/scripts/restart.sh -gaussdb
 ```
 
-`-gaussdb` 必须独立使用，不进入 `-all`。首次下载校验介质后构建本机架构镜像，首次空卷创建 `business` 数据库及 `addp_business` 下探针、客户、商品、订单和明细；样例事务仅补缺失主键，不覆盖用户修改。初始化脚本退出后，由普通业务账号另建连接，只读核对五张表中的基础样例主键全部存在，再写完成标记；表缺失、样例不全或查询失败均不写标记，不把客户端空跑当作初始化成功。`gaussdb_data` 卷在停止及重启后保留；已有数据库缺少完成标记、版本／账号不匹配或密码错误时拒绝启动，不重新格式化，不自动轮换密码。管理密码变更须先通过原生数据库维护完成，再同步配置。Business 不登记 System 引擎。
+独立 `-gaussdb` 不进 `-all`，不登记 System。首次校验介质并构建本机镜像，空卷建 `business.addp_business`，事务只补探针、客户、商品、订单、明细缺失主键。脚本结束后普通账号另连只读核全五表基础主键，成功才写标记。停止和重启保留 `gaussdb_data`。已有库缺标记、版本或账号不符、密码错误即拒启，禁止重格式化或自动改密。管理密码先原生维护再同步配置。
 
-构建上下文中的 `Dockerfile`、`entrypoint.sh` 和 `init.sql` 不含凭据，由唯一构建入口显式设置为0644；镜像内入口另设为可执行。不能依赖调用终端的 umask：本机启动脚本使用077时，原先复制出的 `init.sql` 为0600，Docker 保留该权限，导致普通运行用户 `omm` 报 `cat: /addp/gaussdb/init.sql: Permission denied`。此错误会保留缺少完成标记的不完整卷；修复镜像权限后仍须先核对数据并获得用户许可才能清理重建，启动脚本不会自动删除或接续初始化。`make test-business-config` 覆盖077下的上下文权限，`umask 077; make test-common-gaussdb` 复验实际初始化和 Provider 读取。
-
-原生 `gsql` 的凭据通道固定采用[厂商文档](https://support.huaweicloud.com/centralized-ref-v10-gaussdb/gaussdb-38-0862.html)的 `-2`：密码走标准输入管道，SQL 由独立文件描述符交给 `-f /dev/fd/3`，不生成临时凭据文件、不把密码放入参数。SQL 在私有 `/data/run` 中写入0600临时常规文件，打开只读描述符后立即删除路径，再启动客户端，使 `-f` 接收可定位的完整脚本；函数在子 shell 中关闭描述符，异常退出也清理临时路径。固定介质的客户端不能套用 PostgreSQL `psql` 的 `-w`、`PGPASSFILE` 或 `PGPASSWORD` 登录方式；介质中 `libpq` 出现某个环境变量字符串，不能证明 `gsql` 会使用它。连接失败保留原生诊断，认证与密码策略不降低。
+- **权限**　构建入口将无密的 `Dockerfile`、`entrypoint.sh`、`init.sql` 固定为 0644，镜像另赋入口执行权。曾因 umask 077 导致 `omm` 读 0600 SQL 失败。残卷须先核数据并获准重建，禁止自动续跑或清卷。`make test-business-config` 验上下文，`umask 077; make test-common-gaussdb` 验初始化及 Provider。
+- **凭据**　按[厂商文档](https://support.huaweicloud.com/centralized-ref-v10-gaussdb/gaussdb-38-0862.html)用 `gsql -2` 从 stdin 读密码，不落盘或传参，不套用 `psql -w`、`PGPASSFILE` 或 `PGPASSWORD`。SQL 经 `/data/run` 下 0600 常规文件打开只读描述符后立即解除路径，用 `-f /dev/fd/3` 交完整可定位脚本。子 shell 关闭描述符，异常清临时路径。保留原生诊断和认证策略。
 
 TCP 自动化查询使用原生 `-o /dev/fd/4` 独立结果通道，调用方只接收查询数据，客户端普通运行信息不进入结果；SQL、密码和结果分别走独立描述符。固定客户端的 `-f` 模式即使带 `-q -At` 也仍会打印 `total time: … ms`，因此不能用安静模式保证健康检查的精确比较，也不通过过滤文本修补。Release 归档保留每次健康检查的退出码和诊断并脱敏；初始化阶段的临时内核不计为最终就绪。
 
@@ -353,55 +355,18 @@ docker compose ps
 
 ### 按需启动特定服务
 
+`bash scripts/start.sh -all` 只覆盖默认集合。常用单选为 `-clickhouse`、`-supermap-postgresql`、`-mongodb`、`-mysql`（CDC 用户）、`-oceanbase`、`-tidb`（三组件）、`-opengauss`、`-oracle`（普通表和 Spatial）、`-redpanda`（只读账号）。从 MySQL 到 Redpanda 均按各自规则幂等初始化。
+
 ```bash
-# 启动所有服务
-bash scripts/start.sh -all
-
-# 只启动 ClickHouse
-bash scripts/start.sh -clickhouse
-
-# 只启动 SuperMap SDX+ for PostgreSQL 专用实例
-bash scripts/start.sh -supermap-postgresql
-
-# 只启动 MongoDB
-bash scripts/start.sh -mongodb
-
-# 只启动 MySQL，并幂等初始化专用 CDC 用户
-bash scripts/start.sh -mysql
-
-# 只启动 OceanBase CE，并幂等初始化可查询样例
-bash scripts/start.sh -oceanbase
-
-# 只启动 TiDB 三组件，并幂等初始化可查询样例
-bash scripts/start.sh -tidb
-
-# 只启动 openGauss，并幂等初始化可查询样例
-bash scripts/start.sh -opengauss
-
-# 启动 License 受控的 disposable KingbaseES 样例；必须独立使用且不进入 start.sh -all
-bash scripts/start.sh -kingbase
-
-# 在 ARM64 Docker 中启动 DM8 官方介质技术夹具；必须独立使用且不进入 start.sh -all
-bash scripts/start.sh -dameng
-
-# 只启动 Oracle，并幂等初始化普通表与 Spatial 样例
-bash scripts/start.sh -oracle
-
-# 只启动业务 Redpanda，并幂等初始化只读 Engine 账号
-bash scripts/start.sh -redpanda
-
-# 启动 ClickHouse + MongoDB
 bash scripts/start.sh -clickhouse -mongodb
-
-# 启动 PostgreSQL + MinIO + ClickHouse
 bash scripts/start.sh -postgres -minio -clickhouse
+# 下列受控夹具各自独立，不进 -all
+bash scripts/start.sh -kingbase  # 临时样例，须有许可
+bash scripts/start.sh -dameng   # ARM64 Docker 官方介质
 ```
 
-本地启动 PostgreSQL、MySQL、MinIO 时，脚本会检查首选宿主机端口；首次冲突时自动选择空闲端口，并把成功启动的实际映射写入忽略版本控制的 `.business-state/ports.env`。后续重启沿用该端口，避免已登记的 Engine Instance 身份漂移；固定端口再次被占用时启动会明确失败。容器内部端口保持不变。本机开发注册引擎时使用 `127.0.0.1:实际宿主机端口`，同一 Docker 网络中的服务使用 `business-*` 服务名与固定内部端口。
-
-Business bridge 网络由标准启动脚本创建并保留，网段记录在 `.business-state/network.env`。OceanBase 单节点的旧数据依赖首次部署时的容器内网 IP；标准启动脚本只读其 OBD 配置，并在重建容器前恢复同一地址。地址冲突或网段丢失时会拒绝启动，不迁移或重建旧数据；其他引擎仍使用服务名，不依赖容器 IP。
-
-OceanBase 的 `observer/run` 使用 tmpfs 保存 PID 与 socket；它们不进入持久数据卷，容器重建不会误用上次进程的 PID。
+- PostgreSQL、MySQL、MinIO 首次遇宿主机端口冲突可选空闲端口。成功映射写入不入库的 `.business-state/ports.env`，重启复用，若再冲突则失败，避免引擎身份漂移。本机用 `127.0.0.1:实际宿主机端口`，同网容器用 `business-*` 和固定内部端口。
+- 标准启动保留 Business bridge，网段记入 `.business-state/network.env`。仅 OceanBase 单节点旧卷依赖原容器 IP。重建前只读 OBD 配置恢复地址，冲突或丢网段拒启，不重建或迁移数据。`observer/run` 的 PID 和 socket 置于 tmpfs，重建不复用。
 
 `-nfs` 使用 macOS 系统 NFS。已有正确导出且服务正在运行时可直接复用；首次配置仍需使用 `sudo bash scripts/start.sh -nfs`。
 
@@ -441,9 +406,11 @@ bash scripts/start.sh
 
 启用 MySQL 时，脚本还会在数据库 ready 后执行 `mysql/init-cdc.sh`。该脚本每次都创建或更新 `${MYSQL_CDC_USER:-addp_cdc}@%`，并将权限收敛为 Debezium 所需的最小权限集，因此已有数据卷也会生效。连接 MySQL CDC Engine 时使用 `.env` 中的 `MYSQL_CDC_USER` 和 `MYSQL_CDC_PASSWORD`，不要使用 root。
 
-`bash scripts/start.sh -oceanbase` 启动官方 OceanBase CE 固定 LTS 镜像，并通过纯 SQL 脚本幂等初始化 `${OCEANBASE_DATABASE:-business}`。样例包含连接探针表，以及与 MySQL 普通业务样例对齐的 `customers`、`products`、`orders`、`order_items` 四张关联表，覆盖主外键、唯一约束、索引、Decimal、JSON、布尔和微秒时间字段；当前支持非空间 InnoDB 基表的 bounded watermark 一致性读取、安全建表、可空列增量演进、事务性分批 insert、覆盖策略所需的精确目标表删除，以及按显式非空稳定键执行的事务性幂等 upsert。该容器不初始化或声明空间、CDC 或 Oracle 模式能力，是 `MODE=mini` 的单机测试形态，建议预留至少 2 CPU / 8 GB 内存，不用于生产部署。System 中必须注册为 `engine_type=oceanbase`，容器内连接地址为 `business-oceanbase:2881`，默认账号为 `root@test`；不要登记为 MySQL。
+`bash scripts/start.sh -oceanbase` 启动官方 CE LTS 单机 `MODE=mini`（建议 2 CPU／8 GB，仅测试）。System 登记 `engine_type=oceanbase`、容器地址 `business-oceanbase:2881`、默认 `root@test`。纯 SQL 幂等初始化 `${OCEANBASE_DATABASE:-business}` 探针及 MySQL 同构的 customers、products、orders、order_items，覆盖主外键、唯一约束、索引、Decimal、JSON、布尔和微秒时间。
 
-OceanBase Provider 的唯一 T2 入口是仓库根 `make test-common-oceanbase`。对当前 Business 容器验证时，显式传入 `ADDP_TEST_OCEANBASE_HOST`、`ADDP_TEST_OCEANBASE_PORT`、`ADDP_TEST_OCEANBASE_USER` 和 `ADDP_TEST_OCEANBASE_PASSWORD`；门禁固定使用名称含 `disposable` 的专用 database，覆盖连接、实时目录、字段与统计 Facts、BatchRead、可执行查询样例、命名参数、受控只读事务，以及非空间普通表的 bounded watermark resume 和 prepare/session/delete/upsert 写入契约。测试生命周期创建并删除该 database，各用例只清理自己拥有的 gate 表，不读取或修改上述固定业务样例。
+非空间 InnoDB 基表支持 bounded watermark 一致读取、安全建表、增加可空列、事务分批 insert、覆盖前精确删表和显式非空稳定键的事务幂等 upsert。排除空间、CDC 及 Oracle 模式。
+
+Provider T2 仅用根 `make test-common-oceanbase`。连接本容器显式提供 `ADDP_TEST_OCEANBASE_HOST`、`ADDP_TEST_OCEANBASE_PORT`、`ADDP_TEST_OCEANBASE_USER`、`ADDP_TEST_OCEANBASE_PASSWORD`。门禁自建自删名称含 `disposable` 的库，用例只清本轮表，不碰固定样例。核连接、目录、字段与统计 Facts、BatchRead、命名参数样例、受控只读事务、watermark resume 及 prepare/session/delete/upsert。
 
 `bash scripts/start.sh -tidb` 启动 PingCAP 官方 TiDB 8.5.8 三组件，并幂等初始化 `${TIDB_DATABASE:-business}`。样例包含连接探针及 `customers`、`orders` 普通关系表；System 中必须注册为 `engine_type=tidb`，宿主机连接 `localhost:${TIDB_PORT:-4000}`，容器网络连接 `business-tidb:4000`，默认账号 `root`、空密码。镜像在 Compose 中直接固定版本和 digest，不接受环境变量覆盖。首版只开放经真实 T2 验证的非空间目录、查询、bounded watermark 和普通表写入能力，不声明 MySQL replication、TiCDC、空间或分区变化应用。
 
@@ -692,7 +659,7 @@ Console 重扫须操作范围和深度确认框，核 POST 仅含 samples、基�
 
 在仓库根运行 `bash business/scripts/start.sh -hdfs`，启动固定官方 Hadoop 3.5.0 NameNode 与 DataNode，并使用固定 Spark 3.5.0 容器幂等生成样例。数据保留在两个独立 volume；`stop.sh -hdfs`、`restart.sh -hdfs` 沿用同一标准生命周期，不重新格式化已有 NameNode。初始化只更新 `/addp/samples/orders.csv`、`orders.json`、`orders.parquet` 和根文件 `/addp/订单 100%.csv`；每份 20 条订单，金额总和 2100，其他业务文件不变。
 
-本机 Docker Desktop 部署的 WebHDFS 首选端口 9870，原生 RPC 首选 8020；DataNode 数据端口 9866 与 HTTP 端口 9864 在容器内外保持一致。四个宿主端口均只绑定 `127.0.0.1`，DataNode 广播稳定主机名 `host.docker.internal`。宿主机需在 `/etc/hosts` 配置 `127.0.0.1 host.docker.internal`，容器继续使用 Docker Desktop 内置解析；标准入口在启动前验证宿主机映射。宿主机 Go 服务、Spark Driver 和容器 Worker 使用同一主机名访问 RPC 与 DataNode，换 Wi-Fi、VPN 或局域网 IP 后无需重绑端口或修改 System 连接。删除 `HDFS_SHARED_HOST` 和自动检测局域网 IP 的旧逻辑；四个端口冲突直接失败。其他部署由部署方提供实际可达的地址，不复用此本机部署的地址假设。
+Docker Desktop 本机将 WebHDFS 9870、RPC 8020、DataNode 数据 9866 和 HTTP 9864 仅绑回环，后两项内外同端口，冲突即失败。DataNode 广播 `host.docker.internal`。启动前核宿主 `/etc/hosts` 的 `127.0.0.1 host.docker.internal`，容器用内置解析。Go、Driver、Worker 共用稳定地址，无需随网络变化重绑。其他部署另配可达地址。
 
 System 中选择独立 `hdfs` 引擎：填写启动输出的 `webhdfs_endpoint` 和 `rpc_uri`，`root_path=/addp`、`authentication=simple`、`user=addp_business_reader`。根目录不进入 locator；例如 `samples/orders.parquet` 保持 `type=file`。Spark 计算集群单独选择，源文件通过已授权 locator 在执行时派生原生 HDFS URI；任务不保存连接参数。Spark Workflow 部署设置 `HADOOP_USER_NAME=addp_business_reader`，Worker 使用同一应用用户；身份不符或 HDFS 保存请求会被拒绝。Simple 是开发实验的主体声明，首版不提供 Kerberos、HA、YARN、MapReduce 或 HDFS 写回。
 
@@ -727,9 +694,9 @@ MinIO Parquet 成果沿用上述同一 T2/T4 入口。T2 另有两个独占 MinI
 
 先在本机 `business/.env` 设置 `FTP_USER=business_reader`、至少12字符的 `FTP_PASSWORD`，默认 `FTP_SECURITY=explicit_tls`。需要明文协议时必须显式设置为 `plain`；默认不会因 TLS 失败而降级。控制端口 `127.0.0.1:2121`、被动端口 `127.0.0.1:50000–50009` 内外一致，冲突直接失败。证书和私钥位于忽略版本控制的 `.business-state/ftp/config/`，外层目录0700；容器仅挂载内层只读目录。脚本保留既有证书，默认本机证书覆盖 localhost／127.0.0.1；客户端须信任 `server.crt`，不能关闭校验。
 
-宿主机 `business/ftp/data/` 直接只读挂载到 `/srv/sftpgo/data/`，也是账号虚拟 `/`；例如宿主机 `data/examples/` 对应 Manager 的 `/examples/`。账号数据库单独保留在 `ftp_state` 卷，文件不再复制到另一个数据卷。`ftp/seed.py` 在宿主机 `data/examples/` 只补缺失的客户 CSV、订单 JSON、客户 Parquet，各3行，已有普通文件不覆盖；Git 忽略整个 data。向 data 内新增目录或文件后无需重启 FTP，Meta 扫描对应范围即可发现；其同级目录不属于共享根。Linux 下目录和文件需允许服务运行 UID 读取（常用目录0755、文件0644），初始化器不会递归更改用户文件权限。旧文件卷由人工一次性备份核对后迁移，保留文件内容和原修改时间，避免使既有读取索引失效；标准启动不自动合并旧卷或旧种子目录。
+`business/ftp/data/` 由 Git 忽略，只读挂载到 `/srv/sftpgo/data/`，对应账号虚拟 `/`。`ftp/seed.py` 只补 `examples/` 缺失的客户 CSV、订单 JSON、客户 Parquet（各 3 行）。新增文件后直接扫对应范围。同级目录不共享。Linux 服务 UID 须可读（常用目录 0755、文件 0644），不递归改权。旧卷由人工备份核对后迁移，保留原内容和修改时间，不自动合并。
 
-唯一 `ftp/entrypoint.sh` 只检查可读根目录和账号状态后启动服务。账号变化或未受管理的既有数据库拒绝隐式初始化；启动不会轮换密码或删除数据。后续平台登记使用独立 `engine_type=ftp`、本机回环地址与只读账号；根固定为账号虚拟 `/`，不提供客户端 `root_path`；需要子目录隔离时由服务端配置独立账号与根目录，与 NFS 导出根的模型对齐。只拒绝 MLST 明确公布的链接／未知类型，不承诺识别服务端已解引用的链接。只读 `ftp` 插件现已加入 builtin；普通 User Hosted 页面验收使用独占夹具，个人环境登记须单独验收。Business 不调用 System API。
+`ftp_state` 单存账号。`ftp/entrypoint.sh` 核对可读根及账号状态，账号变化或库未受管时拒绝初始化，不改密或删数据。Business 不调 System。用回环地址和只读账号登记内置 `engine_type=ftp`，子目录隔离由服务端分账号、分根，不收 `root_path`。只拒绝 MLST 明示的链接和未知类型，已解引用的链接无法保证识别。普通用户 Hosted 独占夹具与个人登记分验。
 
 协议准入与持久化使用 `make test-common-ftp` 的独占资源，不连接个人部署。初次创建与同卷重建统一等待真实 FTP `220` 欢迎响应，随后一次性严格核验 TLS、认证与目录；不能将容器 `Running` 当作服务就绪。启动阶段报告可公开，原始服务日志和外部命令 stderr 仅保存在私有临时目录，失败仍清理当次容器与卷；正式插件和跨模块页面支持以数据引擎扩展指南中的实际验收状态为准，不能从镜像已启动推导平台功能已经通过。
 
