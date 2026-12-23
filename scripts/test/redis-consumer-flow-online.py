@@ -123,12 +123,17 @@ def validate_items(items, samples):
     return {'keyspace': item}
 
 
-def browse_keys(client, target, prefix=''):
+def browse_keys(client, target, prefix='', *, pages=None):
     seen = {}
     cursor = ''
     for _ in range(1000):
-        payload = client.request('GET', '/api/v1/manager/preview?' + urllib.parse.urlencode(
-            {'locator': target, 'key_cursor': cursor, 'key_prefix': prefix}), (200,)).payload
+        query = dict(locator=target, key_cursor=cursor, key_prefix=prefix)
+        if pages is not None:
+            query['page_size'] = 1
+        url = '/api/v1/manager/preview?' + urllib.parse.urlencode(query)
+        payload = client.request('GET', url, (200,)).payload
+        if pages is not None:
+            pages.append(url)
         dataset = SUPPORT._object(payload.get('data', {}).get('keyspace'), 'keyspace contents')
         require(dataset.get('database') == 0 and type(dataset.get('complete')) is bool and isinstance(dataset.get('next_cursor'), str), 'Invalid keyspace cursor response')
         for key in SUPPORT._array(dataset.get('keys'), 'keyspace keys'):
@@ -136,6 +141,7 @@ def browse_keys(client, target, prefix=''):
         if dataset['complete']:
             return seen
         cursor = dataset['next_cursor']
+        require(cursor.isdecimal() and int(cursor) > 0, 'Incomplete Redis page lost its cursor')
     raise SuiteError('Keyspace cursor did not complete within budget')
 
 
@@ -203,11 +209,52 @@ def run_browser(report):
     return evidence
 
 
-def data_access(client, tenant, engine, timeout, *, cleanup):
+def verify_redis_root(grants, engine, item_id):
+    client = grants.consumer
+    target = grants.target(engine, None, 'keyspace', 'keyspace', 'server')
+    root = dict(target, segments=target['segments'][:1])
+    resource = locator(engine, dict(full_name='keyspace', id=item_id))
+    samples = sample_contract()
+    value = bytes_value('after-root')
+    future = dict(sample='future', key='k:' + base64.urlsafe_b64encode(b'addp:sample:future').decode().rstrip('='),
+                  native_type='string', value=value, length=value['byte_length'])
+    proof = dict(engine_id=engine, item_id=item_id)
+    grants.observe(target, False)
+    for stage, lifetime in [('withdrawal', None), ('expiry', 30)]:
+        with REGISTRATION.sole_node_read(grants, root, recursive=True, lifetime=lifetime) as evidence:
+            grants.observe(target, True)
+            item = validate_items(client.request('GET', f'/api/v1/meta/engines/{engine}/items', (200,)).payload, samples)['keyspace']
+            require(item['id'] == item_id, 'Redis root changed the scanned keyspace')
+            if stage == 'withdrawal':
+                require(set(browse_keys(client, resource)) == {s['key'] for s in samples}, 'Unexpected initial Redis keys')
+                subprocess.run(['bash', 'business/scripts/online-redis-consumer-fixture.sh', 'seed-future'],
+                               cwd=Path(__file__).resolve().parents[2], check=True, timeout=30)
+            pages = []
+            keys = browse_keys(client, resource, pages=pages)
+            require(len(pages) > 1 and set(keys) == {s['key'] for s in samples + [future]},
+                    'Expected Redis cursor continuation and new key')
+            for sample in samples + [future]:
+                validate_native_sample(keys[sample['key']], sample)
+            urls = [pages[0], pages[1]]
+            for sample in (samples[0], future):
+                url = '/api/v1/manager/preview?' + urllib.parse.urlencode(dict(locator=resource, key_name=sample['key']))
+                validate_preview(client.request('GET', url, (200,)).payload, sample)
+                urls.append(url)
+            evidence.update(verified_keys=len(keys), pages=len(pages), details=['string', 'future'])
+        grants.observe(target, False)
+        for url in urls:
+            denied = client.request('GET', url, (403,)).payload
+            require(REGISTRATION.manager_source_denied(denied), 'Redis Manager did not prove source denial')
+        evidence.update(list_cursor_and_both_details_denied=True, metadata_hidden=True)
+        proof[stage] = evidence
+    return proof
+
+
+def data_access(client, tenant, engine, timeout, *, cleanup, verify_root=False):
     REGISTRATION.require_external_environment(os.environ)
     env = SUPPORT.required_environment
     path = Path(env('ADDP_ONLINE_SECRET_DIR'), 'redis-grants.json')
-    if cleanup and not path.exists():
+    if cleanup and not verify_root and not path.exists():
         return  # No POST was attempted.
     issuer = SUPPORT.GatewayClient(env('GATEWAY_URL'), env('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'), min(timeout, 30))
     grants = REGISTRATION.ExactRecordGrants(issuer, client, tenant, action='read')
@@ -236,6 +283,11 @@ def data_access(client, tenant, engine, timeout, *, cleanup):
 
     state = json.loads(path.read_text())
     require(all(state.get(k) == v for k, v in identity.items()), 'Redis cleanup identity mismatch')
+    if verify_root:
+        require(cleanup and state['grants'] == [], 'Redis exact Grant must be withdrawn before root checks')
+        proof = verify_redis_root(grants, engine, SUPPORT.positive_int(state['item_id'], 'Redis scanned item ID'))
+        Path(env('ADDP_ONLINE_ARTIFACT_DIR'), 'redis-node-read.json').write_text(json.dumps(proof, indent=2))
+        return
     rows = state['grants']
     require(isinstance(rows, list) and len(rows) == 1, 'Expected one Redis Grant')
     row = rows[0]
@@ -252,7 +304,7 @@ def data_access(client, tenant, engine, timeout, *, cleanup):
         for query in ({}, {'key_cursor': '2'}, {'key_name': sample_contract()[0]['key']}):
             url = '/api/v1/manager/preview?' + urllib.parse.urlencode(dict(query, locator=resource))
             denied = client.request('GET', url, (403,))
-            require(isinstance(denied.payload, dict) and not denied.payload.get('data'), 'Revoked preview returned data')
+            require(REGISTRATION.manager_source_denied(denied.payload), 'Revoked Redis preview did not prove source denial')
         evidence.update(item_id=item_id, list_cursor_detail_denied=True)
     Path(env('ADDP_ONLINE_ARTIFACT_DIR'), 'redis-cleanup.json').write_text(json.dumps(evidence, indent=2))
 
@@ -263,8 +315,9 @@ def main():
     engine = SUPPORT.positive_int(SUPPORT.required_environment('ADDP_ONLINE_REDIS_ENGINE_ID'), 'engine')
     timeout = float(os.environ.get('ADDP_ONLINE_TEST_TIMEOUT_SECONDS', '900'))
     client = SUPPORT.GatewayClient(SUPPORT.required_environment('GATEWAY_URL'), SUPPORT.required_environment('ADDP_ONLINE_TEST_USER_ACCESS_TOKEN'), min(timeout, 30))
-    if sys.argv[1:] in (['--prepare-data-access'], ['--cleanup-data-access']):
-        data_access(client, tenant, engine, timeout, cleanup=sys.argv[1] == '--cleanup-data-access')
+    if sys.argv[1:] in (['--prepare-data-access'], ['--cleanup-data-access'], ['--verify-root']):
+        data_access(client, tenant, engine, timeout, cleanup=sys.argv[1] != '--prepare-data-access',
+                    verify_root=sys.argv[1] == '--verify-root')
         return 0
     require(not sys.argv[1:] and not any(os.environ.get(key) for key in
             ('ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN')),

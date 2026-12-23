@@ -36,6 +36,8 @@ elif a[0] == 'run':
 elif a[0] == 'exec':
     if 'init.sh' in ' '.join(a):
         if os.environ.get('FAIL_SEED') == '1': sys.exit(1)
+    elif 'SET addp:sample:future after-root NX' in ' '.join(a):
+        print(os.environ.get('SEED_REPLY', 'OK'))
     else: print('PONG')
 elif a[0] == 'port': print(os.environ.get('FAKE_PORT', '127.0.0.1:34567'))
 elif a[0] == 'rm':
@@ -78,6 +80,14 @@ else: sys.exit(2)
         self.assertNotIn('addp-redis-t2', commands)
         self.assertEqual(self.run_fixture('stop').returncode, 0)
         self.assertFalse(self.state.exists())
+
+    def test_only_owned_container_can_seed_one_new_key(self):
+        self.state.write_text('foreign')
+        self.assertNotEqual(self.run_fixture('seed-future').returncode, 0)
+        self.assertNotIn('SET', self.trace.read_text())
+        self.state.write_text('redis-consumer-flow')
+        self.assertEqual(self.run_fixture('seed-future').returncode, 0)
+        self.assertNotEqual(self.run_fixture('seed-future', SEED_REPLY='').returncode, 0)
 
     def test_personal_environment_is_rejected_before_docker(self):
         for flags in ({'GITHUB_ACTIONS': 'false'}, {'RUNNER_OS': 'macOS'}, {'FAKE_OS': 'Darwin'},

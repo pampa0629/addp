@@ -112,7 +112,7 @@ class HostedRedisGateTest(unittest.TestCase):
         sequence = ('infra-up', 'redis-fixture:start', 'start:-security', 'start:-meta', 'start:-manager',
                     'playwright install --with-deps chromium', '--suite redis-consumer-flow --wait-protection-owners manager',
                     'engine-register', '--prepare-data-access', 'make:test-online ONLINE_SUITE=redis-consumer-flow',
-                    '--cleanup-data-access',
+                    '--cleanup-data-access', '--verify-root',
                     'application-stop', 'redis-fixture:stop', 'infra-down')
         indices = [trace.index(step) for step in sequence]
         self.assertEqual(indices, sorted(indices))
@@ -125,12 +125,16 @@ class HostedRedisGateTest(unittest.TestCase):
     def test_failures_destroy_owned_resources(self):
         for flags in ({'ADDP_TEST_FIXTURE_FAIL': 'start'}, {'ADDP_TEST_IDENTITY_FAIL': '1'},
                       {'ADDP_TEST_REGISTRATION_FAIL': '1'}, {'ADDP_TEST_SUITE_FAIL': '1'},
-                      {'ADDP_TEST_ACCESS_FAIL': '--prepare-data-access'}, {'ADDP_TEST_ACCESS_FAIL': '--cleanup-data-access'}):
+                      {'ADDP_TEST_ACCESS_FAIL': '--prepare-data-access'}, {'ADDP_TEST_ACCESS_FAIL': '--cleanup-data-access'},
+                      {'ADDP_TEST_ACCESS_FAIL': '--verify-root'}):
             with self.subTest(flags=flags):
                 self.host.trace.unlink(missing_ok=True)
                 result = self.run_gate(**flags)
                 self.assertNotEqual(result.returncode, 0)
                 trace = self.host.trace.read_text()
+                self.assertEqual('--verify-root' in trace, flags.get('ADDP_TEST_ACCESS_FAIL') == '--verify-root')
+                if flags.get('ADDP_TEST_ACCESS_FAIL') == '--cleanup-data-access':
+                    self.assertIn('cleanup=failed', (self.host.artifacts / 'summary.txt').read_text())
                 if '--prepare-data-access' in trace:
                     self.assertEqual(trace.count('--cleanup-data-access'), 1)
                     self.assertLess(trace.index('--cleanup-data-access'), trace.index('application-stop'))

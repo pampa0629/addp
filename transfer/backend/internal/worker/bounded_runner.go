@@ -46,18 +46,18 @@ func NewBoundedRunner(tasks *repository.TaskRepository, taskService *service.Tas
 	return &BoundedRunner{tasks: tasks, service: taskService, executions: executions, config: config, logger: logger}, nil
 }
 
-func (r *BoundedRunner) Run(ctx context.Context, canClaim func() bool) {
+func (r *BoundedRunner) Run(runtimeCtx, ctx context.Context, canClaim func() bool) {
 	var workers sync.WaitGroup
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
 		r.recoveryLoop(ctx)
 	}()
-	commonExecution.RunClaimLoop(ctx, r.config.WorkerID, r.config.Concurrency, r.config.ClaimInterval, canClaim, r.claimNext)
+	commonExecution.RunClaimLoop(runtimeCtx, ctx, r.config.WorkerID, r.config.Concurrency, r.config.ClaimInterval, canClaim, r.claimNext)
 	workers.Wait()
 }
 
-func (r *BoundedRunner) claimNext(ctx context.Context, workerID string) (func(), error) {
+func (r *BoundedRunner) claimNext(ctx context.Context, workerID string) (func(context.Context), error) {
 	var guarded bool
 	execution, lease, err := r.tasks.ClaimNextBoundedExecution(ctx, workerID, r.config.LeaseDuration, &r.cursor, func(ctx context.Context, item *commonExecution.TaskExecution) (*time.Time, error) {
 		until, err := r.service.CheckBoundedClaim(ctx, item)
@@ -73,8 +73,8 @@ func (r *BoundedRunner) claimNext(ctx context.Context, workerID string) (func(),
 	if execution == nil || lease == nil {
 		return nil, nil
 	}
-	return func() {
-		r.executeClaimed(ctx, uint(execution.ID), *lease, guarded)
+	return func(active context.Context) {
+		r.executeClaimed(active, uint(execution.ID), *lease, guarded)
 	}, nil
 }
 

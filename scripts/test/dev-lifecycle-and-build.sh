@@ -691,7 +691,7 @@ for runtime in runtimes:
     cases += [(runtime, ['-' + runtime], ''),
               (runtime + '-stop-failure', ['-' + runtime], 'stop'),
               (runtime + '-prepare-failure', ['-' + runtime], runtime)]
-for runtime in (*runtimes[:6], 'agent', 'copilot'):
+for runtime in (*runtimes[:6], 'agent', 'copilot', 'knowledge'):
     cases.append((runtime + '-prepare-failure-all', ['-all'], runtime))
 
 for name, args, failure in cases:
@@ -855,7 +855,7 @@ case "$FAIL_PHASE" in coverage) exit 1;; coverage-error) exit 2;; esac
         event('coverage ' + target, failure if failure in ('coverage', 'coverage-error') else '')
     if all_modules:
         event(stop, 'stop')
-        for owner in ('agent', 'copilot'): backend(owner)
+        for owner in ('agent', 'copilot', 'knowledge'): backend(owner)
         docs('all')
     else:
         if swagger: docs(swagger)
@@ -2106,7 +2106,11 @@ from pathlib import Path
 root=Path(os.environ['FIXTURE_ROOT'])
 with (root/'calls').open('a') as f:f.write(json.dumps(sys.argv[1:])+'\\n')
 args=sys.argv[1:]
-if args[:3]==['-m','pip','install']:
+if args[:2]==['-m','venv']:
+ target=Path(args[2])/'bin/python'
+ target.parent.mkdir(parents=True)
+ shutil.copy2(root/'python',target)
+elif args[:3]==['-m','pip','install']:
  assert Path.cwd().resolve()==Path(args[args.index('-r')+1]).parent.resolve()
  assert '-e' in args and str(root/'common-python') in args
  if os.environ.get('FAIL_INSTALL'):sys.exit(17)
@@ -2118,23 +2122,27 @@ elif args[:1]==['-']:os.execv(sys.executable,[sys.executable]+args)
 elif args[:1]==['-c']:pass # 旧 FastAPI/LangChain 导入成功，无法证明共享依赖完整。
 else:raise SystemExit('unexpected invocation '+str(args))
 ''');fake.chmod(0o755)
-for owner in ('agent','copilot'):
- runtime=work/owner/'backend'; (runtime/'venv/bin').mkdir(parents=True)
- shutil.copy2(fake,runtime/'venv/bin/python')
+shutil.copy2(fake,work/'python3.12')
+for owner in ('agent','copilot','knowledge'):
+ runtime=work/owner/'backend'; runtime.mkdir(parents=True)
+ if owner!='knowledge':
+  (runtime/'venv/bin').mkdir(parents=True)
+  shutil.copy2(fake,runtime/'venv/bin/python')
  (runtime/'requirements.txt').write_text('-e ../../common-python\nnew-shared-dependency==1.0\n')
 runner='source "$1/scripts/dev/lifecycle-lock.sh"; addp_prepare_python_backend "$1" "$2"'
-env=dict(os.environ,FIXTURE_ROOT=str(work),PYTHONPATH=str(site))
+env=dict(os.environ,FIXTURE_ROOT=str(work),PYTHONPATH=str(site),PATH=str(work)+os.pathsep+os.environ['PATH'])
 def run(owner='copilot',**flags):
  (work/'calls').unlink(missing_ok=True)
  p=subprocess.run(['bash','-ec',runner,'_',str(work),owner],env=dict(env,**flags),text=True,capture_output=True)
  calls=[json.loads(s) for s in (work/'calls').read_text().splitlines()]
  return p,calls
-for owner in ('agent','copilot'):
+for owner in ('agent','copilot','knowledge'):
  p,calls=run(owner);assert p.returncode==0,p.stdout+p.stderr
+ assert sum(c[:2]==['-m','venv'] for c in calls)==int(owner=='knowledge'),calls
  assert sum(c[:3]==['-m','pip','install'] for c in calls)==1,calls
  assert (work/'installed').exists()
  p,calls=run(owner);assert p.returncode==0,p.stdout+p.stderr
- assert not any(c[:3]==['-m','pip','install'] for c in calls),calls
+ assert not any(c[:2]==['-m','venv'] or c[:3]==['-m','pip','install'] for c in calls),calls
 # 共享输入新增依赖以及实际安装元数据变化都使旧环境失效。
 for path,value in ((common/'pyproject.toml','[project]\nname="addp-common"\ndependencies=["new-trace-dependency"]\n'),
                    (metadata/'METADATA','Name: addp-common\nVersion: 1.0\nRequires-Dist: new-trace-dependency\n')):

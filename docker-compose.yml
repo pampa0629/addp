@@ -282,6 +282,7 @@ services:
     restart: unless-stopped
 
   meta-worker:
+    stop_grace_period: 30s
     image: ${REGISTRY:-localhost:5001}/addp-meta-worker:${IMAGE_TAG:-latest}
     # Note: No container_name for Swarm compatibility (allows multiple replicas)
     environment:
@@ -447,6 +448,7 @@ services:
     restart: unless-stopped
 
   transfer-bounded-worker: &transfer-bounded-worker
+    stop_grace_period: 30s
     image: ${REGISTRY:-localhost:5001}/addp-transfer-bounded-worker:${IMAGE_TAG:-latest}
     # Note: No container_name for Swarm compatibility (allows multiple replicas)
     environment: &transfer-worker-env
@@ -540,6 +542,7 @@ services:
 
   transfer-continuous-worker:
     <<: *transfer-bounded-worker
+    stop_grace_period: 10s  # 常驻同步保持原停止窗口
     image: ${REGISTRY:-localhost:5001}/addp-transfer-continuous-worker:${IMAGE_TAG:-latest}
     environment:
       <<: *transfer-worker-env
@@ -1104,6 +1107,7 @@ services:
       start_period: 60s
 
   quality-worker:
+    stop_grace_period: 30s
     image: ${REGISTRY:-localhost:5001}/addp-quality-worker:${IMAGE_TAG:-latest}
     environment:
       - ADDP_RUNTIME_LOG_ROOT=/var/log/addp
@@ -1236,6 +1240,7 @@ services:
       start_period: 60s
 
   security-worker:
+    stop_grace_period: 30s
     image: ${REGISTRY:-localhost:5001}/addp-security-worker:${IMAGE_TAG:-latest}
     environment:
       - ADDP_RUNTIME_LOG_ROOT=/var/log/addp

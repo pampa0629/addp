@@ -438,7 +438,7 @@ class ENVIHostedCaseTest(unittest.TestCase):
         from datetime import datetime, timezone
         spec=FIXTURE.sources()[0];state={'now':1000.,'active':{},'created':False,'removed':False,'next':0};events=[]
         class Authorization:
-            recipient='33';base='/api/v1/system/engines/12'
+            recipient='33';operator='34';base='/api/v1/system/engines/12'
             def node_grant(self,target,*,action,recursive,seconds=300):
                 state['next']+=1;key=str(state['next']);events.append(('grant',action,recursive))
                 row=dict(request_id=key,catalog_path=target,action=action,node_recursive=recursive,
@@ -477,7 +477,7 @@ class ENVIHostedCaseTest(unittest.TestCase):
                 elif failure=='denial':payload['source_data']='leaked'
             if code not in statuses:raise ValueError('unexpected status '+str(code))
             return SimpleNamespace(payload=payload,raw=raw)
-        client=SimpleNamespace(request=request);auth.issuer=client
+        client=SimpleNamespace(request=request);auth.issuer=SimpleNamespace(request=request)
         def find(client,engine,name,label):
             if not allowed(name,'metadata_read'):raise RuntimeError('metadata hidden')
             return dict(id=name,full_name=name)
@@ -491,8 +491,13 @@ class ENVIHostedCaseTest(unittest.TestCase):
             self.assertEqual(action,'node-delete');state['removed']=True
             if failure=='cleanup':raise RuntimeError('source cleanup failed')
             return dict(objects_removed=6,sources_unchanged=True)
+        def scan(actor, engine, deadline, scope):
+            self.assertIs(actor, auth.issuer)
+            self.assertEqual(engine, 12)
+            events.append(('scan', scope))
+            return 'scan-' + str(len(events))
         owner=SimpleNamespace(find_fixture_item=find,build_item_locator=lambda engine,item:item['full_name'],
-            validate_model_bundle=OWNER.validate_model_bundle,wait_for_meta_scan=lambda *a,**k:events.append(('scan',k['scope'])))
+            validate_model_bundle=OWNER.validate_model_bundle,wait_for_meta_scan=scan)
         report=dict(checks={},commands=[],cleanup={})
         def run():return CASE.verify_minio_node_scope(client,auth,12,'bucket',spec,owner,physical,180,
             clock=lambda:state['now'],sleep=lambda n:state.update(now=state['now']+n),evidence=report)
@@ -509,6 +514,10 @@ class ENVIHostedCaseTest(unittest.TestCase):
         self.assertEqual(state['active'],{});self.assertTrue(state['removed'])
         self.assertEqual(report['cleanup'],dict(zero_current_source_rules=True,future_objects_removed=True))
         self.assertEqual(events[0],('grant','metadata_read',True))
+        self.assertEqual([row['principal_id'] for row in report['source_scans']], ['34','34'])
+        self.assertEqual(len({row['execution_id'] for row in report['source_scans']}), 2)
+        self.assertEqual([e[1] for e in events if e[0]=='scan'],
+                         [dict(catalog_paths=['bucket/envi']), dict(catalog_paths=['bucket/envi-neighbor'])])
 
     def test_minio_node_failure_always_cleans_owned_grants_and_future_objects(self):
         for failure in ('read','bytes','denial','create','cleanup'):
@@ -677,7 +686,7 @@ class ENVIHostedCaseTest(unittest.TestCase):
         client=SimpleNamespace(request=request);issuer=SimpleNamespace(request=mock.Mock(side_effect=AssertionError('initializer must not consume content')))
         scans=[]
         def scan(actor,engine,deadline,scope):
-            self_test.assertIs(actor,issuer if engine==14 else client,'NFS scans must use the approved initializer, never the consumer')
+            self_test.assertIs(actor,issuer,'Explicit path scans require engine management authority')
             self_test.assertEqual(scope,{'catalog_paths':['envi'if engine==14 else 'bucket/envi']})
             execution='scan-'+str(len(scans)+1);scans.append((engine,execution));return execution
         def find(client,engine,name,label):
@@ -737,7 +746,7 @@ class ENVIHostedCaseTest(unittest.TestCase):
         self.assertEqual(len(CASE.ENVI_INITIALIZER_PERMISSIONS),13)
         self.assertEqual(report['source_authorization']['initializer_permissions_verified'],sorted(CASE.ENVI_INITIALIZER_PERMISSIONS))
         self.assertEqual(len(scans),10);self.assertEqual(len(report['source_scans']),10)
-        for storage,engine,principal,path in [('minio',12,'33','bucket/envi'),('nfs',14,'34','envi')]:
+        for storage,engine,principal,path in [('minio',12,'34','bucket/envi'),('nfs',14,'34','envi')]:
             rows=[row for row in report['source_scans']if row['storage']==storage]
             self.assertEqual([r['phase']for r in rows],['initial','composition-change','composition-restore','header-version-change','header-version-restore'])
             self.assertTrue(all(r['principal_id']==principal and r['engine_id']==engine and r['catalog_paths']==[path]and (engine,r['execution_id'])in scans for r in rows))

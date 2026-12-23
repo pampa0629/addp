@@ -189,6 +189,9 @@ func suiteSourceInitializerPermissions(suite string) []string {
 		if suite == "ontology-agent-protection" || suite == "hdfs-spark-consumer-flow" || suite == "security-mysql-owner-protection" || suite == "transfer-relational-sql-etl" || suite == "highgo-consumer-flow" || (suite == "manager-internal-artifact-lineage" && slices.Contains([]string{"native-envi", "native-grib", "native-raster-media", "native-table-avro", "native-table-feather", "delimited-read-settings", "filegdb-export", "filegdb-mysql-export", "filegdb-authorization", "nfs-tiff-metadata-grant"}, os.Getenv("ADDP_ONLINE_MANAGER_CASE"))) {
 			permissions = append(permissions, "meta.scan_task.execute", "meta.scan_task.read")
 		}
+		if suite == "transfer-relational-sql-etl" {
+			permissions = append(permissions, "system.engine_access_grant.approve")
+		}
 		return permissions
 	default:
 		return nil

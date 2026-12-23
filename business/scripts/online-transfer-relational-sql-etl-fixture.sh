@@ -39,8 +39,8 @@ database=transfer_fixture
 owner=transfer-relational-sql-etl
 action=${1:-}
 case "$action" in
-  start|evolve|write-failures|binary-roundtrip|manager-import|header-target|object-facts|rustfs-orders|rustfs-node-seed|rustfs-root-seed|rustfs-node-gets|verify|stop|status) ;;
-  *) fail "usage: bash business/scripts/online-transfer-relational-sql-etl-fixture.sh start|evolve|write-failures|binary-roundtrip|manager-import|header-target|object-facts|rustfs-orders|rustfs-node-seed|rustfs-root-seed|rustfs-node-gets|verify|stop|status" ;;
+  start|evolve|write-failures|binary-roundtrip|manager-import|header-target|object-facts|rustfs-orders|rustfs-node-seed|rustfs-root-seed|rustfs-node-gets|mongodb-node-seed|mongodb-root-seed|verify|stop|status) ;;
+  *) fail "usage: bash business/scripts/online-transfer-relational-sql-etl-fixture.sh start|evolve|write-failures|binary-roundtrip|manager-import|header-target|object-facts|rustfs-orders|rustfs-node-seed|rustfs-root-seed|rustfs-node-gets|mongodb-node-seed|mongodb-root-seed|verify|stop|status" ;;
 esac
 [ "$#" -eq 1 ] || fail "exactly one action is required"
 containers=("$container" "$mongodb_container" "$doris_container" "$clickhouse_container" "$minio_container" "$rustfs_container")
@@ -118,7 +118,9 @@ fixture.activities.insertMany([
   {_id: 'activity-2', status: 'inactive', title: {date: '2026-01-02', level: 'moderate'}, leader: {personid: 'person-2', userInfo: {nickName: 'Bob'}}},
   {_id: 'activity-3', status: 'active', title: {date: '2026-01-03', level: 'hard'}, leader: {personid: 'person-3', userInfo: {nickName: 'Carol'}}}
 ]);
-fixture.createUser({user: 'transfer_reader', pwd: process.env.TRANSFER_MONGODB_PASSWORD, roles: [{role: 'read', db: 'transfer_fixture'}]});
+db.getSiblingDB('transfer_neighbor').activities.insertOne({_id: 'other', status: 'neighbor'});
+fixture.createUser({user: 'transfer_reader', pwd: process.env.TRANSFER_MONGODB_PASSWORD,
+                    roles: [{role: 'read', db: 'transfer_fixture'}, {role: 'read', db: 'transfer_neighbor'}]});
 JS
   then
     mongodb_readiness_diagnostics
@@ -590,6 +592,18 @@ PY_DESCRIPTOR
   rustfs-node-gets)
     assert_owned "$rustfs_container"
     docker logs "$rustfs_container" 2>&1 | python3 -c 'import sys; print(sum("GetObject request started with " in line for line in sys.stdin))'
+    ;;
+  mongodb-node-seed)
+    assert_owned "$mongodb_container"
+    mongodb_shell <<'JS'
+db.getSiblingDB('transfer_fixture').later.insertOne({_id: 'future', status: 'same-db'});
+JS
+    ;;
+  mongodb-root-seed)
+    assert_owned "$mongodb_container"
+    mongodb_shell <<'JS'
+db.getSiblingDB('transfer_neighbor').later.insertOne({_id: 'future', status: 'other-db'});
+JS
     ;;
   rustfs-node-seed|rustfs-root-seed)
     assert_owned "$rustfs_container"

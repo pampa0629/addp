@@ -441,7 +441,7 @@ esac
         self.assertFalse(self.mongodb_state.exists())
         self.assertIn('--tmpfs /data/db --tmpfs /data/configdb', commands)
         self.assertIn('mongo:7.0', commands)
-        self.assertIn("roles: [{role: 'read', db: 'transfer_fixture'}]", commands)
+        self.assertIn("roles: [{role: 'read', db: 'transfer_fixture'}, {role: 'read', db: 'transfer_neighbor'}]", commands)
         self.assertIn("nickName: 'Alice'", commands)
         mongo_descriptor = self.secrets / 'transfer-mongodb-engine.json'
         self.assertEqual(stat.S_IMODE(mongo_descriptor.stat().st_mode), 0o600)
@@ -546,6 +546,17 @@ esac
         result = self.run_fixture('verify', ADDP_TEST_NATIVE_VALUES='5|1411.50|5|0|5')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('native target does not prove', result.stderr)
+
+    def test_mongodb_new_collections_are_confined_to_the_owned_fixture(self):
+        for action, database in (("mongodb-node-seed", "transfer_fixture"), ("mongodb-root-seed", "transfer_neighbor")):
+            self.mongodb_state.write_text("foreign-owner")
+            self.assertNotEqual(self.run_fixture(action).returncode, 0)
+            self.assertNotIn("later.insertOne", self.log.read_text())
+            self.mongodb_state.write_text("transfer-relational-sql-etl")
+            result = self.run_fixture(action)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"getSiblingDB('{database}').later.insertOne", self.log.read_text())
+            self.log.write_text("")
 
     def test_refuses_foreign_mongodb_before_creating_or_removing_any_fixture(self):
         self.mongodb_state.write_text('foreign-owner')

@@ -86,7 +86,7 @@ func TestIntegrationPostgresQualityCheckPersistsRuleIdentity(t *testing.T) {
 	executor := NewCheckExecutor(systemClient, planRepo, 1)
 	workerCtx, cancelWorker := context.WithCancel(context.Background())
 	defer cancelWorker()
-	executor.StartWorker(workerCtx, func() bool { return true })
+	executor.StartWorker(t.Context(), workerCtx, func() bool { return true })
 
 	executionID, err := planSvc.Run(context.Background(), tenantID, task.ID, userID, "addp_at_quality_user", models.PlanRunRequest{})
 	if err != nil {
@@ -167,7 +167,7 @@ func TestIntegrationPostgresQualityCheckPersistsRuleIdentity(t *testing.T) {
 	planSvc.checkTimeout = 20 * time.Millisecond
 	timeoutExecutor := NewCheckExecutor(systemClient, planRepo, 1)
 	timeoutWorkerCtx, cancelTimeoutWorker := context.WithCancel(context.Background())
-	timeoutExecutor.StartWorker(timeoutWorkerCtx, func() bool { return true })
+	timeoutExecutor.StartWorker(t.Context(), timeoutWorkerCtx, func() bool { return true })
 	defer func() {
 		cancelTimeoutWorker()
 		timeoutExecutor.StopWorker()
@@ -217,7 +217,7 @@ func TestIntegrationPostgresQualityCheckPersistsRuleIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	finalExecutor := NewCheckExecutor(systemClient, planRepo, 1)
-	finalExecutor.StartWorker(context.Background(), func() bool { return true })
+	finalExecutor.StartWorker(t.Context(), context.Background(), func() bool { return true })
 	defer finalExecutor.StopWorker()
 	runAndWait := func() *commonExecution.TaskExecution {
 		t.Helper()
@@ -321,7 +321,7 @@ func TestIntegrationPostgresQualityWorkerHonorsConcurrencyLimit(t *testing.T) {
 	planSvc := NewPlanService(planRepo, 5*time.Second).WithClients(systemClient, commonClient.NewSystemExecutionAuthorizationClient(systemServer.URL, systemServer.Client()))
 	executor := NewCheckExecutor(systemClient, planRepo, 2)
 	workerCtx, cancelWorker := context.WithCancel(context.Background())
-	executor.StartWorker(workerCtx, func() bool { return true })
+	executor.StartWorker(t.Context(), workerCtx, func() bool { return true })
 	defer func() {
 		cancelWorker()
 		executor.StopWorker()

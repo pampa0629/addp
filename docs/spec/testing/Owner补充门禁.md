@@ -61,7 +61,7 @@
 | Manager T3 | `data_type=key_value` 浏览／详情、二进制、大整数、score 文本、stream 字段序。 |
 | T4 `make test-online ONLINE_SUITE=redis-consumer-flow` | System server→keyspace、Meta 重扫稳定 DataItem、九种原生预览、page=2 拒绝及同 User／Tenant 的真实 Console、截图与报告。 |
 
-`redis-hosted-t4` 只手工触发。用 tmpfs、独立登记者和授权办理人，普通 User 不增权限。扫描后先核不可见、拒读。持久记录请求 ID，凭 Meta 独立读取摘要签发唯一 keyspace read，消费前移除登记、签发凭据。退出按原请求撤权，核不可见、拒读。已取原定位符时还须复核 Manager 列表、续页、详情均为 403，写 `redis-cleanup.json`。[业务 Redis](../../../business/README.md#business-redis)
+`redis-hosted-t4` 只手工触发。用 tmpfs、独立登记者和授权办理人，普通 User 不增权限。扫描后先核不可见、拒读。持久记录请求 ID，凭 Meta 独立读取摘要签发唯一 keyspace read，消费前移除登记、签发凭据。单项验收结束按原请求撤权，核不可见、拒读。已取原定位符时还须复核 Manager 列表、续页、详情均为 403，写 `redis-cleanup.json`。原单项撤权通过后，分别只授一笔递归 server read，验证主动撤权和自然到期。独占夹具在首次签发后新增一键，Manager 仍用原 keyspace，逐键核十个原生样本。两次失权都要核元数据隐藏、列表、实际续页及新旧键详情拒读。到期用历史记录核对时间和未撤销状态。证据写 `redis-node-read.json`。[业务 Redis](../../../business/README.md#business-redis)
 
 双域纳管、主机关联、HTTP SD、采样、Console 和清理另走[平台指标设施独占门禁](#平台指标设施独占门禁)。
 
