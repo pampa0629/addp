@@ -159,7 +159,9 @@ Manager Hosted 的 Infra MinIO 缓存仅按 Infra 输入精确命中。键绑定
 | 独立输入 | 保留验证 |
 | --- | --- |
 | 外部表格格式契约、读取器及对应说明 | 仅 PR 可在预检后只跑 `make test-format-documentation`，Go 全仓、产品构建和实库另选。模块接入、权限、迁移、共享依赖或 CI 编排同改走完整平台。 |
-| 完整平台中的格式校验 | 以 `GOWORK=off` 编译 Common 并读取规范。仅 CI 与测试脚本、计划或测试规范、模块后端 Go 文件和已登记的历史对象准备可省此项。Common、格式规范、Makefile、Go 环境及本地默认保留。 |
+| 完整平台中的格式校验 | 以 `GOWORK=off` 编译 Common 并读取规范。仅 CI 与测试脚本、计划或测试规范、模块后端 Go 文件和已登记的历史对象准备可省此项。Common 默认保留。仅 Redis 就绪实现、对应单测与两份健康及指标说明同改时，确认前后版本均无 Common 生产代码或 builtin 测试引用 modulelifecycle 才可省此项。格式规范、Makefile、Go 环境及本地保留。 |
+| Knowledge 检索 | PR 和主线推送仅改 `Knowledge.search` 异步方法体，可附现有后端单测和接入计划。保留预检、文档检查与独立 Knowledge PostgreSQL 及撤权验证。签名、装饰器、其他方法或入口变化恢复完整平台。 |
+| 选路维护 | 共享前端直属单测的精确分支由选择器专项和前端登记覆盖。Release 单独识别容量测试目标的登记变化，仍核 Make 调用关系，实库脚本、直接输入及未知目标照常选路。 |
 | K3s Lima 观察脚本、单测或 `scripts/prod/k3s-release.md` | 含本地 `make test-changed`，查空白、文档链接、Python 与构建登记，跑 `make test-k3s-release`。 |
 | [已登记独立单测](../../../scripts/test/platform_test_scope.py) | 含本地，保留空白、Python 登记、镜像脚本语法和构建登记。模块选路单测加前端登记，Manager PostgreSQL 加模拟测试、T2 登记及独立实库选路。Online 共用一次登记与分发器，按文件选 Elasticsearch、Meta 扫描、Orchestrator、OceanBase 或 TiDB 确定性目标。 |
 | Manager ORC、Avro、Feather 或分隔文本场景单测 | 语法检查及四文件测试组。Avro 仅在同一故障测试内按编码器与 codec 复用不可变字节。元数据、任务和清理逐场景独立，成功、重复编码及真实运行独立。 |

@@ -323,6 +323,21 @@ class SelectModuleGateTest(unittest.TestCase):
             event = self.commit(MODULE.MODULE_SELECTOR, source.replace(line, replacement))
             self.assertEqual(MODULE.select_module(self.repository, "sample", self.prepare_release(event))[0], selected)
 
+    def test_release_isolates_capacity_recipe_but_not_monitor_inputs(self):
+        source = SCRIPT.read_text()
+        prefix, sep, helper = source.partition("def release_reads_make_changes(")
+        target = '"test-vector-topology-capacity-runner",'
+        before = prefix + sep + helper.replace(target, "", 1)
+        marker = '"test-online-core-runner", "test-online-shared-unit",'
+        after = before.replace(marker, marker + target, 1)
+        self.assertNotEqual(before, after)
+        self.base = self.commit(MODULE.MODULE_SELECTOR, before)["ADDP_CI_HEAD"]
+        event = self.commit(MODULE.MODULE_SELECTOR, after)
+        for env in (event, event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}):
+            self.assertFalse(MODULE.select_module(self.repository, "sample", self.prepare_release(env))[0])
+        event = self.commit(MODULE.MODULE_SELECTOR, after.replace(target, '"test-monitor-minio-observation",'))
+        self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(event))[0])
+
     def test_release_make_allowlist_does_not_hide_product_inputs(self):
         source = SCRIPT.read_text()
         prefix, sep, helper = source.partition("def release_reads_make_changes(")
@@ -2603,6 +2618,27 @@ class SelectModuleGateTest(unittest.TestCase):
 
         self.commit("docs/spec/testing/CI与交付规范.md")
         self.commit("scripts/ci/select-module-gate_test.py")
+        # Compare both insertion and removal against the registered unit-only branch.
+        fallback = "            elif frontend_platform_only(files):"
+        unit = r"""            elif (files and environment["ADDP_CI_EVENT"] in {"pull_request", "push"}
+                  and all(re.fullmatch(r"common-frontend/(basic|chart|map|graph)/tests/[A-Za-z0-9_-]+\.test\.mjs", path)
+                          for path in files)
+                  and all(row.startswith(":100644 100644 ") for row in git_paths(
+                      repository, ["diff", "--raw", "--no-renames", "-z", base, head, "--"])[::2])):
+                # These direct test files run in test-common-frontend. Subdirectories
+                # include cross-module browser fixtures and retain the full gate.
+                platform_checks = "frontend"
+"""
+        self.assertEqual(source.count(fallback), 1)
+        without = source.replace(unit, "")
+        with_unit = without.replace(fallback, unit + fallback)
+        event = self.commit(path, without if source == with_unit else with_unit)
+        check(event, "selector")
+        check(event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}, "selector")
+        check(event | {"ADDP_CI_EVENT": "schedule"}, "full")
+        for unsafe in (unit.replace('row.startswith(":100644 100644 ")', 'True'),
+                       unit.replace('platform_checks = "frontend"', 'platform_checks = "preflight"')):
+            check(self.commit(path, without.replace(fallback, unsafe + fallback)), "full")
         marker = "def platform_online_targets(files: list[str]) -> list[str]:"
         edit = source.replace(marker, marker + "\n        return ['test-online-registration-unit']")
         self.assertNotEqual(edit, source)
