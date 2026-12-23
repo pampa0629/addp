@@ -41,7 +41,7 @@ Console 选源，固定 SQL 用基础构造器投影及两参数过滤，写 PG 
 | 链路 | 关键断言与独立核验 |
 | --- | --- |
 | Shapefile 私有导入 | 实页上传固定两点 ZIP，核 namespace／CPG、当前 User 持久 sync、Transfer execution、自动 deep 和树刷新。`metadata_scan` 的 `basic_execution_id` 与 deep `execution_id` 均向 Meta 核深度、终态、共同父／Tenant／User／目标引擎。Business `manager-import` 独立核 PostGIS 全值／坐标／SRID。 |
-| 读取隔离 | 用真实父子 UUID，绑定源码／Run／Tenant／User。非上传者启动原任务须零读写拒绝，普通 User 直调 Inspect 拒绝，专业详情只给安全诊断。受理即记任务／execution，后续失败仍按 ID 清理。 |
+| 读取隔离 | 用真实父子 UUID，绑定源码／Run／Tenant／User。非上传者先无目标写权启动原任务，须在目标写检查返回 403。仅在隔离 PG 的 public 范围临时按前述三项动作授予该用户快照替换所需写权，重新启动并核对本次写授权审计命令，须由私有源保护返回 `data_protection_required`，随后逐笔撤销。两次拒绝执行 UUID 不同，均须零行、零字节读写且未触发扫描，脱敏结论见 `manager-import-denials.json`。普通 User 直调 Inspect 拒绝，专业详情只给安全诊断。受理即记任务／execution，后续失败仍按 ID 清理。 |
 | 初始使用权 | 授权终态后重开 namespace，上传者实读两点，旁观者隐藏／拒读。准备者仅查当次唯一 `task_production` until_revoked read 历史，核接收方／边界。撤后历史保持、目录隐藏／预览拒绝，页面失败也沿原执行撤已签 Grant。 |
 | 对象上传 | 同 User 经 `/uploads` 写 CSV＋五成员 Shapefile 至自有 MinIO，真实 Meta UUID 核 source=manager、原 User／Tenant／Engine、deep 及直接上传。自动扫后目录空，仅给 `transfer-upload/upload-check.csv`、`transfer-upload/points.shp` 签 15 分钟 metadata_read，结构同身份且消费权限不变。撤后目录空、详情 404，部分失败仍清。 |
 | 物理原件 | 独立读六对象全字节／SHA／大小／ETag／时间。CSV 大小为相等正整数，时间同一时刻、ETag 原样。Shapefile 单一 multi，大小为五成员之和且 refs 精确，源随 tmpfs 销毁。 |
