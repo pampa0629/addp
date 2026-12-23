@@ -32,7 +32,9 @@ Transfer 执行记录统一存储在 `common.task_executions`。本文说明关�
 
 ## 三、metadata 中的 checkpoint 字段
 
-Transfer 将 checkpoint 观测信息写入 `metadata`。以下仅为持久结构示例，不是公开 DTO 或恢复通过证据：
+Transfer 将 checkpoint 观测信息写入 `metadata`。表快照的批次进度表示写入器已接收的数据量。写入器成功关闭后，最终回调才把 `target_committed` 置为 `true`。中间批次的 `false` 表示尚未确认整个快照提交，无法据此推断目标表已有行数。
+
+以下仅为持久结构示例，不是公开 DTO 或恢复通过证据：
 
 ```json
 {
@@ -44,6 +46,7 @@ Transfer 将 checkpoint 观测信息写入 `metadata`。以下仅为持久结构
     "records_read": 20000,
     "records_written": 20000,
     "target_committed": true,
+    "final": true,
     "resume_marker": {
       "version": "resume.marker/v1",
       "provider": "parquet.scope_table_reader",
