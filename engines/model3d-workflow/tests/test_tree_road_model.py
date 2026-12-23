@@ -65,3 +65,46 @@ def test_road_island_can_touch_outer_ring_at_a_vertex(tmp_path):
     source.write_text(json.dumps(data))
     result = invoke_operator("road_model", {"access_plan": plan(source, target)})
     assert result["conversion"]["road_count"] == 1
+
+
+def test_rounded_crown_follows_rotated_footprint_and_preserves_height():
+    import math
+    import numpy as np
+    from shapely import affinity, box
+    from tree_model import _crown_axes, _mesh
+
+    for width, expected_ratio in [(8, 2.), (24, 2.25)]:
+        shape = affinity.rotate(box(0, 0, 4, width), 30)
+        stretch, angle = _crown_axes(shape)
+        vertices, faces, materials = _mesh(0, 0, 3, 10, .12, 12, stretch=stretch, angle=angle)
+        points = np.asarray(vertices)
+        assert points[:, 1].min() == 0 and points[:, 1].max() == 10
+        xy = points[:, [0, 2]] * [1, -1]
+        np.testing.assert_allclose(np.linalg.norm(xy[points[:, 1] == 0], axis=1), .12)
+        theta = math.radians(30)
+        major = xy @ [-math.sin(theta), math.cos(theta)]
+        minor = xy @ [math.cos(theta), math.sin(theta)]
+        np.testing.assert_allclose(major.max() / minor.max(), expected_ratio)
+        np.testing.assert_allclose(major.max() * minor.max(), 3 ** 2)
+        assert major[points[:, 1] >= 8.5].max() > .7 * major.max()
+
+        # Every directed canopy edge has a reverse edge, including along the underside.
+        edges = [(a, b) for face, material in zip(faces, materials) if material == 1
+                 for a, b in zip(face, face[1:] + face[:1])]
+        assert len(edges) == len(set(edges))
+        assert set(edges) == {(b, a) for a, b in edges}
+
+
+def test_tree_materials_are_matte_and_repeatable(tmp_path):
+    from tree_model import build_scene
+
+    source = tmp_path / "trees.geojson"
+    polygons(source)
+    first, binary, _ = build_scene(source, {})
+    second, repeated, _ = build_scene(source, {})
+    assert first == second and binary == repeated
+    trunk, crown = first["meshes"][0]["primitives"]
+    assert trunk["material"] != crown["material"]
+    for part in (trunk, crown):
+        material = first["materials"][part["material"]]
+        assert material["pbrMetallicRoughness"]["metallicFactor"] == 0
