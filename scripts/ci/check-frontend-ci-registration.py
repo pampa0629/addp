@@ -100,6 +100,7 @@ def reused_frontends(repository: Path, environment: dict[str, str], selected: li
         return {}
     browser_args = {
         "agent": "", "console": "", "inference": "", "manager": "", "monitor": "", "quality": "", "system": "",
+        "model": "", "ontology": "", "portal": "", "security": "", "standard": "", "transfer": "", "workbench": "",
         "develop": " --config=playwright.config.mjs",
         "orchestrator": " --grep-invert 'responsive orchestration dialog snapshots'",
     }
@@ -127,7 +128,7 @@ def reused_frontends(repository: Path, environment: dict[str, str], selected: li
             passed = re.findall(r"(?m)^\S+Z +([1-9]\d*) passed \(", logs)
             commands = re.findall(r"(?m)^\S+Z > node \.\./\.\./scripts/test/frontend-browser-gate\.mjs([^\r\n]*)", logs)
             expected = " " + entry["spec"] if "spec" in entry else browser_args[entry["module"]]
-            if (commands != [expected] or len(started) != 1 or started != passed
+            if (record.get("failure_stage") is not None or commands != [expected] or len(started) != 1 or started != passed
                     or not re.search(r"(?m)^\S+Z ##\[group\]Run npx playwright install --with-deps chromium\r?$", logs)
                     or not re.search(r"(?m)^\S+Z > vite build\r?$", logs)):
                 continue
