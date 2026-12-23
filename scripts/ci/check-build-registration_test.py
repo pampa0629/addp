@@ -2050,7 +2050,7 @@ class BuildRegistrationTest(unittest.TestCase):
             "\t@python3 scripts/ci/select-module-gate_test.py\n\t@python3 scripts/test/changed-gate_test.py\n\n"
             "test-platform-checks:\n\t@python3 scripts/ci/update-cli-version_test.py\n"
             '\t@[ "$${PLATFORM_FORMAT_DOCS:-}" = unaffected ] || $(MAKE) test-format-documentation\n'
-            "\t@$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1\n"
+            "\t@$(MAKE) test-vector-topology-capacity-runner test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1 $(if $(filter success,$(PLATFORM_PREFLIGHT)),-o test-gate-selection-unit)\n"
             "\t@$(MAKE) test-execution-fixtures\n\t@$(MAKE) test-projection-store-ownership\n\n"
             "test-online-runner: test-online-core-runner test-raster-online-runner\n"
             "test-online-core-runner: test-redis-core-online-runner test-notebook-storage-online-runner test-online-registration-unit\n\n"
@@ -2080,6 +2080,7 @@ class BuildRegistrationTest(unittest.TestCase):
             "      - run: |\n          sudo apt-get install -y --no-install-recommends ripgrep\n"
             "        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
             "      - run: make test-platform-checks\n        env:\n          PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}\n"
+            "          PLATFORM_PREFLIGHT: ${{ steps.platform-preflight.outcome }}\n"
             "          PLATFORM_FORMAT_DOCS: ${{ steps.changed-whitespace.outputs.format_docs }}\n"
             "          GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ steps.platform-sources.outputs.objects }}\n"
             "        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
@@ -2321,7 +2322,7 @@ class BuildRegistrationTest(unittest.TestCase):
         makefile = self.repository / "Makefile"
         original = makefile.read_text(encoding="utf-8")
         for removed, expected in (
-            ("\t@$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1\n",
+            ("\t@$(MAKE) test-vector-topology-capacity-runner test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1 $(if $(filter success,$(PLATFORM_PREFLIGHT)),-o test-gate-selection-unit)\n",
              "Makefile test-platform must run dev lifecycle and Online checks together"),
             ("\t@bash scripts/test/dev-lifecycle-and-build.sh\n",
              "Makefile test-dev-lifecycle must run the dev lifecycle tests"),
@@ -2675,12 +2676,22 @@ python3() {
     def test_platform_cannot_keep_lifecycle_while_omitting_online_checks(self) -> None:
         makefile = self.repository / "Makefile"
         original = makefile.read_text()
-        invocation = "$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1"
-        for replacement in ("$(MAKE) test-dev-lifecycle", invocation + " || true"):
+        invocation = "$(MAKE) test-vector-topology-capacity-runner test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1 $(if $(filter success,$(PLATFORM_PREFLIGHT)),-o test-gate-selection-unit)"
+        for replacement in ("$(MAKE) test-dev-lifecycle", invocation + " || true",
+                            invocation.replace("$(PLATFORM_PREFLIGHT)", "success"),
+                            invocation.replace("-o test-gate-selection-unit", "-o test-online-registration-unit")):
             with self.subTest(replacement=replacement):
                 makefile.write_text(original.replace(invocation, replacement))
                 self.assertIn("Makefile test-platform must run dev lifecycle and Online checks together",
                               MODULE.validate_registration(self.repository))
+
+    def test_platform_requires_the_same_jobs_preflight_result(self):
+        workflow = self.repository / ".github/workflows/platform-ci.yml"
+        original = workflow.read_text()
+        for value in ("success", "${{ steps.platform-preflight.conclusion }}", ""):
+            workflow.write_text(original.replace("${{ steps.platform-preflight.outcome }}", value))
+            self.assertIn("Platform CI must run the remaining checks once after a successful preflight",
+                          MODULE.validate_registration(self.repository))
 
     def test_platform_must_select_each_shared_online_owner(self) -> None:
         makefile = self.repository / "Makefile"

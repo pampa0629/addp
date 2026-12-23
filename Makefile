@@ -274,9 +274,8 @@ test-geopython-workflow: ## 运行 GeoPython GDAL 确定性回归测试
 test-vector-topology-capacity: ## 手工 Linux 容量基线，4 CPU/2 GiB/无 swap/每档180秒，不计业务T4
 	@python3 -m scripts.test.vector-topology-capacity
 
-test-vector-topology-capacity-runner: ## 验证容量矩阵、资源限制、镶嵌重扫和隔离生命周期，不执行大规模负载
-	@python3 -m unittest scripts/test/vector-topology-capacity_test.py scripts/test/raster-workflow-capacity-online_test.py scripts/test/online-raster-capacity-fixture_test.py scripts/test/online-hosted-raster-capacity-gate_test.py scripts/test/online-engine-registration_test.py scripts/test/online-gate_test.py scripts.ci.check-online-ci-registration_test.OnlineCIRegistrationTest.test_capacity_requires_full_scene_resource_profile_and_owner_regressions
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture
+test-vector-topology-capacity-runner: test-online-dispatcher-unit test-online-engine-registration-unit test-online-go-fixture-unit ## 验证容量矩阵、资源限制、镶嵌重扫和隔离生命周期，不执行大规模负载
+	@python3 -m unittest scripts/test/vector-topology-capacity_test.py scripts/test/raster-workflow-capacity-online_test.py scripts/test/online-raster-capacity-fixture_test.py scripts/test/online-hosted-raster-capacity-gate_test.py scripts.ci.check-online-ci-registration_test.OnlineCIRegistrationTest.test_capacity_requires_full_scene_resource_profile_and_owner_regressions
 	@python3 scripts/ci/check-python-ci-registration.py --repository "$(CURDIR)"
 	@python3 scripts/ci/check-online-ci-registration.py --repository "$(CURDIR)"
 
@@ -1662,7 +1661,7 @@ test-platform-checks:
 	@[ "$${PLATFORM_FORMAT_DOCS:-}" = unaffected ] || $(MAKE) test-format-documentation
 	@$(MAKE) test-infra-minio-cache
 	@$(MAKE) test-platform-review
-	@$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1
+	@$(MAKE) test-vector-topology-capacity-runner test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1 $(if $(filter success,$(PLATFORM_PREFLIGHT)),-o test-gate-selection-unit)
 	@$(MAKE) test-infra-backup
 	@$(MAKE) test-platform-oceanbase-cluster-runner test-platform-oceanbase-local-vm-runner
 	@$(MAKE) test-business-config
@@ -1684,7 +1683,6 @@ test-platform-checks:
 	@$(MAKE) test-k3s-pilot
 	@$(MAKE) test-k3s-release
 	@$(MAKE) test-frontend-ci-registration
-	@$(MAKE) test-vector-topology-capacity-runner
 	@$(MAKE) test-t2-ci-registration
 	@python3 scripts/ci/check-release-eligibility_test.py
 	@$(MAKE) test-release-runner
