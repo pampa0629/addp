@@ -34,7 +34,7 @@
 - **采集**　Redis 查自身编译、Redis／Valkey 夹具、生命周期及工作流。数据库和 MinIO 分查登记与共享依赖，MinIO 保留 Business 触发。两个观测 Redis 实例共用固定摘要镜像，Valkey 另取，准备失败停止。
 - **翻译例外**　声明受测引擎的原生和 Monitor 指标门禁，仅在 Common 两份现有 TOML 只新增其他引擎的 `engine.<引擎>.<消息>` 普通字符串时，可沿用 Go workspace 编译结果。跨组件实源由 Release/T2 全量验。涉及当前引擎、认证、其他域、修改删除或解析不明仍按原规则。
 - **键与缓存**　分查产品包、模块依赖、服务与夹具。原生键在 Meta 只测 `internal/scanruntime`，用 `GOWORK=off go list -deps -test ./internal/scanruntime` 核依赖。核心缓存验 Meta 服务执行锁，使用固定提交的身份夹具与仓内补丁。当前分支 Online 命令另做直接测试和 Hosted 验收。
-- **镜像准备**　Common、Business 单 Redis、核心缓存及 Inference PostgreSQL 按 Compose 固定来源和摘要只拉缺失镜像，启动禁隐式拉取。仅 `toomanyrequests: Rate exceeded` 或 `toomanyrequests: Data limit exceeded` 保留首错，错开 5～14 秒再拉取一次。仅核心缓存测试的 `redis-infra` 在这次机会改用 Docker Hub 官方 Redis，核对与首选 ECR 相同的 7.2.13 版本和固定索引摘要，启动沿用准备成功的引用。其他服务沿用各自原来源。其余错误或再失败即停，初始化和断言不重试，原时限与清理不变。核心缓存逐服务准备、分阶段创建，单验切换只准备该阶段。
+- **镜像准备**　Common、Business 单 Redis、核心缓存及 Inference PostgreSQL 按 Compose 固定来源和摘要只拉缺失镜像，启动禁隐式拉取。仅 `toomanyrequests: Rate exceeded` 或 `toomanyrequests: Data limit exceeded` 保留首错，错开 5～14 秒再拉取一次。核心缓存的 `redis-infra`、Monitor 观察夹具共用同一摘要的 `redis` 与 `redis-infra`、Inference 的 `postgres` 仅在末行明确限流时，利用这次机会改用 Docker Hub 官方 Redis 7.2.13 或 PostgreSQL 15。切换前后核对来源、版本和固定索引摘要，启动沿用准备成功的引用。Monitor 只拉一次 Redis 镜像，Valkey 单独准备，其他服务沿用各自原来源。其余错误或再失败即停，初始化和断言不重试，原时限与清理不变。核心缓存逐服务准备、分阶段创建，单验切换只准备该阶段。
 
 ## 辅助 macOS 定时巡检
 
