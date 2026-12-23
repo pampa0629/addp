@@ -19,15 +19,28 @@ func (p *PostgreSQLPlugin) PrepareTableTarget(ctx context.Context, connInfo plug
 	if err != nil {
 		return plugin.TableTargetPreparation{}, err
 	}
-	dsn, err := p.BuildDSN(connInfo)
-	if err != nil {
-		return plugin.TableTargetPreparation{}, fmt.Errorf("build postgresql target dsn: %w", err)
+	var db *sql.DB
+	if w := plugin.CurrentBoundedWrite(ctx); w != nil && p.identity == nil {
+		// Borrow only for registered, versioned preparation. The pool belongs to
+		// the engine manager; the write session still owns its COPY connection.
+		if path.EngineID == 0 || w.Version <= 0 || !w.Match(path, w.Version) {
+			return plugin.TableTargetPreparation{}, plugin.ErrBoundedTargetChanged
+		}
+		db, err = p.registeredDB(connInfo, path.EngineID, w.Version)
+		if err != nil {
+			return plugin.TableTargetPreparation{}, fmt.Errorf("borrow postgresql target pool: %w", err)
+		}
+	} else {
+		dsn, err := p.BuildDSN(connInfo)
+		if err != nil {
+			return plugin.TableTargetPreparation{}, fmt.Errorf("build postgresql target dsn: %w", err)
+		}
+		db, err = sql.Open(p.sqlDriverName(), dsn)
+		if err != nil {
+			return plugin.TableTargetPreparation{}, fmt.Errorf("open postgresql target connection: %w", err)
+		}
+		defer db.Close()
 	}
-	db, err := sql.Open(p.sqlDriverName(), dsn)
-	if err != nil {
-		return plugin.TableTargetPreparation{}, fmt.Errorf("open postgresql target connection: %w", err)
-	}
-	defer db.Close()
 	// Catalog presence is not filtered by information_schema privileges. Absence
 	// is only an observation; the strict CREATE below must win the actual name.
 	var existed bool

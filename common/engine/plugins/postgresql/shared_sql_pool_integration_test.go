@@ -17,6 +17,46 @@ import (
 func TestIntegrationPostgresSharedSQLPool(t *testing.T) {
 	db, provider, info := openPostgresPrepareIntegration(t, true)
 	t.Cleanup(func() { _ = db.Close() })
+	t.Run("bounded target preparation respects the shared pool and engine version", func(t *testing.T) {
+		const id = 8414
+		t.Cleanup(func() { _ = plugin.ClosePool(id) })
+		settings := maps.Clone(info)
+		settings["pool_max_open_conns"] = 1
+		settings["pool_max_idle_conns"] = 1
+		pool, err := plugin.GetOrCreatePoolFromFactory(&plugin.Engine{ID: id, Version: 2, EngineType: provider.Type(), ConnectionInfo: settings}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		native, err := pool.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		held, err := native.Conn(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Close()
+		path := plugin.TabularItemPath(id, "schema", "pg_catalog", "pg_class")
+		opts := plugin.TableTargetPrepareOptions{Definition: plugin.TableWriteOptions{Fields: []datatype.FieldInfo{{Name: "oid", Type: datatype.FieldTypeBigInt}}}}
+		write := &plugin.BoundedWrite{Target: path, Version: 2, OriginalDigest: "existing", Mode: "append"}
+		ctx := plugin.WithBoundedWrite(t.Context(), write)
+		waiting, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		if _, err := provider.PrepareTableTarget(waiting, settings, path, opts); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("preparation bypassed occupied pool: %v", err)
+		}
+		if err := held.Close(); err != nil {
+			t.Fatal(err)
+		}
+		result, err := provider.PrepareTableTarget(ctx, settings, path, opts)
+		if err != nil || result.Disposition != plugin.TableTargetReused || native.Stats().Idle != 1 {
+			t.Fatalf("reuse: %+v err=%v stats=%+v", result, err, native.Stats())
+		}
+		write.Version = 1
+		if _, err := provider.PrepareTableTarget(ctx, settings, path, opts); !errors.Is(err, plugin.ErrStalePoolConfiguration) {
+			t.Fatalf("stale target: %v", err)
+		}
+	})
 	t.Run("prewarm keeps two PostgreSQL sessions before a borrow", func(t *testing.T) {
 		const id = 8412
 		t.Cleanup(func() { _ = plugin.ClosePool(id) })

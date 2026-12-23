@@ -290,6 +290,7 @@ func (e *TableTransferExecutor) openSource(plan TableSourcePlan) (TableBatchSour
 			return nil, fmt.Errorf("native table source requires batch reader or table read session")
 		}
 		return &nativeTableBatchSource{
+			engineVersion:        plan.EngineVersion,
 			catalogFacts:         e.SourceCatalogFacts,
 			reader:               e.SourceNativeReader,
 			tableSessionProvider: e.SourceTableSessionProvider,

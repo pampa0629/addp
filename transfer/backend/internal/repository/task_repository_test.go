@@ -767,19 +767,48 @@ func allowFixtureClaim(context.Context, *commonExecution.TaskExecution) (*time.T
 	return nil, nil
 }
 
+func queueBoundedFixture(t *testing.T, repo *TaskRepository, id string) commonExecution.TaskExecution {
+	t.Helper()
+	task := createTaskRepositoryTestTask(t, repo.db, 7, id)
+	item := claimTestExecution(task, id)
+	item.ExecutionConfig = targetOverrideTaskRepositoryConfig()
+	if _, _, err := repo.ClaimExecution(t.Context(), task.ID, task.TenantID, &item, ""); err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
+func TestBoundedClaimLostAfterAdmissionAdvancesCursor(t *testing.T) {
+	db := newTaskRepositoryTestDB(t)
+	repo := NewTaskRepository(db)
+	ctx := t.Context()
+	first := queueBoundedFixture(t, repo, "race-first")
+	second := queueBoundedFixture(t, repo, "race-next")
+	var cursor BoundedCursor
+	got, lease, err := repo.ClaimNextBoundedExecution(ctx, "slow", time.Minute, &cursor, func(ctx context.Context, item *commonExecution.TaskExecution) (*time.Time, error) {
+		other, fence, err := repo.ClaimNextBoundedExecution(ctx, "fast", time.Minute, &BoundedCursor{}, allowFixtureClaim)
+		if err != nil || other == nil || fence == nil || item.ID != first.ID || other.ID != first.ID {
+			t.Fatalf("competing claim: %v", err)
+		}
+		return nil, nil
+	})
+	if !errors.Is(err, ErrBoundedClaimLost) || got != nil || lease != nil || cursor.ID != first.ID {
+		t.Fatalf("loss: %v cursor=%+v", err, cursor)
+	}
+	checked := false
+	got, lease, err = repo.ClaimNextBoundedExecution(ctx, "slow", time.Minute, &cursor, func(ctx context.Context, item *commonExecution.TaskExecution) (*time.Time, error) {
+		checked = item.ID == second.ID
+		return nil, nil
+	})
+	if err != nil || !checked || got == nil || got.ID != second.ID || lease == nil || cursor.ID != 0 {
+		t.Fatalf("next claim: %v checked=%t", err, checked)
+	}
+}
+
 func TestBoundedClaimChecksBeforeStartingAndSkipsUnavailable(t *testing.T) {
 	db := newTaskRepositoryTestDB(t)
 	repo := NewTaskRepository(db)
 	ctx := t.Context()
-	queue := func(id string) commonExecution.TaskExecution {
-		task := createTaskRepositoryTestTask(t, db, 7, id)
-		item := claimTestExecution(task, id)
-		item.ExecutionConfig = targetOverrideTaskRepositoryConfig()
-		if _, _, err := repo.ClaimExecution(ctx, task.ID, task.TenantID, &item, ""); err != nil {
-			t.Fatal(err)
-		}
-		return item
-	}
 	assertUnstarted := func(item commonExecution.TaskExecution, status string) {
 		t.Helper()
 		var row commonExecution.TaskExecution
@@ -797,9 +826,9 @@ func TestBoundedClaimChecksBeforeStartingAndSkipsUnavailable(t *testing.T) {
 			t.Fatal("revocation did not close the pending execution")
 		}
 	}
-	first := queue("temporary")
-	second := queue("denied")
-	third := queue("allowed")
+	first := queueBoundedFixture(t, repo, "temporary")
+	second := queueBoundedFixture(t, repo, "denied")
+	third := queueBoundedFixture(t, repo, "allowed")
 	var cursor BoundedCursor
 	offline := errors.New("unavailable")
 	check := func(ctx context.Context, item *commonExecution.TaskExecution) (*time.Time, error) {

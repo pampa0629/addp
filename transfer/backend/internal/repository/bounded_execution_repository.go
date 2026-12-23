@@ -79,6 +79,10 @@ func boundedCandidates(tx *gorm.DB) *gorm.DB {
         )`, commonExecution.ModuleManager)
 }
 
+// ErrBoundedClaimLost means the checked candidate left the pending set
+// before admission could commit. No lease or execution was started by us.
+var ErrBoundedClaimLost = errors.New("transfer pending candidate no longer available")
+
 // ClaimNextBoundedExecution advances a per-poller cursor on temporary failures.
 // No network call holds a queue lock. A competing claimant wins at most once.
 func (r *TaskRepository) ClaimNextBoundedExecution(ctx context.Context, workerID string, leaseDuration time.Duration, cursor *BoundedCursor, check BoundedAdmission) (*commonExecution.TaskExecution, *commonExecution.Lease, error) {
@@ -113,7 +117,7 @@ func (r *TaskRepository) ClaimNextBoundedExecution(ctx context.Context, workerID
 		var current commonExecution.TaskExecution
 		err := boundedCandidates(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=?", candidate.ID).Take(&current).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil
+			return ErrBoundedClaimLost
 		}
 		if err != nil {
 			return err
