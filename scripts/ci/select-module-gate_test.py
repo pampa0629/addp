@@ -81,9 +81,27 @@ class SelectModuleGateTest(unittest.TestCase):
         shutil.copytree(self.seed, self.repository)
         self.base = self.head = self.initial_head
 
+        # Only this test owns the imported modules. Keep fixed-revision Git
+        # caches warm across consumers, never the working tree or a decision.
+        original = MODULE.load_changed_gate
+        # Fixture edits can have equal length and fall in one timestamp tick.
+        self.enterContext(patch.object(sys, "dont_write_bytecode", True))
+        sources = gate = None
+
+        def load(repository):
+            nonlocal sources, gate
+            if repository != self.repository:
+                return original(repository)
+            current = tuple((repository / path).read_bytes() for path in
+                            (MODULE.CHANGE_SELECTOR, "scripts/test/module-gate.py"))
+            if sources != current:
+                gate = original(repository)
+                sources = current
+            return gate
+
+        self.enterContext(patch.object(MODULE, "load_changed_gate", load))
+
     def workflow_fixture(self):
-        # Several entry points in one test load the same fixture selector via runpy.
-        # Keep per-revision caches local to this test. Reload on any source edit.
         gate = MODULE.load_changed_gate(self.repository)
         script = self.repository / MODULE.MODULE_SELECTOR
         source = namespace = None
@@ -100,6 +118,20 @@ class SelectModuleGateTest(unittest.TestCase):
 
         gate.runpy = SimpleNamespace(run_path=load)
         return gate
+
+    def test_fixture_reloads_both_selection_modules(self):
+        gate = MODULE.load_changed_gate(self.repository)
+        self.assertIs(gate, MODULE.load_changed_gate(self.repository))
+        for path in (MODULE.CHANGE_SELECTOR, "scripts/test/module-gate.py"):
+            script = self.repository / path
+            original = script.read_text()
+            for version in (1, 2):
+                script.write_text(original + f"\nfixture_version = {version}\n")
+                updated = MODULE.load_changed_gate(self.repository)
+                self.assertIsNot(gate, updated)
+                owner = updated if path == MODULE.CHANGE_SELECTOR else updated.MODULE_GATE
+                self.assertEqual(owner.fixture_version, version)
+                gate = updated
 
     def test_yaml_fixture_reloads_changed_selector_source(self):
         self.write(MODULE.MODULE_SELECTOR, "value = 1\n")
@@ -776,6 +808,22 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertIn(path, unchanged["release"])
         self.assertNotIn(path, unchanged["isolated_plugin_inputs"])
         self.assertIn(path, unchanged["t2_execution_inputs"])
+
+    def test_frontend_signature_reuses_parent_and_separates_consumers(self):
+        source = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
+        first = self.commit(MODULE.CHANGE_SELECTOR, source + "\n# same rules\n")["ADDP_CI_HEAD"]
+        compare = MODULE.frontend_change_selector_unchanged
+        with patch.object(MODULE, "scoped_selector_tree", wraps=MODULE.scoped_selector_tree) as parse:
+            self.assertTrue(compare(self.repository, self.base, "HEAD"))
+            self.assertTrue(compare(self.repository, self.base, first))
+            self.assertEqual(parse.call_count, 2)
+            self.commit(MODULE.CHANGE_SELECTOR, source + "\nshared_rule = True\n")
+            self.assertFalse(compare(self.repository, self.base, "HEAD"))
+            self.assertEqual(parse.call_count, 3)
+            self.assertTrue(compare(self.repository, self.base, first, matrix=True))
+            self.assertEqual(parse.call_count, 5)
+        self.commit(MODULE.CHANGE_SELECTOR, "broken !\n")
+        self.assertFalse(compare(self.repository, self.head, self.head))
 
     def test_selector_comparison_follows_moving_head(self):
         path = MODULE.MODULE_SELECTOR
