@@ -1115,7 +1115,11 @@ def runtime_transition(root, old):
     base = "5a03d775df3d389d6cc5f442d93b25206c543d9d709413f9b0ed071836a4cef4"
     optional = "0213b5fb7ef6e5916435193b88e91c85a647701cfd0c68c2872e5305bec5f504"
     clarified = "c41d7afc6cff78190e4258bef2dd77cc6719ca8dd2f7efb77451ada8783317ac"
-    if (before, after) in {(base, optional), (base, clarified), (optional, clarified)}:
+    # 28ea9985a4 and 6103eb4ff0 change new-site worker defaults.
+    # Upgrade keeps the installed lease and stop windows in the existing stack.
+    workers = "f3b6a93335ed982a8f8cae02e13595b08610e978fc5f334f92371057c5d3664c"
+    if (before, after) in {(base, optional), (base, clarified), (optional, clarified),
+                           (base, workers), (optional, workers), (clarified, workers)}:
         return "optional_defaults"
     # 76b9bc601 -> 487b686d9 requires a private inference bucket and
     # changes the System credentials. Do not chain this migration.
