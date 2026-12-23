@@ -28,11 +28,12 @@ async function openForm(page, { editId } = {}) {
     if (path === '/api/v1/service/sql/output-contract') return route.fulfill({ json: { table: { fields: [{ name: 'id', type: 'int' }], primary_key: ['id'] } } })
     const serviceId = path.match(/^\/api\/v1\/service\/query\/(41|42)$/)?.[1]
     if (serviceId && route.request().method() === 'GET') return route.fulfill({ json: services.get(Number(serviceId)) })
-    if (serviceId && route.request().method() === 'PUT') {
+    if (route.request().method() === 'PUT' && /^\/api\/v1\/service\/query\/(41|42)\/draft$/.test(path)) {
+      const serviceId = path.split('/').at(-2)
       const update = route.request().postDataJSON()
       writes.push({ id: Number(serviceId), ...update })
       return route.fulfill({ status: saveStatus, json: saveStatus === 200
-        ? { ...services.get(Number(serviceId)), ...update, version: update.version + 1 }
+        ? { ...services.get(Number(serviceId)), draft: { revision: 'draft-1', version: update.version, changes: update } }
         : { error_code: 'resource_version_conflict', error: 'fixture version conflict' } })
     }
     if (path === '/api/v1/service/query' && route.request().method() === 'POST') {
@@ -174,7 +175,7 @@ test('existing query conflict retains edits until confirmed reload and saves wit
   await title.fill('Unsaved conflict title')
   await description.fill('Unsaved conflict description')
   h.conflictSaving()
-  await h.editor.getByRole('button', { name: '更新', exact: true }).click()
+  await h.editor.getByRole('button', { name: '保存草稿', exact: true }).click()
   await expect(h.editor.locator('.el-alert').filter({ hasText: '服务已被其他用户修改' })).toBeVisible()
   expect(h.writes).toHaveLength(1)
   expect(h.writes[0]).toMatchObject({ id: 41, version: 3, title: 'Unsaved conflict title', description: 'Unsaved conflict description' })
@@ -202,7 +203,7 @@ test('existing query conflict retains edits until confirmed reload and saves wit
   expect(h.writes).toHaveLength(1)
   h.allowSaving()
   await title.fill('Updated after reload')
-  await h.editor.getByRole('button', { name: '更新', exact: true }).click()
+  await h.editor.getByRole('button', { name: '保存草稿', exact: true }).click()
   await expect(page).toHaveURL(/#\/service\/query-services$/)
   await expect(h.editor.getByRole('heading', { name: 'Query service list' })).toBeVisible()
   expect(h.writes).toHaveLength(2)

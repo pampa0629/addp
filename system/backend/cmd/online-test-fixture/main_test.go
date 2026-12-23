@@ -731,7 +731,7 @@ func TestSuitePermissionsAreExplicitAndSeparate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, required := range []string{"model.metric_implementation.offline", "service.definition.update", "standard.metric.publish"} {
+	for _, required := range []string{"model.metric_implementation.offline", "service.definition.update", "service.definition.publish", "standard.metric.publish"} {
 		if !contains(metric, required) {
 			t.Fatalf("metric role missing %s", required)
 		}
@@ -1071,8 +1071,11 @@ func TestSecurityMaskingEligibilityKeepsFunctionalPermissionsAndReissuesSession(
 			}
 		})
 	}
-	if len(securityRoleReaderPermissions) != 6 {
-		t.Fatal("Security role reader qualifications expanded")
+	if !slices.Equal(securityRoleReaderPermissions, []string{
+		"service.definition.read", "service.definition.create", "service.definition.update", "service.definition.publish",
+		"service.definition.offline", "service.definition.delete", "service.data_read.execute", "meta.catalog.read",
+	}) {
+		t.Fatal("Security role reader requires exactly the private query lifecycle and execution permissions")
 	}
 	for _, key := range securityRoleReaderPermissions {
 		if strings.HasPrefix(key, "iam.") || strings.HasPrefix(key, "security.") {
@@ -1110,7 +1113,7 @@ func TestSecurityFixtureSeparatesPreparationFromOwnerPermissions(t *testing.T) {
 	if !needsEngineProvisioner("security-mysql-owner-protection") {
 		t.Fatal("missing provisioner")
 	}
-	for _, key := range []string{"security.protection_baseline.update", "security.policy.create", "security.enrollment.update", "system.execution_authorization.create", "manager.content.read", "manager.search.execute", "manager.derived_artifact.create", "manager.derived_artifact.read", "monitor.execution.read", "service.definition.update"} {
+	for _, key := range []string{"security.protection_baseline.update", "security.policy.create", "security.enrollment.update", "system.execution_authorization.create", "manager.content.read", "manager.search.execute", "manager.derived_artifact.create", "manager.derived_artifact.read", "monitor.execution.read", "service.definition.update", "service.definition.publish", "service.definition.offline"} {
 		if !contains(permissions, key) {
 			t.Fatalf("missing owner permission %s", key)
 		}
@@ -1126,7 +1129,7 @@ func TestSecurityFixtureSeparatesPreparationFromOwnerPermissions(t *testing.T) {
 		if contains(otherPermissions, "security.enrollment.update") {
 			t.Fatalf("rediscovery qualification leaked into another suite: %s", suite)
 		}
-		if contains(otherPermissions, "service.definition.update") {
+		if contains(otherPermissions, "service.definition.update") || contains(otherPermissions, "service.definition.publish") || contains(otherPermissions, "service.definition.offline") {
 			t.Fatalf("role cursor update qualification leaked into another suite: %s", suite)
 		}
 	}

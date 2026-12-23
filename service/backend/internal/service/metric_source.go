@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
-	commonapi "github.com/addp/common/api"
+
 	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/selection"
@@ -116,55 +116,33 @@ func (s *QueryExecutorService) validateMetricSource(ctx context.Context, service
 	return nil
 }
 
-func (s *QueryServiceService) RebindMetricSource(ctx context.Context, id, tenantID uint, req *models.RebindMetricSourceRequest) (*models.QueryServiceDTO, error) {
-	if req == nil || req.MetricSource == nil || req.Version <= 0 || tenantID == 0 {
-		return nil, ErrInvalidStructuredQuery
+func (s *QueryServiceService) metricCandidate(ctx context.Context, item *models.QueryService, tenantID uint, ref *models.MetricSourceRequest) error {
+	if choices, err := item.ProtectionChoices(); err != nil || len(choices) > 0 {
+		return dataprotection.ErrRoleOptionUnavailable
 	}
-	// Check ownership before resolving a new publication.
-	current, err := s.repo.GetByIDAndTenant(id, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	if current.Version != req.Version {
-		return nil, commonapi.ErrConflict
-	}
-	if choices, err := current.ProtectionChoices(); err != nil || len(choices) > 0 {
-		return nil, dataprotection.ErrRoleOptionUnavailable
-	}
-	compiled := &models.CreateQueryServiceRequest{ConfigType: "analytical", MetricSource: req.MetricSource}
+	compiled := &models.CreateQueryServiceRequest{ConfigType: "analytical", MetricSource: ref}
 	binding, err := s.resolveMetricSource(ctx, compiled, tenantID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	snapshot := &models.QueryServiceDependencySnapshot{CapturedAt: time.Now(), MetricSource: binding}
 	snapshot.DependencyHash = queryServiceDependencyHash(snapshot)
 	config := models.JSONB{models.QueryServiceSourceSnapshotKey: queryServiceSnapshotPayload(snapshot)}
-	item, err := s.repo.UpdateVersioned(ctx, id, tenantID, req.Version, func(item *models.QueryService) error {
-		if choices, err := item.ProtectionChoices(); err != nil || len(choices) > 0 {
-			return dataprotection.ErrRoleOptionUnavailable
-		}
-		item.ConfigType = "analytical"
-		item.EngineID = nil
-		item.RuntimeEngineID = nil
-		item.SchemaName = ""
-		item.TargetTable = ""
-		item.SqlQuery = ""
-		item.NamedParameters = []models.QueryServiceNamedParameter{}
-		item.DataConfig = config
-		item.Protocols = s.buildProtocolsConfig(item.Protocols, false)
-		// Preserve existing REST settings while removing formats unsupported by scalar output.
-		if rest, ok := item.Protocols["rest_api"].(map[string]interface{}); ok {
-			rest["formats"] = consumerRESTFormats(item, false)
-		}
-		candidate := *item
-		candidate.Status = "active"
-		if err := ValidateQueryConsumerContract(&candidate); err != nil {
-			return err
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
+	applyMetricCandidate(item, config, s.buildProtocolsConfig(item.Protocols, false))
+	return nil
+}
+func applyMetricCandidate(item *models.QueryService, config, protocols models.JSONB) {
+	item.ConfigType = "analytical"
+	item.EngineID = nil
+	item.RuntimeEngineID = nil
+	item.SchemaName = ""
+	item.TargetTable = ""
+	item.SqlQuery = ""
+	item.NamedParameters = []models.QueryServiceNamedParameter{}
+	item.DataConfig = config
+	item.Protocols = protocols
+	// Preserve existing REST settings while removing formats unsupported by scalar output.
+	if rest, ok := item.Protocols["rest_api"].(map[string]interface{}); ok {
+		rest["formats"] = consumerRESTFormats(item, false)
 	}
-	return s.convertToDTO(item), nil
 }

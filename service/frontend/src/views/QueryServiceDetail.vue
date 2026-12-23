@@ -1,6 +1,6 @@
 <template>
   <ServiceDetail kind="query" :service="service" :loading="loading" @back="goBack"
-    :edit-disabled="statusUpdating || versionConflict || rebindSaving" @reload="reloadDefinition" @saved="service = $event">
+    :edit-disabled="statusUpdating || versionConflict || rebindSaving" @reload="reloadDefinition" @saved="applyLiveChange">
     <template #actions>
       <el-button
         v-if="service?.can_manage && auth.hasPermission('service.definition.update') && auth.hasPermission(service.status === 'active' ? 'service.definition.offline' : 'service.definition.publish')"
@@ -9,10 +9,12 @@
         :disabled="loading || previewLoading || versionConflict || (service.status !== 'active' && metricBindingRequired)"
         @click="toggleServiceStatus"
       >{{ t(service.status === 'active' ? 'service.query.deactivate' : 'service.query.activate') }}</el-button>
-      <el-button v-if="service?.can_manage && auth.hasPermission('service.definition.update')" @click="goToEdit">{{ t('service.management.editConfig') }}</el-button>
+      <el-button v-if="service?.can_manage && auth.hasPermission('service.definition.update')" :disabled="!!service.draft && (!service.draft.changes || service.draft.version !== service.version)" @click="goToEdit">{{ t('service.management.editConfig') }}</el-button>
       <el-button v-if="service?.service_owner && auth.hasPermission('service.definition.delete')" type="danger" :disabled="versionConflict || statusUpdating" @click="handleDelete">{{ t('service.common.delete') }}</el-button>
     </template>
     <template #feedback>
+      <QueryDraftPanel v-if="service?.can_manage && service.draft" :key="service.id + ':' + service.version + ':' + service.draft.revision"
+        :service="service" @reload="refreshPublication" />
       <el-alert v-if="versionConflict" type="warning" :closable="false" style="margin-bottom: 16px">
         {{ t('service.query.versionConflict') }}
         <el-button link type="primary" @click="reloadDefinition">{{ t('service.query.reloadDefinition') }}</el-button>
@@ -126,7 +128,7 @@
           <el-alert v-else-if="sourceSnapshot?.metric_source" :title="t('service.query.metricOrigin')" :description="t('service.query.metricOriginDescription')" type="info" :closable="false" />
           <el-button v-if="sourceSnapshot?.metric_source" link type="primary" @click="openConsoleRoute(`/modeling/metric-implementations/${sourceSnapshot.metric_source.implementation_id}?revision_id=${sourceSnapshot.metric_source.revision_id}`)">{{ t('service.query.metricOriginDetail') }} · {{ metricRevisionLabel }}</el-button>
           <el-tag v-if="sourceSnapshot?.metric_source">{{ t(sourceSnapshot.metric_source.result_kind === 'details' ? 'service.query.metricDetails' : 'service.query.metricSummary') }}</el-tag>
-          <el-button v-if="service?.config_type === 'analytical' && auth.hasPermission('service.definition.update') && auth.hasPermission('model.metric_implementation.read')" :disabled="versionConflict || rebindSaving" @click="openRebindDialog">{{ t('service.query.rebindMetricSource') }}</el-button>
+          <el-button v-if="service?.config_type === 'analytical' && auth.hasPermission('service.definition.update') && auth.hasPermission('model.metric_implementation.read')" :disabled="versionConflict || rebindSaving || !!service.draft" @click="openRebindDialog">{{ t('service.query.rebindMetricSource') }}</el-button>
           <section v-if="service?.config_type === 'analytical' && sourceSnapshot?.metric_source" class="metric-revision-status" :aria-label="t('service.query.metricRevisionStatus')" aria-live="polite">
             <div class="metric-revision-status-header">
               <strong>{{ t('service.query.metricRevisionStatus') }}</strong>
@@ -238,7 +240,7 @@
           <el-tag v-if="snapshotDiff.table_changed" type="warning">{{ t('service.query.snapshotTableChanged') }}</el-tag>
           <el-tag v-if="snapshotDiff.spatial_changed" type="warning">{{ t('service.query.snapshotSpatialChanged') }}</el-tag>
           <el-tag v-if="snapshotDiff.object_table_changed" type="warning">{{ t('service.query.snapshotObjectChanged') }}</el-tag>
-          <el-button v-if="auth.hasPermission('service.definition.update')" type="primary" :loading="snapshotRefreshing" @click="refreshSourceSnapshot">
+          <el-button v-if="auth.hasPermission('service.definition.update')" type="primary" :disabled="!!service.draft" :loading="snapshotRefreshing" @click="refreshSourceSnapshot">
             {{ t('service.query.snapshotRefresh') }}
           </el-button>
         </div>
@@ -386,6 +388,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Link } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { TablePreview } from '@common-ui-map'
+import QueryDraftPanel from '@/components/QueryDraftPanel.vue'
 import queryServiceAPI from '@/api/queryService'
 import PublishedMetricSourcePicker from '../components/PublishedMetricSourcePicker.vue'
 import { createModelMetricAPI } from '../../../../common-frontend/basic/src/api/modelMetrics.js'
@@ -624,6 +627,17 @@ const captureVersionConflict = (error) => {
   return true
 }
 
+const applyLiveChange = updated => {
+  service.value = { ...updated, draft: service.value.draft }
+}
+const refreshPublication = async () => {
+  previewData.value = []
+  previewPagination.value = { ...previewPagination.value, page: 1, hasMore: false, nextCursor: '', cursors: [''] }
+  snapshotDiff.value = null
+  await loadService()
+  metricRevisionRefresh.value++
+}
+
 const reloadDefinition = async () => {
   const parameters = { ...previewNamedParameterValues }
   await loadService()
@@ -637,7 +651,7 @@ const toggleServiceStatus = async () => {
   statusUpdating.value = true
   try {
     const status = service.value.status === 'active' ? 'inactive' : 'active'
-    service.value = await queryServiceAPI.updateService(serviceId.value, { version: service.value.version, status })
+    applyLiveChange(await queryServiceAPI.updateService(serviceId.value, { version: service.value.version, status }))
     previewError.value = ''
     previewData.value = []
     previewPagination.value = { ...previewPagination.value, page: 1, hasMore: false, nextCursor: '', cursors: [''] }

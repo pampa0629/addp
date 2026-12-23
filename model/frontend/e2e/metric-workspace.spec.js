@@ -253,7 +253,7 @@ async function installBackend(page, options = {}) {
       writes.push(request.postDataJSON());
       if (options.serviceConflict && request.postDataJSON().version === 1)
         return send({error: 'changed', error_code: 'resource_version_conflict'}, 409);
-      return send({ id: 28, version: request.postDataJSON().version + 1 });
+      return send({ id: 28, version: request.postDataJSON().version, draft: { metric_source: request.postDataJSON().metric_source } });
     }
     if (path === '/api/v1/service/query') {
       writes.push(request.postDataJSON());
@@ -447,7 +447,7 @@ test('overlap uses an explicit calculation and replaces a selected service publi
   await expect(summary).toContainText('outdoor.dim_outdoor_person');
   await page
     .getByRole('dialog')
-    .getByRole('button', { name: '发布查询服务', exact: true })
+    .getByRole('button', { name: '保存服务草稿', exact: true })
     .click();
   await expect(page).toHaveURL(/service\/query-services\/28$/);
   expect(backend.writes.at(-1)).toEqual({
@@ -466,7 +466,7 @@ test('missing service definition version is explained before attempting rebind',
   await page.getByRole('button', { name: '发布查询服务', exact: true }).click();
   await page.getByText('替换现有服务来源', { exact: true }).click();
   await choose(page, '选择查询服务', '人员重叠查询 (person_overlap)');
-  await page.getByRole('dialog').getByRole('button', { name: '发布查询服务', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '保存服务草稿', exact: true }).click();
   await expect(page.getByRole('alert').filter({ hasText: '未获取到服务定义版本' })).toBeVisible();
   await expect(page.getByRole('dialog')).toBeVisible();
   expect(backend.writes).toEqual([]);
@@ -481,12 +481,12 @@ test('missing service definition version is explained before attempting rebind',
   await page.getByText('替换现有服务来源', { exact: true }).click();
   await choose(page, '选择查询服务', '人员重叠查询 (person_overlap)');
   const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '发布查询服务', exact: true }).click();
+  await dialog.getByRole('button', { name: '保存服务草稿', exact: true }).click();
   await expect(dialog.getByText('服务已变化，已保留当前选择。请重新加载服务后再发布。')).toBeVisible();
-  await expect(dialog.getByRole('button', { name: '发布查询服务', exact: true })).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: '保存服务草稿', exact: true })).toBeDisabled();
   expect(backend.writes).toHaveLength(1);
   await dialog.getByRole('button', { name: '重新加载服务', exact: true }).click();
-  await dialog.getByRole('button', { name: '发布查询服务', exact: true }).click();
+  await dialog.getByRole('button', { name: '保存服务草稿', exact: true }).click();
   await expect(page).toHaveURL(/service\/query-services\/28$/);
   expect(backend.writes.map(body => body.version)).toEqual([1, 2]);
  });

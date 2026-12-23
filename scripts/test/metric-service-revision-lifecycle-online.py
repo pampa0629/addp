@@ -27,7 +27,7 @@ REQUIRED_PERMISSIONS = {
     "model.metric_implementation.read", "model.metric_implementation.create",
     "model.metric_implementation.update", "model.metric_implementation.publish",
     "model.metric_implementation.offline", "service.definition.read",
-    "service.definition.create", "service.definition.update",
+    "service.definition.create", "service.definition.update", "service.definition.publish",
     "service.definition.delete", "service.data_read.execute", "system.execution_authorization.create",
 }
 MODEL = "/api/v1/model/metric-implementations"
@@ -185,10 +185,24 @@ def run_suite(client, published_client, tenant_id, run_id, template_id, template
         report["checks"].append("withdrawn_query_rejected")
         checkpoint()
 
-        rebound = client.request("PUT", service_path + "/metric-source", (200,), {
+        staged = client.request("PUT", service_path + "/metric-source", (200,), {
             "version": version,
             "metric_source": {"implementation_id": implementation_id, "revision_id": new_revision},
         }).payload
+        assert_binding(staged, implementation_id, old_revision, tenant_id, name)
+        draft = staged.get("draft") or {}
+        if staged.get("version") != version or draft.get("version") != version or not draft.get("revision"):
+            raise SuiteError("rebinding must first stage a draft without replacing the live definition")
+        ref = {"version": version, "revision": draft["revision"]}
+        review = client.request("POST", service_path + "/draft/review", (200,), ref).payload
+        if (review.get("expanded") is not True or review.get("public") is not False
+                or review.get("members") != 0 or review.get("applications") != 0 or not review.get("token")):
+            raise SuiteError("unexpected scope or audience for the private metric fixture")
+        client.request("POST", service_path + "/draft/publish", (204,),
+                       {**ref, "token": review["token"], "confirm_scope": True})
+        rebound = client.request("GET", service_path, (200,)).payload
+        if rebound.get("draft"):
+            raise SuiteError("published metric draft retained")
         assert_binding(rebound, implementation_id, new_revision, tenant_id, name)
         if rebound.get("id") != service_id or require_positive_int(rebound, "version") <= version:
             raise SuiteError("explicit rebinding did not preserve identity and advance version")

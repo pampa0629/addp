@@ -1726,7 +1726,7 @@ class SelectModuleGateTest(unittest.TestCase):
         source = SCRIPT.parents[2]
         workflow = MODULE.workflow_snapshots(source, "HEAD", "HEAD", MODULE.RELEASE_WORKFLOW)[0]
         gates = MODULE.provider_pr_gates(workflow)
-        self.assertEqual(len(gates), 5)
+        self.assertEqual(len(gates), 8)
         for module, owner, installed, direct in (
             ("common", "graph", ["GraphOntology"], ["TestIntegrationPostgresCatalogPreciseReadOnlySDXDatasets",
                 "TestIntegrationPostgresSharedSQLPool", "TestIntegrationPostgresPartitionedTableChangeApplyIsMonotonic"]),
@@ -1734,6 +1734,15 @@ class SelectModuleGateTest(unittest.TestCase):
                                                      for case in ("query", "workflow", "workflow-write")]),
             ("catalog", "catalog", ["CatalogFulfillment", "CatalogSharingDecision"],
              ["TestPostgresFulfillmentProtectsCurationAndSyncCheckpoint"]),
+            ("asset", "asset", ["AssetCategories"], [f"Test{name}AgainstPostgres" for name in (
+                "AssetSchemaMigration", "ApplicationConcurrency", "DashboardStats", "AssetKeywordSearchCurrentFacts",
+                "GrantFulfillmentClaim", "AssetPublicationDuringConcurrentEdit", "CategoryServiceSubtree")]),
+            ("quality", "quality", ["QualityStorage"], ["TestIntegrationPostgres" + name for name in (
+                "QualityPlanMigration", "AcceptanceMigrationPreservesManualHistory", "QualityExecutionEvents",
+                "PlanCopiesParentAuthorizationLineage", "QualityPlanReferences")]),
+            ("transfer", "transfer", ["TransferStorage", "TransferApproval"], ["TestIntegrationPostgres" + name for name in (
+                "ExportArtifactProtection", "BoundedExportMasksBeforeTargetWrite", "InitialAuthorizationContinuation",
+                "RunApprovalAtomicity", "TransferExecutionReadIsolation", "ProductionReceiptRead")]),
         ):
             with self.subTest(module=module):
                 gate = module + "-postgres"
@@ -1772,6 +1781,11 @@ class SelectModuleGateTest(unittest.TestCase):
                     self.assertEqual(verify(logs.replace(marker, "b"*64, 1)), [], marker)
                 if module == "common":
                     self.assertFalse(verify(logs.replace("ARGS: ", "ARGS: --test sdx-catalog")))
+                if module in {"asset", "quality", "transfer"}:
+                    self.assertFalse(verify(logs.replace("make test-" + gate, "make test-" + gate + " FILTER=one")))
+                    self.assertFalse(verify(logs.replace(direct[0], "OtherTest")))
+                    duplicate = workflow["jobs"] | {"another": {"if": spec["if"]}}
+                    self.assertNotIn(spec["name"], MODULE.provider_pr_gates({"jobs": duplicate}))
 
     def test_search_pr_reuse_separates_full_and_provider_only_results(self):
         names = ["Run Elasticsearch and distributed Spark contracts", "Run Catalog search providers",
@@ -1820,9 +1834,10 @@ class SelectModuleGateTest(unittest.TestCase):
         payload = dict(ref=env["GITHUB_REF"], before=self.base, after=env["ADDP_CI_HEAD"], forced=False)
         event.write_text(json.dumps(payload))
 
-        def selected(case="platform-catalog", **changes):
-            argv = [str(SCRIPT), "--repository", str(self.repository), "--module", "common",
-                    "--t2-gate", "common-elasticsearch", "--t2-execution-inputs"]
+        def selected(case="platform-catalog", module="common", **changes):
+            argv = [str(SCRIPT), "--repository", str(self.repository), "--module", module]
+            if module == "common":
+                argv += ["--t2-gate", "common-elasticsearch", "--t2-execution-inputs"]
             if case:
                 argv += ["--t2-case", case]
             output.write_text("")
@@ -1832,6 +1847,12 @@ class SelectModuleGateTest(unittest.TestCase):
             return output.read_text().strip()
 
         self.assertEqual(selected(), "run=false")
+        for module in ("asset", "quality", "transfer"):
+            evidence = {"ADDP_CI_PR_provider_" + module: "https://example.com/job"}
+            self.assertEqual(selected(None, module), "run=true")
+            self.assertEqual(selected(None, module, **evidence), "run=false")
+            self.assertEqual(selected(None, module, ADDP_CI_EVENT="schedule", **evidence), "run=true")
+            self.assertEqual(selected(None, module, ADDP_CI_FORCE="true", **evidence), "run=true")
         for case in (None, "platform-manager"):
             self.assertEqual(selected(case), "run=true")
         for kind in ("pull_request", "workflow_dispatch", "schedule"):

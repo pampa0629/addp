@@ -193,6 +193,9 @@ func openQueryServiceCreateTestDB(t *testing.T) *gorm.DB {
 	)`).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := db.AutoMigrate(&serviceModels.QueryDraft{}, &serviceModels.QueryAccessRule{}); err != nil {
+		t.Fatal(err)
+	}
 	sqlDB, _ := db.DB()
 	t.Cleanup(func() { sqlDB.Close() })
 	return db

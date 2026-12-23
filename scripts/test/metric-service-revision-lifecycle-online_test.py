@@ -130,6 +130,16 @@ class Gateway:
             self.item["version"] += 1
             self.item["revisions"].append(dict(body, id=101 + len(self.item["revisions"]), status="draft"))
             return 200, self.item
+        if path == ONLINE.SERVICE + "/22/draft/review":
+            assert body == {"version": 1, "revision": "candidate"}
+            return 200, {"expanded": True, "public": False, "members": 0, "applications": int(self.defect == "unexpected_app"), "token": "review"}
+        if path == ONLINE.SERVICE + "/22/draft/publish":
+            assert body == {"version": 1, "revision": "candidate", "token": "review", "confirm_scope": True}
+            draft = self.service.pop("draft")
+            if self.defect != "ignore_rebind":
+                self.service["data_config"]["source_snapshot"]["metric_source"] = draft["metric_source"]
+                self.service.update(version=2, service_version="v2")
+            return 204, {}
         if path.endswith(("/publish", "/withdraw")):
             assert body["version"] == self.item["version"]
             revision_id = int(path.split("/")[-2])
@@ -149,9 +159,7 @@ class Gateway:
             return (200, self.service) if self.service else (404, {})
         if path.endswith("/metric-source"):
             assert body["version"] == self.service["version"]
-            if self.defect != "ignore_rebind":
-                self.service["data_config"]["source_snapshot"]["metric_source"] = body["metric_source"]
-                self.service.update(version=2, service_version="v2")
+            self.service["draft"] = dict(body, revision="candidate")
             return 200, self.service
         if path == ONLINE.SERVICE + "/22" and method == "DELETE":
             assert body["version"] == self.service["version"]
@@ -427,7 +435,7 @@ class MetricLifecycleTest(unittest.TestCase):
         self.assertIsNone(client.service)
 
     def test_business_defects_fail_and_still_clean_service(self):
-        for defect in ("auto_bind", "ignore_rebind", "executes_withdrawn", "wrong_error",
+        for defect in ("auto_bind", "unexpected_app", "ignore_rebind", "executes_withdrawn", "wrong_error",
                        "query_fail", "wrong_data", "partial"):
             with self.subTest(defect=defect):
                 client, report = Gateway(defect), {}
@@ -492,7 +500,7 @@ class MetricLifecycleTest(unittest.TestCase):
             def request(self, *args):
                 return Response(200, payload)
         ONLINE.validate_user_identity(System(), 42, ONLINE.REQUIRED_PERMISSIONS)
-        for permission in ("model.metric_implementation.offline", "service.definition.update", "service.data_read.execute"):
+        for permission in ("model.metric_implementation.offline", "service.definition.update", "service.definition.publish", "service.data_read.execute"):
             with patch.dict(assignments[0], permissions=sorted(ONLINE.REQUIRED_PERMISSIONS - {permission})):
                 with self.assertRaisesRegex(SuiteError, "missing required permissions"):
                     ONLINE.validate_user_identity(System(), 42, ONLINE.REQUIRED_PERMISSIONS)

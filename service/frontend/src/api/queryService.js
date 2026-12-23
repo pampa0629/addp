@@ -37,6 +37,22 @@ export default {
     return client.put(`/service/query/${id}`, data)
   },
 
+  saveDraft(id, data) {
+    return client.put(`/service/query/${id}/draft`, data)
+  },
+
+  reviewDraft(id, data) {
+    return client.post(`/service/query/${id}/draft/review`, data)
+  },
+
+  publishDraft(id, data) {
+    return client.post(`/service/query/${id}/draft/publish`, data)
+  },
+
+  discardDraft(id, data) {
+    return client.post(`/service/query/${id}/draft/discard`, data)
+  },
+
   rebindMetricSource(id, data) {
     return client.put(`/service/query/${id}/metric-source`, data)
   },
