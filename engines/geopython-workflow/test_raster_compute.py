@@ -8126,7 +8126,21 @@ def test_dem_d8_flat_routes_use_physical_distance_not_step_count(ysize,expected)
     np.testing.assert_array_equal(values,frozen)
 
 
+def test_dem_d8_flat_paths_keep_unit_steps_after_a_large_step():
+    import operators.raster_compute as compute
+    values = np.full((5, 9), 9.)
+    values[1:-1, 1:-1] = values[0, 4] = 1.
+    # The only exit is north. A subsequent horizontal step would disappear
+    # if path lengths were accumulated in floating point.
+    actual = compute._d8_directions(values, 1., 2.**54)
+    np.testing.assert_array_equal(actual, _d8_bellman_ford_oracle(values, 1., 2.**54))
+    assert actual[1, 1] == 1 and actual[1, 7] == 16
+    _assert_d8_paths(values, actual)
+
+
 @pytest.mark.parametrize('values,xsize,ysize,code',[
+    # The west drop is strictly greater, even though both round to 1 in Float64.
+    (np.array([[1.,2.**-54,1.],[0.,1.,1.],[1.,1.,1.]]),1.,1.,16),
     (np.array([[4.,4.,4.],[4.,5.,4.],[4.,4.,4.]]),1.,1.,64),
     (np.array([[4.,4.,4.],[4.,5.,4.],[4.,4.,4.]]),2.,3.,16),
     (np.array([[0.,0.,0.],[-1e308,1e308,0.],[0.,0.,0.]]),1.,1.,16),
