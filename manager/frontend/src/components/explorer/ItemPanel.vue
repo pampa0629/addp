@@ -370,7 +370,9 @@ import { buildSecurityProtectionRoute } from '@/utils/securityNavigation'
 import { normalizeMetaItemMetadata } from '@/utils/itemMetadata'
 import { IcebergTableStructure, ProtectionAccessRequestDialog } from '@addp/common-frontend'
 import { hasAccessGrantSynchronized, isAccessGrantSynchronized, isAccessGrantSynchronizing } from '@/utils/plaintextAccess'
-import { LineageViewer, createLineageApi, normalizeLineageGraph } from '@addp/common-frontend/graph'
+import { createLineageApi, normalizeLineageGraph } from '@addp/common-frontend/graph/lineageApi.js'
+
+const LineageViewer = defineAsyncComponent(() => import('@addp/common-frontend/graph/LineageViewer.vue'))
 
 const DataProfilePanel = defineAsyncComponent(() => import('@/components/explorer/DataProfilePanel.vue'))
 

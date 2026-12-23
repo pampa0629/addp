@@ -556,14 +556,16 @@ import MAXConversionOptions from '@/components/tasks/MAXConversionOptions.vue'
 import { useCurrentResultConfirmation } from '@/composables/useCurrentResultConfirmation'
 import { toQuickViewExistingResultPayload } from '@/utils/currentResultConfirmation'
 import FlatGeobufQuickView from '@/components/map/FlatGeobufQuickView.vue'
+import {
+  GaussianSplatPreview,
+  Model3DPreview,
+  PointCloudPreview,
+  ThreeDTilesPreview,
+  S3MPreview
+} from '@/plugins/previews/spatialComponents'
 import VectorTilePreview from '@/components/map/VectorTilePreview.vue'
 import ImageSegmentation from "./ImageSegmentation.vue"
 import RasterTIFFQuickView from '@/components/map/RasterTIFFQuickView.vue'
-import Model3DPreview from '@/components/explorer/Model3DPreview.vue'
-import GaussianSplatPreview from '@/components/explorer/GaussianSplatPreview.vue'
-import PointCloudPreview from '@/components/explorer/PointCloudPreview.vue'
-import ThreeDTilesPreview from '@/components/explorer/ThreeDTilesPreview.vue'
-import S3MPreview from '@/components/explorer/S3MPreview.vue'
 import { useExplorerStore } from '@/stores/explorer'
 import { navigateManagerRoute } from '@/utils/moduleNavigation'
 import { dataFormatDisplayName } from '@/utils/formatDisplay'
