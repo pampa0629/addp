@@ -691,6 +691,41 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
                         return False
             return not any(isinstance(ref, ast.Name) and ref.id in private for ref in ast.walk(tree))
 
+        def project_schedule_input(tree, reader):
+            """Exclude only the complete schedule-only wiring from the push comparison."""
+            import ast
+
+            # The reader receives the active list after defer_active_images. The
+            # schedule-only result is consumed at the end of the image_delta arm.
+            # Keep the surrounding branch, every push output and both plan hashes.
+            mains = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"]
+            if len(mains) != 1 or not reader.args.kwonlyargs or reader.args.kw_defaults[-1] is not None:
+                return
+            param = reader.args.kwonlyargs[-1]
+            if ast.unparse(param) != "active: list[tuple[str, dict]]":
+                return
+            calls = [n for n in ast.walk(mains[0]) if isinstance(n, ast.Call)
+                     and isinstance(n.func, ast.Name) and n.func.id == reader.name]
+            if len(calls) != 1 or not calls[0].keywords or ast.unparse(calls[0].keywords[-1]) != "active=active":
+                return
+            arms = [n for n in ast.walk(mains[0]) if isinstance(n, ast.If) and not n.orelse
+                    and ast.unparse(n.test) == "(source := coverage.pop('image_delta', None))"]
+            if len(arms) != 1:
+                return
+            schedule = ast.parse("""
+if job := coverage.pop("deferred_job", None):
+    print(f"Product images deferred to running partial job {job}: {','.join(remaining)}", file=sys.stderr)
+    remaining = []
+""").body[0]
+            if ast.dump(arms[0].body[-1]) != ast.dump(schedule):
+                return
+            reader.args.kwonlyargs.pop()
+            reader.args.kw_defaults.pop()
+            calls[0].keywords.pop()
+            arms[0].body.pop()
+
+        parsed_sources = {}
+
         def isolated_bodies(before, head, paths, script, allowed):
             # Compare everything except the named bodies. In particular keep
             # dispatch, image planning, workflow parsing and PR job verification.
@@ -704,31 +739,37 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
                 return False
             signatures = []
             for revision in (before, head):
-                source = subprocess.check_output(
-                    ["git", "show", f"{revision}:{script}"], cwd=repository, text=True,
-                )
-                try:
-                    tree = ast.parse(source)
-                except SyntaxError:
-                    return False
+                ref = f"{revision}:{script}"
+                if ref not in parsed_sources:
+                    source = subprocess.check_output(["git", "show", ref], cwd=repository, text=True)
+                    try:
+                        parsed_sources[ref] = ast.parse(source)
+                    except SyntaxError:
+                        return False
+                tree = copy.deepcopy(parsed_sources[ref])
                 for name in allowed:
                     functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name]
                     if len(functions) != 1 or functions[0].decorator_list:
                         return False
+                    if name == "platform_pr_coverage":
+                        project_schedule_input(tree, functions[0])
                     functions[0].body = []
                 if script == module_selector and not strip_release_evidence(tree):
                     return False
                 signatures.append(ast.dump(tree))
             return signatures[0] == signatures[1]
 
-        def image_neutral_merge(before, head, paths):
+        def image_neutral_merge(before, head, paths, *, full_plan=False):
             # Require the *raw* diff too: image selection can hide Makefile and workflow edits.
             if not paths:
                 return False
             frontend = "scripts/ci/check-frontend-ci-registration.py"
             registration = {frontend, "scripts/ci/check-frontend-ci-registration_test.py"}
             if image_selector in paths:
-                if not isolated_bodies(before, head, paths, image_selector, ("platform_pr_coverage",)):
+                # A selection rule can change which services are due. It cannot
+                # justify joining partial lists computed under different rules.
+                allowed = ("makefile_changes_outside_image_build",) if full_plan else ("platform_pr_coverage",)
+                if not isolated_bodies(before, head, paths, image_selector, allowed):
                     return False
                 modes = (":100644 100644 ",)
             elif module_selector in paths:
@@ -775,6 +816,7 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
 
         current = []
         neutral = False
+        require_all = False
         if services and image_base and image_base != before:
             paths = changed_image_paths(repository, before, head)
             independent = independent_delta(paths)
@@ -782,6 +824,8 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
                 registrations = registered_services(repository)
                 delta = select_services(repository, registrations, paths)
                 neutral = not delta and image_neutral_merge(before, head, paths)
+                if not delta and not neutral and image_selector in paths and not (scheduled or deferred):
+                    require_all = image_neutral_merge(before, head, paths, full_plan=True)
                 if independent:
                     current = delta
         # A running job is not evidence. After deferral only the current
@@ -854,7 +898,7 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
         workflow_inputs = image_workflow_inputs(workflow)
         for lookup in range(2):
             if product is None:
-                if not neutral:
+                if not (neutral or require_all):
                     return coverage
                 neutral = False
             else:
@@ -869,9 +913,17 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
                 ["git", "merge-base", "--is-ancestor", image_base, parents[0]], cwd=repository,
             ).returncode:
                 return coverage
-            previous = select_services(repository, registrations, changed_image_paths(repository, image_base, before))
-            if not previous or (not urls and previous != services):
-                return coverage
+            if require_all:
+                # Never infer the old plan by running the new selector over an
+                # old diff. Verify the entire registered list, in build order.
+                previous = [name for name, _ in registrations if name not in HOSTED_RUNNER_EXCLUSIONS]
+                requested = set(services)
+                if services != [name for name in previous if name in requested]:
+                    return coverage
+            else:
+                previous = select_services(repository, registrations, changed_image_paths(repository, image_base, before))
+                if not previous or (not urls and previous != services):
+                    return coverage
             if urls and set(services) != set(previous) | set(current):
                 return coverage
             previous_workflow = selector["workflow_snapshots"](repository, before, before, PLATFORM_WORKFLOW)[0]
@@ -887,7 +939,7 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
                 coverage["image_delta"] = url
                 coverage["image_services"] = ",".join(current)
             current = []
-            if not urls:
+            if not urls and not require_all:
                 paths = changed_image_paths(repository, parents[0], before)
                 current = select_services(repository, registrations, paths) if independent_delta(paths) else []
             targets = {title: spec for title, spec in platform_pr_gates(previous_workflow, current or previous).items()
@@ -901,7 +953,7 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
                     coverage["images"] = " + ".join([previous_url, *urls])
                     return coverage
                 product = steps, logs, previous_url
-            if urls:
+            if urls or require_all:
                 return coverage
             if not current:
                 # Only spend the second lookup on an isolated evidence edit.
