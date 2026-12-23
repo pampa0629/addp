@@ -10,10 +10,11 @@ import (
 )
 
 func TestRuntimePoolReusesIAMBursts(t *testing.T) {
+	const burst = 17
 	for _, tc := range []struct {
 		name string
 		idle int
-	}{{"postgres", 8}, {"sqlite", 4}} {
+	}{{"postgres", 16}, {"sqlite", 4}} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, err := sql.Open("sqlite3", ":memory:")
 			if err != nil {
@@ -33,20 +34,23 @@ func TestRuntimePoolReusesIAMBursts(t *testing.T) {
 			if err := configureRuntimePool(db); err != nil {
 				t.Fatal(err)
 			}
-			var held [9]*sql.Conn
-			for i := range held {
-				held[i], err = pool.Conn(t.Context())
-				if err != nil {
-					t.Fatal(err)
+			for _, width := range []int{burst, tc.idle} {
+				held := make([]*sql.Conn, width)
+				for i := range held {
+					held[i], err = pool.Conn(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
 				}
-			}
-			for _, c := range held {
-				if err := c.Close(); err != nil {
-					t.Fatal(err)
+				for _, c := range held {
+					if err := c.Close(); err != nil {
+						t.Fatal(err)
+					}
 				}
-			}
-			if s := pool.Stats(); s.MaxOpenConnections != 0 || s.Idle != tc.idle || s.MaxIdleClosed != int64(len(held)-tc.idle) {
-				t.Fatalf("unexpected reuse or active limit: %+v", s)
+				// Only the first burst should close excess connections.
+				if s := pool.Stats(); s.MaxOpenConnections != 0 || s.Idle != tc.idle || s.MaxIdleClosed != int64(burst-tc.idle) {
+					t.Fatalf("width %d: unexpected reuse or active limit: %+v", width, s)
+				}
 			}
 		})
 	}
