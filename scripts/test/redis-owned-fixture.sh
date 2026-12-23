@@ -6,36 +6,41 @@ export ADDP_REDIS_T2_PROJECT="addp-redis-t2-${PPID}-$$"
 export BUSINESS_REDIS_ADMIN_PASSWORD="$(python3 -c 'import secrets;print(secrets.token_urlsafe(24))')"
 export BUSINESS_REDIS_READER_PASSWORD="$(python3 -c 'import secrets;print(secrets.token_urlsafe(24))')"
 redis_source=ecr
+redis_services=(redis-infra)
 redis_pin=7.2.13@sha256:37aa82f9fdff30517603b2e2c5376b34b106d353c2b508262260d3bb0d2c21ba
 
 compose() {
     local args=(--profile redis-core-source --profile redis-observation --profile redis-cutover --profile valkey-core
                 -p "$ADDP_REDIS_T2_PROJECT" -f "$ROOT_DIR/scripts/test/docker-compose.redis-t2.yml")
     if [[ "$redis_source" == hub ]]; then
-        docker compose "${args[@]}" -f - "$@" <<EOF
-services:
-  redis-infra:
-    image: docker.io/library/redis:$redis_pin
-EOF
+        {
+            printf 'services:\n'
+            local service
+            for service in "${redis_services[@]}"; do
+                printf '  %s:\n    image: docker.io/library/redis:%s\n' "$service" "$redis_pin"
+            done
+        } | docker compose "${args[@]}" -f - "$@"
     else
         docker compose "${args[@]}" "$@"
     fi
 }
 
+verify_redis_images() {
+    local service image
+    for service in "${redis_services[@]}"; do
+        image=$(compose config --images "$service") || return $?
+        if [[ "$image" != "$1/redis:$redis_pin" ]]; then
+            echo "$service source or digest mismatch" >&2
+            return 1
+        fi
+    done
+}
+
 use_redis_hub() {
-    local image
-    image=$(compose config --images redis-infra) || return $?
-    if [[ "$image" != "public.ecr.aws/docker/library/redis:$redis_pin" ]]; then
-        echo 'Redis Infra source or digest does not match the approved Docker Hub pin' >&2
-        return 1
-    fi
+    verify_redis_images public.ecr.aws/docker/library || return $?
     redis_source=hub
-    image=$(compose config --images redis-infra) || return $?
-    if [[ "$image" != "docker.io/library/redis:$redis_pin" ]]; then
-        echo 'Redis Infra Docker Hub image override mismatch' >&2
-        return 1
-    fi
-    printf 'Redis Infra fixture uses %s\n' "$image" >&2
+    verify_redis_images docker.io/library || return $?
+    printf 'Redis fixture uses docker.io/library/redis:%s for %s\n' "$redis_pin" "${redis_services[*]}" >&2
 }
 
 if [[ "${1:-}" == --prepare-core-images ]]; then
@@ -111,7 +116,10 @@ elif [[ "${ADDP_REDIS_CORE_T2:-0}" == 1 ]]; then
 else
   if [[ "${ADDP_REDIS_OBSERVATION_T2:-0}" == 1 ]]; then
     # redis-infra uses the same pinned image as redis. Prepare each digest once.
-    compose pull --policy missing redis valkey
+    source "$ROOT_DIR/scripts/test/t2-pull-image.sh"
+    redis_services=(redis redis-infra)
+    t2_pull_image redis use_redis_hub
+    compose pull --policy missing valkey
     compose up --pull never -d --wait --wait-timeout 120 redis redis-infra valkey
   else
     source "$ROOT_DIR/scripts/test/t2-pull-image.sh"
