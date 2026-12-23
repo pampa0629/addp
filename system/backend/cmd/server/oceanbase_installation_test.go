@@ -810,23 +810,24 @@ func TestOceanBaseIAM49Upgrade(t *testing.T) {
 		}
 		return rows
 	}
-	noKnowledge := func(db *gorm.DB) {
+	noUpgradeRows := func(db *gorm.DB) {
 		t.Helper()
 		var found int
 		if err := db.Raw(`SELECT
  (SELECT COUNT(*) FROM service_principals WHERE name='addp-knowledge')+
  (SELECT COUNT(*) FROM oauth_clients WHERE client_id='addp-knowledge')+
  (SELECT COUNT(*) FROM roles WHERE role_key='tenant.knowledge_runtime')+
- (SELECT COUNT(*) FROM permissions WHERE owner_module='knowledge')`).Row().Scan(&found); err != nil || found != 0 {
-			t.Fatalf("unexpected Knowledge catalog rows: %d %v", found, err)
+ (SELECT COUNT(*) FROM permissions WHERE owner_module='knowledge' OR permission_key IN
+ ('develop.prompt_execution.read','inference.prompt_profile.read','inference.prompt_segment.execute'))`).Row().Scan(&found); err != nil || found != 0 {
+			t.Fatalf("unexpected upgrade catalog rows: %d %v", found, err)
 		}
 	}
 	revision(nodes[0], 49, 0)
 	original := admins(nodes[0])
-	noKnowledge(nodes[0])
+	noUpgradeRows(nodes[0])
 	if err := deploy.Exec(`CREATE TRIGGER addp_test_interrupt_iam_upgrade BEFORE UPDATE ON startup_schema_revision FOR EACH ROW
  BEGIN
- IF NEW.owner='system_iam_foundation' AND NEW.version=50 AND NEW.pending_version=0 THEN
+ IF NEW.owner='system_iam_foundation' AND OLD.version=49 AND OLD.pending_version>49 AND NEW.version=OLD.pending_version AND NEW.pending_version=0 THEN
  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test interrupted IAM upgrade';
  END IF;
  END`).Error; err != nil {
@@ -836,16 +837,16 @@ func TestOceanBaseIAM49Upgrade(t *testing.T) {
 		t.Fatalf("missing IAM completion interruption: %v", err)
 	}
 	for _, db := range nodes {
-		revision(db, 49, 50)
-		noKnowledge(db)
+		revision(db, 49, 51)
+		noUpgradeRows(db)
 		if !slices.Equal(original, admins(db)) {
 			t.Fatal("interrupted upgrade changed tenant administrators")
 		}
-		if err := migration.CheckMySQLSystemStartup(db); err == nil || !strings.Contains(err.Error(), "system_iam_foundation has unfinished MySQL migration to version 50") {
+		if err := migration.CheckMySQLSystemStartup(db); err == nil || !strings.Contains(err.Error(), "system_iam_foundation has unfinished MySQL migration to version 51") {
 			t.Fatalf("runtime must refuse incomplete IAM upgrade: %v", err)
 		}
 	}
-	t.Log("IAM 49/0 -> 49/50: all three nodes rejected startup, no Knowledge rows, administrators unchanged")
+	t.Log("IAM 49/0 -> 49/51: all three nodes rejected startup, no Knowledge or prompt rows, administrators unchanged")
 	if err := deploy.Exec("DROP TRIGGER addp_test_interrupt_iam_upgrade").Error; err != nil {
 		t.Fatal(err)
 	}
@@ -855,7 +856,7 @@ func TestOceanBaseIAM49Upgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, db := range nodes {
-			revision(db, 50, 0)
+			revision(db, 51, 0)
 			if err := migration.CheckMySQLSystemStartup(db); err != nil {
 				t.Fatal(err)
 			}
@@ -863,6 +864,17 @@ func TestOceanBaseIAM49Upgrade(t *testing.T) {
 				t.Fatal("IAM upgrade changed tenant administrators")
 			}
 			bindings := checkKnowledgeRuntime(t, db, []int64{original[0].Tenant, original[1].Tenant})
+			var prompts []string
+			if err := db.Raw(`SELECT CONCAT(r.role_key,'/',p.permission_key,'/',rp.source_type)
+ FROM permissions p JOIN role_permissions rp ON rp.permission_id=p.id JOIN roles r ON r.id=rp.role_id
+ WHERE p.permission_key IN ('develop.prompt_execution.read','inference.prompt_profile.read','inference.prompt_segment.execute')
+ ORDER BY r.role_key`).Scan(&prompts).Error; err != nil || !slices.Equal(prompts, []string{
+				"tenant.ai_workflow_runtime/inference.prompt_segment.execute/product",
+				"tenant.develop_runtime/inference.prompt_profile.read/product",
+				"tenant.inference_runtime/develop.prompt_execution.read/product",
+			}) {
+				t.Fatalf("unexpected prompt grants: %v %v", prompts, err)
+			}
 			if stable == nil {
 				stable = bindings
 			}
@@ -870,7 +882,7 @@ func TestOceanBaseIAM49Upgrade(t *testing.T) {
 				t.Fatal("Knowledge identity or binding changed across nodes or repeat installation")
 			}
 		}
-		t.Logf("IAM 50/0 pass %d: three nodes, two existing tenants, restricted Knowledge role, disabled client, no default library grants", pass)
+		t.Logf("IAM 51/0 pass %d: three nodes, two existing tenants, restricted Knowledge role, disabled client, no default library grants, exact prompt grants", pass)
 	}
 }
 

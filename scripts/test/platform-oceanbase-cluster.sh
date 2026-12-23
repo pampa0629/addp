@@ -759,8 +759,8 @@ SQL
     grep -F -- '--- PASS: TestOceanBaseSystemInstallation/simple_platform_administrator ' "$work/system-installation-$mode.log"
     grep -F -- '--- PASS: TestOceanBaseSystemInstallation/simple_platform_administrator/identity_integrity ' "$work/system-installation-$mode.log"
     if [[ "$mode" == upgrade ]]; then
-      run_installation upgrade server TestOceanBaseIAM49Upgrade iam50
-      grep -F -- '--- PASS: TestOceanBaseIAM49Upgrade ' "$work/system-installation-iam50.log"
+      run_installation upgrade server TestOceanBaseIAM49Upgrade iam-upgrade
+      grep -F -- '--- PASS: TestOceanBaseIAM49Upgrade ' "$work/system-installation-iam-upgrade.log"
     fi
     sql 0 root@addp_platform '' >>"$work/system-installation-reset.log" 2>&1 <<SQL
 DROP DATABASE system;
