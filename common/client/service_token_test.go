@@ -783,3 +783,44 @@ func TestServiceTokenOverlappingRefresh(t *testing.T) {
 		})
 	}
 }
+
+func TestServiceTokenCancellationBeforePublication(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	client := &http.Client{Transport: executionReadTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		calls++
+		body := fmt.Sprintf(`{"access_token":"addp_at_round%d","token_type":"Bearer","expires_in":300}`, calls)
+		if calls == 1 {
+			// A buffered success can still arrive after the caller has canceled.
+			cancel()
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	s, err := NewOAuthServiceTokenSource("https://system.invalid", "addp-system", testServiceClientSecret, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cachedCtx, cancelCached := context.WithCancel(t.Context())
+	defer cancelCached()
+	s.SetAuthorizationVersionReader(func(ctx context.Context, _ string) (int64, error) {
+		if ctx == cachedCtx {
+			cancelCached()
+		}
+		return 1, nil
+	})
+	if token, err := s.Token(ctx, 7); token != "" || !errors.Is(err, context.Canceled) {
+		t.Error("canceled exchange did not return cancellation and an empty token")
+	}
+	if token, err := s.Token(t.Context(), 7); err != nil || token != "addp_at_round2" || calls != 2 {
+		t.Errorf("live caller did not obtain a fresh token, exchanges=%d", calls)
+	}
+
+	if _, err := s.PlatformToken(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := s.PlatformToken(cachedCtx); token != "" || !errors.Is(err, context.Canceled) || calls != 3 {
+		t.Error("canceled cache hit returned a token")
+	}
+}
