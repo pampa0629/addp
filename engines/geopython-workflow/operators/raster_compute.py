@@ -6360,16 +6360,18 @@ def _d8_flow_length(directions, width_metres, height_metres):
         directions, _d8_length_error, target_errors=('outside', 'invalid'))
     order = _d8_topological_order(valid, downstream, indegree, _d8_length_error)
     values = np.full(directions.size, np.nan)
-    codes = directions.ravel()
-    for cell in order[::-1]:
-        target = int(downstream[cell])
+    lengths = memoryview(values)
+    targets = memoryview(downstream)
+    codes = memoryview(directions.ravel())
+    for cell in memoryview(order)[::-1]:
+        target = targets[cell]
         if target < 0:
-            values[cell] = 0.0
+            lengths[cell] = 0.0
             continue
-        length = steps[codes[cell]] + float(values[target])
+        length = steps[codes[cell]] + lengths[target]
         if not math.isfinite(length):
             raise _d8_length_error('overflow')
-        values[cell] = length
+        lengths[cell] = length
     return values.reshape(directions.shape)
 
 
@@ -6390,16 +6392,18 @@ def _d8_upstream_flow_length(directions, width_metres, height_metres):
     valid, downstream, indegree = _d8_graph(directions, _d8_upstream_length_error)
     order = _d8_topological_order(valid, downstream, indegree, _d8_upstream_length_error)
     values = np.zeros(directions.size, dtype=np.float64)
-    codes = directions.ravel()
-    for cell in order:
-        target = int(downstream[cell])
+    lengths = memoryview(values)
+    targets = memoryview(downstream)
+    codes = memoryview(directions.ravel())
+    for cell in memoryview(order):
+        target = targets[cell]
         if target < 0:
             continue
-        length = float(values[cell]) + steps[codes[cell]]
+        length = lengths[cell] + steps[codes[cell]]
         if not math.isfinite(length):
             raise _d8_upstream_length_error('overflow')
-        if length > values[target]:
-            values[target] = length
+        if length > lengths[target]:
+            lengths[target] = length
     result = values.reshape(directions.shape)
     result[~valid] = np.nan
     return result
