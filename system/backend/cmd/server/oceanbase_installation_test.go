@@ -814,9 +814,9 @@ func TestOceanBaseIAM49Upgrade(t *testing.T) {
 		t.Helper()
 		var found int
 		if err := db.Raw(`SELECT
- (SELECT COUNT(*) FROM service_principals WHERE name='addp-knowledge')+
- (SELECT COUNT(*) FROM oauth_clients WHERE client_id='addp-knowledge')+
- (SELECT COUNT(*) FROM roles WHERE role_key='tenant.knowledge_runtime')+
+ (SELECT COUNT(*) FROM service_principals WHERE name IN ('addp-knowledge','addp-knowledge-publisher'))+
+ (SELECT COUNT(*) FROM oauth_clients WHERE client_id IN ('addp-knowledge','addp-knowledge-publisher'))+
+ (SELECT COUNT(*) FROM roles WHERE role_key IN ('tenant.knowledge_runtime','platform.knowledge_runtime'))+
  (SELECT COUNT(*) FROM permissions WHERE owner_module='knowledge' OR permission_key IN
  ('develop.prompt_execution.read','inference.prompt_profile.read','inference.prompt_segment.execute'))`).Row().Scan(&found); err != nil || found != 0 {
 			t.Fatalf("unexpected upgrade catalog rows: %d %v", found, err)
@@ -837,16 +837,16 @@ func TestOceanBaseIAM49Upgrade(t *testing.T) {
 		t.Fatalf("missing IAM completion interruption: %v", err)
 	}
 	for _, db := range nodes {
-		revision(db, 49, 51)
+		revision(db, 49, 52)
 		noUpgradeRows(db)
 		if !slices.Equal(original, admins(db)) {
 			t.Fatal("interrupted upgrade changed tenant administrators")
 		}
-		if err := migration.CheckMySQLSystemStartup(db); err == nil || !strings.Contains(err.Error(), "system_iam_foundation has unfinished MySQL migration to version 51") {
+		if err := migration.CheckMySQLSystemStartup(db); err == nil || !strings.Contains(err.Error(), "system_iam_foundation has unfinished MySQL migration to version 52") {
 			t.Fatalf("runtime must refuse incomplete IAM upgrade: %v", err)
 		}
 	}
-	t.Log("IAM 49/0 -> 49/51: all three nodes rejected startup, no Knowledge or prompt rows, administrators unchanged")
+	t.Log("IAM 49/0 -> 49/52: all three nodes rejected startup, no Knowledge or prompt rows, administrators unchanged")
 	if err := deploy.Exec("DROP TRIGGER addp_test_interrupt_iam_upgrade").Error; err != nil {
 		t.Fatal(err)
 	}
@@ -856,7 +856,7 @@ func TestOceanBaseIAM49Upgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, db := range nodes {
-			revision(db, 51, 0)
+			revision(db, 52, 0)
 			if err := migration.CheckMySQLSystemStartup(db); err != nil {
 				t.Fatal(err)
 			}
@@ -882,7 +882,7 @@ func TestOceanBaseIAM49Upgrade(t *testing.T) {
 				t.Fatal("Knowledge identity or binding changed across nodes or repeat installation")
 			}
 		}
-		t.Logf("IAM 51/0 pass %d: three nodes, two existing tenants, restricted Knowledge role, disabled client, no default library grants, exact prompt grants", pass)
+		t.Logf("IAM 52/0 pass %d: three nodes, two existing tenants, restricted Knowledge role, disabled client, no default library grants, exact prompt grants", pass)
 	}
 }
 
@@ -931,8 +931,17 @@ func checkKnowledgeRuntime(t *testing.T, db *gorm.DB, tenants []int64) []knowled
 			t.Fatalf("unexpected Knowledge role permissions: %v", keys)
 		}
 	}
+	var platform []string
+	if err := db.Raw(`SELECT CONCAT(c.client_id,'/',r.role_key,'/',p.permission_key)
+        FROM oauth_clients c JOIN role_assignments a ON a.principal_id=c.service_principal_id
+        JOIN roles r ON r.id=a.role_id JOIN role_permissions b ON b.role_id=r.id JOIN permissions p ON p.id=b.permission_id
+        WHERE c.client_id IN ('addp-knowledge','addp-knowledge-publisher') AND c.status='disabled' AND c.client_secret_hash IS NULL
+        AND a.status='active' AND a.scope_type='platform' AND a.tenant_id IS NULL ORDER BY c.client_id`).Scan(&platform).Error; err != nil ||
+		!slices.Equal(platform, []string{"addp-knowledge/platform.knowledge_runtime/system.runtime_registry.update", "addp-knowledge-publisher/platform.module_publisher/system.module_declaration.publish"}) {
+		t.Fatalf("unexpected Knowledge platform grants: %v %v", platform, err)
+	}
 	var total int
-	if err := db.Raw("SELECT COUNT(*) FROM role_assignments WHERE principal_id=?", bindings[0].Principal).Row().Scan(&total); err != nil || total != len(tenants) {
+	if err := db.Raw("SELECT COUNT(*) FROM role_assignments a JOIN oauth_clients c ON c.service_principal_id=a.principal_id WHERE c.client_id IN ('addp-knowledge','addp-knowledge-publisher')").Row().Scan(&total); err != nil || total != len(tenants)+2 {
 		t.Fatalf("unexpected Knowledge assignments: %d %v", total, err)
 	}
 	var denied *mysqldriver.MySQLError

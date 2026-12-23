@@ -1026,6 +1026,22 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 		}
 		verify := promptUpgrade(t, pool)
 		for range 2 {
+			if err := migrateSystemMySQL(db, mysqlIAMFoundationOwner, 51, "mysql_iam", installMySQLIAMCatalogThrough51); err != nil {
+				t.Fatal(err)
+			}
+			if err := schema.RequireMySQL(db, mysqlIAMFoundationOwner, 51); err != nil {
+				t.Fatal(err)
+			}
+			verify()
+		}
+	})
+	t.Run("revision 51 to 52 separates Knowledge runtime and declaration publisher", func(t *testing.T) {
+		pool, err := db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		verify := knowledgeRegistryUpgrade(t, pool)
+		for range 2 {
 			if err := MigrateMySQLIAMFoundation(db); err != nil {
 				t.Fatal(err)
 			}

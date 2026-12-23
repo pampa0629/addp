@@ -1865,6 +1865,10 @@
   },
   "roles": {
     "platform": {
+      "knowledge_runtime": {
+        "name": "知识库平台运行服务",
+        "description": "仅允许 Knowledge 注册自身服务、发送心跳和注销实例。"
+      },
       "ai_workflow_runtime": {
         "name": "AI 工作流平台运行时",
         "description": "供 AI Workflow 在平台登记工作流引擎并更新运行状态。"

@@ -87,11 +87,21 @@ test -s "$work/schema-before"
 schema_commands > "$work/schema-after"
 diff -u "$work/schema-before" "$work/schema-after"
 disabled_clients=$(admin <<<"SELECT COUNT(*) FROM oauth_clients WHERE client_type='confidential' AND status='disabled' AND client_secret_hash IS NULL")
-if [[ "$disabled_clients" != 57 ]]; then
-    printf 'Expected 57 disabled confidential clients without secrets, found %s\n' "$disabled_clients" >&2
+if [[ "$disabled_clients" != 58 ]]; then
+    printf 'Expected 58 disabled confidential clients without secrets, found %s\n' "$disabled_clients" >&2
     exit 1
 fi
-test "$(admin <<<"SELECT COUNT(*) FROM oauth_clients c WHERE c.client_id='addp-knowledge' AND c.status='disabled' AND c.client_secret_hash IS NULL AND NOT EXISTS (SELECT 1 FROM role_assignments a WHERE a.principal_id=c.service_principal_id AND a.scope_type='platform')")" = 1
+knowledge_registration=$(admin <<'SQL'
+SELECT GROUP_CONCAT(CONCAT(c.client_id, '/', r.role_key, '/', p.permission_key) ORDER BY c.client_id)
+FROM oauth_clients c JOIN service_principals s ON s.id=c.service_principal_id
+JOIN role_assignments a ON a.principal_id=s.id AND a.scope_type='platform' AND a.status='active'
+JOIN roles r ON r.id=a.role_id JOIN role_permissions rp ON rp.role_id=r.id
+JOIN permissions p ON p.id=rp.permission_id
+WHERE c.client_id IN ('addp-knowledge','addp-knowledge-publisher') AND s.name=c.client_id
+  AND c.client_type='confidential' AND c.status='disabled' AND c.client_secret_hash IS NULL;
+SQL
+)
+test "$knowledge_registration" = 'addp-knowledge/platform.knowledge_runtime/system.runtime_registry.update,addp-knowledge-publisher/platform.module_publisher/system.module_declaration.publish'
 # v44 adds one disabled client and one platform registration assignment.
 # v45 binds tenant roles separately and must not expand platform authority.
 ai_registration=$(admin <<'SQL'

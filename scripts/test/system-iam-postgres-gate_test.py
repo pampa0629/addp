@@ -614,6 +614,7 @@ elif args[:2] != ["volume", "ls"]:
         trace = (self.root / "trace-1").read_text()
         names = (
             "Runner",
+            "KnowledgeRegistryForwardMigration",
             "DetectionWorkflowForwardMigration",
             "PromptWorkflowForwardMigration",
             "EngineAccessDelegationRoleForwardMigration",

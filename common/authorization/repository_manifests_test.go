@@ -224,6 +224,9 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.inference_runtime", []string{"service_principal"})
 	assertRepositoryRoleScopes(t, roles, "tenant.inference_runtime", []string{"tenant"})
 	assertRepositoryRolePermissions(t, roles, "tenant.inference_runtime", []string{"develop.detection_execution.read", "develop.prompt_execution.read", "develop.semantic_execution.read"})
+	assertRepositoryRolePrincipalTypes(t, roles, "platform.knowledge_runtime", []string{"service_principal"})
+	assertRepositoryRoleScopes(t, roles, "platform.knowledge_runtime", []string{"platform"})
+	assertRepositoryRolePermissions(t, roles, "platform.knowledge_runtime", []string{"system.runtime_registry.update"})
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.knowledge_runtime", []string{"service_principal"})
 	assertRepositoryRoleScopes(t, roles, "tenant.knowledge_runtime", []string{"tenant"})
 	assertRepositoryRolePermissions(t, roles, "tenant.knowledge_runtime", []string{"inference.runtime.execute", "system.engine_descriptor.read"})
@@ -234,8 +237,8 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 			}
 		}
 	}
-	if len(roles) != 85 {
-		t.Fatalf("role count = %d, want 85", len(roles))
+	if len(roles) != 86 {
+		t.Fatalf("role count = %d, want 86", len(roles))
 	}
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.engine_management_reader", []string{"user"})
 	assertRepositoryRoleScopes(t, roles, "tenant.engine_management_reader", []string{"tenant"})
