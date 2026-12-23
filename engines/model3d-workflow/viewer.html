@@ -72,6 +72,153 @@ footer p{margin:10px 0 0;color:#daebf6;text-shadow:0 1px 4px #000;font-size:12px
 <div id="status" role="status">正在载入三维场景…</div>
 <noscript>请启用 JavaScript / Please enable JavaScript.</noscript>
 <script type="application/octet-stream" id="model">{{MODEL}}</script>
+<script id="layer-rendering">
+// Only optimize static layers emitted by scene_compose. Keep source nodes for the
+// layer controls and use their original textured meshes for nearby vehicles.
+function prepareLayers(T, mergeGeometries, root, doc) {
+  const updates = [];
+  const nodes = doc.scenes[doc.scene ?? 0].nodes;
+  for (const [i, layer] of root.children.entries()) {
+    const node = doc.nodes[nodes[i]];
+    if (!node || node.mesh !== undefined || node.extras?.axes !== 'east,up,south'
+        || layer.children.length < 32 || node.children?.length !== layer.children.length) continue;
+    if (node.name === 'Vehicles' && node.extras.appearance === 'illustrative') {
+      updates.push(vehicleDetail(T, layer));
+    } else if (['Buildings','Roads','TreeCandidates'].includes(node.name)) {
+      mergeLayer(T, mergeGeometries, layer);
+    }
+  }
+  return (camera, height) => {
+    camera.updateMatrixWorld();
+    for (const update of updates) update(camera, height);
+  };
+}
+
+function mergeLayer(T, mergeGeometries, layer) {
+  // Group static opaque primitives by material and vertex layout. Never duplicate
+  // shared geometry, which may represent thousands of repeated instances.
+  const batches = new Map(), shared = new Set(), seen = new Set();
+  layer.traverse(mesh => {
+    if (!mesh.isMesh) return;
+    if (seen.has(mesh.geometry)) shared.add(mesh.geometry);
+    seen.add(mesh.geometry);
+  });
+  const inverse = layer.matrixWorld.clone().invert();
+  layer.traverseVisible(mesh => {
+    if (mesh === layer || !mesh.isMesh || mesh.children.length || mesh.isInstancedMesh || shared.has(mesh.geometry)
+        || mesh.material.transparent || Array.isArray(mesh.material)) return;
+    const g = mesh.geometry;
+    const attrs = Object.entries(g.attributes);
+    if (attrs.some(([,a]) => a.isInterleavedBufferAttribute || a.normalized || !(a.array instanceof Float32Array))) return;
+    const matrix = inverse.clone().multiply(mesh.matrixWorld);
+    if (!(matrix.determinant() > 0)) return;
+    const key = [mesh.material.id, !!g.index, ...attrs.map(([k,a]) => k + ':' + a.itemSize)].join('|');
+    if (!batches.has(key)) batches.set(key, []);
+    batches.get(key).push({mesh, matrix});
+  });
+  for (const batch of batches.values()) {
+    for (let start = 0; start < batch.length; start += 128) {
+      const chunk = batch.slice(start, start + 128);
+      if (chunk.length < 2) continue;
+      const geometry = mergeGeometries(chunk.map(({mesh, matrix}) => mesh.geometry.clone().applyMatrix4(matrix)));
+      if (!geometry) continue;
+      layer.add(new T.Mesh(geometry, chunk[0].mesh.material));
+      for (const {mesh} of chunk) mesh.removeFromParent();
+    }
+  }
+}
+
+// Sub-pixel trim is expensive on large maps. Use a tapered body, windows and
+// roof at overview scale, with the actual paint, orientation and proportions.
+function distantCar(T, size, paint, tall) {
+  const vertices = [], colors = [];
+  const dark = new T.Color(0x242b33), glass = new T.Color(0x405466);
+  function ring(left, right, y, width) {
+    return [[left,y,-width],[right,y,-width],[right,y,width],[left,y,width]];
+  }
+  function quad(a,b,c,d,color) {
+    for (const p of [a,b,c,a,c,d]) {
+      vertices.push(...p);
+      colors.push(color.r,color.g,color.b);
+    }
+  }
+  let lower = ring(-.44,.44,0,.37);
+  function band(upper, color) {
+    for (let i=0;i<4;i++) {
+      const j=(i+1)%4;
+      quad(lower[i],upper[i],upper[j],lower[j],color);
+    }
+    lower = upper;
+  }
+  band(ring(-.48,.48,.2,.4),dark);
+  band(ring(-.5,.5,.56,.4),paint);
+  band(ring(tall ? -.48 : -.35, tall ? .48 : .24,.58,.39),paint);
+  band(ring(tall ? -.46 : -.26, tall ? .46 : .11,.98,.32),glass);
+  quad(lower[3],lower[2],lower[1],lower[0],paint);
+  const geometry = new T.BufferGeometry();
+  geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3));
+  geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3));
+  geometry.scale(size.x,size.y,size.z);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+function vehicleDetail(T, layer) {
+  const variants = new Map();
+  for (const car of layer.children) {
+    const {visual_style: style, visual_paint: paint} = car.userData;
+    if (typeof style !== 'string' || typeof paint !== 'string' || !car.isGroup
+        || car.scale.x <= 0 || car.scale.y <= 0 || car.scale.z <= 0) continue;
+    const body = car.children.find(m => m.isMesh && m.material.name === paint);
+    if (!body || !body.material.color || !body.geometry.attributes.position) continue;
+    const key = style + ':' + body.geometry.id + ':' + body.material.id;
+    if (!variants.has(key)) {
+      const bounds = new T.Box3();
+      for (const part of car.children) {
+        if (!part.isMesh || part.material.transparent) continue;
+        if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
+        bounds.union(part.geometry.boundingBox);
+      }
+      const size = bounds.getSize(new T.Vector3());
+      if (!(size.x > size.z && size.z > 0 && size.y > 0)) continue;
+      const shape = distantCar(T, size, body.material.color, style === 'coach' || style === 'shuttle');
+      variants.set(key,{shape, length:size.x, cars:[]});
+    }
+    variants.get(key).cars.push(car);
+  }
+  const material = new T.MeshStandardMaterial({vertexColors:true, roughness:.68});
+  for (const group of variants.values()) {
+    const distant = new T.InstancedMesh(group.shape,material,group.cars.length);
+    distant.instanceMatrix.setUsage(T.DynamicDrawUsage);
+    // The visible subset changes with the camera. Cull per car instead.
+    distant.frustumCulled = false;
+    layer.add(distant);
+    group.distant = distant;
+  }
+  const frustum = new T.Frustum(), sphere = new T.Sphere(), clip = new T.Matrix4();
+  return (camera, height) => {
+    if (!layer.visible) return;
+    frustum.setFromProjectionMatrix(clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    const focal = height * camera.projectionMatrix.elements[5] / 2;
+    for (const {cars, distant, length} of variants.values()) {
+      let count = 0;
+      for (const car of cars) {
+        sphere.center.setFromMatrixPosition(car.matrixWorld);
+        sphere.radius = length * car.matrixWorld.getMaxScaleOnAxis();
+        if (!frustum.intersectsSphere(sphere)) {
+          car.visible = false;
+          continue;
+        }
+        const depth = -sphere.center.applyMatrix4(camera.matrixWorldInverse).z;
+        car.visible = depth <= 0 || sphere.radius * focal >= 16 * depth;
+        if (!car.visible) distant.setMatrixAt(count++,car.matrix);
+      }
+      distant.count = count;
+      distant.instanceMatrix.needsUpdate = true;
+    }
+  };
+}
+</script>
 <script type="module">
 const el = id => document.getElementById(id);
 const messages = {
@@ -145,16 +292,21 @@ function readModel() {
   if (new DataView(bytes.buffer).getUint32(8, true) !== offset) throw Error('GLB length mismatch');
   return bytes.buffer;
 }
-let frame, renderer, scene, camera;
+
+let frame, renderer, scene, camera, updateLayers;
+function render() {
+  updateLayers(camera,renderer.domElement.height);
+  renderer.render(scene,camera);
+}
 function draw() {
   if (frame) return;
-  frame = requestAnimationFrame(() => { frame = 0; renderer.render(scene, camera); });
+  frame = requestAnimationFrame(() => { frame = 0; render(); });
 }
 async function start() {
   document.querySelector('h1').textContent = document.title;
   show('loading');
-  const [T, {GLTFLoader}, {OrbitControls}] = await Promise.all([
-    import('three'), import('GLTFLoader'), import('OrbitControls')
+  const [T, {GLTFLoader}, {OrbitControls}, {mergeGeometries}] = await Promise.all([
+    import('three'), import('GLTFLoader'), import('OrbitControls'), import('BufferGeometryUtils')
   ]);
   const manager = new T.LoadingManager();
   let failed = false;
@@ -215,12 +367,15 @@ async function start() {
     draw();
   }
   setupLayers(root, parser.json);
+  updateLayers = prepareLayers(T, mergeGeometries, root, parser.json);
   el('reset').onclick = () => view(false);
   el('top').onclick = () => view(true);
   addEventListener('resize', resize);
   resize();
   view(false);
-  renderer.render(scene, camera);
+  cancelAnimationFrame(frame);
+  frame = 0;
+  render();
   el('status').hidden = true;
 }
 start().catch(() => show('invalid'));

@@ -65,3 +65,88 @@ def test_road_island_can_touch_outer_ring_at_a_vertex(tmp_path):
     source.write_text(json.dumps(data))
     result = invoke_operator("road_model", {"access_plan": plan(source, target)})
     assert result["conversion"]["road_count"] == 1
+
+
+def test_rounded_crown_follows_rotated_footprint_and_preserves_height():
+    import math
+    import numpy as np
+    from shapely import affinity, box
+    from tree_model import _crown_axes, _mesh
+
+    for width, expected_ratio in [(8, 2.), (24, 2.25)]:
+        shape = affinity.rotate(box(0, 0, 4, width), 30)
+        stretch, angle = _crown_axes(shape)
+        vertices, faces, materials = _mesh(0, 0, 3, 10, .12, 12, stretch=stretch, angle=angle)
+        points = np.asarray(vertices)
+        assert points[:, 1].min() == 0 and points[:, 1].max() == 10
+        xy = points[:, [0, 2]] * [1, -1]
+        np.testing.assert_allclose(np.linalg.norm(xy[points[:, 1] == 0], axis=1), .12)
+        theta = math.radians(30)
+        major = xy @ [-math.sin(theta), math.cos(theta)]
+        minor = xy @ [math.cos(theta), math.sin(theta)]
+        np.testing.assert_allclose(major.max() / minor.max(), expected_ratio)
+        np.testing.assert_allclose(major.max() * minor.max(), 3 ** 2)
+        assert major[points[:, 1] >= 8.5].max() > .7 * major.max()
+
+        # Every directed canopy edge has a reverse edge, including along the underside.
+        edges = [(a, b) for face, material in zip(faces, materials) if material == 1
+                 for a, b in zip(face, face[1:] + face[:1])]
+        assert len(edges) == len(set(edges))
+        assert set(edges) == {(b, a) for a, b in edges}
+
+
+def test_tree_materials_are_matte_and_repeatable(tmp_path):
+    from tree_model import build_scene
+
+    source = tmp_path / "trees.geojson"
+    polygons(source)
+    first, binary, _ = build_scene(source, {})
+    second, repeated, _ = build_scene(source, {})
+    assert first == second and binary == repeated
+    trunk, crown = first["meshes"][0]["primitives"]
+    assert trunk["material"] != crown["material"]
+    for part in (trunk, crown):
+        material = first["materials"][part["material"]]
+        assert material["pbrMetallicRoughness"]["metallicFactor"] == 0
+
+
+def test_foliage_shares_leaf_cutout_and_preserves_stem_bases(tmp_path):
+    from io import BytesIO
+    import numpy as np
+    from PIL import Image
+    from scene_compose import _positions, _read, _indexed_faces
+
+    source, target = tmp_path / "trees.geojson", tmp_path / "trees.glb"
+    polygons(source)
+    data = json.loads(source.read_text())
+    other = json.loads(source.read_text())["features"][0]
+    for point in other["geometry"]["coordinates"][0]:
+        point[0] += 25
+    other["properties"]["height_m"] = 13
+    data["features"].append(other)
+    source.write_text(json.dumps(data))
+    invoke_operator("tree_model", {"access_plan": plan(source, target),
+                                   "options": {"height_field": "height_m", "segments": 7}})
+    doc, binary, _ = _read(target)
+    image, = doc["images"]
+    view = doc["bufferViews"][image["bufferView"]]
+    offset = view["byteOffset"]
+    with Image.open(BytesIO(binary[offset:offset + view["byteLength"]])) as texture:
+        assert texture.getchannel("A").getextrema() == (0, 255)
+    assert len(doc["meshes"]) == 2
+    for mesh, height in zip(doc["meshes"], (8, 13)):
+        trunk, leaves = mesh["primitives"]
+        points = _positions(doc, binary, trunk)
+        assert points[:, 1].min() == 0 and points[:, 1].max() == height
+        assert (points[:, 1] == 0).sum() == 7
+        wood = points[_indexed_faces(doc, binary, trunk)]
+        # Branches must reach beyond the trunk and stay clear of the ground.
+        outside = np.ptp(wood[:, :, 0], axis=1) > .5
+        assert outside.any() and wood[outside, :, 1].min() > 0
+        material = doc["materials"][leaves["material"]]
+        assert material["alphaMode"] == "MASK" and material["doubleSided"]
+        tex = material["pbrMetallicRoughness"]["baseColorTexture"]["index"]
+        assert doc["textures"][tex]["source"] == 0
+        for part, first in zip(mesh["primitives"], doc["meshes"][0]["primitives"]):
+            assert part["indices"] == first["indices"]
+        assert leaves["attributes"]["TEXCOORD_0"] == doc["meshes"][0]["primitives"][1]["attributes"]["TEXCOORD_0"]
