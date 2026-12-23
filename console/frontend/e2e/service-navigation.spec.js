@@ -511,12 +511,13 @@ for (const [name, type] of [['GeoServer', 'geoserver'], ['MapServer', 'mapserver
       expect(definition).toEqual({
         name: serviceName, title: '测试点', serving_engine_id: 19, source_item_id: 53, map_name: 'test_points'
       })
-      draft = { ...definition, id: 1, can_manage: true, service_owner: true, published: false }
+      draft = { ...definition, id: 1, version: 1, can_manage: true, service_owner: true, published: false }
       return route.fulfill({ status: 201, json: draft })
     })
     await page.route('**/api/v1/service/maps/1/publish', route => {
+      expect(route.request().postDataJSON()).toEqual({ version: draft.version })
       if (!layerReadable) return route.fulfill({ status: 503, json: { error: layerError } })
-      draft = { ...draft, published: true, service_owner: true, can_manage: true, wms_url: wmsURL }
+      draft = { ...draft, version: draft.version + 1, published: true, service_owner: true, can_manage: true, wms_url: wmsURL }
       return route.fulfill({ json: draft })
     })
 
@@ -632,17 +633,19 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   const wmsURL = 'https://publish.example.test/wms/china'
   await page.route('**/api/v1/service/maps', async route => {
     if (route.request().method() === 'GET') return route.fulfill({ json: { data: draft ? [draft] : [] } })
-    draft = { ...route.request().postDataJSON(), id: 1, can_manage: true, service_owner: true, published: false }
+    draft = { ...route.request().postDataJSON(), id: 1, version: 1, can_manage: true, service_owner: true, published: false }
     expect(draft).toMatchObject({ name: 'china', title: 'China 地图', serving_engine_id: 8, source_item_id: 71, map_name: 'China' })
     return route.fulfill({ status: 201, json: draft })
   })
   await page.route('**/api/v1/service/maps/1/publish', route => {
-    draft = { ...draft, published: true, offline: false, service_owner: true, can_manage: true, wms_url: wmsURL }
+    expect(route.request().postDataJSON()).toEqual({ version: draft.version })
+    draft = { ...draft, version: draft.version + 1, published: true, offline: false, service_owner: true, can_manage: true, wms_url: wmsURL }
     return route.fulfill({ json: draft })
   })
   await page.route('**/api/v1/service/maps/1/offline', route => {
+    expect(route.request().postDataJSON()).toEqual({ version: draft.version })
     expect(route.request().method()).toBe('POST')
-    draft = { ...draft, offline: true }
+    draft = { ...draft, version: draft.version + 1, offline: true }
     return route.fulfill({ json: draft })
   })
   await page.route(wmsURL + '?*', async route => {
@@ -881,6 +884,7 @@ async function openMapAccess(page, access, overrides = {}) {
     : { status: 403, json: {} }))
   await page.goto(standaloneURL + '?access=' + access + '#/maps/1')
   await expect(page.getByRole('heading', { name: service.title })).toBeVisible()
+  return service
 }
 
 for (const kind of ['WMS', 'query']) test(`${kind} member grants are lazy and independent of application grants for the same ID`, async ({ page }) => {
@@ -1028,6 +1032,7 @@ for (const [name, access, flags] of [
       if (/\/(access-grants|application-access)\b/.test(req.url())) requests.push(new URL(req.url()).pathname)
     })
     await openMapAccess(page, access, flags)
+    if (flags.can_manage === false) await expect(page.getByRole('button', { name: '编辑基本信息' })).toHaveCount(0)
     if (flags.published === false) {
       await expect(page.getByRole('tab', { name: '应用调用权' })).toHaveCount(0)
       expect(requests).toEqual([])
@@ -1184,4 +1189,76 @@ test('service source grants keep the binding visible to managers without grant r
   await expect(grant).toContainText(sourceRevision)
   await expect(grant).toContainText('无权查看授权记录')
   await expect(grant.getByRole('button')).toHaveCount(0)
+})
+
+test('map manager can edit only the title and keeps input until explicitly reloading a conflict', async ({ page }) => {
+  const writes = []
+  await page.route('**/api/v1/service/maps/1/title', route => {
+    expect(route.request().method()).toBe('PUT')
+    writes.push(route.request().postDataJSON())
+    if (writes.length === 2) return route.fulfill({ status: 409, json: { error_code: 'resource_version_conflict' } })
+    Object.assign(map, { title: writes[0].title, version: 5 })
+    return route.fulfill({ json: map })
+  })
+  const map = await openMapAccess(page, 'members', { version: 4, service_owner: false })
+  const edit = page.getByRole('button', { name: '编辑基本信息' })
+  const dialog = page.getByRole('dialog', { name: '编辑基本信息' })
+  const title = dialog.getByRole('textbox', { name: '服务标题' })
+  await edit.click()
+  await title.fill('  ')
+  await expect(dialog.getByRole('button', { name: '保存' })).toBeDisabled()
+  await title.fill('地图 A')
+  await dialog.getByRole('button', { name: '保存' }).click()
+  await expect(page.getByRole('heading', { name: '地图 A' })).toBeVisible()
+  await edit.click()
+  await title.fill('地图 B')
+  await dialog.getByRole('button', { name: '保存' }).click()
+  await expect(dialog.getByText(/当前输入已保留/)).toBeVisible()
+  await expect(title).toHaveValue('地图 B')
+  await expect(dialog.getByRole('button', { name: '保存' })).toHaveCount(0)
+  Object.assign(map, { title: '最新标题', version: 6 })
+  await dialog.getByRole('button', { name: '重新加载' }).click()
+  await expect(page.getByRole('heading', { name: '最新标题' })).toBeVisible()
+  expect(writes).toEqual([{ version: 4, title: '地图 A' }, { version: 5, title: '地图 B' }])
+})
+
+test('editing query information excludes data, protocols, status and access', async ({ page }) => {
+  const query = {
+    id: 41, version: 7, can_manage: true, service_name: 'my_query', title: '示例', description: '测试',
+    keywords: ['示例'], status: 'active', config_type: 'table', named_parameters: [], protocols: {}, endpoints: {}
+  }
+  await page.route('**/api/v1/system/engine-catalog/engines', route => route.fulfill({ json: [] }))
+  await page.route('**/api/v1/service/query/41', route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: query })
+    expect(route.request().method()).toBe('PUT')
+    const body = route.request().postDataJSON()
+    expect(body).toEqual({ version: 7, title: '查询 A', description: '新的描述', keywords: ['示例', '数据'] })
+    return route.fulfill({ json: { ...query, ...body, version: 8 } })
+  })
+  await page.goto(standaloneURL + '?access=members#/query-services/41')
+  await page.getByRole('button', { name: '编辑基本信息' }).click()
+  const dialog = page.getByRole('dialog', { name: '编辑基本信息' })
+  await dialog.getByRole('textbox', { name: '服务标题' }).fill(' 查询 A ')
+  await dialog.getByRole('textbox', { name: '服务描述' }).fill('新的描述')
+  const keywords = dialog.getByRole('combobox')
+  await keywords.fill('数据')
+  await keywords.press('Enter')
+  await dialog.getByRole('button', { name: '保存' }).click()
+  await expect(page.getByRole('heading', { name: '查询 A' })).toBeVisible()
+  await expect(page.getByText('新的描述', { exact: true })).toBeVisible()
+})
+
+test('stale offline action reloads explicitly without retrying the write', async ({ page }) => {
+  const map = await openMapAccess(page, 'members', { version: 11 })
+  let calls = 0
+  await page.route('**/api/v1/service/maps/1/offline', route => {
+    calls++
+    expect(route.request().postDataJSON()).toEqual({ version: 11 })
+    Object.assign(map, { version: 12, offline: true })
+    return route.fulfill({ status: 409, json: { error: '版本冲突', error_code: 'resource_version_conflict' } })
+  })
+  await page.getByRole('button', { name: '停用', exact: true }).click()
+  await page.getByRole('button', { name: '重新加载' }).click()
+  await expect(page.getByRole('button', { name: '恢复', exact: true })).toBeVisible()
+  expect(calls).toBe(1)
 })

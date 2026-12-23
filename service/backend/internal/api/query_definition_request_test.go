@@ -21,14 +21,14 @@ func TestQueryDefinitionRejectsUntrustedPlanAndTrailingJSON(t *testing.T) {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodPost, "/query", strings.NewReader(body))
 		var request models.CreateQueryServiceRequest
-		if bindQueryDefinition(c, &request) == nil {
+		if bindServiceDefinition(c, &request) == nil {
 			t.Fatal("publication accepted untrusted or trailing fields")
 		}
 	}
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/query", strings.NewReader(valid))
 	var request models.CreateQueryServiceRequest
-	if err := bindQueryDefinition(c, &request); err != nil {
+	if err := bindServiceDefinition(c, &request); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -51,7 +51,7 @@ func TestMetricRebindRequiresIntegerVersionOnly(t *testing.T) {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodPut, "/query/35/metric-source", strings.NewReader(`{"metric_source":{"implementation_id":3,"revision_id":4},`+tc.version+`}`))
 		var req models.RebindMetricSourceRequest
-		err := bindQueryDefinition(c, &req)
+		err := bindServiceDefinition(c, &req)
 		if (err == nil) != tc.valid {
 			t.Fatalf("version contract %s: %v", tc.version, err)
 		}
@@ -66,7 +66,7 @@ func TestQueryManagementRequiresVersion(t *testing.T) {
 		for _, body := range []string{`{}`, `{"version":0}`, `{"version":-1}`, `{"version":"1"}`, `{"definition_version":"old"}`, `{"version":1,"service_version":"old"}`} {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest(http.MethodPut, "/query/1", strings.NewReader(body))
-			if bindQueryDefinition(c, factory()) == nil {
+			if bindServiceDefinition(c, factory()) == nil {
 				t.Fatalf("invalid request accepted: %s", body)
 			}
 		}
@@ -77,7 +77,7 @@ func TestQueryManagementConflictResponse(t *testing.T) {
 	for _, err := range []error{commonapi.ErrConflict, fmt.Errorf("write query: %w", commonapi.ErrConflict)} {
 		recorder := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(recorder)
-		if !writeQueryVersionConflict(c, err) || recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), `"error_code":"resource_version_conflict"`) {
+		if !writeServiceVersionConflict(c, err) || recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), `"error_code":"resource_version_conflict"`) {
 			t.Fatalf("conflict response: %d %s", recorder.Code, recorder.Body.String())
 		}
 	}
@@ -121,7 +121,7 @@ func TestQueryDefaultUpdateRequestDoesNotOpenParameterSchemaEditing(t *testing.T
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest("PUT", "/query/1", strings.NewReader(tc.body))
 		var req models.UpdateQueryServiceRequest
-		err := bindQueryDefinition(c, &req)
+		err := bindServiceDefinition(c, &req)
 		if (err == nil) != tc.valid {
 			t.Fatalf("default update request: %s %v", tc.body, err)
 		}

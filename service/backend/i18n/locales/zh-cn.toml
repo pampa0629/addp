@@ -152,6 +152,12 @@ other = "服务名称以小写英文字母开头，只能用小写英文字母�
 [service.map.invalid_definition]
 other = "地图定义或来源无效。请确认工作空间、地图、只读数据源和引擎挂载配置，并刷新工作空间元数据。"
 
+[service.map.invalid_title]
+other = "请填写 1 至 200 个字符的服务标题，并提交当前版本。"
+
+[service.map.invalid_version]
+other = "请重新加载地图服务并提交当前版本。"
+
 [service.map.conflict]
 other = "地图正在发布，请稍后刷新。"
 

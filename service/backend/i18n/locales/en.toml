@@ -152,6 +152,12 @@ other = "Start with a lowercase English letter. Use only lowercase English lette
 [service.map.invalid_definition]
 other = "The map definition or source is invalid. Check the workspace, map, read-only data sources, and engine mount, then refresh workspace metadata."
 
+[service.map.invalid_title]
+other = "Provide a service title of 1 to 200 characters and the current version."
+
+[service.map.invalid_version]
+other = "Reload the map service and submit its current version."
+
 [service.map.conflict]
 other = "The map publication is already in progress."
 

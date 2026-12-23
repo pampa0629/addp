@@ -96,11 +96,11 @@ func TestInstalledMapPublicationTakeover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	publish := func(peer *service.MapService) (*models.MapService, error) {
-		return peer.Publish(ctx, 7, 1, draft.ID, "addp_at_publisher")
+	publish := func(peer *service.MapService, version int64) (*models.MapService, error) {
+		return peer.Publish(ctx, 7, 1, draft.ID, version, "addp_at_publisher")
 	}
 	done := make(chan error, 1)
-	go func() { _, err := publish(a); done <- err }()
+	go func() { _, err := publish(a, 1); done <- err }()
 	select {
 	case <-entered:
 	case err := <-done:
@@ -110,7 +110,7 @@ func TestInstalledMapPublicationTakeover(t *testing.T) {
 	}
 	var binding models.MapService
 	readErr := db.First(&binding, draft.ID).Error
-	_, conflict := publish(b)
+	_, conflict := publish(b, 1)
 	close(release)
 	if err := <-done; !errors.Is(err, service.ErrMapUnavailable) {
 		t.Fatalf("lost reply: %v", err)
@@ -125,20 +125,20 @@ func TestInstalledMapPublicationTakeover(t *testing.T) {
 	grant.Store(false)
 	personal.Store(false)
 	before := checks.Load()
-	if _, err := publish(b); !errors.Is(err, service.ErrMapDenied) || checks.Load() != before+1 {
+	if _, err := publish(b, 1); !errors.Is(err, service.ErrMapDenied) || checks.Load() != before+1 {
 		t.Fatalf("revoked source: %v", err)
 	}
 	grant.Store(true)
-	for _, replica := range []*service.MapService{b, a} {
-		row, err := publish(replica)
-		if err != nil || !row.Published || row.Offline || row.RemoteName != binding.RemoteName || row.SourceRevision != binding.SourceRevision {
+	for index, replica := range []*service.MapService{b, a} {
+		row, err := publish(replica, int64(index+1))
+		if err != nil || row.Version != 2 || !row.Published || row.Offline || row.RemoteName != binding.RemoteName || row.SourceRevision != binding.SourceRevision {
 			t.Fatalf("takeover or replay: %v", err)
 		}
 	}
-	if row, err := a.Offline(ctx, 7, 1, draft.ID); err != nil || !row.Offline {
+	if row, err := a.Offline(ctx, 7, 1, draft.ID, 2); err != nil || !row.Offline {
 		t.Fatalf("offline: %v", err)
 	}
-	go func() { _, err := publish(b); done <- err }()
+	go func() { _, err := publish(b, 3); done <- err }()
 	select {
 	case <-restoring:
 	case err := <-done:
@@ -146,13 +146,17 @@ func TestInstalledMapPublicationTakeover(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	_, conflict = a.Offline(ctx, 7, 1, draft.ID)
+	_, conflict = a.Offline(ctx, 7, 1, draft.ID, 3)
+	_, rename := a.UpdateTitle(ctx, 7, 1, draft.ID, 3, "conflicting title")
 	close(resume)
+	if !errors.Is(rename, service.ErrMapInProgress) {
+		t.Errorf("concurrent edit: %v", rename)
+	}
 	if err := <-done; err != nil || !errors.Is(conflict, service.ErrMapInProgress) {
 		t.Fatalf("restore=%v concurrent offline=%v", err, conflict)
 	}
 	var current models.MapService
-	if err := db.First(&current, draft.ID).Error; err != nil || current.Offline || !current.Published || current.RemoteName != binding.RemoteName || current.SourceRevision != binding.SourceRevision {
+	if err := db.First(&current, draft.ID).Error; err != nil || current.Version != 4 || current.Title != "China" || current.Offline || !current.Published || current.RemoteName != binding.RemoteName || current.SourceRevision != binding.SourceRevision {
 		t.Fatalf("restore lost original binding: %v", err)
 	}
 	if providers.Load() != 1 || components.Load() != 1 || activations.Load() != 1 {

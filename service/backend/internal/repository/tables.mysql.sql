@@ -201,6 +201,8 @@ CREATE TABLE IF NOT EXISTS tile_service_layers (
 
 CREATE TABLE IF NOT EXISTS map_services (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    version BIGINT NOT NULL DEFAULT 1,
+    CONSTRAINT chk_map_service_version CHECK (version > 0),
     tenant_id BIGINT UNSIGNED NOT NULL,
     name VARCHAR(63) NOT NULL,
     title VARCHAR(200) NOT NULL,
