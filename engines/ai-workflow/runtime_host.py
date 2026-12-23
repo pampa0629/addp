@@ -259,6 +259,6 @@ class Host:
 
         return Execution(tenant, auth["id"], model, params["raster_load"].get("access_plan"),
                          params[save].get("access_plan"), check, predict,
-                         multi_view=segment.get("multi_view", False),
+                         multi_view=segment.get("multi_view", False), window_m=segment.get("window_m"),
                          scale=segment.get("scale", 1), threshold=segment.get("threshold"),
                          candidate_plan=params.get("candidate_load", {}).get("access_plan"))

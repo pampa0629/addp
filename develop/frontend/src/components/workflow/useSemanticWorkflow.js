@@ -140,6 +140,8 @@ export function useSemanticWorkflow(engine, operators, workflow, resetValidation
         const { problem } = semanticSelection(catalog.value, operator, params.model_profile_id)
         if (problem) issue('model_profile_id', problem)
       }
+      if (params.window_m !== undefined && (operator !== 'oriented_object_detect' || params.scale !== undefined ||
+          !Number.isFinite(params.window_m) || params.window_m < 1)) issue('window_m', 'invalidWindow')
       if (params.scale !== undefined && !semanticScales.includes(params.scale)) issue('scale', 'invalidScale')
       if (params.threshold !== undefined && !(typeof params.threshold === 'number' && params.threshold > 0 && params.threshold < 1)) {
         issue('threshold', 'invalidThreshold')

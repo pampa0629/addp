@@ -18,7 +18,7 @@ from addp_common.workflow_runtime import (
     validate_execution_authorization, validate_workflow_def,
 )
 from building_review import review
-from detection import Box, DetectionModel, detect
+from detection import Box, DetectionModel, detect, ground_scale
 from segmentation import PROMPT_TARGETS, Model, PromptModel, open_rgb, segment, valid_threshold
 
 gdal.UseExceptions()
@@ -52,6 +52,9 @@ def operators(language="zh-cn"):
             fields[1]["description"] = tr("批量分割档案", "Batch segmentation profile")
             fields[3] = param("target", "string", tr("地物类别", "Target class"), enum=list(PROMPT_TARGETS))
         if key == "oriented_object_detect":
+            fields[2].pop("default")
+            fields.append(param("window_m", "float", tr("目标窗口边长（米）", "Target window side (metres)"),
+                                required=False, min=1))
             fields[1]["description"] = tr("旋转目标检测档案", "Oriented detection profile")
             fields[3]["description"] = tr("最低分数，不低于模型阈值", "Minimum score, at least the model threshold")
         if key in ("instance_segment", "oriented_object_detect"):
@@ -101,6 +104,7 @@ class Execution:
     threshold: float | None = None
     candidate_plan: dict | None = None
     multi_view: bool = False
+    window_m: float | None = None
 
 
 def workflow_shape(tasks, instance, detection=False, prompt=False):
@@ -154,6 +158,12 @@ def validate(definition, runtime, execution):
             raise WorkflowValidationError("incorrect source connection")
     params = infer["params"]
     if segment_op == "prompt_segment" and params["target"] != execution.model.label:
+        raise PermissionError
+    window_m = params.get("window_m")
+    if "window_m" in params and ("scale" in params or type(window_m) not in (int, float)
+                                  or not 1 <= window_m < float("inf")):
+        raise WorkflowValidationError("invalid ground window")
+    if window_m != execution.window_m:
         raise PermissionError
     scale = params.get("scale", 1)
     multi_view = params.get("multi_view", False)
@@ -220,6 +230,9 @@ class Pipeline:
                 return stage_source_file(ctx.candidate_plan, folder / "candidates", max_bytes=16 << 20)
             if name in ("semantic_segment", "prompt_segment", "instance_segment", "building_review", "oriented_object_detect"):
                 scale = params.get("scale", 1)
+                if name == "oriented_object_detect" and ctx.window_m is not None:
+                    scale, gsd = ground_scale(params["image"], model.width, ctx.window_m)
+                    facts.update(window_m=ctx.window_m, gsd_m=gsd, effective_window_m=gsd * scale * model.width)
                 threshold = params.get("threshold", model.threshold)
                 args = folder, model, scale, threshold, ctx.predict, self.check
                 if name == "oriented_object_detect":
