@@ -47,16 +47,18 @@ func main() {
 		log.Fatalf("Quality worker 配置无效: %v", err)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	runtimeCtx, cancelRuntime := context.WithCancel(context.Background())
+	defer cancelRuntime()
+	ctx, stop := signal.NotifyContext(runtimeCtx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	registrationDone := systemServiceClient.RegisterAndHeartbeat(ctx, &commonClient.ModuleRegistrationRequest{
+	registrationDone := systemServiceClient.RegisterAndHeartbeat(runtimeCtx, &commonClient.ModuleRegistrationRequest{
 		ModuleName: commonExecution.ModuleQuality, InstanceID: buildinfo.ProcessInstanceID(),
 		Role: commonClient.ModuleRuntimeRoleWorker, Metadata: map[string]interface{}{
 			"runtime_name": "quality-bounded",
 			"capacity":     cfg.WorkerConcurrency,
 		},
 	})
-	modulelifecycle.CancelRuntimeOnFatal(registrationDone, stop)
+	modulelifecycle.CancelRuntimeOnFatal(registrationDone, cancelRuntime)
 	reporter, err := commonRuntimeHealth.NewReporter(commonRuntimeHealth.NewRepository(db), commonRuntimeHealth.ReporterConfig{
 		InstanceID: executor.WorkerID(), Module: commonExecution.ModuleQuality, Role: commonRuntimeHealth.RoleExecutionWorker,
 		RuntimeName: "quality-bounded", Capacity: cfg.WorkerConcurrency,
@@ -66,11 +68,17 @@ func main() {
 	if err != nil {
 		log.Fatalf("Quality worker heartbeat config is invalid: %v", err)
 	}
-	go reporter.Run(ctx)
-	executor.StartWorker(ctx, modulelifecycle.WorkerClaimGate(registrationDone.IsRegistered))
+	reporterDone := make(chan struct{})
+	go func() {
+		defer close(reporterDone)
+		reporter.Run(runtimeCtx)
+	}()
+	executor.StartWorker(runtimeCtx, ctx, modulelifecycle.WorkerClaimGate(registrationDone.IsRegistered))
 	log.Printf("Quality worker started: concurrency=%d lease=%s", cfg.WorkerConcurrency, cfg.WorkerLease)
 	<-ctx.Done()
 	executor.StopWorker()
+	cancelRuntime()
+	<-reporterDone
 	<-registrationDone.Done()
 	log.Printf("Quality worker stopped")
 }

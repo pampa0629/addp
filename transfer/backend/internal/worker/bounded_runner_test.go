@@ -37,7 +37,7 @@ func TestBoundedRunnerPollsOncePerIdleInterval(t *testing.T) {
 	defer cancel()
 	var checks atomic.Int32
 	start := time.Now()
-	runner.Run(ctx, func() bool {
+	runner.Run(t.Context(), ctx, func() bool {
 		if checks.Add(1) == 1 {
 			return true
 		}

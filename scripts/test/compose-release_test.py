@@ -2179,6 +2179,17 @@ class MapServerServingComposeTest(unittest.TestCase):
 
 
 class ProductionServiceAddressTest(unittest.TestCase):
+    def test_shutdown_budget_for_bounded_workers(self):
+        result = subprocess.run([
+            "docker", "compose", "--env-file", ".env.example", "-f", "docker-compose.yml",
+            "--profile", "*", "config", "--format", "json",
+        ], cwd=ROOT, capture_output=True, text=True, check=True)
+        services = json.loads(result.stdout)["services"]
+        for name in ("meta-worker", "quality-worker", "transfer-bounded-worker", "security-worker"):
+            with self.subTest(service=name):
+                self.assertEqual(services[name]["stop_grace_period"], "30s")
+        self.assertEqual(services["transfer-continuous-worker"]["stop_grace_period"], "10s")
+
     def test_protection_consumers_use_the_internal_security_address(self):
         result = subprocess.run([
             "docker", "compose", "--env-file", ".env.example", "-f", "docker-compose.yml",

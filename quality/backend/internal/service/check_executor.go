@@ -71,11 +71,11 @@ func (e *CheckExecutor) ConfigureWorker(lease, poll time.Duration) error {
 
 // StartWorker starts the single durable execution route inside the independent
 // quality-worker process. Multiple workers coordinate through PostgreSQL leases.
-func (e *CheckExecutor) StartWorker(ctx context.Context, canClaim func() bool) {
+func (e *CheckExecutor) StartWorker(runtimeCtx, ctx context.Context, canClaim func() bool) {
 	e.workerStartOnce.Do(func() {
 		workerCtx, cancel := context.WithCancel(ctx)
 		e.workerCancel = cancel
-		go e.workerSupervisor(workerCtx, canClaim)
+		go e.workerSupervisor(runtimeCtx, workerCtx, canClaim)
 	})
 }
 
@@ -86,7 +86,7 @@ func (e *CheckExecutor) StopWorker() {
 	}
 }
 
-func (e *CheckExecutor) workerSupervisor(ctx context.Context, canClaim func() bool) {
+func (e *CheckExecutor) workerSupervisor(runtimeCtx, ctx context.Context, canClaim func() bool) {
 	defer close(e.workerDone)
 	var workers sync.WaitGroup
 	workers.Add(1)
@@ -94,7 +94,7 @@ func (e *CheckExecutor) workerSupervisor(ctx context.Context, canClaim func() bo
 		defer workers.Done()
 		e.recoveryLoop(ctx)
 	}()
-	commonExecution.RunClaimLoop(ctx, e.workerID, e.workerConcurrency, e.workerPoll, canClaim, e.claimPendingPlan)
+	commonExecution.RunClaimLoop(runtimeCtx, ctx, e.workerID, e.workerConcurrency, e.workerPoll, canClaim, e.claimPendingPlan)
 	workers.Wait()
 }
 

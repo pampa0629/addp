@@ -45,40 +45,17 @@ func NewBoundedRunner(executions *service.ScanExecutionService, config BoundedRu
 // SIGTERM closes claims and readiness first. Keep heartbeats and registration
 // alive during drain, but never extend a fatal runtime or a lost lease.
 func (r *BoundedRunner) Run(runtimeCtx, claimCtx context.Context, canClaim func() bool) {
-	active, cancel := drainContext(runtimeCtx, claimCtx, 20*time.Second)
-	defer cancel()
 	var workers sync.WaitGroup
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
 		r.recoveryLoop(claimCtx)
 	}()
-	commonExecution.RunClaimLoop(claimCtx, r.config.WorkerID, r.config.Concurrency, r.config.ClaimInterval, canClaim, func(ctx context.Context, id string) (func(), error) {
-		return r.claimNext(ctx, active, id)
-	})
+	commonExecution.RunClaimLoop(runtimeCtx, claimCtx, r.config.WorkerID, r.config.Concurrency, r.config.ClaimInterval, canClaim, r.claimNext)
 	workers.Wait()
 }
 
-func drainContext(runtimeCtx, claimCtx context.Context, grace time.Duration) (context.Context, context.CancelFunc) {
-	active, cancel := context.WithCancel(runtimeCtx)
-	go func() {
-		select {
-		case <-active.Done():
-			return
-		case <-claimCtx.Done():
-		}
-		timer := time.NewTimer(grace)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-			cancel()
-		case <-active.Done():
-		}
-	}()
-	return active, cancel
-}
-
-func (r *BoundedRunner) claimNext(ctx, active context.Context, workerID string) (func(), error) {
+func (r *BoundedRunner) claimNext(ctx context.Context, workerID string) (func(context.Context), error) {
 	execution, lease, err := r.executions.ClaimNextBoundedExecution(ctx, workerID, time.Now().UTC(), r.config.LeaseDuration)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -89,7 +66,7 @@ func (r *BoundedRunner) claimNext(ctx, active context.Context, workerID string) 
 	if execution == nil || lease == nil {
 		return nil, nil
 	}
-	return func() {
+	return func(active context.Context) {
 		r.executeClaimed(active, execution.ExecutionID, *lease)
 	}, nil
 }

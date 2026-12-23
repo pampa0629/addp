@@ -59,7 +59,7 @@ type PlanResult struct {
 	Passed bool             `json:"passed"`
 }
 
-func (e *CheckExecutor) claimPendingPlan(ctx context.Context, workerID string) (func(), error) {
+func (e *CheckExecutor) claimPendingPlan(ctx context.Context, workerID string) (func(context.Context), error) {
 	execution, task, err := e.planRepo.ClaimPendingExecution(ctx, workerID, e.workerLease)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -70,7 +70,7 @@ func (e *CheckExecutor) claimPendingPlan(ctx context.Context, workerID string) (
 	if execution == nil || task == nil {
 		return nil, nil
 	}
-	return func() { e.executeClaimedPlan(ctx, execution, task) }, nil
+	return func(active context.Context) { e.executeClaimedPlan(active, execution, task) }, nil
 }
 
 func (e *CheckExecutor) executeClaimedPlan(ctx context.Context, execution *commonExecution.TaskExecution, task *models.QualityPlan) {

@@ -24,6 +24,10 @@ System、Gateway、Meta、Manager、Asset、Catalog、Develop、Graph、Model、
 | Backend 内嵌有界监督器 | Develop query/workflow/script、Manager bounded、Orchestrator orchestration、Model logical table materialization |
 | 专用长驻 Worker | Transfer continuous |
 
+四种独立有界 Worker 收到 SIGTERM 或 SIGINT 后停止领取新任务，并撤下已启用的领取就绪标记。已取得租约的任务在最多 20 秒的收尾窗口内继续执行、续租和提交，进程保持 System 登记，任务提前完成即可退出。注册致命错误立即取消运行，业务超时、撤权和失租仍按原规则处理。窗口到期后取消执行上下文，未完成的租约由所属模块按原策略恢复或失败收口，不保证外部写入可以重放。
+
+Compose 为这四个进程预留 30 秒停止时间。K3s 和独立部署也应在发送终止信号后留出至少 30 秒，另计退出前钩子的耗时。Transfer 常驻同步沿用自己的停止与恢复流程。
+
 Manager Backend 持有受管快显 execution，重计算委托专业 Workflow Runtime。`pptx_pdf_generation` 只调 Document Workflow `document_to_pdf`，不内嵌 LibreOffice。PostgreSQL/PostGIS 原生 MVT、MySQL/Oracle 临时 FlatGeobuf 到 GeoPython PMTiles、文件或对象到 GeoPython PMTiles 及矢量物化视图各走原路线。若改用 Manager Worker，须整体迁移相应任务的执行归属。
 
 ### 模块启动与引擎可用性边界
