@@ -1708,9 +1708,16 @@ def diagnosis(stack, rows):
     bindings = (actual.get("nginx", {}).get("ports") or {}).get("80/tcp")
     bound = bindings == [{"HostIp": "127.0.0.1", "HostPort": port}]
     reachable = bound and details["nginx"]["ok"] and ready(int(port))
-    ok = mode in ("monolith", "microservices") and reachable and all(r["ok"] for r in details.values())
+    entry_ok = mode in ("monolith", "microservices") and reachable
+    groups = image_groups(details)
+    component_ok = {
+        group: all(details.get(name, {}).get("ok", False) for name in groups[group] if name != "redpanda-init")
+        for group in ("core", *stack["x-addp-components"])
+    }
+    component_ok["core"] = entry_ok and component_ok["core"]
+    ok = entry_ok and all(r["ok"] for r in details.values())
     return {"site": stack["name"], "mode": mode, "components": ["core", *stack["x-addp-components"]],
-            "port": port, "bound": bound, "ready": reachable, "services": details, "ok": ok}
+            "component_ok": component_ok, "port": port, "bound": bound, "ready": reachable, "services": details, "ok": ok}
 
 
 def site_rows(stack, *, history=False):
@@ -1792,7 +1799,7 @@ def diagnostic_bundle(stack):
     snapshot = {
         "captured_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "release": {key: version[key] for key in ("platform", "source_commit", "version")},
-        "site": {key: report[key] for key in ("mode", "ok", "components", "bound", "ready", "services")},
+        "site": {key: report[key] for key in ("mode", "ok", "components", "component_ok", "bound", "ready", "services")},
         "upgrade_pending": (STATE / "upgrade-pending").exists(),
         "installed_extensions": [name for name in EXTENSIONS if (STATE / "extensions" / name / "stack.json").is_file()],
         "resources": resource_snapshot(containers),
@@ -1818,6 +1825,9 @@ def diagnose(stack, as_json):
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         print(f"站点 {report['site']} · {report['mode']} · {' '.join(report['components'])}")
+        print("组件检查 " + " · ".join(f"{name} {'正常' if ok else '异常'}" for name, ok in report["component_ok"].items()))
+        if "cdc" in report["components"]:
+            print("CDC 组件仅检查容器。恢复消费前请在管理终端执行 ./addp diagnose-cdc --check-resume --help 查看用法。")
         for name, item in report["services"].items():
             summary = item["status"]
             if "health" in item:
@@ -2080,11 +2090,62 @@ def cdc_task_health(task, now):
     return result
 
 
-async def diagnose_cdc(client, tenant, observe):
+async def cdc_engine_states(client):
+    """Read the tenant's visible Meta inventory once. Never expose its contents."""
+    try:
+        engines = await client.get("/api/v1/meta/engines", params={})
+    except (RuntimeError, ValueError):
+        return {}
+    if not isinstance(engines, list):
+        return {}
+    states = {}
+    for engine in engines:
+        key = engine.get("id") if isinstance(engine, dict) else None
+        if type(key) is not int or not 0 < key <= 0xFFFFFFFF:
+            continue
+        state = engine.get("connection_status")
+        if (key in states or engine.get("lifecycle_state") != "active"
+                or state not in ("online", "offline", "checking")):
+            state = "unknown"
+        states[key] = state
+    return states
+
+
+def cdc_resume_check(task, row, states):
+    if task.get("desired_state") != "paused":
+        row["resume_check"] = "not_applicable"
+        return
+
+    def lookup(side, field, pattern):
+        try:
+            locator = task["config"][side][field]
+            match = re.fullmatch(r"addp://engine/([1-9][0-9]{0,9})/path/" + pattern, locator)
+            if match and not re.search(r"%(?![0-9a-fA-F]{2})", locator):
+                return states.get(int(match[1]), "unknown")
+        except (KeyError, TypeError):
+            pass
+        return "unknown"
+
+    row["source_engine"] = lookup("source", "locator", r"[^/?#]+/[^/?#]+\?type=table(?:&item_id=[1-9][0-9]*)?")
+    row["target_engine"] = lookup("target", "parent_locator", r"[^/?#]+\?type=(?:schema|database)(?:&node_id=[1-9][0-9]*)?")
+    ready = (task.get("status") == "idle" and row["capture"] == "healthy"
+             and row["consumption"] == "paused" and "committed_offset" in row
+             and row["source_engine"] == row["target_engine"] == "online")
+    row["resume_check"] = "passed" if ready else "blocked"
+
+
+async def diagnose_cdc(client, tenant, observe, *, check_resume=False):
     async def sample():
         tasks = await transfer_tasks(client, tenant, {"runtime_boundary": "continuous", "change_detection": "cdc"})
+        states = {}
+        if check_resume and any(task.get("desired_state") == "paused" for task in tasks.values()):
+            states = await cdc_engine_states(client)
         now = datetime.now(timezone.utc)
-        return {key: cdc_task_health(task, now) for key, task in tasks.items()}
+        rows = {key: cdc_task_health(task, now) for key, task in tasks.items()}
+        if check_resume:
+            for key, task in tasks.items():
+                cdc_resume_check(task, rows[key], states)
+        return rows
 
     rows = await sample()
     if observe and any(row["consumption"] == "backlog" for row in rows.values()):
@@ -2103,10 +2164,15 @@ async def diagnose_cdc(client, tenant, observe):
                 row["consumption"] = "no_progress"
             else:
                 row["consumption"] = "progressing"
-    return {"tenant_id": tenant, "tasks": list(rows.values()), "needs_review": any(
+    report = {"tenant_id": tenant, "tasks": list(rows.values()), "needs_review": any(
         r["capture"] not in ("healthy", "inactive") or (r["consumption"] == "paused" and "committed_offset" not in r)
         or r["consumption"] not in (
             "paused", "stopped", "caught_up", "progressing") for r in rows.values())}
+    if check_resume:
+        checks = [r["resume_check"] for r in rows.values() if r["resume_check"] != "not_applicable"]
+        report["paused_tasks"] = len(checks)
+        report["needs_review"] = report["needs_review"] or not checks or "blocked" in checks
+    return report
 
 
 async def review_writes(args):
@@ -2114,7 +2180,7 @@ async def review_writes(args):
     return await tenant_diagnostic(args, review_transfer_writes, args.principal)
 
 
-async def tenant_diagnostic(args, check, parameter):
+async def tenant_diagnostic(args, check, parameter, **options):
     addr = urlsplit(args.base_url)
     if (args.base_url.strip() != args.base_url or addr.scheme not in ("https", "http") or not addr.hostname or addr.path not in ("", "/")
             or addr.username is not None or addr.query or addr.fragment
@@ -2143,7 +2209,7 @@ async def tenant_diagnostic(args, check, parameter):
         require(context.context_type == "tenant" and context.principal_type == "user"
                 and str(context.tenant_id) == args.tenant, "请先登录指定租户的用户会话")
         async with Reader(base_url=url, user_token=token) as client:
-            report = await check(client, args.tenant, parameter)
+            report = await check(client, args.tenant, parameter, **options)
     except Exception:
         raise SystemExit("核对未完成，请检查 CLI 登录、任务读取权限、站点状态和分页结果") from None
     print(json.dumps(report, separators=(",", ":")))
@@ -2161,7 +2227,9 @@ def main():
     cdc = commands.add_parser("diagnose-cdc", help="按当前租户只读检查 CDC 捕获和消费进度")
     cdc.add_argument("--base-url", required=True, help="已登录 ADDP CLI 的可信站点根地址")
     cdc.add_argument("--tenant", required=True, help="当前租户 ID")
-    cdc.add_argument("--observe", type=int, default=0, help="有积压时再次采样前等待的秒数，默认只读一次")
+    mode = cdc.add_mutually_exclusive_group()
+    mode.add_argument("--check-resume", action="store_true", help="只读核对暂停任务的捕获、位点及源和目标引擎状态，不恢复消费")
+    mode.add_argument("--observe", type=int, default=0, help="有积压时再次采样前等待的秒数，默认只读一次")
     upgrade = commands.add_parser("upgrade", help="从新版目录升级已停止的站点")
     upgrade.add_argument("--site", type=Path, required=True, help="原站点目录，与新版位于同一父目录")
     upgrade.add_argument("--check", action="store_true", help="仅检查，不导入、备份或修改站点")
@@ -2212,7 +2280,7 @@ def main():
     require(sys.version_info >= (3, 11), "需要 Python 3.11 或更高版本")
     if args.command == "diagnose-cdc":
         require(0 <= args.observe <= 120, "观测间隔应在 0 到 120 秒之间")
-        return asyncio.run(tenant_diagnostic(args, diagnose_cdc, args.observe))
+        return asyncio.run(tenant_diagnostic(args, diagnose_cdc, args.observe, check_resume=args.check_resume))
     if args.command == "review-writes":
         return asyncio.run(review_writes(args))
     if args.command == "version" and not STATE.exists():
