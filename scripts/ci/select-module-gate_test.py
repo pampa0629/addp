@@ -1847,7 +1847,7 @@ class SelectModuleGateTest(unittest.TestCase):
         self.write("common/go.mod", "module example.com/common\ngo 1.24.2\n")
         head = self.commit(MODULE.RELEASE_WORKFLOW, (source / MODULE.RELEASE_WORKFLOW).read_text())["ADDP_CI_HEAD"]
         workflow = MODULE.workflow_snapshots(self.repository, head, head, MODULE.RELEASE_WORKFLOW)[0]
-        gates = MODULE.monitor_pr_gates(workflow)
+        gates = MODULE.monitor_pr_gates(workflow, service_only=False)
         self.assertEqual(len(gates), 10)
         title = "Monitor metrics infrastructure"
         self.assertNotIn(title + " (node-recovery)", gates)
@@ -1903,6 +1903,14 @@ class SelectModuleGateTest(unittest.TestCase):
 
         self.assertEqual(coverage(), "ADDP_CI_PR_monitor_metrics=https://github.com/addp/test/actions/runs/100/job/1\n")
         self.assertFalse(coverage(forced=True))
+        scoped = MODULE.monitor_pr_gates(workflow, service_only=True)
+        four = [job for job in jobs if job["name"] in scoped]
+        self.assertEqual(len(four), 5)  # four cases and the aggregate
+        self.assertFalse(coverage(four))
+        with patch.object(MODULE, "read_release_inputs", return_value={"monitor_service_only": True}):
+            self.assertEqual(coverage(four), "ADDP_CI_PR_monitor_metrics_service=https://github.com/addp/test/actions/runs/100/job/1\n")
+            for omitted in four:
+                self.assertFalse(coverage([job for job in four if job != omitted]))
         for missing in (jobs[1:], jobs[:-1], jobs + jobs[:1]):
             self.assertFalse(coverage(missing))
         for job, change in [(jobs[0], dict(conclusion="failure")), (jobs[-1], dict(conclusion="cancelled")),
@@ -1918,7 +1926,7 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.assertFalse(coverage())
         matrix = next(s for s in workflow["jobs"]["selection"]["steps"] if s.get("id") == "monitor_metrics_matrix")
         with patch.dict(matrix, run=matrix["run"].replace("cdc-native)", "cdc-native another)")):
-            self.assertFalse(MODULE.monitor_pr_gates(workflow))
+            self.assertFalse(MODULE.monitor_pr_gates(workflow, service_only=False))
 
     def test_release_pr_evidence_only_applies_to_selected_main_gate(self):
         self.commit("scripts/test/common-redis-core-gate.sh", "# ADDP_T2_INPUT_FILES=common/cache.go\n")
@@ -4331,6 +4339,52 @@ class SelectModuleGateTest(unittest.TestCase):
             self.repository, "common", kafka_compose, t2_gate="common-apache-kafka",
             isolated_plugin_inputs=True,
         )[0])
+
+    def test_monitor_service_dependency_across_pushes_and_combined_pr(self):
+        script = "scripts/test/monitor-metrics-gate.sh"
+        self.commit("monitor/backend/go.mod", "module example.com/monitor\nrequire github.com/addp/common v0.0.0\n")
+        base = self.commit(script, (SCRIPT.parents[2] / script).read_text())["ADDP_CI_HEAD"]
+
+        def service(event):
+            env = self.prepare_release(event)
+            self.assertTrue(MODULE.select_module(self.repository, "monitor", env, t2_gate="monitor-metrics",
+                                                 isolated_plugin_inputs=True)[0])
+            return env.get("ADDP_CI_MONITOR_SERVICE_ONLY") == "true"
+
+        def pr(path):
+            return self.push(path) | {"ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": base}
+
+        self.assertTrue(service(pr("common/client/system_develop_query_read.go")))
+        self.assertTrue(service(pr("common/engine/plugins/doris/plugin.go")))
+        self.assertTrue(service(pr("business/trino/OrdinaryRelations.java")))
+        self.assertTrue(service(pr("common/dataitem/authorizationfacts/facts_query.go")))
+        mixed = pr("system/backend/internal/engineaccess/authorization_facts.go")
+        self.assertTrue(service(mixed))
+        push = mixed | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": base, "ADDP_CI_PR_BASE": "",
+                        "GITHUB_REF": "refs/heads/main", "ADDP_CI_FORCED": "false"}
+        self.assertTrue(service(push))
+        self.assertFalse(service(push | {"ADDP_CI_FORCED": "true"}))
+        output = self.repository / ".git" / "output"
+        args = [str(SCRIPT), "--repository", str(self.repository), "--module", "monitor",
+                "--t2-gate", "monitor-metrics", "--isolated-plugin-inputs"]
+        prepared = self.prepare_release(push)
+        for key, expected in (("monitor_metrics_service", "false"), ("monitor_metrics", "true")):
+            output.write_text("")
+            with patch.dict(os.environ, prepared | {"GITHUB_OUTPUT": str(output),
+                                                      "ADDP_CI_PR_" + key: "verified"}, clear=True), patch.object(
+                    sys, "argv", args):
+                self.assertEqual(MODULE.main(), 0)
+            self.assertEqual(output.read_text(), f"run={expected}\n")
+        for event in ("schedule", "workflow_dispatch", "push"):
+            self.assertFalse(service(mixed | {"ADDP_CI_EVENT": event, "ADDP_CI_BEFORE": base,
+                                              "ADDP_CI_SCHEDULE_BASE": base}))
+        self.assertFalse(service(mixed | {"ADDP_CI_FORCE": "true"}))
+        for path in ("common/client/system_runtime_instances.go", "common/go.mod", "common/processmetrics/a.go",
+                     "monitor/backend/internal/service/alert.go", "scripts/test/monitor-metrics-probe.py",
+                     "common/unclassified/new.go"):
+            pair = self.push("common/dataitem/authorizationfacts/facts_query.go", path)["ADDP_CI_BEFORE"]
+            with self.subTest(path=path):
+                self.assertFalse(service(pr(path) | {"ADDP_CI_PR_BASE": pair}))
 
     def test_monitor_metrics_excludes_only_undeclared_plugins(self):
         script = "scripts/test/monitor-metrics-gate.sh"

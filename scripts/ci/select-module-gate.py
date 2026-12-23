@@ -294,7 +294,7 @@ def verified_database_cases(repository: Path, workflow: dict, job: dict, record:
     return passed if registered == list(MYSQL_TEST_PACKAGES) and commands == expected else []
 
 
-def monitor_pr_gates(workflow: dict) -> dict:
+def monitor_pr_gates(workflow: dict, *, service_only: bool) -> dict:
     """Only the fixed group controlled by METRICS_SELECTED can share one proof."""
     jobs = workflow["jobs"]
     matrix = jobs.get("monitor-metrics-cases", {})
@@ -314,12 +314,18 @@ def monitor_pr_gates(workflow: dict) -> dict:
             or not combiners[0].get("run", "").startswith("[4,")):
         return {}
     body = json.loads(combiners[0]["run"])[1]
-    group = re.findall(r'(?m)^if \[\[ "\$METRICS_SELECTED" == true \]\]; then\n  cases\+=\(([a-z0-9\s-]+)\)\nfi$', body)
-    if len(group) != 1 or body.count("$METRICS_SELECTED") != 2:
+    group = re.findall(
+        r'(?m)^if \[\[ "\$METRICS_SELECTED" == true && "\$\{ADDP_CI_MONITOR_SERVICE_ONLY:-\}" == true \]\]; then\n'
+        r'  cases\+=\(([a-z0-9 -]+)\)\nelif \[\[ "\$METRICS_SELECTED" == true \]\]; then\n'
+        r'  cases\+=\(([a-z0-9\s-]+)\)\nfi$', body,
+    )
+    if len(group) != 1 or body.count("$METRICS_SELECTED") != 3:
         return {}
-    cases = group[0].split()
-    if len(cases) != 9 or len(set(cases)) != 9 or "http-quality" not in cases:
+    service, full = (value.split() for value in group[0])
+    if (service != ["http-quality", "process-alerts", "host-resources", "filesystem-alerts"]
+            or full != ["postgres-source", *service, "cgroup-source", "target-budget", "block-capacity", "cdc-native"]):
         return {}
+    cases = service if service_only else full
     gates = {title: ("monitor-metrics", title, {"Require every selected metrics case", "Summarize complete metrics gate"})}
     for case in cases:
         name = f"{title} ({case})"
@@ -521,7 +527,9 @@ def record_release_pr_coverage(repository: Path, environment: dict[str, str]) ->
     workflow = workflow_snapshots(repository, head, head, RELEASE_WORKFLOW)[0]
     normal = workflow and normal_main_push(environment)
     databases = database_pr_gates(workflow) if normal else {}
-    metrics = monitor_pr_gates(workflow) if normal else {}
+    snapshot = read_release_inputs(repository, environment) if normal else None
+    service_only = bool(snapshot and snapshot["monitor_service_only"])
+    metrics = monitor_pr_gates(workflow, service_only=service_only) if normal else {}
     verified = {}
     providers = provider_pr_gates(workflow) if normal else {}
     targets = gates | databases | metrics | providers
@@ -546,7 +554,8 @@ def record_release_pr_coverage(repository: Path, environment: dict[str, str]) ->
                     gate = "system-iam-postgres"
             print(f"ADDP_CI_PR_{gate.replace('-', '_')}={url}", file=output)
         if metrics and verified.keys() == metrics.keys():
-            print(f"ADDP_CI_PR_monitor_metrics={verified['Monitor metrics infrastructure']}", file=output)
+            key = "monitor_metrics_service" if service_only else "monitor_metrics"
+            print(f"ADDP_CI_PR_{key}={verified['Monitor metrics infrastructure']}", file=output)
             for name, source in verified.items():
                 print(f"{name} PR evidence: {source}")
 
@@ -2306,6 +2315,25 @@ def release_reads_make_changes(gate, repository: Path, base: str, head: str, fil
     return not targets or gate.make_targets_read_changes(repository, tuple(targets), changes)
 
 
+def monitor_service_only(repository: Path, gate, snapshot: dict) -> bool:
+    """Only four metrics probes build Monitor internal/service, including its Go dependencies."""
+    paths = snapshot["original"]
+    service_inputs = {path for path in paths if re.fullmatch(
+        r"common/(?:client|dataitem/authorizationfacts)/[^/]+\.go", path)}
+    if not service_inputs or "monitor" not in snapshot["modules"]:
+        return False
+    inputs = registered_t2_inputs(repository, "monitor", "monitor-metrics")
+    if any(gate.MODULE_GATE.gate_input_covers(inputs, path) for path in paths):
+        return False
+    # Apply the same plugin isolation as the metrics gate, then let the
+    # shared matrix check every other input of the combined PR.
+    rest = [path for path in paths if path not in service_inputs
+            and not path.startswith(("common/engine/plugins/", "common/format/plugins/"))]
+    return "monitor" not in gate.affected_modules(
+        repository, rest, include_t2_inputs=False, release_selection=True, release_inputs=snapshot,
+    )
+
+
 def prepare_release_inputs(repository: Path, environment: dict[str, str]) -> None:
     """Share inputs only between the read-only steps of one Release selection job."""
     if environment.get("ADDP_CI_RELEASE_SELECTION") != "true":
@@ -2330,11 +2358,20 @@ def prepare_release_inputs(repository: Path, environment: dict[str, str]) -> Non
         },
         "workflow": workflow_snapshots(repository, base, head, RELEASE_WORKFLOW) if RELEASE_WORKFLOW in original else None,
     }
+    main_push = (environment["ADDP_CI_EVENT"] == "push" and environment.get("GITHUB_REF") == "refs/heads/main"
+                 and environment.get("ADDP_CI_FORCED") == "false" and environment.get("ADDP_CI_BEFORE") == base)
+    snapshot["monitor_service_only"] = (
+        (environment["ADDP_CI_EVENT"] == "pull_request" or main_push)
+        and monitor_service_only(repository, gate, snapshot)
+    )
     data = json.dumps(snapshot).encode()
     with tempfile.NamedTemporaryFile(prefix="release-", dir=required_environment(environment, "RUNNER_TEMP"),
                                      delete=False) as output:
         output.write(data)
     with Path(required_environment(environment, "GITHUB_ENV")).open("a") as env:
+        if snapshot["monitor_service_only"]:
+            print("Monitor metrics: only probes compiling internal/service are affected.")
+            print("ADDP_CI_MONITOR_SERVICE_ONLY=true", file=env)
         print(f"ADDP_CI_RELEASE_INPUTS={Path(output.name).name}:{hashlib.sha256(data).hexdigest()}", file=env)
 
 
@@ -3666,6 +3703,8 @@ def main() -> int:
                 url = environment.get("ADDP_CI_PUSH_" + key)
                 source = "main push"
             elif environment.get("ADDP_CI_EVENT") == "push" and environment.get("GITHUB_REF") == "refs/heads/main":
+                if key == "monitor_metrics" and environment.get("ADDP_CI_MONITOR_SERVICE_ONLY") == "true":
+                    key = "monitor_metrics_service"
                 url = environment.get("ADDP_CI_PR_" + key)
                 source = "same-tree PR job"
             if url:

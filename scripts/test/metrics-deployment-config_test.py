@@ -1362,12 +1362,16 @@ for phase,at in [('published','0.01'),('control_before_enum','1.02'),('enumerate
         body = matrix_step.split('        run: |\n', 1)[1]
         cases = (('true', 'true', 'true'), ('true', 'false', 'false'), ('false', 'true', 'false'),
                  ('false', 'false', 'true'), ('false', 'false', 'false'), ('true', '', 'false'))
-        for metrics, node, directory in cases:
-            with self.subTest(metrics=metrics, node=node, directory=directory), tempfile.TemporaryDirectory() as work:
+        for metrics, node, directory, scope in [(*case, '') for case in cases] + [
+            ('true', 'true', 'true', 'true'), ('true', 'false', 'false', 'true'),
+            ('false', 'true', 'false', 'true'), ('true', 'false', 'false', 'unknown'),
+        ]:
+            with self.subTest(metrics=metrics, node=node, directory=directory, scope=scope), tempfile.TemporaryDirectory() as work:
                 output = Path(work) / 'github-output'
                 command = subprocess.run(
                     ['bash', '-e', '-o', 'pipefail', '-c', textwrap.dedent(body)],
                     env=dict(os.environ, METRICS_SELECTED=metrics, NODE_RECOVERY_SELECTED=node,
+                             ADDP_CI_MONITOR_SERVICE_ONLY=scope,
                              DIRECTORY_PUBLICATION_SELECTED=directory, GITHUB_OUTPUT=str(output)),
                     text=True, capture_output=True, timeout=5,
                 )
@@ -1380,6 +1384,8 @@ for phase,at in [('published','0.01'),('control_before_enum','1.02'),('enumerate
                 expected = ['postgres-source', 'http-quality', 'process-alerts',
                             'host-resources', 'filesystem-alerts', 'cgroup-source', 'target-budget',
                             'block-capacity', 'cdc-native'] if metrics == 'true' else []
+                if metrics == 'true' and scope == 'true':
+                    expected = ['http-quality', 'process-alerts', 'host-resources', 'filesystem-alerts']
                 if node == 'true':
                     expected.append('node-recovery')
                 if directory == 'true':
