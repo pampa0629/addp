@@ -30,6 +30,7 @@ class ChangedGateTest(unittest.TestCase):
         cls.seed = Path(seed.name)
         subprocess.run(["git", "init", "-q"], cwd=cls.seed, check=True)
         files = {
+            "ontology/backend/internal/platform/baseline.review.json": '{"sources":[{"path":"docs/other.md"}]}',
             "common/go.mod": "module github.com/addp/common\n",
             "sample/backend/go.mod": (
                 "module example.com/sample\nrequire github.com/addp/common v0.0.0\n"
@@ -583,25 +584,76 @@ class ChangedGateTest(unittest.TestCase):
                       ".github/workflows/platform-ci.yml", "develop/frontend/src/App.vue"):
             self.assertFalse(MODULE.documentation_only(docs + [extra]))
 
-    def test_reviewed_docs_respect_frozen_sources_and_go_fixture_reads(self):
-        def commit(path, body):
+    def test_operator_catalogue_retains_its_consumers_in_a_document_batch(self):
+        docs = ["business/README.md", "develop/CLAUDE.md", "docs/plan/Iceberg来源与字段保护.md",
+                "engines/geopython-workflow/operators/README.md", "manager/docs/数据预览与资源树实现规范.md",
+                "meta/CLAUDE.md", "model/docs/model概念与数据约束规范.md", "ontology/CLAUDE.md",
+                "scripts/docs/Online数据保护.md", "scripts/infra/docs/指标中心与来源.md",
+                "service/docs/testing/查询与要素协议.md", "standard/CLAUDE.md", "system/CLAUDE.md",
+                "system/docs/IAM数据模型与迁移规范.md", "transfer/CLAUDE.md"]
+        snapshot = {"modules": sorted({p.split("/")[0] for p in docs} - {"docs", "scripts"}), "declarations": {}}
+        for frontend in (True, False):
+            self.assertEqual([], MODULE.affected_modules(self.repository, docs, frontend=frontend,
+                                                        release_selection=not frontend, release_inputs=snapshot))
+        snapshot["declarations"]["scripts/test/service-gate.sh"] = (None, [docs[10]])
+        self.assertEqual(["service"], MODULE.affected_modules(self.repository, docs, release_inputs=snapshot))
+        output = self.repository / ".git/choices"
+        base = self.commit_document("sample/backend/readme_test.go", 'var filename = "README.md"')
+        for path in docs:
             file = self.repository / path
             file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_text(body)
-            subprocess.run(["git", "add", path], cwd=self.repository, check=True)
-            subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
-                            "commit", "-qm", "fixture"], cwd=self.repository, check=True)
-            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+            file.write_text("# guide\n")
+        subprocess.run(["git", "add", "--", *docs], cwd=self.repository, check=True)
+        head = self.commit_document(MODULE.GEOPYTHON_CATALOGUE, "# catalogue\n")
 
+        def selected(event, before, after):
+            env = {"ADDP_CI_EVENT": event, "ADDP_CI_HEAD": after, "ADDP_CI_PR_BASE": before,
+                   "ADDP_CI_BEFORE": before, "GITHUB_OUTPUT": str(output)}
+            output.write_text("")
+            MODULE.select_platform_scope(self.repository, env)
+            MODULE.select_go_workspace(self.repository, env)
+            MODULE.select_runtime_jobs(self.repository, env)
+            return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+        for event in ("pull_request", "push"):
+            result = selected(event, base, head)
+            self.assertEqual("documentation", result["platform_checks"])
+            self.assertEqual("operator-metadata", result["geopython_suite"])
+            self.assertEqual("true", result["geopython_workflow"])
+            self.assertEqual("false", result["go"])
+        for extra in ("engines/geopython-workflow/operators/raster_compute.py", "scripts/docs/unknown.md",
+                      "system/backend/migration.sql", ".github/workflows/platform-ci.yml"):
+            self.assertFalse(MODULE.documentation_only(docs + [extra]))
+        mixed = self.commit_document("engines/geopython-workflow/operators/raster_compute.py", "x = 1")
+        for before in (base, "0" * 40):
+            result = selected("push", before, mixed)
+            self.assertNotIn("geopython_suite", result)
+            self.assertEqual("true", result["geopython_workflow"])
+        base = self.commit_document("sample/backend/readme_test.go", 'var guide = "operators/README.md"')
+        head = self.commit_document(MODULE.GEOPYTHON_CATALOGUE, "# More")
+        self.assertEqual("true", selected("push", base, head)["go"])
+
+    def commit_document(self, path, body):
+        file = self.repository / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(body)
+        subprocess.run(["git", "add", path], cwd=self.repository, check=True)
+        subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+                        "commit", "-qm", "fixture"], cwd=self.repository, check=True)
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+
+    def test_reviewed_docs_respect_frozen_sources_and_go_fixture_reads(self):
         guide = "scripts/infra/docs/指标中心与来源.md"
         review = "ontology/backend/internal/platform/sample.review.json"
         output = self.repository / ".git/choices"
+        with tempfile.TemporaryDirectory() as empty:
+            self.assertTrue(MODULE.requires_platform_review(Path(empty), [guide]))
         for frozen in (False, True):
             if frozen:
-                commit("sample/backend/metrics_test.go", f'var guide = "{guide}"\n')
+                self.commit_document("sample/backend/metrics_test.go", f'var guide = "{guide}"\n')
             source = guide if frozen else "docs/other.md"
-            base = commit(review, '{"sources":[{"path":"' + source + '"}]}')
-            head = commit(guide, f"# metrics {frozen}\n")
+            base = self.commit_document(review, '{"sources":[{"path":"' + source + '"}]}')
+            head = self.commit_document(guide, f"# metrics {frozen}\n")
             for event in ("pull_request", "push"):
                 env = {"ADDP_CI_EVENT": event, "ADDP_CI_HEAD": head, "ADDP_CI_PR_BASE": base,
                        "ADDP_CI_BEFORE": base, "GITHUB_OUTPUT": str(output)}

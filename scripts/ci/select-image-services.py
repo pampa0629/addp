@@ -1017,12 +1017,13 @@ def platform_pr_gates(workflow: dict, services: list[str]) -> dict[str, tuple[st
         elif name == "geopython-workflow-tests":
             # Only the scope selector may read the event. The PR and push
             # receive different base fields but must compare the same parents.
-            if len(steps) != 11:
+            if len(steps) != 12:
                 continue
-            checkout, scope, install, prepare, bindings, curvature, histogram, fixture, native, full, summary = steps
+            checkout, scope, install, prepare, bindings, curvature, histogram, fixture, catalogue, native, full, summary = steps
             guard = ("steps.geo-scope.outputs.platform_checks != 'raster-curvature' && "
                      "steps.geo-scope.outputs.platform_checks != 'raster-histogram' && "
-                     "steps.geo-scope.outputs.online_suite != 'raster-fixture'")
+                     "steps.geo-scope.outputs.online_suite != 'raster-fixture' && "
+                     "steps.geo-scope.outputs.geopython_suite != 'operator-metadata'")
             expected_scope = {
                 "id": "geo-scope", "name": "Select GeoPython regression scope",
                 "if": "github.event_name == 'pull_request' || github.event_name == 'push'",
@@ -1036,12 +1037,14 @@ def platform_pr_gates(workflow: dict, services: list[str]) -> dict[str, tuple[st
                     or curvature.get("if") != "steps.geo-scope.outputs.platform_checks == 'raster-curvature'"
                     or histogram.get("if") != "steps.geo-scope.outputs.platform_checks == 'raster-histogram'"
                     or fixture.get("if") != "steps.geo-scope.outputs.online_suite == 'raster-fixture'"
+                    or catalogue.get("if") != "steps.geo-scope.outputs.geopython_suite == 'operator-metadata'"
+                    or catalogue.get("run") != "make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k test_operator_metadata --tb=short'"
                     or native.get("if") != guard or full.get("if") != guard
                     or native.get("run") != "make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'"
                     or full.get("run") != "make test-geopython-workflow"
                     or summary.get("uses") != "./.github/actions/ci-gate-summary"):
                 continue
-            required.difference_update({curvature["name"], histogram["name"], fixture["name"]})
+            required.difference_update({curvature["name"], histogram["name"], fixture["name"], catalogue["name"]})
         elif "github.event" in json.dumps(job):
             continue
         if name in PYTHON_GATES:
