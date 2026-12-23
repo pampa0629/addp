@@ -60,7 +60,7 @@ COPY engines/model3d-workflow/api_server.py engines/model3d-workflow/operators.p
 COPY engines/model3d-workflow/terrain_model.py engines/model3d-workflow/aerial_model.py engines/model3d-workflow/scene_compose.py engines/model3d-workflow/scene_polygons.py engines/model3d-workflow/vehicle_model.py engines/model3d-workflow/tree_model.py engines/model3d-workflow/road_model.py /app/
 COPY engines/model3d-workflow/glb_viewer.py engines/model3d-workflow/viewer.html /app/
 RUN python -c 'import glb_viewer as v; assert v.available() and v.import_map()'
-COPY engines/model3d-workflow/assets/vehicles.glb /app/assets/vehicles.glb
+COPY engines/model3d-workflow/assets/vehicles.glb engines/model3d-workflow/assets/foliage.png /app/assets/
 COPY engines/model3d-workflow/tests/fixtures/max/ /app/max-fixture/
 COPY --from=converter /opt/addp/model3d-workflow/bin/ /opt/addp/model3d-workflow/bin/
 
