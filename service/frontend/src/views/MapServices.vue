@@ -11,7 +11,9 @@
       </template>
       <template #feedback>
         <el-alert v-if="publicationError" type="error" show-icon :title="publicationError.title"
-          :description="publicationError.message" @close="publicationError = null" />
+          :description="publicationError.message" @close="publicationError = null">
+          <el-button v-if="publicationError.conflict" link type="primary" @click="load">{{ t('service.query.reloadDefinition') }}</el-button>
+        </el-alert>
       </template>
       <el-table-column prop="map_name" :label="t('service.map.object')" min-width="165" show-overflow-tooltip />
       <el-table-column :label="t('service.map.address')" min-width="260">
@@ -22,6 +24,7 @@
       </template>
     </ServiceList>
     <ServiceDetail v-else kind="map" :aria-label="t('service.map.detailTitle')" :service="detail" :loading="loading"
+      :edit-disabled="active !== null" @saved="Object.assign(detail, $event)" @reload="load"
       :empty-text="error || t('service.map.notFound')" @back="navigateServiceRoute(router, '/maps', { history: 'replace' })">
       <template #actions>
         <MapActions :row="detail" :busy="active === detail.id" @change="changePublication" @preview="preview" />
@@ -29,7 +32,9 @@
       <template #feedback>
         <el-alert v-if="error && detail" type="error" :closable="false" :title="error" />
         <el-alert v-if="publicationError" type="error" show-icon :title="publicationError.title"
-          :description="publicationError.message" @close="publicationError = null" />
+          :description="publicationError.message" @close="publicationError = null">
+          <el-button v-if="publicationError.conflict" link type="primary" @click="load">{{ t('service.query.reloadDefinition') }}</el-button>
+        </el-alert>
       </template>
       <template #overview>
         <el-descriptions :column="1" border>
@@ -193,6 +198,7 @@ async function load() {
   error.value = ''
   try {
     services.value = (await client.get('/service/maps')).data
+    publicationError.value = null
   } catch {
     error.value = t('service.map.failed')
   } finally {
@@ -296,10 +302,11 @@ async function changePublication(row, action) {
   publicationError.value = null
   const verb = action === 'offline' ? 'offline' : row.offline ? 'resume' : 'publish'
   try {
-    await client.post('/service/maps/' + row.id + '/' + action, {}, { timeout: 90_000 })
+    await client.post('/service/maps/' + row.id + '/' + action, { version: row.version }, { timeout: 90_000 })
     await load()
   } catch (failure) {
     publicationError.value = {
+      conflict: failure.response?.data?.error_code === 'resource_version_conflict',
       title: t('service.map.actionFailed', { title: row.title, action: t('service.map.' + verb) }),
       message: failure.response?.data?.error || t('service.map.failed')
     }

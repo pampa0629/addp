@@ -84,9 +84,47 @@ func (h mapServiceHandler) Create(c *gin.Context) {
 	c.JSON(http.StatusCreated, h.dto(c, *row))
 }
 
+type mapVersionRequest struct {
+	Version int64 `json:"version" binding:"required,gt=0"`
+}
+
+type mapTitleRequest struct {
+	Version int64  `json:"version" binding:"required,gt=0"`
+	Title   string `json:"title" binding:"required,max=200"`
+}
+
+// @Summary 修改地图服务标题 | Update a map service title
+// @Tags MapService
+// @Param id path string true "定义 ID | Definition ID"
+// @Param request body mapTitleRequest true "当前并发版本和标题 | Current version and title"
+// @Success 200 {object} mapServiceDTO
+// @Failure 400,403,404,409,503 {object} map[string]string
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["service.definition.update"]
+// @Router /maps/{id}/title [put]
+func (h mapServiceHandler) UpdateTitle(c *gin.Context) {
+	id, err := commonapi.BindIDParam(c, "id")
+	if err != nil {
+		return
+	}
+	var req mapTitleRequest
+	if bindServiceDefinition(c, &req) != nil || strings.TrimSpace(req.Title) == "" {
+		commonapi.RespondError(c, http.StatusBadRequest, i18n.T(c, "service.map.invalid_title"))
+		return
+	}
+	row, err := h.maps.UpdateTitle(c.Request.Context(), tenantIDValue(c), userIDValue(c), id, req.Version, req.Title)
+	if err != nil {
+		mapError(c, err)
+		return
+	}
+	row.CanManage = true
+	c.JSON(http.StatusOK, h.dto(c, *row))
+}
+
 // @Summary 发布或恢复私有 WMS | Publish or resume a private WMS
 // @Tags MapService
 // @Param id path string true "定义 ID | Definition ID"
+// @Param request body mapVersionRequest true "当前并发版本 | Current version"
 // @Success 200 {object} mapServiceDTO
 // @Failure 400,403,404,409 {object} map[string]string
 // @Failure 503 {object} map[string]string "发布引擎或数据源暂不可用 | The serving engine or data source is temporarily unavailable"
@@ -103,7 +141,12 @@ func (h mapServiceHandler) Publish(c *gin.Context) {
 	if err != nil {
 		return
 	}
-	row, err := h.maps.Publish(c.Request.Context(), tenant, user, id, auth.CanonicalBearerToken(c.GetHeader("Authorization")))
+	var req mapVersionRequest
+	if bindServiceDefinition(c, &req) != nil {
+		commonapi.RespondError(c, http.StatusBadRequest, i18n.T(c, "service.map.invalid_version"))
+		return
+	}
+	row, err := h.maps.Publish(c.Request.Context(), tenant, user, id, req.Version, auth.CanonicalBearerToken(c.GetHeader("Authorization")))
 	if err != nil {
 		mapError(c, err)
 		return
@@ -115,6 +158,7 @@ func (h mapServiceHandler) Publish(c *gin.Context) {
 // @Summary 停用已发布的私有 WMS | Take a published private WMS offline
 // @Tags MapService
 // @Param id path string true "定义 ID | Definition ID"
+// @Param request body mapVersionRequest true "当前并发版本 | Current version"
 // @Success 200 {object} mapServiceDTO
 // @Failure 400,403,404,409,503 {object} map[string]string
 // @x-addp-auth-mode "permission"
@@ -130,7 +174,12 @@ func (h mapServiceHandler) Offline(c *gin.Context) {
 	if err != nil {
 		return
 	}
-	row, err := h.maps.Offline(c.Request.Context(), tenant, user, id)
+	var req mapVersionRequest
+	if bindServiceDefinition(c, &req) != nil {
+		commonapi.RespondError(c, http.StatusBadRequest, i18n.T(c, "service.map.invalid_version"))
+		return
+	}
+	row, err := h.maps.Offline(c.Request.Context(), tenant, user, id, req.Version)
 	if err != nil {
 		mapError(c, err)
 		return
@@ -324,6 +373,9 @@ func mapCapabilities(title, address string, capabilities wms.Capabilities) []byt
 }
 
 func mapError(c *gin.Context, err error) {
+	if writeServiceVersionConflict(c, err) {
+		return
+	}
 	status, key := http.StatusServiceUnavailable, "service.map.unavailable"
 	switch {
 	case errors.Is(err, postgis.ErrDelegation):

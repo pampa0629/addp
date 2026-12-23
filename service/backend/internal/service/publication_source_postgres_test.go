@@ -142,6 +142,17 @@ func exerciseQuerySource(t *testing.T, schema string, conn plugin.ConnectionInfo
 		}
 	}
 	check(nil)
+	title, description := "New title", "New description"
+	updated, err := svc.UpdateService(manager, dto.ID, 7, &models.UpdateQueryServiceRequest{
+		Version: dto.Version, Title: &title, Description: &description, Keywords: []string{"metadata"},
+	})
+	if err != nil || updated.Title != title || updated.Description != description || len(updated.Keywords) != 1 || updated.Keywords[0] != "metadata" ||
+		updated.Version != dto.Version+1 || updated.ServiceName != dto.ServiceName || updated.SourceRevision != issued.Revision ||
+		dto.ServiceVersion == "" || updated.ServiceVersion != dto.ServiceVersion {
+		t.Fatalf("metadata change altered publication: %v", err)
+	}
+	dto = updated
+	check(nil)
 	if _, err := svc.UpdateService(publisher, dto.ID, 7, &models.UpdateQueryServiceRequest{Version: dto.Version, DataConfig: map[string]any{"allowed_fields": []string{"id", "geom", "private_note"}}}); err == nil || !strings.Contains(err.Error(), "cannot expand") {
 		t.Fatalf("expanded live service: %v", err)
 	}

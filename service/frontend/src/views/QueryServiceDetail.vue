@@ -1,5 +1,6 @@
 <template>
-  <ServiceDetail kind="query" :service="service" :loading="loading" @back="goBack">
+  <ServiceDetail kind="query" :service="service" :loading="loading" @back="goBack"
+    :edit-disabled="statusUpdating || versionConflict || rebindSaving" @reload="reloadDefinition" @saved="service = $event">
     <template #actions>
       <el-button
         v-if="service?.can_manage && auth.hasPermission('service.definition.update') && auth.hasPermission(service.status === 'active' ? 'service.definition.offline' : 'service.definition.publish')"
@@ -8,7 +9,7 @@
         :disabled="loading || previewLoading || versionConflict || (service.status !== 'active' && metricBindingRequired)"
         @click="toggleServiceStatus"
       >{{ t(service.status === 'active' ? 'service.query.deactivate' : 'service.query.activate') }}</el-button>
-      <el-button v-if="service?.can_manage && auth.hasPermission('service.definition.update')" @click="goToEdit">{{ t('service.common.edit') }}</el-button>
+      <el-button v-if="service?.can_manage && auth.hasPermission('service.definition.update')" @click="goToEdit">{{ t('service.management.editConfig') }}</el-button>
       <el-button v-if="service?.service_owner && auth.hasPermission('service.definition.delete')" type="danger" :disabled="versionConflict || statusUpdating" @click="handleDelete">{{ t('service.common.delete') }}</el-button>
     </template>
     <template #feedback>
@@ -603,6 +604,7 @@ const loadService = async () => {
   try {
     const response = await queryServiceAPI.getService(serviceId.value)
     service.value = response
+    versionConflict.value = false
 	for (const key of Object.keys(previewNamedParameterValues)) delete previewNamedParameterValues[key]
 	for (const parameter of response.named_parameters || []) {
 	  previewNamedParameterValues[parameter.name] = Object.prototype.hasOwnProperty.call(parameter, 'default') ? parameter.default : ''

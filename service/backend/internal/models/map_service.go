@@ -17,6 +17,7 @@ type MapDefinition struct {
 // MapService retains the provisioned identity before activating the WMS. A retry
 // uses the same objects and the same approved source targets.
 type MapService struct {
+	Version           int64  `gorm:"type:bigint;not null;default:1;check:chk_map_service_version,version > 0" json:"version"`
 	SourceRevision    string `gorm:"size:36;not null;default:''" json:"source_revision,omitempty"`
 	CanManage         bool   `gorm:"->;-:migration" json:"can_manage"`
 	ID                uint   `gorm:"primaryKey" json:"id"`

@@ -7,7 +7,12 @@
         <ServiceStatus :service="service" :kind="kind" />
         <span>{{ t('service.serviceCard.sourceType.' + kind) }} · ID {{ service.id }}</span>
       </div>
-      <div v-if="service || kind === 'registered'" class="operations"><slot name="actions" /></div>
+      <div v-if="service || kind === 'registered'" class="operations">
+        <ServiceBasicInfo v-if="scoped && service?.can_manage && auth.hasPermission('service.definition.update')"
+          :key="kind + service.id" :kind="kind" :service="service" :disabled="loading || editDisabled"
+          @saved="emit('saved', $event)" @reload="emit('reload')" />
+        <slot name="actions" />
+      </div>
     </header>
     <slot name="feedback" />
     <template v-if="service">
@@ -34,14 +39,15 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import ServiceBasicInfo from './ServiceBasicInfo.vue'
 import ServiceManagement from './ServiceManagement.vue'
 import ServiceMemberAccess from './ServiceMemberAccess.vue'
 import ServiceApplicationAccess from './ServiceApplicationAccess.vue'
 import ServiceStatus from './ServiceStatus.vue'
 import { useAuthStore } from '../store/auth'
 
-const props = defineProps({ kind: { type: String, required: true }, service: Object, loading: Boolean, emptyText: String })
-const emit = defineEmits(['back'])
+const props = defineProps({ kind: { type: String, required: true }, service: Object, loading: Boolean, editDisabled: Boolean, emptyText: String })
+const emit = defineEmits(['back', 'saved', 'reload'])
 const { t } = useI18n()
 const auth = useAuthStore()
 const tab = ref('overview')
