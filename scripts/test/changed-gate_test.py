@@ -561,6 +561,57 @@ class ChangedGateTest(unittest.TestCase):
         snapshot["declarations"]["scripts/test/transfer-export-gate.sh"] = (None, ["transfer/CLAUDE.md"])
         self.assertEqual(["transfer"], owners(guides))
 
+    def test_reviewed_module_docs_keep_direct_inputs_and_mixed_code(self):
+        docs = ["business/README.md", "develop/CLAUDE.md", "standard/CLAUDE.md", "system/CLAUDE.md",
+                "manager/docs/数据预览与资源树实现规范.md", "scripts/infra/docs/指标中心与来源.md",
+                "system/docs/IAM数据模型与迁移规范.md"]
+        owners = ["develop", "standard", "system", "manager"]
+        snapshot = {"modules": owners, "declarations": {}}
+        self.assertTrue(MODULE.documentation_only(docs))
+        def selected(files, frontend=False):
+            return MODULE.affected_modules(self.repository, files, frontend=frontend,
+                                           release_selection=not frontend, release_inputs=snapshot)
+
+        for frontend in (True, False):
+            self.assertEqual([], selected(docs, frontend))
+            self.assertIn("system", selected(docs + ["system/backend/internal/service/grant.go"], frontend))
+            self.assertIn("develop", selected(docs + ["develop/frontend/src/App.vue"], frontend))
+            self.assertIn("standard", selected(docs + ["scripts/infra/unknown.md"], frontend))
+        snapshot["declarations"]["scripts/test/system-cleanup-direct-gate.sh"] = (None, [docs[-1]])
+        self.assertEqual(["system"], selected(docs))
+        for extra in ("system/docs/新契约.md", "system/backend/migration.sql", "scripts/infra/app.sh",
+                      ".github/workflows/platform-ci.yml", "develop/frontend/src/App.vue"):
+            self.assertFalse(MODULE.documentation_only(docs + [extra]))
+
+    def test_reviewed_docs_respect_frozen_sources_and_go_fixture_reads(self):
+        def commit(path, body):
+            file = self.repository / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(body)
+            subprocess.run(["git", "add", path], cwd=self.repository, check=True)
+            subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+                            "commit", "-qm", "fixture"], cwd=self.repository, check=True)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+
+        guide = "scripts/infra/docs/指标中心与来源.md"
+        review = "ontology/backend/internal/platform/sample.review.json"
+        output = self.repository / ".git/choices"
+        for frozen in (False, True):
+            if frozen:
+                commit("sample/backend/metrics_test.go", f'var guide = "{guide}"\n')
+            source = guide if frozen else "docs/other.md"
+            base = commit(review, '{"sources":[{"path":"' + source + '"}]}')
+            head = commit(guide, f"# metrics {frozen}\n")
+            for event in ("pull_request", "push"):
+                env = {"ADDP_CI_EVENT": event, "ADDP_CI_HEAD": head, "ADDP_CI_PR_BASE": base,
+                       "ADDP_CI_BEFORE": base, "GITHUB_OUTPUT": str(output)}
+                output.write_text("")
+                MODULE.select_platform_scope(self.repository, env)
+                MODULE.select_go_workspace(self.repository, env)
+                lines = output.read_text().splitlines()
+                self.assertIn("scope=full" if frozen else "scope=documentation", lines)
+                self.assertIn("go=true" if frozen else "go=false", lines)
+
     def test_documentation_scope_accepts_the_three_report_samples_and_rejects_mixed_changes(self):
         samples = (
             ["docs/plan/栅格算子体系后续专题.md", "docs/spec/testing/scenarios/D8水文分析.md"],

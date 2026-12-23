@@ -401,6 +401,9 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
     # Reviewed guidance is outside the broad directory triggers. Still check
     # explicit Make inputs, even when the entire diff is guidance.
     guides = {path for path in files if path.endswith("/CLAUDE.md") and selection["documentation_only"]([path])}
+    # The scan below follows the entire diff, including mixed and scheduled
+    # changes. Only remove the directory match, never the actual Make input.
+    guides.update(selection["REVIEWED_MODULE_DOCS"].intersection(files))
     if selection["ORCHESTRATOR_TEMPLATE_GUIDE"] in files:
         guides.add(selection["ORCHESTRATOR_TEMPLATE_GUIDE"])
     # Manager guides still participate in the canonical input scan below.
