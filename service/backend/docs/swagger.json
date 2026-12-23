@@ -2699,6 +2699,15 @@
                         "name": "id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "description": "当前并发版本 | Current version",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.mapVersionRequest"
+                        }
                     }
                 ],
                 "responses": {
@@ -2773,6 +2782,15 @@
                         "name": "id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "description": "当前并发版本 | Current version",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.mapVersionRequest"
+                        }
                     }
                 ],
                 "responses": {
@@ -2831,6 +2849,89 @@
                 "x-addp-auth-mode": "permission",
                 "x-addp-required-permissions": [
                     "service.definition.publish"
+                ]
+            }
+        },
+        "/maps/{id}/title": {
+            "put": {
+                "tags": [
+                    "MapService"
+                ],
+                "summary": "修改地图服务标题 | Update a map service title",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "定义 ID | Definition ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "当前并发版本和标题 | Current version and title",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.mapTitleRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.mapServiceDTO"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.definition.update"
                 ]
             }
         },
@@ -9974,8 +10075,38 @@
                     "type": "string",
                     "maxLength": 200
                 },
+                "version": {
+                    "type": "integer"
+                },
                 "wms_url": {
                     "type": "string"
+                }
+            }
+        },
+        "internal_api.mapTitleRequest": {
+            "type": "object",
+            "required": [
+                "title",
+                "version"
+            ],
+            "properties": {
+                "title": {
+                    "type": "string",
+                    "maxLength": 200
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_api.mapVersionRequest": {
+            "type": "object",
+            "required": [
+                "version"
+            ],
+            "properties": {
+                "version": {
+                    "type": "integer"
                 }
             }
         },

@@ -414,6 +414,7 @@ python3 monolith/deployment.py extension jupyter start
 - GeoPython Workflow 通过 `geopython-workflow-engine:8099` 自注册到 System，服务健康与平台登记需要分别核对。
 - Jupyter 使用 `jupyter-engine:8097`。在 System 按 Jupyter 引擎登记，授权后从 Develop 打开交互 Notebook。要求站点专用 Docker Engine 28 及以上，仅无网络的 launcher 挂载该引擎的管理套接字。先关闭交互会话再停止。安装不会开放共享 Lab 或改变一次性脚本派发规则。
 - Business 基础环境包含 `business-postgres:5432`（PostGIS）、`business-mysql:3306` 和 `business-minio:9000`。用户名和独立随机初始化密码保存在仅部署用户可读的 `state/extensions/business/credentials.env`。由部署方按需准备最小权限业务账号，在 System 按实际租户登记连接并测试。MinIO 指定桶时需要检查桶是否存在。只读接入示例为对目标桶赋予 `s3:GetBucketLocation`、`s3:ListBucket`，对该桶的对象赋予 `s3:GetObject`。安装器不代建平台授权，不导入示例数据。单独备份业务卷和凭据，停止保留数据。
+- 平台运行时，Business 安装或启动会在容器健康后等待 System 确认已登记且启用的本站业务引擎在线。按本次所选存储的站点内地址核对，通常需要一个探测周期（30 秒）。等待 75 秒仍未确认时命令报告失败，容器继续运行。请在 System 核对连接和凭据，修复后重新执行 `./addp extension business start`。平台停止时可以独立启动 Business，待平台启动后再确认引擎状态。此检查不验证用户读取授权或 CDC 进度。
 - 运行状态用各项目的 `status` 查询，核心 `diagnose` 只诊断平台。保留安装目录和站点网络，安装中断先检查原项目状态和数据卷，不删除状态后重新生成凭据。
 
 首次接入可用以下步骤核对业务闭环。

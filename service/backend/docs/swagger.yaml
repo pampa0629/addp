@@ -2264,6 +2264,8 @@ definitions:
       title:
         maxLength: 200
         type: string
+      version:
+        type: integer
       wms_url:
         type: string
     required:
@@ -2272,6 +2274,24 @@ definitions:
     - serving_engine_id
     - source_item_id
     - title
+    type: object
+  internal_api.mapTitleRequest:
+    properties:
+      title:
+        maxLength: 200
+        type: string
+      version:
+        type: integer
+    required:
+    - title
+    - version
+    type: object
+  internal_api.mapVersionRequest:
+    properties:
+      version:
+        type: integer
+    required:
+    - version
     type: object
   internal_api.memberSearch:
     properties:
@@ -4426,6 +4446,12 @@ paths:
         name: id
         required: true
         type: string
+      - description: 当前并发版本 | Current version
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api.mapVersionRequest'
       responses:
         "200":
           description: OK
@@ -4475,6 +4501,12 @@ paths:
         name: id
         required: true
         type: string
+      - description: 当前并发版本 | Current version
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api.mapVersionRequest'
       responses:
         "200":
           description: OK
@@ -4517,6 +4549,61 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - service.definition.publish
+  /maps/{id}/title:
+    put:
+      parameters:
+      - description: 定义 ID | Definition ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 当前并发版本和标题 | Current version and title
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api.mapTitleRequest'
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api.mapServiceDTO'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "409":
+          description: Conflict
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: 修改地图服务标题 | Update a map service title
+      tags:
+      - MapService
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - service.definition.update
   /ogc/features/{serviceName}:
     get:
       parameters:

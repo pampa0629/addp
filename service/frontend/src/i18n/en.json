@@ -17,6 +17,10 @@
       "hint": "Look up item {id} under Data authorization → Service source grants on the data engine. Revocation blocks reads and reactivation for this version. Source and protection checks still apply on each read."
     },
     "management": {
+      "editInfo": "Edit basic information",
+      "editConfig": "Edit configuration",
+      "infoHint": "Changes take effect immediately. The URL, data source and access grants stay the same.",
+      "addKeyword": "Press Enter to add a keyword",
       "overview": "Overview",
       "configuration": "Source and configuration",
       "invoke": "Access and testing",

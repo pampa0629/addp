@@ -98,7 +98,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	defer upstream.Close()
 	db := tileProtocolTestDB(t)
 	db.Config.TranslateError = true
-	if err := db.Exec(`CREATE TABLE service.map_services (source_revision TEXT DEFAULT '', id INTEGER PRIMARY KEY, tenant_id INTEGER, name TEXT UNIQUE, title TEXT,
+	if err := db.Exec(`CREATE TABLE service.map_services (version INTEGER NOT NULL DEFAULT 1, source_revision TEXT DEFAULT '', id INTEGER PRIMARY KEY, tenant_id INTEGER, name TEXT UNIQUE, title TEXT,
 		serving_engine_id INTEGER, source_item_id INTEGER, map_name TEXT, created_by INTEGER DEFAULT 0, owner_membership_id INTEGER DEFAULT 0, publisher_id INTEGER, remote_name TEXT DEFAULT '',
 		workspace_path TEXT DEFAULT '', targets JSON, published BOOLEAN DEFAULT FALSE, offline BOOLEAN NOT NULL DEFAULT FALSE, upstream_store TEXT NOT NULL DEFAULT '')`).Error; err != nil {
 		t.Fatal(err)
@@ -184,25 +184,25 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	const search = `{"search":"Map"}`
 	const memberSearchPath = "/api/v1/service/maps/1/access-grants/member-search"
 	call("POST", memberSearchPath, publisherToken, search, 404)
-	call("POST", offlineEndpoint, publisherToken, "", 409)
-	call("POST", "/api/v1/service/maps/1/publish", "addp_at_viewer", "", 403)
+	call("POST", offlineEndpoint, publisherToken, `{"version":1}`, 409)
+	call("POST", "/api/v1/service/maps/1/publish", "addp_at_viewer", `{"version":1}`, 403)
 	query := "?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=map&STYLES=&SRS=" + srs + "&BBOX=" + bbox + "&WIDTH=2&HEIGHT=3&FORMAT=image/png"
 	call("GET", endpoint+query, publisherToken, "", 404)
 	if useGeoServer {
 		blockedGeoServerLayer.Store(true)
-		if failed := call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 503); !strings.Contains(failed.Body.String(), "无法读取 GeoServer 的目标图层") {
+		if failed := call("POST", "/api/v1/service/maps/1/publish", publisherToken, `{"version":1}`, 503); !strings.Contains(failed.Body.String(), "无法读取 GeoServer 的目标图层") {
 			t.Fatalf("GeoServer layer read response: %s", failed.Body.String())
 		}
 		call("GET", endpoint+query, publisherToken, "", 404)
 		blockedGeoServerLayer.Store(false)
 		personal.Store(false)
-		call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 403)
+		call("POST", "/api/v1/service/maps/1/publish", publisherToken, `{"version":1}`, 403)
 		if layerCreated.Load() {
 			t.Fatal("GeoServer layer created without data read permission")
 		}
 		personal.Store(true)
 		publicGeoServer.Store(true)
-		call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 503)
+		call("POST", "/api/v1/service/maps/1/publish", publisherToken, `{"version":1}`, 503)
 		call("GET", endpoint+query, publisherToken, "", 404)
 		if layerCreated.Load() == nativeLayer || activated.Load() {
 			t.Fatal("public probe released real features")
@@ -211,10 +211,10 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	}
 	if useMapServer {
 		personal.Store(false)
-		call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 403)
+		call("POST", "/api/v1/service/maps/1/publish", publisherToken, `{"version":1}`, 403)
 		personal.Store(true)
 		publicMapServer.Store(true)
-		call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 503)
+		call("POST", "/api/v1/service/maps/1/publish", publisherToken, `{"version":1}`, 503)
 		publicMapServer.Store(false)
 		files, err := os.ReadDir(mapServerConfig.Directory)
 		if err != nil || len(files) != 0 || tableRead.Load() != 0 {
@@ -226,18 +226,18 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		// the original service grant, without issuing a new revision.
 		personal.Store(false)
 		grant.Store(false)
-		call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 403)
+		call("POST", "/api/v1/service/maps/1/publish", publisherToken, `{"version":1}`, 403)
 		grant.Store(true)
 	} else {
 		personal.Store(false)
-		call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 403)
+		call("POST", "/api/v1/service/maps/1/publish", publisherToken, `{"version":1}`, 403)
 		personal.Store(true)
 	}
 	checked.Store(0)
-	resp := call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 200)
+	resp := call("POST", "/api/v1/service/maps/1/publish", publisherToken, `{"version":1}`, 200)
 	personal.Store(false)
 	var public mapServiceDTO
-	if err := json.Unmarshal(resp.Body.Bytes(), &public); err != nil || public.URL != "https://publish.example.test"+endpoint {
+	if err := json.Unmarshal(resp.Body.Bytes(), &public); err != nil || public.Version != 2 || public.URL != "https://publish.example.test"+endpoint {
 		t.Fatal("publish did not return the stable gateway URL")
 	}
 	capabilities := call("GET", endpoint+"?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetCapabilities", publisherToken, "", 200).Body.String()
@@ -393,11 +393,35 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	call("GET", endpoint+query, "addp_at_other_publisher", "", 403)
 	call("GET", endpoint+query, "addp_at_viewer", "", 403)
 	call("POST", offlineEndpoint, "", "", 401)
-	call("POST", offlineEndpoint, "addp_at_viewer", "", 403)
-	call("POST", offlineEndpoint, "addp_at_other_publisher", "", 403)
+	call("POST", offlineEndpoint, "addp_at_viewer", `{"version":2}`, 403)
+	call("POST", offlineEndpoint, "addp_at_other_publisher", `{"version":2}`, 403)
+
+	const titleURL = "/api/v1/service/maps/1/title"
+	const update = `{"title":"管理者 & 地图","version":2}`
+	call("PUT", titleURL, "addp_at_other_publisher", update, 403)
+	call("PUT", titleURL, "addp_at_viewer", update, 403)
+	for _, body := range []string{`{"title":"test"}`, `{"title":"test","version":0}`, `{"title":" ","version":2}`, `{"title":"test","version":2,"source_item_id":8}`} {
+		call("PUT", titleURL, publisherToken, body, 400)
+	}
+	for _, path := range []string{offlineEndpoint, "/api/v1/service/maps/1/publish"} {
+		call("POST", path, publisherToken, `{}`, 400)
+		call("POST", path, publisherToken, `{"version":1}`, 409)
+	}
 	const managed = "/api/v1/service/management/map/1/managers/4"
 	call("PUT", managed, publisherToken, "", 204)
 	personal.Store(false)
+
+	edited := call("PUT", titleURL, "addp_at_other_publisher", update, 200)
+	var changed mapServiceDTO
+	if err := json.Unmarshal(edited.Body.Bytes(), &changed); err != nil || changed.Title != "管理者 & 地图" || changed.Version != 3 || changed.SourceRevision != public.SourceRevision || changed.URL != public.URL || changed.Offline || !changed.Published {
+		t.Fatalf("title edit lost publication: %s", edited.Body.String())
+	}
+	if stale := call("PUT", titleURL, publisherToken, update, 409); !strings.Contains(stale.Body.String(), "resource_version_conflict") {
+		t.Fatal(stale.Body.String())
+	}
+	if doc := call("GET", endpoint+caps, publisherToken, "", 200).Body.String(); !strings.Contains(doc, "管理者 &amp; 地图") {
+		t.Fatal(doc)
+	}
 	revokeOnRender.Store(true)
 	denied := call("GET", endpoint+query, publisherToken, "", 403)
 	if denied.Header().Get("Content-Type") == "image/png" || grant.Load() {
@@ -405,14 +429,14 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	}
 	grant.Store(true)
 	call("GET", endpoint+query, publisherToken, "", 200)
-	call("POST", offlineEndpoint, "addp_at_other_publisher", "", 200)
+	call("POST", offlineEndpoint, "addp_at_other_publisher", `{"version":3}`, 200)
 	call("GET", endpoint+query, publisherToken, "", 503)
 	// Withdrawing the grant during the remote probe must leave the map offline.
 	revokeOnRender.Store(true)
-	call("POST", "/api/v1/service/maps/1/publish", "addp_at_other_publisher", "", 403)
+	call("POST", "/api/v1/service/maps/1/publish", "addp_at_other_publisher", `{"version":4}`, 403)
 	call("GET", endpoint+query, publisherToken, "", 503)
 	grant.Store(true)
-	call("POST", "/api/v1/service/maps/1/publish", "addp_at_other_publisher", "", 200)
+	call("POST", "/api/v1/service/maps/1/publish", "addp_at_other_publisher", `{"version":4}`, 200)
 	call("GET", endpoint+query, publisherToken, "", 200)
 	personal.Store(true)
 	call("GET", endpoint+query, "addp_at_other_publisher", "", 200)
@@ -420,12 +444,12 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	call("GET", "/api/v1/service/maps/1/access-grants", "addp_at_other_publisher", "", 200)
 	call("DELETE", managed, publisherToken, "", 204)
 	call("GET", endpoint+query, "addp_at_other_publisher", "", 403)
-	disabled := call("POST", offlineEndpoint, publisherToken, "", 200)
+	disabled := call("POST", offlineEndpoint, publisherToken, `{"version":5}`, 200)
 	var offline mapServiceDTO
-	if err := json.Unmarshal(disabled.Body.Bytes(), &offline); err != nil || !offline.Published || !offline.Offline || offline.URL != public.URL {
+	if err := json.Unmarshal(disabled.Body.Bytes(), &offline); err != nil || offline.Version != 6 || !offline.Published || !offline.Offline || offline.URL != public.URL {
 		t.Fatal("offline did not preserve the publication and address:", disabled.Body.String())
 	}
-	call("POST", offlineEndpoint, publisherToken, "", 200)
+	call("POST", offlineEndpoint, publisherToken, `{"version":6}`, 200)
 	capabilitiesURL := endpoint + "?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetCapabilities"
 	call("GET", capabilitiesURL, publisherToken, "", 503)
 	if body := call("GET", endpoint+query, publisherToken, "", 503).Body.String(); !strings.Contains(body, "已停用") {
@@ -433,12 +457,12 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	}
 	call("GET", endpoint+query, "addp_at_viewer", "", 403)
 	grant.Store(false)
-	call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 403)
+	call("POST", "/api/v1/service/maps/1/publish", publisherToken, `{"version":6}`, 403)
 	call("GET", endpoint+query, publisherToken, "", 503)
 	grant.Store(true)
-	resumed := call("POST", "/api/v1/service/maps/1/publish", publisherToken, "", 200)
+	resumed := call("POST", "/api/v1/service/maps/1/publish", publisherToken, `{"version":6}`, 200)
 	var active mapServiceDTO
-	if err := json.Unmarshal(resumed.Body.Bytes(), &active); err != nil || active.Offline || active.URL != public.URL {
+	if err := json.Unmarshal(resumed.Body.Bytes(), &active); err != nil || active.Version != 7 || active.Offline || active.URL != public.URL {
 		t.Fatal("resume did not restore the original address:", resumed.Body.String())
 	}
 	restored := call("GET", endpoint+query, publisherToken, "", 200).Body.Bytes()
@@ -485,10 +509,10 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	}
 	// Transfer must not rewrite the publisher used by the source-read check.
 	call("PUT", "/api/v1/service/management/map/1/owner/4", publisherToken, "", 204)
-	call("POST", offlineEndpoint, publisherToken, "", 403)
+	call("POST", offlineEndpoint, publisherToken, `{"version":7}`, 403)
 	call("GET", endpoint+query, publisherToken, "", 403)
 	call("GET", endpoint+query, "addp_at_other_publisher", "", 200)
-	call("POST", offlineEndpoint, "addp_at_other_publisher", "", 200)
+	call("POST", offlineEndpoint, "addp_at_other_publisher", `{"version":7}`, 200)
 }
 
 func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.ConnectionInfo, grant, personal *atomic.Bool, checked *atomic.Int32) *httptest.Server {

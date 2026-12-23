@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from urllib.parse import unquote, urlsplit
 
 INFRA = ("postgres", "redis", "minio", "meilisearch", "falkordb")
@@ -461,6 +462,50 @@ def install_extension(stack, name, path, env, images):
     path.write_text(json.dumps(config))
 
 
+def wait_business_ready(stack, services, started):
+    # An independently started Business does not require a running platform.
+    if not any(row["name"] in ("monolith", "system-backend") and row["status"] == "running"
+               for row in site_rows(stack)):
+        print("Business 容器已启动，平台未运行，未核对引擎状态。")
+        return
+    # System checks active engines every 30 s. An online observation predating
+    # the restart cannot establish that the current containers are reachable.
+    flags = [f"{name}={int('business-' + name in services)}" for name in EXTENSIONS["business"]]
+    command = [*COMPOSE, "exec", "-T", "postgres", "sh", "-ec",
+               'export PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=3000"; '
+               'exec psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" '
+               '-v "$1" -v "$2" -v "$3" -v "$4"', "_", *flags, "started=" + started.isoformat()]
+    sql = """
+-- System owns connection observations. Return only a readiness bit to the
+-- offline site administrator, never tenant, engine or credential details.
+SELECT NOT EXISTS (
+    SELECT 1 FROM system.engines
+     WHERE lifecycle_state = 'active'
+       AND ((:'postgres'::boolean AND engine_type = 'postgresql'
+             AND identity_key @> '{"host":"business-postgres","port":"5432"}')
+         OR (:'mysql'::boolean AND engine_type = 'mysql'
+             AND identity_key @> '{"host":"business-mysql","port":"3306"}')
+         OR (:'minio'::boolean AND engine_type = 'minio'
+             AND identity_key->>'endpoint' IN ('business-minio:9000', 'http://business-minio:9000')))
+       AND (connection_status IS DISTINCT FROM 'online'
+            OR last_check_at IS NULL OR last_check_at < :'started'::timestamptz)
+);
+"""
+    deadline = time.monotonic() + 75
+    print("正在等待 System 确认已启用的 Business 引擎在线…", flush=True)
+    while True:
+        try:
+            ready = output(*command, input=sql, timeout=6, stderr=subprocess.DEVNULL)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            raise SystemExit("Business 容器已启动，无法读取 System 引擎状态，请检查平台服务。") from None
+        if ready == "t":
+            return
+        require(ready == "f", "无法确认 Business 引擎状态")
+        require(time.monotonic() < deadline,
+                "Business 容器已启动，仍有启用的引擎未确认在线，请在 System 检查连接。")
+        time.sleep(2)
+
+
 def extension(stack, args, env, images=None):
     name = args.name
     path = STATE / "extensions" / name / "stack.json"
@@ -480,12 +525,16 @@ def extension(stack, args, env, images=None):
         run(*compose, "ps", "-a")
     else:
         start = [*compose, "up", "-d", "--no-recreate", "--wait", "--wait-timeout", "240"]
-        if name == "business" and "business-mysql" in json.loads(path.read_text())["services"]:
-            # Do not run two database initializations concurrently on the site.
-            run(*start, "business-mysql")
+        if name == "business":
+            services = json.loads(path.read_text())["services"]
+            started = datetime.now(timezone.utc)
+            if "business-mysql" in services:
+                # Do not run two database initializations concurrently on the site.
+                run(*start, "business-mysql")
         run(*start)
         if name == "business":
             print("Business credentials:", path.parent / "credentials.env")
+            wait_business_ready(stack, services, started)
 
 
 DEFAULT_CONNECT_HEAP = "-Xms512m -Xmx512m"

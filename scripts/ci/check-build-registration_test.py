@@ -204,6 +204,7 @@ class MonolithSiteTest(unittest.TestCase):
         from unittest.mock import patch
         site = self.site
         with tempfile.TemporaryDirectory() as tmp, patch.object(site, "STATE", Path(tmp)), \
+                patch.object(site, "site_rows", return_value=[]), \
                 patch.object(site, "output", return_value="job"), patch.object(site, "run") as run:
             for name in site.EXTENSIONS:
                 path = Path(tmp, "extensions", name, "stack.json")
@@ -229,6 +230,42 @@ class MonolithSiteTest(unittest.TestCase):
             site.extension({"name": "test"}, Namespace(name="business", action="start"), {})
             self.assertEqual(run.call_args_list[0].args[-1], "business-mysql")
             self.assertEqual(run.call_count, 2)
+
+    def test_business_start_waits_for_system_and_only_selected_stores(self):
+        from argparse import Namespace
+        from contextlib import chdir
+        site = self.site
+        started = site.datetime.now(site.timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), patch.object(site, "run") as run, \
+                patch.object(site, "site_rows") as rows, patch.object(site, "output") as query, \
+                patch.object(site.time, "sleep") as sleep:
+            stack = {"name": "test"}
+            services = {"business-postgres": {}, "business-minio": {}}
+            config = site.STATE / "extensions/business/stack.json"
+            config.parent.mkdir(parents=True)
+            config.write_text(json.dumps({"services": services}))
+            rows.return_value = [{"name": "monolith", "status": "running"}]
+            query.side_effect = ["f", "t"]
+            site.extension(stack, Namespace(name="business", action="start"), {})
+            run.assert_called_once()
+            self.assertEqual(query.call_count, 2)
+            sleep.assert_called_once()
+            self.assertIn("mysql=0", query.call_args.args)
+            self.assertIn("postgres=1", query.call_args.args)
+            self.assertIn("minio=1", query.call_args.args)
+            self.assertTrue(any("default_transaction_read_only=on" in arg for arg in query.call_args.args))
+
+            rows.return_value = [{"name": "system-backend", "status": "running"}]
+            query.side_effect = ["f"]
+            with patch.object(site.time, "monotonic", side_effect=[0, 80]), self.assertRaisesRegex(SystemExit, "未确认在线"):
+                site.wait_business_ready(stack, services, started)
+            query.side_effect = subprocess.TimeoutExpired("psql", 6)
+            with self.assertRaisesRegex(SystemExit, "无法读取"):
+                site.wait_business_ready(stack, services, started)
+            rows.return_value = [{"name": "monolith", "status": "exited"}]
+            query.reset_mock()
+            site.wait_business_ready(stack, services, started)
+            query.assert_not_called()
 
     def test_extension_install_checks_complete_bundle_before_loading(self):
         from contextlib import chdir

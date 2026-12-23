@@ -125,7 +125,7 @@ func TestTileServiceGlobalNameAgainstPostgres(t *testing.T) {
 			if err := prepare(); err != nil {
 				t.Fatal(err)
 			}
-			if err := schema.Require(tx, "service", 15); err != nil {
+			if err := schema.Require(tx, "service", 16); err != nil {
 				t.Fatal(err)
 			}
 			var n int64
@@ -143,7 +143,7 @@ func TestTileServiceGlobalNameAgainstPostgres(t *testing.T) {
 		exec("DROP TABLE service.service_managers")
 		exec("ALTER TABLE service.query_services DROP COLUMN owner_membership_id")
 		exec("ALTER TABLE service.map_services DROP COLUMN created_by,DROP COLUMN owner_membership_id")
-		for _, previous := range []int64{12, 13, 14} {
+		for _, previous := range []int64{12, 13, 14, 15} {
 			if previous == 13 {
 				exec("UPDATE service.map_services SET owner_membership_id=55, created_by=43 WHERE id=11")
 				exec("INSERT INTO service.service_managers (tenant_id,service_type,service_id,membership_id) VALUES (7,'map',11,56)")
@@ -151,18 +151,27 @@ func TestTileServiceGlobalNameAgainstPostgres(t *testing.T) {
 			if previous < 14 {
 				exec("DROP TABLE service.protection_reads")
 			}
-			exec("ALTER TABLE service.query_services DROP COLUMN source_revision")
-			exec("ALTER TABLE service.map_services DROP COLUMN source_revision")
+			exec("ALTER TABLE service.map_services DROP COLUMN version")
+			if previous < 15 {
+				exec("ALTER TABLE service.query_services DROP COLUMN source_revision")
+				exec("ALTER TABLE service.map_services DROP COLUMN source_revision")
+			} else {
+				exec("UPDATE service.map_services SET published=true,offline=true,remote_name='addp-existing',source_revision='c452d434-3143-4ddd-8f62-c01f406b1253' WHERE id=11")
+			}
 			if err := tx.Exec("UPDATE service.startup_schema_revision SET version=?", previous).Error; err != nil {
 				t.Fatal(err)
 			}
-			if schema.Require(tx, "service", 15) == nil {
+			if schema.Require(tx, "service", 16) == nil {
 				t.Fatal("runtime accepted old schema")
 			}
 			check()
 			var n int64
+			binding := "source_revision=''"
+			if previous == 15 {
+				binding = "published AND offline AND remote_name='addp-existing' AND source_revision='c452d434-3143-4ddd-8f62-c01f406b1253'"
+			}
 			for _, q := range []string{
-				"SELECT COUNT(*) FROM service.map_services WHERE id=11 AND source_revision=''",
+				"SELECT COUNT(*) FROM service.map_services WHERE id=11 AND version=1 AND " + binding,
 				"SELECT COUNT(*) FROM service.maintenance_progress WHERE job='health-check' AND slot=100 AND last_id=3 AND upper_id=9",
 				"SELECT COUNT(*) FROM service.map_access_rules WHERE tenant_id=7 AND map_service_id=11 AND membership_id=42 AND revoked_at IS NOT NULL",
 				"SELECT COUNT(*) FROM service.map_services WHERE id=11 AND tenant_id=7 AND publisher_id=42",
@@ -178,7 +187,7 @@ func TestTileServiceGlobalNameAgainstPostgres(t *testing.T) {
 			} else if err := tx.Raw("SELECT COUNT(*) FROM service.service_managers m JOIN service.map_services s ON m.tenant_id=s.tenant_id AND m.service_id=s.id WHERE m.tenant_id=7 AND m.service_type='map' AND m.membership_id=56 AND s.id=11 AND s.created_by=43 AND s.owner_membership_id=55").Scan(&n).Error; err != nil || n != 1 {
 				t.Fatalf("lost manager: %d %v", n, err)
 			}
-			t.Logf("PostgreSQL Service upgrade %d→15 retained progress and authorization", previous)
+			t.Logf("PostgreSQL Service upgrade %d→16 retained progress and authorization", previous)
 		}
 	})
 }

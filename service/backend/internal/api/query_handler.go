@@ -78,7 +78,7 @@ func NewQueryServiceHandler(s *svc.QueryServiceService, executorSvc *svc.QueryEx
 func (h *QueryServiceHandler) CreateService(c *gin.Context) {
 	var req models.CreateQueryServiceRequest
 
-	if err := bindQueryDefinition(c, &req); err != nil {
+	if err := bindServiceDefinition(c, &req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, servicei18n.MsgInvalidQueryRequest), "error_code": "invalid_query_request"})
 		return
 	}
@@ -279,7 +279,7 @@ func (h *QueryServiceHandler) UpdateService(c *gin.Context) {
 	}
 
 	var req models.UpdateQueryServiceRequest
-	if err := bindQueryDefinition(c, &req); err != nil {
+	if err := bindServiceDefinition(c, &req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body: " + err.Error()})
 		return
 	}
@@ -303,7 +303,7 @@ func (h *QueryServiceHandler) UpdateService(c *gin.Context) {
 		if writeQueryProtectionError(c, err) {
 			return
 		}
-		if writeQueryVersionConflict(c, err) {
+		if writeServiceVersionConflict(c, err) {
 			return
 		}
 		if errors.Is(err, commonapi.ErrNotFound) {
@@ -350,12 +350,12 @@ func (h *QueryServiceHandler) DeleteService(c *gin.Context) {
 	}
 
 	var req models.QueryServiceVersionRequest
-	if err := bindQueryDefinition(c, &req); err != nil {
+	if err := bindServiceDefinition(c, &req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, servicei18n.MsgInvalidQueryRequest), "error_code": "invalid_query_request"})
 		return
 	}
 	if err := h.svc.DeleteService(c.Request.Context(), uint(id), tenantIDValue(c), req.Version); err != nil {
-		if writeQueryVersionConflict(c, err) {
+		if writeServiceVersionConflict(c, err) {
 			return
 		}
 		if errors.Is(err, commonapi.ErrNotFound) {
@@ -426,7 +426,7 @@ func (h *QueryServiceHandler) RefreshSourceSnapshot(c *gin.Context) {
 		return
 	}
 	var req models.QueryServiceVersionRequest
-	if err := bindQueryDefinition(c, &req); err != nil {
+	if err := bindServiceDefinition(c, &req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, servicei18n.MsgInvalidQueryRequest), "error_code": "invalid_query_request"})
 		return
 	}
@@ -435,7 +435,7 @@ func (h *QueryServiceHandler) RefreshSourceSnapshot(c *gin.Context) {
 		if writeQueryProtectionError(c, err) {
 			return
 		}
-		if writeQueryVersionConflict(c, err) {
+		if writeServiceVersionConflict(c, err) {
 			return
 		}
 		status := http.StatusBadRequest
@@ -714,7 +714,7 @@ func queryExecutionErrorCode(err error) string {
 func (h *QueryServiceHandler) RebindMetricSource(c *gin.Context) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
 	var req models.RebindMetricSourceRequest
-	if err != nil || id == 0 || bindQueryDefinition(c, &req) != nil {
+	if err != nil || id == 0 || bindServiceDefinition(c, &req) != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, servicei18n.MsgInvalidQueryRequest), "error_code": "invalid_metric_publication"})
 		return
 	}
@@ -744,7 +744,7 @@ func (h *QueryServiceHandler) RebindMetricSource(c *gin.Context) {
 }
 
 // Publications accept owner references, never arbitrary plan or source overrides.
-func bindQueryDefinition(c *gin.Context, destination interface{}) error {
+func bindServiceDefinition(c *gin.Context, destination interface{}) error {
 	decoder := json.NewDecoder(c.Request.Body)
 	decoder.DisallowUnknownFields()
 	decoder.UseNumber()
@@ -757,7 +757,7 @@ func bindQueryDefinition(c *gin.Context, destination interface{}) error {
 	return binding.Validator.ValidateStruct(destination)
 }
 
-func writeQueryVersionConflict(c *gin.Context, err error) bool {
+func writeServiceVersionConflict(c *gin.Context, err error) bool {
 	if !errors.Is(err, commonapi.ErrConflict) {
 		return false
 	}

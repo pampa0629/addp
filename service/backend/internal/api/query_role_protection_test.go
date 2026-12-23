@@ -157,7 +157,7 @@ func TestQueryDefinitionAcceptsOnlyRoleReferencesNotAlgorithms(t *testing.T) {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest("POST", "/", strings.NewReader(`{"service_name":"test","title":"Test","config_type":"table","data_config":{"protection_choices":`+raw+`}}`))
 		c.Request.Header.Set("Content-Type", "application/json")
-		if err := bindQueryDefinition(c, &req); err == nil {
+		if err := bindServiceDefinition(c, &req); err == nil {
 			q.DataConfig = models.JSONB(req.DataConfig)
 			if _, err := q.ProtectionChoices(); err == nil {
 				t.Fatal("invalid role configuration accepted")
