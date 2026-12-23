@@ -32,16 +32,17 @@ type Revision struct {
 func (Revision) TableName() string { return "orchestrator.orchestration_revisions" }
 
 type Release struct {
-	TenantID     uint      `gorm:"primaryKey;autoIncrement:false" json:"-"`
-	TaskID       uint      `gorm:"primaryKey;autoIncrement:false" json:"task_id"`
-	Number       int64     `gorm:"primaryKey;autoIncrement:false" json:"number"`
-	Action       string    `gorm:"size:16;not null" json:"action"`
-	Revision     int64     `gorm:"not null" json:"revision"`
-	Digest       string    `gorm:"size:64;not null" json:"digest"`
-	RollbackFrom int64     `json:"rollback_from,omitempty"`
-	ActorID      uint      `gorm:"not null" json:"actor_id"`
-	Message      string    `gorm:"size:500;not null" json:"message"`
-	CreatedAt    time.Time `json:"created_at"`
+	FirstDueAt   *time.Time `json:"first_due_at,omitempty"`
+	TenantID     uint       `gorm:"primaryKey;autoIncrement:false" json:"-"`
+	TaskID       uint       `gorm:"primaryKey;autoIncrement:false" json:"task_id"`
+	Number       int64      `gorm:"primaryKey;autoIncrement:false" json:"number"`
+	Action       string     `gorm:"size:16;not null" json:"action"`
+	Revision     int64      `gorm:"not null" json:"revision"`
+	Digest       string     `gorm:"size:64;not null" json:"digest"`
+	RollbackFrom int64      `json:"rollback_from,omitempty"`
+	ActorID      uint       `gorm:"not null" json:"actor_id"`
+	Message      string     `gorm:"size:500;not null" json:"message"`
+	CreatedAt    time.Time  `json:"created_at"`
 }
 
 func (Release) TableName() string { return "orchestrator.orchestration_releases" }

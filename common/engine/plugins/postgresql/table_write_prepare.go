@@ -41,7 +41,7 @@ func createPostgresTable(ctx context.Context, db *sql.DB, schema, table string, 
 	return err
 }
 
-func createPostgresTableWithPolicy(ctx context.Context, db *sql.DB, schema, table string, fields []datatype.FieldInfo, spatialInfo *datatype.SpatialInfo, createSchema, ensureTable bool) (string, error) {
+func createPostgresTableWithPolicy(ctx context.Context, db postgresPreparationDB, schema, table string, fields []datatype.FieldInfo, spatialInfo *datatype.SpatialInfo, createSchema, ensureTable bool) (string, error) {
 	if len(fields) == 0 {
 		return "", fmt.Errorf("postgresql table write prepare requires table fields")
 	}
@@ -139,7 +139,7 @@ func createPostgresTableWithPolicy(ctx context.Context, db *sql.DB, schema, tabl
 	return "", nil
 }
 
-func evolvePostgresTableSchema(ctx context.Context, db *sql.DB, schema, table string, fields []datatype.FieldInfo, spatialInfo *datatype.SpatialInfo) error {
+func evolvePostgresTableSchema(ctx context.Context, db postgresPreparationDB, schema, table string, fields []datatype.FieldInfo, spatialInfo *datatype.SpatialInfo) error {
 	columns, err := postgresTableColumns(ctx, db, schema, table)
 	if err != nil {
 		return err
@@ -305,7 +305,7 @@ func (p *PostgreSQLPlugin) DeleteResource(ctx context.Context, connInfo plugin.C
 	return dropPostgresTable(ctx, db, schema, table)
 }
 
-func dropPostgresTable(ctx context.Context, db *sql.DB, schema, table string) error {
+func dropPostgresTable(ctx context.Context, db postgresPreparationDB, schema, table string) error {
 	dropSQL := "DROP TABLE IF EXISTS " + commonquery.ForDialect("postgresql").QualifiedTable(schema, table)
 	if _, err := db.ExecContext(ctx, dropSQL); err != nil {
 		return fmt.Errorf("drop postgresql table %s.%s: %w", schema, table, err)

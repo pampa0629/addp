@@ -487,7 +487,7 @@ func consumeParentStep(tx *gorm.DB, item *commonexecution.TaskExecution) error {
 	if err != nil || parent.CurrentStep == nil || item.ExecutionConfig["production_step"] != *parent.CurrentStep {
 		return ErrReleaseConflict
 	}
-	pin, err := commonexecution.ConsumeProductionStep(tx, &parent, item.Module, item.TaskType, id, item.TriggerType)
+	pin, batch, err := commonexecution.ConsumeProductionStep(tx, &parent, item.Module, item.TaskType, id, item.TriggerType)
 	if err != nil || pin == nil {
 		return ErrReleaseConflict
 	}
@@ -502,6 +502,9 @@ func consumeParentStep(tx *gorm.DB, item *commonexecution.TaskExecution) error {
 	data, err := json.Marshal(item.ExecutionConfig)
 	if err != nil || json.Unmarshal(data, &origin) != nil || origin.Inputs.Origin.Digest != pin.Digest || origin.Inputs.Origin.Number != pin.Number {
 		return ErrReleaseConflict
+	}
+	if batch != nil {
+		item.ExecutionConfig["business_batch"] = batch
 	}
 	return commonexecution.CopyActorOrigin(item, &parent)
 }

@@ -579,6 +579,7 @@ def validate_registration(repository: Path) -> list[str]:
             or consistency_steps.index(checks_steps[0]) <= 5
             or "          GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ steps.platform-sources.outputs.objects }}" not in checks_steps[0].splitlines()
             or "          PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}" not in checks_steps[0].splitlines()
+            or "          PLATFORM_PREFLIGHT: ${{ steps.platform-preflight.outcome }}" not in checks_steps[0].splitlines()
             or "          PLATFORM_FORMAT_DOCS: ${{ steps.changed-whitespace.outputs.format_docs }}" not in checks_steps[0].splitlines()
             or not any(re.findall(r"(?m)^        if:.*$", checks_steps[0]) == [scope] for scope in full_platform_scopes)
             or re.search(r"(?m)^        continue-on-error:", checks_steps[0])
@@ -768,7 +769,7 @@ def validate_registration(repository: Path) -> list[str]:
     ]:
         errors.append("Makefile platform preflight must run the Python registration, publication, build and change-selection checks")
     platform_recipe = make_recipe(makefile, "test-platform-checks") or ""
-    if "\t@$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1" not in platform_recipe.splitlines():
+    if "\t@$(MAKE) test-vector-topology-capacity-runner test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1 $(if $(filter success,$(PLATFORM_PREFLIGHT)),-o test-gate-selection-unit)" not in platform_recipe.splitlines():
         errors.append("Makefile test-platform must run dev lifecycle and Online checks together")
     online_target = re.search(r"(?m)^test-online-runner:([^#\n]*)", makefile)
     online_dependencies = online_target[1].split() if online_target else []

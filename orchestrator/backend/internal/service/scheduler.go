@@ -130,10 +130,6 @@ func (s *Scheduler) claimAndExecute(ctx context.Context, id uint, now time.Time)
 	if !orch.Enabled {
 		return nil
 	}
-	nextOrch := *orch
-	if err := ApplyOrchestrationSchedule(&nextOrch, now); err != nil {
-		return err
-	}
 	if s.systemClient == nil || orch.AuthorizationSubjectID == nil || orch.AuthorizationRef == nil ||
 		orch.AuthorizationDefinitionHash == nil {
 		return fmt.Errorf("orchestration task authorization subject is required")
@@ -168,7 +164,7 @@ func (s *Scheduler) claimAndExecute(ctx context.Context, id uint, now time.Time)
 	}
 
 	_, err = s.executionService.CreateScheduled(
-		ctx, orch, now, nextOrch.NextRunAt, ExecutionActor{
+		ctx, orch, now, ExecutionActor{
 			PrincipalID: principalID, TenantMembershipID: membershipID,
 			AuthorizationVersion: authorizationVersion,
 		},

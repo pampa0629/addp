@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -53,8 +54,32 @@ func (r *BoundedRunner) Run(runtimeCtx, ctx context.Context, canClaim func() boo
 		defer workers.Done()
 		r.recoveryLoop(ctx)
 	}()
-	commonExecution.RunClaimLoop(runtimeCtx, ctx, r.config.WorkerID, r.config.Concurrency, r.config.ClaimInterval, canClaim, r.claimNext)
+	commonExecution.RunClaimLoop(runtimeCtx, ctx, r.config.WorkerID, r.config.Concurrency, r.config.ClaimInterval, canClaim, retryContendedClaim(canClaim, r.claimNext))
 	workers.Wait()
+}
+
+type boundedClaim func(context.Context, string) (func(context.Context), error)
+
+// A lost race is not an empty queue. Recheck registration and try the next
+// candidate once, then yield to the normal idle delay even under contention.
+func retryContendedClaim(canClaim func() bool, claim boundedClaim) boundedClaim {
+	return func(ctx context.Context, workerID string) (func(context.Context), error) {
+		run, err := claim(ctx, workerID)
+		if !errors.Is(err, repository.ErrBoundedClaimLost) {
+			return run, err
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if !canClaim() {
+			return nil, errors.New("transfer worker no longer registered")
+		}
+		run, err = claim(ctx, workerID)
+		if errors.Is(err, repository.ErrBoundedClaimLost) {
+			return nil, nil
+		}
+		return run, err
+	}
 }
 
 func (r *BoundedRunner) claimNext(ctx context.Context, workerID string) (func(context.Context), error) {
@@ -65,7 +90,7 @@ func (r *BoundedRunner) claimNext(ctx context.Context, workerID string) (func(co
 		return until, err
 	})
 	if err != nil {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && !errors.Is(err, repository.ErrBoundedClaimLost) {
 			r.logger.Error("claim bounded execution failed", "worker_id", workerID, "error", err)
 		}
 		return nil, err

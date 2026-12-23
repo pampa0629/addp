@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/addp/common/buildinfo"
+	"github.com/addp/common/infra/bootstrap"
 	"github.com/addp/common/infra/objectstore"
 	objectbootstrap "github.com/addp/common/infra/objectstore/bootstrap"
 	"log"
@@ -39,6 +40,9 @@ func main() {
 		log.Fatalf("数据库连接失败: %v", err)
 	}
 
+	if err := bootstrap.ReuseBackgroundConnections(db); err != nil {
+		log.Fatalf("配置 Transfer Worker 平台连接池失败: %v", err)
+	}
 	taskRepo := repository.NewTaskRepository(db)
 	executionRepo := commonExecution.NewTaskExecutionRepository(db)
 	executionService := service.NewExecutionService(db, executionRepo)

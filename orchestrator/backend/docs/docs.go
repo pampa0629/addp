@@ -652,6 +652,87 @@ const docTemplateorchestrator = `{
                 ]
             }
         },
+        "/orchestrations/{id}/releases/{number}/batches": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "按计划倒序，每页最多 30 个区间，不触发补跑 | Up to 30 intervals in reverse planned order, without dispatch",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Orchestrator"
+                ],
+                "summary": "按发布查看业务批次 | List business batches by release",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "发布号 | Release number",
+                        "name": "number",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "不含此计划时间，RFC3339 | Exclusive planned instant, RFC3339",
+                        "name": "before",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.BatchPage"
+                        }
+                    },
+                    "400": {
+                        "description": "无法读取发布运行记录 | Cannot read release history",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "无法读取发布运行记录 | Cannot read release history",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "无法读取发布运行记录 | Cannot read release history",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "无法读取发布运行记录 | Cannot read release history",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "无法读取发布运行记录 | Cannot read release history",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "orchestrator.workflow.read"
+                ]
+            }
+        },
         "/orchestrations/{id}/releases/{number}/health": {
             "get": {
                 "security": [
@@ -1534,6 +1615,55 @@ const docTemplateorchestrator = `{
                 }
             }
         },
+        "github_com_addp_orchestrator_internal_models.BatchPage": {
+            "type": "object",
+            "properties": {
+                "before": {
+                    "type": "string"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.BatchSlot"
+                    }
+                }
+            }
+        },
+        "github_com_addp_orchestrator_internal_models.BatchSlot": {
+            "type": "object",
+            "properties": {
+                "business_date": {
+                    "type": "string"
+                },
+                "end": {
+                    "type": "string"
+                },
+                "execution_id": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "period": {
+                    "type": "string"
+                },
+                "planned_at": {
+                    "type": "string"
+                },
+                "release_number": {
+                    "type": "integer"
+                },
+                "start": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "timezone": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_addp_orchestrator_internal_models.ErrorResponse": {
             "type": "object",
             "properties": {
@@ -1566,6 +1696,17 @@ const docTemplateorchestrator = `{
         "github_com_addp_orchestrator_internal_models.OrchestrationDefinitionRequest": {
             "type": "object",
             "properties": {
+                "business_period": {
+                    "type": "string",
+                    "enum": [
+                        "hour",
+                        "day",
+                        "month"
+                    ]
+                },
+                "business_timezone": {
+                    "type": "string"
+                },
                 "description": {
                     "type": "string"
                 },
@@ -1669,6 +1810,9 @@ const docTemplateorchestrator = `{
                     "type": "string"
                 },
                 "digest": {
+                    "type": "string"
+                },
+                "first_due_at": {
                     "type": "string"
                 },
                 "message": {

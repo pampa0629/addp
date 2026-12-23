@@ -377,3 +377,51 @@ func (h *OrchestrationHandler) ReleaseHealth(c *gin.Context) {
 	}
 	c.JSON(200, result)
 }
+
+// @Summary 按发布查看业务批次 | List business batches by release
+// @Description 按计划倒序，每页最多 30 个区间，不触发补跑 | Up to 30 intervals in reverse planned order, without dispatch
+// @Tags Orchestrator
+// @Produce json
+// @Param id path int true "任务 ID | Task ID"
+// @Param number path int true "发布号 | Release number"
+// @Param before query string false "不含此计划时间，RFC3339 | Exclusive planned instant, RFC3339"
+// @Success 200 {object} models.BatchPage
+// @Failure 400,403,404,409,500 {object} models.ErrorResponse "无法读取发布运行记录 | Cannot read release history"
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["orchestrator.workflow.read"]
+// @Router /orchestrations/{id}/releases/{number}/batches [get]
+// @Security BearerAuth
+func (h *OrchestrationHandler) BatchHistory(c *gin.Context) {
+	commonAPI.NoStore(c)
+	n, err := strconv.ParseInt(c.Param("number"), 10, 64)
+	if !installOrchestrationUserReadScope(c) {
+		return
+	}
+	o := h.versionTask(c, false)
+	if o == nil {
+		return
+	}
+	if err != nil || n <= 0 {
+		c.JSON(400, gin.H{"error": commoni18n.T(c, "orchestrator.error.invalid_id")})
+		return
+	}
+	var before *time.Time
+	if value, ok := c.GetQuery("before"); ok {
+		stamp, parseErr := time.Parse(time.RFC3339, value)
+		if parseErr != nil {
+			c.JSON(400, gin.H{"error": commoni18n.T(c, commoni18n.MsgInvalidParams)})
+			return
+		}
+		before = &stamp
+	}
+	result, err := h.orchRepo.BatchHistory(c.Request.Context(), o, n, before, time.Now().UTC())
+	if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, execution.ErrReleaseUnavailable) {
+		releaseConflict(c)
+		return
+	}
+	if err != nil {
+		c.JSON(500, gin.H{"error": commoni18n.T(c, "orchestrator.error.release_unavailable")})
+		return
+	}
+	c.JSON(200, result)
+}

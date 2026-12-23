@@ -145,7 +145,7 @@
 
 [定义与规范](glossary/任务与执行.md)
 
-- 任务定义与调度　任务 Task、空间任务 spatial task、任务定义 task definition、任务语义身份 task semantic identity、任务自身调度 owner task schedule、编排调度 orchestration schedule、任务类型 task type、任务提供者 TaskProvider
+- 任务定义与调度　任务 Task、空间任务 spatial task、任务定义 task definition、任务语义身份 task semantic identity、任务自身调度 owner task schedule、编排调度 orchestration schedule、业务日期 business date、数据区间 data interval、业务批次 business batch、任务类型 task type、任务提供者 TaskProvider
 - 工作器、监督与租约　执行工作器 execution worker、执行监督器 execution supervisor、Owner 调度器 owner scheduler、运行时队列 runtime queue、执行尝试 execution attempt、执行租约 execution lease、业务截止时间 business deadline、后台运行实例心跳 background runtime heartbeat、投递器 dispatcher、维护循环 maintenance loop
 - 执行、取消与核清　执行记录 TaskExecution、取消意图 cancellation intent、外部效果待核清 effect reconciliation hold、原生图目标身份 native graph target identity、资源回收完成回执 cleanup completion receipt、执行显示语言 execution display language、任务最近执行 latest task execution
 - 执行视图、绑定与来源　模块级执行列表 module-wide execution list、领域执行详情 domain execution detail、任务绑定模块 task owner module、任务绑定引用 owner ref、计划触发时间 planned run time、来源任务 ID source task id、父执行 ID parent execution id、一次性执行 ad-hoc execution

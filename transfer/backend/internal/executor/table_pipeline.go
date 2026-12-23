@@ -320,6 +320,7 @@ func tableInfoEmpty(tableInfo *datatype.TableInfo) bool {
 }
 
 type nativeTableBatchSource struct {
+	engineVersion        int64
 	catalogFacts         engineplugin.EngineCatalogFactsProvider
 	reader               engineplugin.BatchReadableProvider
 	tableSessionProvider engineplugin.TableReadSessionProvider
@@ -526,7 +527,8 @@ func (s *nativeTableBatchSource) Open(ctx context.Context) (TableBatchReader, er
 			if s.catalogFacts == nil {
 				return nil, fmt.Errorf("%w: native source catalog facts required", ErrProtectionPreparation)
 			}
-			facts, err := s.catalogFacts.DescribeEngineCatalogFacts(ctx, s.connInfo, s.path, engineplugin.EngineCatalogFactsOptions{})
+			factsCtx := engineplugin.WithPoolEngineVersion(ctx, s.path.EngineID, s.engineVersion)
+			facts, err := s.catalogFacts.DescribeEngineCatalogFacts(factsCtx, s.connInfo, s.path, engineplugin.EngineCatalogFactsOptions{})
 			if err != nil {
 				return nil, fmt.Errorf("%w: describe native source table: %w", ErrProtectionPreparation, err)
 			}

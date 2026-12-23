@@ -20,6 +20,7 @@ Orchestrator 不直接调用计算引擎；工作流算子应先在 Develop 中�
 | `editor_layout` | JSONB | 编辑器共享节点坐标，不参与执行 |
 | `version` | BIGINT | 保存、提交、恢复与生产变更的并发版本，更新必须携带读到的值 |
 | `base_revision` | BIGINT | 草稿继承的版本，0 表示未提交 |
+| `business_period` / `business_timezone` | VARCHAR(8) / VARCHAR(64) | 草稿业务周期与时区，生产调度取已发布版本 |
 | `draft_enabled` / `draft_schedule` | BOOLEAN / VARCHAR(128) | 草稿调度意图，API 字段为 `enabled` / `schedule` |
 | `release_number` / `online` | BIGINT / BOOLEAN | 最近生产操作序号和是否在线，首次发布前为 0 和 false |
 | `enabled` | BOOLEAN | 线上计划实际开关，API 字段为 `production_enabled` |

@@ -1,5 +1,27 @@
 {
   "orchestrator": {
+    "period": {
+      "label": "业务周期",
+      "off": "不启用",
+      "hour": "小时",
+      "day": "日",
+      "month": "月",
+      "zone": "业务时区（IANA）",
+      "hourHint": "每小时固定分钟，例 5 * * * *。记录上一完整小时。",
+      "dayHint": "每天固定时分，例 0 2 * * *。记录上一自然日。",
+      "monthHint": "每月一日固定时分，例 0 2 1 * *。记录上一自然月。",
+      "required": "请选择调度时间并填写业务时区",
+      "batches": "业务批次",
+      "notice": "仅核对计划与受理情况。漏跑不会自动补跑，执行成功也不代表目标数据已核清。",
+      "interval": "数据区间（UTC，左闭右开）",
+      "planned": "计划",
+      "result": "受理与执行",
+      "batch": "批次",
+      "execution": "执行",
+      "due": "待调度",
+      "missed": "漏跑",
+      "unavailable": "已受理，执行记录不可见"
+    },
     "versions": {
       "all": "全部发布状态",
       "withdrawn": "已下线",

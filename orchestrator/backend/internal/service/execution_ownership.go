@@ -12,6 +12,7 @@ import (
 	"github.com/addp/common/models"
 	orchmodels "github.com/addp/orchestrator/internal/models"
 	"github.com/addp/orchestrator/internal/repository"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -190,7 +191,7 @@ func (s *ExecutionService) RecoverExpired(ctx context.Context, limit int) (int, 
 
 // CreateScheduled atomically consumes a due time and creates its frozen execution.
 // System authorization resolution happens before entering this transaction.
-func (s *ExecutionService) CreateScheduled(ctx context.Context, expected *orchmodels.Orchestration, now time.Time, next *time.Time, actor ExecutionActor) (*execution.TaskExecution, error) {
+func (s *ExecutionService) CreateScheduled(ctx context.Context, expected *orchmodels.Orchestration, now time.Time, actor ExecutionActor) (*execution.TaskExecution, error) {
 	var item *execution.TaskExecution
 	ctx, stage := httptrace.StartExecutionStage(ctx, httptrace.PhaseEnqueue, 0, nil, nil)
 	defer stage.End(httptrace.OutcomeRejected)
@@ -217,14 +218,56 @@ func (s *ExecutionService) CreateScheduled(ctx context.Context, expected *orchmo
 		if *orch.AuthorizationDefinitionHash != orch.Production.Release.Digest {
 			return execution.ErrReleaseUnavailable
 		}
+		planned := orch
+		if err = ApplyOrchestrationSchedule(&planned, now); err != nil {
+			return err
+		}
+		if planned.NextRunAt == nil || !planned.NextRunAt.After(now) {
+			return execution.ErrReleaseUnavailable
+		}
+		advance := func() error { return tx.Model(&orch).Update("next_run_at", planned.NextRunAt).Error }
+		var record orchmodels.BusinessBatch
+		if orch.BusinessPeriod != "" {
+			due := *orch.NextRunAt
+			check := orch
+			if err = ApplyOrchestrationSchedule(&check, due.Add(-time.Second)); err != nil || check.NextRunAt == nil || !check.NextRunAt.Equal(due) {
+				return execution.ErrReleaseUnavailable
+			}
+			batch, err := execution.BusinessInterval(orch.BusinessPeriod, orch.BusinessTimezone, due)
+			if err != nil {
+				return err
+			}
+			// The root schedule is already locked. A later release can legitimately
+			// schedule the same interval at a different minute.
+			record = orchmodels.BusinessBatch{TenantID: orch.TenantID, TaskID: orch.ID, Period: batch.Period, StartUnix: batch.Start.Unix(), EndUnix: batch.End.Unix()}
+			var count int64
+			if err := tx.Model(&record).Where("tenant_id=? AND task_id=? AND period=? AND start_unix=? AND end_unix=?", record.TenantID, record.TaskID, record.Period, record.StartUnix, record.EndUnix).Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				return advance()
+			}
+			batch.ID = uuid.NewString()
+			orch.Production.Batch = &batch
+			record.BatchID, record.ReleaseNumber, record.PlannedAt = batch.ID, orch.ReleaseNumber, batch.PlannedAt
+		}
 		item, err = createOrchestrationExecution(ctx, tx, &orch, execution.TriggerTypeScheduled, execution.ModuleOrchestrator, nil, actor, stage)
 		if err != nil {
 			return err
 		}
-		return tx.Model(&orch).Updates(map[string]interface{}{"next_run_at": next}).Error
+		if record.BatchID != "" {
+			record.ExecutionID = item.ExecutionID
+			if err := tx.Create(&record).Error; err != nil {
+				return err
+			}
+		}
+		return advance()
 	})
 	if item != nil {
 		endExecutionStage(stage, item.ExecutionID, execution.ExecutionStatusSuccess, err)
 	}
-	return item, err
+	if err != nil {
+		return nil, err
+	}
+	return item, nil
 }

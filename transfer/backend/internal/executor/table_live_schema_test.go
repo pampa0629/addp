@@ -31,11 +31,14 @@ func TestNativeProtectionChecksLiveFactsBeforeOpeningReader(t *testing.T) {
 			opener := &liveSchemaSessionOpener{fakeBatchReader: &fakeBatchReader{}}
 			protector := &liveSchemaProtector{unmanaged: tc.unmanaged}
 			export := &TableTransferExecutor{SourceCatalogFacts: tc.catalog, SourceTableSessionProvider: opener, SourceProtector: protector}
-			source, err := export.openSource(TableSourcePlan{Kind: TableEndpointNative, TableInfo: &datatype.TableInfo{Fields: fields}})
+			source, err := export.openSource(TableSourcePlan{Kind: TableEndpointNative, EngineVersion: 5, Path: plugin.TabularItemPath(17, plugin.EngineCatalogTermSchema, "public", "people"), TableInfo: &datatype.TableInfo{Fields: fields}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			reader, err := source.Open(t.Context())
+			if c, ok := tc.catalog.(*liveSchemaCatalog); ok && c.version != 5 {
+				t.Fatalf("source pool version=%d", c.version)
+			}
 			if tc.allowed {
 				if err != nil || reader == nil || opener.opens != 1 {
 					t.Fatalf("matching structure was not admitted: opens=%d error=%v", opener.opens, err)
@@ -125,13 +128,29 @@ func (s *guardedSchemaSession) ReadSet(context.Context) (*plugin.QueryReadSet, e
 	return s.proof, nil
 }
 
+func TestLineageUsesEachEndpointPoolVersion(t *testing.T) {
+	fields := []datatype.FieldInfo{{Name: "id", Type: datatype.FieldTypeInt}}
+	source, target := &liveSchemaCatalog{fields: fields}, &liveSchemaCatalog{fields: fields}
+	e := TableTransferExecutor{SourceCatalogFacts: source, TargetCatalogFacts: target}
+	plan := TableTransferPlan{
+		Source: TableSourcePlan{Kind: TableEndpointNative, Path: plugin.TabularItemPath(1, plugin.EngineCatalogTermSchema, "public", "src"), EngineVersion: 7},
+		Target: TableTargetPlan{Kind: TableEndpointNative, Path: plugin.TabularItemPath(2, plugin.EngineCatalogTermSchema, "public", "dst"), EngineVersion: 3},
+	}
+	info := &datatype.TableInfo{Fields: fields}
+	if e.observeFieldLineage(t.Context(), plan, &nativeTableBatchSource{}, info, info, nil) == nil || source.version != 7 || target.version != 3 {
+		t.Fatalf("lineage pool versions: source=%d target=%d", source.version, target.version)
+	}
+}
+
 type liveSchemaCatalog struct {
+	version int64
 	plugin.EnginePlugin
 	fields []datatype.FieldInfo
 	err    error
 }
 
-func (p *liveSchemaCatalog) DescribeEngineCatalogFacts(context.Context, plugin.ConnectionInfo, plugin.EngineCatalogPath, plugin.EngineCatalogFactsOptions) (*plugin.EngineCatalogFacts, error) {
+func (p *liveSchemaCatalog) DescribeEngineCatalogFacts(ctx context.Context, _ plugin.ConnectionInfo, path plugin.EngineCatalogPath, _ plugin.EngineCatalogFactsOptions) (*plugin.EngineCatalogFacts, error) {
+	p.version = plugin.PoolEngineVersion(ctx, path.EngineID)
 	return &plugin.EngineCatalogFacts{Table: &datatype.TableInfo{Fields: p.fields}}, p.err
 }
 

@@ -148,7 +148,7 @@ func checkVersionLifecycle(t *testing.T, db *gorm.DB) {
 	must(err)
 	plan, err := readExecutionPlan(parent.ExecutionConfig)
 	must(err)
-	if plan.Production.Steps["read"].Number != 1 {
+	if plan.Production.Batch != nil || plan.Production.Steps["read"].Number != 1 {
 		t.Fatal("root drift")
 	}
 	readCtx := execution.WithReadScopes(ctx, []execution.ReadScope{{TenantID: int(tenant), PrincipalID: 9, Module: "orchestrator", Grants: []execution.ReadGrant{{TaskType: "orchestration", TaskHistory: true}}}})
@@ -174,6 +174,23 @@ func checkVersionLifecycle(t *testing.T, db *gorm.DB) {
 	}
 	if _, err := dispatch(); err == nil {
 		t.Fatal("duplicate child")
+	}
+	// A scheduled parent passes its own interval through a nested release,
+	// even after the referenced child has changed.
+	scheduled, err := svc.RunProduction(ctx, root.ID, tenant, 1, actor)
+	must(err)
+	batch, err := execution.BusinessInterval("month", "UTC", time.Date(2026, 3, 1, 1, 0, 0, 0, time.UTC))
+	must(err)
+	batch.ID = "f346c9aa-cd83-46a6-8b03-5cc1ac68f1c3"
+	scheduled.ExecutionConfig["production"].(map[string]any)["batch"] = batch
+	scheduled.Metadata["step_results"] = models.StepResults{current: {Phase: "dispatching", Status: "running"}}
+	must(tx.Model(scheduled).Updates(map[string]any{"trigger_type": "scheduled", "execution_config": scheduled.ExecutionConfig, "metadata": scheduled.Metadata, "current_step": current, "status": "running", "lease_owner": "test", "lease_token": "49a92109-701a-4888-b942-702075c23912", "lease_expires_at": expires, "attempt": 1, "started_at": time.Now().UTC()}).Error)
+	timedChild, err := svc.CreateExecutionWithContext(ctx, child.ID, tenant, "scheduled", "orchestrator", &scheduled.ExecutionID, actor)
+	must(err)
+	timedPlan, err := readExecutionPlan(timedChild.ExecutionConfig)
+	must(err)
+	if timedPlan.Production.Batch == nil || *timedPlan.Production.Batch != batch || timedPlan.Production.Steps["read"] != dev {
+		t.Fatal("nested release lost its pin or parent batch")
 	}
 	delete(nested.ExecutionConfig, "production")
 	if _, err := readExecutionPlan(nested.ExecutionConfig); err == nil {

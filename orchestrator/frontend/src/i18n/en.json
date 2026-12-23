@@ -1,5 +1,27 @@
 {
   "orchestrator": {
+    "period": {
+      "label": "Business period",
+      "off": "Disabled",
+      "hour": "Hourly",
+      "day": "Daily",
+      "month": "Monthly",
+      "zone": "Business time zone (IANA)",
+      "hourHint": "At a fixed minute each hour, e.g. 5 * * * *. Tracks the previous complete hour.",
+      "dayHint": "At a fixed time daily, e.g. 0 2 * * *. Tracks the previous calendar day.",
+      "monthHint": "On day one of each month, e.g. 0 2 1 * *. Tracks the previous month.",
+      "required": "Choose a schedule and enter a business time zone",
+      "batches": "Business batches",
+      "notice": "Missed intervals are never replayed automatically. A successful run alone does not confirm target data.",
+      "interval": "Data interval (UTC, end exclusive)",
+      "planned": "Planned",
+      "result": "Admission and run",
+      "batch": "Batch",
+      "execution": "Execution",
+      "due": "Due",
+      "missed": "Missed",
+      "unavailable": "Accepted, run unavailable"
+    },
     "versions": {
       "all": "All release states",
       "withdrawn": "Offline",

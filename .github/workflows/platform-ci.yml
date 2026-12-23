@@ -436,6 +436,7 @@ jobs:
           # These checks run immediately before the platform gate. The Make target
           # uses this marker to avoid running the same checks a second time.
           ADDP_PLATFORM_PREPARED: "true"
+          PLATFORM_PREFLIGHT: ${{ steps.platform-preflight.outcome }}
         run: make test-platform-checks
 
       - name: Check frontend registration for image-only changes
@@ -545,7 +546,7 @@ jobs:
         run: make test-raster-workflow-online-runner test-vector-topology-capacity-runner
 
       - name: Set up Node.js for Online browser syntax
-        if: steps.changed-whitespace.outputs.platform_checks == 'online-contracts' && steps.changed-whitespace.outputs.online_suite != 'focal' && steps.changed-whitespace.outputs.online_suite != 'raster-grid' && steps.changed-whitespace.outputs.online_suite != 'raster-classification' && steps.changed-whitespace.outputs.online_suite != 'raster-fixture'
+        if: steps.changed-whitespace.outputs.platform_checks == 'online-contracts' && (steps.changed-whitespace.outputs.online_suite == 'redis' || steps.changed-whitespace.outputs.online_suite == 'iceberg' || steps.changed-whitespace.outputs.online_suite == 'both')
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
@@ -558,6 +559,16 @@ jobs:
         run: |
           case "$SUITE" in
             raster-grid) make test-raster-workflow-online-runner test-vector-topology-capacity-runner; exit $? ;;
+            d8-length)
+              make test-raster-workflow-online-runner test-raster-flow-length-d8-online-runner \
+                   test-raster-flow-length-upstream-d8-online-runner
+              exit $? ;;
+            d8-basins)
+              make test-raster-workflow-online-runner test-raster-drainage-basins-d8-online-runner
+              exit $? ;;
+            d8-weighted)
+              make test-raster-workflow-online-runner test-raster-flow-accumulation-weighted-d8-online-runner
+              exit $? ;;
             raster-classification)
               make test-raster-workflow-online-runner test-raster-region-group-online-runner \
                    test-raster-sieve-online-runner test-raster-sieve-protected-online-runner \

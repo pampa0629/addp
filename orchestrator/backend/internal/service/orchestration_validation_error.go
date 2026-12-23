@@ -44,6 +44,7 @@ func (e *OrchestrationReferenceValidationError) Unwrap() error {
 type ScheduleValidationCode string
 
 const (
+	SchedulePeriodInvalid     ScheduleValidationCode = "schedule_period_invalid"
 	ScheduleExpressionInvalid ScheduleValidationCode = "schedule_expression_invalid"
 	ScheduleNextRunFailed     ScheduleValidationCode = "schedule_next_run_failed"
 )
@@ -57,6 +58,8 @@ type ScheduleValidationError struct {
 
 func (e *ScheduleValidationError) Error() string {
 	switch e.Code {
+	case SchedulePeriodInvalid:
+		return fmt.Sprintf("invalid orchestration business period or timezone: %v", e.Cause)
 	case ScheduleExpressionInvalid:
 		return fmt.Sprintf("invalid orchestration schedule: %v", e.Cause)
 	case ScheduleNextRunFailed:

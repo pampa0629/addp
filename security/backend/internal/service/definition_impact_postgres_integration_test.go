@@ -60,6 +60,7 @@ func TestEnrollmentLifecycleAgainstPostgres(t *testing.T) {
 	assertEnrollmentSearchAndProjectionValidity(t, tx)
 	assertResourceProtectionValidity(t, tx)
 	assertGraphOwnerProjectionReconciliation(t, tx)
+	assertEnrollmentLockOrder(t, tx)
 
 	service := NewEnrollmentService(tx, testEnrollmentIdentity)
 	created, err := service.Create(context.Background(), 7, 11, testDataItemEnrollmentRequest(2, resourcetree.TypeTable, "business.customers"))

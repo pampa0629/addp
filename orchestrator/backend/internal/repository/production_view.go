@@ -96,7 +96,7 @@ func matchingPins(steps models.Steps, base map[string]execution.ReleaseRef) map[
 }
 
 func definition(o *models.Orchestration) models.OrchestrationDefinitionRequest {
-	return models.OrchestrationDefinitionRequest{Name: o.Name, Description: o.Description, Steps: o.Steps, EditorLayout: o.EditorLayout, Enabled: o.DraftEnabled, Schedule: o.DraftSchedule}
+	return models.OrchestrationDefinitionRequest{Name: o.Name, Description: o.Description, Steps: o.Steps, EditorLayout: o.EditorLayout, Enabled: o.DraftEnabled, Schedule: o.DraftSchedule, BusinessPeriod: o.BusinessPeriod, BusinessTimezone: o.BusinessTimezone}
 }
 
 // Read only the online head and the inherited pins, in a single batch. Draft

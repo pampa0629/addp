@@ -74,6 +74,38 @@ definitions:
       revision:
         type: integer
     type: object
+  github_com_addp_orchestrator_internal_models.BatchPage:
+    properties:
+      before:
+        type: string
+      items:
+        items:
+          $ref: '#/definitions/github_com_addp_orchestrator_internal_models.BatchSlot'
+        type: array
+    type: object
+  github_com_addp_orchestrator_internal_models.BatchSlot:
+    properties:
+      business_date:
+        type: string
+      end:
+        type: string
+      execution_id:
+        type: string
+      id:
+        type: string
+      period:
+        type: string
+      planned_at:
+        type: string
+      release_number:
+        type: integer
+      start:
+        type: string
+      status:
+        type: string
+      timezone:
+        type: string
+    type: object
   github_com_addp_orchestrator_internal_models.ErrorResponse:
     properties:
       error:
@@ -95,6 +127,14 @@ definitions:
     type: object
   github_com_addp_orchestrator_internal_models.OrchestrationDefinitionRequest:
     properties:
+      business_period:
+        enum:
+        - hour
+        - day
+        - month
+        type: string
+      business_timezone:
+        type: string
       description:
         type: string
       editor_layout:
@@ -162,6 +202,8 @@ definitions:
       created_at:
         type: string
       digest:
+        type: string
+      first_due_at:
         type: string
       message:
         type: string
@@ -992,6 +1034,60 @@ paths:
       - orchestrator.workflow.read
       - orchestrator.workflow.update
       - orchestrator.workflow.execute
+  /orchestrations/{id}/releases/{number}/batches:
+    get:
+      description: 按计划倒序，每页最多 30 个区间，不触发补跑 | Up to 30 intervals in reverse planned
+        order, without dispatch
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 发布号 | Release number
+        in: path
+        name: number
+        required: true
+        type: integer
+      - description: 不含此计划时间，RFC3339 | Exclusive planned instant, RFC3339
+        in: query
+        name: before
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.BatchPage'
+        "400":
+          description: 无法读取发布运行记录 | Cannot read release history
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+        "403":
+          description: 无法读取发布运行记录 | Cannot read release history
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+        "404":
+          description: 无法读取发布运行记录 | Cannot read release history
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+        "409":
+          description: 无法读取发布运行记录 | Cannot read release history
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+        "500":
+          description: 无法读取发布运行记录 | Cannot read release history
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 按发布查看业务批次 | List business batches by release
+      tags:
+      - Orchestrator
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - orchestrator.workflow.read
   /orchestrations/{id}/releases/{number}/health:
     get:
       description: 当前发布及前一发布可见的最早记录和最近二十次执行 | First retained and latest twenty visible

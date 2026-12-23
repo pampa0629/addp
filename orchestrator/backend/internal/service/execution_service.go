@@ -60,12 +60,13 @@ func (s *ExecutionService) createVersion(ctx context.Context, orchestrationID, t
 		var orch models.Orchestration
 		var err error
 		var pin *commonExecution.ReleaseRef
+		var batch *commonExecution.BusinessBatch
 		if parentExecutionID != nil {
 			var parent commonExecution.TaskExecution
 			if err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id=? AND execution_id=?", tenantID, *parentExecutionID).Take(&parent).Error; err != nil {
 				return err
 			}
-			pin, err = commonExecution.ConsumeProductionStep(tx, &parent, "orchestrator", "orchestration", orchestrationID, triggerType)
+			pin, batch, err = commonExecution.ConsumeProductionStep(tx, &parent, "orchestrator", "orchestration", orchestrationID, triggerType)
 			if err != nil {
 				return err
 			}
@@ -84,6 +85,9 @@ func (s *ExecutionService) createVersion(ctx context.Context, orchestrationID, t
 			if err = repository.LoadProduction(tx, &orch, number, pin); err != nil {
 				return err
 			}
+		}
+		if pin != nil {
+			orch.Production.Batch = batch
 		}
 		execution, err = createOrchestrationExecution(ctx, tx, &orch, triggerType, source, parentExecutionID, actor, stage)
 		return err
