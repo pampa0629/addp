@@ -151,7 +151,7 @@ REQUIRED_PERMISSIONS = {
     "service.definition.create",
     "service.definition.delete",
     "service.definition.read",
-    "service.definition.update",
+    "service.definition.update", "service.definition.publish", "service.definition.offline",
     "transfer.task.create",
     "transfer.task.delete",
     "transfer.task.execute",
@@ -789,6 +789,20 @@ def develop_rows(
     result = _object(metadata.get("result"), "Develop query result")
     summary = _object(result.get("summary"), "Develop query result summary")
     return [row for row in _array(summary.get("preview_rows"), "Develop preview rows") if isinstance(row, dict)]
+
+
+def publish_protection_change(client: GatewayClient, path: str, change: dict[str, object]) -> None:
+    # These isolated fixtures have no delegates. Never confirm an unexpected audience.
+    staged = _object(client.request("PUT", path + "/draft", (200,), change).payload, "staged service")
+    draft = _object(staged.get("draft"), "staged definition")
+    if staged.get("version") != change["version"] or not draft.get("revision"):
+        raise SuiteError("staging changed the service version or produced no draft")
+    ref = {"version": change["version"], "revision": draft["revision"]}
+    review = _object(client.request("POST", path + "/draft/review", (200,), ref).payload, "draft review")
+    if (review.get("expanded") is not True or review.get("public") is not False or not review.get("token")
+            or review.get("members") != 0 or review.get("applications") != 0):
+        raise SuiteError("unexpected impact for private protection fixture")
+    client.request("POST", path + "/draft/publish", (204,), {**ref, "token": review["token"], "confirm_scope": True})
 
 
 def service_payload(name: str, engine_id: int, locator: str, fields: list[str] | None = None) -> dict[str, object]:
@@ -1789,7 +1803,7 @@ def exercise_postgres_grouped_outputs(client: GatewayClient, engine_id: int, run
                 service_sql=postgres_grouped_sql() if owner == "service" else None, component="value_a")
         policy_default = postgres_grouped_develop(client, engine_id, locator, deadline, "policy_default", [])
         selected_develop = postgres_grouped_develop(client, engine_id, locator, deadline, "selected", [choices["develop"]])
-        client.request("PUT", service_path, (200,), {"version": initial_definition["version"],
+        publish_protection_change(client, service_path, {"version": initial_definition["version"],
             "data_config": {"protection_choices": [choices["service"]]}})
         selected_definition = client.request("GET", service_path, (200,)).payload
         if selected_definition["data_config"].get("protection_choices") != [choices["service"]]:
@@ -1830,7 +1844,7 @@ def exercise_postgres_grouped_outputs(client: GatewayClient, engine_id: int, run
                 or physical_target(targets["selected"], "selected") != selected_physical):
             raise SuiteError("PostgreSQL grouped refusal mutated definitions, execution history or target")
         recovered_develop = postgres_grouped_develop(client, engine_id, locator, deadline, "default", [])
-        client.request("PUT", service_path, (200,), {"version": selected_definition["version"], "data_config": {"protection_choices": []}})
+        publish_protection_change(client, service_path, {"version": selected_definition["version"], "data_config": {"protection_choices": []}})
         recovered_service, _ = postgres_grouped_service_pages(client, query_path, "default")
         if [page["csv_sha256"] for page in recovered_service["pages"]] != [page["csv_sha256"] for page in default_service["pages"]]:
             raise SuiteError("PostgreSQL grouped default recovery CSV bytes changed")
@@ -3220,7 +3234,7 @@ def restore_service_default(client: GatewayClient, service_path: str, query_path
     stopped = definition()
     if stopped.get("status") != "inactive" or stopped["data_config"].get("protection_choices") != [choice]:
         raise SuiteError("role cursor pure stop must retain the invalid choice")
-    client.request("PUT", service_path, (200,), {"version": stopped["version"],
+    publish_protection_change(client, service_path, {"version": stopped["version"],
         "data_config": {"protection_choices": []}})
     cleared = definition()
     if cleared["data_config"].get("protection_choices") != [] or cleared.get("status") != "inactive":
@@ -3337,7 +3351,7 @@ def verify_service_string_default_revision(client: GatewayClient, service_path: 
             ("boolean", {"minimum_code": True}), ("empty", {"minimum_code": ""}),
             ("outside_options", {"minimum_code": "CUST-10002"}),
             ("mixed_partial_invalid", {"minimum_id": 1, "minimum_code": "CUST-10002"})):
-        response = client.request("PUT", service_path, (400,), {"version": before["version"], "named_parameter_defaults": values})
+        response = client.request("PUT", service_path + "/draft", (400,), {"version": before["version"], "named_parameter_defaults": values})
         error = _object(response.payload, "rejected string default update")
         if (response.status != 400 or set(error) != {"error", "error_code"}
                 or error.get("error_code") != "invalid_named_parameter_defaults"
@@ -3352,7 +3366,7 @@ def verify_service_string_default_revision(client: GatewayClient, service_path: 
     retained, _, retained_version = read(["4", "5"], cursor=old_cursor)
     if retained_version != old_version:
         raise SuiteError("rejected string default invalidated the original cursor")
-    client.request("PUT", service_path, (200,), {"version": before["version"],
+    publish_protection_change(client, service_path, {"version": before["version"],
         "named_parameter_defaults": {"minimum_code": "CUST-10003"}})
     after = _object(client.request("GET", service_path, (200,)).payload, "updated string default")
     expected = copy.deepcopy(before)
@@ -3389,7 +3403,7 @@ def verify_service_string_default_revision(client: GatewayClient, service_path: 
         for fmt in ("json", "csv"):
             changed_refusals[label][fmt] = assert_service_parameter_refusal(client.request("POST", query_path, (400,),
                 service_role_query_request(BANK_ROLE_SQL_OUTPUTS, omitted_cursor, parameters=values, format_name=fmt, page_limit=2)))
-    response = client.request("PUT", service_path, (409,), {"version": before["version"],
+    response = client.request("PUT", service_path + "/draft", (409,), {"version": before["version"],
         "named_parameter_defaults": {"minimum_code": "CUST-10001"}})
     error = _object(response.payload, "stale string default revision")
     if (response.status != 409 or set(error) != {"error", "error_code"}
@@ -3423,7 +3437,7 @@ def verify_service_published_default_revision(client: GatewayClient, service_pat
     for label, values in (("integer_outside_options", {"minimum_id": 3}),
                           ("string_outside_options", {"minimum_code": "CUST-10002"}),
                           ("mixed_partial_invalid", {"minimum_id": 2, "minimum_code": "CUST-10002"})):
-        response = client.request("PUT", service_path, (400,), {"version": before["version"], "named_parameter_defaults": values})
+        response = client.request("PUT", service_path + "/draft", (400,), {"version": before["version"], "named_parameter_defaults": values})
         error = _object(response.payload, "rejected option default update")
         if (response.status != 400 or set(error) != {"error", "error_code"}
                 or error.get("error_code") != "invalid_named_parameter_defaults"
@@ -3439,7 +3453,7 @@ def verify_service_published_default_revision(client: GatewayClient, service_pat
         output_sources=BANK_ROLE_SQL_OUTPUTS, verify_pagination_headers=True)
     if unchanged_version != old_version:
         raise SuiteError("rejected option update invalidated the original default cursor")
-    client.request("PUT", service_path, (200,), {"version": before["version"], "named_parameter_defaults": {"minimum_id": 2}})
+    publish_protection_change(client, service_path, {"version": before["version"], "named_parameter_defaults": {"minimum_id": 2}})
     after = _object(client.request("GET", service_path, (200,)).payload, "updated published default")
     expected = copy.deepcopy(before)
     expected["named_parameters"][0]["default"] = 2
@@ -3582,7 +3596,7 @@ def exercise_service_role_cursor_revocation(client: GatewayClient, engine_id: in
         choice = owner_role_choice(client, locator, source, policy, engine_id=engine_id,
                                    service_sql=body["sql_query"] if config_type == "sql" else None,
                                    parameters={"minimum_id": parameter_default, "minimum_code": "CUST-10001"} if parameter_default is not None else parameters)
-        client.request("PUT", service_path, (200,), {"version": initial["version"],
+        publish_protection_change(client, service_path, {"version": initial["version"],
                        "data_config": {"protection_choices": [choice]}})
         selected = definition()
         if selected.get("status") != "active" or selected["data_config"].get("protection_choices") != [choice]:
@@ -3678,7 +3692,7 @@ def exercise_service_role_cursor_revocation(client: GatewayClient, engine_id: in
                 service_deleted=True)
 
 SERVICE_ELIGIBILITY_ROLE = "online.security_masking_eligible"
-SERVICE_ROLE_READER_PERMISSIONS = {"service.definition.read", "service.definition.create", "service.definition.update",
+SERVICE_ROLE_READER_PERMISSIONS = {"service.definition.read", "service.definition.create", "service.definition.update", "service.definition.publish", "service.definition.offline",
                                    "service.definition.delete", "service.data_read.execute", "meta.catalog.read"}
 SERVICE_ROLE_CONTROLLER_PERMISSIONS = {"iam.tenant_role_assignment.read", "iam.tenant_role_assignment.revoke"}
 SERVICE_ROLE_EXPIRY_CONTROLLER_PERMISSIONS = SERVICE_ROLE_CONTROLLER_PERMISSIONS | {"iam.tenant_role_assignment.create"}

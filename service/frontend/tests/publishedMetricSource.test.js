@@ -121,15 +121,15 @@ test('editing metric service metadata preserves its existing output protocols', 
   h.context.isEdit.value = true
   h.context.form.version = 3
   h.context.route = { params: { id: '35' } }
-  h.context.queryServiceAPI.updateService = async (_id, payload) => {
+  h.context.queryServiceAPI.saveDraft = async (_id, payload) => {
     h.sent.push(JSON.parse(JSON.stringify(payload)))
-    return { version: 4 }
+    return { version: 3 }
   }
   await h.submit()
   assert.equal(h.sent.length, 1)
   assert.equal('protocols' in h.sent[0], false, 'read-only protocol configuration must not be overwritten')
   assert.equal('metric_source' in h.sent[0], false)
-  assert.equal(h.context.form.version, 4)
+  assert.equal(h.context.form.version, 3)
 })
 test('missing metric choice blocks only metric creation; ordinary sources need no Model client', async () => {
   for (const type of ['analytical', 'table', 'sql']) {

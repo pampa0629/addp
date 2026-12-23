@@ -92,7 +92,27 @@ func (s *ApplicationAccess) Change(ctx context.Context, a ApplicationScope, targ
 	system := s.system.WithTenantID(a.Tenant)
 	switch target {
 	case "consumers":
-		err = system.SetApplicationGrant(ctx, a.Ref, id, allow)
+		if a.Ref.ServiceType != "query" {
+			err = system.SetApplicationGrant(ctx, a.Ref, id, allow)
+			break
+		}
+		// Serialize consumer changes with a publication reviewing the same grants.
+		err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			r, e := repository.ResponsibilityFor(tx, repository.Actor(ctx), a.Ref.ServiceType, a.Ref.ServiceID, true)
+			if e != nil {
+				return e
+			}
+			if !r.Owner && !r.Manager {
+				var count int64
+				if e = tx.Model(&models.ApplicationManager{}).Where("tenant_id=? AND service_type=? AND service_id=? AND membership_id=?", a.Tenant, a.Ref.ServiceType, a.Ref.ServiceID, a.Membership).Count(&count).Error; e != nil {
+					return e
+				}
+				if count == 0 {
+					return commonapi.ErrForbidden
+				}
+			}
+			return system.SetApplicationGrant(ctx, a.Ref, id, allow)
+		})
 	case "managers":
 		if !view.Owner {
 			return commonapi.ErrForbidden

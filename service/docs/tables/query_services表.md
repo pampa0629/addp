@@ -71,12 +71,18 @@
 | GET | `/api/v1/service/query` | 管理列表。 |
 | GET | `/api/v1/service/query/:id` | 管理详情。 |
 | POST | `/api/v1/service/query-protection-options` | 当前登录用户针对显式原生表或可证明的 SQL 来源字段的可选脱敏方式；SQL 与参数仅放 JSON Body。PostgreSQL 两表 JOIN 的候选返回输出列名以区分同名来源字段。 |
-| PUT | `/api/v1/service/query/:id` | 更新当前定义。 |
+| PUT | `/api/v1/service/query/:id` | 修改基本信息或启停。 |
+| PUT | `/api/v1/service/query/:id/draft` | 保存配置草稿。 |
+| POST | `/api/v1/service/query/:id/draft/review` | 复核候选与调用权影响。 |
+| POST | `/api/v1/service/query/:id/draft/publish` | 确认并在原地址重新发布。 |
+| POST | `/api/v1/service/query/:id/draft/discard` | 丢弃指定修订的草稿。 |
 | DELETE | `/api/v1/service/query/:id` | 删除定义。 |
 | POST | `/api/query/:serviceName/query` | 数据查询；公开/私有、发布版本及保护检查由消费路径执行。 |
 | GET | `/ogc/features/:serviceName/collections/:collectionId/items` | OGC Features 查询。 |
 
-快照差异、快照刷新、指标来源重绑和执行查询预览沿既有专用动作维护，具体参数见[当前路由](../../backend/internal/api/router.go)及[模块契约](../../CLAUDE.md)。模型没有 `DeletedAt`，删除定义不等于删除源数据，不提供软删除恢复承诺。
+`service.query_service_drafts` 以 `tenant_id` 和 `query_service_id` 为联合主键。`revision` 每次保存重新生成，`payload` 记录基线版本、候选变更和依赖指纹。发布、丢弃或删除服务时清除相应草稿。
+
+快照刷新与指标来源重绑只生成草稿。快照差异和执行查询预览仍使用线上定义，具体参数见[当前路由](../../backend/internal/api/router.go)及[模块契约](../../CLAUDE.md)。模型没有 `DeletedAt`，删除定义不等于删除源数据，不提供软删除恢复承诺。
 
 ## 相关表
 

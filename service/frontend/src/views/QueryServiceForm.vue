@@ -5,6 +5,7 @@
       <h2>{{ isEdit ? t('service.query.formEditTitle') : t('service.query.formCreateTitle') }}</h2>
     </div>
 
+    <el-alert v-if="isEdit" type="info" :closable="false" :title="t('service.query.draft.hint')" />
     <!-- 步骤条（仅新建模式显示） -->
     <el-alert v-if="versionConflict" type="warning" :closable="false" style="margin-bottom: 16px">
       {{ t('service.query.versionConflict') }}
@@ -521,6 +522,7 @@ const reloadDefinition = async () => {
 }
 const createForm = () => ({
   version: null,
+  draftRevision: undefined,
   config_type: canBrowseMeta.value ? 'table' : 'sql',
   engine_id: null,
   runtime_engine_id: null,
@@ -614,8 +616,8 @@ const trimFieldSelections = () => {
   if (!hasGeometryField.value) enableOgcFeatures.value = false
 }
 const loadOutputFields = (fields = [], config = {}) => {
-  fieldOptions.value = config.allowed_fields ?? fields.map(field => field.name)
-  allowedFields.value = [...fieldOptions.value]
+  fieldOptions.value = fields.length ? fields.map(field => field.name) : (config.allowed_fields || [])
+  allowedFields.value = [...(config.allowed_fields ?? fieldOptions.value)]
   defaultFieldsInput.value = [...(config.default_fields || [])]
   filterableFieldsInput.value = [...(config.filterable_fields || [])]
 }
@@ -1100,7 +1102,7 @@ const handleSubmit = async () => {
         default_fields: [...defaultFieldsInput.value],
         filterable_fields: [...filterableFieldsInput.value]
       }
-      if (!isEdit.value || JSON.stringify(allowedFields.value) !== JSON.stringify(fieldOptions.value)) {
+      if (allowedFields.value.length) {
         dataConfig.allowed_fields = [...allowedFields.value]
       }
       requestData.data_config = dataConfig
@@ -1147,7 +1149,8 @@ const handleSubmit = async () => {
 
     // 提交
     if (isEdit.value) {
-      const updated = await queryServiceAPI.updateService(route.params.id, {
+      const updated = await queryServiceAPI.saveDraft(route.params.id, {
+        draft_revision: form.draftRevision,
         version: form.version,
         ...(form.config_type === 'sql' && sqlNamedParameters.value.some(parameter => !parameter.required)
           ? { named_parameter_defaults: Object.fromEntries(sqlNamedParameters.value.filter(parameter => !parameter.required)
@@ -1208,10 +1211,21 @@ watch(() => `${route.name}:${route.params.id || ''}`, async () => {
   if (isEdit.value) {
     loading.value = true
     try {
-      const service = await queryServiceAPI.getService(route.params.id)
+      const live = await queryServiceAPI.getService(route.params.id)
       if (version !== editorVersion) return
 
-      // 填充表单（编辑模式只能修改服务信息，不能修改数据源）
+      if (live.draft && (!live.draft.changes || live.draft.version !== live.version)) {
+        ElMessage.warning(t('service.query.draft.resolve'))
+        await navigateServiceRoute(router, `/query-services/${live.id}`, { history: 'replace' })
+        return
+      }
+      const patch = live.draft?.changes || {}
+      const service = {
+        ...live, ...patch, keywords: patch.keywords ?? live.keywords,
+        data_config: { ...live.data_config, ...patch.data_config },
+        protocols: { ...live.protocols, ...patch.protocols }
+      }
+      form.draftRevision = live.draft?.revision
       Object.assign(form, {
         service_name: service.service_name,
         title: service.title,
@@ -1239,7 +1253,7 @@ watch(() => `${route.name}:${route.params.id || ''}`, async () => {
 		required: parameter.required,
           options: (parameter.options || []).map(option => ({ value: option.value, labels: { ...option.labels } })),
 		description: parameter.description || '',
-		value: parameter.required ? '' : parameter.default
+		value: parameter.required ? '' : Object.hasOwn(patch.named_parameter_defaults || {}, parameter.name) ? patch.named_parameter_defaults[parameter.name] : parameter.default
 	  }))
 
       console.log('[QueryServiceForm] 编辑模式：数据源配置', {

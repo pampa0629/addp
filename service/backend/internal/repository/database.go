@@ -15,6 +15,7 @@ func AutoMigrate(db *gorm.DB) error {
 	migrateModels := []interface{}{
 		// Phase 2 新模型
 		&models.QueryService{},
+		&models.QueryDraft{},
 		&models.RegisteredService{},
 		&models.RegisteredServiceLayer{},
 		// 图查询服务

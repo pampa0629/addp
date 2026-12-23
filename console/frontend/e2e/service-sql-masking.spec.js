@@ -43,10 +43,10 @@ for (const language of ['zh-cn', 'en']) for (const joined of [false, true]) {
         return route.fulfill({ json: { fields: candidates } })
       }
       if (path === '/api/v1/service/query/41' && request.method() === 'GET') return route.fulfill({json:definition})
-      if (path === '/api/v1/service/query/41' && request.method() === 'PUT') {
+      if (path === '/api/v1/service/query/41/draft' && request.method() === 'PUT') {
         const body = request.postDataJSON(); writes.push(body)
         if (failSave) return route.fulfill({status:409,json:{error_code:'query_protection_choice_invalid',error:'fixture method unavailable'}})
-        definition = {...definition,...body,version:body.version+1}
+        definition = {...definition,draft:{revision:'saved',version:body.version,changes:body}}
         return route.fulfill({json:definition})
       }
       throw new Error(`Unexpected SQL masking request ${request.method()} ${path}`)
@@ -89,7 +89,7 @@ for (const language of ['zh-cn', 'en']) for (const joined of [false, true]) {
     await editor.getByRole('option',{name:common.default,exact:true}).click()
     await editor.getByRole('button',{name:words.updateBtn,exact:true}).click()
     await expect(editor.getByRole('heading',{name:'Query service list',exact:true})).toBeVisible()
-    expect(writes[2].version).toBe(4)
+    expect(writes[2]).toMatchObject({version:3,draft_revision:'saved'})
     expect(writes[2].data_config.protection_choices).toEqual([])
     expect(candidateRequests).toHaveLength(2)
   })
@@ -109,12 +109,12 @@ for (const language of ['zh-cn', 'en']) for (const fixedOptions of [false, true]
       if(path==='/api/v1/meta/engines')return route.fulfill({json:[]})
       if(path==='/api/v1/system/engine-catalog/engines')return route.fulfill({json:[{id:1,name:'fixture-postgres',engine_type:'postgresql',lifecycle_state:'active',connection_status:'online',capabilities:{compute:{query:{supported:true,languages:['sql']}}}}]})
       if(path==='/api/v1/service/query/41'&&request.method()==='GET')return route.fulfill({json:definition})
-      if(path==='/api/v1/service/query/41'&&request.method()==='PUT'){
+      if(path==='/api/v1/service/query/41/draft'&&request.method()==='PUT'){
         const body=request.postDataJSON();writes.push(body)
         expect(body.named_parameter_defaults).toEqual({minimum:2})
         expect(body).not.toHaveProperty('named_parameters');expect(body).not.toHaveProperty('sql_query')
         if(fail)return route.fulfill({status:400,json:{error_code:'invalid_named_parameter_defaults',error:'fixture default invalid'}})
-        definition={...definition,version:4,named_parameters:definition.named_parameters.map(p=>p.name==='minimum'?{...p,default:2}:p)}
+        definition={...definition,draft:{revision:'saved',version:body.version,changes:body}}
         return route.fulfill({json:definition})
       }
       throw Error(`Unexpected default edit request ${request.method()} ${path}`)

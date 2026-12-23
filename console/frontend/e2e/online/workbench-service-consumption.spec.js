@@ -173,12 +173,21 @@ test('MySQL application preserves raw values through labels, export and selectio
     await expect(canvas).not.toBeVisible()
 
     const currentService = await json(await api.get(`/api/v1/service/query/${serviceID}`), 'read Query Service version')
-    await json(
-      await api.put(`/api/v1/service/query/${serviceID}`, {
+    const draftPath = `/api/v1/service/query/${serviceID}/draft`
+    const staged = await json(
+      await api.put(draftPath, {
         data: { version: currentService.version, data_config: { default_fields: fields.slice(0, -1), filterable_fields: filterableFields } }
       }),
-      'change Query Service public contract'
+      'stage Query Service projection'
     )
+    expect(staged.version).toBe(currentService.version)
+    const ref = { version: currentService.version, revision: staged.draft.revision }
+    const preview = await json(await api.get(`/api/v1/service/consumer/services/query/${serviceID}`), 'read current descriptor')
+    expect(preview.contract_fingerprint).toBe(env.ADDP_ONLINE_WORKBENCH_ORIGINAL_FINGERPRINT)
+    const review = await json(await api.post(draftPath + '/review', { data: ref }), 'review Query Service draft')
+    expect(review.expanded).toBe(false)
+    const publish = await api.post(draftPath + '/publish', { data: { ...ref, token: review.token } })
+    expect(publish.status()).toBe(204)
     const changed = await json(
       await api.get(`/api/v1/service/consumer/services/query/${serviceID}`),
       'read changed Consumer Descriptor'

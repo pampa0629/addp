@@ -60,7 +60,9 @@ func TestMetricRebindRequiresIntegerVersionOnly(t *testing.T) {
 
 func TestQueryManagementRequiresVersion(t *testing.T) {
 	for _, factory := range []func() interface{}{
-		func() interface{} { return &models.UpdateQueryServiceRequest{} },
+		func() interface{} { return &models.LiveQueryRequest{} },
+		func() interface{} { return &models.SaveQueryDraftRequest{} },
+		func() interface{} { return &models.PublishQueryDraftRequest{} },
 		func() interface{} { return &models.QueryServiceVersionRequest{} },
 	} {
 		for _, body := range []string{`{}`, `{"version":0}`, `{"version":-1}`, `{"version":"1"}`, `{"definition_version":"old"}`, `{"version":1,"service_version":"old"}`} {
@@ -119,8 +121,8 @@ func TestQueryDefaultUpdateRequestDoesNotOpenParameterSchemaEditing(t *testing.T
 		{`{"version":1,"sql_query":"SELECT 1"}`, false},
 	} {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
-		c.Request = httptest.NewRequest("PUT", "/query/1", strings.NewReader(tc.body))
-		var req models.UpdateQueryServiceRequest
+		c.Request = httptest.NewRequest("PUT", "/query/1/draft", strings.NewReader(tc.body))
+		var req models.SaveQueryDraftRequest
 		err := bindServiceDefinition(c, &req)
 		if (err == nil) != tc.valid {
 			t.Fatalf("default update request: %s %v", tc.body, err)
@@ -149,6 +151,16 @@ func TestQueryDefaultErrorsAreLocalizedAndSafe(t *testing.T) {
 		}
 		if response.Code != 400 || body["error_code"] != "invalid_named_parameter_defaults" || len(body) != 2 || !strings.Contains(body["error"], expected) || strings.Contains(response.Body.String(), "private-sql") {
 			t.Fatalf("unsafe or wrong default error: %d %s", response.Code, response.Body.String())
+		}
+	}
+}
+
+func TestQueryLiveRouteRejectsDefinitionChanges(t *testing.T) {
+	for _, field := range []string{`"public_access":true`, `"max_features":200`, `"protocols":{}`, `"data_config":{}`, `"named_parameter_defaults":{"id":1}`, `"service_name":"renamed"`, `"source_revision":"new"`} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("PUT", "/query/1", strings.NewReader(`{"version":1,`+field+`}`))
+		if bindServiceDefinition(c, &models.LiveQueryRequest{}) == nil {
+			t.Fatalf("live update accepted %s", field)
 		}
 	}
 }

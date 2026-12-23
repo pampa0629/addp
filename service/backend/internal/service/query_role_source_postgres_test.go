@@ -128,6 +128,11 @@ func TestSQLRoleSelectionAgainstPostgres(t *testing.T) {
 	var ineligible, expired atomic.Bool
 	var observations atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/system/service-applications/query/") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
 		switch r.URL.Path {
 		case "/api/v1/system/engines/91":
 			json.NewEncoder(w).Encode(commonmodels.Engine{ID: engineID, TenantID: &tenant, EngineType: "postgresql", ConnectionInfo: commonmodels.ConnectionInfo(conn)})
@@ -149,7 +154,7 @@ func TestSQLRoleSelectionAgainstPostgres(t *testing.T) {
 	}))
 	defer server.Close()
 	tokens := client.ServiceTokenProviderFunc(func(context.Context, uint) (string, error) { return "addp_at_fixture", nil })
-	executor := NewQueryExecutorService(client.NewSystemClient(server.URL, tokens), client.NewSystemServiceClient(server.URL, nil, server.Client()), []byte("0123456789abcdef0123456789abcdef"))
+	executor := NewQueryExecutorService(client.NewSystemClient(server.URL, tokens), client.NewSystemServiceClient(server.URL, querySampleTokenSource{}, server.Client()), []byte("0123456789abcdef0123456789abcdef"))
 	executor.SetProtectionGate(protection.NewGate(store, pdb, "roles"))
 	t.Run("dynamic-tiles-across-replicas", func(t *testing.T) {
 		if _, err := db.Exec("CREATE EXTENSION IF NOT EXISTS postgis; CREATE TABLE " + schema + ".points(geom geometry(Point,3857)); INSERT INTO " + schema + ".points VALUES(ST_SetSRID(ST_Point(0,0),3857))"); err != nil {
@@ -308,7 +313,7 @@ func TestSQLRoleSelectionAgainstPostgres(t *testing.T) {
 		joinOwner := NewQueryServiceService(repository.NewQueryServiceRepository(ownerDB), nil, nil, "")
 		joinOwner.SetRoleProtection(&joinExecutor)
 		save := func(choices []dataprotection.FieldRoleChoice) error {
-			_, err := joinOwner.UpdateService(ctx, joined.ID, tenant, &models.UpdateQueryServiceRequest{
+			_, err := publishTestEdit(t, joinOwner, ctx, joined.ID, tenant, &models.UpdateQueryServiceRequest{
 				Version: joined.Version, DataConfig: map[string]any{models.QueryProtectionChoicesKey: choices},
 			})
 			return err
@@ -392,7 +397,7 @@ func TestSQLRoleSelectionAgainstPostgres(t *testing.T) {
 		if err != nil || len(first.Data) != 1 || first.Data[0]["phone_alias"] != "***********" || !first.Page.HasMore {
 			t.Fatalf("optional baseline: %+v %v", first, err)
 		}
-		if _, err := owner.UpdateService(ctx, original.ID, tenant, &models.UpdateQueryServiceRequest{Version: 1, NamedParameterDefaults: map[string]interface{}{"minimum": float64(3)}}); !errors.Is(err, ErrInvalidNamedParameterDefaults) {
+		if _, err := publishTestEdit(t, owner, ctx, original.ID, tenant, &models.UpdateQueryServiceRequest{Version: 1, NamedParameterDefaults: map[string]interface{}{"minimum": float64(3)}}); !errors.Is(err, ErrInvalidNamedParameterDefaults) {
 			t.Fatalf("out-of-options default: %v", err)
 		}
 		unchanged, err := owner.repo.GetByIDAndTenant(optional.ID, tenant)
@@ -403,7 +408,7 @@ func TestSQLRoleSelectionAgainstPostgres(t *testing.T) {
 		if err != nil || len(continuation.Data) != 1 || fmt.Sprint(continuation.Data[0]["id"]) != "2" || continuation.Data[0]["phone_alias"] != nil || continuation.ServiceVersion != first.ServiceVersion {
 			t.Fatalf("rejected option update invalidated the original protected cursor: %+v %v", continuation, err)
 		}
-		updated, err := owner.UpdateService(ctx, original.ID, tenant, &models.UpdateQueryServiceRequest{Version: 1, NamedParameterDefaults: map[string]interface{}{"minimum": float64(2)}})
+		updated, err := publishTestEdit(t, owner, ctx, original.ID, tenant, &models.UpdateQueryServiceRequest{Version: 1, NamedParameterDefaults: map[string]interface{}{"minimum": float64(2)}})
 		if err != nil || updated.Version != 2 {
 			t.Fatalf("role default edit: %+v %v", updated, err)
 		}
@@ -425,7 +430,7 @@ func TestSQLRoleSelectionAgainstPostgres(t *testing.T) {
 			t.Fatalf("role protection after revision: %+v %v", explicit, err)
 		}
 		ineligible.Store(true)
-		_, err = owner.UpdateService(ctx, current.ID, tenant, &models.UpdateQueryServiceRequest{Version: 2, NamedParameterDefaults: map[string]interface{}{"minimum": float64(1)}})
+		_, err = publishTestEdit(t, owner, ctx, current.ID, tenant, &models.UpdateQueryServiceRequest{Version: 2, NamedParameterDefaults: map[string]interface{}{"minimum": float64(1)}})
 		ineligible.Store(false)
 		if !errors.Is(err, dataprotection.ErrRoleOptionIneligible) {
 			t.Fatalf("ineligible default edit: %v", err)
@@ -490,7 +495,7 @@ func TestSQLRoleSelectionAgainstPostgres(t *testing.T) {
 	if _, err := owner.UpdateService(ctx, q.ID, tenant, &models.UpdateQueryServiceRequest{Version: q.Version, Status: &activeWithStaleChoice}); !errors.Is(err, dataprotection.ErrRoleOptionUnavailable) {
 		t.Fatalf("re-enable accepted a stale SQL method: %v", err)
 	}
-	if _, err := owner.UpdateService(ctx, q.ID, tenant, &models.UpdateQueryServiceRequest{Version: q.Version, DataConfig: map[string]any{models.QueryProtectionChoicesKey: []any{}}}); err != nil {
+	if _, err := publishTestEdit(t, owner, ctx, q.ID, tenant, &models.UpdateQueryServiceRequest{Version: q.Version, DataConfig: map[string]any{models.QueryProtectionChoicesKey: []any{}}}); err != nil {
 		t.Fatal(err)
 	}
 	q, err = owner.repo.GetByIDAndTenant(q.ID, tenant)
