@@ -182,7 +182,16 @@ case "$1" in
     ps)
         if [[ "${MOCK_MEILI_ABSENT:-}" != 1 ]]; then printf '%s\n' fixture-meili-container; fi
         ;;
+    pull)
+        if [[ -n "${MOCK_PULL_ERROR:-}" ]]; then
+            if [[ -f "$MOCK_COMMANDS.pulled" ]]; then exit "${MOCK_SECOND_PULL_STATUS:-0}"; fi
+            : > "$MOCK_COMMANDS.pulled"
+            printf '%s\n' "$MOCK_PULL_ERROR" >&2
+            exit 71
+        fi
+        ;;
     image)
+        if has_arg fixture-owned-image && [[ -n "${MOCK_PULL_ERROR:-}" ]]; then exit 1; fi
         if has_arg --format; then
             [[ "${MOCK_MEILI_IMAGE_MISSING:-}" != 1 ]] || exit 1
             printf '%s\n' "$digest"
@@ -317,6 +326,30 @@ exit 0
                                 env=env, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls(), [arguments])
+
+    def test_hosted_pull_retries_only_registry_header_timeout_before_start(self):
+        timeout = ('Error response from daemon: Get "https://docker.redpanda.com/v2/": '
+                   'net/http: request canceled (Client.Timeout exceeded while awaiting headers)')
+        with self.shell_init.open("a") as shell:
+            shell.write('sleep() { return 0; }\n')
+        for hosted, error, second, expected, count in (
+            ("1", timeout, 0, 0, 2), ("1", timeout, 79, 79, 2),
+            ("1", "unauthorized: authentication required", 0, 71, 1),
+            ("1", timeout + "\nmanifest unknown", 0, 71, 1),
+            ("0", timeout, 0, 71, 1),
+        ):
+            with self.subTest(hosted=hosted, error=error, second=second):
+                env = self.healthy_docker()
+                self.commands.unlink(missing_ok=True)
+                Path(str(self.commands) + ".pulled").unlink(missing_ok=True)
+                result = self.run_up(**env, ADDP_ONLINE_HOST="1", ADDP_ONLINE_HOSTED=hosted,
+                                     ADDP_ONLINE_ENV_FILE=str(self.envfile), MOCK_PULL_ERROR=error, MOCK_MEILI_ABSENT="1",
+                                     MOCK_SECOND_PULL_STATUS=str(second), ADDP_OBSERVABILITY_LOGS_ENABLED="false")
+                self.assertEqual(result.returncode, expected, result.stderr[-600:])
+                self.assertIn(error, result.stderr)
+                self.assertEqual([c for c in self.calls() if c[0] == "pull"], [["pull", "fixture-owned-image"]] * count)
+                if expected:
+                    self.assertFalse(any("up" in c for c in self.calls()))
 
     def test_existing_meilisearch_image_change_is_rejected_before_any_container_mutation(self):
         result = self.run_up(**self.healthy_docker(),
