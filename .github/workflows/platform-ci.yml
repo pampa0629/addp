@@ -239,7 +239,7 @@ jobs:
       - name: Select affected frontend matrix
         id: frontends
         env:
-          ADDP_CI_GH_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}
+          ADDP_CI_GH_TOKEN: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.run_attempt == 1)) && github.token || '' }}
           ADDP_CI_BEFORE: ${{ github.event.before }}
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
