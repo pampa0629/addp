@@ -1169,6 +1169,49 @@ def same_tree_pr_jobs():
             other = maintain(previous, f"unsafe-evidence-{index}", mutation)
             self.assertFalse(check(revision=other, missing=other, selected=previous_plan))
 
+        # #940 + #946 covered overlapping services. #947 only connected
+        # the running partial plan to the schedule evidence reader.
+        def without_schedule_hook(code):
+            start = code.rindex('            if job := coverage.pop("deferred_job", None):')
+            end = code.index("        if source:", start)
+            return ((code[:start] + code[end:]).replace("deferred: bool, active: list[tuple[str, dict]]", "deferred: bool")
+                    .replace("deferred=remaining != services, active=active,", "deferred=remaining != services,"))
+
+        old = without_schedule_hook(source)
+        neutral = maintain(head, "schedule-hook", old)
+        self.assertEqual({"images": previous + " + " + head}, check(carrier=neutral))
+        for change in (dict(missing=head), dict(partial=previous), dict(latest=["console"]),
+                       dict(forced=True), dict(selected=cumulative[::-1])):
+            with self.subTest(change=change):
+                self.assertFalse(check(carrier=neutral, **change))
+        for index, mutation in enumerate((
+            old.replace("deferred=remaining != services,", "deferred=False,"),
+            old.replace("remaining = services", "remaining = []"),
+            old.replace("deferred: bool", "deferred: bool = False"),
+            source.replace("active=active,", "active=[],"),
+            source.replace('coverage.pop("deferred_job", None)', 'coverage.pop("images", None)'),
+        )):
+            self.assertNotIn(mutation, (source, old))
+            unsafe = maintain(head, f"changed-hook-{index}", mutation)
+            self.assertFalse(check(carrier=unsafe))
+
+        # #948 built every registered service. #949 changed only how
+        # Makefile tests are classified. Require the old *full* ordered plan.
+        all_services = [name for name, _ in self.registrations]
+        rule = source.replace("    wrapper = b", "    flag = True\n    wrapper = b", 1)
+        self.assertNotEqual(rule, source)
+        update = maintain(previous, "make-classifier", rule)
+        full = dict(revision=update, missing=update, selected=previous_plan, earlier=all_services)
+        self.assertEqual({"images": previous}, check(**full))
+        for change in (dict(earlier=previous_plan), dict(earlier=all_services[:-1]),
+                       dict(earlier=all_services[::-1]), dict(selected=previous_plan[::-1]),
+                       dict(partial=previous), dict(forced=True), dict(anchor=None)):
+            with self.subTest(change=change):
+                self.assertFalse(check(**(full | change)))
+        for index, path in enumerate(("Makefile", "scripts/build/compile.sh", "meta/backend/input")):
+            mixed = maintain(previous, f"mixed-classifier-{index}", rule, image, (path,))
+            self.assertFalse(check(**(full | dict(revision=mixed, missing=mixed))))
+
         # #792 -> #794 (evidence only) -> #795 (site transition). Only
         # the first PR built images. Check each intervening merge separately.
         updated = transition.replace("return old", "return None")
