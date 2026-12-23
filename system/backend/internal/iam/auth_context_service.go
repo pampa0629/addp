@@ -248,7 +248,7 @@ func (s *AuthContextService) resolveSessionCredential(
 		stage, stageStartedAt = next, now
 	}
 	err := s.repository.ReadOnlyRepeatableReadTransaction(ctx, func(tx *Repository) error {
-		enterStage("credential_snapshot")
+		enterStage("session_snapshot")
 		snapshot, err := loadSnapshot(tx)
 		if err != nil {
 			return err

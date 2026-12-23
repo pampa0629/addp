@@ -218,7 +218,7 @@ func TestAuthContextFailureDiagnosticsPreserveErrorsAndPrivacy(t *testing.T) {
 				}
 				return
 			}
-			record := authContextDiagnosticRecord(t, output, "credential_snapshot", test.kind)
+			record := authContextDiagnosticRecord(t, output, "session_snapshot", test.kind)
 			if test.state != "" && record["sqlstate"] != test.state {
 				t.Fatalf("SQLSTATE = %#v, want %q", record["sqlstate"], test.state)
 			}

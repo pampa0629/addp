@@ -14,6 +14,7 @@ import (
 	"github.com/addp/common/logger"
 	"github.com/addp/common/middleware/logging"
 	"github.com/addp/common/middleware/requestid"
+	"github.com/addp/common/runtimelog"
 	"github.com/addp/system/internal/iam"
 	"github.com/gin-gonic/gin"
 )
@@ -170,11 +171,12 @@ func TestOAuthTokenFailureAuditCancellation(t *testing.T) {
 				Msg         string `json:"msg"`
 				ID          string `json:"request_id"`
 				Diagnostics struct {
-					Token map[string]any `json:"oauth_token"`
+					Token map[string]any `json:"oauth_issuance"`
 				} `json:"diagnostics"`
 			}
 			lines := bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n"))
-			if err := json.Unmarshal(lines[len(lines)-1], &event); err != nil || event.Msg != "http.request.completed" || event.ID != requestid.FromContext(writer.ctx) {
+			entry := runtimelog.Normalize(runtimelog.Options{}, "stdout", lines[len(lines)-1], 1, false)
+			if err := json.Unmarshal([]byte(entry.Message), &event); err != nil || event.Msg != "http.request.completed" || event.ID != requestid.FromContext(writer.ctx) {
 				t.Fatal("missing request completion")
 			}
 			d := event.Diagnostics.Token

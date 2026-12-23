@@ -131,10 +131,10 @@ Token、Family 和成功审计。客户端仍严格接受 1–300 秒，无额�
 
 ### Token 签发分段诊断
 
-按请求 ID 查看 `POST /api/v1/system/oauth/token` 的 `http.request.completed` 日志。总耗时为 `duration_ms`，`diagnostics.oauth_token` 下的分段以 `_ns` 结尾，表示该请求在对应操作累计花费的纳秒数。未执行的阶段不填值。
+按请求 ID 查看 `POST /api/v1/system/oauth/token` 的 `http.request.completed` 日志。总耗时为 `duration_ms`，`diagnostics.oauth_issuance` 下的分段以 `_ns` 结尾，表示该请求在对应操作累计花费的纳秒数。未执行的阶段不填值。成功请求中可按 `service_eligibility_ns` 识别已核验服务资格的机器签发。提前失败的请求若未进入该阶段，仅凭字段缺失无法判断授权类型。
 
-- `rate_limit` 记录进入公开限流到进入处理器或提前拒绝的耗时。`access_request` 包括 Fosite 请求校验，其中 `client_lookup`、`client_secret_compare` 分别记录客户端查询和原配置下的密钥比对。
-- 机器身份签发分别记录事务开启、主体加锁（`principal_lock`）和服务资格查询（`service_eligibility`）。`access_response` 覆盖 Fosite 构造响应的过程，包括 Token Family 查询、加锁、写入、签发时钟读取、审计身份补齐和 Token 写入。随后记录有效期时钟读取、事务审计与提交，失败时记录实际执行的回滚或失败审计。
+- `rate_limit` 记录进入公开限流到进入处理器或提前拒绝的耗时。`access_request` 包括 Fosite 请求校验，其中 `client_lookup`、`client_compare` 分别记录客户端查询和原配置下的密钥比对。
+- 机器身份签发分别记录事务开启、主体加锁（`principal_lock`）和服务资格查询（`service_eligibility`）。`access_response` 覆盖 Fosite 构造响应的过程，包括 Token Family 查询、加锁、写入、签发时钟读取、审计身份补齐和 Token 写入（`access_insert`）。随后记录有效期时钟读取、事务审计与提交，失败时记录实际执行的回滚或失败审计。
 - 外层阶段已包含内部操作，不能将所有分段相加。锁操作包含数据库往返和连接等待。用 `failed_stage` 定位最先观察到失败的阶段，`request_canceled` 表示观测结束时请求已取消或超时，两者不足以单独证明慢因。
 - 成功审计与签发保持同一事务。请求取消后，只有尚未记录的失败事件使用独立的两秒写入期限，同步尝试一次，保留请求 ID。`audit_persisted` 表示已确认写入。存储不可用、超时或提交结果未知时记录错误，不重复写入，不继续签发。
 
