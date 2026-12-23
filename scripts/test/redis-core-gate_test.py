@@ -168,10 +168,16 @@ exit 1
         with tempfile.TemporaryDirectory(prefix="t2-pull-") as directory:
             work = Path(directory)
             for name, script in {
-                "docker": """#!/bin/bash
+                "docker": r"""#!/bin/bash
 while (( $# )); do
     case "$1" in
+        -f) image=$(awk '/^    image:/ {print $2;exit}' "$2"); shift ;;
+        config)
+            [[ "$*" == "config --images postgres" ]] || exit 98
+            if [[ "$image" == "$REJECT"/* ]]; then echo "$image-changed"; else echo "$image"; fi
+            exit 0 ;;
         pull)
+            if [[ "$4" == postgres ]]; then echo "$image" >> "$IMAGES"; fi
             echo "$*" >> "$CALLS"
             if [[ -n "$LIMIT_SERVICE" && "$4" != "$LIMIT_SERVICE" ]]; then exit 0; fi
             if [[ $(grep -Fxc "$*" "$CALLS") == 1 && -n "$FIRST" ]]; then
@@ -181,6 +187,7 @@ while (( $# )); do
             if [[ "$SECOND" != 0 ]]; then echo 'toomanyrequests: Rate exceeded' >&2; fi
             exit "$SECOND" ;;
         up)
+            if [[ "$*" == *" postgres" ]]; then echo "$image" >> "$IMAGES"; fi
             echo "$*" >> "$CALLS"
             echo 'toomanyrequests: Rate exceeded' >&2
             exit 45 ;;
@@ -200,6 +207,11 @@ exit 99
             env = {"PATH": directory + os.pathsep + os.environ["PATH"], "CALLS": str(calls)}
             rate = "toomanyrequests: Rate exceeded"
             data = "Error response from daemon: toomanyrequests: Data limit exceeded"
+            images = work / "images"
+            env["IMAGES"] = str(images)
+            pin = "15@sha256:74e110c41804365e3915fcc09d5e7a1eff50161aaa94d5da0e58e0cd75ae509c"
+            primary = "public.ecr.aws/docker/library/postgres:" + pin
+            hub = "docker.io/library/postgres:" + pin
             for service, entry, args in (
                 ("redis", "redis-owned-fixture.sh", ["false"]),
                 ("postgres", "inference-postgres-gate.sh", []),
@@ -211,10 +223,16 @@ exit 99
                 ):
                     with self.subTest(service=service, error=error, second=second):
                         calls.write_text("")
+                        images.write_text("")
                         run = subprocess.run(["bash", str(ROOT / "scripts/test" / entry), *args],
                                              env=dict(env, FIRST=error, SECOND=str(second)),
                                              capture_output=True, text=True, timeout=10)
                         self.assertEqual(run.returncode, status, run.stderr)
+                        if service == "postgres":
+                            expected = [primary] + ([hub] if retries else [])
+                            if status == 45:
+                                expected.append(expected[-1])
+                            self.assertEqual(images.read_text().splitlines(), expected)
                         events = calls.read_text().splitlines()
                         pull = "pull --policy missing " + service
                         self.assertEqual(events.pop(0), pull)
@@ -227,6 +245,22 @@ exit 99
                             self.assertEqual(events.pop(0), "up --pull never -d --wait " +
                                              ("--wait-timeout 120 redis" if service == "redis" else "postgres"))
                         self.assertEqual(events, ["down --volumes --remove-orphans"])
+
+            for error, reject, status in ((data, "public.ecr.aws", 1), (rate, "docker.io", 1),
+                                          (data + "\ndigest mismatch", "", 43)):
+                with self.subTest(reject=reject):
+                    calls.write_text("")
+                    images.write_text("")
+                    run = subprocess.run(["bash", str(ROOT / "scripts/test/inference-postgres-gate.sh")],
+                                         env=dict(env, FIRST=error, SECOND="0", REJECT=reject),
+                                         capture_output=True, text=True, timeout=10)
+                    self.assertEqual(run.returncode, status, run.stderr)
+                    self.assertIn(error, run.stderr)
+                    self.assertEqual(images.read_text().splitlines(), [primary])
+                    events = calls.read_text().splitlines()
+                    if reject:
+                        self.assertRegex(events.pop(1), r"^sleep ([5-9]|1[0-4])$")
+                    self.assertEqual(events, ["pull --policy missing postgres", "down --volumes --remove-orphans"])
 
             # Only the rate-limited image can be retried, even midway through core preparation.
             for error, second, expected in ((rate, 0, 0), (data, 44, 44), ("digest mismatch", 0, 43)):
