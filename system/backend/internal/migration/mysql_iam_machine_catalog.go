@@ -4,8 +4,10 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	commonauth "github.com/addp/common/authorization"
+	"github.com/addp/common/infra/database"
 	"gorm.io/gorm"
 )
 
@@ -60,7 +62,46 @@ var mysqlIAMTableWriteV49 []byte
 //go:embed mysql_iam_v50.json
 var mysqlIAMKnowledgeV50 []byte
 
+//go:embed mysql_iam_v51.json
+var mysqlIAMPromptV51 []byte
+
 func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
+	if err := installMySQLIAMCatalogThrough50(tx, from); err != nil || from >= 51 {
+		return err
+	}
+	if err := installMySQLCatalogRevision(tx, mysqlIAMPromptV51); err != nil {
+		return err
+	}
+	return bindRecognitionPermissions(tx, [][2]string{
+		{"tenant.inference_runtime", "develop.prompt_execution.read"},
+		{"tenant.develop_runtime", "inference.prompt_profile.read"},
+		{"tenant.ai_workflow_runtime", "inference.prompt_segment.execute"},
+	})
+}
+
+func bindRecognitionPermissions(tx *gorm.DB, bindings [][2]string) error {
+	for _, binding := range bindings {
+		result := tx.Exec(`INSERT INTO role_permissions (role_id,permission_id,source_type)
+            SELECT r.id,p.id,'product' FROM roles r JOIN permissions p ON p.permission_key=?
+            WHERE r.tenant_id IS NULL AND r.role_key=? AND r.status='active'`, binding[1], binding[0])
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return fmt.Errorf("missing recognition runtime role %s", binding[0])
+		}
+	}
+	if err := tx.Exec(`UPDATE refresh_token_families f
+        SET revoked_at=CURRENT_TIMESTAMP(6),revoked_reason='authorization_catalog_changed',updated_at=CURRENT_TIMESTAMP(6)
+        WHERE f.revoked_at IS NULL AND EXISTS (
+            SELECT 1 FROM role_assignments a JOIN roles r ON r.id=a.role_id
+            WHERE a.principal_id=f.principal_id AND a.status='active' AND r.tenant_id IS NULL
+              AND r.role_key IN ('tenant.ai_workflow_runtime','tenant.inference_runtime','tenant.develop_runtime'))`).Error; err != nil {
+		return err
+	}
+	return nil
+}
+func installMySQLIAMCatalogThrough50(tx *gorm.DB, from int64) error {
 	if err := installMySQLIAMCatalogThrough49(tx, from); err != nil || from >= 50 {
 		return err
 	}
@@ -73,11 +114,38 @@ FROM tenants t JOIN service_principals s ON s.name='addp-knowledge' AND s.owner_
 WHERE t.initialized_at IS NOT NULL ORDER BY t.id`).Error; err != nil {
 		return err
 	}
-	return tx.Exec(`INSERT INTO role_assignments (principal_id,role_id,scope_type,tenant_id,status,valid_from,source_type,grant_reason)
-SELECT s.id,r.id,'tenant',t.id,'active',t.initialized_at,'bootstrap','built-in service runtime'
-FROM tenants t JOIN service_principals s ON s.name='addp-knowledge' AND s.owner_scope='platform'
+	const insert = `INSERT INTO role_assignments (principal_id,role_id,scope_type,tenant_id,status,valid_from,source_type,grant_reason) `
+	const source = ` FROM tenants t JOIN service_principals s ON s.name='addp-knowledge' AND s.owner_scope='platform'
 JOIN roles r ON r.role_key='tenant.knowledge_runtime' AND r.tenant_id IS NULL
-WHERE t.initialized_at IS NOT NULL ORDER BY t.id`).Error
+WHERE t.initialized_at IS NOT NULL`
+	if !database.IsOceanBase(tx) {
+		return tx.Exec(insert + `SELECT s.id,r.id,'tenant',t.id,'active',t.initialized_at,'bootstrap','built-in service runtime'` + source + " ORDER BY t.id").Error
+	}
+	// OceanBase rejects INSERT ... SELECT with 1442 when the assignment
+	// triggers lock the same table. Keep their conflict and validity checks
+	// on each VALUES insert, inside the migration completion transaction.
+	const pageSize = 256
+	var after int64
+	for {
+		var page []struct {
+			PrincipalID, RoleID, TenantID int64
+			InitializedAt                 time.Time
+		}
+		if err := tx.Raw(`SELECT s.id AS principal_id,r.id AS role_id,t.id AS tenant_id,t.initialized_at`+
+			source+" AND t.id > ? ORDER BY t.id LIMIT ?", after, pageSize).Scan(&page).Error; err != nil {
+			return err
+		}
+		for _, row := range page {
+			if err := tx.Exec(insert+`VALUES (?,?,'tenant',?,'active',?,'bootstrap','built-in service runtime')`,
+				row.PrincipalID, row.RoleID, row.TenantID, row.InitializedAt).Error; err != nil {
+				return fmt.Errorf("assign Knowledge runtime for tenant %d: %w", row.TenantID, err)
+			}
+		}
+		if len(page) < pageSize {
+			return nil
+		}
+		after = page[len(page)-1].TenantID
+	}
 }
 
 func installMySQLIAMCatalogThrough49(tx *gorm.DB, from int64) error {
@@ -115,27 +183,11 @@ func installMySQLIAMCatalogThrough47(tx *gorm.DB, from int64) error {
 		if err := installMySQLCatalogRevision(tx, mysqlIAMDetectionV46); err != nil {
 			return err
 		}
-		for _, binding := range [][2]string{
+		if err := bindRecognitionPermissions(tx, [][2]string{
 			{"tenant.inference_runtime", "develop.detection_execution.read"},
 			{"tenant.develop_runtime", "inference.detection_profile.read"},
 			{"tenant.ai_workflow_runtime", "inference.oriented_detection.execute"},
-		} {
-			result := tx.Exec(`INSERT INTO role_permissions (role_id,permission_id,source_type)
-            SELECT r.id,p.id,'product' FROM roles r JOIN permissions p ON p.permission_key=?
-            WHERE r.tenant_id IS NULL AND r.role_key=? AND r.status='active'`, binding[1], binding[0])
-			if result.Error != nil {
-				return result.Error
-			}
-			if result.RowsAffected != 1 {
-				return fmt.Errorf("missing detection runtime role %s", binding[0])
-			}
-		}
-		if err := tx.Exec(`UPDATE refresh_token_families f
-        SET revoked_at=CURRENT_TIMESTAMP(6),revoked_reason='authorization_catalog_changed',updated_at=CURRENT_TIMESTAMP(6)
-        WHERE f.revoked_at IS NULL AND EXISTS (
-            SELECT 1 FROM role_assignments a JOIN roles r ON r.id=a.role_id
-            WHERE a.principal_id=f.principal_id AND a.status='active' AND r.tenant_id IS NULL
-              AND r.role_key IN ('tenant.ai_workflow_runtime','tenant.inference_runtime','tenant.develop_runtime'))`).Error; err != nil {
+		}); err != nil {
 			return err
 		}
 	}

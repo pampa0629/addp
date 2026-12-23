@@ -835,9 +835,9 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
         browser = {"submission": {"transfer_task_id": 42, "transfer_execution_id": parent}, "meta_scan_execution_id": child_id}
         client = Mock()
         client.request.return_value.payload = task
-        with patch.object(ONLINE, "run_manager_import_browser", return_value=browser), patch.object(ONLINE, "wait_owner_execution", side_effect=[transfer, basic, child]) as wait, patch.object(ONLINE, "wait_transfer_target", return_value={"id": 9}), patch.object(ONLINE, "wait_for_scan") as manual, patch.object(ONLINE,"verify_import_private_access",return_value=str(uuid.uuid4())):
+        with patch.object(ONLINE, "run_manager_import_browser", return_value=browser), patch.object(ONLINE, "wait_owner_execution", side_effect=[transfer, basic, child]) as wait, patch.object(ONLINE, "wait_transfer_target", return_value={"id": 9}), patch.object(ONLINE, "wait_for_scan") as manual, patch.object(ONLINE, "verify_import_private_access", return_value={"source": {"execution_id": str(uuid.uuid4())}, "target": {"execution_id": str(uuid.uuid4())}}):
             owned = []
-            report = ONLINE.run_manager_import(client, 8, {"principal_id": "31", "tenant_id": "7"}, 30, owned, Mock())
+            report = ONLINE.run_manager_import(client, 8, {"principal_id": "31", "tenant_id": "7"}, 30, owned, Mock(), Mock())
             self.assertEqual(owned, [42])
             self.assertEqual(report["meta_basic_scan_execution_id"], basic_id)
             self.assertEqual(report["meta_scan_execution_id"], child_id)
@@ -850,14 +850,14 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
             with self.subTest(change=change), patch.object(ONLINE, "run_manager_import_browser", return_value=browser), patch.object(ONLINE, "wait_owner_execution", side_effect=[transfer, dict(basic, **change), child]):
                 owned = []
                 with self.assertRaisesRegex(ONLINE.SuiteError, "actual parent, current User or Tenant"):
-                    ONLINE.run_manager_import(client, 8, {"principal_id": "31", "tenant_id": "7"}, 30, owned, Mock())
+                    ONLINE.run_manager_import(client, 8, {"principal_id": "31", "tenant_id": "7"}, 30, owned, Mock(), Mock())
                 self.assertEqual(owned, [42], "failed verification must still leave the task available to cleanup")
         for invalid in (None, "not-a-uuid", parent, child_id):
             changed = copy.deepcopy(transfer)
             changed["metadata"]["metadata_scan"]["basic_execution_id"] = invalid
             with self.subTest(basic_id=invalid), patch.object(ONLINE, "run_manager_import_browser", return_value=browser), patch.object(ONLINE, "wait_owner_execution", return_value=changed) as wait:
                 with self.assertRaisesRegex(ONLINE.SuiteError, "distinct basic and deep scan UUIDs"):
-                    ONLINE.run_manager_import(client, 8, {"principal_id": "31", "tenant_id": "7"}, 30, [], Mock())
+                    ONLINE.run_manager_import(client, 8, {"principal_id": "31", "tenant_id": "7"}, 30, [], Mock(), Mock())
                 wait.assert_called_once_with(client, "transfer", parent, 30)
 
     def import_browser_proof(self):
@@ -925,23 +925,66 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
                 self.assertEqual(owned, [42])
 
     def test_private_import_rejects_distinct_user_before_any_read_write_or_scan(self):
-        identifier = str(uuid.uuid4())
-        failure = {"execution_id": identifier, "status": "failed", "records_read": 0, "records_written": 0,
-                   "error_details": {"category": "execution_failed", "code": "data_protection_required"}, "metadata": {}}
-        client = Mock()
-        client.request.side_effect = [SimpleNamespace(payload={"execution_id": identifier}), SimpleNamespace(payload=failure)]
-        with patch.object(ONLINE, "validate_user_identity", return_value={"principal_id": "32"}):
-            self.assertEqual(ONLINE.verify_import_private_access(client, 42, {"principal_id": "31", "tenant_id": "7"}, 30), identifier)
-            self.assertEqual(client.request.call_args_list[0].args, ("POST", "/api/v1/transfer/task-definitions/42/start", (200,)))
-        for change in ({"status": "success"}, {"records_read": 1}, {"records_written": 1},
-                       {"error_details": {"code": "other_error"}},
-                       {"metadata": {"metadata_scan": {"status": "submitted", "attempt": 0}}}):
-            client.request.side_effect = [SimpleNamespace(payload={"execution_id": identifier}), SimpleNamespace(payload=dict(failure, **change))]
-            with self.subTest(change=change), patch.object(ONLINE, "validate_user_identity", return_value={"principal_id": "32"}):
-                with self.assertRaisesRegex(ONLINE.SuiteError, "not rejected before reading and writing"):
-                    ONLINE.verify_import_private_access(client, 42, {"principal_id": "31", "tenant_id": "7"}, 30)
-        with patch.object(ONLINE, "validate_user_identity", return_value={"principal_id": "31"}), self.assertRaisesRegex(ONLINE.SuiteError, "distinct User"):
-            ONLINE.verify_import_private_access(client, 42, {"principal_id": "31", "tenant_id": "7"}, 30)
+        owner = dict(principal_id="31", tenant_id="7")
+        target, source = str(uuid.uuid4()), str(uuid.uuid4())
+        for fault in (None, "owner", "generic_failure", "wrong_grants", "early_write_failure",
+                      "reuse", "wrong_task", "status", "bytes_read", "bytes_written",
+                      "records_read", "records_written", "scan", "wrong_code"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+                stack.enter_context(patch.dict(os.environ, ADDP_ONLINE_ARTIFACT_DIR=directory,
+                                              ONLINE_SUITE="transfer-relational-sql-etl"))
+                stack.enter_context(patch.object(ONLINE, "validate_user_identity", return_value={
+                    "principal_id": "31" if fault == "owner" else "32"}))
+                stack.enter_context(patch.object(ONLINE.REGISTRATION, "source_grant_participants", return_value=("9", "32")))
+                stack.enter_context(patch.object(ONLINE, "import_module"))
+                peer, issuer = Mock(), Mock()
+                issued, revoked = {}, []
+                def request(method, url, expected, body):
+                    if url.endswith("/revoke"):
+                        command = url.split("/")[-2]
+                        revoked.append(command)
+                        return SimpleNamespace(status=200, payload=dict(request_id=command, revoked_request_ids=[command]))
+                    self.assertEqual(body["recipient_id"], "32")
+                    issued[body["action"]] = body["request_id"]
+                    return SimpleNamespace(payload=dict(body, engine_id="8", operator_principal_id="9", approval_mode="independent"))
+                issuer.request.side_effect = request
+                def observe(tenant, principal, task_id, identifier):
+                    self.assertEqual((tenant, principal, task_id), (7, 32, 42))
+                    if identifier == target and not issued:
+                        return dict(write_denied=fault != "generic_failure", source_denied=False, writes=[])
+                    self.assertFalse(revoked)
+                    self.assertEqual(set(issued), {"create", "insert", "drop"})
+                    return dict(write_denied=False, source_denied=True,
+                                writes=[{} if fault == "wrong_grants" else issued])
+                stack.enter_context(patch.object(ONLINE, "import_denial_facts", side_effect=observe))
+                first = dict(execution_id=target, status="failed", records_read=0, records_written=0, bytes_read=0,
+                             bytes_written=0, task_id=42, error_details={"category": "execution_failed"}, metadata={})
+                second = dict(first, execution_id=target if fault == "reuse" else source,
+                              error_details={"code": "data_protection_required"})
+                if fault in ("records_read", "records_written", "bytes_read", "bytes_written"):
+                    second[fault] = 1
+                if fault == "status":
+                    second["status"] = "success"
+                if fault == "scan":
+                    second["metadata"] = {"metadata_scan": {"status": "submitted", "attempt": 0}}
+                if fault == "wrong_task":
+                    second["task_id"] = 41
+                if fault in ("wrong_code", "early_write_failure"):
+                    second["error_details"] = {"code": "other_error"} if fault == "wrong_code" else first["error_details"]
+                peer.request.side_effect = [SimpleNamespace(payload=data) for row in (first, second)
+                                            for data in ({"execution_id": row["execution_id"]}, row)]
+                with self.assertRaises(ONLINE.SuiteError) if fault else nullcontext():
+                    proof = ONLINE.verify_import_private_access(peer, 42, owner, 30, issuer, 8)
+                self.assertEqual(revoked, list(reversed(issued.values())))
+                if fault in ("owner", "generic_failure"):
+                    self.assertFalse(issued)
+                else:
+                    self.assertEqual(len(revoked), 3)
+                if not fault:
+                    self.assertEqual(proof["source"]["execution_id"], source)
+                    self.assertEqual(proof["target"]["execution_id"], target)
+                    self.assertEqual(proof, json.loads((Path(directory) / "manager-import-denials.json").read_text()))
+                    self.assertEqual(peer.request.call_args_list[0].args, ("POST", "/api/v1/transfer/task-definitions/42/start", (200,)))
 
     def test_disposable_target_writes_bind_schema_and_clean_on_partial_issuance(self):
         for fault in (None, "lost", "wrong_user", "wider_scope", "bad_revoke", "interrupted"):

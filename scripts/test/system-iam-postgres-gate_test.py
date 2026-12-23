@@ -615,6 +615,7 @@ elif args[:2] != ["volume", "ls"]:
         names = (
             "Runner",
             "DetectionWorkflowForwardMigration",
+            "PromptWorkflowForwardMigration",
             "EngineAccessDelegationRoleForwardMigration",
             "SourceDataAuthorizerRoleForwardMigration",
             "MonitorCDCRiskForwardMigration",

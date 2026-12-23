@@ -35,21 +35,7 @@ type SemanticResponse struct {
 // @x-addp-required-permissions ["inference.semantic_profile.read"]
 // @Router /internal/semantic/profiles/resolve [post]
 func (h *Handler) ResolveSemanticProfile(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
-	var input commoninference.ResolveProfileRequest
-	if !bind(c, &input) {
-		return
-	}
-	enforceTenant(c, &input.TenantID)
-	if c.IsAborted() {
-		return
-	}
-	if input.Operation != commoninference.OperationSemanticSegment || input.Modality != commoninference.ModalityImage {
-		invalidRequest(c)
-		return
-	}
-	result, err := h.runtime.ResolveProfile(c.Request.Context(), input)
-	respond(c, result, err)
+	h.resolveImageProfile(c, commoninference.OperationSemanticSegment)
 }
 
 // SemanticCheck godoc
@@ -65,12 +51,7 @@ func (h *Handler) ResolveSemanticProfile(c *gin.Context) {
 // @x-addp-required-permissions ["inference.semantic_segment.execute"]
 // @Router /internal/semantic/check [post]
 func (h *Handler) SemanticCheck(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
-	var input commoninference.SemanticExecution
-	if !bind(c, &input) {
-		return
-	}
-	h.runSemantic(c, input, nil)
+	checkImageExecution(c, h.runSemantic)
 }
 
 // SemanticWindow godoc
@@ -87,12 +68,7 @@ func (h *Handler) SemanticCheck(c *gin.Context) {
 // @x-addp-required-permissions ["inference.semantic_segment.execute"]
 // @Router /internal/semantic/window [post]
 func (h *Handler) SemanticWindow(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, (4<<20)+4096)
-	var input SemanticWindowRequest
-	if !bind(c, &input) {
-		return
-	}
-	h.runSemantic(c, input.Execution, &modelpackage.Window{Width: input.Width, Height: input.Height, RGB: input.RGB})
+	runImageWindow(c, h.runSemantic)
 }
 
 func (h *Handler) runSemantic(c *gin.Context, execution commoninference.SemanticExecution, window *modelpackage.Window) {
@@ -131,21 +107,7 @@ type DetectionResponse struct {
 // @x-addp-required-permissions ["inference.detection_profile.read"]
 // @Router /internal/detection/profiles/resolve [post]
 func (h *Handler) ResolveDetectionProfile(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
-	var input commoninference.ResolveProfileRequest
-	if !bind(c, &input) {
-		return
-	}
-	enforceTenant(c, &input.TenantID)
-	if c.IsAborted() {
-		return
-	}
-	if input.Operation != commoninference.OperationOrientedDetection || input.Modality != commoninference.ModalityImage {
-		invalidRequest(c)
-		return
-	}
-	result, err := h.runtime.ResolveProfile(c.Request.Context(), input)
-	respond(c, result, err)
+	h.resolveImageProfile(c, commoninference.OperationOrientedDetection)
 }
 
 // DetectionCheck godoc
@@ -161,12 +123,7 @@ func (h *Handler) ResolveDetectionProfile(c *gin.Context) {
 // @x-addp-required-permissions ["inference.oriented_detection.execute"]
 // @Router /internal/detection/check [post]
 func (h *Handler) DetectionCheck(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
-	var input commoninference.SemanticExecution
-	if !bind(c, &input) {
-		return
-	}
-	h.runDetection(c, input, nil)
+	checkImageExecution(c, h.runDetection)
 }
 
 // DetectionWindow godoc
@@ -183,12 +140,7 @@ func (h *Handler) DetectionCheck(c *gin.Context) {
 // @x-addp-required-permissions ["inference.oriented_detection.execute"]
 // @Router /internal/detection/window [post]
 func (h *Handler) DetectionWindow(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, (4<<20)+4096)
-	var input SemanticWindowRequest
-	if !bind(c, &input) {
-		return
-	}
-	h.runDetection(c, input.Execution, &modelpackage.Window{Width: input.Width, Height: input.Height, RGB: input.RGB})
+	runImageWindow(c, h.runDetection)
 }
 
 func (h *Handler) runDetection(c *gin.Context, execution commoninference.SemanticExecution, window *modelpackage.Window) {
@@ -203,4 +155,106 @@ func (h *Handler) runDetection(c *gin.Context, execution commoninference.Semanti
 		return
 	}
 	respond(c, DetectionResponse{Model: info, Boxes: boxes}, nil)
+}
+
+type PromptResponse struct {
+	Target string `json:"target"`
+	Mask   []byte `json:"mask,omitempty" swaggertype:"string" format:"byte"`
+}
+
+// ResolvePromptProfile godoc
+// @Summary 解析批量分割档案 | Resolve a batch segmentation profile
+// @Tags Inference Runtime
+// @Accept json
+// @Produce json
+// @Param request body commoninference.ResolveProfileRequest true "请求 | Request"
+// @Success 200 {object} commoninference.ResolveProfileResponse
+// @Failure 400,403,409,503 {object} commoninference.ErrorResponse
+// @Security BearerAuth
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["inference.prompt_profile.read"]
+// @Router /internal/prompt/profiles/resolve [post]
+func (h *Handler) ResolvePromptProfile(c *gin.Context) {
+	h.resolveImageProfile(c, commoninference.OperationPromptSegment)
+}
+
+// PromptCheck godoc
+// @Summary 核验批量分割执行与模型 | Check prompt execution and model
+// @Tags Inference Runtime
+// @Accept json
+// @Produce json
+// @Param request body commoninference.SemanticExecution true "请求 | Request"
+// @Success 200 {object} PromptResponse
+// @Failure 400,403,409,503 {object} commoninference.ErrorResponse
+// @Security BearerAuth
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["inference.prompt_segment.execute"]
+// @Router /internal/prompt/check [post]
+func (h *Handler) PromptCheck(c *gin.Context) {
+	checkImageExecution(c, h.runPrompt)
+}
+
+// PromptWindow godoc
+// @Summary 按冻结类别分割授权窗口 | Segment an authorized window for the bound class
+// @Description 按行返回二值掩膜，不返回交互会话。 | Returns a row-major binary mask without any interactive session.
+// @Tags Inference Runtime
+// @Accept json
+// @Produce json
+// @Param request body SemanticWindowRequest true "请求 | Request"
+// @Success 200 {object} PromptResponse
+// @Failure 400,403,409,503 {object} commoninference.ErrorResponse
+// @Security BearerAuth
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["inference.prompt_segment.execute"]
+// @Router /internal/prompt/window [post]
+func (h *Handler) PromptWindow(c *gin.Context) {
+	runImageWindow(c, h.runPrompt)
+}
+
+func (h *Handler) runPrompt(c *gin.Context, execution commoninference.SemanticExecution, window *modelpackage.Window) {
+	c.Header("Cache-Control", "no-store")
+	enforceTenant(c, &execution.TenantID)
+	if c.IsAborted() {
+		return
+	}
+	mask, err := h.runtime.PromptWindow(c.Request.Context(), execution, window)
+	respond(c, PromptResponse{Target: execution.PromptTarget, Mask: mask}, err)
+}
+
+func (h *Handler) resolveImageProfile(c *gin.Context, expected string) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
+	var input commoninference.ResolveProfileRequest
+	if !bind(c, &input) {
+		return
+	}
+	enforceTenant(c, &input.TenantID)
+	if c.IsAborted() {
+		return
+	}
+	if input.Operation != expected || input.Modality != commoninference.ModalityImage {
+		invalidRequest(c)
+		return
+	}
+	result, err := h.runtime.ResolveProfile(c.Request.Context(), input)
+	respond(c, result, err)
+}
+
+type imageExecutionHandler func(*gin.Context, commoninference.SemanticExecution, *modelpackage.Window)
+
+func checkImageExecution(c *gin.Context, run imageExecutionHandler) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
+	var input commoninference.SemanticExecution
+	if !bind(c, &input) {
+		return
+	}
+	run(c, input, nil)
+}
+
+func runImageWindow(c *gin.Context, run imageExecutionHandler) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, (4<<20)+4096)
+	var input SemanticWindowRequest
+	if !bind(c, &input) {
+		return
+	}
+	run(c, input.Execution, &modelpackage.Window{Width: input.Width, Height: input.Height, RGB: input.RGB})
 }

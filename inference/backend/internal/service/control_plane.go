@@ -330,7 +330,7 @@ func (s *ControlPlane) UpdateDeployment(ctx context.Context, actor Actor, id str
 	if next.ProviderConnectionID != current.ProviderConnectionID {
 		return nil, fmt.Errorf("%w: provider_connection_id is immutable", ErrInvalidRequest)
 	}
-	if provider.AdapterType == AdapterLocalCPU && (next.UpstreamModel != current.UpstreamModel || cpuOperation(current) != cpuOperation(next)) {
+	if provider.AdapterType == AdapterLocalCPU && (next.UpstreamModel != current.UpstreamModel || singleOperation(current) != singleOperation(next)) {
 		return nil, fmt.Errorf("%w: CPU model digest and operation are immutable", ErrInvalidRequest)
 	}
 	current.Name, current.UpstreamModel, current.Operations, current.Modalities, current.Dimension, current.ChatMaxOutputTokensParameter, current.ChatTemperatureMode, current.ChatThinkingMode, current.Status, current.UpdatedBy = next.Name, next.UpstreamModel, next.Operations, next.Modalities, next.Dimension, next.ChatMaxOutputTokensParameter, next.ChatTemperatureMode, next.ChatThinkingMode, next.Status, actor.PrincipalID

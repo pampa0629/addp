@@ -406,3 +406,10 @@ func TestDetectionProfileAndRevocation(t *testing.T) {
 		t.Fatal("stale execution returned boxes", boxes, err)
 	}
 }
+
+func (o *testSemanticOwner) ReadPromptExecution(context.Context, uint, string) (ci.SemanticExecution, error) {
+	if o.binding.PromptTarget == "" {
+		return ci.SemanticExecution{}, ErrForbidden
+	}
+	return o.binding, nil
+}

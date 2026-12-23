@@ -1,0 +1,46 @@
+{
+  "permissions": [
+    {
+      "key": "develop.prompt_execution.read",
+      "owner_module": "develop",
+      "action": "read",
+      "risk_level": "medium",
+      "allowed_scope_types": [
+        "tenant"
+      ],
+      "tenant_customizable": false,
+      "delegable": false,
+      "status": "active",
+      "name_i18n_key": "permissions.develop.prompt_execution.read.name",
+      "description_i18n_key": "permissions.develop.prompt_execution.read.description"
+    },
+    {
+      "key": "inference.prompt_profile.read",
+      "owner_module": "inference",
+      "action": "read",
+      "risk_level": "medium",
+      "allowed_scope_types": [
+        "tenant"
+      ],
+      "tenant_customizable": false,
+      "delegable": false,
+      "status": "active",
+      "name_i18n_key": "permissions.inference.prompt_profile.read.name",
+      "description_i18n_key": "permissions.inference.prompt_profile.read.description"
+    },
+    {
+      "key": "inference.prompt_segment.execute",
+      "owner_module": "inference",
+      "action": "execute",
+      "risk_level": "medium",
+      "allowed_scope_types": [
+        "tenant"
+      ],
+      "tenant_customizable": false,
+      "delegable": false,
+      "status": "active",
+      "name_i18n_key": "permissions.inference.prompt_segment.execute.name",
+      "description_i18n_key": "permissions.inference.prompt_segment.execute.description"
+    }
+  ]
+}

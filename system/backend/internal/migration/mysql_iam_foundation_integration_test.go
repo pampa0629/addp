@@ -1005,10 +1005,10 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 	})
 	t.Run("revision 49 to 50 grants knowledge runtime no source access", func(t *testing.T) {
 		for range 2 {
-			if err := MigrateMySQLIAMFoundation(db); err != nil {
+			if err := migrateSystemMySQL(db, mysqlIAMFoundationOwner, 50, "mysql_iam", installMySQLIAMCatalogThrough50); err != nil {
 				t.Fatal(err)
 			}
-			if err := RequireMySQLIAMFoundation(db); err != nil {
+			if err := schema.RequireMySQL(db, mysqlIAMFoundationOwner, 50); err != nil {
 				t.Fatal(err)
 			}
 			assertMySQLTenantRuntimes(t, db, tenantID, mysqlIAMTransferCDCWorkerV38, mysqlIAMSemanticV45, mysqlIAMKnowledgeV50)
@@ -1017,6 +1017,22 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
  WHERE p.owner_module='knowledge'`).Row().Scan(&count); err != nil || count != 0 {
 				t.Fatalf("unexpected Knowledge user grants: %d %v", count, err)
 			}
+		}
+	})
+	t.Run("revision 50 to 51 adds only prompt grants", func(t *testing.T) {
+		pool, err := db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		verify := promptUpgrade(t, pool)
+		for range 2 {
+			if err := MigrateMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+			if err := RequireMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+			verify()
 		}
 	})
 	if got, changedAt := wmsPermission(); got != id || !changedAt.Equal(updatedAt) {

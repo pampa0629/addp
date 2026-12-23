@@ -43,6 +43,27 @@ class Model:
             raise ValueError("invalid semantic segmentation profile")
 
 
+PROMPT_TARGETS = ("building", "road", "tree", "car")
+
+
+@dataclass(frozen=True)
+class PromptModel:
+    profile_id: str
+    profile_version: int
+    deployment_id: str
+    label: str
+    width = 1024
+    step = 832
+    threshold = .5
+    instance = None
+
+    def validate(self):
+        if (self.label not in PROMPT_TARGETS
+                or not all(isinstance(v, str) and v.strip() for v in (self.profile_id, self.deployment_id))
+                or type(self.profile_version) is not int or self.profile_version < 1):
+            raise ValueError("invalid batch segmentation profile")
+
+
 def validate_image_model(model):
     if (not all(isinstance(v, str) and v.strip() for v in (model.profile_id, model.deployment_id))
             or type(model.profile_version) is not int or model.profile_version < 1
@@ -195,8 +216,8 @@ def _instances(source, folder, planes, threshold, spec, check):
     return output
 
 
-def predict_grid(source, folder: Path, model: Model, scale: int,
-                 predict: Callable[[Model, bytes], tuple[Model, np.ndarray]], check: Callable[[], None], regions=None, *, multi_view=False):
+def predict_grid(source, folder: Path, model: Model | PromptModel, scale: int,
+                 predict: Callable[[Model | PromptModel, bytes], tuple[Model | PromptModel, np.ndarray]], check: Callable[[], None], regions=None, *, multi_view=False):
     """Compute one bounded window at a time, with global pixel alignment at both resamplings."""
     model.validate()
     if type(scale) is not int or scale not in (1, 2, 4):
@@ -267,8 +288,10 @@ def _predict_scale(source, folder, model, w, h, predict, check, regions, multi_v
             planes *= .25
         return planes, count
     scores.FlushCache()
+    # SAM masks are discrete labels. Interpolating them erodes small cars and narrow gaps.
+    resampling = "nearest" if isinstance(model, PromptModel) else "bilinear"
     restored = gdal.Translate("", scores, format="VRT", width=width, height=height,
-                              resampleAlg="bilinear") if (w, h) != (width, height) else scores
+                              resampleAlg=resampling) if (w, h) != (width, height) else scores
     return restored, count
 
 

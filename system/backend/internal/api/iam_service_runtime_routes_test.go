@@ -284,6 +284,7 @@ func TestSemanticInferenceDiscovery(t *testing.T) {
 	for _, route := range []struct{ path, other, permission string }{
 		{"/api/v1/system/runtime/semantic-inference", "/api/v1/system/runtime/detection-inference", "inference.semantic_segment.execute"},
 		{"/api/v1/system/runtime/detection-inference", "/api/v1/system/runtime/semantic-inference", "inference.oriented_detection.execute"},
+		{"/api/v1/system/runtime/prompt-inference", "/api/v1/system/runtime/semantic-inference", "inference.prompt_segment.execute"},
 	} {
 		path := route.path
 		for _, tc := range []struct {

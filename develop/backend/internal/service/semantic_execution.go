@@ -82,9 +82,10 @@ func trustedSemanticEngine(engine *models.Engine) bool {
 }
 
 type segmentationRequest struct {
-	detection bool
-	profileID string
-	instance  bool
+	promptTarget string
+	detection    bool
+	profileID    string
+	instance     bool
 }
 
 func segmentationFromDAG(def map[string]any) (segmentationRequest, error) {
@@ -104,11 +105,14 @@ func segmentationFromDAG(def map[string]any) (segmentationRequest, error) {
 	}
 	detection := byOp["oriented_object_detect"] != nil
 	review := byOp["building_review"] != nil
-	if detection && review {
+	prompt := byOp[inference.OperationPromptSegment] != nil
+	if detection && review || prompt && (review || detection || byOp["instance_segment"] != nil) {
 		return empty, errSemanticBinding
 	}
 	segmentOp, saveOp, saveInput := inference.OperationSemanticSegment, "raster_save", "input_raster"
-	if detection {
+	if prompt {
+		segmentOp = inference.OperationPromptSegment
+	} else if detection {
 		segmentOp, saveOp, saveInput = "oriented_object_detect", "candidate_save", "reviewed"
 	} else if review {
 		segmentOp, saveOp, saveInput = "building_review", "candidate_save", "reviewed"
@@ -119,6 +123,9 @@ func segmentationFromDAG(def map[string]any) (segmentationRequest, error) {
 		"raster_load": {"locator"},
 		segmentOp:     {"image", "model_profile_id", "scale", "threshold"},
 		saveOp:        {saveInput, "target_parent_locator", "target_name", "write_mode"},
+	}
+	if prompt {
+		fields[segmentOp] = []string{"image", "model_profile_id", "scale", "target"}
 	}
 	if detection || segmentOp == "instance_segment" {
 		fields[segmentOp] = append(fields[segmentOp], "multi_view")
@@ -193,7 +200,11 @@ func segmentationFromDAG(def map[string]any) (segmentationRequest, error) {
 			return empty, errSemanticBinding
 		}
 	}
-	return segmentationRequest{detection: detection, profileID: id, instance: segmentOp == "instance_segment"}, nil
+	target, _ := segment["target"].(string)
+	if prompt && !inference.ValidPromptTarget(target) {
+		return empty, errSemanticBinding
+	}
+	return segmentationRequest{promptTarget: target, detection: detection, profileID: id, instance: segmentOp == "instance_segment"}, nil
 }
 
 func (s *WorkflowEngineService) bindSemantic(ctx context.Context, resolver *workflowEngineAccessResolver, engine *models.Engine, request segmentationRequest, definition map[string]any) (*inference.SemanticExecution, error) {
@@ -202,7 +213,9 @@ func (s *WorkflowEngineService) bindSemantic(ctx context.Context, resolver *work
 		return nil, errSemanticBinding
 	}
 	op := inference.OperationSemanticSegment
-	if request.detection {
+	if request.promptTarget != "" {
+		op = inference.OperationPromptSegment
+	} else if request.detection {
 		op = inference.OperationOrientedDetection
 	}
 	id := request.profileID
@@ -218,7 +231,7 @@ func (s *WorkflowEngineService) bindSemantic(ctx context.Context, resolver *work
 		return nil, errSemanticBinding
 	}
 	bound := inference.SemanticExecution{
-		Detection: request.detection, Instance: request.instance, DispatchSHA256: digest,
+		PromptTarget: request.promptTarget, Detection: request.detection, Instance: request.instance, DispatchSHA256: digest,
 		TenantID: resolver.tenantID, ExecutionID: lease.ExecutionID, AuthorizationID: resolver.authorization.AuthorizationID,
 		Attempt: lease.Attempt, EngineID: engine.ID, ConnectionVersion: engine.ConnectionVersion, Profile: *profile,
 	}
@@ -253,7 +266,7 @@ func (s *SemanticExecutions) Read(ctx context.Context, tenant uint, id string) (
 	content, _ := mapValue(item.ExecutionConfig["content"])
 	def, _ := mapValue(content["workflow_definition"])
 	request, err := segmentationFromDAG(def)
-	if err != nil || request.profileID != b.Profile.ModelProfileID || request.instance != b.Instance || request.detection != b.Detection || workflowEngineIDFromExecutionConfig(item.ExecutionConfig) != b.EngineID {
+	if err != nil || request.profileID != b.Profile.ModelProfileID || request.promptTarget != b.PromptTarget || request.instance != b.Instance || request.detection != b.Detection || workflowEngineIDFromExecutionConfig(item.ExecutionConfig) != b.EngineID {
 		return empty, errSemanticBinding
 	}
 	system := s.system.WithTenantID(tenant)

@@ -1,13 +1,16 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { listSemanticProfiles, listDetectionProfiles } from '@/api/operator'
+import { listSemanticProfiles, listDetectionProfiles, listPromptProfiles } from '@/api/operator'
 import { useAuthStore } from '@/store/auth'
 
 export const semanticScales = [1, 2, 4]
 
-export const segmentationOperators = ['semantic_segment', 'instance_segment', 'building_review', 'oriented_object_detect']
+export const promptTargets = ['building', 'road', 'tree', 'car']
+
+export const segmentationOperators = ['prompt_segment', 'semantic_segment', 'instance_segment', 'building_review', 'oriented_object_detect']
 
 export function profileField(operator, key) {
+  if (operator === 'prompt_segment' && key === 'model_profile_id') return 'promptModel'
   if (operator === 'oriented_object_detect') {
     if (key === 'model_profile_id') return 'detectionModel'
     if (key === 'threshold') return 'detectionThreshold'
@@ -18,8 +21,10 @@ export function profileField(operator, key) {
 // The picker, node summary and preflight must agree even after a profile is rebound.
 export function semanticSelection(catalog, operator, id) {
   const detection = operator === 'oriented_object_detect'
-  const { profiles, status } = detection ? catalog.detection : catalog
+  const prompt = operator === 'prompt_segment'
+  const { profiles, status } = prompt ? catalog.prompt : detection ? catalog.detection : catalog
   const choices = profiles.filter(profile => {
+    if (prompt) return true
     if (!profile.verified) return false
     if (operator === 'instance_segment') return profile.instance_markers
     if (operator === 'building_review') return profile.building_foreground
@@ -35,6 +40,7 @@ export function semanticSelection(catalog, operator, id) {
   if (!problem && !choices.length) {
     problem = profiles.some(profile => !profile.verified) ? 'unverified' : 'noMatch'
   }
+  if (prompt && problem === 'empty') problem = 'promptEmpty'
   if (detection && problem === 'empty') problem = 'detectionEmpty'
   return { choices, selected, problem, status }
 }
@@ -50,7 +56,7 @@ export function segmentationTemplate(operator) {
     ...loaders.map(name => ({ id: `${name}_1`, operator: name, depends_on: [], params: {} })),
     {
       id: segmentId, operator, depends_on: loaders.map(name => `${name}_1`),
-      params: { image: refTo('raster_load_1'), ...(review ? { candidates: refTo('candidate_load_1') } : {}), scale: 1 }
+      params: { image: refTo('raster_load_1'), ...(operator === 'prompt_segment' ? { target: 'building' } : {}), ...(review ? { candidates: refTo('candidate_load_1') } : {}), scale: 1 }
     },
     {
       id: `${save}_1`, operator: save, depends_on: [segmentId],
@@ -70,6 +76,9 @@ export function useSemanticWorkflow(engine, operators, workflow, resetValidation
   })
   const canRead = computed(() => auth.hasPermission('inference.model_label.read'))
   const tenant = computed(() => auth.authContext?.context?.tenant_id)
+  const promptAvailable = computed(() => operators.value.some(op =>
+    op.name === 'prompt_segment' && op.engine_type === 'ai_workflow'))
+  const prompt = ref({ profiles: [], status: '' })
   const detectionAvailable = computed(() => operators.value.some(op =>
     op.name === 'oriented_object_detect' && op.engine_type === 'ai_workflow'))
   const segmentation = ref({ profiles: [], status: '' })
@@ -83,8 +92,8 @@ export function useSemanticWorkflow(engine, operators, workflow, resetValidation
       if (request !== revision) return
       if (!Array.isArray(profiles) || !profiles.every(profile =>
         typeof profile?.id === 'string' && profile.id && typeof profile.name === 'string' &&
-        typeof profile.verified === 'boolean' && typeof profile.instance_markers === 'boolean' &&
-        typeof profile.building_foreground === 'boolean'
+        (target === prompt || typeof profile.verified === 'boolean' && typeof profile.instance_markers === 'boolean' &&
+        typeof profile.building_foreground === 'boolean')
       )) throw new TypeError()
       target.value = { profiles, status: profiles.length ? '' : 'empty' }
     } catch (error) {
@@ -96,19 +105,21 @@ export function useSemanticWorkflow(engine, operators, workflow, resetValidation
     const request = ++revision
     const status = tenant.value && canRead.value ? '' : 'denied'
     segmentation.value = { profiles: [], status }
+    prompt.value = { profiles: [], status: status || 'unavailable' }
     detection.value = { profiles: [], status: status || 'unavailable' }
     if (!enabled.value) return
     resetValidation()
     if (status) return
     await Promise.all([
       load(segmentation, listSemanticProfiles, request),
+      promptAvailable.value && load(prompt, listPromptProfiles, request),
       detectionAvailable.value && load(detection, listDetectionProfiles, request)
     ])
   }
 
-  watch([() => enabled.value && engine.value.id, tenant, canRead, detectionAvailable], refresh, { immediate: true })
+  watch([() => enabled.value && engine.value.id, tenant, canRead, detectionAvailable, promptAvailable], refresh, { immediate: true })
 
-  const catalog = computed(() => enabled.value ? { ...segmentation.value, detection: detection.value } : null)
+  const catalog = computed(() => enabled.value ? { ...segmentation.value, detection: detection.value, prompt: prompt.value } : null)
 
   function semanticIssues(definition) {
     const issues = []
@@ -120,6 +131,10 @@ export function useSemanticWorkflow(engine, operators, workflow, resetValidation
           code, path: `workflow_definition.tasks[${index}].params.${name}`,
           message: t(`develop.semantic.${code}`)
         })
+      }
+      if (operator === 'prompt_segment') {
+        if (!promptTargets.includes(params.target)) issue('target', 'invalidTarget')
+        if (!params.model_profile_id) issue('model_profile_id', 'choose')
       }
       if (params.model_profile_id) {
         const { problem } = semanticSelection(catalog.value, operator, params.model_profile_id)
