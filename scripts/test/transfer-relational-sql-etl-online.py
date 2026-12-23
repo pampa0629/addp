@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import io
@@ -78,6 +78,12 @@ WIDE_TARGET = "addp_wide_target"
 WIDE_DOWNSTREAM = "addp_wide_downstream"
 WIDE_FIELDS = tuple(f"field_{i:04d}" for i in range(500))
 MONGODB_SOURCE = "transfer_fixture.activities"
+MONGODB_DOCUMENTS = {
+    MONGODB_SOURCE: {"activity-1": "active", "activity-2": "inactive", "activity-3": "active"},
+    "transfer_neighbor.activities": {"other": "neighbor"},
+    "transfer_fixture.later": {"future": "same-db"},
+    "transfer_neighbor.later": {"future": "other-db"},
+}
 MONGODB_TARGET = "addp_online_transfer_mongodb_ods"
 MONGODB_FIELDS = (
     ("_id", "activity_id"), ("status", "activity_status"),
@@ -158,7 +164,7 @@ def run_header_failures(client, initializer, repository, identity, target_engine
     locators = {fmt: f"addp://engine/{source_engine}/path/{path}?type=object" for fmt, path in source_paths.items()}
     scan = wait_for_scan(initializer, source_engine, time.monotonic() + timeout,
                          scan_depth="basic", targets=list(locators.values()))
-    grants = REGISTRATION.ExactFileMetadataGrants(initializer, client, tenant, scan_preparation=True)
+    grants = REGISTRATION.ExactFileMetadataGrants(initializer, client, tenant, scan_preparation=True, table_write_preparation=True)
     baseline = header_target_snapshot(repository)
     cases = {}
     try:
@@ -406,7 +412,7 @@ def run_binary_roundtrip(client, initializer, repository, run_id, identity, targ
     source_scan = wait_for_scan(initializer, source_engine_id, time.monotonic() + timeout,
                                 targets=[f"addp://engine/{source_engine_id}/path/{namespace}/{table}?type=table"])
     grant, = REGISTRATION.initialize_exact_record_read_grants(initializer, client, int(identity["tenant_id"]),
-        [(source_engine_id, "database", namespace, table)], scan_preparation=True)
+        [(source_engine_id, "database", namespace, table)], scan_preparation=True, table_write_preparation=True)
     grant_id = str(uuid.UUID(grant["request_id"]))
     try:
         execution = execute_binary_roundtrip(client, identity, source_engine_id, target_engine_id, target_source, name, timeout, owned_ids)
@@ -834,7 +840,7 @@ def verify_upload_visibility(client, initializer, identity, engine_id, items):
         raise SuiteError("uploaded MinIO items must remain hidden before metadata grants")
     expected = {item["full_name"]: item for item in items}
     ids = {positive_int(item.get("id"), "uploaded item id") for item in items}
-    grants = REGISTRATION.ExactFileMetadataGrants(initializer, client, tenant, scan_preparation=True)
+    grants = REGISTRATION.ExactFileMetadataGrants(initializer, client, tenant, scan_preparation=True, table_write_preparation=True)
     expires_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(timespec="seconds")
     receipts = []
     try:
@@ -1041,6 +1047,50 @@ def run_manager_import(client, engine_id, identity, timeout, owned_ids, outsider
     return proof
 
 
+@contextmanager
+def disposable_target_writes(initializer, client, tenant, engine, recipient):
+    """Only the disposable PostgreSQL public schema. No read implied or issued."""
+    if os.environ.get("ONLINE_SUITE") not in ("transfer-relational-sql-etl", "transfer-delimited-headers"):
+        raise SuiteError("target writes require the disposable Transfer suite")
+    import_module("scripts.test.orchestrator-execution-faults").deployment_secret()
+    actor, user = REGISTRATION.source_grant_participants(
+        initializer, client, tenant, scan_preparation=True, table_write_preparation=True)
+    if user != recipient:
+        raise SuiteError("Transfer target write recipient mismatch")
+    path = REGISTRATION.ExactRecordGrants.target(engine, "public", SOURCE_TABLE, "table", "schema")
+    path["segments"].pop()
+    route = f"/api/v1/system/engines/{engine}/access_grants"
+    issued = {}
+    revoked = []
+
+    def withdraw(command):
+        reply = initializer.request("POST", f"{route}/{command}/revoke",
+                                    (200,) if command in issued.values() else (200, 404),
+                                    {"reason": "Finish disposable Transfer target writes"})
+        if reply.status == 200:
+            if reply.payload.get("request_id") != command or reply.payload.get("revoked_request_ids") != [command]:
+                raise SuiteError("Transfer target withdrawal did not match the original command")
+            revoked.append(command)
+
+    with ExitStack() as cleanup:
+        for action in ("create", "insert", "drop"):
+            command = str(uuid.uuid4())
+            rule = dict(request_id=command, catalog_path=path, node_recursive=True, action=action,
+                        recipient_type="user", recipient_id=user, expiry_mode="until_revoked")
+            body = dict(rule, reason="Disposable Transfer snapshot creation, loading and replacement")
+            if action == "drop":
+                body["confirm_drop_grant"] = True
+            cleanup.callback(withdraw, command)
+            row = _object(initializer.request("POST", route, (201,), body).payload, "Transfer target write")
+            issued[action] = command
+            if (any(row.get(key) != value for key, value in rule.items())
+                    or row.get("approval_mode") != "independent" or row.get("operator_principal_id") != actor
+                    or row.get("engine_id") != str(engine) or row.get("node_recursive") is not True
+                    or row.get("revocation") or row.get("expires_at") or row.get("item_fingerprint")):
+                raise SuiteError("Transfer target write scope or issuer mismatch")
+        yield dict(scope=path, principal_id=user, grants=issued, revoked=revoked)
+
+
 def import_grant_history(authorizer, engine_id, identity, execution_id, *, target=IMPORT_TARGET):
     query = urllib.parse.urlencode({"table_search": target, "recipient_type": "user",
                                     "recipient_id": identity["principal_id"], "page_size": 100})
@@ -1052,10 +1102,20 @@ def import_grant_history(authorizer, engine_id, identity, execution_id, *, targe
         {"term": "schema", "kind": "namespace", "name": "public"},
         {"term": "table", "kind": "table", "name": target},
     ]}
-    if listing.get("total") != len(rows) or len(rows) > 1:
+    creators = [row for row in rows if row.get("approval_mode") == "table_creator"]
+    production = [row for row in rows if row.get("approval_mode") != "table_creator"]
+    if listing.get("total") != len(rows) or len(production) > 1:
         raise SuiteError("import Grant history is incomplete or contains duplicates")
-    if rows:
-        row = _object(rows[0], "import Grant")
+    if creators:
+        actions = {"insert", "update", "delete", "overwrite", "alter_schema", "drop"}
+        if (not production or not production[0].get("request_id") or len(creators) != len(actions)
+                or {r.get("action") for r in creators} != actions
+                or any(r.get("creator_origin_id") != production[0]["request_id"] or r.get("catalog_path") != path
+                       or r.get("recipient_type") != "user" or r.get("recipient_id") != identity["principal_id"]
+                       for r in creators)):
+            raise SuiteError("unexpected creator grants in import history")
+    if production:
+        row = _object(production[0], "import Grant")
         if (row.get("catalog_path") != path or row.get("production_execution_id") != execution_id
                 or row.get("approval_mode") != "task_production" or row.get("producer_owner") != "transfer"
                 or row.get("recipient_type") != "user" or row.get("recipient_id") != identity["principal_id"]):
@@ -1298,7 +1358,7 @@ def verify_rustfs_node_read(client, initializer, repository, tenant, engine, cur
 def run_rustfs_orders(client, checker, initializer, outsider, identity, repository, source_engine,
                       target_engine, name, timeout, owned_ids):
     tenant_id = int(identity["tenant_id"])
-    actor, recipient = REGISTRATION.source_grant_participants(initializer, client, tenant_id, scan_preparation=True)
+    actor, recipient = REGISTRATION.source_grant_participants(initializer, client, tenant_id, scan_preparation=True, table_write_preparation=True)
     context = checker.request("GET", "/api/v1/system/auth/context", (200,)).payload
     checker_id = context["principal"]["id"]
     permissions = {permission for role in context["authorization"]["role_assignments"]
@@ -1453,7 +1513,7 @@ def verify_import_target_access(client, engine_id, visible):
         if (result.get("preview_type") != "table" or not isinstance(rows, list) or len(rows) != 2
                 or {(row.get("id"), row.get("label")) for row in rows} != {(1, "alpha"), (2, "beta")}):
             raise SuiteError("Manager did not preview the two imported points")
-    elif set(result) - {"error", "error_code"} or not result.get("error") or result.get("error_code") == "security_protection_required":
+    elif not REGISTRATION.manager_source_denied(result):
         raise SuiteError("Manager preview did not prove denial at the source Grant boundary")
 
 
@@ -1639,10 +1699,10 @@ def verify_import_private_access(outsider, task_id, owner_identity, timeout):
     identity = validate_user_identity(outsider, int(owner_identity["tenant_id"]))
     if identity["principal_id"] == owner_identity["principal_id"]:
         raise SuiteError("import private-source proof requires a distinct User")
-    return verify_unreadable_source_execution(outsider, task_id, timeout)
+    return verify_unreadable_source_execution(outsider, task_id, timeout, expected_code="data_protection_required")
 
 
-def verify_unreadable_source_execution(client, task_id, timeout):
+def verify_unreadable_source_execution(client, task_id, timeout, *, expected_code="transfer_execution_authorization_denied"):
     started = _object(client.request("POST", f"/api/v1/transfer/task-definitions/{task_id}/start", (200,)).payload, "denied source execution")
     identifier = started.get("execution_id")
     if not isinstance(identifier, str) or str(uuid.UUID(identifier)) != identifier:
@@ -1653,7 +1713,7 @@ def verify_unreadable_source_execution(client, task_id, timeout):
         assert_transfer_execution_projection(result)
         if result.get("status") in SUPPORT.TERMINAL_STATUSES:
             if (result.get("execution_id") != identifier or result.get("status") != "failed"
-                    or result.get("error_details", {}).get("code") != "data_protection_required"
+                    or result.get("error_details", {}).get("code") != expected_code
                     or result.get("records_read") != 0 or result.get("records_written") != 0
                     or "metadata_scan" in result.get("metadata", {})):
                 raise SuiteError("unreadable source was not rejected before reading and writing")
@@ -1962,12 +2022,81 @@ class TransferScenarioReadGrants(REGISTRATION.ExactRecordGrants):
             raise REGISTRATION.MetadataGrantError(phase, "read_observation_invalid")
 
 
+def check_mongodb_preview(client, route, name):
+    preview = _object(client.request("GET", route, (200,)).payload, "MongoDB collection preview")
+    rows = _array(_object(preview.get("data"), "MongoDB preview data").get("rows"), "MongoDB preview rows")
+    expected = MONGODB_DOCUMENTS[name]
+    if (preview.get("preview_type") != "table" or len(rows) != len(expected)
+            or {_object(row, "MongoDB document").get("_id"): row.get("status") for row in rows} != expected):
+        raise SuiteError("MongoDB Manager preview differs from fixture documents")
+    return len(rows)
+
+
+def verify_mongodb_nodes(grants, tenant, engine, original, timeout, proof, task_id):
+    client = grants.consumer
+    items = {MONGODB_SOURCE: original}
+    scans = {MONGODB_SOURCE: proof["scan_execution_id"]}
+    repository = Path(os.environ.get("ADDP_ONLINE_REPOSITORY", Path(__file__).parents[2])).resolve()
+
+    def scan(name, action=None):
+        if action:
+            subprocess.run(["bash", "business/scripts/online-transfer-relational-sql-etl-fixture.sh", action],
+                           cwd=repository, check=True, timeout=30)
+        locator = f"addp://engine/{engine}/path/{name.replace('.', '/')}?type=collection"
+        execution = wait_for_scan(grants.authorizer, engine, time.monotonic() + timeout, targets=[locator])
+        item = read_scanned_fixture_item(tenant, engine, execution, name)
+        if execution in scans.values() or item["id"] in {row["id"] for row in items.values()}:
+            raise SuiteError("MongoDB node proof reused a scan or collection")
+        scans[name], items[name] = execution, item
+
+    def observe(allowed):
+        results = {}
+        for name, item in items.items():
+            target = grants.target(engine, *name.split("."), "collection")
+            grants.observe(target, name in allowed)
+            route = "/api/v1/meta/items/by-catalog-path?" + urllib.parse.urlencode(dict(engine_id=engine, catalog_path=name))
+            preview = fixture_table_preview_route(SUPPORT.build_item_locator(engine, item))
+            if name in allowed:
+                visible = client.request("GET", route, (200,)).payload
+                if any(visible.get(k) != item[k] for k in ("id", "engine_id", "full_name", "item_type", "fingerprint")):
+                    raise SuiteError("MongoDB visible collection differs from scanned identity")
+                results[name] = dict(status=200, rows=check_mongodb_preview(client, preview, name))
+            else:
+                client.request("GET", route, (404,))
+                denied = client.request("GET", preview, (403,)).payload
+                if not REGISTRATION.manager_source_denied(denied):
+                    raise SuiteError("MongoDB Manager did not prove source denial")
+                results[name] = dict(status=403, hidden=True)
+        return results
+
+    scan("transfer_neighbor.activities")
+    observe(set())
+    target = grants.target(engine, *MONGODB_SOURCE.split("."), "collection")
+    database = dict(target, segments=target["segments"][:-1])
+    with REGISTRATION.sole_node_read(grants, database, recursive=False) as direct:
+        direct["before_insert"] = observe({MONGODB_SOURCE})
+        scan("transfer_fixture.later", "mongodb-node-seed")
+        direct["after_insert"] = observe({MONGODB_SOURCE, "transfer_fixture.later"})
+    direct["after_revoke"] = observe(set())
+    root = dict(target, segments=target["segments"][:1])
+    with REGISTRATION.sole_node_read(grants, root, recursive=True, lifetime=60) as whole:
+        whole["before_insert"] = observe(set(items))
+        scan("transfer_neighbor.later", "mongodb-root-seed")
+        whole["after_insert"] = observe(set(items))
+    whole["after_expiry"] = observe(set())
+    rejected = verify_unreadable_source_execution(client, task_id, timeout)
+    if rejected in [proof["rejected_execution_id"], *proof["successful_execution_ids"]]:
+        raise SuiteError("MongoDB expiry reused an earlier execution")
+    whole["rejected_execution_id"] = rejected
+    return dict(scans=scans, item_ids={name: row["id"] for name, row in items.items()}, database=direct, engine=whole)
+
+
 @contextmanager
 def mongodb_source_access(initializer, client, tenant_id, engine_id, timeout):
     if os.environ.get("ONLINE_SUITE") != "transfer-relational-sql-etl":
         raise SuiteError("MongoDB source Grant requires its dedicated Hosted suite")
     import_module("scripts.test.orchestrator-execution-faults").deployment_secret()
-    grants = TransferScenarioReadGrants(initializer, client, tenant_id, action="read", scan_preparation=True)
+    grants = TransferScenarioReadGrants(initializer, client, tenant_id, action="read", scan_preparation=True, table_write_preparation=True)
     namespace, collection = MONGODB_SOURCE.split(".")
     target = grants.target(engine_id, namespace, collection, "collection")
     route = "/api/v1/meta/items/by-catalog-path?" + urllib.parse.urlencode({
@@ -2000,13 +2129,8 @@ def mongodb_source_access(initializer, client, tenant_id, engine_id, timeout):
                 or source.get("fingerprint") != receipt["item_fingerprint"]):
             raise SuiteError("MongoDB source Grant and visible DataItem identity differ")
         positive_int(source.get("id"), "MongoDB source item id")
-        preview = _object(client.request("GET", preview_route, (200,)).payload, "MongoDB collection preview")
-        rows = _array(_object(preview.get("data"), "MongoDB preview data").get("rows"), "MongoDB preview rows")
-        expected = {"activity-1": "active", "activity-2": "inactive", "activity-3": "active"}
-        if (preview.get("preview_type") != "table" or len(rows) != len(expected)
-                or {_object(row, "MongoDB document").get("_id"): row.get("status") for row in rows} != expected):
-            raise SuiteError("MongoDB Manager preview differs from the three fixture documents")
-        proof.update(source_item_id=source["id"], visible_after_grant=True, preview_rows_verified=len(rows))
+        count = check_mongodb_preview(client, preview_route, MONGODB_SOURCE)
+        proof.update(source_item_id=source["id"], visible_after_grant=True, preview_rows_verified=count)
         state.update(source=source, scan_execution_id=scan)
         artifact.write_text(json.dumps(proof, sort_keys=True) + "\n")
         yield state
@@ -2049,8 +2173,10 @@ def mongodb_source_access(initializer, client, tenant_id, engine_id, timeout):
                     raise SuiteError("MongoDB proof requires two actual transfers and verified ODS access lifecycle")
                 proof["successful_execution_ids"] = [str(uuid.UUID(identifier)) for identifier in identifiers]
                 proof["rejected_execution_id"] = verify_unreadable_source_execution(client, transfer["task_id"], timeout)
-                proof.update(result="passed", records_per_execution=3, task_id=transfer["task_id"],
-                             rejected_before_read_write=True)
+                if not scenario_failed:
+                    proof["node_grants"] = verify_mongodb_nodes(grants, tenant_id, engine_id, scanned, timeout, proof, transfer["task_id"])
+                    proof.update(result="passed", records_per_execution=3, task_id=transfer["task_id"],
+                                 rejected_before_read_write=True)
             artifact.write_text(json.dumps(proof, sort_keys=True) + "\n")
         except Exception:
             proof["result"] = "failed"
@@ -2075,8 +2201,8 @@ def fixture_table_preview_route(locator):
 def read_scanned_fixture_item(tenant_id, engine_id, scan_id, name, *, execution_id=None):
     if name in (MONGODB_TARGET, DIM_TARGET, DWD_TARGET):
         full_name, kind = "public." + name, "table"
-    elif name == MONGODB_SOURCE:
-        full_name, kind = MONGODB_SOURCE, "collection"
+    elif name in MONGODB_DOCUMENTS:
+        full_name, kind = name, "collection"
     elif name == "addp-demo/tables-other/node-future.parquet":
         full_name, kind = name, "object"
     else:
@@ -2906,65 +3032,69 @@ def main(*, delimited_headers: bool = False) -> int:
         os.environ.pop("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
         repository = Path(os.environ.get("ADDP_ONLINE_REPOSITORY", Path(__file__).parents[2])).resolve()
         if delimited_headers:
-            report = run_delimited_headers(
-                client, initializer, repository, identity_report, engine_id, owned_name, run_id, convergence_timeout, owned_ids,
-            )
+            wait_for_scan(initializer, engine_id, deadline)
+            with disposable_target_writes(initializer, client, tenant_id, engine_id, identity_report["principal_id"]) as target_writes:
+                report = run_delimited_headers(
+                    client, initializer, repository, identity_report, engine_id, owned_name, run_id, convergence_timeout, owned_ids,
+                )
+            report["target_writes"] = target_writes
             print(json.dumps(report, sort_keys=True))
             return 0
 
         scan_execution_id = wait_for_scan(initializer, engine_id, deadline)
         REGISTRATION.initialize_exact_record_read_grants(initializer, client, tenant_id,
-            [(engine_id, "schema", "public", SOURCE_TABLE)], scan_preparation=True)
+            [(engine_id, "schema", "public", SOURCE_TABLE)], scan_preparation=True, table_write_preparation=True)
         source = find_item(client, engine_id, f"public.{SOURCE_TABLE}", "table")
-        rustfs_orders = run_rustfs_orders(client, checker, initializer, outsider, identity_report, repository,
-                                         rustfs_engine_id, engine_id, owned_name, convergence_timeout, owned_ids)
-        try:
-            source_commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repository,
-                                           capture_output=True, text=True, timeout=10)
-        except subprocess.TimeoutExpired as error:
-            raise SuiteError("RustFS order receipt could not read the source commit") from error
-        commit = source_commit.stdout.strip()
-        if source_commit.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}", commit):
-            raise SuiteError("RustFS order receipt requires the actual source commit")
-        receipt = {
-            "schema_version": "addp.transfer-rustfs-orders/v1", "result": "passed", "run_id": run_id,
-            "git_commit": commit, "tenant_id": tenant_id, "principal_id": identity_report["principal_id"],
-            "source_engine_id": rustfs_engine_id, "source_object": RUSTFS_ORDERS_SOURCE,
-            "target_engine_id": engine_id, "target_table": f"public.{RUSTFS_ORDERS_TARGET}",
-            "checks": {"read_only_precheck": True, "postgresql_values_and_column_types": True,
-                       "manager_preview_values_and_columns": True, "source_read_denied_before_grant": True,
-                       "outsider_source_read_denied": True, "outsider_preview_denied": True,
-                       "source_read_denied_after_revoke": True, "target_preview_denied_after_revoke": True},
-            **rustfs_orders,
-        }
-        artifact = Path(required_environment("ADDP_ONLINE_ARTIFACT_DIR")) / "rustfs-orders.json"
-        artifact.write_text(json.dumps(receipt, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
-        binary = run_binary_roundtrip(client, initializer, repository, run_id, identity_report, engine_id, source, owned_name,
-                                      convergence_timeout, owned_ids)
-        wait_manager_read_boundary(client, engine_id, time.monotonic() + convergence_timeout)
-        object_upload = run_object_upload(client, initializer, repository, identity_report, convergence_timeout)
-        header_failures = run_header_failures(client, initializer, repository, identity_report, engine_id, owned_name, convergence_timeout, owned_ids)
-        manager_import = run_manager_import_with_grant(client, engine_id, identity_report, convergence_timeout, owned_ids, outsider, initializer)
-        record_manager_import_receipt(repository, required_environment("ADDP_ONLINE_ARTIFACT_DIR"), run_id, identity_report, engine_id, manager_import)
-        trace_visibility = record_scan_trace_receipt(client, outsider, identity_report, outsider_identity, object_upload, manager_import)
-        lineage = run_native_lineage(client, engine_id, source, owned_name, convergence_timeout, owned_ids)
+        with disposable_target_writes(initializer, client, tenant_id, engine_id, identity_report["principal_id"]) as target_writes:
+            rustfs_orders = run_rustfs_orders(client, checker, initializer, outsider, identity_report, repository,
+                                             rustfs_engine_id, engine_id, owned_name, convergence_timeout, owned_ids)
+            try:
+                source_commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repository,
+                                               capture_output=True, text=True, timeout=10)
+            except subprocess.TimeoutExpired as error:
+                raise SuiteError("RustFS order receipt could not read the source commit") from error
+            commit = source_commit.stdout.strip()
+            if source_commit.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}", commit):
+                raise SuiteError("RustFS order receipt requires the actual source commit")
+            receipt = {
+                "schema_version": "addp.transfer-rustfs-orders/v1", "result": "passed", "run_id": run_id,
+                "git_commit": commit, "tenant_id": tenant_id, "principal_id": identity_report["principal_id"],
+                "source_engine_id": rustfs_engine_id, "source_object": RUSTFS_ORDERS_SOURCE,
+                "target_engine_id": engine_id, "target_table": f"public.{RUSTFS_ORDERS_TARGET}",
+                "checks": {"read_only_precheck": True, "postgresql_values_and_column_types": True,
+                           "manager_preview_values_and_columns": True, "source_read_denied_before_grant": True,
+                           "outsider_source_read_denied": True, "outsider_preview_denied": True,
+                           "source_read_denied_after_revoke": True, "target_preview_denied_after_revoke": True},
+                **rustfs_orders,
+            }
+            artifact = Path(required_environment("ADDP_ONLINE_ARTIFACT_DIR")) / "rustfs-orders.json"
+            artifact.write_text(json.dumps(receipt, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
+            binary = run_binary_roundtrip(client, initializer, repository, run_id, identity_report, engine_id, source, owned_name,
+                                          convergence_timeout, owned_ids)
+            wait_manager_read_boundary(client, engine_id, time.monotonic() + convergence_timeout)
+            object_upload = run_object_upload(client, initializer, repository, identity_report, convergence_timeout)
+            header_failures = run_header_failures(client, initializer, repository, identity_report, engine_id, owned_name, convergence_timeout, owned_ids)
+            manager_import = run_manager_import_with_grant(client, engine_id, identity_report, convergence_timeout, owned_ids, outsider, initializer)
+            record_manager_import_receipt(repository, required_environment("ADDP_ONLINE_ARTIFACT_DIR"), run_id, identity_report, engine_id, manager_import)
+            trace_visibility = record_scan_trace_receipt(client, outsider, identity_report, outsider_identity, object_upload, manager_import)
+            lineage = run_native_lineage(client, engine_id, source, owned_name, convergence_timeout, owned_ids)
 
-        with mongodb_source_access(initializer, client, tenant_id, mongodb_engine_id, convergence_timeout) as mongodb_access:
-            del initializer
-            mongodb_scan = mongodb_access["scan_execution_id"]
-            mongodb_source = mongodb_access["source"]
-            mongodb_lineage = run_mongodb_lineage(client, mongodb_engine_id, engine_id, mongodb_source, source, owned_name, convergence_timeout, owned_ids,
-                                                  access=mongodb_access, identity=identity_report)
-            mongodb_access["transfer"] = mongodb_lineage
-            with fixture_table_read_access(client, mongodb_access["grants"], tenant_id, engine_id, scan_execution_id, commit, DIM_TARGET) as dim_access:
-                dim_access["orchestrated_read"] = verify_dim_read_orchestration(client, engine_id, tenant_id, owned_name, convergence_timeout, owned_paths)
-                with fixture_table_read_access(client, mongodb_access["grants"], tenant_id, engine_id, scan_execution_id, commit, DWD_TARGET) as dwd_access:
-                    chain = run_orchestrated_lineage(client, engine_id, tenant_id, mongodb_lineage, owned_name, convergence_timeout, owned_paths, dwd_access=dwd_access)
-                    wide = run_wide_lineage(client, engine_id, owned_name, convergence_timeout, owned_ids)
-                    write_failures = run_write_failures(client, engine_id, owned_name, convergence_timeout, owned_ids)
-                    browser = run_browser(repository, dict(os.environ), owned_name, lineage, mongodb_lineage, chain, wide, write_failures, header_failures)
-                    verify_browser_query_transformations(client, engine_id, source, convergence_timeout)
-                    multi = run_multi_source_lineage(client, engine_id, source, lineage, owned_name, convergence_timeout, owned_ids)
+            with mongodb_source_access(initializer, client, tenant_id, mongodb_engine_id, convergence_timeout) as mongodb_access:
+                del initializer
+                mongodb_scan = mongodb_access["scan_execution_id"]
+                mongodb_source = mongodb_access["source"]
+                mongodb_lineage = run_mongodb_lineage(client, mongodb_engine_id, engine_id, mongodb_source, source, owned_name, convergence_timeout, owned_ids,
+                                                      access=mongodb_access, identity=identity_report)
+                mongodb_access["transfer"] = mongodb_lineage
+                with fixture_table_read_access(client, mongodb_access["grants"], tenant_id, engine_id, scan_execution_id, commit, DIM_TARGET) as dim_access:
+                    dim_access["orchestrated_read"] = verify_dim_read_orchestration(client, engine_id, tenant_id, owned_name, convergence_timeout, owned_paths)
+                    with fixture_table_read_access(client, mongodb_access["grants"], tenant_id, engine_id, scan_execution_id, commit, DWD_TARGET) as dwd_access:
+                        chain = run_orchestrated_lineage(client, engine_id, tenant_id, mongodb_lineage, owned_name, convergence_timeout, owned_paths, dwd_access=dwd_access)
+                        wide = run_wide_lineage(client, engine_id, owned_name, convergence_timeout, owned_ids)
+                        write_failures = run_write_failures(client, engine_id, owned_name, convergence_timeout, owned_ids)
+                        browser = run_browser(repository, dict(os.environ), owned_name, lineage, mongodb_lineage, chain, wide, write_failures, header_failures)
+                        verify_browser_query_transformations(client, engine_id, source, convergence_timeout)
+                        multi = run_multi_source_lineage(client, engine_id, source, lineage, owned_name, convergence_timeout, owned_ids)
         cleanup_definitions(client, owned_paths)
         cleanup_tasks(client, owned_ids)
         owned_ids.clear()
@@ -2996,6 +3126,7 @@ def main(*, delimited_headers: bool = False) -> int:
             "header_failures": header_failures,
             "clickhouse_binary_roundtrip": binary,
             "rustfs_orders": rustfs_orders,
+            "target_writes": target_writes,
             "created_resources": 20 + len(header_failures["cases"]),
             "deleted_resources": 20 + len(header_failures["cases"]),
             "residual_resources": 0,

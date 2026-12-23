@@ -913,9 +913,9 @@ func TestTransferLineageFixtureUsesExactConsumerPermissions(t *testing.T) {
 	if err != nil || len(permissions) != 23 || !needsEngineProvisioner("transfer-relational-sql-etl") {
 		t.Fatalf("invalid transfer identity contract: %v %v", permissions, err)
 	}
-	wantInitializer := append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read")
-	if !slices.Equal(suiteSourceInitializerPermissions("transfer-relational-sql-etl"), wantInitializer) {
-		t.Fatal("Transfer requires a separate source Grant and scan preparer")
+	wantInitializer := append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read", "system.engine_access_grant.approve")
+	if slices.Contains(permissions, "system.engine_access_grant.approve") || !slices.Equal(suiteSourceInitializerPermissions("transfer-relational-sql-etl"), wantInitializer) {
+		t.Fatal("Transfer requires a separate source and target Grant preparer")
 	}
 	for _, required := range []string{
 		"monitor.execution.read",

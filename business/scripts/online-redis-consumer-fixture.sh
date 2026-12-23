@@ -10,7 +10,7 @@ fail() { echo "Online Redis fixture failed: $*" >&2; exit 1; }
   [ "${ADDP_ONLINE_HOST:-}" = 1 ] && [ "${ADDP_ONLINE_HOSTED:-}" = 1 ] &&
   [ "${ADDP_ONLINE_OWNER_MANAGED:-0}" != 1 ] &&
   [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] || fail 'requires GitHub Hosted Linux x86_64'
-[ "$#" -eq 1 ] || fail 'usage: start|stop'
+[ "$#" -eq 1 ] || fail 'usage: start|seed-future|stop'
 owned() {
   [ "$(docker container inspect --format "{{index .Config.Labels \"$LABEL\"}}" "$CONTAINER")" = "$SUITE" ]
 }
@@ -25,8 +25,13 @@ stop() {
 }
 case "$1" in
   stop) stop; exit 0 ;;
+  seed-future)
+    owned || fail 'refusing to seed a foreign container'
+    docker exec "$CONTAINER" sh -ec 'REDISCLI_AUTH="$BUSINESS_REDIS_ADMIN_PASSWORD" redis-cli --user addp_business_admin -e SET addp:sample:future after-root NX' |
+      grep -qx OK || fail 'expected one new Redis key'
+    exit 0 ;;
   start) ;;
-  *) fail 'usage: start|stop' ;;
+  *) fail 'usage: start|seed-future|stop' ;;
 esac
 if docker container inspect "$CONTAINER" >/dev/null 2>&1; then fail 'refusing to reuse an existing container'; fi
 # A descriptor contains the reader credential and must stay in the lifecycle's secret partition.

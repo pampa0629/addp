@@ -23,6 +23,55 @@ SPEC.loader.exec_module(REGISTRATION)
 
 
 class OnlineEngineRegistrationTest(unittest.TestCase):
+    def test_sole_node_read_checks_exact_scope_and_distinguishes_expiry_from_revoke(self):
+        leaf = REGISTRATION.ExactRecordGrants.target(17, "db", "orders", "collection")
+        for case in ("revoke", "expire", "stale", "lost", "wrong_scope", "duplicate", "revoked_history", "wrong_withdrawal"):
+            with self.subTest(case=case), patch.object(REGISTRATION.time, "sleep") as sleep:
+                timed = case in ("expire", "revoked_history")
+                scope = dict(leaf, segments=leaf["segments"][:1 if timed else 2])
+                current = [dict()] if case == "stale" else []
+                commands, revoked = [], []
+                def request(method, path, statuses, body=None):
+                    if "/history?" in path:
+                        self.assertIn("state=expired", path)
+                        self.assertIn("recipient_id=8", path)
+                        sleep.assert_called_once()
+                        row = current.pop()
+                        if case == "revoked_history":
+                            row["revocation"] = {"reason": "not natural"}
+                        return SimpleNamespace(payload=dict(total=1, data=[row]))
+                    if method == "GET":
+                        return SimpleNamespace(payload=dict(total=len(current), data=current))
+                    if path.endswith("/revoke"):
+                        command = path.split("/")[-2]
+                        revoked.append(command)
+                        current.clear()
+                        self.assertEqual(404 in statuses, case == "lost")
+                        return SimpleNamespace(status=200, payload=dict(request_id=command,
+                            revoked_request_ids=[] if case == "wrong_withdrawal" else [command]))
+                    self.assertEqual((statuses, body["catalog_path"], body["node_recursive"]), ((201,), scope, timed))
+                    commands.append(body["request_id"])
+                    receipt = dict(body, operator_principal_id="7", approval_mode="independent", engine_id="17")
+                    current.append(dict(receipt, grant_count=2 if case == "duplicate" else 1))
+                    if case == "lost":
+                        raise REGISTRATION.RegistrationError("response lost")
+                    if case == "wrong_scope":
+                        receipt["node_recursive"] = True
+                    return SimpleNamespace(payload=receipt)
+                grants = SimpleNamespace(authorizer=SimpleNamespace(request=request), operator="7", recipient="8")
+                def run():
+                    with REGISTRATION.sole_node_read(grants, scope, recursive=timed, lifetime=30 if timed else None) as proof:
+                        self.assertEqual(len(current), 1)
+                    return proof
+                if case in ("revoke", "expire"):
+                    self.assertTrue(run()["expired_without_revocation" if timed else "revoked"])
+                else:
+                    with self.assertRaises(REGISTRATION.RegistrationError):
+                        run()
+                self.assertEqual(len(commands), int(case != "stale"))
+                self.assertEqual(revoked, [] if case == "expire" else commands)
+                self.assertEqual(len(current), int(case == "stale"))
+
     def test_kafka_exact_source_is_a_single_service_leaf(self):
         target = REGISTRATION.ExactRecordGrants.target
         path = target(14, None, 'Orders.v1', 'topic', 'service')
@@ -175,6 +224,18 @@ class OnlineEngineRegistrationTest(unittest.TestCase):
                         grants.cleanup.assert_called_once_with()
                         self.assertEqual(run.call_count, 0 if outcome == 'missing_item' else 1)
                         self.assertEqual(consumer.request.call_args_list[0].args[2:], ((403,), {'targets': [target]}))
+
+    def test_table_write_preparation_only_for_the_separate_transfer_issuer(self):
+        context, issuer, consumer = self.grant_clients()
+        permissions = context['authorization']['role_assignments'][0]['permissions']
+        permissions.extend(['meta.scan_task.execute', 'meta.scan_task.read'])
+        with self.assertRaises(REGISTRATION.RegistrationError):
+            REGISTRATION.source_grant_participants(issuer, consumer, 2, scan_preparation=True, table_write_preparation=True)
+        permissions.append('system.engine_access_grant.approve')
+        with self.assertRaises(REGISTRATION.RegistrationError):
+            REGISTRATION.source_grant_participants(issuer, consumer, 2, scan_preparation=True)
+        self.assertEqual(REGISTRATION.source_grant_participants(
+            issuer, consumer, 2, scan_preparation=True, table_write_preparation=True), ('8', '7'))
 
     def test_scan_preparation_requires_exact_explicit_permissions(self):
         for scan_preparation, extra, accepted in (

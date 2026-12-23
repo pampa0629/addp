@@ -14,6 +14,8 @@
 
 手工 Hosted `ubuntu-24.04` x86_64，沿 `scripts/utils/hosted-online.sh`，独占 Infra、非默认 Tenant。System helper 建身份，独立 Provisioner 登记 PG／MongoDB／Doris／ClickHouse／MinIO／RustFS 后清 Token。消费 User 无 `system.engine.read/execute`，仅同 Tenant Meta 投影。Business 管自有容器、源目标及 tmpfs MinIO，禁调 System。库账号只读源，仅在指定 schema 创建／管理自有目标。
 
+[RustFS 首败](https://github.com/pampa0629/addp/actions/runs/51212454595/job/158182253113)的前缀和整引擎实读已通过，后续 PostgreSQL 目标写入核验返回 403，未取得 20 行成果和初始读权证明。该隔离夹具的独立准备账号另需 `system.engine_access_grant.approve`，按[关系表写入授权](../../authorization/关系表写入授权.md)仅向本次普通用户签发隔离 PostgreSQL 的 `public` 建表、插入和快照替换所需的删表动作。单独确认删表授权，按原命令逐笔清理。初始读取与同源建表人维护权分列，后者不能代替读权。MongoDB 原生任务失权后必须在领取前返回 `transfer_execution_authorization_denied`，读写均为零，未触发扫描。
+
 Console 选源，固定 SQL 用基础构造器投影及两参数过滤，写 PG snapshot。无 MQL、语言下拉和高级编辑。仅存 `source.query` 的 statement／类型化 parameters，decimal 为字符串，映射只含投影字段。Worker 读写各 2 行，物理独立核行集、金额及列序。
 
 **共用准入与退出。** 先核 Transfer Security 投影、Manager 就绪、Worker 登记及同提交 preflight，失败则零建任务、零保护变更。ClickHouse 共享 240 秒，NETWORK_ERROR(210) 只在余量内等待，初始化部分写入禁重试。按已记录 ID 经正式入口删任务／核 404，各场景保留独立撤权及物理核验。业务容器、Infra／卷及凭据分核，身份／Engine 随平台库销毁，私有诊断随生命周期清。
@@ -70,6 +72,8 @@ Business 按 ID 核 hex、字节长、空值、文本及 PG 可空 BYTEA。按�
 结构冻结、Tenant 过滤及 unavailable 沿[字段级契约](../../addp数据血缘能力规范.md#61-字段级首期契约)。普通 User 有 `meta.lineage.read`／`manager.data_item.read`／`manager.content.read`，无 `catalog.entry.read`。编排仅补 Develop／Orchestrator 任务 CRUD／执行、Develop 数据读写、Monitor 读及 System 执行授权。
 
 **MongoDB 来源。** 准备者精确扫 `transfer_fixture.activities`，System 核身份。`ExactRecordGrants` 签前同路径 Meta 404／Manager 403，签后 200、指纹与 Grant 一致并记时。用本次独占扫描登记的 ID 固定 Manager 集合预览地址，获权后逐一核对三个文档的 ID 与状态，撤权后复访原址。System 当前读取裁决单独留验。Mongo→PG 两轮各 3 行，撤后恢复 404／403，重启原传输须零读写／扫描。部分签发或后续失败均清，`mongodb-source-access.json` 自完整 suite v17 留证。SQL ETL／Continuous 同级项、祖先、扫描时间／深度／状态／统计限当轮 `addp_online` 正式只读事务，原值仅内存，拒绝用原普通 User API 取证。
+
+**MongoDB 节点。** 原精确 Grant 撤销且原任务拒读后，独占夹具在两个数据库用同名集合、不同文档核范围。仅授 `transfer_fixture` 直属读取，验证已有和签后新增集合，兄弟库同名集合保持 Meta 404、Manager 403。撤销后逐项拒读。再仅授限时递归整引擎读取，核两库已有集合及签后在兄弟库新增的集合。自然到期须有匹配的到期历史、无撤销、无当前关系。逐项复访原址并重启原任务，核新执行 ID、拒读、零读写且无扫描。各阶段在 `mongodb-source-access.json` 的 `node_grants` 记录扫描、实际预览与拒读结果。
 
 **目标许可。** 三表各核扫描／DataItem，普通 User 签前精确目录 404。准备者签单表 read 后核原 ID／指纹，依赖链结束再撤，逐表核许可 403、目录 404、Manager 预览 403。
 

@@ -41,15 +41,15 @@ bash business/scripts/restart.sh -rustfs
 | StarRocks | default_catalog 内部普通表 | database | 支持 | 节点 | 根 | [Develop 节点及根](https://github.com/pampa0629/addp/actions/runs/46827923511/job/143277532136) 8 个执行 ID，4 次获权各 1 次业务读取，4 次拒绝均为 0 |
 | Doris | internal 内部普通表 | database | 支持 | 单项、节点 | 根 | [Develop 逐表、节点及根](https://github.com/pampa0629/addp/actions/runs/46849778011/job/143351225543) 11 个执行 ID，含撤权和到期，源端审计通过 |
 | ClickHouse | 本地普通 MergeTree | database | 支持 | 单项、节点 | 根 | [Develop 逐表、节点及根](https://github.com/pampa0629/addp/actions/runs/46912836814/job/143572656568) 11 个执行 ID，5 次获权各 1 次业务读取，6 次拒绝均为 0 |
-| MongoDB | collection | database | 支持 | 待核 | 待核 | [Transfer 精确集合及 Manager 预览用例](../scripts/test/transfer-relational-sql-etl-online.py)，节点新增、同名越界、根到期待补跨服务验收 |
-| NFS | 已接入格式的文件或整项 | 目录 | 支持 | 单项、根 | 根 | [Manager 根授权](https://github.com/pampa0629/addp/actions/runs/43653084890/job/132625614596)含新增 FileGDB、撤根保留独立项、到期拒读。KML、KMZ、NetCDF、HTML [限单项读取](../common/dataitem/authorizationfacts/file_composition.go)，ENVI 目录与 HTML 单项对照待 Hosted |
-| FTP | CSV、JSON、Parquet、模型等 | 目录 | 支持 | 单项、节点、根 | 节点、根 | [Manager 目录下载](https://github.com/pampa0629/addp/actions/runs/45536401041/job/138943956037) 8 种模型及[新增 GLB](https://github.com/pampa0629/addp/actions/runs/45530754236/job/138925166036)撤权后零传输。[表文件](https://github.com/pampa0629/addp/actions/runs/51030147702/job/157551813284)三格式预览、下载、新增 JSON、撤根保留独立 CSV 通过。保留[表根识别首败](https://github.com/pampa0629/addp/actions/runs/50988989000/job/157414771392) |
+| MongoDB | collection | database | 支持 | 待核 | 待核 | [Transfer 精确集合及 Manager 预览用例](../scripts/test/transfer-relational-sql-etl-online.py)，已补节点新增、跨库同名隔离、撤权和根到期用例，待 Hosted |
+| NFS | 已接入格式的文件或整项 | 目录 | 支持 | 单项、根 | 根 | [Manager 根授权](https://github.com/pampa0629/addp/actions/runs/43653084890/job/132625614596)含新增 FileGDB、撤根保留独立项、到期拒读。KML、KMZ、NetCDF、HTML [限单项读取](../common/dataitem/authorizationfacts/file_composition.go)，[ENVI 首败](https://github.com/pampa0629/addp/actions/runs/51212493969/job/158182390761)停于 MinIO 目录准备 403，未验 NFS 目录与 HTML 对照 |
+| FTP | CSV、JSON、Parquet、模型等 | 目录 | 支持 | 单项、节点、根 | 节点、根 | [Manager 目录下载](https://github.com/pampa0629/addp/actions/runs/45536401041/job/138943956037) 8 种模型及[新增 GLB](https://github.com/pampa0629/addp/actions/runs/45530754236/job/138925166036)撤权后零传输。[表文件](https://github.com/pampa0629/addp/actions/runs/51030147702/job/157551813284)三格式预览、下载、新增 JSON、撤根保留独立 CSV 通过。[直属与递归复验](https://github.com/pampa0629/addp/actions/runs/51212486039/job/158182372552)含同名前缀隔离及失权零传输。保留[表根识别首败](https://github.com/pampa0629/addp/actions/runs/50988989000/job/157414771392) |
 | MinIO | 已核定对象、整项 Parquet | bucket、prefix | 支持 | 单项、节点、根 | 节点、根 | [Manager 与授权页面](https://github.com/pampa0629/addp/actions/runs/43699538246/job/132767438552)前缀、桶、根及新增桶 ZIP 下载通过，撤根保留独立项。[Parquet 整表](https://github.com/pampa0629/addp/actions/runs/51046333569/job/157606977612)追加分片可读，邻项需另授，撤权后原分页 403 |
-| RustFS | 已核定对象及组成 | bucket、prefix | 支持 | 待核 | 待核 | [Manager 与 Transfer 用例](../scripts/test/transfer-relational-sql-etl-online.py)覆盖 prefix 新增、兄弟前缀拒读、跨桶与根到期，待 Hosted。[RustFS 支撑的 Iceberg](https://github.com/pampa0629/addp/actions/runs/48702865084/job/149706566817)逻辑表撤权通过，不能计作对象授权 |
-| HDFS | CSV、JSON、Parquet 单文件 | 目录 | 支持 | 单项、节点 | 根 | [Manager 和 Spark 实测](https://github.com/pampa0629/addp/actions/runs/49762888625/job/153301982687)含成果预览、撤权及清理。[目录与根](https://github.com/pampa0629/addp/actions/runs/51030158535/job/157551863627)直属、递归新增、整引擎读已有文件，3 次计算成功、7 次调度前拒绝。根签发后新增待验 |
+| RustFS | 已核定对象及组成 | bucket、prefix | 支持 | 前缀 | 根 | [Manager 原件实读](https://github.com/pampa0629/addp/actions/runs/51212454595/job/158182253113)覆盖前缀新增、兄弟隔离、新桶和失权零回源。后续 Transfer 目标写入核验 403，整场失败。[RustFS 支撑的 Iceberg](https://github.com/pampa0629/addp/actions/runs/48702865084/job/149706566817)逻辑表撤权通过，不能计作对象授权 |
+| HDFS | CSV、JSON、Parquet 单文件 | 目录 | 支持 | 单项、节点 | 根 | [Manager 和 Spark 实测](https://github.com/pampa0629/addp/actions/runs/49762888625/job/153301982687)含成果预览、撤权及清理。[目录与根](https://github.com/pampa0629/addp/actions/runs/51030158535/job/157551863627)直属、递归新增、整引擎读已有文件，3 次计算成功、7 次调度前拒绝。[根签发后新增](https://github.com/pampa0629/addp/actions/runs/51212462189/job/158182284772)含新目录和文件，4 次计算成功、8 次调度前拒绝，当前授权清零 |
 | Polaris / Iceberg REST | 逻辑表 UUID | namespace 直属或递归 | 支持 | 单项、节点 | 根 | [Manager、DuckDB、Spark 实测](https://github.com/pampa0629/addp/actions/runs/49456014305/job/152241108900)含撤权、到期、底层对象隔离和清理。[导航与原游标复验](https://github.com/pampa0629/addp/actions/runs/50084659731/job/154414362583)覆盖直属、递归、新表及根到期 |
 | Elasticsearch | 普通索引 | 无此层 | 支持 | 根 | 根 | [Manager、Develop、Spark 实测](https://github.com/pampa0629/addp/actions/runs/50082773934/job/154407756660)。Manager 与 Develop 核已有及新增索引、撤权和到期，排除隐藏、系统索引和别名 |
-| Redis | 连接指定逻辑库的唯一 keyspace | 无此层 | 支持 | 单项 | 待核 | [Manager 实测](https://github.com/pampa0629/addp/actions/runs/50576407542/job/156059677381) 9 个样本，撤权后列表、游标、详情拒读及元数据隐藏。整引擎待验 |
+| Redis | 连接指定逻辑库的唯一 keyspace | 无此层 | 支持 | 单项 | 待核 | [Manager 实测](https://github.com/pampa0629/addp/actions/runs/50576407542/job/156059677381) 9 个样本，撤权后列表、游标、详情拒读及元数据隐藏。整引擎新增键、撤权和到期用例待 Hosted |
 | KingbaseES | 未确认 | 未接入 | 未接入 | — | — | 待持证 Linux x86_64 实库先验普通表与 JOIN，不能从 PG 协议推定 |
 | Neo4j | graph 仅元数据边界 | database 未接入 | 未接入 | — | — | 图样本和查询的来源集合待核 |
 | FalkorDB | graph 仅元数据边界 | 无此层 | 未接入 | — | — | 待核独立业务图的样本和查询，不引用 Infra 图服务结果 |
@@ -57,9 +57,9 @@ bash business/scripts/restart.sh -rustfs
 
 文件与对象优先补验以下边界。先查固定版本的作业和工件，复用相同输入的有效证据。
 
-1. [FTP](../docs/spec/testing/scenarios/文件来源与模型消费验收.md) 对照直属、递归和同名前缀的兄弟目录。[HDFS](../docs/spec/testing/scenarios/Spark与HDFS消费验收.md) 在签发整引擎授权后另建目录和文件。[RustFS](../docs/spec/testing/scenarios/TransferSQL与血缘验收.md) 验新增桶与到期后的源端读取。三项新增断言均待 Hosted。
-2. [NFS](../docs/spec/testing/scenarios/Manager文件与预览.md) 补 ENVI 目录继承、自然到期和同目录 HTML 限单项读取对照，待 Hosted。MinIO 已核多分片 Parquet 整表，不能推定成员可单独读取或 RustFS 同样通过。历史 [NFS、MinIO 消费记录](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md)按原场景保留。
-3. 其次补 MongoDB、Redis 和 HighGo，再核 GaussDB、MySQL、TiDB、OceanBase 根授权的新增和到期。[逐表及节点用例](../scripts/test/readonly-sql-consumer-flow-online.py)与[数据库节点五项](../scripts/test/database-node-read-online.py)分别计证。五项依次为已有表、新增表、库外同名表、无权 JOIN、撤权重跑。KingbaseES 需持证环境，图引擎先确认[元数据边界](../common/dataitem/authorizationfacts/metadata_boundary.go)与实际内容读取范围。
+1. [FTP](../docs/spec/testing/scenarios/文件来源与模型消费验收.md) 对照直属、递归和同名前缀的兄弟目录。[HDFS](../docs/spec/testing/scenarios/Spark与HDFS消费验收.md) 在签发整引擎授权后另建目录和文件。[RustFS](../docs/spec/testing/scenarios/TransferSQL与血缘验收.md) 验新增桶与到期后的源端读取。三项源读取均有同版证据，RustFS 仍需验证 Transfer 写入和成果访问。
+2. [NFS](../docs/spec/testing/scenarios/Manager文件与预览.md) 补 ENVI 目录继承、自然到期和同目录 HTML 限单项读取对照，待修复准备阶段后复验。MinIO 已核多分片 Parquet 整表，不能推定成员可单独读取或 RustFS 同样通过。历史 [NFS、MinIO 消费记录](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md)按原场景保留。
+3. 核对 MongoDB 和 Redis 的新增 Hosted 断言，再补 HighGo，再核 GaussDB、MySQL、TiDB、OceanBase 根授权的新增和到期。[逐表及节点用例](../scripts/test/readonly-sql-consumer-flow-online.py)与[数据库节点五项](../scripts/test/database-node-read-online.py)分别计证。五项依次为已有表、新增表、库外同名表、无权 JOIN、撤权重跑。KingbaseES 需持证环境，图引擎先确认[元数据边界](../common/dataitem/authorizationfacts/metadata_boundary.go)与实际内容读取范围。
 
 [节点签发与持续读取](../docs/spec/authorization/直接授权与业务交接.md)复用插件模型。Business MySQL、TiDB、OceanBase（MySQL 模式）、StarRocks、Doris 和 ClickHouse 的 database 节点使用 Catalog 的 `term=database, kind=namespace`。平台库只保存与校验路径形态，System 在签发前按引擎插件目录模型和 Meta 节点事实核对。接入验收应在两个 database 建同名普通表，仅给其中一个 database 授权，并在授权后新建一张表。分别核对可读、同名表拒绝和撤权；整引擎授权另用递归根节点验收。
 
@@ -639,7 +639,7 @@ System 按 ConnectionSpec 配 ACL、数据库和 TLS，注册脚本用实际端�
 |---|---|
 | `make test-business-config`、`make test-business-redis` | 配置与独占 Compose 实库分验。随机回环端口和密码，核认证、只读、原生类型与字节、初始化幂等、重启持久化，容器／卷／网络零残留。 |
 | `make test-common-redis-unit`、`make test-common-redis` | 后者复用独占夹具，核 ACL、选库、拒绝、System 密码加密／脱敏及在线状态、扫描与原生预览。 |
-| [Redis 消费](../scripts/docs/Online引擎与消费.md#redis-消费) | `make test-online ONLINE_SUITE=redis-consumer-flow` 手动 Hosted。扫描后仅签精确 keyspace 读，移除两种办理凭据。停应用前按原请求撤权，核不可见和拒读，已有定位符复查列表、续页、详情。所有退出路径回收本轮业务、Infra 和凭据。`make test-online-runner` 只验脚本。 |
+| [Redis 消费](../scripts/docs/Online引擎与消费.md#redis-消费) | `make test-online ONLINE_SUITE=redis-consumer-flow` 手动 Hosted。扫描后先签精确 keyspace 读，移除两种办理凭据，页面验收后按原请求撤权。再独立核整引擎新增键、撤权与自然到期，见[键值门禁](../docs/spec/testing/Owner补充门禁.md#redis-键值数据集门禁)。所有退出路径回收本轮业务、Infra 和凭据。`make test-online-runner` 只验脚本。 |
 | [运行 37169297656](https://github.com/pampa0629/addp/actions/runs/37169297656) · `7398d24d743b96316a338dce4a4b39675b979d7b` | 同租户普通用户在同一引擎重扫、预览九项，共十张 Console 图，仅证当版消费。 |
 | [Redis 平台采集 Hosted T4 场景](../docs/spec/testing/scenarios/平台观测与语义生命周期.md#redis-自管接入专业观测与页面) | `platform-node-metrics` 选 `node_metrics_case=redis-engine-admission`，采样、专业页面和清理按独立回执认定。 |
 
