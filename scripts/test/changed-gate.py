@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
 import re
 import runpy
@@ -70,6 +71,14 @@ DOCUMENTATION_GATES = {
     DEPLOYMENT_GUIDE: "test-dev-environment",
 }
 ORCHESTRATOR_TEMPLATE_GUIDE = "orchestrator/docs/参数化模板说明.md"
+# These files have no implicit module consumers. Keep them in the original
+# diff for declared T2 inputs, Go fixtures and Execution's command graph.
+REVIEWED_MODULE_DOCS = frozenset({
+    "develop/CLAUDE.md", "standard/CLAUDE.md",
+    "manager/docs/数据预览与资源树实现规范.md",
+    "scripts/infra/docs/指标中心与来源.md",
+    "system/docs/IAM数据模型与迁移规范.md",
+})
 MODULE_DOCUMENTATION = frozenset({
     *COMMON_GUIDES,
     *MODULE_README_GATES,
@@ -660,11 +669,29 @@ def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
         path in {"AGENTS.md", "CLAUDE.md", "docs/projects/hunan-bigdata/AGENTS.md",
                  "docs/projects/guoneng/AGENTS.md"} or path in MODULE_DOCUMENTATION
         or path == ORCHESTRATOR_TEMPLATE_GUIDE
-        or (standalone and path in specifications)
+        or (standalone and (path in specifications or path in REVIEWED_MODULE_DOCS))
         or (path.endswith("/CLAUDE.md") and path.rpartition("/")[0] in guides)
         or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md"))
         for path in files
     )
+
+
+def reviewed_module_docs(files: list[str]) -> set[str]:
+    # Unknown documents and mixed code changes retain directory ownership.
+    if set(files) <= REVIEWED_MODULE_DOCS | MODULE_DOCUMENTATION:
+        return set(files).intersection(REVIEWED_MODULE_DOCS)
+    return set()
+
+
+def requires_platform_review(repository: Path, files: list[str]) -> bool:
+    # A previously narrative document can become a frozen source without a
+    # change to the selector. The full gate checks both content and SHA:path.
+    if not REVIEWED_MODULE_DOCS.intersection(files):
+        return False
+    directory = repository / "ontology/backend/internal/platform"
+    sources = {source["path"] for review in directory.glob("*.review.json")
+               for source in json.loads(review.read_text(encoding="utf-8"))["sources"]}
+    return not sources or not sources.isdisjoint(files)
 
 
 def build_registration_only(files: list[str]) -> bool:
@@ -996,6 +1023,7 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
     head = environment["ADDP_CI_HEAD"]
     base = environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule" else ci_change_base(repository, environment)
     files = runtime_paths_between(repository, base, head) if base else []
+    reviewed = reviewed_module_docs(files)
     unchanged = unchanged_platform_consumers(repository, base, head, files)
     # The platform-only command does not select Go or JVM inputs. Keep the
     # original paths for the explicit Go test fixture scan below.
@@ -1052,7 +1080,8 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
             # Site packaging and the Python installer are tested by build
             # registration. Neither is compiled or read by the Go workspace.
             matches = [path for path in files if path not in {"monolith/Dockerfile.prebuilt", "monolith/deployment.py", "monolith/addp"}
-                       and path not in node_scripts and not (scope_predicates_only and path == selector_path)
+                       and path not in node_scripts and path not in reviewed
+                       and not (scope_predicates_only and path == selector_path)
                        and path.startswith((*controls, *inputs))]
             # Only the Go manifest tests also read the production owner job.
             if "go-tests" in unchanged and (key == "cdc" or "production-owner-registration" in unchanged):
@@ -1060,7 +1089,7 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
             if key == "go" and not matches:
                 # Go tests also reference individual scripts and documents by name.
                 fixtures = [path for path in files
-                            if path in node_scripts or path.startswith(("scripts/test/", "docs/spec/"))]
+                            if path in node_scripts or path in reviewed or path.startswith(("scripts/test/", "docs/spec/"))]
                 if fixtures:
                     args = [argument for path in fixtures for argument in ("-e", Path(path).name)]
                     reads = subprocess.run(
@@ -1387,7 +1416,7 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
     if base:
         base = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
         files = changed_files_between(repository, base, head)
-        if documentation_only(files):
+        if documentation_only(files) and not requires_platform_review(repository, files):
             scope = "documentation"
             platform_checks = "documentation"
         elif (build_registration_only(files) or standalone_package_only(repository, files, base, head)
@@ -1752,6 +1781,7 @@ def affected_modules(
     release_selection: bool = False, registry: MODULE_GATE.ModuleRegistry | None = None,
     release_inputs: dict | None = None,
 ) -> list[str]:
+    reviewed = reviewed_module_docs(files)
     files = [path for path in files if path not in MODULE_DOCUMENTATION]
     if release_inputs is None:
         registry = registry or MODULE_GATE.ModuleRegistry(repository)
@@ -1793,6 +1823,8 @@ def affected_modules(
         owner_files = [path for path in files if not path.startswith("business/trino/")
                        and path not in {"security/CLAUDE.md", "transfer/CLAUDE.md", "workbench/CLAUDE.md"}
                        and not (path.startswith("manager/docs/") and path.endswith(".md"))]
+    if reviewed:
+        owner_files = [path for path in owner_files if path not in reviewed]
     affected = {
         path.split("/", 1)[0]
         for path in owner_files
@@ -2070,7 +2102,7 @@ def main() -> int:
             MODULE_GATE.run_steps([MODULE_GATE.Step("OceanBase T0", ("make", *targets), repository)], args.dry_run)
             return 0
         build = build_registration_only(files) or standalone_package_only(repository, files, args.base_ref or "HEAD")
-        if build or documentation_only(files):
+        if build or (documentation_only(files) and not requires_platform_review(repository, files)):
             if not build or DEPLOYMENT_GUIDE in files:
                 print("==> documentation T0", flush=True)
             if not args.dry_run:

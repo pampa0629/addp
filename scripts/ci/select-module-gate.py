@@ -1318,7 +1318,8 @@ if DEPLOYMENT_GUIDE in files and not build:
 """).body[0]
                 for stmt in block.body:
                     if (isinstance(stmt, ast.If) and not stmt.orelse
-                            and ast.unparse(stmt.test) == "build or documentation_only(files)"):
+                            and ast.unparse(stmt.test) ==
+                            "build or (documentation_only(files) and (not requires_platform_review(repository, files)))"):
                         stmt.body = [step for step in stmt.body if ast.dump(step) != ast.dump(manual)]
         # Ignore only reviewed Markdown exclusions in directory ownership.
         # Declared T2 reads, mixed inputs and the actual matrix still use the new rules.
