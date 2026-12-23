@@ -25,7 +25,7 @@ DTM 须为北向上、PixelIsArea、与底图同一 WGS84 UTM 投影的单波段
 
 ## 树木实例建模
 
-`tree_model` 仅用于 workflow。输入为 GeoJSON 树冠候选面，输出带程序化树干和树冠的定位 GLB。`height_field` 可读取上游高度估计结果，指定后每个要素须有有效树高。没有指定字段时使用 `height_m`（默认 6 米）。缺少置信度时写入 `height_confidence=low`。树干半径 `trunk_radius_m` 默认为 0.12 米，分段数 `segments` 为 6 至 16，默认 8。树种和真实立面纹理不会从单幅正射影像推断，模型包属于 Infra 私有运行时资产。
+`tree_model` 仅用于 workflow。输入为 GeoJSON 树冠候选面，输出带程序化树干和树冠的定位 GLB。`height_field` 可读取上游高度估计结果，指定后每个要素须有有效树高。没有指定字段时使用 `height_m`（默认 6 米）。缺少置信度时写入 `height_confidence=low`。树干半径 `trunk_radius_m` 默认为 0.12 米，分段数 `segments` 为 6 至 16，默认 8。树冠按输入面面积计算等效半径，沿最小外接矩形的长轴定向，长短轴比例上限为 2.25。圆顶与深浅不同的绿色材质用于示意，树种和真实立面纹理不会从单幅正射影像推断，模型包属于 Infra 私有运行时资产。
 
 ## 道路实体建模
 
