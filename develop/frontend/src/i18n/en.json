@@ -240,7 +240,17 @@
         "string": "Text",
         "integer": "Integer",
         "number": "Number",
-        "boolean": "Boolean"
+        "boolean": "Boolean",
+        "timestamp": "Timestamp"
+      },
+      "businessWindow": {
+        "title": "Business-window read",
+        "hint": "A scheduled orchestration supplies UTC bounds for a half-open source filter",
+        "enable": "Enable business window",
+        "sourceParameter": "Source table parameter",
+        "timeColumn": "Time column",
+        "startParameter": "Start parameter",
+        "endParameter": "End parameter"
       },
       "join": {
         "title": "Join tables",
