@@ -152,3 +152,32 @@ func TestIntegerStatsRequireVersionAndExactSource(t *testing.T) {
 		t.Fatal("unexpected numeric rule")
 	}
 }
+
+func TestDecimalStatsRequireNativeIdentityAndDedicatedCapability(t *testing.T) {
+	f := datatype.IcebergReadField{TableUUID: "tbl", FieldID: 2, Name: "amount", Type: datatype.FieldTypeDecimal, Decimal: datatype.IcebergDecimal{Precision: 19, Scale: 2}}
+	plan := IcebergAggregate{DecimalStats: IcebergDecimalStatsV1, Measures: []IcebergMeasure{{Op: "sum", Field: &f, Alias: "total"}}}
+	if !plan.Valid("tbl", []datatype.IcebergReadField{f}) {
+		t.Fatal("decimal capability should validate")
+	}
+	for name, change := range map[string]func(*IcebergAggregate, *datatype.IcebergReadField){
+		"missing capability": func(a *IcebergAggregate, _ *datatype.IcebergReadField) { a.DecimalStats = "" },
+		"integer capability": func(a *IcebergAggregate, _ *datatype.IcebergReadField) {
+			a.DecimalStats = ""
+			a.IntegerStats = IcebergIntegerStatsV1
+		},
+		"changed scale":              func(_ *IcebergAggregate, field *datatype.IcebergReadField) { field.Decimal.Scale = 3 },
+		"too wide":                   func(_ *IcebergAggregate, field *datatype.IcebergReadField) { field.Decimal.Precision = 20 },
+		"too many fractional digits": func(_ *IcebergAggregate, field *datatype.IcebergReadField) { field.Decimal.Scale = 19 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := plan
+			got.Measures = []IcebergMeasure{{Op: "sum", Field: &f, Alias: "total"}}
+			field := f
+			got.Measures[0].Field = &field
+			change(&got, &field)
+			if got.Valid("tbl", []datatype.IcebergReadField{f}) {
+				t.Fatal("invalid decimal identity was accepted")
+			}
+		})
+	}
+}

@@ -134,7 +134,8 @@ func (s *IcebergReadService) Redeem(ctx context.Context, tenant uint, runtime st
 	req := proof.Intent
 	// Check grouping and WHERE independently before contacting the Catalog.
 	if req.Aggregate != nil && (!ref.SupportsAggregation || uint(len(req.Aggregate.Keys)) > ref.MaxGroupKeys ||
-		req.Aggregate.IntegerStats != "" && req.Aggregate.IntegerStats != ref.IntegerStats) {
+		req.Aggregate.IntegerStats != "" && req.Aggregate.IntegerStats != ref.IntegerStats ||
+		req.Aggregate.DecimalStats != "" && req.Aggregate.DecimalStats != ref.DecimalStats) {
 		return nil, commonapi.ErrForbidden
 	}
 	if req.Filter != nil && (len(req.Filter.Groups) == 0 || uint(len(req.Filter.Groups)) > ref.MaxFilterGroups) {
