@@ -1914,7 +1914,7 @@ test-authorization: ## 校验 IAM Manifest、生成常量和授权覆盖报告
 .PHONY: test-swagger
 test-swagger: ## 校验 Swagger 检查脚本与全模块路由覆盖
 	@python3 scripts/test/swagger-route-coverage_test.py
-	@bash scripts/swagger/check-route-coverage.sh all
+	@bash scripts/swagger/check-route-coverage.sh $${ADDP_SWAGGER_TARGETS:-all}
 
 test: check-node-runtime test-platform test-go test-common-python test-agent-eval test-copilot test-knowledge \
 	test-ai-workflow test-document-workflow test-jupyter test-math-workflow test-pointcloud-workflow test-geopython-workflow test-raster-mosaic-runtime test-model3d-workflow test-supermap-workflow test-spark-workflow \
