@@ -138,7 +138,8 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 	// PG has already soft-deleted the scanned item to verify lineage. Its engine remains valid.
 	must(first.Raw("SELECT tenant_id, engine_id FROM meta.meta_item ORDER BY id LIMIT 1").Row().Scan(&tenant, &engine))
 	size := catalogFeedSize(t)
-	wantBatches := (size + commonclient.ManagerContentBatchLimit - 1) / commonclient.ManagerContentBatchLimit
+	const inventoryScanBatchSize = 800
+	wantBatches := (size + inventoryScanBatchSize - 1) / inventoryScanBatchSize
 	roots := [2]models.MetaNode{}
 	var seq, rev int
 	seed := func() {
