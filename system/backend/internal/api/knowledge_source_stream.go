@@ -109,6 +109,13 @@ func (h *KnowledgeSourceStreamHandler) Stream(c *gin.Context) {
 		respondIAMError(c, commonapi.ErrForbidden)
 		return
 	}
+	// Recheck immediately before opening the provider stream. The first
+	// observation authorizes the locator, while this second observation closes
+	// the revoke-between-check-and-use window at the actual content boundary.
+	if _, err := h.observe.ObserveCurrentSourceRead(c.Request.Context(), credential, engineaccess.SourceReadCheckRequest{Targets: []plugin.EngineCatalogPath{target}}); err != nil {
+		respondIAMError(c, err)
+		return
+	}
 	stream, err := reader.OpenContent(c.Request.Context(), plugin.ConnectionInfo(engine.ConnectionInfo), target, plugin.ReadOptions{})
 	if err != nil {
 		respondIAMError(c, commonapi.ErrForbidden)
