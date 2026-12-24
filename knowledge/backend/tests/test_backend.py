@@ -108,7 +108,10 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.db.execute, sql.SQL("DROP SCHEMA {} CASCADE").format(ident))
         await self.db.execute(sql.SQL("SET search_path TO {}").format(ident))
         await self.db.execute(Path("schema.sql").read_text())
-        self.permissions = {1: set(PERMISSION_KEYS) | {"iam.tenant_membership.read"}, 2: set(PERMISSION_KEYS)}
+        self.permissions = {
+            1: set(PERMISSION_KEYS) | {"iam.tenant_membership.read", "meta.catalog.read"},
+            2: set(PERMISSION_KEYS) | {"meta.catalog.read"},
+        }
         self.tenant = 1
         self.allowed = {1}
         self.data = b"%PDF-1.4\nFriday"
@@ -317,6 +320,20 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.permissions[1].remove("knowledge.library.read")
         await self.call(1, "GET", BASE, 403)
         self.assertEqual(self.reads, 0)
+
+    async def test_document_list_rechecks_meta_visibility_without_reading_original(self):
+        await self.call(1, "POST", self.path, 201)
+        reads = self.reads
+        page = await self.call(1, "GET", self.library + "/documents?limit=1", 200)
+        row = page.json()["data"][0]
+        self.assertEqual((row["engine_id"], row["item_id"], row["name"], row["status"]), (4, 7, "库区 #1.pdf", "active"))
+        self.assertTrue(row["generation"])
+        self.assertEqual(page.json()["page"], {"limit": 1, "has_more": False, "next_cursor": None})
+        self.assertEqual(self.reads, reads)
+        await self.call(1, "PUT", self.library + "/readers/2", 204)
+        reader = await self.call(2, "GET", self.library + "/documents?limit=1", 200)
+        self.assertIsNone(reader.json()["data"][0]["generation"])
+        await self.call(2, "GET", self.library + "/documents?limit=1&cursor=invalid", 400)
 
     async def classic(self, *, source=True):
         for name in ("KNOWLEDGE_MODEL_PROFILE", "KNOWLEDGE_DIMENSIONS", "KNOWLEDGE_SERVICE_CLIENT_SECRET"):

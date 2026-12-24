@@ -2,7 +2,7 @@
 
 首版处理已由 Meta 扫描的 RustFS 单对象文本 PDF。一个请求处理一个库中的一份文档。原件留在 Business，Knowledge 保存关联、生效版本和分块，Meilisearch 保存派生文本，启用 Inference 后还可保存向量。**分块可能覆盖全文**，数据库、搜索索引、备份和模型输入都需要按来源敏感度管理。
 
-本目录提供独立 FastAPI 应用、[OpenAPI](backend/openapi.json)、[WeKnora 版本与定制记录](weknora/README.md)和[隔离验证](pilot/README.md)。[前端](frontend/)已登记到 Console、开发启动及 Compose 静态镜像。本机开发可按需启动后端并通过 System 注册到 Gateway。支持按关键词检索单份文档，不需要模型。没有文档目录接口、自动刷新、全库搜索、问答、OCR 或直接上传入口。
+本目录提供独立 FastAPI 应用、[OpenAPI](backend/openapi.json)、[WeKnora 版本与定制记录](weknora/README.md)和[隔离验证](pilot/README.md)。[前端](frontend/)已登记到 Console、开发启动及 Compose 静态镜像。本机开发可按需启动后端并通过 System 注册到 Gateway。支持按关键词检索单份文档，不需要模型。现已提供库内已关联文档列表和索引状态展示，仍未提供自动刷新、全库搜索、问答、OCR 或直接上传入口。
 
 ## 工作区
 
@@ -11,7 +11,7 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 完整 Compose 发布包含 `knowledge-frontend`。按模块发布时，在 `system-meta-gateway` 范围的 `ADDP_DEPLOYMENT_MODULES` 中选择 `knowledge` 只增加这个静态前端，不启动 Knowledge 后端或初始化其数据库。
 
 - 租户内具有使用或创建权限的账号可进入。仅有创建权限时不请求库列表。有使用权限时可分页查看本人创建或已经加入的库。
-- 选库后，使用 Meta 目录选择 RustFS 上已扫描的单对象 PDF。知道文档已有索引时可直接检索，命中后按页回看。具备维护权限时显示维护操作，后端还会检查本人是否为该库维护者。
+- 选库后，先显示已经关联且当前仍通过 Meta 目录可见性核验的文档和索引状态。列表只返回安全定位信息，不读取原件、索引分块、Meilisearch 或 Inference。使用 Meta 目录选择 RustFS 上已扫描的单对象 PDF。知道文档已有索引时可直接检索，命中后按页回看。具备维护权限时显示维护操作，后端还会检查本人是否为该库维护者。
 - 关联成功或检索命中后才能获得版本编号，进而刷新或解除关联。切库、刷新列表、重新选择文档会清除页面暂存的版本、片段及引用。未命中且无当前版本时，暂不能从界面维护旧索引。
 - 运行 `make test-knowledge-frontend` 验证页面、权限和构建。浏览器测试使用隔离端口和模拟接口，不读取业务存储，也不验证真实 PDF 的渲染。
 
@@ -23,6 +23,7 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 | --- | --- |
 | GET 前缀本身 | 按编号降序返回本人创建和已加入的库。传 `page` 和 `page_size`，默认第 1 页、20 条，上限 100 条。返回 `data`、`total`、`page`、`page_size` 和 `total_pages`，每个库仅含字符串 id 和名称 name。 |
 | POST 前缀本身 | `{"name":"水利资料"}`，返回库编号和名称。记录返回的 id。 |
+| GET `/{library}/documents` | 列出当前库中已关联、非 retired 且同时通过当前 Meta 目录可见性核验的单对象 PDF。传 `limit`，默认 20、上限 100；可传不透明 `cursor` 续查。返回文档名称、来源定位、引擎与数据项编号、索引状态和分页信息。仅实际维护者获得 generation，普通成员不会得到版本编号。此接口不读取原件、索引分块、Meilisearch 或 Inference。 |
 | PUT、DELETE `/{library}/readers/{membership}` | 加入、移除使用者。使用 System 当前租户成员关系编号。 |
 | POST D | 关联并构建，返回 generation UUID。保存该值用于刷新和解绑。 |
 | POST G/refresh | 替换指定生效版本，返回新 generation。旧版立即撤出，失败后须重新关联。 |
