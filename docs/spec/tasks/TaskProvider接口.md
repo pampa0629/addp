@@ -102,11 +102,30 @@ System 发布时用公共校验器逐项核对上表后缀及占位符，拒人�
 | 类型 | 引用及约束 |
 | --- | --- |
 | `string`、`integer`、`number`、`boolean` | SQL `:name`、Cypher `$name`、MQL `{"$param":"name"}` |
-| `relation` | 仅 PostgreSQL SQL 未加引号且未限定 schema 的裸名，不与同作用域 CTE 重名。默认值 `{ "locator": "<ResourceLocator>" }` 只能指向 `execution_config.engine_id` 的既有表 |
+| `timestamp` | SQL `:name`。值为 RFC3339 时间，运行时按驱动参数传递。`business_window` 的起止参数必须使用该类型，不能设置默认值。 |
+| `relation` | 仅 PostgreSQL 方言 SQL 未加引号且未限定 schema 的裸名，不与同作用域 CTE 重名。首期支持 PostgreSQL 与 openGauss。默认值 `{ "locator": "<ResourceLocator>" }` 只能指向 `execution_config.engine_id` 的既有表 |
 
 按保存顺序派生 `input_ui_schema.<name>.order` 和详情契约。无参数返回闭合空契约。已存默认值（含 `false`、`0` 和空串）进入 `input_defaults`，无默认值的参数列为必填。Copilot 可提议任意子集和默认值，须与候选文本同响应校验回填，用户保存才生效。
 
 即时查询、手动及编排均优先本次覆盖，其次默认，缺值拒绝，不回写定义或查询文本。关系参数经同一 AST 编译器生成只读预览查询，Orchestrator 另交写入目标 `target_locator`。
+
+### Develop SQL 业务窗口
+
+SQL 任务可以声明 `content.business_window`，用于消费 Orchestrator 冻结的业务批次。首期要求 `source_parameter` 指向 `type=relation` 的查询参数，`time_column` 使用未加引号的直接字段标识符，`start_parameter` 和 `end_parameter` 使用 `type=timestamp`。`boundary` 固定为 `[start,end)`。
+
+```json
+{
+  "business_window": {
+    "source_parameter": "source",
+    "time_column": "updated_at",
+    "start_parameter": "window_start",
+    "end_parameter": "window_end",
+    "boundary": "[start,end)"
+  }
+}
+```
+
+查询正文必须显式包含 `time_column >= :start_parameter AND time_column < :end_parameter` 的条件。函数包裹、类型转换、`BETWEEN`、`OR` 绕过和未受窗口约束的额外来源均拒绝保存或预检。生产定时子执行从父执行的 `BusinessBatch` 生成起止参数，调用方不能覆盖。缺少有效批次的定时生产执行拒绝读取。即时查询可以由调用方显式提供完整窗口，当前生产发布的手工运行入口不接受没有业务批次的窗口任务。业务窗口只约束读取范围，不提供 CDC、删除捕获或 Transfer watermark 语义。
 
 `GET /executions/{execution_id}` 用 Common Observation 显式投影，不序列化 TaskExecution。`execution_id` 取 `common.task_executions.execution_id`。响应的 `metadata` 仅含 `outputs`，顶层 `outputs` 必须返回同一对象，无输出时返回 `{}`，不得省略或置 `null`。
 
