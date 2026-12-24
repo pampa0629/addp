@@ -13,7 +13,8 @@ import {
   selectSearchResult,
   executionItems,
   isReadonlyTaskConfigCheckRequest,
-  waitForExecution
+  waitForExecution,
+  waitForTransferTargetScan
 } from './transfer-browser-support.js'
 
 test('browser imports a private Manager source through Console', async ({ page }) => {
@@ -204,17 +205,6 @@ async function selectOutputField(builder, fieldName) {
   await expect(field.getByRole('checkbox')).toBeChecked()
 }
 
-async function scanEngine(api, engineID) {
-  const scan = await json(await api.post('/api/v1/meta/scan/run/manual', {
-    data: { engine_id: Number(engineID), scan_depth: 'deep', trigger_type: 'manual', force: true }
-  }), 'scan SQL target')
-  await expect.poll(async () => {
-    const execution = await json(await api.get(`/api/v1/meta/executions/${encodeURIComponent(scan.execution_id)}`), 'read Meta scan')
-    if (['failed', 'cancelled', 'timeout'].includes(execution.status)) throw new Error(`Meta scan ended with status ${execution.status}`)
-    return execution.status
-  }, { timeout: 120_000, intervals: [500, 1000, 2000] }).toBe('success')
-}
-
 async function managerFieldGraph(page, locator, itemID, field, depth = 2) {
   await page.goto(`/manager/data-explorer?locator=${encodeURIComponent(locator)}&tab=lineage`)
   const frame = page.frameLocator('iframe[data-testid="module-iframe"]')
@@ -274,7 +264,7 @@ async function verifyManagerLineage(page, api, env, sqlExecution) {
   await expect(native.frame.getByRole('button', { name: '全部字段', exact: true })).toBeVisible()
   await page.screenshot({ path: resolve(env.ADDP_ONLINE_ARTIFACT_DIR, 'transfer-native-field-lineage.png'), fullPage: true })
 
-  await scanEngine(api, env.ADDP_ONLINE_TEST_ENGINE_ID)
+  await waitForTransferTargetScan(api, sqlExecution, Number(env.ADDP_ONLINE_TEST_ENGINE_ID))
   const items = await json(await api.get(`/api/v1/meta/engines/${env.ADDP_ONLINE_TEST_ENGINE_ID}/items`), 'read SQL target DataItem')
   const targets = items.filter(item => item.full_name === `public.${env.ADDP_ONLINE_TRANSFER_SQL_ETL_TARGET_TABLE}`)
   expect(targets).toHaveLength(1)

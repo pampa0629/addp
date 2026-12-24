@@ -1730,12 +1730,13 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
             stack.enter_context(patch.object(ONLINE, "validate_engine"))
             owned = stack.enter_context(patch.object(ONLINE, "suite_task_ids", side_effect=[[], [10, 11]]))
             stack.enter_context(patch.object(ONLINE, "wait_for_scan"))
-            stack.enter_context(patch.object(ONLINE.REGISTRATION, "initialize_exact_record_read_grants"))
+            pg = stack.enter_context(patch.object(ONLINE, "TransferScenarioReadGrants")).return_value
+            pg.grant.return_value = {"item_fingerprint": "pg"}
             writes = stack.enter_context(patch.object(ONLINE, "disposable_target_writes", return_value=nullcontext({"grants": ["fixture"]})))
             stack.enter_context(patch.object(ONLINE, "run_rustfs_orders", return_value=rustfs_proof))
             stack.enter_context(patch.object(ONLINE.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=source_commit + "\n")))
             stack.enter_context(patch.object(ONLINE, "run_binary_roundtrip"))
-            stack.enter_context(patch.object(ONLINE, "find_item"))
+            stack.enter_context(patch.object(ONLINE, "find_item", return_value={"fingerprint": "pg"}))
             stack.enter_context(patch.object(ONLINE, "run_object_upload", return_value={"single_source_facts_verified": True}))
             stack.enter_context(patch.object(ONLINE, "run_header_failures", return_value={"cases": {"csv": {}, "tsv": {}}}))
             stack.enter_context(patch.object(ONLINE, "run_manager_import_with_grant", side_effect=imported))
@@ -1759,6 +1760,7 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
         self.assertEqual(handlers.call_args_list[0].args, (ONLINE.signal.SIGINT, ONLINE.interrupt_online))
         owned.assert_called_with(client, exact_name=ONLINE.task_name("run-123"))
         cleanup.assert_called_once_with(client, [42, 10, 11])
+        pg.cleanup.assert_called_once_with()
 
     def test_missing_private_import_token_fails_before_network_or_task_creation(self):
         environment = {"ADDP_ONLINE_TEST": "1", "ADDP_ONLINE_TEST_TENANT_ID": "42", "ADDP_ONLINE_TEST_ENGINE_ID": "3",
@@ -1772,6 +1774,34 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
         client.assert_not_called()
         self.assertIn("ADDP_ONLINE_IMPORT_OUTSIDER_ACCESS_TOKEN is required", error.getvalue())
 
+    def test_postgres_inputs_stop_and_revoke_on_missing_wrong_or_uncertain_source(self):
+        for failure in ("hidden", "duplicate", "wrong_identity", "uncertain"):
+            with self.subTest(failure=failure), patch.object(ONLINE, "TransferScenarioReadGrants") as factory:
+                grants = factory.return_value
+                grants.grant.side_effect = [{"item_fingerprint": "sql"},
+                    ONLINE.SuiteError("uncertain") if failure == "uncertain" else {"item_fingerprint": "wide"}]
+                client = Mock()
+                def item(table, fingerprint):
+                    return dict(id=3, node_id=9, full_name="public." + table, item_type="table", fingerprint=fingerprint)
+                rows = [item(ONLINE.SOURCE_TABLE, "sql")]
+                wide = item(ONLINE.WIDE_SOURCE, "other" if failure == "wrong_identity" else "wide")
+                client.request.side_effect = [SimpleNamespace(payload=rows), SimpleNamespace(
+                    payload=rows + [wide] * {"hidden": 0, "duplicate": 2}.get(failure, 1))]
+                with self.assertRaisesRegex(ONLINE.SuiteError, "addp_wide_source|uncertain"):
+                    with ONLINE.postgres_source_reads(object(), client, 42, 3):
+                        self.fail("invalid source reached business work")
+                self.assertEqual(grants.grant.call_count, 2)
+                grants.cleanup.assert_called_once_with()
+
+    def test_precheck_revokes_metadata_on_mismatched_source_and_browser_failure(self):
+        for fingerprint in ("other", "sql"):
+            with self.subTest(fingerprint=fingerprint), patch.object(ONLINE.REGISTRATION, "ExactRecordGrants") as factory:
+                factory.return_value.grant.return_value = {"item_fingerprint": fingerprint}
+                with self.assertRaisesRegex(ONLINE.SuiteError, "same source" if fingerprint == "other" else "browser"):
+                    with ONLINE.postgres_precheck_metadata(object(), object(), 42, 3, {"fingerprint": "sql"}):
+                        raise ONLINE.SuiteError("browser")
+                factory.return_value.cleanup.assert_called_once_with()
+
     def test_main_accepts_mongodb_collection_identity_and_reports_both_engines(self):
         environment = {"ADDP_ONLINE_TEST": "1", "ADDP_ONLINE_TEST_TENANT_ID": "42", "ADDP_ONLINE_TEST_ENGINE_ID": "3",
                        "ADDP_ONLINE_TEST_ENGINE_NAME": "fixture", "ADDP_ONLINE_TEST_MONGODB_ENGINE_ID": "4", "ADDP_ONLINE_TEST_RUSTFS_ENGINE_ID": "5",
@@ -1780,14 +1810,25 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
                        "ADDP_ONLINE_TEST_USER_ACCESS_TOKEN": "fixture-token", "ADDP_ONLINE_TEST_USER_USERNAME": "fixture",
                        "ADDP_ONLINE_TEST_USER_PASSWORD": "fixture-only", "ADDP_ONLINE_IMPORT_OUTSIDER_ACCESS_TOKEN":"fixture-outsider", "ADDP_ONLINE_ARTIFACT_DIR": "/tmp/fixture-only",
                        "ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN": "fixture-initializer"}
-        client = object()
-        pg_source = {"id": 5, "node_id": 9, "full_name": "public." + ONLINE.SOURCE_TABLE, "item_type": "table"}
+        client, initializer, precheck = Mock(), object(), object()
+        tables = ["addp_online_transfer_sql_etl_source", "addp_wide_source",
+                  "addp_online_transfer_failure_source", "addp_online_transfer_invalid_json_source"]
+        catalog = {name: {"id": i, "node_id": 9, "full_name": "public." + name,
+                          "item_type": "table", "fingerprint": f"pg-{i}"} for i, name in enumerate(tables, 5)}
+        pg_source = catalog[tables[0]]
         mongo_source = {"id": 20, "node_id": 21, "full_name": ONLINE.MONGODB_SOURCE, "item_type": "collection"}
-        def find(client, engine_id, full_name, item_type):
-            item = mongo_source if engine_id == 4 else pg_source
-            self.assertEqual(item_type, item["item_type"])
-            self.assertEqual(full_name, item["full_name"])
-            return item
+        visible = []
+        def grant(engine, schema, name, kind, *, namespace_term):
+            self.assertEqual((engine, schema, kind, namespace_term), (3, "public", "table", "schema"))
+            visible.append(catalog[name])
+            return {"item_fingerprint": catalog[name]["fingerprint"]}
+        def items(method, path, expected):
+            self.assertEqual((method, path, expected), ("GET", "/api/v1/meta/engines/3/items", (200,)))
+            return SimpleNamespace(payload=list(visible))
+        client.request.side_effect = items
+        def wide(*args):
+            self.assertEqual(ONLINE.find_item(client, 3, "public.addp_wide_source", "table"), catalog[tables[1]])
+            return {"node_count": 1500, "edge_count": 1000}
         events = []
         def receipt(*args):
             events.append("import-receipt")
@@ -1807,7 +1848,9 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
         with ExitStack() as stack:
             environment["ADDP_ONLINE_ARTIFACT_DIR"] = stack.enter_context(tempfile.TemporaryDirectory())
             stack.enter_context(patch.dict(ONLINE.os.environ, environment))
-            stack.enter_context(patch.object(ONLINE, "GatewayClient", return_value=client))
+            accounts = {"fixture-initializer": initializer, "fixture-checker": precheck,
+                        "fixture-token": client, "fixture-outsider": object()}
+            stack.enter_context(patch.object(ONLINE, "GatewayClient", side_effect=lambda url, token, timeout: accounts[token]))
             stack.enter_context(patch.object(ONLINE, "wait_manager_read_boundary"))
             stack.enter_context(patch.object(ONLINE, "wait_transfer_read_boundary", side_effect=ready))
             stack.enter_context(patch.object(ONLINE.signal, "signal"))
@@ -1815,8 +1858,11 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
             stack.enter_context(patch.object(ONLINE, "validate_engine", side_effect=[{"engine_type": "postgresql"}, {"engine_type": "mongodb"}]))
             stack.enter_context(patch.object(ONLINE, "suite_task_ids", return_value=[]))
             stack.enter_context(patch.object(ONLINE, "wait_for_scan", return_value="scan-id"))
-            prepare = stack.enter_context(patch.object(ONLINE.REGISTRATION, "initialize_exact_record_read_grants"))
-            stack.enter_context(patch.object(ONLINE, "find_item", side_effect=find))
+            prepare = stack.enter_context(patch.object(ONLINE, "TransferScenarioReadGrants"))
+            prepare.return_value.grant.side_effect = grant
+            prepare.return_value.cleanup.side_effect = visible.clear
+            checker = stack.enter_context(patch.object(ONLINE.REGISTRATION, "ExactRecordGrants"))
+            checker.return_value.grant.return_value = {"item_fingerprint": pg_source["fingerprint"]}
             stack.enter_context(patch.object(ONLINE, "run_native_lineage", side_effect=native))
             mongodb = stack.enter_context(patch.object(ONLINE, "run_mongodb_lineage", return_value={"rerun_verified": True}))
             access = stack.enter_context(patch.object(ONLINE, "mongodb_source_access", return_value=nullcontext({
@@ -1827,7 +1873,7 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
             stack.enter_context(patch.object(ONLINE, "verify_dim_read_orchestration", return_value={"row_count": 0}))
             chain = stack.enter_context(patch.object(ONLINE, "run_orchestrated_lineage", return_value={"three_hop_verified": True}))
             stack.enter_context(patch.object(ONLINE, "run_multi_source_lineage", return_value={"multiple_origins_verified": True}))
-            stack.enter_context(patch.object(ONLINE, "run_wide_lineage", return_value={"node_count": 1500, "edge_count": 1000}))
+            stack.enter_context(patch.object(ONLINE, "run_wide_lineage", side_effect=wide))
             stack.enter_context(patch.object(ONLINE, "cleanup_definitions"))
             stack.enter_context(patch.object(ONLINE, "run_write_failures", return_value={"clickhouse": {"engine_id": 9}}))
             writes = stack.enter_context(patch.object(ONLINE, "disposable_target_writes", return_value=nullcontext({"grants": ["fixture"]})))
@@ -1843,11 +1889,17 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
             stack.enter_context(patch.object(ONLINE, "cleanup_tasks"))
             stack.enter_context(patch.object(ONLINE.sys, "stdout", output))
             self.assertEqual(ONLINE.main(), 0)
-        writes.assert_called_once_with(client, client, 42, 3, "33")
+        writes.assert_called_once_with(initializer, client, 42, 3, "33")
         self.assertEqual(json.loads(output.getvalue())["target_writes"], {"grants": ["fixture"]})
         self.assertEqual(mongodb.call_args.args[:5], (client, 4, 3, mongo_source, pg_source))
-        access.assert_called_once_with(client, client, 42, 4, 180.0)
-        prepare.assert_called_once_with(client, client, 42, [(3, "schema", "public", ONLINE.SOURCE_TABLE)], scan_preparation=True, table_write_preparation=True)
+        access.assert_called_once_with(initializer, client, 42, 4, 180.0)
+        prepare.assert_called_once_with(initializer, client, 42, action="read", scan_preparation=True, table_write_preparation=True)
+        self.assertEqual([c.args[2] for c in prepare.return_value.grant.call_args_list], tables)
+        prepare.return_value.cleanup.assert_called_once_with()
+        self.assertEqual(visible, [])
+        checker.assert_called_once_with(initializer, precheck, 42, action="metadata_read", scan_preparation=True, table_write_preparation=True)
+        checker.return_value.grant.assert_called_once_with(3, "public", ONLINE.SOURCE_TABLE, "table", namespace_term="schema")
+        checker.return_value.cleanup.assert_called_once_with()
         self.assertEqual(binary.call_args.args[5:7], (3, pg_source))
         trace.assert_called_once()
         report = json.loads(output.getvalue())

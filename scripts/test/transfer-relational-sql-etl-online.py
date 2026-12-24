@@ -241,7 +241,10 @@ def run_delimited_headers(client, initializer, repository, identity, target_engi
     }
 
 
-WRITE_FAILURE_CASES = ("late_execute_failure", "invalid_json")
+WRITE_FAILURE_CASES = {
+    "late_execute_failure": "addp_online_transfer_failure_source",
+    "invalid_json": "addp_online_transfer_invalid_json_source",
+}
 WRITE_FAILURE_ENGINES = ("doris", "clickhouse")
 
 
@@ -315,8 +318,7 @@ def run_write_failures(client, source_engine_id, name, timeout, owned_ids):
         if before != []:
             raise SuiteError("write failure target must start unscanned")
         report[engine] = {"engine_id": engine_id, "cases": {}}
-        for scenario in WRITE_FAILURE_CASES:
-            source_table = "addp_online_transfer_failure_source" if scenario == "late_execute_failure" else "addp_online_transfer_invalid_json_source"
+        for scenario, source_table in WRITE_FAILURE_CASES.items():
             source = find_item(client, source_engine_id, "public." + source_table, "table")
             task = write_failure_task(name + "_" + engine + "_" + scenario, SUPPORT.build_item_locator(source_engine_id, source), source_table, engine_id, scenario)
             task_id, execution = SUPPORT.create_and_run_task(client, task, time.monotonic() + timeout, owned_ids, expected_status="failed")
@@ -2089,6 +2091,38 @@ class TransferScenarioReadGrants(REGISTRATION.ExactRecordGrants):
             raise REGISTRATION.MetadataGrantError(phase, "read_observation_invalid")
 
 
+@contextmanager
+def postgres_source_reads(initializer, client, tenant_id, engine_id):
+    # Existing fixture inputs only. DIM/DWD and produced tables have their own lifecycles.
+    grants = TransferScenarioReadGrants(initializer, client, tenant_id, action="read",
+                                       scan_preparation=True, table_write_preparation=True)
+    try:
+        sources = {}
+        for table in (SOURCE_TABLE, WIDE_SOURCE, *WRITE_FAILURE_CASES.values()):
+            receipt = grants.grant(engine_id, "public", table, "table", namespace_term="schema")
+            item = find_item(client, engine_id, f"public.{table}", "table")
+            if item["fingerprint"] != receipt["item_fingerprint"]:
+                raise SuiteError(f"PostgreSQL source Grant differs from public.{table} DataItem")
+            sources[table] = item
+        yield sources[SOURCE_TABLE]
+    finally:
+        grants.cleanup()
+
+
+@contextmanager
+def postgres_precheck_metadata(initializer, checker, tenant_id, engine_id, source):
+    # The separate draft checker must discover the SQL input in the Meta picker.
+    grants = REGISTRATION.ExactRecordGrants(initializer, checker, tenant_id, action="metadata_read",
+                                            scan_preparation=True, table_write_preparation=True)
+    try:
+        receipt = grants.grant(engine_id, "public", SOURCE_TABLE, "table", namespace_term="schema")
+        if receipt["item_fingerprint"] != source["fingerprint"]:
+            raise SuiteError("SQL precheck must use the same source as the Transfer consumer")
+        yield
+    finally:
+        grants.cleanup()
+
+
 def check_mongodb_preview(client, route, name):
     preview = _object(client.request("GET", route, (200,)).payload, "MongoDB collection preview")
     rows = _array(_object(preview.get("data"), "MongoDB preview data").get("rows"), "MongoDB preview rows")
@@ -3109,10 +3143,8 @@ def main(*, delimited_headers: bool = False) -> int:
             return 0
 
         scan_execution_id = wait_for_scan(initializer, engine_id, deadline)
-        REGISTRATION.initialize_exact_record_read_grants(initializer, client, tenant_id,
-            [(engine_id, "schema", "public", SOURCE_TABLE)], scan_preparation=True, table_write_preparation=True)
-        source = find_item(client, engine_id, f"public.{SOURCE_TABLE}", "table")
-        with disposable_target_writes(initializer, client, tenant_id, engine_id, identity_report["principal_id"]) as target_writes:
+        with (disposable_target_writes(initializer, client, tenant_id, engine_id, identity_report["principal_id"]) as target_writes,
+              postgres_source_reads(initializer, client, tenant_id, engine_id) as source):
             rustfs_orders = run_rustfs_orders(client, checker, initializer, outsider, identity_report, repository,
                                              rustfs_engine_id, engine_id, owned_name, convergence_timeout, owned_ids)
             try:
@@ -3147,7 +3179,6 @@ def main(*, delimited_headers: bool = False) -> int:
             lineage = run_native_lineage(client, engine_id, source, owned_name, convergence_timeout, owned_ids)
 
             with mongodb_source_access(initializer, client, tenant_id, mongodb_engine_id, convergence_timeout) as mongodb_access:
-                del initializer
                 mongodb_scan = mongodb_access["scan_execution_id"]
                 mongodb_source = mongodb_access["source"]
                 mongodb_lineage = run_mongodb_lineage(client, mongodb_engine_id, engine_id, mongodb_source, source, owned_name, convergence_timeout, owned_ids,
@@ -3159,7 +3190,8 @@ def main(*, delimited_headers: bool = False) -> int:
                         chain = run_orchestrated_lineage(client, engine_id, tenant_id, mongodb_lineage, owned_name, convergence_timeout, owned_paths, dwd_access=dwd_access)
                         wide = run_wide_lineage(client, engine_id, owned_name, convergence_timeout, owned_ids)
                         write_failures = run_write_failures(client, engine_id, owned_name, convergence_timeout, owned_ids)
-                        browser = run_browser(repository, dict(os.environ), owned_name, lineage, mongodb_lineage, chain, wide, write_failures, header_failures)
+                        with postgres_precheck_metadata(initializer, checker, tenant_id, engine_id, source):
+                            browser = run_browser(repository, dict(os.environ), owned_name, lineage, mongodb_lineage, chain, wide, write_failures, header_failures)
                         verify_browser_query_transformations(client, engine_id, source, convergence_timeout)
                         multi = run_multi_source_lineage(client, engine_id, source, lineage, owned_name, convergence_timeout, owned_ids)
         cleanup_definitions(client, owned_paths)

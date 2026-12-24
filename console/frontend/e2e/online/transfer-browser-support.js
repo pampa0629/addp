@@ -141,6 +141,25 @@ export async function waitForExecution(api, taskID, expectedCount, expectedWritt
   return matched
 }
 
+export async function waitForTransferTargetScan(api, execution, engineID) {
+  const scan = execution.metadata?.metadata_scan
+  expect(scan?.status).toBe('submitted')
+  expect(scan.execution_id).toMatch(/^[0-9a-f-]{36}$/)
+  expect(scan.execution_id).not.toBe(execution.execution_id)
+  await expect.poll(async () => {
+    const child = await json(await api.get(`/api/v1/meta/executions/${encodeURIComponent(scan.execution_id)}`), 'read automatic SQL target scan')
+    if (['failed', 'cancelled', 'timeout'].includes(child.status)) throw new Error(`Meta scan ended with status ${child.status}`)
+    if (child.status === 'success') {
+      expect(child).toMatchObject({
+        execution_id: scan.execution_id, parent_execution_id: execution.execution_id,
+        module: 'meta', task_type: 'scan', source: 'transfer',
+        scan_context: { engine_id: engineID, scan_depth: 'deep' }
+      })
+    }
+    return child.status
+  }, { timeout: 120_000, intervals: [500, 1000, 2000] }).toBe('success')
+}
+
 export async function selectSearchResult(picker, keyword, expectedText) {
   await picker.locator('.picker-search input').fill(keyword)
   const result = picker.locator('button.search-result').filter({ hasText: expectedText }).first()
