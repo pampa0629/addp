@@ -303,6 +303,11 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
         subprocess.check_output(["git", "show", f"{rev}:Makefile"], cwd=repository).decode()
         for rev in (ancestor, head)
     )
+    swagger_before = "\t@bash scripts/swagger/check-route-coverage.sh all\n"
+    swagger_after = "\t@bash scripts/swagger/check-route-coverage.sh $${ADDP_SWAGGER_TARGETS:-all}\n"
+    if (before.count(swagger_before) == 1 and after.count(swagger_after) == 1
+            and before.replace(swagger_before, swagger_after, 1) == after):
+        return frozenset({"test-swagger"})
     if oceanbase_runner_added(before, after):
         return frozenset({OCEANBASE_VM, "test-platform-checks"})
     # A new frontend is registered in its own block and in the top-level
