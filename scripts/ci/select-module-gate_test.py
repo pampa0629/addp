@@ -2527,7 +2527,8 @@ class SelectModuleGateTest(unittest.TestCase):
         self.commit(MODULE.MODULE_SELECTOR, changed)
         self.commit("scripts/ci/select-image-services.py")
         self.commit("scripts/ci/check-build-registration.py")
-        self.commit("scripts/ci/check-online-ci-registration.py")
+        online = self.commit("scripts/ci/check-online-ci-registration.py")
+        self.assertFalse(MODULE.select_module(self.repository, "sample", online, frontend=True)[0])
         control = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
         event = self.commit(MODULE.CHANGE_SELECTOR, control + "\ndef standalone_example():\n    return True\n")
         # An unknown helper still selects the matrix.
@@ -3021,6 +3022,25 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertEqual(RUNTIME_JOBS, selected(edit("select_runtime_jobs")))
         self.assertEqual(RUNTIME_JOBS, selected(self.commit(path, source.replace("if args.runtime_jobs:", "if not args.runtime_jobs:"))))
         self.assertEqual(RUNTIME_JOBS, selected(self.commit(path, source + "\nshared = True\n")))
+
+    def test_platform_output_helpers_do_not_expand_frontend_consumers(self):
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        marker = "        return list(PLATFORM_SWAGGER_MODULES)\n"
+        self.assertIn(marker, source)
+        self.base = self.head
+        changed = source.replace(marker, "        return sorted(PLATFORM_SWAGGER_MODULES)\n", 1)
+        head = self.commit(path, changed)["ADDP_CI_HEAD"]
+        self.assertTrue(MODULE.frontend_change_selector_unchanged(self.repository, self.base, head))
+        self.assertTrue(MODULE.frontend_change_selector_unchanged(
+            self.repository, self.base, head, matrix=True,
+        ))
+        self.assertTrue(MODULE.scoped_selector_unchanged(
+            self.repository, self.base, head, path, consumer="release",
+        ))
+        event = {"ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": self.base,
+                 "ADDP_CI_HEAD": head, "GITHUB_REF": "refs/pull/1/head"}
+        self.assertFalse(MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
 
     def test_local_test_dispatch_is_independent_of_product_selection(self):
         path = MODULE.CHANGE_SELECTOR

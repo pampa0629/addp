@@ -240,7 +240,17 @@
         "string": "文本",
         "integer": "整数",
         "number": "数字",
-        "boolean": "布尔值"
+        "boolean": "布尔值",
+        "timestamp": "时间"
+      },
+      "businessWindow": {
+        "title": "业务窗口读取",
+        "hint": "由定时编排批次提供 UTC 起止时间，使用半开区间过滤源表",
+        "enable": "启用业务窗口",
+        "sourceParameter": "源表参数",
+        "timeColumn": "时间字段",
+        "startParameter": "起始参数",
+        "endParameter": "结束参数"
       },
       "join": {
         "title": "联合查询",
