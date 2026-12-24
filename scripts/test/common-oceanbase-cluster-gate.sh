@@ -15,9 +15,12 @@ sizes=${ADDP_TEST_CATALOG_FEED_SIZES:-401,1601}
 summary_dir=${ADDP_OCEANBASE_CLUSTER_EVIDENCE_DIR:-}
 if [[ -z $summary_dir ]]; then
   summary_dir=$(mktemp -d "${TMPDIR:-/tmp}/addp-oceanbase-cluster.XXXXXX")
+  cleanup_summary=1
 else
+  cleanup_summary=0
   mkdir -p "$summary_dir"
 fi
+trap 'if [[ $cleanup_summary == 1 ]]; then rm -rf "$summary_dir"; fi' EXIT
 
 summary="$summary_dir/summary.tsv"
 : >"$summary"
