@@ -29,6 +29,7 @@ type DevTaskContentSwagger struct {
 	QueryType               string                           `json:"query_type,omitempty" enums:"sql,mql,cypher,es_dsl" example:"sql"`
 	TargetLocator           string                           `json:"target_locator,omitempty" example:"addp://engine/11/path/Outdoor/Persons?type=collection&item_id=51657"`
 	QueryParameters         []QueryParameterSwagger          `json:"query_parameters,omitempty"`
+	BusinessWindow          *BusinessWindowSwagger           `json:"business_window,omitempty"`
 	WorkflowDefinition      *WorkflowDefinitionSwagger       `json:"workflow_definition,omitempty"`
 	Inputs                  map[string]interface{}           `json:"inputs,omitempty" swaggertype:"object"`
 	NotebookLocator         string                           `json:"notebook_locator,omitempty" example:"addp-infra://object/develop/tenant_7/notebooks/demo.ipynb?type=object"`
@@ -38,9 +39,18 @@ type DevTaskContentSwagger struct {
 // QueryParameterSwagger 查询参数定义；所有类型的 default 均可选，relation 的 default 为 {"locator":"<table ResourceLocator>"}。
 type QueryParameterSwagger struct {
 	Name        string      `json:"name" example:"city_name"`
-	Type        string      `json:"type" enums:"relation,string,integer,number,boolean" example:"string"`
+	Type        string      `json:"type" enums:"relation,string,integer,number,boolean,timestamp" example:"string"`
 	Default     interface{} `json:"default,omitempty" swaggertype:"primitive,string" example:"Beijing"`
 	Description string      `json:"description,omitempty" example:"用于筛选目标城市"`
+}
+
+// BusinessWindowSwagger describes a Develop SQL half-open business interval.
+type BusinessWindowSwagger struct {
+	SourceParameter string `json:"source_parameter" example:"source"`
+	TimeColumn      string `json:"time_column" example:"updated_at"`
+	StartParameter  string `json:"start_parameter" example:"window_start"`
+	EndParameter    string `json:"end_parameter" example:"window_end"`
+	Boundary        string `json:"boundary" example:"[start,end)"`
 }
 
 // WorkflowDefinitionSwagger addp.workflow/v1 工作流定义。

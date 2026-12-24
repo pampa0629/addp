@@ -1656,7 +1656,7 @@ func (e *DevExecutor) ExecuteWithParamsFromParentExecution(
 		return "", fmt.Errorf("父执行授权主体不可用")
 	}
 
-	pin, _, err := commonExecution.ProductionStep(parent, "develop", expectedTaskType, itemID, normalizedTriggerType)
+	pin, batch, err := commonExecution.ProductionStep(parent, "develop", expectedTaskType, itemID, normalizedTriggerType)
 	if err != nil {
 		return "", err
 	}
@@ -1670,7 +1670,7 @@ func (e *DevExecutor) ExecuteWithParamsFromParentExecution(
 			return "", ErrReleasePlan
 		}
 		svc := DevTaskService{devTaskRepo: e.devTaskRepo, systemClient: e.sqlEngine.systemService, operatorDiscovery: e.operatorDiscovery}
-		_, preparedTask, err = svc.buildRelease(ctx, e, *row, uint(*parent.ActorPrincipalID), "", false, pin)
+		_, preparedTask, err = svc.buildRelease(ctx, e, *row, uint(*parent.ActorPrincipalID), "", false, pin, batch)
 		if err != nil {
 			return "", err
 		}

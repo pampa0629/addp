@@ -1285,6 +1285,21 @@ definitions:
     - token
     - version
     type: object
+  github_com_addp_service_internal_models.QueryDraftContractImpact:
+    properties:
+      added_output_fields:
+        items:
+          type: string
+        type: array
+      contract_changed:
+        type: boolean
+      removed_output_fields:
+        items:
+          type: string
+        type: array
+      workbench_review_required:
+        type: boolean
+    type: object
   github_com_addp_service_internal_models.QueryDraftRequest:
     properties:
       revision:
@@ -1301,6 +1316,8 @@ definitions:
         type: integer
       expanded:
         type: boolean
+      impact:
+        $ref: '#/definitions/github_com_addp_service_internal_models.QueryDraftContractImpact'
       members:
         type: integer
       public:
