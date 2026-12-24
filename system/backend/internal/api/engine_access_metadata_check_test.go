@@ -595,13 +595,30 @@ func TestNavigationAndMetaQueryCompletionDiagnostics(t *testing.T) {
 				}
 				entry := runtimelog.Normalize(runtimelog.Options{Module: "system", Role: "backend", InstanceID: "fixture"}, "stdout", logs.Bytes(), 1, false)
 				var event struct {
-					ID          string                      `json:"request_id"`
-					Diagnostics map[string]map[string]int64 `json:"diagnostics"`
+					ID          string                     `json:"request_id"`
+					Diagnostics map[string]json.RawMessage `json:"diagnostics"`
 				}
-				if json.Unmarshal([]byte(entry.Message), &event) != nil || event.ID == "" || event.ID != resp.Header().Get("X-Request-ID") || len(event.Diagnostics) != 1 || writer.event.EventName != "http.request.completed" {
+				groups := 1
+				if !allowed {
+					groups++
+				}
+				if json.Unmarshal([]byte(entry.Message), &event) != nil || event.ID == "" || event.ID != resp.Header().Get("X-Request-ID") ||
+					len(event.Diagnostics) != groups || writer.event.EventName != "http.request.completed" {
 					t.Fatal("diagnostics missing or audit displaced")
 				}
-				d := event.Diagnostics[tc.group]
+				var d map[string]int64
+				if err := json.Unmarshal(event.Diagnostics[tc.group], &d); err != nil {
+					t.Fatal(err)
+				}
+				if !allowed {
+					var audit struct {
+						Write     *int64 `json:"write_ns"`
+						Succeeded bool   `json:"write_succeeded"`
+					}
+					if json.Unmarshal(event.Diagnostics["request_audit"], &audit) != nil || audit.Write == nil || *audit.Write != d["request_audit_ns"] || !audit.Succeeded {
+						t.Fatal("denied request must report the same synchronous audit in both groups")
+					}
+				}
 				if _, ok := d["request_audit_ns"]; !ok || d["request_audit_ns"] < 0 || d["rule_query_count"] != 0 || strings.Contains(entry.Message, "addp_at_test") || strings.Contains(entry.Message, "private_query_fixture") || strings.Contains(resp.Body.String(), "request_audit_ns") {
 					t.Fatal("unsafe or missing diagnostic fields")
 				}

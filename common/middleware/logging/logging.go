@@ -26,6 +26,19 @@ func SetCompletionDiagnostics(c *gin.Context, diagnostics ...slog.Attr) {
 	}
 }
 
+// AppendCompletionDiagnostics lets outer middleware report a distinct group
+// after the route has finalized its own allowlisted completion fields.
+func AppendCompletionDiagnostics(c *gin.Context, group slog.Attr) {
+	if group.Key == "" {
+		return
+	}
+	var fields []slog.Attr
+	if current, ok := c.Get(completionDiagnosticsKey); ok {
+		fields = current.(slog.Attr).Value.Group()
+	}
+	SetCompletionDiagnostics(c, append(fields, group)...)
+}
+
 // LoggingMiddleware is the sole bounded HTTP request log. Framework templates
 // replace raw paths; body, credentials, peer addresses and raw errors stay out.
 func LoggingMiddleware() gin.HandlerFunc {
