@@ -321,6 +321,19 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         await self.call(1, "GET", BASE, 403)
         self.assertEqual(self.reads, 0)
 
+    async def test_library_editor_role_and_directory_tree(self):
+        await self.call(2, "GET", self.library + "/directories", 403)
+        await self.call(2, "POST", self.library + "/directories", 403, json={"name": "未授权"})
+        await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "editor"})
+        await self.call(2, "POST", self.library + "/directories", 201, json={"name": "资料"})
+        root = (await self.call(2, "GET", self.library + "/directories", 200)).json()
+        self.assertEqual(len(root), 1)
+        child = await self.call(2, "POST", self.library + "/directories", 201, json={"name": "2026", "parent": int(root[0]["id"])})
+        self.assertEqual(child.json()["parent"], root[0]["id"])
+        await self.call(2, "DELETE", self.library + "/directories/" + root[0]["id"], 409)
+        await self.call(1, "DELETE", self.library + "/directories/" + child.json()["id"], 204)
+        await self.call(1, "DELETE", self.library + "/directories/" + root[0]["id"], 204)
+
     async def test_document_list_rechecks_meta_visibility_without_reading_original(self):
         await self.call(1, "POST", self.path, 201)
         reads = self.reads
