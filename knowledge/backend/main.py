@@ -1,5 +1,9 @@
 """Knowledge API. All source operations are synchronous with the originating request."""
 
+import base64
+import hashlib
+import hmac
+import json
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
@@ -10,9 +14,10 @@ from uuid import UUID
 
 import httpx
 import psycopg
-from access import RequestAccess, authenticate
+from access import RequestAccess, authenticate, pdf_target
 from addp_common import live_response
 from addp_common.client.inference import InferenceClient, InferenceError
+from addp_common.client.meta import MetaClient
 from addp_common.client.service_token import OAuthServiceTokenSource, ServiceTokenError
 from addp_common.httpmetrics.server import HTTPObservationMiddleware
 from authorization_permissions_generated import (
@@ -137,6 +142,10 @@ class Unauthorized(Exception):
     pass
 
 
+class InvalidCursor(Exception):
+    pass
+
+
 class Failure(BaseModel):
     error: str
     error_code: str
@@ -155,6 +164,8 @@ async def failure(request: Request, exc):
     status = 503
     if isinstance(exc, Unauthorized):
         status = 401
+    elif isinstance(exc, InvalidCursor):
+        status = 400
     elif isinstance(exc, PermissionError):
         status = 403
     elif isinstance(exc, RequestValidationError):
@@ -177,6 +188,7 @@ for error in (
     InferenceError,
     ServiceTokenError,
     ValueError,
+    InvalidCursor,
     KeyError,
     RuntimeError,
     OSError,
@@ -210,6 +222,27 @@ class LibraryPage(BaseModel):
     page: int
     page_size: int
     total_pages: int
+
+
+class DocumentSummary(BaseModel):
+    engine_id: int
+    item_id: int
+    name: str
+    locator: str
+    status: str
+    generation: UUID | None = None
+
+
+class DocumentPageInfo(BaseModel):
+    limit: int
+    has_more: bool
+    next_cursor: str | None = None
+
+
+class DocumentPage(BaseModel):
+    data: list[DocumentSummary]
+    page: DocumentPageInfo
+    service_version: str
 
 
 class Query(Body):
@@ -263,6 +296,57 @@ api = APIRouter(
     },
 )
 source = "/{library}/engines/{engine}/items/{item}"
+
+
+def _cursor_key(settings):
+    # Standalone library-only deployments do not need a service identity, but
+    # cursors still need a private deployment key instead of a public constant.
+    configured = settings.secret or settings.search_key
+    return hashlib.sha256(configured.encode() + b"\x00knowledge.documents.cursor").digest()
+
+
+def _encode_document_cursor(settings, *, user, library, limit, engine, item):
+    payload = {
+        "v": os.getenv("ADDP_GIT_COMMIT", "dev"),
+        "tenant": user.tenant_id,
+        "membership": user.tenant_membership_id,
+        "library": library,
+        "limit": limit,
+        "engine": engine,
+        "item": item,
+    }
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
+    mac = hmac.new(_cursor_key(settings), raw, hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(raw + mac).rstrip(b"=").decode()
+
+
+def _decode_document_cursor(settings, cursor, *, user, library, limit):
+    if not isinstance(cursor, str) or not 1 <= len(cursor) <= 4096:
+        raise InvalidCursor
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        blob = base64.urlsafe_b64decode(padded.encode())
+        raw, mac = blob[:-32], blob[-32:]
+        if not hmac.compare_digest(mac, hmac.new(_cursor_key(settings), raw, hashlib.sha256).digest()):
+            raise InvalidCursor
+        payload = json.loads(raw)
+    except (ValueError, TypeError, json.JSONDecodeError):
+        raise InvalidCursor from None
+    if (
+        not isinstance(payload, dict)
+        or
+        payload.get("v") != os.getenv("ADDP_GIT_COMMIT", "dev")
+        or payload.get("tenant") != user.tenant_id
+        or payload.get("membership") != user.tenant_membership_id
+        or payload.get("library") != library
+        or payload.get("limit") != limit
+        or type(payload.get("engine")) is not int
+        or type(payload.get("item")) is not int
+        or payload["engine"] <= 0
+        or payload["item"] <= 0
+    ):
+        raise InvalidCursor
+    return payload["engine"], payload["item"]
 
 
 def policy(*permissions):
@@ -327,6 +411,118 @@ async def create(body: LibraryInput, ctx: Current) -> Library:
         )
     ).fetchone()
     return Library(id=str(row[0]), name=body.name)
+
+
+@api.get(
+    "/{library}/documents",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ, "meta.catalog.read"),
+    summary="列出库内文档 | List library documents",
+    description=(
+        "仅返回当前库中同时通过 Meta 目录可见性核验的 PDF 关联，正文和索引分块不会被读取。 | "
+        "Return only PDF links visible through the current Meta catalog authorization. "
+        "Original bytes and indexed passages are never read."
+    ),
+)
+async def documents(
+    library: ID,
+    ctx: Current,
+    limit: Annotated[int, QueryParam(ge=1, le=100)] = 20,
+    cursor: Annotated[str | None, QueryParam(max_length=4096)] = None,
+) -> DocumentPage:
+    access = ctx.access
+    await access.library(library, False)
+    await access.require_permission("meta.catalog.read")
+    position = _decode_document_cursor(access.settings, cursor, user=access.user, library=library, limit=limit) if cursor else (0, 0)
+    owner = (
+        await (
+            await access.db.execute(
+                "SELECT owner_membership FROM library WHERE tenant=%s AND id=%s",
+                (access.user.tenant_id, library),
+            )
+        ).fetchone()
+    )[0]
+    output: list[DocumentSummary] = []
+    last_engine, last_item = position
+    examined = 0
+    exhausted = False
+    async with MetaClient(access.settings.meta_url, user_token=access._token) as meta:
+        while len(output) < limit and examined < 1000:
+            rows = await (
+                await access.db.execute(
+                    """
+                    SELECT engine,item,generation,state FROM pdf_generation
+                    WHERE tenant=%s AND library=%s AND state <> 'retired'
+                      AND (engine,item) > (%s,%s)
+                    ORDER BY engine,item LIMIT %s
+                    """,
+                    (access.user.tenant_id, library, last_engine, last_item, min(limit, 100)),
+                )
+            ).fetchall()
+            if not rows:
+                exhausted = True
+                break
+            for engine, item, generation, state in rows:
+                last_engine, last_item = engine, item
+                examined += 1
+                try:
+                    metadata = await meta.get(f"/api/v1/meta/items/{item}")
+                    target = pdf_target(Document(access.user.tenant_id, library, engine, item), metadata)
+                except (PermissionError, httpx.HTTPStatusError) as exc:
+                    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code not in (403, 404):
+                        raise
+                    continue
+                output.append(
+                    DocumentSummary(
+                        engine_id=engine,
+                        item_id=item,
+                        name=target["storage_ref"].rsplit("/", 1)[-1],
+                        locator=target["locator"],
+                        status=state,
+                        generation=generation if owner == access.user.tenant_membership_id else None,
+                    )
+                )
+                if len(output) == limit:
+                    break
+            if len(rows) < min(limit, 100):
+                exhausted = True
+                break
+        if not exhausted and examined >= 1000:
+            has_more = True
+        elif exhausted:
+            has_more = False
+        else:
+            probe = await (
+                await access.db.execute(
+                    """
+                    SELECT 1 FROM pdf_generation
+                    WHERE tenant=%s AND library=%s AND state <> 'retired'
+                      AND (engine,item) > (%s,%s) LIMIT 1
+                    """,
+                    (access.user.tenant_id, library, last_engine, last_item),
+                )
+            ).fetchone()
+            has_more = probe is not None
+    service_version = os.getenv("ADDP_GIT_COMMIT", "dev")
+    return DocumentPage(
+        data=output,
+        page=DocumentPageInfo(
+            limit=limit,
+            has_more=has_more,
+            next_cursor=(
+                _encode_document_cursor(
+                    access.settings,
+                    user=access.user,
+                    library=library,
+                    limit=limit,
+                    engine=last_engine,
+                    item=last_item,
+                )
+                if has_more
+                else None
+            ),
+        ),
+        service_version=service_version,
+    )
 
 
 @api.put(

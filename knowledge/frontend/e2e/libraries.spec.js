@@ -11,6 +11,7 @@ async function visit(page, permissions, lang = 'zh-cn') {
   const state = { unexpected: [], calls: [], denied: false, down: false }
   const context = { type: 'tenant', tenant_id: '3', tenant_membership_id: '23' }
   const rows = [{ id: '2', name: '水利工程档案' }]
+  let linked = false
   const locator = 'addp://engine/4/path/business/manual.pdf?type=object&item_id=7'
   const tree = 'addp://engine/4/path/?type=root&node_id=2'
   await page.addInitScript(value => localStorage.setItem('addp-lang', value), lang)
@@ -29,6 +30,12 @@ async function visit(page, permissions, lang = 'zh-cn') {
       rows.unshift({ id: '9007199254740993', name: req.postDataJSON().name })
       return reply(rows[0], 201)
     }
+    if (method === 'GET' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/documents$/.test(path)) {
+      return reply({ data: linked ? [{
+        engine_id: 4, item_id: 7, name: 'manual.pdf',
+        locator, status: 'active', generation: revision
+      }] : [], page: { limit: 20, has_more: false, next_cursor: null }, service_version: 'fixture' })
+    }
     if (path === '/api/v1/meta/engines') return reply({ data: [
       { id: 4, name: '业务文档', engine_type: 'rustfs', lifecycle_state: 'active', connection_status: 'online' }
     ] })
@@ -37,7 +44,10 @@ async function visit(page, permissions, lang = 'zh-cn') {
         { id: locator, locator, type: 'object', label: 'manual.pdf', path: 'business/manual.pdf', metadata: { item_id: 7, format: 'pdf' }, children: [] }
       ]
     })
-    if (method === 'POST' && [source, generation + '/refresh'].includes(path)) return reply({ generation: revision })
+    if (method === 'POST' && [source, generation + '/refresh'].includes(path)) {
+      linked = true
+      return reply({ generation: revision })
+    }
     if (method === 'POST' && path.endsWith('/items/7/search') && req.postDataJSON().query === '巡检') {
       return reply([{ generation: revision, part: 0, page: 2, text: '汛期应增加巡检频次，发现渗漏及时记录水位并上报。' }])
     }
@@ -45,7 +55,10 @@ async function visit(page, permissions, lang = 'zh-cn') {
       if (state.denied) return reply({}, 403)
       return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4\n%%EOF' })
     }
-    if (method === 'DELETE' && path === generation) return route.fulfill({ status: 204 })
+    if (method === 'DELETE' && path === generation) {
+      linked = false
+      return route.fulfill({ status: 204 })
+    }
     state.unexpected.push(method + ' ' + path)
     return reply({}, 403)
   })
@@ -75,6 +88,7 @@ test('maintainer creates, selects a Meta item, indexes, searches, opens, refresh
   await choose(page)
   await confirm(page, '关联文档')
   await expect(page.getByText(/索引已建立/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'manual.pdf' })).toBeVisible()
   await page.getByPlaceholder('输入文档中的关键词').fill(' 巡检 ')
   await button(page, '检索').click()
   await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
@@ -88,7 +102,7 @@ test('maintainer creates, selects a Meta item, indexes, searches, opens, refresh
   await confirm(page, '刷新索引')
   await expect(page.getByRole('article')).toHaveCount(0)
   await confirm(page, '解除关联')
-  await expect(page.getByText(/原件保留/)).toBeVisible()
+  await expect(page.getByText('当前知识库还没有已关联的文档。')).toBeVisible()
   await button(page, '水利工程档案').click()
   await expect(page.getByRole('heading', { name: '从元数据目录选择文档' })).toBeVisible()
   await expect(page.getByText('manual.pdf')).toHaveCount(0)
