@@ -111,7 +111,7 @@ Spark MinIO 保存固定普通 Parquet + create。Develop 以目标名称末段�
 TaskProvider 任务详情必须有有效 `execution_contract`。人员编辑时若契约生成失败，返回原定义和临时 `execution_contract_error`，禁止空契约。前端提示并阻断执行，允许纠正后保存。预检与保存按[参数准入与可编辑读取](../docs/spec/workflow/Develop资源与执行.md#工作流参数准入与可编辑读取)拒绝非法值，不转换或丢弃。
 
 - 工作流按已存定义和目标 Runtime 算子生成。公开且未连线参数默认可覆盖，禁止暴露内部 `$ref`、DAG 或 Runtime/Adapter 派生参数。保存算子只声明可持久化 ResourceLocator 稳定输出，`input_ui_schema.order` 按 DAG 稳定拓扑分组。
-- 查询按 `content.query_parameters[]` 的 `name + type + default? + description?` 及数组顺序生成字段 `order`。定义须精确匹配 SQL `:name`、Cypher `$name`、MQL `{"$param":"name"}` 或 PostgreSQL 裸关系名。`script` 返回空闭合输入输出。
+- 查询按 `content.query_parameters[]` 的 `name + type + default? + description?` 及数组顺序生成字段 `order`。定义须精确匹配 SQL `:name`、Cypher `$name`、MQL `{"$param":"name"}` 或 PostgreSQL 裸关系名。SQL 业务窗口的起止参数使用 `type=timestamp`，由冻结 `BusinessBatch` 生成 UTC 值，不能设置默认值或由生产调用方覆盖。`script` 返回空闭合输入输出。
 - 所有类型的 `default` 可选。缺默认值进 `input_schema.required`，有则进 `input_defaults`。手动执行与 Orchestrator 仅交当次 `parameters` 覆盖，未传用保存值，不改定义。
 - 共享资源树 selection 展示引擎实例名、原生路径与本地化类型。按资源空间事实回填 geometry，单字段确定、多字段选择，禁自由输入。
 
@@ -201,7 +201,7 @@ Trino 即时查询在创建执行前，若协调器明确报告等待结束时�
 
 #### 任务输入与编排端口
 
-参数唯一定义 `content.query_parameters[]`、`type=relation`、可选 `default.locator`、裸参数名和执行覆盖规则统一见[TaskProvider 参数契约](../docs/spec/tasks/TaskProvider接口.md#标准响应体)，例如关系参数 `activities` 写作 `FROM activities`。Develop 要求参数绑定、查询 Runtime 与目标位于同一个显式声明 `compute.query.parameters.types=relation` 的 PostgreSQL 方言 Engine，当前包括 PostgreSQL 与 openGauss；`content.query` 只保存单条只读 `SELECT`，不保存其他模块专有 ID。
+参数唯一定义 `content.query_parameters[]`、`type=relation`、可选 `default.locator`、裸参数名和执行覆盖规则统一见[TaskProvider 参数契约](../docs/spec/tasks/TaskProvider接口.md#标准响应体)，例如关系参数 `activities` 写作 `FROM activities`。Develop 要求参数绑定、查询 Runtime 与目标位于同一个显式声明 `compute.query.parameters.types=relation` 的 PostgreSQL 方言 Engine，当前包括 PostgreSQL 与 openGauss；`content.query` 只保存单条只读 `SELECT`，不保存其他模块专有 ID。声明 `content.business_window` 的 SQL 任务还必须使用直接时间字段和 `[start,end)` 条件，生产定时执行从父批次生成窗口参数。
 
 TaskProvider 将每个关系参数声明为 ResourceLocator 资源输入，没有默认绑定时才要求调用方提供；编排写入另行声明必填 `target_locator`。`input_ui_schema.<参数名>` 使用 `control=resource_tree_picker`，按参数保存顺序暴露独立输入端口，供 Orchestrator 使用任务默认表或分别绑定不同直接上游的稳定 ResourceLocator 输出，不得要求用户手写输出模板。
 

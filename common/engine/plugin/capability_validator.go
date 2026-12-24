@@ -385,7 +385,7 @@ func validateQueryParameterCapability(engineType string, query *QueryCapability)
 	seenTypes := map[string]bool{}
 	for _, parameterType := range parameters.Types {
 		switch parameterType {
-		case "string", "integer", "number", "boolean", "relation":
+		case "string", "integer", "number", "boolean", "timestamp", "relation":
 		default:
 			return fmt.Errorf("%s declares unsupported query parameter type %q", engineType, parameterType)
 		}
