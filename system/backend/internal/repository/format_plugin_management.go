@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"strings"
 
+	"github.com/addp/system/internal/models"
 	"gorm.io/gorm"
 )
 
@@ -26,6 +27,14 @@ type TenantFormatChoice struct {
 	Available      bool   `json:"available"`
 }
 
+// FormatPluginHost is the safe host projection used by platform approval.
+// Connection details and capability declarations stay server-side.
+type FormatPluginHost struct {
+	ID               uint   `json:"id"`
+	Name             string `json:"name"`
+	ConnectionStatus string `json:"connection_status"`
+}
+
 type tenantFormatChoiceRow struct {
 	TenantFormatChoice
 	ManifestDigest string
@@ -40,6 +49,18 @@ func formatSearchPattern(search string) string {
 	// Escape LIKE metacharacters so a search term remains a literal substring.
 	search = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(search)
 	return "%" + search + "%"
+}
+
+// ListFormatPluginHosts returns active built-in geopython runtimes that can
+// be used as the deployment evidence source for a format release.
+func ListFormatPluginHosts(ctx context.Context, db *gorm.DB) ([]FormatPluginHost, error) {
+	hosts := make([]FormatPluginHost, 0)
+	err := db.WithContext(ctx).Table("engines").
+		Select("id, name, connection_status").
+		Where("tenant_id IS NULL AND is_builtin = ? AND lifecycle_state = ? AND engine_type = ? AND runtime_registrar = ?",
+			true, models.EngineLifecycleActive, "geopython_workflow", "addp-geopython").
+		Order("name, id").Find(&hosts).Error
+	return hosts, err
 }
 
 func ListFormatReleases(ctx context.Context, db *gorm.DB, page, size int, search string) ([]FormatReleaseSummary, int64, error) {

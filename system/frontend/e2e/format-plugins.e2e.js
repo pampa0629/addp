@@ -4,6 +4,7 @@ import { mockHostNodesAPI } from './host-nodes.fixture'
 const path = '/format-plugins'
 const tenantEndpoint = '/api/v1/system/tenant/format-activations'
 const platformEndpoint = '/api/v1/system/platform/format-releases'
+const hostsEndpoint = `${platformEndpoint}/hosts`
 const formatID = 'well_log_las'
 const pluginID = 'geology.well-log-las'
 const digest = 'sha256:' + 'a'.repeat(64)
@@ -26,6 +27,9 @@ async function fixture(page, scope, permissions, initialChoice) {
     const url = new URL(request.url())
     const method = request.method()
     requests.push({ method, path: url.pathname, query: Object.fromEntries(url.searchParams), body: request.postDataJSON() })
+    if (url.pathname === hostsEndpoint && method === 'GET') {
+      return route.fulfill({ json: [{ id: 6, name: 'GeoPython', connection_status: 'online' }] })
+    }
     if (url.pathname.startsWith(tenantEndpoint)) {
       if (method === 'PUT') choice = { ...choice, selected: true }
       if (method === 'DELETE') choice = { ...choice, selected: false, available: true }
@@ -76,7 +80,8 @@ test('platform approval submits the verified image digest and withdrawal uses th
   await page.goto(path)
   await page.getByRole('button', { name: '核准发布' }).click()
   const dialog = page.getByRole('dialog')
-  await dialog.getByLabel('宿主引擎 ID').fill('6')
+  await dialog.locator('.el-select').click()
+  await page.getByText('GeoPython (#6) · online', { exact: true }).click()
   await dialog.getByLabel('OCI 镜像摘要').fill(digest)
   await dialog.getByLabel('插件清单（JSON）').fill('{invalid')
   const approve = dialog.getByRole('button', { name: '核准发布' })

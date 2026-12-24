@@ -72,8 +72,13 @@
     <el-dialog v-if="platform" v-model="approvalOpen" :title="t('system.formatPlugins.approve')" width="min(640px, calc(100vw - 24px))"
       :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
       <el-form label-position="top" :disabled="saving" @submit.prevent="submitApproval">
-        <el-form-item :label="t('system.formatPlugins.engineID')" required>
-          <el-input-number v-model="approval.engineID" :min="1" :max="Number.MAX_SAFE_INTEGER" :precision="0" :controls="false" />
+        <el-form-item :label="t('system.formatPlugins.engine')" required>
+          <el-select v-model="approval.engineID" filterable :loading="hostsLoading" :placeholder="t('system.formatPlugins.selectEngine')" class="format-plugins__engine-select">
+            <el-option v-for="host in hosts" :key="host.id" :label="`${host.name} (#${host.id}) · ${host.connection_status}`" :value="host.id" />
+          </el-select>
+          <div v-if="!hostsLoading && !hosts.length" class="format-plugins__hint">
+            {{ hostsError || t('system.formatPlugins.noHosts') }}
+          </div>
         </el-form-item>
         <el-form-item :label="t('system.formatPlugins.digest')" required>
           <el-input v-model.trim="approval.digest" maxlength="71" />
@@ -129,6 +134,9 @@ const listError = ref('')
 const saving = ref(false)
 const approvalOpen = ref(false)
 const approvalError = ref('')
+const hosts = ref([])
+const hostsLoading = ref(false)
+const hostsError = ref('')
 const emptyApproval = () => ({ engineID: undefined, digest: '', manifest: '', verified: false })
 const approval = ref(emptyApproval())
 const manifestDescriptor = computed(() => {
@@ -255,7 +263,23 @@ async function confirmChange(row) {
 function openApproval() {
   approval.value = emptyApproval()
   approvalError.value = ''
+  hosts.value = []
+  hostsError.value = ''
   approvalOpen.value = true
+  loadHosts()
+}
+async function loadHosts() {
+  if (!platform.value) return
+  hostsLoading.value = true
+  try {
+    const response = await formatPluginsAPI.listHosts()
+    if (!Array.isArray(response)) throw new Error('invalid_response')
+    hosts.value = response.filter(host => Number.isSafeInteger(host?.id) && host.id > 0 && typeof host.name === 'string')
+  } catch (error) {
+    hostsError.value = message(error)
+  } finally {
+    hostsLoading.value = false
+  }
 }
 async function submitApproval() {
   const targetScope = scope.value
@@ -311,6 +335,14 @@ async function submitApproval() {
 }
 .format-plugins__search {
   width: min(360px, 100%);
+}
+.format-plugins__engine-select {
+  width: min(560px, 100%);
+}
+.format-plugins__hint {
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+  margin-top: 6px;
 }
 .format-plugins__summary {
   color: var(--el-text-color-secondary);

@@ -29,6 +29,32 @@ type TenantFormatChoicePage struct {
 	Data []repository.TenantFormatChoice `json:"data"`
 }
 
+// ListFormatPluginHosts godoc
+// @Summary 查询格式插件核准宿主 | List hosts for format plugin approval
+// @Description 返回可作为格式插件部署证据的活动内置 geopython 宿主，不包含连接信息 | Returns active built-in geopython hosts that can provide deployment evidence without connection details
+// @Tags 格式插件 | Format plugins
+// @Security BearerAuth
+// @Produce json
+// @Success 200 {array} repository.FormatPluginHost
+// @Failure 401 {object} models.ErrorResponse
+// @Failure 403 {object} models.ErrorResponse
+// @Failure 500 {object} models.ErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.format_release.update"]
+// @Router /platform/format-releases/hosts [get]
+func (h *FormatPluginHandler) ListFormatPluginHosts(c *gin.Context) {
+	if _, err := iamPlatformUserActor(c); err != nil {
+		formatManagementError(c, err)
+		return
+	}
+	hosts, err := repository.ListFormatPluginHosts(c.Request.Context(), h.db)
+	if err != nil {
+		formatManagementError(c, err)
+		return
+	}
+	c.JSON(200, hosts)
+}
+
 func formatManagementQuery(query string) (page, size int, search string, err error) {
 	values, err := url.ParseQuery(query)
 	if err != nil {

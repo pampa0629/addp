@@ -16,7 +16,9 @@
       "withdraw": "撤回",
       "enable": "启用",
       "disable": "停用",
-      "engineID": "宿主引擎 ID",
+      "engine": "核准宿主",
+      "selectEngine": "选择已登记的 geopython 宿主",
+      "noHosts": "暂无可用的活动内置 geopython 宿主",
       "manifest": "插件清单（JSON）",
       "manifestPreview": "清单摘要",
       "preview": {

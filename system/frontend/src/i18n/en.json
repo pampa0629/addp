@@ -16,7 +16,9 @@
       "withdraw": "Withdraw",
       "enable": "Enable",
       "disable": "Disable",
-      "engineID": "Host engine ID",
+      "engine": "Approval host",
+      "selectEngine": "Select a registered geopython host",
+      "noHosts": "No active built-in geopython host is available",
       "manifest": "Plugin manifest (JSON)",
       "manifestPreview": "Manifest summary",
       "preview": {

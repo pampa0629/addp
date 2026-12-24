@@ -31,6 +31,7 @@ func TestFormatManagementListsKeepTheirUserContextAndPermission(t *testing.T) {
 		status                        int
 	}{
 		{"platform needs its permission", "platform", "system.format_activation.update", platformList, http.StatusForbidden},
+		{"platform hosts needs its permission", "platform", "system.format_activation.update", platformList + "/hosts", http.StatusForbidden},
 		{"tenant cannot list platform releases", "tenant", "system.format_release.update", platformList, http.StatusForbidden},
 		{"tenant needs its permission", "tenant", "system.format_release.update", tenantList, http.StatusForbidden},
 		{"platform cannot list tenant activations", "platform", "system.format_activation.update", tenantList, http.StatusForbidden},

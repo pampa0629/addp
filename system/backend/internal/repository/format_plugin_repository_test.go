@@ -46,6 +46,40 @@ func TestTenantFormatActivationLifecycle(t *testing.T) {
 	checkFormatActivation(t, db, 1, 2)
 }
 
+func TestListFormatPluginHostsKeepsOnlyActiveBuiltinGeopythonRuntimes(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	if err = db.AutoMigrate(&models.Engine{}); err != nil {
+		t.Fatal(err)
+	}
+	tenant := uint(9)
+	engines := []models.Engine{
+		{Name: "zeta", EngineType: "geopython_workflow", RuntimeRegistrar: "addp-geopython", IsBuiltin: true, LifecycleState: models.EngineLifecycleActive, ConnectionStatus: models.EngineConnectionOffline, ConnectionInfo: models.ConnectionInfo{"protocol": "http", "host": "zeta", "port": 8099}},
+		{Name: "alpha", EngineType: "geopython_workflow", RuntimeRegistrar: "addp-geopython", IsBuiltin: true, LifecycleState: models.EngineLifecycleActive, ConnectionStatus: models.EngineConnectionOnline, ConnectionInfo: models.ConnectionInfo{"protocol": "http", "host": "alpha", "port": 8099}},
+		{Name: "tenant runtime", TenantID: &tenant, EngineType: "geopython_workflow", RuntimeRegistrar: "addp-geopython", IsBuiltin: true, LifecycleState: models.EngineLifecycleActive, ConnectionInfo: models.ConnectionInfo{"protocol": "http", "host": "tenant", "port": 8099}},
+		{Name: "ordinary runtime", EngineType: "geopython_workflow", RuntimeRegistrar: "addp-geopython", IsBuiltin: false, LifecycleState: models.EngineLifecycleActive, ConnectionInfo: models.ConnectionInfo{"protocol": "http", "host": "ordinary", "port": 8099}},
+		{Name: "disabled runtime", EngineType: "geopython_workflow", RuntimeRegistrar: "addp-geopython", IsBuiltin: true, LifecycleState: models.EngineLifecycleDisabled, ConnectionInfo: models.ConnectionInfo{"protocol": "http", "host": "disabled", "port": 8099}},
+		{Name: "other runtime", EngineType: "math_workflow", RuntimeRegistrar: "addp-geopython", IsBuiltin: true, LifecycleState: models.EngineLifecycleActive, ConnectionInfo: models.ConnectionInfo{"protocol": "http", "host": "other", "port": 8099}},
+	}
+	if err := db.Create(&engines).Error; err != nil {
+		t.Fatal(err)
+	}
+	hosts, err := repository.ListFormatPluginHosts(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hosts) != 2 || hosts[0].Name != "alpha" || hosts[1].Name != "zeta" || hosts[0].ConnectionStatus != models.EngineConnectionOnline || hosts[1].ConnectionStatus != models.EngineConnectionOffline {
+		t.Fatalf("unexpected hosts: %+v", hosts)
+	}
+}
+
 func TestTenantFormatActivationAgainstPostgres(t *testing.T) {
 	db, _ := moduleRegistryTestDB(t)
 	a := iam.Tenant{Code: "format-test-a", Name: "Format A"}
