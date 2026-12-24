@@ -86,13 +86,26 @@ class RequestAccess:
         row = await (
             await self.db.execute(
                 """
-            SELECT l.owner_membership, m.membership FROM library l
+                SELECT l.owner_membership, m.membership, m.role FROM library l
             LEFT JOIN library_member m ON m.tenant=l.tenant AND m.library=l.id AND m.membership=%s
             WHERE l.tenant=%s AND l.id=%s""",
                 (member, self.user.tenant_id, library),
             )
         ).fetchone()
-        if not row or (row[0] != member and (write or row[1] != member)):
+        if not row or (row[0] != member and ((write and row[2] != "editor") or (not write and row[1] != member))):
+            raise PermissionError
+
+    async def directory(self, library, directory, write=False):
+        await self.library(library, write)
+        if directory is None:
+            return
+        row = await (
+            await self.db.execute(
+                "SELECT 1 FROM library_directory WHERE tenant=%s AND library=%s AND id=%s",
+                (self.user.tenant_id, library, directory),
+            )
+        ).fetchone()
+        if row is None:
             raise PermissionError
 
     async def require_reader_target(self, membership):
