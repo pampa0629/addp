@@ -110,6 +110,53 @@ def test_tree_materials_are_matte_and_repeatable(tmp_path):
         assert material["pbrMetallicRoughness"]["metallicFactor"] == 0
 
 
+def test_tree_crown_heuristic_assigns_heights_per_crown(tmp_path):
+    from tree_model import build_scene
+
+    source = tmp_path / "trees.geojson"
+    polygons(source)
+    data = json.loads(source.read_text())
+    other = json.loads(source.read_text())["features"][0]
+    for point in other["geometry"]["coordinates"][0]:
+        point[0] += 25
+    data["features"].append(other)
+    source.write_text(json.dumps(data))
+    doc, _, facts = build_scene(source, {"height_strategy": "crown_heuristic"})
+    heights = [node["extras"]["height_m"] for node in doc["nodes"]]
+    assert len(heights) == 2 and heights[0] == heights[1]
+    assert facts["height_mode"] == "crown_heuristic"
+    assert doc["nodes"][0]["extras"]["height_source"] == "crown_heuristic"
+
+
+def test_tree_crown_heuristic_changes_with_crown_area(tmp_path):
+    from tree_model import build_scene
+
+    source = tmp_path / "trees.geojson"
+    polygons(source)
+    data = json.loads(source.read_text())
+    other = json.loads(source.read_text())["features"][0]
+    other["geometry"]["coordinates"] = [[[350025, 2770000], [350045, 2770000],
+                                             [350045, 2770020], [350025, 2770020],
+                                             [350025, 2770000]]]
+    data["features"].append(other)
+    source.write_text(json.dumps(data))
+    doc, _, _ = build_scene(source, {"height_strategy": "crown_heuristic"})
+    heights = [node["extras"]["height_m"] for node in doc["nodes"]]
+    assert heights[1] > heights[0]
+
+
+def test_road_material_is_visible_matte_gray(tmp_path):
+    from road_model import build_scene
+
+    source = tmp_path / "roads.geojson"
+    polygons(source)
+    doc, _, _ = build_scene(source, {})
+    pbr = doc["materials"][0]["pbrMetallicRoughness"]
+    assert pbr["baseColorFactor"] == [0.32, 0.34, 0.37, 1]
+    assert pbr["metallicFactor"] == 0
+    assert pbr["roughnessFactor"] == 0.92
+
+
 def test_foliage_shares_leaf_cutout_and_preserves_stem_bases(tmp_path):
     from io import BytesIO
     import numpy as np

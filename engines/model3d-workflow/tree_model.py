@@ -15,12 +15,28 @@ def _number(value, name, *, positive=True):
     return float(value)
 
 
+def _crown_height(area, properties):
+    score = properties.get('score', .8)
+    score = float(score) if type(score) in (int, float) and math.isfinite(score) else .8
+    # Crown area is the only stable height signal in a single orthophoto.
+    # Keep the estimate bounded and mark it low confidence in the output GLB.
+    return min(18., max(3.5, 2.8 + 2.7 * math.log1p(max(float(area), 0.) / 8.)
+                * (.94 + .12 * min(max(score, 0.), 1.))))
+
+
 def _settings(options):
-    if not isinstance(options, dict) or options.keys() - {"height_m", "height_field", "min_area_m2", "trunk_radius_m", "segments"}:
+    if not isinstance(options, dict) or options.keys() - {"height_m", "height_field", "height_strategy", "min_area_m2", "trunk_radius_m", "segments"}:
         raise ValueError("Invalid tree options")
     field = options.get("height_field", "")
     if not isinstance(field, str):
         raise ValueError("height_field must be a string")
+    strategy = options.get('height_strategy', 'attribute' if field else 'fixed')
+    if strategy not in {'fixed', 'attribute', 'crown_heuristic'}:
+        raise ValueError("Invalid height_strategy")
+    if strategy == 'attribute' and not field:
+        raise ValueError("height_strategy=attribute requires height_field")
+    if strategy != 'attribute' and field:
+        raise ValueError("height_field requires height_strategy=attribute")
     height = _number(options.get("height_m", 6), "height_m")
     minimum = _number(options.get("min_area_m2", 0), "min_area_m2", positive=False)
     trunk = _number(options.get("trunk_radius_m", 0.12), "trunk_radius_m")
@@ -33,7 +49,7 @@ def _settings(options):
             return _number(properties.get(field), "tree height")
         return height
 
-    return resolve, minimum, trunk, segments
+    return resolve, minimum, trunk, segments, strategy
 
 
 def _crown_axes(shape):
@@ -133,9 +149,9 @@ def _foliage(cx, cy, radius, height, trunk_radius, segments, stretch, angle, pha
 
 
 def build_scene(path: Path, options: dict):
-    resolve_height, minimum, trunk_radius, segments = _settings(options)
+    resolve_height, minimum, trunk_radius, segments, height_strategy = _settings(options)
     features, frame, local, areas = read_polygons(path)
-    frame.update(layer="TreeCandidates", appearance="procedural", height_mode="attribute" if options.get("height_field") else "fixed")
+    frame.update(layer="TreeCandidates", appearance="procedural", height_mode=height_strategy)
     # These are illustrative, non-metallic materials shared by the whole layer.
     palette = ((.18, .09, .04), (.23, .46, .28), (.34, .57, .31), (.21, .51, .43), (.45, .58, .27))
     materials = [dict(name=f"canopy-{i}" if i else "trunk",
@@ -173,7 +189,8 @@ def build_scene(path: Path, options: dict):
         properties = feature.get("properties") or {}
         if not isinstance(properties, dict):
             raise ValueError(f"Invalid properties at feature {i}")
-        height = resolve_height(properties)
+        height = (_crown_height(area, properties) if height_strategy == 'crown_heuristic'
+                  else resolve_height(properties))
         center = shape.centroid
         radius = max(math.sqrt(float(area) / math.pi), trunk_radius * 2)
         stretch, angle = _crown_axes(shape)
@@ -196,6 +213,8 @@ def build_scene(path: Path, options: dict):
         doc['nodes'].append(dict(name=f"Tree-{i + 1}", mesh=node, extras={
             "feature_index": i, "height_m": height, "crown_radius_m": radius,
             "height_confidence": properties.get("height_confidence", "low"),
+            "height_source": "crown_heuristic" if height_strategy == 'crown_heuristic' else
+                            properties.get("height_source", "attribute" if height_strategy == 'attribute' else "fixed"),
         }))
         doc['scenes'][0]['nodes'].append(node)
         count += 1
