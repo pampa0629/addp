@@ -639,6 +639,68 @@ class ChangedGateTest(unittest.TestCase):
         snapshot["declarations"]["scripts/test/transfer-export-gate.sh"] = (None, ["transfer/CLAUDE.md"])
         self.assertEqual(["transfer"], owners(guides))
 
+    def test_ci_regressions_476_and_483_keep_documentation_scope(self):
+        cases = (
+            (
+                "476",
+                [
+                    "docs/spec/testing/evidence/Security保护策略与交付验收.md",
+                    "docs/spec/testing/evidence/Transfer执行与扫描验收.md",
+                    "security/CLAUDE.md",
+                    "system/CLAUDE.md",
+                    "transfer/CLAUDE.md",
+                ],
+                {"security", "system", "transfer"},
+            ),
+            (
+                "483",
+                [
+                    "AGENTS.md",
+                    "docs/projects/guoneng/AGENTS.md",
+                    "docs/projects/hunan-bigdata/AGENTS.md",
+                ],
+                {"security", "system", "transfer"},
+            ),
+        )
+        output = self.repository / ".git" / "case-scope"
+        for name, paths, modules in cases:
+            base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+            for path in paths:
+                target = self.repository / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(f"# {name} documentation\n", encoding="utf-8")
+            subprocess.run(["git", "add", "--", *paths], cwd=self.repository, check=True)
+            subprocess.run(
+                ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                 "commit", "-qm", f"case {name}"],
+                cwd=self.repository,
+                check=True,
+            )
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+            files = MODULE.changed_files_between(self.repository, base, head)
+            self.assertEqual(paths, files, name)
+            self.assertTrue(MODULE.documentation_only(files), name)
+            self.assertFalse(MODULE.requires_platform_review(self.repository, files), name)
+            release_inputs = {"modules": sorted(modules), "declarations": {}}
+            self.assertEqual([], MODULE.affected_modules(
+                self.repository, files, release_selection=True, release_inputs=release_inputs,
+            ), name)
+            output.write_text("")
+            MODULE.select_platform_scope(self.repository, {
+                "ADDP_CI_EVENT": "pull_request",
+                "ADDP_CI_PR_BASE": base,
+                "ADDP_CI_BEFORE": base,
+                "ADDP_CI_HEAD": head,
+                "GITHUB_JOB": "platform-build-scope",
+                "GITHUB_OUTPUT": str(output),
+            })
+            self.assertEqual(
+                f"scope=documentation\nbase={base}\nplatform_checks=documentation\n"
+                "documentation_checked=true\n",
+                output.read_text(),
+                name,
+            )
+
     def test_reviewed_module_docs_keep_direct_inputs_and_mixed_code(self):
         docs = ["business/README.md", "develop/CLAUDE.md", "standard/CLAUDE.md", "system/CLAUDE.md",
                 "manager/docs/数据预览与资源树实现规范.md", "scripts/infra/docs/指标中心与来源.md",

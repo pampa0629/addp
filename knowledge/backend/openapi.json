@@ -1,6 +1,105 @@
 {
   "components": {
     "schemas": {
+      "DocumentPage": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentSummary"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "page": {
+            "$ref": "#/components/schemas/DocumentPageInfo"
+          },
+          "service_version": {
+            "title": "Service Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "data",
+          "page",
+          "service_version"
+        ],
+        "title": "DocumentPage",
+        "type": "object"
+      },
+      "DocumentPageInfo": {
+        "properties": {
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "limit",
+          "has_more"
+        ],
+        "title": "DocumentPageInfo",
+        "type": "object"
+      },
+      "DocumentSummary": {
+        "properties": {
+          "engine_id": {
+            "title": "Engine Id",
+            "type": "integer"
+          },
+          "generation": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation"
+          },
+          "item_id": {
+            "title": "Item Id",
+            "type": "integer"
+          },
+          "locator": {
+            "title": "Locator",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "engine_id",
+          "item_id",
+          "name",
+          "locator",
+          "status"
+        ],
+        "title": "DocumentSummary",
+        "type": "object"
+      },
       "Failure": {
         "properties": {
           "error": {
@@ -442,6 +541,140 @@
         "x-addp-auth-mode": "permission",
         "x-addp-required-permissions": [
           "knowledge.library.create"
+        ]
+      }
+    },
+    "/api/v1/knowledge/libraries/{library}/documents": {
+      "get": {
+        "description": "仅返回当前库中同时通过 Meta 目录可见性核验的 PDF 关联，正文和索引分块不会被读取。 | Return only PDF links visible through the current Meta catalog authorization. Original bytes and indexed passages are never read.",
+        "operationId": "documents_api_v1_knowledge_libraries__library__documents_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "library",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Library",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 4096,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "请求参数无效 | Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "请重新登录 | Sign in again"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "无权使用该资源 | Access denied"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "版本冲突，请刷新后重试 | Version conflict. Refresh and retry"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "知识服务暂不可用 | Knowledge service unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "列出库内文档 | List library documents",
+        "tags": [
+          "知识库 | Libraries"
+        ],
+        "x-addp-auth-mode": "permission",
+        "x-addp-required-permissions": [
+          "knowledge.library.read",
+          "meta.catalog.read"
         ]
       }
     },

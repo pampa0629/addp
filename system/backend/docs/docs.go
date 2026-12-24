@@ -23337,6 +23337,9 @@ const docTemplatesystem = `{
                 "integer_stats": {
                     "type": "string"
                 },
+                "decimal_stats": {
+                    "type": "string"
+                },
                 "keys": {
                     "type": "array",
                     "items": {
@@ -23483,6 +23486,9 @@ const docTemplatesystem = `{
                     "type": "string"
                 },
                 "integer_stats": {
+                    "type": "string"
+                },
+                "decimal_stats": {
                     "type": "string"
                 },
                 "max_filter_groups": {

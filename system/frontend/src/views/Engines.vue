@@ -985,9 +985,14 @@ const replicaLabel = row => row.doris_source_id
 const associatedReplicas = computed(() => editingEngine.value
   ? allEngines.value.filter(e => String(e.doris_source_id) === String(editingEngine.value.id) && e.lifecycle_state !== 'deleted')
   : [])
-const eligibleReplicas = computed(() => allEngines.value.filter(e =>
-  e.engine_type === 'doris' && e.doris_source_id === 0 && e.lifecycle_state === 'active' &&
-  e.connection_info?.database === form.value.connection_info?.database))
+const eligibleReplicas = computed(() => {
+  const database = String(form.value.connection_info?.database || '').trim().toLowerCase()
+  return allEngines.value.filter(e =>
+    String(e.engine_type || '').trim().toLowerCase() === 'doris' &&
+    Number(e.doris_source_id) === 0 &&
+    e.lifecycle_state === 'active' &&
+    String(e.connection_info?.database || '').trim().toLowerCase() === database)
+})
 const resetReplica = () => {
   selectedReplica.value = null
   replicaForm.value = { engine_type: 'doris', name: '', connection_info: { user: '', database: form.value.connection_info?.database || '' } }

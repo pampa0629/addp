@@ -5,11 +5,63 @@ import (
 	"database/sql"
 	"encoding/json"
 	"math"
+	"math/big"
 	"strings"
 
 	"github.com/addp/common/client"
 	"github.com/addp/common/datatype"
 )
+
+func decimalMean(total *big.Int, scale int, n int64) string {
+	r := new(big.Rat).SetFrac(total, new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil))
+	r.Quo(r, big.NewRat(n, 1))
+	return r.FloatString(18)
+}
+
+func finishDecimalStats(result *QueryResult, plan *client.IcebergAggregate, bound int64) error {
+	bad := client.ErrIcebergReadChanged
+	if len(result.Fields) != len(plan.Keys)+len(plan.Measures) {
+		return bad
+	}
+	for i, m := range plan.Measures {
+		if m.Field == nil || m.Field.Type != datatype.FieldTypeDecimal {
+			continue
+		}
+		index := len(plan.Keys) + i
+		field := result.Fields[index]
+		if field.Name != m.Alias || field.Type != datatype.FieldTypeJSON || len(field.Fields) != 2 || field.Fields[0].Name != "total" || field.Fields[1].Name != "n" {
+			return bad
+		}
+		result.Fields[index] = m.Output()
+		remaining := bound
+		for _, row := range result.Rows {
+			pair, ok := row[m.Alias].(map[string]any)
+			if !ok || len(pair) != 2 {
+				return bad
+			}
+			n, ok := pair["n"].(int64)
+			raw, found := pair["total"]
+			if !ok || !found || n < 0 || n > remaining || (n == 0) != (raw == nil) {
+				return bad
+			}
+			remaining -= n
+			if n == 0 {
+				row[m.Alias] = nil
+				continue
+			}
+			total, ok := raw.(exactDecimal)
+			if !ok || total.Scale != uint8(m.Field.Decimal.Scale) {
+				return bad
+			}
+			if m.Op == "sum" {
+				row[m.Alias] = total.String()
+			} else {
+				row[m.Alias] = decimalMean(total.Value, int(total.Scale), n)
+			}
+		}
+	}
+	return nil
+}
 
 // PinnedFields has checked the schema, UUID and current snapshot in this exact file.
 func snapshotUpper(ctx context.Context, conn *sql.Conn, lease *client.IcebergRuntimeRead, metadata []byte) (int64, error) {

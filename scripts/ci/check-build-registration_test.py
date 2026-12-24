@@ -455,6 +455,44 @@ class MonolithSiteTest(unittest.TestCase):
                     site.check_environment(("cdc",), ())
                 path.chmod(0o644)
 
+    def test_preflight_requires_archive_and_reserved_capacity(self):
+        from contextlib import chdir
+        from types import SimpleNamespace
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), patch("builtins.print"), \
+                patch.object(site.os, "uname", return_value=SimpleNamespace(sysname="Linux", machine="x86_64")), \
+                patch.object(site.shutil, "which", return_value="tool"), \
+                patch.object(site.shutil, "disk_usage", return_value=SimpleNamespace(free=site.CAPACITY_RESERVE)), \
+                patch.object(site, "output") as output:
+            for item in site.INPUTS:
+                path = Path(item)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fixture")
+                path.chmod(0o644)
+            tool = Path("addp-iam-bootstrap")
+            tool.write_bytes(b"\x7fELF\x02\x01" + bytes(12) + b"\x3e\x00")
+            tool.chmod(0o755)
+            Path("images-core.tar").write_bytes(b"archive")
+            output.side_effect = ["linux/amd64", "2.36.0", "4 8589934592 ."]
+            with self.assertRaisesRegex(SystemExit, "可用空间不足"):
+                site.check_environment((), ())
+
+    def test_upgrade_space_reports_separate_backup_and_import_peaks(self):
+        from contextlib import chdir
+        from types import SimpleNamespace
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), patch.object(site, "output", side_effect=['[]', tmp]), \
+                patch.object(site.shutil, "disk_usage", return_value=SimpleNamespace(free=10 * site.GIB)), \
+                patch("builtins.print") as printed:
+            root = Path(tmp) / "release"
+            (root / "state").mkdir(parents=True)
+            (root / "state" / "small").write_bytes(b"state")
+            Path("images-core.tar").write_bytes(b"image")
+            site.check_upgrade_space(root, [], ("core",))
+            message = printed.call_args.args[0]
+            self.assertIn("冷备峰值", message)
+            self.assertIn("导入峰值", message)
+
     def test_preflight_does_not_import_or_create_state(self):
         from contextlib import chdir
         from unittest.mock import patch

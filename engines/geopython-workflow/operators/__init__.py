@@ -16,6 +16,7 @@ from .geometric_operators import (
     simplify, convex_hull, minimum_rotated_rectangle, envelope, dissolve, split_multipart, extract_vertices, polygonize, extract_polygon_rings, check_geometry, repair_geometry, snap_geometry, snap_line_endpoints, extend_line_endpoints,
     check_polygon_overlap, check_polygon_adjacency, check_polygon_gap, check_dangling_points, check_line_proximity, check_line_overlap
 )
+from .tree_crowns import OPERATORS as TREE_OPERATORS
 from .building_fusion import building_fusion, OPERATORS as FUSION_OPERATORS
 from .building_split import OPERATORS as SPLIT_OPERATORS
 from .building_elevation_align import OPERATORS as ELEVATION_ALIGN_OPERATORS
@@ -76,6 +77,7 @@ for ops_dict in [
     ELEVATION_ALIGN_OPERATORS,
     ROOF_OPERATORS,
     ROOF_PART_OPERATORS,
+    TREE_OPERATORS,
     SPATIAL_OPERATORS,
     PROPERTIES_OPERATORS,
     FORMAT_OPERATORS,

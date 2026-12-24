@@ -16,6 +16,9 @@ _FIELD_TYPES = {
     'UUID': 'uuid', 'BINARY': 'bytes', 'FIXED': 'bytes', 'LIST': 'array', 'STRUCT': 'json',
 }
 
+INTEGER_STATS = "integer-stats/v1"
+DECIMAL_STATS = "decimal-stats/v1"
+
 
 def _name(value):
     if not isinstance(value, str) or not value.strip() or '\x00' in value:
@@ -226,6 +229,23 @@ def integer_mean(total, n, bound, kind):
     return f"{sign}{whole}.{fraction:018d}"
 
 
+def decimal_mean(total, n, bound, scale):
+    from decimal import Decimal
+    if type(n) is not int or not 0 <= n <= bound or (total is None) != (n == 0):
+        raise ValueError("inconsistent non-null count")
+    if n == 0:
+        return None
+    if not isinstance(total, Decimal) or not total.is_finite():
+        raise ValueError("inexact Decimal sum")
+    coefficient = int(total.scaleb(scale))
+    q, r = divmod(abs(coefficient) * 10 ** (18 - scale), n)
+    if 2 * r >= n:
+        q += 1
+    whole, fraction = divmod(q, 10 ** 18)
+    sign = "-" if coefficient < 0 and q else ""
+    return f"{sign}{whole}.{fraction:018d}"
+
+
 def snapshot_upper(metadata, io):
     snapshot = metadata.currentSnapshot()
     if snapshot is None:
@@ -240,7 +260,7 @@ def snapshot_upper(metadata, io):
 def lease_measures(lease):
     plan = lease['aggregate']
     if (lease.get('field_selection') is not None or lease.get('explicit_projection', False) is not False
-            or not isinstance(plan, dict) or (set(plan) - {'integer_stats'}) not in ({'measures'}, {'measures', 'keys'})
+            or not isinstance(plan, dict) or (set(plan) - {'integer_stats', 'decimal_stats'}) not in ({'measures'}, {'measures', 'keys'})
             or not isinstance(plan['measures'], list) or not plan['measures']):
         raise ValueError('invalid Iceberg aggregate')
     aliases, args = set(), {}
@@ -255,14 +275,21 @@ def lease_measures(lease):
             raise ValueError('invalid aggregate argument')
         field = m['field']
         if ('alias' in field or m['op'] not in ('min', 'max', 'count_value', 'sum', 'avg')
-                or field['type'] not in ('int', 'bigint') and not (
+                or field['type'] not in ('int', 'bigint', 'decimal') and not (
                     m['op'] == 'count_value' and field['type'] in ('bool', 'string'))
+                or field['type'] == 'decimal' and (field.get('decimal', {}).get('precision', 0) > 19 or field.get('decimal', {}).get('scale', 99) > 18)
                 or args.setdefault(field['field_id'], field) != field):
             raise ValueError('invalid aggregate function or field')
-    if any(m['op'] in ('sum', 'avg') for m in plan['measures']):
-        if plan.get('integer_stats') != INTEGER_STATS:
-            raise ValueError('unsupported integer stats rule')
-    elif 'integer_stats' in plan:
+    numeric = [m for m in plan['measures'] if m['op'] in ('sum', 'avg')]
+    decimal = [m for m in numeric if m.get('field', {}).get('type') == 'decimal']
+    integer = [m for m in numeric if m.get('field', {}).get('type') != 'decimal']
+    if decimal and integer:
+        raise ValueError('mixed integer and Decimal statistics')
+    if decimal and (plan.get('decimal_stats') != DECIMAL_STATS or 'integer_stats' in plan):
+        raise ValueError('unsupported Decimal stats rule')
+    if integer and (plan.get('integer_stats') != INTEGER_STATS or 'decimal_stats' in plan):
+        raise ValueError('unsupported integer stats rule')
+    if not numeric and ('integer_stats' in plan or 'decimal_stats' in plan):
         raise ValueError('unexpected integer stats rule')
     return plan['measures'], list(args.values())
 
@@ -273,7 +300,7 @@ def _aggregate_page(frame, metadata, lease, column, keys, bound):
 
     measures, args = lease_measures(lease)
     physical, native = _native_schema(metadata, lease)
-    if bound is not None and any(f.type().typeId().name() == 'DECIMAL' for f in physical.values()):
+    if bound is not None and 'integer_stats' in lease.get('aggregate', {}) and any(f.type().typeId().name() == 'DECIMAL' for f in physical.values()):
         raise ValueError('integer statistics exclude Decimal schemas')
     names = {name.casefold() for name in native}
     resolved = _projection(metadata, dict(lease, explicit_projection=True, field_selection=args)) if args else []
@@ -291,8 +318,10 @@ def _aggregate_page(frame, metadata, lease, column, keys, bound):
             source = column(sources[field_id])
             receipt = {'op': op, 'field_id': field_id}
             if op in ('sum', 'avg'):
-                expr = F.struct(F.sum(source.cast('decimal(38,0)')).alias('total'), F.count(source).alias('n'))
-                receipt['integer_stats'] = INTEGER_STATS
+                field = measure['field']
+                scale = field.get('decimal', {}).get('scale', 0) if field['type'] == 'decimal' else 0
+                expr = F.struct(F.sum(source.cast(f'decimal(38,{scale})')).alias('total'), F.count(source).alias('n'))
+                receipt['decimal_stats' if field['type'] == 'decimal' else 'integer_stats'] = DECIMAL_STATS if field['type'] == 'decimal' else INTEGER_STATS
             else:
                 expr = {'count_value': F.count, 'min': F.min, 'max': F.max}[op](source)
         expressions.append(expr.alias(alias))
@@ -319,9 +348,10 @@ def _aggregate_page(frame, metadata, lease, column, keys, bound):
     numeric = {}
     for i, m in enumerate(measures, len(keys)):
         if m['op'] in ('sum', 'avg'):
-            if result.schema[i].dataType.simpleString() != 'struct<total:decimal(38,0),n:bigint>':
+            expected_scale = m['field'].get('decimal', {}).get('scale', 0) if m['field']['type'] == 'decimal' else 0
+            if result.schema[i].dataType.simpleString() != f'struct<total:decimal(38,{expected_scale}),n:bigint>':
                 raise ValueError('unexpected accumulator type')
-            scale = 18 if m['op'] == 'avg' else 0
+            scale = 18 if m['op'] == 'avg' else expected_scale
             fields[i] = dict(name=m['alias'], type='decimal', precision=38, scale=scale,
                              ordinal_position=i+1, nullable=True, native_type=f'decimal(38,{scale})')
             numeric[i] = bound
@@ -335,9 +365,12 @@ def _aggregate_page(frame, metadata, lease, column, keys, bound):
             if i in numeric:
                 total, count = row[i]
                 measure = measures[i-len(keys)]
-                mean = integer_mean(total, count, numeric[i], measure['field']['type'])
+                if measure['field']['type'] == 'decimal':
+                    mean = decimal_mean(total, count, numeric[i], measure['field']['decimal']['scale'])
+                else:
+                    mean = integer_mean(total, count, numeric[i], measure['field']['type'])
                 numeric[i] -= count
-                value = mean if measure['op'] == 'avg' or total is None else str(int(total))
+                value = mean if measure['op'] == 'avg' or total is None else (format(total, f".{measure['field']['decimal']['scale']}f") if measure['field']['type'] == 'decimal' else str(int(total)))
             else:
                 value = result_value(field, row[i])
             output[field['name']] = value
@@ -363,7 +396,7 @@ def snapshot_page(spark, lease, offset, limit):
         bound = None
         if 'aggregate' in lease:
             lease_measures(lease)
-            if 'integer_stats' in lease['aggregate']:
+            if 'integer_stats' in lease['aggregate'] or 'decimal_stats' in lease['aggregate']:
                 _native_schema(metadata, lease)
                 bound = snapshot_upper(metadata, io)
                 spark = spark.newSession()
