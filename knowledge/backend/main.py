@@ -33,6 +33,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from flow import Citation, Document, Knowledge
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from reader import read_pdf
+from source import InternalSourceReader, ManagerSourceReader, UnavailableSourceReader
 from registry import readiness, registered
 from search import SearchIndex
 
@@ -42,6 +43,7 @@ class Settings:
     system_url: str
     meta_url: str
     manager_url: str
+    source_url: str
     dsn: str = field(repr=False)
     profile: str
     dimensions: int
@@ -58,6 +60,7 @@ class Settings:
             env["SYSTEM_URL"],
             env["META_URL"],
             env.get("MANAGER_URL", ""),
+            env.get("KNOWLEDGE_SOURCE_URL", ""),
             env["KNOWLEDGE_DSN"],
             env.get("KNOWLEDGE_MODEL_PROFILE", "").strip(),
             int(env.get("KNOWLEDGE_DIMENSIONS", "0")),
@@ -84,6 +87,12 @@ async def lifespan(app):
     app.state.settings = config
     app.state.parser = None
     if config.manager_url:
+        app.state.source_reader = ManagerSourceReader(config.manager_url)
+    elif config.source_url:
+        app.state.source_reader = InternalSourceReader(config.source_url)
+    else:
+        app.state.source_reader = UnavailableSourceReader()
+    if config.manager_url or config.source_url:
         binary = Path(config.reader)
         if (
             not binary.is_absolute()
@@ -281,7 +290,7 @@ async def session(request: Request, auth: Annotated[HTTPAuthorizationCredentials
         raise
     async with await psycopg.AsyncConnection.connect(config.dsn, autocommit=True) as db:
         yield Session(
-            RequestAccess(db, config, auth.credentials, user),
+            RequestAccess(db, config, auth.credentials, user, request.app.state.source_reader),
             Knowledge(db, state.parser, state.inference, config.profile, state.index),
         )
 
