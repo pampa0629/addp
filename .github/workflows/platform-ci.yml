@@ -274,6 +274,7 @@ jobs:
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          ADDP_CI_PLATFORM_SWAGGER_TARGETS: "true"
         run: python3 scripts/test/changed-gate.py --platform-ci
 
       - name: Run documentation checks
@@ -380,7 +381,7 @@ jobs:
           openssl version
 
       - name: Prepare Agent Swagger environment
-        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true' && contains(steps.changed-whitespace.outputs.platform_prepare_targets, 'agent')
         uses: ./.github/actions/prepare-python-gate
         with:
           venv-path: agent/backend/venv
@@ -391,7 +392,7 @@ jobs:
           requirements-file: agent/backend/requirements.txt
 
       - name: Prepare Copilot Swagger environment
-        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true' && contains(steps.changed-whitespace.outputs.platform_prepare_targets, 'copilot')
         uses: ./.github/actions/prepare-python-gate
         with:
           venv-path: copilot/backend/venv
@@ -402,7 +403,7 @@ jobs:
           editable-install: ./common-python[dev,inference-langchain]
 
       - name: Prepare Knowledge Swagger environment
-        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true' && contains(steps.changed-whitespace.outputs.platform_prepare_targets, 'knowledge')
         uses: ./.github/actions/prepare-python-gate
         with:
           venv-path: knowledge/backend/venv
@@ -413,13 +414,13 @@ jobs:
           python-version: "3.12"
 
       - name: Prepare Console topology discovery dependencies
-        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true' && contains(steps.changed-whitespace.outputs.platform_prepare_targets, 'console')
         uses: ./.github/actions/prepare-frontend-gate
         with:
           frontend-directory: console/frontend
 
       - name: Prepare Manager geometry discovery dependencies
-        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true' && contains(steps.changed-whitespace.outputs.platform_prepare_targets, 'manager')
         uses: ./.github/actions/prepare-frontend-gate
         with:
           frontend-directory: manager/frontend
@@ -437,6 +438,7 @@ jobs:
           # uses this marker to avoid running the same checks a second time.
           ADDP_PLATFORM_PREPARED: "true"
           PLATFORM_PREFLIGHT: ${{ steps.platform-preflight.outcome }}
+          ADDP_SWAGGER_TARGETS: ${{ steps.changed-whitespace.outputs.swagger_targets }}
         run: make test-platform-checks
 
       - name: Check frontend registration for image-only changes
