@@ -2,7 +2,7 @@
 
 首版处理已由 Meta 扫描的 RustFS 单对象文本 PDF。一个请求处理一个库中的一份文档。原件留在 Business，Knowledge 保存关联、生效版本和分块，Meilisearch 保存派生文本，启用 Inference 后还可保存向量。**分块可能覆盖全文**，数据库、搜索索引、备份和模型输入都需要按来源敏感度管理。
 
-本目录提供独立 FastAPI 应用、[OpenAPI](backend/openapi.json)、[WeKnora 版本与定制记录](weknora/README.md)和[隔离验证](pilot/README.md)。[前端](frontend/)已登记到 Console、开发启动及 Compose 静态镜像。后端尚未接入 Gateway 和整套启动脚本。支持按关键词检索单份文档，不需要模型。没有文档目录接口、自动刷新、全库搜索、问答、OCR 或直接上传入口。
+本目录提供独立 FastAPI 应用、[OpenAPI](backend/openapi.json)、[WeKnora 版本与定制记录](weknora/README.md)和[隔离验证](pilot/README.md)。[前端](frontend/)已登记到 Console、开发启动及 Compose 静态镜像。本机开发可按需启动后端并通过 System 注册到 Gateway。支持按关键词检索单份文档，不需要模型。没有文档目录接口、自动刷新、全库搜索、问答、OCR 或直接上传入口。
 
 ## 工作区
 
@@ -36,21 +36,29 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 
 ## 独立安装条件
 
-仅在获准的隔离环境准备以下资源。服务不自行建库、开通身份、配置模型或修改搜索设置。
+仅在获准的环境准备以下资源。服务不自行建库、开通身份、配置模型或修改搜索设置。本机首次安装见[本机资源准备](#本机资源准备)。
 
-1. 在 Infra PostgreSQL 实例预置独立逻辑库与角色。安装角色在空库一次性执行 [schema.sql](backend/schema.sql)。运行角色只需要相应 schema 的 USAGE、三张表的读写与自增序列使用权。连接串由 `KNOWLEDGE_DSN` 注入，限定私有搜索路径。
-2. 在 Infra Meilisearch 预建专用 `knowledge_pdf` 索引，主键 id，搜索字段 text，过滤字段 tenant、library、engine、item、generation。只有启用混合检索时才配置向量器 pdf，使用 userProvided，维度与模型一致。按[测试配置](pilot/fixtures.py)只授予该索引的 search、documents.add、documents.delete、tasks.get。设置 `MEILISEARCH_URL` 和 `KNOWLEDGE_SEARCH_KEY`，不传主密钥。
+1. 在 Infra PostgreSQL 实例预置专用 Schema 或独立逻辑库，使用独立角色。安装角色在空 Schema 中用一个事务执行 [schema.sql](backend/schema.sql)，例如使用 `psql -1 -v ON_ERROR_STOP=1` 配合 `-f`。运行角色只需要相应 schema 的 USAGE、三张表的读写与自增序列使用权。连接串由 `KNOWLEDGE_DSN` 注入，限定私有搜索路径。
+2. 在 Infra Meilisearch 预建专用 `knowledge_pdf` 索引，主键 id，搜索字段 text，过滤字段 tenant、library、engine、item、generation。只有启用混合检索时才配置向量器 pdf，使用 userProvided，维度与模型一致。按[索引配置](backend/provision.py)只授予该索引的 search、documents.add、documents.delete、tasks.get。设置 `MEILISEARCH_URL` 和 `KNOWLEDGE_SEARCH_KEY`，不传主密钥。
 3. 设置 `SYSTEM_URL`、`META_URL`。默认不配置 `KNOWLEDGE_MODEL_PROFILE`、`KNOWLEDGE_DIMENSIONS` 和 `KNOWLEDGE_SERVICE_CLIENT_SECRET`，此时不会申请推理服务令牌、发现模型或提交向量。
 4. 未设置 `MANAGER_URL` 时可建库、列库、管理成员及解绑。当前尚无独立受保护的原件读取通道，依赖取件的操作返回 503，已有索引也不能绕过核验。需要复验现有 PDF 通道时才设置 `MANAGER_URL`，并依[修订记录](weknora/README.md#重建与复验)重建源码，从该树编译 `./cmd/addp-reader`。将可执行文件绝对路径写入 `KNOWLEDGE_READER`。仅在受控本机回环地址运行同版本 DocReader，设置 `KNOWLEDGE_DOCREADER_PORT`，启用 gRPC 认证时配置匹配的 `GRPC_AUTH_TOKEN`。本机调用未启用 TLS。解析子进程仅通过私有 Unix socket 取得本次授权的字节与摘要。
 5. 在 backend 下为 Python 3.12 准备 venv，使用该环境从本目录安装 requirements.txt。ASGI 入口为 `main:app`，须启用 lifespan。接口只供受控内网联调。
 
+### 本机开发启动
+
+默认仅启动前端。已获准的本地开发环境可在根 `.env` 设置 `ADDP_DEV_KNOWLEDGE_ENABLED=true`，并提供预置的 `KNOWLEDGE_DSN`、`KNOWLEDGE_SEARCH_KEY` 和独立的 `KNOWLEDGE_SERVICE_CLIENT_SECRET`（32 至 72 字节）。先按上文准备私有库和专用索引。脚本不初始化这两项资源。运行凭据与发布凭据分离，首次启用或轮换运行凭据需由负责联调的会话安排 System 重新加载。
+
+- `scripts/dev/start.sh -knowledge` 和全量启动按开关选择后端，复用开发环境声明发布流程。局部 `restart.sh -knowledge` 在停服前检查必要配置，停止后准备独立 Python 环境、同步 OpenAPI。后端仅监听本机回环，首选 8196，实际值见 `.dev-state/ports.env`。前后端均归 `stop.sh -knowledge` 管理。
+- 默认不启用 PDF 通道，也不启动 Manager 或 Inference。只有同时配置 `KNOWLEDGE_READER` 和 `KNOWLEDGE_DOCREADER_PORT` 才将开发环境的 Manager 地址传给 Knowledge。此时另需可用的 Manager 和 DocReader。无此通道时可建库、列库及管理成员，内容操作仍按上文限制。
+- 该开关仅用于本机开发。停用进程不等于撤销身份或删除索引。
+
 ### 通过 System 注册
 
-默认不设置 `KNOWLEDGE_BACKEND_PORT`，独立 ASGI 联调不登记实例，`/health/live` 返回构建身份，`/health/ready` 返回 503。未配置模型也无需服务身份。
+在开发脚本之外，未设置 `KNOWLEDGE_BACKEND_PORT` 的独立 ASGI 联调不登记实例，`/health/live` 返回构建身份，`/health/ready` 返回 503。未配置模型也无需服务身份。
 
 在有明确部署授权的环境连接 Gateway 时，先完成 System 的 [Knowledge 身份迁移](../system/docs/IAM数据模型与迁移规范.md#具体迁移约束)，再由部署端使用 `addp-knowledge-publisher` 发布 [knowledge/module-declaration.json](module-declaration.json)。运行进程仅使用 `KNOWLEDGE_SERVICE_CLIENT_SECRET`，不接收发布密钥。将 `SERVICE_HOST` 设为 Gateway 可达的服务主机，`KNOWLEDGE_BACKEND_PORT` 与本进程实际监听端口一致。监听须包含本机回环。未启用混合检索时只请求平台令牌，不请求租户令牌。
 
-启动时先检查 Knowledge 私有表可读。HTTP 开始监听后才登记，运行中由公共客户端续租并在退出时注销。就绪响应中的本地状态与 `registration_state` 分开，只有注册成功且 System 存在有效租约、模块已启用时，Gateway 才能发现后端。就绪不证明来源、检索或模型可用。未接入整套启动时，不会自动开通服务或注入凭据。
+启动时先检查 Knowledge 私有表可读。HTTP 开始监听后才登记，运行中由公共客户端续租并在退出时注销。就绪响应中的本地状态与 `registration_state` 分开，只有注册成功且 System 存在有效租约、模块已启用时，Gateway 才能发现后端。就绪不证明来源、检索或模型可用。
 
 ### 启用混合检索
 
@@ -58,9 +66,30 @@ System PostgreSQL 迁移 361 或 MySQL IAM 版本 50 登记默认禁用的 addp-
 
 纯文本版本使用空档案名，模型版本和部署为空。索引中的 `_vectors.pdf` 明确写 null，使得启用 userProvided 向量器前后的纯文本版本都可用。启用 Inference 后原有纯文本版本仍走关键词检索，手动刷新后才生成向量。关闭推理配置后已有混合版本可按关键词检索，不自动删除向量。已配置模型但推理失败、模型不匹配时仍然报错。
 
+## 本机资源准备
+
+本机使用 [Infra 规定的应用库](../scripts/infra/docs/PostgreSQL与测试库.md) `addp`。仅首次安装时，在共享开发仓根目录核对 `bash scripts/infra/status.sh` 和容器归属。准备好后端虚拟环境，并仅为安装进程注入 `POSTGRES_USER`、`POSTGRES_PASSWORD` 和 `MEILISEARCH_MASTER_KEY`。不要将凭据放入命令行。以下命令使用核实后的映射端口。
+
+```bash
+(
+  set -e
+  source scripts/infra/ports.sh
+  addp_infra_verify_container postgres addp-postgres
+  addp_infra_verify_container meilisearch addp-meilisearch
+  knowledge/backend/venv/bin/python knowledge/backend/provision.py \
+    --postgres-port "$(addp_infra_mapped_port addp-postgres 5432)" \
+    --meili-port "$(addp_infra_mapped_port addp-meilisearch 7700)" \
+    --output .dev-state/knowledge-runtime.env
+)
+```
+
+- 安装在一个 PostgreSQL 事务中创建 `knowledge` Schema、三张表和专用登录角色 `addp_knowledge`。角色只获当前操作需要的表和序列权限。若继承了数据库或 Schema 的创建权，安装会停止，不改公共权限。
+- 安装创建空的关键词索引和限权密钥。新文件权限为 0600，只含运行 DSN、搜索密钥和新生成的运行身份密钥。文件不会自动加载。联调负责人核对版本后按开发启动约定注入这三项配置，另行启用开关。不要将安装凭据传入后端。
+- 同名角色、Schema、索引、固定标识的密钥或目标文件已存在时停止。PostgreSQL 事务无法同时回滚 Meilisearch 和本地文件。遇错先查安装结果和索引任务，核清残留归属后处理，切勿覆盖凭据、直接重装或删除既有数据。
+
 ## 验证与恢复边界
 
-- 根目录执行 `make test-knowledge`。提供独占测试 PostgreSQL 的 `KNOWLEDGE_POSTGRES_TEST_DSN` 时，每个用例建独立临时 schema，结束后清理。无 DSN 时只执行纯函数检查。HTTP 下游和解析使用替身。实际存储、解析、向量和检索另跑[隔离验证](pilot/README.md)。生成与检查接口用 `bash scripts/swagger/gen-swagger.sh knowledge` 和 `bash scripts/swagger/check-route-coverage.sh knowledge`。
+- 根目录执行 `make test-knowledge`。提供独占测试 PostgreSQL 的 `KNOWLEDGE_POSTGRES_TEST_DSN` 时，常规用例建独立临时 Schema，结束后清理。安装用例要求独占 PostgreSQL 15 实例与建角色能力，在事务内验证专用角色与对象后整体回滚。无 DSN 时只执行纯函数检查。HTTP 下游和解析使用替身。实际存储、解析、向量和检索另跑[隔离验证](pilot/README.md)。生成与检查接口用 `bash scripts/swagger/gen-swagger.sh knowledge` 和 `bash scripts/swagger/check-route-coverage.sh knowledge`。
 - 仅接受有明确长度、不超过 8 MiB 的 PDF。当前在关键操作前反复读取原件并核对 SHA-256，成本随原件大小增加。每个片段只返回第一个定位。多页跨段、复杂版式和大文件尚未验收。
 - [索引流程](backend/flow.py)只交付当前有效且来源匹配的版本。Meilisearch 只返回候选编号。模型档案、版本或部署变化需手动刷新。来源变更即使尚未清理也不能返回旧文。解绑或刷新先在 PostgreSQL 撤出旧版并清空分块，再按版本删除搜索文档。失败保留待清理记录，后续维护同一关联时重试。
 - 尚无来源全局失效通知、失联写入者回收和远端写入结果未知时的自动恢复。进程中断可能阻塞后续关联。上线前要验证停写、核对未完成任务、清理、重建及同一恢复点回退。不得以切回旧解析器代替数据恢复。真实平台验收范围见[接入计划](../docs/plan/Knowledge知识库接入.md)。

@@ -2,11 +2,14 @@ package middleware
 
 import (
 	"context"
+	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/addp/common/logger"
+	"github.com/addp/common/middleware/logging"
 	"github.com/addp/system/internal/iam"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -66,16 +69,21 @@ func LoggerMiddleware(writer RequestAuditWriter) gin.HandlerFunc {
 
 		event := requestAuditEvent(c, requestID, time.Since(startedAt))
 		observer, _ := c.Get(requestAuditTimingKey)
-		var before time.Time
-		if observer != nil {
-			before = time.Now()
-		}
+		before := time.Now()
 		err := writer.Write(c.Request.Context(), event)
+		elapsed := time.Since(before)
 		if report, ok := observer.(func(time.Duration)); ok {
-			report(time.Since(before))
+			report(elapsed)
+		}
+		if c.Writer.Status() >= http.StatusBadRequest || err != nil {
+			logging.AppendCompletionDiagnostics(c, slog.Group("request_audit",
+				slog.Int64("before_write_ns", before.Sub(startedAt).Nanoseconds()),
+				slog.Int64("write_ns", elapsed.Nanoseconds()),
+				slog.Bool("write_succeeded", err == nil),
+				slog.Bool("request_canceled", c.Request.Context().Err() != nil)))
 		}
 		if err != nil {
-			logger.L().Error("写入请求审计事件失败", "error", err, "event", event.EventName, "request_id", requestID)
+			logger.L().Error("写入请求审计事件失败", "event", event.EventName, "request_id", requestID)
 		}
 	}
 }

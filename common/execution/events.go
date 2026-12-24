@@ -2,6 +2,7 @@ package execution
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"maps"
 	"time"
@@ -115,10 +116,21 @@ func updateWithEvent(ctx context.Context, db *gorm.DB, lease Lease, fields map[s
 	if err != nil {
 		return err
 	}
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	// Only a root transaction can publish the hint. A savepoint may still
+	// roll back with its caller. Unknown connection wrappers take the full path.
+	var state *leaseContext
+	pool, root := db.Statement.ConnPool.(*sql.DB)
+	if patch != nil && root && ctx != nil {
+		if bound, ok := ctx.Value(leaseContextKey{}).(*leaseContext); ok && bound.lease == lease {
+			state = bound
+		}
+	}
+	var saturated *exhaustedBudget
+	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		query := tx
 		if patch != nil {
-			query = ApplyReadScopes(ctx, tx.Where("id = ? AND module = ?", patch.ID, patch.Module))
+			query = ApplyReadScopes(ctx, tx.Where("id = ? AND module = ?", patch.ID, patch.Module)).
+				Select("id", "execution_id", "tenant_id", "module", "task_type", "attempt", "lease_expires_at", "metadata")
 		}
 		item, now, err := lockAttempt(ctx, query, lease, false)
 		if err != nil {
@@ -130,12 +142,32 @@ func updateWithEvent(ctx context.Context, db *gorm.DB, lease Lease, fields map[s
 			maps.Copy(next, patch.Metadata)
 			updates["metadata"] = next
 		}
-		if err := appendLockedEvent(tx, *item, input, now); err != nil {
-			return err
+		day := now.UTC().Truncate(24 * time.Hour)
+		if state == nil || !state.exhausted.Load().matches(pool, day) {
+			full, err := writeLockedEvent(tx, *item, input, now, day)
+			if err != nil {
+				return err
+			}
+			if full && state != nil {
+				saturated = &exhaustedBudget{pool: pool, day: day}
+			}
 		}
 		// The final UPDATE checks the live lease even when the event budget is exhausted.
 		return updateLockedAttempt(tx, lease, *item, updates, now)
 	})
+	if err == nil && saturated != nil {
+		state.exhausted.Store(saturated)
+	}
+	return err
+}
+
+type exhaustedBudget struct {
+	pool *sql.DB
+	day  time.Time
+}
+
+func (b *exhaustedBudget) matches(pool *sql.DB, day time.Time) bool {
+	return b != nil && b.pool == pool && b.day.Equal(day)
 }
 
 func CompleteWithEvent(ctx context.Context, db *gorm.DB, lease Lease, status string, fields map[string]interface{}) error {
@@ -239,19 +271,24 @@ func AppendContinuousEvent(ctx context.Context, db *gorm.DB, executionID string,
 // The caller holds the execution row lock and has checked runtime ownership.
 // Admission, daily budget and closed storage are shared by both execution boundaries.
 func appendLockedEvent(tx *gorm.DB, item TaskExecution, input EventInput, now time.Time) error {
+	_, err := writeLockedEvent(tx, item, input, now, now.UTC().Truncate(24*time.Hour))
+	return err
+}
+
+// writeLockedEvent reports whether this attempt's UTC day has reached its cap.
+func writeLockedEvent(tx *gorm.DB, item TaskExecution, input EventInput, now, dayStart time.Time) (bool, error) {
 	if input.StepID != "" {
 		steps, _ := asDiagnosticObject(item.Metadata["step_results"])
 		if _, found := steps[input.StepID]; !found {
-			return fmt.Errorf("execution event step is not recorded")
+			return false, fmt.Errorf("execution event step is not recorded")
 		}
 	}
 	var count int64
-	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	if err := tx.Model(&Event{}).Where("execution_id = ? AND attempt = ? AND occurred_at >= ? AND occurred_at < ?", item.ExecutionID, item.Attempt, dayStart, dayStart.Add(24*time.Hour)).Count(&count).Error; err != nil {
-		return err
+		return false, err
 	}
 	if count >= MaxDailyAttemptEvents {
-		return nil
+		return true, nil
 	}
 	event := Event{ExecutionID: item.ExecutionID, TenantID: item.TenantID, Module: item.Module, TaskType: item.TaskType, Attempt: item.Attempt, OccurredAt: now, Kind: input.Kind, StepID: input.StepID, Counters: models.JSONMap{}}
 	for key, value := range input.Counters {
@@ -262,7 +299,7 @@ func appendLockedEvent(tx *gorm.DB, item TaskExecution, input EventInput, now ti
 		event.StepID = ""
 		event.Counters = models.JSONMap{}
 	}
-	return tx.Create(&event).Error
+	return event.Kind == "truncated", tx.Create(&event).Error
 }
 
 type EventPage struct {

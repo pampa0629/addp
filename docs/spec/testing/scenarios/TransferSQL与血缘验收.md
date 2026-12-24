@@ -16,7 +16,9 @@
 
 [RustFS 首败](https://github.com/pampa0629/addp/actions/runs/51212454595/job/158182253113)的前缀和整引擎实读已通过，后续 PostgreSQL 目标写入核验返回 403，未取得 20 行成果和初始读权证明。该隔离夹具的独立准备账号另需 `system.engine_access_grant.approve`，按[关系表写入授权](../../authorization/关系表写入授权.md)仅向本次普通用户签发隔离 PostgreSQL 的 `public` 建表、插入和快照替换所需的删表动作。单独确认删表授权，按原命令逐笔清理。初始读取与同源建表人维护权分列，后者不能代替读权。MongoDB 原生任务失权后必须在领取前返回 `transfer_execution_authorization_denied`，读写均为零，未触发扫描。
 
-Console 选源，固定 SQL 用基础构造器投影及两参数过滤，写 PG snapshot。无 MQL、语言下拉和高级编辑。仅存 `source.query` 的 statement／类型化 parameters，decimal 为字符串，映射只含投影字段。Worker 读写各 2 行，物理独立核行集、金额及列序。
+隔离准备者为执行用户逐表签发 PostgreSQL 的 SQL 源表、500 列宽表及两个写入失败样本源表的精确 `read`，核对普通用户目录中的唯一 DataItem 和签发指纹。禁止用 `public` 级读权覆盖 DIM、DWD 或新成果。独立配置检查账号仅在浏览器验收期间持有 SQL 源表的精确 `metadata_read`。退出时逐笔撤销并复核拒读或隐藏，准备中断也要清理。
+
+Console 选源，固定 SQL 用基础构造器投影及两参数过滤，写 PG snapshot。无 MQL、语言下拉和高级编辑。仅存 `source.query` 的 statement／类型化 parameters，decimal 为字符串，映射只含投影字段。Worker 读写各 2 行，物理独立核行集、金额及列序。浏览器按 SQL 执行回执等待所属目标引擎的自动深扫成功，再查目标和血缘，禁止以手动整引擎扫描代替。
 
 **共用准入与退出。** 先核 Transfer Security 投影、Manager 就绪、Worker 登记及同提交 preflight，失败则零建任务、零保护变更。ClickHouse 共享 240 秒，NETWORK_ERROR(210) 只在余量内等待，初始化部分写入禁重试。按已记录 ID 经正式入口删任务／核 404，各场景保留独立撤权及物理核验。业务容器、Infra／卷及凭据分核，身份／Engine 随平台库销毁，私有诊断随生命周期清。
 

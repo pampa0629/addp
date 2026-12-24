@@ -11,6 +11,7 @@ from pathlib import Path
 
 import psycopg
 from minio import Minio
+from provision import install_search
 from search import SearchIndex
 
 
@@ -131,28 +132,6 @@ def docreader(source):
 async def setup_search(address, master, dimension):
     endpoint = "http://" + address
     admin = SearchIndex(endpoint, master, dimension)
-    try:
-        settings = {
-            "filterableAttributes": ["tenant", "library", "engine", "item", "generation"],
-            "searchableAttributes": ["text"],
-        }
-        if dimension:
-            settings["embedders"] = {"pdf": {"source": "userProvided", "dimensions": dimension}}
-        await admin.submit("PATCH", "/settings", settings)
-        key = (
-            (
-                await admin.client.post(
-                    "/keys",
-                    json={
-                        "actions": ["search", "documents.add", "documents.delete", "tasks.get"],
-                        "indexes": ["knowledge_pdf"],
-                        "expiresAt": None,
-                    },
-                )
-            )
-            .raise_for_status()
-            .json()["key"]
-        )
-        return SearchIndex(endpoint, key, dimension)
-    finally:
-        await admin.client.aclose()
+    async with admin.client:
+        key = await install_search(admin)
+    return SearchIndex(endpoint, key, dimension)

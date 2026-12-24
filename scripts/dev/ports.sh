@@ -24,6 +24,7 @@ catalog CATALOG_BACKEND_PORT 8192
 ontology ONTOLOGY_BACKEND_PORT 8195
 workbench WORKBENCH_BACKEND_PORT 8193
 agent-backend AGENT_BACKEND_PORT 8190
+knowledge-backend KNOWLEDGE_BACKEND_PORT 8196
 graph GRAPH_BACKEND_PORT 8186
 inference INFERENCE_BACKEND_PORT 8191
 console-frontend CONSOLE_FE_PORT 5170
@@ -78,7 +79,7 @@ addp_dev_process_module() {
     raster-mosaic-runtime) echo manager ;;
     *-frontend) echo "${1%-frontend}" ;;
     *-worker) echo "${1%-worker}" ;;
-    copilot-backend|agent-backend) echo "${1%-backend}" ;;
+    copilot-backend|agent-backend|knowledge-backend) echo "${1%-backend}" ;;
     *-workflow-engine) echo "${1%-engine}" ;;
     *) echo "$1" ;;
   esac

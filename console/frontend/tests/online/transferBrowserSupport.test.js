@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import { buildDevelopTaskEditorLocation } from '../../../../develop/frontend/src/utils/developTaskRoute.js'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { login, browserAPIFromResponse, browserAPIFromNavigation, identity, isAnonymousRefreshConsoleError, matchesRedirectURL, isReadonlyTaskConfigCheckRequest } from '../../e2e/online/transfer-browser-support.js'
+import { waitForTransferTargetScan, login, browserAPIFromResponse, browserAPIFromNavigation, identity, isAnonymousRefreshConsoleError, matchesRedirectURL, isReadonlyTaskConfigCheckRequest } from '../../e2e/online/transfer-browser-support.js'
 
 const base = 'http://addp.invalid'
 
@@ -36,6 +36,32 @@ async function withSessionAuthority(run) {
     await new Promise(resolve => server.close(resolve))
   }
 }
+
+describe('SQL target automatic scan', () => {
+  const id = '64b6d4df-439f-4d73-9318-f6f94d45e13c'
+  const execution = { execution_id: 'parent', metadata: { metadata_scan: { status: 'submitted', execution_id: id } } }
+  const child = { execution_id: id, parent_execution_id: 'parent', module: 'meta', task_type: 'scan',
+    source: 'transfer', status: 'success', scan_context: { engine_id: 3, scan_depth: 'deep' } }
+  const response = data => ({ ok: () => true, json: async () => data })
+
+  it('reads only the child submitted by this Transfer execution', async () => {
+    const get = vi.fn().mockResolvedValueOnce(response({ status: 'running' })).mockResolvedValue(response(child))
+    await waitForTransferTargetScan({ get }, execution, 3)
+    expect(get.mock.calls).toEqual([[`/api/v1/meta/executions/${id}`], [`/api/v1/meta/executions/${id}`]])
+  })
+
+  it('rejects missing, failed or unrelated scans without submitting a manual scan', async () => {
+    const get = vi.fn()
+    await expect(waitForTransferTargetScan({ get }, {}, 3)).rejects.toThrow()
+    expect(get).not.toHaveBeenCalled()
+    for (const change of [{ status: 'failed' }, { parent_execution_id: 'other' }, { execution_id: 'other' },
+      { source: 'manual' }, { scan_context: { engine_id: 4, scan_depth: 'deep' } },
+      { scan_context: { engine_id: 3, scan_depth: 'basic' } }]) {
+      get.mockResolvedValue(response({ ...child, ...change }))
+      await expect(waitForTransferTargetScan({ get }, execution, 3)).rejects.toThrow()
+    }
+  })
+})
 
 describe('current browser session API binding', () => {
   it('rebinds generation, cache reload, next model and withdrawal to each real navigation response', async () => {

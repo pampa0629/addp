@@ -25,7 +25,7 @@ show_usage() {
   echo "  -security    重启并按需编译 Security 模块"
   echo "  -asset       重启并按需编译 Asset 模块"
   echo "  -catalog     重启并按需编译 Catalog 模块"
-  echo "  -knowledge   Knowledge 知识库前端（公共依赖 System、Meta、Gateway、Console）"
+  echo "  -knowledge   Knowledge 知识库前端及已启用的后端（公共依赖 System、Meta、Gateway、Console）"
   echo "  -ontology    重启并按需编译 Ontology 模块"
   echo "  -workbench   重启并按需编译 Workbench 模块"
   echo "  -portal      重启并按需编译 Portal 模块"
@@ -175,6 +175,7 @@ if [ "$RESTART_ALL" = true ] && [ ${#RESTART_MODULES[@]} -gt 0 ]; then
 fi
 
 # 停止任何服务之前核对可选运行时的身份配置。
+addp_select_knowledge_backend "$RESTART_ALL" "${RESTART_MODULES[@]}" >/dev/null || exit 1
 addp_select_ai_workflow "$RESTART_ALL" "${RESTART_MODULES[@]}" >/dev/null || exit 1
 
 if [ "${ADDP_ONLINE_HOSTED:-0}" != 1 ] && addp_selects_transfer_workers "$RESTART_ALL" "${RESTART_MODULES[@]}"; then
@@ -240,7 +241,7 @@ if [ "$RESTART_ALL" = false ]; then
   PYTHON_SWAGGER_TARGETS=()
   for module in "${RESTART_MODULES[@]}"; do
     case "$module" in
-      agent|copilot)
+      agent|copilot|knowledge)
         run_python_preparation addp_prepare_python_backend "$ROOT_DIR" "$module"
         PYTHON_SWAGGER_TARGETS+=("$module")
         ;;
@@ -261,5 +262,6 @@ if [ "$RESTART_ALL" = false ]; then
   START_ARGS=("${STOP_ARGS[@]}")
 fi
 export ADDP_DEV_RESTART_STARTED_AT="$restart_started_at"
+export KNOWLEDGE_DSN KNOWLEDGE_SEARCH_KEY KNOWLEDGE_SERVICE_CLIENT_SECRET
 export ADDP_ONLINE_ENV_FILE ADDP_ONLINE_SECRET_DIR || exit 1
 exec env SKIP_MODTIDY=1 "${SCRIPT_DIR}/start.sh" "${START_ARGS[@]}"

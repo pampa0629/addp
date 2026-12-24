@@ -10,6 +10,45 @@ addp_require_dev_database_runtime() {
   fi
 }
 
+# Knowledge 运行库、专用索引和运行身份由部署方预置。未启用时只选择前端。
+addp_select_knowledge_backend() {
+  local all="$1" key LC_ALL=C
+  shift
+  if [[ "$all" != true && " $* " != *" knowledge "* ]]; then
+    echo false
+    return 0
+  fi
+  case "${ADDP_DEV_KNOWLEDGE_ENABLED:-false}" in
+    false) echo false; return 0 ;;
+    true) ;;
+    *) echo '✗ ADDP_DEV_KNOWLEDGE_ENABLED 仅支持 true 或 false' >&2; return 1 ;;
+  esac
+  if [[ "${ADDP_ONLINE_HOST:-0}" = 1 || "${ADDP_ONLINE_HOSTED:-0}" = 1 ]]; then
+    echo '✗ ADDP_DEV_KNOWLEDGE_ENABLED 只适用于本机开发环境' >&2
+    return 1
+  fi
+  for key in KNOWLEDGE_DSN KNOWLEDGE_SEARCH_KEY KNOWLEDGE_SERVICE_CLIENT_SECRET; do
+    if [[ ! "${!key:-}" =~ [^[:space:]] ]]; then
+      echo "✗ Knowledge 缺少 $key" >&2
+      return 1
+    fi
+  done
+  if [[ ${#KNOWLEDGE_SERVICE_CLIENT_SECRET} -lt 32 || ${#KNOWLEDGE_SERVICE_CLIENT_SECRET} -gt 72 ||
+        "$KNOWLEDGE_SERVICE_CLIENT_SECRET" =~ ^[[:space:]]|[[:space:]]$ ]]; then
+    echo '✗ KNOWLEDGE_SERVICE_CLIENT_SECRET 需要 32 至 72 字节且首尾无空白' >&2
+    return 1
+  fi
+  if [[ -n "${KNOWLEDGE_READER:-}" || -n "${KNOWLEDGE_DOCREADER_PORT:-}" ]]; then
+    if [[ "${KNOWLEDGE_READER:-}" != /* || ! -f "$KNOWLEDGE_READER" || ! -x "$KNOWLEDGE_READER" ||
+          ! "${KNOWLEDGE_DOCREADER_PORT:-}" =~ ^[0-9]{1,5}$ ]] ||
+       (( 10#$KNOWLEDGE_DOCREADER_PORT < 1 || 10#$KNOWLEDGE_DOCREADER_PORT > 65535 )); then
+      echo '✗ Knowledge 需要可执行的 KNOWLEDGE_READER 绝对路径和有效的 KNOWLEDGE_DOCREADER_PORT' >&2
+      return 1
+    fi
+  fi
+  echo true
+}
+
 # 全量启动允许留空。显式选择或配置了非空值时，与 runtime_server.py 的要求一致。
 addp_select_ai_workflow() {
   local all="$1" value="${AI_WORKFLOW_SERVICE_CLIENT_SECRET:-}"
@@ -34,6 +73,7 @@ addp_select_ai_workflow() {
 # Keep deployment paths local to this shell until the selected helper needs them.
 addp_clear_fixture_inputs() {
   local keys key
+  export -n KNOWLEDGE_DSN KNOWLEDGE_SEARCH_KEY KNOWLEDGE_SERVICE_CLIENT_SECRET || return 1
   keys=$(python3 "$SCRIPT_DIR/process-metrics-launch.py" --list-fixture-keys) || return 1
   while IFS= read -r key; do
     case "$key" in

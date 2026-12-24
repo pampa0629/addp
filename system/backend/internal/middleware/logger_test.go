@@ -1,7 +1,11 @@
 package middleware
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,6 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/logger"
+	"github.com/addp/common/middleware/logging"
+	"github.com/addp/common/modulelifecycle"
+	"github.com/addp/common/runtimelog"
 	"github.com/addp/system/internal/iam"
 	"github.com/gin-gonic/gin"
 )
@@ -167,5 +175,87 @@ func TestRuntimeLogReadsAuditedWithoutKeywordOrOutput(t *testing.T) {
 				t.Fatal("audit leaked log or search text")
 			}
 		}
+	}
+}
+
+func TestRequestAuditCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		writeFails bool
+		canceled   bool
+	}{
+		{"not_ready", 503, false, false},
+		{"denied", 403, false, false},
+		{"write_failed", 503, true, false},
+		{"write_failed_after_success", 200, true, false},
+		{"canceled_before_write", 503, true, true},
+		{"ordinary_success", 200, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger.Init(logger.Options{Writer: &buf})
+			t.Cleanup(func() { logger.Init(logger.Options{}) })
+			writer := &recordingIAMOAuthAuditWriter{}
+			if tc.writeFails {
+				writer.onWrite = func(ctx context.Context) error {
+					if tc.canceled {
+						if ctx.Err() != context.Canceled {
+							t.Fatal("outer request audit detached from canceled request")
+						}
+						return ctx.Err()
+					}
+					return errors.New("private-database-error")
+				}
+			}
+			r := modulelifecycle.NewRouter()
+			r.Use(LoggerMiddleware(writer))
+			var observed time.Duration
+			r.POST("/api/v1/system/oauth/token", func(c *gin.Context) {
+				ObserveRequestAudit(c, func(d time.Duration) {
+					observed = d
+					logging.SetCompletionDiagnostics(c, slog.Group("route_timing", slog.Int64("request_audit_ns", d.Nanoseconds())))
+				})
+				c.AbortWithStatus(tc.status)
+			})
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/system/oauth/token?code=private-value", nil)
+			if tc.canceled {
+				ctx, cancel := context.WithCancel(req.Context())
+				cancel()
+				req = req.WithContext(ctx)
+			}
+			r.ServeHTTP(rec, req)
+			if rec.Code != tc.status || len(writer.events) != 1 || strings.Contains(buf.String(), "private-") {
+				t.Fatal("unexpected status, audit count or unsafe diagnostic")
+			}
+			var entry struct {
+				Message     string `json:"msg"`
+				Diagnostics struct {
+					Route map[string]int64 `json:"route_timing"`
+					Audit map[string]any   `json:"request_audit"`
+				} `json:"diagnostics"`
+			}
+			lines := bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n"))
+			log := runtimelog.Normalize(runtimelog.Options{}, "stdout", lines[len(lines)-1], 1, false)
+			id := rec.Header().Get("X-Request-ID")
+			auditID := writer.events[0].Metadata.RequestID
+			if json.Unmarshal([]byte(log.Message), &entry) != nil || entry.Message != "http.request.completed" ||
+				id == "" || log.RequestID != id || auditID == nil || *auditID != id ||
+				entry.Diagnostics.Route["request_audit_ns"] != observed.Nanoseconds() {
+				t.Fatal("missing linked completion or overwritten route diagnostic")
+			}
+			d := entry.Diagnostics.Audit
+			if tc.status < 400 && !tc.writeFails {
+				if d != nil {
+					t.Fatal("unexpected ordinary audit diagnostic")
+				}
+				return
+			}
+			before, ok := d["before_write_ns"].(float64)
+			if !ok || before < 0 || d["write_ns"] != float64(observed.Nanoseconds()) || d["write_succeeded"] != !tc.writeFails || d["request_canceled"] != tc.canceled || len(d) != 4 {
+				t.Fatalf("invalid request audit diagnostic: %v", d)
+			}
+		})
 	}
 }

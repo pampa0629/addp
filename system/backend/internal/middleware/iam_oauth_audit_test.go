@@ -167,7 +167,7 @@ func TestOAuthTokenFailureAuditCancellation(t *testing.T) {
 			if response.Code != 503 || len(writer.events) != 1 || writer.events[0].EventName != "oauth.rate_limit.unavailable" || requestid.FromContext(writer.ctx) != response.Header().Get(requestid.RequestIDHeader) {
 				t.Fatalf("status=%d audit attempts=%d", response.Code, len(writer.events))
 			}
-			if strings.Contains(logs.String(), "private-") || strings.Contains(response.Body.String(), "diagnostics") {
+			if strings.Contains(logs.String(), "private-") || strings.Contains(logs.String(), `"request_audit"`) || strings.Contains(response.Body.String(), "diagnostics") {
 				t.Fatal("unsafe token diagnostics")
 			}
 			var event struct {

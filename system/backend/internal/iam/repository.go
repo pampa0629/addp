@@ -389,7 +389,13 @@ func (r *Repository) CreateAuditLog(ctx context.Context, auditLog *AuditLog) err
 	if auditLog == nil {
 		return fmt.Errorf("%w: audit log is required", commonapi.ErrBadRequest)
 	}
-	return wrapRepositoryError(r.db.WithContext(ctx).Create(auditLog).Error)
+	db := r.db.WithContext(ctx)
+	// AuditLog is a single INSERT with no associations. PostgreSQL commits it
+	// atomically, including its triggers. Never detach a caller-owned transaction.
+	if _, standalone := db.Statement.ConnPool.(*sql.DB); standalone && db.Dialector.Name() == "postgres" {
+		db = db.Session(&gorm.Session{SkipDefaultTransaction: true})
+	}
+	return wrapRepositoryError(db.Create(auditLog).Error)
 }
 
 func (r *Repository) CreateContextSelectionTicket(

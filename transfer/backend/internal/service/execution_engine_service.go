@@ -1456,12 +1456,14 @@ func (s *ExecutionEngineService) tableProgressCallback(task *models.TransferTask
 			return nil
 		}
 		checkpointState := map[string]interface{}{
-			"version":          "v1",
-			"batch_index":      event.BatchIndex,
-			"source_offset":    event.SourceOffset,
-			"records_read":     event.RecordsRead,
-			"records_written":  event.RecordsWritten,
-			"target_committed": true,
+			"version":         "v1",
+			"batch_index":     event.BatchIndex,
+			"source_offset":   event.SourceOffset,
+			"records_read":    event.RecordsRead,
+			"records_written": event.RecordsWritten,
+			// WriteBatch may only buffer data. The pipeline confirms the
+			// complete snapshot after the writer closes successfully.
+			"target_committed": event.Final,
 			"updated_at":       time.Now().Format(time.RFC3339),
 		}
 		if event.ResumeMarker != nil {
