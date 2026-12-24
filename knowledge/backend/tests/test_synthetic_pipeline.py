@@ -198,4 +198,3 @@ class TestSyntheticPipeline(unittest.IsolatedAsyncioTestCase):
 
             access.revoked = True
             self.assertEqual(await knowledge.search(access, doc, "synthetic"), [])
-
