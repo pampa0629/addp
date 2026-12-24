@@ -74,6 +74,21 @@ func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root 
 		WHERE n.tenant_id = ? AND n.engine_id = ? AND n.deleted_at IS NULL
 	) SELECT id FROM scope`
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Establish the tenant-level lock order before taking item locks.
+		// OceanBase otherwise lets concurrent inventories hold many item rows
+		// while waiting on the trigger-owned authorization/catalog rows, which
+		// can exhaust the statement timeout. The locks remain in this transaction
+		// and preserve the all-or-nothing inventory update.
+		if database.IsOceanBase(tx) {
+			for _, table := range []string{"meta.authorization_basis_revisions", "meta.catalog_feed_position"} {
+				var ids []uint
+				q := tx.Table(table).Select("tenant_id").Where("tenant_id = ?", root.TenantID)
+				if err := database.BatchStatementTimeout(q, inventoryStatementTimeout).
+					Clauses(clause.Locking{Strength: "UPDATE"}).Find(&ids).Error; err != nil {
+					return err
+				}
+			}
+		}
 		// Discover scope without locking a recursive scan. Lock only missing
 		// candidates in primary key order and recheck their identity after waiting.
 		type candidate struct {
@@ -177,19 +192,6 @@ func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root 
 				ids:       ids,
 				operation: gorm.Expr("CASE"+strings.Repeat(" WHEN id IN ? THEN ?", len(order))+" END", args...),
 			})
-		}
-		// OceanBase's nested trigger statements can time out before the
-		// outer UPDATE. Wait in trigger order only after staging all items.
-		// A first append may still need to create the tenant position.
-		if len(updates) > 0 && database.IsOceanBase(tx) {
-			for _, table := range []string{"meta.authorization_basis_revisions", "meta.catalog_feed_position"} {
-				var ids []uint
-				q := tx.Table(table).Select("tenant_id").Where("tenant_id = ?", root.TenantID)
-				if err := database.BatchStatementTimeout(q, inventoryStatementTimeout).
-					Clauses(clause.Locking{Strength: "UPDATE"}).Find(&ids).Error; err != nil {
-					return err
-				}
-			}
 		}
 		now := time.Now()
 		for _, batch := range updates {

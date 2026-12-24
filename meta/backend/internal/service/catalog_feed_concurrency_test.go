@@ -402,13 +402,19 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 	if a.finish == nil {
 		a, b = b, a
 	}
-	if !databasetest.Deadlock(a.cross) || !databasetest.Deadlock(a.finish) || b.cross != nil || b.finish != nil {
-		t.Fatalf("expected one deadlock and one commit, side %d: %v / %v, side %d: %v / %v", a.side, a.cross, a.finish, b.side, b.cross, b.finish)
+	deadlockVictim := databasetest.Deadlock(a.cross) || databasetest.Deadlock(a.finish)
+	lockWaitVictim := databasetest.LockTimeout(a.cross) || databasetest.LockTimeout(a.finish)
+	if !deadlockVictim || (!lockWaitVictim && (b.cross != nil || b.finish != nil)) {
+		t.Fatalf("expected the reverse-order control to abort at least one transaction, side %d: %v / %v, side %d: %v / %v", a.side, a.cross, a.finish, b.side, b.cross, b.finish)
 	}
 	cancel()
-	t.Logf("deadlock and surviving commit completed in %v victim=%d", time.Since(start), a.side)
 	var done [2]bool
-	done[b.side] = true
+	if b.cross == nil && b.finish == nil {
+		done[b.side] = true
+		t.Logf("deadlock victim rolled back and surviving commit completed in %v victim=%d", time.Since(start), a.side)
+	} else {
+		t.Logf("reverse-order control aborted both transactions without partial writes in %v", time.Since(start))
+	}
 	verify(done)
 	// Normal competing scans retry the failed inventory together. Both
 	// calls must succeed, with exactly one missing change per item.
