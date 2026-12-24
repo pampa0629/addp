@@ -52,6 +52,11 @@ def build_scene(path: Path, options: dict):
         count += 1
     if not count:
         raise ValueError("No road features meet the minimum area")
-    doc['materials'] = [{"name": "road", "pbrMetallicRoughness": {"baseColorFactor": [0.18, 0.18, 0.18, 1]}}]
+    # Keep the road surface visibly distinct from the aerial texture.  The
+    # previous near-black material disappeared against dark orthophotos.
+    doc['materials'] = [{"name": "road", "pbrMetallicRoughness": {
+        "baseColorFactor": [0.32, 0.34, 0.37, 1], "metallicFactor": 0,
+        "roughnessFactor": .92
+    }}]
     doc['buffers'] = [dict(byteLength=len(binary))]
     return doc, bytes(binary), dict(**frame, input_count=len(features), road_count=count)

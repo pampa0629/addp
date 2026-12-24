@@ -443,6 +443,24 @@ other = "最小面积（平方米）"
 [develop.workflow.parameters.min_area_m2.description]
 other = "过滤面积小于此值的要素，按扣除内孔后的总面积计算。"
 
+[develop.workflow.parameters.roof_style.label]
+other = "屋顶样式"
+
+[develop.workflow.parameters.roof_style.description]
+other = "flat 生成平顶，gable 为可识别的矩形建筑生成山墙坡屋顶；不规则轮廓会回退为平顶。"
+
+[develop.workflow.parameters.roof_pitch_deg.label]
+other = "屋顶坡度（度）"
+
+[develop.workflow.parameters.roof_pitch_deg.description]
+other = "山墙坡屋顶坡度，取值范围为 5 到 40 度。"
+
+[develop.workflow.parameters.tree_height_strategy.label]
+other = "树高策略"
+
+[develop.workflow.parameters.tree_height_strategy.description]
+other = "fixed 使用统一树高，attribute 使用属性字段，crown_heuristic 按树冠面积估计逐株高度。"
+
 [develop.workflow.parameters.source_unit.label]
 other = "源模型单位"
 

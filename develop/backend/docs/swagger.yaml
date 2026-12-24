@@ -554,6 +554,24 @@ definitions:
       status:
         type: string
     type: object
+  github_com_addp_develop_backend_internal_models.BusinessWindowSwagger:
+    properties:
+      boundary:
+        example: '[start,end)'
+        type: string
+      end_parameter:
+        example: window_end
+        type: string
+      source_parameter:
+        example: source
+        type: string
+      start_parameter:
+        example: window_start
+        type: string
+      time_column:
+        example: updated_at
+        type: string
+    type: object
   github_com_addp_develop_backend_internal_models.CatalogReference:
     properties:
       source_identity:
@@ -757,6 +775,8 @@ definitions:
     type: object
   github_com_addp_develop_backend_internal_models.DevTaskContentSwagger:
     properties:
+      business_window:
+        $ref: '#/definitions/github_com_addp_develop_backend_internal_models.BusinessWindowSwagger'
       export_protection_choices:
         items:
           $ref: '#/definitions/dataprotection.FieldRoleChoice'
@@ -1368,6 +1388,7 @@ definitions:
         - integer
         - number
         - boolean
+        - timestamp
         example: string
         type: string
     type: object

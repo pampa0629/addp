@@ -443,6 +443,24 @@ other = "Minimum area (m²)"
 [develop.workflow.parameters.min_area_m2.description]
 other = "Exclude features with a smaller total footprint after subtracting holes."
 
+[develop.workflow.parameters.roof_style.label]
+other = "Roof style"
+
+[develop.workflow.parameters.roof_style.description]
+other = "flat makes a flat roof. gable makes a pitched gable roof for rectangular buildings and falls back to a flat roof for irregular footprints."
+
+[develop.workflow.parameters.roof_pitch_deg.label]
+other = "Roof pitch (degrees)"
+
+[develop.workflow.parameters.roof_pitch_deg.description]
+other = "Pitch of a gable roof, from 5 to 40 degrees."
+
+[develop.workflow.parameters.tree_height_strategy.label]
+other = "Tree height strategy"
+
+[develop.workflow.parameters.tree_height_strategy.description]
+other = "fixed uses one height, attribute reads a height field, and crown_heuristic estimates each tree from its crown area."
+
 [develop.workflow.parameters.source_unit.label]
 other = "Source model unit"
 
