@@ -179,6 +179,7 @@
       "portal": "Asset Portal",
       "agent": "AI Agent",
       "graph": "Knowledge Graph",
+      "knowledgeAi": "Knowledge & Intelligence",
       "apiDocs": "API Docs",
       "system": "System"
     },

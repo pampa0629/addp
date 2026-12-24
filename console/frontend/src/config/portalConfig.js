@@ -17,9 +17,7 @@ export const MODULE_GROUPS = [
   { key: 'dev-monitor',  label: 'console.groups.devMonitor',  icon: Tools,        modules: ['develop', 'service', 'workbench', 'orchestrator', 'monitor'] },
   { key: 'asset',        label: 'console.groups.asset',       icon: Folder,       modules: ['catalog', 'asset'] },
   { key: 'portal',       label: 'console.groups.portal',      icon: Shop,         modules: [], isPortal: true },
-  { key: 'agent',        label: 'console.groups.agent',       icon: ChatDotRound, modules: ['agent'] },
-  { key: 'knowledge', label: 'console.modules.knowledge.label', icon: Collection, modules: ['knowledge'] },
-  { key: 'graph',        label: 'console.groups.graph',       icon: Share,        modules: ['graph'] },
+  { key: 'knowledge-ai', label: 'console.groups.knowledgeAi', icon: Collection, modules: ['knowledge', 'graph', 'agent'] },
   { key: 'api-docs',     label: 'console.groups.apiDocs',     icon: Memo,         modules: [], isApiDocs: true },
   { key: 'system',       label: 'console.groups.system',      icon: Setting,      modules: ['system'] },
 ]
