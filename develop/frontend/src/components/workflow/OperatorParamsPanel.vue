@@ -248,6 +248,10 @@
                   <el-option v-for="target in promptTargets" :key="target" :value="target"
                     :label="t(`develop.semantic.targets.${target}`)" />
                 </el-select>
+                <template v-else-if="semanticCatalog && ['partition_count', 'partition_index'].includes(param.name)">
+                  <el-input-number v-model="formData[param.name]" :controls="false" />
+                  <div class="field-hint">{{ t(param.name === 'partition_count' ? 'develop.semantic.countHint' : 'develop.semantic.partHint') }}</div>
+                </template>
                 <template v-else-if="semanticCatalog && param.name === 'window_m'">
                   <el-input-number v-model="formData.window_m" :controls="false"
                     :placeholder="t('develop.semantic.manualScale')" />
@@ -498,7 +502,7 @@ const effectiveParameters = computed(() => {
   })
 
   if (props.semanticCatalog) {
-    return params.map(param => ['model_profile_id', 'target', 'scale', 'threshold', 'multi_view', 'window_m'].includes(param.name)
+    return params.map(param => ['model_profile_id', 'target', 'scale', 'threshold', 'multi_view', 'window_m', 'partition_count', 'partition_index'].includes(param.name)
       ? { ...param, display_name: t(`develop.semantic.${profileField(props.operator, param.name)}`) } : param)
   }
   return params

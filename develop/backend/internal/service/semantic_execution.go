@@ -128,15 +128,27 @@ func segmentationFromDAG(def map[string]any) (segmentationRequest, error) {
 	if prompt {
 		fields[segmentOp] = []string{"image", "model_profile_id", "scale", "target"}
 	}
+	resume := false
 	if detection {
-		fields[segmentOp] = append(fields[segmentOp], "window_m")
+		fields[segmentOp] = append(fields[segmentOp], "window_m", "partition_index", "partition_count")
+		params, _ := mapValue(byOp[segmentOp]["params"])
+		index, hasIndex := params["partition_index"]
+		count, hasCount := params["partition_count"]
+		if hasIndex || hasCount {
+			i, validIndex := positiveInt(index)
+			n, validCount := positiveInt(count)
+			if !validIndex || !validCount || n < 2 || n > 64 || i > n {
+				return empty, errSemanticBinding
+			}
+			resume = i > 1
+		}
 	}
 	if detection || segmentOp == "instance_segment" {
 		fields[segmentOp] = append(fields[segmentOp], "multi_view")
 	}
 	parents := map[string][]string{segmentOp: {"raster_load"}, saveOp: {segmentOp}}
 	sources := map[string]format.FormatType{"raster_load": format.FormatTIFF}
-	if review {
+	if review || resume {
 		fields["candidate_load"] = []string{"locator"}
 		fields[segmentOp] = append(fields[segmentOp], "candidates")
 		parents[segmentOp] = append(parents[segmentOp], "candidate_load")
@@ -184,7 +196,7 @@ func segmentationFromDAG(def map[string]any) (segmentationRequest, error) {
 		stringParam(save, "target_parent_locator") == "" || stringParam(save, "target_name") == "" || save["write_mode"] != "create" {
 		return empty, errSemanticBinding
 	}
-	if review && !ref(segment["candidates"], "candidate_load") || (review || detection) && !strings.HasSuffix(strings.ToLower(stringParam(save, "target_name")), ".geojson") {
+	if (review || resume) && !ref(segment["candidates"], "candidate_load") || (review || detection) && !strings.HasSuffix(strings.ToLower(stringParam(save, "target_name")), ".geojson") {
 		return empty, errSemanticBinding
 	}
 	if v, ok := segment["window_m"]; ok {

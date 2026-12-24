@@ -1274,7 +1274,7 @@ const roofProfile = {
   id: 'roof-v1', name: '建筑物轮廓', verified: true, instance_markers: true, building_foreground: true
 }
 
-async function setupSemanticDesigner(page, { permitted = true, operator = 'semantic_segment', instanceAvailable = true } = {}) {
+async function setupSemanticDesigner(page, { resume = false, permitted = true, operator = 'semantic_segment', instanceAvailable = true } = {}) {
   const engine = { ...ENGINE_A, name: 'AI Workflow', engine_type: 'ai_workflow' }
   const storage = {
     ...RASTER_ENGINES[0], name: '遥感数据', engine_family: 'file', engine_type: 'nfs',
@@ -1332,7 +1332,7 @@ async function setupSemanticDesigner(page, { permitted = true, operator = 'seman
       }), resource('locator')
     ]),
     op('candidate_load', '读取候选面 GeoJSON', [
-      picker('source_resource', '候选建筑面', {
+      picker('source_resource', '候选面', {
         storage_operation: 'read', selectable_node_types: ['file', 'object'], file_formats: ['geojson'],
         resource_binding: { mode: 'existing', locator_param: 'locator' }
       }), resource('locator')
@@ -1345,7 +1345,11 @@ async function setupSemanticDesigner(page, { permitted = true, operator = 'seman
         raster('image'), ...(id === 'building_review' ? [{ ...raster('candidates'), type: 'vector' }] : []),
         { name: 'model_profile_id', type: 'string', required: true },
         { name: 'scale', type: 'integer', default: 1 }, id === 'prompt_segment' ? { name: 'target', type: 'string', required: true, enum: ['building', 'road', 'tree', 'car'] } : { name: 'threshold', type: 'float' },
-        ...(id === 'oriented_object_detect' ? [{ name: 'window_m', type: 'float', min: 1 }] : []),
+        ...(id === 'oriented_object_detect' ? [
+          { name: 'window_m', type: 'float', min: 1 },
+          { name: 'partition_count', type: 'integer' }, { name: 'partition_index', type: 'integer' },
+          { name: 'candidates', type: 'vector', param_type: 'input', required: false }
+        ] : []),
         ...(['instance_segment', 'oriented_object_detect'].includes(id) ? [{ name: 'multi_view', type: 'boolean', default: false }] : [])
       ])),
     ...(instanceAvailable ? [op('candidate_save', '新建候选面 GeoJSON', [
@@ -1384,7 +1388,9 @@ async function setupSemanticDesigner(page, { permitted = true, operator = 'seman
   await expect(detection).toHaveCount(detecting ? 1 : 0)
   const prompt = page.getByRole('button', { name: '添加地物分类分割流程', exact: true })
   await expect(prompt).toHaveCount(prompting ? 1 : 0)
-  await ({ prompt_segment: prompt, oriented_object_detect: detection, semantic_segment: semantic, instance_segment: instance, building_review: review })[operator].click()
+  const continuation = page.getByRole('button', { name: '添加分区检测续算流程', exact: true })
+  await expect(continuation).toHaveCount(detecting ? 1 : 0)
+  await ({ prompt_segment: prompt, oriented_object_detect: resume ? continuation : detection, semantic_segment: semantic, instance_segment: instance, building_review: review })[operator].click()
   await expect(semantic).not.toBeVisible()
   await expect(instance).not.toBeVisible()
   await expect(primarySaveButton(page)).toBeEnabled()
@@ -1408,12 +1414,20 @@ test('AI Workflow saves and reopens detection with a ground window instead of fi
   await checkSegmentationWorkflow(page, 'oriented_object_detect', true)
 })
 
-async function checkSegmentationWorkflow(page, operator, ground = false) {
+for (const part of [1, 2]) {
+  test(`AI Workflow saves, reopens and executes detection partition ${part}`, async ({ page }) => {
+    await checkSegmentationWorkflow(page, 'oriented_object_detect', true, part)
+  })
+}
+
+async function checkSegmentationWorkflow(page, operator, ground = false, part = 0) {
+  const resume = part > 1
   await page.setViewportSize({ width: 1900, height: 1040 })
-  const { backend, catalog, source, polygons, directory, chosen } = await setupSemanticDesigner(page, { operator })
+  const { backend, catalog, source, polygons, directory, chosen } = await setupSemanticDesigner(page, { operator, resume })
   const review = operator === 'building_review'
   const detection = operator === 'oriented_object_detect'
   const prompt = operator === 'prompt_segment'
+  const withCandidates = review || resume
   const vector = detection || review
   const multiple = detection || operator === 'instance_segment'
   const filename = detection ? 'vehicles.geojson' : review ? 'review.geojson' : 'buildings.tif'
@@ -1431,7 +1445,7 @@ async function checkSegmentationWorkflow(page, operator, ground = false) {
   }
   await nextSemanticNode(page, '读取 RGB GeoTIFF')
   await selectResource(source.label)
-  if (review) {
+  if (withCandidates) {
     await nextSemanticNode(page, '读取候选面 GeoJSON')
     await selectResource(polygons.label)
   }
@@ -1466,6 +1480,14 @@ async function checkSegmentationWorkflow(page, operator, ground = false) {
     await expect(scale).toContainText('2×')
     await groundField.fill('64')
     await groundField.blur()
+  }
+  const partCount = page.locator('[data-param-name="partition_count"] input')
+  const partNumber = page.locator('[data-param-name="partition_index"] input')
+  if (part) {
+    await partCount.fill('3')
+    await partCount.blur()
+    await partNumber.fill('' + part)
+    await partNumber.blur()
   }
   const multiView = page.locator('[data-param-name="multi_view"]')
   if (multiple) {
@@ -1506,26 +1528,37 @@ async function checkSegmentationWorkflow(page, operator, ground = false) {
   if (detection || prompt) expect(backend.creates[0].timeout).toBe(1200)
   else expect(backend.creates[0]).not.toHaveProperty('timeout')
   const tasks = backend.creates[0].content.workflow_definition.tasks
-  expect(tasks).toHaveLength(review ? 4 : 3)
+  expect(tasks).toHaveLength(withCandidates ? 4 : 3)
   const [load, segment, save] = [tasks[0], tasks.at(-2), tasks.at(-1)]
-  if (review) expect(tasks[1].params).toEqual({ locator: polygons.locator })
+  if (withCandidates) expect(tasks[1].params).toEqual({ locator: polygons.locator })
   expect(save.operator).toBe(vector ? 'candidate_save' : 'raster_save')
   expect(load.params).toEqual({ locator: source.locator })
   expect(segment.operator).toBe(operator)
-  expect(segment.depends_on).toEqual(review ? [load.id, tasks[1].id] : [load.id])
-  expect(segment.params).toEqual({ ...(multiple ? { multi_view: true } : {}), ...(review ? { candidates: { $ref: tasks[1].id, port: 'result' } } : {}), image: { $ref: load.id, port: 'result' }, model_profile_id: chosen.id, ...(ground ? { window_m: 64 } : { scale: 2 }), ...(prompt ? { target: 'road' } : { threshold: 0.6345 }) })
+  expect(segment.depends_on).toEqual(withCandidates ? [load.id, tasks[1].id] : [load.id])
+  expect(segment.params).toEqual({ ...(multiple ? { multi_view: true } : {}), ...(part ? { partition_count: 3, partition_index: part } : {}), ...(withCandidates ? { candidates: { $ref: tasks[1].id, port: 'result' } } : {}), image: { $ref: load.id, port: 'result' }, model_profile_id: chosen.id, ...(ground ? { window_m: 64 } : { scale: 2 }), ...(prompt ? { target: 'road' } : { threshold: 0.6345 }) })
   expect(save.depends_on).toEqual([segment.id])
   expect(save.params).toEqual({ [vector ? 'reviewed' : 'input_raster']: { $ref: segment.id, port: 'result' }, target_parent_locator: directory, target_name: filename, write_mode: 'create' })
   await page.reload()
   await expect(primarySaveButton(page)).toBeEnabled()
   await nextSemanticNode(page, '读取 RGB GeoTIFF')
-  if (review) await nextSemanticNode(page, '读取候选面 GeoJSON')
+  if (withCandidates) await nextSemanticNode(page, '读取候选面 GeoJSON')
   await nextSemanticNode(page, segmentationNodes[operator])
   await expect(profile).toContainText(chosen.name)
   if (ground) {
     await expect(groundField).toHaveValue('64')
     await expect(scale).toContainText('按地面范围自动选择')
   } else await expect(scale).toContainText('2×')
+  if (part) {
+    await expect(partCount).toHaveValue('3')
+    await expect(partNumber).toHaveValue('' + part)
+    await partNumber.fill(resume ? '1' : '2')
+    await partNumber.blur()
+    await primaryExecuteButton(page).click()
+    await expect(page.locator('[data-param-name="partition_index"] .el-form-item__error')).toContainText('仅从第 2 区起')
+    expect(backend.executions).toHaveLength(0)
+    await partNumber.fill('' + part)
+    await partNumber.blur()
+  }
   if (multiple) await expect(multiView.getByRole('switch')).toBeChecked()
   if (prompt) await expect(page.locator('[data-param-name="target"]')).toContainText('道路')
   else await expect(threshold).toHaveValue('0.6345')
