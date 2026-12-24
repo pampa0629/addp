@@ -8,6 +8,8 @@ const REFRESH_EARLY_MS = 60_000
 const FALLBACK_LOCK_TTL_MS = 15_000
 const PARENT_REQUEST_RETRY_MS = 250
 const COORDINATOR_REQUEST_TTL_MS = 10_000
+const PEER_BOOTSTRAP_WAIT_MS = 50
+const PEER_ROTATION_WAIT_MS = 50
 
 let runtimeToken = null
 let runtimeExpiresAt = 0
@@ -342,12 +344,12 @@ export function createBrowserAuthSession({ refresh, revoke, switchContext } = {}
       if (hasUpdatedToken()) return runtimeToken
 
       if (!force) {
-        const peerToken = await requestPeerToken(100)
+        const peerToken = await requestPeerToken(PEER_ROTATION_WAIT_MS)
         if (peerToken && isUsableToken()) return peerToken
       } else {
         // Web Lock release can arrive before the prior owner's token broadcast.
         // Peer replies are not proof of rotation; only an actual update can satisfy this wait.
-        await requestPeerToken(100, { rotationOnly: true, differentFrom: observedToken })
+        await requestPeerToken(PEER_ROTATION_WAIT_MS, { rotationOnly: true, differentFrom: observedToken })
         if (hasUpdatedToken()) return runtimeToken
       }
       if (typeof refresh !== 'function') throw new Error('auth_refresh_not_configured')
@@ -395,7 +397,7 @@ export function createBrowserAuthSession({ refresh, revoke, switchContext } = {}
     if (initializePromise) return initializePromise
     initializePromise = (async () => {
       if (isEmbedded()) return requestParentToken()
-      const peerToken = await requestPeerToken()
+      const peerToken = await requestPeerToken(PEER_BOOTSTRAP_WAIT_MS)
       if (peerToken && isUsableToken()) return peerToken
       return refreshAccessToken({ force: true })
     })().finally(() => {
