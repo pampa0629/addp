@@ -2,12 +2,26 @@ package api
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	commonauth "github.com/addp/common/authorization"
 	sharedauth "github.com/addp/common/middleware/auth"
 	"github.com/gin-gonic/gin"
 )
+
+func TestFormatManagementQueryAcceptsBoundedSearch(t *testing.T) {
+	page, size, search, err := formatManagementQuery("page=2&page_size=50&search=  LAS  ")
+	if err != nil || page != 2 || size != 50 || search != "LAS" {
+		t.Fatalf("query = %d, %d, %q, %v", page, size, search, err)
+	}
+	if _, _, _, err = formatManagementQuery("search=" + strings.Repeat("a", 129)); err == nil {
+		t.Fatal("oversized search accepted")
+	}
+	if _, _, _, err = formatManagementQuery("search=%00"); err == nil {
+		t.Fatal("control character search accepted")
+	}
+}
 
 func TestFormatManagementListsKeepTheirUserContextAndPermission(t *testing.T) {
 	const platformList = "/format/platform/format-releases"

@@ -1179,9 +1179,9 @@ definitions:
     type: object
   client.IcebergAggregate:
     properties:
-      integer_stats:
-        type: string
       decimal_stats:
+        type: string
+      integer_stats:
         type: string
       keys:
         items:
@@ -1280,11 +1280,11 @@ definitions:
     type: object
   client.IcebergReadRedemption:
     properties:
+      decimal_stats:
+        type: string
       execution_id:
         type: string
       integer_stats:
-        type: string
-      decimal_stats:
         type: string
       max_filter_groups:
         type: integer
@@ -15273,6 +15273,10 @@ paths:
         in: query
         name: page_size
         type: integer
+      - description: 按格式、插件或版本搜索 | Search format, plugin or version
+        in: query
+        name: search
+        type: string
       produces:
       - application/json
       responses:
@@ -20722,6 +20726,10 @@ paths:
         in: query
         name: page_size
         type: integer
+      - description: 按格式、插件或版本搜索 | Search format, plugin or version
+        in: query
+        name: search
+        type: string
       produces:
       - application/json
       responses:

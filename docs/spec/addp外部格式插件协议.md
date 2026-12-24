@@ -26,7 +26,7 @@ System 的「格式插件」页面按当前授权上下文显示管理能力。�
 
 - 平台列表 `GET /api/v1/system/platform/format-releases` 复用 Platform User 和 `system.format_release.update`。
 - 租户列表 `GET /api/v1/system/tenant/format-activations` 复用 Tenant User 和 `system.format_activation.update`。租户取自当前授权上下文，列表仅返回平台已核准的候选和本租户的选项，省略宿主连接配置与凭据。
-- 两个列表沿标准管理分页，默认 20 条。页面读取与办理复用上述授权，执行端继续走独立的 Runtime 格式绑定契约。
+- 两个列表沿标准管理分页，默认 20 条，并支持 `search` 按格式 ID、插件 ID、版本号搜索，租户列表还匹配宿主名称。页面读取与办理复用上述授权，执行端继续走独立的 Runtime 格式绑定契约。
 
 ## 外部交付与发现
 

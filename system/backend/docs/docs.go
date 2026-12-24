@@ -10786,6 +10786,12 @@ const docTemplatesystem = `{
                         "description": "每页数量 | Page size",
                         "name": "page_size",
                         "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按格式、插件或版本搜索 | Search format, plugin or version",
+                        "name": "search",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -18949,6 +18955,12 @@ const docTemplatesystem = `{
                         "description": "每页数量 | Page size",
                         "name": "page_size",
                         "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按格式、插件或版本搜索 | Search format, plugin or version",
+                        "name": "search",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -23334,10 +23346,10 @@ const docTemplatesystem = `{
         "client.IcebergAggregate": {
             "type": "object",
             "properties": {
-                "integer_stats": {
+                "decimal_stats": {
                     "type": "string"
                 },
-                "decimal_stats": {
+                "integer_stats": {
                     "type": "string"
                 },
                 "keys": {
@@ -23482,13 +23494,13 @@ const docTemplatesystem = `{
         "client.IcebergReadRedemption": {
             "type": "object",
             "properties": {
+                "decimal_stats": {
+                    "type": "string"
+                },
                 "execution_id": {
                     "type": "string"
                 },
                 "integer_stats": {
-                    "type": "string"
-                },
-                "decimal_stats": {
                     "type": "string"
                 },
                 "max_filter_groups": {

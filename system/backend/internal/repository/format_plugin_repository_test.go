@@ -125,7 +125,7 @@ func checkFormatActivation(t *testing.T, db *gorm.DB, tenantA, tenantB uint) {
 	}
 	choice := func(tenant uint, selected, available bool, version string) {
 		t.Helper()
-		rows, total, err := repository.ListTenantFormatChoices(t.Context(), db, tenant, 1, 20)
+		rows, total, err := repository.ListTenantFormatChoices(t.Context(), db, tenant, 1, 20, "")
 		if err != nil || total != 1 || len(rows) != 1 {
 			t.Fatalf("choices %v total %d: %v", rows, total, err)
 		}
@@ -165,14 +165,20 @@ func checkFormatActivation(t *testing.T, db *gorm.DB, tenantA, tenantB uint) {
 	lookup(tenantA, "")
 	must(approve("2.0", d2))
 	lookup(tenantA, "2.0")
+	if choices, total, err := repository.ListTenantFormatChoices(t.Context(), db, tenantA, 1, 20, "Format fixture"); err != nil || total != 1 || len(choices) != 1 {
+		t.Fatalf("host search = %v total %d: %v", choices, total, err)
+	}
+	if choices, total, err := repository.ListTenantFormatChoices(t.Context(), db, tenantA, 1, 20, "missing"); err != nil || total != 0 || len(choices) != 0 {
+		t.Fatalf("empty host search = %v total %d: %v", choices, total, err)
+	}
 	lookup(tenantB, "")
 	must(repository.WithdrawFormatRelease(db, plugin, "2.0"))
 	lookup(tenantA, "")
 	choice(tenantA, true, false, "2.0")
-	if offered, total, err := repository.ListTenantFormatChoices(t.Context(), db, tenantB, 1, 20); err != nil || total != 0 || len(offered) != 0 {
+	if offered, total, err := repository.ListTenantFormatChoices(t.Context(), db, tenantB, 1, 20, ""); err != nil || total != 0 || len(offered) != 0 {
 		t.Fatalf("withdrawn release visible as foreign tenant selection: %v, %d, %v", offered, total, err)
 	}
-	releases, total, err := repository.ListFormatReleases(t.Context(), db, 2, 1)
+	releases, total, err := repository.ListFormatReleases(t.Context(), db, 2, 1, "")
 	if err != nil || total != 2 || len(releases) != 1 || releases[0].ReleaseVersion != "2.0" || releases[0].Approved || releases[0].ManifestDigest != d2 {
 		t.Fatalf("release page %v total %d: %v", releases, total, err)
 	}

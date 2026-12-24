@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"strings"
 
 	"gorm.io/gorm"
 )
@@ -31,11 +32,24 @@ type tenantFormatChoiceRow struct {
 	Capabilities   string
 }
 
-func ListFormatReleases(ctx context.Context, db *gorm.DB, page, size int) ([]FormatReleaseSummary, int64, error) {
+func formatSearchPattern(search string) string {
+	search = strings.ToLower(strings.TrimSpace(search))
+	if search == "" {
+		return ""
+	}
+	// Escape LIKE metacharacters so a search term remains a literal substring.
+	search = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(search)
+	return "%" + search + "%"
+}
+
+func ListFormatReleases(ctx context.Context, db *gorm.DB, page, size int, search string) ([]FormatReleaseSummary, int64, error) {
 	rows := make([]FormatReleaseSummary, 0)
 	var total int64
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		query := tx.Table("format_plugin_releases")
+		if pattern := formatSearchPattern(search); pattern != "" {
+			query = query.Where("(LOWER(format_id) LIKE ? ESCAPE '\\' OR LOWER(plugin_id) LIKE ? ESCAPE '\\' OR LOWER(release_version) LIKE ? ESCAPE '\\')", pattern, pattern, pattern)
+		}
 		if err := query.Count(&total).Error; err != nil {
 			return err
 		}
@@ -47,7 +61,7 @@ func ListFormatReleases(ctx context.Context, db *gorm.DB, page, size int) ([]For
 
 // Include unavailable selections so the current tenant can still disable them.
 // The availability test uses the same deployment and host evidence as enable.
-func ListTenantFormatChoices(ctx context.Context, db *gorm.DB, tenant uint, page, size int) ([]TenantFormatChoice, int64, error) {
+func ListTenantFormatChoices(ctx context.Context, db *gorm.DB, tenant uint, page, size int, search string) ([]TenantFormatChoice, int64, error) {
 	const exactChoice = "a.engine_id = d.engine_id AND a.format_id = d.format_id AND a.plugin_id = d.plugin_id"
 	var rows []tenantFormatChoiceRow
 	var total int64
@@ -66,6 +80,9 @@ func ListTenantFormatChoices(ctx context.Context, db *gorm.DB, tenant uint, page
 			Where("a.tenant_id = ?", tenant).
 			Select("a.format_id, a.plugin_id, a.engine_id, COALESCE(host.name, '') AS engine_name, COALESCE(current_binding.release_version, '') AS release_version, COALESCE(registered.manifest_digest, '') AS manifest_digest, host.capabilities, TRUE AS selected, EXISTS (?) AS available", activeDeployment)
 		query := tx.Table("(? UNION ALL ?) AS format_choices", candidates, selections)
+		if pattern := formatSearchPattern(search); pattern != "" {
+			query = query.Where("(LOWER(format_id) LIKE ? ESCAPE '\\' OR LOWER(plugin_id) LIKE ? ESCAPE '\\' OR LOWER(release_version) LIKE ? ESCAPE '\\' OR LOWER(engine_name) LIKE ? ESCAPE '\\')", pattern, pattern, pattern, pattern)
+		}
 		if err := query.Count(&total).Error; err != nil {
 			return err
 		}

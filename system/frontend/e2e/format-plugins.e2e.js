@@ -60,6 +60,16 @@ test('tenant can disable an unavailable saved choice and enable a current deploy
   expect(requests[0]).toMatchObject({ method: 'GET', path: tenantEndpoint, query: { page: '1', page_size: '20' } })
 })
 
+test('format plugin list searches by plugin identity', async ({ page }) => {
+  const requests = await fixture(page, 'tenant', ['system.format_activation.update'])
+  await page.goto(path)
+  const search = page.getByLabel('搜索格式、插件或版本')
+  await search.fill('well-log')
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await expect(page.getByText(pluginID)).toBeVisible()
+  expect(requests.some(item => item.method === 'GET' && item.query.search === 'well-log')).toBe(true)
+})
+
 test('platform approval submits the verified image digest and withdrawal uses the exact version', async ({ page }) => {
   const requests = await fixture(page, 'platform', ['system.format_release.update'])
   const manifest = { protocol: 'addp.format.table/v1', descriptor: { id: pluginID, version: release.release_version, format: formatID } }

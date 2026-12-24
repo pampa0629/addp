@@ -3,6 +3,8 @@ package api
 import (
 	"net/url"
 	"strconv"
+	"strings"
+	"unicode"
 
 	commonapi "github.com/addp/common/api"
 	_ "github.com/addp/system/internal/models" // Swagger response definitions
@@ -27,19 +29,26 @@ type TenantFormatChoicePage struct {
 	Data []repository.TenantFormatChoice `json:"data"`
 }
 
-func formatManagementPagination(query string) (page, size int, err error) {
+func formatManagementQuery(query string) (page, size int, search string, err error) {
 	values, err := url.ParseQuery(query)
 	if err != nil {
-		return 0, 0, commonapi.ErrBadRequest
+		return 0, 0, "", commonapi.ErrBadRequest
 	}
 	page, size = 1, 20
 	for key, items := range values {
 		if len(items) != 1 {
-			return 0, 0, commonapi.ErrBadRequest
+			return 0, 0, "", commonapi.ErrBadRequest
+		}
+		if key == "search" {
+			search = strings.TrimSpace(items[0])
+			if len([]rune(search)) > 128 || strings.IndexFunc(search, unicode.IsControl) >= 0 {
+				return 0, 0, "", commonapi.ErrBadRequest
+			}
+			continue
 		}
 		value, err := strconv.Atoi(items[0])
 		if err != nil || value < 1 {
-			return 0, 0, commonapi.ErrBadRequest
+			return 0, 0, "", commonapi.ErrBadRequest
 		}
 		switch {
 		case key == "page" && value <= 1_000_000:
@@ -47,10 +56,10 @@ func formatManagementPagination(query string) (page, size int, err error) {
 		case key == "page_size" && value <= 100:
 			size = value
 		default:
-			return 0, 0, commonapi.ErrBadRequest
+			return 0, 0, "", commonapi.ErrBadRequest
 		}
 	}
-	return page, size, nil
+	return page, size, search, nil
 }
 
 // ListReleases godoc
@@ -61,6 +70,7 @@ func formatManagementPagination(query string) (page, size int, err error) {
 // @Produce json
 // @Param page query int false "页码 | Page" default(1)
 // @Param page_size query int false "每页数量 | Page size" default(20)
+// @Param search query string false "按格式、插件或版本搜索 | Search format, plugin or version"
 // @Success 200 {object} FormatReleasePage
 // @Failure 400 {object} models.ErrorResponse
 // @Failure 401 {object} models.ErrorResponse
@@ -74,12 +84,12 @@ func (h *FormatPluginHandler) ListReleases(c *gin.Context) {
 		formatManagementError(c, err)
 		return
 	}
-	page, size, err := formatManagementPagination(c.Request.URL.RawQuery)
+	page, size, search, err := formatManagementQuery(c.Request.URL.RawQuery)
 	if err != nil {
 		formatManagementError(c, err)
 		return
 	}
-	rows, total, err := repository.ListFormatReleases(c.Request.Context(), h.db, page, size)
+	rows, total, err := repository.ListFormatReleases(c.Request.Context(), h.db, page, size, search)
 	if err != nil {
 		formatManagementError(c, err)
 		return
@@ -95,6 +105,7 @@ func (h *FormatPluginHandler) ListReleases(c *gin.Context) {
 // @Produce json
 // @Param page query int false "页码 | Page" default(1)
 // @Param page_size query int false "每页数量 | Page size" default(20)
+// @Param search query string false "按格式、插件或版本搜索 | Search format, plugin or version"
 // @Success 200 {object} TenantFormatChoicePage
 // @Failure 400 {object} models.ErrorResponse
 // @Failure 401 {object} models.ErrorResponse
@@ -109,12 +120,12 @@ func (h *FormatPluginHandler) ListTenantChoices(c *gin.Context) {
 		formatManagementError(c, err)
 		return
 	}
-	page, size, err := formatManagementPagination(c.Request.URL.RawQuery)
+	page, size, search, err := formatManagementQuery(c.Request.URL.RawQuery)
 	if err != nil {
 		formatManagementError(c, err)
 		return
 	}
-	rows, total, err := repository.ListTenantFormatChoices(c.Request.Context(), h.db, tenant, page, size)
+	rows, total, err := repository.ListTenantFormatChoices(c.Request.Context(), h.db, tenant, page, size, search)
 	if err != nil {
 		formatManagementError(c, err)
 		return
