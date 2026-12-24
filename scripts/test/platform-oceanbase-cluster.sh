@@ -229,7 +229,7 @@ else
       -v "$root:/workspace:ro" -v "$work:/acceptance" \
       -v "${ADDP_BUILD_GOMODCACHE:-$(go env GOMODCACHE)}:/go/pkg/mod" \
       -v "${ADDP_BUILD_GOCACHE:-$(go env GOCACHE)}:/root/.cache/go-build" \
-      -e CGO_ENABLED=1 -e GOWORK=off -e GOTOOLCHAIN=local -w "/workspace/$module/backend" "$iam_build_image" \
+      -e CGO_ENABLED=1 -e GOWORK=off -e GOTOOLCHAIN=local -e "GOPROXY=${GOPROXY:-}" -w "/workspace/$module/backend" "$iam_build_image" \
       go test -mod=readonly -c -tags netgo,osusergo -ldflags '-linkmode external -extldflags -static' \
       -o /acceptance/ "$@")
     docker start -a "$iam_builder" >"$work/$log" 2>&1
