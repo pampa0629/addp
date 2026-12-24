@@ -318,7 +318,8 @@ def _aggregate_page(frame, metadata, lease, column, keys, bound):
             source = column(sources[field_id])
             receipt = {'op': op, 'field_id': field_id}
             if op in ('sum', 'avg'):
-                scale = field['decimal']['scale'] if field['type'] == 'decimal' else 0
+                field = measure['field']
+                scale = field.get('decimal', {}).get('scale', 0) if field['type'] == 'decimal' else 0
                 expr = F.struct(F.sum(source.cast(f'decimal(38,{scale})')).alias('total'), F.count(source).alias('n'))
                 receipt['decimal_stats' if field['type'] == 'decimal' else 'integer_stats'] = DECIMAL_STATS if field['type'] == 'decimal' else INTEGER_STATS
             else:
