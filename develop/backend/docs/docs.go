@@ -6356,6 +6356,31 @@ const docTemplatedevelop = `{
                 }
             }
         },
+        "github_com_addp_develop_backend_internal_models.BusinessWindowSwagger": {
+            "type": "object",
+            "properties": {
+                "boundary": {
+                    "type": "string",
+                    "example": "[start,end)"
+                },
+                "end_parameter": {
+                    "type": "string",
+                    "example": "window_end"
+                },
+                "source_parameter": {
+                    "type": "string",
+                    "example": "source"
+                },
+                "start_parameter": {
+                    "type": "string",
+                    "example": "window_start"
+                },
+                "time_column": {
+                    "type": "string",
+                    "example": "updated_at"
+                }
+            }
+        },
         "github_com_addp_develop_backend_internal_models.CatalogReference": {
             "type": "object",
             "required": [
@@ -6651,6 +6676,9 @@ const docTemplatedevelop = `{
         "github_com_addp_develop_backend_internal_models.DevTaskContentSwagger": {
             "type": "object",
             "properties": {
+                "business_window": {
+                    "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.BusinessWindowSwagger"
+                },
                 "export_protection_choices": {
                     "type": "array",
                     "items": {
@@ -7528,7 +7556,8 @@ const docTemplatedevelop = `{
                         "string",
                         "integer",
                         "number",
-                        "boolean"
+                        "boolean",
+                        "timestamp"
                     ],
                     "example": "string"
                 }

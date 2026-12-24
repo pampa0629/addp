@@ -197,6 +197,16 @@ class ChangedGateTest(unittest.TestCase):
                       current.replace(guards, guards * 2), current + header + "\t@true\n"):
             self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(extra)))
 
+    def test_swagger_target_parameter_is_a_platform_only_make_change(self):
+        current = (SCRIPT.parents[2] / "Makefile").read_text()
+        before_line = "\t@bash scripts/swagger/check-route-coverage.sh all\n"
+        after_line = "\t@bash scripts/swagger/check-route-coverage.sh $${ADDP_SWAGGER_TARGETS:-all}\n"
+        self.assertIn(after_line, current)
+        before = current.replace(after_line, before_line)
+        base = self.commit_makefile(before)
+        head = self.commit_makefile(current)
+        self.assertEqual({"test-swagger"}, MODULE.scoped_make_changes(self.repository, base, head))
+
     def test_platform_recipes_follow_consuming_targets(self):
         before = (self.repository / "Makefile").read_text() + (
             "test-platform-checks:\n\t@$(MAKE) test-dev-lifecycle test-online-runner -j1\n"
