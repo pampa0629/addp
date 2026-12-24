@@ -1453,6 +1453,32 @@ class ChangedGateTest(unittest.TestCase):
             "ADDP_CI_HEAD": head, "GITHUB_OUTPUT": str(output)})
         return dict(line.split("=", 1) for line in output.read_text().splitlines())
 
+    def test_platform_swagger_targets_follow_consumers_and_keep_full_fallback(self):
+        self.assertEqual(
+            MODULE.platform_swagger_targets(["transfer/backend/internal/service/service.go"], "full", "pull_request", "base"),
+            ["transfer"],
+        )
+        self.assertEqual(
+            MODULE.platform_prepare_targets(["transfer/backend/internal/service/service.go"], "full", "pull_request", "base"),
+            [],
+        )
+        self.assertEqual(
+            MODULE.platform_swagger_targets(["agent/backend/main.py"], "full", "pull_request", "base"),
+            ["agent"],
+        )
+        self.assertEqual(
+            MODULE.platform_prepare_targets(["agent/backend/main.py"], "full", "pull_request", "base"),
+            ["agent"],
+        )
+        self.assertEqual(
+            MODULE.platform_swagger_targets(["scripts/test/changed-gate.py"], "full", "pull_request", "base"),
+            list(MODULE.PLATFORM_SWAGGER_MODULES),
+        )
+        self.assertEqual(
+            MODULE.platform_swagger_targets(["transfer/backend/internal/service/service.go"], "full", "schedule", "base"),
+            list(MODULE.PLATFORM_SWAGGER_MODULES),
+        )
+
     def test_knowledge_search_body_keeps_independent_backend_gate(self):
         flow = "knowledge/backend/flow.py"
         tests = "knowledge/backend/tests/test_backend.py"

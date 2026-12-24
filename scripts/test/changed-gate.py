@@ -872,6 +872,57 @@ def ci_change_base(repository: Path, environment: dict[str, str]) -> str:
     return base
 
 
+PLATFORM_SWAGGER_MODULES = (
+    "system", "manager", "meta", "transfer", "orchestrator", "develop", "service",
+    "monitor", "standard", "model", "quality", "security", "portal", "graph", "asset",
+    "inference", "catalog", "workbench", "ontology", "agent", "copilot", "knowledge",
+)
+PLATFORM_SWAGGER_FASTAPI = frozenset(("agent", "copilot", "knowledge"))
+
+
+def _platform_consumer_targets(files: list[str], platform_checks: str, event: str, base: str) -> list[str]:
+    """Select route-coverage runtimes without weakening scheduled full coverage.
+
+    The route checker has a dependency-free regression suite, while only the
+    changed API owner's runtime is needed for the projection comparison. Shared
+    Python, Make, workflow and selector changes remain conservative and retain
+    every owner. An unknown or unbased range also keeps the complete set.
+    """
+    if platform_checks != "full":
+        return []
+    if event in {"schedule", "workflow_dispatch"} or not base:
+        return list(PLATFORM_SWAGGER_MODULES)
+    controls = {
+        "Makefile", ".node-version", ".github/workflows/platform-ci.yml",
+        "scripts/swagger/check-route-coverage.sh", "scripts/test/swagger-route-coverage_test.py",
+        "scripts/ci/check-python-ci-registration.py", "scripts/ci/check-python-ci-registration_test.py",
+        "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
+    }
+    if controls.intersection(files) or any(path.startswith(("common/", "common-python/")) for path in files):
+        return list(PLATFORM_SWAGGER_MODULES)
+    owners = {path.split("/", 1)[0] for path in files if "/" in path}
+    if not owners or not owners <= set(PLATFORM_SWAGGER_MODULES):
+        return list(PLATFORM_SWAGGER_MODULES)
+    return sorted(owners)
+
+
+def platform_swagger_targets(files: list[str], platform_checks: str, event: str, base: str) -> list[str]:
+    return _platform_consumer_targets(files, platform_checks, event, base)
+
+
+def platform_prepare_targets(files: list[str], platform_checks: str, event: str, base: str) -> list[str]:
+    """Return only environments needed by the selected Platform consumers."""
+    targets = _platform_consumer_targets(files, platform_checks, event, base)
+    if set(targets) == set(PLATFORM_SWAGGER_MODULES):
+        return ["agent", "copilot", "knowledge", "console", "manager"]
+    result = [name for name in targets if name in PLATFORM_SWAGGER_FASTAPI]
+    if any(path.startswith("console/frontend/") for path in files):
+        result.append("console")
+    if any(path.startswith("manager/frontend/") for path in files):
+        result.append("manager")
+    return sorted(set(result))
+
+
 def geopython_fixture_input(path: str) -> bool:
     # Shared by the module gate and the hosted native suite. Its Python tests
     # also import the independent Online fixtures and their helpers.
@@ -1520,6 +1571,7 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
 
     head = environment["ADDP_CI_HEAD"]
     base = ci_change_base(repository, environment)
+    files: list[str] = []
     scope = "full"
     platform_checks = "full"
     if base:
@@ -1840,6 +1892,11 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
 
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"scope={scope}\nbase={base}\nplatform_checks={platform_checks}\n")
+        if environment.get("ADDP_CI_PLATFORM_SWAGGER_TARGETS") == "true":
+            swagger_targets = platform_swagger_targets(files, platform_checks, environment["ADDP_CI_EVENT"], base)
+            output.write(f"swagger_targets={' '.join(swagger_targets)}\n")
+            prepare_targets = platform_prepare_targets(files, platform_checks, environment["ADDP_CI_EVENT"], base)
+            output.write(f"platform_prepare_targets={' '.join(prepare_targets)}\n")
         # The selector has the same checkout and merge base as Platform consistency.
         # Keep books and documentation with extra Make targets on the dedicated runner.
         if (platform_checks == "documentation" and environment.get("GITHUB_JOB") == "platform-build-scope"
