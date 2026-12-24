@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -127,6 +128,9 @@ func segmentationFromDAG(def map[string]any) (segmentationRequest, error) {
 	if prompt {
 		fields[segmentOp] = []string{"image", "model_profile_id", "scale", "target"}
 	}
+	if detection {
+		fields[segmentOp] = append(fields[segmentOp], "window_m")
+	}
 	if detection || segmentOp == "instance_segment" {
 		fields[segmentOp] = append(fields[segmentOp], "multi_view")
 	}
@@ -182,6 +186,12 @@ func segmentationFromDAG(def map[string]any) (segmentationRequest, error) {
 	}
 	if review && !ref(segment["candidates"], "candidate_load") || (review || detection) && !strings.HasSuffix(strings.ToLower(stringParam(save, "target_name")), ".geojson") {
 		return empty, errSemanticBinding
+	}
+	if v, ok := segment["window_m"]; ok {
+		metres, valid := v.(float64)
+		if _, fixed := segment["scale"]; fixed || !valid || !(metres >= 1) || math.IsInf(metres, 0) {
+			return empty, errSemanticBinding
+		}
 	}
 	if v, ok := segment["scale"]; ok {
 		n, valid := positiveInt(v)

@@ -45,7 +45,7 @@ def identity(token):
                            expires_at=issued if token == "expired" else "2099-01-01T00:00:00Z"))
 
 
-def dispatch(src, dst, origin, *, instance=False, polygons=None, multi_view=False, detection=False, prompt=None):
+def dispatch(src, dst, origin, *, instance=False, polygons=None, multi_view=False, detection=False, prompt=None, window_m=None):
     if polygons is None:
         _, body = plans(src, dst, MODEL, red)
     else:
@@ -55,6 +55,9 @@ def dispatch(src, dst, origin, *, instance=False, polygons=None, multi_view=Fals
     if detection:
         _, step, save = body["workflow_def"]["tasks"]
         step["operator"] = "oriented_object_detect"
+        if window_m is not None:
+            del step["params"]["scale"]
+            step["params"]["window_m"] = window_m
         save["operator"] = "candidate_save"
         save["params"]["reviewed"] = save["params"].pop("input_raster")
         save["params"]["access_plan"]["target"]["format"] = "geojson"
@@ -355,11 +358,13 @@ def test_review_binds_both_inputs_and_publishes_only_counts(tmp_path, runtime):
     assert json.loads(dst.read_text())["features"][0]["properties"]["building_pixels"] == 20
 
 
-def test_detection_service_and_vector_result(tmp_path, runtime):
+@pytest.mark.parametrize("window_m", [None, 7])
+def test_detection_service_and_vector_result(tmp_path, runtime, window_m):
     state, client = runtime
     src, dst = tmp_path / "source.tif", tmp_path / "vehicles.geojson"
-    image(src, 9, 9)
-    body = dispatch(src, dst, state.origin, detection=True)
+    size = 13 if window_m else 9
+    image(src, size, size)
+    body = dispatch(src, dst, state.origin, detection=True, window_m=window_m)
     state.binding = body["runtime"]["semantic_execution"]
     auth = {"Authorization": "Bearer detection"}
     assert client.post("/api/workflow", json=body, headers=AUTH).status_code == 403
@@ -379,6 +384,13 @@ def test_detection_service_and_vector_result(tmp_path, runtime):
         time.sleep(.02)
     assert status["status"] == "success" and status["result"]["detection_count"] == 1
     assert state.windows == 1 and status["result"]["targets"] == ["car"]
+    if window_m:
+        result = status["result"]
+        assert result["window_m"] == window_m and result["scale"] == 2
+        assert result["gsd_m"] == pytest.approx(.224, abs=.002)
+        assert result["effective_window_m"] == pytest.approx(32 * result["gsd_m"])
+    else:
+        assert status["result"]["scale"] == 1 and "window_m" not in status["result"]
     feature, = json.loads(dst.read_text())["features"]
     assert feature["properties"]["label"] == "car" and feature["geometry"]["type"] == "Polygon"
     state.revoked = True
