@@ -528,6 +528,7 @@ elif args[0] == "inspect":
             self.assertIn("linux/arm64", builder)
             self.assertIn("CGO_ENABLED=1", builder)
             self.assertIn("GOTOOLCHAIN=local", builder)
+            self.assertIn("GOPROXY=", builder)
             self.assertIn("golang:1.24.2-bookworm@sha256:79390b5e5af9ee6e7b1173ee3eac7fadf6751a545297672916b59bfa0ecf6f71", builder)
             self.assertIn(f"{ROOT}:/workspace:ro", builder)
             self.assertIn(f"{work}/modules:/go/pkg/mod", builder)
