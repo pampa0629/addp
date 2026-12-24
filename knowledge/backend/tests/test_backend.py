@@ -302,6 +302,8 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         empty = {"data": [], "total": 0, "page": 1, "page_size": 20, "total_pages": 0}
         self.assertEqual((await self.call(2, "GET", BASE, 200)).json(), empty)
         second = (await self.call(1, "POST", BASE, 201, json={"name": "第二库"})).json()
+        self.assertEqual((await self.call(1, "GET", BASE + "/" + second["id"], 200)).json(), second)
+        await self.call(2, "GET", BASE + "/" + second["id"], 403)
         page = (await self.call(1, "GET", BASE + "?page_size=1", 200)).json()
         self.assertEqual(page, {"data": [second], "total": 2, "page": 1, "page_size": 1, "total_pages": 2})
         off_end = (await self.call(1, "GET", BASE + "?page=3&page_size=1", 200)).json()
