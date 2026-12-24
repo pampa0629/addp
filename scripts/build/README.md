@@ -11,6 +11,27 @@
 - [push-images.sh](#push-imagessh) - 跨 Registry 推送
 - [package.sh](#packagesh) - 部署包生成
 
+## DeepForest 模型包复现
+
+[内部模型复现工作流](../../.github/workflows/deepforest-rebuild.yml)只允许手动从受保护的 main 执行。它在 macOS 15 arm64 使用固定版本的 CPython 3.12.6 和 [wheel 摘要清单](deepforest/requirements-macos-arm64.txt)，从固定提交获取 [原始权重及模型卡](https://huggingface.co/weecology/deepforest-tree/tree/cc21436bc5d572dde8ff5f93c1e71a32f563cace) 和 [项目许可](https://github.com/weecology/DeepForest/blob/5d4e72dc5214eb8d7a8eba9ff1385ee6a7e72b59/LICENSE)。构建机只需读取权限，不接触 Infra。日常平台预检只运行离线单测，不获取权重。
+
+内网可先将上述三份原件按原名 model.safetensors、README.md、LICENSE 放在单独目录，按清单准备可信 wheel 目录。示例中 WORK 是仓外私有工作目录，out 必须尚不存在。要从公开来源重建，可将 --source 及其参数整体换成 --fetch。
+
+```sh
+python3.12 -m venv "$WORK/tools"
+"$WORK/tools/bin/python" -m pip install --no-index --find-links "$WORK/wheels" --require-hashes --only-binary=:all: -r scripts/build/deepforest/requirements-macos-arm64.txt
+"$WORK/tools/bin/python" -m pip check
+make rebuild-deepforest DEEPFOREST_PYTHON="$WORK/tools/bin/python" DEEPFOREST_ARGS="'$WORK/out' --source '$WORK/originals'"
+```
+
+[制包入口](deepforest/rebuild.py)先核对三个源文件，严格加载权重，在独立进程中串行生成合成样本、转换 ONNX、比对 PyTorch 与 CPU 输出，再核对候选 ZIP 的整包摘要并调用 Inference 探测。只有全部通过才保留 deepforest-tree.zip 和 report.json。任何差异须先定位原件、依赖、数值或压缩环境的变化，禁止直接用新值覆盖比对基线。
+
+### 复核与发布
+
+1. 更新配方时走代码评审，核实固定上游、来源和再分发许可、依赖摘要、转换与探测。不要提交权重、ZIP 或业务影像。
+2. 受信发布方在主线上运行上述手工工作流。只归档待审报告，名称含提交、run 和 attempt。核实仓库、主线保护、执行提交、实际成功步骤和报告中的 upstream、来源版本、配方摘要、整包摘要。跳过、未完成或来自本机的报告不能替代这一步。无外网时可由独立发布方在受控干净检出，用独立取得的原件离线复现并保留等价证据。
+3. 独立复核通过后，由发布方在已有受保护的发布记录中列明审核人、适用范围、源码提交、证据链接及核准的整包 SHA-256。部署人员从该记录取值，按 [Inference 预置规范](../../inference/CLAUDE.md#平台离线模型包预置) 验证同一介质。脚本常量、待审报告和 ZIP 自算摘要都不能直接用作核准值。构建不写入 Infra，不创建部署或租户权限。
+
 ## compile.sh
 
 编译正式 Go 服务、Worker 与共享启动工具。服务范围以 [compile.sh](compile.sh) 的 `SERVICES` 为准，不在文档维护第二份清单。

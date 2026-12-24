@@ -443,6 +443,24 @@ other = "最小面积（平方米）"
 [develop.workflow.parameters.min_area_m2.description]
 other = "过滤面积小于此值的要素，按扣除内孔后的总面积计算。"
 
+[develop.workflow.parameters.roof_style.label]
+other = "屋顶样式"
+
+[develop.workflow.parameters.roof_style.description]
+other = "flat 生成平顶，gable 为可识别的矩形建筑生成山墙坡屋顶；不规则轮廓会回退为平顶。"
+
+[develop.workflow.parameters.roof_pitch_deg.label]
+other = "屋顶坡度（度）"
+
+[develop.workflow.parameters.roof_pitch_deg.description]
+other = "山墙坡屋顶坡度，取值范围为 5 到 40 度。"
+
+[develop.workflow.parameters.tree_height_strategy.label]
+other = "树高策略"
+
+[develop.workflow.parameters.tree_height_strategy.description]
+other = "fixed 使用统一树高，attribute 使用属性字段，crown_heuristic 按树冠面积估计逐株高度。"
+
 [develop.workflow.parameters.source_unit.label]
 other = "源模型单位"
 
@@ -854,7 +872,7 @@ other = "当前任务暂不可执行，请检查并纠正参数或工作流引�
 other = "工作流参数无效，请检查节点参数"
 
 [develop.candidate.source_label]
-other = "候选建筑面"
+other = "候选面"
 
 [develop.candidate.source_description]
 other = "选择包含候选面及其属性的 GeoJSON 文件。"
@@ -866,7 +884,7 @@ other = "候选面结果目录"
 other = "在挂载目录中新建 .geojson 文件，保存检测或复核结果。"
 
 [develop.semantic.workflow_invalid]
-other = "分割流程需要影像读取、分割和栅格保存节点。旋转目标检测保存为 GeoJSON。建筑复核需要另接候选面读取节点，并保存为 GeoJSON。请选择模型和降采样倍率（1、2 或 4），阈值可留空或填写大于 0 且小于 1 的数值。"
+other = "分割流程需要影像读取、分割和栅格保存节点。旋转目标检测保存为 GeoJSON。分区时填写总数和序号，从第二区起接上一区的候选面。建筑复核需要另接候选面读取节点，并保存为 GeoJSON。请选择模型和降采样倍率（1、2 或 4），阈值可留空或填写大于 0 且小于 1 的数值。"
 
 [develop.semantic.source_label]
 other = "输入影像"
