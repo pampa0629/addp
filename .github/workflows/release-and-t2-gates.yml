@@ -2130,7 +2130,7 @@ jobs:
       - name: Run Common and Meta OceanBase three-node gate
         env:
           ADDP_OCEANBASE_3NODE_RUNNER: "1"
-          ADDP_TEST_CATALOG_FEED_SIZES: "401,1601"
+          ADDP_TEST_CATALOG_FEED_SIZES: "401,1601,3201"
           ADDP_OCEANBASE_CLUSTER_EVIDENCE_DIR: ${{ runner.temp }}/addp-oceanbase-cluster-evidence
         run: make test-common-oceanbase-cluster
 
