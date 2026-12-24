@@ -921,6 +921,12 @@ def platform_prepare_targets(files: list[str], platform_checks: str, event: str,
     if set(targets) == set(PLATFORM_SWAGGER_MODULES):
         return ["agent", "copilot", "knowledge", "console", "manager"]
     result = [name for name in targets if name in PLATFORM_SWAGGER_FASTAPI]
+    # The full Platform gate always runs test-sql-pool-online-runner through
+    # test-online-runner.  That target invokes the Console Playwright binary,
+    # so its locked development dependencies are required even when the PR's
+    # changed consumer is a different module.
+    if platform_checks == "full":
+        result.append("console")
     if any(path.startswith("console/frontend/") for path in files):
         result.append("console")
     if any(path.startswith("manager/frontend/") for path in files):
