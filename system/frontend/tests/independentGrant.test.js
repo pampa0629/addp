@@ -179,6 +179,20 @@ it('rechecks FTP composition eligibility before capturing a draft and preserves 
 })
 
 describe('table permissions', () => {
+  it('labels the two UI permissions as create and modify without changing action expansion', () => {
+    expect(zh.system.engine.sourceGrants.table.structure).toBe('创建')
+    expect(zh.system.engine.sourceGrants.table.write).toBe('修改')
+    expect(en.system.engine.sourceGrants.table.structure).toBe('Create')
+    expect(en.system.engine.sourceGrants.table.write).toBe('Modify')
+
+    const catalog_path = structuredClone(path)
+    const parent = { engine_type: 'postgresql', engine_id: '2', node_recursive: true,
+      catalog_path: { ...catalog_path, segments: catalog_path.segments.slice(0, 2) } }
+    expect(tableGrantActions('postgresql', parent, ['structure', 'write'])).toEqual([
+      'create', 'insert', 'update', 'delete', 'overwrite', 'alter_schema', 'drop'
+    ])
+  })
+
   it.each(['postgresql','mysql'])('keeps %s row changes separate from table lifecycle', engine_type => {
     const catalog_path = structuredClone(path)
     if (engine_type === 'mysql') catalog_path.segments[1].term = 'database'
