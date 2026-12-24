@@ -2137,6 +2137,7 @@ jobs:
         env:
           ADDP_OCEANBASE_3NODE_RUNNER: "1"
           ADDP_TEST_CATALOG_FEED_SIZES: "401,1601,3201"
+          GOPROXY: https://goproxy.cn,direct
           ADDP_OCEANBASE_CLUSTER_EVIDENCE_DIR: ${{ runner.temp }}/addp-oceanbase-cluster-evidence
         run: make test-common-oceanbase-cluster
 
