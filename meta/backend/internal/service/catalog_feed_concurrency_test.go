@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -136,7 +137,8 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 	var tenant, engine uint
 	// PG has already soft-deleted the scanned item to verify lineage. Its engine remains valid.
 	must(first.Raw("SELECT tenant_id, engine_id FROM meta.meta_item ORDER BY id LIMIT 1").Row().Scan(&tenant, &engine))
-	const size = 1601 // two full SQL batches and a tail
+	size := catalogFeedSize(t)
+	wantBatches := (size + commonclient.ManagerContentBatchLimit - 1) / commonclient.ManagerContentBatchLimit
 	roots := [2]models.MetaNode{}
 	var seq, rev int
 	seed := func() {
@@ -500,10 +502,29 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 		if explicit && strings.Join(r.locks, ",") != "authorization_basis_revisions,catalog_feed_position" {
 			t.Fatalf("unexpected lock order: %v", r.locks)
 		}
-		if r.batches != 3 || r.returned.IsZero() {
-			t.Fatalf("scope %d: missing batch timings (%d updates)", r.side, r.batches)
+		if r.batches != wantBatches || r.returned.IsZero() {
+			t.Fatalf("scope %d: missing batch timings (%d updates, want %d)", r.side, r.batches, wantBatches)
 		}
 		t.Logf("scope=%d rows=%d batches=%d barrier_included_before_wait=%v tenant_wait=%v first_update=%v first_return_to_commit_response=%v total=%v", r.side, size, r.batches, r.wait.Sub(r.start), r.first.Sub(r.wait), r.returned.Sub(r.first), r.finish.Sub(r.returned), r.finish.Sub(r.start))
 	}
 	verify([2]bool{true, true})
+}
+
+func catalogFeedSize(t *testing.T) int {
+	t.Helper()
+	value := os.Getenv("ADDP_TEST_CATALOG_FEED_SIZE")
+	if value == "" {
+		return 1601
+	}
+	size, err := strconv.Atoi(value)
+	if err != nil {
+		t.Fatalf("invalid ADDP_TEST_CATALOG_FEED_SIZE %q: %v", value, err)
+	}
+	switch size {
+	case 401, 1601, 3201:
+		return size
+	default:
+		t.Fatalf("unsupported ADDP_TEST_CATALOG_FEED_SIZE %d, expected 401, 1601, or 3201", size)
+		return 0
+	}
 }

@@ -4742,7 +4742,7 @@ class SelectModuleGateTest(unittest.TestCase):
         )
         for path, expected, node in paths:
             with self.subTest(path=path):
-                # As in the Release job, all six gates consume one immutable event.
+                # As in the Release job, all provider gates consume one immutable event.
                 pushed = self.push(path)
                 event = self.prepare_release(pushed)
                 self.assertEqual(expected, tuple(MODULE.select_module(

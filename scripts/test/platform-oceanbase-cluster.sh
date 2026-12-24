@@ -1474,6 +1474,7 @@ WRAPPER
       awk '/^(ENV|TZ|ADDP_INFRA_DATABASE_PROVIDER|ADDP_MYSQL_SSLMODE|ADDP_DATABASE_RUNTIME_PASSWORD)=/' \
         "$credentials/meta.env" >"$credentials/inventory.env"
       docker exec --env-file "$credentials/inventory.env" -e ADDP_TEST_CATALOG_FEED=1 \
+        -e "ADDP_TEST_CATALOG_FEED_SIZE=${ADDP_TEST_CATALOG_FEED_SIZE:-1601}" \
         -e "ADDP_DATABASE_RUNTIME_USER=$meta_user@addp_platform" -e ADDP_MYSQL_PORT=2881 \
         -e "ADDP_MYSQL_HOST=${inventory_hosts[0]}" -e "ADDP_TEST_META_PEER=${inventory_hosts[1]}" \
         -e "ADDP_TEST_META_READER=${inventory_hosts[2]}" "${nodes[0]}" "$observer_home/service.test" \
