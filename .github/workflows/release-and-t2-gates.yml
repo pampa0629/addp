@@ -2111,7 +2111,7 @@ jobs:
     name: Common and Meta OceanBase three-node concurrency (dedicated runner)
     needs: selection
     if: needs.selection.outputs.oceanbase_cluster == 'true'
-    runs-on: [self-hosted, linux, oceanbase-3node]
+    runs-on: [linux, oceanbase-3node]
     environment: addp-oceanbase-3node
     timeout-minutes: 120
     steps:
