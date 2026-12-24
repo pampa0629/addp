@@ -1,0 +1,201 @@
+"""Synthetic cross-layer contract for source admission, publication and withdrawal.
+
+This test deliberately uses a mocked System source-stream response and in-memory
+database/index doubles. It proves the request and generation contracts without
+starting shared services or reading a business object.
+"""
+
+import hashlib
+import unittest
+from contextlib import asynccontextmanager
+from unittest.mock import patch
+from uuid import UUID
+
+import httpx
+from addp_common.auth import AuthorizationContext
+from flow import Document, Knowledge
+from source import InternalSourceReader
+
+
+PDF = b"%PDF-1.7\nsynthetic knowledge"
+LOCATOR = "addp://engine/4/path/bucket/doc.pdf?type=object&item_id=7"
+STORAGE_REF = "bucket/doc.pdf"
+
+
+class _Result:
+    def __init__(self, row=None, rows=(), rowcount=0):
+        self._row = row
+        self._rows = rows
+        self.rowcount = rowcount
+
+    async def fetchone(self):
+        return self._row
+
+    async def fetchall(self):
+        return list(self._rows)
+
+
+class _MemoryDatabase:
+    autocommit = True
+
+    def __init__(self):
+        self.rows = {}
+
+    @asynccontextmanager
+    async def transaction(self):
+        yield self
+
+    async def execute(self, statement, params=()):
+        if statement.startswith("INSERT INTO pdf_generation"):
+            tenant, library, engine, item, generation, digest, profile = params
+            self.rows[generation] = {
+                "key": (tenant, library, engine, item),
+                "generation": generation,
+                "digest": digest,
+                "profile": profile,
+                "model_version": None,
+                "deployment": None,
+                "state": "building",
+                "parts": None,
+                "writer_open": True,
+            }
+            return _Result(rowcount=1)
+        if statement.startswith("UPDATE pdf_generation SET state='retired',parts=NULL"):
+            generation = params[-1]
+            row = self.rows.get(generation)
+            if row and row["state"] == "active":
+                row["state"] = "retired"
+                row["parts"] = None
+                return _Result(rowcount=1)
+            return _Result(rowcount=0)
+        if statement.startswith("UPDATE pdf_generation SET state='active'"):
+            model_version, deployment, parts, generation = params[0], params[1], params[2], params[3]
+            parts = getattr(parts, "obj", parts)
+            row = self.rows[generation]
+            if row["state"] != "building":
+                return _Result(rowcount=0)
+            row.update(state="active", model_version=model_version, deployment=deployment, parts=parts)
+            return _Result(rowcount=1)
+        if statement.startswith("UPDATE pdf_generation SET writer_open=false"):
+            generation = params[0]
+            row = self.rows[generation]
+            row["writer_open"] = False
+            if row["state"] == "building":
+                row["state"] = "retired"
+            return _Result(rowcount=1)
+        if statement.startswith("SELECT generation,digest,profile,model_version,deployment"):
+            key = params
+            for row in self.rows.values():
+                if row["key"] == key and row["state"] == "active":
+                    return _Result(
+                        (row["generation"], row["digest"], row["profile"], row["model_version"], row["deployment"])
+                    )
+            return _Result()
+        if statement.startswith("SELECT parts FROM pdf_generation"):
+            key = params[:4]
+            generation = params[4]
+            row = self.rows.get(generation)
+            if row and row["key"] == key and row["state"] == "active":
+                return _Result((row["parts"],))
+            return _Result()
+        if statement.startswith("SELECT 1 FROM pdf_generation"):
+            key = params[:4]
+            generation, state = params[4], params[5]
+            row = self.rows.get(generation)
+            if row and row["key"] == key and row["state"] == state:
+                return _Result((1,))
+            return _Result()
+        raise AssertionError(f"unexpected SQL in synthetic contract: {statement}")
+
+
+class _MemoryIndex:
+    dimensions = 0
+
+    def __init__(self):
+        self.documents = {}
+        self.removed = []
+
+    async def write(self, doc, generation, parts, vectors):
+        self.documents[generation] = [f"{generation.hex}_{i}" for i in range(len(parts))]
+
+    async def search(self, doc, generation, query, vector):
+        return list(self.documents.get(generation, ())) if query else []
+
+    async def remove(self, generation):
+        self.removed.append(generation)
+        self.documents.pop(generation, None)
+
+
+class _Access:
+    def __init__(self, reader):
+        self.reader = reader
+        self.digest = hashlib.sha256(PDF).hexdigest()
+        self.revoked = False
+        self.user = AuthorizationContext(principal_id=11, tenant_id=1, tenant_membership_id=21)
+
+    async def require_library(self, doc, operation):
+        return None
+
+    async def current_digest(self, doc, operation):
+        if self.revoked:
+            raise PermissionError("source revoked")
+        return self.digest
+
+    async def read(self, doc, operation="read"):
+        if self.revoked:
+            raise PermissionError("source revoked")
+        return await self.reader.read(token="synthetic-user", locator=LOCATOR, storage_ref=STORAGE_REF)
+
+    async def require_unlink(self, doc):
+        return None
+
+
+class TestSyntheticPipeline(unittest.IsolatedAsyncioTestCase):
+    async def test_source_to_generation_to_search_and_revoke(self):
+        seen = []
+
+        def remote(request):
+            seen.append((request.url.path, request.headers["authorization"]))
+            return httpx.Response(200, headers={"content-length": str(len(PDF))}, content=PDF)
+
+        with patch.object(
+            httpx.AsyncHTTPTransport,
+            "handle_async_request",
+            new=httpx.MockTransport(remote).handle_async_request,
+        ):
+            reader = InternalSourceReader("https://system.invalid")
+            access = _Access(reader)
+            db = _MemoryDatabase()
+            index = _MemoryIndex()
+            doc = Document(1, 9, 4, 7)
+
+            async def parser(check, read, digest):
+                await check()
+                content = await read()
+                self.assertEqual(hashlib.sha256(content).hexdigest(), digest)
+                return [
+                    {
+                        "text": content.decode().splitlines()[-1],
+                        "location": {
+                            "type": "pdf",
+                            "page": 1,
+                            "bbox": [0, 0, 1, 1],
+                            "source_hash": digest,
+                        },
+                    }
+                ]
+
+            knowledge = Knowledge(db, parser, None, "", index)
+            generation = await knowledge.link(access, doc)
+            self.assertIsInstance(generation, UUID)
+            self.assertEqual(len(index.documents[generation]), 1)
+
+            hits = await knowledge.search(access, doc, "synthetic")
+            self.assertEqual(len(hits), 1)
+            self.assertEqual(hits[0].citation.generation, generation)
+            self.assertEqual(hits[0].text, "synthetic knowledge")
+            self.assertEqual(seen, [("/api/v1/system/knowledge/source-stream", "Bearer synthetic-user")])
+
+            access.revoked = True
+            self.assertEqual(await knowledge.search(access, doc, "synthetic"), [])
+
