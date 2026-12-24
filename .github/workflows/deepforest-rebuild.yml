@@ -1,0 +1,34 @@
+name: DeepForest independent rebuild
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rebuild:
+    if: github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: "3.12.6"
+          architecture: arm64
+      - name: Prepare isolated conversion tools
+        run: |
+          python -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/python" -m pip install --require-hashes --only-binary=:all: -r scripts/build/deepforest/requirements-macos-arm64.txt
+          "$RUNNER_TEMP/tools/bin/python" -m pip check
+      - name: Rebuild from public originals and run the Inference CPU probe
+        run: make rebuild-deepforest DEEPFOREST_PYTHON="$RUNNER_TEMP/tools/bin/python" DEEPFOREST_ARGS="$RUNNER_TEMP/candidate --fetch"
+      - name: Retain only the comparison report for independent review
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: deepforest-review-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate/report.json
+          if-no-files-found: error
