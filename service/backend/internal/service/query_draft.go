@@ -190,8 +190,45 @@ func queryExpansion(old, q *models.QueryService, d *models.QueryDraftView) bool 
 
 type DraftAuthority struct{ Members, Applications bool }
 
-func (s *QueryServiceService) audience(ctx context.Context, tx *gorm.DB, q *models.QueryService, d *models.QueryDraftView, expanded bool) (*models.QueryDraftReview, error) {
-	review := &models.QueryDraftReview{Expanded: expanded, Public: expanded && q.PublicAccess}
+func queryDraftContractImpact(before, after *models.QueryService) models.QueryDraftContractImpact {
+	impact := models.QueryDraftContractImpact{}
+	if before == nil || after == nil {
+		return impact
+	}
+	impact.AddedOutputFields, impact.RemovedOutputFields = fieldDifference(before.GetAllowedFields(), after.GetAllowedFields())
+	if before.IsRESTAPIEnabled() != after.IsRESTAPIEnabled() {
+		impact.ContractChanged = true
+	} else if before.IsRESTAPIEnabled() {
+		beforeDescriptor, beforeErr := BuildQueryConsumerDescriptor(before, false)
+		afterDescriptor, afterErr := BuildQueryConsumerDescriptor(after, false)
+		if beforeErr != nil || afterErr != nil {
+			impact.ContractChanged = beforeErr != nil || afterErr != nil
+		} else {
+			impact.ContractChanged = beforeDescriptor.ContractFingerprint != afterDescriptor.ContractFingerprint
+		}
+	}
+	impact.WorkbenchReviewRequired = impact.ContractChanged
+	return impact
+}
+
+func fieldDifference(before, after []string) (added, removed []string) {
+	knownBefore := stringSet(before)
+	knownAfter := stringSet(after)
+	for _, field := range after {
+		if _, ok := knownBefore[field]; !ok {
+			added = append(added, field)
+		}
+	}
+	for _, field := range before {
+		if _, ok := knownAfter[field]; !ok {
+			removed = append(removed, field)
+		}
+	}
+	return added, removed
+}
+
+func (s *QueryServiceService) audience(ctx context.Context, tx *gorm.DB, before, q *models.QueryService, d *models.QueryDraftView, expanded bool) (*models.QueryDraftReview, error) {
+	review := &models.QueryDraftReview{Expanded: expanded, Public: expanded && q.PublicAccess, Impact: queryDraftContractImpact(before, q)}
 	var members []models.QueryAccessRule
 	var apps []uint
 	if expanded {
@@ -241,7 +278,7 @@ func (s *QueryServiceService) ReviewDraft(ctx context.Context, id, tenant uint, 
 		if d.DependencyHash != draftDependency(q.SourceSnapshot()) {
 			return commonapi.ErrConflict
 		}
-		review, err = s.audience(ctx, tx, q, d, queryExpansion(live, q, d))
+		review, err = s.audience(ctx, tx, live, q, d, queryExpansion(live, q, d))
 		if err != nil || publish == nil {
 			return err
 		}

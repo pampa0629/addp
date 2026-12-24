@@ -372,6 +372,11 @@ func (s *QueryExecutionService) completeQueryResult(ctx context.Context, executi
 		result["role_choice_delivery"] = true
 	}
 	metadata := queryExecutionMetadata(result)
+	if content, ok := mapValue(execution.ExecutionConfig["content"]); ok {
+		if window := businessWindowExecutionMetadata(execution, content); window != nil {
+			metadata["business_window"] = window
+		}
+	}
 	if capture.Result != nil {
 		if limit > 0 && len(capture.Result.Result.Rows) > limit {
 			capture.Result.Truncated = true
@@ -447,7 +452,13 @@ func (s *QueryExecutionService) completeQueryError(
 	if errorCode == "cancelled" {
 		status = commonExecution.ExecutionStatusCancelled
 	}
-	fields := terminalQueryFields(queryExecutionMetadata(result), rowsAffected)
+	metadata := queryExecutionMetadata(result)
+	if content, ok := mapValue(execution.ExecutionConfig["content"]); ok {
+		if window := businessWindowExecutionMetadata(execution, content); window != nil {
+			metadata["business_window"] = window
+		}
+	}
+	fields := terminalQueryFields(metadata, rowsAffected)
 	if errorCode == "" {
 		errorCode = "develop.query.execution_failed"
 	}
@@ -506,6 +517,18 @@ func devQueryTaskFromExecution(execution *commonExecution.TaskExecution) (*model
 		return nil, &querySnapshotError{"result_limit_invalid", fmt.Errorf("Develop query result limit snapshot is invalid")}
 	}
 	runtimeParameters, _ := mapValue(execution.ExecutionConfig["runtime_parameters"])
+	if _, configured := content[businessWindowContentKey]; configured {
+		if batchValue, exists := execution.ExecutionConfig["business_batch"]; exists {
+			if runtimeParameters == nil {
+				runtimeParameters = map[string]interface{}{}
+			}
+			if err := restoreBusinessWindowParameters(content, runtimeParameters, batchValue); err != nil {
+				return nil, &querySnapshotError{"business_window_invalid", err}
+			}
+		} else if execution.Source == commonExecution.ModuleOrchestrator && execution.TriggerType == commonExecution.TriggerTypeScheduled {
+			return nil, &querySnapshotError{"business_window_missing", fmt.Errorf("定时生产查询缺少业务批次快照")}
+		}
+	}
 	config := models.DevTaskContent{"engine_id": execution.ExecutionConfig["engine_id"]}
 	task := &models.DevTask{
 		DevType: commonExecution.TaskTypeQuery, Content: models.DevTaskContent(content),
