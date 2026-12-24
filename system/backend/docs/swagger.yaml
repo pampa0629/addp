@@ -1181,6 +1181,8 @@ definitions:
     properties:
       integer_stats:
         type: string
+      decimal_stats:
+        type: string
       keys:
         items:
           $ref: '#/definitions/datatype.IcebergReadField'
@@ -1281,6 +1283,8 @@ definitions:
       execution_id:
         type: string
       integer_stats:
+        type: string
+      decimal_stats:
         type: string
       max_filter_groups:
         type: integer

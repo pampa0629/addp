@@ -15,9 +15,15 @@ import (
 // and a single half-away-from-zero rounding to 18 places for averages.
 const IcebergIntegerStatsV1 = "integer-stats/v1"
 
+// IcebergDecimalStatsV1 uses the native decimal precision/scale as part of the
+// read identity. Decimal aggregation is deliberately a separate capability so
+// an integer-only runtime cannot accidentally receive a Decimal table.
+const IcebergDecimalStatsV1 = "decimal-stats/v1"
+
 // A non-nil aggregate replaces detail output. COUNT(*) has no source column.
 type IcebergAggregate struct {
 	IntegerStats string           `json:"integer_stats,omitempty"`
+	DecimalStats string           `json:"decimal_stats,omitempty"`
 	Keys         IcebergGroupKeys `json:"keys,omitzero"`
 	Measures     []IcebergMeasure `json:"measures"`
 }
@@ -48,22 +54,40 @@ type IcebergMeasure struct {
 
 func (m IcebergMeasure) IsIntegerStat() bool { return m.Op == "sum" || m.Op == "avg" }
 
+func (m IcebergMeasure) IsDecimalStat(source []datatype.IcebergReadField) bool {
+	if !m.IsIntegerStat() || m.Field == nil {
+		return false
+	}
+	for _, f := range source {
+		if f.FieldID == m.Field.FieldID {
+			return f.Type == datatype.FieldTypeDecimal
+		}
+	}
+	return false
+}
+
 // Valid binds each argument to the full ordered source, including hidden
 // columns. No derived output may impersonate a native column.
 func (a IcebergAggregate) Valid(tableUUID string, source []datatype.IcebergReadField) bool {
 	if len(a.Measures) == 0 || !datatype.ValidIcebergFields(tableUUID, source, false) {
 		return false
 	}
-	integerStats := slices.ContainsFunc(a.Measures, IcebergMeasure.IsIntegerStat)
-	if integerStats && a.IntegerStats != IcebergIntegerStatsV1 || !integerStats && a.IntegerStats != "" {
+	numericStats := slices.ContainsFunc(a.Measures, IcebergMeasure.IsIntegerStat)
+	decimalStats := slices.ContainsFunc(a.Measures, func(m IcebergMeasure) bool { return m.IsDecimalStat(source) })
+	integerStats := numericStats && !decimalStats
+	if decimalStats && slices.ContainsFunc(a.Measures, func(m IcebergMeasure) bool {
+		return m.IsIntegerStat() && !m.IsDecimalStat(source)
+	}) ||
+		decimalStats && (a.DecimalStats != IcebergDecimalStatsV1 || a.IntegerStats != "") ||
+		integerStats && (a.IntegerStats != IcebergIntegerStatsV1 || a.DecimalStats != "") ||
+		!numericStats && (a.IntegerStats != "" || a.DecimalStats != "") {
 		return false
 	}
 	byID := make(map[int]datatype.IcebergReadField, len(source))
 	fold := cases.Fold()
 	used := make(map[string]bool, len(source))
 	for _, f := range source {
-		// integer-stats/v1 remains restricted to schemas without Decimal.
-		if integerStats && f.Type == datatype.FieldTypeDecimal {
+		if integerStats && !decimalStats && f.Type == datatype.FieldTypeDecimal {
 			return false
 		}
 		byID[f.FieldID] = f
@@ -110,6 +134,11 @@ func (a IcebergAggregate) Valid(tableUUID string, source []datatype.IcebergReadF
 			if m.Op != "count_value" {
 				return false
 			}
+		case datatype.FieldTypeDecimal:
+			d := f.Decimal
+			if !m.IsIntegerStat() || d.Precision < 1 || d.Precision > 19 || d.Scale < 0 || d.Scale > 18 || d.Scale > d.Precision {
+				return false
+			}
 		default:
 			return false
 		}
@@ -121,6 +150,7 @@ func (a IcebergAggregate) Valid(tableUUID string, source []datatype.IcebergReadF
 // actually compiled, independently of all derived output names.
 type IcebergAppliedMeasure struct {
 	IntegerStats string `json:"integer_stats,omitempty"`
+	DecimalStats string `json:"decimal_stats,omitempty"`
 	Op           string `json:"op"`
 	FieldID      *int   `json:"field_id,omitempty"`
 	Alias        string `json:"alias"`
@@ -141,10 +171,14 @@ func (a IcebergAggregate) MatchesApplied(keys []int, applied []IcebergAppliedMea
 	for i, m := range a.Measures {
 		got := applied[i]
 		if m.IsIntegerStat() {
-			if got.IntegerStats != IcebergIntegerStatsV1 || a.IntegerStats != IcebergIntegerStatsV1 {
+			if m.Field != nil && m.Field.Type == datatype.FieldTypeDecimal {
+				if got.DecimalStats != IcebergDecimalStatsV1 || a.DecimalStats != IcebergDecimalStatsV1 {
+					return false
+				}
+			} else if got.IntegerStats != IcebergIntegerStatsV1 || a.IntegerStats != IcebergIntegerStatsV1 {
 				return false
 			}
-		} else if got.IntegerStats != "" {
+		} else if got.IntegerStats != "" || got.DecimalStats != "" {
 			return false
 		}
 		if got.Op != m.Op || got.Alias != m.Alias || (got.FieldID == nil) != (m.Field == nil) ||
@@ -198,6 +232,9 @@ func (m IcebergMeasure) Output() datatype.FieldInfo {
 	field := datatype.FieldInfo{Name: m.Alias, Type: datatype.FieldTypeBigInt}
 	if m.IsIntegerStat() {
 		field.Type, field.Precision, field.Nullable = datatype.FieldTypeDecimal, 38, true
+		if m.Field != nil && m.Field.Type == datatype.FieldTypeDecimal {
+			field.Scale = m.Field.Decimal.Scale
+		}
 		if m.Op == "avg" {
 			field.Scale = 18
 		}
