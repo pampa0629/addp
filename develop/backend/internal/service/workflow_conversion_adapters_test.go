@@ -196,6 +196,47 @@ func TestAdditionalConversionsAuthorizeSourceAndTargetSeparately(t *testing.T) {
 	}
 }
 
+func TestConversionAdapterPreservesExplicitReplaceForReplaceCapableTarget(t *testing.T) {
+	svc := newWorkflowEngineServiceWithEnginesForTest(t, map[uint]commonModels.Engine{
+		1: {ID: 1, EngineType: "nfs", LifecycleState: "active", ConnectionInfo: commonModels.ConnectionInfo{"mount_path": "/data"}},
+		2: {ID: 2, EngineType: "nfs", LifecycleState: "active", ConnectionInfo: commonModels.ConnectionInfo{"mount_path": "/business"}},
+	})
+	workflow := additionalConversionWorkflow("document_to_pdf", "pptx", "slides.pdf")
+	firstTaskParams(t, workflow)["write_mode"] = "replace"
+
+	got, targets, err := svc.preprocessWorkflowParamsWithTargets(context.Background(), 7, "document_workflow", workflow)
+	if err != nil {
+		t.Fatalf("preprocess explicit replace: %v", err)
+	}
+	params := firstTaskParams(t, got)
+	plan, ok := params["access_plan"].(commonModels.JSONMap)
+	if !ok {
+		t.Fatalf("access_plan = %#v", params["access_plan"])
+	}
+	target, ok := plan["target"].(commonModels.JSONMap)
+	if !ok || target["write_mode"] != "replace" {
+		t.Fatalf("target write mode = %#v, want replace", plan["target"])
+	}
+	if len(targets) != 1 || targets[0].WriteMode != "replace" {
+		t.Fatalf("produced targets = %#v, want explicit replace", targets)
+	}
+}
+
+func TestMountedCreateOnlyAdapterRejectsExplicitReplace(t *testing.T) {
+	svc := newWorkflowEngineServiceWithEnginesForTest(t, map[uint]commonModels.Engine{
+		1: {ID: 1, EngineType: "nfs", LifecycleState: "active", ConnectionInfo: commonModels.ConnectionInfo{"mount_path": "/data"}},
+		2: {ID: 2, EngineType: "nfs", LifecycleState: "active", ConnectionInfo: commonModels.ConnectionInfo{"mount_path": "/business"}},
+	})
+	workflow := additionalConversionWorkflow("scene_compose", "glb", "scene.glb")
+	params := firstTaskParams(t, workflow)
+	params["layer_locator"] = "addp://engine/1/path/source/layer.glb?type=file&item_id=9"
+	params["write_mode"] = "replace"
+
+	if _, _, err := svc.preprocessWorkflowParamsWithTargets(context.Background(), 7, "model3d_workflow", workflow); err == nil || !strings.Contains(err.Error(), "unsupported target access or write mode") {
+		t.Fatalf("explicit replace error = %v, want create-only rejection", err)
+	}
+}
+
 func TestAdditionalConversionsRejectRuntimeOverridesAndInvalidTargetNames(t *testing.T) {
 	svc := newWorkflowEngineServiceWithEnginesForTest(t, map[uint]commonModels.Engine{
 		1: {ID: 1, EngineType: "nfs", LifecycleState: "active", ConnectionInfo: commonModels.ConnectionInfo{"mount_path": "/data"}},
