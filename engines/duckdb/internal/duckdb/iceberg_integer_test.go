@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"math/big"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,6 +13,15 @@ import (
 
 	"github.com/addp/common/client"
 )
+
+func TestDecimalMeanExactAndNull(t *testing.T) {
+	if got := decimalMean(big.NewInt(203), 2, 2); got != "1.015000000000000000" {
+		t.Fatalf("mean=%s", got)
+	}
+	if got := decimalMean(big.NewInt(-1), 18, 2); got != "-0.000000000000000001" {
+		t.Fatalf("negative mean=%s", got)
+	}
+}
 
 func testIcebergIntegerStats(t *testing.T, ctx context.Context, dir string) {
 	if n, ok := addManifestRows(math.MaxInt64-1, 1); !ok || n != math.MaxInt64 {
