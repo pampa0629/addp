@@ -136,6 +136,7 @@
         "lease_owner": "Lease Owner",
         "lease_expires_at": "Lease Expires At",
         "recovery_reason": "Recovery Reason",
+        "recovered_from_execution": "Recovered From Execution",
         "lease_states": {
           "none": "No Active Lease",
           "active": "Active",

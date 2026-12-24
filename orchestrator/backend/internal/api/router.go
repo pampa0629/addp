@@ -121,6 +121,7 @@ func SetupRouter(
 		api.GET("/executions", permission(orchestratorauthorization.PermissionOrchestratorWorkflowRead), handler.ListAllExecutions)
 		api.GET("/executions/:execution_id", permission(orchestratorauthorization.PermissionOrchestratorWorkflowRead), handler.GetProviderExecution)
 		api.GET("/orch-executions/:id", permission(orchestratorauthorization.PermissionOrchestratorWorkflowRead), handler.GetExecution)
+		api.POST("/orch-executions/:id/recover", permission(orchestratorauthorization.PermissionOrchestratorWorkflowExecute), handler.RecoverExecution)
 
 		// 任务提供者发现（动态从 System 获取）
 		api.GET("/task-providers", permission(orchestratorauthorization.PermissionOrchestratorWorkflowRead), handler.ListTaskProviders)
