@@ -146,6 +146,10 @@ class InvalidCursor(Exception):
     pass
 
 
+class Conflict(Exception):
+    pass
+
+
 class Failure(BaseModel):
     error: str
     error_code: str
@@ -166,6 +170,8 @@ async def failure(request: Request, exc):
         status = 401
     elif isinstance(exc, InvalidCursor):
         status = 400
+    elif isinstance(exc, Conflict):
+        status = 409
     elif isinstance(exc, PermissionError):
         status = 403
     elif isinstance(exc, RequestValidationError):
@@ -188,6 +194,7 @@ for error in (
     InferenceError,
     ServiceTokenError,
     ValueError,
+    Conflict,
     InvalidCursor,
     KeyError,
     RuntimeError,
@@ -214,6 +221,26 @@ class LibraryInput(Body):
 class Library(BaseModel):
     id: str
     name: str
+
+
+class DirectoryInput(Body):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    parent: int | None = Field(default=None, gt=0, le=2**63 - 1)
+
+
+class Directory(BaseModel):
+    id: str
+    name: str
+    parent: str | None = None
+
+
+class MemberInput(Body):
+    role: str = Field(pattern="^(viewer|editor)$")
+
+
+class Member(BaseModel):
+    membership: str
+    role: str
 
 
 class LibraryPage(BaseModel):
@@ -414,6 +441,71 @@ async def create(body: LibraryInput, ctx: Current) -> Library:
 
 
 @api.get(
+    "/{library}/directories",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
+    summary="列出知识库目录 | List library directories",
+    description="返回指定父目录的直接子目录，目录始终限定在当前租户和知识库。 | List direct child directories within this tenant library.",
+)
+async def directories(library: ID, ctx: Current, parent: Annotated[int | None, QueryParam(gt=0)] = None) -> list[Directory]:
+    access = ctx.access
+    await access.directory(library, parent, False)
+    rows = await (
+        await access.db.execute(
+            """SELECT id,name,parent FROM library_directory
+               WHERE tenant=%s AND library=%s AND parent IS NOT DISTINCT FROM %s
+               ORDER BY name,id""",
+            (access.user.tenant_id, library, parent),
+        )
+    ).fetchall()
+    return [Directory(id=str(row[0]), name=row[1], parent=str(row[2]) if row[2] is not None else None) for row in rows]
+
+
+@api.post(
+    "/{library}/directories",
+    status_code=201,
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE),
+    summary="创建知识库目录 | Create a library directory",
+    description="创建当前知识库内的一级或子目录，不能跨库引用父目录。 | Create a top-level or child directory inside this library.",
+)
+async def create_directory(library: ID, body: DirectoryInput, ctx: Current) -> Directory:
+    access = ctx.access
+    await access.directory(library, body.parent, True)
+    row = await (
+        await access.db.execute(
+            """INSERT INTO library_directory(tenant,library,parent,name)
+               VALUES (%s,%s,%s,%s) RETURNING id,parent""",
+            (access.user.tenant_id, library, body.parent, body.name),
+        )
+    ).fetchone()
+    return Directory(id=str(row[0]), name=body.name, parent=str(row[1]) if row[1] is not None else None)
+
+
+@api.delete(
+    "/{library}/directories/{directory}",
+    status_code=204,
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE),
+    summary="删除知识库目录 | Delete a library directory",
+    description="仅删除空目录，避免隐式移动或丢失文档归属。 | Delete only an empty directory.",
+)
+async def delete_directory(library: ID, directory: ID, ctx: Current) -> Response:
+    access = ctx.access
+    await access.directory(library, directory, True)
+    children = await (
+        await access.db.execute(
+            "SELECT 1 FROM library_directory WHERE tenant=%s AND library=%s AND parent=%s LIMIT 1",
+            (access.user.tenant_id, library, directory),
+        )
+    ).fetchone()
+    if children:
+        raise Conflict("directory is not empty")
+    await access.db.execute(
+        "DELETE FROM library_directory WHERE tenant=%s AND library=%s AND id=%s",
+        (access.user.tenant_id, library, directory),
+    )
+    return Response(status_code=204)
+
+
+@api.get(
     "/{library}/documents",
     openapi_extra=policy(KNOWLEDGE_LIBRARY_READ, "meta.catalog.read"),
     summary="列出库内文档 | List library documents",
@@ -543,6 +635,44 @@ async def allow(library: ID, membership: ID, ctx: Current) -> Response:
         (access.user.tenant_id, library, membership),
     )
     return Response(status_code=204)
+
+
+@api.put(
+    "/{library}/members/{membership}",
+    status_code=204,
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE, "iam.tenant_membership.read"),
+    summary="设置知识库成员角色 | Set a library member role",
+    description="仅支持查看者和编辑者，组织、部门和项目组关系仍由 System 管理。 | Set viewer or editor without duplicating organization membership.",
+)
+async def set_member(library: ID, membership: ID, body: MemberInput, ctx: Current) -> Response:
+    access = ctx.access
+    await access.library(library, True)
+    await access.require_permission("iam.tenant_membership.read")
+    await access.require_reader_target(membership)
+    await access.db.execute(
+        """INSERT INTO library_member(tenant,library,membership,role) VALUES (%s,%s,%s,%s)
+           ON CONFLICT (tenant,library,membership) DO UPDATE SET role=EXCLUDED.role""",
+        (access.user.tenant_id, library, membership, body.role),
+    )
+    return Response(status_code=204)
+
+
+@api.get(
+    "/{library}/members",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
+    summary="列出知识库成员 | List library members",
+    description="返回知识库内直接成员及角色，成员身份详情仍由 System 提供。 | List direct members and roles. System remains the source of member identity details.",
+)
+async def members(library: ID, ctx: Current) -> list[Member]:
+    access = ctx.access
+    await access.library(library, False)
+    rows = await (
+        await access.db.execute(
+            "SELECT membership,role FROM library_member WHERE tenant=%s AND library=%s ORDER BY membership",
+            (access.user.tenant_id, library),
+        )
+    ).fetchall()
+    return [Member(membership=str(row[0]), role=row[1]) for row in rows]
 
 
 @api.delete(
