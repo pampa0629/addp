@@ -6956,8 +6956,9 @@ def _d8_stream_segments(directions, streams, error):
     starts = np.flatnonzero(river & (incoming != 1))
     if starts.size > _D8_MAX_EXACT_COUNT:
         raise error('overflow')
-    labels = np.zeros(directions.size, dtype=np.int64)
-    labels[starts] = np.arange(1, starts.size + 1, dtype=np.int64)
+    # Link IDs are bounded by the same Float64 exact-integer contract.
+    labels = np.zeros(directions.size, dtype=np.float64)
+    labels[starts] = np.arange(1, starts.size + 1, dtype=np.float64)
     for cell in order:
         if river[cell]:
             target = int(downstream[cell])
@@ -6968,7 +6969,7 @@ def _d8_stream_segments(directions, streams, error):
 
 def _d8_stream_links(directions, streams):
     valid, _, _, _, labels = _d8_stream_segments(directions, streams, _d8_stream_link_error)
-    result = labels.reshape(directions.shape).astype(np.float64)
+    result = labels.reshape(directions.shape)
     result[~valid] = np.nan
     return result
 
