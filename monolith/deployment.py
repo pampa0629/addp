@@ -36,6 +36,8 @@ LABEL = "com.addp.monolith.site"
 STATE = Path("state")
 STACK = STATE / "stack.json"
 COMPOSE = ["docker", "compose", "--env-file", "/dev/null", "-f", str(STACK.absolute())]
+GIB = 2 ** 30
+CAPACITY_RESERVE = 2 * GIB
 INPUTS = (
     ".env.example", "docker-compose.infra.yml", "docker-compose.yml",
     "monolith/deployment.py", "scripts/utils/disposable-compose.py",
@@ -120,6 +122,17 @@ def output(*args, **options):
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def bytes_in(paths):
+    return sum(path.stat().st_size for path in paths if path.is_file())
+
+
+def require_capacity(path, required, label):
+    free = shutil.disk_usage(path).free
+    require(free >= required,
+            f"{label}可用空间不足，需要至少 {required / GIB:.1f} GiB，当前 {free / GIB:.1f} GiB")
+    return free
 
 
 def templates(envfile, env, paths=("docker-compose.infra.yml", "docker-compose.yml", "compose.json")):
@@ -795,14 +808,21 @@ def check_environment(components, extensions):
     check_mounts(Path("scripts/infra"), mounts)
     files = [Path(f"images-{name}.tar") for name in ("core", *components)]
     files.extend(Path("extensions") / name / "images.tar" for name in extensions)
-    size = sum(path.stat().st_size for path in files)
+    size = bytes_in(files)
     cpus, memory, root = output("docker", "info", "--format", "{{.NCPU}} {{.MemTotal}} {{.DockerRootDir}}").split(maxsplit=2)
-    free = shutil.disk_usage(root).free
-    require(free > 0 and shutil.disk_usage(".").free > 0, "站点或 Docker 数据盘无可用空间")
+    site_free = shutil.disk_usage(".").free
+    docker_free = shutil.disk_usage(root).free
+    same_disk = Path(root).stat().st_dev == Path.cwd().stat().st_dev
+    docker_required = size + CAPACITY_RESERVE
+    site_required = CAPACITY_RESERVE
+    total_required = docker_required + site_required if same_disk else None
+    require(site_free > 0 and docker_free > 0, "站点或 Docker 数据盘无可用空间")
     print(f"{platform} · Compose {compose} · {cpus} 核 / {int(memory) / 2**30:.1f} GiB · "
-          f"Docker 数据盘可用 {free / 2**30:.1f} GiB · 所选归档 {size / 2**30:.1f} GiB（解压另需空间）")
-    if free < size:
-        print("警告：Docker 数据盘可用空间小于所选归档总量，请核实可用空间。", file=sys.stderr)
+          f"站点可用 {site_free / GIB:.1f} GiB · Docker 数据盘可用 {docker_free / GIB:.1f} GiB · "
+          f"所选归档 {size / GIB:.1f} GiB · 峰值至少 {docker_required / GIB:.1f} GiB" +
+          (f"（同盘合计至少 {total_required / GIB:.1f} GiB）" if total_required else ""))
+    require_capacity(".", total_required if total_required is not None else site_required, "站点")
+    require_capacity(root, total_required if total_required is not None else docker_required, "Docker 数据盘")
 
 
 def check_port(port):
@@ -979,13 +999,18 @@ def check_upgrade_space(root, names, groups):
         match = re.fullmatch(r"([0-9.]+)([kMGTPE]?)B", sizes.get(name, ""))
         require(match, f"无法确定卷大小 {name}")
         required += int(float(match[1]) * 1000 ** " kMGTPE".index(match[2]))
-    archive = sum(Path(f"images-{key}.tar").stat().st_size for key in groups)
+    archive = bytes_in([Path(f"images-{key}.tar") for key in groups])
     data = Path(output("docker", "info", "--format", "{{.DockerRootDir}}"))
     backup = required + (len(names) + 1) * 10240
     shared = data.stat().st_dev == root.stat().st_dev
-    require(shutil.disk_usage(root).free > backup + (archive if shared else 0)
-            and shutil.disk_usage(data).free > archive, "备份或镜像导入空间不足")
-    print(f"平台卷 {len(names)} 个 · 备份估算 {backup / 2**20:.1f} MiB · 镜像归档 {archive / 2**30:.1f} GiB")
+    import_required = archive + CAPACITY_RESERVE
+    site_required = backup + (import_required if shared else 0)
+    docker_required = import_required
+    require_capacity(root, site_required, "升级所在磁盘")
+    require_capacity(data, docker_required, "Docker 数据盘")
+    print(f"平台卷 {len(names)} 个 · 冷备峰值 {backup / 2**20:.1f} MiB · "
+          f"镜像归档 {archive / GIB:.1f} GiB · 导入峰值 {import_required / GIB:.1f} GiB · "
+          f"同盘 {'是' if shared else '否'}")
 
 
 def check_service_selection(services, images, groups):
@@ -1352,11 +1377,15 @@ def restore_plan(backup, daemon):
     check_service_selection(services, images, groups)
     require(all(s["image"] == images[k] for k, s in services.items()), "旧版镜像清单不匹配")
     output("docker", "image", "inspect", "--format", "{{.Id}}", *sorted({s["image"] for s in services.values()}))
-    needed = sum(p.stat().st_size for p in old.rglob("*") if p.is_file())
-    require(shutil.disk_usage(root.parent).free > needed + (backup / "state.tar").stat().st_size,
-            "恢复旧版目录空间不足")
+    needed = bytes_in(old.rglob("*"))
+    state_size = (backup / "state.tar").stat().st_size
+    volume_size = (backup / "volumes.tar").stat().st_size
+    data = Path(output("docker", "info", "--format", "{{.DockerRootDir}}"))
+    require_capacity(root.parent, needed + state_size + CAPACITY_RESERVE, "恢复所在磁盘")
+    require_capacity(data, volume_size + CAPACITY_RESERVE, "恢复 Docker 数据盘")
     print(f"{original['name']} · {target['version']} → {source.get('version', source['source_commit'][:12])} · "
-          f"恢复 {len(names)} 个平台卷 · 组件 {' '.join(groups)} · 独立扩展卷保持原状")
+          f"恢复 {len(names)} 个平台卷 · 组件 {' '.join(groups)} · "
+          f"恢复峰值 {volume_size / GIB:.1f} GiB · 独立扩展卷保持原状")
     return original, names
 
 
