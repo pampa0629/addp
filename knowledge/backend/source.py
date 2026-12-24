@@ -8,6 +8,7 @@ Source 服务可以实现同一内部契约。适配器必须在每次读取时�
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Protocol
 
 import httpx
@@ -100,6 +101,18 @@ async def _read_stream(
             if len(data) + len(block) > size:
                 raise PermissionError
             data.extend(block)
-        if len(data) != size or not data.startswith(b"%PDF-"):
+        if len(data) != size:
             raise PermissionError
-    return bytes(data)
+    body = bytes(data)
+    suffix = PurePosixPath(storage_ref).suffix.lower()
+    if suffix == ".pdf":
+        if not body.startswith(b"%PDF-"):
+            raise PermissionError
+    elif suffix in {".txt", ".md", ".markdown"}:
+        try:
+            body.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise PermissionError from exc
+    else:
+        raise PermissionError
+    return body
