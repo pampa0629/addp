@@ -95,6 +95,29 @@ class RequestAccess:
         if not row or (row[0] != member and ((write and row[2] != "editor") or (not write and row[1] != member))):
             raise PermissionError
 
+    async def library_exists(self, library):
+        """Check tenant ownership without requiring direct library membership."""
+        await self.require_permission(KNOWLEDGE_LIBRARY_READ)
+        row = await (
+            await self.db.execute(
+                "SELECT 1 FROM library WHERE tenant=%s AND id=%s",
+                (self.user.tenant_id, library),
+            )
+        ).fetchone()
+        if row is None or library == 0:
+            raise PermissionError
+
+    async def library_owner(self, library):
+        await self.require_permission(KNOWLEDGE_LIBRARY_READ)
+        row = await (
+            await self.db.execute(
+                "SELECT owner_membership FROM library WHERE tenant=%s AND id=%s",
+                (self.user.tenant_id, library),
+            )
+        ).fetchone()
+        if row is None or row[0] != self.user.tenant_membership_id:
+            raise PermissionError
+
     async def directory(self, library, directory, write=False):
         await self.library(library, write)
         if directory is None:
