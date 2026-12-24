@@ -8999,6 +8999,29 @@ const docTemplateservice = `{
                 }
             }
         },
+        "github_com_addp_service_internal_models.QueryDraftContractImpact": {
+            "type": "object",
+            "properties": {
+                "added_output_fields": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "contract_changed": {
+                    "type": "boolean"
+                },
+                "removed_output_fields": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "workbench_review_required": {
+                    "type": "boolean"
+                }
+            }
+        },
         "github_com_addp_service_internal_models.QueryDraftRequest": {
             "type": "object",
             "required": [
@@ -9022,6 +9045,9 @@ const docTemplateservice = `{
                 },
                 "expanded": {
                     "type": "boolean"
+                },
+                "impact": {
+                    "$ref": "#/definitions/github_com_addp_service_internal_models.QueryDraftContractImpact"
                 },
                 "members": {
                     "type": "integer"
