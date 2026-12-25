@@ -83,7 +83,7 @@ Develop 9.2A 的增量读取采用任务显式声明的业务时间窗口。它�
 
 保存与预检拒绝 `BETWEEN`、函数或类型转换包裹时间字段、`OR` 绕过窗口及未受窗口条件约束的额外来源。生产定时子执行从父执行的 `BusinessBatch.Start` 和 `BusinessBatch.End` 生成不可覆盖的参数，并把批次和窗口配置保存在执行快照中。定时生产执行缺少有效批次时拒绝读取。直接手工执行可以使用同一任务契约，但必须显式提供完整起止时间。
 
-时间值以 UTC 传递给 SQL Provider。PostgreSQL、openGauss 和 KingbaseES 的连接会话显式使用 UTC，业务时区只参与批次计算。窗口读取会继续经过 `QueryReadSet`、System 读取核验、受保护查询会话、租约和交付前复核。窗口过滤不扩大来源权限，不负责删除捕获、CDC、目标幂等或自动补数。
+时间值以 UTC 传递给 SQL Provider。KingbaseES 连接会话显式使用 UTC，PostgreSQL 和 openGauss 沿各自既有协议配置接收 UTC 参数，业务时区只参与批次计算。窗口读取会继续经过 `QueryReadSet`、System 读取核验、受保护查询会话、租约和交付前复核。窗口过滤不扩大来源权限，不负责删除捕获、CDC、目标幂等或自动补数。
 
 ## 工作流算子资源参数
 
