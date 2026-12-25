@@ -8,6 +8,7 @@ from source import InternalSourceReader, ManagerSourceReader
 
 PDF = b"%PDF-1.7\nsynthetic"
 LOCATOR = "addp://engine/4/path/bucket/doc.pdf?type=object&item_id=7"
+TEXT_LOCATOR = "addp://engine/4/path/bucket/guide.md?type=object&item_id=8"
 
 
 class TestSourceReaders(unittest.IsolatedAsyncioTestCase):
@@ -40,11 +41,32 @@ class TestSourceReaders(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-    async def test_internal_reader_rejects_range_and_non_pdf(self):
+    async def test_internal_reader_accepts_utf8_text_sources(self):
+        text = "# synthetic\n\nKnowledge".encode()
+
+        def remote(request):
+            return httpx.Response(200, headers={"content-length": str(len(text))}, content=text)
+
+        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", new=httpx.MockTransport(remote).handle_async_request):
+            result = await InternalSourceReader("https://system.invalid").read(
+                token="addp_at_user", locator=TEXT_LOCATOR, storage_ref="bucket/guide.md"
+            )
+        self.assertEqual(result, text)
+
+    async def test_internal_reader_rejects_range_and_wrong_source_format(self):
         def remote(request):
             return httpx.Response(200, headers={"content-length": "4", "content-range": "bytes 0-3/4"}, content=b"%PDF")
 
         with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", new=httpx.MockTransport(remote).handle_async_request):
+            with self.assertRaises(PermissionError):
+                await InternalSourceReader("https://system.invalid").read(
+                    token="addp_at_user", locator=LOCATOR, storage_ref="bucket/doc.pdf"
+                )
+
+        def wrong_format(request):
+            return httpx.Response(200, headers={"content-length": "4"}, content=b"text")
+
+        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", new=httpx.MockTransport(wrong_format).handle_async_request):
             with self.assertRaises(PermissionError):
                 await InternalSourceReader("https://system.invalid").read(
                     token="addp_at_user", locator=LOCATOR, storage_ref="bucket/doc.pdf"
