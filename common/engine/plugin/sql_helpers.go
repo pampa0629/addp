@@ -77,6 +77,13 @@ func BuildMySQLCompatibleDSN(connInfo ConnectionInfo, defaultPort int, engineLab
 }
 
 func BuildPostgreSQLDSN(connInfo ConnectionInfo, defaultPort int) (string, error) {
+	return BuildPostgreSQLDSNWithParameters(connInfo, defaultPort, nil)
+}
+
+// BuildPostgreSQLDSNWithParameters appends safe, provider-owned lib/pq startup
+// parameters. Callers must pass constants owned by the Provider, never request
+// input. This is used for session invariants such as UTC time semantics.
+func BuildPostgreSQLDSNWithParameters(connInfo ConnectionInfo, defaultPort int, parameters map[string]string) (string, error) {
 	parts := ParseDriverConnInfo(connInfo, defaultPort, "")
 	if err := parts.Require("PostgreSQL", "host", "user"); err != nil {
 		return "", err
@@ -85,7 +92,7 @@ func BuildPostgreSQLDSN(connInfo ConnectionInfo, defaultPort int) (string, error
 	if sslMode == "" {
 		sslMode = "disable"
 	}
-	return PostgreSQLStyleDSN(parts.User, parts.Password, parts.Host, parts.Port, parts.Database, sslMode), nil
+	return PostgreSQLStyleDSNWithParameters(parts.User, parts.Password, parts.Host, parts.Port, parts.Database, sslMode, parameters), nil
 }
 
 func BuildClickHouseDSN(connInfo ConnectionInfo, defaultPort int, params map[string]string) (string, error) {

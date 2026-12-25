@@ -79,11 +79,11 @@ TaskProvider 详情仍必须返回有效任务级 `execution_contract`；无法�
 
 Develop 9.2A 的增量读取采用任务显式声明的业务时间窗口。它消费 Orchestrator 父执行冻结的 `BusinessBatch`，不读取当前墙上时钟，不使用 Transfer 私有 watermark，也不改变现有数据读取授权。
 
-首期只接入 PostgreSQL 和 openGauss 的 SQL 关系参数查询。任务内容需要同时声明 `business_window` 和两个 `type=timestamp` 参数。`source_parameter` 必须指向关系参数，`time_column` 必须是未加引号的直接字段标识符，窗口边界固定为 `[start,end)`。SQL 正文必须显式使用起点包含、终点排除的条件，系统不会重写任意 SQL 或猜测时间字段。
+9.2A 首期接入 PostgreSQL 和 openGauss，9.2B-1 扩展 KingbaseES。三者都通过 PostgreSQL AST 关系参数编译路径，并由引擎能力声明确认 `relation`、`timestamp` 和业务窗口能力。任务内容需要同时声明 `business_window` 和两个 `type=timestamp` 参数。`source_parameter` 必须指向关系参数，`time_column` 必须是未加引号的直接字段标识符，窗口边界固定为 `[start,end)`。SQL 正文必须显式使用起点包含、终点排除的条件，系统不会重写任意 SQL 或猜测时间字段。
 
 保存与预检拒绝 `BETWEEN`、函数或类型转换包裹时间字段、`OR` 绕过窗口及未受窗口条件约束的额外来源。生产定时子执行从父执行的 `BusinessBatch.Start` 和 `BusinessBatch.End` 生成不可覆盖的参数，并把批次和窗口配置保存在执行快照中。定时生产执行缺少有效批次时拒绝读取。直接手工执行可以使用同一任务契约，但必须显式提供完整起止时间。
 
-时间值以 UTC 传递给 SQL Provider，业务时区只参与批次计算。窗口读取会继续经过 `QueryReadSet`、System 读取核验、受保护查询会话、租约和交付前复核。窗口过滤不扩大来源权限，不负责删除捕获、CDC、目标幂等或自动补数。
+时间值以 UTC 传递给 SQL Provider。PostgreSQL、openGauss 和 KingbaseES 的连接会话显式使用 UTC，业务时区只参与批次计算。窗口读取会继续经过 `QueryReadSet`、System 读取核验、受保护查询会话、租约和交付前复核。窗口过滤不扩大来源权限，不负责删除捕获、CDC、目标幂等或自动补数。
 
 ## 工作流算子资源参数
 
