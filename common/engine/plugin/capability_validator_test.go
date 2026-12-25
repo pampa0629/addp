@@ -417,6 +417,66 @@ func TestValidatePluginCapabilitiesAcceptsQueryParameters(t *testing.T) {
 	}
 }
 
+func TestValidatePluginCapabilitiesValidatesBusinessWindow(t *testing.T) {
+	valid := &queryParameterCapabilityPlugin{
+		MockPlugin: MockPlugin{TypeValue: "business_window"},
+		caps: EngineCapabilities{
+			SchemaVersion: CapabilitiesSchemaVersion,
+			EngineType:    "business_window",
+			EngineFamily:  "test",
+			Compute: &ComputeCapabilities{Query: &QueryCapability{
+				Supported: true,
+				Languages: []string{"sql"},
+				Parameters: &QueryParameterCapability{
+					Supported: true,
+					Languages: []string{"sql"},
+					Types:     []string{"relation", "timestamp"},
+				},
+				BusinessWindow: UTCBusinessWindowCapability("postgresql_ast"),
+			}},
+		},
+	}
+	if err := ValidatePluginCapabilities(valid); err != nil {
+		t.Fatalf("ValidatePluginCapabilities(valid) error = %v", err)
+	}
+
+	baseWindow := *valid.caps.Compute.Query.BusinessWindow
+	cases := []struct {
+		name       string
+		parameters []string
+		edit       func(*BusinessWindowCapability)
+		want       string
+	}{
+		{name: "missing relation parameter", parameters: []string{"timestamp"}, want: "relation"},
+		{name: "wrong boundary", edit: func(capability *BusinessWindowCapability) {
+			capability.Boundary = "[start,end]"
+		}, want: "boundary"},
+		{name: "wrong timezone", edit: func(capability *BusinessWindowCapability) {
+			capability.Timezone = "Asia/Shanghai"
+		}, want: "timezone"},
+		{name: "duplicate source type", edit: func(capability *BusinessWindowCapability) {
+			capability.SourceTypes = []string{"timestamp_without_timezone", "timestamp_without_timezone"}
+		}, want: "duplicate"},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			candidate := baseWindow
+			valid.caps.Compute.Query.Parameters.Types = []string{"relation", "timestamp"}
+			if test.parameters != nil {
+				valid.caps.Compute.Query.Parameters.Types = test.parameters
+			}
+			if test.edit != nil {
+				test.edit(&candidate)
+			}
+			valid.caps.Compute.Query.BusinessWindow = &candidate
+			err := ValidatePluginCapabilities(valid)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("ValidatePluginCapabilities() error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
 func TestValidatePluginCapabilitiesAcceptsQueryIdentifierQuote(t *testing.T) {
 	plugin := &queryParameterCapabilityPlugin{
 		MockPlugin: MockPlugin{TypeValue: "quoted_query"},
