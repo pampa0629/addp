@@ -481,9 +481,14 @@ def validate_registration(repository: Path) -> list[str]:
                            " && steps.changed-whitespace.outputs.platform_checks != 'build-registration'")
         full_platform_scope = "        if: steps.changed-whitespace.outputs.platform_checks == 'full'"
         full_platform_scopes = {full_platform_scope, full_platform_scope + " && steps.image_control.outputs.only != 'true'"}
+        knowledge_preparation_scope = ("        if: steps.changed-whitespace.outputs.platform_checks == 'knowledge-backend' && "
+                                      "steps.image_control.outputs.only != 'true' && "
+                                      "contains(steps.changed-whitespace.outputs.platform_prepare_targets, 'knowledge')")
         def full_platform_condition(step: str) -> bool:
             conditions = re.findall(r"(?m)^        if:.*$", step)
             return len(conditions) == 1 and conditions[0].startswith(full_platform_scope)
+        def allowed_preparation_condition(step: str) -> bool:
+            return full_platform_condition(step) or knowledge_preparation_scope in step.splitlines()
         # Full PR checks also need the pinned Redis identity fixture.
         checkouts = [step for step in consistency_steps if "uses: actions/checkout@" in step]
         history_scope = ("        if: github.event_name == 'pull_request' && "
@@ -548,6 +553,10 @@ def validate_registration(repository: Path) -> list[str]:
             '          fi',
             '          case "$PLATFORM_CHECKS" in',
             '            test-files) python3 scripts/test/platform_test_scope.py ;;',
+            '            knowledge-backend)',
+            '              make test-platform-preflight',
+            '              bash scripts/swagger/check-route-coverage.sh knowledge',
+            '              ;;',
             '            system|transfer|orchestrator|gateway|common-pool|frontend|raster-curvature|raster-histogram|online-contracts|external-format|preflight|selector)',
             '              python3 scripts/ci/check-python-ci-registration.py --repository .',
             '              bash -n scripts/build/build-images.sh',
@@ -589,7 +598,7 @@ def validate_registration(repository: Path) -> list[str]:
             or re.search(r"(?m)^\s*(?:-\s*)?run: make test-platform[ \t]*$", consistency_job)
         ):
             errors.append("Platform CI must run the remaining checks once after a successful preflight")
-        elif any(not full_platform_condition(step)
+        elif any(not allowed_preparation_condition(step)
                  for step in consistency_steps[6:consistency_steps.index(checks_steps[0])]):
             errors.append("Platform CI must restrict toolchain preparation to the full scope")
         install = re.search(r"(?m)^\s*sudo apt-get install[^\n]*\bripgrep\b[^\n]*$", consistency_job)
