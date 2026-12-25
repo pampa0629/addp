@@ -44,8 +44,14 @@ for size in "${requested_sizes[@]}"; do
   fi
   grep -q '^stage=complete$' "$log"
   grep -q '^cleanup=passed$' "$log"
-  grep -q "rows=$size" "$log"
-  total=$(grep -m1 "rows=$size" "$log" | sed -E 's/.*total=([^ ]+).*/\1/')
+  evidence_dir=$(sed -n 's/^OceanBase evidence: //p' "$log" | tail -n 1)
+  [[ -n "$evidence_dir" && -f "$evidence_dir/meta-inventory-locks.log" ]]
+  inventory_log="$evidence_dir/meta-inventory-locks.log"
+  timing=$(grep -m1 "scope=0 rows=$size " "$inventory_log")
+  [[ -n "$timing" ]]
+  printf 'catalog_feed_performance %s\n' "$timing" >>"$log"
+  total=$(sed -n -E 's/.*total=([^ ]+).*/\1/p' <<<"$timing")
+  [[ -n "$total" ]]
   printf '%s\t%s\t%s\n' "$size" "$total" "$log" >>"$summary"
 done
 
