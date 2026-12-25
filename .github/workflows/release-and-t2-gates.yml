@@ -2125,7 +2125,8 @@ jobs:
           if [[ -e "$GITHUB_WORKSPACE" ]]; then
             sudo -n chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
           fi
-          rm -rf "$GITHUB_WORKSPACE"
+          cd /
+          sudo -n rm -rf -- "$GITHUB_WORKSPACE"
           mkdir -p "$GITHUB_WORKSPACE"
           git init --quiet "$GITHUB_WORKSPACE"
           git -C "$GITHUB_WORKSPACE" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
