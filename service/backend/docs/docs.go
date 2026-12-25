@@ -8858,6 +8858,26 @@ const docTemplateservice = `{
                 }
             }
         },
+        "github_com_addp_service_internal_models.MapConsumerImpact": {
+            "type": "object",
+            "properties": {
+                "address_stable": {
+                    "type": "boolean"
+                },
+                "contract_fingerprint": {
+                    "type": "string"
+                },
+                "offline_temporarily_unavailable": {
+                    "type": "boolean"
+                },
+                "source_grant_revocation_stops_map": {
+                    "type": "boolean"
+                },
+                "title_change_affects_consumers": {
+                    "type": "boolean"
+                }
+            }
+        },
         "github_com_addp_service_internal_models.MapDefinition": {
             "type": "object",
             "required": [
@@ -10631,6 +10651,9 @@ const docTemplateservice = `{
             "properties": {
                 "can_manage": {
                     "type": "boolean"
+                },
+                "consumer_impact": {
+                    "$ref": "#/definitions/github_com_addp_service_internal_models.MapConsumerImpact"
                 },
                 "id": {
                     "type": "integer"
