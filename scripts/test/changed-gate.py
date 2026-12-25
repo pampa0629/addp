@@ -917,6 +917,8 @@ def platform_swagger_targets(files: list[str], platform_checks: str, event: str,
 
 def platform_prepare_targets(files: list[str], platform_checks: str, event: str, base: str) -> list[str]:
     """Return only environments needed by the selected Platform consumers."""
+    if platform_checks == "knowledge-backend":
+        return ["knowledge"]
     targets = _platform_consumer_targets(files, platform_checks, event, base)
     if set(targets) == set(PLATFORM_SWAGGER_MODULES):
         return ["agent", "copilot", "knowledge", "console", "manager"]
@@ -1507,6 +1509,10 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         except (SyntaxError, ValueError):
             return False
 
+    def knowledge_backend_only(changed: set[str]) -> bool:
+        """Keep private Knowledge backend changes out of the full platform matrix."""
+        return bool(changed) and all(path.startswith("knowledge/backend/") for path in changed)
+
     def iam_database_options_only(changed: set[str]) -> bool:
         release = ".github/workflows/release-and-t2-gates.yml"
         if (release not in changed or not changed <= {release, "docs/spec/testing/CI与交付规范.md"}
@@ -1660,6 +1666,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 if docs := [path for path in files if path.endswith(".md")]:
                     validate_documentation(repository, base, docs)
                 platform_checks = "preflight"
+            elif knowledge_backend_only(changed):
+                platform_checks = "knowledge-backend"
             elif changed == {"engines/spark-workflow/spark_dependencies.py"}:
                 # Connector loading is exercised by Spark workflow and its real
                 # storage integrations. Keep all independent selectors enabled.

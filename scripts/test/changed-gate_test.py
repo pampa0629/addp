@@ -1547,6 +1547,10 @@ class ChangedGateTest(unittest.TestCase):
             ["console", "knowledge", "manager"],
         )
         self.assertEqual(
+            MODULE.platform_prepare_targets(["knowledge/backend/main.py"], "knowledge-backend", "pull_request", "base"),
+            ["knowledge"],
+        )
+        self.assertEqual(
             MODULE.platform_swagger_targets(["scripts/test/changed-gate.py"], "full", "pull_request", "base"),
             list(MODULE.PLATFORM_SWAGGER_MODULES),
         )
@@ -1577,8 +1581,12 @@ class ChangedGateTest(unittest.TestCase):
             head = self.commit_document(flow, unsafe)
             self.assertEqual(self.platform_fields(base, head)["platform_checks"], "full")
         self.commit_document(flow, edit)
-        head = self.commit_document("knowledge/backend/main.py", "pass\n")
-        self.assertEqual(self.platform_fields(base, head)["platform_checks"], "full")
+        backend_base = self.commit_document("knowledge/backend/main.py", "pass\n")
+        backend_head = self.commit_document("knowledge/backend/main.py", "pass\n# backend change\n")
+        self.assertEqual(self.platform_fields(backend_base, backend_head)["platform_checks"], "knowledge-backend")
+
+        requirements_head = self.commit_document("knowledge/backend/requirements.txt", "fastapi\n")
+        self.assertEqual(self.platform_fields(backend_head, requirements_head)["platform_checks"], "knowledge-backend")
 
     def test_redis_readiness_excludes_only_unlinked_format_check(self):
         redis = "common/modulelifecycle/redis.go"
