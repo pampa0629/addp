@@ -226,10 +226,14 @@ def oceanbase_cluster_gate_only(repository: Path, files: list[str], base: str,
         "+      - name: Select OceanBase three-node Common and Meta inputs",
         "+  common-oceanbase-cluster:",
         "+    name: Common and Meta OceanBase three-node concurrency (dedicated runner)",
-        "+    runs-on: [self-hosted, linux, oceanbase-3node]",
         "+        run: make test-common-oceanbase-cluster",
     )
-    if not all(fragment in workflow_diff for fragment in workflow_additions):
+    runs_on_fragments = (
+        "+    runs-on: [linux, oceanbase-3node]",
+        "+    runs-on: [self-hosted, linux, oceanbase-3node]",
+    )
+    if (not all(fragment in workflow_diff for fragment in workflow_additions)
+            or not any(fragment in workflow_diff for fragment in runs_on_fragments)):
         return False
     try:
         meta_test = subprocess.check_output(

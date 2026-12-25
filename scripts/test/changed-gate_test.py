@@ -201,7 +201,7 @@ class ChangedGateTest(unittest.TestCase):
             "      - name: Select OceanBase three-node Common and Meta inputs\n"
             "  common-oceanbase-cluster:\n"
             "    name: Common and Meta OceanBase three-node concurrency (dedicated runner)\n"
-            "    runs-on: [self-hosted, linux, oceanbase-3node]\n"
+            "    runs-on: [linux, oceanbase-3node]\n"
             "        run: make test-common-oceanbase-cluster\n"
         )
         base_workflow.write_text(base_workflow.read_text() + additions)
@@ -226,7 +226,7 @@ class ChangedGateTest(unittest.TestCase):
         self.assertIn("platform_checks=build-registration", output.read_text())
 
         base_workflow.write_text(base_workflow.read_text().replace(
-            "    runs-on: [self-hosted, linux, oceanbase-3node]\n", "    runs-on: [ubuntu-latest]\n"))
+            "    runs-on: [linux, oceanbase-3node]\n", "    runs-on: [ubuntu-latest]\n"))
         subprocess.run(["git", "add", str(base_workflow.relative_to(self.repository))],
                        cwd=self.repository, check=True)
         subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
