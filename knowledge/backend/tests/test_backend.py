@@ -123,6 +123,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.revoke_on_retry = False
         self.lose_maintenance = False
         self.revoke_on_search = False
+        self.fail_parse = False
         self.tokens = {f"Bearer addp_at_{secrets.token_hex(16)}": i for i in (1, 2)}
         self.service_token = "addp_at_" + secrets.token_hex(16)
         self.enterContext(
@@ -164,6 +165,8 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
 
     async def parse(self, check, read, digest):
         await check()
+        if self.fail_parse:
+            raise ValueError("synthetic parser failure")
         data = await read()
         self.assertEqual(sha256(data).hexdigest(), digest)
         if self.lose_maintenance:
@@ -174,6 +177,31 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                 "location": {"page": 1, "bbox": [0, 0, 1, 1], "source_hash": digest, "type": "pdf"},
             }
         ]
+
+    async def test_failed_generation_is_recorded_and_can_retry(self):
+        self.fail_parse = True
+        response = await self.call(1, "POST", self.path, 503)
+        self.assertEqual(response.json()["error_code"], "unavailable")
+        failed = await (
+            await self.db.execute(
+                "SELECT state,failure_code,writer_open FROM pdf_generation "
+                "WHERE tenant=%s AND library=%s AND engine=%s AND item=%s",
+                (self.tenant, int(self.library.rsplit("/", 1)[-1]), 4, 7),
+            )
+        ).fetchall()
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0], ("failed", "publication_failed", False))
+
+        self.fail_parse = False
+        retried = await self.call(1, "POST", self.path, 201)
+        active = await (
+            await self.db.execute(
+                "SELECT state FROM pdf_generation WHERE tenant=%s AND library=%s AND engine=%s AND item=%s",
+                (self.tenant, int(self.library.rsplit("/", 1)[-1]), 4, 7),
+            )
+        ).fetchall()
+        self.assertEqual(sorted(row[0] for row in active), ["active", "failed"])
+        self.assertNotEqual(retried.json()["generation"], response.json().get("generation"))
 
     def remote(self, request):
         path = request.url.path
@@ -320,6 +348,19 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.permissions[1].remove("knowledge.library.read")
         await self.call(1, "GET", BASE, 403)
         self.assertEqual(self.reads, 0)
+
+    async def test_library_editor_role_and_directory_tree(self):
+        await self.call(2, "GET", self.library + "/directories", 403)
+        await self.call(2, "POST", self.library + "/directories", 403, json={"name": "未授权"})
+        await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "editor"})
+        await self.call(2, "POST", self.library + "/directories", 201, json={"name": "资料"})
+        root = (await self.call(2, "GET", self.library + "/directories", 200)).json()
+        self.assertEqual(len(root), 1)
+        child = await self.call(2, "POST", self.library + "/directories", 201, json={"name": "2026", "parent": int(root[0]["id"])})
+        self.assertEqual(child.json()["parent"], root[0]["id"])
+        await self.call(2, "DELETE", self.library + "/directories/" + root[0]["id"], 409)
+        await self.call(1, "DELETE", self.library + "/directories/" + child.json()["id"], 204)
+        await self.call(1, "DELETE", self.library + "/directories/" + root[0]["id"], 204)
 
     async def test_document_list_rechecks_meta_visibility_without_reading_original(self):
         await self.call(1, "POST", self.path, 201)

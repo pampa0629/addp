@@ -481,6 +481,9 @@ def validate_registration(repository: Path) -> list[str]:
                            " && steps.changed-whitespace.outputs.platform_checks != 'build-registration'")
         full_platform_scope = "        if: steps.changed-whitespace.outputs.platform_checks == 'full'"
         full_platform_scopes = {full_platform_scope, full_platform_scope + " && steps.image_control.outputs.only != 'true'"}
+        def full_platform_condition(step: str) -> bool:
+            conditions = re.findall(r"(?m)^        if:.*$", step)
+            return len(conditions) == 1 and conditions[0].startswith(full_platform_scope)
         # Full PR checks also need the pinned Redis identity fixture.
         checkouts = [step for step in consistency_steps if "uses: actions/checkout@" in step]
         history_scope = ("        if: github.event_name == 'pull_request' && "
@@ -581,12 +584,12 @@ def validate_registration(repository: Path) -> list[str]:
             or "          PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}" not in checks_steps[0].splitlines()
             or "          PLATFORM_PREFLIGHT: ${{ steps.platform-preflight.outcome }}" not in checks_steps[0].splitlines()
             or "          PLATFORM_FORMAT_DOCS: ${{ steps.changed-whitespace.outputs.format_docs }}" not in checks_steps[0].splitlines()
-            or not any(re.findall(r"(?m)^        if:.*$", checks_steps[0]) == [scope] for scope in full_platform_scopes)
+            or not full_platform_condition(checks_steps[0])
             or re.search(r"(?m)^        continue-on-error:", checks_steps[0])
             or re.search(r"(?m)^\s*(?:-\s*)?run: make test-platform[ \t]*$", consistency_job)
         ):
             errors.append("Platform CI must run the remaining checks once after a successful preflight")
-        elif any(full_platform_scopes.isdisjoint(step.splitlines())
+        elif any(not full_platform_condition(step)
                  for step in consistency_steps[6:consistency_steps.index(checks_steps[0])]):
             errors.append("Platform CI must restrict toolchain preparation to the full scope")
         install = re.search(r"(?m)^\s*sudo apt-get install[^\n]*\bripgrep\b[^\n]*$", consistency_job)

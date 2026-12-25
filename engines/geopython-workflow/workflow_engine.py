@@ -17,6 +17,7 @@ from operators.spatial_transform_operators import VectorReprojectInputError
 from operators.filter_operators import GeometrySelectionInputError
 from operators.format_operators import WKTInputError
 from operators.data_operations import MultiBufferInputError, ClipInputError, VoronoiInputError
+from operators.tree_crowns import CrownInputError
 from operators.building_fusion import FusionInputError
 from operators.building_regularize import BuildingInputError
 from operators.geometric_operators import LineCheckInputError, LineSplitInputError, PolygonCheckInputError, PolygonAdjacencyInputError, PolygonComponentInputError, PolygonizeInputError, ReferenceSnapInputError, GeometryValidityInputError, VertexInputError, MultipartInputError, InteriorPointInputError, UnaryConstructionInputError, SimplifyInputError, BufferInputError, NearLineInputError, EndpointSnapError, LineExtensionError, LineTrimError, PolygonRingInputError, LineNodeInputError, IntersectionInputError, DissolveInputError, UnionInputError, DifferenceInputError
@@ -38,6 +39,8 @@ def _execute_operator(operator, params):
         input_error = None
         if operator in ('building_fusion', 'building_supplement', 'building_split', 'building_roof_sections', 'building_elevation_align', 'building_roof_profile', 'building_roof_levels', 'building_roof_parts'):
             input_error = lambda _message: FusionInputError()
+        elif operator == 'tree_crown_fusion':
+            input_error = lambda _message: CrownInputError()
         elif name == 'input_gdf':
             if operator == 'building_regularize':
                 input_error = lambda _message: BuildingInputError('source')
@@ -104,6 +107,11 @@ def _project(value):
 
 
 def _execute_workflow_operator(operator, params):
+    if operator == 'tree_crown_fusion':
+        if 'input_gdf' not in params:
+            raise CrownInputError()
+        if 'rgb' not in params:
+            raise CrownInputError('image')
     if operator in ('building_elevation_align', 'building_roof_profile', 'building_roof_levels', 'building_roof_parts'):
         if 'input_gdf' not in params:
             raise FusionInputError()
@@ -232,7 +240,7 @@ class GeoPythonWorkflowRunner(WorkflowRunner):
             raise OperatorInputError("operator_input_invalid", message) from exc
         except GeoPackageSaveError as exc:
             raise ValueError(exc.message(self.language)) from exc
-        except (BuildingInputError, FusionInputError) as exc:
+        except (BuildingInputError, FusionInputError, CrownInputError) as exc:
             raise ValueError(exc.message(self.language)) from exc
         except (EndpointSnapError, LineExtensionError, ReferenceSnapInputError, GeometryValidityInputError, MultipartInputError, BoundsInputError, MeasurementInputError, InteriorPointInputError, UnaryConstructionInputError, SimplifyInputError, BufferInputError, VoronoiInputError, RelationInputError, DistanceInputError, NearLineInputError, MultiBufferInputError, ClipInputError, PolygonRingInputError, LineTrimError, LineNodeInputError, IntersectionInputError, DissolveInputError, UnionInputError, DifferenceInputError) as exc:
             reasons = {

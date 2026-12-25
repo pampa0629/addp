@@ -223,6 +223,19 @@ func (s *ResourceTreeService) FilterMetadataEngineStats(ctx context.Context, ten
 		if engine == nil {
 			continue
 		}
+		// The engine list is also used as the first step of the resource picker.
+		// Keep non-PostgreSQL engines selectable without building their complete
+		// visibility tree here. Their resource-tree endpoints still apply the
+		// same user visibility check before returning nodes or items. Returning a
+		// zeroed summary avoids exposing raw counts and prevents an unrelated
+		// catalog shape from making the complete engine list fail.
+		if engine.ResourceType != "postgresql" {
+			safe := *engine
+			safe.TotalCatalogNodes, safe.ScannedCatalogNodes, safe.UnscannedCatalogNodes = 0, 0, 0
+			safe.ScannedAt, safe.CheckMessage = "", ""
+			result = append(result, &safe)
+			continue
+		}
 		tree, err := s.metadataQueryService.GetMetadataTree(ctx, tenantID, engine.EngineID)
 		if err != nil {
 			return nil, err

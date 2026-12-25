@@ -45,7 +45,7 @@ def identity(token):
                            expires_at=issued if token == "expired" else "2099-01-01T00:00:00Z"))
 
 
-def dispatch(src, dst, origin, *, instance=False, polygons=None, multi_view=False, detection=False, prompt=None):
+def dispatch(src, dst, origin, *, instance=False, polygons=None, multi_view=False, detection=False, prompt=None, window_m=None, partition=None):
     if polygons is None:
         _, body = plans(src, dst, MODEL, red)
     else:
@@ -53,10 +53,16 @@ def dispatch(src, dst, origin, *, instance=False, polygons=None, multi_view=Fals
     if instance:
         body["workflow_def"]["tasks"][1]["operator"] = "instance_segment"
     if detection:
-        _, step, save = body["workflow_def"]["tasks"]
+        _, step, save = body["workflow_def"]["tasks"][:3]
+        if partition:
+            step["params"].update(partition_index=partition, partition_count=2)
         step["operator"] = "oriented_object_detect"
-        save["operator"] = "candidate_save"
-        save["params"]["reviewed"] = save["params"].pop("input_raster")
+        if window_m is not None:
+            del step["params"]["scale"]
+            step["params"]["window_m"] = window_m
+        if polygons is None:
+            save["operator"] = "candidate_save"
+            save["params"]["reviewed"] = save["params"].pop("input_raster")
         save["params"]["access_plan"]["target"]["format"] = "geojson"
     if prompt:
         task = body["workflow_def"]["tasks"][1]
@@ -355,11 +361,13 @@ def test_review_binds_both_inputs_and_publishes_only_counts(tmp_path, runtime):
     assert json.loads(dst.read_text())["features"][0]["properties"]["building_pixels"] == 20
 
 
-def test_detection_service_and_vector_result(tmp_path, runtime):
+@pytest.mark.parametrize("window_m", [None, 7])
+def test_detection_service_and_vector_result(tmp_path, runtime, window_m):
     state, client = runtime
     src, dst = tmp_path / "source.tif", tmp_path / "vehicles.geojson"
-    image(src, 9, 9)
-    body = dispatch(src, dst, state.origin, detection=True)
+    size = 13 if window_m else 9
+    image(src, size, size)
+    body = dispatch(src, dst, state.origin, detection=True, window_m=window_m)
     state.binding = body["runtime"]["semantic_execution"]
     auth = {"Authorization": "Bearer detection"}
     assert client.post("/api/workflow", json=body, headers=AUTH).status_code == 403
@@ -379,6 +387,13 @@ def test_detection_service_and_vector_result(tmp_path, runtime):
         time.sleep(.02)
     assert status["status"] == "success" and status["result"]["detection_count"] == 1
     assert state.windows == 1 and status["result"]["targets"] == ["car"]
+    if window_m:
+        result = status["result"]
+        assert result["window_m"] == window_m and result["scale"] == 2
+        assert result["gsd_m"] == pytest.approx(.224, abs=.002)
+        assert result["effective_window_m"] == pytest.approx(32 * result["gsd_m"])
+    else:
+        assert status["result"]["scale"] == 1 and "window_m" not in status["result"]
     feature, = json.loads(dst.read_text())["features"]
     assert feature["properties"]["label"] == "car" and feature["geometry"]["type"] == "Polygon"
     state.revoked = True
@@ -412,3 +427,33 @@ def test_batch_segment_frozen_target_and_seams(tmp_path, runtime):
     np.testing.assert_array_equal(gdal.Open(str(dst)).ReadAsArray(), expected)
     state.revoked = True
     assert client.get(path, headers=auth).status_code == 404
+
+
+def test_detection_checkpoint_dispatch(tmp_path, runtime):
+    state, client = runtime
+    src = tmp_path / "source.tif"
+    image(src, 20, 9)
+    auth = {"Authorization": "Bearer detection"}
+    previous = None
+    for index in (1, 2):
+        dst = tmp_path / f"part{index}.geojson"
+        body = dispatch(src, dst, state.origin, detection=True, polygons=previous, partition=index)
+        state.binding = body["runtime"]["semantic_execution"]
+        forged = json.loads(json.dumps(body))
+        forged["workflow_def"]["tasks"][1]["params"]["partition_count"] = 3
+        assert client.post("/api/workflow", json=forged, headers=auth).status_code == 403
+        r = client.post("/api/workflow", json=body, headers=auth)
+        assert r.status_code == 202, r.text
+        path = "/api/executions/" + r.json()["execution_id"]
+        for _ in range(200):
+            status = client.get(path, headers=auth).json()
+            if status["status"] not in ("pending", "running"):
+                break
+            time.sleep(.02)
+        assert status["status"] == "success", status
+        result = status["result"]
+        assert result["window_count"] == 1 and state.windows == index
+        assert result["complete"] == (index == 2)
+        assert result["candidate_count" if index == 1 else "detection_count"] == index
+        assert "geometry" not in json.dumps(status)
+        previous = dst
