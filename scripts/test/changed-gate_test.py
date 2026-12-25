@@ -197,6 +197,16 @@ class ChangedGateTest(unittest.TestCase):
                       current.replace(guards, guards * 2), current + header + "\t@true\n"):
             self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(extra)))
 
+    def test_swagger_target_parameter_is_a_platform_only_make_change(self):
+        current = (SCRIPT.parents[2] / "Makefile").read_text()
+        before_line = "\t@bash scripts/swagger/check-route-coverage.sh all\n"
+        after_line = "\t@bash scripts/swagger/check-route-coverage.sh $${ADDP_SWAGGER_TARGETS:-all}\n"
+        self.assertIn(after_line, current)
+        before = current.replace(after_line, before_line)
+        base = self.commit_makefile(before)
+        head = self.commit_makefile(current)
+        self.assertEqual({"test-swagger"}, MODULE.scoped_make_changes(self.repository, base, head))
+
     def test_platform_recipes_follow_consuming_targets(self):
         before = (self.repository / "Makefile").read_text() + (
             "test-platform-checks:\n\t@$(MAKE) test-dev-lifecycle test-online-runner -j1\n"
@@ -1515,6 +1525,40 @@ class ChangedGateTest(unittest.TestCase):
             "ADDP_CI_HEAD": head, "GITHUB_OUTPUT": str(output)})
         return dict(line.split("=", 1) for line in output.read_text().splitlines())
 
+    def test_platform_swagger_targets_follow_consumers_and_keep_full_fallback(self):
+        self.assertEqual(
+            MODULE.platform_swagger_targets(["transfer/backend/internal/service/service.go"], "full", "pull_request", "base"),
+            ["transfer"],
+        )
+        self.assertEqual(
+            MODULE.platform_prepare_targets(["transfer/backend/internal/service/service.go"], "full", "pull_request", "base"),
+            ["console", "manager"],
+        )
+        self.assertEqual(
+            MODULE.platform_swagger_targets(["agent/backend/main.py"], "full", "pull_request", "base"),
+            ["agent"],
+        )
+        self.assertEqual(
+            MODULE.platform_prepare_targets(["agent/backend/main.py"], "full", "pull_request", "base"),
+            ["agent", "console", "manager"],
+        )
+        self.assertEqual(
+            MODULE.platform_prepare_targets(["knowledge/backend/main.py"], "full", "pull_request", "base"),
+            ["console", "knowledge", "manager"],
+        )
+        self.assertEqual(
+            MODULE.platform_prepare_targets(["knowledge/backend/main.py"], "knowledge-backend", "pull_request", "base"),
+            ["knowledge"],
+        )
+        self.assertEqual(
+            MODULE.platform_swagger_targets(["scripts/test/changed-gate.py"], "full", "pull_request", "base"),
+            list(MODULE.PLATFORM_SWAGGER_MODULES),
+        )
+        self.assertEqual(
+            MODULE.platform_swagger_targets(["transfer/backend/internal/service/service.go"], "full", "schedule", "base"),
+            list(MODULE.PLATFORM_SWAGGER_MODULES),
+        )
+
     def test_knowledge_search_body_keeps_independent_backend_gate(self):
         flow = "knowledge/backend/flow.py"
         tests = "knowledge/backend/tests/test_backend.py"
@@ -1537,8 +1581,12 @@ class ChangedGateTest(unittest.TestCase):
             head = self.commit_document(flow, unsafe)
             self.assertEqual(self.platform_fields(base, head)["platform_checks"], "full")
         self.commit_document(flow, edit)
-        head = self.commit_document("knowledge/backend/main.py", "pass\n")
-        self.assertEqual(self.platform_fields(base, head)["platform_checks"], "full")
+        backend_base = self.commit_document("knowledge/backend/main.py", "pass\n")
+        backend_head = self.commit_document("knowledge/backend/main.py", "pass\n# backend change\n")
+        self.assertEqual(self.platform_fields(backend_base, backend_head)["platform_checks"], "knowledge-backend")
+
+        requirements_head = self.commit_document("knowledge/backend/requirements.txt", "fastapi\n")
+        self.assertEqual(self.platform_fields(backend_head, requirements_head)["platform_checks"], "knowledge-backend")
 
     def test_redis_readiness_excludes_only_unlinked_format_check(self):
         redis = "common/modulelifecycle/redis.go"

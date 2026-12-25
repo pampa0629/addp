@@ -1189,6 +1189,19 @@ definitions:
     required:
     - version
     type: object
+  github_com_addp_service_internal_models.MapConsumerImpact:
+    properties:
+      address_stable:
+        type: boolean
+      contract_fingerprint:
+        type: string
+      offline_temporarily_unavailable:
+        type: boolean
+      source_grant_revocation_stops_map:
+        type: boolean
+      title_change_affects_consumers:
+        type: boolean
+    type: object
   github_com_addp_service_internal_models.MapDefinition:
     properties:
       map_name:
@@ -1285,6 +1298,21 @@ definitions:
     - token
     - version
     type: object
+  github_com_addp_service_internal_models.QueryDraftContractImpact:
+    properties:
+      added_output_fields:
+        items:
+          type: string
+        type: array
+      contract_changed:
+        type: boolean
+      removed_output_fields:
+        items:
+          type: string
+        type: array
+      workbench_review_required:
+        type: boolean
+    type: object
   github_com_addp_service_internal_models.QueryDraftRequest:
     properties:
       revision:
@@ -1301,6 +1329,8 @@ definitions:
         type: integer
       expanded:
         type: boolean
+      impact:
+        $ref: '#/definitions/github_com_addp_service_internal_models.QueryDraftContractImpact'
       members:
         type: integer
       public:
@@ -2368,6 +2398,8 @@ definitions:
     properties:
       can_manage:
         type: boolean
+      consumer_impact:
+        $ref: '#/definitions/github_com_addp_service_internal_models.MapConsumerImpact'
       id:
         type: integer
       map_name:

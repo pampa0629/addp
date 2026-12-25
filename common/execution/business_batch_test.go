@@ -1,6 +1,7 @@
 package execution
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -29,5 +30,41 @@ func TestBusinessBatchUsesPlannedCalendar(t *testing.T) {
 		if b.Valid() {
 			t.Fatal("accepted modified interval")
 		}
+	}
+}
+
+func TestBusinessWindowFromBatchUsesFrozenUTCInterval(t *testing.T) {
+	planned := time.Date(2026, 1, 2, 1, 0, 0, 0, time.UTC)
+	batch, err := BusinessInterval("hour", "Asia/Shanghai", planned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch.ID = uuid.NewString()
+	window, err := BusinessWindowFromBatch(&batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !window.Start.Equal(batch.Start.UTC()) || !window.End.Equal(batch.End.UTC()) || !window.Start.Before(window.End) {
+		t.Fatalf("unexpected window: %#v", window)
+	}
+}
+
+func TestDecodeBusinessBatchRejectsTamperedSnapshot(t *testing.T) {
+	planned := time.Date(2026, 1, 2, 1, 0, 0, 0, time.UTC)
+	batch, err := BusinessInterval("hour", "Asia/Shanghai", planned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := map[string]interface{}{}
+	encoded, err := json.Marshal(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(encoded, &value); err != nil {
+		t.Fatal(err)
+	}
+	value["end"] = batch.Start.Format(time.RFC3339Nano)
+	if _, err := DecodeBusinessBatch(value); err == nil {
+		t.Fatal("expected tampered business batch to be rejected")
 	}
 }

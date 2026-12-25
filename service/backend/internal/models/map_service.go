@@ -14,6 +14,17 @@ type MapDefinition struct {
 	MapName         string `gorm:"size:200;not null" json:"map_name" binding:"required,max=200"`
 }
 
+// MapConsumerImpact is the public impact summary for a map service. Map
+// definitions do not currently have an editable draft contract, so this
+// reports the effects of the supported lifecycle operations explicitly.
+type MapConsumerImpact struct {
+	ContractFingerprint           string `json:"contract_fingerprint"`
+	AddressStable                 bool   `json:"address_stable"`
+	TitleChangeAffectsConsumers   bool   `json:"title_change_affects_consumers"`
+	OfflineTemporarilyUnavailable bool   `json:"offline_temporarily_unavailable"`
+	SourceGrantRevocationStopsMap bool   `json:"source_grant_revocation_stops_map"`
+}
+
 // MapService retains the provisioned identity before activating the WMS. A retry
 // uses the same objects and the same approved source targets.
 type MapService struct {

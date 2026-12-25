@@ -68,7 +68,18 @@ def execution_reference_candidates(text: str) -> tuple[tuple[str, bool], ...]:
                  if re.fullmatch(r"[.\w-]+(?:/[.\w*-]+)*", candidate) and ".." not in Path(candidate).parts)
 
 
-def execution_source_files(repository: Path, changed_files: tuple[str, ...]) -> set[str]:
+@lru_cache(maxsize=32)
+def _load_ci_module_cached(path: str) -> dict:
+    """Execute a selector module once per registration process."""
+    return runpy.run_path(path)
+
+
+def load_ci_module(path: str) -> dict:
+    """Return an isolated view of a cached selector module namespace."""
+    return dict(_load_ci_module_cached(path))
+
+
+def _execution_source_files(repository: Path, changed_files: tuple[str, ...]) -> frozenset[str]:
     # Use the same source inventory as changed-gate: tracked files (including
     # fixtures) plus new, non-ignored files. A running developer's PID/binary
     # files are runtime state, even when a source guard mentions their paths.
@@ -76,7 +87,31 @@ def execution_source_files(repository: Path, changed_files: tuple[str, ...]) -> 
         ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
         cwd=repository, capture_output=True, check=True,
     )
-    return {*result.stdout.decode().split("\0"), *changed_files}
+    return frozenset((*result.stdout.decode().split("\0"), *changed_files))
+
+
+@lru_cache(maxsize=32)
+def _execution_source_files_cached(
+    repository_name: str, changed_files: tuple[str, ...], revision: str
+) -> frozenset[str]:
+    return _execution_source_files(Path(repository_name), changed_files)
+
+
+def execution_source_files(repository: Path, changed_files: tuple[str, ...]) -> frozenset[str]:
+    try:
+        head = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=repository, text=True, stderr=subprocess.DEVNULL
+        ).strip()
+        status = subprocess.check_output(
+            ["git", "status", "--porcelain=v1", "--untracked-files=all"],
+            cwd=repository, text=True, stderr=subprocess.DEVNULL,
+        )
+    except (subprocess.CalledProcessError, OSError):
+        # Temporary repositories used by unit tests may intentionally have no
+        # commit. Keep those calls live so uncommitted files are never stale.
+        return _execution_source_files(repository, changed_files)
+    revision = f"{head}\0{status}"
+    return _execution_source_files_cached(str(repository.resolve()), changed_files, revision)
 
 
 ONLINE_REGISTRATION = "scripts/ci/check-online-ci-registration.py"
@@ -214,7 +249,7 @@ def execution_scope(files: list[str]) -> str:
     if catalog or common:
         return "go"
     if files and all(path.startswith("scripts/test/") and path.endswith("_test.py") for path in files):
-        owners = runpy.run_path(str(Path(__file__).parents[1] / "test/platform_test_scope.py"))["ONLINE_OWNERS"]
+        owners = load_ci_module(str(Path(__file__).parents[1] / "test/platform_test_scope.py"))["ONLINE_OWNERS"]
         if set(files) <= owners.keys():
             return "online-tests"
     return "curvature" if curvature_targets(files) else "full"
@@ -263,7 +298,7 @@ def execution_targets(repository: Path, files: list[str], *, raster_fixture: boo
 
 
 def execution_plan(repository: Path, environment: dict[str, str]) -> list[str]:
-    selection = runpy.run_path(str(Path(__file__).parents[1] / "test/changed-gate.py"))
+    selection = load_ci_module(str(Path(__file__).parents[1] / "test/changed-gate.py"))
     base = selection["ci_change_base"](repository, environment)
     files = selection["changed_files_between"](repository, base, environment["ADDP_CI_HEAD"]) if base else []
     raster = selection["raster_fixture_only"](repository, base, environment["ADDP_CI_HEAD"], files)
@@ -342,7 +377,7 @@ def execution_pr_source(repository: Path, environment: dict[str, str], registrat
 
 
 def select_execution_runner(repository: Path, environment: dict[str, str]) -> None:
-    selection = runpy.run_path(str(Path(__file__).parents[1] / "test/changed-gate.py"))
+    selection = load_ci_module(str(Path(__file__).parents[1] / "test/changed-gate.py"))
     event = environment["ADDP_CI_EVENT"]
     head = environment["ADDP_CI_HEAD"]
     base = environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule" else selection["ci_change_base"](repository, environment)
@@ -354,7 +389,7 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
         files.remove("Makefile")
     # Registration tests and isolated evidence helpers only matter here when
     # the canonical Make entry actually consumes them.
-    registration = runpy.run_path(str(Path(__file__).with_name("select-module-gate.py")))
+    registration = load_ci_module(str(Path(__file__).with_name("select-module-gate.py")))
     platform = registration["PLATFORM_WORKFLOW"]
     if platform in files and "execution-online-ci-runner" in registration["unchanged_platform_jobs"](repository, base, head):
         files.remove(platform)

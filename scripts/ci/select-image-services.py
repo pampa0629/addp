@@ -1045,7 +1045,15 @@ def platform_pr_gates(workflow: dict, services: list[str]) -> dict[str, tuple[st
         if name == "platform-consistency":
             full = "steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'"
             required = {step["name"] for step in steps if step.get("if") == full}
-            if len(required) != 10 or not {"Run platform consistency gate", "Prepare Knowledge Swagger environment"} <= required:
+            # Swagger preparation is selected per consumer.  Only these
+            # unconditional steps are required evidence for the platform
+            # consistency gate.  Target-specific preparation steps are
+            # validated by the selected platform scope and may be skipped.
+            expected = {
+                "Set up Go", "Set up Node.js", "Validate Node runtime and rejection boundaries",
+                "Install platform check dependencies", "Run platform consistency gate",
+            }
+            if required != expected:
                 continue
             required.update({"Check out repository", "Check whitespace and select platform checks",
                              "Select image-only CI scope", "Run platform consistency preflight",

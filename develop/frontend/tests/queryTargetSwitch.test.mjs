@@ -119,6 +119,7 @@ function submissionHarness(api = {}) {
     loadingSampleQuery: ref(false), executing: ref(false), editorRef: ref(null),
     selectedTarget: ref({}), selectedEngineId: ref(11), queryContent: ref('SELECT id FROM public.customers'),
     queryExecutionTargetLocator: ref(''), currentQueryLanguage: ref('sql'), queryParameters: ref([]), queryParameterPayload: value => value,
+    businessWindowPayload: () => ({}),
     protectionChoices: ref([]), exportProtectionChoices: ref([]), executionInputsComplete: () => true,
     executionRequestSequence: 0, executionResult: ref(null), resultViewMode: ref('table'),
     executionParameterDialogVisible: ref(false), announcement: ref(''), queryAnalysis: ref(null), diagnosticAnalysis: ref(null),

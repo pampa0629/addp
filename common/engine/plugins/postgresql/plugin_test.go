@@ -24,6 +24,9 @@ func TestPostgreSQLDeclaresRelationQueryParameters(t *testing.T) {
 	if !plugin.Contains(types, "relation") {
 		t.Fatalf("query parameter types = %v, want relation", types)
 	}
+	if !plugin.Contains(types, "timestamp") {
+		t.Fatalf("query parameter types = %v, want timestamp", types)
+	}
 }
 
 func TestPostgreSQLPrepareQueryAcceptsBoundPositionalArguments(t *testing.T) {

@@ -93,7 +93,7 @@
           :key="currentTask.id" :task="currentTask" :dirty="isDirty" />
         <el-button
           v-if="canSaveTask"
-          :disabled="!selectedTarget || !queryContent.trim() || !relationTaskValid || executing || switchingQueryTarget || savingForEngineSwitch"
+          :disabled="!selectedTarget || !queryContent.trim() || !relationTaskValid || !businessWindowValid || executing || switchingQueryTarget || savingForEngineSwitch"
           @click="handlePersistQueryTask"
         >
           <el-icon><FolderAdd /></el-icon>
@@ -103,7 +103,7 @@
           v-if="authStore.hasPermission('develop.task.execute')"
           type="primary"
           :loading="executing"
-          :disabled="loadingSampleQuery || !selectedTarget || !queryContent.trim() || !relationTaskValid || switchingQueryTarget || savingForEngineSwitch"
+          :disabled="loadingSampleQuery || !selectedTarget || !queryContent.trim() || !relationTaskValid || !businessWindowValid || switchingQueryTarget || savingForEngineSwitch"
           @click="executeQuery"
         >
           <el-icon><VideoPlay /></el-icon>
@@ -425,6 +425,35 @@
                 </div>
               </div>
               <el-empty v-if="queryParameters.length === 0" :description="t('develop.query.noQueryParameters')" :image-size="48" />
+            </div>
+          </section>
+          <section v-if="currentQueryLanguage === 'sql' && relationQueryParameters.length" class="query-parameter-section business-window-section">
+            <div class="query-parameter-section-heading">
+              <div>
+                <strong>{{ t('develop.query.businessWindow.title') }}</strong>
+                <span>{{ t('develop.query.businessWindow.hint') }}</span>
+              </div>
+            </div>
+            <el-checkbox v-model="businessWindow.enabled">{{ t('develop.query.businessWindow.enable') }}</el-checkbox>
+            <div v-if="businessWindow.enabled" class="business-window-grid">
+              <el-form-item :label="t('develop.query.businessWindow.sourceParameter')">
+                <el-select v-model="businessWindow.sourceParameter" clearable>
+                  <el-option v-for="parameter in relationQueryParameters" :key="parameter.name" :label="parameter.name" :value="parameter.name" />
+                </el-select>
+              </el-form-item>
+              <el-form-item :label="t('develop.query.businessWindow.timeColumn')">
+                <el-input v-model="businessWindow.timeColumn" placeholder="updated_at" />
+              </el-form-item>
+              <el-form-item :label="t('develop.query.businessWindow.startParameter')">
+                <el-select v-model="businessWindow.startParameter" clearable>
+                  <el-option v-for="parameter in valueQueryParameters" :key="parameter.name" :label="parameter.name" :value="parameter.name" />
+                </el-select>
+              </el-form-item>
+              <el-form-item :label="t('develop.query.businessWindow.endParameter')">
+                <el-select v-model="businessWindow.endParameter" clearable>
+                  <el-option v-for="parameter in valueQueryParameters" :key="parameter.name" :label="parameter.name" :value="parameter.name" />
+                </el-select>
+              </el-form-item>
             </div>
           </section>
         </div>
@@ -988,6 +1017,13 @@ const diagnosticAnalysis = ref(null)
 const catalogDrawerVisible = ref(false)
 const queryParameterPanelVisible = ref(false)
 const queryParameters = ref([])
+const businessWindow = reactive({
+  enabled: false,
+  sourceParameter: '',
+  timeColumn: '',
+  startParameter: '',
+  endParameter: ''
+})
 const relationDefaultPickerVisible = ref(false)
 const activeRelationDefaultParameter = ref(null)
 const relationDefaultSelection = ref(null)
@@ -1199,6 +1235,14 @@ const relationTaskError = computed(() => {
   if (currentQueryLanguage.value !== 'sql') return t('develop.query.relationSqlRequired')
   return t('develop.query.relationEngineRequired')
 })
+const businessWindowValid = computed(() => !businessWindow.enabled || (
+  currentQueryLanguage.value === 'sql' &&
+  Boolean(businessWindow.sourceParameter && businessWindow.timeColumn && businessWindow.startParameter && businessWindow.endParameter) &&
+  relationQueryParameters.value.some(parameter => parameter.name === businessWindow.sourceParameter) &&
+  valueQueryParameters.value.some(parameter => parameter.name === businessWindow.startParameter && parameter.type === 'timestamp') &&
+  valueQueryParameters.value.some(parameter => parameter.name === businessWindow.endParameter && parameter.type === 'timestamp') &&
+  businessWindow.startParameter !== businessWindow.endParameter
+))
 const parameterSyncMessage = computed(() => {
   if (hasUnresolvedParameters.value && hasUnusedParameters.value) return t('develop.query.parameterSyncBoth')
   if (hasUnresolvedParameters.value) return t('develop.query.parameterSyncMissing')
@@ -1265,6 +1309,7 @@ const currentSnapshot = computed(() => JSON.stringify({
   query: queryContent.value,
   target_locator: queryExecutionTargetLocator.value,
   query_parameters: queryParameters.value.map(queryParameterPayload),
+  ...businessWindowPayload(),
       protection_choices: protectionChoices.value,
       export_protection_choices: exportProtectionChoices.value,
 }))
@@ -1409,6 +1454,7 @@ const loadSampleQuery = async ({ replace = false, locator = '', join } = {}) => 
     joinVisible.value = false
     queryContent.value = sample.query
     queryParameters.value = []
+    resetBusinessWindow()
     executionParameterOverrides.value = {}
     if (locator) targetLocator.value = locator
     currentQueryLanguage.value = String(sample.language || selectedCapability.value.defaultLanguage).toLowerCase()
@@ -1486,6 +1532,7 @@ async function applyQueryTargetSwitch(targetValue, { saved = false } = {}) {
   initialCatalogLocator.value = ''
   queryContent.value = ''
   queryParameters.value = []
+  resetBusinessWindow()
   executionParameterOverrides.value = {}
   queryParameterPanelVisible.value = false
   queryAiOpen.value = false
@@ -1530,6 +1577,31 @@ const queryParameterPayload = parameter => ({
   ...(String(parameter?.description || '').trim() ? { description: String(parameter.description).trim() } : {})
 })
 
+const businessWindowPayload = () => businessWindow.enabled
+  ? { business_window: {
+      source_parameter: String(businessWindow.sourceParameter || '').trim(),
+      time_column: String(businessWindow.timeColumn || '').trim(),
+      start_parameter: String(businessWindow.startParameter || '').trim(),
+      end_parameter: String(businessWindow.endParameter || '').trim(),
+      boundary: '[start,end)'
+    } }
+  : {}
+
+const resetBusinessWindow = () => Object.assign(businessWindow, {
+  enabled: false, sourceParameter: '', timeColumn: '', startParameter: '', endParameter: ''
+})
+
+const loadBusinessWindow = value => {
+  const config = value && typeof value === 'object' ? value : null
+  Object.assign(businessWindow, config ? {
+    enabled: true,
+    sourceParameter: String(config.source_parameter || ''),
+    timeColumn: String(config.time_column || ''),
+    startParameter: String(config.start_parameter || ''),
+    endParameter: String(config.end_parameter || '')
+  } : { enabled: false, sourceParameter: '', timeColumn: '', startParameter: '', endParameter: '' })
+}
+
 const queryParameterEditorItem = (parameter, id) => ({
   id,
   name: parameter?.name || '',
@@ -1551,8 +1623,8 @@ const queryParameterNameError = (parameter, index) => {
   return ''
 }
 
-const hasValidQueryParameters = () => queryParameters.value.every((parameter, index) => (
-  !queryParameterNameError(parameter, index)
+const hasValidQueryParameters = () => businessWindowValid.value && queryParameters.value.every((parameter, index) => (
+	!queryParameterNameError(parameter, index)
 ))
 
 const defaultValueForQueryParameterType = type => {
@@ -1834,6 +1906,7 @@ const submitQuery = async (parameters = {}) => {
         query_type: currentQueryLanguage.value,
         target_locator: queryExecutionTargetLocator.value || undefined,
         query_parameters: queryParameters.value.map(queryParameterPayload),
+        ...businessWindowPayload(),
       protection_choices: protectionChoices.value,
       export_protection_choices: exportProtectionChoices.value
       },
@@ -2425,6 +2498,7 @@ const handleSaveTask = async (taskData) => {
       query_type: currentQueryLanguage.value,
       target_locator: queryExecutionTargetLocator.value,
       query_parameters: queryParameters.value.map(queryParameterPayload),
+      ...businessWindowPayload(),
       protection_choices: protectionChoices.value,
       export_protection_choices: exportProtectionChoices.value
     })
@@ -2494,6 +2568,7 @@ const persistCurrentQueryTask = async () => {
       query_type: currentQueryLanguage.value,
       target_locator: queryExecutionTargetLocator.value,
       query_parameters: queryParameters.value.map(queryParameterPayload),
+      ...businessWindowPayload(),
       protection_choices: protectionChoices.value,
       export_protection_choices: exportProtectionChoices.value,
       description: task.description,
@@ -2524,6 +2599,7 @@ const loadTask = async (taskId) => {
   currentTaskName.value = task.name
   currentTask.value = task
   queryContent.value = task.content?.query || ''
+  loadBusinessWindow(task.content?.business_window)
   queryParameters.value = (Array.isArray(task.content?.query_parameters) ? task.content.query_parameters : []).map((parameter, index) => (
     queryParameterEditorItem(parameter, `saved-${index}-${parameter.name}`)
   ))
@@ -2549,6 +2625,7 @@ const resetQueryEditorForCreate = async () => {
   currentTask.value = null
   queryContent.value = ''
   queryParameters.value = []
+  resetBusinessWindow()
   executionParameterOverrides.value = {}
   targetLocator.value = ''
   protectionChoices.value = []
@@ -3240,6 +3317,18 @@ onBeforeUnmount(() => {
   width: 100%;
 }
 
+.business-window-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.business-window-grid :deep(.el-select),
+.business-window-grid :deep(.el-input) {
+  width: 100%;
+}
+
 @media (max-width: 1120px) {
   .workbench-toolbar {
     align-items: flex-start;
@@ -3285,6 +3374,10 @@ onBeforeUnmount(() => {
 
   .parameter-description {
     grid-column: auto;
+  }
+
+  .business-window-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .query-parameter-panel-dock {

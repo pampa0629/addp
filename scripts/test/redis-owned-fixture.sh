@@ -123,7 +123,8 @@ else
     compose up --pull never -d --wait --wait-timeout 120 redis redis-infra valkey
   else
     source "$ROOT_DIR/scripts/test/t2-pull-image.sh"
-    t2_pull_image redis
+    redis_services=(redis)
+    t2_pull_image redis use_redis_hub
     compose up --pull never -d --wait --wait-timeout 120 redis
   fi
   compose exec -T redis sh /addp/redis/init.sh

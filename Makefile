@@ -1562,7 +1562,7 @@ test-sql-pool-local: check-node-runtime ## 在本机隔离验收 MySQL 页面超
 test-sql-pool-online-runner: check-node-runtime ## 验证 PostgreSQL 与 MySQL 连接池页面验收的证据约束
 	@go test scripts/test/testdata/sql-pool-meta/main.go scripts/test/testdata/sql-pool-meta/main_test.go
 	@bash -n scripts/test/online-hosted-sql-pool-gate.sh
-	@bash scripts/utils/node-runtime.sh --frontend -c 'cd console/frontend && npm exec -- playwright test e2e/online/sql-pool-consumer-flow.spec.js e2e/online/native-preview-authorization.spec.js --config=playwright.online.config.js --list'
+	@bash scripts/utils/node-runtime.sh --frontend -c 'cd console/frontend && npm exec --no -- playwright test e2e/online/sql-pool-consumer-flow.spec.js e2e/online/native-preview-authorization.spec.js --config=playwright.online.config.js --list'
 	@python3 -m unittest scripts/test/sql-pool-consumer-flow-online_test.py
 	@python3 -m unittest scripts/test/sql-pool-local-gate_test.py
 
@@ -1920,7 +1920,7 @@ test-authorization: ## 校验 IAM Manifest、生成常量和授权覆盖报告
 .PHONY: test-swagger
 test-swagger: ## 校验 Swagger 检查脚本与全模块路由覆盖
 	@python3 scripts/test/swagger-route-coverage_test.py
-	@bash scripts/swagger/check-route-coverage.sh all
+	@bash scripts/swagger/check-route-coverage.sh $${ADDP_SWAGGER_TARGETS:-all}
 
 test: check-node-runtime test-platform test-go test-common-python test-agent-eval test-copilot test-knowledge \
 	test-ai-workflow test-document-workflow test-jupyter test-math-workflow test-pointcloud-workflow test-geopython-workflow test-raster-mosaic-runtime test-model3d-workflow test-supermap-workflow test-spark-workflow \

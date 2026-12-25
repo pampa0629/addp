@@ -22,7 +22,7 @@ def _number(value, name, *, positive=True):
 def _settings(options):
     if not isinstance(options, dict) or options.keys() - {
         'height_m', 'height_field', 'floors_field', 'floor_height_m', 'min_area_m2',
-        'facade_style_field', 'height_strategy'
+        'facade_style_field', 'height_strategy', 'roof_style', 'roof_pitch_deg'
     }:
         raise ValueError("Invalid building options")
     if not isinstance(options.get('facade_style_field', ''), str):
@@ -34,6 +34,12 @@ def _settings(options):
     height = _number(options.get('height_m', 10), 'height_m')
     floor_height = _number(options.get('floor_height_m', 3), 'floor_height_m')
     minimum = _number(options.get('min_area_m2', 0), 'min_area_m2', positive=False)
+    roof_style = options.get('roof_style', 'flat')
+    if roof_style not in {'flat', 'gable'}:
+        raise ValueError("Invalid roof_style")
+    roof_pitch = options.get('roof_pitch_deg', 18)
+    if type(roof_pitch) not in (int, float) or not math.isfinite(float(roof_pitch)) or not 5 <= float(roof_pitch) <= 40:
+        raise ValueError("roof_pitch_deg must be between 5 and 40 degrees")
     strategy = options.get('height_strategy', 'attribute' if field else 'floors' if floors else 'fixed')
     if not isinstance(strategy, str) or strategy not in {'fixed', 'attribute', 'floors', 'footprint_heuristic'}:
         raise ValueError("Invalid height_strategy")
@@ -54,7 +60,7 @@ def _settings(options):
             return _number(count * floor_height, 'calculated height')
         return height
 
-    return resolve, minimum, strategy
+    return resolve, minimum, strategy, roof_style, float(roof_pitch)
 
 
 def _footprint_height(shape, properties):
@@ -108,10 +114,66 @@ def _solid(shape, height, *, allow_touching_rings=False):
     return vertices, faces
 
 
+def _gable_solid(shape, height, pitch_deg, *, allow_touching_rings=False):
+    """Create pitched roofs for simple rectangular footprints.
+
+    The regular extrusion remains the fallback for courtyards, holes and
+    irregular polygons.  This keeps the existing packed GLB contract while
+    giving rectangular buildings a visible ridge aligned with their footprint.
+    """
+    vertices, faces = [], []
+    rise_limit = math.tan(math.radians(pitch_deg))
+    for polygon in shapely.orient_polygons(shape).geoms:
+        ring = list(polygon.exterior.coords)[:-1]
+        if polygon.interiors or len(ring) != 4 or not polygon.equals(polygon.convex_hull):
+            v, f = _solid(shapely.MultiPolygon([polygon]), height,
+                          allow_touching_rings=allow_touching_rings)
+            faces.extend(tuple(tuple(i + len(vertices) for i in face) for face in f))
+            vertices.extend(v)
+            continue
+        lengths = [math.dist(ring[i], ring[(i + 1) % 4]) for i in range(4)]
+        if abs(lengths[0] - lengths[2]) > 1e-4 or abs(lengths[1] - lengths[3]) > 1e-4:
+            v, f = _solid(shapely.MultiPolygon([polygon]), height,
+                          allow_touching_rings=allow_touching_rings)
+            faces.extend(tuple(tuple(i + len(vertices) for i in face) for face in f))
+            vertices.extend(v)
+            continue
+        # Rotate so edge 0 is the long edge.  The ridge then runs parallel to
+        # the long sides, matching the common gable form in the aerial image.
+        if lengths[1] > lengths[0]:
+            ring = ring[1:] + ring[:1]
+            lengths = lengths[1:] + lengths[:1]
+        long_side, short_side = lengths[0], lengths[1]
+        if long_side <= 0 or short_side <= 0:
+            raise ValueError("Collapsed rectangular building footprint")
+        eave = max(height * .62, height - rise_limit * short_side / 2)
+        eave = min(eave, height - .25)
+        base = len(vertices)
+        for x, y in ring:
+            vertices.extend(((x, 0, -y), (x, eave, -y)))
+        for i in range(4):
+            j = (i + 1) % 4
+            a, b = base + 2*i, base + 2*j
+            faces.extend(((a, b, b+1), (a, b+1, a+1)))
+        indices = {(x, y): base + 2*i for i, (x, y) in enumerate(ring)}
+        caps = shapely.constrained_delaunay_triangles(polygon)
+        for tri in shapely.orient_polygons(caps).geoms:
+            a, b, c = (indices[pt] for pt in list(tri.exterior.coords)[:-1])
+            faces.append((a, c, b))
+        r1 = ((ring[1][0] + ring[2][0]) / 2, (ring[1][1] + ring[2][1]) / 2)
+        r2 = ((ring[3][0] + ring[0][0]) / 2, (ring[3][1] + ring[0][1]) / 2)
+        ridge1, ridge2 = len(vertices), len(vertices) + 1
+        vertices.extend(((r1[0], height, -r1[1]), (r2[0], height, -r2[1])))
+        a, b, c, d = (base + 2*i + 1 for i in range(4))
+        faces.extend(((a, b, ridge1), (a, ridge1, ridge2),
+                      (c, d, ridge2), (c, ridge2, ridge1)))
+    return vertices, faces
+
+
 def build_scene(path: Path, options: dict):
-    resolve, minimum, mode = _settings(options)
+    resolve, minimum, mode, roof_style, roof_pitch = _settings(options)
     features, frame, local, areas = read_polygons(path)
-    frame['height_mode'] = mode
+    frame.update(height_mode=mode, roof_style=roof_style, roof_pitch_deg=roof_pitch)
     doc = dict(asset=dict(version="2.0", generator="ADDP Model3D"), scene=0,
                scenes=[dict(nodes=[], extras=frame)], nodes=[], meshes=[], accessors=[], bufferViews=[])
     binary = bytearray()
@@ -136,11 +198,14 @@ def build_scene(path: Path, options: dict):
         properties = props or {}
         height = (_footprint_height(shape, properties) if mode == 'footprint_heuristic'
                   else resolve(properties))
-        vertices, faces = _solid(shape, height)
+        vertices, faces = (_gable_solid(shape, height, roof_pitch)
+                           if roof_style == 'gable' else _solid(shape, height))
         primitive = dict(attributes=dict(POSITION=accessor(vertices)), indices=accessor(faces, index=True))
         node = len(doc['nodes'])
         doc['meshes'].append(dict(primitives=[primitive]))
         node_extras = dict(feature_index=i, height_m=height, area_m2=float(areas[i]))
+        if roof_style == 'gable':
+            node_extras.update(roof_style='gable', roof_pitch_deg=roof_pitch)
         if mode == 'footprint_heuristic':
             node_extras.update(height_source='footprint_heuristic', height_confidence=0.35,
                                height_method='bounded_area_shape_estimate')

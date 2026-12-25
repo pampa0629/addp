@@ -31,6 +31,35 @@ func TestDraftScopeIdentity(t *testing.T) {
 	}
 }
 
+func TestQueryDraftContractImpactReportsConsumerFieldChanges(t *testing.T) {
+	before := consumerDescriptorTestService()
+	before.DataConfig["allowed_fields"] = []string{"id", "value"}
+	after := *before
+	after.DataConfig = map[string]any{}
+	for key, value := range before.DataConfig {
+		after.DataConfig[key] = value
+	}
+	after.DataConfig["allowed_fields"] = []string{"id", "value", "location"}
+	impact := queryDraftContractImpact(before, &after)
+	if !impact.ContractChanged || !impact.WorkbenchReviewRequired {
+		t.Fatalf("expected contract impact: %+v", impact)
+	}
+	if len(impact.AddedOutputFields) != 1 || impact.AddedOutputFields[0] != "location" || len(impact.RemovedOutputFields) != 0 {
+		t.Fatalf("unexpected field impact: %+v", impact)
+	}
+
+	narrower := after
+	narrower.DataConfig = map[string]any{}
+	for key, value := range after.DataConfig {
+		narrower.DataConfig[key] = value
+	}
+	narrower.DataConfig["allowed_fields"] = []string{"id", "value"}
+	impact = queryDraftContractImpact(&after, &narrower)
+	if len(impact.RemovedOutputFields) != 1 || impact.RemovedOutputFields[0] != "location" {
+		t.Fatalf("unexpected removed fields: %+v", impact)
+	}
+}
+
 func TestQueryDraftIsolation(t *testing.T) {
 	db := openQueryServiceCreateTestDB(t)
 	if err := db.AutoMigrate(&models.ServiceManager{}); err != nil {

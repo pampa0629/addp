@@ -268,6 +268,8 @@ func buildingExtrudeAdapter() workflowOperatorAdapterSpec {
 		{Name: "floors_field", Type: "string", DisplayName: developi18n.MsgBuildingFloorsFieldLabel, Description: developi18n.MsgBuildingFloorsFieldDescription},
 		{Name: "floor_height_m", Type: "number", Default: 3, DisplayName: developi18n.MsgBuildingFloorHeightMLabel, Description: developi18n.MsgBuildingFloorHeightMDescription},
 		{Name: "min_area_m2", Type: "number", Default: 0, DisplayName: developi18n.MsgBuildingMinAreaM2Label, Description: developi18n.MsgBuildingMinAreaM2Description},
+		{Name: "roof_style", Type: "string", Enum: []string{"flat", "gable"}, Default: "flat", DisplayName: developi18n.MsgBuildingRoofStyleLabel, Description: developi18n.MsgBuildingRoofStyleDescription},
+		{Name: "roof_pitch_deg", Type: "number", Default: 18, DisplayName: developi18n.MsgBuildingRoofPitchLabel, Description: developi18n.MsgBuildingRoofPitchDescription},
 	})
 }
 
@@ -275,6 +277,7 @@ func treeModelAdapter() workflowOperatorAdapterSpec {
 	return geoJSONModelAdapter("tree_model", []commonModels.ParameterDescriptor{
 		{Name: "height_m", Type: "number", Default: 6, DisplayName: developi18n.MsgTreeHeightLabel, Description: developi18n.MsgTreeHeightDescription},
 		{Name: "height_field", Type: "string", DisplayName: developi18n.MsgTreeHeightFieldLabel, Description: developi18n.MsgTreeHeightFieldDescription},
+		{Name: "height_strategy", Type: "string", Enum: []string{"fixed", "attribute", "crown_heuristic"}, Default: "fixed", DisplayName: developi18n.MsgTreeHeightStrategyLabel, Description: developi18n.MsgTreeHeightStrategyDescription},
 		{Name: "trunk_radius_m", Type: "number", Default: 0.12, DisplayName: developi18n.MsgTrunkRadiusLabel, Description: developi18n.MsgTrunkRadiusDescription},
 		{Name: "segments", Type: "integer", Default: 8, DisplayName: developi18n.MsgTreeSegmentsLabel, Description: developi18n.MsgTreeSegmentsDescription},
 		{Name: "min_area_m2", Type: "number", Default: 0, DisplayName: developi18n.MsgBuildingMinAreaM2Label, Description: developi18n.MsgBuildingMinAreaM2Description},

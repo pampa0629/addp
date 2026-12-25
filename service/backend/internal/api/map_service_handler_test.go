@@ -51,6 +51,18 @@ func TestMapPublicationAndCurrentAuthorization(t *testing.T) {
 	}
 }
 
+func TestMapConsumerImpactIsStableAndPublic(t *testing.T) {
+	item := models.MapService{MapDefinition: models.MapDefinition{ServingEngineID: 8, SourceItemID: 53, MapName: "railway"}}
+	first := mapConsumerImpact(item)
+	second := mapConsumerImpact(item)
+	if first != second || first.ContractFingerprint == "" || !first.AddressStable || !first.OfflineTemporarilyUnavailable || !first.SourceGrantRevocationStopsMap {
+		t.Fatalf("unexpected map consumer impact: first=%+v second=%+v", first, second)
+	}
+	if first.TitleChangeAffectsConsumers {
+		t.Fatal("title changes must not be reported as changing the WMS address or layer contract")
+	}
+}
+
 func TestGeoServerMapPublicationAndCurrentAuthorization(t *testing.T) {
 	for _, fixture := range []struct {
 		name   string

@@ -15,11 +15,12 @@ import (
 )
 
 var allowedQueryParameterTypes = map[string]struct{}{
-	"relation": {},
-	"string":   {},
-	"integer":  {},
-	"number":   {},
-	"boolean":  {},
+	"relation":  {},
+	"string":    {},
+	"timestamp": {},
+	"integer":   {},
+	"number":    {},
+	"boolean":   {},
 }
 
 type QueryParameterDefinitionsError struct {
@@ -47,6 +48,9 @@ func BuildQueryExecutionContract(content map[string]interface{}) (*taskprovider.
 func buildQueryExecutionContract(content map[string]interface{}, includeResultTarget bool) (*taskprovider.ExecutionContract, error) {
 	definitions, err := queryParameterDefinitions(content)
 	if err != nil {
+		return nil, &QueryParameterDefinitionsError{Cause: err}
+	}
+	if err := validateBusinessWindowDefinition(content, definitions); err != nil {
 		return nil, &QueryParameterDefinitionsError{Cause: err}
 	}
 	query, _ := content["query"].(string)
@@ -82,7 +86,7 @@ func buildQueryExecutionContract(content map[string]interface{}, includeResultTa
 	properties := contract.InputSchema["properties"].(map[string]interface{})
 	required := make([]interface{}, 0, len(relationBindings)+1)
 	for index, definition := range definitions {
-		field := map[string]interface{}{"type": definition.Type}
+		field := queryParameterSchema(definition.Type)
 		if definition.Description != "" {
 			field["description"] = definition.Description
 		}
@@ -355,6 +359,8 @@ func normalizeQueryParameterValue(parameterType string, value interface{}) (inte
 			return nil, fmt.Errorf("必须是布尔值")
 		}
 		return boolean, nil
+	case "timestamp":
+		return normalizeTimestampParameter(value)
 	case "integer":
 		number, ok := queryParameterNumber(value)
 		if !ok || math.Trunc(number) != number || number > math.MaxInt64 || number < math.MinInt64 {
@@ -370,6 +376,13 @@ func normalizeQueryParameterValue(parameterType string, value interface{}) (inte
 	default:
 		return nil, fmt.Errorf("不支持的参数类型: %s", parameterType)
 	}
+}
+
+func queryParameterSchema(parameterType string) map[string]interface{} {
+	if parameterType == "timestamp" {
+		return map[string]interface{}{"type": "string", "format": "date-time"}
+	}
+	return map[string]interface{}{"type": parameterType}
 }
 
 func queryParameterNumber(value interface{}) (float64, bool) {

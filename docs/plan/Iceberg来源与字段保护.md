@@ -232,6 +232,8 @@ Grant 有效时重提及交换列名前仅以获准原值的 `mobile`（ID 3）�
 
 每个正负组每列非空数为 2。全 NULL 组和无分组空集均得到空值（SUM 为 NULL、非空数为 0）。两端分别替换精度或小数位，固定快照拒绝不一致的读取。上述为[安全设计](Iceberg求和与平均值安全设计.md)的实库原型，未向 Develop 开放 Decimal 聚合，也未派发 Decimal Hosted。
 
+本轮再次执行标准 `make test-common-iceberg-rest`。首次执行因本机 `HTTP_PROXY`、`HTTPS_PROXY` 指向不可达代理，固定 Iceberg JAR 下载在 TLS 握手阶段失败，未进入业务断言，该环境失败保留。随后复用仓库固定 SHA 的 JAR 临时缓存并清空代理变量重跑，未修改测试断言或产品配置。Polaris 持久化重启、Meta 深扫、System 表级租约、DuckDB 固定快照读取和 Spark 原生读取均通过。两端复核 Decimal 字段原生 ID、precision、scale、固定快照行数上界、精确 SUM/AVG、全 NULL 与空集语义。Spark 溢出输入按 `NUMERIC_VALUE_OUT_OF_RANGE` 拒绝，租约和隔离容器清理均通过。该轮属于本机隔离实库证据，Develop 入口仍关闭，未派发 Hosted。
+
 ### 整数求和与平均值原型
 
 2026-12-22，本机 `make test-common-iceberg-rest` 使用隔离 Polaris、MinIO 和同一张 Iceberg v2 表。System 测试替身提供调用方授权决定，真实签发、兑换并取得表级临时凭据。当前版本只有 7 行。两个原型读取同一对历史版本，各自先验证表 UUID、固定元数据、快照 ID 和参数身份，再累加数据清单的新增行数与已有行数。DuckDB 读取 Avro 清单列表，Spark 使用 Iceberg 原生接口。两端核得 10,001 和 1,048,587 的上界。删除只会使实际行数更少。

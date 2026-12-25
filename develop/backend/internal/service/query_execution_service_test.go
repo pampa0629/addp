@@ -392,6 +392,22 @@ func TestDevQueryTaskFromExecutionUsesFrozenSnapshot(t *testing.T) {
 	}
 }
 
+func TestDevQueryTaskFromExecutionRequiresBatchForScheduledBusinessWindow(t *testing.T) {
+	content := businessWindowQueryContent()
+	execution := &commonExecution.TaskExecution{
+		TenantID: 7, Source: commonExecution.ModuleOrchestrator, TriggerType: commonExecution.TriggerTypeScheduled,
+		TaskType: commonExecution.TaskTypeQuery,
+		ExecutionConfig: commonModels.JSONMap{
+			"engine_id": 9, "timeout": 45, "query_result_limit": 2,
+			"content":            commonModels.JSONMap(content),
+			"runtime_parameters": commonModels.JSONMap{"window_start": "2026-01-01T00:00:00Z", "window_end": "2026-01-01T01:00:00Z"},
+		},
+	}
+	if _, err := devQueryTaskFromExecution(execution); err == nil || !strings.Contains(err.Error(), "业务批次") {
+		t.Fatalf("expected missing scheduled batch error, got %v", err)
+	}
+}
+
 func TestQueryFailurePersistsControlledDiagnosticsThroughLeaseCompletion(t *testing.T) {
 	for _, scenario := range []struct{ code, status, stage, reason string }{
 		{"develop.query.snapshot_invalid", "failed", "validation", "configuration_missing"},

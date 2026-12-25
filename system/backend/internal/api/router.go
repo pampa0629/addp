@@ -164,6 +164,9 @@ func SetupRouter(db *gorm.DB, cfg *config.Config, redisClient *redis.Client, mod
 	if err := RegisterEngineAccessSourceReadCheckRoutes(api, runtime, &EngineAccessSourceReadCheckHandler{service: fulfillmentService, decryptConnection: engineService.DecryptTransferFieldConnection}); err != nil {
 		panic(err)
 	}
+	if err := RegisterKnowledgeSourceStreamRoutes(api, runtime, &KnowledgeSourceStreamHandler{observe: fulfillmentService, engines: engineService}); err != nil {
+		panic(fmt.Errorf("register knowledge source stream route: %w", err))
+	}
 	if err := RegisterEngineAccessMetadataCheckRoutes(api, runtime, &EngineAccessMetadataCheckHandler{service: fulfillmentService}); err != nil {
 		panic(err)
 	}

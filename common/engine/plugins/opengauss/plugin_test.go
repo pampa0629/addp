@@ -79,6 +79,9 @@ func TestBuildDSNUsesPostgreSQLWireProtocol(t *testing.T) {
 	if got := p.Capabilities().Compute.Query.Parameters.Types; !plugin.Contains(got, "relation") {
 		t.Fatalf("query parameter types = %v, want relation", got)
 	}
+	if got := p.Capabilities().Compute.Query.Parameters.Types; !plugin.Contains(got, "timestamp") {
+		t.Fatalf("query parameter types = %v, want timestamp", got)
+	}
 }
 
 func TestCapabilitiesExposeOnlyCertifiedOpenGaussProviders(t *testing.T) {

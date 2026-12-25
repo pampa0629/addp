@@ -25,7 +25,7 @@ DTM 须为北向上、PixelIsArea、与底图同一 WGS84 UTM 投影的单波段
 
 ## 树木实例建模
 
-`tree_model` 仅用于 workflow。输入为 GeoJSON 树冠候选面，输出带程序化树干和树冠的定位 GLB。`height_field` 可读取上游高度估计结果，指定后每个要素须有有效树高。没有指定字段时使用 `height_m`（默认 6 米）。缺少置信度时写入 `height_confidence=low`。树干半径 `trunk_radius_m` 默认为 0.12 米，分段数 `segments` 为 6 至 16，默认 8。树冠按输入面面积计算等效半径，沿最小外接矩形的长轴定向，长短轴比例上限为 2.25。树干、分枝和叶色用于示意，单幅正射影像无法确定树种和真实枝叶分布。
+`tree_model` 仅用于 workflow。输入为 GeoJSON 树冠候选面，输出带程序化树干和树冠的定位 GLB。`height_strategy` 可选 `fixed`、`attribute` 和 `crown_heuristic`。`attribute` 配合 `height_field` 读取上游高度估计结果，指定后每个要素须有有效树高。`fixed` 使用 `height_m`（默认 6 米），`crown_heuristic` 根据树冠面积和检测分数逐株生成有界的低置信度示意高度，并在节点中记录 `height_source`。缺少置信度时写入 `height_confidence=low`。树干半径 `trunk_radius_m` 默认为 0.12 米，分段数 `segments` 为 6 至 16，默认 8。树冠按输入面面积计算等效半径，沿最小外接矩形的长轴定向，长短轴比例上限为 2.25。树干、分枝和叶色用于示意，单幅正射影像无法确定树种和真实枝叶分布。
 
 树冠由闭合内层和三层错开的枝叶面片组成。每棵树的树干底环用于贴地，五条分枝和枝叶均位于地面以上。树木共享三角形索引、纹理坐标和一张[原创枝叶贴图](assets/foliage.png)。贴图由参数化叶簇生成，随引擎私有部署，导出时内嵌一次。模型包属于 Infra 私有运行时资产，任务不接受外部贴图路径或 URL。
 
@@ -83,6 +83,7 @@ DTM 须为北向上、PixelIsArea、与底图同一 WGS84 UTM 投影的单波段
 | `height_strategy` | 可选 `fixed`、`attribute`、`floors` 或 `footprint_heuristic`。后者根据面积、形状和识别置信度生成连续的有界展示估计，并将低置信度及估计方法写入节点元数据。 |
 | `height_field` | 高度属性名，字段值必须为正数，单位米。 |
 | `floors_field` 和 `floor_height_m` | 楼层数属性名与每层高度。正整数层数乘以层高，默认每层 3 米。 |
+| `roof_style` 和 `roof_pitch_deg` | `flat` 保持平顶，`gable` 为简单矩形轮廓生成与长边方向一致的山墙坡屋面，坡度范围为 5 到 40 度。含内孔或不规则轮廓时回退到平顶，并把样式和坡度写入节点元数据。 |
 | `facade_style_field` | 可选的立面样式属性名。只向节点 `extras.facade_hint` 写入下述四种模板之一。缺值、空字符串或 null 时不写入，其他非法值使任务失败。 |
 | `min_area_m2` | 过滤净面积低于阈值的要素，默认 0。多面按扣除内孔后的总面积判定。 |
 
@@ -92,7 +93,7 @@ DTM 须为北向上、PixelIsArea、与底图同一 WGS84 UTM 投影的单波段
 
 `building_texture` 仅用于 workflow。模型选择器 `source_resource.locator` 绑定 `building_extrude` 输出的原始 GLB。影像选择器 `image_resource.locator` 绑定覆盖全部建筑的单文件 RGB GeoTIFF。两者可使用保存的默认值，也可在执行时分别绑定。Develop 按实际来源检查读授权和数据保护，派发模型与目标的 `access_plan` 和影像的只读 `image_access_plan`，登记两个输入到同一目标的血缘。输出沿用挂载目录新建 GLB 的规则。
 
-每个输入最大 64 MiB。影像需北向上，采用 PixelIsArea、单个定位点和像元比例，8 位 RGB，无 NoData 标记，最长边不超过 8192 像素，总计不超过 16,777,216 像素。支持 EPSG:4326、3857 和 WGS84 UTM。其他格式先经 GeoPython 转换。缺少模型定位、模型被变换或屋顶越界时不发布。使用模型的投影原点、轴向及影像地理参考计算屋顶 UV，按屋顶三角面遮罩后内嵌 PNG。墙和底面使用素色，单张俯视影像无法恢复立面。影像遮挡和分割误差会反映在屋顶上。
+建筑模型输入最大 64 MiB，影像输入最大 192 MiB。影像需北向上，采用 PixelIsArea、单个定位点和像元比例，8 位 RGB，无 NoData 标记，最长边不超过 8192 像素，总计不超过 67,108,864 像素。超过内嵌纹理预算时，算子按最长边 4096 像素且总计不超过 16,777,216 像素自动缩小，并同步调整像元比例和定位点，不要求用户另行制作副本。支持 EPSG:4326、3857 和 WGS84 UTM。其他格式先经 GeoPython 转换。缺少模型定位、模型被变换或屋顶越界时不发布。使用模型的投影原点、轴向及影像地理参考计算屋顶 UV，按屋顶三角面遮罩后内嵌 PNG。墙和底面使用素色，单张俯视影像无法恢复立面。影像遮挡和分割误差会反映在屋顶上。
 
 ## 建筑示意立面
 

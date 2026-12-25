@@ -17,6 +17,17 @@
 - **推理**　默认提供关键词检索。向量化统一经 Inference。见[无模型验证](../../knowledge/pilot/README.md#无模型验证)。
 - **保护**　Security 负责治理，Knowledge 负责本模块的出口执行。当前遵守[知识库索引与引用](../spec/authorization/数据项与组成授权.md)的受保护或不明即拒绝规则。后续与 Security 共同研究按可信部署确定必要确认方、首次同步和离线有效期、跨库旧版本隔离及迟到写清理。不能从服务离线推断未纳管。文档检测样本不能证明全部解析正文已受保护，放行前须验证完整正文、定位及模型输入。上述保护接入方案待确认，现有投影和权限契约不变。
 
+## 无 Manager 的受控原件读取边界
+
+Knowledge 的访问层只依赖 `SourceReader` 抽象，Manager 仅是当前已实现的一个适配器。这样部署只包含 System、Meta、Knowledge 和基础设施时，不需要在代码或服务发现中假定 Manager 存在。
+
+- 配置 `MANAGER_URL` 时，适配器继续调用 Manager 的 `storage-stream`，并保留现有引擎类型、当前用户授权、Security 保护和 PDF 响应校验。
+- 未来由 System 或独立 Business Source 服务提供内部 `GET /api/v1/system/knowledge/source-stream`。Knowledge 通过 `KNOWLEDGE_SOURCE_URL` 选择该适配器，使用当前普通用户 Bearer 和 Meta 生成的精确 `locator`、`storage_ref`。
+- 该内部端点是受控读取契约，不是 Manager 预览能力的复制。它必须在 stat/open 前后复核当前来源权限和 Security 投影，保护状态未知或失联时拒绝，绑定原件版本摘要，并返回不超过 8 MiB 的完整 PDF。
+- 在端点实现并通过 System、Meta、Security 的契约测试前，不配置 `KNOWLEDGE_SOURCE_URL`，无受控读取适配器时内容操作保持 503。
+
+本阶段已完成 Knowledge 侧适配器、配置选择和替身测试。下一阶段只实现 System 受控读取端点及其最小 RustFS 合成 PDF 验证，不扩展 OCR、图谱、全库搜索或模型能力。
+
 ## 库内文档列表与索引状态
 
 第一阶段已实现只读列表接口和 Console 展示。打开库即可看到已经关联的文档，检索无命中时维护者也能从列表选中文档后刷新或解除关联。范围限定为已关联记录，不包含上传、全库搜索、自动刷新或索引分块展示。后续扩展仍须保持来源权限复核和模块解耦。

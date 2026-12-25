@@ -1,26 +1,22 @@
-"""Request-bound knowledge access. Only Manager opens Business objects."""
+"""Request-bound knowledge access. A selected SourceReader opens Business objects."""
 
 from datetime import UTC, datetime
 from hashlib import sha256
 from urllib.parse import quote
 
-import httpx
 from addp_common.auth import (
     AuthorizationContext,
     allows_permissions,
     resolve_authorization_context,
 )
-from addp_common.client.manager import ManagerClient
 from addp_common.client.meta import MetaClient
 from addp_common.client.system import SystemClient
-from addp_common.httptrace.client import trace_transport
 from authorization_permissions_generated import (
     KNOWLEDGE_LIBRARY_READ,
     KNOWLEDGE_LIBRARY_UPDATE,
 )
 from flow import Document
-
-MAX_BYTES = 8 * 1024 * 1024
+from source import SourceReader
 
 
 async def authenticate(system_url: str, token: str) -> AuthorizationContext:
@@ -42,8 +38,8 @@ async def authenticate(system_url: str, token: str) -> AuthorizationContext:
 
 
 def pdf_target(doc, item):
-    # Meta exposes only safe structural attributes. Manager re-resolves the
-    # current primary reference and physical layout before opening the object.
+    # Meta exposes only safe structural attributes. The selected SourceReader
+    # re-resolves current authorization and physical layout before opening.
     if (
         not isinstance(item, dict)
         or any(
@@ -71,8 +67,9 @@ def pdf_target(doc, item):
 
 
 class RequestAccess:
-    def __init__(self, db, settings, token: str, actor: AuthorizationContext):
+    def __init__(self, db, settings, token: str, actor: AuthorizationContext, source_reader: SourceReader):
         self.db, self.settings, self._token, self.user = db, settings, token, actor
+        self.source_reader = source_reader
 
     async def require_permission(self, permission):
         current = await authenticate(self.settings.system_url, self._token)
@@ -89,13 +86,49 @@ class RequestAccess:
         row = await (
             await self.db.execute(
                 """
-            SELECT l.owner_membership, m.membership FROM library l
+                SELECT l.owner_membership, m.membership, m.role FROM library l
             LEFT JOIN library_member m ON m.tenant=l.tenant AND m.library=l.id AND m.membership=%s
             WHERE l.tenant=%s AND l.id=%s""",
                 (member, self.user.tenant_id, library),
             )
         ).fetchone()
-        if not row or (row[0] != member and (write or row[1] != member)):
+        if not row or (row[0] != member and ((write and row[2] != "editor") or (not write and row[1] != member))):
+            raise PermissionError
+
+    async def library_exists(self, library):
+        """Check tenant ownership without requiring direct library membership."""
+        await self.require_permission(KNOWLEDGE_LIBRARY_READ)
+        row = await (
+            await self.db.execute(
+                "SELECT 1 FROM library WHERE tenant=%s AND id=%s",
+                (self.user.tenant_id, library),
+            )
+        ).fetchone()
+        if row is None or library == 0:
+            raise PermissionError
+
+    async def library_owner(self, library):
+        await self.require_permission(KNOWLEDGE_LIBRARY_READ)
+        row = await (
+            await self.db.execute(
+                "SELECT owner_membership FROM library WHERE tenant=%s AND id=%s",
+                (self.user.tenant_id, library),
+            )
+        ).fetchone()
+        if row is None or row[0] != self.user.tenant_membership_id:
+            raise PermissionError
+
+    async def directory(self, library, directory, write=False):
+        await self.library(library, write)
+        if directory is None:
+            return
+        row = await (
+            await self.db.execute(
+                "SELECT 1 FROM library_directory WHERE tenant=%s AND library=%s AND id=%s",
+                (self.user.tenant_id, library, directory),
+            )
+        ).fetchone()
+        if row is None:
             raise PermissionError
 
     async def require_reader_target(self, membership):
@@ -127,48 +160,14 @@ class RequestAccess:
 
     async def _source(self, doc, operation):
         await self.require_library(doc, operation)
-        if not self.settings.manager_url:
-            raise RuntimeError("No protected PDF source configured")
         async with MetaClient(self.settings.meta_url, user_token=self._token) as meta:
             item = await meta.get(f"/api/v1/meta/items/{doc.item}")
         target = pdf_target(doc, item)
-        async with ManagerClient(self.settings.manager_url, user_token=self._token) as manager:
-            engines = (await manager.get_engines())["data"]
-            matches = [e for e in engines if type(e.get("id")) is int and e["id"] == doc.engine]
-            if len(matches) != 1 or matches[0].get("engine_type") != "rustfs":
-                raise PermissionError
-
-        # The user-bound storage stream checks current System grants and
-        # Security protection projections. No user supplied URL or storage key.
-        origin = self.settings.manager_url
-        async with (
-            httpx.AsyncClient(
-                base_url=origin, transport=trace_transport(origin), trust_env=False, timeout=30
-            ) as client,
-            client.stream(
-                "GET",
-                "/api/v1/manager/storage-stream",
-                params=target,
-                headers={"Authorization": "Bearer " + self._token, "Accept-Encoding": "identity"},
-            ) as response,
-        ):
-            response.raise_for_status()
-            size = int(response.headers.get("content-length", "0"))
-            if (
-                response.status_code != 200
-                or not 0 < size <= MAX_BYTES
-                or "content-range" in response.headers
-            ):
-                raise PermissionError
-            data = bytearray()
-            async for block in response.aiter_bytes(65536):
-                if len(data) + len(block) > size:
-                    raise PermissionError
-                data.extend(block)
-            if len(data) != size or not data.startswith(b"%PDF-"):
-                raise PermissionError
+        data = await self.source_reader.read(
+            token=self._token, locator=target["locator"], storage_ref=target["storage_ref"]
+        )
         await self.require_library(doc, operation)
-        return bytes(data)
+        return data
 
     async def current_digest(self, doc, operation):
         return sha256(await self._source(doc, operation)).hexdigest()

@@ -52,6 +52,8 @@ def install_database(db, password):
         GRANT USAGE ON SCHEMA knowledge TO addp_knowledge;
         GRANT SELECT, INSERT ON library TO addp_knowledge;
         GRANT SELECT, INSERT, DELETE ON library_member TO addp_knowledge;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON library_directory TO addp_knowledge;
+        GRANT USAGE ON SEQUENCE library_directory_id_seq TO addp_knowledge;
         GRANT SELECT, INSERT, UPDATE, DELETE ON pdf_generation TO addp_knowledge;
         GRANT USAGE ON SEQUENCE library_id_seq TO addp_knowledge;
     """)

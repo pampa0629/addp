@@ -39,12 +39,23 @@ type QueryDraftRequest struct {
 	Revision string `json:"revision" binding:"required"`
 }
 
+// QueryDraftContractImpact describes the part of a draft that can invalidate
+// a consumer's saved configuration.  It deliberately reports the public
+// contract only and does not expose source or execution details.
+type QueryDraftContractImpact struct {
+	ContractChanged         bool     `json:"contract_changed"`
+	WorkbenchReviewRequired bool     `json:"workbench_review_required"`
+	AddedOutputFields       []string `json:"added_output_fields,omitempty"`
+	RemovedOutputFields     []string `json:"removed_output_fields,omitempty"`
+}
+
 type QueryDraftReview struct {
-	Expanded     bool   `json:"expanded"`
-	Public       bool   `json:"public"`
-	Members      int    `json:"members"`
-	Applications int    `json:"applications"`
-	Token        string `json:"token"`
+	Expanded     bool                     `json:"expanded"`
+	Public       bool                     `json:"public"`
+	Members      int                      `json:"members"`
+	Applications int                      `json:"applications"`
+	Token        string                   `json:"token"`
+	Impact       QueryDraftContractImpact `json:"impact"`
 }
 type PublishQueryDraftRequest struct {
 	QueryDraftRequest

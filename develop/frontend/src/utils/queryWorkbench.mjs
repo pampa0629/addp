@@ -334,7 +334,8 @@ export function buildQueryExecutionContract(definitions = [], { engineId = null 
       return
     }
     properties[name] = {
-      type: definition.type,
+      type: definition.type === 'timestamp' ? 'string' : definition.type,
+      ...(definition.type === 'timestamp' ? { format: 'date-time' } : {}),
       ...(definition.description ? { description: definition.description } : {})
     }
     if (Object.prototype.hasOwnProperty.call(definition, 'default') && definition.default !== null && definition.default !== undefined) {

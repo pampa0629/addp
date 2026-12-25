@@ -146,6 +146,11 @@ func (s *DevTaskService) RunRelease(ctx context.Context, e *DevExecutor, tenant,
 	if err != nil {
 		return "", err
 	}
+	if config, err := parseBusinessWindowConfig(prepared.task.Content); err != nil {
+		return "", err
+	} else if config != nil {
+		return "", fmt.Errorf("带 business_window 的生产任务必须由带业务批次的定时编排执行")
+	}
 	if row.PlanHash != preview.Release.PlanHash {
 		return "", repository.ErrReleaseConflict
 	}
@@ -153,9 +158,9 @@ func (s *DevTaskService) RunRelease(ctx context.Context, e *DevExecutor, tenant,
 }
 
 func (s *DevTaskService) prepareRelease(ctx context.Context, e *DevExecutor, row models.TaskRelease, user uint, bearer string, checkEvidence bool) (*models.TaskReleasePreview, *preparedParameterizedDevTask, error) {
-	return s.buildRelease(ctx, e, row, user, bearer, checkEvidence, nil)
+	return s.buildRelease(ctx, e, row, user, bearer, checkEvidence, nil, nil)
 }
-func (s *DevTaskService) buildRelease(ctx context.Context, e *DevExecutor, row models.TaskRelease, user uint, bearer string, checkEvidence bool, pin *execution.ReleaseRef) (*models.TaskReleasePreview, *preparedParameterizedDevTask, error) {
+func (s *DevTaskService) buildRelease(ctx context.Context, e *DevExecutor, row models.TaskRelease, user uint, bearer string, checkEvidence bool, pin *execution.ReleaseRef, batch *execution.BusinessBatch) (*models.TaskReleasePreview, *preparedParameterizedDevTask, error) {
 	task, err := s.devTaskRepo.ReleaseIdentity(ctx, row.TenantID, row.TaskID)
 	if err != nil {
 		return nil, nil, err
@@ -187,6 +192,13 @@ func (s *DevTaskService) buildRelease(ctx context.Context, e *DevExecutor, row m
 	if err != nil {
 		return nil, nil, err
 	}
+	windowParams, err := releaseBusinessWindowParameters(task.Content, batch, pin != nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	for key, value := range windowParams {
+		params[key] = value
+	}
 	if err := s.validateSavedQueryChoices(ctx, bearer, row.TenantID, user, task); err != nil {
 		return nil, nil, err
 	}
@@ -194,6 +206,7 @@ func (s *DevTaskService) buildRelease(ctx context.Context, e *DevExecutor, row m
 	if err != nil || prepared.task.FederatedBinding != nil {
 		return nil, nil, ErrReleasePlan
 	}
+	stripBusinessWindowParameters(task.Content, prepared.inputs)
 	effects, write, err := e.productionEffects(ctx, prepared.task, view)
 	if err != nil {
 		return nil, nil, err

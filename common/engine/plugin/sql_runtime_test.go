@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fakeSQLRuntimeProvider struct {
@@ -133,6 +134,38 @@ func TestBindSQLRuntimeParametersUsesDialectPlaceholderStyle(t *testing.T) {
 			}
 			if len(args) != 2 || args[0] != "active" || args[1] != 10 {
 				t.Fatalf("args = %#v", args)
+			}
+		})
+	}
+}
+
+func TestBindSQLRuntimeParametersPreservesBusinessWindowTimestampsForPostgreSQLDialects(t *testing.T) {
+	start := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	for _, test := range []struct {
+		name    string
+		dialect string
+	}{
+		{name: "postgresql", dialect: "postgresql"},
+		// The openGauss provider deliberately exposes the PostgreSQL SQL dialect.
+		{name: "opengauss", dialect: "postgresql"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			bound, args, err := BindSQLRuntimeParameters(test.dialect,
+				"SELECT * FROM events WHERE occurred_at >= :window_start AND occurred_at < :window_end",
+				QueryOptions{Parameters: map[string]interface{}{
+					"window_start": start,
+					"window_end":   end,
+				}},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bound != "SELECT * FROM events WHERE occurred_at >= $1 AND occurred_at < $2" {
+				t.Fatalf("bound SQL = %q", bound)
+			}
+			if len(args) != 2 || !args[0].(time.Time).Equal(start) || !args[1].(time.Time).Equal(end) {
+				t.Fatalf("timestamp args = %#v", args)
 			}
 		})
 	}

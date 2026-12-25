@@ -210,6 +210,7 @@ func (p *PostgreSQLPlugin) Capabilities() plugin.EngineCapabilities {
 		SupportsParameters: true,
 		AdditionalParameterTypes: []string{
 			"relation",
+			"timestamp",
 		},
 		IdentifierQuote: `"`,
 		WriterConnector: "postgres_copy",

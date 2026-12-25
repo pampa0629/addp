@@ -1,10 +1,14 @@
 package service
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
+	"time"
 
+	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/taskprovider"
+	"github.com/google/uuid"
 )
 
 func TestElasticsearchQueryContractUsesNoParameters(t *testing.T) {
@@ -227,5 +231,84 @@ func TestResolveQueryExecutionParametersRejectsUnknownOverride(t *testing.T) {
 	}, map[string]interface{}{"unknown": true})
 	if err == nil {
 		t.Fatal("expected unknown query parameter override to fail")
+	}
+}
+
+func businessWindowQueryContent() map[string]interface{} {
+	return map[string]interface{}{
+		"query_type": "sql",
+		"query":      "SELECT * FROM source WHERE updated_at >= :window_start AND updated_at < :window_end",
+		"query_parameters": []interface{}{
+			map[string]interface{}{"name": "source", "type": "relation", "default": map[string]interface{}{"locator": "addp://engine/12/path/public/events?type=table"}},
+			map[string]interface{}{"name": "window_start", "type": "timestamp"},
+			map[string]interface{}{"name": "window_end", "type": "timestamp"},
+		},
+		"business_window": map[string]interface{}{
+			"source_parameter": "source", "time_column": "updated_at",
+			"start_parameter": "window_start", "end_parameter": "window_end", "boundary": "[start,end)",
+		},
+	}
+}
+
+func TestBusinessWindowQueryContractRequiresExplicitHalfOpenPredicate(t *testing.T) {
+	content := businessWindowQueryContent()
+	contract, err := BuildQueryExecutionContract(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	properties := contract.InputSchema["properties"].(map[string]interface{})
+	if properties["window_start"].(map[string]interface{})["format"] != "date-time" {
+		t.Fatalf("timestamp schema = %#v", properties["window_start"])
+	}
+	if _, _, _, err := resolveQueryPreviewParameters(content, map[string]interface{}{
+		"window_start": "2026-01-01T00:00:00Z", "window_end": "2026-01-01T01:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		"SELECT * FROM source WHERE updated_at BETWEEN :window_start AND :window_end",
+		"SELECT * FROM source WHERE updated_at >= :window_start OR updated_at < :window_end",
+		"SELECT * FROM source WHERE DATE(updated_at) >= :window_start AND DATE(updated_at) < :window_end",
+	} {
+		content["query"] = query
+		if _, err := BuildQueryExecutionContract(content); err == nil {
+			t.Fatalf("expected business window query to be rejected: %s", query)
+		}
+	}
+}
+
+func TestBusinessWindowParametersComeFromFrozenBatch(t *testing.T) {
+	content := businessWindowQueryContent()
+	planned := time.Date(2026, 1, 2, 1, 0, 0, 0, time.UTC)
+	batch, err := commonExecution.BusinessInterval("hour", "Asia/Shanghai", planned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch.ID = uuid.NewString()
+	values, err := businessWindowParameters(content, &batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, ok := values["window_start"].(time.Time)
+	if !ok || !start.Equal(batch.Start.UTC()) {
+		t.Fatalf("window start = %#v", values["window_start"])
+	}
+	if _, err := businessWindowParameters(content, nil); err == nil {
+		t.Fatal("expected missing batch to be rejected")
+	}
+	encoded, err := json.Marshal(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted map[string]interface{}
+	if err := json.Unmarshal(encoded, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	params := map[string]interface{}{"window_start": "old", "window_end": "old"}
+	if err := restoreBusinessWindowParameters(content, params, persisted); err != nil {
+		t.Fatal(err)
+	}
+	if start, ok := params["window_start"].(time.Time); !ok || !start.Equal(batch.Start.UTC()) {
+		t.Fatalf("restored start = %#v", params["window_start"])
 	}
 }

@@ -934,6 +934,8 @@ FRONTEND_REGISTRATION = "scripts/ci/check-frontend-ci-registration.py"
 PLAYWRIGHT_INSTALLER = ".github/actions/prepare-frontend-gate/playwright-ubuntu.sh"
 FRONTEND_OTHER_CI_FILES = frozenset({
     "scripts/ci/check-build-registration.py",
+    "scripts/ci/check-online-ci-registration.py",
+    "scripts/ci/check-online-ci-registration_test.py",
     "scripts/ci/select-image-services.py",
     "scripts/ci/check-frontend-ci-registration_test.py",
     "scripts/ci/check-python-ci-registration.py",
@@ -1788,6 +1790,21 @@ if "Makefile" in files and not MODULE_GATE.gate_input_covers(inputs, "Makefile")
                     if isinstance(stmt, ast.If) and not stmt.orelse and ast.unparse(stmt.test) == "args.runtime_paths":
                         stmt.body = [ast.Pass()]
         if consumer in {"frontend-paths", "frontend-matrix", "platform-checks"}:
+            if consumer in {"frontend-paths", "frontend-matrix"}:
+                platform_helpers = {"_platform_consumer_targets", "platform_swagger_targets",
+                                    "platform_prepare_targets", "PLATFORM_SWAGGER_MODULES",
+                                    "PLATFORM_SWAGGER_FASTAPI"}
+                for node in tree.body:
+                    if isinstance(node, ast.FunctionDef) and node.name == "select_platform_scope":
+                        node.body = [ast.Pass()]
+                tree.body = [node for node in tree.body
+                             if not (isinstance(node, ast.FunctionDef) and node.name in platform_helpers)
+                             and not (isinstance(node, ast.Assign) and len(node.targets) == 1
+                                      and isinstance(node.targets[0], ast.Name)
+                                      and node.targets[0].id in platform_helpers)]
+                if any(isinstance(ref, ast.Name) and ref.id in platform_helpers
+                       for node in tree.body for ref in ast.walk(node)):
+                    return None
             return tree
     if consumer in {"runtime", "platform-python", "go-workspace", "selector-suite"}:
         # Ignore only commands the consumer never runs. Verify every reference
@@ -2316,7 +2333,7 @@ source_kind = {"schedule": "main push", "pull_request": "batch source PR"}.get(
             isinstance(stmt, ast.If) and not stmt.orelse and ast.unparse(stmt.test) ==
             "not (frontend or release_selection or t2_gate) and module_name in PLATFORM_PYTHON_JOBS"
         )]
-    if consumer in {"without-pr-evidence", "frontend"}:
+    if consumer in {"without-pr-evidence", "frontend", "frontend-paths", "frontend-matrix"}:
         if consumer == "without-pr-evidence":
             # Compare the entire path to the Go dispatch. Release evidence
             # and matrix expansion after its unconditional return cannot run.
@@ -2346,8 +2363,20 @@ if args.owner_go_runners:
             # still go through the current classifier individually.
             if isinstance(node, ast.FunctionDef) and node.name in {
                 "scoped_selector_tree", "private_backend_go", "frontend_workflow_unchanged",
+                "select_platform_scope",
             }:
                 node.body = [ast.Pass()]
+        platform_helpers = {"_platform_consumer_targets", "platform_swagger_targets",
+                            "platform_prepare_targets", "PLATFORM_SWAGGER_MODULES",
+                            "PLATFORM_SWAGGER_FASTAPI"}
+        tree.body = [node for node in tree.body
+                     if not (isinstance(node, ast.FunctionDef) and node.name in platform_helpers)
+                     and not (isinstance(node, ast.Assign) and len(node.targets) == 1
+                              and isinstance(node.targets[0], ast.Name)
+                              and node.targets[0].id in platform_helpers)]
+        if any(isinstance(ref, ast.Name) and ref.id in platform_helpers
+               for node in tree.body for ref in ast.walk(node)):
+            return None
         # Frontend and Platform do not enter Release selection. Keep the
         # shared dispatcher and signatures, and reject new helper callers.
         release_helpers = {"release_reads_make_changes", "monitor_service_only"}
@@ -2429,6 +2458,13 @@ if args.owner_go_runners:
         excluded = {"FRONTEND_PRIVATE_STORAGE_INPUTS", "unchanged_platform_consumers",
                     "select_go_workspace", "select_runtime_jobs", "select_platform_scope", "selector_checks_only",
                     "redis_browser_only"}
+        # These helpers are dispatched only by select_platform_scope. Their
+        # implementation belongs to Platform selection and must not make the
+        # frontend or Release consumers appear changed when their inputs stay
+        # identical.
+        excluded.update({"_platform_consumer_targets", "platform_swagger_targets",
+                         "platform_prepare_targets", "PLATFORM_SWAGGER_MODULES",
+                         "PLATFORM_SWAGGER_FASTAPI"})
         commands = {"go_workspace": "select_go_workspace", "runtime_jobs": "select_runtime_jobs",
                     "platform_ci": "select_platform_scope"}
         tree.body = [node for node in tree.body if not (isinstance(node, ast.Import)

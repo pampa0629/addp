@@ -6,6 +6,18 @@
 
 ## 5.2.4 Develop GeoPackage 工作流的精确读写
 
+### 数据动作与工作流写入模式
+
+通用工作流的功能准入继续使用 `develop.data_write.execute`。该权限表示当前主体可以执行已声明的工作流写入，不把目标动作混成一个新的“替换权限”。实际目标仍按适配器、Provider 和所属授权入口单独裁决。
+
+| 工作流模式 | 目标契约 | 失败与权限边界 |
+| --- | --- | --- |
+| `create` | 只新建不存在的目标 | 目标已存在即返回 `TARGET_ALREADY_EXISTS`，不因主体另有写入资格而隐式覆盖 |
+| `replace` | 仅适用于显式声明支持替换的适配器 | 必须在任务中显式填写，沿现有写入功能权限和目标 Provider 规则执行 |
+| create-only 目标 | 挂载文件、`scene_compose` 等仅允许新建的目标 | 适配器在准入阶段拒绝 `replace`，目录 `create` 不授覆盖、追加、修改或删除 |
+
+关系表的 `insert`、`update`、`delete`、`overwrite` 及表对象 `replace` 继续使用《关系表写入授权》的专门裁决。Develop 不调用 Transfer 专用接口，也不把文件目标的目录 `create` 规则扩展到关系表。
+
 同一受控执行支持 NFS GeoPackage 与自包含 NFS TIFF 混合读取。手工根 DAG 也可以一份或两份不同的自包含 NFS TIFF 为全部外部来源，逐目标核准后精确新建一个 NFS GeoPackage 或一至多个全为 COG 的 NFS 文件（目标格式 `tiff`）。System 对每个完整 DataItem 独立核验原 read Grant，按节点与规范路径封存全部源。TIFF 要求可信的 `media/tiff/single` 及唯一主 `image` 引用。纯 TIFF 不允许无输出、多个 GeoPackage 或 GeoPackage 与 COG 混合输出。双源时，每份 TIFF 绑定独立读取节点及真实 DataItem，整组通过当前核验后才能开始读取；成果初始读取期限按所有实际源中的最早有效截止计算。其他普通栅格流程沿原准入。根手动执行可按逐目标授权新建精确 GeoPackage 或 COG 目标。两类成果共享原 Prepare、Release、Provider 无覆盖提交、结果扫描和初始使用权。子执行保持只读。
 
 ### 用户与编排身份

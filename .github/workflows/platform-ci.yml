@@ -274,6 +274,7 @@ jobs:
           ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          ADDP_CI_PLATFORM_SWAGGER_TARGETS: "true"
         run: python3 scripts/test/changed-gate.py --platform-ci
 
       - name: Run documentation checks
@@ -314,6 +315,9 @@ jobs:
           fi
           case "$PLATFORM_CHECKS" in
             test-files) python3 scripts/test/platform_test_scope.py ;;
+            knowledge-backend)
+              make test-platform-preflight
+              ;;
             system|transfer|orchestrator|gateway|common-pool|frontend|raster-curvature|raster-histogram|online-contracts|external-format|preflight|selector)
               python3 scripts/ci/check-python-ci-registration.py --repository .
               bash -n scripts/build/build-images.sh
@@ -380,7 +384,7 @@ jobs:
           openssl version
 
       - name: Prepare Agent Swagger environment
-        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true' && contains(steps.changed-whitespace.outputs.platform_prepare_targets, 'agent')
         uses: ./.github/actions/prepare-python-gate
         with:
           venv-path: agent/backend/venv
@@ -391,7 +395,7 @@ jobs:
           requirements-file: agent/backend/requirements.txt
 
       - name: Prepare Copilot Swagger environment
-        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true' && contains(steps.changed-whitespace.outputs.platform_prepare_targets, 'copilot')
         uses: ./.github/actions/prepare-python-gate
         with:
           venv-path: copilot/backend/venv
@@ -402,7 +406,7 @@ jobs:
           editable-install: ./common-python[dev,inference-langchain]
 
       - name: Prepare Knowledge Swagger environment
-        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true' && contains(steps.changed-whitespace.outputs.platform_prepare_targets, 'knowledge')
         uses: ./.github/actions/prepare-python-gate
         with:
           venv-path: knowledge/backend/venv
@@ -412,14 +416,30 @@ jobs:
           requirements-file: knowledge/backend/requirements.txt
           python-version: "3.12"
 
+      - name: Prepare Knowledge Swagger environment for backend scope
+        if: steps.changed-whitespace.outputs.platform_checks == 'knowledge-backend' && steps.image_control.outputs.only != 'true' && contains(steps.changed-whitespace.outputs.platform_prepare_targets, 'knowledge')
+        uses: ./.github/actions/prepare-python-gate
+        with:
+          venv-path: knowledge/backend/venv
+          cache-dependency-path: |
+            knowledge/backend/requirements.txt
+            common-python/pyproject.toml
+          requirements-file: knowledge/backend/requirements.txt
+          python-version: "3.12"
+
+      - name: Run Knowledge Swagger route coverage for backend scope
+        id: knowledge-backend-gate
+        if: steps.changed-whitespace.outputs.platform_checks == 'knowledge-backend' && steps.image_control.outputs.only != 'true'
+        run: bash scripts/swagger/check-route-coverage.sh knowledge
+
       - name: Prepare Console topology discovery dependencies
-        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true' && contains(steps.changed-whitespace.outputs.platform_prepare_targets, 'console')
         uses: ./.github/actions/prepare-frontend-gate
         with:
           frontend-directory: console/frontend
 
       - name: Prepare Manager geometry discovery dependencies
-        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true' && contains(steps.changed-whitespace.outputs.platform_prepare_targets, 'manager')
         uses: ./.github/actions/prepare-frontend-gate
         with:
           frontend-directory: manager/frontend
@@ -437,6 +457,7 @@ jobs:
           # uses this marker to avoid running the same checks a second time.
           ADDP_PLATFORM_PREPARED: "true"
           PLATFORM_PREFLIGHT: ${{ steps.platform-preflight.outcome }}
+          ADDP_SWAGGER_TARGETS: ${{ steps.changed-whitespace.outputs.swagger_targets }}
         run: make test-platform-checks
 
       - name: Check frontend registration for image-only changes
@@ -635,6 +656,7 @@ jobs:
           RASTER_CURVATURE: ${{ steps.raster-curvature-gate.outcome }}
           SELECTOR: ${{ steps.selector-gate.outcome }}
           PREFLIGHT: ${{ steps.platform-preflight.outcome }}
+          KNOWLEDGE_BACKEND: ${{ steps.knowledge-backend-gate.outcome }}
           FULL: ${{ steps.image_control.outputs.only == 'true' && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
         run: |
           if [[ "$IMAGE_ONLY" == true && "$IMAGE_REGISTRATION" != success ]]; then
@@ -652,6 +674,7 @@ jobs:
             raster-curvature) result=$RASTER_CURVATURE ;;
             selector) result=$SELECTOR ;;
             test-files|preflight) result=$PREFLIGHT ;;
+            knowledge-backend) result=$KNOWLEDGE_BACKEND ;;
             full) result=$FULL ;;
             *) echo "::error::Invalid platform checks selection '$CHECKS'"; exit 1 ;;
           esac
@@ -666,12 +689,13 @@ jobs:
         with:
           gate: Platform consistency
           status: ${{ job.status }}
-          gate-outcome: ${{ steps.image_control.outputs.only == 'true' && steps.image-registration.outcome || steps.changed-whitespace.outputs.platform_checks == 'build-registration' && steps.build-registration-gate.outcome || steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'frontend' && steps.frontend-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'system' || steps.changed-whitespace.outputs.platform_checks == 'orchestrator' || steps.changed-whitespace.outputs.platform_checks == 'gateway' || steps.changed-whitespace.outputs.platform_checks == 'common-pool' || steps.changed-whitespace.outputs.platform_checks == 'transfer') && steps.backend-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'online-contracts' && steps.online-contracts-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-histogram' && steps.raster-histogram-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-curvature' && steps.raster-curvature-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'selector' && steps.selector-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'preflight' || steps.changed-whitespace.outputs.platform_checks == 'test-files') && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
+          gate-outcome: ${{ steps.image_control.outputs.only == 'true' && steps.image-registration.outcome || steps.changed-whitespace.outputs.platform_checks == 'build-registration' && steps.build-registration-gate.outcome || steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'frontend' && steps.frontend-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'system' || steps.changed-whitespace.outputs.platform_checks == 'orchestrator' || steps.changed-whitespace.outputs.platform_checks == 'gateway' || steps.changed-whitespace.outputs.platform_checks == 'common-pool' || steps.changed-whitespace.outputs.platform_checks == 'transfer') && steps.backend-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'online-contracts' && steps.online-contracts-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-histogram' && steps.raster-histogram-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-curvature' && steps.raster-curvature-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'selector' && steps.selector-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'preflight' || steps.changed-whitespace.outputs.platform_checks == 'test-files') && steps.platform-preflight.outcome || steps.changed-whitespace.outputs.platform_checks == 'knowledge-backend' && steps.knowledge-backend-gate.outcome || steps.platform-gate.outcome }}
           failure-stage: >-
             ${{ steps.changed-whitespace.outcome == 'failure' && 'whitespace'
                 || steps.build-registration-gate.outcome == 'failure' && 'build-registration'
                 || steps.documentation-gate.outcome == 'failure' && 'documentation'
                 || steps.platform-preflight.outcome == 'failure' && 'preflight'
+                || steps.knowledge-backend-gate.outcome == 'failure' && 'gate'
                 || steps.image-registration.outcome == 'failure' && 'frontend-registration'
                 || (steps.backend-gate.outcome == 'failure' || steps.online-contracts-gate.outcome == 'failure' || steps.raster-histogram-gate.outcome == 'failure' || steps.raster-curvature-gate.outcome == 'failure' || steps.selector-gate.outcome == 'failure' || steps.platform-gate.outcome == 'failure' || steps.external-format-gate.outcome == 'failure' || steps.frontend-gate.outcome == 'failure') && 'gate'
                 || job.status == 'failure' && steps.platform-gate.outcome != 'success' && 'preparation'
