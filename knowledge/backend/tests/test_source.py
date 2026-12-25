@@ -50,6 +50,15 @@ class TestSourceReaders(unittest.IsolatedAsyncioTestCase):
                     token="addp_at_user", locator=LOCATOR, storage_ref="bucket/doc.pdf"
                 )
 
+        def wrong_format(request):
+            return httpx.Response(200, headers={"content-length": "4"}, content=b"text")
+
+        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", new=httpx.MockTransport(wrong_format).handle_async_request):
+            with self.assertRaises(PermissionError):
+                await InternalSourceReader("https://system.invalid").read(
+                    token="addp_at_user", locator=LOCATOR, storage_ref="bucket/doc.pdf"
+                )
+
     async def test_internal_reader_accepts_utf8_text_sources(self):
         for storage_ref, content in (
             ("bucket/readme.txt", "合成文档".encode()),
