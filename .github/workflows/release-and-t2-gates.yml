@@ -2122,6 +2122,9 @@ jobs:
         run: |
           set -euo pipefail
           test -n "${GITHUB_WORKSPACE:-}"
+          if [[ -e "$GITHUB_WORKSPACE" ]]; then
+            sudo -n chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+          fi
           rm -rf "$GITHUB_WORKSPACE"
           mkdir -p "$GITHUB_WORKSPACE"
           git init --quiet "$GITHUB_WORKSPACE"
