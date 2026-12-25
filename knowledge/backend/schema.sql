@@ -29,9 +29,10 @@ CREATE TABLE pdf_generation (
     tenant bigint NOT NULL, library bigint NOT NULL, engine bigint NOT NULL, item bigint NOT NULL,
     FOREIGN KEY (tenant,library) REFERENCES library(tenant,id),
     generation uuid PRIMARY KEY, digest text NOT NULL,
-    state text NOT NULL CHECK (state IN ('building', 'active', 'retired')),
+    state text NOT NULL CHECK (state IN ('building', 'active', 'failed', 'retired')),
     writer_open boolean NOT NULL DEFAULT true,
-    profile text NOT NULL, model_version bigint, deployment text, parts jsonb
+    profile text NOT NULL, model_version bigint, deployment text, parts jsonb,
+    failure_code text
 );
 CREATE UNIQUE INDEX one_current ON pdf_generation (tenant, library, engine, item)
-    WHERE state <> 'retired';
+    WHERE state IN ('building', 'active');

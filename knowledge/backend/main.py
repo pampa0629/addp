@@ -552,7 +552,7 @@ async def documents(
                 await access.db.execute(
                     """
                     SELECT engine,item,generation,state FROM pdf_generation
-                    WHERE tenant=%s AND library=%s AND state <> 'retired'
+                    WHERE tenant=%s AND library=%s AND state IN ('building','active')
                       AND (engine,item) > (%s,%s)
                     ORDER BY engine,item LIMIT %s
                     """,
@@ -596,7 +596,7 @@ async def documents(
                 await access.db.execute(
                     """
                     SELECT 1 FROM pdf_generation
-                    WHERE tenant=%s AND library=%s AND state <> 'retired'
+                    WHERE tenant=%s AND library=%s AND state IN ('building','active')
                       AND (engine,item) > (%s,%s) LIMIT 1
                     """,
                     (access.user.tenant_id, library, last_engine, last_item),
