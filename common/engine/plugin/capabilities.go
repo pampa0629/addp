@@ -276,6 +276,7 @@ type QueryCapability struct {
 	TableResult      bool                       `json:"table_result,omitempty"`
 	ReadSession      bool                       `json:"read_session,omitempty"`
 	Parameters       *QueryParameterCapability  `json:"parameters,omitempty"`
+	BusinessWindow   *BusinessWindowCapability  `json:"business_window,omitempty"`
 	Federation       *QueryFederationCapability `json:"federation,omitempty"`
 	Analytical       *AnalyticalCapability      `json:"analytical,omitempty"`
 }
@@ -284,6 +285,17 @@ type QueryParameterCapability struct {
 	Supported bool     `json:"supported"`
 	Languages []string `json:"languages"`
 	Types     []string `json:"types"`
+}
+
+// BusinessWindowCapability describes the provider guarantees required by a
+// Develop SQL business-window read.
+type BusinessWindowCapability struct {
+	Supported        bool     `json:"supported"`
+	Boundary         string   `json:"boundary"`
+	Timezone         string   `json:"timezone"`
+	MinimumPrecision int      `json:"minimum_precision"`
+	RelationBinding  string   `json:"relation_binding"`
+	SourceTypes      []string `json:"source_types"`
 }
 
 type QueryFederationCapability struct {
