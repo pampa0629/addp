@@ -356,6 +356,15 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         await self.call(1, "GET", BASE, 403)
         self.assertEqual(self.reads, 0)
 
+    async def test_join_request_is_reviewed_by_library_owner(self):
+        await self.call(2, "POST", self.library + "/join-requests", 201)
+        await self.call(2, "GET", self.library + "/join-requests", 403)
+        requests = await self.call(1, "GET", self.library + "/join-requests", 200)
+        self.assertEqual(requests.json(), [{"membership": "2", "status": "pending"}])
+        await self.call(1, "PUT", self.library + "/join-requests/2", 200, json={"status": "approved"})
+        self.assertEqual((await self.call(2, "GET", BASE, 200)).json()["total"], 1)
+        self.assertEqual((await self.call(1, "GET", self.library + "/join-requests", 200)).json(), [])
+
     async def test_library_editor_role_and_directory_tree(self):
         await self.call(2, "GET", self.library + "/directories", 403)
         await self.call(2, "POST", self.library + "/directories", 403, json={"name": "未授权"})
