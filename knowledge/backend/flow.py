@@ -253,6 +253,39 @@ class Knowledge:
         await self._require(access, doc, generation, digest, "active")
         return hits
 
+    async def search_library(self, access: Access, tenant: int, library: int, query: str) -> list[Hit]:
+        """Search active generations in one library and recheck each source grant."""
+        if access.user.tenant_id != tenant or type(library) is not int or library <= 0:
+            raise PermissionError("unavailable library")
+        rows = await (
+            await self.db.execute(
+                "SELECT generation,engine,item,digest,parts FROM pdf_generation "
+                "WHERE tenant=%s AND library=%s AND state='active'",
+                (tenant, library),
+            )
+        ).fetchall()
+        active = {
+            generation.hex: (Document(tenant, library, engine, item), digest, parts)
+            for generation, engine, item, digest, parts in rows
+        }
+        ids = await self.index.search_library(tenant, library, query)
+        hits = []
+        for candidate in ids:
+            generation_hex, separator, part_text = candidate.rpartition("_")
+            if not separator or not part_text.isdigit() or generation_hex not in active:
+                continue
+            doc, digest, parts = active[generation_hex]
+            part = int(part_text)
+            if part < 0 or part >= len(parts):
+                continue
+            try:
+                await self._require(access, doc, UUID(hex=generation_hex), digest, "active")
+            except (PermissionError, ValueError):
+                continue
+            loc = parts[part]["location"]
+            hits.append(Hit(Citation(doc, UUID(hex=generation_hex), part), parts[part]["text"], loc["page"], tuple(loc["bbox"])))
+        return hits
+
     async def open(self, access: Access, citation: Citation):
         doc = citation.document
         require_user(access, doc)

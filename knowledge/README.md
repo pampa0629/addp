@@ -28,6 +28,7 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 | POST D | 关联并构建，返回 generation UUID。保存该值用于刷新和解绑。 |
 | POST G/refresh | 替换指定生效版本，返回新 generation。旧版立即撤出，失败后须重新关联。 |
 | POST D/search | `{"query":"汛期起始时间"}`，最多返回五个片段及 generation、part、页码和归一化边框。 |
+| POST `/{library}/search` | `{"query":"汛期起始时间"}`，在库内所有有效版本中检索，返回最多 20 个片段及 engine_id、item_id、generation、part、页码和归一化边框。每个候选都会重新核验当前来源权限。 |
 | GET G/citations/{part} | 重新核验并返回完整 PDF，使用检索返回的页码和位置定位。 |
 | DELETE G | 仅撤出该关联的指定版本。清理失败可对同一版本重试。 |
 
