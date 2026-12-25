@@ -161,6 +161,33 @@ class ChangedGateTest(unittest.TestCase):
         MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_BEFORE": "0" * 40})
         self.assertIn("platform_checks=full", output.read_text())
 
+    def test_oceanbase_common_cluster_gate_isolated_from_image_build(self):
+        cluster = "test-platform-oceanbase-cluster-runner"
+        before = (".PHONY: test-common-oceanbase test-common-opengauss\n\n"
+                  "test-common-oceanbase:\n\t@bash scripts/test/common-oceanbase-gate.sh\n\n"
+                  f"test-platform-oceanbase-cluster-runner:\n"
+                  "\t@bash -n scripts/test/platform-oceanbase-cluster.sh\n"
+                  "\t@python3 -m unittest scripts/test/platform-oceanbase-cluster_test.py\n\n"
+                  f"test-platform-checks:\n\t@$(MAKE) {cluster}\n")
+        after = before.replace(
+            "test-platform-oceanbase-cluster-runner:\n"
+            "\t@bash -n scripts/test/platform-oceanbase-cluster.sh\n",
+            "test-common-oceanbase-cluster: ## dedicated gate\n"
+            "\t@bash scripts/test/common-oceanbase-cluster-gate.sh\n\n"
+            "test-platform-oceanbase-cluster-runner:\n"
+            "\t@bash -n scripts/test/platform-oceanbase-cluster.sh\n"
+            "\t@bash -n scripts/test/common-oceanbase-cluster-gate.sh\n"
+            "\t@set +e; ADDP_OCEANBASE_3NODE_RUNNER=0 bash scripts/test/common-oceanbase-cluster-gate.sh >/dev/null 2>&1; test $$? -eq 2\n",
+        )
+        after = after.replace(
+            ".PHONY: test-common-oceanbase test-common-opengauss",
+            ".PHONY: test-common-oceanbase test-common-oceanbase-cluster test-common-opengauss", 1,
+        )
+        base = self.commit_makefile(before)
+        head = self.commit_makefile(after)
+        self.assertEqual({"test-platform-oceanbase-local-vm-runner", "test-platform-checks"},
+                         MODULE.scoped_make_changes(self.repository, base, head))
+
     def test_platform_ownership_checks_run_first_without_changing_product_inputs(self):
         current = (SCRIPT.parents[2] / "Makefile").read_text()
         header = "test-platform-checks:\n"
