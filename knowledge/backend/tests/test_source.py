@@ -8,7 +8,6 @@ from source import InternalSourceReader, ManagerSourceReader
 
 PDF = b"%PDF-1.7\nsynthetic"
 LOCATOR = "addp://engine/4/path/bucket/doc.pdf?type=object&item_id=7"
-TEXT_LOCATOR = "addp://engine/4/path/bucket/guide.md?type=object&item_id=8"
 
 
 class TestSourceReaders(unittest.IsolatedAsyncioTestCase):
@@ -41,19 +40,7 @@ class TestSourceReaders(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-    async def test_internal_reader_accepts_utf8_text_sources(self):
-        text = "# synthetic\n\nKnowledge".encode()
-
-        def remote(request):
-            return httpx.Response(200, headers={"content-length": str(len(text))}, content=text)
-
-        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", new=httpx.MockTransport(remote).handle_async_request):
-            result = await InternalSourceReader("https://system.invalid").read(
-                token="addp_at_user", locator=TEXT_LOCATOR, storage_ref="bucket/guide.md"
-            )
-        self.assertEqual(result, text)
-
-    async def test_internal_reader_rejects_range_and_wrong_source_format(self):
+    async def test_internal_reader_rejects_range_and_non_pdf(self):
         def remote(request):
             return httpx.Response(200, headers={"content-length": "4", "content-range": "bytes 0-3/4"}, content=b"%PDF")
 
@@ -71,6 +58,41 @@ class TestSourceReaders(unittest.IsolatedAsyncioTestCase):
                 await InternalSourceReader("https://system.invalid").read(
                     token="addp_at_user", locator=LOCATOR, storage_ref="bucket/doc.pdf"
                 )
+
+    async def test_internal_reader_accepts_utf8_text_sources(self):
+        for storage_ref, content in (
+            ("bucket/readme.txt", "合成文档".encode()),
+            ("bucket/readme.md", b"# Synthetic"),
+            ("bucket/readme.markdown", b"## Synthetic"),
+        ):
+            def remote(request, content=content):
+                return httpx.Response(200, headers={"content-length": str(len(content))}, content=content)
+
+            with patch.object(
+                httpx.AsyncHTTPTransport,
+                "handle_async_request",
+                new=httpx.MockTransport(remote).handle_async_request,
+            ):
+                result = await InternalSourceReader("https://system.invalid").read(
+                    token="addp_at_user", locator=LOCATOR, storage_ref=storage_ref
+                )
+            self.assertEqual(result, content)
+
+    async def test_internal_reader_rejects_unsupported_or_invalid_text_sources(self):
+        cases = (("bucket/data.csv", b"a,b"), ("bucket/readme.txt", b"\xff\xfe"))
+        for storage_ref, content in cases:
+            def remote(request, content=content):
+                return httpx.Response(200, headers={"content-length": str(len(content))}, content=content)
+
+            with patch.object(
+                httpx.AsyncHTTPTransport,
+                "handle_async_request",
+                new=httpx.MockTransport(remote).handle_async_request,
+            ):
+                with self.assertRaises(PermissionError):
+                    await InternalSourceReader("https://system.invalid").read(
+                        token="addp_at_user", locator=LOCATOR, storage_ref=storage_ref
+                    )
 
     async def test_manager_reader_keeps_engine_guard(self):
         def remote(request):
