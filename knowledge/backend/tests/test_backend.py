@@ -123,6 +123,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.revoke_on_retry = False
         self.lose_maintenance = False
         self.revoke_on_search = False
+        self.fail_parse = False
         self.tokens = {f"Bearer addp_at_{secrets.token_hex(16)}": i for i in (1, 2)}
         self.service_token = "addp_at_" + secrets.token_hex(16)
         self.enterContext(
@@ -164,6 +165,8 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
 
     async def parse(self, check, read, digest):
         await check()
+        if self.fail_parse:
+            raise ValueError("synthetic parser failure")
         data = await read()
         self.assertEqual(sha256(data).hexdigest(), digest)
         if self.lose_maintenance:
@@ -174,6 +177,31 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                 "location": {"page": 1, "bbox": [0, 0, 1, 1], "source_hash": digest, "type": "pdf"},
             }
         ]
+
+    async def test_failed_generation_is_recorded_and_can_retry(self):
+        self.fail_parse = True
+        response = await self.call(1, "POST", self.path, 503)
+        self.assertEqual(response.json()["error_code"], "unavailable")
+        failed = await (
+            await self.db.execute(
+                "SELECT state,failure_code,writer_open FROM pdf_generation "
+                "WHERE tenant=%s AND library=%s AND engine=%s AND item=%s",
+                (self.tenant, int(self.library.rsplit("/", 1)[-1]), 4, 7),
+            )
+        ).fetchall()
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0], ("failed", "publication_failed", False))
+
+        self.fail_parse = False
+        retried = await self.call(1, "POST", self.path, 201)
+        active = await (
+            await self.db.execute(
+                "SELECT state FROM pdf_generation WHERE tenant=%s AND library=%s AND engine=%s AND item=%s",
+                (self.tenant, int(self.library.rsplit("/", 1)[-1]), 4, 7),
+            )
+        ).fetchall()
+        self.assertEqual(sorted(row[0] for row in active), ["active", "failed"])
+        self.assertNotEqual(retried.json()["generation"], response.json().get("generation"))
 
     def remote(self, request):
         path = request.url.path
