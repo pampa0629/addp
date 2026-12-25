@@ -407,7 +407,18 @@ jobs:
           editable-install: ./common-python[dev,inference-langchain]
 
       - name: Prepare Knowledge Swagger environment
-        if: (steps.changed-whitespace.outputs.platform_checks == 'full' || steps.changed-whitespace.outputs.platform_checks == 'knowledge-backend') && steps.image_control.outputs.only != 'true' && contains(steps.changed-whitespace.outputs.platform_prepare_targets, 'knowledge')
+        if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true' && contains(steps.changed-whitespace.outputs.platform_prepare_targets, 'knowledge')
+        uses: ./.github/actions/prepare-python-gate
+        with:
+          venv-path: knowledge/backend/venv
+          cache-dependency-path: |
+            knowledge/backend/requirements.txt
+            common-python/pyproject.toml
+          requirements-file: knowledge/backend/requirements.txt
+          python-version: "3.12"
+
+      - name: Prepare Knowledge Swagger environment for backend scope
+        if: steps.changed-whitespace.outputs.platform_checks == 'knowledge-backend' && steps.image_control.outputs.only != 'true' && contains(steps.changed-whitespace.outputs.platform_prepare_targets, 'knowledge')
         uses: ./.github/actions/prepare-python-gate
         with:
           venv-path: knowledge/backend/venv

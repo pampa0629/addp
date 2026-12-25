@@ -481,8 +481,7 @@ def validate_registration(repository: Path) -> list[str]:
                            " && steps.changed-whitespace.outputs.platform_checks != 'build-registration'")
         full_platform_scope = "        if: steps.changed-whitespace.outputs.platform_checks == 'full'"
         full_platform_scopes = {full_platform_scope, full_platform_scope + " && steps.image_control.outputs.only != 'true'"}
-        knowledge_preparation_scope = ("        if: (steps.changed-whitespace.outputs.platform_checks == 'full' || "
-                                      "steps.changed-whitespace.outputs.platform_checks == 'knowledge-backend') && "
+        knowledge_preparation_scope = ("        if: steps.changed-whitespace.outputs.platform_checks == 'knowledge-backend' && "
                                       "steps.image_control.outputs.only != 'true' && "
                                       "contains(steps.changed-whitespace.outputs.platform_prepare_targets, 'knowledge')")
         def full_platform_condition(step: str) -> bool:
