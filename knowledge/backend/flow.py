@@ -208,7 +208,8 @@ class Knowledge:
             # Retired writers can still have pending index tasks. Keep their receipt until they return.
             await self.db.execute(
                 "UPDATE pdf_generation SET writer_open=false, "
-                "state=CASE WHEN state='building' THEN 'retired' ELSE state END "
+                "state=CASE WHEN state='building' THEN 'failed' ELSE state END, "
+                "failure_code=CASE WHEN state='building' THEN COALESCE(failure_code, 'publication_failed') ELSE failure_code END "
                 "WHERE generation=%s",
                 (generation,),
             )
@@ -280,12 +281,14 @@ class Knowledge:
         retired = await (
             await self.db.execute(
                 "SELECT generation FROM pdf_generation "
-                f"WHERE {MATCH} AND state='retired' AND NOT writer_open",
+                f"WHERE {MATCH} AND state IN ('failed','retired') AND NOT writer_open",
                 doc.key,
             )
         ).fetchall()
         for (generation,) in retired:
             await self.index.remove(generation)
+            # Keep failed generations as an auditable retry record. Retired
+            # generations are removed after their external index is cleared.
             await self.db.execute(
                 "DELETE FROM pdf_generation WHERE generation=%s AND state='retired'", (generation,)
             )
