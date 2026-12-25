@@ -13,6 +13,16 @@ CREATE TABLE library_member (
     PRIMARY KEY (tenant,library,membership),
     FOREIGN KEY (tenant,library) REFERENCES library(tenant,id)
 );
+CREATE TABLE library_join_request (
+    tenant bigint NOT NULL,
+    library bigint NOT NULL,
+    membership bigint NOT NULL CHECK (membership > 0),
+    status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+    requested_at timestamptz NOT NULL DEFAULT now(),
+    decided_at timestamptz,
+    PRIMARY KEY (tenant, library, membership),
+    FOREIGN KEY (tenant, library) REFERENCES library(tenant,id)
+);
 CREATE TABLE library_directory (
     tenant bigint NOT NULL,
     library bigint NOT NULL,

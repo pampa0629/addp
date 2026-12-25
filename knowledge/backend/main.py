@@ -252,6 +252,15 @@ class Member(BaseModel):
     role: str
 
 
+class JoinRequest(BaseModel):
+    membership: str
+    status: str
+
+
+class JoinDecision(Body):
+    status: str = Field(pattern="^(approved|rejected)$")
+
+
 class LibraryPage(BaseModel):
     data: list[Library]
     total: int
@@ -676,6 +685,82 @@ async def allow(library: ID, membership: ID, ctx: Current) -> Response:
         (access.user.tenant_id, library, membership),
     )
     return Response(status_code=204)
+
+
+@api.post(
+    "/{library}/join-requests",
+    status_code=201,
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
+    summary="申请加入知识库 | Request library membership",
+    description="申请人提交加入申请，由知识库维护者审核。 | Request access for the library owner to review.",
+)
+async def request_join(library: ID, ctx: Current) -> JoinRequest:
+    access = ctx.access
+    await access.library_exists(library)
+    membership = access.user.tenant_membership_id
+    await access.db.execute(
+        """INSERT INTO library_join_request(tenant,library,membership)
+           VALUES (%s,%s,%s) ON CONFLICT (tenant,library,membership) DO UPDATE
+           SET status='pending', requested_at=now(), decided_at=NULL""",
+        (access.user.tenant_id, library, membership),
+    )
+    return JoinRequest(membership=str(membership), status="pending")
+
+
+@api.get(
+    "/{library}/join-requests",
+    response_model=list[JoinRequest],
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
+    summary="查看加入申请 | List library join requests",
+    description="仅知识库维护者可查看待处理申请。 | Only the library owner can review requests.",
+)
+async def join_requests(library: ID, ctx: Current) -> list[JoinRequest]:
+    access = ctx.access
+    await access.library_owner(library)
+    rows = await (
+        await access.db.execute(
+            """SELECT membership,status FROM library_join_request
+               WHERE tenant=%s AND library=%s AND status='pending'
+               ORDER BY requested_at,membership""",
+            (access.user.tenant_id, library),
+        )
+    ).fetchall()
+    return [JoinRequest(membership=str(row[0]), status=row[1]) for row in rows]
+
+
+@api.put(
+    "/{library}/join-requests/{membership}",
+    status_code=200,
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE, "iam.tenant_membership.read"),
+    summary="审核加入申请 | Review a library join request",
+    description="维护者批准后加入查看成员，拒绝则保留拒绝记录。 | Approve adds a viewer, rejection keeps an audit record.",
+)
+async def review_join(library: ID, membership: ID, body: JoinDecision, ctx: Current) -> JoinRequest:
+    access = ctx.access
+    await access.library(library, True)
+    await access.require_permission("iam.tenant_membership.read")
+    await access.require_reader_target(membership)
+    row = await (
+        await access.db.execute(
+            """SELECT status FROM library_join_request
+               WHERE tenant=%s AND library=%s AND membership=%s""",
+            (access.user.tenant_id, library, membership),
+        )
+    ).fetchone()
+    if row is None or row[0] != "pending":
+        raise PermissionError
+    if body.status == "approved":
+        await access.db.execute(
+            """INSERT INTO library_member(tenant,library,membership,role)
+               VALUES (%s,%s,%s,'viewer') ON CONFLICT DO NOTHING""",
+            (access.user.tenant_id, library, membership),
+        )
+    await access.db.execute(
+        """UPDATE library_join_request SET status=%s,decided_at=now()
+           WHERE tenant=%s AND library=%s AND membership=%s""",
+        (body.status, access.user.tenant_id, library, membership),
+    )
+    return JoinRequest(membership=str(membership), status=body.status)
 
 
 @api.put(
