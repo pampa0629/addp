@@ -14,10 +14,25 @@ import (
 
 	commonClient "github.com/addp/common/client"
 	engineplugin "github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/doris"
 	"github.com/addp/common/engine/plugins/postgresql"
 	supermapworkflow "github.com/addp/common/engine/plugins/supermap_workflow"
 	commonModels "github.com/addp/common/models"
 )
+
+func TestMetadataScanCandidatesExcludesDorisReplica(t *testing.T) {
+	tenantID := uint(7)
+	engines := []*commonModels.Engine{
+		{ID: 17, TenantID: &tenantID, EngineType: "doris", Name: "Business Doris"},
+		{ID: 48, TenantID: &tenantID, EngineType: "doris", Name: "Business Doris replica", ConnectionInfo: commonModels.ConnectionInfo{doris.ReplicaSourceKey: float64(17)}},
+		{ID: 2, TenantID: &tenantID, EngineType: "postgresql", Name: "Business PostgreSQL"},
+	}
+
+	candidates := metadataScanCandidates(engines)
+	if len(candidates) != 2 || candidates[0].ID != 17 || candidates[1].ID != 2 {
+		t.Fatalf("metadataScanCandidates() = %#v, want primary Doris and PostgreSQL only", candidates)
+	}
+}
 
 func TestEngineServiceUsesTenantBearerAndIsolatesConnectionCache(t *testing.T) {
 	t.Parallel()

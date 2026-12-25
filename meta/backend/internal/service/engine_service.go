@@ -12,6 +12,7 @@ import (
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/engine/instanceprovider"
 	engineplugin "github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/doris"
 	"github.com/addp/common/engine/plugins/icebergrest"
 	supermapworkflow "github.com/addp/common/engine/plugins/supermap_workflow"
 	engineselection "github.com/addp/common/engine/selection"
@@ -174,6 +175,7 @@ func (s *EngineService) GetEnginesWithStats(tenantID uint) ([]*models.ResourceWi
 	if err != nil {
 		return nil, err
 	}
+	engines = metadataScanCandidates(engines)
 	if len(engines) == 0 {
 		return []*models.ResourceWithStats{}, nil
 	}
@@ -186,4 +188,20 @@ func (s *EngineService) GetEnginesWithStats(tenantID uint) ([]*models.ResourceWi
 		result = append(result, buildResourceWithStats(resource, stats))
 	}
 	return result, nil
+}
+
+// metadataScanCandidates excludes Doris read-only replicas from Meta's scan
+// control-plane list. Replicas remain registered and available to consumers
+// such as Trino, but System intentionally denies their engine-detail lookup.
+// Keeping them out of this list prevents that deliberate 403 from aborting the
+// complete tenant engine response.
+func metadataScanCandidates(engines []*commonModels.Engine) []*commonModels.Engine {
+	result := make([]*commonModels.Engine, 0, len(engines))
+	for _, engine := range engines {
+		if engine == nil || (engine.EngineType == "doris" && doris.IsReplica(engineplugin.ConnectionInfo(engine.ConnectionInfo))) {
+			continue
+		}
+		result = append(result, engine)
+	}
+	return result
 }
