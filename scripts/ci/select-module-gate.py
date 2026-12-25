@@ -1563,12 +1563,17 @@ if "scripts/build/build-images.sh" in paths and added_frontend_image(repository,
                         return None
                     continue
                 if node.name == "guidance_document":
+                    guidance_bodies = {
+                        "return path in {'AGENTS.md', 'CLAUDE.md', 'docs/projects/hunan-bigdata/AGENTS.md', "
+                        "'docs/projects/guoneng/AGENTS.md'} or path in MODULE_DOCUMENTATION or path in "
+                        "MODULE_GUIDE_PATHS or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith('.md'))",
+                        "return path in {'AGENTS.md', 'CLAUDE.md', 'docs/projects/hunan-bigdata/AGENTS.md', "
+                        "'docs/projects/guoneng/AGENTS.md'} or path in MODULE_DOCUMENTATION or path in "
+                        "MODULE_GUIDE_PATHS or (path.startswith('knowledge/docs/') and path.endswith('.md')) or "
+                        "(path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith('.md'))",
+                    }
                     if (node.decorator_list or ast.unparse(node.args) != "path: str" or len(node.body) != 1
-                            or ast.unparse(node.body[0]) != (
-                                "return path in {'AGENTS.md', 'CLAUDE.md', 'docs/projects/hunan-bigdata/AGENTS.md', "
-                                "'docs/projects/guoneng/AGENTS.md'} or path in MODULE_DOCUMENTATION or path in "
-                                "MODULE_GUIDE_PATHS or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith('.md'))"
-                            )):
+                            or ast.unparse(node.body[0]) not in guidance_bodies):
                         return None
                     continue
                 if (node.name == "requires_platform_review" and not node.decorator_list

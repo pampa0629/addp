@@ -762,6 +762,7 @@ def guidance_document(path: str) -> bool:
     return (path in {"AGENTS.md", "CLAUDE.md", "docs/projects/hunan-bigdata/AGENTS.md",
                      "docs/projects/guoneng/AGENTS.md"}
             or path in MODULE_DOCUMENTATION or path in MODULE_GUIDE_PATHS
+            or path.startswith("knowledge/docs/") and path.endswith(".md")
             or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md")))
 
 
