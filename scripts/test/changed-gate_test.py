@@ -224,6 +224,17 @@ class ChangedGateTest(unittest.TestCase):
             "ADDP_CI_HEAD": head, "ADDP_CI_PR_BASE": base, "GITHUB_OUTPUT": str(output),
         })
         self.assertIn("platform_checks=build-registration", output.read_text())
+        plan = subprocess.check_output([
+            sys.executable, str(SCRIPT), "--repository", str(self.repository),
+            "--base-ref", base, "--dry-run",
+        ], text=True)
+        self.assertIn(
+            "OceanBase T0: make test-python-ci-registration test-build-registration "
+            "test-platform-oceanbase-cluster-runner",
+            plan,
+        )
+        self.assertNotIn("==> platform T0: make test-platform", plan)
+        self.assertNotIn("frontend T1/T3", plan)
 
         base_workflow.write_text(base_workflow.read_text().replace(
             "    runs-on: [linux, oceanbase-3node]\n", "    runs-on: [ubuntu-latest]\n"))
