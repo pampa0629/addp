@@ -484,11 +484,14 @@ def validate_registration(repository: Path) -> list[str]:
         knowledge_preparation_scope = ("        if: steps.changed-whitespace.outputs.platform_checks == 'knowledge-backend' && "
                                       "steps.image_control.outputs.only != 'true' && "
                                       "contains(steps.changed-whitespace.outputs.platform_prepare_targets, 'knowledge')")
+        knowledge_gate_scope = ("        if: steps.changed-whitespace.outputs.platform_checks == 'knowledge-backend' && "
+                                "steps.image_control.outputs.only != 'true'")
         def full_platform_condition(step: str) -> bool:
             conditions = re.findall(r"(?m)^        if:.*$", step)
             return len(conditions) == 1 and conditions[0].startswith(full_platform_scope)
         def allowed_preparation_condition(step: str) -> bool:
-            return full_platform_condition(step) or knowledge_preparation_scope in step.splitlines()
+            return (full_platform_condition(step) or knowledge_preparation_scope in step.splitlines()
+                    or knowledge_gate_scope in step.splitlines())
         # Full PR checks also need the pinned Redis identity fixture.
         checkouts = [step for step in consistency_steps if "uses: actions/checkout@" in step]
         history_scope = ("        if: github.event_name == 'pull_request' && "
@@ -555,7 +558,6 @@ def validate_registration(repository: Path) -> list[str]:
             '            test-files) python3 scripts/test/platform_test_scope.py ;;',
             '            knowledge-backend)',
             '              make test-platform-preflight',
-            '              bash scripts/swagger/check-route-coverage.sh knowledge',
             '              ;;',
             '            system|transfer|orchestrator|gateway|common-pool|frontend|raster-curvature|raster-histogram|online-contracts|external-format|preflight|selector)',
             '              python3 scripts/ci/check-python-ci-registration.py --repository .',
@@ -583,6 +585,21 @@ def validate_registration(repository: Path) -> list[str]:
             or re.sub(r"^name: [^\n]+\n        ", "", preflight_steps[0]).strip().splitlines() != expected_preflight
         ):
             errors.append("Platform CI must run platform preflight once, immediately after whitespace checks")
+        knowledge_gate_steps = [step for step in consistency_steps if "id: knowledge-backend-gate" in step]
+        # Minimal workflow fixtures used by this checker may omit the Knowledge
+        # selector entirely. Only require the dedicated gate when the workflow
+        # actually advertises the knowledge-backend branch.
+        has_knowledge_scope = (
+            any("            knowledge-backend)" in step for step in preflight_steps)
+            and any(knowledge_preparation_scope in step.splitlines() for step in consistency_steps)
+        )
+        if has_knowledge_scope and (
+            len(knowledge_gate_steps) != 1
+            or knowledge_gate_scope not in knowledge_gate_steps[0].splitlines()
+            or "        run: bash scripts/swagger/check-route-coverage.sh knowledge" not in knowledge_gate_steps[0].splitlines()
+            or consistency_steps.index(knowledge_gate_steps[0]) <= consistency_steps.index(preflight_steps[0])
+        ):
+            errors.append("Knowledge backend scope must run Swagger route coverage after its Python environment preparation")
         checks_steps = [step for step in consistency_steps if re.search(
             r"(?m)^(?: {8})?run: make test-platform-checks[ \t]*$", step
         )]
