@@ -52,3 +52,23 @@ func setTenantAuthContextForTest(c *gin.Context, tenantID, userID uint) {
 		panic(err)
 	}
 }
+
+func setTenantAuthContextWithPermissionsForTest(c *gin.Context, tenantID, userID uint, permissions ...string) {
+	setTenantAuthContextForTest(c, tenantID, userID)
+	authContext, ok := authmiddleware.AuthContextFromGin(c)
+	if !ok {
+		panic("auth context missing")
+	}
+	tenantIDText := strconv.FormatUint(uint64(tenantID), 10)
+	authContext.Authorization.RoleAssignments = []commonauth.RoleAssignment{{
+		AssignmentID: "1",
+		RoleKey:      "test.role",
+		Scope:        commonauth.AssignmentScope{Type: "tenant", TenantID: &tenantIDText},
+		Permissions:  append([]string(nil), permissions...),
+		SourceType:   "manual",
+		ValidFrom:    authContext.Authentication.AuthenticatedAt.Add(-time.Hour),
+	}}
+	if err := authmiddleware.SetAuthContextForGin(c, authContext); err != nil {
+		panic(err)
+	}
+}
