@@ -430,6 +430,33 @@ async def libraries(
     )
 
 
+@api.get(
+    "/{library}",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
+    summary="查看知识库 | Get a library",
+    description="仅返回当前租户内本人创建或已加入的知识库。 | Return a library visible to the current tenant member.",
+)
+async def get_library(library: ID, ctx: Current) -> Library:
+    access = ctx.access
+    await access.require_permission(KNOWLEDGE_LIBRARY_READ)
+    member = access.user.tenant_membership_id
+    row = await (
+        await access.db.execute(
+            """
+            SELECT l.id, l.name FROM library l
+            WHERE l.tenant=%s AND l.id=%s AND (l.owner_membership=%s OR EXISTS (
+                SELECT 1 FROM library_member m
+                WHERE m.tenant=l.tenant AND m.library=l.id AND m.membership=%s
+            ))
+            """,
+            (access.user.tenant_id, library, member, member),
+        )
+    ).fetchone()
+    if row is None:
+        raise PermissionError
+    return Library(id=str(row[0]), name=row[1])
+
+
 @api.post(
     "",
     status_code=201,
