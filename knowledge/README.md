@@ -2,7 +2,7 @@
 
 首版处理已由 Meta 扫描的 RustFS 单对象文本 PDF。一个请求处理一个库中的一份文档。原件留在 Business，Knowledge 保存关联、生效版本和分块，Meilisearch 保存派生文本，启用 Inference 后还可保存向量。**分块可能覆盖全文**，数据库、搜索索引、备份和模型输入都需要按来源敏感度管理。
 
-本目录提供独立 FastAPI 应用、[OpenAPI](backend/openapi.json)、[WeKnora 版本与定制记录](weknora/README.md)和[隔离验证](pilot/README.md)。[前端](frontend/)已登记到 Console、开发启动及 Compose 静态镜像。本机开发可按需启动后端并通过 System 注册到 Gateway。支持按关键词检索单份文档，不需要模型。没有文档目录接口、自动刷新、全库搜索、问答、OCR 或直接上传入口。
+本目录提供独立 FastAPI 应用、[OpenAPI](backend/openapi.json)、[WeKnora 版本与定制记录](weknora/README.md)和[隔离验证](pilot/README.md)。[前端](frontend/)已登记到 Console、开发启动及 Compose 静态镜像。本机开发可按需启动后端并通过 System 注册到 Gateway。支持按关键词检索单份文档，不需要模型。现已提供库内已关联文档列表和索引状态展示，仍未提供自动刷新、全库搜索、问答、OCR 或直接上传入口。
 
 ## 工作区
 
@@ -11,7 +11,7 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 完整 Compose 发布包含 `knowledge-frontend`。按模块发布时，在 `system-meta-gateway` 范围的 `ADDP_DEPLOYMENT_MODULES` 中选择 `knowledge` 只增加这个静态前端，不启动 Knowledge 后端或初始化其数据库。
 
 - 租户内具有使用或创建权限的账号可进入。仅有创建权限时不请求库列表。有使用权限时可分页查看本人创建或已经加入的库。
-- 选库后，使用 Meta 目录选择 RustFS 上已扫描的单对象 PDF。知道文档已有索引时可直接检索，命中后按页回看。具备维护权限时显示维护操作，后端还会检查本人是否为该库维护者。
+- 选库后，先显示已经关联且当前仍通过 Meta 目录可见性核验的文档和索引状态。列表只返回安全定位信息，不读取原件、索引分块、Meilisearch 或 Inference。使用 Meta 目录选择 RustFS 上已扫描的单对象 PDF。知道文档已有索引时可直接检索，命中后按页回看。具备维护权限时显示维护操作，后端还会检查本人是否为该库维护者。
 - 关联成功或检索命中后才能获得版本编号，进而刷新或解除关联。切库、刷新列表、重新选择文档会清除页面暂存的版本、片段及引用。未命中且无当前版本时，暂不能从界面维护旧索引。
 - 运行 `make test-knowledge-frontend` 验证页面、权限和构建。浏览器测试使用隔离端口和模拟接口，不读取业务存储，也不验证真实 PDF 的渲染。
 
@@ -23,10 +23,12 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 | --- | --- |
 | GET 前缀本身 | 按编号降序返回本人创建和已加入的库。传 `page` 和 `page_size`，默认第 1 页、20 条，上限 100 条。返回 `data`、`total`、`page`、`page_size` 和 `total_pages`，每个库仅含字符串 id 和名称 name。 |
 | POST 前缀本身 | `{"name":"水利资料"}`，返回库编号和名称。记录返回的 id。 |
+| GET `/{library}/documents` | 列出当前库中已关联、非 retired 且同时通过当前 Meta 目录可见性核验的单对象 PDF。传 `limit`，默认 20、上限 100；可传不透明 `cursor` 续查。返回文档名称、来源定位、引擎与数据项编号、索引状态和分页信息。仅实际维护者获得 generation，普通成员不会得到版本编号。此接口不读取原件、索引分块、Meilisearch 或 Inference。 |
 | PUT、DELETE `/{library}/readers/{membership}` | 加入、移除使用者。使用 System 当前租户成员关系编号。 |
 | POST D | 关联并构建，返回 generation UUID。保存该值用于刷新和解绑。 |
 | POST G/refresh | 替换指定生效版本，返回新 generation。旧版立即撤出，失败后须重新关联。 |
 | POST D/search | `{"query":"汛期起始时间"}`，最多返回五个片段及 generation、part、页码和归一化边框。 |
+| POST `/{library}/search` | `{"query":"汛期起始时间"}`，在库内所有有效版本中检索，返回最多 20 个片段及 engine_id、item_id、generation、part、页码和归一化边框。每个候选都会重新核验当前来源权限。 |
 | GET G/citations/{part} | 重新核验并返回完整 PDF，使用检索返回的页码和位置定位。 |
 | DELETE G | 仅撤出该关联的指定版本。清理失败可对同一版本重试。 |
 
@@ -41,7 +43,8 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 1. 在 Infra PostgreSQL 实例预置专用 Schema 或独立逻辑库，使用独立角色。安装角色在空 Schema 中用一个事务执行 [schema.sql](backend/schema.sql)，例如使用 `psql -1 -v ON_ERROR_STOP=1` 配合 `-f`。运行角色只需要相应 schema 的 USAGE、三张表的读写与自增序列使用权。连接串由 `KNOWLEDGE_DSN` 注入，限定私有搜索路径。
 2. 在 Infra Meilisearch 预建专用 `knowledge_pdf` 索引，主键 id，搜索字段 text，过滤字段 tenant、library、engine、item、generation。只有启用混合检索时才配置向量器 pdf，使用 userProvided，维度与模型一致。按[索引配置](backend/provision.py)只授予该索引的 search、documents.add、documents.delete、tasks.get。设置 `MEILISEARCH_URL` 和 `KNOWLEDGE_SEARCH_KEY`，不传主密钥。
 3. 设置 `SYSTEM_URL`、`META_URL`。默认不配置 `KNOWLEDGE_MODEL_PROFILE`、`KNOWLEDGE_DIMENSIONS` 和 `KNOWLEDGE_SERVICE_CLIENT_SECRET`，此时不会申请推理服务令牌、发现模型或提交向量。
-4. 未设置 `MANAGER_URL` 时可建库、列库、管理成员及解绑。当前尚无独立受保护的原件读取通道，依赖取件的操作返回 503，已有索引也不能绕过核验。需要复验现有 PDF 通道时才设置 `MANAGER_URL`，并依[修订记录](weknora/README.md#重建与复验)重建源码，从该树编译 `./cmd/addp-reader`。将可执行文件绝对路径写入 `KNOWLEDGE_READER`。仅在受控本机回环地址运行同版本 DocReader，设置 `KNOWLEDGE_DOCREADER_PORT`，启用 gRPC 认证时配置匹配的 `GRPC_AUTH_TOKEN`。本机调用未启用 TLS。解析子进程仅通过私有 Unix socket 取得本次授权的字节与摘要。
+4. 原件读取通过可替换的 `SourceReader` 适配器完成。配置 `MANAGER_URL` 时使用现有 Manager `storage-stream`，其行为保持不变。无 Manager 的部署可配置内部 `KNOWLEDGE_SOURCE_URL`，Knowledge 会以当前普通用户 Bearer 调用 `GET /api/v1/system/knowledge/source-stream`，并只传递 Meta 生成的 `locator` 与 `storage_ref`。该内部端点必须在实际打开前复核当前 System 源权限、Security 保护状态和原件版本，返回完整 PDF 且带准确 `Content-Length`，不得返回 Range 响应。Knowledge 不持有 Business 存储密钥，也不缓存源响应。System 端点尚未在本批实现前，不应配置 `KNOWLEDGE_SOURCE_URL`，缺少受控读取适配器时内容操作继续返回 503。
+5. 未配置 `MANAGER_URL` 或 `KNOWLEDGE_SOURCE_URL` 时可建库、列库、管理成员及解绑，已有索引也不能绕过核验。启用任一受控读取适配器后，仍需配置 `KNOWLEDGE_READER` 和 `KNOWLEDGE_DOCREADER_PORT`，并依[修订记录](weknora/README.md#重建与复验)使用固定版本的 DocReader。仅在受控本机回环地址运行同版本 DocReader，启用 gRPC 认证时配置匹配的 `GRPC_AUTH_TOKEN`。本机调用未启用 TLS。解析子进程仅通过私有 Unix socket 取得本次授权的字节与摘要。
 5. 在 backend 下为 Python 3.12 准备 venv，使用该环境从本目录安装 requirements.txt。ASGI 入口为 `main:app`，须启用 lifespan。接口只供受控内网联调。
 
 ### 本机开发启动

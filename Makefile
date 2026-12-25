@@ -680,6 +680,11 @@ test-catalog-postgres: ## 使用一次性 PostgreSQL 数据库运行 Catalog 约
 test-develop-postgres: ## 使用测试 PostgreSQL 数据库运行 Develop schema 与目录变化集成门禁
 	@bash scripts/test/develop-postgres-gate.sh $(DEVELOP_POSTGRES_TEST_ARGS)
 
+.PHONY: rebuild-deepforest
+DEEPFOREST_PYTHON ?= python3
+rebuild-deepforest: ## 从本地原件或固定上游复现 DeepForest 待审包
+	@"$(DEEPFOREST_PYTHON)" -I scripts/build/deepforest/rebuild.py $(DEEPFOREST_ARGS)
+
 .PHONY: test-inference-postgres
 test-inference-postgres: ## 在独占 PostgreSQL 验证 Inference 部署、受限启动和领域存储
 	@bash scripts/test/inference-postgres-gate.sh
@@ -1557,7 +1562,7 @@ test-sql-pool-local: check-node-runtime ## 在本机隔离验收 MySQL 页面超
 test-sql-pool-online-runner: check-node-runtime ## 验证 PostgreSQL 与 MySQL 连接池页面验收的证据约束
 	@go test scripts/test/testdata/sql-pool-meta/main.go scripts/test/testdata/sql-pool-meta/main_test.go
 	@bash -n scripts/test/online-hosted-sql-pool-gate.sh
-	@bash scripts/utils/node-runtime.sh --frontend -c 'cd console/frontend && npm exec -- playwright test e2e/online/sql-pool-consumer-flow.spec.js e2e/online/native-preview-authorization.spec.js --config=playwright.online.config.js --list'
+	@bash scripts/utils/node-runtime.sh --frontend -c 'cd console/frontend && npm exec --no -- playwright test e2e/online/sql-pool-consumer-flow.spec.js e2e/online/native-preview-authorization.spec.js --config=playwright.online.config.js --list'
 	@python3 -m unittest scripts/test/sql-pool-consumer-flow-online_test.py
 	@python3 -m unittest scripts/test/sql-pool-local-gate_test.py
 
@@ -1628,6 +1633,7 @@ test-go-dependency-policy: ## 验证 Go 依赖规约检查器并核对当前版�
 .PHONY: test-build-registration
 test-build-registration: ## 验证产品镜像构建登记与影响范围选择
 	@bash -n scripts/build/build-images.sh
+	@python3 scripts/build/deepforest/test_rebuild.py
 	@python3 scripts/ci/check-build-registration_test.py
 	@python3 scripts/ci/select-image-services_test.py
 	@python3 scripts/ci/check-build-registration.py --repository "$(CURDIR)"
@@ -1914,7 +1920,7 @@ test-authorization: ## 校验 IAM Manifest、生成常量和授权覆盖报告
 .PHONY: test-swagger
 test-swagger: ## 校验 Swagger 检查脚本与全模块路由覆盖
 	@python3 scripts/test/swagger-route-coverage_test.py
-	@bash scripts/swagger/check-route-coverage.sh all
+	@bash scripts/swagger/check-route-coverage.sh $${ADDP_SWAGGER_TARGETS:-all}
 
 test: check-node-runtime test-platform test-go test-common-python test-agent-eval test-copilot test-knowledge \
 	test-ai-workflow test-document-workflow test-jupyter test-math-workflow test-pointcloud-workflow test-geopython-workflow test-raster-mosaic-runtime test-model3d-workflow test-supermap-workflow test-spark-workflow \

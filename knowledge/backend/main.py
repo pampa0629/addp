@@ -1,5 +1,9 @@
 """Knowledge API. All source operations are synchronous with the originating request."""
 
+import base64
+import hashlib
+import hmac
+import json
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
@@ -10,9 +14,10 @@ from uuid import UUID
 
 import httpx
 import psycopg
-from access import RequestAccess, authenticate
+from access import RequestAccess, authenticate, pdf_target
 from addp_common import live_response
 from addp_common.client.inference import InferenceClient, InferenceError
+from addp_common.client.meta import MetaClient
 from addp_common.client.service_token import OAuthServiceTokenSource, ServiceTokenError
 from addp_common.httpmetrics.server import HTTPObservationMiddleware
 from authorization_permissions_generated import (
@@ -28,6 +33,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from flow import Citation, Document, Knowledge
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from reader import read_pdf
+from source import InternalSourceReader, ManagerSourceReader, UnavailableSourceReader
 from registry import readiness, registered
 from search import SearchIndex
 
@@ -37,6 +43,7 @@ class Settings:
     system_url: str
     meta_url: str
     manager_url: str
+    source_url: str
     dsn: str = field(repr=False)
     profile: str
     dimensions: int
@@ -53,6 +60,7 @@ class Settings:
             env["SYSTEM_URL"],
             env["META_URL"],
             env.get("MANAGER_URL", ""),
+            env.get("KNOWLEDGE_SOURCE_URL", ""),
             env["KNOWLEDGE_DSN"],
             env.get("KNOWLEDGE_MODEL_PROFILE", "").strip(),
             int(env.get("KNOWLEDGE_DIMENSIONS", "0")),
@@ -79,6 +87,12 @@ async def lifespan(app):
     app.state.settings = config
     app.state.parser = None
     if config.manager_url:
+        app.state.source_reader = ManagerSourceReader(config.manager_url)
+    elif config.source_url:
+        app.state.source_reader = InternalSourceReader(config.source_url)
+    else:
+        app.state.source_reader = UnavailableSourceReader()
+    if config.manager_url or config.source_url:
         binary = Path(config.reader)
         if (
             not binary.is_absolute()
@@ -137,6 +151,14 @@ class Unauthorized(Exception):
     pass
 
 
+class InvalidCursor(Exception):
+    pass
+
+
+class Conflict(Exception):
+    pass
+
+
 class Failure(BaseModel):
     error: str
     error_code: str
@@ -155,6 +177,10 @@ async def failure(request: Request, exc):
     status = 503
     if isinstance(exc, Unauthorized):
         status = 401
+    elif isinstance(exc, InvalidCursor):
+        status = 400
+    elif isinstance(exc, Conflict):
+        status = 409
     elif isinstance(exc, PermissionError):
         status = 403
     elif isinstance(exc, RequestValidationError):
@@ -177,6 +203,8 @@ for error in (
     InferenceError,
     ServiceTokenError,
     ValueError,
+    Conflict,
+    InvalidCursor,
     KeyError,
     RuntimeError,
     OSError,
@@ -204,12 +232,53 @@ class Library(BaseModel):
     name: str
 
 
+class DirectoryInput(Body):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    parent: int | None = Field(default=None, gt=0, le=2**63 - 1)
+
+
+class Directory(BaseModel):
+    id: str
+    name: str
+    parent: str | None = None
+
+
+class MemberInput(Body):
+    role: str = Field(pattern="^(viewer|editor)$")
+
+
+class Member(BaseModel):
+    membership: str
+    role: str
+
+
 class LibraryPage(BaseModel):
     data: list[Library]
     total: int
     page: int
     page_size: int
     total_pages: int
+
+
+class DocumentSummary(BaseModel):
+    engine_id: int
+    item_id: int
+    name: str
+    locator: str
+    status: str
+    generation: UUID | None = None
+
+
+class DocumentPageInfo(BaseModel):
+    limit: int
+    has_more: bool
+    next_cursor: str | None = None
+
+
+class DocumentPage(BaseModel):
+    data: list[DocumentSummary]
+    page: DocumentPageInfo
+    service_version: str
 
 
 class Query(Body):
@@ -225,6 +294,11 @@ class Passage(Revision):
     text: str
     page: int
     bbox: tuple[float, float, float, float]
+
+
+class LibraryPassage(Passage):
+    engine_id: int
+    item_id: int
 
 
 @dataclass
@@ -248,7 +322,7 @@ async def session(request: Request, auth: Annotated[HTTPAuthorizationCredentials
         raise
     async with await psycopg.AsyncConnection.connect(config.dsn, autocommit=True) as db:
         yield Session(
-            RequestAccess(db, config, auth.credentials, user),
+            RequestAccess(db, config, auth.credentials, user, request.app.state.source_reader),
             Knowledge(db, state.parser, state.inference, config.profile, state.index),
         )
 
@@ -263,6 +337,57 @@ api = APIRouter(
     },
 )
 source = "/{library}/engines/{engine}/items/{item}"
+
+
+def _cursor_key(settings):
+    # Standalone library-only deployments do not need a service identity, but
+    # cursors still need a private deployment key instead of a public constant.
+    configured = settings.secret or settings.search_key
+    return hashlib.sha256(configured.encode() + b"\x00knowledge.documents.cursor").digest()
+
+
+def _encode_document_cursor(settings, *, user, library, limit, engine, item):
+    payload = {
+        "v": os.getenv("ADDP_GIT_COMMIT", "dev"),
+        "tenant": user.tenant_id,
+        "membership": user.tenant_membership_id,
+        "library": library,
+        "limit": limit,
+        "engine": engine,
+        "item": item,
+    }
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
+    mac = hmac.new(_cursor_key(settings), raw, hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(raw + mac).rstrip(b"=").decode()
+
+
+def _decode_document_cursor(settings, cursor, *, user, library, limit):
+    if not isinstance(cursor, str) or not 1 <= len(cursor) <= 4096:
+        raise InvalidCursor
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        blob = base64.urlsafe_b64decode(padded.encode())
+        raw, mac = blob[:-32], blob[-32:]
+        if not hmac.compare_digest(mac, hmac.new(_cursor_key(settings), raw, hashlib.sha256).digest()):
+            raise InvalidCursor
+        payload = json.loads(raw)
+    except (ValueError, TypeError, json.JSONDecodeError):
+        raise InvalidCursor from None
+    if (
+        not isinstance(payload, dict)
+        or
+        payload.get("v") != os.getenv("ADDP_GIT_COMMIT", "dev")
+        or payload.get("tenant") != user.tenant_id
+        or payload.get("membership") != user.tenant_membership_id
+        or payload.get("library") != library
+        or payload.get("limit") != limit
+        or type(payload.get("engine")) is not int
+        or type(payload.get("item")) is not int
+        or payload["engine"] <= 0
+        or payload["item"] <= 0
+    ):
+        raise InvalidCursor
+    return payload["engine"], payload["item"]
 
 
 def policy(*permissions):
@@ -310,6 +435,33 @@ async def libraries(
     )
 
 
+@api.get(
+    "/{library}",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
+    summary="查看知识库 | Get a library",
+    description="仅返回当前租户内本人创建或已加入的知识库。 | Return a library visible to the current tenant member.",
+)
+async def get_library(library: ID, ctx: Current) -> Library:
+    access = ctx.access
+    await access.require_permission(KNOWLEDGE_LIBRARY_READ)
+    member = access.user.tenant_membership_id
+    row = await (
+        await access.db.execute(
+            """
+            SELECT l.id, l.name FROM library l
+            WHERE l.tenant=%s AND l.id=%s AND (l.owner_membership=%s OR EXISTS (
+                SELECT 1 FROM library_member m
+                WHERE m.tenant=l.tenant AND m.library=l.id AND m.membership=%s
+            ))
+            """,
+            (access.user.tenant_id, library, member, member),
+        )
+    ).fetchone()
+    if row is None:
+        raise PermissionError
+    return Library(id=str(row[0]), name=row[1])
+
+
 @api.post(
     "",
     status_code=201,
@@ -327,6 +479,183 @@ async def create(body: LibraryInput, ctx: Current) -> Library:
         )
     ).fetchone()
     return Library(id=str(row[0]), name=body.name)
+
+
+@api.get(
+    "/{library}/directories",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
+    summary="列出知识库目录 | List library directories",
+    description="返回指定父目录的直接子目录，目录始终限定在当前租户和知识库。 | List direct child directories within this tenant library.",
+)
+async def directories(library: ID, ctx: Current, parent: Annotated[int | None, QueryParam(gt=0)] = None) -> list[Directory]:
+    access = ctx.access
+    await access.directory(library, parent, False)
+    rows = await (
+        await access.db.execute(
+            """SELECT id,name,parent FROM library_directory
+               WHERE tenant=%s AND library=%s AND parent IS NOT DISTINCT FROM %s
+               ORDER BY name,id""",
+            (access.user.tenant_id, library, parent),
+        )
+    ).fetchall()
+    return [Directory(id=str(row[0]), name=row[1], parent=str(row[2]) if row[2] is not None else None) for row in rows]
+
+
+@api.post(
+    "/{library}/directories",
+    status_code=201,
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE),
+    summary="创建知识库目录 | Create a library directory",
+    description="创建当前知识库内的一级或子目录，不能跨库引用父目录。 | Create a top-level or child directory inside this library.",
+)
+async def create_directory(library: ID, body: DirectoryInput, ctx: Current) -> Directory:
+    access = ctx.access
+    await access.directory(library, body.parent, True)
+    row = await (
+        await access.db.execute(
+            """INSERT INTO library_directory(tenant,library,parent,name)
+               VALUES (%s,%s,%s,%s) RETURNING id,parent""",
+            (access.user.tenant_id, library, body.parent, body.name),
+        )
+    ).fetchone()
+    return Directory(id=str(row[0]), name=body.name, parent=str(row[1]) if row[1] is not None else None)
+
+
+@api.delete(
+    "/{library}/directories/{directory}",
+    status_code=204,
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE),
+    summary="删除知识库目录 | Delete a library directory",
+    description="仅删除空目录，避免隐式移动或丢失文档归属。 | Delete only an empty directory.",
+)
+async def delete_directory(library: ID, directory: ID, ctx: Current) -> Response:
+    access = ctx.access
+    await access.directory(library, directory, True)
+    children = await (
+        await access.db.execute(
+            "SELECT 1 FROM library_directory WHERE tenant=%s AND library=%s AND parent=%s LIMIT 1",
+            (access.user.tenant_id, library, directory),
+        )
+    ).fetchone()
+    if children:
+        raise Conflict("directory is not empty")
+    await access.db.execute(
+        "DELETE FROM library_directory WHERE tenant=%s AND library=%s AND id=%s",
+        (access.user.tenant_id, library, directory),
+    )
+    return Response(status_code=204)
+
+
+@api.get(
+    "/{library}/documents",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ, "meta.catalog.read"),
+    summary="列出库内文档 | List library documents",
+    description=(
+        "仅返回当前库中同时通过 Meta 目录可见性核验的 PDF 关联，正文和索引分块不会被读取。 | "
+        "Return only PDF links visible through the current Meta catalog authorization. "
+        "Original bytes and indexed passages are never read."
+    ),
+)
+async def documents(
+    library: ID,
+    ctx: Current,
+    limit: Annotated[int, QueryParam(ge=1, le=100)] = 20,
+    cursor: Annotated[str | None, QueryParam(max_length=4096)] = None,
+) -> DocumentPage:
+    access = ctx.access
+    await access.library(library, False)
+    await access.require_permission("meta.catalog.read")
+    position = _decode_document_cursor(access.settings, cursor, user=access.user, library=library, limit=limit) if cursor else (0, 0)
+    owner = (
+        await (
+            await access.db.execute(
+                "SELECT owner_membership FROM library WHERE tenant=%s AND id=%s",
+                (access.user.tenant_id, library),
+            )
+        ).fetchone()
+    )[0]
+    output: list[DocumentSummary] = []
+    last_engine, last_item = position
+    examined = 0
+    exhausted = False
+    async with MetaClient(access.settings.meta_url, user_token=access._token) as meta:
+        while len(output) < limit and examined < 1000:
+            rows = await (
+                await access.db.execute(
+                    """
+                    SELECT engine,item,generation,state FROM pdf_generation
+                    WHERE tenant=%s AND library=%s AND state IN ('building','active')
+                      AND (engine,item) > (%s,%s)
+                    ORDER BY engine,item LIMIT %s
+                    """,
+                    (access.user.tenant_id, library, last_engine, last_item, min(limit, 100)),
+                )
+            ).fetchall()
+            if not rows:
+                exhausted = True
+                break
+            for engine, item, generation, state in rows:
+                last_engine, last_item = engine, item
+                examined += 1
+                try:
+                    metadata = await meta.get(f"/api/v1/meta/items/{item}")
+                    target = pdf_target(Document(access.user.tenant_id, library, engine, item), metadata)
+                except (PermissionError, httpx.HTTPStatusError) as exc:
+                    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code not in (403, 404):
+                        raise
+                    continue
+                output.append(
+                    DocumentSummary(
+                        engine_id=engine,
+                        item_id=item,
+                        name=target["storage_ref"].rsplit("/", 1)[-1],
+                        locator=target["locator"],
+                        status=state,
+                        generation=generation if owner == access.user.tenant_membership_id else None,
+                    )
+                )
+                if len(output) == limit:
+                    break
+            if len(rows) < min(limit, 100):
+                exhausted = True
+                break
+        if not exhausted and examined >= 1000:
+            has_more = True
+        elif exhausted:
+            has_more = False
+        else:
+            probe = await (
+                await access.db.execute(
+                    """
+                    SELECT 1 FROM pdf_generation
+                    WHERE tenant=%s AND library=%s AND state IN ('building','active')
+                      AND (engine,item) > (%s,%s) LIMIT 1
+                    """,
+                    (access.user.tenant_id, library, last_engine, last_item),
+                )
+            ).fetchone()
+            has_more = probe is not None
+    service_version = os.getenv("ADDP_GIT_COMMIT", "dev")
+    return DocumentPage(
+        data=output,
+        page=DocumentPageInfo(
+            limit=limit,
+            has_more=has_more,
+            next_cursor=(
+                _encode_document_cursor(
+                    access.settings,
+                    user=access.user,
+                    library=library,
+                    limit=limit,
+                    engine=last_engine,
+                    item=last_item,
+                )
+                if has_more
+                else None
+            ),
+        ),
+        service_version=service_version,
+    )
 
 
 @api.put(
@@ -347,6 +676,44 @@ async def allow(library: ID, membership: ID, ctx: Current) -> Response:
         (access.user.tenant_id, library, membership),
     )
     return Response(status_code=204)
+
+
+@api.put(
+    "/{library}/members/{membership}",
+    status_code=204,
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_UPDATE, "iam.tenant_membership.read"),
+    summary="设置知识库成员角色 | Set a library member role",
+    description="仅支持查看者和编辑者，组织、部门和项目组关系仍由 System 管理。 | Set viewer or editor without duplicating organization membership.",
+)
+async def set_member(library: ID, membership: ID, body: MemberInput, ctx: Current) -> Response:
+    access = ctx.access
+    await access.library(library, True)
+    await access.require_permission("iam.tenant_membership.read")
+    await access.require_reader_target(membership)
+    await access.db.execute(
+        """INSERT INTO library_member(tenant,library,membership,role) VALUES (%s,%s,%s,%s)
+           ON CONFLICT (tenant,library,membership) DO UPDATE SET role=EXCLUDED.role""",
+        (access.user.tenant_id, library, membership, body.role),
+    )
+    return Response(status_code=204)
+
+
+@api.get(
+    "/{library}/members",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
+    summary="列出知识库成员 | List library members",
+    description="返回知识库内直接成员及角色，成员身份详情仍由 System 提供。 | List direct members and roles. System remains the source of member identity details.",
+)
+async def members(library: ID, ctx: Current) -> list[Member]:
+    access = ctx.access
+    await access.library(library, False)
+    rows = await (
+        await access.db.execute(
+            "SELECT membership,role FROM library_member WHERE tenant=%s AND library=%s ORDER BY membership",
+            (access.user.tenant_id, library),
+        )
+    ).fetchall()
+    return [Member(membership=str(row[0]), role=row[1]) for row in rows]
 
 
 @api.delete(
@@ -419,6 +786,29 @@ async def search(library: ID, engine: ID, item: ID, body: Query, ctx: Current) -
     hits = await ctx.service.search(ctx.access, document(ctx, library, engine, item), body.query)
     return [
         Passage(generation=h.citation.generation, part=h.citation.part, text=h.text, page=h.page, bbox=h.bbox)
+        for h in hits
+    ]
+
+
+@api.post(
+    "/{library}/search",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
+    summary="检索知识库 | Search a library",
+    description="在当前知识库的有效版本中检索，并返回文档身份和引用位置。 | Search active generations in a readable library and return document identities with citations.",
+)
+async def search_library(library: ID, body: Query, ctx: Current) -> list[LibraryPassage]:
+    await ctx.access.library(library, False)
+    hits = await ctx.service.search_library(ctx.access, ctx.access.user.tenant_id, library, body.query)
+    return [
+        LibraryPassage(
+            generation=h.citation.generation,
+            part=h.citation.part,
+            text=h.text,
+            page=h.page,
+            bbox=h.bbox,
+            engine_id=h.citation.document.engine,
+            item_id=h.citation.document.item,
+        )
         for h in hits
     ]
 

@@ -433,3 +433,33 @@ func TestEveryEngineHidesItsUnauthorizedEmptyRoot(t *testing.T) {
 		})
 	}
 }
+
+func TestFilterMetadataEngineStatsDoesNotBuildNonPostgresTrees(t *testing.T) {
+	db := metatest.OpenMetadataDB(t)
+	tenant := uint(7)
+	service := &ResourceTreeService{
+		metadataQueryService: NewMetadataQueryService(db),
+	}
+	engine := &models.ResourceWithStats{
+		EngineID:              39,
+		ResourceName:          "Business RustFS",
+		ResourceType:          "rustfs",
+		TotalCatalogNodes:     12,
+		ScannedCatalogNodes:   9,
+		UnscannedCatalogNodes: 3,
+		ScannedAt:             "2026-12-24 14:00:00",
+		CheckMessage:          "stale",
+	}
+	ctx := WithMetadataVisibility(t.Context(), func(context.Context, []plugin.EngineCatalogPath) (*authorization.SourceMetadataCheck, error) {
+		t.Fatal("non-PostgreSQL engine should not enumerate its tree for the engine summary")
+		return nil, nil
+	})
+
+	got, err := service.FilterMetadataEngineStats(ctx, tenant, []*models.ResourceWithStats{engine})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("engine summary failed: %+v %v", got, err)
+	}
+	if got[0].TotalCatalogNodes != 0 || got[0].ScannedCatalogNodes != 0 || got[0].UnscannedCatalogNodes != 0 || got[0].ScannedAt != "" || got[0].CheckMessage != "" {
+		t.Fatalf("non-PostgreSQL summary retained raw statistics: %+v", got[0])
+	}
+}

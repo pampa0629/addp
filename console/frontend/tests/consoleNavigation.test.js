@@ -10,6 +10,21 @@ import { isSynchronizedIframeRoute, splitConsoleRoute } from '../src/utils/conso
 import { searchIndex } from '../src/config/searchIndex'
 
 describe('Console navigation bridge', () => {
+  it('groups Knowledge, Knowledge Graph and Agent under one navigation group', () => {
+    const configSource = readFileSync(new URL('../src/config/portalConfig.js', import.meta.url), 'utf8')
+    const zhCn = JSON.parse(readFileSync(new URL('../src/i18n/zh-cn.json', import.meta.url), 'utf8'))
+    const en = JSON.parse(readFileSync(new URL('../src/i18n/en.json', import.meta.url), 'utf8'))
+
+    expect(configSource).toContain("key: 'knowledge-ai'")
+    expect(configSource).toContain("label: 'console.groups.knowledgeAi'")
+    expect(configSource).toContain("modules: ['knowledge', 'graph', 'agent']")
+    expect(configSource).not.toContain("key: 'agent'")
+    expect(configSource).not.toContain("key: 'knowledge'")
+    expect(configSource).not.toContain("key: 'graph'")
+    expect(zhCn.console.groups.knowledgeAi).toBe('知识与智能')
+    expect(en.console.groups.knowledgeAi).toBe('Knowledge & Intelligence')
+  })
+
   it('separates Catalog domain overview from contextual resource browsing', () => {
     const configSource = readFileSync(new URL('../src/config/portalConfig.js', import.meta.url), 'utf8')
     expect(configSource).toContain("index: '/catalog/entries'")

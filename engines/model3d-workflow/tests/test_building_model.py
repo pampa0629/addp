@@ -96,6 +96,22 @@ def test_footprint_heuristic_is_continuous_and_records_low_confidence(buildings)
                for node in doc["nodes"])
 
 
+def test_gable_roof_has_ridge_and_preserves_building_height(buildings):
+    _, target, plan = buildings
+    invoke_operator("building_extrude", {
+        "access_plan": plan,
+        "options": {"roof_style": "gable", "roof_pitch_deg": 18},
+    })
+    doc, chunks = read_glb(target)
+    binary = chunks[1][1]
+    vertices = np.frombuffer(binary[:doc["bufferViews"][0]["byteLength"]], "<f4").reshape(-1, 3)
+    assert vertices[:, 1].min() == 0
+    assert vertices[:, 1].max() == 10
+    assert len(set(vertices[:, 1])) > 2
+    assert doc["scenes"][0]["extras"]["roof_style"] == "gable"
+    assert doc["nodes"][0]["extras"]["roof_style"] == "gable"
+
+
 @pytest.mark.parametrize("options", [
     {"facade_style_field": 1}, {"facade_style_field": "h"},
     {"height_field": "h"}, {"height_field": "h", "floors_field": "levels"},
@@ -194,6 +210,36 @@ def test_roof_uv_matches_pixels_excludes_other_areas_and_preserves_solids(buildi
     with pytest.raises(WorkflowTargetExistsError):
         invoke_operator("building_texture", params)
     assert buildings[1].read_bytes() == original
+
+
+def test_large_texture_is_downsampled_with_georeference_preserved(buildings):
+    from io import BytesIO
+    from PIL import Image, TiffImagePlugin
+
+    source, model, source_plan = buildings
+    invoke_operator("building_extrude", {"access_plan": source_plan})
+    raster = model.with_name("large.tif")
+    tags = TiffImagePlugin.ImageFileDirectory_v2()
+    tags[258] = (8, 8, 8)
+    tags[262] = 2
+    tags[274] = 1
+    tags[33550] = (1., 1., 0.)
+    tags[33922] = (0., 0., 0., 500000., 2500020., 0.)
+    tags[34735] = (1, 1, 0, 3, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, 32650)
+    Image.new("RGB", (4200, 4000), "red").save(raster, tiffinfo=tags, compression="tiff_deflate")
+    target = model.with_name("large-textured.glb")
+    image_plan = file_plan(raster, target, "tiff", "glb")
+    del image_plan["target"]
+    invoke_operator("building_texture", {
+        "access_plan": file_plan(model, target, "glb", "glb"),
+        "image_access_plan": image_plan,
+    })
+    doc, chunks = read_glb(target)
+    image = doc["images"][0]
+    view = doc["bufferViews"][image["bufferView"]]
+    with Image.open(BytesIO(chunks[1][1][view["byteOffset"]:])) as embedded:
+        assert max(embedded.size) <= 4096
+        assert embedded.width * embedded.height <= 16_777_216
 
 
 @pytest.mark.parametrize("options", [{"left": 500005}, {"epsg": 9999}, {"mode": "L"}])

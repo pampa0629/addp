@@ -34,7 +34,7 @@ Inference 是 ADDP 统一 AI 推理 owner。正式契约见 [AI 推理接口规�
 
 ## 平台离线模型包预置
 
-平台部署人员可在隔离的部署主机上使用 Inference 的同一可执行文件。此入口不启动 HTTP 服务，不创建 Deployment 或 Profile，不接受来自租户的命令、解释器路径或目标位置。只处理已通过来源和再分发许可审查、从可信渠道独立取得整包摘要的介质。禁止把待验文件自行计算的摘要用作批准依据。
+平台部署人员可在隔离的部署主机上使用 Inference 的同一可执行文件。此入口不启动 HTTP 服务，不创建 Deployment 或 Profile，不接受来自租户的命令、解释器路径或目标位置。只处理已通过来源和再分发许可审查、从可信渠道独立取得整包摘要的介质。禁止把待验文件自行计算的摘要用作批准依据。自行转换的 DeepForest 可按[模型包复现与独立复核](../scripts/build/README.md#deepforest-模型包复现)准备发布材料。
 
 ```sh
 "$INFERENCE_BINARY" model-package verify "$PACKAGE" "$APPROVED_SHA256" "$PYTHON"

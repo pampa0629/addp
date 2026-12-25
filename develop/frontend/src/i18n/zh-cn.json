@@ -240,7 +240,17 @@
         "string": "文本",
         "integer": "整数",
         "number": "数字",
-        "boolean": "布尔值"
+        "boolean": "布尔值",
+        "timestamp": "时间"
+      },
+      "businessWindow": {
+        "title": "业务窗口读取",
+        "hint": "由定时编排批次提供 UTC 起止时间，使用半开区间过滤源表",
+        "enable": "启用业务窗口",
+        "sourceParameter": "源表参数",
+        "timeColumn": "时间字段",
+        "startParameter": "起始参数",
+        "endParameter": "结束参数"
       },
       "join": {
         "title": "联合查询",
@@ -578,6 +588,7 @@
         "instance_segment": "添加实例分割流程",
         "building_review": "添加建筑复核流程",
         "prompt_segment": "添加地物分类分割流程",
+        "resume_detection": "添加分区检测续算流程",
         "oriented_object_detect": "添加旋转目标检测流程"
       },
       "reviewHint": "选择前景标签为 building 的模型。按面内平均建筑分数判定，低分或覆盖不完整的面标记为待复核，结果保留全部候选面。",
@@ -609,6 +620,17 @@
       "taskTimeout": "识别任务超时（秒）",
       "timeoutHint": "大图分窗或多方向推理可能超过默认的 300 秒。请按影像大小和设备速度预留时间，最长 3600 秒。",
       "detectionModel": "检测模型",
+      "partition_count": "分区总数",
+      "partition_index": "分区序号",
+      "countHint": "两项都留空时检测整图。分区时填 2 至 64，各步骤沿用相同总数。",
+      "partHint": "首区填 1。后续分区使用续算流程，读取上一区的累计候选。仅末区输出去重结果。",
+      "invalidCount": "请填写 2 至 64 的整数。",
+      "invalidPart": "序号从 1 到分区总数。仅从第 2 区起连接上一区候选面。",
+      "window_m": "目标窗口边长（米）",
+      "manualScale": "留空使用固定倍率",
+      "autoScale": "按地面范围自动选择",
+      "windowHint": "填写后根据实际影像分辨率，在 1、2、4 倍中选择最接近目标范围的倍率。清空后恢复固定倍率。",
+      "invalidWindow": "请输入至少 1 米的目标边长，不能同时指定固定倍率。",
       "detectionThreshold": "最低检测分数",
       "detectionHint": "输出为 GeoJSON 候选面。长轴角度相对影像横轴计算，无法判断车头朝向。",
       "detectionMulti": "按当前倍率的 0.75、1、1.25 倍各推理四个方向，再合并重叠框。计算量显著增加。",

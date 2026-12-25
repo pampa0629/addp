@@ -3,12 +3,15 @@ import io
 import re
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, TiffImagePlugin
 from pyproj import Transformer
 
 from glb_validation import read_glb, validate_glb_chunks
 
-MAX_BYTES = 64 * 1024 * 1024
+MAX_BYTES = 192 * 1024 * 1024
+MAX_SOURCE_PIXELS = 64 * 1024 * 1024
+MAX_TEXTURE_PIXELS = 16_777_216
+MAX_TEXTURE_EDGE = 4096
 
 
 def image_reference(image, *, max_pixels=16_777_216):
@@ -58,6 +61,33 @@ def _projection(image, frame):
             raise ValueError("Roof outside GeoTIFF coverage")
         return uv.clip(0, 1).astype('<f4')
     return project, epsg
+
+
+def _prepare_texture_image(image):
+    """Bound the embedded roof texture while preserving its GeoTIFF frame.
+
+    Large orthophotos are valid workflow inputs, but the published GLB must
+    stay within a predictable texture budget.  Resize only the pixel grid and
+    update PixelIsArea scale and tie point so roof UVs still map to the same
+    ground coordinates.
+    """
+    epsg, scale, tie = image_reference(image, max_pixels=MAX_SOURCE_PIXELS)
+    ratio = min(1.0, MAX_TEXTURE_EDGE / max(image.size),
+                (MAX_TEXTURE_PIXELS / (image.width * image.height)) ** .5)
+    if ratio >= 1.0:
+        return image
+    width = max(1, round(image.width * ratio))
+    height = max(1, round(image.height * ratio))
+    resized = image.resize((width, height), Image.Resampling.LANCZOS)
+    tags = TiffImagePlugin.ImageFileDirectory_v2()
+    for key in (258, 262, 274, 34735, 34736, 34737):
+        if key in image.tag_v2:
+            tags[key] = image.tag_v2[key]
+    tags[33550] = tuple(float(value) / ratio if index < 2 else value
+                        for index, value in enumerate(scale))
+    tags[33922] = tuple(tie)
+    resized.tag_v2 = tags
+    return resized
 
 
 def _building_frame(doc, *, textured):
@@ -144,6 +174,7 @@ def texture_scene(model, raster):
     doc, binary, frame = read_buildings(model)
     views, accessors = doc['bufferViews'], doc['accessors']
     with Image.open(raster, formats=['TIFF']) as image:
+        image = _prepare_texture_image(image)
         project, epsg = _projection(image, frame)
         mask = Image.new('L', image.size)
         draw = ImageDraw.Draw(mask)
@@ -151,8 +182,9 @@ def texture_scene(model, raster):
             p, idx = 2*i, 2*i+1
             vertices, faces = building_arrays(doc, binary, p, idx)
             h = vertices[:, 1]
-            if not np.isfinite(vertices).all() or h.max() <= 0 or not ((h == 0) | (h == h.max())).all():
-                raise ValueError("Expected two finite building elevations")
+            if (not np.isfinite(vertices).all() or h.max() <= 0 or h.min() < 0
+                    or not (h == 0).any() or not (h > 0).any()):
+                raise ValueError("Expected finite building elevations with a roof and walls")
             roof = (h[faces] > 0).all(axis=1)
             if not roof.any() or roof.all():
                 raise ValueError("Missing roof or walls")

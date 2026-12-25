@@ -9,16 +9,30 @@ CREATE TABLE library (
 CREATE TABLE library_member (
     tenant bigint NOT NULL, library bigint NOT NULL,
     membership bigint NOT NULL CHECK (membership > 0),
+    role text NOT NULL DEFAULT 'viewer' CHECK (role IN ('viewer', 'editor')),
     PRIMARY KEY (tenant,library,membership),
     FOREIGN KEY (tenant,library) REFERENCES library(tenant,id)
+);
+CREATE TABLE library_directory (
+    tenant bigint NOT NULL,
+    library bigint NOT NULL,
+    id bigint GENERATED ALWAYS AS IDENTITY,
+    parent bigint,
+    name text NOT NULL CHECK (length(btrim(name)) BETWEEN 1 AND 120),
+    PRIMARY KEY (tenant, library, id),
+    FOREIGN KEY (tenant, library) REFERENCES library(tenant,id),
+    FOREIGN KEY (tenant, library, parent) REFERENCES library_directory(tenant, library, id),
+    CHECK (parent IS NULL OR parent <> id),
+    UNIQUE (tenant, library, parent, name)
 );
 CREATE TABLE pdf_generation (
     tenant bigint NOT NULL, library bigint NOT NULL, engine bigint NOT NULL, item bigint NOT NULL,
     FOREIGN KEY (tenant,library) REFERENCES library(tenant,id),
     generation uuid PRIMARY KEY, digest text NOT NULL,
-    state text NOT NULL CHECK (state IN ('building', 'active', 'retired')),
+    state text NOT NULL CHECK (state IN ('building', 'active', 'failed', 'retired')),
     writer_open boolean NOT NULL DEFAULT true,
-    profile text NOT NULL, model_version bigint, deployment text, parts jsonb
+    profile text NOT NULL, model_version bigint, deployment text, parts jsonb,
+    failure_code text
 );
 CREATE UNIQUE INDEX one_current ON pdf_generation (tenant, library, engine, item)
-    WHERE state <> 'retired';
+    WHERE state IN ('building', 'active');

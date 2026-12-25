@@ -108,7 +108,10 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.db.execute, sql.SQL("DROP SCHEMA {} CASCADE").format(ident))
         await self.db.execute(sql.SQL("SET search_path TO {}").format(ident))
         await self.db.execute(Path("schema.sql").read_text())
-        self.permissions = {1: set(PERMISSION_KEYS) | {"iam.tenant_membership.read"}, 2: set(PERMISSION_KEYS)}
+        self.permissions = {
+            1: set(PERMISSION_KEYS) | {"iam.tenant_membership.read", "meta.catalog.read"},
+            2: set(PERMISSION_KEYS) | {"meta.catalog.read"},
+        }
         self.tenant = 1
         self.allowed = {1}
         self.data = b"%PDF-1.4\nFriday"
@@ -120,6 +123,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.revoke_on_retry = False
         self.lose_maintenance = False
         self.revoke_on_search = False
+        self.fail_parse = False
         self.tokens = {f"Bearer addp_at_{secrets.token_hex(16)}": i for i in (1, 2)}
         self.service_token = "addp_at_" + secrets.token_hex(16)
         self.enterContext(
@@ -161,6 +165,8 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
 
     async def parse(self, check, read, digest):
         await check()
+        if self.fail_parse:
+            raise ValueError("synthetic parser failure")
         data = await read()
         self.assertEqual(sha256(data).hexdigest(), digest)
         if self.lose_maintenance:
@@ -171,6 +177,31 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                 "location": {"page": 1, "bbox": [0, 0, 1, 1], "source_hash": digest, "type": "pdf"},
             }
         ]
+
+    async def test_failed_generation_is_recorded_and_can_retry(self):
+        self.fail_parse = True
+        response = await self.call(1, "POST", self.path, 503)
+        self.assertEqual(response.json()["error_code"], "unavailable")
+        failed = await (
+            await self.db.execute(
+                "SELECT state,failure_code,writer_open FROM pdf_generation "
+                "WHERE tenant=%s AND library=%s AND engine=%s AND item=%s",
+                (self.tenant, int(self.library.rsplit("/", 1)[-1]), 4, 7),
+            )
+        ).fetchall()
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0], ("failed", "publication_failed", False))
+
+        self.fail_parse = False
+        retried = await self.call(1, "POST", self.path, 201)
+        active = await (
+            await self.db.execute(
+                "SELECT state FROM pdf_generation WHERE tenant=%s AND library=%s AND engine=%s AND item=%s",
+                (self.tenant, int(self.library.rsplit("/", 1)[-1]), 4, 7),
+            )
+        ).fetchall()
+        self.assertEqual(sorted(row[0] for row in active), ["active", "failed"])
+        self.assertNotEqual(retried.json()["generation"], response.json().get("generation"))
 
     def remote(self, request):
         path = request.url.path
@@ -239,13 +270,18 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(data["attributesToRetrieve"], ["id"])
                 if self.revoke_on_search:
                     self.allowed.clear()
+                scope = data["filter"]
                 return httpx.Response(
                     200,
                     json={
                         "hits": [
                             {"id": key}
                             for key in self.index
-                            if self.index[key]["generation"] in data["filter"]
+                            if (
+                                self.index[key]["generation"] in scope
+                                if "generation =" in scope
+                                else self.index[key]["tenant"] == 1 and self.index[key]["library"] == 1
+                            )
                         ]
                     },
                 )
@@ -299,6 +335,8 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         empty = {"data": [], "total": 0, "page": 1, "page_size": 20, "total_pages": 0}
         self.assertEqual((await self.call(2, "GET", BASE, 200)).json(), empty)
         second = (await self.call(1, "POST", BASE, 201, json={"name": "第二库"})).json()
+        self.assertEqual((await self.call(1, "GET", BASE + "/" + second["id"], 200)).json(), second)
+        await self.call(2, "GET", BASE + "/" + second["id"], 403)
         page = (await self.call(1, "GET", BASE + "?page_size=1", 200)).json()
         self.assertEqual(page, {"data": [second], "total": 2, "page": 1, "page_size": 1, "total_pages": 2})
         off_end = (await self.call(1, "GET", BASE + "?page=3&page_size=1", 200)).json()
@@ -317,6 +355,33 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.permissions[1].remove("knowledge.library.read")
         await self.call(1, "GET", BASE, 403)
         self.assertEqual(self.reads, 0)
+
+    async def test_library_editor_role_and_directory_tree(self):
+        await self.call(2, "GET", self.library + "/directories", 403)
+        await self.call(2, "POST", self.library + "/directories", 403, json={"name": "未授权"})
+        await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "editor"})
+        await self.call(2, "POST", self.library + "/directories", 201, json={"name": "资料"})
+        root = (await self.call(2, "GET", self.library + "/directories", 200)).json()
+        self.assertEqual(len(root), 1)
+        child = await self.call(2, "POST", self.library + "/directories", 201, json={"name": "2026", "parent": int(root[0]["id"])})
+        self.assertEqual(child.json()["parent"], root[0]["id"])
+        await self.call(2, "DELETE", self.library + "/directories/" + root[0]["id"], 409)
+        await self.call(1, "DELETE", self.library + "/directories/" + child.json()["id"], 204)
+        await self.call(1, "DELETE", self.library + "/directories/" + root[0]["id"], 204)
+
+    async def test_document_list_rechecks_meta_visibility_without_reading_original(self):
+        await self.call(1, "POST", self.path, 201)
+        reads = self.reads
+        page = await self.call(1, "GET", self.library + "/documents?limit=1", 200)
+        row = page.json()["data"][0]
+        self.assertEqual((row["engine_id"], row["item_id"], row["name"], row["status"]), (4, 7, "库区 #1.pdf", "active"))
+        self.assertTrue(row["generation"])
+        self.assertEqual(page.json()["page"], {"limit": 1, "has_more": False, "next_cursor": None})
+        self.assertEqual(self.reads, reads)
+        await self.call(1, "PUT", self.library + "/readers/2", 204)
+        reader = await self.call(2, "GET", self.library + "/documents?limit=1", 200)
+        self.assertIsNone(reader.json()["data"][0]["generation"])
+        await self.call(2, "GET", self.library + "/documents?limit=1&cursor=invalid", 400)
 
     async def classic(self, *, source=True):
         for name in ("KNOWLEDGE_MODEL_PROFILE", "KNOWLEDGE_DIMENSIONS", "KNOWLEDGE_SERVICE_CLIENT_SECRET"):
@@ -373,6 +438,16 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         await self.call(1, "DELETE", generation, 204)
         self.assertFalse(self.index)
         self.assertFalse(self.sent)
+
+    async def test_library_keyword_search_returns_document_identity(self):
+        link = await self.call(1, "POST", self.path, 201)
+        hits = (await self.call(1, "POST", self.library + "/search", 200, json={"query": "Friday"})).json()
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(
+            (hits[0]["engine_id"], hits[0]["item_id"], hits[0]["text"], hits[0]["generation"]),
+            (4, 7, "Friday", link.json()["generation"]),
+        )
+        self.assertIn("tenant = 1 AND library = 1", self.queries[-1]["filter"])
 
     async def test_empty_candidates_skip_plaintext_and_recheck_source(self):
         await self.classic()

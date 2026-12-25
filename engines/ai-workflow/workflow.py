@@ -18,7 +18,7 @@ from addp_common.workflow_runtime import (
     validate_execution_authorization, validate_workflow_def,
 )
 from building_review import review
-from detection import Box, DetectionModel, detect
+from detection import Box, DetectionModel, Partition, detect, ground_scale
 from segmentation import PROMPT_TARGETS, Model, PromptModel, open_rgb, segment, valid_threshold
 
 gdal.UseExceptions()
@@ -52,12 +52,21 @@ def operators(language="zh-cn"):
             fields[1]["description"] = tr("批量分割档案", "Batch segmentation profile")
             fields[3] = param("target", "string", tr("地物类别", "Target class"), enum=list(PROMPT_TARGETS))
         if key == "oriented_object_detect":
+            fields[2].pop("default")
+            fields.append(param("window_m", "float", tr("目标窗口边长（米）", "Target window side (metres)"),
+                                required=False, min=1))
             fields[1]["description"] = tr("旋转目标检测档案", "Oriented detection profile")
             fields[3]["description"] = tr("最低分数，不低于模型阈值", "Minimum score, at least the model threshold")
         if key in ("instance_segment", "oriented_object_detect"):
             fields.append(param("multi_view", "boolean", tr("多尺度、多方向", "Multiple scales and orientations"),
                                 required=False, default=False))
         if key == "oriented_object_detect":
+            fields.extend([
+                param("partition_count", "integer", tr("分区总数", "Partition count"), required=False, min=2, max=64),
+                param("partition_index", "integer", tr("分区序号", "Partition index"), required=False, min=1, max=64),
+                param("candidates", "vector", tr("上一区累计候选", "Previous cumulative candidates"),
+                      required=False, param_type="input"),
+            ])
             return spec(key, title, "read", fields, "vector")
         if key == "building_review":
             fields.append(param("candidates", "vector", tr("候选面", "Candidate polygons"), param_type="input"))
@@ -101,6 +110,19 @@ class Execution:
     threshold: float | None = None
     candidate_plan: dict | None = None
     multi_view: bool = False
+    window_m: float | None = None
+    partition: Partition | None = None
+
+
+def detection_partition(params):
+    if "partition_count" not in params and "partition_index" not in params:
+        return None
+    part = Partition(params.get("partition_index"), params.get("partition_count"))
+    try:
+        part.validate()
+    except ValueError:
+        raise WorkflowValidationError("invalid partition") from None
+    return part
 
 
 def workflow_shape(tasks, instance, detection=False, prompt=False):
@@ -115,6 +137,14 @@ def workflow_shape(tasks, instance, detection=False, prompt=False):
         if instance:
             raise WorkflowValidationError("incompatible inference modes")
         op, save = "oriented_object_detect", "candidate_save"
+        if op in by_op:
+            params = by_op[op]["params"]
+            part = detection_partition(params)
+            resume = part is not None and part.index > 1
+            if ("candidates" in params) != resume:
+                raise WorkflowValidationError("incorrect partition input")
+            if resume:
+                expected.add("candidate_load")
     elif "building_review" in by_op and not instance:
         expected.add("candidate_load")
         op, save = "building_review", "candidate_save"
@@ -133,8 +163,8 @@ def validate(definition, runtime, execution):
     by_op, segment_op, save_op = workflow_shape(
         tasks, not detecting and execution.model.instance, detecting, isinstance(execution.model, PromptModel))
     vector = save_op == "candidate_save"
-    reviewing = segment_op == "building_review"
-    if reviewing and execution.model.label != "building":
+    with_candidates = "candidate_load" in by_op
+    if segment_op == "building_review" and execution.model.label != "building":
         raise WorkflowValidationError("expected a building foreground model")
     for key, task in by_op.items():
         params = set(task["params"])
@@ -143,7 +173,7 @@ def validate(definition, runtime, execution):
             raise WorkflowValidationError("invalid parameters")
     load, infer, save = by_op["raster_load"], by_op[segment_op], by_op[save_op]
     links = [(infer, "image", load), (save, "reviewed" if vector else "input_raster", infer)]
-    if reviewing:
+    if with_candidates:
         links.append((infer, "candidates", by_op["candidate_load"]))
     for task in tasks:
         if set(task["depends_on"]) != {p["id"] for child, _, p in links if child is task}:
@@ -155,6 +185,12 @@ def validate(definition, runtime, execution):
     params = infer["params"]
     if segment_op == "prompt_segment" and params["target"] != execution.model.label:
         raise PermissionError
+    window_m = params.get("window_m")
+    if "window_m" in params and ("scale" in params or type(window_m) not in (int, float)
+                                  or not 1 <= window_m < float("inf")):
+        raise WorkflowValidationError("invalid ground window")
+    if window_m != execution.window_m or detection_partition(params) != execution.partition:
+        raise PermissionError
     scale = params.get("scale", 1)
     multi_view = params.get("multi_view", False)
     if (type(multi_view) is not bool or type(scale) is not int or scale not in (1, 2, 4)
@@ -165,13 +201,13 @@ def validate(definition, runtime, execution):
             or multi_view is not execution.multi_view or scale != execution.scale or params.get("threshold") != execution.threshold
             or params["model_profile_id"] != execution.model.profile_id
             or load["params"]["access_plan"] != execution.source_plan
-            or (by_op["candidate_load"]["params"]["access_plan"] if reviewing else None) != execution.candidate_plan
+            or (by_op["candidate_load"]["params"]["access_plan"] if with_candidates else None) != execution.candidate_plan
             or save["params"]["access_plan"] != execution.target_plan):
         raise PermissionError
     execution.model.validate()
     try:
         source = require_source_plan(load["params"])["source"]
-        if reviewing:
+        if with_candidates:
             candidate = require_source_plan(by_op["candidate_load"]["params"])["source"]
             if candidate["format"] != "geojson" or candidate.get("related_files"):
                 raise WorkflowValidationError("expected a single GeoJSON")
@@ -220,10 +256,15 @@ class Pipeline:
                 return stage_source_file(ctx.candidate_plan, folder / "candidates", max_bytes=16 << 20)
             if name in ("semantic_segment", "prompt_segment", "instance_segment", "building_review", "oriented_object_detect"):
                 scale = params.get("scale", 1)
+                if name == "oriented_object_detect" and ctx.window_m is not None:
+                    scale, gsd = ground_scale(params["image"], model.width, ctx.window_m)
+                    facts.update(window_m=ctx.window_m, gsd_m=gsd, effective_window_m=gsd * scale * model.width)
                 threshold = params.get("threshold", model.threshold)
                 args = folder, model, scale, threshold, ctx.predict, self.check
                 if name == "oriented_object_detect":
-                    output, count, summary = detect(params["image"], *args, multi_view=ctx.multi_view)
+                    output, count, summary = detect(
+                        params["image"], *args, multi_view=ctx.multi_view, partition=ctx.partition,
+                        previous=params.get("candidates"), tenant_id=ctx.tenant_id, window_m=ctx.window_m)
                     facts.update(summary, targets=list(model.targets), multi_view=ctx.multi_view)
                 elif name == "building_review":
                     output, count, summary = review(params["image"], params["candidates"], *args)

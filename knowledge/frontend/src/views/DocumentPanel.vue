@@ -8,6 +8,27 @@
       <el-button :icon="FolderOpened" :disabled="busy" @click="choose">{{ t('knowledge.choose') }}</el-button>
     </div>
     <p>{{ t('knowledge.hint') }}</p>
+    <section class="documents" :aria-label="t('knowledge.indexedDocuments')">
+      <div class="row">
+        <h4>{{ t('knowledge.indexedDocuments') }}</h4>
+        <el-button text :loading="documentsLoading" @click="loadDocuments(true)">{{ t('knowledge.reloadDocuments') }}</el-button>
+      </div>
+      <el-alert v-if="documentsFailed" type="error" :title="t('knowledge.documentsFailed')" :closable="false" />
+      <el-empty v-else-if="!documentsLoading && !documents.length" :description="t('knowledge.documentsEmpty')" :image-size="60" />
+      <button v-for="document in documents" :key="document.engine_id + ':' + document.item_id"
+              class="document" :aria-pressed="selection?.identity?.locator === document.locator"
+              :disabled="document.status !== 'active'"
+              @click="selectListed(document)">
+        <span class="document-name">{{ document.name }}</span>
+        <span class="document-source">{{ t('knowledge.engineNumber', { id: document.engine_id }) }} · {{ t('knowledge.itemNumber', { id: document.item_id }) }}</span>
+        <el-tag size="small" :type="document.status === 'active' ? 'success' : 'warning'">
+          {{ t('knowledge.status_' + document.status) }}
+        </el-tag>
+      </button>
+      <el-button v-if="documentCursor" class="more" :loading="documentsLoading" @click="loadDocuments(false)">
+        {{ t('knowledge.loadMoreDocuments') }}
+      </el-button>
+    </section>
     <el-dialog v-model="picking" destroy-on-close :title="t('knowledge.choose')" width="min(640px, 96vw)">
       <el-form label-position="top">
         <ResourceTreePicker v-model="draft" mode="item" :engine-filter="rustfs" :selectable-filter="pdf"
@@ -58,7 +79,7 @@
 </template>
 
 <script setup>
-import { computed, ref, onBeforeUnmount } from 'vue'
+import { computed, ref, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { FolderOpened, Search } from '@element-plus/icons-vue'
 import { ResourceTreePicker, createLatestRequestScope } from '@common-ui'
@@ -70,10 +91,11 @@ const props = defineProps({ library: { type: String, required: true } })
 const { t } = useI18n()
 const auth = useAuthStore()
 const canEdit = computed(() => auth.hasPermission('knowledge.library.update'))
-const scope = createLatestRequestScope()
+const scope = createLatestRequestScope(), documentsScope = createLatestRequestScope()
 const draft = ref(null), selection = ref(null), picking = ref(false)
 const query = ref(''), message = ref(''), failed = ref(false), busy = ref(false)
 const hits = ref([]), pdfUrl = ref(''), generation = ref('')
+const documents = ref([]), documentCursor = ref(null), documentsLoading = ref(false), documentsFailed = ref(false)
 const rustfs = engine => engine.engine_type === 'rustfs'
 const pdf = (node, { locator }) => locator.type === 'object' && node.metadata?.format === 'pdf'
 function choose() {
@@ -88,6 +110,34 @@ function select() {
   query.value = message.value = generation.value = ''
   hits.value = []
   picking.value = false
+}
+function selectListed(document) {
+  scope.invalidate()
+  closePdf()
+  selection.value = {
+    identity: { locator: document.locator },
+    display: { label: document.name, engine_name: t('knowledge.engineNumber', { id: document.engine_id }), path: document.name }
+  }
+  query.value = message.value = ''
+  generation.value = document.generation || ''
+  hits.value = []
+}
+async function loadDocuments(reset) {
+  const ticket = documentsScope.invalidate()
+  documentsLoading.value = true
+  documentsFailed.value = false
+  try {
+    const params = { limit: 20 }
+    if (!reset && documentCursor.value) params.cursor = documentCursor.value
+    const result = await documentsScope.request(options => libraries.get(`${props.library}/documents`, { ...options, params }))
+    if (!documentsScope.current(ticket)) return
+    documents.value = reset ? result.data : documents.value.concat(result.data)
+    documentCursor.value = result.page?.next_cursor || null
+  } catch {
+    if (documentsScope.current(ticket)) documentsFailed.value = true
+  } finally {
+    if (documentsScope.current(ticket)) documentsLoading.value = false
+  }
 }
 function closePdf() {
   if (pdfUrl.value) URL.revokeObjectURL(pdfUrl.value.split('#')[0])
@@ -115,6 +165,8 @@ async function run(action, work) {
     } else {
       generation.value = result?.generation || ''
       message.value = action === 'unlink' ? 'unlinked' : 'linked'
+      await loadDocuments(true)
+      if (action === 'unlink') selection.value = null
     }
   } catch (error) {
     if (!scope.current(ticket)) return
@@ -148,10 +200,27 @@ function open(hit) {
     page: hit.page
   }))
 }
-onBeforeUnmount(() => { scope.dispose(); closePdf() })
+onMounted(() => loadDocuments(true))
+watch(() => props.library, () => {
+  scope.invalidate()
+  closePdf()
+  selection.value = null
+  generation.value = ''
+  hits.value = []
+  loadDocuments(true)
+})
+onBeforeUnmount(() => { scope.dispose(); documentsScope.dispose(); closePdf() })
 </script>
 <style scoped>
 .panel { border-top: 1px solid var(--addp-border-color); margin-top: 18px; padding-top: 20px; }
+.documents { margin: 16px 0 20px; padding: 14px; border: 1px solid var(--addp-border-color); border-radius: 8px; }
+.documents h4 { margin: 0; font-size: 14px; }
+.document { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; padding: 10px; margin-top: 8px; border: 1px solid var(--addp-border-color); border-radius: 6px; background: transparent; color: inherit; text-align: left; cursor: pointer; font: inherit; }
+.document:hover, .document[aria-pressed=true] { color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
+.document:disabled { cursor: default; opacity: .72; }
+.document-name { min-width: 0; overflow-wrap: anywhere; }
+.document-source { color: var(--addp-text-secondary); font-size: 12px; margin-left: auto; }
+.more { width: 100%; margin-top: 10px; }
 .row { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .name { min-width: 0; flex: 1 1 210px; overflow-wrap: anywhere; }
 h3 { margin: 0; font-size: 16px; }

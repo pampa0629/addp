@@ -65,5 +65,24 @@ class SearchIndex:
         response = await self.client.post(self.path + "/search", json=body)
         return [row["id"] for row in response.raise_for_status().json()["hits"]]
 
+    async def search_library(self, tenant, library, query, limit=20):
+        """Search all indexed generations in one tenant library.
+
+        Candidate IDs are revalidated against the Knowledge database and the
+        current source grant by the caller before any passage is returned.
+        """
+        if any(type(value) is not int or value <= 0 for value in (tenant, library, limit)):
+            raise ValueError("invalid library search scope")
+        if limit > 20:
+            raise ValueError("library search limit exceeded")
+        body = {
+            "q": query,
+            "filter": f"tenant = {tenant} AND library = {library}",
+            "attributesToRetrieve": ["id"],
+            "limit": limit,
+        }
+        response = await self.client.post(self.path + "/search", json=body)
+        return [row["id"] for row in response.raise_for_status().json()["hits"]]
+
     async def remove(self, generation):
         await self.submit("POST", "/documents/delete", {"filter": f'generation = "{generation.hex}"'})

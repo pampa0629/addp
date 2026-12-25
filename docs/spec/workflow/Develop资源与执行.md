@@ -75,6 +75,16 @@ Copilot 在同一 Tenant Context 中读取工作流引擎列表和 Public Operat
 
 TaskProvider 详情仍必须返回有效任务级 `execution_contract`；无法生成时保持失败。执行入口继续从原定义及当前运行时构建、核验有效契约，没有契约不得创建 Runtime。此调整不增加权限，不改变任务定义或执行状态，也不将读取成功解释为执行可用。数据库或最近执行事实读取失败仍返回原错误，不能包装成可编辑成功。
 
+## SQL 业务窗口读取
+
+Develop 9.2A 的增量读取采用任务显式声明的业务时间窗口。它消费 Orchestrator 父执行冻结的 `BusinessBatch`，不读取当前墙上时钟，不使用 Transfer 私有 watermark，也不改变现有数据读取授权。
+
+首期只接入 PostgreSQL 和 openGauss 的 SQL 关系参数查询。任务内容需要同时声明 `business_window` 和两个 `type=timestamp` 参数。`source_parameter` 必须指向关系参数，`time_column` 必须是未加引号的直接字段标识符，窗口边界固定为 `[start,end)`。SQL 正文必须显式使用起点包含、终点排除的条件，系统不会重写任意 SQL 或猜测时间字段。
+
+保存与预检拒绝 `BETWEEN`、函数或类型转换包裹时间字段、`OR` 绕过窗口及未受窗口条件约束的额外来源。生产定时子执行从父执行的 `BusinessBatch.Start` 和 `BusinessBatch.End` 生成不可覆盖的参数，并把批次和窗口配置保存在执行快照中。定时生产执行缺少有效批次时拒绝读取。直接手工执行可以使用同一任务契约，但必须显式提供完整起止时间。
+
+时间值以 UTC 传递给 SQL Provider，业务时区只参与批次计算。窗口读取会继续经过 `QueryReadSet`、System 读取核验、受保护查询会话、租约和交付前复核。窗口过滤不扩大来源权限，不负责删除捕获、CDC、目标幂等或自动补数。
+
 ## 工作流算子资源参数
 
 公开资源统一用 `ResourceLocator`，执行前由 Develop Backend 派生参数。
@@ -129,6 +139,7 @@ Develop 将该算子显示为“矢量切片”，位于“矢量处理 / 成果
 2. `source.kind` / `target.kind` 只表达 `file` 或 `directory`；`format` 使用平台规范格式标识。
 3. `access.method` 第一版只允许 `mounted_path` / `object_store`。对象存储的下载、staging、presigned URL 或本地工作目录属于运行时实现，不扩展为 Public Operator 参数。
 4. `target.write_mode` 只允许 `create` / `replace`，默认 `create`；不得在 `create` 失败后隐式回退为覆盖。共享发布器确认目标已存在时抛出类型化冲突，Python DAG 包装与异步 execution 快照保留稳定 `error_code=TARGET_ALREADY_EXISTS`；Develop 将该终态映射为 `stage=result`、`reason=target_exists` 的受控诊断。不得解析错误文案判断冲突，通用提示不得携带目标路径或连接信息；该诊断只表示本次发布拒绝覆盖，不保证整个 DAG 尚无其他产出。
+   通用工作流准入沿用 `develop.data_write.execute` 作为功能边界，目标动作仍由适配器和 Provider 按目标类型裁决。`create` 只表示新建目标，目标已存在时即使当前主体另有写入资格也必须返回上述冲突；`replace` 必须由任务显式提交，且仅在适配器声明支持替换时有效。挂载文件及 `scene_compose` 等 create-only 适配器只接受 `create`，不把目录 `create` 授权解释为覆盖、追加、修改或删除。关系表的 `append`、`overwrite`、表对象 `replace` 继续走关系表写入授权契约，不从通用文件工作流推导。
 5. Manager 在私有 artifact 生命周期内解析 infra 目标，Develop 两端均限本租户业务实例，禁选 `tenant_id=nil` 平台存储。共用构造器，计划不表达模块、产物、数据项归属或扫描策略。
 6. 每个算子显式声明 [`effects`](算子元数据与实现.md#算子描述结构)。Develop 汇总整个 DAG，结合源目标定位符与当前 User AuthContext 创建 Execution Authorization。客户端声明、Runtime 返回值及引擎创建人均不能替代。计划不得超权，Runtime 按算子声明复核。
 7. 连接与计划仅执行期使用。任务只存公开定位和业务参数，连接、计划原文及 Token 禁入运行时状态、统一执行和任务定义。调用方另生成无密钥 audit plan 供领域或统一记录。
@@ -170,7 +181,7 @@ Transfer 复用 JSON TableReader、既有表格 pipeline 与 CSV Writer，读取
 
 ## 智能识别工作流
 
-Develop 手动执行和手动触发的 Orchestrator 子任务支持单源工作流 `raster_load → 识别 → raster_save`。识别节点只可选 `semantic_segment`、`instance_segment` 或 [`prompt_segment`](智能计算工作流.md#按地物类别分割) 之一。检测采用 `raster_load → oriented_object_detect → candidate_save`，按[旋转框处理](智能计算工作流.md#旋转框处理)保存候选面。另可选[建筑候选复核](智能计算工作流.md#建筑候选复核)，增加独立的 `candidate_load`，由 `building_review` 同时读取影像和候选面，最后接 `candidate_save`。运行时必须是 `addp-ai-workflow` 登记、在线、内置且无租户归属的 `ai_workflow`。只向核准端点发送当前租户 Develop 服务凭据，派发及状态查询禁止重定向。状态回执必须属于同一个运行时执行。
+Develop 手动执行和手动触发的 Orchestrator 子任务支持单源工作流 `raster_load → 识别 → raster_save`。识别节点只可选 `semantic_segment`、`instance_segment` 或 [`prompt_segment`](智能计算工作流.md#按地物类别分割) 之一。检测采用 `raster_load → oriented_object_detect → candidate_save`，按[旋转框处理](智能计算工作流.md#旋转框处理)保存候选面。[旋转检测分区续算](智能计算工作流.md#旋转检测分区续算)从第二区起还须连接独立的 `candidate_load`，接收上一区累计候选。另可选[建筑候选复核](智能计算工作流.md#建筑候选复核)，增加独立的 `candidate_load`，由 `building_review` 同时读取影像和候选面，最后接 `candidate_save`。运行时必须是 `addp-ai-workflow` 登记、在线、内置且无租户归属的 `ai_workflow`。只向核准端点发送当前租户 Develop 服务凭据，派发及状态查询禁止重定向。状态回执必须属于同一个运行时执行。
 
 设计器按运行时实际发现的读取、识别和保存算子组合提供空画布模板。实例模板要求模型包声明实例标记，预检时核实。仅当运行时为实例分割或旋转检测声明布尔参数 `multi_view` 时显示[多尺度、多方向开关](智能计算工作流.md#实例分割的多尺度多方向推理)，默认关闭。开关随任务保存，纳入派发摘要，Orchestrator 绑定上游影像时不得覆盖。选择模型使用 Inference 的[窄模型标签投影](<../addp AI推理接口规范.md#窄模型标签投影>)，需要租户权限 `inference.model_label.read`。
 
