@@ -2115,22 +2115,22 @@ jobs:
     environment: addp-oceanbase-3node
     timeout-minutes: 120
     steps:
-      # actions/checkout v7 removes the worktree before its first git config --local call.
-      # A stale runner workspace may therefore need an empty repository marker first.
-      - name: Initialize dedicated runner checkout directory
+      - name: Check out repository on the dedicated runner
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           test -n "${GITHUB_WORKSPACE:-}"
+          rm -rf "$GITHUB_WORKSPACE"
           mkdir -p "$GITHUB_WORKSPACE"
-          if [[ ! -d "$GITHUB_WORKSPACE/.git" ]]; then
-            git init --quiet "$GITHUB_WORKSPACE"
-          fi
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-          clean: false
+          git init --quiet "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          git -C "$GITHUB_WORKSPACE" -c http.extraheader="AUTHORIZATION: basic $auth" fetch --depth=1 origin "$GITHUB_SHA"
+          git -C "$GITHUB_WORKSPACE" checkout --quiet --detach FETCH_HEAD
+          git -C "$GITHUB_WORKSPACE" config --local advice.detachedHead false
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
