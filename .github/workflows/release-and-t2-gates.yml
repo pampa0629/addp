@@ -2142,7 +2142,7 @@ jobs:
           test -n "${GITHUB_WORKSPACE:-}"
           if [[ -e "$GITHUB_WORKSPACE" ]]; then
             sudo -n chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE" || true
-            sudo -n rm -rf "$GITHUB_WORKSPACE"
+            sudo -n rm -rf -- "$GITHUB_WORKSPACE"
           fi
           mkdir -p "$GITHUB_WORKSPACE"
           git init --quiet "$GITHUB_WORKSPACE"
