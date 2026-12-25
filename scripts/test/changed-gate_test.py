@@ -1588,6 +1588,17 @@ class ChangedGateTest(unittest.TestCase):
         requirements_head = self.commit_document("knowledge/backend/requirements.txt", "fastapi\n")
         self.assertEqual(self.platform_fields(backend_head, requirements_head)["platform_checks"], "knowledge-backend")
 
+    def test_knowledge_docs_use_documentation_scope(self):
+        document = "knowledge/docs/格式识别与解析复用契约.md"
+        base = self.commit_document(document, "# Knowledge format\n")
+        head = self.commit_document(document, "# Knowledge format\n\nUpdated contract.\n")
+        fields = self.platform_fields(base, head)
+        self.assertEqual(fields["scope"], "documentation")
+        self.assertEqual(fields["platform_checks"], "documentation")
+
+        mixed = self.commit_document("knowledge/backend/access.py", "# backend change\n")
+        self.assertEqual(self.platform_fields(head, mixed)["platform_checks"], "knowledge-backend")
+
     def test_redis_readiness_excludes_only_unlinked_format_check(self):
         redis = "common/modulelifecycle/redis.go"
         use = 'import "github.com/addp/common/modulelifecycle"\n'
