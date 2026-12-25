@@ -34,6 +34,7 @@ type ProtocolIdentity struct {
 	DriverName     string
 	DefaultPort    int
 	DefaultSSLMode string
+	DSNParameters  map[string]string
 	// CatalogFacts binds the owning plugin's certified optional catalog surface.
 	// Nil leaves relational enrichment disabled for protocol adapters.
 	CatalogFacts *plugin.EngineCatalogFactsCapability
@@ -212,6 +213,7 @@ func (p *PostgreSQLPlugin) Capabilities() plugin.EngineCapabilities {
 			"relation",
 			"timestamp",
 		},
+		BusinessWindow:  plugin.UTCBusinessWindowCapability("postgresql_ast"),
 		IdentifierQuote: `"`,
 		WriterConnector: "postgres_copy",
 	})
@@ -330,7 +332,18 @@ func (p *PostgreSQLPlugin) BuildDSN(connInfo plugin.ConnectionInfo) (string, err
 		copyInfo["sslmode"] = p.identity.DefaultSSLMode
 		connInfo = copyInfo
 	}
-	return plugin.BuildPostgreSQLDSN(connInfo, p.DefaultPort())
+	return plugin.BuildPostgreSQLDSNWithParameters(connInfo, p.DefaultPort(), p.identityParameters())
+}
+
+func (p *PostgreSQLPlugin) identityParameters() map[string]string {
+	if p.identity == nil || len(p.identity.DSNParameters) == 0 {
+		return nil
+	}
+	parameters := make(map[string]string, len(p.identity.DSNParameters))
+	for key, value := range p.identity.DSNParameters {
+		parameters[key] = value
+	}
+	return parameters
 }
 
 // TestConnection 测试数据库连接
