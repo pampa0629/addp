@@ -3837,6 +3837,12 @@ def select_module(
         return True, head
     release_selection = environment.get("ADDP_CI_RELEASE_SELECTION") == "true"
     backend_selection = release_selection or environment.get("ADDP_CI_BACKEND_SELECTION") == "true"
+    if release_selection and changed_gate.oceanbase_cluster_gate_only(
+        repository, changed_gate.changed_files_between(repository, base, head), base, head,
+    ):
+        if t2_gate == "common-oceanbase-cluster":
+            return True, "common-oceanbase-cluster: dedicated registration gate selected"
+        return False, "OceanBase cluster registration is isolated to its dedicated gate"
     consumer = ("isolated_plugin_inputs" if isolated_plugin_inputs else
                 "t2_execution_inputs" if t2_execution_inputs else "release")
     if matrix:
