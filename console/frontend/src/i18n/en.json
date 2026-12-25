@@ -49,6 +49,59 @@
         "services": "Services",
         "runningTasks": "Running Tasks"
       },
+      "moduleMap": {
+        "title": "Module selection",
+        "subtitle": "Select a category to view its modules and data flow",
+        "categoryFilter": "Module category filter",
+        "baseCategoryDesc": "Business database, data registration, and metadata scanning",
+        "databaseLabel": "Business database",
+        "noBaseModules": "No platform support module is visible for this account",
+        "noCategoryModules": "No visible module belongs to this category",
+        "categories": {
+          "aggregation": {
+            "label": "Data aggregation",
+            "desc": "Data ingestion, exploration, and task aggregation"
+          },
+          "development": {
+            "label": "Data development",
+            "desc": "Queries, processing, and workflow development"
+          },
+          "service": {
+            "label": "Data services",
+            "desc": "Service publishing, consumption, and applications"
+          },
+          "standard": {
+            "label": "Standards and modeling",
+            "desc": "Standards, models, quality, and catalog governance"
+          },
+          "security": {
+            "label": "Security and quality",
+            "desc": "Protection, quality rules, and execution checks"
+          },
+          "asset": {
+            "label": "Asset management",
+            "desc": "Catalogs, asset publishing, and portal delivery"
+          },
+          "knowledge": {
+            "label": "Knowledge intelligence",
+            "desc": "Ontology, graphs, libraries, and intelligent entry points"
+          },
+          "monitoring": {
+            "label": "Task monitoring",
+            "desc": "Orchestration, runtime monitoring, and execution results"
+          }
+        },
+        "groups": {
+          "prepare": "Ingestion, exploration, and security facts",
+          "govern": "Standards, models, quality, and domain semantics",
+          "develop": "Processing, publishing, consumption, and runtime observation",
+          "asset": "Catalog, asset publishing, and portal delivery",
+          "knowledge": {
+            "label": "Knowledge intelligence",
+            "desc": "Graph, knowledge bases, and natural-language entry points"
+          }
+        }
+      },
       "scenarios": {
         "ingest": {
           "title": "Ingest Your First Data",
@@ -179,7 +232,7 @@
       "portal": "Asset Portal",
       "agent": "AI Agent",
       "graph": "Knowledge Graph",
-      "knowledgeAi": "Knowledge & Intelligence",
+      "knowledgeIntelligence": "Knowledge & Intelligence",
       "apiDocs": "API Docs",
       "system": "System"
     },
@@ -380,8 +433,8 @@
         "desc": "Classes, relations, rules and revision publication"
       },
       "portal": {
-        "label": "Data Portal",
-        "desc": "Consumer portal for searching and requesting data assets"
+        "label": "Asset Portal",
+        "desc": "Consumer portal for searching, requesting, and evaluating assets"
       },
       "transfer": {
         "label": "Data Transfer",
