@@ -26241,3 +26241,123 @@ def test_building_roof_parts_cannot_use_a_gap_as_a_podium(tmp_path, case):
         ports = building_roof_parts(frame, **grids)
         assert ports['review'].equals(ports['result'])
         assert ports['review'].geometry.iloc[0].equals(footprint)
+
+
+def _crown_inputs(tmp_path, *, flat=False):
+    path = tmp_path / 'trees.tif'
+    ds = gdal.GetDriverByName('GTiff').Create(str(path), 96, 96, 3, gdal.GDT_Byte)
+    crs = osr.SpatialReference()
+    crs.ImportFromEPSG(32650)
+    ds.SetSpatialRef(crs)
+    ds.SetGeoTransform((500000, .5, 0, 2500048, 0, -.5))
+    for i, level in enumerate((50, 95, 45), 1):
+        pixels = np.full((96, 96), level, dtype='uint8')
+        if not flat:
+            pixels[::2, :] += 20
+        ds.GetRasterBand(i).WriteArray(pixels)
+    ds = None
+    frame = gpd.GeoDataFrame({'score': [.6], 'label': ['tree']},
+                             geometry=[shapely.box(500010, 2500010, 500016, 2500016)],
+                             crs=32650).rename_geometry('outline')
+    return dict(input_gdf=frame, rgb=raster_load(source_plan(path)))
+
+
+def test_tree_crown_fusion_preserves_review_and_uses_named_ports(tmp_path):
+    from workflow_engine import _execute_workflow_operator
+    with raster_workspace():
+        args = _crown_inputs(tmp_path)
+        frame = args['input_gdf']
+        other = frame.set_geometry(frame.geometry.translate(.5, 0)).assign(score=.8)
+        ports = _execute_workflow_operator('tree_crown_fusion', dict(args, secondary=other))['__ports__']
+        result, review = ports['result'], ports['review']
+        assert len(result) == len(review) == 1
+        assert result.source.tolist() == ['secondary']
+        assert result.support.tolist() == ['primary+secondary']
+        assert result.height_method.tolist() == ['crown_estimate']
+        assert result.height_m.tolist() == [7.5]
+        assert result.geometry.iloc[0].area == pytest.approx(9*math.pi, rel=.03)
+        assert review.review_reason.tolist() == ['duplicate']
+        assert review.geometry.iloc[0].equals(frame.geometry.iloc[0])
+        assert frame.geometry.name == 'outline' and 'height_m' not in frame
+
+
+@pytest.mark.parametrize('case', ['road', 'building', 'vegetation', 'weak', 'rgb_coverage', 'elevation'])
+def test_tree_crown_fusion_exclusion_or_missing_support(tmp_path, case):
+    from operators.tree_crowns import tree_crown_fusion
+    with raster_workspace():
+        args = _crown_inputs(tmp_path, flat=case == 'vegetation')
+        frame = args['input_gdf']
+        if case in ('road', 'building'):
+            args[case+'s'] = frame.copy()
+        if case == 'weak':
+            frame['score'] = .3
+        if case == 'rgb_coverage':
+            args['input_gdf'] = frame.set_geometry(frame.geometry.translate(80, 0))
+        if case == 'elevation':
+            ground = np.full((96,96), 7.)
+            args.update(_elevation_grid_pair(tmp_path, ground+1, ground, .5))
+        ports = tree_crown_fusion(**args)
+        assert ports['result'].empty
+        assert ports['review'].review_reason.tolist() == [case]
+
+
+def test_tree_crown_fusion_height_and_isolated_peak(tmp_path):
+    from operators.tree_crowns import tree_crown_fusion
+    with raster_workspace():
+        args = _crown_inputs(tmp_path)
+        y, x = np.indices((96,96))
+        ground = np.full((96,96), 12.)
+        above = np.maximum(6., 12.-.1*((x-68)**2+(y-28)**2))
+        args.update(_elevation_grid_pair(tmp_path, ground+above, ground, .5))
+        result = tree_crown_fusion(**args)['result']
+        assert result.source.tolist() == ['primary', 'peak']
+        assert result.height_method.tolist() == ['dsm_minus_dtm_p85']*2
+        assert result.height_m.iloc[0] == 6 and 9 < result.height_m.iloc[1] <= 12
+        assert result.geometry.iloc[1].centroid.x == pytest.approx(500034.25)
+
+
+@pytest.mark.parametrize('case', ['repeat', 'label', 'score', 'crs', 'pair', 'image'])
+def test_tree_crown_fusion_rejects_wrong_sources(tmp_path, case):
+    from operators.tree_crowns import CrownInputError, tree_crown_fusion
+    with raster_workspace():
+        args = _crown_inputs(tmp_path)
+        frame = args['input_gdf']
+        if case == 'repeat':
+            args['segments'] = frame.copy()
+        if case == 'label':
+            frame['label'] = 'car'
+        if case == 'score':
+            frame['score'] = np.nan
+        if case == 'crs':
+            args['roads'] = frame.to_crs(3857)
+        if case == 'pair':
+            args['dsm'] = args['rgb']
+        if case == 'image':
+            args['rgb'] = str(tmp_path/'trees.tif')
+        with pytest.raises(CrownInputError):
+            tree_crown_fusion(**args)
+
+
+def test_tree_crown_fusion_empty_and_segmentation_only_support(tmp_path):
+    from operators.tree_crowns import tree_crown_fusion
+    with raster_workspace():
+        args = _crown_inputs(tmp_path)
+        segments = args['input_gdf'].drop(columns=['score'])
+        args['input_gdf'] = segments.iloc[:0].copy()
+        ports = tree_crown_fusion(**args)
+        assert all(layer.empty and layer.crs == segments.crs for layer in ports.values())
+        result = tree_crown_fusion(**args, segments=segments)['result']
+        assert result.source.tolist() == ['segments'] and result.score.isna().all()
+
+
+def test_tree_crown_peak_straddles_block_and_ignores_flat_surface(tmp_path):
+    from operators.building_roofs import _grid_pair
+    from operators.tree_crowns import _peaks
+    with raster_workspace():
+        y, x = np.indices((420,420))
+        ground = np.full((420,420), 7.)
+        above = np.maximum(6., 15.-.2*((x-391)**2+(y-391)**2))
+        args = _elevation_grid_pair(tmp_path, ground+above, ground, .5)
+        crs = gpd.GeoSeries([], crs=32650).crs
+        peaks = list(_peaks(_grid_pair(crs, **args)))
+        assert [index for index, _ in peaks] == [391*420+391]

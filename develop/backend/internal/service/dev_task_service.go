@@ -617,7 +617,7 @@ func validateDevTaskContent(devType string, content map[string]interface{}) erro
 	switch devType {
 	case commonExecution.TaskTypeQuery:
 		if err := validateAllowedFields(content, "content", map[string]struct{}{
-			"query": {}, "query_type": {}, "query_parameters": {}, "target_locator": {}, "protection_choices": {}, "export_protection_choices": {},
+			"query": {}, "query_type": {}, "query_parameters": {}, "business_window": {}, "target_locator": {}, "protection_choices": {}, "export_protection_choices": {},
 		}); err != nil {
 			return err
 		}

@@ -211,7 +211,11 @@ def validate_registration(repository: Path) -> list[str]:
         if (
             not coverage or not authorization
             or "python3 scripts/test/swagger-route-coverage_test.py" not in coverage.group("recipe")
-            or "\t@bash scripts/swagger/check-route-coverage.sh all" not in coverage.group("recipe").splitlines()
+            or not any(
+                line.startswith("\t@bash scripts/swagger/check-route-coverage.sh ")
+                and (line.rstrip().endswith(" all") or "ADDP_SWAGGER_TARGETS" in line)
+                for line in coverage.group("recipe").splitlines()
+            )
             or "$(MAKE) test-swagger" not in authorization.group("recipe")
             or not (repository / "scripts/test/swagger-route-coverage_test.py").is_file()
         ):
@@ -225,7 +229,18 @@ def validate_registration(repository: Path) -> list[str]:
                 if not any(
                     gate and start < gate[0]
                     and PYTHON_GATE_ACTION in step
-                    and step_setting(step, "if") == step_setting(gate[1], "if")
+                    and (
+                        step_setting(step, "if") == step_setting(gate[1], "if")
+                        or (
+                            step_setting(gate[1], "if") in step_setting(step, "if")
+                            and (
+                                f"contains(steps.changed-whitespace.outputs.swagger_targets, '{Path(manifest).parts[0]}')"
+                                in step_setting(step, "if")
+                                or f"contains(steps.changed-whitespace.outputs.platform_prepare_targets, '{Path(manifest).parts[0]}')"
+                                in step_setting(step, "if")
+                            )
+                        )
+                    )
                     and not re.search(r"(?m)^\s+continue-on-error:", step)
                     and step_setting(step, "venv-path") == str(Path(manifest).parent / "venv")
                     and step_setting(step, "requirements-file") == manifest

@@ -208,7 +208,8 @@ class Knowledge:
             # Retired writers can still have pending index tasks. Keep their receipt until they return.
             await self.db.execute(
                 "UPDATE pdf_generation SET writer_open=false, "
-                "state=CASE WHEN state='building' THEN 'retired' ELSE state END "
+                "state=CASE WHEN state='building' THEN 'failed' ELSE state END, "
+                "failure_code=CASE WHEN state='building' THEN COALESCE(failure_code, 'publication_failed') ELSE failure_code END "
                 "WHERE generation=%s",
                 (generation,),
             )
@@ -252,6 +253,39 @@ class Knowledge:
         await self._require(access, doc, generation, digest, "active")
         return hits
 
+    async def search_library(self, access: Access, tenant: int, library: int, query: str) -> list[Hit]:
+        """Search active generations in one library and recheck each source grant."""
+        if access.user.tenant_id != tenant or type(library) is not int or library <= 0:
+            raise PermissionError("unavailable library")
+        rows = await (
+            await self.db.execute(
+                "SELECT generation,engine,item,digest,parts FROM pdf_generation "
+                "WHERE tenant=%s AND library=%s AND state='active'",
+                (tenant, library),
+            )
+        ).fetchall()
+        active = {
+            generation.hex: (Document(tenant, library, engine, item), digest, parts)
+            for generation, engine, item, digest, parts in rows
+        }
+        ids = await self.index.search_library(tenant, library, query)
+        hits = []
+        for candidate in ids:
+            generation_hex, separator, part_text = candidate.rpartition("_")
+            if not separator or not part_text.isdigit() or generation_hex not in active:
+                continue
+            doc, digest, parts = active[generation_hex]
+            part = int(part_text)
+            if part < 0 or part >= len(parts):
+                continue
+            try:
+                await self._require(access, doc, UUID(hex=generation_hex), digest, "active")
+            except (PermissionError, ValueError):
+                continue
+            loc = parts[part]["location"]
+            hits.append(Hit(Citation(doc, UUID(hex=generation_hex), part), parts[part]["text"], loc["page"], tuple(loc["bbox"])))
+        return hits
+
     async def open(self, access: Access, citation: Citation):
         doc = citation.document
         require_user(access, doc)
@@ -280,12 +314,14 @@ class Knowledge:
         retired = await (
             await self.db.execute(
                 "SELECT generation FROM pdf_generation "
-                f"WHERE {MATCH} AND state='retired' AND NOT writer_open",
+                f"WHERE {MATCH} AND state IN ('failed','retired') AND NOT writer_open",
                 doc.key,
             )
         ).fetchall()
         for (generation,) in retired:
             await self.index.remove(generation)
+            # Keep failed generations as an auditable retry record. Retired
+            # generations are removed after their external index is cleared.
             await self.db.execute(
                 "DELETE FROM pdf_generation WHERE generation=%s AND state='retired'", (generation,)
             )
