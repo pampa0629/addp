@@ -2422,12 +2422,19 @@ def main() -> int:
             if any(path.startswith(DATA_GOVERNANCE_BOOK_ROOT) for path in files):
                 MODULE_GATE.run_steps([MODULE_GATE.Step("book T0", ("make", "test-book"), repository)], args.dry_run)
             return 0
-        if oceanbase_runner_only(repository, files, args.base_ref or "HEAD"):
+        base_ref = args.base_ref or "HEAD"
+        is_cluster_gate_only = oceanbase_cluster_gate_only(repository, files, base_ref, "HEAD")
+        if oceanbase_runner_only(repository, files, base_ref) or is_cluster_gate_only:
             if not args.dry_run:
-                validate_documentation(repository, args.base_ref or "HEAD", files)
+                validate_documentation(repository, base_ref, files)
             targets = ["test-python-ci-registration", "test-build-registration", OCEANBASE_CLUSTER]
-            if any(path.startswith("scripts/test/platform-oceanbase-local-vm") for path in files) or (
-                "Makefile" in files or OCEANBASE_VM in (repository / "Makefile").read_text()
+            # The real three-node gate is dispatched by release-and-t2-gates.
+            # Platform consistency only needs its registration and local
+            # runner-contract checks, so it must not expand the full module plan.
+            if not is_cluster_gate_only and (
+                any(path.startswith("scripts/test/platform-oceanbase-local-vm") for path in files)
+                or "Makefile" in files
+                or OCEANBASE_VM in (repository / "Makefile").read_text()
             ):
                 targets.append(OCEANBASE_VM)
             MODULE_GATE.run_steps([MODULE_GATE.Step("OceanBase T0", ("make", *targets), repository)], args.dry_run)
