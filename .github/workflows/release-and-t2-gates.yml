@@ -2115,6 +2115,17 @@ jobs:
     environment: addp-oceanbase-3node
     timeout-minutes: 120
     steps:
+      # actions/checkout v7 removes the worktree before its first git config --local call.
+      # A stale runner workspace may therefore need an empty repository marker first.
+      - name: Initialize dedicated runner checkout directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${GITHUB_WORKSPACE:-}"
+          mkdir -p "$GITHUB_WORKSPACE"
+          if [[ ! -d "$GITHUB_WORKSPACE/.git" ]]; then
+            git init --quiet "$GITHUB_WORKSPACE"
+          fi
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
