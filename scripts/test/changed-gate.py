@@ -198,15 +198,42 @@ def oceanbase_runner_added(before: str, after: str) -> bool:
         r"scripts/test/platform-oceanbase-local-vm-package\.sh\n"
         r"\t@python3 -m unittest scripts/test/platform-oceanbase-local-vm_test\.py\n\n", after,
     )
-    if (not block or OCEANBASE_VM in before or before.count(OCEANBASE_CLUSTER) != 3
-            or after.count(phony + " " + OCEANBASE_VM + "\n") != 1):
+    if block and OCEANBASE_VM not in before and before.count(OCEANBASE_CLUSTER) == 3 \
+            and after.count(phony + " " + OCEANBASE_VM + "\n") == 1:
+        platform = re.search(r"(?m)^test-platform-checks:\n(?:\t[^\n]*\n)+", before)
+        if not platform or not any(line == caller or line.startswith(caller + " ")
+                                   for line in platform[0].splitlines()):
+            return False
+        restored = after[:block.start()] + after[block.end():]
+        for line in (phony, caller):
+            restored = restored.replace(f"\n{line} {OCEANBASE_VM}\n", f"\n{line}\n", 1)
+        return restored == before
+
+    # The Common/Meta three-node gate reuses the existing dedicated runner
+    # target. Its Makefile change is independent of product image recipes and
+    # must not force a complete image plan.
+    common_target = "test-common-oceanbase-cluster"
+    common_script = "scripts/test/common-oceanbase-cluster-gate.sh"
+    common_block = re.search(
+        rf"(?m)^{common_target}:(?: ## [^\n$\\]*)?\n"
+        rf"\t@bash {re.escape(common_script)}\n\n", after,
+    )
+    added_runner_checks = (
+        f"\t@bash -n {common_script}\n"
+        f"\t@set +e; ADDP_OCEANBASE_3NODE_RUNNER=0 bash {common_script} "
+        ">/dev/null 2>&1; test $$? -eq 2\n"
+    )
+    if (not common_block or re.search(rf"(?m)^{common_target}:", before)
+            or after.count(added_runner_checks) != 1):
         return False
     platform = re.search(r"(?m)^test-platform-checks:\n(?:\t[^\n]*\n)+", before)
-    if not platform or caller not in platform[0].splitlines():
+    if not platform or not any(line == caller or line.startswith(caller + " ")
+                               for line in platform[0].splitlines()):
         return False
-    restored = after[:block.start()] + after[block.end():]
-    for line in (phony, caller):
-        restored = restored.replace(f"\n{line} {OCEANBASE_VM}\n", f"\n{line}\n", 1)
+    restored = after[:common_block.start()] + after[common_block.end():]
+    restored = restored.replace(added_runner_checks, "", 1)
+    restored = restored.replace("test-common-oceanbase test-common-oceanbase-cluster test-common-opengauss",
+                                "test-common-oceanbase test-common-opengauss", 1)
     return restored == before
 
 
