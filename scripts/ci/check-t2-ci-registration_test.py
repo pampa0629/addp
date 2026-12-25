@@ -76,6 +76,7 @@ class T2CIRegistrationTest(unittest.TestCase):
     def test_oceanbase_dedicated_runner_removes_stale_workspace_as_root(self) -> None:
         workflow = (SCRIPT.parents[2] / ".github/workflows/release-and-t2-gates.yml").read_text(encoding="utf-8")
         block = workflow.split("  common-oceanbase-cluster:\n", 1)[1].split("  common-rustfs:\n", 1)[0]
+        self.assertIn('          cd /\n          sudo -n rm -rf -- "$GITHUB_WORKSPACE"', block)
         self.assertIn('sudo -n rm -rf -- "$GITHUB_WORKSPACE"', block)
         self.assertNotIn('\n          rm -rf "$GITHUB_WORKSPACE"', block)
 
