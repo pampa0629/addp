@@ -2,6 +2,9 @@ package api
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -31,8 +34,9 @@ type mapServiceHandler struct{ maps *service.MapService }
 
 type mapServiceDTO struct {
 	models.MapService
-	URL          string `json:"wms_url,omitempty"`
-	ServiceOwner bool   `json:"service_owner"`
+	URL          string                   `json:"wms_url,omitempty"`
+	ServiceOwner bool                     `json:"service_owner"`
+	Impact       models.MapConsumerImpact `json:"consumer_impact"`
 }
 
 // @Summary 列出地图定义 | List map definitions
@@ -189,11 +193,23 @@ func (h mapServiceHandler) Offline(c *gin.Context) {
 }
 
 func (h mapServiceHandler) dto(c *gin.Context, item models.MapService) mapServiceDTO {
-	dto := mapServiceDTO{MapService: item, ServiceOwner: serviceActor(c).Owns(item.TenantID, item.OwnerMembershipID, item.InitialOwner())}
+	dto := mapServiceDTO{MapService: item, ServiceOwner: serviceActor(c).Owns(item.TenantID, item.OwnerMembershipID, item.InitialOwner()), Impact: mapConsumerImpact(item)}
 	if item.Published {
 		dto.URL = h.maps.URL(item.Name)
 	}
 	return dto
+}
+
+func mapConsumerImpact(item models.MapService) models.MapConsumerImpact {
+	payload, _ := json.Marshal([]any{"wms/v1", item.ServingEngineID, item.SourceItemID, item.MapName})
+	digest := sha256.Sum256(payload)
+	return models.MapConsumerImpact{
+		ContractFingerprint:           "sha256:" + hex.EncodeToString(digest[:]),
+		AddressStable:                 true,
+		TitleChangeAffectsConsumers:   false,
+		OfflineTemporarilyUnavailable: true,
+		SourceGrantRevocationStopsMap: true,
+	}
 }
 
 // @Summary 调用私有地图 WMS 1.1.1 | Call a private map WMS 1.1.1

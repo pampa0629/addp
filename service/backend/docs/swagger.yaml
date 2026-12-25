@@ -1189,6 +1189,19 @@ definitions:
     required:
     - version
     type: object
+  github_com_addp_service_internal_models.MapConsumerImpact:
+    properties:
+      address_stable:
+        type: boolean
+      contract_fingerprint:
+        type: string
+      offline_temporarily_unavailable:
+        type: boolean
+      source_grant_revocation_stops_map:
+        type: boolean
+      title_change_affects_consumers:
+        type: boolean
+    type: object
   github_com_addp_service_internal_models.MapDefinition:
     properties:
       map_name:
@@ -2385,6 +2398,8 @@ definitions:
     properties:
       can_manage:
         type: boolean
+      consumer_impact:
+        $ref: '#/definitions/github_com_addp_service_internal_models.MapConsumerImpact'
       id:
         type: integer
       map_name:
