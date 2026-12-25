@@ -9,6 +9,8 @@ Graph 模块是 ADDP 平台的**知识图谱领域模块**，覆盖知识图谱�
 
 平台库的本体、构建任务、操作控制及保护投影由根部署入口调用 `graph-backend prepare-database` 准备。普通启动只核验 Common 和 Graph 的版本。图实例仍通过所选业务图引擎读写。
 
+本体导入的 `conflict=overwrite`、图构建重跑和图资源 reconcile 分属不同动作，权限边界沿[数据创建、写入与覆盖权限契约](../docs/spec/authorization/数据创建写入覆盖权限契约.md)执行。Graph 不把本体覆盖语义扩展为通用图数据覆盖权限。
+
 ## 二、端口配置
 
 | 服务 | 开发端口 | Docker 端口 |

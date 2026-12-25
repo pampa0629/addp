@@ -6033,7 +6033,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "由当前用户触发指定任务立即执行；不接受机器父执行上下文。raster_mosaic_generation 等待精确 Meta 扫描完成及 whole 身份登记后才成功，耗时包含扫描；失败保留产物和扫描关联，不自动重放。| Trigger a task as the current user without machine parent context. raster_mosaic_generation succeeds after the exact Meta scan and whole item registration, including scan time; failures retain files and scan association without automatic replay.\nmodel_3d_glb_generation 仅接受当前 User 手工根执行，并固化认证主体来源；scheduled 请求返回 403 且不创建执行。| model_3d_glb_generation accepts current User manual roots and freezes verified actor origin; scheduled requests return 403 without creating an execution.\nFTP／NFS／MinIO 的 IFC／3DS／DAE／OBJ 生成还须由 System 按当前 User 核验 manager.data_item.read 和精确文件组成；失败不可领取，不借用机器或创建人来源。 | FTP/NFS/MinIO IFC/3DS/DAE/OBJ generation additionally requires System to verify current User manager.data_item.read and the exact file composition; failed authorization cannot be claimed or replaced with machine/creator identity.",
+                "description": "由当前用户触发指定任务立即执行；不接受机器父执行上下文。没有当前结果时需要 manager.derived_artifact.create，显式 existing_result_action=overwrite 刷新已有结果时需要 manager.derived_artifact.update。raster_mosaic_generation 等待精确 Meta 扫描完成及 whole 身份登记后才成功，耗时包含扫描；失败保留产物和扫描关联，不自动重放。| Trigger a task as the current user without machine parent context. A new result requires manager.derived_artifact.create. An explicit existing_result_action=overwrite refresh requires manager.derived_artifact.update. raster_mosaic_generation succeeds after the exact Meta scan and whole item registration, including scan time; failures retain files and scan association without automatic replay.\nmodel_3d_glb_generation 仅接受当前 User 手工根执行，并固化认证主体来源；scheduled 请求返回 403 且不创建执行。| model_3d_glb_generation accepts current User manual roots and freezes verified actor origin; scheduled requests return 403 without creating an execution.\nFTP／NFS／MinIO 的 IFC／3DS／DAE／OBJ 生成还须由 System 按当前 User 核验 manager.data_item.read 和精确文件组成；失败不可领取，不借用机器或创建人来源。 | FTP/NFS/MinIO IFC/3DS/DAE/OBJ generation additionally requires System to verify current User manager.data_item.read and the exact file composition; failed authorization cannot be claimed or replaced with machine/creator identity.",
                 "consumes": [
                     "application/json"
                 ],
@@ -6120,7 +6120,8 @@
                 },
                 "x-addp-auth-mode": "permission",
                 "x-addp-conditional-permissions": [
-                    "manager.data_item.read"
+                    "manager.data_item.read",
+                    "manager.derived_artifact.update"
                 ],
                 "x-addp-required-permissions": [
                     "manager.derived_artifact.create"

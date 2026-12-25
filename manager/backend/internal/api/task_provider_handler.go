@@ -19,6 +19,7 @@ import (
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/common/taskprovider"
 	manageri18n "github.com/addp/manager/i18n"
+	managerauthorization "github.com/addp/manager/internal/authorization"
 	"github.com/addp/manager/internal/engineaccess"
 	"github.com/addp/manager/internal/models"
 	"github.com/addp/manager/internal/repository"
@@ -1726,9 +1727,31 @@ func existingResultActionAllowsOverwrite(action string) (bool, error) {
 	return true, nil
 }
 
+// managedArtifactExecutionPermission keeps creation and refresh authorization
+// distinct. The explicit overwrite action is the only route to refresh an
+// existing managed result.
+func managedArtifactExecutionPermission(overwriteExistingResult bool) string {
+	if overwriteExistingResult {
+		return managerauthorization.PermissionManagerDerivedArtifactUpdate
+	}
+	return managerauthorization.PermissionManagerDerivedArtifactCreate
+}
+
+// managedArtifactExecutionPermissionGuard allows the handler to choose the
+// action permission after parsing the explicit result action. It does not
+// authorize either action by itself.
+func managedArtifactExecutionPermissionGuard(c *gin.Context) {
+	if !commonauth.HasRolePermission(c, managerauthorization.PermissionManagerDerivedArtifactCreate) &&
+		!commonauth.HasRolePermission(c, managerauthorization.PermissionManagerDerivedArtifactUpdate) {
+		commonapi.ForbiddenError(c, commoni18n.T(c, commoni18n.MsgForbidden))
+		return
+	}
+	c.Next()
+}
+
 // TaskExecute POST /api/v1/manager/tasks/:task_type/:id/execute
 // @Summary 执行任务 | Execute task
-// @Description 由当前用户触发指定任务立即执行；不接受机器父执行上下文。raster_mosaic_generation 等待精确 Meta 扫描完成及 whole 身份登记后才成功，耗时包含扫描；失败保留产物和扫描关联，不自动重放。| Trigger a task as the current user without machine parent context. raster_mosaic_generation succeeds after the exact Meta scan and whole item registration, including scan time; failures retain files and scan association without automatic replay.
+// @Description 由当前用户触发指定任务立即执行；不接受机器父执行上下文。没有当前结果时需要 manager.derived_artifact.create，显式 existing_result_action=overwrite 刷新已有结果时需要 manager.derived_artifact.update。raster_mosaic_generation 等待精确 Meta 扫描完成及 whole 身份登记后才成功，耗时包含扫描；失败保留产物和扫描关联，不自动重放。| Trigger a task as the current user without machine parent context. A new result requires manager.derived_artifact.create. An explicit existing_result_action=overwrite refresh requires manager.derived_artifact.update. raster_mosaic_generation succeeds after the exact Meta scan and whole item registration, including scan time; failures retain files and scan association without automatic replay.
 // @Description model_3d_glb_generation 仅接受当前 User 手工根执行，并固化认证主体来源；scheduled 请求返回 403 且不创建执行。| model_3d_glb_generation accepts current User manual roots and freezes verified actor origin; scheduled requests return 403 without creating an execution.
 // @Description FTP／NFS／MinIO 的 IFC／3DS／DAE／OBJ 生成还须由 System 按当前 User 核验 manager.data_item.read 和精确文件组成；失败不可领取，不借用机器或创建人来源。 | FTP/NFS/MinIO IFC/3DS/DAE/OBJ generation additionally requires System to verify current User manager.data_item.read and the exact file composition; failed authorization cannot be claimed or replaced with machine/creator identity.
 // @Tags Manager
@@ -1746,7 +1769,7 @@ func existingResultActionAllowsOverwrite(action string) (bool, error) {
 // @Failure 503 {object} map[string]interface{} "来源引擎不可用 | Source engine unavailable"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["manager.derived_artifact.create"]
-// @x-addp-conditional-permissions ["manager.data_item.read"]
+// @x-addp-conditional-permissions ["manager.data_item.read","manager.derived_artifact.update"]
 // @Router /tasks/{task_type}/{id}/execute [post]
 // @Security BearerAuth
 func (h *TaskProviderHandler) TaskExecute(c *gin.Context) {
@@ -1802,6 +1825,10 @@ func (h *TaskProviderHandler) executeTask(c *gin.Context, taskProvider bool) {
 		}
 	} else if len(req.Parameters) > 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Manager task provider does not support execution parameter overrides"})
+		return
+	}
+	if !taskProvider && !commonauth.HasRolePermission(c, managedArtifactExecutionPermission(overwriteExistingResult)) {
+		commonapi.ForbiddenError(c, commoni18n.T(c, commoni18n.MsgForbidden))
 		return
 	}
 	ctx := c.Request.Context()
