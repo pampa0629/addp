@@ -8,6 +8,7 @@ Source 服务可以实现同一内部契约。适配器必须在每次读取时�
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Protocol
 from pathlib import PurePosixPath
 
