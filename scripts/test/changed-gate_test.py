@@ -1532,7 +1532,7 @@ class ChangedGateTest(unittest.TestCase):
         )
         self.assertEqual(
             MODULE.platform_prepare_targets(["transfer/backend/internal/service/service.go"], "full", "pull_request", "base"),
-            ["console"],
+            ["console", "manager"],
         )
         self.assertEqual(
             MODULE.platform_swagger_targets(["agent/backend/main.py"], "full", "pull_request", "base"),
@@ -1540,11 +1540,11 @@ class ChangedGateTest(unittest.TestCase):
         )
         self.assertEqual(
             MODULE.platform_prepare_targets(["agent/backend/main.py"], "full", "pull_request", "base"),
-            ["agent", "console"],
+            ["agent", "console", "manager"],
         )
         self.assertEqual(
             MODULE.platform_prepare_targets(["knowledge/backend/main.py"], "full", "pull_request", "base"),
-            ["console", "knowledge"],
+            ["console", "knowledge", "manager"],
         )
         self.assertEqual(
             MODULE.platform_swagger_targets(["scripts/test/changed-gate.py"], "full", "pull_request", "base"),
