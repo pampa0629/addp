@@ -61,7 +61,13 @@ func (s *EngineService) GetEnginesByTenant(tenantID uint) ([]*commonModels.Engin
 	engines := make([]*commonModels.Engine, 0, len(resources))
 	for i := range resources {
 		resource := resources[i]
+		// System marks read-only Doris replicas with DorisSourceID. They are
+		// storage resources, but GetEngine intentionally rejects their connection
+		// details for Meta, so exposing them here makes the metadata picker fail
+		// while it builds the visibility tree. Keep the ordinary selection contract
+		// aligned with the detail contract and omit replicas.
 		if resource.TenantID == nil || *resource.TenantID != tenantID ||
+			resource.DorisSourceID != nil ||
 			!engineselection.IsStorageSelectionOption(&resource) {
 			continue
 		}

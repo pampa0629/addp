@@ -100,6 +100,44 @@ func TestEngineServiceUsesTenantBearerAndIsolatesConnectionCache(t *testing.T) {
 	}
 }
 
+func TestGetEnginesByTenantExcludesDorisReplicas(t *testing.T) {
+	t.Parallel()
+
+	tenantID := uint(7)
+	sourceID := uint(9)
+	capabilities := (&postgresql.PostgreSQLPlugin{}).Capabilities()
+	capabilitiesJSON, err := json.Marshal(capabilities)
+	if err != nil {
+		t.Fatalf("marshal capabilities: %v", err)
+	}
+	encodedCapabilities := commonModels.JSONString(capabilitiesJSON)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/system/oauth/token" {
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"access_token": "addp_at_meta_7", "token_type": "bearer", "expires_in": 300, "scope": "addp.api",
+			})
+			return
+		}
+		if r.URL.Path != "/api/v1/system/engines" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]*commonModels.Engine{
+			{ID: 9, TenantID: &tenantID, EngineType: "postgresql", LifecycleState: commonModels.EngineLifecycleActive, Capabilities: &encodedCapabilities},
+			{ID: 10, TenantID: &tenantID, EngineType: "doris", LifecycleState: commonModels.EngineLifecycleActive, Capabilities: &encodedCapabilities, DorisSourceID: &sourceID},
+		})
+	}))
+	defer server.Close()
+
+	engines, err := newEngineServiceAuthTestClient(t, server).GetEnginesByTenant(tenantID)
+	if err != nil {
+		t.Fatalf("GetEnginesByTenant() error = %v", err)
+	}
+	if len(engines) != 1 || engines[0].ID != 9 {
+		t.Fatalf("GetEnginesByTenant() = %#v, want only ordinary engine 9", engines)
+	}
+}
+
 func TestEngineServiceDoesNotFallbackToOtherTenantOrExpiredConnectionCache(t *testing.T) {
 	t.Parallel()
 
