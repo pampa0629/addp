@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Protocol
+from pathlib import PurePosixPath
 
 import httpx
 from addp_common.client.manager import ManagerClient
@@ -100,6 +101,18 @@ async def _read_stream(
             if len(data) + len(block) > size:
                 raise PermissionError
             data.extend(block)
-        if len(data) != size or not data.startswith(b"%PDF-"):
+        if len(data) != size:
             raise PermissionError
-    return bytes(data)
+    body = bytes(data)
+    suffix = PurePosixPath(storage_ref).suffix.lower()
+    if suffix == ".pdf":
+        if not body.startswith(b"%PDF-"):
+            raise PermissionError
+    elif suffix in {".txt", ".md", ".markdown"}:
+        try:
+            body.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise PermissionError from exc
+    else:
+        raise PermissionError
+    return body
