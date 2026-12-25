@@ -185,6 +185,65 @@ OCEANBASE_VM = "test-platform-oceanbase-local-vm-runner"
 OCEANBASE_SCRIPTS = frozenset("scripts/test/platform-oceanbase-" + suffix for suffix in (
     "cluster.sh", "cluster_test.py", "local-vm.sh", "local-vm-package.sh", "local-vm_test.py",
 ))
+OCEANBASE_CLUSTER_GATE_FILES = frozenset({
+    ".github/workflows/release-and-t2-gates.yml",
+    "Makefile",
+    "docs/spec/testing/CI作业选择与专项预算.md",
+    "meta/backend/internal/service/catalog_feed_concurrency_test.go",
+    "scripts/ci/check-t2-ci-registration_test.py",
+    "scripts/ci/select-module-gate_test.py",
+    "scripts/test/common-oceanbase-cluster-gate.sh",
+    "scripts/test/platform-oceanbase-cluster.sh",
+    "scripts/test/platform-oceanbase-cluster_test.py",
+})
+OCEANBASE_CLUSTER_GATE_REQUIRED = frozenset({
+    "Makefile",
+    "meta/backend/internal/service/catalog_feed_concurrency_test.go",
+    "scripts/test/common-oceanbase-cluster-gate.sh",
+})
+
+
+def oceanbase_cluster_gate_only(repository: Path, files: list[str], base: str,
+                                head: str | None = None) -> bool:
+    """Keep a dedicated three-node gate registration out of unrelated platform jobs."""
+    changed = set(files)
+    if (not head or not changed <= OCEANBASE_CLUSTER_GATE_FILES
+            or not OCEANBASE_CLUSTER_GATE_REQUIRED <= changed):
+        return False
+    runner_files = [path for path in files if path in OCEANBASE_SCRIPTS | {"Makefile"}]
+    if not oceanbase_runner_only(repository, runner_files, base, head):
+        return False
+    workflow_diff = subprocess.check_output(
+        ["git", "diff", "--unified=0", "--no-renames", f"{base}...{head}", "--",
+         ".github/workflows/release-and-t2-gates.yml"],
+        cwd=repository, text=True,
+    )
+    if any(line.startswith("-") and not line.startswith("---")
+           for line in workflow_diff.splitlines()):
+        return False
+    workflow_additions = (
+        "+      oceanbase_cluster: ${{ steps.oceanbase_cluster.outputs.run }}",
+        "+      - name: Select OceanBase three-node Common and Meta inputs",
+        "+  common-oceanbase-cluster:",
+        "+    name: Common and Meta OceanBase three-node concurrency (dedicated runner)",
+        "+    runs-on: [self-hosted, linux, oceanbase-3node]",
+        "+        run: make test-common-oceanbase-cluster",
+    )
+    if not all(fragment in workflow_diff for fragment in workflow_additions):
+        return False
+    try:
+        meta_test = subprocess.check_output(
+            ["git", "show", f"{head}:meta/backend/internal/service/catalog_feed_concurrency_test.go"],
+            cwd=repository, text=True,
+        )
+        cluster_script = subprocess.check_output(
+            ["git", "show", f"{head}:scripts/test/platform-oceanbase-cluster.sh"],
+            cwd=repository, text=True,
+        )
+    except subprocess.CalledProcessError:
+        return False
+    return ("TestCatalogFeedConcurrentAppend" in meta_test
+            and "-test.run '^TestCatalogFeedConcurrentAppend$'" in cluster_script)
 
 
 def oceanbase_runner_added(before: str, after: str) -> bool:
@@ -1626,7 +1685,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             scope = "documentation"
             platform_checks = "documentation"
         elif (build_registration_only(files) or standalone_package_only(repository, files, base, head)
-              or oceanbase_runner_only(repository, files, base, head)):
+              or oceanbase_runner_only(repository, files, base, head)
+              or oceanbase_cluster_gate_only(repository, files, base, head)):
             platform_checks = "build-registration"
         elif book_only(files):
             scope = "documentation"

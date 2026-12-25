@@ -161,6 +161,79 @@ class ChangedGateTest(unittest.TestCase):
         MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_BEFORE": "0" * 40})
         self.assertIn("platform_checks=full", output.read_text())
 
+    def test_oceanbase_cluster_gate_registration_avoids_unrelated_platform_jobs(self):
+        cluster = "test-platform-oceanbase-cluster-runner"
+        vm = "test-platform-oceanbase-local-vm-runner"
+        before_make = (f"test-common-oceanbase:\n\t@true\n\n.PHONY: test-platform-oceanbase-cluster {cluster}\n"
+                       f"{cluster}:\n\t@python3 -m unittest scripts/test/platform-oceanbase-cluster_test.py\n\n"
+                       f"test-platform-checks:\n\t@$(MAKE) {cluster}\n")
+        after_make = (f"test-common-oceanbase:\n\t@true\n\n.PHONY: test-platform-oceanbase-cluster {cluster} {vm}\n"
+                      f"{cluster}:\n\t@python3 -m unittest scripts/test/platform-oceanbase-cluster_test.py\n\n"
+                      f"{vm}: ## offline checks\n\t@bash -n scripts/test/platform-oceanbase-local-vm.sh\n"
+                      f"\t@bash -n scripts/test/platform-oceanbase-local-vm-package.sh\n"
+                      f"\t@python3 -m unittest scripts/test/platform-oceanbase-local-vm_test.py\n\n"
+                      f"test-platform-checks:\n\t@$(MAKE) {cluster} {vm}\n")
+        base_workflow = self.repository / ".github/workflows/release-and-t2-gates.yml"
+        base_workflow.parent.mkdir(parents=True, exist_ok=True)
+        base_workflow.write_text("jobs:\n  selection:\n    outputs:\n")
+        paths = {
+            "docs/spec/testing/CI作业选择与专项预算.md": "# CI\n",
+            "meta/backend/internal/service/catalog_feed_concurrency_test.go": "package service\n",
+            "scripts/ci/check-t2-ci-registration_test.py": "# registration\n",
+            "scripts/ci/select-module-gate_test.py": "# selector\n",
+            "scripts/test/common-oceanbase-cluster-gate.sh": "#!/usr/bin/env bash\n",
+            "scripts/test/platform-oceanbase-cluster.sh": "#!/usr/bin/env bash\n",
+            "scripts/test/platform-oceanbase-cluster_test.py": "# runner\n",
+        }
+        for relative, content in paths.items():
+            target = self.repository / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content)
+        base = self.commit_makefile(before_make)
+        subprocess.run(["git", "add", ".github/workflows/release-and-t2-gates.yml", *paths],
+                       cwd=self.repository, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "OceanBase gate base"], cwd=self.repository, check=True)
+
+        self.commit_makefile(after_make)
+        additions = (
+            "      oceanbase_cluster: ${{ steps.oceanbase_cluster.outputs.run }}\n"
+            "      - name: Select OceanBase three-node Common and Meta inputs\n"
+            "  common-oceanbase-cluster:\n"
+            "    name: Common and Meta OceanBase three-node concurrency (dedicated runner)\n"
+            "    runs-on: [self-hosted, linux, oceanbase-3node]\n"
+            "        run: make test-common-oceanbase-cluster\n"
+        )
+        base_workflow.write_text(base_workflow.read_text() + additions)
+        (self.repository / "meta/backend/internal/service/catalog_feed_concurrency_test.go").write_text(
+            "package service\n\n// TestCatalogFeedConcurrentAppend\n"
+        )
+        (self.repository / "scripts/test/platform-oceanbase-cluster.sh").write_text(
+            "#!/usr/bin/env bash\n-test.run '^TestCatalogFeedConcurrentAppend$'\n"
+        )
+        subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "OceanBase gate registration"], cwd=self.repository, check=True)
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        files = MODULE.changed_files_between(self.repository, base, head)
+        self.assertTrue(MODULE.oceanbase_cluster_gate_only(self.repository, files, base, head))
+        output = self.repository / ".git/scope"
+        output.write_text("")
+        MODULE.select_platform_scope(self.repository, {
+            "ADDP_CI_EVENT": "pull_request", "GITHUB_REF": "refs/pull/1/head",
+            "ADDP_CI_HEAD": head, "ADDP_CI_PR_BASE": base, "GITHUB_OUTPUT": str(output),
+        })
+        self.assertIn("platform_checks=build-registration", output.read_text())
+
+        base_workflow.write_text(base_workflow.read_text().replace(
+            "    runs-on: [self-hosted, linux, oceanbase-3node]\n", "    runs-on: [ubuntu-latest]\n"))
+        subprocess.run(["git", "add", str(base_workflow.relative_to(self.repository))],
+                       cwd=self.repository, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "unrelated workflow change"], cwd=self.repository, check=True)
+        changed = MODULE.changed_files_between(self.repository, head, "HEAD")
+        self.assertFalse(MODULE.oceanbase_cluster_gate_only(self.repository, changed, head, "HEAD"))
+
     def test_oceanbase_common_cluster_gate_isolated_from_image_build(self):
         cluster = "test-platform-oceanbase-cluster-runner"
         before = (".PHONY: test-common-oceanbase test-common-opengauss\n\n"
