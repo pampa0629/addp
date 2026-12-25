@@ -16,6 +16,7 @@ from authorization_permissions_generated import (
     KNOWLEDGE_LIBRARY_UPDATE,
 )
 from flow import Document
+from format_facts import FormatFacts
 from source import SourceReader
 
 
@@ -49,12 +50,13 @@ def pdf_target(doc, item):
         or item.get("item_type") != "object"
     ):
         raise PermissionError
-    info = item["attributes"]["item"]
+    facts = FormatFacts.from_meta_item(item)
+    facts.require_single_document()
+    if facts.format != "pdf":
+        raise PermissionError
     path = item["full_name"]
     if (
-        info.get("layout") != "single"
-        or info.get("format") != "pdf"
-        or not isinstance(path, str)
+        not isinstance(path, str)
         or path.strip() != path
         or "/" not in path
         or any(p in ("", ".", "..") for p in path.split("/"))
