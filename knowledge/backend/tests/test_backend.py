@@ -270,13 +270,18 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(data["attributesToRetrieve"], ["id"])
                 if self.revoke_on_search:
                     self.allowed.clear()
+                scope = data["filter"]
                 return httpx.Response(
                     200,
                     json={
                         "hits": [
                             {"id": key}
                             for key in self.index
-                            if self.index[key]["generation"] in data["filter"]
+                            if (
+                                self.index[key]["generation"] in scope
+                                if "generation =" in scope
+                                else self.index[key]["tenant"] == 1 and self.index[key]["library"] == 1
+                            )
                         ]
                     },
                 )
@@ -442,6 +447,16 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         await self.call(1, "DELETE", generation, 204)
         self.assertFalse(self.index)
         self.assertFalse(self.sent)
+
+    async def test_library_keyword_search_returns_document_identity(self):
+        link = await self.call(1, "POST", self.path, 201)
+        hits = (await self.call(1, "POST", self.library + "/search", 200, json={"query": "Friday"})).json()
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(
+            (hits[0]["engine_id"], hits[0]["item_id"], hits[0]["text"], hits[0]["generation"]),
+            (4, 7, "Friday", link.json()["generation"]),
+        )
+        self.assertIn("tenant = 1 AND library = 1", self.queries[-1]["filter"])
 
     async def test_empty_candidates_skip_plaintext_and_recheck_source(self):
         await self.classic()

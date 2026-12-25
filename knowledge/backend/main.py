@@ -305,6 +305,11 @@ class Passage(Revision):
     bbox: tuple[float, float, float, float]
 
 
+class LibraryPassage(Passage):
+    engine_id: int
+    item_id: int
+
+
 @dataclass
 class Session:
     access: RequestAccess
@@ -866,6 +871,29 @@ async def search(library: ID, engine: ID, item: ID, body: Query, ctx: Current) -
     hits = await ctx.service.search(ctx.access, document(ctx, library, engine, item), body.query)
     return [
         Passage(generation=h.citation.generation, part=h.citation.part, text=h.text, page=h.page, bbox=h.bbox)
+        for h in hits
+    ]
+
+
+@api.post(
+    "/{library}/search",
+    openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
+    summary="检索知识库 | Search a library",
+    description="在当前知识库的有效版本中检索，并返回文档身份和引用位置。 | Search active generations in a readable library and return document identities with citations.",
+)
+async def search_library(library: ID, body: Query, ctx: Current) -> list[LibraryPassage]:
+    await ctx.access.library(library, False)
+    hits = await ctx.service.search_library(ctx.access, ctx.access.user.tenant_id, library, body.query)
+    return [
+        LibraryPassage(
+            generation=h.citation.generation,
+            part=h.citation.part,
+            text=h.text,
+            page=h.page,
+            bbox=h.bbox,
+            engine_id=h.citation.document.engine,
+            item_id=h.citation.document.item,
+        )
         for h in hits
     ]
 
