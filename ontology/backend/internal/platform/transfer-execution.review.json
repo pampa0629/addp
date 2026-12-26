@@ -8,7 +8,7 @@
       "kind": "normative",
       "path": "docs/spec/addp智能体Tool开放规范.md",
       "anchor": "### 4.8 Transfer 运行审批与执行读取",
-      "commit": "ff4cafe17a7b4eee8f5b35ba04b196255dd1087a",
+      "commit": "e215411a530ff047c1e7d5bef79d8777a715268b",
       "sha256": "cc416d2696cbcc4c944f0b3473bba40e0168209302eb4fad6f44610443300d5a",
       "use": {
         "zh-cn": "复核租户任务历史与本人一次性执行的只读投影。执行状态和计数不证明目标内容。",
