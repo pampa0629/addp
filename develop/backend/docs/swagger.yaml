@@ -5422,12 +5422,14 @@ paths:
         in: query
         name: status
         type: string
-      - description: 附生产状态，可筛选在线、下线或未发布 | Include production state, optionally filtered
+      - description: 附生产状态，可筛选在线、下线、未发布或草稿有差异 | Include production state, optionally
+          filtered
         enum:
         - all
         - online
         - offline
         - unpublished
+        - changed
         in: query
         name: production
         type: string
