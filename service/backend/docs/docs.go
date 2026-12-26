@@ -9031,6 +9031,9 @@ const docTemplateservice = `{
                 "contract_changed": {
                     "type": "boolean"
                 },
+                "ogc_features_changed": {
+                    "type": "boolean"
+                },
                 "removed_output_fields": {
                     "type": "array",
                     "items": {

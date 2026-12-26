@@ -554,6 +554,7 @@
   "workbenchImpact": "消费契约已变化，使用此服务的 Workbench 应用需要重新核对组件配置。发布不会自动修改应用。",
   "addedOutputFields": "新增输出字段：{fields}",
   "removedOutputFields": "移除输出字段：{fields}",
+  "ogcFeaturesImpact": "OGC Features 端点启用状态变化，使用此服务的应用需要重新核对调用协议。",
         "missing": "你缺少现有成员或应用的授权权限，无法确认此次变更。",
         "scope": "我已核对新的来源、输出和访问范围",
         "members": "允许原有 {count} 名成员调用新版本",

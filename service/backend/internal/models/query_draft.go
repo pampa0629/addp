@@ -45,6 +45,7 @@ type QueryDraftRequest struct {
 type QueryDraftContractImpact struct {
 	ContractChanged         bool     `json:"contract_changed"`
 	WorkbenchReviewRequired bool     `json:"workbench_review_required"`
+	OGCFeaturesChanged      bool     `json:"ogc_features_changed"`
 	AddedOutputFields       []string `json:"added_output_fields,omitempty"`
 	RemovedOutputFields     []string `json:"removed_output_fields,omitempty"`
 }

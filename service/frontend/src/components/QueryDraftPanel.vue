@@ -23,7 +23,8 @@
         <el-alert v-if="missing" type="error" :closable="false" :title="text('missing')" />
         <el-alert v-else-if="review.expanded" type="warning" :closable="false" :title="text('warning')" />
         <el-alert v-if="review.impact?.workbench_review_required" type="warning" :closable="false" :title="text('workbenchImpact')">
-          <ul v-if="review.impact.added_output_fields?.length || review.impact.removed_output_fields?.length" class="impact-fields">
+          <ul v-if="review.impact.ogc_features_changed || review.impact.added_output_fields?.length || review.impact.removed_output_fields?.length" class="impact-fields">
+            <li v-if="review.impact.ogc_features_changed">{{ text('ogcFeaturesImpact') }}</li>
             <li v-if="review.impact.added_output_fields?.length">{{ text('addedOutputFields', { fields: review.impact.added_output_fields.join(', ') }) }}</li>
             <li v-if="review.impact.removed_output_fields?.length">{{ text('removedOutputFields', { fields: review.impact.removed_output_fields.join(', ') }) }}</li>
           </ul>

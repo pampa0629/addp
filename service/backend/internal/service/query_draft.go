@@ -207,6 +207,11 @@ func queryDraftContractImpact(before, after *models.QueryService) models.QueryDr
 			impact.ContractChanged = beforeDescriptor.ContractFingerprint != afterDescriptor.ContractFingerprint
 		}
 	}
+	// OGC API Features is a separate public endpoint. Its enablement changes
+	// the set of callable operations even when the REST contract is unchanged,
+	// so report it explicitly and require the same consumer review.
+	impact.OGCFeaturesChanged = before.IsOGCFeaturesEnabled() != after.IsOGCFeaturesEnabled()
+	impact.ContractChanged = impact.ContractChanged || impact.OGCFeaturesChanged
 	impact.WorkbenchReviewRequired = impact.ContractChanged
 	return impact
 }
