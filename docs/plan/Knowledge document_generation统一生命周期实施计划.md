@@ -81,11 +81,11 @@ Knowledge 当前公开接口、数据库表和搜索索引以 PDF 为中心。TX
 4. 增加 `format`、`parser_id`、`parser_version`、`normalization_profile` 和可选 `text_snapshot_hash` 字段。新记录必须满足格式适配器的约束。
 5. 将所有后端查询、安装脚本、清理脚本、测试夹具和权限授予改为统一表名后，再删除旧名称的兼容入口。
 
-迁移前必须核对 active/building 记录数量、索引文档数量和未完成清理任务。迁移过程中不读取真实业务原件，不用旧索引命中证明迁移成功。
+迁移前核对 active/building 记录、索引文档和未完成清理任务。迁移过程中不读真实业务原件，不以旧索引命中证明成功。
 
 ### 阶段五　搜索索引收口
 
-首轮不因为表名统一而复制索引。继续使用现有 `knowledge_pdf` 物理索引，增加 `format` 字段并保证每个查询都按租户、库、DataItem、generation 和当前 active 状态过滤。这样可以避免重复保存派生文本。
+首轮不因表名统一复制索引，继续使用 `knowledge_pdf` 物理索引，增加 `format` 字段，并按租户、库、DataItem、generation 和当前 active 过滤，避免重复保存派生文本。
 
 只有在需要对外发布通用索引名称时，才另开维护窗口执行以下步骤。
 
@@ -111,12 +111,10 @@ Knowledge 当前公开接口、数据库表和搜索索引以 PDF 为中心。TX
 
 ## 迁移期间的兼容策略
 
-- 保留 PDF 的 HTTP 路由和 JSON 字段，兼容只存在于路由适配层。
-- 不保留 `pdf_generation` 与 `document_generation` 双写，不保留两套索引发布逻辑。
-- 不为 TXT/Markdown 新建独立 generation 表。
-- 不把旧 PDF 的 `page=1`、全页 `bbox` 作为文本定位。
-- 旧 generation 如果缺少可验证的来源摘要、parser 身份或保护事实，直接撤出并要求重新关联。
-- 旧引用在 generation、source digest 或保护修订不匹配时拒绝，不能回退到旧 parts。
+- PDF HTTP 路由和 JSON 字段保持不变，兼容只存在于路由适配层。
+- 禁止 `pdf_generation`/`document_generation` 双写、两套索引发布或 TXT/Markdown 独立 generation 表。
+- 不把旧 PDF 的 `page=1`、全页 `bbox` 当作文本定位。
+- 缺来源摘要、parser 身份或保护事实的旧 generation 直接撤出并重新关联；generation、source digest 或保护修订不匹配时拒绝旧引用，不能回退旧 parts。
 
 ## 最小测试矩阵
 
@@ -134,7 +132,7 @@ Knowledge 当前公开接口、数据库表和搜索索引以 PDF 为中心。TX
 | 跨格式候选命中 | 只返回当前 generation 和格式对应的真实定位 |
 | 迁移失败或重复执行 | 事务回滚或幂等结束，不覆盖既有凭据和索引 |
 
-本矩阵先用合成 HTTP、Meta、System、Search 和数据库夹具执行。共享开发服务、真实业务原件、Hosted 和产品验收要单独安排，不能用本矩阵替代。
+本矩阵先用合成 HTTP、Meta、System、Search 和数据库夹具执行。共享开发服务、真实原件、Hosted 和产品验收需单独安排，不能由本矩阵替代。
 
 ## 仍需公共确认的事项
 
