@@ -272,6 +272,65 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual({"test-platform-oceanbase-local-vm-runner", "test-platform-checks"},
                          MODULE.scoped_make_changes(self.repository, base, head))
 
+    def test_oceanbase_runner_maintenance_only_accepts_workspace_cleanup(self):
+        workflow = self.repository / ".github/workflows/release-and-t2-gates.yml"
+        workflow.parent.mkdir(parents=True, exist_ok=True)
+        workflow.write_text(
+            "jobs:\n  common-oceanbase-cluster:\n"
+            "    steps:\n      - run: |\n"
+            "          rm -rf \"$GITHUB_WORKSPACE\"\n"
+            "  common-tidb:\n",
+            encoding="utf-8",
+        )
+        self.commit_makefile("test-platform-checks:\n\t@true\n")
+        subprocess.run(["git", "add", str(workflow.relative_to(self.repository))], cwd=self.repository, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+             "commit", "-qm", "runner workflow base"],
+            cwd=self.repository, check=True,
+        )
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        (self.repository / "scripts/ci/check-t2-ci-registration_test.py").parent.mkdir(
+            parents=True, exist_ok=True,
+        )
+        (self.repository / "scripts/ci/check-t2-ci-registration_test.py").write_text(
+            "def test_oceanbase_dedicated_runner_removes_stale_workspace_as_root():\n    pass\n",
+            encoding="utf-8",
+        )
+        workflow.write_text(
+            workflow.read_text(encoding="utf-8").replace(
+                '          rm -rf "$GITHUB_WORKSPACE"\n',
+                '          cd /\n          sudo -n rm -rf -- "$GITHUB_WORKSPACE"\n',
+            ),
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+             "commit", "-qm", "runner cleanup"],
+            cwd=self.repository, check=True,
+        )
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        files = MODULE.changed_files_between(self.repository, base, head)
+        self.assertTrue(MODULE.oceanbase_runner_maintenance_only(self.repository, files, base, head))
+
+        workflow.write_text(
+            workflow.read_text(encoding="utf-8").replace(
+                "    steps:\n", "    timeout-minutes: 120\n    steps:\n", 1,
+            ),
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+             "commit", "-qm", "unrelated workflow"],
+            cwd=self.repository, check=True,
+        )
+        unrelated = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        self.assertFalse(MODULE.oceanbase_runner_maintenance_only(
+            self.repository, MODULE.changed_files_between(self.repository, base, unrelated), base, unrelated,
+        ))
+
     def test_platform_ownership_checks_run_first_without_changing_product_inputs(self):
         current = (SCRIPT.parents[2] / "Makefile").read_text()
         header = "test-platform-checks:\n"

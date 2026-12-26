@@ -4184,8 +4184,21 @@ def main() -> int:
                     with Path(summary).open("a") as stream:
                         print(f"- {args.t2_gate}: {reason}", file=stream)
         output = required_environment(environment, "GITHUB_OUTPUT")
+        catalog_feed_sizes = "401,1601,3201"
+        if args.t2_gate == "common-oceanbase-cluster" and selected:
+            changed_gate = load_changed_gate(repository)
+            scope_base, scope_head = selection_range(changed_gate, repository, environment)
+            if scope_base and changed_gate.oceanbase_runner_maintenance_only(
+                repository,
+                changed_gate.changed_files_between(repository, scope_base, scope_head),
+                scope_base,
+                scope_head,
+            ):
+                catalog_feed_sizes = "401"
         with Path(output).open("a", encoding="utf-8") as handle:
             handle.write(f"run={'true' if selected else 'false'}\n")
+            if args.t2_gate == "common-oceanbase-cluster":
+                handle.write(f"catalog_feed_sizes={catalog_feed_sizes}\n")
         print(f"{args.module} gate {'selected' if selected else 'skipped'}: {reason}.")
     except (SelectionError, subprocess.SubprocessError) as error:
         print(f"Module gate selection failed: {error}", file=sys.stderr)

@@ -67,6 +67,7 @@ jobs:
       gaussdb_provider: ${{ steps.gaussdb_provider.outputs.run }}
       oceanbase_provider: ${{ steps.oceanbase_provider.outputs.run }}
       oceanbase_cluster: ${{ steps.oceanbase_cluster.outputs.run }}
+      oceanbase_cluster_catalog_feed_sizes: ${{ steps.oceanbase_cluster.outputs.catalog_feed_sizes }}
       common: ${{ steps.common.outputs.run }}
       sdx_catalog: ${{ steps.sdx_catalog.outputs.run }}
       redis_native_keys: ${{ steps.redis_native_keys.outputs.run }}
@@ -2152,7 +2153,7 @@ jobs:
       - name: Run Common and Meta OceanBase three-node gate
         env:
           ADDP_OCEANBASE_3NODE_RUNNER: "1"
-          ADDP_TEST_CATALOG_FEED_SIZES: "401,1601,3201"
+          ADDP_TEST_CATALOG_FEED_SIZES: ${{ needs.selection.outputs.oceanbase_cluster_catalog_feed_sizes || '401,1601,3201' }}
           GOPROXY: https://goproxy.cn,direct
           ADDP_OCEANBASE_CLUSTER_EVIDENCE_DIR: ${{ runner.temp }}/addp-oceanbase-cluster-evidence
         run: make test-common-oceanbase-cluster
