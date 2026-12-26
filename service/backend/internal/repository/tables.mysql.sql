@@ -262,6 +262,27 @@ CREATE TABLE IF NOT EXISTS query_access_rules (
     PRIMARY KEY (tenant_id, query_service_id, membership_id)
 );
 
+CREATE TABLE IF NOT EXISTS query_asset_grants (
+    id CHAR(36) NOT NULL,
+    tenant_id bigint unsigned NOT NULL,
+    query_service_id bigint unsigned NOT NULL,
+    membership_id bigint unsigned NOT NULL,
+    principal_id bigint unsigned NOT NULL,
+    permission varchar(64) NOT NULL,
+    effect varchar(16) NOT NULL,
+    source_module varchar(64) NOT NULL,
+    source_identity varchar(128) NOT NULL,
+    contract_fingerprint varchar(128) NOT NULL,
+    expires_at datetime(6) NULL,
+    revoked_at datetime(6) NULL,
+    created_at datetime(6),
+    updated_at datetime(6),
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_query_asset_grants_source (tenant_id, source_module, source_identity),
+    KEY idx_query_asset_grants_runtime (tenant_id, query_service_id, membership_id, expires_at),
+    CONSTRAINT chk_query_asset_grant_id CHECK (IS_UUID(id))
+);
+
 CREATE TABLE IF NOT EXISTS query_service_drafts (
     tenant_id bigint NOT NULL,
     query_service_id bigint NOT NULL,

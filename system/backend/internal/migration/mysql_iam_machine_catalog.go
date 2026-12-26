@@ -69,30 +69,58 @@ var mysqlIAMPromptV51 []byte
 var mysqlIAMKnowledgeRegistryV52 []byte
 
 func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
-	if err := installMySQLIAMCatalogThrough51(tx, from); err != nil || from >= 52 {
+	if err := installMySQLIAMCatalogThrough51(tx, from); err != nil {
 		return err
 	}
-	if err := installMySQLCatalogRevision(tx, mysqlIAMKnowledgeRegistryV52); err != nil {
-		return err
-	}
-	// The runtime already exists in v50 and the publisher role in v14.
-	for _, binding := range [][3]string{
-		{"addp-knowledge", "platform.knowledge_runtime", "built-in Knowledge registry runtime"},
-		{"addp-knowledge-publisher", "platform.module_publisher", "Publish this module declaration"},
-	} {
-		// Use VALUES so OceanBase assignment triggers can lock their own tables.
-		var principalID, roleID int64
-		if err := tx.Raw(`SELECT s.id,r.id FROM service_principals s
+	if from < 52 {
+		if err := installMySQLCatalogRevision(tx, mysqlIAMKnowledgeRegistryV52); err != nil {
+			return err
+		}
+		// The runtime already exists in v50 and the publisher role in v14.
+		for _, binding := range [][3]string{
+			{"addp-knowledge", "platform.knowledge_runtime", "built-in Knowledge registry runtime"},
+			{"addp-knowledge-publisher", "platform.module_publisher", "Publish this module declaration"},
+		} {
+			// Use VALUES so OceanBase assignment triggers can lock their own tables.
+			var principalID, roleID int64
+			if err := tx.Raw(`SELECT s.id,r.id FROM service_principals s
             JOIN roles r ON r.role_key=? AND r.tenant_id IS NULL AND r.status='active'
             WHERE s.name=? AND s.owner_scope='platform'`, binding[1], binding[0]).Row().Scan(&principalID, &roleID); err != nil {
-			return fmt.Errorf("resolve %s: %w", binding[0], err)
-		}
-		if err := tx.Exec(`INSERT INTO role_assignments (principal_id,role_id,scope_type,source_type,grant_reason)
+				return fmt.Errorf("resolve %s: %w", binding[0], err)
+			}
+			if err := tx.Exec(`INSERT INTO role_assignments (principal_id,role_id,scope_type,source_type,grant_reason)
             VALUES (?,?,'platform','bootstrap',?)`, principalID, roleID, binding[2]).Error; err != nil {
-			return fmt.Errorf("assign %s: %w", binding[0], err)
+				return fmt.Errorf("assign %s: %w", binding[0], err)
+			}
 		}
 	}
-	return nil
+	return installMySQLIAMCatalogThrough53(tx, from)
+}
+
+func installMySQLIAMCatalogThrough53(tx *gorm.DB, from int64) error {
+	if from >= 53 {
+		return nil
+	}
+	for _, permission := range [][2]string{
+		{"service.resource_grant.create", "create"},
+		{"service.resource_grant.revoke", "revoke"},
+	} {
+		if err := tx.Exec(`INSERT INTO permissions(permission_key,owner_module,action,risk_level,allowed_scope_types,tenant_customizable,delegable,status,name_i18n_key,description_i18n_key)
+ VALUES (?,?,?, 'high', JSON_ARRAY('tenant'), false, false, 'active', ?, ?)
+ ON DUPLICATE KEY UPDATE owner_module=VALUES(owner_module), action=VALUES(action), risk_level=VALUES(risk_level), allowed_scope_types=VALUES(allowed_scope_types), tenant_customizable=VALUES(tenant_customizable), delegable=VALUES(delegable), status=VALUES(status), name_i18n_key=VALUES(name_i18n_key), description_i18n_key=VALUES(description_i18n_key)`, permission[0], "service", permission[1], "permissions."+permission[0]+".name", "permissions."+permission[0]+".description").Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO role_permissions(role_id,permission_id,source_type)
+ SELECT r.id,p.id,'product' FROM roles r JOIN permissions p ON p.permission_key=?
+ WHERE r.tenant_id IS NULL AND r.role_key='tenant.asset_runtime' AND r.status='active'
+ ON DUPLICATE KEY UPDATE source_type=VALUES(source_type)`, permission[0]).Error; err != nil {
+			return err
+		}
+	}
+	return tx.Exec(`UPDATE principals p
+ JOIN role_assignments a ON a.principal_id=p.id AND a.status='active'
+ JOIN roles r ON r.id=a.role_id AND r.tenant_id IS NULL AND r.role_key='tenant.asset_runtime'
+ SET p.authorization_version=p.authorization_version+1, p.updated_at=NOW()`).Error
 }
 
 func installMySQLIAMCatalogThrough51(tx *gorm.DB, from int64) error {
