@@ -35,6 +35,7 @@ class TestTextSourceSynthetic(unittest.IsolatedAsyncioTestCase):
                 token="synthetic-user",
                 locator="addp://engine/4/path/docs/notes.txt?type=file&item_id=7",
                 storage_ref="docs/notes.txt",
+                source_format="text",
             )
 
         digest = hashlib.sha256(body).hexdigest()

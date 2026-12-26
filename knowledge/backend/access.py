@@ -189,7 +189,10 @@ class RequestAccess:
             item = await meta.get(f"/api/v1/meta/items/{doc.item}")
         target = pdf_target(doc, item)
         data = await self.source_reader.read(
-            token=self._token, locator=target["locator"], storage_ref=target["storage_ref"]
+            token=self._token,
+            locator=target["locator"],
+            storage_ref=target["storage_ref"],
+            source_format="pdf",
         )
         await self.require_library(doc, operation)
         return data

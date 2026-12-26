@@ -19,7 +19,7 @@
 当前 Knowledge 的公开关联路径和 PostgreSQL 表都以 PDF 命名。
 
 - `pdf_target` 只接受 Meta `format=pdf`
-- `SourceReader` 的响应校验通过 `storage_ref` 后缀判断 PDF、TXT 或 Markdown
+- `SourceReader` 已改为显式接收 Meta canonical format；响应只按 `pdf`、`text` 或 `markdown` 的内容契约校验，不把 `storage_ref` 后缀当作第二套格式事实
 - `pdf_generation` 的分块验证要求 `page` 和 `bbox`
 - `Passage` 响应要求 `page` 和 `bbox`
 - `open_citation` 固定返回 `application/pdf` 和完整原件
@@ -57,7 +57,7 @@ Knowledge 不从文件名、MIME 或 `storage_ref` 后缀重新推断格式。Me
 
 ### SourceReader
 
-当前 `SourceReader.read` 需要扩展为接收已经由 Meta 确认的 canonical format，响应校验按 format descriptor 处理。后缀可以作为传输层的额外一致性检查，但不能作为格式事实的唯一来源。
+当前 `SourceReader.read` 显式接收已经由 Meta 确认的 canonical format，响应校验按该格式的内容契约处理。`storage_ref` 仅用于精确定位，不能作为格式事实或 Knowledge 自有格式注册表。
 
 System source-stream 继续使用当前普通用户 Bearer、精确 locator 和 storage_ref。读取前后复核来源授权和保护状态。Knowledge 不持有 Business 存储凭据，也不缓存正文。
 
