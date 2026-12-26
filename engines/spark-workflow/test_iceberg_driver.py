@@ -1,10 +1,11 @@
 """Spark selection gates without JVM. The real static table reader is exercised in Iceberg T2."""
 import unittest
 from unittest.mock import Mock, call, patch
+from decimal import Decimal
 
 from pyspark.sql import types
 
-from iceberg_driver import _filtered_frame, _projection, snapshot_page
+from iceberg_driver import _filtered_frame, _projection, decimal_mean, snapshot_page
 
 
 def native(field_id, name, kind='STRING'):
@@ -55,6 +56,17 @@ class IcebergDriverTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 _filtered_frame(frame, self.metadata, dict(lease, filter={'groups': [bad]}), column)
         frame.filter.assert_called_once()
+
+    def test_decimal_mean_requires_the_frozen_scale(self):
+        self.assertEqual(decimal_mean(Decimal('1.23'), 2, 5, 2), '0.615000000000000000')
+        self.assertIsNone(decimal_mean(None, 0, 5, 2))
+        for value, scale in ((Decimal('1.230'), 2), (Decimal('1.2'), 2),
+                             (Decimal('NaN'), 2), (Decimal('Infinity'), 2)):
+            with self.subTest(value=value, scale=scale), self.assertRaises(ValueError):
+                decimal_mean(value, 1, 5, scale)
+        for bad_scale in (-1, 19):
+            with self.subTest(scale=bad_scale), self.assertRaises(ValueError):
+                decimal_mean(Decimal('1.23'), 1, 5, bad_scale)
 
     def test_hidden_null_check_must_not_bypass_the_second_group(self):
         first = dict(field=self.quality, terms=[dict(op='not_null')])
