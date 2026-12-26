@@ -209,7 +209,8 @@ func (s *QueryServiceService) CreateService(ctx context.Context, req *models.Cre
 	dataConfig[models.QueryServiceSourceSnapshotKey] = queryServiceSnapshotPayload(snapshot)
 
 	// 7. 构建协议配置
-	protocols := s.buildProtocolsConfig(req.Protocols, (&models.QueryService{DataConfig: dataConfig}).HasGeometry())
+	hasGeometry := snapshot != nil && snapshot.Spatial != nil && snapshot.Spatial.PrimaryGeometryName() != ""
+	protocols := s.buildProtocolsConfig(req.Protocols, hasGeometry)
 
 	// 8. 设置默认值
 	maxFeatures := req.MaxFeatures
