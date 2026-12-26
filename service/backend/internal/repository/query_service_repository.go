@@ -71,9 +71,9 @@ func (r *QueryServiceRepository) GetConsumerServiceByID(tenantID, serviceID uint
 func (r *QueryServiceRepository) consumerServicesQuery(tenantID uint, actor models.ServiceActor) *gorm.DB {
 	query := ServiceScope(r.db.Model(&models.QueryService{}), actor, tenantID, "query", true).Where("status = ?", "active")
 	if r.db.Dialector.Name() == "mysql" {
-		return query.Where(`JSON_EXTRACT(protocols, '$.rest_api.enabled') = CAST('true' AS JSON)`)
+		return query.Where(`JSON_EXTRACT(protocols, '$.rest_api.enabled') = CAST('true' AS JSON) OR JSON_EXTRACT(protocols, '$.ogc_features.enabled') = CAST('true' AS JSON)`)
 	}
-	return query.Where("protocols @> ?::jsonb", `{"rest_api":{"enabled":true}}`)
+	return query.Where("protocols @> ?::jsonb OR protocols @> ?::jsonb", `{"rest_api":{"enabled":true}}`, `{"ogc_features":{"enabled":true}}`)
 }
 
 func NewQueryServiceRepository(db *gorm.DB) *QueryServiceRepository {

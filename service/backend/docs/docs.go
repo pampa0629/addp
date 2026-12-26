@@ -8007,6 +8007,12 @@ const docTemplateservice = `{
                 "output_contract": {
                     "$ref": "#/definitions/github_com_addp_service_internal_models.TabularOutputContract"
                 },
+                "protocol_fingerprints": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
                 "published_origin": {
                     "type": "string"
                 },
@@ -9019,6 +9025,38 @@ const docTemplateservice = `{
                 }
             }
         },
+        "github_com_addp_service_internal_models.QueryConsumerImpact": {
+            "type": "object",
+            "properties": {
+                "address_stable": {
+                    "type": "boolean"
+                },
+                "contract_fingerprint": {
+                    "type": "string"
+                },
+                "offline_temporarily_unavailable": {
+                    "type": "boolean"
+                },
+                "ogc_features_enabled": {
+                    "type": "boolean"
+                },
+                "protocol_fingerprints": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "rest_enabled": {
+                    "type": "boolean"
+                },
+                "source_grant_revocation_stops_query": {
+                    "type": "boolean"
+                },
+                "title_change_affects_consumers": {
+                    "type": "boolean"
+                }
+            }
+        },
         "github_com_addp_service_internal_models.QueryDraftContractImpact": {
             "type": "object",
             "properties": {
@@ -9330,6 +9368,9 @@ const docTemplateservice = `{
                 },
                 "config_type": {
                     "type": "string"
+                },
+                "consumer_impact": {
+                    "$ref": "#/definitions/github_com_addp_service_internal_models.QueryConsumerImpact"
                 },
                 "created_at": {
                     "type": "string"

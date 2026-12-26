@@ -209,7 +209,8 @@ func (s *QueryServiceService) CreateService(ctx context.Context, req *models.Cre
 	dataConfig[models.QueryServiceSourceSnapshotKey] = queryServiceSnapshotPayload(snapshot)
 
 	// 7. 构建协议配置
-	protocols := s.buildProtocolsConfig(req.Protocols, (&models.QueryService{DataConfig: dataConfig}).HasGeometry())
+	hasGeometry := snapshot != nil && snapshot.Spatial != nil && snapshot.Spatial.PrimaryGeometryName() != ""
+	protocols := s.buildProtocolsConfig(req.Protocols, hasGeometry)
 
 	// 8. 设置默认值
 	maxFeatures := req.MaxFeatures
@@ -243,8 +244,16 @@ func (s *QueryServiceService) CreateService(ctx context.Context, req *models.Cre
 		Status:    "active",
 		CreatedBy: createdBy,
 	}
+	if err := ValidateQueryPublicationContract(service); err != nil {
+		return nil, err
+	}
 	if service.IsRESTAPIEnabled() {
 		if err := ValidateQueryConsumerContract(service); err != nil {
+			return nil, err
+		}
+	}
+	if service.IsOGCFeaturesEnabled() {
+		if err := ValidateOGCConsumerContract(service); err != nil {
 			return nil, err
 		}
 	}
@@ -842,9 +851,19 @@ func (s *QueryServiceService) UpdateService(ctx context.Context, id, tenantID ui
 				return err
 			}
 		}
-		if item.Status == "active" && item.IsRESTAPIEnabled() {
-			if err := ValidateQueryConsumerContract(item); err != nil {
+		if item.Status == "active" {
+			if err := ValidateQueryPublicationContract(item); err != nil {
 				return fmt.Errorf("cannot activate query service: %w", err)
+			}
+			if item.IsRESTAPIEnabled() {
+				if err := ValidateQueryConsumerContract(item); err != nil {
+					return fmt.Errorf("cannot activate query service: %w", err)
+				}
+			}
+			if item.IsOGCFeaturesEnabled() {
+				if err := ValidateOGCConsumerContract(item); err != nil {
+					return fmt.Errorf("cannot activate query service: %w", err)
+				}
 			}
 		}
 		if before.Revision != "" {
@@ -992,6 +1011,20 @@ func (s *QueryServiceService) convertToDTO(service *models.QueryService) *models
 
 	// 构建服务端点
 	dto.Endpoints = s.buildEndpoints(service)
+	if service.Status == "active" && (service.IsRESTAPIEnabled() || service.IsOGCFeaturesEnabled()) {
+		if descriptor, err := BuildQueryConsumerDescriptor(service, false); err == nil {
+			dto.ConsumerImpact = &models.QueryConsumerImpact{
+				ContractFingerprint:             descriptor.ContractFingerprint,
+				ProtocolFingerprints:            descriptor.ProtocolFingerprints,
+				RestEnabled:                     service.IsRESTAPIEnabled(),
+				OGCFeaturesEnabled:              service.IsOGCFeaturesEnabled(),
+				AddressStable:                   true,
+				TitleChangeAffectsConsumers:     false,
+				OfflineTemporarilyUnavailable:   true,
+				SourceGrantRevocationStopsQuery: true,
+			}
+		}
+	}
 
 	return dto
 }

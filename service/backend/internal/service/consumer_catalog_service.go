@@ -86,6 +86,9 @@ func BuildQueryConsumerDescriptor(service *models.QueryService, supportsContains
 	if service == nil || service.ID == 0 {
 		return nil, fmt.Errorf("%w: query service is not consumable", ErrInvalidConsumerContract)
 	}
+	if !service.IsRESTAPIEnabled() && service.IsOGCFeaturesEnabled() {
+		return BuildOGCConsumerDescriptor(service, supportsContains)
+	}
 	if err := ValidateQueryConsumerContract(service); err != nil {
 		return nil, err
 	}
@@ -170,19 +173,123 @@ func BuildQueryConsumerDescriptor(service *models.QueryService, supportsContains
 	if service.PublicAccess {
 		accessMode = "public"
 	}
-	return &models.ConsumerDescriptor{
+	descriptor := &models.ConsumerDescriptor{
 		SchemaVersion: models.ConsumerDescriptorSchemaVersion,
 		Ref:           models.ConsumerServiceReference{ServiceType: models.ConsumerServiceTypeQuery, ServiceID: service.ID},
 		Title:         service.Title, Description: service.Description, Status: "active", AccessMode: accessMode,
-		ContractFingerprint: fingerprint, Operations: []models.ConsumerOperation{operation},
+		ContractFingerprint: fingerprint, ProtocolFingerprints: map[string]string{"rest_api": fingerprint}, Operations: []models.ConsumerOperation{operation},
 		InputContract: input, OutputContract: output,
-	}, nil
+	}
+	descriptor.ProtocolFingerprints = map[string]string{"rest_api": fingerprint}
+	if service.IsOGCFeaturesEnabled() {
+		ogc, err := BuildOGCConsumerDescriptor(service, supportsContains)
+		if err != nil {
+			return nil, err
+		}
+		descriptor.ProtocolFingerprints["ogc_features"] = ogc.ContractFingerprint
+	}
+	descriptor.ContractFingerprint, err = protocolContractFingerprint(descriptor.ProtocolFingerprints)
+	if err != nil {
+		return nil, err
+	}
+	return descriptor, nil
+}
+
+// BuildOGCConsumerDescriptor builds the public contract for an OGC-only
+// service. OGC API Features is an independent protocol and must not require
+// ADDP's native REST query endpoint to be enabled.
+func BuildOGCConsumerDescriptor(service *models.QueryService, supportsContains bool) (*models.ConsumerDescriptor, error) {
+	if service == nil || service.ID == 0 {
+		return nil, fmt.Errorf("%w: query service identity is missing", ErrInvalidConsumerContract)
+	}
+	if err := ValidateOGCConsumerContract(service); err != nil {
+		return nil, err
+	}
+	spatial := consumerSpatialContract(service)
+	if spatial == nil {
+		return nil, fmt.Errorf("%w: OGC Features requires a spatial output contract", ErrInvalidConsumerContract)
+	}
+	table := service.GetTableInfo()
+	allowed := service.GetAllowedFields()
+	filterable := stringSet(service.GetFilterableFields())
+	fields := make(map[string]datatype.FieldInfo, len(table.Fields))
+	for _, field := range table.Fields {
+		fields[field.Name] = field
+	}
+	inputFields := make([]models.ConsumerQueryField, len(allowed))
+	outputFields := make([]models.ConsumerOutputField, len(allowed))
+	for i, name := range allowed {
+		field, ok := fields[name]
+		if !ok {
+			return nil, fmt.Errorf("%w: invalid output scope", ErrInvalidConsumerContract)
+		}
+		_, canFilter := filterable[field.Name]
+		inputFields[i] = models.ConsumerQueryField{Name: field.Name, Type: field.Type, ElementType: field.ElementType, Nullable: field.Nullable, Selectable: true, Filterable: canFilter, Operators: consumerFieldOperators(field, canFilter, spatial.PrimaryGeometryField, supportsContains), Sortable: !field.Nullable && isStableOrderFieldType(field.Type)}
+		outputFields[i] = models.ConsumerOutputField{Name: field.Name, Type: field.Type, ElementType: field.ElementType, Nullable: field.Nullable, Comment: field.Comment}
+	}
+	maxLimit := service.MaxFeatures
+	if maxLimit <= 0 {
+		maxLimit = 1000
+	}
+	if maxLimit > 10000 {
+		maxLimit = 10000
+	}
+	defaultLimit := 50
+	if maxLimit < defaultLimit {
+		defaultLimit = maxLimit
+	}
+	defaultSelection := service.GetDefaultFields()
+	if len(defaultSelection) == 0 {
+		defaultSelection = allowed
+	}
+	operation := models.ConsumerOperation{Key: "ogc_features", Method: "GET", Path: "/ogc/features/" + service.ServiceName + "/collections/" + service.ServiceName + "/items", InputKind: "ogc_features", OutputKind: models.ConsumerOutputKindSpatialTabular}
+	input := models.StructuredQueryInputContract{Kind: "ogc_features", Fields: inputFields, DefaultSelection: append([]string(nil), defaultSelection...), Filter: models.ConsumerFilterContract{Combinators: []string{"and", "or", "not"}, MaxDepth: 16, MaxNodes: 256, MaxInValues: 1000}, Order: models.ConsumerOrderContract{Directions: []string{"asc", "desc"}, StableKey: append([]string{}, service.GetStableKey()...)}, Page: models.ConsumerPageContract{Kind: "offset", DefaultLimit: defaultLimit, MaxLimit: maxLimit}, Formats: []string{"geojson"}}
+	output := models.TabularOutputContract{Kind: models.ConsumerOutputKindSpatialTabular, Fields: outputFields, Spatial: spatial}
+	fingerprint, err := consumerContractFingerprint([]models.ConsumerOperation{operation}, input, output)
+	if err != nil {
+		return nil, err
+	}
+	accessMode := "private"
+	if service.PublicAccess {
+		accessMode = "public"
+	}
+	return &models.ConsumerDescriptor{SchemaVersion: models.ConsumerDescriptorSchemaVersion, Ref: models.ConsumerServiceReference{ServiceType: models.ConsumerServiceTypeQuery, ServiceID: service.ID}, Title: service.Title, Description: service.Description, Status: "active", AccessMode: accessMode, ContractFingerprint: fingerprint, ProtocolFingerprints: map[string]string{"ogc_features": fingerprint}, Operations: []models.ConsumerOperation{operation}, InputContract: input, OutputContract: output}, nil
+}
+
+// ValidateOGCConsumerContract validates OGC Features before persistence assigns
+// the service ID needed by the public descriptor.
+func ValidateOGCConsumerContract(service *models.QueryService) error {
+	if service == nil || !service.IsOGCFeaturesEnabled() {
+		return fmt.Errorf("%w: OGC Features is not enabled", ErrInvalidConsumerContract)
+	}
+	if err := ValidateQueryPublicationContract(service); err != nil {
+		return err
+	}
+	if consumerSpatialContract(service) == nil {
+		return fmt.Errorf("%w: OGC Features requires a spatial output contract", ErrInvalidConsumerContract)
+	}
+	return nil
 }
 
 // ValidateQueryConsumerContract is the single publication invariant shared by
 // creation, updates, status restoration, data migration, and descriptor reads.
 func ValidateQueryConsumerContract(service *models.QueryService) error {
-	if service == nil || service.Status != "active" || !service.IsRESTAPIEnabled() {
+	if err := ValidateQueryPublicationContract(service); err != nil {
+		return err
+	}
+	if !service.IsRESTAPIEnabled() {
+		return fmt.Errorf("%w: REST query protocol is not enabled", ErrInvalidConsumerContract)
+	}
+	if len(consumerRESTFormats(service, service.HasGeometry())) == 0 {
+		return fmt.Errorf("%w: REST response formats are missing", ErrInvalidConsumerContract)
+	}
+	return nil
+}
+
+// ValidateQueryPublicationContract validates facts shared by every query
+// protocol. It deliberately does not require the native REST protocol.
+func ValidateQueryPublicationContract(service *models.QueryService) error {
+	if service == nil || service.Status != "active" || (!service.IsRESTAPIEnabled() && !service.IsOGCFeaturesEnabled()) {
 		return fmt.Errorf("%w: query service is not consumable", ErrInvalidConsumerContract)
 	}
 	if service.ConfigType == "analytical" {
@@ -202,11 +309,6 @@ func ValidateQueryConsumerContract(service *models.QueryService) error {
 		return fmt.Errorf("%w: %v", ErrInvalidConsumerContract, err)
 	}
 
-	spatialContract := consumerSpatialContract(service)
-	formats := consumerRESTFormats(service, spatialContract != nil)
-	if len(formats) == 0 {
-		return fmt.Errorf("%w: REST response formats are missing", ErrInvalidConsumerContract)
-	}
 	for _, field := range table.Fields {
 		if strings.TrimSpace(field.Name) == "" || !datatype.IsKnownFieldType(field.Type) {
 			return fmt.Errorf("%w: output field is invalid", ErrInvalidConsumerContract)
@@ -250,6 +352,15 @@ func consumerContractFingerprint(
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("%w: encode fingerprint payload: %v", ErrInvalidConsumerContract, err)
+	}
+	digest := sha256.Sum256(encoded)
+	return "sha256:" + hex.EncodeToString(digest[:]), nil
+}
+
+func protocolContractFingerprint(protocols map[string]string) (string, error) {
+	encoded, err := json.Marshal(protocols)
+	if err != nil {
+		return "", fmt.Errorf("%w: encode protocol fingerprint payload: %v", ErrInvalidConsumerContract, err)
 	}
 	digest := sha256.Sum256(encoded)
 	return "sha256:" + hex.EncodeToString(digest[:]), nil

@@ -43,17 +43,18 @@ type ConsumerServiceListResponse struct {
 // ConsumerDescriptor is the public, read-only service consumption contract.
 // It intentionally excludes management DTO fields and internal execution facts.
 type ConsumerDescriptor struct {
-	PublishedOrigin     string                       `json:"published_origin"`
-	SchemaVersion       string                       `json:"schema_version"`
-	Ref                 ConsumerServiceReference     `json:"ref"`
-	Title               string                       `json:"title"`
-	Description         string                       `json:"description"`
-	Status              string                       `json:"status" enums:"active"`
-	AccessMode          string                       `json:"access_mode" enums:"public,private"`
-	ContractFingerprint string                       `json:"contract_fingerprint"`
-	Operations          []ConsumerOperation          `json:"operations"`
-	InputContract       StructuredQueryInputContract `json:"input_contract"`
-	OutputContract      TabularOutputContract        `json:"output_contract"`
+	PublishedOrigin      string                       `json:"published_origin"`
+	SchemaVersion        string                       `json:"schema_version"`
+	Ref                  ConsumerServiceReference     `json:"ref"`
+	Title                string                       `json:"title"`
+	Description          string                       `json:"description"`
+	Status               string                       `json:"status" enums:"active"`
+	AccessMode           string                       `json:"access_mode" enums:"public,private"`
+	ContractFingerprint  string                       `json:"contract_fingerprint"`
+	ProtocolFingerprints map[string]string            `json:"protocol_fingerprints,omitempty"`
+	Operations           []ConsumerOperation          `json:"operations"`
+	InputContract        StructuredQueryInputContract `json:"input_contract"`
+	OutputContract       TabularOutputContract        `json:"output_contract"`
 }
 
 type ConsumerOperation struct {

@@ -468,7 +468,15 @@ func (h *OGCFeaturesHandler) getAndValidateService(c *gin.Context, serviceName s
 		return nil, errors.New("service not active")
 	}
 
-	// 检查访问权限
+	// API Consumer credentials use an exact service grant and take precedence
+	// over the first-party member path, matching the native query endpoint.
+	if status, apiConsumerRequest := apiConsumerServiceAccessStatus(c, service.TenantID, models.ConsumerServiceTypeQuery, service.ID); apiConsumerRequest {
+		if status != 0 {
+			c.JSON(status, gin.H{"error": commoni18n.T(c, commoni18n.MsgForbidden), "error_code": "api_consumer_service_denied"})
+			return nil, errors.New("API consumer service access denied")
+		}
+		return service, nil
+	}
 	if !requireJSONServiceAccess(c, service.PublicAccess, service.TenantID) {
 		return nil, errors.New("service access denied")
 	}
