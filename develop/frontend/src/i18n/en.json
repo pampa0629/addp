@@ -5,6 +5,7 @@
       "withdrawn": "Offline",
       "unpublished": "Unpublished",
       "changed": "Draft differs",
+      "changedFilter": "Changed drafts",
       "aligned": "In sync",
       "sharedResource": "Shared resource",
       "mapped": "Remapped",

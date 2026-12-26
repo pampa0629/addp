@@ -41,6 +41,15 @@ def test_dev_task_responses_use_explicit_swagger_contracts():
     assert ref_name(provider_list_ref) == "ListProviderDevTasksSwaggerResponse"
 
 
+def test_dev_task_list_exposes_changed_production_filter():
+    spec = load_spec()
+    parameters = spec["paths"]["/task-definitions"]["get"]["parameters"]
+    production = next(parameter for parameter in parameters if parameter["name"] == "production")
+
+    assert production["enum"] == ["all", "online", "offline", "unpublished", "changed"]
+    assert "草稿有差异" in production["description"]
+
+
 def test_notebook_task_responses_use_explicit_swagger_contracts():
     spec = load_spec()
     upload_ref = spec["paths"]["/notebooks/upload"]["post"]["responses"]["200"]["schema"]["$ref"]

@@ -347,7 +347,7 @@ type RebindWorkflowStorageEngineResponse struct {
 
 // ListDevTasksRequest 查询开发任务列表请求
 type ListDevTasksRequest struct {
-	Production string `form:"production" binding:"omitempty,oneof=all online offline unpublished"`
+	Production string `form:"production" binding:"omitempty,oneof=all online offline unpublished changed"`
 	Page       int    `form:"page" binding:"min=1"`
 	PageSize   int    `form:"page_size" binding:"min=1,max=100"`
 	DevType    string `form:"dev_type" binding:"omitempty,oneof=query workflow script"`
