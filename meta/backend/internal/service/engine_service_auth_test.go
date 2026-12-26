@@ -14,9 +14,11 @@ import (
 
 	commonClient "github.com/addp/common/client"
 	engineplugin "github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/doris"
 	"github.com/addp/common/engine/plugins/postgresql"
 	supermapworkflow "github.com/addp/common/engine/plugins/supermap_workflow"
 	commonModels "github.com/addp/common/models"
+	"github.com/addp/meta/internal/metatest"
 )
 
 func TestEngineServiceUsesTenantBearerAndIsolatesConnectionCache(t *testing.T) {
@@ -135,6 +137,65 @@ func TestGetEnginesByTenantExcludesDorisReplicas(t *testing.T) {
 	}
 	if len(engines) != 1 || engines[0].ID != 9 {
 		t.Fatalf("GetEnginesByTenant() = %#v, want only ordinary engine 9", engines)
+	}
+}
+
+func TestGetEnginesWithStatsExcludesDorisReplicaFromMetadataCandidates(t *testing.T) {
+	t.Parallel()
+
+	const tenantID = uint(7)
+	capabilities, err := engineplugin.MarshalEngineCapabilities(
+		engineplugin.NewTabularCapabilities("doris", "database", engineplugin.TabularCapabilityOptions{
+			Constraints:      true,
+			TableReadSession: true,
+		}),
+	)
+	if err != nil {
+		t.Fatalf("marshal Doris capabilities: %v", err)
+	}
+	encodedCapabilities := commonModels.JSONString(capabilities)
+	primary := commonModels.Engine{
+		ID: 9, TenantID: uintPointer(tenantID), Name: "Business Doris",
+		EngineType: "doris", LifecycleState: commonModels.EngineLifecycleActive,
+		Capabilities:   &encodedCapabilities,
+		ConnectionInfo: commonModels.ConnectionInfo{"host": "primary.invalid", "database": "business", "user": "owner"},
+	}
+	replica := primary
+	replica.ID = 10
+	replica.Name = "Business Doris Readonly"
+	sourceID := primary.ID
+	replica.DorisSourceID = &sourceID
+	replica.ConnectionInfo = commonModels.ConnectionInfo{
+		"host": "replica.invalid", "database": "business", "user": "reader",
+		doris.ReplicaSourceKey: fmt.Sprint(primary.ID),
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/system/oauth/token" {
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"access_token": "addp_at_meta_7", "token_type": "bearer", "expires_in": 300, "scope": "addp.api",
+			})
+			return
+		}
+		if r.URL.Path != "/api/v1/system/engines" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer addp_at_meta_7" {
+			t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
+		}
+		_ = json.NewEncoder(w).Encode([]commonModels.Engine{primary, replica})
+	}))
+	defer server.Close()
+
+	client := newEngineServiceAuthTestClient(t, server)
+	engineService := NewEngineService(metatest.OpenMetadataDB(t), client.systemClient)
+	engines, err := engineService.GetEnginesWithStats(tenantID)
+	if err != nil {
+		t.Fatalf("GetEnginesWithStats() error = %v", err)
+	}
+	if len(engines) != 1 || engines[0].EngineID != primary.ID {
+		t.Fatalf("metadata engine candidates = %#v, want only primary Doris engine", engines)
 	}
 }
 
