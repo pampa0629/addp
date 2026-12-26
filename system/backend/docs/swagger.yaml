@@ -2453,6 +2453,12 @@ definitions:
         type: string
       description:
         type: string
+      doris_source_id:
+        description: |-
+          DorisSourceID is populated for read-only Doris replicas returned by System.
+          Replicas are intentionally excluded from ordinary Meta storage selection because
+          System does not expose their connection details to Meta.
+        type: integer
       engine_origin:
         description: 引擎来源：general 或 extension
         type: string
@@ -3498,6 +3504,12 @@ definitions:
         type: string
       description:
         type: string
+      doris_source_id:
+        description: |-
+          DorisSourceID is populated for read-only Doris replicas returned by System.
+          Replicas are intentionally excluded from ordinary Meta storage selection because
+          System does not expose their connection details to Meta.
+        type: integer
       engine_origin:
         description: 引擎来源：general 或 extension
         type: string
@@ -3984,7 +3996,10 @@ definitions:
       description:
         type: string
       doris_source_id:
-        description: 0 indicates an unbound read-only replica.
+        description: |-
+          DorisSourceID is populated for read-only Doris replicas returned by System.
+          Replicas are intentionally excluded from ordinary Meta storage selection because
+          System does not expose their connection details to Meta.
         type: integer
       engine_origin:
         description: 引擎来源：general 或 extension
@@ -4619,6 +4634,10 @@ definitions:
     properties:
       approved:
         type: boolean
+      extensions:
+        items:
+          type: string
+        type: array
       format_id:
         type: string
       manifest_digest:
@@ -4636,6 +4655,10 @@ definitions:
         type: integer
       engine_name:
         type: string
+      extensions:
+        items:
+          type: string
+        type: array
       format_id:
         type: string
       plugin_id:
@@ -7158,6 +7181,23 @@ definitions:
       supported:
         type: boolean
     type: object
+  plugin.BusinessWindowCapability:
+    properties:
+      boundary:
+        type: string
+      minimum_precision:
+        type: integer
+      relation_binding:
+        type: string
+      source_types:
+        items:
+          type: string
+        type: array
+      supported:
+        type: boolean
+      timezone:
+        type: string
+    type: object
   plugin.ChangeStreamReadCapability:
     properties:
       partitioned:
@@ -7577,6 +7617,8 @@ definitions:
     properties:
       analytical:
         $ref: '#/definitions/plugin.AnalyticalCapability'
+      business_window:
+        $ref: '#/definitions/plugin.BusinessWindowCapability'
       default_language:
         type: string
       federation:

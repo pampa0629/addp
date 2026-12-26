@@ -24,7 +24,7 @@ System 的「格式插件」页面按当前授权上下文显示管理能力。�
 
 租户管理侧显示平台已核准的可选部署和本租户保存的选项。宿主离线、版本撤回或实际报告与核准不一致时，已保存的选项仍可见且允许停用。仅能对当前可用的部署提交启用。选择同格式的另一部署会替换本租户的选项。宿主升级沿原稳定绑定显示其当前版本。
 
-- 平台宿主候选 `GET /api/v1/system/platform/format-releases/hosts` 与发布列表 `GET /api/v1/system/platform/format-releases` 均复用 Platform User 和 `system.format_release.update`。宿主候选只返回活动内置 geopython 宿主的 ID、名称和连接状态，不返回连接配置或能力声明。核准页面优先从候选中选择宿主，服务端仍按实际能力声明、协议、版本和摘要再次核验。
+- 平台宿主候选 `GET /api/v1/system/platform/format-releases/hosts` 与发布列表 `GET /api/v1/system/platform/format-releases` 均复用 Platform User 和 `system.format_release.update`。宿主候选只返回活动内置 geopython 宿主的 ID、名称和连接状态，不返回连接配置或能力声明。发布列表和租户候选列表从已保存的声明投影 `extensions`，用于直接核对候选扩展名。核准页面优先从候选中选择宿主，服务端仍按实际能力声明、协议、版本和摘要再次核验。
 - 租户列表 `GET /api/v1/system/tenant/format-activations` 复用 Tenant User 和 `system.format_activation.update`。租户取自当前授权上下文，列表仅返回平台已核准的候选和本租户的选项，省略宿主连接配置与凭据。
 - 两个列表沿标准管理分页，默认 20 条，并支持 `search` 按格式 ID、插件 ID、版本号搜索，租户列表还匹配宿主名称。页面读取与办理复用上述授权，执行端继续走独立的 Runtime 格式绑定契约。
 

@@ -5,6 +5,7 @@
       "format": "Format ID",
       "plugin": "Plugin ID",
       "version": "Release version",
+      "extensions": "Extensions",
       "digest": "OCI image digest",
       "host": "Host engine",
       "state": "Status",

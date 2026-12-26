@@ -164,7 +164,7 @@ func checkFormatActivation(t *testing.T, db *gorm.DB, tenantA, tenantB uint) {
 			t.Fatalf("choices %v total %d: %v", rows, total, err)
 		}
 		row := rows[0]
-		if row.Selected != selected || row.Available != available || row.ReleaseVersion != version || row.EngineName != engine.Name || row.EngineID != engine.ID || row.PluginID != plugin || row.FormatID != fmtID {
+		if row.Selected != selected || row.Available != available || row.ReleaseVersion != version || row.EngineName != engine.Name || row.EngineID != engine.ID || row.PluginID != plugin || row.FormatID != fmtID || !slices.Equal(row.Extensions, []string{".las"}) {
 			t.Fatalf("unexpected choice %+v", row)
 		}
 	}
@@ -213,7 +213,7 @@ func checkFormatActivation(t *testing.T, db *gorm.DB, tenantA, tenantB uint) {
 		t.Fatalf("withdrawn release visible as foreign tenant selection: %v, %d, %v", offered, total, err)
 	}
 	releases, total, err := repository.ListFormatReleases(t.Context(), db, 2, 1, "")
-	if err != nil || total != 2 || len(releases) != 1 || releases[0].ReleaseVersion != "2.0" || releases[0].Approved || releases[0].ManifestDigest != d2 {
+	if err != nil || total != 2 || len(releases) != 1 || releases[0].ReleaseVersion != "2.0" || releases[0].Approved || releases[0].ManifestDigest != d2 || !slices.Equal(releases[0].Extensions, []string{".las"}) {
 		t.Fatalf("release page %v total %d: %v", releases, total, err)
 	}
 	must(approve("2.0", d2))

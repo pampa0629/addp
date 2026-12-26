@@ -8,7 +8,7 @@ const hostsEndpoint = `${platformEndpoint}/hosts`
 const formatID = 'well_log_las'
 const pluginID = 'geology.well-log-las'
 const digest = 'sha256:' + 'a'.repeat(64)
-const release = { plugin_id: pluginID, format_id: formatID, release_version: '1.0.0', manifest_digest: digest, approved: true }
+const release = { plugin_id: pluginID, format_id: formatID, release_version: '1.0.0', manifest_digest: digest, extensions: ['.las'], approved: true }
 
 async function fixture(page, scope, permissions, initialChoice) {
   await mockHostNodesAPI(page, { scope, permissions })
@@ -50,6 +50,7 @@ test('tenant can disable an unavailable saved choice and enable a current deploy
   await expect(page.getByRole('heading', { name: '格式插件' })).toBeVisible()
   await expect(page.getByText('已选择，暂不可用')).toBeVisible()
   await expect(page.getByText('GeoPython (#6)')).toBeVisible()
+  await expect(page.getByText('.las', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '核准发布' })).toHaveCount(0)
   await page.getByRole('button', { name: '停用', exact: true }).click()
   await page.getByRole('dialog').getByRole('button', { name: '停用', exact: true }).click()

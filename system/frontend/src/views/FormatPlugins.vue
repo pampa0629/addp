@@ -33,6 +33,9 @@
       <el-table-column :label="t('system.formatPlugins.version')" min-width="96">
         <template #default="{ row }">{{ row.release_version || '—' }}</template>
       </el-table-column>
+      <el-table-column :label="t('system.formatPlugins.extensions')" min-width="150" show-overflow-tooltip>
+        <template #default="{ row }">{{ Array.isArray(row.extensions) && row.extensions.length ? row.extensions.join(', ') : '—' }}</template>
+      </el-table-column>
       <el-table-column v-if="platform" prop="manifest_digest" :label="t('system.formatPlugins.digest')" min-width="240" show-overflow-tooltip />
       <el-table-column v-else :label="t('system.formatPlugins.host')" min-width="170" show-overflow-tooltip>
         <template #default="{ row }">{{ row.engine_name }} (#{{ row.engine_id }})</template>

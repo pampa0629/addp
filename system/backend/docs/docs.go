@@ -25319,6 +25319,10 @@ const docTemplatesystem = `{
                 "description": {
                     "type": "string"
                 },
+                "doris_source_id": {
+                    "description": "DorisSourceID is populated for read-only Doris replicas returned by System.\nReplicas are intentionally excluded from ordinary Meta storage selection because\nSystem does not expose their connection details to Meta.",
+                    "type": "integer"
+                },
                 "engine_origin": {
                     "description": "引擎来源：general 或 extension",
                     "type": "string"
@@ -26836,6 +26840,10 @@ const docTemplatesystem = `{
                 "description": {
                     "type": "string"
                 },
+                "doris_source_id": {
+                    "description": "DorisSourceID is populated for read-only Doris replicas returned by System.\nReplicas are intentionally excluded from ordinary Meta storage selection because\nSystem does not expose their connection details to Meta.",
+                    "type": "integer"
+                },
                 "engine_origin": {
                     "description": "引擎来源：general 或 extension",
                     "type": "string"
@@ -27553,7 +27561,7 @@ const docTemplatesystem = `{
                     "type": "string"
                 },
                 "doris_source_id": {
-                    "description": "0 indicates an unbound read-only replica.",
+                    "description": "DorisSourceID is populated for read-only Doris replicas returned by System.\nReplicas are intentionally excluded from ordinary Meta storage selection because\nSystem does not expose their connection details to Meta.",
                     "type": "integer"
                 },
                 "engine_origin": {
@@ -28494,6 +28502,12 @@ const docTemplatesystem = `{
                 "approved": {
                     "type": "boolean"
                 },
+                "extensions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "format_id": {
                     "type": "string"
                 },
@@ -28519,6 +28533,12 @@ const docTemplatesystem = `{
                 },
                 "engine_name": {
                     "type": "string"
+                },
+                "extensions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "format_id": {
                     "type": "string"
@@ -32360,6 +32380,32 @@ const docTemplatesystem = `{
                 }
             }
         },
+        "plugin.BusinessWindowCapability": {
+            "type": "object",
+            "properties": {
+                "boundary": {
+                    "type": "string"
+                },
+                "minimum_precision": {
+                    "type": "integer"
+                },
+                "relation_binding": {
+                    "type": "string"
+                },
+                "source_types": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "supported": {
+                    "type": "boolean"
+                },
+                "timezone": {
+                    "type": "string"
+                }
+            }
+        },
         "plugin.ChangeStreamReadCapability": {
             "type": "object",
             "properties": {
@@ -32999,6 +33045,9 @@ const docTemplatesystem = `{
             "properties": {
                 "analytical": {
                     "$ref": "#/definitions/plugin.AnalyticalCapability"
+                },
+                "business_window": {
+                    "$ref": "#/definitions/plugin.BusinessWindowCapability"
                 },
                 "default_language": {
                     "type": "string"

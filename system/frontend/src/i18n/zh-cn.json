@@ -5,6 +5,7 @@
       "format": "格式 ID",
       "plugin": "插件 ID",
       "version": "发布版本",
+      "extensions": "扩展名",
       "digest": "OCI 镜像摘要",
       "host": "宿主引擎",
       "state": "状态",
