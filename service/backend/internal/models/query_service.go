@@ -414,6 +414,10 @@ type QueryServiceDTO struct {
 
 	// 服务端点
 	Endpoints map[string]string `json:"endpoints"`
+	// ConsumerImpact describes the public contract and lifecycle effects of the
+	// currently published query service. It intentionally contains no source
+	// locator or execution credentials.
+	ConsumerImpact *QueryConsumerImpact `json:"consumer_impact,omitempty"`
 
 	// 审计
 	OwnerMembershipID uint      `json:"-"`
@@ -421,6 +425,19 @@ type QueryServiceDTO struct {
 	CreatedBy         uint      `json:"created_by"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+// QueryConsumerImpact is the public, read-only impact summary for a query
+// service. The contract fingerprint covers the REST consumer contract and the
+// enabled REST/OGC protocol set.
+type QueryConsumerImpact struct {
+	ContractFingerprint             string `json:"contract_fingerprint"`
+	AddressStable                   bool   `json:"address_stable"`
+	TitleChangeAffectsConsumers     bool   `json:"title_change_affects_consumers"`
+	OfflineTemporarilyUnavailable   bool   `json:"offline_temporarily_unavailable"`
+	SourceGrantRevocationStopsQuery bool   `json:"source_grant_revocation_stops_query"`
+	RESTEnabled                     bool   `json:"rest_enabled"`
+	OGCFeaturesEnabled              bool   `json:"ogc_features_enabled"`
 }
 
 func (q *QueryService) MetricPlan() *MetricSourceSnapshot {
