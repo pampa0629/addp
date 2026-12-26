@@ -57,6 +57,8 @@
       ],
       "permissions": [
         "inference.runtime.execute",
+        "security.protection_projection.read",
+        "security.protection_projection.update",
         "system.engine_descriptor.read"
       ]
     }
