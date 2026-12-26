@@ -187,9 +187,15 @@ class RequestAccess:
         await self.require_library(doc, operation)
         async with MetaClient(self.settings.meta_url, user_token=self._token) as meta:
             item = await meta.get(f"/api/v1/meta/items/{doc.item}")
-        target = pdf_target(doc, item)
+        # Keep Meta's canonical format beside the source locator until the
+        # controlled reader validates the returned bytes.  The reader must not
+        # infer format from storage_ref, which is only a path locator.
+        target = document_target(doc, item, ("pdf",))
         data = await self.source_reader.read(
-            token=self._token, locator=target["locator"], storage_ref=target["storage_ref"]
+            token=self._token,
+            locator=target["locator"],
+            storage_ref=target["storage_ref"],
+            format=target["format"],
         )
         await self.require_library(doc, operation)
         return data

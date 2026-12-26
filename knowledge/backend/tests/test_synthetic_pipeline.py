@@ -159,7 +159,9 @@ class _Access:
     async def read(self, doc, operation="read"):
         if self.revoked:
             raise PermissionError("source revoked")
-        return await self.reader.read(token="synthetic-user", locator=LOCATOR, storage_ref=STORAGE_REF)
+        return await self.reader.read(
+            token="synthetic-user", locator=LOCATOR, storage_ref=STORAGE_REF, format="pdf"
+        )
 
     async def require_unlink(self, doc):
         return None
