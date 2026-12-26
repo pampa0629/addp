@@ -4996,7 +4996,10 @@ class SelectModuleGateTest(unittest.TestCase):
                      "develop/frontend/e2e/online/acceptance.spec.js", "console/frontend/src/page.js"):
             self.write(path)
             mixed = self.commit_files(self.repository)
-            self.assertTrue(MODULE.select_module(self.repository, "console", event | {"ADDP_CI_HEAD": mixed}, frontend=True)[0])
+            selected = MODULE.select_module(
+                self.repository, "console", event | {"ADDP_CI_HEAD": mixed}, frontend=True,
+            )[0]
+            self.assertEqual(path != "develop/frontend/e2e/online/acceptance.spec.js", selected)
             (self.repository / path).unlink()
         reference = "console/frontend/e2e/navigation.spec.js"
         self.base = self.commit(reference, "import '../../../system/frontend/e2e/module-runtime-logs.e2e'")["ADDP_CI_HEAD"]
