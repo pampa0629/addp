@@ -310,7 +310,7 @@ HTTP 200 只表示成功取得报告，不代表 `supported`；三态对创建�
 
 RustFS 预检要求精确对象 locator 携带 item_id，且与同租户 Meta 快照的对象身份一致。源侧核对已登记的流式读取能力和当前 Provider，只有已落库的 single Parquet 表格深扫结构能作为完整字段证据。格式、布局或结构未获证明时保持 unknown。目标沿用 PostgreSQL 定义检查器验证字段映射与写入能力，源对象的读取 Grant 仍在运行时核验。
 
-查询不执行；可选 Common `QueryDefinitionChecker` 只用已保存快照分析部分输出。MongoDB 首期单集合、单个简单 `$project` 支持包含、排除和字段别名，覆盖度仍为 sampled／unknown；复杂查询、采样、缺失快照、无 Provider Checker 均保留 unknown。查询前原表结构不能充当输出结构，未观察字段不能证明缺失或确定 NULL／默认值。
+查询不执行；可选 Common `QueryDefinitionChecker` 只用已保存快照分析部分输出。MongoDB 首期单集合支持单个简单 `$project`，以及一个简单 `$unwind` 后紧接一个 `$project`。投影支持包含、排除和字段别名；数组展开只接受一个源字段引用，且只有快照明确观察为数组时才纳入静态分析。覆盖度仍为 sampled／unknown；多次展开、其他阶段、展开选项或数组类型未被快照确认、采样、缺失快照、无 Provider Checker 均保留 unknown。查询前原表结构不能充当输出结构，未观察字段不能证明缺失或确定 NULL／默认值。
 
 采样输出中已观察到的字段及 `element_type` 保留为源表示事实，供同一目标 Provider 检查确定性不匹配；例如已观察到对象元素的数组不能赋给只支持字符串元素的 PostgreSQL `TEXT[]`，报告 unsupported，并定位源输出字段、目标字段和映射配置路径。采样字段不自动成为目标类型、精度或非空约束，兼容的采样赋值仍为 unknown；未观察字段和未分析的复杂查询不补造反证。
 
