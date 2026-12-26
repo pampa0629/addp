@@ -554,6 +554,7 @@
   "workbenchImpact": "The consumer contract changed. Workbench applications using this service should review their component configuration. Publishing does not change applications automatically.",
   "addedOutputFields": "Added output fields: {fields}",
   "removedOutputFields": "Removed output fields: {fields}",
+  "ogcFeaturesImpact": "The OGC Features endpoint changed. Applications using this service should review their protocol configuration.",
         "missing": "You need permission to manage existing member or application grants.",
         "scope": "I have reviewed the source, outputs and access scope",
         "members": "Allow the {count} existing members to use the new version",

@@ -58,6 +58,17 @@ func TestQueryDraftContractImpactReportsConsumerFieldChanges(t *testing.T) {
 	if len(impact.RemovedOutputFields) != 1 || impact.RemovedOutputFields[0] != "location" {
 		t.Fatalf("unexpected removed fields: %+v", impact)
 	}
+
+	ogcBefore := consumerDescriptorTestService()
+	ogcAfter := *ogcBefore
+	ogcAfter.Protocols = models.JSONB{
+		"rest_api":     map[string]interface{}{"enabled": true, "formats": []interface{}{"json"}},
+		"ogc_features": map[string]interface{}{"enabled": true, "version": "1.0"},
+	}
+	ogcImpact := queryDraftContractImpact(ogcBefore, &ogcAfter)
+	if !ogcImpact.OGCFeaturesChanged || !ogcImpact.ContractChanged || !ogcImpact.WorkbenchReviewRequired {
+		t.Fatalf("OGC enablement must be reported as a consumer impact: %+v", ogcImpact)
+	}
 }
 
 func TestQueryDraftIsolation(t *testing.T) {
