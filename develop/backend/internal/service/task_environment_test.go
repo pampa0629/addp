@@ -104,13 +104,16 @@ func TestTaskEnvironmentRelationAndResult(t *testing.T) {
 		}
 		req.Bindings = append(req.Bindings, binding)
 	}
-	view, _, err = resolveTaskEnvironment(task, contract, engines, req)
-	if err != nil || view.Incomplete || task.Content["query"] != "SELECT * FROM roads" {
-		t.Fatal("relation check", view, err)
-	}
-	req.Bindings[2].Production.Locator = "addp://engine/7/path/geo/report?type=table"
 	if _, _, err = resolveTaskEnvironment(task, contract, engines, req); !errors.Is(err, ErrEnvironmentBinding) {
-		t.Fatal("cross-engine result accepted")
+		t.Fatal("relation input/result override must remain an orchestration runtime input")
+	}
+	// A query engine can still be split between environments. Clearing the
+	// relation slots is the only valid Develop-side configuration for this
+	// contract, and it must not mutate the SQL text.
+	req.Bindings = []models.TaskBinding{}
+	view, bindings, err := resolveTaskEnvironment(task, contract, engines, req)
+	if err != nil || !view.Incomplete || len(bindings) != 0 || task.Content["query"] != "SELECT * FROM roads" {
+		t.Fatal("relation slots must stay shared", view, bindings, err)
 	}
 }
 
