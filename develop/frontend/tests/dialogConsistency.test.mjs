@@ -52,6 +52,9 @@ assert.doesNotMatch(notebook, /width="(?:520px|600px)"/)
 assert.equal((taskManagement.match(/class="addp-dialog"/g) || []).length, 1)
 assert.equal((taskManagement.match(/label-position="top"/g) || []).length, 1)
 assert.doesNotMatch(taskManagement, /width="(?:500px|600px)"/)
+assert.match(taskManagement, /\['all','online','offline','unpublished','changed'\]/)
+assert.equal(zhCn.develop.releases.changedFilter, '草稿已变更')
+assert.equal(en.develop.releases.changedFilter, 'Changed drafts')
 
 for (const source of [notebook, taskManagement]) {
   assert.match(source, /customClass: 'addp-message-box'/)
