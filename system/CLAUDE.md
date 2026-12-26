@@ -389,98 +389,39 @@ System 前端 HMR 复用实际 HTTP 监听端口。浏览器测试经共享启�
 
 ## API 端点
 
-> 所有公开和服务身份 API 均以 `/api/v1/system` 为前缀并使用 Bearer Token。Tenant Runtime 通过 `tenant_id` 换取 Tenant Service Access Token，平台控制面通过 `context_type=platform` 换取 Platform Service Access Token。
+完整请求、响应、Swagger 和错误语义以 [System API 设计规范](../docs/spec/addp-API设计规范.md)、[授权上下文规范](../docs/spec/addp授权上下文规范.md)和本模块 Swagger 为准。这里仅保留模块入口、调用身份和不变量。
 
 ### 认证
-- `POST /api/v1/system/login` - 用户登录
-- `POST /api/v1/system/auth/mfa-verifications` - TOTP 验证
-- `POST /api/v1/system/auth/context-selections` - 登录时选择上下文
-- `POST /api/v1/system/refresh` - Token 刷新
-- `POST /api/v1/system/logout` - 撤销当前 Browser Token Family
 
-**同步源规则观察**　按[读取裁决与查询绑定](../docs/spec/authorization/读取裁决与查询绑定.md#554-逻辑资源目标与执行约束)核当前 Tenant、主体、成员、授权版本、功能和完整来源。普通 User 的私有路径在自有只读 Repeatable Read 事务内用 `ResolveUserAccessToken` 解析凭据，`engineaccess` 同一 SQL 快照查 Grant，结束前以数据库墙钟复核到期。拒绝自报身份、外部 AuthContext、失效主体、停用引擎或缺项，不记录、保存或返回凭据。
-
-- `POST /engine-access/read-observations/current-source` 由 System 自取 Meta 事实。普通 User Bearer 或仅限 `audience=manager`、唯一 `data.preview` Scope 的委托凭据，核 `manager.data_item.read`、Client 或 Tool 边界及 1–200 个目标。委托独立核验，不扩展其他 API。
-- PG 普通表由 `addp-manager` 以同租户服务身份和 `system.manager_pg_read_check.execute` 交接原用户凭据与完整事实。`POST /engine-access/read-checks/manager-pg-preview` 允许上述预览委托。`POST /engine-access/read-checks/manager-pg-profile-result` 只收原普通第一方／OAuth API User，历史 ReadSet 缺失由 Manager 拒读，不以当前视图补造。
-- 未覆盖返回 403，不公开主体及逐项规则。成功只返回禁止缓存的 `observed_at`，无执行权。调用方仍负责真实 PreparedQuery、完整 ReadSet、Security 和交付复核。
+`POST /api/v1/system/auth/login`、`/mfa-verifications`、`/logout` 和 `GET /api/v1/system/auth/context` 由第一方登录 User 消费。`/auth/context` 是业务模块解析当前身份的唯一入口，`/users/me` 只返回资料。Token、MFA、Context Switch 和 Family 的数据库时间、刷新及撤销沿正式认证规范。
 
 ### 授权上下文（需认证）
-- `GET /api/v1/system/auth/context` - 验证当前访问令牌，回查用户和租户状态，返回权威 AuthContext
 
-`/auth/context` 是 Go/Python 业务模块消费用户身份的唯一接口。`/users/me` 只返回用户资料，不用于 Token 验证。
+`GET /api/v1/system/auth/subject-roles` 只允许当前 Tenant 第一方 User 自查。引擎访问、Grant、历史、撤销、节点观察和源读取使用各自精确 Permission 与当前引擎管理资格，禁止把元数据可见、机器角色或 API Consumer 当作内容读取权。Manager、Meta、Transfer 的委托入口绑定唯一 audience、Scope、原用户和调用记录，不接收自报主体。
 
 ### 当前用户（需认证）
-- `GET /api/v1/system/users/me` - 获取当前用户信息
-- `PUT /api/v1/system/users/me/password` - 修改当前用户密码
+
+`GET /api/v1/system/users/me` 和组织、租户、角色投影只读取当前 AuthContext。失效会话、跨租户、机器和委托身份拒绝，响应不缓存。前端个人中心、组织页面和延迟响应规则见 [登录会话与前端接入](../docs/spec/登录会话与前端接入.md)。
 
 ### Platform 管理（Platform Context + 精确 Permission）
-- `/api/v1/system/platform/tenants` - Tenant 查询、创建、更新、暂停、恢复和关闭；
-- `/api/v1/system/platform/users` - 全局 User 查询、创建、更新、暂停和重新激活；
-- `/api/v1/system/platform/administrator_changes` - 平台身份变更申请、复核和监督；
-- `/api/v1/system/platform/audit/events` - 平台审计查询、汇总、趋势和导出。
-- `/api/v1/system/platform/modules` - 模块定义、有界当前运行实例投影和带版本的启用状态管理；不得携带全部实例历史。
-- `/api/v1/system/platform/module-instances` - 跨模块运行实例记录的唯一只读分页查询，支持模块名、登记主机、节点、role、当前有效 status、`stop_reason=graceful|lease_expired` 与时间范围组合过滤。`time_basis=registered|offline` 选择登记时间或离线判定时间（默认登记），统一使用 `time_from` / `time_to`，范围下界含、上界不含，按选定时间倒序及 ID 倒序稳定分页；旧的登记时间专属 query 删除。原因筛选与其他条件取交集，不自动修改状态或时间依据；离线时间及原因查询仅展示仍保留离线观测的实例，包括尚未被扫描落库的租约过期实例；恢复后退出结果，不代表完整的历史离线事件或历史可用率。
+
+模块注册、心跳、实例列表、节点台账、日志正文和监控规则按 Platform User 与专用 Permission 分开核验。`platform.module.read` 不等于日志读取，离线实例只表示租约事实。模块运行日志使用受控 Loki 代理，末页不代表采集完整。
 
 ### Tenant IAM 管理（Tenant Context + 精确 Permission）
-- `/api/v1/system/tenant/memberships` - 当前 Tenant Membership 查询、有效期和生命周期；
-- `/api/v1/system/tenant/invitations` - 当前 Tenant 邀请查询、创建与撤销；
-- `/api/v1/system/tenant/audit/events` - 当前 Tenant 审计查询、汇总、趋势和导出。
+
+用户、成员、组织、Role、Permission、OAuth Client 与安全审计按当前 Tenant 和独立管理权限操作。Permission 由 Manifest 在构建／发布期聚合，System 不从业务模块动态注册。
 
 ### 引擎管理（需认证）
-- `POST /api/v1/system/engines` - 创建引擎（自动关联当前用户租户）
-- `GET /api/v1/system/engines` - 获取当前 Tenant 的完整过滤后引擎数组；System 管理页面固定读取全部生命周期的可见引擎（包含内置），在前端筛选后分页，不随勾选条件查询后台。
-- `GET /api/v1/system/engine-types` - 获取插件声明的可注册引擎类型、连接表单、能力和 Catalog Model
-- `GET /api/v1/system/engines/:id` - 获取指定引擎
-- `PUT /api/v1/system/engines/:id` - 更新引擎（敏感字段自动重新加密）
-- `DELETE /api/v1/system/engines/:id` - 删除引擎
-- `POST /api/v1/system/engines/:id/test` - 测试已有引擎连接
-- `POST /api/v1/system/engines/test-connection` - 创建前测试连接
-- `POST /api/v1/system/engines/:id/catalog/children` - 统一列出实时 Engine Catalog 子节点，支持数据库、对象存储、文件系统和图数据库等多层目录发现；路由中的 `catalog` 已由 Engine 上下文限定
-- `POST /api/v1/system/engines/:id/catalog/facts` - 按结构化 EngineCatalogPath 读取单个叶子的实时结构事实；列表省略的字段等详情从这里按需读取
-- `POST /api/v1/system/engines/:id/access_grants` - 独立批准普通表的正式只读授予，要求创建权限和管理资格，明确接收主体、期限与原因；已有有效关系拒绝重复签发，不依赖 Catalog。
-- `GET /api/v1/system/engines/:id/access_grants` - 按精确目标、接收方和动作聚合当前有效授权，合并存量重复并展示数量；不代表最终读取裁决。
-- `GET /api/v1/system/engines/:id/access_grants/history` - 使用同一读取权限查看所有签发、到期与撤销历史，不提供历史单份撤销入口。
-- `POST /api/v1/system/engines/:id/access_grants/:request_id/revoke` - 当前 Tenant User 的独立撤销 Permission 与管理资格共同核验，定位并原子收回整条关系的全部有效 Grant；停用引擎仍可撤销，不依赖 Catalog 在线，不收回其他个人／组织关系。原因必填，编号集合、历史及审计同事务追加，同参重试仅恢复原结果，不影响后来重新授予。
-- 源 Deny 及解除入口已由 [000266 退役](docs/IAM数据模型与迁移规范.md#源读取规则与退役迁移)。`system.engine_access_deny.create` 和 `system.engine_access_deny.release` 仅在 [Manifest](authorization/permissions.yaml) 留禁用记录。按具体 Grant 来源撤销，另查当前有效覆盖。
 
-`GET /engines` 对 User 和 Service Principal 都返回脱敏列表。`GET /engines/:id` 对 User 返回脱敏连接信息；具有 `system.engine.read` 的 Tenant Service Principal 返回同 Tenant 的解密连接信息，跨 Tenant 返回 403。
-
-**原生实例概况**　按[能力声明规范](../docs/spec/addp引擎能力声明规范.md#原生实例概况)的 `capabilities.instance_overview` 开 Tab。仅打开或主动刷新调用 `GET /engines/:id/overview`。当前租户凭据与 `system.engine.read`，只用已保存连接，源端限 5 秒。不查 Monitor 或内容，不存指标、不自动重试或轮询。失败清旧值，离页、身份或配置变化丢弃迟到响应。权限不足不改在线状态，连接检测与启动刷新不增加统计命令。
-
-响应绑定引擎、配置版本和完成时间。整数字符串精确显示，区分单位、范围、累计／当前／即时速率、缺统计与失权。PG 当前库空间、连接与累计事务，Redis 逻辑库键数和可选服务 INFO，MinIO 账号桶数均不表示 DataItem 授权范围。
-
-**验证**　`make test-module MODULE=system GO_ONLY=1`、System Swagger 生成／覆盖、`make test-common-postgres COMMON_POSTGRES_TEST_ARGS='--test instance-overview'`（核端口与允许库）、`make test-common-redis`（独占临时服务和 ACL，随门禁清理）、`make test-system-frontend SYSTEM_FRONTEND_BROWSER_ARGS='engine-instance-overview.e2e.js engine-configuration-note.e2e.js'`。PG all 和对应 CI 自动发现。MinIO 仅 SDK 与签名 HTTP 夹具，未验真实服务 T2、个人账号或 Hosted T4。Common 本机换载另按全量重启授权执行。
-
-**配置说明**　通用引擎按当前语言重新读取同租户已保存详情（`system.engine.read`），用 `saveBlobDownload` 导出 Markdown。按同类 `ConnectionSpec` 顺序仅列已声明且非敏感的已存标量。注明基本信息、配置版本、版本探测时间和能力来源，声明不证明连通或认证。排除推测默认值、自由对象、原错、扫描配置及授权。无字段描述或扩展 Runtime 不开放。不探测、读业务、增接口、权限、任务或副本。`make test-system-frontend` 的单元、双语与浏览器保存限 T1／T3。
-
-**扩展停用**　含内置，仅用 `system.engine.update` 交观察到的 `version` 和 `lifecycle_state=disabled`。不改登记字段或停进程。冲突或结果不明保留确认框，禁自动重试或补版本，须重读再确认。等旧轮询结束，列表和详情均回读停用才提示成功，管理范围以后端为准。
-
-**列表**　完整可见清单本地筛选，名称去两端空白、忽略大小写作包含匹配。`capabilities.storage/compute/serving` 按存在性可多选，另选通用／扩展、注册／内置、启用／停用／清理中／已删除。维度内并、维度间交，空选无结果。默认仅排除已删除。首读、刷新、轮询与操作成功后均重读全表并保留条件。改筛选回首页，刷新按结果总数修正页码。后台过滤仍供其他调用者。
+`/api/v1/system/engines`、树和 DataItem 入口只提供当前租户可见的登记、Meta 事实和授权观察。连接信息、凭据、源端业务数据和完整 ReadSet 不进入普通 DTO。`access_grants` 的签发、读取和撤销分别核管理资格、动作 Permission、当前源边界和版本。
 
 ### Service Runtime（Service Access Token + 精确 Permission）
-服务间统一 Bearer。模块名须匹配 `addp-<module>` OAuth Client，Principal、Context、Tenant 仅从 AuthContext 取。下表相对 `/api/v1/system`。
 
-| 服务身份 | 路径与权限范围 |
-|---|---|
-| Platform | `POST /runtime/modules` 注册自身，`POST /runtime/modules/heartbeat` 更新自身心跳。`GET /runtime/task-providers` 查声明及动态可用性 |
-| Gateway Platform | `GET /runtime/modules` 查注册表，`GET /runtime/modules/:module_name` 查详情 |
-| Workflow Runtime Platform | `POST /runtime/engines` 注册自身内置 Runtime |
-| Gateway 或 Service 模块的 Platform 身份 | `GET /runtime/api-consumer-credentials/validate` 核消费方凭据 Hash |
-| Tenant | `GET /runtime/engine-descriptors`、`GET /runtime/engine-descriptors/:id` 只读本租户可见的脱敏描述。`POST /tenant/audit/events` 只追加本租户审计 |
-
-描述不含 `connection_info`。仅工作流、脚本 Runtime 可投影非敏感 `protocol/host/port`。数据引擎连接须经执行授权或已授权详情。
+`/api/v1/system/runtime/modules`、`/heartbeat`、`/task-providers`、`/engines` 和 `engine-descriptors` 只收对应 `addp-<module>` Service Principal。模块名必须和 OAuth Client 一致，连接信息仅通过执行授权或明确授权详情返回。
 
 ### API 消费方（Tenant User + 精确 Permission）
-- `POST /api/v1/system/tenant/api-consumers` - 创建 API 消费方，应用调用权在对应服务详情管理
-- `GET /api/v1/system/tenant/api-consumers` - 获取当前 Tenant 的 API 消费方列表
-- `GET /api/v1/system/tenant/api-consumers/:id` - 获取 API 消费方详情
-- `PUT /api/v1/system/tenant/api-consumers/:id` - 更新名称、说明、服务授权和速率限制
-- `DELETE /api/v1/system/tenant/api-consumers/:id` - 删除 API 消费方并使全部凭据失效
-- `POST /api/v1/system/tenant/api-consumers/:id/credentials` - 生成 API 消费凭据
-- `GET /api/v1/system/tenant/api-consumers/:id/credentials` - 列出凭据元数据
-- `DELETE /api/v1/system/tenant/api-consumers/:id/credentials/:credential_id` - 撤销凭据
 
-API 消费方不是 Principal，不能分配 Role。首期只绑定 Service Consumer Catalog 中的 Query Service；Gateway 只在 `/api/query/:serviceName/query` 数据面路由接受 `X-API-Key`，`/api/v1/*` 控制面必须显式拒绝该 Header。Service owner 根据当前 Query Service 的 Tenant、ID、状态和发布状态执行最终授权。
+API Consumer 只绑定已发布 Query Service。Gateway 数据面才接收 `X-API-Key`，`/api/v1/*` 控制面继续拒绝该 Header。Service Owner 按当前租户、Service Reference、状态和发布状态完成最终授权。
 
 ### 资源回收（Tenant User + 精确 Permission）
 
@@ -525,3 +466,5 @@ Cleanup“协调已关闭、模块未开始”的[安全展示细则](../docs/sp
 - 历史仅匹配直接接收方，可选 `state=active|revoked|expired`，缺省全部，当前接口拒绝此参数。按数据库墙钟判定，撤销优先。切换保留条件与历史状态。
 - 单搜索框内嵌 ResourceTreePicker，复用 System Engine Catalog。引擎可用且具 `engine_catalog.read` 才开放树，文字查询独立于树、Meta 与企业 Catalog。选择立即精确查询，编辑转模糊且防抖 300 ms，清空查全部。条件、身份与引擎变化隔离迟到响应。
 - 现有门禁分验 T1 查询契约、T2 PostgreSQL 成员关系／来源撤销／分页、T3 自动筛选与展开。
+
+<a id="资源回收tenant-user--精确-permission"></a>

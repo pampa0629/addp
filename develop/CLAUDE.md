@@ -385,128 +385,31 @@ Develop 执行记录归 `common.task_executions`，不维护私有执行表。�
 
 ## 常见开发场景
 
-查询工作台的编写、参数执行、保存与导出步骤见[查询任务操作指南](frontend/docs/SQL任务功能说明.md)，接口与持久字段分别引用现行专题。
-
-以下请求中的 `8185` 是 Develop Backend 的开发首选端口，须按启动输出和 `.dev-state/ports.env` 替换为实际地址；公开入口另按[端口规范](../docs/spec/addp端口分配.md#前端-docker-端口规则)确认。使用当前有权调用相应入口的 User Bearer，任务定义 ID 与 execution UUID 分别取自对应响应，不沿用示例数字。专业读取范围见[本人执行读取](#专业执行结果读取)；保存任务、创建 execution 或 HTTP 请求成功均不代表业务执行完成。
-
 ### 场景 1：执行 SQL 查询
 
-目标发现和临时执行使用同一查询主路径：
-
-| 步骤 | 入口与要求 |
-| --- | --- |
-| 发现目标和模板 | `GET /api/v1/develop/engines` 返回真实实例；`GET /api/v1/develop/engines/{id}/sample-query` 必须用 `locator` 指定所选数据项。查询语言、原生／联邦来源上下文及模板保护见[工作台与预检](#查询工作台与预检)。 |
-| 提交本次查询 | `POST /api/v1/develop/executions` 使用 `dev_type=query`、`content.query_type`／`content.query` 与真实 `execution_config.engine_id`；字段、冻结输入及 `source_task_id=null` 沿[Develop 任务契约](../docs/spec/tasks/模块任务契约.md#develop-开发任务)。 |
-| 选择执行目标 | 原生查询绑定该查询 Engine；DuckDB 等联邦查询绑定真实 Runtime Engine，来源由后端解析和授权，不另复制请求形态或使用虚拟 ID。 |
-
-参数定义与本次覆盖见[参数契约](../docs/spec/tasks/TaskProvider接口.md#标准响应体)，超时和预览上限沿[执行快照](../docs/spec/configuration/执行与模块策略.md#develop-执行快照与部署边界)。创建响应只用于取得本次 execution UUID；随后按读取目的选择入口：
-
-相对 `/api/v1/develop/executions` 使用当前 User Bearer 读取。
-
-| GET | 结果 |
-|---|---|
-| `/{execution_id}/result` | 当次结果，复核当前身份、保护和期限 |
-| `/{execution_id}` | 历史默认保护预览与诊断 |
-| `?dev_type=query&page=1&page_size=20` | 按类型分页的本人列表 |
-
-当次结果与历史的保护和暂存规则见[结果交付契约](#实时结果历史与日志)，完整结果另走[全量导出](#查询全量导出)，不把列表摘要或历史预览当作当次原值。页面操作与公开入口见[查询指南](frontend/docs/SQL任务功能说明.md#操作步骤)；真实授权、完整结果、清理及 HTTPS 覆盖按[验收索引](#开发与验证)认定。
+先从当前 Engine Catalog 发现真实 leaf，再按 [Develop 查询与执行契约](../docs/spec/tasks/模块任务契约.md#develop-开发任务)绑定 `target_locator`、语言、只读效果和执行授权。查询、保存任务、游标和导出共用同一保护裁决，不能用占位 SQL、`SELECT 1` 或旧缓存替代真实来源。
 
 ### 场景 2：创建算子工作流
 
-按同一运行时与同一候选定义完成发现、校验、保存和执行：
-
-| 阶段 | 入口 | 取值与边界 |
-| --- | --- | --- |
-| 发现实例和算子 | `GET /api/v1/develop/workflow-engines`；`GET /api/v1/develop/workflow-engines/{workflow_engine_id}/operators` | 算子和公开参数取自所选实例的 Public Operator Spec，分层与派生沿[算子发现服务](#算子发现服务)。 |
-| 校验候选 | `POST /api/v1/develop/workflow-validations` | 提交 `workflow_engine_id` 和完整 `workflow_definition`；不创建 execution。校验结果与后续保存必须对应同一候选，修改后重新校验。 |
-| 保存定义 | `POST /api/v1/develop/task-definitions` | `dev_type=workflow`，将已校验 definition 放入 `content.workflow_definition`，同一 Runtime ID 写入 `execution_config.engine_id`；返回任务定义 ID。 |
-| 手动执行 | `POST /api/v1/develop/task-definitions/{id}/execute` | `{id}` 来自保存响应；可不提供覆盖，或按详情的 `execution_contract` 提交本次 `parameters`，不能传入未声明的 `input_table` 等字段。 |
-
-以下是保存请求的字段示意。Runtime `12`、存储 Engine `3`、资源路径、算子与参数均须按实际发现结果替换；两个 Engine ID 分别承担运行与资源绑定，不能互相推定：
-
-```json
-{
-  "name": "缓冲区分析",
-  "dev_type": "workflow",
-  "content": {
-    "workflow_definition": {
-      "tasks": [
-        {"id": "load_data", "operator": "load", "params": {"locator": "addp://engine/3/path/public/cities?type=table"}, "depends_on": []},
-        {"id": "buffer", "operator": "buffer", "params": {"input_gdf": {"$ref": "load_data"}, "distance": 1000}, "depends_on": ["load_data"]},
-        {"id": "to_geojson", "operator": "to_geojson", "params": {"input_gdf": {"$ref": "buffer"}}, "depends_on": ["buffer"]}
-      ]
-    },
-    "inputs": {}
-  },
-  "execution_config": {"engine_id": 12}
-}
-```
-
-完整公开参数必须先保存在任务定义；执行覆盖不补齐不完整任务，也不改写默认值。内部 `$ref`、DAG 结构与 Runtime 绑定不属于可覆盖输入；动态契约、资源重校验和稳定输出统一见[工作流任务输入与输出](../docs/spec/workflow/Develop资源与执行.md#工作流任务执行输入与输出)。
-
-该示意展示工作流内部数据流，不承诺 `to_geojson` 的内存结果已经成为业务资源或跨任务稳定输出；需要持久结果时，使用目标实例的保存算子与标准 ResourceLocator。执行受理、Runtime 返回、业务产物和血缘／扫描各按[执行监督](#执行输出与运行监督)及[验收索引](#开发与验证)分别核对。
+工作流定义先保存为 `dev_tasks.dev_type=workflow`，由 TaskProvider 派发。算子输入、依赖、版本、资源预算和输出绑定沿 [GeoPython Workflow 规范](../engines/geopython-workflow/operators/README.md)及任务契约，模块不复制执行内核。
 
 ### 场景 3：调试工作流执行失败
 
-先按[本人专业读取权限](#专业执行结果读取)定位失败 execution，再读取该轮的受控诊断；`<execution_id>` 使用真实 UUID，不使用任务定义 ID：
+按同一 `execution_id` 读取安全详情、失败阶段和受控诊断。`permission_denied`、`authorization_invalid`、保护拒绝、取消和运行时失败保持不同语义。日志不含 SQL 参数、凭据、结果正文或内部错误链。历史失败不得由当前成功重写，未执行与跳过单列。
 
-```bash
-# 1. 查看本人可读的失败执行
-curl -H "Authorization: Bearer <token>" \
-  "http://localhost:8185/api/v1/develop/executions?status=failed&page=1&page_size=10"
+### 代码修改后的最小检查
 
-# 2. 查看同一 execution 的详情与受控诊断
-curl -H "Authorization: Bearer <token>" \
-  "http://localhost:8185/api/v1/develop/executions/<execution_id>"
-```
-
-Develop 模块正文按[日志与 PID 排查](../scripts/docs/启动脚本使用指南.md#日志与-pid)定位对应实例，本地受控源为 `logs/runtime/develop/<instance_id>/*.jsonl`。System 正文查询另需 Platform 上下文和 `platform.module_log.read`，执行详情读取权不授予模块正文访问权；身份核验、可信来源和敏感信息保护沿[日志正文规范](../docs/spec/addp模块服务运行日志规范.md#51-api-与授权)，不从目录存在推定可信身份或日志已经送达。
-
-GeoPython Workflow 的开发启动输出仍使用 `logs/geopython-workflow-engine.log`，按[Runtime 运行说明](../engines/geopython-workflow/docs/geopython-workflow容器管理指南.md#本地开发)核对；它与 Develop 实例正文分别定位。日志、readiness 和执行状态各按其实际范围判断，真实 Runtime 调用、业务产物及故障恢复须独立验收，不能用有日志或进程存活代替。
+优先 `make test-module MODULE=develop`，前端改动加 `make test-develop-frontend`，真实 PostgreSQL 依赖走对应标准入口。Notebook、Trino、GeoPython、任务恢复与 Hosted 场景分别按专题验收，模块门禁通过不替代真实业务验收。
 
 ## 注意事项
 
-### 1. SQL 注入防护
-
-按[执行授权与效果](#执行授权与效果)在服务端汇总全部效果，无法可靠分类即拒绝。读须只读事务或等价限制，写须显式授权并保留影响行数及目标摘要，DDL 独立授权并审计。禁止仅查前缀或沿用连接账号权限。
-
-### 2. 工作流版本管理
-
-工作流当前定义保存在 `develop.dev_tasks.content.workflow_definition`。草稿并发控制、提交、比较和恢复规则见[任务表说明](frontend/docs/tables/dev_tasks表.md#25-草稿版本与执行快照)；执行快照只固定本次输入，不构成可浏览、恢复的任务定义修订库。
-
-正式并发 `version` 仍遵循[资源版本规范](../docs/spec/api/资源版本与并发更新.md#资源版本与并发更新)；当前任务定义尚未接入该契约，不能用前端编号、历史 execution 或重绑的局部时间戳 CAS 代替，也不因本文记录现状而豁免规范。
-
 ### 3. GeoPython Workflow 内存管理
 
-矢量与部分中间结果驻内存，按输入、几何、算子和并发限读。[GeoPython 运行说明](../engines/geopython-workflow/docs/geopython-workflow容器管理指南.md)区分宿主与容器。[资源策略](../docs/spec/configuration/System安全与引擎策略.md#栅格引擎资源策略)和[Runtime 准入契约](../docs/spec/workflow/栅格算子契约.md#geopython-栅格资源准入)管栅格排队、额度和 GDAL 缓存，纯矢量不占栅格额度，缓存上限不限 RSS。[执行策略](../docs/spec/configuration/执行与模块策略.md#develop-并发热更新)另管领取。Spark 须[显式绑定通用引擎](#统一执行架构)，见[Spark 运行与架构说明](../engines/spark-workflow/README.md)。容量看实跑、产物和清理，不按行数、探针或单算子推算。
-
-### 4. 与其他模块的交互
-
-- **System / 控制面** - 提供引擎与能力事实；执行连接的取得与使用沿[执行授权与效果](#执行授权与效果)，Service 身份不代替原 User 的数据授权。
-- **工作流运行时** - 提供 Runtime 算子发现与执行；公开参数、Adapter 派生和 Runtime 参数的分工见[算子发现服务](#算子发现服务)及[正式适配契约](../docs/spec/workflow/Develop资源与执行.md#算子契约分层)。
-- **Jupyter 脚本运行时** - 承载 Notebook 交互 Session；会话与 Kernel 访问沿[Notebook 专题](#notebook-会话与排队执行)。排队 `script` 的运行授权仍有缺口，当前不派发 Runtime，见[执行监督与授权](../docs/spec/tasks/模块任务契约.md#develop-执行监督与授权)。
+资源上限、GDAL 缓存、宿主进程与产品容器边界见 [GeoPython 算子说明](../engines/geopython-workflow/operators/README.md) 和 [Runtime 准入契约](../docs/spec/tasks/模块任务契约.md)。纯矢量不占栅格额度，实际容量以运行、产物和清理证据为准。
 
 ### 5. 执行记录清理
 
-按[留存契约](../docs/spec/tasks/执行监控.md#概览保留与清理契约)物理清理 30 天过程事件。180 天整树概览仍仅做[候选评估](../docs/spec/tasks/执行监控.md#第一期只读候选评估)，未实现物理删除。`common.task_executions` 同行含专业事实，须核 Owner 释放、领域引用和待消费义务，未知则保留整树。留存不扩大本人或 Monitor 读权。`develop.dev_tasks` 另确认保留策略。固定版本、失败及未覆盖项见[Monitor 留存验收索引](../monitor/docs/Monitor模块架构说明.md#执行留存与验收)和[分版本历史证据](../docs/spec/testing/evidence/Monitor执行监控与留存历史证据.md)。
-
-## 典型开发工作流
-
-### 修改 Develop 后端代码后
-
-先按[Develop 验证入口](../docs/spec/configuration/执行与模块策略.md#develop-验证入口与证据边界)执行匹配改动范围的标准门禁；仅测试或构建不要求重启开发服务。需要应用新版进行运行验证时，由用户在自己的终端、从仓库根目录执行：
-
-```bash
-bash scripts/dev/restart.sh -develop
-```
-
-Swagger 预检、生命周期锁、停止失败不得继续准备或启动、进程归属与局部范围统一见[启动与重启边界](../scripts/docs/启动脚本使用指南.md#启动与重启边界)及[停止与进程归属](../scripts/docs/启动脚本使用指南.md#停止与进程归属)。`common/` 变更需要通过重启进行运行验收时，由用户在终端执行 `./scripts/dev/restart.sh -all`；不能用单模块重启代表共享变更已在所有进程生效，完整时序沿[生命周期规范](../docs/spec/addp开发服务生命周期与构建身份规范.md)。
-
-重启后按[失败排查](#场景-3调试工作流执行失败)核对对应实例及 Runtime 输出，实际地址取自本次启动结果。`/health/ready` 只证明 Backend 的就绪检查结果，不能代替当前用户权限、执行终态、Runtime 调用或业务结果验收。
-
-### 添加新算子到工作流编辑器
-
-按[算子发现服务](#算子发现服务)实现 Runtime Operator Spec，`/api/operators` 的 `parameters[]` 只含真实运行参数。需要资源选择时在 Develop Adapter registry 注册 Public Operator Spec 与派生规则。各 Owner 验证后按[显式 Runtime 启停说明](../scripts/docs/启动脚本使用指南.md#显式启动-runtime)按需重启变更方。发现请求不触发重启。沿[场景 2](#场景-2创建算子工作流)按实例核对 `parameters` 与 `public_parameters`。
+执行记录、结果文件和租户回收沿 [执行监控与清理规范](../docs/spec/tasks/执行监控.md) 及 Cleanup 正式契约。开发脚本的停止、物理清理和失败边界不在本入口重复维护。
 
 ## 开发与验证
 
@@ -563,3 +466,16 @@ Swagger 预检、生命周期锁、停止失败不得继续准备或启动、进
 ### Notebook 平台文件绑定
 
 文件的唯一定位事实是 `content.notebook_locator`，使用 `addp-infra://object/develop/tenant_<id>/notebooks/<UUID>.ipynb?type=object`。Develop 在启动时注入 Common Area；Jupyter 消费同一部署的 Common Python 绑定。数据库版本化迁移仅转换可变任务（含软删除定义），历史执行输入与摘要不改写。Generic Task 创建不能自行指定 Notebook 文件，更新不得重指向其他文件。远端对象存储失败保持 Go 告警与实际 I/O 报错，不影响查询工作台；Jupyter 的存储失败则使该 Runtime 未就绪。平台核心依赖为关系库和 Redis，后者用于 OAuth／MFA 等安全限流及协调，不是可随意跳过的缓存。
+
+## 兼容导航
+
+<a id="1-sql-注入防护"></a>
+<a id="1-查看本人可读的失败执行"></a>
+<a id="2-工作流版本管理"></a>
+<a id="2-查看同一-execution-的详情与受控诊断"></a>
+<a id="4-与其他模块的交互"></a>
+<a id="修改-develop-后端代码后"></a>
+<a id="典型开发工作流"></a>
+<a id="添加新算子到工作流编辑器"></a>
+
+上述历史入口统一引用本文件的[查询保护](#查询保护与结果交付)、[执行输出](#执行输出与运行监督)、[数据库文档](#数据库文档)和[开发与验证](#开发与验证)。
