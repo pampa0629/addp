@@ -10,11 +10,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/addp/common/authorization"
 	commonClient "github.com/addp/common/client"
 	engineselection "github.com/addp/common/engine/selection"
 	commonExecution "github.com/addp/common/execution"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/common/resourcetree"
+	developauthorization "github.com/addp/develop/backend/internal/authorization"
 	"github.com/addp/develop/backend/internal/models"
 	"github.com/addp/develop/backend/internal/protection"
 	"github.com/addp/develop/backend/internal/repository"
@@ -946,6 +948,25 @@ func (s *DevTaskService) GetDevTask(id uint, tenantID uint) (*models.DevTask, er
 	return &items[0], nil
 }
 
+// GetDevTaskForActor returns a task with a latest execution that belongs to
+// the authenticated actor. The regular task definition remains tenant-scoped,
+// while execution evidence keeps the stricter actor scope used by execution
+// reads and release checks.
+func (s *DevTaskService) GetDevTaskForActor(ctx context.Context, id uint, tenantID uint) (*models.DevTask, error) {
+	item, err := s.devTaskRepo.FindByID(id, tenantID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrDevTaskNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	items := []models.DevTask{*item}
+	if err := s.populateLatestExecutionsForActor(ctx, items, tenantID); err != nil {
+		return nil, err
+	}
+	return &items[0], nil
+}
+
 // ListDevTasks 查询开发任务列表
 func (s *DevTaskService) ListDevTasks(req *models.ListDevTasksRequest, tenantID uint) ([]models.DevTask, int64, error) {
 	// 设置默认分页
@@ -965,6 +986,51 @@ func (s *DevTaskService) ListDevTasks(req *models.ListDevTasksRequest, tenantID 
 		return nil, 0, err
 	}
 	return items, total, nil
+}
+
+// ListDevTasksForActor is the user-facing task list variant. It does not alter
+// task visibility or pagination, only the execution summary projected into
+// each row.
+func (s *DevTaskService) ListDevTasksForActor(ctx context.Context, req *models.ListDevTasksRequest, tenantID uint) ([]models.DevTask, int64, error) {
+	if req.Page <= 0 {
+		req.Page = 1
+	}
+	if req.PageSize <= 0 {
+		req.PageSize = 20
+	}
+
+	items, total, err := s.devTaskRepo.List(req, tenantID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to list dev tasks: %w", err)
+	}
+	if err := s.populateLatestExecutionsForActor(ctx, items, tenantID); err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
+}
+
+func (s *DevTaskService) populateLatestExecutionsForActor(ctx context.Context, items []models.DevTask, tenantID uint) error {
+	for i := range items {
+		items[i].LastExecutionID = nil
+		items[i].LastExecutionStatus = ""
+		items[i].LastRunAt = nil
+	}
+	facts, ok := executionUserFacts(ctx)
+	actualTenant, principal, membership, version := executionActorIDs(facts)
+	if !ok || actualTenant != int(tenantID) || principal <= 0 || membership <= 0 || version <= 0 {
+		return nil
+	}
+	if !authorization.HasContextPermissions(facts, developauthorization.PermissionDevelopTaskRead) {
+		return nil
+	}
+	allowedTypes := make([]string, 0, 3)
+	if authorization.HasContextPermissions(facts, developauthorization.PermissionDevelopDataReadExecute) {
+		allowedTypes = append(allowedTypes, commonExecution.TaskTypeQuery, commonExecution.TaskTypeWorkflow)
+	}
+	if authorization.HasContextPermissions(facts, developauthorization.PermissionDevelopNotebookRead) {
+		allowedTypes = append(allowedTypes, commonExecution.TaskTypeScript)
+	}
+	return s.devTaskRepo.PopulateLatestExecutionsForActor(items, tenantID, principal, membership, version, allowedTypes...)
 }
 
 // ListNotebookScripts 查询 Notebook 形态的脚本开发任务。

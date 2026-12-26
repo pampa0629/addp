@@ -40,7 +40,7 @@
       "revision": "Select a submitted revision",
       "test": "Development run ID",
       "development": "Development run",
-      "evidence": "Use a successful development run with the same definition and saved defaults. Verify the latest run suggested below.",
+      "evidence": "The current operator must run the same task successfully with its saved defaults, then enter the development execution ID. If no latest run is shown, run it with the current account and verify the result first.",
       "message": "Enter a reason",
       "scope": "Review bindings and operation permissions. Data access is checked at runtime. Writes can affect real data.",
       "check": "Check release",

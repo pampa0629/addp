@@ -310,6 +310,36 @@ func (r *DevTaskRepository) BatchUpdateStatus(ids []uint, tenantID uint, status 
 // PopulateLatestExecutions projects one bounded batch from authoritative execution facts.
 // Runtime summary columns remain private bookkeeping, never a fallback for this read.
 func (r *DevTaskRepository) PopulateLatestExecutions(items []models.DevTask, tenantID uint) error {
+	return r.populateLatestExecutions(items, tenantID, nil, nil)
+}
+
+// PopulateLatestExecutionsForActor projects only executions that the current
+// authenticated actor can read. Release evidence is bound to the actor that
+// created the development run, so a tenant-wide latest run must not become a
+// different user's default test_execution_id.
+func (r *DevTaskRepository) PopulateLatestExecutionsForActor(items []models.DevTask, tenantID uint, principalID, membershipID, authorizationVersion int64, taskTypes ...string) error {
+	if len(taskTypes) == 0 {
+		for i := range items {
+			items[i].LastExecutionID = nil
+			items[i].LastExecutionStatus = ""
+			items[i].LastRunAt = nil
+		}
+		return nil
+	}
+	return r.populateLatestExecutions(items, tenantID, &executionActorScope{
+		principalID:          principalID,
+		membershipID:         membershipID,
+		authorizationVersion: authorizationVersion,
+	}, taskTypes)
+}
+
+type executionActorScope struct {
+	principalID          int64
+	membershipID         int64
+	authorizationVersion int64
+}
+
+func (r *DevTaskRepository) populateLatestExecutions(items []models.DevTask, tenantID uint, actor *executionActorScope, taskTypes []string) error {
 	if len(items) == 0 {
 		return nil
 	}
@@ -334,6 +364,12 @@ func (r *DevTaskRepository) PopulateLatestExecutions(items []models.DevTask, ten
 	ranked := r.db.Model(&commonExecution.TaskExecution{}).
 		Select("source_task_id, task_type, execution_id, status, created_at, row_number() OVER (PARTITION BY source_task_id, task_type ORDER BY created_at DESC, id DESC) AS position").
 		Where("tenant_id = ? AND module = ? AND source_task_id IN ?", tenantID, commonExecution.ModuleDevelop, ids)
+	if actor != nil {
+		ranked = ranked.Where("triggered_by = ? AND actor_principal_id = ? AND actor_tenant_membership_id = ? AND issued_authorization_version = ?", actor.principalID, actor.principalID, actor.membershipID, actor.authorizationVersion)
+	}
+	if len(taskTypes) > 0 {
+		ranked = ranked.Where("task_type IN ?", taskTypes)
+	}
 	if err := r.db.Table("(?) AS latest", ranked).Where("position = 1").Scan(&rows).Error; err != nil {
 		return err
 	}
