@@ -2094,6 +2094,15 @@ FRONTEND_PRIVATE_STORAGE_INPUTS = (
     "quality/backend/internal/migration/",
 )
 
+# Console's frontend tests import these Develop route helpers directly. Other
+# Develop frontend pages are rendered inside the module iframe and are covered
+# by the Develop frontend gate itself. Keeping the dependency list explicit
+# avoids starting the full Console browser suite for unrelated Develop edits.
+DEVELOP_CONSOLE_FRONTEND_INPUTS = frozenset({
+    "develop/frontend/src/utils/developTaskRoute.js",
+    "develop/frontend/src/utils/executionDetailRouteState.js",
+})
+
 
 def declared_gate_inputs(scripts: dict[str, str]) -> dict[str, tuple[str | None, list[str]]]:
     """Only these declarations affect module ownership, including non-service gates."""
@@ -2230,8 +2239,11 @@ def affected_modules(
     if any(path.startswith("service/frontend/") for path in files):
         affected.add("console")
 
-    # Console's Hosted login contract consumes Develop's canonical editor route builder.
-    if any(path.startswith("develop/frontend/") for path in files):
+    # Console's frontend tests import these Develop route helpers directly.
+    if (DEVELOP_CONSOLE_FRONTEND_INPUTS.intersection(files)
+            or (any(path.startswith("develop/frontend/") for path in files)
+                and any(re.match(r"^[a-z][a-z0-9-]*/frontend/", path)
+                        and not path.startswith("develop/frontend/") for path in files))):
         affected.add("console")
 
     # Console's execution result navigation mounts these Owner detail pages.
