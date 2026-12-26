@@ -36,6 +36,12 @@ async function visit(page, permissions, lang = 'zh-cn') {
         locator, status: 'active', generation: revision
       }] : [], page: { limit: 20, has_more: false, next_cursor: null }, service_version: 'fixture' })
     }
+    if (method === 'GET' && path.endsWith('/members')) {
+      return reply([{ membership: '23', role: 'owner' }, { membership: '24', role: 'viewer' }])
+    }
+    if (method === 'GET' && path.endsWith('/directories')) {
+      return reply([{ id: '5', name: '运行手册', parent: null }])
+    }
     if (path === '/api/v1/meta/engines') return reply({ data: [
       { id: 4, name: '业务文档', engine_type: 'rustfs', lifecycle_state: 'active', connection_status: 'online' }
     ] })
@@ -140,6 +146,16 @@ test('no permission does not read libraries or metadata', async ({ page }) => {
   const state = await visit(page, [])
   await expect(page.getByText('无权访问此页面')).toBeVisible()
   expect(state.calls).toEqual([])
+})
+
+test('library details expose members and directory tree through existing APIs', async ({ page }) => {
+  const state = await visit(page, [read])
+  await button(page, '成员与角色').click()
+  await expect(page.getByRole('dialog')).toContainText('维护者')
+  await page.keyboard.press('Escape')
+  await button(page, '目录树').click()
+  await expect(page.getByRole('dialog')).toContainText('运行手册')
+  expect(state.unexpected).toEqual([])
 })
 
 test('list errors remove old rows and retry without Meta access', async ({ page }) => {
