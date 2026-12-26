@@ -122,10 +122,15 @@ def require_tool_user(audience: str, scope: str, *required_permissions: str):
         accept_language: str | None = Header(default=None, alias="Accept-Language"),
     ) -> AuthorizationContext:
         context = await _resolve_user(credentials, accept_language)
-        if context.tenant_id is None:
+        if (
+            context.principal_type != "user"
+            or context.context_type != "tenant"
+            or context.tenant_id is None
+            or context.tenant_membership_id is None
+        ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=_message(accept_language, "此接口需要租户上下文", "This endpoint requires a tenant context"),
+                detail=_message(accept_language, "委托令牌权限不足", "Delegated token has insufficient permission"),
             )
         if not allows_delegated_tool(context, audience, (scope,)) or not allows_permissions(
             context, tuple(required_permissions)

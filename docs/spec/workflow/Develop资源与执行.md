@@ -55,17 +55,18 @@ Develop Backend (Go)
 
 Copilot 在同一 Tenant Context 中读取工作流引擎列表和 Public Operator Spec 时，必须使用 `addp-copilot` Confidential OAuth Client 获取的 Tenant Service Access Token，并且只发送 Bearer。`tenant.copilot_runtime` 只授予该链路所需的 `develop.task.read` 和推理执行权限，不授予工作流保存、修改或执行权限；调用不得发送 `X-Internal-API-Key` 或 `X-Tenant-ID`。
 
-### 当前守卫缺口与验收边界
+### 当前守卫与验收边界
 
-上述为统一契约；以下差异尚未修复，不能把规范要求写成当前已具备的保护：
+上述统一契约已经接入 Copilot 的真实挂载路由，当前守卫按以下边界执行：
 
-- 实际路由使用 [require_tool_user](../../../copilot/backend/dependencies/auth.py)，只显式检查 Tenant ID、委托条件和 Permission，未显式限定 User Principal，也未落实普通 OAuth Token 的 Scope 收窄校验。不能宣称当前路由已保证拒绝服务身份。
-- [allows_delegated_tool](../../../common-python/addp_common/auth.py) 对非委托令牌直接返回允许，对委托 audience 和 Scope 使用包含判断；owner 的 Scope 精确集合检查仍有缺口。这里描述 owner 校验不足，不表示 System 已签发超范围委托令牌。Swagger 的 `delegated_tool` 标记只声明契约，不会自动安装运行时守卫。
-- [工作流认证测试](../../../copilot/backend/tests/test_workflow_auth.py)中的服务主体拒绝用例调用 `require_user`，未覆盖实际路由的 `require_tool_user`。已有直接调用 Handler 的资源发现用例和 OpenAPI 声明检查，也不能代替已挂载路由的认证、授权回归。
+- 实际路由统一使用 [require_tool_user](../../../copilot/backend/dependencies/auth.py)。它要求 User Principal、Tenant Context、Tenant Membership 和完整的 Role Permission。Service Principal、Service Access Token、平台上下文和缺失租户上下文均拒绝。
+- 第一方 Web Token 仅接受 `scope_mode=unrestricted`、空 Scope 和 `addp.api` audience。OAuth User Token 必须是受限 Scope，并且 audience 固定为 `addp.api`，Scope 只能是 `addp.api` 或覆盖当前 Tool Scope。Delegated Token 必须匹配唯一 owner audience、精确 Tool Scope 集合、同一源 Client 的委托绑定以及非空 AgentRun／ToolCall 审计绑定。
+- [allows_delegated_tool](../../../common-python/addp_common/auth.py) 只判断入站身份与 Tool 边界，实际资源事实、审批和写入授权仍由 Owner Handler 复核。Swagger 的 `delegated_tool` 标记继续只声明契约，不能代替运行时守卫。
+- [工作流认证测试](../../../copilot/backend/tests/test_workflow_auth.py)和 [Copilot API 鉴权契约测试](../../../copilot/backend/tests/test_api_auth_contract.py)同时覆盖共享依赖和已挂载的 `/api/v1/copilot/workflow/generate` 路由，包含服务主体、OAuth Scope 越界、错误 audience、缺少 Tenant 和委托绑定的拒绝场景。
 
 后续回归须覆盖同一真实路由上的第一方与 OAuth 用户、合法与越界委托、缺少 Permission／Tenant、服务主体拒绝，以及普通用户资源确认和 Agent 不重新发现的差异；另核对 Copilot 内部调用没有转发入站用户或委托令牌。若调整共享守卫，须复核 Query、Notebook、Transfer 等消费者，并按[测试与验收规范](../addp测试与验收规范.md)选择 `make test-module MODULE=copilot`、共享依赖对应门禁及 `make test-changed` 的扩散范围。
 
-本节不提供上述缺口已修复或已通过验收的证据。静态源码核对、Handler 单测、真实路由回归与 System → Gateway → Copilot／Develop 的运行验收分别记录；真实模型调用按[推理验证要求](<../addp AI推理接口规范.md#九验证要求>)独立验证。未运行、失败和未覆盖项不计为通过。
+本节的代码和确定性路由回归只证明守卫逻辑与 HTTP 挂载关系。静态源码核对、Handler 单测、真实路由回归与 System → Gateway → Copilot／Develop 的运行验收仍分别记录；真实模型调用按[推理验证要求](<../addp AI推理接口规范.md#九验证要求>)独立验证。未运行、失败和未覆盖项不计为通过。
 
 ## 工作流参数准入与可编辑读取
 
