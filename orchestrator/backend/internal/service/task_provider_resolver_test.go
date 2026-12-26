@@ -176,6 +176,39 @@ func TestValidateStepTaskReferencesAcceptsOnlyDeclaredTypeCompatibleOutputs(t *t
 	}
 }
 
+func TestValidateStepTaskReferencesFreezesWriteTargetNameAndMode(t *testing.T) {
+	registry := taskProviderResolverForTest(t, map[uint]string{
+		2: `{
+			"input_schema":{"type":"object","additionalProperties":false},"input_defaults":{},"input_ui_schema":{},
+			"output_schema":{"type":"object","properties":{"locator":{"type":"string"}},"additionalProperties":false}
+		}`,
+		1: `{
+			"input_schema":{"type":"object","properties":{"target":{"type":"object","properties":{"parent_locator":{"type":"string"},"name":{"type":"string"},"write_mode":{"type":"string","enum":["create","overwrite"]}},"additionalProperties":false}},"additionalProperties":false},
+			"input_defaults":{},"input_ui_schema":{},"output_schema":{"type":"object","additionalProperties":false}
+		}`,
+	})
+	base := models.Step{ID: "write", Name: "Write", Provider: "develop", TaskType: "workflow", TaskID: 1, DependsOn: []string{"source"},
+		Parameters: map[string]interface{}{"target": map[string]interface{}{"parent_locator": "{{source.outputs.locator}}", "name": "scene.glb", "write_mode": "create"}}}
+	source := models.Step{ID: "source", Name: "Source", Provider: "develop", TaskType: "workflow", TaskID: 2}
+	if err := registry.ValidateStepTaskReferences(context.Background(), 7, models.Steps{source, base}); err != nil {
+		t.Fatalf("valid target binding rejected: %v", err)
+	}
+	for _, mutate := range []func(map[string]interface{}){
+		func(target map[string]interface{}) { target["name"] = "{{source.outputs.name}}" },
+		func(target map[string]interface{}) { target["write_mode"] = "{{source.outputs.mode}}" },
+		func(target map[string]interface{}) { target["write_mode"] = "replace" },
+	} {
+		step := base
+		target := map[string]interface{}{"parent_locator": "{{source.outputs.locator}}", "name": "scene.glb", "write_mode": "create"}
+		mutate(target)
+		step.Parameters = map[string]interface{}{"target": target}
+		err := registry.ValidateStepTaskReferences(context.Background(), 7, models.Steps{source, step})
+		if err == nil || !strings.Contains(err.Error(), "target") {
+			t.Fatalf("invalid target binding accepted: %v", err)
+		}
+	}
+}
+
 func TestValidateStepTaskReferencesAcceptsModel3DVehicleAndSceneChain(t *testing.T) {
 	// Model the resource ports of saved Develop tasks. Outputs use the actual
 	// node ID, which is independent of the orchestration step ID.
