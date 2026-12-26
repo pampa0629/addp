@@ -16,6 +16,24 @@
       "untilRevoked": "Until revoked",
       "hint": "Look up item {id} under Data authorization → Service source grants on the data engine. Revocation blocks reads and reactivation for this version. Source and protection checks still apply on each read."
     },
+    "consumerImpact": {
+      "title": "Consumer impact",
+      "contract": "Consumer contract fingerprint",
+      "protocols": "Available protocols",
+      "address": "Address impact",
+      "addressStable": "Address remains stable",
+      "addressMayChange": "Address may change",
+      "titleChange": "Title change impact",
+      "titleAffectsConsumers": "Consumers are affected",
+      "titleDoesNotAffectConsumers": "Service address and consumer contract are unchanged",
+      "lifecycle": "Offline and resume impact",
+      "offlineUnavailable": "Calls are unavailable while offline and resume at the same address",
+      "offlineUnaffected": "Offline state does not affect calls",
+      "sourceGrant": "Source authorization impact",
+      "sourceGrantStops": "Revoking source authorization stops reads without changing the service address",
+      "sourceGrantUnaffected": "Source authorization changes do not affect calls",
+      "noProtocols": "No protocols enabled"
+    },
     "management": {
       "editInfo": "Edit basic information",
       "editConfig": "Edit configuration",
