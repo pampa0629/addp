@@ -6,6 +6,10 @@ package format
 type FormatCapabilitySnapshot struct {
 	Descriptor      FormatDescriptor             `json:"descriptor"`
 	Implementations FormatImplementationSnapshot `json:"implementations,omitempty"`
+	// RuntimeBound means at least one executable capability must be bound to a
+	// controlled workflow runtime before it can be used. It is a diagnostic
+	// classification and does not make a format externally publishable.
+	RuntimeBound bool `json:"runtime_bound,omitempty"`
 }
 
 type FormatImplementationSnapshot struct {
@@ -45,14 +49,36 @@ type FormatImplementationSnapshot struct {
 	AccessIndexProvider         bool `json:"access_index_provider,omitempty"`
 }
 
+func (s FormatImplementationSnapshot) requiresRuntime() bool {
+	return s.RuntimeFormatDetector || s.RuntimeContainerSlice || s.RuntimeContainerInfo ||
+		s.RuntimeTable || s.RuntimeMediaInfo || s.RuntimeScopeTableReader || s.RuntimeScopeTableWriter
+}
+
 func ListFormatCapabilitySnapshots() []FormatCapabilitySnapshot {
 	descriptors := ListFormatDescriptors()
 	result := make([]FormatCapabilitySnapshot, 0, len(descriptors))
 	for _, descriptor := range descriptors {
+		implementations := implementationSnapshotForFormat(descriptor.Format)
 		result = append(result, FormatCapabilitySnapshot{
 			Descriptor:      descriptor,
-			Implementations: implementationSnapshotForFormat(descriptor.Format),
+			Implementations: implementations,
+			RuntimeBound:    implementations.requiresRuntime(),
 		})
+	}
+	return result
+}
+
+// ListRuntimeBoundFormatCapabilitySnapshots returns built-in format snapshots
+// whose executable implementation is bound to a controlled runtime. The result
+// is a diagnostic inventory. It does not register an external release or
+// authorize a runtime to replace the built-in format identity.
+func ListRuntimeBoundFormatCapabilitySnapshots() []FormatCapabilitySnapshot {
+	snapshots := ListFormatCapabilitySnapshots()
+	result := make([]FormatCapabilitySnapshot, 0, len(snapshots))
+	for _, snapshot := range snapshots {
+		if snapshot.RuntimeBound {
+			result = append(result, snapshot)
+		}
 	}
 	return result
 }
@@ -62,9 +88,11 @@ func GetFormatCapabilitySnapshot(formatType FormatType) (FormatCapabilitySnapsho
 	if !ok {
 		return FormatCapabilitySnapshot{}, false
 	}
+	implementations := implementationSnapshotForFormat(formatType)
 	return FormatCapabilitySnapshot{
 		Descriptor:      descriptor,
-		Implementations: implementationSnapshotForFormat(formatType),
+		Implementations: implementations,
+		RuntimeBound:    implementations.requiresRuntime(),
 	}, true
 }
 

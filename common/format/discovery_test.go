@@ -1,6 +1,7 @@
 package format_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/addp/common/datatype"
@@ -99,6 +100,24 @@ func TestFormatCapabilitySnapshotReportsTableWriterProvider(t *testing.T) {
 	}
 	if !snapshot.Implementations.TableWriterProvider {
 		t.Fatalf("implementations = %#v, want table writer provider", snapshot.Implementations)
+	}
+}
+
+func TestListRuntimeBoundFormatCapabilitySnapshots(t *testing.T) {
+	got := ListRuntimeBoundFormatCapabilitySnapshots()
+	formats := make([]string, 0, len(got))
+	for _, snapshot := range got {
+		if !snapshot.RuntimeBound {
+			t.Fatalf("runtime-bound inventory contains an unmarked format: %#v", snapshot)
+		}
+		formats = append(formats, string(snapshot.Descriptor.Format))
+	}
+	want := []string{
+		"access", "envi", "feather", "filegdb", "gml", "grd", "grib", "img",
+		"jpeg2000", "kml", "kmz", "netcdf", "orc", "pgeo", "topojson",
+	}
+	if !slices.Equal(formats, want) {
+		t.Fatalf("runtime-bound formats = %v, want %v", formats, want)
 	}
 }
 
