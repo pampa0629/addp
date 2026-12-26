@@ -83,6 +83,90 @@ def test_ready_copilot_http_permission_statuses_use_addp_errors():
     assert denied.json() == {"error": "Insufficient permission"}
 
 
+
+def test_workflow_route_enforces_tool_guard_at_mount(monkeypatch):
+    from main import app
+
+    contexts = {
+        "service": AuthorizationContext(
+            principal_id=41,
+            principal_type="service_principal",
+            token_type="service_access_token",
+            context_type="tenant",
+            tenant_id=3,
+            tenant_membership_id=8,
+            client_id="addp-develop",
+            audiences=("copilot",),
+            scope_mode="restricted",
+            scopes=("workflow.draft.generate",),
+        ),
+        "oauth-wrong-scope": AuthorizationContext(
+            principal_id=7,
+            principal_type="user",
+            token_type="oauth_access_token",
+            context_type="tenant",
+            tenant_id=3,
+            tenant_membership_id=8,
+            audiences=("addp.api",),
+            scope_mode="restricted",
+            scopes=("other.scope",),
+        ),
+        "platform": AuthorizationContext(
+            principal_id=7,
+            principal_type="user",
+            token_type="first_party_access_token",
+            context_type="platform",
+            tenant_id=None,
+            tenant_membership_id=None,
+            audiences=("addp.api",),
+            scope_mode="unrestricted",
+        ),
+        "missing-membership": AuthorizationContext(
+            principal_id=7,
+            principal_type="user",
+            token_type="delegated_access_token",
+            context_type="tenant",
+            tenant_id=3,
+            tenant_membership_id=None,
+            client_id="addp-agent",
+            audiences=("copilot",),
+            scope_mode="restricted",
+            scopes=("workflow.draft.generate",),
+            delegated_by_client_id="addp-agent",
+            agent_run_id="run-1",
+            tool_call_id="call-1",
+        ),
+        "wrong-audience": AuthorizationContext(
+            principal_id=7,
+            principal_type="user",
+            token_type="delegated_access_token",
+            context_type="tenant",
+            tenant_id=3,
+            tenant_membership_id=8,
+            client_id="addp-agent",
+            audiences=("develop",),
+            scope_mode="restricted",
+            scopes=("workflow.draft.generate",),
+            delegated_by_client_id="addp-agent",
+            agent_run_id="run-1",
+            tool_call_id="call-1",
+        ),
+    }
+
+    async def resolve(_system_url, token):
+        return contexts[token]
+
+    monkeypatch.setattr(auth, "resolve_authorization_context", resolve)
+    client = TestClient(app)
+    for token in contexts:
+        response = client.post(
+            "/api/v1/copilot/workflow/generate",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"query": "分析铁路", "workflow_engine_id": 12},
+        )
+        assert response.status_code == 403, (token, response.status_code, response.text)
+
+
 def test_tenant_permission_dependency_requires_role_permission(monkeypatch):
     dependency = auth.require_tenant_permissions("copilot.sql.execute")
 
