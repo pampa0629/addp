@@ -84,7 +84,7 @@ Security 关闭时仍需做来源权限和版本核验。不能从 Security 断�
 | `generation`、`state`、`writer_open` | 版本发布、撤出和迟到写控制 |
 | `format` | Meta canonical format |
 | `source_digest` | 原始字节摘要 |
-| `text_snapshot_hash` | 完整规范化正文快照摘要，Security 契约确认后启用 |
+| `text_snapshot_hash` | 绑定 parser 与 normalization 身份的完整规范化正文快照摘要（document text snapshot v2） |
 | `parser_id`、`parser_version` | 解析器身份 |
 | `parts` | 经过保护和定位校验的索引分块 |
 | `profile`、`model_version`、`deployment` | 可选 Inference 版本事实 |
@@ -127,11 +127,10 @@ Markdown 也使用 `line_start` 和 `line_end`，不伪造页码。Security 纳�
 
 ## 需要确认的公共决定
 
-以下事项不应由 Knowledge 单方面决定。
+以下事项仍需独立排期，不影响已确认的 Security 保护契约。
 
 - 是否采用新增文本路由并保持 PDF 路由原样
 - 是否把 `pdf_generation` 迁移为通用 `document_generation`
-- Security 纳管时是否启用 `text_snapshot_hash` v2，以及保护后的引用映射格式
 - TXT/Markdown 首批是否只允许关联已有 DataItem，暂不支持 Knowledge 上传
 
 在这些决定确认前，可以继续推进内部 parser、source-stream、Meta facts 和合成测试，暂不开放正式文本关联接口。
