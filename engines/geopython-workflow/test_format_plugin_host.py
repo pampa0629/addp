@@ -80,41 +80,42 @@ def test_geo_host_forwards_only_bound_release_and_authorized_bytes(serve, tmp_pa
     assert len(calls) == 4
 
 
-def test_geo_host_accepts_runtime_bound_builtin_table_format_id(serve, tmp_path, monkeypatch):
-    plugin = Flask("independent-orc-reader")
+@pytest.mark.parametrize("format_type", ["orc", "feather"])
+def test_geo_host_accepts_runtime_bound_builtin_table_format_id(serve, tmp_path, monkeypatch, format_type):
+    plugin = Flask(f"independent-{format_type}-reader")
     calls = []
 
     @plugin.post("/<op>")
     def parse(op):
         calls.append((op, request.get_data()))
-        return Response(b"orc-probe", content_type="application/json")
+        return Response(f"{format_type}-probe".encode(), content_type="application/json")
 
     digest = "sha256:" + "b" * 64
-    release = dict(plugin_id="vendor.orc-runtime", version="1.0", manifest_digest=digest,
+    release = dict(plugin_id=f"vendor.{format_type}-runtime", version="1.0", manifest_digest=digest,
                    protocol="addp.format.table/v1")
     file = tmp_path / "formats.json"
     file.write_text(json.dumps([dict(release, endpoint=serve(plugin))]))
     monkeypatch.setenv("GEOPYTHON_FORMAT_PLUGINS_FILE", str(file))
-    system = Flask("system-orc")
+    system = Flask(f"system-{format_type}")
     binding = dict(engine_id=9, manifest_digest=digest, manifest=dict(protocol=release["protocol"],
-                   descriptor=dict(id=release["plugin_id"], version="1.0", format="orc",
+                   descriptor=dict(id=release["plugin_id"], version="1.0", format=format_type,
                                    data_type="table", layouts=["single"])))
 
-    @system.get("/api/v1/system/runtime/format-bindings/orc")
+    @system.get(f"/api/v1/system/runtime/format-bindings/{format_type}")
     def resolve():
         assert request.headers["Authorization"] == "Bearer tenant-service"
         return jsonify(binding)
 
     monkeypatch.setenv("SYSTEM_URL", serve(system))
-    app = Flask("host-orc")
+    app = Flask(f"host-{format_type}")
     host = FormatPluginHost(app)
     host.engine_id = 9
     response = app.test_client().post(
-        f"/api/formats/orc/{digest}/probe",
-        data=b"ORC",
+        f"/api/formats/{format_type}/{digest}/probe",
+        data=format_type.upper().encode(),
         content_type="application/octet-stream",
         headers={"Authorization": "Bearer tenant-service"},
     )
     assert response.status_code == 200
-    assert response.data == b"orc-probe"
-    assert calls == [("probe", b"ORC")]
+    assert response.data == f"{format_type}-probe".encode()
+    assert calls == [("probe", format_type.upper().encode())]
