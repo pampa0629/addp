@@ -9,6 +9,7 @@ import (
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/format"
+	_ "github.com/addp/common/format/builtin"
 	"github.com/addp/system/internal/iam"
 	"github.com/addp/system/internal/migration"
 	"github.com/addp/system/internal/models"
@@ -154,6 +155,15 @@ func checkFormatActivation(t *testing.T, db *gorm.DB, tenantA, tenantB uint) {
 	}
 	d1, d2 := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
 	deploy("1.0", d1)
+	builtInManifest, err := format.ParseExternalTableRelease(strings.NewReader(`{"protocol":"addp.format.table/v1","descriptor":{"id":"geology.well-log-las","version":"1.0","format":"csv","data_type":"table","layouts":["single"],"identification":{"extensions":[".las"]}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		return repository.ApproveFormatDeployment(tx, engine.ID, builtInManifest, d1)
+	}); !errors.Is(err, commonapi.ErrConflict) {
+		t.Fatalf("built-in format collision = %v, want conflict", err)
+	}
 	if err := approve("1.0", d2); !errors.Is(err, commonapi.ErrConflict) {
 		t.Fatalf("mismatched deployment: %v", err)
 	}

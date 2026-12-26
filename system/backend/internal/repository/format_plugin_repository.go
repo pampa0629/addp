@@ -78,6 +78,9 @@ func ApproveFormatDeployment(tx *gorm.DB, engineID uint, manifest format.Externa
 	}
 
 	d := manifest.Descriptor
+	if _, exists := format.GetFormatDescriptor(d.Format); exists {
+		return commonapi.ErrConflict
+	}
 	if engine.EngineType != "geopython_workflow" || engine.RuntimeRegistrar != "addp-geopython" || engine.Capabilities == nil || !reportsFormatRelease(string(*engine.Capabilities), d.ID, d.Version, digest) {
 		return commonapi.ErrConflict
 	}
