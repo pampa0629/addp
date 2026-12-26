@@ -253,7 +253,7 @@ func (s *QueryServiceService) CreateService(ctx context.Context, req *models.Cre
 		}
 	}
 	if service.IsOGCFeaturesEnabled() {
-		if _, err := BuildOGCConsumerDescriptor(service, false); err != nil {
+		if err := ValidateOGCConsumerContract(service); err != nil {
 			return nil, err
 		}
 	}
@@ -861,7 +861,7 @@ func (s *QueryServiceService) UpdateService(ctx context.Context, id, tenantID ui
 				}
 			}
 			if item.IsOGCFeaturesEnabled() {
-				if _, err := BuildOGCConsumerDescriptor(item, false); err != nil {
+				if err := ValidateOGCConsumerContract(item); err != nil {
 					return fmt.Errorf("cannot activate query service: %w", err)
 				}
 			}
