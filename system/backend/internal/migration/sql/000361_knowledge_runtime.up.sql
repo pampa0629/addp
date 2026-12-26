@@ -11,7 +11,7 @@ VALUES ('tenant.knowledge_runtime','tenant_builtin',ARRAY['tenant']::text[],ARRA
 
 INSERT INTO system.role_permissions (role_id,permission_id,source_type)
 SELECT r.id,p.id,'product' FROM system.roles r JOIN system.permissions p
-  ON p.permission_key IN ('inference.runtime.execute','security.protection_projection.read','security.protection_projection.update','system.engine_descriptor.read')
+  ON p.permission_key IN ('inference.runtime.execute','system.engine_descriptor.read')
 WHERE r.role_key='tenant.knowledge_runtime' AND r.tenant_id IS NULL;
 
 WITH principal AS (
