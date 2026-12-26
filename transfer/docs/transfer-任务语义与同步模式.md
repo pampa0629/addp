@@ -30,6 +30,8 @@ Transfer 负责：
 
 bounded query source 是源引擎下推后的连续读取边界：任务保存 capability 已声明支持的只读查询语言和查询文本，Transfer 通过 `QueryReadSessionProvider` 分批消费结果。MongoDB MQL 必须是单个 JSON command object，不接受裸 pipeline 数组；聚合查询使用 `{"aggregate":"<collection>","pipeline":[...]}`。pipeline 可以在源端使用 `$project` 将对象子字段投影为扁平列，使用 `$unwind` 展开数组，并以 `$group` / `$unionWith` 完成确定性关系整形；最终输出必须是一条文档对应一行。Transfer 不递归摊平 BSON/JSON，也不解释数组的业务粒度。`$out`、`$merge` 和所有写查询禁止进入该路径。
 
+Common 的纯定义检查只对单集合的透明子集给出静态输出。除单个 `$project` 外，当前还可分析严格的两阶段 `单个 $unwind -> $project`，其中 `$unwind` 仅使用一个源字段引用，投影只能保留、排除或直接引用源字段。它不会执行查询，也不会把数组元素事实升级为完整结构证明。多次 `$unwind`、其他阶段、复杂表达式、展开选项或缺少数组快照时继续返回 `unknown`，由运行期 PreparedQuery、实时结构和逐值转换门禁决定结果。
+
 Console 的 MongoDB 基础结构整形构建器只覆盖通用 `可选单次 $unwind -> $project` 子集，并编译为上述同一 MQL command object。它只接收 Meta 已识别的字段路径和单个数组字段，自动携带文档标识并生成与选择顺序无关的稳定查询内部输出名；筛选、排序、空数组保留和业务计算不进入基础界面。PostgreSQL 目标命名与类型只属于后续 `field_mapping`。构建器不保存独立配置、不生成第二条执行路线，也不以某个业务域的数据结构作为模板；不能无损反向解析或与当前 Meta 事实不一致的已有 MQL 只读展示，Transfer Console 不提供高级 MQL 编辑入口。
 
 bounded query source 执行前必须从同一 `PreparedQuery` 取得 Provider 证明的完整 `ReadSet`。有 `source.query.inputs[]` 时，Transfer 将其解析为 Engine Catalog leaf 集合并与 ReadSet 精确比对；无 `inputs` 时，查询必须精确只读取 source locator 所选 leaf。Transfer 不解析 SQL/MQL 文本自行推测资源，也不允许未验证的输入进入执行血缘。
