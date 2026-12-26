@@ -2,237 +2,96 @@
 
 [返回测试与验收总入口](../addp测试与验收规范.md)
 
-按 suite 与 profile 查 [Online workflow](../../../.github/workflows/online-t4-gates.yml)、Online registry 和 Host Gate，核部署、Runner 与工具链。同次业务与清理均通过才认定成功。
+本文定义正式 Online 验收的环境、身份、清理和报告边界。场景的业务断言归各自专题，历史过程归证据索引。只有业务断言与清理同时通过才计为成功。
 
-## 专用环境
+## 专用环境与准入
 
-三类独立部署共用 `make test-online`，workflow 只调标准生命周期和 Owner 入口。两种 Linux profile 互斥，均核 `GITHUB_ACTIONS=true`、`RUNNER_OS=Linux`，退出销毁 Infra。
+| profile | 必须条件 | 结论边界 |
+| --- | --- | --- |
+| self-hosted | 专用 Linux Runner、受保护 Environment、独立设备账号和稳定 Tenant/User/Engine | 允许专用 Infra 常驻，不得接入个人或生产网络。 |
+| owner-managed | `ADDP_ONLINE_OWNER_MANAGED=1`、声明架构和 License/介质 SHA | 商业 SDK、数据库和驱动必须在匹配主机验证，不能回退 macOS 或 Hosted。 |
+| Hosted | `ADDP_ONLINE_HOSTED=1`、干净 `ubuntu-24.04`、当轮创建和销毁身份/Engine/业务引擎 | 禁用长期 Secret、Environment 和个人工作区，不能以本机结果代替。 |
 
-| profile | 专用准入与退出范围 |
-| --- | --- |
-| 常规 self-hosted | `self-hosted`／`macOS`／`addp-online` Runner 及同名 GitHub Environment，独立设备账号和检出，稳定 Tenant／User／Engine。退出停应用，专用 Infra 可常驻。 |
-| 商业 License owner-managed | `ADDP_ONLINE_OWNER_MANAGED=1`，专用 Linux、owner 和声明架构标签，受保护 Environment 审批。KingbaseES 固定 X64，DM8 ARM64 须认证主机。核仓外 owner-only 配置和介质／License SHA-256，禁回退 macOS 或 Hosted。 |
-| GitHub Hosted | `ADDP_ONLINE_HOSTED=1`，限声明 Linux／CPU 限制或可从零建完整夹具且无永久身份的 suite。干净 `ubuntu-24.04` x86_64 临时检出，当轮创建并销毁身份、Engine 和业务引擎，禁用 Environment 和仓库 Secret。 |
+所有 profile 使用唯一 Run ID、回环入口和 `POSTGRES_DB=addp_online`，拒绝 `addp`、`addp_test`、`addp_iam_test`。启动前只读检查构建、端口、健康响应和 commit；源授权与恢复必须通过正式 AuthContext。临时凭据、日志和夹具只留本轮私有目录，退出销毁服务、卷、凭据和业务对象。失败、取消、超时或清理不完整均失败，不能改成 Skip。
 
-- **隔离**　禁用个人工作区、进程、会话和网络。公开仓库 self-hosted 须可独立重置，隔离个人及生产网络、账号、凭据，接单前人工批准。见[触发策略](#触发策略)。
-- **启动**　`ADDP_ONLINE_HOST=1`，仅 Runner 回环可达，启停前只读准入。构建匹配干净检出，标准库 `POSTGRES_DB=addp_online`，拒 `addp`／`addp_test`／`addp_iam_test`。
-- **材料**　根目录无 T4 `.env`，禁长期业务 Secret。长期夹具凭据留专用设备仓外 owner-only 文件或加密存储，Hosted 仅用当轮 `runner.temp` 的 owner-only 材料。
+Hosted 先准备平台与模块数据库，再按原生或 Compose 顺序启动。运行身份只拥有已准备 schema、表和序列权限。产品容器、PointCloud、Document、Model3D 等必须以真实回环端口和进程归属验收，不能用 host gateway 假设。
 
-Hosted 空 Infra 准入后由 `hosted_start_platform_infra` 建本轮安装／运行身份。原生顺序启动用 `hosted_start_native_modules`，批量启动先以相同参数调 `hosted_prepare_native_targets`。两者经 `addp_prepare_module_database` 准备展开目标，含 `-model`／`-quality` 引入的 Standard 和 `-gateway`／`-console` 展开的后端。Compose 走 `hosted_prepare_compose_database` → `addp_prepare_selected_databases`。运行身份限已备 schema 使用权及表、序列权限。分阶段恢复复用同实例，历史 SHA 按原版能力准备，库随卷销毁。
+本机 Trace、Catalog 浏览器和 SGM 是技术验收，不计正式 Linux T4。它们必须标明本机、浏览器和 Hosted 的差异，不得借本地管理员或共享数据库扩权。
 
-本机技术例外不计正式 Linux Runner T4，禁跨引擎套用、伪造 GitHub profile 或定时调度。
+## 统一预检、时间和报告
 
-| 例外 | 独有约束与证据边界 |
-| --- | --- |
-| DM8试用 | 正式ARM64主机未就绪前，仅macOS ARM64 Docker Desktop技术T2/T4；数据库及所有加载官方Go驱动的进程在 `linux/arm64` 容器，System可原生只做登记。隔离授权夹具使用带当轮 ID 的独占 `addp_test` 库和回环入口，沿既有 IAM 服务创建相互独立的登记、授权办理和普通消费账号。凭据、驱动和原始 SQL 日志仅留本轮私有目录。非认证ABI／非长期／不可调度；到期、架构／驱动摘要错误或介质缺失即失败，不Skip／换镜像驱动，不登Hosted／schedule。 |
-| `make test-manager-sgm-local` | macOS/Linux ARM64＋本地Linux ARM64 Docker；已提交源码的仓外副本，正式Compose／产品构建，独占平台、双Runtime、PG／Redis／双MinIO、普通User。Runtime／存储仅内部网，Nginx／System／Gateway／PG另接独立入口网，宿主只回环；构建前核真实端口映射／HTTP准入。SDK／许可／样例仅本机私有，报告只留哈希／断言，不留原日志／截图／样例。System本机标记仅既有Manager十权限，与Hosted／owner-managed互斥、不授个人生产权。核生成／GLB页面／缓存／源不变及领域物理清理；容器网卷／凭据／端口独占且逐项核清。runner沿 `make test-manager-online-runner`，公共workflow禁止真实入口，正式商业T4仍走上表。 |
+创建资源前需证明 principal、context、Tenant、client、token 和 Permission。普通用户、服务身份、OAuth scope 分开核对，禁止 SQL 直写 IAM 或直签 Token。Run ID 绑定业务、HTTP、路由和 lease。异步收敛只允许契约规定的有界等待，409、权限和业务冲突不重试。
 
-Hosted Manager 的 PointCloud／Document 原生 Python 按实际回环端口、PID 和监听归属管理，访问宿主 System／Infra／Business MinIO。产品容器仍沿 profile，不能用 host gateway 假设替代实际可达路径。`make test-dev-lifecycle` 与依赖准备不验真实对象、COPC、PDF 或页面。[显式 Runtime](../../../scripts/docs/启动脚本使用指南.md#显式启动-runtime) · [端口与宿主绑定](../addp端口分配.md#system-addp-基础设施) · [点云与 PPTX](scenarios/Manager文件与预览.md#点云与-pptx) · [场景索引][doc1]
+报告统一记录 suite、scenario、Run ID、commit、构建身份、Tenant、库类别、阶段耗时、稳定码、创建／清理／零残留结果。不得写入 Token、Client Secret、原始认证响应、完整敏感日志或可复用凭据。报告成功不代表未列出的页面、公开入口、物理效果或跨引擎能力已验。
 
-## 正式身份的本地 Trace 技术验收
+## 触发与清理
 
-`make test-monitor-traces-local` 仅人工本机一次性验证密码／MFA、Orchestrator→Develop bounded query、Platform Trace 和精确日志。身份、资源、停止线与清理见[运行观测规范](../addp平台运行观测规范.md#正式身份的本机隔离闭环)。System 夹具仅本机标记＋`execution-trace-local`，禁借 SGM 扩权或进入 workflow／schedule。
+仅允许手工 `workflow_dispatch` 和已毕业 suite 的固定 schedule，禁止 PR、push、Issue 或动态 workflow 触发正式 T4。新增 suite 先手工，经过固定 Runner、清理和零残留复核后才可调度。退出顺序为业务服务、Worker、Runtime、代理、夹具、Infra；恢复、销毁或清零失败均令 Job 失败。合法常驻 Infra 需在报告中单列。
 
-直接新建的版本核对／构建探针／容量辅助容器也须显式覆盖本轮Compose project／辅助service标签，不能继承个人镜像标签而被Infra发现为正式引擎；业务容器仍由本轮项目管理，归属拒绝与清理不变。
+## 核心场景
 
-## Catalog 本地隔离浏览器验收
+### Graph 与 Cleanup
 
-`make test-catalog-browser-local` 只验本机一次性浏览器，不调用 `make test-online` 或复跑 API T4。已提交源码走产品构建和 Compose，独占 System／Gateway／Catalog／Standard／Model／Console 及必需 Infra。账号、样本和断言见[授权与共享](scenarios/授权与共享.md#catalog-本地普通用户浏览器复验)。
+`graph-protection` 分验 FalkorDB／Neo4j，主副 runtime 绑定不同回环实例，核 lease、heartbeat、崩溃不重放、unknown holding、迟写不改终态和身份不足拒绝 reopen。`cleanup-execution` 由正式 runtime 服务身份串联各 Owner，核唯一 execution/UUID、他人拒绝、GET 零写和浏览器刷新／翻页的撤权隔离。原生写图、写回包丢失、positive reopen 和未知原生效果另列 `not_run`。
 
-| 边界 | 必需判定 |
-| --- | --- |
-| 数据／运行 | 唯一Run ID、容器网卷及回环端口；**独占PG容器仅addp_test**，不是共享addp-postgres。仅模板配置，拒外部连接／GitHub或他profile／日常.env；只读记录个人容器身份并核未变。 |
-| 浏览器 | 每轮唯一 `*.localhost` 与精确Origin隔离Cookie／Storage／跨标签通信，不把端口不同当Cookie隔离，不改hosts／个人登录态。 |
-| 身份 | `catalog-browser-local` 在任何写入前核库名、Run ID对应 `cluster_name`、私密目录及空User；正式IAM服务建租户／限时普通用户，禁SQL写IAM／直签Token。Owner API造样本，准备身份页面前回收，普通用户真实密码／AuthContext，禁mock／注Token／个人管理员。 |
-| 租约／退出 | 主入口准备／等待／清理，默认页面60分钟、上限120分钟，独立看护处理父退出；成败／超时／信号均清本轮服务／PG及历史／网卷／镜像标签／凭据／副本，不全局prune或接管个人服务。未清即失败；故障恢复用 `make clean-catalog-browser-local CATALOG_BROWSER_RUN_ID=<id>`，不谎称零残留。 |
-| 证据收尾 | `make finish-catalog-browser-local CATALOG_BROWSER_RUN_ID=<id> CATALOG_BROWSER_EVIDENCE=<证据文件绝对路径>` 接收观察，须同run_id／commit／Opera且[全部页面检查](../../../scripts/test/catalog-browser-local-gate.py)为布尔true；错轮／版本／浏览器或缺项拒绝。结束命令成功只表示接收，主入口另核源标准不变并清理，以其退出／最终报告判定。 |
+### 平台三员治理
 
-`make test-catalog-browser-local-runner` 沿既有Catalog runner、System标准夹具测试验证准入／权限／生命周期／登记；真实Opera不进workflow／schedule。报告只留提交、身份权限／关系／页面／清理摘要，无凭据Token或认证原响应；就绪、收尾命令或本机通过不升级为Hosted API T4／全量跨域验收。
+正式 Bootstrap 建三员、普通租户用户和 MFA。必须真实验证岗位申请／复核、自批和错岗拒绝、版本冲突、暂停恢复、旧会话失效、角色交接、单会话应急撤销和退出后跨进程核清。凭据只在进程内存和私有终端出现，报告只保留脱敏身份与布尔结果。浏览器迟到响应、Apply 中断、旧回执重放和原岗恢复分别取证，不能合并为一个成功结论。
 
-## 开关、身份与拓扑预检
+### 原生 Cleanup
 
-预检要求 `ADDP_ONLINE_TEST=1`、非默认 `ADDP_ONLINE_TEST_TENANT_ID`（禁 Tenant 1）及唯一 `ADDP_ONLINE_TEST_RUN_ID`（缺省由分发器生成）。参与服务须通过 `/health/live`、`/health/ready`（200）和构建 ID、commit、指纹核验。suite＋Run ID 锁覆盖预检、业务与报告。
+`cleanup-native-effects` 单独人工授权并单选 `manager-success`、`manager-object-unknown`、`manager-index-unknown`、`transfer-engine`、`transfer-dlq-unknown`、`transfer-capture-unknown` 或 `manager-late-writer`。`cleanup-execution` 回执和浏览器断言不能证明原生效果。
 
-创建资源或改变拓扑前，System AuthContext 须实际证明 principal、context、Tenant、client、token 和 Permission。User／Service Principal／OAuth Scope 逐项最小授权，不能切换身份或 SQL 补业务断言。平台管理员 Token 只限一次性 Hosted 的 `platform-administrator-governance`、`module-registry-recovery` 和[节点控制面例外](scenarios/平台观测与语义生命周期.md#platform-node-metrics)。Repository／Migration 夹具只计 T2。源授权及恢复拓扑见[对应场景][doc1]。
+Manager 侧须以当前权限读取精确 DataItem、准备唯一模型成果并核对象／索引事实。Transfer Engine 删除保留并禁用定义，显式删任务才清 DLQ。Capture 必须核租户、任务、禁用状态、运行体已停、unknown 隔离和新 producer 拒绝。producer 围栏失败必须是 409／`transfer_cleanup_unresolved`，外部清理失败必须保持 503。不得借机器身份、无消费链源 Grant 或 Manager 同步检查扩权。
 
-## 数据、超时与清理
+构建和业务阶段沿原 120 分钟部署、900 秒业务、Manager/CDC 180 秒准备、单请求不超过余额的限制。晚写专项只证明同一 pending PUT 在旧 lease 失败后完成，不外推 Graph 或 positive reopen。真实 Hosted 仍须独立核验。
 
-夹具首选正式 Owner API。仅 Hosted Linux 当轮空 `addp_online` 可由 System 专用 helper 调正式 IAM Service 建 Tenant／User／Role／Session。禁止跨模块常规 SQL 造夹具或直写 IAM。self-hosted 用[预置夹具](#专用环境)，Hosted Engine 随卷销毁。
+### 业务对照场景
 
-- Run ID 绑定资源，总场景、HTTP、路由和 lease 收敛分别限时。临时传输／契约允许的异步收敛可有界重试，业务冲突、权限、409 不重试，专项可更严。
-- 成败、中断、超时均核 Owner 清理和零残留。清理失败即失败，合法常驻 Infra／历史按 profile 保留。
-- 故障限测试 Transport／Provider／明确 hook，生产不留调试分支。场景内恢复、正式删除／登出和外层销毁分别取证。
+- `infra-object-csv-export` 分别核 Manager／Develop CSV、Worker lease、Gateway 字节、同租户与跨租户拒绝、会话清理和撤回读权。
+- `infra-object-shapefile-import` 核上传 UUID、任务与 execution、ZIP 组件、目标属性／几何／SRID、写后 Meta 扫描和删除后的物理保留。
+- `standard-rustfs-restart` 核 MySQL/RustFS 卷、原文档回读、同用户字节和正式删除，不把普通重启当作迁移证明。
+- `full-alternative-infra` 核外置 MySQL、Elasticsearch、Valkey、RustFS、Kafka 的固定镜像、卷身份、健康和清理。集中日志只归档脱敏收据。
+- `manager-search-cutover` 核双后端投影、旧游标 409、撤权过滤和新后端凭据，不把空目标重建当成业务数据迁移。
+- `infra-redis-core` 核固定身份、35 秒断连和配额断言；Query/OAuth 完整基线仍需独立授权。
 
-## 报告
+## 证据与待验
 
-仓外 `addp.online-gate/v1` 对成败采用同结构，记录 suite、scenario、Run ID、commit、工作区、脱敏地址及构建身份、Tenant、库类别、阶段耗时／稳定码、创建／清理／零残留。报告、日志与 Artifact 禁 Token、Client Secret、可复用凭据及完整敏感响应，专项禁截图另行遵守。
+场景入口见[Online 场景索引](../addp测试与验收规范.md#online-场景索引)、[Owner 补充门禁](Owner补充门禁.md)和各场景专题。每个版本只保留固定源码／镜像、实际 Run/Job、首个失败及清理结果。公开 HTTPS、真实浏览器、物理写入效果、跨引擎矩阵和未列出的撤权路径必须单独写明未覆盖。
 
-## 触发策略
+<a id="正式身份的本地-trace-技术验收"></a>
+<a id="catalog-本地隔离浏览器验收"></a>
+<a id="开关、身份与拓扑预检"></a>
+<a id="数据、超时与清理"></a>
+<a id="报告"></a>
+<a id="触发策略"></a>
+<a id="graph-与-cleanup-执行生命周期专项"></a>
+<a id="平台三员治理隔离验收"></a>
+<a id="原生-cleanup-的独立有限验收"></a>
+<a id="身份、来源准备与实际效果"></a>
+<a id="期限、阶段与读取约束"></a>
+<a id="失败诊断的唯一投影"></a>
+<a id="故障代理与退出清理"></a>
+<a id="额外显式专项：manager-晚写"></a>
+<a id="managerdevelop-csv-导出对照"></a>
+<a id="transfer-shapefile-导入对照"></a>
+<a id="mysql-与-rustfs-普通重启"></a>
+<a id="full-部署同时选择五项备选-infra"></a>
+<a id="五项备选部署的集中日志"></a>
+<a id="standard-文档在空目标恢复"></a>
+<a id="manager-两张表检索投影跨后端重建"></a>
+<a id="redis-r1-固定产品隔离验收"></a>
 
-仅手工 `workflow_dispatch` 和已毕业 suite 的固定 schedule，禁 `pull_request`、`pull_request_target`、push、Issue 和外部动态 workflow。self-hosted 须受保护 Environment。`GITHUB_TOKEN` 仅 `contents: read`，第三方 Action 固定 commit。新增 suite 先手工，专用 Runner 真实通过且核对构建、清理及零残留后才可加夜间调度。环境未就绪报失败，不得 Skip 为通过。
 
-## 专用场景
-
-各场景的部署选择、夹具和固定断言见[总入口场景索引][doc1]。
-
-## Graph 与 Cleanup 执行生命周期专项
-
-仅人工授权的 Hosted Linux。按 [Owner 矩阵](Graph与Cleanup门禁.md#graphcleanup-执行管理最小验证矩阵)选场景，结果见[执行管理专题](../../plan/ADDP任务执行管理统一收口专题.md#六剩余工作与共享环境)。
-
-| suite | 部署与断言 |
-| --- | --- |
-| `ONLINE_SUITE=graph-protection`，`ADDP_ONLINE_GRAPH_CASE=execution-lifecycle` | FalkorDB、Neo4j 分验。同产品镜像，主副 runtime instance 不同，分别用 `127.0.0.1:8186`、`127.0.0.1:18186`，lease 30 秒、heartbeat 5 秒。副实例仅本 case，受控抽取器绑定 Run ID／case。按 execution、task、attempt=1 和真实 started 核运行中崩溃、不重放、unknown holding、迟写不改终态、Provider 身份不足拒 reopen。未验真实模型。 |
-| `ONLINE_SUITE=cleanup-execution` | System／Gateway 与 Meta、Manager、Transfer、Develop、Service、Quality、Graph、Asset、Model、Standard 共用正式 runtime 服务身份，不扩业务权限。Graph／Asset 单实例。十 Owner 各 scan、execute，核 20 个唯一 UUID、回执一致、他人拒绝及 GET 零写。`physical_effect_acceptance=not_run`，原生效果[单独验收](#原生-cleanup-的独立有限验收)。 |
-
-- **页面**　Cleanup 的 `browser_revocation_refresh_pagination_late_response` 用真实 Console、System 前端、生产 Nginx 与 Chromium。刷新、翻页分别绑定身份／Run ID／request／execution，核真实先读、精确撤权拒绝、清旧和迟到隔离。`cleanup-browser.json` 与汇总 browser 完全一致，口令和 Playwright 原输出仅私存。
-- **报告**　`graph-execution.json`／`cleanup-execution.json` 须与 stdout 一致，schema 正确、`result=passed`、`control_cleanup=passed` 且必需 checks 齐全。
-- **恢复**　只控本轮精确容器，不暂停 PG。`hosted_destruction=required` 时每次退出先在原私有环境执行 `python3 -m scripts.test.execution-online-support resume`，核暂停实例及空 pins，再销毁应用、夹具、Infra、卷和凭据。无记录只证无暂停意图。非法、他轮或替换容器禁按名恢复。恢复失败仍精确销毁并判 Job 失败。恢复原记录、Token、PG 探针与控制日志不归档。
-
-未覆盖原生写图回包丢失、Manager／Transfer 未知原生效果、同物理目标正向 reopen 或全故障矩阵。拒绝用例仅证明相应阻断。
-## 平台三员治理隔离验收
-
-`platform-administrator-governance` 仅人工 Hosted Linux x86_64，独占 Infra／addp_online／System／Gateway／Console。平台身份仅用于该 suite。
-
-规则见[IAM 治理与恢复](../../../system/docs/IAM数据模型与迁移规范.md#七bootstrap密码重置与灾难恢复)及[多标签协调](../addp登录认证的统一要求.md#四多标签页协调)。
-
-| 场景 | 必须实际证明与未覆盖边界 |
-| --- | --- |
-| 三员／治理 | System fixture正式Bootstrap建三个不同三员，正式账号／成员／MFA服务准备候选及无平台权限租户用户；公开密码／TOTP／AuthContext证明，不直签管理会话。真实Console iframe核岗位申请复核、自批／错岗拒绝、版本冲突、暂停恢复／旧会话失效、角色原子交接并交回、一次密码／MFA登记及暂停保留。退出前无待办、原岗位恢复，历史审批／审计不物理删，随当次Infra销毁。 |
-| 跨标签迟到凭据 | 审计员原页批准恢复，先取得真实Gateway成功再暂扣浏览器响应；同会话第二标签退出，核旧Token失效／原页离开／旧请求取消，再以同审计员新会话登录后投旧回执，不显示旧凭据或重复批准。申请人取消并核凭据不可用；同会话正常恢复作对照。原页仍挂载时接收迟到响应由System隔离前端另验，不借本轮取代。 |
-| 单会话应急撤销 | 显式权限租户申请人提交精确普通User会话族，系统／安全两员有效MFA独立批准，申请人MFA确认消费；10分钟审批／15分钟执行、一次消费原回执。浏览器执行原样送Gateway，取得真实成功后截断浏览器连接；页面保编号／提示待核清／禁止新写。确认至核清仅一次POST＋一次详情GET；独立核目标失效、同人另一会话及授权不变，审计员按原编号核申请／双批准／执行，审计无凭据／额外审批权。分项与整轮Hosted分开。 |
-| 同岗多人准备／回收 | 正式申请复核给已登MFA候选增授系统岗，形成系统2人、安全／审计各1人；按Principal ID／账号／岗位绑定四人，不按岗覆盖凭据。恢复后逐人核新旧凭据／会话、授权版本／审计，再按原矩阵撤新增岗位，原三岗保留且被撤平台会话失效。 |
-| Apply前中断 | 前三人完成真实双TOTP窗口，第四人输密码前SIGTERM本轮私有CLI进程组并确认退出；四人原密码／MFA／会话／角色版本不变、收集的新凭据不可用、仅prepared审计。原未消费Secret重新收齐四人完成恢复；不证明提交中或DB故障。 |
-| 正式离线CLI | `make build-iam-recovery build-iam-bootstrap` 构建同部署CLI，真实PTY执行prepare/apply、隐藏密码、每人两个连续真实TOTP窗口，不加非交互参数／固定码／测试时钟。全部持有人替换凭据、旧会话失效、角色与暂停保留、Secret不可复用／Bootstrap不能重建、完整脱敏审计；暂停恢复仍按原审批。 |
-| 退出后跨进程核清 | 中断后新进程仅prepared、错编号unknown；四人Apply完成且原进程退出，另进程 `status <attempt-id> <submission-id>` 不输Secret／密码／码，须 `completed_this_submission`、同提交号／四历史Principal岗位／恢复时版本，异提交号只 `completed_other_submission`。后来恢复暂停／撤岗不改旧回执，重复查询不改审计完整行／当前会话。仅证明CLI退出后核清，不代已提交成功响应截断的PG T2或跨进程网络确认丢失T4。 |
-
-凭据／PTY内容仅进程内存，子进程退出关终端并清引用，禁参数／环境／文件／URL／日志／报告；浏览器禁截图／Trace／视频／Storage State。报告只留固定布尔／脱敏身份，恢复非敏感编号也不作为凭据副本保存。准入、业务和清理均须通过。
-
-## 原生 Cleanup 的独立有限验收
-
-`cleanup-native-effects` 须另获人工 Hosted 授权。每次新部署用 `ADDP_ONLINE_NATIVE_CASE` 单选 `manager-success`、`manager-object-unknown`、`manager-index-unknown`、`transfer-engine`、`transfer-dlq-unknown`、`transfer-capture-unknown` 或[晚写专项](#额外显式专项manager-晚写)。无默认或全矩阵，切环境重新确认。`cleanup-execution` 回执与浏览器不证明原生效果。
-
-`make test-cleanup-native-online-runner` 验编排。普通 User 权限及 case checks 见[机器契约](../../../scripts/test/execution-online-contract.json)，缺失／重复／跨case／伪造通过拒绝。产品归属与删除语义见[Cleanup职责](../addp-cleanup体系规范.md#三职责边界)。
-
-### 身份、来源准备与实际效果
-
-| Owner／路径 | 独有授权、事实与失败断言 |
-| --- | --- |
-| Manager扫描／Grant | 按当前权限生成本轮Meta，独立办理员凭规范指纹读System精确DataItem并办既定源Grant；普通消费者有Grant后才枚举、核full_name／fingerprint并准备Model3D。指纹不证明权限／身份／存在，冲突／拒绝／错对象即停，不扩权或借机器身份。 |
-| `manager_protection_readiness` | 原User以 `manager.derived_artifact.read` 查本轮指纹GLB列表，仅403／`security_protection_required` 可继续等；其他拒绝即失败，200后只发一次扫描。非内容读取，不代Grant／库存。 |
-| 原件与真实GLB | Meta仅结构身份，不要求size_bytes／网格／内容派生。原User下载OBJ／FBX核固定长度摘要，OBJ完整模型／MTL／纹理ZIP，目录大小不代字节；共用GatewayClient的raw／headers及Content-Type JSON，无新身份／旁路／重试，ZIP/GLB不走控制面JSON客户端。正式Grant／Model3D后清理，独立核输出对象／索引及原件不变。 |
-| Manager unknown | 核proxy回执／对象与索引hold／原生索引缺失及前后事实。`manager_unknown_engine_read`／`manager_repeated_delete_refusal`／`manager_new_generation_refusal` 分开记录，快显生命周期冲突409。索引隔离精确绑定Tenant／Engine／物理索引、原execution/attempt、出口代次端点、prepared操作／唯一删除投递目标及hold。原只读历史可推进，但不表示完成或允许重发；前后全事实仅排除瞬时unknown诊断计数，原11断言及顺序不变。 |
-| Transfer Engine／Capture | Engine删除保留并禁用定义／DLQ，显式删任务才清DLQ，业务行不变。Capture case核准确Tenant／任务、无调度continuous在创建及留存读回均boolean `enabled=false`、原生运行体已停、unknown持久隔离及新producer拒绝；禁用不等清理成功／运行预期。 |
-| Transfer拒绝／授权范围 | producer围栏必须409／`transfer_cleanup_unresolved`，报告含 `producer_refusal_http_status=409`、`producer_refusal_error_code=transfer_cleanup_unresolved`，error为安全本地化文案，500／他码不算；DELETE外部清理失败仍503。Engine／Capture两case按现有Tenant／任务权限，不准备无消费链源Grant或调Manager同步检查；CDC靠正式runtime／独立行探针，不认证当前Grant/Deny／撤权／运行中收权闭环。 |
-
-### 期限、阶段与读取约束
-
-读取限下表时窗与原权限，禁止补读隐藏 Owner 或私表。物理成功判据保持。
-
-| 环节 | 保留预算、绑定及失败条件 |
-| --- | --- |
-| 构建／整轮 | 构建 `--jobs 1`，实时产品及委托Runtime日志，固定编译／镜像／启动／身份／业务阶段；原退出码进入销毁链，无额外秘密。workflow120分钟／业务900秒，缺终态／清理不通过。 |
-| Manager准备 | 保护就绪／精确扫描／唯一MinIO active＋online共180秒绝对截止；原Engine User仅GET当次实例，单请求min(60秒,余额)，禁连接测试／扩权／加窗；晚返／耗尽不扫描或准备模型，失败只用已取安全readiness。 |
-| CDC准备 | 两case扫描＋PG/Kafka active／online共180秒，原User GET核Tenant／ID／类型后才建任务，无连接测试／扩权／重试创建；失败留最后闭集身份状态，创建400留准确源目标／拒绝，启动仍120秒。 |
-| 初始行 | 原SQL／精确行值／120秒不变，非零仍false；只不匹配且有余额时原Transfer User GET同execution，≤60秒及余额，耗时含原窗；失败不补读／重发或改物理成功。 |
-| 评估／删除阶段 | 原请求标评估受理读取／删除确认／执行观察／墓碑；Transfer另核停止、定义DLQ保留、专业结果／删任务／复核／业务行，原七项齐全才判，不以空checks充部分通过，禁原URL／请求体／确认名／错误正文。 |
-| 评估观察 | 120秒仅原GET最后观察；请求／Engine／原User／scan／Engine分支完整七Owner全匹配后，仅投影授权可见Manager／Transfer子项，不补读专业结果。 |
-| execute观察 | 360秒及原Engine GET／成功谓词不变；无execute引用且有合法validation scan与余额时，同User才读Engine发布的validation投影，单次限原HTTP及余额。有execute只读execute；validation终态不代execute，读失败不覆盖已有安全观察或改等待判定。 |
-
-### 失败诊断的唯一投影
-
-只在对应阶段失败时输出。成功报告中字段即使为 null 也拒绝。按已有异常、回执或上表允许的读取闭集归类，保留首败；禁止新增请求、身份、重试或等待，禁止原错误正文、URL／query／路径、连接配置、凭据或敏感标识。
-
-| 字段／阶段 | 唯一投影与白名单 |
-| --- | --- |
-| `model_prepare_diagnostic`：仅 `manager_model_prepare` HTTP异常 | 仅operation＋error_code。操作：`meta_items_read`、`manager_model_results_read`、`manager_model_tasks_read`、`manager_source_download`、`unrecognized`；错误：`permission_denied`、`security_protection_required`、`source_authorization_required`、`source_composition_incomplete`、`engine_unavailable`、`authorization_service_unavailable`、`download_bundle_invalid`、`download_source_changed`、`unknown`、`unrecognized`。缺码unknown，其它unrecognized。 |
-| `manager_inventory_diagnostic`：`manager_native_inventory` | probe限storage_reference/native_object/index_projection/artifact_state；reason限private_read_failed/storage_reference_missing/storage_reference_invalid/storage_reference_outside_scope/object_empty/object_unproven/index_response_incomplete/index_scope_mismatch/index_not_observed/artifact_not_live/http_error/unrecognized。HTTP异常可含数字http_status，读取序／范围／等待不变，无私有引用。 |
-| `manager_unknown_diagnostic` | probe限proxy_receipt/object_hold/index_hold/index_absence/engine_read/repeated_delete/new_generation/facts_recheck/proxy_recheck。原index_unknown/index_targets/index_holds及forwarded仅zero/one/multiple/unrecognized，binding_matches仅布尔，upstream_response仅true/false/unrecognized。可复用原execute已得engine_cleanup_diagnostic，不补读／存绑定正文。 |
-| `initial_records_diagnostic` | CDC/Kafka类别、物理查询失败／行值不符／夹具失败及窗内最后execution；核任务绑定、闭集状态／安全码／停止恢复扫描元信息，最近读失败另列不盖已得观察。无SQL／行值／stderr，不证明Capture、行或删除通过。 |
-| `engine_assessment_diagnostic` | 本轮请求ID、父闭集状态、请求／Engine／原User／scan／七Owner匹配布尔；完整匹配才给可见子闭集状态、attempt／开始、回执状态／安全原因及准入授权拒绝／不可用。读前失败记未观测，非法结构／错绑定另分，无时间戳／Metadata／统计。 |
-| `engine_cleanup_diagnostic` | 最后同Engine闭集lifecycle、四固定deletion_error／空／未识别、两引用合法存在；最后validation/execute安全观察及最近读失败。沿assessment绑定且action准确，无名字／时间戳／Metadata，原六权限／七断言不变。Manager分 `manager_cleanup_engine_facts`／`manager_cleanup_inventory`；Transfer仅计划连接／停止／Capture原生步骤／DLQ提交，须同Owner／当前attempt1／已开始failed／唯一step与failed/terminal一致，阶段集合沿Cleanup规范。 |
-
-### 故障代理与退出清理
-
-四个一次性代理在应用前固定指向当次Infra，只对准确关联操作真实变更一次后丢回包并阻重发；控制端点仅容器loopback。Kafka内部advertised listener过代理，外部listener给独立只读探针。秘密manifest／描述符／proxy配置／展开Compose保持私有0600、不归档。
-
-退出先停产品／Worker／Runtime，再销毁proxy／夹具／Infra；恢复、销毁或清零失败均令Job失败。六基础case不证明旧writer晚写、写图丢回包或positive reopen，保留 `not_run`。
-
-### 额外显式专项：Manager 晚写
-
-`manager-late-writer` 仅证 `manager_glb_upload_after_owner_crash`，不扩六基础case。计划直接将 `MINIO_ENDPOINT` 给Model3D原生S3，proxy仅对当次pending StorageRef精确PUT设私有有界barrier，无产品路由。仅本case设 `MANAGER_EXECUTION_LEASE_DURATION=30s`／`MANAGER_EXECUTION_HEARTBEAT_INTERVAL=5s`。
-
-完整上传已进入且尚未发送后，才终止／补回当次Manager并等旧lease失败；Engine评估因未决writer阻断、禁DELETE。释放**同一PUT**后独立原生读核迟到对象出现，原failed attempt、pending审计及新generation围栏不被覆盖；不外推Graph／positive reopen。
-
-同次 `engine_task_observation` GET须准确请求／Engine／原User／scan／完整Owner，子项唯一UUID、精确父execution／cleanup_executor。Manager冻结计划拒未决产物时必须attempt1、已开始failed、唯一 `manager_cleanup_plan` 失败阶段且无伪造回执；父原30秒截止后timeout。他Owner失败、未开始／错attempt／阶段父子缺证或授权拒绝不可用均不替代；失败只用原GET assessment，不补隐藏Owner／私错。
-
-原11项目标、请求读次数／权限、120分钟部署／900秒业务、180秒barrier／90秒租约收敛及其他等待不变；barrier到期失败销毁，不续期重发。退出恢复当次暂停实例并释放barrier，控制状态／body／私有计划不归档。实际Hosted仍须单独确认。
-
+<!-- 兼容旧链接：主题已归并到现行规则，保留旧锚点。 -->
 <a id="infra-object-csv-export"></a>
-
-## Manager／Develop CSV 导出对照
-
-**双存储对照**　`Online T4 gates` 以 `pg_source_commit` 固定产品。RustFS 通过后换 GitHub Hosted Runner 同版验 MinIO。每轮正式初始化所选存储，独占源和平台库。`make test-infra-object-online-runner` 只验编排。
-
-`infra-object-csv-export` 用 PostgreSQL 平台库。准备者经 Meta 定向扫描、System 精确授权两行业务源。普通用户经 Gateway 各提交一次 Manager、Develop CSV 导出，Develop 前置查询单列。
-
-- 按两个 `transfer_execution_id` 核 Worker 租约与事件、`manager` 桶对象键及 Gateway 下载字节。同租户他人、跨租户用户查状态和取文件均拒绝。
-- 仅回拨两条已核会话的创建／更新时间 25 小时。原清理器须清会话及前缀，保其他前缀哨兵和源数据。正式撤回读权后清理。
-
 <a id="infra-object-shapefile-import"></a>
-
-## Transfer Shapefile 导入对照
-
-沿[双存储对照](#managerdevelop-csv-导出对照)选 `infra-object-shapefile-import`。普通租户每轮经 Gateway 上传一次相同 Shapefile ZIP，从 Manager 触发一次 Transfer。
-
-按上传 UUID、任务与执行 ID 核有界 Worker 领取、启动、提交。独立读 S3 逐组件对照 ZIP 字节，目标回执须匹配上传人和组件清单摘要。业务 PG 逐要素核属性、二维 Point、坐标、SRID，保留写后 Meta 扫描及正常初始授权。正式删任务后核目标仍在，再销毁业务库、平台库和对象卷并核残留。
-
 <a id="mysql-rustfs-standard-restart"></a>
-
-## MySQL 与 RustFS 普通重启
-
-以下普通重启、五项备选 Infra 和检索切换均在 `Online MySQL platform` 用 `product_commit` 固定完整产品提交，独占 GitHub Hosted Runner。
-
-`standard-rustfs-restart` 全量发布外置 MySQL 与 RustFS。普通租户经 Gateway 建 Standard 草稿并上传一次。用 MySQL 运行账号只读冻结租户、文档、修订、逻辑文件键与摘要，从绑定桶读原件。
-
-正式 `stop.sh` 后用无数据库准备参数的 `start.sh` 重启。平台与 Runtime 容器换代，MySQL 实例、库版本、结构摘要与 RustFS 卷不变，运行身份无部署凭据。同用户回读原修订，核 Gateway 字节、MySQL 引用与 S3 原件。正式删草稿，确认文档、修订和对象消失，再销毁独占资源。
-
-## Full 部署同时选择五项备选 Infra
-
-沿[固定提交约束](#mysql-与-rustfs-普通重启)选 `full-alternative-infra`。正式 full 安装使用外置 MySQL、Elasticsearch 和受管 Valkey、RustFS、Apache Kafka。两套业务 PG 分供 Meta 检索与 CDC 源／目标。
-
-首装后冻结 Standard 文档修订、RustFS 物理对象和 CDC 双账本。Transfer 探针执行一次正式停启，在应用停机期间写一条源标记，恢复后核原任务续传且目标恰有一条。Standard 经 Gateway 下载原修订并核对象字节，普通租户完成登录、密码轮换和旧会话拒绝，Meta 扫描两张表供 Manager 验证检索分页、撤权与旧游标拒绝。归档保留两轮健康检查、各数据库版本与结构摘要、Worker 换代、ES 三个索引、Valkey 与 RustFS 卷身份，以及逐业务和最终清理结果。本场景沿用 full Hosted 的开源 Runtime 和应用本地日志接收器。集中日志、商业 SDK、Quality 业务与缓存限流由各自专项验收。
-
-固定产品 `32f2642dc` 的全量安装与业务停启已通过。[Hosted 作业](https://github.com/pampa0629/addp/actions/runs/46864218804/job/143401194114) · [验收归档](https://github.com/pampa0629/addp/actions/runs/46864218804/artifacts/15618259890)
-
-### 五项备选部署的集中日志
-
-`full-alternative-logs` 同选五项 Infra，开集中日志并验 full 新装与健康。系统管理员经 Gateway 完成 MFA，读取本人认证上下文，按响应 `X-Request-ID` 从 System 实例日志核实例、请求、路由及 HTTP 200 完成事件。
-
-升级另用 `upgrade_commit` 指定 `product_commit` 的后继。源版正式停服，目标版完整部署，保目录、站点配置和卷。两端记录镜像、五组件卷名与创建时间、平台库版本，核 IAM 31 → 32 且均无待执行项。原管理员重新 MFA，按原时间窗、实例、请求查旧日志，核新实例处理新请求。构建前后记磁盘余量，凭据仅入作业私有临时目录。
-
-经私有日志网刷出 Loki chunk，用专桶身份从 RustFS 独立读新增对象，记录桶、键、字节数、SHA-256 与覆盖区间。对象只证区间内 chunk，单条事件看日志 API。观察器经本部署内网向 System 和 Monitor 上报，按事件节点从 Monitor 核序号与接收时间，从 System 来源列表核末次采样与接收时间。只归档 `central-logs.json`、full 健康和清理结果，不存凭据及日志正文。
-
-固定产品 `32f2642dc` 的集中日志新装，以及该版本到 `d3baa2e28` 的同选型升级均通过。升级前后五项 Infra 的实际镜像及数据卷身份一致，旧日志可查，新实例可写入并检索新日志。[新装归档](https://github.com/pampa0629/addp/actions/runs/46909781647/artifacts/15639528807) · [升级归档](https://github.com/pampa0629/addp/actions/runs/47002334648/artifacts/15683920408)
-
-## Standard 文档在空目标恢复
-
-按源端证据、目标恢复与回读结果认定覆盖范围。
-
-<a id="正式离线包的全量恢复"></a>[Standard空目标恢复验收](Standard空目标恢复验收.md)
-
-## Manager 两张表检索投影跨后端重建
-
-沿[固定提交约束](#mysql-与-rustfs-普通重启)选 `manager-search-cutover`。准备两份不可变发布清单，两个独立后端共用 MySQL 平台库和逻辑索引名。原租户按两表权限从 Meilisearch 取有效游标，核旧投递终结。正式停服关闭原业务入口，同名目标正式切至 Elasticsearch，仅用本机维护入口验收。
-
-在未投递的空目标核旧游标仍在有效期内并返回 409。Meta 从既有表重新投递技术元数据，Manager 的原维护命令对两条现存目标投影重建。核对两指纹、原序号、可见结果、撤权过滤和新后端原生凭据，与旧端原始回执分开核验。验收后清理独占资源。本场景的范围为两张表的技术元数据，确定性登记沿 `make test-compose-release`。
-
-## Redis R1 固定产品隔离验收
-
-`infra-redis-core` 仅人工 Hosted Linux x86_64。固定产品 `690754af4890f493e5ec3fe560e7a5d12ba60c9d` 与验收检出分离，编排、Owner identity 补丁和观察器不得进入产品服务。
-
-- **身份**　System 夹具调原领域服务建零 Role／Permission 的 Tenant Service Account 和精确 Query Consumer，不发管理员 Token，不用 SQL 写 IAM。普通用户按[源授权与保护登记](../../plan/平台存储解耦实施与验证.md#r1-独占预验方案保护登记到真实-query待审核)准备 Query。
-- **实测**　按[35 秒截止与 A～E 断言](../../plan/平台存储解耦实施与验证.md#r1-固定版本隔离-http-t4-编排)核两端断连、原 Token 复用与配额窗口。只计真实 HTTP request_id／方法／路径，后台无 ID 请求分列，重复响应 ID 仅认同一身份。禁模拟 Backend 或放宽 Ready。
-- **分层**　`make test-redis-core-online-runner` 验编排和固定身份编译。`make test-redis-core-wiring` 用独占 Redis、IAM PG 标准锁和独立子进程验固定版 System／Gateway 生产 Router 接线。完整 T2 走 `make test-common-redis-core`。
-- **缺口**　[四轮 Hosted](../../plan/平台存储解耦实施与验证.md#redis-r1-四轮隔离-http-t4-结果)均未验 Query／OAuth 基线。业务清理、历史随 Infra 销毁和外层零残留分报。产品 main、真实 Service Query 与完整 T4 另获授权，禁接管个人环境或运行 keepalive。
-
-[doc1]: ../addp测试与验收规范.md#online-场景索引
+<a id="专用场景"></a>
+<a id="专用环境"></a>
+<a id="开关身份与拓扑预检"></a>
+<a id="数据超时与清理"></a>
+<a id="期限阶段与读取约束"></a>
+<a id="正式离线包的全量恢复"></a>
+<a id="身份来源准备与实际效果"></a>
+<a id="额外显式专项manager-晚写"></a>
