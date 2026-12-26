@@ -107,6 +107,16 @@ class Knowledge:
     async def _parts(self, access, doc, active):
         # Load plaintext only after live checks, even for an existing citation.
         await self._require(access, doc, active.generation, active.digest, "active")
+        if getattr(getattr(access, "protection", None), "enabled", False):
+            binding = await (
+                await self.db.execute(
+                    "SELECT text_snapshot_hash,parser_version,normalization_profile,projection_id,protection_revision "
+                    "FROM knowledge_generation_protection WHERE generation=%s",
+                    (active.generation,),
+                )
+            ).fetchone()
+            if not binding:
+                raise PermissionError("protected generation binding is missing")
         row = await (
             await self.db.execute(
                 f"SELECT parts FROM pdf_generation WHERE {MATCH} AND generation=%s AND state='active'",
@@ -197,18 +207,36 @@ class Knowledge:
             await check()
             await self.index.write(doc, generation, parts, model.vectors if model else None)
             await check()
-            result = await self.db.execute(
-                "UPDATE pdf_generation SET state='active',model_version=%s,deployment=%s,parts=%s "
-                "WHERE generation=%s AND state='building'",
-                (
-                    model.profile_version if model else None,
-                    model.deployment_id if model else None,
-                    Jsonb(parts),
-                    generation,
-                ),
-            )
-            if not result.rowcount:
-                raise PermissionError("superseded publication")
+            protection_metadata = getattr(access, "last_protection_metadata", None)
+            async with self.db.transaction():
+                if getattr(getattr(access, "protection", None), "enabled", False):
+                    if not isinstance(protection_metadata, dict):
+                        raise PermissionError("protected generation binding is missing")
+                    await self.db.execute(
+                        "INSERT INTO knowledge_generation_protection "
+                        "(generation,text_snapshot_hash,parser_version,normalization_profile,projection_id,protection_revision) "
+                        "VALUES (%s,%s,%s,%s,%s,%s)",
+                        (
+                            generation,
+                            protection_metadata["text_snapshot_hash"],
+                            protection_metadata["parser_version"],
+                            protection_metadata["normalization_profile"],
+                            protection_metadata["projection_id"],
+                            protection_metadata["protection_revision"],
+                        ),
+                    )
+                result = await self.db.execute(
+                    "UPDATE pdf_generation SET state='active',model_version=%s,deployment=%s,parts=%s "
+                    "WHERE generation=%s AND state='building'",
+                    (
+                        model.profile_version if model else None,
+                        model.deployment_id if model else None,
+                        Jsonb(parts),
+                        generation,
+                    ),
+                )
+                if not result.rowcount:
+                    raise PermissionError("superseded publication")
         finally:
             # Retired writers can still have pending index tasks. Keep their receipt until they return.
             await self.db.execute(

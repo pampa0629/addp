@@ -64,3 +64,14 @@ CREATE TABLE knowledge_protection_projection (
     expires_at timestamptz,
     PRIMARY KEY (tenant, fingerprint)
 );
+
+-- Bind every published generation to the exact protected document snapshot
+-- and Security projection revision used to build its index.
+CREATE TABLE knowledge_generation_protection (
+    generation uuid PRIMARY KEY REFERENCES pdf_generation(generation) ON DELETE CASCADE,
+    text_snapshot_hash text NOT NULL,
+    parser_version text NOT NULL,
+    normalization_profile text NOT NULL,
+    projection_id text NOT NULL,
+    protection_revision text NOT NULL
+);

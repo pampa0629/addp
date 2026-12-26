@@ -97,6 +97,7 @@ class RequestAccess:
         self.db, self.settings, self._token, self.user = db, settings, token, actor
         self.source_reader = source_reader
         self.protection = protection
+        self.last_protection_metadata = None
 
     async def require_permission(self, permission):
         current = await authenticate(self.settings.system_url, self._token)
@@ -221,10 +222,18 @@ class RequestAccess:
         full = "\ue000".join(part["text"] for part in parts)
         fingerprint = await self.source_identity(doc)
         projection = await self.protection.require(self.user.tenant_id, fingerprint, full, False, parser_version, normalization_profile)
-        protected = apply_projection(full, projection, action, snapshot_hash(full, False, parser_version, normalization_profile))
+        text_snapshot_hash = snapshot_hash(full, False, parser_version, normalization_profile)
+        protected = apply_projection(full, projection, action, text_snapshot_hash)
         output = protected.split("\ue000")
         if len(output) != len(parts):
             raise PermissionError("protected citation mapping unavailable")
         if any(not value.strip() for value in output):
             raise PermissionError("protected document is empty")
+        self.last_protection_metadata = {
+            "text_snapshot_hash": text_snapshot_hash,
+            "parser_version": parser_version,
+            "normalization_profile": normalization_profile,
+            "projection_id": projection.projection_id,
+            "protection_revision": projection.revision,
+        }
         return [dict(part, text=value) for part, value in zip(parts, output)]
