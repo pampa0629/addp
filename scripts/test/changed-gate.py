@@ -202,6 +202,30 @@ OCEANBASE_CLUSTER_GATE_REQUIRED = frozenset({
     "scripts/test/common-oceanbase-cluster-gate.sh",
 })
 
+OCEANBASE_RUNNER_SCOPE_FILES = frozenset({
+    ".github/workflows/release-and-t2-gates.yml",
+    "scripts/ci/check-t2-ci-registration_test.py",
+})
+OCEANBASE_RUNNER_SCOPE_MARKERS = (
+    "$GITHUB_WORKSPACE",
+    "sudo -n chown",
+    "sudo -n rm -rf",
+    "git init",
+    "git remote add",
+    "git fetch",
+    "git checkout",
+    "safe.directory",
+)
+OCEANBASE_RUNNER_SCOPE_FORBIDDEN = (
+    "ADDP_TEST_CATALOG_FEED_SIZES",
+    "common-oceanbase-cluster",
+    "platform-oceanbase-cluster",
+    "runs-on:",
+    "timeout-minutes:",
+    "environment:",
+    "make test-",
+)
+
 
 def oceanbase_cluster_gate_only(repository: Path, files: list[str], base: str,
                                 head: str | None = None) -> bool:
@@ -312,6 +336,54 @@ def oceanbase_runner_only(repository: Path, files: list[str], base: str, head: s
         return False
     before = subprocess.check_output(["git", "show", f"{base}:Makefile"], cwd=repository).decode()
     return oceanbase_runner_added(before, (repository / "Makefile").read_text())
+
+
+def oceanbase_runner_maintenance_only(repository: Path, files: list[str], base: str,
+                                      head: str) -> bool:
+    """Identify a checkout/ownership-only change for the dedicated runner.
+
+    This scope keeps the real three-node gate while allowing its performance
+    sizes to be reduced. Any gate command, runner label, timeout, or OceanBase
+    test input change remains on the full three-size path.
+    """
+    changed = set(files)
+    if not changed or not changed <= OCEANBASE_RUNNER_SCOPE_FILES \
+            or ".github/workflows/release-and-t2-gates.yml" not in changed:
+        return False
+    workflow_diff = subprocess.check_output(
+        ["git", "diff", "--unified=0", "--no-renames", f"{base}...{head}", "--",
+         ".github/workflows/release-and-t2-gates.yml"],
+        cwd=repository, text=True,
+    )
+    changed_lines = [
+        line[1:] for line in workflow_diff.splitlines()
+        if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
+    ]
+    if not changed_lines or any(
+        any(marker in line for marker in OCEANBASE_RUNNER_SCOPE_FORBIDDEN)
+        for line in changed_lines
+    ):
+        return False
+    workflow = (repository / ".github/workflows/release-and-t2-gates.yml").read_text(encoding="utf-8")
+    try:
+        block = workflow.split("  common-oceanbase-cluster:\n", 1)[1].split("  common-tidb:\n", 1)[0]
+    except IndexError:
+        return False
+    if ("          cd /\n          sudo -n rm -rf -- \"$GITHUB_WORKSPACE\"" not in block
+            or '          rm -rf "$GITHUB_WORKSPACE"' in block):
+        return False
+    if "scripts/ci/check-t2-ci-registration_test.py" in changed:
+        test_diff = subprocess.check_output(
+            ["git", "diff", "--unified=0", "--no-renames", f"{base}...{head}", "--",
+             "scripts/ci/check-t2-ci-registration_test.py"],
+            cwd=repository, text=True,
+        )
+        if "test_oceanbase_dedicated_runner" not in test_diff:
+            return False
+    return any(
+        any(marker in line for marker in OCEANBASE_RUNNER_SCOPE_MARKERS)
+        for line in changed_lines
+    )
 
 
 def module_paths_between(repository: Path, base: str, head: str, inputs: tuple[str, ...] = (),
