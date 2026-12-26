@@ -260,4 +260,3 @@ Provider 的 `replace` 只能在 Owner 已经确认用户 `overwrite` 权限后�
 - Model3D 与 AI Workflow 在保存前检查 `requested_write_mode`，当前覆盖请求稳定拒绝，避免把 Provider 的原子替换能力误当成用户覆盖授权。
 
 上述实现已补充 Develop、Common、Model3D 和 AI Workflow 的确定性测试。AI Workflow 的完整 Python 测试仍依赖本机未安装的 `opentelemetry`，以静态编译和可运行的 Model3D 针对性测试作为当前本地证据，完整依赖环境留给 CI。
-
