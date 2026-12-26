@@ -46,32 +46,3 @@ CREATE TABLE pdf_generation (
 );
 CREATE UNIQUE INDEX one_current ON pdf_generation (tenant, library, engine, item)
     WHERE state IN ('building', 'active');
-
--- Knowledge keeps its own optional Security consumer projection. The cursor
--- is acknowledged only after these rows and a generation publication commit.
-CREATE TABLE knowledge_protection_checkpoint (
-    tenant bigint PRIMARY KEY CHECK (tenant > 0),
-    cursor text NOT NULL CHECK (length(cursor) > 0)
-);
-CREATE TABLE knowledge_protection_projection (
-    tenant bigint NOT NULL CHECK (tenant > 0),
-    fingerprint text NOT NULL CHECK (length(fingerprint) > 0),
-    projection_id text NOT NULL,
-    revision text NOT NULL,
-    state text NOT NULL,
-    source_snapshot_hash text NOT NULL,
-    payload jsonb NOT NULL,
-    expires_at timestamptz,
-    PRIMARY KEY (tenant, fingerprint)
-);
-
--- Bind every published generation to the exact protected document snapshot
--- and Security projection revision used to build its index.
-CREATE TABLE knowledge_generation_protection (
-    generation uuid PRIMARY KEY REFERENCES pdf_generation(generation) ON DELETE CASCADE,
-    text_snapshot_hash text NOT NULL,
-    parser_version text NOT NULL,
-    normalization_profile text NOT NULL,
-    projection_id text NOT NULL,
-    protection_revision text NOT NULL
-);

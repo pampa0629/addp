@@ -1051,6 +1051,24 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 			verify()
 		}
 	})
+	t.Run("revision 52 to 53 grants Knowledge protection projection runtime permissions", func(t *testing.T) {
+		for range 2 {
+			if err := MigrateMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+			if err := RequireMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+			var count int
+			if err := db.Raw(`SELECT COUNT(*) FROM role_permissions rp
+                JOIN roles r ON r.id=rp.role_id
+                JOIN permissions p ON p.id=rp.permission_id
+                WHERE r.role_key='tenant.knowledge_runtime'
+                  AND p.permission_key IN ('security.protection_projection.read','security.protection_projection.update')`).Scan(&count).Error; err != nil || count != 2 {
+				t.Fatalf("Knowledge protection permissions: %d %v", count, err)
+			}
+		}
+	})
 	if got, changedAt := wmsPermission(); got != id || !changedAt.Equal(updatedAt) {
 		t.Fatal("the existing WMS permission or binding changed")
 	}
