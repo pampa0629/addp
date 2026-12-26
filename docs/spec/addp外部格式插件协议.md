@@ -46,6 +46,8 @@ System 管理的「外部格式插件」是独立 Runtime 中的发布版本。�
 
 如果未来需要把 MAX、SKP、SGM 或其他模型、点云、栅格、媒体、容器和文档格式交给独立 Runtime，应先定义对应的协议和数据访问边界，再扩展 System 管理对象。仅增加扩展名注册或复用表格协议无法形成可用的业务格式能力。
 
+当前 93 个内置格式的完整分组、能力层级和纳管判断见[格式内置与外部插件纳管矩阵](../plan/格式内置与外部插件纳管矩阵.md)。该矩阵以统一内置注册入口和能力快照为证据，避免把扩展名清单当作可执行能力清单。
+
 本节的实现证据来自 `common/format/builtin/init.go` 的内置注册入口、`common/format/provider.go` 的 provider 能力接口、`common/format/external_table_release.go` 的外部协议校验，以及 `meta/backend/internal/scanprocessor/external_format.go` 的内置与外部识别合并逻辑。
 
 平台操作员将插件部署到受控 Runtime。现有 EngineDeployment Inventory 记录容器标识、启动时间和端口，制品摘要需要从实际受管部署取得。平台核准时将制品 SHA-256 与受管部署、实际实例和协议探测结果核对。Runtime 返回的摘要用于比对，单凭自报身份不能取得业务文件。同一插件 ID 和版本只对应一个制品摘要。更换代码或解析依赖须发布新版本。插件声明由 System 导入并校验，安装后的初始状态为租户未启用。
