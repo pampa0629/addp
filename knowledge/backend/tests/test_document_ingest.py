@@ -1,0 +1,43 @@
+import hashlib
+import unittest
+
+from document_ingest import parse_document_text
+from format_facts import FormatFacts
+
+
+def facts(format_name="text", data_type="document", layout="single"):
+    return FormatFacts(format_name, data_type, layout)
+
+
+class TestDocumentIngest(unittest.TestCase):
+    def test_meta_text_facts_produce_canonical_line_locations(self):
+        data = "第一行\n\n第二段\n".encode()
+        parts = parse_document_text(data, hashlib.sha256(data).hexdigest(), facts())
+
+        self.assertEqual([part["text"] for part in parts], ["第一行", "第二段"])
+        self.assertEqual(parts[0]["location"]["type"], "text")
+        self.assertEqual(parts[1]["location"]["line_start"], 3)
+        self.assertEqual(parts[1]["location"]["line_end"], 3)
+
+    def test_markdown_facts_preserve_safe_parser_output(self):
+        data = "# 标题\n\n[危险](javascript:alert(1))\n".encode()
+        parts = parse_document_text(data, hashlib.sha256(data).hexdigest(), facts("markdown"))
+
+        self.assertEqual(parts[0]["location"]["type"], "markdown")
+        self.assertIn("[危险]()", parts[1]["text"])
+
+    def test_digest_is_checked_before_a_part_can_be_indexed(self):
+        data = b"content"
+        with self.assertRaises(PermissionError):
+            parse_document_text(data, "0" * 64, facts())
+
+    def test_non_document_and_unready_formats_fail_closed(self):
+        data = b"content"
+        digest = hashlib.sha256(data).hexdigest()
+        for value in (facts(data_type="table"), facts(layout="multi"), facts("pdf"), facts("docx")):
+            with self.subTest(value=value), self.assertRaises(PermissionError):
+                parse_document_text(data, digest, value)
+
+
+if __name__ == "__main__":
+    unittest.main()
