@@ -85,6 +85,7 @@ func compileProtectionProjections(tx *gorm.DB, enrollment models.ProtectionEnrol
 	serviceRules := make([]dataprotection.Rule, 0, len(candidates))
 	transferRules := make([]dataprotection.Rule, 0, len(candidates))
 	graphRules := make([]dataprotection.Rule, 0, len(candidates))
+	knowledgeRules := make([]dataprotection.Rule, 0, len(candidates)*2)
 	componentKeys := make([]string, 0, len(candidates))
 	for componentKey := range candidates {
 		componentKeys = append(componentKeys, componentKey)
@@ -114,6 +115,10 @@ func compileProtectionProjections(tx *gorm.DB, enrollment models.ProtectionEnrol
 				return err
 			}
 			managerRules = append(managerRules, dataprotection.Rule{Action: managerSearchIndexAction, Component: candidate.Component, Decision: searchDecision})
+			knowledgeRules = append(knowledgeRules,
+				dataprotection.Rule{Action: knowledgeIndexAction, Component: candidate.Component, Decision: searchDecision},
+				dataprotection.Rule{Action: knowledgeReadAction, Component: candidate.Component, Decision: baselineDecision},
+			)
 			continue
 		}
 		decisions := make(map[string]dataprotection.Decision)
@@ -148,6 +153,10 @@ func compileProtectionProjections(tx *gorm.DB, enrollment models.ProtectionEnrol
 		developRules = append(developRules, dataprotection.Rule{Action: developQueryAction, Component: candidate.Component, Decision: decisions[developProtectionOwner], RoleOptions: roleOptions[developProtectionOwner], Authorizations: developAuthorizations})
 		serviceRules = append(serviceRules, dataprotection.Rule{Action: serviceExecuteAction, Component: candidate.Component, Decision: decisions[serviceProtectionOwner], RoleOptions: roleOptions[serviceProtectionOwner]})
 		transferRules = append(transferRules, dataprotection.Rule{Action: transferExportAction, Component: candidate.Component, Decision: decisions[transferProtectionOwner], RoleOptions: roleOptions[transferProtectionOwner]})
+		knowledgeRules = append(knowledgeRules,
+			dataprotection.Rule{Action: knowledgeIndexAction, Component: candidate.Component, Decision: decisions[managerProtectionOwner]},
+			dataprotection.Rule{Action: knowledgeReadAction, Component: candidate.Component, Decision: decisions[managerProtectionOwner]},
+		)
 		// Graph has no certified attribute transformer; its public rule must describe the actual refusal.
 		graphRules = append(graphRules, dataprotection.Rule{Action: graphReadAction, Component: candidate.Component, Decision: dataprotection.Decision{Effect: dataprotection.EffectDeny}})
 	}
@@ -164,6 +173,8 @@ func compileProtectionProjections(tx *gorm.DB, enrollment models.ProtectionEnrol
 			rules = transferRules
 		case graphProtectionOwner:
 			rules = graphRules
+		case knowledgeProtectionOwner:
+			rules = knowledgeRules
 		default:
 			return errors.New("unsupported field-level protection consumer owner")
 		}

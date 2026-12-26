@@ -1,13 +1,19 @@
 package service
 
-import "github.com/addp/security/internal/models"
+import (
+	"os"
+	"strings"
+
+	"github.com/addp/security/internal/models"
+)
 
 const (
-	managerProtectionOwner  = "manager"
-	developProtectionOwner  = "develop"
-	serviceProtectionOwner  = "service"
-	transferProtectionOwner = "transfer"
-	graphProtectionOwner    = "graph"
+	managerProtectionOwner   = "manager"
+	developProtectionOwner   = "develop"
+	serviceProtectionOwner   = "service"
+	transferProtectionOwner  = "transfer"
+	graphProtectionOwner     = "graph"
+	knowledgeProtectionOwner = "knowledge"
 
 	managerPreviewAction     = "preview"
 	managerProfileAction     = "profile"
@@ -16,6 +22,8 @@ const (
 	serviceExecuteAction     = "service_execute"
 	transferExportAction     = "export"
 	graphReadAction          = "graph_read"
+	knowledgeIndexAction     = "index"
+	knowledgeReadAction      = "read"
 )
 
 type protectionOwnerContract struct {
@@ -34,12 +42,37 @@ var requiredProtectionOwnerContracts = [...]protectionOwnerContract{
 	{owner: graphProtectionOwner},
 }
 
+var optionalProtectionOwnerContracts = [...]protectionOwnerContract{
+	{owner: knowledgeProtectionOwner},
+}
+
 func allRequiredProtectionOwners() []string {
-	owners := make([]string, 0, len(requiredProtectionOwnerContracts))
-	for _, contract := range requiredProtectionOwnerContracts {
+	contracts := requiredProtectionContracts()
+	owners := make([]string, 0, len(contracts))
+	for _, contract := range contracts {
 		owners = append(owners, contract.owner)
 	}
 	return owners
+}
+
+func requiredProtectionContracts() []protectionOwnerContract {
+	contracts := make([]protectionOwnerContract, 0, len(requiredProtectionOwnerContracts)+len(optionalProtectionOwnerContracts))
+	contracts = append(contracts, requiredProtectionOwnerContracts[:]...)
+	for _, optional := range optionalProtectionOwnerContracts {
+		if protectionOwnerEnabled(optional.owner) {
+			contracts = append(contracts, optional)
+		}
+	}
+	return contracts
+}
+
+func protectionOwnerEnabled(owner string) bool {
+	for _, configured := range strings.Split(os.Getenv("ADDP_SECURITY_PROTECTION_OWNERS"), ",") {
+		if strings.TrimSpace(configured) == owner {
+			return true
+		}
+	}
+	return false
 }
 
 func isRequiredOwner(owner string) bool {
@@ -53,7 +86,7 @@ func validPolicyBinding(owner, action string) bool {
 }
 
 func requiredProtectionOwnerContract(owner string) (protectionOwnerContract, bool) {
-	for _, contract := range requiredProtectionOwnerContracts {
+	for _, contract := range requiredProtectionContracts() {
 		if contract.owner == owner {
 			return contract, true
 		}
