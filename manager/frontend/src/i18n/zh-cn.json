@@ -1377,7 +1377,7 @@
       "noSchemaData": "暂无 Schema 数据",
       "selectDataToPreview": "请选择数据进行预览",
       "metadataOnlyTitle": "仅可查看元数据",
-      "metadataOnlyDescription": "当前授权仅覆盖目录导航和元数据查看；文件内容预览、下载和统计需要该文件的精确读取授权。",
+      "metadataOnlyDescription": "当前授权仅覆盖元数据查看；目录授权可用于导航，但文件内容预览、下载和统计仍需要该文件的精确读取授权。",
       "unsupportedFileType": "不支持的文件类型",
       "unsupportedFileTypeDetail": "不支持预览 .{ext} 文件",
       "s3mLoading": "正在加载 S3M 场景...",
