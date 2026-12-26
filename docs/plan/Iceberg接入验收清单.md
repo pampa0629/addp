@@ -8,7 +8,7 @@
 | 现场只有 NFS | NFS 继续使用现有文件扫描。当前 Iceberg warehouse 绑定支持 MinIO、S3 和 RustFS，Polaris 参考实例使用 MinIO | MinIO 和 RustFS 均通过逻辑表读取与撤权的完整部署联验。RustFS 另有[单表临时凭据隔离验证](Iceberg来源与字段保护.md#rustfs-单表临时凭据)。AWS S3 尚待[隔离环境准入](Iceberg来源与字段保护.md#aws-s3-准入核查)，NFS 直接作为 Iceberg warehouse 未接入 |
 | 多个普通 Parquet 在一起 | 按经过确认的分区根识别，各独立表保留独立身份 | Common、Meta 回归覆盖兄弟分区根和局部扫描。Hosted 实测两个独立文件和一个分区表共登记三个 DataItem |
 | warehouse 混放普通 CSV、Parquet | 管理员选用专用前缀。绑定覆盖整个前缀，内部文件由 Catalog 管理。混放数据由现场管理员另行整理 | Meta 回归覆盖指定 warehouse 前缀、单分片和含内部成员的显式引用组被拒绝。Hosted 整桶扫描已验证跳过 Iceberg 数据分片并保留相邻前缀的独立文件。现场应先核对已有混放文件 |
-| 相同桶名出现在不同实例 | 管理员按名称选择底层存储引擎，再指定 bucket 和 prefix | System 浏览器用例已验证按名称选择并提交正确 ID。现场编辑待联验 |
+| 相同桶名出现在不同实例 | 管理员按名称选择底层存储引擎，再指定 bucket 和 prefix | System 浏览器用例已验证按名称选择并提交正确 ID。[编辑已注册 Catalog 的冲突联验](Iceberg分片隔离与空间出口.md#编辑已注册-catalog-时的-grant-冲突)进一步验证改绑时按所选存储实例和范围核对，冲突拒绝保存且原绑定保持可读 |
 | 两个 Catalog 争用一个范围 | 在同租户、同存储引擎和同桶上拒绝相同或祖先、后代前缀。兄弟前缀可分别绑定 | Common 已覆盖边界；System PostgreSQL 已验证重叠并发注册仅一方成功，兄弟前缀独立注册 |
 | 底层已有授权 | 报告相交的有效 Grant，保留原授权，管理员处理后重试接入 | System PostgreSQL 和 MinIO、RustFS 的 Hosted 均已验证冲突保留原 Grant，显式撤销后可重新绑定。相邻 Parquet 的独立 Grant 继续有效 |
 | 编辑已注册 Catalog，目标前缀已有授权 | 拒绝保存，保留原 warehouse 绑定和目标前缀已有的 Grant | [改绑实测](Iceberg分片隔离与空间出口.md#编辑已注册-catalog-时的-grant-冲突)覆盖冲突路径提示和两端原授权读回。 |
@@ -24,7 +24,7 @@
 | Iceberg 正常追加 | 已开始的预览读取原快照，新预览和新查询读取最新快照。表 UUID、DataItem 和原 Grant 保持不变 | [追加与仅元数据授权](Iceberg逻辑表读取与撤权.md#iceberg-追加与仅元数据授权)已验旧游标 41 行、新预览和两引擎 61 行。 |
 | 仅保留 Iceberg 元数据授权 | 目录与结构可见，Manager 和 Develop 拒绝内容读取 | 同轮实测原游标和新预览均为 403，两种新查询均因权限不足失败，未请求临时存储凭据 |
 | 撤销用户 Grant | 后续分页和新执行重新核验用户授权。存储临时凭据只在授权的服务端执行中使用 | System PG 真会话核三条路径的授权前后、重建和撤销。Manager 每页复查，Develop 交付前撤权丢弃结果。见[正式联验](Iceberg逻辑表读取与撤权.md#完整部署浏览器联验)。 |
-| 读取期间字段结构变化 | 冻结字段与 Meta 或当前 Catalog 不一致时停止委托。补齐深扫，纳管字段按需复核 | [System 读取范围核验](Iceberg来源与字段保护.md#system-读取范围核验)覆盖表、列、保护事实和引用兑换，按列执行待联验 |
+| 读取期间字段结构变化 | 冻结字段与 Meta 或当前 Catalog 不一致时停止委托。补齐深扫，纳管字段按需复核 | [System 读取范围核验](Iceberg来源与字段保护.md#system-读取范围核验)覆盖表、列、保护事实和引用兑换。[双引擎直接字段投影](Iceberg来源与字段保护.md#develop-双引擎直接字段投影)及 Hosted 回执已验证合法字段按原生 ID 读取，身份不一致时不签发或拒绝交付 |
 | Develop 分组统计 | [单键和复合键](Iceberg分组聚合安全设计.md)沿用整表保护规则，隐藏过滤列同样核验，组数超限拒绝整批 | [双引擎实库、Hosted 首败及复验](Iceberg来源与字段保护.md#develop-原生分组聚合)覆盖逐键核验、撤权与纳管后回读。[本机 Console 五组对照和十次历史回读](Iceberg来源与字段保护.md#本机-console-分组复验) |
 | Develop 对 Iceberg 表统计 | 允许无分组 COUNT、整数 MIN 和 MAX，可组合 WHERE。每项必须有带引号的 AS 别名，不能附加 LIMIT。已纳管表即使仅计行也拒绝 | [实库与 Hosted](Iceberg来源与字段保护.md#develop-双引擎原生聚合)和[本机 Console 五组聚合与撤权](Iceberg来源与字段保护.md#本机-console-双引擎聚合复验) |
 | Decimal 源列与聚合原型 | p、s 绑定字段身份，Decimal 聚合入口关闭 | [双引擎固定快照实库原型](Iceberg来源与字段保护.md#decimal-源列身份与聚合原型)已完成隔离 Polaris、Meta、System、DuckDB 和 Spark 实测。字段身份、precision/scale、固定快照、空集、精确 SUM/AVG 和溢出拒绝均通过。Develop 与 Hosted 仍关闭，未计入产品联验 |

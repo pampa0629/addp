@@ -8,9 +8,7 @@ Source 服务可以实现同一内部契约。适配器必须在每次读取时�
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import PurePosixPath
 from typing import Protocol
-from pathlib import PurePosixPath
 
 import httpx
 from addp_common.client.manager import ManagerClient
@@ -20,7 +18,7 @@ MAX_BYTES = 8 * 1024 * 1024
 
 
 class SourceReader(Protocol):
-    async def read(self, *, token: str, locator: str, storage_ref: str) -> bytes: ...
+    async def read(self, *, token: str, locator: str, storage_ref: str, source_format: str) -> bytes: ...
 
 
 @dataclass(frozen=True)
@@ -33,7 +31,7 @@ class ManagerSourceReader:
 
     base_url: str
 
-    async def read(self, *, token: str, locator: str, storage_ref: str) -> bytes:
+    async def read(self, *, token: str, locator: str, storage_ref: str, source_format: str) -> bytes:
         async with ManagerClient(self.base_url, user_token=token) as manager:
             engines = (await manager.get_engines())["data"]
             # locator 已由 Meta 生成并由调用方绑定到当前 DataItem。Manager 仍负责
@@ -42,7 +40,7 @@ class ManagerSourceReader:
             matches = [e for e in engines if type(e.get("id")) is int and e["id"] == engine_id]
             if len(matches) != 1 or matches[0].get("engine_type") != "rustfs":
                 raise PermissionError
-        return await _read_stream(self.base_url, token, locator, storage_ref)
+        return await _read_stream(self.base_url, token, locator, storage_ref, source_format)
 
 
 @dataclass(frozen=True)
@@ -56,13 +54,13 @@ class InternalSourceReader:
     base_url: str
     path: str = "/api/v1/system/knowledge/source-stream"
 
-    async def read(self, *, token: str, locator: str, storage_ref: str) -> bytes:
-        return await _read_stream(self.base_url, token, locator, storage_ref, self.path)
+    async def read(self, *, token: str, locator: str, storage_ref: str, source_format: str) -> bytes:
+        return await _read_stream(self.base_url, token, locator, storage_ref, source_format, self.path)
 
 
 class UnavailableSourceReader:
-    async def read(self, *, token: str, locator: str, storage_ref: str) -> bytes:
-        raise RuntimeError("No protected PDF source configured")
+    async def read(self, *, token: str, locator: str, storage_ref: str, source_format: str) -> bytes:
+        raise RuntimeError("No protected document source configured")
 
 
 def _locator_engine_id(locator: str) -> int:
@@ -77,8 +75,11 @@ def _locator_engine_id(locator: str) -> int:
 
 
 async def _read_stream(
-    base_url: str, token: str, locator: str, storage_ref: str, path: str = "/api/v1/manager/storage-stream"
+    base_url: str, token: str, locator: str, storage_ref: str, source_format: str,
+    path: str = "/api/v1/manager/storage-stream",
 ) -> bytes:
+    if source_format not in {"pdf", "text", "markdown"}:
+        raise PermissionError
     if not isinstance(locator, str) or not locator or not isinstance(storage_ref, str) or not storage_ref:
         raise PermissionError
     origin = base_url
@@ -105,11 +106,17 @@ async def _read_stream(
         if len(data) != size:
             raise PermissionError
     body = bytes(data)
-    suffix = PurePosixPath(storage_ref).suffix.lower()
-    if suffix == ".pdf":
+    # Meta's canonical format is the authority.  The source reference is only
+    # a locator and must not become a second extension/MIME based registry.
+    if source_format == "pdf":
         if not body.startswith(b"%PDF-"):
             raise PermissionError
-    elif suffix in {".txt", ".md", ".markdown"}:
+    elif source_format in {"text", "markdown"}:
+        # A Meta text fact cannot authorize a PDF response merely because the
+        # PDF bytes are also valid UTF-8.  Reject the conflicting signature
+        # before any parser or index boundary sees the response.
+        if body.startswith(b"%PDF-"):
+            raise PermissionError
         try:
             body.decode("utf-8")
         except UnicodeDecodeError as exc:

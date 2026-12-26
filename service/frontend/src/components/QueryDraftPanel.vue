@@ -22,12 +22,14 @@
         </el-descriptions>
         <el-alert v-if="missing" type="error" :closable="false" :title="text('missing')" />
         <el-alert v-else-if="review.expanded" type="warning" :closable="false" :title="text('warning')" />
-        <el-alert v-if="review.impact?.workbench_review_required" type="warning" :closable="false" :title="text('workbenchImpact')">
+        <el-alert v-if="review.impact?.contract_changed" type="warning" :closable="false" :title="text('contractChanged')">
+          <p class="impact-summary">{{ text('workbenchImpact') }}</p>
           <ul v-if="review.impact.added_output_fields?.length || review.impact.removed_output_fields?.length" class="impact-fields">
             <li v-if="review.impact.added_output_fields?.length">{{ text('addedOutputFields', { fields: review.impact.added_output_fields.join(', ') }) }}</li>
             <li v-if="review.impact.removed_output_fields?.length">{{ text('removedOutputFields', { fields: review.impact.removed_output_fields.join(', ') }) }}</li>
           </ul>
         </el-alert>
+        <el-alert v-else-if="review.impact" type="success" :closable="false" :title="text('contractUnchanged')" />
         <el-checkbox v-for="entry in checks" :key="entry.key" v-model="confirmed[entry.key]" :disabled="missing">
           {{ entry.label }}
         </el-checkbox>
@@ -149,5 +151,6 @@ async function discard() {
 .el-alert { margin-top: 12px; }
 .previous { color: var(--el-text-color-secondary); }
 .el-descriptions { overflow-wrap: anywhere; }
+.impact-summary { margin: 0; }
 .impact-fields { margin: 6px 0 0; padding-left: 20px; }
 </style>

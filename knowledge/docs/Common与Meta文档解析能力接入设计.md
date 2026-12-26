@@ -22,6 +22,12 @@ ADDP 已在 `common/format` 提供 canonical format descriptor、`GetDocumentTex
 
 ## 推荐的调用边界
 
+当前已补充 `knowledge/backend/document_reader_contract.py` 作为合成契约边界。它只接收
+Common/Meta 适配器已经返回的 canonical `format`、完整正文摘要、`truncated` 标志和格式原生
+定位，不包含格式注册表或解析器。正式 Go 适配器接入后，应先把 JSON 结果转换为该契约，再
+执行 Meta 事实、摘要和截断校验。该模块只证明边界行为，不代表 TXT、Markdown、DOCX 或 PPTX
+已经开放正式入库。
+
 ### 第一阶段：先消费 Meta 事实
 
 Knowledge 从 Meta 获取 DataItem 的 `format`、`data_type`、`layout` 和原件摘要，并在进入

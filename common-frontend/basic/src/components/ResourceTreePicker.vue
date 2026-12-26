@@ -377,6 +377,7 @@ let searchRequestSeq = 0
 let engineLoadRequestSeq = 0
 let engineLoadPromise = null
 let searchTimer = null
+let engineLoadFailed = false
 
 const selectedEngine = computed(() => {
   const currentEngineId = selectedEngineIds.value[0] || null
@@ -426,6 +427,11 @@ const loadEngines = () => {
   if (engineLoadPromise) {
     return engineLoadPromise
   }
+  // A failed initial load must stay fail-closed while the selector is open.
+  // Opening the dropdown after the error must not issue a second request or
+  // silently turn a metadata outage into a retry loop. Callers that provide
+  // an explicit retry can invoke this function again after handling the error.
+  engineLoadFailed = false
   const requestSeq = ++engineLoadRequestSeq
   loadingEngines.value = true
   const task = withTransientRetry(() => resourceTreeAdapter.value.listEngines())
@@ -440,6 +446,7 @@ const loadEngines = () => {
     })
     .catch(error => {
       if (requestSeq === engineLoadRequestSeq) {
+        engineLoadFailed = true
         handleError(error)
       }
     })
@@ -456,7 +463,7 @@ const loadEngines = () => {
 }
 
 const handleEngineDropdownVisible = visible => {
-  if (visible && engines.value.length === 0) loadEngines()
+  if (visible && engines.value.length === 0 && !engineLoadFailed) loadEngines()
 }
 
 const engineOptionLabel = engine => (
