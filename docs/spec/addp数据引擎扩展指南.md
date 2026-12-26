@@ -8,9 +8,7 @@ RustFS 使用独立 `engine_type=rustfs`，目录模型为 `service → bucket �
 
 System 插件描述负责登记和动态表单。Meta/Manager 复用对象 Provider 和格式解析器。真实内容读取必须使用 Meta 已确认的单对象 `native_target`、当前租户、启用引擎和精确对象路径，不能以连接探针或 metadata Grant 代替内容授权。同步读取和后台转换分别验收。
 
-`common/engine/plugins/objectstore` 是 S3/RustFS 的唯一协议实现归属。T2 使用 `make test-common-rustfs` 和独占临时 RustFS/PostgreSQL，覆盖对象版本、9 字段/20 行 Parquet、日期、Decimal、ReadSet、连接版本、读取前拒绝、批间撤权回滚和目标变化提示。System Grant/EA/lease 与普通 User Hosted 页面另行验收。
-
-Transfer 首期只支持单对象 bounded/snapshot Parquet→PostgreSQL，沿[精确对象执行授权](addp授权上下文规范.md#525-transfer-单对象导入执行授权)冻结 DataItem、版本和每批 ReadSet。不支持历史版本、目录、多对象或自动初始授权。
+`common/engine/plugins/objectstore` 是唯一 S3/RustFS 协议归属。T2 `make test-common-rustfs` 覆盖对象版本、Parquet、日期、Decimal、ReadSet、连接版本、读取前拒绝、批间撤权回滚和目标变化，System Grant/EA/lease 与普通 User Hosted 另行验收。Transfer 首期只支持单对象 bounded/snapshot Parquet→PostgreSQL，沿[精确对象执行授权](addp授权上下文规范.md#525-transfer-单对象导入执行授权)冻结 DataItem、版本和每批 ReadSet，不支持历史版本、目录、多对象或自动初始授权。
 
 ## FTP／显式 FTPS 接入范围（2026-10-20 正式只读插件）
 
@@ -20,7 +18,7 @@ FTP 使用独立 `engine_type=ftp`，目录模型 `root → directory → file`�
 
 Business 使用固定 SFTPGo 版本和独立 `-ftp` profile，控制端口 2121、被动端口 50000–50009 仅回环绑定，数据目录直接 bind mount 到 `/srv/sftpgo/data/`。初始化器只补缺失样例，不覆盖用户文件、不复制第二套种子目录。宿主 UID 必须可遍历和读取，脚本不递归改权限。T1、双架构 T2、Hosted T4 和个人环境分别记账。
 
-固定本机 `make test-common-ftp` 证据覆盖 FTP/FTPS 根、子目录、文件事实、完整/Range 下载、CSV/JSON/Parquet 解析、卷重建和零残留。Linux ARM64/amd64 首轮曾在重建欢迎响应处 EOF，保留为首败，后续双架构固定源码门禁已解决。协议通过不等于插件登记或 Hosted 页面通过。
+固定本机 `make test-common-ftp` 已覆盖 FTP/FTPS 根、子目录、文件事实、完整/Range 下载、CSV/JSON/Parquet 解析、卷重建和零残留。Linux ARM64/amd64 首轮欢迎响应 EOF 作为首败保留，后续双架构固定源码门禁已解决。协议通过不等于插件登记或 Hosted 页面通过。
 
 ## StarRocks 接入范围（2026-10-20 验收）
 
@@ -28,17 +26,14 @@ StarRocks 使用独立 `engine_type=starrocks`，首期只读 `default_catalog` 
 
 采用 `validated_statement` 单语句路线。首期使用专用 SELECT 账号，不包显式事务，不做客户端插值，参数继续由服务端绑定；写入、DDL、导出、锁定读和多语句均拒绝。目录必须按当前账号的 Information Schema 可见范围过滤，SHOW CREATE/DESC 的字段、主键和键事实分别核对。DECIMAL 以 StarRocks 原生协议长度和精度为准，不能按通用 MySQL 假设。
 
-历史准入曾因显式事务参数预处理失败和 Decimal 协议长度误判未通过，保留为失败证据，不能回退、插值或按结果猜类型。后续固定源码已完成双架构协议、Provider、Business 持久化和 Hosted 普通 User 页面验收，具体作业见[关系型引擎消费验收](testing/scenarios/关系型引擎消费验收.md#starrocks-consumer-flow)。
-
-Business 使用独立 `-starrocks` profile 和独立卷，首选端口 9031/8031/8041。测试使用带归属标签的临时资源并核对零残留，不能操作个人 Business 服务。
+历史准入的事务参数预处理失败和 Decimal 协议长度误判保留为首败，不能回退、插值或按结果猜类型。后续固定源码已完成双架构协议、Provider、Business 持久化和 Hosted 普通 User 页面验收，见[关系型引擎消费验收](testing/scenarios/关系型引擎消费验收.md#starrocks-consumer-flow)。Business 使用独立 `-starrocks` profile、独立卷和 9031/8031/8041 端口，测试资源须带归属标签并零残留，不能操作个人 Business 服务。
 
 ## 一、扩展步骤
 
-1. 对厂商介质或受架构限制的引擎，先做 T5 官方介质、许可、原生启动、驱动和关键 SQL 认证。
-2. 在 `common/engine/plugins/<engine_type>/` 建立插件，实现 `EnginePlugin` 和需要的 `ConnectionSpecProvider`。
-3. 实现对应 Catalog、Facts、Content、Table、Query、Workflow 或 Script provider，并返回 `engine.capabilities/v1`。
-4. 通过 `EngineOrigin()` 加入 general/extension 聚合包，补单元、集成和真实依赖测试。
-5. 让 System、Meta、Manager、Develop、Service、Transfer 通过能力接口自动消费，不在上层按 `engine_type` 复制分支。
+1. 受架构或许可限制的引擎先完成 T5 官方介质、许可、原生启动、驱动和关键 SQL 认证。
+2. 在 `common/engine/plugins/<engine_type>/` 实现 `EnginePlugin`、`ConnectionSpecProvider` 及需要的 Catalog/Facts/Content/Table/Query/Workflow/Script provider，返回 `engine.capabilities/v1`。
+3. 通过 `EngineOrigin()` 加入聚合包，补单元、集成和真实依赖测试。
+4. System、Meta、Manager、Develop、Service、Transfer 只通过能力接口消费，不按 `engine_type` 复制上层分支。
 
 官方介质版本、架构地址和 SHA 只能由 `scripts/lib/<engine>-official-media.sh` 持有。协议断言放 `common/engine/certification/<engine>/`，Release owner 脚本负责介质、夹具和清理。认证通过后仍需独立插件、T2 和 T4，不把协议认证写成平台已支持。
 
