@@ -774,6 +774,20 @@ class SelectModuleGateTest(unittest.TestCase):
             self.assertEqual(0, MODULE.main())
         return env | dict(line.split("=", 1) for line in env_file.read_text().splitlines())
 
+    def test_oceanbase_cluster_registration_uses_only_its_dedicated_release_gate(self):
+        event = self.commit("common/schema/oceanbase_discovery_test.go")
+        release = self.prepare_release(event)
+        changed = MODULE.load_changed_gate(self.repository)
+        with patch.object(changed, "oceanbase_cluster_gate_only", return_value=True), \
+             patch.object(MODULE, "registered_t2_inputs", return_value=("Makefile",)):
+            self.assertTrue(MODULE.select_module(
+                self.repository, "common", release, t2_gate="common-oceanbase-cluster", t2_inputs_only=True,
+            )[0])
+            self.assertFalse(MODULE.select_module(
+                self.repository, "common", release, t2_gate="common-oceanbase", t2_inputs_only=True,
+            )[0])
+            self.assertFalse(MODULE.select_module(self.repository, "agent", release)[0])
+
     def test_release_preserves_image_registration_but_not_platform_coverage(self):
         image = "scripts/ci/select-image-services.py"
         original = (SCRIPT.parents[2] / image).read_text()

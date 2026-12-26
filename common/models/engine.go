@@ -164,6 +164,11 @@ type Engine struct {
 	CreatedAt time.Time `gorm:"column:created_at;autoCreateTime" json:"created_at"`
 	UpdatedAt time.Time `gorm:"column:updated_at;autoUpdateTime" json:"updated_at"`
 
+	// DorisSourceID is populated for read-only Doris replicas returned by System.
+	// Replicas are intentionally excluded from ordinary Meta storage selection because
+	// System does not expose their connection details to Meta.
+	DorisSourceID *uint `gorm:"-" json:"doris_source_id,omitempty"`
+
 	CatalogWarehouses []engineplugin.WarehouseBinding `gorm:"-" json:"catalog_warehouses,omitempty"`
 }
 

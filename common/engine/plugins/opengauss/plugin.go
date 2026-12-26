@@ -129,6 +129,7 @@ func (p *Plugin) Capabilities() plugin.EngineCapabilities {
 			"relation",
 			"timestamp",
 		},
+		BusinessWindow:  plugin.UTCBusinessWindowCapability("postgresql_ast"),
 		IdentifierQuote: `"`,
 		WriterConnector: "postgres_copy",
 	})

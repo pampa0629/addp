@@ -21,6 +21,7 @@
         :active-menu="activeMenu"
         :is-collapsed="effectiveSidebarCollapsed"
         :sidebar-menus="visibleSidebarMenus"
+        :portal-available="Boolean(portalLandingRoute)"
         @menu-select="handleMenuSelect"
         @toggle-collapse="toggleSidebar"
       />
@@ -283,7 +284,7 @@ const visibleModules = computed(() => new Set(Object.entries(visibleSidebarMenus
 const portalLandingRoute = computed(() =>
   ['/portal/home', '/portal/my/applications'].find(path => canOpenPage(path)) || '')
 const visibleGroups = computed(() => MODULE_GROUPS.filter(group =>
-  (group.isPortal && !!portalLandingRoute.value) || group.isApiDocs ||
+  (group.modules.includes('portal') && !!portalLandingRoute.value) || group.isApiDocs ||
   group.modules.some(module => visibleModules.value.has(module))))
 const homeCards = computed(() => {
   const accessible = ALL_HOME_CARDS.filter(card => visibleModules.value.has(card.module))
@@ -418,6 +419,10 @@ const goHome = () => {
 const handleMenuSelect = (index) => {
   if (!index || typeof index !== 'string' || index === '/') {
     goHome()
+    return
+  }
+  if (portalLandingRoute.value && index === portalLandingRoute.value) {
+    openPortal()
     return
   }
   router.push(index)

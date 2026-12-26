@@ -23,6 +23,7 @@ import (
 	"github.com/addp/orchestrator/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 // OrchestrationHandler 编排 API 处理器
@@ -518,6 +519,46 @@ func (h *OrchestrationHandler) GetExecution(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, localizeExecutionFailure(c, exec))
+}
+
+// RecoverExecution 从失败步骤创建一次新的手动恢复执行。
+// @Summary 从失败步骤恢复编排 | Recover orchestration from failed step
+// @Description 只复用已核验的成功上游步骤，原执行保持不变；派发结果不确定、定义变化或成果不可核验时拒绝恢复 | Creates a new execution from one failed step and keeps the source execution immutable
+// @Tags Orchestrator
+// @Produce json
+// @Param id path string true "源执行 UUID | Source execution UUID"
+// @Success 202 {object} map[string]interface{}
+// @Failure 409 {object} models.ErrorResponse "恢复条件不满足或已存在恢复执行 | Recovery is unavailable or already exists"
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["orchestrator.workflow.execute"]
+// @Router /orch-executions/{id}/recover [post]
+// @Security BearerAuth
+func (h *OrchestrationHandler) RecoverExecution(c *gin.Context) {
+	tenantID, ok := requireTenantID(c)
+	if !ok {
+		return
+	}
+	recovery, err := h.executionService.RecoverManual(c.Request.Context(), strings.TrimSpace(c.Param("id")), tenantID, executionActorFromGin(c))
+	if err != nil {
+		if errors.Is(err, service.ErrManualRecoveryUnavailable) {
+			c.JSON(http.StatusConflict, gin.H{"error_code": "manual_recovery_unavailable", "error": commoni18n.T(c, "orchestrator.error.execution_admission_failed")})
+			return
+		}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": commoni18n.T(c, "orchestrator.error.execution_not_found")})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": commoni18n.T(c, "orchestrator.error.execution_admission_failed")})
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{
+		"execution_id":        recovery.Execution.ExecutionID,
+		"source_execution_id": recovery.SourceExecution,
+		"start_step":          recovery.StartStep,
+		"reused_steps":        recovery.ReusedSteps,
+		"status":              recovery.Execution.Status,
+		"idempotent":          recovery.Existing,
+	})
 }
 
 // ListTaskProviders 列出所有已声明 TaskProvider 角色的模块及其当前可用性。

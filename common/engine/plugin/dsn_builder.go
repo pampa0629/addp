@@ -33,8 +33,16 @@ func MySQLStyleDSN(user, password, host string, port int, database string, param
 // PostgreSQLStyleDSN 构建 PostgreSQL 风格的 DSN 字符串
 // 格式：host=xxx port=xxx user=xxx password=xxx dbname=xxx sslmode=xxx
 func PostgreSQLStyleDSN(user, password, host string, port int, database, sslmode string) string {
-	return fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
+	return PostgreSQLStyleDSNWithParameters(user, password, host, port, database, sslmode, nil)
+}
+
+func PostgreSQLStyleDSNWithParameters(user, password, host string, port int, database, sslmode string, parameters map[string]string) string {
+	dsn := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
 		host, port, user, password, database, sslmode)
+	for key, value := range parameters {
+		dsn += fmt.Sprintf(" %s=%s", key, value)
+	}
+	return dsn
 }
 
 // ClickHouseStyleDSN 构建 ClickHouse 风格的 DSN 字符串

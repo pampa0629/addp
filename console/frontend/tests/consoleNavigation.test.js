@@ -15,14 +15,14 @@ describe('Console navigation bridge', () => {
     const zhCn = JSON.parse(readFileSync(new URL('../src/i18n/zh-cn.json', import.meta.url), 'utf8'))
     const en = JSON.parse(readFileSync(new URL('../src/i18n/en.json', import.meta.url), 'utf8'))
 
-    expect(configSource).toContain("key: 'knowledge-ai'")
-    expect(configSource).toContain("label: 'console.groups.knowledgeAi'")
-    expect(configSource).toContain("modules: ['knowledge', 'graph', 'agent']")
+    expect(configSource).toContain("key: 'knowledge-intelligence'")
+    expect(configSource).toContain("label: 'console.groups.knowledgeIntelligence'")
+    expect(configSource).toContain("modules: ['agent', 'knowledge', 'graph']")
     expect(configSource).not.toContain("key: 'agent'")
     expect(configSource).not.toContain("key: 'knowledge'")
     expect(configSource).not.toContain("key: 'graph'")
-    expect(zhCn.console.groups.knowledgeAi).toBe('知识与智能')
-    expect(en.console.groups.knowledgeAi).toBe('Knowledge & Intelligence')
+    expect(zhCn.console.groups.knowledgeIntelligence).toBe('知识与智能组')
+    expect(en.console.groups.knowledgeIntelligence).toBe('Knowledge & Intelligence')
   })
 
   it('separates Catalog domain overview from contextual resource browsing', () => {
@@ -189,7 +189,7 @@ describe('Console navigation bridge', () => {
 
   it('keeps the enterprise Catalog reachable from every Console discovery surface', () => {
     const configSource = readFileSync(new URL('../src/config/portalConfig.js', import.meta.url), 'utf8')
-    expect(configSource).toContain("modules: ['catalog', 'asset']")
+    expect(configSource).toContain("modules: ['catalog', 'asset', 'portal']")
     expect(configSource).toContain("catalog:      '/catalog/entries'")
     expect(configSource).toContain("index: '/catalog/entries'")
     expect(configSource).toContain("index: '/catalog/me/entries'")

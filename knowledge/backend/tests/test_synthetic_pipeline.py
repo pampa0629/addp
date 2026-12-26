@@ -105,6 +105,21 @@ class _MemoryDatabase:
             if row and row["key"] == key and row["state"] == state:
                 return _Result((1,))
             return _Result()
+        if statement.startswith("SELECT generation FROM pdf_generation"):
+            key = params
+            return _Result(
+                rows=tuple(
+                    (generation,)
+                    for generation, row in self.rows.items()
+                    if row["key"] == key and row["state"] in {"failed", "retired"} and not row["writer_open"]
+                )
+            )
+        if statement.startswith("DELETE FROM pdf_generation"):
+            generation = params[0]
+            row = self.rows.get(generation)
+            if row and row["state"] == "retired":
+                del self.rows[generation]
+            return _Result(rowcount=1 if row else 0)
         raise AssertionError(f"unexpected SQL in synthetic contract: {statement}")
 
 
@@ -194,6 +209,14 @@ class TestSyntheticPipeline(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(hits), 1)
             self.assertEqual(hits[0].citation.generation, generation)
             self.assertEqual(hits[0].text, "synthetic knowledge")
+            self.assertEqual(seen, [("/api/v1/system/knowledge/source-stream", "Bearer synthetic-user")])
+
+            # Withdrawal must clear the external index before a later search can
+            # observe a stale generation. This remains a synthetic source only.
+            await knowledge.unlink(access, doc, generation)
+            await knowledge.collect(doc)
+            self.assertEqual(index.removed, [generation])
+            self.assertEqual(await knowledge.search(access, doc, "synthetic"), [])
             self.assertEqual(seen, [("/api/v1/system/knowledge/source-stream", "Bearer synthetic-user")])
 
             access.revoked = True

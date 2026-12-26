@@ -390,6 +390,40 @@ class SelectImageServicesTest(unittest.TestCase):
                     changed = MODULE.changed_paths_from_git(self.repository, before)
                     self.assertEqual(expected, self._select(*changed))
 
+    def test_oceanbase_common_cluster_runner_recipe_does_not_expand_images(self):
+        self.init_history()
+        before_source = MAKEFILE.replace(
+            "\t@$(MAKE) test-python-ci-registration\n",
+            "\t@$(MAKE) test-python-ci-registration\n"
+            "\t@$(MAKE) test-platform-oceanbase-cluster-runner\n",
+            1,
+        ) + (
+            "\n.PHONY: test-common-oceanbase test-common-opengauss\n"
+            "test-common-oceanbase:\n\t@bash scripts/test/common-oceanbase-gate.sh\n\n"
+            "test-platform-oceanbase-cluster-runner:\n"
+            "\t@bash -n scripts/test/platform-oceanbase-cluster.sh\n"
+            "\t@python3 -m unittest scripts/test/platform-oceanbase-cluster_test.py\n"
+        )
+        after_source = before_source.replace(
+            ".PHONY: test-common-oceanbase test-common-opengauss",
+            ".PHONY: test-common-oceanbase test-common-oceanbase-cluster test-common-opengauss",
+        ).replace(
+            "test-common-oceanbase:\n\t@bash scripts/test/common-oceanbase-gate.sh\n\n",
+            "test-common-oceanbase:\n\t@bash scripts/test/common-oceanbase-gate.sh\n\n"
+            "test-common-oceanbase-cluster: ## dedicated gate\n"
+            "\t@bash scripts/test/common-oceanbase-cluster-gate.sh\n\n",
+        ).replace(
+            "test-platform-oceanbase-cluster-runner:\n"
+            "\t@bash -n scripts/test/platform-oceanbase-cluster.sh\n",
+            "test-platform-oceanbase-cluster-runner:\n"
+            "\t@bash -n scripts/test/platform-oceanbase-cluster.sh\n"
+            "\t@bash -n scripts/test/common-oceanbase-cluster-gate.sh\n"
+            "\t@set +e; ADDP_OCEANBASE_3NODE_RUNNER=0 bash scripts/test/common-oceanbase-cluster-gate.sh >/dev/null 2>&1; test $$? -eq 2\n",
+        )
+        base = self.commit("Makefile", before_source)
+        head = self.commit("Makefile", after_source)
+        self.assertEqual(set(), MODULE.changed_image_paths(self.repository, base, head))
+
     def test_new_python_backend_test_keeps_only_product_inputs(self):
         self.init_history()
         original = (".PHONY: test test-copilot test-go\n" + MAKEFILE

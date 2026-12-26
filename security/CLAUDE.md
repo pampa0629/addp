@@ -6,6 +6,8 @@ Security 是敏感类型、分类、等级、检测器、发现、资源评估�
 - 字段级出口与含 Graph 的纳管／退出屏障见下文 Owner 契约。Transfer bounded snapshot 的独立 `export` 已接入 PostgreSQL、MongoDB 原始记录执行器。
 - 用户在 Manager 或 Develop 发起 ProtectionAccessRequest，显式选预览、查询或两者。另一名有权用户一次审批，原子生成各出口的 ProtectionExemption，不扩大已有 Manager 授权。按用户和字段最长 30 天。Projection v5 保留默认决策与限时 `allow`，到期、撤销、评估换版或主体不符时 Owner 本地回落。用途约束与其他主体类型待定。
 
+用户控制面更新、发现 Worker 写入、Projection 编译和 Owner 回执属于不同动作。`security.protection_projection.update` 仅用于回执确认，Discovery Worker 不开放用户级写入或覆盖权限。统一映射见[数据创建、写入与覆盖权限契约](../docs/spec/authorization/数据创建写入覆盖权限契约.md)。
+
 [模块边界](#边界) · [运行角色](#运行角色) · [启动迁移](#数据库启动所有权) · [缓存与角色验收](#缓存角色资格与文件交付验收) · [早期保护验收](../docs/spec/testing/evidence/Security保护策略与交付验收.md#早期保护验收结论与缺口)
 
 ## 边界

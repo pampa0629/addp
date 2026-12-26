@@ -33,7 +33,7 @@
 同一主题的概念、规范、操作和待办按下方主题分组。验收层级以[标准入口](spec/addp测试与验收规范.md#三标准入口)和固定版本的实际结果为准。
 
 - **目录与术语**　[概念文档](concepts/) · [规范文档](spec/) · [术语表](concepts/addp术语表.md) · [核心对象 ER 图（元模型）](concepts/addp核心对象ER图（元模型）.md)
-- **身份与授权**　[授权上下文规范](spec/addp授权上下文规范.md) · [权限与角色发布规范](spec/addp权限与角色发布规范.md) · [OAuth 授权规范](spec/addp%20OAuth授权规范.md) · [System IAM 数据模型与迁移规范](../system/docs/IAM数据模型与迁移规范.md) · [System OAuth 与 Fosite 实现说明](../system/docs/OAuth与Fosite实现说明.md) · [IAM 三员初始化操作指南](guide/addp%20IAM三员初始化操作指南.md)
+- **身份与授权**　[授权上下文规范](spec/addp授权上下文规范.md) · [权限与角色发布规范](spec/addp权限与角色发布规范.md) · [数据创建、写入与覆盖权限契约](spec/authorization/数据创建写入覆盖权限契约.md) · [OAuth 授权规范](spec/addp%20OAuth授权规范.md) · [System IAM 数据模型与迁移规范](../system/docs/IAM数据模型与迁移规范.md) · [System OAuth 与 Fosite 实现说明](../system/docs/OAuth与Fosite实现说明.md) · [IAM 三员初始化操作指南](guide/addp%20IAM三员初始化操作指南.md)
 - **目录与扫描**　[元数据体系图](concepts/addp元数据体系图.md) · [企业资源目录体系图](concepts/addp企业资源目录体系图.md) · [企业资源目录实现规范](spec/addp企业资源目录实现规范.md) · [数据项体系图](concepts/addp数据项体系图.md) · [数据类型和格式体系图](concepts/addp数据类型和格式体系图.md) · [元数据扫描机制规范](spec/addp元数据扫描机制规范.md)
 - **任务与治理**　[任务体系规范](spec/addp任务体系规范.md) · [数据服务消费与数据应用规范](spec/addp数据服务消费与数据应用规范.md) · [数据质量规范](spec/addp数据质量规范.md) · [数据血缘能力规范](spec/addp数据血缘能力规范.md) · [资源回收（Cleanup）体系规范](spec/addp-cleanup体系规范.md)
 - **格式与存储**　[数据类型与文件格式扩展指南](spec/addp数据类型与文件格式扩展指南.md) · [数据项探测器规范](spec/addp数据项探测器规范.md) · [元数据 attributes 规范](spec/addp元数据attributes规范.md) · [数据类型与格式能力规范](spec/addp数据类型与格式能力规范.md) · [内容 I/O 抽象规范](spec/addp内容IO抽象规范.md) · [内置数据类型与文件格式规范](spec/addp内置数据类型与文件格式规范.md) · [Iceberg REST Catalog 接入验收清单](plan/Iceberg接入验收清单.md)

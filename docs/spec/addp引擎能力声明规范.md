@@ -277,6 +277,7 @@ System 生成 `capabilities_view` 的 `summary`、`sections` 和 `json_view`，�
 - 普通查询以 `QueryRuntimeProvider.PrepareQuery()` 为唯一入口，QueryAnalysis 受 `schema_coverage` 约束。联邦须 `FederatedQueryRuntimeProvider` 及非空 `runtime_api`。`TableResultProvider` 和 `QueryReadSessionProvider` 分别与 `compute.query.table_result`、`compute.query.read_session` 双向匹配。禁在查询未支持时声明写表结果，会话须从同一 PreparedQuery 打开。
 - `QueryDefinitionChecker`／`TableWriteDefinitionChecker` 为可选离线接口，无 capability 开关。缺接口为 unknown。只用已存结构，不调用 PreparedQuery、实时 Catalog 或采样，也不证明实例可执行。
 - `compute.query.parameters.supported=true` 要求每种声明语言实际绑定类型化值，并拒绝缺失、未知或未使用参数。
+- `compute.query.business_window` 用于 Develop SQL 业务窗口时，必须同时声明 `relation` 与 `timestamp` 参数类型，`boundary` 固定为 `[start,end)`，`timezone` 固定为 `UTC`，并给出非空的 `relation_binding` 与去重的 `source_types`。当前 PostgreSQL、openGauss 和 KingbaseES 使用 `postgresql_ast` 关系绑定，连接会话须显式采用 UTC。
 - 编译期 workflow 须 `WorkflowRuntimeProvider`。外部 `addp.workflow/v1` Runtime 由唯一 `HTTPWorkflowRuntimeProvider` 消费，按[注册探测][doc6]核验。Script 须 `ScriptRuntimeProvider`。Inference 须 `InferenceRuntimeProvider`、`runtime_api="addp.inference/v1"` 及非空 `operations`。
 
 - [Provider](addp引擎插件接口规范.md) 反向校验覆盖目录模型／浏览／Facts／动态采样、具体 Store、变更流、普通／联邦／图查询及各 Runtime。实现须声明能力，`StoreProvider` marker 自身无开关。

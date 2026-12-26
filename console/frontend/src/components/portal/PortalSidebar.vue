@@ -61,6 +61,13 @@
           </el-sub-menu>
         </template>
       </template>
+      <el-menu-item
+        v-if="activeGroupKey === 'asset' && portalAvailable"
+        index="/portal/home"
+      >
+        <el-icon><Shop /></el-icon>
+        <span>{{ t('console.modules.portal.label') }}</span>
+      </el-menu-item>
     </el-menu>
   </el-aside>
 </template>
@@ -68,7 +75,7 @@
 <script setup>
 import { ref, computed, nextTick, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Fold, Expand } from '@element-plus/icons-vue'
+import { Fold, Expand, Shop } from '@element-plus/icons-vue'
 
 const { t } = useI18n()
 
@@ -78,6 +85,7 @@ const props = defineProps({
   activeMenu: { type: String, default: '/' },
   isCollapsed: { type: Boolean, default: false },
   sidebarMenus: { type: Object, required: true },
+  portalAvailable: { type: Boolean, default: false },
 })
 
 defineEmits(['menu-select', 'toggle-collapse'])

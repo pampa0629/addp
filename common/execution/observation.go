@@ -139,7 +139,7 @@ func diagnosticScalar(value interface{}) interface{} {
 }
 
 // This set contains only observation fields, not an Owner Permission registry.
-var diagnosticMetadataScalars = strings.Fields(`source_srid target_srid extent_srid min_zoom max_zoom total_tiles generated_tiles cached_tiles failed_tiles stop_reason target_schema target_table target_kind target_geometry_column row_count_estimate analyze_executed storage_type catalog_nodes_scanned items_scanned fields_scanned finding_count quality_score recovery_reason recovered_from_execution_id recovery_attempt recovery_consecutive_failures recovery_not_before recovery_circuit_state`)
+var diagnosticMetadataScalars = strings.Fields(`source_srid target_srid extent_srid min_zoom max_zoom total_tiles generated_tiles cached_tiles failed_tiles stop_reason target_schema target_table target_kind target_geometry_column row_count_estimate analyze_executed storage_type catalog_nodes_scanned items_scanned fields_scanned finding_count quality_score recovery_reason recovered_from_execution_id recovery_attempt recovery_start_step recovery_reused_steps recovery_develop_outputs_verified recovery_consecutive_failures recovery_not_before recovery_circuit_state`)
 
 func safeExecutionMetadata(metadata models.JSONMap) (models.JSONMap, bool) {
 	result := models.JSONMap{}

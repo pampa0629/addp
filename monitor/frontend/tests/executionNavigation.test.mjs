@@ -120,3 +120,10 @@ test('professional details use one shared route outside the failure panel and pr
  assert.match(source, /query: \{ \.\.\.route.query, \.\.\.location.query \}/)
  assert.doesNotMatch(source, /:owner-route|buildDevelopQueryExecutionRoute/)
 })
+
+test('recovered executions expose a UUID link back to the source execution', () => {
+ const source = readFileSync(new URL('../src/views/ExecutionList.vue', import.meta.url), 'utf8')
+ assert.match(source, /currentExecution\.retry_of_execution_id/)
+ assert.match(source, /openRelatedExecution\(currentExecution\.retry_of_execution_id\)/)
+ assert.match(source, /function openRelatedExecution\(executionID\)/)
+})

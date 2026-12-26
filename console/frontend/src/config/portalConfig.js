@@ -1,5 +1,5 @@
 import {
-  Coin, Reading, Tools, Folder, Shop, ChatDotRound, Memo, Setting,
+  Coin, Reading, Tools, Folder, ChatDotRound, Memo, Setting,
   Upload, Box, DataAnalysis, Grid, CircleCheck, Edit, Link, Operation, DataLine,
   List, Connection, Search, Document, Share, DataBoard, Odometer, Plus,
   TrendCharts, SortDown, FolderOpened, Warning, Monitor, Notebook,
@@ -15,9 +15,8 @@ export const MODULE_GROUPS = [
   { key: 'data-prepare', label: 'console.groups.dataPrepare', icon: Coin,         modules: ['transfer', 'meta', 'security', 'manager'] },
   { key: 'data-govern',  label: 'console.groups.dataGovern',  icon: Reading,      modules: ['standard', 'modeling', 'quality', 'ontology'] },
   { key: 'dev-monitor',  label: 'console.groups.devMonitor',  icon: Tools,        modules: ['develop', 'service', 'workbench', 'orchestrator', 'monitor'] },
-  { key: 'asset',        label: 'console.groups.asset',       icon: Folder,       modules: ['catalog', 'asset'] },
-  { key: 'portal',       label: 'console.groups.portal',      icon: Shop,         modules: [], isPortal: true },
-  { key: 'knowledge-ai', label: 'console.groups.knowledgeAi', icon: Collection, modules: ['knowledge', 'graph', 'agent'] },
+  { key: 'asset',        label: 'console.groups.asset',       icon: Folder,       modules: ['catalog', 'asset', 'portal'] },
+  { key: 'knowledge-intelligence', label: 'console.groups.knowledgeIntelligence', icon: ChatDotRound, modules: ['agent', 'knowledge', 'graph'] },
   { key: 'api-docs',     label: 'console.groups.apiDocs',     icon: Memo,         modules: [], isApiDocs: true },
   { key: 'system',       label: 'console.groups.system',      icon: Setting,      modules: ['system'] },
 ]

@@ -314,6 +314,9 @@ func validateComputeCapabilities(p EnginePlugin, compute *ComputeCapabilities) e
 		if err := validateQueryParameterCapability(p.Type(), compute.Query); err != nil {
 			return err
 		}
+		if err := validateBusinessWindowCapability(p.Type(), compute.Query); err != nil {
+			return err
+		}
 	}
 	if compute.Workflow != nil && compute.Workflow.Supported {
 		if _, ok := p.(WorkflowRuntimeProvider); !ok {
@@ -396,6 +399,47 @@ func validateQueryParameterCapability(engineType string, query *QueryCapability)
 	}
 	if seenTypes["relation"] && !seenLanguages["sql"] {
 		return fmt.Errorf("%s declares relation query parameters without sql language", engineType)
+	}
+	return nil
+}
+
+func validateBusinessWindowCapability(engineType string, query *QueryCapability) error {
+	if query == nil || query.BusinessWindow == nil {
+		return nil
+	}
+	capability := query.BusinessWindow
+	if !capability.Supported {
+		return fmt.Errorf("%s declares business window without supported=true", engineType)
+	}
+	if query.Parameters == nil || !Contains(query.Parameters.Types, "relation") || !Contains(query.Parameters.Types, "timestamp") {
+		return fmt.Errorf("%s business window requires relation and timestamp query parameter types", engineType)
+	}
+	if capability.Boundary != "[start,end)" {
+		return fmt.Errorf("%s declares unsupported business window boundary %q", engineType, capability.Boundary)
+	}
+	if capability.Timezone != "UTC" {
+		return fmt.Errorf("%s business window timezone must be UTC", engineType)
+	}
+	if capability.MinimumPrecision <= 0 {
+		return fmt.Errorf("%s business window minimum precision must be positive", engineType)
+	}
+	if capability.RelationBinding == "" {
+		return fmt.Errorf("%s business window relation binding is missing", engineType)
+	}
+	if len(capability.SourceTypes) == 0 {
+		return fmt.Errorf("%s business window source types are missing", engineType)
+	}
+	seen := make(map[string]struct{}, len(capability.SourceTypes))
+	for _, sourceType := range capability.SourceTypes {
+		switch sourceType {
+		case "timestamp_without_timezone", "timestamp_with_timezone":
+		default:
+			return fmt.Errorf("%s declares unsupported business window source type %q", engineType, sourceType)
+		}
+		if _, ok := seen[sourceType]; ok {
+			return fmt.Errorf("%s declares duplicate business window source type %q", engineType, sourceType)
+		}
+		seen[sourceType] = struct{}{}
 	}
 	return nil
 }

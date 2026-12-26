@@ -15,6 +15,7 @@ import (
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/execution/executiontest"
 	commonModels "github.com/addp/common/models"
+	managerauthorization "github.com/addp/manager/internal/authorization"
 	"github.com/addp/manager/internal/models"
 	managerprotection "github.com/addp/manager/internal/protection"
 	"github.com/addp/manager/internal/repository"
@@ -612,6 +613,24 @@ func TestTaskExecuteResponseUsesStandardExecutionShape(t *testing.T) {
 	}
 }
 
+func TestManagedArtifactExecutionPermissionSeparatesCreateAndOverwrite(t *testing.T) {
+	tests := []struct {
+		name      string
+		overwrite bool
+		want      string
+	}{
+		{name: "new result uses create", want: managerauthorization.PermissionManagerDerivedArtifactCreate},
+		{name: "explicit refresh uses update", overwrite: true, want: managerauthorization.PermissionManagerDerivedArtifactUpdate},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := managedArtifactExecutionPermission(test.overwrite); got != test.want {
+				t.Fatalf("permission = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestTaskExecuteModel3DTilesRequiresConfirmationForExistingResult(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := newTaskProviderHandlerTestDB(t)
@@ -976,7 +995,10 @@ func TestUserTaskExecuteModel3DGLBFreezesCurrentActor(t *testing.T) {
 			handler.SetModel3DGLBTaskService(newGLBTaskServiceWithNFSFacts(repo))
 			router := gin.New()
 			if authenticated {
-				router.Use(func(c *gin.Context) { setTenantAuthContextForTest(c, 7, 31); c.Next() })
+				router.Use(func(c *gin.Context) {
+					setTenantAuthContextWithPermissionsForTest(c, 7, 31, managerauthorization.PermissionManagerDerivedArtifactCreate)
+					c.Next()
+				})
 			}
 			router.POST("/tasks/:task_type/:id/execute", handler.TaskExecute)
 			response := executeTaskProviderRequest(t, router, "/tasks/"+commonExecution.TaskTypeModel3DGLBGeneration+"/"+strconv.FormatUint(uint64(task.ID), 10)+"/execute", "{}")

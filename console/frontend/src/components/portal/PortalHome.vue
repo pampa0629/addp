@@ -75,7 +75,16 @@
       </div>
     </div>
 
-    <!-- 所有模块（折叠） -->
+    <!-- 模块关系与数据流，置于首页内容和所有模块之间 -->
+    <ModuleFlowMap
+      v-if="hasAccessibleModules && !activeGroup"
+      :home-cards="homeCards"
+      :portal-available="portalAvailable && (!activeGroup || activeGroup === 'asset')"
+      @module-click="navigateToModule"
+      @portal-click="$emit('portal-click')"
+    />
+
+    <!-- 所有模块（保留原入口） -->
     <div v-if="hasAccessibleModules" class="section">
       <div class="section-header" @click="allModulesExpanded = !allModulesExpanded">
         <h3 class="section-title">{{ t('console.home.allModules') }}</h3>
@@ -111,6 +120,7 @@
         </el-card>
       </div>
     </div>
+
   </div>
 </template>
 
@@ -122,6 +132,7 @@ import {
   Upload, Box, DataAnalysis, Link, Edit, Share, CircleCheck, Operation,
   Connection,
 } from '@element-plus/icons-vue'
+import ModuleFlowMap from './ModuleFlowMap.vue'
 import client from '../../api/client'
 import { fetchPortalStatus, STATUS_REQUESTS } from '../../utils/portalStatus'
 import { consoleRouteAccess } from '@common-ui'
@@ -148,6 +159,8 @@ const userDisplayName = computed(() =>
   t('console.welcome.defaultName')
 )
 const hasAccessibleModules = computed(() => props.homeCards.length > 0 || props.portalAvailable)
+
+const allModulesExpanded = ref(false)
 
 // ─── 状态快照 ────────────────────────────────────────────────────────────────
 
@@ -313,10 +326,6 @@ function recentVisitLabel(item) {
   const pageTitle = item.title || t(item.label)
   return item.subject ? `${pageTitle} · ${item.subject}` : pageTitle
 }
-
-// ─── 折叠所有模块 ────────────────────────────────────────────────────────────
-
-const allModulesExpanded = ref(false)
 
 // ─── 场景点击 ────────────────────────────────────────────────────────────────
 
@@ -544,7 +553,7 @@ onMounted(() => {
   color: var(--el-color-primary);
 }
 
-/* 所有模块折叠区 */
+/* 所有模块保留原来的入口列表 */
 .cards-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -580,4 +589,5 @@ onMounted(() => {
   margin: 0;
   line-height: 1.4;
 }
+
 </style>

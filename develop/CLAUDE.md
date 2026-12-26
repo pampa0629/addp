@@ -201,7 +201,7 @@ Trino 即时查询在创建执行前，若协调器明确报告等待结束时�
 
 #### 任务输入与编排端口
 
-参数唯一定义 `content.query_parameters[]`、`type=relation`、可选 `default.locator`、裸参数名和执行覆盖规则统一见[TaskProvider 参数契约](../docs/spec/tasks/TaskProvider接口.md#标准响应体)，例如关系参数 `activities` 写作 `FROM activities`。Develop 要求参数绑定、查询 Runtime 与目标位于同一个显式声明 `compute.query.parameters.types=relation` 的 PostgreSQL 方言 Engine，当前包括 PostgreSQL 与 openGauss；`content.query` 只保存单条只读 `SELECT`，不保存其他模块专有 ID。声明 `content.business_window` 的 SQL 任务还必须使用直接时间字段和 `[start,end)` 条件，生产定时执行从父批次生成窗口参数。
+参数唯一定义 `content.query_parameters[]`、`type=relation`、可选 `default.locator`、裸参数名和执行覆盖规则统一见[TaskProvider 参数契约](../docs/spec/tasks/TaskProvider接口.md#标准响应体)，例如关系参数 `activities` 写作 `FROM activities`。Develop 要求参数绑定、查询 Runtime 与目标位于同一个显式声明 `compute.query.parameters.types=relation` 的 PostgreSQL 方言 Engine，当前包括 PostgreSQL、openGauss 与 KingbaseES；声明业务窗口的 Engine 还必须提供 `timestamp` 参数和 UTC `[start,end)` 能力。`content.query` 只保存单条只读 `SELECT`，不保存其他模块专有 ID。声明 `content.business_window` 的 SQL 任务还必须使用直接时间字段和 `[start,end)` 条件，生产定时执行从父批次生成窗口参数。
 
 TaskProvider 将每个关系参数声明为 ResourceLocator 资源输入，没有默认绑定时才要求调用方提供；编排写入另行声明必填 `target_locator`。`input_ui_schema.<参数名>` 使用 `control=resource_tree_picker`，按参数保存顺序暴露独立输入端口，供 Orchestrator 使用任务默认表或分别绑定不同直接上游的稳定 ResourceLocator 输出，不得要求用户手写输出模板。
 

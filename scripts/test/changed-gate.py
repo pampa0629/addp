@@ -185,6 +185,69 @@ OCEANBASE_VM = "test-platform-oceanbase-local-vm-runner"
 OCEANBASE_SCRIPTS = frozenset("scripts/test/platform-oceanbase-" + suffix for suffix in (
     "cluster.sh", "cluster_test.py", "local-vm.sh", "local-vm-package.sh", "local-vm_test.py",
 ))
+OCEANBASE_CLUSTER_GATE_FILES = frozenset({
+    ".github/workflows/release-and-t2-gates.yml",
+    "Makefile",
+    "docs/spec/testing/CI作业选择与专项预算.md",
+    "meta/backend/internal/service/catalog_feed_concurrency_test.go",
+    "scripts/ci/check-t2-ci-registration_test.py",
+    "scripts/ci/select-module-gate_test.py",
+    "scripts/test/common-oceanbase-cluster-gate.sh",
+    "scripts/test/platform-oceanbase-cluster.sh",
+    "scripts/test/platform-oceanbase-cluster_test.py",
+})
+OCEANBASE_CLUSTER_GATE_REQUIRED = frozenset({
+    "Makefile",
+    "meta/backend/internal/service/catalog_feed_concurrency_test.go",
+    "scripts/test/common-oceanbase-cluster-gate.sh",
+})
+
+
+def oceanbase_cluster_gate_only(repository: Path, files: list[str], base: str,
+                                head: str | None = None) -> bool:
+    """Keep a dedicated three-node gate registration out of unrelated platform jobs."""
+    changed = set(files)
+    if (not head or not changed <= OCEANBASE_CLUSTER_GATE_FILES
+            or not OCEANBASE_CLUSTER_GATE_REQUIRED <= changed):
+        return False
+    runner_files = [path for path in files if path in OCEANBASE_SCRIPTS | {"Makefile"}]
+    if not oceanbase_runner_only(repository, runner_files, base, head):
+        return False
+    workflow_diff = subprocess.check_output(
+        ["git", "diff", "--unified=0", "--no-renames", f"{base}...{head}", "--",
+         ".github/workflows/release-and-t2-gates.yml"],
+        cwd=repository, text=True,
+    )
+    if any(line.startswith("-") and not line.startswith("---")
+           for line in workflow_diff.splitlines()):
+        return False
+    workflow_additions = (
+        "+      oceanbase_cluster: ${{ steps.oceanbase_cluster.outputs.run }}",
+        "+      - name: Select OceanBase three-node Common and Meta inputs",
+        "+  common-oceanbase-cluster:",
+        "+    name: Common and Meta OceanBase three-node concurrency (dedicated runner)",
+        "+        run: make test-common-oceanbase-cluster",
+    )
+    runs_on_fragments = (
+        "+    runs-on: [linux, oceanbase-3node]",
+        "+    runs-on: [self-hosted, linux, oceanbase-3node]",
+    )
+    if (not all(fragment in workflow_diff for fragment in workflow_additions)
+            or not any(fragment in workflow_diff for fragment in runs_on_fragments)):
+        return False
+    try:
+        meta_test = subprocess.check_output(
+            ["git", "show", f"{head}:meta/backend/internal/service/catalog_feed_concurrency_test.go"],
+            cwd=repository, text=True,
+        )
+        cluster_script = subprocess.check_output(
+            ["git", "show", f"{head}:scripts/test/platform-oceanbase-cluster.sh"],
+            cwd=repository, text=True,
+        )
+    except subprocess.CalledProcessError:
+        return False
+    return ("TestCatalogFeedConcurrentAppend" in meta_test
+            and "-test.run '^TestCatalogFeedConcurrentAppend$'" in cluster_script)
 
 
 def oceanbase_runner_added(before: str, after: str) -> bool:
@@ -198,15 +261,42 @@ def oceanbase_runner_added(before: str, after: str) -> bool:
         r"scripts/test/platform-oceanbase-local-vm-package\.sh\n"
         r"\t@python3 -m unittest scripts/test/platform-oceanbase-local-vm_test\.py\n\n", after,
     )
-    if (not block or OCEANBASE_VM in before or before.count(OCEANBASE_CLUSTER) != 3
-            or after.count(phony + " " + OCEANBASE_VM + "\n") != 1):
+    if block and OCEANBASE_VM not in before and before.count(OCEANBASE_CLUSTER) == 3 \
+            and after.count(phony + " " + OCEANBASE_VM + "\n") == 1:
+        platform = re.search(r"(?m)^test-platform-checks:\n(?:\t[^\n]*\n)+", before)
+        if not platform or not any(line == caller or line.startswith(caller + " ")
+                                   for line in platform[0].splitlines()):
+            return False
+        restored = after[:block.start()] + after[block.end():]
+        for line in (phony, caller):
+            restored = restored.replace(f"\n{line} {OCEANBASE_VM}\n", f"\n{line}\n", 1)
+        return restored == before
+
+    # The Common/Meta three-node gate reuses the existing dedicated runner
+    # target. Its Makefile change is independent of product image recipes and
+    # must not force a complete image plan.
+    common_target = "test-common-oceanbase-cluster"
+    common_script = "scripts/test/common-oceanbase-cluster-gate.sh"
+    common_block = re.search(
+        rf"(?m)^{common_target}:(?: ## [^\n$\\]*)?\n"
+        rf"\t@bash {re.escape(common_script)}\n\n", after,
+    )
+    added_runner_checks = (
+        f"\t@bash -n {common_script}\n"
+        f"\t@set +e; ADDP_OCEANBASE_3NODE_RUNNER=0 bash {common_script} "
+        ">/dev/null 2>&1; test $$? -eq 2\n"
+    )
+    if (not common_block or re.search(rf"(?m)^{common_target}:", before)
+            or after.count(added_runner_checks) != 1):
         return False
     platform = re.search(r"(?m)^test-platform-checks:\n(?:\t[^\n]*\n)+", before)
-    if not platform or caller not in platform[0].splitlines():
+    if not platform or not any(line == caller or line.startswith(caller + " ")
+                               for line in platform[0].splitlines()):
         return False
-    restored = after[:block.start()] + after[block.end():]
-    for line in (phony, caller):
-        restored = restored.replace(f"\n{line} {OCEANBASE_VM}\n", f"\n{line}\n", 1)
+    restored = after[:common_block.start()] + after[common_block.end():]
+    restored = restored.replace(added_runner_checks, "", 1)
+    restored = restored.replace("test-common-oceanbase test-common-oceanbase-cluster test-common-opengauss",
+                                "test-common-oceanbase test-common-opengauss", 1)
     return restored == before
 
 
@@ -735,6 +825,7 @@ def guidance_document(path: str) -> bool:
     return (path in {"AGENTS.md", "CLAUDE.md", "docs/projects/hunan-bigdata/AGENTS.md",
                      "docs/projects/guoneng/AGENTS.md"}
             or path in MODULE_DOCUMENTATION or path in MODULE_GUIDE_PATHS
+            or path.startswith("knowledge/docs/") and path.endswith(".md")
             or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md")))
 
 
@@ -1599,7 +1690,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             scope = "documentation"
             platform_checks = "documentation"
         elif (build_registration_only(files) or standalone_package_only(repository, files, base, head)
-              or oceanbase_runner_only(repository, files, base, head)):
+              or oceanbase_runner_only(repository, files, base, head)
+              or oceanbase_cluster_gate_only(repository, files, base, head)):
             platform_checks = "build-registration"
         elif book_only(files):
             scope = "documentation"
@@ -2330,12 +2422,19 @@ def main() -> int:
             if any(path.startswith(DATA_GOVERNANCE_BOOK_ROOT) for path in files):
                 MODULE_GATE.run_steps([MODULE_GATE.Step("book T0", ("make", "test-book"), repository)], args.dry_run)
             return 0
-        if oceanbase_runner_only(repository, files, args.base_ref or "HEAD"):
+        base_ref = args.base_ref or "HEAD"
+        is_cluster_gate_only = oceanbase_cluster_gate_only(repository, files, base_ref, "HEAD")
+        if oceanbase_runner_only(repository, files, base_ref) or is_cluster_gate_only:
             if not args.dry_run:
-                validate_documentation(repository, args.base_ref or "HEAD", files)
+                validate_documentation(repository, base_ref, files)
             targets = ["test-python-ci-registration", "test-build-registration", OCEANBASE_CLUSTER]
-            if any(path.startswith("scripts/test/platform-oceanbase-local-vm") for path in files) or (
-                "Makefile" in files or OCEANBASE_VM in (repository / "Makefile").read_text()
+            # The real three-node gate is dispatched by release-and-t2-gates.
+            # Platform consistency only needs its registration and local
+            # runner-contract checks, so it must not expand the full module plan.
+            if not is_cluster_gate_only and (
+                any(path.startswith("scripts/test/platform-oceanbase-local-vm") for path in files)
+                or "Makefile" in files
+                or OCEANBASE_VM in (repository / "Makefile").read_text()
             ):
                 targets.append(OCEANBASE_VM)
             MODULE_GATE.run_steps([MODULE_GATE.Step("OceanBase T0", ("make", *targets), repository)], args.dry_run)

@@ -787,15 +787,29 @@ async def set_member(library: ID, membership: ID, body: MemberInput, ctx: Curren
     "/{library}/members",
     openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
     summary="列出知识库成员 | List library members",
-    description="返回知识库内直接成员及角色，成员身份详情仍由 System 提供。 | List direct members and roles. System remains the source of member identity details.",
+    description="返回维护者和知识库内直接成员及角色，成员身份详情仍由 System 提供。 | List the owner and direct library members with roles. System remains the source of member identity details.",
 )
 async def members(library: ID, ctx: Current) -> list[Member]:
     access = ctx.access
     await access.library(library, False)
     rows = await (
         await access.db.execute(
-            "SELECT membership,role FROM library_member WHERE tenant=%s AND library=%s ORDER BY membership",
-            (access.user.tenant_id, library),
+            """
+            SELECT membership, role FROM (
+                SELECT owner_membership AS membership, 'owner' AS role
+                FROM library
+                WHERE tenant=%s AND id=%s
+                UNION ALL
+                SELECT m.membership, m.role
+                FROM library_member m
+                WHERE m.tenant=%s AND m.library=%s
+                  AND m.membership <> (
+                      SELECT owner_membership FROM library WHERE tenant=%s AND id=%s
+                  )
+            ) visible
+            ORDER BY membership
+            """,
+            (access.user.tenant_id, library, access.user.tenant_id, library, access.user.tenant_id, library),
         )
     ).fetchall()
     return [Member(membership=str(row[0]), role=row[1]) for row in rows]

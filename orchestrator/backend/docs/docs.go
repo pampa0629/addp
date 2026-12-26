@@ -193,6 +193,51 @@ const docTemplateorchestrator = `{
                 ]
             }
         },
+        "/orch-executions/{id}/recover": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "只复用已核验的成功上游步骤，原执行保持不变；派发结果不确定、定义变化或成果不可核验时拒绝恢复 | Creates a new execution from one failed step and keeps the source execution immutable",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Orchestrator"
+                ],
+                "summary": "从失败步骤恢复编排 | Recover orchestration from failed step",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "源执行 UUID | Source execution UUID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "409": {
+                        "description": "恢复条件不满足或已存在恢复执行 | Recovery is unavailable or already exists",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "orchestrator.workflow.execute"
+                ]
+            }
+        },
         "/orchestrations": {
             "get": {
                 "security": [

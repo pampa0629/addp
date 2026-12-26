@@ -21,7 +21,12 @@ _HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _UNSAFE_HTML = re.compile(r"<(?:script|style)\b[^>]*>.*?</(?:script|style)\s*>", re.IGNORECASE | re.DOTALL)
 _HTML_TAG = re.compile(r"</?[A-Za-z][^>\n]*>")
 _UNSAFE_LINK = re.compile(
-    r"(\]\(\s*)(?:javascript|vbscript|data):[^)]*(\))", re.IGNORECASE
+    r"(\]\(\s*)(?:"
+    r"j\s*a\s*v\s*a\s*s\s*c\s*r\s*i\s*p\s*t"
+    r"|v\s*b\s*s\s*c\s*r\s*i\s*p\s*t"
+    r"|d\s*a\s*t\s*a"
+    r")\s*:[^)]*(\))",
+    re.IGNORECASE | re.DOTALL,
 )
 
 

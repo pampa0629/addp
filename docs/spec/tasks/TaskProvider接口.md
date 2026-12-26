@@ -103,7 +103,7 @@ System 发布时用公共校验器逐项核对上表后缀及占位符，拒人�
 | --- | --- |
 | `string`、`integer`、`number`、`boolean` | SQL `:name`、Cypher `$name`、MQL `{"$param":"name"}` |
 | `timestamp` | SQL `:name`。值为 RFC3339 时间，运行时按驱动参数传递。`business_window` 的起止参数必须使用该类型，不能设置默认值。 |
-| `relation` | 仅 PostgreSQL 方言 SQL 未加引号且未限定 schema 的裸名，不与同作用域 CTE 重名。首期支持 PostgreSQL 与 openGauss。默认值 `{ "locator": "<ResourceLocator>" }` 只能指向 `execution_config.engine_id` 的既有表 |
+| `relation` | 仅 PostgreSQL 方言 SQL 未加引号且未限定 schema 的裸名，不与同作用域 CTE 重名。当前支持 PostgreSQL、openGauss 与 KingbaseES。默认值 `{ "locator": "<ResourceLocator>" }` 只能指向 `execution_config.engine_id` 的既有表 |
 
 按保存顺序派生 `input_ui_schema.<name>.order` 和详情契约。无参数返回闭合空契约。已存默认值（含 `false`、`0` 和空串）进入 `input_defaults`，无默认值的参数列为必填。Copilot 可提议任意子集和默认值，须与候选文本同响应校验回填，用户保存才生效。
 
@@ -111,7 +111,7 @@ System 发布时用公共校验器逐项核对上表后缀及占位符，拒人�
 
 ### Develop SQL 业务窗口
 
-SQL 任务可以声明 `content.business_window`，用于消费 Orchestrator 冻结的业务批次。首期要求 `source_parameter` 指向 `type=relation` 的查询参数，`time_column` 使用未加引号的直接字段标识符，`start_parameter` 和 `end_parameter` 使用 `type=timestamp`。`boundary` 固定为 `[start,end)`。
+SQL 任务可以声明 `content.business_window`，用于消费 Orchestrator 冻结的业务批次。PostgreSQL、openGauss 与 KingbaseES 的引擎能力声明必须同时支持 `relation`、`timestamp` 和 UTC 业务窗口。要求 `source_parameter` 指向 `type=relation` 的查询参数，`time_column` 使用未加引号的直接字段标识符，`start_parameter` 和 `end_parameter` 使用 `type=timestamp`。`boundary` 固定为 `[start,end)`。
 
 ```json
 {

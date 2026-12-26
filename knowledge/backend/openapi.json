@@ -2322,7 +2322,7 @@
     },
     "/api/v1/knowledge/libraries/{library}/members": {
       "get": {
-        "description": "返回知识库内直接成员及角色，成员身份详情仍由 System 提供。 | List direct members and roles. System remains the source of member identity details.",
+        "description": "返回维护者和知识库内直接成员及角色，成员身份详情仍由 System 提供。 | List the owner and direct library members with roles. System remains the source of member identity details.",
         "operationId": "members_api_v1_knowledge_libraries__library__members_get",
         "parameters": [
           {
