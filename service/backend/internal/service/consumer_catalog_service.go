@@ -199,10 +199,10 @@ func BuildQueryConsumerDescriptor(service *models.QueryService, supportsContains
 // service. OGC API Features is an independent protocol and must not require
 // ADDP's native REST query endpoint to be enabled.
 func BuildOGCConsumerDescriptor(service *models.QueryService, supportsContains bool) (*models.ConsumerDescriptor, error) {
-	if service == nil || service.ID == 0 || !service.IsOGCFeaturesEnabled() {
-		return nil, fmt.Errorf("%w: OGC Features is not enabled", ErrInvalidConsumerContract)
+	if service == nil || service.ID == 0 {
+		return nil, fmt.Errorf("%w: query service identity is missing", ErrInvalidConsumerContract)
 	}
-	if err := ValidateQueryPublicationContract(service); err != nil {
+	if err := ValidateOGCConsumerContract(service); err != nil {
 		return nil, err
 	}
 	spatial := consumerSpatialContract(service)
@@ -254,6 +254,21 @@ func BuildOGCConsumerDescriptor(service *models.QueryService, supportsContains b
 		accessMode = "public"
 	}
 	return &models.ConsumerDescriptor{SchemaVersion: models.ConsumerDescriptorSchemaVersion, Ref: models.ConsumerServiceReference{ServiceType: models.ConsumerServiceTypeQuery, ServiceID: service.ID}, Title: service.Title, Description: service.Description, Status: "active", AccessMode: accessMode, ContractFingerprint: fingerprint, ProtocolFingerprints: map[string]string{"ogc_features": fingerprint}, Operations: []models.ConsumerOperation{operation}, InputContract: input, OutputContract: output}, nil
+}
+
+// ValidateOGCConsumerContract validates OGC Features before persistence assigns
+// the service ID needed by the public descriptor.
+func ValidateOGCConsumerContract(service *models.QueryService) error {
+	if service == nil || !service.IsOGCFeaturesEnabled() {
+		return fmt.Errorf("%w: OGC Features is not enabled", ErrInvalidConsumerContract)
+	}
+	if err := ValidateQueryPublicationContract(service); err != nil {
+		return err
+	}
+	if consumerSpatialContract(service) == nil {
+		return fmt.Errorf("%w: OGC Features requires a spatial output contract", ErrInvalidConsumerContract)
+	}
+	return nil
 }
 
 // ValidateQueryConsumerContract is the single publication invariant shared by

@@ -91,7 +91,7 @@ func (s *QueryServiceService) candidate(ctx context.Context, live *models.QueryS
 		}
 	}
 	if q.IsOGCFeaturesEnabled() {
-		if _, err = BuildOGCConsumerDescriptor(&active, false); err != nil {
+		if err = ValidateOGCConsumerContract(&active); err != nil {
 			return nil, err
 		}
 	}
