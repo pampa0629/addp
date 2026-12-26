@@ -411,7 +411,7 @@
       "kind": "normative",
       "path": "docs/spec/addp智能体Tool开放规范.md",
       "anchor": "同批 Tool 按模型返回顺序进入唯一 Runtime 调用路径",
-      "commit": "ff4cafe17a7b4eee8f5b35ba04b196255dd1087a",
+      "commit": "e215411a530ff047c1e7d5bef79d8777a715268b",
       "sha256": "cc416d2696cbcc4c944f0b3473bba40e0168209302eb4fad6f44610443300d5a",
       "use": {
         "zh-cn": "复核新草稿搜索、构建、显式预检与澄清的选择顺序。暂停或失败后不得调用同批后续工具。",
