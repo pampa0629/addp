@@ -13,15 +13,16 @@ import (
 )
 
 type ResourceSpec struct {
-	Engine      *commonModels.Engine
-	Locator     *resourcetree.ResourceLocator
-	Kind        string
-	Format      string
-	Name        string
-	Entrypoint  string
-	WriteMode   string
-	ContentType string
-	Metadata    commonModels.JSONMap
+	Engine             *commonModels.Engine
+	Locator            *resourcetree.ResourceLocator
+	Kind               string
+	Format             string
+	Name               string
+	Entrypoint         string
+	WriteMode          string
+	RequestedWriteMode string
+	ContentType        string
+	Metadata           commonModels.JSONMap
 }
 
 func ResolveSource(spec ResourceSpec) (Source, error) {
@@ -55,19 +56,52 @@ func ResolveTarget(spec ResourceSpec) (Target, *resourcetree.ResourceLocator, er
 	} else {
 		targetLocator.Type = resourcetree.TypeFile
 	}
-	writeMode := strings.TrimSpace(spec.WriteMode)
-	if writeMode == "" {
-		writeMode = WriteModeCreate
+	writeMode, requestedWriteMode, err := normalizeWriteModes(spec.WriteMode, spec.RequestedWriteMode)
+	if err != nil {
+		return Target{}, nil, err
 	}
 	return Target{
-		Kind:        spec.Kind,
-		Format:      spec.Format,
-		Name:        spec.Name,
-		WriteMode:   writeMode,
-		ContentType: spec.ContentType,
-		Access:      access,
-		Metadata:    spec.Metadata.Clone(),
+		Kind:               spec.Kind,
+		Format:             spec.Format,
+		Name:               spec.Name,
+		WriteMode:          writeMode,
+		RequestedWriteMode: requestedWriteMode,
+		ContentType:        spec.ContentType,
+		Access:             access,
+		Metadata:           spec.Metadata.Clone(),
 	}, targetLocator, nil
+}
+
+// normalizeWriteModes separates the public user request from the provider
+// action. Existing callers that pass replace are interpreted as overwrite
+// while new workflow callers should use RequestedWriteMode explicitly.
+func normalizeWriteModes(physical, requested string) (string, string, error) {
+	physical = strings.ToLower(strings.TrimSpace(physical))
+	requested = strings.ToLower(strings.TrimSpace(requested))
+	if requested == "" {
+		switch physical {
+		case "", WriteModeCreate:
+			return WriteModeCreate, UserWriteModeCreate, nil
+		case WriteModeReplace:
+			return WriteModeReplace, UserWriteModeOverwrite, nil
+		default:
+			return "", "", fmt.Errorf("target write mode must be create or overwrite")
+		}
+	}
+	switch requested {
+	case UserWriteModeCreate:
+		if physical != "" && physical != WriteModeCreate {
+			return "", "", fmt.Errorf("requested create target cannot use replace")
+		}
+		return WriteModeCreate, UserWriteModeCreate, nil
+	case UserWriteModeOverwrite:
+		if physical != "" && physical != WriteModeReplace {
+			return "", "", fmt.Errorf("requested overwrite target must use replace")
+		}
+		return WriteModeReplace, UserWriteModeOverwrite, nil
+	default:
+		return "", "", fmt.Errorf("requested write mode must be create or overwrite")
+	}
 }
 
 func ResolveObjectStoreTarget(connInfo plugin.ConnectionInfo, bucket, objectOrPrefix, kind string) (Access, error) {

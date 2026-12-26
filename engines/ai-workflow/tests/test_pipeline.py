@@ -350,6 +350,7 @@ def test_api_catalog_dispatch_and_status(tmp_path):
         (lambda req: req["workflow_def"]["tasks"][1]["params"].update(scale=3), 400),
         (lambda req: req["workflow_def"]["tasks"][1]["params"].update(image={"$ref":"load","port":"missing"}), 400),
         (lambda req: req["workflow_def"]["tasks"][2]["params"]["access_plan"]["target"].update(write_mode="replace"), 403),
+        (lambda req: req["workflow_def"]["tasks"][2]["params"]["access_plan"]["target"].update(requested_write_mode="overwrite"), 403),
         (lambda req: req.update(input_data={"path":"/tmp"}), 400),
     ]:
         request = json.loads(json.dumps(body))

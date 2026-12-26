@@ -12,6 +12,7 @@ from addp_common.workflow_access import (
     require_access_plan,
     require_source_plan,
     require_target_plan,
+    requested_write_mode,
     stage_source_file,
     stage_source_directory,
     target_child_file_plan,
@@ -99,6 +100,33 @@ def test_local_file_create_and_replace(tmp_path):
     plan["target"]["write_mode"] = "replace"
     publish_target_file(source, plan)
     assert target.read_bytes() == b"second"
+
+
+def test_requested_write_mode_is_frozen_and_legacy_replace_is_derived(tmp_path):
+    plan = _plan(tmp_path / "source.las", tmp_path / "target.copc.laz")
+    assert requested_write_mode(plan) == "create"
+    plan["target"]["requested_write_mode"] = "create"
+    target_only = {"schema_version": plan["schema_version"], "target": plan["target"]}
+    require_target_plan({"access_plan": target_only})
+    plan["target"]["write_mode"] = "replace"
+    plan["target"]["requested_write_mode"] = "overwrite"
+    require_target_plan({"access_plan": {"schema_version": plan["schema_version"], "target": plan["target"]}})
+    assert requested_write_mode(plan) == "overwrite"
+
+    legacy = _plan(tmp_path / "source.las", tmp_path / "legacy.copc.laz", write_mode="replace")
+    assert requested_write_mode(legacy) == "overwrite"
+    require_target_plan({"access_plan": {"schema_version": legacy["schema_version"], "target": legacy["target"]}})
+
+
+@pytest.mark.parametrize(
+    "requested, physical",
+    [("create", "replace"), ("overwrite", "create"), ("invalid", "create")],
+)
+def test_requested_write_mode_must_match_physical_provider_mode(tmp_path, requested, physical):
+    plan = _plan(tmp_path / "source.las", tmp_path / "target.copc.laz", write_mode=physical)
+    plan["target"]["requested_write_mode"] = requested
+    with pytest.raises(WorkflowAccessError, match="requested_write_mode"):
+        require_target_plan({"access_plan": plan})
 
 
 def _object_source(kind, key, *, entrypoint=None):

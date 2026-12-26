@@ -1,6 +1,6 @@
 # ADDP 工作流结果命名与写入模式专题
 
-本文整理工作流产生正式结果时的命名、创建、覆盖、重复执行和失败恢复边界。本文是待评审方案，未改变现有 API、数据库、权限或运行服务。
+本文整理工作流产生正式结果时的命名、创建、覆盖、重复执行和失败恢复边界。方案已确认，当前按兼容路径分阶段落地，不改变数据库表结构或运行服务默认行为。
 
 ## 一、问题与目标
 
@@ -24,7 +24,7 @@
 
 - Develop 工作流绑定已经把 `target_name` 作为执行参数，并能合并任务默认参数和单次执行覆盖参数。
 - 目标资源已经使用 `target_parent_locator` 与 `target_name` 组成稳定目标身份。
-- 通用工作流适配器已经声明 `write_mode`，现有公开枚举包含 `create` 和 `replace`。
+- 通用工作流适配器已将公开枚举统一为 `create` 和 `overwrite`。旧定义中的 `replace` 在 Develop 边界归一化为 `overwrite`，Provider 仍使用物理 `replace`。
 - 部分跨模块任务契约已经使用 `overwrite` 表达业务写入意图，并在运行时映射为 Provider 的 `replace`。
 - System 的引擎访问授权已经区分 `create`、`overwrite` 等动作，且明确创建权限不自动推出读取或覆盖权限。
 - 任务执行规范已经要求执行输入冻结、结果未知时先核清原操作、禁止未经证据重发外部效果。
@@ -32,7 +32,7 @@
 ### 需要统一的缺口
 
 - `replace` 在部分工作流中仍被当作公开写入模式，容易让用户把技术动作理解为覆盖授权。
-- Model3D 和 AI Workflow 的保存算子当前仍将 `create` 作为硬性模式，尚未接入统一的用户写入模式校验。
+- Model3D 和 AI Workflow 的保存算子仍只开放 `create`，会显式拒绝已冻结的 `overwrite`，等待实际覆盖授权入口接入。
 - Orchestrator 可以冻结执行契约和上游输出引用，但尚未有专门的目标名称与写入模式覆盖对象。
 - 任务定义、单次执行请求、执行记录和结果记录对名称与写入模式的职责还没有在一处固定。
 - 现有测试缺少目标名称覆盖后的冻结、已存在目标冲突、覆盖权限拒绝与撤权、重试对账等场景。
@@ -111,7 +111,7 @@
 
 结果记录只在实际提交证据明确后登记正式结果身份。它至少包含执行身份、输出端口、目标身份摘要、内容摘要、Provider 提交回执、产生时间和血缘引用。
 
-结果记录不能由“Provider 返回成功”单独推断。Owner 需要提交目标存在性、版本或原子提交回执。回执未知时结果记录保持 `unknown` 或 `pending_reconciliation`，不发布为成功，也不通过再次写入来猜测结果。
+结果记录不能由“Provider 返回成功”单独推断。Owner 需要提交目标存在性、版本或原子提交回执。回执未知时主执行状态仍保持 `unknown`，写入回执单独标记 `reconciliation_stage=required`，不发布为成功，也不通过再次写入来猜测结果。
 
 ## 四、命名规则
 
@@ -174,7 +174,7 @@ Provider 的 `replace` 只能在 Owner 已经确认用户 `overwrite` 权限后�
 
 ### 6.3 提交结果未知
 
-如果 Provider 调用已发出但回执丢失，执行进入 `unknown` 或 `pending_reconciliation`。Owner 必须按原 `provider_operation_id`、目标身份和版本条件查询原操作结果。
+如果 Provider 调用已发出但回执丢失，执行进入 `unknown`，写入回执标记 `reconciliation_stage=required`。Owner 必须按原 `provider_operation_id`、目标身份和版本条件查询原操作结果。
 
 在对账完成前禁止再次提交、自动换名、自动覆盖或创建新的物理操作。对账明确为未提交后，是否允许同一 execution 继续尝试要由 Owner 的恢复契约决定。对账明确已提交后，只补写结果记录和审计，不重复写入。
 
@@ -233,15 +233,15 @@ Provider 的 `replace` 只能在 Owner 已经确认用户 `overwrite` 权限后�
 
 验证应分别覆盖 Develop、Orchestrator、Model3D、AI Workflow、System/IAM 的实际消费者。确定性测试通过不替代真实权限、编排和 Provider 提交验收。
 
-## 十一、待评审事项与推进顺序
+## 十一、已确认的取舍与推进顺序
 
-以下内容需要在实现公共契约前收敛。
+本轮已确认以下取舍，后续实现按此执行。
 
 - 是否把现有任务定义中的 `target_name` 正式改名为 `target_name_suggestion`，还是保留字段名并在文档中明确其仅为默认建议。
-- `overwrite` 是否作为所有可写工作流的统一公开模式，还是仅由已经具备覆盖语义的 Owner 逐步接入。
-- 目标版本条件是否作为首版必填能力，还是先由 Owner 在写入事务内核对当前版本。
-- 任务追踪是否新增专门的 `pending_reconciliation` 状态，还是复用现有 `unknown` 并增加对账阶段字段。
-- IAM 是否沿现有 `overwrite` 动作直接提供 Model3D、AI Workflow 和 Orchestrator 的写入证明，还是先由 Develop 的既有写入入口统一代办。
+- `overwrite` 作为统一公开模式，但只有实际接入覆盖核验的 Owner 才能开放执行。
+- 首版不要求用户提交版本号，由实际写入处在同一事务或 CAS 中核对目标当前版本，后续再增加可选 `expected_target_version`。
+- 任务追踪复用 `unknown` 主状态，写入回执增加对账阶段字段，不新增 `pending_reconciliation` 主状态。
+- IAM 由通用覆盖核验入口提供写入证明，Model3D、AI Workflow 和 Orchestrator 分别在自身 Owner 边界接入，不把 Provider 能力当成授权。
 
 建议的实施顺序如下。
 
@@ -251,4 +251,13 @@ Provider 的 `replace` 只能在 Owner 已经确认用户 `overwrite` 权限后�
 4. Develop 与 Orchestrator 接入统一执行请求。
 5. Model3D 与 AI Workflow 接入 Owner 侧保存校验和真实回执。
 6. 补齐 Swagger、双语文档、确定性测试和编排验收。
+
+## 十二、当前已落地的兼容实现
+
+- `common/engine/workflowaccess` 同时保存用户请求模式 `requested_write_mode` 和 Provider 物理模式 `write_mode`，并校验两者只能按 `create -> create`、`overwrite -> replace` 映射。
+- Develop 接受旧工作流中的 `write_mode=replace`，在进入通用解析器前转换为用户模式 `overwrite`，新公开参数只展示 `create`、`overwrite`。
+- `common/execution` 提供写入契约冻结、目标身份摘要、重试目标不变校验和未知回执对账记录 helper，复用现有 `execution_config`、`metadata` JSON 字段。
+- Model3D 与 AI Workflow 在保存前检查 `requested_write_mode`，当前覆盖请求稳定拒绝，避免把 Provider 的原子替换能力误当成用户覆盖授权。
+
+上述实现已补充 Develop、Common、Model3D 和 AI Workflow 的确定性测试。AI Workflow 的完整 Python 测试仍依赖本机未安装的 `opentelemetry`，以静态编译和可运行的 Model3D 针对性测试作为当前本地证据，完整依赖环境留给 CI。
 

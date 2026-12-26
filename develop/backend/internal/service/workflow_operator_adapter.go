@@ -254,7 +254,7 @@ func requireMountedCreate(spec *workflowOperatorAdapterSpec) {
 		case "target_resource":
 			p.UIConfig["engine_families"] = []string{"file"}
 		case "write_mode":
-			p.Enum = []string{workflowaccess.WriteModeCreate}
+			p.Enum = []string{workflowaccess.UserWriteModeCreate}
 		}
 	}
 }
@@ -463,7 +463,7 @@ func conversionAdapterSpec(
 		}),
 		resourceIdentityParameter("target_parent_locator", "目标父节点 ResourceLocator"),
 		resourceIdentityParameter("target_name", "目标名称"),
-		{Name: "write_mode", Type: "string", Required: true, Default: "create", Enum: []string{"create", "replace"}, Description: "目标写入模式"},
+		{Name: "write_mode", Type: "string", Required: true, Default: "create", Enum: []string{"create", "overwrite"}, Description: "用户目标写入模式。overwrite 需要当前目标覆盖权限"},
 	}
 	public = append(public, options...)
 	optionNames := make([]string, 0, len(options))
