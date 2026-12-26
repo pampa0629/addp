@@ -81,6 +81,66 @@ func TestListFormatPluginHostsKeepsOnlyActiveBuiltinGeopythonRuntimes(t *testing
 	}
 }
 
+func TestApproveRuntimeBoundTableFormatAllowsExternalOverride(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	sqlDB.SetMaxOpenConns(1)
+	if err = db.AutoMigrate(&models.Engine{}); err != nil {
+		t.Fatal(err)
+	}
+	ddl, err := migration.EmbeddedSQL.ReadFile("sql/000337_format_plugin_activation.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range strings.Split(string(ddl), ";") {
+		if strings.HasPrefix(strings.TrimSpace(stmt), "CREATE TABLE") {
+			if err = db.Exec(strings.ReplaceAll(stmt, "system.", "")).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	const pluginID = "vendor.orc-runtime"
+	const version = "1.0.0"
+	digest := "sha256:" + strings.Repeat("c", 64)
+	engine := models.Engine{
+		Name:             "Runtime table host",
+		EngineType:       "geopython_workflow",
+		RuntimeRegistrar: "addp-geopython",
+		IsBuiltin:        true,
+		LifecycleState:   models.EngineLifecycleActive,
+		ConnectionStatus: models.EngineConnectionOnline,
+	}
+	capabilities := fmt.Sprintf(`{"extensions":{"format_plugins":[{"plugin_id":%q,"version":%q,"manifest_digest":%q,"protocol":"%s"}]}}`, pluginID, version, digest, format.ExternalTableProtocol)
+	capabilityValue := models.JSONString(capabilities)
+	engine.Capabilities = &capabilityValue
+	if err := db.Create(&engine).Error; err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := format.ParseExternalTableRelease(strings.NewReader(fmt.Sprintf(`{"protocol":"%s","descriptor":{"id":%q,"version":%q,"format":"orc","data_type":"table","layouts":["single"],"identification":{"extensions":[".orc"]}}}`, format.ExternalTableProtocol, pluginID, version)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		return repository.ApproveFormatDeployment(tx, engine.ID, manifest, digest)
+	}); err != nil {
+		t.Fatalf("runtime-bound table approval = %v", err)
+	}
+	var count int64
+	if err := db.Table("format_plugin_deployments").Where("engine_id = ? AND format_id = ?", engine.ID, "orc").Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("orc deployments = %d, want 1", count)
+	}
+}
+
 func TestTenantFormatActivationAgainstPostgres(t *testing.T) {
 	db, _ := moduleRegistryTestDB(t)
 	a := iam.Tenant{Code: "format-test-a", Name: "Format A"}

@@ -1,5 +1,7 @@
 package format
 
+import "github.com/addp/common/datatype"
+
 // FormatCapabilitySnapshot 是由静态 descriptor 和当前进程插件接口断言派生的诊断视图。
 //
 // 它不是格式事实源；业务调用方需要可执行能力时应直接调用 Get*Provider / Get*Reader。
@@ -52,6 +54,22 @@ type FormatImplementationSnapshot struct {
 func (s FormatImplementationSnapshot) requiresRuntime() bool {
 	return s.RuntimeFormatDetector || s.RuntimeContainerSlice || s.RuntimeContainerInfo ||
 		s.RuntimeTable || s.RuntimeMediaInfo || s.RuntimeScopeTableReader || s.RuntimeScopeTableWriter
+}
+
+// AllowsExternalTableRuntimeOverride reports whether the current built-in
+// format is a single-file table whose executable reader is bound to a
+// controlled runtime. System may use this fact to approve an explicitly
+// activated external table implementation with the same canonical format ID.
+// Other built-in formats remain reserved to the in-process implementation.
+func AllowsExternalTableRuntimeOverride(formatType FormatType) bool {
+	snapshot, ok := GetFormatCapabilitySnapshot(formatType)
+	if !ok || !snapshot.RuntimeBound || !snapshot.Implementations.RuntimeTable {
+		return false
+	}
+	if snapshot.Descriptor.DataType != datatype.Table || len(snapshot.Descriptor.Layouts) != 1 {
+		return false
+	}
+	return snapshot.Descriptor.Layouts[0] == LayoutSingle
 }
 
 func ListFormatCapabilitySnapshots() []FormatCapabilitySnapshot {

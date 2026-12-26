@@ -121,6 +121,19 @@ func TestListRuntimeBoundFormatCapabilitySnapshots(t *testing.T) {
 	}
 }
 
+func TestAllowsExternalTableRuntimeOverride(t *testing.T) {
+	for _, formatType := range []FormatType{FormatFeather, FormatORC} {
+		if !AllowsExternalTableRuntimeOverride(formatType) {
+			t.Fatalf("%s should allow an external runtime table override", formatType)
+		}
+	}
+	for _, formatType := range []FormatType{FormatCSV, FormatParquet, FormatKML} {
+		if AllowsExternalTableRuntimeOverride(formatType) {
+			t.Fatalf("%s should keep its built-in format identity reserved", formatType)
+		}
+	}
+}
+
 func TestFormatCapabilitySnapshotReportsPLYDynamic3DProviders(t *testing.T) {
 	snapshot, ok := GetFormatCapabilitySnapshot(FormatPLY)
 	if !ok {
