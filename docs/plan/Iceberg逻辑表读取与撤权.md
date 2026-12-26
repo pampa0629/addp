@@ -62,13 +62,13 @@ Manager、DuckDB 各 12 组，Spark 4 组。拒绝时 Manager 403、执行入口
 
 #### RustFS 完整部署读取与撤权
 
-[Hosted 48514210938](https://github.com/pampa0629/addp/actions/runs/48514210938/job/149039948547) `c4b78a56a7cb1178a12b1ada7bc420c255074df7` 的 `iceberg-rustfs-table-read` 使用 Polaris 1.9.1、RustFS 1.0.5。管理员在 Console 选 `IcebergRustFS`，绑定 `lake-fixture/warehouse` 得 201。Meta 登记后按项签发 `read`。普通用户复现本节浏览器矩阵，首屏 20 行、双引擎各 41 行。撤权后 System 与旧游标均 403，双引擎结果 HTTP 200 但授权阶段失败，均无行。清理通过、Infra 零残留。[RustFS 冲突联验](Iceberg分片隔离与空间出口.md#rustfs-已有-grant-的接入与改绑冲突) · [原始回执](https://github.com/pampa0629/addp/actions/runs/48514210938/artifacts/16392480260)
+[Hosted 48514210938](https://github.com/pampa0629/addp/actions/runs/48514210938/job/149039948547) `c4b78a56a7cb1178a12b1ada7bc420c255074df7` 的 `iceberg-rustfs-table-read` 已覆盖 Polaris/RustFS 登记、按项 `read`、首屏和双引擎 41 行。撤权后 System、旧游标和双引擎均无行，清理和 Infra 零残留。[RustFS 冲突联验](Iceberg分片隔离与空间出口.md#rustfs-已有-grant-的接入与改绑冲突) · [原始回执](https://github.com/pampa0629/addp/actions/runs/48514210938/artifacts/16392480260)
 
 #### 同名表重建与旧快照过期联验
 
 MinIO 和 RustFS 均用精确表读权、同一普通用户、Manager 原游标和 Develop DuckDB 多页查询。以下两项只验 DuckDB 查询路径。
 
-[前六次尝试](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/docs/plan/Iceberg%E6%8E%A5%E5%85%A5%E9%AA%8C%E6%94%B6%E6%B8%85%E5%8D%95.md#L139-L150)均未完成全链路。前两轮缺隔离 Compose 项目名。第三轮 HTTP 200 但执行 failed，公开接口不返回原始错误。随后两次因镜像源不可达未装上 filelock，浏览器未起。切换官方 PyPI 后，旧游标 409，重签时触发 `access_grant_relation_exists`。验证旧 Grant 拒读后须由管理员显式撤销，再签发新 Grant。
+[前六次尝试](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/docs/plan/Iceberg%E6%8E%A5%E5%85%A5%E9%AA%8C%E6%94%B6%E6%B8%85%E5%8D%95.md#L139-L150)只保留为历史缺口，主要问题是隔离 Compose 项目、执行失败和镜像依赖，不能计为通过。最终规则已确认：旧游标 409 或 `preview_source_refresh_required` 后只能刷新当前快照，旧 Grant 拒读时管理员必须显式撤销，再签发新 Grant，不能同参复活。
 
 [Hosted 47596700856](https://github.com/pampa0629/addp/actions/runs/47596700856/job/145915269319) `f77c6fbf502832884bdea9d72d001645ee248ce3` 在独占 Polaris 和 MinIO 通过，官方 PyPI 构建成功。
 
@@ -79,4 +79,4 @@ GeoParquet、MinIO Parquet 追加分片和 Iceberg 双引擎撤权均回归通�
 
 #### RustFS 同名表重建与旧快照过期
 
-[Hosted 48702865084](https://github.com/pampa0629/addp/actions/runs/48702865084/job/149706566817) `57a798c0e1f03975b3e1e6f9122e12609748ffab` 在独占 Polaris 和 RustFS 完成上述两项，覆盖旧游标 409、同次 DuckDB 失败无行、当前首屏 200、旧权拒读和新权单行恢复。另验登记与改绑冲突，双引擎各读 41 行，撤权后新查询和原游标均拒绝。浏览器 1 项通过，清理通过、Infra 零残留。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/48702865084/artifacts/16485392255) ZIP 摘要和 CRC 已核对。
+[Hosted 48702865084](https://github.com/pampa0629/addp/actions/runs/48702865084/job/149706566817) `57a798c0e1f03975b3e1e6f9122e12609748ffab` 已覆盖 RustFS 同名表重建、旧游标 409、旧权拒读、新权单行恢复、登记/改绑冲突、双引擎各 41 行及撤权。浏览器、清理和 Infra 零残留通过。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/48702865084/artifacts/16485392255) ZIP 摘要和 CRC 已核对。
