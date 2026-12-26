@@ -1015,7 +1015,10 @@ func (s *QueryServiceService) convertToDTO(service *models.QueryService) *models
 			dto.ConsumerImpact = &models.QueryConsumerImpact{
 				ContractFingerprint:             descriptor.ContractFingerprint,
 				ProtocolFingerprints:            descriptor.ProtocolFingerprints,
+				RestEnabled:                     service.IsRESTAPIEnabled(),
+				OGCFeaturesEnabled:              service.IsOGCFeaturesEnabled(),
 				AddressStable:                   true,
+				TitleChangeAffectsConsumers:     false,
 				OfflineTemporarilyUnavailable:   true,
 				SourceGrantRevocationStopsQuery: true,
 			}

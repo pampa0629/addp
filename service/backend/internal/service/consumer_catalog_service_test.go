@@ -85,6 +85,17 @@ func TestBuildQueryConsumerDescriptorSupportsRESTOnlyOGCOnlyAndBoth(t *testing.T
 			if descriptor.ContractFingerprint == "" {
 				t.Fatal("missing aggregate fingerprint")
 			}
+			if tc.ogc {
+				if descriptor.ProtocolFingerprints["ogc_features"] == "" {
+					t.Fatal("missing OGC Features protocol fingerprint")
+				}
+				if !tc.rest && (descriptor.Operations[0].Key != "ogc_features" || descriptor.Operations[0].Method != "GET") {
+					t.Fatalf("unexpected OGC operation: %#v", descriptor.Operations)
+				}
+			}
+			if tc.rest && descriptor.ProtocolFingerprints["rest_api"] == "" {
+				t.Fatal("missing ADDP REST protocol fingerprint")
+			}
 		})
 	}
 }
