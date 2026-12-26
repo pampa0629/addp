@@ -75,15 +75,11 @@ Infra 生命周期管理独立发现进程，Business 和开发启动幂等确�
 
 ## Trino 484 普通表只读连接器
 
-Trino 接受 PostgreSQL、MySQL、ClickHouse、StarRocks 和下述封存 Doris 副本。Doris 2.1.0 可在 Develop 中直连，但[同名换表实验](../docs/spec/testing/evidence/引擎与空间计算历史证据.md#doris-210-同名换表实验)中，读锁和分片限制都未能阻止读取替换视图。请勿将 Doris 登记为 MySQL 或 StarRocks 来接入 Trino。
+Trino 484 只接入已登记、已批准且可证明当前身份的 PostgreSQL、MySQL、ClickHouse、StarRocks 和封存 Doris 副本。Doris 不能伪装为 MySQL 或 StarRocks。完整联邦读取、来源绑定和保护条件见[查询运行与联邦执行规范](../docs/spec/providers/查询运行与联邦执行.md#联邦查询准备与保护读取计划)。
 
-独立 `-trino` 用同一 Dockerfile、固定双架构镜像和自带 JDK 构建验收，见[引擎证据](../docs/spec/testing/evidence/引擎与空间计算历史证据.md)。PG 插件保留上游 [484 原始实现](https://github.com/trinodb/trino/blob/484/plugin/trino-postgresql/src/main/java/io/trino/plugin/postgresql/CollationAwareQueryBuilder.java) 许可证（源 SHA-256 `0535cf91a9756dde53b4d11103e41e1c7b54351c8e4fd2739d66198da7a4294a`），命名表读取统一 `FROM ONLY`，仅含普通表自身行。PG／MySQL 在实际 JDBC 连接核表并持有事务，取消时尝试中止等锁语句。聚合、连接、Top N 由 Trino 执行，关闭下推。部署需只读账号、静态 catalog、协调器 TLS 和 Develop 回调。
+### 部署与配置边界
 
-空间查询直接使用字段名。PostgreSQL 的 PostGIS geometry 沿用原生映射，MySQL 的空间列由同一镜像中的 MySQL 连接器按 JDBC 类型映射为 Trino `Geometry`。读取时将 MySQL 的小端 SRID 和 WKB 组装为与 PostGIS 相同的 EWKB 输入，普通二进制列仍为 `varbinary`。例如同一投影坐标系内可使用 `ST_Intersects(r.geom, f.geometry)`。函数按平面坐标计算，联查前须确认坐标系与单位一致，连接器不重投影。原先手写的 MySQL 空间列 `substr` 和 WKB 解码应移除。
-
-在仓库外准备配置目录并将目录权限设为 `0700`，在 `business/.env` 设置绝对路径 `TRINO_CONFIG_DIR`。目录包含 `coordinator.json`、`sources.json`、`catalog/`、`config.properties`、`access-control.properties`、`readonly.properties`、`coordinator.p12` 和 `client-ca.crt`。容器以 Trino 用户读取这些只读挂载，目录内直接挂载的文件须可由该用户读取。协调器配置使用容器 HTTPS `8443`，证书库路径为 `/proof/coordinator.p12`。OPA 使用可从容器访问的 Develop HTTPS 回调基址 `/v1/trino/allow`，配置 `addp_phase` 凭据转发、同一证书库及 `/proof/client-ca.crt`。Linux 容器使用宿主端点时可使用部署方为回调配置的宿主网关地址，证书须覆盖该地址。
-
-`coordinator.json` 中 endpoint 填 `https://127.0.0.1:<端口>` 或 `https://localhost:<端口>`，证书须覆盖所填主机。此端口为唯一宿主映射，冲突时提示失败。配置路径和端口通过以下入口核对及使用：
+独立 `-trino` 使用固定双架构镜像和自带 JDK。配置目录必须在仓库外并为 `0700`，由 `TRINO_CONFIG_DIR` 指定，包含协调器、来源清单、catalog、访问控制和 TLS 文件。容器只读挂载，协调器使用 HTTPS 8443，证书须覆盖 endpoint 主机名。OPA 回调必须从容器可达，证书和回调基址属于部署批准事实。
 
 ```bash
 bash business/scripts/trino.sh check
@@ -93,121 +89,27 @@ bash business/scripts/stop.sh -trino
 bash business/scripts/restart.sh -trino
 ```
 
-启动轮询 `/v1/info`，通过 CA、主机名、叶证书指纹、484 版本、协调器角色和启动状态核对才报就绪。重启复用相同的端点、证书和来源清单。System 的登记和 Develop 的批准仍由平台管理员和部署方办理。
+启动必须通过 CA、主机名、叶证书指纹、484 版本、协调器角色和 `/v1/info` 就绪检查。重启复用相同端点、批准版本和来源清单。`sources.json` 的 catalog 名称、engine ID、连接版本、JDBC 主机和账号必须与 System 登记、Develop 批准一致，任何来源地址、身份、证书或版本变化都须重新核验。密码只放私有 catalog 配置，不进日志、任务或浏览器。
 
-启动时将来源清单只读挂载到 `/etc/addp-trino/sources.json`，Develop 使用同一份清单。每项记录对应 System 引擎登记，以及部署方核准的 JDBC 主机和账号。
+### 来源能力与安全限制
 
-在「系统管理 → 引擎管理 → Trino 引擎详情 → 联邦数据源」查看可见且获批的 SQL 目录名。`TRINO_CONFIG_DIR/sources.json` 的 `catalog` 唯一，以小写字母开头，仅含小写字母、数字、下划线。`pg_source.public.orders` 对应 `catalog/pg_source.properties`。部署方改名须同步文件名、Develop 批准和 SQL，禁止按引擎名推导或在编辑页改名。
+PostgreSQL 与 MySQL 只读账号仅授所需普通表。PG 使用 `FROM ONLY`，MySQL 空间列由同一连接器映射为 Geometry，函数按平面坐标计算，连接器不重投影。ClickHouse 通过 `serverUUID()` 核实例身份并分离 JDBC HTTP 端口。StarRocks 只接入 FE TLS，核主机名和证书指纹，拒绝明文回退。Doris 副本必须核原库／副本关联、FE 名称、ClusterId、分区 ID 与版本、只读账号和独立证书，封存状态失效时禁止继续读取。
 
-`version` 填来源详情的 `connection_version`，协调器批准目录使用 Trino 自身的 `connection_version`。以下示例复用宿主机已登记的 PostgreSQL：
-
-```json
-[{"catalog":"orders_pg","engine_id":11,"version":2,"engine_type":"postgresql","host":"localhost","port":5433,"database":"business","user":"business","jdbc_host":"host.docker.internal","jdbc_user":"trino_reader"}]
-```
-
-对应的 `/etc/trino/catalog/orders_pg.properties` 使用 `jdbc:postgresql://host.docker.internal:5433/business`、`connection-user=trino_reader` 和专用账号的密码。密码只放在 catalog 配置中。为专用账号仅授予所需普通表的 SELECT（PostgreSQL 还需对应 schema 的 USAGE）。若登记用 `localhost` 或 `127.0.0.1`，部署方须先核对 Docker 宿主别名连到原宿主端口及同一实例，再填写 `host.docker.internal`；其他登记地址直接复用。`jdbc_host` 和 `jdbc_user` 均为必填，登记的 ID、版本、地址和账号继续供 System 核对授权。
-
-**Doris 2.1.0 封存副本**　System 以原库和副本两条登记关联。每个原库在一份清单中只发布一个副本的一张同名普通表。外层 `engine_type=doris`，`engine_id`、`version`、`host`、`port`、`user` 填原库事实，`database` 为双方同名库。`jdbc_host` 和 `jdbc_user` 指向副本，采用下文 StarRocks 相同的 JDBC URL 格式、主机名验证及专用单证书信任库，端口使用副本登记端口。只使用该 FE 独有的自签名证书，`server_certificate_sha256` 填其 DER 指纹。禁止在可写实例上复用证书和私钥。
-
-以下为 `sources.json` 单项中的 `replica` 字段示例，所有数字均须从实际登记和发布记录取得。
-
-```json
-{"engine_id":42,"version":2,"host":"sealed","port":9030,"user":"reader","fe":"fe_1","cluster_id":120,"table":"customers","partitions":"10117:2,10121:3","sealed":true}
-```
-
-`version` 为副本的连接版本。`fe` 和 `cluster_id` 取 `frontends()` 的 Name 和 ClusterId。按分区 ID 数值升序将 `SHOW PARTITIONS` 的 PartitionId 和 VisibleVersion 以冒号组合，逗号分隔，最多 8192 字符。库表名限定小写 ASCII 字母、数字及下划线，首位不能为数字。按[封存和权限条件](../docs/spec/providers/查询运行与联邦执行.md#联邦查询准备与保护读取计划)完成部署核验后才能签发 `sealed=true`。任何身份、关联或分区版本变更均须重新核验两份清单，排空旧查询后切换。先保留旧版，失败时仅允许显式回退到仍完整封存且获批的版本。
-
-Doris 目录使用驱动元数据读取 DATETIME，STRING、TEXT、LONGTEXT 和 MEDIUMTEXT 映射为无长度上限的 varchar。该设置只用于 Doris，实际批量仍需按行宽、并发和内存预算限制。
-
-Docker Desktop 可用支持 `pkcs12 -jdktrust` 的 OpenSSL 3 运行 `python3 -m scripts.test.trino-doris-five`。先核准资源并缓存相应镜像。独立网络、临时数据库和合成数据用于验证正式 Trino 镜像的五源读取，策略服务只记录隔离测试列权限，不覆盖 Console、System 实际用户或共享部署。
-
-**ClickHouse** 限满足[联邦读取条件](../docs/spec/providers/查询运行与联邦执行.md#联邦查询准备与保护读取计划)的专用实例。用登记的原生 `port` 查 `SELECT serverUUID()` 填 `server_uuid`，另设不同的 HTTP `jdbc_port`。如 8123 用 `connector.name=clickhouse` 和 `connection-url=jdbc:clickhouse://clickhouse:8123/default`。主机、库与清单一致，分别限 `[a-z0-9.-]+`、`[a-z_][a-z0-9_]*`。启动和 Worker 实读均通过 JDBC 核 UUID。
-
-**StarRocks** 限专用只读 FE TLS。清单用 `engine_type=starrocks`，`port` 取 FE MySQL 端口（通常 9030），`server_certificate_sha256` 取 FE 叶证书 DER SHA-256。目录用 `connector.name=mysql`，空密码 `<catalog>.p12` 只信批准证书。JDBC 不带库路径，固定 `jdbc:mysql://<主机>:<端口>?sslMode=VERIFY_IDENTITY&trustCertificateKeyStoreUrl=file:/etc/trino/catalog/<catalog>.p12&trustCertificateKeyStorePassword=`，连接后按 `database` 选库。启动先核主机名与指纹，再用该 URL 核库和只读账号。同名替换或换证在读表前失败。表、分片 ID 不作实例身份，不能因 `SHOW FRONTENDS` 不可读而提权。
-
-仅支持由英文字母、数字、下划线组成且首字符非数字的库表名。按[联邦读取约束](../docs/spec/providers/查询运行与联邦执行.md#联邦查询准备与保护读取计划)核对专用账号、普通表和分片。不要为通过检查扩大已有权限。新增表和分片变化须核实后重启 Trino。Docker Desktop 可用支持 `pkcs12 -jdktrust` 的 OpenSSL 运行 `python3 -m scripts.test.trino-starrocks`，在临时实例验证 FE 强制 TLS、换表拒绝、撤权恢复和视图权限拒绝，结束时自动清理。
-
-为 `jdbc_user` 固定 `readonly=1`，仅授予所需业务表和 `system` 库中 `tables`、`databases`、`columns`、`user_directories`、`grants`、`row_policies` 的 SELECT，须能完整核对全实例授权。服务期间禁止热更配置、切换实例或执行集群 DDL。普通可改表的 Business ClickHouse 保持原状，不能直接作为此类来源。
-
-启动对照清单核对连接器、JDBC 主机、显式端口、实际数据库和 `jdbc_user`。PG 在 URL 指库，MySQL 连服务后选登记库，Develop 逐表回调核库。成功才把配置复制到容器私有内存，回调携清单摘要。单改 JDBC 目的地拒启。
-
-部署方在 `DEVELOP_TRINO_CALLBACK_TLS_DIR/coordinators/<租户ID>/<Trino引擎ID>/<连接版本>/` 放两份只读文件。普通编辑者仅能改登记。
-
-- `sources.json` 须与 Business 挂载文件逐字节一致。迁移以当时登记版本初始化连接版本。来源连接变化后 System 拒绝旧版查询授权观察，核对并更新清单后重新部署。
-- `coordinator.json` 如 `{"endpoint":"https://trino.internal:8443","certificate_sha256":"<64位十六进制指纹>"}`。Develop 用 `client-ca.crt` 验链，并核对 `openssl x509 -in coordinator.crt -outform DER | openssl dgst -sha256` 所得叶证书指纹。协调器连接改变或恢复登记要重新批准，改名、描述、能力或连接池策略无需重批。
-
-**从登记版本目录升级。** 切换前核对 Trino 详情中的 `version` 和 `connection_version`。两者不同时，部署方须核对连接版本目录中的端点、叶证书和来源清单与当前批准一致。若该目录缺失或内容过期，先按当前连接核实并部署批准文件，再运行下方预检。系统不会复制、覆盖或回退查找其他版本的批准。
-
-同一 CA 下更换协调器叶证书时，由部署方更新 Business 的 `coordinator.p12` 和本地 `coordinator.json` 指纹，再用标准入口重启。待新证书就绪后，部署方在 Develop 原连接版本的目录原子替换 `coordinator.json`，保留端点和来源清单。旧批准仍在时，新查询会在提交阶段被拒绝。批准更新后，新提交自动读取新指纹，无需重启 Develop 或重新登记引擎。
-
-System 按通用计算引擎 Trino 登记 HTTPS 主机、端口。System 启动从根 `.env` 的 `SYSTEM_TRINO_PROBE_CA_FILE` 加载 PEM（本机用可读绝对路径），只供手动和周期探测。留空用系统信任库，不可读或无有效证书则拒启。按返回的 ID、连接版本完成批准，Develop 才列出目标和版本匹配、用户可见的获批来源。
-
-工作台提示“Trino 来源登记已更新”时，部署方可按查询执行 ID 在 System 日志中查找 `Trino source binding is stale`。日志记录 `source_engine_id`、`catalog`、`approved_version` 和 `current_version`。核对来源登记和实际 JDBC 连接后再更新 Business 和 Develop 使用的同一份来源清单。使用标准入口重启使用该清单的 Trino 节点，再提交查询。当前表授权仍按原数据项生效。
+以下事实必须保持。Trino 不热改来源，不切换实例，不执行集群 DDL。来源清单与批准文件逐字节绑定，连接版本过期时先更新批准和清单，再重启使用该清单的节点。System、Develop、Meta、Manager 和 Transfer 各自复核本模块权限，Trino 目录可见不等于业务读取已授权。
 
 ### 已登记 Trino 的部署验收
 
-1. **确认来源预检通过。** 在仓库根目录使用装有 ADDP CLI 的 Python 环境，登录具有 `system.engine.read` 的当前租户账号，并使用本机已构建的 Business Trino 镜像。将示例里的引擎 ID 改为实际登记 ID，`--approval-root` 填 Develop 的 `DEVELOP_TRINO_CALLBACK_TLS_DIR` 所指的目录，`ADDP_BASE_URL` 沿用 CLI 的 Gateway 设置。
+标准入口 `bash business/scripts/trino.sh check --engine-id <id> --approval-root <dir>` 只读核对 Business 文件、System 登记、批准目录、JDBC 身份和证书。启动后须有 `online` 检查，并由 Develop 以当前用户从已批准的 PG、MySQL 目录读取普通表。该检查不替代 Console、Manager、Transfer 或 Hosted T4。
 
-   ```bash
-   bash business/scripts/trino.sh check --engine-id 42 --approval-root /path/to/develop-trino-approval
-   ```
-
-   对照 System 登记和两侧批准原文，在离线临时容器核 JDBC。过期提示含 catalog、来源 ID 和新旧版本，地址、库或账号变化需部署方核实再批准。无参数只验 Business 本地文件、协调器地址与 CA。
-2. 标准启动或重启 `-trino` 核 JDBC 登录、源身份和 HTTPS `/v1/info`，等待 `Business Trino 484 已就绪`。
-3. 同一登记须有启动后的 `online` 结果，等待周期探测或由有测试权限者手动触发。
-4. Develop 用当前权限从获批 PG、MySQL 目录各选一张普通表联查，核对行数和内容。
-
-   已准备本机两张样例表时，可用下列查询核对 3 行结果和 `301.25` 的金额合计。
-
-   ```sql
-   SELECT o.id AS order_id, c.customer_name, o.amount
-   FROM pg_source.public.addp_trino_sample_orders AS o
-   JOIN mysql_source.business.addp_trino_sample_customers AS c ON c.id = o.customer_id
-   ORDER BY o.id;
-   ```
+固定版本的 Trino 联邦、双库读取、撤权、过期批准和 Worker 停止证据见[引擎与空间计算历史证据](../docs/spec/testing/evidence/引擎与空间计算历史证据.md#trino-联邦查询原生准入)。证据保留早期失败和待验范围，不能从原生门禁推导产品链路已通过。
 
 ### 刚重启时 Develop 来源目录返回 503
 
-Trino 脚本报就绪后，到 System 确认引擎在线之前，Develop 打开来源目录时可能短暂返回 HTTP `503`（`authorization_unavailable`）。先查同一条 Trino 登记的连接检测时间和结果。
-
-- **最近一次检测早于本次启动。** 等下一轮周期探测，或在 System 点击「测试」。确认最新结果为「正常」后，再重新加载 Develop 来源目录并做联查。
-- **本次启动后的探测仍失败。** 查看 System 的连接检测详情，核对登记的 HTTPS 地址、CA 和协调器证书。
-- **本次启动后的探测已成功，来源目录仍返回 `503`。** 保留失败请求 ID，结合 Develop 和 System 日志检查当前 Trino 连接版本对应的批准文件与来源可见性核验。
-
-若来源目录已打开、执行查询时才失败，使用查询执行 ID 排查该次联查的授权和回调。工作台明确提示“Trino 来源登记已更新”时，按上文的来源版本过期流程处理。
-
-按[原生准入证据](../docs/spec/testing/evidence/引擎与空间计算历史证据.md#trino-联邦查询原生准入)区分实测与待验。`Online T4 / trino-consumer-flow` 选分支包含的完整提交，用普通用户在 Console 生成模板、执行两表联查。
-
-- 标准启停只管协调器。重启后核登记和批准版本。更换同 CA 叶证书须旧批准拒绝、新批准恢复。仅改描述仍有效。轮换隔离 PG 登记密码后核旧绑定提示、源端零读取和重批恢复。
-- Hosted 夹具用同镜像、内网和只读清单独立管理 Worker，协调器禁本地调度且独占回调私钥。以两库 SQL 日志的连接地址验读取位置。停 Worker 后用协调器本地 JMX 确认 1→0。等待预算 8 秒，页面须在 25 秒内提示无 Worker、返回 503，两库零内容读取。重启至 1 后凭原登记、批准和表授权复验。最后撤一来源，验目录与查询拒绝，清理临时授权和容器。
+Trino 已就绪而 System 尚未完成新一轮连接探测时，Develop 目录可能暂时返回 `503 authorization_unavailable`。先核同一登记的最新探测时间和结果，再刷新目录。探测失败时检查 HTTPS 地址、CA、叶证书、连接版本和批准清单。来源版本过期保留请求 ID 并按上节重新批准。查询阶段失败按 execution ID 查授权和回调，不把短暂 503 记成数据拒绝。
 
 ### Doris 只读副本隔离实验
 
-在仓库根目录执行 `python3 -m scripts.test.trino-doris`。需支持 `pkcs12 -jdktrust` 的 OpenSSL（实测 3.6.4），预先缓存脚本固定的 Doris 2.1.0 和 Trino 484 镜像，给两容器预留合计 10 GiB 内存和 7 个 CPU。实验使用独立内部网络，不发布端口。Worker 仅在临时目录编译，读取合成数据。退出时销毁临时实例，不能将封存步骤用于共享库。
-
-- TLS 使用一次性 CA 和带主机名的 FE 证书。JDBC 启用 `VERIFY_IDENTITY`，分别验证正确 CA 连接成功、同名错误 CA 验证失败。FE 开启 SSL 后仍接受明文客户端。
-- 维护阶段在 Worker 实读前撤销源端单表权限，验证拒绝和恢复。停止 Worker 后交换同名分区的两张表，核对旧分区 ID 被拒绝。再次停读后换成同名视图，核对视图被拒绝。
-- 封存阶段核对账号、授权与会话，轮换并丢弃临时实例管理凭据。在核表与读取之间验证原管理登录和读账号的结构变更均被拒绝，核对批准的普通表返回预期值。
-
-默认实验只覆盖单 FE、单分区、无其他管理入口的一次性实例。FE 名称、集群 ID 和分区 ID 用于比对测试对象。正式接入仍需验证实际部署中的证书和实例绑定、管理隔离及平台授权回调。现有 Business Doris 保持直连。
-
-[多分区与切换实验](../docs/spec/testing/evidence/引擎与空间计算历史证据.md#doris-封存副本切换与分批读取)用 `python3 -m scripts.test.trino-doris --snapshots`。运行前为两个独立 Doris 和一个 Trino 合计预留 7 个 CPU、至少 11 GiB 可用内存。两个副本分别装入同一组 1,048,576 个连续 ID 和 64 字节定长内容，版本标记不同。每个副本独立签发证书、核对身份并封存。Worker 比对所有普通分区的 ID 集合和状态。每轮按八个区间核对行数、ID 去重计数与求和、内容长度、最小和最大版本。
-
-- 每个副本先预热一次，再交替扫描三轮。输出的 `first_ms` 和 `scan_ms` 从 Worker 开始校验来源计到首个及最后一个数据页，包含调度等待。`wall_ms` 包含客户端、查询计划、聚合和取回八行摘要。页数指 Worker 产生的非空 Trino 页，不能据此推断 JDBC 网络往返次数或驱动峰值内存。
-- 实验进程以原子替换本地文件选择目录，每条查询只解析一次。先验证分区批准不完整时旧版仍可读，再让在途旧查询与新版查询重叠。最后强制停止临时新版，要求 5 秒内返回 JDBC 错误且无数据，显式切回旧版后另发查询。实验目录关闭 JDBC 自动重连，单次建连超时设为 1 秒。该值不限制扫描时间。
-
-[千万行与副本更新实验](../docs/spec/testing/evidence/引擎与空间计算历史证据.md#doris-故障反馈与千万行副本)用 `python3 -m scripts.test.trino-doris --scale`。需容器可读 cgroup v2 的 `memory.peak`，建议预留 10 GiB 可用内存、5 个 CPU、至少 2 GiB 临时文件空间及 Docker 数据空间。源实例和两版副本依次启动，同一时刻最多一个 Doris 和一个 Trino。
-
-- 在隔离 Doris 上写入 1,048,576 行，导出第一版。继续扩表，删除、更新并插入指定行，导出 10,485,760 行。每次导出都暂停写入，按主键范围每批 262,144 行。TSV 只适用于本实验的非空整数和定长文本。
-- 每版在空实例上用本机 BE 的 Stream Load 严格装载，核对每批实收行数及零过滤，封存后经 Trino 逐行核对版本和内容，再测三次覆盖全部行的聚合。每轮按主键顺序发起最多五条查询，每批上限 2,097,152 行。按 Doris FE 审计核对每批扫描行数、返回行数和查询内存峰值。
-- 记录容器累计内存峰值及校验和热测期间每 250 毫秒采样的匿名内存。最后从千万行副本读取一批明细，收到首批结果即取消，检查来源会话释放及再次读取。
-
-两种实验均不修改 ADDP 的来源绑定。切换实验覆盖在途请求，规模实验覆盖停写全量重建。未验证在线增量同步或多发布者并发。
-
-[宽表与持续写入实验](../docs/spec/testing/evidence/引擎与空间计算历史证据.md#doris-宽表并发与持续写入实验)沿用上述临时镜像和证书。两种模式串行运行。
-
-- `python3 -m scripts.test.trino-doris --wide` 资源要求同规模实验。每条 Trino 查询按 ID 读取 2,048 行、37 列，核对 16 KiB 和 256 KiB 文本、JSON、可空小数、时间及 32 个文本列。1、2、4、8 并发各测三轮，输出整轮耗时、单请求耗时、Worker 读取重叠数、Doris 审计和内存采样。每条读取范围固定，8 并发正文和文本校验列合计 318 MiB。此结果不代表可以开放任意行宽或无上限扫描。
-- `python3 -m scripts.test.trino-doris --live` 预留至少 11 GiB 可用内存、9 个 CPU。一个临时 Doris 持续整表更新，两个临时 Doris 分别装载并封存单次查询得到的版本。拒绝混合或缺行版本，验证切换时的在途请求、强停新版和显式回退。实验使用单表合成版本标记和进程内的目录选择，不提供线上发布服务。
+Doris 实验使用独立网络、临时实例和固定脚本，验证 TLS 主机名、错误证书拒绝、撤权、同名换表、分区变更、强停和显式回退。退出销毁临时实例与目录。实验只证明封存副本的隔离行为，不能外推在线增量同步、多发布者并发、共享 Business Doris 或产品 T4。多分区、千万行和宽表实验的样本规模、资源预算和历史失败保留在[引擎证据](../docs/spec/testing/evidence/引擎与空间计算历史证据.md#doris-封存副本切换与分批读取)中。
 
 ## StarRocks Business 部署
 

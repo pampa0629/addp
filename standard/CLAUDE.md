@@ -349,137 +349,12 @@ Schema 和文档文件逻辑区均为 `standard`。开发首选后端 `8110`（`
 
 ## API 端点（`/api/v1/standard`）
 
-以下清单对应当前 [router.go](backend/internal/api/router.go) 的模块业务路由；Permission 事实源见 [Manifest](authorization/permissions.yaml)。普通资源列表／详情使用对应 `read`，创建身份使用 `create`，更新身份或草稿、创建修订及提交审核使用 `update`，退回／发布／撤回使用 `publish`，删除身份使用 `delete`；多资源、机器及专用动作按下文独立约束校验，不从 HTTP 方法推导权限。
+完整 OpenAPI 以当前 Swagger 和 [Standard 正式规范](../docs/concepts/glossary/标准与模型.md)为准。以下按资源族保留入口和边界，所有写入都在当前 Tenant、对象归属、修订状态和并发版本下执行。
 
-本节仅说明登记与调用边界；路由及 Swagger 一致不证明真实认证、持久化或完整消费链路通过，运行验证仍按[标准测试入口与范围](#标准测试入口与范围)分别记录。
-
-### 业务域
-```
-GET/POST /api/v1/standard/domains
-GET/PUT/DELETE /api/v1/standard/domains/:id
-```
-
-### 通用修订路径
-以下五类资源使用相同的身份与修订路径。`{resource}` 为 `glossaries`、`elements`、`code-sets`、`metrics` 或 `documents`，相对 `/api/v1/standard`。
-
-| 路径 | 方法与用途 |
-|---|---|
-| `/{resource}` | GET 列表，POST 创建身份及 R1 草稿 |
-| `/{resource}/:id` | GET 详情，PUT 更新身份，DELETE 删除 |
-| `/{resource}/:id/revisions` | GET 列表，POST 新草稿 |
-| `/{resource}/:id/revisions/:revision_id` | GET 确定修订，PUT 编辑草稿 |
-| 上一路径追加 `/submit`、`/return`、`/publish` 或 `/withdraw` | POST 提交、退回、发布、撤回 |
-
-### 业务术语
-
-术语 PUT 只改范围、归属域与标签。`GET /glossaries/standard_references` 需 `standard.glossary.read`，`GET/PUT /glossaries/:id/elements` 关联数据元稳定身份。
-
-### 数据元
-`elements` 沿[通用路径](#通用修订路径)，身份 PUT 只改归属域及标签。`GET /elements/standard_references` 需 `standard.element.read`，`GET /elements/:id/quality-rules` 只返回当前发布修订的编译规则。
-
-机器批量修订解析另见[数据字典边界](#数据字典边界)，不复用上述用户详情读取资格。
-
-### 码值集
-`code-sets` 沿[通用路径](#通用修订路径)，身份 PUT 只改归属域及标签。指定修订 GET 含 items，追加 `/items` 用 POST 新增，`/items/:item_id` 用 PUT／DELETE 修改或删除，均需 `standard.code_set.update`。
-
-### 计量单位
-
-度量类别复用 `standard.unit.*`；平台与租户 Context 的读写范围统一见[平台与租户单位维护](#平台与租户单位维护)。
-
-```
-GET/POST /api/v1/standard/measurement-categories
-PUT/DELETE /api/v1/standard/measurement-categories/:id
-GET/POST /api/v1/standard/units
-GET/PUT/DELETE /api/v1/standard/units/:id
-```
-
-### 指标
-
-指标分类复用 `standard.metric.*`，专业关系与域级标准引用的职责分别见下文导航。
-
-```
-GET/POST /api/v1/standard/metric-categories
-PUT/DELETE /api/v1/standard/metric-categories/:id
-
-GET /api/v1/standard/metrics/standard_references
-GET /api/v1/standard/metrics/:id/relations
-GET /api/v1/standard/metrics/:id/revisions/:revision_id/published-reference
-
-```
-
-稳定身份、修订号和依赖字段见[指标定义表说明](#standardmetric_definitions--standardmetric_definition_revisions--指标定义)；审核动作沿[修订状态流转](#业务术语数据元码值集指标定义与标准文档的修订状态流转)，关系图读取的权限与事实来源沿[指标关系读取](#指标关系读取)。域级标准引用沿[业务域总览契约](../docs/spec/addp企业资源目录实现规范.md#44-业务域总览与资源浏览)，不以关系图或机器摘要接口代替。
-
-`published-reference` 只返回指定 `published` 修订的发布引用，不据此认定该修订当前生效，也不替代精确历史修订读取。
-
-### 企业目录机器读取
-
-五类标准接入与最小摘要均限当前 `addp-catalog` Tenant Service 和 `standard.catalog.read`。用户资格另核，版本与详情见[五类专业资源变化与动态引用](../docs/spec/Catalog来源同步与影响分析.md#55-standard-五类专业资源变化与动态引用)。
-
-```
-GET /api/v1/standard/catalog-resources/changes
-POST /api/v1/standard/runtime/catalog-references/resolve
-```
-
-### 标准引用与修订机器读取
-
-以下为 Tenant Service 专用入口，与用户详情、域级标准引用及目录变化摘要分别授权：
-
-```
-POST /api/v1/standard/references/resolve
-GET /api/v1/standard/references/candidates
-POST /api/v1/standard/runtime/element-revisions/resolve
-POST /api/v1/standard/runtime/element-revisions/resolve-exact
-```
-
-`references/resolve` 仅允许 `addp-catalog`、`addp-model`，路由要求 `standard.domain.read` 与 `standard.element.read`；请求含 Glossary 时还要求 `standard.glossary.read`，且 Glossary 仅允许 `addp-catalog`。每项只能提交 `id` 或 `code`，批量上限 200；精确身份范围沿[模块间读取契约](#模块依赖关系)。
-
-`references/candidates` 仅允许 `addp-catalog`，同时要求上述三个读取 Permission，返回 Domain、Glossary 或 Element 的当前可引用候选最小摘要，不替代精确解析。
-
-两类数据元修订解析的调用方差异、`standard.element.read`、时点选版与精确历史修订读取，统一见[数据字典边界](#数据字典边界)；其受控测试不证明真实 OAuth 或联邦链路通过。
-
-### 标准文档
-```
-# documents 共用上述身份与修订路径，身份 PUT 只改适用范围、归属域、类型和来源机构
-
-POST /api/v1/standard/documents/:id/revisions/:revision_id/file # 上传或替换草稿修订文件
-GET /api/v1/standard/documents/:id/revisions/:revision_id/file # 下载确定修订文件
-POST /api/v1/standard/documents/:id/revisions/:revision_id/extractions # Copilot 提炼，要求 standard.document_extraction.create
-GET /api/v1/standard/documents/:id/extraction-candidate-families # 按同类型同编码组织跨批次候选语义变体、出现记录与动态 Standard 比对
-GET /api/v1/standard/documents/:id/extraction-candidate-family-decisions # 按候选类型和编码分页读取追加式裁决历史
-POST /api/v1/standard/documents/:id/extraction-candidates/batch_decide # 显式列出同族代表候选并原子选择一个胜出变体
-PUT /api/v1/standard/document-extraction-candidates/:candidate_id # 仅单语义变体候选族的 retained/rejected 人工处置
-POST /api/v1/standard/document-extraction-candidates/:candidate_id/formalization # retained 候选创建受控草稿或关联一致修订
-GET/PUT /api/v1/standard/documents/:id/mappings # 多维关联（数据元/术语/指标）
-```
-
-文件上传、确定修订下载及对象补偿沿[文档文件生命周期](#文档文件生命周期)，测试覆盖与隔离清理沿[文档文件验证范围](#文档文件验证范围)。
-
-候选治理规则按[提炼与证据](#提炼批次与来源证据)、[读取与比对](#实时比对与筛选口径)、[单项处置](#单项处置与代表版本)、[候选族裁决](#候选族快照与胜出裁决)、[正式化](#正式化权限与历史保护)定位。现有用例与未证明范围见[文档候选治理验证范围](#文档候选治理验证范围)。
-
-### 对象侧文档关联
-
-仅 `glossaries`、`elements`、`metrics` 开放。相对 `/api/v1/standard/{resource}/:id/documents` 操作，关联已有文档追加 `/link`，解除追加 `/:doc_id`。
-
-下表的“对象”分别对应 `standard.glossary`、`standard.element`、`standard.metric`，所列权限均为 all-of：
-
-| 动作 | 对象 Permission | 文档 Permission |
-| --- | --- | --- |
-| GET 关联列表 | `read` | `standard.document.read` |
-| POST 新建并关联 | `update` | `standard.document.create` |
-| POST 关联已有文档、DELETE 解除关联 | `update` | `standard.document.update` |
-
-DELETE 只解除关联，不删除文档。关联目标与稳定身份约束见[文档关联的多维设计](#文档关联的多维设计)，页面请求资格、空态与失败提示见[关联文档读取](#关联文档读取)；文档侧 `documents/:id/mappings` 仍按其独立路由与业务校验处理，不套用本表权限组合。
-
-### 执行读取与回收结果
-
-```
-GET /api/v1/standard/execution-read-scope
-GET /api/v1/standard/cleanup-executions/:execution_id/result
-```
-
-读取范围端点由共享 Owner 裁决接受第一方、`unrestricted` 的 Tenant User；只有具备 `system.cleanup.read` 才返回 `cleanup_executor` 的任务历史与本人一次性执行 grant，合法身份缺少该权限时返回空 grants，不授予专业结果读取权。公共读取规则见[执行监控规范](../docs/spec/tasks/执行监控.md#通用执行读取与过程事件)。
-
-专业结果同时要求 `standard.cleanup_result.read` 与 `system.cleanup.read`，并校验相同身份限制、同 Tenant、本人子执行及当前 attempt 的回执／请求绑定；不返回 SQL、凭据、对象路径或原始错误。结果未就绪、不可见与不可用分别按实际响应认定，不能以范围端点成功代替专业结果或真实回收完成；完整契约与验收边界见[Owner 专业结果读取](../docs/spec/addp-cleanup体系规范.md#owner-专业结果读取)。
+- 业务域、术语、数据元、码值集、计量单位和指标使用各自的 collection、revision、publish、withdraw 路径。身份 PUT 只更新允许的适用范围、归属域、类型和来源机构，不改稳定身份或已发布修订。
+- `document_*_mappings` 只提交稳定身份集合和 `reference_location`，关联写入与表单保存互斥。候选失败不清空已选项，迟到响应不得覆盖新页面。
+- 企业目录和 Runtime 解析只接受对应 Service Principal 与精确 Permission，不把域级候选、当前修订或机器摘要当作用户详情权限。
+- 文档上传、提炼、下载、回收和结果读取分别按文档权限、租户、版本与对象生命周期核验。标准测试入口只证明选定层级，不能外推完整浏览器或真实产品验收。
 
 ## 前端路由
 
@@ -627,86 +502,71 @@ OceanBase 的 Standard 结构版本 4 使用模块内的 `catalog_revision_index
 
 ## 前端公开路由
 
-公开路径清单见[前端路由](#前端路由)。篇内导航：[标准修订展示](#标准修订展示)、[路由与修订定位](#路由与修订定位)、[未保存保护与分区保存](#未保存保护与分区保存)、[术语删除提示](#术语删除提示)、[术语关联保存与候选](#术语关联保存与候选)；类型迁移和测试隔离见[开发迁移与验证](#开发迁移与验证)。
+Console 统一以 `/standard` 为公开前缀，模块内部路由保留 `/domains`、`/glossaries`、`/elements`、`/code-sets`、`/metrics` 和文档详情入口。详情页必须携带稳定身份与修订定位，默认页按当前权限选择，不能把固定首页或旧路径当作权限判断。
 
 ### 标准修订展示
 
-列表、默认详情和关联面板统一按“工作修订 → 当前生效修订 → 最新历史修订”选择展示内容，保留撤回、未来生效或已过期内容的名称与状态。显式指定修订仍按确定修订 ID 读取。前端选择规则只有一个模块内规范实现，不通过历史数组顺序另选默认修订。
+展示按 `as_of` 和发布区间取修订，草稿、发布、撤回状态分开。读取失败显示错误并保留用户选择，不能回退到其他租户或最高版本。
 
 ### 路由与修订定位
 
-模块 Router 省略 Console 公开前缀 `/standard`。业务导航用 `frontend/src/utils/moduleNavigation.js`，按[历史栈规则](../docs/spec/addp前端路由与可恢复状态规范.md#六浏览器历史语义)从列表进详情或跨对象用 push，筛选同步、历史修订和新草稿定位用 replace。详情 `/:id` 返回明确列表，不用 `router.back()`。
-
-前四类确定修订均用 `revision_id`，省略按[标准修订展示](#标准修订展示)选择。刷新和同组件参数切换恢复选择，读取失败不回退默认。
-
-| 对象 | 定位与失败处理 |
-|---|---|
-| 数据元 | 按[数据元修订与机器读取](#数据元修订与机器读取)核精确权限。跨模块用共享 `buildStandardElementRevisionRoute`，模块内用对应 location builder |
-| 术语 | 重选不覆写输入，切换须确认未保存变更，取消保留 URL 与表单。成功才设保存基线，迟到响应无效。新草稿成功定位该版，返回列表保留筛选、移除修订键 |
-| 码集、指标 | 共用 `getStandardRouteRevision`。指定版非法、不存在、不匹配或失权时提示、清空修订并返回对应列表 |
-| 文档 | 只按对象 ID。历史选择仅在页内，不读写修订 query，刷新按[标准修订展示](#标准修订展示)重选，进出保留列表 query。[文件 API](#标准文档)按选中修订核权，页面可达不证明读写、提炼或正式化 |
+新建和详情使用 `push`，同一对象的筛选、修订和分页使用 `replace`。离开页面时取消旧请求，迟到结果不能修改新对象。路由守卫复用当前 User Permission 与对象归属。
 
 ### 未保存保护与分区保存
 
-数据元与术语编辑页的离页确认、浏览器卸载提醒和 Console 修改状态同步统一消费 `common-frontend` 的 `useUnsavedChangesGuard`。Standard 的 `useUnsavedChanges` 仅维护命名保存分区的基线；两类对象的治理信息与修订内容分别确认保存，保存其中一部分不得覆盖另一部分的输入或解除其保护。同身份的 `revision_id` 切换同样受保护，取消时 URL 和输入保持；状态动作前要求先保存修改。保存失败保留输入与基线，不新增自动保存或本地存储草稿。
-
-- 术语治理信息和修订内容独立保存，删除组合保存路径。治理卡片的保存仅更新适用范围、归属域和标签，不依赖当前修订是否为草稿；顶部保存仅更新可编辑草稿。两者分别校验、调用已有 API 并更新对应分区基线，不提交或覆盖另一分区输入。任一保存成功都推进聚合版本；失败保留输入和保护。保存开始时固定对象、修订和内容，离开页面不取消已提交操作；迟到响应不覆盖新选择。两种保存互斥，保存期间禁用表单及另一保存入口，成功后原位更新而不重载其他编辑状态。
+草稿变更、关联、候选和文档上传各自维护保存基线。冲突返回 409 并保留草稿，禁止自动重试覆盖新修订。关联写入成功但回读失败时明确提示已保存并提供只读刷新。
 
 ### 术语删除提示
 
-术语列表与详情直接说明删除规则；具有删除权限但存在发布历史时，列表保留禁用的删除按钮，并提示“发布过的术语需保留修订历史，撤回后仍不能删除”。后端删除资格与历史保护见[术语稳定身份](#standardglossaries--业务术语稳定身份)。
+删除前核当前关联、发布状态和权限。确认只提交稳定身份，服务端再次复核，失败不清除页面状态。
 
 ### 术语关联保存与候选
 
-- 关联与治理、修订保存互斥。只交身份集合，失败留选择。成功更新聚合版本，只重读关联，不动其他输入或基线。回读失败提示已保存，只读刷新，不重发 PUT。切换详情关闭弹窗，隔离迟到的提交、列表和候选响应。
-- 已选名称和编码取已存映射，无须进入当前 50 条。只合并已选与最新搜索，按身份去重。换结果或搜索失败保留已选展示，取消重开回到已存映射，不增逐项读取或接口。
+候选列表只合并当前已选项与本次搜索结果，按稳定身份去重。取消后重新打开从已保存映射恢复，不依赖候选是否仍在当前分页。
 
-## 开发迁移与验证
+## 兼容导航
+
+以下标题保留为旧文档入口，正文统一引用当前规范与测试专题。
+
+### 通用修订路径
+
+稳定身份、草稿、发布、撤回和版本并发见本文件的修订规则及 [标准数据模型与治理规范](../docs/concepts/glossary/标准与模型.md)。
+
+### 指标
+
+指标定义、指标实现、结果读取和版本约束由 Model 与 Service 正式规范分别承载，Standard 只维护标准目录与关联权限。
+
+### 标准引用与修订机器读取
+
+机器入口按 Service Principal、精确 Permission 和当前发布修订核验，详见 [标准引用契约](../docs/concepts/glossary/标准与模型.md)。
+
+### 企业目录机器读取
+
+企业目录候选和精确解析使用当前租户服务身份，不能把机器摘要当作用户详情或内容权限。
+
+### 标准文档
+
+文档身份、上传、提炼、下载和历史版本分别按文档规范与对象生命周期验收。
+
+### 执行读取与回收结果
+
+执行结果和回收结果使用安全投影，权限、租户、版本和敏感字段保护分别按执行监控与 Cleanup 规范核验。
 
 ### 标准测试入口与范围
 
-执行与层级规则统一见[测试与验收规范](../docs/spec/addp测试与验收规范.md#三标准入口)。下表仅定位已有门禁，不表示当前版本已运行通过；未执行、失败和跳过分别记录，单项结果不替代完整模块或 T4 验收。
-
-| 验证目的 | 标准入口 | 范围与正文归属 |
-| --- | --- | --- |
-| Standard 模块聚合 | `make test-module MODULE=standard` | 按标准自动发现 owner 的 T0–T3 门禁，实际执行与跳过项单列 |
-| Go T1 定位 | `make test-module MODULE=standard GO_ONLY=1` | 仅 Go T1，不计为完整模块门禁 |
-| 前端验证 | `make test-standard-frontend` | 确定性测试、受控浏览器 T3 与构建；隔离约束见[浏览器与文档测试隔离](#浏览器与文档测试隔离) |
-| PostgreSQL／MinIO T2 | `make test-standard-postgres` | 迁移及服务集成，由[现行标准脚本](../scripts/test/standard-postgres-gate.sh)选择用例；文档文件生命周期与清理约束见[测试隔离](#浏览器与文档测试隔离) |
+标准入口为 `make test-module MODULE=standard`，前端和 PostgreSQL 专项按本文件验证表选择。跳过、失败和未运行不计为通过。
 
 ### 度量目录验证范围
 
-验证覆盖 T0 Permission/Swagger 与页面准入、T1 多语种投影及读写边界、T2 新部署导入与幂等/引用迁移/平台扩展、T3 平台新增后租户只读使用与语言切换；沿用既有 Standard 门禁及 CI 入口。层级入口见[标准测试入口与范围](#标准测试入口与范围)，此处不作为当前版本的通过记录。
+单位、维度和指标目录按 Standard 与 Model 的职责分别验证，目录事实不证明业务计算已通过。
 
 ### 文档候选治理验证范围
 
-按[标准测试入口与范围](#标准测试入口与范围)选门禁。[PostgreSQL 标准脚本](../scripts/test/standard-postgres-gate.sh)覆盖候选聚合、比对、族裁决和正式化，跳过即失败。下表列出已有断言，实跑结论须另查对应报告。
+候选聚合、比对、裁决、正式化与浏览器页面分层验证，任何单层通过都不能外推完整权限链路。
 
-| 主题 | 现有用例 | 断言与证明边界 |
-| --- | --- | --- |
-| [读取与比对](#实时比对与筛选口径) | [聚合 T1](backend/internal/service/document_candidate_group_service_test.go)、[出现记录与筛选 T2](backend/internal/service/document_candidate_group_postgres_integration_test.go)、[标准比对 T2](backend/internal/repository/document_candidate_comparison_postgres_integration_test.go) | 语义归一、出现记录、候选族、筛选计数与动态标准比对；数据库夹具不证明真实提炼 |
-| [代表](#单项处置与代表版本)与[族裁决](#候选族快照与胜出裁决) | [服务 T1](backend/internal/service/document_candidate_family_decision_service_test.go)、[仓储 T2](backend/internal/repository/document_candidate_family_decision_postgres_integration_test.go) | 当前代表、快照过期、拒绝无副作用、候选版本和裁决历史；不外推完整 HTTP 权限矩阵 |
-| [正式化](#正式化权限与历史保护) | [服务 T1](backend/internal/service/document_candidate_formalization_service_test.go)、[仓储 T2](backend/internal/repository/document_candidate_formalization_postgres_integration_test.go) | 受控权限条件、创建／关联分支、代表与目标并发冲突、版本及历史约束；按具体候选类型和动作认定覆盖 |
-| [前端契约与页面](#候选聚合与族分页) | [契约 T1](frontend/tests/documentCandidateContract.test.js)、[变体差异 T1](frontend/tests/documentCandidateVariants.test.js)、[浏览器用例](frontend/e2e/standard-smoke.spec.js) | T1 包含源码契约断言和差异计算；T3 使用受控 API，页面覆盖按具体场景认定，不代替真实后端与权限裁决 |
+### 文档文件验证范围
 
-保留候选、正式化、审核发布分别验收。真实 Copilot、OAuth 和完整浏览器链路须另核固定版本的请求、产物、失败与清理。
-
-### 文本类型与责任字段迁移
-
-`ElementDataTypeSelect` 在新建和详情统一展示类型、例子及选中后的范围或精度，不让用户选存储类型。“文本”用 `string`，长度和格式可选。已有修订原位规范化 `text`，保留身份、状态、约束，不新建修订，聚合版本推进一次。历史提炼批次不变，旧候选须重提炼。五类身份移除 `steward_id`，保留归属域、标签与审计人。
-
-按[Standard 标准测试入口](#标准测试入口与范围)分层。PG 核删除、类型、约束、历史及幂等。Model 用 `make test-model-frontend`、Go 和 `make test-model-postgres`，Copilot 用 `make test-copilot`，均沿现有 CI。
-
-### 浏览器与文档测试隔离
-
-Standard 浏览器门禁使用独立的 Vite 依赖缓存，测试模式关闭 HMR，测试端口由共享启动器按轮次分配，不占用或连接开发端口 5181。日常开发模式继续保留热更新；验证沿用[Standard 前端门禁](#标准测试入口与范围)。
-
-#### 文档文件验证范围
-
-- [存储服务单测](backend/internal/service/document_service_test.go)用 SQLite 和受控存储验草稿替换、超限拒绝和清理失败重试，不证明真实 MinIO。
-- [PostgreSQL／MinIO 标准入口](#标准测试入口与范围)的[现有生命周期用例](backend/internal/service/document_service_integration_test.go)用 Infra Dockerfile 独立建 MinIO。服务层验上传、替换、下载、草稿删除和撤回后历史下载。历史夹具事务回滚，已提交草稿另查版本冲突后原键、原字节及新对象补偿，租户物理清理验改绑后删除。核空前缀，正常、失败和中断只销毁当次 Compose 项目、临时卷及镜像。
-- `make test-standard-postgres STANDARD_POSTGRES_TEST_ARGS=--objectstore-cutover` 也纳入常规门禁。独占 PG、MinIO、RustFS，只上传一次，由验收客户端同键复制。重装配后同库核原租户、文档、修订字节、跨租户拒绝和旧源回读，精确清理。
-- 真实 HTTP 另验身份、Permission、资源票据、multipart、响应头、代理、浏览器完整接收和中断。服务层字节或成功状态不能替代。
+文档上传、对象复制、下载、撤回和清理必须按实际对象、租户和版本逐项核验。
 
 ## 业务域总览与五类标准接入
 
@@ -715,3 +575,18 @@ Standard 浏览器门禁使用独立的 Vite 依赖缓存，测试模式关闭 H
 [Catalog 业务域总览](../docs/spec/addp企业资源目录实现规范.md#44-业务域总览与资源浏览)独立于资源浏览；Catalog、Model、Standard 的域级标准引用只读接口使用各自本地事实，精确域、一跳、按目标去重并保留证据；当前 User 权限判定，不复制专业关系或改写冻结修订。
 
 场景方法、固定版本证据、失败与未覆盖项沿[Catalog 验证导航](../catalog/CLAUDE.md#验证导航)分别认定，不以本节能力说明代替当前版本验收。
+
+## 兼容导航锚点
+
+<a id="documents-共用上述身份与修订路径身份-put-只改适用范围归属域类型和来源机构"></a>
+<a id="业务域"></a>
+<a id="业务术语"></a>
+<a id="对象侧文档关联"></a>
+<a id="开发迁移与验证"></a>
+<a id="数据元"></a>
+<a id="文本类型与责任字段迁移"></a>
+<a id="浏览器与文档测试隔离"></a>
+<a id="码值集"></a>
+<a id="计量单位"></a>
+
+正文请从[API、迁移和验证导航](#兼容导航)进入对应现行专题。
