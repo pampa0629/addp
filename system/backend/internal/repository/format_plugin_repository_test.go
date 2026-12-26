@@ -218,6 +218,9 @@ func checkFormatActivation(t *testing.T, db *gorm.DB, tenantA, tenantB uint) {
 	}
 	must(approve("2.0", d2))
 	lookup(tenantA, "2.0")
+	if err := repository.WithdrawFormatRelease(db, plugin, "missing"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("missing release withdrawal = %v, want record not found", err)
+	}
 	must(db.Model(&engine).Update("connection_status", models.EngineConnectionOffline).Error)
 	lookup(tenantA, "")
 	choice(tenantA, true, false, "2.0")

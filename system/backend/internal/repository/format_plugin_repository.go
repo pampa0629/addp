@@ -110,7 +110,14 @@ func ApproveFormatDeployment(tx *gorm.DB, engineID uint, manifest format.Externa
 }
 
 func WithdrawFormatRelease(tx *gorm.DB, plugin, version string) error {
-	return tx.Table("format_plugin_releases").Where("plugin_id = ? AND release_version = ?", plugin, version).Update("approved", false).Error
+	result := tx.Table("format_plugin_releases").Where("plugin_id = ? AND release_version = ?", plugin, version).Update("approved", false)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 func availableFormatDeployments(db *gorm.DB) *gorm.DB {

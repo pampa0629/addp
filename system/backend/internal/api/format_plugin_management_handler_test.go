@@ -8,6 +8,8 @@ import (
 	commonauth "github.com/addp/common/authorization"
 	sharedauth "github.com/addp/common/middleware/auth"
 	"github.com/gin-gonic/gin"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 )
 
 func TestFormatManagementQueryAcceptsBoundedSearch(t *testing.T) {
@@ -64,5 +66,49 @@ func TestFormatManagementListsKeepTheirUserContextAndPermission(t *testing.T) {
 				t.Fatalf("GET %s returned %d, want %d: %s", tc.path, resp.Code, tc.status, resp.Body)
 			}
 		})
+	}
+}
+
+func TestWithdrawMissingFormatReleaseReturnsNotFound(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	if err := db.Exec(`CREATE TABLE format_plugin_releases (
+		plugin_id VARCHAR(128) NOT NULL,
+		release_version VARCHAR(128) NOT NULL,
+		format_id VARCHAR(128) NOT NULL,
+		manifest_digest VARCHAR(71) NOT NULL,
+		declaration TEXT NOT NULL,
+		approved BOOLEAN NOT NULL
+	)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	actor := testIAMActorContext("platform")
+	actor.Authorization.RoleAssignments = []commonauth.RoleAssignment{{
+		AssignmentID: "91", RoleKey: "custom.format", Scope: commonauth.AssignmentScope{Type: "platform"},
+		Permissions: []string{"system.format_release.update"}, SourceType: "bootstrap", ValidFrom: actor.Token.IssuedAt,
+	}}
+	runtime := &IAMRuntime{
+		Authentication: func(c *gin.Context) {
+			if err := sharedauth.SetAuthContextForGin(c, actor); err != nil {
+				t.Fatal(err)
+			}
+			c.Next()
+		},
+		UserAccessCredential: func(c *gin.Context) { c.Next() },
+	}
+	router := gin.New()
+	if err := RegisterFormatPluginRoutes(router.Group("/format"), runtime, &FormatPluginHandler{db: db}); err != nil {
+		t.Fatal(err)
+	}
+	response := performModuleRegistryRequest(router, http.MethodDelete, "/format/platform/format-releases/missing?version=1.0.0", "")
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("DELETE missing release status=%d want=%d body=%s", response.Code, http.StatusNotFound, response.Body.String())
 	}
 }
