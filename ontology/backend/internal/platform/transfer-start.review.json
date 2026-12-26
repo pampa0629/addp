@@ -8,7 +8,7 @@
       "kind": "normative",
       "path": "docs/spec/addp智能体Tool开放规范.md",
       "anchor": "### 4.8 Transfer 运行审批与执行读取",
-      "commit": "648b298c4bfa5d8bef5298515ad80104d062beb7",
+      "commit": "ff4cafe17a7b4eee8f5b35ba04b196255dd1087a",
       "sha256": "cc416d2696cbcc4c944f0b3473bba40e0168209302eb4fad6f44610443300d5a",
       "use": {
         "zh-cn": "复核原用户决定、审批指纹与同一运行绑定。批准后由 Transfer 在同一事务消费审批、关联执行并领取任务。",
