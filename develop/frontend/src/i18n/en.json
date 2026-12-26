@@ -73,6 +73,7 @@
       "runtime": "Shared runtime",
       "shareAll": "Use all development resources",
       "sql": "Only declared resources can be mapped. SQL text and federated catalogs stay unchanged. The orchestration output is separate from the query context.",
+      "relationRuntime": "Query relation inputs and result tables are supplied by the orchestration runtime for the parent execution. Develop production bindings must keep them shared with development.",
       "incomplete": "Some resources are unspecified or cannot be verified. Review all sources and destinations before release.",
       "stale": "Development resources changed. The following bindings are no longer applied. Select new resources or explicitly remove the old bindings.",
       "discard": "Remove these outdated bindings when saving",

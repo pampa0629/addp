@@ -447,7 +447,7 @@ test('environment settings discard stale mappings explicitly and never expose sa
   await expect(drawer.getByRole('checkbox')).toHaveCount(0)
 })
 
-test('environment picker binds an orchestration result table without changing the query context', async ({ page }) => {
+test('query relation result stays orchestration-only in environment settings', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 720 })
   const task = { id: 41, name: 'publish', dev_type: 'query', status: 'active' }
   await installMockBackend(page, { taskItems: [task] })
@@ -474,17 +474,10 @@ test('environment picker binds an orchestration result table without changing th
   const drawer = page.locator('.el-drawer')
   const result = drawer.locator('section').filter({ hasText: '编排结果表' })
   await expect(result).toContainText('待指定')
-  await result.getByText('与开发共用', { exact: true }).click()
-  await result.getByRole('button', { name: '选择资源' }).click()
-  const picker = page.getByRole('dialog', { name: '选择资源' })
-  await picker.locator('.resource-tree-picker .el-select').click()
-  await page.getByRole('option', { name: /PG Demo/ }).click()
-  await picker.getByText('roads', { exact: true }).click()
-  await picker.getByRole('button', { name: '确定', exact: true }).click()
-  await expect(result).toContainText('PG Demo / reports / roads')
-  await drawer.getByRole('button', { name: '保存配置' }).click()
-  await expect(drawer).toContainText('配置已保存')
-  expect(calls).toEqual([{ version: 3, bindings: [{ role: 'result', field: 'target_locator', development: {}, production: { locator } }] }])
+  await expect(drawer).toContainText('查询关系输入和结果表由编排运行时在父执行中提供')
+  await expect(result.getByRole('button', { name: '选择资源' })).toHaveCount(0)
+  await expect(drawer.getByRole('button', { name: '保存配置' })).toBeDisabled()
+  expect(calls).toEqual([])
   expect(await drawer.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
 })
 
