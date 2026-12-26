@@ -118,18 +118,7 @@ func AuditSearch(ctx context.Context, db *gorm.DB, index auditReader, tenantID i
 
 func readIndexDigests(ctx context.Context, index auditReader, tenantID int64) (map[uuid.UUID][sha256.Size]byte, error) {
 	seen := make(map[uuid.UUID][sha256.Size]byte)
-	window, total, err := readAuditPages(ctx, index, tenantID, auditCursor{}, -1, seen)
-	if err == nil {
-		return seen, nil
-	}
-	meili, ok := index.(*MeilisearchCatalogIndex)
-	if !ok || window <= 0 {
-		return nil, err
-	}
-	// The first scan hit the configured search window. Discard its prefix:
-	// partitions have their own ordering and must cover the tenant exactly.
-	clear(seen)
-	if err := meili.auditPartitions(ctx, tenantID, total, window, seen); err != nil {
+	if _, _, err := readAuditPages(ctx, index, tenantID, auditCursor{}, -1, seen); err != nil {
 		return nil, err
 	}
 	return seen, nil
@@ -169,6 +158,13 @@ func readAuditPages(ctx context.Context, index auditReader, tenantID int64, curs
 		}
 		cursor.offset += len(page)
 		if cursor.offset == total {
+			finalPage, finalCount, err := index.auditPage(ctx, tenantID, auditCursor{offset: cursor.offset, after: cursor.after})
+			if err != nil {
+				return 0, total, fmt.Errorf("recheck Catalog index total at offset %d: %w", cursor.offset, err)
+			}
+			if finalCount != total || len(finalPage) != 0 {
+				return 0, total, fmt.Errorf("Catalog index total changed after scan (expected %d, got %d)", total, finalCount)
+			}
 			return 0, total, nil
 		}
 	}

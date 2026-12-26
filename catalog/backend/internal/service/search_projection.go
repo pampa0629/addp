@@ -59,7 +59,6 @@ type CatalogSearchResolver interface {
 }
 
 type CatalogSearchIndex interface {
-	auditReader
 	CatalogSearchProjection
 	CatalogSearchResolver
 	Health(context.Context) error

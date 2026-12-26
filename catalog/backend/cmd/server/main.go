@@ -77,7 +77,7 @@ func main() {
 
 // This one-shot command starts neither the projection worker nor reconciliation.
 func auditSearch(ctx context.Context, cfg *config.Config, tenantID int64) error {
-	index, err := service.OpenCatalogSearchIndex(cfg.SearchIndex)
+	index, err := service.OpenCatalogSearchAuditReader(cfg.SearchIndex)
 	if err != nil {
 		return err
 	}
