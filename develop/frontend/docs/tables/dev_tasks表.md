@@ -40,7 +40,7 @@
 | `last_execution_status` | `string` | 长度 50 | 最近执行摘要，不是完整执行历史 |
 | `last_run_at` | `*time.Time` | 可空 | 最近运行时间 |
 
-详情响应中的 `execution_contract` 由当前任务与能力生成，模型以 `gorm:"-"` 标记，不是持久列；执行预览与运行事实归 `common.task_executions`，读取规则见[专业结果边界](../../../CLAUDE.md#专业执行结果读取)。
+详情响应中的 `execution_contract` 由当前任务与能力生成，模型以 `gorm:"-"` 标记，不是持久列；执行预览与运行事实归 `common.task_executions`，读取规则见[专业结果边界](../../../CLAUDE.md#专业执行结果读取)。任务详情和列表中的 `last_execution_id` 只投影当前主体可读取的最新执行。发布测试证据必须由当前发布操作者本人产生，其他主体的执行不会被自动填入发布面板。
 
 ### 2.2 数据库索引
 

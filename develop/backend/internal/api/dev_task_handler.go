@@ -160,7 +160,7 @@ func (h *DevTaskHandler) GetDevTask(c *gin.Context) {
 
 	tenantID := tenantIDValue(c)
 
-	item, err := h.devTaskService.GetDevTask(uint(id), tenantID)
+	item, err := h.devTaskService.GetDevTaskForActor(c.Request.Context(), uint(id), tenantID)
 	if err != nil {
 		if errors.Is(err, service.ErrDevTaskNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": commoni18n.T(c, developi18n.MsgTaskNotFound), "error_code": "task_not_found"})
@@ -310,7 +310,7 @@ func (h *DevTaskHandler) ProviderGetDevTask(c *gin.Context) {
 	}
 
 	tenantID := tenantIDValue(c)
-	item, err := h.devTaskService.GetDevTask(uint(id), tenantID)
+	item, err := h.devTaskService.GetDevTaskForActor(c.Request.Context(), uint(id), tenantID)
 	if err != nil {
 		if errors.Is(err, service.ErrDevTaskNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": commoni18n.T(c, developi18n.MsgTaskNotFound), "error_code": "task_not_found"})
@@ -389,7 +389,7 @@ func (h *DevTaskHandler) ListDevTasks(c *gin.Context) {
 
 	tenantID := tenantIDValue(c)
 
-	items, total, err := h.devTaskService.ListDevTasks(&req, tenantID)
+	items, total, err := h.devTaskService.ListDevTasksForActor(c.Request.Context(), &req, tenantID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": commoni18n.T(c, developi18n.MsgExecutionReadFailed), "error_code": "execution_read_failed"})
 		return
