@@ -763,6 +763,19 @@ def registered_t2_inputs(
     return (*inputs, script.relative_to(repository).as_posix())
 
 
+def t2_direct_inputs_only(repository: Path, module_name: str, gate: str) -> bool:
+    """Return whether a T2 gate opts out of the shared-module fallback."""
+    if not re.fullmatch(rf"{re.escape(module_name)}-[a-z0-9-]+", gate):
+        raise SelectionError(f"{gate}: expected a {module_name} T2 gate name")
+    script = repository / f"scripts/test/{gate}-gate.sh"
+    if not script.is_file():
+        return False
+    return bool(re.search(
+        r"(?m)^# ADDP_T2_DIRECT_INPUTS_ONLY=true\s*$",
+        script.read_text(encoding="utf-8"),
+    ))
+
+
 def load_changed_gate(repository: Path):
     path = repository / "scripts/test/changed-gate.py"
     spec = importlib.util.spec_from_file_location("addp_changed_gate", path)
@@ -4016,6 +4029,17 @@ def select_module(
         files = [path for path in files if suite_input(path, EXECUTION_TEST_PACKAGES[t2_gate])]
     if any(changed_gate.MODULE_GATE.gate_input_covers(inputs, path) for path in files):
         return True, f"{t2_gate}: matched its registered inputs"
+    if t2_gate and t2_direct_inputs_only(repository, module_name, t2_gate):
+        controls = {"Makefile", MODULE_SELECTOR, CHANGE_SELECTOR, "scripts/test/module-gate.py",
+                    RELEASE_WORKFLOW}
+        if t2_execution_inputs:
+            selected = ("Makefile" in files or RELEASE_WORKFLOW in files
+                        or any(path.startswith(".github/actions/ci-gate-summary/") for path in files))
+            return selected, f"{t2_gate}: direct-input gate configuration {'changed' if selected else 'unchanged'}"
+        if t2_inputs_only or t2_case:
+            if any(path in controls or path.startswith(".github/actions/ci-gate-summary/") for path in files):
+                return True, f"{t2_gate}: direct-input selector control changed"
+        return False, f"{t2_gate}: no direct registered inputs changed"
     if release_selection and t2_gate == "system-iam-postgres":
         # Go does not build dependency test files. Keep explicitly declared inputs above.
         files = [path for path in files if not (

@@ -3360,6 +3360,33 @@ class SelectModuleGateTest(unittest.TestCase):
         with self.assertRaisesRegex(MODULE.SelectionError, "registered inputs are required"):
             MODULE.select_module(self.repository, "common", frontend, t2_gate="common-missing")
 
+    def test_direct_input_only_t2_gate_does_not_use_shared_module_fallback(self) -> None:
+        self.write("system/backend/go.mod", "module example.com/system\n")
+        self.write(
+            "scripts/test/system-runtime-log-gate.sh",
+            "# ADDP_T2_INPUT_FILES=common/runtimelog/\n"
+            "# ADDP_T2_DIRECT_INPUTS_ONLY=true\n",
+        )
+        self.base = self.commit_files(self.repository)
+
+        unrelated = self.commit("common/dataprotection/document_text.go")
+        self.assertFalse(MODULE.select_module(
+            self.repository, "system", unrelated, t2_gate="system-runtime-log",
+        )[0])
+
+        self.base = unrelated["ADDP_CI_HEAD"]
+        direct = self.commit("common/runtimelog/reader.go")
+        self.assertTrue(MODULE.select_module(
+            self.repository, "system", direct, t2_gate="system-runtime-log",
+        )[0])
+
+        self.base = direct["ADDP_CI_HEAD"]
+        control = self.commit(".github/workflows/release-and-t2-gates.yml")
+        self.assertTrue(MODULE.select_module(
+            self.repository, "system", control, t2_gate="system-runtime-log",
+            t2_inputs_only=True,
+        )[0])
+
     def test_service_postgres_selects_only_its_inputs(self) -> None:
         workflow = SCRIPT.parents[2] / ".github/workflows/release-and-t2-gates.yml"
         step = workflow.read_text(encoding="utf-8").split("      - name: Select Service PostgreSQL gate\n", 1)[1]
