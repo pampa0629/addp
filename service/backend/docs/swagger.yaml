@@ -1298,6 +1298,23 @@ definitions:
     - token
     - version
     type: object
+  github_com_addp_service_internal_models.QueryConsumerImpact:
+    properties:
+      address_stable:
+        type: boolean
+      contract_fingerprint:
+        type: string
+      offline_temporarily_unavailable:
+        type: boolean
+      ogc_features_enabled:
+        type: boolean
+      rest_enabled:
+        type: boolean
+      source_grant_revocation_stops_query:
+        type: boolean
+      title_change_affects_consumers:
+        type: boolean
+    type: object
   github_com_addp_service_internal_models.QueryDraftContractImpact:
     properties:
       added_output_fields:
@@ -1513,6 +1530,13 @@ definitions:
         type: boolean
       config_type:
         type: string
+      consumer_impact:
+        allOf:
+        - $ref: '#/definitions/github_com_addp_service_internal_models.QueryConsumerImpact'
+        description: |-
+          ConsumerImpact describes the public contract and lifecycle effects of the
+          currently published query service. It intentionally contains no source
+          locator or execution credentials.
       created_at:
         type: string
       created_by:

@@ -334,6 +334,47 @@ func QueryServiceVersion(service *models.QueryService) string {
 	return serviceDependencyVersion(service)
 }
 
+// BuildQueryConsumerImpact creates the public lifecycle summary shown on a
+// query service detail page. It reuses the same descriptor builder as API
+// consumers and deliberately omits source locators and execution details.
+func BuildQueryConsumerImpact(service *models.QueryService) models.QueryConsumerImpact {
+	impact := models.QueryConsumerImpact{
+		AddressStable:                   true,
+		OfflineTemporarilyUnavailable:   true,
+		SourceGrantRevocationStopsQuery: true,
+		RESTEnabled:                     service != nil && service.IsRESTAPIEnabled(),
+		OGCFeaturesEnabled:              service != nil && service.IsOGCFeaturesEnabled(),
+	}
+	if service == nil {
+		return impact
+	}
+	// Descriptor validation requires an active service. The public impact still
+	// describes the last published contract while a service is temporarily
+	// offline, so build it from an in-memory active copy without changing the
+	// persisted model.
+	contractService := *service
+	contractService.Status = "active"
+	descriptor, err := BuildQueryConsumerDescriptor(&contractService, false)
+	if err != nil {
+		return impact
+	}
+	payload, err := json.Marshal(struct {
+		ContractFingerprint string `json:"contract_fingerprint"`
+		RESTEnabled         bool   `json:"rest_enabled"`
+		OGCFeaturesEnabled  bool   `json:"ogc_features_enabled"`
+	}{
+		ContractFingerprint: descriptor.ContractFingerprint,
+		RESTEnabled:         impact.RESTEnabled,
+		OGCFeaturesEnabled:  impact.OGCFeaturesEnabled,
+	})
+	if err != nil {
+		return impact
+	}
+	digest := sha256.Sum256(payload)
+	impact.ContractFingerprint = "sha256:" + hex.EncodeToString(digest[:])
+	return impact
+}
+
 func consumerSpatialContract(service *models.QueryService) *models.ConsumerSpatialContract {
 	spatial := service.GetSpatialInfo()
 	if spatial == nil || spatial.PrimaryGeometryName() == "" {

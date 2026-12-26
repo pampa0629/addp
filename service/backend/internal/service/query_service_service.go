@@ -992,6 +992,8 @@ func (s *QueryServiceService) convertToDTO(service *models.QueryService) *models
 
 	// 构建服务端点
 	dto.Endpoints = s.buildEndpoints(service)
+	impact := BuildQueryConsumerImpact(service)
+	dto.ConsumerImpact = &impact
 
 	return dto
 }
