@@ -86,7 +86,20 @@ System PostgreSQL 迁移 361 或 MySQL IAM 版本 50 登记默认禁用的 addp-
 )
 ```
 
-- 安装在一个 PostgreSQL 事务中创建 `knowledge` Schema、三张表和专用登录角色 `addp_knowledge`。角色只获当前操作需要的表和序列权限。若继承了数据库或 Schema 的创建权，安装会停止，不改公共权限。
+- 安装在一个 PostgreSQL 事务中创建 `knowledge` Schema、初始私有表和专用登录角色 `addp_knowledge`。角色只获当前操作需要的表和序列权限。若继承了数据库或 Schema 的创建权，安装会停止，不改公共权限。
+- 已有 Knowledge 库升级必须使用同一安装入口的增量迁移，不能直接手工改表。先按实际 Infra 端口核对容器归属，再仅注入 `POSTGRES_USER` 和 `POSTGRES_PASSWORD` 执行：
+
+  ```bash
+  (
+    set -e
+    source scripts/infra/ports.sh
+    addp_infra_verify_container postgres addp-postgres
+    knowledge/backend/venv/bin/python knowledge/backend/provision.py \
+      --postgres-port "$(addp_infra_mapped_port addp-postgres 5432)" --migrate
+  )
+  ```
+
+  迁移在一个 PostgreSQL 事务中取得 Knowledge 专用 advisory lock，补齐成员角色、加入申请、目录、失败版本状态和运行角色权限，并在私有 Schema 的 `schema_migrations` 中记录文件名与 SHA-256。重复执行只核对历史并跳过已完成版本，发现历史缺失或被修改会拒绝继续。
 - 安装创建空的关键词索引和限权密钥。新文件权限为 0600，只含运行 DSN、搜索密钥和新生成的运行身份密钥。文件不会自动加载。联调负责人核对版本后按开发启动约定注入这三项配置，另行启用开关。不要将安装凭据传入后端。
 - 同名角色、Schema、索引、固定标识的密钥或目标文件已存在时停止。PostgreSQL 事务无法同时回滚 Meilisearch 和本地文件。遇错先查安装结果和索引任务，核清残留归属后处理，切勿覆盖凭据、直接重装或删除既有数据。
 
