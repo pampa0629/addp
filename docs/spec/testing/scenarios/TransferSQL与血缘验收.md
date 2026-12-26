@@ -10,9 +10,7 @@
 
 ## transfer-relational-sql-etl
 
-Hosted 场景使用独占 Infra 和非默认 Tenant。System helper 只建立测试身份，Provisioner 登记 PG、MongoDB、Doris、ClickHouse、MinIO、RustFS 后清理 Token。消费 User 不持有 `system.engine.read/execute`，业务容器不调用 System，源账号只读，目标账号限指定 schema。
-
-共用准入是 Security 投影、Manager、Worker 登记和同提交 preflight 均成功，否则零建任务、零保护变更。退出按正式入口删除任务并核 404，独立撤权、物理回读、业务容器、Infra/卷和凭据分别清理。确定性入口为 `make test-transfer-online-runner`、`make test-online-runner`、`make test-platform`，业务套件为 `make test-online ONLINE_SUITE=transfer-relational-sql-etl`。
+Hosted 场景使用独占 Infra 和非默认 Tenant。System helper 只建立测试身份，Provisioner 登记 PG、MongoDB、Doris、ClickHouse、MinIO、RustFS 后清理 Token。消费 User 不持有 `system.engine.read/execute`，业务容器不调用 System，源账号只读，目标账号限指定 schema。Security 投影、Manager、Worker 登记和同提交 preflight 任一失败即零建任务、零保护变更；退出按正式入口删任务并核 404，撤权、物理回读、业务容器、Infra/卷和凭据分别清理。入口为 `make test-transfer-online-runner`、`make test-online-runner`、`make test-platform` 及 `make test-online ONLINE_SUITE=transfer-relational-sql-etl`。
 
 已归档结论如下。
 
@@ -66,7 +64,7 @@ Doris/ClickHouse 各保留两类合成失败。真实 planner 只解析 `parent_
 
 ### 扫描调用链与读取隔离
 
-两 User 同 Tenant、同业务权限。上传者只读自己的对象上传 UUID；另一 User 只能读持久父和过滤树。私有导入允许 Transfer 父及直接 basic/deep 子，另一 User 的子详情、Monitor 详情、树和事件均 404，仅返回安全错误字段。详情与树必须一致，不得截断、重复、漏项或串 UUID。
+两 User 同 Tenant、同业务权限。上传者只读自己的对象上传 UUID，另一 User 只读持久父和过滤树。私有导入允许 Transfer 父及直接 basic/deep 子，旁观者子详情、Monitor 详情、树和事件均 404，只返回安全错误字段。详情与树必须一致，不得截断、重复、漏项或串 UUID。
 
 `scan-trace-visibility.json`（`addp.scan-trace-visibility/v2`）是最小证据，绑定源码、Run、双方身份、父子 execution、可见节点和拒绝字段。该证据只证明读取隔离，不证明所有产品场景已 Hosted 验收。
 
