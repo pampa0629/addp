@@ -139,6 +139,9 @@ func exerciseDraft(t *testing.T, db *gorm.DB) {
 		if e != nil || !result.Expanded || !result.Public || result.Applications != 1 {
 			t.Fatalf("review %+v %v", result, e)
 		}
+		if !result.Impact.ContractChanged || !result.Impact.WorkbenchReviewRequired || len(result.Impact.AddedOutputFields) != 1 || result.Impact.AddedOutputFields[0] != "location" {
+			t.Fatalf("missing consumer impact in review: %+v", result.Impact)
+		}
 		return result.Token
 	}
 	req := models.PublishQueryDraftRequest{QueryDraftRequest: ref, Token: review(), ConfirmScope: true, ConfirmPublic: true, ConfirmMembers: true, ConfirmApplications: true}
