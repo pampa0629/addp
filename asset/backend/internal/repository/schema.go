@@ -29,6 +29,8 @@ func Migrate(db *gorm.DB) error {
 		if err := tx.AutoMigrate(
 			&models.TypeDefinition{}, &models.TypeFieldSchema{}, &models.AssetCategory{}, &models.Asset{},
 			&models.AssetComponent{}, &models.AssetExtField{}, &models.Application{},
+			&models.AssetOffering{},
+			&models.ApplicationSubject{}, &models.AuthorizationProviderBinding{},
 			&models.Authorization{}, &models.Rating{},
 		); err != nil {
 			return fmt.Errorf("auto migrate asset schema: %w", err)
@@ -107,7 +109,9 @@ func Migrate(db *gorm.DB) error {
 			`ALTER TABLE asset.authorizations ADD CONSTRAINT ck_asset_authorization_target CHECK (
 			   (target_module = '' AND target_resource_type = '' AND target_resource_id = '') OR
 			   (target_module = 'workbench' AND target_resource_type = 'data_application'
-			    AND target_resource_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
+			    AND target_resource_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$') OR
+			   (target_module = 'service' AND target_resource_type = 'query_service'
+			    AND target_resource_id ~ '^[1-9][0-9]*$')
 			 )`,
 			`ALTER TABLE asset.authorizations DROP CONSTRAINT IF EXISTS ck_asset_authorization_lifecycle`,
 			`ALTER TABLE asset.authorizations ADD CONSTRAINT ck_asset_authorization_lifecycle CHECK (
@@ -128,6 +132,10 @@ func Migrate(db *gorm.DB) error {
 			 ON asset.asset_components (tenant_id, asset_id) WHERE role = 'primary'`,
 			`ALTER TABLE asset.asset_components DROP CONSTRAINT IF EXISTS ck_asset_component_role`,
 			`ALTER TABLE asset.asset_components ADD CONSTRAINT ck_asset_component_role CHECK (role IN ('primary', 'supporting'))`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS uq_asset_offering_identity
+			 ON asset.asset_offerings (tenant_id, asset_id, offering_key)`,
+			`ALTER TABLE asset.asset_offerings DROP CONSTRAINT IF EXISTS ck_asset_offering_status`,
+			`ALTER TABLE asset.asset_offerings ADD CONSTRAINT ck_asset_offering_status CHECK (status IN ('active', 'blocked'))`,
 		}
 		for _, statement := range statements {
 			if err := tx.Exec(statement).Error; err != nil {

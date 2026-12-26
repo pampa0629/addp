@@ -17,12 +17,13 @@ import (
 const invokeQuery = serviceauthorization.PermissionServiceDataReadExecute
 
 type QueryAccess struct {
-	db     *gorm.DB
-	system *client.SystemServiceClient
+	db          *gorm.DB
+	system      *client.SystemServiceClient
+	assetGrants *repository.QueryAssetGrantRepository
 }
 
 func NewQueryAccess(db *gorm.DB, system *client.SystemServiceClient) *QueryAccess {
-	return &QueryAccess{db: db, system: system}
+	return &QueryAccess{db: db, system: system, assetGrants: repository.NewQueryAssetGrantRepository(db)}
 }
 
 type QueryAccessGrant struct {
@@ -102,7 +103,25 @@ func (s *QueryAccess) Change(ctx context.Context, tenant, actor, id, recipient u
 }
 
 func (s *QueryAccess) Allows(ctx context.Context, a models.ServiceActor, id uint) bool {
+	return s.AllowsForIntent(ctx, a, id, "query")
+}
+
+// AllowsForIntent combines the ordinary Service access facts with an Asset
+// grant. Asset's first offering is the structured query operation only. A
+// manual Service grant continues to govern both query and export, while an
+// Asset grant never widens into the export operation.
+func (s *QueryAccess) AllowsForIntent(ctx context.Context, a models.ServiceActor, id uint, intent string) bool {
 	var count int64
 	err := repository.ServiceScope(s.db.WithContext(ctx).Model(&models.QueryService{}), a, a.Tenant, "query", true).Where("id=?", id).Count(&count).Error
-	return err == nil && count == 1
+	if err == nil && count == 1 {
+		return true
+	}
+	if intent != "" && intent != "query" {
+		return false
+	}
+	if s.assetGrants == nil || !a.Valid(a.Tenant) {
+		return false
+	}
+	allowed, grantErr := s.assetGrants.Allows(a.Tenant, id, a.Membership, time.Now().UTC())
+	return grantErr == nil && allowed
 }

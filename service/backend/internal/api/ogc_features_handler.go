@@ -472,7 +472,7 @@ func (h *OGCFeaturesHandler) getAndValidateService(c *gin.Context, serviceName s
 	if !requireJSONServiceAccess(c, service.PublicAccess, service.TenantID) {
 		return nil, errors.New("service access denied")
 	}
-	if !service.PublicAccess && !hasQueryExecutionAccess(c, service, h.queryAccess) {
+	if !service.PublicAccess && !hasQueryExecutionAccess(c, service, h.queryAccess, "ogc") {
 		c.JSON(http.StatusForbidden, gin.H{"error": commoni18n.T(c, commoni18n.MsgForbidden), "error_code": "permission_denied"})
 		return nil, errors.New("query execution access denied")
 	}

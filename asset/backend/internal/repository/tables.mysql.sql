@@ -38,6 +38,26 @@ CREATE TABLE IF NOT EXISTS asset_components (
     CONSTRAINT ck_asset_component_uuid CHECK (IS_UUID(catalog_entry_id) AND LENGTH(catalog_entry_id)=36)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
+CREATE TABLE IF NOT EXISTS asset_offerings (
+    `id` bigint NOT NULL AUTO_INCREMENT,
+    `tenant_id` bigint NOT NULL,
+    `asset_id` bigint NOT NULL,
+    `offering_key` varchar(64) NOT NULL,
+    `provider_module` varchar(64) NOT NULL,
+    `resource_type` varchar(64) NOT NULL,
+    `resource_identity` varchar(128) NOT NULL,
+    `resource_version` varchar(128) NOT NULL,
+    `contract_fingerprint` varchar(128) NOT NULL,
+    `status` varchar(32) DEFAULT 'active' NOT NULL,
+    `created_at` datetime(6),
+    `updated_at` datetime(6),
+    PRIMARY KEY (id),
+    KEY idx_asset_offerings_asset_id (asset_id),
+    KEY idx_asset_offerings_tenant_id (tenant_id),
+    UNIQUE KEY uq_asset_offering_identity (tenant_id, asset_id, offering_key),
+    CONSTRAINT ck_asset_offering_status CHECK (status IN ('active', 'blocked'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
 CREATE TABLE IF NOT EXISTS asset_ext_fields (
     `id` bigint NOT NULL AUTO_INCREMENT,
     `asset_id` bigint NOT NULL,
@@ -94,7 +114,7 @@ CREATE TABLE IF NOT EXISTS authorizations (
     `updated_at` datetime(6),
     CONSTRAINT ck_asset_authorization_lifecycle CHECK (((((status) = 'pending') AND (revoked_at IS NULL)) OR (((status) = 'effective') AND ((target_resource_id) <> '') AND (fulfilled_at IS NOT NULL) AND (revoked_at IS NULL)) OR (((status) = 'revocation_pending') AND (revoked_at IS NULL)) OR (((status) = 'revoked') AND ((target_resource_id) <> '') AND (revoked_at IS NOT NULL)))),
     CONSTRAINT ck_asset_authorization_status CHECK (status IN ('pending', 'effective', 'revocation_pending', 'revoked')),
-    CONSTRAINT ck_asset_authorization_target CHECK (((((target_module) = '') AND ((target_resource_type) = '') AND ((target_resource_id) = '')) OR (((target_module) = 'workbench') AND ((target_resource_type) = 'data_application') AND ((target_resource_id) REGEXP '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')))),
+    CONSTRAINT ck_asset_authorization_target CHECK (((((target_module) = '') AND ((target_resource_type) = '') AND ((target_resource_id) = '')) OR (((target_module) = 'workbench') AND ((target_resource_type) = 'data_application') AND ((target_resource_id) REGEXP '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')) OR (((target_module) = 'service') AND ((target_resource_type) = 'query_service') AND ((target_resource_id) REGEXP '^[1-9][0-9]*$')))),
     PRIMARY KEY (id),
     UNIQUE KEY idx_asset_authorizations_application_id (application_id),
     KEY idx_asset_authorizations_asset_id (asset_id),
@@ -102,6 +122,26 @@ CREATE TABLE IF NOT EXISTS authorizations (
     KEY idx_asset_authorizations_status (status),
     KEY idx_asset_authorizations_tenant_id (tenant_id),
     KEY idx_asset_authorizations_user_id (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE IF NOT EXISTS application_subjects (
+    `application_id` bigint NOT NULL,
+    `tenant_id` bigint NOT NULL,
+    `membership_id` bigint NOT NULL,
+    `created_at` datetime(6),
+    PRIMARY KEY (`application_id`),
+    KEY idx_asset_application_subjects_tenant_id (`tenant_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE IF NOT EXISTS authorization_provider_bindings (
+    `authorization_id` bigint NOT NULL,
+    `tenant_id` bigint NOT NULL,
+    `subject_membership_id` bigint NOT NULL,
+    `contract_fingerprint` varchar(128) NOT NULL,
+    `created_at` datetime(6),
+    `updated_at` datetime(6),
+    PRIMARY KEY (`authorization_id`),
+    KEY idx_asset_authorization_provider_bindings_tenant_id (`tenant_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 CREATE TABLE IF NOT EXISTS categories (

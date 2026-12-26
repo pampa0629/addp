@@ -73,6 +73,12 @@ type ConsumerAccessStatus struct {
 
 // Create 提交资产申请，含重复申请校验
 func (s *ApplicationService) Create(tenantID uint, applicantID int64, req *CreateApplicationReq) (*models.Application, error) {
+	return s.CreateForMembership(tenantID, applicantID, 0, req)
+}
+
+// CreateForMembership freezes the tenant membership that the resource
+// provider will use for runtime authorization.
+func (s *ApplicationService) CreateForMembership(tenantID uint, applicantID, membershipID int64, req *CreateApplicationReq) (*models.Application, error) {
 	durationDay := req.DurationDay
 	if durationDay <= 0 {
 		durationDay = 30
@@ -117,6 +123,28 @@ func (s *ApplicationService) Create(tenantID uint, applicantID int64, req *Creat
 		app = models.Application{
 			TenantID: int64(tenantID), AssetID: req.AssetID, ApplicantID: applicantID,
 			Reason: req.Reason, DurationDay: durationDay, Status: "pending",
+		}
+		if membershipID > 0 {
+			requiresSubject := false
+			if tx.Migrator().HasTable(&models.AssetOffering{}) {
+				var offering models.AssetOffering
+				offeringErr := tx.Where("tenant_id = ? AND asset_id = ? AND status = 'active'", tenantID, req.AssetID).First(&offering).Error
+				if offeringErr == nil {
+					requiresSubject = true
+				} else if !errors.Is(offeringErr, gorm.ErrRecordNotFound) {
+					return offeringErr
+				}
+			}
+			if requiresSubject && !tx.Migrator().HasTable(&models.ApplicationSubject{}) {
+				return errors.New("资产申请主体表不可用")
+			}
+			if err := tx.Create(&app).Error; err != nil {
+				return err
+			}
+			if tx.Migrator().HasTable(&models.ApplicationSubject{}) {
+				return tx.Create(&models.ApplicationSubject{ApplicationID: app.ID, TenantID: int64(tenantID), MembershipID: membershipID}).Error
+			}
+			return nil
 		}
 		return tx.Create(&app).Error
 	})
@@ -298,8 +326,32 @@ func (s *ApplicationService) Approve(tenantID uint, reviewerID uint, id int64, r
 			Scan(&assetTypeCode).Error; err != nil {
 			return err
 		}
-		if assetTypeCode != "application" {
+		var offering models.AssetOffering
+		offeringErr := gorm.ErrRecordNotFound
+		if tx.Migrator().HasTable(&models.AssetOffering{}) {
+			offeringErr = tx.Where("tenant_id = ? AND asset_id = ? AND status = 'active'", tenantID, app.AssetID).
+				First(&offering).Error
+		}
+		if offeringErr != nil && !errors.Is(offeringErr, gorm.ErrRecordNotFound) {
+			return offeringErr
+		}
+		if errors.Is(offeringErr, gorm.ErrRecordNotFound) && assetTypeCode != "application" {
 			return errors.New("该资产类型尚未接入授权履约")
+		}
+		if offeringErr == nil && (offering.ProviderModule != "service" || offering.ResourceType != "query_service" || offering.OfferingKey != "query") {
+			return errors.New("资产 offering 尚未接入授权履约")
+		}
+		var applicationMembershipID *int64
+		if tx.Migrator().HasTable(&models.ApplicationSubject{}) {
+			var subject models.ApplicationSubject
+			if err := tx.Where("tenant_id = ? AND application_id = ?", tenantID, app.ID).First(&subject).Error; err == nil {
+				applicationMembershipID = &subject.MembershipID
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
+		if offeringErr == nil && (applicationMembershipID == nil || *applicationMembershipID <= 0) {
+			return errors.New("Service 查询服务申请缺少租户成员身份")
 		}
 
 		// 更新申请状态
@@ -324,7 +376,24 @@ func (s *ApplicationService) Approve(tenantID uint, reviewerID uint, id int64, r
 			Status:        models.AuthorizationStatusPending,
 			NextAttemptAt: &now,
 		}
-		return tx.Create(auth).Error
+		if offeringErr == nil {
+			auth.TargetModule = offering.ProviderModule
+			auth.TargetResourceType = offering.ResourceType
+			auth.TargetResourceID = offering.ResourceIdentity
+		}
+		if err := tx.Create(auth).Error; err != nil {
+			return err
+		}
+		if offeringErr == nil {
+			if !tx.Migrator().HasTable(&models.AuthorizationProviderBinding{}) {
+				return errors.New("资产授权 Provider 绑定表不可用")
+			}
+			return tx.Create(&models.AuthorizationProviderBinding{
+				AuthorizationID: auth.ID, TenantID: int64(tenantID), SubjectMembershipID: *applicationMembershipID,
+				ContractFingerprint: offering.ContractFingerprint,
+			}).Error
+		}
+		return nil
 	})
 }
 

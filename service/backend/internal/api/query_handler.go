@@ -533,7 +533,7 @@ func (h *QueryServiceHandler) QueryData(c *gin.Context) {
 			c.JSON(http.StatusForbidden, gin.H{"error": commoni18n.T(c, commoni18n.MsgForbidden), "error_code": auditState.errorCode})
 			return
 		}
-		if !hasQueryExecutionAccess(c, service, h.queryAccess) {
+		if !hasQueryExecutionAccess(c, service, h.queryAccess, intent) {
 			auditState.errorCode = "permission_denied"
 			c.JSON(http.StatusForbidden, gin.H{
 				"error": commoni18n.T(c, commoni18n.MsgForbidden), "error_code": auditState.errorCode,

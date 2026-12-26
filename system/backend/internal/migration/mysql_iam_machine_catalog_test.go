@@ -142,6 +142,8 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 			r.Permissions = append(r.Permissions, "service.definition.publish", "service.definition.offline", "service.map_access.update", "service.application_access.update", "service.query_access.update")
 		case "tenant.service_runtime":
 			r.Permissions = append(r.Permissions, "system.service_map_access.execute", "system.service_application_access.execute")
+		case "tenant.asset_runtime":
+			r.Permissions = append(r.Permissions, "service.resource_grant.create", "service.resource_grant.revoke")
 		}
 		slices.Sort(r.Permissions)
 		slices.Sort(actual[r.Key])
