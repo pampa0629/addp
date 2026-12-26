@@ -12,6 +12,8 @@ from typing import Any
 
 
 SCHEMA_VERSION = "addp.workflow.access-plan/v1"
+USER_WRITE_MODE_CREATE = "create"
+USER_WRITE_MODE_OVERWRITE = "overwrite"
 
 
 def workflow_subprocess_environment(environment: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -45,6 +47,7 @@ def require_access_plan(params: dict[str, Any]) -> dict[str, Any]:
     _validate_resource(target, "target")
     if target.get("write_mode") not in {"create", "replace"}:
         raise WorkflowAccessError("access_plan.target.write_mode must be create or replace")
+    _validate_requested_write_mode(target)
     if not _text(target.get("name")):
         raise WorkflowAccessError("access_plan.target.name is required")
     return plan
@@ -73,6 +76,7 @@ def require_target_plan(params: dict[str, Any]) -> dict[str, Any]:
     _validate_resource(target, "target")
     if target.get("write_mode") not in {"create", "replace"}:
         raise WorkflowAccessError("access_plan.target.write_mode must be create or replace")
+    _validate_requested_write_mode(target)
     if not _text(target.get("name")):
         raise WorkflowAccessError("access_plan.target.name is required")
     if "source" in plan:
@@ -86,6 +90,28 @@ def source_format(plan: dict[str, Any]) -> str:
 
 def target_name(plan: dict[str, Any]) -> str:
     return _text(_required_object(plan, "target").get("name"))
+
+
+def requested_write_mode(plan: dict[str, Any]) -> str:
+    """Return the frozen user intent, deriving it for legacy plans."""
+    target = _required_object(plan, "target")
+    requested = _text(target.get("requested_write_mode"))
+    if requested:
+        return requested
+    return USER_WRITE_MODE_OVERWRITE if target.get("write_mode") == "replace" else USER_WRITE_MODE_CREATE
+
+
+def _validate_requested_write_mode(target: dict[str, Any]) -> None:
+    requested = _text(target.get("requested_write_mode"))
+    if not requested:
+        return
+    physical = target.get("write_mode")
+    if requested == USER_WRITE_MODE_CREATE and physical != "create":
+        raise WorkflowAccessError("requested_write_mode create requires write_mode create")
+    if requested == USER_WRITE_MODE_OVERWRITE and physical != "replace":
+        raise WorkflowAccessError("requested_write_mode overwrite requires write_mode replace")
+    if requested not in {USER_WRITE_MODE_CREATE, USER_WRITE_MODE_OVERWRITE}:
+        raise WorkflowAccessError("requested_write_mode must be create or overwrite")
 
 
 def stage_source_file(plan: dict[str, Any], work_dir: Path, *, max_bytes: int | None = None) -> Path:
