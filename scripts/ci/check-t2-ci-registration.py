@@ -40,6 +40,9 @@ OWNED_SERVICES_PATTERN = re.compile(
 COMPOSE_FILE_PATTERN = re.compile(
     r"(?m)^#\s*ADDP_T2_COMPOSE_FILE=(?P<path>[^\s]+)\s*$"
 )
+BUILD_INPUT_FILES_PATTERN = re.compile(
+    r"(?m)^#\s*ADDP_T2_BUILD_INPUT_FILES=(?P<inputs>[^\n]+)$"
+)
 LIFECYCLE_SCRIPT_PATTERN = re.compile(
     r"(?m)^#\s*ADDP_T2_LIFECYCLE_SCRIPT=(?P<path>[^\s]+)\s*$"
 )
@@ -518,6 +521,9 @@ def validate_registration(repository: Path) -> list[str]:
         script_content = (repository / script).read_text(encoding="utf-8")
         inputs_match = re.search(r"(?m)^# ADDP_T2_INPUT_FILES=([^\n]+)$", script_content)
         declared_inputs = frozenset(inputs_match.group(1).split()) if inputs_match else frozenset()
+        build_inputs_match = BUILD_INPUT_FILES_PATTERN.search(script_content)
+        build_inputs = frozenset(build_inputs_match.group("inputs").split()) if build_inputs_match else frozenset()
+        declared_build_inputs = declared_inputs | build_inputs
         source_builds: set[Path] = set()
         recipe = make_recipe(makefile, target)
         if recipe is None:
@@ -550,7 +556,7 @@ def validate_registration(repository: Path) -> list[str]:
             for service in services:
                 service_block = compose_service_block(compose, service)
                 try:
-                    pinned = compose_service_is_pinned(repository, compose_file, service, declared_inputs, source_builds) if service_block else False
+                    pinned = compose_service_is_pinned(repository, compose_file, service, declared_build_inputs, source_builds) if service_block else False
                 except RegistrationError as error:
                     errors.append(f"{script}: {error}")
                     continue
