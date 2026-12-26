@@ -640,7 +640,8 @@ def _scene_plan(params: dict[str, Any], expected: str, output_format: str) -> di
     name = target_name(plan)
     if (source["kind"] != "file" or plan_source_format(plan) != expected or source.get("related_files")
             or target["kind"] != "file" or target.get("format") != output_format
-            or target["write_mode"] != "create" or target["access"]["method"] != "mounted_path"
+            or target["write_mode"] != "create" or target.get("requested_write_mode", "create") != "create"
+            or target["access"]["method"] != "mounted_path"
             or not name.lower().endswith("." + output_format) or Path(target["access"]["path"]).name != name):
         raise ConverterError("INVALID_PARAMS", f"Expected a {expected} file and a new mounted {output_format.upper()} file")
     return plan
