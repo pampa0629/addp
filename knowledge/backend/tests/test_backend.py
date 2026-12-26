@@ -369,6 +369,10 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         await self.call(2, "GET", self.library + "/directories", 403)
         await self.call(2, "POST", self.library + "/directories", 403, json={"name": "未授权"})
         await self.call(1, "PUT", self.library + "/members/2", 204, json={"role": "editor"})
+        self.assertEqual(
+            (await self.call(1, "GET", self.library + "/members", 200)).json(),
+            [{"membership": "1", "role": "owner"}, {"membership": "2", "role": "editor"}],
+        )
         await self.call(2, "POST", self.library + "/directories", 201, json={"name": "资料"})
         root = (await self.call(2, "GET", self.library + "/directories", 200)).json()
         self.assertEqual(len(root), 1)
