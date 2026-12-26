@@ -16,6 +16,24 @@
       "untilRevoked": "直至撤销",
       "hint": "在数据引擎的「数据授权 → 服务来源授权」中查询数据项 {id}。撤销后，此版本将无法读取来源或恢复。实际读取时仍会核验数据保护和来源状态。"
     },
+    "consumerImpact": {
+      "title": "消费影响",
+      "contract": "消费契约指纹",
+      "protocols": "可用协议",
+      "address": "地址影响",
+      "addressStable": "地址保持不变",
+      "addressMayChange": "地址可能变化",
+      "titleChange": "标题变更影响",
+      "titleAffectsConsumers": "会影响调用方",
+      "titleDoesNotAffectConsumers": "不影响服务地址和消费契约",
+      "lifecycle": "停用与恢复影响",
+      "offlineUnavailable": "停用期间调用不可用，恢复后沿用原地址",
+      "offlineUnaffected": "停用不影响调用",
+      "sourceGrant": "来源授权影响",
+      "sourceGrantStops": "来源授权撤销后停止读取，不改变服务地址",
+      "sourceGrantUnaffected": "来源授权变更不影响调用",
+      "noProtocols": "未启用协议"
+    },
     "management": {
       "editInfo": "编辑基本信息",
       "editConfig": "编辑配置",
