@@ -2230,8 +2230,13 @@ def affected_modules(
     if any(path.startswith("service/frontend/") for path in files):
         affected.add("console")
 
-    # Console's Hosted login contract consumes Develop's canonical editor route builder.
-    if any(path.startswith("develop/frontend/") for path in files):
+    # Console's deterministic tests import only these Develop route helpers.
+    # Other Develop pages run in the Develop matrix and do not change the
+    # Console bundle or its deterministic browser fixtures.
+    if any(path in {
+        "develop/frontend/src/utils/developTaskRoute.js",
+        "develop/frontend/src/utils/executionDetailRouteState.js",
+    } or path.startswith("develop/frontend/e2e/online/") for path in files):
         affected.add("console")
 
     # Console's execution result navigation mounts these Owner detail pages.
