@@ -58,6 +58,37 @@ func TestBuildQueryConsumerDescriptorProjectsOnlyPublicContract(t *testing.T) {
 	}
 }
 
+func TestBuildQueryConsumerDescriptorSupportsRESTOnlyOGCOnlyAndBoth(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rest bool
+		ogc  bool
+		want int
+	}{
+		{name: "rest-only", rest: true, ogc: false, want: 1},
+		{name: "ogc-only", rest: false, ogc: true, want: 1},
+		{name: "both", rest: true, ogc: true, want: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := consumerDescriptorTestService()
+			service.Protocols = models.JSONB{
+				"rest_api":     map[string]interface{}{"enabled": tc.rest, "formats": []interface{}{"json", "csv", "geojson"}},
+				"ogc_features": map[string]interface{}{"enabled": tc.ogc, "version": "1.0"},
+			}
+			descriptor, err := BuildQueryConsumerDescriptor(service, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(descriptor.ProtocolFingerprints) != tc.want {
+				t.Fatalf("protocol fingerprints=%v", descriptor.ProtocolFingerprints)
+			}
+			if descriptor.ContractFingerprint == "" {
+				t.Fatal("missing aggregate fingerprint")
+			}
+		})
+	}
+}
+
 func TestValidateQueryConsumerContractRejectsIncompleteActiveService(t *testing.T) {
 	service := consumerDescriptorTestService()
 	delete(service.DataConfig, models.QueryServiceSourceSnapshotKey)
