@@ -8,6 +8,6 @@ test('query draft review states both changed and unchanged consumer contracts', 
   assert.match(panel, /review\.impact\?\.contract_changed/)
   assert.match(panel, /text\('contractChanged'\)/)
   assert.match(panel, /text\('contractUnchanged'\)/)
-  assert.match(panel, /review\.impact\.added_output_fields/) 
+  assert.match(panel, /review\.impact\.added_output_fields/)
   assert.match(panel, /review\.impact\.removed_output_fields/)
 })
