@@ -6,6 +6,12 @@
     <el-descriptions-item :label="t('service.consumerImpact.protocols')">
       {{ protocolSummary }}
     </el-descriptions-item>
+    <el-descriptions-item v-if="impact?.protocol_fingerprints?.rest_api" :label="t('service.consumerImpact.restFingerprint')">
+      <code>{{ impact.protocol_fingerprints.rest_api }}</code>
+    </el-descriptions-item>
+    <el-descriptions-item v-if="impact?.protocol_fingerprints?.ogc_features" :label="t('service.consumerImpact.ogcFingerprint')">
+      <code>{{ impact.protocol_fingerprints.ogc_features }}</code>
+    </el-descriptions-item>
     <el-descriptions-item :label="t('service.consumerImpact.address')">
       {{ t(impact?.address_stable ? 'service.consumerImpact.addressStable' : 'service.consumerImpact.addressMayChange') }}
     </el-descriptions-item>
@@ -30,8 +36,11 @@ const { t } = useI18n()
 const protocolSummary = computed(() => {
   if (!props.impact) return '—'
   const protocols = []
-  if (props.impact.rest_enabled) protocols.push('REST')
-  if (props.impact.ogc_features_enabled) protocols.push('OGC API Features')
+  if (props.impact.rest_enabled) protocols.push(t('service.consumerImpact.addpRest'))
+  if (props.impact.ogc_features_enabled) protocols.push(t('service.consumerImpact.ogcFeatures'))
+  if (!protocols.length && !props.impact.rest_enabled && !props.impact.ogc_features_enabled && props.impact.source_grant_revocation_stops_map) {
+    protocols.push(t('service.consumerImpact.mapWms'))
+  }
   return protocols.length ? protocols.join(' / ') : t('service.consumerImpact.noProtocols')
 })
 </script>
