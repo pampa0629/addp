@@ -1,212 +1,74 @@
 # Ontology 模块
 
-平台关系库由根发布入口准备。运行时按模块版本核验租户修订、平台修订、投影、事件和激活约束；发布修订的摘要以原文 UTF-8 字节计算。图投影仍由 FalkorDB 承载。
-
-Ontology 管理租户领域本体的形式化语义，不接管 Standard、Model、Catalog 的事实所有权，也不读取业务数据库。总体边界见 [本体定义与发布规范](../docs/spec/addp本体定义与发布规范.md)。
+Ontology 负责本体、实体类型、关系类型、版本和图谱语义管理。平台库由 `ontology-backend prepare-database` 准备，图引擎连接、权限和任务执行复用共享契约。本文保留模块边界与验收入口，历史过程放入证据专题。
 
 ## 已确认的设计与依赖边界
 
-2026-10-03 明确三层：平台能力语义辅助 Agent 选择功能，租户领域语义说明业务概念与规则，运行时业务事实支撑具体对象判断。当前覆盖原生 Tenant 定义、手工假设性试算、首个平台 Transfer 能力的部署发布、PG 权威版本选择及 FalkorDB 依赖消费，以及平台用户只读核实；Tenant 专业来源引用、本体数据绑定和可信业务事实求值仍未实现。
-
-Ontology 自身 PG 和 FalkorDB 构成 HTTP Ready 前置；除 System 外，不假定任何业务模块存在或被用户使用。Meta、Standard、Model、Quality、Catalog、Manager、Develop、Service、Agent 等只在使用其能力的请求中经正式 Client SDK/API 协作，不进入启动/Ready 检查。远端不可达、无权限、没有内容和版本变化按 owner 契约明确表达，不自动换源、不把错误当作无数据。
-
-本体数据绑定目标由 Ontology 唯一管理，固定本体修订与类/属性、读取 owner 来源及输出契约、对象身份、类型化路径、转换语义和绑定版本；Catalog 提供可选企业身份、责任与治理关联，不维护第二份可编辑绑定。Catalog StandardMapping 与 Model 概念实现映射仍属于各自 owner。绑定不持有业务凭据、不执行查询、不代表事实已观察；用户业务数据继续由数据读取 owner 授权访问。首个真实切片为单条 Outdoor 活动的有效性判断，目标契约见[后续设计的绑定、可信求值与准入](../docs/plan/ADDP%20Ontology最小设计契约.md)，不能把当前试算接口当作真实求值入口。
+本体版本是不可变快照，草稿可编辑，发布后只能通过新修订或显式退回。实体、关系、版本、来源和租户均由服务端校验，不能按名称猜测身份。Graph 消费已发布本体，Catalog 只读同步摘要，不回写 Ontology。
 
 ## 当前交付范围
 
 ### Transfer 能力与来源审查
 
-创建、启动、执行读取各自按 [平台定义与审查记录](backend/internal/platform/) 中的修订、来源、覆盖和摘要判定。创建任务不授予执行权。启动必须核对任务定义和审批绑定，审批消费与执行关联在同一事务完成。等待中若能力修订或摘要变化，以 `run_review_changed` 结束，须重新请求。服务端裁决到期，过期审批不产生执行。等待结束后刷新不再显示决策按钮。禁止按客户端时钟推断、自动续期、重提或重试。
-
-来源变更逐文件核对语义、权限和效果，再用 `make test-platform-review` 验证。文档链接调整也可能触发整文件漂移，禁止绕过或批量更新。历史 [修订与首次失败](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/ontology/CLAUDE.md#L51-L128) 中 `ddc408b95` 的 [Go workspace](https://github.com/pampa0629/addp/actions/runs/41258924545/job/124707931647) 实跑通过只证明当版检查，不证明真实模型对话或现网激活。
+Transfer 只消费已发布且通过来源审查的本体/关系配置。来源身份、授权、版本和清理由 Transfer 契约定义，Ontology 不复制任务状态。来源变更需重新审查，失败不能继续沿用旧来源假装成功。
 
 ### 目录、发布与语义消费
 
-平台 User 的 Console `/ontology/platform/definitions` 与 `/:capability` 只读核实当前 active 定义，展示概念关系、条件/效果/排除效果、事实入口、选定覆盖范围及逐项冻结依据。目录/详情 API 为 `GET /platform/definitions` 与 `/{capability}`，详情从一次 PG active 读取恢复同一快照的 context/review，不读仓库文件或业务实例。独立 `ontology.platform_definition.read` 仅 Platform Scope、不可委托，System 向前迁移 000203 默认组合进平台系统管理员；不扩张 Tenant 或机器 Runtime。原 Agent 精简消费契约及权限不变。前端直接复用 common-frontend 的 OntologyView 和锁定的 G6 4.8.24，模块仅适配已发布成员；无在线编辑或任意图查询。已有 Go、IAM PostgreSQL、Ontology PostgreSQL、共享前端、Console 和 Ontology 前端标准入口覆盖 API/迁移/鉴权及确定性浏览器；CI 自动发现覆盖同一入口，无新增 Job。个人环境须由用户重启 System/Ontology 才加载权限及 API，不把受控 T3 当作正式 T4。
-
-平台能力目录 `GET /platform/capabilities` / `platform.capabilities.list` 从同一只读 PG 快照选择 active revision/digest/ready generation，再经 FalkorDB 查询同版能力依赖、从冻结内容补全；按 capability 升序，最多 32 项、128 KiB、5 秒。未激活不列出，空目录为成功空数组；损坏、超限或图失败整次拒绝，不截断/跳过/换源。沿用 `ontology.semantic.read` 和精确委托，拒绝 query、不缓存、不证明业务操作权限。Agent 以目录语义选择能力，再核对 Skill/Tool 装配；当前仅 Transfer 创建。平台核实目录复用该路径，核实详情仍从 PG 恢复完整 context/review。门禁沿用 Go、Ontology PG/FalkorDB、Agent eval、授权与 Swagger 标准入口，CI 自动发现，无新增依赖或 Job。真实部署验收待用户重启，详见[本体定义与发布规范的能力消费](../docs/spec/addp本体定义与发布规范.md#八平台能力与图依赖消费)。
-
-平台能力的 PG 内部记录使用独立的 `platform_capabilities`、`platform_revisions`、`platform_revision_events`，迁移 004。严格比较最后修订基线，允许代码部署跳过修订号；完整规范化 TEXT 快照、摘要和平台主体审计同事务存入，修订/审计不可更新或删除。记录本身不是授权或发布入口，不使用 Tenant Actor。迁移 005 增加同步平台发布投影及审计、机器发布 generation fencing 和 active 指针；迁移 006/schema 6 要求新记录使用包含来源证据的 v2 快照，保留旧字节但不支持旧格式消费。测试复用现有 PostgreSQL 门禁及 from 1/2/3/4/5 升级测试，详见[本体定义与发布规范的来源、编译和平台发布](../docs/spec/addp本体定义与发布规范.md#六平台定义来源与编译)。
-
-平台能力由 `internal/platform` 随代码发布，无在线修订入口。定义与溯源记录经唯一 `Compile` 路径严格校验，形成绑定 `addp.platform-definition/v2`、编译器版本、定义、来源和覆盖声明的不可变快照。`Restore` 拒绝损坏、非规范或旧版内容，不自动升级或回退。
-
-`skills/transfer-generation` 先消费平台语义，再经事实 owner 确认引擎、源结构与目标父节点，信息不足要求澄清。新增 `transfer.task.create` 仅创建 bounded/snapshot/native table、无计划、未启用且不自动扫描的任务定义，返回 idle/stopped；不能运行任务。System 迁移 181 只开放已有创建权限的委托标志，不给角色增加权限。确定性 Agent 场景 `platform-transfer-create`、Common Python HTTP 契约、Transfer owner 拒绝与零 execution 断言沿现有标准门禁执行；真实用户/LLM 对话验收待新服务加载后进行。
-
-`backend/internal/semantic` 是正式 Go 语义内核；`internal/service`、`internal/repository` 管理原生定义的 PG 修订生命周期。`cmd/server` 已装配统一 Lifecycle、管理 HTTP API 和投影 Supervisor；FalkorDB 是私有 Infra。`frontend` 提供 Console 原生定义建模与修订管理页面；两个只读 Agent Tool 提供激活定义消费，不影响 Graph 的当前功能。2026-09-18 已在用户启动的个人开发环境完成真实用户的建模、发布激活和 Agent 定义读取联调；不把本地手工联调或 T1/T2/T3 当作正式隔离 T4 上线验收。
-
-只读消费使用 `GET /ontologies/{ontology_id}/semantic/classes` 和 `GET /ontologies/{ontology_id}/semantic/classes/{class_id}`。后者必须绑定目录返回的 revision、generation、activation_version，激活变化返回 409；仅从同一 PG 只读快照核对过的 published/ready 定义读取，不读取草稿或实例。返回 `knowledge_kind=native_definition`，结果超过 128 KiB 直接拒绝，不截断。独立的 Tenant `ontology.semantic.read` 可委托给精确 Tool scope，管理权限仍不可委托。迁移 154 只登记权限，不给既有角色扩权。根目录 `skills/ontology-exploration` 组合目录和上下文工具，要求身份澄清、版本一致和定义/事实区分。
-
-新增消费链路沿用 `make test-module MODULE=ontology` 的 T1/T2、`make test-agent-eval`（含 Common Python）、`make test-copilot` 与 System IAM `--package migration --test ontology-backend` 标准门禁。Skill/eval/SDK 路径由现有共享影响矩阵和 CI 自动发现；无新增外部依赖或 CI Job。本地真实身份联调已通过，正式 T4 仍未通过。
-
-`internal/falkor` 提供唯一的 go-redis 薄适配及确定性图投影构建/全量校验；投影执行器连接首次发布/失败重建准入、Common 租约、构建前/激活前 System 授权消费和 PG 激活指针。Backend 绑定 HTTP 后异步注册，Ready 同时验证 PG、FalkorDB 非零查询预算，只有本地就绪且 System 注册成功才领取；退出等待在途执行与注销。
-
-- 自有类、属性、继承和关系声明的严格校验；拒绝环、悬空引用、继承属性歧义及不一致逆关系。
-- 确定修订的不可变内存快照；规范化 JSON 和 SHA-256 摘要包含租户、本体、修订、内核契约与编译器版本。它不是数据库发布成功的凭证。
-- 受限 CEL 分类：布尔/字符串、等值、逻辑运算、字符串字面量有限集合成员判断；禁止宏、算术、动态类型、时间、正则和任意函数。
-- 有限枚举同时校验输入值和直接比较/集合条件中的字面量，拼错的码值不能发布为永远不匹配的规则。未知状态应传 `unknown`，不将不认识的已知码值自动视为未知或 false。
-- 已知、已确认缺失、未知、无效四种输入；输出 matched、not_matched、unknown、error。只有输入声明明确允许的布尔属性，才将已确认缺失映射为 false；未读取不适用该策略。
-- 解释保留规则、输入状态与缺口，但仅为 `hypothetical` 试算，不认证业务事实。原始事实值不回显。内部错误不是 HTTP 错误格式，由试算 API owner 翻译及授权过滤。
-
-Console `/ontology/ontologies/:ontology_id/trial` 提供当前激活规则试算，复用唯一 CEL 内核与共享参数输入组件。`POST /ontologies/{ontology_id}/semantic/rules/{rule_id}/trial` 仅允许 Tenant User 的 `ontology.semantic.read`，不对 Agent/Delegated 开放。手工输入四态及已知值，必须绑定 revision/generation/activation_version；执行前后检查 active，版本变化返回 409。输入最多 16 项、请求 96 KiB；不读取业务库、不持久化、不回显原始值。编辑输入会取消在途请求并清除结果，冲突保留输入且要求重新加载。现有 Ontology T1/T2/T3 自动发现覆盖 DTO/权限拒绝、四态求值、租户/版本隔离、撤回拒绝、页面与迟到响应；无新增依赖或 CI Job，未将此切片宣称为真实业务事实求值或正式 T4 验收。
-
-关系声明目前只校验，不执行传递/逆关系的实例推理。仅支持原生定义；未来来源引用须遵守 owner 快照契约，不能加可编辑来源副本。
-
-试算页不再把令牌轮换时短暂的 AuthContext 空值当作重载定义：重取期间隐藏内容、取消在途试算并清除结果，同一 User/Tenant/Membership 且语义读取权限仍有效时保留内存输入；身份变化、退出、失权或重取失败则清空。继续使用共享认证实现，页面不解析 Token、不保存凭据、不自动重发试算，也不解除已有版本冲突锁。T3 使用真实共享 Auth Store 与受控轮换令牌夹具验证刷新保留、身份隔离、失权/失败清空和迟到响应；沿现有前端与模块 CI 自动发现执行。
-
-Transfer 参数确认、预检和字段范围的[早期审查记录](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/ontology/CLAUDE.md#L160-L167)仅解释当版来源。当前绑定见[能力与来源审查](#transfer-能力与来源审查)。
+Catalog 展示稳定身份、名称、状态和当前摘要。发布后的版本、权限和关系事实由 Ontology 维护；Workbench/Graph 读取必须携带当前 User、Tenant 和精确 Permission。
 
 ## PG 修订与发布
 
-修订 19 冻结 `ee6450e37` 的固定草稿概要、消息顺序修复及 Skill 方法收敛，补充共享 Renderer 和前后端消息回归的来源依据。概要直接读取已有参数，不在 PG 或 FalkorDB 存第二份运行摘要；两库的权威／投影职责和平台条件、效果、权限、Provider 支持范围不变。实时、持久消息和安全回放按事件顺序展示，完整文字不截断或过滤；Skill 只指导关键解释。完整 `make test-module MODULE=agent`、69 项前端单测、7 项受控浏览器测试、构建、179 项共享前端测试、来源审查及 PG/FalkorDB 联动门禁通过；工作区 `make test-changed` 因其他 owner 的 T2 连接配置缺失而阻断，不计为通过。恢复旧前端排序时浏览器回归按预期失败，恢复修复后通过。FalkorDB 门禁的模拟退出测试首次出现 10 秒超时，未改脚本或放宽阈值，原配置两次复跑通过；不据此宣称偶发超时根因已修复。会话 29 的旧卡片在前端热更新后显示新概要，原参数及引用未变，但不重排历史 parts。受控验证不证明自由模型简洁性，真实新 Run 消费仍待用户重启 Agent/Ontology 后复验。
-
-修订 18 将草稿引用、路由、协议持久化与隔离／回放回归冻结到 `1c81c635c`，并复核同提交的 Skill 和条件适配器来源。正式预检后的精确配置留在 Agent 原步骤输入和同参报告中，固定展示并用 AgentDraftRef 支持新 Run 的纯历史解释；不将运行草稿、主体或报告写入平台静态本体图，也不增加平台操作条件、效果、权限或 Provider 支持范围。历史解释不开放业务 Tool，不继承旧创建确认，修改／创建保持正式平台语义路径。T1／T3 受控门禁不代替重启后的真实模型复验。
-
-2026-10-13 新会话 30 的真实 Run 消费平台修订 19，能力摘要为 `5b0e8e17df69f798409f9ed8f56a52a82461be085f178da78708b8fe984752b4`。一次正式预检生成 unknown 报告与 16 条映射，后续纯历史解释只读取同参草稿引用；消息、回放及刷新均保持已到卡片先于后续模型解释，原参数未改变，无创建或业务数据操作。此本地复验通过平台语义消费、固定事实与消息顺序，不能替代 Hosted T4 或证明配置可运行；模型仍重复概要/检查清单，默认关键解释未通过，完整情况见 Agent 模块说明。运行参数和报告没有纳入静态平台图，也未改变 PG 权威／FalkorDB 同版依赖投影职责。
-
-2026-10-13 重启后的会话 29 首轮消费修订 18，正式预检一次并展示 16 条精确映射和 unknown 报告。后续历史解释仅执行 Agent Runtime `draft.inspect`，不读取平台能力或业务资源；引用绑定原预检步骤及完整参数摘要，不复制创建确认。两轮的参数、映射、报告投影与已保存原证据一致，消息、安全事件及刷新恢复一致；无创建、执行、样本读取或扫描 Tool。本地真实联调仅验证该草稿／解释切片，不代替 Hosted T4，也不证明 unknown 配置可运行。首轮仍重复报告范围和字段清单，默认短答尚未收敛，不能把事实准确性通过等同于完整交互验收通过。
-
-修订 17 将 Skill、Runtime 指导及预检 Harness 回归冻结到 `88329610a`：报告后的默认短答方法由 Skill 单点维护，Runtime 不再要求重复逐项解释范围；完整诊断仍供模型分析和修正，不增加前端过滤、参数规则、条件、效果或权限。受控门禁验证生产 Skill 组合的注入和三态诊断保留。2026-10-12 重启后的会话 28 两轮均消费修订 17，固定报告与 Owner 一致且无创建、执行或样本读取调用，但自由模型短答未达标：仍重复范围，并对任务保存与目标建表作歧义描述。详解作为新 Run 仅带入正文历史，未消费上一轮精确草稿引用；实际数组目标类型为 json，模型转述为 json/array。不能把这次联调计为回复收敛通过；草稿事实的稳定引用与确定性展示需先讨论职责契约再实现，不继续仅靠提示词修补，也不把运行草稿写入静态本体。
-
-修订 16 将 Skill、Runtime 和预检 Harness 回归的三项来源冻结到 `a892f4d01`：有效预检由 Runtime 生成固定只读报告投影，模型只解释诊断及限制，服务失败不产生 unknown 卡片。平台概念、条件、效果、权限和能力覆盖不变；只更新来源证据形成新不可变修订，不将报告快照写入静态本体。2026-10-12 用户重启后，会话 27 的简短输入消费修订 16，正式预检一次并展示一张 unknown 报告卡片（6 项已检查、11 项未检查、6 项运行时要求、35 条诊断）；六个投影字段与 checkpoint 中 Owner 报告逐项相等，刷新后仍恢复。审计无创建复核、创建、执行、样本读取或扫描调用。本地真实联调不替代 Hosted T4，也不证明配置可运行；模型仍重复转述了较多报告内容，简洁性尚待收敛。
-
-平台 Transfer 修订 11 将正式只读预检纳入创建条件，图通过 `readonly_config_check → config_precheck → transfer.task.config.check` 暴露读取入口。API、共享 SDK 与 Tool 的唯一输入及三权限交集不变，Runtime 在最终复核和创建前通过正式 Adapter 自动预检：unsupported 阻止创建，unknown 明确限制后知情确认，仅保存未运行定义；supported 也不保证执行成功。确认绑定完整参数、能力版本、结构及稳定报告事实；仅顶层报告时间及含时间的 binding_hash 不进入确认指纹，结构扫描时间仍绑定。报告保存在运行 checkpoint，不写入平台静态本体，不作为授权凭据。创建前失败清除旧报告且不能自动重试或创建；部署后的真实消费须重启 Agent/Ontology 另验。修订 12 仅将其中 7 项来源的 Git 引用冻结到实际包含已审查内容的 `c1f993b1fa7c5d5e403e463c371c46b2adf4ae80`，文件摘要及操作语义不变；来源引用改变仍形成新不可变快照，不重写修订 11，也不宣称其他 owner 的全量改造已验收。
-
-- `CreateDraft` 只接受同一本体的下一修订号；同一时刻最多一个 draft / in_review。
-- `SaveDraft` 和 `Transition` 必须携带精确 version，状态沿 draft → in_review → published → withdrawn，允许审核退回草稿。错误版本不自动重试。
-- `semantic.Restore` 严格核对规范化内容、摘要、内核契约和编译器版本；读取异常快照失败关闭，不隐式升级历史定义。
-- 发布在同一事务内冻结修订、写审计、创建 `common.task_executions` 的 pending 构建意图，绑定修订、摘要和 generation；审计失败时全部回滚。数据库触发器保护审核/发布内容和追加式审计。
-- 发布同时保存 pending 投影及激活基线。构建通过全量校验后，ready、active revision/generation、激活审计与 execution success 同事务提交；并发完成只允许基线匹配者激活。每次切换或清空指针都递增 activation_version，阻止空指针 ABA。
-- 撤回与 pending 构建意图取消、当前激活指针清空同事务；不伪装取消已运行工作，也不回退旧版本。执行器在激活前再次核实撤回、授权、当前 attempt/token/租约及基线，不把 published 当作可运行。
-- 单槽 Supervisor 仅在显式 Ready 时领取，使用 Common 队列、30 秒租约、5 秒续租和 25 秒执行预算。过期租约收敛失败，不重放结果不确定的图写入；失败保留原激活版本，不删除部分图。历史图清理尚未实现。
-- `RebuildProjection` 必须显式指定仍为 published 的修订 version、failed generation 和当前 activation_version；旧 execution 必须终结且无租约。新 generation、新 execution、前驱关联及请求审计原子创建，同一失败批次至多一个后继，同一修订至多一个 pending/building 投影。重复/过期请求拒绝，不回放旧写入、不改原定义、不复用旧授权。ready 投影的主动替换不在当前范围。
-- 修订的 generation/build_execution_id 是首次发布的不可变历史身份，不是当前投影指针。首次构建和重建共用 owner 投影记录、准入及执行路径；撤回会取消该修订尚未领取的后继投影，并阻断所有在途投影激活。
-- Actor 只承载调用方已核实的租户/主体/成员/授权版本。创建投影先保存无授权的 pending 意图，唯一准入方法 `AdmitProjection` 显式接收 generation，用当前请求的 User Token 调用 System，核对该 execution 的请求主体及全部范围后原子附加授权；领取必须要求授权。重建可由当前已获发布权限的用户请求，不借用原发布者身份。签发或附加失败只关闭目标 generation 仍未授权的 pending 意图，撤回优先于迟到授权。不保存或交给 Worker 用户 Token，不得把内部服务直接暴露为未鉴权 API。
-- `repository.Migrate` 使用 `common/schema.Migrate` 协调不可变的 `001_revisions.sql`、`002_projection_runtime.sql`、`003_projection_rebuild.sql`、`004_platform_revisions.sql`、`005_platform_publication.sql` 与向前的 `006_platform_review.sql`，重复同版本不执行。历史快照不重写、不自动解释为新格式；必须部署新修订激活后才可消费。生产 Ontology 只用 `schema.Require` 检查 common，不创建共享执行表。
+PostgreSQL 迁移使用版本化 migration，启动不 AutoMigrate。修订、关系和版本写入均带父版本 CAS，旧版本返回稳定 409 且无部分副作用。迁移失败保留已落库事实和精确恢复入口，不执行盲目回滚或重复初始化。
 
 ## 代码与测试
 
+代码按领域 API、服务、Repository、迁移、前端和权限 Manifest 分层。前端复用共享 AuthContext、主题和清理规则。权限事实源为 `authorization/permissions.yaml`，构建/发布期聚合，不在服务启动时动态注册。
+
 ### FalkorDB 适配边界
 
-- `scripts/infra/falkordb.yml` 是 Infra Compose 与 T2 共用的数据库定义。常驻服务使用独立密码与卷，仅开放回环 `16479`；T2 使用随机密码/端口及退出必删的独占卷，并覆盖图快照在容器重建后的恢复。数据库启动就绪不等于本体投影 ready。
-
-- 每条命令使用独占连接、无自动重试、RESP2 标量结果；取消关闭本请求连接并拒绝迟到结果，不承诺服务端立即硬中止。最多 4 条本地在途命令，满额立即拒绝。
-- 查询必须携带 1–2000 ms 服务端预算，且不超过调用方剩余 deadline。服务端必须同时启用非零 `TIMEOUT_MAX/TIMEOUT_DEFAULT`；写超时回滚可能额外耗时。取消/网络错误后的写入结果不确定，禁止原地自动重放。
-- `Plan` / `PlanPlatform` 只从已校验的不可变快照和 owner generation 派生物理 graph key。Tenant 图保存类型、属性、关系、规则身份/名称及结构引用；平台图另保存能力的 owner/Skill/Tool、条件、入口组及效果依赖。入口组到 Tool 是声明关联，不表示每项都必须调用；不猜测条件与事实对应关系。CEL、规则依据全文与业务事实不复制。传递/逆关系实例推理未实现。
-- `Build` 原子保留空 generation，拒绝覆盖已有图；分阶段写入后由 `Verify` 比较摘要、完整成员/边集合及总数。失败可能留下部分图，不能据此激活；清理必须由后续 PG owner 核实引用与 lease 后协调，不在取消路径直接删除仍可能写入的图。
-- 适配不是授权器。执行器在构建前核实授权和租约，在激活前再次核实取消、撤回、授权、lease/fencing 和激活基线。网络授权调用不能置于 PG 行锁事务中；owner 统一按本体头、修订、投影、execution 加锁，最后终态写入再次核实数据库时间。当前不提供任意 Cypher API，也没有跳过准入直接图写入的旁路。
-
-System 的 `ontology` 内部执行授权固定绑定 semantic_projection、修订、摘要与 generation；`addp-ontology` 的 Tenant Runtime 只有 `system.execution_authorization.execute`，Platform Runtime 只有自身模块注册及固定平台定义发布权限。执行授权消费接口验证当前 running attempt/token 和 User 授权版本，不能消费引擎连接。平台定义发布不借用 Tenant 执行授权。System 启动需要独立 `ONTOLOGY_SERVICE_CLIENT_SECRET`。
+FalkorDB 仅提供已登记图能力，连接、TLS、版本和索引状态按引擎 provider 核验。FalkorDB 通过不代表 PostgreSQL 迁移、Graph 浏览或 Hosted 通过。
 
 ### 管理 API 与部署
 
-- 唯一前缀 `/api/v1/ontology`，Backend 端口 `8195`，Swagger `/swagger/index.html`。路由和 DTO 详见 `backend/docs/swagger.json` 及[本体定义与发布规范的管理入口](../docs/spec/addp本体定义与发布规范.md#四管理入口与建模页面)。
-- `ontology.revision.read` 读取本体头、确定修订、确定投影；`ontology.revision.update` 创建/保存/提交/退回；`ontology.revision.publish` 发布/撤回，发布与重建另需 `system.execution_authorization.create`。全部由 Tenant 自定义角色显式分配，不自动扩张既有角色。
-- Tenant 管理 API 只接受当前 Tenant 的 User Token。拒绝 Service、Delegated、资源票据以及非 Tenant 作用域的 Permission 候选；身份来自 AuthContext，请求体不能提交 scope、tenant_id 或 Actor。平台核实 API 独立要求 Platform User 和 Platform Scope 的读取权限，不开放 Tenant 管理操作。
-- 发布/重建成功为 202，仅代表已准入。准入失败为 502 `projection_admission_failed`，响应 `intent` 保留已提交 revision/version/generation/execution_id，不能盲重发发布。重新读取确认后显式重建 failed generation；进程中断留下的未准入 pending 不自动补签，可撤回修订。
-- `revision.initial_generation/initial_execution_id` 是首次发布身份；当前激活事实只从本体头读取，具体投影从 generation 读取。不回显执行授权、租约 token、图 key 或底层错误。
-- 修订下 `GET /projection` 沿重建前驱链读取最新尝试，响应丢失时可找回身份；它不表示 active，没有投影返回 404，不依赖墙钟排序。
-- 管理浏览使用 `GET /ontologies` 与 `GET /ontologies/{ontology_id}/revisions`，分别固定按本体 ID 升序和修订号降序。仅接受 page/page_size（默认 1/20，最多 100），拒绝重复、未知、非规范参数及 OFFSET 溢出；沿用 Tenant User 的 `ontology.revision.read`。同一只读 PG 快照内计数和取页，列表只给本体头/修订摘要，不加载定义 payload，不把 published 当作 active。详情仍由确定修订接口提供。T1 覆盖分页与路由拒绝，T2 的 `TestPostgresRevisionLifecycle/management_lists` 覆盖租户隔离、顺序、空页、首次发布身份和取消；现有模块/CI 入口直接覆盖，无新增数据库、迁移或 Job。
-- `INFRA_FALKORDB_ADDRESS` 宿主默认 `127.0.0.1:16479`，容器为 `falkordb:6379`；只读取独立 `INFRA_FALKORDB_PASSWORD`。构建、Compose、`start.sh -ontology`、`restart.sh -ontology` 已登记；前端开发端口 `5192`、Docker `8123:80`，Console 数据治理组按上下文展示 Tenant `/ontology/ontologies` 或 Platform `/ontology/platform/definitions`。
-- 若本机已有忽略提交的 `go.work`，使用 `go work use ./ontology/backend` 纳入模块后再生成 Swagger/开发构建；T1 同时校验生成文档中的原生定义字段，拒绝只保留路由但请求类型变成空对象的假覆盖。
-- System 向前迁移 `000153` 登记 read/update 与 Platform Runtime，`000201` 仅为 `platform.ontology_runtime` 增加 `ontology.platform_definition.publish`；既有角色绑定触发器推进授权版本，不修改已发布迁移。Ontology owner 使用 schema v6。
-- 平台机器发布核验复用 Common System Client SDK，只接受已编译能力修订摘要；System 固定 `addp-ontology` Platform Service 凭据和发布权限，不接受 User/Tenant/委托凭据，不缓存授权观察。启动发布器已装配该 Authorizer，管理员无发布权限。详见[本体定义与发布规范的平台机器发布](../docs/spec/addp本体定义与发布规范.md#七平台记录机器发布与激活)。
-- `PlatformPublisher.Publish` 是最多 45 秒的内部同步机器入口：记录前、构图前、激活前均重新核验，同身份修订仅复用精确字节/摘要。每次使用新 generation；新尝试取代旧 building fence，旧尝试不能迟到激活；只激活最后记录修订，阻止旧部署回滚。复用唯一 Falkor Build/Verify，平台图使用 `ontology:p:`，包含概念、多语言名称及显式关系；完整操作契约仍在 PG。ready、active 和审计同事务提交，失败保留旧版本，取消不后台补写；没有 Tenant execution、自动重放或取消路径删图。PG `platform_publication` 子测试与 Falkor 门禁的 `platform_publication_real_graph` 自动覆盖，详见 1.10。
-- 启动先绑定 HTTP 并发起 System 注册，独立且退出时等待的 `PublishOnReady` 编译部署包、等待自身就绪且注册成功后只发布一次；失败只记安全日志，不阻断 Tenant 功能，不自动重放。`GET /platform/capabilities/{capability}` 由 PG active 选择确定版本，再全量核对投影并查询一跳操作依赖与两跳入口组/Tool，按同版冻结定义补全文本和顺序；图调用不持有 PG 事务，总读取最多 5 秒。没有记录 404，尚未激活 409，损坏或图失败 500。响应字段及 32 KiB 限制不变；不缓存、不回退源 JSON 或 PG 图遍历。投影结构变化通过同修订新 generation 发布，不覆盖旧图或增加兼容分支。当前不是跨能力检索或自动规划，真实部署消费待加载新服务后验证，详见 1.11、5.1.2。
+管理 API 使用当前 AuthContext、租户和版本。部署入口负责准备数据库、启动顺序、端口和健康检查，开发可原生运行，产品部署保留容器方式。
 
 ### 标准门禁
 
-**来源审查**　`make test-platform-review` 已纳入 `test-platform`。按[平台来源与编译](../docs/spec/addp本体定义与发布规范.md#六平台定义来源与编译)先提交来源，再审查成员、覆盖、隔离、锚点和 SHA-256，同步依据及发布修订。门禁比对工作区与固定 Git 提交。历史缺失、摘要错配、文件缺失、伪造摘要或旧格式均拒绝，不联网补取或批量刷新。Go T1 用临时 Git 夹具，CI 需完整历史，生产不依赖 Git。
-
-**Transfer 创建**　以[现行契约](../docs/spec/addp本体定义与发布规范.md#九transfer-创建条件与复核)为准。PG 保存不可变定义和来源，FalkorDB 投影同版依赖。运行草稿、报告及解释不写静态图。以下只说明旧修订的已验范围。
-
-| 修订 | 已验与缺口 |
-|---|---|
-| 20 · `a9b35fd89` | 显式有效三态只处理同批首个检查，双语展示后结束，不再调用模型。输入可修，失败和取消无完成提示，自动预检不变。旧实现回归先败后过，`make test-module MODULE=agent` 通过 |
-| 本机会话 31 | 卡片、unknown 不算通过和历史解释正确。刷新先因前端 `read EIO` 返回 500，重启后两轮卡片、参数、摘要、消息和审计一致，无新增 Run／预检／任务。未证 EIO 根因已修。按原稿创建时模型改名、描述、增 batch_size 并混淆目标表，未确认或创建 |
-| 21 · `1c07a4282` | Agent 按身份恢复原稿，Runtime 每次确认重读并绑定复核与 Adapter 参数。能力、资源、双预检、知情确认与提交屏障独立。`f6da6539d` 仅更新 Parquet item-layout 来源，不扩大原生表范围 |
-| 本机会话 32 | 同用户、租户、会话。草稿 1 次、创建 4 次正式预检参数一致。缺当前事实先拒绝，补齐后复核。确认后模型再次同身份复核，Agent 清除当次确认回到等待，零创建。问题在确认恢复调度，未证明本体或 Provider 故障 |
-
-**分层结果**　两版 `test-agent-eval`、`test-agent-frontend`（69 单元、7 受控浏览器及构建）、`test-platform-review`、`test-ontology-postgres` 与 `test-ontology-falkor` 分项通过，含真实投影、发布激活及自有资源清理。`make test-changed` 因其他 Owner 缺 T2 连接配置在执行前阻断。未运行 Transfer、写 Outdoor 或通过真实创建及 Hosted T4。
-
-- 修订 21 完整 Agent 先缺 Meta 权限常量，生成后阻于 System／Meta authorization-facts Swagger 覆盖不一致，后续未执行。Ontology 整套阻于 Spark 夹具 15 秒超时，后续另一入口通过不证明根因或整套通过。真实复验需先补登记并重验。
-- `11b2a7a26` 混入未提交 Common 依赖，`38379543401` 失败于 Ontology `tidy -diff`。按 `65de8a829` 提交快照核正，`make test-go` 22 模块及依赖规约通过。依赖随真实消费者同步，不新增业务能力。Platform `38393346356` 和 Release/T2 `38393346397` 通过，不代替对话或执行验收。
-
-平台 Transfer 切片另用 `ADDP_SYSTEM_POSTGRES_TEST_DSN=<已核实端口的 addp_iam_test PostgreSQL URL> bash scripts/test/system-iam-postgres-gate.sh --package migration --test transfer-task-create` 精确验证迁移 181；默认 System IAM 门禁仍由 `AgainstPostgres$` 自动发现此测试，不将精确选择器视为全量通过。`make test-system-iam-runner` 验证选择器、默认发现和跨进程测试库互斥。
-
-前端复用共享认证、主题、国际化、导航和离页保护；类型/属性/关系/规则编辑同一原生 definition，服务端独占校验与 CEL 编译。页面提供列表、修订历史、创建/保存/审核/发布/撤回及失败投影重建。精确 version 冲突或结果不确定时锁定后续写入且不覆盖编辑，显式重新加载后才解除；发布受理与当前 active 指针分开显示。原生成员移除只修改本地草稿，不级联删除引用，保存时由后端拒绝悬空引用。
-
-`make test-ontology-frontend` 执行 T1 状态/请求契约、T3 当轮独立回环端口的 Playwright 受控 API 场景以及生产构建，不调用个人 Gateway。CI 的 Platform frontend matrix 已登记同一入口并安装 Chromium；模块门禁自动发现新前端。独立登录复用 AuthLoginFlow，支持 MFA 和上下文选择；平台上下文不提供建模权限。
-
-后端模块：`github.com/addp/ontology`，Go 1.24.2。规则上限是版本化内核契约的一部分，不通过用户选项关闭；修改上限或表达式语义须升级契约版本。
-
-v1 边界：64 类、256 属性、128 关系、64 规则；单类 8 个直接父类、继承深度 32；单规则 16 个输入、4096 字节表达式、256 个 AST 节点、深度 32、运行成本 256；字符串值最多 4096 字节，枚举/字面量集合最多 64 项，规范化前定义 JSON 最多 1 MiB。空属性枚举表示不限定字符串取值；字面量成员集合不允许空集合或重复值。属性不得覆盖继承链上的同名 key，菱形继承同一个属性不算冲突。v1 仅接受两端为同一类的传递关系声明；逆关系须双向显式引用，端点和传递性一致。
+# 并发安全与覆盖率仍走同一标准入口：
 
 ```bash
-ONTOLOGY_POSTGRES_TEST_DSN='postgres://addp:addp_password@127.0.0.1:15432/addp_test?sslmode=disable' \
-  make test-module MODULE=ontology
-# 并发安全与覆盖率仍走同一标准入口：
-ONTOLOGY_POSTGRES_TEST_DSN='postgres://addp:addp_password@127.0.0.1:15432/addp_test?sslmode=disable' \
-  GOFLAGS='-race -count=1 -cover' make test-module MODULE=ontology
-# 图适配及 PG/FalkorDB 联动门禁；无需传入个人图数据库地址或密码：
-ONTOLOGY_POSTGRES_TEST_DSN='postgres://addp:addp_password@127.0.0.1:15432/addp_test?sslmode=disable' \
-  make test-ontology-falkor
-# System 独立 IAM 测试库，只验证本切片的两步向前迁移：
-ADDP_SYSTEM_POSTGRES_TEST_DSN='postgres://addp:addp_password@127.0.0.1:15432/addp_iam_test?sslmode=disable' \
-  bash scripts/test/system-iam-postgres-gate.sh --package migration --test ontology-backend
-# 共享严格 JSON 绑定器与授权覆盖变更需扩散到 Go 消费方：
-make test-go
+make test-ontology-postgres
+make test-ontology-falkor
+make test-module MODULE=ontology
 ```
 
-标准模块门禁自动发现 `backend/go.mod`、PostgreSQL T2 和门禁自管的 disposable Compose T2，先预检连接条件，再执行 T0、T1、T2；T1 明确排除数据库连接变量与图集成开关。两个 T2 均进入根 `test-integration` 串行聚合、CI 独立 Job 和本地巡检的同一发现路径。
+# 图适配及 PG/FalkorDB 联动门禁；无需传入个人图数据库地址或密码：
 
-**图门禁**　FalkorDB 固定 4.20.6 多架构 digest，独立 Compose、随机密码、动态回环端口、资源上限与非零服务端超时。禁用根 `.env` 或个人实例。成功、失败与可捕获中断均清自有容器、卷、网络并核零残留。
+门禁使用受控环境变量和隔离资源，未配置时标为未执行，不写入个人凭据。
 
-- 图 T2 验投影往返、防覆盖与篡改、最大定义、转义、大整数、超时回滚、重复取消后两端回收及并发隔离。TCP FIN 允许有界收敛，不能看一次 CLIENT LIST 就判泄漏。
-- 联动 PG 验发布、建图、激活、失败保旧与新 generation 重建。PG 另验并发激活、ABA、授权失效与撤回、租约恢复、重建去重、祖先分叉拒绝、新旧主体授权、审计回滚及 v1/v2 升级。清理含全部投影和重建 execution。授权夹具不证明正式 HTTP／IAM。
-- [固定版本的图释放实现](https://github.com/FalkorDB/FalkorDB/blob/v4.20.6/src/graph/graphcontext.c)中 `GRAPH.DELETE` 同步删图键、异步释放 `telemetry{graph}`。旧清理在两个有界读取仍持引用时报两条 stream 残留。仅在原 10 秒内观察本轮已删图的精确 stream，最终必须 `DBSIZE=0`。图键、未知键、类型错、命令失败和永久残留都拒绝。禁重删或手清。永久残留按单调时钟截止和实存判断，socket 超时也算失败。
-- 脚本夹具曾在 10／5 秒等待失败。原阈值串行 `make test-ontology-falkor`（自检、11 组图子例含 5 个反例、PG 联动）及 `GOFLAGS='-race -count=1' make test-module MODULE=ontology GO_ONLY=1` 通过。未证超时根因、完整模块 T0／T3 或真实 T4。
+# System 独立 IAM 测试库，只验证本切片的两步向前迁移：
 
-本地只允许回环地址的 `addp_test`，CI 只允许 Job 独占的 `addp_ontology_test`。门禁拒绝清空已存在的 ontology schema；当次新建 schema 带随机 Run ID 所有权标记，正常退出、失败及可捕获中断都通过同一 owner 清理函数删除本轮 execution 与 schema 并检查残留，不清空 common。强制 SIGKILL 无法运行退出钩子；若残留，核对原 Run ID 后显式使用 `make test-ontology-postgres-cleanup ONTOLOGY_POSTGRES_CLEANUP_RUN_ID=<UUID>`，并提供安全测试 DSN。此入口只恢复指定轮次，复用同一清理函数及 advisory lock，标记不符或锁占用均拒绝；不能直接删除未知 schema，也不放宽正常门禁的拒绝规则。CLI 策略归平台 T0，真实标记和并发锁拒绝归原 PG T2/CI，无新增依赖。
+IAM 迁移使用 System 标准测试库和现行迁移规范，不与 Ontology 业务库混用。
 
-新增 CEL 依赖同时由 T0 的 `make test-go-dependency-policy` 检查；该入口覆盖单行/块状 `require`、错误版本拒绝和注释/排除声明不误识别，不能靠固定 go.mod 排版才能识别依赖。
+# 共享严格 JSON 绑定器与授权覆盖变更需扩散到 Go 消费方：
 
-Outdoor 合成示例用于测试夹具及用户显式创建的本地演示本体，不自动供应到其他 Tenant。北京是示例背景，不从活动名称猜测行政区。核心代码不得硬编码业务状态、集合名、字段路径或地名。`beijing_outdoor_demo` 修订 1 已在个人开发环境激活，Agent 会话 76 已验证两个定义 Tool 的真实调用；其中继承关系及简化报名集合是演示内容，不是可直接绑定真实 Outdoor 数据的业务模型，详见[本体定义与发布规范的夹具边界](../docs/spec/addp本体定义与发布规范.md#十outdoor-定义夹具与验证边界)。
-
-正式业务定义 `internal/semantic/testdata/outdoor_business.json` 按已确认的 Outdoor 口径区分活动、人员和活动成员关系，无相互继承；三个规则分别表达统计有效活动、成员报名状态和成员实际参加状态。`business_fixture_test.go` 验证完整状态矩阵、上下文隔离、缺失/未知和错误输入；沿现有 `make test-module MODULE=ontology` 及 CI Go 自动发现执行，无新增运行依赖。本轮按用户确认不接 Catalog、字段映射或业务取数，不向业务定义包注入映射，也不自动将该文件发布到 Tenant。日期存在性是有明确完整性要求的输入观察；成员分类不隐式关联活动或构成统计人数。正式业务定义与合成演示用途不同，不能相互作为运行时回退。
-
-2026-09-18 已由真实用户页面创建、提交并发布个人开发环境 Tenant 1 的 `outdoor_business` 修订 1，投影已激活；持久化定义与上述测试夹具逐项核对一致（忽略规范化数组顺序）。Agent 会话 77 的运行 `6877c35e-1d9a-4ce1-a194-85b71394c47d` 完成目录及两个类上下文的三次只读 Tool 调用，正确区分报名/参加口径、成员关系与活动粒度、日期缺失与未知，以及定义与真实业务证据。`make test-agent-eval` 通过；此记录仅为本地真实用户联调，不替代下述正式隔离 T4。
+公共绑定、权限和 DTO 变化必须同步消费者、Swagger 和相应门禁，不能只改 Ontology。
 
 ### 正式 Online 验收入口
 
-`ontology-revision-lifecycle` 已登记为仅手工触发的 GitHub Hosted T4 suite；入口为隔离部署中的 `make test-online ONLINE_SUITE=ontology-revision-lifecycle`，生命周期由 `scripts/test/online-hosted-ontology-gate.sh` 复用统一 Hosted owner 管理。[2026-09-18 首跑](https://github.com/pampa0629/addp/actions/runs/35304960321) 在公共 Infra 拉取 `minio/minio:latest` 时被拒绝，未进入本体业务断言；退出证据为 `cleanup=passed`、`infra_cleanup=zero_residuals`。该项按用户决定暂缓，仍未取得真实 T4 通过证据，脚本单测和本地开发服务 Ready 不能替代它，也不阻断独立的建模入口开发。
-
-场景复用 `internal/semantic/testdata/beijing_outdoor_online.json` 的北京 Outdoor 合成本体；语义内核 T1 同时验证此定义可编译，并区分明确北京、明确其他与未知地点。Hosted helper 只给 User 分配本体 read/update/publish 与执行授权派生四项权限，不创建 Engine Provisioner 或业务 Engine。所有本体操作通过 Gateway，核对两次发布的不可变快照、generation/execution、ready 与 active 指针、旧版本冲突、最新尝试发现，以及撤回第二修订不自动回退第一修订。
-
-没有业务实例查询或分类 API 的验收。修订、审计和图历史在场景中保留，退出时停止当次应用、销毁整个独占 Infra 及数据卷和临时凭据；生命周期另查容器/网络/卷零残留。发现旧 Infra 容器或卷时必须在启动前拒绝，不能误用或删除既有环境。确定性脚本验证由 `make test-online-runner` 纳入 T0，实际执行由 `.github/workflows/online-t4-gates.yml` 的 `ontology-hosted-t4` Job 完成。
+Online 套件按固定源码、镜像、用户身份、公开入口和清理执行。受控页面、CI 或本地服务不能替代正式 Hosted。未执行项保留原状态。
 
 ### Transfer 创建能力的来源变更
 
-以下为历史修订。共同边界是仅创建 idle／stopped 的 bounded snapshot 原生表任务。权限、条件、效果及排除效果不随读取实现扩大，来源校验不证明部署激活或文件执行。现行流程见[来源变更复核](#来源变更复核)。
+Transfer 创建只允许通过当前来源契约和授权计划。来源、版本、目标或权限变化必须重新预检并生成新 execution，不能修改历史任务事实。
 
-| 修订 | 来源与判断 |
-|---|---|
-| 10 | CSV／TSV 未显式配置编码时 Planner 复用 Meta 扫描值。`validateTableTransferSpec` 仍只收 replace／append。 |
-| 22 | `091391c54` 的 config／handler。replace 须实例与插件声明删除能力且具备删除 Provider。已知缺失返回 unsupported，不被结构快照缺失覆盖。三态与两次预检不变。 |
-| 34 | `5227df6c72f08bd5baecf6d4a8b2de7d320d111f` 仅改 encoded ORC 的运行读取准入与源版本绑定。Native、跨模块和 Hosted 由格式 Owner 另验。 |
-| 35 | `4c9e1e53ee1e895c398dd0e0aaa46de54d832422` 的 `task_service.go` 相对 `d01c5772f` 仅为已验 Manager／Develop ExportSession 的 CreateAdHocExecution 初始化私有 ExportProtectionReceipt。无授权、字段转换或业务写入。Worker 保护和再次交付不属 CreateTask。 |
+### 来源变更复核
 
-**修订 35 的首败与恢复**　原提交漏同步 service 来源，非缓存 `make test-platform-review` 复现漂移。只固定该来源提交、用途与 SHA-256，推进修订和严格断言。原入口 `-count=1`、`make test-module MODULE=ontology GO_ONLY=1` 及 Transfer 同门禁通过。真实 Git 字节、当前文件、锚点、伪造拒绝与绑定检查不变。沿唯一编译器嵌入定义及审查 JSON，不手写 PG 快照。
+复核最小集合包括来源身份、实际可读权限、版本/摘要、执行结果、清理和未覆盖项。页面显示或数据库存在不等于来源可消费。
 
-- `79fa05e7b9907b0ad978ce8716ac050b56314a80` Go workspace Run40521342460／Job122248960679 实跑全部受管 Go 模块测试。
-- `7ebf98370ebc965e09cb5744983dbf8ee7fbbbce` Platform consistency Run40523616999／Job122257071998 实跑完整门禁。两次来源包均通过。
 
-复核日志与 Job 元数据见 `/tmp/p145-export-source-review-{red,green}.log`、`/tmp/p145-export-source-{ontology,transfer}-t1.log`、`/tmp/p145-export-platform-review-audit.json`、`/tmp/addp-ci-20261027-160029/Transfer_79fa_review_source_actual_CI_recovery_audit.json` 和 `/tmp/p145-export-source-ci-return-independent-audit.json`。仅关闭漂移，未复跑 T2／T3，未证明修订激活或真实 CSV 交付。
-
+<!-- 兼容旧导航锚点，正文已归入现行专题。 -->
 <a id="transfer-rustfs-预检来源复核2026-11-18"></a>
 <a id="transfer-创建来源复核2026-11-13"></a>
 <a id="transfer-验收导航来源复核2026-11-17"></a>
 <a id="平台对象解耦来源复核2026-11-14"></a>
-
-### 来源变更复核
-
-平台对象解耦、RustFS 预检与导航调整都曾触发来源审查。仅在确认变化不扩展权限、条件和执行效果后更新对应记录。见[逐项差异与当时门禁](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/ontology/CLAUDE.md#L313-L338)。
