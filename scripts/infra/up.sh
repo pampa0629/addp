@@ -170,7 +170,7 @@ if [[ "$broker" == kafka ]]; then other_broker=redpanda; fi
 other_volume=$(docker volume ls -q --filter label=com.docker.compose.project=addp-infra \
   --filter "label=com.docker.compose.volume=${other_broker}_data")
 if [[ -n "$other_volume" ]]; then
-  echo "部署中已有 $other_broker 数据卷，请核对消息流选型 $broker。" >&2
+  echo "部署中已有 $other_broker 数据卷，请核对消息流选型 ${broker}。" >&2
   exit 1
 fi
 # Reopening an installation with a different provider would attach an empty volume.
