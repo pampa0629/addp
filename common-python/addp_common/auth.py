@@ -64,11 +64,42 @@ def allows_permissions(context: AuthorizationContext, required_permissions: tupl
 
 
 def allows_delegated_tool(context: AuthorizationContext, audience: str, required_scopes: tuple[str, ...]) -> bool:
-    if context.token_type != "delegated_access_token":
-        return True
-    return audience in context.audiences and bool(required_scopes) and all(
-        scope in context.scopes for scope in required_scopes
-    )
+    """Check the caller contract for an owner Tool route.
+
+    First-party Web tokens may use the ordinary unrestricted User route. OAuth
+    User tokens are restricted by their approved scopes. Delegated tokens must
+    match the owner audience and the exact Tool scope set. Service identities,
+    resource tickets and unknown token types never satisfy this user-facing
+    guard.
+    """
+    if context.principal_type != "user" or not required_scopes or len(set(required_scopes)) != len(required_scopes):
+        return False
+    required = set(required_scopes)
+    if context.token_type == "first_party_access_token":
+        return (
+            context.scope_mode == "unrestricted"
+            and not context.scopes
+            and context.audiences == ("addp.api",)
+        )
+    if context.token_type == "oauth_access_token":
+        if context.scope_mode != "restricted":
+            return False
+        if context.audiences != ("addp.api",):
+            return False
+        approved = set(context.scopes)
+        return "addp.api" in approved or required.issubset(approved)
+    if context.token_type == "delegated_access_token":
+        return (
+            context.scope_mode == "restricted"
+            and len(context.audiences) == 1
+            and context.audiences[0] == audience
+            and set(context.scopes) == required
+            and context.client_id is not None
+            and context.delegated_by_client_id == context.client_id
+            and bool(context.agent_run_id)
+            and bool(context.tool_call_id)
+        )
+    return False
 
 
 def _require_object(value: object, field_name: str) -> dict[str, Any]:

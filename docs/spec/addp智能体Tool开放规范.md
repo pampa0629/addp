@@ -78,7 +78,7 @@ HTTP 路径归 SDK client 和 Owner Swagger，Manifest 不复制。共用完整�
 | `transfer.task.start` | Transfer | `transfer.task.execute` ∩ `transfer.task.read` | write | owner_policy | none | 64 KiB |
 | `transfer.execution.get` | Transfer | `transfer.task.read` | read | none | none | 64 KiB |
 
-`workflow.draft.generate` 走 Agent 委托，同一 Copilot HTTP 端点也允许普通用户直调。入站服务令牌拒绝要求与内部服务调用见[工作流入口身份](workflow/Develop资源与执行.md#copilot-工作流入口身份)，实际缺口见[守卫缺口与验收边界](workflow/Develop资源与执行.md#当前守卫缺口与验收边界)。
+`workflow.draft.generate` 走 Agent 委托，同一 Copilot HTTP 端点也允许普通用户直调。入站服务令牌拒绝要求与内部服务调用见[工作流入口身份](workflow/Develop资源与执行.md#copilot-工作流入口身份)，运行时边界与验收见[守卫与验收边界](workflow/Develop资源与执行.md#当前守卫与验收边界)。
 
 #### 引擎发现
 
@@ -264,7 +264,7 @@ ToolExecutor 返回 Owner 结果。仅 Agent Runtime 可按 Manifest 构造[消�
 | owner API、Handler 或消费端变化 | `make test-module MODULE=<owner>`：运行该 owner 自动发现的 T0–T3 门禁。 | 只证明实际登记并执行的用例；未编写的身份矩阵和 T4/T5 不计入。 |
 | 共享依赖或多个 owner 受影响 | `make test-changed`：按当前改动与真实依赖选择受影响 owner。 | 不等于全仓执行，也不包含真实跨模块 Online 或发布认证。 |
 
-[离线门禁](addp智能体评测规范.md#52-离线门禁)另列 Agent 前端入口。按[测试分层](addp测试与验收规范.md#二测试分层)记录输入版本、环境和实际执行范围。[发布门禁](addp智能体评测规范.md#53-发布门禁)校验已有证据不代表当次在线调用。工作流生成按[当前守卫缺口与验收边界](workflow/Develop资源与执行.md#当前守卫缺口与验收边界)分列普通用户、委托和服务身份的接收与拒绝。失败、未运行或未覆盖均不算通过。
+[离线门禁](addp智能体评测规范.md#52-离线门禁)另列 Agent 前端入口。按[测试分层](addp测试与验收规范.md#二测试分层)记录输入版本、环境和实际执行范围。[发布门禁](addp智能体评测规范.md#53-发布门禁)校验已有证据不代表当次在线调用。工作流生成按[当前守卫与验收边界](workflow/Develop资源与执行.md#当前守卫与验收边界)分列普通用户、委托和服务身份的接收与拒绝。失败、未运行或未覆盖均不算通过。
 
 ## 九、相关文档
 

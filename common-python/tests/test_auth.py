@@ -165,6 +165,76 @@ class AuthorizationContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(context.agent_run_id, "run-1")
         self.assertEqual(context.tool_call_id, "call-1")
 
+    async def test_owner_tool_guard_scopes_first_party_and_oauth_users(self):
+        first_party = AuthorizationContext(principal_id=12, principal_type="user")
+        self.assertTrue(allows_delegated_tool(first_party, "copilot", ("workflow.draft.generate",)))
+
+        oauth = AuthorizationContext(
+            principal_id=12,
+            principal_type="user",
+            token_type="oauth_access_token",
+            scope_mode="restricted",
+            scopes=("workflow.draft.generate",),
+        )
+        self.assertTrue(allows_delegated_tool(oauth, "copilot", ("workflow.draft.generate",)))
+        self.assertFalse(allows_delegated_tool(oauth, "copilot", ("workflow.run",)))
+
+        broad_oauth = AuthorizationContext(
+            principal_id=12,
+            principal_type="user",
+            token_type="oauth_access_token",
+            scope_mode="restricted",
+            scopes=("addp.api",),
+        )
+        self.assertTrue(allows_delegated_tool(broad_oauth, "copilot", ("workflow.draft.generate",)))
+        wrong_audience = AuthorizationContext(
+            principal_id=12,
+            principal_type="user",
+            token_type="oauth_access_token",
+            audiences=("other-owner",),
+            scope_mode="restricted",
+            scopes=("workflow.draft.generate",),
+        )
+        self.assertFalse(allows_delegated_tool(wrong_audience, "copilot", ("workflow.draft.generate",)))
+
+    async def test_owner_tool_guard_requires_exact_delegated_owner_scope(self):
+        delegated = AuthorizationContext(
+            principal_id=12,
+            principal_type="user",
+            token_type="delegated_access_token",
+            client_id="addp-agent",
+            audiences=("copilot",),
+            scope_mode="restricted",
+            scopes=("workflow.draft.generate",),
+            delegated_by_client_id="addp-agent",
+            agent_run_id="run-1",
+            tool_call_id="call-1",
+        )
+        self.assertTrue(allows_delegated_tool(delegated, "copilot", ("workflow.draft.generate",)))
+        self.assertFalse(
+            allows_delegated_tool(
+                delegated,
+                "copilot",
+                ("workflow.draft.generate", "workflow.run"),
+            )
+        )
+        wrong_owner = AuthorizationContext(
+            **{**delegated.__dict__, "audiences": ("develop",)}
+        )
+        self.assertFalse(allows_delegated_tool(wrong_owner, "copilot", ("workflow.draft.generate",)))
+        unbound = AuthorizationContext(**{**delegated.__dict__, "delegated_by_client_id": "other-agent"})
+        self.assertFalse(allows_delegated_tool(unbound, "copilot", ("workflow.draft.generate",)))
+
+        service = AuthorizationContext(
+            principal_id=41,
+            principal_type="service_principal",
+            token_type="service_access_token",
+            tenant_id=3,
+            scope_mode="restricted",
+            scopes=("addp.api",),
+        )
+        self.assertFalse(allows_delegated_tool(service, "copilot", ("workflow.draft.generate",)))
+
     async def test_resolves_service_access_token_context(self):
         _SystemClient.response = _service_context_response()
 

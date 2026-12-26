@@ -150,6 +150,102 @@ def test_tenant_service_dependency_requires_bound_client_and_permission(monkeypa
     assert denied.value.detail == "Service token has insufficient permission"
 
 
+@pytest.mark.parametrize(
+    ("context", "expected_detail"),
+    [
+        (
+            AuthorizationContext(
+                principal_id=41,
+                principal_type="service_principal",
+                context_type="tenant",
+                tenant_id=3,
+                tenant_membership_id=8,
+                client_id="addp-develop",
+                token_type="service_access_token",
+                scope_mode="restricted",
+                scopes=("addp.api",),
+            ),
+            "Delegated token has insufficient permission",
+        ),
+        (
+            AuthorizationContext(
+                principal_id=7,
+                principal_type="user",
+                context_type="tenant",
+                tenant_id=3,
+                tenant_membership_id=8,
+                token_type="oauth_access_token",
+                audiences=("addp.api",),
+                scope_mode="restricted",
+                scopes=("other.scope",),
+            ),
+            "Delegated token has insufficient permission",
+        ),
+        (
+            AuthorizationContext(
+                principal_id=7,
+                principal_type="user",
+                context_type="tenant",
+                tenant_id=3,
+                tenant_membership_id=8,
+                client_id="addp-agent",
+                token_type="delegated_access_token",
+                audiences=("develop",),
+                scope_mode="restricted",
+                scopes=("workflow.draft.generate",),
+                delegated_by_client_id="addp-agent",
+                agent_run_id="run-1",
+                tool_call_id="call-1",
+            ),
+            "Delegated token has insufficient permission",
+        ),
+        (
+            AuthorizationContext(
+                principal_id=7,
+                principal_type="user",
+                context_type="platform",
+                tenant_id=None,
+                tenant_membership_id=None,
+                audiences=("addp.api",),
+                scope_mode="unrestricted",
+            ),
+            "Delegated token has insufficient permission",
+        ),
+        (
+            AuthorizationContext(
+                principal_id=7,
+                principal_type="user",
+                context_type="tenant",
+                tenant_id=3,
+                tenant_membership_id=8,
+                client_id="addp-agent",
+                token_type="delegated_access_token",
+                audiences=("copilot",),
+                scope_mode="restricted",
+                scopes=("workflow.draft.generate",),
+            ),
+            "Delegated token has insufficient permission",
+        ),
+    ],
+)
+def test_mounted_workflow_route_rejects_invalid_copilot_identities(monkeypatch, context, expected_detail):
+    from main import app
+
+    with (
+        patch("main.ready_response", return_value=({}, True)),
+        patch("dependencies.auth.resolve_authorization_context", new=AsyncMock(return_value=context)),
+    ):
+        client = TestClient(app)
+        response = client.post(
+            "/api/v1/copilot/workflow/generate",
+            headers={"Authorization": "Bearer invalid-for-test", "Accept-Language": "en"},
+            json={"query": "生成工作流", "workflow_engine_id": 1},
+        )
+
+    assert response.status_code == 403
+    assert response.json() == {"error": expected_detail}
+
+
 def test_copilot_openapi_declares_authorization_contracts():
     from main import app
 

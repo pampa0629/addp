@@ -327,10 +327,14 @@ def test_workflow_tool_auth_requires_delegated_audience_and_scope(monkeypatch):
         principal_id=7,
         tenant_id=3,
         tenant_membership_id=9,
+        client_id="addp-agent",
         token_type="delegated_access_token",
         audiences=("copilot",),
         scope_mode="restricted",
         scopes=("workflow.draft.generate",),
+        delegated_by_client_id="addp-agent",
+        agent_run_id="run-1",
+        tool_call_id="call-1",
         role_assignments=(
             RoleAssignment(1, "tenant.ai_user", "tenant", ("copilot.workflow.execute",), 3),
         ),
@@ -343,10 +347,14 @@ def test_workflow_tool_auth_requires_delegated_audience_and_scope(monkeypatch):
         principal_id=7,
         tenant_id=3,
         tenant_membership_id=9,
+        client_id="addp-agent",
         token_type="delegated_access_token",
         audiences=("develop",),
         scope_mode="restricted",
         scopes=("workflow.draft.generate",),
+        delegated_by_client_id="addp-agent",
+        agent_run_id="run-1",
+        tool_call_id="call-1",
         role_assignments=(
             RoleAssignment(1, "tenant.ai_user", "tenant", ("copilot.workflow.execute",), 3),
         ),
@@ -360,15 +368,78 @@ def test_workflow_tool_auth_requires_delegated_audience_and_scope(monkeypatch):
         principal_id=7,
         tenant_id=3,
         tenant_membership_id=9,
+        client_id="addp-agent",
         token_type="delegated_access_token",
         audiences=("copilot",),
         scope_mode="restricted",
         scopes=("workflow.draft.generate",),
+        delegated_by_client_id="addp-agent",
+        agent_run_id="run-1",
+        tool_call_id="call-1",
     )
     monkeypatch.setattr(auth, "resolve_authorization_context", AsyncMock(return_value=missing_permission))
     with pytest.raises(HTTPException) as exc_info:
         asyncio.run(dependency(HTTPAuthorizationCredentials(scheme="Bearer", credentials="delegated")))
     assert exc_info.value.status_code == 403
+
+    service = AuthorizationContext(
+        principal_id=41,
+        principal_type="service_principal",
+        tenant_id=3,
+        tenant_membership_id=8,
+        token_type="service_access_token",
+        audiences=("copilot",),
+        scope_mode="restricted",
+        scopes=("workflow.draft.generate",),
+        role_assignments=(
+            RoleAssignment(1, "tenant.copilot_runtime", "tenant", ("copilot.workflow.execute",), 3),
+        ),
+    )
+    monkeypatch.setattr(auth, "resolve_authorization_context", AsyncMock(return_value=service))
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(dependency(HTTPAuthorizationCredentials(scheme="Bearer", credentials="service")))
+    assert exc_info.value.status_code == 403
+
+
+def test_delegated_workflow_does_not_forward_token_to_resource_discovery(monkeypatch):
+    class UnexpectedDiscovery:
+        def __init__(self, *_args, **_kwargs):
+            raise AssertionError("delegated workflow must not forward its token to discovery")
+
+    class ClarifyingService:
+        async def run(self, **kwargs):
+            assert kwargs["resources"] == []
+            return {
+                "status": "need_clarification",
+                "clarification_reason": "resource_facts_required",
+                "message": "请先确认工作流输入资源",
+            }
+
+    monkeypatch.setattr(workflow_agent_api, "ResourceDiscovery", UnexpectedDiscovery)
+    monkeypatch.setattr(workflow_agent_api, "get_workflow_service", lambda *_args: ClarifyingService())
+    delegated = AuthorizationContext(
+        principal_id=7,
+        tenant_id=3,
+        tenant_membership_id=9,
+        client_id="addp-agent",
+        token_type="delegated_access_token",
+        audiences=("copilot",),
+        scope_mode="restricted",
+        scopes=("workflow.draft.generate",),
+        delegated_by_client_id="addp-agent",
+        agent_run_id="run-1",
+        tool_call_id="call-1",
+    )
+
+    response = asyncio.run(workflow_agent_api.generate_workflow(
+        WorkflowGenerationRequest(query="分析铁路", workflow_engine_id=12),
+        delegated,
+        HTTPAuthorizationCredentials(scheme="Bearer", credentials="delegated-secret"),
+        None,
+    ))
+
+    assert response.status == "need_clarification"
+    assert response.clarification_reason == "resource_facts_required"
 
 
 def test_workflow_openapi_declares_bearer_auth():
