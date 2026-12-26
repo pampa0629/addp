@@ -4,11 +4,14 @@ import os
 import secrets
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import patch
 
 import httpx
 import psycopg
+from psycopg import sql
+from migrations import migrate_database
 from provision import install_database, install_search, provision
 from search import SearchIndex
 
@@ -25,7 +28,10 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(db.execute("SELECT current_schema()").fetchone(), ("knowledge",))
                 db.execute("INSERT INTO library(tenant,name,owner_membership) VALUES (1,'test',7)")
                 self.assertEqual(db.execute("SELECT id FROM library").fetchone(), (1,))
-                db.execute("INSERT INTO library_member VALUES (1,1,8)")
+                db.execute("INSERT INTO library_member(tenant,library,membership) VALUES (1,1,8)")
+                db.execute("UPDATE library_member SET role='editor' WHERE membership=8")
+                db.execute("INSERT INTO library_directory(tenant,library,name) VALUES (1,1,'docs')")
+                db.execute("INSERT INTO library_join_request(tenant,library,membership) VALUES (1,1,9)")
                 db.execute("DELETE FROM library_member WHERE membership=8")
                 db.execute("UPDATE pdf_generation SET state='retired' WHERE false")
                 for query in ("DELETE FROM library", "CREATE TABLE knowledge.forbidden(i int)",
@@ -35,6 +41,66 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(db.execute(
                 "SELECT to_regnamespace('knowledge'),to_regrole('addp_knowledge')"
             ).fetchone(), (None, None))
+
+    @unittest.skipUnless(os.getenv("KNOWLEDGE_POSTGRES_TEST_DSN"), "requires disposable PostgreSQL")
+    def test_migrate_existing_schema_is_idempotent(self):
+        schema = "knowledge_migration_" + uuid.uuid4().hex[:12]
+        with psycopg.connect(os.environ["KNOWLEDGE_POSTGRES_TEST_DSN"], autocommit=True) as db:
+            with db.transaction(force_rollback=True):
+                db.execute(sql.SQL("CREATE SCHEMA {} ").format(sql.Identifier(schema)))
+                db.execute(sql.SQL("SET LOCAL search_path = {}, pg_temp").format(sql.Identifier(schema)))
+                db.execute("""
+                    CREATE TABLE library (
+                        tenant bigint NOT NULL, id bigint GENERATED ALWAYS AS IDENTITY,
+                        name text NOT NULL, owner_membership bigint NOT NULL, PRIMARY KEY (tenant,id)
+                    );
+                    CREATE TABLE library_member (
+                        tenant bigint NOT NULL, library bigint NOT NULL, membership bigint NOT NULL,
+                        PRIMARY KEY (tenant, library, membership), FOREIGN KEY (tenant,library) REFERENCES library(tenant,id)
+                    );
+                    CREATE TABLE pdf_generation (
+                        tenant bigint NOT NULL, library bigint NOT NULL, engine bigint NOT NULL, item bigint NOT NULL,
+                        generation uuid PRIMARY KEY, digest text NOT NULL,
+                        state text NOT NULL CHECK (state IN ('building', 'active', 'retired')),
+                        writer_open boolean NOT NULL DEFAULT true, profile text NOT NULL,
+                        model_version bigint, deployment text, parts jsonb,
+                        FOREIGN KEY (tenant,library) REFERENCES library(tenant,id)
+                    );
+                    CREATE UNIQUE INDEX one_current ON pdf_generation(tenant,library,engine,item)
+                        WHERE state <> 'retired';
+                    INSERT INTO library(tenant,name,owner_membership) VALUES (1,'old',7);
+                    INSERT INTO library_member(tenant,library,membership) VALUES (1,1,8);
+                """)
+                self.assertEqual(migrate_database(db, schema=schema), 2)
+                first_history = db.execute(
+                    "SELECT version,filename,sha256 FROM schema_migrations ORDER BY version"
+                ).fetchall()
+                self.assertEqual([row[0] for row in first_history], [1, 2])
+                self.assertEqual(db.execute("SELECT role FROM library_member").fetchone(), ("viewer",))
+                self.assertEqual(db.execute(
+                    "SELECT column_default,is_nullable FROM information_schema.columns "
+                    "WHERE table_schema=current_schema() AND table_name='library_member' AND column_name='role'"
+                ).fetchone(), ("'viewer'::text", "NO"))
+                self.assertEqual(db.execute(
+                    "SELECT count(*) FROM information_schema.tables WHERE table_schema=current_schema() "
+                    "AND table_name IN ('library_join_request','library_directory')"
+                ).fetchone(), (2,))
+                self.assertEqual(db.execute(
+                    "SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() "
+                    "AND table_name='pdf_generation' AND column_name='failure_code'"
+                ).fetchone(), (1,))
+                predicate = db.execute(
+                    "SELECT pg_get_expr(i.indpred, i.indrelid) FROM pg_index i "
+                    "JOIN pg_class c ON c.oid=i.indexrelid WHERE c.relname='one_current'"
+                ).fetchone()[0]
+                self.assertIn("building", predicate)
+                self.assertIn("active", predicate)
+                self.assertNotIn("failed", predicate)
+                self.assertNotIn("retired", predicate)
+                self.assertEqual(migrate_database(db, schema=schema), 2)
+                self.assertEqual(db.execute(
+                    "SELECT version,filename,sha256 FROM schema_migrations ORDER BY version"
+                ).fetchall(), first_history)
 
     async def test_config_collision_before_connect(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {

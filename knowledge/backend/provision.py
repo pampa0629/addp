@@ -10,6 +10,7 @@ from tempfile import NamedTemporaryFile
 
 import psycopg
 from psycopg import sql
+from migrations import grant_runtime_privileges, migrate_database
 from search import INDEX, SearchIndex
 
 KEY_UID = "21e181de-03cb-441d-9051-16bcb05f346e"
@@ -47,16 +48,9 @@ def install_database(db, password):
     db.execute("CREATE SCHEMA knowledge")
     db.execute("SET LOCAL search_path = knowledge, pg_temp")
     db.execute(Path(__file__).with_name("schema.sql").read_text())
-    db.execute("""
-        ALTER ROLE addp_knowledge SET search_path = knowledge, pg_temp;
-        GRANT USAGE ON SCHEMA knowledge TO addp_knowledge;
-        GRANT SELECT, INSERT ON library TO addp_knowledge;
-        GRANT SELECT, INSERT, DELETE ON library_member TO addp_knowledge;
-        GRANT SELECT, INSERT, UPDATE, DELETE ON library_directory TO addp_knowledge;
-        GRANT USAGE ON SEQUENCE library_directory_id_seq TO addp_knowledge;
-        GRANT SELECT, INSERT, UPDATE, DELETE ON pdf_generation TO addp_knowledge;
-        GRANT USAGE ON SEQUENCE library_id_seq TO addp_knowledge;
-    """)
+    migrate_database(db)
+    db.execute("ALTER ROLE addp_knowledge SET search_path = knowledge, pg_temp")
+    grant_runtime_privileges(db)
     if db.execute("""
         SELECT has_database_privilege('addp_knowledge', current_database(), 'CREATE')
             OR EXISTS (SELECT FROM pg_namespace WHERE has_schema_privilege('addp_knowledge', oid, 'CREATE'))
@@ -94,14 +88,36 @@ async def provision(pg_port, search_port, output):
                 os.link(file.name, output)
 
 
+def migrate_existing(pg_port):
+    """Upgrade an already provisioned Knowledge schema using Infra credentials."""
+    env = os.environ
+    if any(not env.get(k) for k in ("POSTGRES_USER", "POSTGRES_PASSWORD")):
+        raise ValueError("missing installer credentials")
+    with psycopg.connect(
+        host="127.0.0.1", hostaddr="127.0.0.1", port=pg_port, dbname="addp", user=env["POSTGRES_USER"],
+        password=env["POSTGRES_PASSWORD"], connect_timeout=5, options="-csearch_path=pg_catalog",
+    ) as db:
+        db.execute("SET LOCAL search_path = knowledge, pg_temp")
+        migrate_database(db)
+        grant_runtime_privileges(db)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--postgres-port", type=int, required=True)
-    parser.add_argument("--meili-port", type=int, required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--meili-port", type=int)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--migrate", action="store_true", help="upgrade an existing Knowledge schema")
     args = parser.parse_args()
     try:
-        asyncio.run(provision(args.postgres_port, args.meili_port, args.output))
+        if args.migrate:
+            if args.output is not None or args.meili_port is not None:
+                parser.error("--migrate only accepts --postgres-port")
+            migrate_existing(args.postgres_port)
+        else:
+            if args.output is None or args.meili_port is None:
+                parser.error("provision requires --meili-port and --output")
+            asyncio.run(provision(args.postgres_port, args.meili_port, args.output))
     except Exception as exc:
         # Database and HTTP error text may include sensitive values.
         raise SystemExit(f"Knowledge setup failed ({type(exc).__name__}). Inspect resources before retrying.") from None
