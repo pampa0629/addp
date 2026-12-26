@@ -40,9 +40,9 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 
 仅在获准的环境准备以下资源。服务不自行建库、开通身份、配置模型或修改搜索设置。本机首次安装见[本机资源准备](#本机资源准备)。
 
-1. 在 Infra PostgreSQL 实例预置专用 Schema 或独立逻辑库，使用独立角色。安装角色在空 Schema 中用一个事务执行 [schema.sql](backend/schema.sql)，例如使用 `psql -1 -v ON_ERROR_STOP=1` 配合 `-f`。运行角色只需要相应 schema 的 USAGE、三张表的读写与自增序列使用权。连接串由 `KNOWLEDGE_DSN` 注入，限定私有搜索路径。
+1. 在 Infra PostgreSQL 实例预置专用 Schema 或独立逻辑库，使用独立角色。安装角色在空 Schema 中用一个事务执行 [schema.sql](backend/schema.sql)，例如使用 `psql -1 -v ON_ERROR_STOP=1` 配合 `-f`。运行角色只需要相应 schema 的 USAGE、知识库业务表和可选保护投影表的读写与自增序列使用权。连接串由 `KNOWLEDGE_DSN` 注入，限定私有搜索路径。
 2. 在 Infra Meilisearch 预建专用 `knowledge_pdf` 索引，主键 id，搜索字段 text，过滤字段 tenant、library、engine、item、generation。只有启用混合检索时才配置向量器 pdf，使用 userProvided，维度与模型一致。按[索引配置](backend/provision.py)只授予该索引的 search、documents.add、documents.delete、tasks.get。设置 `MEILISEARCH_URL` 和 `KNOWLEDGE_SEARCH_KEY`，不传主密钥。
-3. 设置 `SYSTEM_URL`、`META_URL`。默认不配置 `KNOWLEDGE_MODEL_PROFILE`、`KNOWLEDGE_DIMENSIONS` 和 `KNOWLEDGE_SERVICE_CLIENT_SECRET`，此时不会申请推理服务令牌、发现模型或提交向量。
+3. 设置 `SYSTEM_URL`、`META_URL`。默认不配置 `KNOWLEDGE_MODEL_PROFILE`、`KNOWLEDGE_DIMENSIONS` 和 `KNOWLEDGE_SERVICE_CLIENT_SECRET`，此时不会申请推理服务令牌、发现模型或提交向量。需要纳入 Security 时同时设置 `KNOWLEDGE_SECURITY_ENABLED=true`、`KNOWLEDGE_SECURITY_URL`，并在 Security 部署设置 `ADDP_SECURITY_PROTECTION_OWNERS=knowledge`。未显式启用时保持现有保护行为。
 4. 原件读取通过可替换的 `SourceReader` 适配器完成。配置 `MANAGER_URL` 时使用现有 Manager `storage-stream`，其行为保持不变。无 Manager 的部署可配置已实现的 System 内部端点 `KNOWLEDGE_SOURCE_URL`，Knowledge 会以当前普通用户 Bearer 调用 `GET /api/v1/system/knowledge/source-stream`，并只传递 Meta 生成的 `locator` 与 `storage_ref`。System 端点在实际打开前复核当前源权限和保护状态，并在打开前再次复核，拒绝不支持的资源类型和路径不一致请求。Knowledge 当前公开链路仍只接受完整 PDF，不持有 Business 存储密钥，也不缓存源响应。缺少受控读取适配器时内容操作继续返回 503。
 5. 未配置 `MANAGER_URL` 或 `KNOWLEDGE_SOURCE_URL` 时可建库、列库、管理成员及解绑，已有索引也不能绕过核验。启用任一受控读取适配器后，PDF 解析仍需配置 `KNOWLEDGE_READER` 和 `KNOWLEDGE_DOCREADER_PORT`，并依[修订记录](weknora/README.md#重建与复验)使用固定版本的 DocReader。仅在受控本机回环地址运行同版本 DocReader，启用 gRPC 认证时配置匹配的 `GRPC_AUTH_TOKEN`。本机调用未启用 TLS。解析子进程仅通过私有 Unix socket 取得本次授权的字节与摘要。
 5. 在 backend 下为 Python 3.12 准备 venv，使用该环境从本目录安装 requirements.txt。ASGI 入口为 `main:app`，须启用 lifespan。接口只供受控内网联调。
@@ -65,7 +65,7 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 
 ### 启用混合检索
 
-System PostgreSQL 迁移 361 或 MySQL IAM 版本 50 登记默认禁用的 addp-knowledge。按既有凭据流程为 System 和 Knowledge 安全注入同一 `KNOWLEDGE_SERVICE_CLIENT_SECRET`。租户运行角色只有 system.engine_descriptor.read 和 inference.runtime.execute。后者覆盖通用推理执行，当前只调用 embeddings。确认部署允许处理样本文本，设置 `KNOWLEDGE_MODEL_PROFILE` 和正整数 `KNOWLEDGE_DIMENSIONS`。
+System PostgreSQL 迁移 361/364 或 MySQL IAM 版本 50/53 登记默认禁用的 addp-knowledge。按既有凭据流程为 System 和 Knowledge 安全注入同一 `KNOWLEDGE_SERVICE_CLIENT_SECRET`。启用 Security 时，租户运行角色还需要 security.protection_projection.read 和 security.protection_projection.update。inference.runtime.execute 覆盖通用推理执行，当前只调用 embeddings。确认部署允许处理样本文本，设置 `KNOWLEDGE_MODEL_PROFILE` 和正整数 `KNOWLEDGE_DIMENSIONS`。
 
 纯文本版本使用空档案名，模型版本和部署为空。索引中的 `_vectors.pdf` 明确写 null，使得启用 userProvided 向量器前后的纯文本版本都可用。启用 Inference 后原有纯文本版本仍走关键词检索，手动刷新后才生成向量。关闭推理配置后已有混合版本可按关键词检索，不自动删除向量。已配置模型但推理失败、模型不匹配时仍然报错。
 
@@ -99,7 +99,7 @@ System PostgreSQL 迁移 361 或 MySQL IAM 版本 50 登记默认禁用的 addp-
   )
   ```
 
-  迁移在一个 PostgreSQL 事务中取得 Knowledge 专用 advisory lock，补齐成员角色、加入申请、目录、失败版本状态和运行角色权限，并在私有 Schema 的 `schema_migrations` 中记录文件名与 SHA-256。重复执行只核对历史并跳过已完成版本，发现历史缺失或被修改会拒绝继续。
+  迁移在一个 PostgreSQL 事务中取得 Knowledge 专用 advisory lock，补齐成员角色、加入申请、目录、失败版本状态、保护投影表和运行角色权限，并在私有 Schema 的 `schema_migrations` 中记录文件名与 SHA-256。重复执行只核对历史并跳过已完成版本，发现历史缺失或被修改会拒绝继续。
 - 安装创建空的关键词索引和限权密钥。新文件权限为 0600，只含运行 DSN、搜索密钥和新生成的运行身份密钥。文件不会自动加载。联调负责人核对版本后按开发启动约定注入这三项配置，另行启用开关。不要将安装凭据传入后端。
 - 同名角色、Schema、索引、固定标识的密钥或目标文件已存在时停止。PostgreSQL 事务无法同时回滚 Meilisearch 和本地文件。遇错先查安装结果和索引任务，核清残留归属后处理，切勿覆盖凭据、直接重装或删除既有数据。
 

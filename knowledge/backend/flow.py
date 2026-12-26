@@ -10,6 +10,9 @@ from addp_common.auth import AuthorizationContext
 from addp_common.client.inference import EmbeddingInput, InferenceClient
 from psycopg.types.json import Jsonb
 
+PARSER_VERSION = "knowledge-pdf-reader/v1"
+NORMALIZATION_PROFILE = "weknora-canonical-text/v1"
+
 
 @dataclass(frozen=True)
 class Document:
@@ -104,6 +107,16 @@ class Knowledge:
     async def _parts(self, access, doc, active):
         # Load plaintext only after live checks, even for an existing citation.
         await self._require(access, doc, active.generation, active.digest, "active")
+        if getattr(getattr(access, "protection", None), "enabled", False):
+            binding = await (
+                await self.db.execute(
+                    "SELECT text_snapshot_hash,parser_version,normalization_profile,projection_id,protection_revision "
+                    "FROM knowledge_generation_protection WHERE generation=%s",
+                    (active.generation,),
+                )
+            ).fetchone()
+            if not binding:
+                raise PermissionError("protected generation binding is missing")
         row = await (
             await self.db.execute(
                 f"SELECT parts FROM pdf_generation WHERE {MATCH} AND generation=%s AND state='active'",
@@ -170,6 +183,8 @@ class Knowledge:
 
         try:
             parts = await self.parser(check, lambda: access.read(doc, "index"), digest)
+            if hasattr(access, "protect_parts"):
+                parts = await access.protect_parts(doc, parts, "index", PARSER_VERSION, NORMALIZATION_PROFILE)
             if not parts:
                 raise ValueError("empty document")
             for part in parts:
@@ -192,18 +207,36 @@ class Knowledge:
             await check()
             await self.index.write(doc, generation, parts, model.vectors if model else None)
             await check()
-            result = await self.db.execute(
-                "UPDATE pdf_generation SET state='active',model_version=%s,deployment=%s,parts=%s "
-                "WHERE generation=%s AND state='building'",
-                (
-                    model.profile_version if model else None,
-                    model.deployment_id if model else None,
-                    Jsonb(parts),
-                    generation,
-                ),
-            )
-            if not result.rowcount:
-                raise PermissionError("superseded publication")
+            protection_metadata = getattr(access, "last_protection_metadata", None)
+            async with self.db.transaction():
+                if getattr(getattr(access, "protection", None), "enabled", False):
+                    if not isinstance(protection_metadata, dict):
+                        raise PermissionError("protected generation binding is missing")
+                    await self.db.execute(
+                        "INSERT INTO knowledge_generation_protection "
+                        "(generation,text_snapshot_hash,parser_version,normalization_profile,projection_id,protection_revision) "
+                        "VALUES (%s,%s,%s,%s,%s,%s)",
+                        (
+                            generation,
+                            protection_metadata["text_snapshot_hash"],
+                            protection_metadata["parser_version"],
+                            protection_metadata["normalization_profile"],
+                            protection_metadata["projection_id"],
+                            protection_metadata["protection_revision"],
+                        ),
+                    )
+                result = await self.db.execute(
+                    "UPDATE pdf_generation SET state='active',model_version=%s,deployment=%s,parts=%s "
+                    "WHERE generation=%s AND state='building'",
+                    (
+                        model.profile_version if model else None,
+                        model.deployment_id if model else None,
+                        Jsonb(parts),
+                        generation,
+                    ),
+                )
+                if not result.rowcount:
+                    raise PermissionError("superseded publication")
         finally:
             # Retired writers can still have pending index tasks. Keep their receipt until they return.
             await self.db.execute(
@@ -300,6 +333,14 @@ class Knowledge:
         if sha256(data).hexdigest() != row.digest:
             raise PermissionError("source changed")
         await self._require(access, doc, row.generation, row.digest, "active")
+        if getattr(access, "protection", None) is not None and access.protection.enabled:
+            raw_parts = await self.parser(
+                lambda: self._require(access, doc, row.generation, row.digest, "active"),
+                lambda: access.read(doc, "read"),
+                row.digest,
+            )
+            protected = await access.protect_parts(doc, raw_parts, "read", PARSER_VERSION, NORMALIZATION_PROFILE)
+            return "\n\n".join(part["text"] for part in protected).encode("utf-8"), {"type": "protected-text", **parts[citation.part]["location"]}
         return data, parts[citation.part]["location"]
 
     async def unlink(self, access: Access, doc: Document, generation: UUID):

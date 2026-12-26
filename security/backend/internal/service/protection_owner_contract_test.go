@@ -1,6 +1,7 @@
 package service
 
 import (
+	"os"
 	"reflect"
 	"testing"
 )
@@ -42,6 +43,23 @@ func TestRequiredProtectionOwnerContractIsCompleteAndStable(t *testing.T) {
 	}
 	if isRequiredOwner("asset") || validPolicyBinding("asset", serviceExecuteAction) {
 		t.Fatal("asset must not become a data-plane projection owner")
+	}
+}
+
+func TestKnowledgeOwnerIsOptIn(t *testing.T) {
+	if isRequiredOwner(knowledgeProtectionOwner) {
+		t.Fatal("Knowledge must not be implicitly required")
+	}
+	if err := os.Setenv("ADDP_SECURITY_PROTECTION_OWNERS", knowledgeProtectionOwner); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Unsetenv("ADDP_SECURITY_PROTECTION_OWNERS") })
+	if !isRequiredOwner(knowledgeProtectionOwner) {
+		t.Fatal("Knowledge owner was not enabled explicitly")
+	}
+	owners := allRequiredProtectionOwners()
+	if owners[len(owners)-1] != knowledgeProtectionOwner {
+		t.Fatalf("owners=%#v", owners)
 	}
 }
 

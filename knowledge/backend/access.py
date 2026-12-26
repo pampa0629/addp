@@ -18,6 +18,7 @@ from authorization_permissions_generated import (
 from flow import Document
 from format_facts import FormatFacts
 from source import SourceReader
+from protection import ProjectionStore, apply_projection, snapshot_hash
 
 
 async def authenticate(system_url: str, token: str) -> AuthorizationContext:
@@ -92,9 +93,11 @@ def text_target(doc, item):
 
 
 class RequestAccess:
-    def __init__(self, db, settings, token: str, actor: AuthorizationContext, source_reader: SourceReader):
+    def __init__(self, db, settings, token: str, actor: AuthorizationContext, source_reader: SourceReader, protection: ProjectionStore | None = None):
         self.db, self.settings, self._token, self.user = db, settings, token, actor
         self.source_reader = source_reader
+        self.protection = protection
+        self.last_protection_metadata = None
 
     async def require_permission(self, permission):
         current = await authenticate(self.settings.system_url, self._token)
@@ -202,3 +205,35 @@ class RequestAccess:
 
     async def read(self, doc, operation="read"):
         return await self._source(doc, operation)
+
+    async def source_identity(self, doc):
+        async with MetaClient(self.settings.meta_url, user_token=self._token) as meta:
+            item = await meta.get(f"/api/v1/meta/items/{doc.item}")
+        fingerprint = item.get("fingerprint")
+        if not isinstance(fingerprint, str) or not fingerprint.strip():
+            raise PermissionError("document identity unavailable")
+        return fingerprint
+
+    async def protect_parts(self, doc, parts, action, parser_version, normalization_profile):
+        if self.protection is None or not self.protection.enabled:
+            return parts
+        if not parts:
+            raise PermissionError("empty document")
+        full = "\ue000".join(part["text"] for part in parts)
+        fingerprint = await self.source_identity(doc)
+        projection = await self.protection.require(self.user.tenant_id, fingerprint, full, False, parser_version, normalization_profile)
+        text_snapshot_hash = snapshot_hash(full, False, parser_version, normalization_profile)
+        protected = apply_projection(full, projection, action, text_snapshot_hash)
+        output = protected.split("\ue000")
+        if len(output) != len(parts):
+            raise PermissionError("protected citation mapping unavailable")
+        if any(not value.strip() for value in output):
+            raise PermissionError("protected document is empty")
+        self.last_protection_metadata = {
+            "text_snapshot_hash": text_snapshot_hash,
+            "parser_version": parser_version,
+            "normalization_profile": normalization_profile,
+            "projection_id": projection.projection_id,
+            "protection_revision": projection.revision,
+        }
+        return [dict(part, text=value) for part, value in zip(parts, output)]
