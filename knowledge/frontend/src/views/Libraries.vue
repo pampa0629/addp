@@ -33,8 +33,16 @@
       </aside>
       <section>
         <template v-if="current">
-          <h2>{{ current.name }}</h2>
-          <p>{{ t('knowledge.libraryId', { id: current.id }) }}</p>
+          <div class="library-heading">
+            <div>
+              <h2>{{ current.name }}</h2>
+              <p>{{ t('knowledge.libraryId', { id: current.id }) }}</p>
+            </div>
+            <div class="actions">
+              <el-button text :icon="User" @click="showMembers">{{ t('knowledge.members') }}</el-button>
+              <el-button text :icon="Folder" @click="showDirectories">{{ t('knowledge.directories') }}</el-button>
+            </div>
+          </div>
           <DocumentPanel v-if="auth.hasPermission('meta.catalog.read')" :key="current.id" :library="current.id" />
           <el-alert v-else type="info" :closable="false" :title="t('knowledge.needMeta')" />
         </template>
@@ -55,6 +63,23 @@
         </div>
       </el-form>
     </el-dialog>
+    <el-dialog v-model="membersVisible" :title="t('knowledge.members')" width="min(520px, 92vw)">
+      <el-alert v-if="membersFailed" type="error" :title="t('knowledge.membersFailed')" :closable="false" />
+      <el-table v-else v-loading="membersLoading" :data="members" row-key="membership" empty-text="">
+        <el-table-column prop="membership" :label="t('knowledge.membership')" />
+        <el-table-column :label="t('knowledge.role')">
+          <template #default="scope">{{ t('knowledge.role_' + scope.row.role) }}</template>
+        </el-table-column>
+      </el-table>
+      <el-empty v-if="!membersLoading && !membersFailed && !members.length" :description="t('knowledge.noMembers')" :image-size="60" />
+    </el-dialog>
+    <el-dialog v-model="directoriesVisible" :title="t('knowledge.directories')" width="min(520px, 92vw)">
+      <el-alert v-if="directoriesFailed" type="error" :title="t('knowledge.directoriesFailed')" :closable="false" />
+      <el-tree v-else v-loading="directoriesLoading" :data="directoryRoots" lazy :load="loadDirectories" :props="directoryProps" node-key="id" empty-text="">
+        <template #default="{ data }"><span>{{ data.name }}</span></template>
+      </el-tree>
+      <el-empty v-if="!directoriesLoading && !directoriesFailed && !directoryRoots.length" :description="t('knowledge.noDirectories')" :image-size="60" />
+    </el-dialog>
   </main>
 </template>
 
@@ -62,7 +87,7 @@
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { Collection, Plus, Refresh } from '@element-plus/icons-vue'
+import { Collection, Folder, Plus, Refresh, User } from '@element-plus/icons-vue'
 import { createLatestRequestScope, LangSwitcher } from '@common-ui'
 import { libraries } from '../api/libraries'
 import { useAuthStore } from '../store/auth'
@@ -78,7 +103,11 @@ const rows = ref([]), current = ref(null), created = ref(null)
 const page = ref(1), total = ref(0), pageSize = 10
 const loading = ref(false), failure = ref(false)
 const name = ref(''), showCreate = ref(false), saving = ref(false), saveFailed = ref(false)
+const membersVisible = ref(false), membersLoading = ref(false), membersFailed = ref(false), members = ref([])
+const directoriesVisible = ref(false), directoriesLoading = ref(false), directoriesFailed = ref(false), directoryRoots = ref([])
+const directoryProps = { label: 'name', children: 'children', isLeaf: 'leaf' }
 const listScope = createLatestRequestScope(), writeScope = createLatestRequestScope()
+const detailScope = createLatestRequestScope()
 
 async function load(number, preferred = current.value?.id) {
   if (!canRead.value) return
@@ -126,6 +155,53 @@ async function create() {
     if (writeScope.current(ticket)) saving.value = false
   }
 }
+async function showMembers() {
+  if (!current.value) return
+  const library = current.value.id
+  membersVisible.value = true
+  membersLoading.value = true
+  membersFailed.value = false
+  const ticket = detailScope.invalidate()
+  try {
+    const result = await detailScope.request(options => libraries.get(`${library}/members`, options))
+    if (detailScope.current(ticket)) members.value = result
+  } catch {
+    if (detailScope.current(ticket)) membersFailed.value = true
+  } finally {
+    if (detailScope.current(ticket)) membersLoading.value = false
+  }
+}
+async function showDirectories() {
+  if (!current.value) return
+  const library = current.value.id
+  directoriesVisible.value = true
+  directoriesLoading.value = true
+  directoriesFailed.value = false
+  directoryRoots.value = []
+  const ticket = detailScope.invalidate()
+  try {
+    const result = await detailScope.request(options => libraries.get(`${library}/directories`, options))
+    if (detailScope.current(ticket)) directoryRoots.value = result.map(row => ({ ...row, leaf: false }))
+  } catch {
+    if (detailScope.current(ticket)) directoriesFailed.value = true
+  } finally {
+    if (detailScope.current(ticket)) directoriesLoading.value = false
+  }
+}
+async function loadDirectories(node, resolve) {
+  const library = current.value?.id
+  if (!library) return resolve([])
+  const params = node.level ? { parent: node.data.id } : undefined
+  try {
+    const result = await libraries.get(`${library}/directories`, { params })
+    const rows = result.map(row => ({ ...row, leaf: false }))
+    if (!node.level) directoryRoots.value = rows
+    resolve(rows)
+  } catch {
+    directoriesFailed.value = true
+    resolve([])
+  }
+}
 async function logout() {
   await auth.logout()
   await router.replace('/login')
@@ -140,14 +216,15 @@ watch([() => auth.authContext, canRead, canCreate], () => {
   resetForm()
   if (canRead.value) load(1)
 }, { immediate: true })
-onBeforeUnmount(() => { listScope.dispose(); writeScope.dispose() })
+onBeforeUnmount(() => { listScope.dispose(); writeScope.dispose(); detailScope.dispose() })
 </script>
 
 <style scoped>
 main { max-width: 1480px; margin: auto; padding: 24px; }
-header, .heading, .actions, .library { display: flex; align-items: center; gap: 10px; }
+header, .heading, .actions, .library, .library-heading { display: flex; align-items: center; gap: 10px; }
 header, .heading { justify-content: space-between; flex-wrap: wrap; }
 header { margin-bottom: 20px; }
+.library-heading { justify-content: space-between; flex-wrap: wrap; }
 h1, h2, p { margin: 0; overflow-wrap: anywhere; }
 h1 { font-size: 22px; }
 h2 { font-size: 17px; }
