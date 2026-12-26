@@ -35,7 +35,7 @@ Graph 保护投影 Runtime（000218）：只向既有 `tenant.graph_runtime` 发
 
 PG basic 按[集中采集规范](../docs/spec/addp授权上下文规范.md#meta-集中采集权限与范围已确认)分开核人员五项操作和 Runtime `system.meta_collection.execute` 的冻结计划，不签 Grant。259 退役逐任务资格与角色绑定，保留通用审计与数据授权。[人员／机器入口、专项与固定版本](docs/IAM数据模型与迁移规范.md#meta-pg-basic-集中扫描)区分功能验证和负载。旧审批仅作[历史证据](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#meta-采集资格验收导读)。
 
-注册人管理范围、元数据可见性与内容读取独立。PG basic 的证据不覆盖 deep、注册人初始范围和跨服务 T4。现行准入与撤销见[接入阶段与 Catalog 独立性](../docs/spec/addp授权上下文规范.md#552-接入阶段与-catalog-独立性)。
+注册人管理范围、元数据可见性与内容读取独立。引擎注册只保存引擎事实，不自动建立扫描管理委派；后续 Meta 计划的 create／update／execute／cancel 仍逐项核对功能权限和有效引擎管理范围。PG basic 的证据不覆盖 deep、跨服务 T4。现行准入与撤销见[接入阶段与 Catalog 独立性](../docs/spec/addp授权上下文规范.md#552-接入阶段与-catalog-独立性)。
 
 [数据授权办理员](authorization/builtin_roles.yaml) `tenant.source_data_authorizer` 含直接创建 Grant、Catalog 人工办理及必要候选读取。两入口分别核功能权限与当前引擎管理资格，Catalog 另核业务依据。角色不授予业务批准、机器执行或内容读取权，源 Deny [已退役](docs/IAM数据模型与迁移规范.md#源读取规则与退役迁移)。
 

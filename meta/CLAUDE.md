@@ -111,7 +111,7 @@ Meta 只负责把正式规范中的 data type、type info 和横切事实写入�
 
 `common/datatype` 只处理自身结构和 JSON payload 的相互转换，不承载 attributes 路径语义。Meta 或其他 MetaClient 消费方需要先取出 `type_info.*`、`capabilities.*` 等标准分区，再调用 `datatype.*FromPayload`；写入 attributes 时也由 `metaattr` 决定分区路径。
 
-[扫描深度](../docs/spec/扫描深度与授权事实.md#basic--deep-边界)从范围直传唯一 processor。单项刷新显式 deep，basic selector 按下表限读。
+[扫描深度](../docs/spec/扫描深度与授权事实.md#basic--deep-边界)从范围直传唯一 processor。basic 与 deep 使用同一 `meta.scan_task.execute` 功能权限，权限本身不因深度提升；集中 PG ScanTask 只允许 basic，单项刷新和已提交成果的串接才可显式 deep，且仍按来源、当前源读取权和引擎管理范围复核。引擎注册不会自动生成扫描管理委派，注册后首次创建或修改计划必须重新取得对应操作权限与有效引擎管理范围。basic selector 按下表限读。
 
 | 对象 | basic |
 |---|---|
