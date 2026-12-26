@@ -200,7 +200,7 @@ func SetupRouter(
 		api.GET("/tasks/:task_type/:id", permission(managerauthorization.PermissionManagerDerivedArtifactRead), taskProviderHandler.TaskDetail)
 		api.PUT("/tasks/:task_type/:id", permission(managerauthorization.PermissionManagerDerivedArtifactUpdate), taskProviderHandler.UpdateDerivedTask)
 		api.DELETE("/tasks/:task_type/:id", permission(managerauthorization.PermissionManagerDerivedArtifactDelete), taskProviderHandler.DeleteDerivedTask)
-		api.POST("/tasks/:task_type/:id/execute", permission(managerauthorization.PermissionManagerDerivedArtifactCreate), taskProviderHandler.TaskExecute)
+		api.POST("/tasks/:task_type/:id/execute", managedArtifactExecutionPermissionGuard, taskProviderHandler.TaskExecute)
 		api.GET("/executions/:execution_id", permission(managerauthorization.PermissionManagerDerivedArtifactRead), taskProviderHandler.ExecutionStatus)
 
 		tileCacheGroup := api.Group("/vector_tile_cache")

@@ -136,6 +136,7 @@
         "lease_owner": "租约 Owner",
         "lease_expires_at": "租约到期时间",
         "recovery_reason": "恢复原因",
+        "recovered_from_execution": "恢复自执行",
         "lease_states": {
           "none": "无活动租约",
           "active": "有效",

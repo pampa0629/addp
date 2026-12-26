@@ -14,6 +14,8 @@ Manager 持有剖析执行与结果，Meta 提供身份、结构、源版本及�
 
 Manager 导入使用持久 Transfer `sync` 任务并保持上传者私有来源；来源记录保存成功上传的 Tenant、Uploader、UUID、精确 source locator、各组成文件的 SHA-256 与一次绑定的 Transfer task ID，未绑定或主体／任务不符时拒绝，不从路径推断所有权。一次性导出使用 Common `exportartifact` 与 Transfer bounded `sync` ad-hoc execution，导出会话只保存 execution ID，不保存 Transfer task ID。两类操作不共用状态机。
 
+派生产物的创建、写入和刷新沿[数据创建、写入与覆盖权限契约](../docs/spec/authorization/数据创建写入覆盖权限契约.md)执行。首次结果使用 `manager.derived_artifact.create`，已有结果只有在显式提交 `existing_result_action=overwrite` 且具备 `manager.derived_artifact.update` 时刷新。
+
 导入导出契约直达：[导入来源核验](docs/数据预览与资源树实现规范.md#导入来源与核验) · [导出来源核验](docs/数据预览与资源树实现规范.md#导出来源核验) · [派发与执行进度](docs/数据预览与资源树实现规范.md#导入派发与执行进度) · [完成导航](docs/数据预览与资源树实现规范.md#导入完成导航) · [支持边界与后续事项](docs/数据预览与资源树实现规范.md#导入导出支持边界与后续事项)。接口身份、Permission 与失败语义以对应正文为准；标准入口、覆盖范围与实际验收边界见[开发与验证](#开发与验证)。
 
 成功执行的资源血缘由真实读写 owner 生成，清理执行不表达派生血缘；Manager 调用 Transfer 的导入导出不重复生成血缘。mosaic 必须在原 lease／超时内取得自动扫描的正式 whole DataItem 身份后才成功，失败保留物理产物和扫描关联，不自动重放或终态补写。执行事实见[Owner 血缘说明](docs/数据库架构.md#83-执行血缘事实)，专业安全 DTO 见[Manager 读取契约](../docs/spec/tasks/执行监控.md#manager-专业执行读取与响应)，Runtime 耗时见[独立投影口径](../docs/spec/tasks/执行监控.md#工作流-runtime-耗时投影)。

@@ -68,7 +68,7 @@ def item():
         "full_name": PATH,
         "attributes": {
             "schema_version": 1,
-            "item": {"format": "pdf", "layout": "single", "data_type": "media"},
+            "item": {"format": "pdf", "layout": "single", "data_type": "document"},
         },
     }
 

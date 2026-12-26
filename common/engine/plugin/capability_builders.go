@@ -52,6 +52,7 @@ func NewTabularCapabilities(engineType, namespaceTerm string, opts TabularCapabi
 				ReadSession:     opts.QueryReadSession,
 				TableResult:     opts.TableResult,
 				Parameters:      queryParameterCapability(opts.SupportsParameters, "sql", opts.AdditionalParameterTypes...),
+				BusinessWindow:  cloneBusinessWindowCapability(opts.BusinessWindow),
 			},
 		},
 	}
@@ -113,6 +114,7 @@ type TabularCapabilityOptions struct {
 	SupportsCancel                        bool
 	SupportsParameters                    bool
 	AdditionalParameterTypes              []string
+	BusinessWindow                        *BusinessWindowCapability
 	DefaultLanguage                       string
 	IdentifierQuote                       string
 	Description                           string
@@ -127,6 +129,28 @@ func cloneNativeTableSpatialEncoding(capability *NativeTableSpatialEncodingCapab
 	cloned.GeometryReadEncodings = append([]string(nil), capability.GeometryReadEncodings...)
 	cloned.GeometryWriteEncodings = append([]string(nil), capability.GeometryWriteEncodings...)
 	return &cloned
+}
+
+func cloneBusinessWindowCapability(capability *BusinessWindowCapability) *BusinessWindowCapability {
+	if capability == nil {
+		return nil
+	}
+	cloned := *capability
+	cloned.SourceTypes = append([]string(nil), capability.SourceTypes...)
+	return &cloned
+}
+
+// UTCBusinessWindowCapability is the certified baseline for PostgreSQL
+// protocol providers whose relation compiler uses the PostgreSQL AST.
+func UTCBusinessWindowCapability(relationBinding string) *BusinessWindowCapability {
+	return &BusinessWindowCapability{
+		Supported:        true,
+		Boundary:         "[start,end)",
+		Timezone:         "UTC",
+		MinimumPrecision: 6,
+		RelationBinding:  relationBinding,
+		SourceTypes:      []string{"timestamp_without_timezone", "timestamp_with_timezone"},
+	}
 }
 
 func NewObjectCapabilities(engineType string) EngineCapabilities {

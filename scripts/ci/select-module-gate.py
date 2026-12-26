@@ -1563,12 +1563,17 @@ if "scripts/build/build-images.sh" in paths and added_frontend_image(repository,
                         return None
                     continue
                 if node.name == "guidance_document":
+                    guidance_bodies = {
+                        "return path in {'AGENTS.md', 'CLAUDE.md', 'docs/projects/hunan-bigdata/AGENTS.md', "
+                        "'docs/projects/guoneng/AGENTS.md'} or path in MODULE_DOCUMENTATION or path in "
+                        "MODULE_GUIDE_PATHS or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith('.md'))",
+                        "return path in {'AGENTS.md', 'CLAUDE.md', 'docs/projects/hunan-bigdata/AGENTS.md', "
+                        "'docs/projects/guoneng/AGENTS.md'} or path in MODULE_DOCUMENTATION or path in "
+                        "MODULE_GUIDE_PATHS or (path.startswith('knowledge/docs/') and path.endswith('.md')) or "
+                        "(path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith('.md'))",
+                    }
                     if (node.decorator_list or ast.unparse(node.args) != "path: str" or len(node.body) != 1
-                            or ast.unparse(node.body[0]) != (
-                                "return path in {'AGENTS.md', 'CLAUDE.md', 'docs/projects/hunan-bigdata/AGENTS.md', "
-                                "'docs/projects/guoneng/AGENTS.md'} or path in MODULE_DOCUMENTATION or path in "
-                                "MODULE_GUIDE_PATHS or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith('.md'))"
-                            )):
+                            or ast.unparse(node.body[0]) not in guidance_bodies):
                         return None
                     continue
                 if (node.name == "requires_platform_review" and not node.decorator_list
@@ -3832,6 +3837,12 @@ def select_module(
         return True, head
     release_selection = environment.get("ADDP_CI_RELEASE_SELECTION") == "true"
     backend_selection = release_selection or environment.get("ADDP_CI_BACKEND_SELECTION") == "true"
+    if release_selection and changed_gate.oceanbase_cluster_gate_only(
+        repository, changed_gate.changed_files_between(repository, base, head), base, head,
+    ):
+        if t2_gate == "common-oceanbase-cluster":
+            return True, "common-oceanbase-cluster: dedicated registration gate selected"
+        return False, "OceanBase cluster registration is isolated to its dedicated gate"
     consumer = ("isolated_plugin_inputs" if isolated_plugin_inputs else
                 "t2_execution_inputs" if t2_execution_inputs else "release")
     if matrix:

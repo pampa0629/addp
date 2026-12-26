@@ -25,6 +25,8 @@
 
 **物理表**　已审批 LogicalTable 的 `logical_table_materialization` 手动与编排共用执行服务。Model 建表、校验结构及显式删除，Develop 写已有表，Quality 验数据，Orchestrator 调度依赖。刷新不依赖发布组或暂存批次。冻结与结果见[目标物理表建表](docs/model概念与数据约束规范.md#目标物理表建表)。
 
+物理物化保持 create-only，逻辑模型完整更新属于版本化定义替换，不等同于数据覆盖。具体权限映射沿[数据创建、写入与覆盖权限契约](../docs/spec/authorization/数据创建写入覆盖权限契约.md)执行。
+
 **端口与访问入口**:
 
 - **开发监听首选值**：Backend `8181`（`MODEL_BACKEND_PORT`）、Frontend `5182`（`MODEL_FE_PORT`）；实际端口以标准启动输出和 `.dev-state/ports.env` 为准，见[Model 端口规范](../docs/spec/addp端口分配.md#model-模块数据建模)。

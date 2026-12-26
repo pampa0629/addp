@@ -218,6 +218,19 @@
           <el-descriptions-item :label="t('monitor.execution.detail.source_task_name')">
             {{ currentExecution.source_task_name || '-' }}
           </el-descriptions-item>
+          <el-descriptions-item
+            v-if="currentExecution.retry_of_execution_id"
+            :label="t('monitor.execution.detail.recovered_from_execution')"
+          >
+            <el-button
+              link
+              type="primary"
+              size="small"
+              @click="openRelatedExecution(currentExecution.retry_of_execution_id)"
+            >
+              {{ currentExecution.retry_of_execution_id }}
+            </el-button>
+          </el-descriptions-item>
           <el-descriptions-item :label="t('monitor.execution.detail.status')">
             <el-tag :type="getStatusType(currentExecution.status)">
               {{ getStatusText(currentExecution.status) }}
@@ -1144,6 +1157,10 @@ async function openExecutionByExecutionID(executionID) {
       detailLoading.value = false
     }
   }
+}
+
+function openRelatedExecution(executionID) {
+  return openExecutionByExecutionID(executionID)
 }
 
 function reloadExecutionDetail() {

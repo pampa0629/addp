@@ -70,6 +70,8 @@ func (p *Plugin) protocolIdentity() postgresql.ProtocolIdentity {
 	return postgresql.ProtocolIdentity{
 		EngineType:                            p.Type(),
 		DisplayName:                           p.DisplayName(),
+		DefaultPort:                           p.DefaultPort(),
+		DSNParameters:                         map[string]string{"timezone": "UTC"},
 		AdditionalSystemSchemas:               append([]string(nil), kingbaseSystemSchemas...),
 		AdditionalSystemTables:                append([]string(nil), kingbaseSystemTables...),
 		TableResultBuiltinNamespaceExpression: "n.nspname IN ('pg_catalog','sys_catalog')",
@@ -113,7 +115,9 @@ func (p *Plugin) Capabilities() plugin.EngineCapabilities {
 		SupportsParameters:   true,
 		AdditionalParameterTypes: []string{
 			"relation",
+			"timestamp",
 		},
+		BusinessWindow:  plugin.UTCBusinessWindowCapability("postgresql_ast"),
 		IdentifierQuote: `"`,
 		WriterConnector: "postgres_copy",
 	})
@@ -251,7 +255,7 @@ func (p *Plugin) ValidateConnectionInfo(connInfo plugin.ConnectionInfo) error {
 }
 
 func (p *Plugin) BuildDSN(connInfo plugin.ConnectionInfo) (string, error) {
-	return plugin.BuildPostgreSQLDSN(connInfo, p.DefaultPort())
+	return plugin.BuildPostgreSQLDSNWithParameters(connInfo, p.DefaultPort(), map[string]string{"timezone": "UTC"})
 }
 
 func (p *Plugin) TestConnection(ctx context.Context, connInfo plugin.ConnectionInfo) error {
