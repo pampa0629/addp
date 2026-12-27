@@ -14,8 +14,13 @@ on:
 permissions:
   contents: read
 
-# Only PR frontend registration and matching matrix jobs supersede previous work.
-# Hosted jobs own isolated resources; later skipped runs cannot replace them.
+# Only the latest run for the same pull request may occupy this
+# workflow's queue. Push, schedule and manual runs keep independent evidence.
+# GitHub retains cancelled run logs, while required checks are evaluated on the
+# current PR head. Matrix jobs keep their narrower module-level groups below.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('platform-ci-pr-{0}', github.event.pull_request.number) || format('platform-ci-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   system-go-ci-runner:
@@ -704,7 +709,9 @@ jobs:
   platform-build-scope:
     name: Select platform build and test jobs
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # Keep selector startup/checkout failures separate from long-running gates.
+    # Hosted runners can spend several minutes before checkout starts.
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
