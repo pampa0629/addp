@@ -279,7 +279,11 @@
         "smtpRelay": "SMTP delivery"
       },
       "modules": {
-        "system": {
+        "onemap": {
+        "label": "OneMap",
+        "desc": "Consume spatial data services in 2D maps and 3D scenes"
+      },
+      "system": {
           "name": "System Management"
         },
         "develop": {
@@ -492,6 +496,10 @@
         "label": "Asset Management",
         "desc": "Asset types, asset directory, applications & authorizations"
       },
+      "onemap": {
+        "label": "OneMap",
+        "desc": "Consume spatial data services in 2D maps and 3D scenes"
+      },
       "system": {
         "label": "System",
         "desc": "Identity and access, engine, and application configuration"
@@ -672,6 +680,10 @@
       "inference": {
         "label": "AI Inference",
         "models": "AI Model Services"
+      },
+      "onemap": {
+        "label": "OneMap",
+        "desc": "Consume spatial data services in 2D maps and 3D scenes"
       },
       "system": {
         "label": "System",

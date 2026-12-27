@@ -40,6 +40,11 @@ class FastPrGateTest(unittest.TestCase):
         self.assertIn('"required_replacement": False', source)
         self.assertIn('"deep_workflows": "independent and unchanged"', source)
 
+    def test_yaml_check_accepts_compose_aliases_across_ruby_versions(self):
+        source = SCRIPT.read_text()
+        self.assertIn("aliases: true", source)
+        self.assertIn("unknown keyword: aliases", source)
+
     def test_workflow_keeps_a_complete_graph_for_the_diff_range(self):
         workflow = WORKFLOW.read_text()
         self.assertIn("fetch-depth: 0", workflow)
