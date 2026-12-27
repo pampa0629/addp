@@ -96,15 +96,18 @@ func (p Processor) identifyTableCandidate(ctx context.Context, in *input, attrs 
 	detected := format.FormatUnknown
 	typ := datatype.Unknown
 	matches := 0
+	nativeDetected := format.FormatUnknown
 	if las {
 		if _, err := lasfamily.ReadHeader(bytes.NewReader(prefix)); err == nil {
 			detected = format.FormatLAS
+			nativeDetected = format.FormatLAS
 			typ = datatype.PointCloud
 			matches++
 		}
 	} else if native := format.DetectFormat("", prefix); native != format.FormatUnknown && native != format.FormatText {
 		if d, ok := format.GetFormatDescriptor(native); ok {
 			detected = native
+			nativeDetected = native
 			typ = d.DataType
 			matches++
 		}
@@ -127,7 +130,13 @@ func (p Processor) identifyTableCandidate(ctx context.Context, in *input, attrs 
 			return result, err
 		}
 		if matched {
-			matches++
+			// An explicitly activated Runtime-bound single-file table may use
+			// the same canonical format ID as its built-in provider. Keep the
+			// native and external match as one identity, then select the external
+			// reader. Any second external match still makes the result ambiguous.
+			if externalMatchAddsIdentity(nativeDetected, current.Descriptor.Format, selected != nil) {
+				matches++
+			}
 			detected = current.Descriptor.Format
 			typ = current.Descriptor.DataType
 			owner = current.Descriptor
@@ -187,4 +196,8 @@ func (p Processor) identifyTableCandidate(ctx context.Context, in *input, attrs 
 	in.Detected.Fields = table.Facts.Table.Fields
 	metaattr.MergeStandardAttributes(attrs, metaattr.TableDescribeAttributes(metaattr.TableDescribeAttributesInput{FormatName: string(detected), Table: table.Facts.Table, FormatInfo: table.Facts.FormatInfo}))
 	return result, nil
+}
+
+func externalMatchAddsIdentity(nativeDetected, candidate format.FormatType, anotherExternalMatch bool) bool {
+	return nativeDetected != candidate || !format.AllowsExternalTableRuntimeOverride(candidate) || anotherExternalMatch
 }

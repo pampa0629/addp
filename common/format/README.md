@@ -165,6 +165,8 @@ diagnostics := format.ListFormatConflictDiagnostics()
 
 `FormatCapabilitySnapshot` 是临时诊断视图，用于展示 format 静态事实以及当前进程已加载的 provider / reader / writer 实现状态；它不是业务事实源。冲突诊断会记录 descriptor 注册中的 format、extension、MIME 冲突；后续第三方 manifest 加载时将复用同一机制。
 
+快照的 `runtime_bound` 表示至少一项可执行能力需要绑定受控 Workflow Runtime。`ListRuntimeBoundFormatCapabilitySnapshots()` 可用于盘点这类内置格式。该标记描述 Common Format 的执行边界，不会把内置 format ID 自动变成 System 外部发布，也不允许外部 Runtime 替换内置身份。
+
 第三方格式可以先通过 descriptor manifest 注册识别和静态声明：
 
 ```go
@@ -506,3 +508,5 @@ TIFF 的多成员媒体描述由同一插件的 `MultiMediaInfoProvider.Describe
 ## 外部单文件表格读取客户端
 
 `common/format/external.TableClient` 消费 `addp.format.table/v1`。Meta、Manager 和 Transfer 可通过 `OpenTenantTable` 按租户和格式从 System 解析已启用版本，向登记的 GeoPython 宿主提供租户服务身份。调用方负责授权具体源文件并按源版本打开字节流。Probe 最多发送 8192 字节，Inspect 得到 Common 表定义和格式事实。Read 对同一实例、同一源版本处理分页和连续窗口，交付借用的 Arrow RecordBatch；调用方在回调内复核授权，在整次读取成功后完成目标写入。当前物理类型覆盖测井 LAS 的 Float64 和 null。窗口结束时校验精确行数，取消或消费错误会关闭响应。每次请求和交付每个批次时核对租户的当前绑定。停用或切换版本会中止旧读取；重新打开时使用当时已核准并启用的版本。
+
+`feather` 和 `orc` 这类 Runtime-bound 单文件表格允许在平台核准和租户启用后使用与内置格式相同的规范 format ID。Meta 将同一规范 ID 的内置识别与外部 probe 合并为一个匹配，并在租户启用时记录外部 plugin 身份。其他内置格式仍保留在进程内实现。
