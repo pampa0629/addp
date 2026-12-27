@@ -1,6 +1,6 @@
 # ADDP 数据项探测器规范
 
-[返回 Meta 模块入口](../meta/README.md) · [返回授权上下文规范](addp授权上下文规范.md) · [返回格式能力规范](addp数据类型与格式能力规范.md)
+[返回 Meta 模块入口](../../meta/README.md) · [返回授权上下文规范](addp授权上下文规范.md) · [返回格式能力规范](addp数据类型与格式能力规范.md)
 
 本文规定 DataItem 的身份、组成、布局、detector 选择、claims 和深度扫描边界。Manager、Transfer 和 item refresh 必须消费 detector 事实，不得重新判断同级资源。
 

@@ -48,3 +48,17 @@
 ## 七、验证
 
 最低入口为 `make test-agent-eval`。真实模型需显式 `make test-agent-model`，先以 `bash scripts/infra/status.sh` 核对实际端口，使用 `ADDP_AGENT_MODEL_TENANT_ID` 和仓库外的新 `ADDP_AGENT_EVAL_REPORT`，`ADDP_AGENT_MODEL_REPEATS=1..3` 控制次数。每轮失败保留报告并返回非零，不自动筛选或重跑。默认使用模块 venv，可用 `ADDP_AGENT_PYTHON` 指向独立 Python 3.12，不向运行环境安装依赖。
+
+## 兼容旧链接
+
+<!-- 目录迁移后保留的历史片段名，正文以现行章节为准。 -->
+<a id="三场景契约"></a>
+<a id="五统一门禁"></a>
+<a id="八正式发布评测基线"></a>
+<a id="十一验证"></a>
+<a id="22-定向在线层"></a>
+<a id="23-真实模型回归"></a>
+<a id="32-当前场景"></a>
+<a id="51-唯一入口"></a>
+<a id="52-离线门禁"></a>
+<a id="53-发布门禁"></a>

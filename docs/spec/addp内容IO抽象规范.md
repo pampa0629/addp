@@ -72,3 +72,9 @@ EngineCatalog、CatalogFacts、stream/range read/write、batch read/write 等 En
 3. contentio 不依赖 common/format、engine plugin、MinIO SDK 或具体存储。
 4. multi 组合、权限、提交和清理由上层显式负责。
 5. 新增格式必须同步 RelatedRefSpec、读取/写入 Provider、Meta refs 和验收边界。
+
+## 兼容旧链接
+
+<!-- 目录迁移后保留的历史片段名，正文以现行章节为准。 -->
+<a id="命名和位置"></a>
+<a id="调用链"></a>

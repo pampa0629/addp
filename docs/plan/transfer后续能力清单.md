@@ -54,3 +54,13 @@ CDC 捕获、漂移、审批和恢复沿[数据库 CDC 契约](../spec/tasks/Tra
 ## 验收范围与证据
 
 新能力必须保留固定源码、实际 Run/Job、首败、清理、未覆盖项，并区分 Native、CI、T2/T3、Hosted 和产品验收。Watermark 需核上界、稳定排序、幂等与 fencing；Kafka replay 需核独立 execution 和来源隔离；CDC 逐源/目标核 insert/update/delete、精度/时区/空间；取消/分区核中断、回滚、lease/fencing 和聚合；Meta 刷新核精确目标、提交/完成和关联回执；Doris/ClickHouse 核数据库权限和目标回读；Raw copy 核源读、目标写删、完整性和失败状态。
+
+## 兼容旧链接
+
+<!-- 目录迁移后保留的历史片段名，正文以现行章节为准。 -->
+<a id="一bounded-同步"></a>
+<a id="二业务-kafka"></a>
+<a id="三数据库-cdc"></a>
+<a id="四continuous-运行时与观测"></a>
+<a id="五通用目标与执行增强"></a>
+<a id="六验收范围与证据"></a>

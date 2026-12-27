@@ -96,3 +96,8 @@ Oracle Engine 负责连接和许可边界，Catalog 负责来源身份与 worksp
 
 <!-- 历史链接兼容锚点，详细过程归档到主题证据页。 -->
 <a id="phase-1真实-workspace-发现与只读-catalog"></a><a id="phase-2非版本化-bounded-read"></a><a id="phase-3非版本化-bounded-write"></a><a id="phase-4traditional-versioning-logical-source"></a><a id="phase-5sde-continuous-target"></a><a id="phase-6branch-versioning-独立专题"></a>
+
+## 兼容旧链接
+
+<!-- 目录迁移后保留的历史片段名，正文以现行章节为准。 -->
+<a id="十三实施阶段"></a>

@@ -1,6 +1,6 @@
 # ADDP Transfer 同步执行规范
 
-[返回 Transfer 任务语义](../../transfer/docs/transfer-任务语义与同步模式.md) · [返回 CDC 生命周期](CDC审批与捕获生命周期.md) · [返回执行监控](执行监控.md)
+[返回 Transfer 任务语义](../../../transfer/docs/transfer-任务语义与同步模式.md) · [返回 CDC 生命周期](CDC审批与捕获生命周期.md) · [返回执行监控](执行监控.md)
 
 本文统一 bounded/continuous 同步、任务状态、租约、暂停/停止、恢复、首次扫描和告警边界。格式、Provider、DLQ 和目标 ledger 细节沿 Transfer 正式契约。
 

@@ -51,3 +51,6 @@ AWS S3 需单独核准服务端身份、scope、warehouse 前缀和撤权。不�
 ## 兼容旧链接
 
 <a id="business-部署与本机观察"></a><a id="本机-business-minio-部署与撤权"></a><a id="共享主线重启后的-arm64-复验"></a><a id="business-容器重启策略"></a><a id="docker-desktop-重启后的自动恢复复验"></a><a id="公有云准入与来源验证"></a><a id="hosted-身份与交付"></a><a id="物理分片与逻辑表授权"></a>
+
+<!-- 目录迁移后保留的历史片段名，正文以现行章节为准。 -->
+<a id="develop-双引擎直接字段投影"></a>

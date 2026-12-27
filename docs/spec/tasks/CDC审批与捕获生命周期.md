@@ -1,6 +1,6 @@
 # CDC 审批与捕获生命周期
 
-[返回任务契约](../addp任务体系规范.md) · [返回 Transfer 配置](../../transfer/docs/transfer-任务语义与同步模式.md) · [返回执行监控](执行监控.md)
+[返回任务契约](../addp任务体系规范.md) · [返回 Transfer 配置](../../../transfer/docs/transfer-任务语义与同步模式.md) · [返回执行监控](执行监控.md)
 
 本文统一 schema drift 审批、补扫 claim、捕获资源所有权、恢复、停止和观测边界。Provider、任务配置、DLQ、目标 ledger 和授权细节沿 Transfer 正式契约维护。
 

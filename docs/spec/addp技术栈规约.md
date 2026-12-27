@@ -74,3 +74,8 @@ GeoPython 固定 `pyorc==0.12.0`。开发、镜像和原生测试使用同版本
 ## 兼容旧链接
 
 <a id="技术栈"></a><a id="后端"></a><a id="go-依赖版本规范"></a><a id="python-http-追踪依赖"></a><a id="python-ai-执行依赖"></a><a id="前端技术栈"></a><a id="前端依赖版本规范"></a><a id="business-redis-运行基线"></a><a id="elasticsearch-接入依赖"></a><a id="neo4j-查询范围证明"></a><a id="falkordb-业务图引擎"></a><a id="orc-原生只读依赖"></a>
+
+## 兼容旧链接
+
+<!-- 目录迁移后保留的历史片段名，正文以现行章节为准。 -->
+<a id="地图与可视化"></a>

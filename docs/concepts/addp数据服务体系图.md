@@ -1,6 +1,6 @@
 # ADDP 数据服务体系图
 
-[返回文档总入口](../README.md) · [返回 Service 核心架构](../service/docs/README.md) · [返回数据服务消费规范](../spec/addp数据服务消费与数据应用规范.md)
+[返回文档总入口](../README.md) · [返回 Service 核心架构](../../service/README.md) · [返回数据服务消费规范](../spec/addp数据服务消费与数据应用规范.md)
 
 本文给出控制面、发布快照和公开协议入口的稳定分工。API 路径、认证、缓存、瓦片和 Features 的详细契约只在 Service 正式规范维护。
 

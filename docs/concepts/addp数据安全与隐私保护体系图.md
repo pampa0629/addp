@@ -1,6 +1,6 @@
 # ADDP 数据安全与隐私保护体系图
 
-本文是数据安全与隐私保护的概念入口。字段级策略、授权上下文、输出投影和实际验收分别以[数据安全与隐私保护实现规范](../spec/addp数据安全与隐私保护实现规范.md)、[授权上下文规范](../spec/authorization/addp授权上下文规范.md)和[Security 验收专题](../spec/testing/evidence/Security保护策略与交付验收.md)为准。
+本文是数据安全与隐私保护的概念入口。字段级策略、授权上下文、输出投影和实际验收分别以[数据安全与隐私保护实现规范](../spec/addp数据安全与隐私保护实现规范.md)、[授权上下文规范](../spec/addp授权上下文规范.md)和[Security 验收专题](../spec/testing/evidence/Security保护策略与交付验收.md)为准。
 
 ## 一、模块定位
 
@@ -42,7 +42,7 @@ T1／T2／T3／T4 和产品验收分别记录确定性策略、数据库事实�
 ## 相关文档
 
 - [数据安全与隐私保护实现规范](../spec/addp数据安全与隐私保护实现规范.md)
-- [授权上下文规范](../spec/authorization/addp授权上下文规范.md)
+- [授权上下文规范](../spec/addp授权上下文规范.md)
 - [数据项与组成授权](../spec/authorization/数据项与组成授权.md)
 - [Security 保护策略与交付验收](../spec/testing/evidence/Security保护策略与交付验收.md)
 - [平台权限与角色发布](../spec/addp权限与角色发布规范.md)
