@@ -1,7 +1,7 @@
 import hashlib
 import unittest
 
-from document_ingest import parse_document_text
+from document_ingest import parse_document_text, parse_document_version
 from format_facts import FormatFacts
 
 
@@ -37,6 +37,57 @@ class TestDocumentIngest(unittest.TestCase):
         for value in (facts(data_type="table"), facts(layout="multi"), facts("pdf"), facts("docx")):
             with self.subTest(value=value), self.assertRaises(PermissionError):
                 parse_document_text(data, digest, value)
+
+    def test_document_version_reuses_canonical_parts_and_binds_digest(self):
+        data = "第一段\n\n第二段\n".encode()
+        digest = hashlib.sha256(data).hexdigest()
+
+        parsed = parse_document_version(
+            data,
+            digest,
+            facts(),
+            document_id="doc-1",
+            attachment_id="item-7",
+            version=2,
+        )
+
+        self.assertEqual(parsed.version.source_format, "txt")
+        self.assertEqual(parsed.version.parser_status, "ready")
+        self.assertEqual(parsed.version.version, 2)
+        self.assertEqual(parsed.canonical_format, "text")
+        self.assertEqual([part.text for part in parsed.parts], ["第一段", "第二段"])
+        self.assertEqual(
+            parsed.as_index_parts(),
+            tuple(parse_document_text(data, digest, facts())),
+        )
+
+    def test_markdown_document_version_keeps_canonical_location_type(self):
+        data = b"# title\n\ncontent\n"
+        digest = hashlib.sha256(data).hexdigest()
+
+        parsed = parse_document_version(
+            data,
+            digest,
+            facts("markdown"),
+            document_id="doc-2",
+            attachment_id="item-8",
+        )
+
+        self.assertEqual(parsed.version.source_format, "markdown")
+        self.assertEqual(
+            [part["location"]["type"] for part in parsed.as_index_parts()],
+            ["markdown", "markdown"],
+        )
+
+    def test_document_version_rejects_source_digest_before_building_result(self):
+        with self.assertRaises(PermissionError):
+            parse_document_version(
+                b"content",
+                "0" * 64,
+                facts(),
+                document_id="doc-3",
+                attachment_id="item-9",
+            )
 
 
 if __name__ == "__main__":

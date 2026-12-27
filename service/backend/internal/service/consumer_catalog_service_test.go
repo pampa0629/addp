@@ -58,6 +58,31 @@ func TestBuildQueryConsumerDescriptorProjectsOnlyPublicContract(t *testing.T) {
 	}
 }
 
+func TestBuildQueryConsumerImpactIsStableAndPublic(t *testing.T) {
+	service := consumerDescriptorTestService()
+	first := BuildQueryConsumerImpact(service)
+	service.Status = "inactive"
+	second := BuildQueryConsumerImpact(service)
+	if first.ContractFingerprint == "" || first.ContractFingerprint != second.ContractFingerprint {
+		t.Fatalf("inactive lifecycle changed public contract fingerprint: first=%+v second=%+v", first, second)
+	}
+	if !first.AddressStable || !first.OfflineTemporarilyUnavailable || !first.SourceGrantRevocationStopsQuery {
+		t.Fatalf("missing lifecycle impact: %+v", first)
+	}
+	if !first.RESTEnabled || first.OGCFeaturesEnabled {
+		t.Fatalf("unexpected protocol impact: %+v", first)
+	}
+	encoded, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"dependency-secret", "secret-source-table", "engine_id", "source_snapshot"} {
+		if strings.Contains(string(encoded), forbidden) {
+			t.Fatalf("consumer impact leaked %q: %s", forbidden, encoded)
+		}
+	}
+}
+
 func TestValidateQueryConsumerContractRejectsIncompleteActiveService(t *testing.T) {
 	service := consumerDescriptorTestService()
 	delete(service.DataConfig, models.QueryServiceSourceSnapshotKey)

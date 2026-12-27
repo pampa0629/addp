@@ -28,6 +28,16 @@ try:
     elif sys.argv[1:] == ["fields-initial"]:
         spark.sql("CREATE TABLE lake.science.contacts (phone STRING, telephone STRING, reading BIGINT) USING iceberg TBLPROPERTIES ('format-version'='2')")
         spark.sql("INSERT INTO lake.science.contacts VALUES ('13812345678', '13987654321', 9007199254740993L)")
+    elif sys.argv[1:] == ["decimal-stats"]:
+        spark.sql("""CREATE TABLE lake.science.decimal_stats
+                     (amount DECIMAL(19,2), whole DECIMAL(19,0), tiny DECIMAL(19,18))
+                     USING iceberg TBLPROPERTIES ('format-version'='2')""")
+        spark.sql("""INSERT INTO lake.science.decimal_stats VALUES
+                     (CAST('1.01' AS DECIMAL(19,2)), CAST('9999999999999999999' AS DECIMAL(19,0)), CAST('0.000000000000000001' AS DECIMAL(19,18))),
+                     (CAST('1.02' AS DECIMAL(19,2)), CAST('9999999999999999999' AS DECIMAL(19,0)), CAST('0' AS DECIMAL(19,18))),
+                     (CAST('-1.01' AS DECIMAL(19,2)), CAST('-9999999999999999999' AS DECIMAL(19,0)), CAST('-0.000000000000000001' AS DECIMAL(19,18))),
+                     (CAST('-1.02' AS DECIMAL(19,2)), CAST('-9999999999999999999' AS DECIMAL(19,0)), CAST('0' AS DECIMAL(19,18))),
+                     (CAST(NULL AS DECIMAL(19,2)), CAST(NULL AS DECIMAL(19,0)), CAST(NULL AS DECIMAL(19,18)))""")
     elif sys.argv[1:] == ["fields-rename"]:
         spark.sql("ALTER TABLE lake.science.contacts RENAME COLUMN phone TO mobile")
     elif sys.argv[1:] == ["fields-recreate"]:
@@ -61,6 +71,15 @@ try:
         print("Fixture stage: write Iceberg samples", flush=True)
         spark.sql("INSERT INTO lake.science.observations SELECT concat('station-', lpad(cast(id AS STRING), 3, '0')) FROM range(1, 42, 1, 1)")
         assert spark.table("lake.science.observations").count() == 41
+        spark.sql("""CREATE TABLE lake.science.decimal_stats
+                     (amount DECIMAL(19,2), whole DECIMAL(19,0), tiny DECIMAL(19,18))
+                     USING iceberg TBLPROPERTIES ('format-version'='2')""")
+        spark.sql("""INSERT INTO lake.science.decimal_stats VALUES
+                     (CAST('1.01' AS DECIMAL(19,2)), CAST('9999999999999999999' AS DECIMAL(19,0)), CAST('0.000000000000000001' AS DECIMAL(19,18))),
+                     (CAST('1.02' AS DECIMAL(19,2)), CAST('9999999999999999999' AS DECIMAL(19,0)), CAST('0' AS DECIMAL(19,18))),
+                     (CAST('-1.01' AS DECIMAL(19,2)), CAST('-9999999999999999999' AS DECIMAL(19,0)), CAST('-0.000000000000000001' AS DECIMAL(19,18))),
+                     (CAST('-1.02' AS DECIMAL(19,2)), CAST('-9999999999999999999' AS DECIMAL(19,0)), CAST('0' AS DECIMAL(19,18))),
+                     (CAST(NULL AS DECIMAL(19,2)), CAST(NULL AS DECIMAL(19,0)), CAST(NULL AS DECIMAL(19,18)))""")
         print("Fixture stage: write independent Parquet samples", flush=True)
         files = {"sales": "warehouse-neighbor/sales.parquet"}
         rows = [("sales", "sample-sales")]
