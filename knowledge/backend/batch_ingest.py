@@ -123,4 +123,3 @@ def build_batch_plan(tenant: int, library: int, sources: Iterable[BatchSource]) 
 
     entries = tuple(sorted(by_key.values(), key=lambda source: (source.path_parts, source.item)))
     return BatchPlan(tenant=tenant, library=library, entries=entries)
-
