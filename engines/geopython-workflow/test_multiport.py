@@ -130,6 +130,30 @@ def test_building_regularize_workflow_keeps_review_and_model_inputs_separate():
     assert review[0]['geometry'] == json.loads(outputs['utm'])['features'][1]['geometry']
 
 
+def test_building_review_merge_explicitly_marks_review_rows_for_3d_preview():
+    def feature(ring, name, **properties):
+        return {'type': 'Feature', 'properties': {'name': name, **properties},
+                'geometry': {'type': 'Polygon', 'coordinates': [ring]}}
+
+    result = {'type': 'FeatureCollection', 'features': [
+        feature([[0, 0], [2, 0], [2, 1], [0, 1], [0, 0]], 'accepted')]}
+    review = {'type': 'FeatureCollection', 'features': [
+        feature([[3, 0], [4, 0], [3.5, .7], [3, 0]], 'triangle', review_reason='triangle')]}
+    tasks = [
+        {'id': 'accepted', 'operator': 'vector_reproject', 'depends_on': [],
+         'params': {'input_gdf': result, 'target_crs': 'EPSG:3857'}},
+        {'id': 'uncertain', 'operator': 'vector_reproject', 'depends_on': [],
+         'params': {'input_gdf': review, 'target_crs': 'EPSG:3857'}},
+        {'id': 'merged', 'operator': 'building_review_merge', 'depends_on': ['accepted', 'uncertain'],
+         'params': {'result': {'$ref': 'accepted'}, 'review': {'$ref': 'uncertain'}}},
+    ]
+    outputs = GeoPythonWorkflowRunner().execute({'tasks': tasks}).all_results
+    merged = json.loads(outputs['merged'])['features']
+    assert [row['properties']['name'] for row in merged] == ['accepted', 'triangle']
+    assert [row['properties']['building_review'] for row in merged] == [False, True]
+    assert merged[1]['properties']['review_reason'] == 'triangle'
+
+
 def test_building_fusion_workflow_separates_stable_and_unconfirmed_boundaries():
     tasks = []
     for name, intervals in [('proposals', [(0, 1), (2, 3), (3, 4)]),
