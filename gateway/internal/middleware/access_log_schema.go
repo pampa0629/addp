@@ -10,7 +10,7 @@ import (
 const (
 	postgresAccessLogTable = "gateway.api_access_logs"
 	mysqlAccessLogTable    = "api_access_logs"
-	accessLogVersion       = 1
+	accessLogVersion       = 2
 )
 
 // RequireAccessLog verifies the installed revision with the runtime identity.
@@ -31,9 +31,13 @@ func MigrateAccessLog(db *gorm.DB) error {
 		})
 	case "mysql":
 		return schema.MigrateMySQL(db, "gateway", accessLogVersion, func(conn *gorm.DB) error {
-			return conn.Exec(`CREATE TABLE IF NOT EXISTS api_access_logs (
+			if err := conn.Exec(`CREATE TABLE IF NOT EXISTS api_access_logs (
 				id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
 				api_consumer_id BIGINT UNSIGNED,
+				service_type VARCHAR(32),
+				service_id BIGINT UNSIGNED,
+				request_id VARCHAR(128),
+				success BOOLEAN DEFAULT FALSE,
 				api_credential_prefix VARCHAR(20),
 				service_name VARCHAR(255),
 				request_method VARCHAR(10),
@@ -44,7 +48,10 @@ func MigrateAccessLog(db *gorm.DB) error {
 				cache_hit BOOLEAN DEFAULT FALSE,
 				rate_limited BOOLEAN DEFAULT FALSE,
 				accessed_at DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6)
-			) ENGINE=InnoDB`).Error
+			) ENGINE=InnoDB`).Error; err != nil {
+				return err
+			}
+			return conn.AutoMigrate(&AccessLog{})
 		})
 	default:
 		return fmt.Errorf("unsupported Gateway access log database %q", db.Dialector.Name())
