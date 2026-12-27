@@ -66,6 +66,7 @@ func TestRegisterIAMMigratedBusinessRoutes(t *testing.T) {
 		"POST /api/v1/system/engines/:id/test",
 		"POST /api/v1/system/engines/test-connection",
 		"PUT /api/v1/system/tenant/api-consumers/:id",
+		"PUT /api/v1/system/tenant/api-consumers/:id/credentials/:credential_id",
 		"PUT /api/v1/system/engines/:id",
 	}
 	sort.Strings(want)
