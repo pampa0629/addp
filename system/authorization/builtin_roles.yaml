@@ -1,5 +1,5 @@
 schema_version: addp.builtin_roles/v1
-manifest_version: 173
+manifest_version: 174
 roles:
   - key: platform.agent_runtime
     role_type: platform_builtin
@@ -554,6 +554,7 @@ roles:
       - iam.api_consumer_credential.create
       - iam.api_consumer_credential.read
       - iam.api_consumer_credential.revoke
+      - iam.api_consumer_credential.update
       - iam.department.create
       - iam.department.read
       - iam.department.restore
