@@ -290,34 +290,67 @@ class Knowledge:
         """Search active generations in one library and recheck each source grant."""
         if access.user.tenant_id != tenant or type(library) is not int or library <= 0:
             raise PermissionError("unavailable library")
+        # Keep the first query metadata-only. Plaintext parts are loaded only
+        # after the current source and library grant have been rechecked for a
+        # candidate generation.
         rows = await (
             await self.db.execute(
-                "SELECT generation,engine,item,digest,parts FROM pdf_generation "
+                "SELECT generation,engine,item,digest FROM pdf_generation "
                 "WHERE tenant=%s AND library=%s AND state='active'",
                 (tenant, library),
             )
         ).fetchall()
         active = {
-            generation.hex: (Document(tenant, library, engine, item), digest, parts)
-            for generation, engine, item, digest, parts in rows
+            generation.hex: (Document(tenant, library, engine, item), digest, generation)
+            for generation, engine, item, digest in rows
         }
         ids = await self.index.search_library(tenant, library, query)
         hits = []
+        loaded: dict[UUID, tuple[Document, str, object]] = {}
+        denied: set[UUID] = set()
         for candidate in ids:
             generation_hex, separator, part_text = candidate.rpartition("_")
             if not separator or not part_text.isdigit() or generation_hex not in active:
                 continue
-            doc, digest, parts = active[generation_hex]
+            doc, digest, generation = active[generation_hex]
+            if generation in denied:
+                continue
+            if generation not in loaded:
+                try:
+                    # This check performs the request-bound library, source and
+                    # protection revalidation before any plaintext is fetched.
+                    await self._require(access, doc, generation, digest, "active")
+                except (PermissionError, ValueError):
+                    denied.add(generation)
+                    continue
+                row = await (
+                    await self.db.execute(
+                        f"SELECT parts FROM pdf_generation WHERE {MATCH} AND generation=%s AND state='active'",
+                        (*doc.key, generation),
+                    )
+                ).fetchone()
+                if not row:
+                    denied.add(generation)
+                    continue
+                loaded[generation] = (doc, digest, row[0])
+            _, _, parts = loaded[generation]
             part = int(part_text)
             if part < 0 or part >= len(parts):
                 continue
+            loc = parts[part]["location"]
+            hits.append(Hit(Citation(doc, generation, part), parts[part]["text"], loc["page"], tuple(loc["bbox"])))
+
+        # Recheck every generation immediately before delivery. A source grant
+        # can be withdrawn after the initial parts load, so stale plaintext is
+        # filtered from the response even though it was held only in memory.
+        valid = set()
+        for generation, (doc, digest, _) in loaded.items():
             try:
-                await self._require(access, doc, UUID(hex=generation_hex), digest, "active")
+                await self._require(access, doc, generation, digest, "active")
             except (PermissionError, ValueError):
                 continue
-            loc = parts[part]["location"]
-            hits.append(Hit(Citation(doc, UUID(hex=generation_hex), part), parts[part]["text"], loc["page"], tuple(loc["bbox"])))
-        return hits
+            valid.add(generation)
+        return [hit for hit in hits if hit.citation.generation in valid]
 
     async def open(self, access: Access, citation: Citation):
         doc = citation.document
