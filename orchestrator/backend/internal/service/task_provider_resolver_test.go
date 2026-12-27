@@ -500,3 +500,52 @@ func TestCity3DProfilesKeepDatasetBindingsAndHeightPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestCity3DRecognitionBranchesSaveBeforeSceneMerge(t *testing.T) {
+	const locator = `{"type":"string","format":"resource-locator"}`
+	const resource = `{"type":"object","required":["locator"],"properties":{"locator":` + locator + `},"additionalProperties":false}`
+	const contract = `{"input_schema":{"type":"object","additionalProperties":false,"properties":%s},"input_defaults":{},"input_ui_schema":{},"output_schema":{"type":"object","additionalProperties":false,"properties":%s}}`
+	contracts := map[uint]string{}
+	for id := uint(301); id <= 304; id++ {
+		contracts[id] = fmt.Sprintf(contract,
+			`{"source_resource":`+resource+`}`,
+			`{"candidate_save":{"type":"object","required":["resource"],"properties":{"resource":`+resource+`}}}`)
+	}
+	contracts[305] = fmt.Sprintf(contract,
+		`{"building":{"type":"object","required":["locator"],"properties":{"locator":`+locator+`}},"road":{"type":"object","required":["locator"],"properties":{"locator":`+locator+`}},"tree":{"type":"object","required":["locator"],"properties":{"locator":`+locator+`}},"car":{"type":"object","required":["locator"],"properties":{"locator":`+locator+`}}}`,
+		`{"scene":{"type":"object","required":["resource"],"properties":{"resource":`+resource+`}}}`)
+	registry := taskProviderResolverForTest(t, contracts)
+	branches := []struct {
+		id, name string
+		taskID   uint
+	}{
+		{id: "building", name: "建筑识别", taskID: 301},
+		{id: "road", name: "道路识别", taskID: 302},
+		{id: "tree", name: "树木识别", taskID: 303},
+		{id: "car", name: "车辆检测", taskID: 304},
+	}
+	steps := make(models.Steps, 0, len(branches)+1)
+	mergeParameters := map[string]interface{}{}
+	for _, branch := range branches {
+		steps = append(steps, models.Step{
+			ID: branch.id, Name: branch.name, Provider: "develop", TaskType: "workflow", TaskID: branch.taskID,
+			Parameters: map[string]interface{}{"source_resource": map[string]interface{}{"locator": "addp://input/" + branch.id}},
+		})
+		mergeParameters[branch.id] = map[string]interface{}{"locator": "{{" + branch.id + ".outputs.candidate_save.resource.locator}}"}
+	}
+	steps = append(steps, models.Step{
+		ID: "scene", Name: "场景汇合", Provider: "develop", TaskType: "workflow", TaskID: 305,
+		DependsOn: []string{"building", "road", "tree", "car"}, Parameters: mergeParameters,
+	})
+	if err := models.ValidateSteps(steps); err != nil {
+		t.Fatalf("parallel branches must form a valid DAG: %v", err)
+	}
+	if err := registry.ValidateStepTaskReferences(context.Background(), 7, steps); err != nil {
+		t.Fatalf("candidate outputs must bind to scene merge: %v", err)
+	}
+
+	steps[len(steps)-1].DependsOn = []string{"building", "road", "tree"}
+	if err := models.ValidateSteps(steps); err == nil || !strings.Contains(err.Error(), "depends_on does not include") {
+		t.Fatalf("missing car dependency must fail, got %v", err)
+	}
+}
