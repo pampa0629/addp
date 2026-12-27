@@ -160,7 +160,7 @@ func (h *DevTaskHandler) GetDevTask(c *gin.Context) {
 
 	tenantID := tenantIDValue(c)
 
-	item, err := h.devTaskService.GetDevTask(uint(id), tenantID)
+	item, err := h.devTaskService.GetDevTaskForActor(c.Request.Context(), uint(id), tenantID)
 	if err != nil {
 		if errors.Is(err, service.ErrDevTaskNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": commoni18n.T(c, developi18n.MsgTaskNotFound), "error_code": "task_not_found"})
@@ -310,7 +310,7 @@ func (h *DevTaskHandler) ProviderGetDevTask(c *gin.Context) {
 	}
 
 	tenantID := tenantIDValue(c)
-	item, err := h.devTaskService.GetDevTask(uint(id), tenantID)
+	item, err := h.devTaskService.GetDevTaskForActor(c.Request.Context(), uint(id), tenantID)
 	if err != nil {
 		if errors.Is(err, service.ErrDevTaskNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": commoni18n.T(c, developi18n.MsgTaskNotFound), "error_code": "task_not_found"})
@@ -371,7 +371,7 @@ func isDevelopTaskType(taskType string) bool {
 // @Param page_size query int false "每页数量 | Page size"
 // @Param dev_type query string false "Develop 内部类型过滤：query/workflow/script | Develop internal type filter: query/workflow/script"
 // @Param status query string false "状态过滤 | Filter by status"
-// @Param production query string false "附生产状态，可筛选在线、下线或未发布 | Include production state, optionally filtered" Enums(all,online,offline,unpublished)
+// @Param production query string false "附生产状态，可筛选在线、下线、未发布或草稿有差异 | Include production state, optionally filtered" Enums(all,online,offline,unpublished,changed)
 // @Param engine_id query int false "资源ID过滤 | Filter by engine ID"
 // @Param tag query string false "标签过滤 | Filter by tag"
 // @Param keyword query string false "关键词搜索 | Keyword search"
@@ -389,7 +389,7 @@ func (h *DevTaskHandler) ListDevTasks(c *gin.Context) {
 
 	tenantID := tenantIDValue(c)
 
-	items, total, err := h.devTaskService.ListDevTasks(&req, tenantID)
+	items, total, err := h.devTaskService.ListDevTasksForActor(c.Request.Context(), &req, tenantID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": commoni18n.T(c, developi18n.MsgExecutionReadFailed), "error_code": "execution_read_failed"})
 		return

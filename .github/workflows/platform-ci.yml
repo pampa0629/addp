@@ -14,8 +14,13 @@ on:
 permissions:
   contents: read
 
-# Only PR frontend registration and matching matrix jobs supersede previous work.
-# Hosted jobs own isolated resources; later skipped runs cannot replace them.
+# Only the latest run for the same pull request may occupy this
+# workflow's queue. Push, schedule and manual runs keep independent evidence.
+# GitHub retains cancelled run logs, while required checks are evaluated on the
+# current PR head. Matrix jobs keep their narrower module-level groups below.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('platform-ci-pr-{0}', github.event.pull_request.number) || format('platform-ci-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   system-go-ci-runner:
@@ -704,7 +709,9 @@ jobs:
   platform-build-scope:
     name: Select platform build and test jobs
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # Keep selector startup/checkout failures separate from long-running gates.
+    # Hosted runners can spend several minutes before checkout starts.
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
@@ -932,6 +939,17 @@ jobs:
               for key in keys:
                   if steps.get(step, {}).get("outputs", {}).get(key) not in ("true", "false"):
                       raise SystemExit(f"::error::Missing or invalid selection {step}.{key}")
+
+      - name: Write CI selection summary
+        if: always()
+        env:
+          ADDP_CI_META_ONLY: true
+          ADDP_CI_SELECTION_STEPS: ${{ toJSON(steps) }}
+          ADDP_CI_WORKFLOW: Platform CI
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+        run: python3 scripts/ci/write-selection-summary.py
 
   go-tests:
     name: Go workspace tests

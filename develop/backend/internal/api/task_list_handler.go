@@ -60,7 +60,7 @@ func (h *TaskListHandler) ListTasks(c *gin.Context) {
 	}
 
 	// 查询所有活跃的 DevTask
-	allItems, _, err := h.devTaskService.ListDevTasks(req, tenantID)
+	allItems, _, err := h.devTaskService.ListDevTasksForActor(c.Request.Context(), req, tenantID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

@@ -149,7 +149,7 @@ const CATEGORY_DEFINITIONS = [
   { id: '3', label: 'console.home.moduleMap.categories.service.label', desc: 'console.home.moduleMap.categories.service.desc', modules: ['service', 'workbench', 'catalog'] },
   { id: '4', label: 'console.home.moduleMap.categories.standard.label', desc: 'console.home.moduleMap.categories.standard.desc', modules: ['standard', 'modeling', 'quality'] },
   { id: '5', label: 'console.home.moduleMap.categories.security.label', desc: 'console.home.moduleMap.categories.security.desc', modules: ['security', 'manager', 'develop', 'service', 'transfer', 'graph', 'quality'] },
-  { id: '6', label: 'console.home.moduleMap.categories.asset.label', desc: 'console.home.moduleMap.categories.asset.desc', modules: ['catalog', 'asset', 'portal'] },
+  { id: '6', label: 'console.home.moduleMap.categories.asset.label', desc: 'console.home.moduleMap.categories.asset.desc', modules: ['catalog', 'asset', 'portal', 'onemap'] },
   { id: '7', label: 'console.home.moduleMap.categories.knowledge.label', desc: 'console.home.moduleMap.categories.knowledge.desc', modules: ['ontology', 'graph', 'knowledge', 'agent', 'inference'] },
   { id: '8', label: 'console.home.moduleMap.categories.monitoring.label', desc: 'console.home.moduleMap.categories.monitoring.desc', modules: ['transfer', 'develop', 'orchestrator', 'manager', 'monitor', 'quality'] },
 ]
@@ -270,6 +270,7 @@ const COLOR_VARS = {
   catalog: '--addp-module-catalog',
   asset: '--addp-module-asset',
   portal: '--addp-module-portal',
+  onemap: '--addp-module-onemap',
   graph: '--el-color-primary',
   knowledge: '--el-color-primary-light-3',
   agent: '--el-color-primary-dark-2',

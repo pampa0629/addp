@@ -52,13 +52,7 @@
           <el-descriptions-item v-if="detailSource?.path" :label="t('service.map.source')">{{ detailSource.path }}</el-descriptions-item>
           <el-descriptions-item :label="t('service.map.sourceItemId')">{{ detail.source_item_id }}</el-descriptions-item>
         </el-descriptions>
-        <el-descriptions :column="1" border>
-          <el-descriptions-item :label="t('service.map.consumerContract')"><code>{{ detail.consumer_impact?.contract_fingerprint || '—' }}</code></el-descriptions-item>
-          <el-descriptions-item :label="t('service.map.addressImpact')">{{ t(detail.consumer_impact?.address_stable ? 'service.map.addressStable' : 'service.map.addressMayChange') }}</el-descriptions-item>
-          <el-descriptions-item :label="t('service.map.titleImpact')">{{ t(detail.consumer_impact?.title_change_affects_consumers ? 'service.map.titleAffectsConsumers' : 'service.map.titleDoesNotAffectConsumers') }}</el-descriptions-item>
-          <el-descriptions-item :label="t('service.map.lifecycleImpact')">{{ t('service.map.offlineAffectsConsumers') }}</el-descriptions-item>
-          <el-descriptions-item :label="t('service.map.sourceGrantImpact')">{{ t('service.map.sourceGrantStopsMap') }}</el-descriptions-item>
-        </el-descriptions>
+        <ConsumerImpact :impact="detail.consumer_impact" />
       </template>
       <template v-if="detail?.wms_url" #invoke>
         <el-card :header="t('service.map.address')">
@@ -134,6 +128,7 @@ import { isNativeTableNode, isNativeTableVisibleNode } from '../utils/resourceSe
 import { ElMessage } from 'element-plus'
 import ServiceList from '../components/ServiceList.vue'
 import ServiceSourceGrant from '../components/ServiceSourceGrant.vue'
+import ConsumerImpact from '../components/ConsumerImpact.vue'
 import ServiceDetail from '../components/ServiceDetail.vue'
 import MapActions from '../components/MapActions.vue'
 import { useListFilters } from '../store/listFilters'

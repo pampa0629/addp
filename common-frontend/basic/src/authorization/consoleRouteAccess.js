@@ -86,6 +86,7 @@ export const CONSOLE_ROUTE_ACCESS = {
   '/portal/categories': [tenant('asset.category.read', 'asset.entry.read')],
   '/portal/assets': [tenant('asset.entry.read')],
   '/portal/my/applications': [tenant('asset.application.read')],
+  '/onemap': [tenant('asset.entry.read')],
   '/graph/ontologies': [tenant('graph.ontology.read')],
   '/graph/graphs': [tenant('graph.graph.read')],
   '/graph/analysis': [tenant('graph.analysis.read', 'graph.graph.read')],

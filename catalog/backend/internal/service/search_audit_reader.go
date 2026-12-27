@@ -2,12 +2,17 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
-	"strconv"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
 
+	platformsearch "github.com/addp/common/infra/search"
 	"github.com/meilisearch/meilisearch-go"
 )
 
@@ -18,54 +23,131 @@ const auditPageSize = 200
 type auditCursor struct {
 	offset int
 	after  string
-	filter string
 }
 
 type auditReader interface {
 	auditPage(context.Context, int64, auditCursor) ([]CatalogSearchDocument, int, error)
 }
 
-func (i *MeilisearchCatalogIndex) auditPage(ctx context.Context, tenantID int64, cursor auditCursor) ([]CatalogSearchDocument, int, error) {
-	page, count, err := i.searchAudit(ctx, tenantID, cursor, nil)
-	return page.Hits, count, err
+type catalogAuditDocumentsReader interface {
+	GetDocumentsWithContext(context.Context, *meilisearch.DocumentsQuery, *meilisearch.DocumentsResult) error
 }
 
-type meiliAuditPage struct {
-	Hits   []CatalogSearchDocument   `json:"hits"`
-	Facets map[string]map[string]int `json:"facetDistribution"`
+// MeilisearchCatalogAuditIndex is deliberately only an auditReader. Its
+// client is constructed with a short-lived documents.get key and is never
+// exposed to the projection or user-search paths.
+type MeilisearchCatalogAuditIndex struct {
+	client catalogAuditDocumentsReader
 }
 
-func (i *MeilisearchCatalogIndex) searchAudit(ctx context.Context, tenantID int64, cursor auditCursor, facets []string) (meiliAuditPage, int, error) {
-	var page meiliAuditPage
-	req := &meilisearch.SearchRequest{
-		Filter: fmt.Sprintf("tenant_id = %d", tenantID) + cursor.filter,
-		Facets: []string{"tenant_id"}, Limit: auditPageSize, Offset: int64(cursor.offset),
+var catalogAuditDocumentFields = []string{
+	"id", "tenant_id", "entry_status", "entry_type", "business_name", "business_description",
+	"source_name", "source_identity", "source_status", "source_engine_id", "governance_status",
+	"visibility", "primary_domain_id", "domain_names", "glossary_names", "responsibility_names",
+	"accountable_department_id", "component_names", "updated_at",
+}
+
+var meilisearchAPIKeyPattern = regexp.MustCompile(`^[a-fA-F0-9]{64}$`)
+
+// NewMeilisearchCatalogAuditIndex constructs the read-only client used by the
+// one-shot audit command. The key itself is not retained in a broader service
+// configuration object.
+func NewMeilisearchCatalogAuditIndex(url, apiKey, indexName string) (*MeilisearchCatalogAuditIndex, error) {
+	url = strings.TrimSpace(url)
+	apiKey = strings.TrimSpace(apiKey)
+	indexName = strings.TrimSpace(indexName)
+	if url == "" || indexName == "" {
+		return nil, fmt.Errorf("Catalog Meilisearch URL and index are required")
 	}
-	if facets != nil {
-		req.Facets = facets
-		req.Limit = 1
-		req.AttributesToRetrieve = []string{"id", "tenant_id"}
+	if !meilisearchAPIKeyPattern.MatchString(apiKey) {
+		return nil, fmt.Errorf("Catalog Meilisearch audit key must be a 64-character hexadecimal key")
 	}
-	raw, err := i.client.Index(i.indexName).SearchRawWithContext(ctx, "", req)
+	service := meilisearch.New(url, meilisearch.WithAPIKey(apiKey), meilisearch.WithCustomClient(&http.Client{Timeout: 10 * time.Second}), meilisearch.DisableRetries())
+	return &MeilisearchCatalogAuditIndex{client: service.Index(indexName)}, nil
+}
+
+// OpenCatalogSearchAuditReader opens the provider-specific reader for the
+// one-shot audit command. Meilisearch requires a private, temporary key file
+// with documents.get scope. The normal Catalog runtime key is intentionally
+// not a fallback because it is allowed to write the index.
+func OpenCatalogSearchAuditReader(name string) (auditReader, error) {
+	conn, err := platformsearch.FromEnvironment("catalog")
 	if err != nil {
-		return page, 0, err
+		return nil, err
 	}
-	if err := json.Unmarshal(*raw, &page); err != nil {
-		return page, 0, err
+	if conn.Provider == platformsearch.Elasticsearch {
+		if conn.User == "" || conn.Secret == "" {
+			return nil, fmt.Errorf("Catalog Elasticsearch runtime credentials required")
+		}
+		return NewElasticsearchCatalogIndex(conn.Endpoint, conn.User, conn.Secret, name)
 	}
-	if page.Hits == nil || page.Facets["tenant_id"] == nil {
-		return page, 0, errors.New("missing Catalog Meilisearch hits or tenant counts")
+	keyPath := strings.TrimSpace(os.Getenv("ADDP_MEILISEARCH_CATALOG_AUDIT_KEY_FILE"))
+	if keyPath == "" {
+		return nil, fmt.Errorf("Catalog Meilisearch audit key file required")
 	}
-	// The tenant facet also counts matches beyond maxTotalHits.
-	counts := page.Facets["tenant_id"]
-	count := counts[strconv.FormatInt(tenantID, 10)]
-	if facets != nil && (len(page.Hits) != 1 || page.Hits[0].TenantID != tenantID) {
-		return page, 0, errors.New("invalid Catalog partition probe")
+	info, err := os.Lstat(keyPath)
+	if err != nil {
+		return nil, fmt.Errorf("read Catalog Meilisearch audit key file: %w", err)
 	}
-	if len(counts) > 1 || (len(counts) == 1 && count <= 0) {
-		return page, 0, errors.New("unexpected tenant in Catalog facet counts")
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		return nil, fmt.Errorf("Catalog Meilisearch audit key file must be a private regular file")
 	}
-	return page, count, nil
+	file, err := os.Open(filepath.Clean(keyPath))
+	if err != nil {
+		return nil, fmt.Errorf("read Catalog Meilisearch audit key file: %w", err)
+	}
+	defer file.Close()
+	key, err := io.ReadAll(file)
+	if err != nil {
+		return nil, fmt.Errorf("read Catalog Meilisearch audit key file: %w", err)
+	}
+	if direct := strings.TrimSpace(os.Getenv("ADDP_MEILISEARCH_CATALOG_AUDIT_KEY")); direct != "" {
+		return nil, fmt.Errorf("Catalog Meilisearch audit key must be supplied through a private key file")
+	}
+	return NewMeilisearchCatalogAuditIndex(conn.Endpoint, string(key), name)
+}
+
+func (i *MeilisearchCatalogAuditIndex) auditPage(ctx context.Context, tenantID int64, cursor auditCursor) ([]CatalogSearchDocument, int, error) {
+	if tenantID <= 0 {
+		return nil, 0, errors.New("positive Catalog tenant ID required")
+	}
+	var result meilisearch.DocumentsResult
+	query := &meilisearch.DocumentsQuery{
+		Offset: int64(cursor.offset),
+		Limit:  auditPageSize,
+		Fields: catalogAuditDocumentFields,
+		Filter: fmt.Sprintf("tenant_id = %d", tenantID),
+		Sort:   []string{"id"},
+	}
+	if err := i.client.GetDocumentsWithContext(ctx, query, &result); err != nil {
+		return nil, 0, err
+	}
+	if result.Offset != int64(cursor.offset) || result.Total < 0 || result.Total > int64(int(^uint(0)>>1)) {
+		return nil, 0, errors.New("inconsistent Catalog Meilisearch document page")
+	}
+	if result.Limit != 0 && result.Limit != int64(auditPageSize) {
+		return nil, 0, errors.New("unexpected Catalog Meilisearch document page size")
+	}
+	if result.Offset > result.Total || int64(len(result.Results)) > result.Total-result.Offset {
+		return nil, 0, errors.New("invalid Catalog Meilisearch document page bounds")
+	}
+	docs := make([]CatalogSearchDocument, 0, len(result.Results))
+	previous := cursor.after
+	for _, hit := range result.Results {
+		var doc CatalogSearchDocument
+		if err := hit.DecodeInto(&doc); err != nil {
+			return nil, 0, fmt.Errorf("decode Catalog Meilisearch document: %w", err)
+		}
+		if doc.ID == "" || (previous != "" && doc.ID <= previous) {
+			return nil, 0, errors.New("Catalog Meilisearch documents are not strictly ordered")
+		}
+		if doc.TenantID != tenantID {
+			return nil, 0, errors.New("unexpected Catalog Meilisearch document tenant")
+		}
+		previous = doc.ID
+		docs = append(docs, doc)
+	}
+	return docs, int(result.Total), nil
 }
 
 func (i *ElasticsearchCatalogIndex) auditPage(ctx context.Context, tenantID int64, cursor auditCursor) ([]CatalogSearchDocument, int, error) {

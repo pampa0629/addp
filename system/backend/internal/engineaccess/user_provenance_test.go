@@ -172,3 +172,40 @@ func TestAdministratorManagementScopeNeedsCurrentTenantPermission(t *testing.T) 
 		t.Fatalf("handling permission without management scope qualified: %v", err)
 	}
 }
+
+func TestCreatorManagementScopeBindsExactMembership(t *testing.T) {
+	now := time.Now().UTC()
+	tenantID := uint(9)
+	principalID := uint(7)
+	membershipID := uint(8)
+	expires := now.Add(time.Minute)
+	valid := func() *lockedManagementScope {
+		return &lockedManagementScope{
+			tenantID: 9, engineID: 10, membershipID: 8,
+			engine:  &models.Engine{ID: 10, TenantID: &tenantID, CreatedBy: &principalID, CreatedByMembershipID: &membershipID, LifecycleState: models.EngineLifecycleActive},
+			creator: &iam.Principal{ID: 7, PrincipalType: iam.PrincipalTypeUser, Status: iam.PrincipalStatusActive},
+			member:  &iam.TenantMembership{ID: 8, TenantID: 9, PrincipalID: 7, Status: iam.TenantMembershipStatusActive, ExpiresAt: &expires},
+		}
+	}
+	if err := valid().check(now); err != nil {
+		t.Fatalf("creator membership should manage its engine: %v", err)
+	}
+	for name, mutate := range map[string]func(*lockedManagementScope){
+		"different membership binding": func(s *lockedManagementScope) { v := uint(99); s.engine.CreatedByMembershipID = &v },
+		"different creator principal":  func(s *lockedManagementScope) { v := uint(99); s.engine.CreatedBy = &v },
+		"different member principal":   func(s *lockedManagementScope) { s.member.PrincipalID++ },
+		"suspended membership":         func(s *lockedManagementScope) { s.member.Status = iam.TenantMembershipStatusSuspended },
+		"expired membership":           func(s *lockedManagementScope) { s.member.ExpiresAt = &now },
+		"suspended principal":          func(s *lockedManagementScope) { s.creator.Status = iam.PrincipalStatusSuspended },
+		"legacy engine":                func(s *lockedManagementScope) { s.engine.CreatedByMembershipID = nil },
+		"other tenant membership":      func(s *lockedManagementScope) { s.member.TenantID++ },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := valid()
+			mutate(s)
+			if err := s.check(now); !errors.Is(err, commonapi.ErrForbidden) {
+				t.Fatalf("invalid creator binding allowed: %v", err)
+			}
+		})
+	}
+}

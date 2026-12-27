@@ -138,3 +138,25 @@ func TestAssetClientUsesAssetCategoryContract(t *testing.T) {
 		t.Fatalf("request count = %d, want 2", requestCount)
 	}
 }
+
+func TestAssetClientPreservesAssetTypeCodeInConsumerProjection(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/asset/consumer/assets" {
+			t.Errorf("path = %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":12,"type_id":3,"type_code":"service","type_name":"数据服务"}],"total":1}`))
+	}))
+	defer server.Close()
+
+	assets, err := NewAssetClient(server.URL).GetAssets(context.Background(), "user-access-token", AssetQueryOptions{Page: 1, PageSize: 10})
+	if err != nil {
+		t.Fatalf("GetAssets: %v", err)
+	}
+	if len(assets.Items) != 1 {
+		t.Fatalf("items = %d, want 1", len(assets.Items))
+	}
+	if assets.Items[0].TypeCode != "service" {
+		t.Fatalf("type_code = %q, want %q", assets.Items[0].TypeCode, "service")
+	}
+}

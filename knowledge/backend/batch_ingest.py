@@ -1,0 +1,125 @@
+"""Internal batch planning for Knowledge directory ingestion.
+
+The public Knowledge API currently links one Meta item at a time.  This module
+keeps folder-batch concerns at the planning boundary so a future worker can
+reuse the existing ``pdf_generation`` lifecycle without adding a second state
+machine or a second source-format registry.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Iterable, Literal, Mapping
+
+
+BatchState = Literal["building", "active", "failed", "retired"]
+_ALLOWED_STATES = frozenset(("building", "active", "failed", "retired"))
+
+
+@dataclass(frozen=True)
+class BatchSource:
+    """One already-authorized Meta item and its path inside a library batch."""
+
+    item: int
+    relative_path: str
+    source_digest: str
+
+    def __post_init__(self) -> None:
+        if type(self.item) is not int or self.item <= 0:
+            raise ValueError("item must be a positive integer")
+        if not isinstance(self.relative_path, str):
+            raise TypeError("relative_path must be text")
+        if not isinstance(self.source_digest, str):
+            raise TypeError("source_digest must be text")
+        if (
+            len(self.source_digest) != 64
+            or any(character not in "0123456789abcdef" for character in self.source_digest)
+        ):
+            raise ValueError("source digest must be a lowercase SHA-256 hex digest")
+
+    @property
+    def path_parts(self) -> tuple[str, ...]:
+        return normalize_relative_path(self.relative_path)
+
+    @property
+    def idempotency_key(self) -> str:
+        return f"{self.item}:{self.source_digest}"
+
+
+@dataclass(frozen=True)
+class BatchPlan:
+    """Deterministic batch plan with no storage or database side effects."""
+
+    tenant: int
+    library: int
+    entries: tuple[BatchSource, ...]
+
+    @property
+    def directory_paths(self) -> tuple[tuple[str, ...], ...]:
+        directories: set[tuple[str, ...]] = set()
+        for entry in self.entries:
+            parts = entry.path_parts
+            directories.update(parts[:index] for index in range(1, len(parts)))
+        return tuple(sorted(directories))
+
+    def retry_failed(self, states: Mapping[str, BatchState]) -> "BatchPlan":
+        """Select failed entries for a new generation attempt.
+
+        The caller supplies states read from the existing generation lifecycle.
+        Entries with no state are omitted so a retry cannot accidentally create a
+        generation for an item that was not part of the recorded batch.
+        """
+
+        for key, state in states.items():
+            if state not in _ALLOWED_STATES:
+                raise ValueError(f"unknown generation state: {state}")
+            if key not in {entry.idempotency_key for entry in self.entries}:
+                raise ValueError("state contains an unknown batch item")
+        return BatchPlan(
+            self.tenant,
+            self.library,
+            tuple(entry for entry in self.entries if states.get(entry.idempotency_key) == "failed"),
+        )
+
+
+def normalize_relative_path(value: str) -> tuple[str, ...]:
+    """Normalize a POSIX relative file path and reject traversal or ambiguity."""
+
+    if not isinstance(value, str) or not value or "\x00" in value:
+        raise ValueError("relative path must be non-empty text without NUL")
+    if value.startswith("/") or value.endswith("/") or "\\" in value:
+        raise ValueError("relative path must use POSIX file segments")
+    parts = tuple(value.split("/"))
+    if any(not part or part in {".", ".."} for part in parts):
+        raise ValueError("relative path contains an invalid segment")
+    return parts
+
+
+def build_batch_plan(tenant: int, library: int, sources: Iterable[BatchSource]) -> BatchPlan:
+    """Build a sorted, idempotent plan from already-authorized source items."""
+
+    if type(tenant) is not int or tenant <= 0:
+        raise ValueError("tenant must be a positive integer")
+    if type(library) is not int or library <= 0:
+        raise ValueError("library must be a positive integer")
+
+    by_key: dict[str, BatchSource] = {}
+    by_item: dict[int, BatchSource] = {}
+    by_path: dict[tuple[str, ...], BatchSource] = {}
+    for source in sources:
+        path = source.path_parts
+        previous_key = by_item.get(source.item)
+        if previous_key is not None and (
+            previous_key.idempotency_key != source.idempotency_key
+            or previous_key.path_parts != path
+        ):
+            raise ValueError("one item cannot have multiple paths or source versions in a batch")
+        previous_path = by_path.get(path)
+        if previous_path is not None and previous_path.idempotency_key != source.idempotency_key:
+            raise ValueError("one path cannot refer to multiple source items")
+        by_key.setdefault(source.idempotency_key, source)
+        by_item[source.item] = source
+        by_path[path] = source
+
+    entries = tuple(sorted(by_key.values(), key=lambda source: (source.path_parts, source.item)))
+    return BatchPlan(tenant=tenant, library=library, entries=entries)

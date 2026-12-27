@@ -82,6 +82,9 @@ if [[ "${ADDP_MAPSERVER_ENABLED:-false}" == true ]]; then
   PLATFORM_COMPOSE_FILES+=(-f scripts/prod/mapserver-platform.yml)
 fi
 PLATFORM_COMPOSE_FILES+=(-f "$ADDP_RELEASE_DIR/platform-images.yml")
+if [[ "$(sed -n 's/^ENV=//p' .env 2>/dev/null | tail -n 1)" == production ]]; then
+  bash scripts/prod/security-preflight.sh --platform "${PLATFORM_COMPOSE_FILES[@]}"
+fi
 infra_result=0
 export ADDP_DEPLOYMENT_DISCOVERY_DIR="${ADDP_DEPLOYMENT_DISCOVERY_DIR:-$PROJECT_ROOT/.dev-state/deployment-discovery}"
 if [[ "${ADDP_DEPLOYMENT_SCOPE:-full}" == full ]]; then

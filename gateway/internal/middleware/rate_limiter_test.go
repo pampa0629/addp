@@ -29,3 +29,27 @@ func TestConsumerRateLimiterRejectsMissingRedis(t *testing.T) {
 		}
 	}
 }
+
+func TestRateLimitKeySeparatesExternalServices(t *testing.T) {
+	if query, wms := rateLimitKey(7, "query", "orders"), rateLimitKey(7, "wms", "orders"); query == wms {
+		t.Fatalf("query and WMS shared a rate-limit key: %q", query)
+	}
+	if got := rateLimitKey(7, "query", "orders"); got != "ratelimit:api-consumer:7:query:orders" {
+		t.Fatalf("unexpected service key %q", got)
+	}
+}
+
+func TestExternalServiceRoute(t *testing.T) {
+	for _, test := range []struct {
+		path, serviceType, serviceName string
+	}{
+		{path: "/api/query/orders/query", serviceType: "query", serviceName: "orders"},
+		{path: "/wms/railway", serviceType: "wms", serviceName: "railway"},
+		{path: "/api/gquery/orders", serviceType: "unknown", serviceName: "unknown"},
+	} {
+		serviceType, serviceName := externalServiceRoute(test.path)
+		if serviceType != test.serviceType || serviceName != test.serviceName {
+			t.Fatalf("externalServiceRoute(%q) = %q/%q, want %q/%q", test.path, serviceType, serviceName, test.serviceType, test.serviceName)
+		}
+	}
+}

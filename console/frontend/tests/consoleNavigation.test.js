@@ -189,7 +189,7 @@ describe('Console navigation bridge', () => {
 
   it('keeps the enterprise Catalog reachable from every Console discovery surface', () => {
     const configSource = readFileSync(new URL('../src/config/portalConfig.js', import.meta.url), 'utf8')
-    expect(configSource).toContain("modules: ['catalog', 'asset', 'portal']")
+    expect(configSource).toContain("modules: ['catalog', 'asset', 'portal', 'onemap']")
     expect(configSource).toContain("catalog:      '/catalog/entries'")
     expect(configSource).toContain("index: '/catalog/entries'")
     expect(configSource).toContain("index: '/catalog/me/entries'")

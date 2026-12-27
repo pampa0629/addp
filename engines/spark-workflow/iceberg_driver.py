@@ -231,11 +231,16 @@ def integer_mean(total, n, bound, kind):
 
 def decimal_mean(total, n, bound, scale):
     from decimal import Decimal
-    if type(n) is not int or not 0 <= n <= bound or (total is None) != (n == 0):
+    if (type(n) is not int or not 0 <= n <= bound or type(scale) is not int
+            or not 0 <= scale <= 18 or (total is None) != (n == 0)):
         raise ValueError("inconsistent non-null count")
     if n == 0:
         return None
-    if not isinstance(total, Decimal) or not total.is_finite():
+    # Spark's cast is part of the frozen source contract. Reject a value whose
+    # exponent does not retain that exact Decimal scale instead of letting
+    # int(total.scaleb(scale)) truncate hidden fractional digits.
+    if (not isinstance(total, Decimal) or not total.is_finite()
+            or total.as_tuple().exponent != -scale):
         raise ValueError("inexact Decimal sum")
     coefficient = int(total.scaleb(scale))
     q, r = divmod(abs(coefficient) * 10 ** (18 - scale), n)
