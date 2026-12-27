@@ -826,7 +826,12 @@ class FrontendJobBudgetTest(unittest.TestCase):
     def test_only_automatic_pr_frontends_supersede_the_same_job(self) -> None:
         repository = SCRIPT.parents[2]
         workflow = (repository / ".github/workflows/platform-ci.yml").read_text()
-        self.assertNotRegex(workflow, r"(?m)^concurrency:")
+        self.assertIn(
+            "concurrency:\n"
+            "  group: ${{ github.event_name == 'pull_request' && format('platform-ci-pr-{0}', github.event.pull_request.number) || format('platform-ci-run-{0}', github.run_id) }}\n"
+            "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
+            workflow,
+        )
         groups = {
             "frontend-ci-registration": "platform-frontend-registration",
             "frontend-deterministic": "platform-frontend-module-${{ matrix.module }}",
