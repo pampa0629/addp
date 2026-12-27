@@ -3,7 +3,7 @@ package docs
 
 import "github.com/swaggo/swag"
 
-const docTemplatesystem = `{
+const docTemplate = `{
     "schemes": {{ marshal .Schemes }},
     "swagger": "2.0",
     "info": {
@@ -26301,6 +26301,12 @@ const docTemplatesystem = `{
         "github_com_addp_system_internal_models.APIConsumerCredential": {
             "type": "object",
             "properties": {
+                "allowed_source_cidrs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "api_consumer_id": {
                     "type": "integer"
                 },
@@ -26342,6 +26348,12 @@ const docTemplatesystem = `{
         "github_com_addp_system_internal_models.APIConsumerCredentialValidationResponse": {
             "type": "object",
             "properties": {
+                "allowed_source_cidrs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "api_consumer_id": {
                     "type": "integer"
                 },
@@ -26638,6 +26650,13 @@ const docTemplatesystem = `{
         "github_com_addp_system_internal_models.CreateAPIConsumerCredentialRequest": {
             "type": "object",
             "properties": {
+                "allowed_source_cidrs": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "expires_at": {
                     "type": "string"
                 },
@@ -33594,20 +33613,20 @@ const docTemplatesystem = `{
     }
 }`
 
-// SwaggerInfosystem holds exported Swagger Info so clients can modify it
-var SwaggerInfosystem = &swag.Spec{
+// SwaggerInfo holds exported Swagger Info so clients can modify it
+var SwaggerInfo = &swag.Spec{
 	Version:          "1.0",
 	Host:             "localhost:8180",
 	BasePath:         "/api/v1/system",
 	Schemes:          []string{},
 	Title:            "ADDP System API",
 	Description:      "",
-	InfoInstanceName: "system",
-	SwaggerTemplate:  docTemplatesystem,
+	InfoInstanceName: "swagger",
+	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",
 	RightDelim:       "}}",
 }
 
 func init() {
-	swag.Register(SwaggerInfosystem.InstanceName(), SwaggerInfosystem)
+	swag.Register(SwaggerInfo.InstanceName(), SwaggerInfo)
 }

@@ -38,6 +38,13 @@ class TestTextParser(unittest.TestCase):
         self.assertEqual(parts[0]["location"]["line_end"], 2)
         self.assertEqual(parts[1]["location"]["line_start"], 4)
 
+    def test_utf8_bom_and_crlf_keep_source_line_ranges(self):
+        data = "\ufeff第一行\r\n第二行\r\n\r\n第三段\r\n".encode()
+        parts = parse_text(data, hashlib.sha256(data).hexdigest(), "txt")
+        self.assertEqual([part["text"] for part in parts], ["第一行\n第二行", "第三段"])
+        self.assertEqual((parts[0]["location"]["line_start"], parts[0]["location"]["line_end"]), (1, 2))
+        self.assertEqual((parts[1]["location"]["line_start"], parts[1]["location"]["line_end"]), (4, 4))
+
     def test_markdown_removes_script_html_and_unsafe_links(self):
         parts = self.parse(
             "# 标题\n\n<script>alert(1)</script>正文 <b>内容</b>\n\n[危险](javascript:alert(1))\n",
@@ -49,6 +56,18 @@ class TestTextParser(unittest.TestCase):
         self.assertNotIn("<b>", value.lower())
         self.assertIn("正文 内容", value)
         self.assertIn("[危险]()", value)
+
+    def test_markdown_cleaning_preserves_original_line_ranges(self):
+        data = "# 标题\n\n<script>\nalert(1)\n</script>\n\n安全内容\n".encode()
+        parts = parse_text(data, hashlib.sha256(data).hexdigest(), "markdown")
+        self.assertEqual([part["text"] for part in parts], ["# 标题", "安全内容"])
+        self.assertEqual(parts[1]["location"]["line_start"], 7)
+        self.assertEqual(parts[1]["location"]["line_end"], 7)
+
+    def test_markdown_cleaning_to_empty_is_rejected(self):
+        data = b"<!-- removed -->\n<script>alert(1)</script>"
+        with self.assertRaises(ValueError):
+            parse_text(data, hashlib.sha256(data).hexdigest(), "markdown")
 
     def test_digest_mismatch_is_rejected_before_decode(self):
         with self.assertRaises(PermissionError):

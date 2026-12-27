@@ -26294,6 +26294,12 @@
         "github_com_addp_system_internal_models.APIConsumerCredential": {
             "type": "object",
             "properties": {
+                "allowed_source_cidrs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "api_consumer_id": {
                     "type": "integer"
                 },
@@ -26335,6 +26341,12 @@
         "github_com_addp_system_internal_models.APIConsumerCredentialValidationResponse": {
             "type": "object",
             "properties": {
+                "allowed_source_cidrs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "api_consumer_id": {
                     "type": "integer"
                 },
@@ -26631,6 +26643,13 @@
         "github_com_addp_system_internal_models.CreateAPIConsumerCredentialRequest": {
             "type": "object",
             "properties": {
+                "allowed_source_cidrs": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "expires_at": {
                     "type": "string"
                 },

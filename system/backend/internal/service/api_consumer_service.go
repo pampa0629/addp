@@ -103,6 +103,10 @@ func (s *APIConsumerService) CreateCredential(
 	if req.ExpiresAt != nil && !req.ExpiresAt.After(time.Now()) {
 		return nil, errors.New("credential expiry must be in the future")
 	}
+	allowedSourceCIDRs, err := normalizeAPIConsumerSourceCIDRs(req.AllowedSourceCIDRs)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", commonapi.ErrBadRequest, err)
+	}
 	randomBytes := make([]byte, 32)
 	if _, err := rand.Read(randomBytes); err != nil {
 		return nil, fmt.Errorf("generate API consumer credential: %w", err)
@@ -113,6 +117,7 @@ func (s *APIConsumerService) CreateCredential(
 		APIConsumerID: consumerID, KeyPrefix: plainCredential[:12],
 		KeyHash: hex.EncodeToString(hash[:]), Name: strings.TrimSpace(req.Name),
 		ExpiresAt: req.ExpiresAt, Status: "active", CreatedByPrincipalID: principalID,
+		AllowedSourceCIDRs:  allowedSourceCIDRs,
 		PlainTextCredential: plainCredential,
 	}
 	if err := s.repo.CreateCredential(credential); err != nil {
@@ -139,10 +144,18 @@ func (s *APIConsumerService) RevokeCredential(
 
 func (s *APIConsumerService) ValidateCredential(
 	keyHash string,
+	sourceIP ...string,
 ) (*models.APIConsumerCredentialValidationResponse, error) {
 	credential, consumer, err := s.repo.FindCredentialWithConsumer(keyHash)
 	if err != nil || consumer.Status != "active" ||
 		(credential.ExpiresAt != nil && !credential.ExpiresAt.After(time.Now())) {
+		return &models.APIConsumerCredentialValidationResponse{Valid: false}, nil
+	}
+	requestSourceIP := ""
+	if len(sourceIP) > 0 {
+		requestSourceIP = sourceIP[0]
+	}
+	if !apiConsumerSourceIPAllowed(credential.AllowedSourceCIDRs, requestSourceIP) {
 		return &models.APIConsumerCredentialValidationResponse{Valid: false}, nil
 	}
 	go func() { _ = s.repo.UpdateCredentialLastUsed(credential.ID) }()
@@ -156,6 +169,7 @@ func (s *APIConsumerService) ValidateCredential(
 		Valid: true, APIConsumerID: consumer.ID, APIConsumerName: consumer.Name,
 		TenantID: consumer.TenantID, ServiceGrants: grants,
 		RateLimitPerMinute: consumer.RateLimitPerMinute, ExpiresAt: credential.ExpiresAt,
+		AllowedSourceCIDRs: append([]string(nil), credential.AllowedSourceCIDRs...),
 	}, nil
 }
 

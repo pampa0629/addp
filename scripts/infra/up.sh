@@ -120,6 +120,9 @@ fi
 source "$SCRIPT_DIR/platform-objectstore.sh"
 addp_select_objectstore
 addp_infra_compose_files
+if [[ "${ENV:-}" == production || "$(sed -n 's/^ENV=//p' "$RUNTIME_ENV_FILE" 2>/dev/null | tail -n 1)" == production ]]; then
+  bash "$PROJECT_ROOT/scripts/prod/security-preflight.sh" --infra "${COMPOSE_FILES[@]}"
+fi
 broker="${ADDP_INFRA_MESSAGE_PROVIDER:-redpanda}"
 CORE_SERVICES+=("$objectstore_service" "$broker" "$broker-init")
 if [[ "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == meilisearch ]]; then

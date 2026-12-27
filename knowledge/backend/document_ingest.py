@@ -9,10 +9,53 @@ canonical format，便于后续 DocumentTextResult 或 Go reader 直接消费。
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
+from document_model import DocumentVersion, ParsedPart
 from format_facts import FormatFacts
 from text_parser import parse_text
+
+
+@dataclass(frozen=True)
+class ParsedDocument:
+    """Typed internal result for a canonical text source.
+
+    The public Knowledge API still exposes the PDF generation shape.  This
+    value keeps the text parser, source digest and future document generation
+    worker on one internal boundary without adding a route or schema.
+    """
+
+    version: DocumentVersion
+    parts: tuple[ParsedPart, ...]
+    canonical_format: str
+
+    def __post_init__(self) -> None:
+        if self.canonical_format not in ("text", "markdown"):
+            raise ValueError("unsupported canonical text format")
+        expected_format = "txt" if self.canonical_format == "text" else "markdown"
+        if self.version.source_format != expected_format:
+            raise ValueError("document version format does not match canonical format")
+        if not self.parts:
+            raise ValueError("parsed document must contain parts")
+        if any(part.source_digest != self.version.source_digest for part in self.parts):
+            raise ValueError("parsed part digest does not match document version")
+
+    def as_index_parts(self) -> tuple[dict[str, Any], ...]:
+        """Return the existing index shape with Meta's canonical location type."""
+        index_parts = []
+        for part in self.parts:
+            index_part = part.as_index_part()
+            index_parts.append(
+                {
+                    **index_part,
+                    "location": {
+                        **index_part["location"],
+                        "type": self.canonical_format,
+                    },
+                }
+            )
+        return tuple(index_parts)
 
 
 def parse_document_text(
@@ -48,3 +91,46 @@ def parse_document_text(
         }
         for part in parts
     ]
+
+
+def parse_document_version(
+    data: bytes,
+    expected_digest: str,
+    facts: FormatFacts,
+    *,
+    document_id: str,
+    attachment_id: str,
+    version: int = 1,
+) -> ParsedDocument:
+    """Build the internal document version and typed parts for text sources.
+
+    Meta facts and the source digest are checked by ``parse_document_text``
+    first.  The returned version is an in-memory value used by future
+    generation workers.  It does not publish a generation or persist a second
+    copy of the business source.
+    """
+
+    index_parts = parse_document_text(data, expected_digest, facts)
+    source_format = "txt" if facts.format == "text" else "markdown"
+    typed_parts = tuple(
+        ParsedPart(
+            part["text"],
+            source_format,
+            expected_digest,
+            part["location"]["line_start"],
+            part["location"]["line_end"],
+        )
+        for part in index_parts
+    )
+    return ParsedDocument(
+        version=DocumentVersion(
+            document_id,
+            attachment_id,
+            version,
+            source_format,
+            "ready",
+            expected_digest,
+        ),
+        parts=typed_parts,
+        canonical_format=facts.format,
+    )

@@ -15,7 +15,7 @@ export const MODULE_GROUPS = [
   { key: 'data-prepare', label: 'console.groups.dataPrepare', icon: Coin,         modules: ['transfer', 'meta', 'security', 'manager'] },
   { key: 'data-govern',  label: 'console.groups.dataGovern',  icon: Reading,      modules: ['standard', 'modeling', 'quality', 'ontology'] },
   { key: 'dev-monitor',  label: 'console.groups.devMonitor',  icon: Tools,        modules: ['develop', 'service', 'workbench', 'orchestrator', 'monitor'] },
-  { key: 'asset',        label: 'console.groups.asset',       icon: Folder,       modules: ['catalog', 'asset', 'portal'] },
+  { key: 'asset',        label: 'console.groups.asset',       icon: Folder,       modules: ['catalog', 'asset', 'portal', 'onemap'] },
   { key: 'knowledge-intelligence', label: 'console.groups.knowledgeIntelligence', icon: ChatDotRound, modules: ['agent', 'knowledge', 'graph'] },
   { key: 'api-docs',     label: 'console.groups.apiDocs',     icon: Memo,         modules: [], isApiDocs: true },
   { key: 'system',       label: 'console.groups.system',      icon: Setting,      modules: ['system'] },
@@ -46,6 +46,7 @@ export const ALL_HOME_CARDS = [
   { module: 'system',       label: 'console.modules.system.label',       icon: Setting,      cssVar: '--addp-module-system',        desc: 'console.modules.system.desc' },
   { module: 'agent',        label: 'console.modules.agent.label',        icon: ChatDotRound, cssVar: '--addp-module-agent',         desc: 'console.modules.agent.desc' },
   { module: 'knowledge', label: 'console.modules.knowledge.label', icon: Collection, cssVar: '--el-color-primary', desc: 'console.modules.knowledge.desc' },
+  { module: 'onemap',    label: 'console.modules.onemap.label',    icon: MapLocation, cssVar: '--addp-module-onemap', desc: 'console.modules.onemap.desc' },
   { module: 'graph',        label: 'console.modules.graph.label',        icon: Share,        cssVar: '--addp-module-graph',         desc: 'console.modules.graph.desc' },
 ]
 
@@ -76,6 +77,7 @@ export const MODULE_URLS = {
   knowledge:    _url('knowledge'),
   graph:        _url('graph'),
   inference:    _url('inference'),
+  onemap:       _url('onemap'),
 }
 
 export const PORTAL_URL = window.location.origin
@@ -160,6 +162,9 @@ export const PAGE_MAPS = {
     'settings/models': 'settings/models',
     '': 'settings/models',
   },
+  onemap: {
+    '': '',
+  },
   // system 和 agent 无需映射，page 直接透传
 }
 
@@ -186,6 +191,7 @@ export const DEFAULT_ROUTES = {
   knowledge:    '/knowledge/libraries',
   graph:        '/graph/ontologies',
   inference:    '/inference/settings/models',
+  onemap:       '/onemap',
 }
 
 // ─── 侧边栏菜单配置（数据驱动渲染，替代 300 行硬编码 template）──────────────
@@ -349,6 +355,7 @@ export const SIDEBAR_MENUS = {
     index: '/agent',
   },
   knowledge: { label: 'console.modules.knowledge.label', icon: Collection, flat: true, index: '/knowledge/libraries' },
+  onemap: { label: 'console.modules.onemap.label', icon: MapLocation, flat: true, index: '/onemap' },
   graph: {
     label: 'console.menus.graph.label', icon: Share,
     items: [

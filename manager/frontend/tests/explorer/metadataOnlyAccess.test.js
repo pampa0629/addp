@@ -9,8 +9,8 @@ describe('metadata-only preview guidance', () => {
       enMessages.manager.explorer.metadataOnlyDescription
     ]
     for (const description of descriptions) {
-      expect(description).toMatch(/directory navigation|目录导航/)
-      expect(description).toMatch(/metadata|元数据/)
+      expect(description).toMatch(/metadata viewing|元数据查看/)
+      expect(description).toMatch(/directory grant|目录授权/)
       expect(description).toMatch(/exact read grant|精确读取授权/)
     }
   })

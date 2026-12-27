@@ -1112,7 +1112,10 @@ def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool 
 def selection_inputs(selection: dict, consumer_outputs: set[str], *, execution_inputs: bool = False) -> dict | None:
     """Keep shared setup and indirect inputs. Drop only independent run outputs."""
     outputs = selection.get("outputs", {})
-    steps = selection.get("steps", [])
+    steps = [
+        step for step in selection.get("steps", [])
+        if step.get("env", {}).get("ADDP_CI_META_ONLY") != "true"
+    ]
     expressions = json.dumps(steps)
     if re.search(r"\bsteps\b(?!\.[\w-]+\.)", expressions):
         return None

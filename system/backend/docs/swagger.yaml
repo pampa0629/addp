@@ -3147,6 +3147,10 @@ definitions:
     type: object
   github_com_addp_system_internal_models.APIConsumerCredential:
     properties:
+      allowed_source_cidrs:
+        items:
+          type: string
+        type: array
       api_consumer_id:
         type: integer
       created_at:
@@ -3174,6 +3178,10 @@ definitions:
     type: object
   github_com_addp_system_internal_models.APIConsumerCredentialValidationResponse:
     properties:
+      allowed_source_cidrs:
+        items:
+          type: string
+        type: array
       api_consumer_id:
         type: integer
       api_consumer_name:
@@ -3370,6 +3378,11 @@ definitions:
     type: object
   github_com_addp_system_internal_models.CreateAPIConsumerCredentialRequest:
     properties:
+      allowed_source_cidrs:
+        items:
+          type: string
+        maxItems: 64
+        type: array
       expires_at:
         type: string
       name:

@@ -34,7 +34,7 @@ func optionalAPIConsumerAuth(systemClient *commonclient.SystemServiceClient) gin
 			return
 		}
 		digest := sha256.Sum256([]byte(credential))
-		info, err := systemClient.ValidateAPIConsumerCredential(c.Request.Context(), hex.EncodeToString(digest[:]))
+		info, err := systemClient.ValidateAPIConsumerCredential(c.Request.Context(), hex.EncodeToString(digest[:]), c.GetHeader("X-ADDP-Client-IP"))
 		if err != nil {
 			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
 				"error":      "API consumer authentication unavailable",

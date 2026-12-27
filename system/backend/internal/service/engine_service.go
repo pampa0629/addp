@@ -162,6 +162,7 @@ func (s *EngineService) create(req *models.EngineCreateRequest, createdBy, tenan
 		Version:                1,
 		Description:            req.Description,
 		CreatedBy:              &createdBy,
+		CreatedByMembershipID:  req.CreatedByMembershipID,
 		TenantID:               &tenantID,
 		LifecycleState:         models.EngineLifecycleActive,
 		ExternalArtifactPolicy: models.ExternalArtifactPolicyDelete,
