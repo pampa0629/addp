@@ -1598,6 +1598,7 @@ services:
       - AGENT_URL=http://agent-backend:8190
       - GRAPH_URL=http://graph-backend:8186
       - GATEWAY_SERVICE_CLIENT_SECRET=${GATEWAY_SERVICE_CLIENT_SECRET}
+      - GATEWAY_TRUSTED_PROXIES=${GATEWAY_TRUSTED_PROXIES:-127.0.0.1,::1}
       - GIN_MODE=release
     volumes:
       - ${ADDP_RUNTIME_LOG_ROOT:-./logs/runtime}:/var/log/addp

@@ -47,7 +47,7 @@ func (m *APIConsumerAuthMiddleware) Handler() gin.HandlerFunc {
 		}
 		digest := sha256.Sum256([]byte(credential))
 		keyHash := hex.EncodeToString(digest[:])
-		info, err := m.validateWithCache(keyHash)
+		info, err := m.validateWithCache(keyHash, c.ClientIP())
 		if err != nil {
 			log.Printf("API consumer credential validation failed: %v", err)
 			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
@@ -71,11 +71,12 @@ func (m *APIConsumerAuthMiddleware) Handler() gin.HandlerFunc {
 
 func (m *APIConsumerAuthMiddleware) validateWithCache(
 	keyHash string,
+	sourceIP string,
 ) (*client.APIConsumerCredentialValidationResponse, error) {
-	if info := m.localCache.Get(keyHash); info != nil {
+	if info := m.localCache.Get(keyHash); info != nil && info.AllowsSourceIP(sourceIP) {
 		return info, nil
 	}
-	info, err := m.systemClient.ValidateAPIConsumerCredential(keyHash)
+	info, err := m.systemClient.ValidateAPIConsumerCredential(keyHash, sourceIP)
 	if err != nil {
 		return nil, fmt.Errorf("validate with System: %w", err)
 	}

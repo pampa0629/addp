@@ -22,8 +22,9 @@ func NewSystemClient(serviceClient *commonClient.SystemServiceClient) *SystemCli
 
 func (c *SystemClient) ValidateAPIConsumerCredential(
 	keyHash string,
+	sourceIP ...string,
 ) (*APIConsumerCredentialValidationResponse, error) {
-	return c.serviceClient.ValidateAPIConsumerCredential(context.Background(), keyHash)
+	return c.serviceClient.ValidateAPIConsumerCredential(context.Background(), keyHash, sourceIP...)
 }
 
 // BulkGetAPIConsumerCredentials 批量获取有效的 API 消费凭据（Phase 2 预留）。

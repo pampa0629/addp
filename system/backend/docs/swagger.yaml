@@ -1179,9 +1179,9 @@ definitions:
     type: object
   client.IcebergAggregate:
     properties:
-      integer_stats:
-        type: string
       decimal_stats:
+        type: string
+      integer_stats:
         type: string
       keys:
         items:
@@ -1280,11 +1280,11 @@ definitions:
     type: object
   client.IcebergReadRedemption:
     properties:
+      decimal_stats:
+        type: string
       execution_id:
         type: string
       integer_stats:
-        type: string
-      decimal_stats:
         type: string
       max_filter_groups:
         type: integer
@@ -2453,6 +2453,12 @@ definitions:
         type: string
       description:
         type: string
+      doris_source_id:
+        description: |-
+          DorisSourceID is populated for read-only Doris replicas returned by System.
+          Replicas are intentionally excluded from ordinary Meta storage selection because
+          System does not expose their connection details to Meta.
+        type: integer
       engine_origin:
         description: 引擎来源：general 或 extension
         type: string
@@ -3141,6 +3147,10 @@ definitions:
     type: object
   github_com_addp_system_internal_models.APIConsumerCredential:
     properties:
+      allowed_source_cidrs:
+        items:
+          type: string
+        type: array
       api_consumer_id:
         type: integer
       created_at:
@@ -3168,6 +3178,10 @@ definitions:
     type: object
   github_com_addp_system_internal_models.APIConsumerCredentialValidationResponse:
     properties:
+      allowed_source_cidrs:
+        items:
+          type: string
+        type: array
       api_consumer_id:
         type: integer
       api_consumer_name:
@@ -3364,6 +3378,11 @@ definitions:
     type: object
   github_com_addp_system_internal_models.CreateAPIConsumerCredentialRequest:
     properties:
+      allowed_source_cidrs:
+        items:
+          type: string
+        maxItems: 64
+        type: array
       expires_at:
         type: string
       name:
@@ -3498,6 +3517,12 @@ definitions:
         type: string
       description:
         type: string
+      doris_source_id:
+        description: |-
+          DorisSourceID is populated for read-only Doris replicas returned by System.
+          Replicas are intentionally excluded from ordinary Meta storage selection because
+          System does not expose their connection details to Meta.
+        type: integer
       engine_origin:
         description: 引擎来源：general 或 extension
         type: string
@@ -3984,7 +4009,10 @@ definitions:
       description:
         type: string
       doris_source_id:
-        description: 0 indicates an unbound read-only replica.
+        description: |-
+          DorisSourceID is populated for read-only Doris replicas returned by System.
+          Replicas are intentionally excluded from ordinary Meta storage selection because
+          System does not expose their connection details to Meta.
         type: integer
       engine_origin:
         description: 引擎来源：general 或 extension
@@ -7149,6 +7177,23 @@ definitions:
       supported:
         type: boolean
     type: object
+  plugin.BusinessWindowCapability:
+    properties:
+      boundary:
+        type: string
+      minimum_precision:
+        type: integer
+      relation_binding:
+        type: string
+      source_types:
+        items:
+          type: string
+        type: array
+      supported:
+        type: boolean
+      timezone:
+        type: string
+    type: object
   plugin.ChangeStreamReadCapability:
     properties:
       partitioned:
@@ -7568,6 +7613,8 @@ definitions:
     properties:
       analytical:
         $ref: '#/definitions/plugin.AnalyticalCapability'
+      business_window:
+        $ref: '#/definitions/plugin.BusinessWindowCapability'
       default_language:
         type: string
       federation:
