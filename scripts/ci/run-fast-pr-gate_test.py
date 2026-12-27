@@ -40,10 +40,11 @@ class FastPrGateTest(unittest.TestCase):
         self.assertIn('"required_replacement": False', source)
         self.assertIn('"deep_workflows": "independent and unchanged"', source)
 
-    def test_workflow_fetches_the_exact_base_before_diffing(self):
+    def test_workflow_keeps_a_complete_graph_for_the_diff_range(self):
         workflow = WORKFLOW.read_text()
-        self.assertIn("fetch-depth: 2", workflow)
-        self.assertIn("git fetch --no-tags --depth=1 origin \"$ADDP_CI_BASE\"", workflow)
+        self.assertIn("fetch-depth: 0", workflow)
+        self.assertNotIn("fetch-depth: 2", workflow)
+        self.assertNotIn("--depth=1 origin", workflow)
         self.assertIn("ADDP_CI_BASE: ${{ github.event.pull_request.base.sha }}", workflow)
         self.assertIn("timeout-minutes: 10", workflow)
 
