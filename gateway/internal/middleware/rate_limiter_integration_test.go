@@ -23,7 +23,7 @@ func TestConsumerRateLimitAgainstRedis(t *testing.T) {
 	if cutover != "" {
 		id = 421
 	}
-	key := fmt.Sprintf("ratelimit:api-consumer:%d", id)
+	key := rateLimitKey(id, "", "")
 	calls := 0
 	route := func(client *redis.Client) *gin.Engine {
 		r := gin.New()
