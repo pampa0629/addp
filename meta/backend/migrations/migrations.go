@@ -4,5 +4,5 @@ import "embed"
 
 // FS contains Meta module SQL migrations.
 //
-//go:embed *.sql
+//go:embed [0-9]*.sql
 var FS embed.FS

@@ -531,6 +531,21 @@ class MonolithSiteTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "架构不匹配"):
                 self.site.check_archive(path, "arm64")
 
+    def test_graph_archive_requires_runtime_identity_and_server_command(self):
+        good = {
+            "Entrypoint": ["/app/runtime-log", "launch", "--module", "graph", "--role", "backend", "--"],
+            "Cmd": ["./server"],
+        }
+        image = "sha256:" + "a" * 64
+        self.site.check_runtime_entrypoints({"graph-backend": image}, {image: good})
+        for config in (
+            {"Entrypoint": ["/app/runtime-log", "launch"], "Cmd": None},
+            {"Entrypoint": good["Entrypoint"], "Cmd": None},
+            {"Entrypoint": [*good["Entrypoint"][:-2], "wrong", "--"], "Cmd": ["./server"]},
+        ):
+            with self.subTest(config=config), self.assertRaisesRegex(SystemExit, "Graph 镜像入口"):
+                self.site.check_runtime_entrypoints({"graph-backend": image}, {image: config})
+
     def test_diagnosis_distinguishes_stopped_mixed_and_unhealthy(self):
         from unittest.mock import patch
         site = self.site
