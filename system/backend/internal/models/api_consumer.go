@@ -76,6 +76,16 @@ type CreateAPIConsumerCredentialRequest struct {
 	AllowedSourceCIDRs []string   `json:"allowed_source_cidrs" binding:"omitempty,max=64"`
 }
 
+// UpdateAPIConsumerCredentialRequest updates credential policy metadata. The
+// credential secret and status are immutable through this route. A nil field
+// keeps its current value, while an empty CIDR slice explicitly clears the
+// source restriction.
+type UpdateAPIConsumerCredentialRequest struct {
+	Name               *string    `json:"name" binding:"omitempty,max=120"`
+	ExpiresAt          *time.Time `json:"expires_at"`
+	AllowedSourceCIDRs *[]string  `json:"allowed_source_cidrs" binding:"omitempty,max=64"`
+}
+
 type APIConsumerCredentialValidationResponse struct {
 	Valid              bool                          `json:"valid"`
 	APIConsumerID      uint                          `json:"api_consumer_id"`

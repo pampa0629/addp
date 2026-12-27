@@ -32,6 +32,9 @@ COMPONENTS = {
 }
 PRESETS = {"basic": (), "standard": ("ai", "raster")}
 INDEPENDENT = (*CORE, *COMPONENTS["ai"], *COMPONENTS["raster"])
+# Knowledge currently has a frontend declaration without a packaged backend.
+# Keep it out of the standalone image set until its backend is published.
+IGNORED_SITE_MODULES = {"knowledge"}
 LABEL = "com.addp.monolith.site"
 STATE = Path("state")
 STACK = STATE / "stack.json"
@@ -75,6 +78,7 @@ def image_groups(images):
 
 def check_archive(path, arch):
     # Read only image configs from the docker save archive, without importing layers.
+    configs = {}
     with tarfile.open(path) as archive:
         entries = json.load(archive.extractfile("manifest.json"))
         require(entries, f"空镜像归档 {path}")
@@ -82,6 +86,45 @@ def check_archive(path, arch):
             config = json.load(archive.extractfile(entry["Config"]))
             require(config["os"] == "linux" and config["architecture"] == arch,
                     f"镜像架构不匹配，{path} 需要 linux/{arch}")
+            config_digest = "sha256:" + hashlib.sha256(
+                archive.extractfile(entry["Config"]).read()
+            ).hexdigest()
+            configs[config_digest] = config.get("config", {})
+    return configs
+
+
+def check_runtime_entrypoints(images, configs):
+    """Reject backend images whose runtime-log identity was lost while packaging."""
+    graph = images.get("graph-backend")
+    if graph is None:
+        return
+    # ``docker image inspect`` exposes an image ID, while ``docker save`` stores
+    # the content-addressed config object under a different digest.  The two
+    # values are not interchangeable.  Prefer an exact key when available and
+    # otherwise identify the Graph entry by its required runtime contract.
+    config = configs.get(graph)
+    if config is None:
+        candidates = [item for item in configs.values()
+                      if item.get("Entrypoint") == [
+                          "/app/runtime-log", "launch", "--module", "graph", "--role", "backend", "--"
+                      ] and item.get("Cmd") == ["./server"]]
+        require(len(candidates) == 1, "Graph 镜像未包含在离线归档中")
+        config = candidates[0]
+    require(config.get("Entrypoint") == [
+        "/app/runtime-log", "launch", "--module", "graph", "--role", "backend", "--"
+    ] and config.get("Cmd") == ["./server"],
+            "Graph 镜像入口缺少模块身份或服务命令，请从 graph/backend/Dockerfile.prebuilt 重建")
+
+
+def check_backend_entrypoint(name, ref):
+    if not (name.endswith("-backend") or name == "gateway"):
+        return
+    config = json.loads(output("docker", "image", "inspect", ref, "--format", "{{json .Config}}"))
+    expected_module = name.removesuffix("-backend")
+    require(config.get("Entrypoint") == ["/app/runtime-log", "launch", "--module", expected_module,
+                                           "--role", "backend", "--"]
+            and config.get("Cmd") == ["./server"],
+            f"后端镜像入口不完整 {name}")
 
 
 def checksums(path):
@@ -101,8 +144,10 @@ def load_images(groups, *, check_only=False):
     archives = image_groups(images)
     selected = {name: images[name] for group in groups for name in archives[group]}
     arch = output("docker", "version", "--format", "{{.Server.Arch}}")
+    archive_configs = {}
     for filename in sorted(files):
-        check_archive(filename, arch)
+        archive_configs.update(check_archive(filename, arch))
+    check_runtime_entrypoints(selected, archive_configs)
     if check_only:
         return images
     for filename in sorted(files):
@@ -163,7 +208,11 @@ def members(service):
 
 def site_members(services):
     selected = (*INFRA, *INDEPENDENT, *COMPONENTS["cdc"], *members(services["monolith"]), "monolith")
-    required = {name.removesuffix("-frontend") + "-backend" for name in services if name.endswith("-frontend")}
+    required = {
+        name.removesuffix("-frontend") + "-backend"
+        for name in services
+        if name.endswith("-frontend") and name.removesuffix("-frontend") not in IGNORED_SITE_MODULES
+    }
     required.update(name for name in services if name.endswith("-backend"))
     missing = required.difference(selected)
     require(not missing, f"Unpackaged site backends: {sorted(missing)}")
@@ -176,7 +225,13 @@ def web_image(services, root, arch):
     web = root / "web"
     web.mkdir()
     shutil.copyfile("monolith/site.conf", web / "default.conf")
-    for name in ["console", *sorted(k for k in services if k.endswith("-frontend"))]:
+    for name in [
+        "console",
+        *sorted(
+            k for k in services
+            if k.endswith("-frontend") and k.removesuffix("-frontend") not in IGNORED_SITE_MODULES
+        ),
+    ]:
         module = name.removesuffix("-frontend")
         dest = web / "ui"
         if module == "portal":
@@ -227,6 +282,7 @@ def save_images(path, refs, arch):
     parents = {}
     images = {}
     for name, ref in refs.items():
+        check_backend_entrypoint(name, ref.split("@")[-1])
         parent = output("docker", "image", "inspect", "--format", "{{.Id}}", ref.split("@")[-1])
         if parent not in parents:
             image, actual = output("docker", "image", "inspect", "--platform", platform, "--format",
@@ -246,6 +302,7 @@ def package(env):
     archive = dist / f"addp-monolith-site-linux-{arch}.tar"
     with tempfile.TemporaryDirectory(dir=dist) as tmp:
         root = Path(tmp)
+        require(not (root / STATE).exists(), "发行包暂存目录不得包含 state")
         for item in INPUTS:
             (root / item).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(item, root / item)
@@ -270,6 +327,15 @@ def package(env):
         paths = sorted(p for p in root.rglob("*") if p.is_file())
         sums = root / "SHA256SUMS"
         sums.write_text("".join(f"{digest(p)}  {p.relative_to(root)}\n" for p in paths))
+        # The site archive is a fresh installation input. Fail closed if a
+        # runtime state directory or an incomplete checksum list ever enters
+        # the staging tree.
+        require(not (root / STATE).exists(), "禁止把 state 打入离线站点包")
+        for line in sums.read_text().splitlines():
+            checksum, relative = line.split("  ", 1)
+            path = root / relative
+            require(path.is_file() and digest(path) == checksum,
+                    f"站点校验清单不完整或摘要不匹配: {relative}")
         with tarfile.open(root / "site.tar", "w") as tar:
             for path in [*paths, sums]:
                 tar.add(path, arcname=str(path.relative_to(root)))

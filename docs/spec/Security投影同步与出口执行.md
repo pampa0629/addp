@@ -75,6 +75,12 @@ Authorization: Bearer <owner-service-access-token>
 
 ### 批次安装与后置回执
 
+### Knowledge 独立正文出口
+
+Knowledge 是可选的 `knowledge` consumer owner，只有部署显式启用该 owner 时才生成并同步其投影。Knowledge 使用 `index` 和 `read` 两个动作，分别覆盖完整 canonical text 的分块、模型输入、索引写入，以及检索、引用回看和正文交付。它保存独立投影副本和游标，不读取 Manager 投影，也不把 Manager 的回执当作完成证明。
+
+Knowledge 的 `text_snapshot_hash` 使用 `addp.document_text_snapshot/v2`，输入包括完整规范化正文、`truncated`、parser version 和 normalization profile。保护变换必须先作用于完整正文，再生成 parts、模型输入和搜索文档。投影缺失、过期、释放、快照不一致、旧 generation 或迟到写均拒绝；只有本地正文发布事务成功后才确认 Security 游标。启用 Security 后，引用回看不得返回原始 PDF，只能返回重新核验后的受保护文本和独立定位信息。
+
 | 时点 | 必须完成 | 失败处理 |
 | --- | --- | --- |
 | 本地事务，`ProjectionChangeBarrier` | 校验整批，更新投影及纳管索引，处理库内派生结果、登记外部待清理、保存 next_cursor。 | 失败整体回滚，无游标推进或回执。 |
