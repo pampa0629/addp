@@ -5,8 +5,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	commonExecution "github.com/addp/common/execution"
 	commoni18n "github.com/addp/common/middleware/i18n"
+	"github.com/addp/develop/backend/internal/models"
 	"github.com/addp/develop/backend/internal/repository"
 	"github.com/addp/develop/backend/internal/service"
 	"github.com/gin-gonic/gin"
@@ -21,7 +24,10 @@ func TestTaskLatestExecutionReadFailureIsNotTaskAbsence(t *testing.T) {
 	tasks := NewDevTaskHandler(taskService, nil)
 	notebooks := NewNotebookHandler(nil, nil, taskService, nil, "", "")
 	router := gin.New()
-	router.Use(func(c *gin.Context) { setTenantAuthContextForTest(c, 7, 3); c.Next() })
+	router.Use(func(c *gin.Context) {
+		setTenantAuthContextWithPermissionsForTest(c, 7, 3, []string{"develop.data_read.execute", "develop.notebook.read", "develop.task.read"})
+		c.Next()
+	}, executionAuthContextMiddleware)
 	router.GET("/task-definitions/:id", tasks.GetDevTask)
 	router.GET("/task-definitions", tasks.ListDevTasks)
 	router.GET("/task-provider/tasks/:task_type/:id", tasks.ProviderGetDevTask)
@@ -51,6 +57,67 @@ func TestTaskLatestExecutionReadFailureIsNotTaskAbsence(t *testing.T) {
 	for _, path := range []string{"/task-definitions/99", "/task-provider/tasks/script/99"} {
 		if out := read(path); out.Code != 404 {
 			t.Fatalf("absent task %s = %d %s", path, out.Code, out.Body.String())
+		}
+	}
+}
+
+func TestTaskLatestExecutionProjectionUsesCurrentActor(t *testing.T) {
+	db := newNotebookHandlerTestDB(t)
+	task := &models.DevTask{
+		ID: 14, TenantID: 7, Name: "owned-latest", DevType: commonExecution.TaskTypeQuery,
+		Content:         models.DevTaskContent{"query_type": "sql", "query": "SELECT 1"},
+		ExecutionConfig: models.DevTaskContent{"engine_id": 7}, EditorLayout: map[string]any{}, Timeout: 60, Status: "active",
+	}
+	if err := db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+	sourceID := commonExecution.NewSourceTaskIDFromUint(task.ID)
+	triggeredA, triggeredB := 9, 10
+	principalA, principalB := int64(9), int64(10)
+	membership := int64(1)
+	version := int64(1)
+	created := time.Now().UTC()
+	runs := []commonExecution.TaskExecution{
+		{TenantID: 7, ExecutionID: "actor-a-latest", Module: commonExecution.ModuleDevelop, TaskType: commonExecution.TaskTypeQuery, Source: commonExecution.ModuleDevelop, SourceTaskID: sourceID, Status: commonExecution.ExecutionStatusSuccess, TriggerType: commonExecution.TriggerTypeManual, TriggeredBy: &triggeredA, ActorPrincipalID: &principalA, ActorTenantMembershipID: &membership, IssuedAuthorizationVersion: &version, CreatedAt: created.Add(time.Second), UpdatedAt: created},
+		{TenantID: 7, ExecutionID: "actor-b-older", Module: commonExecution.ModuleDevelop, TaskType: commonExecution.TaskTypeQuery, Source: commonExecution.ModuleDevelop, SourceTaskID: sourceID, Status: commonExecution.ExecutionStatusSuccess, TriggerType: commonExecution.TriggerTypeManual, TriggeredBy: &triggeredB, ActorPrincipalID: &principalB, ActorTenantMembershipID: &membership, IssuedAuthorizationVersion: &version, CreatedAt: created, UpdatedAt: created},
+	}
+	for i := range runs {
+		if err := db.Create(&runs[i]).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tasks := NewDevTaskHandler(service.NewDevTaskService(repository.NewDevTaskRepository(db), nil), nil)
+	router := gin.New()
+	permissions := []string{"develop.task.read"}
+	router.Use(func(c *gin.Context) {
+		setTenantAuthContextWithPermissionsForTest(c, 7, 10, permissions)
+		c.Next()
+	}, executionAuthContextMiddleware)
+	router.GET("/task-definitions", tasks.ListDevTasks)
+	router.GET("/task-definitions/:id", tasks.GetDevTask)
+	read := func(path string) string {
+		record := httptest.NewRecorder()
+		router.ServeHTTP(record, httptest.NewRequest(http.MethodGet, path, nil))
+		if record.Code != http.StatusOK {
+			t.Fatalf("%s = %d %s", path, record.Code, record.Body.String())
+		}
+		return record.Body.String()
+	}
+	for _, path := range []string{"/task-definitions?page=1&page_size=20", "/task-definitions/14"} {
+		body := read(path)
+		if strings.Contains(body, "actor-a-latest") || strings.Contains(body, "actor-b-older") {
+			t.Fatalf("%s exposed execution without data-read permission: %s", path, body)
+		}
+	}
+	permissions = []string{"develop.data_read.execute", "develop.task.read"}
+	for _, path := range []string{"/task-definitions?page=1&page_size=20", "/task-definitions/14"} {
+		body := read(path)
+		if strings.Contains(body, "actor-a-latest") {
+			t.Fatalf("%s exposed another actor's execution: %s", path, body)
+		}
+		if !strings.Contains(body, "actor-b-older") {
+			t.Fatalf("%s omitted current actor's execution: %s", path, body)
 		}
 	}
 }

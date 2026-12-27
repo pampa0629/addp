@@ -174,6 +174,12 @@ def build_scene(path: Path, options: dict):
     resolve, minimum, mode, roof_style, roof_pitch = _settings(options)
     features, frame, local, areas = read_polygons(path)
     frame.update(height_mode=mode, roof_style=roof_style, roof_pitch_deg=roof_pitch)
+    if mode == 'footprint_heuristic':
+        # A single orthophoto cannot measure elevation. Publish the method and
+        # its deliberately low confidence at scene level as well as per node,
+        # so downstream workflow steps can filter or request review without
+        # inspecting every building node.
+        frame.update(height_method='bounded_area_shape_estimate', height_confidence=0.35)
     doc = dict(asset=dict(version="2.0", generator="ADDP Model3D"), scene=0,
                scenes=[dict(nodes=[], extras=frame)], nodes=[], meshes=[], accessors=[], bufferViews=[])
     binary = bytearray()

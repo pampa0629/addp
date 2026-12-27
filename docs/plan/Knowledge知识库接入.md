@@ -15,19 +15,19 @@
 
 - **原件访问**　拟由 Meta 负责 DataItem 及组成证明，复用 System 当前来源授权和 Common 存储插件核实版本。要先解除 System 来源核验与 Manager 预览权限的绑定。经证明可用的版本证据可以减少全文回读，扫描快照或通用 ETag 不足以单独证明当前内容。完成独立取件后，Manager 仅在用户主动选择增强预览时使用。
 - **推理**　默认提供关键词检索。向量化统一经 Inference。见[无模型验证](../../knowledge/pilot/README.md#无模型验证)。
-- **保护**　Security 负责治理，Knowledge 负责本模块的出口执行。当前遵守[知识库索引与引用](../spec/authorization/数据项与组成授权.md)的受保护或不明即拒绝规则。后续与 Security 共同研究按可信部署确定必要确认方、首次同步和离线有效期、跨库旧版本隔离及迟到写清理。不能从服务离线推断未纳管。文档检测样本不能证明全部解析正文已受保护，放行前须验证完整正文、定位及模型输入。上述保护接入方案待确认，现有投影和权限契约不变。
+- **保护**　Security 负责治理，Knowledge 负责本模块的出口执行。当前遵守[知识库索引与引用](../spec/authorization/数据项与组成授权.md)的受保护或不明即拒绝规则。Knowledge 是可选的独立 `knowledge` consumer owner，不复用 Manager 的投影。启用后由本地投影副本和游标独立完成首同步、离线过期和释放处理。文档检测样本不能证明全部解析正文已受保护，放行前须验证完整正文、定位及模型输入。
 
-### Security 接入待确认公共契约
+### Security 接入公共契约（已确认）
 
-以下结论来自与 Security 会话的只读核对。它们用于约束实现和测试，不代表已经新增权限、Owner 或运行配置。正式启用前需要单独确认公共契约和迁移方案。
+以下结论来自与 Security 会话的只读核对，现已作为实现和测试契约。它们不改变现有五方的默认启用范围，只有部署明确启用 Knowledge 时才要求 `knowledge` 投影完成同步。
 
 - Security 关闭时，Knowledge 仍按当前来源权限、库成员和源版本规则工作。不能从空投影、服务断连或 Manager 缺席推断内容未纳管。
-- Security 纳管 Knowledge 时，建议登记独立的 consumer owner，暂定为 `knowledge`。不能复用 Manager 的 `search_index` 规则或安装回执。启用和移除都要停入口、排空在途、重放清理并确认当前发布代次。
-- Knowledge 至少区分索引建立和内容交付两个动作。建索引时的授权不能替代检索和引用回看时的实时保护核验。
-- `source_digest` 只标识原始字节。保护快照需要单独保存完整规范化正文的 `text_snapshot_hash`，并绑定来源 fingerprint、来源版本、格式、解析器版本、规范化配置和 `truncated` 状态。是否采用包含解析与规范化身份的文档文本快照 v2，待双方确认。
+- Security 纳管 Knowledge 时登记独立的 consumer owner `knowledge`。不能复用 Manager 的 `search_index` 规则或安装回执。启用和移除都要停入口、排空在途、重放清理并确认当前发布代次。
+- Knowledge 区分 `index` 和 `read` 两个动作。`index` 保护分块、模型输入和索引写入，`read` 保护检索交付、引用回看和完整正文读取。建索引时的授权不能替代交付时的实时保护核验。
+- `source_digest` 只标识原始字节。保护快照单独保存完整规范化正文的 `text_snapshot_hash`，并绑定来源 fingerprint、来源版本、格式、解析器版本、规范化配置和 `truncated` 状态，采用 document text snapshot v2。
 - 保护必须作用于完整 canonical text，再生成分块、上下文、模型输入和搜索文档。截断、快照不一致、定位无法映射、保护状态不明或保护投影过期时全部拒绝。不能逐块脱敏后拼接，也不能把脱敏后的字符串偏移当作原文定位。
 - Security 纳管时，完整原件回看不应继续放行。引用需要交付受保护片段和独立的来源定位映射，旧 generation、旧 protection revision 或旧 source digest 一律拒绝。
-- 生成记录需要绑定 generation、source_digest、text_snapshot_hash、来源快照、解析器版本、保护投影版本，以及可选的模型版本。索引写入、发布、检索交付和引用回看都要在实际操作处重新核验。
+- 生成记录绑定 generation、source_digest、text_snapshot_hash、来源快照、解析器版本、规范化配置、保护投影 ID/revision，以及可选的模型版本。索引写入、发布、检索交付和引用回看都在实际操作处重新核验。投影变更与正文发布在同一数据库事务内提交，成功后才确认 Security 游标，过期、释放、迟到写和旧 generation 均拒绝。
 
 建议先形成以下最小测试矩阵，再实现正式保护出口。测试只使用合成 PDF、TXT 和 Markdown，不读取业务原件。
 
@@ -40,11 +40,11 @@
 | 投影收紧时存在 building writer | 旧 writer 不能迟到发布，外部清理结果未知时保持隔离 |
 | 旧 citation 或旧索引命中 | 重新核验 generation、source digest 和保护版本后拒绝 |
 
-在三个决定确认前，继续推进纯 parser、source 和合成测试是安全的。下面三项属于公共契约，不能由 Knowledge 单方面落地。
+下面三项公共契约已确认，Knowledge 以独立投影和完整正文保护链路落地。
 
-1. 是否将 Knowledge 登记为独立的可选 Security consumer owner。
-2. Knowledge 的索引动作和内容交付动作采用什么正式名称及审计含义。
-3. 是否采用绑定 parser 和 normalization 身份的 document text snapshot v2。
+1. Knowledge 登记为独立的可选 Security consumer owner `knowledge`。
+2. Knowledge 使用 `index` 和 `read` 两个动作，分别覆盖建立索引和内容交付。
+3. 使用绑定 parser 和 normalization 身份的 document text snapshot v2。
 
 ## 无 Manager 的受控原件读取边界
 

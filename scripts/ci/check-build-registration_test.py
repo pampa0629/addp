@@ -531,6 +531,21 @@ class MonolithSiteTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "架构不匹配"):
                 self.site.check_archive(path, "arm64")
 
+    def test_graph_archive_requires_runtime_identity_and_server_command(self):
+        good = {
+            "Entrypoint": ["/app/runtime-log", "launch", "--module", "graph", "--role", "backend", "--"],
+            "Cmd": ["./server"],
+        }
+        image = "sha256:" + "a" * 64
+        self.site.check_runtime_entrypoints({"graph-backend": image}, {image: good})
+        for config in (
+            {"Entrypoint": ["/app/runtime-log", "launch"], "Cmd": None},
+            {"Entrypoint": good["Entrypoint"], "Cmd": None},
+            {"Entrypoint": [*good["Entrypoint"][:-2], "wrong", "--"], "Cmd": ["./server"]},
+        ):
+            with self.subTest(config=config), self.assertRaisesRegex(SystemExit, "Graph 镜像入口"):
+                self.site.check_runtime_entrypoints({"graph-backend": image}, {image: config})
+
     def test_diagnosis_distinguishes_stopped_mixed_and_unhealthy(self):
         from unittest.mock import patch
         site = self.site
@@ -2594,6 +2609,26 @@ class BuildRegistrationTest(unittest.TestCase):
                     self.assertTrue(any("selection must fetch both PR merge parents" in error
                                         for error in MODULE.validate_registration(self.repository)))
             workflow.write_text(original)
+
+    def test_metadata_summary_step_does_not_change_scope_contract(self):
+        scope = (
+            "      - name: Write CI selection summary\n"
+            "        if: always()\n"
+            "        env:\n"
+            "          ADDP_CI_META_ONLY: true\n"
+            "        run: python3 scripts/ci/write-selection-summary.py\n"
+        )
+        self.assertEqual("", MODULE.without_metadata_steps(scope))
+
+    def test_selector_jobs_allow_runner_startup_jitter(self):
+        for filename, job in (("platform-ci", "platform-build-scope"), ("release-and-t2-gates", "selection")):
+            workflow = (SCRIPT.parents[2] / f".github/workflows/{filename}.yml").read_text()
+            match = re.search(
+                rf"(?ms)^  {re.escape(job)}:\n.*?^    timeout-minutes: (\d+)\s*$",
+                workflow,
+            )
+            self.assertIsNotNone(match, filename)
+            self.assertGreaterEqual(int(match.group(1)), 10, filename)
 
     def test_platform_checkout_and_image_selection_precede_preflight(self):
         workflow = self.repository / ".github/workflows/platform-ci.yml"

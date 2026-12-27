@@ -424,13 +424,15 @@ def list_operators(language: str = "zh-cn") -> list[dict[str, Any]]:
         "id": "building_texture", "name": "building_texture",
         "display_name": "建筑屋顶影像贴图", "engine_type": ENGINE_TYPE,
         "category": "三维建模", "category_path": ["三维建模", "建筑"],
-        "description": "按投影坐标将 RGB GeoTIFF 贴到建筑拉伸模型的屋顶，侧墙使用素色材质。",
+        "description": "按投影坐标将 RGB GeoTIFF 贴到建筑拉伸模型的屋顶；可选生成带窗格变化的程序立面纹理。",
         "execution_modes": ["workflow"], "effects": ["read", "write"],
         "parameters": [
             {"name": "access_plan", "type": "object", "required": True,
              "description": "建筑拉伸 GLB 和新建 GLB 的访问计划。"},
             {"name": "image_access_plan", "type": "object", "required": True,
              "description": "单文件 GeoTIFF 的只读访问计划。"},
+            {"name": "options", "type": "object", "required": False,
+             "description": "wall_texture 可选 solid（默认素色）或 procedural（生成程序立面纹理）。"},
         ],
         "output_ports": [{"name": "result", "type": "object", "is_default": True,
                           "description": "嵌入屋顶纹理的 GLB 发布结果与定位信息。"}],
@@ -566,6 +568,9 @@ def list_operators(language: str = "zh-cn") -> list[dict[str, Any]]:
              "description": tr("底图与新建 GLB 的访问计划。", "Base scene and new GLB access plan.")},
             {"name": "layer_access_plan", "type": "object", "required": True,
              "description": tr("待合成 GLB 的只读计划。", "Read-only plan for the added GLB.")},
+            {"name": "options", "type": "object", "required": False,
+             "description": tr("ground_clearance_m 可选，底图存在时为相对图层增加的地面间隙，默认 0.04 米。",
+                                "Optional ground_clearance_m, the offset above an aerial plane, default 0.04 m.")},
         ],
         "output_ports": [{"name": "result", "type": "object", "is_default": True,
                           "description": tr("合成场景与定位信息。", "Composed scene and alignment details.")}],
@@ -685,7 +690,33 @@ def _scene_glb(params: dict[str, Any], operator: str) -> dict[str, Any]:
             model = stage_source_file(plan, work / "base", max_bytes=building_texture.MAX_BYTES)
             limit = scene_polygons.MAX_BYTES if fmt == "geojson" else building_texture.MAX_BYTES
             path = stage_source_file(other, work / port, max_bytes=limit)
-            doc, binary, facts = build(model, path)
+            options = params.get("options", {})
+            if operator == "building_texture":
+                if (not isinstance(options, dict)
+                        or options.keys() - {"wall_texture"}
+                        or options.get("wall_texture", "solid") not in {"solid", "procedural"}):
+                    raise ConverterError("INVALID_PARAMS", "wall_texture must be solid or procedural")
+                doc, binary, facts = build(model, path)
+                wall_texture = options.get("wall_texture", "solid")
+                if wall_texture == "procedural":
+                    # Keep the roof projection as the first stage, then apply
+                    # the existing facade operator to the temporary GLB. This
+                    # makes the richer wall appearance opt-in while retaining
+                    # the compact roof-only contract by default.
+                    intermediate = work / "textured.glb"
+                    _write_glb(intermediate, doc, [(b"BIN\0", binary)])
+                    doc, binary, facade_facts = building_facade.facade_scene(
+                        intermediate, {"facade_style": "auto"})
+                    facts = dict(facts, wall_texture="procedural",
+                                 facade_walls=facade_facts["facade_walls"])
+                else:
+                    facts = dict(facts, wall_texture="solid")
+            elif operator == "scene_compose":
+                doc, binary, facts = build(model, path, options)
+            else:
+                if options:
+                    raise ConverterError("INVALID_PARAMS", f"{operator} does not accept options")
+                doc, binary, facts = build(model, path)
         else:
             path = stage_source_file(plan, work, max_bytes=scene_polygons.MAX_BYTES)
             if operator == "vehicle_model":

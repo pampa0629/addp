@@ -71,7 +71,7 @@ D8汇流累积`raster_flow_accumulation_d8`仅有一个`measure=count/area`选�
 | 通用处理 | 数据筛选 | 5 | `filter_by_attribute`、`sort_by_field`、`select_top_n`、`sample`、`random_split` |
 | 通用处理 | 数值统计 | 4 | `normalize_field`、`encode_categorical`、`bin_field`、`aggregate` |
 | 矢量处理 | 几何构造 | 8 | `buffer`、`centroid`、`representative_point`、`convex_hull`、`minimum_rotated_rectangle`、`envelope`、`voronoi`、`batch_buffer` |
-| 矢量处理 | 几何整理 | 21 | `building_regularize`、`building_fusion`、`building_supplement`、`building_split`、`building_roof_sections`、`building_elevation_align`、`building_roof_profile`、`building_roof_levels`、`building_roof_parts`、`tree_crown_fusion`、`simplify`、`dissolve`、`check_geometry`、`repair_geometry`、`snap_geometry`、`snap_line_endpoints`、`extend_line_endpoints`、`trim_line_endpoints`、`group_polygon_components`、`split_multipart`、`extract_vertices` |
+| 矢量处理 | 几何整理 | 22 | `building_regularize`、`building_fusion`、`building_supplement`、`building_review_merge`、`building_split`、`building_roof_sections`、`building_elevation_align`、`building_roof_profile`、`building_roof_levels`、`building_roof_parts`、`tree_crown_fusion`、`simplify`、`dissolve`、`check_geometry`、`repair_geometry`、`snap_geometry`、`snap_line_endpoints`、`extend_line_endpoints`、`trim_line_endpoints`、`group_polygon_components`、`split_multipart`、`extract_vertices` |
 | 矢量处理 | 拓扑检查 | 9 | `check_polygon_overlap`、`check_polygon_adjacency`、`check_polygon_gap`、`check_dangling_points`、`check_line_proximity`、`check_line_overlap`、`check_line_self_overlap`、`check_line_intersection`、`check_line_self_intersection` |
 | 矢量处理 | 线网处理 | 7 | `polygonize`、`extract_polygon_rings`、`split_line_intersections`、`group_line_components`、`merge_line_chains`、`normalize_line_network`、`extract_line_nodes` |
 | 矢量处理 | 叠加分析 | 4 | `intersection`、`union`、`difference`、`clip` |
@@ -339,6 +339,8 @@ make test-geopython-workflow
 [建筑分栋](../../../docs/spec/workflow/建筑处理与矢量叠加.md#建筑分栋) `building_split` 只在同两组证据支持整组分界时用已复核子面替换原建筑。未确认的疑似粘连建筑在结果中保留，同时列入复核。
 
 [建筑轮廓规整](../../../docs/spec/workflow/建筑处理与矢量叠加.md#建筑轮廓规整) `building_regularize` 按朝向拟合正交外墙，将规整面和需复核的原面分开输出。
+
+[建筑复核面合并] `building_review_merge` 显式合并任一建筑处理算子的 `result` 与 `review` 端口，复核行保留原始 `review_reason` 并新增 `building_review=true`。该算子只用于可标注的三维对照或人工复核分支，不改变原算子的保守结果，也不把复核面改判为已确认。
 
 ## 几何变换与量测
 

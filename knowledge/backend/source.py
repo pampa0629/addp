@@ -78,7 +78,7 @@ async def _read_stream(
     base_url: str, token: str, locator: str, storage_ref: str, source_format: str,
     path: str = "/api/v1/manager/storage-stream",
 ) -> bytes:
-    if source_format not in {"pdf", "text", "markdown"}:
+    if type(source_format) is not str or source_format not in {"pdf", "text", "markdown"}:
         raise PermissionError
     if not isinstance(locator, str) or not locator or not isinstance(storage_ref, str) or not storage_ref:
         raise PermissionError
@@ -95,7 +95,10 @@ async def _read_stream(
         ) as response,
     ):
         response.raise_for_status()
-        size = int(response.headers.get("content-length", "0"))
+        try:
+            size = int(response.headers.get("content-length", "0"))
+        except (TypeError, ValueError) as exc:
+            raise PermissionError from exc
         if response.status_code != 200 or not 0 < size <= MAX_BYTES or "content-range" in response.headers:
             raise PermissionError
         data = bytearray()

@@ -413,7 +413,8 @@ type QueryServiceDTO struct {
 	ErrorMessage string `json:"error_message,omitempty"`
 
 	// 服务端点
-	Endpoints map[string]string `json:"endpoints"`
+	Endpoints      map[string]string    `json:"endpoints"`
+	ConsumerImpact *QueryConsumerImpact `json:"consumer_impact,omitempty"`
 
 	// 审计
 	OwnerMembershipID uint      `json:"-"`
@@ -421,6 +422,18 @@ type QueryServiceDTO struct {
 	CreatedBy         uint      `json:"created_by"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+// QueryConsumerImpact summarizes the public contracts of each enabled query protocol.
+type QueryConsumerImpact struct {
+	ContractFingerprint             string            `json:"contract_fingerprint"`
+	ProtocolFingerprints            map[string]string `json:"protocol_fingerprints"`
+	RestEnabled                     bool              `json:"rest_enabled"`
+	OGCFeaturesEnabled              bool              `json:"ogc_features_enabled"`
+	AddressStable                   bool              `json:"address_stable"`
+	TitleChangeAffectsConsumers     bool              `json:"title_change_affects_consumers"`
+	OfflineTemporarilyUnavailable   bool              `json:"offline_temporarily_unavailable"`
+	SourceGrantRevocationStopsQuery bool              `json:"source_grant_revocation_stops_query"`
 }
 
 func (q *QueryService) MetricPlan() *MetricSourceSnapshot {

@@ -12,7 +12,7 @@ import (
 	"gorm.io/gorm"
 )
 
-//go:embed mysql_runtime/*.sql
+//go:embed mysql_runtime/[0-9]*.sql
 var mysqlRuntimeDDL embed.FS
 
 // PrepareMySQL installs the scan owners first. The deployment DBA can apply all

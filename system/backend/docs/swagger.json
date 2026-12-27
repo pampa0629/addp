@@ -13401,6 +13401,12 @@
                         "name": "key_hash",
                         "in": "query",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Gateway-resolved client source IP",
+                        "name": "source_ip",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -17287,6 +17293,66 @@
             }
         },
         "/tenant/api-consumers/{id}/credentials/{credential_id}": {
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API 消费方 | API Consumers"
+                ],
+                "summary": "更新 API 消费凭据策略 | Update API consumer credential policy",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "API 消费方 ID | API consumer ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "凭据 ID | Credential ID",
+                        "name": "credential_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "凭据策略 | Credential policy",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.UpdateAPIConsumerCredentialRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.APIConsumerCredential"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "iam.api_consumer_credential.update"
+                ]
+            },
             "delete": {
                 "security": [
                     {
@@ -23327,10 +23393,10 @@
         "client.IcebergAggregate": {
             "type": "object",
             "properties": {
-                "integer_stats": {
+                "decimal_stats": {
                     "type": "string"
                 },
-                "decimal_stats": {
+                "integer_stats": {
                     "type": "string"
                 },
                 "keys": {
@@ -23475,13 +23541,13 @@
         "client.IcebergReadRedemption": {
             "type": "object",
             "properties": {
+                "decimal_stats": {
+                    "type": "string"
+                },
                 "execution_id": {
                     "type": "string"
                 },
                 "integer_stats": {
-                    "type": "string"
-                },
-                "decimal_stats": {
                     "type": "string"
                 },
                 "max_filter_groups": {
@@ -25250,6 +25316,10 @@
                 "description": {
                     "type": "string"
                 },
+                "doris_source_id": {
+                    "description": "DorisSourceID is populated for read-only Doris replicas returned by System.\nReplicas are intentionally excluded from ordinary Meta storage selection because\nSystem does not expose their connection details to Meta.",
+                    "type": "integer"
+                },
                 "engine_origin": {
                     "description": "引擎来源：general 或 extension",
                     "type": "string"
@@ -26228,6 +26298,12 @@
         "github_com_addp_system_internal_models.APIConsumerCredential": {
             "type": "object",
             "properties": {
+                "allowed_source_cidrs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "api_consumer_id": {
                     "type": "integer"
                 },
@@ -26269,6 +26345,12 @@
         "github_com_addp_system_internal_models.APIConsumerCredentialValidationResponse": {
             "type": "object",
             "properties": {
+                "allowed_source_cidrs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "api_consumer_id": {
                     "type": "integer"
                 },
@@ -26565,6 +26647,13 @@
         "github_com_addp_system_internal_models.CreateAPIConsumerCredentialRequest": {
             "type": "object",
             "properties": {
+                "allowed_source_cidrs": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "expires_at": {
                     "type": "string"
                 },
@@ -26766,6 +26855,10 @@
                 },
                 "description": {
                     "type": "string"
+                },
+                "doris_source_id": {
+                    "description": "DorisSourceID is populated for read-only Doris replicas returned by System.\nReplicas are intentionally excluded from ordinary Meta storage selection because\nSystem does not expose their connection details to Meta.",
+                    "type": "integer"
                 },
                 "engine_origin": {
                     "description": "引擎来源：general 或 extension",
@@ -27484,7 +27577,7 @@
                     "type": "string"
                 },
                 "doris_source_id": {
-                    "description": "0 indicates an unbound read-only replica.",
+                    "description": "DorisSourceID is populated for read-only Doris replicas returned by System.\nReplicas are intentionally excluded from ordinary Meta storage selection because\nSystem does not expose their connection details to Meta.",
                     "type": "integer"
                 },
                 "engine_origin": {
@@ -28377,6 +28470,25 @@
                 },
                 "skipped_items": {
                     "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_system_internal_models.UpdateAPIConsumerCredentialRequest": {
+            "type": "object",
+            "properties": {
+                "allowed_source_cidrs": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string",
+                    "maxLength": 120
                 }
             }
         },
@@ -32277,6 +32389,32 @@
                 }
             }
         },
+        "plugin.BusinessWindowCapability": {
+            "type": "object",
+            "properties": {
+                "boundary": {
+                    "type": "string"
+                },
+                "minimum_precision": {
+                    "type": "integer"
+                },
+                "relation_binding": {
+                    "type": "string"
+                },
+                "source_types": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "supported": {
+                    "type": "boolean"
+                },
+                "timezone": {
+                    "type": "string"
+                }
+            }
+        },
         "plugin.ChangeStreamReadCapability": {
             "type": "object",
             "properties": {
@@ -32916,6 +33054,9 @@
             "properties": {
                 "analytical": {
                     "$ref": "#/definitions/plugin.AnalyticalCapability"
+                },
+                "business_window": {
+                    "$ref": "#/definitions/plugin.BusinessWindowCapability"
                 },
                 "default_language": {
                     "type": "string"

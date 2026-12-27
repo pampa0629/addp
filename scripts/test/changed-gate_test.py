@@ -2782,7 +2782,17 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual(["console", "develop"], MODULE.affected_modules(self.repository,
             ["develop/frontend/src/utils/developTaskRoute.js"]))
         self.assertEqual(["console", "develop"], MODULE.affected_modules(self.repository,
-            ["develop/frontend/src/utils/workflowResourceBindings.js"]))
+            ["develop/frontend/src/utils/executionDetailRouteState.js"]))
+        self.assertEqual(["console", "develop"], MODULE.affected_modules(self.repository,
+            ["develop/frontend/e2e/online/acceptance.spec.js"]))
+        self.assertEqual(["develop"], MODULE.affected_modules(self.repository,
+            ["develop/frontend/src/views/TaskList.vue"]))
+        self.assertEqual(["develop"], MODULE.affected_modules(self.repository,
+            ["develop/frontend/e2e/task-management.spec.mjs"]))
+
+    def test_unrelated_frontend_translation_does_not_select_agent(self) -> None:
+        self.assertEqual(["sample"], MODULE.affected_modules(
+            self.repository, ["sample/frontend/src/i18n/zh-cn.json"]))
 
     def test_meta_frontend_changes_include_console_manual_scan_dialog_gate(self) -> None:
         for name in ("console", "meta"):

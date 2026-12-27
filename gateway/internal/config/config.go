@@ -1,8 +1,10 @@
 package config
 
 import (
+	"errors"
 	"net"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/addp/common/infra/database"
@@ -30,6 +32,7 @@ type Config struct {
 	MetricsControlListen     string
 	MetricsControlServerName string
 	MetricsControlTLSDir     string
+	TrustedProxies           []string
 }
 
 func Load() *Config {
@@ -62,7 +65,18 @@ func Load() *Config {
 		MetricsControlListen:     os.Getenv("GATEWAY_METRICS_CONTROL_LISTEN"),
 		MetricsControlServerName: os.Getenv("GATEWAY_METRICS_CONTROL_SERVER_NAME"),
 		MetricsControlTLSDir:     os.Getenv("GATEWAY_METRICS_CONTROL_TLS_DIR"),
+		TrustedProxies:           splitAndTrim(getEnv("GATEWAY_TRUSTED_PROXIES", "127.0.0.1,::1")),
 	}
+}
+
+func (c *Config) ValidateTrustedProxies() error {
+	for _, proxy := range c.TrustedProxies {
+		switch strings.TrimSpace(proxy) {
+		case "", "*", "0.0.0.0/0", "::/0":
+			return errors.New("GATEWAY_TRUSTED_PROXIES cannot contain an empty value or whole address space")
+		}
+	}
+	return nil
 }
 
 // PlatformDatabase reads the PostgreSQL endpoint shared by deployment and runtime.
@@ -85,4 +99,16 @@ func getEnvDuration(key, defaultValue string) time.Duration {
 		duration, _ = time.ParseDuration(defaultValue)
 	}
 	return duration
+}
+
+func splitAndTrim(value string) []string {
+	parts := strings.Split(value, ",")
+	result := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			result = append(result, part)
+		}
+	}
+	return result
 }
