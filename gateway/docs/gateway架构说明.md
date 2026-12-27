@@ -47,6 +47,7 @@ Service 的二次验证和精确 Grant 检查是最终授权点，因此绕过 G
 - 不使用 Redis 保存凭据验证正缓存。
 - Redis 只保存按 `ratelimit:api-consumer:{consumer_id}` 计算的分钟限流状态。
 - Service 当前逐请求向 System 验证，确保 owner 授权不依赖 Gateway 缓存。
+- Credential 撤销或来源、到期策略更新后，Service 的逐请求复核立即按新状态裁决。Gateway 的短期正缓存只影响前置认证和限流，不构成最终授权旁路。
 - 消费身份只记录 `api_consumer_id` 和不可用于认证的凭据短前缀；认证材料与请求体的日志边界见[认证规范](../../docs/spec/addp登录认证的统一要求.md#24-认证凭据日志边界)。
 
 Query 和 WMS 的 API Consumer 请求共用 Consumer ID 分钟配额。计数原子递增，首次请求设置 60 秒过期；Redis 命令失败返回 503 和稳定 `rate_limit_unavailable`，不得转发下游或回退内存。超限返回 429 及 `error/limit/window`，并使用现有 `X-RateLimit-*` 响应头。

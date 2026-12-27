@@ -12,7 +12,7 @@ import (
 	"gorm.io/gorm"
 )
 
-//go:embed sql/*.sql
+//go:embed sql/[0-9]*.sql
 var migrationFiles embed.FS
 
 const migrationLockID int64 = 2026081001

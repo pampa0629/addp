@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"testing"
+	"time"
 
 	"github.com/addp/common/client"
 	"github.com/addp/system/internal/models"
@@ -112,6 +113,34 @@ func TestAPIConsumerServiceEnforcesTenantOwnershipAndExactGrant(t *testing.T) {
 	if err != nil || validation.Valid {
 		t.Fatalf("source CIDR rejection = %#v, %v", validation, err)
 	}
+	newName := "ci-updated"
+	newCIDRs := []string{"198.51.100.0/24"}
+	newExpiry := time.Now().Add(time.Hour)
+	updated, err := service.UpdateCredential(created.ID, credential.ID, 1, &models.UpdateAPIConsumerCredentialRequest{
+		Name: &newName, ExpiresAt: &newExpiry, AllowedSourceCIDRs: &newCIDRs,
+	})
+	if err != nil || updated.Name != newName || len(updated.AllowedSourceCIDRs) != 1 || updated.AllowedSourceCIDRs[0] != "198.51.100.0/24" {
+		t.Fatalf("updated credential = %#v, err=%v", updated, err)
+	}
+	if _, err := service.UpdateCredential(created.ID, credential.ID, 1, &models.UpdateAPIConsumerCredentialRequest{}); err == nil {
+		t.Fatal("empty credential policy update succeeded")
+	}
+	validation, err = service.ValidateCredential(hex.EncodeToString(digest[:]), "192.0.2.18")
+	if err != nil || validation.Valid {
+		t.Fatalf("updated source CIDR should reject old source = %#v, %v", validation, err)
+	}
+	validation, err = service.ValidateCredential(hex.EncodeToString(digest[:]), "198.51.100.9")
+	if err != nil || !validation.Valid {
+		t.Fatalf("updated source CIDR should allow new source = %#v, %v", validation, err)
+	}
+	cleared := []string{}
+	if _, err := service.UpdateCredential(created.ID, credential.ID, 1, &models.UpdateAPIConsumerCredentialRequest{AllowedSourceCIDRs: &cleared}); err != nil {
+		t.Fatal(err)
+	}
+	validation, err = service.ValidateCredential(hex.EncodeToString(digest[:]), "192.0.2.18")
+	if err != nil || !validation.Valid {
+		t.Fatalf("cleared source CIDR should allow source = %#v, %v", validation, err)
+	}
 	waitForLastUsed()
 	credentials, err := service.ListCredentials(created.ID, 1)
 	if err != nil || len(credentials) != 1 || credentials[0].LastUsedAt == nil {
@@ -123,5 +152,22 @@ func TestAPIConsumerServiceEnforcesTenantOwnershipAndExactGrant(t *testing.T) {
 	validation, err = service.ValidateCredential(hex.EncodeToString(digest[:]), "192.0.2.18")
 	if err != nil || validation.Valid {
 		t.Fatalf("revoked validation = %#v, %v", validation, err)
+	}
+}
+
+func TestCredentialPolicyAuditDetailsExcludeAuthenticationMaterial(t *testing.T) {
+	credential := &models.APIConsumerCredential{
+		ID: 7, Name: "ci", KeyHash: "secret-hash", PlainTextCredential: "addp_api_plaintext",
+		AllowedSourceCIDRs: []string{"192.0.2.0/24"}, Status: "active",
+	}
+	details := credentialPolicyAuditDetails(credential)
+	if _, exists := details["key_hash"]; exists {
+		t.Fatal("credential audit details contain key hash")
+	}
+	if _, exists := details["plain_text_credential"]; exists {
+		t.Fatal("credential audit details contain plaintext credential")
+	}
+	if details["name"] != "ci" || details["status"] != "active" {
+		t.Fatalf("credential audit details = %#v", details)
 	}
 }

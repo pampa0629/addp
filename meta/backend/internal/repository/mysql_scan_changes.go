@@ -12,7 +12,7 @@ import (
 const mysqlScanChangesOwner = "meta_scan_changes"
 const mysqlScanChangesVersion int64 = 2
 
-//go:embed mysql_scan_changes/*.sql
+//go:embed mysql_scan_changes/[0-9]*.sql
 var mysqlScanChangesDDL embed.FS
 
 // The same projection is used for initial installation and ongoing changes.

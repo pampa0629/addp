@@ -14,6 +14,7 @@ const (
 	DataItemSecuritySampleSchemaV1 = "addp.data_item_security_sample/v1"
 	DocumentTextComponentKey       = "$document.text"
 	AlgorithmPhoneOccurrencesV1    = "addp.mask.phone_occurrences/v1"
+	DocumentTextSnapshotSchemaV2   = "addp.document_text_snapshot/v2"
 )
 
 type DataItemSecuritySample struct {
@@ -48,6 +49,27 @@ func DocumentTextSnapshotHash(text string, truncated bool) (string, error) {
 	}{Schema: "addp.document_text_snapshot/v1", Text: text, Truncated: truncated})
 	if err != nil {
 		return "", fmt.Errorf("marshal document text snapshot: %w", err)
+	}
+	digest := sha256.Sum256(payload)
+	return "sha256:" + hex.EncodeToString(digest[:]), nil
+}
+
+// DocumentTextSnapshotHashV2 binds the protected canonical text to the parser
+// and normalization identities that produced it. Raw source_digest remains a
+// separate fact and must never be used as a substitute for this hash.
+func DocumentTextSnapshotHashV2(text string, truncated bool, parserVersion, normalizationProfile string) (string, error) {
+	if strings.TrimSpace(parserVersion) == "" || strings.TrimSpace(normalizationProfile) == "" {
+		return "", errors.New("document text snapshot v2 requires parser and normalization identities")
+	}
+	payload, err := json.Marshal(struct {
+		Schema               string `json:"schema"`
+		Text                 string `json:"text"`
+		Truncated            bool   `json:"truncated"`
+		ParserVersion        string `json:"parser_version"`
+		NormalizationProfile string `json:"normalization_profile"`
+	}{DocumentTextSnapshotSchemaV2, text, truncated, parserVersion, normalizationProfile})
+	if err != nil {
+		return "", fmt.Errorf("marshal document text snapshot v2: %w", err)
 	}
 	digest := sha256.Sum256(payload)
 	return "sha256:" + hex.EncodeToString(digest[:]), nil
