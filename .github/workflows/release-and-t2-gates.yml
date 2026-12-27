@@ -29,9 +29,13 @@ on:
 permissions:
   contents: read
 
-# Keep every selected gate run: independent hosted runners own disposable
-# resources. A shared concurrency group can cancel running or pending evidence
-# before a later docs-only run skips those tests.
+# Keep push, schedule and manual evidence independent. For pull requests, only
+# the latest first-attempt run for the same PR may occupy this workflow's queue.
+# GitHub retains cancelled run logs, and required checks are evaluated on the
+# current PR head rather than the superseded SHA.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('release-t2-pr-{0}', github.event.pull_request.number) || format('release-t2-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 
 jobs:
   selection:
