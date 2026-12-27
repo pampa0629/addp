@@ -98,8 +98,18 @@ def check_runtime_entrypoints(images, configs):
     graph = images.get("graph-backend")
     if graph is None:
         return
+    # ``docker image inspect`` exposes an image ID, while ``docker save`` stores
+    # the content-addressed config object under a different digest.  The two
+    # values are not interchangeable.  Prefer an exact key when available and
+    # otherwise identify the Graph entry by its required runtime contract.
     config = configs.get(graph)
-    require(config is not None, "Graph 镜像未包含在离线归档中")
+    if config is None:
+        candidates = [item for item in configs.values()
+                      if item.get("Entrypoint") == [
+                          "/app/runtime-log", "launch", "--module", "graph", "--role", "backend", "--"
+                      ] and item.get("Cmd") == ["./server"]]
+        require(len(candidates) == 1, "Graph 镜像未包含在离线归档中")
+        config = candidates[0]
     require(config.get("Entrypoint") == [
         "/app/runtime-log", "launch", "--module", "graph", "--role", "backend", "--"
     ] and config.get("Cmd") == ["./server"],
