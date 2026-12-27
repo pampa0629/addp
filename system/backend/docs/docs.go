@@ -10786,6 +10786,12 @@ const docTemplate = `{
                         "description": "每页数量 | Page size",
                         "name": "page_size",
                         "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按格式、插件或版本搜索 | Search format, plugin or version",
+                        "name": "search",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -10883,6 +10889,56 @@ const docTemplate = `{
                     },
                     "409": {
                         "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.format_release.update"
+                ]
+            }
+        },
+        "/platform/format-releases/hosts": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "返回可作为格式插件部署证据的活动内置 geopython 宿主，不包含连接信息 | Returns active built-in geopython hosts that can provide deployment evidence without connection details",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "格式插件 | Format plugins"
+                ],
+                "summary": "查询格式插件核准宿主 | List hosts for format plugin approval",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/github_com_addp_system_internal_repository.FormatPluginHost"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
                         "schema": {
                             "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
                         }
@@ -19014,6 +19070,12 @@ const docTemplate = `{
                         "default": 20,
                         "description": "每页数量 | Page size",
                         "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按格式、插件或版本搜索 | Search format, plugin or version",
+                        "name": "search",
                         "in": "query"
                     }
                 ],
@@ -28524,11 +28586,31 @@ const docTemplate = `{
                 }
             }
         },
+        "github_com_addp_system_internal_repository.FormatPluginHost": {
+            "type": "object",
+            "properties": {
+                "connection_status": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_addp_system_internal_repository.FormatReleaseSummary": {
             "type": "object",
             "properties": {
                 "approved": {
                     "type": "boolean"
+                },
+                "extensions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "format_id": {
                     "type": "string"
@@ -28555,6 +28637,12 @@ const docTemplate = `{
                 },
                 "engine_name": {
                     "type": "string"
+                },
+                "extensions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "format_id": {
                     "type": "string"

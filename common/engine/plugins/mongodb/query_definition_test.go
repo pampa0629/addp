@@ -111,6 +111,80 @@ func TestMongoSavedProjectionUnknownAndDefiniteRejectionBoundaries(t *testing.T)
 	}
 }
 
+func TestMongoSavedUnwindProjectionIsStaticallyChecked(t *testing.T) {
+	input := savedMongoDefinition(`{"aggregate":"source","pipeline":[{"$unwind":"$payload"},{"$project":{"label":"$payload.title","record_id":"$_id","_id":0}}]}`)
+	input.Source.Fields = append(input.Source.Fields,
+		datatype.FieldInfo{Name: "payload.title", Path: []string{"payload", "title"}, Type: datatype.FieldTypeString, Nullable: true},
+	)
+	result := (*MongoDBPlugin)(nil).CheckQueryDefinition(input)
+	if result.Output == nil || result.Output.GetField("label") == nil || result.Output.GetField("record_id") == nil {
+		t.Fatalf("unwind output = %#v", result)
+	}
+	if !hasMongoDefinitionCode(result, "query_projection_definition_checked") || hasMongoDefinitionCode(result, "query_definition_not_checked") {
+		t.Fatalf("unwind checks = %#v", result.Checks)
+	}
+	if result.Output.GetField("label").Type != datatype.FieldTypeString {
+		t.Fatalf("label field = %#v", result.Output.GetField("label"))
+	}
+}
+
+func TestMongoSavedUnwindProjectionMatchesTransferSession73Shape(t *testing.T) {
+	input := savedMongoDefinition(`{"aggregate":"source","pipeline":[{"$unwind":"$entriedOutdoors"},{"$project":{"_id":0,"field_0":"$_id","field_1":"$_openid","field_10":"$groups","field_11":"$messageCount","field_12":"$myOutdoors","field_13":"$subscribe","field_14":"$subscribers","field_15":"$userInfo","field_16":"$websites","field_2":"$caredOutdoors","field_3":"$career","field_4":"$disclaimer","field_5":"$emergency","field_6":"$entriedOutdoors.id","field_7":"$entriedOutdoors.title","field_8":"$facecodes","field_9":"$formids"}}]}`)
+	input.Source.Fields = []datatype.FieldInfo{
+		{Name: "_id", Path: []string{"_id"}, Type: datatype.FieldTypeString},
+		{Name: "_openid", Path: []string{"_openid"}, Type: datatype.FieldTypeString},
+		{Name: "caredOutdoors", Path: []string{"caredOutdoors"}, Type: datatype.FieldTypeArray},
+		{Name: "career", Path: []string{"career"}, Type: datatype.FieldTypeString},
+		{Name: "disclaimer", Path: []string{"disclaimer"}, Type: datatype.FieldTypeString},
+		{Name: "emergency", Path: []string{"emergency"}, Type: datatype.FieldTypeString},
+		{Name: "entriedOutdoors", Path: []string{"entriedOutdoors"}, Type: datatype.FieldTypeArray, ElementType: datatype.FieldTypeJSON},
+		{Name: "entriedOutdoors.id", Path: []string{"entriedOutdoors", "id"}, Type: datatype.FieldTypeString},
+		{Name: "entriedOutdoors.title", Path: []string{"entriedOutdoors", "title"}, Type: datatype.FieldTypeString},
+		{Name: "facecodes", Path: []string{"facecodes"}, Type: datatype.FieldTypeArray},
+		{Name: "formids", Path: []string{"formids"}, Type: datatype.FieldTypeArray},
+		{Name: "groups", Path: []string{"groups"}, Type: datatype.FieldTypeArray},
+		{Name: "messageCount", Path: []string{"messageCount"}, Type: datatype.FieldTypeBigInt},
+		{Name: "myOutdoors", Path: []string{"myOutdoors"}, Type: datatype.FieldTypeArray},
+		{Name: "subscribe", Path: []string{"subscribe"}, Type: datatype.FieldTypeBool},
+		{Name: "subscribers", Path: []string{"subscribers"}, Type: datatype.FieldTypeArray},
+		{Name: "userInfo", Path: []string{"userInfo"}, Type: datatype.FieldTypeJSON},
+		{Name: "websites", Path: []string{"websites"}, Type: datatype.FieldTypeArray},
+	}
+	result := (*MongoDBPlugin)(nil).CheckQueryDefinition(input)
+	if result.Output == nil || len(result.Output.Fields) != 17 {
+		t.Fatalf("session 73 output = %#v", result.Output)
+	}
+	for _, name := range []string{"field_0", "field_6", "field_16"} {
+		if result.Output.GetField(name) == nil {
+			t.Fatalf("session 73 missing output %q: %#v", name, result.Output.Fields)
+		}
+	}
+	if hasMongoDefinitionCode(result, "query_definition_not_checked") || hasMongoDefinitionCode(result, "query_source_field_not_observed") {
+		t.Fatalf("session 73 checks = %#v", result.Checks)
+	}
+}
+
+func TestMongoSavedUnwindProjectionKeepsUnsupportedShapesUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		name, query string
+	}{
+		{name: "unwind options", query: `{"aggregate":"source","pipeline":[{"$unwind":{"path":"$payload","preserveNullAndEmptyArrays":false}},{"$project":{"title":"$payload.title","_id":0}}]}`},
+		{name: "multiple unwind", query: `{"aggregate":"source","pipeline":[{"$unwind":"$payload"},{"$unwind":"$payload.children"},{"$project":{"title":"$payload.title","_id":0}}]}`},
+		{name: "scalar source", query: `{"aggregate":"source","pipeline":[{"$unwind":"$name"},{"$project":{"value":"$name","_id":0}}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := savedMongoDefinition(tc.query)
+			input.Source.Fields = append(input.Source.Fields,
+				datatype.FieldInfo{Name: "payload.title", Path: []string{"payload", "title"}, Type: datatype.FieldTypeString, Nullable: true},
+			)
+			result := (*MongoDBPlugin)(nil).CheckQueryDefinition(input)
+			if !hasMongoDefinitionCode(result, "query_definition_not_checked") {
+				t.Fatalf("result = %#v", result)
+			}
+		})
+	}
+}
+
 func TestMongoSavedProjectionBindingCoverageAndParameters(t *testing.T) {
 	input := savedMongoDefinition(`{"aggregate":{"$param":"collection"},"pipeline":[{"$project":{"label":"$name","_id":0}}]}`)
 	input.Request.Options.Parameters = map[string]interface{}{"collection": "source"}

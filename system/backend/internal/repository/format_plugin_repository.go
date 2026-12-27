@@ -78,6 +78,9 @@ func ApproveFormatDeployment(tx *gorm.DB, engineID uint, manifest format.Externa
 	}
 
 	d := manifest.Descriptor
+	if _, exists := format.GetFormatDescriptor(d.Format); exists && !format.AllowsExternalTableRuntimeOverride(d.Format) {
+		return commonapi.ErrConflict
+	}
 	if engine.EngineType != "geopython_workflow" || engine.RuntimeRegistrar != "addp-geopython" || engine.Capabilities == nil || !reportsFormatRelease(string(*engine.Capabilities), d.ID, d.Version, digest) {
 		return commonapi.ErrConflict
 	}
@@ -110,7 +113,14 @@ func ApproveFormatDeployment(tx *gorm.DB, engineID uint, manifest format.Externa
 }
 
 func WithdrawFormatRelease(tx *gorm.DB, plugin, version string) error {
-	return tx.Table("format_plugin_releases").Where("plugin_id = ? AND release_version = ?", plugin, version).Update("approved", false).Error
+	result := tx.Table("format_plugin_releases").Where("plugin_id = ? AND release_version = ?", plugin, version).Update("approved", false)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 func availableFormatDeployments(db *gorm.DB) *gorm.DB {
