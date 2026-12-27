@@ -129,11 +129,14 @@ class _MemoryIndex:
     def __init__(self):
         self.documents = {}
         self.removed = []
+        self.search_result = None
 
     async def write(self, doc, generation, parts, vectors):
         self.documents[generation] = [f"{generation.hex}_{i}" for i in range(len(parts))]
 
     async def search(self, doc, generation, query, vector):
+        if self.search_result is not None:
+            return list(self.search_result)
         return list(self.documents.get(generation, ())) if query else []
 
     async def remove(self, generation):
@@ -221,3 +224,49 @@ class TestSyntheticPipeline(unittest.IsolatedAsyncioTestCase):
 
             access.revoked = True
             self.assertEqual(await knowledge.search(access, doc, "synthetic"), [])
+
+    async def test_search_rejects_unbound_candidate_before_loading_plaintext(self):
+        seen = []
+
+        def remote(request):
+            seen.append(request.url.path)
+            return httpx.Response(200, headers={"content-length": str(len(PDF))}, content=PDF)
+
+        with patch.object(
+            httpx.AsyncHTTPTransport,
+            "handle_async_request",
+            new=httpx.MockTransport(remote).handle_async_request,
+        ):
+            reader = InternalSourceReader("https://system.invalid")
+            access = _Access(reader)
+            db = _MemoryDatabase()
+            index = _MemoryIndex()
+            doc = Document(1, 9, 4, 7)
+
+            async def parser(check, read, digest):
+                await check()
+                content = await read()
+                return [
+                    {
+                        "text": content.decode().splitlines()[-1],
+                        "location": {
+                            "type": "pdf",
+                            "page": 1,
+                            "bbox": [0, 0, 1, 1],
+                            "source_hash": digest,
+                        },
+                    }
+                ]
+
+            knowledge = Knowledge(db, parser, None, "", index)
+            await knowledge.link(access, doc)
+            reads_before_search = len(seen)
+            index.search_result = ["unrelated-generation_0"]
+
+            with self.assertRaises(PermissionError):
+                await knowledge.search(access, doc, "synthetic")
+
+            # The current digest check is represented by the synthetic access
+            # object without opening the source. An unbound candidate must
+            # still fail before active parts or source content are loaded.
+            self.assertEqual(len(seen), reads_before_search)
