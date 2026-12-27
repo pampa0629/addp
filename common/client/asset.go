@@ -70,6 +70,7 @@ type AssetSummary struct {
 	Name         string      `json:"name"`
 	Description  string      `json:"description"`
 	TypeID       int64       `json:"type_id"`
+	TypeCode     string      `json:"type_code"`
 	TypeName     string      `json:"type_name"`
 	CategoryID   *int64      `json:"category_id,omitempty"`
 	CategoryName string      `json:"category_name,omitempty"`
