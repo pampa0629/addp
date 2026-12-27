@@ -123,6 +123,8 @@ AI 模型接入、在线厂商账号、内网模型服务、模型档案、场�
 - [Manager 向量化概念说明](../manager/docs/向量化概念说明.md)
 - [Manager 向量化能力说明](../manager/docs/向量化能力说明.md)
 
+- [一张图与 Portal 改造规划](plan/一张图与Portal改造规划.md)
+
 ## Workbench 数据服务消费与数据应用主题
 
 从发布契约查到运行端。资产授权与组件查询分别核验。
