@@ -7,7 +7,7 @@ import (
 )
 
 func TestAPIConsumerSourceCIDRMigrationAddsBoundedJSONPolicy(t *testing.T) {
-	data, err := fs.ReadFile(EmbeddedSQL, "sql/000364_iam_api_consumer_source_cidrs.up.sql")
+	data, err := fs.ReadFile(EmbeddedSQL, "sql/000366_iam_api_consumer_source_cidrs.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
