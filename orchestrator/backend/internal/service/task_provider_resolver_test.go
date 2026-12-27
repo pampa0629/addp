@@ -443,3 +443,60 @@ func executionContractJSON(inputSchema string) string {
 func taskCapabilitiesForTest(taskType string, deprecated bool, _ string) string {
 	return string(*capabilityJSONForTest(taskType, deprecated))
 }
+
+func TestCity3DProfilesKeepDatasetBindingsAndHeightPolicy(t *testing.T) {
+	const locator = `{"type":"string","format":"resource-locator"}`
+	const resource = `{"type":"object","required":["locator"],"properties":{"locator":` + locator + `},"additionalProperties":false}`
+	const contract = `{
+		"input_schema":{"type":"object","additionalProperties":false,"properties":%s},
+		"input_defaults":{},"input_ui_schema":{},
+		"output_schema":{"type":"object","additionalProperties":false,"properties":%s}
+	}`
+	registry := taskProviderResolverForTest(t, map[uint]string{
+		201: fmt.Sprintf(contract,
+			`{"source_resource":`+resource+`}`,
+			`{"buildings":{"type":"object","required":["resource"],"properties":{"resource":`+resource+`}}}`),
+		202: fmt.Sprintf(contract,
+			`{"building":{"type":"object","required":["source_resource","height_strategy"],"properties":{"source_resource":`+resource+`,"height_strategy":{"type":"string","enum":["dsm_dtm","footprint_heuristic"]},"height_confidence":{"type":"string","enum":["measured","low"]},"dsm_resource":`+resource+`},"additionalProperties":false}}`,
+			`{"mesh":{"type":"object","required":["resource"],"properties":{"resource":`+resource+`}}}`),
+		203: fmt.Sprintf(contract,
+			`{"source_resource":`+resource+`,"image_resource":`+resource+`}`,
+			`{"textured":{"type":"object","required":["resource"],"properties":{"resource":`+resource+`}}}`),
+		204: fmt.Sprintf(contract,
+			`{"source_resource":`+resource+`}`,
+			`{"html":{"type":"object","required":["resource"],"properties":{"resource":`+resource+`}}}`),
+	})
+	profiles := []struct {
+		name, rgb, buildings, dsm, heightStrategy, confidence string
+	}{
+		{name: "city3d-kowloon", rgb: "addp://kowloon/rgb", buildings: "addp://kowloon/buildings", dsm: "addp://kowloon/dsm", heightStrategy: "dsm_dtm", confidence: "measured"},
+		{name: "city3d-taipei", rgb: "addp://taipei/rgb", buildings: "addp://taipei/buildings", dsm: "", heightStrategy: "footprint_heuristic", confidence: "low"},
+	}
+	for _, profile := range profiles {
+		t.Run(profile.name, func(t *testing.T) {
+			buildingInput := map[string]interface{}{
+				"source_resource":   map[string]interface{}{"locator": "{{identify.outputs.buildings.resource.locator}}"},
+				"height_strategy":   profile.heightStrategy,
+				"height_confidence": profile.confidence,
+			}
+			if profile.dsm != "" {
+				buildingInput["dsm_resource"] = map[string]interface{}{"locator": profile.dsm}
+			}
+			steps := models.Steps{
+				{ID: "identify", Name: "建筑识别", Provider: "develop", TaskType: "workflow", TaskID: 201, Parameters: map[string]interface{}{"source_resource": map[string]interface{}{"locator": profile.buildings}}},
+				{ID: "blocks", Name: "建筑拉伸", Provider: "develop", TaskType: "workflow", TaskID: 202, DependsOn: []string{"identify"}, Parameters: map[string]interface{}{"building": buildingInput}},
+				{ID: "roof", Name: "建筑贴图", Provider: "develop", TaskType: "workflow", TaskID: 203, DependsOn: []string{"blocks", "identify"}, Parameters: map[string]interface{}{
+					"source_resource": map[string]interface{}{"locator": "{{blocks.outputs.mesh.resource.locator}}"},
+					"image_resource":  map[string]interface{}{"locator": profile.rgb},
+				}},
+				{ID: "viewer", Name: "导出网页", Provider: "develop", TaskType: "workflow", TaskID: 204, DependsOn: []string{"roof"}, Parameters: map[string]interface{}{"source_resource": map[string]interface{}{"locator": "{{roof.outputs.textured.resource.locator}}"}}},
+			}
+			if err := registry.ValidateStepTaskReferences(context.Background(), 7, steps); err != nil {
+				t.Fatalf("profile bindings rejected: %v", err)
+			}
+			if profile.heightStrategy == "footprint_heuristic" && profile.confidence != "low" {
+				t.Fatal("RGB-only profile must declare low height confidence")
+			}
+		})
+	}
+}
