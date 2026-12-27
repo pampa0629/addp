@@ -2595,6 +2595,16 @@ class BuildRegistrationTest(unittest.TestCase):
                                         for error in MODULE.validate_registration(self.repository)))
             workflow.write_text(original)
 
+    def test_selector_jobs_allow_runner_startup_jitter(self):
+        for filename, job in (("platform-ci", "platform-build-scope"), ("release-and-t2-gates", "selection")):
+            workflow = (SCRIPT.parents[2] / f".github/workflows/{filename}.yml").read_text()
+            match = re.search(
+                rf"(?ms)^  {re.escape(job)}:\n.*?^    timeout-minutes: (\d+)\s*$",
+                workflow,
+            )
+            self.assertIsNotNone(match, filename)
+            self.assertGreaterEqual(int(match.group(1)), 10, filename)
+
     def test_platform_checkout_and_image_selection_precede_preflight(self):
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         original = workflow.read_text()
