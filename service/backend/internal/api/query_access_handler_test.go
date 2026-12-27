@@ -49,10 +49,12 @@ func TestQueryMemberAccessRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	protocols := []byte(`{"rest_api":{"enabled":true,"formats":["json","csv"]},"ogc_features":{"enabled":true}}`)
-	if err := db.Exec("INSERT INTO service.query_services (id,tenant_id,service_name,status,public_access,protocols,created_by) VALUES (1,7,'private','active',0,?,1),(2,7,'other','active',0,?,1),(3,8,'foreign','active',0,?,1),(4,7,'public','active',1,?,1)", protocols, protocols, protocols, protocols).Error; err != nil {
+	ogcOnlyProtocols := []byte(`{"ogc_features":{"enabled":true}}`)
+	if err := db.Exec("INSERT INTO service.query_services (id,tenant_id,service_name,status,public_access,protocols,created_by) VALUES (1,7,'private','active',0,?,1),(2,7,'other','active',0,?,1),(3,8,'foreign','active',0,?,1),(4,7,'public','active',1,?,1),(5,7,'ogc-only','active',0,?,1)", protocols, protocols, protocols, protocols, ogcOnlyProtocols).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("UPDATE service.query_services SET config_type='table', engine_id=91, table_name='source53',data_config=? WHERE id=1", []byte(`{"allowed_fields":["id","geom"],"stable_key":["id"],"source_snapshot":{"dependency_hash":"test-53","source":{"item_id":53},"table":{"fields":[{"name":"id","type":"bigint"},{"name":"geom","type":"geometry"},{"name":"private_note","type":"string"}]},"spatial":{"primary_geometry_column":"geom","geometry_columns":[{"name":"geom"}]}}}`)).Error; err != nil {
+	dataConfig := []byte(`{"allowed_fields":["id","geom"],"stable_key":["id"],"source_snapshot":{"dependency_hash":"test-53","source":{"item_id":53},"table":{"fields":[{"name":"id","type":"bigint"},{"name":"geom","type":"geometry"},{"name":"private_note","type":"string"}]},"spatial":{"primary_geometry_column":"geom","geometry_columns":[{"name":"geom"}]}}}`)
+	if err := db.Exec("UPDATE service.query_services SET config_type='table', engine_id=91, table_name='source53',data_config=? WHERE id IN (1,5)", dataConfig).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&models.ApplicationManager{TenantID: 7, ServiceType: "query", ServiceID: 1, MembershipID: 4}).Error; err != nil {
@@ -133,6 +135,8 @@ func TestQueryMemberAccessRoutes(t *testing.T) {
 	call("GET", features, "", "", 401)
 	call("GET", "/ogc/features/public", "", "", 200)
 	call("GET", features, "publisher", "", 200)
+	call("GET", "/ogc/features/ogc-only", "publisher", "", 200)
+	call("POST", "/api/query/ogc-only/query", "publisher", "{}", 501)
 	call("GET", features, owner, "", 403)
 	call("GET", "/ogc/features/foreign", "publisher", "", 403)
 	call("GET", grants, "publisher", "", 403)

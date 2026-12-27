@@ -216,7 +216,16 @@ def _seat(node, height, axle, track):
     node['translation'][1] = (fl + fr + bl + br) / 4
 
 
-def compose(base_path, layer_path):
+def compose(base_path, layer_path, options=None):
+    if options is None:
+        options = {}
+    if not isinstance(options, dict) or options.keys() - {'ground_clearance_m'}:
+        raise ValueError("Invalid scene compose options")
+    clearance = options.get('ground_clearance_m', GROUND_CLEARANCE_M)
+    if (type(clearance) not in (int, float) or not math.isfinite(float(clearance))
+            or not 0 <= float(clearance) <= 1):
+        raise ValueError("ground_clearance_m must be between 0 and 1 metre")
+    clearance = float(clearance)
     base, binary, frame = _read(base_path)
     layer, extra, source = _read(layer_path)
     if source['crs'] != frame['crs']:
@@ -281,12 +290,13 @@ def compose(base_path, layer_path):
     # Keep every draped/relative layer a small, explicit distance above the
     # orthophoto. This removes depth-buffer competition between coplanar faces
     # while remaining visually imperceptible at city scale.
-    if has_aerial and not drape and 'datum_offset_m' not in source:
-        root['translation'] = [0.0, GROUND_CLEARANCE_M, 0.0]
-        root['extras'] = dict(source, vertical_clearance_m=GROUND_CLEARANCE_M)
+    if has_aerial and not drape and 'datum_offset_m' not in source and clearance:
+        root['translation'] = [0.0, clearance, 0.0]
+        root['extras'] = dict(source, vertical_clearance_m=clearance)
     base['nodes'].append(root)
     frame.setdefault('layers', []).append(kind)
     base['buffers'][0]['byteLength'] = len(binary) + len(extra)
     facts = dict(crs=frame['crs'], origin_m=frame['origin_m'], layer=kind, root_count=len(children),
-                 translation_m=[dx, dy, dz], terrain_placed=drape)
+                 translation_m=[dx, dy, dz], terrain_placed=drape,
+                 ground_clearance_m=clearance if has_aerial and not drape and 'datum_offset_m' not in source else 0.0)
     return base, binary + extra, facts

@@ -73,6 +73,9 @@
           </el-descriptions-item>
         </el-descriptions>
       </el-card>
+      <el-card v-if="service?.consumer_impact" :header="t('service.consumerImpact.title')">
+        <ConsumerImpact :impact="service.consumer_impact" />
+      </el-card>
     </template>
     <template #configuration>
       <ServiceSourceGrant v-if="service.config_type === 'table'" kind="query" :service="service" :engine-id="service.engine_id" :item-id="sourceSnapshot?.source?.item_id" />
@@ -378,6 +381,7 @@
 import ServiceSourceGrant from '../components/ServiceSourceGrant.vue'
 import ServiceDetail from '../components/ServiceDetail.vue'
 import ServiceStatus from '../components/ServiceStatus.vue'
+import ConsumerImpact from '../components/ConsumerImpact.vue'
 
 import ParameterValueInput from '../../../../common-frontend/basic/src/components/ParameterValueInput.vue'
 import ParameterCaption from '../../../../common-frontend/basic/src/components/ParameterCaption.vue'

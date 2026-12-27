@@ -445,17 +445,22 @@ type APIConsumerCredentialValidationResponse struct {
 	ServiceGrants      []APIConsumerServiceReference `json:"service_grants"`
 	RateLimitPerMinute int                           `json:"rate_limit_per_minute"`
 	ExpiresAt          *time.Time                    `json:"expires_at,omitempty"`
+	AllowedSourceCIDRs []string                      `json:"allowed_source_cidrs,omitempty"`
 }
 
 func (c *SystemServiceClient) ValidateAPIConsumerCredential(
 	ctx context.Context,
 	keyHash string,
+	sourceIP ...string,
 ) (*APIConsumerCredentialValidationResponse, error) {
 	if strings.TrimSpace(keyHash) == "" {
 		return nil, errors.New("API consumer credential hash is required")
 	}
 	var response APIConsumerCredentialValidationResponse
 	path := "/api/v1/system/runtime/api-consumer-credentials/validate?key_hash=" + url.QueryEscape(keyHash)
+	if len(sourceIP) > 0 && strings.TrimSpace(sourceIP[0]) != "" {
+		path += "&source_ip=" + url.QueryEscape(strings.TrimSpace(sourceIP[0]))
+	}
 	if err := c.doPlatformJSON(ctx, http.MethodGet, path, nil, &response); err != nil {
 		return nil, err
 	}

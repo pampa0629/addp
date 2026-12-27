@@ -74,6 +74,22 @@ func (r *APIConsumerRepository) CreateCredential(credential *models.APIConsumerC
 	return r.db.Create(credential).Error
 }
 
+func (r *APIConsumerRepository) CreateCredentialWithAudit(
+	ctx context.Context,
+	credential *models.APIConsumerCredential,
+	audit func(*gorm.DB) error,
+) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(credential).Error; err != nil {
+			return err
+		}
+		if audit != nil {
+			return audit(tx)
+		}
+		return nil
+	})
+}
+
 func (r *APIConsumerRepository) FindCredentials(consumerID uint) ([]models.APIConsumerCredential, error) {
 	var credentials []models.APIConsumerCredential
 	err := r.db.Where("api_consumer_id = ?", consumerID).
@@ -88,19 +104,72 @@ func (r *APIConsumerRepository) UpdateCredentialLastUsed(id uint) error {
 }
 
 func (r *APIConsumerRepository) RevokeCredential(consumerID, credentialID, revokedBy uint) error {
+	return r.RevokeCredentialWithAudit(context.Background(), consumerID, credentialID, revokedBy, nil)
+}
+
+func (r *APIConsumerRepository) RevokeCredentialWithAudit(
+	ctx context.Context,
+	consumerID, credentialID, revokedBy uint,
+	audit func(*gorm.DB, *models.APIConsumerCredential) error,
+) error {
 	now := time.Now().UTC()
-	result := r.db.Model(&models.APIConsumerCredential{}).
-		Where("id = ? AND api_consumer_id = ? AND status = ?", credentialID, consumerID, "active").
-		Updates(map[string]any{
-			"status": "revoked", "revoked_at": now, "revoked_by_principal_id": revokedBy,
-		})
-	if result.Error != nil {
-		return result.Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var credential models.APIConsumerCredential
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND api_consumer_id = ? AND status = ?", credentialID, consumerID, "active").
+			First(&credential).Error; err != nil {
+			return commonrepo.WrapDBError(err)
+		}
+		if err := tx.Model(&models.APIConsumerCredential{}).
+			Where("id = ? AND api_consumer_id = ? AND status = ?", credentialID, consumerID, "active").
+			Updates(map[string]any{
+				"status": "revoked", "revoked_at": now, "revoked_by_principal_id": revokedBy,
+			}).Error; err != nil {
+			return err
+		}
+		credential.Status = "revoked"
+		credential.RevokedAt = &now
+		credential.RevokedByPrincipalID = &revokedBy
+		if audit != nil {
+			return audit(tx, &credential)
+		}
+		return nil
+	})
+}
+
+func (r *APIConsumerRepository) UpdateCredentialPolicyWithAudit(
+	ctx context.Context,
+	consumerID, credentialID uint,
+	updates map[string]any,
+	audit func(*gorm.DB, *models.APIConsumerCredential, *models.APIConsumerCredential) error,
+) (*models.APIConsumerCredential, error) {
+	var updated models.APIConsumerCredential
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var before models.APIConsumerCredential
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND api_consumer_id = ? AND status = ?", credentialID, consumerID, "active").
+			First(&before).Error; err != nil {
+			return commonrepo.WrapDBError(err)
+		}
+		if len(updates) > 0 {
+			if err := tx.Model(&models.APIConsumerCredential{}).
+				Where("id = ? AND api_consumer_id = ? AND status = ?", credentialID, consumerID, "active").
+				Updates(updates).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Where("id = ?", credentialID).First(&updated).Error; err != nil {
+			return err
+		}
+		if audit != nil {
+			return audit(tx, &before, &updated)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	if result.RowsAffected != 1 {
-		return commonrepo.WrapDBError(gorm.ErrRecordNotFound)
-	}
-	return nil
+	return &updated, nil
 }
 
 func (r *APIConsumerRepository) FindCredentialWithConsumer(

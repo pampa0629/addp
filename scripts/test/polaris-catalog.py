@@ -51,8 +51,9 @@ if sys.argv[1] == "create":
             "properties": {"format-version": "2"}})
 table = request("GET", tables + "/observations")
 metadata = table["metadata"]
-if sys.argv[1] == "projection-reader":
-    for table in ("projections", "decimal_stats"):
+if sys.argv[1] in ("projection-reader", "decimal-reader"):
+    tables_to_grant = ("projections", "decimal_stats") if sys.argv[1] == "projection-reader" else ("decimal_stats",)
+    for table in tables_to_grant:
         for privilege in ("TABLE_READ_PROPERTIES", "TABLE_READ_DATA"):
             request("PUT", management + "/lake-fixture/catalog-roles/table_reader/grants", {
                 "type": "table", "namespace": ["science"], "tableName": table, "privilege": privilege})
@@ -191,3 +192,9 @@ if sys.argv[1] == "reader":
     print("Verified reader can discover science.observations with sibling excluded")
     receipt.write_text(json.dumps({"client_id": credentials["clientId"], "client_secret": credentials["clientSecret"],
                                    "sibling": sibling["metadata-location"], "table_uuid": metadata["table-uuid"]}))
+if sys.argv[1] == "decimal-reader":
+    role_path = management + "/lake-fixture/catalog-roles"
+    for privilege in ("TABLE_READ_PROPERTIES", "TABLE_READ_DATA"):
+        request("PUT", role_path + "/table_reader/grants", {
+            "type": "table", "namespace": ["science"], "tableName": "decimal_stats", "privilege": privilege})
+    print("Verified reader can access the Decimal table after fixture creation")

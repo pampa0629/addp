@@ -1,6 +1,6 @@
 schema_version: addp.permission_manifest/v1
 owner_module: system
-manifest_version: 56
+manifest_version: 57
 permissions:
   - key: audit.event.create
     allowed_scope_types: [platform]
@@ -146,6 +146,14 @@ permissions:
     status: active
     name_i18n_key: permissions.iam.api_consumer_credential.revoke.name
     description_i18n_key: permissions.iam.api_consumer_credential.revoke.description
+  - key: iam.api_consumer_credential.update
+    allowed_scope_types: [tenant]
+    risk_level: medium
+    tenant_customizable: false
+    delegable: false
+    status: active
+    name_i18n_key: permissions.iam.api_consumer_credential.update.name
+    description_i18n_key: permissions.iam.api_consumer_credential.update.description
   - key: iam.api_consumer_runtime.read
     allowed_scope_types: [platform]
     risk_level: low

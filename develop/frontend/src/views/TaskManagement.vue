@@ -27,8 +27,8 @@
       <div class="toolbar-right">
         <!-- 筛选器 -->
         <el-select v-model="filters.production" style="width: 158px" :aria-label="t('develop.releases.title')">
-          <el-option v-for="state in ['all','online','offline','unpublished']" :key="state" :value="state"
-            :label="t('develop.releases.' + (state === 'offline' ? 'withdrawn' : state))" />
+          <el-option v-for="state in ['all','online','offline','unpublished','changed']" :key="state" :value="state"
+            :label="t('develop.releases.' + (state === 'offline' ? 'withdrawn' : state === 'changed' ? 'changedFilter' : state))" />
         </el-select>
         <el-input
           v-model="filters.keyword"

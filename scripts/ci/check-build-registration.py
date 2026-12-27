@@ -437,6 +437,12 @@ def checks_merge_parents(steps: list[str]) -> bool:
     ]
 
 
+def without_metadata_steps(job: str) -> str:
+    """Exclude explicitly marked observability steps from structural checks."""
+    blocks = re.split(r"(?m)(?=^      - )", job)
+    return "".join(block for block in blocks if "ADDP_CI_META_ONLY: true" not in block)
+
+
 def validate_registration(repository: Path) -> list[str]:
     compile_script = (repository / "scripts/build/compile.sh").read_text(encoding="utf-8")
     image_script = (repository / "scripts/build/build-images.sh").read_text(encoding="utf-8")
@@ -706,7 +712,8 @@ def validate_registration(repository: Path) -> list[str]:
             "            full|documentation) ;;",
             "            *) echo \"::error::Platform scope selection did not return full or documentation.\"; exit 1 ;;",
         )
-        scope_conditions = re.findall(r"(?m)^ +(?:if|needs|continue-on-error):.*$", scope_job)
+        structural_scope_job = without_metadata_steps(scope_job)
+        scope_conditions = re.findall(r"(?m)^ +(?:if|needs|continue-on-error):.*$", structural_scope_job)
         if (any(line not in scope_job.splitlines() for line in scope_expected)
             or scope_conditions not in ([], ["        if: github.event_name == 'schedule'"])):
             errors.append("Platform CI must run and validate the shared scope before build runners are allocated")

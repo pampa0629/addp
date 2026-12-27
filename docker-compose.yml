@@ -1385,6 +1385,13 @@ services:
       - portal-backend
     restart: unless-stopped
 
+  onemap-frontend:
+    image: ${REGISTRY:-localhost:5001}/addp-onemap-frontend:${IMAGE_TAG:-latest}
+    container_name: onemap-frontend
+    networks:
+      - addp-network
+    restart: unless-stopped
+
   # ==================== Graph 模块 ====================
 
   graph-backend:
@@ -1591,6 +1598,7 @@ services:
       - AGENT_URL=http://agent-backend:8190
       - GRAPH_URL=http://graph-backend:8186
       - GATEWAY_SERVICE_CLIENT_SECRET=${GATEWAY_SERVICE_CLIENT_SECRET}
+      - GATEWAY_TRUSTED_PROXIES=${GATEWAY_TRUSTED_PROXIES:-127.0.0.1,::1}
       - GIN_MODE=release
     volumes:
       - ${ADDP_RUNTIME_LOG_ROOT:-./logs/runtime}:/var/log/addp
@@ -1637,6 +1645,7 @@ services:
       - inference-frontend
       - workbench-frontend
       - knowledge-frontend
+      - onemap-frontend
       - ontology-frontend
     restart: unless-stopped
     healthcheck:

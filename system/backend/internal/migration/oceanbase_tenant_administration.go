@@ -25,7 +25,7 @@ var oceanBaseTenantAdministrationProtectedTables = map[string]string{
 	"tenants":                         "id",
 }
 
-//go:embed oceanbase_tenant_administration/*.sql
+//go:embed oceanbase_tenant_administration/[a-z]*.sql
 var oceanBaseTenantAdministrationSQL embed.FS
 
 // PrepareOceanBaseTenantAdministration installs the checked runtime mutations.

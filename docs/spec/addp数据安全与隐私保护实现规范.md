@@ -213,7 +213,7 @@ security.audit.read
 
 精确项归 `security/authorization/permissions.yaml`，均限 Tenant。治理用 tenant.security_manager，原值申请用 tenant.protected_data_requester 或同权限租户角色。Runtime 只授固定 Owner Service，update 仅推进自身单调 checkpoint。
 
-管理 API 只认 canonical Bearer Tenant AuthContext，不收 Internal API Key、X-Tenant-ID、自报身份或 Cookie。Runtime Tenant 与 OAuth Client 由各 Owner 的 Tenant Service Token 派生：addp-manager、addp-transfer、addp-develop、addp-service、addp-graph。[五方屏障][doc1]。
+管理 API 只认 canonical Bearer Tenant AuthContext，不收 Internal API Key、X-Tenant-ID、自报身份或 Cookie。Runtime Tenant 与 OAuth Client 由各 Owner 的 Tenant Service Token 派生：addp-manager、addp-transfer、addp-develop、addp-service、addp-graph；启用知识库正文保护的部署额外启用 addp-knowledge。[五方屏障][doc1]。
 
 所有公开 API 必须使用中英双语 Swagger 注解，声明 `x-addp-auth-mode`、`x-addp-required-permissions`、完整请求/响应 DTO 与 `400|401|403|404|409|500|503` 中实际可能状态。Runtime 调用方必须依据 HTTP 状态和稳定 `error_code` 分支，不解析本地化 `error` 文案。实施后必须通过：
 

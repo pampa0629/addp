@@ -22,7 +22,7 @@ BASE = "/api/v1/knowledge/libraries"
 PATH = "水利/库区 #1.pdf"
 
 
-def context(member, tenant, permissions):
+def context(member, tenant, permissions, organization=None):
     start = "2026-01-01T00:00:00Z"
     return {
         "schema_version": "addp.auth_context/v1",
@@ -35,7 +35,7 @@ def context(member, tenant, permissions):
             "step_up_expires_at": None,
         },
         "client": {"client_id": None, "audiences": ["addp.api"], "scope_mode": "unrestricted", "scopes": []},
-        "organization": {"departments": [], "project_groups": []},
+        "organization": organization or {"departments": [], "project_groups": []},
         "authorization": {
             "authorization_version": "3",
             "role_assignments": [
@@ -112,6 +112,7 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             1: set(PERMISSION_KEYS) | {"iam.tenant_membership.read", "meta.catalog.read"},
             2: set(PERMISSION_KEYS) | {"meta.catalog.read"},
         }
+        self.organization = {}
         self.tenant = 1
         self.allowed = {1}
         self.data = b"%PDF-1.4\nFriday"
@@ -294,7 +295,10 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(202, json={"taskUid": 1})
         member = self.tokens[auth]
         if (host, path) == ("system.invalid", "/api/v1/system/auth/context"):
-            return httpx.Response(200, json=context(member, self.tenant, self.permissions[member]))
+            return httpx.Response(
+                200,
+                json=context(member, self.tenant, self.permissions[member], self.organization.get(member)),
+            )
         if host == "system.invalid" and path.startswith("/api/v1/system/tenant/memberships/"):
             self.assertEqual(member, 1)
             if path.endswith("/2"):
@@ -364,6 +368,23 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         await self.call(1, "PUT", self.library + "/join-requests/2", 200, json={"status": "approved"})
         self.assertEqual((await self.call(2, "GET", BASE, 200)).json()["total"], 1)
         self.assertEqual((await self.call(1, "GET", self.library + "/join-requests", 200)).json(), [])
+
+    async def test_organization_facts_do_not_bypass_explicit_membership(self):
+        organization = {
+            "departments": [{"id": "71", "name": "同一部门"}],
+            "project_groups": [{"id": "81", "name": "同一项目组"}],
+        }
+        self.organization = {1: organization, 2: organization}
+        empty = {"data": [], "total": 0, "page": 1, "page_size": 20, "total_pages": 0}
+
+        # Sharing System organization facts does not create a Knowledge
+        # membership. The account must use the explicit join workflow first.
+        self.assertEqual((await self.call(2, "GET", BASE, 200)).json(), empty)
+        await self.call(2, "POST", self.library + "/join-requests", 201)
+        self.assertEqual((await self.call(2, "GET", BASE, 200)).json(), empty)
+
+        await self.call(1, "PUT", self.library + "/join-requests/2", 200, json={"status": "approved"})
+        self.assertEqual((await self.call(2, "GET", BASE, 200)).json()["total"], 1)
 
     async def test_library_editor_role_and_directory_tree(self):
         await self.call(2, "GET", self.library + "/directories", 403)

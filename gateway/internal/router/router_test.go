@@ -173,6 +173,41 @@ func TestPublishedConsumerMiddlewareCoversQueryAndWMS(t *testing.T) {
 	}
 }
 
+func TestPublishedProxyOverwritesClientIPHeaderForDownstreamRevalidation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var receivedSourceIP string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedSourceIP = r.Header.Get("X-ADDP-Client-IP")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	serviceHandler := registeredModuleHandler("service", &fakeModuleProxyLookup{
+		proxies: map[string]*proxy.ServiceProxy{"service": proxy.NewServiceProxy(upstream.URL)},
+	})
+	router := gin.New()
+	router.GET("/proxy", serviceHandler)
+	gateway := httptest.NewServer(router)
+	defer gateway.Close()
+
+	request, err := http.NewRequest(http.MethodGet, gateway.URL+"/proxy", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("X-ADDP-Client-IP", "203.0.113.77")
+	request.Header.Set("X-Forwarded-For", "198.51.100.22")
+	response, err := gateway.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusNoContent)
+	}
+	if receivedSourceIP != "198.51.100.22" {
+		t.Fatalf("downstream source IP = %q, want trusted ClientIP", receivedSourceIP)
+	}
+}
+
 func TestCatalogReadSwitchesOnlyBeforeDispatch(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const entries = "/api/v1/catalog/entries"

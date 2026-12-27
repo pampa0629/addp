@@ -199,7 +199,7 @@ func (s *EngineService) bindReplica(source *models.Engine, b *models.DorisReplic
 		}
 		var err error
 		var added bool
-		replica, added, err = s.create(&models.EngineCreateRequest{EngineType: "doris", Name: b.Name, Description: b.Description, ConnectionInfo: b.ConnectionInfo}, actor, tenant, &source.ID)
+		replica, added, err = s.create(&models.EngineCreateRequest{EngineType: "doris", Name: b.Name, Description: b.Description, ConnectionInfo: b.ConnectionInfo, CreatedByMembershipID: source.CreatedByMembershipID}, actor, tenant, &source.ID)
 		if err != nil {
 			return 0, "", err
 		}

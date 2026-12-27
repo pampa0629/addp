@@ -253,6 +253,42 @@ func TestLatestTaskExecutionSummaries(t *testing.T) {
 	runLatestTaskExecutionCases(t, newQueryExecutionTestDB(t))
 }
 
+func TestLatestTaskExecutionSummariesStayWithinCurrentActor(t *testing.T) {
+	db := newQueryExecutionTestDB(t)
+	task := createQueryExecutionTestTask(t, db)
+	sourceID := commonExecution.NewSourceTaskIDFromUint(task.ID)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	triggeredA, triggeredB := 9, 10
+	principalA, principalB := int64(9), int64(10)
+	membership := int64(1)
+	version := int64(1)
+	runs := []commonExecution.TaskExecution{
+		{TenantID: 7, ExecutionID: "actor-a-old", Module: commonExecution.ModuleDevelop, TaskType: commonExecution.TaskTypeQuery, Source: commonExecution.ModuleDevelop, SourceTaskID: sourceID, Status: commonExecution.ExecutionStatusSuccess, TriggerType: commonExecution.TriggerTypeManual, TriggeredBy: &triggeredA, ActorPrincipalID: &principalA, ActorTenantMembershipID: &membership, IssuedAuthorizationVersion: &version, CreatedAt: now.Add(-time.Minute), UpdatedAt: now},
+		{TenantID: 7, ExecutionID: "actor-b-new", Module: commonExecution.ModuleDevelop, TaskType: commonExecution.TaskTypeQuery, Source: commonExecution.ModuleDevelop, SourceTaskID: sourceID, Status: commonExecution.ExecutionStatusSuccess, TriggerType: commonExecution.TriggerTypeManual, TriggeredBy: &triggeredB, ActorPrincipalID: &principalB, ActorTenantMembershipID: &membership, IssuedAuthorizationVersion: &version, CreatedAt: now, UpdatedAt: now},
+		{TenantID: 7, ExecutionID: "actor-a-latest", Module: commonExecution.ModuleDevelop, TaskType: commonExecution.TaskTypeQuery, Source: commonExecution.ModuleDevelop, SourceTaskID: sourceID, Status: commonExecution.ExecutionStatusSuccess, TriggerType: commonExecution.TriggerTypeManual, TriggeredBy: &triggeredA, ActorPrincipalID: &principalA, ActorTenantMembershipID: &membership, IssuedAuthorizationVersion: &version, CreatedAt: now.Add(time.Second), UpdatedAt: now},
+	}
+	for i := range runs {
+		if err := db.Create(&runs[i]).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	items := []models.DevTask{{ID: task.ID, TenantID: task.TenantID, DevType: task.DevType}}
+	repo := NewDevTaskRepository(db)
+	if err := repo.PopulateLatestExecutionsForActor(items, 7, principalA, membership, version, commonExecution.TaskTypeQuery); err != nil {
+		t.Fatal(err)
+	}
+	if items[0].LastExecutionID == nil || *items[0].LastExecutionID != "actor-a-latest" {
+		t.Fatalf("actor A latest execution = %#v, want actor-a-latest", items[0])
+	}
+	if err := repo.PopulateLatestExecutionsForActor(items, 7, principalB, membership, version, commonExecution.TaskTypeQuery); err != nil {
+		t.Fatal(err)
+	}
+	if items[0].LastExecutionID == nil || *items[0].LastExecutionID != "actor-b-new" {
+		t.Fatalf("actor B latest execution = %#v, want actor-b-new", items[0])
+	}
+}
+
 func runLatestTaskExecutionCases(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	tenant := int(time.Now().UnixNano()%100000000 + 50000)

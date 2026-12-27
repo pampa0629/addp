@@ -16,9 +16,9 @@ import (
 )
 
 const mysqlIAMFoundationOwner = "system_iam_foundation"
-const mysqlIAMFoundationVersion int64 = 52
+const mysqlIAMFoundationVersion int64 = 53
 
-//go:embed mysql_iam/*.sql mysql_module_registry/*.sql mysql_engine_catalog/*.sql mysql_target_locks/*.sql mysql_source_grant_catalog/*.sql mysql_engine_delegations/*.sql mysql_cleanup/*.sql mysql_execution_authorization/*.sql mysql_search_authorization/*.sql oceanbase_iam/*.sql
+//go:embed mysql_iam/[0-9]*.sql mysql_module_registry/[0-9]*.sql mysql_engine_catalog/[0-9]*.sql mysql_target_locks/[0-9]*.sql mysql_source_grant_catalog/[0-9]*.sql mysql_engine_delegations/[0-9]*.sql mysql_cleanup/[0-9]*.sql mysql_execution_authorization/[0-9]*.sql mysql_search_authorization/[0-9]*.sql oceanbase_iam/[0-9]*.sql
 var mysqlIAMFoundationSQL embed.FS
 
 // RequireMySQLIAMFoundation checks the installed owner revision without DDL.
@@ -128,7 +128,7 @@ func MigrateMySQLSourceGrantCatalog(db *gorm.DB) error {
 }
 
 const mysqlEngineCatalogOwner = "system_engine_catalog"
-const mysqlEngineCatalogVersion int64 = 6
+const mysqlEngineCatalogVersion int64 = 7
 
 func MigrateMySQLEngineCatalog(db *gorm.DB) error {
 	return migrateSystemMySQL(db, mysqlEngineCatalogOwner, mysqlEngineCatalogVersion, "mysql_engine_catalog", nil)

@@ -88,7 +88,7 @@ def redeem_iceberg_page(tenant_id, execution_id, reference):
     response = requests.post(base + '/api/v1/system/engine-access/iceberg-reads/redeem',
                              headers={'Authorization': 'Bearer ' + _service_token_source().token(tenant_id)},
                              json={'execution_id': execution_id, 'reference': reference,
-                                   'owner_client_id': 'addp-develop', 'supports_field_selection': True, 'supports_aggregation': True, 'integer_stats': 'integer-stats/v1', 'max_group_keys': 2**31 - 1, 'max_filter_groups': 2**31 - 1},
+                                   'owner_client_id': 'addp-develop', 'supports_field_selection': True, 'supports_aggregation': True, 'integer_stats': 'integer-stats/v1', 'decimal_stats': 'decimal-stats/v1', 'max_group_keys': 2**31 - 1, 'max_filter_groups': 2**31 - 1},
                              allow_redirects=False, timeout=10)
     if response.status_code != 200:
         status = response.status_code

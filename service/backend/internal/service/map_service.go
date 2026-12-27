@@ -71,6 +71,17 @@ func NewMapService(db *gorm.DB, system *client.SystemServiceClient, meta *client
 
 func (s *MapService) URL(name string) string { return s.origin + "/wms/" + name }
 
+// PublishedIDByName resolves the tenant-scoped published identity before the
+// invocation grant is checked. It lets the outer Gateway usage event retain a
+// stable service ID for denied API Consumer calls as well.
+func (s *MapService) PublishedIDByName(ctx context.Context, tenant uint, name string) (uint, error) {
+	var row models.MapService
+	if err := s.db.WithContext(ctx).Select("id").Where("tenant_id = ? AND name = ? AND published = ?", tenant, name, true).Take(&row).Error; err != nil {
+		return 0, err
+	}
+	return row.ID, nil
+}
+
 // List also exposes published WMS summaries to callers and existing
 // application operators. Never project source identifiers in these rows.
 func (s *MapService) List(ctx context.Context, tenant uint, invoke bool) ([]models.MapService, error) {

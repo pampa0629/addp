@@ -176,6 +176,39 @@ func TestValidateStepTaskReferencesAcceptsOnlyDeclaredTypeCompatibleOutputs(t *t
 	}
 }
 
+func TestValidateStepTaskReferencesFreezesWriteTargetNameAndMode(t *testing.T) {
+	registry := taskProviderResolverForTest(t, map[uint]string{
+		2: `{
+			"input_schema":{"type":"object","additionalProperties":false},"input_defaults":{},"input_ui_schema":{},
+			"output_schema":{"type":"object","properties":{"locator":{"type":"string"}},"additionalProperties":false}
+		}`,
+		1: `{
+			"input_schema":{"type":"object","properties":{"target":{"type":"object","properties":{"parent_locator":{"type":"string"},"name":{"type":"string"},"write_mode":{"type":"string","enum":["create","overwrite"]}},"additionalProperties":false}},"additionalProperties":false},
+			"input_defaults":{},"input_ui_schema":{},"output_schema":{"type":"object","additionalProperties":false}
+		}`,
+	})
+	base := models.Step{ID: "write", Name: "Write", Provider: "develop", TaskType: "workflow", TaskID: 1, DependsOn: []string{"source"},
+		Parameters: map[string]interface{}{"target": map[string]interface{}{"parent_locator": "{{source.outputs.locator}}", "name": "scene.glb", "write_mode": "create"}}}
+	source := models.Step{ID: "source", Name: "Source", Provider: "develop", TaskType: "workflow", TaskID: 2}
+	if err := registry.ValidateStepTaskReferences(context.Background(), 7, models.Steps{source, base}); err != nil {
+		t.Fatalf("valid target binding rejected: %v", err)
+	}
+	for _, mutate := range []func(map[string]interface{}){
+		func(target map[string]interface{}) { target["name"] = "{{source.outputs.name}}" },
+		func(target map[string]interface{}) { target["write_mode"] = "{{source.outputs.mode}}" },
+		func(target map[string]interface{}) { target["write_mode"] = "replace" },
+	} {
+		step := base
+		target := map[string]interface{}{"parent_locator": "{{source.outputs.locator}}", "name": "scene.glb", "write_mode": "create"}
+		mutate(target)
+		step.Parameters = map[string]interface{}{"target": target}
+		err := registry.ValidateStepTaskReferences(context.Background(), 7, models.Steps{source, step})
+		if err == nil || !strings.Contains(err.Error(), "target") {
+			t.Fatalf("invalid target binding accepted: %v", err)
+		}
+	}
+}
+
 func TestValidateStepTaskReferencesAcceptsModel3DVehicleAndSceneChain(t *testing.T) {
 	// Model the resource ports of saved Develop tasks. Outputs use the actual
 	// node ID, which is independent of the orchestration step ID.
@@ -409,4 +442,110 @@ func executionContractJSON(inputSchema string) string {
 
 func taskCapabilitiesForTest(taskType string, deprecated bool, _ string) string {
 	return string(*capabilityJSONForTest(taskType, deprecated))
+}
+
+func TestCity3DProfilesKeepDatasetBindingsAndHeightPolicy(t *testing.T) {
+	const locator = `{"type":"string","format":"resource-locator"}`
+	const resource = `{"type":"object","required":["locator"],"properties":{"locator":` + locator + `},"additionalProperties":false}`
+	const contract = `{
+		"input_schema":{"type":"object","additionalProperties":false,"properties":%s},
+		"input_defaults":{},"input_ui_schema":{},
+		"output_schema":{"type":"object","additionalProperties":false,"properties":%s}
+	}`
+	registry := taskProviderResolverForTest(t, map[uint]string{
+		201: fmt.Sprintf(contract,
+			`{"source_resource":`+resource+`}`,
+			`{"buildings":{"type":"object","required":["resource"],"properties":{"resource":`+resource+`}}}`),
+		202: fmt.Sprintf(contract,
+			`{"building":{"type":"object","required":["source_resource","height_strategy"],"properties":{"source_resource":`+resource+`,"height_strategy":{"type":"string","enum":["dsm_dtm","footprint_heuristic"]},"height_confidence":{"type":"string","enum":["measured","low"]},"dsm_resource":`+resource+`},"additionalProperties":false}}`,
+			`{"mesh":{"type":"object","required":["resource"],"properties":{"resource":`+resource+`}}}`),
+		203: fmt.Sprintf(contract,
+			`{"source_resource":`+resource+`,"image_resource":`+resource+`}`,
+			`{"textured":{"type":"object","required":["resource"],"properties":{"resource":`+resource+`}}}`),
+		204: fmt.Sprintf(contract,
+			`{"source_resource":`+resource+`}`,
+			`{"html":{"type":"object","required":["resource"],"properties":{"resource":`+resource+`}}}`),
+	})
+	profiles := []struct {
+		name, rgb, buildings, dsm, heightStrategy, confidence string
+	}{
+		{name: "city3d-kowloon", rgb: "addp://kowloon/rgb", buildings: "addp://kowloon/buildings", dsm: "addp://kowloon/dsm", heightStrategy: "dsm_dtm", confidence: "measured"},
+		{name: "city3d-taipei", rgb: "addp://taipei/rgb", buildings: "addp://taipei/buildings", dsm: "", heightStrategy: "footprint_heuristic", confidence: "low"},
+	}
+	for _, profile := range profiles {
+		t.Run(profile.name, func(t *testing.T) {
+			buildingInput := map[string]interface{}{
+				"source_resource":   map[string]interface{}{"locator": "{{identify.outputs.buildings.resource.locator}}"},
+				"height_strategy":   profile.heightStrategy,
+				"height_confidence": profile.confidence,
+			}
+			if profile.dsm != "" {
+				buildingInput["dsm_resource"] = map[string]interface{}{"locator": profile.dsm}
+			}
+			steps := models.Steps{
+				{ID: "identify", Name: "建筑识别", Provider: "develop", TaskType: "workflow", TaskID: 201, Parameters: map[string]interface{}{"source_resource": map[string]interface{}{"locator": profile.buildings}}},
+				{ID: "blocks", Name: "建筑拉伸", Provider: "develop", TaskType: "workflow", TaskID: 202, DependsOn: []string{"identify"}, Parameters: map[string]interface{}{"building": buildingInput}},
+				{ID: "roof", Name: "建筑贴图", Provider: "develop", TaskType: "workflow", TaskID: 203, DependsOn: []string{"blocks", "identify"}, Parameters: map[string]interface{}{
+					"source_resource": map[string]interface{}{"locator": "{{blocks.outputs.mesh.resource.locator}}"},
+					"image_resource":  map[string]interface{}{"locator": profile.rgb},
+				}},
+				{ID: "viewer", Name: "导出网页", Provider: "develop", TaskType: "workflow", TaskID: 204, DependsOn: []string{"roof"}, Parameters: map[string]interface{}{"source_resource": map[string]interface{}{"locator": "{{roof.outputs.textured.resource.locator}}"}}},
+			}
+			if err := registry.ValidateStepTaskReferences(context.Background(), 7, steps); err != nil {
+				t.Fatalf("profile bindings rejected: %v", err)
+			}
+			if profile.heightStrategy == "footprint_heuristic" && profile.confidence != "low" {
+				t.Fatal("RGB-only profile must declare low height confidence")
+			}
+		})
+	}
+}
+
+func TestCity3DRecognitionBranchesSaveBeforeSceneMerge(t *testing.T) {
+	const locator = `{"type":"string","format":"resource-locator"}`
+	const resource = `{"type":"object","required":["locator"],"properties":{"locator":` + locator + `},"additionalProperties":false}`
+	const contract = `{"input_schema":{"type":"object","additionalProperties":false,"properties":%s},"input_defaults":{},"input_ui_schema":{},"output_schema":{"type":"object","additionalProperties":false,"properties":%s}}`
+	contracts := map[uint]string{}
+	for id := uint(301); id <= 304; id++ {
+		contracts[id] = fmt.Sprintf(contract,
+			`{"source_resource":`+resource+`}`,
+			`{"candidate_save":{"type":"object","required":["resource"],"properties":{"resource":`+resource+`}}}`)
+	}
+	contracts[305] = fmt.Sprintf(contract,
+		`{"building":{"type":"object","required":["locator"],"properties":{"locator":`+locator+`}},"road":{"type":"object","required":["locator"],"properties":{"locator":`+locator+`}},"tree":{"type":"object","required":["locator"],"properties":{"locator":`+locator+`}},"car":{"type":"object","required":["locator"],"properties":{"locator":`+locator+`}}}`,
+		`{"scene":{"type":"object","required":["resource"],"properties":{"resource":`+resource+`}}}`)
+	registry := taskProviderResolverForTest(t, contracts)
+	branches := []struct {
+		id, name string
+		taskID   uint
+	}{
+		{id: "building", name: "建筑识别", taskID: 301},
+		{id: "road", name: "道路识别", taskID: 302},
+		{id: "tree", name: "树木识别", taskID: 303},
+		{id: "car", name: "车辆检测", taskID: 304},
+	}
+	steps := make(models.Steps, 0, len(branches)+1)
+	mergeParameters := map[string]interface{}{}
+	for _, branch := range branches {
+		steps = append(steps, models.Step{
+			ID: branch.id, Name: branch.name, Provider: "develop", TaskType: "workflow", TaskID: branch.taskID,
+			Parameters: map[string]interface{}{"source_resource": map[string]interface{}{"locator": "addp://input/" + branch.id}},
+		})
+		mergeParameters[branch.id] = map[string]interface{}{"locator": "{{" + branch.id + ".outputs.candidate_save.resource.locator}}"}
+	}
+	steps = append(steps, models.Step{
+		ID: "scene", Name: "场景汇合", Provider: "develop", TaskType: "workflow", TaskID: 305,
+		DependsOn: []string{"building", "road", "tree", "car"}, Parameters: mergeParameters,
+	})
+	if err := models.ValidateSteps(steps); err != nil {
+		t.Fatalf("parallel branches must form a valid DAG: %v", err)
+	}
+	if err := registry.ValidateStepTaskReferences(context.Background(), 7, steps); err != nil {
+		t.Fatalf("candidate outputs must bind to scene merge: %v", err)
+	}
+
+	steps[len(steps)-1].DependsOn = []string{"building", "road", "tree"}
+	if err := models.ValidateSteps(steps); err == nil || !strings.Contains(err.Error(), "depends_on does not include") {
+		t.Fatalf("missing car dependency must fail, got %v", err)
+	}
 }

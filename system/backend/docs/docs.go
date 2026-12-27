@@ -3,7 +3,7 @@ package docs
 
 import "github.com/swaggo/swag"
 
-const docTemplatesystem = `{
+const docTemplate = `{
     "schemes": {{ marshal .Schemes }},
     "swagger": "2.0",
     "info": {
@@ -13408,6 +13408,12 @@ const docTemplatesystem = `{
                         "name": "key_hash",
                         "in": "query",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Gateway-resolved client source IP",
+                        "name": "source_ip",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -17294,6 +17300,66 @@ const docTemplatesystem = `{
             }
         },
         "/tenant/api-consumers/{id}/credentials/{credential_id}": {
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API 消费方 | API Consumers"
+                ],
+                "summary": "更新 API 消费凭据策略 | Update API consumer credential policy",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "API 消费方 ID | API consumer ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "凭据 ID | Credential ID",
+                        "name": "credential_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "凭据策略 | Credential policy",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.UpdateAPIConsumerCredentialRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.APIConsumerCredential"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "iam.api_consumer_credential.update"
+                ]
+            },
             "delete": {
                 "security": [
                     {
@@ -23334,10 +23400,10 @@ const docTemplatesystem = `{
         "client.IcebergAggregate": {
             "type": "object",
             "properties": {
-                "integer_stats": {
+                "decimal_stats": {
                     "type": "string"
                 },
-                "decimal_stats": {
+                "integer_stats": {
                     "type": "string"
                 },
                 "keys": {
@@ -23482,13 +23548,13 @@ const docTemplatesystem = `{
         "client.IcebergReadRedemption": {
             "type": "object",
             "properties": {
+                "decimal_stats": {
+                    "type": "string"
+                },
                 "execution_id": {
                     "type": "string"
                 },
                 "integer_stats": {
-                    "type": "string"
-                },
-                "decimal_stats": {
                     "type": "string"
                 },
                 "max_filter_groups": {
@@ -25257,6 +25323,10 @@ const docTemplatesystem = `{
                 "description": {
                     "type": "string"
                 },
+                "doris_source_id": {
+                    "description": "DorisSourceID is populated for read-only Doris replicas returned by System.\nReplicas are intentionally excluded from ordinary Meta storage selection because\nSystem does not expose their connection details to Meta.",
+                    "type": "integer"
+                },
                 "engine_origin": {
                     "description": "引擎来源：general 或 extension",
                     "type": "string"
@@ -26235,6 +26305,12 @@ const docTemplatesystem = `{
         "github_com_addp_system_internal_models.APIConsumerCredential": {
             "type": "object",
             "properties": {
+                "allowed_source_cidrs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "api_consumer_id": {
                     "type": "integer"
                 },
@@ -26276,6 +26352,12 @@ const docTemplatesystem = `{
         "github_com_addp_system_internal_models.APIConsumerCredentialValidationResponse": {
             "type": "object",
             "properties": {
+                "allowed_source_cidrs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "api_consumer_id": {
                     "type": "integer"
                 },
@@ -26572,6 +26654,13 @@ const docTemplatesystem = `{
         "github_com_addp_system_internal_models.CreateAPIConsumerCredentialRequest": {
             "type": "object",
             "properties": {
+                "allowed_source_cidrs": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "expires_at": {
                     "type": "string"
                 },
@@ -26773,6 +26862,10 @@ const docTemplatesystem = `{
                 },
                 "description": {
                     "type": "string"
+                },
+                "doris_source_id": {
+                    "description": "DorisSourceID is populated for read-only Doris replicas returned by System.\nReplicas are intentionally excluded from ordinary Meta storage selection because\nSystem does not expose their connection details to Meta.",
+                    "type": "integer"
                 },
                 "engine_origin": {
                     "description": "引擎来源：general 或 extension",
@@ -27491,7 +27584,7 @@ const docTemplatesystem = `{
                     "type": "string"
                 },
                 "doris_source_id": {
-                    "description": "0 indicates an unbound read-only replica.",
+                    "description": "DorisSourceID is populated for read-only Doris replicas returned by System.\nReplicas are intentionally excluded from ordinary Meta storage selection because\nSystem does not expose their connection details to Meta.",
                     "type": "integer"
                 },
                 "engine_origin": {
@@ -28384,6 +28477,25 @@ const docTemplatesystem = `{
                 },
                 "skipped_items": {
                     "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_system_internal_models.UpdateAPIConsumerCredentialRequest": {
+            "type": "object",
+            "properties": {
+                "allowed_source_cidrs": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string",
+                    "maxLength": 120
                 }
             }
         },
@@ -32284,6 +32396,32 @@ const docTemplatesystem = `{
                 }
             }
         },
+        "plugin.BusinessWindowCapability": {
+            "type": "object",
+            "properties": {
+                "boundary": {
+                    "type": "string"
+                },
+                "minimum_precision": {
+                    "type": "integer"
+                },
+                "relation_binding": {
+                    "type": "string"
+                },
+                "source_types": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "supported": {
+                    "type": "boolean"
+                },
+                "timezone": {
+                    "type": "string"
+                }
+            }
+        },
         "plugin.ChangeStreamReadCapability": {
             "type": "object",
             "properties": {
@@ -32924,6 +33062,9 @@ const docTemplatesystem = `{
                 "analytical": {
                     "$ref": "#/definitions/plugin.AnalyticalCapability"
                 },
+                "business_window": {
+                    "$ref": "#/definitions/plugin.BusinessWindowCapability"
+                },
                 "default_language": {
                     "type": "string"
                 },
@@ -33469,20 +33610,20 @@ const docTemplatesystem = `{
     }
 }`
 
-// SwaggerInfosystem holds exported Swagger Info so clients can modify it
-var SwaggerInfosystem = &swag.Spec{
+// SwaggerInfo holds exported Swagger Info so clients can modify it
+var SwaggerInfo = &swag.Spec{
 	Version:          "1.0",
 	Host:             "localhost:8180",
 	BasePath:         "/api/v1/system",
 	Schemes:          []string{},
 	Title:            "ADDP System API",
 	Description:      "",
-	InfoInstanceName: "system",
-	SwaggerTemplate:  docTemplatesystem,
+	InfoInstanceName: "swagger",
+	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",
 	RightDelim:       "}}",
 }
 
 func init() {
-	swag.Register(SwaggerInfosystem.InstanceName(), SwaggerInfosystem)
+	swag.Register(SwaggerInfo.InstanceName(), SwaggerInfo)
 }

@@ -34,6 +34,8 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                 db.execute("INSERT INTO library_join_request(tenant,library,membership) VALUES (1,1,9)")
                 db.execute("DELETE FROM library_member WHERE membership=8")
                 db.execute("UPDATE pdf_generation SET state='retired' WHERE false")
+                for table in ("knowledge_protection_checkpoint", "knowledge_protection_projection", "knowledge_generation_protection"):
+                    db.execute(sql.SQL("SELECT count(*) FROM {} ").format(sql.Identifier(table)))
                 for query in ("DELETE FROM library", "CREATE TABLE knowledge.forbidden(i int)",
                               "ALTER TABLE knowledge.library ADD forbidden int"):
                     with self.assertRaises(psycopg.errors.InsufficientPrivilege), db.transaction():
@@ -71,11 +73,11 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                     INSERT INTO library(tenant,name,owner_membership) VALUES (1,'old',7);
                     INSERT INTO library_member(tenant,library,membership) VALUES (1,1,8);
                 """)
-                self.assertEqual(migrate_database(db, schema=schema), 2)
+                self.assertEqual(migrate_database(db, schema=schema), 3)
                 first_history = db.execute(
                     "SELECT version,filename,sha256 FROM schema_migrations ORDER BY version"
                 ).fetchall()
-                self.assertEqual([row[0] for row in first_history], [1, 2])
+                self.assertEqual([row[0] for row in first_history], [1, 2, 3])
                 self.assertEqual(db.execute("SELECT role FROM library_member").fetchone(), ("viewer",))
                 self.assertEqual(db.execute(
                     "SELECT column_default,is_nullable FROM information_schema.columns "
@@ -89,6 +91,11 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                     "SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() "
                     "AND table_name='pdf_generation' AND column_name='failure_code'"
                 ).fetchone(), (1,))
+                self.assertEqual(db.execute(
+                    "SELECT count(*) FROM information_schema.tables WHERE table_schema=current_schema() "
+                    "AND table_name IN ('knowledge_protection_checkpoint', 'knowledge_protection_projection', "
+                    "'knowledge_generation_protection')"
+                ).fetchone(), (3,))
                 predicate = db.execute(
                     "SELECT pg_get_expr(i.indpred, i.indrelid) FROM pg_index i "
                     "JOIN pg_class c ON c.oid=i.indexrelid WHERE c.relname='one_current'"
@@ -97,7 +104,7 @@ class TestInstaller(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("active", predicate)
                 self.assertNotIn("failed", predicate)
                 self.assertNotIn("retired", predicate)
-                self.assertEqual(migrate_database(db, schema=schema), 2)
+                self.assertEqual(migrate_database(db, schema=schema), 3)
                 self.assertEqual(db.execute(
                     "SELECT version,filename,sha256 FROM schema_migrations ORDER BY version"
                 ).fetchall(), first_history)
