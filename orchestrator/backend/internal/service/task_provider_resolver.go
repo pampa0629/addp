@@ -401,7 +401,85 @@ func validateStepParametersByExecutionContract(step models.Step, contract *taskp
 	for name, value := range step.Parameters {
 		parameters[name] = value
 	}
-	return taskprovider.ValidateExecutionParameters(contract.InputSchema, parameters, taskprovider.ParameterValidationOptions{
+	if err := taskprovider.ValidateExecutionParameters(contract.InputSchema, parameters, taskprovider.ParameterValidationOptions{
 		AllowTemplateStrings: allowTemplateStrings,
-	})
+	}); err != nil {
+		return err
+	}
+	return validateWriteTargetBindings(parameters)
+}
+
+// validateWriteTargetBindings protects the user-owned target identity while
+// still allowing an upstream resource locator to select the parent scope.
+// Names and write modes are execution inputs, so a template cannot replace
+// them after the orchestration was authored.
+func validateWriteTargetBindings(parameters map[string]interface{}) error {
+	if _, exists := parameters["target_parent_locator"]; exists {
+		if err := validateWriteTargetMap(parameters, "target"); err != nil {
+			return err
+		}
+	}
+	for _, key := range []string{"target", "output"} {
+		if value, ok := parameters[key].(map[string]interface{}); ok {
+			if _, scoped := value["parent_locator"]; scoped {
+				if err := validateWriteTargetMap(value, key); err != nil {
+					return err
+				}
+			}
+			if _, scoped := value["target_parent_locator"]; scoped {
+				if err := validateWriteTargetMap(value, key); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if values, ok := parameters["outputs"].([]interface{}); ok {
+		seen := map[string]struct{}{}
+		for index, value := range values {
+			output, ok := value.(map[string]interface{})
+			if !ok {
+				return fmt.Errorf("outputs[%d] must be an object", index)
+			}
+			if _, scoped := output["target_parent_locator"]; !scoped {
+				continue
+			}
+			id, _ := output["output_id"].(string)
+			id = strings.TrimSpace(id)
+			if id == "" {
+				return fmt.Errorf("outputs[%d].output_id is required", index)
+			}
+			if _, duplicate := seen[id]; duplicate {
+				return fmt.Errorf("outputs.%s is duplicated", id)
+			}
+			seen[id] = struct{}{}
+			if err := validateWriteTargetMap(output, "outputs."+id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateWriteTargetMap(target map[string]interface{}, path string) error {
+	nameKey := "target_name"
+	if _, ok := target["name"]; ok {
+		nameKey = "name"
+	}
+	if value, ok := target[nameKey].(string); ok {
+		if strings.HasPrefix(strings.TrimSpace(value), "{{") {
+			return fmt.Errorf("%s.%s cannot be an upstream output binding", path, nameKey)
+		}
+	}
+	for _, key := range []string{"write_mode", "requested_write_mode"} {
+		if value, ok := target[key].(string); ok {
+			trimmed := strings.ToLower(strings.TrimSpace(value))
+			if strings.HasPrefix(trimmed, "{{") {
+				return fmt.Errorf("%s.%s cannot be an upstream output binding", path, key)
+			}
+			if trimmed != "" && trimmed != "create" && trimmed != "overwrite" {
+				return fmt.Errorf("%s.%s must be create or overwrite", path, key)
+			}
+		}
+	}
+	return nil
 }

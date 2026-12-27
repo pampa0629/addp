@@ -58,6 +58,17 @@ func TestQueryDraftContractImpactReportsConsumerFieldChanges(t *testing.T) {
 	if len(impact.RemovedOutputFields) != 1 || impact.RemovedOutputFields[0] != "location" {
 		t.Fatalf("unexpected removed fields: %+v", impact)
 	}
+
+	ogcBefore := consumerDescriptorTestService()
+	ogcAfter := *ogcBefore
+	ogcAfter.Protocols = models.JSONB{
+		"rest_api":     map[string]interface{}{"enabled": true, "formats": []interface{}{"json"}},
+		"ogc_features": map[string]interface{}{"enabled": true, "version": "1.0"},
+	}
+	ogcImpact := queryDraftContractImpact(ogcBefore, &ogcAfter)
+	if !ogcImpact.OGCFeaturesChanged || !ogcImpact.ContractChanged || !ogcImpact.WorkbenchReviewRequired {
+		t.Fatalf("OGC enablement must be reported as a consumer impact: %+v", ogcImpact)
+	}
 }
 
 func TestQueryDraftIsolation(t *testing.T) {
@@ -127,6 +138,9 @@ func exerciseDraft(t *testing.T, db *gorm.DB) {
 		result, e := svc.ReviewDraft(ctx, id, 7, ref, nil, authority)
 		if e != nil || !result.Expanded || !result.Public || result.Applications != 1 {
 			t.Fatalf("review %+v %v", result, e)
+		}
+		if !result.Impact.ContractChanged || !result.Impact.WorkbenchReviewRequired || len(result.Impact.AddedOutputFields) != 1 || result.Impact.AddedOutputFields[0] != "location" {
+			t.Fatalf("missing consumer impact in review: %+v", result.Impact)
 		}
 		return result.Token
 	}

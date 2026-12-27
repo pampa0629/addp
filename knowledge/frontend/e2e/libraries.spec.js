@@ -8,7 +8,7 @@ const read = 'knowledge.library.read', create = 'knowledge.library.create', meta
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 
 async function visit(page, permissions, lang = 'zh-cn') {
-  const state = { unexpected: [], calls: [], denied: false, down: false }
+  const state = { unexpected: [], calls: [], denied: false, down: false, engineDown: false }
   const context = { type: 'tenant', tenant_id: '3', tenant_membership_id: '23' }
   const rows = [{ id: '2', name: '水利工程档案' }]
   let linked = false
@@ -36,9 +36,18 @@ async function visit(page, permissions, lang = 'zh-cn') {
         locator, status: 'active', generation: revision
       }] : [], page: { limit: 20, has_more: false, next_cursor: null }, service_version: 'fixture' })
     }
-    if (path === '/api/v1/meta/engines') return reply({ data: [
+    if (method === 'GET' && path.endsWith('/members')) {
+      return reply([{ membership: '23', role: 'owner' }, { membership: '24', role: 'viewer' }])
+    }
+    if (method === 'GET' && path.endsWith('/directories')) {
+      return reply([{ id: '5', name: '运行手册', parent: null }])
+    }
+    if (path === '/api/v1/meta/engines') {
+      if (state.engineDown) return reply({}, 500)
+      return reply({ data: [
       { id: 4, name: '业务文档', engine_type: 'rustfs', lifecycle_state: 'active', connection_status: 'online' }
-    ] })
+      ] })
+    }
     if (['/api/v1/meta/resource-tree/4', '/api/v1/meta/resource-tree/4/node'].includes(path)) return reply({
       id: tree, locator: tree, label: '业务文档', type: 'root', hasChildren: true, loaded: true, children: [
         { id: locator, locator, type: 'object', label: 'manual.pdf', path: 'business/manual.pdf', metadata: { item_id: 7, format: 'pdf' }, children: [] }
@@ -127,6 +136,19 @@ test('reader cannot index and a denied citation discards prior passages', async 
   expect(state.unexpected).toEqual([])
 })
 
+test('engine selection fails closed when Meta engine catalog is unavailable', async ({ page }) => {
+  const state = await visit(page, [read, meta])
+  state.engineDown = true
+  await button(page, '选择文档').click()
+  await expect(page.getByText('请选择存储引擎')).toBeVisible()
+  await page.getByText('请选择存储引擎').click()
+  await expect(page.getByRole('option')).toHaveCount(0)
+  await expect(page.getByText('manual.pdf', { exact: true })).toHaveCount(0)
+  expect(state.calls.filter(call => call.includes('/api/v1/meta/engines'))).toHaveLength(1)
+  expect(state.calls.some(call => call.includes('/api/v1/meta/resource-tree/'))).toBe(false)
+  expect(state.unexpected).toEqual([])
+})
+
 test('create-only user never fetches the library list', async ({ page }) => {
   const state = await visit(page, [create], 'en')
   await button(page, 'New library').click()
@@ -140,6 +162,16 @@ test('no permission does not read libraries or metadata', async ({ page }) => {
   const state = await visit(page, [])
   await expect(page.getByText('无权访问此页面')).toBeVisible()
   expect(state.calls).toEqual([])
+})
+
+test('library details expose members and directory tree through existing APIs', async ({ page }) => {
+  const state = await visit(page, [read])
+  await button(page, '成员与角色').click()
+  await expect(page.getByRole('dialog')).toContainText('维护者')
+  await page.keyboard.press('Escape')
+  await button(page, '目录树').click()
+  await expect(page.getByRole('dialog')).toContainText('运行手册')
+  expect(state.unexpected).toEqual([])
 })
 
 test('list errors remove old rows and retry without Meta access', async ({ page }) => {

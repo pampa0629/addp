@@ -78,6 +78,8 @@ func (p *lockedUserProvenance) checkIdentity(now time.Time) error {
 type lockedManagementScope struct {
 	tenantID, engineID, membershipID int64
 	engine                           *models.Engine
+	creator                          *iam.Principal
+	member                           *iam.TenantMembership
 	delegation                       *Delegation
 	administratorPermissions         []iam.RoleAssignmentPermissionProjection
 }
@@ -97,6 +99,13 @@ func (r *Repository) lockManagementScope(ctx context.Context, tenantID, engineID
 		}
 		return nil, commonapi.ErrForbidden
 	}
+	creator, err := r.identity().GetPrincipal(ctx, member.PrincipalID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, commonapi.ErrNotFound) {
+			return nil, commonapi.ErrForbidden
+		}
+		return nil, err
+	}
 	now, err := r.wallClock(ctx)
 	if err != nil {
 		return nil, err
@@ -109,7 +118,9 @@ func (r *Repository) lockManagementScope(ctx context.Context, tenantID, engineID
 	err = r.db.WithContext(ctx).Table("system.engines").
 		Where("tenant_id = ? AND id = ?", tenantID, engineID).
 		Clauses(clause.Locking{Strength: "SHARE"}).Take(scope.engine).Error
-	if err == nil && !scope.isAdministrator(now) {
+	scope.creator = creator
+	scope.member = member
+	if err == nil && !scope.isAdministrator(now) && !scope.isCreator(now) {
 		err = r.db.WithContext(ctx).
 			Where("tenant_id = ? AND engine_id = ? AND tenant_membership_id = ? AND status = 'active' AND expires_at > ?",
 				tenantID, engineID, membershipID, gorm.Expr(r.wallClockSQL())).
@@ -146,12 +157,28 @@ func (s *lockedManagementScope) checkManagement(now time.Time) error {
 	if s.isAdministrator(now) {
 		return nil
 	}
+	if s.isCreator(now) {
+		return nil
+	}
 	if s.delegation == nil || s.delegation.ID <= 0 || s.delegation.TenantID != s.tenantID ||
 		s.delegation.EngineID != s.engineID || s.delegation.TenantMembershipID != s.membershipID ||
 		s.delegation.Status != "active" || s.delegation.GrantedAt.After(now) || !s.delegation.ExpiresAt.After(now) {
 		return commonapi.ErrForbidden
 	}
 	return nil
+}
+
+func (s *lockedManagementScope) isCreator(now time.Time) bool {
+	if s == nil || s.engine == nil || s.engine.CreatedByMembershipID == nil || s.engine.CreatedBy == nil || s.creator == nil || s.member == nil {
+		return false
+	}
+	return int64(*s.engine.CreatedByMembershipID) == s.membershipID &&
+		int64(*s.engine.CreatedBy) == s.member.PrincipalID &&
+		s.member.ID == s.membershipID && s.member.TenantID == s.tenantID &&
+		s.member.Status == iam.TenantMembershipStatusActive &&
+		(s.member.ExpiresAt == nil || s.member.ExpiresAt.After(now)) &&
+		s.creator.ID == s.member.PrincipalID && s.creator.PrincipalType == iam.PrincipalTypeUser &&
+		s.creator.Status == iam.PrincipalStatusActive
 }
 
 func (s *lockedManagementScope) isAdministrator(now time.Time) bool {

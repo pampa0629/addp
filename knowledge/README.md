@@ -1,6 +1,6 @@
 # Knowledge 知识库
 
-首版处理已由 Meta 扫描的 RustFS 单对象文本 PDF。一个请求处理一个库中的一份文档。原件留在 Business，Knowledge 保存关联、生效版本和分块，Meilisearch 保存派生文本，启用 Inference 后还可保存向量。**分块可能覆盖全文**，数据库、搜索索引、备份和模型输入都需要按来源敏感度管理。
+公开入库首版处理已由 Meta 扫描的 RustFS 单对象 PDF。一个请求处理一个库中的一份文档。原件留在 Business，Knowledge 保存关联、生效版本和分块，Meilisearch 保存派生文本，启用 Inference 后还可保存向量。**分块可能覆盖全文**，数据库、搜索索引、备份和模型输入都需要按来源敏感度管理。TXT 和 Markdown 已有复用 Common/Meta 事实的文档模型与解析契约，但还没有接入公开关联接口。
 
 本目录提供独立 FastAPI 应用、[OpenAPI](backend/openapi.json)、[WeKnora 版本与定制记录](weknora/README.md)和[隔离验证](pilot/README.md)。[前端](frontend/)已登记到 Console、开发启动及 Compose 静态镜像。本机开发可按需启动后端并通过 System 注册到 Gateway。支持按关键词检索单份文档，不需要模型。现已提供库内已关联文档列表和索引状态展示，仍未提供自动刷新、全库搜索、问答、OCR 或直接上传入口。
 
@@ -40,11 +40,11 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 
 仅在获准的环境准备以下资源。服务不自行建库、开通身份、配置模型或修改搜索设置。本机首次安装见[本机资源准备](#本机资源准备)。
 
-1. 在 Infra PostgreSQL 实例预置专用 Schema 或独立逻辑库，使用独立角色。安装角色在空 Schema 中用一个事务执行 [schema.sql](backend/schema.sql)，例如使用 `psql -1 -v ON_ERROR_STOP=1` 配合 `-f`。运行角色只需要相应 schema 的 USAGE、三张表的读写与自增序列使用权。连接串由 `KNOWLEDGE_DSN` 注入，限定私有搜索路径。
+1. 在 Infra PostgreSQL 实例预置专用 Schema 或独立逻辑库，使用独立角色。安装角色在空 Schema 中用一个事务执行 [schema.sql](backend/schema.sql)，例如使用 `psql -1 -v ON_ERROR_STOP=1` 配合 `-f`。运行角色只需要相应 schema 的 USAGE、知识库业务表和可选保护投影表的读写与自增序列使用权。连接串由 `KNOWLEDGE_DSN` 注入，限定私有搜索路径。
 2. 在 Infra Meilisearch 预建专用 `knowledge_pdf` 索引，主键 id，搜索字段 text，过滤字段 tenant、library、engine、item、generation。只有启用混合检索时才配置向量器 pdf，使用 userProvided，维度与模型一致。按[索引配置](backend/provision.py)只授予该索引的 search、documents.add、documents.delete、tasks.get。设置 `MEILISEARCH_URL` 和 `KNOWLEDGE_SEARCH_KEY`，不传主密钥。
-3. 设置 `SYSTEM_URL`、`META_URL`。默认不配置 `KNOWLEDGE_MODEL_PROFILE`、`KNOWLEDGE_DIMENSIONS` 和 `KNOWLEDGE_SERVICE_CLIENT_SECRET`，此时不会申请推理服务令牌、发现模型或提交向量。
-4. 原件读取通过可替换的 `SourceReader` 适配器完成。配置 `MANAGER_URL` 时使用现有 Manager `storage-stream`，其行为保持不变。无 Manager 的部署可配置内部 `KNOWLEDGE_SOURCE_URL`，Knowledge 会以当前普通用户 Bearer 调用 `GET /api/v1/system/knowledge/source-stream`，并只传递 Meta 生成的 `locator` 与 `storage_ref`。该内部端点必须在实际打开前复核当前 System 源权限、Security 保护状态和原件版本，返回完整 PDF 且带准确 `Content-Length`，不得返回 Range 响应。Knowledge 不持有 Business 存储密钥，也不缓存源响应。System 端点尚未在本批实现前，不应配置 `KNOWLEDGE_SOURCE_URL`，缺少受控读取适配器时内容操作继续返回 503。
-5. 未配置 `MANAGER_URL` 或 `KNOWLEDGE_SOURCE_URL` 时可建库、列库、管理成员及解绑，已有索引也不能绕过核验。启用任一受控读取适配器后，仍需配置 `KNOWLEDGE_READER` 和 `KNOWLEDGE_DOCREADER_PORT`，并依[修订记录](weknora/README.md#重建与复验)使用固定版本的 DocReader。仅在受控本机回环地址运行同版本 DocReader，启用 gRPC 认证时配置匹配的 `GRPC_AUTH_TOKEN`。本机调用未启用 TLS。解析子进程仅通过私有 Unix socket 取得本次授权的字节与摘要。
+3. 设置 `SYSTEM_URL`、`META_URL`。默认不配置 `KNOWLEDGE_MODEL_PROFILE`、`KNOWLEDGE_DIMENSIONS` 和 `KNOWLEDGE_SERVICE_CLIENT_SECRET`，此时不会申请推理服务令牌、发现模型或提交向量。需要纳入 Security 时同时设置 `KNOWLEDGE_SECURITY_ENABLED=true`、`KNOWLEDGE_SECURITY_URL`，并在 Security 部署设置 `ADDP_SECURITY_PROTECTION_OWNERS=knowledge`。未显式启用时保持现有保护行为。
+4. 原件读取通过可替换的 `SourceReader` 适配器完成。配置 `MANAGER_URL` 时使用现有 Manager `storage-stream`，其行为保持不变。无 Manager 的部署可配置已实现的 System 内部端点 `KNOWLEDGE_SOURCE_URL`，Knowledge 会以当前普通用户 Bearer 调用 `GET /api/v1/system/knowledge/source-stream`，并只传递 Meta 生成的 `locator` 与 `storage_ref`。System 端点在实际打开前复核当前源权限和保护状态，并在打开前再次复核，拒绝不支持的资源类型和路径不一致请求。Knowledge 当前公开链路仍只接受完整 PDF，不持有 Business 存储密钥，也不缓存源响应。缺少受控读取适配器时内容操作继续返回 503。
+5. 未配置 `MANAGER_URL` 或 `KNOWLEDGE_SOURCE_URL` 时可建库、列库、管理成员及解绑，已有索引也不能绕过核验。启用任一受控读取适配器后，PDF 解析仍需配置 `KNOWLEDGE_READER` 和 `KNOWLEDGE_DOCREADER_PORT`，并依[修订记录](weknora/README.md#重建与复验)使用固定版本的 DocReader。仅在受控本机回环地址运行同版本 DocReader，启用 gRPC 认证时配置匹配的 `GRPC_AUTH_TOKEN`。本机调用未启用 TLS。解析子进程仅通过私有 Unix socket 取得本次授权的字节与摘要。
 5. 在 backend 下为 Python 3.12 准备 venv，使用该环境从本目录安装 requirements.txt。ASGI 入口为 `main:app`，须启用 lifespan。接口只供受控内网联调。
 
 ### 本机开发启动
@@ -65,7 +65,7 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 
 ### 启用混合检索
 
-System PostgreSQL 迁移 361 或 MySQL IAM 版本 50 登记默认禁用的 addp-knowledge。按既有凭据流程为 System 和 Knowledge 安全注入同一 `KNOWLEDGE_SERVICE_CLIENT_SECRET`。租户运行角色只有 system.engine_descriptor.read 和 inference.runtime.execute。后者覆盖通用推理执行，当前只调用 embeddings。确认部署允许处理样本文本，设置 `KNOWLEDGE_MODEL_PROFILE` 和正整数 `KNOWLEDGE_DIMENSIONS`。
+System PostgreSQL 迁移 361/366 或 MySQL IAM 版本 50/53 登记默认禁用的 addp-knowledge。按既有凭据流程为 System 和 Knowledge 安全注入同一 `KNOWLEDGE_SERVICE_CLIENT_SECRET`。启用 Security 时，租户运行角色还需要 security.protection_projection.read 和 security.protection_projection.update。inference.runtime.execute 覆盖通用推理执行，当前只调用 embeddings。确认部署允许处理样本文本，设置 `KNOWLEDGE_MODEL_PROFILE` 和正整数 `KNOWLEDGE_DIMENSIONS`。
 
 纯文本版本使用空档案名，模型版本和部署为空。索引中的 `_vectors.pdf` 明确写 null，使得启用 userProvided 向量器前后的纯文本版本都可用。启用 Inference 后原有纯文本版本仍走关键词检索，手动刷新后才生成向量。关闭推理配置后已有混合版本可按关键词检索，不自动删除向量。已配置模型但推理失败、模型不匹配时仍然报错。
 
@@ -86,13 +86,26 @@ System PostgreSQL 迁移 361 或 MySQL IAM 版本 50 登记默认禁用的 addp-
 )
 ```
 
-- 安装在一个 PostgreSQL 事务中创建 `knowledge` Schema、三张表和专用登录角色 `addp_knowledge`。角色只获当前操作需要的表和序列权限。若继承了数据库或 Schema 的创建权，安装会停止，不改公共权限。
+- 安装在一个 PostgreSQL 事务中创建 `knowledge` Schema、初始私有表和专用登录角色 `addp_knowledge`。角色只获当前操作需要的表和序列权限。若继承了数据库或 Schema 的创建权，安装会停止，不改公共权限。
+- 已有 Knowledge 库升级必须使用同一安装入口的增量迁移，不能直接手工改表。先按实际 Infra 端口核对容器归属，再仅注入 `POSTGRES_USER` 和 `POSTGRES_PASSWORD` 执行：
+
+  ```bash
+  (
+    set -e
+    source scripts/infra/ports.sh
+    addp_infra_verify_container postgres addp-postgres
+    knowledge/backend/venv/bin/python knowledge/backend/provision.py \
+      --postgres-port "$(addp_infra_mapped_port addp-postgres 5432)" --migrate
+  )
+  ```
+
+  迁移在一个 PostgreSQL 事务中取得 Knowledge 专用 advisory lock，补齐成员角色、加入申请、目录、失败版本状态、保护投影表和运行角色权限，并在私有 Schema 的 `schema_migrations` 中记录文件名与 SHA-256。重复执行只核对历史并跳过已完成版本，发现历史缺失或被修改会拒绝继续。
 - 安装创建空的关键词索引和限权密钥。新文件权限为 0600，只含运行 DSN、搜索密钥和新生成的运行身份密钥。文件不会自动加载。联调负责人核对版本后按开发启动约定注入这三项配置，另行启用开关。不要将安装凭据传入后端。
 - 同名角色、Schema、索引、固定标识的密钥或目标文件已存在时停止。PostgreSQL 事务无法同时回滚 Meilisearch 和本地文件。遇错先查安装结果和索引任务，核清残留归属后处理，切勿覆盖凭据、直接重装或删除既有数据。
 
 ## 验证与恢复边界
 
 - 根目录执行 `make test-knowledge`。提供独占测试 PostgreSQL 的 `KNOWLEDGE_POSTGRES_TEST_DSN` 时，常规用例建独立临时 Schema，结束后清理。安装用例要求独占 PostgreSQL 15 实例与建角色能力，在事务内验证专用角色与对象后整体回滚。无 DSN 时只执行纯函数检查。HTTP 下游和解析使用替身。实际存储、解析、向量和检索另跑[隔离验证](pilot/README.md)。生成与检查接口用 `bash scripts/swagger/gen-swagger.sh knowledge` 和 `bash scripts/swagger/check-route-coverage.sh knowledge`。
-- 仅接受有明确长度、不超过 8 MiB 的 PDF。当前在关键操作前反复读取原件并核对 SHA-256，成本随原件大小增加。每个片段只返回第一个定位。多页跨段、复杂版式和大文件尚未验收。
+- 公开关联接口仅接受有明确长度、不超过 8 MiB 的 PDF。当前在关键操作前反复读取原件并核对 SHA-256，成本随原件大小增加。每个片段只返回第一个定位。多页跨段、复杂版式和大文件尚未验收。TXT、Markdown 的行号引用和解析契约仍处于内部扩展阶段，尚未作为公开入库能力验收。
 - [索引流程](backend/flow.py)只交付当前有效且来源匹配的版本。Meilisearch 只返回候选编号。模型档案、版本或部署变化需手动刷新。来源变更即使尚未清理也不能返回旧文。解绑或刷新先在 PostgreSQL 撤出旧版并清空分块，再按版本删除搜索文档。失败保留待清理记录，后续维护同一关联时重试。
 - 尚无来源全局失效通知、失联写入者回收和远端写入结果未知时的自动恢复。进程中断可能阻塞后续关联。上线前要验证停写、核对未完成任务、清理、重建及同一恢复点回退。不得以切回旧解析器代替数据恢复。真实平台验收范围见[接入计划](../docs/plan/Knowledge知识库接入.md)。

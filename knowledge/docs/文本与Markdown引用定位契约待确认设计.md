@@ -10,7 +10,7 @@ Knowledge 当前已经有 TXT、Markdown 的安全解析器，但公开入库链
 
 当前代码的职责边界如下。
 
-1. `SourceReader` 已能校验 PDF、TXT、Markdown 的响应长度、编码和文件后缀。
+1. `SourceReader` 已能校验 PDF、TXT、Markdown 的响应长度和编码；允许的格式由 Meta canonical format 显式传入，`storage_ref` 后缀不承担格式识别职责。
 2. `RequestAccess.pdf_target` 仍要求 Meta 数据项是单对象 PDF，并生成 PDF 专用来源目标。
 3. `Knowledge.link` 使用 PDF reader 回调，入库前要求每个分块包含 `page` 和四元 `bbox`。
 4. `Hit`、`Passage` 和 `LibraryPassage` 都把 `page` 和 `bbox` 作为必填引用字段。
@@ -25,7 +25,7 @@ Knowledge 当前已经有 TXT、Markdown 的安全解析器，但公开入库链
 
 ```json
 {
-  "source_format": "pdf | txt | markdown",
+  "source_format": "pdf | text | markdown",
   "page": 3,
   "bbox": [0.1, 0.2, 0.8, 0.4],
   "line_start": null,
@@ -36,7 +36,7 @@ Knowledge 当前已经有 TXT、Markdown 的安全解析器，但公开入库链
 字段约束如下。
 
 - `source_format=pdf` 时，`page` 和 `bbox` 必须存在，`line_start` 和 `line_end` 为空。
-- `source_format=txt` 或 `source_format=markdown` 时，`line_start` 和 `line_end` 必须存在，`page` 和 `bbox` 为空。
+- `source_format=text` 或 `source_format=markdown` 时，`line_start` 和 `line_end` 必须存在，`page` 和 `bbox` 为空。
 - `line_start`、`line_end` 使用从 1 开始的原始 UTF-8 文本行号。
 - `line_end` 不得小于 `line_start`。
 - 文本分块经过 Markdown 安全清洗后，行号仍绑定清洗前的来源行，清洗操作只移除内容，不重排剩余行。
@@ -55,7 +55,7 @@ Knowledge 当前已经有 TXT、Markdown 的安全解析器，但公开入库链
 ### 4.2 解析选择
 
 - PDF 使用现有 WeKnora reader，并生成页码和坐标。
-- TXT 使用 `parse_text(..., "txt")`。
+- Meta 的 TXT canonical format 使用 `text`。当前纯函数解析器内部仍以 `txt` 表示该格式，但这个内部拼写不能泄漏到来源、索引或公开引用契约。
 - Markdown 使用 `parse_text(..., "markdown")`。
 - 文本解析前后各执行一次当前来源授权和摘要复核。
 - Inference 存在时，文本分块可复用同一向量化流程。Inference 缺席时保持关键词检索。

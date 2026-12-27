@@ -18,6 +18,15 @@ class FormatFacts:
     data_type: str
     layout: str
 
+    def __post_init__(self) -> None:
+        # Keep direct internal construction as strict as the Meta boundary.
+        # ``from_meta_item`` already normalizes values, while this guard prevents
+        # a caller from bypassing the canonical lowercase, non-empty contract.
+        for field_name in ("format", "data_type", "layout"):
+            value = getattr(self, field_name)
+            if not isinstance(value, str) or not value or value != value.strip() or value != value.lower():
+                raise ValueError(f"{field_name} must be a canonical non-empty string")
+
     @classmethod
     def from_meta_item(cls, item: dict[str, Any]) -> "FormatFacts":
         attributes = item.get("attributes") if isinstance(item, dict) else None

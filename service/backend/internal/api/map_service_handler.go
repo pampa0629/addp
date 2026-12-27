@@ -232,6 +232,9 @@ func (h mapServiceHandler) WMS(c *gin.Context) {
 		info := raw.(*client.APIConsumerCredentialValidationResponse)
 		tenant = info.TenantID
 		consumer = info
+		if id, resolveErr := h.maps.PublishedIDByName(c.Request.Context(), tenant, c.Param("serviceName")); resolveErr == nil {
+			markExternalServiceID(c, id)
+		}
 	} else {
 		if strings.TrimSpace(c.GetHeader("Authorization")) == "" {
 			c.AbortWithStatus(http.StatusUnauthorized)
@@ -263,6 +266,9 @@ func (h mapServiceHandler) WMS(c *gin.Context) {
 		mapError(c, err)
 		return
 	}
+	if consumer != nil {
+		markExternalServiceID(c, row.ID)
+	}
 	defer release()
 	if strings.EqualFold(query["REQUEST"], "GetCapabilities") {
 		capabilities, err := publication.MapCapabilities(ctx, conn)
@@ -292,6 +298,15 @@ func (h mapServiceHandler) WMS(c *gin.Context) {
 		return
 	}
 	c.Data(http.StatusOK, "image/png", image)
+}
+
+// markExternalServiceID binds the resolved service identity to the outer
+// Gateway usage event. The Gateway removes this hop-local response header
+// before returning the response to the caller.
+func markExternalServiceID(c *gin.Context, id uint) {
+	if _, exists := c.Get(apiConsumerContextKey); exists && id > 0 {
+		c.Header("X-ADDP-Service-ID", strconv.FormatUint(uint64(id), 10))
+	}
 }
 
 func parseMapQuery(raw string) (map[string]string, error) {

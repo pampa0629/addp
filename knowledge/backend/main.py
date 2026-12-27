@@ -34,6 +34,7 @@ from flow import Citation, Document, Knowledge
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from reader import read_pdf
 from source import InternalSourceReader, ManagerSourceReader, UnavailableSourceReader
+from protection import ProjectionStore
 from registry import readiness, registered
 from search import SearchIndex
 
@@ -43,6 +44,8 @@ class Settings:
     system_url: str
     meta_url: str
     manager_url: str
+    security_url: str
+    security_enabled: bool
     source_url: str
     dsn: str = field(repr=False)
     profile: str
@@ -60,6 +63,8 @@ class Settings:
             env["SYSTEM_URL"],
             env["META_URL"],
             env.get("MANAGER_URL", ""),
+            env.get("KNOWLEDGE_SECURITY_URL", ""),
+            env.get("KNOWLEDGE_SECURITY_ENABLED", "").strip().lower() in {"1", "true", "yes"},
             env.get("KNOWLEDGE_SOURCE_URL", ""),
             env["KNOWLEDGE_DSN"],
             env.get("KNOWLEDGE_MODEL_PROFILE", "").strip(),
@@ -86,6 +91,8 @@ async def lifespan(app):
         raise RuntimeError("missing Knowledge dependencies")
     app.state.settings = config
     app.state.parser = None
+    if config.security_enabled and (not config.security_url or not config.secret):
+        raise RuntimeError("Knowledge Security protection requires Security URL and service secret")
     if config.manager_url:
         app.state.source_reader = ManagerSourceReader(config.manager_url)
     elif config.source_url:
@@ -115,10 +122,11 @@ async def lifespan(app):
         app.state.index = SearchIndex(config.search_url, config.search_key, config.dimensions)
         await stack.enter_async_context(app.state.index.client)
         app.state.inference = None
-        if config.profile or backend_port is not None:
+        if config.profile or backend_port is not None or config.security_enabled:
             tokens = await stack.enter_async_context(
                 OAuthServiceTokenSource(config.system_url, "addp-knowledge", config.secret)
             )
+        app.state.security_tokens = tokens if config.security_enabled else None
         if config.profile:
             app.state.inference = await stack.enter_async_context(InferenceClient(config.system_url, tokens))
         if backend_port is not None:
@@ -331,7 +339,10 @@ async def session(request: Request, auth: Annotated[HTTPAuthorizationCredentials
         raise
     async with await psycopg.AsyncConnection.connect(config.dsn, autocommit=True) as db:
         yield Session(
-            RequestAccess(db, config, auth.credentials, user, request.app.state.source_reader),
+            RequestAccess(
+                db, config, auth.credentials, user, request.app.state.source_reader,
+                ProjectionStore(db, config.security_url, request.app.state.security_tokens, config.security_enabled),
+            ),
             Knowledge(db, state.parser, state.inference, config.profile, state.index),
         )
 
@@ -787,15 +798,29 @@ async def set_member(library: ID, membership: ID, body: MemberInput, ctx: Curren
     "/{library}/members",
     openapi_extra=policy(KNOWLEDGE_LIBRARY_READ),
     summary="列出知识库成员 | List library members",
-    description="返回知识库内直接成员及角色，成员身份详情仍由 System 提供。 | List direct members and roles. System remains the source of member identity details.",
+    description="返回维护者和知识库内直接成员及角色，成员身份详情仍由 System 提供。 | List the owner and direct library members with roles. System remains the source of member identity details.",
 )
 async def members(library: ID, ctx: Current) -> list[Member]:
     access = ctx.access
     await access.library(library, False)
     rows = await (
         await access.db.execute(
-            "SELECT membership,role FROM library_member WHERE tenant=%s AND library=%s ORDER BY membership",
-            (access.user.tenant_id, library),
+            """
+            SELECT membership, role FROM (
+                SELECT owner_membership AS membership, 'owner' AS role
+                FROM library
+                WHERE tenant=%s AND id=%s
+                UNION ALL
+                SELECT m.membership, m.role
+                FROM library_member m
+                WHERE m.tenant=%s AND m.library=%s
+                  AND m.membership <> (
+                      SELECT owner_membership FROM library WHERE tenant=%s AND id=%s
+                  )
+            ) visible
+            ORDER BY membership
+            """,
+            (access.user.tenant_id, library, access.user.tenant_id, library, access.user.tenant_id, library),
         )
     ).fetchall()
     return [Member(membership=str(row[0]), role=row[1]) for row in rows]
@@ -910,10 +935,11 @@ async def open_citation(
     library: ID, engine: ID, item: ID, generation: UUID, part: Annotated[int, Field(ge=0)], ctx: Current
 ):
     citation = Citation(document(ctx, library, engine, item), generation, part)
-    data, _ = await ctx.service.open(ctx.access, citation)
+    data, location = await ctx.service.open(ctx.access, citation)
+    protected_text = location.get("type") == "protected-text"
     return Response(
         content=data,
-        media_type="application/pdf",
+        media_type="text/plain" if protected_text else "application/pdf",
         headers={"Content-Disposition": "inline", "X-Content-Type-Options": "nosniff"},
     )
 

@@ -24,6 +24,7 @@ from .building_roof_parts import OPERATORS as ROOF_PART_OPERATORS
 from .building_roofs import OPERATORS as ROOF_OPERATORS
 from .building_roof_sections import OPERATORS as ROOF_SECTION_OPERATORS
 from .building_regularize import building_regularize, OPERATORS as BUILDING_OPERATORS
+from .building_review_merge import OPERATORS as BUILDING_REVIEW_OPERATORS
 from .spatial_relations import contains, intersects, distance_to
 from .properties_operators import get_area, get_length, get_bounds
 from .format_operators import load_from_wkt, export_to_wkt
@@ -71,6 +72,7 @@ for ops_dict in [
     IO_OPERATORS,
     GEOMETRIC_OPERATORS,
     BUILDING_OPERATORS,
+    BUILDING_REVIEW_OPERATORS,
     FUSION_OPERATORS,
     SPLIT_OPERATORS,
     ROOF_SECTION_OPERATORS,

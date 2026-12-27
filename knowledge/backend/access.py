@@ -18,6 +18,7 @@ from authorization_permissions_generated import (
 from flow import Document
 from format_facts import FormatFacts
 from source import SourceReader
+from protection import ProjectionStore, apply_projection, snapshot_hash
 
 
 async def authenticate(system_url: str, token: str) -> AuthorizationContext:
@@ -38,7 +39,13 @@ async def authenticate(system_url: str, token: str) -> AuthorizationContext:
     return actor
 
 
-def pdf_target(doc, item):
+def document_target(doc, item, allowed_formats):
+    """Bind a source target to Meta's canonical document facts.
+
+    Knowledge never derives a format from a file suffix, MIME value or name.
+    ``allowed_formats`` is an explicit consumer contract. Meta/Common remains
+    the sole authority for the format, data type and layout facts.
+    """
     # Meta exposes only safe structural attributes. The selected SourceReader
     # re-resolves current authorization and physical layout before opening.
     if (
@@ -52,9 +59,9 @@ def pdf_target(doc, item):
         raise PermissionError
     facts = FormatFacts.from_meta_item(item)
     facts.require_single_document()
-    if facts.format != "pdf":
+    if facts.format not in allowed_formats:
         raise PermissionError
-    path = item["full_name"]
+    path = item.get("full_name")
     if (
         not isinstance(path, str)
         or path.strip() != path
@@ -65,13 +72,32 @@ def pdf_target(doc, item):
     ):
         raise PermissionError
     locator = f"addp://engine/{doc.engine}/path/{quote(path, safe='/')}?type=object&item_id={doc.item}"
-    return {"locator": locator, "storage_ref": path}
+    return {"locator": locator, "storage_ref": path, "format": facts.format}
+
+
+def pdf_target(doc, item):
+    target = document_target(doc, item, ("pdf",))
+    # Preserve the established PDF internal shape while the generic boundary
+    # carries canonical format facts for new consumers.
+    target.pop("format", None)
+    return target
+
+
+def text_target(doc, item):
+    """Bind a TXT/Markdown target using Meta facts only.
+
+    This internal boundary is ready for a future text association route. It does
+    not change the public PDF route or make TXT/Markdown publicly linkable yet.
+    """
+    return document_target(doc, item, ("text", "markdown"))
 
 
 class RequestAccess:
-    def __init__(self, db, settings, token: str, actor: AuthorizationContext, source_reader: SourceReader):
+    def __init__(self, db, settings, token: str, actor: AuthorizationContext, source_reader: SourceReader, protection: ProjectionStore | None = None):
         self.db, self.settings, self._token, self.user = db, settings, token, actor
         self.source_reader = source_reader
+        self.protection = protection
+        self.last_protection_metadata = None
 
     async def require_permission(self, permission):
         current = await authenticate(self.settings.system_url, self._token)
@@ -166,7 +192,10 @@ class RequestAccess:
             item = await meta.get(f"/api/v1/meta/items/{doc.item}")
         target = pdf_target(doc, item)
         data = await self.source_reader.read(
-            token=self._token, locator=target["locator"], storage_ref=target["storage_ref"]
+            token=self._token,
+            locator=target["locator"],
+            storage_ref=target["storage_ref"],
+            source_format="pdf",
         )
         await self.require_library(doc, operation)
         return data
@@ -176,3 +205,35 @@ class RequestAccess:
 
     async def read(self, doc, operation="read"):
         return await self._source(doc, operation)
+
+    async def source_identity(self, doc):
+        async with MetaClient(self.settings.meta_url, user_token=self._token) as meta:
+            item = await meta.get(f"/api/v1/meta/items/{doc.item}")
+        fingerprint = item.get("fingerprint")
+        if not isinstance(fingerprint, str) or not fingerprint.strip():
+            raise PermissionError("document identity unavailable")
+        return fingerprint
+
+    async def protect_parts(self, doc, parts, action, parser_version, normalization_profile):
+        if self.protection is None or not self.protection.enabled:
+            return parts
+        if not parts:
+            raise PermissionError("empty document")
+        full = "\ue000".join(part["text"] for part in parts)
+        fingerprint = await self.source_identity(doc)
+        projection = await self.protection.require(self.user.tenant_id, fingerprint, full, False, parser_version, normalization_profile)
+        text_snapshot_hash = snapshot_hash(full, False, parser_version, normalization_profile)
+        protected = apply_projection(full, projection, action, text_snapshot_hash)
+        output = protected.split("\ue000")
+        if len(output) != len(parts):
+            raise PermissionError("protected citation mapping unavailable")
+        if any(not value.strip() for value in output):
+            raise PermissionError("protected document is empty")
+        self.last_protection_metadata = {
+            "text_snapshot_hash": text_snapshot_hash,
+            "parser_version": parser_version,
+            "normalization_profile": normalization_profile,
+            "projection_id": projection.projection_id,
+            "protection_revision": projection.revision,
+        }
+        return [dict(part, text=value) for part, value in zip(parts, output)]

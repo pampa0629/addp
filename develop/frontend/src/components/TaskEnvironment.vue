@@ -9,6 +9,7 @@
           <el-button v-if="editable && rows.length" text type="primary" :disabled="busy" @click="shareAll">{{ label('shareAll') }}</el-button>
         </div>
         <el-alert v-if="task.dev_type === 'query'" type="info" :title="label('sql')" :closable="false" />
+        <el-alert v-if="task.dev_type === 'query' && relationRuntimeRows" type="info" :title="label('relationRuntime')" :closable="false" />
         <el-alert v-if="view.incomplete" type="warning" :title="label('incomplete')" :closable="false" />
         <section v-if="view.stale?.length" class="stale">
           <el-alert type="error" :closable="false" :title="label('stale')" />
@@ -31,6 +32,9 @@
               <el-select v-else-if="row.role === 'engine'" v-model="row.production.engine_id" :aria-label="label('engine')" @change="changed">
                 <el-option v-for="id in view.query_engine_ids" :key="id" :label="engineName(id)" :value="id" :disabled="!isEngineSelectable(engine(id))" />
               </el-select>
+              <template v-else-if="relationRuntimeRow(row)">
+                <p>{{ describe(row.production) }}</p>
+              </template>
               <template v-else>
                 <p>{{ describe({ locator: row.production.locator }) }}</p>
                 <el-button size="small" @click="pick(row)">{{ label(row.role === 'target' ? 'selectParent' : 'select') }}</el-button>
@@ -108,6 +112,8 @@ function equal(a, b) {
 
 const sharedWrites = computed(() => rows.value.some(row =>
   ['target', 'engine'].includes(row.role) && (row.shared || equal(row.development, row.production))))
+const relationRuntimeRow = row => props.task.dev_type === 'query' && ['input', 'result'].includes(row.role)
+const relationRuntimeRows = computed(() => rows.value.some(relationRuntimeRow))
 
 function show(data) {
   view.value = data

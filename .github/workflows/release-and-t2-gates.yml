@@ -29,16 +29,22 @@ on:
 permissions:
   contents: read
 
-# Keep every selected gate run: independent hosted runners own disposable
-# resources. A shared concurrency group can cancel running or pending evidence
-# before a later docs-only run skips those tests.
+# Keep push, schedule and manual evidence independent. For pull requests, only
+# the latest first-attempt run for the same PR may occupy this workflow's queue.
+# GitHub retains cancelled run logs, and required checks are evaluated on the
+# current PR head rather than the superseded SHA.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('release-t2-pr-{0}', github.event.pull_request.number) || format('release-t2-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   selection:
     name: Release and T2 gate selection
     if: github.event_name != 'workflow_dispatch' || (inputs.release_suite != 'gaussdb-official-media' && inputs.release_suite != 'starrocks-admission' && inputs.release_suite != 'ftp-admission' && inputs.release_suite != 'trino-admission')
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # Keep selector startup/checkout failures separate from long-running gates.
+    # Hosted runners can spend several minutes before checkout starts.
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
@@ -842,6 +848,17 @@ jobs:
               exit 1
             fi
           done
+
+      - name: Write CI selection summary
+        if: always()
+        env:
+          ADDP_CI_META_ONLY: true
+          ADDP_CI_SELECTION_STEPS: ${{ toJSON(steps) }}
+          ADDP_CI_WORKFLOW: Release and T2 gates
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+        run: python3 scripts/ci/write-selection-summary.py
 
   cli-product-macos-verification:
     name: CLI product gate (macOS Keychain)

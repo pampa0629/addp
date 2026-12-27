@@ -27,6 +27,9 @@ import (
 
 func SetupRouter(cfg *config.Config, redisClient *redis.Client) (*gin.Engine, *gin.Engine, *commonClient.SystemServiceClient) {
 	httptrace.MarkIngressBoundary()
+	if err := cfg.ValidateTrustedProxies(); err != nil {
+		panic(err)
+	}
 
 	// 初始化数据库连接
 	db := initDatabase(cfg)
@@ -62,11 +65,17 @@ func SetupRouter(cfg *config.Config, redisClient *redis.Client) (*gin.Engine, *g
 	serviceHandler := registeredModuleHandler("service", moduleDiscovery)
 	published := newPublishedRouter(serviceHandler, lifecycle.RequireReady(),
 		apiConsumerAuthMiddleware.Handler(), accessLoggerMiddleware.Handler(), rateLimiterMiddleware.Handler())
+	if err := published.SetTrustedProxies(cfg.TrustedProxies); err != nil {
+		panic(fmt.Errorf("configure published gateway trusted proxies: %w", err))
+	}
 	return router, published, systemServiceClient
 }
 
 func newPlatformRouter(cfg *config.Config, moduleDiscovery *internal.ModuleDiscovery, lifecycle *modulelifecycle.Controller) *gin.Engine {
 	router := modulelifecycle.NewRouter()
+	if err := router.SetTrustedProxies(cfg.TrustedProxies); err != nil {
+		panic(fmt.Errorf("configure gateway trusted proxies: %w", err))
+	}
 	platform := router.Group("", cors.CORS(), i18nmiddleware.I18nMiddleware())
 	lifecycle.RegisterHealthRoutes(platform)
 	platform.Use(lifecycle.RequireReady())
@@ -168,6 +177,10 @@ func proxyRegisteredModule(c *gin.Context, moduleName string, discovery modulePr
 		return
 	}
 	r := c.Request
+	// Downstream Service revalidates the API consumer credential. The Gateway
+	// overwrites this internal header with the trusted ClientIP result so the
+	// downstream check uses the same ingress source as the Gateway decision.
+	r.Header.Set("X-ADDP-Client-IP", c.ClientIP())
 	if moduleName == "catalog" && r.Method == http.MethodGet && r.URL.EscapedPath() == "/api/v1/catalog/entries" &&
 		(r.Body == nil || r.Body == http.NoBody) && r.Header.Get("Upgrade") == "" {
 		alternate := func() *proxy.ServiceProxy { return discovery.AlternateProxy(moduleName, p.GetTargetURL()) }

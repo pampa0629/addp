@@ -17,6 +17,7 @@ const (
 	PermissionIamApiConsumerCredentialCreate            = "iam.api_consumer_credential.create"
 	PermissionIamApiConsumerCredentialRead              = "iam.api_consumer_credential.read"
 	PermissionIamApiConsumerCredentialRevoke            = "iam.api_consumer_credential.revoke"
+	PermissionIamApiConsumerCredentialUpdate            = "iam.api_consumer_credential.update"
 	PermissionIamApiConsumerRuntimeRead                 = "iam.api_consumer_runtime.read"
 	PermissionIamDepartmentCreate                       = "iam.department.create"
 	PermissionIamDepartmentRead                         = "iam.department.read"
@@ -165,6 +166,7 @@ var permissionKeys = [...]string{
 	"iam.api_consumer_credential.create",
 	"iam.api_consumer_credential.read",
 	"iam.api_consumer_credential.revoke",
+	"iam.api_consumer_credential.update",
 	"iam.api_consumer_runtime.read",
 	"iam.department.create",
 	"iam.department.read",

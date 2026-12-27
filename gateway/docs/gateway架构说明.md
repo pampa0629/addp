@@ -47,6 +47,7 @@ Service 的二次验证和精确 Grant 检查是最终授权点，因此绕过 G
 - 不使用 Redis 保存凭据验证正缓存。
 - Redis 只保存按 `ratelimit:api-consumer:{consumer_id}` 计算的分钟限流状态。
 - Service 当前逐请求向 System 验证，确保 owner 授权不依赖 Gateway 缓存。
+- Credential 撤销或来源、到期策略更新后，Service 的逐请求复核立即按新状态裁决。Gateway 的短期正缓存只影响前置认证和限流，不构成最终授权旁路。
 - 消费身份只记录 `api_consumer_id` 和不可用于认证的凭据短前缀；认证材料与请求体的日志边界见[认证规范](../../docs/spec/addp登录认证的统一要求.md#24-认证凭据日志边界)。
 
 Query 和 WMS 的 API Consumer 请求共用 Consumer ID 分钟配额。计数原子递增，首次请求设置 60 秒过期；Redis 命令失败返回 503 和稳定 `rate_limit_unavailable`，不得转发下游或回退内存。超限返回 429 及 `error/limit/window`，并使用现有 `X-RateLimit-*` 响应头。
@@ -69,7 +70,9 @@ Gateway 在替换路由池之前比较快照 revision。早于本进程已应用
 
 `gateway.api_access_logs` 保存 API Consumer 的消费访问记录，用于请求性能及限流排查；它与 [Nginx 请求记录](../../nginx/README.md#2-日志查看)、[模块服务正文日志](../../docs/spec/addp模块服务运行日志规范.md)使用不同来源，也不替代 System 操作审计。
 
-当前只在 `POST /api/query/:serviceName/query` 挂载访问日志中间件，顺序为消费凭据认证 → 访问日志 → 限流 → Service 代理。仅当存在已验证的消费方上下文和可用数据库句柄时构建记录，因此 Gateway 限流拒绝或下游失败仍可形成记录；前置认证拒绝、匿名、User Bearer、控制面及其他协议请求不在该表覆盖范围内。
+当前在 `POST /api/query/:serviceName/query` 和 `GET /wms/:serviceName` 挂载访问日志中间件，顺序为消费凭据认证 → 访问日志 → 限流 → Service 代理。限流键为 API Consumer、服务类型和服务名称，两个服务不会共用窗口。仅当存在已验证的消费方上下文和可用数据库句柄时构建记录，因此 Gateway 限流拒绝或下游失败仍可形成记录；前置认证拒绝、匿名、User Bearer、控制面及其他协议请求不在该表覆盖范围内。
+
+`gateway.api_access_logs` 在第一阶段同时作为外部应用使用事件的最小落点。`service_type`、`service_id`、`service_name`、`request_id`、`response_status`、`success`、`rate_limited` 和 `response_time_ms` 支持按具体服务统计调用次数和结果。Service 只在 API Key 请求解析到服务后通过内部响应头绑定 `service_id`，Gateway 返回响应前移除该头。请求正文不落库，敏感查询参数脱敏。该表仍不覆盖匿名、第一方、模块间调用，也不是收费账单或完整审计证明。
 
 记录字段及解释边界：
 
