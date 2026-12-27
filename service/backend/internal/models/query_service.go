@@ -413,10 +413,7 @@ type QueryServiceDTO struct {
 	ErrorMessage string `json:"error_message,omitempty"`
 
 	// 服务端点
-	Endpoints map[string]string `json:"endpoints"`
-	// ConsumerImpact describes the public contract and lifecycle effects of the
-	// currently published query service. It intentionally contains no source
-	// locator or execution credentials.
+	Endpoints      map[string]string    `json:"endpoints"`
 	ConsumerImpact *QueryConsumerImpact `json:"consumer_impact,omitempty"`
 
 	// 审计
@@ -427,17 +424,16 @@ type QueryServiceDTO struct {
 	UpdatedAt         time.Time `json:"updated_at"`
 }
 
-// QueryConsumerImpact is the public, read-only impact summary for a query
-// service. The contract fingerprint covers the REST consumer contract and the
-// enabled REST/OGC protocol set.
+// QueryConsumerImpact summarizes the public contracts of each enabled query protocol.
 type QueryConsumerImpact struct {
-	ContractFingerprint             string `json:"contract_fingerprint"`
-	AddressStable                   bool   `json:"address_stable"`
-	TitleChangeAffectsConsumers     bool   `json:"title_change_affects_consumers"`
-	OfflineTemporarilyUnavailable   bool   `json:"offline_temporarily_unavailable"`
-	SourceGrantRevocationStopsQuery bool   `json:"source_grant_revocation_stops_query"`
-	RESTEnabled                     bool   `json:"rest_enabled"`
-	OGCFeaturesEnabled              bool   `json:"ogc_features_enabled"`
+	ContractFingerprint             string            `json:"contract_fingerprint"`
+	ProtocolFingerprints            map[string]string `json:"protocol_fingerprints"`
+	RestEnabled                     bool              `json:"rest_enabled"`
+	OGCFeaturesEnabled              bool              `json:"ogc_features_enabled"`
+	AddressStable                   bool              `json:"address_stable"`
+	TitleChangeAffectsConsumers     bool              `json:"title_change_affects_consumers"`
+	OfflineTemporarilyUnavailable   bool              `json:"offline_temporarily_unavailable"`
+	SourceGrantRevocationStopsQuery bool              `json:"source_grant_revocation_stops_query"`
 }
 
 func (q *QueryService) MetricPlan() *MetricSourceSnapshot {

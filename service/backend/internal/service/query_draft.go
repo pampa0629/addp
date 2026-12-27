@@ -80,10 +80,18 @@ func (s *QueryServiceService) candidate(ctx context.Context, live *models.QueryS
 	if err = s.validateProtectionChoices(ctx, &q); err != nil {
 		return nil, err
 	}
+	active := q
+	active.Status = "active"
+	if err = ValidateQueryPublicationContract(&active); err != nil {
+		return nil, err
+	}
 	if q.IsRESTAPIEnabled() {
-		active := q
-		active.Status = "active"
 		if err = ValidateQueryConsumerContract(&active); err != nil {
+			return nil, err
+		}
+	}
+	if q.IsOGCFeaturesEnabled() {
+		if err = ValidateOGCConsumerContract(&active); err != nil {
 			return nil, err
 		}
 	}
@@ -196,9 +204,9 @@ func queryDraftContractImpact(before, after *models.QueryService) models.QueryDr
 		return impact
 	}
 	impact.AddedOutputFields, impact.RemovedOutputFields = fieldDifference(before.GetAllowedFields(), after.GetAllowedFields())
-	if before.IsRESTAPIEnabled() != after.IsRESTAPIEnabled() {
+	if before.IsRESTAPIEnabled() != after.IsRESTAPIEnabled() || before.IsOGCFeaturesEnabled() != after.IsOGCFeaturesEnabled() {
 		impact.ContractChanged = true
-	} else if before.IsRESTAPIEnabled() {
+	} else {
 		beforeDescriptor, beforeErr := BuildQueryConsumerDescriptor(before, false)
 		afterDescriptor, afterErr := BuildQueryConsumerDescriptor(after, false)
 		if beforeErr != nil || afterErr != nil {
