@@ -1385,6 +1385,13 @@ services:
       - portal-backend
     restart: unless-stopped
 
+  onemap-frontend:
+    image: ${REGISTRY:-localhost:5001}/addp-onemap-frontend:${IMAGE_TAG:-latest}
+    container_name: onemap-frontend
+    networks:
+      - addp-network
+    restart: unless-stopped
+
   # ==================== Graph 模块 ====================
 
   graph-backend:
@@ -1637,6 +1644,7 @@ services:
       - inference-frontend
       - workbench-frontend
       - knowledge-frontend
+      - onemap-frontend
       - ontology-frontend
     restart: unless-stopped
     healthcheck:

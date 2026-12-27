@@ -138,6 +138,10 @@ services:
     extends: {file: ../../docker-compose.yml, service: knowledge-frontend}
     profiles: [module-knowledge]
     container_name: !reset null
+  onemap-frontend:
+    extends: {file: ../../docker-compose.yml, service: onemap-frontend}
+    profiles: [module-onemap]
+    container_name: !reset null
   ontology-backend:
     extends: {file: ../../docker-compose.yml, service: ontology-backend}
     profiles: [module-ontology]
