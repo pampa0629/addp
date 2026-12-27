@@ -4616,6 +4616,19 @@ definitions:
       skipped_items:
         type: integer
     type: object
+  github_com_addp_system_internal_models.UpdateAPIConsumerCredentialRequest:
+    properties:
+      allowed_source_cidrs:
+        items:
+          type: string
+        maxItems: 64
+        type: array
+      expires_at:
+        type: string
+      name:
+        maxLength: 120
+        type: string
+    type: object
   github_com_addp_system_internal_models.UpdateAPIConsumerRequest:
     properties:
       description:
@@ -17061,6 +17074,10 @@ paths:
         name: key_hash
         required: true
         type: string
+      - description: Gateway-resolved client source IP
+        in: query
+        name: source_ip
+        type: string
       produces:
       - application/json
       responses:
@@ -19727,6 +19744,45 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - iam.api_consumer_credential.revoke
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: API 消费方 ID | API consumer ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 凭据 ID | Credential ID
+        in: path
+        name: credential_id
+        required: true
+        type: integer
+      - description: 凭据策略 | Credential policy
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_addp_system_internal_models.UpdateAPIConsumerCredentialRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.APIConsumerCredential'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 更新 API 消费凭据策略 | Update API consumer credential policy
+      tags:
+      - API 消费方 | API Consumers
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - iam.api_consumer_credential.update
   /tenant/audit/events:
     get:
       parameters:

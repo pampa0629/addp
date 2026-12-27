@@ -75,3 +75,20 @@ func TestDocumentTextProjectionRejectsMismatchedTargetComponent(t *testing.T) {
 		t.Fatal("document projection accepted a mismatched target component")
 	}
 }
+
+func TestDocumentTextSnapshotHashV2BindsParserAndNormalization(t *testing.T) {
+	first, err := DocumentTextSnapshotHashV2("正文", false, "pdf-reader/v3", "unicode-nfc-v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := DocumentTextSnapshotHashV2("正文", false, "pdf-reader/v3", "unicode-nfc-v2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatal("snapshot v2 must bind normalization identity")
+	}
+	if _, err := DocumentTextSnapshotHashV2("正文", false, "", "unicode-nfc-v1"); err == nil {
+		t.Fatal("missing parser identity must fail closed")
+	}
+}
