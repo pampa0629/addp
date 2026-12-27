@@ -379,11 +379,11 @@ def validate_path_selected_scheduling(repository: Path) -> list[str]:
         reviewed = {
             "platform-ci.yml": """concurrency:
   group: ${{ github.event_name == 'pull_request' && format('platform-ci-pr-{0}', github.event.pull_request.number) || format('platform-ci-run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 """,
             "release-and-t2-gates.yml": """concurrency:
   group: ${{ github.event_name == 'pull_request' && format('release-t2-pr-{0}', github.event.pull_request.number) || format('release-t2-run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 """,
         }
         if path.name in reviewed:

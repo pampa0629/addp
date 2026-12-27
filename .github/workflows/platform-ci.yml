@@ -14,13 +14,13 @@ on:
 permissions:
   contents: read
 
-# Only the latest first-attempt run for the same pull request may occupy this
+# Only the latest run for the same pull request may occupy this
 # workflow's queue. Push, schedule and manual runs keep independent evidence.
 # GitHub retains cancelled run logs, while required checks are evaluated on the
 # current PR head. Matrix jobs keep their narrower module-level groups below.
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('platform-ci-pr-{0}', github.event.pull_request.number) || format('platform-ci-run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   system-go-ci-runner:

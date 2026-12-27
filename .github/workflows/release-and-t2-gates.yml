@@ -35,7 +35,7 @@ permissions:
 # current PR head rather than the superseded SHA.
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('release-t2-pr-{0}', github.event.pull_request.number) || format('release-t2-run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   selection:
