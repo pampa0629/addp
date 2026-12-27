@@ -4647,10 +4647,23 @@ definitions:
         - suspended
         type: string
     type: object
+  github_com_addp_system_internal_repository.FormatPluginHost:
+    properties:
+      connection_status:
+        type: string
+      id:
+        type: integer
+      name:
+        type: string
+    type: object
   github_com_addp_system_internal_repository.FormatReleaseSummary:
     properties:
       approved:
         type: boolean
+      extensions:
+        items:
+          type: string
+        type: array
       format_id:
         type: string
       manifest_digest:
@@ -4668,6 +4681,10 @@ definitions:
         type: integer
       engine_name:
         type: string
+      extensions:
+        items:
+          type: string
+        type: array
       format_id:
         type: string
       plugin_id:
@@ -15333,6 +15350,10 @@ paths:
         in: query
         name: page_size
         type: integer
+      - description: 按格式、插件或版本搜索 | Search format, plugin or version
+        in: query
+        name: search
+        type: string
       produces:
       - application/json
       responses:
@@ -15458,6 +15479,39 @@ paths:
       security:
       - BearerAuth: []
       summary: 撤回格式发布 | Withdraw a format release
+      tags:
+      - 格式插件 | Format plugins
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.format_release.update
+  /platform/format-releases/hosts:
+    get:
+      description: 返回可作为格式插件部署证据的活动内置 geopython 宿主，不包含连接信息 | Returns active built-in
+        geopython hosts that can provide deployment evidence without connection details
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/github_com_addp_system_internal_repository.FormatPluginHost'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/github_com_addp_system_internal_models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询格式插件核准宿主 | List hosts for format plugin approval
       tags:
       - 格式插件 | Format plugins
       x-addp-auth-mode: permission
@@ -20825,6 +20879,10 @@ paths:
         in: query
         name: page_size
         type: integer
+      - description: 按格式、插件或版本搜索 | Search format, plugin or version
+        in: query
+        name: search
+        type: string
       produces:
       - application/json
       responses:

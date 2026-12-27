@@ -4,10 +4,11 @@ import { mockHostNodesAPI } from './host-nodes.fixture'
 const path = '/format-plugins'
 const tenantEndpoint = '/api/v1/system/tenant/format-activations'
 const platformEndpoint = '/api/v1/system/platform/format-releases'
+const hostsEndpoint = `${platformEndpoint}/hosts`
 const formatID = 'well_log_las'
 const pluginID = 'geology.well-log-las'
 const digest = 'sha256:' + 'a'.repeat(64)
-const release = { plugin_id: pluginID, format_id: formatID, release_version: '1.0.0', manifest_digest: digest, approved: true }
+const release = { plugin_id: pluginID, format_id: formatID, release_version: '1.0.0', manifest_digest: digest, extensions: ['.las'], approved: true }
 
 async function fixture(page, scope, permissions, initialChoice) {
   await mockHostNodesAPI(page, { scope, permissions })
@@ -26,6 +27,9 @@ async function fixture(page, scope, permissions, initialChoice) {
     const url = new URL(request.url())
     const method = request.method()
     requests.push({ method, path: url.pathname, query: Object.fromEntries(url.searchParams), body: request.postDataJSON() })
+    if (url.pathname === hostsEndpoint && method === 'GET') {
+      return route.fulfill({ json: [{ id: 6, name: 'GeoPython', connection_status: 'online' }] })
+    }
     if (url.pathname.startsWith(tenantEndpoint)) {
       if (method === 'PUT') choice = { ...choice, selected: true }
       if (method === 'DELETE') choice = { ...choice, selected: false, available: true }
@@ -46,6 +50,7 @@ test('tenant can disable an unavailable saved choice and enable a current deploy
   await expect(page.getByRole('heading', { name: '格式插件' })).toBeVisible()
   await expect(page.getByText('已选择，暂不可用')).toBeVisible()
   await expect(page.getByText('GeoPython (#6)')).toBeVisible()
+  await expect(page.getByText('.las', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '核准发布' })).toHaveCount(0)
   await page.getByRole('button', { name: '停用', exact: true }).click()
   await page.getByRole('dialog').getByRole('button', { name: '停用', exact: true }).click()
@@ -60,13 +65,24 @@ test('tenant can disable an unavailable saved choice and enable a current deploy
   expect(requests[0]).toMatchObject({ method: 'GET', path: tenantEndpoint, query: { page: '1', page_size: '20' } })
 })
 
+test('format plugin list searches by plugin identity', async ({ page }) => {
+  const requests = await fixture(page, 'tenant', ['system.format_activation.update'])
+  await page.goto(path)
+  const search = page.getByLabel('搜索格式、插件或版本')
+  await search.fill('well-log')
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await expect(page.getByText(pluginID)).toBeVisible()
+  expect(requests.some(item => item.method === 'GET' && item.query.search === 'well-log')).toBe(true)
+})
+
 test('platform approval submits the verified image digest and withdrawal uses the exact version', async ({ page }) => {
   const requests = await fixture(page, 'platform', ['system.format_release.update'])
   const manifest = { protocol: 'addp.format.table/v1', descriptor: { id: pluginID, version: release.release_version, format: formatID } }
   await page.goto(path)
   await page.getByRole('button', { name: '核准发布' }).click()
   const dialog = page.getByRole('dialog')
-  await dialog.getByLabel('宿主引擎 ID').fill('6')
+  await dialog.locator('.el-select').click()
+  await page.getByText('GeoPython (#6) · online', { exact: true }).click()
   await dialog.getByLabel('OCI 镜像摘要').fill(digest)
   await dialog.getByLabel('插件清单（JSON）').fill('{invalid')
   const approve = dialog.getByRole('button', { name: '核准发布' })
