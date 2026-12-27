@@ -142,6 +142,10 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 			r.Permissions = append(r.Permissions, "service.definition.publish", "service.definition.offline", "service.map_access.update", "service.application_access.update", "service.query_access.update")
 		case "tenant.service_runtime":
 			r.Permissions = append(r.Permissions, "system.service_map_access.execute", "system.service_application_access.execute")
+		case "tenant.knowledge_runtime":
+			// Revision 53 adds Security protection projection permissions after
+			// the immutable v50 role snapshot is installed.
+			r.Permissions = append(r.Permissions, "security.protection_projection.read", "security.protection_projection.update")
 		}
 		slices.Sort(r.Permissions)
 		slices.Sort(actual[r.Key])

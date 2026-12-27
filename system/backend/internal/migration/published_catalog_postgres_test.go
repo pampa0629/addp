@@ -30,6 +30,12 @@ func assertPublishedRoleBindingsAndRisks(t *testing.T, db *sql.DB) {
 			expected[fact{"binding", role.Key, permission}] = true
 		}
 	}
+	// The protection projection permissions are deliberately added by the
+	// versioned Knowledge rollout migration. They are absent from the base
+	// built-in role manifest so older installations can upgrade monotonically.
+	for _, permission := range []string{"security.protection_projection.read", "security.protection_projection.update"} {
+		expected[fact{"binding", "tenant.knowledge_runtime", permission}] = true
+	}
 
 	rows, err := db.Query(`
 		SELECT 'risk', permission_key, risk_level FROM system.permissions WHERE status = 'active'
