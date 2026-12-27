@@ -149,6 +149,39 @@ func (r *DevTaskRepository) List(req *models.ListDevTasksRequest, tenantID uint)
 		query = query.Where("LOWER(name) LIKE LOWER(?) OR LOWER(description) LIKE LOWER(?)", keyword, keyword)
 	}
 
+	// A changed task is an online query/workflow whose current draft snapshot
+	// differs from the content hash recorded by the current release. The draft
+	// hash is produced by Go's canonical JSON encoder, so this comparison cannot
+	// be expressed safely as a database predicate. Load the complete filtered
+	// candidate set, populate each release summary, then count and page the
+	// changed rows. Paging before this comparison would report an incorrect total
+	// and omit changed tasks that occur after the current page.
+	if req.Production == "changed" {
+		query = query.Where("dev_type IN ?", []string{"query", "workflow"})
+		if err := query.Order("created_at DESC").Find(&items).Error; err != nil {
+			return nil, 0, err
+		}
+		if err := r.populateProduction(items, tenantID); err != nil {
+			return nil, 0, err
+		}
+		changed := make([]models.DevTask, 0, len(items))
+		for _, item := range items {
+			if item.Production != nil && item.Production.State == "online" && item.Production.Changed {
+				changed = append(changed, item)
+			}
+		}
+		total = int64(len(changed))
+		offset := (req.Page - 1) * req.PageSize
+		if offset >= len(changed) {
+			return []models.DevTask{}, total, nil
+		}
+		end := offset + req.PageSize
+		if end > len(changed) {
+			end = len(changed)
+		}
+		return changed[offset:end], total, nil
+	}
+
 	if req.Production != "" && req.Production != "all" {
 		query = query.Where("dev_type IN ?", []string{"query", "workflow"})
 		heads := currentEvents(r.db, tenantID)

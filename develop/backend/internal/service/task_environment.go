@@ -106,6 +106,13 @@ func resolveTaskEnvironment(task *models.DevTask, contract *taskprovider.Executi
 		if same {
 			slot.Production = slot.Development
 		} else {
+			// Relation inputs and result targets are supplied by the Orchestrator
+			// parent at run time. They are deliberately excluded from a Develop
+			// release plan, so accepting a saved production override here would
+			// create a configuration that can never pass release-check.
+			if req != nil && task.DevType == "query" && (slot.Role == "input" || slot.Role == "result") {
+				return nil, nil, ErrEnvironmentBinding
+			}
 			overrides = append(overrides, slot.TaskBinding)
 		}
 	}
