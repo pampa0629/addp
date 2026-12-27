@@ -475,7 +475,7 @@ func BuildQueryConsumerImpact(service *models.QueryService) models.QueryConsumer
 		OGCFeaturesEnabled  bool   `json:"ogc_features_enabled"`
 	}{
 		ContractFingerprint: descriptor.ContractFingerprint,
-		RESTEnabled:         impact.RestEnabled,
+		RestEnabled:         impact.RestEnabled,
 		OGCFeaturesEnabled:  impact.OGCFeaturesEnabled,
 	})
 	if err != nil {
