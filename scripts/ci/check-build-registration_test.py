@@ -2595,6 +2595,16 @@ class BuildRegistrationTest(unittest.TestCase):
                                         for error in MODULE.validate_registration(self.repository)))
             workflow.write_text(original)
 
+    def test_metadata_summary_step_does_not_change_scope_contract(self):
+        scope = (
+            "      - name: Write CI selection summary\n"
+            "        if: always()\n"
+            "        env:\n"
+            "          ADDP_CI_META_ONLY: true\n"
+            "        run: python3 scripts/ci/write-selection-summary.py\n"
+        )
+        self.assertEqual("", MODULE.without_metadata_steps(scope))
+
     def test_selector_jobs_allow_runner_startup_jitter(self):
         for filename, job in (("platform-ci", "platform-build-scope"), ("release-and-t2-gates", "selection")):
             workflow = (SCRIPT.parents[2] / f".github/workflows/{filename}.yml").read_text()
