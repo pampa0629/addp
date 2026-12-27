@@ -78,6 +78,7 @@ def image_groups(images):
 
 def check_archive(path, arch):
     # Read only image configs from the docker save archive, without importing layers.
+    configs = {}
     with tarfile.open(path) as archive:
         entries = json.load(archive.extractfile("manifest.json"))
         require(entries, f"空镜像归档 {path}")
@@ -85,6 +86,24 @@ def check_archive(path, arch):
             config = json.load(archive.extractfile(entry["Config"]))
             require(config["os"] == "linux" and config["architecture"] == arch,
                     f"镜像架构不匹配，{path} 需要 linux/{arch}")
+            config_digest = "sha256:" + hashlib.sha256(
+                archive.extractfile(entry["Config"]).read()
+            ).hexdigest()
+            configs[config_digest] = config.get("config", {})
+    return configs
+
+
+def check_runtime_entrypoints(images, configs):
+    """Reject backend images whose runtime-log identity was lost while packaging."""
+    graph = images.get("graph-backend")
+    if graph is None:
+        return
+    config = configs.get(graph)
+    require(config is not None, "Graph 镜像未包含在离线归档中")
+    require(config.get("Entrypoint") == [
+        "/app/runtime-log", "launch", "--module", "graph", "--role", "backend", "--"
+    ] and config.get("Cmd") == ["./server"],
+            "Graph 镜像入口缺少模块身份或服务命令，请从 graph/backend/Dockerfile.prebuilt 重建")
 
 
 def check_backend_entrypoint(name, ref):
@@ -115,8 +134,10 @@ def load_images(groups, *, check_only=False):
     archives = image_groups(images)
     selected = {name: images[name] for group in groups for name in archives[group]}
     arch = output("docker", "version", "--format", "{{.Server.Arch}}")
+    archive_configs = {}
     for filename in sorted(files):
-        check_archive(filename, arch)
+        archive_configs.update(check_archive(filename, arch))
+    check_runtime_entrypoints(selected, archive_configs)
     if check_only:
         return images
     for filename in sorted(files):
