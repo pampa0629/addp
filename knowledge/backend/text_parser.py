@@ -57,9 +57,19 @@ def _safe_markdown(text: str) -> str:
     path must use a dedicated sanitizer with an allow-list.
     """
 
-    text = _HTML_COMMENT.sub("", text)
-    text = _UNSAFE_HTML.sub("", text)
-    text = _UNSAFE_LINK.sub(r"\1\2", text)
+    # Keep every source newline while removing unsafe content.  ParsedPart
+    # line ranges refer to the original UTF-8 source, so dropping a multiline
+    # script/style block must not move later citations to an earlier line.
+    def preserve_lines(match):
+        return "\n" * match.group(0).count("\n")
+
+    text = _HTML_COMMENT.sub(preserve_lines, text)
+    text = _UNSAFE_HTML.sub(preserve_lines, text)
+
+    def neutralize_link(match):
+        return match.group(1) + ("\n" * match.group(0).count("\n")) + match.group(2)
+
+    text = _UNSAFE_LINK.sub(neutralize_link, text)
     return _HTML_TAG.sub("", text)
 
 
