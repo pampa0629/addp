@@ -27,7 +27,11 @@ FROM system.role_assignments assignment
 JOIN system.roles role ON role.id = assignment.role_id
 WHERE assignment.status = 'active'
   AND role.tenant_id IS NULL
-  AND role.role_key = 'tenant.knowledge_runtime';
+  AND role.role_key = 'tenant.knowledge_runtime'
+UNION
+SELECT service_principal.id
+FROM system.service_principals service_principal
+WHERE service_principal.name = 'addp-knowledge';
 
 UPDATE system.principals principal
 SET authorization_version = principal.authorization_version + 1,
