@@ -149,6 +149,7 @@ import { useAuthStore } from '@/store/auth'
 import { isVectorizableRangeNode } from '@/utils/vectorization'
 import { buildNodeScanSummary } from '@/utils/nodeScanSummary'
 import { resourceTreeRefreshKind } from '@/utils/dataExplorerSelection'
+import { uploadedLocatorsVisible } from '@/utils/uploadVisibility'
 
 const { t } = useI18n()
 const store = useExplorerStore()
@@ -376,7 +377,21 @@ const handleUploadSuccess = async (payload) => {
   uploadDialogVisible.value = false
   if (!props.selectedNode?.locator) return
   try {
-    await store.loadNodeChildren(props.selectedNode.locator, true)
+    const expectedLocators = (payload?.files || [])
+      .map(file => file?.locator)
+      .filter(Boolean)
+    const maxAttempts = expectedLocators.length ? 8 : 1
+    let children = []
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      children = await store.loadNodeChildren(props.selectedNode.locator, true)
+      if (uploadedLocatorsVisible(children, expectedLocators)) break
+      if (attempt + 1 < maxAttempts) await new Promise(resolve => setTimeout(resolve, 250))
+    }
+    const allVisible = uploadedLocatorsVisible(children, expectedLocators)
+    if (expectedLocators.length && !allVisible) {
+      ElMessage.warning(t('manager.explorer.uploadRefreshPending'))
+      return
+    }
     if (!payload?.upload_id || payload.metadataReady) ElMessage.success(t('manager.explorer.uploadSuccessRefreshed'))
   } catch (error) {
     console.error('刷新节点失败:', error)

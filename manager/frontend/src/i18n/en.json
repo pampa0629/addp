@@ -1470,6 +1470,7 @@
       "model3DSourceSize": "Source Size",
       "model3DSourcePath": "Source Path",
       "uploadSuccessRefreshed": "Upload successful, tree refreshed",
+      "uploadRefreshPending": "Upload completed, but the new file is not visible yet. Refresh shortly",
       "importSuccessRefreshed": "Import successful, tree refreshed",
       "containerIndexUnavailable": "The data container has been identified, but its child index has not been collected. Run a deep refresh to inspect its contents.",
       "itemRefreshRecommendedTitle": "Item refresh recommended",
