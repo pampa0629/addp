@@ -3,7 +3,9 @@ package client
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
+	"strings"
 )
 
 type ApplicationOption struct {
@@ -38,6 +40,25 @@ func (c *SystemServiceClient) SetApplicationGrant(ctx context.Context, ref APICo
 func (info *APIConsumerCredentialValidationResponse) Allows(ref APIConsumerServiceReference) bool {
 	for _, grant := range info.ServiceGrants {
 		if grant == ref {
+			return true
+		}
+	}
+	return false
+}
+
+// AllowsSourceIP applies the credential's optional source CIDR policy to a
+// cached validation result. An empty policy allows every source.
+func (info *APIConsumerCredentialValidationResponse) AllowsSourceIP(sourceIP string) bool {
+	if info == nil || len(info.AllowedSourceCIDRs) == 0 {
+		return info != nil
+	}
+	ip := net.ParseIP(strings.TrimSpace(sourceIP))
+	if ip == nil {
+		return false
+	}
+	for _, value := range info.AllowedSourceCIDRs {
+		_, network, err := net.ParseCIDR(value)
+		if err == nil && network.Contains(ip) {
 			return true
 		}
 	}

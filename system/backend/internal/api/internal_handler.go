@@ -23,6 +23,7 @@ func NewInternalHandler(apiConsumerService *service.APIConsumerService) *Interna
 // @Produce      json
 // @Security     BearerAuth
 // @Param        key_hash query string true "API Key Hash"
+// @Param        source_ip query string false "Gateway-resolved client source IP"
 // @Success      200 {object} models.APIConsumerCredentialValidationResponse
 // @Failure      400 {object} models.ErrorResponse
 // @Failure      401 {object} models.ErrorResponse
@@ -39,7 +40,7 @@ func (h *InternalHandler) ValidateAPIConsumerCredential(c *gin.Context) {
 	}
 
 	var response *models.APIConsumerCredentialValidationResponse
-	response, err := h.apiConsumerService.ValidateCredential(keyHash)
+	response, err := h.apiConsumerService.ValidateCredential(keyHash, c.Query("source_ip"))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

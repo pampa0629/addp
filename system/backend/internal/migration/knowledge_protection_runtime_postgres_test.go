@@ -6,7 +6,7 @@ import (
 )
 
 func TestKnowledgeProtectionRuntimeForwardMigrationAgainstPostgres(t *testing.T) {
-	testAuthorizationFactsMigration(t, "000365_knowledge_protection_runtime.up.sql", 365, 0, func(db *sql.DB) func() {
+	testAuthorizationFactsMigration(t, "000366_knowledge_protection_runtime.up.sql", 366, 0, func(db *sql.DB) func() {
 		var assignments, before int64
 		if err := db.QueryRow("SELECT count(*) FROM system.role_assignments").Scan(&assignments); err != nil {
 			t.Fatal(err)
