@@ -128,11 +128,13 @@ class _MemoryIndex:
 
     def __init__(self):
         self.documents = {}
+        self.vectors = {}
         self.removed = []
         self.search_result = None
 
     async def write(self, doc, generation, parts, vectors):
         self.documents[generation] = [f"{generation.hex}_{i}" for i in range(len(parts))]
+        self.vectors[generation] = vectors
 
     async def search(self, doc, generation, query, vector):
         if self.search_result is not None:
@@ -204,9 +206,12 @@ class TestSyntheticPipeline(unittest.IsolatedAsyncioTestCase):
                 ]
 
             knowledge = Knowledge(db, parser, None, "", index)
+            self.assertIsNone(knowledge.inference)
+            self.assertEqual(knowledge.profile, "")
             generation = await knowledge.link(access, doc)
             self.assertIsInstance(generation, UUID)
             self.assertEqual(len(index.documents[generation]), 1)
+            self.assertIsNone(index.vectors[generation])
 
             hits = await knowledge.search(access, doc, "synthetic")
             self.assertEqual(len(hits), 1)
