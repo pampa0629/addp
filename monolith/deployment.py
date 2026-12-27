@@ -87,6 +87,17 @@ def check_archive(path, arch):
                     f"镜像架构不匹配，{path} 需要 linux/{arch}")
 
 
+def check_backend_entrypoint(name, ref):
+    if not (name.endswith("-backend") or name == "gateway"):
+        return
+    config = json.loads(output("docker", "image", "inspect", ref, "--format", "{{json .Config}}"))
+    expected_module = name.removesuffix("-backend")
+    require(config.get("Entrypoint") == ["/app/runtime-log", "launch", "--module", expected_module,
+                                           "--role", "backend", "--"]
+            and config.get("Cmd") == ["./server"],
+            f"后端镜像入口不完整 {name}")
+
+
 def checksums(path):
     return {name: checksum for checksum, name in
             (line.split("  ", 1) for line in path.read_text().splitlines())}
@@ -240,6 +251,7 @@ def save_images(path, refs, arch):
     parents = {}
     images = {}
     for name, ref in refs.items():
+        check_backend_entrypoint(name, ref.split("@")[-1])
         parent = output("docker", "image", "inspect", "--format", "{{.Id}}", ref.split("@")[-1])
         if parent not in parents:
             image, actual = output("docker", "image", "inspect", "--platform", platform, "--format",
