@@ -453,7 +453,7 @@ func BuildQueryConsumerImpact(service *models.QueryService) models.QueryConsumer
 		AddressStable:                   true,
 		OfflineTemporarilyUnavailable:   true,
 		SourceGrantRevocationStopsQuery: true,
-		RESTEnabled:                     service != nil && service.IsRESTAPIEnabled(),
+		RestEnabled:                     service != nil && service.IsRESTAPIEnabled(),
 		OGCFeaturesEnabled:              service != nil && service.IsOGCFeaturesEnabled(),
 	}
 	if service == nil {
@@ -471,11 +471,11 @@ func BuildQueryConsumerImpact(service *models.QueryService) models.QueryConsumer
 	}
 	payload, err := json.Marshal(struct {
 		ContractFingerprint string `json:"contract_fingerprint"`
-		RESTEnabled         bool   `json:"rest_enabled"`
+		RestEnabled         bool   `json:"rest_enabled"`
 		OGCFeaturesEnabled  bool   `json:"ogc_features_enabled"`
 	}{
 		ContractFingerprint: descriptor.ContractFingerprint,
-		RESTEnabled:         impact.RESTEnabled,
+		RESTEnabled:         impact.RestEnabled,
 		OGCFeaturesEnabled:  impact.OGCFeaturesEnabled,
 	})
 	if err != nil {
