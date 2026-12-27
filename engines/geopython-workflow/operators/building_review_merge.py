@@ -26,6 +26,8 @@ def building_review_merge(result: gpd.GeoDataFrame, review: gpd.GeoDataFrame) ->
     if not isinstance(result, gpd.GeoDataFrame) or not isinstance(review, gpd.GeoDataFrame):
         raise FusionInputError('source')
     layers = _layers([result, review])
+    if result.geometry.name != review.geometry.name:
+        raise FusionInputError('schema')
     if 'building_review' in result.columns or 'building_review' in review.columns:
         raise FusionInputError('field')
     if not review.empty and 'review_reason' not in review.columns:
