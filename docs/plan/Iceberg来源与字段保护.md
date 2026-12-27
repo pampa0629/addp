@@ -26,13 +26,13 @@
 
 Hosted 已覆盖改名、删除后同名重建和交换列名三类演进。每轮先拒绝旧保护，再在复核新字段后恢复脱敏。撤销表 Grant 后 System 返回 403，工件中的 `field_security.result=passed`、`cleanup=passed` 和 `infra_cleanup=zero_residuals` 是该轮最小证据。
 
-保留的代表性证据为 [完整部署作业](https://github.com/pampa0629/addp/actions/runs/50120104019/job/154539743169)、[官方工件](https://github.com/pampa0629/addp/actions/runs/50120104019/artifacts/17149937942) 和两轮前置失败 [首轮](https://github.com/pampa0629/addp/actions/runs/50099685287/job/154467715479)、[第二轮](https://github.com/pampa0629/addp/actions/runs/50108006142/job/154497190948)。前置失败不计通过，但清理结果保留。
+保留的代表性证据为 [完整部署作业](https://github.com/pampa0629/addp/actions/runs/50120104019/job/154539743169)、官方工件（原 Artifact 链接已过期，改查[同一 Run](https://github.com/pampa0629/addp/actions/runs/50120104019)；原链接：`https://github.com/pampa0629/addp/actions/runs/50120104019/artifacts/17149937942`） 和两轮前置失败 [首轮](https://github.com/pampa0629/addp/actions/runs/50099685287/job/154467715479)、[第二轮](https://github.com/pampa0629/addp/actions/runs/50108006142/job/154497190948)。前置失败不计通过，但清理结果保留。
 
 ### Develop 纳管与旧执行回读
 
 修复前的纳管 Hosted 记录证明旧执行仍可返回原值，属于已关闭缺陷。正式规则是历史详情可保留身份和状态，但不得继续交付 `metadata.result`，当次 `/result` 在当前表授权失效时返回 403 `data_protection_required`。修复版 Hosted 记录已按该判据通过，撤权后历史与当次结果均无原值，清理和 Infra 零残留通过。
 
-代表性证据保留 [修复版 MinIO Hosted T4](https://github.com/pampa0629/addp/actions/runs/50475158061/job/155744815145) 及 [工件](https://github.com/pampa0629/addp/actions/artifacts/17306681499)。别名和表达式仍在提交阶段返回 `query read set unresolved`，未创建执行，此错误属于能力限制，不计作保护拒绝。
+代表性证据保留 [修复版 MinIO Hosted T4](https://github.com/pampa0629/addp/actions/runs/50475158061/job/155744815145) 及 工件（原 Artifact 链接已过期，改查[同一 Run](https://github.com/pampa0629/addp/actions/runs/50475158061)；原链接：`https://github.com/pampa0629/addp/actions/artifacts/17306681499`）。别名和表达式仍在提交阶段返回 `query read set unresolved`，未创建执行，此错误属于能力限制，不计作保护拒绝。
 
 ### Develop 直接字段冻结与全列读取隔离
 
