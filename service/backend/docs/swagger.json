@@ -1222,7 +1222,8 @@
                     {
                         "enum": [
                             "tabular",
-                            "spatial_tabular"
+                            "spatial_tabular",
+                            "tile"
                         ],
                         "type": "string",
                         "description": "输出类型 | Output kind",
@@ -7972,6 +7973,25 @@
                 }
             }
         },
+        "github_com_addp_service_internal_models.ConsumerAuthorizationState": {
+            "type": "string",
+            "enum": [
+                "authorized",
+                "request_required",
+                "request_pending",
+                "expired",
+                "revoked",
+                "unavailable"
+            ],
+            "x-enum-varnames": [
+                "ConsumerAuthorizationAuthorized",
+                "ConsumerAuthorizationRequestRequired",
+                "ConsumerAuthorizationRequestPending",
+                "ConsumerAuthorizationExpired",
+                "ConsumerAuthorizationRevoked",
+                "ConsumerAuthorizationUnavailable"
+            ]
+        },
         "github_com_addp_service_internal_models.ConsumerDescriptor": {
             "type": "object",
             "properties": {
@@ -8014,6 +8034,9 @@
                     "enum": [
                         "active"
                     ]
+                },
+                "tile": {
+                    "$ref": "#/definitions/github_com_addp_service_internal_models.TileConsumerContract"
                 },
                 "title": {
                     "type": "string"
@@ -8285,7 +8308,8 @@
                     "type": "string",
                     "enum": [
                         "tabular",
-                        "spatial_tabular"
+                        "spatial_tabular",
+                        "tile"
                     ]
                 },
                 "ref": {
@@ -9935,6 +9959,108 @@
                 },
                 "spatial": {
                     "$ref": "#/definitions/github_com_addp_service_internal_models.ConsumerSpatialContract"
+                }
+            }
+        },
+        "github_com_addp_service_internal_models.TileConsumerCRS": {
+            "type": "object",
+            "properties": {
+                "crs_ref": {
+                    "type": "string"
+                },
+                "srid": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_service_internal_models.TileConsumerContract": {
+            "type": "object",
+            "properties": {
+                "authorization": {
+                    "enum": [
+                        "authorized",
+                        "request_required",
+                        "request_pending",
+                        "expired",
+                        "revoked",
+                        "unavailable"
+                    ],
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_addp_service_internal_models.ConsumerAuthorizationState"
+                        }
+                    ]
+                },
+                "crs": {
+                    "$ref": "#/definitions/github_com_addp_service_internal_models.TileConsumerCRS"
+                },
+                "extent": {
+                    "type": "array",
+                    "items": {
+                        "type": "number"
+                    }
+                },
+                "layers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_service_internal_models.TileConsumerLayer"
+                    }
+                },
+                "protocols": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_service_internal_models.TileConsumerProtocol"
+                    }
+                },
+                "render_modes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "enum": [
+                            "2d"
+                        ]
+                    }
+                }
+            }
+        },
+        "github_com_addp_service_internal_models.TileConsumerLayer": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string"
+                },
+                "identifier": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_addp_service_internal_models.TileConsumerProtocol": {
+            "type": "object",
+            "properties": {
+                "format": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string",
+                    "enum": [
+                        "xyz",
+                        "ogc_tiles"
+                    ]
+                },
+                "path_template": {
+                    "type": "string"
+                },
+                "render_mode": {
+                    "type": "string",
+                    "enum": [
+                        "2d"
+                    ]
+                },
+                "tile_matrix_set": {
+                    "type": "string"
                 }
             }
         },

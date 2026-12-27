@@ -58,6 +58,72 @@ func TestBuildQueryConsumerDescriptorProjectsOnlyPublicContract(t *testing.T) {
 	}
 }
 
+func TestBuildTileConsumerDescriptorProjectsPublicContract(t *testing.T) {
+	service := &models.TileService{
+		ID: 77, TenantID: 7, ServiceName: "roads", Title: "道路底图", Description: "二维瓦片",
+		DefaultSRID: 3857, Status: "active", CreatedBy: 12,
+		Protocols: models.JSONB{
+			"xyz":       map[string]interface{}{"enabled": true, "formats": []interface{}{"mvt"}},
+			"ogc_tiles": map[string]interface{}{"enabled": true},
+		},
+		Extent: models.JSONB{"extent": []interface{}{-180.0, -85.0, 180.0, 85.0}},
+		Layers: []models.TileServiceLayer{
+			{ID: 1, ServiceID: 77, LayerName: "roads", Title: "道路", Description: "道路图层", LayerType: "dynamic", Enabled: true,
+				LayerConfig: models.JSONB{"source": map[string]interface{}{"engine_id": 999, "schema": "secret", "table": "roads"}}},
+			{ID: 2, ServiceID: 77, LayerName: "disabled", Title: "Disabled", Enabled: false},
+		},
+	}
+	descriptor, err := BuildTileConsumerDescriptor(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if descriptor.Ref.ServiceType != models.ConsumerServiceTypeTile || descriptor.Ref.ServiceID != 77 || descriptor.OutputContract.Kind != "" {
+		t.Fatalf("unexpected tile descriptor identity: %#v", descriptor)
+	}
+	if descriptor.Tile == nil || descriptor.Tile.Authorization != models.ConsumerAuthorizationAuthorized || len(descriptor.Tile.Protocols) != 2 || len(descriptor.Tile.Layers) != 1 {
+		t.Fatalf("unexpected tile contract: %#v", descriptor.Tile)
+	}
+	if descriptor.Tile.CRS.CRSRef != "EPSG:3857" || len(descriptor.Tile.Extent) != 4 || descriptor.ContractFingerprint == "" {
+		t.Fatalf("missing tile spatial contract: %#v", descriptor.Tile)
+	}
+	encoded, err := json.Marshal(descriptor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := string(encoded)
+	for _, forbidden := range []string{"engine_id", `"schema":`, "secret", `"table":`, "layer_config", "credentials", "s3://"} {
+		if strings.Contains(payload, forbidden) {
+			t.Fatalf("tile descriptor leaked %q: %s", forbidden, payload)
+		}
+	}
+}
+
+func TestBuildTileConsumerDescriptorFailsClosedForInactiveOrMissingLayers(t *testing.T) {
+	service := &models.TileService{ID: 1, ServiceName: "roads", DefaultSRID: 3857, Status: "inactive", Protocols: models.JSONB{"xyz": map[string]interface{}{"enabled": true}}, Layers: []models.TileServiceLayer{{LayerName: "roads", Enabled: true}}}
+	if _, err := BuildTileConsumerDescriptor(service); !errors.Is(err, ErrInvalidConsumerContract) {
+		t.Fatalf("inactive tile service error = %v", err)
+	}
+	service.Status = "active"
+	service.Layers[0].Enabled = false
+	if _, err := BuildTileConsumerDescriptor(service); !errors.Is(err, ErrInvalidConsumerContract) {
+		t.Fatalf("disabled tile layer error = %v", err)
+	}
+}
+
+func TestTileAuthorizationStatesHaveStableConsumerSemantics(t *testing.T) {
+	states := []models.ConsumerAuthorizationState{
+		models.ConsumerAuthorizationAuthorized,
+		models.ConsumerAuthorizationRequestRequired,
+		models.ConsumerAuthorizationRequestPending,
+		models.ConsumerAuthorizationExpired,
+		models.ConsumerAuthorizationRevoked,
+		models.ConsumerAuthorizationUnavailable,
+	}
+	if len(states) != 6 || states[0] != "authorized" || states[3] != "expired" || states[4] != "revoked" {
+		t.Fatalf("unexpected authorization states: %#v", states)
+	}
+}
+
 func TestBuildQueryConsumerImpactIsStableAndPublic(t *testing.T) {
 	service := consumerDescriptorTestService()
 	first := BuildQueryConsumerImpact(service)

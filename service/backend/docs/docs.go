@@ -3,7 +3,7 @@ package docs
 
 import "github.com/swaggo/swag"
 
-const docTemplateservice = `{
+const docTemplate = `{
     "schemes": {{ marshal .Schemes }},
     "swagger": "2.0",
     "info": {
@@ -1229,7 +1229,8 @@ const docTemplateservice = `{
                     {
                         "enum": [
                             "tabular",
-                            "spatial_tabular"
+                            "spatial_tabular",
+                            "tile"
                         ],
                         "type": "string",
                         "description": "输出类型 | Output kind",
@@ -7979,6 +7980,25 @@ const docTemplateservice = `{
                 }
             }
         },
+        "github_com_addp_service_internal_models.ConsumerAuthorizationState": {
+            "type": "string",
+            "enum": [
+                "authorized",
+                "request_required",
+                "request_pending",
+                "expired",
+                "revoked",
+                "unavailable"
+            ],
+            "x-enum-varnames": [
+                "ConsumerAuthorizationAuthorized",
+                "ConsumerAuthorizationRequestRequired",
+                "ConsumerAuthorizationRequestPending",
+                "ConsumerAuthorizationExpired",
+                "ConsumerAuthorizationRevoked",
+                "ConsumerAuthorizationUnavailable"
+            ]
+        },
         "github_com_addp_service_internal_models.ConsumerDescriptor": {
             "type": "object",
             "properties": {
@@ -8021,6 +8041,9 @@ const docTemplateservice = `{
                     "enum": [
                         "active"
                     ]
+                },
+                "tile": {
+                    "$ref": "#/definitions/github_com_addp_service_internal_models.TileConsumerContract"
                 },
                 "title": {
                     "type": "string"
@@ -8292,7 +8315,8 @@ const docTemplateservice = `{
                     "type": "string",
                     "enum": [
                         "tabular",
-                        "spatial_tabular"
+                        "spatial_tabular",
+                        "tile"
                     ]
                 },
                 "ref": {
@@ -9022,13 +9046,27 @@ const docTemplateservice = `{
         "github_com_addp_service_internal_models.QueryConsumerImpact": {
             "type": "object",
             "properties": {
-                "address_stable": {"type": "boolean"},
-                "contract_fingerprint": {"type": "string"},
-                "offline_temporarily_unavailable": {"type": "boolean"},
-                "ogc_features_enabled": {"type": "boolean"},
-                "rest_enabled": {"type": "boolean"},
-                "source_grant_revocation_stops_query": {"type": "boolean"},
-                "title_change_affects_consumers": {"type": "boolean"}
+                "address_stable": {
+                    "type": "boolean"
+                },
+                "contract_fingerprint": {
+                    "type": "string"
+                },
+                "offline_temporarily_unavailable": {
+                    "type": "boolean"
+                },
+                "ogc_features_enabled": {
+                    "type": "boolean"
+                },
+                "rest_enabled": {
+                    "type": "boolean"
+                },
+                "source_grant_revocation_stops_query": {
+                    "type": "boolean"
+                },
+                "title_change_affects_consumers": {
+                    "type": "boolean"
+                }
             }
         },
         "github_com_addp_service_internal_models.QueryDraftContractImpact": {
@@ -9342,6 +9380,14 @@ const docTemplateservice = `{
                 },
                 "config_type": {
                     "type": "string"
+                },
+                "consumer_impact": {
+                    "description": "ConsumerImpact describes the public contract and lifecycle effects of the\ncurrently published query service. It intentionally contains no source\nlocator or execution credentials.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_addp_service_internal_models.QueryConsumerImpact"
+                        }
+                    ]
                 },
                 "created_at": {
                     "type": "string"
@@ -9920,6 +9966,108 @@ const docTemplateservice = `{
                 },
                 "spatial": {
                     "$ref": "#/definitions/github_com_addp_service_internal_models.ConsumerSpatialContract"
+                }
+            }
+        },
+        "github_com_addp_service_internal_models.TileConsumerCRS": {
+            "type": "object",
+            "properties": {
+                "crs_ref": {
+                    "type": "string"
+                },
+                "srid": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_service_internal_models.TileConsumerContract": {
+            "type": "object",
+            "properties": {
+                "authorization": {
+                    "enum": [
+                        "authorized",
+                        "request_required",
+                        "request_pending",
+                        "expired",
+                        "revoked",
+                        "unavailable"
+                    ],
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_addp_service_internal_models.ConsumerAuthorizationState"
+                        }
+                    ]
+                },
+                "crs": {
+                    "$ref": "#/definitions/github_com_addp_service_internal_models.TileConsumerCRS"
+                },
+                "extent": {
+                    "type": "array",
+                    "items": {
+                        "type": "number"
+                    }
+                },
+                "layers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_service_internal_models.TileConsumerLayer"
+                    }
+                },
+                "protocols": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_service_internal_models.TileConsumerProtocol"
+                    }
+                },
+                "render_modes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "enum": [
+                            "2d"
+                        ]
+                    }
+                }
+            }
+        },
+        "github_com_addp_service_internal_models.TileConsumerLayer": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string"
+                },
+                "identifier": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_addp_service_internal_models.TileConsumerProtocol": {
+            "type": "object",
+            "properties": {
+                "format": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string",
+                    "enum": [
+                        "xyz",
+                        "ogc_tiles"
+                    ]
+                },
+                "path_template": {
+                    "type": "string"
+                },
+                "render_mode": {
+                    "type": "string",
+                    "enum": [
+                        "2d"
+                    ]
+                },
+                "tile_matrix_set": {
+                    "type": "string"
                 }
             }
         },
@@ -11287,20 +11435,20 @@ const docTemplateservice = `{
     }
 }`
 
-// SwaggerInfoservice holds exported Swagger Info so clients can modify it
-var SwaggerInfoservice = &swag.Spec{
+// SwaggerInfo holds exported Swagger Info so clients can modify it
+var SwaggerInfo = &swag.Spec{
 	Version:          "1.0",
 	Host:             "localhost:8086",
 	BasePath:         "/api/v1/service",
 	Schemes:          []string{},
 	Title:            "ADDP Service API",
 	Description:      "",
-	InfoInstanceName: "service",
-	SwaggerTemplate:  docTemplateservice,
+	InfoInstanceName: "swagger",
+	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",
 	RightDelim:       "}}",
 }
 
 func init() {
-	swag.Register(SwaggerInfoservice.InstanceName(), SwaggerInfoservice)
+	swag.Register(SwaggerInfo.InstanceName(), SwaggerInfo)
 }

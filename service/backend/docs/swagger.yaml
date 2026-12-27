@@ -585,6 +585,22 @@ definitions:
       type:
         type: string
     type: object
+  github_com_addp_service_internal_models.ConsumerAuthorizationState:
+    enum:
+    - authorized
+    - request_required
+    - request_pending
+    - expired
+    - revoked
+    - unavailable
+    type: string
+    x-enum-varnames:
+    - ConsumerAuthorizationAuthorized
+    - ConsumerAuthorizationRequestRequired
+    - ConsumerAuthorizationRequestPending
+    - ConsumerAuthorizationExpired
+    - ConsumerAuthorizationRevoked
+    - ConsumerAuthorizationUnavailable
   github_com_addp_service_internal_models.ConsumerDescriptor:
     properties:
       access_mode:
@@ -614,6 +630,8 @@ definitions:
         enum:
         - active
         type: string
+      tile:
+        $ref: '#/definitions/github_com_addp_service_internal_models.TileConsumerContract'
       title:
         type: string
     type: object
@@ -793,6 +811,7 @@ definitions:
         enum:
         - tabular
         - spatial_tabular
+        - tile
         type: string
       ref:
         $ref: '#/definitions/github_com_addp_service_internal_models.ConsumerServiceReference'
@@ -1930,6 +1949,73 @@ definitions:
         type: string
       spatial:
         $ref: '#/definitions/github_com_addp_service_internal_models.ConsumerSpatialContract'
+    type: object
+  github_com_addp_service_internal_models.TileConsumerCRS:
+    properties:
+      crs_ref:
+        type: string
+      srid:
+        type: integer
+    type: object
+  github_com_addp_service_internal_models.TileConsumerContract:
+    properties:
+      authorization:
+        allOf:
+        - $ref: '#/definitions/github_com_addp_service_internal_models.ConsumerAuthorizationState'
+        enum:
+        - authorized
+        - request_required
+        - request_pending
+        - expired
+        - revoked
+        - unavailable
+      crs:
+        $ref: '#/definitions/github_com_addp_service_internal_models.TileConsumerCRS'
+      extent:
+        items:
+          type: number
+        type: array
+      layers:
+        items:
+          $ref: '#/definitions/github_com_addp_service_internal_models.TileConsumerLayer'
+        type: array
+      protocols:
+        items:
+          $ref: '#/definitions/github_com_addp_service_internal_models.TileConsumerProtocol'
+        type: array
+      render_modes:
+        items:
+          enum:
+          - 2d
+          type: string
+        type: array
+    type: object
+  github_com_addp_service_internal_models.TileConsumerLayer:
+    properties:
+      description:
+        type: string
+      identifier:
+        type: string
+      title:
+        type: string
+    type: object
+  github_com_addp_service_internal_models.TileConsumerProtocol:
+    properties:
+      format:
+        type: string
+      name:
+        enum:
+        - xyz
+        - ogc_tiles
+        type: string
+      path_template:
+        type: string
+      render_mode:
+        enum:
+        - 2d
+        type: string
+      tile_matrix_set:
+        type: string
     type: object
   github_com_addp_service_internal_models.TileServiceDTO:
     properties:
@@ -3653,6 +3739,7 @@ paths:
         enum:
         - tabular
         - spatial_tabular
+        - tile
         in: query
         name: output_kind
         type: string
