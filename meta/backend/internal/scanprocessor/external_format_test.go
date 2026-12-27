@@ -13,6 +13,7 @@ import (
 
 	"github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/format"
 	commonJSON "github.com/addp/common/jsonmap"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/models"
@@ -24,6 +25,21 @@ type scanOwnerToken string
 
 func (s scanOwnerToken) Token(context.Context, uint) (string, error)   { return string(s), nil }
 func (s scanOwnerToken) PlatformToken(context.Context) (string, error) { return string(s), nil }
+
+func TestExternalMatchAddsIdentityAllowsRuntimeBoundTableOverride(t *testing.T) {
+	if externalMatchAddsIdentity(format.FormatORC, format.FormatORC, false) {
+		t.Fatal("same runtime-bound table identity should not add a second match")
+	}
+	if !externalMatchAddsIdentity(format.FormatCSV, format.FormatORC, false) {
+		t.Fatal("different format identity should remain ambiguous")
+	}
+	if !externalMatchAddsIdentity(format.FormatORC, format.FormatORC, true) {
+		t.Fatal("a second external match should remain ambiguous")
+	}
+	if !externalMatchAddsIdentity(format.FormatLAS, format.FormatLAS, false) {
+		t.Fatal("non-runtime-bound built-in identity must remain reserved")
+	}
+}
 
 func TestBasicLASRescanUsesContentAndPreservesItem(t *testing.T) {
 	const manifest = `{"protocol":"addp.format.table/v1","descriptor":{"id":"geology.well-log-las","version":"1","format":"well_log_las","data_type":"table","layouts":["single"],"identification":{"extensions":[".las"]}}}`

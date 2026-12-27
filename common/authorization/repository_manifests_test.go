@@ -46,8 +46,8 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		t.Fatalf("LoadRepositoryAuthorizationCatalog() error = %v", err)
 	}
 	descriptors := report.Permissions
-	if len(descriptors) != 588 {
-		t.Fatalf("descriptor count = %d, want 588", len(descriptors))
+	if len(descriptors) != 589 {
+		t.Fatalf("descriptor count = %d, want 589", len(descriptors))
 	}
 	for _, descriptor := range descriptors {
 		if strings.HasPrefix(descriptor.Key, "system.infra_configuration.") &&
@@ -229,7 +229,7 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 	assertRepositoryRolePermissions(t, roles, "platform.knowledge_runtime", []string{"system.runtime_registry.update"})
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.knowledge_runtime", []string{"service_principal"})
 	assertRepositoryRoleScopes(t, roles, "tenant.knowledge_runtime", []string{"tenant"})
-	assertRepositoryRolePermissions(t, roles, "tenant.knowledge_runtime", []string{"inference.runtime.execute", "system.engine_descriptor.read"})
+	assertRepositoryRolePermissions(t, roles, "tenant.knowledge_runtime", []string{"inference.runtime.execute", "security.protection_projection.read", "security.protection_projection.update", "system.engine_descriptor.read"})
 	for _, role := range roles {
 		for _, key := range role.Permissions {
 			if strings.HasPrefix(key, "knowledge.") {

@@ -10786,6 +10786,12 @@ const docTemplate = `{
                         "description": "每页数量 | Page size",
                         "name": "page_size",
                         "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按格式、插件或版本搜索 | Search format, plugin or version",
+                        "name": "search",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -10883,6 +10889,56 @@ const docTemplate = `{
                     },
                     "409": {
                         "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.format_release.update"
+                ]
+            }
+        },
+        "/platform/format-releases/hosts": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "返回可作为格式插件部署证据的活动内置 geopython 宿主，不包含连接信息 | Returns active built-in geopython hosts that can provide deployment evidence without connection details",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "格式插件 | Format plugins"
+                ],
+                "summary": "查询格式插件核准宿主 | List hosts for format plugin approval",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/github_com_addp_system_internal_repository.FormatPluginHost"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
                         "schema": {
                             "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
                         }
@@ -13408,6 +13464,12 @@ const docTemplate = `{
                         "name": "key_hash",
                         "in": "query",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Gateway-resolved client source IP",
+                        "name": "source_ip",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -17294,6 +17356,66 @@ const docTemplate = `{
             }
         },
         "/tenant/api-consumers/{id}/credentials/{credential_id}": {
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "API 消费方 | API Consumers"
+                ],
+                "summary": "更新 API 消费凭据策略 | Update API consumer credential policy",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "API 消费方 ID | API consumer ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "凭据 ID | Credential ID",
+                        "name": "credential_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "凭据策略 | Credential policy",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.UpdateAPIConsumerCredentialRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.APIConsumerCredential"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "iam.api_consumer_credential.update"
+                ]
+            },
             "delete": {
                 "security": [
                     {
@@ -18948,6 +19070,12 @@ const docTemplate = `{
                         "default": 20,
                         "description": "每页数量 | Page size",
                         "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按格式、插件或版本搜索 | Search format, plugin or version",
+                        "name": "search",
                         "in": "query"
                     }
                 ],
@@ -28414,6 +28542,25 @@ const docTemplate = `{
                 }
             }
         },
+        "github_com_addp_system_internal_models.UpdateAPIConsumerCredentialRequest": {
+            "type": "object",
+            "properties": {
+                "allowed_source_cidrs": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string",
+                    "maxLength": 120
+                }
+            }
+        },
         "github_com_addp_system_internal_models.UpdateAPIConsumerRequest": {
             "type": "object",
             "properties": {
@@ -28439,11 +28586,31 @@ const docTemplate = `{
                 }
             }
         },
+        "github_com_addp_system_internal_repository.FormatPluginHost": {
+            "type": "object",
+            "properties": {
+                "connection_status": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_addp_system_internal_repository.FormatReleaseSummary": {
             "type": "object",
             "properties": {
                 "approved": {
                     "type": "boolean"
+                },
+                "extensions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "format_id": {
                     "type": "string"
@@ -28470,6 +28637,12 @@ const docTemplate = `{
                 },
                 "engine_name": {
                     "type": "string"
+                },
+                "extensions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "format_id": {
                     "type": "string"

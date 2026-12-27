@@ -98,6 +98,7 @@ func RegisterIAMMigratedBusinessRoutes(
 		"iam.api_consumer.delete",
 		"iam.api_consumer_credential.create",
 		"iam.api_consumer_credential.read",
+		"iam.api_consumer_credential.update",
 		"iam.api_consumer_credential.revoke",
 	} {
 		guard, err := permission(key)
@@ -116,6 +117,7 @@ func RegisterIAMMigratedBusinessRoutes(
 		apiConsumers.DELETE("/:id", apiConsumerPermissions["iam.api_consumer.delete"], apiConsumerHandler.Delete)
 		apiConsumers.POST("/:id/credentials", apiConsumerPermissions["iam.api_consumer_credential.create"], apiConsumerHandler.CreateCredential)
 		apiConsumers.GET("/:id/credentials", apiConsumerPermissions["iam.api_consumer_credential.read"], apiConsumerHandler.ListCredentials)
+		apiConsumers.PUT("/:id/credentials/:credential_id", apiConsumerPermissions["iam.api_consumer_credential.update"], apiConsumerHandler.UpdateCredential)
 		apiConsumers.DELETE("/:id/credentials/:credential_id", apiConsumerPermissions["iam.api_consumer_credential.revoke"], apiConsumerHandler.RevokeCredential)
 	}
 

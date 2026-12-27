@@ -94,6 +94,26 @@ func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
 			}
 		}
 	}
+	if from < 53 {
+		result := tx.Exec(`INSERT INTO role_permissions (role_id,permission_id,source_type)
+            SELECT r.id,p.id,'product' FROM roles r JOIN permissions p
+            ON p.permission_key IN ('security.protection_projection.read','security.protection_projection.update')
+            WHERE r.tenant_id IS NULL AND r.role_key='tenant.knowledge_runtime' AND r.status='active' AND p.status='active'
+            ON DUPLICATE KEY UPDATE source_type=VALUES(source_type)`)
+		if result.Error != nil {
+			return result.Error
+		}
+		var count int64
+		if err := tx.Raw(`SELECT COUNT(*) FROM role_permissions rp
+            JOIN roles r ON r.id=rp.role_id JOIN permissions p ON p.id=rp.permission_id
+            WHERE r.tenant_id IS NULL AND r.role_key='tenant.knowledge_runtime'
+              AND p.permission_key IN ('security.protection_projection.read','security.protection_projection.update')`).Scan(&count).Error; err != nil {
+			return err
+		}
+		if count != 2 {
+			return fmt.Errorf("missing Knowledge protection runtime permissions")
+		}
+	}
 	return installMySQLIAMCatalogThrough53(tx, from)
 }
 

@@ -937,6 +937,7 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
             ("doris_provider", "--module common --t2-gate common-doris-decimal --t2-inputs-only --runtime-engine-messages doris", "common-doris-decimal"),
             ("gaussdb_provider", "--module common --t2-gate common-gaussdb --t2-inputs-only --runtime-engine-messages gaussdb postgresql", "common-gaussdb"),
             ("oceanbase_provider", "--module common --t2-gate common-oceanbase --t2-inputs-only --runtime-engine-messages oceanbase", "common-oceanbase"),
+            ("oceanbase_cluster", "--module common --t2-gate common-oceanbase-cluster --t2-inputs-only --runtime-engine-messages oceanbase", "common-oceanbase-cluster"),
             ("nfs_publication", "--module common --t2-gate common-nfs-publication --t2-inputs-only --runtime-engine-messages nfs", "common-nfs-publication"),
             ("starrocks_provider", "--module common --t2-gate common-starrocks --t2-inputs-only --runtime-engine-messages starrocks", "common-starrocks"),
             ("opengauss_provider", "--module common --t2-gate common-opengauss --t2-inputs-only --runtime-engine-messages opengauss", "common-opengauss"),

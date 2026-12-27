@@ -43,11 +43,27 @@ func (*MongoDBPlugin) CheckQueryDefinition(definition plugin.QueryDefinition) pl
 		return report
 	}
 	pipeline, ok := mongoAggregatePipeline(plan.document["pipeline"])
-	if plan.command != "aggregate" || !ok || len(pipeline) != 1 {
+	if plan.command != "aggregate" || !ok || (len(pipeline) != 1 && len(pipeline) != 2) {
 		add(plugin.DefinitionUnknown, "query_definition_not_checked", "")
 		return report
 	}
-	stage, ok := mongoStageDocument(pipeline[0])
+	projectStageIndex := 0
+	var unwindPath []string
+	if len(pipeline) == 2 {
+		unwindStage, unwindOK := mongoStageDocument(pipeline[0])
+		if !unwindOK || len(unwindStage) != 1 {
+			add(plugin.DefinitionUnknown, "query_definition_not_checked", "")
+			return report
+		}
+		var pathOK bool
+		unwindPath, pathOK = mongoStaticDefinitionUnwindPath(unwindStage["$unwind"])
+		if !pathOK {
+			add(plugin.DefinitionUnknown, "query_definition_not_checked", "")
+			return report
+		}
+		projectStageIndex = 1
+	}
+	stage, ok := mongoStageDocument(pipeline[projectStageIndex])
 	if !ok || len(stage) != 1 {
 		add(plugin.DefinitionUnknown, "query_definition_not_checked", "")
 		return report
@@ -99,6 +115,18 @@ func (*MongoDBPlugin) CheckQueryDefinition(definition plugin.QueryDefinition) pl
 		name := strings.Join(sourcePath, ".")
 		fields = append(fields, datatype.FieldInfo{Name: name, Path: append([]string(nil), sourcePath...), Type: datatype.FieldTypeUnknown, Nullable: true})
 		add(plugin.DefinitionUnknown, "query_source_field_not_observed", name)
+	}
+	if len(unwindPath) > 0 {
+		ensureReference(unwindPath)
+		if definition.Source != nil {
+			if field := mongoDefinitionFieldByPath(fields, unwindPath); field != nil && field.Type != datatype.FieldTypeArray {
+				// A scalar unwind can be valid MongoDB, but it is outside the
+				// provider's static array-row contract. Keep the result unknown
+				// instead of asserting a shape from a non-array snapshot fact.
+				add(plugin.DefinitionUnknown, "query_definition_not_checked", strings.Join(unwindPath, "."))
+				return report
+			}
+		}
 	}
 	for _, name := range sortedMongoDefinitionKeys(project) {
 		expression := project[name]
@@ -161,4 +189,30 @@ func sortedMongoDefinitionKeys(document map[string]interface{}) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// mongoStaticDefinitionUnwindPath keeps the pure checker deliberately narrower
+// than the runtime parser. The first supported static shape is one simple field
+// reference followed by a projection. Options such as includeArrayIndex and
+// preserveNullAndEmptyArrays affect row shape and therefore remain unknown.
+func mongoStaticDefinitionUnwindPath(value interface{}) ([]string, bool) {
+	rawPath, ok := value.(string)
+	if !ok {
+		return nil, false
+	}
+	path := mongoFieldReferencePath(rawPath)
+	return path, len(path) > 0
+}
+
+func mongoDefinitionFieldByPath(fields []datatype.FieldInfo, target []string) *datatype.FieldInfo {
+	for index := range fields {
+		path := fields[index].Path
+		if len(path) == 0 {
+			path = splitMongoFieldPath(fields[index].Name)
+		}
+		if len(path) == len(target) && mongoPathHasPrefix(path, target) {
+			return &fields[index]
+		}
+	}
+	return nil
 }

@@ -11,7 +11,7 @@ import (
 const mysqlScanCatalogOwner = "meta_scan_catalog"
 const mysqlScanCatalogVersion int64 = 2
 
-//go:embed mysql_scan_catalog/*.sql
+//go:embed mysql_scan_catalog/[0-9]*.sql
 var mysqlScanCatalogDDL embed.FS
 
 // MigrateMySQLScanCatalog installs scan facts, independently of the complete Meta revision.

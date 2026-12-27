@@ -554,6 +554,7 @@ roles:
       - iam.api_consumer_credential.create
       - iam.api_consumer_credential.read
       - iam.api_consumer_credential.revoke
+      - iam.api_consumer_credential.update
       - iam.department.create
       - iam.department.read
       - iam.department.restore
@@ -1147,6 +1148,8 @@ roles:
     allowed_principal_types: [service_principal]
     permissions:
       - inference.runtime.execute
+      - security.protection_projection.read
+      - security.protection_projection.update
       - system.engine_descriptor.read
   - key: tenant.manager_runtime
     role_type: tenant_builtin

@@ -8189,6 +8189,12 @@
                 "output_contract": {
                     "$ref": "#/definitions/github_com_addp_service_internal_models.TabularOutputContract"
                 },
+                "protocol_fingerprints": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
                 "published_origin": {
                     "type": "string"
                 },
@@ -9216,6 +9222,12 @@
                 "ogc_features_enabled": {
                     "type": "boolean"
                 },
+                "protocol_fingerprints": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
                 "rest_enabled": {
                     "type": "boolean"
                 },
@@ -9237,6 +9249,9 @@
                     }
                 },
                 "contract_changed": {
+                    "type": "boolean"
+                },
+                "ogc_features_changed": {
                     "type": "boolean"
                 },
                 "removed_output_fields": {
@@ -9540,12 +9555,7 @@
                     "type": "string"
                 },
                 "consumer_impact": {
-                    "description": "ConsumerImpact describes the public contract and lifecycle effects of the\ncurrently published query service. It intentionally contains no source\nlocator or execution credentials.",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/github_com_addp_service_internal_models.QueryConsumerImpact"
-                        }
-                    ]
+                    "$ref": "#/definitions/github_com_addp_service_internal_models.QueryConsumerImpact"
                 },
                 "created_at": {
                     "type": "string"

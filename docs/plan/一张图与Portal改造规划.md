@@ -141,7 +141,9 @@ Portal
   -> 要素查询和基础量算
 ```
 
-第一阶段优先接入 ADDP 自己发布的服务。建议先选择 WMS 或 WMTS 作为第一条地图加载链路，再接入 OGC API Features 和 OGC Tiles。WFS 暂不作为第一期依赖，因为当前 ADDP 自身 WFS 发布入口尚未接通。
+第一阶段优先接入 ADDP 自己发布的服务。当前 WMTS、XYZ 和 OGC Tiles 端点虽然已经存在，但调用契约仍要求发布者第一方访问令牌，并校验服务租户和创建者。普通 Portal 用户不能把这些端点直接作为一张图的消费入口，因此不能将现有 TilePreview 端点接入用户侧地图。
+
+第一条普通用户消费链路需要先完成三个前置条件。Service 提供面向消费者的 Tile descriptor，Asset/Portal 形成可申请的稳定服务身份，Service 使用当前 User Bearer 在实际调用处完成最终授权判断。前置条件完成后，再优先选择 WMS 或 WMTS 作为第一条地图加载链路，之后接入 OGC API Features 和 OGC Tiles。WFS 暂不作为第一期依赖，因为当前 ADDP 自身 WFS 发布入口尚未接通。
 
 ## 7. 并行工作包
 
@@ -206,8 +208,9 @@ Portal
 - 已授权/需申请/处理中/失效状态
 - Portal 申请跳转
 - OpenLayers 二维地图
+- 地图服务消费适配接口和会话图层状态
 - 图层添加、删除、显隐、排序、透明度和范围定位
-- WMS/WMTS 或 OGC API Features 首条消费链路
+- 在 P2/P4 前置条件完成后的 WMS/WMTS 或 OGC API Features 首条消费链路
 - 要素点击、属性查看和基础量算
 
 依赖：P1、P2，以及当前 common-frontend/map。

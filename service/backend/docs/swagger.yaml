@@ -646,6 +646,10 @@ definitions:
         type: array
       output_contract:
         $ref: '#/definitions/github_com_addp_service_internal_models.TabularOutputContract'
+      protocol_fingerprints:
+        additionalProperties:
+          type: string
+        type: object
       published_origin:
         type: string
       ref:
@@ -1350,6 +1354,10 @@ definitions:
         type: boolean
       ogc_features_enabled:
         type: boolean
+      protocol_fingerprints:
+        additionalProperties:
+          type: string
+        type: object
       rest_enabled:
         type: boolean
       source_grant_revocation_stops_query:
@@ -1364,6 +1372,8 @@ definitions:
           type: string
         type: array
       contract_changed:
+        type: boolean
+      ogc_features_changed:
         type: boolean
       removed_output_fields:
         items:
@@ -1573,12 +1583,7 @@ definitions:
       config_type:
         type: string
       consumer_impact:
-        allOf:
-        - $ref: '#/definitions/github_com_addp_service_internal_models.QueryConsumerImpact'
-        description: |-
-          ConsumerImpact describes the public contract and lifecycle effects of the
-          currently published query service. It intentionally contains no source
-          locator or execution credentials.
+        $ref: '#/definitions/github_com_addp_service_internal_models.QueryConsumerImpact'
       created_at:
         type: string
       created_by:

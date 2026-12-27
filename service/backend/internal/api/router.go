@@ -69,11 +69,11 @@ func SetupRouter(
 	router.POST("/api/gquery/:serviceName", optionalAuth, graphQueryHandler.ExecuteQuery)
 
 	// OGC API Features 端点（支持公开访问，handler内部会检查权限）
-	router.GET("/ogc/features/:serviceName", optionalAuth, ogcFeaturesHandler.GetLandingPage)
-	router.GET("/ogc/features/:serviceName/conformance", optionalAuth, ogcFeaturesHandler.GetConformance)
-	router.GET("/ogc/features/:serviceName/collections", optionalAuth, ogcFeaturesHandler.GetCollections)
-	router.GET("/ogc/features/:serviceName/collections/:collectionId/items", optionalAuth, ogcFeaturesHandler.GetItems)
-	router.GET("/ogc/features/:serviceName/collections/:collectionId/items/:featureId", optionalAuth, ogcFeaturesHandler.GetItem)
+	router.GET("/ogc/features/:serviceName", optionalAuth, optionalAPIConsumerAuth(systemServiceClient), ogcFeaturesHandler.GetLandingPage)
+	router.GET("/ogc/features/:serviceName/conformance", optionalAuth, optionalAPIConsumerAuth(systemServiceClient), ogcFeaturesHandler.GetConformance)
+	router.GET("/ogc/features/:serviceName/collections", optionalAuth, optionalAPIConsumerAuth(systemServiceClient), ogcFeaturesHandler.GetCollections)
+	router.GET("/ogc/features/:serviceName/collections/:collectionId/items", optionalAuth, optionalAPIConsumerAuth(systemServiceClient), ogcFeaturesHandler.GetItems)
+	router.GET("/ogc/features/:serviceName/collections/:collectionId/items/:featureId", optionalAuth, optionalAPIConsumerAuth(systemServiceClient), ogcFeaturesHandler.GetItem)
 
 	requiredAuth := authMiddleware.MustNewMiddleware(authMiddleware.MiddlewareConfig{SystemURL: cfg.SystemServiceURL})
 	router.Any("/api/service/registered/proxy/:id/*path", requiredAuth, registeredServiceHandler.ProxyService)
