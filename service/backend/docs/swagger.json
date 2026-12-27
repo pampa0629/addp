@@ -1305,7 +1305,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "指标服务的筛选字段从冻结计划输出投影，筛选只作用于计算结果。| Analytical service filter fields are projected from frozen plan outputs; filters apply only to computed results.",
+                "description": "返回 Query 或 Tile 服务的公开消费描述。Query 筛选字段从冻结计划输出投影，Tile 只返回协议、图层和空间消费事实。| Returns the public consumer descriptor for a Query or Tile service. Query filters are projected from frozen plan outputs; Tile exposes only protocol, layer and spatial consumption facts.",
                 "produces": [
                     "application/json"
                 ],
