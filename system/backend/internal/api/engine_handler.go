@@ -113,11 +113,12 @@ func (h *EngineHandler) Create(c *gin.Context) {
 		return
 	}
 
-	actorID, tenantID, err := iamTenantUserActor(c)
+	actorID, tenantID, membershipID, err := iamTenantUserMembershipActor(c)
 	if err != nil {
 		respondIAMError(c, err)
 		return
 	}
+	req.CreatedByMembershipID = &membershipID
 	if (req.DorisReadOnly || req.DorisReplica != nil) && (!isDataAuthorizationAdministrator(c, tenantID) || (req.DorisReplica != nil && req.DorisReplica.EngineID != 0 && !hasTenantEnginePermission(c, tenantID, authorization.PermissionSystemEngineUpdate))) {
 		h.respondWithResourceError(c, service.ErrResourceForbidden)
 		return
