@@ -51,9 +51,33 @@ func MigrateAccessLog(db *gorm.DB) error {
 			) ENGINE=InnoDB`).Error; err != nil {
 				return err
 			}
-			return conn.AutoMigrate(&AccessLog{})
+			return ensureMySQLAccessLogColumns(conn)
 		})
 	default:
 		return fmt.Errorf("unsupported Gateway access log database %q", db.Dialector.Name())
 	}
+}
+
+func ensureMySQLAccessLogColumns(db *gorm.DB) error {
+	columns := []struct {
+		name, definition string
+	}{
+		{"service_type", "VARCHAR(32)"},
+		{"service_id", "BIGINT UNSIGNED"},
+		{"request_id", "VARCHAR(128)"},
+		{"success", "BOOLEAN DEFAULT FALSE"},
+	}
+	for _, column := range columns {
+		var count int64
+		if err := db.Raw(`SELECT COUNT(*) FROM information_schema.columns
+			WHERE table_schema = DATABASE() AND table_name = 'api_access_logs' AND column_name = ?`, column.name).Scan(&count).Error; err != nil {
+			return err
+		}
+		if count == 0 {
+			if err := db.Exec("ALTER TABLE api_access_logs ADD COLUMN " + column.name + " " + column.definition).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
