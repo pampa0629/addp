@@ -32,6 +32,9 @@ COMPONENTS = {
 }
 PRESETS = {"basic": (), "standard": ("ai", "raster")}
 INDEPENDENT = (*CORE, *COMPONENTS["ai"], *COMPONENTS["raster"])
+# Knowledge currently has a frontend declaration without a packaged backend.
+# Keep it out of the standalone image set until its backend is published.
+IGNORED_SITE_MODULES = {"knowledge"}
 LABEL = "com.addp.monolith.site"
 STATE = Path("state")
 STACK = STATE / "stack.json"
@@ -163,7 +166,11 @@ def members(service):
 
 def site_members(services):
     selected = (*INFRA, *INDEPENDENT, *COMPONENTS["cdc"], *members(services["monolith"]), "monolith")
-    required = {name.removesuffix("-frontend") + "-backend" for name in services if name.endswith("-frontend")}
+    required = {
+        name.removesuffix("-frontend") + "-backend"
+        for name in services
+        if name.endswith("-frontend") and name.removesuffix("-frontend") not in IGNORED_SITE_MODULES
+    }
     required.update(name for name in services if name.endswith("-backend"))
     missing = required.difference(selected)
     require(not missing, f"Unpackaged site backends: {sorted(missing)}")
@@ -176,7 +183,13 @@ def web_image(services, root, arch):
     web = root / "web"
     web.mkdir()
     shutil.copyfile("monolith/site.conf", web / "default.conf")
-    for name in ["console", *sorted(k for k in services if k.endswith("-frontend"))]:
+    for name in [
+        "console",
+        *sorted(
+            k for k in services
+            if k.endswith("-frontend") and k.removesuffix("-frontend") not in IGNORED_SITE_MODULES
+        ),
+    ]:
         module = name.removesuffix("-frontend")
         dest = web / "ui"
         if module == "portal":
