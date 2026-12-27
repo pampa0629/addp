@@ -53,6 +53,8 @@
 
 **执行入口。** 固定 `ADDP_INFRA_DATABASE_PROVIDER=oceanbase`。System、Gateway、离线引导共用 MySQL 协议参数，服务端须为 OceanBase。获准后在独占环境手工运行 `make test-platform-oceanbase-cluster`，下文按 `ADDP_TEST_OCEANBASE_SYSTEM_HTTP` 值选择模式，例如 `ADDP_TEST_OCEANBASE_SYSTEM_HTTP=meta-scan make test-platform-oceanbase-cluster`。Business 源端与 Hosted 消费另验。
 
+**Common/Meta 自动门禁。** Common 执行领取、Meta 目录扫描或三节点编排输入发生变化时，Release/T2 选择器会选中 `common-oceanbase-cluster`。该门禁只接受带 `self-hosted`、`linux`、`oceanbase-3node` 标签的专用 Runner，连续启动两套独立三节点集群，分别用 401 和 1601 条目录数据运行 `TestCatalogFeedConcurrentAppend`，归档每个数据量的批次数、总耗时、锁顺序、完成结果和清理状态。普通 GitHub 托管 Runner 不具备现有三节点资源规格，不能作为替代环境。Runner 未注册时门禁保持待运行，不能把选择结果改成跳过或把单节点 Provider 结果冒充三节点结果。
+
 - 固定 CE 4.4.2 LTS 镜像，obshell 在同一 Docker 内网初始化三区三节点，每 OBServer 限 12 GiB，每区一个 5 GiB 租户单元。节点一次性创建，客户端在节点内连回环，不发布宿主端口。独占 MySQL 兼容租户核分区、全局唯一索引副本与跨节点读写。证据存指定私有临时目录，按本轮 ID 与标签清理。缺子例或仅 SKIP 均不通过。
 - 先跑 `make test-platform-oceanbase-cluster-runner` 验阶段顺序、凭据、缺结果拒绝及清理。仅集群／VM 脚本、单测和配套 CI 说明变化时，Platform 构建登记调用 `make test-changed` 核空白、文档、Python 与构建登记、集群编排及登记的 VM 测试。新增 VM 入口须能还原原 Makefile。集群脚本仍触发 Common Provider 实库，其他作业独立选路。
 - 离线 Go 只验目录读取和漂移拒绝、SQLite 双连接分页与事务传播、驱动取消／断连／会话初始化及资源收支。Quality 接管清旧授权、留身份血缘、拒旧租约且问题只写一次，Transfer 有界任务可能已外写时只许失败收敛，IAM 版本变化影响旧快照。分布式事务、计划、选主、真实签发和 Gateway 均需另验。
