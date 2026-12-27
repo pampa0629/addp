@@ -229,7 +229,7 @@ else
       -v "$root:/workspace:ro" -v "$work:/acceptance" \
       -v "${ADDP_BUILD_GOMODCACHE:-$(go env GOMODCACHE)}:/go/pkg/mod" \
       -v "${ADDP_BUILD_GOCACHE:-$(go env GOCACHE)}:/root/.cache/go-build" \
-      -e CGO_ENABLED=1 -e GOWORK=off -e GOTOOLCHAIN=local -w "/workspace/$module/backend" "$iam_build_image" \
+      -e CGO_ENABLED=1 -e GOWORK=off -e GOTOOLCHAIN=local -e "GOPROXY=${GOPROXY:-}" -w "/workspace/$module/backend" "$iam_build_image" \
       go test -mod=readonly -c -tags netgo,osusergo -ldflags '-linkmode external -extldflags -static' \
       -o /acceptance/ "$@")
     docker start -a "$iam_builder" >"$work/$log" 2>&1
@@ -1474,6 +1474,7 @@ WRAPPER
       awk '/^(ENV|TZ|ADDP_INFRA_DATABASE_PROVIDER|ADDP_MYSQL_SSLMODE|ADDP_DATABASE_RUNTIME_PASSWORD)=/' \
         "$credentials/meta.env" >"$credentials/inventory.env"
       docker exec --env-file "$credentials/inventory.env" -e ADDP_TEST_CATALOG_FEED=1 \
+        -e "ADDP_TEST_CATALOG_FEED_SIZE=${ADDP_TEST_CATALOG_FEED_SIZE:-1601}" \
         -e "ADDP_DATABASE_RUNTIME_USER=$meta_user@addp_platform" -e ADDP_MYSQL_PORT=2881 \
         -e "ADDP_MYSQL_HOST=${inventory_hosts[0]}" -e "ADDP_TEST_META_PEER=${inventory_hosts[1]}" \
         -e "ADDP_TEST_META_READER=${inventory_hosts[2]}" "${nodes[0]}" "$observer_home/service.test" \

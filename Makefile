@@ -2,7 +2,7 @@
         build-iam-bootstrap build-iam-recovery build-iam-migration-repair \
         dev-start dev-restart dev-stop infra-up infra-down infra-restart infra-status infra-backup infra-restore-drill infra-cloud-backup test-infra-backup prod-start prod-restart prod-stop prod-health ports-validate
 
-.PHONY: test-business-config test-common-oceanbase test-common-opengauss test-common-tidb test-common-elasticsearch test-common-elasticsearch-unit test-common-kingbase test-common-dameng test-common-oracle-decimal test-common-doris-decimal test-common-clickhouse-decimal test-opengauss-official-media-release test-kingbase-official-media-release test-dameng-official-media-release test-integration-owner-managed
+.PHONY: test-business-config test-common-oceanbase test-common-oceanbase-cluster test-common-opengauss test-common-tidb test-common-elasticsearch test-common-elasticsearch-unit test-common-kingbase test-common-dameng test-common-oracle-decimal test-common-doris-decimal test-common-clickhouse-decimal test-opengauss-official-media-release test-kingbase-official-media-release test-dameng-official-media-release test-integration-owner-managed
 
 # 默认目标
 .DEFAULT_GOAL := help
@@ -547,12 +547,17 @@ test-model-mysql: ## 使用一次性 MySQL database 验证数据库无关指标�
 test-common-oceanbase: ## 使用一次性 OceanBase database 验证 Engine Provider 契约
 	@bash scripts/test/common-oceanbase-gate.sh
 
+test-common-oceanbase-cluster: ## 在专用 Runner 的三节点 OceanBase 实库验证 Common/Meta 并发扫描
+	@bash scripts/test/common-oceanbase-cluster-gate.sh
+
 .PHONY: test-platform-oceanbase-cluster test-platform-oceanbase-cluster-runner test-platform-oceanbase-local-vm-runner
 test-platform-oceanbase-cluster: ## 在独占三区 OceanBase 实库验证副本、索引和选主
 	@bash scripts/test/platform-oceanbase-cluster.sh
 
 test-platform-oceanbase-cluster-runner: ## 验证 OceanBase 三节点实库入口的脚本和固定镜像
 	@bash -n scripts/test/platform-oceanbase-cluster.sh
+	@bash -n scripts/test/common-oceanbase-cluster-gate.sh
+	@set +e; ADDP_OCEANBASE_3NODE_RUNNER=0 bash scripts/test/common-oceanbase-cluster-gate.sh >/dev/null 2>&1; test $$? -eq 2
 	@python3 -m unittest scripts/test/platform-oceanbase-cluster_test.py
 
 test-platform-oceanbase-local-vm-runner: ## 验证本机 Linux VM OceanBase 备用入口的参数和清理契约

@@ -197,12 +197,53 @@ func (h *APIConsumerHandler) CreateCredential(c *gin.Context) {
 		respondIAMError(c, err)
 		return
 	}
-	credential, err := h.service.CreateCredential(consumerID, tenantID, principalID, &req)
+	credential, err := h.service.CreateCredentialWithAudit(c.Request.Context(), consumerID, tenantID, principalID, &req, iamAuditMetadataWithStatus(c, http.StatusCreated))
 	if err != nil {
 		commonapi.RespondError(c, commonapi.MapErrorToHTTPStatus(err), err.Error())
 		return
 	}
 	commonapi.RespondCreated(c, credential)
+}
+
+// UpdateCredential godoc
+// @Summary 更新 API 消费凭据策略 | Update API consumer credential policy
+// @Tags API 消费方 | API Consumers
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param id path int true "API 消费方 ID | API consumer ID"
+// @Param credential_id path int true "凭据 ID | Credential ID"
+// @Param request body models.UpdateAPIConsumerCredentialRequest true "凭据策略 | Credential policy"
+// @Success 200 {object} models.APIConsumerCredential
+// @Failure 400 {object} models.ErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["iam.api_consumer_credential.update"]
+// @Router /tenant/api-consumers/{id}/credentials/{credential_id} [put]
+func (h *APIConsumerHandler) UpdateCredential(c *gin.Context) {
+	consumerID, err := commonapi.BindIDParam(c, "id")
+	if err != nil {
+		return
+	}
+	credentialID, err := commonapi.BindIDParam(c, "credential_id")
+	if err != nil {
+		return
+	}
+	var req models.UpdateAPIConsumerCredentialRequest
+	if err := commonapi.BindOptionalJSONStrict(c, &req); err != nil {
+		commonapi.RespondError(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := binding.Validator.ValidateStruct(&req); err != nil {
+		commonapi.RespondError(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	_, tenantID, err := iamTenantUserActor(c)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	credential, err := h.service.UpdateCredentialWithAudit(c.Request.Context(), consumerID, credentialID, tenantID, &req, iamAuditMetadataWithStatus(c, http.StatusOK))
+	commonapi.RespondOrError(c, credential, err)
 }
 
 // ListCredentials godoc
@@ -258,7 +299,7 @@ func (h *APIConsumerHandler) RevokeCredential(c *gin.Context) {
 		respondIAMError(c, err)
 		return
 	}
-	if err := h.service.RevokeCredential(consumerID, credentialID, tenantID, principalID); err != nil {
+	if err := h.service.RevokeCredentialWithAudit(c.Request.Context(), consumerID, credentialID, tenantID, principalID, iamAuditMetadataWithStatus(c, http.StatusNoContent)); err != nil {
 		commonapi.RespondError(c, http.StatusInternalServerError, err.Error())
 		return
 	}

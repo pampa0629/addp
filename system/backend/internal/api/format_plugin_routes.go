@@ -23,6 +23,7 @@ func RegisterFormatPluginRoutes(api *gin.RouterGroup, runtime *IAMRuntime, h *Fo
 	p := api.Group("/platform/format-releases")
 	p.Use(runtime.Authentication, runtime.UserAccessCredential, platform, sharedauth.MustNewPermissionGuard(authorization.PermissionSystemFormatReleaseUpdate))
 	p.GET("", h.ListReleases)
+	p.GET("/hosts", h.ListFormatPluginHosts)
 	p.PUT("", h.Approve)
 	p.DELETE("/:plugin", h.Withdraw)
 	t := api.Group("/tenant/format-activations")

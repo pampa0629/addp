@@ -135,7 +135,7 @@ func TestBuildQueryConsumerImpactIsStableAndPublic(t *testing.T) {
 	if !first.AddressStable || !first.OfflineTemporarilyUnavailable || !first.SourceGrantRevocationStopsQuery {
 		t.Fatalf("missing lifecycle impact: %+v", first)
 	}
-	if !first.RESTEnabled || first.OGCFeaturesEnabled {
+	if !first.RestEnabled || first.OGCFeaturesEnabled {
 		t.Fatalf("unexpected protocol impact: %+v", first)
 	}
 	encoded, err := json.Marshal(first)
@@ -146,6 +146,49 @@ func TestBuildQueryConsumerImpactIsStableAndPublic(t *testing.T) {
 		if strings.Contains(string(encoded), forbidden) {
 			t.Fatalf("consumer impact leaked %q: %s", forbidden, encoded)
 		}
+	}
+}
+
+func TestBuildQueryConsumerDescriptorSupportsRESTOnlyOGCOnlyAndBoth(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rest bool
+		ogc  bool
+		want int
+	}{
+		{name: "rest-only", rest: true, ogc: false, want: 1},
+		{name: "ogc-only", rest: false, ogc: true, want: 1},
+		{name: "both", rest: true, ogc: true, want: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := consumerDescriptorTestService()
+			service.Protocols = models.JSONB{
+				"rest_api":     map[string]interface{}{"enabled": tc.rest, "formats": []interface{}{"json", "csv", "geojson"}},
+				"ogc_features": map[string]interface{}{"enabled": tc.ogc, "version": "1.0"},
+			}
+			descriptor, err := BuildQueryConsumerDescriptor(service, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(descriptor.ProtocolFingerprints) != tc.want {
+				t.Fatalf("protocol fingerprints=%v", descriptor.ProtocolFingerprints)
+			}
+			if descriptor.ContractFingerprint == "" {
+				t.Fatal("missing aggregate fingerprint")
+			}
+			if tc.ogc {
+				if descriptor.ProtocolFingerprints["ogc_features"] == "" {
+					t.Fatal("missing OGC Features protocol fingerprint")
+				}
+				if !tc.rest && (descriptor.Operations[0].Key != "ogc_features" || descriptor.Operations[0].Method != "GET") {
+					t.Fatalf("unexpected OGC operation: %#v", descriptor.Operations)
+				}
+			}
+			if tc.rest && descriptor.ProtocolFingerprints["rest_api"] == "" {
+				t.Fatal("missing ADDP REST protocol fingerprint")
+			}
+		})
+
 	}
 }
 

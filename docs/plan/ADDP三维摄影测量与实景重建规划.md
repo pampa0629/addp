@@ -120,19 +120,19 @@ Nerfstudio 也提供基于 COLMAP 结果的 Splat 训练和导出流程。[Nerfs
 
 ## 4. 建议的独立引擎能力
 
-建议以独立的三维重建引擎族登记，不复用 GeoPython 栅格计算引擎的算子目录。
+建议以独立的三维重建引擎族登记，不复用 GeoPython 栅格计算引擎的算子目录。首期实现继续复用统一的 `addp.workflow/v1`、Develop Workflow、Execution Authorization、Meta 扫描和 Manager 预览能力。
 
-| 能力标识 | 首期职责 | 主要成果 |
+| 能力标识 | 规划阶段 | 主要成果 |
 | --- | --- | --- |
 | `photogrammetry_quality` | 照片质检和项目准备 | 项目清单、质量报告 |
 | `photogrammetry_sfm` | 空三和稀疏重建 | 相机姿态、稀疏点云 |
 | `photogrammetry_mvs` | 稠密深度和点云 | 深度图、稠密点云、法向 |
 | `photogrammetry_mesh` | 网格和纹理 | OBJ、GLB、纹理图集 |
 | `photogrammetry_georef` | 尺度和地理配准 | CRS、变换参数、GCP/检查点报告 |
-| `photogrammetry_ortho` | 正射、DSM、DTM | COG、点云或栅格成果 |
-| `photogrammetry_splat` | 高斯训练和导出 | Splat 文件、预览配置 |
+| `photogrammetry_ortho` | 第二阶段 | COG、点云或栅格成果 |
+| `photogrammetry_splat` | 网格闭环稳定后的独立阶段 | Splat 文件、预览配置 |
 
-首期不实现自研 SfM、MVS 或高斯训练算法。优先建设引擎适配器、参数冻结、工作流状态、资源限制、授权、成果保存、质量报告和血缘。
+首期不实现自研 SfM、MVS 或高斯训练算法，也不在首期接入 `photogrammetry_ortho` 或 `photogrammetry_splat`。优先建设引擎适配器、参数冻结、工作流状态、资源限制、授权、成果保存、质量报告和血缘。
 
 ## 5. 首期试点建议
 
@@ -159,15 +159,12 @@ Nerfstudio 也提供基于 COLMAP 结果的 Splat 训练和导出流程。[Nerfs
 
 ### 首期成果
 
-- `capture_manifest.json`
-- 相机内外方位
-- 稀疏点云
-- 稠密点云
-- 纹理网格
-- GLB 或 OBJ
-- 质量报告
-- 参数和软件版本清单
-- 照片到各级成果的血缘关系
+- GLB 纹理网格，作为首期正式主成果
+- JSON 质量报告，作为独立正式 DataItem
+- 参数和软件版本清单，写入质量报告
+- 照片、控制点、标定资源到 GLB 和报告的血缘关系
+
+`capture_manifest.json`、相机内外方位、稀疏点云、稠密点云和临时网格属于执行私有成果。用户显式保存点云时，优先通过 PointCloud Workflow 发布 COPC 或 LAZ，不由摄影测量 Runtime 复制点云发布逻辑。
 
 ### 首期暂缓
 
@@ -240,3 +237,50 @@ Nerfstudio 也提供基于 COLMAP 结果的 Splat 训练和导出流程。[Nerfs
 - [OpenDroneMap Outputs](https://docs.opendronemap.org/outputs/)
 - [3D Gaussian Splatting 官方实现](https://github.com/graphdeco-inria/gaussian-splatting)
 - [Nerfstudio Splat 文档](https://github.com/nerfstudio-project/nerfstudio/blob/main/docs/nerfology/methods/splat.md)
+
+## 10. 首期冻结补充
+
+### 10.1 用户入口和固定阶段
+
+首期从 Develop Workflow 提供受控模板 `photogrammetry_reconstruct`。用户不直接编辑底层工具节点，Runtime 内部固定执行以下阶段：
+
+```text
+photo_preflight
+  -> camera_solve
+  -> dense_reconstruction
+  -> mesh_reconstruct
+  -> texture_bake
+  -> validate_mesh
+  -> publish_glb
+```
+
+首期公开参数只包含 `source_locator`、`coordinate_policy`、可选控制点和相机标定资源、`quality_profile`、`mesh_profile`、`target_parent_locator`、`target_name` 和 `write_mode`。`write_mode` 只允许 `create`。Runtime 接收 Develop 根据 Meta 事实派生的执行期 access plan 和冻结 manifest，不解析公开 locator，不接受凭据、物理路径、Runtime 地址或临时目录。
+
+### 10.2 坐标和报告
+
+默认坐标策略为 `prefer_source`，报告区分 `georeferenced`、`local_scaled` 和 `local_unscaled`。没有外部坐标或尺度约束时允许发布局部模型，但不得虚构 EPSG 或测量级精度。
+
+报告采用 `addp.photogrammetry-report/v1`，至少记录输入照片数量、注册率、未注册原因、相机模型、重投影误差、点云和网格统计、纹理覆盖率、空洞、非流形边、坐标来源、CRS、单位、垂直基准、Runtime 版本、工具版本、镜像 digest、参数摘要、警告和失败阶段。
+
+### 10.3 公开样例和首期验证顺序
+
+首期样例按以下顺序使用：
+
+1. [ETH3D door](https://www.eth3d.net/data/door_dslr_jpg.7z) 只做协议、manifest 和预检烟囱。该归档有 7 张照片，约 60 MB。
+2. [ETH3D statue](https://www.eth3d.net/data/statue_dslr_jpg.7z) 作为首个完整小规模重建样例。该归档有 11 张照片，约 94 MB。
+3. [COLMAP South Building](https://github.com/colmap/colmap/releases/download/3.11.1/south-building.zip) 用于建筑立面、屋顶、纹理和 GLB 预览。
+4. [ETH3D courtyard](https://www.eth3d.net/datasets) 用于扫描参考、网格误差、空洞和纹理覆盖率验证。
+
+ETH3D 页面标明数据采用 CC BY-NC-SA 4.0。COLMAP 下载包和页面条款在完成单独复核前只用于内部技术验证。公开样例不提交仓库。
+
+### 10.4 质量门禁和失败处理
+
+首期正式成果只包含 GLB 和质量报告。点云、深度图、临时网格和纹理缓存默认保留在执行私有目录。`smoke` 允许较多警告，`standard` 用于普通建筑技术验证，`engineering` 需要控制点、尺度或外部坐标，并以业务误差门槛作为最终验收依据。
+
+首期错误码候选包括 `PHOTOGRAMMETRY_INVALID_MANIFEST`、`PHOTO_DECODE_FAILED`、`PHOTO_REGISTRATION_INSUFFICIENT`、`CONTROL_POINT_INVALID`、`COORDINATE_SOURCE_INVALID`、`DENSE_RECONSTRUCTION_FAILED`、`MESH_VALIDATION_FAILED`、`TEXTURE_COVERAGE_LOW`、`TARGET_ALREADY_EXISTS`、`PHOTOGRAMMETRY_PUBLISH_FAILED` 和 `RUNTIME_CAPACITY_EXCEEDED`。发布结果未知时先核验目标和 Meta 事实，不盲目重试。
+
+### 10.5 当前验证证据和缺口
+
+已核验 ETH3D door 和 statue 的公开归档、文件数量、图像分辨率、相机型号和 `THIN_PRISM_FISHEYE` 标定参考。两个样例都没有可用 GPS，因此适合验证 `prefer_source` 回退到 `local_unscaled` 的行为。
+
+当前尚未在本机执行 AliceVision 或 COLMAP 的真实重建。Runtime 版本、CUDA 兼容范围、GPU 资源预算和质量阈值需要在 Linux GPU Runtime 中完成实测。真实塔体数据到达后，直接复用同一验收矩阵，不重新讨论总体架构。

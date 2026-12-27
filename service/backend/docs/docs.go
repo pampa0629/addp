@@ -8027,6 +8027,12 @@ const docTemplate = `{
                 "output_contract": {
                     "$ref": "#/definitions/github_com_addp_service_internal_models.TabularOutputContract"
                 },
+                "protocol_fingerprints": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
                 "published_origin": {
                     "type": "string"
                 },
@@ -9058,6 +9064,12 @@ const docTemplate = `{
                 "ogc_features_enabled": {
                     "type": "boolean"
                 },
+                "protocol_fingerprints": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
                 "rest_enabled": {
                     "type": "boolean"
                 },
@@ -9079,6 +9091,9 @@ const docTemplate = `{
                     }
                 },
                 "contract_changed": {
+                    "type": "boolean"
+                },
+                "ogc_features_changed": {
                     "type": "boolean"
                 },
                 "removed_output_fields": {

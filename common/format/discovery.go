@@ -1,11 +1,17 @@
 package format
 
+import "github.com/addp/common/datatype"
+
 // FormatCapabilitySnapshot 是由静态 descriptor 和当前进程插件接口断言派生的诊断视图。
 //
 // 它不是格式事实源；业务调用方需要可执行能力时应直接调用 Get*Provider / Get*Reader。
 type FormatCapabilitySnapshot struct {
 	Descriptor      FormatDescriptor             `json:"descriptor"`
 	Implementations FormatImplementationSnapshot `json:"implementations,omitempty"`
+	// RuntimeBound means at least one executable capability must be bound to a
+	// controlled workflow runtime before it can be used. It is a diagnostic
+	// classification and does not make a format externally publishable.
+	RuntimeBound bool `json:"runtime_bound,omitempty"`
 }
 
 type FormatImplementationSnapshot struct {
@@ -45,14 +51,52 @@ type FormatImplementationSnapshot struct {
 	AccessIndexProvider         bool `json:"access_index_provider,omitempty"`
 }
 
+func (s FormatImplementationSnapshot) requiresRuntime() bool {
+	return s.RuntimeFormatDetector || s.RuntimeContainerSlice || s.RuntimeContainerInfo ||
+		s.RuntimeTable || s.RuntimeMediaInfo || s.RuntimeScopeTableReader || s.RuntimeScopeTableWriter
+}
+
+// AllowsExternalTableRuntimeOverride reports whether the current built-in
+// format is a single-file table whose executable reader is bound to a
+// controlled runtime. System may use this fact to approve an explicitly
+// activated external table implementation with the same canonical format ID.
+// Other built-in formats remain reserved to the in-process implementation.
+func AllowsExternalTableRuntimeOverride(formatType FormatType) bool {
+	snapshot, ok := GetFormatCapabilitySnapshot(formatType)
+	if !ok || !snapshot.RuntimeBound || !snapshot.Implementations.RuntimeTable {
+		return false
+	}
+	if snapshot.Descriptor.DataType != datatype.Table || len(snapshot.Descriptor.Layouts) != 1 {
+		return false
+	}
+	return snapshot.Descriptor.Layouts[0] == LayoutSingle
+}
+
 func ListFormatCapabilitySnapshots() []FormatCapabilitySnapshot {
 	descriptors := ListFormatDescriptors()
 	result := make([]FormatCapabilitySnapshot, 0, len(descriptors))
 	for _, descriptor := range descriptors {
+		implementations := implementationSnapshotForFormat(descriptor.Format)
 		result = append(result, FormatCapabilitySnapshot{
 			Descriptor:      descriptor,
-			Implementations: implementationSnapshotForFormat(descriptor.Format),
+			Implementations: implementations,
+			RuntimeBound:    implementations.requiresRuntime(),
 		})
+	}
+	return result
+}
+
+// ListRuntimeBoundFormatCapabilitySnapshots returns built-in format snapshots
+// whose executable implementation is bound to a controlled runtime. The result
+// is a diagnostic inventory. It does not register an external release or
+// authorize a runtime to replace the built-in format identity.
+func ListRuntimeBoundFormatCapabilitySnapshots() []FormatCapabilitySnapshot {
+	snapshots := ListFormatCapabilitySnapshots()
+	result := make([]FormatCapabilitySnapshot, 0, len(snapshots))
+	for _, snapshot := range snapshots {
+		if snapshot.RuntimeBound {
+			result = append(result, snapshot)
+		}
 	}
 	return result
 }
@@ -62,9 +106,11 @@ func GetFormatCapabilitySnapshot(formatType FormatType) (FormatCapabilitySnapsho
 	if !ok {
 		return FormatCapabilitySnapshot{}, false
 	}
+	implementations := implementationSnapshotForFormat(formatType)
 	return FormatCapabilitySnapshot{
 		Descriptor:      descriptor,
-		Implementations: implementationSnapshotForFormat(formatType),
+		Implementations: implementations,
+		RuntimeBound:    implementations.requiresRuntime(),
 	}, true
 }
 
