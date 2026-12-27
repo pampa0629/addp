@@ -43,6 +43,8 @@ type EngineCreateRequest struct {
 	ConnectionInfo ConnectionInfo            `json:"connection_info" binding:"required"`
 	Description    string                    `json:"description"`
 	Capabilities   *JSONString               `json:"capabilities"` // 能力声明JSON
+	// CreatedByMembershipID is populated by the authenticated tenant registration route.
+	CreatedByMembershipID *uint `json:"-"`
 }
 
 type EngineUpdateRequest struct {
