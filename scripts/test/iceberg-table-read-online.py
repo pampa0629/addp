@@ -24,6 +24,7 @@ SUITE = "iceberg-table-read"
 PERMISSIONS = {"system.engine_catalog.read", "meta.catalog.read", "manager.data_item.read", "manager.content.read",
                "develop.task.read", "develop.task.execute", "develop.data_read.execute", "system.execution_authorization.create"}
 FULL_NAME = "science/observations"
+DECIMAL_NAME = "science/decimal_stats"
 BUCKET = "lake-fixture"
 CHECK_PATH = "/api/v1/system/engine-access/read-observations/current-source"
 EXPECTED_STATIONS = [f"station-{i:03}" for i in range(1, 42)]
@@ -58,7 +59,7 @@ BROWSER_FILES = {
     "lifecycle-case.json", "lifecycle-versions.json", "lifecycle-first-lease.json", "lifecycle-expired.json",
     "replacement-observed.json", "replacement-granted.json", "parquet-dataset-case.json",
     "parquet-dataset-append.json", "parquet-dataset-neighbor.json", "parquet-dataset-revocation.json",
-    "geoparquet-case.json", "geoparquet-revocation.json",
+    "geoparquet-case.json", "geoparquet-revocation.json", "decimal-case.json", "decimal-revocation.json",
     *(f"node-{phase}{suffix}.json" for phase in ("direct", "root", "recursive") for suffix in ("", "-scan", "-end")),
 }
 
@@ -89,7 +90,7 @@ def browser_action(action):
     if not (action in {
         "resolve-conflict", "verify-edit-conflict", "stage-lifecycle", "replace-lifecycle", "grant-replacement",
         "prepare-parquet-dataset", "append-parquet-dataset", "grant-dataset-neighbor", "revoke-parquet-dataset",
-        "prepare-geoparquet", "revoke-geoparquet", "append-iceberg", "before-filter", "before-conjunction", "before-aggregate-all", "before-aggregate-and", "before-aggregate-empty", "before-group-single", "before-group-multi", "before-group-empty", "revoke", "finish-metadata-only",
+        "prepare-geoparquet", "revoke-geoparquet", "prepare-decimal", "revoke-decimal", "append-iceberg", "before-filter", "before-conjunction", "before-aggregate-all", "before-aggregate-and", "before-aggregate-empty", "before-group-single", "before-group-multi", "before-group-empty", "revoke", "finish-metadata-only",
     } or re.fullmatch(r"complete-binding [1-9][0-9]*|(?:issue|seed|finish)-node (?:direct|recursive|root)", action)):
         return False
     env = online_browser.select(os.environ, online_browser.RUNTIME | {
@@ -599,6 +600,33 @@ def complete_binding(engine):
                         "principal": draft["recipient"], "tenant": draft["tenant"], "scan": scan, "uuid": reader["table_uuid"], "grant": command,
                         "item_id": item["id"], "item_fingerprint": fingerprint, "boundary_hash": facts["boundary_hash"],
                         "permissions": sorted(PERMISSIONS), "locator": API.build_item_locator(engine, item)})
+
+
+def prepare_decimal():
+    draft = read("cutover.json")
+    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    user = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+    engine = read("case.json")["engine"]
+    scan = API.wait_for_scan(admin, engine, time.monotonic() + 180,
+                             targets=[f"addp://engine/{engine}/path/science/decimal_stats?type=table"])
+    fingerprint = hashlib.sha256(f"{engine}:{DECIMAL_NAME}".encode()).hexdigest()
+    facts = admin.request("GET", f"/api/v1/system/engines/{engine}/data-items/{fingerprint}/authorization-facts", (200,)).payload
+    check(facts["full_name"] == DECIMAL_NAME and facts["item_type"] == "table" and
+          facts["basis_state"] == "complete", "missing Decimal DataItem")
+    target = facts["boundary"]["native_target"]
+    observed = facts.get("boundary", {}).get("native_target", {})
+    grant = grant_read(admin, user, engine, draft["recipient"], target, facts, file="decimal-grant.json")
+    item = API.find_item(user, engine, DECIMAL_NAME, "table")
+    write("decimal-case.json", {"engine": engine, "table": DECIMAL_NAME, "item_id": item["id"],
+                                "item_fingerprint": fingerprint, "table_uuid": facts.get("table_uuid"),
+                                "boundary_hash": facts["boundary_hash"], "grant": grant,
+                                "target": target, "scan": scan, "native_target": observed})
+
+
+def revoke_decimal():
+    sample = read("decimal-case.json")
+    status = revoke(file="decimal-grant.json")
+    write("decimal-revocation.json", {"grant": sample["grant"], "system_after_revoke_http": status})
 
 
 def observe_preserved_grant(admin, user, recipient, grant, request_id, fingerprint):
@@ -1345,6 +1373,8 @@ def main():
             "provider": os.environ["ADDP_ONLINE_ICEBERG_STORAGE"]})
     elif mode == "prepare":
         prepare()
+    elif mode == "prepare-decimal":
+        prepare_decimal()
     elif mode == "resolve-conflict":
         resolve_conflict()
     elif mode == "complete-binding":
@@ -1353,7 +1383,7 @@ def main():
         verify_edit_conflict()
     elif mode == "cleanup":
         failures = []
-        for file in (FIELD_GRANT, NODE_GRANT, "grant.json", NEIGHBOR_GRANT, GEOPARQUET_GRANT, GEOPARQUET_METADATA_GRANT,
+        for file in (FIELD_GRANT, NODE_GRANT, "grant.json", "decimal-grant.json", NEIGHBOR_GRANT, GEOPARQUET_GRANT, GEOPARQUET_METADATA_GRANT,
                      DATASET_GRANT, DATASET_NEIGHBOR_GRANT, TABLE_METADATA_GRANT, LIFECYCLE_GRANT, REPLACEMENT_GRANT):
             if not private(file).is_file():
                 continue
@@ -1400,6 +1430,8 @@ def main():
     elif mode == "revoke-parquet-dataset":
         status = revoke(file=DATASET_GRANT)
         write("parquet-dataset-revocation.json", {"system_after_revoke_http": status})
+    elif mode == "revoke-decimal":
+        revoke_decimal()
     elif mode == "catalog-proxy":
         catalog_proxy()
     elif mode == "stage-lifecycle":
