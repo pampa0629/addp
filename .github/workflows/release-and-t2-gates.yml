@@ -838,6 +838,17 @@ jobs:
             fi
           done
 
+      - name: Write CI selection summary
+        if: always()
+        env:
+          ADDP_CI_META_ONLY: true
+          ADDP_CI_SELECTION_STEPS: ${{ toJSON(steps) }}
+          ADDP_CI_WORKFLOW: Release and T2 gates
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+        run: python3 scripts/ci/write-selection-summary.py
+
   cli-product-macos-verification:
     name: CLI product gate (macOS Keychain)
     needs: selection
