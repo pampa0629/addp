@@ -259,6 +259,7 @@ def package(env):
     archive = dist / f"addp-monolith-site-linux-{arch}.tar"
     with tempfile.TemporaryDirectory(dir=dist) as tmp:
         root = Path(tmp)
+        require(not (root / STATE).exists(), "发行包暂存目录不得包含 state")
         for item in INPUTS:
             (root / item).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(item, root / item)
@@ -283,6 +284,15 @@ def package(env):
         paths = sorted(p for p in root.rglob("*") if p.is_file())
         sums = root / "SHA256SUMS"
         sums.write_text("".join(f"{digest(p)}  {p.relative_to(root)}\n" for p in paths))
+        # The site archive is a fresh installation input. Fail closed if a
+        # runtime state directory or an incomplete checksum list ever enters
+        # the staging tree.
+        require(not (root / STATE).exists(), "禁止把 state 打入离线站点包")
+        for line in sums.read_text().splitlines():
+            checksum, relative = line.split("  ", 1)
+            path = root / relative
+            require(path.is_file() and digest(path) == checksum,
+                    f"站点校验清单不完整或摘要不匹配: {relative}")
         with tarfile.open(root / "site.tar", "w") as tar:
             for path in [*paths, sums]:
                 tar.add(path, arcname=str(path.relative_to(root)))
