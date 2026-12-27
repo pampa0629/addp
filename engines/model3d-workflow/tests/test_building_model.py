@@ -88,6 +88,8 @@ def test_footprint_heuristic_is_continuous_and_records_low_confidence(buildings)
     })
     assert result["conversion"]["height_mode"] == "footprint_heuristic"
     doc, _ = read_glb(target)
+    assert doc["scenes"][0]["extras"]["height_method"] == "bounded_area_shape_estimate"
+    assert doc["scenes"][0]["extras"]["height_confidence"] == 0.35
     heights = [node["extras"]["height_m"] for node in doc["nodes"]]
     assert len(set(heights)) == 2
     assert all(4 <= height <= 24 for height in heights)
