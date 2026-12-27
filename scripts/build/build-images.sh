@@ -1232,6 +1232,7 @@ main() {
         "security-frontend:security/frontend"
         "asset-frontend:asset/frontend"
         "portal-frontend:portal/frontend"
+        "onemap-frontend:onemap/frontend"
         "graph-frontend:graph/frontend"
         "inference-frontend:inference/frontend"
         "nginx:nginx"

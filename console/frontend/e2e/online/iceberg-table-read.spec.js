@@ -1012,6 +1012,70 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
     append.result = 'passed'
     console.log('Iceberg original cursor delivered 41 stations, fresh Manager, DuckDB and Spark delivered all 61')
     writeFileSync(evidence, JSON.stringify({ commit: process.env.GITHUB_SHA, warehouse_binding: warehouseBinding, append }, null, 2))
+    fixtureCommand('prepare-decimal')
+    const decimal = JSON.parse(readFileSync(resolve(dir, 'decimal-case.json')))
+    const decimalResults = {}
+    const decimalTabs = []
+    for (const [key, engine, label, quote] of [
+      ['duckdb', sample.duck, sample.duck_name, '"'], ['spark', sample.cluster, 'IcebergSpark', '`']
+    ]) {
+      const tab = await context.newPage()
+      const col = name => quote + name + quote
+      const source = ['IcebergLake', 'science', 'decimal_stats'].map(col).join('.')
+      const decimalSQL = 'SELECT SUM(' + col('amount') + ') AS "total", AVG(' + col('amount') + ') AS "mean", SUM(' + col('whole') + ') AS "whole_sum", AVG(' + col('whole') + ') AS "whole_mean", SUM(' + col('tiny') + ') AS "tiny_sum", AVG(' + col('tiny') + ') AS "tiny_mean" FROM ' + source
+      const identitySQL = 'SELECT ' + [col('amount'), col('whole'), col('tiny')].join(', ') + ' FROM ' + source + ' LIMIT 1'
+      await openQuery(tab, label, identitySQL)
+      const identity = await runWorkbenchQuery(tab, engine, identitySQL)
+      expect(identity.reply.status()).toBe(200)
+      expect(identity.result.status).toBe('success')
+      expect(identity.result.metadata.result.fields.map(field => field.iceberg)).toEqual([
+        { table_uuid: decimal.table_uuid, field_id: 1 },
+        { table_uuid: decimal.table_uuid, field_id: 2 },
+        { table_uuid: decimal.table_uuid, field_id: 3 }
+      ])
+      expect(identity.result.metadata.result.fields.map(field => [field.precision, field.scale])).toEqual([[19, 2], [19, 0], [19, 18]])
+      const cases = [
+        ['all', '', [['total', '0.00', '0'], ['whole_sum', '0', '0'], ['tiny_sum', '0.000000000000000000', '0']]],
+        ['positive', ' WHERE ' + col('amount') + ' > 0', [['total', '2.03', '2'], ['whole_sum', '19999999999999999998', '2'], ['tiny_sum', '0.000000000000000001', '2']]],
+        ['nulls', ' WHERE ' + col('amount') + ' IS NULL', [['total', null, '0'], ['whole_sum', null, '0'], ['tiny_sum', null, '0']]],
+        ['empty', ' WHERE ' + col('amount') + ' > 100', [['total', null, '0'], ['whole_sum', null, '0'], ['tiny_sum', null, '0']]]
+      ]
+      for (const [name, where, expected] of cases) {
+        const sql = decimalSQL + where
+        await openQuery(tab, label, sql)
+        const { reply, result } = await runWorkbenchQuery(tab, engine, sql)
+        expect(reply.status()).toBe(200)
+        expect(result.status).toBe('success')
+        const data = result.metadata.result
+        expect(data.columns).toEqual(['total', 'mean', 'whole_sum', 'whole_mean', 'tiny_sum', 'tiny_mean'])
+        expect(data.rows_count).toBe(1)
+        expect(data.fields.map(field => [field.name, field.type, field.precision ?? null, field.scale ?? null])).toEqual([
+          ['total', 'decimal', 38, 2], ['mean', 'decimal', 38, 2],
+          ['whole_sum', 'decimal', 38, 0], ['whole_mean', 'decimal', 38, 0],
+          ['tiny_sum', 'decimal', 38, 18], ['tiny_mean', 'decimal', 38, 18]
+        ])
+        if (name === 'empty') expect(data.summary.preview_rows).toEqual([{ total: null, mean: null, whole_sum: null, whole_mean: null, tiny_sum: null, tiny_mean: null }])
+        else {
+          expect(data.summary.preview_rows[0].total).toBe(expected[0][1])
+          expect(data.summary.preview_rows[0].whole_sum).toBe(expected[1][1])
+          expect(data.summary.preview_rows[0].tiny_sum).toBe(expected[2][1])
+        }
+        decimalResults[key + '_' + name] = { execution: path(reply).split('/').at(-2), columns: data.columns, rows: data.summary.preview_rows }
+      }
+      decimalTabs.push({ tab, engine, sql: decimalSQL })
+    }
+    decimalResults.result = 'passed'
+    fixtureCommand('revoke-decimal')
+    const decimalRevocation = JSON.parse(readFileSync(resolve(dir, 'decimal-revocation.json')))
+    expect(decimalRevocation.system_after_revoke_http).toBe(403)
+    for (const probe of decimalTabs) {
+      const denied = await query(probe.tab, probe.engine, probe.sql, false)
+      expect(denied.denied).toBe(true)
+      probe.after_revoke = denied
+      await probe.tab.close()
+    }
+    decimalResults.revocation = decimalRevocation
+    writeFileSync(evidence, JSON.stringify({ commit: process.env.GITHUB_SHA, warehouse_binding: warehouseBinding, append, decimal: decimalResults }, null, 2))
     let filter
     const probes = []
     if (warehouseBinding.storage_provider === 'minio') {

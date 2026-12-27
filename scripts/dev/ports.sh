@@ -49,6 +49,7 @@ workbench-frontend WORKBENCH_FE_PORT 5190
 security-frontend SECURITY_FE_PORT 5191
 knowledge-frontend KNOWLEDGE_FE_PORT 5193
 ontology-frontend ONTOLOGY_FE_PORT 5192
+onemap-frontend ONEMAP_FE_PORT 5194
 math-workflow-engine MATH_WORKFLOW_PORT 8089
 jupyter-api-server JUPYTER_API_PORT 8097
 spark-workflow-engine SPARK_WORKFLOW_PORT 8098

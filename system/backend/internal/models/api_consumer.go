@@ -44,6 +44,7 @@ type APIConsumerCredential struct {
 	CreatedAt            time.Time  `gorm:"autoCreateTime" json:"created_at"`
 	RevokedAt            *time.Time `json:"revoked_at,omitempty"`
 	RevokedByPrincipalID *uint      `json:"revoked_by_principal_id,omitempty"`
+	AllowedSourceCIDRs   []string   `gorm:"column:allowed_source_cidrs;serializer:json;type:jsonb;not null;default:'[]'" json:"allowed_source_cidrs"`
 	PlainTextCredential  string     `gorm:"-" json:"plain_text_credential,omitempty"`
 }
 
@@ -70,8 +71,9 @@ type UpdateAPIConsumerRequest struct {
 }
 
 type CreateAPIConsumerCredentialRequest struct {
-	Name      string     `json:"name" binding:"omitempty,max=120"`
-	ExpiresAt *time.Time `json:"expires_at"`
+	Name               string     `json:"name" binding:"omitempty,max=120"`
+	ExpiresAt          *time.Time `json:"expires_at"`
+	AllowedSourceCIDRs []string   `json:"allowed_source_cidrs" binding:"omitempty,max=64"`
 }
 
 type APIConsumerCredentialValidationResponse struct {
@@ -82,4 +84,5 @@ type APIConsumerCredentialValidationResponse struct {
 	ServiceGrants      []APIConsumerServiceReference `json:"service_grants"`
 	RateLimitPerMinute int                           `json:"rate_limit_per_minute"`
 	ExpiresAt          *time.Time                    `json:"expires_at,omitempty"`
+	AllowedSourceCIDRs []string                      `json:"allowed_source_cidrs,omitempty"`
 }

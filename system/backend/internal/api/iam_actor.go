@@ -22,6 +22,30 @@ func iamTenantUserActor(c *gin.Context) (uint, uint, error) {
 	return principalID, tenantID, nil
 }
 
+func iamTenantUserMembershipActor(c *gin.Context) (uint, uint, uint, error) {
+	authContext, exists := middleware.IAMAuthContextFromGin(c)
+	if !exists {
+		return 0, 0, 0, commonapi.ErrUnauthorized
+	}
+	if authContext.Principal.Type != "user" || authContext.Context.Type != "tenant" ||
+		authContext.Context.TenantID == nil || authContext.Context.TenantMembershipID == nil {
+		return 0, 0, 0, commonapi.ErrForbidden
+	}
+	principalID, err := parseIAMActorID(authContext.Principal.ID)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("invalid IAM principal projection: %w", err)
+	}
+	tenantID, err := parseIAMActorID(*authContext.Context.TenantID)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("invalid IAM tenant projection: %w", err)
+	}
+	membershipID, err := parseIAMActorID(*authContext.Context.TenantMembershipID)
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("invalid IAM membership projection: %w", err)
+	}
+	return principalID, tenantID, membershipID, nil
+}
+
 func iamServiceOwnsModule(c *gin.Context, moduleName string) error {
 	clientID := "addp-" + strings.TrimSpace(moduleName)
 	if clientID == service.AIWorkflowRegistrar {

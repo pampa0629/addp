@@ -218,6 +218,7 @@
         "catalog": "Catalog - 企业资源目录",
         "service": "Service - 数据服务",
         "workbench": "Workbench - 数据服务消费工作台",
+        "onemap": "OneMap - 一张图",
         "ontology": "Ontology - 领域本体",
         "standard": "Standard - 数据标准",
         "system": "System - 系统模块",
@@ -279,7 +280,11 @@
         "smtpRelay": "SMTP 投递"
       },
       "modules": {
-        "system": {
+        "onemap": {
+        "label": "一张图",
+        "desc": "二维地图、三维场景和空间数据服务消费"
+      },
+      "system": {
           "name": "系统管理"
         },
         "develop": {
@@ -492,6 +497,10 @@
         "label": "资产管理",
         "desc": "资产类型、资产目录、申请与授权"
       },
+      "onemap": {
+        "label": "一张图",
+        "desc": "二维地图、三维场景和空间数据服务消费"
+      },
       "system": {
         "label": "系统管理",
         "desc": "身份与访问管理、引擎和应用配置"
@@ -672,6 +681,10 @@
       "inference": {
         "label": "AI 推理",
         "models": "AI 模型服务"
+      },
+      "onemap": {
+        "label": "一张图",
+        "desc": "二维地图、三维场景和空间数据服务消费"
       },
       "system": {
         "label": "系统管理",

@@ -149,6 +149,39 @@ func (r *DevTaskRepository) List(req *models.ListDevTasksRequest, tenantID uint)
 		query = query.Where("LOWER(name) LIKE LOWER(?) OR LOWER(description) LIKE LOWER(?)", keyword, keyword)
 	}
 
+	// A changed task is an online query/workflow whose current draft snapshot
+	// differs from the content hash recorded by the current release. The draft
+	// hash is produced by Go's canonical JSON encoder, so this comparison cannot
+	// be expressed safely as a database predicate. Load the complete filtered
+	// candidate set, populate each release summary, then count and page the
+	// changed rows. Paging before this comparison would report an incorrect total
+	// and omit changed tasks that occur after the current page.
+	if req.Production == "changed" {
+		query = query.Where("dev_type IN ?", []string{"query", "workflow"})
+		if err := query.Order("created_at DESC").Find(&items).Error; err != nil {
+			return nil, 0, err
+		}
+		if err := r.populateProduction(items, tenantID); err != nil {
+			return nil, 0, err
+		}
+		changed := make([]models.DevTask, 0, len(items))
+		for _, item := range items {
+			if item.Production != nil && item.Production.State == "online" && item.Production.Changed {
+				changed = append(changed, item)
+			}
+		}
+		total = int64(len(changed))
+		offset := (req.Page - 1) * req.PageSize
+		if offset >= len(changed) {
+			return []models.DevTask{}, total, nil
+		}
+		end := offset + req.PageSize
+		if end > len(changed) {
+			end = len(changed)
+		}
+		return changed[offset:end], total, nil
+	}
+
 	if req.Production != "" && req.Production != "all" {
 		query = query.Where("dev_type IN ?", []string{"query", "workflow"})
 		heads := currentEvents(r.db, tenantID)
@@ -310,6 +343,36 @@ func (r *DevTaskRepository) BatchUpdateStatus(ids []uint, tenantID uint, status 
 // PopulateLatestExecutions projects one bounded batch from authoritative execution facts.
 // Runtime summary columns remain private bookkeeping, never a fallback for this read.
 func (r *DevTaskRepository) PopulateLatestExecutions(items []models.DevTask, tenantID uint) error {
+	return r.populateLatestExecutions(items, tenantID, nil, nil)
+}
+
+// PopulateLatestExecutionsForActor projects only executions that the current
+// authenticated actor can read. Release evidence is bound to the actor that
+// created the development run, so a tenant-wide latest run must not become a
+// different user's default test_execution_id.
+func (r *DevTaskRepository) PopulateLatestExecutionsForActor(items []models.DevTask, tenantID uint, principalID, membershipID, authorizationVersion int64, taskTypes ...string) error {
+	if len(taskTypes) == 0 {
+		for i := range items {
+			items[i].LastExecutionID = nil
+			items[i].LastExecutionStatus = ""
+			items[i].LastRunAt = nil
+		}
+		return nil
+	}
+	return r.populateLatestExecutions(items, tenantID, &executionActorScope{
+		principalID:          principalID,
+		membershipID:         membershipID,
+		authorizationVersion: authorizationVersion,
+	}, taskTypes)
+}
+
+type executionActorScope struct {
+	principalID          int64
+	membershipID         int64
+	authorizationVersion int64
+}
+
+func (r *DevTaskRepository) populateLatestExecutions(items []models.DevTask, tenantID uint, actor *executionActorScope, taskTypes []string) error {
 	if len(items) == 0 {
 		return nil
 	}
@@ -334,6 +397,12 @@ func (r *DevTaskRepository) PopulateLatestExecutions(items []models.DevTask, ten
 	ranked := r.db.Model(&commonExecution.TaskExecution{}).
 		Select("source_task_id, task_type, execution_id, status, created_at, row_number() OVER (PARTITION BY source_task_id, task_type ORDER BY created_at DESC, id DESC) AS position").
 		Where("tenant_id = ? AND module = ? AND source_task_id IN ?", tenantID, commonExecution.ModuleDevelop, ids)
+	if actor != nil {
+		ranked = ranked.Where("triggered_by = ? AND actor_principal_id = ? AND actor_tenant_membership_id = ? AND issued_authorization_version = ?", actor.principalID, actor.principalID, actor.membershipID, actor.authorizationVersion)
+	}
+	if len(taskTypes) > 0 {
+		ranked = ranked.Where("task_type IN ?", taskTypes)
+	}
 	if err := r.db.Table("(?) AS latest", ranked).Where("position = 1").Scan(&rows).Error; err != nil {
 		return err
 	}

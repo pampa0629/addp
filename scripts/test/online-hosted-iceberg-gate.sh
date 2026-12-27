@@ -99,6 +99,7 @@ print("Fixture writer failed:", sorted(set(re.findall(r"\b[\w.]+(?:Exception|Err
   exit 1
 fi
 echo 'Iceberg fixture contains 41 rows'
+python3 scripts/test/polaris-catalog.py decimal-reader "$ADDP_ONLINE_SECRET_DIR/reader.json"
 if [[ "$storage" == minio ]]; then
   compose cp spark-master:/tmp/addp-parquet-scan "$ADDP_ONLINE_SECRET_DIR/parquet"
   # Use the repository-locked Arrow version in the disposable fixture only.

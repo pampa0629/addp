@@ -1,0 +1,61 @@
+import unittest
+
+from batch_ingest import BatchSource, build_batch_plan, normalize_relative_path
+from document_reader_contract import digest_bytes
+
+
+class TestBatchIngest(unittest.TestCase):
+    def test_plan_is_sorted_and_computes_directory_paths(self):
+        plan = build_batch_plan(
+            1,
+            9,
+            (
+                BatchSource(8, "water/2026/report.pdf", "a" * 64),
+                BatchSource(7, "water/notes.txt", "b" * 64),
+            ),
+        )
+
+        self.assertEqual([entry.item for entry in plan.entries], [8, 7])
+        self.assertEqual(
+            plan.directory_paths,
+            (("water",), ("water", "2026")),
+        )
+        self.assertEqual(plan.entries[0].path_parts, ("water", "2026", "report.pdf"))
+
+    def test_exact_duplicate_is_idempotent_but_conflicts_are_rejected(self):
+        source = BatchSource(7, "notes.txt", "a" * 64)
+        plan = build_batch_plan(1, 9, (source, source))
+        self.assertEqual(plan.entries, (source,))
+        with self.assertRaises(ValueError):
+            build_batch_plan(1, 9, (source, BatchSource(7, "other.txt", "b" * 64)))
+        with self.assertRaises(ValueError):
+            build_batch_plan(1, 9, (source, BatchSource(8, "notes.txt", "b" * 64)))
+        with self.assertRaises(ValueError):
+            build_batch_plan(1, 9, (source, BatchSource(7, "other.txt", "a" * 64)))
+
+    def test_failed_retry_selects_only_recorded_failed_entries(self):
+        failed = BatchSource(7, "water/notes.txt", "a" * 64)
+        active = BatchSource(8, "water/report.pdf", "b" * 64)
+        plan = build_batch_plan(1, 9, (active, failed))
+
+        retry = plan.retry_failed({failed.idempotency_key: "failed", active.idempotency_key: "active"})
+        self.assertEqual(retry.entries, (failed,))
+        with self.assertRaises(ValueError):
+            plan.retry_failed({"missing:identity": "failed"})
+        with self.assertRaises(ValueError):
+            plan.retry_failed({failed.idempotency_key: "unknown"})
+
+    def test_path_rejects_traversal_and_ambiguous_segments(self):
+        for value in ("/absolute.txt", "../escape.txt", "water/../escape.txt", "water//empty.txt", "water/", "water\\report.txt", ""):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                normalize_relative_path(value)
+
+    def test_digest_matches_source_identity(self):
+        self.assertEqual(
+            digest_bytes(b"knowledge"),
+            "e0f895872d65b2528feec97350a3a212b3d4ab88748e25d022a34641d338216b",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

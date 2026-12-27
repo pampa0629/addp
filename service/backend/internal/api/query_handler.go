@@ -481,6 +481,7 @@ func (h *QueryServiceHandler) QueryData(c *gin.Context) {
 		}
 		return
 	}
+	markExternalServiceID(c, service.ID)
 	auditState := &queryExecutionAuditState{
 		service: service, intent: "query", serviceVersion: svc.QueryServiceVersion(service),
 	}

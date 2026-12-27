@@ -22,6 +22,11 @@ class TestFormatFacts(unittest.TestCase):
         self.assertEqual(facts.data_type, "document")
         self.assertEqual(facts.layout, "single")
 
+    def test_direct_construction_rejects_noncanonical_values(self):
+        for values in (("", "document", "single"), (" markdown", "document", "single"), ("Markdown", "document", "single"), ("markdown", "Document", "single")):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                FormatFacts(*values)
+
     def test_rejects_missing_or_non_document_facts(self):
         with self.assertRaises(PermissionError):
             FormatFacts.from_meta_item({"attributes": {"item": {"format": "pdf"}}})

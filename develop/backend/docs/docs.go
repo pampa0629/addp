@@ -3596,10 +3596,11 @@ const docTemplatedevelop = `{
                             "all",
                             "online",
                             "offline",
-                            "unpublished"
+                            "unpublished",
+                            "changed"
                         ],
                         "type": "string",
-                        "description": "附生产状态，可筛选在线、下线或未发布 | Include production state, optionally filtered",
+                        "description": "附生产状态，可筛选在线、下线、未发布或草稿有差异 | Include production state, optionally filtered",
                         "name": "production",
                         "in": "query"
                     },
