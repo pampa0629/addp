@@ -128,7 +128,7 @@ func MigrateMySQLSourceGrantCatalog(db *gorm.DB) error {
 }
 
 const mysqlEngineCatalogOwner = "system_engine_catalog"
-const mysqlEngineCatalogVersion int64 = 6
+const mysqlEngineCatalogVersion int64 = 7
 
 func MigrateMySQLEngineCatalog(db *gorm.DB) error {
 	return migrateSystemMySQL(db, mysqlEngineCatalogOwner, mysqlEngineCatalogVersion, "mysql_engine_catalog", nil)
