@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +25,10 @@ type AccessLoggerMiddleware struct {
 type AccessLog struct {
 	ID               uint      `gorm:"primaryKey;column:id"`
 	APIConsumerID    *uint     `gorm:"column:api_consumer_id"`
+	ServiceType      string    `gorm:"column:service_type;size:32"`
+	ServiceID        *uint     `gorm:"column:service_id"`
+	RequestID        string    `gorm:"column:request_id;size:128"`
+	Success          bool      `gorm:"column:success;default:false"`
 	CredentialPrefix string    `gorm:"column:api_credential_prefix;size:20"`
 	ServiceName      string    `gorm:"column:service_name;size:255"`
 	RequestMethod    string    `gorm:"column:request_method;size:10"`
@@ -58,6 +64,7 @@ func (m *AccessLoggerMiddleware) Handler() gin.HandlerFunc {
 		writer := &responseWriter{
 			ResponseWriter: c.Writer,
 			statusCode:     200, // 默认 200
+			context:        c,
 		}
 		c.Writer = writer
 
@@ -76,11 +83,25 @@ func (m *AccessLoggerMiddleware) Handler() gin.HandlerFunc {
 type responseWriter struct {
 	gin.ResponseWriter
 	statusCode int
+	context    *gin.Context
 }
 
 func (w *responseWriter) WriteHeader(code int) {
 	w.statusCode = code
+	if serviceID := w.Header().Get("X-ADDP-Service-ID"); serviceID != "" && w.context != nil {
+		w.context.Set("external_service_id", serviceID)
+	}
+	// Service uses this hop-local header to bind the resolved service ID to the
+	// usage event. Do not expose that implementation detail to API consumers.
+	w.Header().Del("X-ADDP-Service-ID")
 	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *responseWriter) Write(data []byte) (int, error) {
+	if !w.Written() {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(data)
 }
 
 func (m *AccessLoggerMiddleware) buildAccessLog(
@@ -112,10 +133,30 @@ func (m *AccessLoggerMiddleware) buildAccessLog(
 		}
 	}
 
-	serviceName := extractServiceName(c.Request.URL.Path)
+	serviceType, serviceName := externalServiceRoute(c.Request.URL.Path)
+	var serviceID *uint
+	raw, _ := c.Get("external_service_id")
+	serviceIDText, _ := raw.(string)
+	if serviceIDText == "" {
+		serviceIDText = c.Writer.Header().Get("X-ADDP-Service-ID")
+	}
+	if serviceIDText != "" {
+		if parsed, err := strconv.ParseUint(serviceIDText, 10, 32); err == nil && parsed > 0 {
+			id := uint(parsed)
+			serviceID = &id
+		}
+	}
+	requestID := c.Writer.Header().Get("X-Request-ID")
+	if requestID == "" {
+		requestID = c.GetHeader("X-Request-ID")
+	}
 	return &AccessLog{
 		APIConsumerID:    &info.APIConsumerID,
 		CredentialPrefix: credentialPrefix,
+		ServiceType:      serviceType,
+		ServiceID:        serviceID,
+		RequestID:        requestID,
+		Success:          statusCode >= 200 && statusCode < 400,
 		ServiceName:      serviceName,
 		RequestMethod:    c.Request.Method,
 		RequestPath:      c.Request.URL.Path,
@@ -170,28 +211,6 @@ func (m *AccessLoggerMiddleware) writeAccess(accessLog *AccessLog) {
 	if err := m.db.WithContext(ctx).Table(m.table).Create(accessLog).Error; err != nil {
 		log.Printf("Failed to write access log: %v", err)
 	}
-}
-
-// extractServiceName 从请求路径推断服务名称
-func extractServiceName(path string) string {
-	// 简单的路径匹配规则
-	if len(path) < 2 {
-		return "unknown"
-	}
-
-	// 跳过 /api 前缀
-	if len(path) > 4 && path[:4] == "/api" {
-		path = path[4:]
-	}
-
-	// 提取第一个路径段
-	for i := 1; i < len(path); i++ {
-		if path[i] == '/' {
-			return path[1:i]
-		}
-	}
-
-	return path[1:]
 }
 
 // CleanupOldLogs 清理旧日志（建议定期调用，例如每天清理 30 天前的日志）
