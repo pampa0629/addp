@@ -6,6 +6,9 @@
         <p>{{ t('knowledge.subtitle') }}</p>
       </div>
       <div class="actions">
+        <el-button v-if="canRequestJoin" text :icon="UserFilled" @click="showJoin = true">
+          {{ t('knowledge.requestJoin') }}
+        </el-button>
         <template v-if="standalone">
           <LangSwitcher />
           <el-button text @click="logout">{{ t('knowledge.logout') }}</el-button>
@@ -72,6 +75,28 @@
         </el-table-column>
       </el-table>
       <el-empty v-if="!membersLoading && !membersFailed && !members.length" :description="t('knowledge.noMembers')" :image-size="60" />
+      <div v-if="isLibraryOwner" class="dialog-actions">
+        <el-button text :icon="Tickets" @click="showJoinRequests">{{ t('knowledge.joinRequests') }}</el-button>
+      </div>
+    </el-dialog>
+    <el-dialog v-model="joinRequestsVisible" :title="t('knowledge.joinRequests')" width="min(560px, 92vw)">
+      <el-alert v-if="joinRequestsFailed" type="error" :title="t('knowledge.joinRequestsFailed')" :closable="false" />
+      <el-table v-else v-loading="joinRequestsLoading" :data="joinRequests" row-key="membership" empty-text="">
+        <el-table-column prop="membership" :label="t('knowledge.membership')" />
+        <el-table-column prop="status" :label="t('knowledge.requestStatus')">
+          <template #default="scope">{{ t('knowledge.status_' + scope.row.status) }}</template>
+        </el-table-column>
+        <el-table-column :label="t('knowledge.actions')" width="180">
+          <template #default="scope">
+            <div class="actions">
+              <el-button size="small" type="primary" :loading="reviewing === scope.row.membership"
+                @click="reviewJoin(scope.row, 'approved')">{{ t('knowledge.approve') }}</el-button>
+              <el-button size="small" :disabled="Boolean(reviewing)" @click="reviewJoin(scope.row, 'rejected')">{{ t('knowledge.reject') }}</el-button>
+            </div>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-empty v-if="!joinRequestsLoading && !joinRequestsFailed && !joinRequests.length" :description="t('knowledge.noJoinRequests')" :image-size="60" />
     </el-dialog>
     <el-dialog v-model="directoriesVisible" :title="t('knowledge.directories')" width="min(520px, 92vw)">
       <el-alert v-if="directoriesFailed" type="error" :title="t('knowledge.directoriesFailed')" :closable="false" />
@@ -80,6 +105,20 @@
       </el-tree>
       <el-empty v-if="!directoriesLoading && !directoriesFailed && !directoryRoots.length" :description="t('knowledge.noDirectories')" :image-size="60" />
     </el-dialog>
+    <el-dialog v-model="showJoin" :title="t('knowledge.requestJoin')" width="min(440px, 92vw)"
+               :close-on-click-modal="false" :close-on-press-escape="!joinSaving" :show-close="!joinSaving" @closed="resetJoinForm">
+      <el-form label-position="top" @submit.prevent="requestJoin">
+        <el-form-item :label="t('knowledge.libraryIdInput')">
+          <el-input v-model="joinLibraryId" inputmode="numeric" maxlength="19" autofocus :disabled="joinSaving" />
+        </el-form-item>
+        <el-alert v-if="joinSucceeded" type="success" :title="t('knowledge.joinSubmitted')" :closable="false" />
+        <el-alert v-if="joinFailed" type="error" :title="t('knowledge.joinFailed')" :closable="false" />
+        <div class="actions">
+          <el-button :disabled="joinSaving" @click="showJoin = false">{{ t('knowledge.cancel') }}</el-button>
+          <el-button type="primary" native-type="submit" :disabled="!validJoinLibraryId || joinSucceeded" :loading="joinSaving">{{ t('knowledge.submitJoin') }}</el-button>
+        </div>
+      </el-form>
+    </el-dialog>
   </main>
 </template>
 
@@ -87,7 +126,7 @@
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { Collection, Folder, Plus, Refresh, User } from '@element-plus/icons-vue'
+import { Collection, Folder, Plus, Refresh, Tickets, User, UserFilled } from '@element-plus/icons-vue'
 import { createLatestRequestScope, LangSwitcher } from '@common-ui'
 import { libraries } from '../api/libraries'
 import { useAuthStore } from '../store/auth'
@@ -98,16 +137,24 @@ const auth = useAuthStore()
 const router = useRouter()
 const standalone = window.top === window.self
 const canRead = computed(() => auth.contextType === 'tenant' && auth.hasPermission('knowledge.library.read'))
+const canRequestJoin = computed(() => canRead.value)
 const canCreate = computed(() => auth.contextType === 'tenant' && auth.hasPermission('knowledge.library.create'))
 const rows = ref([]), current = ref(null), created = ref(null)
 const page = ref(1), total = ref(0), pageSize = 10
 const loading = ref(false), failure = ref(false)
 const name = ref(''), showCreate = ref(false), saving = ref(false), saveFailed = ref(false)
 const membersVisible = ref(false), membersLoading = ref(false), membersFailed = ref(false), members = ref([])
+const joinRequestsVisible = ref(false), joinRequestsLoading = ref(false), joinRequestsFailed = ref(false), joinRequests = ref([]), reviewing = ref('')
 const directoriesVisible = ref(false), directoriesLoading = ref(false), directoriesFailed = ref(false), directoryRoots = ref([])
 const directoryProps = { label: 'name', children: 'children', isLeaf: 'leaf' }
+const showJoin = ref(false), joinLibraryId = ref(''), joinSaving = ref(false), joinFailed = ref(false), joinSucceeded = ref(false)
 const listScope = createLatestRequestScope(), writeScope = createLatestRequestScope()
-const detailScope = createLatestRequestScope()
+const detailScope = createLatestRequestScope(), joinScope = createLatestRequestScope(), reviewScope = createLatestRequestScope()
+const validJoinLibraryId = computed(() => /^[1-9]\d*$/.test(joinLibraryId.value.trim()))
+const isLibraryOwner = computed(() => {
+  const membership = auth.authContext?.context?.tenant_membership_id
+  return membership != null && members.value.some(row => String(row.membership) === String(membership) && row.role === 'owner')
+})
 
 async function load(number, preferred = current.value?.id) {
   if (!canRead.value) return
@@ -171,6 +218,61 @@ async function showMembers() {
     if (detailScope.current(ticket)) membersLoading.value = false
   }
 }
+async function showJoinRequests() {
+  if (!current.value || !isLibraryOwner.value) return
+  const library = current.value.id
+  joinRequestsVisible.value = true
+  joinRequestsLoading.value = true
+  joinRequestsFailed.value = false
+  const ticket = joinScope.invalidate()
+  try {
+    const result = await joinScope.request(options => libraries.get(`${library}/join-requests`, options))
+    if (joinScope.current(ticket)) joinRequests.value = result
+  } catch {
+    if (joinScope.current(ticket)) joinRequestsFailed.value = true
+  } finally {
+    if (joinScope.current(ticket)) joinRequestsLoading.value = false
+  }
+}
+async function reviewJoin(row, status) {
+  if (!current.value || !isLibraryOwner.value || reviewing.value) return
+  const library = current.value.id
+  reviewing.value = row.membership
+  const ticket = reviewScope.invalidate()
+  try {
+    await reviewScope.request(options => libraries.put(`${library}/join-requests/${row.membership}`, { status }, options))
+    if (!reviewScope.current(ticket)) return
+    joinRequests.value = joinRequests.value.filter(request => request.membership !== row.membership)
+    if (status === 'approved') {
+      const membersResult = await detailScope.request(options => libraries.get(`${library}/members`, options))
+      if (reviewScope.current(ticket)) members.value = membersResult
+    }
+  } catch {
+    if (reviewScope.current(ticket)) joinRequestsFailed.value = true
+  } finally {
+    if (reviewScope.current(ticket)) reviewing.value = ''
+  }
+}
+function resetJoinForm() {
+  joinLibraryId.value = ''
+  joinFailed.value = false
+  joinSucceeded.value = false
+}
+async function requestJoin() {
+  if (!canRequestJoin.value || !validJoinLibraryId.value || joinSaving.value) return
+  const ticket = joinScope.invalidate()
+  joinSaving.value = true
+  joinFailed.value = false
+  joinSucceeded.value = false
+  try {
+    await joinScope.request(options => libraries.post(`${joinLibraryId.value.trim()}/join-requests`, {}, options))
+    if (joinScope.current(ticket)) joinSucceeded.value = true
+  } catch {
+    if (joinScope.current(ticket)) joinFailed.value = true
+  } finally {
+    if (joinScope.current(ticket)) joinSaving.value = false
+  }
+}
 async function showDirectories() {
   if (!current.value) return
   const library = current.value.id
@@ -209,14 +311,21 @@ async function logout() {
 watch([() => auth.authContext, canRead, canCreate], () => {
   listScope.invalidate()
   writeScope.invalidate()
+  joinScope.invalidate()
+  reviewScope.invalidate()
   rows.value = []
   current.value = created.value = null
   total.value = 0
   saving.value = showCreate.value = loading.value = false
   resetForm()
+  joinRequestsVisible.value = false
+  joinRequests.value = []
+  reviewing.value = ''
+  showJoin.value = false
+  resetJoinForm()
   if (canRead.value) load(1)
 }, { immediate: true })
-onBeforeUnmount(() => { listScope.dispose(); writeScope.dispose(); detailScope.dispose() })
+onBeforeUnmount(() => { listScope.dispose(); writeScope.dispose(); detailScope.dispose(); joinScope.dispose(); reviewScope.dispose() })
 </script>
 
 <style scoped>
@@ -239,6 +348,7 @@ aside { padding: 14px; align-self: start; }
 .library:hover, .library[aria-pressed=true] { color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
 .el-pagination { margin-top: 12px; justify-content: center; }
 .el-alert { margin: 12px 0; overflow-wrap: anywhere; }
+.dialog-actions { display: flex; justify-content: flex-end; margin-top: 14px; }
 @media(max-width: 760px) {
   main { padding: 12px; }
   .layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
