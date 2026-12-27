@@ -79,6 +79,26 @@ class TestSourceReaders(unittest.IsolatedAsyncioTestCase):
                 )
             self.assertEqual(result, content)
 
+    async def test_internal_reader_rejects_non_string_format_and_invalid_length(self):
+        def remote(request):
+            return httpx.Response(200, headers={"content-length": "not-a-number"}, content=PDF)
+
+        with patch.object(
+            httpx.AsyncHTTPTransport,
+            "handle_async_request",
+            new=httpx.MockTransport(remote).handle_async_request,
+        ):
+            with self.assertRaises(PermissionError):
+                await InternalSourceReader("https://system.invalid").read(
+                    token="addp_at_user", locator=LOCATOR, storage_ref="bucket/doc.pdf", source_format="pdf"
+                )
+
+        for source_format in (None, [], {"format": "pdf"}, "PDF"):
+            with self.subTest(source_format=source_format), self.assertRaises(PermissionError):
+                await InternalSourceReader("https://system.invalid").read(
+                    token="addp_at_user", locator=LOCATOR, storage_ref="bucket/doc.pdf", source_format=source_format
+                )
+
     async def test_internal_reader_rejects_unknown_or_invalid_canonical_format(self):
         cases = (
             ("bucket/data.csv", b"a,b", "csv"),
