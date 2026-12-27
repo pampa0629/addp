@@ -130,6 +130,8 @@ type Engine struct {
 	Version              int64          `gorm:"column:version;not null;default:1" json:"version"`
 	LifecycleState       string         `gorm:"column:lifecycle_state;size:20;not null;default:'active';index" json:"lifecycle_state"`
 	CreatedBy            *uint          `gorm:"column:created_by" json:"created_by,omitempty"`
+	// CreatedByMembershipID binds a tenant engine to the exact membership active at registration.
+	CreatedByMembershipID *uint `gorm:"column:created_by_membership_id" json:"-"`
 
 	DeletionScanTaskID     *string    `gorm:"column:deletion_scan_task_id;size:64" json:"deletion_scan_task_id,omitempty"`
 	DeletionExecuteTaskID  *string    `gorm:"column:deletion_execute_task_id;size:64" json:"deletion_execute_task_id,omitempty"`
