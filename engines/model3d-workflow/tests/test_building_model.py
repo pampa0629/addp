@@ -212,6 +212,26 @@ def test_roof_uv_matches_pixels_excludes_other_areas_and_preserves_solids(buildi
     assert buildings[1].read_bytes() == original
 
 
+def test_building_texture_can_generate_procedural_wall_texture(buildings):
+    target, params = texture_inputs(buildings)
+    params = {**params, "options": {"wall_texture": "procedural"}}
+    facts = invoke_operator("building_texture", params)["conversion"]
+    assert facts["wall_texture"] == "procedural"
+    assert facts["facade_walls"] > 0
+    doc, _ = read_glb(target)
+    assert doc["scenes"][0]["extras"]["facade"]["source"] == "procedural"
+    assert any(len(mesh["primitives"]) == 3 for mesh in doc["meshes"])
+    assert len(doc["images"]) >= 2
+
+
+@pytest.mark.parametrize("options", [{"wall_texture": "bad"}, {"wall_texture": 1}, {"other": 1}])
+def test_building_texture_rejects_unknown_wall_texture_options(buildings, options):
+    target, params = texture_inputs(buildings)
+    with pytest.raises(ConverterError):
+        invoke_operator("building_texture", {**params, "options": options})
+    assert not target.exists()
+
+
 def test_large_texture_is_downsampled_with_georeference_preserved(buildings):
     from io import BytesIO
     from PIL import Image, TiffImagePlugin

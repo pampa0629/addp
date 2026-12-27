@@ -159,3 +159,24 @@ def test_flat_aerial_with_road_solids_trees_and_seated_vehicles(scene_files):
     car = result["nodes"][roots[-1]["children"][0]]
     assert car["translation"][1] == pytest.approx(0.12)
     assert "translation" not in roots[-1]
+
+
+def test_scene_compose_allows_explicit_ground_clearance(scene_files):
+    base, layer, target = scene_files
+    doc, chunks = read_glb(base)
+    del doc["scenes"][0]["extras"]["datum_offset_m"]
+    xyz = np.frombuffer(chunks[1][1], "<f4").copy().reshape(-1, 3)
+    xyz[:, 1] = 0
+    doc["accessors"][0].update(min=xyz.min(0).tolist(), max=xyz.max(0).tolist())
+    _write_glb(base, doc, [(b"BIN\0", xyz.tobytes())])
+    roads = target.with_name("roads-clearance.glb")
+    invoke_operator("road_model", {"access_plan": file_plan(
+        layer.with_suffix(".geojson"), roads, "geojson", "glb")})
+    composed = target.with_name("clearance.glb")
+    params = plans(base, roads, composed)
+    result = invoke_operator("scene_compose", {**params, "options": {"ground_clearance_m": 0.12}})
+    assert result["conversion"]["ground_clearance_m"] == 0.12
+    scene = validate_glb(composed, basic_static=True)
+    root = scene["nodes"][scene["scenes"][0]["nodes"][-1]]
+    assert root["translation"] == [0.0, 0.12, 0.0]
+    assert root["extras"]["vertical_clearance_m"] == 0.12
