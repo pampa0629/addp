@@ -75,3 +75,19 @@ func TestAPICredentialLogPrefixIsBounded(t *testing.T) {
 		t.Fatalf("bounded prefix = %q", got)
 	}
 }
+
+func TestAccessLogIncludesExternalServiceUsageFacts(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	context, _ := gin.CreateTestContext(httptest.NewRecorder())
+	context.Request = httptest.NewRequest(http.MethodGet, "/wms/railway?REQUEST=GetMap", nil)
+	context.Set("api_consumer_info", &client.APIConsumerCredentialValidationResponse{APIConsumerID: 42})
+	context.Set("api_credential_prefix", "addp_api_pre")
+	context.Header("X-Request-ID", "request-ignored")
+	context.Writer.Header().Set("X-ADDP-Service-ID", "53")
+	context.Writer.Header().Set("X-Request-ID", "request-53")
+
+	entry := (&AccessLoggerMiddleware{db: &gorm.DB{}}).buildAccessLog(context, http.StatusTooManyRequests, 17)
+	if entry == nil || entry.ServiceType != "wms" || entry.ServiceName != "railway" || entry.ServiceID == nil || *entry.ServiceID != 53 || entry.RequestID != "request-53" || entry.Success {
+		t.Fatalf("unexpected usage event: %#v", entry)
+	}
+}

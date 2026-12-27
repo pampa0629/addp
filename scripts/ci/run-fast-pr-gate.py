@@ -82,8 +82,9 @@ def run_fast_gate(repository: Path, base: str, head: str) -> dict[str, object]:
     yaml_files = [path for path in files if path.endswith((".yml", ".yaml"))]
     if yaml_files:
         script = (
-            "require 'yaml'; ARGV.each { |path| YAML.load_file(path); "
-            "puts \"#{path}: YAML OK\" }"
+            "require 'yaml'; ARGV.each { |path| begin; YAML.load_file(path, aliases: true); "
+            "rescue ArgumentError => error; raise unless error.message.include?(\"unknown keyword: aliases\"); "
+            "YAML.load_file(path); end; puts \"#{path}: YAML OK\" }"
         )
         run(["ruby", "-e", script, *yaml_files], repository)
 

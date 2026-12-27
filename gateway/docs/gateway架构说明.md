@@ -69,7 +69,9 @@ Gateway 在替换路由池之前比较快照 revision。早于本进程已应用
 
 `gateway.api_access_logs` 保存 API Consumer 的消费访问记录，用于请求性能及限流排查；它与 [Nginx 请求记录](../../nginx/README.md#2-日志查看)、[模块服务正文日志](../../docs/spec/addp模块服务运行日志规范.md)使用不同来源，也不替代 System 操作审计。
 
-当前只在 `POST /api/query/:serviceName/query` 挂载访问日志中间件，顺序为消费凭据认证 → 访问日志 → 限流 → Service 代理。仅当存在已验证的消费方上下文和可用数据库句柄时构建记录，因此 Gateway 限流拒绝或下游失败仍可形成记录；前置认证拒绝、匿名、User Bearer、控制面及其他协议请求不在该表覆盖范围内。
+当前在 `POST /api/query/:serviceName/query` 和 `GET /wms/:serviceName` 挂载访问日志中间件，顺序为消费凭据认证 → 访问日志 → 限流 → Service 代理。限流键为 API Consumer、服务类型和服务名称，两个服务不会共用窗口。仅当存在已验证的消费方上下文和可用数据库句柄时构建记录，因此 Gateway 限流拒绝或下游失败仍可形成记录；前置认证拒绝、匿名、User Bearer、控制面及其他协议请求不在该表覆盖范围内。
+
+`gateway.api_access_logs` 在第一阶段同时作为外部应用使用事件的最小落点。`service_type`、`service_id`、`service_name`、`request_id`、`response_status`、`success`、`rate_limited` 和 `response_time_ms` 支持按具体服务统计调用次数和结果。Service 只在 API Key 请求解析到服务后通过内部响应头绑定 `service_id`，Gateway 返回响应前移除该头。请求正文不落库，敏感查询参数脱敏。该表仍不覆盖匿名、第一方、模块间调用，也不是收费账单或完整审计证明。
 
 记录字段及解释边界：
 
