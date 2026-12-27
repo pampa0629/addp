@@ -10,7 +10,9 @@
 
 新会话或门禁先用 `bash scripts/infra/status.sh` 核映射，不回写 `.env` 或另建 Infra 状态文件。本地测试 DSN 须显式使用已核 PG 端口和允许的测试库，禁回退至 `15432`。CI 独占 PostgreSQL Service 另取显式端口。
 
-`INFRA_BIND_HOST` 只控制宿主发布，Compose 与示例默认 `0.0.0.0`，Hosted Online 显式改为 `127.0.0.1`，FalkorDB 始终仅回环。
+`INFRA_BIND_HOST` 只控制宿主发布，生产示例默认 `127.0.0.1`，生产安全预检拒绝将 PostgreSQL、Redis、对象存储、搜索和消息队列绑定到非回环地址。开发环境如需其他主机访问，须显式按环境配置并确认防火墙范围。FalkorDB 始终仅回环。
+
+生产 `scripts/prod/start.sh` 会对实际合并后的 Compose 配置执行端口预检。平台只有 Nginx 可以发布宿主端口，Nginx 的 `8046` 服务调用端口必须仅绑定回环地址，公网 `ADDP_PUBLIC_ORIGIN` 必须使用 HTTPS。预检失败会在创建容器前终止启动。
 
 Business MinIO 独用 `MINIO_BIND_HOST`，默认也为 `0.0.0.0`。仅回环须显式设定并核对实际绑定。[Compose 单入口](testing/scenarios/部署与执行恢复.md#compose-public-origin)核两端口配置与容器 `HostIp`，不代表其他 Hosted 或个人环境。
 

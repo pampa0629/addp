@@ -35,11 +35,12 @@ cd /path/to/addp
 ### 启动流程
 
 1. 调用 `setup-env.sh` 初始化或校验根 `.env`；配置要求与已有凭据边界见[首次部署](#首次部署)。校验失败时停止启动。
-2. 校验 `dist/compose-release` 中的发布清单、所选能力、Compose 输入及镜像架构，按清单 digest 取得镜像。该阶段失败时停止启动，尚未创建 Infra 容器。
-3. 按固定镜像启动基础设施并等待就绪。
-4. 启动 System Backend，等待 Ready，再由部署入口使用模块专属发布身份发布声明。
-5. 启动 `addp-platform` 中全部平台服务，并等待有健康检查的容器变为 healthy、其他容器进入 running。
-6. 启动发布清单选中的 `addp-runtimes` 内置 Runtime，再列出平台与 Runtime 状态；本机入口探测另按[健康检查说明](#health-checksh)执行。
+2. 校验生产 Compose 的端口边界和公开 origin。Infra 的宿主端口必须仅绑定回环地址，平台只有 Nginx 可以发布宿主端口，Nginx 的服务调用端口必须仅绑定回环地址。公网 `ADDP_PUBLIC_ORIGIN` 必须使用 HTTPS，本机或私有地址才允许 HTTP。该阶段失败时停止启动，尚未创建 Infra 容器。
+3. 校验 `dist/compose-release` 中的发布清单、所选能力、Compose 输入及镜像架构，按清单 digest 取得镜像。该阶段失败时停止启动，尚未创建 Infra 容器。
+4. 按固定镜像启动基础设施并等待就绪。
+5. 启动 System Backend，等待 Ready，再由部署入口使用模块专属发布身份发布声明。
+6. 启动 `addp-platform` 中全部平台服务，并等待有健康检查的容器变为 healthy、其他容器进入 running。
+7. 启动发布清单选中的 `addp-runtimes` 内置 Runtime，再列出平台与 Runtime 状态；本机入口探测另按[健康检查说明](#health-checksh)执行。
 
 ### 发布准备与镜像边界
 
