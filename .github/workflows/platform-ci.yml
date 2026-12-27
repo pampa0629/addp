@@ -709,7 +709,9 @@ jobs:
   platform-build-scope:
     name: Select platform build and test jobs
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # Keep selector startup/checkout failures separate from long-running gates.
+    # Hosted runners can spend several minutes before checkout starts.
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
