@@ -1069,6 +1069,24 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 			}
 		}
 	})
+	t.Run("revision 53 to 54 grants tenant administrators asset entry read", func(t *testing.T) {
+		for range 2 {
+			if err := MigrateMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+			if err := RequireMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+			var count int
+			if err := db.Raw(`SELECT COUNT(*) FROM role_permissions rp
+                JOIN roles r ON r.id=rp.role_id
+                JOIN permissions p ON p.id=rp.permission_id
+                WHERE r.tenant_id IS NULL AND r.role_key='tenant.administrator'
+                  AND p.permission_key='asset.entry.read'`).Scan(&count).Error; err != nil || count != 1 {
+				t.Fatalf("tenant administrator asset entry read permission: %d %v", count, err)
+			}
+		}
+	})
 	if got, changedAt := wmsPermission(); got != id || !changedAt.Equal(updatedAt) {
 		t.Fatal("the existing WMS permission or binding changed")
 	}
