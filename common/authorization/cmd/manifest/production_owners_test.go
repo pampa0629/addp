@@ -151,7 +151,7 @@ func TestProductionOwnerCIRejectsMissingOrBlockedRegistration(t *testing.T) {
 		{"missing job", "workflow", "  production-owner-registration:", "  removed-production-owner-registration:"},
 		{"upstream dependency", "workflow", "name: Production owner registration\n    needs: platform-build-scope", "name: Production owner registration\n    needs: platform-tests"},
 		{"disabled job", "workflow", "if: needs.platform-build-scope.outputs.production_owner == 'true'", "if: 'false'"},
-		{"unsafe shared admission guard", "workflow", "  platform-build-scope:\n    name: Select platform build and test jobs\n    if: github.event_name != 'pull_request' || github.event.label.name == 'ci-deep-ready'", "  platform-build-scope:\n    name: Select platform build and test jobs\n    if: github.event_name == 'workflow_dispatch'"},
+		{"wrong platform scope guard", "workflow", "if: github.event_name != 'pull_request' || github.event.label.name == 'ci-deep-ready'", "if: github.event_name == 'pull_request'"},
 		{"wrong selector output", "workflow", "production_owner: ${{ steps.production_owner.outputs.run }}", "production_owner: ${{ steps.execution_online.outputs.run }}"},
 		{"skipped selector step", "workflow", "id: production_owner\n", "id: production_owner\n        if: 'false'\n"},
 		{"forced selection", "workflow", ownerEnv, ownerEnv + "          ADDP_CI_FORCE: true\n"},

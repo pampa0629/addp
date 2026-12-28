@@ -197,8 +197,8 @@ func checkProductionOwnerCI(root string) error {
 		return fmt.Errorf("production owner CI must depend only on its successful shared selection")
 	}
 	scope := workflow.Jobs["platform-build-scope"]
-	const admissionGuard = "github.event_name != 'pull_request' || github.event.label.name == 'ci-deep-ready'"
-	if (scope.If != "" && scope.If != admissionGuard) || scope.ContinueOnError != "" ||
+	const admittedDeepPRScope = "github.event_name != 'pull_request' || github.event.label.name == 'ci-deep-ready'"
+	if (scope.If != "" && scope.If != admittedDeepPRScope) || scope.ContinueOnError != "" ||
 		scope.Outputs["production_owner"] != "${{ steps.production_owner.outputs.run }}" {
 		return fmt.Errorf("production owner CI must export the shared selector's result")
 	}
