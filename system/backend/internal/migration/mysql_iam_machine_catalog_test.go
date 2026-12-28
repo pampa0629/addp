@@ -127,7 +127,13 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 		case "platform.system_administrator":
 			r.Permissions = append(r.Permissions, "system.format_release.update")
 		case "tenant.administrator":
-			r.Permissions = append(r.Permissions, "system.format_activation.update")
+			// These permissions are added by later migrations after the immutable
+			// v15 tenant catalog snapshot.
+			r.Permissions = append(r.Permissions,
+				"asset.entry.read",
+				"iam.api_consumer_credential.update",
+				"system.format_activation.update",
+			)
 		case "tenant.duckdb_runtime", "tenant.spark_runtime":
 			r.Permissions = append(r.Permissions, "system.iceberg_read.read")
 		case "tenant.ai_workflow_runtime":
