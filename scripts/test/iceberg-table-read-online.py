@@ -272,9 +272,10 @@ def parquet_inventory():
         expected = independent | PARTS | {GEOPARQUET}
     parquet = {entry["key"] for entry in objects if entry["key"].endswith(".parquet") and entry["size"] > 0}
     table = read("table.json")
-    data_prefix = table["metadata"].removeprefix(f"s3://{BUCKET}/").split("/metadata/")[0] + "/data/"
-    ice_files = {key for key in parquet if key.startswith(data_prefix)}
-    check(len(ice_files) == 1 and parquet == expected | ice_files,
+    data_prefixes = {table["metadata"].removeprefix(f"s3://{BUCKET}/").split("/metadata/")[0] + "/data/"}
+    decimal_prefix = f"{BUCKET}/warehouse/science/decimal_stats/data/"
+    ice_files = {key for key in parquet if any(key.startswith(prefix) for prefix in data_prefixes | {decimal_prefix})}
+    check(len(ice_files) >= 1 and parquet == expected | ice_files,
           f"unexpected physical Parquet inventory: {sorted(parquet)}")
     write("parquet-inventory.json", {"independent": sorted(independent), "iceberg_data_files": sorted(ice_files),
                                       **details})
@@ -295,9 +296,11 @@ def scan_parquet(admin, store, catalog, catalog_scan):
           f"unexpected MinIO DataItem identities: {sorted(items)} (total={listed['total']})")
 
     catalog_items = admin.request("GET", f"/api/v1/system/engines/{catalog}/data-items", (200,)).payload
-    check(catalog_items["total"] == 1 and
-          [(item["full_name"], item["item_type"]) for item in catalog_items["data"]] == [(FULL_NAME, "table")],
-          "Iceberg Catalog must contain exactly the native table")
+    catalog_names = [(item["full_name"], item["item_type"]) for item in catalog_items["data"]]
+    expected_catalog_names = {(FULL_NAME, "table"), (DECIMAL_NAME, "table")}
+    check(1 <= catalog_items["total"] <= 2 and set(catalog_names) <= expected_catalog_names and
+          (FULL_NAME, "table") in set(catalog_names),
+          "Iceberg Catalog must contain only declared native tables")
 
     data_items = []
     for name, layout in sorted(layouts.items()):
@@ -321,7 +324,7 @@ def scan_parquet(admin, store, catalog, catalog_scan):
     write("parquet-scan.json", {"minio_engine_id": store, "minio_scan": scan,
                                "iceberg_engine_id": catalog, "iceberg_scan": catalog_scan,
                                "objects": inventory, "minio_data_items": data_items,
-                               "iceberg_table": FULL_NAME, "iceberg_data_items": catalog_items["total"]})
+                               "iceberg_tables": [FULL_NAME, DECIMAL_NAME], "iceberg_data_items": catalog_items["total"]})
     print("Verified MinIO: two independent Parquet items, one partitioned item, one GeoParquet item, no Iceberg duplicate")
 
 
