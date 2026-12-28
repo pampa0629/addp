@@ -169,7 +169,7 @@ func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root 
 		// One arm per Manager operation avoids a remote lookup per updated item.
 		type update struct {
 			ids       []uint
-			operation clause.Expr
+			operation any
 		}
 		var updates []update
 		for batch := range slices.Chunk(locked, inventoryBatchSize) {
@@ -188,10 +188,21 @@ func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root 
 			for _, id := range order {
 				args = append(args, byOperation[id], id)
 			}
-			updates = append(updates, update{
-				ids:       ids,
-				operation: gorm.Expr("CASE"+strings.Repeat(" WHEN id IN ? THEN ?", len(order))+" END", args...),
-			})
+			if database.IsOceanBase(tx) {
+				// OceanBase executes row triggers and maintains distributed indexes for
+				// every affected row. A single wide CASE expression makes one
+				// statement hold all item locks while repeatedly evaluating every arm.
+				// Keep the outer transaction atomic, but issue one bounded update per
+				// Manager operation so each statement has a small, stable SQL shape.
+				for _, operationID := range order {
+					updates = append(updates, update{ids: byOperation[operationID], operation: operationID})
+				}
+			} else {
+				updates = append(updates, update{
+					ids:       ids,
+					operation: gorm.Expr("CASE"+strings.Repeat(" WHEN id IN ? THEN ?", len(order))+" END", args...),
+				})
+			}
 		}
 		now := time.Now()
 		for _, batch := range updates {
