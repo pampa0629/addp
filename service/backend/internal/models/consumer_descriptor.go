@@ -15,6 +15,22 @@ const (
 const (
 	ConsumerOutputKindTabular        = "tabular"
 	ConsumerOutputKindSpatialTabular = "spatial_tabular"
+	ConsumerOutputKindTile           = "tile"
+)
+
+// ConsumerAuthorizationState is the stable consumer-facing authorization
+// state. The catalog only returns authorized resources in this phase. The
+// other values document the states a Portal may receive when Asset/Service
+// request projection is connected, without exposing management records.
+type ConsumerAuthorizationState string
+
+const (
+	ConsumerAuthorizationAuthorized      ConsumerAuthorizationState = "authorized"
+	ConsumerAuthorizationRequestRequired ConsumerAuthorizationState = "request_required"
+	ConsumerAuthorizationRequestPending  ConsumerAuthorizationState = "request_pending"
+	ConsumerAuthorizationExpired         ConsumerAuthorizationState = "expired"
+	ConsumerAuthorizationRevoked         ConsumerAuthorizationState = "revoked"
+	ConsumerAuthorizationUnavailable     ConsumerAuthorizationState = "unavailable"
 )
 
 type ConsumerServiceReference struct {
@@ -28,7 +44,7 @@ type ConsumerServiceSummary struct {
 	Title               string                   `json:"title"`
 	Description         string                   `json:"description"`
 	AccessMode          string                   `json:"access_mode" enums:"public,private"`
-	OutputKind          string                   `json:"output_kind" enums:"tabular,spatial_tabular"`
+	OutputKind          string                   `json:"output_kind" enums:"tabular,spatial_tabular,tile"`
 	ContractFingerprint string                   `json:"contract_fingerprint"`
 }
 
@@ -55,6 +71,7 @@ type ConsumerDescriptor struct {
 	Operations           []ConsumerOperation          `json:"operations"`
 	InputContract        StructuredQueryInputContract `json:"input_contract"`
 	OutputContract       TabularOutputContract        `json:"output_contract"`
+	Tile                 *TileConsumerContract        `json:"tile,omitempty"`
 }
 
 type ConsumerOperation struct {
@@ -63,6 +80,37 @@ type ConsumerOperation struct {
 	Path       string `json:"path"`
 	InputKind  string `json:"input_kind" enums:"structured_query"`
 	OutputKind string `json:"output_kind" enums:"tabular,spatial_tabular"`
+}
+
+// TileConsumerContract is the public, read-only map contract. It contains
+// protocol templates relative to the Service origin and excludes tile storage
+// paths, source configuration, engine IDs and credentials.
+type TileConsumerContract struct {
+	Authorization ConsumerAuthorizationState `json:"authorization" enums:"authorized,request_required,request_pending,expired,revoked,unavailable"`
+	CRS           TileConsumerCRS            `json:"crs"`
+	Extent        []float64                  `json:"extent,omitempty" minItems:"4" maxItems:"4"`
+	RenderModes   []string                   `json:"render_modes" enums:"2d"`
+	Protocols     []TileConsumerProtocol     `json:"protocols"`
+	Layers        []TileConsumerLayer        `json:"layers"`
+}
+
+type TileConsumerCRS struct {
+	SRID   int    `json:"srid"`
+	CRSRef string `json:"crs_ref"`
+}
+
+type TileConsumerProtocol struct {
+	Name          string `json:"name" enums:"xyz,ogc_tiles"`
+	RenderMode    string `json:"render_mode" enums:"2d"`
+	Format        string `json:"format"`
+	PathTemplate  string `json:"path_template"`
+	TileMatrixSet string `json:"tile_matrix_set,omitempty"`
+}
+
+type TileConsumerLayer struct {
+	Identifier  string `json:"identifier"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
 }
 
 type StructuredQueryInputContract struct {
