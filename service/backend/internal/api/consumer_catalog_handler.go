@@ -20,6 +20,8 @@ import (
 type consumerCatalog interface {
 	ListQueryServices(ctx context.Context, filter models.ConsumerServiceListFilter) ([]models.ConsumerServiceSummary, int64, error)
 	GetQueryService(ctx context.Context, tenantID, serviceID uint, actor models.ServiceActor) (*models.ConsumerDescriptor, error)
+	ListTileServices(ctx context.Context, filter models.ConsumerServiceListFilter) ([]models.ConsumerServiceSummary, int64, error)
+	GetTileService(ctx context.Context, tenantID, serviceID uint, actor models.ServiceActor) (*models.ConsumerDescriptor, error)
 }
 
 type ConsumerCatalogHandler struct {
@@ -36,7 +38,7 @@ func NewConsumerCatalogHandler(catalog *serviceinternal.ConsumerCatalogService) 
 // @Produce json
 // @Param search query string false "搜索词 | Search"
 // @Param service_type query string false "服务类型 | Service type" Enums(query,graph,tile,registered)
-// @Param output_kind query string false "输出类型 | Output kind" Enums(tabular,spatial_tabular)
+// @Param output_kind query string false "输出类型 | Output kind" Enums(tabular,spatial_tabular,tile)
 // @Param page query int false "页码 | Page" default(1) minimum(1)
 // @Param page_size query int false "每页数量 | Page size" default(20) minimum(1) maximum(100)
 // @Success 200 {object} models.ConsumerServiceListResponse
@@ -64,24 +66,33 @@ func (h *ConsumerCatalogHandler) ListServices(c *gin.Context) {
 		return
 	}
 	outputKind := strings.TrimSpace(c.Query("output_kind"))
-	if outputKind != "" && outputKind != models.ConsumerOutputKindTabular && outputKind != models.ConsumerOutputKindSpatialTabular {
+	if outputKind != "" && outputKind != models.ConsumerOutputKindTabular && outputKind != models.ConsumerOutputKindSpatialTabular && outputKind != models.ConsumerOutputKindTile {
 		writeConsumerError(c, http.StatusBadRequest, servicei18n.MsgConsumerFilterInvalid, "consumer_filter_invalid")
 		return
 	}
 
-	// Phase 1 exposes only Query Service. Known future types are valid filters
-	// but currently produce an empty, non-leaking catalog page.
-	if serviceType != "" && serviceType != models.ConsumerServiceTypeQuery {
-		c.JSON(http.StatusOK, models.ConsumerServiceListResponse{
-			Data: []models.ConsumerServiceSummary{}, Page: page, PageSize: pageSize,
-		})
+	tenantID := authmiddleware.GetTenantID(c)
+	if serviceType != "" && serviceType != models.ConsumerServiceTypeQuery && serviceType != models.ConsumerServiceTypeTile {
+		c.JSON(http.StatusOK, models.ConsumerServiceListResponse{Data: []models.ConsumerServiceSummary{}, Page: page, PageSize: pageSize})
 		return
 	}
-	tenantID := authmiddleware.GetTenantID(c)
-	items, total, err := h.catalog.ListQueryServices(c.Request.Context(), models.ConsumerServiceListFilter{
+	if (serviceType == models.ConsumerServiceTypeTile && outputKind != "" && outputKind != models.ConsumerOutputKindTile) ||
+		(outputKind == models.ConsumerOutputKindTile && serviceType != models.ConsumerServiceTypeTile) {
+		c.JSON(http.StatusOK, models.ConsumerServiceListResponse{Data: []models.ConsumerServiceSummary{}, Page: page, PageSize: pageSize})
+		return
+	}
+	filter := models.ConsumerServiceListFilter{
 		Actor: serviceActor(c), TenantID: tenantID, Search: search, OutputKind: outputKind,
 		Offset: (page - 1) * pageSize, Limit: pageSize,
-	})
+	}
+	var items []models.ConsumerServiceSummary
+	var total int64
+	var err error
+	if serviceType == models.ConsumerServiceTypeTile {
+		items, total, err = h.catalog.ListTileServices(c.Request.Context(), filter)
+	} else {
+		items, total, err = h.catalog.ListQueryServices(c.Request.Context(), filter)
+	}
 	if err != nil {
 		logger.L().Error("读取服务消费目录失败", "error", err, "tenant_id", tenantID)
 		writeConsumerError(c, http.StatusInternalServerError, servicei18n.MsgConsumerCatalogFailed, "consumer_catalog_failed")
@@ -95,7 +106,7 @@ func (h *ConsumerCatalogHandler) ListServices(c *gin.Context) {
 
 // GetService godoc
 // @Summary 获取服务消费描述 | Get service consumer descriptor
-// @Description 指标服务的筛选字段从冻结计划输出投影，筛选只作用于计算结果。| Analytical service filter fields are projected from frozen plan outputs; filters apply only to computed results.
+// @Description 返回 Query 或 Tile 服务的公开消费描述。Query 筛选字段从冻结计划输出投影，Tile 只返回协议、图层和空间消费事实。| Returns the public consumer descriptor for a Query or Tile service. Query filters are projected from frozen plan outputs; Tile exposes only protocol, layer and spatial consumption facts.
 // @Tags ServiceConsumer
 // @Produce json
 // @Param service_type path string true "服务类型 | Service type" Enums(query,graph,tile,registered)
@@ -121,11 +132,16 @@ func (h *ConsumerCatalogHandler) GetService(c *gin.Context) {
 		writeConsumerError(c, http.StatusBadRequest, servicei18n.MsgConsumerReferenceInvalid, "consumer_reference_invalid")
 		return
 	}
-	if serviceType != models.ConsumerServiceTypeQuery {
+	if serviceType != models.ConsumerServiceTypeQuery && serviceType != models.ConsumerServiceTypeTile {
 		writeConsumerError(c, http.StatusNotFound, servicei18n.MsgServiceNotFound, "consumer_service_not_found")
 		return
 	}
-	descriptor, err := h.catalog.GetQueryService(c.Request.Context(), authmiddleware.GetTenantID(c), uint(serviceID), serviceActor(c))
+	var descriptor *models.ConsumerDescriptor
+	if serviceType == models.ConsumerServiceTypeTile {
+		descriptor, err = h.catalog.GetTileService(c.Request.Context(), authmiddleware.GetTenantID(c), uint(serviceID), serviceActor(c))
+	} else {
+		descriptor, err = h.catalog.GetQueryService(c.Request.Context(), authmiddleware.GetTenantID(c), uint(serviceID), serviceActor(c))
+	}
 	if err != nil {
 		if errors.Is(err, commonapi.ErrNotFound) {
 			writeConsumerError(c, http.StatusNotFound, servicei18n.MsgServiceNotFound, "consumer_service_not_found")

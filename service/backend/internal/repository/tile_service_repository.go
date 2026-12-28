@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"strings"
 
 	commonapi "github.com/addp/common/api"
 	platformmysql "github.com/addp/common/infra/database/mysql"
@@ -49,6 +50,52 @@ func (r *TileServiceRepository) GetServiceByIDAndTenant(id, tenantID uint) (*mod
 		return nil, commonrepo.WrapDBError(err)
 	}
 	return &service, nil
+}
+
+// ListConsumerTileServices returns only active Tile services that the current
+// actor may invoke. It intentionally loads enabled layer metadata only and
+// never projects management configuration or storage paths.
+func (r *TileServiceRepository) ListConsumerTileServices(filter models.ConsumerServiceListFilter) ([]models.TileService, int64, error) {
+	var services []models.TileService
+	query := r.consumerTileServicesQuery(filter.TenantID, filter.Actor)
+	if search := strings.TrimSpace(filter.Search); search != "" {
+		pattern := "%" + search + "%"
+		query = query.Where("LOWER(title) LIKE LOWER(?) OR LOWER(description) LIKE LOWER(?)", pattern, pattern)
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	if err := query.Preload("Layers", "enabled = ?", true).
+		Order("title ASC").Order("id ASC").Offset(filter.Offset).Limit(filter.Limit).Find(&services).Error; err != nil {
+		return nil, 0, err
+	}
+	return services, total, nil
+}
+
+// GetConsumerTileServiceByID applies the same invocation scope as the list.
+// Inactive, revoked, expired and foreign resources are intentionally returned
+// as not found to avoid leaking their existence through the consumer API.
+func (r *TileServiceRepository) GetConsumerTileServiceByID(tenantID, serviceID uint, actor models.ServiceActor) (*models.TileService, error) {
+	var service models.TileService
+	if err := r.consumerTileServicesQuery(tenantID, actor).Where("id = ?", serviceID).
+		Preload("Layers", "enabled = ?", true).First(&service).Error; err != nil {
+		return nil, commonrepo.WrapDBError(err)
+	}
+	return &service, nil
+}
+
+func (r *TileServiceRepository) consumerTileServicesQuery(tenantID uint, actor models.ServiceActor) *gorm.DB {
+	query := ServiceScope(r.db.Model(&models.TileService{}), actor, tenantID, "tile", true).
+		Where("status = ?", "active").
+		Where("EXISTS (SELECT 1 FROM service.tile_service_layers AS consumer_layer WHERE consumer_layer.service_id = tile_services.id AND consumer_layer.enabled = ?)", true)
+	if r.db.Dialector.Name() == "mysql" {
+		return query.Where(`(JSON_EXTRACT(protocols, '$.xyz.enabled') = CAST('true' AS JSON) OR JSON_EXTRACT(protocols, '$.ogc_tiles.enabled') = CAST('true' AS JSON))`)
+	}
+	if r.db.Dialector.Name() == "sqlite" {
+		return query.Where(`(json_extract(protocols, '$.xyz.enabled') = 1 OR json_extract(protocols, '$.ogc_tiles.enabled') = 1)`)
+	}
+	return query.Where("(protocols->'xyz'->>'enabled' = 'true' OR protocols->'ogc_tiles'->>'enabled' = 'true')")
 }
 
 // GetServiceForConsumption loads the service and the layers exposed by its protocols.
