@@ -153,6 +153,15 @@ func TestIntegerStatsRequireVersionAndExactSource(t *testing.T) {
 	}
 }
 
+func TestDecimalAggregateAverageKeepsSourceScale(t *testing.T) {
+	f := datatype.IcebergReadField{TableUUID: "tbl", FieldID: 2, Name: "amount", Type: datatype.FieldTypeDecimal, Decimal: datatype.IcebergDecimal{Precision: 19, Scale: 2}}
+	m := IcebergMeasure{Op: "avg", Field: &f, Alias: "mean"}
+	got := m.Output()
+	if got.Type != datatype.FieldTypeDecimal || got.Precision != 38 || got.Scale != 2 || !got.Nullable {
+		t.Fatalf("Decimal AVG changed output scale: %+v", got)
+	}
+}
+
 func TestDecimalStatsRequireNativeIdentityAndDedicatedCapability(t *testing.T) {
 	f := datatype.IcebergReadField{TableUUID: "tbl", FieldID: 2, Name: "amount", Type: datatype.FieldTypeDecimal, Decimal: datatype.IcebergDecimal{Precision: 19, Scale: 2}}
 	plan := IcebergAggregate{DecimalStats: IcebergDecimalStatsV1, Measures: []IcebergMeasure{{Op: "sum", Field: &f, Alias: "total"}}}
