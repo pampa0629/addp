@@ -153,12 +153,12 @@ func TestIntegerStatsRequireVersionAndExactSource(t *testing.T) {
 	}
 }
 
-func TestDecimalAggregateAverageKeepsSourceScale(t *testing.T) {
+func TestDecimalAggregateAverageUsesFixedOutputScale(t *testing.T) {
 	f := datatype.IcebergReadField{TableUUID: "tbl", FieldID: 2, Name: "amount", Type: datatype.FieldTypeDecimal, Decimal: datatype.IcebergDecimal{Precision: 19, Scale: 2}}
 	m := IcebergMeasure{Op: "avg", Field: &f, Alias: "mean"}
 	got := m.Output()
-	if got.Type != datatype.FieldTypeDecimal || got.Precision != 38 || got.Scale != 2 || !got.Nullable {
-		t.Fatalf("Decimal AVG changed output scale: %+v", got)
+	if got.Type != datatype.FieldTypeDecimal || got.Precision != 38 || got.Scale != 18 || !got.Nullable {
+		t.Fatalf("Decimal AVG must use fixed output scale 18: %+v", got)
 	}
 }
 

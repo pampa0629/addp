@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"math"
 	"math/big"
 	"reflect"
@@ -32,10 +33,11 @@ func (r icebergAggregateReceipt) matches(table *models.IcebergQueryTable) bool {
 }
 
 type aggregateValue struct {
-	n    int64
-	text string
-	kind datatype.FieldType
-	null bool
+	n     int64
+	text  string
+	kind  datatype.FieldType
+	scale int
+	null  bool
 }
 
 // Both runtime transports and persisted previews use decimal strings for
@@ -52,6 +54,54 @@ func aggregateInteger(field datatype.FieldInfo, v any) (aggregateValue, bool) {
 	}
 	n, err := strconv.ParseInt(text, 10, bits)
 	return aggregateValue{n: n}, ok && err == nil && strconv.FormatInt(n, 10) == text && (field.Nullable || n >= 0)
+}
+
+func decimalCoefficient(text string, scale int) (*big.Int, bool) {
+	if len(text) == 0 || scale < 0 || scale > 18 || len(text) > 40 {
+		return nil, false
+	}
+	negative := strings.HasPrefix(text, "-")
+	magnitude := text
+	if negative {
+		magnitude = text[1:]
+	}
+	whole, fraction, dot := strings.Cut(magnitude, ".")
+	if whole == "" || (len(whole) > 1 && whole[0] == '0') || dot != (scale > 0) || len(fraction) != scale {
+		return nil, false
+	}
+	digits := whole + fraction
+	for _, ch := range digits {
+		if ch < '0' || ch > '9' {
+			return nil, false
+		}
+	}
+	v, ok := new(big.Int).SetString(digits, 10)
+	if !ok || len(digits) > 38 {
+		return nil, false
+	}
+	if negative {
+		if v.Sign() == 0 {
+			return nil, false
+		}
+		v.Neg(v)
+	}
+	return v, true
+}
+
+func decimalMeanCoefficient(total *big.Int, sourceScale int, n int64) string {
+	factor := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(18-sourceScale)), nil)
+	q, r := new(big.Int), new(big.Int)
+	q.QuoRem(new(big.Int).Mul(new(big.Int).Abs(total), factor), big.NewInt(n), r)
+	if new(big.Int).Lsh(new(big.Int).Set(r), 1).Cmp(big.NewInt(n)) >= 0 {
+		q.Add(q, big.NewInt(1))
+	}
+	whole, fraction := new(big.Int), new(big.Int)
+	whole.QuoRem(q, big.NewInt(1e18), fraction)
+	text := whole.String() + "." + fmt.Sprintf("%018d", fraction.Int64())
+	if total.Sign() < 0 && q.Sign() != 0 {
+		text = "-" + text
+	}
+	return text
 }
 
 // Keys are delivered in native order, not the lexical order of their
@@ -156,8 +206,15 @@ func validAggregateRow(plan *client.IcebergAggregate, row map[string]any) bool {
 		var v aggregateValue
 		var ok bool
 		if m.IsIntegerStat() {
-			v.kind, v.null = m.Field.Type, raw == nil
+			v.kind, v.null, v.scale = m.Field.Type, raw == nil, m.Field.Decimal.Scale
 			v.text, ok = raw.(string)
+			if m.Field.Type == datatype.FieldTypeDecimal && !v.null {
+				scale := m.Field.Decimal.Scale
+				if m.Op == "avg" {
+					scale = 18
+				}
+				_, ok = decimalCoefficient(v.text, scale)
+			}
 			ok = ok || v.null
 		} else {
 			v, ok = aggregateInteger(field, raw)
@@ -200,7 +257,45 @@ func validAggregateRow(plan *client.IcebergAggregate, row map[string]any) bool {
 				seen, null = true, v.null
 			}
 		}
-		if !null && !validIntegerStats(ops, rows, hasRows) {
+		if !null {
+			if decimal, ok := ops["sum"]; ok && decimal.kind == datatype.FieldTypeDecimal {
+				if !validDecimalStats(ops, rows, hasRows) {
+					return false
+				}
+			} else if !validIntegerStats(ops, rows, hasRows) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validDecimalStats(ops map[string]aggregateValue, rows aggregateValue, hasRows bool) bool {
+	count, counted := ops["count_value"]
+	if !counted && hasRows {
+		count = rows
+		counted = true
+	}
+	if !counted || count.n <= 0 {
+		return true
+	}
+	sum, hasSum := ops["sum"]
+	avg, hasAvg := ops["avg"]
+	if !hasSum && !hasAvg {
+		return true
+	}
+	if hasSum {
+		total, ok := decimalCoefficient(sum.text, sum.scale)
+		if !ok {
+			return false
+		}
+		if hasAvg {
+			if _, ok := decimalCoefficient(avg.text, 18); !ok || decimalMeanCoefficient(total, sum.scale, count.n) != avg.text {
+				return false
+			}
+		}
+	} else if hasAvg {
+		if _, ok := decimalCoefficient(avg.text, 18); !ok {
 			return false
 		}
 	}

@@ -235,7 +235,7 @@ func (m IcebergMeasure) Output() datatype.FieldInfo {
 		if m.Field != nil && m.Field.Type == datatype.FieldTypeDecimal {
 			field.Scale = m.Field.Decimal.Scale
 		}
-		if m.Op == "avg" && (m.Field == nil || m.Field.Type != datatype.FieldTypeDecimal) {
+		if m.Op == "avg" {
 			field.Scale = 18
 		}
 	} else if m.Op == "min" || m.Op == "max" {
