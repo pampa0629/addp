@@ -426,14 +426,15 @@ type QueryServiceDTO struct {
 
 // QueryConsumerImpact summarizes the public contracts of each enabled query protocol.
 type QueryConsumerImpact struct {
-	ContractFingerprint             string            `json:"contract_fingerprint"`
-	ProtocolFingerprints            map[string]string `json:"protocol_fingerprints"`
-	RestEnabled                     bool              `json:"rest_enabled"`
-	OGCFeaturesEnabled              bool              `json:"ogc_features_enabled"`
-	AddressStable                   bool              `json:"address_stable"`
-	TitleChangeAffectsConsumers     bool              `json:"title_change_affects_consumers"`
-	OfflineTemporarilyUnavailable   bool              `json:"offline_temporarily_unavailable"`
-	SourceGrantRevocationStopsQuery bool              `json:"source_grant_revocation_stops_query"`
+	ContractFingerprint             string                                `json:"contract_fingerprint"`
+	ProtocolFingerprints            map[string]string                     `json:"protocol_fingerprints"`
+	ProtocolCapabilities            map[string]ConsumerProtocolCapability `json:"protocol_capabilities"`
+	RestEnabled                     bool                                  `json:"rest_enabled"`
+	OGCFeaturesEnabled              bool                                  `json:"ogc_features_enabled"`
+	AddressStable                   bool                                  `json:"address_stable"`
+	TitleChangeAffectsConsumers     bool                                  `json:"title_change_affects_consumers"`
+	OfflineTemporarilyUnavailable   bool                                  `json:"offline_temporarily_unavailable"`
+	SourceGrantRevocationStopsQuery bool                                  `json:"source_grant_revocation_stops_query"`
 }
 
 func (q *QueryService) MetricPlan() *MetricSourceSnapshot {

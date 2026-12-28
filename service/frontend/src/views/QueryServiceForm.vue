@@ -377,7 +377,7 @@
           </el-alert>
 
           <el-form-item :label="t('service.query.restApiLabel')">
-            <el-checkbox v-model="enableRestApi" disabled>
+            <el-checkbox v-model="enableRestApi" :disabled="form.config_type === 'analytical'">
               {{ t('service.query.restApiCheckbox') }}
             </el-checkbox>
             <div class="help-text">
@@ -623,7 +623,7 @@ const loadOutputFields = (fields = [], config = {}) => {
 }
 
 // 协议启用状态
-const enableRestApi = ref(true) // REST API 默认启用，不可禁用
+const enableRestApi = ref(true) // 普通查询可独立选择 REST，指标查询固定使用 REST
 const metricRestFormats = ref(['json'])
 const enableOgcFeatures = ref(false)
 
@@ -1143,7 +1143,7 @@ const handleSubmit = async () => {
 
     // 协议配置
     requestData.protocols = form.config_type === 'analytical' ? { rest_api: { enabled: true, formats: ['json'] } } : {
-      rest_api: { enabled: true },
+      rest_api: { enabled: enableRestApi.value },
       ogc_features: { enabled: enableOgcFeatures.value && hasGeometryField.value }
     }
 
@@ -1288,6 +1288,7 @@ watch(() => `${route.name}:${route.params.id || ''}`, async () => {
 
       // 协议配置
       metricRestFormats.value = service.protocols?.rest_api?.formats || []
+      enableRestApi.value = form.config_type === 'analytical' || service.protocols?.rest_api?.enabled !== false
       enableOgcFeatures.value = Boolean(service.protocols?.ogc_features?.enabled)
       markSaved()
     } catch (error) {

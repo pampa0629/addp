@@ -8216,6 +8216,12 @@ const docTemplateservice = `{
                 "output_contract": {
                     "$ref": "#/definitions/github_com_addp_service_internal_models.TabularOutputContract"
                 },
+                "protocol_capabilities": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "$ref": "#/definitions/github_com_addp_service_internal_models.ConsumerProtocolCapability"
+                    }
+                },
                 "protocol_fingerprints": {
                     "type": "object",
                     "additionalProperties": {
@@ -8398,6 +8404,20 @@ const docTemplateservice = `{
                 },
                 "max_limit": {
                     "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_service_internal_models.ConsumerProtocolCapability": {
+            "type": "object",
+            "properties": {
+                "fingerprint": {
+                    "type": "string"
+                },
+                "path": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
                 }
             }
         },
@@ -9252,6 +9272,12 @@ const docTemplateservice = `{
                 },
                 "ogc_features_enabled": {
                     "type": "boolean"
+                },
+                "protocol_capabilities": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "$ref": "#/definitions/github_com_addp_service_internal_models.ConsumerProtocolCapability"
+                    }
                 },
                 "protocol_fingerprints": {
                     "type": "object",
