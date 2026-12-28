@@ -307,8 +307,9 @@ def _iceberg_result(result, lease, limit):
                 field_type = measure.get('field', {}).get('type')
                 expected['decimal_stats' if field_type == 'decimal' else 'integer_stats'] = (
                     DECIMAL_STATS if field_type == 'decimal' else INTEGER_STATS)
-                scale = (measure.get('field', {}).get('decimal', {}).get('scale', 0)
-                         if field_type == 'decimal' else 18 if measure['op'] == 'avg' else 0)
+                scale = 18 if measure['op'] == 'avg' else (
+                    measure.get('field', {}).get('decimal', {}).get('scale', 0)
+                    if field_type == 'decimal' else 0)
                 if field.get('precision') != 38 or type(field.get('scale')) is not int or field['scale'] != scale:
                     invalid()
             kind = 'decimal' if numeric else measure['field']['type'] if nullable else 'bigint'
