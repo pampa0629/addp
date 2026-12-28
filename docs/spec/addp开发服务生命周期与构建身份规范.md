@@ -38,6 +38,22 @@ Python 依赖在模块隔离环境内同步，GeoPython、PointCloud、Document�
 
 启动、停止、局部重启、全量重启和 keepalive 均核生命周期锁、进程归属、端口、构建身份和失败边界。依赖更新至少核一条受影响服务的真实加载身份。公共契约、迁移、权限或容器边界变化必须跑对应标准门禁。没有真实 Hosted、浏览器或产品镜像条件时，保留未覆盖项。
 
+### 5.1 换载验收的提交血缘判断
+
+换载验收读取目标源码提交和模块 `/health/ready` 返回的 `git_commit`，使用
+`git merge-base --is-ancestor` 判断两者在同一提交图中的关系。不能用 SHA 字符串
+大小或就绪状态代替这项判断。标准入口可调用
+`scripts/dev/runtime-lineage-acceptance.py`，其结果分为四类。
+
+* `same` 表示运行提交就是目标提交，可继续验收。
+* `newer` 表示目标提交是运行提交的祖先，运行版本是同一主线的后代，可继续验收。
+* `older` 表示运行提交是目标提交的祖先，必须交回统一生命周期入口按标准参数换载，不能用旧版本做产品验收。
+* `diverged` 或 `unknown` 表示提交不在可判定的同一主线，必须阻断验收并保留原因。
+
+旧版本可通过 `--auto-reload --restart-command ... --health-url ...` 交给标准换载命令，
+换载后脚本会重新读取 `ready/registered` 和 `git_commit`。脚本本身不绕过生命周期锁，
+不直接停止或接管其他会话的服务。
+
 <a id="一、生命周期互斥"></a><a id="模块迁移与-worker-启动顺序"></a><a id="本机启动后的后台工作检查"></a><a id="二、原子构建"></a><a id="三、运行时依赖构建输入"></a><a id="python-依赖同步"></a><a id="runtime-补充约束"></a><a id="node-依赖安装"></a><a id="四、构建身份"></a><a id="python-backend-身份"></a><a id="五、健康响应"></a><a id="六、验证要求"></a><a id="meta、transfer-与-quality-worker-启动单元"></a><a id="进程身份与运行日志"></a>
 
 
