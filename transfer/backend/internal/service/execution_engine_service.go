@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"path/filepath"
 	"reflect"
@@ -23,7 +24,9 @@ import (
 	"github.com/addp/common/engine/workflowaccess"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/format"
+	externalformat "github.com/addp/common/format/external"
 	"github.com/addp/common/infra/objectstore"
+	commonJSON "github.com/addp/common/jsonmap"
 	"github.com/addp/common/logger"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/common/production"
@@ -870,31 +873,65 @@ func (s *ExecutionEngineService) configureRuntimeFormatProviders(
 	build *planner.TableTransferBuildResult,
 	tableExecutor *executor.TableTransferExecutor,
 ) error {
-	if factory, err := format.GetRuntimeTableProviderFactory(build.Plan.Source.Format); err == nil {
-		if build.Plan.Source.Layout != format.LayoutSingle {
-			return fmt.Errorf("runtime table source requires single layout")
+	externalSource := false
+	if pluginID := commonJSON.String(spec.Source.Attributes, "item.format_plugin", "id"); pluginID != "" {
+		pluginVersion := commonJSON.String(spec.Source.Attributes, "item.format_plugin", "version")
+		if pluginVersion == "" {
+			return fmt.Errorf("external format plugin %q is missing release version", pluginID)
 		}
-		_, runtime, conn, err := s.resolveDirectWorkflowRuntime(ctx, tenantID, factory.RequiredTableReadOperators())
-		if err != nil {
-			return err
+		version := commonJSON.String(spec.Source.Attributes, "format_info."+string(build.Plan.Source.Format), "source_version")
+		if version == "" {
+			return fmt.Errorf("external format source %q requires scanned source version", build.Plan.Source.Format)
 		}
-		locator, err := spec.Source.ResourceLocator()
-		if err != nil {
-			return err
+		if tableExecutor.SourceContentReader == nil {
+			return fmt.Errorf("external format source %q requires a content reader", build.Plan.Source.Format)
 		}
-		resource, err := workflowaccess.ResolveSource(workflowaccess.ResourceSpec{Engine: engineFromBinding(build.SourceEngine), Locator: locator, Kind: workflowaccess.KindFile, Format: string(build.Plan.Source.Format)})
-		if err != nil {
-			return err
+		if s.systemRuntime == nil {
+			return fmt.Errorf("system client is required to resolve external format %q", build.Plan.Source.Format)
 		}
-		plan, err := workflowaccess.NewSourcePlan(resource)
+		client, release, err := externalformat.OpenTenantTable(ctx, s.systemRuntime, tenantID, build.Plan.Source.Format)
 		if err != nil {
-			return err
+			return fmt.Errorf("resolve external format %q: %w", build.Plan.Source.Format, err)
 		}
-		bound, err := factory.BindTableProvider(runtime, conn, plan)
+		if release.Descriptor.ID != pluginID || release.Descriptor.Version != pluginVersion || release.Descriptor.Format != build.Plan.Source.Format {
+			return fmt.Errorf("external format release does not match scanned source plugin %q@%s", pluginID, pluginVersion)
+		}
+		bound, err := externalformat.NewTableProvider(client, build.Plan.Source.Format, tenantID, spec.Source.Locator, version, func(openCtx context.Context) (io.ReadCloser, error) {
+			return tableExecutor.SourceContentReader.OpenContent(openCtx, build.Plan.Source.ConnInfo, build.Plan.Source.Path, build.Plan.Source.ContentRead)
+		})
 		if err != nil {
-			return err
+			return fmt.Errorf("bind external format %q: %w", build.Plan.Source.Format, err)
 		}
 		tableExecutor.SourceRuntimeTableProvider = bound
+		externalSource = true
+	}
+	if !externalSource {
+		if factory, err := format.GetRuntimeTableProviderFactory(build.Plan.Source.Format); err == nil {
+			if build.Plan.Source.Layout != format.LayoutSingle {
+				return fmt.Errorf("runtime table source requires single layout")
+			}
+			_, runtime, conn, err := s.resolveDirectWorkflowRuntime(ctx, tenantID, factory.RequiredTableReadOperators())
+			if err != nil {
+				return err
+			}
+			locator, err := spec.Source.ResourceLocator()
+			if err != nil {
+				return err
+			}
+			resource, err := workflowaccess.ResolveSource(workflowaccess.ResourceSpec{Engine: engineFromBinding(build.SourceEngine), Locator: locator, Kind: workflowaccess.KindFile, Format: string(build.Plan.Source.Format)})
+			if err != nil {
+				return err
+			}
+			plan, err := workflowaccess.NewSourcePlan(resource)
+			if err != nil {
+				return err
+			}
+			bound, err := factory.BindTableProvider(runtime, conn, plan)
+			if err != nil {
+				return err
+			}
+			tableExecutor.SourceRuntimeTableProvider = bound
+		}
 	}
 	if factory, err := format.GetRuntimeScopeTableReaderFactory(build.Plan.Source.Format); err == nil {
 		runtimeEngine, runtimeProvider, runtimeConn, err := s.resolveDirectWorkflowRuntime(ctx, tenantID, factory.RequiredScopeTableReadOperators())
