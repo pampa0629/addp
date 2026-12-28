@@ -1268,12 +1268,14 @@ func TestDeletedEngineCanRestoreItsIDAndDoesNotReserveAddress(t *testing.T) {
 	service := NewEngineService(repo, nil, nil)
 	tenantID := uint(7)
 	actorID := uint(42)
+	creatorMembershipID := uint(84)
 	request := &models.EngineCreateRequest{
-		Name:           "Runtime A",
-		EngineType:     "custom_runtime",
-		EngineOrigin:   "extension",
-		ConnectionInfo: models.ConnectionInfo(systemTestWorkflowConnectionInfo(t, runtime.URL)),
-		Capabilities:   customRuntimeCapabilities(),
+		Name:                  "Runtime A",
+		EngineType:            "custom_runtime",
+		EngineOrigin:          "extension",
+		CreatedByMembershipID: &creatorMembershipID,
+		ConnectionInfo:        models.ConnectionInfo(systemTestWorkflowConnectionInfo(t, runtime.URL)),
+		Capabilities:          customRuntimeCapabilities(),
 	}
 	createdEngine, _, err := service.Create(request, actorID, tenantID)
 	if err != nil {
@@ -1302,6 +1304,9 @@ func TestDeletedEngineCanRestoreItsIDAndDoesNotReserveAddress(t *testing.T) {
 	}
 	if restored.ID != createdEngine.ID || restored.LifecycleState != models.EngineLifecycleActive || restored.Version <= stored.Version {
 		t.Fatalf("restored engine = %#v", restored)
+	}
+	if restored.CreatedByMembershipID == nil || *restored.CreatedByMembershipID != creatorMembershipID {
+		t.Fatalf("restore changed creator membership = %v, want %d", restored.CreatedByMembershipID, creatorMembershipID)
 	}
 	waitForObservation()
 	stored, err = repo.GetByID(restored.ID)
