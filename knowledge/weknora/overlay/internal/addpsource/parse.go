@@ -58,10 +58,21 @@ func Parse(ctx context.Context, source Source, digest [sha256.Size]byte, format 
 	if result == nil || result.Error != "" {
 		return nil, errors.New("document parsing failed")
 	}
-	if result.IsAudio || len(result.ImageRefs) > 0 || docparser.HasUnresolvedInlineImagePayload(result.MarkdownContent) {
+	if result.IsAudio || docparser.HasUnresolvedInlineImagePayload(result.MarkdownContent) {
 		return nil, errors.New("only text documents are supported")
 	}
 	original := result.MarkdownContent
+	if len(result.ImageRefs) > 0 {
+		if format != "pdf" {
+			return nil, errors.New("only text documents are supported")
+		}
+		// A PDF may contain a cover or embedded figures while still carrying a
+		// usable text layer.  The Knowledge source contract indexes text and
+		// keeps the original PDF in business storage, so discard image
+		// placeholders before chunking.  Unresolved inline image payloads were
+		// rejected above because they could expose non-text parser output.
+		original = docparser.StripMarkdownImages(original)
+	}
 	blocks := result.SourceBlocks
 	if len(blocks) == 0 && sourceloc.SupportsStructure(format) {
 		blocks, err = sourceloc.AlignStructure(format, data, original)
