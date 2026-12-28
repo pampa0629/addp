@@ -24,7 +24,7 @@ func Actor(ctx context.Context) models.ServiceActor {
 // ServiceScope is applied before counting, sorting and pagination. The outer
 // query must be the corresponding service table, never a grant table.
 func ServiceScope(db *gorm.DB, a models.ServiceActor, tenant uint, kind string, invoke bool) *gorm.DB {
-	if !a.Valid(tenant) || (kind != "query" && kind != "map") {
+	if !a.Valid(tenant) || (kind != "query" && kind != "map" && kind != "tile") {
 		return db.Where("1=0")
 	}
 	sub := func(model any) *gorm.DB {
@@ -39,16 +39,28 @@ func ServiceScope(db *gorm.DB, a models.ServiceActor, tenant uint, kind string, 
 	if a.Administrator {
 		initial = append(initial, 0)
 	}
-	cond := db.Session(&gorm.Session{NewDB: true}).Where("owner_membership_id=? OR (owner_membership_id=0 AND "+creator+" IN ?) OR id IN (?)", a.Membership, initial, managers)
+	var cond *gorm.DB
+	if kind == "tile" {
+		// TileService predates owner_membership_id. Its stable first-party owner
+		// is created_by, with ServiceManager providing delegated management.
+		cond = db.Session(&gorm.Session{NewDB: true}).Where(creator+" IN ? OR id IN (?)", initial, managers)
+	} else {
+		cond = db.Session(&gorm.Session{NewDB: true}).Where("owner_membership_id=? OR (owner_membership_id=0 AND "+creator+" IN ?) OR id IN (?)", a.Membership, initial, managers)
+	}
 	if invoke {
 		var grants *gorm.DB
 		if kind == "query" {
 			cond = cond.Or("public_access=?", true)
 			grants = sub(&models.QueryAccessRule{}).Select("query_service_id")
-		} else {
+		} else if kind == "map" {
 			grants = sub(&models.MapAccessRule{}).Select("map_service_id")
 		}
-		cond = cond.Or("id IN (?)", grants.Where("permission=? AND effect=? AND revoked_at IS NULL", serviceauthorization.PermissionServiceDataReadExecute, "allow"))
+		// Tile services do not yet have a per-resource invocation grant table.
+		// Their consumer catalog therefore remains limited to owner/manager
+		// resources. Do not treat the tenant role permission as a resource grant.
+		if grants != nil {
+			cond = cond.Or("id IN (?)", grants.Where("permission=? AND effect=? AND revoked_at IS NULL", serviceauthorization.PermissionServiceDataReadExecute, "allow"))
+		}
 	}
 	return db.Where("tenant_id=?", tenant).Where(cond)
 }

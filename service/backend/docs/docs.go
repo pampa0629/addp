@@ -3,7 +3,7 @@ package docs
 
 import "github.com/swaggo/swag"
 
-const docTemplateservice = `{
+const docTemplate = `{
     "schemes": {{ marshal .Schemes }},
     "swagger": "2.0",
     "info": {
@@ -1229,7 +1229,8 @@ const docTemplateservice = `{
                     {
                         "enum": [
                             "tabular",
-                            "spatial_tabular"
+                            "spatial_tabular",
+                            "tile"
                         ],
                         "type": "string",
                         "description": "输出类型 | Output kind",
@@ -1311,7 +1312,7 @@ const docTemplateservice = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "指标服务的筛选字段从冻结计划输出投影，筛选只作用于计算结果。| Analytical service filter fields are projected from frozen plan outputs; filters apply only to computed results.",
+                "description": "返回 Query 或 Tile 服务的公开消费描述。Query 筛选字段从冻结计划输出投影，Tile 只返回协议、图层和空间消费事实。| Returns the public consumer descriptor for a Query or Tile service. Query filters are projected from frozen plan outputs; Tile exposes only protocol, layer and spatial consumption facts.",
                 "produces": [
                     "application/json"
                 ],
@@ -8168,6 +8169,25 @@ const docTemplateservice = `{
                 }
             }
         },
+        "github_com_addp_service_internal_models.ConsumerAuthorizationState": {
+            "type": "string",
+            "enum": [
+                "authorized",
+                "request_required",
+                "request_pending",
+                "expired",
+                "revoked",
+                "unavailable"
+            ],
+            "x-enum-varnames": [
+                "ConsumerAuthorizationAuthorized",
+                "ConsumerAuthorizationRequestRequired",
+                "ConsumerAuthorizationRequestPending",
+                "ConsumerAuthorizationExpired",
+                "ConsumerAuthorizationRevoked",
+                "ConsumerAuthorizationUnavailable"
+            ]
+        },
         "github_com_addp_service_internal_models.ConsumerDescriptor": {
             "type": "object",
             "properties": {
@@ -8216,6 +8236,9 @@ const docTemplateservice = `{
                     "enum": [
                         "active"
                     ]
+                },
+                "tile": {
+                    "$ref": "#/definitions/github_com_addp_service_internal_models.TileConsumerContract"
                 },
                 "title": {
                     "type": "string"
@@ -8487,7 +8510,8 @@ const docTemplateservice = `{
                     "type": "string",
                     "enum": [
                         "tabular",
-                        "spatial_tabular"
+                        "spatial_tabular",
+                        "tile"
                     ]
                 },
                 "ref": {
@@ -9562,7 +9586,12 @@ const docTemplateservice = `{
                     "type": "string"
                 },
                 "consumer_impact": {
-                    "$ref": "#/definitions/github_com_addp_service_internal_models.QueryConsumerImpact"
+                    "description": "ConsumerImpact describes the public contract and lifecycle effects of the\ncurrently published query service. It intentionally contains no source\nlocator or execution credentials.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_addp_service_internal_models.QueryConsumerImpact"
+                        }
+                    ]
                 },
                 "created_at": {
                     "type": "string"
@@ -10141,6 +10170,108 @@ const docTemplateservice = `{
                 },
                 "spatial": {
                     "$ref": "#/definitions/github_com_addp_service_internal_models.ConsumerSpatialContract"
+                }
+            }
+        },
+        "github_com_addp_service_internal_models.TileConsumerCRS": {
+            "type": "object",
+            "properties": {
+                "crs_ref": {
+                    "type": "string"
+                },
+                "srid": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_service_internal_models.TileConsumerContract": {
+            "type": "object",
+            "properties": {
+                "authorization": {
+                    "enum": [
+                        "authorized",
+                        "request_required",
+                        "request_pending",
+                        "expired",
+                        "revoked",
+                        "unavailable"
+                    ],
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_addp_service_internal_models.ConsumerAuthorizationState"
+                        }
+                    ]
+                },
+                "crs": {
+                    "$ref": "#/definitions/github_com_addp_service_internal_models.TileConsumerCRS"
+                },
+                "extent": {
+                    "type": "array",
+                    "items": {
+                        "type": "number"
+                    }
+                },
+                "layers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_service_internal_models.TileConsumerLayer"
+                    }
+                },
+                "protocols": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_service_internal_models.TileConsumerProtocol"
+                    }
+                },
+                "render_modes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "enum": [
+                            "2d"
+                        ]
+                    }
+                }
+            }
+        },
+        "github_com_addp_service_internal_models.TileConsumerLayer": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string"
+                },
+                "identifier": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_addp_service_internal_models.TileConsumerProtocol": {
+            "type": "object",
+            "properties": {
+                "format": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string",
+                    "enum": [
+                        "xyz",
+                        "ogc_tiles"
+                    ]
+                },
+                "path_template": {
+                    "type": "string"
+                },
+                "render_mode": {
+                    "type": "string",
+                    "enum": [
+                        "2d"
+                    ]
+                },
+                "tile_matrix_set": {
+                    "type": "string"
                 }
             }
         },
@@ -11508,20 +11639,20 @@ const docTemplateservice = `{
     }
 }`
 
-// SwaggerInfoservice holds exported Swagger Info so clients can modify it
-var SwaggerInfoservice = &swag.Spec{
+// SwaggerInfo holds exported Swagger Info so clients can modify it
+var SwaggerInfo = &swag.Spec{
 	Version:          "1.0",
 	Host:             "localhost:8086",
 	BasePath:         "/api/v1/service",
 	Schemes:          []string{},
 	Title:            "ADDP Service API",
 	Description:      "",
-	InfoInstanceName: "service",
-	SwaggerTemplate:  docTemplateservice,
+	InfoInstanceName: "swagger",
+	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",
 	RightDelim:       "}}",
 }
 
 func init() {
-	swag.Register(SwaggerInfoservice.InstanceName(), SwaggerInfoservice)
+	swag.Register(SwaggerInfo.InstanceName(), SwaggerInfo)
 }

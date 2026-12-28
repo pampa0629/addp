@@ -175,7 +175,7 @@ func Run(parent context.Context) error {
 	dataServiceHandler := api.NewDataServiceHandler(queryService)
 	resourceCapabilityHandler := api.NewResourceCapabilityHandler(systemClient, metaClient)
 	resourceCapabilityHandler.SetQuerySampleService(querySampleService)
-	consumerCatalogService := serviceInternal.NewConsumerCatalogService(queryServiceRepo, systemClient, publishedOrigin)
+	consumerCatalogService := serviceInternal.NewConsumerCatalogService(queryServiceRepo, tileServiceRepo, systemClient, publishedOrigin)
 	consumerCatalogHandler := api.NewConsumerCatalogHandler(consumerCatalogService)
 	catalogResourceService := serviceInternal.NewCatalogResourceService(repository.NewCatalogResourceRepository(db))
 	catalogResourceHandler := api.NewCatalogResourceHandler(catalogResourceService)
