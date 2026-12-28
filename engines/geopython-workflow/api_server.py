@@ -8,6 +8,7 @@ Python 数据处理工作流运行时 API 服务
 def run_runtime():
     """One HTTP process model for native development and the product image."""
     import os
+    import sys
     import threading
     from gunicorn.app.base import BaseApplication
 
@@ -28,9 +29,17 @@ def run_runtime():
 
     class RuntimeApplication(BaseApplication):
         def load_config(self):
+            # Gunicorn's gthread worker initializes its thread runtime after
+            # fork. On macOS this makes NumPy 2.x fail while registering the
+            # long-double limits, even though the same isolated venv imports
+            # NumPy successfully in the parent process. The sync worker keeps
+            # the native import in the child without that gthread failure.
+            worker_class = 'sync' if sys.platform == 'darwin' else 'gthread'
+            threads = 1 if sys.platform == 'darwin' else 4
             for key, value in {
                 'bind': f"{os.getenv('WORKFLOW_BIND_HOST', '0.0.0.0')}:{port}",
-                'workers': 1, 'worker_class': 'gthread', 'threads': 4,
+                'workers': 1, 'threads': threads,
+                'worker_class': worker_class,
                 'timeout': int(os.getenv('GEOPYTHON_WORKFLOW_GUNICORN_TIMEOUT', '7200')),
                 'preload_app': False, 'post_worker_init': post_worker_init,
             }.items():
