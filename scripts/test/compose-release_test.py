@@ -1782,6 +1782,7 @@ class RuntimeSelectionTest(unittest.TestCase):
                 expected = base | {f"{m}-{part}" for m in modules.split(",") if m for part in ("backend", "frontend")}
                 expected.discard("copilot-frontend")
                 expected.discard("knowledge-backend")
+                expected.discard("onemap-backend")
                 if "quality" in modules.split(","):
                     expected.add("quality-worker")
                 if "transfer" in modules.split(","):
@@ -1806,7 +1807,7 @@ collect_database_schema() { printf '%s\n' "$1"; }
 printf 'system\ncommon\n'
 addp_prepare_selected_databases collect_database_schema "$1"
 """, "_", "\n".join(model)], cwd=ROOT, text=True).splitlines()
-                    expected_schemas = (set(all_modules.split(",")) | {"common", "meta", "gateway"}) - {"knowledge", "portal"}
+                    expected_schemas = (set(all_modules.split(",")) | {"common", "meta", "gateway"}) - {"knowledge", "onemap", "portal"}
                     self.assertCountEqual(schemas, expected_schemas)
                     installed_services = {"gateway" if schema == "gateway" else f"{schema}-backend"
                                           for schema in schemas if schema != "common"}
