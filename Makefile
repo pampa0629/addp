@@ -1586,7 +1586,7 @@ test-workflow-security: ## 使用固定版本 zizmor 审计发布工作流
 	@python3 scripts/test/workflow-security-gate.py --repository "$(CURDIR)"
 
 .PHONY: test-dependency-security
-test-dependency-security: ## 生成 Go 与前端依赖漏洞报告，不以既有漏洞阻断
+test-dependency-security: check-node-runtime ## 生成 Go 与前端依赖漏洞报告，不以既有漏洞阻断
 	@output="$${ADDP_SECURITY_SCAN_OUTPUT:-$$(mktemp -d)}"; \
 		mkdir -p "$$output"; \
 		python3 scripts/test/dependency-security-scan.py \
