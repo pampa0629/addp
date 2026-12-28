@@ -12,7 +12,7 @@
 | --- | --- |
 | Avro／ORC | 单文件读取、只读结构与批量转存分别按[后续能力准入](#后续能力准入)核定。 |
 | ENVI 双文件 | NFS／MinIO 已验精确组成 Grant、元数据、原件 ZIP、COG 数值/mask/CRS/网格、授权和清理。Native 基础类型/端序/NoData 已单列，FTP、外部引用、复数/64 位整数、写出、更广页面和容量待验。[正式 Hosted](../spec/testing/evidence/资源读取与预览历史证据.md#envi-双文件读取与-cog-hosted-t4) · [ENVI 契约](../spec/builtin-formats/媒体与地图数据集.md#envi-双文件只读) |
-| Excel 206／B205 二维矢量导出 | KML 单文件二维简单要素 writer 已有本地分项，正式页面／Hosted 待验。复杂字段、Z／M、样式／KMZ、DWG／VCT／UDB 独立推进，读侧扩展属性与空几何沿现行限制。[KML 契约](../spec/builtin-formats/表格与矢量交换.md#kml--gml--topojson) |
+| Excel 206／B205 二维矢量导出 | KML 单文件二维简单要素 writer 已有本地分项，正式页面／Hosted 待验。复杂字段、Z／M、样式／KMZ、DWG／VCT／UDB 独立推进，读侧扩展属性与空几何沿现行限制。[KML 契约](../spec/builtin-formats/表格与矢量交换.md#kml--gml--topojson--kmz) |
 | Excel 207／B206 栅格导出 | GeoTIFF／COG 与普通 PNG／JPEG 已实现，代表性 MinIO 页面、像元/mask/哈希、扫描和清理见 [Run 40270870466](https://github.com/pampa0629/addp/actions/runs/40270870466)／Job `121403189296`。定位图片、NFS Hosted、IMG／GRD 写出未覆盖，IMG 写出暂缓。[图片导出契约](../spec/builtin-formats/媒体与地图数据集.md#工作流普通图片导出) · [导出证据](../spec/testing/evidence/资源读取与预览历史证据.md#导出与执行前撤权) |
 | GRD | GeoPython 支持 Surfer 7、6 Binary、6 ASCII，限完整单主文件、至少 2×2、64 MiB 和精确 NoData，原生掩膜/ASCII 像元不等价即拒绝。固定 [MinIO Hosted](https://github.com/pampa0629/addp/actions/runs/40419549644/job/121910269484) 已核数值、网格、Meta、页面、原件和清理。未知 CRS 不显示地图或生成 Manager COG，写出、旁文件定位、其他编码、NFS/FTP Hosted 和容量待验。[GRD 契约](../spec/builtin-formats/媒体与地图数据集.md#grd--surfer-数值网格) |
 | VCT／UDB、KMZ | VCT／UDB 尚无统一导出，先核官方格式与现有引擎。KMZ 尚无内置插件。 |

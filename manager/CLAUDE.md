@@ -57,7 +57,7 @@ make test-manager-online-runner
 - [Manager 数据库架构](docs/数据库架构.md)
 - [数据预览与资源树实现规范](docs/数据预览与资源树实现规范.md)
 - [矢量快显与物化视图](docs/quick-view/矢量快显与物化视图.md)
-- [数据下载专题](docs/数据下载规范.md)
+- [数据下载专题](docs/存储流与原始下载语义.md)
 - [Service 协议测试](../service/docs/testing/查询与要素协议.md)
 
 ### 全量导出旧观测失效（2026-11-13）

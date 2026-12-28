@@ -48,7 +48,7 @@ Projection v5 由 Owner 产生并按事件/版本幂等同步。回执必须包�
 
 - [数据安全与隐私保护实现规范](../docs/spec/addp数据安全与隐私保护实现规范.md)
 - [Security 投影同步与出口执行](../docs/spec/Security投影同步与出口执行.md)
-- [授权上下文规范](../docs/spec/authorization/授权上下文规范.md)
+- [授权上下文规范](../docs/spec/addp授权上下文规范.md)
 - [保护与共享测试专题](../docs/spec/testing/验收证据索引.md)
 
 ## 数据库启动所有权

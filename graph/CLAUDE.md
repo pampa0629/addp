@@ -94,9 +94,9 @@ bash scripts/dev/restart.sh -graph
 
 ## 九、相关文档
 
-- [Graph 正式规范](../docs/spec/graph/)
+- [Graph 正式规范](../docs/spec/tasks/Graph构建与执行契约.md)
 - [TaskProvider 接口](../docs/spec/tasks/TaskProvider接口.md)
-- [数据保护规范](../docs/spec/authorization/数据保护规范.md)
+- [数据保护规范](../docs/spec/addp数据安全与隐私保护实现规范.md)
 - [开发服务生命周期](../docs/spec/addp开发服务生命周期与构建身份规范.md)
 
 ## 十、前端公开路由
