@@ -59,6 +59,25 @@ class TestSourceReaders(unittest.IsolatedAsyncioTestCase):
                     token="addp_at_user", locator=LOCATOR, storage_ref="bucket/doc.pdf", source_format="pdf"
                 )
 
+    async def test_internal_reader_rejects_invalid_or_incomplete_content_length(self):
+        cases = (
+            ({"content-length": str(len(PDF) - 1)}, PDF),
+            ({"content-length": str(len(PDF) + 1)}, PDF[:-1]),
+        )
+        for headers, content in cases:
+            def remote(request, headers=headers, content=content):
+                return httpx.Response(200, headers=headers, content=content)
+
+            with patch.object(
+                httpx.AsyncHTTPTransport,
+                "handle_async_request",
+                new=httpx.MockTransport(remote).handle_async_request,
+            ):
+                with self.subTest(headers=headers, content_length=len(content)), self.assertRaises(PermissionError):
+                    await InternalSourceReader("https://system.invalid").read(
+                        token="addp_at_user", locator=LOCATOR, storage_ref="bucket/doc.pdf", source_format="pdf"
+                    )
+
     async def test_internal_reader_uses_meta_format_over_storage_suffix(self):
         for storage_ref, content, source_format in (
             ("bucket/readme.txt", "合成文档".encode(), "text"),
