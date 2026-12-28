@@ -662,6 +662,10 @@ definitions:
         type: array
       output_contract:
         $ref: '#/definitions/github_com_addp_service_internal_models.TabularOutputContract'
+      protocol_capabilities:
+        additionalProperties:
+          $ref: '#/definitions/github_com_addp_service_internal_models.ConsumerProtocolCapability'
+        type: object
       protocol_fingerprints:
         additionalProperties:
           type: string
@@ -782,6 +786,15 @@ definitions:
         type: string
       max_limit:
         type: integer
+    type: object
+  github_com_addp_service_internal_models.ConsumerProtocolCapability:
+    properties:
+      fingerprint:
+        type: string
+      path:
+        type: string
+      version:
+        type: string
     type: object
   github_com_addp_service_internal_models.ConsumerQueryField:
     properties:
@@ -1373,6 +1386,10 @@ definitions:
         type: boolean
       ogc_features_enabled:
         type: boolean
+      protocol_capabilities:
+        additionalProperties:
+          $ref: '#/definitions/github_com_addp_service_internal_models.ConsumerProtocolCapability'
+        type: object
       protocol_fingerprints:
         additionalProperties:
           type: string

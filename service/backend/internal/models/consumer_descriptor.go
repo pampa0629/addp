@@ -59,19 +59,27 @@ type ConsumerServiceListResponse struct {
 // ConsumerDescriptor is the public, read-only service consumption contract.
 // It intentionally excludes management DTO fields and internal execution facts.
 type ConsumerDescriptor struct {
-	PublishedOrigin      string                       `json:"published_origin"`
-	SchemaVersion        string                       `json:"schema_version"`
-	Ref                  ConsumerServiceReference     `json:"ref"`
-	Title                string                       `json:"title"`
-	Description          string                       `json:"description"`
-	Status               string                       `json:"status" enums:"active"`
-	AccessMode           string                       `json:"access_mode" enums:"public,private"`
-	ContractFingerprint  string                       `json:"contract_fingerprint"`
-	ProtocolFingerprints map[string]string            `json:"protocol_fingerprints,omitempty"`
-	Operations           []ConsumerOperation          `json:"operations"`
-	InputContract        StructuredQueryInputContract `json:"input_contract"`
-	OutputContract       TabularOutputContract        `json:"output_contract"`
-	Tile                 *TileConsumerContract        `json:"tile,omitempty"`
+	PublishedOrigin      string                                `json:"published_origin"`
+	SchemaVersion        string                                `json:"schema_version"`
+	Ref                  ConsumerServiceReference              `json:"ref"`
+	Title                string                                `json:"title"`
+	Description          string                                `json:"description"`
+	Status               string                                `json:"status" enums:"active"`
+	AccessMode           string                                `json:"access_mode" enums:"public,private"`
+	ContractFingerprint  string                                `json:"contract_fingerprint"`
+	ProtocolFingerprints map[string]string                     `json:"protocol_fingerprints,omitempty"`
+	ProtocolCapabilities map[string]ConsumerProtocolCapability `json:"protocol_capabilities,omitempty"`
+	Operations           []ConsumerOperation                   `json:"operations"`
+	InputContract        StructuredQueryInputContract          `json:"input_contract"`
+	OutputContract       TabularOutputContract                 `json:"output_contract"`
+	Tile                 *TileConsumerContract                 `json:"tile,omitempty"`
+}
+
+// ConsumerProtocolCapability describes one independently callable protocol.
+type ConsumerProtocolCapability struct {
+	Version     string `json:"version"`
+	Path        string `json:"path"`
+	Fingerprint string `json:"fingerprint"`
 }
 
 type ConsumerOperation struct {

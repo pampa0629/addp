@@ -12,6 +12,11 @@
     <el-descriptions-item v-if="impact?.protocol_fingerprints?.ogc_features" :label="t('service.consumerImpact.ogcFingerprint')">
       <code>{{ impact.protocol_fingerprints.ogc_features }}</code>
     </el-descriptions-item>
+    <el-descriptions-item v-if="impact?.protocol_capabilities" :label="t('service.consumerImpact.capabilities')">
+      <div v-for="(capability, protocol) in impact.protocol_capabilities" :key="protocol">
+        <code>{{ protocol }}</code> · {{ capability.version }} · <code>{{ capability.path }}</code>
+      </div>
+    </el-descriptions-item>
     <el-descriptions-item :label="t('service.consumerImpact.address')">
       {{ t(impact?.address_stable ? 'service.consumerImpact.addressStable' : 'service.consumerImpact.addressMayChange') }}
     </el-descriptions-item>

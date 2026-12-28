@@ -330,12 +330,16 @@ func BuildQueryConsumerDescriptor(service *models.QueryService, supportsContains
 		InputContract: input, OutputContract: output,
 	}
 	descriptor.ProtocolFingerprints = map[string]string{"rest_api": fingerprint}
+	descriptor.ProtocolCapabilities = map[string]models.ConsumerProtocolCapability{
+		"rest_api": {Version: "v1", Path: operation.Path, Fingerprint: fingerprint},
+	}
 	if service.IsOGCFeaturesEnabled() {
 		ogc, err := BuildOGCConsumerDescriptor(service, supportsContains)
 		if err != nil {
 			return nil, err
 		}
 		descriptor.ProtocolFingerprints["ogc_features"] = ogc.ContractFingerprint
+		descriptor.ProtocolCapabilities["ogc_features"] = ogc.ProtocolCapabilities["ogc_features"]
 	}
 	descriptor.ContractFingerprint, err = protocolContractFingerprint(descriptor.ProtocolFingerprints)
 	if err != nil {
@@ -402,7 +406,7 @@ func BuildOGCConsumerDescriptor(service *models.QueryService, supportsContains b
 	if service.PublicAccess {
 		accessMode = "public"
 	}
-	return &models.ConsumerDescriptor{SchemaVersion: models.ConsumerDescriptorSchemaVersion, Ref: models.ConsumerServiceReference{ServiceType: models.ConsumerServiceTypeQuery, ServiceID: service.ID}, Title: service.Title, Description: service.Description, Status: "active", AccessMode: accessMode, ContractFingerprint: fingerprint, ProtocolFingerprints: map[string]string{"ogc_features": fingerprint}, Operations: []models.ConsumerOperation{operation}, InputContract: input, OutputContract: output}, nil
+	return &models.ConsumerDescriptor{SchemaVersion: models.ConsumerDescriptorSchemaVersion, Ref: models.ConsumerServiceReference{ServiceType: models.ConsumerServiceTypeQuery, ServiceID: service.ID}, Title: service.Title, Description: service.Description, Status: "active", AccessMode: accessMode, ContractFingerprint: fingerprint, ProtocolFingerprints: map[string]string{"ogc_features": fingerprint}, ProtocolCapabilities: map[string]models.ConsumerProtocolCapability{"ogc_features": {Version: "1.0", Path: operation.Path, Fingerprint: fingerprint}}, Operations: []models.ConsumerOperation{operation}, InputContract: input, OutputContract: output}, nil
 }
 
 // ValidateOGCConsumerContract validates OGC Features before persistence assigns
@@ -632,6 +636,8 @@ func BuildQueryConsumerImpact(service *models.QueryService) models.QueryConsumer
 	}
 	digest := sha256.Sum256(payload)
 	impact.ContractFingerprint = "sha256:" + hex.EncodeToString(digest[:])
+	impact.ProtocolFingerprints = descriptor.ProtocolFingerprints
+	impact.ProtocolCapabilities = descriptor.ProtocolCapabilities
 	return impact
 }
 
