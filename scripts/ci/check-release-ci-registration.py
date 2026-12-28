@@ -231,13 +231,17 @@ def validate_registration(repository: Path) -> list[str]:
 
     selection_when = re.search(r"(?m)^    if: (.+)$", selection_job)
     selection_guard = selection_job.partition("      - name: Validate required gate selections\n")[2]
-    if not all(fragment in selection_guard for fragment in (
+    # Scope the validation to this step. Later selection steps may legitimately
+    # use `if:` or `continue-on-error`, and must not weaken the required-output
+    # guard above.
+    selection_validation = selection_guard.split("\n      - name: ", 1)[0]
+    if not all(fragment in selection_validation for fragment in (
         "ADDP_CI_CLI_SELECTED: ${{ steps.cli.outputs.run }}",
         "ADDP_CI_IAM_SELECTED: ${{ steps.system.outputs.run }}",
         'for selected in "$ADDP_CI_CLI_SELECTED" "$ADDP_CI_IAM_SELECTED"; do',
         'if [[ "$selected" != true && "$selected" != false ]]; then',
         "exit 1",
-    )) or re.search(r"(?m)^        (?:if|continue-on-error):", selection_guard):
+    )) or re.search(r"(?m)^        (?:if|continue-on-error):", selection_validation):
         errors.append("selection must reject missing or invalid required gate outputs")
     for job_id, gate_name, owner, evidence in (
         ("cli-product-macos", "CLI product gate (macOS Keychain)", "cli", (
