@@ -69,7 +69,7 @@ scripts/dev/
 1. 检查 Go 依赖（`go mod tidy`，可跳过）。
 2. 检查核心 Infra；未就绪时调用 `scripts/infra/up.sh`，已就绪则复用。所选观测能力异常单独报告，业务继续启动但命令返回非零；显式执行 `up.sh` 才应用设施配置或修复观测设施。
 3. 解析实际开发端口并保存到 `.dev-state/ports.env`；启动 System 和所选模块 Backend，各模块 Backend `/health/ready` 成功后启动其 Worker。
-4. 启动显式选择的 Runtime、Copilot 和 Agent，全部成功后启动 Gateway 与前端。无参数全量启动包含默认 Runtime；Engine Runtime 按各自协议检查 `/health`。
+4. 启动显式选择的 Runtime、Copilot 和 Agent。Copilot、Agent、Knowledge 等应用后端失败会阻断 Gateway 与前端；GeoPython、Spark、DuckDB、Document、Model3D、PointCloud、Jupyter、Math、SuperMap 和 AI Workflow 等可选 Runtime 失败时保留失败记录并继续启动 Gateway 与前端，便于页面诊断其他模块。失败记录写入 `.dev-state/runtime-failures`，不能把该文件存在视为 Runtime 就绪。无参数全量启动包含默认 Runtime；Engine Runtime 按各自协议检查 `/health`。
 5. 输出本次服务清单、实际访问地址与 PID。
 
 本地无参数或 `-all` 启动只恢复符合条件的既有采集来源，并输出只读监控摘要。局部模块启动和 Hosted 精确进程入口跳过采集恢复与摘要。单独恢复主机来源须显式选择主机作用域并核验安装证明。启动阶段报错时按当次原输出排查，实际采样与主机关联须在 Monitor 核对。[采集恢复与监控摘要](../../docs/guide/addp部署和开发步骤.md#startup-source-recovery) · [启动观测失败排查](../infra/docs/指标中心与来源.md#startup-observation-stage-failures)

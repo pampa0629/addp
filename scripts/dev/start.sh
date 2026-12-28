@@ -2306,7 +2306,27 @@ start_selected_runtimes() {
   )
   local task name flag pidvar pidfile
   local task_pids=()
+  local task_names=()
   local started=$SECONDS
+  local runtime_failures_file="$ROOT_DIR/.dev-state/runtime-failures"
+  local required_failure=0 optional_failure=0 index exit_code
+
+  # Native workflow runtimes are optional capabilities of the development
+  # environment.  Their failure must remain visible, but it must not prevent
+  # Gateway and the selected frontends from becoming available.  Python
+  # backends remain part of the selected application surface and therefore
+  # keep the existing startup barrier.
+  runtime_is_optional() {
+    case "$1" in
+      duckdb|geopython|math|model3d|pointcloud|document|ai|supermap|spark|jupyter)
+        return 0 ;;
+      *)
+        return 1 ;;
+    esac
+  }
+
+  mkdir -p "$(dirname "$runtime_failures_file")" || return 1
+  rm -f "$runtime_failures_file" || return 1
 
   echo "并行启动 Runtime/Python 服务..."
   for task in "${tasks[@]}"; do
@@ -2320,13 +2340,31 @@ start_selected_runtimes() {
       "start_runtime_${name}"
       echo "✓ Runtime/Python ${name} 完成 ($((SECONDS - task_started))s)"
     ) &
+    task_names+=("$name")
     task_pids+=("$!")
   done
 
-  if [ "${#task_pids[@]}" -gt 0 ] &&
-     ! addp_wait_for_parallel_tasks "Runtime/Python 启动" "${task_pids[@]}"; then
-    echo "✗ Runtime/Python 启动失败，停止后续 Gateway/前端启动" >&2
+  for index in "${!task_pids[@]}"; do
+    if wait "${task_pids[$index]}"; then
+      continue
+    else
+      exit_code=$?
+    fi
+    name="${task_names[$index]}"
+    if runtime_is_optional "$name"; then
+      optional_failure=1
+      printf '%s\texit=%s\n' "$name" "$exit_code" >> "$runtime_failures_file"
+      echo "⚠ Runtime/Python ${name} 启动失败 (PID: ${task_pids[$index]}, 退出码: ${exit_code})，继续启动 Gateway/前端；详情见 ${runtime_failures_file}" >&2
+    else
+      required_failure=1
+      echo "✗ Runtime/Python ${name} 启动失败 (PID: ${task_pids[$index]}, 退出码: ${exit_code})，停止后续 Gateway/前端启动" >&2
+    fi
+  done
+  if [ "$required_failure" -ne 0 ]; then
     return 1
+  fi
+  if [ "$optional_failure" -ne 0 ]; then
+    echo "⚠ 一个或多个可选 Runtime/Python 服务未就绪，Gateway/前端将继续启动" >&2
   fi
   for task in "${tasks[@]}"; do
     IFS='|' read -r name flag pidvar pidfile <<< "$task"
