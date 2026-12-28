@@ -30,7 +30,10 @@ export function normalizeMapServiceSummary(raw) {
     throw new TypeError('map service summary ref is invalid')
   }
 
-  const state = String(raw.consumption_state ?? raw.consumptionState ?? raw.status ?? 'unavailable')
+  // Service Consumer Catalog currently returns only resources authorized for
+  // the caller. An omitted state therefore represents the authorized catalog
+  // projection. Future request-state projections may provide the field.
+  const state = String(raw.consumption_state ?? raw.consumptionState ?? raw.status ?? 'authorized')
   return {
     ref: { service_type: serviceType, service_id: serviceId },
     title: String(raw.title ?? '').trim(),

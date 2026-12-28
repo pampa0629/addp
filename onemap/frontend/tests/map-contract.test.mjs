@@ -67,3 +67,11 @@ test('map adapter rejects malformed references and malformed list responses', as
   const adapter = createMapServiceAdapter({ listServices: () => ({}) })
   await assert.rejects(adapter.listServices(), /must be an array/)
 })
+
+test('map adapter treats an authorized consumer summary without state as authorized', () => {
+  const summary = normalizeMapServiceSummary({
+    ref: { service_type: 'tile', service_id: 18 },
+    title: '默认授权服务',
+  })
+  assert.equal(summary.consumptionState, 'authorized')
+})
