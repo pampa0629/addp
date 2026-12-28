@@ -10,7 +10,7 @@ macOS 安装示例为 `brew install python@3.12 gdal mdbtools pkg-config`。GDAL
 
 标准入口创建独立 `engines/geopython-workflow/venv` 并同步完整依赖。GDAL 绑定可加载且与 `gdal-config --version` 一致时复用；失效时通过既有安装锁、禁用缓存，从源码重建匹配版本的绑定，不升级其他依赖。资源派生与绑定修复统一由 [gdal-env.sh](../../../scripts/dev/gdal-env.sh) 实现。
 
-macOS 原生开发使用 Gunicorn 的 `sync` worker（单进程、单线程）。NumPy 2.x 在 macOS 的 `gthread` worker fork 后初始化 `longdouble` 时会失败，表现为 `Could not parse python long as longdouble`。Linux 和产品镜像继续使用 `gthread` worker 及四线程配置。
+macOS 原生开发使用 Werkzeug 的单进程 WSGI 服务，不经过 Gunicorn fork。NumPy 2.x 在 macOS 的 fork 子进程中初始化 `longdouble` 可能失败，表现为 `Could not parse python long as longdouble`，即使同一虚拟环境直接导入正常。Linux 和产品镜像继续使用 Gunicorn `gthread` worker 及四线程配置。
 
 从仓库根目录使用标准启动入口：
 
