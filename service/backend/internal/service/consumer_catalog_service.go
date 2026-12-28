@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/client"
 	"github.com/addp/common/datatype"
 	commonmodels "github.com/addp/common/models"
@@ -26,6 +27,11 @@ type consumerQueryServiceRepository interface {
 	MigrateInvalidQueryServiceConsumerContracts(validate func(*models.QueryService) error) (int64, error)
 }
 
+type consumerTileServiceRepository interface {
+	ListConsumerTileServices(filter models.ConsumerServiceListFilter) ([]models.TileService, int64, error)
+	GetConsumerTileServiceByID(tenantID, serviceID uint, actor models.ServiceActor) (*models.TileService, error)
+}
+
 type consumerEngineClient interface {
 	GetEngineForTenant(context.Context, uint, uint) (*commonmodels.Engine, error)
 }
@@ -34,10 +40,11 @@ type ConsumerCatalogService struct {
 	publishedOrigin string
 	systemClient    consumerEngineClient
 	repo            consumerQueryServiceRepository
+	tileRepo        consumerTileServiceRepository
 }
 
-func NewConsumerCatalogService(repo *repository.QueryServiceRepository, systemClient *client.SystemClient, publishedOrigin string) *ConsumerCatalogService {
-	return &ConsumerCatalogService{repo: repo, systemClient: systemClient, publishedOrigin: publishedOrigin}
+func NewConsumerCatalogService(repo *repository.QueryServiceRepository, tileRepo *repository.TileServiceRepository, systemClient *client.SystemClient, publishedOrigin string) *ConsumerCatalogService {
+	return &ConsumerCatalogService{repo: repo, tileRepo: tileRepo, systemClient: systemClient, publishedOrigin: publishedOrigin}
 }
 
 func (s *ConsumerCatalogService) ListQueryServices(ctx context.Context, filter models.ConsumerServiceListFilter) ([]models.ConsumerServiceSummary, int64, error) {
@@ -80,6 +87,148 @@ func (s *ConsumerCatalogService) GetQueryService(ctx context.Context, tenantID, 
 	}
 	descriptor.PublishedOrigin = s.publishedOrigin
 	return descriptor, nil
+}
+
+func (s *ConsumerCatalogService) ListTileServices(ctx context.Context, filter models.ConsumerServiceListFilter) ([]models.ConsumerServiceSummary, int64, error) {
+	if s.tileRepo == nil {
+		return []models.ConsumerServiceSummary{}, 0, nil
+	}
+	services, total, err := s.tileRepo.ListConsumerTileServices(filter)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list consumer tile services: %w", err)
+	}
+	result := make([]models.ConsumerServiceSummary, len(services))
+	for index := range services {
+		descriptor, err := BuildTileConsumerDescriptor(&services[index])
+		if err != nil {
+			return nil, 0, err
+		}
+		result[index] = models.ConsumerServiceSummary{
+			Ref: descriptor.Ref, Title: descriptor.Title, Description: descriptor.Description,
+			AccessMode: descriptor.AccessMode, OutputKind: models.ConsumerOutputKindTile,
+			ContractFingerprint: descriptor.ContractFingerprint,
+		}
+	}
+	return result, total, nil
+}
+
+func (s *ConsumerCatalogService) GetTileService(ctx context.Context, tenantID, serviceID uint, actor models.ServiceActor) (*models.ConsumerDescriptor, error) {
+	if s.tileRepo == nil {
+		return nil, commonapi.ErrNotFound
+	}
+	service, err := s.tileRepo.GetConsumerTileServiceByID(tenantID, serviceID, actor)
+	if err != nil {
+		return nil, err
+	}
+	return BuildTileConsumerDescriptor(service)
+}
+
+// BuildTileConsumerDescriptor projects only stable map consumption facts.
+// Service names and layer identifiers are protocol route identifiers, while
+// source configuration, engine IDs, physical paths and credentials remain
+// private to Service.
+func BuildTileConsumerDescriptor(service *models.TileService) (*models.ConsumerDescriptor, error) {
+	if service == nil || service.ID == 0 || service.Status != "active" {
+		return nil, fmt.Errorf("%w: tile service is not consumable", ErrInvalidConsumerContract)
+	}
+	protocols := tileConsumerProtocols(service)
+	if len(protocols) == 0 {
+		return nil, fmt.Errorf("%w: tile protocols are missing", ErrInvalidConsumerContract)
+	}
+	layers := make([]models.TileConsumerLayer, 0, len(service.Layers))
+	for _, layer := range service.Layers {
+		if !layer.Enabled || strings.TrimSpace(layer.LayerName) == "" {
+			continue
+		}
+		layers = append(layers, models.TileConsumerLayer{
+			Identifier: layer.LayerName, Title: layer.Title, Description: layer.Description,
+		})
+	}
+	if len(layers) == 0 {
+		return nil, fmt.Errorf("%w: enabled tile layers are missing", ErrInvalidConsumerContract)
+	}
+	if service.DefaultSRID <= 0 {
+		return nil, fmt.Errorf("%w: tile CRS is missing", ErrInvalidConsumerContract)
+	}
+	extent, err := tileConsumerExtent(service.Extent)
+	if err != nil {
+		return nil, err
+	}
+	tile := &models.TileConsumerContract{
+		Authorization: models.ConsumerAuthorizationAuthorized,
+		CRS:           models.TileConsumerCRS{SRID: service.DefaultSRID, CRSRef: fmt.Sprintf("EPSG:%d", service.DefaultSRID)},
+		Extent:        extent, RenderModes: []string{"2d"}, Protocols: protocols, Layers: layers,
+	}
+	fingerprint, err := tileContractFingerprint(tile)
+	if err != nil {
+		return nil, err
+	}
+	return &models.ConsumerDescriptor{
+		SchemaVersion: models.ConsumerDescriptorSchemaVersion,
+		Ref:           models.ConsumerServiceReference{ServiceType: models.ConsumerServiceTypeTile, ServiceID: service.ID},
+		Title:         service.Title, Description: service.Description, Status: "active", AccessMode: "private",
+		ContractFingerprint: fingerprint, Tile: tile,
+	}, nil
+}
+
+func tileConsumerProtocols(service *models.TileService) []models.TileConsumerProtocol {
+	result := make([]models.TileConsumerProtocol, 0, 2)
+	if service.IsXYZEnabled() {
+		result = append(result, models.TileConsumerProtocol{
+			Name: "xyz", RenderMode: "2d", Format: "application/vnd.mapbox-vector-tile",
+			PathTemplate: fmt.Sprintf("/tiles/%s/{layer_name}/{z}/{x}/{y}.mvt", service.ServiceName),
+		})
+	}
+	if service.IsOGCTilesEnabled() {
+		result = append(result, models.TileConsumerProtocol{
+			Name: "ogc_tiles", RenderMode: "2d", Format: "application/vnd.mapbox-vector-tile", TileMatrixSet: "WebMercatorQuad",
+			PathTemplate: fmt.Sprintf("/ogc/tiles/%s/tiles/{layer_name}/WebMercatorQuad/{z}/{y}/{x}", service.ServiceName),
+		})
+	}
+	return result
+}
+
+func tileConsumerExtent(raw models.JSONB) ([]float64, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	extentValue := raw["extent"]
+	if extentValue == nil {
+		if spatial, ok := raw["spatial"].(map[string]interface{}); ok {
+			extentValue = spatial["extent"]
+		}
+	}
+	if extentValue == nil {
+		return nil, nil
+	}
+	values := make([]float64, 0, 4)
+	switch rawArray := extentValue.(type) {
+	case []interface{}:
+		for _, item := range rawArray {
+			number, ok := item.(float64)
+			if !ok {
+				return nil, fmt.Errorf("%w: tile extent contains a non-number", ErrInvalidConsumerContract)
+			}
+			values = append(values, number)
+		}
+	case []float64:
+		values = append(values, rawArray...)
+	default:
+		return nil, fmt.Errorf("%w: tile extent must be an array", ErrInvalidConsumerContract)
+	}
+	if len(values) != 4 {
+		return nil, fmt.Errorf("%w: tile extent must contain four values", ErrInvalidConsumerContract)
+	}
+	return values, nil
+}
+
+func tileContractFingerprint(tile *models.TileConsumerContract) (string, error) {
+	payload, err := json.Marshal(tile)
+	if err != nil {
+		return "", fmt.Errorf("%w: encode tile fingerprint payload: %v", ErrInvalidConsumerContract, err)
+	}
+	digest := sha256.Sum256(payload)
+	return "sha256:" + hex.EncodeToString(digest[:]), nil
 }
 
 func BuildQueryConsumerDescriptor(service *models.QueryService, supportsContains bool) (*models.ConsumerDescriptor, error) {
