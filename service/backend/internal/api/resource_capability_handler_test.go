@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -175,6 +176,48 @@ func TestResourceCapabilityHandlerUsesTenantContextForSystemEngine(t *testing.T)
 	}
 	if got := tokenProvider.tenantID.Load(); got != 7 {
 		t.Fatalf("System service token tenant ID = %d, want 7", got)
+	}
+}
+
+func TestSQLOutputContractRejectsNonReadOnlySQLBeforeEngineLookup(t *testing.T) {
+	t.Parallel()
+	gin.SetMode(gin.TestMode)
+
+	var lookups atomic.Int32
+	systemServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lookups.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer systemServer.Close()
+
+	handler := NewResourceCapabilityHandler(commonClient.NewSystemClient(systemServer.URL, nil), nil)
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		if err := commonAuth.SetAuthContextForGin(c, testTenantUserAuthContext(t, 7)); err != nil {
+			t.Fatal(err)
+		}
+		c.Next()
+	})
+	router.POST("/sql/output-contract", handler.GetSQLOutputContract)
+
+	for _, sql := range []string{"DROP TABLE sensitive", "SELECT 1; DROP TABLE sensitive"} {
+		t.Run(sql, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			request := httptest.NewRequest(
+				http.MethodPost,
+				"/sql/output-contract",
+				bytes.NewBufferString(fmt.Sprintf(`{"engine_id":3,"sql":%q}`, sql)),
+			)
+			request.Header.Set("Content-Type", "application/json")
+			router.ServeHTTP(response, request)
+
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want %d, body = %s", response.Code, http.StatusBadRequest, response.Body.String())
+			}
+		})
+	}
+	if got := lookups.Load(); got != 0 {
+		t.Fatalf("System engine lookups = %d, want 0 for rejected SQL", got)
 	}
 }
 
