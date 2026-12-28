@@ -1151,9 +1151,13 @@ func (s *WorkflowEngineService) deriveWorkflowAccessPlan(
 		if err := requireWorkflowStorageOperation(engine, "write"); err != nil {
 			return nil, err
 		}
+		requestedWriteMode, err := normalizeWorkflowRequestedWriteMode(stringParam(params, "write_mode"))
+		if err != nil {
+			return nil, fmt.Errorf("resolve target: %w", err)
+		}
 		target, targetLocator, err = workflowaccess.ResolveTarget(workflowaccess.ResourceSpec{
 			Engine: engine, Locator: parent, Kind: spec.TargetKind, Format: targetFormat, Name: name,
-			WriteMode: stringParam(params, "write_mode"), ContentType: contentType,
+			RequestedWriteMode: requestedWriteMode, ContentType: contentType,
 			Metadata: commonModels.JSONMap{"parent_locator": parentURI, "engine_id": parent.EngineID},
 		})
 		if err != nil {
@@ -1215,6 +1219,21 @@ func (s *WorkflowEngineService) deriveWorkflowAccessPlan(
 		produced.Locator = (&resourcetree.ResourceLocator{EngineID: produced.EngineID, Type: resourcetree.TypePrefix, Path: produced.Path}).ToURI()
 	}
 	return []WorkflowProducedTarget{produced}, nil
+}
+
+// normalizeWorkflowRequestedWriteMode accepts the public workflow contract
+// while keeping existing saved definitions that used the provider action
+// "replace" executable. The conversion is deliberately kept at the Develop
+// boundary so providers only ever receive the physical create/replace mode.
+func normalizeWorkflowRequestedWriteMode(value string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", workflowaccess.UserWriteModeCreate:
+		return workflowaccess.UserWriteModeCreate, nil
+	case workflowaccess.UserWriteModeOverwrite, workflowaccess.WriteModeReplace:
+		return workflowaccess.UserWriteModeOverwrite, nil
+	default:
+		return "", fmt.Errorf("write_mode must be create or overwrite")
+	}
 }
 
 func requireTenantBusinessEngine(engine *commonModels.Engine, tenantID uint, label string) error {
