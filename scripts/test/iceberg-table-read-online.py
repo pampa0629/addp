@@ -273,7 +273,10 @@ def parquet_inventory():
     parquet = {entry["key"] for entry in objects if entry["key"].endswith(".parquet") and entry["size"] > 0}
     table = read("table.json")
     data_prefixes = {table["metadata"].removeprefix(f"s3://{BUCKET}/").split("/metadata/")[0] + "/data/"}
-    decimal_prefix = f"{BUCKET}/warehouse/science/decimal_stats/data/"
+    # S3 inventory keys are bucket-relative. Keep the same shape as the
+    # metadata-derived observations prefix above, otherwise the Decimal table
+    # shards are reported as unrelated Parquet files.
+    decimal_prefix = "warehouse/science/decimal_stats/data/"
     ice_files = {key for key in parquet if any(key.startswith(prefix) for prefix in data_prefixes | {decimal_prefix})}
     check(len(ice_files) >= 1 and parquet == expected | ice_files,
           f"unexpected physical Parquet inventory: {sorted(parquet)}")
