@@ -26,7 +26,10 @@
       "latestAssets": "Latest Published",
       "viewAll": "View All →",
       "noAssets": "No published assets",
-      "countUnit": "{count}"
+      "countUnit": "{count}",
+      "onemapEntryTitle": "OneMap",
+      "onemapEntryDescription": "View authorized map and spatial services in the standalone map application",
+      "openOnemap": "Open OneMap"
     },
     "myApplications": {
       "title": "My Applications & Authorizations",
