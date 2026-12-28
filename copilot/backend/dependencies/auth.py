@@ -2,7 +2,7 @@ import httpx
 from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from addp_common.auth import AuthorizationContext, allows_delegated_tool, allows_permissions, resolve_authorization_context
+from addp_common.auth import AuthorizationContext, allows_permissions, resolve_authorization_context
 from config import settings
 
 
@@ -117,6 +117,28 @@ def require_permissions(*required_permissions: str):
 
 
 def require_tool_user(audience: str, scope: str, *required_permissions: str):
+    def _accepts_user_token(context: AuthorizationContext) -> bool:
+        if context.token_type == "first_party_access_token":
+            return (
+                context.scope_mode == "unrestricted"
+                and not context.scopes
+                and context.audiences == ("addp.api",)
+            )
+        if context.token_type == "oauth_access_token":
+            return (
+                context.scope_mode == "restricted"
+                and context.audiences == ("addp.api",)
+                and ("addp.api" in context.scopes or scope in context.scopes)
+            )
+        if context.token_type == "delegated_access_token":
+            return (
+                len(context.audiences) == 1
+                and context.audiences[0] == audience
+                and context.scopes == (scope,)
+                and all((context.delegated_by_client_id, context.agent_run_id, context.tool_call_id))
+            )
+        return False
+
     async def dependency(
         credentials: HTTPAuthorizationCredentials = Depends(bearer_auth),
         accept_language: str | None = Header(default=None, alias="Accept-Language"),
@@ -132,9 +154,7 @@ def require_tool_user(audience: str, scope: str, *required_permissions: str):
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=_message(accept_language, "委托令牌权限不足", "Delegated token has insufficient permission"),
             )
-        if not allows_delegated_tool(context, audience, (scope,)) or not allows_permissions(
-            context, tuple(required_permissions)
-        ):
+        if not _accepts_user_token(context) or not allows_permissions(context, tuple(required_permissions)):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=_message(accept_language, "委托令牌权限不足", "Delegated token has insufficient permission"),
