@@ -11,6 +11,9 @@ import (
 // createDevelopExecution strips the reserved namespace from caller-owned config
 // before freezing only a real local enqueue phase.
 func createDevelopExecution(ctx context.Context, repo *execution.TaskExecutionRepository, item *execution.TaskExecution) error {
+	if err := freezeWorkflowWriteContract(item); err != nil {
+		return err
+	}
 	config := make(models.JSONMap, len(item.ExecutionConfig))
 	for key, value := range item.ExecutionConfig {
 		if key != execution.ObservabilityKey {
