@@ -588,7 +588,7 @@ case "$1 $2" in
     "compose --env-file") echo oceanbase/oceanbase-ce:4.4.2-lts@sha256:"$(printf '%064d' 0)" ;;
     "image inspect") echo arm64 ;;
     "network create") echo owned-network ;;
-    "run --pull") exit 42 ;;
+    "run --init"*) exit 42 ;;
     "network rm"|"volume ls"|"network ls"|"ps -aq") ;;
     *) exit 77 ;;
 esac
