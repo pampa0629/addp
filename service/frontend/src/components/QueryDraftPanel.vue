@@ -29,6 +29,7 @@
             <li v-if="review.impact.removed_output_fields?.length">{{ text('removedOutputFields', { fields: review.impact.removed_output_fields.join(', ') }) }}</li>
           </ul>
         </el-alert>
+        <el-alert v-else-if="review.impact" type="success" :closable="false" :title="text('contractUnchanged')" />
         <el-checkbox v-for="entry in checks" :key="entry.key" v-model="confirmed[entry.key]" :disabled="missing">
           {{ entry.label }}
         </el-checkbox>
