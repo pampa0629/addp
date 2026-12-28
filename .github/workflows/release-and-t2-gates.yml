@@ -44,13 +44,14 @@ on:
 permissions:
   contents: read
 
-# Keep push, schedule and manual evidence independent. For pull requests, only
-# the latest first-attempt run for the same PR may occupy this workflow's queue.
+# A newer main push supersedes an older main push. Tag, schedule and manual
+# evidence remain independent. For pull requests, only the latest first-attempt
+# run for the same PR may occupy this workflow's queue.
 # GitHub retains cancelled run logs, and required checks are evaluated on the
 # current PR head rather than the superseded SHA.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('release-t2-pr-{0}', github.event.pull_request.number) || format('release-t2-run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.event_name == 'pull_request' && format('release-t2-pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'release-t2-main') || format('release-t2-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   selection:
