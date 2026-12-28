@@ -11,15 +11,30 @@ from unittest.mock import patch
 import httpx
 import psycopg
 from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
 from migrations import migrate_database
 from provision import install_database, install_search, provision
 from search import SearchIndex
 
 
+def isolated_install_dsn():
+    """Return a DSN only when role creation is isolated from shared test DBs."""
+    dsn = os.getenv("KNOWLEDGE_POSTGRES_TEST_DSN")
+    if not dsn:
+        return None
+    try:
+        database = conninfo_to_dict(dsn).get("dbname")
+    except (TypeError, ValueError):
+        return None
+    if database in {"addp_test", "addp_iam_test"}:
+        return None
+    return dsn
+
+
 class TestInstaller(unittest.IsolatedAsyncioTestCase):
-    @unittest.skipUnless(os.getenv("KNOWLEDGE_POSTGRES_TEST_DSN"), "requires disposable PostgreSQL")
+    @unittest.skipUnless(isolated_install_dsn(), "requires isolated disposable PostgreSQL for role installation")
     def test_private_tables_and_runtime_grants(self):
-        with psycopg.connect(os.environ["KNOWLEDGE_POSTGRES_TEST_DSN"], autocommit=True) as db:
+        with psycopg.connect(isolated_install_dsn(), autocommit=True) as db:
             with db.transaction(force_rollback=True):
                 install_database(db, secrets.token_hex(32))
                 with self.assertRaises(psycopg.errors.DuplicateObject), db.transaction():

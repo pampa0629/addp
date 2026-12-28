@@ -1759,6 +1759,11 @@ class RuntimeSelectionTest(unittest.TestCase):
 
     def test_scoped_database_modules_match_installer_and_runtime_services(self):
         base = {"console", "nginx", "gateway", "system-backend", "meta-backend", "meta-worker", "meta-frontend"}
+        # OneMap is a full-platform frontend. The system-meta-gateway scope
+        # intentionally omits that standalone application, so compare the
+        # selected module model with the full model after removing this
+        # documented full-scope-only service.
+        full_scope_only = {"onemap-frontend"}
         entry = (ROOT / "scripts/test/compose-mysql-platform-online.sh").read_text()
         selection = entry.split("export ADDP_DEPLOYMENT_SCOPE=", 1)[1].split("\nesac", 1)[0]
         all_modules = subprocess.check_output(
@@ -1777,6 +1782,7 @@ class RuntimeSelectionTest(unittest.TestCase):
                 expected = base | {f"{m}-{part}" for m in modules.split(",") if m for part in ("backend", "frontend")}
                 expected.discard("copilot-frontend")
                 expected.discard("knowledge-backend")
+                expected.discard("onemap-backend")
                 if "quality" in modules.split(","):
                     expected.add("quality-worker")
                 if "transfer" in modules.split(","):
@@ -1792,14 +1798,16 @@ class RuntimeSelectionTest(unittest.TestCase):
                     full_env = release.release_environment(dict(env, ADDP_DEPLOYMENT_SCOPE="full", ADDP_DEPLOYMENT_MODULES="",
                                                                  ADDP_INFRA_DATABASE_PROVIDER="postgres"),
                                                            "fixture", "registry.invalid", "linux/amd64")
-                    self.assertEqual(set(model), set(release.compose_model("platform", full_env)))
+                    full_model = set(release.compose_model("platform", full_env))
+                    self.assertTrue(full_scope_only <= full_model)
+                    self.assertEqual(set(model), full_model - full_scope_only)
                     schemas = subprocess.check_output(["bash", "-ec", """
 source scripts/infra/platform-database.sh
 collect_database_schema() { printf '%s\n' "$1"; }
 printf 'system\ncommon\n'
 addp_prepare_selected_databases collect_database_schema "$1"
 """, "_", "\n".join(model)], cwd=ROOT, text=True).splitlines()
-                    expected_schemas = (set(all_modules.split(",")) | {"common", "meta", "gateway"}) - {"knowledge", "portal"}
+                    expected_schemas = (set(all_modules.split(",")) | {"common", "meta", "gateway"}) - {"knowledge", "onemap", "portal"}
                     self.assertCountEqual(schemas, expected_schemas)
                     installed_services = {"gateway" if schema == "gateway" else f"{schema}-backend"
                                           for schema in schemas if schema != "common"}

@@ -95,6 +95,7 @@ echo "   适用于 Codex 等命令结束后会回收后台进程的托管执行�
 echo "   按 Ctrl+C 退出并停止开发服务。"
 
 while true; do
-  sleep 3600 &
+  addp_process_keepalive_requests
+  sleep 1 &
   wait $!
 done

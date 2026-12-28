@@ -74,6 +74,9 @@ addp_require_node_runtime || exit 1
 
 cd "${ROOT_DIR}"
 source "${SCRIPT_DIR}/lifecycle-lock.sh"
+if addp_delegate_keepalive_operation restart "$@"; then
+  exit "${ADDP_LIFECYCLE_DELEGATED_RESULT:-1}"
+fi
 addp_acquire_lifecycle_lock restart "$@"
 
 # 加载 .env 配置

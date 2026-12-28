@@ -313,6 +313,98 @@ addp_read_lifecycle_lock_field() {
   sed -n "s/^${field}=//p" "$metadata_file" 2>/dev/null | head -n 1
 }
 
+addp_keepalive_request_root() {
+  printf '%s\n' "${ADDP_LIFECYCLE_STATE_DIR:-${ROOT_DIR}/.dev-state}/lifecycle-requests"
+}
+
+addp_delegate_keepalive_operation() {
+  local operation="$1"
+  shift || true
+  ADDP_LIFECYCLE_DELEGATED=0
+  ADDP_LIFECYCLE_DELEGATED_RESULT=1
+
+  # The keepalive owner processes requests itself.  Without this guard, the
+  # worker would enqueue the same request recursively instead of inheriting
+  # the owner's lock.
+  [ "${ADDP_LIFECYCLE_REQUEST_PROCESSING:-0}" = 1 ] && return 1
+  case "$operation" in
+    start|restart) ;;
+    *) return 1 ;;
+  esac
+
+  local lock_dir="${ROOT_DIR}/.dev-state/lifecycle.lock"
+  local metadata_file="$lock_dir/owner"
+  [ -d "$lock_dir" ] && [ -f "$metadata_file" ] || return 1
+  [ "$(addp_read_lifecycle_lock_field operation "$metadata_file")" = keepalive ] || return 1
+
+  local owner_pid
+  owner_pid=$(addp_read_lifecycle_lock_field pid "$metadata_file")
+  [ -n "$owner_pid" ] && ps -p "$owner_pid" >/dev/null 2>&1 || return 1
+  if [ "$owner_pid" = "${ADDP_LIFECYCLE_OWNER_PID:-}" ] &&
+     addp_process_is_descendant_of "$$" "$owner_pid"; then
+    return 1
+  fi
+
+  local request_root request_dir request_id arg
+  request_root=$(addp_keepalive_request_root)
+  mkdir -p "$request_root" || return 1
+  request_id="${$}-$(date +%s)-${RANDOM}"
+  request_dir="$request_root/$request_id"
+  mkdir "$request_dir" || return 1
+  {
+    printf '%s\n' "$operation"
+  } > "$request_dir/operation"
+  : > "$request_dir/args"
+  for arg in "$@"; do
+    printf '%s\n' "$arg" >> "$request_dir/args"
+  done
+  : > "$request_dir/pending"
+
+  ADDP_LIFECYCLE_DELEGATED=1
+  echo "⏳ 当前 keepalive 正在运行，已排队执行 ${operation} $*"
+  while [ ! -f "$request_dir/result" ]; do
+    if ! ps -p "$owner_pid" >/dev/null 2>&1; then
+      echo "✗ keepalive 在处理请求前已退出" >&2
+      ADDP_LIFECYCLE_DELEGATED_RESULT=1
+      return 0
+    fi
+    sleep 0.2
+  done
+
+  if [ -s "$request_dir/stdout" ]; then cat "$request_dir/stdout"; fi
+  if [ -s "$request_dir/stderr" ]; then cat "$request_dir/stderr" >&2; fi
+  ADDP_LIFECYCLE_DELEGATED_RESULT=$(cat "$request_dir/result" 2>/dev/null || printf '1')
+  return 0
+}
+
+addp_process_keepalive_requests() {
+  local request_root request_dir operation arg exit_code
+  local request_args=()
+  request_root=$(addp_keepalive_request_root)
+  [ -d "$request_root" ] || return 0
+  for request_dir in "$request_root"/*; do
+    [ -d "$request_dir" ] || continue
+    [ -f "$request_dir/pending" ] || continue
+    rm -f "$request_dir/pending"
+    operation=$(cat "$request_dir/operation" 2>/dev/null || true)
+    case "$operation" in
+      start|restart) ;;
+      *) printf '2\n' > "$request_dir/result"; continue ;;
+    esac
+    : > "$request_dir/stdout"
+    : > "$request_dir/stderr"
+    request_args=()
+    while IFS= read -r arg; do
+      request_args+=("$arg")
+    done < "$request_dir/args"
+    set +e
+    ADDP_LIFECYCLE_REQUEST_PROCESSING=1 "$ROOT_DIR/scripts/dev/$operation.sh" "${request_args[@]}" >"$request_dir/stdout" 2>"$request_dir/stderr"
+    exit_code=$?
+    set -e
+    printf '%s\n' "$exit_code" > "$request_dir/result"
+  done
+}
+
 addp_acquire_lifecycle_lock() {
   local operation="$1"
   shift || true
