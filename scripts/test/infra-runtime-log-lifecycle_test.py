@@ -69,6 +69,13 @@ class InfraRuntimeLogLifecycleTest(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.repo = self.root / "repository"
         shutil.copytree(ROOT / "scripts/infra", self.repo / "scripts/infra")
+        # The lifecycle entrypoint runs the production port preflight before
+        # starting an ENV=production stack. Keep that dependency inside the
+        # isolated fixture repository so the test observes the preflight
+        # result instead of failing with shell status 127.
+        (self.repo / "scripts/prod").mkdir(parents=True)
+        shutil.copy2(ROOT / "scripts/prod/security-preflight.sh",
+                     self.repo / "scripts/prod/security-preflight.sh")
         shutil.copytree(ROOT / "scripts/utils", self.repo / "scripts/utils")
         self.addCleanup(self.stop_discovery_observer)
         self.bin = self.root / "bin"
@@ -261,6 +268,12 @@ case "$1" in
         if has_arg build && has_arg runtime-log-observer && [[ "${MOCK_FAIL_LOG_BUILD:-}" == 1 ]]; then exit 71; fi
         if has_arg exec && has_arg redis; then
             printf '%s\n' PONG
+        elif has_arg config && has_arg json; then
+            # security-preflight.sh consumes the rendered Compose document
+            # before the lifecycle assertions run. A minimal service keeps
+            # the fixture focused on lifecycle behavior while satisfying the
+            # preflight's non-empty configuration contract.
+            printf '%s\n' '{"services":{"postgres":{}}}'
         elif has_arg config && has_arg --images; then
             printf '%s\n' fixture-owned-image
         fi
