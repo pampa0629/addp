@@ -165,9 +165,15 @@ func (h *Handler) createConsumerApplication(c *gin.Context) {
 	if !commonAPI.BindJSON(c, &request) {
 		return
 	}
-	application, err := h.applicationSvc.Create(
+	membershipID := int64(0)
+	if session, exists := commonAuth.AuthSessionContextFromGin(c); exists && session.TenantMembershipID != nil {
+		if parsed, parseErr := strconv.ParseInt(*session.TenantMembershipID, 10, 64); parseErr == nil && parsed > 0 {
+			membershipID = parsed
+		}
+	}
+	application, err := h.applicationSvc.CreateForMembership(
 		commonAuth.GetTenantID(c),
-		int64(commonAuth.GetUserID(c)),
+		int64(commonAuth.GetUserID(c)), membershipID,
 		&service.CreateApplicationReq{AssetID: assetID, Reason: request.Reason, DurationDay: request.DurationDay},
 	)
 	if err != nil {

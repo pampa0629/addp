@@ -6091,6 +6091,134 @@ const docTemplateservice = `{
                 ]
             }
         },
+        "/runtime/resource-grants/query/{source_identity}": {
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Service Resource Grants"
+                ],
+                "summary": "履约 Asset 查询服务授权 | Fulfill an Asset query service grant",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Asset Authorization ID",
+                        "name": "source_identity",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "查询服务授权目标 | Query service grant target",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_service_internal_models.AssetQueryResourceGrantRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_service_internal_models.AssetQueryResourceGrantResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.resource_grant.create"
+                ]
+            },
+            "delete": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Service Resource Grants"
+                ],
+                "summary": "撤销 Asset 查询服务授权 | Revoke an Asset query service grant",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Asset Authorization ID",
+                        "name": "source_identity",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "查询服务授权目标 | Query service grant target",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_service_internal_models.AssetQueryResourceGrantRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_service_internal_models.AssetQueryResourceGrantResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.resource_grant.revoke"
+                ]
+            }
+        },
         "/serving-engines": {
             "get": {
                 "produces": [
@@ -7873,6 +8001,67 @@ const docTemplateservice = `{
                         "type": "array",
                         "items": {}
                     }
+                }
+            }
+        },
+        "github_com_addp_service_internal_models.AssetQueryResourceGrantRequest": {
+            "type": "object",
+            "required": [
+                "contract_fingerprint",
+                "permission",
+                "resource_id",
+                "resource_type",
+                "subject_id",
+                "subject_principal_id",
+                "subject_type"
+            ],
+            "properties": {
+                "contract_fingerprint": {
+                    "type": "string"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "permission": {
+                    "type": "string"
+                },
+                "resource_id": {
+                    "type": "string"
+                },
+                "resource_type": {
+                    "type": "string"
+                },
+                "subject_id": {
+                    "type": "string"
+                },
+                "subject_principal_id": {
+                    "type": "string"
+                },
+                "subject_type": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_addp_service_internal_models.AssetQueryResourceGrantResponse": {
+            "type": "object",
+            "properties": {
+                "contract_fingerprint": {
+                    "type": "string"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "revoked_at": {
+                    "type": "string"
+                },
+                "source_identity": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
                 }
             }
         },

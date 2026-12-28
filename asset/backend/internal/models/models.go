@@ -154,6 +154,26 @@ type AssetComponent struct {
 
 func (AssetComponent) TableName() string { return "asset.asset_components" }
 
+// AssetOffering is an Asset-owned, provider-typed consumption option. It can
+// exist without a Catalog entry and records the provider contract observed at
+// publication time.
+type AssetOffering struct {
+	ID                  int64     `gorm:"primaryKey" json:"id"`
+	TenantID            int64     `gorm:"not null;index" json:"-"`
+	AssetID             int64     `gorm:"not null;index" json:"asset_id"`
+	OfferingKey         string    `gorm:"size:64;not null" json:"offering_key"`
+	ProviderModule      string    `gorm:"size:64;not null" json:"provider_module"`
+	ResourceType        string    `gorm:"size:64;not null" json:"resource_type"`
+	ResourceIdentity    string    `gorm:"size:128;not null" json:"resource_identity"`
+	ResourceVersion     string    `gorm:"size:128;not null" json:"resource_version"`
+	ContractFingerprint string    `gorm:"size:128;not null" json:"contract_fingerprint"`
+	Status              string    `gorm:"size:32;not null;default:'active'" json:"status"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
+}
+
+func (AssetOffering) TableName() string { return "asset.asset_offerings" }
+
 // AssetExtField 资产扩展字段值（按类型动态存储）
 type AssetExtField struct {
 	ID        int64     `gorm:"primaryKey"               json:"id"`
@@ -216,6 +236,33 @@ type Authorization struct {
 }
 
 func (Authorization) TableName() string { return "asset.authorizations" }
+
+// ApplicationSubject freezes the tenant membership selected at submission.
+// It is separate from the historical application row to keep the original
+// application contract stable for existing consumers.
+type ApplicationSubject struct {
+	ApplicationID int64     `gorm:"primaryKey" json:"application_id"`
+	TenantID      int64     `gorm:"not null;index" json:"-"`
+	MembershipID  int64     `gorm:"not null" json:"membership_id"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+func (ApplicationSubject) TableName() string { return "asset.application_subjects" }
+
+// AuthorizationProviderBinding stores provider-specific subject and contract
+// facts without coupling the legacy Authorization row to one provider.
+type AuthorizationProviderBinding struct {
+	AuthorizationID     int64     `gorm:"primaryKey" json:"authorization_id"`
+	TenantID            int64     `gorm:"not null;index" json:"-"`
+	SubjectMembershipID int64     `gorm:"not null" json:"subject_membership_id"`
+	ContractFingerprint string    `gorm:"size:128;not null" json:"contract_fingerprint"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
+}
+
+func (AuthorizationProviderBinding) TableName() string {
+	return "asset.authorization_provider_bindings"
+}
 
 // Rating 资产评价记录（已授权用户可评价）
 // 每用户每资产只能有一条评价记录（通过 uidx_rating_user_asset 唯一索引保证）

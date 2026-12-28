@@ -53,6 +53,7 @@ func Run(parent context.Context) error {
 	systemClient := commonClient.NewSystemServiceClient(cfg.SystemURL, serviceTokenSource, nil)
 	catalogClient := commonClient.NewCatalogClient(cfg.CatalogURL, serviceTokenSource, nil)
 	workbenchGrantClient := commonClient.NewWorkbenchResourceGrantClient(cfg.WorkbenchURL, serviceTokenSource, nil)
+	serviceQueryGrantClient := commonClient.NewServiceQueryResourceGrantClient(cfg.ServiceURL, serviceTokenSource, nil)
 	indexer, err := search.OpenAssetSearchIndex(cfg.SearchIndex)
 	if err != nil {
 		log.Printf("⚠️  全文检索客户端初始化失败，资产关键词搜索不可用: %v", err)
@@ -69,6 +70,7 @@ func Run(parent context.Context) error {
 
 	authSvc := service.NewAuthorizationService(db)
 	grantFulfillmentSvc := service.NewGrantFulfillmentService(db, catalogClient, workbenchGrantClient)
+	grantFulfillmentSvc.SetQueryGrantOwner(serviceQueryGrantClient)
 	grantFulfillmentSvc.Start(runtimeContext)
 	cleanupSvc := service.NewCleanupService(db, systemClient)
 	if err := cleanupSvc.Start(runtimeContext); err != nil {

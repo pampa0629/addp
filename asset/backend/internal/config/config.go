@@ -16,6 +16,7 @@ type Config struct {
 
 	CatalogURL   string
 	WorkbenchURL string
+	ServiceURL   string
 
 	SearchIndex string
 }
@@ -31,6 +32,7 @@ func LoadConfig() (*Config, error) {
 
 		CatalogURL:   commonConfig.GetEnv("CATALOG_URL", "http://localhost:8192"),
 		WorkbenchURL: commonConfig.GetEnv("WORKBENCH_URL", "http://localhost:8193"),
+		ServiceURL:   commonConfig.GetEnv("SERVICE_URL", "http://localhost:8086"),
 
 		SearchIndex: commonConfig.GetEnv("ASSET_SEARCH_INDEX", "asset_published"),
 	}

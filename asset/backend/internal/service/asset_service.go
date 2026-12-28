@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -64,6 +65,7 @@ type AssetDetail struct {
 	Category     *models.AssetCategory   `json:"category,omitempty"`
 	TypeDef      *models.TypeDefinition  `json:"type_def,omitempty"`
 	Components   []models.AssetComponent `json:"components"`
+	Offerings    []models.AssetOffering  `json:"offerings"`
 }
 
 type AssetComponentInput struct {
@@ -72,13 +74,23 @@ type AssetComponentInput struct {
 	SortOrder      int    `json:"sort_order"`
 }
 
+type AssetOfferingInput struct {
+	OfferingKey         string `json:"offering_key"`
+	ProviderModule      string `json:"provider_module"`
+	ResourceType        string `json:"resource_type"`
+	ResourceIdentity    string `json:"resource_identity"`
+	ResourceVersion     string `json:"resource_version"`
+	ContractFingerprint string `json:"contract_fingerprint"`
+}
+
 type CreateAssetReq struct {
 	Name        string                `json:"name" binding:"required"`
 	Description string                `json:"description"`
 	TypeID      int64                 `json:"type_id" binding:"required"`
 	CategoryID  *int64                `json:"category_id"`
 	Tags        []string              `json:"tags"`
-	Components  []AssetComponentInput `json:"components" binding:"required,min=1"`
+	Components  []AssetComponentInput `json:"components"`
+	Offerings   []AssetOfferingInput  `json:"offerings"`
 }
 
 // UpdateAssetReq 原子替换资产的完整可编辑聚合。
@@ -89,7 +101,8 @@ type UpdateAssetReq struct {
 	TypeID      int64                 `json:"type_id" binding:"required"`
 	CategoryID  *int64                `json:"category_id"`
 	Tags        []string              `json:"tags"`
-	Components  []AssetComponentInput `json:"components" binding:"required,min=1"`
+	Components  []AssetComponentInput `json:"components"`
+	Offerings   []AssetOfferingInput  `json:"offerings"`
 }
 
 // BatchIDsReq 批量操作请求
@@ -212,6 +225,12 @@ func (s *AssetService) assetDetail(asset *models.Asset) (*AssetDetail, error) {
 		Order("sort_order ASC, id ASC").Find(&detail.Components).Error; err != nil {
 		return nil, err
 	}
+	if s.db.Migrator().HasTable(&models.AssetOffering{}) {
+		if err := s.db.Where("tenant_id = ? AND asset_id = ?", asset.TenantID, asset.ID).
+			Order("id ASC").Find(&detail.Offerings).Error; err != nil {
+			return nil, err
+		}
+	}
 	detail.TypeDef, detail.Category = s.displayReferences(asset)
 	if detail.TypeDef != nil {
 		detail.TypeName = detail.TypeDef.Name
@@ -237,9 +256,16 @@ func (s *AssetService) Create(ctx context.Context, tenantID uint, userID uint, r
 	if err := s.validateOwnedReferences(tenantID, req.TypeID, req.CategoryID); err != nil {
 		return nil, err
 	}
-	components, err := s.validateComponents(ctx, tenantID, req.TypeID, req.Components, false)
-	if err != nil {
-		return nil, err
+	offerings, err := validateOfferingInputs(req.Offerings)
+	if err != nil || (len(offerings) > 0 && len(req.Components) > 0) || (len(offerings) == 0 && len(req.Components) == 0) {
+		return nil, ErrInvalidAssetAggregate
+	}
+	var components []models.AssetComponent
+	if len(req.Components) > 0 {
+		components, err = s.validateComponents(ctx, tenantID, req.TypeID, req.Components, false)
+		if err != nil {
+			return nil, err
+		}
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
@@ -258,7 +284,19 @@ func (s *AssetService) Create(ctx context.Context, tenantID uint, userID uint, r
 			components[index].TenantID = int64(tenantID)
 			components[index].AssetID = asset.ID
 		}
-		return tx.Create(&components).Error
+		if len(components) > 0 {
+			if err := tx.Create(&components).Error; err != nil {
+				return err
+			}
+		}
+		for index := range offerings {
+			offerings[index].TenantID = int64(tenantID)
+			offerings[index].AssetID = asset.ID
+		}
+		if len(offerings) > 0 {
+			return tx.Create(&offerings).Error
+		}
+		return nil
 	}); err != nil {
 		return nil, err
 	}
@@ -270,9 +308,16 @@ func (s *AssetService) Update(ctx context.Context, tenantID uint, id int64, user
 	if err := s.validateOwnedReferences(tenantID, req.TypeID, req.CategoryID); err != nil {
 		return nil, err
 	}
-	components, err := s.validateComponents(ctx, tenantID, req.TypeID, req.Components, false)
-	if err != nil {
-		return nil, err
+	offerings, err := validateOfferingInputs(req.Offerings)
+	if err != nil || (len(offerings) > 0 && len(req.Components) > 0) || (len(offerings) == 0 && len(req.Components) == 0) {
+		return nil, ErrInvalidAssetAggregate
+	}
+	var components []models.AssetComponent
+	if len(req.Components) > 0 {
+		components, err = s.validateComponents(ctx, tenantID, req.TypeID, req.Components, false)
+		if err != nil {
+			return nil, err
+		}
 	}
 	name := strings.TrimSpace(req.Name)
 	if req.Version <= 0 || name == "" {
@@ -303,11 +348,28 @@ func (s *AssetService) Update(ctx context.Context, tenantID uint, id int64, user
 		if err := tx.Where("tenant_id = ? AND asset_id = ?", tenantID, id).Delete(&models.AssetComponent{}).Error; err != nil {
 			return err
 		}
+		if tx.Migrator().HasTable(&models.AssetOffering{}) {
+			if err := tx.Where("tenant_id = ? AND asset_id = ?", tenantID, id).Delete(&models.AssetOffering{}).Error; err != nil {
+				return err
+			}
+		}
 		for index := range components {
 			components[index].TenantID = int64(tenantID)
 			components[index].AssetID = id
 		}
-		return tx.Create(&components).Error
+		if len(components) > 0 {
+			if err := tx.Create(&components).Error; err != nil {
+				return err
+			}
+		}
+		for index := range offerings {
+			offerings[index].TenantID = int64(tenantID)
+			offerings[index].AssetID = id
+		}
+		if len(offerings) > 0 {
+			return tx.Create(&offerings).Error
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -330,6 +392,11 @@ func (s *AssetService) Delete(tenantID uint, id int64) error {
 		}
 		if err := tx.Where("tenant_id = ? AND asset_id = ?", tenantID, id).Delete(&models.AssetComponent{}).Error; err != nil {
 			return err
+		}
+		if tx.Migrator().HasTable(&models.AssetOffering{}) {
+			if err := tx.Where("tenant_id = ? AND asset_id = ?", tenantID, id).Delete(&models.AssetOffering{}).Error; err != nil {
+				return err
+			}
 		}
 		return tx.Delete(&asset).Error
 	}); err != nil {
@@ -401,10 +468,20 @@ func (s *AssetService) publishValidated(ctx context.Context, tenantID uint, cand
 	if err != nil {
 		return err
 	}
+	offerings, err := s.loadOfferings(tenantID, ids)
+	if err != nil {
+		return err
+	}
 	snapshots := make([][]any, 0, len(candidates))
 	for _, asset := range candidates {
-		if _, err := s.validateComponents(ctx, tenantID, asset.TypeID, components[asset.ID], true); err != nil {
-			return err
+		if len(offerings[asset.ID]) > 0 {
+			if _, err := validateOfferingInputs(offerings[asset.ID]); err != nil {
+				return err
+			}
+		} else {
+			if _, err := s.validateComponents(ctx, tenantID, asset.TypeID, components[asset.ID], true); err != nil {
+				return err
+			}
 		}
 		snapshots = append(snapshots, []any{asset.ID, asset.Version, asset.Status})
 	}
@@ -593,6 +670,31 @@ func (s *AssetService) validateComponents(ctx context.Context, tenantID uint, ty
 	return components, nil
 }
 
+func validateOfferingInputs(inputs []AssetOfferingInput) ([]models.AssetOffering, error) {
+	if len(inputs) == 0 {
+		return nil, nil
+	}
+	if len(inputs) != 1 {
+		return nil, ErrInvalidAssetAggregate
+	}
+	input := inputs[0]
+	if strings.TrimSpace(input.OfferingKey) != "query" || strings.TrimSpace(input.ProviderModule) != "service" ||
+		strings.TrimSpace(input.ResourceType) != "query_service" || strings.TrimSpace(input.ResourceVersion) == "" ||
+		strings.TrimSpace(input.ContractFingerprint) == "" {
+		return nil, ErrInvalidAssetAggregate
+	}
+	resourceID := strings.TrimSpace(input.ResourceIdentity)
+	parsed, err := strconv.ParseUint(resourceID, 10, 64)
+	if err != nil || parsed == 0 || strconv.FormatUint(parsed, 10) != resourceID {
+		return nil, ErrInvalidAssetAggregate
+	}
+	return []models.AssetOffering{{
+		OfferingKey: "query", ProviderModule: "service", ResourceType: "query_service",
+		ResourceIdentity: resourceID, ResourceVersion: strings.TrimSpace(input.ResourceVersion),
+		ContractFingerprint: strings.TrimSpace(input.ContractFingerprint), Status: "active",
+	}}, nil
+}
+
 func (s *AssetService) resolveCatalogReferences(ctx context.Context, tenantID uint, ids []uuid.UUID, publish bool) ([]commonClient.CatalogReferenceResolution, error) {
 	if s.catalog == nil {
 		return nil, ErrCatalogUnavailable
@@ -691,6 +793,26 @@ func (s *AssetService) loadComponentInputs(tenantID uint, assetIDs []int64) (map
 	for _, component := range components {
 		result[component.AssetID] = append(result[component.AssetID], AssetComponentInput{
 			CatalogEntryID: component.CatalogEntryID.String(), Role: component.Role, SortOrder: component.SortOrder,
+		})
+	}
+	return result, nil
+}
+
+func (s *AssetService) loadOfferings(tenantID uint, assetIDs []int64) (map[int64][]AssetOfferingInput, error) {
+	if !s.db.Migrator().HasTable(&models.AssetOffering{}) {
+		return map[int64][]AssetOfferingInput{}, nil
+	}
+	var rows []models.AssetOffering
+	if err := s.db.Where("tenant_id = ? AND asset_id IN ?", tenantID, assetIDs).
+		Order("asset_id ASC, id ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	result := make(map[int64][]AssetOfferingInput, len(assetIDs))
+	for _, row := range rows {
+		result[row.AssetID] = append(result[row.AssetID], AssetOfferingInput{
+			OfferingKey: row.OfferingKey, ProviderModule: row.ProviderModule, ResourceType: row.ResourceType,
+			ResourceIdentity: row.ResourceIdentity, ResourceVersion: row.ResourceVersion,
+			ContractFingerprint: row.ContractFingerprint,
 		})
 	}
 	return result, nil
