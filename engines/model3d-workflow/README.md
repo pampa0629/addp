@@ -2,6 +2,19 @@
 
 `model3d_workflow` 是 ADDP 三维建模与格式转换工作流运行时，遵循 `addp.workflow/v1` HTTP 接口。
 
+## 倾斜摄影重建
+
+`photogrammetry_reconstruct` 是首期单塔体照片闭环。输入为一个照片目录，目录成员使用 `jpg`、`jpeg` 或 `png`，输出为新建的自包含 GLB。算子沿用 workflow access plan 的目录读取和文件新建授权，不能覆盖已有结果。当前输出使用局部坐标和逐顶点颜色，先完成 COLMAP CPU 稀疏重建、OpenMVS 稠密点云、网格清理和颜色回填，再由现有 `glb_to_html` 算子导出离线网页。没有 GCP、RTK 或已核验的尺度控制点时，结果不宣称测量级地理配准。
+
+该算子需要运行时显式配置可选的本机工具链：
+
+```text
+MODEL3D_COLMAP_BIN=/path/to/colmap
+MODEL3D_OPENMVS_BIN_DIR=/path/to/openmvs/bin
+```
+
+健康检查会把这套工具链报告为可选依赖。未配置时既有 Model3D 算子仍可用，摄影测量任务会以 `CONVERTER_UNAVAILABLE` 失败。首期参数只允许受限的输入缩放、视图数量、网格清理和颜色邻域范围，不接受外部命令或任意路径。
+
 ## 影像平面底图
 
 `aerial_model` 仅用于 workflow。将单文件、北向上、无 NoData 的 8 位 RGB GeoTIFF 转为带定位和内嵌影像的平面 GLB。采用与屋顶贴图相同的 PixelIsArea、坐标和方向检查。单边不超过 8192 像素，总计不超过 67,108,864 像素，文件不超过 192 MiB，投影后每轴跨度不超过 100 千米。大图等比缩放到最长边 4096 像素后写入 JPEG，缩放不改变地面范围。屋顶贴图仍遵守自己的输入上限。

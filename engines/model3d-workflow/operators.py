@@ -26,6 +26,7 @@ import vehicle_model
 import tree_model
 import road_model
 import terrain_model
+import photogrammetry
 from exchange_model import validate_source
 from fbx_model import stage_fbx_source
 from gltf_model import validate_source as validate_gltf_source, has_used_textures, prepare_converter_source
@@ -112,8 +113,15 @@ def converter_dependencies(env: dict[str, str] | None = None) -> dict[str, Any]:
         "gaussian_splat_converter": _gaussian_splat_converter_available(_gaussian_splat_node_bin(env)),
         "blender_max": _executable_available(blender) and Path(max_addon).is_absolute() and Path(max_addon, "import_max.py").is_file(),
     }
-    return {name: health_dependency(available, details="" if available else f"{name} is unavailable")
-            for name, available in checks.items()}
+    dependencies = {name: health_dependency(available, details="" if available else f"{name} is unavailable")
+                    for name, available in checks.items()}
+    photogrammetry_ready = photogrammetry.available(values)
+    dependencies["photogrammetry"] = health_dependency(
+        photogrammetry_ready,
+        required=False,
+        details="" if photogrammetry_ready else "COLMAP/OpenMVS photogrammetry toolchain is not configured",
+    )
+    return dependencies
 
 
 def list_operators(language: str = "zh-cn") -> list[dict[str, Any]]:
@@ -512,6 +520,24 @@ def list_operators(language: str = "zh-cn") -> list[dict[str, Any]]:
                           "description": tr("平面底图 GLB 及空间参考。", "Ground GLB and spatial reference.")}],
     })
     operators.append({
+        "id": "photogrammetry_reconstruct", "name": "photogrammetry_reconstruct",
+        "display_name": tr("倾斜摄影重建", "Aerial photogrammetry reconstruction"), "engine_type": ENGINE_TYPE,
+        "category": group, "category_path": [group, tr("摄影测量", "Photogrammetry")],
+        "description": tr("从一组重叠照片生成局部坐标的清理网格 GLB，首期输出逐顶点颜色预览，不宣称测量级地理配准。",
+                           "Build a cleaned local-coordinate GLB from overlapping photographs. The first slice uses vertex colors and does not claim surveyed georeferencing."),
+        "execution_modes": ["workflow"], "effects": ["read", "write"],
+        "parameters": [
+            {"name": "access_plan", "type": "object", "required": True,
+             "description": tr("照片目录与新建 GLB 的访问计划。", "Access plan for the photograph directory and new GLB.")},
+            {"name": "options", "type": "object", "required": False,
+             "description": tr("可选分辨率、视图数、网格清理和顶点颜色邻域参数。",
+                                "Optional image resolution, view count, mesh cleanup and vertex-color neighborhood settings.")},
+        ],
+        "output_ports": [{"name": "result", "type": "object", "is_default": True,
+                          "description": tr("摄影测量 GLB 发布结果、网格统计和局部坐标说明。",
+                                             "Published photogrammetry GLB, mesh statistics and local-coordinate note.")}],
+    })
+    operators.append({
         "id": "tree_model", "name": "tree_model",
         "display_name": tr("树木实例建模", "Tree instance modeling"), "engine_type": ENGINE_TYPE,
         "category": group, "category_path": [group, tr("树木", "Trees")],
@@ -608,6 +634,8 @@ def invoke_operator(
 ) -> dict[str, Any]:
     if get_operator(name) is None:
         raise ConverterError("OPERATOR_NOT_FOUND", f"Operator not found: {name}", http_status=404)
+    if name == "photogrammetry_reconstruct":
+        return _photogrammetry_reconstruct(params, runner=runner, env=env, timeout_seconds=timeout_seconds)
     if name in _TWO_FILE_MODELS or name in {
         "aerial_model", "building_extrude", "building_facade", "tree_model", "road_model", "vehicle_model"
     }:
@@ -664,6 +692,54 @@ def _glb_to_html(params: dict[str, Any]) -> dict[str, Any]:
             "html_uri": _published_uri(publication), "html_ref": _published_ref(publication),
             "size_bytes": publication["uploaded_bytes"], "publish": publication,
             "source_format": "glb", "conversion": facts,
+        }
+
+
+def _photogrammetry_reconstruct(
+    params: dict[str, Any],
+    *,
+    runner: CommandRunner | None,
+    env: dict[str, str] | None,
+    timeout_seconds: int | None,
+) -> dict[str, Any]:
+    plan = require_access_plan(params)
+    source = plan["source"]
+    target = plan["target"]
+    if (source.get("kind") != "directory" or plan_source_format(plan) not in {"photographs", "images"}
+            or source.get("entrypoint")
+            or target.get("kind") != "file" or target.get("format") != "glb"
+            or target.get("write_mode") != "create" or target.get("requested_write_mode", "create") != "create"
+            or not target_name(plan).lower().endswith(".glb")):
+        raise ConverterError(
+            "INVALID_PARAMS",
+            "photogrammetry_reconstruct expects a photograph directory and a new mounted or object-store GLB",
+        )
+    options = params.get("options", {})
+    if not isinstance(options, dict):
+        raise ConverterError("INVALID_PARAMS", "photogrammetry options must be an object")
+    with tempfile.TemporaryDirectory(prefix="addp-photogrammetry-input-") as folder:
+        source_root = stage_source_directory(plan, Path(folder))
+        output = Path(folder) / target_name(plan)
+        try:
+            facts = photogrammetry.reconstruct(
+                source_root,
+                output,
+                options,
+                runner=runner,
+                timeout_seconds=timeout_seconds,
+                env=env,
+            )
+        except photogrammetry.PhotogrammetryError as exc:
+            raise ConverterError(exc.code, exc.message, details=exc.details, http_status=503 if exc.code == "CONVERTER_UNAVAILABLE" else 500) from exc
+        _validate_glb_artifact(output, basic_static=True)
+        publication = publish_target_file(output, plan)
+        return {
+            "glb_uri": _published_uri(publication),
+            "glb_ref": _published_ref(publication),
+            "size_bytes": publication["uploaded_bytes"],
+            "publish": publication,
+            "source_format": "photographs",
+            "conversion": facts,
         }
 
 

@@ -114,7 +114,7 @@ def test_operator_metadata_contract_and_modes():
     ops = list_operators()
     assert [operator["name"] for operator in ops] == [
         "osgb_to_glb", "gltf_to_glb", "fbx_to_glb", "obj_to_glb", "stl_to_glb", "ifc_to_glb",
-        "dae_to_glb", "3ds_to_glb", "skp_to_glb", "max_to_glb", "osgb_scene_to_3dtiles", "gaussian_splat_to_ksplat", "building_extrude", "building_texture", "building_facade", "building_roof_reconstruct", "terrain_model", "building_ground", "road_drape", "tree_ground", "aerial_model", "tree_model", "road_model", "vehicle_model", "scene_compose", "glb_to_html",
+        "dae_to_glb", "3ds_to_glb", "skp_to_glb", "max_to_glb", "osgb_scene_to_3dtiles", "gaussian_splat_to_ksplat", "building_extrude", "building_texture", "building_facade", "building_roof_reconstruct", "terrain_model", "building_ground", "road_drape", "tree_ground", "aerial_model", "photogrammetry_reconstruct", "tree_model", "road_model", "vehicle_model", "scene_compose", "glb_to_html",
     ]
     assert_operator_metadata_contract(ops, expected_engine_type="model3d_workflow")
     assert all(operator["execution_modes"] == ["workflow", "direct"] for operator in ops[:12])
@@ -124,8 +124,9 @@ def test_operator_metadata_contract_and_modes():
 
 def test_converter_dependencies_requires_explicit_engine_bound_binaries():
     dependencies = converter_dependencies(env={})
-    assert set(dependencies) == {"osgb_converter", "assimp", "ifcconvert", "gaussian_splat_converter", "blender_max", "glb_viewer"}
-    assert all(fact["required"] for fact in dependencies.values())
+    assert set(dependencies) == {"osgb_converter", "assimp", "ifcconvert", "gaussian_splat_converter", "blender_max", "glb_viewer", "photogrammetry"}
+    assert all(fact["required"] for name, fact in dependencies.items() if name != "photogrammetry")
+    assert dependencies["photogrammetry"]["required"] is False
     for name in ("osgb_converter", "assimp", "ifcconvert", "blender_max"):
         assert not dependencies[name]["available"]
     assert not (operators.ENGINE_ROOT / "scripts/converters").exists()
@@ -165,6 +166,38 @@ def test_gaussian_splat_rejects_existing_ksplat_source(tmp_path):
             "gaussian_splat_to_ksplat",
             {"access_plan": file_plan(source, tmp_path / "copy.ksplat", "ksplat", "ksplat")},
         )
+
+
+def test_photogrammetry_reconstruct_publishes_local_vertex_color_glb(tmp_path, monkeypatch):
+    source = tmp_path / "photos"
+    source.mkdir()
+    (source / "DJI_0001.JPG").write_bytes(b"photo")
+    target = tmp_path / "result.glb"
+    captured = {}
+
+    def fake_reconstruct(source_root, output, options, **kwargs):
+        captured["source_root"] = source_root
+        captured["options"] = options
+        output.write_bytes(_glb_bytes())
+        return {
+            "image_count": 1,
+            "registered_images": 1,
+            "mesh_vertices": 3,
+            "mesh_faces": 1,
+            "coordinate_mode": "local_unscaled",
+            "color_mode": "vertex_color",
+        }
+
+    monkeypatch.setattr(operators.photogrammetry, "reconstruct", fake_reconstruct)
+    facts = invoke_operator(
+        "photogrammetry_reconstruct",
+        {"access_plan": directory_plan(source, target, "photographs", "glb"), "options": {"max_threads": 4}},
+    )
+    assert target.is_file()
+    assert captured["source_root"] == source
+    assert captured["options"] == {"max_threads": 4}
+    assert facts["conversion"]["color_mode"] == "vertex_color"
+    assert facts["source_format"] == "photographs"
 
 
 def test_osgb_to_glb_publishes_mounted_file(tmp_path):
