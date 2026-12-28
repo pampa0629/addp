@@ -185,6 +185,9 @@ func (e *DevExecutor) privateTIFFSaveSources(ctx context.Context, tenant uint, l
 }
 
 func (e *DevExecutor) submitPrivateFileWorkflow(ctx context.Context, item *execution.TaskExecution, sources []execution.DevelopFileSourceIntent, credential string, release *models.TaskRelease) error {
+	if err := freezeWorkflowWriteContract(item); err != nil {
+		return err
+	}
 	tenant := item.TenantID
 	if item.ParentExecutionID == nil {
 		facts, ok := executionUserFacts(ctx)
