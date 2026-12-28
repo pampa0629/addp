@@ -502,10 +502,13 @@ def validate_execution_runner_ci(repository: Path) -> None:
 
     scope = re.search(r"(?ms)^  platform-build-scope:\n.*?(?=^  [a-zA-Z0-9_-]+:\n|\Z)", workflow)
     step = re.search(r"(?ms)^      - name: Select execution online CI runner\n(.*?)(?=^      - name:|\Z)", scope[0] if scope else "")
+    scope_if = re.findall(r"(?m)^    if: (.+)$", scope[0]) if scope else []
+    allowed_scope_if = "github.event_name != 'pull_request' || github.event.label.name == 'ci-deep-ready'"
     if not (step and "      execution_online: ${{ steps.execution_online.outputs.run }}\n" in scope[0]
             and "        id: execution_online\n" in step[0]
             and not re.search(r"(?m)^        (?:if|continue-on-error):", step[0])
-            and not re.search(r"(?m)^    (?:if|continue-on-error):", scope[0])):
+            and not re.search(r"(?m)^    continue-on-error:", scope[0])
+            and (not scope_if or scope_if == [allowed_scope_if])):
         raise RegistrationError("Execution runner must wire its own selector before allocating a runner")
     # Image-only rounds deliberately present an empty push range. Every other
     # event must keep its original type and comparison range.

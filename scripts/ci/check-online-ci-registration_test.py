@@ -4754,6 +4754,20 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
     def test_execution_runner_has_independent_canonical_job(self):
         CHECK.validate_execution_runner_ci(self.repository)
 
+    def test_execution_runner_allows_only_the_deep_gate_admission_guard(self):
+        guard = "    if: github.event_name != 'pull_request' || github.event.label.name == 'ci-deep-ready'\n"
+        self.assertIn(guard, self.original)
+        for replacement in (
+            "    if: always()\n",
+            "    if: github.event_name != 'pull_request'\n",
+            "    if: github.event_name == 'push'\n",
+        ):
+            with self.subTest(replacement=replacement):
+                self.workflow.write_text(self.original.replace(guard, replacement))
+                with self.assertRaisesRegex(CHECK.RegistrationError, "wire its own selector"):
+                    CHECK.validate_execution_runner_ci(self.repository)
+        self.workflow.write_text(self.original)
+
     def test_execution_push_requires_matching_pr_plan(self):
         from unittest.mock import patch
 
