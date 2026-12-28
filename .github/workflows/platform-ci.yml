@@ -11,6 +11,12 @@ on:
       - 'README*'
       - 'CLAUDE.md'
       - 'docs/**'
+      - '.github/workflows/pr-fast-feedback.yml'
+      - 'scripts/ci/run-fast-pr-gate.py'
+      - 'scripts/ci/run-fast-pr-gate_test.py'
+      - '.github/workflows/cancel-closed-pr-runs.yml'
+      - 'scripts/ci/cancel-closed-pr-runs.py'
+      - 'scripts/ci/cancel-closed-pr-runs_test.py'
   push:
     branches:
       - main
