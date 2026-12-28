@@ -510,27 +510,19 @@ Console 公开路由与 System standalone 路由使用同一模块内 path 和 q
 
 任一前置事实不匹配即拒绝；四者均不得扩展为通用 dirty force、跳过版本或 checksum 改写能力。实际开发库恢复须由用户自行执行或取得本次明确授权。恢复后由唯一 Migration Runner 重跑对应迁移及后续版本，240 号保留专题中的全量重启要求。构建、隔离测试与只读现场核对不等于实际恢复，恢复成功也不等于后续迁移和业务验收通过。
 
-## 十三、验证
-
-测试分层与入口以[测试与验收规范](../../docs/spec/addp测试与验收规范.md#三标准入口)为准，以下命令均在仓库根目录执行，按验证目的选择：
-
-| 目的 | 标准入口 | 范围 |
-| --- | --- | --- |
-| Go 定位检查 | `make test-module MODULE=system GO_ONLY=1` | 仅 System Go T1，不替代完整 owner 门禁。 |
-| System 变更验证 | `make test-module MODULE=system` | 已登记的 T0–T3 owner 门禁。 |
-| IAM、Fosite Storage、API 与 migration PostgreSQL 回归 | `make test-system-iam-postgres` | 真实 PostgreSQL T2；分组选择沿用 `SYSTEM_IAM_POSTGRES_TEST_ARGS`。 |
-
-数据库连接准备统一见[PostgreSQL 测试库与安全连接](../../scripts/infra/docs/PostgreSQL与测试库.md#postgresql-database-清单)及[T2 隔离规范](../../docs/spec/testing/T0-T3测试规范.md#t2)：显式提供已核实的 `ADDP_SYSTEM_POSTGRES_TEST_DSN`，本地仅使用 `addp_iam_test`，CI 使用 Job 独占且随 Job 销毁的数据库。门禁会重建测试库的 `system` 和 `common` Schema，禁止指向开发库或生产库，分包运行也须串行。
-
-下文专项分组只证明所选用例覆盖，不替代完整 T2 或 owner 门禁。未运行、失败、跳过项须分别记录，不计为通过；Go T1／PostgreSQL T2 不证明开发库已恢复，也不替代跨模块 Online 或业务运行验收。
-
 ### 000211 专项验证
 
-迁移事实与权限边界见[具体迁移约束](#具体迁移约束)中的 `000211`；连接准备、分组覆盖与未运行／失败／跳过项的判定沿用[本章验证边界](#十三验证)。
+迁移事实与权限边界见[具体迁移约束](#具体迁移约束)，使用本章标准入口验证权限键、版本、撤销、重复执行和完整 Runner。
 
-`000211` 专项验证使用 `make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package migration --test resource-alert-rules"`，覆盖新键作用域/绑定、其他目录与身份不变、授权版本、刷新撤销、重复执行及完整迁移 Runner。
+## 十三、验证
 
-以下仅发布 Tenant／User 角色与绑定，不创建 Assignment、Grant、委派，不改变已有主体、会话或 Permission 可定制性。共验 `make test-authorization` 及 `make test-system-iam-postgres`，后者通过 `SYSTEM_IAM_POSTGRES_TEST_ARGS` 选组，自动发现 `AgainstPostgres`。
+测试分层以 [测试与验收规范](../../docs/spec/addp测试与验收规范.md#三标准入口) 和 [CI 与交付规范](../../docs/spec/testing/CI与交付规范.md) 为准。以下入口按目的选择，未运行、失败、取消和跳过分别记录，均不计为通过。
 
-- `000255_engine_lifecycle_operator` 发布 `tenant.engine_lifecycle_operator` 四权限，Cleanup 临时用户显式组合两项专业结果读取，共六项。验 `--package online-fixture`。
-- `000299_engine_management_reader` 发布 `tenant.engine_management_reader`，只绑 `system.engine.read`。分别以 `--package migration`、`--package online-fixture` 加 `--test engine-management-reader` 验前向发布、零默认分配、精确组合与正式分配。
+| 目的 | 入口 | 边界 |
+| --- | --- | --- |
+| System Go 定位 | `make test-module MODULE=system GO_ONLY=1` | 仅 T1，不证明数据库或业务链路 |
+| System 模块门禁 | `make test-module MODULE=system` | 已登记 T0–T3 owner 用例 |
+| IAM、Fosite、API、迁移 | `make test-system-iam-postgres` | 真实 PostgreSQL T2，按 `SYSTEM_IAM_POSTGRES_TEST_ARGS` 选择分组 |
+| 000211 专项 | `make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package migration --test resource-alert-rules"` | 只证明权限键、版本、撤销、重复执行和 Runner |
+
+连接准备使用显式测试 DSN，本地只允许 `addp_iam_test`，CI 使用 Job 独占数据库。专项用例不替代完整 T2、Online、浏览器、Hosted 或产品验收。固定版本历史、首败、清理和未覆盖范围见[验收证据索引](../../docs/spec/testing/验收证据索引.md)，本文只维护当前迁移事实和恢复边界。
