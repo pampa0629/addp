@@ -310,7 +310,7 @@ func metadataOnlyQuickViewCapability(req *preview.PreviewResolverRequest) *servi
 // @Failure 401 {object} map[string]interface{} "当前用户凭据失效 | Current User credential rejected"
 // @Failure 403 {object} map[string]interface{} "功能权限不足或源数据读取授权未通过 | Functional permission or source data read authorization denied"
 // @Failure 404 {object} map[string]interface{} "资源不存在 | Resource not found"
-// @Failure 409 {object} map[string]interface{} "来源引擎生命周期冲突（engine_lifecycle_conflict）、源文件组成不完整、已有活动执行或缺少已有结果动作 | Source engine lifecycle conflict (engine_lifecycle_conflict), incomplete source composition, active execution or existing result action required"
+// @Failure 409 {object} map[string]interface{} "来源引擎生命周期冲突（engine_lifecycle_conflict）、成果清理未收口（manager_cleanup_unresolved）、源文件组成不完整、已有活动执行或缺少已有结果动作 | Source engine lifecycle conflict (engine_lifecycle_conflict), unresolved artifact cleanup (manager_cleanup_unresolved), incomplete source composition, active execution or existing result action required"
 // @Failure 500 {object} map[string]interface{} "服务器内部错误 | Internal server error"
 // @Failure 503 {object} map[string]interface{} "来源引擎不可用 | Source engine unavailable"
 // @x-addp-auth-mode "permission"
@@ -447,6 +447,10 @@ func (h *QuickViewHandler) ExecuteQuickViewAction(c *gin.Context) {
 		}
 		if errors.Is(err, service.ErrModel3DTilesTaskExecutionBusy) {
 			c.JSON(http.StatusConflict, gin.H{"error": commoni18n.T(c, manageri18n.MsgModel3DTilesExecutionBusy)})
+			return
+		}
+		if errors.Is(err, repository.ErrArtifactGenerationCleanupUnresolved) {
+			c.JSON(http.StatusConflict, gin.H{"error": commoni18n.T(c, manageri18n.MsgCleanupUnresolved), "error_code": "manager_cleanup_unresolved"})
 			return
 		}
 		if errors.Is(err, service.ErrTaskExecutionBusy) {

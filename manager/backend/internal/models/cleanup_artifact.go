@@ -31,6 +31,7 @@ type CleanupArtifactOperation struct {
 	TargetKeys    string `gorm:"not null;type:text"`
 	BindingDigest string `gorm:"not null;size:64"`
 	State         string `gorm:"not null;size:32"`
+	Resolution    string `gorm:"not null;size:64;default:''"`
 	CreatedAt     time.Time
 	EffectAt      *time.Time
 	FinalizedAt   *time.Time

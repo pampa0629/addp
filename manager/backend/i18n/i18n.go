@@ -127,6 +127,7 @@ const (
 	MsgModel3DTilesResultNotFound            = "manager.error.model3d_tiles_result_not_found"
 	MsgDeleteModel3DTilesFailed              = "manager.error.delete_model3d_tiles_failed"
 	MsgTaskExecutionBusy                     = "manager.error.task_execution_busy"
+	MsgCleanupUnresolved                     = "manager.error.cleanup_unresolved"
 	MsgModel3DTilesExecutionBusy             = "manager.error.model3d_tiles_execution_busy"
 	MsgExistingResultActionRequired          = "manager.error.existing_result_action_required"
 	MsgFileSourceAuthorizationRequired       = "manager.error.file_source_authorization_required"
