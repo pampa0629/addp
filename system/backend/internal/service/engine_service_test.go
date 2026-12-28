@@ -1218,6 +1218,46 @@ func TestCreateIsIdempotentByPermanentIdentityAndPreservesDisabledState(t *testi
 	}
 }
 
+func TestCreatePersistsExactCreatorMembershipAndPreservesItOnIdempotentReuse(t *testing.T) {
+	repo := newEngineServiceTestRepository(t)
+	service := NewEngineService(repo, nil, nil)
+	tenantID := uint(7)
+	actorID := uint(42)
+	creatorMembershipID := uint(84)
+	request := &models.EngineCreateRequest{
+		Name:                  "Membership-bound runtime",
+		EngineType:            "custom_runtime",
+		EngineOrigin:          "extension",
+		CreatedByMembershipID: &creatorMembershipID,
+		ConnectionInfo: models.ConnectionInfo{
+			"protocol": "http", "host": "membership-runtime.internal", "port": 8080,
+		},
+		Capabilities: customRuntimeCapabilities(),
+	}
+
+	created, isNew, err := service.Create(request, actorID, tenantID)
+	if err != nil || !isNew {
+		t.Fatalf("first Create() engine=%#v created=%v err=%v", created, isNew, err)
+	}
+	stored, err := repo.GetByID(created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.CreatedByMembershipID == nil || *stored.CreatedByMembershipID != creatorMembershipID {
+		t.Fatalf("stored creator membership = %v, want %d", stored.CreatedByMembershipID, creatorMembershipID)
+	}
+
+	otherMembershipID := uint(99)
+	request.CreatedByMembershipID = &otherMembershipID
+	reused, isNew, err := service.Create(request, actorID, tenantID)
+	if err != nil || isNew {
+		t.Fatalf("idempotent Create() engine=%#v created=%v err=%v", reused, isNew, err)
+	}
+	if reused.CreatedByMembershipID == nil || *reused.CreatedByMembershipID != creatorMembershipID {
+		t.Fatalf("idempotent reuse changed creator membership = %v, want %d", reused.CreatedByMembershipID, creatorMembershipID)
+	}
+}
+
 func TestDeletedEngineCanRestoreItsIDAndDoesNotReserveAddress(t *testing.T) {
 	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -1228,12 +1268,14 @@ func TestDeletedEngineCanRestoreItsIDAndDoesNotReserveAddress(t *testing.T) {
 	service := NewEngineService(repo, nil, nil)
 	tenantID := uint(7)
 	actorID := uint(42)
+	creatorMembershipID := uint(84)
 	request := &models.EngineCreateRequest{
-		Name:           "Runtime A",
-		EngineType:     "custom_runtime",
-		EngineOrigin:   "extension",
-		ConnectionInfo: models.ConnectionInfo(systemTestWorkflowConnectionInfo(t, runtime.URL)),
-		Capabilities:   customRuntimeCapabilities(),
+		Name:                  "Runtime A",
+		EngineType:            "custom_runtime",
+		EngineOrigin:          "extension",
+		CreatedByMembershipID: &creatorMembershipID,
+		ConnectionInfo:        models.ConnectionInfo(systemTestWorkflowConnectionInfo(t, runtime.URL)),
+		Capabilities:          customRuntimeCapabilities(),
 	}
 	createdEngine, _, err := service.Create(request, actorID, tenantID)
 	if err != nil {
@@ -1262,6 +1304,9 @@ func TestDeletedEngineCanRestoreItsIDAndDoesNotReserveAddress(t *testing.T) {
 	}
 	if restored.ID != createdEngine.ID || restored.LifecycleState != models.EngineLifecycleActive || restored.Version <= stored.Version {
 		t.Fatalf("restored engine = %#v", restored)
+	}
+	if restored.CreatedByMembershipID == nil || *restored.CreatedByMembershipID != creatorMembershipID {
+		t.Fatalf("restore changed creator membership = %v, want %d", restored.CreatedByMembershipID, creatorMembershipID)
 	}
 	waitForObservation()
 	stored, err = repo.GetByID(restored.ID)
