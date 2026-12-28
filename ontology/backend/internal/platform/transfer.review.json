@@ -8,8 +8,8 @@
       "kind": "normative",
       "path": "transfer/docs/transfer-基本概念及配置说明.md",
       "anchor": "## 一、核心对象",
-      "commit": "9008765c7b06562d89734777a3719c830d9414f7",
-      "sha256": "ddf4c71521d3b1123c5c9667deb88372e19fc1a8713e769a31f3a1fd15fab59f",
+      "commit": "baec3bfcb93cff1b20ff251982981d5661fb9a72",
+      "sha256": "5478c2dc352aa0e7ec21d130a14cbf3e38c74337121d44b382f18b7b119362ac",
       "use": {
         "zh-cn": "核对一次性执行、草稿及 CDC 约束与专题入口。MongoDB 完整字段路径、单个已选数组、当前主体、资源、预检与创建条件不变。",
         "en": "Reviewed one-off execution, draft and CDC references. MongoDB full field paths, one selected array, caller, resource identity, preflight and creation rules are unchanged."
@@ -125,8 +125,8 @@
       "kind": "normative",
       "path": "transfer/docs/transfer-任务语义与同步模式.md",
       "anchor": "## 三、当前支持矩阵",
-      "commit": "9008765c7b06562d89734777a3719c830d9414f7",
-      "sha256": "f9247ce8ba00063d66c854f4537e1207f82f36d9afe27970b0e84197ecf00c5b",
+      "commit": "baec3bfcb93cff1b20ff251982981d5661fb9a72",
+      "sha256": "be88a64b49a9edfcd554d8f014088647c8eb9da5f63710511db961ea13d2b3ba",
       "use": {
         "zh-cn": "复核构建器、分区提交、诊断和结构恢复的说明及引用。支持矩阵、创建权限、bounded snapshot 的 replace/append 和 Kafka／Redpanda 授权不变。",
         "en": "Reviewed builder, partition commit, diagnostics and schema recovery references. The support matrix, create permissions, bounded snapshot replace/append and Kafka/Redpanda authorization are unchanged."

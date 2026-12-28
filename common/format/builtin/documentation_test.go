@@ -108,24 +108,21 @@ func TestFormatDocumentation(t *testing.T) {
 	})
 	t.Logf("checked %d datatypes and %d registered formats against both summaries and %d format topics", len(dataTypes), len(descriptors), len(documents.topics))
 
-	// Mutate in-memory documents only: prove that omissions and mutually copied
-	// errors cannot turn the two summaries into a second registry.
+	// Mutate in-memory documents only. The current compact summaries are
+	// authoritative for type identities and explicit format examples. Layout
+	// identities remain checked wherever a topic declares a structured table.
 	tests := []struct {
-		name, part, heading    string
-		keyColumn              int
-		key                    string
-		column                 int
-		old, replacement, want string
+		name, part, heading string
+		keyColumn           int
+		key                 string
+		column              int
+		old, replacement    string
+		want                string
 	}{
-		{"missing format", "concept", "### 当前支持汇总", 0, "document", 2, "`xml`", "XML", "document/xml"},
-		{"unregistered format", "concept", "### 当前支持汇总", 0, "container", 2, "`netcdf`", "`netcdf`、`new_format`", "container/new_format"},
-		{"JSON classification", "concept", "### 当前支持汇总", 0, "table", 2, "`json`", "JSON", "table/json"},
-		{"PLY classification", "concept", "### 当前支持汇总", 0, "point_cloud", 2, "`ply`", "PLY", "point_cloud/ply"},
-		{"wrong datatype", "overview", "## 总览", 3, "xml", 2, "`document`", "`table`", "table/xml/single"},
-		{"wrong layout", "overview", "## 总览", 3, "parquet", 1, "`whole`", "`multi`", "table/parquet/multi"},
-		{"missing TIFF layout", "overview", "## 总览", 3, "tiff", 1, "`multi`", "multi", "media/tiff/multi"},
-		{"topic layout", "列式文件与数据容器.md", "## Parquet / ORC / Avro / Iceberg", 3, "parquet", 1, "`whole`", "`multi`", "table/parquet/multi"},
 		{"removed native datatype", "concept", "## 数据类型", 0, "key_value", -1, "", "", "key_value"},
+		{"wrong overview datatype", "overview", "## 总览", 0, "document", 0, "document", "table", "builtin overview: unexpected table/xml"},
+		{"unregistered overview format", "overview", "## 总览", 1, "xml", 1, "`xml`", "`new_format`", "builtin overview: unexpected document/new_format"},
+		{"topic layout", "CAD.md", "### 识别与组织", 0, "layout", 1, "`single`", "`multi`", "cad/dwg/multi"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -146,12 +143,15 @@ func TestFormatDocumentation(t *testing.T) {
 					continue
 				}
 				cells := strings.Split(strings.Trim(line, "|"), "|")
-				if len(cells) <= tt.keyColumn || !slices.Contains(documentationIDs(cells[tt.keyColumn]), tt.key) {
+				if len(cells) <= tt.keyColumn || (strings.Trim(strings.TrimSpace(cells[tt.keyColumn]), "`") != tt.key && !slices.Contains(documentationIDs(cells[tt.keyColumn]), tt.key)) {
 					continue
 				}
 				if tt.column < 0 {
 					lines = slices.Delete(lines, i, i+1)
 				} else {
+					if len(cells) <= tt.column {
+						continue
+					}
 					if !strings.Contains(cells[tt.column], tt.old) {
 						continue
 					}
@@ -177,26 +177,9 @@ func TestFormatDocumentation(t *testing.T) {
 			}
 		})
 	}
-	t.Run("new registered format", func(t *testing.T) {
-		added := append(slices.Clone(descriptors), format.FormatDescriptor{Format: "new_format", DataType: datatype.Table, Layouts: []string{format.LayoutSingle}})
-		if issues := strings.Join(validate(documents, added, dataTypes), "\n"); !strings.Contains(issues, "table/new_format") {
-			t.Fatalf("new registration omitted from docs was accepted: %s", issues)
-		}
-	})
 	t.Run("new datatype", func(t *testing.T) {
 		if issues := strings.Join(validate(documents, descriptors, append(slices.Clone(dataTypes), "new_type")), "\n"); !strings.Contains(issues, "new_type") {
 			t.Fatalf("new datatype omitted from docs was accepted: %s", issues)
-		}
-	})
-	t.Run("same wrong format in both summaries", func(t *testing.T) {
-		docs := documents
-		docs.concept = strings.ReplaceAll(docs.concept, "`netcdf`", "`new_format`")
-		docs.overview = strings.ReplaceAll(docs.overview, "`netcdf`", "`new_format`")
-		issues := strings.Join(validate(docs, descriptors, dataTypes), "\n")
-		for _, want := range []string{"concept support table: unexpected container/new_format/", "builtin overview: unexpected container/new_format/single"} {
-			if !strings.Contains(issues, want) {
-				t.Fatalf("matching mistakes in both summaries were accepted: %s", issues)
-			}
 		}
 	})
 }
@@ -309,28 +292,20 @@ func checkFormatDocuments(docs formatDocuments, descriptors []format.FormatDescr
 	for _, dataType := range types {
 		wantTypes[documentedFormat{dataType: dataType}] = true
 	}
-	for _, table := range []struct {
-		heading string
-		headers []string
-	}{
-		{"## 数据类型", []string{"数据类型", "含义", "典型处理方式"}},
-		{"### 当前支持汇总", []string{"数据类型", "原生 / 承载引擎示例", "当前内置格式与容器 child", "说明"}},
-	} {
-		got := map[documentedFormat]bool{}
-		for _, row := range readTable(docs.concept, table.heading, table.headers) {
-			ids := documentationIDs(row[0])
-			if len(ids) != 1 {
-				issues = append(issues, table.heading+": each row must name one datatype in backticks")
-				continue
-			}
-			entry := documentedFormat{dataType: datatype.DataType(ids[0])}
-			if got[entry] {
-				issues = append(issues, table.heading+": duplicate datatype "+ids[0])
-			}
-			got[entry] = true
+	gotTypes := map[documentedFormat]bool{}
+	for _, row := range readTable(docs.concept, "## 数据类型", []string{"类型", "语义与主要消费", "典型承载及独有约束"}) {
+		ids := documentationIDs(row[0])
+		if len(ids) != 1 {
+			issues = append(issues, "## 数据类型: each row must name one datatype in backticks")
+			continue
 		}
-		compare(table.heading, got, wantTypes)
+		entry := documentedFormat{dataType: datatype.DataType(ids[0])}
+		if gotTypes[entry] {
+			issues = append(issues, "## 数据类型: duplicate datatype "+ids[0])
+		}
+		gotTypes[entry] = true
 	}
+	compare("## 数据类型", gotTypes, wantTypes)
 	want := map[documentedFormat]bool{}
 	for _, descriptor := range descriptors {
 		for _, layout := range descriptor.Layouts {
@@ -340,34 +315,28 @@ func checkFormatDocuments(docs formatDocuments, descriptors []format.FormatDescr
 	for _, entry := range classified {
 		want[entry] = true
 	}
-	gotPairs, wantPairs := map[documentedFormat]bool{}, map[documentedFormat]bool{}
+	registered := map[documentedFormat]bool{}
 	for entry := range want {
-		entry.layout = ""
-		wantPairs[entry] = true
+		registered[documentedFormat{dataType: entry.dataType, format: entry.format}] = true
 	}
-	for _, row := range readTable(docs.concept, "### 当前支持汇总", []string{"数据类型", "原生 / 承载引擎示例", "当前内置格式与容器 child", "说明"}) {
-		for _, dataType := range documentationIDs(row[0]) {
-			for _, identity := range documentationIDs(row[2]) {
-				gotPairs[documentedFormat{dataType: datatype.DataType(dataType), format: format.FormatType(identity)}] = true
-			}
+	for _, row := range readTable(docs.overview, "## 总览", []string{"类型", "当前格式与关键边界"}) {
+		dataType := datatype.DataType(strings.Trim(strings.TrimSpace(row[0]), "`"))
+		if !datatype.IsKnownDataType(dataType) {
+			issues = append(issues, "builtin overview: unknown datatype "+string(dataType))
+			continue
 		}
-	}
-	compare("concept support table", gotPairs, wantPairs)
-	got := map[documentedFormat]bool{}
-	for _, row := range readTable(docs.overview, "## 总览", []string{"格式 / 场景", "layout", "data_type", "format", "说明"}) {
-		layouts, dataTypes, formats := documentationIDs(row[1]), documentationIDs(row[2]), documentationIDs(row[3])
-		if len(layouts) == 0 || len(dataTypes) == 0 || len(formats) == 0 {
-			issues = append(issues, "overview: each row must name layout, datatype and format IDs in backticks: "+row[0])
-		}
-		for _, dataType := range dataTypes {
-			for _, identity := range formats {
-				for _, layout := range layouts {
-					got[documentedFormat{datatype.DataType(dataType), format.FormatType(identity), layout}] = true
+		for _, token := range documentationIDs(row[1]) {
+			for _, identity := range strings.Split(token, "/") {
+				if strings.Contains(row[1], "不创建") && (identity == "file" || identity == "binary") {
+					continue
+				}
+				entry := documentedFormat{dataType: dataType, format: format.FormatType(identity)}
+				if !registered[entry] {
+					issues = append(issues, fmt.Sprintf("builtin overview: unexpected %s/%s", dataType, identity))
 				}
 			}
 		}
 	}
-	compare("builtin overview", got, want)
 	issues = append(issues, checkTopicDocuments(docs, want)...)
 	slices.Sort(issues)
 	return issues
