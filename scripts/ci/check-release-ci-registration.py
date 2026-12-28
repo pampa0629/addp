@@ -230,6 +230,10 @@ def validate_registration(repository: Path) -> list[str]:
             )
 
     selection_when = re.search(r"(?m)^    if: (.+)$", selection_job)
+    selection_dispatch_guard = re.search(
+        r"(\(github\.event_name != 'workflow_dispatch' \|\| .+\))",
+        selection_when[1] if selection_when else "",
+    )
     selection_guard = selection_job.partition("      - name: Validate required gate selections\n")[2]
     # Scope the validation to this step. Later selection steps may legitimately
     # use `if:` or `continue-on-error`, and must not weaken the required-output
@@ -258,7 +262,7 @@ def validate_registration(repository: Path) -> list[str]:
         header, _, steps = job.partition("    steps:\n")
         condition = re.search(r"(?m)^    if: >-\n((?:^ {6}[^\n]+\n)+)", header)
         expected = (
-            f"always() && ({selection_when[1] if selection_when else ''}) "
+            f"always() && {selection_dispatch_guard[1] if selection_dispatch_guard else ''} "
             "&& (cancelled() || startsWith(github.ref, 'refs/tags/v') || "
             f"needs.selection.result != 'success' || needs.selection.outputs.{owner} != 'false')"
         )
