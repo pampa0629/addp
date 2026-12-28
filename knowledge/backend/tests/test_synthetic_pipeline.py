@@ -105,6 +105,15 @@ class _MemoryDatabase:
             if row and row["key"] == key and row["state"] == state:
                 return _Result((1,))
             return _Result()
+        if statement.startswith("SELECT generation,engine,item,digest FROM pdf_generation"):
+            tenant, library = params
+            return _Result(
+                rows=tuple(
+                    (row["generation"], row["key"][2], row["key"][3], row["digest"])
+                    for row in self.rows.values()
+                    if row["key"][:2] == (tenant, library) and row["state"] == "active"
+                )
+            )
         if statement.startswith("SELECT generation FROM pdf_generation"):
             key = params
             return _Result(
@@ -128,12 +137,14 @@ class _MemoryIndex:
 
     def __init__(self):
         self.documents = {}
+        self.doc_keys = {}
         self.vectors = {}
         self.removed = []
         self.search_result = None
 
     async def write(self, doc, generation, parts, vectors):
         self.documents[generation] = [f"{generation.hex}_{i}" for i in range(len(parts))]
+        self.doc_keys[generation] = (doc.tenant, doc.library)
         self.vectors[generation] = vectors
 
     async def search(self, doc, generation, query, vector):
@@ -144,6 +155,17 @@ class _MemoryIndex:
     async def remove(self, generation):
         self.removed.append(generation)
         self.documents.pop(generation, None)
+        self.doc_keys.pop(generation, None)
+
+    async def search_library(self, tenant, library, query):
+        if not query:
+            return []
+        return [
+            candidate
+            for generation, candidates in self.documents.items()
+            if self.doc_keys.get(generation) == (tenant, library)
+            for candidate in candidates
+        ]
 
 
 class _Access:
@@ -229,6 +251,46 @@ class TestSyntheticPipeline(unittest.IsolatedAsyncioTestCase):
 
             access.revoked = True
             self.assertEqual(await knowledge.search(access, doc, "synthetic"), [])
+
+    async def test_library_search_uses_keyword_index_without_inference(self):
+        def remote(request):
+            return httpx.Response(200, headers={"content-length": str(len(PDF))}, content=PDF)
+
+        with patch.object(
+            httpx.AsyncHTTPTransport,
+            "handle_async_request",
+            new=httpx.MockTransport(remote).handle_async_request,
+        ):
+            reader = InternalSourceReader("https://system.invalid")
+            access = _Access(reader)
+            db = _MemoryDatabase()
+            index = _MemoryIndex()
+
+            async def parser(check, read, digest):
+                await check()
+                content = await read()
+                return [{
+                    "text": content.decode().splitlines()[-1],
+                    "location": {
+                        "type": "pdf",
+                        "page": 1,
+                        "bbox": [0, 0, 1, 1],
+                        "source_hash": digest,
+                    },
+                }]
+
+            knowledge = Knowledge(db, parser, None, "", index)
+            first = await knowledge.link(access, Document(1, 9, 4, 7))
+            second = await knowledge.link(access, Document(1, 9, 4, 8))
+
+            self.assertIsNone(knowledge.inference)
+            hits = await knowledge.search_library(access, 1, 9, "synthetic")
+
+            self.assertEqual(
+                {(hit.citation.document.item, hit.citation.generation) for hit in hits},
+                {(7, first), (8, second)},
+            )
+            self.assertEqual([hit.text for hit in hits], ["synthetic knowledge", "synthetic knowledge"])
 
     async def test_search_rejects_unbound_candidate_before_loading_plaintext(self):
         seen = []
