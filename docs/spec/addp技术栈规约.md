@@ -4,6 +4,8 @@
 
 ## 技术栈
 
+- **运行时**: Node.js 版本以根 `.node-version` 为唯一事实源，使用 `make dev-doctor` 在启动、测试和构建前检查实际路径与版本。
+
 ### 后端
 
 - Go 1.24.2、Gin、GORM、PostgreSQL 15，业务模块按 owner schema 隔离。
