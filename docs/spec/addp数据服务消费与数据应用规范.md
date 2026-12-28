@@ -125,13 +125,13 @@ Workbench 运行不以 Catalog 可达为前提。Service 或 Workbench 资源后
 
 ### 6.3 服务类型扩展
 
-当前只实现支持结构化筛选和 cursor 的 Query Service 适配器。其他类型的预期契约如下；扩展时先由 Service 发布真实 Descriptor 和执行协议，再由 Workbench 按 `service_type + contract` 适配。
+Query Service 和 Tile Service 已提供第一版真实 Descriptor。Graph、Registered 以及 Tile 的逐用户申请投影仍按下表的后续范围扩展；扩展时先由 Service 发布真实 Descriptor 和执行协议，再由 Workbench/一张图按 `service_type + contract` 适配。
 
 | 服务类型 | 输入 | 输出 | Workbench 后续适配 |
 | --- | --- | --- | --- |
 | Query Service | `structured_query` | `tabular` / `spatial_tabular` | table / chart / map |
 | Graph Query Service | 图查询强类型输入 | `graph` / `tabular` | graph / table |
-| Tile / OGC Service | 图层、范围、级别 | `tile_layer` / feature collection | map |
+| Tile / OGC Service | 图层、范围、级别 | `tile` | map |
 | Registered Service | 协议特定 | 协议特定 | 专用 adapter |
 
 “通用”表示共用发现、引用、授权和 Descriptor 信封，不表示所有服务必须共用一种请求和响应。
@@ -148,6 +148,19 @@ GET /api/v1/service/consumer/services/:service_type/:service_id
 列表只返回轻量摘要，详情返回完整 Descriptor。列表过滤参数固定为 `search`、`service_type`、`output_kind`、`page`、`page_size`，使用平台管理列表的标准分页响应。`service_type` 路径参数只接受上述四个稳定枚举，`service_id` 只接受正整数。
 
 列表在 `total` 与分页前过滤，详情复用相同 owner 判定。当前目录限本 Tenant 持有 `service.data_read.execute` 的用户和启用了 REST Query operation 的 `active` 服务。私有查询服务还须按[调用资格](#94-服务统一授权模型)逐项限定。列表、按 ID 读取 Descriptor 和实际执行共用服务范围，禁止管理列表分页后再过滤、N+1 或另建 ACL。目录命中不能代替执行时复核。
+
+Tile 目录使用相同的 User Bearer 和 `service.data_read.execute` 功能权限。当前 Tile 表没有逐资源调用 Grant，Consumer Catalog 只返回当前租户中服务创建者或已登记 `ServiceManager` 可管理的 `active` Tile 服务，并要求至少一个启用图层和 `xyz`/`ogc_tiles` 协议。租户内其他成员、停用服务、撤销管理关系、过期或跨租户资源均按不可见处理，不能通过列表总数或详情接口推断存在。协议端点仍在执行处复核身份和服务状态，目录结果不能替代执行授权。
+
+Tile Descriptor 在 `tile` 字段中只公开以下消费事实：
+
+- `authorization` 使用 `authorized`、`request_required`、`request_pending`、`expired`、`revoked`、`unavailable` 枚举。当前目录仅产生 `authorized`，其余状态为 Portal/Asset 申请投影预留，不代表目录可以绕过 Service 判权。
+- `render_modes` 当前固定为 `2d`。`protocols` 只包含协议名、格式、二维渲染模式、OGC Tiles 的 `WebMercatorQuad` 及相对 `path_template`。模板不含绝对主机、Token、API Key 或凭据。
+- `layers` 只包含启用图层的 `identifier`、标题和说明。`crs` 包含 `srid` 与 `crs_ref`，`extent` 最多四个数值。
+- 顶层 `schema_version`、`contract_fingerprint` 继续作为版本和契约指纹。`service_name` 仅用于相对协议模板，不是稳定引用。
+
+Tile 消费摘要的 `output_kind` 为 `tile`。它不返回 `serving_engine_id`、`layer_config`、源定位、物理路径、错误内部信息或任何凭据。
+
+本切片只补齐 Consumer Catalog 的 Tile Descriptor，不改变 XYZ、WMTS 和 OGC Tiles 数据面当前的发布者第一方会话限制，也不把目录权限推导为瓦片字节访问权。普通 Portal 用户的逐服务调用授权和撤权履约仍需后续接入现有 `service.data_read.execute` 资源授权模型后，才能启用真实图层加载。
 
 `active + rest_api.enabled=true` 要求 Descriptor 具备非空输出字段、有效稳定键及至少一种 REST 格式。创建、更新和恢复 `active` 复用同一校验。不符合的历史记录一次性迁为 `error`，发布者补齐契约后重新发布。
 
