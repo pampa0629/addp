@@ -283,4 +283,6 @@ ETH3D 页面标明数据采用 CC BY-NC-SA 4.0。COLMAP 下载包和页面条款
 
 已核验 ETH3D door 和 statue 的公开归档、文件数量、图像分辨率、相机型号和 `THIN_PRISM_FISHEYE` 标定参考。两个样例都没有可用 GPS，因此适合验证 `prefer_source` 回退到 `local_unscaled` 的行为。
 
-当前尚未在本机执行 AliceVision 或 COLMAP 的真实重建。Runtime 版本、CUDA 兼容范围、GPU 资源预算和质量阈值需要在 Linux GPU Runtime 中完成实测。真实塔体数据到达后，直接复用同一验收矩阵，不重新讨论总体架构。
+本机 Apple M5 Max 已完成 ETH3D statue 的低分辨率 smoke。COLMAP 4.2.1 完成 11/11 张照片注册，生成 1,960 个稀疏点，平均重投影误差为 0.548840 像素。OpenMVS 2.4.0 的本机 ARM64 构建使用 Apple Metal 完成稠密深度和融合，生成 155,329 个稠密点，随后生成 99,674 个顶点和 199,210 个三角面的网格，并导出 GLB。GLB 结构核验显示版本为 2，包含 1 个 mesh、1 个 material、1 个 texture 和 1 个 image，声明长度与文件长度一致。
+
+该 smoke 使用 1600×1066 的照片副本，坐标状态为 `local_unscaled`，没有控制点、GPS 或已知尺度。OpenMVS 只用于本机研究验证，不能作为 ADDP 生产依赖或许可结论。完整稠密 Runtime 仍需在 Linux GPU 环境中固定 AliceVision 版本、CUDA 兼容范围、资源预算和质量阈值。真实塔体数据到达后，直接复用同一验收矩阵，不重新讨论总体架构。
