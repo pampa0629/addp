@@ -145,6 +145,21 @@ definitions:
       sort_order:
         type: integer
     type: object
+  github_com_addp_asset_internal_service.AssetOfferingInput:
+    properties:
+      contract_fingerprint:
+        type: string
+      offering_key:
+        type: string
+      provider_module:
+        type: string
+      resource_identity:
+        type: string
+      resource_type:
+        type: string
+      resource_version:
+        type: string
+    type: object
   github_com_addp_asset_internal_service.BatchCategoryRequest:
     properties:
       category_id:
@@ -201,12 +216,15 @@ definitions:
       components:
         items:
           $ref: '#/definitions/github_com_addp_asset_internal_service.AssetComponentInput'
-        minItems: 1
         type: array
       description:
         type: string
       name:
         type: string
+      offerings:
+        items:
+          $ref: '#/definitions/github_com_addp_asset_internal_service.AssetOfferingInput'
+        type: array
       tags:
         items:
           type: string
@@ -214,7 +232,6 @@ definitions:
       type_id:
         type: integer
     required:
-    - components
     - name
     - type_id
     type: object
@@ -339,12 +356,15 @@ definitions:
       components:
         items:
           $ref: '#/definitions/github_com_addp_asset_internal_service.AssetComponentInput'
-        minItems: 1
         type: array
       description:
         type: string
       name:
         type: string
+      offerings:
+        items:
+          $ref: '#/definitions/github_com_addp_asset_internal_service.AssetOfferingInput'
+        type: array
       tags:
         items:
           type: string
@@ -355,7 +375,6 @@ definitions:
         minimum: 1
         type: integer
     required:
-    - components
     - name
     - type_id
     - version

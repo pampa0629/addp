@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 //go:embed tables.mysql.sql
 var mysqlTables string

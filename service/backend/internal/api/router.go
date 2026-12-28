@@ -174,6 +174,13 @@ func SetupRouter(
 			access.PUT("/:target/:target_id", handler.Grant)
 			access.DELETE("/:target/:target_id", handler.Revoke)
 		}
+		if db != nil && systemServiceClient != nil {
+			grantHandler := NewQueryAssetGrantHandler(service.NewQueryAssetGrantService(db, systemServiceClient))
+			grantAPI := api.Group("/runtime/resource-grants/query")
+			grantAPI.Use(authMiddleware.MustNewServiceClientGuard("addp-asset"))
+			grantAPI.PUT("/:source_identity", permission(serviceauthorization.PermissionServiceResourceGrantCreate), grantHandler.FulfillAssetGrant)
+			grantAPI.DELETE("/:source_identity", permission(serviceauthorization.PermissionServiceResourceGrantRevoke), grantHandler.RevokeAssetGrant)
+		}
 
 		// 查询服务管理 API
 		api.POST("/query-protection-options", permission(serviceauthorization.PermissionServiceDefinitionRead), queryServiceHandler.QueryProtectionOptions)
