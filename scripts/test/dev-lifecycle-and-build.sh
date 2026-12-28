@@ -96,6 +96,73 @@ test_keepalive_style_cleanup_inherits_and_releases_lock() {
   [ ! -d "$workspace/.dev-state/lifecycle.lock" ] || fail "keepalive owner did not release lifecycle lock"
 }
 
+test_keepalive_cleanup_preserves_requested_scope() {
+  python3 - "$ROOT_DIR" "$TEST_ROOT" <<'PY'
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+repository, temporary = map(Path, sys.argv[1:])
+root = temporary / 'keepalive-scope'
+dev = root / 'scripts/dev'
+utils = root / 'scripts/utils'
+dev.mkdir(parents=True)
+utils.mkdir(parents=True)
+for name in ('keepalive.sh', 'lifecycle-lock.sh'):
+    shutil.copy2(repository / 'scripts/dev' / name, dev / name)
+(utils / 'node-runtime.sh').write_text('addp_require_node_runtime() { return 0; }\n')
+(dev / 'start.sh').write_text(
+    '#!/bin/bash\n'
+    'printf "%s\\n" "$*" > "$ROOT_DIR/start-args"\n'
+)
+(dev / 'stop.sh').write_text(
+    '#!/bin/bash\n'
+    'printf "%s\\n" "$*" > "$ROOT_DIR/stop-args"\n'
+    'source "$ROOT_DIR/scripts/dev/lifecycle-lock.sh"\n'
+    'addp_acquire_lifecycle_lock stop "$@"\n'
+)
+for path in (dev / 'start.sh', dev / 'stop.sh'):
+    path.chmod(0o755)
+
+env = dict(os.environ, ROOT_DIR=str(root), PATH=os.environ['PATH'])
+
+def run_keepalive(*args):
+    process = subprocess.Popen(
+        ['bash', str(dev / 'keepalive.sh'), *args], cwd=root, env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        start_new_session=True,
+    )
+    marker = root / 'start-args'
+    for _ in range(100):
+        if marker.exists():
+            break
+        time.sleep(.02)
+    else:
+        process.kill()
+        stdout, stderr = process.communicate()
+        raise AssertionError(('keepalive did not invoke start', stdout, stderr))
+    os.killpg(process.pid, signal.SIGTERM)
+    stdout, stderr = process.communicate(timeout=5)
+    if process.returncode != 143:
+        raise AssertionError(('keepalive exit code changed', process.returncode, stdout, stderr))
+    return (root / 'stop-args').read_text().strip(), stdout, stderr
+
+scope, stdout, stderr = run_keepalive('start', '-knowledge')
+assert scope == '-knowledge', (scope, stdout, stderr)
+assert not (root / '.dev-state/lifecycle.lock').exists()
+(root / 'start-args').unlink()
+(root / 'stop-args').unlink()
+scope, stdout, stderr = run_keepalive('start')
+assert scope == '-all', (scope, stdout, stderr)
+assert not (root / '.dev-state/lifecycle.lock').exists()
+print('PASS: keepalive cleanup preserves selected scope and maps default startup to -all')
+PY
+}
+
 test_lifecycle_lock_rejects_stale_lock() {
   local workspace="${TEST_ROOT}/lock-stale"
   mkdir -p "$workspace/.dev-state/lifecycle.lock"
@@ -2982,6 +3049,7 @@ PY
 
 test_python_backend_build_identity
 test_python_identity_start_boundary
+test_keepalive_cleanup_preserves_requested_scope
 test_frontend_defaults_match_port_registry
 test_build_only_stopped_processes
 test_model3d_python_dependency_sync

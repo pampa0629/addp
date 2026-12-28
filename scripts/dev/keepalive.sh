@@ -37,6 +37,14 @@ fi
 MODE="$1"
 shift
 
+# Keep the requested scope for EXIT cleanup. A local keepalive must only stop
+# the modules it was asked to manage. An empty scope means start.sh's default
+# full workspace startup and therefore maps to an explicit -all cleanup.
+KEEPALIVE_STOP_ARGS=("$@")
+if [ ${#KEEPALIVE_STOP_ARGS[@]} -eq 0 ]; then
+  KEEPALIVE_STOP_ARGS=(-all)
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
@@ -71,8 +79,8 @@ cleanup() {
   local exit_code=$?
   trap - INT TERM
   echo ""
-  echo "🛑 keepalive 退出，停止 ADDP 开发环境..."
-  "${SCRIPT_DIR}/stop.sh" || true
+  echo "🛑 keepalive 退出，停止本次托管范围: ${KEEPALIVE_STOP_ARGS[*]}"
+  "${SCRIPT_DIR}/stop.sh" "${KEEPALIVE_STOP_ARGS[@]}" || true
   addp_release_lifecycle_lock || true
   exit "$exit_code"
 }
