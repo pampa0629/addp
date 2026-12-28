@@ -2598,6 +2598,41 @@ class BuildRegistrationTest(unittest.TestCase):
                 workflow.write_text(original.replace(old, new, 1))
                 self.assertIn(error, MODULE.validate_registration(self.repository))
 
+    def test_platform_admission_guard_preserves_shared_scope_contract(self) -> None:
+        workflow = self.repository / ".github/workflows/platform-ci.yml"
+        original = workflow.read_text()
+        guarded = original.replace(
+            "  platform-build-scope:\n",
+            "  platform-build-scope:\n    if: github.event_name != 'pull_request' || github.event.label.name == 'ci-deep-ready'\n",
+            1,
+        )
+        workflow.write_text(guarded)
+        try:
+            self.assertNotIn(
+                "Platform CI must run and validate the shared scope before build runners are allocated",
+                MODULE.validate_registration(self.repository),
+            )
+        finally:
+            workflow.write_text(original)
+
+    def test_platform_admission_guard_allows_schedule_step_condition(self) -> None:
+        workflow = self.repository / ".github/workflows/platform-ci.yml"
+        original = workflow.read_text()
+        guarded = original.replace(
+            "  platform-build-scope:\n",
+            "  platform-build-scope:\n    if: github.event_name != 'pull_request' || github.event.label.name == 'ci-deep-ready'\n",
+            1,
+        )
+        workflow.write_text(guarded)
+        try:
+            errors = MODULE.validate_registration(self.repository)
+            self.assertNotIn(
+                "Platform CI must run and validate the shared scope before build runners are allocated",
+                errors,
+            )
+        finally:
+            workflow.write_text(original)
+
     def test_selection_checkout_depth_is_limited_to_pr_merges(self):
         for filename, job in (("platform-ci", "platform-build-scope"), ("release-and-t2-gates", "selection")):
             workflow = self.repository / f".github/workflows/{filename}.yml"

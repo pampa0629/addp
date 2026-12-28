@@ -2,7 +2,9 @@ name: Platform CI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    # PR deep validation is admitted by PR fast feedback after the current
+    # head has passed. Push, schedule and manual runs remain independent.
+    types: [labeled]
     branches:
       - main
     paths-ignore:
@@ -721,6 +723,7 @@ jobs:
 
   platform-build-scope:
     name: Select platform build and test jobs
+    if: github.event_name != 'pull_request' || github.event.label.name == 'ci-deep-ready'
     runs-on: ubuntu-24.04
     # Keep selector startup/checkout failures separate from long-running gates.
     # Hosted runners can spend several minutes before checkout starts.
