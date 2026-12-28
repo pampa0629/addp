@@ -262,9 +262,9 @@ def validate_registration(repository: Path) -> list[str]:
         header, _, steps = job.partition("    steps:\n")
         condition = re.search(r"(?m)^    if: >-\n((?:^ {6}[^\n]+\n)+)", header)
         expected = (
-            f"always() && {selection_dispatch_guard[1] if selection_dispatch_guard else ''} "
-            "&& (cancelled() || startsWith(github.ref, 'refs/tags/v') || "
-            f"needs.selection.result != 'success' || needs.selection.outputs.{owner} != 'false')"
+            f"{selection_dispatch_guard[1] if selection_dispatch_guard else ''} "
+            "&& (startsWith(github.ref, 'refs/tags/v') || "
+            f"(needs.selection.result == 'success' && needs.selection.outputs.{owner} == 'true'))"
         )
         if (
             f"    name: {gate_name}\n" not in header
