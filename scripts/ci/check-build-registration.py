@@ -715,8 +715,14 @@ def validate_registration(repository: Path) -> list[str]:
         structural_scope_job = without_metadata_steps(scope_job)
         scope_conditions = re.findall(r"(?m)^ +(?:if|needs|continue-on-error):.*$", structural_scope_job)
         admission_guard = "    if: github.event_name != 'pull_request' || github.event.label.name == 'ci-deep-ready'"
+        allowed_scope_conditions = (
+            [],
+            ["        if: github.event_name == 'schedule'"],
+            [admission_guard],
+            [admission_guard, "        if: github.event_name == 'schedule'"],
+        )
         if (any(line not in scope_job.splitlines() for line in scope_expected)
-            or scope_conditions not in ([], ["        if: github.event_name == 'schedule'"], [admission_guard])):
+            or scope_conditions not in allowed_scope_conditions):
             errors.append("Platform CI must run and validate the shared scope before build runners are allocated")
         for output, command in (("go_workspace", "test-go"), ("cdc_jvm", "test-transfer-cdc-source-guard")):
             steps = re.split(r"(?m)^      - ", go_job)
