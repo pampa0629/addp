@@ -3,6 +3,7 @@
 import json
 import os
 import secrets
+import sys
 import unittest
 from hashlib import sha256
 from pathlib import Path
@@ -117,6 +118,8 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.allowed = {1}
         self.data = b"%PDF-1.4\nFriday"
         self.sent = []
+        self.manager_requests = 0
+        self.source_requests = 0
         self.queries = []
         self.index = {}
         self.reads = 0
@@ -314,11 +317,28 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                     },
                 )
             return httpx.Response(404)
+        if (host, path) == ("system.invalid", "/api/v1/system/knowledge/source-stream"):
+            self.assertEqual(request.url.params["storage_ref"], PATH)
+            self.assertIn("addp://engine/4/path/", request.url.params["locator"])
+            self.assertIn("item_id=7", request.url.params["locator"])
+            if self.unavailable:
+                return httpx.Response(503)
+            if member not in self.allowed:
+                return httpx.Response(403)
+            self.source_requests += 1
+            self.reads += 1
+            return httpx.Response(
+                200,
+                headers={"content-length": str(len(self.data))},
+                content=self.data,
+            )
         if (host, path) == ("meta.invalid", "/api/v1/meta/items/7"):
             return httpx.Response(200, json=item())
         if (host, path) == ("manager.invalid", "/api/v1/manager/engines"):
+            self.manager_requests += 1
             return httpx.Response(200, json={"data": [{"id": 4, "engine_type": "rustfs"}]})
         if (host, path) == ("manager.invalid", "/api/v1/manager/storage-stream"):
+            self.manager_requests += 1
             self.assertEqual(request.url.params["storage_ref"], PATH)
             if self.unavailable:
                 return httpx.Response(503)
@@ -432,6 +452,25 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         else:
             self.assertIsNone(app.state.parser)
 
+    async def system_source_only(self):
+        """Use the System source-stream without Manager or Inference."""
+        for name in (
+            "KNOWLEDGE_MODEL_PROFILE",
+            "KNOWLEDGE_DIMENSIONS",
+            "KNOWLEDGE_SERVICE_CLIENT_SECRET",
+            "MANAGER_URL",
+        ):
+            os.environ.pop(name, None)
+        os.environ["KNOWLEDGE_SOURCE_URL"] = "https://system.invalid"
+        # Lifespan validates the reader configuration before the deterministic
+        # parser is installed for this HTTP contract test.
+        os.environ["KNOWLEDGE_READER"] = sys.executable
+        os.environ["KNOWLEDGE_DOCREADER_PORT"] = "1"
+        with patch("main.OAuthServiceTokenSource", side_effect=AssertionError("unexpected service identity")):
+            await self.enterAsyncContext(app.router.lifespan_context(app))
+        self.assertIsNone(app.state.inference)
+        app.state.parser = self.parse
+
     async def test_incomplete_model_settings_rejected(self):
         for key in ("KNOWLEDGE_MODEL_PROFILE", "KNOWLEDGE_SERVICE_CLIENT_SECRET", "KNOWLEDGE_DIMENSIONS"):
             with self.subTest(key=key), patch.dict(os.environ):
@@ -472,6 +511,20 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         await self.call(1, "DELETE", generation, 204)
         self.assertFalse(self.index)
         self.assertFalse(self.sent)
+
+    async def test_keyword_index_search_without_manager_or_inference_via_system_source(self):
+        await self.system_source_only()
+        link = await self.call(1, "POST", self.path, 201)
+        self.assertEqual(self.manager_requests, 0)
+        self.assertGreater(self.source_requests, 0)
+        self.assertFalse(self.sent)
+        generation = self.path + "/generations/" + link.json()["generation"]
+        hits = (await self.call(1, "POST", self.path + "/search", 200, json={"query": "Friday"})).json()
+        self.assertEqual(hits[0]["text"], "Friday")
+        cite = generation + "/citations/0"
+        self.assertEqual((await self.call(1, "GET", cite, 200)).content, self.data)
+        await self.call(1, "DELETE", generation, 204)
+        self.assertFalse(self.index)
 
     async def test_library_keyword_search_returns_document_identity(self):
         link = await self.call(1, "POST", self.path, 201)
