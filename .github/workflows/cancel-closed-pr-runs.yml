@@ -1,9 +1,9 @@
 name: Cancel closed PR runs
 
 on:
-  pull_request:
-    types:
-      - closed
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read

@@ -30,6 +30,23 @@ class CancelClosedPrRunsTest(unittest.TestCase):
                                    {"id": 10, "status": "queued", "pull_requests": [{"number": 42}]}]}
         self.assertEqual([10], MODULE.runs_for_closed_pr([page, page], pull_request=42, current_run=99))
 
+    def test_sweep_selects_active_runs_for_any_closed_pr(self):
+        pages = [{"workflow_runs": [
+            {"id": 10, "status": "queued", "pull_requests": [{"number": 42}]},
+            {"id": 11, "status": "in_progress", "pull_requests": [{"number": 7}]},
+            {"id": 12, "status": "completed", "pull_requests": [{"number": 42}]},
+        ]}]
+        self.assertEqual([10], MODULE.runs_for_closed_pull_requests(
+            pages, closed_pull_requests={42}, current_run=99,
+        ))
+
+    def test_pull_request_numbers_are_sorted_and_deduplicated(self):
+        pages = [{"workflow_runs": [
+            {"pull_requests": [{"number": 42}, {"number": 7}]},
+            {"pull_requests": [{"number": 42}]},
+        ]}]
+        self.assertEqual([7, 42], MODULE.pull_request_numbers(pages))
+
 
 if __name__ == "__main__":
     unittest.main()
