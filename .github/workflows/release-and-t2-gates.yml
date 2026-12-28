@@ -3461,6 +3461,8 @@ jobs:
     if: needs.selection.outputs.monitor_metrics == 'true'
     strategy:
       fail-fast: false
+      # Keep case-level integration fan-out fair across PRs.
+      max-parallel: 4
       matrix:
         case: ${{ fromJSON(needs.selection.outputs.monitor_metrics_cases) }}
     runs-on: ubuntu-24.04
