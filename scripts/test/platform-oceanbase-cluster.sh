@@ -290,7 +290,7 @@ if [[ "$restore" == 1 ]]; then
 fi
 network=$(docker network create --internal --label "$label" "$name")
 for zone in 1 2 3; do
-  node=$(docker run --pull never --detach --label "$label" --name "$name-$zone" --network "$network" \
+  node=$(docker run --init --pull never --detach --label "$label" --name "$name-$zone" --network "$network" \
     ${observer_options[@]+"${observer_options[@]}"} --entrypoint /bin/bash "$image" -c 'exec sleep infinity')
   nodes+=("$node")
   address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$node")
@@ -307,6 +307,26 @@ for zone in 1 2 3; do
     >"$work/join-$zone.log" 2>&1
 done
 docker exec "${nodes[0]}" "$observer_home/bin/obshell" cluster init -n addp_disposable --rp "$root_password" >"$work/init.log" 2>&1
+
+# cluster init returns when the command is accepted. Wait for all three
+# observers to report ACTIVE before creating the tenant and its replicas.
+# Without this barrier OceanBase can reject the first resource pool with
+# "replica num not enough" while election/schema refresh is still in flight.
+topology_deadline=$((SECONDS + 180))
+while true; do
+  active_servers=$(docker exec -i "${nodes[0]}" obclient --connect-timeout=5 -h 127.0.0.1 -P2881 \
+    -u root@sys -p"$root_password" -NB -e "SELECT COUNT(*) FROM oceanbase.DBA_OB_SERVERS WHERE STATUS='ACTIVE'" 2>/dev/null || true)
+  if [[ "$active_servers" == 3 ]]; then
+    break
+  fi
+  if (( SECONDS >= topology_deadline )); then
+    echo "OceanBase observers did not all become ACTIVE" >&2
+    printf 'active_servers=%s\n' "$active_servers" >"$work/topology-ready.txt"
+    exit 1
+  fi
+  sleep 2
+done
+printf 'active_servers=%s\n' "$active_servers" >"$work/topology-ready.txt"
 
 sql() {
   local node=$1 user=$2 password=$3
