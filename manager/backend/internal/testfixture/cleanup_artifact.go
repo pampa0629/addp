@@ -11,7 +11,7 @@ func CleanupArtifactSQLite(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	for _, sql := range []string{
 		`CREATE TABLE IF NOT EXISTS manager.cleanup_targets(key TEXT PRIMARY KEY,tenant_id INTEGER NOT NULL,kind TEXT NOT NULL,identity TEXT NOT NULL,generation INTEGER NOT NULL DEFAULT 0,operation_id TEXT NOT NULL DEFAULT '',updated_at DATETIME)`,
-		`CREATE TABLE IF NOT EXISTS manager.cleanup_artifact_operations(id TEXT PRIMARY KEY,tenant_id INTEGER NOT NULL,origin TEXT NOT NULL,execution_id TEXT NOT NULL,attempt INTEGER NOT NULL,lease_token TEXT NOT NULL,lease_owner TEXT NOT NULL,action TEXT NOT NULL,snapshot TEXT NOT NULL,target_keys TEXT NOT NULL,binding_digest TEXT NOT NULL,state TEXT NOT NULL,created_at DATETIME,effect_at DATETIME,finalized_at DATETIME)`,
+		`CREATE TABLE IF NOT EXISTS manager.cleanup_artifact_operations(id TEXT PRIMARY KEY,tenant_id INTEGER NOT NULL,origin TEXT NOT NULL,execution_id TEXT NOT NULL,attempt INTEGER NOT NULL,lease_token TEXT NOT NULL,lease_owner TEXT NOT NULL,action TEXT NOT NULL,snapshot TEXT NOT NULL,target_keys TEXT NOT NULL,binding_digest TEXT NOT NULL,state TEXT NOT NULL,resolution TEXT NOT NULL DEFAULT '',created_at DATETIME,effect_at DATETIME,finalized_at DATETIME)`,
 	} {
 		if err := db.Exec(sql).Error; err != nil {
 			t.Fatal(err)

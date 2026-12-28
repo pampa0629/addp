@@ -3408,7 +3408,7 @@ const docTemplatemanager = `{
                         }
                     },
                     "409": {
-                        "description": "来源引擎生命周期冲突（engine_lifecycle_conflict）、源文件组成不完整、已有活动执行或缺少已有结果动作 | Source engine lifecycle conflict (engine_lifecycle_conflict), incomplete source composition, active execution or existing result action required",
+                        "description": "来源引擎生命周期冲突（engine_lifecycle_conflict）、成果清理未收口（manager_cleanup_unresolved）、源文件组成不完整、已有活动执行或缺少已有结果动作 | Source engine lifecycle conflict (engine_lifecycle_conflict), unresolved artifact cleanup (manager_cleanup_unresolved), incomplete source composition, active execution or existing result action required",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
@@ -6111,7 +6111,7 @@ const docTemplatemanager = `{
                         }
                     },
                     "409": {
-                        "description": "TIFF 元数据不完整（tiff_metadata_incomplete）、任务已有活动执行或缺少已有结果动作 | Incomplete TIFF metadata (tiff_metadata_incomplete), active execution or existing result action required",
+                        "description": "TIFF 元数据不完整（tiff_metadata_incomplete）、成果清理未收口（manager_cleanup_unresolved）、任务已有活动执行或缺少已有结果动作 | Incomplete TIFF metadata (tiff_metadata_incomplete), unresolved artifact cleanup (manager_cleanup_unresolved), active execution or existing result action required",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true

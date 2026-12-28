@@ -30,6 +30,27 @@ type CleanupTargetToken struct {
 	Generation uint64
 }
 
+// ErrCleanupTargetHeld is returned when a durable cleanup or writer operation
+// still owns the target. It remains a conflict for callers that only need the
+// old admission contract, while allowing task APIs to distinguish an
+// unresolved cleanup hold from a live execution.
+var ErrCleanupTargetHeld = errors.New("cleanup target is held")
+
+// ErrArtifactGenerationCleanupUnresolved is a stable admission error. The
+// target is fenced by a previous unknown artifact effect and must be settled
+// through the bounded reconciliation flow before a new generation is allowed.
+var ErrArtifactGenerationCleanupUnresolved = errors.New("artifact generation cleanup is unresolved")
+
+type CleanupTargetHeldError struct{}
+
+func (CleanupTargetHeldError) Error() string { return ErrCleanupTargetHeld.Error() }
+
+func (CleanupTargetHeldError) Unwrap() error {
+	return errors.Join(commonapi.ErrConflict, ErrCleanupTargetHeld)
+}
+
+const ReconciliationReasonOperatorUnavailableBeforeDispatch = "operator_unavailable_before_dispatch"
+
 const (
 	CleanupTargetPreviewState = "preview_state"
 	CleanupTargetEmbedding    = "embedding"
@@ -125,8 +146,11 @@ func lockCleanupTarget(ctx context.Context, tx *gorm.DB, token CleanupTargetToke
 	if err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Where(clause.Eq{Column: clause.Column{Name: "key"}, Value: id}).Take(&target).Error; err != nil {
 		return nil, err
 	}
-	if target.TenantID != token.Key.TenantID || target.Kind != token.Key.Kind || target.Identity != token.Key.Identity || target.Generation != token.Generation || target.OperationID != "" {
+	if target.TenantID != token.Key.TenantID || target.Kind != token.Key.Kind || target.Identity != token.Key.Identity || target.Generation != token.Generation {
 		return nil, commonapi.ErrConflict
+	}
+	if target.OperationID != "" {
+		return nil, CleanupTargetHeldError{}
 	}
 	return &target, nil
 }

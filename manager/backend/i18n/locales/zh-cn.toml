@@ -220,6 +220,9 @@ other = "删除三维瓦片快显结果失败"
 [manager.error.task_execution_busy]
 other = "该任务已有活动执行，不能重复启动"
 
+[manager.error.cleanup_unresolved]
+other = "已有未收口的成果清理操作，需完成安全核对后再执行"
+
 [manager.error.model3d_tiles_execution_busy]
 other = "该三维瓦片快显任务正在生成，不能重复执行"
 
