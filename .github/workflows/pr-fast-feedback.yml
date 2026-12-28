@@ -14,7 +14,8 @@ concurrency:
 jobs:
   fast-feedback:
     name: PR fast feedback
-    runs-on: ubuntu-24.04
+    # Use the dedicated local Linux runner pool so fast feedback does not wait behind deep matrices.
+    runs-on: [self-hosted, Linux, ARM64, ci-fast]
     timeout-minutes: 10
     steps:
       - name: Check out repository
