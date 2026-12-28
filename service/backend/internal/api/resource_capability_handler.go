@@ -222,6 +222,10 @@ func (h *ResourceCapabilityHandler) GetSQLOutputContract(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.TWithDetail(c, commoni18n.MsgInvalidParams, err.Error())})
 		return
 	}
+	if err := commonquery.RequireReadOnly(req.SQL); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.TWithDetail(c, commoni18n.MsgInvalidParams, err.Error())})
+		return
+	}
 
 	// 1. 获取引擎信息
 	engine, err := h.systemClient.GetEngineForTenant(c.Request.Context(), tenantIDValue(c), req.EngineID)
@@ -286,6 +290,9 @@ func (h *ResourceCapabilityHandler) detectSQLOutputContract(
 	args []interface{},
 ) (*serviceModels.QueryServiceOutputContract, error) {
 	query = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";"))
+	if err := commonquery.RequireReadOnly(query); err != nil {
+		return nil, fmt.Errorf("SQL 输出契约只允许只读查询: %w", err)
+	}
 	testSQL := fmt.Sprintf("SELECT * FROM (%s) AS subquery LIMIT 1", query)
 	rows, err := db.WithContext(ctx).Raw(testSQL, args...).Rows()
 	if err != nil {
