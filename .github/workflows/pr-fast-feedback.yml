@@ -18,13 +18,42 @@ jobs:
     runs-on: [self-hosted, Linux, ARM64, ci-fast]
     timeout-minutes: 10
     steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          # The gate evaluates BASE...HEAD. Keep the complete graph so a
-          # shallow PR checkout cannot fail with "no merge base".
-          fetch-depth: 0
-          persist-credentials: false
+      - name: Check out repository from shared mirror
+        env:
+          ADDP_CI_BASE: ${{ github.event.pull_request.base.sha }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_NUMBER: ${{ github.event.pull_request.number }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          workspace="$GITHUB_WORKSPACE"
+          mirror="${ADDP_CI_GIT_MIRROR:-/home/pampa.guest/.cache/addp-git-mirror/addp.git}"
+          remote_url="https://github.com/${GITHUB_REPOSITORY}.git"
+          merge_ref="refs/pull/${ADDP_CI_PR_NUMBER}/merge"
+          if [ ! -d "$mirror/objects" ]; then
+            echo "ci-fast Git mirror is unavailable: $mirror" >&2
+            exit 1
+          fi
+          rm -rf "$workspace"
+          mkdir -p "$workspace"
+          git init "$workspace" >/dev/null
+          git -C "$workspace" remote add origin "$remote_url"
+          mkdir -p "$workspace/.git/objects/info"
+          printf '%s\n' "$mirror/objects" > "$workspace/.git/objects/info/alternates"
+          if git -C "$mirror" cat-file -e "$ADDP_CI_BASE^{commit}" 2>/dev/null; then
+            git -C "$workspace" update-ref refs/ci/base "$ADDP_CI_BASE"
+          fi
+          if object="$(git -C "$mirror" rev-parse --verify "refs/pull/$ADDP_CI_PR_NUMBER/head" 2>/dev/null)"; then
+            git -C "$workspace" update-ref "refs/remotes/pull/$ADDP_CI_PR_NUMBER/head" "$object"
+          fi
+          if ! git -C "$workspace" cat-file -e "$ADDP_CI_HEAD^{commit}" 2>/dev/null; then
+            auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+            git -C "$workspace" -c "http.extraheader=$auth" fetch --no-tags origin \
+              "+${merge_ref}:refs/remotes/pull/$ADDP_CI_PR_NUMBER/merge"
+          fi
+          git -C "$workspace" cat-file -e "$ADDP_CI_HEAD^{commit}"
+          git -C "$workspace" checkout --detach "$ADDP_CI_HEAD" >/dev/null
+          echo "Prepared PR checkout from mirror=$mirror head=$ADDP_CI_HEAD base=$ADDP_CI_BASE"
 
       - name: Run fast feedback checks
         env:

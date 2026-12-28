@@ -45,11 +45,12 @@ class FastPrGateTest(unittest.TestCase):
         self.assertIn("aliases: true", source)
         self.assertIn("unknown keyword: aliases", source)
 
-    def test_workflow_keeps_a_complete_graph_for_the_diff_range(self):
+    def test_workflow_uses_the_shared_mirror_for_the_complete_diff_graph(self):
         workflow = WORKFLOW.read_text()
-        self.assertIn("fetch-depth: 0", workflow)
-        self.assertNotIn("fetch-depth: 2", workflow)
-        self.assertNotIn("--depth=1 origin", workflow)
+        self.assertNotIn("uses: actions/checkout", workflow)
+        self.assertIn("/home/pampa.guest/.cache/addp-git-mirror/addp.git", workflow)
+        self.assertIn("refs/pull/${ADDP_CI_PR_NUMBER}/merge", workflow)
+        self.assertIn("objects/info/alternates", workflow)
         self.assertIn("ADDP_CI_BASE: ${{ github.event.pull_request.base.sha }}", workflow)
         self.assertIn("timeout-minutes: 10", workflow)
 
