@@ -155,7 +155,7 @@ bash scripts/dev/keepalive.sh start -system
 bash scripts/dev/keepalive.sh restart -all
 ```
 
-**退出行为**: 退出清理调用不带模块参数的 `scripts/dev/stop.sh`，停止当前工作区整套开发服务；即使只托管单模块，清理范围也不局限于该模块。`Ctrl+C` 和 TERM 会触发该清理。
+**退出行为**: 退出清理复用本次命令的模块参数，调用带相同范围的 `scripts/dev/stop.sh`。例如 `keepalive.sh start -knowledge` 退出时只停止 Knowledge，其他已运行模块继续保活。无参数启动会显式按 `-all` 清理。`Ctrl+C` 和 TERM 会触发该清理。
 
 **生命周期锁**: 整个托管周期持续持有 `.dev-state/lifecycle.lock`，退出清理后才释放；其他生命周期操作必须拒绝干预。锁的所有权与继承规则见[生命周期规范](../../docs/spec/addp开发服务生命周期与构建身份规范.md#一生命周期互斥)。
 
