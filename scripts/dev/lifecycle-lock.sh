@@ -196,6 +196,53 @@ addp_python_dependencies_current() {
   return 1
 }
 
+# Editable common-python builds use setuptools from pyproject.toml.  Reuse a
+# compliant build backend already present in the selected venv so pip does not
+# need to create a temporary build environment and fetch setuptools again.
+# If the backend is absent or cannot be inspected, keep pip's normal isolated
+# build path.  This preserves the existing configured index and TLS policy.
+addp_python_build_backend_ready() {
+  local python_bin="$1" pyproject="$2/pyproject.toml"
+  [ -f "$pyproject" ] || return 1
+  "$python_bin" - "$pyproject" <<'PY'
+import re
+import sys
+import tomllib
+from importlib.metadata import PackageNotFoundError, version
+
+path = sys.argv[1]
+try:
+    with open(path, "rb") as stream:
+        build_system = tomllib.load(stream).get("build-system", {})
+except (OSError, tomllib.TOMLDecodeError):
+    raise SystemExit(1)
+
+requirements = build_system.get("requires", [])
+if not requirements:
+    raise SystemExit(1)
+
+# The repository's editable Python package currently declares only
+# setuptools>=61.  Unknown build requirements deliberately fall back to pip's
+# isolated mode instead of being guessed or silently ignored.
+for requirement in requirements:
+    match = re.fullmatch(r"\s*setuptools\s*>=\s*([0-9]+)(?:\.([0-9]+))?.*", requirement, re.I)
+    if not match:
+        raise SystemExit(1)
+    try:
+        installed = version("setuptools")
+    except PackageNotFoundError:
+        raise SystemExit(1)
+    installed_match = re.match(r"^(\d+)(?:\.(\d+))?", installed)
+    if not installed_match:
+        raise SystemExit(1)
+    installed_version = tuple(int(value or 0) for value in installed_match.groups())
+    required_version = tuple(int(value or 0) for value in match.groups())
+    if installed_version < required_version:
+        raise SystemExit(1)
+raise SystemExit(0)
+PY
+}
+
 # 仅失效环境进入安装锁；锁内重查，避免等待者重复安装。
 addp_install_python_dependencies() {
   local project_root="$1"
@@ -220,6 +267,13 @@ addp_install_python_dependencies() {
     if [ -n "${PIP_TRUSTED_HOST:-}" ]; then
       pip_args+=(--trusted-host "$PIP_TRUSTED_HOST")
     fi
+  fi
+
+  if [ "$#" -gt 0 ] && addp_python_build_backend_ready "$python_bin" "$1"; then
+    pip_args+=(--no-build-isolation)
+    echo "复用 $label venv 中已验证的 setuptools 构建后端"
+  else
+    echo "ℹ $label 未检测到可复用的 setuptools 构建后端，保留 pip 构建隔离" >&2
   fi
 
   echo "同步 $label Python 依赖..."
