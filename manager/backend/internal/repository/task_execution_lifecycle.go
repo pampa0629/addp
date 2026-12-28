@@ -112,6 +112,9 @@ func (l taskExecutionLifecycle) Claim(
 			execution.ExecutionConfig = commonModels.JSONMap{}
 		}
 		if err := holdArtifactGeneration(ctx, tx, execution, spec.TaskConfig()); err != nil {
+			if errors.Is(err, ErrCleanupTargetHeld) {
+				return fmt.Errorf("%w: %w", ErrArtifactGenerationCleanupUnresolved, err)
+			}
 			return err
 		}
 		if spec.TaskType == commonExecution.TaskTypeEmbedding {
