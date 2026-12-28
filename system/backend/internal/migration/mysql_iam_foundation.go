@@ -231,6 +231,23 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 				triggers = append(triggers, statement)
 				continue
 			}
+			if database.IsOceanBase(conn) && owner == mysqlEngineCatalogOwner && migration.Name() == "006_engine_creator_membership.sql" {
+				// OceanBase resolves ALTER TABLE references against the pre-DDL schema when
+				// this column, index, foreign key and check are submitted as one clause.
+				// Keep the MySQL migration text canonical, but commit each catalog
+				// component as its own DDL statement for the distributed engine.
+				for _, part := range []string{
+					"ALTER TABLE engines ADD COLUMN created_by_membership_id BIGINT",
+					"ALTER TABLE engines ADD KEY idx_engines_creator_membership (tenant_id, created_by_membership_id)",
+					"ALTER TABLE engines ADD CONSTRAINT fk_engines_creator_membership FOREIGN KEY (tenant_id, created_by_membership_id) REFERENCES tenant_memberships (tenant_id, id)",
+					"ALTER TABLE engines ADD CONSTRAINT ck_engines_creator_membership_tenant CHECK (created_by_membership_id IS NULL OR tenant_id IS NOT NULL)",
+				} {
+					if err := conn.Exec(part).Error; err != nil {
+						return fmt.Errorf("apply System MySQL migration %s/%s (%s): %w", directory, migration.Name(), part, err)
+					}
+				}
+				continue
+			}
 			if err := conn.Exec(statement).Error; err != nil {
 				return fmt.Errorf("apply System MySQL migration %s/%s: %w", directory, migration.Name(), err)
 			}
