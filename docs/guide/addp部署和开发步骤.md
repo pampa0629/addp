@@ -56,13 +56,15 @@ make test-changed BASE_REF=origin/main
 
 Compose 项目、网络、数据卷、采集来源和业务容器归属必须明确。业务启动只管理业务项目，采集来源使用共享 `addp-metrics-sources` 项目并保持网络、凭据和作用域隔离。
 
+<!-- standalone-manual -->
+
 #### 首次安装
 
-按正式部署配置创建卷、Secret、数据库和对象存储，执行 `prepare-database`/迁移，再启动 Backend、Worker、Gateway、前端和模块。迁移失败保留已落库变更和恢复入口，不直接删除卷。
+确认 Docker 引擎、端口、卷和版本后执行 `./addp wizard`，由向导选择安装模式和组件。按正式部署配置创建卷、Secret、数据库和对象存储，执行 `prepare-database`/迁移，再启动 Backend、Worker、Gateway、前端和模块。迁移失败保留已落库变更和恢复入口，不直接删除卷。
 
 #### 初始化管理员并验证登录
 
-使用受控命令初始化管理员和租户，随后通过实际 Console/Gateway 登录核对认证、租户、权限和公开入口。登录成功不代表业务模块全部就绪。
+使用受控命令初始化管理员和租户，详见 [IAM 初始化指南](addp%20IAM三员初始化操作指南.md)，例如 `./addp iam-apply --manifest /secure/admin.json`，随后通过实际 Console/Gateway 登录核对认证、租户、权限和公开入口。登录成功不代表业务模块全部就绪。
 
 #### 脚本安装和增装组件
 
@@ -70,7 +72,7 @@ Compose 项目、网络、数据卷、采集来源和业务容器归属必须明
 
 #### 日常启停与健康检查
 
-`up.sh`、`status.sh`、`down.sh` 的完整语义见[生命周期脚本](../../scripts/infra/README.md)。状态读取、健康探测和日志投递探针分别核对。`down.sh` 只停止当前项目，删卷必须显式确认。
+`up.sh`、`status.sh`、`down.sh` 的完整语义按生命周期脚本执行。状态读取、健康探测和日志投递探针分别核对。`down.sh` 只停止当前项目，删卷必须显式确认。
 
 #### 独立离线管理包
 
@@ -82,7 +84,7 @@ CDC 诊断只读核对 capture、lease、fencing、健康和事务压力。身�
 
 #### 导出脱敏诊断包
 
-诊断包只包含允许的结构事实、版本、状态和有界日志，过滤凭据、token、原始 payload 和敏感内容。导出后按目录和保留规则清理。
+诊断包只包含允许的结构事实、版本、状态和有界日志，过滤凭据、token、原始 payload 和敏感内容。需要导出时执行 `./addp diagnose --bundle`，导出后按目录和保留规则清理。
 
 #### 常见故障
 
@@ -103,6 +105,19 @@ CDC 诊断只读核对 capture、lease、fencing、健康和事务压力。身�
 #### 按需安装独立运行时和 Business
 
 独立 Runtime 使用独立项目、身份、端口和卷。开发模式可以原生运行，产品验收仍以容器镜像和实际公开入口为准。
+
+#### 模式切换、升级与恢复
+
+站点切换、写入复核、升级和恢复均使用正式入口，先保留备份和首败，再执行变更。
+
+```bash
+./addp microservices --check
+./addp review-writes
+./addp upgrade --site /path/to/site
+./addp restore --backup /path/to/backup
+```
+
+<!-- /standalone-manual -->
 
 #### 常规微服务部署
 
