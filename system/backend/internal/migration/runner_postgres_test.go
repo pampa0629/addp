@@ -5820,8 +5820,8 @@ func assertIAMCatalogSeed(t *testing.T, db *sql.DB) {
 	`).Scan(&obsoletePermissionCount, &apiConsumerPermissionCount); err != nil {
 		t.Fatalf("read API Consumer Permission boundary: %v", err)
 	}
-	if obsoletePermissionCount != 7 || apiConsumerPermissionCount != 8 {
-		t.Fatalf("API Consumer Permission boundary = old:%d new:%d, want old history:7 new active:8", obsoletePermissionCount, apiConsumerPermissionCount)
+	if obsoletePermissionCount != 7 || apiConsumerPermissionCount != 9 {
+		t.Fatalf("API Consumer Permission boundary = old:%d new:%d, want old history:7 new active:9", obsoletePermissionCount, apiConsumerPermissionCount)
 	}
 	var activeObsoletePermissionCount int
 	if err := db.QueryRow(`
