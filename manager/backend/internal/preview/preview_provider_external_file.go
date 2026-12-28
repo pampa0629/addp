@@ -93,12 +93,11 @@ func previewExternalObjectTable(ctx context.Context, req *PreviewRequest) (*mode
 		for index := 0; index < int(batch.NumRows()); index++ {
 			row := make(map[string]interface{}, len(fields))
 			for column, field := range fields {
-				values := batch.Column(column).(*array.Float64) // The protocol validates the Arrow schema before delivery.
-				if values.IsNull(index) {
-					row[field.Name] = nil
-				} else {
-					row[field.Name] = values.Value(index)
+				value, err := externalArrowPreviewValue(batch.Column(column), index)
+				if err != nil {
+					return err
 				}
+				row[field.Name] = value
 			}
 			rows = append(rows, row)
 		}
@@ -114,6 +113,35 @@ func previewExternalObjectTable(ctx context.Context, req *PreviewRequest) (*mode
 		return nil, err
 	}
 	return runtimeFileTablePage(table.Facts.Table, rows, page, size), nil
+}
+
+// externalArrowPreviewValue converts the bounded Arrow types declared by the
+// external table protocol into values suitable for the Manager preview DTO.
+// TableClient validates the schema before this point, so unsupported Arrow
+// types indicate a protocol implementation error and are returned explicitly
+// instead of causing a type assertion panic.
+func externalArrowPreviewValue(column arrow.Array, index int) (interface{}, error) {
+	if column.IsNull(index) {
+		return nil, nil
+	}
+	switch values := column.(type) {
+	case *array.Boolean:
+		return values.Value(index), nil
+	case *array.Int64:
+		return values.Value(index), nil
+	case *array.Float64:
+		return values.Value(index), nil
+	case *array.String:
+		return values.Value(index), nil
+	case *array.Binary:
+		return append([]byte(nil), values.Value(index)...), nil
+	case *array.Date32:
+		return values.Value(index).ToTime(), nil
+	case *array.Timestamp:
+		return values.Value(index).ToTime(arrow.Microsecond), nil
+	default:
+		return nil, fmt.Errorf("unsupported external Arrow preview column %T", column)
+	}
 }
 
 // The source can change between store calls. Both host requests use one
