@@ -5,6 +5,12 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
+    paths-ignore:
+      - '**/*.md'
+      - '**/*.mdx'
+      - 'README*'
+      - 'CLAUDE.md'
+      - 'docs/**'
   push:
     branches:
       - main
