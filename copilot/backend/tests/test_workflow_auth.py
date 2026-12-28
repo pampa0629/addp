@@ -401,6 +401,50 @@ def test_workflow_tool_auth_requires_delegated_audience_and_scope(monkeypatch):
     assert exc_info.value.status_code == 403
 
 
+def test_workflow_tool_auth_restricts_direct_user_token_audience_and_scope(monkeypatch):
+    dependency = auth.require_tool_user("copilot", "workflow.draft.generate", "copilot.workflow.execute")
+
+    def context(token_type, *, audiences=("addp.api",), scopes=(), scope_mode="unrestricted"):
+        return AuthorizationContext(
+            principal_id=7,
+            tenant_id=3,
+            tenant_membership_id=9,
+            token_type=token_type,
+            audiences=audiences,
+            scope_mode=scope_mode,
+            scopes=scopes,
+            role_assignments=(
+                RoleAssignment(1, "tenant.ai_user", "tenant", ("copilot.workflow.execute",), 3),
+            ),
+        )
+
+    first_party = context("first_party_access_token")
+    monkeypatch.setattr(auth, "resolve_authorization_context", AsyncMock(return_value=first_party))
+    assert (
+        asyncio.run(dependency(HTTPAuthorizationCredentials(scheme="Bearer", credentials="first-party")))
+        == first_party
+    )
+
+    oauth = context(
+        "oauth_access_token",
+        scopes=("workflow.draft.generate",),
+        scope_mode="restricted",
+    )
+    monkeypatch.setattr(auth, "resolve_authorization_context", AsyncMock(return_value=oauth))
+    assert asyncio.run(dependency(HTTPAuthorizationCredentials(scheme="Bearer", credentials="oauth"))) == oauth
+
+    for invalid in (
+        context("oauth_access_token", scopes=("other.scope",), scope_mode="restricted"),
+        context("oauth_access_token", audiences=("other.api",), scopes=("addp.api",), scope_mode="restricted"),
+        context("first_party_access_token", audiences=("other.api",)),
+        context("first_party_access_token", scopes=("addp.api",), scope_mode="restricted"),
+    ):
+        monkeypatch.setattr(auth, "resolve_authorization_context", AsyncMock(return_value=invalid))
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(dependency(HTTPAuthorizationCredentials(scheme="Bearer", credentials="invalid")))
+        assert exc_info.value.status_code == 403
+
+
 def test_delegated_workflow_does_not_forward_token_to_resource_discovery(monkeypatch):
     class UnexpectedDiscovery:
         def __init__(self, *_args, **_kwargs):
