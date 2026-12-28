@@ -828,8 +828,8 @@ class FrontendJobBudgetTest(unittest.TestCase):
         workflow = (repository / ".github/workflows/platform-ci.yml").read_text()
         self.assertIn(
             "concurrency:\n"
-            "  group: ${{ github.event_name == 'pull_request' && format('platform-ci-pr-{0}', github.event.pull_request.number) || format('platform-ci-run-{0}', github.run_id) }}\n"
-            "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
+            "  group: ${{ github.event_name == 'pull_request' && format('platform-ci-pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'platform-ci-main') || format('platform-ci-run-{0}', github.run_id) }}\n"
+            "  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}\n",
             workflow,
         )
         groups = {
