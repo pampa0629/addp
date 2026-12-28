@@ -71,13 +71,37 @@
       <el-table v-else v-loading="membersLoading" :data="members" row-key="membership" empty-text="">
         <el-table-column prop="membership" :label="t('knowledge.membership')" />
         <el-table-column :label="t('knowledge.role')">
-          <template #default="scope">{{ t('knowledge.role_' + scope.row.role) }}</template>
+          <template #default="scope">
+            <el-select v-if="canManageMembers && scope.row.role !== 'owner'" :model-value="scope.row.role"
+              size="small" :loading="memberSaving === scope.row.membership"
+              @change="changeMemberRole(scope.row, $event)">
+              <el-option value="viewer" :label="t('knowledge.role_viewer')" />
+              <el-option value="editor" :label="t('knowledge.role_editor')" />
+            </el-select>
+            <span v-else>{{ t('knowledge.role_' + scope.row.role) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="canManageMembers" :label="t('knowledge.memberActions')" width="140">
+          <template #default="scope">
+            <el-button v-if="scope.row.role !== 'owner'" text type="danger" size="small"
+              :loading="memberSaving === scope.row.membership" @click="askRemoveMember(scope.row)">
+              {{ t('knowledge.removeMember') }}
+            </el-button>
+          </template>
         </el-table-column>
       </el-table>
       <el-empty v-if="!membersLoading && !membersFailed && !members.length" :description="t('knowledge.noMembers')" :image-size="60" />
+      <el-alert v-if="memberActionFailed" type="error" :title="t('knowledge.memberUpdateFailed')" :closable="false" />
       <div v-if="isLibraryOwner" class="dialog-actions">
         <el-button text :icon="Tickets" @click="showJoinRequests">{{ t('knowledge.joinRequests') }}</el-button>
       </div>
+    </el-dialog>
+    <el-dialog v-if="memberToRemove" :model-value="true" :title="t('knowledge.removeMember')" width="min(460px, 94vw)" @close="memberToRemove = null">
+      {{ t('knowledge.removeMemberWarning', { membership: memberToRemove.membership }) }}
+      <template #footer>
+        <el-button @click="memberToRemove = null">{{ t('knowledge.cancel') }}</el-button>
+        <el-button type="danger" :loading="memberSaving === memberToRemove.membership" @click="removeMember">{{ t('knowledge.removeMember') }}</el-button>
+      </template>
     </el-dialog>
     <el-dialog v-model="joinRequestsVisible" :title="t('knowledge.joinRequests')" width="min(560px, 92vw)">
       <el-alert v-if="joinRequestsFailed" type="error" :title="t('knowledge.joinRequestsFailed')" :closable="false" />
@@ -101,9 +125,45 @@
     <el-dialog v-model="directoriesVisible" :title="t('knowledge.directories')" width="min(520px, 92vw)">
       <el-alert v-if="directoriesFailed" type="error" :title="t('knowledge.directoriesFailed')" :closable="false" />
       <el-tree v-else v-loading="directoriesLoading" :data="directoryRoots" lazy :load="loadDirectories" :props="directoryProps" node-key="id" empty-text="">
-        <template #default="{ data }"><span>{{ data.name }}</span></template>
+        <template #default="{ data }">
+          <span class="directory-node"><span>{{ data.name }}</span>
+            <el-button v-if="canManageLibrary" text type="danger" size="small" @click.stop="askDeleteDirectory(data)">
+              {{ t('knowledge.deleteDirectory') }}
+            </el-button>
+          </span>
+        </template>
       </el-tree>
       <el-empty v-if="!directoriesLoading && !directoriesFailed && !directoryRoots.length" :description="t('knowledge.noDirectories')" :image-size="60" />
+      <div v-if="canManageLibrary" class="dialog-actions">
+        <el-button type="primary" :icon="FolderAdd" @click="showDirectoryForm = true">{{ t('knowledge.createDirectory') }}</el-button>
+      </div>
+    </el-dialog>
+    <el-dialog v-model="showDirectoryForm" :title="t('knowledge.createDirectory')" width="min(440px, 92vw)"
+               :close-on-click-modal="false" :close-on-press-escape="!directorySaving" :show-close="!directorySaving"
+               @closed="resetDirectoryForm">
+      <el-form label-position="top" @submit.prevent="createDirectory">
+        <el-form-item :label="t('knowledge.directoryName')">
+          <el-input v-model="directoryName" maxlength="120" show-word-limit autofocus :disabled="directorySaving" />
+        </el-form-item>
+        <el-form-item :label="t('knowledge.directoryParent')">
+          <el-select v-model="directoryParent" clearable :placeholder="t('knowledge.directoryRoot')" :disabled="directorySaving">
+            <el-option v-for="directory in directoryOptions" :key="directory.id" :value="directory.id" :label="directory.path" />
+          </el-select>
+        </el-form-item>
+        <el-alert v-if="directoryActionFailed" type="error" :title="t('knowledge.directoryCreateFailed')" :closable="false" />
+        <div class="actions">
+          <el-button :disabled="directorySaving" @click="showDirectoryForm = false">{{ t('knowledge.cancel') }}</el-button>
+          <el-button type="primary" native-type="submit" :disabled="!directoryName.trim()" :loading="directorySaving">{{ t('knowledge.confirm') }}</el-button>
+        </div>
+      </el-form>
+    </el-dialog>
+    <el-dialog v-if="directoryToDelete" :model-value="true" :title="t('knowledge.deleteDirectory')" width="min(460px, 94vw)" @close="directoryToDelete = null">
+      {{ t('knowledge.deleteDirectoryWarning', { name: directoryToDelete.name }) }}
+      <el-alert v-if="directoryActionFailed" type="error" :title="t('knowledge.directoryDeleteFailed')" :closable="false" />
+      <template #footer>
+        <el-button @click="directoryToDelete = null">{{ t('knowledge.cancel') }}</el-button>
+        <el-button type="danger" :loading="directorySaving" @click="deleteDirectory">{{ t('knowledge.deleteDirectory') }}</el-button>
+      </template>
     </el-dialog>
     <el-dialog v-model="showJoin" :title="t('knowledge.requestJoin')" width="min(440px, 92vw)"
                :close-on-click-modal="false" :close-on-press-escape="!joinSaving" :show-close="!joinSaving" @closed="resetJoinForm">
@@ -126,7 +186,7 @@
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { Collection, Folder, Plus, Refresh, Tickets, User, UserFilled } from '@element-plus/icons-vue'
+import { Collection, Folder, FolderAdd, Plus, Refresh, Tickets, User, UserFilled } from '@element-plus/icons-vue'
 import { createLatestRequestScope, LangSwitcher } from '@common-ui'
 import { libraries } from '../api/libraries'
 import { useAuthStore } from '../store/auth'
@@ -147,14 +207,29 @@ const membersVisible = ref(false), membersLoading = ref(false), membersFailed = 
 const joinRequestsVisible = ref(false), joinRequestsLoading = ref(false), joinRequestsFailed = ref(false), joinRequests = ref([]), reviewing = ref('')
 const directoriesVisible = ref(false), directoriesLoading = ref(false), directoriesFailed = ref(false), directoryRoots = ref([])
 const directoryProps = { label: 'name', children: 'children', isLeaf: 'leaf' }
+const showDirectoryForm = ref(false), directoryName = ref(''), directoryParent = ref('')
+const directorySaving = ref(false), directoryActionFailed = ref(false), directoryToDelete = ref(null)
+const memberSaving = ref(''), memberActionFailed = ref(false), memberToRemove = ref(null)
 const showJoin = ref(false), joinLibraryId = ref(''), joinSaving = ref(false), joinFailed = ref(false), joinSucceeded = ref(false)
 const listScope = createLatestRequestScope(), writeScope = createLatestRequestScope()
 const detailScope = createLatestRequestScope(), joinScope = createLatestRequestScope(), reviewScope = createLatestRequestScope()
 const validJoinLibraryId = computed(() => /^[1-9]\d*$/.test(joinLibraryId.value.trim()))
+const canManageLibrary = computed(() => Boolean(current.value) && auth.hasPermission('knowledge.library.update'))
+const directoryOptions = computed(() => {
+  const output = []
+  const visit = (rows, prefix = '') => rows.forEach(row => {
+    const path = prefix ? `${prefix} / ${row.name}` : row.name
+    output.push({ id: row.id, path })
+    if (Array.isArray(row.children)) visit(row.children, path)
+  })
+  visit(directoryRoots.value)
+  return output
+})
 const isLibraryOwner = computed(() => {
   const membership = auth.authContext?.context?.tenant_membership_id
   return membership != null && members.value.some(row => String(row.membership) === String(membership) && row.role === 'owner')
 })
+const canManageMembers = computed(() => canManageLibrary.value && auth.hasPermission('iam.tenant_membership.read') && isLibraryOwner.value)
 
 async function load(number, preferred = current.value?.id) {
   if (!canRead.value) return
@@ -208,6 +283,7 @@ async function showMembers() {
   membersVisible.value = true
   membersLoading.value = true
   membersFailed.value = false
+  memberActionFailed.value = false
   const ticket = detailScope.invalidate()
   try {
     const result = await detailScope.request(options => libraries.get(`${library}/members`, options))
@@ -216,6 +292,47 @@ async function showMembers() {
     if (detailScope.current(ticket)) membersFailed.value = true
   } finally {
     if (detailScope.current(ticket)) membersLoading.value = false
+  }
+}
+async function changeMemberRole(row, role) {
+  if (!current.value || !canManageMembers.value || row.role === 'owner' || !['viewer', 'editor'].includes(role)) return
+  const previous = row.role
+  row.role = role
+  memberSaving.value = row.membership
+  memberActionFailed.value = false
+  const ticket = reviewScope.invalidate()
+  try {
+    await reviewScope.request(options => libraries.put(`${current.value.id}/members/${row.membership}`, { role }, options))
+  } catch {
+    if (reviewScope.current(ticket)) {
+      row.role = previous
+      memberActionFailed.value = true
+    }
+  } finally {
+    if (reviewScope.current(ticket)) memberSaving.value = ''
+  }
+}
+function askRemoveMember(row) {
+  if (!canManageMembers.value || row.role === 'owner' || memberSaving.value) return
+  memberActionFailed.value = false
+  memberToRemove.value = row
+}
+async function removeMember() {
+  const row = memberToRemove.value
+  if (!current.value || !canManageMembers.value || !row || row.role === 'owner' || memberSaving.value) return
+  const ticket = reviewScope.invalidate()
+  memberSaving.value = row.membership
+  memberActionFailed.value = false
+  try {
+    await reviewScope.request(options => libraries.delete(`${current.value.id}/readers/${row.membership}`, options))
+    if (reviewScope.current(ticket)) {
+      members.value = members.value.filter(member => member.membership !== row.membership)
+      memberToRemove.value = null
+    }
+  } catch {
+    if (reviewScope.current(ticket)) memberActionFailed.value = true
+  } finally {
+    if (reviewScope.current(ticket)) memberSaving.value = ''
   }
 }
 async function showJoinRequests() {
@@ -279,6 +396,8 @@ async function showDirectories() {
   directoriesVisible.value = true
   directoriesLoading.value = true
   directoriesFailed.value = false
+  directoryActionFailed.value = false
+  directoryToDelete.value = null
   directoryRoots.value = []
   const ticket = detailScope.invalidate()
   try {
@@ -288,6 +407,56 @@ async function showDirectories() {
     if (detailScope.current(ticket)) directoriesFailed.value = true
   } finally {
     if (detailScope.current(ticket)) directoriesLoading.value = false
+  }
+}
+function resetDirectoryForm() {
+  directoryName.value = ''
+  directoryParent.value = ''
+  directoryActionFailed.value = false
+}
+async function createDirectory() {
+  if (!current.value || !canManageLibrary.value || directorySaving.value || !directoryName.value.trim()) return
+  const ticket = detailScope.invalidate()
+  directorySaving.value = true
+  directoryActionFailed.value = false
+  try {
+    await detailScope.request(options => libraries.post(`${current.value.id}/directories`, {
+      name: directoryName.value.trim(),
+      parent: directoryParent.value ? Number(directoryParent.value) : null
+    }, options))
+    if (detailScope.current(ticket)) {
+      showDirectoryForm.value = false
+      directorySaving.value = false
+      await showDirectories()
+    }
+  } catch {
+    if (detailScope.current(ticket)) directoryActionFailed.value = true
+  } finally {
+    if (detailScope.current(ticket)) directorySaving.value = false
+  }
+}
+function askDeleteDirectory(directory) {
+  if (!canManageLibrary.value || directorySaving.value) return
+  directoryActionFailed.value = false
+  directoryToDelete.value = directory
+}
+async function deleteDirectory() {
+  if (!current.value || !directoryToDelete.value || !canManageLibrary.value || directorySaving.value) return
+  const directory = directoryToDelete.value
+  const ticket = detailScope.invalidate()
+  directorySaving.value = true
+  directoryActionFailed.value = false
+  try {
+    await detailScope.request(options => libraries.delete(`${current.value.id}/directories/${directory.id}`, options))
+    if (detailScope.current(ticket)) {
+      directoryToDelete.value = null
+      directorySaving.value = false
+      await showDirectories()
+    }
+  } catch {
+    if (detailScope.current(ticket)) directoryActionFailed.value = true
+  } finally {
+    if (detailScope.current(ticket)) directorySaving.value = false
   }
 }
 async function loadDirectories(node, resolve) {
@@ -323,6 +492,12 @@ watch([() => auth.authContext, canRead, canCreate], () => {
   reviewing.value = ''
   showJoin.value = false
   resetJoinForm()
+  showDirectoryForm.value = false
+  directoryToDelete.value = null
+  resetDirectoryForm()
+  memberSaving.value = ''
+  memberActionFailed.value = false
+  memberToRemove.value = null
   if (canRead.value) load(1)
 }, { immediate: true })
 onBeforeUnmount(() => { listScope.dispose(); writeScope.dispose(); detailScope.dispose(); joinScope.dispose(); reviewScope.dispose() })
@@ -349,6 +524,8 @@ aside { padding: 14px; align-self: start; }
 .el-pagination { margin-top: 12px; justify-content: center; }
 .el-alert { margin: 12px 0; overflow-wrap: anywhere; }
 .dialog-actions { display: flex; justify-content: flex-end; margin-top: 14px; }
+.directory-node { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-width: 0; }
+.directory-node > span { overflow-wrap: anywhere; }
 @media(max-width: 760px) {
   main { padding: 12px; }
   .layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
