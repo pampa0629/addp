@@ -310,7 +310,9 @@ class Passage(Revision):
     part: int
     text: str
     page: int
-    bbox: tuple[float, float, float, float]
+    # A reader may provide a page and quote without a text rectangle. Preserve
+    # that page-only citation so the client can still open the source page.
+    bbox: tuple[float, float, float, float] | None = None
 
 
 class LibraryPassage(Passage):

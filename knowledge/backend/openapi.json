@@ -295,24 +295,31 @@
       "LibraryPassage": {
         "properties": {
           "bbox": {
-            "maxItems": 4,
-            "minItems": 4,
-            "prefixItems": [
+            "anyOf": [
               {
-                "type": "number"
+                "maxItems": 4,
+                "minItems": 4,
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array"
               },
               {
-                "type": "number"
-              },
-              {
-                "type": "number"
-              },
-              {
-                "type": "number"
+                "type": "null"
               }
             ],
-            "title": "Bbox",
-            "type": "array"
+            "title": "Bbox"
           },
           "engine_id": {
             "title": "Engine Id",
@@ -345,7 +352,6 @@
           "part",
           "text",
           "page",
-          "bbox",
           "engine_id",
           "item_id"
         ],
@@ -388,24 +394,31 @@
       "Passage": {
         "properties": {
           "bbox": {
-            "maxItems": 4,
-            "minItems": 4,
-            "prefixItems": [
+            "anyOf": [
               {
-                "type": "number"
+                "maxItems": 4,
+                "minItems": 4,
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array"
               },
               {
-                "type": "number"
-              },
-              {
-                "type": "number"
-              },
-              {
-                "type": "number"
+                "type": "null"
               }
             ],
-            "title": "Bbox",
-            "type": "array"
+            "title": "Bbox"
           },
           "generation": {
             "format": "uuid",
@@ -429,8 +442,7 @@
           "generation",
           "part",
           "text",
-          "page",
-          "bbox"
+          "page"
         ],
         "title": "Passage",
         "type": "object"

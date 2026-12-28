@@ -12,8 +12,8 @@ Knowledge 当前已经有 TXT、Markdown 的安全解析器，但公开入库链
 
 1. `SourceReader` 已能校验 PDF、TXT、Markdown 的响应长度和编码；允许的格式由 Meta canonical format 显式传入，`storage_ref` 后缀不承担格式识别职责。
 2. `RequestAccess.pdf_target` 仍要求 Meta 数据项是单对象 PDF，并生成 PDF 专用来源目标。
-3. `Knowledge.link` 使用 PDF reader 回调，入库前要求每个分块包含 `page` 和四元 `bbox`。
-4. `Hit`、`Passage` 和 `LibraryPassage` 都把 `page` 和 `bbox` 作为必填引用字段。
+3. `Knowledge.link` 使用 PDF reader 回调，入库前要求每个分块包含 `page`。Reader 提供文字矩形时校验四元 `bbox`，只返回页码时保留 page-only 定位。
+4. `Hit`、`Passage` 和 `LibraryPassage` 都要求 `page`，`bbox` 可为空以表达 Reader 没有文字矩形的原生结果。
 5. `text_parser.parse_text` 生成的是 `line_start` 和 `line_end`，并没有 PDF 页码和坐标。
 6. 索引与撤权流程已经可以复用文本分块，但引用回看和响应模型尚未表达文本行号。
 
@@ -35,7 +35,7 @@ Knowledge 当前已经有 TXT、Markdown 的安全解析器，但公开入库链
 
 字段约束如下。
 
-- `source_format=pdf` 时，`page` 和 `bbox` 必须存在，`line_start` 和 `line_end` 为空。
+- `source_format=pdf` 时，`page` 必须存在，`bbox` 在 Reader 提供文字矩形时存在，否则为空，`line_start` 和 `line_end` 为空。
 - `source_format=text` 或 `source_format=markdown` 时，`line_start` 和 `line_end` 必须存在，`page` 和 `bbox` 为空。
 - `line_start`、`line_end` 使用从 1 开始的原始 UTF-8 文本行号。
 - `line_end` 不得小于 `line_start`。

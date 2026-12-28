@@ -274,6 +274,34 @@ class TestGenerationLifecycleContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(index.removed, [row["generation"]])
         self.assertEqual(self.db.rows, {})
 
+    async def test_page_only_pdf_locator_is_published_without_fabricating_bbox(self):
+        index = _MemoryIndex(self.db)
+
+        async def page_only_parser(check, read, digest):
+            await check()
+            data = await read()
+            self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
+            return [
+                {
+                    "text": "page-only citation",
+                    "location": {"type": "pdf", "page": 1, "source_hash": digest},
+                }
+            ]
+
+        with self._reader_transport():
+            generation = await Knowledge(self.db, page_only_parser, None, "", index).link(
+                self.access, self.doc
+            )
+
+        row = self.db.rows[generation]
+        self.assertEqual(row["state"], "active")
+        self.assertNotIn("bbox", row["parts"][0]["location"])
+        hits = await Knowledge(self.db, page_only_parser, None, "", index).search(
+            self.access, self.doc, "query"
+        )
+        self.assertEqual(hits[0].page, 1)
+        self.assertIsNone(hits[0].bbox)
+
     async def test_replacement_requires_current_active_generation(self):
         index = _MemoryIndex(self.db)
         with self._reader_transport():
