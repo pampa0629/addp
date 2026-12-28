@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/format"
@@ -137,12 +138,40 @@ func (c *TableClient) Inspect(ctx context.Context, source Source) (*InspectedTab
 			return nil, fmt.Errorf("invalid field name at column %d", i+1)
 		}
 		names[f.Name] = true
-		if f.Type != datatype.FieldTypeDouble {
-			return nil, fmt.Errorf("unsupported external table type at column %d", i+1)
+		fieldType := datatype.ParseFieldType(string(f.Type))
+		normalizedType := strings.ToLower(strings.TrimSpace(string(f.Type)))
+		if !datatype.IsKnownFieldType(fieldType) || (fieldType == datatype.FieldTypeUnknown && normalizedType != string(datatype.FieldTypeUnknown)) {
+			return nil, fmt.Errorf("unsupported external table type %q at column %d", f.Type, i+1)
 		}
-		fields[i] = arrow.Field{Name: f.Name, Type: arrow.PrimitiveTypes.Float64, Nullable: f.Nullable}
+		fields[i] = arrow.Field{Name: f.Name, Type: externalArrowDataType(fieldType), Nullable: f.Nullable}
 	}
 	return &InspectedTable{tenantID: source.TenantID, locator: source.Locator, client: c, version: source.Version, Facts: format.TableDescribeResult{Table: t, FormatInfo: reply.FormatInfo}, schema: arrow.NewSchema(fields, nil), rows: *t.RowCount}, nil
+}
+
+// externalArrowDataType mirrors the canonical Arrow stream encoding used by
+// common/engine/plugin.BatchArrowStreamWriter. Keeping the mapping here avoids
+// making the format protocol client depend on the engine plugin package, which
+// would introduce an import cycle through common/format.
+func externalArrowDataType(fieldType datatype.FieldType) arrow.DataType {
+	switch fieldType {
+	case datatype.FieldTypeBool:
+		return arrow.FixedWidthTypes.Boolean
+	case datatype.FieldTypeInt, datatype.FieldTypeBigInt:
+		return arrow.PrimitiveTypes.Int64
+	case datatype.FieldTypeFloat, datatype.FieldTypeDouble:
+		return arrow.PrimitiveTypes.Float64
+	case datatype.FieldTypeBytes, datatype.FieldTypeGeometry:
+		return arrow.BinaryTypes.Binary
+	case datatype.FieldTypeDate:
+		return arrow.FixedWidthTypes.Date32
+	case datatype.FieldTypeTimestamp:
+		return &arrow.TimestampType{Unit: arrow.Microsecond, TimeZone: "UTC"}
+	default:
+		// String, time, JSON, arrays, UUID, decimal, mixed and unknown values
+		// use the existing lossless textual representation in the shared Arrow
+		// writer. The protocol carries the semantic type separately in inspect.
+		return arrow.BinaryTypes.String
+	}
 }
 
 // Read delivers each borrowed record batch before advancing the stream. A nil
