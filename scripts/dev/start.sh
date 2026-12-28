@@ -82,6 +82,9 @@ cd "${ROOT_DIR}"
 
 source "${SCRIPT_DIR}/lifecycle-lock.sh"
 source "${SCRIPT_DIR}/node-dependencies.sh"
+if addp_delegate_keepalive_operation start "$@"; then
+  exit "${ADDP_LIFECYCLE_DELEGATED_RESULT:-1}"
+fi
 addp_acquire_lifecycle_lock start "$@"
 
 export PROJECT_ROOT="${ROOT_DIR}"

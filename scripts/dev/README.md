@@ -157,7 +157,9 @@ bash scripts/dev/keepalive.sh restart -all
 
 **退出行为**: 退出清理复用本次命令的模块参数，调用带相同范围的 `scripts/dev/stop.sh`。例如 `keepalive.sh start -knowledge` 退出时只停止 Knowledge，其他已运行模块继续保活。无参数启动会显式按 `-all` 清理。`Ctrl+C` 和 TERM 会触发该清理。
 
-**生命周期锁**: 整个托管周期持续持有 `.dev-state/lifecycle.lock`，退出清理后才释放；其他生命周期操作必须拒绝干预。锁的所有权与继承规则见[生命周期规范](../../docs/spec/addp开发服务生命周期与构建身份规范.md#一生命周期互斥)。
+**生命周期锁**: 整个托管周期持续持有 `.dev-state/lifecycle.lock`，退出清理后才释放。已有 keepalive 持锁时，外部 `start.sh -<module>` 或 `restart.sh -<module>` 会进入 `.dev-state/lifecycle-requests` 请求队列，由 keepalive 所有者串行执行并同步返回结果；外部 `stop.sh` 仍拒绝接管。锁的所有权与继承规则见[生命周期规范](../../docs/spec/addp开发服务生命周期与构建身份规范.md#一生命周期互斥)。
+
+**已有 keepalive 下追加模块**: keepalive 已经保活整套环境时，可以直接执行 `bash scripts/dev/start.sh -ai-workflow` 或 `bash scripts/dev/restart.sh -ai-workflow`。命令不会夺取锁或停止未选模块，而是等待现有 keepalive 串行执行目标模块。请求失败会返回目标脚本的原始退出码和输出，keepalive 退出或 TERM 清理期间到达的请求不会伪装成成功。
 
 **适用边界**: 普通本地终端仍优先使用 `start.sh` / `restart.sh`；`keepalive.sh` 只用于命令会话结束后会回收后台进程的托管执行环境，不得用局部保活接管用户外部终端已运行的整套环境。合并后的本机全量重启由合并会话统一协调，其他保活操作需本次明确许可。具体要求见[托管环境保活说明](../../docs/guide/troubleshooting/开发服务与构建.md#codex-等托管命令环境中-restartsh-退出后服务立刻不可用)。
 
