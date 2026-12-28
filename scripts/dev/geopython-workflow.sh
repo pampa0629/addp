@@ -120,12 +120,20 @@ addp_launch_geopython_workflow() {
   addp_geopython_native_environment || return 1
   ! addp_dev_port_busy "$port" || { echo '✗ GeoPython 端口尚未释放' >&2; return 1; }
   mkdir -p "$ROOT_DIR/.dev-pids" "$ROOT_DIR/logs"
+  local launch_prefix=()
+  if [ "$(uname -s)" = Darwin ]; then
+    # The native macOS server is deliberately single-process to avoid NumPy's
+    # fork initialization failure.  Detach it from the short-lived start.sh
+    # subshell as well, otherwise the shell can send SIGHUP when the runtime
+    # launch task returns even though the health check already passed.
+    launch_prefix=(nohup)
+  fi
   (
     cd "$runtime_dir" || exit 1
     export PORT="$port" WORKFLOW_BIND_HOST=127.0.0.1 RUNTIME_HOST=localhost
     unset RUNTIME_PUBLIC_PORT
     export GEOPYTHON_WORKFLOW_SERVICE_CLIENT_SECRET || exit 1
-    exec "$runtime_dir/venv/bin/python" api_server.py
+    exec "${launch_prefix[@]}" "$runtime_dir/venv/bin/python" api_server.py
   ) > "$ROOT_DIR/logs/geopython-workflow-engine.log" 2>&1 &
   pid=$!
   printf '%s\n' "$pid" > "$pidfile"
