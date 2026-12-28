@@ -27,6 +27,34 @@ def run_runtime():
         threading.Thread(target=register_runtime,
                          name='geopython-runtime-registration', daemon=True).start()
 
+    if sys.platform == 'darwin':
+        # macOS can fail while NumPy initializes in a forked child, even when
+        # the same isolated environment imports it successfully in the parent.
+        # Gunicorn always forks its worker, so use Werkzeug's single-process
+        # server for native macOS development.  Linux and product images keep
+        # the existing Gunicorn process model below.
+        from werkzeug.serving import make_server
+        from api_server import app as application
+
+        server = make_server(
+            os.getenv('WORKFLOW_BIND_HOST', '0.0.0.0'),
+            port,
+            application,
+            threaded=False,
+        )
+        threading.Thread(
+            target=register_runtime,
+            name='geopython-runtime-registration',
+            daemon=True,
+        ).start()
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()
+        return
+
     class RuntimeApplication(BaseApplication):
         def load_config(self):
             # Gunicorn's gthread worker initializes its thread runtime after

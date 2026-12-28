@@ -258,7 +258,13 @@ runpy.run_path('api_server.py', run_name='__main__')
             responses = [json.loads(opener.open(f'http://127.0.0.1:{port}/probe-state', timeout=3).read()) for _ in range(3)]
             assert [r['count'] for r in responses] == [1, 2, 3]
             assert {r['pid'] for r in responses} == {evidence['pid']}
-            assert evidence['pid'] != process.pid
+            # Gunicorn forks a worker on Linux and in product images. Native
+            # macOS uses the no-fork Werkzeug server because NumPy can fail
+            # during initialization in a macOS fork child.
+            if sys.platform == 'darwin':
+                assert evidence['pid'] == process.pid
+            else:
+                assert evidence['pid'] != process.pid
             for format_name in exchange_sources:
                 exchange = json.loads(opener.open(f'http://127.0.0.1:{port}/probe-vector-exchange/{format_name}', timeout=30).read())
                 assert exchange == {'pid': evidence['pid'], 'count': 1, 'name': '长沙',
