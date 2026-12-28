@@ -125,7 +125,7 @@ func TestTileServiceGlobalNameAgainstPostgres(t *testing.T) {
 			if err := prepare(); err != nil {
 				t.Fatal(err)
 			}
-			if err := schema.Require(tx, "service", 17); err != nil {
+			if err := schema.Require(tx, "service", repository.SchemaVersion); err != nil {
 				t.Fatal(err)
 			}
 			var n int64
