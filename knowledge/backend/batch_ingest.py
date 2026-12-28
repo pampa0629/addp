@@ -15,6 +15,14 @@ from typing import Iterable, Literal, Mapping
 BatchState = Literal["building", "active", "failed", "retired"]
 _ALLOWED_STATES = frozenset(("building", "active", "failed", "retired"))
 
+BatchItemState = Literal["pending", "building", "succeeded", "skipped", "failed", "canceled"]
+BatchAggregateState = Literal[
+    "planned", "running", "succeeded", "partial_failed", "failed", "canceled"
+]
+_ALLOWED_ITEM_STATES = frozenset(
+    ("pending", "building", "succeeded", "skipped", "failed", "canceled")
+)
+
 
 @dataclass(frozen=True)
 class BatchSource:
@@ -123,3 +131,48 @@ def build_batch_plan(tenant: int, library: int, sources: Iterable[BatchSource]) 
 
     entries = tuple(sorted(by_key.values(), key=lambda source: (source.path_parts, source.item)))
     return BatchPlan(tenant=tenant, library=library, entries=entries)
+
+
+def aggregate_batch_state(
+    item_states: Iterable[BatchItemState],
+    *,
+    started: bool = False,
+    cancel_requested: bool = False,
+    unknown_remote_writes: bool = False,
+) -> BatchAggregateState:
+    """Project recorded work-item facts into the public batch state.
+
+    This function has no storage or authorization side effects. ``unknown_remote_writes``
+    keeps a batch non-terminal until the external index write is known to be stopped or
+    cleaned. A cancellation request only becomes ``canceled`` after all in-flight work
+    has reached a terminal item state.
+    """
+
+    states = tuple(item_states)
+    if not states:
+        raise ValueError("batch must contain at least one work item")
+    if any(state not in _ALLOWED_ITEM_STATES for state in states):
+        raise ValueError("unknown batch work-item state")
+
+    in_flight = any(state in {"pending", "building"} for state in states)
+    if (
+        cancel_requested
+        and any(state == "canceled" for state in states)
+        and not in_flight
+        and not unknown_remote_writes
+    ):
+        return "canceled"
+    if not started and all(state == "pending" for state in states):
+        return "planned"
+    if unknown_remote_writes or in_flight:
+        return "running"
+
+    successful = sum(state in {"succeeded", "skipped"} for state in states)
+    failed = sum(state == "failed" for state in states)
+    if failed == 0 and successful == len(states):
+        return "succeeded"
+    if successful:
+        return "partial_failed"
+    if failed == len(states):
+        return "failed"
+    raise ValueError("terminal batch contains unsupported work-item state")

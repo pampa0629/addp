@@ -1,6 +1,6 @@
 import unittest
 
-from batch_ingest import BatchSource, build_batch_plan, normalize_relative_path
+from batch_ingest import BatchSource, aggregate_batch_state, build_batch_plan, normalize_relative_path
 from document_reader_contract import digest_bytes
 
 
@@ -49,6 +49,38 @@ class TestBatchIngest(unittest.TestCase):
         for value in ("/absolute.txt", "../escape.txt", "water/../escape.txt", "water//empty.txt", "water/", "water\\report.txt", ""):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 normalize_relative_path(value)
+
+    def test_batch_state_projection_covers_planned_running_and_terminal_states(self):
+        self.assertEqual(aggregate_batch_state(("pending",), started=False), "planned")
+        self.assertEqual(aggregate_batch_state(("pending",), started=True), "running")
+        self.assertEqual(aggregate_batch_state(("building", "succeeded")), "running")
+        self.assertEqual(aggregate_batch_state(("succeeded", "skipped")), "succeeded")
+        self.assertEqual(aggregate_batch_state(("succeeded", "failed")), "partial_failed")
+        self.assertEqual(aggregate_batch_state(("failed", "failed")), "failed")
+
+    def test_batch_state_projection_keeps_unknown_writes_non_terminal(self):
+        self.assertEqual(
+            aggregate_batch_state(("succeeded",), unknown_remote_writes=True),
+            "running",
+        )
+        self.assertEqual(
+            aggregate_batch_state(("building", "canceled"), cancel_requested=True),
+            "running",
+        )
+        self.assertEqual(
+            aggregate_batch_state(("canceled", "canceled"), cancel_requested=True),
+            "canceled",
+        )
+        self.assertEqual(
+            aggregate_batch_state(("succeeded",), cancel_requested=True),
+            "succeeded",
+        )
+
+    def test_batch_state_projection_rejects_empty_or_unknown_items(self):
+        with self.assertRaises(ValueError):
+            aggregate_batch_state(())
+        with self.assertRaises(ValueError):
+            aggregate_batch_state(("unknown",))
 
     def test_digest_matches_source_identity(self):
         self.assertEqual(

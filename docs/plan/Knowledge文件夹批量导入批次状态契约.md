@@ -10,7 +10,7 @@
 
 当前主线已经有以下能力。
 
-- `knowledge/backend/batch_ingest.py` 负责路径规范化、批次排序、幂等去重、路径冲突拒绝和失败项筛选。
+- `knowledge/backend/batch_ingest.py` 负责路径规范化、批次排序、幂等去重、路径冲突拒绝、失败项筛选和工作项状态聚合。
 - `library_directory` 提供租户和知识库范围内的目录树基础 CRUD。
 - `pdf_generation` 仍是单份文档的 building、active、failed、retired 生命周期。
 - `Knowledge.link`、`collect` 和来源读取适配器负责单份文档的权限复核、索引发布和清理。
