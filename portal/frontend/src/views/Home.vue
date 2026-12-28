@@ -10,6 +10,16 @@
       </div>
     </div>
 
+    <section class="onemap-entry" :aria-label="t('portal.home.onemapEntryTitle')">
+      <div class="onemap-entry__copy">
+        <h3>{{ t('portal.home.onemapEntryTitle') }}</h3>
+        <p>{{ t('portal.home.onemapEntryDescription') }}</p>
+      </div>
+      <a class="onemap-entry__link" href="/module-ui/onemap/">
+        {{ t('portal.home.openOnemap') }}
+      </a>
+    </section>
+
     <!-- 资产类型快捷入口 -->
     <section class="section" v-if="typeStats.length">
       <h3 class="section-title">{{ t('portal.home.assetTypes') }}</h3>
@@ -126,6 +136,44 @@ onMounted(fetchData)
   margin: 0;
 }
 
+.onemap-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 32px;
+  padding: 20px 24px;
+  border: 1px solid var(--el-color-primary-light-7);
+  border-radius: 8px;
+  background: var(--el-color-primary-light-9);
+}
+
+.onemap-entry__copy h3 {
+  margin: 0;
+  color: var(--el-text-color-primary);
+  font-size: 17px;
+}
+
+.onemap-entry__copy p {
+  margin: 6px 0 0;
+  color: var(--el-text-color-regular);
+  font-size: 14px;
+}
+
+.onemap-entry__link {
+  flex: 0 0 auto;
+  padding: 9px 16px;
+  border-radius: 4px;
+  background: var(--el-color-primary);
+  color: var(--el-color-white);
+  font-size: 14px;
+  text-decoration: none;
+}
+
+.onemap-entry__link:hover {
+  background: var(--el-color-primary-light-3);
+}
+
 .section {
   margin-bottom: 32px;
 }
@@ -193,5 +241,12 @@ onMounted(fetchData)
 
 .asset-col {
   margin-bottom: 16px;
+}
+
+@media (max-width: 600px) {
+  .onemap-entry {
+    align-items: flex-start;
+    flex-direction: column;
+  }
 }
 </style>
