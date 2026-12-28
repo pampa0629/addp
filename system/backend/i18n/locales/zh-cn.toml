@@ -686,6 +686,16 @@ other = "管理查询服务成员调用权"
 [permissions.service.query_access.update.description]
 other = "授予或撤销本人创建的查询服务成员调用权。"
 
+[permissions.service.resource_grant.create.name]
+other = "创建资产查询服务授权"
+[permissions.service.resource_grant.create.description]
+other = "仅供 Asset 为已批准的资产申请创建查询服务成员调用权。"
+
+[permissions.service.resource_grant.revoke.name]
+other = "撤销资产查询服务授权"
+[permissions.service.resource_grant.revoke.description]
+other = "仅供 Asset 撤销已履约的查询服务成员调用权。"
+
 [permissions.system.service_application_access.execute.name]
 other = "维护服务应用授权"
 [permissions.system.service_application_access.execute.description]

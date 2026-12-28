@@ -114,7 +114,54 @@ func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
 			return fmt.Errorf("missing Knowledge protection runtime permissions")
 		}
 	}
-	return nil
+	if from < 54 {
+		result := tx.Exec(`INSERT INTO role_permissions (role_id,permission_id,source_type)
+            SELECT r.id,p.id,'product' FROM roles r
+            JOIN permissions p ON p.permission_key='asset.entry.read' AND p.status='active'
+            LEFT JOIN role_permissions binding ON binding.role_id=r.id AND binding.permission_id=p.id
+            WHERE r.tenant_id IS NULL AND r.role_key='tenant.administrator' AND r.status='active'
+              AND binding.role_id IS NULL`)
+		if result.Error != nil {
+			return result.Error
+		}
+		var count int64
+		if err := tx.Raw(`SELECT COUNT(*) FROM role_permissions rp
+            JOIN roles r ON r.id=rp.role_id JOIN permissions p ON p.id=rp.permission_id
+            WHERE r.tenant_id IS NULL AND r.role_key='tenant.administrator'
+              AND p.permission_key='asset.entry.read'`).Scan(&count).Error; err != nil {
+			return err
+		}
+		if count != 1 {
+			return fmt.Errorf("missing tenant administrator asset entry read permission")
+		}
+	}
+	return installMySQLIAMCatalogThrough53(tx, from)
+}
+
+func installMySQLIAMCatalogThrough53(tx *gorm.DB, from int64) error {
+	if from >= 53 {
+		return nil
+	}
+	for _, permission := range [][2]string{
+		{"service.resource_grant.create", "create"},
+		{"service.resource_grant.revoke", "revoke"},
+	} {
+		if err := tx.Exec(`INSERT INTO permissions(permission_key,owner_module,action,risk_level,allowed_scope_types,tenant_customizable,delegable,status,name_i18n_key,description_i18n_key)
+ VALUES (?,?,?, 'high', JSON_ARRAY('tenant'), false, false, 'active', ?, ?)
+ ON DUPLICATE KEY UPDATE owner_module=VALUES(owner_module), action=VALUES(action), risk_level=VALUES(risk_level), allowed_scope_types=VALUES(allowed_scope_types), tenant_customizable=VALUES(tenant_customizable), delegable=VALUES(delegable), status=VALUES(status), name_i18n_key=VALUES(name_i18n_key), description_i18n_key=VALUES(description_i18n_key)`, permission[0], "service", permission[1], "permissions."+permission[0]+".name", "permissions."+permission[0]+".description").Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO role_permissions(role_id,permission_id,source_type)
+ SELECT r.id,p.id,'product' FROM roles r JOIN permissions p ON p.permission_key=?
+ WHERE r.tenant_id IS NULL AND r.role_key='tenant.asset_runtime' AND r.status='active'
+ ON DUPLICATE KEY UPDATE source_type=VALUES(source_type)`, permission[0]).Error; err != nil {
+			return err
+		}
+	}
+	return tx.Exec(`UPDATE principals p
+ JOIN role_assignments a ON a.principal_id=p.id AND a.status='active'
+ JOIN roles r ON r.id=a.role_id AND r.tenant_id IS NULL AND r.role_key='tenant.asset_runtime'
+ SET p.authorization_version=p.authorization_version+1, p.updated_at=NOW()`).Error
 }
 
 func installMySQLIAMCatalogThrough51(tx *gorm.DB, from int64) error {

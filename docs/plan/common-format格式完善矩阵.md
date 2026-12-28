@@ -11,10 +11,10 @@
 | 优先范围 | 限定证据与剩余范围 |
 | --- | --- |
 | Avro／ORC | 单文件读取、只读结构与批量转存分别按[后续能力准入](#后续能力准入)核定。 |
-| ENVI 双文件 | NFS／MinIO 已验精确组成 Grant、元数据、原件 ZIP 与 COG。固定 `81be9c022` 的六份 Byte 源、四 COG 数值／mask／CRS／网格、六次按钮下载、缓存／授权与清理通过。本机基础类型／端序／NoData 的 Native 62 项单列，FTP、外部引用、复数／64 位整数、写出及更广页面或容量待验。[正式 Hosted](../spec/testing/evidence/资源读取与预览历史证据.md#envi-双文件读取与-cog-hosted-t4) · [ENVI 契约](../spec/builtin-formats/媒体与地图数据集.md#envi-双文件只读) |
-| Excel 206／B205 二维矢量导出 | KML 单文件二维简单要素 writer 已有本地分项，正式页面／Hosted 待验。复杂字段、Z／M、样式／KMZ、DWG／VCT／UDB 独立推进，读侧扩展属性与空几何沿现行限制。[KML 契约](../spec/builtin-formats/表格与矢量交换.md#kml--gml--topojson) |
-| Excel 207／B206 栅格导出 | GeoTIFF／COG 与普通 PNG／JPEG 已实现。普通图片的源 `07585a53632922e9861040dcdfca05418c7e1f23`、[Run 40270870466](https://github.com/pampa0629/addp/actions/runs/40270870466)／Job `121403189296` 通过 MinIO 页面、像元／mask／哈希／三方大小、扫描和清理。定位图片、NFS Hosted、IMG／GRD 写出未覆盖。IMG 写出暂缓，已有读取和 COG 快显单列。相关 Platform 整体失败保留。[图片导出契约](../spec/builtin-formats/媒体与地图数据集.md#工作流普通图片导出) · [导出证据](../spec/testing/evidence/资源读取与预览历史证据.md#导出与执行前撤权) |
-| GRD | 单一 GeoPython 路线支持 Surfer 7、6 Binary 与 6 ASCII，限完整单主文件、至少 2×2、64 MiB 与精确 NoData。Surfer 6 原生掩膜或 ASCII 像元不等价即拒绝。固定 `ff9e2fb51` 的[MinIO Hosted](https://github.com/pampa0629/addp/actions/runs/40419549644/job/121910269484)通过四源数值／网格、Meta、页面、原件及清理，IMG／JP2 回归另证。本地和 Linux Native 各 7406 项、GRD 专项 72 项通过，整轮 Platform 未计通过。未知 CRS 不显示地图或生成 Manager COG。写出、旁文件定位和其他 GRD 编码未开放，NFS／FTP Hosted 与容量待验。[GRD 契约](../spec/builtin-formats/媒体与地图数据集.md#grd--surfer-数值网格) |
+| ENVI 双文件 | NFS／MinIO 已验精确组成 Grant、元数据、原件 ZIP、COG 数值/mask/CRS/网格、授权和清理。Native 基础类型/端序/NoData 已单列，FTP、外部引用、复数/64 位整数、写出、更广页面和容量待验。[正式 Hosted](../spec/testing/evidence/资源读取与预览历史证据.md#envi-双文件读取与-cog-hosted-t4) · [ENVI 契约](../spec/builtin-formats/媒体与地图数据集.md#envi-双文件只读) |
+| Excel 206／B205 二维矢量导出 | KML 单文件二维简单要素 writer 已有本地分项，正式页面／Hosted 待验。复杂字段、Z／M、样式／KMZ、DWG／VCT／UDB 独立推进，读侧扩展属性与空几何沿现行限制。[KML 契约](../spec/builtin-formats/表格与矢量交换.md#kml--gml--topojson--kmz) |
+| Excel 207／B206 栅格导出 | GeoTIFF／COG 与普通 PNG／JPEG 已实现，代表性 MinIO 页面、像元/mask/哈希、扫描和清理见 [Run 40270870466](https://github.com/pampa0629/addp/actions/runs/40270870466)／Job `121403189296`。定位图片、NFS Hosted、IMG／GRD 写出未覆盖，IMG 写出暂缓。[图片导出契约](../spec/builtin-formats/媒体与地图数据集.md#工作流普通图片导出) · [导出证据](../spec/testing/evidence/资源读取与预览历史证据.md#导出与执行前撤权) |
+| GRD | GeoPython 支持 Surfer 7、6 Binary、6 ASCII，限完整单主文件、至少 2×2、64 MiB 和精确 NoData，原生掩膜/ASCII 像元不等价即拒绝。固定 [MinIO Hosted](https://github.com/pampa0629/addp/actions/runs/40419549644/job/121910269484) 已核数值、网格、Meta、页面、原件和清理。未知 CRS 不显示地图或生成 Manager COG，写出、旁文件定位、其他编码、NFS/FTP Hosted 和容量待验。[GRD 契约](../spec/builtin-formats/媒体与地图数据集.md#grd--surfer-数值网格) |
 | VCT／UDB、KMZ | VCT／UDB 尚无统一导出，先核官方格式与现有引擎。KMZ 尚无内置插件。 |
 
 GRD 原格式依据保留：[Surfer 6 Binary](https://surferhelp.goldensoftware.com/topics/surfer_6_grid_file_format.htm) · [Surfer 6 ASCII](https://surferhelp.goldensoftware.com/topics/ascii_grid_file_format.htm) · [GSAG](https://gdal.org/en/stable/drivers/raster/gsag.html) · [Surfer 7](https://surferhelp.goldensoftware.com/topics/surfer_7_grid_file_format.htm)。
@@ -25,12 +25,12 @@ GRD 原格式依据保留：[Surfer 6 Binary](https://surferhelp.goldensoftware.
 
 | 格式 | 已验边界与待覆盖项 |
 | --- | --- |
-| CSV／TSV | 表头模式、分页、刷新和原件已有证据。GB18030 从[本地门禁](../spec/testing/evidence/资源读取与预览历史证据.md#csv--tsv-的-gb18030-显式读取--本地门禁)推进到正式 Hosted，`b362628e725fc8e2fd95264b7bc06b941ea541c4`／Run `42486526334`／Job `128749505328` 验显式设置、分页、重载和原件字节，字库覆盖、Transfer 批量和编码导出未验。UTF-32 未支持，大小／ETag／修改时间全不变的原位写入仍无法由索引版本检出，该路径无不可变读取快照。原 Meta PG 的 Transfer schema-change 拒绝子例失败独立保留。[读取证据](../spec/testing/evidence/资源读取与预览历史证据.md#gb18030-独立正式-hosted-通过与产物复核) · [历史索引](../spec/testing/验收证据索引.md#manager-预览与私有导入历史证据) |
-| JSON／GeoJSON | 本机四份 NFS 样例验可空字段、20＋5 分页、空集合、临时 CRS 地图和原件。跨批空值、S3 协议及 Parquet 为确定性回归，缺真实存储／原生数据库集成和对应 Hosted。动态 reader 缺字段时沿同格式 Describe；records JSON 的 EWKB 连续输出未开放。大文件、复杂嵌套及其他 WKB／EWKB 变体待补。 |
+| CSV／TSV | 表头、分页、刷新和原件已有证据。GB18030 已从[本地门禁](../spec/testing/evidence/资源读取与预览历史证据.md#csv--tsv-的-gb18030-显式读取--本地门禁)推进到正式 Hosted，已验显式设置、分页、重载和字节回读；字库覆盖、Transfer 批量、编码导出和 UTF-32 未支持。索引版本不能证明大小/ETag/修改时间完全不变，原位写入没有不可变快照。[读取证据](../spec/testing/evidence/资源读取与预览历史证据.md#gb18030-独立正式-hosted-通过与产物复核) · [历史索引](../spec/testing/验收证据索引.md#manager-预览与私有导入历史证据) |
+| JSON／GeoJSON | 本机 NFS 样例已验空字段、分页、空集合、临时 CRS 地图和原件；跨批空值、S3、Parquet、真实存储/数据库集成、Hosted、大文件、复杂嵌套和其他 WKB/EWKB 变体待补。动态 reader 缺字段沿同格式 Describe，records JSON 的 EWKB 连续输出未开放。 |
 | Parquet | whole 描述、分页和连续读取复用 Range，缺可用大小的流仍须完整读取。待补流读取成本、footer／单页预算、不兼容 schema 诊断及复杂结构。 |
 | Shapefile | DBF `N` 精确小数已贯通，FTP／NFS farmland 本机表格、地图和 127 行精确值单列证据。待补 NFS／MinIO／嵌套 ZIP refs、物化 fallback 的 shx 分页与未支持 shape 诊断。 |
 | Excel | 待验大文件和复杂工作簿。公式计算、宏和原样图表超出现有预览。 |
-| SQLite／GeoPackage | 登记几何共用 EWKB 与 SRID／坐标／null，普通 BLOB 按原字节。归档 snapped.gpkg 本地复现、Manager child 编码及四模块 Go T1 已验。Hosted `39269000076` 整体失败保留，第四地图、失败页和最终 v3 待原 suite 复验。多表／layer 切换、只读失败及大库成本也待补，child 沿自身字段契约。 |
+| SQLite／GeoPackage | 登记几何共用 EWKB、SRID、坐标和 null，普通 BLOB 保持原字节；本地 snapped.gpkg、Manager child 编码和四模块 Go T1 已验。Hosted `39269000076` 整体失败保留，地图、失败页、最终 v3、多表/layer、只读失败和大库成本待复验。 |
 | ZIP | entry 截断、逐层嵌套、大包和远端 Range。动态识别不回写 Meta。 |
 | Text／Markdown | 编码、大文件截断、安全渲染、链接、代码块和性能。 |
 | 图片 | 编码变体、异常／预算及真实样例。EXIF、曝光和动画摘要限已声明范围。 |
@@ -40,8 +40,8 @@ GRD 原格式依据保留：[Surfer 6 Binary](https://surferhelp.goldensoftware.
 
 ## 后续能力准入
 
-- **Avro。** 单文件 OCF 三 codec（null／deflate／snappy）的平面字段、date、decimal 与 UTC 时间戳已分轮验证。record／array／Enum／Map／普通 fixed 只开放声明与分页，整源拒绝批量。保留[平面标量 Hosted](../spec/testing/evidence/资源读取与预览历史证据.md#avro-单文件标量读取--hosted-验收)与[普通 fixed 复验](../spec/testing/evidence/资源读取与预览历史证据.md#avro-普通-fixed-限定正式-hosted2026-11-16)。复杂 union、递归、额外逻辑类型、schema 演进、whole reader、写出及容量待补。[Avro 契约](../spec/builtin-formats/列式文件与数据容器.md#avro-单文件读取)
-- **ORC。** GeoPython 内置 PyORC 单文件平面字段已有 NFS／MinIO 分页与 Transfer→Parquet，struct／list 限元数据和预览。嵌套整源批量、Map／Union、加密／ACID、whole 和写出未开放。[ORC 正式规范](../spec/builtin-formats/列式文件与数据容器.md#orc-单文件只读) · [分层证据](../spec/testing/evidence/资源读取与预览历史证据.md#表格读取与-parquet-转存)
+- **Avro。** OCF null/deflate/snappy 的平面字段、date、decimal 和 UTC 时间戳已验。record/array/Enum/Map/fixed 仅开放声明与分页，复杂 union、递归、schema 演进、whole reader、写出和容量待补。[平面标量 Hosted](../spec/testing/evidence/资源读取与预览历史证据.md#avro-单文件标量读取--hosted-验收) · [普通 fixed](../spec/testing/evidence/资源读取与预览历史证据.md#avro-普通-fixed-限定正式-hosted2026-11-16) · [Avro 契约](../spec/builtin-formats/列式文件与数据容器.md#avro-单文件读取)
+- **ORC。** PyORC 平面字段已有 NFS/MinIO 分页与 Transfer→Parquet，struct/list 仅元数据和预览。嵌套整源批量、Map/Union、加密/ACID、whole 和写出未开放。[ORC 正式规范](../spec/builtin-formats/列式文件与数据容器.md#orc-单文件只读) · [分层证据](../spec/testing/evidence/资源读取与预览历史证据.md#表格读取与-parquet-转存)
 - **SVG／AVIF／HEIC、Video／Audio。** 分别确认安全渲染、解码依赖、MediaInfoProvider、`type_info.media` 与受控通道。URL 播放与后端容器解析分别验收。
 
 ## 三维、点云与高斯后续路线

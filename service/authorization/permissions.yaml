@@ -1,6 +1,6 @@
 schema_version: addp.permission_manifest/v1
 owner_module: service
-manifest_version: 14
+manifest_version: 15
 permissions:
   - key: service.application_access.update
     allowed_scope_types: [tenant]
@@ -154,3 +154,19 @@ permissions:
     status: active
     name_i18n_key: permissions.service.query_access.update.name
     description_i18n_key: permissions.service.query_access.update.description
+  - key: service.resource_grant.create
+    allowed_scope_types: [tenant]
+    risk_level: high
+    tenant_customizable: false
+    delegable: false
+    status: active
+    name_i18n_key: permissions.service.resource_grant.create.name
+    description_i18n_key: permissions.service.resource_grant.create.description
+  - key: service.resource_grant.revoke
+    allowed_scope_types: [tenant]
+    risk_level: high
+    tenant_customizable: false
+    delegable: false
+    status: active
+    name_i18n_key: permissions.service.resource_grant.revoke.name
+    description_i18n_key: permissions.service.resource_grant.revoke.description

@@ -12,7 +12,7 @@ import (
 )
 
 // IAM execution permission and access to this exact service are both required.
-func hasQueryExecutionAccess(c *gin.Context, row *models.QueryService, access *service.QueryAccess) bool {
+func hasQueryExecutionAccess(c *gin.Context, row *models.QueryService, access *service.QueryAccess, intent string) bool {
 	tenant := auth.GetTenantID(c)
 	if tenant == 0 || tenant != row.TenantID {
 		return false
@@ -24,7 +24,7 @@ func hasQueryExecutionAccess(c *gin.Context, row *models.QueryService, access *s
 	if a.Owns(tenant, row.OwnerMembershipID, row.CreatedBy) {
 		return true
 	}
-	return access != nil && access.Allows(c.Request.Context(), a, row.ID)
+	return access != nil && access.AllowsForIntent(c.Request.Context(), a, row.ID, intent)
 }
 
 type queryAccessGrantList struct {

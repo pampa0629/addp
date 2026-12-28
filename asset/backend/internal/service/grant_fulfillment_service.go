@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/addp/asset/internal/models"
@@ -29,6 +31,11 @@ type grantOwnerClient interface {
 	RevokeAssetGrant(context.Context, uint, int64, commonClient.WorkbenchAssetResourceGrantRequest) (*commonClient.WorkbenchAssetResourceGrantResponse, error)
 }
 
+type queryGrantOwnerClient interface {
+	FulfillAssetGrant(context.Context, uint, int64, commonClient.ServiceQueryAssetResourceGrantRequest) (*commonClient.ServiceQueryAssetResourceGrantResponse, error)
+	RevokeAssetGrant(context.Context, uint, int64, commonClient.ServiceQueryAssetResourceGrantRequest) (*commonClient.ServiceQueryAssetResourceGrantResponse, error)
+}
+
 type catalogGrantResolver struct{ client *commonClient.CatalogClient }
 
 func (resolver catalogGrantResolver) ResolveReferences(ctx context.Context, tenantID uint, ids []uuid.UUID) ([]commonClient.CatalogReferenceResolution, error) {
@@ -48,10 +55,23 @@ func (owner workbenchGrantOwnerClient) RevokeAssetGrant(ctx context.Context, ten
 }
 
 type GrantFulfillmentService struct {
-	db      *gorm.DB
-	catalog grantCatalogResolver
-	owner   grantOwnerClient
-	now     func() time.Time
+	db         *gorm.DB
+	catalog    grantCatalogResolver
+	owner      grantOwnerClient
+	queryOwner queryGrantOwnerClient
+	now        func() time.Time
+}
+
+type serviceQueryGrantOwnerClient struct {
+	client *commonClient.ServiceQueryResourceGrantClient
+}
+
+func (owner serviceQueryGrantOwnerClient) FulfillAssetGrant(ctx context.Context, tenantID uint, sourceIdentity int64, request commonClient.ServiceQueryAssetResourceGrantRequest) (*commonClient.ServiceQueryAssetResourceGrantResponse, error) {
+	return owner.client.WithTenantID(tenantID).FulfillAssetGrant(ctx, sourceIdentity, request)
+}
+
+func (owner serviceQueryGrantOwnerClient) RevokeAssetGrant(ctx context.Context, tenantID uint, sourceIdentity int64, request commonClient.ServiceQueryAssetResourceGrantRequest) (*commonClient.ServiceQueryAssetResourceGrantResponse, error) {
+	return owner.client.WithTenantID(tenantID).RevokeAssetGrant(ctx, sourceIdentity, request)
 }
 
 var errGrantAttemptSuperseded = errors.New("grant fulfillment attempt superseded")
@@ -68,6 +88,12 @@ func NewGrantFulfillmentService(db *gorm.DB, catalog *commonClient.CatalogClient
 	return &GrantFulfillmentService{
 		db: db, catalog: catalogGrantResolver{client: catalog}, owner: workbenchGrantOwnerClient{client: owner},
 		now: func() time.Time { return time.Now().UTC() },
+	}
+}
+
+func (s *GrantFulfillmentService) SetQueryGrantOwner(owner *commonClient.ServiceQueryResourceGrantClient) {
+	if owner != nil {
+		s.queryOwner = serviceQueryGrantOwnerClient{client: owner}
 	}
 }
 
@@ -101,6 +127,54 @@ func (s *GrantFulfillmentService) ReconcileOnce(ctx context.Context) (bool, erro
 		}
 		s.recordFailure(authorization, err)
 		return true, err
+	}
+	if authorization.TargetModule == "service" && authorization.TargetResourceType == "query_service" {
+		var binding models.AuthorizationProviderBinding
+		if s.db.Migrator().HasTable(&models.AuthorizationProviderBinding{}) {
+			if err := s.db.WithContext(ctx).Where("tenant_id = ? AND authorization_id = ?", authorization.TenantID, authorization.ID).First(&binding).Error; err != nil {
+				s.recordFailure(authorization, err)
+				return true, err
+			}
+		} else {
+			err := errors.New("Service query authorization binding table is unavailable")
+			s.recordFailure(authorization, err)
+			return true, err
+		}
+		if s.queryOwner == nil || binding.SubjectMembershipID <= 0 || binding.ContractFingerprint == "" {
+			err := errors.New("Service query authorization is missing provider or subject facts")
+			s.recordFailure(authorization, err)
+			return true, err
+		}
+		request, err := commonClient.NewServiceQueryResourceGrantRequest(
+			authorization.TargetResourceID, uint(binding.SubjectMembershipID), uint(authorization.UserID), binding.ContractFingerprint, authorization.ExpiresAt,
+		)
+		if err != nil {
+			s.recordFailure(authorization, err)
+			return true, err
+		}
+		var response *commonClient.ServiceQueryAssetResourceGrantResponse
+		if authorization.Status == models.AuthorizationStatusPending {
+			response, err = s.queryOwner.FulfillAssetGrant(ctx, uint(authorization.TenantID), authorization.ID, request)
+		} else {
+			response, err = s.queryOwner.RevokeAssetGrant(ctx, uint(authorization.TenantID), authorization.ID, request)
+		}
+		if err == nil && response != nil {
+			now := s.now()
+			updates := map[string]any{"fulfillment_last_error": "", "next_attempt_at": nil}
+			if authorization.Status == models.AuthorizationStatusPending && response.Status == commonClient.ServiceQueryGrantStatusActive {
+				updates["status"] = models.AuthorizationStatusEffective
+				updates["fulfilled_at"] = now
+			} else if authorization.Status == models.AuthorizationStatusRevocationPending && response.Status == commonClient.ServiceQueryGrantStatusRevoked {
+				updates["status"] = models.AuthorizationStatusRevoked
+				updates["revoked_at"] = now
+			}
+			err = grantAttempt(s.db.WithContext(ctx), authorization).Updates(updates).Error
+		}
+		if err != nil {
+			s.recordFailure(authorization, err)
+			return true, err
+		}
+		return true, nil
 	}
 	request, err := commonClient.NewWorkbenchDataApplicationGrantRequest(
 		authorization.TargetResourceID, authorization.UserID, authorization.ExpiresAt,
@@ -168,6 +242,12 @@ func (s *GrantFulfillmentService) claimOne(ctx context.Context) (*models.Authori
 
 func (s *GrantFulfillmentService) ensureTarget(ctx context.Context, authorization *models.Authorization) error {
 	if authorization.TargetModule != "" || authorization.TargetResourceType != "" || authorization.TargetResourceID != "" {
+		if authorization.TargetModule == "service" && authorization.TargetResourceType == "query_service" {
+			if _, err := strconv.ParseUint(authorization.TargetResourceID, 10, 64); err != nil || strings.TrimSpace(authorization.TargetResourceID) == "" {
+				return errors.New("authorization target has an invalid Service query resource ID")
+			}
+			return nil
+		}
 		if authorization.TargetModule != grantTargetModuleWorkbench || authorization.TargetResourceType != grantTargetResourceDataApplication {
 			return errors.New("authorization target is not a Workbench data application")
 		}

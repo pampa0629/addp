@@ -517,6 +517,48 @@ definitions:
           type: array
         type: array
     type: object
+  github_com_addp_service_internal_models.AssetQueryResourceGrantRequest:
+    properties:
+      contract_fingerprint:
+        type: string
+      expires_at:
+        type: string
+      permission:
+        type: string
+      resource_id:
+        type: string
+      resource_type:
+        type: string
+      subject_id:
+        type: string
+      subject_principal_id:
+        type: string
+      subject_type:
+        type: string
+    required:
+    - contract_fingerprint
+    - permission
+    - resource_id
+    - resource_type
+    - subject_id
+    - subject_principal_id
+    - subject_type
+    type: object
+  github_com_addp_service_internal_models.AssetQueryResourceGrantResponse:
+    properties:
+      contract_fingerprint:
+        type: string
+      expires_at:
+        type: string
+      id:
+        type: string
+      revoked_at:
+        type: string
+      source_identity:
+        type: string
+      status:
+        type: string
+    type: object
   github_com_addp_service_internal_models.CatalogReference:
     properties:
       source_identity:
@@ -585,6 +627,22 @@ definitions:
       type:
         type: string
     type: object
+  github_com_addp_service_internal_models.ConsumerAuthorizationState:
+    enum:
+    - authorized
+    - request_required
+    - request_pending
+    - expired
+    - revoked
+    - unavailable
+    type: string
+    x-enum-varnames:
+    - ConsumerAuthorizationAuthorized
+    - ConsumerAuthorizationRequestRequired
+    - ConsumerAuthorizationRequestPending
+    - ConsumerAuthorizationExpired
+    - ConsumerAuthorizationRevoked
+    - ConsumerAuthorizationUnavailable
   github_com_addp_service_internal_models.ConsumerDescriptor:
     properties:
       access_mode:
@@ -618,6 +676,8 @@ definitions:
         enum:
         - active
         type: string
+      tile:
+        $ref: '#/definitions/github_com_addp_service_internal_models.TileConsumerContract'
       title:
         type: string
     type: object
@@ -797,6 +857,7 @@ definitions:
         enum:
         - tabular
         - spatial_tabular
+        - tile
         type: string
       ref:
         $ref: '#/definitions/github_com_addp_service_internal_models.ConsumerServiceReference'
@@ -1935,6 +1996,73 @@ definitions:
         type: string
       spatial:
         $ref: '#/definitions/github_com_addp_service_internal_models.ConsumerSpatialContract'
+    type: object
+  github_com_addp_service_internal_models.TileConsumerCRS:
+    properties:
+      crs_ref:
+        type: string
+      srid:
+        type: integer
+    type: object
+  github_com_addp_service_internal_models.TileConsumerContract:
+    properties:
+      authorization:
+        allOf:
+        - $ref: '#/definitions/github_com_addp_service_internal_models.ConsumerAuthorizationState'
+        enum:
+        - authorized
+        - request_required
+        - request_pending
+        - expired
+        - revoked
+        - unavailable
+      crs:
+        $ref: '#/definitions/github_com_addp_service_internal_models.TileConsumerCRS'
+      extent:
+        items:
+          type: number
+        type: array
+      layers:
+        items:
+          $ref: '#/definitions/github_com_addp_service_internal_models.TileConsumerLayer'
+        type: array
+      protocols:
+        items:
+          $ref: '#/definitions/github_com_addp_service_internal_models.TileConsumerProtocol'
+        type: array
+      render_modes:
+        items:
+          enum:
+          - 2d
+          type: string
+        type: array
+    type: object
+  github_com_addp_service_internal_models.TileConsumerLayer:
+    properties:
+      description:
+        type: string
+      identifier:
+        type: string
+      title:
+        type: string
+    type: object
+  github_com_addp_service_internal_models.TileConsumerProtocol:
+    properties:
+      format:
+        type: string
+      name:
+        enum:
+        - xyz
+        - ogc_tiles
+        type: string
+      path_template:
+        type: string
+      render_mode:
+        enum:
+        - 2d
+        type: string
+      tile_matrix_set:
+        type: string
     type: object
   github_com_addp_service_internal_models.TileServiceDTO:
     properties:
@@ -3658,6 +3786,7 @@ paths:
         enum:
         - tabular
         - spatial_tabular
+        - tile
         in: query
         name: output_kind
         type: string
@@ -3715,8 +3844,10 @@ paths:
       - service.data_read.execute
   /consumer/services/{service_type}/{service_id}:
     get:
-      description: 指标服务的筛选字段从冻结计划输出投影，筛选只作用于计算结果。| Analytical service filter fields
-        are projected from frozen plan outputs; filters apply only to computed results.
+      description: 返回 Query 或 Tile 服务的公开消费描述。Query 筛选字段从冻结计划输出投影，Tile 只返回协议、图层和空间消费事实。|
+        Returns the public consumer descriptor for a Query or Tile service. Query
+        filters are projected from frozen plan outputs; Tile exposes only protocol,
+        layer and spatial consumption facts.
       parameters:
       - description: 服务类型 | Service type
         enum:
@@ -6890,6 +7021,93 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - service.ontology_fact.read
+  /runtime/resource-grants/query/{source_identity}:
+    delete:
+      consumes:
+      - application/json
+      parameters:
+      - description: Asset Authorization ID
+        in: path
+        name: source_identity
+        required: true
+        type: string
+      - description: 查询服务授权目标 | Query service grant target
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_addp_service_internal_models.AssetQueryResourceGrantRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_addp_service_internal_models.AssetQueryResourceGrantResponse'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties: true
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties: true
+            type: object
+        "409":
+          description: Conflict
+          schema:
+            additionalProperties: true
+            type: object
+      summary: 撤销 Asset 查询服务授权 | Revoke an Asset query service grant
+      tags:
+      - Service Resource Grants
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - service.resource_grant.revoke
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: Asset Authorization ID
+        in: path
+        name: source_identity
+        required: true
+        type: string
+      - description: 查询服务授权目标 | Query service grant target
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_addp_service_internal_models.AssetQueryResourceGrantRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_addp_service_internal_models.AssetQueryResourceGrantResponse'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties: true
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties: true
+            type: object
+        "409":
+          description: Conflict
+          schema:
+            additionalProperties: true
+            type: object
+      summary: 履约 Asset 查询服务授权 | Fulfill an Asset query service grant
+      tags:
+      - Service Resource Grants
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - service.resource_grant.create
   /serving-engines:
     get:
       parameters:

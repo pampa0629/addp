@@ -7,7 +7,7 @@ import (
 )
 
 func TestAPIConsumerCredentialUpdateMigrationAddsPermissionAndAdministratorBinding(t *testing.T) {
-	data, err := fs.ReadFile(EmbeddedSQL, "sql/000366_iam_api_consumer_credential_update.up.sql")
+	data, err := fs.ReadFile(EmbeddedSQL, "sql/000367_iam_api_consumer_credential_update.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

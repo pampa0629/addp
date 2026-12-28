@@ -2275,6 +2275,29 @@ const docTemplateasset = `{
                 }
             }
         },
+        "github_com_addp_asset_internal_service.AssetOfferingInput": {
+            "type": "object",
+            "properties": {
+                "contract_fingerprint": {
+                    "type": "string"
+                },
+                "offering_key": {
+                    "type": "string"
+                },
+                "provider_module": {
+                    "type": "string"
+                },
+                "resource_identity": {
+                    "type": "string"
+                },
+                "resource_type": {
+                    "type": "string"
+                },
+                "resource_version": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_addp_asset_internal_service.BatchCategoryRequest": {
             "type": "object",
             "required": [
@@ -2350,7 +2373,6 @@ const docTemplateasset = `{
         "github_com_addp_asset_internal_service.CreateAssetReq": {
             "type": "object",
             "required": [
-                "components",
                 "name",
                 "type_id"
             ],
@@ -2360,7 +2382,6 @@ const docTemplateasset = `{
                 },
                 "components": {
                     "type": "array",
-                    "minItems": 1,
                     "items": {
                         "$ref": "#/definitions/github_com_addp_asset_internal_service.AssetComponentInput"
                     }
@@ -2370,6 +2391,12 @@ const docTemplateasset = `{
                 },
                 "name": {
                     "type": "string"
+                },
+                "offerings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_asset_internal_service.AssetOfferingInput"
+                    }
                 },
                 "tags": {
                     "type": "array",
@@ -2551,7 +2578,6 @@ const docTemplateasset = `{
         "github_com_addp_asset_internal_service.UpdateAssetReq": {
             "type": "object",
             "required": [
-                "components",
                 "name",
                 "type_id",
                 "version"
@@ -2562,7 +2588,6 @@ const docTemplateasset = `{
                 },
                 "components": {
                     "type": "array",
-                    "minItems": 1,
                     "items": {
                         "$ref": "#/definitions/github_com_addp_asset_internal_service.AssetComponentInput"
                     }
@@ -2572,6 +2597,12 @@ const docTemplateasset = `{
                 },
                 "name": {
                     "type": "string"
+                },
+                "offerings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_asset_internal_service.AssetOfferingInput"
+                    }
                 },
                 "tags": {
                     "type": "array",

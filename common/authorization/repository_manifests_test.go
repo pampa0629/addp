@@ -46,8 +46,8 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		t.Fatalf("LoadRepositoryAuthorizationCatalog() error = %v", err)
 	}
 	descriptors := report.Permissions
-	if len(descriptors) != 587 {
-		t.Fatalf("descriptor count = %d, want 587", len(descriptors))
+	if len(descriptors) != 589 {
+		t.Fatalf("descriptor count = %d, want 589", len(descriptors))
 	}
 	for _, descriptor := range descriptors {
 		if strings.HasPrefix(descriptor.Key, "system.infra_configuration.") &&
@@ -492,6 +492,8 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.asset_runtime", []string{"service_principal"})
 	assertRepositoryRolePermissions(t, roles, "tenant.asset_runtime", []string{
 		"catalog.reference.read",
+		"service.resource_grant.create",
+		"service.resource_grant.revoke",
 		"system.cleanup_authorization.execute",
 		"workbench.resource_grant.create",
 		"workbench.resource_grant.revoke",
