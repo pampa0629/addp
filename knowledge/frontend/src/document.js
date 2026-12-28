@@ -9,5 +9,13 @@ export function documentPath(library, locator) {
       ![engineId, itemId].every(id => Number.isSafeInteger(id) && id > 0)) {
     throw new Error('invalid_document_identity')
   }
+  return documentPathFromIds(library, engineId, itemId)
+}
+
+export function documentPathFromIds(library, engineId, itemId) {
+  if (typeof library !== 'string' || !/^[1-9]\d*$/.test(library) ||
+      ![engineId, itemId].every(id => Number.isSafeInteger(id) && id > 0)) {
+    throw new Error('invalid_document_identity')
+  }
   return `/${library}/engines/${engineId}/items/${itemId}`
 }

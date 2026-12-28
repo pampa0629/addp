@@ -3,6 +3,7 @@ import { test, expect } from '@playwright/test'
 const root = '/api/v1/knowledge/libraries'
 const source = root + '/9007199254740993/engines/4/items/7'
 const revision = '748b7c09-a521-4412-b21a-b3ecd4822f24'
+const secondRevision = '1f7b2c3d-4e5f-4678-9abc-def012345678'
 const generation = source + '/generations/' + revision
 const read = 'knowledge.library.read', create = 'knowledge.library.create', meta = 'meta.catalog.read'
 const button = (page, name) => page.getByRole('button', { name, exact: true })
@@ -13,6 +14,7 @@ async function visit(page, permissions, lang = 'zh-cn') {
   const rows = [{ id: '2', name: '水利工程档案' }]
   let linked = false
   const locator = 'addp://engine/4/path/business/manual.pdf?type=object&item_id=7'
+  const secondLocator = 'addp://engine/4/path/business/design.pdf?type=object&item_id=8'
   const tree = 'addp://engine/4/path/?type=root&node_id=2'
   await page.addInitScript(value => localStorage.setItem('addp-lang', value), lang)
   await page.route('**/api/v1/**', route => {
@@ -31,10 +33,10 @@ async function visit(page, permissions, lang = 'zh-cn') {
       return reply(rows[0], 201)
     }
     if (method === 'GET' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/documents$/.test(path)) {
-      return reply({ data: linked ? [{
-        engine_id: 4, item_id: 7, name: 'manual.pdf',
-        locator, status: 'active', generation: revision
-      }] : [], page: { limit: 20, has_more: false, next_cursor: null }, service_version: 'fixture' })
+      return reply({ data: linked ? [
+        { engine_id: 4, item_id: 7, name: 'manual.pdf', locator, status: 'active', generation: revision },
+        { engine_id: 4, item_id: 8, name: 'design.pdf', locator: secondLocator, status: 'active', generation: secondRevision }
+      ] : [], page: { limit: 20, has_more: false, next_cursor: null }, service_version: 'fixture' })
     }
     if (method === 'GET' && path.endsWith('/members')) {
       return reply([{ membership: '23', role: 'owner' }, { membership: '24', role: 'viewer' }])
@@ -57,8 +59,12 @@ async function visit(page, permissions, lang = 'zh-cn') {
       linked = true
       return reply({ generation: revision })
     }
-    if (method === 'POST' && path.endsWith('/items/7/search') && req.postDataJSON().query === '巡检') {
-      return reply([{ generation: revision, part: 0, page: 2, text: '汛期应增加巡检频次，发现渗漏及时记录水位并上报。' }])
+    if (method === 'POST' && /^\/api\/v1\/knowledge\/libraries\/[^/]+\/search$/.test(path) && req.postDataJSON().query === '巡检') {
+      if (!linked && path.includes('/9007199254740993/')) return reply([])
+      return reply([
+        { generation: revision, part: 0, page: 2, text: '汛期应增加巡检频次，发现渗漏及时记录水位并上报。', engine_id: 4, item_id: 7 },
+        { generation: secondRevision, part: 0, page: 3, text: '设计阶段应保留巡检记录和风险处置说明。', engine_id: 4, item_id: 8 }
+      ])
     }
     if (method === 'GET' && path.endsWith('/citations/0')) {
       if (state.denied) return reply({}, 403)
@@ -98,10 +104,13 @@ test('maintainer creates, selects a Meta item, indexes, searches, opens, refresh
   await confirm(page, '关联文档')
   await expect(page.getByText(/索引已建立/)).toBeVisible()
   await expect(page.getByRole('button', { name: 'manual.pdf' })).toBeVisible()
-  await page.getByPlaceholder('输入文档中的关键词').fill(' 巡检 ')
+  await page.getByPlaceholder('输入关键词，检索当前知识库').fill(' 巡检 ')
   await button(page, '检索').click()
   await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
-  await button(page, '回看原文').click()
+  await expect(page.getByText(/设计阶段应保留巡检/)).toBeVisible()
+  await expect(page.locator('small.hit-source', { hasText: 'manual.pdf' })).toBeVisible()
+  await expect(page.locator('small.hit-source', { hasText: 'design.pdf' })).toBeVisible()
+  await button(page, '回看原文').first().click()
   const frame = page.locator('iframe')
   await expect(frame).toHaveAttribute('src', /^blob:.*#page=2$/)
   const blob = (await frame.getAttribute('src')).split('#')[0]
@@ -112,14 +121,17 @@ test('maintainer creates, selects a Meta item, indexes, searches, opens, refresh
   await expect(page.getByRole('article')).toHaveCount(0)
   await confirm(page, '解除关联')
   await expect(page.getByText('当前知识库还没有已关联的文档。')).toBeVisible()
+  await page.getByPlaceholder('输入关键词，检索当前知识库').fill('巡检')
+  await button(page, '检索').click()
+  await expect(page.getByText(/当前知识库中没有可用的匹配片段/)).toBeVisible()
   await button(page, '水利工程档案').click()
   await expect(page.getByRole('heading', { name: '从元数据目录选择文档' })).toBeVisible()
   await expect(page.getByText('manual.pdf')).toHaveCount(0)
-  await expect(button(page, '检索')).toHaveCount(0)
   expect(state.calls.filter(call => call.includes('/engines/4/items/'))).toEqual([
-    'POST ' + source, 'POST ' + source + '/search', 'GET ' + generation + '/citations/0',
+    'POST ' + source, 'GET ' + generation + '/citations/0',
     'POST ' + generation + '/refresh', 'DELETE ' + generation
   ])
+  expect(state.calls).toContain('POST /api/v1/knowledge/libraries/9007199254740993/search')
   expect(state.unexpected).toEqual([])
 })
 
@@ -127,10 +139,10 @@ test('reader cannot index and a denied citation discards prior passages', async 
   const state = await visit(page, [read, meta])
   await choose(page)
   await expect(button(page, '关联文档')).toHaveCount(0)
-  await page.getByPlaceholder('输入文档中的关键词').fill('巡检')
+  await page.getByPlaceholder('输入关键词，检索当前知识库').fill('巡检')
   await button(page, '检索').click()
   state.denied = true
-  await button(page, '回看原文').click()
+  await button(page, '回看原文').first().click()
   await expect(page.getByText(/操作未获授权/)).toBeVisible()
   await expect(page.locator('article, iframe')).toHaveCount(0)
   expect(state.unexpected).toEqual([])
