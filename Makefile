@@ -1585,6 +1585,16 @@ test-release: ## 运行指定 T5 发布套件；用法：make test-release RELEA
 test-workflow-security: ## 使用固定版本 zizmor 审计发布工作流
 	@python3 scripts/test/workflow-security-gate.py --repository "$(CURDIR)"
 
+.PHONY: test-dependency-security
+test-dependency-security: ## 生成 Go 与前端依赖漏洞报告，不以既有漏洞阻断
+	@output="$${ADDP_SECURITY_SCAN_OUTPUT:-$$(mktemp -d)}"; \
+		mkdir -p "$$output"; \
+		python3 scripts/test/dependency-security-scan.py \
+			--repository "$(CURDIR)" \
+			--output "$$output" \
+			--govulncheck "$${GOVULNCHECK:-govulncheck}" \
+			--npm-registry "$${NPM_REGISTRY:-https://registry.npmjs.org}"
+
 test-release-runner: ## 运行 T5 分发器和 CI 登记检查的确定性测试
 	@python3 -m unittest scripts/test/release-gate_test.py scripts/test/opengauss-official-media-release-gate_test.py scripts/test/gaussdb-official-media-release-gate_test.py scripts/test/kingbase-official-media-release-gate_test.py scripts/test/dameng-official-media-release-gate_test.py scripts/test/workflow-security-gate_test.py scripts/ci/check-release-ci-registration_test.py
 	@python3 scripts/ci/check-release-ci-registration.py --repository "$(CURDIR)"

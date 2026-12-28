@@ -1,0 +1,75 @@
+name: Dependency security report
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '**/go.mod'
+      - '**/go.sum'
+      - '**/package-lock.json'
+      - scripts/test/dependency-security-scan.py
+      - scripts/test/dependency-security-scan_test.py
+      - Makefile
+      - .github/workflows/dependency-security-report.yml
+  push:
+    branches: [main]
+    paths:
+      - '**/go.mod'
+      - '**/go.sum'
+      - '**/package-lock.json'
+      - scripts/test/dependency-security-scan.py
+      - scripts/test/dependency-security-scan_test.py
+      - Makefile
+      - .github/workflows/dependency-security-report.yml
+  schedule:
+    - cron: '23 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-security-report:
+    name: Dependency security report
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: common/go.mod
+          cache-dependency-path: '**/go.sum'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+
+      - name: Install pinned govulncheck
+        run: |
+          GOBIN="$RUNNER_TEMP/bin" go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Test dependency scan contract
+        run: python3 -m unittest scripts/test/dependency-security-scan_test.py
+
+      - name: Run report-only dependency scan
+        run: |
+          python3 scripts/test/dependency-security-scan.py \
+            --repository "$GITHUB_WORKSPACE" \
+            --output "$RUNNER_TEMP/addp-dependency-security" \
+            --govulncheck "$RUNNER_TEMP/bin/govulncheck" \
+            --npm-registry https://registry.npmjs.org
+
+      - name: Upload dependency security report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: dependency-security-report-${{ github.run_id }}
+          path: ${{ runner.temp }}/addp-dependency-security
+          if-no-files-found: error
