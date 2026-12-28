@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/format"
@@ -133,6 +134,76 @@ func TestExternalObjectTablePreview(t *testing.T) {
 				t.Fatalf("unexpected last page: %+v", page)
 			}
 		})
+	}
+}
+
+func TestExternalObjectTablePreviewConvertsTypedArrowValues(t *testing.T) {
+	const source = "verified typed table contents"
+	observed := time.Date(2026, time.January, 2, 3, 4, 5, 6_000_000, time.UTC)
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "NAME", Type: arrow.BinaryTypes.String, Nullable: true},
+		{Name: "COUNT", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
+		{Name: "DAY", Type: arrow.FixedWidthTypes.Date32, Nullable: true},
+		{Name: "OBSERVED", Type: &arrow.TimestampType{Unit: arrow.Microsecond, TimeZone: "UTC"}, Nullable: true},
+		{Name: "PAYLOAD", Type: arrow.BinaryTypes.Binary, Nullable: true},
+	}, nil)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/inspect":
+			fmt.Fprint(w, `{"table":{"row_count":1,"fields":[{"name":"NAME","type":"string","nullable":true},{"name":"COUNT","type":"bigint","nullable":true},{"name":"DAY","type":"date","nullable":true},{"name":"OBSERVED","type":"timestamp","nullable":true},{"name":"PAYLOAD","type":"bytes","nullable":true}]},"format_info":{}}`)
+		case "/read":
+			w.Header().Set("Content-Type", "application/vnd.apache.arrow.stream")
+			builder := array.NewRecordBuilder(memory.DefaultAllocator, schema)
+			defer builder.Release()
+			builder.Field(0).(*array.StringBuilder).Append("typed")
+			builder.Field(1).(*array.Int64Builder).Append(7)
+			builder.Field(2).(*array.Date32Builder).Append(arrow.Date32FromTime(observed))
+			stamp, err := arrow.TimestampFromTime(observed, arrow.Microsecond)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			builder.Field(3).(*array.TimestampBuilder).Append(stamp)
+			builder.Field(4).(*array.BinaryBuilder).Append([]byte{1, 2, 3})
+			record := builder.NewRecordBatch()
+			defer record.Release()
+			writer := ipc.NewWriter(w, ipc.WithSchema(schema))
+			if err := writer.Write(record); err != nil {
+				t.Error(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Error(err)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client, err := external.NewTableClient(server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenant := uint(7)
+	target := plugin.ObjectItemPath(12, "samples", "typed.orc")
+	req := &PreviewRequest{Engine: &models.Engine{ID: 12, EngineType: "minio"},
+		EnginePlugin: &recordingContentPlugin{engineType: "minio", content: []byte(source)},
+		TenantID:     &tenant, ProviderPath: target, PhysicalPath: "samples/typed.orc", Locator: "typed", ScannedDepth: "deep", Page: 1, PageSize: 20,
+		Attributes: externalPreviewTestAttributes(source)}
+	req.externalTable = func(context.Context) (*external.TableClient, format.ExternalTableRelease, error) {
+		return client, format.ExternalTableRelease{Descriptor: format.FormatDescriptor{ID: "test.external-table", Version: "2"}}, nil
+	}
+	req.CheckNativeTableRead = func(context.Context, plugin.EngineCatalogPath) error { return nil }
+
+	page, err := NewFileTablePreviewProvider().Preview(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []map[string]interface{}{{
+		"NAME": "typed", "COUNT": int64(7), "DAY": observed.Truncate(24 * time.Hour), "OBSERVED": observed, "PAYLOAD": []byte{1, 2, 3},
+	}}
+	if page == nil || !reflect.DeepEqual(page.Rows, want) || !reflect.DeepEqual(page.Total, models.ExactPreviewTotal(1)) {
+		t.Fatalf("typed external preview = %+v, want rows=%+v total=1", page, want)
 	}
 }
 
