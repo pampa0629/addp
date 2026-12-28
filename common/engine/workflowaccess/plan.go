@@ -19,6 +19,10 @@ const (
 	KindDirectory     = "directory"
 	WriteModeCreate   = "create"
 	WriteModeReplace  = "replace"
+	// User write modes are part of the workflow contract. WriteModeReplace is
+	// retained as the provider's physical atomic replacement action.
+	UserWriteModeCreate    = "create"
+	UserWriteModeOverwrite = "overwrite"
 )
 
 type Access struct {
@@ -52,13 +56,14 @@ type RelatedFile struct {
 }
 
 type Target struct {
-	Kind        string               `json:"kind"`
-	Format      string               `json:"format"`
-	Name        string               `json:"name"`
-	WriteMode   string               `json:"write_mode"`
-	ContentType string               `json:"content_type,omitempty"`
-	Access      Access               `json:"access"`
-	Metadata    commonModels.JSONMap `json:"metadata,omitempty"`
+	Kind               string               `json:"kind"`
+	Format             string               `json:"format"`
+	Name               string               `json:"name"`
+	WriteMode          string               `json:"write_mode"`
+	RequestedWriteMode string               `json:"requested_write_mode,omitempty"`
+	ContentType        string               `json:"content_type,omitempty"`
+	Access             Access               `json:"access"`
+	Metadata           commonModels.JSONMap `json:"metadata,omitempty"`
 }
 
 type Plan struct {
@@ -126,6 +131,9 @@ func (p TargetPlan) Validate() error {
 	default:
 		return fmt.Errorf("target write_mode must be create or replace")
 	}
+	if err := validateRequestedWriteMode(p.Target.RequestedWriteMode, p.Target.WriteMode); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -168,6 +176,9 @@ func (p Plan) Validate() error {
 	case WriteModeCreate, WriteModeReplace:
 	default:
 		return fmt.Errorf("target write_mode must be create or replace")
+	}
+	if err := validateRequestedWriteMode(p.Target.RequestedWriteMode, p.Target.WriteMode); err != nil {
+		return err
 	}
 	return nil
 }
@@ -319,6 +330,9 @@ func targetJSONMap(target Target, audit bool) commonModels.JSONMap {
 		"write_mode": target.WriteMode,
 		"access":     accessJSONMap(target.Access, audit),
 	}
+	if target.RequestedWriteMode != "" {
+		result["requested_write_mode"] = target.RequestedWriteMode
+	}
 	if target.ContentType != "" {
 		result["content_type"] = target.ContentType
 	}
@@ -326,6 +340,25 @@ func targetJSONMap(target Target, audit bool) commonModels.JSONMap {
 		result["metadata"] = target.Metadata.Clone()
 	}
 	return result
+}
+
+func validateRequestedWriteMode(requested, physical string) error {
+	if requested == "" {
+		return nil
+	}
+	switch requested {
+	case UserWriteModeCreate:
+		if physical != WriteModeCreate {
+			return fmt.Errorf("requested_write_mode create requires write_mode create")
+		}
+	case UserWriteModeOverwrite:
+		if physical != WriteModeReplace {
+			return fmt.Errorf("requested_write_mode overwrite requires write_mode replace")
+		}
+	default:
+		return fmt.Errorf("requested_write_mode must be create or overwrite")
+	}
+	return nil
 }
 
 func accessJSONMap(access Access, audit bool) commonModels.JSONMap {

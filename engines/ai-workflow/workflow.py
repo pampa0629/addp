@@ -216,6 +216,7 @@ def validate(definition, runtime, execution):
         raise WorkflowValidationError("invalid access plan") from None
     if (source["format"] != "tiff" or source.get("related_files") or target["format"] != ("geojson" if vector else "tiff")
             or target["kind"] != "file" or target["write_mode"] != "create"
+            or target.get("requested_write_mode", "create") != "create"
             or target["access"]["method"] != "mounted_path"
             or Path(target["access"]["path"]).name != target["name"]
             or Path(target["name"]).suffix.lower() not in ((".geojson",) if vector else (".tif", ".tiff"))):

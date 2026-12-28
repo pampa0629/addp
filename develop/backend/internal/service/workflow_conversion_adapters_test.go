@@ -237,6 +237,28 @@ func TestMountedCreateOnlyAdapterRejectsExplicitReplace(t *testing.T) {
 	}
 }
 
+func TestNormalizeWorkflowRequestedWriteMode(t *testing.T) {
+	for _, tc := range []struct {
+		input, want string
+	}{
+		{"", "create"},
+		{"create", "create"},
+		{"overwrite", "overwrite"},
+		{"replace", "overwrite"},
+		{" OVERWRITE ", "overwrite"},
+	} {
+		got, err := normalizeWorkflowRequestedWriteMode(tc.input)
+		if err != nil || got != tc.want {
+			t.Fatalf("normalizeWorkflowRequestedWriteMode(%q) = %q, %v, want %q", tc.input, got, err, tc.want)
+		}
+	}
+	for _, input := range []string{"append", "upsert", "invalid"} {
+		if _, err := normalizeWorkflowRequestedWriteMode(input); err == nil {
+			t.Fatalf("normalizeWorkflowRequestedWriteMode(%q) accepted invalid mode", input)
+		}
+	}
+}
+
 func TestAdditionalConversionsRejectRuntimeOverridesAndInvalidTargetNames(t *testing.T) {
 	svc := newWorkflowEngineServiceWithEnginesForTest(t, map[uint]commonModels.Engine{
 		1: {ID: 1, EngineType: "nfs", LifecycleState: "active", ConnectionInfo: commonModels.ConnectionInfo{"mount_path": "/data"}},

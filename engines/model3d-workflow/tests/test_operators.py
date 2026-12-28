@@ -81,6 +81,18 @@ def test_model_entrypoint_keeps_exact_name_instead_of_trimming_to_another_file(t
     assert selected.read_bytes() == b"exact model"
 
 
+def test_scene_plan_rejects_user_overwrite_until_provider_grant_is_integrated(tmp_path):
+    source = tmp_path / "source.geojson"
+    target = tmp_path / "scene.glb"
+    source.write_text("{}", encoding="utf-8")
+    plan = file_plan(source, target, "geojson", "glb")
+    plan["target"]["requested_write_mode"] = "overwrite"
+    plan["target"]["write_mode"] = "replace"
+    with pytest.raises(ConverterError) as failure:
+        operators._scene_plan({"access_plan": plan}, "geojson", "glb")
+    assert failure.value.error_code == "INVALID_PARAMS"
+
+
 @pytest.mark.parametrize("entrypoint", [None, "", 7, ["model.3ds"]])
 def test_model_directory_entrypoint_requires_an_explicit_string(tmp_path, entrypoint):
     source = tmp_path / "inputs"
