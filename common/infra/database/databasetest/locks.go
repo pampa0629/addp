@@ -37,6 +37,10 @@ func lockError(err error, number uint16, state string) bool {
 func LockTimeout(err error) bool { return lockError(err, 1205, "55P03") }
 func Deadlock(err error) bool    { return lockError(err, 1213, "40P01") }
 
+// OceanBase reports a bounded transaction/query timeout as 4012 when a
+// deliberate reverse-order lock cycle is aborted. Treat it as the same
+// expected wait outcome as MySQL 1205 and PostgreSQL 55P03.
+
 // LogLockWait records the actual OceanBase session budgets for an ordinary
 // write, independently of the preceding injected conflicts.
 func LogLockWait(t testing.TB, conn *gorm.DB) error {
