@@ -20,7 +20,7 @@ from flask import jsonify, request
 import httpx
 import requests
 
-from iceberg_driver import INTEGER_STATS, lease_fields, lease_keys, lease_measures
+from iceberg_driver import DECIMAL_STATS, INTEGER_STATS, lease_fields, lease_keys, lease_measures
 from query_guard import MAX_QUERY_BYTES
 from query_messages import MESSAGES, message
 from query_process import QueryDriverError, PreparedDriver, run_driver
@@ -304,8 +304,11 @@ def _iceberg_result(result, lease, limit):
             numeric = measure['op'] in ('sum', 'avg')
             nullable = numeric or measure['op'] in ('min', 'max')
             if numeric:
-                expected['integer_stats'] = INTEGER_STATS
-                scale = 18 if measure['op'] == 'avg' else 0
+                field_type = measure.get('field', {}).get('type')
+                expected['decimal_stats' if field_type == 'decimal' else 'integer_stats'] = (
+                    DECIMAL_STATS if field_type == 'decimal' else INTEGER_STATS)
+                scale = (measure.get('field', {}).get('decimal', {}).get('scale', 0)
+                         if field_type == 'decimal' else 18 if measure['op'] == 'avg' else 0)
                 if field.get('precision') != 38 or type(field.get('scale')) is not int or field['scale'] != scale:
                     invalid()
             kind = 'decimal' if numeric else measure['field']['type'] if nullable else 'bigint'
