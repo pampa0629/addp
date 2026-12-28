@@ -71,22 +71,38 @@ class ReleaseCIRegistrationTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
 
-    def test_required_jobs_only_skip_for_successful_non_selection(self) -> None:
+    def test_required_jobs_only_start_for_successful_selected_gate(self) -> None:
         workflow = self.repository / ".github/workflows/release-and-t2-gates.yml"
         original = workflow.read_text(encoding="utf-8")
         self.assertEqual([], MODULE.validate_registration(self.repository))
         for job, owner in (("cli-product-macos", "cli"), ("system-iam-postgres", "system")):
             verification = MODULE.workflow_job(original, job + "-verification")
+            expected = (
+                "(github.event_name != 'workflow_dispatch' || "
+                "(inputs.release_suite != 'gaussdb-official-media' && "
+                "inputs.release_suite != 'starrocks-admission' && "
+                "inputs.release_suite != 'ftp-admission' && "
+                "inputs.release_suite != 'trino-admission')) "
+                "&& (startsWith(github.ref, 'refs/tags/v') || "
+                f"(needs.selection.result == 'success' && needs.selection.outputs.{owner} == 'true'))"
+            )
+            condition = verification.split("    if: >-\n", 1)[1].split("\n    runs-on:", 1)[0]
+            self.assertEqual(expected, " ".join(condition.split()))
+            self.assertNotIn("always()", condition)
+            self.assertNotIn("needs.selection.result != 'success'", condition)
+            self.assertIn("needs.selection.result == 'success'", condition)
+            self.assertIn(f"needs.selection.outputs.{owner} == 'true'", condition)
+
             for old, unsafe in (
-                ("always() &&", "success() &&"),
-                ("needs.selection.result != 'success' || ", ""),
-                (f"needs.selection.outputs.{owner} != 'false'", f"needs.selection.outputs.{owner} == 'true'"),
-                ("cancelled() || startsWith(github.ref, 'refs/tags/v') || ", ""),
+                ("needs.selection.result == 'success'", "needs.selection.result != 'success'"),
+                (f"needs.selection.outputs.{owner} == 'true'", f"needs.selection.outputs.{owner} != 'true'"),
+                ("startsWith(github.ref, 'refs/tags/v') || ", ""),
             ):
                 with self.subTest(job=job, unsafe=unsafe):
                     workflow.write_text(original.replace(verification, verification.replace(old, unsafe)), encoding="utf-8")
                     errors = MODULE.validate_registration(self.repository)
                     self.assertTrue(any(f"required check {job} must use" in error for error in errors), errors)
+                    workflow.write_text(original, encoding="utf-8")
 
     def test_required_jobs_reject_masked_or_missing_evidence(self) -> None:
         workflow = self.repository / ".github/workflows/release-and-t2-gates.yml"
