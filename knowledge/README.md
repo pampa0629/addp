@@ -27,8 +27,8 @@ Console 入口为 `/knowledge/libraries`，独立页面为 `/module-ui/knowledge
 | PUT、DELETE `/{library}/readers/{membership}` | 加入、移除使用者。使用 System 当前租户成员关系编号。 |
 | POST D | 关联并构建，返回 generation UUID。保存该值用于刷新和解绑。 |
 | POST G/refresh | 替换指定生效版本，返回新 generation。旧版立即撤出，失败后须重新关联。 |
-| POST D/search | `{"query":"汛期起始时间"}`，最多返回五个片段及 generation、part、页码和归一化边框。 |
-| POST `/{library}/search` | `{"query":"汛期起始时间"}`，在库内所有有效版本中检索，返回最多 20 个片段及 engine_id、item_id、generation、part、页码和归一化边框。每个候选都会重新核验当前来源权限。 |
+| POST D/search | `{"query":"汛期起始时间"}`，最多返回五个片段及 generation、part、页码和 Reader 提供的归一化边框。Reader 只能定位到页面时 `bbox` 为 `null`，不伪造全页边框。 |
+| POST `/{library}/search` | `{"query":"汛期起始时间"}`，在库内所有有效版本中检索，返回最多 20 个片段及 engine_id、item_id、generation、part、页码和可选归一化边框。每个候选都会重新核验当前来源权限。 |
 | GET G/citations/{part} | 重新核验并返回完整 PDF，使用检索返回的页码和位置定位。 |
 | DELETE G | 仅撤出该关联的指定版本。清理失败可对同一版本重试。 |
 
@@ -106,6 +106,6 @@ System PostgreSQL 迁移 361/367 或 MySQL IAM 版本 50/54 登记默认禁用�
 ## 验证与恢复边界
 
 - 根目录执行 `make test-knowledge`。提供独占测试 PostgreSQL 的 `KNOWLEDGE_POSTGRES_TEST_DSN` 时，常规用例建独立临时 Schema，结束后清理。安装用例要求独占 PostgreSQL 15 实例与建角色能力，在事务内验证专用角色与对象后整体回滚。共享本地 `addp_test` 只运行 Schema 和行为用例，安装用例会明确跳过，因为 `addp_knowledge` 是集群级角色，不能在共享库中重复创建。无 DSN 时只执行纯函数检查。HTTP 下游和解析使用替身。实际存储、解析、向量和检索另跑[隔离验证](pilot/README.md)。生成与检查接口用 `bash scripts/swagger/gen-swagger.sh knowledge` 和 `bash scripts/swagger/check-route-coverage.sh knowledge`。
-- 公开关联接口仅接受有明确长度、不超过 8 MiB 的 PDF。当前在关键操作前反复读取原件并核对 SHA-256，成本随原件大小增加。每个片段只返回第一个定位。多页跨段、复杂版式和大文件尚未验收。TXT、Markdown 的行号引用和解析契约仍处于内部扩展阶段，尚未作为公开入库能力验收。
+- 公开关联接口仅接受有明确长度、不超过 8 MiB 的 PDF。当前在关键操作前反复读取原件并核对 SHA-256，成本随原件大小增加。每个片段只返回第一个定位。Reader 能提供页码但没有文字矩形时保留 page-only 引用，`bbox` 返回 `null`，不把全页矩形当作真实坐标。多页跨段、复杂版式和大文件尚未验收。TXT、Markdown 的行号引用和解析契约仍处于内部扩展阶段，尚未作为公开入库能力验收。
 - [索引流程](backend/flow.py)只交付当前有效且来源匹配的版本。Meilisearch 只返回候选编号。模型档案、版本或部署变化需手动刷新。来源变更即使尚未清理也不能返回旧文。解绑或刷新先在 PostgreSQL 撤出旧版并清空分块，再按版本删除搜索文档。失败保留待清理记录，后续维护同一关联时重试。
 - 尚无来源全局失效通知、失联写入者回收和远端写入结果未知时的自动恢复。进程中断可能阻塞后续关联。上线前要验证停写、核对未完成任务、清理、重建及同一恢复点回退。不得以切回旧解析器代替数据恢复。真实平台验收范围见[接入计划](../docs/plan/Knowledge知识库接入.md)。

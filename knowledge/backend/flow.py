@@ -38,7 +38,10 @@ class Hit:
     citation: Citation
     text: str
     page: int
-    bbox: tuple[float, ...]
+    # Some PDF readers can identify the source page and quote but cannot
+    # provide a text rectangle. Preserve that native page-only citation
+    # instead of fabricating a full-page rectangle.
+    bbox: tuple[float, ...] | None
 
 
 class Active(NamedTuple):
@@ -189,15 +192,21 @@ class Knowledge:
                 raise ValueError("empty document")
             for part in parts:
                 loc = part["location"]
+                bbox = loc.get("bbox")
                 if (
                     not part["text"].strip()
                     or loc["type"] != "pdf"
                     or loc["source_hash"] != digest
                     or type(loc["page"]) is not int
                     or loc["page"] < 1
-                    or len(loc["bbox"]) != 4
-                    or not 0 <= loc["bbox"][0] < loc["bbox"][2] <= 1
-                    or not 0 <= loc["bbox"][1] < loc["bbox"][3] <= 1
+                    or (
+                        bbox is not None
+                        and (
+                            len(bbox) != 4
+                            or not 0 <= bbox[0] < bbox[2] <= 1
+                            or not 0 <= bbox[1] < bbox[3] <= 1
+                        )
+                    )
                 ):
                     raise ValueError("unbound PDF citation")
             model = None
@@ -282,7 +291,14 @@ class Knowledge:
             i = allowed[candidate]
             part = parts[i]
             loc = part["location"]
-            hits.append(Hit(Citation(doc, generation, i), part["text"], loc["page"], tuple(loc["bbox"])))
+            hits.append(
+                Hit(
+                    Citation(doc, generation, i),
+                    part["text"],
+                    loc["page"],
+                    tuple(loc["bbox"]) if loc.get("bbox") is not None else None,
+                )
+            )
         await self._require(access, doc, generation, digest, "active")
         return hits
 
@@ -338,7 +354,14 @@ class Knowledge:
             if part < 0 or part >= len(parts):
                 continue
             loc = parts[part]["location"]
-            hits.append(Hit(Citation(doc, generation, part), parts[part]["text"], loc["page"], tuple(loc["bbox"])))
+            hits.append(
+                Hit(
+                    Citation(doc, generation, part),
+                    parts[part]["text"],
+                    loc["page"],
+                    tuple(loc["bbox"]) if loc.get("bbox") is not None else None,
+                )
+            )
 
         # Recheck every generation immediately before delivery. A source grant
         # can be withdrawn after the initial parts load, so stale plaintext is
