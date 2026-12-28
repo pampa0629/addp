@@ -735,3 +735,52 @@ func TestDorisReplicaManagementScopes(t *testing.T) {
 		t.Fatalf("missing binding management permission %d", got.Code)
 	}
 }
+
+func TestCreatePersistsCreatorMembershipFromIAMContext(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:"+strings.NewReplacer("/", "_").Replace(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&models.Engine{}); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewEngineHandler(service.NewEngineService(repository.NewEngineRepository(db), []byte("addp-dev-encryption-key-2025!!!!"), nil))
+	projection := testIAMActorContext("tenant")
+	projection.Authorization.RoleAssignments = []commonauth.RoleAssignment{{
+		AssignmentID: "1",
+		RoleKey:      "tenant.engine_creator",
+		SourceType:   "manual",
+		ValidFrom:    time.Now().Add(-time.Minute),
+		Scope:        commonauth.AssignmentScope{Type: "tenant", TenantID: projection.Context.TenantID},
+		Permissions:  []string{"system.engine.create"},
+	}}
+	router := gin.New()
+	router.Use(commoni18n.I18nMiddleware(), func(c *gin.Context) {
+		if err := sharedauth.SetAuthContextForGin(c, projection); err != nil {
+			t.Fatal(err)
+		}
+	})
+	router.POST("/engines", handler.Create)
+	request := httptest.NewRequest(http.MethodPost, "/engines", strings.NewReader(`{
+		"name":"membership-bound runtime",
+		"engine_type":"redis",
+		"engine_origin":"general",
+		"connection_info":{"host":"membership-redis.internal","port":6379,"database":0}
+	}`))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create status = %d body=%s, want 201", response.Code, response.Body.String())
+	}
+	var stored models.Engine
+	if err := db.Where("name = ?", "membership-bound runtime").First(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.CreatedBy == nil || *stored.CreatedBy != 12 || stored.CreatedByMembershipID == nil || *stored.CreatedByMembershipID != 4 {
+		t.Fatalf("creator binding = principal=%v membership=%v, want principal=12 membership=4", stored.CreatedBy, stored.CreatedByMembershipID)
+	}
+	if stored.TenantID == nil || *stored.TenantID != 3 {
+		t.Fatalf("tenant binding = %v, want 3", stored.TenantID)
+	}
+}
