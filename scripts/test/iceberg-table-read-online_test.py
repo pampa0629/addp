@@ -642,7 +642,7 @@ class IcebergHostedTest(unittest.TestCase):
             with patch.object(sys, "stdin", io.StringIO(listing)):
                 runner.parquet_inventory()
             self.assertEqual(runner.read("parquet-inventory.json"), {
-                "independent": [neighbor], "iceberg_data_files": [shard],
+                "independent": [neighbor], "iceberg_data_files": [shard], "decimal_data_files": [],
             })
 
     def test_resolve_conflict_observes_original_read_before_explicit_revoke(self):

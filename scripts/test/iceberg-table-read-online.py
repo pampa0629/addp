@@ -277,10 +277,14 @@ def parquet_inventory():
     # metadata-derived observations prefix above, otherwise the Decimal table
     # shards are reported as unrelated Parquet files.
     decimal_prefix = "warehouse/science/decimal_stats/data/"
-    ice_files = {key for key in parquet if any(key.startswith(prefix) for prefix in data_prefixes | {decimal_prefix})}
-    check(len(ice_files) >= 1 and parquet == expected | ice_files,
+    observations_files = {key for key in parquet if any(key.startswith(prefix) for prefix in data_prefixes)}
+    decimal_files = {key for key in parquet if key.startswith(decimal_prefix)}
+    ice_files = observations_files | decimal_files
+    check(len(observations_files) >= 1 and parquet == expected | ice_files,
           f"unexpected physical Parquet inventory: {sorted(parquet)}")
-    write("parquet-inventory.json", {"independent": sorted(independent), "iceberg_data_files": sorted(ice_files),
+    write("parquet-inventory.json", {"independent": sorted(independent),
+                                      "iceberg_data_files": sorted(observations_files),
+                                      "decimal_data_files": sorted(decimal_files),
                                       **details})
 
 
