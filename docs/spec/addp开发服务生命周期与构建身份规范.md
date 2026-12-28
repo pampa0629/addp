@@ -8,7 +8,7 @@
 
 同一工作区只能有一套受生命周期锁保护的 ADDP 服务。`start.sh`、`stop.sh`、`restart.sh` 和 `keepalive.sh` 必须通过标准脚本获取锁、核实际进程归属和监听端口。已有 `keepalive.sh` 持锁时，外部 `start.sh` 或 `restart.sh` 的单模块请求必须写入受锁保护的请求队列，由 keepalive 所有者串行执行并把结果返回调用方，不能绕过锁直接并行操作。`stop.sh` 仍拒绝外部接管，keepalive 收到 TERM 时按原托管范围清理并释放锁。无参数全量托管退出时显式停止整套服务。
 
-全量启动顺序为基础设施 → System/IAM → Gateway → 业务后端 → Worker/Runtime → 前端与可选观测。局部启动只能在依赖已健康且选择器明确时执行；Runtime 必须显式选择，Gateway 的选择器例外保持现行脚本规则。停止时先停业务与 Worker，最后停 System 和基础设施。任一停止失败都要保留现场、报告进程归属和未停止项，不能强杀无归属进程。
+全量启动顺序为基础设施 → System/IAM → Gateway → 业务后端 → Worker/Runtime → 前端与可选观测。局部启动只能在依赖已健康且选择器明确时执行；Runtime 必须显式选择，Gateway 的选择器例外保持现行脚本规则。GeoPython、Spark、DuckDB、Document、Model3D、PointCloud、Jupyter、Math、SuperMap 和 AI Workflow 属于可选 Runtime。它们的准备或健康失败必须写入 `.dev-state/runtime-failures` 并在启动输出中明确报告，随后仍允许 Gateway 与前端启动。Copilot、Agent、Knowledge 等应用后端失败继续阻断后续启动。存在失败记录时不能宣称对应 Runtime 就绪，必须按记录逐项修复或显式停用。停止时先停业务与 Worker，最后停 System 和基础设施。任一停止失败都要保留现场、报告进程归属和未停止项，不能强杀无归属进程。
 
 重启不是简写的 `stop + start`：标准入口必须保留 Swagger 预检、停止失败边界、锁和进程复核。脚本只操作当前工作区及其登记的项目，不接管其他会话或生产容器。
 
