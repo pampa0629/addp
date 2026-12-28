@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { documentPath } from '../src/document.js'
+import { documentPath, documentPathFromIds } from '../src/document.js'
 
 test('binds the library and scanned object without reusing names or paths', () => {
   const locator = 'addp://engine/4/path/water/a%20b.pdf?type=object&item_id=7'
@@ -10,4 +10,11 @@ test('binds the library and scanned object without reusing names or paths', () =
     assert.throws(() => documentPath('1', locator.replace('item_id=7', bad)))
   }
   assert.throws(() => documentPath('1', locator.replace('type=object', 'type=table')))
+})
+
+test('builds a citation path from a library search identity', () => {
+  assert.equal(documentPathFromIds('2', 39, 49869), '/2/engines/39/items/49869')
+  for (const invalid of [['0', 39, 1], ['2', 0, 1], ['2', 39, 0], ['2', 9007199254740992, 1], ['2', 39, 1.5]]) {
+    assert.throws(() => documentPathFromIds(...invalid))
+  }
 })

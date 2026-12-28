@@ -49,20 +49,23 @@
           <el-button :disabled="busy" type="danger" plain @click="pending = 'unlink'">{{ t('knowledge.unlink') }}</el-button>
         </template>
       </div>
-      <form class="row search" @submit.prevent="search">
-        <el-input v-model="query" :placeholder="t('knowledge.query')" clearable maxlength="1024" :disabled="busy" />
-        <el-button native-type="submit" type="primary" :icon="Search" :disabled="busy || !query.trim()">{{ t('knowledge.search') }}</el-button>
-      </form>
-      <el-alert v-if="message" :type="failed ? 'error' : 'info'" :title="t('knowledge.' + message)" :closable="false" show-icon />
-      <el-progress v-if="busy" :percentage="100" :indeterminate="true" :show-text="false" />
-      <article v-for="hit in hits" :key="hit.part">
-        <div class="row">
-          <el-tag>{{ t('knowledge.page', { page: hit.page }) }}</el-tag>
-          <el-button type="primary" link :disabled="busy" @click="open(hit)">{{ t('knowledge.citation') }}</el-button>
-        </div>
-        <p>{{ hit.text }}</p>
-      </article>
     </template>
+    <form class="row search" @submit.prevent="search">
+      <el-input v-model="query" :placeholder="t('knowledge.query')" clearable maxlength="1024" :disabled="busy" />
+      <el-button native-type="submit" type="primary" :icon="Search" :disabled="busy || !query.trim()">{{ t('knowledge.search') }}</el-button>
+    </form>
+    <el-alert v-if="message" :type="failed ? 'error' : 'info'" :title="t('knowledge.' + message)" :closable="false" show-icon />
+    <el-progress v-if="busy" :percentage="100" :indeterminate="true" :show-text="false" />
+    <article v-for="hit in hits" :key="hit.engine_id + ':' + hit.item_id + ':' + hit.generation + ':' + hit.part">
+      <div class="row">
+        <div>
+          <el-tag>{{ t('knowledge.page', { page: hit.page }) }}</el-tag>
+          <small class="hit-source">{{ hitSource(hit) }}</small>
+        </div>
+        <el-button type="primary" link :disabled="busy" @click="open(hit)">{{ t('knowledge.citation') }}</el-button>
+      </div>
+      <p>{{ hit.text }}</p>
+    </article>
     <el-dialog v-if="pending && canEdit" :model-value="true" :title="t('knowledge.' + pending)"
                width="min(460px, 94vw)" @close="pending = ''">
       {{ t('knowledge.' + pending + 'Warning', { name: selection.display.label }) }}
@@ -84,7 +87,7 @@ import { useI18n } from 'vue-i18n'
 import { FolderOpened, Search } from '@element-plus/icons-vue'
 import { ResourceTreePicker, createLatestRequestScope } from '@common-ui'
 import { libraries } from '../api/libraries'
-import { documentPath } from '../document'
+import { documentPath, documentPathFromIds } from '../document'
 import { useAuthStore } from '../store/auth'
 
 const props = defineProps({ library: { type: String, required: true } })
@@ -145,6 +148,16 @@ function closePdf() {
 }
 async function run(action, work) {
   if (!selection.value || busy.value) return
+  const path = documentPath(props.library, selection.value.identity.locator)
+  return execute(action, path, work, async result => {
+    generation.value = result?.generation || ''
+    message.value = action === 'unlink' ? 'unlinked' : 'linked'
+    await loadDocuments(true)
+    if (action === 'unlink') selection.value = null
+  })
+}
+async function execute(action, path, work, onSuccess) {
+  if (busy.value) return
   const ticket = scope.invalidate()
   busy.value = true
   message.value = ''
@@ -152,7 +165,6 @@ async function run(action, work) {
   closePdf()
   if (action !== 'citation') hits.value = []
   try {
-    const path = documentPath(props.library, selection.value.identity.locator)
     const result = await scope.request(options => work(path, options))
     if (!scope.current(ticket)) return
     if (action === 'citation') {
@@ -162,12 +174,8 @@ async function run(action, work) {
       hits.value = result
       if (result.length) generation.value = result[0].generation
       else message.value = 'noHits'
-    } else {
-      generation.value = result?.generation || ''
-      message.value = action === 'unlink' ? 'unlinked' : 'linked'
-      await loadDocuments(true)
-      if (action === 'unlink') selection.value = null
     }
+    if (onSuccess) await onSuccess(result)
   } catch (error) {
     if (!scope.current(ticket)) return
     hits.value = []
@@ -191,14 +199,19 @@ async function confirm() {
 }
 function search() {
   if (!query.value.trim()) return
-  return run('search', (path, options) => libraries.post(path + '/search', { query: query.value.trim() }, options))
+  return execute('search', `/${props.library}`, (path, options) => libraries.post(path + '/search', { query: query.value.trim() }, options))
 }
 function open(hit) {
-  return run('citation', async (path, options) => ({
+  const path = documentPathFromIds(props.library, hit.engine_id, hit.item_id)
+  return execute('citation', path, async (path, options) => ({
     blob: await libraries.get(path + '/generations/' + encodeURIComponent(hit.generation) + '/citations/' + hit.part,
       { ...options, responseType: 'blob' }),
     page: hit.page
   }))
+}
+function hitSource(hit) {
+  const document = documents.value.find(row => row.engine_id === hit.engine_id && row.item_id === hit.item_id)
+  return document?.name || `${t('knowledge.engineNumber', { id: hit.engine_id })} · ${t('knowledge.itemNumber', { id: hit.item_id })}`
 }
 onMounted(() => loadDocuments(true))
 watch(() => props.library, () => {
@@ -225,6 +238,7 @@ onBeforeUnmount(() => { scope.dispose(); documentsScope.dispose(); closePdf() })
 .name { min-width: 0; flex: 1 1 210px; overflow-wrap: anywhere; }
 h3 { margin: 0; font-size: 16px; }
 small, p { color: var(--addp-text-secondary); }
+.hit-source { margin-left: 10px; }
 p { line-height: 1.7; font-size: 14px; }
 .search { margin: 18px 0; flex-wrap: nowrap; }
 article { margin-top: 14px; padding: 16px; border-radius: 8px; border: 1px solid var(--addp-border-color); }
