@@ -252,6 +252,23 @@ class QueryHTTPTest(unittest.TestCase):
             with self.assertRaises(query_http.QueryRequestError):
                 query_http._iceberg_result(dict(page, query=dict(query, fields=[wrong])), lease, 1)
 
+    def test_iceberg_decimal_receipt_uses_decimal_stats_and_source_scale(self):
+        source = dict(table_uuid='bound', field_id=9, name='amount', type='decimal', nullable=True,
+                      decimal=dict(precision=19, scale=2))
+        avg = dict(op='avg', alias='mean', field=source)
+        lease = dict(table_uuid='bound', version={'snapshot_id': '15'},
+                     aggregate=dict(decimal_stats='decimal-stats/v1', measures=[avg]))
+        field = dict(name='mean', type='decimal', nullable=True, precision=38, scale=2)
+        query = dict(fields=[field], columns=['mean'], rows=[{'mean': '1.23'}])
+        receipt = dict(op='avg', alias='mean', field_id=9, decimal_stats='decimal-stats/v1')
+        page = dict(query=query, table_uuid='bound', version=lease['version'], has_more=False,
+                    applied_measures=[receipt])
+        self.assertEqual(query_http._iceberg_result(page, lease, 1), page)
+        with self.assertRaises(query_http.QueryRequestError):
+            query_http._iceberg_result(dict(page, applied_measures=[dict(receipt, integer_stats='integer-stats/v1')]), lease, 1)
+        with self.assertRaises(query_http.QueryRequestError):
+            query_http._iceberg_result(dict(page, query=dict(query, fields=[dict(field, scale=18)])), lease, 1)
+
     def test_iceberg_aggregate_requires_compiled_measures_and_one_derived_row(self):
         source = dict(table_uuid='bound', field_id=9, name='x', type='bigint', nullable=False)
         count = dict(op='count_rows', alias='n')
