@@ -93,6 +93,8 @@ func TestReject(t *testing.T) {
 				s.data = []byte("replacement")
 			case "revoked during read":
 				s.afterRead = denied
+			case "inline image":
+				format = "docx"
 			}
 			calls := 0
 			p := parser(func(*types.ReadRequest) *types.ReadResult {
@@ -119,6 +121,38 @@ func TestReject(t *testing.T) {
 				t.Fatalf("err=%v reads=%d parses=%d", err, s.reads, calls)
 			}
 		})
+	}
+}
+
+func TestPDFWithEmbeddedImageKeepsText(t *testing.T) {
+	s := &fixture{data: []byte("original")}
+	hash := sha256.Sum256(s.data)
+	const markdown = "正文第一段\n\n![封面](images/cover.jpg)\n\n正文第二段"
+	p := parser(func(r *types.ReadRequest) *types.ReadResult {
+		if r.FileType != "pdf" {
+			t.Fatalf("unexpected format: %q", r.FileType)
+		}
+		return &types.ReadResult{
+			MarkdownContent: markdown,
+			ImageRefs:       []types.ImageRef{{Filename: "cover.jpg", ImageData: []byte("image")}},
+			SourceBlocks: []types.SourceBlock{{
+				Start: 0, End: utf8.RuneCountInString(markdown),
+				Locator: types.SourceLocator{Type: "pdf", Page: 1},
+			}},
+		}
+	})
+
+	chunks, err := Parse(t.Context(), s, hash, "pdf", p)
+	if err != nil || len(chunks) != 1 {
+		t.Fatalf("embedded PDF image should not block text indexing: chunks=%+v err=%v", chunks, err)
+	}
+	if strings.Contains(chunks[0].Content, "cover.jpg") ||
+		!strings.Contains(chunks[0].Content, "正文第一段") ||
+		!strings.Contains(chunks[0].Content, "正文第二段") {
+		t.Fatalf("image placeholder leaked into text: %q", chunks[0].Content)
+	}
+	if len(chunks[0].SourceLocators) != 1 || chunks[0].SourceLocators[0].Page != 1 {
+		t.Fatalf("missing PDF citation after image removal: %+v", chunks[0].SourceLocators)
 	}
 }
 

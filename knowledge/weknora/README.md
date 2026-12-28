@@ -9,6 +9,7 @@
 | 日期 | 使用范围 | 精确版本 | 结论 |
 | --- | --- | --- | --- |
 | 2026-12-22 | Server 源码与 DocReader | [v0.9.1](https://github.com/Tencent/WeKnora/releases/tag/v0.9.1) · [71c32af9273482e0dad013d0e3bea2f4d719516c](https://github.com/Tencent/WeKnora/tree/71c32af9273482e0dad013d0e3bea2f4d719516c) · ADDP 修订 3 | 同一归档，沿用上游 go.mod、go.sum 和 docreader/uv.lock。仅编译相关包，未构建完整 Server。 |
+| 2026-12-28 | PDF 文本层与内嵌图片 | 同一版本 · ADDP 修订 4 | 允许带文本层的 PDF 去除图片占位后继续索引，仍拒绝未解析内联图片载荷、音频和含图片 DOCX。 |
 | 2026-12-22 | 官方 Go SDK 对照测试 | `github.com/Tencent/WeKnora/client` · `v0.0.0-20261124065734-71c32af92734` | 同标签版本的 HybridSearchDetailed 丢失 source_locators。 |
 | 2026-12-22 | 官方 Go SDK 候选测试 | [291ca9f57b02317636063ce4cb7bcaf701b6af20](https://github.com/Tencent/WeKnora/commit/291ca9f57b02317636063ce4cb7bcaf701b6af20) · `v0.0.0-20261222033810-291ca9f57b02` | 包含[定位修复](https://github.com/Tencent/WeKnora/pull/5763)，模拟 HTTP 响应保留页码和坐标。未引入 ADDP 运行依赖。 |
 
@@ -49,6 +50,12 @@
 | [cmd/addp-reader/main_test.go](overlay/cmd/addp-reader/main_test.go) | 在[隔离场景](../pilot/README.md)调用同一 run 函数，单独运行缺少测试通道时跳过。若将来上游支持等价只读协议，须连同 [Python 调用方](../backend/reader.py)和双用户验证一起替换。 |
 
 未引入 Server、SDK、上游数据库或对象存储配置。离线重建 5 项、四个 Go 包、真实 DocReader 的 PDF 和 DOCX 以及双用户八组场景通过。回退至修订 2 只能恢复原型验证，不能给首版后端提供可执行入口。回退前须停用关联与刷新，保留受控数据恢复点。
+
+## 修订 4 的增量
+
+2026-12-28，仍使用相同的 v0.9.1 上游版本。PDF 解析结果中存在封面或内嵌图时，`addp-reader` 现在仅移除 Markdown 图片占位并继续索引可用文本。未解析的内联图片载荷、音频和含图片的 DOCX 仍拒绝，纯图片 PDF 在去除占位后为空时也会拒绝。这样保留原件和权限边界，同时允许带文本层的常见 PDF 完成关联和检索。
+
+新增回归测试覆盖带图片引用的 PDF 文本保留、图片占位不进入分块，以及 DOCX 图片仍被拒绝。重建后需用真实 DocReader 复验一份含内嵌图片但带文本层的 PDF，并核对引用仍带 PDF 页码和坐标。
 
 ## 重建与复验
 
