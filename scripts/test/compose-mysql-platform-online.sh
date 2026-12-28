@@ -196,7 +196,7 @@ case "$ADDP_MYSQL_ONLINE_SUITE" in
   develop-file) ADDP_DEPLOYMENT_MODULES=develop,security ;;
   quality-worker) ADDP_DEPLOYMENT_MODULES=quality,monitor; export TZ=UTC ;;
   all-modules)
-    ADDP_DEPLOYMENT_MODULES=agent,asset,catalog,copilot,develop,graph,inference,knowledge,manager,model,monitor,ontology,orchestrator,portal,quality,security,service,standard,system,transfer,workbench
+    ADDP_DEPLOYMENT_MODULES=agent,asset,catalog,copilot,develop,graph,inference,knowledge,manager,model,monitor,onemap,ontology,orchestrator,portal,quality,security,service,standard,system,transfer,workbench
     export TZ=UTC POSTGRES_HOST=unavailable.invalid
     ;;
   full-alternative-logs|full-alternative-infra|full-release|full-cache-providers|full-elasticsearch-release|full-kafka-cdc-restart|full-system-diagnostic|standard-rustfs-restart|standard-rustfs-restore)
