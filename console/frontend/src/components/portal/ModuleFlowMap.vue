@@ -42,9 +42,6 @@
           :key="edge.key"
           :d="edge.path"
           class="module-map-edge"
-          :marker-start="edge.bidirectional
-            ? 'url(#module-map-arrow)'
-            : undefined"
           :style="{ animationDelay: edge.delay }"
         />
       </svg>
