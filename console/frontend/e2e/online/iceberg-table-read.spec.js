@@ -1022,7 +1022,7 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
       const tab = await context.newPage()
       const col = name => quote + name + quote
       const source = ['IcebergLake', 'science', 'decimal_stats'].map(col).join('.')
-      const decimalSQL = 'SELECT SUM(' + col('amount') + ') AS "total", AVG(' + col('amount') + ') AS "mean", SUM(' + col('whole') + ') AS "whole_sum", AVG(' + col('whole') + ') AS "whole_mean", SUM(' + col('tiny') + ') AS "tiny_sum", AVG(' + col('tiny') + ') AS "tiny_mean" FROM ' + source
+      const decimalSQL = 'SELECT SUM(' + col('amount') + ') AS ' + col('total') + ', AVG(' + col('amount') + ') AS ' + col('mean') + ', SUM(' + col('whole') + ') AS ' + col('whole_sum') + ', AVG(' + col('whole') + ') AS ' + col('whole_mean') + ', SUM(' + col('tiny') + ') AS ' + col('tiny_sum') + ', AVG(' + col('tiny') + ') AS ' + col('tiny_mean') + ' FROM ' + source
       const identitySQL = 'SELECT ' + [col('amount'), col('whole'), col('tiny')].join(', ') + ' FROM ' + source + ' LIMIT 1'
       await openQuery(tab, label, identitySQL)
       const identity = await runWorkbenchQuery(tab, engine, identitySQL)
