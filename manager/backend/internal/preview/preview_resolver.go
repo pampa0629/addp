@@ -1032,6 +1032,12 @@ func (r *PreviewResolver) bindRuntimeScopeTableReader(ctx context.Context, req *
 		return nil
 	}
 	formatType := resolveScopeTableFormat(providerReq)
+	// MinIO external tables use the dedicated staged-object path below. It
+	// validates the persisted content hash while staging and must not be
+	// replaced by the generic file-source binding.
+	if req != nil && req.Engine != nil && externalObjectTable(req.Engine.EngineType, req.ItemType, req.MetadataAttributes()) {
+		return nil
+	}
 	if pluginID := commonJSON.String(providerReq.Attributes, "item.format_plugin", "id"); pluginID != "" {
 		return r.bindExternalTableProvider(ctx, req, providerReq, formatType, pluginID)
 	}
