@@ -313,7 +313,13 @@ def save_images(path, refs, arch, postgres_capabilities=()):
         if name == "postgres":
             check_postgres_capabilities(ref, arch, postgres_capabilities)
         check_backend_entrypoint(name, ref.split("@")[-1])
-        parent = output("docker", "image", "inspect", "--format", "{{.Id}}", ref.split("@")[-1])
+        try:
+            parent = output("docker", "image", "inspect", "--format", "{{.Id}}", ref)
+        except subprocess.CalledProcessError:
+            # docker image load keeps the tag but drops registry manifest
+            # digests. Resolve the loaded tag while retaining the source ref.
+            require("@" in ref, f"镜像不存在: {ref}")
+            parent = output("docker", "image", "inspect", "--format", "{{.Id}}", ref.split("@", 1)[0])
         if parent not in parents:
             image, actual = output("docker", "image", "inspect", "--platform", platform, "--format",
                                    "{{.Id}} {{.Os}}/{{.Architecture}}", parent).split()
