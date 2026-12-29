@@ -21,6 +21,7 @@ from psycopg.conninfo import make_conninfo
 
 BASE = "/api/v1/knowledge/libraries"
 PATH = "水利/库区 #1.pdf"
+PATH_2 = "水利/库区 #2.pdf"
 
 
 def context(member, tenant, permissions, organization=None):
@@ -60,13 +61,14 @@ def context(member, tenant, permissions, organization=None):
     }
 
 
-def item():
+def item(item_id=7):
+    path = PATH if item_id == 7 else PATH_2
     return {
-        "id": 7,
+        "id": item_id,
         "tenant_id": 1,
         "engine_id": 4,
         "item_type": "object",
-        "full_name": PATH,
+        "full_name": path,
         "attributes": {
             "schema_version": 1,
             "item": {"format": "pdf", "layout": "single", "data_type": "document"},
@@ -318,9 +320,12 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
                 )
             return httpx.Response(404)
         if (host, path) == ("system.invalid", "/api/v1/system/knowledge/source-stream"):
-            self.assertEqual(request.url.params["storage_ref"], PATH)
+            item_id = int(request.url.params["item_id"])
+            paths = {7: PATH, 8: PATH_2}
+            data = {7: self.data, 8: b"%PDF-1.4\nSaturday"}[item_id]
+            self.assertEqual(request.url.params["storage_ref"], paths[item_id])
             self.assertIn("addp://engine/4/path/", request.url.params["locator"])
-            self.assertIn("item_id=7", request.url.params["locator"])
+            self.assertIn(f"item_id={item_id}", request.url.params["locator"])
             if self.unavailable:
                 return httpx.Response(503)
             if member not in self.allowed:
@@ -329,11 +334,14 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             self.reads += 1
             return httpx.Response(
                 200,
-                headers={"content-length": str(len(self.data))},
-                content=self.data,
+                headers={"content-length": str(len(data))},
+                content=data,
             )
-        if (host, path) == ("meta.invalid", "/api/v1/meta/items/7"):
-            return httpx.Response(200, json=item())
+        if host == "meta.invalid" and path.startswith("/api/v1/meta/items/"):
+            item_id = int(path.rsplit("/", 1)[-1])
+            if item_id in (7, 8):
+                return httpx.Response(200, json=item(item_id))
+            return httpx.Response(404)
         if (host, path) == ("manager.invalid", "/api/v1/manager/engines"):
             self.manager_requests += 1
             return httpx.Response(200, json={"data": [{"id": 4, "engine_type": "rustfs"}]})
@@ -535,6 +543,19 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             (4, 7, "Friday", link.json()["generation"]),
         )
         self.assertIn("tenant = 1 AND library = 1", self.queries[-1]["filter"])
+
+    async def test_library_search_covers_all_linked_documents_for_member(self):
+        first = await self.call(1, "POST", self.path, 201)
+        second_path = self.library + "/engines/4/items/8"
+        second = await self.call(1, "POST", second_path, 201)
+        await self.call(1, "PUT", self.library + "/readers/2", 204)
+
+        hits = (await self.call(2, "POST", self.library + "/search", 200, json={"query": "day"})).json()
+        self.assertEqual({(hit["engine_id"], hit["item_id"], hit["text"]) for hit in hits}, {(4, 7, "Friday"), (4, 8, "Saturday")})
+        self.assertEqual({hit["generation"] for hit in hits}, {first.json()["generation"], second.json()["generation"]})
+
+        await self.call(1, "DELETE", self.library + "/readers/2", 204)
+        await self.call(2, "POST", self.library + "/search", 403, json={"query": "day"})
 
     async def test_empty_candidates_skip_plaintext_and_recheck_source(self):
         await self.classic()
