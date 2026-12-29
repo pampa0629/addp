@@ -124,11 +124,16 @@ func WithdrawFormatRelease(tx *gorm.DB, plugin, version string) error {
 }
 
 func availableFormatDeployments(db *gorm.DB) *gorm.DB {
+	return allFormatDeployments(db).
+		Where("e.lifecycle_state = ? AND e.connection_status = ?", models.EngineLifecycleActive, models.EngineConnectionOnline)
+}
+
+func allFormatDeployments(db *gorm.DB) *gorm.DB {
 	return db.Table("format_plugin_deployments AS d").
 		Joins("JOIN engines AS e ON e.id = d.engine_id").
 		Joins("JOIN format_plugin_releases AS r ON r.plugin_id = d.plugin_id AND r.release_version = d.release_version AND r.format_id = d.format_id").
-		Where("e.tenant_id IS NULL AND e.is_builtin = ? AND e.lifecycle_state = ? AND e.connection_status = ? AND r.approved = ? AND e.runtime_registrar = d.registrar",
-			true, models.EngineLifecycleActive, models.EngineConnectionOnline, true)
+		Where("e.tenant_id IS NULL AND e.is_builtin = ? AND e.engine_type = ? AND r.approved = ? AND e.runtime_registrar = d.registrar",
+			true, "geopython_workflow", true)
 }
 
 // EnableFormatPlugin selects only an available, approved deployment. The

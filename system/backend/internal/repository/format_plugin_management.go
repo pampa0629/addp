@@ -11,23 +11,38 @@ import (
 )
 
 type FormatReleaseSummary struct {
-	PluginID       string   `json:"plugin_id"`
-	FormatID       string   `json:"format_id"`
-	ReleaseVersion string   `json:"release_version"`
-	ManifestDigest string   `json:"manifest_digest"`
-	Approved       bool     `json:"approved"`
-	Extensions     []string `json:"extensions"`
+	PluginID         string              `json:"plugin_id"`
+	FormatID         string              `json:"format_id"`
+	ReleaseVersion   string              `json:"release_version"`
+	ManifestDigest   string              `json:"manifest_digest"`
+	Approved         bool                `json:"approved"`
+	Extensions       []string            `json:"extensions"`
+	RuntimeHosts     []FormatRuntimeHost `json:"runtime_hosts"`
+	RuntimeStatus    string              `json:"runtime_status"`
+	RuntimeAvailable bool                `json:"runtime_available"`
+}
+
+type FormatRuntimeHost struct {
+	EngineID         uint   `json:"engine_id"`
+	EngineName       string `json:"engine_name"`
+	LifecycleState   string `json:"lifecycle_state"`
+	ConnectionStatus string `json:"connection_status"`
+	Status           string `json:"status"`
+	Available        bool   `json:"available"`
 }
 
 type TenantFormatChoice struct {
-	PluginID       string   `json:"plugin_id"`
-	FormatID       string   `json:"format_id"`
-	ReleaseVersion string   `json:"release_version"`
-	EngineID       uint     `json:"engine_id"`
-	EngineName     string   `json:"engine_name"`
-	Selected       bool     `json:"selected"`
-	Available      bool     `json:"available"`
-	Extensions     []string `json:"extensions"`
+	PluginID         string   `json:"plugin_id"`
+	FormatID         string   `json:"format_id"`
+	ReleaseVersion   string   `json:"release_version"`
+	EngineID         uint     `json:"engine_id"`
+	EngineName       string   `json:"engine_name"`
+	Selected         bool     `json:"selected"`
+	Available        bool     `json:"available"`
+	Extensions       []string `json:"extensions"`
+	RuntimeStatus    string   `json:"runtime_status"`
+	RuntimeReason    string   `json:"runtime_reason,omitempty"`
+	RuntimeAvailable bool     `json:"runtime_available"`
 }
 
 // FormatPluginHost is the safe host projection used by platform approval.
@@ -40,9 +55,14 @@ type FormatPluginHost struct {
 
 type tenantFormatChoiceRow struct {
 	TenantFormatChoice
-	ManifestDigest string
-	Capabilities   string
-	Declaration    string
+	ManifestDigest   string
+	Capabilities     string
+	Declaration      string
+	LifecycleState   string
+	ConnectionStatus string
+	EngineType       string
+	RuntimeRegistrar string
+	IsBuiltin        bool
 }
 
 type formatReleaseRow struct {
@@ -52,6 +72,21 @@ type formatReleaseRow struct {
 	ManifestDigest string
 	Approved       bool
 	Declaration    string
+}
+
+type formatReleaseDeploymentRow struct {
+	PluginID         string
+	FormatID         string
+	ReleaseVersion   string
+	ManifestDigest   string
+	EngineID         uint
+	EngineName       string
+	LifecycleState   string
+	ConnectionStatus string
+	EngineType       string
+	RuntimeRegistrar string
+	IsBuiltin        bool
+	Capabilities     string
 }
 
 func formatSearchPattern(search string) string {
@@ -94,18 +129,93 @@ func ListFormatReleases(ctx context.Context, db *gorm.DB, page, size int, search
 	if err != nil {
 		return nil, 0, err
 	}
+	deployments, err := listFormatReleaseDeployments(ctx, db, rows)
+	if err != nil {
+		return nil, 0, err
+	}
 	result := make([]FormatReleaseSummary, 0, len(rows))
 	for _, row := range rows {
 		extensions, err := externalReleaseExtensions(row.Declaration)
 		if err != nil {
 			return nil, 0, err
 		}
+		key := formatReleaseKey(row.PluginID, row.FormatID, row.ReleaseVersion)
+		hosts := deployments[key]
+		available := false
+		for _, host := range hosts {
+			if host.Available {
+				available = true
+			}
+		}
+		status := "missing"
+		if len(hosts) > 0 {
+			status = "unavailable"
+			if available {
+				status = "available"
+			}
+		}
 		result = append(result, FormatReleaseSummary{
 			PluginID: row.PluginID, FormatID: row.FormatID, ReleaseVersion: row.ReleaseVersion,
 			ManifestDigest: row.ManifestDigest, Approved: row.Approved, Extensions: extensions,
+			RuntimeHosts: hosts, RuntimeStatus: status, RuntimeAvailable: available,
 		})
 	}
 	return result, total, nil
+}
+
+func formatReleaseKey(plugin, formatID, version string) string {
+	return plugin + "\x00" + formatID + "\x00" + version
+}
+
+func listFormatReleaseDeployments(ctx context.Context, db *gorm.DB, releases []formatReleaseRow) (map[string][]FormatRuntimeHost, error) {
+	result := make(map[string][]FormatRuntimeHost, len(releases))
+	if len(releases) == 0 {
+		return result, nil
+	}
+	plugins, versions, formats := make([]string, 0, len(releases)), make([]string, 0, len(releases)), make([]string, 0, len(releases))
+	for _, release := range releases {
+		plugins = append(plugins, release.PluginID)
+		versions = append(versions, release.ReleaseVersion)
+		formats = append(formats, release.FormatID)
+	}
+	var rows []formatReleaseDeploymentRow
+	err := db.WithContext(ctx).Table("format_plugin_deployments AS d").
+		Joins("JOIN engines AS e ON e.id = d.engine_id").
+		Joins("JOIN format_plugin_releases AS r ON r.plugin_id = d.plugin_id AND r.release_version = d.release_version AND r.format_id = d.format_id").
+		Where("d.plugin_id IN ? AND d.release_version IN ? AND d.format_id IN ?", plugins, versions, formats).
+		Select("d.plugin_id, d.format_id, d.release_version, r.manifest_digest, e.id AS engine_id, e.name AS engine_name, e.lifecycle_state, e.connection_status, e.engine_type, e.runtime_registrar, e.is_builtin, e.capabilities").
+		Order("d.format_id, d.plugin_id, d.release_version, e.name, e.id").Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		status, available := runtimeAvailability(row.EngineType, row.RuntimeRegistrar, row.IsBuiltin, row.LifecycleState, row.ConnectionStatus, row.Capabilities, row.PluginID, row.ReleaseVersion, row.ManifestDigest)
+		key := formatReleaseKey(row.PluginID, row.FormatID, row.ReleaseVersion)
+		result[key] = append(result[key], FormatRuntimeHost{EngineID: row.EngineID, EngineName: row.EngineName, LifecycleState: row.LifecycleState, ConnectionStatus: row.ConnectionStatus, Status: status, Available: available})
+	}
+	return result, nil
+}
+
+func runtimeAvailability(engineType, registrar string, builtin bool, lifecycle, connection, capabilities, plugin, version, digest string) (string, bool) {
+	if engineType == "" && registrar == "" && lifecycle == "" && connection == "" {
+		return "missing", false
+	}
+	if !builtin || engineType != "geopython_workflow" || registrar != "addp-geopython" {
+		return "invalid_host", false
+	}
+	if lifecycle != models.EngineLifecycleActive {
+		return "disabled", false
+	}
+	if connection != models.EngineConnectionOnline {
+		if connection == models.EngineConnectionOffline {
+			return "offline", false
+		}
+		return "unknown", false
+	}
+	if !reportsFormatRelease(capabilities, plugin, version, digest) {
+		return "not_reported", false
+	}
+	return "online", true
 }
 
 func externalReleaseExtensions(declaration string) ([]string, error) {
@@ -128,9 +238,9 @@ func ListTenantFormatChoices(ctx context.Context, db *gorm.DB, tenant uint, page
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		activeChoice := tx.Table("format_plugin_activations AS a").Select("1").
 			Where("a.tenant_id = ?", tenant).Where(exactChoice)
-		candidates := availableFormatDeployments(tx).
+		candidates := allFormatDeployments(tx).
 			Where("NOT EXISTS (?)", activeChoice).
-			Select("d.format_id, d.plugin_id, d.engine_id, e.name AS engine_name, d.release_version, r.manifest_digest, r.declaration, e.capabilities, FALSE AS selected, TRUE AS available")
+			Select("d.format_id, d.plugin_id, d.engine_id, e.name AS engine_name, d.release_version, r.manifest_digest, r.declaration, e.capabilities, e.lifecycle_state, e.connection_status, e.engine_type, e.runtime_registrar, e.is_builtin, FALSE AS selected, FALSE AS available")
 
 		activeDeployment := availableFormatDeployments(tx).Select("1").Where(exactChoice)
 		selections := tx.Table("format_plugin_activations AS a").
@@ -138,7 +248,7 @@ func ListTenantFormatChoices(ctx context.Context, db *gorm.DB, tenant uint, page
 			Joins("LEFT JOIN format_plugin_deployments AS current_binding ON current_binding.engine_id = a.engine_id AND current_binding.format_id = a.format_id AND current_binding.plugin_id = a.plugin_id").
 			Joins("LEFT JOIN format_plugin_releases AS registered ON registered.plugin_id = current_binding.plugin_id AND registered.release_version = current_binding.release_version AND registered.format_id = current_binding.format_id").
 			Where("a.tenant_id = ?", tenant).
-			Select("a.format_id, a.plugin_id, a.engine_id, COALESCE(host.name, '') AS engine_name, COALESCE(current_binding.release_version, '') AS release_version, COALESCE(registered.manifest_digest, '') AS manifest_digest, COALESCE(registered.declaration, '') AS declaration, host.capabilities, TRUE AS selected, EXISTS (?) AS available", activeDeployment)
+			Select("a.format_id, a.plugin_id, a.engine_id, COALESCE(host.name, '') AS engine_name, COALESCE(current_binding.release_version, '') AS release_version, COALESCE(registered.manifest_digest, '') AS manifest_digest, COALESCE(registered.declaration, '') AS declaration, host.capabilities, COALESCE(host.lifecycle_state, '') AS lifecycle_state, COALESCE(host.connection_status, '') AS connection_status, COALESCE(host.engine_type, '') AS engine_type, COALESCE(host.runtime_registrar, '') AS runtime_registrar, COALESCE(host.is_builtin, FALSE) AS is_builtin, TRUE AS selected, EXISTS (?) AS available", activeDeployment)
 		query := tx.Table("(? UNION ALL ?) AS format_choices", candidates, selections)
 		if pattern := formatSearchPattern(search); pattern != "" {
 			query = query.Where("(LOWER(format_id) LIKE ? ESCAPE '\\' OR LOWER(plugin_id) LIKE ? ESCAPE '\\' OR LOWER(release_version) LIKE ? ESCAPE '\\' OR LOWER(engine_name) LIKE ? ESCAPE '\\')", pattern, pattern, pattern, pattern)
@@ -154,7 +264,14 @@ func ListTenantFormatChoices(ctx context.Context, db *gorm.DB, tenant uint, page
 	}
 	choices := make([]TenantFormatChoice, 0, len(rows))
 	for _, row := range rows {
-		row.Available = row.Available && reportsFormatRelease(row.Capabilities, row.PluginID, row.ReleaseVersion, row.ManifestDigest)
+		status, runtimeAvailable := runtimeAvailability(row.EngineType, row.RuntimeRegistrar, row.IsBuiltin, row.LifecycleState, row.ConnectionStatus, row.Capabilities, row.PluginID, row.ReleaseVersion, row.ManifestDigest)
+		row.RuntimeStatus = status
+		row.RuntimeReason = status
+		row.RuntimeAvailable = runtimeAvailable
+		row.Available = row.Available && runtimeAvailable
+		if !row.Selected {
+			row.Available = runtimeAvailable
+		}
 		extensions, err := externalReleaseExtensions(row.Declaration)
 		if err != nil {
 			return nil, 0, err
