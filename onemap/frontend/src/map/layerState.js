@@ -15,6 +15,7 @@ export function createMapLayer(summary, options = {}) {
     opacity: clampOpacity(options.opacity ?? 1),
     zIndex: Number.isFinite(options.zIndex) ? options.zIndex : 0,
     consumptionState: summary.consumptionState || 'unavailable',
+    portalPath: summary.portalPath || '',
   }
 }
 

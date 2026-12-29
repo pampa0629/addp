@@ -15,6 +15,7 @@
       :descriptor-loading="descriptorLoading"
       @refresh="loadServices"
       @select-layer="selectLayer"
+      @open-access="openAccess"
     />
   </main>
 </template>
@@ -23,9 +24,10 @@
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
+import { openConsoleRoute } from '@common-ui'
 import MapWorkspace from '../components/MapWorkspace.vue'
-import { listConsumerServices, getConsumerDescriptor } from '../api/services'
-import { createMapServiceAdapter } from '../map/serviceAdapter'
+import { listConsumerServices, getConsumerDescriptor, listPortalApplications, getPortalAssetDetail } from '../api/services'
+import { createMapServiceAdapter, mergeMapServiceSummaries } from '../map/serviceAdapter'
 import { addMapLayer } from '../map/layerState'
 const { t } = useI18n()
 
@@ -44,6 +46,41 @@ const adapter = createMapServiceAdapter({
     const { data } = await getConsumerDescriptor(ref)
     return data
   },
+  listAccessStates: async () => {
+    const { data } = await listPortalApplications()
+    const applications = data?.data || []
+    const pendingTileApplications = applications.filter(application => (
+      !application.target_resource_id &&
+      (application.status === 'pending' || application.status === 'rejected') &&
+      Number(application.asset_id) > 0
+    ))
+    if (!pendingTileApplications.length) return applications
+
+    const details = await Promise.all(pendingTileApplications.map(async application => {
+      try {
+        const response = await getPortalAssetDetail(application.asset_id)
+        const detail = response.data?.data || response.data || {}
+        const offering = (detail.offerings || []).find(item => (
+          item?.offering_key === 'tile' &&
+          item?.provider_module === 'service' &&
+          item?.resource_type === 'tile_service' &&
+          item?.status === 'active'
+        ))
+        if (!offering?.resource_identity) return application
+        return {
+          ...application,
+          target_module: 'service',
+          target_resource_type: 'tile_service',
+          target_resource_id: offering.resource_identity,
+        }
+      } catch {
+        // An offline or inaccessible asset cannot be presented as a map access state.
+        return application
+      }
+    }))
+    const byApplicationID = new Map(details.map(item => [item.id, item]))
+    return applications.map(application => byApplicationID.get(application.id) || application)
+  },
 })
 
 async function loadServices() {
@@ -51,7 +88,16 @@ async function loadServices() {
   error.value = ''
   try {
     const summaries = await adapter.listServices({ service_type: 'tile', page: 1, page_size: 100 })
-    layers.value = summaries.reduce((current, summary) => addMapLayer(current, summary), [])
+    let accessStates = []
+    try {
+      accessStates = await adapter.listAccessStates()
+    } catch (accessError) {
+      // A user may have catalog permission without application-read permission.
+      // The authorized Service catalog remains usable in that case.
+      if (accessError?.response?.status !== 403) console.warn('读取 Portal 申请投影失败', accessError)
+    }
+    layers.value = mergeMapServiceSummaries(summaries, accessStates)
+      .reduce((current, summary) => addMapLayer(current, summary), [])
     selectedDescriptor.value = null
   } catch (err) {
     layers.value = []
@@ -62,6 +108,7 @@ async function loadServices() {
 }
 
 async function selectLayer(layer) {
+  if (layer.consumptionState !== 'authorized') return
   descriptorLoading.value = true
   try {
     selectedDescriptor.value = await adapter.getDescriptor(layer.ref)
@@ -71,6 +118,11 @@ async function selectLayer(layer) {
   } finally {
     descriptorLoading.value = false
   }
+}
+
+async function openAccess(layer) {
+  if (!layer.portalPath) return
+  await openConsoleRoute(layer.portalPath, { source: 'addp-onemap' })
 }
 
 onMounted(loadServices)

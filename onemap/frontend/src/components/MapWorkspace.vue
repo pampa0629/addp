@@ -22,7 +22,7 @@
         {{ t('onemap.refreshServices') }}
       </el-button>
       <div v-if="layers.length" class="layer-list">
-        <button v-for="layer in layers" :key="layer.key" class="layer-row" type="button" @click="$emit('select-layer', layer)">
+        <button v-for="layer in layers" :key="layer.key" class="layer-row" type="button" :class="{ 'layer-row--blocked': layer.consumptionState !== 'authorized' }" @click="handleLayerClick(layer)">
           <span class="layer-title">{{ layer.title }}</span>
           <el-tag size="small" :type="stateTagType(layer.consumptionState)">
             {{ stateLabel(layer.consumptionState) }}
@@ -58,7 +58,7 @@ defineProps({
   descriptorLoading: { type: Boolean, default: false },
 })
 
-defineEmits(['refresh', 'select-layer'])
+const emit = defineEmits(['refresh', 'select-layer', 'open-access'])
 
 const { t } = useI18n()
 
@@ -73,8 +73,14 @@ const stateTagType = state => ({
   request_required: 'warning',
   request_pending: 'info',
   expired: 'danger',
+  revoked: 'danger',
   unavailable: 'danger',
 }[state] || 'info')
+
+const handleLayerClick = layer => {
+  if (layer.consumptionState === 'authorized') emit('select-layer', layer)
+  else emit('open-access', layer)
+}
 </script>
 
 <style scoped>
@@ -87,6 +93,7 @@ const stateTagType = state => ({
 .refresh-button { width: 100%; margin-top: 12px; }
 .layer-row { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--addp-border-color); border-radius: 8px; background: transparent; color: inherit; text-align: left; cursor: pointer; }
 .layer-row:hover { border-color: var(--el-color-primary); }
+.layer-row--blocked { opacity: .82; }
 .layer-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .map-viewport { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 560px; padding: 24px; text-align: center; background: var(--addp-bg-primary); }
 .map-viewport h2 { margin: 16px 0 0; font-size: 22px; }
