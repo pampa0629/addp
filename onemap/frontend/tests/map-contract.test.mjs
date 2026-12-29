@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   createMapServiceAdapter,
+  mergeMapServiceSummaries,
+  normalizeMapAccessState,
   normalizeMapServiceSummary,
 } from '../src/map/serviceAdapter.js'
 import {
@@ -74,4 +76,73 @@ test('map adapter treats an authorized consumer summary without state as authori
     title: '默认授权服务',
   })
   assert.equal(summary.consumptionState, 'authorized')
+})
+
+test('Portal application projection maps pending, expired and revoked tile access without granting consumption', () => {
+  const now = new Date('2026-01-01T00:00:00Z')
+  assert.equal(normalizeMapAccessState({
+    status: 'pending',
+    target_module: 'service',
+    target_resource_type: 'tile_service',
+    target_resource_id: '21',
+    asset_name: '待审批底图',
+  }, now).consumptionState, 'request_pending')
+  assert.equal(normalizeMapAccessState({
+    status: 'approved',
+    auth_status: 'effective',
+    auth_expires_at: '2025-12-31T23:59:59Z',
+    target_module: 'service',
+    target_resource_type: 'tile_service',
+    target_resource_id: '22',
+  }, now).consumptionState, 'expired')
+  const revoked = normalizeMapAccessState({
+    status: 'approved',
+    auth_status: 'revoked',
+    target_module: 'service',
+    target_resource_type: 'tile_service',
+    target_resource_id: '23',
+  }, now)
+  assert.equal(revoked.consumptionState, 'revoked')
+  assert.equal(revoked.portalPath, '/portal/my/applications')
+})
+
+test('Portal projection does not replace the authoritative Service catalog item', () => {
+  const authorized = normalizeMapServiceSummary({
+    ref: { service_type: 'tile', service_id: 21 },
+    title: '当前可消费底图',
+  })
+  const pending = normalizeMapAccessState({
+    status: 'pending',
+    target_module: 'service',
+    target_resource_type: 'tile_service',
+    target_resource_id: '21',
+    asset_name: '旧申请名称',
+  })
+  const expired = normalizeMapAccessState({
+    status: 'approved',
+    auth_status: 'effective',
+    auth_expires_at: '2000-01-01T00:00:00Z',
+    target_module: 'service',
+    target_resource_type: 'tile_service',
+    target_resource_id: '22',
+  })
+  const merged = mergeMapServiceSummaries([authorized], [pending, expired])
+  assert.equal(merged.length, 2)
+  assert.equal(merged[0].consumptionState, 'authorized')
+  assert.equal(merged[1].consumptionState, 'expired')
+})
+
+test('map adapter exposes normalized Portal access states separately from service discovery', async () => {
+  const adapter = createMapServiceAdapter({
+    listAccessStates: () => [{
+      status: 'rejected',
+      asset_id: 44,
+      target_module: 'service',
+      target_resource_type: 'tile_service',
+      target_resource_id: '31',
+    }],
+  })
+  const states = await adapter.listAccessStates()
+  assert.equal(states[0].consumptionState, 'request_required')
+  assert.equal(states[0].portalPath, '/portal/assets/44')
 })

@@ -9,3 +9,5 @@ const client = createAPIClient(() => useAuthStore(), {
 
 export const listConsumerServices = (params) => client.get('/api/v1/service/consumer/services', { params })
 export const getConsumerDescriptor = (ref) => client.get(`/api/v1/service/consumer/services/${ref.service_type}/${ref.service_id}`)
+export const listPortalApplications = () => client.get('/api/v1/portal/my/applications')
+export const getPortalAssetDetail = (assetId) => client.get(`/api/v1/portal/assets/${assetId}`)

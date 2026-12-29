@@ -11,6 +11,7 @@ export const MAP_CONSUMPTION_STATES = Object.freeze([
   'request_required',
   'request_pending',
   'expired',
+  'revoked',
   'unavailable',
 ])
 
@@ -41,7 +42,89 @@ export function normalizeMapServiceSummary(raw) {
     consumptionState: stateSet.has(state) ? state : 'unavailable',
     accessMode: String(raw.access_mode ?? raw.accessMode ?? '').trim(),
     renderModes: normalizeRenderModes(raw.render_modes ?? raw.renderModes),
+    portalPath: normalizePortalPath(raw.portal_path ?? raw.portalPath),
   }
+}
+
+/**
+ * 将 Portal 的申请投影转换为 OneMap 的显示状态。
+ *
+ * 这不是授权判定。Service Consumer Catalog 仍然决定哪些服务可消费，
+ * 申请投影只补充目录中不存在的申请中、失效或撤销记录及其导航入口。
+ */
+export function normalizeMapAccessState(raw, now = new Date()) {
+  if (!raw || typeof raw !== 'object') {
+    throw new TypeError('map access state must be an object')
+  }
+
+  const targetModule = String(raw.target_module ?? raw.targetModule ?? '').trim()
+  const targetResourceType = String(raw.target_resource_type ?? raw.targetResourceType ?? '').trim()
+  if (targetModule !== 'service' || targetResourceType !== 'tile_service') return null
+
+  const serviceId = Number(raw.target_resource_id ?? raw.targetResourceId)
+  if (!Number.isSafeInteger(serviceId) || serviceId <= 0) {
+    throw new TypeError('map access state ref is invalid')
+  }
+
+  const applicationStatus = String(raw.status ?? '').trim()
+  const authorizationStatus = String(raw.auth_status ?? raw.authStatus ?? '').trim()
+  let consumptionState = 'unavailable'
+  if (applicationStatus === 'pending') {
+    consumptionState = 'request_pending'
+  } else if (applicationStatus === 'rejected') {
+    consumptionState = 'request_required'
+  } else if (authorizationStatus === 'revoked' || authorizationStatus === 'revocation_pending' || applicationStatus === 'revoked') {
+    consumptionState = 'revoked'
+  } else if (authorizationStatus === 'pending') {
+    consumptionState = 'request_pending'
+  } else if (authorizationStatus === 'effective') {
+    const expiresAt = String(raw.auth_expires_at ?? raw.authExpiresAt ?? '').trim()
+    if (!expiresAt) {
+      consumptionState = 'authorized'
+    } else {
+      const expiry = new Date(expiresAt)
+      if (Number.isNaN(expiry.getTime())) {
+        consumptionState = 'unavailable'
+      } else {
+        consumptionState = expiry > now ? 'authorized' : 'expired'
+      }
+    }
+  }
+
+  const assetId = Number(raw.asset_id ?? raw.assetId)
+  const explicitPortalPath = raw.open_path ?? raw.openPath
+  const portalPath = normalizePortalPath(
+    explicitPortalPath || (consumptionState === 'request_required' && Number.isSafeInteger(assetId) && assetId > 0
+      ? `/portal/assets/${assetId}`
+      : '/portal/my/applications')
+  )
+
+  return {
+    ref: { service_type: 'tile', service_id: serviceId },
+    title: String(raw.asset_name ?? raw.assetName ?? '').trim(),
+    description: '',
+    consumptionState,
+    accessMode: '',
+    renderModes: [],
+    portalPath,
+  }
+}
+
+export function mergeMapServiceSummaries(summaries, accessStates) {
+  if (!Array.isArray(summaries) || !Array.isArray(accessStates)) {
+    throw new TypeError('map service summaries and access states must be arrays')
+  }
+  const result = summaries.map(summary => ({ ...summary }))
+  const known = new Set(result.map(summary => `${summary.ref.service_type}:${summary.ref.service_id}`))
+  for (const access of accessStates) {
+    if (!access) continue
+    const key = `${access.ref.service_type}:${access.ref.service_id}`
+    // The Service catalog is authoritative for currently consumable services.
+    if (known.has(key)) continue
+    result.push(access)
+    known.add(key)
+  }
+  return result
 }
 
 function normalizeRenderModes(value) {
@@ -49,8 +132,14 @@ function normalizeRenderModes(value) {
   return [...new Set(value.map(item => String(item).trim()).filter(item => MAP_RENDER_MODES.includes(item)))]
 }
 
-export function createMapServiceAdapter({ listServices, getDescriptor, requestAccess } = {}) {
+function normalizePortalPath(value) {
+  const path = String(value ?? '').trim()
+  return path.startsWith('/') ? path : ''
+}
+
+export function createMapServiceAdapter({ listServices, getDescriptor, requestAccess, listAccessStates } = {}) {
   const listServicesFn = listServices ?? (() => [])
+  const listAccessStatesFn = listAccessStates ?? (() => [])
   const getDescriptorFn = getDescriptor ?? (() => {
     throw new Error('map_service_descriptor_unavailable')
   })
@@ -63,6 +152,11 @@ export function createMapServiceAdapter({ listServices, getDescriptor, requestAc
       const result = await listServicesFn(filters)
       if (!Array.isArray(result)) throw new TypeError('map service list must be an array')
       return result.map(normalizeMapServiceSummary)
+    },
+    async listAccessStates() {
+      const result = await listAccessStatesFn()
+      if (!Array.isArray(result)) throw new TypeError('map access state list must be an array')
+      return result.map(normalizeMapAccessState).filter(Boolean)
     },
     async getDescriptor(ref) {
       return getDescriptorFn(ref)
