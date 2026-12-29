@@ -505,3 +505,26 @@ func testStoredIcebergFilter(t *testing.T, query string) {
 	delete(ice, "filter")
 	check(query, false)
 }
+
+func TestIcebergFilterAllowsNullPredicatesOnDecimal(t *testing.T) {
+	id := "398c7d20-a189-4af0-b8d7-bc715c5b6b07"
+	source := &federatedquery.TableRef{TableUUID: id, IcebergFields: []datatype.FieldInfo{{Name: "amount", Type: datatype.FieldTypeDecimal, Precision: 19, Scale: 2, NativeType: "decimal(19,2)", Iceberg: &datatype.IcebergFieldIdentity{TableUUID: id, FieldID: 1}}}, NativeTarget: plugin.EngineCatalogPath{Version: plugin.EngineCatalogPathVersion, EngineID: 11, Segments: []plugin.EngineCatalogSegment{{Kind: "server", Name: "x"}, {Kind: "namespace", Name: "science"}, {Kind: "table", Name: "decimal_stats"}}}}
+	for _, where := range []string{`"amount" IS NULL`, `"amount" IS NOT NULL`} {
+		stmt, err := parseIcebergStatement(`SELECT SUM("amount") AS "total" FROM "lake"."science"."decimal_stats" WHERE `+where, "duckdb")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = stmt.freeze(source, 1); err != nil {
+			t.Fatalf("%s: %v", where, err)
+		}
+	}
+	for _, where := range []string{`"amount" > 0`, `"amount" = 0`} {
+		stmt, err := parseIcebergStatement(`SELECT SUM("amount") AS "total" FROM "lake"."science"."decimal_stats" WHERE `+where, "duckdb")
+		if err == nil {
+			_, err = stmt.freeze(source, 1)
+		}
+		if plugin.QueryErrorCodeOf(err) != plugin.QueryErrorCodeIcebergQueryUnsupported {
+			t.Fatalf("Decimal value comparison accepted: %s, %v", where, err)
+		}
+	}
+}
