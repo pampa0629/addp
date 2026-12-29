@@ -44,7 +44,9 @@ launch_online_geopython_runtime() {
     --label "com.addp.online-runtime=$ONLINE_SUITE" \
     --label "com.addp.online-run-id=$ADDP_ONLINE_TEST_RUN_ID" \
     -e "PORT=$GEOPYTHON_WORKFLOW_PORT" -e WORKFLOW_BIND_HOST=127.0.0.1 \
-    -e SYSTEM_URL -e GEOPYTHON_WORKFLOW_SERVICE_CLIENT_SECRET -e RUNTIME_HOST=127.0.0.1 \
+    -e SYSTEM_URL -e GEOPYTHON_WORKFLOW_SERVICE_CLIENT_SECRET \
+    -e GEOPYTHON_WELL_LOG_LAS_MANIFEST_DIGEST -e GEOPYTHON_WELL_LOG_LAS_ENDPOINT \
+    -e RUNTIME_HOST=127.0.0.1 \
     -e GEOPYTHON_WORKFLOW_LOOPBACK_HOST=127.0.0.1 "$@" "$RUNTIME_IMAGE"
   verify_online_product_runtime '["sh","container_entrypoint.sh"]' "http://127.0.0.1:$GEOPYTHON_WORKFLOW_PORT/health"
 }

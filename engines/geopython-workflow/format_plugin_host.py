@@ -22,6 +22,28 @@ class FormatPluginHost:
                         or endpoint.query or endpoint.fragment):
                     raise ValueError("invalid format plugin deployment")
                 self.plugins[plugin] = item
+        else:
+            # The first-party LAS reader lives in this GeoPython process.  It
+            # is opt-in because the manifest digest must match the approved
+            # System release.  A deployment can still use the JSON file above
+            # for independently hosted readers.
+            digest = os.getenv("GEOPYTHON_WELL_LOG_LAS_MANIFEST_DIGEST", "").strip()
+            if digest:
+                port = os.getenv("PORT", "8099")
+                default_endpoint = f"http://127.0.0.1:{port}/api/local-format-readers/well_log_las"
+                endpoint = os.getenv("GEOPYTHON_WELL_LOG_LAS_ENDPOINT", "").strip() or default_endpoint
+                parsed = urlsplit(endpoint)
+                if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                        or parsed.username or parsed.password or parsed.query or parsed.fragment):
+                    raise ValueError("invalid well-log LAS reader endpoint")
+                self.plugins["geology.well-log-las"] = {
+                    "plugin_id": "geology.well-log-las",
+                    "version": "1.0.0",
+                    "manifest_digest": digest,
+                    "protocol": "addp.format.table/v1",
+                    "endpoint": endpoint,
+                    "_in_process": endpoint == default_endpoint,
+                }
         app.add_url_rule("/api/formats/<format_id>/<digest>/<operation>", "external_format",
                          self.dispatch, methods=["POST"])
 
@@ -56,6 +78,10 @@ class FormatPluginHost:
                 return Response(status=409)
         except (httpx.HTTPError, KeyError, TypeError, ValueError):
             return Response(status=503)
+
+        if deployment.get("_in_process"):
+            from well_log_las import handle
+            return handle(operation)
 
         if operation == "probe":
             body = request.stream.read(8193)

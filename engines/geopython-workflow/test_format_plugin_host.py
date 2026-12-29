@@ -119,3 +119,57 @@ def test_geo_host_accepts_runtime_bound_builtin_table_format_id(serve, tmp_path,
     assert response.status_code == 200
     assert response.data == f"{format_type}-probe".encode()
     assert calls == [("probe", format_type.upper().encode())]
+
+
+def test_geo_host_declares_in_process_well_log_reader_when_digest_is_configured(monkeypatch):
+    monkeypatch.delenv("GEOPYTHON_FORMAT_PLUGINS_FILE", raising=False)
+    monkeypatch.setenv("GEOPYTHON_WELL_LOG_LAS_MANIFEST_DIGEST", "sha256:" + "c" * 64)
+    app = Flask("host-well-log")
+    host = FormatPluginHost(app)
+    assert host.declarations() == [{
+        "plugin_id": "geology.well-log-las",
+        "version": "1.0.0",
+        "manifest_digest": "sha256:" + "c" * 64,
+        "protocol": "addp.format.table/v1",
+    }]
+    assert host.plugins["geology.well-log-las"]["endpoint"].endswith(
+        "/api/local-format-readers/well_log_las"
+    )
+
+
+def test_geo_host_executes_in_process_well_log_reader(monkeypatch):
+    monkeypatch.delenv("GEOPYTHON_FORMAT_PLUGINS_FILE", raising=False)
+    digest = "sha256:" + "d" * 64
+    monkeypatch.setenv("GEOPYTHON_WELL_LOG_LAS_MANIFEST_DIGEST", digest)
+    system = Flask("system-in-process")
+    binding = dict(engine_id=7, manifest_digest=digest, manifest=dict(
+        protocol="addp.format.table/v1",
+        descriptor=dict(id="geology.well-log-las", version="1.0.0", format="well_log_las"),
+    ))
+
+    @system.get("/api/v1/system/runtime/format-bindings/well_log_las")
+    def resolve():
+        return jsonify(binding)
+
+    from werkzeug.serving import make_server
+    from threading import Thread
+    server = make_server("127.0.0.1", 0, system)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("SYSTEM_URL", f"http://127.0.0.1:{server.server_port}")
+        app = Flask("host-in-process")
+        host = FormatPluginHost(app)
+        host.engine_id = 7
+        response = app.test_client().post(
+            f"/api/formats/well_log_las/{digest}/probe",
+            data=b"~Version\n VERS. 2.0\n~Curve\n DEPT.M\n~Ascii\n",
+            content_type="application/octet-stream",
+            headers={"Authorization": "Bearer owner-service"},
+        )
+        assert response.status_code == 200
+        assert response.get_json() == {"matched": True}
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
