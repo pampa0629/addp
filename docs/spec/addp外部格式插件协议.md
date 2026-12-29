@@ -84,7 +84,19 @@ System 的「格式插件」页面按当前授权上下文显示管理能力。�
 }
 ```
 
-首期沿用内置 GeoPython 工作流实例及其平台服务身份 `addp-geopython` 承载协议；测井解析器使用独立 OCI 容器。平台在部署侧核对运行镜像，GeoPython 只向部署配置指定的插件转发经准许的字节。
+首期沿用内置 GeoPython 工作流实例及其平台服务身份 `addp-geopython` 承载协议。格式实现可以复用该工作流引擎中已经登记的算子和受控源访问计划，也可以由宿主转发到独立的 HTTP endpoint。独立 OCI 容器是 endpoint 承载方式的一个部署选项，不是格式插件成立的必要条件。平台核对的是所选 Runtime 承载实例和发布身份，格式实现是否与宿主同一个制品由部署方式决定。
+
+### 执行承载方式
+
+格式插件的管理对象是稳定的格式身份、识别声明和读取契约。格式实现的执行位置可以按以下方式选择。
+
+| 承载方式 | 识别和读取实现 | 是否需要专门插件镜像 | 适用场景 |
+|---|---|---:|---|
+| Workflow Runtime 算子 | GeoPython 等受控工作流引擎中的 `inspect`、`read_batch` 或检测算子；Common Format 通过 `Runtime*ProviderFactory` 绑定已有 Runtime | 否 | 复用现有计算引擎，随宿主版本交付，适合 ADDP 已纳入的 runtime-bound 格式 |
+| 宿主转发 endpoint | GeoPython Host 接收授权字节和窗口参数，再转发给独立 HTTP reader | 可选 | 解析依赖需要单独进程、单独依赖或独立发布时使用 |
+| 第三方 Runtime | 第三方 Runtime 自己实现 `addp.format.table/v1`，由平台按 Engine 能力和租户绑定选择 | 否 | 用户没有 ADDP 源代码时，自行开发 Runtime 扩展格式能力 |
+
+`GEOPYTHON_FORMAT_PLUGINS_FILE` 只配置第二种宿主转发方式。它不是所有格式插件的统一安装入口，也不限制第一种工作流算子方式。对于复用现有 GeoPython 的格式，格式提供者应优先使用 Common Format 的 `RuntimeTableProviderFactory`、`RuntimeFormatDetectorFactory` 或其他相应 Runtime provider，并通过已有 Engine Runtime Provider 调用算子。
 
 Runtime 宿主负责 Engine 侧协议、发现、身份和健康检查，交付格式实现者只需实现上述格式协议。宿主通过现有 Engine 登记的 `capabilities.extensions.format_plugins` 数组报告实际加载的发布，每项提供 `plugin_id`、`version`、`manifest_digest` 和 `protocol`。同一宿主的插件 ID 唯一。平台核准时核对部署端取得的实际 OCI manifest 摘要与此声明，记录该宿主的已认证登记者。调用时选中唯一发布。直接读取能力和 Develop 工作流算子的发布分别沿各自契约登记。
 
@@ -92,7 +104,7 @@ Runtime 宿主负责 Engine 侧协议、发现、身份和健康检查，交付�
 
 源内容由本次调用的业务 Owner 按 Meta 已确定的组成和操作授权打开。Meta 首次发现时以现有集中扫描授权委托解析。Worker 在发送文件头或完整原件前，重核本次 ScanScope、租户启用及平台核准，只向绑定宿主提交该范围内的候选文件。即使 DataItem 尚未建立也可提取元数据。普通用户预览、下载与 Transfer 按各自原有数据权限裁决。见[集中采集权限与两种范围语义](扫描选择与冻结计划.md#集中采集权限与两种范围语义)。调用方按租户、源版本和插件发布进行绑定，只向实际选定宿主提供本次单文件字节。Host 到插件的请求体仅含输入数据，插件无须获取 NFS 路径、对象存储密钥、用户 Token 或回调地址。会话与缓存的使用需要再次检查操作授权。Develop 执行私有文件的既有受众和用途见[工作流 HTTP 协议](workflow/HTTP协议.md#工作流执行私有文件)。
 
-部署侧用 `GEOPYTHON_FORMAT_PLUGINS_FILE` 向 GeoPython 提供只读 JSON 数组，每项包含上述四个登记字段，以及部署操作员指定的 `endpoint`。该端点只指向经镜像核验的独立容器，随发布一起切换。Owner 向 GeoPython 的 `/api/formats/{format_id}/{manifest_digest}/{operation}` 提交请求。GeoPython 沿用调用服务的租户凭据向 System 解析当前绑定，核对本次启动登记的引擎 ID 与部署版本，再向容器发送字节。
+采用宿主转发方式时，部署侧用 `GEOPYTHON_FORMAT_PLUGINS_FILE` 向 GeoPython 提供只读 JSON 数组，每项包含上述四个登记字段，以及部署操作员指定的 `endpoint`。该 endpoint 可以指向独立容器，也可以指向受控 Runtime 中已经提供的兼容服务。Owner 向 GeoPython 的 `/api/formats/{format_id}/{manifest_digest}/{operation}` 提交请求。GeoPython 沿用调用服务的租户凭据向 System 解析当前绑定，核对本次启动登记的引擎 ID 与部署版本，再向 endpoint 发送字节。
 
 同一宿主可代理多个插件，以下路径均相对于宿主为本次调用绑定的插件。HTTP 端点的服务鉴权由宿主承担。首期采用无状态读请求，每个操作接收经授权的输入字节；这使普通单文件样例可以独立部署验证。后续引入有状态缓存前需验证租户隔离、撤权与清理。
 
