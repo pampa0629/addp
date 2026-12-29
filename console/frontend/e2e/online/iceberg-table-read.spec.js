@@ -1123,6 +1123,10 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
     expect(current.context.tenant_id).toBe(sample.tenant)
     const receipt = {
       result: 'passed', warehouse_binding: warehouseBinding, append, filter,
+      // Keep the complete Decimal stage in every later checkpoint. The
+      // snapshot and node-grant observers rewrite this file after the Decimal
+      // stage, so omitting it here made a successful run impossible to audit.
+      decimal: decimalResults,
       metadata_only: { result: 'passed', ...structural, ...revocation, catalog_vending_requests: 0 },
       commit: process.env.GITHUB_SHA, table_uuid: sample.uuid, scan: sample.scan, first_page_http: first.status(),
       first_page_rows: rows.rows.length, item_id: sample.item_id, item_fingerprint: sample.item_fingerprint,
