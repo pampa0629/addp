@@ -1024,7 +1024,7 @@ class SelectModuleGateTest(unittest.TestCase):
     def test_browser_launcher_does_not_mask_guards_or_sibling_changes(self):
         for platform, path, marker in (
             (True, MODULE.PLATFORM_WORKFLOW, "matrix.playwright == true"),
-            (False, MODULE.RELEASE_WORKFLOW, "needs.selection.outputs.system != 'false'"),
+            (False, MODULE.RELEASE_WORKFLOW, "needs.selection.outputs.system == 'true'"),
         ):
             source = (SCRIPT.parents[2] / path).read_text()
             install = f"        shell: bash --noprofile --norc ../../{MODULE.PLAYWRIGHT_INSTALLER} {{0}}\n"

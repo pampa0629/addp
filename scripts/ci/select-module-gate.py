@@ -1075,7 +1075,10 @@ def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool 
     if iam:
         # The required job also checks the selection result. Compare its full
         # condition and evidence steps below, retaining the failure path.
-        condition = re.search(r"needs\.selection\.outputs\.(system) != 'false'", expression)
+        condition = re.search(
+            r"needs\.selection\.result == 'success'.*needs\.selection\.outputs\.(system) == 'true'",
+            expression,
+        )
     if gate == "common-ftp":
         condition = re.fullmatch(
             r"always\(\) && \(\(github\.event_name == 'workflow_dispatch' && inputs\.release_suite == 'ftp-admission'\) \|\| "
