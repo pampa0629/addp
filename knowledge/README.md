@@ -1,6 +1,6 @@
 # Knowledge 知识库
 
-公开入库首版处理已由 Meta 扫描的 RustFS 单对象 PDF。一个请求处理一个库中的一份文档。原件留在 Business，Knowledge 保存关联、生效版本和分块，Meilisearch 保存派生文本，启用 Inference 后还可保存向量。**分块可能覆盖全文**，数据库、搜索索引、备份和模型输入都需要按来源敏感度管理。TXT 和 Markdown 已有复用 Common/Meta 事实的文档模型与解析契约，但还没有接入公开关联接口。
+公开入库首版处理已由 Meta 扫描的 RustFS 单对象 PDF、TXT 和 Markdown。一个请求处理一个库中的一份文档。原件留在 Business，Knowledge 保存关联、生效版本和分块，Meilisearch 保存派生文本，启用 Inference 后还可保存向量。**分块可能覆盖全文**，数据库、搜索索引、备份和模型输入都需要按来源敏感度管理。Knowledge 复用 Common/Meta 的 canonical format 事实，不从文件名或 MIME 值推断格式。
 
 本目录提供独立 FastAPI 应用、[OpenAPI](backend/openapi.json)、[WeKnora 版本与定制记录](weknora/README.md)和[隔离验证](pilot/README.md)。[前端](frontend/)已登记到 Console、开发启动及 Compose 静态镜像。本机开发可按需启动后端并通过 System 注册到 Gateway。支持按关键词检索单份文档和知识库内全部有效文档，不需要模型。TXT 与 Markdown 已开放基于 Meta DataItem 的关联、行号检索和文本引用回看，Knowledge 仍不上传或复制 Business 原件。
 
