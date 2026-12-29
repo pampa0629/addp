@@ -183,6 +183,19 @@ class RequestAccess:
             raise PermissionError
         await self.library(doc.library, operation == "index")
 
+    async def authorize_document(self, doc: Document, allowed_formats):
+        """Recheck catalog visibility and canonical format without opening the source.
+
+        Library search returns already published passages.  Meta is the authority
+        for whether the current user can still see the catalog item, while source
+        bytes remain reserved for association, refresh and citation delivery.
+        """
+        await self.require_library(doc, "read")
+        async with MetaClient(self.settings.meta_url, user_token=self._token) as meta:
+            item = await meta.get(f"/api/v1/meta/items/{doc.item}")
+        target = document_target(doc, item, allowed_formats)
+        return target["format"]
+
     async def require_unlink(self, doc):
         await self.require_library(doc, "index")
 

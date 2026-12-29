@@ -182,6 +182,11 @@ class _Access:
     async def require_library(self, doc, operation):
         return None
 
+    async def authorize_document(self, doc, allowed_formats):
+        if self.revoked:
+            raise PermissionError("source revoked")
+        return "pdf"
+
     async def current_digest(self, doc, operation):
         if self.revoked:
             raise PermissionError("source revoked")
