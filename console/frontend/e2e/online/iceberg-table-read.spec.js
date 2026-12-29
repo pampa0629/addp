@@ -1042,8 +1042,10 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
         ['nulls', ' WHERE ' + col('amount') + ' IS NULL', [['total', null, '0'], ['whole_sum', null, '0'], ['tiny_sum', null, '0']]],
         ['empty', ' WHERE ' + col('amount') + ' IS NULL AND ' + col('whole') + ' IS NOT NULL', [['total', null, '0'], ['whole_sum', null, '0'], ['tiny_sum', null, '0']]]
       ]
+      let lastSQL = decimalSQL
       for (const [name, where, expected] of cases) {
         const sql = decimalSQL + where
+        lastSQL = sql
         await openQuery(tab, label, sql)
         const { reply, result } = await runWorkbenchQuery(tab, engine, sql)
         if (reply.status() !== 200) {
@@ -1067,7 +1069,7 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
         }
         decimalResults[key + '_' + name] = { execution: path(reply).split('/').at(-2), columns: data.columns, rows: data.summary.preview_rows }
       }
-      decimalTabs.push({ tab, engine, sql: decimalSQL })
+      decimalTabs.push({ tab, engine, sql: lastSQL })
     }
     decimalResults.result = 'passed'
     fixtureCommand('revoke-decimal')
