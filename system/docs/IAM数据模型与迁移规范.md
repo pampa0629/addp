@@ -50,7 +50,7 @@ FileGDB 精确源表授权（实施中）：沿用 `execution_authorizations.sou
 
 迁移删除 `engine_access_direct_permissions`、触发器及 Grant 的 `direct_permission_source/version` 列和约束，旧接口、Tab 和请求字段退出。停用专用权限，清角色关联并使旧权限失效，保留 IAM 发布历史、角色分配和通用审计。清旧 Grant、Deny、撤销及业务办理记录，任务产出只留拒绝重放键，不重签。
 
-System Go T1、PG 迁移／engineaccess／API T2、前端交互与构建通过。跨服务 T4 和开发库升级待核，须验无资格拒绝、双入口、旧接口退出、多选递归去重及 whole 叶子。
+System Go T1、PG 迁移／engineaccess／API T2、前端交互与构建通过。退役后的实际运行路径已在固定 PostgreSQL 门禁中补验，覆盖无旧 direct Permission 仍可完成独立 Grant 签发、撤销、过期、资格变化、租户隔离和审计回滚。跨服务 T4、开发库升级及多选递归去重、whole 叶子交互仍待各自门禁核实，不能由该 PG 证据外推。
 
 ## ENVI 精确文件扩展（实施中）
 
