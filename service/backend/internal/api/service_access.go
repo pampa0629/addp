@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/logger"
@@ -49,6 +51,10 @@ func firstPartyUser(c *gin.Context) (uint, uint, bool) {
 	return tenantID, userID, ok && auth.Token.Type == "first_party_access_token" && tenantID != 0 && userID != 0
 }
 
+type tileAssetGrantAuthorizer interface {
+	AllowsTileAssetGrant(context.Context, uint, uint, uint, time.Time) (bool, error)
+}
+
 type tileProtocol string
 
 const (
@@ -83,8 +89,19 @@ func publishedTileService(c *gin.Context, lookup tileServiceLookup, protocol til
 		logger.L().Error("读取瓦片服务失败", "service_name", name, "error", err)
 		return reject(http.StatusInternalServerError, "InternalError", servicei18n.MsgServiceLookupFailed)
 	}
-	if svc.TenantID != tenantID || svc.CreatedBy != userID {
+	if svc.TenantID != tenantID {
 		return reject(http.StatusForbidden, "Forbidden", commoni18n.MsgForbidden)
+	}
+	if svc.CreatedBy != userID {
+		actor := serviceActor(c)
+		authorizer, supportsGrants := lookup.(tileAssetGrantAuthorizer)
+		allowed := false
+		if supportsGrants && actor.Valid(tenantID) {
+			allowed, _ = authorizer.AllowsTileAssetGrant(c.Request.Context(), tenantID, svc.ID, actor.Membership, time.Now().UTC())
+		}
+		if !allowed {
+			return reject(http.StatusForbidden, "Forbidden", commoni18n.MsgForbidden)
+		}
 	}
 	if svc.Status != "active" {
 		return reject(http.StatusServiceUnavailable, "ServiceUnavailable", servicei18n.MsgServiceInactive)

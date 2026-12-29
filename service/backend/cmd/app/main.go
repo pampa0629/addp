@@ -131,6 +131,7 @@ func Run(parent context.Context) error {
 	mapServices := serviceInternal.NewMapService(db, systemServiceClient, metaClient, protectionGate, publishedOrigin, postgis.EnsureTableRead, mapServerConfig)
 	servingEngines := serviceInternal.NewServingEngineCatalog(systemServiceClient, mapServerConfig)
 	tileServiceService := serviceInternal.NewTileServiceService(tileServiceRepo, metaClient, publishedOrigin, servingEngines)
+	tileServiceService.SetTileAssetGrantRepository(repository.NewTileAssetGrantRepository(db))
 
 	// 初始化 MinIO 客户端（用于瓦片存储）
 	minioClient, err := minio.New(cfg.MinioEndpoint, &minio.Options{

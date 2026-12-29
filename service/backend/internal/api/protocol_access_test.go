@@ -27,7 +27,8 @@ import (
 )
 
 type protocolTileServiceLookup struct {
-	services map[string]*models.TileService
+	services     map[string]*models.TileService
+	grantAllowed bool
 }
 
 func (s *protocolTileServiceLookup) GetServiceForConsumption(serviceName string) (*models.TileService, error) {
@@ -36,6 +37,10 @@ func (s *protocolTileServiceLookup) GetServiceForConsumption(serviceName string)
 		return nil, commonapi.ErrNotFound
 	}
 	return tileService, nil
+}
+
+func (s *protocolTileServiceLookup) AllowsTileAssetGrant(context.Context, uint, uint, uint, time.Time) (bool, error) {
+	return s.grantAllowed, nil
 }
 
 type protocolStaticTileReader struct {
@@ -88,6 +93,20 @@ func TestProtocolRoutesEnforcePrivateServiceTenant(t *testing.T) {
 				t.Fatalf("status = %d, want %d; body = %s", response.Code, tt.wantStatus, response.Body.String())
 			}
 		})
+	}
+}
+
+func TestProtocolRoutesAllowActiveTileAssetGrantForNonPublisher(t *testing.T) {
+	lookup := &protocolTileServiceLookup{services: map[string]*models.TileService{
+		"private": protocolTileService("private", 7),
+	}, grantAllowed: true}
+	router := tileProtocolRouter(t, lookup, &protocolStaticTileReader{})
+	request := httptest.NewRequest(http.MethodGet, "/tiles/private/layer/0/0/0.mvt", nil)
+	request.Header.Set("Authorization", "Bearer other-7")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body = %s", response.Code, http.StatusOK, response.Body.String())
 	}
 }
 
