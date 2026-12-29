@@ -673,6 +673,10 @@ async def documents(
                 )
             ).fetchone()
             has_more = probe is not None
+    # Membership can be revoked while Meta visibility checks are in flight.
+    # Recheck the library immediately before serializing the response so a
+    # stale member cannot receive a document list gathered before revocation.
+    await access.library(library, False)
     service_version = os.getenv("ADDP_GIT_COMMIT", "dev")
     return DocumentPage(
         data=output,
@@ -727,6 +731,21 @@ async def request_join(library: ID, ctx: Current) -> JoinRequest:
     access = ctx.access
     await access.library_exists(library)
     membership = access.user.tenant_membership_id
+    already_member = await (
+        await access.db.execute(
+            """
+            SELECT 1
+            FROM library l
+            LEFT JOIN library_member m
+              ON m.tenant=l.tenant AND m.library=l.id AND m.membership=%s
+            WHERE l.tenant=%s AND l.id=%s
+              AND (l.owner_membership=%s OR m.membership=%s)
+            """,
+            (membership, access.user.tenant_id, library, membership, membership),
+        )
+    ).fetchone()
+    if already_member:
+        raise PermissionError
     await access.db.execute(
         """INSERT INTO library_join_request(tenant,library,membership)
            VALUES (%s,%s,%s) ON CONFLICT (tenant,library,membership) DO UPDATE

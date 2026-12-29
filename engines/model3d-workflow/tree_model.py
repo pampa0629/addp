@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from scene_polygons import read_polygons
+from scene_polygons import read_points, read_polygons
 
 
 def _number(value, name, *, positive=True):
@@ -150,8 +150,16 @@ def _foliage(cx, cy, radius, height, trunk_radius, segments, stretch, angle, pha
 
 def build_scene(path: Path, options: dict):
     resolve_height, minimum, trunk_radius, segments, height_strategy = _settings(options)
-    features, frame, local, areas = read_polygons(path)
-    frame.update(layer="TreeCandidates", appearance="procedural", height_mode=height_strategy)
+    try:
+        features, frame, local, areas = read_polygons(path)
+        geometry_source = "polygon"
+    except ValueError as error:
+        if "Expected Polygon, MultiPolygon geometry" not in str(error):
+            raise
+        features, frame, local, areas = read_points(path)
+        geometry_source = "point_buffer"
+    frame.update(layer="TreeCandidates", appearance="procedural", height_mode=height_strategy,
+                 geometry_source=geometry_source)
     # These are illustrative, non-metallic materials shared by the whole layer.
     palette = ((.18, .09, .04), (.23, .46, .28), (.34, .57, .31), (.21, .51, .43), (.45, .58, .27))
     materials = [dict(name=f"canopy-{i}" if i else "trunk",
