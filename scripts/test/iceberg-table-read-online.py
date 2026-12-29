@@ -816,7 +816,9 @@ def seed_node(phase):
     admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
     engine = pending["engine"]
     scan = API.wait_for_scan(admin, engine, time.monotonic() + 180)
-    tables = {FULL_NAME: read("replacement.json")["new_uuid"], **read("namespace-future.json")}
+    tables = {FULL_NAME: read("replacement.json")["new_uuid"],
+              DECIMAL_NAME: read("decimal-case.json")["table_uuid"],
+              **read("namespace-future.json")}
     if phase == "root":
         tables.update(read("root-future.json"))
     check(len(set(tables.values())) == len(tables), "expected distinct Iceberg table UUIDs")
