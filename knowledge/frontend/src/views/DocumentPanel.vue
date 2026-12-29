@@ -29,13 +29,14 @@
         {{ t('knowledge.loadMoreDocuments') }}
       </el-button>
     </section>
-    <el-dialog v-model="picking" destroy-on-close :title="t('knowledge.choose')" width="min(640px, 96vw)">
+    <el-dialog v-model="picking" destroy-on-close :title="t('knowledge.choose')" width="min(960px, 96vw)">
       <el-form label-position="top">
       <ResourceTreePicker v-model="draft" mode="item" :engine-filter="documentEngine" :selectable-filter="selectableDocument"
           engine-multiple select-all-engines-by-default :show-engine-selector="false"
+          defer-engine-roots :default-expand-root="false"
           :engine-label="t('knowledge.engine')" :engine-placeholder="t('knowledge.engineHint')"
           :title="t('knowledge.metadata')" :search-placeholder="t('knowledge.find')"
-          :search-empty-text="t('knowledge.noSource')" :show-selection-summary="false" tree-height="300px" />
+          :search-empty-text="t('knowledge.noSource')" :show-selection-summary="false" tree-height="520px" />
       </el-form>
       <template #footer>
         <el-button @click="picking = false">{{ t('knowledge.cancel') }}</el-button>

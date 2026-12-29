@@ -70,7 +70,7 @@
         :show-refresh-button="false"
         :current-node-key="currentNodeKey"
         v-model:expanded-keys="expandedKeys"
-        :default-expand-root="true"
+        :default-expand-root="defaultExpandRoot"
         :default-expand-all="false"
         :show-count="showCount"
         :lazy="!branchSelection"
@@ -138,7 +138,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { Check, Close, Search } from '@element-plus/icons-vue'
-import { formatLocatorDisplayPath, parseLocatorSafe } from '../types/resourceLocator.js'
+import { catalogRootTypeForEngine, engineRootLocator, formatLocatorDisplayPath, parseLocatorSafe } from '../types/resourceLocator.js'
 import { getEngineFamily } from '../utils/engineDisplay.js'
 import { engineSelectionState, isEngineSelectable } from '../utils/engineAvailability.js'
 import { withTransientRetry } from '../utils/transientRequest.js'
@@ -226,6 +226,17 @@ const props = defineProps({
   selectAllEnginesByDefault: {
     type: Boolean,
     default: false
+  },
+  // When all engines are visible, keep their roots as placeholders and fetch
+  // a root only after the user expands that engine. This avoids a burst of
+  // catalog requests while preserving the shared picker contract.
+  deferEngineRoots: {
+    type: Boolean,
+    default: false
+  },
+  defaultExpandRoot: {
+    type: Boolean,
+    default: true
   },
   showSelectionSummary: {
     type: Boolean,
@@ -517,6 +528,12 @@ const loadSelectedTrees = async () => {
   if (props.branchSelection) treeData.value = []
   try {
     requireCompleteTree()
+    if (props.deferEngineRoots) {
+      treeData.value = engineIds.map(engineId => deferredEngineRoot(engineId))
+      expandedKeys.value = []
+      snapshotReady.value = true
+      return
+    }
     const roots = await Promise.all(engineIds.map(async engineId => {
       try {
         const root = await resourceTreeAdapter.value.getTreeRoot(engineId, { expandDepth: 1 })
@@ -584,6 +601,28 @@ const loadNode = async (treeNode, resolve, reject) => {
     return
   }
   try {
+    if (props.deferEngineRoots && data.deferredEngineRoot) {
+      const engineId = parseLocatorSafe(data.locator).engineId
+      const root = normalizeVisibleTree(await resourceTreeAdapter.value.getTreeRoot(engineId, { expandDepth: 1 }))
+      if (requestSeq !== treeLoadRequestSeq) {
+        reject()
+        return
+      }
+      if (!root) {
+        resolve([])
+        return
+      }
+      // Keep the placeholder identity stable so Element Plus can finish the
+      // lazy load without rebuilding the entire tree.
+      Object.assign(data, root, {
+        id: data.id,
+        locator: data.locator,
+        deferredEngineRoot: false,
+        loaded: true
+      })
+      resolve(data.children || [])
+      return
+    }
     const children = await resourceTreeAdapter.value.getNodeChildren(data)
     if (requestSeq !== treeLoadRequestSeq) {
       reject()
@@ -688,6 +727,26 @@ const isSelectableNode = (node, engine = selectedEngine.value) => {
 
 const isSelectableTreeNode = (node) => {
   return isSelectableNode(node, engineForNode(node))
+}
+
+const deferredEngineRoot = (engineId) => {
+  const engine = engines.value.find(item => normalizeEngineId(item.id) === normalizeEngineId(engineId)) || {}
+  const id = engineRootLocator(engine)
+  const rootType = catalogRootTypeForEngine(engine)
+  return {
+    id,
+    locator: id,
+    label: engine.name || engine.resource_name || `Engine ${engineId}`,
+    type: rootType,
+    hasChildren: true,
+    loaded: false,
+    deferredEngineRoot: true,
+    metadata: {
+      engine_id: normalizeEngineId(engineId),
+      engine_type: engine.engine_type || engine.resource_type,
+      engine_name: engine.name || engine.resource_name
+    }
+  }
 }
 
 const normalizeVisibleTree = (node) => {
