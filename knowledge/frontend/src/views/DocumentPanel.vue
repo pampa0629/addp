@@ -18,7 +18,7 @@
       <button v-for="document in documents" :key="document.engine_id + ':' + document.item_id"
               class="document" :aria-pressed="selection?.identity?.locator === document.locator"
               :disabled="document.status !== 'active'"
-              @click="selectListed(document)">
+              @click="selectListed(document); previewListed(document)">
         <span class="document-name">{{ document.name }}</span>
         <span class="document-source">{{ t('knowledge.engineNumber', { id: document.engine_id }) }} · {{ t('knowledge.itemNumber', { id: document.item_id }) }}</span>
         <el-tag size="small" :type="document.status === 'active' ? 'success' : 'warning'">
@@ -36,12 +36,20 @@
           defer-engine-roots :default-expand-root="false"
           :engine-label="t('knowledge.engine')" :engine-placeholder="t('knowledge.engineHint')"
           :title="t('knowledge.metadata')" :search-placeholder="t('knowledge.find')"
-          :search-empty-text="t('knowledge.noSource')" :show-selection-summary="false" tree-height="520px" />
+          :search-empty-text="t('knowledge.noSource')" :show-selection-summary="false" tree-height="520px"
+          @node-click="previewNode" />
       </el-form>
       <template #footer>
         <el-button @click="picking = false">{{ t('knowledge.cancel') }}</el-button>
         <el-button type="primary" :disabled="!draft" @click="select">{{ t('knowledge.select') }}</el-button>
       </template>
+    </el-dialog>
+    <el-dialog v-model="previewVisible" destroy-on-close :title="previewTitle" width="min(960px, 96vw)"
+               @closed="closePreview">
+      <el-skeleton v-if="previewLoading" :rows="8" animated />
+      <el-alert v-else-if="previewError" type="error" :title="t('knowledge.previewFailed')" :closable="false" show-icon />
+      <DocumentPreview v-else-if="previewData" :data="previewData" />
+      <el-empty v-else :description="t('knowledge.previewEmpty')" />
     </el-dialog>
     <template v-if="selection">
       <div class="row" v-if="canEdit">
@@ -92,7 +100,10 @@ import { computed, ref, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { FolderOpened, Search } from '@element-plus/icons-vue'
 import { ResourceTreePicker, createLatestRequestScope, isDocumentReadableStorageEngine } from '@common-ui'
+import DocumentPreview from '@common-ui/components/previews/DocumentPreview.vue'
 import { libraries } from '../api/libraries'
+import { knowledgeSource } from '../api/source'
+import { parseLocator } from '../../../../common-frontend/basic/src/types/resourceLocator.js'
 import { documentPath, documentPathFromIds } from '../document'
 import { useAuthStore } from '../store/auth'
 
@@ -100,18 +111,72 @@ const props = defineProps({ library: { type: String, required: true } })
 const { t } = useI18n()
 const auth = useAuthStore()
 const canEdit = computed(() => auth.hasPermission('knowledge.library.update'))
-const scope = createLatestRequestScope(), documentsScope = createLatestRequestScope()
+const scope = createLatestRequestScope(), documentsScope = createLatestRequestScope(), previewScope = createLatestRequestScope()
 const draft = ref(null), selection = ref(null), picking = ref(false)
 const query = ref(''), message = ref(''), failed = ref(false), busy = ref(false)
 const hits = ref([]), pdfUrl = ref(''), textCitation = ref(''), generation = ref('')
 const documents = ref([]), documentCursor = ref(null), documentsLoading = ref(false), documentsFailed = ref(false)
+const previewVisible = ref(false), previewLoading = ref(false), previewError = ref(false), previewData = ref(null), previewTitle = ref('')
+let previewObjectUrl = ''
 const documentEngine = engine => isDocumentReadableStorageEngine(engine)
 const supportedFormats = new Set(['pdf', 'text', 'markdown'])
 const selectableDocument = (node, { locator }) => ['object', 'file'].includes(locator.type) && supportedFormats.has(node.metadata?.format)
 const selectionFormat = selection => selection?.resource?.format || selection?.raw?.node?.metadata?.format || 'pdf'
+const previewFormat = node => String(node?.metadata?.format || '').trim().toLowerCase()
+const previewTitleFor = node => node?.label || node?.metadata?.name || t('knowledge.preview')
 function choose() {
   draft.value = null
   picking.value = true
+}
+function revokePreviewObjectUrl() {
+  if (previewObjectUrl) {
+    URL.revokeObjectURL(previewObjectUrl)
+    previewObjectUrl = ''
+  }
+}
+function closePreview() {
+  previewScope.invalidate()
+  revokePreviewObjectUrl()
+  previewData.value = null
+  previewError.value = false
+  previewLoading.value = false
+}
+function bytesFromResponse(value) {
+  if (value instanceof ArrayBuffer) return new Uint8Array(value)
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+  throw new Error('invalid_preview_payload')
+}
+async function previewNode(node) {
+  const format = previewFormat(node)
+  const locator = node?.locator
+  if (!locator || !['object', 'file'].includes(parseLocator(locator).type) || !supportedFormats.has(format)) return
+  const parsed = parseLocator(locator)
+  const storageRef = parsed.path.join('/')
+  if (!storageRef) return
+  const ticket = previewScope.invalidate()
+  revokePreviewObjectUrl()
+  previewTitle.value = previewTitleFor(node)
+  previewVisible.value = true
+  previewLoading.value = true
+  previewError.value = false
+  previewData.value = null
+  try {
+    const response = await previewScope.request(options => knowledgeSource.get('/knowledge/source-stream', {
+      ...options,
+      responseType: 'arraybuffer',
+      params: { locator, storage_ref: storageRef }
+    }))
+    if (!previewScope.current(ticket)) return
+    const bytes = bytesFromResponse(response)
+    const content = format === 'pdf'
+      ? { kind: 'pdf', url: (previewObjectUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }))), metadata: { format } }
+      : { kind: format, text: new TextDecoder('utf-8', { fatal: true }).decode(bytes), metadata: { format } }
+    previewData.value = { object: { path: storageRef, name: node.label, content } }
+  } catch (error) {
+    if (previewScope.current(ticket)) previewError.value = true
+  } finally {
+    if (previewScope.current(ticket)) previewLoading.value = false
+  }
 }
 function select() {
   if (!draft.value) return
@@ -122,6 +187,14 @@ function select() {
   query.value = message.value = generation.value = ''
   hits.value = []
   picking.value = false
+}
+function previewListed(document) {
+  if (!document?.locator) return
+  return previewNode({
+    locator: document.locator,
+    label: document.name,
+    metadata: { format: document.format || 'pdf' }
+  })
 }
 function selectListed(document) {
   scope.invalidate()
@@ -249,7 +322,7 @@ watch(() => props.library, () => {
   hits.value = []
   loadDocuments(true)
 })
-onBeforeUnmount(() => { scope.dispose(); documentsScope.dispose(); closeCitation() })
+onBeforeUnmount(() => { scope.dispose(); documentsScope.dispose(); previewScope.dispose(); closeCitation(); closePreview() })
 </script>
 <style scoped>
 .panel { border-top: 1px solid var(--addp-border-color); margin-top: 18px; padding-top: 20px; }

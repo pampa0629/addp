@@ -86,6 +86,12 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
     if (method === 'GET' && path.endsWith('/directories')) {
       return reply([{ id: '5', name: '运行手册', parent: null }])
     }
+    if (path === '/api/v1/system/knowledge/source-stream' && method === 'GET') {
+      const format = url.searchParams.get('storage_ref')?.endsWith('.md') ? 'markdown' :
+        url.searchParams.get('storage_ref')?.endsWith('.txt') ? 'text' : 'pdf'
+      if (format === 'pdf') return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4\n%%EOF' })
+      return route.fulfill({ contentType: 'text/plain; charset=utf-8', body: format === 'markdown' ? '# 预览\n\nMarkdown 文档。' : 'TXT 文档。' })
+    }
     if (path === '/api/v1/meta/engines') {
       if (state.engineDown) return reply({}, 500)
       return reply({ data: [
@@ -169,7 +175,9 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
 
 async function choose(page, name = 'manual.pdf') {
   await button(page, '选择文档').click()
+  await page.locator('.el-tree-node').filter({ hasText: 'RustFS 文档' }).first().locator('.el-tree-node__expand-icon').click()
   await page.getByText(name, { exact: true }).first().click()
+  await page.keyboard.press('Escape')
   await button(page, '选用文档').click()
 }
 
@@ -267,6 +275,7 @@ test('library search stays library-scoped after selecting one document', async (
   state.setLinked(true)
   await expect(page.getByRole('button', { name: 'manual.pdf' })).toBeVisible()
   await page.getByRole('button', { name: 'manual.pdf' }).click()
+  await page.keyboard.press('Escape')
   await page.getByPlaceholder('输入关键词，检索当前知识库').fill('巡检')
   await button(page, '检索').click()
   await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
@@ -276,7 +285,7 @@ test('library search stays library-scoped after selecting one document', async (
   expect(state.unexpected).toEqual([])
 })
 
-test('document picker loads readable supported engine trees without a manual engine step', async ({ page }) => {
+test('document picker defers engine roots until the user expands one', async ({ page }) => {
   const state = await visit(page, [read, meta])
   await button(page, '选择文档').click()
   await expect(page.locator('.resource-tree-picker .el-select')).toHaveCount(0)
@@ -286,15 +295,18 @@ test('document picker loads readable supported engine trees without a manual eng
   await expect(page.getByText('S3 文档', { exact: true })).toBeVisible()
   await expect(page.getByText('HDFS 文档', { exact: true })).toBeVisible()
   await expect(page.getByText('FTP 文档', { exact: true })).toBeVisible()
+  await page.locator('.el-tree-node').filter({ hasText: 'RustFS 文档' }).first().locator('.el-tree-node__expand-icon').click()
   await expect(page.getByText('manual.pdf', { exact: true })).toBeVisible()
+  await page.locator('.el-tree-node').filter({ hasText: 'NFS 文档' }).first().locator('.el-tree-node__expand-icon').click()
   await page.getByText('nfs.pdf', { exact: true }).click()
+  await expect(page.getByRole('dialog', { name: 'nfs.pdf' })).toBeVisible()
+  await page.keyboard.press('Escape')
   await expect(button(page, '选用文档')).toBeEnabled()
   expect(state.calls).toContain('GET /api/v1/meta/resource-tree/4')
-  expect(state.calls).toContain('GET /api/v1/meta/resource-tree/5')
   expect(state.calls).toContain('GET /api/v1/meta/resource-tree/6')
-  expect(state.calls).toContain('GET /api/v1/meta/resource-tree/9')
-  expect(state.calls).toContain('GET /api/v1/meta/resource-tree/10')
-  expect(state.calls).toContain('GET /api/v1/meta/resource-tree/11')
+  for (const engineId of [5, 9, 10, 11]) {
+    expect(state.calls.some(call => call === `GET /api/v1/meta/resource-tree/${engineId}`)).toBe(false)
+  }
   expect(state.calls.some(call => call.includes('/api/v1/meta/resource-tree/7'))).toBe(false)
   expect(state.calls.some(call => call.includes('/api/v1/meta/resource-tree/8'))).toBe(false)
   expect(state.unexpected).toEqual([])

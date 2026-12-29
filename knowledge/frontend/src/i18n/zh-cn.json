@@ -99,6 +99,9 @@
     "error": "文档服务暂不可用，请稍后再试。",
     "linkWarning": "将「{name}」解析为可检索的文本片段并保存在本库，原件留在业务存储中。",
     "refreshWarning": "刷新「{name}」会先撤下旧索引，失败后需要重新关联。",
-    "unlinkWarning": "从当前知识库移除「{name}」的索引和引用，保留业务原件。"
+    "unlinkWarning": "从当前知识库移除「{name}」的索引和引用，保留业务原件。",
+    "preview": "文档预览",
+    "previewFailed": "文档预览失败，当前账号可能没有原件读取权限。",
+    "previewEmpty": "暂无可预览内容"
   }
 }
