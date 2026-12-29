@@ -85,6 +85,40 @@ def test_workflow_endpoint_runs_asynchronously(client, monkeypatch):
     assert status["result"] == {"operator": "osgb_to_glb"}
     assert status["all_results"] == {"convert": {"operator": "osgb_to_glb"}}
     assert status["task_order"] == ["convert"]
+    assert [entry["event"] for entry in status["logs"]] == [
+        "workflow_started", "task_progress", "task_progress", "workflow_succeeded",
+    ]
+    assert status["logs"][-1]["level"] == "INFO"
+
+
+def test_workflow_status_exposes_standard_failure_log(client, monkeypatch):
+    import api_server
+    from operators import ConverterError
+
+    def fail_operator(operator, params, timeout_seconds=None):
+        raise ConverterError("TEST_FAILURE", "deterministic test failure")
+
+    monkeypatch.setattr(api_server, "invoke_operator", fail_operator)
+    response = client.post("/api/workflow", json={
+        "workflow_def": {"tasks": [
+            {"id": "convert", "operator": "osgb_to_glb", "params": {}, "depends_on": []}
+        ]},
+        "runtime": WRITE_RUNTIME,
+    })
+    assert response.status_code == 202
+    execution_id = response.get_json()["execution_id"]
+    deadline = time.time() + 2
+    status = None
+    while time.time() < deadline:
+        status = client.get(f"/api/executions/{execution_id}").get_json()
+        if status["status"] == "failed":
+            break
+        time.sleep(0.01)
+    assert status["status"] == "failed"
+    assert [entry["event"] for entry in status["logs"]] == [
+        "workflow_started", "task_progress", "workflow_failed",
+    ]
+    assert status["logs"][-1]["level"] == "ERROR"
 
 
 def test_workflow_endpoint_rejects_insufficient_execution_authorization(client):
