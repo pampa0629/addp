@@ -22,7 +22,7 @@ def item(format_name="pdf", full_name=PATH):
 
 
 class TestSourceTarget(unittest.TestCase):
-    def test_text_target_uses_meta_format_facts_not_file_suffix(self):
+    def test_text_target_uses_meta_format_facts_not_file_suffix_or_mime(self):
         doc = Document(1, 5, 4, 7)
         target = text_target(doc, item("text", "docs/readme.bin"))
         self.assertEqual(target["format"], "text")
@@ -31,6 +31,12 @@ class TestSourceTarget(unittest.TestCase):
 
         markdown = text_target(doc, item("markdown", "docs/README"))
         self.assertEqual(markdown["format"], "markdown")
+
+        # A conflicting storage MIME is deliberately ignored. Meta's canonical
+        # item fact remains the only format authority at this boundary.
+        mime_conflict = item("text", "docs/readme.pdf")
+        mime_conflict["attributes"]["storage"] = {"content_type": "application/pdf"}
+        self.assertEqual(text_target(doc, mime_conflict)["format"], "text")
 
     def test_text_target_rejects_pdf_and_non_document_meta_facts(self):
         doc = Document(1, 5, 4, 7)
