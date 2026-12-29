@@ -86,6 +86,10 @@ class Access(Protocol):
         """Check library management independently of content access."""
         ...
 
+    async def require_protected_generation(self, doc: Document, generation: UUID) -> None:
+        """Verify the generation still matches the active Security projection."""
+        ...
+
 
 def require_user(access: Access, doc: Document):
     user = access.user
@@ -128,15 +132,10 @@ class Knowledge:
             access, doc, active.generation, active.digest, "active", active.source_format
         )
         if getattr(getattr(access, "protection", None), "enabled", False):
-            binding = await (
-                await self.db.execute(
-                    "SELECT text_snapshot_hash,parser_version,normalization_profile,projection_id,protection_revision "
-                    "FROM knowledge_generation_protection WHERE generation=%s",
-                    (active.generation,),
-                )
-            ).fetchone()
-            if not binding:
-                raise PermissionError("protected generation binding is missing")
+            verifier = getattr(access, "require_protected_generation", None)
+            if verifier is None:
+                raise PermissionError("protected generation verifier unavailable")
+            await verifier(doc, active.generation)
         row = await (
             await self.db.execute(
                 f"SELECT parts FROM pdf_generation WHERE {MATCH} AND generation=%s AND state='active'",
@@ -415,6 +414,11 @@ class Knowledge:
                         # format. Search must not reopen every original document.
                         if await access.authorize_document(doc, (source_format,)) != source_format:
                             raise PermissionError("source format changed")
+                        if getattr(getattr(access, "protection", None), "enabled", False):
+                            verifier = getattr(access, "require_protected_generation", None)
+                            if verifier is None:
+                                raise PermissionError("protected generation verifier unavailable")
+                            await verifier(doc, generation)
                     except (PermissionError, ValueError):
                         denied.add(generation)
                         continue
@@ -455,6 +459,11 @@ class Knowledge:
             try:
                 if await access.authorize_document(doc, (source_format,)) != source_format:
                     raise PermissionError("source format changed")
+                if getattr(getattr(access, "protection", None), "enabled", False):
+                    verifier = getattr(access, "require_protected_generation", None)
+                    if verifier is None:
+                        raise PermissionError("protected generation verifier unavailable")
+                    await verifier(doc, generation)
             except (PermissionError, ValueError):
                 continue
             valid.add(generation)
