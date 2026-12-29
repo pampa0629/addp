@@ -78,6 +78,22 @@ test('document-readable storage follows catalog, stream, and semantics capabilit
     }
   }
   assert.equal(isDocumentReadableStorageEngine(objectStorage), true)
+  assert.equal(isDocumentReadableStorageEngine({
+    engine_type: 'vendor_specific_object_store',
+    capabilities: objectStorage.capabilities
+  }), true)
+  assert.equal(isDocumentReadableStorageEngine({
+    engine_type: 'vendor_specific_file_store',
+    capabilities: {
+      ...objectStorage.capabilities,
+      engine_family: 'file',
+      storage: {
+        ...objectStorage.capabilities.storage,
+        catalog_model: { path_version: 'catalog.path/v1', root_term: 'root' },
+        semantics: ['root', 'directory', 'file', 'stream_read']
+      }
+    }
+  }), true)
   assert.equal(isDocumentReadableStorageEngine({ ...objectStorage, engine_type: 'postgresql', capabilities: {
     ...objectStorage.capabilities, engine_family: 'tabular'
   } }), false)
