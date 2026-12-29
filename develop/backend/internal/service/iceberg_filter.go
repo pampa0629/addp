@@ -161,12 +161,15 @@ func (s *icebergStatement) matchesFilter(table *models.IcebergQueryTable) bool {
 }
 
 func (c icebergComparison) bind(kind datatype.FieldType) (client.IcebergTerm, error) {
+	// NULL predicates do not compare or coerce a value, so they are safe for
+	// every frozen native field, including Decimal. Value comparisons retain
+	// the narrower integer/string/bool contract below.
+	if c.op == "is_null" || c.op == "not_null" {
+		return client.IcebergTerm{Op: c.op}, nil
+	}
 	numeric := kind == datatype.FieldTypeInt || kind == datatype.FieldTypeBigInt
 	if !numeric && kind != datatype.FieldTypeBool && kind != datatype.FieldTypeString {
 		return client.IcebergTerm{}, errIcebergQueryUnsupported
-	}
-	if c.op == "is_null" || c.op == "not_null" {
-		return client.IcebergTerm{Op: c.op}, nil
 	}
 	if !numeric && c.op != "eq" && c.op != "ne" {
 		return client.IcebergTerm{}, errIcebergQueryUnsupported
