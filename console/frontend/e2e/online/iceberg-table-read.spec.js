@@ -1037,6 +1037,13 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
       // FieldInfo uses scale,omitempty. A valid DECIMAL(...,0) is omitted on the wire;
       // normalize that transport representation before comparing the frozen schema.
       expect(identity.result.metadata.result.fields.map(field => [field.precision, field.scale ?? 0])).toEqual([[19, 2], [19, 0], [19, 18]])
+      decimalResults[key + '_identity'] = {
+        table_uuid: decimal.table_uuid,
+        fields: identity.result.metadata.result.fields.map(field => ({
+          name: field.name, table_uuid: field.iceberg.table_uuid, field_id: field.iceberg.field_id,
+          precision: field.precision, scale: field.scale ?? 0
+        }))
+      }
       const cases = [
         ['all', '', [['total', '0.00', '0'], ['whole_sum', '0', '0'], ['tiny_sum', '0.000000000000000000', '0']]],
         ['positive', ' WHERE ' + col('amount') + ' IS NOT NULL', [['total', '0.00', '4'], ['whole_sum', '0', '4'], ['tiny_sum', '0.000000000000000000', '4']]],
