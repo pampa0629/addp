@@ -3,16 +3,20 @@ package preview
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/format"
 	"github.com/addp/common/format/external"
@@ -39,6 +43,61 @@ func TestExternalObjectTableUsesFilePreview(t *testing.T) {
 	req.Engine.EngineType = "s3"
 	if got := providerNamesForMeta(req, providerReq); len(got) != 0 {
 		t.Fatalf("unsupported external table routed to %v", got)
+	}
+}
+
+func TestBindExternalTableProviderForFileUsesSelectedSystemRelease(t *testing.T) {
+	const digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const pluginID = "geology.well-log-las"
+	const pluginVersion = "1.0.0"
+	manifest := format.ExternalTableRelease{Protocol: format.ExternalTableProtocol, Descriptor: format.FormatDescriptor{
+		ID: pluginID, Version: pluginVersion, Format: format.FormatType("well_log_las"), DataType: "table", Layouts: []string{"single"},
+		Identification: format.FormatIdentification{Extensions: []string{".las"}},
+	}}
+	rawManifest, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := httptest.NewServer(http.NotFoundHandler())
+	defer host.Close()
+	hostURL, err := url.Parse(host.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(hostURL.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	system := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/system/runtime/format-bindings/well_log_las" {
+			_ = json.NewEncoder(w).Encode(commonClient.ExternalFormatBinding{EngineID: 7, ManifestDigest: digest, Manifest: rawManifest})
+			return
+		}
+		if r.URL.Path == "/api/v1/system/runtime/engine-descriptors/7" {
+			_ = json.NewEncoder(w).Encode(commonModels.EngineRuntimeDescriptor{ID: 7, EngineType: "geopython_workflow", IsBuiltin: true, LifecycleState: "active", RuntimeEndpoint: &commonModels.EngineRuntimeEndpoint{Protocol: "http", Host: hostURL.Hostname(), Port: port}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer system.Close()
+	resolver := NewPreviewResolver(NewPreviewRegistry(), nil, nil, commonClient.NewSystemServiceClient(system.URL, previewRuntimeTokenSource{}, system.Client()))
+	tenant := uint(7)
+	attrs := map[string]interface{}{
+		"item":    map[string]interface{}{"data_type": "table", "format": "well_log_las", "layout": "single", "format_plugin": map[string]interface{}{"id": pluginID, "version": pluginVersion}},
+		"storage": map[string]interface{}{"content_hash": "sha256-las"},
+	}
+	providerReq := &PreviewRequest{
+		Locator: "addp://engine/14/path/well.las", Engine: &models.Engine{ID: 14, EngineType: "nfs", ConnectionInfo: models.ConnectionInfo{"mount_path": "/mnt/nfs"}},
+		EnginePlugin: &recordingContentPlugin{engineType: "nfs", content: []byte("~Version\n")}, ItemType: "file", Table: "well.las", TenantID: &tenant,
+		ProviderPath: plugin.FileItemPath(14, "well.las"), Attributes: attrs,
+		CheckNativeTableRead: func(context.Context, plugin.EngineCatalogPath) error { return nil },
+	}
+	req := &PreviewResolverRequest{TenantID: &tenant}
+	if err := resolver.bindRuntimeScopeTableReader(context.Background(), req, providerReq); err != nil {
+		t.Fatal(err)
+	}
+	if providerReq.RuntimeTableProvider == nil || providerReq.RuntimeTableProvider.Format() != format.FormatType("well_log_las") {
+		t.Fatalf("runtime table provider = %#v", providerReq.RuntimeTableProvider)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"sort"
@@ -918,6 +919,14 @@ func providerNamesForMeta(req *PreviewResolverRequest, providerReq *PreviewReque
 			if req.Engine != nil && externalObjectTable(req.Engine.EngineType, itemType, attrs) {
 				return []string{"builtin:file-table"}
 			}
+			// A runtime-backed external format is still a file table from the
+			// previewer's perspective. The binding below resolves the approved
+			// release and opens the source through the source engine.
+			if providerReq != nil && (itemType == "file" || (itemType == "object" && providerReq.Engine != nil && isFileSystemType(providerReq.Engine.EngineType))) &&
+				itemLayoutFromMetaAttributes(attrs) == format.LayoutSingle &&
+				formatType != format.FormatUnknown {
+				return []string{"builtin:file-table"}
+			}
 			return nil
 		}
 		if layout == "whole" && hasScopeTablePreviewProvider(formatType) {
@@ -1023,6 +1032,15 @@ func (r *PreviewResolver) bindRuntimeScopeTableReader(ctx context.Context, req *
 		return nil
 	}
 	formatType := resolveScopeTableFormat(providerReq)
+	// MinIO external tables use the dedicated staged-object path below. It
+	// validates the persisted content hash while staging and must not be
+	// replaced by the generic file-source binding.
+	if req != nil && req.Engine != nil && externalObjectTable(req.Engine.EngineType, req.ItemType, req.MetadataAttributes()) {
+		return nil
+	}
+	if pluginID := commonJSON.String(providerReq.Attributes, "item.format_plugin", "id"); pluginID != "" {
+		return r.bindExternalTableProvider(ctx, req, providerReq, formatType, pluginID)
+	}
 	factory, scopeErr := format.GetRuntimeScopeTableReaderFactory(formatType)
 	singleFactory, singleErr := format.GetRuntimeTableProviderFactory(formatType)
 	if scopeErr != nil && singleErr != nil {
@@ -1101,6 +1119,51 @@ func (r *PreviewResolver) bindRuntimeScopeTableReader(ctx context.Context, req *
 		message += "; discovery failures: " + strings.Join(failures, "; ")
 	}
 	return fmt.Errorf("%s", message)
+}
+
+func (r *PreviewResolver) bindExternalTableProvider(ctx context.Context, req *PreviewResolverRequest, providerReq *PreviewRequest, formatType format.FormatType, pluginID string) error {
+	if req == nil || req.TenantID == nil || *req.TenantID == 0 {
+		return ErrEngineAccessDenied
+	}
+	if providerReq == nil || providerReq.Engine == nil || providerReq.EnginePlugin == nil || providerReq.ItemType == "" ||
+		itemLayoutFromMetaAttributes(providerReq.Attributes) != format.LayoutSingle || formatType == format.FormatUnknown {
+		return fmt.Errorf("external format %s requires a single-file table source", formatType)
+	}
+	pluginVersion := commonJSON.String(providerReq.Attributes, "item.format_plugin", "version")
+	if pluginVersion == "" {
+		return fmt.Errorf("external format plugin %q is missing release version", pluginID)
+	}
+	version := runtimeTableSourceVersion(providerReq.Attributes, formatType)
+	if version == "" {
+		return fmt.Errorf("external format source %q requires scanned source version", formatType)
+	}
+	contentReader, ok := providerReq.EnginePlugin.(plugin.ContentReadableProvider)
+	if !ok {
+		return fmt.Errorf("external format source %q requires a content reader", formatType)
+	}
+	if r.formatSystem == nil {
+		return fmt.Errorf("system client is required to resolve external format %q", formatType)
+	}
+	client, release, err := external.OpenTenantTable(ctx, r.formatSystem, *req.TenantID, formatType)
+	if err != nil {
+		return fmt.Errorf("resolve external format %q: %w", formatType, err)
+	}
+	if release.Descriptor.ID != pluginID || release.Descriptor.Version != pluginVersion || release.Descriptor.Format != formatType {
+		return fmt.Errorf("external format release does not match scanned source plugin %q@%s", pluginID, pluginVersion)
+	}
+	bound, err := external.NewTableProvider(client, formatType, *req.TenantID, providerReq.Locator, version, func(openCtx context.Context) (io.ReadCloser, error) {
+		if providerReq.CheckNativeTableRead != nil {
+			if err := providerReq.CheckNativeTableRead(openCtx, providerReq.ProviderPath); err != nil {
+				return nil, err
+			}
+		}
+		return contentReader.OpenContent(openCtx, plugin.ConnectionInfo(providerReq.Engine.ConnectionInfo), providerReq.ProviderPath, plugin.ReadOptions{})
+	})
+	if err != nil {
+		return fmt.Errorf("bind external format %q: %w", formatType, err)
+	}
+	providerReq.RuntimeTableProvider = bound
+	return nil
 }
 
 func runtimeScopeTableSourceKind(attrs map[string]interface{}) string {
