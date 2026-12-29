@@ -35,7 +35,7 @@
           <el-button v-else-if="accessStatus.status === 'fulfilling'" type="warning" disabled size="large">{{ t('portal.assetDetail.fulfilling') }}</el-button>
           <el-button v-else-if="accessStatus.status === 'revoking'" type="warning" disabled size="large">{{ t('portal.assetDetail.revoking') }}</el-button>
           <el-button v-else-if="accessStatus.status === 'effective'" type="success" size="large" @click="openDataApplication">
-            {{ t('portal.assetDetail.openApplication') }}
+            {{ accessStatus.target_resource_type === 'tile_service' ? t('portal.assetDetail.openOneMap') : t('portal.assetDetail.openApplication') }}
           </el-button>
           <el-button v-else-if="authStore.hasPermission('asset.application.create')" type="primary" size="large" @click="applyDialogVisible = true">
             {{ t('portal.assetDetail.applyUsage') }}
@@ -71,6 +71,18 @@
           </el-descriptions-item>
           <el-descriptions-item :label="t('portal.assetDetail.assetId')">
             {{ asset.id }}
+          </el-descriptions-item>
+        </el-descriptions>
+      </el-card>
+
+      <!-- 可申请的服务 offering -->
+      <el-card class="detail-section" shadow="never" v-if="asset.offerings?.length">
+        <template #header>
+          <span class="section-title">{{ t('portal.assetDetail.serviceOfferings') }}</span>
+        </template>
+        <el-descriptions :column="2" border>
+          <el-descriptions-item v-for="offering in asset.offerings" :key="`${offering.offering_key}-${offering.resource_identity}`" :label="offering.offering_key">
+            {{ offering.provider_module }} / {{ offering.resource_type }}
           </el-descriptions-item>
         </el-descriptions>
       </el-card>
@@ -342,9 +354,9 @@ async function handleBack() {
 async function fetchApplyStatus() {
   try {
     const data = await assetAPI.getApplyStatus(route.params.id)
-    accessStatus.value = { status: data.status || 'none', open_path: data.open_path || '' }
+    accessStatus.value = { status: data.status || 'none', open_path: data.open_path || '', target_resource_type: data.target_resource_type || '' }
   } catch {
-    accessStatus.value = { status: null, open_path: '' }
+    accessStatus.value = { status: null, open_path: '', target_resource_type: '' }
   }
 }
 
@@ -362,7 +374,7 @@ async function submitApply() {
       await assetAPI.apply(route.params.id, applyForm.value)
       ElMessage.success(t('portal.assetDetail.applySubmitted'))
       applyDialogVisible.value = false
-      accessStatus.value = { status: 'pending', open_path: '' }
+      accessStatus.value = { status: 'pending', open_path: '', target_resource_type: '' }
       applyForm.value = { reason: '', duration_day: 30 }
     } catch (err) {
       ElMessage.error(err.message || t('portal.assetDetail.applyFailed'))
@@ -374,7 +386,7 @@ async function submitApply() {
 
 watch(() => route.params.id, async () => {
   asset.value = null
-  accessStatus.value = { status: null, open_path: '' }
+  accessStatus.value = { status: null, open_path: '', target_resource_type: '' }
   ratings.value = []
   myRating.value = null
   ratingStats.value = { avg_score: 0, count: 0 }

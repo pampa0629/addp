@@ -65,7 +65,7 @@
               size="small"
               plain
               @click="openApplication(app)"
-            >{{ t('portal.myApplications.openApplication') }}</el-button>
+            >{{ app.target_resource_type === 'tile_service' ? t('portal.myApplications.openOneMap') : t('portal.myApplications.openApplication') }}</el-button>
           </div>
         </div>
       </el-card>

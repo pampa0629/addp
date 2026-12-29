@@ -2340,6 +2340,15 @@
                         "effective",
                         "revoking"
                     ]
+                },
+                "target_module": {
+                    "type": "string"
+                },
+                "target_resource_id": {
+                    "type": "string"
+                },
+                "target_resource_type": {
+                    "type": "string"
                 }
             }
         },
