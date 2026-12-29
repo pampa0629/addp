@@ -32,8 +32,12 @@ COMPONENTS = {
 }
 PRESETS = {"basic": (), "standard": ("ai", "raster")}
 INDEPENDENT = (*CORE, *COMPONENTS["ai"], *COMPONENTS["raster"])
-# Knowledge currently has a frontend declaration without a packaged backend.
-# Keep it out of the standalone image set until its backend is published.
+# These modules expose a frontend shell without a same-named backend. Their
+# static images still belong in the nginx bundle and must not be treated as
+# missing backend services.
+FRONTEND_ONLY_MODULES = {"knowledge", "onemap"}
+# Knowledge is not part of the current standalone frontend bundle. OneMap is
+# intentionally included as a frontend-only application shell.
 IGNORED_SITE_MODULES = {"knowledge"}
 LABEL = "com.addp.monolith.site"
 STATE = Path("state")
@@ -211,7 +215,8 @@ def site_members(services):
     required = {
         name.removesuffix("-frontend") + "-backend"
         for name in services
-        if name.endswith("-frontend") and name.removesuffix("-frontend") not in IGNORED_SITE_MODULES
+        if name.endswith("-frontend")
+        and name.removesuffix("-frontend") not in FRONTEND_ONLY_MODULES
     }
     required.update(name for name in services if name.endswith("-backend"))
     missing = required.difference(selected)
