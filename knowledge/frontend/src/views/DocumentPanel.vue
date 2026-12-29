@@ -103,7 +103,7 @@ import { ResourceTreePicker, createLatestRequestScope, isDocumentReadableStorage
 import DocumentPreview from '@common-ui/components/previews/DocumentPreview.vue'
 import { libraries } from '../api/libraries'
 import { knowledgeSource } from '../api/source'
-import { parseLocator } from '../../../../common-frontend/basic/src/types/resourceLocator.js'
+import { parseLocatorSafe } from '../../../../common-frontend/basic/src/types/resourceLocator.js'
 import { documentPath, documentPathFromIds } from '../document'
 import { useAuthStore } from '../store/auth'
 
@@ -149,8 +149,8 @@ function bytesFromResponse(value) {
 async function previewNode(node) {
   const format = previewFormat(node)
   const locator = node?.locator
-  if (!locator || !['object', 'file'].includes(parseLocator(locator).type) || !supportedFormats.has(format)) return
-  const parsed = parseLocator(locator)
+  const parsed = parseLocatorSafe(locator)
+  if (!locator || !['object', 'file'].includes(parsed.type) || !parsed.itemId || !parsed.engineId || !supportedFormats.has(format)) return
   const storageRef = parsed.path.join('/')
   if (!storageRef) return
   const ticket = previewScope.invalidate()
