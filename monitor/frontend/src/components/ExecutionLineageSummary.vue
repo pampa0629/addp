@@ -77,7 +77,7 @@ function translatedValue(group, value, fallback) {
 }
 
 async function openResource(resource) {
-  if (resource?.direction !== 'input' || !resource.explorable) return
+  if (!resource?.explorable) return
   try {
     await openConsoleRoute(buildManagerDataExplorerRoute(resource.locator))
   } catch {
@@ -136,7 +136,7 @@ const ResourceFactCard = defineComponent({
           h(ElTooltip, { content: resource.locator, placement: 'top', showAfter: 400 }, () => (
             h('strong', { class: 'execution-lineage__resource-name' }, resource.displayName)
           )),
-          resource.direction === 'input' && resource.explorable
+          resource.explorable
             ? h(ElButton, {
               link: true,
               type: 'primary',
