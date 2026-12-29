@@ -1506,10 +1506,13 @@ WRAPPER
         sys_sql 0 -e "$layout_sql" >"$work/meta-layout-after.tsv"
         cmp "$work/meta-layout-before.tsv" "$work/meta-layout-after.tsv"
         # No query text or bind values. Collect after both commits, outside the timing window.
+        audit_size=${ADDP_TEST_CATALOG_FEED_SIZE:-1601}
+        audit_last=$((audit_size % 800))
+        [[ "$audit_last" == 0 ]] && audit_last=800
         sql 0 root@addp_platform '' -e "SELECT REQUEST_TIME,SVR_IP,TRACE_ID,SQL_ID,TX_ID,ELAPSED_TIME,
           RPC_COUNT,RETRY_CNT,RET_CODE,AFFECTED_ROWS,STMT_TYPE FROM oceanbase.GV\$OB_SQL_AUDIT
           WHERE DB_NAME='meta' AND USER_NAME='addp_meta_runtime' AND IS_EXECUTOR_RPC=0
-          AND ((STMT_TYPE='UPDATE' AND AFFECTED_ROWS=800) OR (STMT_TYPE='INSERT' AND AFFECTED_ROWS=100))
+          AND ((STMT_TYPE='UPDATE' AND AFFECTED_ROWS IN (800,$audit_last)) OR (STMT_TYPE='INSERT' AND AFFECTED_ROWS=100))
           ORDER BY REQUEST_TIME" >"$work/meta-inventory-audit.tsv"
         "${layout_check[@]}" after
       fi
