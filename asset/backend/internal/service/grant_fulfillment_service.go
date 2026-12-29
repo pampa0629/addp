@@ -36,6 +36,11 @@ type queryGrantOwnerClient interface {
 	RevokeAssetGrant(context.Context, uint, int64, commonClient.ServiceQueryAssetResourceGrantRequest) (*commonClient.ServiceQueryAssetResourceGrantResponse, error)
 }
 
+type tileGrantOwnerClient interface {
+	FulfillAssetGrant(context.Context, uint, int64, commonClient.ServiceTileAssetResourceGrantRequest) (*commonClient.ServiceTileAssetResourceGrantResponse, error)
+	RevokeAssetGrant(context.Context, uint, int64, commonClient.ServiceTileAssetResourceGrantRequest) (*commonClient.ServiceTileAssetResourceGrantResponse, error)
+}
+
 type catalogGrantResolver struct{ client *commonClient.CatalogClient }
 
 func (resolver catalogGrantResolver) ResolveReferences(ctx context.Context, tenantID uint, ids []uuid.UUID) ([]commonClient.CatalogReferenceResolution, error) {
@@ -59,6 +64,7 @@ type GrantFulfillmentService struct {
 	catalog    grantCatalogResolver
 	owner      grantOwnerClient
 	queryOwner queryGrantOwnerClient
+	tileOwner  tileGrantOwnerClient
 	now        func() time.Time
 }
 
@@ -66,11 +72,23 @@ type serviceQueryGrantOwnerClient struct {
 	client *commonClient.ServiceQueryResourceGrantClient
 }
 
+type serviceTileGrantOwnerClient struct {
+	client *commonClient.ServiceTileResourceGrantClient
+}
+
 func (owner serviceQueryGrantOwnerClient) FulfillAssetGrant(ctx context.Context, tenantID uint, sourceIdentity int64, request commonClient.ServiceQueryAssetResourceGrantRequest) (*commonClient.ServiceQueryAssetResourceGrantResponse, error) {
 	return owner.client.WithTenantID(tenantID).FulfillAssetGrant(ctx, sourceIdentity, request)
 }
 
 func (owner serviceQueryGrantOwnerClient) RevokeAssetGrant(ctx context.Context, tenantID uint, sourceIdentity int64, request commonClient.ServiceQueryAssetResourceGrantRequest) (*commonClient.ServiceQueryAssetResourceGrantResponse, error) {
+	return owner.client.WithTenantID(tenantID).RevokeAssetGrant(ctx, sourceIdentity, request)
+}
+
+func (owner serviceTileGrantOwnerClient) FulfillAssetGrant(ctx context.Context, tenantID uint, sourceIdentity int64, request commonClient.ServiceTileAssetResourceGrantRequest) (*commonClient.ServiceTileAssetResourceGrantResponse, error) {
+	return owner.client.WithTenantID(tenantID).FulfillAssetGrant(ctx, sourceIdentity, request)
+}
+
+func (owner serviceTileGrantOwnerClient) RevokeAssetGrant(ctx context.Context, tenantID uint, sourceIdentity int64, request commonClient.ServiceTileAssetResourceGrantRequest) (*commonClient.ServiceTileAssetResourceGrantResponse, error) {
 	return owner.client.WithTenantID(tenantID).RevokeAssetGrant(ctx, sourceIdentity, request)
 }
 
@@ -94,6 +112,12 @@ func NewGrantFulfillmentService(db *gorm.DB, catalog *commonClient.CatalogClient
 func (s *GrantFulfillmentService) SetQueryGrantOwner(owner *commonClient.ServiceQueryResourceGrantClient) {
 	if owner != nil {
 		s.queryOwner = serviceQueryGrantOwnerClient{client: owner}
+	}
+}
+
+func (s *GrantFulfillmentService) SetTileGrantOwner(owner *commonClient.ServiceTileResourceGrantClient) {
+	if owner != nil {
+		s.tileOwner = serviceTileGrantOwnerClient{client: owner}
 	}
 }
 
@@ -176,6 +200,46 @@ func (s *GrantFulfillmentService) ReconcileOnce(ctx context.Context) (bool, erro
 		}
 		return true, nil
 	}
+	if authorization.TargetModule == "service" && authorization.TargetResourceType == "tile_service" {
+		var binding models.AuthorizationProviderBinding
+		if err := s.db.WithContext(ctx).Where("tenant_id = ? AND authorization_id = ?", authorization.TenantID, authorization.ID).First(&binding).Error; err != nil {
+			s.recordFailure(authorization, err)
+			return true, err
+		}
+		if s.tileOwner == nil || binding.SubjectMembershipID <= 0 || binding.ContractFingerprint == "" {
+			err := errors.New("Service tile authorization is missing provider or subject facts")
+			s.recordFailure(authorization, err)
+			return true, err
+		}
+		request, err := commonClient.NewServiceTileResourceGrantRequest(authorization.TargetResourceID, uint(binding.SubjectMembershipID), uint(authorization.UserID), binding.ContractFingerprint, authorization.ExpiresAt)
+		if err != nil {
+			s.recordFailure(authorization, err)
+			return true, err
+		}
+		var response *commonClient.ServiceTileAssetResourceGrantResponse
+		if authorization.Status == models.AuthorizationStatusPending {
+			response, err = s.tileOwner.FulfillAssetGrant(ctx, uint(authorization.TenantID), authorization.ID, request)
+		} else {
+			response, err = s.tileOwner.RevokeAssetGrant(ctx, uint(authorization.TenantID), authorization.ID, request)
+		}
+		if err == nil && response != nil {
+			now := s.now()
+			updates := map[string]any{"fulfillment_last_error": "", "next_attempt_at": nil}
+			if authorization.Status == models.AuthorizationStatusPending && response.Status == commonClient.ServiceTileGrantStatusActive {
+				updates["status"] = models.AuthorizationStatusEffective
+				updates["fulfilled_at"] = now
+			} else if authorization.Status == models.AuthorizationStatusRevocationPending && response.Status == commonClient.ServiceTileGrantStatusRevoked {
+				updates["status"] = models.AuthorizationStatusRevoked
+				updates["revoked_at"] = now
+			}
+			err = grantAttempt(s.db.WithContext(ctx), authorization).Updates(updates).Error
+		}
+		if err != nil {
+			s.recordFailure(authorization, err)
+			return true, err
+		}
+		return true, nil
+	}
 	request, err := commonClient.NewWorkbenchDataApplicationGrantRequest(
 		authorization.TargetResourceID, authorization.UserID, authorization.ExpiresAt,
 	)
@@ -242,9 +306,9 @@ func (s *GrantFulfillmentService) claimOne(ctx context.Context) (*models.Authori
 
 func (s *GrantFulfillmentService) ensureTarget(ctx context.Context, authorization *models.Authorization) error {
 	if authorization.TargetModule != "" || authorization.TargetResourceType != "" || authorization.TargetResourceID != "" {
-		if authorization.TargetModule == "service" && authorization.TargetResourceType == "query_service" {
+		if authorization.TargetModule == "service" && (authorization.TargetResourceType == "query_service" || authorization.TargetResourceType == "tile_service") {
 			if _, err := strconv.ParseUint(authorization.TargetResourceID, 10, 64); err != nil || strings.TrimSpace(authorization.TargetResourceID) == "" {
-				return errors.New("authorization target has an invalid Service query resource ID")
+				return errors.New("authorization target has an invalid Service resource ID")
 			}
 			return nil
 		}
