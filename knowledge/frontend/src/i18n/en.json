@@ -99,6 +99,9 @@
     "error": "Document service unavailable. Try again later.",
     "linkWarning": "Index text passages from “{name}” in this library. The original stays in business storage.",
     "refreshWarning": "Refreshing “{name}” withdraws the current index first. If it fails, you will need to link the document again.",
-    "unlinkWarning": "Remove the index and citations for “{name}” from this library and keep the source document."
+    "unlinkWarning": "Remove the index and citations for “{name}” from this library and keep the source document.",
+    "preview": "Document preview",
+    "previewFailed": "Document preview failed. The current account may not have source read permission.",
+    "previewEmpty": "No preview content"
   }
 }
