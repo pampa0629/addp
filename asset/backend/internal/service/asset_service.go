@@ -678,9 +678,12 @@ func validateOfferingInputs(inputs []AssetOfferingInput) ([]models.AssetOffering
 		return nil, ErrInvalidAssetAggregate
 	}
 	input := inputs[0]
-	if strings.TrimSpace(input.OfferingKey) != "query" || strings.TrimSpace(input.ProviderModule) != "service" ||
-		strings.TrimSpace(input.ResourceType) != "query_service" || strings.TrimSpace(input.ResourceVersion) == "" ||
-		strings.TrimSpace(input.ContractFingerprint) == "" {
+	offeringKey := strings.TrimSpace(input.OfferingKey)
+	resourceType := strings.TrimSpace(input.ResourceType)
+	if (offeringKey != "query" || resourceType != "query_service") && (offeringKey != "tile" || resourceType != "tile_service") {
+		return nil, ErrInvalidAssetAggregate
+	}
+	if strings.TrimSpace(input.ProviderModule) != "service" || strings.TrimSpace(input.ResourceVersion) == "" || strings.TrimSpace(input.ContractFingerprint) == "" {
 		return nil, ErrInvalidAssetAggregate
 	}
 	resourceID := strings.TrimSpace(input.ResourceIdentity)
@@ -689,7 +692,7 @@ func validateOfferingInputs(inputs []AssetOfferingInput) ([]models.AssetOffering
 		return nil, ErrInvalidAssetAggregate
 	}
 	return []models.AssetOffering{{
-		OfferingKey: "query", ProviderModule: "service", ResourceType: "query_service",
+		OfferingKey: offeringKey, ProviderModule: "service", ResourceType: resourceType,
 		ResourceIdentity: resourceID, ResourceVersion: strings.TrimSpace(input.ResourceVersion),
 		ContractFingerprint: strings.TrimSpace(input.ContractFingerprint), Status: "active",
 	}}, nil

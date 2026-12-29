@@ -338,7 +338,10 @@ func (s *ApplicationService) Approve(tenantID uint, reviewerID uint, id int64, r
 		if errors.Is(offeringErr, gorm.ErrRecordNotFound) && assetTypeCode != "application" {
 			return errors.New("该资产类型尚未接入授权履约")
 		}
-		if offeringErr == nil && (offering.ProviderModule != "service" || offering.ResourceType != "query_service" || offering.OfferingKey != "query") {
+		if offeringErr == nil && (offering.ProviderModule != "service" ||
+			(offering.ResourceType == "query_service" && offering.OfferingKey != "query") ||
+			(offering.ResourceType == "tile_service" && offering.OfferingKey != "tile") ||
+			(offering.ResourceType != "query_service" && offering.ResourceType != "tile_service")) {
 			return errors.New("资产 offering 尚未接入授权履约")
 		}
 		var applicationMembershipID *int64
@@ -351,7 +354,7 @@ func (s *ApplicationService) Approve(tenantID uint, reviewerID uint, id int64, r
 			}
 		}
 		if offeringErr == nil && (applicationMembershipID == nil || *applicationMembershipID <= 0) {
-			return errors.New("Service 查询服务申请缺少租户成员身份")
+			return errors.New("Service 服务申请缺少租户成员身份")
 		}
 
 		// 更新申请状态

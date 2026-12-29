@@ -362,3 +362,52 @@ func TestGrantClaimSkipsBusyAuthorizationAndHonorsExpiry(t *testing.T) {
 		t.Fatalf("claimed before retry: %+v, %v", got, err)
 	}
 }
+
+type fakeTileGrantOwner struct {
+	fulfilled int
+	revoked   int
+}
+
+func (owner *fakeTileGrantOwner) FulfillAssetGrant(_ context.Context, _ uint, _ int64, request commonClient.ServiceTileAssetResourceGrantRequest) (*commonClient.ServiceTileAssetResourceGrantResponse, error) {
+	owner.fulfilled++
+	if request.ResourceType != commonClient.ServiceTileResourceType || request.ResourceID != "53" || request.SubjectID != "42" {
+		return nil, errors.New("unexpected tile grant request")
+	}
+	return &commonClient.ServiceTileAssetResourceGrantResponse{ID: uuid.NewString(), SourceIdentity: "73", Status: commonClient.ServiceTileGrantStatusActive, ContractFingerprint: request.ContractFingerprint}, nil
+}
+
+func (owner *fakeTileGrantOwner) RevokeAssetGrant(_ context.Context, _ uint, _ int64, request commonClient.ServiceTileAssetResourceGrantRequest) (*commonClient.ServiceTileAssetResourceGrantResponse, error) {
+	owner.revoked++
+	return &commonClient.ServiceTileAssetResourceGrantResponse{ID: uuid.NewString(), SourceIdentity: "73", Status: commonClient.ServiceTileGrantStatusRevoked, ContractFingerprint: request.ContractFingerprint}, nil
+}
+
+func TestGrantFulfillmentReconcilesServiceTileOffering(t *testing.T) {
+	db := openGrantFulfillmentTestDB(t)
+	if err := db.Exec(`CREATE TABLE asset.authorization_provider_bindings (
+		authorization_id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, subject_membership_id INTEGER NOT NULL,
+		contract_fingerprint TEXT NOT NULL, created_at DATETIME, updated_at DATETIME)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	expires := now.Add(time.Hour)
+	applicationID := int64(73)
+	authorization := models.Authorization{TenantID: 7, AssetID: 11, ApplicationID: &applicationID, UserID: 91, Status: models.AuthorizationStatusPending, TargetModule: "service", TargetResourceType: "tile_service", TargetResourceID: "53", ExpiresAt: &expires, NextAttemptAt: &now}
+	if err := db.Create(&authorization).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&models.AuthorizationProviderBinding{AuthorizationID: authorization.ID, TenantID: 7, SubjectMembershipID: 42, ContractFingerprint: "sha256:tile"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	owner := &fakeTileGrantOwner{}
+	reconciler := &GrantFulfillmentService{db: db, tileOwner: owner, now: func() time.Time { return now }}
+	processed, err := reconciler.ReconcileOnce(context.Background())
+	if err != nil || !processed || owner.fulfilled != 1 {
+		t.Fatalf("processed=%v owner=%#v err=%v", processed, owner, err)
+	}
+	if err := db.First(&authorization, authorization.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if authorization.Status != models.AuthorizationStatusEffective || authorization.FulfilledAt == nil {
+		t.Fatalf("authorization = %#v", authorization)
+	}
+}
