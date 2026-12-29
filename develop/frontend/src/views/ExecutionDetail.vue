@@ -226,7 +226,17 @@
                 </div>
               </el-timeline-item>
             </el-timeline>
-            <el-empty v-else-if="logsStatus === 'ready'" :description="t('develop.executionDetail.noLogs')" />
+            <el-empty v-else-if="logsStatus === 'ready'" :description="t('develop.executionDetail.noLogs')">
+              <p class="logs-empty-hint">{{ t('develop.executionDetail.noLogsHint') }}</p>
+              <MonitorExecutionsButton
+                module="develop"
+                :execution-id="executionId"
+                :return-to="route.query.return_to"
+                scope="execution"
+              >
+                {{ t('develop.executionDetail.viewMonitorEvents') }}
+              </MonitorExecutionsButton>
+            </el-empty>
             <el-empty v-else :description="t('develop.executionDetail.logsNotRead')" />
           </div>
         </el-tab-pane>

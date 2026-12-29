@@ -608,6 +608,10 @@ async def documents(
         ).fetchone()
     )[0]
     output: list[DocumentSummary] = []
+    # Keep the internal generation binding separate from the public response.
+    # Non-owner members intentionally receive no generation identifier, but
+    # Security still needs the binding for the final delivery check.
+    generation_by_document: dict[tuple[int, int], UUID] = {}
     last_engine, last_item = position
     examined = 0
     exhausted = False
@@ -637,6 +641,17 @@ async def documents(
                         metadata,
                         ("pdf", "text", "markdown"),
                     )
+                    # Meta visibility does not prove that a Security-managed
+                    # generation is still deliverable.  Hide associations
+                    # whose protection projection is missing, withdrawn or
+                    # expired instead of exposing stale library contents.
+                    if getattr(getattr(access, "protection", None), "enabled", False):
+                        verifier = getattr(access, "require_protected_generation", None)
+                        if verifier is None:
+                            raise PermissionError("protected generation verifier unavailable")
+                        await verifier(
+                            Document(access.user.tenant_id, library, engine, item), generation
+                        )
                 except (PermissionError, httpx.HTTPStatusError) as exc:
                     if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code not in (403, 404):
                         raise
@@ -652,6 +667,7 @@ async def documents(
                         generation=generation if owner == access.user.tenant_membership_id else None,
                     )
                 )
+                generation_by_document[(engine, item)] = generation
                 if len(output) == limit:
                     break
             if len(rows) < min(limit, 100):
@@ -673,6 +689,41 @@ async def documents(
                 )
             ).fetchone()
             has_more = probe is not None
+    # Membership can be revoked while Meta visibility checks are in flight.
+    # Recheck the library immediately before serializing the response so a
+    # stale member cannot receive a document list gathered before revocation.
+    await access.library(library, False)
+    # Meta visibility can change independently of the library membership.
+    # Revalidate every candidate before delivery and drop items that are no
+    # longer visible or no longer satisfy the canonical format contract.
+    visible: list[DocumentSummary] = []
+    async with MetaClient(access.settings.meta_url, user_token=access._token) as final_meta:
+        for candidate in output:
+            try:
+                metadata = await final_meta.get(f"/api/v1/meta/items/{candidate.item_id}")
+                target = document_target(
+                    Document(access.user.tenant_id, library, candidate.engine_id, candidate.item_id),
+                    metadata,
+                    ("pdf", "text", "markdown"),
+                )
+                if target["format"] != candidate.format or target["locator"] != candidate.locator:
+                    continue
+                if getattr(getattr(access, "protection", None), "enabled", False):
+                    verifier = getattr(access, "require_protected_generation", None)
+                    if verifier is None:
+                        raise PermissionError("protected generation verifier unavailable")
+                    generation = generation_by_document.get((candidate.engine_id, candidate.item_id))
+                    if generation is None:
+                        raise PermissionError("document generation binding unavailable")
+                    await verifier(
+                        Document(access.user.tenant_id, library, candidate.engine_id, candidate.item_id), generation,
+                    )
+            except (PermissionError, httpx.HTTPStatusError) as exc:
+                if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code not in (403, 404):
+                    raise
+                continue
+            visible.append(candidate)
+    output = visible
     service_version = os.getenv("ADDP_GIT_COMMIT", "dev")
     return DocumentPage(
         data=output,
@@ -708,11 +759,27 @@ async def allow(library: ID, membership: ID, ctx: Current) -> Response:
     await access.library(library, True)
     await access.require_permission("iam.tenant_membership.read")
     await access.require_reader_target(membership)
-    await access.library(library, True)
-    await access.db.execute(
-        "INSERT INTO library_member(tenant,library,membership) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
-        (access.user.tenant_id, library, membership),
-    )
+    # Serialize direct grants with request submission and owner review.  A
+    # pending request is promoted in the same transaction as the membership
+    # grant, so the library cannot expose member+pending simultaneously.
+    async with access.db.transaction():
+        library_row = await (
+            await access.db.execute(
+                "SELECT 1 FROM library WHERE tenant=%s AND id=%s FOR UPDATE",
+                (access.user.tenant_id, library),
+            )
+        ).fetchone()
+        if library_row is None:
+            raise PermissionError
+        await access.db.execute(
+            "INSERT INTO library_member(tenant,library,membership) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
+            (access.user.tenant_id, library, membership),
+        )
+        await access.db.execute(
+            """UPDATE library_join_request SET status='approved',decided_at=now()
+               WHERE tenant=%s AND library=%s AND membership=%s AND status='pending'""",
+            (access.user.tenant_id, library, membership),
+        )
     return Response(status_code=204)
 
 
@@ -727,13 +794,48 @@ async def request_join(library: ID, ctx: Current) -> JoinRequest:
     access = ctx.access
     await access.library_exists(library)
     membership = access.user.tenant_membership_id
-    await access.db.execute(
-        """INSERT INTO library_join_request(tenant,library,membership)
-           VALUES (%s,%s,%s) ON CONFLICT (tenant,library,membership) DO UPDATE
-           SET status='pending', requested_at=now(), decided_at=NULL""",
-        (access.user.tenant_id, library, membership),
-    )
-    return JoinRequest(membership=str(membership), status="pending")
+    # Serialize request submission with owner review on the library row.  A
+    # stale request must not reset an approval that has already added the
+    # member, and membership/request checks must commit as one decision.
+    async with access.db.transaction():
+        library_row = await (
+            await access.db.execute(
+                "SELECT owner_membership FROM library WHERE tenant=%s AND id=%s FOR UPDATE",
+                (access.user.tenant_id, library),
+            )
+        ).fetchone()
+        if library_row is None or library_row[0] == membership:
+            raise PermissionError
+        member = await (
+            await access.db.execute(
+                "SELECT 1 FROM library_member WHERE tenant=%s AND library=%s AND membership=%s",
+                (access.user.tenant_id, library, membership),
+            )
+        ).fetchone()
+        if member:
+            raise PermissionError
+        request_row = await (
+            await access.db.execute(
+                """SELECT status FROM library_join_request
+                   WHERE tenant=%s AND library=%s AND membership=%s
+                   FOR UPDATE""",
+                (access.user.tenant_id, library, membership),
+            )
+        ).fetchone()
+        # An approved request is never downgraded.  A consistent approval has
+        # a member row and is already rejected above; this branch also keeps a
+        # damaged legacy row from being silently rewritten.
+        if request_row is not None and request_row[0] == "approved":
+            raise PermissionError
+        result = await access.db.execute(
+            """INSERT INTO library_join_request(tenant,library,membership)
+               VALUES (%s,%s,%s) ON CONFLICT (tenant,library,membership) DO UPDATE
+               SET status='pending', requested_at=now(), decided_at=NULL
+               RETURNING status""",
+            (access.user.tenant_id, library, membership),
+        )
+        status = (await result.fetchone())[0]
+    return JoinRequest(membership=str(membership), status=status)
 
 
 @api.get(
@@ -769,26 +871,39 @@ async def review_join(library: ID, membership: ID, body: JoinDecision, ctx: Curr
     await access.library(library, True)
     await access.require_permission("iam.tenant_membership.read")
     await access.require_reader_target(membership)
-    row = await (
+    # Lock the pending request and commit the member/status changes together.
+    # Without one transaction, concurrent approvals or a rejected request can
+    # leave a member row and request status out of sync.
+    async with access.db.transaction():
+        library_row = await (
+            await access.db.execute(
+                "SELECT 1 FROM library WHERE tenant=%s AND id=%s FOR UPDATE",
+                (access.user.tenant_id, library),
+            )
+        ).fetchone()
+        if library_row is None:
+            raise PermissionError
+        row = await (
+            await access.db.execute(
+                """SELECT status FROM library_join_request
+                   WHERE tenant=%s AND library=%s AND membership=%s
+                   FOR UPDATE""",
+                (access.user.tenant_id, library, membership),
+            )
+        ).fetchone()
+        if row is None or row[0] != "pending":
+            raise PermissionError
+        if body.status == "approved":
+            await access.db.execute(
+                """INSERT INTO library_member(tenant,library,membership,role)
+                   VALUES (%s,%s,%s,'viewer') ON CONFLICT DO NOTHING""",
+                (access.user.tenant_id, library, membership),
+            )
         await access.db.execute(
-            """SELECT status FROM library_join_request
+            """UPDATE library_join_request SET status=%s,decided_at=now()
                WHERE tenant=%s AND library=%s AND membership=%s""",
-            (access.user.tenant_id, library, membership),
+            (body.status, access.user.tenant_id, library, membership),
         )
-    ).fetchone()
-    if row is None or row[0] != "pending":
-        raise PermissionError
-    if body.status == "approved":
-        await access.db.execute(
-            """INSERT INTO library_member(tenant,library,membership,role)
-               VALUES (%s,%s,%s,'viewer') ON CONFLICT DO NOTHING""",
-            (access.user.tenant_id, library, membership),
-        )
-    await access.db.execute(
-        """UPDATE library_join_request SET status=%s,decided_at=now()
-           WHERE tenant=%s AND library=%s AND membership=%s""",
-        (body.status, access.user.tenant_id, library, membership),
-    )
     return JoinRequest(membership=str(membership), status=body.status)
 
 

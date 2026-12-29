@@ -112,6 +112,7 @@ import { previewFailureFromError } from '@/utils/previewFailure'
 import Splitter from '@/components/explorer/Splitter.vue'
 import { openConsoleRoute, useResizable } from '@common-ui'
 import { prepareLocatedFile } from '@/utils/locatedFilePreview'
+import { resolveLocatorIdentity } from '@/utils/dataExplorerLocator'
 import { useExplorerStore } from '@/stores/explorer'
 import {
   buildCatalogEntryConsoleRoute,
@@ -459,14 +460,29 @@ let pendingRouteReveal = null
 const locateRouteLocator = async (targetLocator, options = {}) => {
   locatorFailure.value = null
   store.reset()
-  const loc = parseLocator(targetLocator)
+  let loc = parseLocator(targetLocator)
   if (!loc?.engineId) {
     console.warn('[DataExplorer] 无效 locator:', targetLocator)
     return
   }
   if (!hasLocatorIdentity(loc)) {
-    console.warn('[DataExplorer] locator 缺少 node_id/item_id，拒绝定位:', targetLocator)
-    ElMessage.warning(t('manager.explorer.locateFailed'))
+    let resolvedLocator
+    try {
+      resolvedLocator = await resolveLocatorIdentity(targetLocator)
+    } catch (error) {
+      console.warn('[DataExplorer] 路径 locator 无法解析 Meta 身份:', targetLocator, error)
+    }
+    if (!resolvedLocator || resolvedLocator === targetLocator) {
+      console.warn('[DataExplorer] locator 缺少 node_id/item_id，拒绝定位:', targetLocator)
+      ElMessage.warning(t('manager.explorer.locateFailed'))
+      return
+    }
+    if (route.query.locator === targetLocator) {
+      await router.replace({
+        name: 'DataExplorer',
+        query: buildDataExplorerQuery(resolvedLocator, activeTab.value)
+      })
+    }
     return
   }
   const pending = { locator: targetLocator }

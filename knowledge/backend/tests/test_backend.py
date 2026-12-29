@@ -130,6 +130,8 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         self.lose_maintenance = False
         self.revoke_on_search = False
         self.fail_parse = False
+        self.revoke_meta_after = False
+        self.meta_item_requests = 0
         self.tokens = {f"Bearer addp_at_{secrets.token_hex(16)}": i for i in (1, 2)}
         self.service_token = "addp_at_" + secrets.token_hex(16)
         self.enterContext(
@@ -339,6 +341,9 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
             )
         if host == "meta.invalid" and path.startswith("/api/v1/meta/items/"):
             item_id = int(path.rsplit("/", 1)[-1])
+            self.meta_item_requests += 1
+            if self.revoke_meta_after and self.meta_item_requests > 1:
+                return httpx.Response(403)
             if item_id in (7, 8):
                 return httpx.Response(200, json=item(item_id))
             return httpx.Response(404)
@@ -396,6 +401,9 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         await self.call(1, "PUT", self.library + "/join-requests/2", 200, json={"status": "approved"})
         self.assertEqual((await self.call(2, "GET", BASE, 200)).json()["total"], 1)
         self.assertEqual((await self.call(1, "GET", self.library + "/join-requests", 200)).json(), [])
+        # An owner or existing member cannot create a redundant pending request.
+        await self.call(1, "POST", self.library + "/join-requests", 403)
+        await self.call(2, "POST", self.library + "/join-requests", 403)
 
     async def test_organization_facts_do_not_bypass_explicit_membership(self):
         organization = {
@@ -456,6 +464,31 @@ class TestBackend(unittest.IsolatedAsyncioTestCase):
         reader = await self.call(2, "GET", self.library + "/documents?limit=1", 200)
         self.assertIsNone(reader.json()["data"][0]["generation"])
         await self.call(2, "GET", self.library + "/documents?limit=1&cursor=invalid", 400)
+
+    async def test_document_list_drops_meta_revocation_before_delivery(self):
+        await self.call(1, "POST", self.path, 201)
+        self.meta_item_requests = 0
+        self.revoke_meta_after = True
+        page = await self.call(1, "GET", self.library + "/documents?limit=1", 200)
+        self.assertEqual(page.json()["data"], [])
+        self.assertGreaterEqual(self.meta_item_requests, 2)
+        self.assertEqual(self.reads, 1)
+
+    async def test_document_list_rechecks_library_membership_before_delivery(self):
+        await self.call(1, "POST", self.path, 201)
+        original = RequestAccess.library
+        calls = 0
+
+        async def revoke_before_delivery(access, library, write):
+            nonlocal calls
+            calls += 1
+            if calls >= 2:
+                raise PermissionError("library membership revoked")
+            return await original(access, library, write)
+
+        with patch.object(RequestAccess, "library", new=revoke_before_delivery):
+            await self.call(1, "GET", self.library + "/documents?limit=1", 403)
+        self.assertEqual(calls, 2)
 
     async def classic(self, *, source=True):
         for name in ("KNOWLEDGE_MODEL_PROFILE", "KNOWLEDGE_DIMENSIONS", "KNOWLEDGE_SERVICE_CLIENT_SECRET"):

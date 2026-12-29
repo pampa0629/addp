@@ -38,11 +38,25 @@
       </el-table-column>
       <el-table-column v-if="platform" prop="manifest_digest" :label="t('system.formatPlugins.digest')" min-width="240" show-overflow-tooltip />
       <el-table-column v-else :label="t('system.formatPlugins.host')" min-width="170" show-overflow-tooltip>
-        <template #default="{ row }">{{ row.engine_name }} (#{{ row.engine_id }})</template>
+        <template #default="{ row }">
+          <div>{{ row.engine_name || '—' }}<span v-if="row.engine_id"> (#{{ row.engine_id }})</span></div>
+          <small class="format-plugins__runtime-detail">{{ runtimeLabel(row) }}</small>
+        </template>
+      </el-table-column>
+      <el-table-column v-if="platform" :label="t('system.formatPlugins.runtime')" min-width="220" show-overflow-tooltip>
+        <template #default="{ row }">
+          <div v-if="Array.isArray(row.runtime_hosts) && row.runtime_hosts.length">
+            <div v-for="host in row.runtime_hosts" :key="`${host.engine_id}-${host.engine_name}`" class="format-plugins__runtime-host">
+              <span>{{ host.engine_name }} (#{{ host.engine_id }})</span>
+              <el-tag size="small" :type="host.available ? 'success' : 'warning'">{{ runtimeState(host.status) }}</el-tag>
+            </div>
+          </div>
+          <span v-else class="format-plugins__runtime-detail">{{ runtimeState(row.runtime_status) }}</span>
+        </template>
       </el-table-column>
       <el-table-column :label="t('system.formatPlugins.state')" min-width="145">
         <template #default="{ row }">
-          <el-tag :type="platform ? (row.approved ? 'success' : 'info') : (row.selected && row.available ? 'success' : 'info')">
+          <el-tag :type="platform ? (row.approved && row.runtime_available ? 'success' : 'info') : (row.selected && row.available ? 'success' : 'info')">
             {{ t(`system.formatPlugins.states.${rowState(row)}`) }}
           </el-tag>
         </template>
@@ -222,13 +236,22 @@ function rowKey(row) {
 }
 
 function rowState(row) {
-  if (platform.value) return row.approved ? 'approved' : 'withdrawn'
+  if (platform.value) {
+    if (!row.approved) return 'withdrawn'
+    return row.runtime_available ? 'approved' : 'approvedUnavailable'
+  }
   if (row.selected) return row.available ? 'enabled' : 'selectedUnavailable'
   return row.available ? 'available' : 'unavailable'
 }
 function rowAction(row) {
   if (platform.value) return 'withdraw'
-  return row.selected ? 'disable' : 'enable'
+  return row.selected ? 'pause' : 'start'
+}
+function runtimeState(status) {
+  return t(`system.formatPlugins.runtimeStates.${status || 'unknown'}`)
+}
+function runtimeLabel(row) {
+  return runtimeState(row.runtime_status)
 }
 
 async function confirmChange(row) {
@@ -250,7 +273,7 @@ async function confirmChange(row) {
   saving.value = true
   try {
     if (action === 'withdraw') await formatPluginsAPI.withdraw(row.plugin_id, row.release_version)
-    else if (action === 'disable') await formatPluginsAPI.disable(row.format_id)
+    else if (action === 'pause') await formatPluginsAPI.disable(row.format_id)
     else await formatPluginsAPI.enable(row.format_id, { engine_id: row.engine_id, plugin_id: row.plugin_id })
     if (targetScope === scope.value) {
       ElMessage.success(t('system.formatPlugins.saved'))
@@ -346,6 +369,16 @@ async function submitApproval() {
   color: var(--el-text-color-secondary);
   font-size: 13px;
   margin-top: 6px;
+}
+.format-plugins__runtime-host {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0;
+}
+.format-plugins__runtime-detail {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
 }
 .format-plugins__summary {
   color: var(--el-text-color-secondary);

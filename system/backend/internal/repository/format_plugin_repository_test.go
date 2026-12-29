@@ -262,6 +262,10 @@ func checkFormatActivation(t *testing.T, db *gorm.DB, tenantA, tenantB uint) {
 	choice(tenantB, false, true, "1.0")
 	deploy("1.0", d2)
 	choice(tenantA, true, false, "1.0")
+	choiceRows, _, err := repository.ListTenantFormatChoices(t.Context(), db, tenantA, 1, 20, "")
+	if err != nil || len(choiceRows) != 1 || choiceRows[0].RuntimeStatus != "not_reported" || choiceRows[0].RuntimeAvailable {
+		t.Fatalf("digest mismatch runtime status = %+v, err = %v", choiceRows, err)
+	}
 	if err := approve("1.0", d2); !errors.Is(err, commonapi.ErrConflict) {
 		t.Fatalf("republished version: %v", err)
 	}
@@ -294,6 +298,10 @@ func checkFormatActivation(t *testing.T, db *gorm.DB, tenantA, tenantB uint) {
 	must(db.Model(&engine).Update("connection_status", models.EngineConnectionOffline).Error)
 	lookup(tenantA, "")
 	choice(tenantA, true, false, "2.0")
+	choiceRows, _, err = repository.ListTenantFormatChoices(t.Context(), db, tenantA, 1, 20, "")
+	if err != nil || len(choiceRows) != 1 || choiceRows[0].RuntimeStatus != "offline" || choiceRows[0].RuntimeAvailable {
+		t.Fatalf("offline runtime status = %+v, err = %v", choiceRows, err)
+	}
 	must(repository.DisableFormatPlugin(db, tenantA, fmtID))
 	must(db.Model(&engine).Update("connection_status", models.EngineConnectionOnline).Error)
 	lookup(tenantA, "")

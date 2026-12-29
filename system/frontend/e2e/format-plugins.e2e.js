@@ -44,7 +44,7 @@ async function fixture(page, scope, permissions, initialChoice) {
   return requests
 }
 
-test('tenant can disable an unavailable saved choice and enable a current deployment', async ({ page }) => {
+test('tenant can pause an unavailable saved choice and start a current deployment', async ({ page }) => {
   const requests = await fixture(page, 'tenant', ['system.format_activation.update'], { selected: true, available: false })
   await page.goto(path)
   await expect(page.getByRole('heading', { name: '格式插件' })).toBeVisible()
@@ -52,11 +52,11 @@ test('tenant can disable an unavailable saved choice and enable a current deploy
   await expect(page.getByText('GeoPython (#6)')).toBeVisible()
   await expect(page.getByText('.las', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '核准发布' })).toHaveCount(0)
-  await page.getByRole('button', { name: '停用', exact: true }).click()
-  await page.getByRole('dialog').getByRole('button', { name: '停用', exact: true }).click()
+  await page.getByRole('button', { name: '暂停', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: '暂停', exact: true }).click()
   await expect(page.getByText('可启用', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '启用', exact: true }).click()
-  await page.getByRole('dialog').getByRole('button', { name: '启用', exact: true }).click()
+  await page.getByRole('button', { name: '启动', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: '启动', exact: true }).click()
   await expect(page.getByText('已启用', { exact: true })).toBeVisible()
   expect(requests.filter(item => item.method !== 'GET')).toEqual([
     { method: 'DELETE', path: `${tenantEndpoint}/${formatID}`, query: {}, body: null },

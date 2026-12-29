@@ -8,6 +8,7 @@
       "extensions": "扩展名",
       "digest": "OCI 镜像摘要",
       "host": "宿主引擎",
+      "runtime": "运行时状态",
       "state": "状态",
       "actions": "操作",
       "empty": "暂无格式插件",
@@ -17,6 +18,8 @@
       "withdraw": "撤回",
       "enable": "启用",
       "disable": "停用",
+      "start": "启动",
+      "pause": "暂停",
       "engine": "核准宿主",
       "selectEngine": "选择已登记的 geopython 宿主",
       "noHosts": "暂无可用的活动内置 geopython 宿主",
@@ -34,16 +37,30 @@
       "saved": "操作已完成",
       "states": {
         "approved": "已核准",
+        "approvedUnavailable": "已核准，Runtime 暂不可用",
         "withdrawn": "已撤回",
         "enabled": "已启用",
         "selectedUnavailable": "已选择，暂不可用",
         "available": "可启用",
         "unavailable": "暂不可用"
       },
+      "runtimeStates": {
+        "available": "可用",
+        "online": "在线",
+        "offline": "离线",
+        "disabled": "已停用",
+        "not_reported": "未报告插件",
+        "invalid_host": "宿主不符合要求",
+        "missing": "没有承载 Runtime",
+        "unavailable": "暂不可用",
+        "unknown": "状态未知"
+      },
       "confirm": {
         "withdraw": "撤回 {plugin} 的 {version} 版本后，使用该版本的租户将无法继续读取。",
         "disable": "停用本租户的 {format} 格式插件？",
-        "enable": "使用 {host} 上的 {plugin} 处理本租户的 {format} 格式？如已有选择，将由本次选择替换。"
+        "enable": "使用 {host} 上的 {plugin} 处理本租户的 {format} 格式？如已有选择，将由本次选择替换。",
+        "pause": "暂停本租户的 {format} 格式插件？暂停后本租户将不再使用它。",
+        "start": "启动本租户的 {format} 格式插件？如已有选择，将由本次选择替换。"
       }
     },
     "login": {
