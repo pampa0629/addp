@@ -969,10 +969,27 @@ async def members(library: ID, ctx: Current) -> list[Member]:
 async def revoke(library: ID, membership: ID, ctx: Current) -> Response:
     access = ctx.access
     await access.library(library, True)
-    await access.db.execute(
-        "DELETE FROM library_member WHERE tenant=%s AND library=%s AND membership=%s",
-        (access.user.tenant_id, library, membership),
-    )
+    # Serialize revocation with submissions, approvals and direct grants.  An
+    # approved request is retained as rejected audit history so the member can
+    # submit a fresh request after access is removed.
+    async with access.db.transaction():
+        library_row = await (
+            await access.db.execute(
+                "SELECT 1 FROM library WHERE tenant=%s AND id=%s FOR UPDATE",
+                (access.user.tenant_id, library),
+            )
+        ).fetchone()
+        if library_row is None:
+            raise PermissionError
+        await access.db.execute(
+            "DELETE FROM library_member WHERE tenant=%s AND library=%s AND membership=%s",
+            (access.user.tenant_id, library, membership),
+        )
+        await access.db.execute(
+            """UPDATE library_join_request SET status='rejected',decided_at=now()
+               WHERE tenant=%s AND library=%s AND membership=%s AND status='approved'""",
+            (access.user.tenant_id, library, membership),
+        )
     return Response(status_code=204)
 
 
