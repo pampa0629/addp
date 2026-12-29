@@ -16,6 +16,7 @@ async function visit(page, permissions, lang = 'zh-cn', format = 'pdf') {
   const context = { type: 'tenant', tenant_id: '3', tenant_membership_id: '23' }
   const rows = [{ id: '2', name: '水利工程档案' }]
   let linked = false
+  state.setLinked = value => { linked = value }
   const locator = 'addp://engine/4/path/business/manual.pdf?type=object&item_id=7'
   const textLocator = 'addp://engine/4/path/business/manual.md?type=object&item_id=9'
   const secondLocator = 'addp://engine/4/path/business/design.pdf?type=object&item_id=8'
@@ -161,6 +162,22 @@ test('reader cannot index and a denied citation discards prior passages', async 
   await button(page, '回看原文').first().click()
   await expect(page.getByText(/操作未获授权/)).toBeVisible()
   await expect(page.locator('article, iframe')).toHaveCount(0)
+  expect(state.unexpected).toEqual([])
+})
+
+test('library search covers all active documents without selecting one', async ({ page }) => {
+  const state = await visit(page, [read, meta])
+  state.setLinked(true)
+  await expect(page.getByRole('heading', { name: '水利工程档案' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '选择文档' })).toBeVisible()
+  await page.getByPlaceholder('输入关键词，检索当前知识库').fill('巡检')
+  await button(page, '检索').click()
+  await expect(page.getByText(/汛期应增加巡检/)).toBeVisible()
+  await expect(page.getByText(/设计阶段应保留巡检/)).toBeVisible()
+  await expect(page.locator('small.hit-source', { hasText: 'manual.pdf' })).toBeVisible()
+  await expect(page.locator('small.hit-source', { hasText: 'design.pdf' })).toBeVisible()
+  expect(state.calls).toContain('POST /api/v1/knowledge/libraries/2/search')
+  expect(state.calls.some(call => call.includes('/engines/4/items/'))).toBe(false)
   expect(state.unexpected).toEqual([])
 })
 
