@@ -8,6 +8,16 @@ const queryValue = value => {
   return firstValue == null ? '' : String(firstValue).trim()
 }
 
+const repairNestedLocatorIdentity = (locator, routeQuery = {}) => {
+  if (!locator || /[?&](?:item_id|node_id)=\d+/.test(locator)) return locator
+  const itemID = queryValue(routeQuery.item_id)
+  const nodeID = queryValue(routeQuery.node_id)
+  const identity = itemID ? `item_id=${encodeURIComponent(itemID)}` :
+    nodeID ? `node_id=${encodeURIComponent(nodeID)}` : ''
+  if (!identity || !locator.includes('?')) return locator
+  return `${locator}&${identity}`
+}
+
 export function normalizeDataExplorerTab(tab) {
   const normalized = String(tab || '').trim().toLowerCase()
   return DATA_EXPLORER_TABS.has(normalized) ? normalized : DATA_EXPLORER_DEFAULT_TAB
@@ -23,7 +33,7 @@ export function buildDataExplorerQuery(locator, tab = DATA_EXPLORER_DEFAULT_TAB)
 }
 
 export function resolveDataExplorerRouteState(routeQuery = {}) {
-  const locator = queryValue(routeQuery.locator)
+  const locator = repairNestedLocatorIdentity(queryValue(routeQuery.locator), routeQuery)
   const rawTab = queryValue(routeQuery.tab)
   const normalizedTab = rawTab.toLowerCase()
   const normalizedRouteQuery = { ...routeQuery }
