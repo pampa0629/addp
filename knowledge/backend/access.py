@@ -86,8 +86,8 @@ def pdf_target(doc, item):
 def text_target(doc, item):
     """Bind a TXT/Markdown target using Meta facts only.
 
-    This internal boundary is ready for a future text association route. It does
-    not change the public PDF route or make TXT/Markdown publicly linkable yet.
+    The public text-link route uses this same boundary. It keeps Meta/Common as
+    the sole format authority and does not introduce a second format registry.
     """
     return document_target(doc, item, ("text", "markdown"))
 
